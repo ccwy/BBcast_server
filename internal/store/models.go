@@ -1,0 +1,76 @@
+package store
+
+import "time"
+
+type User struct {
+	ID        string    `json:"id"`
+	TenantID  string    `json:"tenantId"`
+	Username  string    `json:"username"`
+	PwdHash   string    `json:"pwdHash"`
+	Salt      string    `json:"salt"`
+	Role      string    `json:"role"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type Device struct {
+	ID        string    `json:"id"`
+	TenantID  string    `json:"tenantId"`
+	Name      string    `json:"name"`
+	Model     string    `json:"model"`
+	SDK       int       `json:"sdk"`
+	PubKeyB64 string    `json:"pubKey"`
+	Online    bool      `json:"online"`
+	LastSeen  time.Time `json:"lastSeen"`
+	CreatedAt time.Time `json:"createdAt"`
+	Revoked   bool      `json:"revoked"`
+}
+
+type EnrollCode struct {
+	CodeHash  string    `json:"codeHash"`
+	TenantID  string    `json:"tenantId"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	Used      bool      `json:"used"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type ServerKey struct {
+	ID         string    `json:"id"`
+	TenantID   string    `json:"tenantId"`
+	Algo       string    `json:"algo"`
+	PublicB64  string    `json:"public"`
+	PrivateB64 string    `json:"private"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+type Artifact struct {
+	ID        string    `json:"id"`
+	TenantID  string    `json:"tenantId"`
+	SHA256    string    `json:"sha256"`
+	Size      int64     `json:"size"`
+	Name      string    `json:"name"`
+	Pkg       string    `json:"pkg"`
+	VerName   string    `json:"verName"`
+	CreatedAt time.Time `json:"createdAt"`
+	CreatedBy string    `json:"createdBy"`
+}
+
+type PushRecord struct {
+	ID         string    `json:"id"`
+	TenantID   string    `json:"tenantId"`
+	DeviceID   string    `json:"deviceId"`
+	ArtifactID string    `json:"artifactId"`
+	Name       string    `json:"name"`
+	Status     string    `json:"status"`
+	Note       string    `json:"note"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+const (
+	PushPending   = "PENDING"
+	PushConfirm   = "CONFIRMING"
+	PushQueued    = "QUEUED"
+	PushUploaded  = "UPLOADED"
+	PushInstalled = "INSTALLED"
+	PushFailed    = "FAILED"
+	PushCanceled  = "CANCELED"
+)

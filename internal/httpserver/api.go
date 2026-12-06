@@ -1,0 +1,520 @@
+package httpserver
+
+import (
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"bbcast/server/internal/agent"
+	"bbcast/server/internal/apkmeta"
+	"bbcast/server/internal/auth"
+	"bbcast/server/internal/store"
+)
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	u, ok := s.St.UserByUsername(req.Username)
+	if !ok || !auth.VerifyPassword(req.Password, u.Salt, u.PwdHash) {
+		s.St.Audit("auth.login_failed", map[string]any{"username": req.Username})
+		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
+		return
+	}
+	sess := s.Auth.Create(u.ID, u.TenantID, u.Role)
+	s.St.Audit("auth.login", map[string]any{"username": u.Username, "tenantId": u.TenantID})
+	writeJSON(w, http.StatusOK, map[string]any{"token": sess.Token, "tenantId": sess.TenantID, "role": sess.Role})
+}
+
+// handleSetup：首次使用向导。仅当库中没有任何用户时可调用，用于创建 owner 管理员账号。
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.St.UserCount() != 0 {
+		writeErr(w, http.StatusForbidden, "系统已初始化，请直接登录")
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Username = strings.TrimSpace(req.Username)
+	if len(req.Username) < 3 || len(req.Password) < 6 {
+		writeErr(w, http.StatusUnprocessableEntity, "用户名至少 3 位、密码至少 6 位")
+		return
+	}
+	if _, ok := s.St.UserByUsername(req.Username); ok {
+		writeErr(w, http.StatusConflict, "用户名已存在")
+		return
+	}
+	salt, hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "生成密码失败")
+		return
+	}
+	u := store.User{
+		ID: store.NewID(), TenantID: "tenant-default", Username: req.Username,
+		PwdHash: hash, Salt: salt, Role: "owner", CreatedAt: time.Now(),
+	}
+	if err := s.St.CreateUser(u); err != nil {
+		writeErr(w, http.StatusInternalServerError, "创建失败")
+		return
+	}
+	s.St.Audit("setup.init", map[string]any{"username": u.Username})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	name := ""
+	if u, ok := s.St.UserByID(sess.UserID); ok {
+		name = u.Username
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"username": name, "tenantId": sess.TenantID, "role": sess.Role})
+}
+
+func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	name := ""
+	if u, ok := s.St.UserByID(sess.UserID); ok {
+		name = u.Username
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"name": name})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	s.Auth.Delete(sess.Token)
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	type item struct {
+		ID       string    `json:"id"`
+		Name     string    `json:"name"`
+		Model    string    `json:"model"`
+		Online   bool      `json:"online"`
+		LastSeen time.Time `json:"lastSeen"`
+	}
+	list := make([]item, 0)
+	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
+		if d.Revoked {
+			continue
+		}
+		it := item{ID: d.ID, Name: d.Name, Model: d.Model, LastSeen: d.LastSeen}
+		if dc, ok := s.H.Get(d.ID); ok {
+			it.Online = true
+			it.LastSeen = dc.LastSeen()
+		}
+		list = append(list, it)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": list})
+}
+
+func (s *Server) handleSelectDevice(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	d, ok := s.St.DeviceByID(req.ID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "unknown device")
+		return
+	}
+	if d.TenantID != sess.TenantID {
+		writeErr(w, http.StatusForbidden, "cross-tenant access")
+		return
+	}
+	s.Auth.SetDevice(sess.Token, d.ID)
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	id, ok := s.currentDeviceID(sess)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no device")
+		return
+	}
+	dc, online := s.H.Get(id)
+	if !online {
+		writeJSON(w, http.StatusOK, map[string]any{"offline": true})
+		return
+	}
+	state := dc.State()
+	if state == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"offline": true})
+		return
+	}
+	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, state)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	w.Write(msg)
+}
+
+func (s *Server) handleKey(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	key := r.URL.Query().Get("key")
+	if key == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "missing key")
+		return
+	}
+	res, code, reason := s.doRelay(r, sess, "key", map[string]any{"key": key}, 8000)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "result": resultText(res)})
+}
+
+func (s *Server) handleText(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "read body failed")
+		return
+	}
+	composing := r.URL.Query().Get("composing") == "1"
+	res, code, reason := s.doRelay(r, sess, "text", map[string]any{"text": string(body), "composing": composing}, 8000)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "result": resultText(res)})
+}
+
+func (s *Server) handleTextClear(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	res, code, reason := s.doRelay(r, sess, "text_clear", map[string]any{}, 8000)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "result": resultText(res)})
+}
+
+func (s *Server) handleRemote(w http.ResponseWriter, r *http.Request, sess *auth.Session, op string) {
+	_, code, reason := s.doRelay(r, sess, op, map[string]any{}, 8000)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	res, code, reason := s.doRelay(r, sess, "screenshot", map[string]any{}, 15000)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
+		return
+	}
+	if !res.OK {
+		writeErr(w, http.StatusInternalServerError, resultText(res))
+		return
+	}
+	var data struct {
+		JpegBase64 string `json:"jpegBase64"`
+	}
+	if err := json.Unmarshal(res.Data, &data); err != nil || data.JpegBase64 == "" {
+		writeErr(w, http.StatusInternalServerError, "empty screenshot")
+		return
+	}
+	jpg, err := base64.StdEncoding.DecodeString(data.JpegBase64)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "bad screenshot data")
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.WriteHeader(http.StatusOK)
+	w.Write(jpg)
+}
+
+func (s *Server) handleDiag(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	res, code, reason := s.doRelay(r, sess, "diag", map[string]any{}, 30000)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
+		return
+	}
+	if !res.OK {
+		writeErr(w, http.StatusInternalServerError, resultText(res))
+		return
+	}
+	var data struct {
+		Json string `json:"json"`
+	}
+	json.Unmarshal(res.Data, &data)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Disposition", "attachment; filename=bbcast-diag.json")
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte(data.Json))
+}
+
+func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	var req struct {
+		Files []struct {
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+		} `json:"files"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Files) == 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "no files")
+		return
+	}
+	var total int64
+	for _, f := range req.Files {
+		if !strings.HasSuffix(strings.ToLower(f.Name), ".apk") || f.Size <= 0 {
+			writeErr(w, http.StatusUnprocessableEntity, "仅支持 APK")
+			return
+		}
+		total += f.Size
+	}
+	id, ok := s.currentDeviceID(sess)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no device")
+		return
+	}
+	if !s.H.IsOnline(id) {
+		writeErr(w, http.StatusConflict, "device offline")
+		return
+	}
+	now := time.Now()
+	ids := make([]string, 0, len(req.Files))
+	for _, f := range req.Files {
+		pid := store.NewID()
+		s.St.CreatePush(store.PushRecord{ID: pid, TenantID: sess.TenantID, DeviceID: id, Name: f.Name, Status: store.PushPending, CreatedAt: now})
+		ids = append(ids, pid)
+	}
+	args := map[string]any{
+		"kind":   "receive",
+		"title":  "接收推送",
+		"detail": fmt.Sprintf("%d 个文件，共 %.1f MB", len(req.Files), float64(total)/1048576.0),
+		"yes":    "接收",
+	}
+	res, err := s.H.Request(r.Context(), id, "show_prompt", args, 65*time.Second)
+	allowed := false
+	if err == nil && res.OK {
+		allowed = true
+		var ad map[string]any
+		if len(res.Data) > 0 {
+			json.Unmarshal(res.Data, &ad)
+		}
+		if v, ok := ad["allowed"].(bool); ok && !v {
+			allowed = false
+		}
+	}
+	if !allowed {
+		for _, pid := range ids {
+			s.St.UpdatePush(pid, func(p *store.PushRecord) { p.Status = store.PushFailed; p.Note = "设备已拒绝或超时" })
+		}
+		writeErr(w, http.StatusForbidden, "设备已拒绝或超时")
+		return
+	}
+	for _, pid := range ids {
+		s.St.UpdatePush(pid, func(p *store.PushRecord) { p.Status = store.PushQueued })
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ids": ids})
+}
+
+func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/push/"), "/")
+	parts := strings.Split(rest, "/")
+	if rest == "" || len(parts) > 2 {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	pid := parts[0]
+	rec, ok := s.St.PushByID(pid)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "unknown push")
+		return
+	}
+	if rec.TenantID != sess.TenantID {
+		writeErr(w, http.StatusForbidden, "cross-tenant access")
+		return
+	}
+	if len(parts) == 1 {
+		s.handlePushUpload(w, r, sess, rec)
+		return
+	}
+	switch parts[1] {
+	case "install":
+		s.pushAction(w, r, rec, "push_install")
+	case "open":
+		s.pushAction(w, r, rec, "push_open")
+	case "cancel":
+		s.St.UpdatePush(rec.ID, func(p *store.PushRecord) { p.Status = store.PushCanceled })
+		s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_cancel", "args": map[string]any{"artifactId": rec.ArtifactID}})
+		writeJSON(w, http.StatusOK, map[string]any{})
+	default:
+		writeErr(w, http.StatusNotFound, "not found")
+	}
+}
+
+func (s *Server) handlePushUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session, rec store.PushRecord) {
+	sha, size, err := s.Art.Save(r.Body)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "save failed")
+		return
+	}
+	pkg, ver := apkmeta.PackageName(s.Art.Path(sha))
+	art := store.Artifact{
+		ID: store.NewID(), TenantID: sess.TenantID, SHA256: sha, Size: size, Name: rec.Name,
+		Pkg: pkg, VerName: ver, CreatedAt: time.Now(), CreatedBy: sess.UserID,
+	}
+	s.St.CreateArtifact(art)
+	s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
+		p.ArtifactID = art.ID
+		p.Status = store.PushUploaded
+	})
+	s.H.SendFrame(rec.DeviceID, map[string]any{
+		"t": "artifact", "artifactId": art.ID, "url": "/dl/" + art.ID,
+		"sha256": sha, "size": size, "name": rec.Name,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (s *Server) pushAction(w http.ResponseWriter, r *http.Request, rec store.PushRecord, op string) {
+	if rec.ArtifactID == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "no artifact")
+		return
+	}
+	res, code, reason := s.relayTo(r, rec.DeviceID, op, map[string]any{"artifactId": rec.ArtifactID}, 15000)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": resultText(res)})
+}
+
+func (s *Server) handlePushesClear(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	s.doRelay(r, sess, "pushes_clear", map[string]any{}, 8000)
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (s *Server) handleEnrollCodes(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if sess.Role != "owner" {
+		writeErr(w, http.StatusForbidden, "owner only")
+		return
+	}
+	code := auth.GenerateEnrollCode()
+	exp := time.Now().Add(10 * time.Minute)
+	s.St.CreateEnrollCode(store.EnrollCode{
+		CodeHash: auth.HashEnrollCode(code), TenantID: sess.TenantID, ExpiresAt: exp, CreatedAt: time.Now(),
+	})
+	s.St.Audit("enrollcode.create", map[string]any{"tenantId": sess.TenantID})
+	writeJSON(w, http.StatusOK, map[string]any{"code": code, "expiresAt": exp})
+}
+
+func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Code   string `json:"code"`
+		PubKey string `json:"pubKey"`
+		Name   string `json:"name"`
+		Model  string `json:"model"`
+		SDK    int    `json:"sdk"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Code == "" || req.PubKey == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "缺少参数")
+		return
+	}
+	pub, err := base64.StdEncoding.DecodeString(req.PubKey)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		writeErr(w, http.StatusUnprocessableEntity, "公钥无效")
+		return
+	}
+	hash := auth.HashEnrollCode(req.Code)
+	ec, ok := s.St.EnrollCodeByHash(hash)
+	if !ok {
+		writeErr(w, http.StatusForbidden, "入网码无效")
+		return
+	}
+	if ec.Used {
+		writeErr(w, http.StatusForbidden, "入网码已使用")
+		return
+	}
+	if time.Now().After(ec.ExpiresAt) {
+		writeErr(w, http.StatusForbidden, "入网码已过期")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = "未命名设备"
+	}
+	id := store.NewID()
+	now := time.Now()
+	dev := store.Device{
+		ID: id, TenantID: ec.TenantID, Name: name, Model: req.Model, SDK: req.SDK,
+		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
+	}
+	if err := s.St.CreateDevice(dev); err != nil {
+		writeErr(w, http.StatusInternalServerError, "创建设备失败")
+		return
+	}
+	s.St.MarkEnrollCodeUsed(hash)
+	s.St.Audit("device.enroll", map[string]any{"tenantId": ec.TenantID, "deviceId": id})
+	writeJSON(w, http.StatusOK, map[string]any{"deviceId": id})
+}
+
+func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/dl/")
+	deviceID := r.Header.Get("X-BB-Device")
+	sigB64 := r.Header.Get("X-BB-Sig")
+	if deviceID == "" || sigB64 == "" {
+		writeErr(w, http.StatusUnauthorized, "device auth required")
+		return
+	}
+	dev, ok := s.St.DeviceByID(deviceID)
+	if !ok || dev.Revoked {
+		writeErr(w, http.StatusUnauthorized, "unknown device")
+		return
+	}
+	pub, err := base64.StdEncoding.DecodeString(dev.PubKeyB64)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		writeErr(w, http.StatusUnauthorized, "bad key")
+		return
+	}
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), []byte(id), sig) {
+		writeErr(w, http.StatusForbidden, "bad signature")
+		return
+	}
+	art, ok := s.St.ArtifactByID(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "unknown artifact")
+		return
+	}
+	if art.TenantID != dev.TenantID {
+		writeErr(w, http.StatusForbidden, "cross-tenant access")
+		return
+	}
+	f, err := s.Art.Open(art.SHA256)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "artifact file missing")
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", "attachment; filename="+art.Name)
+	http.ServeContent(w, r, art.Name, art.CreatedAt, f)
+}

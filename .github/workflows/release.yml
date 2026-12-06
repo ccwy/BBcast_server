@@ -1,0 +1,114 @@
+name: release
+
+# 打 tag（v*）或手动触发：
+#   1) 交叉编译 Go 服务端 —— x86(amd64/386) + arm(arm64/arm) × linux/darwin/windows
+#   2) 构建 Docker 镜像 —— linux/amd64、linux/arm64，docker save 成 tar.gz
+#   3) 把“每一个文件”（各平台二进制 + 各自 sha256 + 每个 docker 镜像 tar.gz + 其 sha256）自动发布到 GitHub Releases
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发布版本号（如 v1.0.0）'
+        required: true
+        default: 'v0.0.0-manual'
+
+permissions:
+  contents: write   # 创建 Release 并上传资产所需
+
+jobs:
+  # ---------- 1) 各平台二进制 ----------
+  binaries:
+    name: bin ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux,   goarch: amd64 }   # x86_64
+          - { goos: linux,   goarch: "386" }    # x86
+          - { goos: linux,   goarch: arm64 }   # arm 64
+          - { goos: linux,   goarch: arm }     # armv7
+          - { goos: darwin,  goarch: amd64 }
+          - { goos: darwin,  goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+          - { goos: windows, goarch: arm64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: false
+      - name: Build binary
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          set -e
+          ext=""; [ "$GOOS" = "windows" ] && ext=".exe"
+          out="bbcast-server-${GOOS}-${GOARCH}${ext}"
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w" -o "dist/$out" ./cmd/bbcast-server
+          ( cd dist && sha256sum "$out" > "$out.sha256" )
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # ---------- 2) Docker 镜像（x86 + arm），导出为 tar.gz ----------
+  docker:
+    name: docker linux/${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [ amd64, arm64 ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3      # 支持在 amd64 runner 上构建 arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Build & save image (linux/${{ matrix.arch }})
+        env:
+          VERSION: ${{ github.event.inputs.version || github.ref_name }}
+        run: |
+          set -e
+          IMG="bbcast-server:${VERSION}-${{ matrix.arch }}"
+          docker buildx build --platform linux/${{ matrix.arch }} -t "$IMG" --load .
+          fname="bbcast-server-${VERSION}-linux-${{ matrix.arch }}.docker.tar.gz"
+          docker save "$IMG" | gzip > "$fname"
+          sha256sum "$fname" > "$fname.sha256"
+          mkdir -p dist && mv "$fname" "$fname.sha256" dist/
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docker-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # ---------- 3) 汇总并发布到 Releases（每个文件都作为资产） ----------
+  release:
+    name: publish release
+    needs: [ binaries, docker ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Show files to publish
+        run: ls -lh release/
+      - name: Publish every file to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.version || github.ref_name }}
+          name: BBcast Server ${{ github.event.inputs.version || github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

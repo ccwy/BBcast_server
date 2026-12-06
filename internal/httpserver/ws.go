@@ -1,0 +1,54 @@
+package httpserver
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/gorilla/websocket"
+
+	"bbcast/server/internal/agent"
+	"bbcast/server/internal/auth"
+	"bbcast/server/internal/hub"
+)
+
+func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	up := websocket.Upgrader{ReadBufferSize: 1 << 16, WriteBufferSize: 1 << 16, CheckOrigin: func(r *http.Request) bool { return true }}
+	conn, err := up.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	deviceID, ok := s.currentDeviceID(sess)
+	if !ok {
+		deviceID = ""
+	}
+	b := hub.NewBrowser(sess.TenantID, deviceID, conn)
+	s.H.AddBrowser(b)
+	b.StartWriter()
+	defer func() {
+		s.H.RemoveBrowser(b)
+		b.Close()
+	}()
+
+	if deviceID != "" {
+		if dc, online := s.H.Get(deviceID); online {
+			if state := dc.State(); state != nil {
+				b.SendRaw(agent.BuildBrowserState(s.St, sess.TenantID, deviceID, state))
+			}
+		}
+	}
+
+	for {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			continue
+		}
+		if m["type"] == "mouse" && deviceID != "" {
+			m["t"] = "mouse"
+			s.H.SendFrame(deviceID, m)
+		}
+	}
+}

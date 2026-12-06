@@ -1,0 +1,243 @@
+package httpserver
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"bbcast/server/internal/agent"
+	"bbcast/server/internal/artifact"
+	"bbcast/server/internal/auth"
+	"bbcast/server/internal/config"
+	"bbcast/server/internal/hub"
+	"bbcast/server/internal/pki"
+	"bbcast/server/internal/store"
+	"bbcast/server/internal/webui"
+)
+
+type Server struct {
+	Cfg   *config.Config
+	St    *store.Store
+	H     *hub.Hub
+	Auth  *auth.Manager
+	Pki   *pki.PKI
+	Art   *artifact.Store
+	Web   *webui.Server
+	Agent *agent.Server
+
+	upgrader websocket.Upgrader
+}
+
+type ctxKey int
+
+const sessionKey ctxKey = 0
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	switch {
+	case path == "/":
+		if r.Method != http.MethodGet {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if s.St.UserCount() == 0 {
+			http.Redirect(w, r, "/setup", http.StatusFound)
+			return
+		}
+		if !s.Web.ServeIndex(w, r) {
+			writeErr(w, http.StatusNotFound, "index not found")
+		}
+	case path == "/login":
+		if s.St.UserCount() == 0 {
+			http.Redirect(w, r, "/setup", http.StatusFound)
+			return
+		}
+		if !s.Web.ServeLogin(w, r) {
+			writeErr(w, http.StatusNotFound, "login not found")
+		}
+	case path == "/setup":
+		if s.St.UserCount() != 0 {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		if !s.Web.ServeSetup(w, r) {
+			writeErr(w, http.StatusNotFound, "setup not found")
+		}
+	case strings.HasPrefix(path, "/web/"):
+		name := strings.TrimPrefix(path, "/web/")
+		if !s.Web.Serve(w, r, name) {
+			writeErr(w, http.StatusNotFound, "not found")
+		}
+	case path == "/api/login":
+		s.handleLogin(w, r)
+	case path == "/api/setup":
+		s.handleSetup(w, r)
+	case path == "/api/enroll":
+		s.handleEnroll(w, r)
+	case path == "/agent":
+		s.Agent.Serve(w, r)
+	case strings.HasPrefix(path, "/dl/"):
+		s.handleDownload(w, r)
+	case path == "/ws":
+		s.withAuth(s.handleBrowserWS)(w, r)
+	case strings.HasPrefix(path, "/api/"):
+		s.withAuth(s.dispatchAPI)(w, r)
+	default:
+		writeErr(w, http.StatusNotFound, "not found")
+	}
+}
+
+func (s *Server) withAuth(h func(http.ResponseWriter, *http.Request, *auth.Session)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token := r.Header.Get("X-BB-Token")
+		if token == "" {
+			token = r.URL.Query().Get("t")
+		}
+		sess := s.Auth.Get(token)
+		if sess == nil {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		h(w, r, sess)
+	}
+}
+
+func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	path := r.URL.Path
+	switch {
+	case path == "/api/me":
+		s.handleMe(w, r, sess)
+	case path == "/api/logout":
+		s.handleLogout(w, r, sess)
+	case path == "/api/whoami":
+		s.handleWhoami(w, r, sess)
+	case path == "/api/devices":
+		s.handleDevices(w, r, sess)
+	case path == "/api/select-device":
+		s.handleSelectDevice(w, r, sess)
+	case path == "/api/state":
+		s.handleState(w, r, sess)
+	case path == "/api/key":
+		s.handleKey(w, r, sess)
+	case path == "/api/text":
+		s.handleText(w, r, sess)
+	case path == "/api/text/clear":
+		s.handleTextClear(w, r, sess)
+	case path == "/api/remote/retry":
+		s.handleRemote(w, r, sess, "remote_retry")
+	case path == "/api/remote/standard":
+		s.handleRemote(w, r, sess, "remote_standard")
+	case path == "/api/screenshot":
+		s.handleScreenshot(w, r, sess)
+	case path == "/api/diag":
+		s.handleDiag(w, r, sess)
+	case path == "/api/push":
+		s.handlePushCreate(w, r, sess)
+	case path == "/api/pushes/clear":
+		s.handlePushesClear(w, r, sess)
+	case strings.HasPrefix(path, "/api/push/"):
+		s.handlePushSub(w, r, sess)
+	case path == "/api/enroll-codes":
+		s.handleEnrollCodes(w, r, sess)
+	case path == "/api/pair" || path == "/api/pair/request":
+		writeErr(w, http.StatusForbidden, "central mode: use /api/login")
+	default:
+		writeErr(w, http.StatusNotFound, "not found")
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, reason string) {
+	writeJSON(w, status, map[string]string{"reason": reason})
+}
+
+func (s *Server) currentDeviceID(sess *auth.Session) (string, bool) {
+	if sess.DeviceID != "" {
+		if d, ok := s.St.DeviceByID(sess.DeviceID); ok && d.TenantID == sess.TenantID && !d.Revoked {
+			return d.ID, true
+		}
+	}
+	first := ""
+	online := ""
+	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
+		if d.Revoked {
+			continue
+		}
+		if first == "" {
+			first = d.ID
+		}
+		if s.H.IsOnline(d.ID) {
+			online = d.ID
+			break
+		}
+	}
+	if online != "" {
+		return online, true
+	}
+	if first != "" {
+		return first, true
+	}
+	return "", false
+}
+
+func (s *Server) doRelay(r *http.Request, sess *auth.Session, op string, args any, timeoutMs int) (hub.Result, int, string) {
+	id, ok := s.currentDeviceID(sess)
+	if !ok {
+		return hub.Result{}, http.StatusNotFound, "no device"
+	}
+	if !s.H.IsOnline(id) {
+		return hub.Result{}, http.StatusConflict, "device offline"
+	}
+	res, err := s.H.Request(r.Context(), id, op, args, msDuration(timeoutMs))
+	if err != nil {
+		if errors.Is(err, hub.ErrTimeout) {
+			return hub.Result{}, http.StatusGatewayTimeout, "device timeout"
+		}
+		return hub.Result{}, http.StatusConflict, err.Error()
+	}
+	return res, http.StatusOK, ""
+}
+
+func (s *Server) relayTo(r *http.Request, deviceID, op string, args any, timeoutMs int) (hub.Result, int, string) {
+	if !s.H.IsOnline(deviceID) {
+		return hub.Result{}, http.StatusConflict, "device offline"
+	}
+	res, err := s.H.Request(r.Context(), deviceID, op, args, msDuration(timeoutMs))
+	if err != nil {
+		if errors.Is(err, hub.ErrTimeout) {
+			return hub.Result{}, http.StatusGatewayTimeout, "device timeout"
+		}
+		return hub.Result{}, http.StatusConflict, err.Error()
+	}
+	return res, http.StatusOK, ""
+}
+
+func msDuration(ms int) time.Duration { return time.Duration(ms) * time.Millisecond }
+
+func resultText(res hub.Result) string {
+	var m map[string]any
+	if len(res.Data) > 0 {
+		json.Unmarshal(res.Data, &m)
+	}
+	if v, ok := m["result"].(string); ok {
+		return v
+	}
+	if !res.OK {
+		if v, ok := m["reason"].(string); ok {
+			return v
+		}
+		if res.Reason != "" {
+			return res.Reason
+		}
+	}
+	return ""
+}

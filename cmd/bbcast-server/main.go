@@ -1,0 +1,115 @@
+package main
+
+import (
+	"crypto/tls"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"bbcast/server/internal/agent"
+	"bbcast/server/internal/artifact"
+	"bbcast/server/internal/auth"
+	"bbcast/server/internal/config"
+	"bbcast/server/internal/httpserver"
+	"bbcast/server/internal/hub"
+	"bbcast/server/internal/pki"
+	"bbcast/server/internal/store"
+	"bbcast/server/internal/webui"
+)
+
+func main() {
+	cfg := config.Parse()
+
+	st, err := store.Load(cfg.DataDir)
+	if err != nil {
+		log.Fatalf("加载数据失败: %v", err)
+	}
+
+	// 首次使用：若库中没有账号，且未用 -admin-pass 预置，则进入 /setup 向导，由使用者自行设置管理员账号密码
+	if st.UserCount() == 0 {
+		if cfg.AdminPass != "" {
+			salt, hash, err := auth.HashPassword(cfg.AdminPass)
+			if err != nil {
+				log.Fatalf("生成密码失败: %v", err)
+			}
+			u := store.User{
+				ID: store.NewID(), TenantID: "tenant-default", Username: cfg.AdminUser,
+				PwdHash: hash, Salt: salt, Role: "owner", CreatedAt: time.Now(),
+			}
+			if err := st.CreateUser(u); err != nil {
+				log.Fatalf("创建管理员失败: %v", err)
+			}
+			log.Printf("已按 -admin-pass 初始化默认租户 tenant-default 与管理员 %q", cfg.AdminUser)
+		} else {
+			log.Printf("首次使用：当前没有任何账号，请用浏览器打开 /setup 页面创建管理员账号与密码")
+		}
+	}
+
+	p, err := pki.Ensure(cfg.DataDir)
+	if err != nil {
+		log.Fatalf("初始化 PKI 失败: %v", err)
+	}
+	log.Printf("CA SHA-256 指纹: %s", p.Fingerprint)
+	log.Printf("设备入网时请核对以上指纹（TLS 固定 CA 用）")
+
+	art, err := artifact.New(filepath.Join(cfg.DataDir, "artifacts"))
+	if err != nil {
+		log.Fatalf("初始化制品目录失败: %v", err)
+	}
+
+	authMgr := auth.NewManager(24 * time.Hour)
+	h := hub.New()
+	web := webui.New(cfg.WebAssets)
+	agentSrv := &agent.Server{St: st, H: h}
+
+	srv := &httpserver.Server{
+		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Web: web, Agent: agentSrv,
+	}
+
+	errCh := make(chan error, 2)
+	started := false
+
+	if cfg.HTTPAddr != "" {
+		started = true
+		httpSrv := &http.Server{Addr: cfg.HTTPAddr, Handler: srv}
+		go func() {
+			log.Printf("HTTP 监听 %s", cfg.HTTPAddr)
+			if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				errCh <- err
+			}
+		}()
+	}
+
+	if cfg.HTTPSAddr != "" {
+		started = true
+		httpsSrv := &http.Server{
+			Addr:      cfg.HTTPSAddr,
+			Handler:   srv,
+			TLSConfig: &tls.Config{Certificates: []tls.Certificate{p.TLS}, MinVersion: tls.VersionTLS12},
+		}
+		go func() {
+			log.Printf("HTTPS 监听 %s", cfg.HTTPSAddr)
+			if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+				errCh <- err
+			}
+		}()
+	}
+
+	if !started {
+		log.Fatal("HTTP 与 HTTPS 监听都为空，无服务可启动")
+	}
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case err := <-errCh:
+		log.Fatalf("服务异常退出: %v", err)
+	case <-stop:
+		log.Printf("收到退出信号，服务停止")
+	}
+}

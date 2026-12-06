@@ -1,0 +1,170 @@
+package agent
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"bbcast/server/internal/hub"
+	"bbcast/server/internal/store"
+)
+
+type Server struct {
+	St *store.Store
+	H  *hub.Hub
+}
+
+var upgrader = websocket.Upgrader{
+	ReadBufferSize:  1 << 16,
+	WriteBufferSize: 1 << 16,
+	CheckOrigin:     func(r *http.Request) bool { return true },
+}
+
+type frame struct {
+	T        string          `json:"t"`
+	Ts       int64           `json:"ts"`
+	DeviceID string          `json:"deviceId"`
+	Sig      string          `json:"sig"`
+	Nonce    string          `json:"nonce"`
+	ReqID    string          `json:"reqId"`
+	OK       *bool           `json:"ok"`
+	Data     json.RawMessage `json:"data"`
+}
+
+func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+
+	nonce := make([]byte, 32)
+	rand.Read(nonce)
+	if err := conn.WriteJSON(map[string]string{"t": "challenge", "nonce": base64.StdEncoding.EncodeToString(nonce)}); err != nil {
+		conn.Close()
+		return
+	}
+
+	conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	var hello frame
+	if err := conn.ReadJSON(&hello); err != nil {
+		conn.Close()
+		return
+	}
+	if hello.T != "hello" || hello.DeviceID == "" {
+		conn.WriteJSON(map[string]string{"t": "error", "reason": "expected hello"})
+		conn.Close()
+		return
+	}
+	dev, ok := s.St.DeviceByID(hello.DeviceID)
+	if !ok || dev.Revoked {
+		conn.WriteJSON(map[string]string{"t": "error", "reason": "unknown device"})
+		conn.Close()
+		return
+	}
+	pub, err := base64.StdEncoding.DecodeString(dev.PubKeyB64)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		conn.WriteJSON(map[string]string{"t": "error", "reason": "bad key"})
+		conn.Close()
+		return
+	}
+	sig, err := base64.StdEncoding.DecodeString(hello.Sig)
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), nonce, sig) {
+		conn.WriteJSON(map[string]string{"t": "error", "reason": "bad signature"})
+		conn.Close()
+		return
+	}
+
+	conn.SetReadDeadline(time.Time{})
+	conn.SetReadLimit(16 << 20)
+	d := hub.NewDeviceConn(dev.ID, dev.TenantID, conn)
+	s.H.Register(d)
+	d.StartWriter()
+	s.St.SetDeviceOnline(dev.ID, true, time.Now())
+	s.St.Audit("device.online", map[string]any{"deviceId": dev.ID})
+
+	d.Send(map[string]string{"t": "welcome"})
+	go s.pingLoop(d)
+
+	defer func() {
+		s.H.Unregister(dev.ID)
+		s.St.SetDeviceOnline(dev.ID, false, time.Now())
+		s.St.Audit("device.offline", map[string]any{"deviceId": dev.ID})
+	}()
+
+	for {
+		var m frame
+		if err := conn.ReadJSON(&m); err != nil {
+			return
+		}
+		switch m.T {
+		case "hb":
+			d.Touch()
+		case "state":
+			d.SetState(m.Data)
+			msg := BuildBrowserState(s.St, d.TenantID, d.ID, m.Data)
+			if msg != nil {
+				s.H.FanoutState(d.TenantID, d.ID, msg)
+			}
+		case "res":
+			okv := true
+			if m.OK != nil {
+				okv = *m.OK
+			}
+			reason := ""
+			var payload map[string]any
+			if len(m.Data) > 0 {
+				json.Unmarshal(m.Data, &payload)
+			}
+			if r, ok := payload["reason"].(string); ok {
+				reason = r
+			}
+			d.Resolve(m.ReqID, hub.Result{OK: okv, Data: m.Data, Reason: reason})
+		}
+	}
+}
+
+func (s *Server) pingLoop(d *hub.DeviceConn) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if time.Since(d.LastSeen()) > 30*time.Second {
+				d.Close()
+				return
+			}
+			d.Send(map[string]any{"t": "ping", "ts": time.Now().UnixMilli()})
+		case <-d.Closed():
+			return
+		}
+	}
+}
+
+func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []byte) []byte {
+	var m map[string]any
+	if len(raw) > 0 {
+		json.Unmarshal(raw, &m)
+	}
+	if m == nil {
+		m = make(map[string]any)
+	}
+	m["type"] = "state"
+	peers := make([]map[string]string, 0)
+	for _, d := range st.DevicesByTenant(tenantID) {
+		if d.ID == excludeDeviceID || d.Revoked {
+			continue
+		}
+		peers = append(peers, map[string]string{"name": d.Name, "url": ""})
+	}
+	m["peers"] = peers
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	return b
+}

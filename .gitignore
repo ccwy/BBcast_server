@@ -1,0 +1,14 @@
+# 构建产物
+/dist/
+/bbcast-server
+bbcast-server-*
+*.exe
+*.tar.gz
+
+# 运行期数据（CA、JSON 存储、制品）
+/data/
+
+# 编辑器
+.idea/
+.vscode/
+*.iml

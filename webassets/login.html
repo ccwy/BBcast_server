@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BB Cast · 登录</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+         font-family: -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+         background: #0f172a; color: #e2e8f0; }
+  .card { width: min(360px, 92vw); background: #1e293b; border-radius: 16px; padding: 28px 24px;
+          box-shadow: 0 20px 60px rgba(0,0,0,.45); }
+  h1 { margin: 0 0 6px; font-size: 22px; }
+  p.sub { margin: 0 0 22px; color: #94a3b8; font-size: 13px; }
+  label { display: block; font-size: 13px; color: #cbd5e1; margin: 14px 0 6px; }
+  input { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #334155;
+          background: #0f172a; color: #e2e8f0; font-size: 15px; outline: none; }
+  input:focus { border-color: #6366f1; }
+  button { width: 100%; margin-top: 22px; padding: 12px; border: 0; border-radius: 10px;
+           background: #6366f1; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  .err { margin-top: 14px; color: #fca5a5; font-size: 13px; min-height: 18px; }
+</style>
+</head>
+<body>
+  <form class="card" id="form">
+    <h1>BB Cast 中心服务</h1>
+    <p class="sub">登录后可远程控制已接入的电视</p>
+    <label for="username">用户名</label>
+    <input id="username" name="username" autocomplete="username" required>
+    <label for="password">密码</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button id="submit" type="submit">登录</button>
+    <div class="err" id="err"></div>
+  </form>
+  <script src="/web/login.js" defer></script>
+</body>
+</html>

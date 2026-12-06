@@ -1,0 +1,12 @@
+.git
+.github
+dist
+data
+*.tar.gz
+*.tar
+bbcast-server
+bbcast-server-*
+*.exe
+*.test
+README.md
+SELFTEST.md
