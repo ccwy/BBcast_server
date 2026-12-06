@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 尺寸按设计稿换算：电视界面宽 960dp，设计稿 1cqw = 9.6dp -->
+<resources>
+    <style name="Btn">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:background">@drawable/bg_btn</item>
+        <item name="android:textColor">@color/btn_text</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:paddingStart">19dp</item>
+        <item name="android:paddingEnd">19dp</item>
+        <item name="android:paddingTop">8dp</item>
+        <item name="android:paddingBottom">8dp</item>
+        <item name="android:focusable">true</item>
+        <item name="android:clickable">true</item>
+    </style>
+
+    <style name="Btn.Small">
+        <item name="android:textSize">11sp</item>
+        <item name="android:paddingStart">13dp</item>
+        <item name="android:paddingEnd">13dp</item>
+        <item name="android:paddingTop">5dp</item>
+        <item name="android:paddingBottom">5dp</item>
+    </style>
+
+    <!-- 图标按钮：获得焦点时只由圆变白、文字变亮、整体放大来表示，整块不加底色和外圈
+         （设计稿是“浅底 + 白圈 + 白圆”三层，用户在电视上看觉得和其他按钮风格不一致、太突兀） -->
+    <style name="IconBtn">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:gravity">center_horizontal</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingEnd">8dp</item>
+        <item name="android:paddingTop">6dp</item>
+        <item name="android:paddingBottom">6dp</item>
+        <item name="android:focusable">true</item>
+        <item name="android:clickable">true</item>
+    </style>
+
+    <style name="Btn.Small.Red">
+        <item name="android:background">@drawable/bg_btn_red</item>
+        <item name="android:textColor">@color/btn_text_red</item>
+    </style>
+
+    <!-- 显式 parent=""：否则按名字前缀会继承 IconBtn 的背景和焦点属性 -->
+    <style name="IconBtn.Circle" parent="">
+        <item name="android:layout_width">40dp</item>
+        <item name="android:layout_height">40dp</item>
+        <item name="android:padding">10dp</item>
+        <item name="android:background">@drawable/bg_ib_circle</item>
+        <item name="android:tint">@color/ib_tint</item>
+        <item name="android:duplicateParentState">true</item>
+    </style>
+
+    <style name="IconBtn.Label" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">6dp</item>
+        <item name="android:textSize">10.5sp</item>
+        <item name="android:textColor">@color/ib_label</item>
+    </style>
+
+    <style name="BarItem">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginStart">15dp</item>
+        <item name="android:drawablePadding">5dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:textSize">11.5sp</item>
+        <item name="android:textColor">#FF8E8E93</item>
+    </style>
+</resources>

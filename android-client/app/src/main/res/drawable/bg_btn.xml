@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 设计稿 .bt：默认半透明白底；获得焦点为白底 + 白色外圈 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape>
+            <corners android:radius="999dp" />
+            <solid android:color="#FFF5F5F7" />
+            <stroke android:width="2dp" android:color="#FFFFFFFF" />
+        </shape>
+    </item>
+    <!-- activated = 当前选中的选项（设置页“IP 控制 / ADB 调试”），蓝底 -->
+    <item android:state_activated="true">
+        <shape>
+            <corners android:radius="999dp" />
+            <solid android:color="#FF0A84FF" />
+        </shape>
+    </item>
+    <item>
+        <shape>
+            <corners android:radius="999dp" />
+            <solid android:color="#1FFFFFFF" />
+        </shape>
+    </item>
+</selector>

@@ -12,3 +12,8 @@ bbcast-server-*
 .idea/
 .vscode/
 *.iml
+
+# android-client 构建产物
+/android-client/**/build/
+/android-client/.gradle/
+/android-client/local.properties

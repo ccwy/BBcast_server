@@ -1,9 +1,10 @@
 name: release
 
-# 打 tag（v*）或手动触发：
-#   1) 交叉编译 Go 服务端 —— x86(amd64/386) + arm(arm64/arm) × linux/darwin/windows
-#   2) 构建 Docker 镜像 —— linux/amd64、linux/arm64，docker save 成 tar.gz
-#   3) 把“每一个文件”（各平台二进制 + 各自 sha256 + 每个 docker 镜像 tar.gz + 其 sha256）自动发布到 GitHub Releases
+# 打 tag（v*）或手动触发：一次性把「服务端」和「客户端」都打好，并全部发布到 GitHub Releases。
+#   1) 服务端二进制：x86(amd64/386) + arm(arm64/arm) × linux/darwin/windows
+#   2) 服务端 Docker 镜像：linux/amd64、linux/arm64（docker save 成 tar.gz）
+#   3) 客户端 APK：arm(armeabi-v7a/arm64-v8a) + x86(x86/x86_64)，默认域名/公钥由 Secrets 注入
+#   4) 汇总：把每一个文件都作为资产发布到 GitHub Releases
 on:
   push:
     tags: [ 'v*' ]
@@ -15,10 +16,10 @@ on:
         default: 'v0.0.0-manual'
 
 permissions:
-  contents: write   # 创建 Release 并上传资产所需
+  contents: write
 
 jobs:
-  # ---------- 1) 各平台二进制 ----------
+  # ---------- 1) 服务端：各平台二进制 ----------
   binaries:
     name: bin ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
@@ -26,10 +27,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { goos: linux,   goarch: amd64 }   # x86_64
-          - { goos: linux,   goarch: "386" }    # x86
-          - { goos: linux,   goarch: arm64 }   # arm 64
-          - { goos: linux,   goarch: arm }     # armv7
+          - { goos: linux,   goarch: amd64 }
+          - { goos: linux,   goarch: "386" }
+          - { goos: linux,   goarch: arm64 }
+          - { goos: linux,   goarch: arm }
           - { goos: darwin,  goarch: amd64 }
           - { goos: darwin,  goarch: arm64 }
           - { goos: windows, goarch: amd64 }
@@ -59,7 +60,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # ---------- 2) Docker 镜像（x86 + arm），导出为 tar.gz ----------
+  # ---------- 2) 服务端：Docker 镜像（x86 + arm） ----------
   docker:
     name: docker linux/${{ matrix.arch }}
     runs-on: ubuntu-latest
@@ -69,7 +70,7 @@ jobs:
         arch: [ amd64, arm64 ]
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3      # 支持在 amd64 runner 上构建 arm64
+      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - name: Build & save image (linux/${{ matrix.arch }})
         env:
@@ -89,10 +90,49 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # ---------- 3) 汇总并发布到 Releases（每个文件都作为资产） ----------
+  # ---------- 3) 客户端：Android APK（arm + x86），域名/公钥由 Secrets 注入 ----------
+  android:
+    name: android apk (arm+x86)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Install platform / NDK / CMake
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1"
+      - uses: gradle/actions/setup-gradle@v3
+      - name: Build APKs (arm + x86) with injected domain + pubkey
+        env:
+          SERVER_DOMAIN: ${{ secrets.SERVER_DOMAIN }}
+          SERVER_PUBKEY: ${{ secrets.SERVER_PUBKEY }}
+        run: |
+          set -e
+          chmod +x ./gradlew
+          echo "注入域名: ${SERVER_DOMAIN:-<空>}  公钥: $( [ -n "$SERVER_PUBKEY" ] && echo 已配置 || echo '<空>')"
+          ./gradlew --no-daemon assembleDebug \
+            -Pbbcast.serverDomain="$SERVER_DOMAIN" \
+            -Pbbcast.serverPubKey="$SERVER_PUBKEY" --stacktrace
+          mkdir -p out
+          find app/build/outputs/apk -name '*.apk' -exec cp {} out/ \;
+          echo "产物："; ls -lh out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: android-client/out/*.apk
+          if-no-files-found: error
+
+  # ---------- 4) 汇总发布：每个文件都作为资产 ----------
   release:
     name: publish release
-    needs: [ binaries, docker ]
+    needs: [ binaries, docker, android ]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
