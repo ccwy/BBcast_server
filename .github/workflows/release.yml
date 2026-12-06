@@ -103,11 +103,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
-      - name: Install platform / NDK / CMake
+      - name: Set up Android SDK (use runner pre-installed)
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1"
+          set -e
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK"
+          SDKM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
+          if [ -z "$SDKM" ]; then echo "sdkmanager not found under $SDK"; ls -la "$SDK" || true; exit 1; fi
+          echo "sdkmanager=$SDKM"
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          "$SDKM" "platform-tools" "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1" 2>&1 | tail -25
+          echo "sdk.dir=$SDK" > local.properties
       - uses: gradle/actions/setup-gradle@v3
       - name: Build APKs (arm + x86) with injected domain + pubkey
         env:
