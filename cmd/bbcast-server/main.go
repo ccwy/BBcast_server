@@ -70,37 +70,23 @@ func main() {
 		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Web: web, Agent: agentSrv,
 	}
 
-	errCh := make(chan error, 2)
-	started := false
-
-	if cfg.HTTPAddr != "" {
-		started = true
-		httpSrv := &http.Server{Addr: cfg.HTTPAddr, Handler: srv}
+	errCh := make(chan error, 1)
+	httpSrv := &http.Server{Addr: cfg.Addr, Handler: srv}
+	if cfg.TLS {
+		httpSrv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{p.TLS}, MinVersion: tls.VersionTLS12}
 		go func() {
-			log.Printf("HTTP 监听 %s", cfg.HTTPAddr)
+			log.Printf("统一端口(HTTPS/WSS) 监听 %s —— 网页控制台 + 设备 Agent 复用同一端口", cfg.Addr)
+			if err := httpSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+				errCh <- err
+			}
+		}()
+	} else {
+		go func() {
+			log.Printf("统一端口(HTTP/WS) 监听 %s —— 网页控制台 + 设备 Agent 复用同一端口（明文，适合反代/沙箱预览）", cfg.Addr)
 			if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				errCh <- err
 			}
 		}()
-	}
-
-	if cfg.HTTPSAddr != "" {
-		started = true
-		httpsSrv := &http.Server{
-			Addr:      cfg.HTTPSAddr,
-			Handler:   srv,
-			TLSConfig: &tls.Config{Certificates: []tls.Certificate{p.TLS}, MinVersion: tls.VersionTLS12},
-		}
-		go func() {
-			log.Printf("HTTPS 监听 %s", cfg.HTTPSAddr)
-			if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
-				errCh <- err
-			}
-		}()
-	}
-
-	if !started {
-		log.Fatal("HTTP 与 HTTPS 监听都为空，无服务可启动")
 	}
 
 	stop := make(chan os.Signal, 1)

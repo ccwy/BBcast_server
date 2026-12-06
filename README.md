@@ -120,16 +120,15 @@ go build -o bbcast-server ./cmd/bbcast-server
 # 运行（首次启动务必看控制台输出）
 ./bbcast-server \
   -data ./data \
-  -http 127.0.0.1:8080 \
-  -https 0.0.0.0:8443 \
+  -addr 0.0.0.0:8443 \
   -admin-user admin \
   -admin-pass '改成你的强密码'
 ```
 
 启动后：
 - 控制台会打印 **`CA SHA-256 指纹: XX:XX:...`**（客户端固定 CA 用，务必记录/核对）。
-- 若 `-admin-pass` 留空，会**随机生成管理员密码并只打印一次**，请立即保存。
-- 浏览器打开 `http://<ip>:8080/`（或 `https://<ip>:8443/`，自签证书需先信任 CA）→ 进入登录页。
+- 若 `-admin-pass` 留空且库中无账号，首次访问会自动跳转 **`/setup` 首次使用向导**设置管理员账号密码。
+- 浏览器打开 `https://<ip>:8443/`（自签证书需先信任 CA）→ 进入登录页。**网页控制台与设备 Agent 复用同一个 `-addr` 端口。**
 
 ### 5.2 用 Docker 运行
 
@@ -144,7 +143,7 @@ docker run -d --name bbcast \
   -e TZ=Asia/Shanghai \
   bbcast-server \
   -data /data -webassets /app/webassets \
-  -https 0.0.0.0:8443 -http "" \
+  -addr 0.0.0.0:8443 \
   -admin-user admin -admin-pass '改成你的强密码'
 ```
 
@@ -153,7 +152,7 @@ docker run -d --name bbcast \
 docker buildx build --platform linux/amd64,linux/arm64 -t your/bbcast-server:latest --push .
 ```
 
-默认容器只开 TLS `:8443`（`-http ""` 关闭明文）。若要放在反向代理（Caddy/Traefik）后面用明文回源，可加 `-http 0.0.0.0:8080`。
+容器只用**单个端口 `:8443`**（TLS）同时提供网页控制台与设备 Agent。若要放在反向代理/沙箱预览后面用明文回源，改为 `-addr 0.0.0.0:<port> -tls=false`。
 
 > 部署建议：生产用可信证书或反代终止 TLS；`-data` 一定用持久卷；管理员密码用强口令。
 
@@ -166,8 +165,8 @@ docker buildx build --platform linux/amd64,linux/arm64 -t your/bbcast-server:lat
 | flag | 默认值 | 说明 |
 |---|---|---|
 | `-data` | `./data` | 数据目录：CA/证书、JSON 存储、制品都在这里 |
-| `-https` | `0.0.0.0:8443` | TLS 监听地址（自签 CA，TLS ≥ 1.2）；空串=关闭 |
-| `-http` | `127.0.0.1:8080` | 明文监听地址；空串=关闭。两个都空则拒绝启动 |
+| `-addr` | `0.0.0.0:8443` | **统一监听地址**：网页控制台与设备 Agent 复用同一端口 |
+| `-tls` | `true` | 在 `-addr` 端口启用 TLS（自签 CA）；`false` 为明文，适合反代/沙箱预览 |
 | `-admin-user` | `admin` | 首次启动创建的管理员用户名 |
 | `-admin-pass` | 空 | 管理员密码；空则首次随机生成并打印一次 |
 | `-webassets` | `webassets` | 前端静态资源目录 |

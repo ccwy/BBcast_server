@@ -26,8 +26,8 @@ COPY webassets /app/webassets
 USER bbcast
 # 数据目录（CA、JSON 存储、制品仓库）建议挂卷持久化
 VOLUME ["/data"]
-EXPOSE 8443 8080
+EXPOSE 8443
 ENTRYPOINT ["/app/bbcast-server"]
-# 默认只开 TLS(:8443)，数据落 /data，静态资源在 /app/webassets。
-# 也可覆盖，例如加 -http 0.0.0.0:8080 在反代后提供明文入口。
-CMD ["-data","/data","-webassets","/app/webassets","-https","0.0.0.0:8443","-http",""]
+# 单端口 :8443 同时提供网页控制台(HTTPS)与设备Agent(WSS)。数据落 /data，静态资源在 /app/webassets。
+# 放在反向代理/沙箱预览后面时，可改用 -addr 0.0.0.0:PORT -tls false 走明文回源。
+CMD ["-data","/data","-webassets","/app/webassets","-addr","0.0.0.0:8443","-tls","true"]
