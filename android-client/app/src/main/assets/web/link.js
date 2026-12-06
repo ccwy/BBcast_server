@@ -11,7 +11,7 @@ export function connect(onState, onStatus, onEvent) {
   function open() {
     clearTimeout(timer);
     // lang：电视按网页的语言生成推过来的状态文字
-    ws = new WebSocket(`ws://${location.host}/ws?${tokenQuery()}&lang=${LANG}`);
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?${tokenQuery()}&lang=${LANG}`);
     ws.onopen = () => { delay = 1000; onStatus(true); };
     ws.onmessage = e => {
       const msg = JSON.parse(e.data);
