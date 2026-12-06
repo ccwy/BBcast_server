@@ -56,6 +56,7 @@ class AgentService : Service() {
     private fun connect() {
         if (!ServerConfig.isConfigured(this)) {
             startError = "尚未入网：请先在“接入电视”里输入入网码"
+            connected = false
             Diag.result("Agent", startError!!)
             return
         }
@@ -67,6 +68,7 @@ class AgentService : Service() {
                 override fun onOpen() {
                     backoffMs = 1000L
                     startError = null
+                    connected = true
                     Diag.result("Agent", "已连接中心服务端")
                 }
 
@@ -83,6 +85,7 @@ class AgentService : Service() {
                 }
 
                 override fun onClosed(reason: String) {
+                    connected = false
                     Diag.log("Agent 连接断开：$reason")
                     scheduleReconnect()
                 }
@@ -154,6 +157,9 @@ class AgentService : Service() {
 
         /** 连接/启动失败原因，主界面据此显示 */
         @Volatile var startError: String? = null
+
+        /** 是否已连上中心服务端（供主界面显示） */
+        @Volatile var connected: Boolean = false
 
         /** 正在用 ADB 恢复无障碍时为 true，主界面这段时间不显示“无障碍已关闭” */
         @Volatile var restoringAccessibility = false

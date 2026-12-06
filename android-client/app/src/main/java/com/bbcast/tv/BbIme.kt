@@ -118,7 +118,9 @@ class BbIme : InputMethodService() {
         keyboard.chinese = chinesePreferred && !englishOnly(info)
         showCandidates()
         // 扫键盘上的二维码进来，网页默认停在“输入”
-        keyboard.setQr("http://${Net.ip()}:${Net.PORT}/#k=${Auth.pairingKey()}&p=input")
+        // 集中式客户端：电视键盘二维码指向服务端控制台（不再用局域网配对）；未内置域名则不显示
+        val qrUrl = ServerConfig.baseUrl(this)
+        if (qrUrl.isNotEmpty()) keyboard.setQr(qrUrl)
     }
 
     /** 回车键的文字跟着输入框类型变；应用自己指定的文字原样用 */
