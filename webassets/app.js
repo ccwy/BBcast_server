@@ -942,11 +942,18 @@ function liveStart() {
   liveFpsTag.textContent = liveFps + ' fps';
   livePlaceholder.querySelector('span').textContent = t('live_loading');
   ws.send({ type: 'screen', op: 'start', fps: liveFps });
+  window.__liveHint && clearTimeout(window.__liveHint);
+  window.__liveHint = setTimeout(function () {
+    if (livePlaying && liveFrames === 0) {
+      liveInfo.textContent = '未收到画面：请先在设备上点“开启屏幕共享”完成授权';
+    }
+  }, 8000);
   $('#livePlay').querySelector('use').setAttribute('href', '#i-xc');
 }
 
 function liveStop() {
   if (!ws) return;
+  window.__liveHint && clearTimeout(window.__liveHint);
   livePlaying = false;
   ws.send({ type: 'screen', op: 'stop' });
   liveBadge.classList.add('paused');

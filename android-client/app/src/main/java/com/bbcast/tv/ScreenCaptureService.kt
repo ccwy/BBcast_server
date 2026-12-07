@@ -117,7 +117,8 @@ class ScreenCaptureService : Service() {
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // 每 1s 一个关键帧，晚来的浏览器很快能起播
-            setInteger("repeat-previous-frame-if-needed", 1)
+            // 关键：静止画面时也让编码器按目标帧率重复上一帧，保证持续有帧输出（否则 VirtualDisplay 无变化时 0 帧 → 无上行）
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, (1_000_000L / fps))
         }
 
         val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -149,8 +150,23 @@ class ScreenCaptureService : Service() {
     private fun drainLoop(enc: MediaCodec) {
         val bi = MediaCodec.BufferInfo()
         var formatReady = false
+        var wasStreaming = false
+        var produced = 0L
+        var sent = 0L
         while (!stopped) {
             try {
+                // 推流开关切换时请求关键帧（新观看者需要 IDR 才能起播）
+                if (ScreenStreamer.streaming != wasStreaming) {
+                    wasStreaming = ScreenStreamer.streaming
+                    if (wasStreaming) {
+                        try {
+                            val p = android.os.Bundle()
+                            p.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                            enc.setParameters(p)
+                        } catch (_: Exception) {}
+                        Diag.log("开始推流：已请求关键帧")
+                    }
+                }
                 if (!formatReady) {
                     val idx = enc.dequeueOutputBuffer(bi, 10_000)
                     if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -182,10 +198,13 @@ class ScreenCaptureService : Service() {
                         val bytes = ByteArray(bi.size)
                         buf.get(bytes)
                         val key = (bi.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                        produced++
                         if (ScreenStreamer.streaming) {
                             val payload = if (key && spsPps != null) spsPps!! + bytes else bytes
                             ScreenStreamer.emit(Base64.encodeToString(payload, Base64.NO_WRAP), key)
+                            sent++
                         }
+                        if (produced % 100L == 1L) Diag.log("编码帧 produced=$produced sent=$sent key=$key size=${bytes.size}")
                     }
                     enc.releaseOutputBuffer(idx, false)
                 }
