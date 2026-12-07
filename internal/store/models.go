@@ -66,11 +66,14 @@ type PushRecord struct {
 }
 
 const (
-	PushPending   = "PENDING"
-	PushConfirm   = "CONFIRMING"
-	PushQueued    = "QUEUED"
-	PushUploaded  = "UPLOADED"
-	PushInstalled = "INSTALLED"
-	PushFailed    = "FAILED"
-	PushCanceled  = "CANCELED"
+	PushPending    = "PENDING"
+	PushConfirm    = "CONFIRMING"
+	PushQueued     = "QUEUED"
+	PushUploaded   = "UPLOADED"
+	PushDownloading = "DOWNLOADING"
+	PushDownloaded  = "DOWNLOADED"
+	PushInstalling  = "INSTALLING"
+	PushInstalled  = "INSTALLED"
+	PushFailed     = "FAILED"
+	PushCanceled   = "CANCELED"
 )

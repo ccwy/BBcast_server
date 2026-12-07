@@ -124,6 +124,26 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				reason = r
 			}
 			d.Resolve(m.ReqID, hub.Result{OK: okv, Data: m.Data, Reason: reason})
+		case "push_status":
+			var ps struct {
+				PushID string `json:"pushId"`
+				Status string `json:"status"`
+				Reason string `json:"reason"`
+			}
+			if len(m.Data) > 0 {
+				json.Unmarshal(m.Data, &ps)
+			}
+			if ps.PushID != "" {
+				s.St.UpdatePush(ps.PushID, func(p *store.PushRecord) {
+					p.Status = ps.Status
+					if ps.Reason != "" {
+						p.Note = ps.Reason
+					}
+				})
+				s.St.Audit("push.status", map[string]any{
+					"pushId": ps.PushID, "status": ps.Status, "deviceId": dev.ID,
+				})
+			}
 		}
 	}
 }

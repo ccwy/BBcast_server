@@ -35,7 +35,7 @@ class AgentClient(
     interface Listener {
         fun onOpen()
         fun onCommand(op: String, args: JSONObject, reqId: String)
-        fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String)
+        fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String)
         fun onClosed(reason: String)
     }
 
@@ -114,6 +114,7 @@ class AgentClient(
                 o.optString("sha256"),
                 o.optLong("size"),
                 o.optString("name"),
+                o.optString("pushId", ""),
             )
         }
     }
@@ -128,6 +129,12 @@ class AgentClient(
 
     fun sendResult(reqId: String, ok: Boolean, data: JSONObject) {
         ws?.send(JSONObject().put("t", "res").put("reqId", reqId).put("ok", ok).put("data", data).toString())
+    }
+
+    fun sendPushStatus(pushId: String, status: String, reason: String? = null) {
+        val data = JSONObject().put("pushId", pushId).put("status", status)
+        if (reason != null) data.put("reason", reason)
+        ws?.send(JSONObject().put("t", "push_status").put("data", data).toString())
     }
 
     fun sign(bytes: ByteArray): ByteArray {

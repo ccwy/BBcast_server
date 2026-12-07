@@ -249,8 +249,8 @@ object Pushes {
     }
 
     /** 中心化模式：ArtifactPuller 下载并校验完一个制品后调用，建记录并安装 */
-    fun acceptDownloaded(name: String, from: String, src: File): Msg? {
-        val id = UUID.randomUUID().toString()
+    fun acceptDownloaded(id: String, name: String, from: String, src: File): Msg? {
+        val pushId = id
         val p = Push(id, name, src.length(), from, System.currentTimeMillis(), Status.QUEUED, Msg(R.string.push_queued), token = "")
         synchronized(this) {
             list.add(0, p)

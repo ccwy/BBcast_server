@@ -121,9 +121,9 @@ class AgentService : Service() {
                     }
                 }
 
-                override fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String) {
+                override fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String) {
                     val c2 = client ?: return
-                    ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name)
+                    ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId)
                 }
 
                 override fun onClosed(reason: String) {

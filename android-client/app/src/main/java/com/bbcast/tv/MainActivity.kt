@@ -3,9 +3,11 @@ package com.bbcast.tv
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
@@ -19,7 +21,7 @@ import android.widget.TextView
  * 由 CommandRouter 在本地执行。
  *
  * 注意：本界面**不再内置任何 HTTP 服务**（没有端口 6688、没有局域网配对二维码），
- * 只负责显示「与中心服务端的连接状态」，并提供“接入 / 重新入网”的入口。
+ * 只负责显示「与中心服务端的连接状态」和「本机权限状态」，并提供"接入 / 重新入网"的入口。
  */
 class MainActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
@@ -27,6 +29,7 @@ class MainActivity : Activity() {
     private lateinit var domainView: TextView
     private lateinit var statusView: TextView
     private lateinit var deviceView: TextView
+    private lateinit var permContainer: LinearLayout
     private val main = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -80,6 +83,21 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, dp(28))
         }
         root.addView(deviceView)
+
+        // 权限状态区域
+        root.addView(TextView(this).apply {
+            text = "权限状态"
+            textSize = 14f
+            setTextColor(Color.parseColor("#8E8E93"))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(8))
+        })
+        permContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(28))
+        }
+        root.addView(permContainer)
 
         root.addView(Button(this).apply {
             text = "接入 / 重新入网"
@@ -136,5 +154,61 @@ class MainActivity : Activity() {
                 }
             }
         }
+
+        renderPermissions()
+    }
+
+    /** 渲染权限状态：已开启的显示绿色文字，缺少的显示可点击按钮直接跳设置页 */
+    private fun renderPermissions() {
+        permContainer.removeAllViews()
+        val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
+
+        // 安装权限
+        val canInstall = packageManager.canRequestPackageInstalls()
+        if (canInstall) {
+            permContainer.addView(permText("✓ 安装权限：已开启", Color.parseColor("#32D74B")))
+        } else {
+            permContainer.addView(permButton("✗ 安装权限：未开启（点击开启）", Color.parseColor("#FF453A")) {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            })
+        }
+
+        // 无障碍服务
+        val a11yOn = Setup.accessibilityOn(this)
+        if (a11yOn) {
+            permContainer.addView(permText("✓ 无障碍服务：已开启", Color.parseColor("#32D74B")))
+        } else {
+            permContainer.addView(permButton("✗ 无障碍服务：未开启（点击开启）", Color.parseColor("#FF9F0A")) {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            })
+        }
+
+        // 输入法
+        val imeIsOurs = Setup.imeIsOurs(this)
+        if (imeIsOurs) {
+            permContainer.addView(permText("✓ 输入法：已设为默认", Color.parseColor("#32D74B")))
+        } else {
+            permContainer.addView(permButton("✗ 输入法：未设为默认（点击设置）", Color.parseColor("#FF9F0A")) {
+                startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+            })
+        }
+    }
+
+    private fun permText(text: String, color: Int): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(color)
+        gravity = Gravity.CENTER
+        setPadding(0, resources.displayMetrics.density.toInt() * 3, 0, resources.displayMetrics.density.toInt() * 3)
+    }
+
+    private fun permButton(text: String, color: Int, onClick: () -> Unit): Button = Button(this).apply {
+        this.text = text
+        textSize = 12f
+        setTextColor(color)
+        setOnClickListener { onClick() }
+        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = resources.displayMetrics.density.toInt() * 4
+        layoutParams = lp
     }
 }
