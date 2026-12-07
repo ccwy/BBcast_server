@@ -258,8 +258,15 @@
   .live-pad .pad .u, .live-pad .pad .d { width: 64px; height: 60px; }
   .live-pad .pad .l, .live-pad .pad .r { width: 60px; height: 64px; }
   .live-keys { display: grid; grid-template-columns: repeat(3,1fr); gap: 10px; max-width: 200px; }
-  .desk #p-live.on { display: grid; grid-template-columns: minmax(0,1fr) 280px; gap: 36px; align-items: start; }
-  .desk .live-area { max-width: 800px; }
+  .desk #p-live.on { display: block; }
+  .desk .live-area { max-width: none; width: 100%; }
+  .live-area .fps-sel.fps-vert { position: absolute; right: 10px; top: 44px; display: flex; flex-direction: column; gap: 4px; background: rgba(0,0,0,.5); border-radius: 10px; padding: 4px; }
+  .live-area .fps-sel.fps-vert button { min-width: 40px; min-height: 28px; padding: 2px 8px; font-size: 12px; font-weight: 600; color: var(--ink2); border-radius: 6px; background: rgba(255,255,255,.08); }
+  .live-area .fps-sel.fps-vert button[aria-selected=true] { background: #636366; color: #fff; }
+  .live-area .live-navbar { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; gap: 26px; background: rgba(0,0,0,.5); border-radius: 14px; padding: 6px 20px; pointer-events: none; }
+  .live-area .live-navbar button { pointer-events: auto; background: transparent; color: #fff; width: 44px; height: 40px; display: grid; place-items: center; border-radius: 8px; }
+  .live-area .live-navbar button:active { background: rgba(255,255,255,.15); }
+  .live-area .live-navbar .ic { width: 22px; height: 22px; }
 
   .desk .tpad { flex: none; min-height: 0; height: 260px; cursor: crosshair; }
 </style>
@@ -401,29 +408,20 @@
         <canvas id="liveCanvas" hidden></canvas>
         <div class="badge paused" id="liveBadge" hidden><span class="dot"></span><span data-i18n="live_live">实时</span></div>
         <div class="fps-tag" id="liveFpsTag" hidden>24 fps</div>
-      </div>
-      <div class="live-ctrl">
-        <button class="play-btn" id="livePlay"><svg class="ic"><use href="#i-remote"/></svg></button>
-        <div class="fps-sel" id="fpsSel">
+        <div class="fps-sel fps-vert" id="fpsSel">
           <button data-fps="15">15</button>
           <button data-fps="24" aria-selected="true">24</button>
           <button data-fps="30">30</button>
         </div>
-        <span class="info" id="liveInfo"></span>
+        <div class="live-navbar" id="liveNavbar">
+          <button data-key="BACK" title="返回"><svg class="ic"><use href="#i-back"/></svg></button>
+          <button data-key="HOME" title="主页"><svg class="ic"><use href="#i-home"/></svg></button>
+          <button data-key="RECENTS" title="最近任务"><svg class="ic"><use href="#i-menu"/></svg></button>
+        </div>
       </div>
-      <div class="live-pad">
-        <div class="pad" id="livePad">
-          <button class="u" data-key="UP"><svg class="ic"><use href="#i-up"/></svg></button>
-          <button class="d" data-key="DOWN"><svg class="ic"><use href="#i-down"/></svg></button>
-          <button class="l" data-key="LEFT"><svg class="ic"><use href="#i-left"/></svg></button>
-          <button class="r" data-key="RIGHT"><svg class="ic"><use href="#i-right"/></svg></button>
-          <button class="ok" data-key="OK">OK</button>
-        </div>
-        <div class="live-keys">
-          <button class="rk" data-key="BACK"><svg class="ic"><use href="#i-back"/></svg></button>
-          <button class="rk" data-key="HOME"><svg class="ic"><use href="#i-home"/></svg></button>
-          <button class="rk" data-key="MENU"><svg class="ic"><use href="#i-menu"/></svg></button>
-        </div>
+      <div class="live-ctrl">
+        <button class="play-btn" id="livePlay"><svg class="ic"><use href="#i-remote"/></svg></button>
+        <span class="info" id="liveInfo"></span>
       </div>
       <p class="note" data-i18n="live_note">实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。版权保护内容可能显示黑屏。</p>
     </section>

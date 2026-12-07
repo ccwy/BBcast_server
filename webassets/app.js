@@ -1046,21 +1046,8 @@ $('#fpsSel').querySelectorAll('button').forEach(b => {
   };
 });
 
-// 实时页方向键和功能键
-for (const b of $('#livePad').querySelectorAll('[data-key]')) {
-  const k = b.dataset.key;
-  if (!holdable.has(k)) { b.onclick = () => key(k); continue; }
-  let delay, repeat;
-  const stop = () => { clearTimeout(delay); clearInterval(repeat); };
-  b.addEventListener('pointerdown', e => {
-    e.preventDefault();
-    key(k);
-    delay = setTimeout(() => repeat = setInterval(() => key(k, true), 120), 400);
-  });
-  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, stop);
-  b.addEventListener('click', e => { if (e.detail === 0) key(k); });
-}
-for (const b of $('#p-live').querySelectorAll('.live-keys [data-key]')) {
+// 直播画面底部三个虚拟导航键（返回/主页/最近任务）→ 发送按键
+for (const b of $('#liveNavbar').querySelectorAll('[data-key]')) {
   b.onclick = () => key(b.dataset.key);
 }
 

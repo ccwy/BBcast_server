@@ -24,6 +24,7 @@ enum class Key(val code: Int, val ircc: String?, val label: Int) {
     BACK(KeyEvent.KEYCODE_BACK, "Return", R.string.k_back),
     HOME(KeyEvent.KEYCODE_HOME, "Home", R.string.k_home),
     MENU(KeyEvent.KEYCODE_MENU, "Options", R.string.k_menu),
+    RECENTS(KeyEvent.KEYCODE_APP_SWITCH, null, R.string.k_recents),
     // 待机：标准模式用无障碍的锁屏动作（系统让屏幕休眠），增强模式发 SLEEP 键 / 索尼的 PowerOff
     POWER(KeyEvent.KEYCODE_SLEEP, "PowerOff", R.string.k_power),
     VOL_UP(KeyEvent.KEYCODE_VOLUME_UP, "VolumeUp", R.string.k_vol_up),
@@ -46,7 +47,7 @@ object Keys {
         fun a11y() = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
         fun ime() = (BbIme.instance ?: throw KeyFailed(Msg(R.string.ime_not_current))).sendKey(key.code).let { Lang.log(it) }
         return when (key) {
-            Key.BACK, Key.HOME -> a11y().globalAction(key)
+            Key.BACK, Key.HOME, Key.RECENTS -> a11y().globalAction(key)
             Key.VOL_UP, Key.VOL_DOWN, Key.MUTE, Key.SETTINGS -> system(ctx, key)
             Key.DEL, Key.ENTER -> ime()
             else -> when {

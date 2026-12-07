@@ -1,6 +1,8 @@
 package com.bbcast.tv
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -27,6 +29,7 @@ class MainActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
     private val MP_REQ = 1001
+    private val MIC_REQ = 1002
     private lateinit var domainView: TextView
     private lateinit var statusView: TextView
     private lateinit var deviceView: TextView
@@ -146,6 +149,11 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == MIC_REQ) render()
+    }
+
     private fun render() {
         val domain = BuildConfig.SERVER_DOMAIN.trim()
         domainView.text = if (domain.isEmpty()) "服务端域名：未内置" else "服务端：$domain"
@@ -214,6 +222,16 @@ class MainActivity : Activity() {
         } else {
             permContainer.addView(permButton("✗ 输入法：未设为默认（点击设置）", Color.parseColor("#FF9F0A")) {
                 startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+            })
+        }
+
+        // 麦克风（声音采集）
+        val micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micOk) {
+            permContainer.addView(permText("✓ 麦克风：已授权", Color.parseColor("#32D74B")))
+        } else {
+            permContainer.addView(permButton("✗ 麦克风：未授权（点击授权）", Color.parseColor("#FF9F0A")) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQ)
             })
         }
     }

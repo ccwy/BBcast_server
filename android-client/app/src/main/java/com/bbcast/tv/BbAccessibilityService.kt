@@ -115,6 +115,7 @@ class BbAccessibilityService : AccessibilityService() {
         val action = when (key) {
             Key.BACK -> GLOBAL_ACTION_BACK
             Key.HOME -> GLOBAL_ACTION_HOME
+            Key.RECENTS -> GLOBAL_ACTION_RECENTS
             Key.POWER -> GLOBAL_ACTION_LOCK_SCREEN
             else -> {
                 if (Build.VERSION.SDK_INT < 33) throw KeyFailed(Msg(R.string.key_needs_a13, key.name))
