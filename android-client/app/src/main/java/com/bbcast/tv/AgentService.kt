@@ -90,7 +90,7 @@ class AgentService : Service() {
                 Diag.result("Agent", "自动入网成功 deviceId=$did")
             }
         } catch (e: Exception) {
-            startError = "入网失败：${e.message}"
+            startError = "入网失败：${e.javaClass.simpleName} ${e.message ?: ""}"
             Diag.result("Agent", startError!!)
         }
     }

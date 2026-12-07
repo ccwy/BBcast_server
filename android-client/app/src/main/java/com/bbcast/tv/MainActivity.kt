@@ -116,29 +116,24 @@ class MainActivity : Activity() {
 
     private fun render() {
         val domain = BuildConfig.SERVER_DOMAIN.trim()
-        domainView.text =
-            if (domain.isEmpty()) "服务端域名：未内置（请在入网页手动填写）"
-            else "服务端：$domain"
+        domainView.text = if (domain.isEmpty()) "服务端域名：未内置" else "服务端：$domain"
 
         val configured = ServerConfig.isConfigured(this)
+        val err = AgentService.startError
         when {
-            !configured -> {
-                statusView.text = "● 未接入"
-                statusView.setTextColor(Color.parseColor("#FF9F0A"))
-                deviceView.text = "请点“接入 / 重新入网”，输入服务端控制台生成的一次性入网码"
-            }
             AgentService.connected -> {
                 statusView.text = "● 已连接服务端"
                 statusView.setTextColor(Color.parseColor("#32D74B"))
                 deviceView.text = "设备ID：${ServerConfig.deviceId(this)}"
             }
             else -> {
-                statusView.text = "○ 未连接"
+                statusView.text = if (configured) "○ 未连接" else "● 未接入"
                 statusView.setTextColor(Color.parseColor("#FF9F0A"))
-                val err = AgentService.startError
-                deviceView.text =
-                    if (err != null) "原因：$err"
-                    else "正在连接…（设备ID：${ServerConfig.deviceId(this)}）"
+                deviceView.text = when {
+                    err != null -> "原因：$err"
+                    !configured -> "正在自动入网…（长时间未连接请检查网络/域名）"
+                    else -> "正在连接…（设备ID：${ServerConfig.deviceId(this)}）"
+                }
             }
         }
     }
