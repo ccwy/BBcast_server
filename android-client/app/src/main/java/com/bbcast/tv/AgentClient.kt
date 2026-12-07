@@ -35,6 +35,7 @@ class AgentClient(
     interface Listener {
         fun onOpen()
         fun onCommand(op: String, args: JSONObject, reqId: String)
+        fun onMouse(op: String, dx: Int, dy: Int)
         fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String)
         fun onClosed(reason: String)
     }
@@ -108,6 +109,11 @@ class AgentClient(
                 o.optJSONObject("args") ?: JSONObject(),
                 o.optString("reqId"),
             )
+            "mouse" -> listener.onMouse(
+                o.optString("op"),
+                o.optInt("dx"),
+                o.optInt("dy"),
+            )
             "artifact" -> listener.onArtifact(
                 o.getString("artifactId"),
                 o.optString("url", "/dl/${o.getString("artifactId")}"),
@@ -140,6 +146,24 @@ class AgentClient(
     fun sendScreenFrame(jpegBase64: String) {
         val data = JSONObject().put("jpegBase64", jpegBase64)
         ws?.send(JSONObject().put("t", "screen_frame").put("data", data).toString())
+    }
+
+    /** 视频方案：发送一帧 H.264（Base64, Annex-B），key=是否关键帧 */
+    fun sendScreenFrameVideo(h264Base64: String, key: Boolean) {
+        val data = JSONObject().put("h264", h264Base64).put("key", key)
+        ws?.send(JSONObject().put("t", "screen_frame").put("data", data).toString())
+    }
+
+    /** 视频方案：编码配置（codec 字符串 + SPS/PPS 的 Base64） */
+    fun sendScreenConfig(codec: String, spsPpsBase64: String) {
+        val data = JSONObject().put("codec", codec).put("spsPps", spsPpsBase64)
+        ws?.send(JSONObject().put("t", "screen_config").put("data", data).toString())
+    }
+
+    /** 音频：一帧 PCM16 Base64（单声道） */
+    fun sendAudio(pcmBase64: String, sampleRate: Int) {
+        val data = JSONObject().put("pcm", pcmBase64).put("sr", sampleRate)
+        ws?.send(JSONObject().put("t", "audio").put("data", data).toString())
     }
 
     fun sign(bytes: ByteArray): ByteArray {

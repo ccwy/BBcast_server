@@ -1,0 +1,64 @@
+name: build-apk
+
+# 触发：push 到 feat/remote-touch 分支即出包；也可手动 workflow_dispatch 覆盖 domain/pubkey。
+on:
+  push:
+    branches: [ feat/remote-touch ]
+  workflow_dispatch:
+    inputs:
+      server_domain:
+        description: 'SERVER_DOMAIN（留空用内嵌默认）'
+        required: false
+        default: ''
+      server_pubkey:
+        description: 'SERVER_PUBKEY base64（留空用内嵌默认）'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  SERVER_DOMAIN: "${{ github.event.inputs.server_domain || 'https://222ghoqa-18080.devbridge-s2.hwtunnel.com' }}"
+  SERVER_PUBKEY: "${{ github.event.inputs.server_pubkey || 'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJuakNDQVVTZ0F3SUJBZ0lRZHFOeVArQXNiSnpJWXRrUFlsa1kyVEFLQmdncWhrak9QUVFEQWpBdk1SQXcKRGdZRFZRUUtFd2RDUWlCRFlYTjBNUnN3R1FZRFZRUURFeEpDUWlCRFlYTjBJRU5sYm5SeVlXd2dRMEV3SGhjTgpNall4TWpBM01EazBOVEEzV2hjTk16WXhNakEzTVRBME5UQTNXakF2TVJBd0RnWURWUVFLRXdkQ1FpQkRZWE4wCk1Sc3dHUVlEVlFRREV4SkNRaUJEWVhOMElFTmxiblJ5WVd3Z1EwRXdXVEFUQmdjcWhrak9QUUlCQmdncWhrak8KUFFNQkJ3TkNBQVJ4OWpldktQYmZXRzRtNUdsbThtTDM3cUJLUU5OZlhBejVXc2ZYVEtuaVo4MHJ1djBzWUp5YQpPWFd4Nm9meERvbjY4MzlwYVlmN0lheXhKOHpMWnVOTG8wSXdRREFPQmdOVkhROEJBZjhFQkFNQ0FZWXdEd1lEClZSMFRBUUgvQkFVd0F3RUIvekFkQmdOVkhRNEVGZ1FVaVEzSkNheUVZUjlqc3VSOTZzb25kQVJrQjVRd0NnWUkKS29aSXpqMEVBd0lEU0FBd1JRSWhBTUNxYTNLYldKS240VVdQOTcwYWQzWkNqWThPU0xMbThLZTE5bExsUGdINwpBaUJRNGNOS3BLakhNT2NmeXFrQmN6NktsWWdaSVJEYm5yZlFLZE5MVEloVEx3PT0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=' }}"
+
+jobs:
+  android:
+    name: android apk (arm+x86)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Android SDK (use runner pre-installed)
+        run: |
+          set -e
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK"
+          SDKM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
+          if [ -z "$SDKM" ]; then echo "sdkmanager not found under $SDK"; ls -la "$SDK" || true; exit 1; fi
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          "$SDKM" "platform-tools" "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1" 2>&1 | tail -20
+          echo "sdk.dir=$SDK" > local.properties
+      - uses: gradle/actions/setup-gradle@v3
+      - name: Build APKs with injected domain + pubkey
+        run: |
+          set -e
+          chmod +x ./gradlew
+          echo "注入域名: ${SERVER_DOMAIN:-<空>}  公钥: $( [ -n "$SERVER_PUBKEY" ] && echo 已配置 || echo '<空>')"
+          ./gradlew --no-daemon assembleDebug \
+            -Pbbcast.serverDomain="$SERVER_DOMAIN" \
+            -Pbbcast.serverPubKey="$SERVER_PUBKEY" --stacktrace
+          mkdir -p out
+          find app/build/outputs/apk -name '*.apk' -exec cp {} out/ \;
+          echo "产物："; ls -lh out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: android-client/out/*.apk
+          if-no-files-found: error

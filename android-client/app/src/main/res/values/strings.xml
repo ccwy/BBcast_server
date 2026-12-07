@@ -145,6 +145,7 @@
     <string name="k_back">Back</string>
     <string name="k_home">Home</string>
     <string name="k_menu">Menu</string>
+    <string name="k_recents">最近任务</string>
     <string name="k_power">Standby</string>
     <string name="k_vol_up">Vol +</string>
     <string name="k_vol_down">Vol −</string>

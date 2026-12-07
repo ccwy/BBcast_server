@@ -62,5 +62,16 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 				"args": args,
 			})
 		}
+		if m["type"] == "touch" && deviceID != "" {
+			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "touch", "args": m})
+		}
+		if m["type"] == "audio" && deviceID != "" {
+			op, _ := m["op"].(string)
+			args := map[string]any{}
+			if src, ok := m["source"]; ok {
+				args["source"] = src
+			}
+			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_" + op, "args": args})
+		}
 	}
 }

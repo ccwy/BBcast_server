@@ -50,6 +50,7 @@ $$('.diag').forEach(a => a.href = '/api/diag?' + tokenQuery());
 
 let devices = [];
 let currentDeviceId = '';
+let deviceOnline = true;
 let devicePollTimer = null;
 // ---------- 设备列表轮询 ----------
 fetchDevices();
@@ -68,6 +69,11 @@ syncTpadHint();
 let page;
 let rmode = 'keys';
 let ws = null;
+// 实时画面状态（提前声明：go() 在初始化阶段就会被调用，若延后声明会触发 TDZ）
+let livePlaying = false;
+let liveFps = 24;
+let liveFrames = 0;
+let liveTimer = 0;
 function go(p) {
   const wasRemote = page === 'remote';
   page = p;
@@ -80,7 +86,7 @@ function go(p) {
   // 电脑版遥控页常驻截屏大图，进来先截一张
   if (p === 'remote' && !lastShot && shotOk()) shoot();
   // 实时画面页：进入时恢复播放，离开时停止
-  if (p === 'live' && livePlaying) liveStart();
+  if (p === 'live' && !livePlaying) liveStart();
   if (p !== 'live' && livePlaying) liveStop();
 }
 $$('[data-page]').forEach(b => b.onclick = () => go(b.dataset.page));
@@ -109,6 +115,9 @@ async function fetchDevices() {
       const online = devices.find(d => d.online);
       currentDeviceId = online ? online.id : (devices[0]?.id || '');
     }
+    const _cd = devices.find(d => d.id === currentDeviceId);
+    deviceOnline = _cd ? !!_cd.online : false;
+    updateLiveBadge();
     renderDevices();
   } catch (e) {
     console.error('fetchDevices error:', e);
@@ -264,10 +273,12 @@ function render() {
 
 ws = connect(
   s => { tv = s; render(); },
-  c => { online = c; render(); if (c && page === 'remote' && rmode === 'touch') ws.send({ type: 'mouse', op: 'open' }); },
+  c => { online = c; render(); if (c && page === 'remote' && rmode === 'touch') ws.send({ type: 'mouse', op: 'open' }); if (c && page === 'live' && !livePlaying) liveStart(); },
   m => {
     if (m.type === 'mouseError') mouseFailed(m.reason);
     if (m.type === 'screen_frame') onScreenFrame(m.data);
+    if (m.type === 'screen_config') onScreenConfig(m.data);
+    if (m.type === 'audio') onAudioFrame(m.data);
   },
 );
 
@@ -837,55 +848,244 @@ window.addEventListener('drop', e => {
   addFiles([...e.dataTransfer.files]);
 });
 
-go(startPage ?? (isDesk() ? 'upload' : 'remote'));
+go(startPage ?? 'live');
 
 // ---------- 实时画面 ----------
-let livePlaying = false;
-let liveFps = 2;
-let liveFrames = 0;
-let liveTimer = 0;
+// livePlaying / liveFps / liveFrames / liveTimer 已在文件前部（go() 之前）统一声明，避免 TDZ
 const liveImg = $('#liveImg');
+const liveCanvas = $('#liveCanvas');
+const liveCtx = (liveCanvas && liveCanvas.getContext) ? liveCanvas.getContext('2d') : null;
 const livePlaceholder = $('#livePlaceholder');
 const liveBadge = $('#liveBadge');
 const liveFpsTag = $('#liveFpsTag');
 const liveInfo = $('#liveInfo');
 
+// 视频：H.264 经 WebCodecs VideoDecoder 解码后画到 canvas
+const hasWebCodecs = ('VideoDecoder' in window);
+let vdec = null, vConfigured = false, vTs = 0;
+let lastKFReq = 0;
+function reqKeyframe() {
+  const now = performance.now();
+  if (now - lastKFReq < 500) return;
+  lastKFReq = now;
+  try { if (ws) ws.send({ type: 'screen', op: 'keyframe' }); } catch (_) {}
+}
+
+function initDecoder() {
+  if (vdec || !hasWebCodecs) return;
+  vdec = new VideoDecoder({
+    output: (frame) => {
+      try {
+        if (liveCanvas) {
+          if (liveCanvas.width !== frame.displayWidth || liveCanvas.height !== frame.displayHeight) {
+            liveCanvas.width = frame.displayWidth;
+            liveCanvas.height = frame.displayHeight;
+          }
+          liveCtx.drawImage(frame, 0, 0);
+        }
+        showLiveSurface();
+      } finally { frame.close(); }
+    },
+    error: (e) => { console.error('VideoDecoder error', e); vConfigured = false; reqKeyframe(); try { vdec.reset(); } catch (_) {} },
+  });
+}
+
+function setBadge(isLive) {
+  if (!liveBadge) return;
+  liveBadge.hidden = false;
+  const txt = liveBadge.querySelector('span:last-child');
+  if (isLive) { liveBadge.classList.remove('paused'); if (txt) txt.textContent = t('live_live') || '实时'; }
+  else { liveBadge.classList.add('paused'); if (txt) txt.textContent = '离线'; }
+}
+function updateLiveBadge() {
+  if (!deviceOnline) setBadge(false); // 客户端掉线 -> 徽标显示“离线”
+}
+// 直播画面鼠标/触摸 → 归一化坐标 → 透传到客户端远程操作（RustDesk 式穿透点击）
+function canvasNorm(clientX, clientY) {
+  if (!liveCanvas) return { x: 0, y: 0 };
+  const rect = liveCanvas.getBoundingClientRect();
+  const cw = liveCanvas.width || 1, ch = liveCanvas.height || 1;
+  const scale = Math.min(rect.width / cw, rect.height / ch);
+  const dispW = cw * scale, dispH = ch * scale;
+  const offX = rect.left + (rect.width - dispW) / 2;
+  const offY = rect.top + (rect.height - dispH) / 2;
+  return {
+    x: Math.min(1, Math.max(0, (clientX - offX) / dispW)),
+    y: Math.min(1, Math.max(0, (clientY - offY) / dispH)),
+  };
+}
+function sendTouch(obj) { try { ws && ws.send(Object.assign({ type: 'touch' }, obj)); } catch (_) {} }
+function showRipple(clientX, clientY) {
+  const area = $('#liveArea'); if (!area) return;
+  const rect = area.getBoundingClientRect();
+  const el = document.createElement('div');
+  el.className = 'live-ripple';
+  el.style.left = (clientX - rect.left) + 'px';
+  el.style.top = (clientY - rect.top) + 'px';
+  area.appendChild(el);
+  setTimeout(() => { el.remove(); }, 430);
+}
+(function setupLiveTouch() {
+  if (!liveCanvas) return;
+  let ptr = null, longTimer = null;
+  const cancelLong = () => { if (longTimer) { clearTimeout(longTimer); longTimer = null; } };
+  liveCanvas.addEventListener('pointerdown', (e) => {
+    if (!livePlaying) return;
+    e.preventDefault();
+    showRipple(e.clientX, e.clientY);
+    const p = canvasNorm(e.clientX, e.clientY);
+    ptr = { x0: p.x, y0: p.y, t0: performance.now(), moved: false, longFired: false };
+    cancelLong();
+    longTimer = setTimeout(() => { if (ptr && !ptr.moved) { ptr.longFired = true; sendTouch({ a: 'long', x: ptr.x0, y: ptr.y0 }); } }, 650);
+    try { liveCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  liveCanvas.addEventListener('pointermove', (e) => {
+    if (!ptr) return;
+    const p = canvasNorm(e.clientX, e.clientY);
+    if (Math.abs(p.x - ptr.x0) > 0.02 || Math.abs(p.y - ptr.y0) > 0.02) { ptr.moved = true; cancelLong(); }
+  });
+  const endHandler = (e) => {
+    if (!ptr) return;
+    cancelLong();
+    const p = canvasNorm(e.clientX, e.clientY);
+    const dt = performance.now() - ptr.t0;
+    if (!ptr.longFired) {
+      if (!ptr.moved && dt < 350) sendTouch({ a: 'tap', x: ptr.x0, y: ptr.y0 });
+      else if (ptr.moved) sendTouch({ a: 'swipe', x: ptr.x0, y: ptr.y0, x2: p.x, y2: p.y, ms: Math.min(600, Math.max(80, dt)) });
+    }
+    ptr = null;
+  };
+  liveCanvas.addEventListener('pointerup', endHandler);
+  liveCanvas.addEventListener('pointercancel', () => { cancelLong(); ptr = null; });
+  liveCanvas.addEventListener('wheel', (e) => {
+    if (!livePlaying) return;
+    e.preventDefault();
+    const p = canvasNorm(e.clientX, e.clientY);
+    sendTouch({ a: 'scroll', x: p.x, y: p.y, dy: e.deltaY });
+  }, { passive: false });
+  if (livePlaceholder) livePlaceholder.onclick = () => { if (!livePlaying) liveStart(); };
+})();
+
+// ---------- 音频：内置声音 / 麦克风（服务端页面控制，WebAudio 播放）----------
+let audioOn = false, audioCtx = null, audioNextTime = 0;
+function ensureAudioCtx() {
+  if (!audioCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) audioCtx = new AC(); }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+function onAudioFrame(data) {
+  if (!data || !data.pcm) return;
+  const ctx = ensureAudioCtx(); if (!ctx) return;
+  let bytes;
+  try { const bin = atob(data.pcm); bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); } catch (_) { return; }
+  const pcm = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
+  const sr = data.sr || 44100;
+  const buf = ctx.createBuffer(1, pcm.length, sr);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
+  const now = ctx.currentTime;
+  if (audioNextTime < now + 0.12) audioNextTime = now + 0.12;
+  try { src.start(audioNextTime); } catch (_) {}
+  audioNextTime += buf.duration;
+}
+function audioSend(op) { try { if (ws) ws.send({ type: 'audio', op: op, source: (($('#audioSrc') || {}).value) || 'mic' }); } catch (_) {} }
+(function setupAudioUI() {
+  const btn = $('#audioBtn'), src = $('#audioSrc');
+  if (btn) btn.onclick = () => {
+    audioOn = !audioOn;
+    if (audioOn) { ensureAudioCtx(); audioSend('start'); } else audioSend('stop');
+    btn.textContent = audioOn ? '🔊 音频：开' : '🔊 音频：关';
+    btn.classList.toggle('on', audioOn);
+  };
+  if (src) src.onchange = () => { if (audioOn) { audioSend('stop'); setTimeout(() => audioSend('start'), 250); } };
+})();
+
+function showLiveSurface() {
+  if (liveCanvas) liveCanvas.hidden = false;
+  liveImg.hidden = true;
+  livePlaceholder.hidden = true;
+  setBadge(true);
+  liveFpsTag.hidden = false;
+  liveFpsTag.textContent = liveFps + ' fps';
+}
+
+function onScreenConfig(cfg) {
+  if (!cfg || !cfg.codec) return;
+  if (!hasWebCodecs) { console.warn('浏览器不支持 WebCodecs，无法播放 H.264 视频'); return; }
+  initDecoder();
+  try {
+    vdec.configure({ codec: cfg.codec, optimizeForLatency: true }); // Annex-B 模式（无 description）
+    vConfigured = true;
+  } catch (e) {
+    console.error('VideoDecoder.configure 失败', e, cfg.codec);
+    vConfigured = false;
+  }
+}
+
 function onScreenFrame(data) {
   if (!livePlaying || !data) return;
   liveFrames++;
+  // 视频帧（H.264）
+  if (data.h264) {
+    if (!hasWebCodecs || !vConfigured || !vdec) return; // 等配置到达
+    const bin = atob(data.h264);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    try {
+      vdec.decode(new EncodedVideoChunk({ type: data.key ? 'key' : 'delta', timestamp: (vTs += 1000), data: bytes }));
+    } catch (e) { console.error('decode 失败', e); reqKeyframe(); }
+    if (liveFrames % 20 === 0) liveInfo.textContent = t('live_frames', liveFrames);
+    return;
+  }
+  // 兼容旧的 JPEG 逐帧（浏览器不支持 WebCodecs 时的回退）
   if (data.jpegBase64) {
     liveImg.src = 'data:image/jpeg;base64,' + data.jpegBase64;
     liveImg.hidden = false;
+    if (liveCanvas) liveCanvas.hidden = true;
     livePlaceholder.hidden = true;
     liveBadge.hidden = false;
     liveBadge.classList.remove('paused');
     liveFpsTag.hidden = false;
     liveFpsTag.textContent = liveFps + ' fps';
-    if (liveFrames % 10 === 0) {
-      liveInfo.textContent = t('live_frames', liveFrames);
-    }
+    if (liveFrames % 10 === 0) liveInfo.textContent = t('live_frames', liveFrames);
   }
 }
 
+function updateLiveToggle(on) {
+  const btn = $('#livePlay'); if (!btn) return;
+  const use = btn.querySelector('use'); if (use) use.setAttribute('href', on ? '#i-xc' : '#i-remote');
+  const lbl = $('#livePlayLabel'); if (lbl) lbl.textContent = on ? '停止实时画面' : '开启实时画面';
+  btn.classList.toggle('on', !!on);
+}
 function liveStart() {
   if (!ws || !currentDeviceId) return;
   livePlaying = true;
   liveFrames = 0;
+  vConfigured = false;
+  try { if (vdec) vdec.reset(); } catch (_) {}
   liveBadge.hidden = false;
   liveBadge.classList.remove('paused');
   liveFpsTag.hidden = false;
   liveFpsTag.textContent = liveFps + ' fps';
   livePlaceholder.querySelector('span').textContent = t('live_loading');
   ws.send({ type: 'screen', op: 'start', fps: liveFps });
-  $('#livePlay').querySelector('use').setAttribute('href', '#i-xc');
+  window.__liveHint && clearTimeout(window.__liveHint);
+  window.__liveHint = setTimeout(function () {
+    if (livePlaying && liveFrames === 0) {
+      liveInfo.textContent = '未收到画面：请先在设备上点“开启屏幕共享”完成授权';
+    }
+  }, 8000);
+  updateLiveToggle(true);
 }
 
 function liveStop() {
   if (!ws) return;
+  window.__liveHint && clearTimeout(window.__liveHint);
   livePlaying = false;
   ws.send({ type: 'screen', op: 'stop' });
   liveBadge.classList.add('paused');
-  $('#livePlay').querySelector('use').setAttribute('href', '#i-remote');
+  updateLiveToggle(false);
   liveInfo.textContent = t('live_stopped', liveFrames);
 }
 
@@ -906,21 +1106,8 @@ $('#fpsSel').querySelectorAll('button').forEach(b => {
   };
 });
 
-// 实时页方向键和功能键
-for (const b of $('#livePad').querySelectorAll('[data-key]')) {
-  const k = b.dataset.key;
-  if (!holdable.has(k)) { b.onclick = () => key(k); continue; }
-  let delay, repeat;
-  const stop = () => { clearTimeout(delay); clearInterval(repeat); };
-  b.addEventListener('pointerdown', e => {
-    e.preventDefault();
-    key(k);
-    delay = setTimeout(() => repeat = setInterval(() => key(k, true), 120), 400);
-  });
-  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, stop);
-  b.addEventListener('click', e => { if (e.detail === 0) key(k); });
-}
-for (const b of $('#p-live').querySelectorAll('.live-keys [data-key]')) {
+// 直播画面底部三个虚拟导航键（返回/主页/最近任务）→ 发送按键
+for (const b of $('#liveNavbar').querySelectorAll('[data-key]')) {
   b.onclick = () => key(b.dataset.key);
 }
 

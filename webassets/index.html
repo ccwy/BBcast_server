@@ -234,8 +234,9 @@
   body:not(.desk) #p-remote.touch .rk { max-width: 54px; font-size: 19px; }
 
   /* ---------- 实时画面页 ---------- */
-  .live-area { position: relative; border-radius: 16px; background: #0e0e12; overflow: hidden; aspect-ratio: 16/9; display: grid; place-items: center; }
+  .live-area { position: relative; border-radius: 16px; background: #0e0e12; overflow: hidden; aspect-ratio: 16/9; display: grid; place-items: center; width: 100%; max-width: 1280px; margin: 0 auto; }
   .live-area img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .live-area canvas { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; cursor: default; }
   .live-area .placeholder { color: var(--ink3); font-size: 14px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
   .live-area .placeholder .ic { font-size: 48px; opacity: .4; }
   .live-area .badge { position: absolute; left: 10px; top: 10px; display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,.6); border-radius: 8px; padding: 4px 10px; font-size: 12px; color: var(--ink2); }
@@ -243,22 +244,46 @@
   .live-area .badge.paused .dot { background: var(--ink4); animation: none; }
   @keyframes blink { 50% { opacity: .3 } }
   .live-area .fps-tag { position: absolute; right: 10px; top: 10px; background: rgba(0,0,0,.6); border-radius: 8px; padding: 4px 10px; font-size: 12px; color: var(--ink2); }
-  .live-ctrl { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .live-ctrl { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; max-width: 1280px; margin: 12px auto 0; }
   .live-ctrl .play-btn { width: 48px; height: 48px; border-radius: 50%; background: var(--blue); color: #fff; display: grid; place-items: center; font-size: 20px; flex: none; }
   .live-ctrl .play-btn:active { filter: brightness(1.15); }
+  .live-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 16px; background: var(--blue); color: #fff; font-size: clamp(11px, 1.4vw, 14px); font-weight: 600; }
+  .live-toggle .ic { width: 16px; height: 16px; }
+  .live-toggle.on { background: #FF453A; }
+  .live-ctrl .audio-ctrl { display: inline-flex; align-items: center; gap: 6px; }
+  .live-ctrl .audio-toggle { padding: 8px 14px; border-radius: 18px; background: rgba(255,255,255,.1); color: var(--ink); font-size: 13px; font-weight: 600; }
+  .live-ctrl .audio-toggle.on { background: var(--blue); color: #fff; }
+  .live-ctrl .audio-ctrl select { background: rgba(255,255,255,.1); color: var(--ink); border-radius: 10px; padding: 6px 8px; font-size: 13px; border: 0; }
+  .live-area .live-ripple { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 2px solid rgba(41,151,255,.9); background: rgba(41,151,255,.25); pointer-events: none; animation: bbripple .42s ease-out forwards; }
+  @keyframes bbripple { from { transform: scale(.4); opacity: .9; } to { transform: scale(2.2); opacity: 0; } }
   .live-ctrl .fps-sel { display: inline-flex; background: rgba(255,255,255,.1); border-radius: 10px; padding: 2px; }
   .live-ctrl .fps-sel button { min-height: 32px; padding: 4px 12px; font-size: 13px; font-weight: 600; color: var(--ink2); border-radius: 8px; }
   .live-ctrl .fps-sel button[aria-selected=true] { background: #636366; color: #fff; }
   .live-ctrl .info { font-size: 12px; color: var(--ink3); }
   .live-ctrl .info b { color: var(--ink); }
+  .live-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 12px auto 0; max-width: 1280px; }
+  .live-bar .live-navbar { display: inline-flex; align-items: center; gap: 14px; background: rgba(255,255,255,.06); border-radius: 12px; padding: 6px 12px; }
+  .live-bar .live-navbar button { background: transparent; color: var(--ink); width: 40px; height: 40px; display: grid; place-items: center; border-radius: 8px; }
+  .live-bar .live-navbar button:active { background: rgba(255,255,255,.15); }
+  .live-bar .live-navbar .ic { width: 22px; height: 22px; }
+  .live-bar .fps-sel { display: inline-flex; background: rgba(255,255,255,.1); border-radius: 10px; padding: 2px; }
+  .live-bar .fps-sel button { min-height: 30px; padding: 4px 12px; font-size: 13px; font-weight: 600; color: var(--ink2); border-radius: 8px; }
+  .live-bar .fps-sel button[aria-selected=true] { background: #636366; color: #fff; }
   .live-pad { display: flex; align-items: center; justify-content: center; gap: 16px; margin-top: 4px; }
   .live-pad .pad { width: 180px; height: 180px; }
   .live-pad .pad .ok { width: 70px; height: 70px; }
   .live-pad .pad .u, .live-pad .pad .d { width: 64px; height: 60px; }
   .live-pad .pad .l, .live-pad .pad .r { width: 60px; height: 64px; }
   .live-keys { display: grid; grid-template-columns: repeat(3,1fr); gap: 10px; max-width: 200px; }
-  .desk #p-live.on { display: grid; grid-template-columns: minmax(0,1fr) 280px; gap: 36px; align-items: start; }
-  .desk .live-area { max-width: 800px; }
+  .desk #p-live.on { display: block; }
+  .desk .live-area { max-width: 1280px; width: 100%; }
+  .live-area .fps-sel.fps-vert { position: absolute; right: 10px; top: 44px; display: flex; flex-direction: column; gap: 4px; background: rgba(0,0,0,.5); border-radius: 10px; padding: 4px; }
+  .live-area .fps-sel.fps-vert button { min-width: 40px; min-height: 28px; padding: 2px 8px; font-size: 12px; font-weight: 600; color: var(--ink2); border-radius: 6px; background: rgba(255,255,255,.08); }
+  .live-area .fps-sel.fps-vert button[aria-selected=true] { background: #636366; color: #fff; }
+  .live-area .live-navbar { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; gap: 26px; background: rgba(0,0,0,.5); border-radius: 14px; padding: 6px 20px; pointer-events: none; }
+  .live-area .live-navbar button { pointer-events: auto; background: transparent; color: #fff; width: 44px; height: 40px; display: grid; place-items: center; border-radius: 8px; }
+  .live-area .live-navbar button:active { background: rgba(255,255,255,.15); }
+  .live-area .live-navbar .ic { width: 22px; height: 22px; }
 
   .desk .tpad { flex: none; min-height: 0; height: 260px; cursor: crosshair; }
 </style>
@@ -302,8 +327,6 @@
     <div id="sideDevices"></div>
     <h6 data-i18n="side_features">功能</h6>
     <button class="si" data-page="upload"><svg class="ic"><use href="#i-upload"/></svg><span data-i18n="nav_upload">上传</span></button>
-    <button class="si" data-page="input"><svg class="ic"><use href="#i-kb"/></svg><span data-i18n="nav_input">输入</span></button>
-    <button class="si" data-page="remote"><svg class="ic"><use href="#i-remote"/></svg><span data-i18n="nav_remote">遥控</span></button>
     <button class="si" data-page="live"><svg class="ic"><use href="#i-tv"/></svg><span data-i18n="nav_live">实时</span></button>
     <div class="ft num"><span class="ver"></span> · <a class="diag" href="#" data-i18n="export_diag">导出诊断</a> · <a href="https://github.com/imbbbbb/bb-cast" target="_blank" rel="noopener">GitHub</a> · <a href="https://t.me/me888888888888" target="_blank" rel="noopener" data-i18n="contact_author">联系作者</a></div>
   </aside>
@@ -316,8 +339,6 @@
   </div>
   <nav class="pseg" role="tablist">
     <button role="tab" data-page="upload" data-i18n="nav_upload">上传</button>
-    <button role="tab" data-page="input" data-i18n="nav_input">输入</button>
-    <button role="tab" data-page="remote" data-i18n="nav_remote">遥控</button>
     <button role="tab" data-page="live" data-i18n="nav_live">实时</button>
   </nav>
 
@@ -401,31 +422,31 @@
           <span data-i18n="live_placeholder">点击播放开始实时画面</span>
         </div>
         <img id="liveImg" hidden>
+        <canvas id="liveCanvas" hidden></canvas>
         <div class="badge paused" id="liveBadge" hidden><span class="dot"></span><span data-i18n="live_live">实时</span></div>
-        <div class="fps-tag" id="liveFpsTag" hidden>2 fps</div>
+        <div class="fps-tag" id="liveFpsTag" hidden>24 fps</div>
       </div>
       <div class="live-ctrl">
-        <button class="play-btn" id="livePlay"><svg class="ic"><use href="#i-remote"/></svg></button>
-        <div class="fps-sel" id="fpsSel">
-          <button data-fps="1">1</button>
-          <button data-fps="2" aria-selected="true">2</button>
-          <button data-fps="3">3</button>
-          <button data-fps="5">5</button>
+        <button class="live-toggle" id="livePlay"><svg class="ic"><use href="#i-remote"/></svg><span id="livePlayLabel">开启实时画面</span></button>
+        <div class="audio-ctrl">
+          <button id="audioBtn" class="audio-toggle">🔊 音频：关</button>
+          <select id="audioSrc">
+            <option value="internal">内置声音</option>
+            <option value="mic">麦克风</option>
+          </select>
         </div>
         <span class="info" id="liveInfo"></span>
       </div>
-      <div class="live-pad">
-        <div class="pad" id="livePad">
-          <button class="u" data-key="UP"><svg class="ic"><use href="#i-up"/></svg></button>
-          <button class="d" data-key="DOWN"><svg class="ic"><use href="#i-down"/></svg></button>
-          <button class="l" data-key="LEFT"><svg class="ic"><use href="#i-left"/></svg></button>
-          <button class="r" data-key="RIGHT"><svg class="ic"><use href="#i-right"/></svg></button>
-          <button class="ok" data-key="OK">OK</button>
+      <div class="live-bar">
+        <div class="live-navbar" id="liveNavbar">
+          <button data-key="BACK" title="返回"><svg class="ic"><use href="#i-back"/></svg></button>
+          <button data-key="HOME" title="主页"><svg class="ic"><use href="#i-home"/></svg></button>
+          <button data-key="RECENTS" title="最近任务"><svg class="ic"><use href="#i-menu"/></svg></button>
         </div>
-        <div class="live-keys">
-          <button class="rk" data-key="BACK"><svg class="ic"><use href="#i-back"/></svg></button>
-          <button class="rk" data-key="HOME"><svg class="ic"><use href="#i-home"/></svg></button>
-          <button class="rk" data-key="MENU"><svg class="ic"><use href="#i-menu"/></svg></button>
+        <div class="fps-sel" id="fpsSel">
+          <button data-fps="15">15</button>
+          <button data-fps="24" aria-selected="true">24</button>
+          <button data-fps="30">30</button>
         </div>
       </div>
       <p class="note" data-i18n="live_note">实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。版权保护内容可能显示黑屏。</p>

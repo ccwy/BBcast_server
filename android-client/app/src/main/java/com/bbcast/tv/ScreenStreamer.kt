@@ -1,54 +1,61 @@
 package com.bbcast.tv
 
 import android.content.Context
-import android.os.Build
-import android.util.Base64
-import kotlinx.coroutines.*
 
 /**
- * 实时画面推流：按指定帧率持续截屏并通过 WebSocket 发送给服务端。
+ * 实时画面控制器（RustDesk 式视频链路）。
  *
- * - API 30+：使用无障碍 takeScreenshot()（JPEG 质量 60，适合实时传输）
- * - API < 30：使用 ADB screencap 回退
- * - 协程循环，可随时 start/stop
- * - 截屏失败时跳过该帧，不中断推流
+ * 真正的采集/编码在 [ScreenCaptureService]（MediaProjection + MediaCodec 硬件 H.264）；
+ * 这里只保存“谁在推、推不推、帧率、以及编码配置(codec + SPS/PPS)”，并在需要时把帧发给服务端。
+ * 视频帧经 [AgentClient.sendScreenFrameVideo]，配置经 [AgentClient.sendScreenConfig]。
  */
 object ScreenStreamer {
-    private var job: Job? = null
-    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile var streaming = false
+    @Volatile var fps: Int = 24
+    @Volatile private var client: AgentClient? = null
+    @Volatile private var cfgCodec: String? = null
+    @Volatile private var cfgSps: String? = null
 
-    fun start(ctx: Context, client: AgentClient, fps: Int = 2) {
-        stop()
-        val intervalMs = (1000 / fps).toLong()
-        job = scope.launch {
-            while (isActive) {
-                try {
-                    val jpg = captureScreen(ctx)
-                    if (jpg != null && jpg.isNotEmpty()) {
-                        val b64 = Base64.encodeToString(jpg, Base64.NO_WRAP)
-                        client.sendScreenFrame(b64)
-                    }
-                } catch (e: Exception) {
-                    // 截屏失败（无障碍未开启 / ADB 未连接），跳过该帧
-                }
-                delay(intervalMs)
-            }
+    fun isRunning(): Boolean = ScreenCaptureService.running
+
+    /** web 请求开始播放：若采集服务未运行（设备端未授权），抛出可读异常 */
+    fun start(ctx: Context, c: AgentClient, fps: Int = 24) {
+        if (!ScreenCaptureService.running) {
+            throw IllegalStateException("实时画面需要先在电视/设备上点“开启屏幕共享”完成授权")
         }
+        client = c
+        this.fps = fps.coerceIn(5, 60)
+        streaming = true
+        val code = cfgCodec
+        val sps = cfgSps
+        if (code != null && sps != null) c.sendScreenConfig(code, sps)
     }
 
     fun stop() {
-        job?.cancel()
-        job = null
+        streaming = false
     }
 
-    fun isRunning(): Boolean = job?.isActive == true
+    /** 采集服务解析出编码配置后调用 */
+    fun setConfig(codec: String, spsB64: String) {
+        cfgCodec = codec
+        cfgSps = spsB64
+        if (streaming) client?.sendScreenConfig(codec, spsB64)
+    }
 
-    private suspend fun captureScreen(ctx: Context): ByteArray? {
-        return if (Build.VERSION.SDK_INT >= 30) {
-            val a11y = BbAccessibilityService.instance ?: return null
-            a11y.screenshot()
-        } else {
-            withContext(Dispatchers.IO) { Adb.screenshot(ctx) }
+    /** 采集服务每编码出一帧调用；关键帧时附带重发一次配置，保证晚到的浏览器也能起播 */
+    fun emit(h264B64: String, key: Boolean) {
+        if (!streaming) return
+        val c = client ?: return
+        if (key) {
+            val code = cfgCodec
+            val sps = cfgSps
+            if (code != null && sps != null) c.sendScreenConfig(code, sps)
         }
+        c.sendScreenFrameVideo(h264B64, key)
+    }
+
+    /** 请求关键帧（浏览器解码出错/重新加入时）→ 采集服务强制 IDR */
+    fun requestKeyFrame() {
+        ScreenCaptureService.requestKeyFrame()
     }
 }

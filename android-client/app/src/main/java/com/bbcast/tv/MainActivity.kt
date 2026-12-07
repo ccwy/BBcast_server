@@ -1,7 +1,11 @@
 package com.bbcast.tv
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -10,22 +14,22 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 /**
  * 集中式客户端主界面。
  *
- * 这是一个「连接中心服务端」的客户端：启动即拉起前台 [AgentService] 主动出站连接服务端，
- * 由服务端通过 WebSocket 下发遥控 / 输入 / 推送安装等指令，设备能力（无障碍、输入法、本机 ADB、截屏、安装）
- * 由 CommandRouter 在本地执行。
- *
- * 注意：本界面**不再内置任何 HTTP 服务**（没有端口 6688、没有局域网配对二维码），
- * 只负责显示「与中心服务端的连接状态」和「本机权限状态」，并提供"接入 / 重新入网"的入口。
+ * 启动即拉起前台 [AgentService] 主动出站连接服务端，由服务端通过 WebSocket 下发遥控 / 输入 / 推送安装 / 实时画面采集。
+ * 本界面只负责显示连接状态与权限状态，并提供"重新连接"与"开启/停止屏幕共享(实时画面)"入口。
  */
 class MainActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
+    private val MP_REQ = 1001
+    private val MIC_REQ = 1002
     private lateinit var domainView: TextView
     private lateinit var statusView: TextView
     private lateinit var deviceView: TextView
@@ -44,82 +48,84 @@ class MainActivity : Activity() {
         startForegroundService(Intent(this, AgentService::class.java))
 
         val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
-        val root = LinearLayout(this).apply {
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(Color.parseColor("#0B0B0D"))
-            setPadding(dp(40), dp(40), dp(40), dp(40))
+            setPadding(dp(32), dp(28), dp(32), dp(28))
         }
-        root.addView(TextView(this).apply {
+
+        content.addView(TextView(this).apply {
             text = "BB Cast 客户端"
-            textSize = 26f
+            textSize = 24f
             setTextColor(Color.parseColor("#F5F5F7"))
             gravity = Gravity.CENTER
         })
-        root.addView(TextView(this).apply {
-            text = "连接中心服务端 · 远程遥控 / 推送安装"
+        content.addView(TextView(this).apply {
+            text = "连接中心服务端 · 远程遥控 / 实时画面"
             textSize = 13f
             setTextColor(Color.parseColor("#8E8E93"))
             gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(28))
+            setPadding(0, dp(6), 0, dp(16))
         })
         domainView = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.parseColor("#2997FF"))
             gravity = Gravity.CENTER
         }
-        root.addView(domainView)
+        content.addView(domainView)
         statusView = TextView(this).apply {
-            textSize = 20f
+            textSize = 19f
             setTextColor(Color.parseColor("#F5F5F7"))
             gravity = Gravity.CENTER
-            setPadding(0, dp(18), 0, dp(6))
+            setPadding(0, dp(12), 0, dp(4))
         }
-        root.addView(statusView)
+        content.addView(statusView)
         deviceView = TextView(this).apply {
             textSize = 12f
             setTextColor(Color.parseColor("#8E8E93"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(28))
+            setPadding(0, 0, 0, dp(16))
         }
-        root.addView(deviceView)
+        content.addView(deviceView)
 
         // 权限状态区域
-        root.addView(TextView(this).apply {
+        content.addView(TextView(this).apply {
             text = "权限状态"
             textSize = 14f
             setTextColor(Color.parseColor("#8E8E93"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(8))
+            setPadding(0, 0, 0, dp(6))
         })
         permContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(28))
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, 0, 0, dp(18))
         }
-        root.addView(permContainer)
+        content.addView(permContainer)
 
-        root.addView(Button(this).apply {
-            text = "接入 / 重新入网"
-            setOnClickListener {
-                // 清除设备ID后重启 Agent 触发自动入网（无需入网码）
-                ServerConfig.clearDevice(this@MainActivity)
-                stopService(Intent(this@MainActivity, AgentService::class.java))
-                main.postDelayed({
-                    startForegroundService(Intent(this@MainActivity, AgentService::class.java))
-                    render()
-                }, 400)
-            }
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        root.addView(Button(this).apply {
-            text = "重连服务端"
+        // 重新连接服务端（合并原“接入/重新入网”与“重连服务端”，功能重复只保留一个）
+        content.addView(Button(this).apply {
+            text = "重新连接服务端"
             setOnClickListener {
                 startForegroundService(Intent(this@MainActivity, AgentService::class.java))
                 render()
             }
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
 
-        setContentView(root)
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.parseColor("#0B0B0D"))
+        }
+        scroll.addView(content, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        setContentView(scroll)
+    }
+
+    private fun launchScreenShare() {
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        startActivityForResult(mpm.createScreenCaptureIntent(), MP_REQ)
     }
 
     override fun onResume() {
@@ -130,6 +136,22 @@ class MainActivity : Activity() {
     override fun onPause() {
         main.removeCallbacks(tick)
         super.onPause()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == MP_REQ && resultCode == Activity.RESULT_OK && data != null) {
+            val i = Intent(this, ScreenCaptureService::class.java).apply {
+                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+                putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == MIC_REQ) render()
     }
 
     private fun render() {
@@ -158,10 +180,20 @@ class MainActivity : Activity() {
         renderPermissions()
     }
 
-    /** 渲染权限状态：已开启的显示绿色文字，缺少的显示可点击按钮直接跳设置页 */
+    /** 渲染权限状态：已开启的显示绿色文字，缺少的显示可点击按钮 */
     private fun renderPermissions() {
         permContainer.removeAllViews()
-        val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
+
+        // 屏幕采集（实时画面，MediaProjection）
+        if (ScreenCaptureService.running) {
+            permContainer.addView(permButton("✓ 屏幕采集：正在共享（点击停止）", Color.parseColor("#32D74B")) {
+                stopService(Intent(this, ScreenCaptureService::class.java)); render()
+            })
+        } else {
+            permContainer.addView(permButton("✗ 屏幕采集：未开启（点击授权屏幕共享）", Color.parseColor("#FF9F0A")) {
+                launchScreenShare()
+            })
+        }
 
         // 安装权限
         val canInstall = packageManager.canRequestPackageInstalls()
@@ -173,7 +205,7 @@ class MainActivity : Activity() {
             })
         }
 
-        // 无障碍服务
+        // 无障碍服务（单张截屏/触控命中用；实时画面走 MediaProjection，不强制）
         val a11yOn = Setup.accessibilityOn(this)
         if (a11yOn) {
             permContainer.addView(permText("✓ 无障碍服务：已开启", Color.parseColor("#32D74B")))
@@ -192,6 +224,16 @@ class MainActivity : Activity() {
                 startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
             })
         }
+
+        // 麦克风（声音采集）
+        val micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micOk) {
+            permContainer.addView(permText("✓ 麦克风：已授权", Color.parseColor("#32D74B")))
+        } else {
+            permContainer.addView(permButton("✗ 麦克风：未授权（点击授权）", Color.parseColor("#FF9F0A")) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQ)
+            })
+        }
     }
 
     private fun permText(text: String, color: Int): TextView = TextView(this).apply {
@@ -199,7 +241,7 @@ class MainActivity : Activity() {
         textSize = 13f
         setTextColor(color)
         gravity = Gravity.CENTER
-        setPadding(0, resources.displayMetrics.density.toInt() * 3, 0, resources.displayMetrics.density.toInt() * 3)
+        setPadding(0, (resources.displayMetrics.density * 3).toInt(), 0, (resources.displayMetrics.density * 3).toInt())
     }
 
     private fun permButton(text: String, color: Int, onClick: () -> Unit): Button = Button(this).apply {
@@ -208,7 +250,7 @@ class MainActivity : Activity() {
         setTextColor(color)
         setOnClickListener { onClick() }
         val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lp.topMargin = resources.displayMetrics.density.toInt() * 4
+        lp.topMargin = (resources.displayMetrics.density * 4).toInt()
         layoutParams = lp
     }
 }

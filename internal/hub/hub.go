@@ -169,7 +169,7 @@ type Browser struct {
 }
 
 func NewBrowser(tenant, device string, conn *websocket.Conn) *Browser {
-	return &Browser{TenantID: tenant, DeviceID: device, conn: conn, send: make(chan []byte, 64), closed: make(chan struct{})}
+	return &Browser{TenantID: tenant, DeviceID: device, conn: conn, send: make(chan []byte, 512), closed: make(chan struct{})}
 }
 
 func (b *Browser) StartWriter() {

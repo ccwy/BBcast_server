@@ -125,8 +125,16 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			}
 			d.Resolve(m.ReqID, hub.Result{OK: okv, Data: m.Data, Reason: reason})
 		case "screen_frame":
-			// 设备实时画面帧，转发给正在观看该设备的浏览器
+			// 设备实时画面帧（视频 H.264 / 兼容 JPEG），转发给正在观看该设备的浏览器
 			msg := []byte(`{"type":"screen_frame","data":` + string(m.Data) + `}`)
+			s.H.FanoutFrame(d.TenantID, d.ID, msg)
+		case "screen_config":
+			// 视频编码配置（codec + SPS/PPS），转发给浏览器用于 WebCodecs configure
+			msg := []byte(`{"type":"screen_config","data":` + string(m.Data) + `}`)
+			s.H.FanoutFrame(d.TenantID, d.ID, msg)
+		case "audio":
+			// 设备音频帧（PCM16 base64），转发给浏览器 WebAudio 播放
+			msg := []byte(`{"type":"audio","data":` + string(m.Data) + `}`)
 			s.H.FanoutFrame(d.TenantID, d.ID, msg)
 		case "push_status":
 			var ps struct {
