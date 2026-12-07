@@ -13,7 +13,7 @@ import org.json.JSONObject
  */
 object CommandRouter {
 
-    suspend fun handle(ctx: Context, op: String, args: JSONObject): Pair<Boolean, JSONObject> {
+    suspend fun handle(ctx: Context, client: AgentClient, op: String, args: JSONObject): Pair<Boolean, JSONObject> {
         return try {
             when (op) {
                 "key" -> {
@@ -56,7 +56,7 @@ object CommandRouter {
                 }
                 "screen_start" -> {
                     val fps = args.optInt("fps", 2).coerceIn(1, 5)
-                    ScreenStreamer.start(ctx, fps)
+                    ScreenStreamer.start(ctx, client, fps)
                     true to JSONObject().put("fps", fps)
                 }
                 "screen_stop" -> {

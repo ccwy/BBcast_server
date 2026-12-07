@@ -17,7 +17,7 @@ object ScreenStreamer {
     private var job: Job? = null
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun start(ctx: Context, fps: Int = 2) {
+    fun start(ctx: Context, client: AgentClient, fps: Int = 2) {
         stop()
         val intervalMs = (1000 / fps).toLong()
         job = scope.launch {
@@ -26,7 +26,7 @@ object ScreenStreamer {
                     val jpg = captureScreen(ctx)
                     if (jpg != null && jpg.isNotEmpty()) {
                         val b64 = Base64.encodeToString(jpg, Base64.NO_WRAP)
-                        AgentClient.sendScreenFrame(b64)
+                        client.sendScreenFrame(b64)
                     }
                 } catch (e: Exception) {
                     // 截屏失败（无障碍未开启 / ADB 未连接），跳过该帧

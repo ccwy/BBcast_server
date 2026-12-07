@@ -116,8 +116,9 @@ class AgentService : Service() {
 
                 override fun onCommand(op: String, args: JSONObject, reqId: String) {
                     scope.launch {
-                        val (ok, data) = CommandRouter.handle(this@AgentService, op, args)
-                        client?.sendResult(reqId, ok, data)
+                        val c2 = client ?: return@launch
+                        val (ok, data) = CommandRouter.handle(this@AgentService, c2, op, args)
+                        c2.sendResult(reqId, ok, data)
                     }
                 }
 
