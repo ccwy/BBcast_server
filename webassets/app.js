@@ -858,6 +858,13 @@ const liveInfo = $('#liveInfo');
 // 视频：H.264 经 WebCodecs VideoDecoder 解码后画到 canvas
 const hasWebCodecs = ('VideoDecoder' in window);
 let vdec = null, vConfigured = false, vTs = 0;
+let lastKFReq = 0;
+function reqKeyframe() {
+  const now = performance.now();
+  if (now - lastKFReq < 500) return;
+  lastKFReq = now;
+  try { if (ws) ws.send({ type: 'screen', op: 'keyframe' }); } catch (_) {}
+}
 
 function initDecoder() {
   if (vdec || !hasWebCodecs) return;
@@ -874,7 +881,7 @@ function initDecoder() {
         showLiveSurface();
       } finally { frame.close(); }
     },
-    error: (e) => { console.error('VideoDecoder error', e); vConfigured = false; try { vdec.reset(); } catch (_) {} },
+    error: (e) => { console.error('VideoDecoder error', e); vConfigured = false; reqKeyframe(); try { vdec.reset(); } catch (_) {} },
   });
 }
 
@@ -912,7 +919,7 @@ function onScreenFrame(data) {
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     try {
       vdec.decode(new EncodedVideoChunk({ type: data.key ? 'key' : 'delta', timestamp: (vTs += 1000), data: bytes }));
-    } catch (e) { console.error('decode 失败', e); }
+    } catch (e) { console.error('decode 失败', e); reqKeyframe(); }
     if (liveFrames % 20 === 0) liveInfo.textContent = t('live_frames', liveFrames);
     return;
   }

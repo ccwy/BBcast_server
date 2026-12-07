@@ -53,4 +53,9 @@ object ScreenStreamer {
         }
         c.sendScreenFrameVideo(h264B64, key)
     }
+
+    /** 请求关键帧（浏览器解码出错/重新加入时）→ 采集服务强制 IDR */
+    fun requestKeyFrame() {
+        ScreenCaptureService.requestKeyFrame()
+    }
 }

@@ -31,7 +31,6 @@ class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var deviceView: TextView
     private lateinit var permContainer: LinearLayout
-    private lateinit var screenShareBtn: Button
     private val main = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -102,20 +101,6 @@ class MainActivity : Activity() {
         }
         content.addView(permContainer)
 
-        // 实时画面采集开关（屏幕共享）
-        screenShareBtn = Button(this).apply {
-            setOnClickListener {
-                if (ScreenCaptureService.running) {
-                    stopService(Intent(this@MainActivity, ScreenCaptureService::class.java))
-                    render()
-                } else {
-                    launchScreenShare()
-                }
-            }
-        }
-        content.addView(screenShareBtn, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
         // 重新连接服务端（合并原“接入/重新入网”与“重连服务端”，功能重复只保留一个）
         content.addView(Button(this).apply {
             text = "重新连接服务端"
@@ -184,7 +169,6 @@ class MainActivity : Activity() {
             }
         }
 
-        screenShareBtn.text = if (ScreenCaptureService.running) "停止屏幕共享（实时画面）" else "开启屏幕共享（实时画面）"
         renderPermissions()
     }
 

@@ -63,6 +63,10 @@ object CommandRouter {
                     ScreenStreamer.stop()
                     true to JSONObject()
                 }
+                "screen_keyframe" -> {
+                    ScreenStreamer.requestKeyFrame()
+                    true to JSONObject()
+                }
                 "diag" -> true to JSONObject().put("json", Checks.export(ctx))
                 "show_prompt" -> {
                     val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))

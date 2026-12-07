@@ -42,6 +42,20 @@ class ScreenCaptureService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         private const val NOTIF_ID = 42
+
+        @Volatile var instance: ScreenCaptureService? = null
+            private set
+
+        /** 供 CommandRouter/浏览器按需请求关键帧（等价 RustDesk OPTION_REFRESH） */
+        fun requestKeyFrame() {
+            instance?.let { s ->
+                try {
+                    val p = android.os.Bundle()
+                    p.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                    s.encoder?.setParameters(p)
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     private var projection: MediaProjection? = null
@@ -70,6 +84,7 @@ class ScreenCaptureService : Service() {
         } else {
             startForeground(NOTIF_ID, n)
         }
+        instance = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -110,7 +125,7 @@ class ScreenCaptureService : Service() {
         }
         val fps = ScreenStreamer.fps.coerceIn(5, 60)
         // 画质优先：位宽给足（约 0.25 bit/px/frame，上限 25 Mbps）
-        val bitrate = (w.toLong() * h.toLong() * fps * 0.25).toInt().coerceIn(2_000_000, 25_000_000)
+        val bitrate = (w.toLong() * h.toLong() * fps * 0.15).toInt().coerceIn(2_000_000, 15_000_000)
 
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -229,6 +244,7 @@ class ScreenCaptureService : Service() {
     override fun onDestroy() {
         stopped = true
         running = false
+        instance = null
         try { virtualDisplay?.release() } catch (_: Exception) {}
         try { encoder?.stop() } catch (_: Exception) {}
         try { encoder?.release() } catch (_: Exception) {}
