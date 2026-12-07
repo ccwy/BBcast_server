@@ -81,6 +81,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("dev.mobile:dadb:2.0.0")
     implementation("com.google.zxing:core:3.5.4")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     testImplementation("junit:junit:4.13.2")
     // 安卓自带的 org.json 在 JVM 单元测试里是空壳，测试用真实实现
     testImplementation("org.json:json:20260814")

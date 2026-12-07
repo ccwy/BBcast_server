@@ -18,6 +18,7 @@ import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
+import org.bouncycastle.jce.provider.BouncyCastleProvider
 import java.security.spec.X509EncodedKeySpec
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
@@ -133,7 +134,7 @@ class AgentClient(
     }
 
     fun sign(bytes: ByteArray): ByteArray {
-        val s = Signature.getInstance("Ed25519")
+        val s = Signature.getInstance("Ed25519", "BC")
         s.initSign(keyPair.private)
         s.update(bytes)
         return s.sign()
@@ -163,6 +164,7 @@ class AgentClient(
  * 私钥永不离开设备，服务端只登记公钥。
  */
 object AgentKey {
+    init { try { java.security.Security.addProvider(BouncyCastleProvider()) } catch (_: Exception) {} }
     private const val ALIAS = "bbcast-device-ed25519"
 
     @Synchronized
@@ -178,13 +180,13 @@ object AgentKey {
         }
         val privFile = File(ctx.filesDir, "device-ed25519.pk8")
         val pubFile = File(ctx.filesDir, "device-ed25519.pub")
-        val kf = KeyFactory.getInstance("Ed25519")
+        val kf = KeyFactory.getInstance("Ed25519", "BC")
         return if (privFile.exists() && pubFile.exists()) {
             val priv = kf.generatePrivate(PKCS8EncodedKeySpec(privFile.readBytes()))
             val pub = kf.generatePublic(X509EncodedKeySpec(pubFile.readBytes()))
             KeyPair(pub, priv)
         } else {
-            val kp = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+            val kp = KeyPairGenerator.getInstance("Ed25519", "BC").generateKeyPair()
             privFile.writeBytes(kp.private.encoded)
             pubFile.writeBytes(kp.public.encoded)
             kp
