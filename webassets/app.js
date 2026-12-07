@@ -68,6 +68,11 @@ syncTpadHint();
 let page;
 let rmode = 'keys';
 let ws = null;
+// 实时画面状态（提前声明：go() 在初始化阶段就会被调用，若延后声明会触发 TDZ）
+let livePlaying = false;
+let liveFps = 24;
+let liveFrames = 0;
+let liveTimer = 0;
 function go(p) {
   const wasRemote = page === 'remote';
   page = p;
@@ -80,7 +85,7 @@ function go(p) {
   // 电脑版遥控页常驻截屏大图，进来先截一张
   if (p === 'remote' && !lastShot && shotOk()) shoot();
   // 实时画面页：进入时恢复播放，离开时停止
-  if (p === 'live' && livePlaying) liveStart();
+  if (p === 'live' && !livePlaying) liveStart();
   if (p !== 'live' && livePlaying) liveStop();
 }
 $$('[data-page]').forEach(b => b.onclick = () => go(b.dataset.page));
@@ -264,10 +269,11 @@ function render() {
 
 ws = connect(
   s => { tv = s; render(); },
-  c => { online = c; render(); if (c && page === 'remote' && rmode === 'touch') ws.send({ type: 'mouse', op: 'open' }); },
+  c => { online = c; render(); if (c && page === 'remote' && rmode === 'touch') ws.send({ type: 'mouse', op: 'open' }); if (c && page === 'live' && !livePlaying) liveStart(); },
   m => {
     if (m.type === 'mouseError') mouseFailed(m.reason);
     if (m.type === 'screen_frame') onScreenFrame(m.data);
+    if (m.type === 'screen_config') onScreenConfig(m.data);
   },
 );
 
@@ -840,30 +846,87 @@ window.addEventListener('drop', e => {
 go(startPage ?? (isDesk() ? 'upload' : 'remote'));
 
 // ---------- 实时画面 ----------
-let livePlaying = false;
-let liveFps = 2;
-let liveFrames = 0;
-let liveTimer = 0;
+// livePlaying / liveFps / liveFrames / liveTimer 已在文件前部（go() 之前）统一声明，避免 TDZ
 const liveImg = $('#liveImg');
+const liveCanvas = $('#liveCanvas');
+const liveCtx = (liveCanvas && liveCanvas.getContext) ? liveCanvas.getContext('2d') : null;
 const livePlaceholder = $('#livePlaceholder');
 const liveBadge = $('#liveBadge');
 const liveFpsTag = $('#liveFpsTag');
 const liveInfo = $('#liveInfo');
 
+// 视频：H.264 经 WebCodecs VideoDecoder 解码后画到 canvas
+const hasWebCodecs = ('VideoDecoder' in window);
+let vdec = null, vConfigured = false, vTs = 0;
+
+function initDecoder() {
+  if (vdec || !hasWebCodecs) return;
+  vdec = new VideoDecoder({
+    output: (frame) => {
+      try {
+        if (liveCanvas) {
+          if (liveCanvas.width !== frame.displayWidth || liveCanvas.height !== frame.displayHeight) {
+            liveCanvas.width = frame.displayWidth;
+            liveCanvas.height = frame.displayHeight;
+          }
+          liveCtx.drawImage(frame, 0, 0);
+        }
+        showLiveSurface();
+      } finally { frame.close(); }
+    },
+    error: (e) => { console.error('VideoDecoder error', e); vConfigured = false; try { vdec.reset(); } catch (_) {} },
+  });
+}
+
+function showLiveSurface() {
+  if (liveCanvas) liveCanvas.hidden = false;
+  liveImg.hidden = true;
+  livePlaceholder.hidden = true;
+  liveBadge.hidden = false;
+  liveBadge.classList.remove('paused');
+  liveFpsTag.hidden = false;
+  liveFpsTag.textContent = liveFps + ' fps';
+}
+
+function onScreenConfig(cfg) {
+  if (!cfg || !cfg.codec) return;
+  if (!hasWebCodecs) { console.warn('浏览器不支持 WebCodecs，无法播放 H.264 视频'); return; }
+  initDecoder();
+  try {
+    vdec.configure({ codec: cfg.codec, optimizeForLatency: true }); // Annex-B 模式（无 description）
+    vConfigured = true;
+  } catch (e) {
+    console.error('VideoDecoder.configure 失败', e, cfg.codec);
+    vConfigured = false;
+  }
+}
+
 function onScreenFrame(data) {
   if (!livePlaying || !data) return;
   liveFrames++;
+  // 视频帧（H.264）
+  if (data.h264) {
+    if (!hasWebCodecs || !vConfigured || !vdec) return; // 等配置到达
+    const bin = atob(data.h264);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    try {
+      vdec.decode(new EncodedVideoChunk({ type: data.key ? 'key' : 'delta', timestamp: (vTs += 1000), data: bytes }));
+    } catch (e) { console.error('decode 失败', e); }
+    if (liveFrames % 20 === 0) liveInfo.textContent = t('live_frames', liveFrames);
+    return;
+  }
+  // 兼容旧的 JPEG 逐帧（浏览器不支持 WebCodecs 时的回退）
   if (data.jpegBase64) {
     liveImg.src = 'data:image/jpeg;base64,' + data.jpegBase64;
     liveImg.hidden = false;
+    if (liveCanvas) liveCanvas.hidden = true;
     livePlaceholder.hidden = true;
     liveBadge.hidden = false;
     liveBadge.classList.remove('paused');
     liveFpsTag.hidden = false;
     liveFpsTag.textContent = liveFps + ' fps';
-    if (liveFrames % 10 === 0) {
-      liveInfo.textContent = t('live_frames', liveFrames);
-    }
+    if (liveFrames % 10 === 0) liveInfo.textContent = t('live_frames', liveFrames);
   }
 }
 
@@ -871,6 +934,8 @@ function liveStart() {
   if (!ws || !currentDeviceId) return;
   livePlaying = true;
   liveFrames = 0;
+  vConfigured = false;
+  try { if (vdec) vdec.reset(); } catch (_) {}
   liveBadge.hidden = false;
   liveBadge.classList.remove('paused');
   liveFpsTag.hidden = false;

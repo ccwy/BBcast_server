@@ -55,7 +55,7 @@ object CommandRouter {
                     true to JSONObject().put("jpegBase64", Base64.encodeToString(jpg, Base64.NO_WRAP))
                 }
                 "screen_start" -> {
-                    val fps = args.optInt("fps", 2).coerceIn(1, 5)
+                    val fps = args.optInt("fps", 24).coerceIn(5, 60)
                     ScreenStreamer.start(ctx, client, fps)
                     true to JSONObject().put("fps", fps)
                 }

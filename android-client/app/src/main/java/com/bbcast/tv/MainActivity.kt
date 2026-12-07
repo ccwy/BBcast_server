@@ -2,6 +2,8 @@ package com.bbcast.tv
 
 import android.app.Activity
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -26,6 +28,7 @@ import android.widget.TextView
 class MainActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
+    private val MP_REQ = 1001
     private lateinit var domainView: TextView
     private lateinit var statusView: TextView
     private lateinit var deviceView: TextView
@@ -119,6 +122,14 @@ class MainActivity : Activity() {
             }
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
 
+        root.addView(Button(this).apply {
+            text = "开启屏幕共享（实时画面）"
+            setOnClickListener {
+                val mpm = getSystemService(MediaProjectionManager::class.java)
+                startActivityForResult(mpm.createScreenCaptureIntent(), MP_REQ)
+            }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+
         setContentView(root)
     }
 
@@ -130,6 +141,17 @@ class MainActivity : Activity() {
     override fun onPause() {
         main.removeCallbacks(tick)
         super.onPause()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == MP_REQ && resultCode == Activity.RESULT_OK && data != null) {
+            val i = Intent(this, ScreenCaptureService::class.java).apply {
+                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+                putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
+        }
     }
 
     private fun render() {

@@ -236,6 +236,7 @@
   /* ---------- 实时画面页 ---------- */
   .live-area { position: relative; border-radius: 16px; background: #0e0e12; overflow: hidden; aspect-ratio: 16/9; display: grid; place-items: center; }
   .live-area img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .live-area canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
   .live-area .placeholder { color: var(--ink3); font-size: 14px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
   .live-area .placeholder .ic { font-size: 48px; opacity: .4; }
   .live-area .badge { position: absolute; left: 10px; top: 10px; display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,.6); border-radius: 8px; padding: 4px 10px; font-size: 12px; color: var(--ink2); }
@@ -401,16 +402,16 @@
           <span data-i18n="live_placeholder">点击播放开始实时画面</span>
         </div>
         <img id="liveImg" hidden>
+        <canvas id="liveCanvas" hidden></canvas>
         <div class="badge paused" id="liveBadge" hidden><span class="dot"></span><span data-i18n="live_live">实时</span></div>
-        <div class="fps-tag" id="liveFpsTag" hidden>2 fps</div>
+        <div class="fps-tag" id="liveFpsTag" hidden>24 fps</div>
       </div>
       <div class="live-ctrl">
         <button class="play-btn" id="livePlay"><svg class="ic"><use href="#i-remote"/></svg></button>
         <div class="fps-sel" id="fpsSel">
-          <button data-fps="1">1</button>
-          <button data-fps="2" aria-selected="true">2</button>
-          <button data-fps="3">3</button>
-          <button data-fps="5">5</button>
+          <button data-fps="15">15</button>
+          <button data-fps="24" aria-selected="true">24</button>
+          <button data-fps="30">30</button>
         </div>
         <span class="info" id="liveInfo"></span>
       </div>

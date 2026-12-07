@@ -148,6 +148,18 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "screen_frame").put("data", data).toString())
     }
 
+    /** 视频方案：发送一帧 H.264（Base64, Annex-B），key=是否关键帧 */
+    fun sendScreenFrameVideo(h264Base64: String, key: Boolean) {
+        val data = JSONObject().put("h264", h264Base64).put("key", key)
+        ws?.send(JSONObject().put("t", "screen_frame").put("data", data).toString())
+    }
+
+    /** 视频方案：编码配置（codec 字符串 + SPS/PPS 的 Base64） */
+    fun sendScreenConfig(codec: String, spsPpsBase64: String) {
+        val data = JSONObject().put("codec", codec).put("spsPps", spsPpsBase64)
+        ws?.send(JSONObject().put("t", "screen_config").put("data", data).toString())
+    }
+
     fun sign(bytes: ByteArray): ByteArray {
         val signer = Ed25519Signer()
         signer.init(true, privKey)
