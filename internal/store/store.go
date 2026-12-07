@@ -277,6 +277,30 @@ func (s *Store) PushesByTenant(tenant string) []PushRecord {
 	return out
 }
 
+func (s *Store) PushesByDevice(deviceID string) []PushRecord {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]PushRecord, 0)
+	for _, p := range s.pushes {
+		if p.DeviceID == deviceID {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (s *Store) DeletePush(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.pushes {
+		if s.pushes[i].ID == id {
+			s.pushes = append(s.pushes[:i], s.pushes[i+1:]...)
+			return s.save("pushes.json", s.pushes)
+		}
+	}
+	return nil
+}
+
 func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

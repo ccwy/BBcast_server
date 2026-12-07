@@ -17,7 +17,7 @@ const $$ = s => document.querySelectorAll(s);
 // 地址里的 p 指定起始页：电视键盘页的二维码带 p=input，从别的电视切过来时带切换前所在的页。
 // authorize 会清掉地址栏里的 #，先读出来
 const hashPage = new URLSearchParams(location.hash.slice(1)).get('p');
-const startPage = ['upload', 'input', 'remote'].includes(hashPage) ? hashPage : null;
+const startPage = ['upload', 'input', 'remote', 'live'].includes(hashPage) ? hashPage : null;
 
 // ---------- 授权 ----------
 const gate = $('#gate');
@@ -48,6 +48,13 @@ gate.hidden = true;
 $('#app').hidden = false;
 $$('.diag').forEach(a => a.href = '/api/diag?' + tokenQuery());
 
+let devices = [];
+let currentDeviceId = '';
+let devicePollTimer = null;
+// ---------- 设备列表轮询 ----------
+fetchDevices();
+devicePollTimer = setInterval(fetchDevices, 5000);
+
 // ---------- 布局与页面切换 ----------
 // 不看 UA：iPad 的 Safari 会报成 Mac，电脑窗口拖窄后 UA 也不变
 const deskQuery = matchMedia('(min-width: 900px) and (pointer: fine)');
@@ -72,30 +79,111 @@ function go(p) {
   }
   // 电脑版遥控页常驻截屏大图，进来先截一张
   if (p === 'remote' && !lastShot && shotOk()) shoot();
+  // 实时画面页：进入时恢复播放，离开时停止
+  if (p === 'live' && livePlaying) liveStart();
+  if (p !== 'live' && livePlaying) liveStop();
 }
 $$('[data-page]').forEach(b => b.onclick = () => go(b.dataset.page));
 
-// ---------- 局域网里的其他电视 ----------
-// 列表来自电视的 NSD 发现。点了直接跳到那台电视的地址，停在同一页；那台电视第一次访问同样要授权。
-// 电视名来自局域网里的其他设备，只用 textContent 写入，不拼进 HTML
-let shownPeers = '';
-function renderPeers() {
-  const key = JSON.stringify(tv.peers);
-  if (key === shownPeers) return;
-  shownPeers = key;
-  const links = cls => tv.peers.map(p => {
-    const a = document.createElement('a');
-    a.className = cls;
-    a.innerHTML = '<svg class="ic"><use href="#i-tv"/></svg><span></span><i class="dt"></i>';
-    a.querySelector('span').textContent = p.name;
-    a.href = p.url;
-    a.onclick = () => { a.href = `${p.url}#p=${page}`; };
-    return a;
-  });
-  $('#sidePeers').replaceChildren(...links('si'));
-  $('#tvMenuPeers').replaceChildren(...links('tvrow'));
-  $('#tvPick').classList.toggle('multi', tv.peers.length > 0);
-  if (!tv.peers.length) $('#tvMenu').hidden = true;
+// ---------- 设备列表（中心化模式）----------
+// 从服务端 /api/devices 获取设备列表，点击切换当前控制的设备
+
+async function fetchDevices() {
+  try {
+    const r = await api('/api/devices');
+    if (!r.ok) {
+      console.error('fetchDevices: API returned', r.status);
+      const side = document.querySelector('#sideDevices');
+      if (side) side.innerHTML = '<div class="si" style="opacity:.5;color:#f66"><span>设备列表加载失败 (' + r.status + ')</span></div>';
+      return;
+    }
+    const data = await r.json();
+    devices = data.devices || [];
+    console.log('fetchDevices: got', devices.length, 'devices');
+    // 推断当前设备：优先匹配 tv.name，否则取第一个在线设备
+    if (tv) {
+      const match = devices.find(d => d.name === tv.name);
+      if (match) currentDeviceId = match.id;
+    }
+    if (!currentDeviceId) {
+      const online = devices.find(d => d.online);
+      currentDeviceId = online ? online.id : (devices[0]?.id || '');
+    }
+    renderDevices();
+  } catch (e) {
+    console.error('fetchDevices error:', e);
+    const side = document.querySelector('#sideDevices');
+    if (side) side.innerHTML = '<div class="si" style="opacity:.5;color:#f66"><span>设备列表加载异常: ' + (e.message || e) + '</span></div>';
+  }
+}
+
+function renderDevices() {
+  // 电脑版侧边栏
+  const side = $('#sideDevices');
+  if (side) {
+    if (!devices.length) {
+      side.innerHTML = '<div class="si" style="opacity:.5"><svg class="ic"><use href="#i-tv"/></svg><span>暂无设备</span></div>';
+    } else {
+      side.replaceChildren(...devices.map(d => {
+        const btn = document.createElement('button');
+        btn.className = 'si' + (d.id === currentDeviceId ? ' on' : '');
+        btn.innerHTML = '<svg class="ic"><use href="#i-tv"/></svg><span></span><i class="dt"></i>';
+        btn.querySelector('span').textContent = d.name || d.id.slice(0, 8);
+        btn.querySelector('.dt').style.background = d.online ? 'var(--green)' : 'var(--ink4)';
+        btn.onclick = () => selectDevice(d.id);
+        return btn;
+      }));
+    }
+  }
+  // 手机版下拉菜单
+  const menu = $('#tvMenuDevices');
+  if (menu) {
+    menu.replaceChildren(...devices.map(d => {
+      const row = document.createElement('button');
+      row.className = 'tvrow' + (d.id === currentDeviceId ? ' cur' : '');
+      row.innerHTML = '<svg class="ic"><use href="#i-tv"/></svg><span></span><i class="dt"></i>';
+      row.querySelector('span').textContent = d.name || d.id.slice(0, 8);
+      const dt = row.querySelector('.dt');
+      dt.style.background = d.online ? 'var(--green)' : 'var(--ink4)';
+      if (d.id === currentDeviceId) {
+        dt.style.background = 'var(--blue2)';
+        dt.style.width = 'auto';
+        dt.innerHTML = '<svg class="ic" style="width:16px;height:16px"><use href="#i-checkc"/></svg>';
+      }
+      row.onclick = () => selectDevice(d.id);
+      return row;
+    }));
+  }
+  // 手机版电视名显示
+  if (tv) $$('.tvname').forEach(e => e.textContent = tv.name);
+  // 多设备时显示下拉箭头
+  const pick = $('#tvPick');
+  if (pick) pick.classList.toggle('multi', devices.length > 1);
+}
+
+async function selectDevice(id) {
+  console.log('[selectDevice] clicked id=', id, 'currentDeviceId=', currentDeviceId);
+  if (id === currentDeviceId) { console.log('[selectDevice] same device, skip'); const m = $('#tvMenu'); if (m) m.hidden = true; return; }
+  // Show visual feedback immediately
+  const side = $('#sideDevices');
+  if (side) side.querySelectorAll('.si').forEach(b => b.style.opacity = '0.5');
+  try {
+    const r = await api('/api/select-device', { method: 'POST', body: JSON.stringify({ id }), headers: { 'Content-Type': 'application/json' } });
+    console.log('[selectDevice] API response status=', r.status, 'ok=', r.ok);
+    if (r.ok) {
+      currentDeviceId = id;
+      console.log('[selectDevice] switching to', id, 'reloading...');
+      location.reload();
+    } else {
+      console.error('[selectDevice] API returned non-OK:', r.status);
+      if (side) side.querySelectorAll('.si').forEach(b => b.style.opacity = '1');
+    }
+  } catch (e) {
+    console.error('[selectDevice] error:', e);
+    if (side) {
+      side.innerHTML = '<div class="si" style="color:#f66"><span>切换设备失败: ' + (e.message||e) + '</span></div>';
+    }
+  }
 }
 $('#tvPick').onclick = () => { $('#tvMenu').hidden = !$('#tvMenu').hidden; };
 
@@ -111,9 +199,20 @@ function renderTitle() {
 }
 
 function render() {
-  document.body.classList.toggle('off', !online);
-  $$('.conn').forEach(e => e.textContent = online ? t('connected') : t('reconnecting'));
+  // online = 浏览器→服务器 WS 连接；tv?.offline = 设备离线（来自状态响应）
+  const deviceOnline = online && !tv?.offline;
+  document.body.classList.toggle('off', !deviceOnline);
+  $$('.conn').forEach(e => e.textContent = !online ? t('reconnecting') : (tv?.offline ? t('device_offline') : t('connected')));
   if (!tv) return;
+  // 中心化模式：设备状态可能缺少部分字段，做防御性检查
+  if (!tv.features) tv.features = [];
+  if (!tv.remote) tv.remote = { mode: 'STANDARD', connecting: false, error: '', label: '' };
+  if (!tv.peers) tv.peers = [];
+  if (tv.volume === undefined) tv.volume = 0;
+  if (tv.muted === undefined) tv.muted = false;
+  if (tv.imeIsOurs === undefined) tv.imeIsOurs = false;
+  if (tv.accessibilityOn === undefined) tv.accessibilityOn = false;
+  if (tv.sdk === undefined) tv.sdk = 0;
   $$('.tvname').forEach(e => e.textContent = tv.name);
   $$('.ver').forEach(e => e.textContent = 'BB Cast ' + tv.version);
   document.title = `BB Cast · ${tv.name}`;
@@ -159,7 +258,6 @@ function render() {
   }
   renderPushes();
   renderInput();
-  renderPeers();
   // 打开页面时还没收到状态，不知道能不能截屏；收到后补截第一张
   if (page === 'remote' && !lastShot && shotOk()) shoot();
 }
@@ -167,7 +265,10 @@ function render() {
 ws = connect(
   s => { tv = s; render(); },
   c => { online = c; render(); if (c && page === 'remote' && rmode === 'touch') ws.send({ type: 'mouse', op: 'open' }); },
-  m => { if (m.type === 'mouseError') mouseFailed(m.reason); },
+  m => {
+    if (m.type === 'mouseError') mouseFailed(m.reason);
+    if (m.type === 'screen_frame') onScreenFrame(m.data);
+  },
 );
 
 // ---------- 遥控 ----------
@@ -640,6 +741,17 @@ async function pushAction(id, action) {
   pushHint.textContent = (await r.json()).result;
 }
 
+// 删除单条推送记录
+function deletePush(id) {
+  api(`/api/push/${id}/delete`, { method: 'POST' });
+}
+
+// 重新推送：用已保存的 artifact 再发一次
+async function retryPush(id) {
+  const r = await api(`/api/push/${id}/retry`, { method: 'POST' });
+  if (r.ok) pushHint.textContent = t('re_push');
+}
+
 // 清除推送记录：电视上只清已结束的，本页被拒绝的非 APK 一起清掉
 $('#clearPushes').onclick = () => {
   rejected.length = 0;
@@ -647,23 +759,38 @@ $('#clearPushes').onclick = () => {
   renderPushes();
 };
 
+function pushStatusLabel(status) {
+  const map = {
+    PENDING: 'push_pending', CONFIRMING: 'push_pending', QUEUED: 'push_queued',
+    UPLOADED: 'push_uploaded', UPLOADING: 'push_uploading',
+    DOWNLOADING: 'push_downloading', DOWNLOADED: 'push_downloaded',
+    INSTALLING: 'push_installing', INSTALLED: 'push_installed',
+    FAILED: 'push_failed', CANCELED: 'push_canceled',
+  };
+  return t(map[status] || 'push_pending');
+}
+
 function renderPushes() {
   const rows = rejected.map(name => ({ name, cls: 'bad', small: t('not_apk_small', name), status: t('not_apk'), size: '', end: 'xc' }));
   for (const p of tv?.pushes ?? []) {
     const pct = progress[p.id];
     const uploading = pct !== undefined;
-    // 已安装：能打开的显示大小和时间；没有桌面入口、已卸载的显示原因
     const ok = p.status === 'INSTALLED' && p.action === 'OPEN';
-    const status = uploading ? t('uploading', pct) : ok ? day(p.time) : p.note;
+    const statusLabel = pushStatusLabel(p.status);
+    // 推送结果：状态标签 + 失败原因
+    const resultText = p.status === 'FAILED' && p.note ? `${statusLabel}：${p.note}` : statusLabel;
+    const status = uploading ? t('uploading', pct) : ok ? day(p.time) : resultText;
     rows.push({
       ...p, pct, status, size: mb(p.size),
-      small: ok ? `${mb(p.size)} · ${day(p.time)}` : status,
+      small: ok ? `${mb(p.size)} · ${day(p.time)}` : resultText,
       cls: p.status === 'FAILED' ? 'bad' : ok ? 'ok' : '',
       end: p.status === 'FAILED' ? 'xc' : p.status === 'INSTALLED' && p.action !== 'NONE' ? 'checkc' : '',
       cancel: mine.has(p.id) && (p.status === 'QUEUED' || p.status === 'UPLOADING'),
+      canRetry: !!p.artifactId && p.status !== 'PENDING' && p.status !== 'QUEUED' && p.status !== 'UPLOADING',
+      canDelete: true,
     });
   }
-  $('#pushHead').hidden = !rejected.length && !(tv?.pushes ?? []).some(p => p.status === 'INSTALLED' || p.status === 'FAILED');
+  $('#pushHead').hidden = !rejected.length && !(tv?.pushes ?? []).length;
   $('#files').replaceChildren(...rows.map(r => {
     const el = document.createElement('div');
     el.className = 'row ' + r.cls;
@@ -679,6 +806,8 @@ function renderPushes() {
     if (r.action === 'OPEN') end.append(button(t('open'), 'obtn', () => pushAction(r.id, 'open')));
     if (r.action === 'NO_LAUNCHER') end.append(button(t('open'), 'obtn', null));
     if (r.action === 'INSTALL') end.append(button(t('install'), 'obtn', () => pushAction(r.id, 'install')));
+    if (r.canRetry) end.append(button(t('re_push'), 'wbtn', () => retryPush(r.id)));
+    if (r.canDelete) end.append(button(t('delete_record'), 'wbtn', () => deletePush(r.id)));
     return el;
   }));
 }
@@ -709,3 +838,97 @@ window.addEventListener('drop', e => {
 });
 
 go(startPage ?? (isDesk() ? 'upload' : 'remote'));
+
+// ---------- 实时画面 ----------
+let livePlaying = false;
+let liveFps = 2;
+let liveFrames = 0;
+let liveTimer = 0;
+const liveImg = $('#liveImg');
+const livePlaceholder = $('#livePlaceholder');
+const liveBadge = $('#liveBadge');
+const liveFpsTag = $('#liveFpsTag');
+const liveInfo = $('#liveInfo');
+
+function onScreenFrame(data) {
+  if (!livePlaying || !data) return;
+  liveFrames++;
+  if (data.jpegBase64) {
+    liveImg.src = 'data:image/jpeg;base64,' + data.jpegBase64;
+    liveImg.hidden = false;
+    livePlaceholder.hidden = true;
+    liveBadge.hidden = false;
+    liveBadge.classList.remove('paused');
+    liveFpsTag.hidden = false;
+    liveFpsTag.textContent = liveFps + ' fps';
+    if (liveFrames % 10 === 0) {
+      liveInfo.textContent = t('live_frames', liveFrames);
+    }
+  }
+}
+
+function liveStart() {
+  if (!ws || !currentDeviceId) return;
+  livePlaying = true;
+  liveFrames = 0;
+  liveBadge.hidden = false;
+  liveBadge.classList.remove('paused');
+  liveFpsTag.hidden = false;
+  liveFpsTag.textContent = liveFps + ' fps';
+  livePlaceholder.querySelector('span').textContent = t('live_loading');
+  ws.send({ type: 'screen', op: 'start', fps: liveFps });
+  $('#livePlay').querySelector('use').setAttribute('href', '#i-xc');
+}
+
+function liveStop() {
+  if (!ws) return;
+  livePlaying = false;
+  ws.send({ type: 'screen', op: 'stop' });
+  liveBadge.classList.add('paused');
+  $('#livePlay').querySelector('use').setAttribute('href', '#i-remote');
+  liveInfo.textContent = t('live_stopped', liveFrames);
+}
+
+$('#livePlay').onclick = () => {
+  if (livePlaying) liveStop();
+  else liveStart();
+};
+
+// FPS 选择
+$('#fpsSel').querySelectorAll('button').forEach(b => {
+  b.onclick = () => {
+    liveFps = parseInt(b.dataset.fps);
+    for (const x of $('#fpsSel').querySelectorAll('button')) {
+      x.setAttribute('aria-selected', x === b);
+    }
+    liveFpsTag.textContent = liveFps + ' fps';
+    if (livePlaying) { liveStop(); setTimeout(liveStart, 200); }
+  };
+});
+
+// 实时页方向键和功能键
+for (const b of $('#livePad').querySelectorAll('[data-key]')) {
+  const k = b.dataset.key;
+  if (!holdable.has(k)) { b.onclick = () => key(k); continue; }
+  let delay, repeat;
+  const stop = () => { clearTimeout(delay); clearInterval(repeat); };
+  b.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    key(k);
+    delay = setTimeout(() => repeat = setInterval(() => key(k, true), 120), 400);
+  });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, stop);
+  b.addEventListener('click', e => { if (e.detail === 0) key(k); });
+}
+for (const b of $('#p-live').querySelectorAll('.live-keys [data-key]')) {
+  b.onclick = () => key(b.dataset.key);
+}
+
+// 页面不可见时停止实时画面（省电）
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && livePlaying) {
+    ws?.send({ type: 'screen', op: 'stop' });
+  } else if (document.visibilityState === 'visible' && livePlaying && page === 'live') {
+    ws?.send({ type: 'screen', op: 'start', fps: liveFps });
+  }
+});

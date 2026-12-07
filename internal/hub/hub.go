@@ -213,6 +213,18 @@ func (b *Browser) Close() {
 	})
 }
 
+// TrySend 尝试发送消息，如果缓冲区满则丢弃（用于实时帧，不阻塞）
+func (b *Browser) TrySend(msg []byte) bool {
+	select {
+	case b.send <- msg:
+		return true
+	case <-b.closed:
+		return false
+	default:
+		return false // 缓冲区满，丢帧
+	}
+}
+
 type Hub struct {
 	mu       sync.RWMutex
 	devices  map[string]*DeviceConn
@@ -277,6 +289,17 @@ func (h *Hub) FanoutState(tenant, deviceID string, msg []byte) {
 	for _, b := range targets {
 		b.SendRaw(msg)
 	}
+}
+
+// FanoutFrame 发送实时帧到正在观看指定设备的浏览器（缓冲区满时丢帧，不阻塞）
+func (h *Hub) FanoutFrame(tenant, deviceID string, msg []byte) {
+	h.mu.RLock()
+	for b := range h.browsers {
+		if b.TenantID == tenant && (b.DeviceID == "" || b.DeviceID == deviceID) {
+			b.TrySend(msg)
+		}
+	}
+	h.mu.RUnlock()
 }
 
 func (h *Hub) SendFrame(deviceID string, v any) error {

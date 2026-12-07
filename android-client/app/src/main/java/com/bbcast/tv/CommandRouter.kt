@@ -1,6 +1,7 @@
 package com.bbcast.tv
 
 import android.content.Context
+import android.os.Build
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,9 +44,24 @@ object CommandRouter {
                     true to JSONObject()
                 }
                 "screenshot" -> {
-                    val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
-                    val jpg = a11y.screenshot()
+                    // Android 11+ (API 30)：无障碍 takeScreenshot()
+                    // Android 9 及以下：ADB screencap 回退（需要 USB 调试已开启并授权）
+                    val jpg = if (Build.VERSION.SDK_INT >= 30) {
+                        val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
+                        a11y.screenshot()
+                    } else {
+                        Adb.screenshot(ctx)
+                    }
                     true to JSONObject().put("jpegBase64", Base64.encodeToString(jpg, Base64.NO_WRAP))
+                }
+                "screen_start" -> {
+                    val fps = args.optInt("fps", 2).coerceIn(1, 5)
+                    ScreenStreamer.start(ctx, fps)
+                    true to JSONObject().put("fps", fps)
+                }
+                "screen_stop" -> {
+                    ScreenStreamer.stop()
+                    true to JSONObject()
                 }
                 "diag" -> true to JSONObject().put("json", Checks.export(ctx))
                 "show_prompt" -> {

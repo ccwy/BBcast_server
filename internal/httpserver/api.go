@@ -156,16 +156,19 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 		return
 	}
 	dc, online := s.H.Get(id)
-	if !online {
-		writeJSON(w, http.StatusOK, map[string]any{"offline": true})
-		return
+	var state []byte
+	if online {
+		state = dc.State()
 	}
-	state := dc.State()
-	if state == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"offline": true})
-		return
-	}
+	// Always build browser state — server-side push records show even when device is offline
 	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, state)
+	if !online || state == nil {
+		// Inject offline flag into the state
+		var m map[string]any
+		json.Unmarshal(msg, &m)
+		m["offline"] = true
+		msg, _ = json.Marshal(m)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	w.Write(msg)
@@ -353,6 +356,10 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 		s.St.UpdatePush(rec.ID, func(p *store.PushRecord) { p.Status = store.PushCanceled })
 		s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_cancel", "args": map[string]any{"artifactId": rec.ArtifactID}})
 		writeJSON(w, http.StatusOK, map[string]any{})
+	case "retry":
+		s.handlePushRetry(w, r, rec)
+	case "delete":
+		s.handlePushDelete(w, r, rec)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}
@@ -397,6 +404,42 @@ func (s *Server) pushAction(w http.ResponseWriter, r *http.Request, rec store.Pu
 func (s *Server) handlePushesClear(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	s.doRelay(r, sess, "pushes_clear", map[string]any{}, 8000)
 	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (s *Server) handlePushDelete(w http.ResponseWriter, r *http.Request, rec store.PushRecord) {
+	// Notify device to remove this push from its local list
+	s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_delete", "args": map[string]any{"pushId": rec.ID, "artifactId": rec.ArtifactID}})
+	s.St.DeletePush(rec.ID)
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec store.PushRecord) {
+	if rec.ArtifactID == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "no artifact to retry")
+		return
+	}
+	art, ok := s.St.ArtifactByID(rec.ArtifactID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "artifact not found")
+		return
+	}
+	if !s.H.IsOnline(rec.DeviceID) {
+		writeErr(w, http.StatusConflict, "device offline")
+		return
+	}
+	// Create a new push record for this retry
+	pid := store.NewID()
+	s.St.CreatePush(store.PushRecord{
+		ID: pid, TenantID: rec.TenantID, DeviceID: rec.DeviceID,
+		ArtifactID: rec.ArtifactID, Name: rec.Name,
+		Status: store.PushUploaded, CreatedAt: time.Now(),
+	})
+	// Re-send the artifact frame to the device with the new push ID
+	s.H.SendFrame(rec.DeviceID, map[string]any{
+		"t": "artifact", "artifactId": art.ID, "pushId": pid,
+		"url": "/dl/" + art.ID, "sha256": art.SHA256, "size": art.Size, "name": rec.Name,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"id": pid})
 }
 
 func (s *Server) handleEnrollCodes(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

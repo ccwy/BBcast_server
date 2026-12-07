@@ -50,5 +50,17 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			m["t"] = "mouse"
 			s.H.SendFrame(deviceID, m)
 		}
+		if m["type"] == "screen" && deviceID != "" {
+			op, _ := m["op"].(string)
+			args := map[string]any{}
+			if fps, ok := m["fps"]; ok {
+				args["fps"] = fps
+			}
+			s.H.SendFrame(deviceID, map[string]any{
+				"t":    "cmd",
+				"op":   "screen_" + op,
+				"args": args,
+			})
+		}
 	}
 }

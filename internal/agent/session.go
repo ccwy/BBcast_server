@@ -124,6 +124,10 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				reason = r
 			}
 			d.Resolve(m.ReqID, hub.Result{OK: okv, Data: m.Data, Reason: reason})
+		case "screen_frame":
+			// 设备实时画面帧，转发给正在观看该设备的浏览器
+			msg := []byte(`{"type":"screen_frame","data":` + string(m.Data) + `}`)
+			s.H.FanoutFrame(d.TenantID, d.ID, msg)
 		case "push_status":
 			var ps struct {
 				PushID string `json:"pushId"`
@@ -182,6 +186,48 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 		peers = append(peers, map[string]string{"name": d.Name, "url": ""})
 	}
 	m["peers"] = peers
+
+	// Merge server-side push records (filtered by device) with device's push list.
+	// Server records are authoritative; device data supplements with action/size/time.
+	serverPushes := st.PushesByDevice(excludeDeviceID)
+	devicePushMap := make(map[string]map[string]any)
+	if existing, ok := m["pushes"].([]any); ok {
+		for _, e := range existing {
+			if em, ok := e.(map[string]any); ok {
+				if pid, ok := em["id"].(string); ok {
+					devicePushMap[pid] = em
+				}
+			}
+		}
+	}
+	mergedPushes := make([]map[string]any, 0, len(serverPushes))
+	for _, sp := range serverPushes {
+		entry := map[string]any{
+			"id":     sp.ID,
+			"name":   sp.Name,
+			"status": sp.Status,
+			"note":   sp.Note,
+			"time":   sp.CreatedAt.UnixMilli(),
+			"action": "NONE",
+			"size":   0,
+			"artifactId": sp.ArtifactID,
+		}
+		// Device may have richer data (action, actual size, install time)
+		if dp, ok := devicePushMap[sp.ID]; ok {
+			if v, ok := dp["action"]; ok {
+				entry["action"] = v
+			}
+			if v, ok := dp["size"]; ok {
+				entry["size"] = v
+			}
+			if v, ok := dp["time"]; ok {
+				entry["time"] = v
+			}
+		}
+		mergedPushes = append(mergedPushes, entry)
+	}
+	m["pushes"] = mergedPushes
+
 	b, err := json.Marshal(m)
 	if err != nil {
 		return nil

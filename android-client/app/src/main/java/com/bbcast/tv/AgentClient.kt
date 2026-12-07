@@ -137,6 +137,11 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "push_status").put("data", data).toString())
     }
 
+    fun sendScreenFrame(jpegBase64: String) {
+        val data = JSONObject().put("jpegBase64", jpegBase64)
+        ws?.send(JSONObject().put("t", "screen_frame").put("data", data).toString())
+    }
+
     fun sign(bytes: ByteArray): ByteArray {
         val signer = Ed25519Signer()
         signer.init(true, privKey)

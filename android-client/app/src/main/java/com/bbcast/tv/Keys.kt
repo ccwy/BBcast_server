@@ -2,12 +2,16 @@ package com.bbcast.tv
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
+import android.util.Base64
 import android.view.KeyEvent
 import dadb.AdbKeyPair
 import dadb.Dadb
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /** 按键白名单：网页只能发这些按键，任何通道都不接受任意命令。label 用于电视顶部浮标 */
@@ -145,6 +149,48 @@ object Adb {
         }
         if (r.exitCode != 0) throw KeyFailed(Msg(R.string.adb_exit_code, r.exitCode, r.allOutput.trim()))
         return Lang.log(R.string.adb_done)
+    }
+
+    /**
+     * ADB 截图（Android 9 及以下回退方案）：
+     * 1. screencap 写 PNG 到 /data/local/tmp/
+     * 2. base64 编码后通过 shell 输出读回（避免需要存储权限）
+     * 3. 解码为 Bitmap 再压缩成 JPEG，与无障碍截图接口返回格式一致
+     * 需要 ADB 已连接（127.0.0.1:5555），即设备已开启 USB 调试并授权。
+     */
+    @Synchronized
+    fun screenshot(ctx: Context): ByteArray {
+        val tmpPath = "/data/local/tmp/bbcast_screen.png"
+        run(ctx, "screencap -p $tmpPath")
+        val base64Str = try {
+            shellOutput(ctx, "base64 $tmpPath")
+        } finally {
+            try { run(ctx, "rm -f $tmpPath") } catch (_: Exception) {}
+        }
+        if (base64Str.isBlank()) throw IllegalStateException("截图数据为空")
+        val pngBytes = Base64.decode(base64Str, Base64.DEFAULT)
+        val bmp = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
+            ?: throw IllegalStateException("无法解码截图 PNG")
+        return try {
+            ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    /** 执行 shell 命令并返回全部输出（run() 只返回日志，这里需要拿到 stdout） */
+    @Synchronized
+    private fun shellOutput(ctx: Context, cmd: String): String {
+        val d = dadb ?: connect(ctx)
+        val r = try {
+            d.shell(cmd)
+        } catch (e: Exception) {
+            d.close()
+            dadb = null
+            throw e
+        }
+        if (r.exitCode != 0) throw KeyFailed(Msg(R.string.adb_exit_code, r.exitCode, r.allOutput.trim()))
+        return r.allOutput.trim()
     }
 
     private fun connect(ctx: Context): Dadb {
