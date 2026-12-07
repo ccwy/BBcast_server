@@ -83,7 +83,15 @@ class MainActivity : Activity() {
 
         root.addView(Button(this).apply {
             text = "接入 / 重新入网"
-            setOnClickListener { startActivity(Intent(this@MainActivity, EnrollActivity::class.java)) }
+            setOnClickListener {
+                // 清除设备ID后重启 Agent 触发自动入网（无需入网码）
+                ServerConfig.clearDevice(this@MainActivity)
+                stopService(Intent(this@MainActivity, AgentService::class.java))
+                main.postDelayed({
+                    startForegroundService(Intent(this@MainActivity, AgentService::class.java))
+                    render()
+                }, 400)
+            }
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(Button(this).apply {
             text = "重连服务端"

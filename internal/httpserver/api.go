@@ -422,20 +422,21 @@ func (s *Server) handleEnrollCodes(w http.ResponseWriter, r *http.Request, sess 
 	writeJSON(w, http.StatusOK, map[string]any{"code": code, "expiresAt": exp})
 }
 
+// handleEnroll：客户端「直接入网」。不再校验一次性入网码——安全模型是「服务端控制客户端」，
+// 客户端只需信任内置的域名 + 公钥（TLS 固定 CA）即可。同一公钥视为同一设备，重复入网复用其 id。
 func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
-		Code   string `json:"code"`
 		PubKey string `json:"pubKey"`
 		Name   string `json:"name"`
 		Model  string `json:"model"`
 		SDK    int    `json:"sdk"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Code == "" || req.PubKey == "" {
-		writeErr(w, http.StatusUnprocessableEntity, "缺少参数")
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.PubKey == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "缺少公钥")
 		return
 	}
 	pub, err := base64.StdEncoding.DecodeString(req.PubKey)
@@ -443,36 +444,33 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, "公钥无效")
 		return
 	}
-	hash := auth.HashEnrollCode(req.Code)
-	ec, ok := s.St.EnrollCodeByHash(hash)
-	if !ok {
-		writeErr(w, http.StatusForbidden, "入网码无效")
-		return
-	}
-	if ec.Used {
-		writeErr(w, http.StatusForbidden, "入网码已使用")
-		return
-	}
-	if time.Now().After(ec.ExpiresAt) {
-		writeErr(w, http.StatusForbidden, "入网码已过期")
-		return
-	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = "未命名设备"
 	}
-	id := store.NewID()
+	const tenant = "tenant-default"
 	now := time.Now()
+	if exist, ok := s.St.DeviceByPubKey(tenant, req.PubKey); ok {
+		s.St.UpdateDevice(exist.ID, func(d *store.Device) {
+			d.Name = name
+			d.Model = req.Model
+			d.SDK = req.SDK
+			d.LastSeen = now
+			d.Revoked = false
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"deviceId": exist.ID, "reused": true})
+		return
+	}
+	id := store.NewID()
 	dev := store.Device{
-		ID: id, TenantID: ec.TenantID, Name: name, Model: req.Model, SDK: req.SDK,
+		ID: id, TenantID: tenant, Name: name, Model: req.Model, SDK: req.SDK,
 		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
 	}
 	if err := s.St.CreateDevice(dev); err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建设备失败")
 		return
 	}
-	s.St.MarkEnrollCodeUsed(hash)
-	s.St.Audit("device.enroll", map[string]any{"tenantId": ec.TenantID, "deviceId": id})
+	s.St.Audit("device.enroll", map[string]any{"tenantId": tenant, "deviceId": id})
 	writeJSON(w, http.StatusOK, map[string]any{"deviceId": id})
 }
 

@@ -176,6 +176,29 @@ func (s *Store) SetDeviceLastSeen(id string, lastSeen time.Time) error {
 	return nil
 }
 
+func (s *Store) DeviceByPubKey(tenant, pub string) (Device, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, d := range s.devices {
+		if d.TenantID == tenant && d.PubKeyB64 == pub {
+			return d, true
+		}
+	}
+	return Device{}, false
+}
+
+func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.devices {
+		if s.devices[i].ID == id {
+			fn(&s.devices[i])
+			return s.save("devices.json", s.devices)
+		}
+	}
+	return nil
+}
+
 func (s *Store) CreateEnrollCode(c EnrollCode) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

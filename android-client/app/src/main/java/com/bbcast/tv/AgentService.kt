@@ -20,6 +20,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * 前台服务：持有到中心服务端的出站 WebSocket。
@@ -47,15 +51,53 @@ class AgentService : Service() {
         } else {
             startForeground(1, n)
         }
-        connect()
+        scope.launch {
+            if (!ServerConfig.isConfigured(this@AgentService)) autoEnroll()
+            withContext(Dispatchers.Main) { connect() }
+        }
         StatePublisher.start(this, { client }, scope)
         registerNetwork()
         restoreAccessibility()
     }
 
+    /** 直接入网：用内置域名 + 固定公钥(TLS) 向服务端登记本机 Ed25519 公钥，无需入网码 */
+    private suspend fun autoEnroll() {
+        val base = ServerConfig.baseUrl(this)
+        if (base.isEmpty()) {
+            startError = "未内置服务端域名（SERVER_DOMAIN）"
+            return
+        }
+        try {
+            val payload = JSONObject()
+                .put("pubKey", AgentKey.rawPublicBase64(this))
+                .put("name", TvState.tvName(this))
+                .put("model", Build.MODEL)
+                .put("sdk", Build.VERSION.SDK_INT)
+            val req = Request.Builder()
+                .url("$base/api/enroll")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            val txt = withContext(Dispatchers.IO) {
+                Tls.client(this@AgentService).newCall(req).execute().use { it.body?.string().orEmpty() }
+            }
+            val did = try { JSONObject(txt).optString("deviceId", "") } catch (e: Exception) { "" }
+            if (did.isEmpty()) {
+                startError = "入网失败：$txt"
+                Diag.result("Agent", startError!!)
+            } else {
+                ServerConfig.save(this, base, did)
+                startError = null
+                Diag.result("Agent", "自动入网成功 deviceId=$did")
+            }
+        } catch (e: Exception) {
+            startError = "入网失败：${e.message}"
+            Diag.result("Agent", startError!!)
+        }
+    }
+
     private fun connect() {
         if (!ServerConfig.isConfigured(this)) {
-            startError = "尚未入网：请先在“接入电视”里输入入网码"
+            if (startError == null) startError = "尚未入网（自动入网未完成）：请检查服务端域名与网络"
             connected = false
             Diag.result("Agent", startError!!)
             return
@@ -184,6 +226,10 @@ object ServerConfig {
     fun deviceId(ctx: Context): String = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_DEVICE, "") ?: ""
 
     fun isConfigured(ctx: Context): Boolean = baseUrl(ctx).isNotEmpty() && deviceId(ctx).isNotEmpty()
+
+    fun clearDevice(ctx: Context) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().remove(KEY_DEVICE).apply()
+    }
 
     fun save(ctx: Context, baseUrl: String, deviceId: String) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
