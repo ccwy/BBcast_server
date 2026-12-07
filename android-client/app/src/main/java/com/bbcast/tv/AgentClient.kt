@@ -35,6 +35,7 @@ class AgentClient(
     interface Listener {
         fun onOpen()
         fun onCommand(op: String, args: JSONObject, reqId: String)
+        fun onMouse(op: String, dx: Int, dy: Int)
         fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String)
         fun onClosed(reason: String)
     }
@@ -107,6 +108,11 @@ class AgentClient(
                 o.optString("op"),
                 o.optJSONObject("args") ?: JSONObject(),
                 o.optString("reqId"),
+            )
+            "mouse" -> listener.onMouse(
+                o.optString("op"),
+                o.optInt("dx"),
+                o.optInt("dy"),
             )
             "artifact" -> listener.onArtifact(
                 o.getString("artifactId"),

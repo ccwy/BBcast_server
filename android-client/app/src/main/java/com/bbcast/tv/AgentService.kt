@@ -122,6 +122,23 @@ class AgentService : Service() {
                     }
                 }
 
+                // 网页触屏控制：服务端把浏览器的 mouse 帧（open/close/move/scroll/down/up/click）转发到这里
+                override fun onMouse(op: String, dx: Int, dy: Int) {
+                    try {
+                        when (op) {
+                            "open" -> Mouse.open(this@AgentService)
+                            "close" -> Mouse.close()
+                            "move" -> Mouse.move(this@AgentService, dx, dy)
+                            "scroll" -> Mouse.scroll(this@AgentService, dy)
+                            "down" -> Mouse.down(this@AgentService)
+                            "up" -> Mouse.up(this@AgentService)
+                            "click" -> Mouse.click(this@AgentService)
+                        }
+                    } catch (e: Exception) {
+                        Diag.log("mouse '$op' 失败：${e.message}")
+                    }
+                }
+
                 override fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String) {
                     val c2 = client ?: return
                     ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId)

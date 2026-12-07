@@ -1,0 +1,67 @@
+name: build-apk
+
+# 手动触发：把「隧道地址 + 服务端 CA 公钥」作为输入注入，打一个内嵌了默认服务端的调试 APK。
+# 不改动仓库既有的 SERVER_DOMAIN / SERVER_PUBKEY Secrets，避免影响正式发版。
+on:
+  workflow_dispatch:
+    inputs:
+      server_domain:
+        description: 'SERVER_DOMAIN，例如 https://xxxx-18080.xxx.hwtunnel.com'
+        required: true
+        default: ''
+      server_pubkey:
+        description: 'SERVER_PUBKEY：服务端 CA 证书(ca.crt)的 base64（可留空，走系统信任）'
+        required: false
+        default: ''
+      label:
+        description: '版本标签（仅用于产物命名提示）'
+        required: false
+        default: 'dev'
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: android apk (arm+x86)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Android SDK (use runner pre-installed)
+        run: |
+          set -e
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK"
+          SDKM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
+          if [ -z "$SDKM" ]; then echo "sdkmanager not found under $SDK"; ls -la "$SDK" || true; exit 1; fi
+          echo "sdkmanager=$SDKM"
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          "$SDKM" "platform-tools" "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1" 2>&1 | tail -20
+          echo "sdk.dir=$SDK" > local.properties
+      - uses: gradle/actions/setup-gradle@v3
+      - name: Build APKs with injected domain + pubkey
+        env:
+          SERVER_DOMAIN: ${{ github.event.inputs.server_domain }}
+          SERVER_PUBKEY: ${{ github.event.inputs.server_pubkey }}
+        run: |
+          set -e
+          chmod +x ./gradlew
+          echo "注入域名: ${SERVER_DOMAIN:-<空>}  公钥: $( [ -n "$SERVER_PUBKEY" ] && echo 已配置 || echo '<空>')"
+          ./gradlew --no-daemon assembleDebug \
+            -Pbbcast.serverDomain="$SERVER_DOMAIN" \
+            -Pbbcast.serverPubKey="$SERVER_PUBKEY" --stacktrace
+          mkdir -p out
+          find app/build/outputs/apk -name '*.apk' -exec cp {} out/ \;
+          echo "产物："; ls -lh out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: android-client/out/*.apk
+          if-no-files-found: error
