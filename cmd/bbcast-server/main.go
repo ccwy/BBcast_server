@@ -71,7 +71,11 @@ func main() {
 	}
 
 	errCh := make(chan error, 1)
-	httpSrv := &http.Server{Addr: cfg.Addr, Handler: srv}
+	httpSrv := &http.Server{
+		Addr:         cfg.Addr,
+		Handler:      srv,
+		TLSNextProto: make(map[string]func(*http.Server, *tls.Conn, http.Handler)), // 禁用 HTTP/2 ALPN，gorilla/websocket 仅支持 HTTP/1.1
+	}
 	if cfg.TLS {
 		httpSrv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{p.TLS}, MinVersion: tls.VersionTLS12}
 		go func() {
