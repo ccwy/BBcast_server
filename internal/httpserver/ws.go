@@ -62,5 +62,8 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 				"args": args,
 			})
 		}
+		if m["type"] == "touch" && deviceID != "" {
+			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "touch", "args": m})
+		}
 	}
 }

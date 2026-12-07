@@ -50,6 +50,7 @@ $$('.diag').forEach(a => a.href = '/api/diag?' + tokenQuery());
 
 let devices = [];
 let currentDeviceId = '';
+let deviceOnline = true;
 let devicePollTimer = null;
 // ---------- 设备列表轮询 ----------
 fetchDevices();
@@ -114,6 +115,9 @@ async function fetchDevices() {
       const online = devices.find(d => d.online);
       currentDeviceId = online ? online.id : (devices[0]?.id || '');
     }
+    const _cd = devices.find(d => d.id === currentDeviceId);
+    deviceOnline = _cd ? !!_cd.online : false;
+    updateLiveBadge();
     renderDevices();
   } catch (e) {
     console.error('fetchDevices error:', e);
@@ -843,7 +847,7 @@ window.addEventListener('drop', e => {
   addFiles([...e.dataTransfer.files]);
 });
 
-go(startPage ?? (isDesk() ? 'upload' : 'remote'));
+go(startPage ?? 'live');
 
 // ---------- 实时画面 ----------
 // livePlaying / liveFps / liveFrames / liveTimer 已在文件前部（go() 之前）统一声明，避免 TDZ
@@ -885,12 +889,69 @@ function initDecoder() {
   });
 }
 
+function setBadge(isLive) {
+  if (!liveBadge) return;
+  liveBadge.hidden = false;
+  const txt = liveBadge.querySelector('span:last-child');
+  if (isLive) { liveBadge.classList.remove('paused'); if (txt) txt.textContent = t('live_live') || '实时'; }
+  else { liveBadge.classList.add('paused'); if (txt) txt.textContent = '离线'; }
+}
+function updateLiveBadge() {
+  if (!deviceOnline) setBadge(false); // 客户端掉线 -> 徽标显示“离线”
+}
+// 直播画面鼠标/触摸 → 归一化坐标 → 透传到客户端远程操作（RustDesk 式穿透点击）
+function canvasNorm(clientX, clientY) {
+  if (!liveCanvas) return { x: 0, y: 0 };
+  const rect = liveCanvas.getBoundingClientRect();
+  const cw = liveCanvas.width || 1, ch = liveCanvas.height || 1;
+  const scale = Math.min(rect.width / cw, rect.height / ch);
+  const dispW = cw * scale, dispH = ch * scale;
+  const offX = rect.left + (rect.width - dispW) / 2;
+  const offY = rect.top + (rect.height - dispH) / 2;
+  return {
+    x: Math.min(1, Math.max(0, (clientX - offX) / dispW)),
+    y: Math.min(1, Math.max(0, (clientY - offY) / dispH)),
+  };
+}
+function sendTouch(obj) { try { ws && ws.send(Object.assign({ type: 'touch' }, obj)); } catch (_) {} }
+(function setupLiveTouch() {
+  if (!liveCanvas) return;
+  let ptr = null, longTimer = null;
+  const cancelLong = () => { if (longTimer) { clearTimeout(longTimer); longTimer = null; } };
+  liveCanvas.addEventListener('pointerdown', (e) => {
+    if (!livePlaying) return;
+    e.preventDefault();
+    const p = canvasNorm(e.clientX, e.clientY);
+    ptr = { x0: p.x, y0: p.y, t0: performance.now(), moved: false, longFired: false };
+    cancelLong();
+    longTimer = setTimeout(() => { if (ptr && !ptr.moved) { ptr.longFired = true; sendTouch({ a: 'long', x: ptr.x0, y: ptr.y0 }); } }, 650);
+    try { liveCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  liveCanvas.addEventListener('pointermove', (e) => {
+    if (!ptr) return;
+    const p = canvasNorm(e.clientX, e.clientY);
+    if (Math.abs(p.x - ptr.x0) > 0.02 || Math.abs(p.y - ptr.y0) > 0.02) { ptr.moved = true; cancelLong(); }
+  });
+  const endHandler = (e) => {
+    if (!ptr) return;
+    cancelLong();
+    const p = canvasNorm(e.clientX, e.clientY);
+    const dt = performance.now() - ptr.t0;
+    if (!ptr.longFired) {
+      if (!ptr.moved && dt < 350) sendTouch({ a: 'tap', x: ptr.x0, y: ptr.y0 });
+      else if (ptr.moved) sendTouch({ a: 'swipe', x: ptr.x0, y: ptr.y0, x2: p.x, y2: p.y, ms: Math.min(600, Math.max(80, dt)) });
+    }
+    ptr = null;
+  };
+  liveCanvas.addEventListener('pointerup', endHandler);
+  liveCanvas.addEventListener('pointercancel', () => { cancelLong(); ptr = null; });
+})();
+
 function showLiveSurface() {
   if (liveCanvas) liveCanvas.hidden = false;
   liveImg.hidden = true;
   livePlaceholder.hidden = true;
-  liveBadge.hidden = false;
-  liveBadge.classList.remove('paused');
+  setBadge(true);
   liveFpsTag.hidden = false;
   liveFpsTag.textContent = liveFps + ' fps';
 }

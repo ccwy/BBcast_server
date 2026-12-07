@@ -1,7 +1,9 @@
 package com.bbcast.tv
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
+import android.graphics.Path
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -34,6 +36,47 @@ class BbAccessibilityService : AccessibilityService() {
 
     /** 最近一次处于前台的窗口所属包名，用来判断安装确认页是否真的弹出来了 */
     @Volatile var foregroundPackage: String = ""
+
+    // ---- 远程操作：把浏览器直播画面上的鼠标/触摸，用无障碍手势注入本机（RustDesk 式穿透点击）----
+    private fun realScreenSize(): Pair<Int, Int> {
+        val wm = getSystemService(WindowManager::class.java)
+        return if (Build.VERSION.SDK_INT >= 30) {
+            val b = wm.maximumWindowMetrics.bounds
+            b.width().coerceAtLeast(1) to b.height().coerceAtLeast(1)
+        } else {
+            @Suppress("DEPRECATION")
+            android.graphics.Point().also { wm.defaultDisplay.getRealSize(it) }.let { it.x.coerceAtLeast(1) to it.y.coerceAtLeast(1) }
+        }
+    }
+
+    private fun px(n: Double, total: Int): Float = (n.coerceIn(0.0, 1.0) * (total - 1)).toFloat()
+
+    fun remoteTap(nx: Double, ny: Double): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
+        val (w, h) = realScreenSize()
+        val path = Path().apply { moveTo(px(nx, w), px(ny, h)) }
+        val gd = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 50)).build()
+        return dispatchGesture(gd, null, null)
+    }
+
+    fun remoteLongPress(nx: Double, ny: Double): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
+        val (w, h) = realScreenSize()
+        val path = Path().apply { moveTo(px(nx, w), px(ny, h)) }
+        val gd = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 650)).build()
+        return dispatchGesture(gd, null, null)
+    }
+
+    fun remoteSwipe(nx1: Double, ny1: Double, nx2: Double, ny2: Double, ms: Int): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
+        val (w, h) = realScreenSize()
+        val path = Path().apply { moveTo(px(nx1, w), px(ny1, h)); lineTo(px(nx2, w), px(ny2, h)) }
+        val gd = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, ms.coerceIn(60, 1200).toLong())).build()
+        return dispatchGesture(gd, null, null)
+    }
 
     override fun onServiceConnected() {
         instance = this

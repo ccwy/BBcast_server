@@ -67,6 +67,17 @@ object CommandRouter {
                     ScreenStreamer.requestKeyFrame()
                     true to JSONObject()
                 }
+                "touch" -> {
+                    val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
+                    val a = args.optString("a")
+                    val ok = when (a) {
+                        "tap" -> a11y.remoteTap(args.optDouble("x"), args.optDouble("y"))
+                        "long" -> a11y.remoteLongPress(args.optDouble("x"), args.optDouble("y"))
+                        "swipe" -> a11y.remoteSwipe(args.optDouble("x"), args.optDouble("y"), args.optDouble("x2"), args.optDouble("y2"), args.optInt("ms", 200))
+                        else -> false
+                    }
+                    true to JSONObject().put("result", ok)
+                }
                 "diag" -> true to JSONObject().put("json", Checks.export(ctx))
                 "show_prompt" -> {
                     val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
