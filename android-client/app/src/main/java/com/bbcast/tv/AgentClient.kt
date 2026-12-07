@@ -9,20 +9,17 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.io.File
-import java.security.KeyFactory
-import java.security.KeyPair
-import java.security.KeyPairGenerator
-import java.security.KeyStore
 import java.security.SecureRandom
-import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
-import java.security.spec.PKCS8EncodedKeySpec
-import org.bouncycastle.jce.provider.BouncyCastleProvider
-import java.security.spec.X509EncodedKeySpec
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
+import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator
+import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
+import org.bouncycastle.crypto.signers.Ed25519Signer
 
 /**
  * 到中心服务端的 WebSocket 客户端。
@@ -48,7 +45,7 @@ class AgentClient(
     @Volatile
     private var connected = false
 
-    private val keyPair: KeyPair = AgentKey.loadOrCreate(ctx)
+    private val privKey: Ed25519PrivateKeyParameters = AgentKey.loadOrCreate(ctx).first
     private val clientNonce: String = randomNonce()
     private val http: OkHttpClient = buildHttpClient(ctx)
 
@@ -134,10 +131,10 @@ class AgentClient(
     }
 
     fun sign(bytes: ByteArray): ByteArray {
-        val s = Signature.getInstance("Ed25519", "BC")
-        s.initSign(keyPair.private)
-        s.update(bytes)
-        return s.sign()
+        val signer = Ed25519Signer()
+        signer.init(true, privKey)
+        signer.update(bytes, 0, bytes.size)
+        return signer.generateSignature()
     }
 
     fun isConnected(): Boolean = connected
@@ -160,43 +157,32 @@ class AgentClient(
 }
 
 /**
- * 设备长期 Ed25519 密钥。优先使用 Android Keystore；不可用时退回应用私有目录里的软件密钥。
+ * 设备长期 Ed25519 密钥。使用 Bouncy Castle 轻量级 API（不依赖 JCE，兼容 Android 6+）。
  * 私钥永不离开设备，服务端只登记公钥。
  */
 object AgentKey {
-    init { try { java.security.Security.addProvider(BouncyCastleProvider()) } catch (_: Exception) {} }
-    private const val ALIAS = "bbcast-device-ed25519"
-
     @Synchronized
-    fun loadOrCreate(ctx: Context): KeyPair {
-        try {
-            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            if (ks.containsAlias(ALIAS)) {
-                val entry = ks.getEntry(ALIAS, null) as KeyStore.PrivateKeyEntry
-                return KeyPair(entry.certificate.publicKey, entry.privateKey)
-            }
-        } catch (_: Exception) {
-            // Android Keystore 不支持 Ed25519 时走软件密钥
-        }
-        val privFile = File(ctx.filesDir, "device-ed25519.pk8")
+    fun loadOrCreate(ctx: Context): Pair<Ed25519PrivateKeyParameters, Ed25519PublicKeyParameters> {
+        val privFile = File(ctx.filesDir, "device-ed25519.priv")
         val pubFile = File(ctx.filesDir, "device-ed25519.pub")
-        val kf = KeyFactory.getInstance("Ed25519", "BC")
-        return if (privFile.exists() && pubFile.exists()) {
-            val priv = kf.generatePrivate(PKCS8EncodedKeySpec(privFile.readBytes()))
-            val pub = kf.generatePublic(X509EncodedKeySpec(pubFile.readBytes()))
-            KeyPair(pub, priv)
-        } else {
-            val kp = KeyPairGenerator.getInstance("Ed25519", "BC").generateKeyPair()
-            privFile.writeBytes(kp.private.encoded)
-            pubFile.writeBytes(kp.public.encoded)
-            kp
+        if (privFile.exists() && pubFile.exists()) {
+            val priv = Ed25519PrivateKeyParameters(privFile.readBytes(), 0)
+            val pub = Ed25519PublicKeyParameters(pubFile.readBytes(), 0)
+            return Pair(priv, pub)
         }
+        val gen = Ed25519KeyPairGenerator()
+        gen.init(Ed25519KeyGenerationParameters(SecureRandom()))
+        val pair = gen.generateKeyPair()
+        val priv = pair.private as Ed25519PrivateKeyParameters
+        val pub = pair.public as Ed25519PublicKeyParameters
+        privFile.writeBytes(priv.encoded)
+        pubFile.writeBytes(pub.encoded)
+        return Pair(priv, pub)
     }
 
-    /** 返回裸 32 字节 Ed25519 公钥的 base64（X509 DER 末尾 32 字节），用于 POST /api/enroll */
+    /** 返回裸 32 字节 Ed25519 公钥的 base64，用于 POST /api/enroll */
     fun rawPublicBase64(ctx: Context): String {
-        val encoded = loadOrCreate(ctx).public.encoded
-        val raw = encoded.copyOfRange(encoded.size - 32, encoded.size)
-        return Base64.encodeToString(raw, Base64.NO_WRAP)
+        val (_, pub) = loadOrCreate(ctx)
+        return Base64.encodeToString(pub.encoded, Base64.NO_WRAP)
     }
 }
