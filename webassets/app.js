@@ -945,6 +945,13 @@ function sendTouch(obj) { try { ws && ws.send(Object.assign({ type: 'touch' }, o
   };
   liveCanvas.addEventListener('pointerup', endHandler);
   liveCanvas.addEventListener('pointercancel', () => { cancelLong(); ptr = null; });
+  liveCanvas.addEventListener('wheel', (e) => {
+    if (!livePlaying) return;
+    e.preventDefault();
+    const p = canvasNorm(e.clientX, e.clientY);
+    sendTouch({ a: 'scroll', x: p.x, y: p.y, dy: e.deltaY });
+  }, { passive: false });
+  if (livePlaceholder) livePlaceholder.onclick = () => { if (!livePlaying) liveStart(); };
 })();
 
 function showLiveSurface() {
@@ -998,6 +1005,12 @@ function onScreenFrame(data) {
   }
 }
 
+function updateLiveToggle(on) {
+  const btn = $('#livePlay'); if (!btn) return;
+  const use = btn.querySelector('use'); if (use) use.setAttribute('href', on ? '#i-xc' : '#i-remote');
+  const lbl = $('#livePlayLabel'); if (lbl) lbl.textContent = on ? '停止实时画面' : '开启实时画面';
+  btn.classList.toggle('on', !!on);
+}
 function liveStart() {
   if (!ws || !currentDeviceId) return;
   livePlaying = true;
@@ -1016,7 +1029,7 @@ function liveStart() {
       liveInfo.textContent = '未收到画面：请先在设备上点“开启屏幕共享”完成授权';
     }
   }, 8000);
-  $('#livePlay').querySelector('use').setAttribute('href', '#i-xc');
+  updateLiveToggle(true);
 }
 
 function liveStop() {
@@ -1025,7 +1038,7 @@ function liveStop() {
   livePlaying = false;
   ws.send({ type: 'screen', op: 'stop' });
   liveBadge.classList.add('paused');
-  $('#livePlay').querySelector('use').setAttribute('href', '#i-remote');
+  updateLiveToggle(false);
   liveInfo.textContent = t('live_stopped', liveFrames);
 }
 

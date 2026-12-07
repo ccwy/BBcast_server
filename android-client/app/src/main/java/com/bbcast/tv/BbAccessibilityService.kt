@@ -78,6 +78,23 @@ class BbAccessibilityService : AccessibilityService() {
         return dispatchGesture(gd, null, null)
     }
 
+    /** 滚轮滚动：dy>0 向下滚(内容下移=手指上滑)，dy<0 向上滚 */
+    fun remoteScroll(nx: Double, ny: Double, dy: Double): Boolean {
+        if (Build.VERSION.SDK_INT < 24 || dy == 0.0) return false
+        val (w, h) = realScreenSize()
+        val cx = px(nx, w)
+        val cy = px(ny, h)
+        val frac = (Math.abs(dy) / 600.0).coerceIn(0.15, 0.6)
+        val dist = (h * frac).toFloat()
+        val dir = if (dy > 0) 1f else -1f
+        val y1 = (cy + dir * dist / 2f).coerceIn(0f, (h - 1).toFloat())
+        val y2 = (cy - dir * dist / 2f).coerceIn(0f, (h - 1).toFloat())
+        val path = Path().apply { moveTo(cx, y1); lineTo(cx, y2) }
+        val gd = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 150)).build()
+        return dispatchGesture(gd, null, null)
+    }
+
     override fun onServiceConnected() {
         instance = this
         Setup.noteAccessibilityBound()

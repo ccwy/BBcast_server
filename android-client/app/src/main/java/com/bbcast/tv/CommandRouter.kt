@@ -74,6 +74,7 @@ object CommandRouter {
                         "tap" -> a11y.remoteTap(args.optDouble("x"), args.optDouble("y"))
                         "long" -> a11y.remoteLongPress(args.optDouble("x"), args.optDouble("y"))
                         "swipe" -> a11y.remoteSwipe(args.optDouble("x"), args.optDouble("y"), args.optDouble("x2"), args.optDouble("y2"), args.optInt("ms", 200))
+                        "scroll" -> a11y.remoteScroll(args.optDouble("x"), args.optDouble("y"), args.optDouble("dy"))
                         else -> false
                     }
                     true to JSONObject().put("result", ok)
