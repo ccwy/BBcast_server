@@ -46,6 +46,9 @@ class ScreenCaptureService : Service() {
         @Volatile var instance: ScreenCaptureService? = null
             private set
 
+        /** 内置声音采集需要 MediaProjection（AudioPlaybackCapture）*/
+        fun currentProjection(): MediaProjection? = instance?.projection
+
         /** 供 CommandRouter/浏览器按需请求关键帧（等价 RustDesk OPTION_REFRESH） */
         fun requestKeyFrame() {
             instance?.let { s ->

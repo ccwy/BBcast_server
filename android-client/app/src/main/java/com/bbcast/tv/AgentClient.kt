@@ -160,6 +160,12 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "screen_config").put("data", data).toString())
     }
 
+    /** 音频：一帧 PCM16 Base64（单声道） */
+    fun sendAudio(pcmBase64: String, sampleRate: Int) {
+        val data = JSONObject().put("pcm", pcmBase64).put("sr", sampleRate)
+        ws?.send(JSONObject().put("t", "audio").put("data", data).toString())
+    }
+
     fun sign(bytes: ByteArray): ByteArray {
         val signer = Ed25519Signer()
         signer.init(true, privKey)

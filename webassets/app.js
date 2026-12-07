@@ -278,6 +278,7 @@ ws = connect(
     if (m.type === 'mouseError') mouseFailed(m.reason);
     if (m.type === 'screen_frame') onScreenFrame(m.data);
     if (m.type === 'screen_config') onScreenConfig(m.data);
+    if (m.type === 'audio') onAudioFrame(m.data);
   },
 );
 
@@ -914,6 +915,16 @@ function canvasNorm(clientX, clientY) {
   };
 }
 function sendTouch(obj) { try { ws && ws.send(Object.assign({ type: 'touch' }, obj)); } catch (_) {} }
+function showRipple(clientX, clientY) {
+  const area = $('#liveArea'); if (!area) return;
+  const rect = area.getBoundingClientRect();
+  const el = document.createElement('div');
+  el.className = 'live-ripple';
+  el.style.left = (clientX - rect.left) + 'px';
+  el.style.top = (clientY - rect.top) + 'px';
+  area.appendChild(el);
+  setTimeout(() => { el.remove(); }, 430);
+}
 (function setupLiveTouch() {
   if (!liveCanvas) return;
   let ptr = null, longTimer = null;
@@ -921,6 +932,7 @@ function sendTouch(obj) { try { ws && ws.send(Object.assign({ type: 'touch' }, o
   liveCanvas.addEventListener('pointerdown', (e) => {
     if (!livePlaying) return;
     e.preventDefault();
+    showRipple(e.clientX, e.clientY);
     const p = canvasNorm(e.clientX, e.clientY);
     ptr = { x0: p.x, y0: p.y, t0: performance.now(), moved: false, longFired: false };
     cancelLong();
@@ -952,6 +964,41 @@ function sendTouch(obj) { try { ws && ws.send(Object.assign({ type: 'touch' }, o
     sendTouch({ a: 'scroll', x: p.x, y: p.y, dy: e.deltaY });
   }, { passive: false });
   if (livePlaceholder) livePlaceholder.onclick = () => { if (!livePlaying) liveStart(); };
+})();
+
+// ---------- 音频：内置声音 / 麦克风（服务端页面控制，WebAudio 播放）----------
+let audioOn = false, audioCtx = null, audioNextTime = 0;
+function ensureAudioCtx() {
+  if (!audioCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) audioCtx = new AC(); }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+function onAudioFrame(data) {
+  if (!data || !data.pcm) return;
+  const ctx = ensureAudioCtx(); if (!ctx) return;
+  let bytes;
+  try { const bin = atob(data.pcm); bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); } catch (_) { return; }
+  const pcm = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
+  const sr = data.sr || 44100;
+  const buf = ctx.createBuffer(1, pcm.length, sr);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
+  const now = ctx.currentTime;
+  if (audioNextTime < now + 0.12) audioNextTime = now + 0.12;
+  try { src.start(audioNextTime); } catch (_) {}
+  audioNextTime += buf.duration;
+}
+function audioSend(op) { try { if (ws) ws.send({ type: 'audio', op: op, source: (($('#audioSrc') || {}).value) || 'mic' }); } catch (_) {} }
+(function setupAudioUI() {
+  const btn = $('#audioBtn'), src = $('#audioSrc');
+  if (btn) btn.onclick = () => {
+    audioOn = !audioOn;
+    if (audioOn) { ensureAudioCtx(); audioSend('start'); } else audioSend('stop');
+    btn.textContent = audioOn ? '🔊 音频：开' : '🔊 音频：关';
+    btn.classList.toggle('on', audioOn);
+  };
+  if (src) src.onchange = () => { if (audioOn) { audioSend('stop'); setTimeout(() => audioSend('start'), 250); } };
 })();
 
 function showLiveSurface() {

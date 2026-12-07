@@ -250,6 +250,12 @@
   .live-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 10px 22px; border-radius: 24px; background: var(--blue); color: #fff; font-size: 15px; font-weight: 600; }
   .live-toggle .ic { width: 20px; height: 20px; }
   .live-toggle.on { background: #FF453A; }
+  .live-ctrl .audio-ctrl { display: inline-flex; align-items: center; gap: 6px; }
+  .live-ctrl .audio-toggle { padding: 8px 14px; border-radius: 18px; background: rgba(255,255,255,.1); color: var(--ink); font-size: 13px; font-weight: 600; }
+  .live-ctrl .audio-toggle.on { background: var(--blue); color: #fff; }
+  .live-ctrl .audio-ctrl select { background: rgba(255,255,255,.1); color: var(--ink); border-radius: 10px; padding: 6px 8px; font-size: 13px; border: 0; }
+  .live-area .live-ripple { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 2px solid rgba(41,151,255,.9); background: rgba(41,151,255,.25); pointer-events: none; animation: bbripple .42s ease-out forwards; }
+  @keyframes bbripple { from { transform: scale(.4); opacity: .9; } to { transform: scale(2.2); opacity: 0; } }
   .live-ctrl .fps-sel { display: inline-flex; background: rgba(255,255,255,.1); border-radius: 10px; padding: 2px; }
   .live-ctrl .fps-sel button { min-height: 32px; padding: 4px 12px; font-size: 13px; font-weight: 600; color: var(--ink2); border-radius: 8px; }
   .live-ctrl .fps-sel button[aria-selected=true] { background: #636366; color: #fff; }
@@ -424,6 +430,13 @@
       </div>
       <div class="live-ctrl">
         <button class="live-toggle" id="livePlay"><svg class="ic"><use href="#i-remote"/></svg><span id="livePlayLabel">开启实时画面</span></button>
+        <div class="audio-ctrl">
+          <button id="audioBtn" class="audio-toggle">🔊 音频：关</button>
+          <select id="audioSrc">
+            <option value="internal">内置声音</option>
+            <option value="mic">麦克风</option>
+          </select>
+        </div>
         <span class="info" id="liveInfo"></span>
       </div>
       <p class="note" data-i18n="live_note">实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。版权保护内容可能显示黑屏。</p>
