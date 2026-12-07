@@ -234,7 +234,7 @@
   body:not(.desk) #p-remote.touch .rk { max-width: 54px; font-size: 19px; }
 
   /* ---------- 实时画面页 ---------- */
-  .live-area { position: relative; border-radius: 16px; background: #0e0e12; overflow: hidden; aspect-ratio: 16/9; display: grid; place-items: center; }
+  .live-area { position: relative; border-radius: 16px; background: #0e0e12; overflow: hidden; aspect-ratio: 16/9; display: grid; place-items: center; width: 100%; max-width: 1280px; margin: 0 auto; }
   .live-area img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .live-area canvas { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; cursor: default; }
   .live-area .placeholder { color: var(--ink3); font-size: 14px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
@@ -244,11 +244,11 @@
   .live-area .badge.paused .dot { background: var(--ink4); animation: none; }
   @keyframes blink { 50% { opacity: .3 } }
   .live-area .fps-tag { position: absolute; right: 10px; top: 10px; background: rgba(0,0,0,.6); border-radius: 8px; padding: 4px 10px; font-size: 12px; color: var(--ink2); }
-  .live-ctrl { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .live-ctrl { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; max-width: 1280px; margin: 12px auto 0; }
   .live-ctrl .play-btn { width: 48px; height: 48px; border-radius: 50%; background: var(--blue); color: #fff; display: grid; place-items: center; font-size: 20px; flex: none; }
   .live-ctrl .play-btn:active { filter: brightness(1.15); }
-  .live-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 10px 22px; border-radius: 24px; background: var(--blue); color: #fff; font-size: 15px; font-weight: 600; }
-  .live-toggle .ic { width: 20px; height: 20px; }
+  .live-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 16px; background: var(--blue); color: #fff; font-size: clamp(11px, 1.4vw, 14px); font-weight: 600; }
+  .live-toggle .ic { width: 16px; height: 16px; }
   .live-toggle.on { background: #FF453A; }
   .live-ctrl .audio-ctrl { display: inline-flex; align-items: center; gap: 6px; }
   .live-ctrl .audio-toggle { padding: 8px 14px; border-radius: 18px; background: rgba(255,255,255,.1); color: var(--ink); font-size: 13px; font-weight: 600; }
@@ -261,6 +261,14 @@
   .live-ctrl .fps-sel button[aria-selected=true] { background: #636366; color: #fff; }
   .live-ctrl .info { font-size: 12px; color: var(--ink3); }
   .live-ctrl .info b { color: var(--ink); }
+  .live-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 12px auto 0; max-width: 1280px; }
+  .live-bar .live-navbar { display: inline-flex; align-items: center; gap: 14px; background: rgba(255,255,255,.06); border-radius: 12px; padding: 6px 12px; }
+  .live-bar .live-navbar button { background: transparent; color: var(--ink); width: 40px; height: 40px; display: grid; place-items: center; border-radius: 8px; }
+  .live-bar .live-navbar button:active { background: rgba(255,255,255,.15); }
+  .live-bar .live-navbar .ic { width: 22px; height: 22px; }
+  .live-bar .fps-sel { display: inline-flex; background: rgba(255,255,255,.1); border-radius: 10px; padding: 2px; }
+  .live-bar .fps-sel button { min-height: 30px; padding: 4px 12px; font-size: 13px; font-weight: 600; color: var(--ink2); border-radius: 8px; }
+  .live-bar .fps-sel button[aria-selected=true] { background: #636366; color: #fff; }
   .live-pad { display: flex; align-items: center; justify-content: center; gap: 16px; margin-top: 4px; }
   .live-pad .pad { width: 180px; height: 180px; }
   .live-pad .pad .ok { width: 70px; height: 70px; }
@@ -268,7 +276,7 @@
   .live-pad .pad .l, .live-pad .pad .r { width: 60px; height: 64px; }
   .live-keys { display: grid; grid-template-columns: repeat(3,1fr); gap: 10px; max-width: 200px; }
   .desk #p-live.on { display: block; }
-  .desk .live-area { max-width: none; width: 100%; }
+  .desk .live-area { max-width: 1280px; width: 100%; }
   .live-area .fps-sel.fps-vert { position: absolute; right: 10px; top: 44px; display: flex; flex-direction: column; gap: 4px; background: rgba(0,0,0,.5); border-radius: 10px; padding: 4px; }
   .live-area .fps-sel.fps-vert button { min-width: 40px; min-height: 28px; padding: 2px 8px; font-size: 12px; font-weight: 600; color: var(--ink2); border-radius: 6px; background: rgba(255,255,255,.08); }
   .live-area .fps-sel.fps-vert button[aria-selected=true] { background: #636366; color: #fff; }
@@ -417,16 +425,6 @@
         <canvas id="liveCanvas" hidden></canvas>
         <div class="badge paused" id="liveBadge" hidden><span class="dot"></span><span data-i18n="live_live">实时</span></div>
         <div class="fps-tag" id="liveFpsTag" hidden>24 fps</div>
-        <div class="fps-sel fps-vert" id="fpsSel">
-          <button data-fps="15">15</button>
-          <button data-fps="24" aria-selected="true">24</button>
-          <button data-fps="30">30</button>
-        </div>
-        <div class="live-navbar" id="liveNavbar">
-          <button data-key="BACK" title="返回"><svg class="ic"><use href="#i-back"/></svg></button>
-          <button data-key="HOME" title="主页"><svg class="ic"><use href="#i-home"/></svg></button>
-          <button data-key="RECENTS" title="最近任务"><svg class="ic"><use href="#i-menu"/></svg></button>
-        </div>
       </div>
       <div class="live-ctrl">
         <button class="live-toggle" id="livePlay"><svg class="ic"><use href="#i-remote"/></svg><span id="livePlayLabel">开启实时画面</span></button>
@@ -438,6 +436,18 @@
           </select>
         </div>
         <span class="info" id="liveInfo"></span>
+      </div>
+      <div class="live-bar">
+        <div class="live-navbar" id="liveNavbar">
+          <button data-key="BACK" title="返回"><svg class="ic"><use href="#i-back"/></svg></button>
+          <button data-key="HOME" title="主页"><svg class="ic"><use href="#i-home"/></svg></button>
+          <button data-key="RECENTS" title="最近任务"><svg class="ic"><use href="#i-menu"/></svg></button>
+        </div>
+        <div class="fps-sel" id="fpsSel">
+          <button data-fps="15">15</button>
+          <button data-fps="24" aria-selected="true">24</button>
+          <button data-fps="30">30</button>
+        </div>
       </div>
       <p class="note" data-i18n="live_note">实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。版权保护内容可能显示黑屏。</p>
     </section>
