@@ -99,39 +99,52 @@ class BbAccessibilityService : AccessibilityService() {
         return dispatchGesture(gd, null, null)
     }
 
+    /** 最近一次填字时是否找到了可编辑目标（用于区分“没有输入框”和“输入框拒绝写入”） */
+    @Volatile var lastTargetClass: String = ""
+
     /**
-     * 远程填字：直接把文字写进电视上已打开/已聚焦的输入框，不依赖输入法。
+     * 远程填字：把文字写进电视上已打开/已聚焦的输入框。
      * 调用前先用坐标穿透点一下目标输入框。
      *
-     * 查找顺序：各窗口的 FOCUS_INPUT / FOCUS_ACCESSIBILITY → 全树广度优先找可编辑节点。
-     * 因为输入法弹出时 rootInActiveWindow 可能变成输入法自己的窗口（本应用），
-     * 只看 rootInActiveWindow 会误报“没有打开输入框”，所以要多窗口 + 跳过自身窗口。
-     * 优先 ACTION_SET_TEXT，个别控件不支持时回退为“写剪贴板 + 粘贴”，最后回退输入法通道。
+     * 密码框的特殊处理：无障碍读不到原文（只有掩码），所以优先走输入法连接 commitText，
+     * 它天然支持密码框、光标位置与选中替换；没有输入法连接时再对无障碍节点 SET_TEXT / 粘贴。
      */
     suspend fun setFocusedText(value: String): Boolean {
+        lastTargetClass = ""
         repeat(4) { attempt ->
-            val node = findEditableNode()
-            if (node != null && applyText(node, value)) return true
+            val targets = collectTargets()
+            if (targets.isNotEmpty()) lastTargetClass = targets.first().className?.toString() ?: ""
+            val best = targets.firstOrNull()
+            // 密码框：先试输入法（不需要读原文）；普通输入框仍以无障碍 SET_TEXT 为主（保持整段替换语义）
+            if (best != null && best.isPassword && tryIme(value)) return true
+            for (node in targets) {
+                if (applyText(node, value)) return true
+            }
+            if (best == null && tryIme(value)) return true
             if (attempt < 3) delay(150) // 刚点完输入框时焦点/窗口可能需要一点时间才稳定
         }
         // 最后回退：BB Cast 输入法自身仍连着输入框时，走输入法连接
-        return try {
-            BbIme.instance?.text(value, false)
-            true
-        } catch (_: Exception) {
-            false
-        }
+        return tryIme(value)
     }
 
-    private fun candidateRoots(): List<AccessibilityNodeInfo> {
-        val roots = ArrayList<AccessibilityNodeInfo>()
-        rootInActiveWindow?.let { roots.add(it) }
+    private fun tryIme(value: String): Boolean = try {
+        BbIme.instance?.text(value, false)
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    private data class Root(val node: AccessibilityNodeInfo, val active: Boolean)
+
+    private fun candidateRoots(): List<Root> {
+        val roots = ArrayList<Root>()
+        rootInActiveWindow?.let { roots.add(Root(it, true)) }
         if (Build.VERSION.SDK_INT >= 21) {
             try {
                 windows?.forEach { w ->
                     // 跳过输入法窗口（通常是本应用自己的键盘），它不是要写入的目标
                     if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@forEach
-                    w.root?.let { roots.add(it) }
+                    w.root?.let { roots.add(Root(it, w.isActive || w.isFocused)) }
                 }
             } catch (_: Exception) {
                 // 服务刚连接/断开时 getWindows 可能抛异常，忽略
@@ -153,25 +166,39 @@ class BbAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun findEditableNode(): AccessibilityNodeInfo? {
+    /**
+     * 收集候选输入框并按可信度排序：焦点节点 > 活动窗口里的节点 > 其他窗口节点。
+     * 密码弹窗常见“背景页也有输入框”，只取第一个可编辑节点容易写错地方。
+     */
+    private fun collectTargets(): List<AccessibilityNodeInfo> {
         val roots = candidateRoots()
+        val scored = ArrayList<Pair<AccessibilityNodeInfo, Int>>()
         for (r in roots) {
             for (type in intArrayOf(AccessibilityNodeInfo.FOCUS_INPUT, AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)) {
-                editableTarget(r.findFocus(type))?.let { return it }
+                val t = editableTarget(r.node.findFocus(type)) ?: continue
+                if (t.packageName == packageName || !t.isVisibleToUser) continue
+                var s = 60
+                if (t.isFocused) s += 100
+                scored.add(t to s)
             }
         }
-        // 退回全树查找：跳过本应用窗口（浮层/键盘），避免把字写进自己的控件
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        roots.forEach { queue.add(it) }
-        var visited = 0
-        while (queue.isNotEmpty() && visited < 5000) {
-            visited++
-            val n = queue.removeFirst()
-            if (n.packageName == packageName) continue
-            if (n.isEditable && n.isVisibleToUser) return n
-            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        for (r in roots.sortedByDescending { it.active }) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 3000) {
+                visited++
+                val n = queue.removeFirst()
+                if (n.packageName == packageName) continue
+                if (n.isEditable && n.isVisibleToUser) {
+                    var s = if (r.active) 40 else 10
+                    if (n.isFocused) s += 100
+                    scored.add(n to s)
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
         }
-        return null
+        return scored.sortedByDescending { it.second }.map { it.first }.take(6)
     }
 
     private fun applyText(node: AccessibilityNodeInfo, value: String): Boolean {

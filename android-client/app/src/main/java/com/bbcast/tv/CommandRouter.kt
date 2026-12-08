@@ -50,7 +50,10 @@ object CommandRouter {
                     val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
                     val value = args.optString("text")
                     val ok = withContext(Dispatchers.Main) { a11y.setFocusedText(value) }
-                    if (!ok) throw KeyFailed(Msg(R.string.no_input_field))
+                    if (!ok) {
+                        val target = a11y.lastTargetClass
+                        throw KeyFailed(if (target.isEmpty()) Msg(R.string.no_input_field) else Msg(R.string.input_write_denied, target))
+                    }
                     true to JSONObject().put("result", "ok")
                 }
                 "audio_start" -> {
