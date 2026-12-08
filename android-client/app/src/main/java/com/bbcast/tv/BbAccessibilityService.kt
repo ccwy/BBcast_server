@@ -118,7 +118,8 @@ class BbAccessibilityService : AccessibilityService() {
         lastDiag = ""
         repeat(4) { attempt ->
             // 优先写“最近一次获得焦点/被点击”的输入框，其次再扫描窗口树
-            if (applyText(recentEditable(), value)) return true
+            val recent = recentEditable()
+            if (recent != null && applyText(recent, value)) return true
             val targets = collectTargets()
             if (targets.isNotEmpty()) lastTargetClass = targets.first().className?.toString() ?: ""
             for (node in targets) {
