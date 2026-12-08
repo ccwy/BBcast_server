@@ -78,6 +78,7 @@ android {
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("io.github.webrtc-sdk:android:125.6422.07") // WebRTC（P2P/UDP 音视频）
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("dev.mobile:dadb:2.0.0")
     implementation("com.google.zxing:core:3.5.4")
