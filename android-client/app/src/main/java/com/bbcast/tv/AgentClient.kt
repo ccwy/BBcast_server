@@ -166,6 +166,12 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "audio").put("data", data).toString())
     }
 
+    /** 定位上报：lat/lng/精度/来源 */
+    fun sendLocation(lat: Double, lng: Double, accuracy: Double, provider: String) {
+        val data = JSONObject().put("lat", lat).put("lng", lng).put("accuracy", accuracy).put("provider", provider)
+        ws?.send(JSONObject().put("t", "location").put("data", data).toString())
+    }
+
     fun sign(bytes: ByteArray): ByteArray {
         val signer = Ed25519Signer()
         signer.init(true, privKey)

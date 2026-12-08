@@ -7,8 +7,8 @@ import org.json.JSONObject
 
 /**
  * 把服务端下发的 cmd.op 映射到设备能力模块。
- * 精简后只保留：实时画面采集（screen_*）、坐标穿透触控（touch）、推送安装（push_*）。
- * 已移除：输入/输入法（key、text、text_clear）、遥控模式（remote_*）、截屏（screenshot）、诊断（diag）、音频（audio_*）。
+ * 保留：实时画面采集(screen_*)、坐标穿透触控(touch)、推送安装(push_*)、
+ *       安卓导航键(key)、音频采集(audio_*)、定位采集(location_*)。
  */
 object CommandRouter {
 
@@ -39,6 +39,28 @@ object CommandRouter {
                         else -> false
                     }
                     true to JSONObject().put("result", ok)
+                }
+                "key" -> {
+                    val key = Key.valueOf(args.getString("key"))
+                    val result = withContext(Dispatchers.IO) { Keys.dispatch(ctx, key) }
+                    true to JSONObject().put("result", result)
+                }
+                "audio_start" -> {
+                    val src = args.optString("source", "mic")
+                    val started = AudioCapture.start(ctx, client, src)
+                    true to JSONObject().put("started", started).put("source", src)
+                }
+                "audio_stop" -> {
+                    AudioCapture.stop()
+                    true to JSONObject()
+                }
+                "location_start" -> {
+                    val ok = LocationCapture.start(ctx, client)
+                    true to JSONObject().put("ok", ok)
+                }
+                "location_stop" -> {
+                    LocationCapture.stop()
+                    true to JSONObject()
                 }
                 "show_prompt" -> {
                     val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))

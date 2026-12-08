@@ -136,6 +136,23 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			// 设备音频帧（PCM16 base64），转发给浏览器 WebAudio 播放
 			msg := []byte(`{"type":"audio","data":` + string(m.Data) + `}`)
 			s.H.FanoutFrame(d.TenantID, d.ID, msg)
+		case "location":
+			var loc struct {
+				Lat      float64 `json:"lat"`
+				Lng      float64 `json:"lng"`
+				Accuracy float64 `json:"accuracy"`
+				Provider string  `json:"provider"`
+			}
+			if len(m.Data) > 0 {
+				json.Unmarshal(m.Data, &loc)
+			}
+			now := time.Now()
+			s.St.SetLocation(store.Location{DeviceID: d.ID, TenantID: d.TenantID, Lat: loc.Lat, Lng: loc.Lng, Accuracy: loc.Accuracy, Provider: loc.Provider, UpdatedAt: now})
+			out, _ := json.Marshal(map[string]any{"type": "location", "data": map[string]any{
+				"deviceId": d.ID, "name": dev.Name, "lat": loc.Lat, "lng": loc.Lng,
+				"accuracy": loc.Accuracy, "provider": loc.Provider, "ts": now.UnixMilli(),
+			}})
+			s.H.FanoutFrame(d.TenantID, d.ID, out)
 		case "push_status":
 			var ps struct {
 				PushID string `json:"pushId"`

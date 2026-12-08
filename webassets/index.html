@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BB Cast 控制台</title>
 <link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/lib/leaflet/leaflet.css">
 <link rel="stylesheet" href="/web/css/app.css">
 </head>
 <body>
@@ -23,11 +24,12 @@
 <div class="container-fluid py-3">
   <ul class="nav nav-tabs mb-3" role="tablist">
     <li class="nav-item"><button class="nav-link active" data-tab="live" data-i18n="tab_live">实时画面</button></li>
+    <li class="nav-item"><button class="nav-link" data-tab="location" data-i18n="tab_location">定位管理</button></li>
     <li class="nav-item"><button class="nav-link" data-tab="upload" data-i18n="tab_upload">文件上传</button></li>
     <li class="nav-item"><button class="nav-link" data-tab="devices" data-i18n="tab_devices">设备管理</button></li>
   </ul>
 
-  <!-- 实时画面（含坐标穿透点按控制） -->
+  <!-- 实时画面（含坐标穿透点按控制 + 安卓三键 + 音频） -->
   <section class="tab-pane" id="tab-live">
     <div class="live-stage" id="liveStage">
       <div class="live-placeholder" id="livePlaceholder" data-i18n="live_placeholder">点击“开启实时画面”开始</div>
@@ -36,15 +38,55 @@
     </div>
     <div class="d-flex align-items-center gap-2 flex-wrap mt-2">
       <button id="liveToggle" class="btn btn-primary" data-i18n="live_start">开启实时画面</button>
-      <span class="text-secondary small ms-2" data-i18n="fps">帧率</span>
+      <span class="text-secondary small ms-1" data-i18n="fps">帧率</span>
       <div class="btn-group btn-group-sm" id="fpsGroup" role="group">
         <button class="btn btn-outline-secondary" data-fps="15">15</button>
         <button class="btn btn-outline-secondary active" data-fps="24">24</button>
         <button class="btn btn-outline-secondary" data-fps="30">30</button>
       </div>
+      <!-- 安卓三键：返回 / 主页 / 最近任务 -->
+      <div class="btn-group btn-group-sm" id="navBtns" role="group" aria-label="android nav">
+        <button class="btn btn-outline-light" data-key="BACK" title="返回" data-i18n-title="nav_back">◁</button>
+        <button class="btn btn-outline-light" data-key="HOME" title="主页" data-i18n-title="nav_home">⌂</button>
+        <button class="btn btn-outline-light" data-key="RECENTS" title="最近任务" data-i18n-title="nav_recents">▣</button>
+      </div>
+      <!-- 音频：麦克风开关 + 内置/麦克风下拉 -->
+      <div class="d-inline-flex align-items-center gap-2 ms-1">
+        <button id="audioToggle" class="btn btn-sm btn-outline-secondary">声音：关</button>
+        <select id="audioSource" class="form-select form-select-sm w-auto" title="采集声音来源">
+          <option value="internal">内置声音</option>
+          <option value="mic">麦克风</option>
+        </select>
+      </div>
       <span class="text-secondary small" id="liveInfo"></span>
     </div>
     <p class="text-secondary small mt-2 mb-0" data-i18n="live_note">在画面上点按/滑动/长按即可远程操作设备（坐标定位穿透）。实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。</p>
+  </section>
+
+  <!-- 定位管理（实时地图） -->
+  <section class="tab-pane" id="tab-location" hidden>
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+      <select id="mapProvider" class="form-select form-select-sm w-auto">
+        <option value="osm">OpenStreetMap（免Key）</option>
+        <option value="amap">高德地图</option>
+        <option value="baidu">百度地图</option>
+      </select>
+      <input id="mapKey" class="form-control form-control-sm" style="max-width:240px" placeholder="高德/百度 Web端 AK">
+      <button id="mapApply" class="btn btn-sm btn-outline-secondary">应用Key</button>
+      <button id="locStart" class="btn btn-sm btn-success">开始定位(当前设备)</button>
+      <button id="locStop" class="btn btn-sm btn-danger">停止定位(当前设备)</button>
+      <button id="locRefresh" class="btn btn-sm btn-outline-secondary ms-auto">刷新</button>
+    </div>
+    <div class="row g-3">
+      <div class="col-lg-8"><div id="map" class="map-box">地图加载中…</div></div>
+      <div class="col-lg-4">
+        <div class="table-responsive"><table class="table table-sm align-middle">
+          <thead><tr><th>设备</th><th>状态</th><th>最新定位</th></tr></thead>
+          <tbody id="locTbody"></tbody>
+        </table></div>
+      </div>
+    </div>
+    <p class="text-secondary small mt-2 mb-0">OpenStreetMap 免 Key 直接可用；高德/百度需填各自 Web 端 AK。<b>定位采集由服务端控制</b>（开始/停止），设备端需授予定位权限。</p>
   </section>
 
   <!-- 文件上传（服务端中转给客户端） -->
@@ -92,6 +134,7 @@
   </section>
 </div>
 
+<script src="/web/lib/leaflet/leaflet.js"></script>
 <script type="module" src="/web/js/app.js"></script>
 </body>
 </html>

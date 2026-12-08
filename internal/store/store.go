@@ -21,6 +21,7 @@ type Store struct {
 	artifacts  []Artifact
 	pushes     []PushRecord
 	serverKeys []ServerKey
+	locations  map[string]Location
 }
 
 func NewID() string {
@@ -36,6 +37,7 @@ func Load(dir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{dir: dir, auditPath: filepath.Join(dir, "audit.jsonl")}
+	s.locations = make(map[string]Location)
 	_ = s.loadJSON("users.json", &s.users)
 	_ = s.loadJSON("devices.json", &s.devices)
 	_ = s.loadJSON("enrollcodes.json", &s.codes)
@@ -324,4 +326,32 @@ func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
 		}
 	}
 	return nil
+}
+
+func (s *Store) SetLocation(loc Location) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locations == nil {
+		s.locations = make(map[string]Location)
+	}
+	s.locations[loc.DeviceID] = loc
+}
+
+func (s *Store) LocationByDevice(deviceID string) (Location, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	loc, ok := s.locations[deviceID]
+	return loc, ok
+}
+
+func (s *Store) LocationsByTenant(tenantID string) []Location {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Location, 0)
+	for _, loc := range s.locations {
+		if loc.TenantID == tenantID {
+			out = append(out, loc)
+		}
+	}
+	return out
 }

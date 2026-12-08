@@ -65,15 +65,26 @@ type PushRecord struct {
 	CreatedAt  time.Time `json:"createdAt"`
 }
 
+// Location 设备最近一次上报的定位（内存态，供定位管理页展示）。
+type Location struct {
+	DeviceID  string    `json:"deviceId"`
+	TenantID  string    `json:"tenantId"`
+	Lat       float64   `json:"lat"`
+	Lng       float64   `json:"lng"`
+	Accuracy  float64   `json:"accuracy"`
+	Provider  string    `json:"provider"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 const (
-	PushPending    = "PENDING"
-	PushConfirm    = "CONFIRMING"
-	PushQueued     = "QUEUED"
-	PushUploaded   = "UPLOADED"
+	PushPending     = "PENDING"
+	PushConfirm     = "CONFIRMING"
+	PushQueued      = "QUEUED"
+	PushUploaded    = "UPLOADED"
 	PushDownloading = "DOWNLOADING"
 	PushDownloaded  = "DOWNLOADED"
 	PushInstalling  = "INSTALLING"
-	PushInstalled  = "INSTALLED"
-	PushFailed     = "FAILED"
-	PushCanceled   = "CANCELED"
+	PushInstalled   = "INSTALLED"
+	PushFailed      = "FAILED"
+	PushCanceled    = "CANCELED"
 )

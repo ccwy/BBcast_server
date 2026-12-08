@@ -502,3 +502,46 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", "attachment; filename="+art.Name)
 	http.ServeContent(w, r, art.Name, art.CreatedAt, f)
 }
+
+// handleLocations 返回本租户各设备的最新定位（供定位管理页展示）。
+func (s *Server) handleLocations(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	type item struct {
+		DeviceID  string    `json:"deviceId"`
+		Name      string    `json:"name"`
+		Model     string    `json:"model"`
+		Online    bool      `json:"online"`
+		Lat       float64   `json:"lat"`
+		Lng       float64   `json:"lng"`
+		Accuracy  float64   `json:"accuracy"`
+		Provider  string    `json:"provider"`
+		UpdatedAt time.Time `json:"updatedAt"`
+		HasLoc    bool      `json:"hasLoc"`
+	}
+	list := make([]item, 0)
+	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
+		if d.Revoked {
+			continue
+		}
+		it := item{DeviceID: d.ID, Name: d.Name, Model: d.Model, Online: s.H.IsOnline(d.ID)}
+		if loc, ok := s.St.LocationByDevice(d.ID); ok {
+			it.Lat = loc.Lat; it.Lng = loc.Lng; it.Accuracy = loc.Accuracy
+			it.Provider = loc.Provider; it.UpdatedAt = loc.UpdatedAt; it.HasLoc = true
+		}
+		list = append(list, it)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"locations": list})
+}
+
+// handleLocationControl 控制当前设备开始/停止定位采集（服务端控制）。
+func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, sess *auth.Session, op string) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	res, code, reason := s.doRelay(r, sess, "location_"+op, map[string]any{}, 8000)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK})
+}

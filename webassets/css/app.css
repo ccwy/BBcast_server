@@ -62,3 +62,8 @@ body { background: #0d0d0f; }
 
 /* 未用 Bootstrap 的列表项样式微调 */
 .list-group-item { background: #17171a; }
+
+/* 定位地图 */
+.map-box { height: 480px; width: 100%; border-radius: 10px; overflow: hidden; background: #0e0e12; }
+.leaflet-container { background: #0e0e12; }
+#navBtns .btn { min-width: 40px; }

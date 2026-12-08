@@ -21,7 +21,8 @@ const I18N = {
   zh: {
     logout: '退出', select_device: '选择设备',
     status_online: '在线', status_offline: '离线', status_none: '无设备',
-    tab_live: '实时画面', tab_upload: '文件上传', tab_devices: '设备管理',
+    tab_live: '实时画面', tab_upload: '文件上传', tab_devices: '设备管理', tab_location: '定位管理',
+    nav_back: '返回', nav_home: '主页', nav_recents: '最近任务',
     live_start: '开启实时画面', live_stop: '停止实时画面',
     live_placeholder: '点击“开启实时画面”开始', live_loading: '加载中…',
     live_note: '在画面上点按/滑动/长按即可远程操作设备（坐标定位穿透）。实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。',
@@ -45,7 +46,8 @@ const I18N = {
   en: {
     logout: 'Logout', select_device: 'Select device',
     status_online: 'Online', status_offline: 'Offline', status_none: 'No device',
-    tab_live: 'Live', tab_upload: 'Upload', tab_devices: 'Devices',
+    tab_live: 'Live', tab_upload: 'Upload', tab_devices: 'Devices', tab_location: 'Location',
+    nav_back: 'Back', nav_home: 'Home', nav_recents: 'Recents',
     live_start: 'Start live', live_stop: 'Stop live',
     live_placeholder: 'Click “Start live” to begin', live_loading: 'Loading…',
     live_note: 'Tap / swipe / long-press on the video to control the device (coordinate pass-through). Live view is continuous screen capture; higher FPS is smoother but uses more power.',
@@ -90,11 +92,12 @@ const state = { livePlaying: false, liveFps: 24, liveFrames: 0, online: false };
 // ---------- 标签页 ----------
 function showTab(name) {
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
-  for (const id of ['live', 'upload', 'devices']) {
+  for (const id of ['live', 'upload', 'devices', 'location']) {
     const el = document.getElementById('tab-' + id);
     if (el) el.hidden = (id !== name);
   }
   if (name !== 'live' && state.livePlaying) stopLive();
+  if (name === 'location') initLocationTab();
 }
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => showTab(b.dataset.tab));
 
@@ -231,6 +234,8 @@ function connectWS() {
     if (m.type === 'state') { tv = m; renderPushes(); }
     else if (m.type === 'screen_frame') onScreenFrame(m.data);
     else if (m.type === 'screen_config') onScreenConfig(m.data);
+    else if (m.type === 'audio') onAudioFrame(m.data);
+    else if (m.type === 'location') onLocationFrame(m.data);
   };
   ws.onclose = () => { state.online = false; renderStatus(); setTimeout(connectWS, 1500); };
   ws.onerror = () => { try { ws.close(); } catch (_) {} };
@@ -519,3 +524,145 @@ renderStatus();
 fetchDevices();
 setInterval(fetchDevices, 5000);
 loadServerInfo();
+
+// ================= 安卓三键（返回/主页/最近任务） =================
+document.querySelectorAll('#navBtns [data-key]').forEach(b => {
+  b.onclick = () => {
+    if (!currentDeviceId) { alert(t('need_device')); return; }
+    try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'key', key: b.dataset.key })); } catch (_) {}
+    b.classList.add('active'); setTimeout(() => b.classList.remove('active'), 150);
+  };
+});
+
+// ================= 音频：内置 / 麦克风（服务端控制 + WebAudio 播放） =================
+let audioOn = false, audioCtx = null, audioNext = 0;
+function ensureAudio() {
+  if (!audioCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) audioCtx = new AC(); }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+function sendAudioCtl(op) {
+  const source = ($('#audioSource') && $('#audioSource').value) || 'internal';
+  try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'audio', op, source })); } catch (_) {}
+}
+function setAudioUI() {
+  const b = $('#audioToggle'); if (!b) return;
+  b.textContent = audioOn ? '声音：开' : '声音：关';
+  b.classList.toggle('btn-success', audioOn); b.classList.toggle('btn-outline-secondary', !audioOn);
+}
+(function initAudioUI() {
+  const b = $('#audioToggle'), s = $('#audioSource');
+  if (b) b.onclick = () => {
+    if (!currentDeviceId) { alert(t('need_device')); return; }
+    if (!audioOn) { audioOn = true; ensureAudio(); sendAudioCtl('start'); } else { audioOn = false; sendAudioCtl('stop'); }
+    setAudioUI();
+  };
+  if (s) s.onchange = () => { if (audioOn) { sendAudioCtl('stop'); setTimeout(() => sendAudioCtl('start'), 250); } };
+})();
+function onAudioFrame(data) {
+  if (!audioOn || !data || !data.pcm) return;
+  const c = ensureAudio(); if (!c) return;
+  let bytes;
+  try { const bin = atob(data.pcm); bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); } catch (_) { return; }
+  const pcm = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
+  const sr = data.sr || 44100;
+  const b = c.createBuffer(1, pcm.length, sr); const ch = b.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = c.createBufferSource(); src.buffer = b; src.connect(c.destination);
+  const now = c.currentTime; if (audioNext < now + 0.12) audioNext = now + 0.12;
+  try { src.start(audioNext); } catch (_) {}
+  audioNext += b.duration;
+}
+
+// ================= 定位管理（OSM / 高德 / 百度） =================
+let mapProvider = localStorage.getItem('bbcast-map-provider') || 'osm';
+let mapKey = localStorage.getItem('bbcast-map-key') || '';
+let locList = [];
+let lmap = null, lmarkers = {}, amap = null, amapMarkers = {}, bmap = null, bmapMarkers = {};
+let locInited = false;
+
+function initLocationTab() {
+  if (locInited) { loadLocations(); try { lmap && lmap.invalidateSize(); } catch (_) {} return; }
+  locInited = true;
+  $('#mapProvider').value = mapProvider; $('#mapKey').value = mapKey;
+  buildMap(); loadLocations();
+}
+function buildMap() {
+  const el = $('#map');
+  try { if (lmap) lmap.remove(); } catch (_) {}
+  lmap = null; amap = null; bmap = null; lmarkers = {}; amapMarkers = {}; bmapMarkers = {};
+  el.innerHTML = '';
+  if (mapProvider === 'osm') {
+    if (!window.L) { el.textContent = 'Leaflet 未加载'; return; }
+    lmap = L.map(el).setView([34.5, 108.9], 4);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(lmap);
+    setTimeout(() => { try { lmap.invalidateSize(); } catch (_) {} }, 120);
+  } else if (mapProvider === 'amap') {
+    if (!mapKey) { el.innerHTML = '<div class="p-3 text-secondary small">高德地图：请填写 Web端 AK 后点“应用Key”。</div>'; return; }
+    loadScript('https://webapi.amap.com/maps?v=2.0&key=' + encodeURIComponent(mapKey), () => {
+      if (!window.AMap) { el.textContent = '高德地图加载失败（AK无效或网络）'; return; }
+      amap = new AMap.Map(el, { zoom: 4, center: [108.9, 34.5] }); renderLocMarkers();
+    });
+  } else if (mapProvider === 'baidu') {
+    if (!mapKey) { el.innerHTML = '<div class="p-3 text-secondary small">百度地图：请填写 Web端 AK 后点“应用Key”。</div>'; return; }
+    window.__bmapInit = () => {
+      if (!window.BMap) { el.textContent = '百度地图加载失败（AK无效或网络）'; return; }
+      bmap = new BMap.Map(el); bmap.centerAndZoom(new BMap.Point(108.9, 34.5), 5); bmap.enableScrollWheelZoom(true); renderLocMarkers();
+    };
+    loadScript('https://api.map.baidu.com/api?v=3.0&type=webgl&ak=' + encodeURIComponent(mapKey) + '&callback=__bmapInit');
+  }
+}
+function loadScript(src, cb) {
+  const s = document.createElement('script'); s.src = src;
+  s.onload = () => { try { cb && cb(); } catch (_) {} }; s.onerror = () => { try { cb && cb(); } catch (_) {} };
+  document.head.appendChild(s);
+}
+$('#mapApply').onclick = () => {
+  mapProvider = $('#mapProvider').value; mapKey = $('#mapKey').value.trim();
+  localStorage.setItem('bbcast-map-provider', mapProvider); localStorage.setItem('bbcast-map-key', mapKey);
+  buildMap(); renderLocMarkers();
+};
+$('#mapProvider').onchange = () => { $('#mapApply').click(); };
+$('#locRefresh').onclick = loadLocations;
+$('#locStart').onclick = () => { if (!currentDeviceId) { alert(t('need_device')); return; } try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'location', op: 'start' })); } catch (_) {} setTimeout(loadLocations, 800); };
+$('#locStop').onclick = () => { if (!currentDeviceId) { alert(t('need_device')); return; } try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'location', op: 'stop' })); } catch (_) {} };
+
+async function loadLocations() {
+  try { const r = await api('/api/locations'); if (!r.ok) return; const d = await r.json(); locList = d.locations || []; renderLocTable(); renderLocMarkers(); } catch (_) {}
+}
+function onLocationFrame(data) {
+  if (!data || !data.deviceId) return;
+  const rec = { deviceId: data.deviceId, name: data.name, online: true, lat: data.lat, lng: data.lng, accuracy: data.accuracy, provider: data.provider, updatedAt: data.ts, hasLoc: true };
+  const i = locList.findIndex(x => x.deviceId === data.deviceId);
+  if (i >= 0) locList[i] = Object.assign(locList[i], rec); else locList.push(rec);
+  renderLocTable(); renderLocMarkers();
+}
+function renderLocTable() {
+  const tb = $('#locTbody'); if (!tb) return; tb.replaceChildren();
+  if (!locList.length) { const tr = document.createElement('tr'); tr.innerHTML = '<td colspan="3" class="text-secondary">暂无设备</td>'; tb.appendChild(tr); return; }
+  for (const d of locList) {
+    const tr = document.createElement('tr');
+    const status = d.online ? '<span class="badge text-bg-success">在线</span>' : '<span class="badge text-bg-secondary">离线</span>';
+    const loc = (d.hasLoc && d.lat) ? (Number(d.lat).toFixed(5) + ', ' + Number(d.lng).toFixed(5) + (d.accuracy ? ' ±' + Math.round(d.accuracy) + 'm' : '')) : '—';
+    tr.innerHTML = '<td>' + esc(d.name || (d.deviceId || '').slice(0, 8)) + '</td><td>' + status + '</td><td class="small">' + loc + '</td>';
+    tb.appendChild(tr);
+  }
+}
+function renderLocMarkers() { for (const d of locList) { if (d.hasLoc && d.lat) placeMarker(d); } }
+function placeMarker(d) {
+  const lat = Number(d.lat), lng = Number(d.lng);
+  if (mapProvider === 'osm' && lmap && window.L) {
+    if (lmarkers[d.deviceId]) lmarkers[d.deviceId].setLatLng([lat, lng]);
+    else lmarkers[d.deviceId] = L.circleMarker([lat, lng], { radius: 8, color: '#2997ff', fillColor: '#2997ff', fillOpacity: .6 }).addTo(lmap).bindPopup(esc(d.name || d.deviceId));
+    try { lmap.panTo([lat, lng]); } catch (_) {}
+  } else if (mapProvider === 'amap' && amap && window.AMap) {
+    if (amapMarkers[d.deviceId]) amapMarkers[d.deviceId].setPosition([lng, lat]);
+    else { const mk = new AMap.Marker({ position: [lng, lat] }); amap.add(mk); amapMarkers[d.deviceId] = mk; }
+    try { amap.setCenter([lng, lat]); } catch (_) {}
+  } else if (mapProvider === 'baidu' && bmap && window.BMap) {
+    const pt = new BMap.Point(lng, lat);
+    if (bmapMarkers[d.deviceId]) bmapMarkers[d.deviceId].setPosition(pt);
+    else { const mk = new BMap.Marker(pt); bmap.addOverlay(mk); bmapMarkers[d.deviceId] = mk; }
+    try { bmap.panTo(pt); } catch (_) {}
+  }
+}
