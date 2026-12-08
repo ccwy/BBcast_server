@@ -124,9 +124,19 @@ async function fetchDevices() {
       $('#srvAddr').textContent = location.host;
       $('#caFp').textContent = data.fingerprint;
     }
-    if (!devices.find(d => d.id === currentDeviceId)) {
-      const online = devices.find(d => d.online);
-      currentDeviceId = (online || devices[0] || {}).id || '';
+    // 当前设备不存在或已离线、而列表里有在线设备时，自动切到在线设备并同步给服务端（否则 WS 会一直绑在离线设备上）
+    const cur = devices.find(d => d.id === currentDeviceId);
+    if (!cur || (!cur.online && devices.some(d => d.online))) {
+      const next = ((devices.find(d => d.online)) || devices[0] || {}).id || '';
+      if (next !== currentDeviceId) {
+        currentDeviceId = next;
+        if (next) {
+          try {
+            await api('/api/select-device', { method: 'POST', body: JSON.stringify({ id: next }), headers: { 'Content-Type': 'application/json' } });
+            if (ws) { try { ws.close(); } catch (_) {} }
+          } catch (_) { /* 下次轮询再同步 */ }
+        }
+      }
     }
     renderDevices();
     renderStatus();
