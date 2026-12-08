@@ -120,6 +120,10 @@ async function fetchDevices() {
     if (!r.ok) return;
     const data = await r.json();
     devices = data.devices || [];
+    if (data.fingerprint) {
+      $('#srvAddr').textContent = location.host;
+      $('#caFp').textContent = data.fingerprint;
+    }
     if (!devices.find(d => d.id === currentDeviceId)) {
       const online = devices.find(d => d.online);
       currentDeviceId = (online || devices[0] || {}).id || '';
@@ -216,17 +220,6 @@ function renderStatus() {
   if (!d) { el.className = 'badge rounded-pill text-bg-secondary'; el.textContent = t('status_none'); return; }
   el.className = 'badge rounded-pill ' + (d.online ? 'text-bg-success' : 'text-bg-secondary');
   el.textContent = (d.name || d.id.slice(0, 8)) + ' · ' + (d.online ? t('status_online') : t('status_offline'));
-}
-
-// ---------- 服务器信息（CA 指纹等） ----------
-async function loadServerInfo() {
-  try {
-    const r = await api('/api/server-info');
-    if (!r.ok) return;
-    const j = await r.json();
-    $('#srvAddr').textContent = location.host;
-    $('#caFp').textContent = j.fingerprint || '-';
-  } catch (_) {}
 }
 
 // ---------- 实时画面 WebSocket ----------
@@ -567,7 +560,6 @@ applyI18n();
 renderStatus();
 fetchDevices();
 setInterval(fetchDevices, 5000);
-loadServerInfo();
 
 // ================= 安卓三键（返回/主页/最近任务） =================
 document.querySelectorAll('#navBtns [data-key]').forEach(b => {
