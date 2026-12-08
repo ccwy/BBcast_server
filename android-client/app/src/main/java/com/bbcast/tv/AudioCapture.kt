@@ -17,9 +17,15 @@ import kotlin.concurrent.thread
  *  source = "internal"：内置/媒体声（AudioPlaybackCapture，需【先开启屏幕共享】拿到的 MediaProjection，API 29+）
  *  source = "mic"     ：麦克风（AudioRecord）
  * 统一 PCM16 单声道 44.1kHz。start() 返回状态字符串（"ok" 或失败原因），便于服务端/网页展示排障。
+ *
+ * 低延迟要点：
+ *  - 每帧只读约 23ms 的小块（readChunk），避免整块大缓冲导致的高延迟；
+ *  - 读取→发送的热路径尽量不做重活：RMS 用「每 4 个采样取 1 个 + 整数累加 + 每秒才算一次 sqrt」，
+ *    避免在弱机（低端 TV）上把音频读取线程拖慢导致 AudioRecord 积压、延迟越拖越高。
  */
 object AudioCapture {
     private const val SR = 44100
+    private const val TARGET_READ_BYTES = 2048 // ≈23ms @44.1k 单声道 16bit
     private var rec: AudioRecord? = null
     private var worker: Thread? = null
     @Volatile private var running = false
@@ -39,6 +45,7 @@ object AudioCapture {
         } else null
         val minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val buf = if (minBuf > 0) minBuf * 2 else 16384
+        val readChunk = minOf(buf, TARGET_READ_BYTES)
         val fmt = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setSampleRate(SR)
@@ -84,10 +91,10 @@ object AudioCapture {
             return "record_start_failed"
         }
         worker = thread(name = "bbcast-audio") {
-            val chunk = ByteArray(buf)
+            val chunk = ByteArray(readChunk)
             var lastLog = System.currentTimeMillis()
-            var accSum = 0.0
-            var accCnt = 0
+            var accSq = 0L
+            var accN = 0L
             var accFrames = 0L
             while (running) {
                 val n = try { r.read(chunk, 0, chunk.size) } catch (e: Exception) { -1 }
@@ -96,26 +103,20 @@ object AudioCapture {
                     try { client.sendAudio(b64, SR) } catch (_: Exception) {}
                     frames++
                     accFrames++
-                    // RMS（PCM16 小端单声道）：区分“没抓到”与“抓到但静音”
+                    // 极轻量 RMS：每 4 个采样取 1 个、整数平方累加（sqrt 每秒算一次），不拖慢读取线程
                     var i = 0
-                    var sq = 0.0
-                    var c = 0
                     while (i + 1 < n) {
                         val v = (chunk[i].toInt() and 0xFF) or ((chunk[i + 1].toInt() and 0xFF) shl 8)
-                        val f = v.toShort() / 32768.0
-                        sq += f * f
-                        c++
-                        i += 2
-                    }
-                    if (c > 0) {
-                        accSum += Math.sqrt(sq / c)
-                        accCnt++
+                        val s = v.toShort().toLong()
+                        accSq += s * s
+                        accN++
+                        i += 8
                     }
                     val now = System.currentTimeMillis()
                     if (now - lastLog >= 1000) {
-                        lastRms = if (accCnt > 0) accSum / accCnt else 0.0
+                        lastRms = if (accN > 0) Math.sqrt(accSq.toDouble() / accN) / 32768.0 else 0.0
                         Diag.log("AudioCapture[$source] rms=" + "%.4f".format(lastRms) + " +frames=" + accFrames + " total=" + frames)
-                        lastLog = now; accSum = 0.0; accCnt = 0; accFrames = 0
+                        lastLog = now; accSq = 0L; accN = 0L; accFrames = 0
                     }
                 } else if (n < 0) {
                     break
@@ -124,7 +125,7 @@ object AudioCapture {
             try { if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop() } catch (_: Exception) {}
             try { r.release() } catch (_: Exception) {}
         }
-        Diag.log("AudioCapture 开始 source=$src")
+        Diag.log("AudioCapture 开始 source=$src readChunk=$readChunk buf=$buf")
         return "ok"
     }
 

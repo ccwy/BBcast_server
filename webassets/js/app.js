@@ -592,7 +592,7 @@ function onAudioFrame(data) {
   const b = c.createBuffer(1, pcm.length, sr); const ch = b.getChannelData(0);
   for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
   const src = c.createBufferSource(); src.buffer = b; src.connect(c.destination);
-  const now = c.currentTime; if (audioNext < now + 0.12) audioNext = now + 0.12;
+  const now = c.currentTime; if (audioNext < now + 0.05 || audioNext > now + 0.35) audioNext = now + 0.05; // 低延迟：50ms 缓冲，积压>350ms 时重同步
   try { src.start(audioNext); } catch (_) {}
   audioNext += b.duration;
 }
