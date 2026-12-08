@@ -35,6 +35,9 @@ class AgentService : Service() {
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
     @Volatile private var backoffMs = 1000L
+    /** 连续连接失败次数：服务端重建/数据重置后旧 deviceId 会一直握手失败，需要重新入网 */
+    @Volatile private var closeCount = 0
+    @Volatile private var reenrolling = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -109,6 +112,7 @@ class AgentService : Service() {
             object : AgentClient.Listener {
                 override fun onOpen() {
                     backoffMs = 1000L
+                    closeCount = 0
                     startError = null
                     connected = true
                     Diag.result("Agent", "已连接中心服务端")
@@ -149,6 +153,21 @@ class AgentService : Service() {
                 override fun onClosed(reason: String) {
                     connected = false
                     Diag.log("Agent 连接断开：$reason")
+                    closeCount++
+                    // 服务端重部署/实例重建会清空设备库，旧 deviceId 将永远握手失败。
+                    // 连续失败 3 次后自动用内置域名 + 公钥重新入网（同一公钥会复用/重建设备记录）。
+                    if (closeCount >= 3 && ServerConfig.isConfigured(this@AgentService) && !reenrolling) {
+                        closeCount = 0
+                        reenrolling = true
+                        scope.launch {
+                            Diag.result("Agent", "连续连接失败，尝试重新入网…")
+                            autoEnroll()
+                            runCatching { client?.close() }
+                            connect()
+                            reenrolling = false
+                        }
+                        return
+                    }
                     scheduleReconnect()
                 }
             },
