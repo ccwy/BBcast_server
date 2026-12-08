@@ -37,6 +37,7 @@ class AgentClient(
         fun onCommand(op: String, args: JSONObject, reqId: String)
         fun onMouse(op: String, dx: Int, dy: Int)
         fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String)
+        fun onRtc(data: JSONObject)
         fun onClosed(reason: String)
     }
 
@@ -104,6 +105,7 @@ class AgentClient(
                 listener.onOpen()
             }
             "ping" -> sendHeartbeat()
+            "rtc" -> listener.onRtc(o.optJSONObject("data") ?: JSONObject())
             "cmd" -> listener.onCommand(
                 o.optString("op"),
                 o.optJSONObject("args") ?: JSONObject(),
@@ -171,6 +173,8 @@ class AgentClient(
         val data = JSONObject().put("lat", lat).put("lng", lng).put("accuracy", accuracy).put("provider", provider)
         ws?.send(JSONObject().put("t", "location").put("data", data).toString())
     }
+
+    fun sendRtc(data: JSONObject) { ws?.send(JSONObject().put("t","rtc").put("data",data).toString()) }
 
     fun sign(bytes: ByteArray): ByteArray {
         val signer = Ed25519Signer()

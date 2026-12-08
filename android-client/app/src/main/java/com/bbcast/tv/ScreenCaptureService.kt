@@ -111,6 +111,12 @@ class ScreenCaptureService : Service() {
     }
 
     private fun startCapture(rc: Int, data: Intent) {
+        if (WebRtcClient.isWanted()) {
+            try {
+                if (WebRtcClient.startCapture(this, data)) { running = true; Diag.log("屏幕采集：WebRTC 模式"); return }
+            } catch (e: Exception) { Diag.log("WebRTC 启动异常，回退: $e") }
+            Diag.log("WebRTC 启动失败，回退 MediaCodec")
+        }
         val mpm = getSystemService(MediaProjectionManager::class.java)
         val proj = mpm.getMediaProjection(rc, data) ?: throw IllegalStateException("getMediaProjection 返回空")
         projection = proj

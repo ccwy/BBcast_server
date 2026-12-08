@@ -144,6 +144,8 @@ class AgentService : Service() {
                     ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId)
                 }
 
+                override fun onRtc(data: JSONObject) { WebRtcClient.onSignal(this@AgentService, data) }
+
                 override fun onClosed(reason: String) {
                     connected = false
                     Diag.log("Agent 连接断开：$reason")
@@ -152,6 +154,7 @@ class AgentService : Service() {
             },
         )
         client = c
+        currentClient = c
         c.connect()
         heartbeat?.cancel()
         heartbeat = scope.launch {
@@ -223,6 +226,9 @@ class AgentService : Service() {
 
         /** 正在用 ADB 恢复无障碍时为 true，主界面这段时间不显示“无障碍已关闭” */
         @Volatile var restoringAccessibility = false
+
+        /** 当前 AgentClient（供 WebRtcClient 发信令）*/
+        @Volatile var currentClient: AgentClient? = null
     }
 }
 

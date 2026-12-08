@@ -229,7 +229,7 @@ function wsURL() {
 }
 function connectWS() {
   ws = new WebSocket(wsURL());
-  ws.onopen = () => { state.online = true; renderStatus(); if (state.livePlaying) sendScreen('start'); };
+  ws.onopen = () => { state.online = true; renderStatus(); try { ws.send(JSON.stringify({ type: 'rtc', data: { kind: 'hello' } })); } catch (_) {} if (state.livePlaying) sendScreen('start'); }; /* send hello on open */
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
     if (m.type === 'state') { tv = m; renderPushes(); }
