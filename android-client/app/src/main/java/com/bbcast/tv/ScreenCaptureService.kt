@@ -111,12 +111,8 @@ class ScreenCaptureService : Service() {
     }
 
     private fun startCapture(rc: Int, data: Intent) {
-        if (WebRtcClient.isWanted()) {
-            try {
-                if (WebRtcClient.startCapture(this, data)) { running = true; Diag.log("屏幕采集：WebRTC 模式"); return }
-            } catch (e: Exception) { Diag.log("WebRTC 启动异常，回退: $e") }
-            Diag.log("WebRTC 启动失败，回退 MediaCodec")
-        }
+        // 统一走 MediaCodec + WS 推流：WebRTC 需要 UDP 直连，经反向代理/内网穿透时媒体面连不上，
+        // 且一旦走 WebRTC 就不再发 WS 帧，后开的浏览器会永远黑屏。RTC 通道暂时停用。
         val mpm = getSystemService(MediaProjectionManager::class.java)
         val proj = mpm.getMediaProjection(rc, data) ?: throw IllegalStateException("getMediaProjection 返回空")
         projection = proj

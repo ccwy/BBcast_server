@@ -30,7 +30,6 @@ import org.webrtc.VideoTrack
  * MVP：仅【视频】走 WebRTC；音频仍走现有低延迟 WS 链路（更稳，且内置声音本就不进 WebRTC）。
  */
 object WebRtcClient {
-    @Volatile var wanted = false          // 浏览器是否请求 WebRTC（收到 hello）
     @Volatile private var started = false
 
     private var eglBase: EglBase? = null
@@ -40,9 +39,6 @@ object WebRtcClient {
     private var surfaceHelper: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
-
-    @Synchronized
-    fun isWanted(): Boolean = wanted
 
     private fun initFactory(ctx: Context) {
         if (factory != null) return
@@ -114,7 +110,7 @@ object WebRtcClient {
 
     fun onSignal(ctx: Context, data: JSONObject) {
         when (data.optString("kind")) {
-            "hello" -> { wanted = true; Diag.log("浏览器支持 WebRTC") }
+            "hello" -> { Diag.log("忽略 WebRTC hello：当前版本统一走 WS 视频帧") }
             "answer" -> {
                 val sdp = data.optString("sdp")
                 if (sdp.isNotEmpty()) pc?.setRemoteDescription(SimpleSdpObserver(), SessionDescription(SessionDescription.Type.ANSWER, sdp))
