@@ -237,6 +237,7 @@ function connectWS() {
     else if (m.type === 'screen_config') onScreenConfig(m.data);
     else if (m.type === 'audio') onAudioFrame(m.data);
     else if (m.type === 'location') onLocationFrame(m.data);
+    else if (m.type === 'rtc') onRtc(m.data);
   };
   ws.onclose = () => { state.online = false; renderStatus(); setTimeout(connectWS, 1500); };
   ws.onerror = () => { try { ws.close(); } catch (_) {} };
@@ -318,6 +319,7 @@ function startLive() {
   placeholder.hidden = false; placeholder.textContent = t('live_loading');
   liveCanvas.hidden = true; liveImg.hidden = true;
   $('#liveInfo').textContent = '';
+  startWebRtc();
   sendScreen('start');
   clearTimeout(window.__nh);
   window.__nh = setTimeout(() => { if (state.livePlaying && state.liveFrames === 0) $('#liveInfo').textContent = t('live_noframes'); }, 8000);
@@ -326,6 +328,7 @@ function startLive() {
 function stopLive() {
   state.livePlaying = false;
   sendScreen('stop');
+  stopWebRtc();
   clearTimeout(window.__nh);
   liveCanvas.hidden = true; liveImg.hidden = true;
   placeholder.hidden = false; placeholder.textContent = t('live_placeholder');
@@ -687,5 +690,49 @@ function placeMarker(d) {
     if (bmapMarkers[d.deviceId]) bmapMarkers[d.deviceId].setPosition(pt);
     else { const mk = new BMap.Marker(pt); bmap.addOverlay(mk); bmapMarkers[d.deviceId] = mk; }
     try { bmap.panTo(pt); } catch (_) {}
+  }
+}
+
+// ================= WebRTC（视频走 P2P/UDP；失败自动回退现有 WebCodecs/WS 链路） =================
+let rtcPc = null;
+const liveVideo = document.getElementById('liveVideo');
+function startWebRtc() {
+  if (!window.RTCPeerConnection) return;
+  try {
+    if (rtcPc) { try { rtcPc.close(); } catch (_) {} rtcPc = null; }
+    rtcPc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    rtcPc.onicecandidate = function (e) {
+      if (e.candidate) { try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'rtc', data: { kind: 'ice', candidate: e.candidate } })); } catch (_) {} }
+    };
+    rtcPc.ontrack = function (e) {
+      const stream = (e.streams && e.streams[0]) ? e.streams[0] : new MediaStream([e.track]);
+      if (liveVideo) { liveVideo.srcObject = stream; liveVideo.hidden = false; try { liveVideo.play().catch(function () {}); } catch (_) {} }
+      if (liveCanvas) liveCanvas.hidden = true;
+      if (liveImg) liveImg.hidden = true;
+      if (placeholder) placeholder.hidden = true;
+      var info = document.getElementById('liveInfo'); if (info) info.textContent = 'WebRTC';
+    };
+    // 告知设备：本浏览器支持 WebRTC（设备据此决定发 offer / 走 WebRTC）
+    try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'rtc', data: { kind: 'hello' } })); } catch (_) {}
+  } catch (_) { rtcPc = null; }
+}
+function stopWebRtc() {
+  if (rtcPc) { try { rtcPc.close(); } catch (_) {} rtcPc = null; }
+  if (liveVideo) { try { liveVideo.srcObject = null; } catch (_) {} liveVideo.hidden = true; }
+  try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'rtc', data: { kind: 'bye' } })); } catch (_) {}
+}
+async function onRtc(data) {
+  if (!data || !data.kind) return;
+  if (data.kind === 'offer') {
+    if (!window.RTCPeerConnection) return;
+    if (!rtcPc) startWebRtc();
+    try {
+      await rtcPc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+      const ans = await rtcPc.createAnswer();
+      await rtcPc.setLocalDescription(ans);
+      ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'rtc', data: { kind: 'answer', sdp: rtcPc.localDescription.sdp } }));
+    } catch (e) { try { console.warn('rtc offer failed', e); } catch (_) {} }
+  } else if (data.kind === 'ice') {
+    if (rtcPc && data.candidate) { try { await rtcPc.addIceCandidate(data.candidate); } catch (_) {} }
   }
 }

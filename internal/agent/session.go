@@ -153,6 +153,10 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				"accuracy": loc.Accuracy, "provider": loc.Provider, "ts": now.UnixMilli(),
 			}})
 			s.H.FanoutFrame(d.TenantID, d.ID, out)
+		case "rtc":
+			// WebRTC 信令：设备 -> 浏览器（经 hub 转发给正在看该设备的浏览器）
+			msg := []byte(`{"type":"rtc","data":` + string(m.Data) + `}`)
+			s.H.FanoutFrame(d.TenantID, d.ID, msg)
 		case "push_status":
 			var ps struct {
 				PushID string `json:"pushId"`

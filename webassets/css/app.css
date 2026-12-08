@@ -70,3 +70,6 @@ body { background: #0d0d0f; }
 
 /* 实时画面底部控制行：跟随播放区域宽度并整体居中 */
 .live-ctrl-row { max-width: 1280px; margin: 12px auto 0; }
+
+/* WebRTC 视频接收 */
+.live-video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
