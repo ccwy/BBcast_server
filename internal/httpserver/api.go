@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -169,6 +170,26 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	w.Write(msg)
+}
+
+// handleText 远程填字：把浏览器输入的文字写到设备当前获得焦点的输入框。
+// 设备端走无障碍节点写文本（ACTION_SET_TEXT），不要求 BB Cast 是当前输入法。
+func (s *Server) handleText(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "read body failed")
+		return
+	}
+	res, code, reason := s.doRelay(r, sess, "text_set", map[string]any{"text": string(body)}, 8000)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "result": resultText(res)})
 }
 
 // handleServerInfo 返回设备接入所需的信息（TLS 固定 CA 指纹），供「设备管理/添加设备」展示。

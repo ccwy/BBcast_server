@@ -45,6 +45,14 @@ object CommandRouter {
                     val result = withContext(Dispatchers.IO) { Keys.dispatch(ctx, key) }
                     true to JSONObject().put("result", result)
                 }
+                "text_set" -> {
+                    // 远程填字：不依赖输入法，直接把文字写进当前获得焦点的输入框
+                    val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
+                    val value = args.optString("text")
+                    val ok = withContext(Dispatchers.Main) { a11y.setFocusedText(value) }
+                    if (!ok) throw KeyFailed(Msg(R.string.no_input_field))
+                    true to JSONObject().put("result", "ok")
+                }
                 "audio_start" -> {
                     val src = args.optString("source", "mic")
                     val status = AudioCapture.start(ctx, client, src)

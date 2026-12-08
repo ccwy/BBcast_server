@@ -37,8 +37,19 @@
       <canvas id="liveCanvas" hidden></canvas>
       <video id="liveVideo" class="live-video" hidden autoplay playsinline muted></video>
     </div>
+    <!-- 远程填字：先点按画面里的输入框，再在这里输入并发送 -->
+    <div id="inputPanel" class="d-flex flex-column gap-2 mt-2" hidden>
+      <textarea id="remoteText" class="form-control form-control-sm" rows="3"
+        placeholder="先点按画面里的输入框，再在这里输入文字…" data-i18n-ph="remote_input_ph"></textarea>
+      <div class="d-flex align-items-center gap-2">
+        <button id="remoteTextSend" class="btn btn-sm btn-primary" data-i18n="remote_send">发送</button>
+        <button id="remoteTextClose" class="btn btn-sm btn-outline-secondary" data-i18n="remote_close">收起</button>
+        <span id="remoteTextHint" class="text-secondary small"></span>
+      </div>
+    </div>
     <div class="d-flex align-items-center gap-2 flex-wrap justify-content-center live-ctrl-row">
       <button id="liveToggle" class="btn btn-primary" data-i18n="live_start">开启实时画面</button>
+      <button id="remoteInputToggle" class="btn btn-sm btn-outline-light" data-i18n="remote_input">输入</button>
       <span class="text-secondary small ms-1" data-i18n="fps">帧率</span>
       <div class="btn-group btn-group-sm" id="fpsGroup" role="group">
         <button class="btn btn-outline-secondary" data-fps="15">15</button>

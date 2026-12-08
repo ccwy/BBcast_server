@@ -28,6 +28,9 @@ const I18N = {
     live_note: '在画面上点按/滑动/长按即可远程操作设备（坐标定位穿透）。实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。',
     live_noframes: '未收到画面：请先在设备上开启屏幕共享授权',
     live_frames: '已接收 {0} 帧', fps: '帧率', need_device: '请先选择一台在线设备',
+    remote_input: '输入', remote_input_ph: '先点按画面里的输入框，再在这里输入文字…',
+    remote_send: '发送', remote_close: '收起', remote_sent: '已发送',
+    remote_empty: '请输入内容', remote_fail: '发送失败：{0}',
     upload_drop: '把文件拖到这里，或点击选择', choose_file: '选择文件',
     upload_records: '上传记录', clear: '清除记录',
     up_note: '文件经服务端中转后传递给设备。',
@@ -53,6 +56,9 @@ const I18N = {
     live_note: 'Tap / swipe / long-press on the video to control the device (coordinate pass-through). Live view is continuous screen capture; higher FPS is smoother but uses more power.',
     live_noframes: 'No frames: please enable screen sharing on the device first',
     live_frames: '{0} frames received', fps: 'FPS', need_device: 'Select an online device first',
+    remote_input: 'Type', remote_input_ph: 'Tap the input field on the screen, then type here…',
+    remote_send: 'Send', remote_close: 'Hide', remote_sent: 'Sent',
+    remote_empty: 'Type something first', remote_fail: 'Send failed: {0}',
     upload_drop: 'Drop files here, or click to choose', choose_file: 'Choose files',
     upload_records: 'Uploads', clear: 'Clear',
     up_note: 'Files are relayed to the device via the server.',
@@ -78,6 +84,7 @@ function applyI18n() {
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
   document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll('[data-i18n-title]').forEach(el => { el.title = t(el.dataset.i18nTitle); });
+  document.querySelectorAll('[data-i18n-ph]').forEach(el => { el.placeholder = t(el.dataset.i18nPh); });
   document.getElementById('langBtn').textContent = lang === 'zh' ? 'EN' : '中文';
 }
 
@@ -403,6 +410,39 @@ function ripple(clientX, clientY) {
     sendTouch({ a: 'scroll', x: p.x, y: p.y, dy: e.deltaY });
   }, { passive: false });
 })();
+
+// ---------- 远程填字：按钮展开输入框，发送到设备当前焦点输入框 ----------
+// 需先在画面上点一下目标输入框（坐标穿透把焦点给控件），设备端用无障碍直接写文本。
+const remotePanel = $('#inputPanel');
+const remoteText = $('#remoteText');
+const remoteHint = $('#remoteTextHint');
+$('#remoteInputToggle').onclick = () => {
+  remotePanel.hidden = !remotePanel.hidden;
+  if (!remotePanel.hidden) remoteText.focus();
+};
+$('#remoteTextClose').onclick = () => { remotePanel.hidden = true; };
+async function sendRemoteText() {
+  const value = remoteText.value;
+  if (!value) { remoteHint.textContent = t('remote_empty'); return; }
+  if (!currentDeviceId) { remoteHint.textContent = t('need_device'); return; }
+  try {
+    const r = await api('/api/text', { method: 'POST', body: value });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) {
+      remoteHint.textContent = t('remote_fail', j.reason || j.result || ('HTTP ' + r.status));
+      return;
+    }
+    remoteText.value = '';
+    remoteHint.textContent = t('remote_sent');
+    setTimeout(() => { if (remoteHint.textContent === t('remote_sent')) remoteHint.textContent = ''; }, 2000);
+  } catch (e) {
+    remoteHint.textContent = t('remote_fail', e.message);
+  }
+}
+$('#remoteTextSend').onclick = sendRemoteText;
+remoteText.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendRemoteText(); }
+});
 
 // ---------- 文件上传 ----------
 const fileInput = $('#fileInput');

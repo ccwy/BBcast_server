@@ -2,6 +2,8 @@ package com.bbcast.tv
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Canvas
@@ -12,6 +14,7 @@ import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
 import android.os.Build
+import android.os.Bundle
 import android.view.Display
 import android.view.Gravity
 import android.view.View
@@ -93,6 +96,28 @@ class BbAccessibilityService : AccessibilityService() {
         val gd = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 150)).build()
         return dispatchGesture(gd, null, null)
+    }
+
+    /**
+     * 远程填字：直接把文字写进当前获得焦点的输入框，不依赖输入法。
+     * 调用前先用坐标穿透点一下目标输入框。优先 ACTION_SET_TEXT，
+     * 个别控件不支持时回退为“写剪贴板 + 粘贴”。
+     */
+    fun setFocusedText(value: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        if (!node.isEditable) return false
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+        }
+        if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
+        return try {
+            val cm = getSystemService(ClipboardManager::class.java)
+            cm.setPrimaryClip(ClipData.newPlainText("bbcast", value))
+            node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     override fun onServiceConnected() {

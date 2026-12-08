@@ -121,6 +121,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleSelectDevice(w, r, sess)
 	case path == "/api/state":
 		s.handleState(w, r, sess)
+	case path == "/api/text":
+		s.handleText(w, r, sess)
 	case path == "/api/locations":
 		s.handleLocations(w, r, sess)
 	case path == "/api/location/start":
