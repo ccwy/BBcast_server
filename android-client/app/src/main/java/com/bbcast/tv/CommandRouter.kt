@@ -52,7 +52,13 @@ object CommandRouter {
                     val ok = withContext(Dispatchers.Main) { a11y.setFocusedText(value) }
                     if (!ok) {
                         val target = a11y.lastTargetClass
-                        throw KeyFailed(if (target.isEmpty()) Msg(R.string.no_input_field) else Msg(R.string.input_write_denied, target))
+                        throw KeyFailed(
+                            when {
+                                target.isNotEmpty() -> Msg(R.string.input_write_denied, target)
+                                a11y.lastDiag.isNotEmpty() -> Msg(R.string.no_input_field_diag, a11y.lastDiag)
+                                else -> Msg(R.string.no_input_field)
+                            }
+                        )
                     }
                     true to JSONObject().put("result", "ok")
                 }

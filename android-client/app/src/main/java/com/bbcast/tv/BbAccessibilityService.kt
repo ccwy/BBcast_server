@@ -101,6 +101,10 @@ class BbAccessibilityService : AccessibilityService() {
 
     /** 最近一次填字时是否找到了可编辑目标（用于区分“没有输入框”和“输入框拒绝写入”） */
     @Volatile var lastTargetClass: String = ""
+    /** 找不到输入框时附带的诊断信息（活动窗口包名/窗口数/可编辑节点数） */
+    @Volatile var lastDiag: String = ""
+    /** 最近一次获得焦点/被点击的可编辑节点：无障碍树一时拿不到焦点时用它兜底 */
+    @Volatile private var lastEditable: AccessibilityNodeInfo? = null
 
     /**
      * 远程填字：把文字写进电视上已打开/已聚焦的输入框。
@@ -111,17 +115,51 @@ class BbAccessibilityService : AccessibilityService() {
      */
     suspend fun setFocusedText(value: String): Boolean {
         lastTargetClass = ""
+        lastDiag = ""
         repeat(4) { attempt ->
+            // 优先写“最近一次获得焦点/被点击”的输入框，其次再扫描窗口树
+            if (applyText(recentEditable(), value)) return true
             val targets = collectTargets()
             if (targets.isNotEmpty()) lastTargetClass = targets.first().className?.toString() ?: ""
-            // 统一先走无障碍 SET_TEXT（密码框同样适用：写入不需要读原文）。
-            // 输入法连接只作为兜底，必须确认它真的连着输入框，否则会“假成功”。
             for (node in targets) {
                 if (applyText(node, value)) return true
+            }
+            if (attempt == 0 && targets.isEmpty()) {
+                val pkg = rootInActiveWindow?.packageName?.toString() ?: "-"
+                lastDiag = "pkg=$pkg,win=${candidateRoots().size},edit=${countEditables()}"
             }
             if (attempt < 3) delay(150) // 刚点完输入框时焦点/窗口可能需要一点时间才稳定
         }
         return tryIme(value)
+    }
+
+    /** 最近一次事件里的输入框；仅当它属于当前前台应用时才使用，避免写进旧页面 */
+    private fun recentEditable(): AccessibilityNodeInfo? {
+        val n = lastEditable ?: return null
+        val activePkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null } ?: return null
+        return try {
+            n.refresh()
+            if (n.isEditable && n.packageName?.toString() == activePkg) n else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun countEditables(): Int {
+        var c = 0
+        for (r in candidateRoots()) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 3000) {
+                visited++
+                val n = queue.removeFirst()
+                if (n.packageName == packageName) continue
+                if (n.isEditable) c++
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return c
     }
 
     private fun tryIme(value: String): Boolean {
@@ -176,7 +214,7 @@ class BbAccessibilityService : AccessibilityService() {
         for (r in roots) {
             for (type in intArrayOf(AccessibilityNodeInfo.FOCUS_INPUT, AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)) {
                 val t = editableTarget(r.node.findFocus(type)) ?: continue
-                if (t.packageName == packageName || !t.isVisibleToUser) continue
+                if (t.packageName == packageName) continue
                 var s = 60
                 if (t.isFocused) s += 100
                 scored.add(t to s)
@@ -190,7 +228,7 @@ class BbAccessibilityService : AccessibilityService() {
                 visited++
                 val n = queue.removeFirst()
                 if (n.packageName == packageName) continue
-                if (n.isEditable && n.isVisibleToUser) {
+                if (n.isEditable) {
                     var s = if (r.active) 40 else 10
                     if (n.isFocused) s += 100
                     scored.add(n to s)
@@ -247,8 +285,17 @@ class BbAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            foregroundPackage = event.packageName?.toString() ?: ""
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                foregroundPackage = event.packageName?.toString() ?: ""
+            }
+            AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                // 记下用户（穿透点按）刚点中/聚焦的输入框，填字时优先用它
+                val src = event.source ?: return
+                val t = editableTarget(src) ?: return
+                if (t.packageName == packageName) return
+                lastEditable = AccessibilityNodeInfo.obtain(t)
+            }
         }
     }
 
