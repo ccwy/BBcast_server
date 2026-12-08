@@ -97,6 +97,7 @@ function showTab(name) {
     if (el) el.hidden = (id !== name);
   }
   if (name !== 'live' && state.livePlaying) stopLive();
+  if (name !== 'live' && window.__audioOn) { try { audioStop(); } catch (_) {} }
   if (name === 'location') initLocationTab();
 }
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => showTab(b.dataset.tab));
@@ -541,23 +542,45 @@ function ensureAudio() {
   if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
   return audioCtx;
 }
-function sendAudioCtl(op) {
-  const source = ($('#audioSource') && $('#audioSource').value) || 'internal';
-  try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'audio', op, source })); } catch (_) {}
-}
 function setAudioUI() {
   const b = $('#audioToggle'); if (!b) return;
   b.textContent = audioOn ? '声音：开' : '声音：关';
   b.classList.toggle('btn-success', audioOn); b.classList.toggle('btn-outline-secondary', !audioOn);
+  window.__audioOn = audioOn;
+}
+function setAudioHint(msg) { const h = $('#audioHint'); if (h) h.textContent = msg || ''; }
+function audioReasonText(src, reason) {
+  if (reason === 'no_projection') return src === 'internal' ? '内置声音需先开启“实时画面/屏幕共享”' : '未拿到屏幕共享投影';
+  if (reason === 'sdk_too_low') return '系统版本过低（内置声音需 Android 10+）';
+  if (reason === 'record_init_failed') return '采集初始化失败（检查麦克风权限/设备是否支持）';
+  if (reason === 'record_not_initialized') return '采集器初始化未就绪';
+  if (reason === 'record_start_failed') return '采集启动失败（可能无麦克风权限）';
+  if (reason === 'device offline') return '设备离线';
+  return reason ? ('开启失败：' + reason) : '开启失败';
+}
+async function audioStart() {
+  const source = ($('#audioSource') && $('#audioSource').value) || 'internal';
+  setAudioHint('');
+  try {
+    const r = await api('/api/audio/start', { method: 'POST', body: JSON.stringify({ source }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(function () { return {}; });
+    if (!r.ok) { audioOn = false; setAudioUI(); setAudioHint(j.reason || ('HTTP ' + r.status)); return; }
+    if (j.started) { audioOn = true; setAudioHint(''); }
+    else { audioOn = false; setAudioHint(audioReasonText(source, j.reason || '')); }
+    setAudioUI();
+  } catch (e) { audioOn = false; setAudioUI(); setAudioHint('网络错误'); }
+}
+async function audioStop() {
+  try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}
+  audioOn = false; setAudioUI(); setAudioHint('');
 }
 (function initAudioUI() {
   const b = $('#audioToggle'), s = $('#audioSource');
-  if (b) b.onclick = () => {
+  if (b) b.onclick = function () {
     if (!currentDeviceId) { alert(t('need_device')); return; }
-    if (!audioOn) { audioOn = true; ensureAudio(); sendAudioCtl('start'); } else { audioOn = false; sendAudioCtl('stop'); }
-    setAudioUI();
+    if (!audioOn) { ensureAudio(); audioStart(); } else { audioStop(); }
   };
-  if (s) s.onchange = () => { if (audioOn) { sendAudioCtl('stop'); setTimeout(() => sendAudioCtl('start'), 250); } };
+  if (s) s.onchange = function () { if (audioOn) { audioStop(); setTimeout(audioStart, 300); } };
 })();
 function onAudioFrame(data) {
   if (!audioOn || !data || !data.pcm) return;

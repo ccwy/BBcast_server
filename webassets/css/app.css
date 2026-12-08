@@ -67,3 +67,6 @@ body { background: #0d0d0f; }
 .map-box { height: 480px; width: 100%; border-radius: 10px; overflow: hidden; background: #0e0e12; }
 .leaflet-container { background: #0e0e12; }
 #navBtns .btn { min-width: 40px; }
+
+/* 实时画面底部控制行：跟随播放区域宽度并整体居中 */
+.live-ctrl-row { max-width: 1280px; margin: 12px auto 0; }

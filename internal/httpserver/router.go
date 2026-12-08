@@ -127,6 +127,10 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleLocationControl(w, r, sess, "start")
 	case path == "/api/location/stop":
 		s.handleLocationControl(w, r, sess, "stop")
+	case path == "/api/audio/start":
+		s.handleAudioControl(w, r, sess, "start")
+	case path == "/api/audio/stop":
+		s.handleAudioControl(w, r, sess, "stop")
 	case path == "/api/server-info":
 		s.handleServerInfo(w, r, sess)
 	case path == "/api/device/rename":

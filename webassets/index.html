@@ -36,7 +36,7 @@
       <img id="liveImg" hidden alt="screen">
       <canvas id="liveCanvas" hidden></canvas>
     </div>
-    <div class="d-flex align-items-center gap-2 flex-wrap mt-2">
+    <div class="d-flex align-items-center gap-2 flex-wrap justify-content-center live-ctrl-row">
       <button id="liveToggle" class="btn btn-primary" data-i18n="live_start">开启实时画面</button>
       <span class="text-secondary small ms-1" data-i18n="fps">帧率</span>
       <div class="btn-group btn-group-sm" id="fpsGroup" role="group">
@@ -57,10 +57,11 @@
           <option value="internal">内置声音</option>
           <option value="mic">麦克风</option>
         </select>
+        <span id="audioHint" class="text-warning small ms-1"></span>
       </div>
       <span class="text-secondary small" id="liveInfo"></span>
     </div>
-    <p class="text-secondary small mt-2 mb-0" data-i18n="live_note">在画面上点按/滑动/长按即可远程操作设备（坐标定位穿透）。实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。</p>
+    <p class="text-secondary small mt-2 mb-0 live-ctrl-row text-center" data-i18n="live_note">在画面上点按/滑动/长按即可远程操作设备（坐标定位穿透）。实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。</p>
   </section>
 
   <!-- 定位管理（实时地图） -->

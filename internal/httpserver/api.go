@@ -545,3 +545,41 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK})
 }
+
+// handleAudioControl 控制当前设备音频采集的开始/停止（服务端控制），并把设备端 started/失败原因回传网页。
+func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess *auth.Session, op string) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Source string `json:"source"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	args := map[string]any{}
+	if req.Source != "" {
+		args["source"] = req.Source
+	}
+	res, code, reason := s.doRelay(r, sess, "audio_"+op, args, 8000)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
+		return
+	}
+	out := map[string]any{"ok": res.OK}
+	var m map[string]any
+	if len(res.Data) > 0 {
+		json.Unmarshal(res.Data, &m)
+	}
+	if v, ok := m["started"]; ok {
+		out["started"] = v
+	}
+	if v, ok := m["reason"]; ok {
+		out["reason"] = v
+	}
+	if !res.OK {
+		if _, ok := out["reason"]; !ok {
+			out["reason"] = resultText(res)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}

@@ -47,8 +47,8 @@ object CommandRouter {
                 }
                 "audio_start" -> {
                     val src = args.optString("source", "mic")
-                    val started = AudioCapture.start(ctx, client, src)
-                    true to JSONObject().put("started", started).put("source", src)
+                    val status = AudioCapture.start(ctx, client, src)
+                    true to JSONObject().put("started", status == "ok").put("source", src).put("reason", status)
                 }
                 "audio_stop" -> {
                     AudioCapture.stop()
