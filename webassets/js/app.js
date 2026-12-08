@@ -27,7 +27,8 @@ const I18N = {
     live_placeholder: '点击“开启实时画面”开始', live_loading: '加载中…',
     live_note: '在画面上点按/滑动/长按即可远程操作设备（坐标定位穿透）。实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。',
     live_noframes: '未收到画面：请先在设备上开启屏幕共享授权',
-    live_frames: '已接收 {0} 帧', fps: '帧率', need_device: '请先选择一台在线设备',
+    live_frames: '已接收 {0} 帧', live_frames_dec: '已接收 {0} 帧 / 解码 {1} / 解码错误 {2}',
+    live_unsupported: '当前浏览器不支持 H.264 解码（WebCodecs），请改用最新版 Chrome / Edge', fps: '帧率', need_device: '请先选择一台在线设备',
     remote_input: '输入', remote_input_ph: '先点按画面里的输入框，再在这里输入文字…',
     remote_send: '发送', remote_close: '收起', remote_sent: '已发送',
     remote_empty: '请输入内容', remote_fail: '发送失败：{0}',
@@ -55,7 +56,8 @@ const I18N = {
     live_placeholder: 'Click “Start live” to begin', live_loading: 'Loading…',
     live_note: 'Tap / swipe / long-press on the video to control the device (coordinate pass-through). Live view is continuous screen capture; higher FPS is smoother but uses more power.',
     live_noframes: 'No frames: please enable screen sharing on the device first',
-    live_frames: '{0} frames received', fps: 'FPS', need_device: 'Select an online device first',
+    live_frames: '{0} frames received', live_frames_dec: '{0} frames / {1} decoded / {2} decode errors',
+    live_unsupported: 'This browser cannot decode H.264 (WebCodecs); please use the latest Chrome or Edge', fps: 'FPS', need_device: 'Select an online device first',
     remote_input: 'Type', remote_input_ph: 'Tap the input field on the screen, then type here…',
     remote_send: 'Send', remote_close: 'Hide', remote_sent: 'Sent',
     remote_empty: 'Type something first', remote_fail: 'Send failed: {0}',
@@ -263,7 +265,7 @@ const liveImg = $('#liveImg');
 const liveCtx = liveCanvas.getContext('2d');
 const placeholder = $('#livePlaceholder');
 const hasWebCodecs = ('VideoDecoder' in window);
-let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0;
+let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0, vDecoded = 0, vErrors = 0;
 
 function initDecoder() {
   if (vdec || !hasWebCodecs) return;
@@ -274,10 +276,11 @@ function initDecoder() {
           liveCanvas.width = frame.displayWidth; liveCanvas.height = frame.displayHeight;
         }
         liveCtx.drawImage(frame, 0, 0);
+        vDecoded++;
         showSurface();
       } finally { frame.close(); }
     },
-    error: () => { vConfigured = false; reqKeyframe(); try { vdec.reset(); } catch (_) {} },
+    error: () => { vErrors++; vConfigured = false; reqKeyframe(); try { vdec.reset(); } catch (_) {} },
   });
 }
 function reqKeyframe() {
@@ -290,8 +293,20 @@ function showSurface() {
   liveCanvas.hidden = false; liveImg.hidden = true; placeholder.hidden = true;
 }
 function onScreenConfig(cfg) {
-  if (!cfg || !cfg.codec || !hasWebCodecs) return;
+  if (!cfg || !cfg.codec) return;
+  if (!hasWebCodecs) {
+    $('#liveInfo').textContent = t('live_unsupported');
+    return;
+  }
   initDecoder();
+  // 先确认浏览器真的支持这个 H.264 profile，不支持就明确提示，避免“有帧但永远不出画面”
+  if (window.VideoDecoder && VideoDecoder.isConfigSupported) {
+    VideoDecoder.isConfigSupported({ codec: cfg.codec, optimizeForLatency: true }).then(s => {
+      if (!s.supported) { vConfigured = false; $('#liveInfo').textContent = t('live_unsupported'); return; }
+      try { vdec.configure({ codec: cfg.codec, optimizeForLatency: true }); vConfigured = true; } catch (_) { vConfigured = false; }
+    }).catch(() => {});
+    return;
+  }
   try { vdec.configure({ codec: cfg.codec, optimizeForLatency: true }); vConfigured = true; }
   catch (_) { vConfigured = false; }
 }
@@ -305,7 +320,7 @@ function onScreenFrame(data) {
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     try { vdec.decode(new EncodedVideoChunk({ type: data.key ? 'key' : 'delta', timestamp: (vTs += 1000), data: bytes })); }
     catch (_) { reqKeyframe(); }
-    if (state.liveFrames % 20 === 0) $('#liveInfo').textContent = t('live_frames', state.liveFrames);
+    if (state.liveFrames % 20 === 0) $('#liveInfo').textContent = t('live_frames_dec', state.liveFrames, vDecoded, vErrors);
     return;
   }
   if (data.jpegBase64) {
@@ -324,11 +339,11 @@ function updateLiveToggle(on) {
 }
 function startLive() {
   if (!currentDeviceId) { alert(t('need_device')); return; }
-  state.livePlaying = true; state.liveFrames = 0; vConfigured = false;
+  state.livePlaying = true; state.liveFrames = 0; vConfigured = false; vDecoded = 0; vErrors = 0;
   try { vdec && vdec.reset(); } catch (_) {}
   placeholder.hidden = false; placeholder.textContent = t('live_loading');
   liveCanvas.hidden = true; liveImg.hidden = true;
-  $('#liveInfo').textContent = '';
+  $('#liveInfo').textContent = hasWebCodecs ? '' : t('live_unsupported');
   startWebRtc();
   sendScreen('start');
   clearTimeout(window.__nh);
