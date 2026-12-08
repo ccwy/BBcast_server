@@ -92,7 +92,7 @@
     <string name="enter_send">发送</string>
     <string name="enter_previous">上一步</string>
     <string name="enter_done">完成</string>
-    <string name="no_input_field">电视上还没有打开输入框</string>
+    <string name="no_input_field">没找到可编辑的输入框，请先在画面上点一下输入框再发送</string>
     <string name="cleared">已清空</string>
     <string name="enter_action_done">已执行输入框动作</string>
     <string name="enter_sent">已发送回车</string>

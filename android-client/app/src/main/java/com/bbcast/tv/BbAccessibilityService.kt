@@ -32,6 +32,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** 无障碍服务：通道 A（全局动作）、A2（焦点导航）、浮层、截屏。 */
@@ -99,14 +100,82 @@ class BbAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * 远程填字：直接把文字写进当前获得焦点的输入框，不依赖输入法。
-     * 调用前先用坐标穿透点一下目标输入框。优先 ACTION_SET_TEXT，
-     * 个别控件不支持时回退为“写剪贴板 + 粘贴”。
+     * 远程填字：直接把文字写进电视上已打开/已聚焦的输入框，不依赖输入法。
+     * 调用前先用坐标穿透点一下目标输入框。
+     *
+     * 查找顺序：各窗口的 FOCUS_INPUT / FOCUS_ACCESSIBILITY → 全树广度优先找可编辑节点。
+     * 因为输入法弹出时 rootInActiveWindow 可能变成输入法自己的窗口（本应用），
+     * 只看 rootInActiveWindow 会误报“没有打开输入框”，所以要多窗口 + 跳过自身窗口。
+     * 优先 ACTION_SET_TEXT，个别控件不支持时回退为“写剪贴板 + 粘贴”，最后回退输入法通道。
      */
-    fun setFocusedText(value: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-        if (!node.isEditable) return false
+    suspend fun setFocusedText(value: String): Boolean {
+        repeat(4) { attempt ->
+            val node = findEditableNode()
+            if (node != null && applyText(node, value)) return true
+            if (attempt < 3) delay(150) // 刚点完输入框时焦点/窗口可能需要一点时间才稳定
+        }
+        // 最后回退：BB Cast 输入法自身仍连着输入框时，走输入法连接
+        return try {
+            BbIme.instance?.text(value, false)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun candidateRoots(): List<AccessibilityNodeInfo> {
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        rootInActiveWindow?.let { roots.add(it) }
+        if (Build.VERSION.SDK_INT >= 21) {
+            try {
+                windows?.forEach { w ->
+                    // 跳过输入法窗口（通常是本应用自己的键盘），它不是要写入的目标
+                    if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@forEach
+                    w.root?.let { roots.add(it) }
+                }
+            } catch (_: Exception) {
+                // 服务刚连接/断开时 getWindows 可能抛异常，忽略
+            }
+        }
+        return roots
+    }
+
+    /** 节点本身不可编辑时，向上找最近的可编辑父节点（部分控件把 EditText 包在容器里） */
+    private fun editableTarget(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        var cur = node
+        var depth = 0
+        while (cur != null && depth < 4) {
+            if (cur.packageName == packageName) return null
+            if (cur.isEditable) return cur
+            cur = cur.parent
+            depth++
+        }
+        return null
+    }
+
+    private fun findEditableNode(): AccessibilityNodeInfo? {
+        val roots = candidateRoots()
+        for (r in roots) {
+            for (type in intArrayOf(AccessibilityNodeInfo.FOCUS_INPUT, AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)) {
+                editableTarget(r.findFocus(type))?.let { return it }
+            }
+        }
+        // 退回全树查找：跳过本应用窗口（浮层/键盘），避免把字写进自己的控件
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        roots.forEach { queue.add(it) }
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 5000) {
+            visited++
+            val n = queue.removeFirst()
+            if (n.packageName == packageName) continue
+            if (n.isEditable && n.isVisibleToUser) return n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        }
+        return null
+    }
+
+    private fun applyText(node: AccessibilityNodeInfo, value: String): Boolean {
+        if (!node.isFocused) node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
         }
