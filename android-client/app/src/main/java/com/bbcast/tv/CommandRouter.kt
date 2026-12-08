@@ -1,59 +1,20 @@
 package com.bbcast.tv
 
 import android.content.Context
-import android.os.Build
-import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
- * 把服务端下发的 cmd.op 映射到现有设备能力模块。
- * 这是原 ServerService.routes() 里各接口逻辑的“消息处理”版本。
+ * 把服务端下发的 cmd.op 映射到设备能力模块。
+ * 精简后只保留：实时画面采集（screen_*）、坐标穿透触控（touch）、推送安装（push_*）。
+ * 已移除：输入/输入法（key、text、text_clear）、遥控模式（remote_*）、截屏（screenshot）、诊断（diag）、音频（audio_*）。
  */
 object CommandRouter {
 
     suspend fun handle(ctx: Context, client: AgentClient, op: String, args: JSONObject): Pair<Boolean, JSONObject> {
         return try {
             when (op) {
-                "key" -> {
-                    val key = Key.valueOf(args.getString("key"))
-                    val result = withContext(Dispatchers.IO) { Keys.dispatch(ctx, key) }
-                    true to JSONObject().put("result", result)
-                }
-                "text" -> {
-                    val msg = withContext(Dispatchers.Main) {
-                        val ime = BbIme.instance ?: throw KeyFailed(Msg(R.string.ime_not_current))
-                        ime.text(args.optString("text"), args.optBoolean("composing"))
-                    }
-                    true to JSONObject().put("result", msg.text(Lang.ctx(ctx, Lang.app(ctx))))
-                }
-                "text_clear" -> {
-                    val msg = withContext(Dispatchers.Main) {
-                        val ime = BbIme.instance ?: throw KeyFailed(Msg(R.string.ime_not_current))
-                        ime.clearAll()
-                    }
-                    true to JSONObject().put("result", msg.text(Lang.ctx(ctx, Lang.app(ctx))))
-                }
-                "remote_retry" -> {
-                    Remote.connect()
-                    true to JSONObject()
-                }
-                "remote_standard" -> {
-                    Remote.setMode(Remote.Mode.STANDARD)
-                    true to JSONObject()
-                }
-                "screenshot" -> {
-                    // Android 11+ (API 30)：无障碍 takeScreenshot()
-                    // Android 9 及以下：ADB screencap 回退（需要 USB 调试已开启并授权）
-                    val jpg = if (Build.VERSION.SDK_INT >= 30) {
-                        val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
-                        a11y.screenshot()
-                    } else {
-                        Adb.screenshot(ctx)
-                    }
-                    true to JSONObject().put("jpegBase64", Base64.encodeToString(jpg, Base64.NO_WRAP))
-                }
                 "screen_start" -> {
                     val fps = args.optInt("fps", 24).coerceIn(5, 60)
                     ScreenStreamer.start(ctx, client, fps)
@@ -79,16 +40,6 @@ object CommandRouter {
                     }
                     true to JSONObject().put("result", ok)
                 }
-                "audio_start" -> {
-                    val src = args.optString("source", "mic")
-                    val started = AudioCapture.start(ctx, client, src)
-                    true to JSONObject().put("started", started).put("source", src)
-                }
-                "audio_stop" -> {
-                    AudioCapture.stop()
-                    true to JSONObject()
-                }
-                "diag" -> true to JSONObject().put("json", Checks.export(ctx))
                 "show_prompt" -> {
                     val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
                     val allowed = a11y.prompt(

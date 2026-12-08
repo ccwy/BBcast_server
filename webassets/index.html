@@ -1,471 +1,97 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-bs-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
-<link rel="icon" href="data:,">
-<title>BB Cast</title>
-<style>
-  :root { --ink:#f5f5f7; --ink2:#c7c7cc; --ink3:#8e8e93; --ink4:#636366; --fill:rgba(255,255,255,.08); --fill2:rgba(255,255,255,.14);
-    --blue:#0071e3; --blue2:#2997ff; --green:#30d158; --orange:#ff9f0a; --red:#ff453a; }
-  * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
-  body { margin: 0; min-height: 100vh; min-height: 100dvh; background: #000; color: var(--ink);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-    -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; }
-  button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; padding: 0; }
-  button:disabled { cursor: default; }
-  :focus-visible { outline: 3px solid var(--blue2); outline-offset: 2px; }
-  a { color: inherit; }
-  [hidden] { display: none !important; }
-  .ic { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-  .num { font-variant-numeric: tabular-nums; }
-
-  /* ---------- 授权等待页 ---------- */
-  .gate { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; padding: 24px; }
-  .gate .tvb { width: 84px; height: 84px; border-radius: 22px; background: linear-gradient(160deg,#2997ff,#0060df); display: grid; place-items: center; font-size: 44px; color: #fff; position: relative; margin-bottom: 8px; }
-  .gate.waiting .tvb::after { content: ""; position: absolute; inset: -10px; border-radius: 30px; border: 2px solid rgba(41,151,255,.4); animation: pulse 1.8s ease-out infinite; }
-  .gate.refused .tvb { background: linear-gradient(160deg,#8e8e93,#5f5f64); }
-  @keyframes pulse { 0% { transform: scale(.92); opacity: 1 } 100% { transform: scale(1.15); opacity: 0 } }
-  .gate h1 { margin: 0; font-size: 21px; }
-  .gate p { margin: 0; font-size: 14px; color: var(--ink3); max-width: 320px; line-height: 1.5; }
-  .gate .foot { position: fixed; bottom: calc(22px + env(safe-area-inset-bottom)); left: 0; right: 0; font-size: 12px; color: var(--ink4); }
-  .gate button { margin-top: 8px; }
-
-  /* ---------- 通用部件 ---------- */
-  .pbtn { display: block; width: 100%; min-height: 46px; border-radius: 14px; padding: 12px; font-size: 15px; font-weight: 600; background: var(--blue); color: #fff; text-align: center; text-decoration: none; }
-  .pbtn.g { background: var(--fill); }
-  .pbtn:active { filter: brightness(1.15); }
-  .wbtn { border-radius: 10px; padding: 7px 16px; min-height: 34px; font-size: 13px; font-weight: 600; background: rgba(255,255,255,.1); }
-  .wbtn.p { background: var(--blue); color: #fff; }
-  .tag { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
-  .tag i { width: 8px; height: 8px; border-radius: 50%; background: var(--orange); flex: none; }
-  .tag.bad i { background: var(--red); }
-  .ap2 { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; font-size: 15px; font-weight: 800; color: #fff; flex: none; }
-  .c0 { background: linear-gradient(160deg,#2997ff,#0060df) } .c1 { background: linear-gradient(160deg,#34c759,#1f9e48) }
-  .c2 { background: linear-gradient(160deg,#ffb340,#f08a00) } .c3 { background: linear-gradient(160deg,#7d7aff,#4e4bd6) }
-  .c4 { background: linear-gradient(160deg,#40c8e0,#1a96b3) } .c5 { background: linear-gradient(160deg,#ff6961,#e0302a) }
-  .cx { background: linear-gradient(160deg,#8e8e93,#5f5f64) }
-  .kh { display: flex; flex-wrap: wrap; gap: 18px; font-size: 12.5px; color: var(--ink3); align-items: center; }
-  .kh span { display: inline-flex; align-items: center; gap: 5px; }
-  .kc { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 6px; border-radius: 6px; background: rgba(255,255,255,.12); color: var(--ink2); font-size: 11.5px; font-weight: 600; }
-
-  /* ---------- 骨架：手机版（默认） ---------- */
-  .app { max-width: 480px; margin: 0 auto; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
-  body:not(.desk) :is(.side, .mh, .desk-only), .desk :is(.ptop, .pseg, .pfoot, .mobile-only) { display: none; }
-  .ptop { padding: 14px 16px 10px; display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .ptop b { font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .cn { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; }
-  .off .cn, .off .dt { background: var(--red); }
-  .conn { margin-left: auto; font-size: 12px; color: var(--ink3); white-space: nowrap; }
-  .off .conn { color: var(--red); }
-  .pseg { display: flex; background: rgba(255,255,255,.1); border-radius: 10px; padding: 2px; margin: 0 16px; }
-  .pseg button { flex: 1; min-height: 36px; font-size: 14px; font-weight: 600; color: var(--ink2); border-radius: 8px; }
-  .pseg button[aria-selected=true] { background: #636366; color: #fff; }
-  main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-  .panel { padding: 16px; display: flex; flex-direction: column; gap: 12px; flex: 1; }
-  .panel:not(.on) { display: none; }
-  .pfoot { text-align: center; font-size: 12px; color: var(--ink4); padding: 14px 0 calc(18px + env(safe-area-inset-bottom)); }
-  .pfoot a, .side .ft a { text-decoration: none; }
-
-  /* 上传 */
-  .drop { border-radius: 16px; background: rgba(41,151,255,.12); color: #64b5ff; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 16px; font-size: 15px; font-weight: 600; min-height: 56px; width: 100%; }
-  .drop .ic { font-size: 20px; }
-  .list { display: flex; flex-direction: column; }
-  .row { display: grid; grid-template-columns: 38px minmax(0,1fr) auto; gap: 12px; align-items: center; padding: 10px 0; }
-  .row b { display: block; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .row small { display: block; font-size: 12px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .row.ok small { color: var(--green); } .row.bad small { color: #ff6961; }
-  .row .pb { height: 4px; border-radius: 9px; background: rgba(255,255,255,.12); margin: 5px 0 3px; overflow: hidden; }
-  .row .pb i { display: block; height: 100%; width: 0; background: var(--blue2); }
-  .row .size, .row .pct { display: none; }
-  .row .end { display: flex; align-items: center; gap: 8px; }
-  .row .end .ic { font-size: 20px; }
-  .obtn { border-radius: 99px; background: rgba(255,255,255,.14); color: var(--blue2); font-weight: 700; min-height: 32px; padding: 6px 14px; }
-  .obtn:disabled { color: var(--ink4); }
-  .row.ok .end { color: var(--green); } .row.bad .end { color: #ff6961; }
-  .note { margin: 4px 0 0; font-size: 12.5px; color: var(--ink3); line-height: 1.6; }
-
-  /* 输入 */
-  textarea { width: 100%; min-height: 130px; resize: vertical; border: 0; border-radius: 16px; background: var(--fill); color: var(--ink); padding: 14px; font: inherit; font-size: 17px; line-height: 1.45; caret-color: var(--blue2); }
-  textarea:focus { outline: 2px solid rgba(41,151,255,.6); }
-  .tools { display: grid; grid-template-columns: repeat(4,1fr); gap: 8px; }
-  .tools button { background: var(--fill); border-radius: 12px; min-height: 44px; font-size: 14px; }
-  .tools button:active, .rk:active, .pad button:active, .vol button:active { background: rgba(255,255,255,.22); }
-  .hint { font-size: 13px; color: var(--orange); min-height: 1em; }
-  .hint:empty { display: none; }
-  .recent-t { font-size: 12.5px; color: var(--ink3); margin-top: 6px; display: flex; align-items: center; justify-content: space-between; }
-  .recent-t button { color: var(--blue2); font-size: 13px; min-height: 32px; padding: 0 4px; }
-  .tag.ok i { background: var(--green); }
-  .tag small { margin-left: auto; color: var(--ink3); font-weight: 500; font-size: 12px; }
-  .tvtext { font-size: 13px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .password { -webkit-text-security: disc; }
-  .recent { display: flex; flex-direction: column; gap: 6px; }
-  .recent button { text-align: left; background: var(--fill); border-radius: 12px; padding: 11px 14px; min-height: 44px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-  /* 遥控 */
-  .pad { position: relative; margin: 6px auto 4px; width: 220px; height: 220px; border-radius: 50%; background: var(--fill); flex: none; }
-  .pad button { position: absolute; display: grid; place-items: center; color: var(--ink2); font-size: 22px; border-radius: 50%; }
-  .pad .u, .pad .d { left: 50%; width: 76px; height: 70px; transform: translateX(-50%); }
-  .pad .u { top: 0; } .pad .d { bottom: 0; }
-  .pad .l, .pad .r { top: 50%; width: 70px; height: 76px; transform: translateY(-50%); }
-  .pad .l { left: 0; } .pad .r { right: 0; }
-  .pad .ok { left: 50%; top: 50%; transform: translate(-50%,-50%); width: 80px; height: 80px; background: var(--fill2); color: var(--ink); font-weight: 700; font-size: 17px; }
-  .rg { display: grid; grid-template-columns: repeat(3,1fr); gap: 12px; }
-  .rk { aspect-ratio: 1; max-width: 64px; width: 100%; justify-self: center; border-radius: 50%; background: rgba(255,255,255,.1); display: grid; place-items: center; font-size: 21px; }
-  .rk.acc { background: var(--blue); color: #fff; }
-  .rk.on { background: rgba(255,159,10,.25); color: var(--orange); }
-  .dim { opacity: .3; }
-  .vol { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--ink3); }
-  .vol button { width: 44px; height: 44px; border-radius: 50%; background: rgba(255,255,255,.1); color: var(--ink); font-size: 20px; flex: none; }
-  .vol .bar { flex: 1; height: 6px; border-radius: 9px; background: rgba(255,255,255,.16); overflow: hidden; }
-  .vol .bar i { display: block; height: 100%; width: 0; background: var(--ink); transition: width .2s; }
-  .vol .num { width: 26px; text-align: right; color: var(--ink); }
-  .vol.muted .bar i { background: var(--ink4); }
-  .rtoast { margin-top: auto; display: flex; align-items: center; gap: 10px; background: rgba(58,58,62,.95); border-radius: 16px; padding: 12px 14px; font-size: 13px; line-height: 1.4; }
-  .rtoast .ic { font-size: 20px; color: var(--orange); }
-  .rtoast small { display: block; color: var(--ink3); font-size: 11.5px; margin-top: 1px; }
-  .rtoast .ta { display: flex; gap: 8px; margin-top: 8px; }
-  .rtoast .ta button { border-radius: 9px; padding: 6px 12px; min-height: 32px; font-size: 12.5px; font-weight: 600; background: rgba(255,255,255,.14); }
-  /* 遥控方式标记（设计稿手机网页右上角“增强 / 标准”） */
-  .mode { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: rgba(41,151,255,.18); color: var(--blue2); white-space: nowrap; flex: none; }
-  .mode.std { background: rgba(255,255,255,.12); color: var(--ink2); }
-  .mode.warn { background: rgba(255,159,10,.2); color: var(--orange); }
-  .ptop .mode { margin-left: 2px; }
-  /* 电视切换：只有局域网里还有别的电视时，电视名后面才出现 ⌄，点了展开列表 */
-  .tvpick { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 32px; pointer-events: none; }
-  .tvpick .ic { display: none; font-size: 15px; color: var(--ink3); }
-  .tvpick.multi { pointer-events: auto; }
-  .tvpick.multi .ic { display: block; }
-  .tvmenu { margin: 0 16px 10px; background: #1c1c1e; border-radius: 14px; padding: 4px; }
-  .tvrow { display: flex; align-items: center; gap: 10px; padding: 10px 12px; min-height: 44px; border-radius: 10px; font-size: 15px; text-decoration: none; }
-  .tvrow .ic { font-size: 18px; color: var(--ink3); }
-  .tvrow span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tvrow .ck { margin-left: auto; color: var(--blue2); }
-  .tvrow .dt { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; }
-  a.tvrow:active { background: rgba(255,255,255,.08); }
-  a.si { text-decoration: none; }
-  a.si:hover { background: rgba(255,255,255,.06); }
-  /* 电源：放在音量行最右（设计稿是底部整行，整行会让手机版超出一屏）；按一次变红并提示，3 秒内再按才待机 */
-  .vol .power { color: var(--red); }
-  .vol .power.arm { background: var(--red); color: #fff; }
-  /* 截屏底部面板（手机） */
-  .mask { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 30; }
-  .sheet { position: fixed; left: 0; right: 0; bottom: 0; max-width: 480px; margin: 0 auto; z-index: 31; background: #1c1c1e; border-radius: 22px 22px 0 0;
-    padding: 10px 16px calc(18px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 12px; }
-  .grab { width: 36px; height: 5px; border-radius: 9px; background: #48484a; margin: 0 auto; }
-  .shot { aspect-ratio: 16/9; border-radius: 12px; background: #0e0e12; display: grid; place-items: center; overflow: hidden; color: var(--ink3); font-size: 13px; text-align: center; padding: 0; width: 100%; }
-  .shot img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .shot.busy img { opacity: .5; }
-  .meta { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--ink3); }
-  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-
-  /* 拖入文件时的整窗提示（电脑） */
-  .dropmask { position: fixed; inset: 12px; z-index: 40; border-radius: 20px; border: 3px dashed var(--blue2); background: rgba(0,40,90,.6); display: grid; place-items: center; font-size: 22px; font-weight: 700; pointer-events: none; }
-
-  /* ---------- 电脑版：宽度 ≥ 900 px 且用鼠标（app.js 加 .desk） ---------- */
-  .desk .app { max-width: none; display: grid; grid-template-columns: 232px minmax(0,1fr); padding-top: 0; }
-  .desk .side { display: flex; flex-direction: column; gap: 4px; background: #111113; padding: 26px 16px 20px; border-right: 1px solid rgba(255,255,255,.06); position: sticky; top: 0; height: 100vh; }
-  .side .lg { font-size: 19px; font-weight: 800; padding: 0 10px 16px; }
-  .side .lg span { color: var(--blue2); }
-  .side h6 { margin: 14px 10px 4px; font-size: 11px; letter-spacing: .08em; color: var(--ink4); font-weight: 600; }
-  .si { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; font-size: 14px; color: var(--ink2); text-align: left; min-height: 38px; width: 100%; }
-  .si .ic { font-size: 17px; }
-  .si span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .si.on, .si[aria-selected=true] { background: rgba(255,255,255,.1); color: #fff; }
-  button.si:hover { background: rgba(255,255,255,.06); }
-  .si .dt { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; }
-  .side .ft { margin-top: auto; font-size: 12px; color: var(--ink4); padding: 0 10px; }
-  .desk main { padding: 32px 44px; gap: 22px; }
-  .desk .mh { display: flex; align-items: center; gap: 12px; }
-  .mh h2 { margin: 0; font-size: 28px; letter-spacing: -.01em; }
-  .desk .panel { padding: 0; gap: 18px; max-width: 1160px; }
-
-  .desk .drop { flex-direction: column; gap: 12px; padding: 40px; border: 2px dashed rgba(41,151,255,.5); background: rgba(41,151,255,.06); color: var(--ink); }
-  .desk .drop .ic { font-size: 46px; color: var(--blue2); }
-  .desk .drop b { font-size: 19px; }
-  .desk .drop .mobile-label { display: none; }
-  .desk .row { grid-template-columns: 38px minmax(0,1fr) 80px minmax(0,220px) 120px; gap: 16px; padding: 12px 0; border-bottom: 1px solid rgba(255,255,255,.06); font-size: 13.5px; color: var(--ink3); }
-  .desk .row:last-child { border-bottom: 0; }
-  .desk .row .size, .desk .row .pct { display: block; }
-  .desk .row small { display: none; }
-  .desk .row b { color: var(--ink); }
-  .desk .row.ok .pct { color: var(--green); } .desk .row.bad .pct { color: #ff6961; }
-  .desk .row .end { justify-self: end; }
-
-  .desk #p-input textarea { flex: 1; min-height: 300px; font-size: 20px; padding: 20px; resize: none; }
-  .desk .tools { max-width: 520px; }
-  .desk #p-input .pbtn { max-width: 520px; }
-
-  .desk #p-remote.on { display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 36px; align-items: start; }
-  .shotcol { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-  .desk .shotcol { gap: 14px; }
-  .meta button { color: var(--blue2); font-size: 12.5px; min-height: 32px; }
-  body:not(.desk) .pad { width: 200px; height: 200px; margin: 0 auto; }
-  .bigshot { position: relative; border-radius: 16px; aspect-ratio: 16/9; }
-  .bigshot .tm { position: absolute; right: 12px; bottom: 12px; font-size: 12px; color: var(--ink2); background: rgba(0,0,0,.6); padding: 3px 8px; border-radius: 6px; }
-  .rcol { display: flex; flex-direction: column; gap: 16px; }
-  .desk .rcol { gap: 18px; align-items: stretch; }
-  .desk .pad { width: 260px; height: 260px; }
-  .desk .pad .ok { width: 92px; height: 92px; }
-  .desk .rtoast { margin-top: 0; }
-  .pressed { background: rgba(255,255,255,.3) !important; }
-  /* 按键 / 触控 切换与触控面板（禁用系统长按菜单、选词与页面滚动） */
-  .rseg { align-self: center; display: inline-flex; background: rgba(255,255,255,.09); border-radius: 99px; padding: 2px; }
-  .rseg button { min-height: 30px; padding: 4px 18px; font-size: 13px; font-weight: 600; color: var(--ink3); border-radius: 99px; white-space: nowrap; -webkit-user-select: none; user-select: none; }
-  .rseg button[aria-selected=true] { background: rgba(255,255,255,.18); color: #fff; }
-  .tpad { flex: 1; min-height: 290px; width: 100%; border-radius: 28px; background: linear-gradient(180deg,#1b1b1f 0%,#141417 100%);
-    border: 1px solid rgba(255,255,255,.08); box-shadow: inset 0 1px 0 rgba(255,255,255,.05); position: relative; overflow: hidden;
-    touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; transition: border-color .15s; }
-  .tpad.active { border-color: rgba(255,255,255,.16); }
-  .tpad.holding { border-color: rgba(41,151,255,.5); }
-  .tpad::before { content: ""; position: absolute; width: 76px; height: 76px; border-radius: 50%; left: var(--tx,50%); top: var(--ty,50%);
-    transform: translate(-50%,-50%) scale(.75); background: radial-gradient(circle,rgba(255,255,255,.16) 0%,rgba(255,255,255,0) 70%);
-    opacity: 0; pointer-events: none; transition: opacity .15s, transform .15s; }
-  .tpad.active::before { opacity: 1; transform: translate(-50%,-50%) scale(1); }
-  .tpad.holding::before { background: radial-gradient(circle,rgba(41,151,255,.34) 0%,rgba(41,151,255,0) 72%); transform: translate(-50%,-50%) scale(1.25); }
-  .tpad::after { content: attr(data-hint); position: absolute; left: 18px; right: 18px; bottom: 16px; text-align: center;
-    font-size: 12px; line-height: 1.4; color: var(--ink4); pointer-events: none; transition: opacity .2s; }
-  .tpad.active::after { opacity: .35; }
-  body:not(.desk) #p-remote.touch .shotcol, body:not(.desk) #p-remote.touch .rk-sec { display: none; }
-  body:not(.desk) #p-remote.touch .rcol { flex: 1; }
-  body:not(.desk) #p-remote.touch .rg { grid-template-columns: repeat(4,1fr); gap: 10px; }
-  body:not(.desk) #p-remote.touch .rk { max-width: 54px; font-size: 19px; }
-
-  /* ---------- 实时画面页 ---------- */
-  .live-area { position: relative; border-radius: 16px; background: #0e0e12; overflow: hidden; aspect-ratio: 16/9; display: grid; place-items: center; width: 100%; max-width: 1280px; margin: 0 auto; }
-  .live-area img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .live-area canvas { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; cursor: default; }
-  .live-area .placeholder { color: var(--ink3); font-size: 14px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
-  .live-area .placeholder .ic { font-size: 48px; opacity: .4; }
-  .live-area .badge { position: absolute; left: 10px; top: 10px; display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,.6); border-radius: 8px; padding: 4px 10px; font-size: 12px; color: var(--ink2); }
-  .live-area .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); animation: blink 1s infinite; }
-  .live-area .badge.paused .dot { background: var(--ink4); animation: none; }
-  @keyframes blink { 50% { opacity: .3 } }
-  .live-area .fps-tag { position: absolute; right: 10px; top: 10px; background: rgba(0,0,0,.6); border-radius: 8px; padding: 4px 10px; font-size: 12px; color: var(--ink2); }
-  .live-ctrl { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; max-width: 1280px; margin: 12px auto 0; }
-  .live-ctrl .play-btn { width: 48px; height: 48px; border-radius: 50%; background: var(--blue); color: #fff; display: grid; place-items: center; font-size: 20px; flex: none; }
-  .live-ctrl .play-btn:active { filter: brightness(1.15); }
-  .live-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 16px; background: var(--blue); color: #fff; font-size: clamp(11px, 1.4vw, 14px); font-weight: 600; }
-  .live-toggle .ic { width: 16px; height: 16px; }
-  .live-toggle.on { background: #FF453A; }
-  .live-ctrl .audio-ctrl { display: inline-flex; align-items: center; gap: 6px; }
-  .live-ctrl .audio-toggle { padding: 8px 14px; border-radius: 18px; background: rgba(255,255,255,.1); color: var(--ink); font-size: 13px; font-weight: 600; }
-  .live-ctrl .audio-toggle.on { background: var(--blue); color: #fff; }
-  .live-ctrl .audio-ctrl select { background: rgba(255,255,255,.1); color: var(--ink); border-radius: 10px; padding: 6px 8px; font-size: 13px; border: 0; }
-  .live-area .live-ripple { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 2px solid rgba(41,151,255,.9); background: rgba(41,151,255,.25); pointer-events: none; animation: bbripple .42s ease-out forwards; }
-  @keyframes bbripple { from { transform: scale(.4); opacity: .9; } to { transform: scale(2.2); opacity: 0; } }
-  .live-ctrl .fps-sel { display: inline-flex; background: rgba(255,255,255,.1); border-radius: 10px; padding: 2px; }
-  .live-ctrl .fps-sel button { min-height: 32px; padding: 4px 12px; font-size: 13px; font-weight: 600; color: var(--ink2); border-radius: 8px; }
-  .live-ctrl .fps-sel button[aria-selected=true] { background: #636366; color: #fff; }
-  .live-ctrl .info { font-size: 12px; color: var(--ink3); }
-  .live-ctrl .info b { color: var(--ink); }
-  .live-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 12px auto 0; max-width: 1280px; }
-  .live-bar .live-navbar { display: inline-flex; align-items: center; gap: 14px; background: rgba(255,255,255,.06); border-radius: 12px; padding: 6px 12px; }
-  .live-bar .live-navbar button { background: transparent; color: var(--ink); width: 40px; height: 40px; display: grid; place-items: center; border-radius: 8px; }
-  .live-bar .live-navbar button:active { background: rgba(255,255,255,.15); }
-  .live-bar .live-navbar .ic { width: 22px; height: 22px; }
-  .live-bar .fps-sel { display: inline-flex; background: rgba(255,255,255,.1); border-radius: 10px; padding: 2px; }
-  .live-bar .fps-sel button { min-height: 30px; padding: 4px 12px; font-size: 13px; font-weight: 600; color: var(--ink2); border-radius: 8px; }
-  .live-bar .fps-sel button[aria-selected=true] { background: #636366; color: #fff; }
-  .live-pad { display: flex; align-items: center; justify-content: center; gap: 16px; margin-top: 4px; }
-  .live-pad .pad { width: 180px; height: 180px; }
-  .live-pad .pad .ok { width: 70px; height: 70px; }
-  .live-pad .pad .u, .live-pad .pad .d { width: 64px; height: 60px; }
-  .live-pad .pad .l, .live-pad .pad .r { width: 60px; height: 64px; }
-  .live-keys { display: grid; grid-template-columns: repeat(3,1fr); gap: 10px; max-width: 200px; }
-  .desk #p-live.on { display: block; }
-  .desk .live-area { max-width: 1280px; width: 100%; }
-  .live-area .fps-sel.fps-vert { position: absolute; right: 10px; top: 44px; display: flex; flex-direction: column; gap: 4px; background: rgba(0,0,0,.5); border-radius: 10px; padding: 4px; }
-  .live-area .fps-sel.fps-vert button { min-width: 40px; min-height: 28px; padding: 2px 8px; font-size: 12px; font-weight: 600; color: var(--ink2); border-radius: 6px; background: rgba(255,255,255,.08); }
-  .live-area .fps-sel.fps-vert button[aria-selected=true] { background: #636366; color: #fff; }
-  .live-area .live-navbar { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; gap: 26px; background: rgba(0,0,0,.5); border-radius: 14px; padding: 6px 20px; pointer-events: none; }
-  .live-area .live-navbar button { pointer-events: auto; background: transparent; color: #fff; width: 44px; height: 40px; display: grid; place-items: center; border-radius: 8px; }
-  .live-area .live-navbar button:active { background: rgba(255,255,255,.15); }
-  .live-area .live-navbar .ic { width: 22px; height: 22px; }
-
-  .desk .tpad { flex: none; min-height: 0; height: 260px; cursor: crosshair; }
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BB Cast 控制台</title>
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-tv" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2.5"/><path d="M9 21h6"/></symbol>
-  <symbol id="i-kb" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></symbol>
-  <symbol id="i-remote" viewBox="0 0 24 24"><rect x="8" y="2.5" width="8" height="19" rx="3.5"/><path d="M12 6.5h.01M12 10v3.5"/></symbol>
-  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 14.5v3.7A2.8 2.8 0 0 0 6.8 21h10.4a2.8 2.8 0 0 0 2.8-2.8v-3.7"/></symbol>
-  <symbol id="i-back" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
-  <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8"/><path d="M5.5 9.5V21h13V9.5"/></symbol>
-  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
-  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 5 6.5 9H3v6h3.5L11 19z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/></symbol>
-  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></symbol>
-  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v8M6.3 6.8a8 8 0 1 0 11.4 0"/></symbol>
-  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/></symbol>
-  <symbol id="i-checkc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="m7.5 12.3 3 3 6-6.3"/></symbol>
-  <symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
-  <symbol id="i-up" viewBox="0 0 24 24"><path d="m5 15 7-7 7 7"/></symbol>
-  <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
-  <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
-  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
-</svg>
-
-<!-- 授权完成前只显示这一块：连接中 / 等待电视确认 / 未获授权 -->
-<div class="gate" id="gate">
-  <div class="tvb"><svg class="ic"><use href="#i-tv"/></svg></div>
-  <h1 id="gateTitle" data-i18n="gate_connecting">正在连接电视…</h1>
-  <p id="gateText"></p>
-  <p class="num" id="gateCount"></p>
-  <button class="pbtn" id="gateRetry" style="width:200px" hidden data-i18n="retry">重试</button>
-  <div class="foot" data-i18n="gate_scan_tip">扫电视上的二维码可免确认</div>
-</div>
-
-<div class="app" id="app" hidden>
-  <!-- 电脑版左侧栏 -->
-  <aside class="side">
-    <div class="lg">BB <span>Cast</span></div>
-    <h6 data-i18n="side_tv">设备</h6>
-    <div id="sideDevices"></div>
-    <h6 data-i18n="side_features">功能</h6>
-    <button class="si" data-page="upload"><svg class="ic"><use href="#i-upload"/></svg><span data-i18n="nav_upload">上传</span></button>
-    <button class="si" data-page="live"><svg class="ic"><use href="#i-tv"/></svg><span data-i18n="nav_live">实时</span></button>
-    <div class="ft num"><span class="ver"></span> · <a class="diag" href="#" data-i18n="export_diag">导出诊断</a> · <a href="https://github.com/imbbbbb/bb-cast" target="_blank" rel="noopener">GitHub</a> · <a href="https://t.me/me888888888888" target="_blank" rel="noopener" data-i18n="contact_author">联系作者</a></div>
-  </aside>
-
-  <!-- 手机版顶部：电视名、连接状态、三项菜单 -->
-  <div class="ptop"><i class="cn"></i><button class="tvpick" id="tvPick"><b class="tvname"></b><svg class="ic"><use href="#i-down"/></svg></button><span class="mode" hidden></span><span class="conn"></span></div>
-  <!-- 设备列表：点电视名展开切换 -->
-  <div class="tvmenu" id="tvMenu" hidden>
-    <div id="tvMenuDevices"></div>
+<nav class="navbar bg-body-tertiary border-bottom sticky-top">
+  <div class="container-fluid flex-wrap gap-2">
+    <span class="navbar-brand mb-0 fw-bold">BB <span class="text-primary">Cast</span></span>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <span id="devStatus" class="badge rounded-pill text-bg-secondary">—</span>
+      <select id="deviceSelect" class="form-select form-select-sm w-auto" data-i18n-title="select_device"></select>
+      <button id="langBtn" class="btn btn-sm btn-outline-secondary">EN</button>
+      <button id="logoutBtn" class="btn btn-sm btn-outline-secondary" data-i18n="logout">退出</button>
+    </div>
   </div>
-  <nav class="pseg" role="tablist">
-    <button role="tab" data-page="upload" data-i18n="nav_upload">上传</button>
-    <button role="tab" data-page="live" data-i18n="nav_live">实时</button>
-  </nav>
+</nav>
 
-  <main>
-    <div class="mh"><h2 id="title"></h2><span class="mode" hidden></span><span class="conn"></span></div>
+<div class="container-fluid py-3">
+  <ul class="nav nav-tabs mb-3" role="tablist">
+    <li class="nav-item"><button class="nav-link active" data-tab="live" data-i18n="tab_live">实时画面</button></li>
+    <li class="nav-item"><button class="nav-link" data-tab="upload" data-i18n="tab_upload">文件上传</button></li>
+    <li class="nav-item"><button class="nav-link" data-tab="devices" data-i18n="tab_devices">设备管理</button></li>
+  </ul>
 
-    <section class="panel" id="p-upload">
-      <div class="tag" data-feature="push" hidden><i></i><span></span></div>
-      <button class="drop" id="drop">
-        <svg class="ic"><use href="#i-upload"/></svg>
-        <b class="desk-only" data-i18n="drop_here">把 APK 拖到这里</b>
-        <span class="wbtn p desk-only" data-i18n="choose_file">选择文件</span>
-        <span class="mobile-label" data-i18n="choose_apk">选择 APK</span>
-      </button>
-      <input type="file" id="file" accept=".apk,application/vnd.android.package-archive" multiple hidden>
-      <div class="hint" id="pushHint"></div>
-      <div class="recent-t" id="pushHead" hidden><span data-i18n="push_records">推送记录</span><button id="clearPushes" data-i18n="clear_records">清除记录</button></div>
-      <div class="list" id="files"></div>
-      <p class="note" data-i18n="push_note">设备上确认接收后才开始传输。文件只在局域网内传输，不经过任何云端服务器。</p>
-    </section>
+  <!-- 实时画面（含坐标穿透点按控制） -->
+  <section class="tab-pane" id="tab-live">
+    <div class="live-stage" id="liveStage">
+      <div class="live-placeholder" id="livePlaceholder" data-i18n="live_placeholder">点击“开启实时画面”开始</div>
+      <img id="liveImg" hidden alt="screen">
+      <canvas id="liveCanvas" hidden></canvas>
+    </div>
+    <div class="d-flex align-items-center gap-2 flex-wrap mt-2">
+      <button id="liveToggle" class="btn btn-primary" data-i18n="live_start">开启实时画面</button>
+      <span class="text-secondary small ms-2" data-i18n="fps">帧率</span>
+      <div class="btn-group btn-group-sm" id="fpsGroup" role="group">
+        <button class="btn btn-outline-secondary" data-fps="15">15</button>
+        <button class="btn btn-outline-secondary active" data-fps="24">24</button>
+        <button class="btn btn-outline-secondary" data-fps="30">30</button>
+      </div>
+      <span class="text-secondary small" id="liveInfo"></span>
+    </div>
+    <p class="text-secondary small mt-2 mb-0" data-i18n="live_note">在画面上点按/滑动/长按即可远程操作设备（坐标定位穿透）。实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。</p>
+  </section>
 
-    <section class="panel" id="p-input">
-      <div class="tag" data-feature="input" hidden><i></i><span></span></div>
-      <!-- 电视输入框的状态（TvState.input）：等待输入 / 还没打开 / 密码框，以及输入框里现在的文字 -->
-      <div class="tag" id="tvInput"><i></i><span></span><small></small></div>
-      <div class="tvtext" id="tvText" hidden></div>
-      <textarea id="text" placeholder="在这里打字，电视输入框实时同步…" data-i18n-ph="text_ph" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
-      <div class="tools">
-        <button id="tPaste" data-i18n="t_paste">粘贴</button><button id="tBack" data-i18n="t_back">退格</button><button id="tEnter" data-i18n="t_enter">回车</button><button id="tClear" data-i18n="t_clear">清空</button>
+  <!-- 文件上传（服务端中转给客户端） -->
+  <section class="tab-pane" id="tab-upload" hidden>
+    <div class="upload-drop" id="drop">
+      <input type="file" id="fileInput" multiple hidden>
+      <div class="text-center">
+        <div class="fs-5" data-i18n="upload_drop">把文件拖到这里，或点击选择</div>
+        <button class="btn btn-primary mt-2" id="chooseBtn" data-i18n="choose_file">选择文件</button>
       </div>
-      <button class="pbtn" id="send" data-i18n="send_to_tv">发送到电视</button>
-      <div class="hint" id="inputHint"></div>
-      <div class="recent-t" id="recentTitle" hidden><span data-i18n="recent_title">最近发送 · 点按可再次填入</span><button id="clearRecent" data-i18n="t_clear">清空</button></div>
-      <div class="recent" id="recent"></div>
-      <div class="kh desk-only"><span><span class="kc">⏎</span><span data-i18n="kh_send">发送</span></span><span><span class="kc">⇧</span><span class="kc">⏎</span><span data-i18n="kh_newline">换行</span></span></div>
-    </section>
+    </div>
+    <p class="text-secondary small mt-2 mb-0" data-i18n="up_note">文件经服务端中转后传递给设备。</p>
+    <div class="d-flex justify-content-between align-items-center mt-3" id="pushHead" hidden>
+      <span class="fw-semibold" data-i18n="upload_records">上传记录</span>
+      <button class="btn btn-sm btn-outline-secondary" id="clearPushes" data-i18n="clear">清除记录</button>
+    </div>
+    <div id="pushList" class="list-group mt-2"></div>
+    <div class="text-danger small mt-2" id="upHint"></div>
+  </section>
 
-    <section class="panel" id="p-remote">
-      <!-- 截屏：电脑版在左边常驻大图；手机版在遥控面板顶部常驻 -->
-      <div class="shotcol">
-        <button class="shot bigshot" id="bigshot" title="点击刷新截屏" data-i18n-title="shot_refresh_title"><span data-i18n="shot_tap">点击截屏</span></button>
-        <div class="meta mobile-only" id="shotMeta"><span data-i18n="shot_meta">点击画面刷新 · 版权视频会是黑屏</span><button id="viewShot" data-i18n="shot_view">查看大图 / 存储</button></div>
-        <div class="kh desk-only"><span><span class="kc">←</span><span class="kc">→</span><span class="kc">↑</span><span class="kc">↓</span><span data-i18n="kh_move">移动</span></span><span><span class="kc">⏎</span><span data-i18n="kh_ok">确定</span></span><span><span class="kc">esc</span><span data-i18n="kh_back">返回</span></span><span><span class="kc" data-i18n="kh_space_key">空格</span><span data-i18n="kh_play">播放 / 暂停</span></span><span id="shotHint" data-i18n="shot_hint">点击画面刷新截屏</span></div>
-      </div>
-      <div class="rcol">
-        <div class="rseg" role="tablist">
-          <button role="tab" data-rmode="keys" aria-selected="true" data-i18n="rm_keys">按键</button>
-          <button role="tab" data-rmode="touch" aria-selected="false" data-i18n="rm_touch">触控</button>
-        </div>
-        <div class="pad" id="pad">
-          <button class="u" data-key="UP" aria-label="上" data-i18n-aria="k_up"><svg class="ic"><use href="#i-up"/></svg></button>
-          <button class="d" data-key="DOWN" aria-label="下" data-i18n-aria="k_down"><svg class="ic"><use href="#i-down"/></svg></button>
-          <button class="l" data-key="LEFT" aria-label="左" data-i18n-aria="k_left"><svg class="ic"><use href="#i-left"/></svg></button>
-          <button class="r" data-key="RIGHT" aria-label="右" data-i18n-aria="k_right"><svg class="ic"><use href="#i-right"/></svg></button>
-          <button class="ok" data-key="OK">OK</button>
-        </div>
-        <div class="tpad" id="tpad" hidden></div>
-        <div class="rg">
-          <button class="rk" data-key="BACK" aria-label="返回" title="返回" data-i18n-aria="k_back" data-i18n-title="k_back"><svg class="ic"><use href="#i-back"/></svg></button>
-          <button class="rk" data-key="HOME" aria-label="主页" title="主页" data-i18n-aria="k_home" data-i18n-title="k_home"><svg class="ic"><use href="#i-home"/></svg></button>
-          <button class="rk" data-key="MENU" aria-label="菜单" title="菜单" data-i18n-aria="k_menu" data-i18n-title="k_menu"><svg class="ic"><use href="#i-menu"/></svg></button>
-          <button class="rk rk-sec" data-key="SETTINGS" aria-label="电视设置" title="电视设置" data-i18n-aria="k_settings" data-i18n-title="k_settings"><svg class="ic"><use href="#i-gear"/></svg></button>
-          <button class="rk rk-sec" data-key="MUTE" id="muteKey" aria-label="静音" title="静音" data-i18n-aria="k_mute" data-i18n-title="k_mute"><svg class="ic"><use href="#i-mute"/></svg></button>
-          <button class="rk" id="toInput" aria-label="打字" title="打字" data-i18n-aria="k_type" data-i18n-title="k_type"><svg class="ic"><use href="#i-kb"/></svg></button>
-        </div>
-        <div class="vol" id="vol">
-          <button data-key="VOL_DOWN" aria-label="音量减小" data-i18n-aria="k_vol_down">−</button>
-          <span class="bar"><i id="volBar"></i></span><span class="num" id="volNum"></span>
-          <button data-key="VOL_UP" aria-label="音量增大" data-i18n-aria="k_vol_up">+</button>
-          <button class="power" id="power" aria-label="待机" title="待机" data-i18n-aria="k_power" data-i18n-title="k_power"><svg class="ic"><use href="#i-power"/></svg></button>
-        </div>
-        <div class="rtoast" id="rtoast" hidden><svg class="ic"><use href="#i-lock"/></svg><span><span id="rtoastTitle"></span><small id="rtoastNote"></small>
-          <span class="ta" id="rtoastActions" hidden><button id="remoteRetry" data-i18n="retry">重试</button><button id="remoteStandard" data-i18n="use_standard">用标准模式</button></span></span></div>
-      </div>
-    </section>
-
-    <section class="panel" id="p-live">
-      <div class="live-area" id="liveArea">
-        <div class="placeholder" id="livePlaceholder">
-          <svg class="ic"><use href="#i-tv"/></svg>
-          <span data-i18n="live_placeholder">点击播放开始实时画面</span>
-        </div>
-        <img id="liveImg" hidden>
-        <canvas id="liveCanvas" hidden></canvas>
-        <div class="badge paused" id="liveBadge" hidden><span class="dot"></span><span data-i18n="live_live">实时</span></div>
-        <div class="fps-tag" id="liveFpsTag" hidden>24 fps</div>
-      </div>
-      <div class="live-ctrl">
-        <button class="live-toggle" id="livePlay"><svg class="ic"><use href="#i-remote"/></svg><span id="livePlayLabel">开启实时画面</span></button>
-        <div class="audio-ctrl">
-          <button id="audioBtn" class="audio-toggle">🔊 音频：关</button>
-          <select id="audioSrc">
-            <option value="internal">内置声音</option>
-            <option value="mic">麦克风</option>
-          </select>
-        </div>
-        <span class="info" id="liveInfo"></span>
-      </div>
-      <div class="live-bar">
-        <div class="live-navbar" id="liveNavbar">
-          <button data-key="BACK" title="返回"><svg class="ic"><use href="#i-back"/></svg></button>
-          <button data-key="HOME" title="主页"><svg class="ic"><use href="#i-home"/></svg></button>
-          <button data-key="RECENTS" title="最近任务"><svg class="ic"><use href="#i-menu"/></svg></button>
-        </div>
-        <div class="fps-sel" id="fpsSel">
-          <button data-fps="15">15</button>
-          <button data-fps="24" aria-selected="true">24</button>
-          <button data-fps="30">30</button>
+  <!-- 设备管理 -->
+  <section class="tab-pane" id="tab-devices" hidden>
+    <div class="table-responsive">
+      <table class="table table-hover align-middle">
+        <thead><tr>
+          <th data-i18n="col_name">名称</th>
+          <th data-i18n="col_model">型号</th>
+          <th data-i18n="col_status">状态</th>
+          <th data-i18n="col_lastseen">最后在线</th>
+          <th data-i18n="col_actions">操作</th>
+        </tr></thead>
+        <tbody id="devTbody"></tbody>
+      </table>
+    </div>
+    <div class="card mt-3">
+      <div class="card-body">
+        <h6 class="card-title" data-i18n="add_device">添加设备</h6>
+        <p class="card-text small text-secondary" data-i18n="add_device_hint">在设备端填入服务器地址、核对 CA 指纹后即可入网。</p>
+        <div class="small">
+          <div><span class="text-secondary" data-i18n="server_addr">服务器地址</span>: <code id="srvAddr"></code></div>
+          <div class="mt-1"><span class="text-secondary" data-i18n="ca_fp">CA 指纹</span>: <code id="caFp" class="fp"></code></div>
         </div>
       </div>
-      <p class="note" data-i18n="live_note">实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。版权保护内容可能显示黑屏。</p>
-    </section>
-
-    <div class="pfoot num"><span class="ver"></span> · <a class="diag" href="#" data-i18n="export_diag">导出诊断</a> · <a href="https://github.com/imbbbbb/bb-cast" target="_blank" rel="noopener">GitHub</a> · <a href="https://t.me/me888888888888" target="_blank" rel="noopener" data-i18n="contact_author">联系作者</a></div>
-  </main>
+    </div>
+  </section>
 </div>
 
-<div class="mask" id="mask" hidden></div>
-<div class="sheet" id="sheet" hidden>
-  <div class="grab"></div>
-  <a class="shot" id="sheetShot" target="_blank"><span data-i18n="shooting">正在截屏…</span></a>
-  <div class="meta"><span class="num" id="sheetTime"></span><span data-i18n="shot_black">版权视频会是黑屏</span></div>
-  <div class="row2"><a class="pbtn g" id="save" data-i18n="save">存储</a><button class="pbtn" id="again" data-i18n="shoot_again">再截一张</button></div>
-</div>
-
-<div class="dropmask" id="dropmask" hidden data-i18n="drop_release">松开即可上传</div>
-
-<script type="module" src="/web/app.js"></script>
+<script type="module" src="/web/js/app.js"></script>
 </body>
 </html>

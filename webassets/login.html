@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BB Cast · 登录</title>
+<title>BB Cast · 登录 / Login</title>
 <style>
-  :root { color-scheme: light dark; }
+  :root { color-scheme: dark; }
   * { box-sizing: border-box; }
   body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
          font-family: -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
-         background: #0f172a; color: #e2e8f0; }
-  .card { width: min(360px, 92vw); background: #1e293b; border-radius: 16px; padding: 28px 24px;
+         background: #0d0d0f; color: #e2e8f0; padding: 20px; }
+  .card { width: min(360px, 94vw); background: #1e293b; border-radius: 16px; padding: 28px 24px;
           box-shadow: 0 20px 60px rgba(0,0,0,.45); }
   h1 { margin: 0 0 6px; font-size: 22px; }
   p.sub { margin: 0 0 22px; color: #94a3b8; font-size: 13px; }
@@ -27,14 +27,34 @@
 <body>
   <form class="card" id="form">
     <h1>BB Cast 中心服务</h1>
-    <p class="sub">登录后可远程控制已接入的电视</p>
-    <label for="username">用户名</label>
+    <p class="sub">登录后可远程控制已接入的设备 / Sign in to control your devices</p>
+    <label for="username">用户名 / Username</label>
     <input id="username" name="username" autocomplete="username" required>
-    <label for="password">密码</label>
+    <label for="password">密码 / Password</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required>
-    <button id="submit" type="submit">登录</button>
+    <button id="submit" type="submit">登录 / Sign in</button>
     <div class="err" id="err"></div>
   </form>
-  <script src="/web/login.js" defer></script>
+<script>
+  var KEY = 'bbcast-token';
+  if (localStorage.getItem(KEY)) { location.replace('/'); }
+  var form = document.getElementById('form'), err = document.getElementById('err'), btn = document.getElementById('submit');
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    err.textContent = '';
+    btn.disabled = true;
+    fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: document.getElementById('username').value.trim(), password: document.getElementById('password').value })
+    }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+      .then(function (res) {
+        if (!res.ok || !res.data.token) { throw new Error(res.data.reason || '登录失败 / Login failed'); }
+        localStorage.setItem(KEY, res.data.token);
+        location.replace('/');
+      })
+      .catch(function (ex) { err.textContent = ex.message || '登录失败 / Login failed'; btn.disabled = false; });
+  });
+</script>
 </body>
 </html>

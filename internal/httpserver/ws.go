@@ -11,6 +11,8 @@ import (
 	"bbcast/server/internal/hub"
 )
 
+// handleBrowserWS 浏览器实时连接：转发实时画面控制（screen）与穿透触控（touch）到设备。
+// 仅保留「实时画面」与「坐标穿透点按」所需的两类消息。
 func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	up := websocket.Upgrader{ReadBufferSize: 1 << 16, WriteBufferSize: 1 << 16, CheckOrigin: func(r *http.Request) bool { return true }}
 	conn, err := up.Upgrade(w, r, nil)
@@ -46,32 +48,22 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		if err := json.Unmarshal(raw, &m); err != nil {
 			continue
 		}
-		if m["type"] == "mouse" && deviceID != "" {
-			m["t"] = "mouse"
-			s.H.SendFrame(deviceID, m)
-		}
-		if m["type"] == "screen" && deviceID != "" {
+		switch m["type"] {
+		case "screen":
+			if deviceID == "" {
+				continue
+			}
 			op, _ := m["op"].(string)
 			args := map[string]any{}
 			if fps, ok := m["fps"]; ok {
 				args["fps"] = fps
 			}
-			s.H.SendFrame(deviceID, map[string]any{
-				"t":    "cmd",
-				"op":   "screen_" + op,
-				"args": args,
-			})
-		}
-		if m["type"] == "touch" && deviceID != "" {
-			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "touch", "args": m})
-		}
-		if m["type"] == "audio" && deviceID != "" {
-			op, _ := m["op"].(string)
-			args := map[string]any{}
-			if src, ok := m["source"]; ok {
-				args["source"] = src
+			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "screen_" + op, "args": args})
+		case "touch":
+			if deviceID == "" {
+				continue
 			}
-			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_" + op, "args": args})
+			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "touch", "args": m})
 		}
 	}
 }

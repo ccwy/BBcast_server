@@ -199,6 +199,19 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 	return nil
 }
 
+// DeleteDevice 从存储中彻底移除一台设备。
+func (s *Store) DeleteDevice(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.devices {
+		if s.devices[i].ID == id {
+			s.devices = append(s.devices[:i], s.devices[i+1:]...)
+			return s.save("devices.json", s.devices)
+		}
+	}
+	return nil
+}
+
 func (s *Store) CreateEnrollCode(c EnrollCode) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

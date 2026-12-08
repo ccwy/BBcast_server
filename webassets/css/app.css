@@ -1,0 +1,64 @@
+:root { color-scheme: dark; }
+body { background: #0d0d0f; }
+.navbar-brand { letter-spacing: .2px; }
+
+/* 实时画面舞台 */
+.live-stage {
+  position: relative;
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: 12px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.live-stage img,
+.live-stage canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  touch-action: none;
+}
+.live-stage canvas { cursor: crosshair; }
+.live-placeholder {
+  color: #8e8e93;
+  font-size: 15px;
+  text-align: center;
+  padding: 24px;
+}
+/* 点按涟漪反馈 */
+.ripple {
+  position: absolute;
+  width: 22px; height: 22px; margin: -11px 0 0 -11px;
+  border-radius: 50%;
+  border: 2px solid rgba(41,151,255,.9);
+  background: rgba(41,151,255,.22);
+  pointer-events: none;
+  animation: bbripple .42s ease-out forwards;
+}
+@keyframes bbripple { from { transform: scale(.4); opacity: .9; } to { transform: scale(2.2); opacity: 0; } }
+
+/* 上传拖拽区 */
+.upload-drop {
+  border: 2px dashed #3a3a3c;
+  border-radius: 12px;
+  padding: 36px 16px;
+  background: rgba(41,151,255,.05);
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.upload-drop.dragover { border-color: #2997ff; background: rgba(41,151,255,.14); }
+
+.push-row { display: flex; align-items: center; gap: 12px; }
+.push-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.push-row .bar { height: 4px; border-radius: 4px; background: rgba(255,255,255,.12); overflow: hidden; margin-top: 4px; }
+.push-row .bar > i { display: block; height: 100%; width: 0; background: #2997ff; }
+
+.fp { word-break: break-all; }
+
+/* 未用 Bootstrap 的列表项样式微调 */
+.list-group-item { background: #17171a; }

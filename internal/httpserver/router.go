@@ -121,20 +121,12 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleSelectDevice(w, r, sess)
 	case path == "/api/state":
 		s.handleState(w, r, sess)
-	case path == "/api/key":
-		s.handleKey(w, r, sess)
-	case path == "/api/text":
-		s.handleText(w, r, sess)
-	case path == "/api/text/clear":
-		s.handleTextClear(w, r, sess)
-	case path == "/api/remote/retry":
-		s.handleRemote(w, r, sess, "remote_retry")
-	case path == "/api/remote/standard":
-		s.handleRemote(w, r, sess, "remote_standard")
-	case path == "/api/screenshot":
-		s.handleScreenshot(w, r, sess)
-	case path == "/api/diag":
-		s.handleDiag(w, r, sess)
+	case path == "/api/server-info":
+		s.handleServerInfo(w, r, sess)
+	case path == "/api/device/rename":
+		s.handleDeviceRename(w, r, sess)
+	case path == "/api/device/delete":
+		s.handleDeviceDelete(w, r, sess)
 	case path == "/api/push":
 		s.handlePushCreate(w, r, sess)
 	case path == "/api/pushes/clear":
@@ -143,8 +135,6 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handlePushSub(w, r, sess)
 	case path == "/api/enroll-codes":
 		s.handleEnrollCodes(w, r, sess)
-	case path == "/api/pair" || path == "/api/pair/request":
-		writeErr(w, http.StatusForbidden, "central mode: use /api/login")
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}

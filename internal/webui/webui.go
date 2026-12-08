@@ -3,47 +3,72 @@ package webui
 import (
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
-	"regexp"
+	"strings"
 )
 
+// Server 提供 webassets 目录下的静态资源。
+// 支持子目录（如 css/app.css、js/app.js、lib/bootstrap.min.css），并做好路径穿越防护。
 type Server struct {
 	dir string
 }
 
 func New(dir string) *Server { return &Server{dir: dir} }
 
-var validName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-
-func (s *Server) has(name string) bool {
-	if !validName.MatchString(name) {
-		return false
+// resolve 将请求的相对路径安全地解析为磁盘文件路径。
+// 允许子目录，但拒绝目录本身、越界路径（.. / 反斜杠）以及目录遍历。
+func (s *Server) resolve(name string) (string, bool) {
+	if name == "" {
+		return "", false
 	}
-	info, err := os.Stat(filepath.Join(s.dir, name))
-	return err == nil && !info.IsDir()
+	// 规范化：强制前导 /，Clean 会折叠 ..，再裁掉前导 /
+	clean := strings.TrimPrefix(path.Clean("/"+name), "/")
+	if clean == "" || clean == "." {
+		return "", false
+	}
+	if strings.Contains(clean, "..") || strings.Contains(clean, "\\") {
+		return "", false
+	}
+	full := filepath.Join(s.dir, filepath.FromSlash(clean))
+	// 双保险：确保解析结果仍在静态目录内
+	rel, err := filepath.Rel(s.dir, full)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	info, err := os.Stat(full)
+	if err != nil || info.IsDir() {
+		return "", false
+	}
+	return full, true
 }
 
 var contentTypes = map[string]string{
-	".html": "text/html; charset=utf-8",
-	".js":   "text/javascript; charset=utf-8",
-	".css":  "text/css; charset=utf-8",
-	".json": "application/json; charset=utf-8",
-	".png":  "image/png",
-	".svg":  "image/svg+xml",
-	".ico":  "image/x-icon",
-	".map":  "application/json; charset=utf-8",
+	".html":  "text/html; charset=utf-8",
+	".js":    "text/javascript; charset=utf-8",
+	".mjs":   "text/javascript; charset=utf-8",
+	".css":   "text/css; charset=utf-8",
+	".json":  "application/json; charset=utf-8",
+	".png":   "image/png",
+	".svg":   "image/svg+xml",
+	".ico":   "image/x-icon",
+	".map":   "application/json; charset=utf-8",
+	".woff":  "font/woff",
+	".woff2": "font/woff2",
+	".ttf":   "font/ttf",
 }
 
 func (s *Server) Serve(w http.ResponseWriter, r *http.Request, name string) bool {
-	if !s.has(name) {
+	full, ok := s.resolve(name)
+	if !ok {
 		return false
 	}
-	ctype, ok := contentTypes[filepath.Ext(name)]
+	ctype, ok := contentTypes[filepath.Ext(full)]
 	if !ok {
 		ctype = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ctype)
-	http.ServeFile(w, r, filepath.Join(s.dir, name))
+	http.ServeFile(w, r, full)
 	return true
 }
 

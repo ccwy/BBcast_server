@@ -4,8 +4,6 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -110,6 +108,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		ID       string    `json:"id"`
 		Name     string    `json:"name"`
 		Model    string    `json:"model"`
+		SDK      int       `json:"sdk"`
 		Online   bool      `json:"online"`
 		LastSeen time.Time `json:"lastSeen"`
 	}
@@ -118,7 +117,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if d.Revoked {
 			continue
 		}
-		it := item{ID: d.ID, Name: d.Name, Model: d.Model, LastSeen: d.LastSeen}
+		it := item{ID: d.ID, Name: d.Name, Model: d.Model, SDK: d.SDK, LastSeen: d.LastSeen}
 		if dc, ok := s.H.Get(d.ID); ok {
 			it.Online = true
 			it.LastSeen = dc.LastSeen()
@@ -160,10 +159,8 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 	if online {
 		state = dc.State()
 	}
-	// Always build browser state — server-side push records show even when device is offline
 	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, state)
 	if !online || state == nil {
-		// Inject offline flag into the state
 		var m map[string]any
 		json.Unmarshal(msg, &m)
 		m["offline"] = true
@@ -174,99 +171,73 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 	w.Write(msg)
 }
 
-func (s *Server) handleKey(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	key := r.URL.Query().Get("key")
-	if key == "" {
-		writeErr(w, http.StatusUnprocessableEntity, "missing key")
-		return
-	}
-	res, code, reason := s.doRelay(r, sess, "key", map[string]any{"key": key}, 8000)
-	if code != http.StatusOK {
-		writeErr(w, code, reason)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "result": resultText(res)})
+// handleServerInfo 返回设备接入所需的信息（TLS 固定 CA 指纹），供「设备管理/添加设备」展示。
+func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"fingerprint": s.Pki.Fingerprint,
+		"tenantId":    sess.TenantID,
+	})
 }
 
-func (s *Server) handleText(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "read body failed")
+// handleDeviceRename 重命名设备。
+func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	composing := r.URL.Query().Get("composing") == "1"
-	res, code, reason := s.doRelay(r, sess, "text", map[string]any{"text": string(body), "composing": composing}, 8000)
-	if code != http.StatusOK {
-		writeErr(w, code, reason)
+	var req struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "result": resultText(res)})
+	req.Name = strings.TrimSpace(req.Name)
+	if req.ID == "" || req.Name == "" || len([]rune(req.Name)) > 64 {
+		writeErr(w, http.StatusUnprocessableEntity, "设备名无效（1-64 字符）")
+		return
+	}
+	d, ok := s.St.DeviceByID(req.ID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "unknown device")
+		return
+	}
+	if d.TenantID != sess.TenantID {
+		writeErr(w, http.StatusForbidden, "cross-tenant access")
+		return
+	}
+	s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.Name = req.Name })
+	s.St.Audit("device.rename", map[string]any{"deviceId": req.ID, "name": req.Name})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) handleTextClear(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	res, code, reason := s.doRelay(r, sess, "text_clear", map[string]any{}, 8000)
-	if code != http.StatusOK {
-		writeErr(w, code, reason)
+// handleDeviceDelete 删除设备（在线则同时断开其连接）。
+func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "result": resultText(res)})
-}
-
-func (s *Server) handleRemote(w http.ResponseWriter, r *http.Request, sess *auth.Session, op string) {
-	_, code, reason := s.doRelay(r, sess, op, map[string]any{}, 8000)
-	if code != http.StatusOK {
-		writeErr(w, code, reason)
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{})
-}
-
-func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	res, code, reason := s.doRelay(r, sess, "screenshot", map[string]any{}, 15000)
-	if code != http.StatusOK {
-		writeErr(w, code, reason)
+	d, ok := s.St.DeviceByID(req.ID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "unknown device")
 		return
 	}
-	if !res.OK {
-		writeErr(w, http.StatusInternalServerError, resultText(res))
+	if d.TenantID != sess.TenantID {
+		writeErr(w, http.StatusForbidden, "cross-tenant access")
 		return
 	}
-	var data struct {
-		JpegBase64 string `json:"jpegBase64"`
-	}
-	if err := json.Unmarshal(res.Data, &data); err != nil || data.JpegBase64 == "" {
-		writeErr(w, http.StatusInternalServerError, "empty screenshot")
-		return
-	}
-	jpg, err := base64.StdEncoding.DecodeString(data.JpegBase64)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "bad screenshot data")
-		return
-	}
-	w.Header().Set("Content-Type", "image/jpeg")
-	w.WriteHeader(http.StatusOK)
-	w.Write(jpg)
-}
-
-func (s *Server) handleDiag(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	res, code, reason := s.doRelay(r, sess, "diag", map[string]any{}, 30000)
-	if code != http.StatusOK {
-		writeErr(w, code, reason)
-		return
-	}
-	if !res.OK {
-		writeErr(w, http.StatusInternalServerError, resultText(res))
-		return
-	}
-	var data struct {
-		Json string `json:"json"`
-	}
-	json.Unmarshal(res.Data, &data)
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Disposition", "attachment; filename=bbcast-diag.json")
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(data.Json))
+	s.H.Unregister(req.ID) // 在线则断开
+	s.St.DeleteDevice(req.ID)
+	s.St.Audit("device.delete", map[string]any{"deviceId": req.ID})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -282,8 +253,8 @@ func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *
 	}
 	var total int64
 	for _, f := range req.Files {
-		if !strings.HasSuffix(strings.ToLower(f.Name), ".apk") || f.Size <= 0 {
-			writeErr(w, http.StatusUnprocessableEntity, "仅支持 APK")
+		if strings.TrimSpace(f.Name) == "" || f.Size <= 0 {
+			writeErr(w, http.StatusUnprocessableEntity, "文件无效")
 			return
 		}
 		total += f.Size
@@ -303,22 +274,6 @@ func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *
 		pid := store.NewID()
 		s.St.CreatePush(store.PushRecord{ID: pid, TenantID: sess.TenantID, DeviceID: id, Name: f.Name, Status: store.PushPending, CreatedAt: now})
 		ids = append(ids, pid)
-	}
-	args := map[string]any{
-		"kind":   "receive",
-		"title":  "接收推送",
-		"detail": fmt.Sprintf("%d 个文件，共 %.1f MB", len(req.Files), float64(total)/1048576.0),
-		"yes":    "接收",
-	}
-	// 跳过 show_prompt 确认弹窗（无障碍服务未开启时自动接受）
-	allowed := true
-	_ = args
-	if !allowed {
-		for _, pid := range ids {
-			s.St.UpdatePush(pid, func(p *store.PushRecord) { p.Status = store.PushFailed; p.Note = "设备已拒绝或超时" })
-		}
-		writeErr(w, http.StatusForbidden, "设备已拒绝或超时")
-		return
 	}
 	for _, pid := range ids {
 		s.St.UpdatePush(pid, func(p *store.PushRecord) { p.Status = store.PushQueued })
@@ -407,7 +362,6 @@ func (s *Server) handlePushesClear(w http.ResponseWriter, r *http.Request, sess 
 }
 
 func (s *Server) handlePushDelete(w http.ResponseWriter, r *http.Request, rec store.PushRecord) {
-	// Notify device to remove this push from its local list
 	s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_delete", "args": map[string]any{"pushId": rec.ID, "artifactId": rec.ArtifactID}})
 	s.St.DeletePush(rec.ID)
 	writeJSON(w, http.StatusOK, map[string]any{})
@@ -427,14 +381,12 @@ func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec sto
 		writeErr(w, http.StatusConflict, "device offline")
 		return
 	}
-	// Create a new push record for this retry
 	pid := store.NewID()
 	s.St.CreatePush(store.PushRecord{
 		ID: pid, TenantID: rec.TenantID, DeviceID: rec.DeviceID,
 		ArtifactID: rec.ArtifactID, Name: rec.Name,
 		Status: store.PushUploaded, CreatedAt: time.Now(),
 	})
-	// Re-send the artifact frame to the device with the new push ID
 	s.H.SendFrame(rec.DeviceID, map[string]any{
 		"t": "artifact", "artifactId": art.ID, "pushId": pid,
 		"url": "/dl/" + art.ID, "sha256": art.SHA256, "size": art.Size, "name": rec.Name,
@@ -456,8 +408,8 @@ func (s *Server) handleEnrollCodes(w http.ResponseWriter, r *http.Request, sess 
 	writeJSON(w, http.StatusOK, map[string]any{"code": code, "expiresAt": exp})
 }
 
-// handleEnroll：客户端「直接入网」。不再校验一次性入网码——安全模型是「服务端控制客户端」，
-// 客户端只需信任内置的域名 + 公钥（TLS 固定 CA）即可。同一公钥视为同一设备，重复入网复用其 id。
+// handleEnroll：客户端「直接入网」。安全模型是「服务端控制客户端」，客户端只需信任内置的域名 + 公钥（TLS 固定 CA）。
+// 同一公钥视为同一设备，重复入网复用其 id。
 func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
