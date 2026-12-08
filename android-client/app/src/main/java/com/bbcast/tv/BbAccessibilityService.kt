@@ -114,24 +114,24 @@ class BbAccessibilityService : AccessibilityService() {
         repeat(4) { attempt ->
             val targets = collectTargets()
             if (targets.isNotEmpty()) lastTargetClass = targets.first().className?.toString() ?: ""
-            val best = targets.firstOrNull()
-            // 密码框：先试输入法（不需要读原文）；普通输入框仍以无障碍 SET_TEXT 为主（保持整段替换语义）
-            if (best != null && best.isPassword && tryIme(value)) return true
+            // 统一先走无障碍 SET_TEXT（密码框同样适用：写入不需要读原文）。
+            // 输入法连接只作为兜底，必须确认它真的连着输入框，否则会“假成功”。
             for (node in targets) {
                 if (applyText(node, value)) return true
             }
-            if (best == null && tryIme(value)) return true
             if (attempt < 3) delay(150) // 刚点完输入框时焦点/窗口可能需要一点时间才稳定
         }
-        // 最后回退：BB Cast 输入法自身仍连着输入框时，走输入法连接
         return tryIme(value)
     }
 
-    private fun tryIme(value: String): Boolean = try {
-        BbIme.instance?.text(value, false)
-        true
-    } catch (_: Exception) {
-        false
+    private fun tryIme(value: String): Boolean {
+        val ime = BbIme.instance ?: return false
+        return try {
+            ime.text(value, false)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private data class Root(val node: AccessibilityNodeInfo, val active: Boolean)
@@ -206,7 +206,13 @@ class BbAccessibilityService : AccessibilityService() {
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
         }
-        if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
+        if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            node.refresh()
+            if (node.isPassword) return true           // 密码框读回是掩码，无法比对
+            val now = node.text?.toString()
+            if (now == null || now == value) return true // 少数控件文本异步更新，按成功处理
+            return false                                // 读回不一致：说明这个控件没接受写入，换下一个候选
+        }
         return try {
             val cm = getSystemService(ClipboardManager::class.java)
             cm.setPrimaryClip(ClipData.newPlainText("bbcast", value))
