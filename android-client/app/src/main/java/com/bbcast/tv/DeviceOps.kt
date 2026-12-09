@@ -343,7 +343,7 @@ object DeviceOps {
     fun appUninstall(ctx: Context, pkg: String?): JSONObject {
         if (pkg.isNullOrBlank()) throw IllegalStateException("缺少包名")
         val pm = ctx.packageManager
-        return try {
+        try {
             val info = pm.getPackageInfo(pkg, 0).applicationInfo
             if (info != null && (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
                 (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
@@ -377,7 +377,7 @@ object DeviceOps {
     }
 
     private fun runShell(vararg cmd: String): Boolean = try {
-        val p = Runtime.getRuntime().exec(*cmd)
+        val p = ProcessBuilder(*cmd).start()
         val ok = p.waitFor() == 0
         try { p.inputStream.close() } catch (_: Exception) {}
         try { p.errorStream.close() } catch (_: Exception) {}
