@@ -224,7 +224,8 @@ object DeviceOps {
     fun fileRead(ctx: Context, path: String?, maxBytes: Long = 8L * 1024 * 1024): JSONObject {
         requireAllFiles(ctx)
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
-        val f = File(path)        if (!f.isFile) throw IllegalStateException("文件不存在")
+        val f = File(path)
+        if (!f.isFile) throw IllegalStateException("文件不存在")
         if (f.length() > maxBytes) throw IllegalStateException("文件超过 8MB，暂不支持下载")
         val bytes = f.readBytes()
         return JSONObject()
