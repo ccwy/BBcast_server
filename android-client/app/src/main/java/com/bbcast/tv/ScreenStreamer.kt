@@ -25,8 +25,11 @@ object ScreenStreamer {
         }
         client = c
         this.fps = fps.coerceIn(5, 60)
+        // 按需采集：只有前端开启“实时画面”才真正开始采集（设备已授权的前提下）。失败则抛错给前端。
+        if (!ScreenCaptureService.startPipeline()) {
+            throw IllegalStateException("实时画面启动失败：屏幕采集不可用，请在设备上重新授权屏幕共享")
+        }
         streaming = true
-        // 把当前选择的目标帧率热更新到（可能已按默认帧率配置的）编码器
         ScreenCaptureService.applyFps(this.fps)
         val code = cfgCodec
         val sps = cfgSps
@@ -43,6 +46,8 @@ object ScreenStreamer {
 
     fun stop() {
         streaming = false
+        // 停止采集（停出帧/挂起编码），保留授权，下次开启“实时画面”秒开、无需重新授权
+        ScreenCaptureService.stopPipeline()
     }
 
     /** 采集服务解析出编码配置后调用 */

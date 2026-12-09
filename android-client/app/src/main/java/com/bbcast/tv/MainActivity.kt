@@ -181,14 +181,19 @@ class MainActivity : Activity() {
         permContainer.removeAllViews()
 
         // 屏幕采集（实时画面）
-        if (ScreenCaptureService.running) {
-            permContainer.addView(permButton("✓ 屏幕采集：正在共享（点击停止）", Color.parseColor("#32D74B")) {
-                stopService(Intent(this, ScreenCaptureService::class.java)); render()
-            })
-        } else {
-            permContainer.addView(permButton("✗ 屏幕采集：未开启（点击授权屏幕共享）", Color.parseColor("#FF9F0A")) {
-                launchScreenShare()
-            })
+        when {
+            ScreenCaptureService.running && ScreenCaptureService.capturing ->
+                permContainer.addView(permButton("● 屏幕采集：正在共享（远端观看中，点击停止）", Color.parseColor("#32D74B")) {
+                    stopService(Intent(this, ScreenCaptureService::class.java)); render()
+                })
+            ScreenCaptureService.running ->
+                permContainer.addView(permButton("● 屏幕采集：已授权，等待远端开启“实时画面”（点击停止授权）", Color.parseColor("#FF9F0A")) {
+                    stopService(Intent(this, ScreenCaptureService::class.java)); render()
+                })
+            else ->
+                permContainer.addView(permButton("✗ 屏幕采集：未开启（点击授权屏幕共享）", Color.parseColor("#FF9F0A")) {
+                    launchScreenShare()
+                })
         }
 
         // 安装权限

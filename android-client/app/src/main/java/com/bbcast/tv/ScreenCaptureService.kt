@@ -21,22 +21,31 @@ import android.util.Base64
 import android.view.Surface
 
 /**
- * MediaProjection 连续采集 + MediaCodec 硬件 H.264 编码 的前台服务（RustDesk 式）。
+ * MediaProjection 屏幕采集 + MediaCodec 硬件 H.264 编码 的前台服务（RustDesk 式）。
  *
  * 数据链路：MediaProjection → VirtualDisplay → MediaCodec(输入 Surface, 硬编 H.264)
  *          → 每个编码帧经 [ScreenStreamer] 发到服务端 → 浏览器 WebCodecs 解码渲染。
  *
- * 权限：面板由 MainActivity 通过 createScreenCaptureIntent 申请，把 resultCode/resultData 传进来。
- * 版本兼容（minSdk 28）：
- *  - API 29+：startForeground 带 FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION；
- *  - API 34+：必须先用 mediaProjection 类型拉起前台服务、并在 createVirtualDisplay 前 registerCallback；
- *  - API 28：普通 startForeground，MediaProjection 本身 API21+ 即可用。
- * 每次“开始共享”是一次新的授权会话（Android 14+ 强制每次重新同意），停止后再点按钮重新申请。
+ * 采集时机（按需采集，省电省 CPU）：
+ *  - 设备端“开启屏幕共享”只是【拿到授权/持有 MediaProjection】，此时【不创建编码器、不采集】；
+ *  - 只有当【前端页面开启“实时画面”】下发 screen_start 时，才 buildPipeline() 创建编码器+VirtualDisplay 真正开始采集；
+ *  - 前端关闭“实时画面”（screen_stop）时 stopPipeline() 停采集：把 VirtualDisplay 输出置空并挂起编码器（停止出帧/编码），
+ *    但【保留授权】，下次开启可秒开、无需重新授权。
+ *  - 即：即使设备端已授予屏幕权限，只要前端没开实时画面，就不采集、不传输。
+ *
+ * 版本兼容（minSdk 28, targetSdk 35）：
+ *  - Android 14+ 要求：getMediaProjection 前已用 mediaProjection 类型拉起前台服务；createVirtualDisplay 前 registerCallback。
+ *    因此授权在 onStartCommand 里拿到 projection 并注册回调；编码器+VirtualDisplay 延迟到首次 screen_start 再创建，
+ *    且每次授权会话只 createVirtualDisplay 一次（之后仅 attach/detach 输出 surface），避免重复创建的限制。
  */
 class ScreenCaptureService : Service() {
 
     companion object {
+        /** 服务存活（已拿到屏幕共享授权） */
         @Volatile var running = false
+            private set
+        /** 是否正在实际采集/编码（前端开启实时画面期间为 true） */
+        @Volatile var capturing = false
             private set
         const val CH = "bbcast-screen-capture"
         const val EXTRA_RESULT_CODE = "result_code"
@@ -75,6 +84,14 @@ class ScreenCaptureService : Service() {
                 } catch (_: Exception) {}
             }
         }
+
+        /** 前端开启实时画面：创建/恢复采集管线并开始采集。返回是否成功（未授权时为 false）。 */
+        fun startPipeline(): Boolean = instance?.startPipelineInternal() ?: false
+
+        /** 前端关闭实时画面：停止采集（停出帧、挂起编码），保留授权以便下次秒开。 */
+        fun stopPipeline() {
+            instance?.stopPipelineInternal()
+        }
     }
 
     private var projection: MediaProjection? = null
@@ -84,6 +101,8 @@ class ScreenCaptureService : Service() {
     private var vdThread: HandlerThread? = null
     private var drainThread: Thread? = null
 
+    /** 编码器+VirtualDisplay 是否已创建（一次授权会话内只创建一次，之后复用） */
+    @Volatile private var pipelineReady = false
     @Volatile private var stopped = false
     private var spsPps: ByteArray? = null
     private var codecStr: String = "avc1.42E01E"
@@ -95,7 +114,7 @@ class ScreenCaptureService : Service() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH, "屏幕共享", NotificationManager.IMPORTANCE_LOW))
         val n = Notification.Builder(this, CH)
-            .setContentTitle("BB Cast 正在共享屏幕")
+            .setContentTitle("BB Cast 屏幕共享授权")
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -117,26 +136,68 @@ class ScreenCaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        // 缓存本次授权，供 WebRTC 通道按需（收到浏览器 rtc hello 时）复用
+        // 缓存本次授权，供 WebRTC 通道/内置音频复用
         lastRc = rc
         lastData = data
         try {
-            startCapture(rc, data)
+            // 仅拿到并持有 MediaProjection + 注册回调（满足 Android14+ 顺序要求），【不在此开始采集】。
+            val mpm = getSystemService(MediaProjectionManager::class.java)
+            val proj = mpm.getMediaProjection(rc, data) ?: throw IllegalStateException("getMediaProjection 返回空")
+            projection = proj
+            proj.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    Diag.log("MediaProjection 被系统停止")
+                    stopSelf()
+                }
+            }, Handler(mainLooper))
+            running = true
+            Diag.log("屏幕共享已授权（待前端开启“实时画面”后再开始采集）")
         } catch (e: Exception) {
-            Diag.log("屏幕采集启动失败：${e.message}")
+            Diag.log("屏幕采集授权失败：${e.message}")
             stopSelf()
         }
         return START_NOT_STICKY
     }
 
-    private fun startCapture(rc: Int, data: Intent) {
-        // 统一走 MediaCodec + WS 推流：WebRTC 需要 UDP 直连，经反向代理/内网穿透时媒体面连不上，
-        // 且一旦走 WebRTC 就不再发 WS 帧，后开的浏览器会永远黑屏。RTC 通道暂时停用。
-        val mpm = getSystemService(MediaProjectionManager::class.java)
-        val proj = mpm.getMediaProjection(rc, data) ?: throw IllegalStateException("getMediaProjection 返回空")
-        projection = proj
+    /** 前端开启实时画面：首次按需创建编码管线，之后 attach 输出 surface + 恢复编码 */
+    @Synchronized
+    private fun startPipelineInternal(): Boolean {
+        if (stopped) return false
+        val proj = projection ?: return false
+        if (!pipelineReady) {
+            try {
+                buildPipeline(proj)
+                pipelineReady = true
+            } catch (e: Exception) {
+                Diag.log("创建采集管线失败：${e.message}")
+                teardownPipeline()
+                return false
+            }
+        }
+        try { virtualDisplay?.setSurface(inputSurface) } catch (_: Exception) {}
+        try {
+            val p = android.os.Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_SUSPEND, 0); encoder?.setParameters(p)
+        } catch (_: Exception) {}
+        capturing = true
+        requestKeyFrame()
+        Diag.log("开始采集/推流")
+        return true
+    }
 
-        // 采集尺寸：原生分辨率，长边限制到 1920（画质优先，忽略带宽）
+    /** 前端关闭实时画面：停止出帧/编码，保留授权（下次秒开、无需重新授权） */
+    @Synchronized
+    private fun stopPipelineInternal() {
+        if (!pipelineReady) { capturing = false; return }
+        capturing = false
+        try {
+            val p = android.os.Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_SUSPEND, 1); encoder?.setParameters(p)
+        } catch (_: Exception) {}
+        try { virtualDisplay?.setSurface(null) } catch (_: Exception) {}
+        Diag.log("已停止采集（保留授权，等待下次开启）")
+    }
+
+    private fun buildPipeline(proj: MediaProjection) {
+        // 采集尺寸：原生分辨率，长边限制到 1920（画质优先）
         val dm = resources.displayMetrics
         var w = dm.widthPixels
         var h = dm.heightPixels
@@ -148,7 +209,6 @@ class ScreenCaptureService : Service() {
             h = ((h * r).toInt() / 2) * 2
         }
         val fps = ScreenStreamer.fps.coerceIn(5, 60)
-        // 画质优先：位宽给足（约 0.25 bit/px/frame，上限 25 Mbps）
         val bitrate = (w.toLong() * h.toLong() * fps * 0.15).toInt().coerceIn(2_000_000, 15_000_000)
 
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
@@ -156,9 +216,8 @@ class ScreenCaptureService : Service() {
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // 每 1s 一个关键帧，晚来的浏览器很快能起播
-            // 关键：静止画面时也让编码器重复上一帧，保证持续有帧输出（否则 VirtualDisplay 无变化时 0 帧 → 无上行）。
-            // 重复间隔按最高 60fps 设置，使 45/60 高档位在静态画面下也能达到目标帧率；
-            // 实际发送速率由 drainLoop 按用户当前目标 fps 精确节流（低档位减少上行带宽与客户端解码开销）。
+            // 重复帧间隔按最高 60fps 设置，使 45/60 高档位在静态画面下也能达到目标帧率；
+            // 实际发送速率由 drainLoop 按目标 fps 精确节流（低档位减少上行与客户端解码开销）。
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, (1_000_000L / 60))
         }
 
@@ -167,14 +226,8 @@ class ScreenCaptureService : Service() {
         inputSurface = enc.createInputSurface()
         enc.start()
         encoder = enc
-
-        // Android 14+ 要求 createVirtualDisplay 之前注册回调
-        proj.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() {
-                Diag.log("MediaProjection 被系统停止")
-                stopSelf()
-            }
-        }, Handler(mainLooper))
+        spsPps = null
+        codecStr = "avc1.42E01E"
 
         vdThread = HandlerThread("bbcast-vd").also { it.start() }
         virtualDisplay = proj.createVirtualDisplay(
@@ -182,10 +235,19 @@ class ScreenCaptureService : Service() {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             inputSurface, null, Handler(vdThread!!.looper)
         )
-        running = true
-        Diag.log("屏幕采集已启动 ${w}x${h} @${fps}fps ${bitrate / 1000}kbps")
+        Diag.log("采集管线已创建 ${w}x${h} @${fps}fps ${bitrate / 1000}kbps")
 
         drainThread = Thread { drainLoop(enc) }.also { it.start() }
+    }
+
+    private fun teardownPipeline() {
+        pipelineReady = false
+        try { virtualDisplay?.release() } catch (_: Exception) {}
+        try { encoder?.stop() } catch (_: Exception) {}
+        try { encoder?.release() } catch (_: Exception) {}
+        try { inputSurface?.release() } catch (_: Exception) {}
+        try { vdThread?.quitSafely() } catch (_: Exception) {}
+        virtualDisplay = null; encoder = null; inputSurface = null; vdThread = null; drainThread = null
     }
 
     private fun drainLoop(enc: MediaCodec) {
@@ -255,7 +317,6 @@ class ScreenCaptureService : Service() {
                         produced++
                         if (ScreenStreamer.streaming) {
                             // 设备端运行时帧率节流：关键帧立即发送；普通帧按用户当前目标 fps 限流。
-                            // 切换 15/24/30/45/60 档可即时生效，降低上行带宽与客户端解码开销。
                             val targetFps = ScreenStreamer.fps.coerceIn(5, 60)
                             val minIntervalMs = (1000L / targetFps).coerceAtLeast(1L)
                             val nowEmit = System.currentTimeMillis()
@@ -291,16 +352,13 @@ class ScreenCaptureService : Service() {
     override fun onDestroy() {
         stopped = true
         running = false
+        capturing = false
         instance = null
-        try { virtualDisplay?.release() } catch (_: Exception) {}
-        try { encoder?.stop() } catch (_: Exception) {}
-        try { encoder?.release() } catch (_: Exception) {}
-        try { inputSurface?.release() } catch (_: Exception) {}
+        teardownPipeline()
         try { projection?.stop() } catch (_: Exception) {}
-        try { vdThread?.quitSafely() } catch (_: Exception) {}
         // 屏幕采集停止 => 实时画面结束，麦克风/内置声音也一并停止
         try { AudioCapture.stop() } catch (_: Exception) {}
-        Diag.log("屏幕采集已停止")
+        Diag.log("屏幕采集服务已停止")
         super.onDestroy()
     }
 }
