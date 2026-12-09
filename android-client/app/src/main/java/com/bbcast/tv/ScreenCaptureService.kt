@@ -49,6 +49,11 @@ class ScreenCaptureService : Service() {
         /** 内置声音采集需要 MediaProjection（AudioPlaybackCapture）*/
         fun currentProjection(): MediaProjection? = instance?.projection
 
+        /** 最近一次屏幕共享授权（供 WebRTC 复用同一授权建立 RTC 通道）*/
+        @Volatile var lastRc: Int = 0
+        @Volatile var lastData: Intent? = null
+        fun lastResultData(): Intent? = lastData
+
         /** 供 CommandRouter/浏览器按需请求关键帧（等价 RustDesk OPTION_REFRESH） */
         fun requestKeyFrame() {
             instance?.let { s ->
@@ -101,6 +106,9 @@ class ScreenCaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // 缓存本次授权，供 WebRTC 通道按需（收到浏览器 rtc hello 时）复用
+        lastRc = rc
+        lastData = data
         try {
             startCapture(rc, data)
         } catch (e: Exception) {

@@ -77,3 +77,16 @@ body { background: #0d0d0f; }
 
 /* WebRTC 视频接收 */
 .live-video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+
+/* 传输通道状态浮层：显示当前视频走 RTC 直连还是 WS 中继 */
+.live-transport-bar {
+  position: absolute; top: 10px; left: 10px; z-index: 5;
+  display: flex; align-items: center; gap: 8px;
+  max-width: calc(100% - 20px); pointer-events: none;
+}
+.live-transport-bar .badge { font-size: 12px; }
+.live-transport-detail {
+  color: #e6e6ea; font-size: 12px; background: rgba(0,0,0,.5);
+  padding: 2px 8px; border-radius: 8px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; max-width: 62vw;
+}

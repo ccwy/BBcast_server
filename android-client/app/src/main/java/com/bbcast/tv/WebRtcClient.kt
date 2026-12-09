@@ -108,9 +108,40 @@ object WebRtcClient {
         }
     }
 
+    /** 已有采集器时，为后来连接的浏览器重新生成一份 offer（复用同一视频轨）。 */
+    @Synchronized
+    private fun reoffer() {
+        try {
+            val f = factory ?: return
+            try { pc?.close() } catch (_: Exception) {}
+            val cfg = PeerConnection.RTCConfiguration(listOf(
+                PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
+            )).apply { sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN }
+            val conn = f.createPeerConnection(cfg, newObserver()) ?: return
+            pc = conn
+            videoTrack?.let { conn.addTrack(it, listOf("bbcast")) }
+            conn.createOffer(object : SimpleSdpObserver() {
+                override fun onCreateSuccess(sdp: SessionDescription) {
+                    conn.setLocalDescription(SimpleSdpObserver(), sdp)
+                    sendRtc(JSONObject().put("kind", "offer").put("sdp", sdp.description))
+                }
+            }, MediaConstraints())
+            Diag.log("WebRTC re-offer（新浏览器接入）")
+        } catch (e: Exception) { Diag.log("reoffer 失败: $e") }
+    }
+
     fun onSignal(ctx: Context, data: JSONObject) {
         when (data.optString("kind")) {
-            "hello" -> { Diag.log("忽略 WebRTC hello：当前版本统一走 WS 视频帧") }
+            "hello" -> {
+                // 浏览器声明支持 WebRTC：优先尝试建立 RTC 通道；若设备无法建立（如投影口被 WS 占用/无 UDP 通路），
+                // 浏览器侧会在超时后自动回退到 WS 中继，实时画面不受影响。
+                val d = ScreenCaptureService.lastResultData()
+                if (d != null && ScreenCaptureService.running) {
+                    if (!started) startCapture(ctx, d) else reoffer()
+                } else {
+                    Diag.log("收到 RTC hello，但屏幕共享未授权或无 resultData，保持 WS 视频")
+                }
+            }
             "answer" -> {
                 val sdp = data.optString("sdp")
                 if (sdp.isNotEmpty()) pc?.setRemoteDescription(SimpleSdpObserver(), SessionDescription(SessionDescription.Type.ANSWER, sdp))

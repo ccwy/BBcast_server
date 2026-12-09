@@ -33,6 +33,10 @@
   <section class="tab-pane" id="tab-live">
     <div class="live-stage" id="liveStage">
       <div class="live-placeholder" id="livePlaceholder" data-i18n="live_placeholder">点击“开启实时画面”开始</div>
+      <div class="live-transport-bar">
+        <span id="liveTransport" class="badge rounded-pill text-bg-secondary" data-i18n="xport_idle">未连接</span>
+        <span id="liveTransportDetail" class="live-transport-detail"></span>
+      </div>
       <img id="liveImg" hidden alt="screen">
       <canvas id="liveCanvas" hidden></canvas>
       <video id="liveVideo" class="live-video" hidden autoplay playsinline muted></video>

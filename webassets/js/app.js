@@ -29,6 +29,7 @@ const I18N = {
     live_noframes: '未收到画面：请先在设备上开启屏幕共享授权',
     live_frames: '已接收 {0} 帧', live_frames_dec: '已接收 {0} 帧 / 解码 {1} / 解码错误 {2}',
     live_unsupported: '当前浏览器不支持 H.264 解码（WebCodecs），请改用最新版 Chrome / Edge', fps: '帧率', need_device: '请先选择一台在线设备',
+    xport: '传输通道', xport_idle: '未连接', xport_trying: 'RTC 协商中…', xport_rtc: 'RTC 直连 (P2P)', xport_ws: 'WS 中继', xport_fallback: 'RTC 不可用，已回退 WS', xport_detail: '通道详情',
     remote_input: '输入', remote_input_ph: '先点按画面里的输入框，再在这里输入文字…',
     remote_send: '发送', remote_close: '收起', remote_sent: '已发送',
     remote_empty: '请输入内容', remote_fail: '发送失败：{0}',
@@ -58,6 +59,7 @@ const I18N = {
     live_noframes: 'No frames: please enable screen sharing on the device first',
     live_frames: '{0} frames received', live_frames_dec: '{0} frames / {1} decoded / {2} decode errors',
     live_unsupported: 'This browser cannot decode H.264 (WebCodecs); please use the latest Chrome or Edge', fps: 'FPS', need_device: 'Select an online device first',
+    xport: 'Transport', xport_idle: 'Idle', xport_trying: 'RTC negotiating…', xport_rtc: 'RTC (P2P direct)', xport_ws: 'WS relay', xport_fallback: 'RTC unavailable, fell back to WS', xport_detail: 'Channel detail',
     remote_input: 'Type', remote_input_ph: 'Tap the input field on the screen, then type here…',
     remote_send: 'Send', remote_close: 'Hide', remote_sent: 'Sent',
     remote_empty: 'Type something first', remote_fail: 'Send failed: {0}',
@@ -96,7 +98,7 @@ let devices = [];
 let currentDeviceId = '';
 let ws = null;
 let tv = null;
-const state = { livePlaying: false, liveFps: 24, liveFrames: 0, online: false };
+const state = { livePlaying: false, liveFps: 24, liveFrames: 0, online: false, transport: 'idle', transportDetail: '' };
 
 // ---------- 标签页 ----------
 function showTab(name) {
@@ -313,6 +315,10 @@ function onScreenConfig(cfg) {
 function onScreenFrame(data) {
   if (!state.livePlaying || !data) return;
   state.liveFrames++;
+  if (state.transport !== 'rtc') {
+    var k = (state.transport === 'trying') ? 'trying' : 'ws';
+    setTransport(k, (state.transport === 'trying' ? 'WS 已就绪，等待 RTC 直连… · ' : 'WS 中继 · ') + '已收 ' + state.liveFrames + ' 帧');
+  }
   if (data.h264) {
     if (!hasWebCodecs || !vConfigured || !vdec) return;
     const bin = atob(data.h264);
@@ -340,6 +346,7 @@ function updateLiveToggle(on) {
 function startLive() {
   if (!currentDeviceId) { alert(t('need_device')); return; }
   state.livePlaying = true; state.liveFrames = 0; vConfigured = false; vDecoded = 0; vErrors = 0;
+  setTransport('idle', '');
   try { vdec && vdec.reset(); } catch (_) {}
   placeholder.hidden = false; placeholder.textContent = t('live_loading');
   liveCanvas.hidden = true; liveImg.hidden = true;
@@ -359,6 +366,7 @@ function stopLive() {
   placeholder.hidden = false; placeholder.textContent = t('live_placeholder');
   updateLiveToggle(false);
   $('#liveInfo').textContent = '';
+  setTransport('idle', '');
 }
 $('#liveToggle').onclick = () => { state.livePlaying ? stopLive() : startLive(); };
 $('#fpsGroup').querySelectorAll('button').forEach(b => {
@@ -753,8 +761,57 @@ function placeMarker(d) {
 // ================= WebRTC（视频走 P2P/UDP；失败自动回退现有 WebCodecs/WS 链路） =================
 let rtcPc = null;
 const liveVideo = document.getElementById('liveVideo');
+
+// ---------- 传输通道状态：优先 RTC，不可用自动回退 WS ----------
+let __rtcStatsTimer = null, __rtcFallbackTimer = null;
+function setTransport(kind, detail) {
+  state.transport = kind; state.transportDetail = detail || '';
+  const badge = document.getElementById('liveTransport');
+  const d = document.getElementById('liveTransportDetail');
+  if (badge) {
+    const map = {
+      idle: ['text-bg-secondary', t('xport_idle')],
+      trying: ['text-bg-warning', t('xport_trying')],
+      rtc: ['text-bg-success', t('xport_rtc')],
+      ws: ['text-bg-primary', t('xport_ws')],
+      fallback: ['text-bg-primary', t('xport_fallback')],
+    };
+    const m = map[kind] || map.idle;
+    badge.className = 'badge rounded-pill ' + m[0];
+    badge.textContent = m[1];
+  }
+  if (d) d.textContent = detail || '';
+}
+function startRtcFallbackTimer(ms) {
+  clearTimeout(__rtcFallbackTimer);
+  __rtcFallbackTimer = setTimeout(() => {
+    if (state.transport === 'trying') {
+      setTransport('fallback', 'RTC 协商超时（UDP 可能被网络/隧道阻断），已回退 WS 中继');
+    }
+  }, ms || 7000);
+}
+function pollRtcStats() {
+  clearInterval(__rtcStatsTimer);
+  __rtcStatsTimer = setInterval(async () => {
+    if (state.transport !== 'rtc' || !rtcPc) return;
+    try {
+      const stats = await rtcPc.getStats();
+      let inb = null;
+      stats.forEach(r => { if (r.type === 'inbound-rtp' && (r.kind === 'video' || r.mediaType === 'video')) inb = r; });
+      if (!inb) return;
+      const w = inb.frameWidth || (liveVideo && liveVideo.videoWidth) || 0;
+      const h = inb.frameHeight || (liveVideo && liveVideo.videoHeight) || 0;
+      const fps = inb.framesPerSecond ? Math.round(inb.framesPerSecond) : '';
+      const bytes = inb.bytesReceived || 0;
+      setTransport('rtc', `编码 ${w}×${h}${fps ? ' @' + fps + 'fps' : ''} · 已收 ${(bytes / 1048576).toFixed(2)} MB · 直连 P2P`);
+    } catch (_) {}
+  }, 1500);
+}
+
 function startWebRtc() {
-  if (!window.RTCPeerConnection) return;
+  setTransport('trying', '正在与设备协商 WebRTC（同时已启用 WS 兜底）…');
+  startRtcFallbackTimer(7000);
+  if (!window.RTCPeerConnection) { setTransport('fallback', '浏览器不支持 WebRTC，使用 WS 中继'); return; }
   try {
     if (rtcPc) { try { rtcPc.close(); } catch (_) {} rtcPc = null; }
     rtcPc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
@@ -763,17 +820,31 @@ function startWebRtc() {
     };
     rtcPc.ontrack = function (e) {
       const stream = (e.streams && e.streams[0]) ? e.streams[0] : new MediaStream([e.track]);
-      if (liveVideo) { liveVideo.srcObject = stream; liveVideo.hidden = false; try { liveVideo.play().catch(function () {}); } catch (_) {} }
-      if (liveCanvas) liveCanvas.hidden = true;
-      if (liveImg) liveImg.hidden = true;
-      if (placeholder) placeholder.hidden = true;
-      var info = document.getElementById('liveInfo'); if (info) info.textContent = 'WebRTC';
+      if (liveVideo) { liveVideo.srcObject = stream; try { liveVideo.play().catch(function () {}); } catch (_) {} }
     };
-    // 告知设备：本浏览器支持 WebRTC（设备据此决定发 offer / 走 WebRTC）
+    rtcPc.onconnectionstatechange = function () {
+      const s = rtcPc ? rtcPc.connectionState : 'closed';
+      if (s === 'connected') {
+        clearTimeout(__rtcFallbackTimer);
+        if (liveVideo) liveVideo.hidden = false;
+        if (liveCanvas) liveCanvas.hidden = true;
+        if (liveImg) liveImg.hidden = true;
+        if (placeholder) placeholder.hidden = true;
+        setTransport('rtc', 'RTC 已连接（等待码率统计…）');
+        pollRtcStats();
+      } else if (s === 'failed' || s === 'disconnected' || s === 'closed') {
+        clearInterval(__rtcStatsTimer);
+        if (liveVideo) { liveVideo.hidden = true; try { liveVideo.srcObject = null; } catch (_) {} }
+        if (state.transport === 'rtc') setTransport('fallback', 'RTC 已断开，自动回退 WS 中继');
+        if (state.livePlaying) sendScreen('start');
+      }
+    };
+    // 告知设备：本浏览器支持 WebRTC（设备据此发 offer / 走 RTC）
     try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'rtc', data: { kind: 'hello' } })); } catch (_) {}
-  } catch (_) { rtcPc = null; }
+  } catch (_) { rtcPc = null; setTransport('fallback', 'WebRTC 初始化失败，使用 WS 中继'); }
 }
 function stopWebRtc() {
+  clearTimeout(__rtcFallbackTimer); clearInterval(__rtcStatsTimer);
   if (rtcPc) { try { rtcPc.close(); } catch (_) {} rtcPc = null; }
   if (liveVideo) { try { liveVideo.srcObject = null; } catch (_) {} liveVideo.hidden = true; }
   try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'rtc', data: { kind: 'bye' } })); } catch (_) {}
