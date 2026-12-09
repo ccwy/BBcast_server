@@ -51,20 +51,13 @@
         <div class="live-panel-title" data-i18n="diag_log">诊断日志</div>
         <div class="live-diaglog" id="liveDiagLog"></div>
       </aside>
-      <!-- 中：画面 -->
-      <div class="live-stage" id="liveStage">
+      <!-- 中：画面 + 底部控制（输入框/操作按钮/说明，均与画面同宽对齐） -->
+      <div class="live-center">
+        <div class="live-stage" id="liveStage">
         <img id="liveImg" hidden alt="screen">
         <canvas id="liveCanvas" hidden></canvas>
         <video id="liveVideo" class="live-video" hidden autoplay playsinline muted></video>
       </div>
-      <!-- 右：客户端权限 + 设备操作 -->
-      <aside class="live-side live-right">
-        <div class="live-panel-title" data-i18n="dev_status">设备状态</div>
-        <div class="live-devlist" id="liveDevStatus"></div>
-        <div class="live-panel-title" data-i18n="client_perms">客户端权限（状态展示）</div>
-        <div class="live-permlist" id="livePermList"></div>
-      </aside>
-    </div>
     <!-- 远程填字：先点按画面里的输入框，再在这里输入并发送 -->
     <div id="inputPanel" hidden>
       <textarea id="remoteText" class="form-control form-control-sm" rows="3"
@@ -98,6 +91,15 @@
       </div>
     </div>
     <p class="text-secondary small mt-2 mb-0 live-ctrl-row text-center" data-i18n="live_note">在画面上点按/滑动/长按即可远程操作设备（坐标定位穿透）。实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。</p>
+      </div>
+      <!-- 右：客户端权限 + 设备操作 -->
+      <aside class="live-side live-right">
+        <div class="live-panel-title" data-i18n="dev_status">设备状态</div>
+        <div class="live-devlist" id="liveDevStatus"></div>
+        <div class="live-panel-title" data-i18n="client_perms">客户端权限（状态展示）</div>
+        <div class="live-permlist" id="livePermList"></div>
+      </aside>
+    </div>
   </section>
 
   <!-- 定位管理（实时地图） -->
