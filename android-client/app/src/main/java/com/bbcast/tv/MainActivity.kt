@@ -232,7 +232,7 @@ class MainActivity : Activity() {
         }
 
         // 敏感权限（相机 / 短信 / 通话记录 / 通讯录 / 文件存储）——本次新增
-        val sensitiveIds = setOf("camera", "sms", "call_log", "contacts", "storage")
+        val sensitiveIds = setOf("camera", "sms", "sms_send", "call_log", "call", "contacts", "photos", "storage")
         val sensitive = Perms.list(this).filter { it.id in sensitiveIds }
         for (p in sensitive) {
             if (p.granted) permContainer.addView(permText("✓ " + p.name + "：已授权", Color.parseColor("#32D74B")))

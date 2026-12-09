@@ -10,17 +10,18 @@ import org.json.JSONObject
 
 /**
  * 客户端权限状态与运行时申请。
- * 网页右侧「客户端权限」面板只做【状态展示】，列出客户端是否已获得各项权限：
- *   相机 / 麦克风 / 短信 / 通话记录 / 通讯录 / 定位 / 文件存储 / 屏幕录制 / 无障碍 / 应用列表。
+ * 网页右侧「客户端权限」面板只做【状态展示】，覆盖客户端请求/持有的各项常规权限：
+ *   相机 / 麦克风 / 短信读取 / 短信发送 / 通话记录 / 拨打电话 / 通讯录 / 定位 /
+ *   相册 / 文件存储 / 安装应用 / 应用列表 / 屏幕录制 / 截图 / 无障碍 / 开机自启。
  * 状态随 state 帧上报（见 StatePublisher），网页按「名称：已授权/未授权」+颜色显示。
  */
 object Perms {
-    data class Item(val id: String, val name: String, val granted: Boolean, val action: String)
+    data class Item(val id: String, val name: String, val granted: Boolean)
 
     private fun granted(ctx: Context, perm: String): Boolean =
         ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
 
-    /** 文件存储是否可用：Android 11+ 看「所有文件访问权」；13+ 看媒体权限；否则看读外部存储 */
+    /** 文件存储：Android 11+ 看「所有文件访问权」；13+ 看媒体权限；否则看读外部存储 */
     fun storageGranted(ctx: Context): Boolean {
         if (Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()) return true
         if (Build.VERSION.SDK_INT >= 33) {
@@ -31,29 +32,46 @@ object Perms {
         return granted(ctx, Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
-    /** 定位：精确或大致任一已授权即视为已授权 */
+    /** 定位：精确或大致任一已授权即算已授权 */
     fun locationGranted(ctx: Context): Boolean =
         granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION) || granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION)
 
-    /** 权限清单（展示顺序即此顺序）。action 保留字段，当前右栏仅展示、不再提供操作。 */
+    /** 相册（图片）：Android 13+ 用 READ_MEDIA_IMAGES，低版本用读外部存储 */
+    fun photoGranted(ctx: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= 33) granted(ctx, Manifest.permission.READ_MEDIA_IMAGES)
+        else granted(ctx, Manifest.permission.READ_EXTERNAL_STORAGE)
+
+    /** 安装应用（未知来源）：API26+ 用 canRequestPackageInstalls；更早恒为 true */
+    fun installGranted(ctx: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= 26) ctx.packageManager.canRequestPackageInstalls() else true
+
+    /** 截图能力：Android 11+ 依赖无障碍 takeScreenshot；低版本走 ADB，按无障碍是否开启估算 */
+    fun screenshotGranted(ctx: Context): Boolean =
+        (Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility) && Build.VERSION.SDK_INT >= 30
+
     fun list(ctx: Context): List<Item> = listOf(
-        Item("camera", "相机", granted(ctx, Manifest.permission.CAMERA), ""),
-        Item("microphone", "麦克风", granted(ctx, Manifest.permission.RECORD_AUDIO), ""),
-        Item("sms", "短信", granted(ctx, Manifest.permission.READ_SMS), ""),
-        Item("call_log", "通话记录", granted(ctx, Manifest.permission.READ_CALL_LOG), ""),
-        Item("contacts", "通讯录", granted(ctx, Manifest.permission.READ_CONTACTS), ""),
-        Item("location", "定位", locationGranted(ctx), ""),
-        Item("storage", "文件存储", storageGranted(ctx), ""),
-        Item("screen", "屏幕录制", ScreenCaptureService.running, ""),
-        Item("accessibility", "无障碍", Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility, ""),
-        // QUERY_ALL_PACKAGES 为普通权限，安装即授予（只要清单声明即可获取应用列表）
-        Item("app_list", "应用列表", true, ""),
+        Item("camera", "相机", granted(ctx, Manifest.permission.CAMERA)),
+        Item("microphone", "麦克风", granted(ctx, Manifest.permission.RECORD_AUDIO)),
+        Item("sms", "短信读取", granted(ctx, Manifest.permission.READ_SMS)),
+        Item("sms_send", "短信发送", granted(ctx, Manifest.permission.SEND_SMS)),
+        Item("call_log", "通话记录", granted(ctx, Manifest.permission.READ_CALL_LOG)),
+        Item("call", "拨打电话", granted(ctx, Manifest.permission.CALL_PHONE)),
+        Item("contacts", "通讯录", granted(ctx, Manifest.permission.READ_CONTACTS)),
+        Item("location", "定位", locationGranted(ctx)),
+        Item("photos", "相册", photoGranted(ctx)),
+        Item("storage", "文件存储", storageGranted(ctx)),
+        Item("install", "安装应用", installGranted(ctx)),
+        Item("app_list", "应用列表", true),
+        Item("screen", "屏幕录制", ScreenCaptureService.running),
+        Item("screenshot", "截图", screenshotGranted(ctx)),
+        Item("accessibility", "无障碍", Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility),
+        Item("boot", "开机自启", true),
     )
 
     fun statusJson(ctx: Context): JSONArray {
         val arr = JSONArray()
         for (it in list(ctx)) {
-            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted).put("action", it.action))
+            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted))
         }
         return arr
     }
@@ -63,7 +81,9 @@ object Perms {
         val perms = mutableListOf(
             Manifest.permission.CAMERA,
             Manifest.permission.READ_SMS,
+            Manifest.permission.SEND_SMS,
             Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_CONTACTS,
         )
         if (Build.VERSION.SDK_INT >= 33) {
