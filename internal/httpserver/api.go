@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	u, ok := s.St.UserByUsername(req.Username)
 	if !ok || !auth.VerifyPassword(req.Password, u.Salt, u.PwdHash) {
+		log.Printf("登录失败：用户 %q 不存在或密码错误", req.Username)
 		s.St.Audit("auth.login_failed", map[string]any{"username": req.Username})
 		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
@@ -46,6 +48,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.St.UserCount() != 0 {
+		log.Printf("初始化被拒：系统已初始化")
 		writeErr(w, http.StatusForbidden, "系统已初始化，请直接登录")
 		return
 	}
@@ -79,6 +82,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "创建失败")
 		return
 	}
+	log.Printf("初始化管理员：%q", u.Username)
 	s.St.Audit("setup.init", map[string]any{"username": u.Username})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -545,8 +549,12 @@ func (s *Server) handleLocations(w http.ResponseWriter, r *http.Request, sess *a
 		}
 		it := item{DeviceID: d.ID, Name: d.Name, Model: d.Model, Online: s.H.IsOnline(d.ID)}
 		if loc, ok := s.St.LocationByDevice(d.ID); ok {
-			it.Lat = loc.Lat; it.Lng = loc.Lng; it.Accuracy = loc.Accuracy
-			it.Provider = loc.Provider; it.UpdatedAt = loc.UpdatedAt; it.HasLoc = true
+			it.Lat = loc.Lat
+			it.Lng = loc.Lng
+			it.Accuracy = loc.Accuracy
+			it.Provider = loc.Provider
+			it.UpdatedAt = loc.UpdatedAt
+			it.HasLoc = true
 		}
 		list = append(list, it)
 	}
