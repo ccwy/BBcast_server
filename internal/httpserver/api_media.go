@@ -1,0 +1,261 @@
+package httpserver
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+
+	"bbcast/server/internal/auth"
+)
+
+const (
+	maxDeviceMediaBytes = 200 << 20
+	maxBrowserUpload    = 10 << 20
+)
+
+var mediaContentTypes = map[string]string{
+	"jpg":  "image/jpeg",
+	"jpeg": "image/jpeg",
+	"png":  "image/png",
+	"webp": "image/webp",
+	"gif":  "image/gif",
+	"mp4":  "video/mp4",
+	"webm": "video/webm",
+	"mkv":  "video/x-matroska",
+	"3gp":  "video/3gpp",
+	"mov":  "video/quicktime",
+}
+
+// handleMediaList 返回服务端媒体库（相机照片/录像、相册抓取的媒体）。
+func (s *Server) handleMediaList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	items := s.Media.List(source)
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// handleMediaFile 以内联方式返回媒体文件，供 <img>/<video> 直接播放（鉴权走会话 Cookie）。
+func (s *Server) handleMediaFile(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/media/file/"), "/")
+	if id == "" || strings.Contains(id, "/") {
+		writeErr(w, http.StatusUnprocessableEntity, "missing id")
+		return
+	}
+	it, full, ok := s.Media.Get(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "file missing")
+		return
+	}
+	defer f.Close()
+	ctype := mediaContentTypes[it.Ext]
+	if ctype == "" {
+		ctype = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Disposition", "inline; filename=\""+strings.ReplaceAll(it.Name, "\"", "")+"\"")
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	http.ServeContent(w, r, it.Name, it.CreatedAt, f)
+}
+
+func (s *Server) handleMediaDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.ID == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	if !s.Media.Delete(req.ID) {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleDeviceMediaUpload 接收设备直传的媒体文件（相机拍照/录像、相册按需抓取）。
+// 设备用长期 Ed25519 私钥对 body 的 SHA-256 签名，避免媒体被任意第三方写入。
+func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	deviceID := r.Header.Get("X-BB-Device")
+	sigB64 := r.Header.Get("X-BB-Sig")
+	if deviceID == "" || sigB64 == "" {
+		writeErr(w, http.StatusUnauthorized, "device auth required")
+		return
+	}
+	dev, ok := s.St.DeviceByID(deviceID)
+	if !ok || dev.Revoked {
+		writeErr(w, http.StatusUnauthorized, "unknown device")
+		return
+	}
+	pub, err := base64.StdEncoding.DecodeString(dev.PubKeyB64)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		writeErr(w, http.StatusUnauthorized, "bad key")
+		return
+	}
+
+	tmp, err := os.CreateTemp("", "bbcast-media-*")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "temp file failed")
+		return
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r.Body, maxDeviceMediaBytes+1))
+	_ = tmp.Close()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "read body failed")
+		return
+	}
+	if n > maxDeviceMediaBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "文件过大")
+		return
+	}
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), h.Sum(nil), sig) {
+		writeErr(w, http.StatusForbidden, "bad signature")
+		return
+	}
+
+	q := r.URL.Query()
+	name := strings.TrimSpace(q.Get("name"))
+	if len([]rune(name)) > 200 {
+		name = string([]rune(name)[:200])
+	}
+	source := q.Get("source")
+	switch source {
+	case "gallery", "files":
+	default:
+		source = "camera"
+	}
+	f, err := os.Open(tmpName)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "open temp failed")
+		return
+	}
+	defer f.Close()
+	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), f, maxDeviceMediaBytes)
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": item.ID, "name": item.Name, "kind": item.Kind, "size": item.Size,
+		"url": "/api/media/file/" + item.ID,
+	})
+}
+
+// handleFileUpload 浏览器上传文件到设备当前目录（base64 经设备中继写入）。
+func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Path   string `json:"path"`
+		Name   string `json:"name"`
+		Base64 string `json:"base64"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxBrowserUpload*4/3+1<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" || strings.ContainsAny(req.Name, "/\\") {
+		writeErr(w, http.StatusUnprocessableEntity, "文件名无效")
+		return
+	}
+	if req.Base64 == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "文件为空")
+		return
+	}
+	if len(req.Base64) > maxBrowserUpload*4/3+4 {
+		writeErr(w, http.StatusRequestEntityTooLarge, "文件超过 10MB")
+		return
+	}
+	s.relayData(w, r, sess, "files_write", map[string]any{
+		"dir": req.Path, "name": req.Name, "base64": req.Base64,
+	}, 60000)
+}
+
+func (s *Server) handleSMSSend(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Number string `json:"number"`
+		Body   string `json:"body"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Number = strings.TrimSpace(req.Number)
+	if req.Number == "" || len(req.Number) > 32 || strings.TrimSpace(req.Body) == "" || len([]rune(req.Body)) > 500 {
+		writeErr(w, http.StatusUnprocessableEntity, "号码或内容无效")
+		return
+	}
+	s.relayData(w, r, sess, "sms_send", map[string]any{"number": req.Number, "body": req.Body}, 20000)
+}
+
+func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		On  bool `json:"on"`
+		Fps int  `json:"fps"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
+	op := "camera_preview_stop"
+	if req.On {
+		op = "camera_preview_start"
+	}
+	s.relayData(w, r, sess, op, map[string]any{"fps": req.Fps}, 15000)
+}
+
+func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	op := "camera_record_stop"
+	if req.Action == "start" {
+		op = "camera_record_start"
+	}
+	s.relayData(w, r, sess, op, map[string]any{}, 60000)
+}

@@ -81,8 +81,9 @@ function startLive() {
   if (window.__hadFrame) { els.canvas.hidden = false; els.placeholder.hidden = true; }
   else { els.placeholder.hidden = false; els.placeholder.textContent = t('live_connecting'); }
   $('#liveInfo').textContent = ('VideoDecoder' in window) ? t('live_connecting') : t('live_unsupported');
-  startWebRtc();
+  // 先让设备开挖采集管线，再发起 RTC 协商，避免 hello 早于 screen_start 被设备忽略
   sendScreen('start');
+  startWebRtc();
   burstKeyframes(2000);
   clearTimeout(window.__nh);
   window.__nh = setTimeout(() => {
@@ -173,8 +174,12 @@ ws = createSocket({
   onOpen(c) {
     state.online = true;
     renderStatus();
-    c.send(JSON.stringify({ type: 'rtc', data: { kind: 'hello' } }));
-    if (state.livePlaying) sendScreen('start');
+    // 只有实时画面开启时才发起 RTC 协商；否则会给设备发无意义的 hello，
+    // 触发设备重复启动已占用的 MediaProjection（诊断日志刷屏）。
+    if (state.livePlaying) {
+      c.send(JSON.stringify({ type: 'rtc', data: { kind: 'hello' } }));
+      sendScreen('start');
+    }
   },
   onClose() { state.online = false; renderStatus(); },
   onMessage,

@@ -1,29 +1,54 @@
-// 相机页：远程触发设备拍照，展示并允许下载当前照片
-import { $ } from '../core/dom.js';
-import { postData, imageUrl } from '../core/remote.js';
-import { initI18n, t } from '../core/i18n.js';
+// 相机页：设备相机实时预览（WS 帧）、拍照/录像并保存到服务端媒体库、浏览与删除。
+import { $, fmtTime, fmtSize } from '../core/dom.js';
+import { getData, postData, imageUrl } from '../core/remote.js';
+import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
+import { createSocket } from '../features/ws.js';
+import { openMedia } from '../components/media.js';
 
 mountNav('camera');
 
+const state = { preview: false, recording: false, items: [] };
 const msg = s => { const el = $('#camMsg'); if (el) el.textContent = s; };
 
-async function shoot() {
-  const btn = $('#camShot');
+// 相机预览帧经现有浏览器 WS 通道下发（设备 -> 服务端 -> 本页）
+const sock = createSocket({
+  onMessage(m) {
+    if (m && m.type === 'camera_frame' && m.data && m.data.jpegBase64) {
+      const img = $('#camPreview');
+      if (!img) return;
+      img.src = imageUrl(m.data.jpegBase64, 'image/jpeg');
+      img.classList.remove('d-none');
+      $('#camEmpty').classList.add('d-none');
+    }
+  },
+});
+
+function updateButtons() {
+  $('#camPreviewBtn').textContent = t(state.preview ? 'camera_preview_off' : 'camera_preview_on');
+  $('#camPreviewBtn').classList.toggle('btn-outline-primary', !state.preview);
+  $('#camPreviewBtn').classList.toggle('btn-outline-secondary', state.preview);
+  $('#camRec').textContent = t(state.recording ? 'camera_record_stop' : 'camera_record_start');
+  $('#camRec').classList.toggle('btn-danger', !state.recording);
+  $('#camRec').classList.toggle('btn-outline-danger', state.recording);
+}
+
+async function togglePreview() {
+  if (state.recording) { msg(t('camera_need_stop_record')); return; }
+  const btn = $('#camPreviewBtn');
   btn.disabled = true;
-  msg(t('camera_capturing'));
   try {
-    const d = await postData('/api/camera/photo', {});
-    if (!d.image) throw new Error(t('need_perm'));
-    const img = $('#camImg');
-    img.src = imageUrl(d.image);
-    img.classList.remove('d-none');
-    $('#camEmpty').classList.add('d-none');
-    const a = $('#camSave');
-    a.href = img.src;
-    a.download = 'camera-' + Date.now() + '.jpg';
-    a.classList.remove('d-none');
-    msg(t('camera_ok'));
+    const on = !state.preview;
+    await postData('/api/camera/preview', { on, fps: 4 });
+    state.preview = on;
+    if (!on) {
+      $('#camPreview').classList.add('d-none');
+      $('#camEmpty').classList.remove('d-none');
+      msg('');
+    } else {
+      msg(t('camera_previewing'));
+    }
+    updateButtons();
   } catch (e) {
     msg(t('action_fail', e.message));
   } finally {
@@ -31,6 +56,130 @@ async function shoot() {
   }
 }
 
+async function shoot() {
+  if (state.recording) { msg(t('camera_need_stop_record')); return; }
+  const btn = $('#camShot');
+  btn.disabled = true;
+  msg(t('camera_capturing'));
+  try {
+    const d = await postData('/api/camera/photo', {});
+    // 设备拍照会先停预览，这里同步状态
+    if (state.preview) {
+      state.preview = false;
+      $('#camPreview').classList.add('d-none');
+      updateButtons();
+    }
+    msg(t('camera_ok'));
+    if (d && d.id) await loadMedia();
+  } catch (e) {
+    msg(t('action_fail', e.message));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function toggleRecord() {
+  const btn = $('#camRec');
+  btn.disabled = true;
+  try {
+    if (!state.recording) {
+      await postData('/api/camera/record', { action: 'start' });
+      state.recording = true;
+      state.preview = false;
+      $('#camPreview').classList.add('d-none');
+      $('#camEmpty').classList.remove('d-none');
+      msg(t('camera_recording'));
+    } else {
+      msg(t('loading'));
+      const d = await postData('/api/camera/record', { action: 'stop' });
+      state.recording = false;
+      msg(t('camera_record_ok'));
+      if (d && d.id) await loadMedia();
+    }
+    updateButtons();
+  } catch (e) {
+    msg(t('action_fail', e.message));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function tile(it) {
+  const col = document.createElement('div');
+  col.className = 'col-6 col-md-4 col-lg-3 col-xl-2';
+  const box = document.createElement('div');
+  box.className = 'cam-media-tile';
+  box.title = it.name || '';
+  if (it.kind === 'photo') {
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.src = '/api/media/file/' + encodeURIComponent(it.id);
+    img.alt = it.name || '';
+    box.appendChild(img);
+  } else {
+    const badge = document.createElement('span');
+    badge.className = 'badge text-bg-dark cam-badge';
+    badge.textContent = t('gallery_video');
+    const play = document.createElement('span');
+    play.className = 'display-6';
+    play.textContent = '▶';
+    box.append(badge, play);
+  }
+  const time = document.createElement('div');
+  time.className = 'cam-media-time';
+  time.textContent = fmtTime(it.createdAt ? new Date(it.createdAt).getTime() : 0) + ' · ' + fmtSize(it.size);
+  box.appendChild(time);
+
+  const del = document.createElement('button');
+  del.className = 'btn btn-sm btn-outline-danger cam-del';
+  del.type = 'button';
+  del.textContent = '×';
+  del.title = t('camera_delete');
+  del.onclick = e => { e.stopPropagation(); removeMedia(it); };
+  box.appendChild(del);
+
+  box.onclick = () => openMedia('/api/media/file/' + encodeURIComponent(it.id), it.kind === 'video' ? 'video' : 'image', it.name);
+  col.appendChild(box);
+  return col;
+}
+
+async function removeMedia(it) {
+  if (!confirm(t('camera_delete_confirm'))) return;
+  try {
+    await postData('/api/media/delete', { id: it.id });
+    await loadMedia();
+  } catch (e) {
+    msg(t('action_fail', e.message));
+  }
+}
+
+function renderMedia() {
+  const grid = $('#camMediaGrid');
+  if (!grid) return;
+  grid.replaceChildren();
+  $('#camMediaEmpty').classList.toggle('d-none', state.items.length > 0);
+  for (const it of state.items) grid.appendChild(tile(it));
+  $('#camCount').textContent = String(state.items.length);
+}
+
+async function loadMedia() {
+  try {
+    const d = await getData('/api/media', { source: 'camera' });
+    state.items = d.items || [];
+    renderMedia();
+  } catch (e) {
+    state.items = [];
+    renderMedia();
+    msg(t('load_fail', e.message));
+  }
+}
+
+$('#camPreviewBtn').onclick = togglePreview;
 $('#camShot').onclick = shoot;
+$('#camRec').onclick = toggleRecord;
+onLangChange(() => { updateButtons(); renderMedia(); });
+window.addEventListener('beforeunload', () => { if (state.preview) postData('/api/camera/preview', { on: false }).catch(() => {}); sock.close(); });
 
 await initI18n();
+updateButtons();
+await loadMedia();

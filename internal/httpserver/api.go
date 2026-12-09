@@ -720,6 +720,23 @@ func (s *Server) handleGalleryList(w http.ResponseWriter, r *http.Request, sess 
 	s.relayData(w, r, sess, "gallery_list", map[string]any{"limit": queryLimit(r, 24, 120)}, 20000)
 }
 
+// handleGalleryFetch 让设备把相册里的原图/原视频直传服务端媒体库，浏览器再用通用播放器播放。
+func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID    int64 `json:"id"`
+		Video bool  `json:"video"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.ID == 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "missing id")
+		return
+	}
+	s.relayData(w, r, sess, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video}, 180000)
+}
+
 func (s *Server) handleGalleryThumb(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -730,7 +747,8 @@ func (s *Server) handleGalleryThumb(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusUnprocessableEntity, "missing id")
 		return
 	}
-	s.relayData(w, r, sess, "gallery_thumb", map[string]any{"id": id, "max": 480}, 25000)
+	video := r.URL.Query().Get("video") == "1" || r.URL.Query().Get("video") == "true"
+	s.relayData(w, r, sess, "gallery_thumb", map[string]any{"id": id, "video": video, "max": 480}, 25000)
 }
 
 func (s *Server) handleCameraPhoto(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -738,7 +756,7 @@ func (s *Server) handleCameraPhoto(w http.ResponseWriter, r *http.Request, sess 
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	s.relayData(w, r, sess, "camera_photo", nil, 30000)
+	s.relayData(w, r, sess, "camera_photo", nil, 60000)
 }
 
 func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -765,12 +783,49 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request, sess
 	s.relayData(w, r, sess, "files_read", map[string]any{"path": path}, 30000)
 }
 
+// handleFileFetch 让设备把文件管理里的图片/视频直传服务端媒体库，供通用播放器预览。
+func (s *Server) handleFileFetch(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || strings.TrimSpace(req.Path) == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "missing path")
+		return
+	}
+	s.relayData(w, r, sess, "files_fetch", map[string]any{"path": req.Path}, 180000)
+}
+
 func (s *Server) handleAppsList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	s.relayData(w, r, sess, "apps_list", map[string]any{"limit": queryLimit(r, 200, 500)}, 20000)
+}
+
+// handleAppUninstall 尝试卸载设备应用：设备端先试静默（su/pm），失败回退系统卸载确认框。
+func (s *Server) handleAppUninstall(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Package string `json:"package"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Package = strings.TrimSpace(req.Package)
+	if req.Package == "" || len(req.Package) > 255 {
+		writeErr(w, http.StatusUnprocessableEntity, "invalid package")
+		return
+	}
+	s.relayData(w, r, sess, "app_uninstall", map[string]any{"package": req.Package}, 30000)
 }
 
 func (s *Server) handleAppOpen(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

@@ -11,7 +11,7 @@ import (
 
 // 每个页面路由都必须有对应的模板文件，避免新模块漏放模板后在线上 404。
 func TestPageRoutesHaveTemplates(t *testing.T) {
-	want := []string{"/camera", "/gallery", "/sms", "/calls", "/contacts", "/files", "/apps"}
+	want := []string{"/install", "/camera", "/gallery", "/sms", "/calls", "/contacts", "/files", "/apps"}
 	for _, p := range want {
 		file, ok := pageRoutes[p]
 		if !ok {

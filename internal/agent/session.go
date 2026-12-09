@@ -145,6 +145,10 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			// 设备音频帧（PCM16 base64），转发给浏览器 WebAudio 播放
 			msg := []byte(`{"type":"audio","data":` + string(m.Data) + `}`)
 			s.H.FanoutFrame(d.TenantID, d.ID, msg)
+		case "camera_frame":
+			// 相机预览帧（JPEG base64），转发给打开相机页的浏览器
+			msg := []byte(`{"type":"camera_frame","data":` + string(m.Data) + `}`)
+			s.H.FanoutFrame(d.TenantID, d.ID, msg)
 		case "location":
 			var loc struct {
 				Lat      float64 `json:"lat"`

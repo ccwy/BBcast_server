@@ -32,6 +32,10 @@ import org.webrtc.VideoTrack
 object WebRtcClient {
     @Volatile private var started = false
 
+    /** 屏幕共享授权已被 ScreenCaptureService 占用，WebRTC 无法再启动同一 MediaProjection：
+     *  首次失败后标记为不可用，后续 hello 直接忽略，避免诊断日志反复刷“已启动”异常。 */
+    @Volatile private var unavailable = false
+
     private var eglBase: EglBase? = null
     private var factory: PeerConnectionFactory? = null
     private var pc: PeerConnection? = null
@@ -133,11 +137,22 @@ object WebRtcClient {
     fun onSignal(ctx: Context, data: JSONObject) {
         when (data.optString("kind")) {
             "hello" -> {
-                // 浏览器声明支持 WebRTC：优先尝试建立 RTC 通道；若设备无法建立（如投影口被 WS 占用/无 UDP 通路），
-                // 浏览器侧会在超时后自动回退到 WS 中继，实时画面不受影响。
+                // 只有前端真正开启“实时画面”（screen_start）时才尝试 RTC；
+                // 否则浏览器每次连上 WS 发来的 hello 都会去重复启动已被占用的 MediaProjection。
+                if (!ScreenStreamer.streaming) {
+                    return
+                }
+                if (unavailable) return
                 val d = ScreenCaptureService.lastResultData()
                 if (d != null && ScreenCaptureService.running) {
-                    if (!started) startCapture(ctx, d) else reoffer()
+                    if (!started) {
+                        if (!startCapture(ctx, d)) {
+                            unavailable = true
+                            Diag.log("WebRTC 不可用（屏幕共享授权已被采集服务占用），继续使用 WS 中继")
+                        }
+                    } else {
+                        reoffer()
+                    }
                 } else {
                     Diag.log("收到 RTC hello，但屏幕共享未授权或无 resultData，保持 WS 视频")
                 }
@@ -188,6 +203,7 @@ object WebRtcClient {
     @Synchronized
     fun stop() {
         started = false
+        unavailable = false
         try { pc?.close() } catch (_: Exception) {}
         pc = null
         try { capturer?.stopCapture() } catch (_: Exception) {}

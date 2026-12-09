@@ -2,6 +2,13 @@
 const KEY = 'bbcast-lang';
 const browserLang = () => ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en');
 let lang = localStorage.getItem(KEY) || browserLang();
+
+// 语言同时写入 Cookie：页面导航由服务端读取 Cookie 直接渲染目标语言，
+// 不再出现“先中文、等 JS 加载完再变英文”的闪烁。
+function syncLangCookie(l) {
+  try { document.cookie = 'bbcast-lang=' + l + '; path=/; max-age=31536000; SameSite=Lax'; } catch (_) {}
+}
+syncLangCookie(lang);
 let scope = 'console';
 const dict = {};
 const listeners = [];
@@ -38,6 +45,7 @@ export function applyI18n() {
 export async function setLang(l) {
   lang = l === 'en' ? 'en' : 'zh';
   localStorage.setItem(KEY, lang);
+  syncLangCookie(lang);
   await initI18n(scope);
 }
 

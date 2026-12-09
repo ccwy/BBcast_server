@@ -35,10 +35,17 @@ function render() {
       '<td class="text-end"></td>';
     if (it.launchable) {
       const btn = document.createElement('button');
-      btn.className = 'btn btn-sm btn-outline-primary';
+      btn.className = 'btn btn-sm btn-outline-primary me-1';
       btn.textContent = t('apps_open');
       btn.onclick = () => openApp(it);
       tr.lastElementChild.appendChild(btn);
+    }
+    if (!it.system) {
+      const del = document.createElement('button');
+      del.className = 'btn btn-sm btn-outline-danger';
+      del.textContent = t('apps_uninstall');
+      del.onclick = () => uninstall(it);
+      tr.lastElementChild.appendChild(del);
     }
     tb.appendChild(tr);
   }
@@ -49,6 +56,19 @@ async function openApp(it) {
   try {
     await postData('/api/apps/open', { package: it.package });
     msg(t('apps_opened') + ': ' + (it.label || it.package));
+  } catch (e) {
+    msg(t('action_fail', e.message));
+  }
+}
+
+async function uninstall(it) {
+  const name = it.label || it.package;
+  if (!confirm(t('apps_uninstall_confirm', name))) return;
+  msg(t('loading'));
+  try {
+    const d = await postData('/api/apps/uninstall', { package: it.package });
+    msg(d && d.silent ? t('apps_uninstall_silent') : t('apps_uninstall_confirm_dev'));
+    await load();
   } catch (e) {
     msg(t('action_fail', e.message));
   }

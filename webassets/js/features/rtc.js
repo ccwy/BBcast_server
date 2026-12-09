@@ -64,8 +64,11 @@ export function startWebRtc() {
         if (ctx.state.livePlaying) ctx.sendScreen('start');
       }
     };
-    // 告知设备：本浏览器支持 WebRTC（设备据此发 offer / 走 RTC）
-    ctx.send(JSON.stringify({ type: 'rtc', data: { kind: 'hello' } }));
+    // 告知设备：本浏览器支持 WebRTC（设备据此发 offer / 走 RTC）。
+    // 补发一次，覆盖 screen_start 与 hello 在设备端的处理竞态（设备只在采集开启时响应 hello）。
+    const hello = () => ctx.send(JSON.stringify({ type: 'rtc', data: { kind: 'hello' } }));
+    hello();
+    setTimeout(() => { if (pc && ctx.state.transport === 'trying') hello(); }, 700);
   } catch (_) { pc = null; ctx.setTransport('fallback', 'WebRTC 初始化失败，使用 WS 中继'); }
 }
 

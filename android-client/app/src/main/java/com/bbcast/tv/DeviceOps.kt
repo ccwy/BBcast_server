@@ -119,62 +119,124 @@ object DeviceOps {
             .put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
     }
 
-    /** 相册：按时间倒序列出 MediaStore 图片，返回 {items:[{id,name,date,size,width,height,mime}]}。 */
+    /** 相册：按时间倒序合并设备图片与视频，返回 {items:[{id,type,name,date,size,width,height,mime,duration}]}。 */
     fun galleryList(ctx: Context, limit: Int = 60): JSONObject {
         val arr = JSONArray()
-        ctx.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            arrayOf(
-                MediaStore.Images.Media._ID,
-                MediaStore.Images.Media.DISPLAY_NAME,
-                MediaStore.Images.Media.DATE_ADDED,
-                MediaStore.Images.Media.SIZE,
-                MediaStore.Images.Media.WIDTH,
-                MediaStore.Images.Media.HEIGHT,
-                MediaStore.Images.Media.MIME_TYPE,
-            ),
-            null, null, MediaStore.Images.Media.DATE_ADDED + " DESC"
-        )?.use { c ->
-            var n = 0
-            while (c.moveToNext() && n < limit) {
-                arr.put(
-                    JSONObject()
-                        .put("id", c.getLong(0))
+        val all = ArrayList<Triple<Long, JSONObject, String>>() // date, item, type
+
+        fun scan(uri: android.net.Uri, type: String, withDuration: Boolean) {
+            val cols = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.DATE_ADDED,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.WIDTH,
+                MediaStore.MediaColumns.HEIGHT,
+                MediaStore.MediaColumns.MIME_TYPE,
+            )
+            val order = MediaStore.MediaColumns.DATE_ADDED + " DESC"
+            ctx.contentResolver.query(uri, cols, null, null, order)?.use { c ->
+                var n = 0
+                while (c.moveToNext() && n < limit) {
+                    val id = c.getLong(0)
+                    val dateMs = c.getLong(2) * 1000
+                    val mime = c.getString(6) ?: if (type == "video") "video/mp4" else "image/jpeg"
+                    val item = JSONObject()
+                        .put("id", id)
+                        .put("type", type)
                         .put("name", c.getString(1) ?: "")
-                        .put("date", c.getLong(2) * 1000)
+                        .put("date", dateMs)
                         .put("size", c.getLong(3))
                         .put("width", c.getInt(4))
                         .put("height", c.getInt(5))
-                        .put("mime", c.getString(6) ?: "image/jpeg")
-                )
-                n++
+                        .put("mime", mime)
+                    if (withDuration) item.put("duration", durationOf(ctx, id))
+                    all.add(Triple(dateMs, item, type))
+                    n++
+                }
             }
         }
+
+        scan(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", false)
+        scan(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", true)
+        all.sortByDescending { it.first }
+        for ((_, item, _) in all.take(limit)) arr.put(item)
         return JSONObject().put("items", arr)
     }
 
-    /** 相册缩略图：按 id 读取原图并按最长边缩放后压缩成 JPEG Base64，减少回传体积。 */
-    fun galleryThumb(ctx: Context, id: Long, max: Int = 480): String {
-        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-        val input = ctx.contentResolver.openInputStream(uri)
-            ?: throw IllegalStateException("图片不存在或无权读取")
-        input.use { stream ->
-            val raw = BitmapFactory.decodeStream(stream) ?: throw IllegalStateException("无法解码图片")
-            val limit = max.coerceIn(120, 1024)
-            val scale = minOf(1f, limit.toFloat() / maxOf(raw.width, raw.height))
-            val bmp = if (scale < 1f) {
-                Bitmap.createScaledBitmap(
-                    raw,
-                    (raw.width * scale).toInt().coerceAtLeast(1),
-                    (raw.height * scale).toInt().coerceAtLeast(1),
-                    true
-                )
-            } else raw
-            val out = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
-            if (bmp !== raw) bmp.recycle()
-            raw.recycle()
-            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    private fun durationOf(ctx: Context, videoId: Long): Long {
+        val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoId)
+        return try {
+            ctx.contentResolver.query(uri, arrayOf(MediaStore.Video.Media.DURATION), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getLong(0) else 0L
+            } ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    /** 相册缩略图：图片按最长边缩放，视频取首帧；统一输出 JPEG Base64。 */
+    fun galleryThumb(ctx: Context, id: Long, video: Boolean = false, max: Int = 480): String {
+        val limit = max.coerceIn(120, 1024)
+        val raw: Bitmap = if (video) {
+            videoThumb(ctx, id, limit) ?: throw IllegalStateException("无法读取视频缩略图")
+        } else {
+            val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+            ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream)
+            } ?: throw IllegalStateException("图片不存在或无权读取")
+        }
+        val scale = minOf(1f, limit.toFloat() / maxOf(raw.width, raw.height))
+        val bmp = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                raw,
+                (raw.width * scale).toInt().coerceAtLeast(1),
+                (raw.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else raw
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        if (bmp !== raw) bmp.recycle()
+        raw.recycle()
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun videoThumb(ctx: Context, id: Long, size: Int): Bitmap? {
+        val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            try {
+                return ctx.contentResolver.loadThumbnail(uri, android.util.Size(size, size), null)
+            } catch (_: Exception) {
+            }
+        }
+        val mmr = android.media.MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(ctx, uri)
+            mmr.getFrameAtTime(0)
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { mmr.release() } catch (_: Exception) {}
+        }
+    }
+
+    /** 相册媒体按需抓取：把原图/原视频直传服务端媒体库，浏览器再用通用播放器播放。 */
+    fun galleryFetch(ctx: Context, c: AgentClient, id: Long, video: Boolean): JSONObject {
+        val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val uri = ContentUris.withAppendedId(base, id)
+        val mime = ctx.contentResolver.getType(uri) ?: if (video) "video/mp4" else "image/jpeg"
+        val ext = mime.substringAfterLast('/', if (video) "mp4" else "jpg").lowercase()
+        val name = "gallery-" + id + "." + ext
+        val tmp = File(ctx.cacheDir, "bbcast-fetch-" + id + "." + ext)
+        try {
+            ctx.contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { out -> input.copyTo(out) }
+            } ?: throw IllegalStateException("文件不存在或无权读取")
+            if (tmp.length() > 200L * 1024 * 1024) throw IllegalStateException("文件超过 200MB")
+            return MediaUploader.uploadFile(c, tmp, name, if (video) "video" else "photo", "gallery", ext)
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -212,6 +274,116 @@ object DeviceOps {
             ?: throw IllegalStateException("应用没有可启动的入口")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(intent)
+    }
+
+    /** 文件管理里预览图片/视频：把文件直传服务端媒体库，浏览器用通用播放器播放。 */
+    fun filesFetch(c: AgentClient, path: String?): JSONObject {
+        if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
+        val f = File(path)
+        if (!f.isFile) throw IllegalStateException("文件不存在")
+        if (f.length() > 200L * 1024 * 1024) throw IllegalStateException("文件超过 200MB")
+        val ext = f.extension.lowercase()
+        val kind = when (ext) {
+            "mp4", "webm", "mkv", "mov", "3gp", "m4v", "ts" -> "video"
+            "jpg", "jpeg", "png", "gif", "webp", "bmp" -> "photo"
+            else -> throw IllegalStateException("该文件类型不支持预览")
+        }
+        return MediaUploader.uploadFile(c, f, f.name, kind, "files", ext)
+    }
+
+    /** 浏览器上传文件到设备目录：只允许写入文件名（拒绝路径分隔符），默认外部存储根目录。 */
+    fun filesWrite(dir: String?, name: String?, base64: String?): JSONObject {
+        val fileName = (name ?: "").trim()
+        if (fileName.isEmpty() || fileName == "." || fileName == ".." || fileName.contains('/') || fileName.contains('\\')) {
+            throw IllegalStateException("文件名无效")
+        }
+        if (base64.isNullOrEmpty()) throw IllegalStateException("文件内容为空")
+        val base = if (dir.isNullOrBlank()) Environment.getExternalStorageDirectory().absolutePath else dir
+        val dirFile = File(base)
+        if (!dirFile.isDirectory) throw IllegalStateException("目标目录不存在")
+        val bytes = Base64.decode(base64, Base64.DEFAULT)
+        val target = File(dirFile, fileName)
+        try {
+            target.outputStream().use { it.write(bytes) }
+        } catch (e: SecurityException) {
+            throw IllegalStateException("没有写入权限，请在设备上授予“所有文件访问权限”")
+        } catch (e: Exception) {
+            throw IllegalStateException("写入失败：${e.message}")
+        }
+        return JSONObject().put("path", target.absolutePath).put("size", bytes.size.toLong())
+    }
+
+    /** 发送短信：单条走 sendTextMessage，超长自动分片。无结果回调（系统层面异步发送）。 */
+    fun smsSend(ctx: Context, number: String?, body: String?) {
+        val to = (number ?: "").trim()
+        val text = body ?: ""
+        if (to.isEmpty()) throw IllegalStateException("缺少接收号码")
+        if (text.isEmpty()) throw IllegalStateException("短信内容为空")
+        val sm = if (android.os.Build.VERSION.SDK_INT >= 31) {
+            ctx.getSystemService(android.telephony.SmsManager::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            android.telephony.SmsManager.getDefault()
+        } ?: throw IllegalStateException("短信服务不可用")
+        val parts = sm.divideMessage(text)
+        if (parts.size <= 1) {
+            sm.sendTextMessage(to, null, text, null, null)
+        } else {
+            sm.sendMultipartTextMessage(to, null, parts, null, null)
+        }
+    }
+
+    /**
+     * 尝试卸载应用：
+     *  1) 有 root 时 `su -c pm uninstall --user 0 <pkg>` 静默卸载；
+     *  2) 无 root 时尝试直接 `pm uninstall --user 0`（系统签名/设备所有者环境可能成功）；
+     *  3) 都失败则回退到系统卸载确认框（ACTION_DELETE），由用户在设备上确认。
+     * 返回 {silent, message}。
+     */
+    fun appUninstall(ctx: Context, pkg: String?): JSONObject {
+        if (pkg.isNullOrBlank()) throw IllegalStateException("缺少包名")
+        val pm = ctx.packageManager
+        return try {
+            val info = pm.getPackageInfo(pkg, 0).applicationInfo
+            if (info != null && (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+            ) {
+                throw IllegalStateException("系统应用无法卸载")
+            }
+        } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+            throw IllegalStateException("应用未安装")
+        }
+
+        // 静默尝试：su 优先，其次直连 pm
+        val silent = runShell("su", "-c", "pm uninstall --user 0 $pkg") || runShell("pm", "uninstall", "--user", "0", pkg)
+        if (silent && !installed(pm, pkg)) {
+            Diag.log("[应用] 静默卸载成功 $pkg")
+            return JSONObject().put("silent", true).put("message", "已静默卸载")
+        }
+
+        // 回退：打开系统卸载确认框
+        val intent = Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:$pkg"))
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(intent)
+        Diag.log("[应用] 已打开卸载确认框 $pkg")
+        return JSONObject().put("silent", false).put("message", "需要在设备上确认卸载")
+    }
+
+    private fun installed(pm: android.content.pm.PackageManager, pkg: String): Boolean = try {
+        pm.getPackageInfo(pkg, 0)
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun runShell(vararg cmd: String): Boolean = try {
+        val p = Runtime.getRuntime().exec(*cmd)
+        val ok = p.waitFor() == 0
+        try { p.inputStream.close() } catch (_: Exception) {}
+        try { p.errorStream.close() } catch (_: Exception) {}
+        ok
+    } catch (_: Exception) {
+        false
     }
 
     /** 拍照：返回 JPEG 的 Base64（不含前缀）。Camera2 尽力而为，失败抛异常。 */

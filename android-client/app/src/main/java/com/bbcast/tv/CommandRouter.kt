@@ -136,8 +136,31 @@ object CommandRouter {
                     true to JSONObject()
                 }
                 "camera_photo" -> {
+                    // 拍照与预览共用相机：先停预览，拍完上传服务端媒体库并返回媒体元数据。
+                    CameraStream.stopPreview()
                     val b64 = withContext(Dispatchers.IO) { DeviceOps.takePhoto(ctx) }
-                    true to JSONObject().put("image", b64)
+                    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    val name = "camera-" + System.currentTimeMillis() + ".jpg"
+                    val meta = withContext(Dispatchers.IO) {
+                        MediaUploader.upload(client, bytes, name, "photo", "camera", "jpg")
+                    }
+                    true to meta
+                }
+                "camera_preview_start" -> {
+                    CameraStream.startPreview(ctx, client, args.optInt("fps", 4))
+                    true to JSONObject().put("fps", args.optInt("fps", 4))
+                }
+                "camera_preview_stop" -> {
+                    CameraStream.stopPreview()
+                    true to JSONObject()
+                }
+                "camera_record_start" -> {
+                    CameraStream.startRecording(ctx)
+                    true to JSONObject()
+                }
+                "camera_record_stop" -> {
+                    val meta = withContext(Dispatchers.IO) { CameraStream.stopRecording(client) }
+                    true to meta
                 }
                 "sms_list" -> {
                     val arr = withContext(Dispatchers.IO) { DeviceOps.smsList(ctx, args.optInt("limit", 30)) }
@@ -159,15 +182,41 @@ object CommandRouter {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.fileRead(args.optString("path")) }
                     true to obj
                 }
+                "files_fetch" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.filesFetch(client, args.optString("path")) }
+                    true to obj
+                }
+                "files_write" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.filesWrite(args.optString("dir"), args.optString("name"), args.optString("base64"))
+                    }
+                    true to obj
+                }
                 "gallery_list" -> {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.galleryList(ctx, args.optInt("limit", 60)) }
                     true to obj
                 }
                 "gallery_thumb" -> {
                     val b64 = withContext(Dispatchers.IO) {
-                        DeviceOps.galleryThumb(ctx, args.optLong("id"), args.optInt("max", 480))
+                        DeviceOps.galleryThumb(ctx, args.optLong("id"), args.optBoolean("video", false), args.optInt("max", 480))
                     }
                     true to JSONObject().put("image", b64)
+                }
+                "gallery_fetch" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.galleryFetch(ctx, client, args.optLong("id"), args.optBoolean("video", false))
+                    }
+                    true to obj
+                }
+                "sms_send" -> {
+                    withContext(Dispatchers.IO) {
+                        DeviceOps.smsSend(ctx, args.optString("number"), args.optString("body"))
+                    }
+                    true to JSONObject().put("result", "ok")
+                }
+                "app_uninstall" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.appUninstall(ctx, args.optString("package")) }
+                    true to obj
                 }
                 "apps_list" -> {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.appsList(ctx, args.optInt("limit", 200)) }

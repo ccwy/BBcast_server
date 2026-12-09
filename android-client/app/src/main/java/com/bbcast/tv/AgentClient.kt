@@ -183,6 +183,16 @@ class AgentClient(
 
     fun sendRtc(data: JSONObject) { ws?.send(JSONObject().put("t","rtc").put("data",data).toString()) }
 
+    /** 相机预览帧（JPEG Base64），服务端原样转发给正在看相机页的浏览器 */
+    fun sendCameraFrame(jpegBase64: String) {
+        val data = JSONObject().put("jpegBase64", jpegBase64)
+        ws?.send(JSONObject().put("t", "camera_frame").put("data", data).toString())
+    }
+
+    /** 设备媒体直传需要的服务端地址与设备 ID */
+    fun serverBaseUrl(): String = baseUrlProvider().trimEnd('/')
+    fun deviceId(): String = deviceIdProvider()
+
     fun sign(bytes: ByteArray): ByteArray {
         val signer = Ed25519Signer()
         signer.init(true, privKey)

@@ -17,6 +17,7 @@ import (
 	"bbcast/server/internal/config"
 	"bbcast/server/internal/httpserver"
 	"bbcast/server/internal/hub"
+	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/store"
 	"bbcast/server/internal/webui"
@@ -74,13 +75,18 @@ func main() {
 		log.Fatalf("初始化制品目录失败: %v", err)
 	}
 
+	mediaStore, err := media.New(filepath.Join(cfg.DataDir, "media"))
+	if err != nil {
+		log.Fatalf("初始化媒体目录失败: %v", err)
+	}
+
 	authMgr := auth.NewManager(24 * time.Hour)
 	h := hub.New()
 	web := webui.New(cfg.WebAssets)
 	agentSrv := &agent.Server{St: st, H: h}
 
 	srv := &httpserver.Server{
-		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Web: web, Agent: agentSrv,
+		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Media: mediaStore, Web: web, Agent: agentSrv,
 	}
 
 	errCh := make(chan error, 1)

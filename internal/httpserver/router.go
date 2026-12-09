@@ -14,6 +14,7 @@ import (
 	"bbcast/server/internal/auth"
 	"bbcast/server/internal/config"
 	"bbcast/server/internal/hub"
+	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/store"
 	"bbcast/server/internal/webui"
@@ -26,6 +27,7 @@ type Server struct {
 	Auth  *auth.Manager
 	Pki   *pki.PKI
 	Art   *artifact.Store
+	Media *media.Store
 	Web   *webui.Server
 	Agent *agent.Server
 
@@ -47,7 +49,7 @@ const sessionCookie = "bbcast_sess"
 // 首页 / 单独映射到 live.html，其余模块一页一个模板。
 var pageRoutes = map[string]string{
 	"/location": "location.html",
-	"/upload":   "upload.html",
+	"/install":  "install.html",
 	"/devices":  "devices.html",
 	"/camera":   "camera.html",
 	"/gallery":  "gallery.html",
@@ -175,6 +177,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleSetup(w, r)
 	case path == "/api/enroll":
 		s.handleEnroll(w, r)
+	case path == "/api/media/device":
+		s.handleDeviceMediaUpload(w, r)
 	case path == "/agent":
 		s.Agent.Serve(w, r)
 	case strings.HasPrefix(path, "/dl/"):
@@ -244,10 +248,16 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleDeviceOp(w, r, sess)
 	case path == "/api/camera/photo":
 		s.handleCameraPhoto(w, r, sess)
+	case path == "/api/camera/preview":
+		s.handleCameraPreview(w, r, sess)
+	case path == "/api/camera/record":
+		s.handleCameraRecord(w, r, sess)
 	case path == "/api/gallery":
 		s.handleGalleryList(w, r, sess)
 	case path == "/api/gallery/thumb":
 		s.handleGalleryThumb(w, r, sess)
+	case path == "/api/gallery/fetch":
+		s.handleGalleryFetch(w, r, sess)
 	case path == "/api/sms":
 		s.handleSMSList(w, r, sess)
 	case path == "/api/calls":
@@ -258,10 +268,24 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleFilesList(w, r, sess)
 	case path == "/api/files/download":
 		s.handleFileDownload(w, r, sess)
+	case path == "/api/files/upload":
+		s.handleFileUpload(w, r, sess)
+	case path == "/api/files/fetch":
+		s.handleFileFetch(w, r, sess)
+	case path == "/api/sms/send":
+		s.handleSMSSend(w, r, sess)
 	case path == "/api/apps":
 		s.handleAppsList(w, r, sess)
 	case path == "/api/apps/open":
 		s.handleAppOpen(w, r, sess)
+	case path == "/api/apps/uninstall":
+		s.handleAppUninstall(w, r, sess)
+	case path == "/api/media":
+		s.handleMediaList(w, r, sess)
+	case strings.HasPrefix(path, "/api/media/file/"):
+		s.handleMediaFile(w, r, sess)
+	case path == "/api/media/delete":
+		s.handleMediaDelete(w, r, sess)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}

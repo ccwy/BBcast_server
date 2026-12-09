@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -52,5 +53,47 @@ func TestServePageNavMissingPage(t *testing.T) {
 	rec := httptest.NewRecorder()
 	if s.ServePageNav(rec, httptest.NewRequest("GET", "/missing", nil), "missing.html", "missing") {
 		t.Fatal("不存在的页面应返回 false")
+	}
+}
+
+// 英文页面必须由服务端直接输出英文，避免浏览器先看到中文再被 JS 替换。
+func TestLocalizeEnglish(t *testing.T) {
+	s := New("../../webassets")
+	page := `<html lang="zh-CN"><span data-i18n="tab_install">文件上传</span>` +
+		`<select data-i18n-title="select_device"></select>` +
+		`<input data-i18n-ph="apps_search" placeholder="搜索"></html>`
+	out := s.localize(page, "en", "console")
+	for _, want := range []string{"Install", "Select device", "Search app or package", `lang="en"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("英文渲染缺少 %q：%s", want, out)
+		}
+	}
+	if strings.Contains(out, "文件上传") {
+		t.Errorf("英文渲染残留中文：%s", out)
+	}
+}
+
+func TestLocalizeChineseKeepsText(t *testing.T) {
+	s := New("../../webassets")
+	page := `<span data-i18n="tab_install">安装软件</span>`
+	out := s.localize(page, "zh", "console")
+	if !strings.Contains(out, "安装软件") {
+		t.Fatalf("中文渲染异常：%s", out)
+	}
+}
+
+func TestLangFromRequest(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	if lang := langFromRequest(r); lang != "zh" {
+		t.Fatalf("want zh, got %s", lang)
+	}
+	r.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	if lang := langFromRequest(r); lang != "en" {
+		t.Fatalf("want en, got %s", lang)
+	}
+	r.AddCookie(&http.Cookie{Name: "bbcast-lang", Value: "en"})
+	if lang := langFromRequest(r); lang != "en" {
+		t.Fatalf("cookie should win, got %s", lang)
 	}
 }
