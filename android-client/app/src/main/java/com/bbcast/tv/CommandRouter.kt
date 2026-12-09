@@ -12,6 +12,9 @@ import org.json.JSONObject
  */
 object CommandRouter {
 
+    /** 音量拖动时请求很密集，诊断日志节流，避免刷掉其它运行日志 */
+    private var lastVolumeLogAt = 0L
+
     suspend fun handle(ctx: Context, client: AgentClient, op: String, args: JSONObject): Pair<Boolean, JSONObject> {
         return try {
             when (op) {
@@ -50,6 +53,7 @@ object CommandRouter {
                 "key" -> {
                     val key = Key.valueOf(args.getString("key"))
                     val result = withContext(Dispatchers.IO) { Keys.dispatch(ctx, key) }
+                    Diag.log("[按键] $key -> $result")
                     true to JSONObject().put("result", result)
                 }
                 "text_set" -> {
@@ -72,10 +76,12 @@ object CommandRouter {
                 "audio_start" -> {
                     val src = args.optString("source", "mic")
                     val status = AudioCapture.start(ctx, client, src)
+                    Diag.log("[音频] 开启（来源：$src）-> $status")
                     true to JSONObject().put("started", status == "ok").put("source", src).put("reason", status)
                 }
                 "audio_stop" -> {
                     AudioCapture.stop()
+                    Diag.log("[音频] 已关闭")
                     true to JSONObject()
                 }
                 "volume_set" -> {
@@ -86,6 +92,11 @@ object CommandRouter {
                     val target = Math.round(percent * max / 100.0).toInt()
                     am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0)
                     val now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100 / max
+                    val t = System.currentTimeMillis()
+                    if (t - lastVolumeLogAt >= 500) {
+                        lastVolumeLogAt = t
+                        Diag.log("[音量] 设为 $percent%，设备回报 $now%")
+                    }
                     true to JSONObject().put("volume", now)
                 }
                 "location_start" -> {
@@ -147,9 +158,13 @@ object CommandRouter {
                 else -> false to JSONObject().put("reason", "unknown op: $op")
             }
         } catch (e: KeyFailed) {
-            false to JSONObject().put("reason", e.msg.text(Lang.ctx(ctx, Lang.app(ctx))))
+            val reason = e.msg.text(Lang.ctx(ctx, Lang.app(ctx)))
+            Diag.log("[指令失败] $op：$reason")
+            false to JSONObject().put("reason", reason)
         } catch (e: Exception) {
-            false to JSONObject().put("reason", e.message ?: e.toString())
+            val reason = e.message ?: e.toString()
+            Diag.log("[指令失败] $op：$reason")
+            false to JSONObject().put("reason", reason)
         }
     }
 }

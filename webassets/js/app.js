@@ -689,7 +689,16 @@ document.querySelectorAll('#navBtns [data-key]').forEach(b => {
     if (!currentDeviceId) { alert(t('need_device')); return; }
     // 导航键（返回/主页/最近任务等）在设备端依赖无障碍服务注入
     if (permOk('accessibility') === false) { alert(t('live_need_a11y')); return; }
-    try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'key', key: b.dataset.key })); } catch (_) {}
+    if (ws && ws.readyState === 1) {
+      try {
+        ws.send(JSON.stringify({ type: 'key', key: b.dataset.key }));
+        appendDiag('[按键] ' + b.dataset.key + ' 已发送');
+      } catch (e) {
+        appendDiag('[按键] ' + b.dataset.key + ' 发送失败：' + (e && e.message ? e.message : '未知错误'));
+      }
+    } else {
+      appendDiag('[按键] ' + b.dataset.key + ' 未发送：实时通道未连接');
+    }
     b.classList.add('active'); setTimeout(() => b.classList.remove('active'), 150);
   };
 });
@@ -718,20 +727,20 @@ function audioReasonText(src, reason) {
   return reason ? ('开启失败：' + reason) : '开启失败';
 }
 async function audioStart() {
-  if (!state.livePlaying) { audioOn = false; setAudioUI(); setAudioHint('请先开启“实时画面”再开启声音'); return; }
+  if (!state.livePlaying) { audioOn = false; setAudioUI(); setAudioHint('请先开启“实时画面”再开启声音'); appendDiag('[音频] 未开启：需要先开启实时画面'); return; }
   const source = ($('#audioSource') && $('#audioSource').value) || 'internal';
   setAudioHint('');
   try {
     const r = await api('/api/audio/start', { method: 'POST', body: JSON.stringify({ source }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(function () { return {}; });
-    if (!r.ok) { audioOn = false; setAudioUI(); setAudioHint(j.reason || ('HTTP ' + r.status)); return; }
-    if (j.started) { audioOn = true; setAudioHint(''); }
-    else { audioOn = false; setAudioHint(audioReasonText(source, j.reason || '')); }
+    if (!r.ok) { audioOn = false; setAudioUI(); setAudioHint(j.reason || ('HTTP ' + r.status)); appendDiag('[音频] 开启失败：' + (j.reason || ('HTTP ' + r.status))); return; }
+    if (j.started) { audioOn = true; setAudioHint(''); appendDiag('[音频] 已开启（来源：' + source + '）'); }
+    else { audioOn = false; setAudioHint(audioReasonText(source, j.reason || '')); appendDiag('[音频] 开启失败：' + (j.reason || '未知原因')); }
     setAudioUI();
-  } catch (e) { audioOn = false; setAudioUI(); setAudioHint('网络错误'); }
+  } catch (e) { audioOn = false; setAudioUI(); setAudioHint('网络错误'); appendDiag('[音频] 开启失败：网络错误'); }
 }
 async function audioStop() {
-  try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}
+  try { await api('/api/audio/stop', { method: 'POST' }); appendDiag('[音频] 已关闭'); } catch (e) { appendDiag('[音频] 关闭失败：' + (e && e.message ? e.message : '网络错误')); }
   audioOn = false; setAudioUI(); setAudioHint('');
 }
 (function initAudioUI() {
@@ -1080,20 +1089,29 @@ function renderPerms(tv) {
   }
 }
 let __diagSig = '';
+// 前端本地诊断（音量/按键/音频等操作不产生设备日志，需要自己记），与设备日志合并显示。
+// 之前 appendDiag 直接往同一个 DOM 里追加，下一次设备状态刷新会把整块 textContent 覆盖掉，
+// 于是本地日志最多存活 2s —— 表现为“点了没日志”。
+let __localLogs = [];
 function renderDiag(tv) {
   const box = document.getElementById('liveDiagLog');
   if (!box) return;
   const logs = (tv && tv.logs) || [];
-  const sig = logs.length + '|' + (logs[logs.length - 1] || '');
+  const sig = logs.length + '|' + (logs[logs.length - 1] || '') + '|' + __localLogs.length;
   if (sig === __diagSig) return;
   __diagSig = sig;
-  box.textContent = logs.slice(-120).join('\n');
+  box.textContent = logs.slice(-120).concat(__localLogs).slice(-160).join('\n');
   box.scrollTop = box.scrollHeight;
 }
 function appendDiag(line) {
   const box = document.getElementById('liveDiagLog');
   if (!box) return;
-  box.textContent += (box.textContent ? '\n' : '') + line;
+  const d = new Date();
+  const stamp = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
+  const text = stamp + ' ' + line;
+  __localLogs.push(text);
+  if (__localLogs.length > 40) __localLogs.splice(0, __localLogs.length - 40);
+  box.textContent += (box.textContent ? '\n' : '') + text;
   box.scrollTop = box.scrollHeight;
 }
 function renderOps() {
@@ -1170,28 +1188,72 @@ function stopFpsTimer() {
 }
 // 右侧权限区仅展示权限状态（不含设备操作）
 
-// ================= 设备音量控制（开启实时画面时可用） =================
-let __volTimer = null, __volDragging = false;
+// ================= 音量控制（开启实时画面时可用） =================
+// 之前是纯 150ms 尾随防抖：连续拖动期间一个请求都不发，必须停手 150ms 才生效，
+// 加上每次请求都要等服务端阻塞等设备 ack，体感就是“拖了没反应、松手才动”。
+// 现在改为：首帧立即发送 + 120ms 合并 + 在途请求合并（保序不堆积）。
+let __volTimer = null, __volSendAt = 0, __volInFlight = false, __volQueued = null, __volPendingUntil = 0, __volLogAt = 0;
 function initVolumeUI() {
   const s = document.getElementById('volumeSlider');
   const lab = document.getElementById('volumeVal');
   if (!s) return;
   s.addEventListener('input', function () {
-    __volDragging = true;
+    const v = parseInt(s.value, 10);
     if (lab) lab.textContent = s.value;
+    if (Date.now() - __volSendAt > 120 && !__volInFlight) { sendVolume(v); return; }
+    __volQueued = v;
     clearTimeout(__volTimer);
-    __volTimer = setTimeout(function () { sendVolume(parseInt(s.value, 10)); __volDragging = false; }, 150);
+    __volTimer = setTimeout(function () {
+      __volTimer = null;
+      const q = __volQueued; __volQueued = null;
+      if (q != null) sendVolume(q);
+    }, 120);
   });
 }
 async function sendVolume(percent) {
   if (!currentDeviceId) return;
+  // 已有请求在途时只记录最新值，等它返回再发，避免并发 POST 乱序覆盖
+  if (__volInFlight) { __volQueued = percent; return; }
+  __volInFlight = true;
+  __volSendAt = Date.now();
+  // 发出后 1.5s 内忽略设备 2s 周期上报的旧音量，防止滑块被在途旧值弹回
+  __volPendingUntil = Date.now() + 1500;
   try {
-    await api('/api/device/op', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'volume_set', args: { percent: percent } }) });
-  } catch (_) {}
+    const r = await api('/api/device/op', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'volume_set', args: { percent: percent } }) });
+    const j = await r.json().catch(function () { return {}; });
+    if (j && j.ok) {
+      // 拖动时成功日志节流，避免刷屏；失败始终记录
+      if (Date.now() - __volLogAt > 500) {
+        __volLogAt = Date.now();
+        const got = j.data && typeof j.data.volume === 'number' ? '（设备回报 ' + j.data.volume + '%）' : '';
+        appendDiag('[音量] 已设为 ' + percent + '%' + got);
+      }
+    } else {
+      appendDiag('[音量] 设置 ' + percent + '% 失败：' + ((j && j.reason) || ('HTTP ' + r.status)));
+    }
+  } catch (e) {
+    appendDiag('[音量] 设置 ' + percent + '% 失败：' + (e && e.message ? e.message : '网络错误'));
+  } finally {
+    __volInFlight = false;
+    const q = __volQueued; __volQueued = null;
+    if (q != null) {
+      if (Date.now() - __volSendAt > 120) {
+        sendVolume(q);
+      } else {
+        __volQueued = q;
+        clearTimeout(__volTimer);
+        __volTimer = setTimeout(function () {
+          __volTimer = null;
+          const q2 = __volQueued; __volQueued = null;
+          if (q2 != null) sendVolume(q2);
+        }, 120);
+      }
+    }
+  }
 }
 function setVolumeFromState(v) {
   const s = document.getElementById('volumeSlider'); const lab = document.getElementById('volumeVal');
-  if (!s || __volDragging) return;
+  if (!s || __volInFlight || Date.now() < __volPendingUntil) return;
   if (typeof v === 'number' && !isNaN(v)) { s.value = v; if (lab) lab.textContent = v; }
 }
 if (document.readyState !== 'loading') initVolumeUI(); else document.addEventListener('DOMContentLoaded', initVolumeUI);
