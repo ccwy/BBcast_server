@@ -109,6 +109,7 @@ object CommandRouter {
                 "boot_autostart" -> {
                     // 远程开关开机自启：写 SharedPreferences，并立即上报一次状态让网页即时回显
                     val on = AutoStart.set(ctx, args.optBoolean("on", true))
+                    Diag.log("[设置] 开机自启 " + if (on) "已开启" else "已关闭")
                     withContext(Dispatchers.Default) { StatePublisher.publishNow(ctx, client) }
                     true to JSONObject().put("autoStart", on)
                 }

@@ -15,6 +15,12 @@ import kotlinx.coroutines.launch
 object StatePublisher {
     private var job: Job? = null
 
+    /** 上一次的权限快照：系统设置类权限没有统一广播，靠每 2s 对比发现是否刚被开启/关闭 */
+    private val lastPerms = HashMap<String, Boolean>()
+    private var permInit = false
+    /** 这些项由各自模块记录（采集服务/无障碍服务都有明确日志），这里跳过避免重复 */
+    private val permIgnored = setOf("screen", "screenshot", "accessibility", "boot", "app_list")
+
     fun start(ctx: Context, clientProvider: () -> AgentClient?, scope: CoroutineScope) {
         stop()
         job = scope.launch(Dispatchers.Default) {
@@ -30,6 +36,7 @@ object StatePublisher {
 
     private fun sendOnce(ctx: Context, client: AgentClient?) {
         try {
+            logPermChanges(ctx)
             val now = TvState.read(ctx)
             val j = now.json()
             // 附带客户端权限状态与诊断日志（供网页左侧诊断日志 / 右侧权限面板显示）
@@ -46,5 +53,22 @@ object StatePublisher {
     fun stop() {
         job?.cancel()
         job = null
+    }
+
+    /** 权限变化写入诊断日志（与网页「客户端权限」面板同一数据源） */
+    private fun logPermChanges(ctx: Context) {
+        val perms = Perms.list(ctx)
+        if (!permInit) {
+            for (p in perms) lastPerms[p.id] = p.granted
+            permInit = true
+            return
+        }
+        for (p in perms) {
+            val old = lastPerms[p.id]
+            if (old != null && old != p.granted && p.id !in permIgnored) {
+                Diag.log("[权限] ${p.name} " + if (p.granted) "已开启" else "已关闭")
+            }
+            lastPerms[p.id] = p.granted
+        }
     }
 }
