@@ -10,10 +10,13 @@ import android.hardware.Camera
 import android.media.CamcorderProfile
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.SystemClock
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -22,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 预览：Camera.startPreview + onPreviewFrame(NV21) → 按目标 fps 抽帧 → YUV 转 JPEG →
  *       通过 AgentClient.sendCameraFrame 走现有 WS 通道回传浏览器（复用实时画面的中继链路）。
  * 录像：MediaRecorder 直接录到 cache 目录的 MP4，停止时整段直传服务端媒体库并返回媒体元数据。
- * 拍照：沿用 CameraCapture(Camera2 单张)，所以拍照前必须先停预览，避免相机被占用。
+ * 拍照：同样走 Camera1（takePicture），与预览/录像互斥，拍完立即释放相机。
  */
 object CameraStream {
     @Volatile private var camera: Camera? = null
@@ -46,9 +49,7 @@ object CameraStream {
         if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException("设备未授予相机权限")
         }
-        val cam = try { Camera.open() } catch (e: Exception) {
-            throw IllegalStateException("打开相机失败：${e.message}")
-        }
+        val cam = openCamera()
         try {
             val params = cam.parameters
             val size = pickPreviewSize(params)
@@ -120,19 +121,14 @@ object CameraStream {
         if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException("设备未授予相机权限")
         }
-        val cam = try { Camera.open() } catch (e: Exception) {
-            throw IllegalStateException("打开相机失败：${e.message}")
-        }
-        val profile = try {
-            pickProfile()
-        } catch (e: Exception) {
-            try { cam.release() } catch (_: Exception) {}
-            throw IllegalStateException("设备不支持录像配置")
-        }
-        val file = File(ctx.cacheDir, "bbcast-" + System.currentTimeMillis() + ".mp4")
+        val cam = openCamera()
+        var stage = "读取录像配置"
         try {
+            val profile = pickProfile()
+            val file = File(ctx.cacheDir, "bbcast-" + System.currentTimeMillis() + ".mp4")
             var useAudio = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             var rec = newRecorder(ctx)
+            stage = "配置录像器"
             try {
                 setupRecorder(rec, cam, profile, file, useAudio)
             } catch (e: Exception) {
@@ -141,6 +137,7 @@ object CameraStream {
                 try { rec.release() } catch (_: Exception) {}
                 if (!useAudio) throw e
                 useAudio = false
+                stage = "配置纯视频录像"
                 rec = newRecorder(ctx)
                 setupRecorder(rec, cam, profile, file, false)
             }
@@ -152,7 +149,7 @@ object CameraStream {
         } catch (e: Exception) {
             try { cam.lock() } catch (_: Exception) {}
             try { cam.release() } catch (_: Exception) {}
-            throw IllegalStateException("开始录像失败：${e.message}")
+            throw IllegalStateException("开始录像失败（${stage}）：${describe(e)}")
         }
     }
 
@@ -214,6 +211,62 @@ object CameraStream {
     }
 
     fun isRecording(): Boolean = recorder != null
+
+    /**
+     * 拍照（Camera1）：与预览/录像共用同一套相机开关。拍照前先释放预览，拍完立即释放，
+     * 避免 Camera1 预览与 Camera2 拍照互相抢相机导致“只能成功一次”和照片上传失败。
+     */
+    @Synchronized
+    fun takePhoto(ctx: Context): ByteArray {
+        if (recorder != null) throw IllegalStateException("正在录像，请先停止录像")
+        if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            throw IllegalStateException("设备未授予相机权限")
+        }
+        stopPreview()
+        val cam = openCamera()
+        try {
+            val params = cam.parameters
+            val size = pickPreviewSize(params)
+            params.setPreviewFormat(ImageFormat.NV21)
+            params.setPreviewSize(size.first, size.second)
+            params.setPictureFormat(ImageFormat.JPEG)
+            cam.parameters = params
+            cam.startPreview()
+            val latch = CountDownLatch(1)
+            val out = arrayOfNulls<ByteArray>(1)
+            cam.takePicture(null, null, Camera.PictureCallback { data, _ ->
+                out[0] = data
+                latch.countDown()
+            })
+            if (!latch.await(15, TimeUnit.SECONDS)) throw IllegalStateException("拍照超时")
+            return out[0] ?: throw IllegalStateException("拍照失败：未返回图像")
+        } catch (e: Exception) {
+            throw IllegalStateException("拍照失败：${describe(e)}")
+        } finally {
+            try { cam.stopPreview() } catch (_: Exception) {}
+            try { cam.release() } catch (_: Exception) {}
+            Diag.log("[相机] 拍照完成，相机已释放")
+        }
+    }
+
+    /** 打开相机：刚释放后系统可能短暂报错（第二次预览/录像失败的主因），重试几次再放弃。 */
+    private fun openCamera(): Camera {
+        var last: Exception? = null
+        for (attempt in 1..6) {
+            try {
+                return Camera.open()
+            } catch (e: Exception) {
+                last = e
+                if (attempt < 6) SystemClock.sleep(400)
+            }
+        }
+        throw IllegalStateException("打开相机失败：${describe(last ?: Exception())}（已重试 6 次）")
+    }
+
+    private fun describe(e: Throwable): String {
+        val msg = e.message?.trim().orEmpty()
+        return if (msg.isEmpty()) e.javaClass.simpleName else "${e.javaClass.simpleName}: $msg"
+    }
 
     @Suppress("DEPRECATION")
     private fun newRecorder(ctx: Context): MediaRecorder =

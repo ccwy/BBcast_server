@@ -62,6 +62,8 @@ class AgentService : Service() {
             withContext(Dispatchers.Main) { connect() }
         }
         StatePublisher.start(this, { client }, scope)
+        // 安装真实结果（成功/失败）回写服务端，避免网页安装记录一直停在“排队中”
+        Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) }
         registerNetwork()
         restoreAccessibility()
     }

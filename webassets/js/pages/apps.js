@@ -37,41 +37,71 @@ function render() {
       const btn = document.createElement('button');
       btn.className = 'btn btn-sm btn-outline-primary me-1';
       btn.textContent = t('apps_open');
-      btn.onclick = () => openApp(it);
+      btn.onclick = () => openApp(it, btn);
       tr.lastElementChild.appendChild(btn);
     }
     if (!it.system) {
       const del = document.createElement('button');
       del.className = 'btn btn-sm btn-outline-danger';
       del.textContent = t('apps_uninstall');
-      del.onclick = () => uninstall(it);
+      del.onclick = () => uninstall(it, del);
       tr.lastElementChild.appendChild(del);
     }
     tb.appendChild(tr);
   }
 }
 
-async function openApp(it) {
+async function openApp(it, btn) {
+  const name = it.label || it.package;
+  if (btn) { btn.disabled = true; btn.textContent = t('apps_opening'); }
   msg(t('loading'));
   try {
     await postData('/api/apps/open', { package: it.package });
-    msg(t('apps_opened') + ': ' + (it.label || it.package));
+    msg(t('apps_opened') + ': ' + name);
+    if (btn) btn.textContent = t('apps_opened_btn');
   } catch (e) {
     msg(t('action_fail', e.message));
+    if (btn) btn.textContent = t('apps_open');
+  } finally {
+    if (btn) {
+      setTimeout(() => { btn.disabled = false; btn.textContent = t('apps_open'); }, 1500);
+    }
   }
 }
 
-async function uninstall(it) {
+async function uninstall(it, btn) {
   const name = it.label || it.package;
   if (!confirm(t('apps_uninstall_confirm', name))) return;
+  if (btn) { btn.disabled = true; btn.textContent = t('loading'); }
   msg(t('loading'));
   try {
     const d = await postData('/api/apps/uninstall', { package: it.package });
-    msg(d && d.silent ? t('apps_uninstall_silent') : t('apps_uninstall_confirm_dev'));
-    await load();
+    if (d && d.uninstalled) {
+      msg(t('apps_uninstalled'));
+      await load();
+    } else {
+      // 设备弹出系统卸载确认框，用户确认需要时间：轮询应用列表，直到包消失或超时
+      msg(t('apps_uninstall_confirm_dev'));
+      await pollUninstalled(it.package);
+    }
   } catch (e) {
     msg(t('action_fail', e.message));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = t('apps_uninstall'); }
   }
+}
+
+async function pollUninstalled(pkg) {
+  for (let i = 0; i < 6; i++) {
+    await new Promise(r => setTimeout(r, 1500));
+    try {
+      const d = await getData('/api/apps', { limit: $('#appsLimit').value });
+      items = d.items || [];
+      render();
+      if (!items.some(x => x.package === pkg)) { msg(t('apps_uninstalled')); return; }
+    } catch (_) {}
+  }
+  msg(t('apps_uninstall_confirm_dev'));
 }
 
 async function load() {

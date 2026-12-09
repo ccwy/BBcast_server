@@ -49,6 +49,10 @@ object Perms {
     fun screenshotGranted(ctx: Context): Boolean =
         (Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility) && Build.VERSION.SDK_INT >= 30
 
+    /** 通讯录：读取与写入都需要（新增/删除联系人才可用） */
+    fun contactsGranted(ctx: Context): Boolean =
+        granted(ctx, Manifest.permission.READ_CONTACTS) && granted(ctx, Manifest.permission.WRITE_CONTACTS)
+
     fun list(ctx: Context): List<Item> = listOf(
         Item("camera", "相机", granted(ctx, Manifest.permission.CAMERA)),
         Item("microphone", "麦克风", granted(ctx, Manifest.permission.RECORD_AUDIO)),
@@ -56,7 +60,7 @@ object Perms {
         Item("sms_send", "短信发送", granted(ctx, Manifest.permission.SEND_SMS)),
         Item("call_log", "通话记录", granted(ctx, Manifest.permission.READ_CALL_LOG)),
         Item("call", "拨打电话", granted(ctx, Manifest.permission.CALL_PHONE)),
-        Item("contacts", "通讯录", granted(ctx, Manifest.permission.READ_CONTACTS)),
+        Item("contacts", "通讯录", contactsGranted(ctx)),
         Item("location", "定位", locationGranted(ctx)),
         Item("photos", "相册", photoGranted(ctx)),
         Item("storage", "文件存储", storageGranted(ctx)),
@@ -85,6 +89,7 @@ object Perms {
             Manifest.permission.READ_CALL_LOG,
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_CONTACTS,
+            Manifest.permission.WRITE_CONTACTS,
             Manifest.permission.READ_PHONE_STATE,
         )
         if (Build.VERSION.SDK_INT >= 33) {
@@ -117,6 +122,7 @@ object Perms {
         Manifest.permission.READ_CALL_LOG -> "通话记录"
         Manifest.permission.CALL_PHONE -> "拨打电话"
         Manifest.permission.READ_CONTACTS -> "通讯录"
+        Manifest.permission.WRITE_CONTACTS -> "通讯录写入"
         Manifest.permission.READ_PHONE_STATE -> "电话状态"
         Manifest.permission.READ_MEDIA_IMAGES -> "相册图片"
         Manifest.permission.READ_MEDIA_VIDEO -> "相册视频"

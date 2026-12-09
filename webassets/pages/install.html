@@ -25,7 +25,17 @@
       <span class="fw-semibold" data-i18n="install_records">安装记录</span>
       <button class="btn btn-sm btn-outline-secondary" id="clearPushes" data-i18n="clear">清除记录</button>
     </div>
-    <div id="pushList" class="list-group mt-2"></div>
+    <div class="table-responsive mt-2">
+      <table class="table table-sm table-hover align-middle">
+        <thead><tr>
+          <th data-i18n="install_file">文件名</th>
+          <th style="width:180px" data-i18n="install_time">安装时间</th>
+          <th style="width:170px" data-i18n="install_status">安装状态</th>
+          <th style="width:240px" class="text-end" data-i18n="col_actions">操作</th>
+        </tr></thead>
+        <tbody id="pushTbody"></tbody>
+      </table>
+    </div>
     <div class="text-danger small mt-2" id="upHint"></div>
   </section>
 </div>

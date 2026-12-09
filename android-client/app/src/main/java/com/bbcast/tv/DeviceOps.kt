@@ -1,6 +1,7 @@
 package com.bbcast.tv
 
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -88,6 +89,81 @@ object DeviceOps {
             }
         }
         return arr
+    }
+
+    /** 新增联系人：写入本地 RawContacts，再补姓名与手机号。需要 WRITE_CONTACTS 权限。 */
+    fun contactsAdd(ctx: Context, name: String?, number: String?): JSONObject {
+        val n = (name ?: "").trim()
+        val num = (number ?: "").trim()
+        if (n.isEmpty()) throw IllegalStateException("缺少联系人姓名")
+        if (num.isEmpty()) throw IllegalStateException("缺少联系人号码")
+        val resolver = ctx.contentResolver
+        val raw = resolver.insert(
+            ContactsContract.RawContacts.CONTENT_URI,
+            ContentValues().apply {
+                put(ContactsContract.RawContacts.ACCOUNT_TYPE, null as String?)
+                put(ContactsContract.RawContacts.ACCOUNT_NAME, null as String?)
+            }
+        ) ?: throw IllegalStateException("创建联系人失败")
+        val rawId = ContentUris.parseId(raw)
+        try {
+            resolver.insert(ContactsContract.Data.CONTENT_URI, ContentValues().apply {
+                put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                put(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, n)
+            })
+            resolver.insert(ContactsContract.Data.CONTENT_URI, ContentValues().apply {
+                put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+                put(ContactsContract.CommonDataKinds.Phone.NUMBER, num)
+                put(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+            })
+        } catch (e: Exception) {
+            try { resolver.delete(raw, null, null) } catch (_: Exception) {}
+            throw IllegalStateException("写入联系人失败：${e.message}")
+        }
+        Diag.log("[通讯录] 已添加 $n $num")
+        return JSONObject().put("result", "ok")
+    }
+
+    /** 删除联系人：按姓名/号码定位联系人后删除对应 RawContacts。需要 WRITE_CONTACTS 权限。 */
+    fun contactsDelete(ctx: Context, name: String?, number: String?): JSONObject {
+        val n = (name ?: "").trim()
+        val num = (number ?: "").trim()
+        if (n.isEmpty() && num.isEmpty()) throw IllegalStateException("缺少联系人信息")
+        val sel = StringBuilder()
+        val args = ArrayList<String>()
+        if (n.isNotEmpty()) {
+            sel.append(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME).append("=?")
+            args.add(n)
+        }
+        if (num.isNotEmpty()) {
+            if (sel.isNotEmpty()) sel.append(" AND ")
+            sel.append(ContactsContract.CommonDataKinds.Phone.NUMBER).append("=?")
+            args.add(num)
+        }
+        val ids = LinkedHashSet<Long>()
+        ctx.contentResolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            arrayOf(ContactsContract.CommonDataKinds.Phone.CONTACT_ID),
+            sel.toString(), args.toTypedArray(), null
+        )?.use { c ->
+            while (c.moveToNext()) ids.add(c.getLong(0))
+        }
+        if (ids.isEmpty()) throw IllegalStateException("未找到该联系人")
+        val rawUri = ContactsContract.RawContacts.CONTENT_URI.buildUpon()
+            .appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true")
+            .build()
+        var deleted = 0
+        for (id in ids) {
+            deleted += ctx.contentResolver.delete(
+                rawUri,
+                ContactsContract.RawContacts.CONTACT_ID + "=?",
+                arrayOf(id.toString()),
+            )
+        }
+        Diag.log("[通讯录] 已删除 ${ids.size} 个联系人（raw=${deleted}）")
+        return JSONObject().put("deleted", deleted)
     }
 
     /** 列出目录（默认外部存储根目录），返回 {path, items:[{name,dir,size,path}]} */
@@ -267,13 +343,15 @@ object DeviceOps {
         return JSONObject().put("items", arr)
     }
 
-    /** 启动应用：优先使用桌面入口 Intent。 */
-    fun appOpen(ctx: Context, pkg: String?) {
+    /** 启动应用：优先使用桌面入口 Intent，返回操作结果。 */
+    fun appOpen(ctx: Context, pkg: String?): JSONObject {
         if (pkg.isNullOrBlank()) throw IllegalStateException("缺少包名")
         val intent = ctx.packageManager.getLaunchIntentForPackage(pkg)
             ?: throw IllegalStateException("应用没有可启动的入口")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(intent)
+        Diag.log("[应用] 已启动 $pkg")
+        return JSONObject().put("result", "ok").put("package", pkg)
     }
 
     /** 文件管理里预览图片/视频：把文件直传服务端媒体库，浏览器用通用播放器播放。 */
@@ -291,8 +369,9 @@ object DeviceOps {
         return MediaUploader.uploadFile(c, f, f.name, kind, "files", ext)
     }
 
-    /** 浏览器上传文件到设备目录：只允许写入文件名（拒绝路径分隔符），默认外部存储根目录。 */
-    fun filesWrite(dir: String?, name: String?, base64: String?): JSONObject {
+    /** 浏览器上传文件到设备目录：只允许写入文件名（拒绝路径分隔符），默认外部存储根目录。
+     *  append=true 用于分片续写，首次写入时 append=false 会截断旧文件。 */
+    fun filesWrite(dir: String?, name: String?, base64: String?, append: Boolean = false): JSONObject {
         val fileName = (name ?: "").trim()
         if (fileName.isEmpty() || fileName == "." || fileName == ".." || fileName.contains('/') || fileName.contains('\\')) {
             throw IllegalStateException("文件名无效")
@@ -304,13 +383,13 @@ object DeviceOps {
         val bytes = Base64.decode(base64, Base64.DEFAULT)
         val target = File(dirFile, fileName)
         try {
-            target.outputStream().use { it.write(bytes) }
+            java.io.FileOutputStream(target, append).use { it.write(bytes) }
         } catch (e: SecurityException) {
             throw IllegalStateException("没有写入权限，请在设备上授予“所有文件访问权限”")
         } catch (e: Exception) {
             throw IllegalStateException("写入失败：${e.message}")
         }
-        return JSONObject().put("path", target.absolutePath).put("size", bytes.size.toLong())
+        return JSONObject().put("path", target.absolutePath).put("size", target.length())
     }
 
     /** 发送短信：单条走 sendTextMessage，超长自动分片。无结果回调（系统层面异步发送）。 */
@@ -337,8 +416,9 @@ object DeviceOps {
      * 尝试卸载应用：
      *  1) 有 root 时 `su -c pm uninstall --user 0 <pkg>` 静默卸载；
      *  2) 无 root 时尝试直接 `pm uninstall --user 0`（系统签名/设备所有者环境可能成功）；
-     *  3) 都失败则回退到系统卸载确认框（ACTION_DELETE），由用户在设备上确认。
-     * 返回 {silent, message}。
+     *  3) 都失败则回退到系统卸载确认框（ACTION_DELETE），由用户在设备上确认，
+     *     并轮询一段时间的包状态，尽量把真实卸载结果带回网页。
+     * 返回 {uninstalled, pending, silent, message}。
      */
     fun appUninstall(ctx: Context, pkg: String?): JSONObject {
         if (pkg.isNullOrBlank()) throw IllegalStateException("缺少包名")
@@ -358,15 +438,27 @@ object DeviceOps {
         val silent = runShell("su", "-c", "pm uninstall --user 0 $pkg") || runShell("pm", "uninstall", "--user", "0", pkg)
         if (silent && !installed(pm, pkg)) {
             Diag.log("[应用] 静默卸载成功 $pkg")
-            return JSONObject().put("silent", true).put("message", "已静默卸载")
+            return JSONObject().put("uninstalled", true).put("pending", false)
+                .put("silent", true).put("message", "已静默卸载")
         }
 
-        // 回退：打开系统卸载确认框
+        // 回退：打开系统卸载确认框，并在有限时间内轮询包是否真的消失
         val intent = Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:$pkg"))
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(intent)
-        Diag.log("[应用] 已打开卸载确认框 $pkg")
-        return JSONObject().put("silent", false).put("message", "需要在设备上确认卸载")
+        Diag.log("[应用] 已打开卸载确认框 $pkg，等待结果…")
+        val deadline = System.currentTimeMillis() + 6000
+        while (System.currentTimeMillis() < deadline) {
+            android.os.SystemClock.sleep(300)
+            if (!installed(pm, pkg)) {
+                Diag.log("[应用] 卸载完成 $pkg")
+                return JSONObject().put("uninstalled", true).put("pending", false)
+                    .put("silent", false).put("message", "已卸载")
+            }
+        }
+        Diag.log("[应用] 等待用户确认卸载 $pkg")
+        return JSONObject().put("uninstalled", false).put("pending", true)
+            .put("silent", false).put("message", "等待设备确认卸载")
     }
 
     private fun installed(pm: android.content.pm.PackageManager, pkg: String): Boolean = try {
@@ -385,7 +477,4 @@ object DeviceOps {
     } catch (_: Exception) {
         false
     }
-
-    /** 拍照：返回 JPEG 的 Base64（不含前缀）。Camera2 尽力而为，失败抛异常。 */
-    fun takePhoto(ctx: Context): String = CameraCapture.capture(ctx)
 }

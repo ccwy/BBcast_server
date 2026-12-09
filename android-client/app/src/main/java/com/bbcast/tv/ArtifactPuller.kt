@@ -75,14 +75,11 @@ object ArtifactPuller {
                     if (pushId.isNotEmpty()) {
                         client.sendPushStatus(pushId, "DOWNLOADED")
                     }
-                    // 阶段 3：开始安装
-                    if (pushId.isNotEmpty()) {
-                        client.sendPushStatus(pushId, "INSTALLING")
-                    }
-                    Pushes.acceptDownloaded(artifactId, name.ifEmpty { "update.apk" }, "server", tmp)
-                    // 阶段 4：安装已交付（实际安装结果由系统 PackageInstaller 异步回调决定）
-                    if (pushId.isNotEmpty()) {
-                        client.sendPushStatus(pushId, "INSTALLED")
+                    // 记录 id 与服务端推送 id 保持一致，安装阶段与真实结果由 Pushes 通过 reporter 回报
+                    try {
+                        Pushes.acceptDownloaded(pushId.ifEmpty { artifactId }, name.ifEmpty { "update.apk" }, "server", tmp)
+                    } finally {
+                        tmp.delete()
                     }
                 }
             } catch (e: Exception) {

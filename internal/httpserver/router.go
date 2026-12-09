@@ -264,6 +264,10 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleCallsList(w, r, sess)
 	case path == "/api/contacts":
 		s.handleContactsList(w, r, sess)
+	case path == "/api/contacts/add":
+		s.handleContactsAdd(w, r, sess)
+	case path == "/api/contacts/delete":
+		s.handleContactsDelete(w, r, sess)
 	case path == "/api/files":
 		s.handleFilesList(w, r, sess)
 	case path == "/api/files/download":

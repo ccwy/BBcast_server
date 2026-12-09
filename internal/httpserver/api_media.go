@@ -15,7 +15,8 @@ import (
 
 const (
 	maxDeviceMediaBytes = 200 << 20
-	maxBrowserUpload    = 10 << 20
+	// 浏览器上传按分片转发（前端每片 2MB），单片上限放宽到 64MB，整体文件大小不再限制
+	maxBrowserChunk = 64 << 20
 )
 
 var mediaContentTypes = map[string]string{
@@ -171,6 +172,7 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 }
 
 // handleFileUpload 浏览器上传文件到设备当前目录（base64 经设备中继写入）。
+// 支持分片：append=true 表示续写同一个文件；前端按 2MB 分片，因此不再限制单个文件大小。
 func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -180,8 +182,9 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 		Path   string `json:"path"`
 		Name   string `json:"name"`
 		Base64 string `json:"base64"`
+		Append bool   `json:"append"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxBrowserUpload*4/3+1<<20)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxBrowserChunk)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
@@ -194,12 +197,8 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusUnprocessableEntity, "文件为空")
 		return
 	}
-	if len(req.Base64) > maxBrowserUpload*4/3+4 {
-		writeErr(w, http.StatusRequestEntityTooLarge, "文件超过 10MB")
-		return
-	}
 	s.relayData(w, r, sess, "files_write", map[string]any{
-		"dir": req.Path, "name": req.Name, "base64": req.Base64,
+		"dir": req.Path, "name": req.Name, "base64": req.Base64, "append": req.Append,
 	}, 60000)
 }
 

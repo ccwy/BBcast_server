@@ -241,6 +241,7 @@ object Pushes {
             p.version = info.longVersionCode
             p.status = Status.WAITING
             p.note = Msg(R.string.push_waiting_install_queue)
+            report(p, "WAITING")
             commitNext()
             if (p.status == Status.FAILED) return p.note
         }
@@ -330,6 +331,7 @@ object Pushes {
                     installer.openSession(next.session).use { it.commit(pending.intentSender) }
                     next.status = Status.INSTALLING
                     next.note = Msg(R.string.push_waiting_confirm)
+                    report(next, "INSTALLING")
                     installing = next
                 } else {
                     Diag.log("系统无 CONFIRM_INSTALL 处理者，改走兼容安装入口：${next.name}")
@@ -366,6 +368,7 @@ object Pushes {
         }
         p.status = Status.INSTALLING
         p.note = Msg(R.string.push_waiting_confirm)
+        report(p, "INSTALLING")
         if (p.viewShownAt == 0L) p.beforeUpdate = installedUpdateTime(p.pkg) ?: -1L
         p.viewShownAt = SystemClock.elapsedRealtime()
         return try {
@@ -560,16 +563,25 @@ object Pushes {
     private fun installedSince(p: Push): Boolean =
         installedVersion(p.pkg) == p.version && (installedUpdateTime(p.pkg) ?: 0L) >= p.time - 2000
 
+    /** 安装结果回报给服务端（push_status），由 AgentService 注入；id 就是服务端推送记录 id。 */
+    @Volatile internal var reporter: ((id: String, status: String, reason: String?) -> Unit)? = null
+
+    private fun report(p: Push, status: String, reason: String? = null) {
+        try { reporter?.invoke(p.id, status, reason) } catch (_: Exception) {}
+    }
+
     private fun succeed(p: Push) {
         p.status = Status.INSTALLED
         p.note = NO_NOTE
         apkFile(p.id).delete()
+        report(p, "INSTALLED")
     }
 
     private fun fail(p: Push, reason: Msg) {
         p.status = Status.FAILED
         p.note = reason
         apkFile(p.id).delete()
+        report(p, "FAILED", Lang.log(reason))
     }
 
     /** 保存，并立即推给网页（进度百分比靠 2 秒一次的状态检查推送） */

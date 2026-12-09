@@ -1,11 +1,13 @@
-// 文件管理页：浏览设备目录、下载/预览文件、上传浏览器文件到当前目录（单文件上限 16MB）
+// 文件管理页：浏览设备目录、下载/预览文件、上传浏览器文件到当前目录（多文件、分片上传、进度条）
 import { $, esc, fmtSize } from '../core/dom.js';
 import { getData, postData } from '../core/remote.js';
+import { token } from '../core/auth.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia, mediaKind } from '../components/media.js';
 
-const UPLOAD_LIMIT = 10 * 1024 * 1024;
+// 分片上传：每片 2MB，整体文件大小不设上限；服务端逐片转发给设备追加写入
+const CHUNK = 2 * 1024 * 1024;
 
 mountNav('files');
 
@@ -116,6 +118,52 @@ async function preview(it, kind) {
   }
 }
 
+function readAsBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const s = String(r.result || '');
+      resolve(s.slice(s.indexOf(',') + 1));
+    };
+    r.onerror = () => reject(new Error('read failed'));
+    r.readAsDataURL(blob);
+  });
+}
+
+function postChunk(dir, name, base64, append, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/files/upload');
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    if (token()) xhr.setRequestHeader('X-BB-Token', token());
+    xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
+    xhr.onload = () => {
+      let j = null;
+      try { j = JSON.parse(xhr.responseText); } catch (_) {}
+      if (xhr.status >= 200 && xhr.status < 300 && j && j.ok !== false) resolve(j.data || {});
+      else reject(new Error((j && j.reason) || ('HTTP ' + xhr.status)));
+    };
+    xhr.onerror = () => reject(new Error('network error'));
+    xhr.send(JSON.stringify({ path: dir, name, base64, append }));
+  });
+}
+
+async function uploadOne(file, dir, onProgress) {
+  let offset = 0;
+  while (offset < file.size) {
+    const end = Math.min(offset + CHUNK, file.size);
+    const base64 = await readAsBase64(file.slice(offset, end));
+    const base = offset;
+    const chunkLen = end - offset;
+    await postChunk(dir, file.name, base64, base > 0, (loaded, total) => {
+      const part = total ? Math.min(loaded, total) / total : 1;
+      onProgress(base + part * chunkLen);
+    });
+    offset = end;
+    onProgress(offset);
+  }
+}
+
 function showUploadModal() {
   const mask = document.createElement('div');
   mask.className = 'bb-modal-mask';
@@ -132,16 +180,33 @@ function showUploadModal() {
   dirLabel.textContent = t('files_upload_to') + ': ' + (cur || '/');
   const input = document.createElement('input');
   input.type = 'file';
+  input.multiple = true;
   input.className = 'form-control';
-  const nameInput = document.createElement('input');
-  nameInput.type = 'text';
-  nameInput.className = 'form-control';
-  nameInput.placeholder = t('files_upload_filename');
-  input.onchange = () => { if (input.files && input.files[0]) nameInput.value = input.files[0].name; };
   const note = document.createElement('div');
   note.className = 'small text-secondary';
   note.textContent = t('files_upload_note');
-  body.append(dirLabel, input, nameInput, note);
+
+  const prog = document.createElement('div');
+  prog.className = 'mt-3';
+  prog.hidden = true;
+  const overall = document.createElement('div');
+  overall.className = 'd-flex align-items-center gap-2 mb-2';
+  const overallBar = document.createElement('div');
+  overallBar.className = 'progress flex-grow-1';
+  overallBar.style.height = '8px';
+  const overallFill = document.createElement('div');
+  overallFill.className = 'progress-bar';
+  overallFill.style.width = '0%';
+  overallBar.appendChild(overallFill);
+  const overallPct = document.createElement('span');
+  overallPct.className = 'small text-secondary text-nowrap';
+  overallPct.textContent = '0%';
+  overall.append(overallBar, overallPct);
+  const fileList = document.createElement('div');
+  fileList.className = 'small';
+  prog.append(overall, fileList);
+
+  body.append(dirLabel, input, note, prog);
 
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
@@ -153,36 +218,83 @@ function showUploadModal() {
   ok.textContent = t('files_upload');
   const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
 
+  let uploading = false;
   const doUpload = async () => {
-    const f = input.files && input.files[0];
-    if (!f) { msg(t('files_choose')); return; }
-    if (f.size > UPLOAD_LIMIT) { msg(t('files_upload_note')); return; }
-    const name = (nameInput.value || f.name || '').trim();
-    if (!name || name.includes('/') || name.includes('\\')) { msg(t('action_fail', 'bad name')); return; }
+    if (uploading) return;
+    const files = input.files ? [...input.files].filter(f => f.size > 0) : [];
+    if (!files.length) { msg(t('files_choose')); return; }
+    uploading = true;
     ok.disabled = true;
+    cancel.disabled = true;
+    input.disabled = true;
+    prog.hidden = false;
+    fileList.replaceChildren();
     msg(t('files_uploading'));
-    try {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(String(r.result || ''));
-        r.onerror = () => reject(new Error('read failed'));
-        r.readAsDataURL(f);
-      });
-      const b64 = dataUrl.split(',')[1] || '';
-      await postData('/api/files/upload', { path: cur, name, base64: b64 });
-      close();
-      msg(t('files_upload_ok'));
-      await load(cur);
-    } catch (e) {
-      msg(t('action_fail', e.message));
-    } finally {
-      ok.disabled = false;
+
+    const total = files.reduce((n, f) => n + f.size, 0) || 1;
+    const rows = new Map();
+    for (const f of files) {
+      const row = document.createElement('div');
+      row.className = 'd-flex align-items-center gap-2 mb-1';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'text-truncate';
+      nameEl.style.maxWidth = '45%';
+      nameEl.textContent = f.name;
+      const bar = document.createElement('div');
+      bar.className = 'progress flex-grow-1';
+      bar.style.height = '6px';
+      const fill = document.createElement('div');
+      fill.className = 'progress-bar';
+      fill.style.width = '0%';
+      bar.appendChild(fill);
+      const pct = document.createElement('span');
+      pct.className = 'text-secondary text-nowrap';
+      pct.textContent = '0%';
+      row.append(nameEl, bar, pct);
+      fileList.appendChild(row);
+      rows.set(f, { fill, pct, loaded: 0 });
     }
+    const refresh = () => {
+      let sum = 0;
+      for (const st of rows.values()) sum += st.loaded;
+      const p = Math.min(100, sum / total * 100);
+      overallFill.style.width = p.toFixed(1) + '%';
+      overallPct.textContent = p.toFixed(0) + '%';
+    };
+
+    for (const f of files) {
+      const st = rows.get(f);
+      try {
+        await uploadOne(f, cur, loaded => {
+          st.loaded = loaded;
+          const p = f.size ? Math.min(100, loaded / f.size * 100) : 100;
+          st.fill.style.width = p.toFixed(1) + '%';
+          st.pct.textContent = p.toFixed(0) + '%';
+          refresh();
+        });
+        st.loaded = f.size;
+        st.fill.style.width = '100%';
+        st.pct.textContent = '100%';
+        refresh();
+      } catch (e) {
+        st.pct.textContent = t('action_fail', e.message);
+        st.pct.className = 'text-danger text-nowrap';
+        uploading = false;
+        ok.disabled = false;
+        cancel.disabled = false;
+        input.disabled = false;
+        return;
+      }
+    }
+    uploading = false;
+    close();
+    msg(t('files_upload_ok'));
+    await load(cur);
   };
 
-  cancel.onclick = close;
+  cancel.onclick = () => { if (!uploading) close(); };
   ok.onclick = doUpload;
-  mask.onclick = e => { if (e.target === mask) close(); };
+  mask.onclick = e => { if (e.target === mask && !uploading) close(); };
   foot.append(cancel, ok);
   box.append(head, body, foot);
   mask.appendChild(box);

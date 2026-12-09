@@ -136,10 +136,8 @@ object CommandRouter {
                     true to JSONObject()
                 }
                 "camera_photo" -> {
-                    // 拍照与预览共用相机：先停预览，拍完上传服务端媒体库并返回媒体元数据。
-                    CameraStream.stopPreview()
-                    val b64 = withContext(Dispatchers.IO) { DeviceOps.takePhoto(ctx) }
-                    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    // 拍照与预览共用 Camera1：内部会先停预览并在拍完后释放相机，避免二次预览失败。
+                    val bytes = withContext(Dispatchers.IO) { CameraStream.takePhoto(ctx) }
                     val name = "camera-" + System.currentTimeMillis() + ".jpg"
                     val meta = withContext(Dispatchers.IO) {
                         MediaUploader.upload(client, bytes, name, "photo", "camera", "jpg")
@@ -174,6 +172,18 @@ object CommandRouter {
                     val arr = withContext(Dispatchers.IO) { DeviceOps.contactsList(ctx, args.optInt("limit", 50)) }
                     true to JSONObject().put("items", arr)
                 }
+                "contacts_add" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.contactsAdd(ctx, args.optString("name"), args.optString("number"))
+                    }
+                    true to obj
+                }
+                "contacts_delete" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.contactsDelete(ctx, args.optString("name"), args.optString("number"))
+                    }
+                    true to obj
+                }
                 "files_list" -> {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.filesList(ctx, args.optString("path", ""), args.optInt("limit", 100)) }
                     true to obj
@@ -188,7 +198,10 @@ object CommandRouter {
                 }
                 "files_write" -> {
                     val obj = withContext(Dispatchers.IO) {
-                        DeviceOps.filesWrite(args.optString("dir"), args.optString("name"), args.optString("base64"))
+                        DeviceOps.filesWrite(
+                            args.optString("dir"), args.optString("name"),
+                            args.optString("base64"), args.optBoolean("append", false),
+                        )
                     }
                     true to obj
                 }
@@ -223,8 +236,8 @@ object CommandRouter {
                     true to obj
                 }
                 "app_open" -> {
-                    withContext(Dispatchers.Main) { DeviceOps.appOpen(ctx, args.optString("package")) }
-                    true to JSONObject().put("result", "ok")
+                    val obj = withContext(Dispatchers.Main) { DeviceOps.appOpen(ctx, args.optString("package")) }
+                    true to obj
                 }
                 else -> false to JSONObject().put("reason", "unknown op: $op")
             }

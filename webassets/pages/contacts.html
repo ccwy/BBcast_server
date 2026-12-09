@@ -21,6 +21,7 @@
         <option value="200">200</option>
       </select>
       <button id="contactsRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+      <button id="contactsAdd" class="btn btn-sm btn-primary" data-i18n="contacts_add">添加联系人</button>
       <span id="contactsMsg" class="small text-danger"></span>
     </div>
     <div class="table-responsive">
@@ -28,6 +29,7 @@
         <thead><tr>
           <th data-i18n="contacts_name">姓名</th>
           <th data-i18n="contacts_number">号码</th>
+          <th style="width:110px" class="text-end" data-i18n="col_actions">操作</th>
         </tr></thead>
         <tbody id="contactsTbody"></tbody>
       </table>

@@ -189,6 +189,14 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				s.St.Audit("push.status", map[string]any{
 					"pushId": ps.PushID, "status": ps.Status, "deviceId": dev.ID,
 				})
+				// 推送状态变化后立刻刷新浏览器，避免安装记录一直显示“排队中”直到下一次状态上报
+				if dc, ok := s.H.Get(d.ID); ok {
+					if st := dc.State(); st != nil {
+						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, st); msg != nil {
+							s.H.FanoutState(d.TenantID, d.ID, msg)
+						}
+					}
+				}
 			}
 		}
 	}

@@ -1,12 +1,12 @@
-// 文件上传：拖拽/选择、队列与进度、上传记录、重推/取消/删除
-import { $, esc } from '../core/dom.js';
+// 文件上传：拖拽/选择、队列与进度、安装记录表格，支持重推/取消/删除
+import { $, esc, fmtTime } from '../core/dom.js';
 import { api, tokenQuery, forget } from '../core/auth.js';
 import { currentDeviceId, fetchDevices } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 
 let tv = null;
 const queue = [];      // { id, file }
-const progress = {};   // id -> percent
+const progress = {};   // id -> { pct, name }
 let current = null;    // { id, xhr }
 let inited = false;
 
@@ -14,10 +14,12 @@ export function applyPushState(m) { tv = m; renderPushes(); }
 export function resetPushes() { tv = null; renderPushes(); }
 
 const STATUS_KEY = {
-  PENDING: 'st_pending', CONFIRMING: 'st_pending', QUEUED: 'st_queued', UPLOADED: 'st_uploaded',
-  UPLOADING: 'st_uploading', DOWNLOADING: 'st_downloading', DOWNLOADED: 'st_downloaded',
-  INSTALLING: 'st_installing', INSTALLED: 'st_installed', FAILED: 'st_failed', CANCELED: 'st_canceled',
+  PENDING: 'st_pending', CONFIRMING: 'st_pending', QUEUED: 'st_queued', WAITING: 'st_waiting_install',
+  UPLOADED: 'st_uploaded', UPLOADING: 'st_uploading', DOWNLOADING: 'st_downloading',
+  DOWNLOADED: 'st_downloaded', INSTALLING: 'st_installing', INSTALLED: 'st_installed',
+  FAILED: 'st_failed', CANCELED: 'st_canceled',
 };
+const ACTIVE = new Set(['PENDING', 'CONFIRMING', 'QUEUED', 'UPLOADING']);
 
 export function initPush() {
   if (inited) return;
@@ -59,10 +61,12 @@ function pump() {
   const { id, file } = queue.shift();
   const xhr = new XMLHttpRequest();
   current = { id, xhr };
-  progress[id] = 0;
+  progress[id] = { pct: 0, name: file.name };
   const done = () => { delete progress[id]; current = null; renderPushes(); pump(); };
   xhr.open('POST', '/api/push/' + id + '?' + tokenQuery());
-  xhr.upload.onprogress = e => { if (e.total) { progress[id] = Math.floor(e.loaded / e.total * 100); renderPushes(); } };
+  xhr.upload.onprogress = e => {
+    if (e.total) { progress[id].pct = Math.floor(e.loaded / e.total * 100); renderPushes(); }
+  };
   xhr.onload = () => { if (xhr.status === 401) { forget(); location.replace('/login'); } done(); };
   xhr.onerror = xhr.onabort = done;
   xhr.send(file);
@@ -90,39 +94,57 @@ async function pushAction(id, action) {
 }
 
 function renderPushes() {
-  const list = $('#pushList');
-  if (!list) return;
+  const tb = $('#pushTbody');
+  if (!tb) return;
   const pushes = (tv && tv.pushes) || [];
-  $('#pushHead').hidden = !pushes.length && !Object.keys(progress).length;
-  list.replaceChildren();
-  // 本页正在上传（进度）
-  for (const id of Object.keys(progress)) {
-    const item = document.createElement('div');
-    item.className = 'list-group-item';
-    item.innerHTML = '<div class="push-row"><span class="nm">' + t('uploading', progress[id]) + '</span></div>' +
-      '<div class="bar"><i style="width:' + progress[id] + '%"></i></div>';
-    list.appendChild(item);
+  const uploading = Object.keys(progress);
+  $('#pushHead').hidden = !pushes.length && !uploading.length;
+  tb.replaceChildren();
+
+  // 本页正在上传（进度行）
+  for (const id of uploading) {
+    const st = progress[id];
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td class="text-truncate" style="max-width:320px">' + esc(st.name || id) + '</td>' +
+      '<td class="small text-secondary">-</td>' +
+      '<td><div class="d-flex align-items-center gap-2">' +
+        '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar" style="width:' + st.pct + '%"></div></div>' +
+        '<span class="small text-secondary">' + t('uploading', st.pct) + '</span>' +
+      '</div></td>' +
+      '<td class="text-end"><button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + id + '">' + t('act_cancel') + '</button></td>';
+    tb.appendChild(tr);
   }
+
   for (const p of pushes) {
     if (progress[p.id] !== undefined) continue;
-    const item = document.createElement('div');
-    item.className = 'list-group-item';
     const statusKey = STATUS_KEY[p.status] || 'st_pending';
     let statusTxt = t(statusKey);
     if (p.status === 'FAILED' && p.note) statusTxt += '：' + p.note;
-    const isDone = p.status === 'INSTALLED';
+    const badgeClass = p.status === 'FAILED' ? 'text-bg-danger'
+      : p.status === 'INSTALLED' ? 'text-bg-success'
+      : p.status === 'WAITING' || p.status === 'QUEUED' ? 'text-bg-warning'
+      : 'text-bg-secondary';
     const actions = [];
-    if (p.status === 'QUEUED' || p.status === 'UPLOADING') actions.push('<button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + p.id + '">' + t('act_cancel') + '</button>');
+    if (p.status === 'QUEUED' || p.status === 'UPLOADING') {
+      actions.push('<button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + p.id + '">' + t('act_cancel') + '</button>');
+    }
     if (p.action === 'OPEN') actions.push('<button class="btn btn-sm btn-primary" data-a="open" data-id="' + p.id + '">' + t('act_open') + '</button>');
     if (p.action === 'INSTALL') actions.push('<button class="btn btn-sm btn-primary" data-a="install" data-id="' + p.id + '">' + t('act_install') + '</button>');
-    if (p.artifactId && p.status !== 'PENDING' && p.status !== 'QUEUED' && p.status !== 'UPLOADING') actions.push('<button class="btn btn-sm btn-outline-secondary" data-a="retry" data-id="' + p.id + '">' + t('act_retry') + '</button>');
+    if (p.artifactId && !ACTIVE.has(p.status)) {
+      actions.push('<button class="btn btn-sm btn-outline-primary" data-a="retry" data-id="' + p.id + '">' + t('act_retry') + '</button>');
+    }
     actions.push('<button class="btn btn-sm btn-outline-danger" data-a="delete" data-id="' + p.id + '">' + t('act_del_rec') + '</button>');
-    item.innerHTML = '<div class="push-row"><span class="nm">' + esc(p.name || p.id) + '</span>' +
-      '<span class="badge ' + (p.status === 'FAILED' ? 'text-bg-danger' : isDone ? 'text-bg-success' : 'text-bg-secondary') + '">' + esc(statusTxt) + '</span>' +
-      '<span class="d-flex gap-1">' + actions.join('') + '</span></div>';
-    list.appendChild(item);
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td class="text-truncate" style="max-width:320px" title="' + esc(p.name || p.id) + '">' + esc(p.name || p.id) + '</td>' +
+      '<td class="small text-secondary text-nowrap">' + fmtTime(p.time) + '</td>' +
+      '<td><span class="badge ' + badgeClass + '">' + esc(statusTxt) + '</span></td>' +
+      '<td class="text-end"><span class="d-flex gap-1 justify-content-end">' + actions.join('') + '</span></td>';
+    tb.appendChild(tr);
   }
-  list.querySelectorAll('[data-a]').forEach(b => {
+
+  tb.querySelectorAll('[data-a]').forEach(b => {
     b.onclick = () => {
       const id = b.dataset.id;
       if (b.dataset.a === 'cancel') cancelUpload(id);

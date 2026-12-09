@@ -712,6 +712,52 @@ func (s *Server) handleContactsList(w http.ResponseWriter, r *http.Request, sess
 	s.relayData(w, r, sess, "contacts_list", map[string]any{"limit": queryLimit(r, 50, 500)}, 20000)
 }
 
+// handleContactsAdd 在设备通讯录中新增联系人（姓名 + 号码）。
+func (s *Server) handleContactsAdd(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Name   string `json:"name"`
+		Number string `json:"number"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.Number = strings.TrimSpace(req.Number)
+	if req.Name == "" || req.Number == "" || len([]rune(req.Name)) > 100 || len(req.Number) > 32 {
+		writeErr(w, http.StatusUnprocessableEntity, "姓名或号码无效")
+		return
+	}
+	s.relayData(w, r, sess, "contacts_add", map[string]any{"name": req.Name, "number": req.Number}, 20000)
+}
+
+// handleContactsDelete 按姓名/号码删除设备通讯录中的联系人。
+func (s *Server) handleContactsDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Name   string `json:"name"`
+		Number string `json:"number"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.Number = strings.TrimSpace(req.Number)
+	if req.Name == "" && req.Number == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "缺少联系人信息")
+		return
+	}
+	s.relayData(w, r, sess, "contacts_delete", map[string]any{"name": req.Name, "number": req.Number}, 20000)
+}
+
 func (s *Server) handleGalleryList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
