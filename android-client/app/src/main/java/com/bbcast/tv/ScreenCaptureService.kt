@@ -225,9 +225,13 @@ class ScreenCaptureService : Service() {
             // H.264 P 帧引用前一帧，发送端丢 P 帧会导致参考帧断裂（花屏/马赛克），只能等 IDR 恢复。
             setInteger(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2) // 每 2s 一个关键帧，降低关键帧编码开销；晚来的浏览器靠起播关键帧连发快速起播
-            // 重复帧间隔与目标帧率对齐：静止画面按目标 fps 重复编码即可，
-            // 避免静止时仍按 60fps 全速编码（此前 1s/60 导致编码 60fps、发送 24fps，约 60% 编码算力浪费）。
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, (1_000_000L / fps.coerceAtLeast(5)))
+            // 重复帧间隔固定 500ms（对齐 DD-Remote）：静止画面仅 2fps 保活重绘、闲置 CPU 近零；
+            // 动态画面按内容变化率全速出帧，受上方 KEY_MAX_FPS_TO_ENCODER=目标fps 硬性限流。
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 500_000L)
+        }
+        // 低延迟编码管线（API 30+）：降低编码端排队延迟，远控场景更跟手
+        if (Build.VERSION.SDK_INT >= 30) {
+            try { format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1) } catch (_: Exception) {}
         }
 
         val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
