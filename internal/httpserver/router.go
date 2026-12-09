@@ -147,6 +147,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handlePushSub(w, r, sess)
 	case path == "/api/enroll-codes":
 		s.handleEnrollCodes(w, r, sess)
+	case path == "/api/device/op":
+		s.handleDeviceOp(w, r, sess)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}

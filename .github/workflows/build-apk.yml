@@ -3,7 +3,7 @@ name: build-apk
 # 触发：push 到 feat/remote-touch 分支即出包；也可手动 workflow_dispatch 覆盖 domain/pubkey。
 on:
   push:
-    branches: [ feat/remote-touch, feat/remote-text-input ]
+    branches: [ feat/remote-touch, feat/remote-text-input, feat/live-panels-perms ]
   workflow_dispatch:
     inputs:
       server_domain:

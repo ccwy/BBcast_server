@@ -101,6 +101,26 @@ object CommandRouter {
                     Pushes.clear()
                     true to JSONObject()
                 }
+                "camera_photo" -> {
+                    val b64 = withContext(Dispatchers.IO) { DeviceOps.takePhoto(ctx) }
+                    true to JSONObject().put("image", b64)
+                }
+                "sms_list" -> {
+                    val arr = withContext(Dispatchers.IO) { DeviceOps.smsList(ctx, args.optInt("limit", 30)) }
+                    true to JSONObject().put("items", arr)
+                }
+                "calls_list" -> {
+                    val arr = withContext(Dispatchers.IO) { DeviceOps.callsList(ctx, args.optInt("limit", 30)) }
+                    true to JSONObject().put("items", arr)
+                }
+                "contacts_list" -> {
+                    val arr = withContext(Dispatchers.IO) { DeviceOps.contactsList(ctx, args.optInt("limit", 50)) }
+                    true to JSONObject().put("items", arr)
+                }
+                "files_list" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.filesList(ctx, args.optString("path", ""), args.optInt("limit", 100)) }
+                    true to obj
+                }
                 else -> false to JSONObject().put("reason", "unknown op: $op")
             }
         } catch (e: KeyFailed) {

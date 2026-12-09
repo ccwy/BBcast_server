@@ -30,6 +30,7 @@ const I18N = {
     live_frames: '已接收 {0} 帧', live_frames_dec: '已接收 {0} 帧 / 解码 {1} / 解码错误 {2}',
     live_unsupported: '当前浏览器不支持 H.264 解码（WebCodecs），请改用最新版 Chrome / Edge', fps: '帧率', need_device: '请先选择一台在线设备',
     xport: '传输通道', xport_idle: '未连接', xport_trying: 'RTC 协商中…', xport_rtc: 'RTC 直连 (P2P)', xport_ws: 'WS 中继', xport_fallback: 'RTC 不可用，已回退 WS', xport_detail: '通道详情',
+    cur_fps: '当前帧率', diag_log: '诊断日志', client_perms: '客户端权限', dev_ops: '设备操作', perm_granted: '已授权', perm_denied: '未授权', no_perm_data: '暂无权限数据（等待客户端上报）', op_camera: '拍照', op_sms: '短信', op_calls: '通话记录', op_contacts: '通讯录', op_files: '文件', op_running: '执行中…', op_req_fail: '失败：', op_empty: '无数据',
     remote_input: '输入', remote_input_ph: '先点按画面里的输入框，再在这里输入文字…',
     remote_send: '发送', remote_close: '收起', remote_sent: '已发送',
     remote_empty: '请输入内容', remote_fail: '发送失败：{0}',
@@ -60,6 +61,7 @@ const I18N = {
     live_frames: '{0} frames received', live_frames_dec: '{0} frames / {1} decoded / {2} decode errors',
     live_unsupported: 'This browser cannot decode H.264 (WebCodecs); please use the latest Chrome or Edge', fps: 'FPS', need_device: 'Select an online device first',
     xport: 'Transport', xport_idle: 'Idle', xport_trying: 'RTC negotiating…', xport_rtc: 'RTC (P2P direct)', xport_ws: 'WS relay', xport_fallback: 'RTC unavailable, fell back to WS', xport_detail: 'Channel detail',
+    cur_fps: 'FPS', diag_log: 'Diagnostics', client_perms: 'Client permissions', dev_ops: 'Device ops', perm_granted: 'Granted', perm_denied: 'Denied', no_perm_data: 'No permission data (waiting for client)', op_camera: 'Photo', op_sms: 'SMS', op_calls: 'Call log', op_contacts: 'Contacts', op_files: 'Files', op_running: 'Running…', op_req_fail: 'Failed: ', op_empty: 'No data',
     remote_input: 'Type', remote_input_ph: 'Tap the input field on the screen, then type here…',
     remote_send: 'Send', remote_close: 'Hide', remote_sent: 'Sent',
     remote_empty: 'Type something first', remote_fail: 'Send failed: {0}',
@@ -246,7 +248,7 @@ function connectWS() {
   ws.onopen = () => { state.online = true; renderStatus(); try { ws.send(JSON.stringify({ type: 'rtc', data: { kind: 'hello' } })); } catch (_) {} if (state.livePlaying) sendScreen('start'); }; /* send hello on open */
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
-    if (m.type === 'state') { tv = m; renderPushes(); }
+    if (m.type === 'state') { tv = m; renderPushes(); renderPerms(m); renderDiag(m); }
     else if (m.type === 'screen_frame') onScreenFrame(m.data);
     else if (m.type === 'screen_config') onScreenConfig(m.data);
     else if (m.type === 'audio') onAudioFrame(m.data);
@@ -347,6 +349,7 @@ function startLive() {
   if (!currentDeviceId) { alert(t('need_device')); return; }
   state.livePlaying = true; state.liveFrames = 0; vConfigured = false; vDecoded = 0; vErrors = 0;
   setTransport('idle', '');
+  startFpsTimer();
   try { vdec && vdec.reset(); } catch (_) {}
   placeholder.hidden = false; placeholder.textContent = t('live_loading');
   liveCanvas.hidden = true; liveImg.hidden = true;
@@ -367,6 +370,7 @@ function stopLive() {
   updateLiveToggle(false);
   $('#liveInfo').textContent = '';
   setTransport('idle', '');
+  stopFpsTimer();
 }
 $('#liveToggle').onclick = () => { state.livePlaying ? stopLive() : startLive(); };
 $('#fpsGroup').querySelectorAll('button').forEach(b => {
@@ -864,3 +868,120 @@ async function onRtc(data) {
     if (rtcPc && data.candidate) { try { await rtcPc.addIceCandidate(data.candidate); } catch (_) {} }
   }
 }
+
+// ================= 客户端权限 / 诊断日志 / 设备操作 =================
+const PERM_CN = { camera:'相机', sms:'短信', call_log:'通话记录', contacts:'通讯录', storage:'文件存储', record_audio:'录音', accessibility:'无障碍', screen:'屏幕采集' };
+const OP_DEFS = [
+  { op:'camera_photo', key:'op_camera' },
+  { op:'sms_list', key:'op_sms' },
+  { op:'calls_list', key:'op_calls' },
+  { op:'contacts_list', key:'op_contacts' },
+  { op:'files_list', key:'op_files' },
+];
+function renderPerms(tv) {
+  const box = document.getElementById('livePermList');
+  if (!box) return;
+  const perms = (tv && tv.perms) || [];
+  box.replaceChildren();
+  if (!perms.length) {
+    const d = document.createElement('div'); d.className = 'text-secondary small'; d.textContent = t('no_perm_data'); box.appendChild(d); return;
+  }
+  for (const p of perms) {
+    const row = document.createElement('div'); row.className = 'perm-item';
+    const name = document.createElement('span'); name.className = 'perm-name'; name.textContent = p.name || PERM_CN[p.id] || p.id;
+    const badge = document.createElement('span');
+    badge.className = 'badge ' + (p.granted ? 'text-bg-success' : 'text-bg-danger');
+    badge.textContent = p.granted ? t('perm_granted') : t('perm_denied');
+    row.appendChild(name); row.appendChild(badge); box.appendChild(row);
+  }
+}
+let __diagSig = '';
+function renderDiag(tv) {
+  const box = document.getElementById('liveDiagLog');
+  if (!box) return;
+  const logs = (tv && tv.logs) || [];
+  const sig = logs.length + '|' + (logs[logs.length - 1] || '');
+  if (sig === __diagSig) return;
+  __diagSig = sig;
+  box.textContent = logs.slice(-120).join('\n');
+  box.scrollTop = box.scrollHeight;
+}
+function appendDiag(line) {
+  const box = document.getElementById('liveDiagLog');
+  if (!box) return;
+  box.textContent += (box.textContent ? '\n' : '') + line;
+  box.scrollTop = box.scrollHeight;
+}
+function renderOps() {
+  const box = document.getElementById('liveOps');
+  if (!box) return;
+  box.replaceChildren();
+  for (const d of OP_DEFS) {
+    const b = document.createElement('button');
+    b.className = 'btn btn-sm btn-outline-light';
+    b.textContent = t(d.key);
+    b.onclick = () => doOp(d.op);
+    box.appendChild(b);
+  }
+}
+async function doOp(op) {
+  const out = document.getElementById('liveOpsResult');
+  if (!out) return;
+  if (!currentDeviceId) { out.textContent = t('need_device'); return; }
+  out.textContent = t('op_running');
+  try {
+    const r = await api('/api/device/op', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ op: op, args: {} }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) {
+      const reason = j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status);
+      out.textContent = t('op_req_fail') + reason;
+      appendDiag('[op] ' + op + ' -> ' + reason);
+      return;
+    }
+    renderOpResult(op, j.data || {});
+    appendDiag('[op] ' + op + ' ok');
+  } catch (e) { out.textContent = t('op_req_fail') + e.message; }
+}
+function renderOpResult(op, data) {
+  const out = document.getElementById('liveOpsResult');
+  if (!out) return;
+  out.replaceChildren();
+  data = data || {};
+  if (op === 'camera_photo') {
+    if (data.image) {
+      const img = document.createElement('img'); img.className = 'ops-photo'; img.src = 'data:image/jpeg;base64,' + data.image; out.appendChild(img);
+    } else out.textContent = t('op_empty');
+    return;
+  }
+  const items = data.items || [];
+  if (!items.length) { out.textContent = t('op_empty'); return; }
+  const ul = document.createElement('ul'); ul.className = 'ops-items';
+  for (const it of items.slice(0, 100)) {
+    const li = document.createElement('li'); li.textContent = opFmt(op, it); ul.appendChild(li);
+  }
+  out.appendChild(ul);
+}
+function opFmt(op, it) {
+  if (op === 'sms_list') return (it.address || '?') + '：' + (it.body || '');
+  if (op === 'calls_list') return (it.number || '?') + ' 类型' + it.type + ' ' + it.duration + 's';
+  if (op === 'contacts_list') return (it.name || '?') + ' ' + (it.number || '');
+  if (op === 'files_list') return (it.dir ? '[目录] ' : '[文件] ') + (it.name || '') + (it.dir ? '' : '  ' + fmtSize(it.size));
+  return JSON.stringify(it);
+}
+function fmtSize(n) { n = n || 0; if (n >= 1048576) return (n/1048576).toFixed(1)+'MB'; if (n >= 1024) return (n/1024).toFixed(0)+'KB'; return n+'B'; }
+let __fpsLast = 0, __fpsTimer = null;
+function startFpsTimer() {
+  stopFpsTimer();
+  __fpsLast = state.liveFrames;
+  __fpsTimer = setInterval(function () {
+    const el = document.getElementById('liveFpsNow');
+    const diff = state.liveFrames - __fpsLast;
+    __fpsLast = state.liveFrames;
+    if (el) el.textContent = state.livePlaying ? String(Math.max(0, diff)) : '0';
+  }, 1000);
+}
+function stopFpsTimer() {
+  if (__fpsTimer) { clearInterval(__fpsTimer); __fpsTimer = null; }
+  const el = document.getElementById('liveFpsNow'); if (el) el.textContent = '0';
+}
+if (document.readyState !== 'loading') renderOps(); else document.addEventListener('DOMContentLoaded', renderOps);

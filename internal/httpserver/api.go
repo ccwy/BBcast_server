@@ -604,3 +604,39 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 	}
 	writeJSON(w, http.StatusOK, out)
 }
+
+// handleDeviceOp 通用设备操作中继：把网页请求的 {op,args} 转发给设备执行并回传结果。
+// 用于「设备操作」面板：拍照 / 短信 / 通话记录 / 通讯录 / 文件列表等。
+func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Op   string         `json:"op"`
+		Args map[string]any `json:"args"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Op == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "bad request")
+		return
+	}
+	if req.Args == nil {
+		req.Args = map[string]any{}
+	}
+	res, code, reason := s.doRelay(r, sess, req.Op, req.Args, 20000)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
+		return
+	}
+	out := map[string]any{"ok": res.OK}
+	if len(res.Data) > 0 {
+		var d map[string]any
+		if json.Unmarshal(res.Data, &d) == nil {
+			out["data"] = d
+		}
+	}
+	if !res.OK && res.Reason != "" {
+		out["reason"] = res.Reason
+	}
+	writeJSON(w, http.StatusOK, out)
+}

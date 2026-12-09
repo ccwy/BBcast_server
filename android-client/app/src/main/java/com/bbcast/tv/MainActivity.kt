@@ -148,7 +148,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == MIC_REQ || requestCode == LOC_REQ) render()
+        if (requestCode == MIC_REQ || requestCode == LOC_REQ || requestCode == 2001) render()
     }
 
     private fun render() {
@@ -228,6 +228,19 @@ class MainActivity : Activity() {
         } else {
             permContainer.addView(permButton("✗ 定位：未授权（点击授权）", Color.parseColor("#FF9F0A")) {
                 requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), LOC_REQ)
+            })
+        }
+
+        // 敏感权限（相机 / 短信 / 通话记录 / 通讯录 / 文件存储）——本次新增
+        val sensitiveIds = setOf("camera", "sms", "call_log", "contacts", "storage")
+        val sensitive = Perms.list(this).filter { it.id in sensitiveIds }
+        for (p in sensitive) {
+            if (p.granted) permContainer.addView(permText("✓ " + p.name + "：已授权", Color.parseColor("#32D74B")))
+        }
+        val missing = sensitive.count { !it.granted }
+        if (missing > 0) {
+            permContainer.addView(permButton("✗ 敏感权限：缺 " + missing + " 项（点击授权 相机/短信/通话/通讯录/文件）", Color.parseColor("#FF9F0A")) {
+                Perms.requestAll(this)
             })
         }
     }

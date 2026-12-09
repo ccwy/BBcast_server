@@ -18,14 +18,14 @@ object StatePublisher {
     fun start(ctx: Context, clientProvider: () -> AgentClient?, scope: CoroutineScope) {
         stop()
         job = scope.launch(Dispatchers.Default) {
-            var last: TvState? = null
             while (isActive) {
                 try {
                     val now = TvState.read(ctx)
-                    if (last == null || now != last) {
-                        clientProvider()?.takeIf { it.isConnected() }?.sendState(now.json())
-                        last = now
-                    }
+                    val j = now.json()
+                    // 附带客户端权限状态与诊断日志（供网页左侧诊断日志 / 右侧权限面板显示）
+                    j.put("perms", Perms.statusJson(ctx))
+                    j.put("logs", org.json.JSONArray(Diag.recent().takeLast(120)))
+                    clientProvider()?.takeIf { it.isConnected() }?.sendState(j)
                 } catch (e: Exception) {
                     Diag.log("状态上报出错：$e")
                 }
