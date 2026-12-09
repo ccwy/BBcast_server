@@ -173,6 +173,7 @@ object CameraStream {
             Diag.log("[相机] 开始录像 ${profile.videoFrameWidth}x${profile.videoFrameHeight} -> ${file.name}")
             return true
         } catch (e: Exception) {
+            Diag.log("[相机] 开始录像失败（${stage}）：${describe(e)}")
             try { cam.lock() } catch (_: Exception) {}
             try { cam.release() } catch (_: Exception) {}
             throw IllegalStateException("开始录像失败（${stage}）：${describe(e)}")
@@ -257,6 +258,7 @@ object CameraStream {
             params.setPreviewFormat(ImageFormat.NV21)
             params.setPreviewSize(size.first, size.second)
             params.setPictureFormat(ImageFormat.JPEG)
+            params.setJpegQuality(85)
             cam.parameters = params
             try {
                 tex = SurfaceTexture(0)
@@ -272,8 +274,11 @@ object CameraStream {
                 latch.countDown()
             })
             if (!latch.await(15, TimeUnit.SECONDS)) throw IllegalStateException("拍照超时")
-            return out[0] ?: throw IllegalStateException("拍照失败：未返回图像")
+            val data = out[0] ?: throw IllegalStateException("拍照失败：未返回图像")
+            Diag.log("[相机] 拍照完成 ${data.size / 1024}KB")
+            return data
         } catch (e: Exception) {
+            Diag.log("[相机] 拍照失败：${describe(e)}")
             throw IllegalStateException("拍照失败：${describe(e)}")
         } finally {
             try { cam.stopPreview() } catch (_: Exception) {}

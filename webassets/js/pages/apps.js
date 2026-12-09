@@ -27,25 +27,28 @@ function render() {
   for (const it of rows) {
     const tr = document.createElement('tr');
     tr.innerHTML =
-      '<td>' + esc(it.label || '-') + '</td>' +
-      '<td class="small text-secondary text-break">' + esc(it.package || '') + '</td>' +
-      '<td class="small text-secondary">' + esc(it.version || '-') + '</td>' +
-      '<td><span class="badge ' + (it.system ? 'text-bg-secondary' : 'text-bg-info') + '">' +
+      '<td class="text-nowrap">' + esc(it.label || '-') + '</td>' +
+      '<td class="small text-secondary"><span class="cell-ellipsis" title="' + esc(it.package || '') + '">' + esc(it.package || '') + '</span></td>' +
+      '<td class="small text-secondary text-nowrap">' + esc(it.version || '-') + '</td>' +
+      '<td class="text-nowrap"><span class="badge ' + (it.system ? 'text-bg-secondary' : 'text-bg-info') + '">' +
         esc(it.system ? t('apps_system') : t('apps_user')) + '</span></td>' +
-      '<td class="text-end"></td>';
+      '<td class="text-end text-nowrap"></td>';
+    const acts = document.createElement('span');
+    acts.className = 'act-btns';
+    tr.lastElementChild.appendChild(acts);
     if (it.launchable) {
       const btn = document.createElement('button');
-      btn.className = 'btn btn-sm btn-outline-primary me-1';
+      btn.className = 'btn btn-sm btn-outline-primary';
       btn.textContent = t('apps_open');
       btn.onclick = () => openApp(it, btn);
-      tr.lastElementChild.appendChild(btn);
+      acts.appendChild(btn);
     }
     if (!it.system) {
       const del = document.createElement('button');
       del.className = 'btn btn-sm btn-outline-danger';
       del.textContent = t('apps_uninstall');
       del.onclick = () => uninstall(it, del);
-      tr.lastElementChild.appendChild(del);
+      acts.appendChild(del);
     }
     tb.appendChild(tr);
   }

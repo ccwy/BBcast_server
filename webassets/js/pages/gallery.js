@@ -48,6 +48,18 @@ function render() {
     box.className = 'd-flex align-items-center justify-content-center small text-secondary p-2 text-truncate w-100 h-100';
     box.textContent = it.name || '';
     card.appendChild(box);
+    const acts = document.createElement('div');
+    acts.className = 'cam-acts';
+    const dl = document.createElement('button');
+    dl.className = 'btn btn-sm btn-dark';
+    dl.textContent = t('download');
+    dl.onclick = e => { e.stopPropagation(); downloadItem(it); };
+    const del = document.createElement('button');
+    del.className = 'btn btn-sm btn-danger';
+    del.textContent = t('act_delete');
+    del.onclick = e => { e.stopPropagation(); deleteItem(it); };
+    acts.append(dl, del);
+    card.appendChild(acts);
     card.onclick = () => preview(it);
     col.appendChild(card);
     it._box = box;
@@ -94,6 +106,38 @@ async function preview(it) {
     }
     if (!b64) throw new Error(t('need_perm'));
     openMedia(imageUrl(b64, 'image/jpeg'), 'image', it.name);
+  } catch (e) {
+    $('#galMsg').textContent = friendlyError(e);
+  }
+}
+
+async function downloadItem(it) {
+  $('#galMsg').textContent = t('gallery_downloading');
+  try {
+    const d = await postData('/api/gallery/fetch', { id: it.id, video: it.type === 'video' });
+    if (!d || !d.id) throw new Error(t('need_perm'));
+    const a = document.createElement('a');
+    a.href = '/api/media/file/' + encodeURIComponent(d.id) + '?download=1';
+    a.download = it.name || d.name || 'media';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    $('#galMsg').textContent = '';
+  } catch (e) {
+    $('#galMsg').textContent = friendlyError(e);
+  }
+}
+
+async function deleteItem(it) {
+  if (!confirm(t('gallery_delete_confirm'))) return;
+  $('#galMsg').textContent = t('loading');
+  try {
+    await postData('/api/gallery/delete', { id: it.id, video: it.type === 'video' });
+    items = items.filter(x => x !== it);
+    render();
+    const photos = items.filter(x => x.type !== 'video').length;
+    $('#galCount').textContent = t('gallery_count', items.length) + (items.length ? ' · ' + photos + ' / ' + (items.length - photos) : '');
+    $('#galMsg').textContent = t('gallery_deleted');
   } catch (e) {
     $('#galMsg').textContent = friendlyError(e);
   }

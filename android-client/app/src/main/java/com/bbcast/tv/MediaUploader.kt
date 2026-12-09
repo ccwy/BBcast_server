@@ -55,10 +55,16 @@ object MediaUploader {
             .writeTimeout(180, TimeUnit.SECONDS)
             .readTimeout(180, TimeUnit.SECONDS)
             .build()
-        http.newCall(req).execute().use { resp ->
-            val txt = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IllegalStateException("上传媒体失败 HTTP ${resp.code}: $txt")
-            return JSONObject(txt)
+        try {
+            http.newCall(req).execute().use { resp ->
+                val txt = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("上传媒体失败 HTTP ${resp.code}: $txt")
+                Diag.log("[媒体] 已上传 $name（$source/$kind）")
+                return JSONObject(txt)
+            }
+        } catch (e: Exception) {
+            Diag.log("[媒体] 上传失败 $name（$source）：${e.message}")
+            throw e
         }
     }
 }

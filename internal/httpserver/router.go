@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -258,6 +259,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleGalleryThumb(w, r, sess)
 	case path == "/api/gallery/fetch":
 		s.handleGalleryFetch(w, r, sess)
+	case path == "/api/gallery/delete":
+		s.handleGalleryDelete(w, r, sess)
 	case path == "/api/sms":
 		s.handleSMSList(w, r, sess)
 	case path == "/api/calls":
@@ -276,6 +279,10 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleFileUpload(w, r, sess)
 	case path == "/api/files/fetch":
 		s.handleFileFetch(w, r, sess)
+	case path == "/api/files/rename":
+		s.handleFileRename(w, r, sess)
+	case path == "/api/files/delete":
+		s.handleFileDelete(w, r, sess)
 	case path == "/api/files/permission":
 		s.handleFilePermission(w, r, sess)
 	case path == "/api/sms/send":
@@ -342,29 +349,42 @@ func (s *Server) doRelay(r *http.Request, sess *auth.Session, op string, args an
 		return hub.Result{}, http.StatusNotFound, "no device"
 	}
 	if !s.H.IsOnline(id) {
+		log.Printf("[中继] op=%s device=%s 失败：设备离线", op, id)
 		return hub.Result{}, http.StatusConflict, "device offline"
 	}
+	start := time.Now()
 	res, err := s.H.Request(r.Context(), id, op, args, msDuration(timeoutMs))
 	if err != nil {
 		if errors.Is(err, hub.ErrTimeout) {
+			log.Printf("[中继] op=%s device=%s 超时 %s", op, id, time.Since(start).Round(time.Millisecond))
 			return hub.Result{}, http.StatusGatewayTimeout, "device timeout"
 		}
+		log.Printf("[中继] op=%s device=%s 失败：%v", op, id, err)
 		return hub.Result{}, http.StatusConflict, err.Error()
+	}
+	// gallery_thumb 调用频繁，避免刷屏
+	if op != "gallery_thumb" {
+		log.Printf("[中继] op=%s device=%s ok=%v 耗时=%s", op, id, res.OK, time.Since(start).Round(time.Millisecond))
 	}
 	return res, http.StatusOK, ""
 }
 
 func (s *Server) relayTo(r *http.Request, deviceID, op string, args any, timeoutMs int) (hub.Result, int, string) {
 	if !s.H.IsOnline(deviceID) {
+		log.Printf("[中继] op=%s device=%s 失败：设备离线", op, deviceID)
 		return hub.Result{}, http.StatusConflict, "device offline"
 	}
+	start := time.Now()
 	res, err := s.H.Request(r.Context(), deviceID, op, args, msDuration(timeoutMs))
 	if err != nil {
 		if errors.Is(err, hub.ErrTimeout) {
+			log.Printf("[中继] op=%s device=%s 超时 %s", op, deviceID, time.Since(start).Round(time.Millisecond))
 			return hub.Result{}, http.StatusGatewayTimeout, "device timeout"
 		}
+		log.Printf("[中继] op=%s device=%s 失败：%v", op, deviceID, err)
 		return hub.Result{}, http.StatusConflict, err.Error()
 	}
+	log.Printf("[中继] op=%s device=%s ok=%v 耗时=%s", op, deviceID, res.OK, time.Since(start).Round(time.Millisecond))
 	return res, http.StatusOK, ""
 }
 

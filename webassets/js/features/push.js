@@ -67,7 +67,18 @@ function pump() {
   xhr.upload.onprogress = e => {
     if (e.total) { progress[id].pct = Math.floor(e.loaded / e.total * 100); renderPushes(); }
   };
-  xhr.onload = () => { if (xhr.status === 401) { forget(); location.replace('/login'); } done(); };
+  xhr.onload = () => {
+    if (xhr.status === 401) { forget(); location.replace('/login'); return; }
+    if (xhr.status < 200 || xhr.status >= 300) {
+      let j = null;
+      try { j = JSON.parse(xhr.responseText); } catch (_) {}
+      const why = (j && (j.reason || j.message)) || ('HTTP ' + xhr.status);
+      $('#upHint').textContent = t('push_upload_fail') + '：' + why;
+      // 上传失败时把记录标记为失败，避免一直停留在“排队中”
+      api('/api/push/' + id + '/cancel', { method: 'POST' }).catch(() => {});
+    }
+    done();
+  };
   xhr.onerror = xhr.onabort = done;
   xhr.send(file);
   renderPushes();
@@ -106,13 +117,13 @@ function renderPushes() {
     const st = progress[id];
     const tr = document.createElement('tr');
     tr.innerHTML =
-      '<td class="text-truncate" style="max-width:320px">' + esc(st.name || id) + '</td>' +
-      '<td class="small text-secondary">-</td>' +
+      '<td class="cell-ellipsis" title="' + esc(st.name || id) + '">' + esc(st.name || id) + '</td>' +
+      '<td class="small text-secondary text-nowrap">-</td>' +
       '<td><div class="d-flex align-items-center gap-2">' +
         '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar" style="width:' + st.pct + '%"></div></div>' +
-        '<span class="small text-secondary">' + t('uploading', st.pct) + '</span>' +
+        '<span class="small text-secondary text-nowrap">' + t('uploading', st.pct) + '</span>' +
       '</div></td>' +
-      '<td class="text-end"><button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + id + '">' + t('act_cancel') + '</button></td>';
+      '<td class="text-end text-nowrap"><span class="act-btns"><button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + id + '">' + t('act_cancel') + '</button></span></td>';
     tb.appendChild(tr);
   }
 
@@ -137,10 +148,10 @@ function renderPushes() {
     actions.push('<button class="btn btn-sm btn-outline-danger" data-a="delete" data-id="' + p.id + '">' + t('act_del_rec') + '</button>');
     const tr = document.createElement('tr');
     tr.innerHTML =
-      '<td class="text-truncate" style="max-width:320px" title="' + esc(p.name || p.id) + '">' + esc(p.name || p.id) + '</td>' +
+      '<td class="cell-ellipsis" title="' + esc(p.name || p.id) + '">' + esc(p.name || p.id) + '</td>' +
       '<td class="small text-secondary text-nowrap">' + fmtTime(p.time) + '</td>' +
-      '<td><span class="badge ' + badgeClass + '">' + esc(statusTxt) + '</span></td>' +
-      '<td class="text-end"><span class="d-flex gap-1 justify-content-end">' + actions.join('') + '</span></td>';
+      '<td class="text-nowrap"><span class="badge ' + badgeClass + '">' + esc(statusTxt) + '</span></td>' +
+      '<td class="text-end text-nowrap"><span class="act-btns">' + actions.join('') + '</span></td>';
     tb.appendChild(tr);
   }
 

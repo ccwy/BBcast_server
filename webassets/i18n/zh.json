@@ -235,5 +235,14 @@
   "apps_uninstall_confirm": "确认卸载应用「{0}」？",
   "apps_uninstall_silent": "已静默卸载",
   "apps_uninstall_confirm_dev": "请在设备上确认卸载",
-  "apps_uninstall_system": "系统应用无法卸载"
+  "apps_uninstall_system": "系统应用无法卸载",
+  "files_rename": "重命名",
+  "files_rename_prompt": "请输入新的文件名",
+  "files_renamed": "已重命名",
+  "files_delete_confirm": "确认删除「{0}」？文件夹会连同内容一起删除。",
+  "files_deleted": "已删除",
+  "gallery_delete_confirm": "确认从设备相册删除该照片/视频？删除后无法恢复。",
+  "gallery_deleted": "已删除",
+  "gallery_downloading": "正在准备下载…",
+  "push_upload_fail": "上传失败"
 }

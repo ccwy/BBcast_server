@@ -70,7 +70,11 @@ func (s *Server) handleMediaFile(w http.ResponseWriter, r *http.Request, sess *a
 		ctype = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ctype)
-	w.Header().Set("Content-Disposition", "inline; filename=\""+strings.ReplaceAll(it.Name, "\"", "")+"\"")
+	disposition := "inline"
+	if r.URL.Query().Get("download") != "" {
+		disposition = "attachment"
+	}
+	w.Header().Set("Content-Disposition", disposition+"; filename=\""+strings.ReplaceAll(it.Name, "\"", "")+"\"")
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	http.ServeContent(w, r, it.Name, it.CreatedAt, f)
 }

@@ -257,7 +257,22 @@ object Pushes {
             list.add(0, p)
             changed()
         }
+        Diag.log("[推送] 已接收安装包 $name（${src.length() / 1024}KB），开始安装 push=$id")
         return receiveFile(id, "", src)
+    }
+
+    /** 服务重连或进程重启后，把本机仍处于进行中的状态补报给服务端，避免网页一直停在“排队中”。 */
+    @Synchronized
+    internal fun replayStatuses() {
+        for (p in list) {
+            when (p.status) {
+                Status.WAITING -> report(p, "WAITING")
+                Status.INSTALLING -> report(p, "INSTALLING")
+                Status.INSTALLED -> report(p, "INSTALLED")
+                Status.FAILED -> report(p, "FAILED", Lang.log(p.note))
+                else -> {}
+            }
+        }
     }
 
     private fun finish(p: Push, reason: Msg): Msg {
@@ -567,6 +582,7 @@ object Pushes {
     @Volatile internal var reporter: ((id: String, status: String, reason: String?) -> Unit)? = null
 
     private fun report(p: Push, status: String, reason: String? = null) {
+        Diag.log("[推送] ${p.name} -> $status" + if (reason.isNullOrBlank()) "" else "（$reason）")
         try { reporter?.invoke(p.id, status, reason) } catch (_: Exception) {}
     }
 

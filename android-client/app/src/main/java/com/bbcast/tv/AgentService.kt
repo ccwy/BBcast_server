@@ -133,6 +133,8 @@ class AgentService : Service() {
                     startError = null
                     connected = true
                     Diag.result("Agent", "已连接中心服务端")
+                    // 把本机仍进行中的安装状态补报给服务端，修复重连后网页一直显示“排队中”
+                    Pushes.replayStatuses()
                 }
 
                 override fun onCommand(op: String, args: JSONObject, reqId: String) {

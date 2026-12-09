@@ -352,9 +352,25 @@ object DeviceOps {
                 tmp.outputStream().use { out -> input.copyTo(out) }
             } ?: throw IllegalStateException("文件不存在或无权读取")
             if (tmp.length() > 200L * 1024 * 1024) throw IllegalStateException("文件超过 200MB")
+            Diag.log("[相册] 正在上传${if (video) "视频" else "照片"} id=$id（${tmp.length() / 1024}KB）")
             return MediaUploader.uploadFile(c, tmp, name, if (video) "video" else "photo", "gallery", ext)
         } finally {
             tmp.delete()
+        }
+    }
+
+    /** 删除相册媒体：直接调用 MediaStore 删除，失败时给出可操作的权限提示。 */
+    fun galleryDelete(ctx: Context, id: Long, video: Boolean): JSONObject {
+        requireMedia(ctx)
+        val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val uri = ContentUris.withAppendedId(base, id)
+        return try {
+            val n = ctx.contentResolver.delete(uri, null, null)
+            if (n <= 0) throw IllegalStateException("未删除任何内容（可能已被删除）")
+            Diag.log("[相册] 已删除 ${if (video) "视频" else "照片"} id=$id")
+            JSONObject().put("deleted", n)
+        } catch (e: SecurityException) {
+            throw IllegalStateException("设备未授予删除相册媒体的权限，请开启「文件存储」全部文件访问后重试")
         }
     }
 
@@ -409,7 +425,39 @@ object DeviceOps {
             "jpg", "jpeg", "png", "gif", "webp", "bmp" -> "photo"
             else -> throw IllegalStateException("该文件类型不支持预览")
         }
+        Diag.log("[文件] 正在上传预览 ${f.absolutePath}（${f.length() / 1024}KB）")
         return MediaUploader.uploadFile(c, f, f.name, kind, "files", ext)
+    }
+
+    /** 重命名文件/目录（仅同目录内改名）。 */
+    fun filesRename(ctx: Context, path: String?, newName: String?): JSONObject {
+        requireAllFiles(ctx)
+        if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
+        val name = (newName ?: "").trim()
+        if (name.isEmpty() || name == "." || name == ".." || name.contains('/') || name.contains('\\')) {
+            throw IllegalStateException("文件名无效")
+        }
+        val src = File(path)
+        if (!src.exists()) throw IllegalStateException("文件不存在")
+        val dst = File(src.parentFile ?: throw IllegalStateException("无法重命名根目录"), name)
+        if (dst.exists()) throw IllegalStateException("同名文件已存在")
+        if (!src.renameTo(dst)) throw IllegalStateException("重命名失败（无权限或文件被占用）")
+        Diag.log("[文件] 已重命名 ${src.absolutePath} -> $name")
+        return JSONObject().put("path", dst.absolutePath).put("name", name)
+    }
+
+    /** 删除文件/目录（目录递归删除），拒绝删除存储根目录。 */
+    fun filesDelete(ctx: Context, path: String?): JSONObject {
+        requireAllFiles(ctx)
+        if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
+        val f = File(path)
+        val root = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+        if (f.absolutePath.trimEnd('/') == root) throw IllegalStateException("不允许删除存储根目录")
+        if (!f.exists()) throw IllegalStateException("文件不存在")
+        val ok = if (f.isDirectory) f.deleteRecursively() else f.delete()
+        if (!ok) throw IllegalStateException("删除失败（无权限或文件被占用）")
+        Diag.log("[文件] 已删除 ${f.absolutePath}")
+        return JSONObject().put("deleted", true)
     }
 
     /** 浏览器上传文件到设备目录：只允许写入文件名（拒绝路径分隔符），默认外部存储根目录。
@@ -444,6 +492,7 @@ object DeviceOps {
             }
             throw IllegalStateException("写入失败：$msg")
         }
+        if (finish) Diag.log("[文件] 已写入 ${target.absolutePath}（${target.length()} 字节）")
         return JSONObject().put("path", target.absolutePath).put("size", target.length())
     }
 
@@ -502,7 +551,7 @@ object DeviceOps {
             }
             pendingUploads.remove(key)
         }
-        Diag.log("[文件] 已通过媒体库写入 $rel$name")
+        if (finish) Diag.log("[文件] 已通过媒体库写入完成 $rel$name（${bytes.size} 字节）")
         return JSONObject().put("path", "/storage/emulated/0/" + rel + name).put("size", bytes.size.toLong())
     }
 
@@ -552,6 +601,7 @@ object DeviceOps {
         } else {
             sm.sendMultipartTextMessage(to, null, parts, null, null)
         }
+        Diag.log("[短信] 已提交发送到 $to（${text.length} 字，${parts.size} 条）")
     }
 
     /**

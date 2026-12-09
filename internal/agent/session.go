@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 
@@ -88,6 +89,8 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	s.St.Audit("device.online", map[string]any{"deviceId": dev.ID})
 
 	d.Send(map[string]string{"t": "welcome"})
+	// 设备断线期间可能错过了安装包下发：上线后立即补偿重发，避免安装记录一直停在“排队中”
+	s.replayPendingPushes(d)
 	go s.pingLoop(d)
 
 	defer func() {
@@ -180,6 +183,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				json.Unmarshal(m.Data, &ps)
 			}
 			if ps.PushID != "" {
+				log.Printf("[推送] 设备回报 status=%s push=%s device=%s reason=%s", ps.Status, ps.PushID, dev.ID, ps.Reason)
 				s.St.UpdatePush(ps.PushID, func(p *store.PushRecord) {
 					p.Status = ps.Status
 					if ps.Reason != "" {
@@ -199,6 +203,25 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	}
+}
+
+// replayPendingPushes 设备上线时补偿下发未完成的安装包（已上传但设备还没开始下载/安装）。
+func (s *Server) replayPendingPushes(d *hub.DeviceConn) {
+	for _, p := range s.St.PushesByDevice(d.ID) {
+		if p.ArtifactID == "" || (p.Status != store.PushQueued && p.Status != store.PushUploaded) {
+			continue
+		}
+		art, ok := s.St.ArtifactByID(p.ArtifactID)
+		if !ok {
+			continue
+		}
+		s.St.UpdatePush(p.ID, func(r *store.PushRecord) { r.Status = store.PushUploaded })
+		d.Send(map[string]any{
+			"t": "artifact", "artifactId": art.ID, "pushId": p.ID,
+			"url": "/dl/" + art.ID, "sha256": art.SHA256, "size": art.Size, "name": p.Name,
+		})
+		log.Printf("[推送] 设备上线补偿下发 name=%s push=%s device=%s", p.Name, p.ID, d.ID)
 	}
 }
 
@@ -252,11 +275,19 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 	}
 	mergedPushes := make([]map[string]any, 0, len(serverPushes))
 	for _, sp := range serverPushes {
+		status, note := sp.Status, sp.Note
+		// 上传完成但设备长时间没有回报：多半是设备离线错过了下发，显示为失败以免一直“排队中”
+		if (status == store.PushQueued || status == store.PushUploaded) && time.Since(sp.CreatedAt) > 10*time.Minute {
+			status = store.PushFailed
+			if note == "" {
+				note = "设备长时间未响应（可能离线），请确认设备在线后重新推送"
+			}
+		}
 		entry := map[string]any{
 			"id":         sp.ID,
 			"name":       sp.Name,
-			"status":     sp.Status,
-			"note":       sp.Note,
+			"status":     status,
+			"note":       note,
 			"time":       sp.CreatedAt.UnixMilli(),
 			"action":     "NONE",
 			"size":       0,

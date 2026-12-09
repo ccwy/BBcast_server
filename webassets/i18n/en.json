@@ -234,5 +234,14 @@
   "apps_uninstall_confirm": "Uninstall “{0}”?",
   "apps_uninstall_silent": "Uninstalled silently",
   "apps_uninstall_confirm_dev": "Please confirm on the device",
-  "apps_uninstall_system": "System apps cannot be uninstalled"
+  "apps_uninstall_system": "System apps cannot be uninstalled",
+  "files_rename": "Rename",
+  "files_rename_prompt": "Enter a new file name",
+  "files_renamed": "Renamed",
+  "files_delete_confirm": "Delete “{0}”? Folders are deleted with their contents.",
+  "files_deleted": "Deleted",
+  "gallery_delete_confirm": "Delete this photo/video from the device gallery? This cannot be undone.",
+  "gallery_deleted": "Deleted",
+  "gallery_downloading": "Preparing download…",
+  "push_upload_fail": "Upload failed"
 }

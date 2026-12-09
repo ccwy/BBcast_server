@@ -16,7 +16,11 @@ object CommandRouter {
     private var lastVolumeLogged = -1
 
     suspend fun handle(ctx: Context, client: AgentClient, op: String, args: JSONObject): Pair<Boolean, JSONObject> {
-        return try {
+        // touch/音量/缩略图调用非常频繁，不逐条记录，避免把关键日志挤出缓冲区
+        val quiet = op == "touch" || op == "volume_set" || op == "gallery_thumb"
+        if (!quiet) Diag.log("[指令] $op" + cmdDetail(op, args))
+        val started = System.currentTimeMillis()
+        val result: Pair<Boolean, JSONObject> = try {
             when (op) {
                 "screen_start" -> {
                     val fps = args.optInt("fps", 24).coerceIn(5, 60)
@@ -206,6 +210,18 @@ object CommandRouter {
                     }
                     true to obj
                 }
+                "files_rename" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.filesRename(ctx, args.optString("path"), args.optString("name"))
+                    }
+                    true to obj
+                }
+                "files_delete" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.filesDelete(ctx, args.optString("path"))
+                    }
+                    true to obj
+                }
                 "gallery_list" -> {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.galleryList(ctx, args.optInt("limit", 60)) }
                     true to obj
@@ -219,6 +235,12 @@ object CommandRouter {
                 "gallery_fetch" -> {
                     val obj = withContext(Dispatchers.IO) {
                         DeviceOps.galleryFetch(ctx, client, args.optLong("id"), args.optBoolean("video", false))
+                    }
+                    true to obj
+                }
+                "gallery_delete" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.galleryDelete(ctx, args.optLong("id"), args.optBoolean("video", false))
                     }
                     true to obj
                 }
@@ -255,5 +277,26 @@ object CommandRouter {
             Diag.log("[指令失败] $op：$reason")
             false to JSONObject().put("reason", reason)
         }
+        if (!quiet && result.first) {
+            Diag.log("[完成] $op " + (System.currentTimeMillis() - started) + "ms")
+        }
+        return result
+    }
+
+    /** 指令参数摘要：只记录排查需要的字段，避免 base64 等大字段进日志 */
+    private fun cmdDetail(op: String, args: JSONObject): String = when (op) {
+        "files_list" -> " path=" + args.optString("path", "/")
+        "files_read", "files_fetch", "files_delete" -> " path=" + args.optString("path")
+        "files_write" -> " " + args.optString("dir", "/") + "/" + args.optString("name") +
+            " append=" + args.optBoolean("append") + " finish=" + args.optBoolean("finish")
+        "files_rename" -> " " + args.optString("path") + " -> " + args.optString("name")
+        "gallery_list" -> " limit=" + args.optInt("limit")
+        "gallery_fetch", "gallery_delete" -> " id=" + args.optLong("id") + " video=" + args.optBoolean("video")
+        "contacts_add", "contacts_delete" -> " " + args.optString("name") + " " + args.optString("number")
+        "sms_send" -> " " + args.optString("number") + " len=" + args.optString("body").length
+        "app_open", "app_uninstall" -> " " + args.optString("package")
+        "push_install", "push_open" -> " " + args.optString("artifactId")
+        "camera_preview_start" -> " fps=" + args.optInt("fps")
+        else -> ""
     }
 }

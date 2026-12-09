@@ -368,6 +368,11 @@ func (s *Server) handlePushUpload(w http.ResponseWriter, r *http.Request, sess *
 		"t": "artifact", "artifactId": art.ID, "pushId": rec.ID, "url": "/dl/" + art.ID,
 		"sha256": sha, "size": size, "name": rec.Name,
 	})
+	if !s.H.IsOnline(rec.DeviceID) {
+		log.Printf("[推送] 安装包已保存但设备离线，等待上线补偿下发 name=%s push=%s", rec.Name, rec.ID)
+	} else {
+		log.Printf("[推送] 已下发安装包 name=%s push=%s size=%d", rec.Name, rec.ID, size)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
@@ -386,6 +391,9 @@ func (s *Server) pushAction(w http.ResponseWriter, r *http.Request, rec store.Pu
 
 func (s *Server) handlePushesClear(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	s.doRelay(r, sess, "pushes_clear", map[string]any{}, 8000)
+	if n := s.St.ClearFinishedPushes(sess.TenantID); n > 0 {
+		log.Printf("[推送] 已清除本租户 %d 条已结束/过期记录", n)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
@@ -419,6 +427,7 @@ func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec sto
 		"t": "artifact", "artifactId": art.ID, "pushId": pid,
 		"url": "/dl/" + art.ID, "sha256": art.SHA256, "size": art.Size, "name": rec.Name,
 	})
+	log.Printf("[推送] 重新推送 name=%s push=%s device=%s", rec.Name, pid, rec.DeviceID)
 	writeJSON(w, http.StatusOK, map[string]any{"id": pid})
 }
 
@@ -805,6 +814,23 @@ func (s *Server) handleCameraPhoto(w http.ResponseWriter, r *http.Request, sess 
 	s.relayData(w, r, sess, "camera_photo", nil, 60000)
 }
 
+// handleGalleryDelete 删除设备相册里的一张照片或一段视频。
+func (s *Server) handleGalleryDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID    int64 `json:"id"`
+		Video bool  `json:"video"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.ID == 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "missing id")
+		return
+	}
+	s.relayData(w, r, sess, "gallery_delete", map[string]any{"id": req.ID, "video": req.Video}, 30000)
+}
+
 func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -843,6 +869,45 @@ func (s *Server) handleFileFetch(w http.ResponseWriter, r *http.Request, sess *a
 		return
 	}
 	s.relayData(w, r, sess, "files_fetch", map[string]any{"path": req.Path}, 180000)
+}
+
+// handleFileRename 重命名设备上的文件或目录（仅允许同目录内改名）。
+func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Path = strings.TrimSpace(req.Path)
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Path == "" || req.Name == "" || strings.ContainsAny(req.Name, "/\\") || req.Name == "." || req.Name == ".." {
+		writeErr(w, http.StatusUnprocessableEntity, "路径或文件名无效")
+		return
+	}
+	s.relayData(w, r, sess, "files_rename", map[string]any{"path": req.Path, "name": req.Name}, 20000)
+}
+
+// handleFileDelete 删除设备上的文件或目录（目录会递归删除）。
+func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || strings.TrimSpace(req.Path) == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "missing path")
+		return
+	}
+	s.relayData(w, r, sess, "files_delete", map[string]any{"path": req.Path}, 30000)
 }
 
 // handleFilePermission 让设备打开系统「所有文件访问权限」设置页。

@@ -49,22 +49,35 @@ function render() {
     typeTd.textContent = it.dir ? t('files_dir') : t('files_file');
 
     const actTd = document.createElement('td');
-    actTd.className = 'text-end';
+    actTd.className = 'text-end text-nowrap';
+    const acts = document.createElement('span');
+    acts.className = 'act-btns';
     if (!it.dir) {
       const kind = mediaKind(it.name);
       if (kind) {
         const pv = document.createElement('button');
-        pv.className = 'btn btn-sm btn-outline-secondary me-1';
+        pv.className = 'btn btn-sm btn-outline-secondary';
         pv.textContent = t('files_preview');
         pv.onclick = () => preview(it, kind);
-        actTd.appendChild(pv);
+        acts.appendChild(pv);
       }
       const btn = document.createElement('button');
       btn.className = 'btn btn-sm btn-outline-primary';
       btn.textContent = t('download');
       btn.onclick = () => download(it);
-      actTd.appendChild(btn);
+      acts.appendChild(btn);
     }
+    const rn = document.createElement('button');
+    rn.className = 'btn btn-sm btn-outline-secondary';
+    rn.textContent = t('files_rename');
+    rn.onclick = () => renameItem(it);
+    acts.appendChild(rn);
+    const del = document.createElement('button');
+    del.className = 'btn btn-sm btn-outline-danger';
+    del.textContent = t('act_delete');
+    del.onclick = () => deleteItem(it);
+    acts.appendChild(del);
+    actTd.appendChild(acts);
     tr.append(nameTd, sizeTd, typeTd, actTd);
     tb.appendChild(tr);
   }
@@ -116,6 +129,33 @@ async function preview(it, kind) {
     if (!d || !d.id) throw new Error(t('need_perm'));
     openMedia('/api/media/file/' + encodeURIComponent(d.id), kind, d.name || it.name);
     msg('');
+  } catch (e) {
+    msg(friendlyError(e));
+  }
+}
+
+async function renameItem(it) {
+  const name = prompt(t('files_rename_prompt'), it.name || '');
+  if (name === null) return;
+  const newName = name.trim();
+  if (!newName || newName === it.name) return;
+  msg(t('loading'));
+  try {
+    await postData('/api/files/rename', { path: it.path, name: newName });
+    msg(t('files_renamed') + ': ' + newName);
+    await load(cur);
+  } catch (e) {
+    msg(friendlyError(e));
+  }
+}
+
+async function deleteItem(it) {
+  if (!confirm(t('files_delete_confirm', it.name || ''))) return;
+  msg(t('loading'));
+  try {
+    await postData('/api/files/delete', { path: it.path });
+    msg(t('files_deleted') + ': ' + (it.name || ''));
+    await load(cur);
   } catch (e) {
     msg(friendlyError(e));
   }

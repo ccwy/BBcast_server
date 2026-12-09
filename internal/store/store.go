@@ -304,6 +304,29 @@ func (s *Store) PushesByDevice(deviceID string) []PushRecord {
 	return out
 }
 
+// ClearFinishedPushes 清除某租户已结束（成功/失败/取消）以及超时未响应的推送记录。
+func (s *Store) ClearFinishedPushes(tenant string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := make([]PushRecord, 0, len(s.pushes))
+	removed := 0
+	for _, p := range s.pushes {
+		if p.TenantID == tenant {
+			stale := (p.Status == PushQueued || p.Status == PushUploaded) && time.Since(p.CreatedAt) > 10*time.Minute
+			if p.Status == PushInstalled || p.Status == PushFailed || p.Status == PushCanceled || stale {
+				removed++
+				continue
+			}
+		}
+		kept = append(kept, p)
+	}
+	if removed > 0 {
+		s.pushes = kept
+		_ = s.save("pushes.json", s.pushes)
+	}
+	return removed
+}
+
 func (s *Store) DeletePush(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
