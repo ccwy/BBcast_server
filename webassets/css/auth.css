@@ -1,0 +1,130 @@
+/* 登录 / 首次使用页共用样式（由原两页内联样式合并） */
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: #0d0d0f;
+  color: #e2e8f0;
+  padding: 20px;
+}
+body.setup {
+  background: radial-gradient(1200px 600px at 50% -10%, #13233a 0%, #0b0b0d 55%);
+  color: #f5f5f7;
+  padding: 24px;
+}
+
+.card {
+  position: relative;
+  width: min(360px, 94vw);
+  background: #1e293b;
+  border-radius: 16px;
+  padding: 28px 24px;
+  box-shadow: 0 20px 60px rgba(0,0,0,.45);
+}
+body.setup .card {
+  width: min(440px, 94vw);
+  background: #1c1c1e;
+  border: 1px solid #2c2c2e;
+  border-radius: 18px;
+  padding: 34px 30px;
+  box-shadow: 0 18px 60px rgba(0,0,0,.55);
+}
+
+h1 { margin: 0 0 6px; font-size: 22px; }
+body.setup h1 { margin: 0 0 8px; }
+
+p.sub { margin: 0 0 22px; color: #94a3b8; font-size: 13px; }
+body.setup p.sub { color: #8e8e93; margin: 0 0 8px; line-height: 1.6; }
+
+label { display: block; font-size: 13px; color: #cbd5e1; margin: 14px 0 6px; }
+body.setup label { color: #c7c7cc; margin: 16px 0 7px; }
+
+input {
+  width: 100%;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid #334155;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-size: 15px;
+  outline: none;
+}
+body.setup input {
+  padding: 12px 14px;
+  border-color: #3a3a3c;
+  background: #2c2c2e;
+  color: #f5f5f7;
+  transition: border-color .15s;
+}
+input:focus { border-color: #6366f1; }
+body.setup input:focus { border-color: #2997ff; }
+
+button {
+  width: 100%;
+  margin-top: 22px;
+  padding: 12px;
+  border: 0;
+  border-radius: 10px;
+  background: #6366f1;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+body.setup button {
+  margin-top: 24px;
+  padding: 13px;
+  border-radius: 11px;
+  background: #2997ff;
+  font-size: 16px;
+  transition: opacity .15s;
+}
+body.setup button:hover { opacity: .9; }
+button:disabled { opacity: .6; cursor: default; }
+body.setup button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* 语言切换按钮：固定在卡片右上角，不占文档流 */
+.card .lang-btn {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: auto;
+  margin: 0;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 8px;
+  background: #334155;
+  color: #e2e8f0;
+}
+body.setup .card .lang-btn { background: #2c2c2e; color: #f5f5f7; border: 1px solid #3a3a3c; }
+.card .lang-btn:hover { opacity: .9; }
+
+.err { margin-top: 14px; color: #fca5a5; font-size: 13px; min-height: 18px; }
+.msg { margin-top: 14px; font-size: 13px; min-height: 18px; line-height: 1.5; }
+body.setup .err { color: #ff6b6b; }
+body.setup .ok { color: #32d74b; }
+body.setup .info { color: #8e8e93; }
+
+.brand { font-size: 13px; color: #8e8e93; letter-spacing: .3px; margin-bottom: 20px; }
+.brand b { color: #f5f5f7; }
+.brand i { color: #2997ff; font-style: normal; }
+
+.steps { display: flex; gap: 8px; margin: 18px 0 4px; }
+.steps span { flex: 1; height: 4px; border-radius: 2px; background: #3a3a3c; }
+.steps span.on { background: #2997ff; }
+
+.tips {
+  margin-top: 18px;
+  font-size: 12px;
+  color: #6e6e73;
+  line-height: 1.7;
+  border-top: 1px solid #2c2c2e;
+  padding-top: 14px;
+}

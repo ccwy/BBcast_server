@@ -44,7 +44,7 @@ func noStore(w http.ResponseWriter) {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	switch {
-	case path == "/":
+	case path == "/" || path == "/location" || path == "/upload" || path == "/devices":
 		if r.Method != http.MethodGet {
 			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
@@ -54,8 +54,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/setup", http.StatusFound)
 			return
 		}
-		if !s.Web.ServeIndex(w, r) {
-			writeErr(w, http.StatusNotFound, "index not found")
+		var ok bool
+		switch path {
+		case "/location":
+			ok = s.Web.ServePage(w, r, "location.html")
+		case "/upload":
+			ok = s.Web.ServePage(w, r, "upload.html")
+		case "/devices":
+			ok = s.Web.ServePage(w, r, "devices.html")
+		default:
+			ok = s.Web.ServeIndex(w, r)
+		}
+		if !ok {
+			writeErr(w, http.StatusNotFound, "page not found")
 		}
 	case path == "/login":
 		if s.St.UserCount() == 0 {

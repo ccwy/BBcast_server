@@ -1,0 +1,176 @@
+// 诊断日志、客户端权限、设备状态面板、设备操作
+import { api } from '../core/auth.js';
+import { currentDeviceId } from '../core/devices.js';
+import { t, onLangChange } from '../core/i18n.js';
+
+let tv = null;
+const PERM_CN = { camera: '相机', sms: '短信', call_log: '通话记录', contacts: '通讯录', storage: '文件存储', record_audio: '录音', accessibility: '无障碍', screen: '屏幕采集' };
+
+export const getTv = () => tv;
+export function resetDiag() { tv = null; }
+
+/**
+ * 设备权限闸门：读设备 state 里上报的 perms（id 见客户端 Perms.list）。
+ * 返回 true/false；设备尚未上报该权限（旧版客户端）时返回 null，按“未知”放行。
+ */
+export function permOk(id) {
+  const arr = (tv && tv.perms) || null;
+  if (!arr) return null;
+  const p = arr.find(x => x.id === id);
+  return p ? !!p.granted : null;
+}
+
+export function applyState(m) {
+  tv = m;
+  renderPerms(m);
+  renderDevStatus(m);
+  renderDiag(m);
+}
+
+function dvNet(code) {
+  if (code === 'wifi') return t('net_wifi');
+  if (code === 'cell') return t('net_cell');
+  if (code === 'eth') return t('net_eth');
+  return t('net_none');
+}
+
+// 开机自启开关：请求进行中用本地值覆盖，避免 2s 一次的状态刷新把它闪回旧值
+let autoStartPending = null;
+
+function autoStartRow(dev) {
+  const row = document.createElement('div');
+  row.className = 'dev-line dev-switch';
+  const k = document.createElement('span');
+  k.className = 'dev-k';
+  k.textContent = t('dv_autostart');
+  const label = document.createElement('label');
+  label.className = 'form-check form-switch dev-switch-ctl';
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.className = 'form-check-input';
+  input.setAttribute('role', 'switch');
+  const known = typeof dev.autoStart === 'boolean'; // 旧版本客户端不上报该字段：开关置灰
+  input.checked = autoStartPending !== null ? autoStartPending : (known ? dev.autoStart : false);
+  input.disabled = !known || autoStartPending !== null || !currentDeviceId();
+  input.dataset.known = known ? '1' : '0';
+  input.title = known ? '' : t('dev_wait');
+  input.onchange = () => setAutoStart(input);
+  label.appendChild(input);
+  row.appendChild(k);
+  row.appendChild(label);
+  return row;
+}
+
+async function setAutoStart(input) {
+  if (!currentDeviceId()) return;
+  const want = input.checked;
+  autoStartPending = want;
+  input.disabled = true;
+  try {
+    const r = await api('/api/device/op', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'boot_autostart', args: { on: want } }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
+    const got = j.data && typeof j.data.autoStart === 'boolean' ? j.data.autoStart : want;
+    autoStartPending = null;
+    input.checked = got;
+  } catch (e) {
+    autoStartPending = null;
+    input.checked = !want; // 失败回滚
+  } finally {
+    input.disabled = input.dataset.known !== '1';
+  }
+}
+
+function renderDevStatus(m) {
+  const box = document.getElementById('liveDevStatus');
+  if (!box) return;
+  const d = (m && m.dev) || null;
+  box.replaceChildren();
+  if (!d) {
+    const e = document.createElement('div');
+    e.className = 'text-secondary small';
+    e.textContent = t('dev_wait');
+    box.appendChild(e);
+    return;
+  }
+  box.appendChild(autoStartRow(d));
+  const rows = [];
+  const add = (label, val, level) => { if (val === undefined || val === null || val === '') return; rows.push({ label, val: String(val), level }); };
+  const pct = v => (typeof v === 'number' && v >= 0 && v <= 100) ? v : null;
+  add(t('dv_model'), d.model);
+  add(t('dv_os'), d.os);
+  add(t('dv_abi'), (d.abi || '') + (d.cores ? (' · ' + d.cores + t('dv_cores')) : ''));
+  add(t('dv_screen'), d.screen);
+  add(t('dv_net'), dvNet(d.netType));
+  add(t('dv_carrier'), d.carrier);
+  add(t('dv_wifi'), d.wifi);
+  add(t('dv_phone'), d.phone);
+  add(t('dv_imei'), d.imei);
+  if (d.rx || d.tx) add(t('dv_traffic'), '↑' + (d.tx || '-') + '  ↓' + (d.rx || '-'));
+  add(t('dv_cpu'), (d.cpu != null ? d.cpu : 0) + '%', pct(d.cpu));
+  add(t('dv_mem'), (d.memUsed || '-') + ' / ' + (d.memTotal || '-') + ' (' + (d.memPct || 0) + '%)', pct(d.memPct));
+  add(t('dv_storage'), (d.stoUsed || '-') + ' / ' + (d.stoTotal || '-') + ' (' + (d.stoPct || 0) + '%)', pct(d.stoPct));
+  add(t('dv_appcpu'), (d.appCpu != null ? d.appCpu : 0) + '%', pct(d.appCpu));
+  add(t('dv_appmem'), d.appMem);
+  add(t('dv_batt'), (d.battPct != null ? (d.battPct + '%') : '—') + (d.charging ? (' · ' + t('dv_charging')) : ''));
+  add(t('dv_uptime'), d.uptime);
+  add(t('dv_appver'), d.appVer);
+  for (const r of rows) {
+    const line = document.createElement('div');
+    line.className = 'dev-line';
+    const k = document.createElement('span');
+    k.className = 'dev-k';
+    k.textContent = r.label;
+    const v = document.createElement('span');
+    v.className = 'dev-v';
+    v.textContent = r.val;
+    if (r.level != null) v.style.color = (r.level >= 85 ? '#FF6B6B' : (r.level >= 60 ? '#FF9F0A' : '#32D74B'));
+    line.appendChild(k);
+    line.appendChild(v);
+    box.appendChild(line);
+  }
+}
+
+function renderPerms(m) {
+  const box = document.getElementById('livePermList');
+  if (!box) return;
+  const perms = (m && m.perms) || [];
+  box.replaceChildren();
+  if (!perms.length) {
+    const d = document.createElement('div');
+    d.className = 'text-secondary small';
+    d.textContent = t('no_perm_data');
+    box.appendChild(d);
+    return;
+  }
+  for (const p of perms) {
+    const row = document.createElement('div');
+    row.className = 'perm-line';
+    row.style.color = p.granted ? '#32D74B' : '#FF6B6B';
+    const name = p.name || PERM_CN[p.id] || p.id;
+    row.textContent = name + '：' + (p.granted ? t('perm_granted') : t('perm_denied'));
+    box.appendChild(row);
+  }
+}
+
+let diagSig = '';
+// 诊断日志只展示设备上报的运行日志（设备端 Diag 内存环形，随状态每 2s 上报）
+function renderDiag(m) {
+  const box = document.getElementById('liveDiagLog');
+  if (!box) return;
+  const logs = (m && m.logs) || [];
+  const sig = logs.length + '|' + (logs[logs.length - 1] || '');
+  if (sig === diagSig) return;
+  diagSig = sig;
+  box.textContent = logs.slice(-120).join('\n');
+  box.scrollTop = box.scrollHeight;
+}
+
+// 语言切换后重新渲染动态面板（设备状态 / 权限 / 诊断日志）
+onLangChange(() => {
+  if (!tv) return;
+  renderDevStatus(tv);
+  renderPerms(tv);
+  diagSig = '';
+  renderDiag(tv);
+});

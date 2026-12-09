@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<div id="appNav"></div>
+
+<div class="container-fluid py-3">
+  <!-- 实时画面：左侧 状态栏+诊断日志 · 中间 画面 · 右侧 权限+设备操作 -->
+  <section id="tab-live">
+    <div class="live-grid">
+      <!-- 左：状态栏（传输方式/帧率）+ 诊断日志 -->
+      <aside class="live-side live-left">
+        <div class="live-statusbar">
+          <div class="lsb-row"><span class="lsb-k" data-i18n="xport">传输通道</span><span id="liveTransport" class="badge rounded-pill text-bg-secondary" data-i18n="xport_idle">未连接</span></div>
+          <div class="lsb-row"><span class="lsb-k" data-i18n="cur_fps">当前帧率</span><span id="liveFpsNow" class="lsb-v">0</span><span class="lsb-u">fps</span></div>
+          <div class="lsb-row"><span class="lsb-k" data-i18n="fps">帧率</span><div class="btn-group btn-group-sm" id="fpsGroup" role="group">
+            <button class="btn btn-outline-secondary" data-fps="15">15</button>
+            <button class="btn btn-outline-secondary active" data-fps="24">24</button>
+            <button class="btn btn-outline-secondary" data-fps="30">30</button>
+            <button class="btn btn-outline-secondary" data-fps="45">45</button>
+            <button class="btn btn-outline-secondary" data-fps="60">60</button>
+          </div></div>
+          <div class="lsb-row"><span id="liveTransportDetail" class="live-transport-detail"></span></div>
+          <div class="lsb-row"><span id="liveInfo" class="text-secondary small"></span></div>
+          <div class="lsb-row"><span id="livePlaceholder" class="live-placeholder-mini" data-i18n="live_placeholder">点击“开启实时画面”开始</span></div>
+        </div>
+        <div class="live-panel-title" data-i18n="diag_log">诊断日志</div>
+        <div class="live-diaglog" id="liveDiagLog"></div>
+      </aside>
+      <!-- 中：画面 + 底部控制（输入框/操作按钮/说明，均与画面同宽对齐） -->
+      <div class="live-center">
+        <div class="live-stage" id="liveStage">
+        <img id="liveImg" hidden alt="screen">
+        <canvas id="liveCanvas" hidden></canvas>
+        <video id="liveVideo" class="live-video" hidden autoplay playsinline muted></video>
+      </div>
+    <!-- 远程填字：先点按画面里的输入框，再在这里输入并发送 -->
+    <div id="inputPanel" hidden>
+      <textarea id="remoteText" class="form-control form-control-sm" rows="3"
+        placeholder="先点按画面里的输入框，再在这里输入文字…" data-i18n-ph="remote_input_ph"></textarea>
+      <div class="d-flex align-items-center gap-2">
+        <button id="remoteTextSend" class="btn btn-sm btn-primary" data-i18n="remote_send">发送</button>
+        <button id="remoteTextClose" class="btn btn-sm btn-outline-secondary" data-i18n="remote_close">收起</button>
+        <span id="remoteTextHint" class="text-secondary small"></span>
+      </div>
+    </div>
+    <div class="d-flex align-items-center gap-2 flex-wrap justify-content-center live-ctrl-row">
+      <button id="liveToggle" class="btn btn-primary" data-i18n="live_start">开启实时画面</button>
+      <button id="remoteInputToggle" class="btn btn-sm btn-outline-light" data-i18n="remote_input">输入</button>
+      <!-- 安卓三键：返回 / 主页 / 最近任务 -->
+      <div class="btn-group btn-group-sm" id="navBtns" role="group" aria-label="android nav">
+        <button class="btn btn-outline-light" data-key="BACK" title="返回" data-i18n-title="nav_back">◁</button>
+        <button class="btn btn-outline-light" data-key="HOME" title="主页" data-i18n-title="nav_home">⌂</button>
+        <button class="btn btn-outline-light" data-key="RECENTS" title="最近任务" data-i18n-title="nav_recents">▣</button>
+      </div>
+      <!-- 音频：麦克风开关 + 内置/麦克风下拉 -->
+      <div class="d-inline-flex align-items-center gap-2 ms-1">
+        <button id="audioToggle" class="btn btn-sm btn-outline-secondary" data-i18n="audio_off">声音：关</button>
+        <select id="audioSource" class="form-select form-select-sm w-auto" title="采集声音来源" data-i18n-title="audio_src_title">
+          <option value="internal" data-i18n="audio_src_internal">内置声音</option>
+          <option value="mic" data-i18n="audio_src_mic">麦克风</option>
+        </select>
+        <span class="text-secondary small ms-1" data-i18n="volume">音量</span>
+        <input id="volumeSlider" type="range" min="0" max="100" step="1" value="50" class="bb-vol" title="设备音量" disabled>
+        <span id="volumeVal" class="text-secondary small">50</span>
+        <span id="audioHint" class="text-warning small ms-1"></span>
+      </div>
+    </div>
+    <p class="text-secondary small mt-2 mb-0 live-ctrl-row text-center" data-i18n="live_note">在画面上点按/滑动/长按即可远程操作设备（坐标定位穿透）。实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。</p>
+      </div>
+      <!-- 右：客户端权限 + 设备操作 -->
+      <aside class="live-side live-right">
+        <div class="live-panel-title" data-i18n="dev_status">设备状态</div>
+        <div class="live-devlist" id="liveDevStatus"></div>
+        <div class="live-panel-title" data-i18n="client_perms">客户端权限（状态展示）</div>
+        <div class="live-permlist" id="livePermList"></div>
+      </aside>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/live.js"></script>
+</body>
+</html>

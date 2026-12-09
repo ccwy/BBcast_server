@@ -2,6 +2,10 @@
 body { background: #0d0d0f; }
 .navbar-brand { letter-spacing: .2px; }
 
+/* 导航面包屑 */
+.bb-crumb a { text-decoration: none; }
+.bb-crumb a:hover { text-decoration: underline; }
+
 /* 实时画面舞台 */
 .live-stage {
   position: relative;

@@ -9,7 +9,7 @@ import (
 )
 
 // Server 提供 webassets 目录下的静态资源。
-// 支持子目录（如 css/app.css、js/app.js、lib/bootstrap.min.css），并做好路径穿越防护。
+// 支持子目录（如 css/app.css、js/core/auth.js、lib/bootstrap.min.css），并做好路径穿越防护。
 type Server struct {
 	dir string
 }
@@ -81,7 +81,12 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, name string) bool
 }
 
 func (s *Server) ServeIndex(w http.ResponseWriter, r *http.Request) bool {
-	return s.Serve(w, r, "index.html")
+	return s.Serve(w, r, "pages/live.html")
+}
+
+// ServePage 提供 pages/ 目录下的页面（如 location.html、upload.html、devices.html）。
+func (s *Server) ServePage(w http.ResponseWriter, r *http.Request, name string) bool {
+	return s.Serve(w, r, path.Join("pages", name))
 }
 
 func (s *Server) ServeLogin(w http.ResponseWriter, r *http.Request) bool {
