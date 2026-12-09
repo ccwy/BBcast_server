@@ -8,8 +8,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -25,6 +27,9 @@ type PKI struct {
 }
 
 func Ensure(dir string) (*PKI, error) {
+	if err := applyEnvCA(dir); err != nil {
+		return nil, err
+	}
 	caCertPath := filepath.Join(dir, "ca.crt")
 	caKeyPath := filepath.Join(dir, "ca.key")
 	srvCertPath := filepath.Join(dir, "server.crt")
@@ -57,6 +62,58 @@ func Ensure(dir string) (*PKI, error) {
 	}
 	sum := sha256.Sum256(caCert.Raw)
 	return &PKI{CACertPEM: caPEM, Fingerprint: fingerprint(sum[:]), TLS: tlsCert}, nil
+}
+
+// applyEnvCA 支持托管环境通过环境变量注入固定 CA（证书与 PKCS8 私钥均为 PEM 的 Base64），
+// 使部署/实例重建后设备入网用的 CA 指纹保持不变。注入值写入数据目录后沿用原有加载逻辑。
+func applyEnvCA(dir string) error {
+	certB64 := strings.TrimSpace(os.Getenv("BBCAST_CA_CERT_B64"))
+	keyB64 := strings.TrimSpace(os.Getenv("BBCAST_CA_KEY_B64"))
+	if certB64 == "" && keyB64 == "" {
+		return nil
+	}
+	if certB64 == "" || keyB64 == "" {
+		return fmt.Errorf("BBCAST_CA_CERT_B64 与 BBCAST_CA_KEY_B64 必须同时设置")
+	}
+	certPEM, err := base64.StdEncoding.DecodeString(certB64)
+	if err != nil {
+		return fmt.Errorf("CA 证书 Base64 无效: %w", err)
+	}
+	keyPEM, err := base64.StdEncoding.DecodeString(keyB64)
+	if err != nil {
+		return fmt.Errorf("CA 私钥 Base64 无效: %w", err)
+	}
+	certBlock, _ := pem.Decode(certPEM)
+	if certBlock == nil {
+		return fmt.Errorf("CA 证书 PEM 无效")
+	}
+	if _, err := x509.ParseCertificate(certBlock.Bytes); err != nil {
+		return fmt.Errorf("CA 证书解析失败: %w", err)
+	}
+	keyBlock, _ := pem.Decode(keyPEM)
+	if keyBlock == nil {
+		return fmt.Errorf("CA 私钥 PEM 无效")
+	}
+	if _, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes); err != nil {
+		return fmt.Errorf("CA 私钥解析失败: %w", err)
+	}
+
+	certPath := filepath.Join(dir, "ca.crt")
+	keyPath := filepath.Join(dir, "ca.key")
+	old, _ := os.ReadFile(certPath)
+	changed := string(old) != string(certPEM)
+	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		return err
+	}
+	if changed {
+		// 旧服务端证书由旧 CA 签发，CA 变化后必须重新签发。
+		_ = os.Remove(filepath.Join(dir, "server.crt"))
+		_ = os.Remove(filepath.Join(dir, "server.key"))
+	}
+	return nil
 }
 
 func fingerprint(b []byte) string {
