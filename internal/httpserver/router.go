@@ -289,6 +289,10 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleFilePermission(w, r, sess)
 	case path == "/api/sms/send":
 		s.handleSMSSend(w, r, sess)
+	case path == "/api/sms/delete":
+		s.handleSMSDelete(w, r, sess)
+	case path == "/api/calls/delete":
+		s.handleCallsDelete(w, r, sess)
 	case path == "/api/apps":
 		s.handleAppsList(w, r, sess)
 	case path == "/api/apps/open":

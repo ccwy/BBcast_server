@@ -245,5 +245,14 @@
   "gallery_delete_confirm": "Delete this photo/video from the device gallery? This cannot be undone.",
   "gallery_deleted": "Deleted",
   "gallery_downloading": "Preparing download…",
-  "push_upload_fail": "Upload failed"
+  "push_upload_fail": "Upload failed",
+  "files_root": "Root",
+  "camera_no_device": "No device: finish pairing on the device first",
+  "camera_device_offline": "Device offline: check its network or reconnect",
+  "sms_reply": "Reply",
+  "sms_reply_title": "Reply SMS",
+  "sms_delete_confirm": "Delete this SMS?",
+  "sms_deleted": "SMS deleted",
+  "calls_delete_confirm": "Delete this call record?",
+  "calls_deleted": "Call record deleted"
 }

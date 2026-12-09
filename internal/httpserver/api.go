@@ -838,6 +838,38 @@ func (s *Server) handleCallsList(w http.ResponseWriter, r *http.Request, sess *a
 	s.relayData(w, r, sess, "calls_list", map[string]any{"limit": queryLimit(r, 30, 200)}, 15000)
 }
 
+// handleSMSDelete 删除设备上的单条短信（系统可能因权限限制拒绝，设备会回传明确原因）。
+func (s *Server) handleSMSDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.ID <= 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "缺少有效的短信 ID")
+		return
+	}
+	s.relayData(w, r, sess, "sms_delete", map[string]any{"id": req.ID}, 15000)
+}
+
+// handleCallsDelete 删除设备上的单条通话记录。
+func (s *Server) handleCallsDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.ID <= 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "缺少有效的通话记录 ID")
+		return
+	}
+	s.relayData(w, r, sess, "calls_delete", map[string]any{"id": req.ID}, 15000)
+}
+
 func (s *Server) handleContactsList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")

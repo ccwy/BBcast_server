@@ -5,6 +5,7 @@ import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
 import { openMedia } from '../components/media.js';
+import { devState, onDevicesChange, fetchDevices } from '../core/devices.js';
 
 mountNav('camera');
 
@@ -12,6 +13,41 @@ const state = { preview: false, recording: false, items: [], gotFrame: false };
 let frameTimer = null;
 let frameWaiter = null;
 const msg = s => { const el = $('#camMsg'); if (el) el.textContent = s; };
+
+const currentDevice = () => devState.list.find(d => d.id === devState.currentId);
+
+// 无设备 / 设备离线 / 权限异常的显式提示；有可用设备后自动隐藏
+function renderNotice(extra) {
+  const el = $('#camNotice');
+  if (!el) return;
+  const dev = currentDevice();
+  let text = extra || '';
+  if (!text) {
+    if (!devState.list.length || !dev) text = t('camera_no_device');
+    else if (!dev.online) text = t('camera_device_offline');
+  }
+  el.textContent = text;
+  el.classList.toggle('d-none', !text);
+  const usable = !!(dev && dev.online);
+  if (!usable) {
+    for (const sel of ['#camPreviewBtn', '#camShot', '#camRec']) {
+      const b = $(sel);
+      if (b) b.disabled = true;
+    }
+  } else {
+    for (const sel of ['#camPreviewBtn', '#camShot', '#camRec']) {
+      const b = $(sel);
+      if (b) b.disabled = false;
+    }
+  }
+}
+
+// 权限类错误统一显示在页面顶部提示条
+function showCameraError(e) {
+  const f = friendlyError(e);
+  msg(f);
+  if (/权限|permission|未授予|授权/i.test(f)) renderNotice(f);
+}
 
 function waitFrame(ms) {
   return new Promise((resolve, reject) => {
@@ -77,6 +113,7 @@ async function togglePreview() {
       await waitFrame(6000);
       state.preview = true;
       msg(t('camera_previewing'));
+      renderNotice();
     }
     updateButtons();
   } catch (e) {
@@ -86,7 +123,7 @@ async function togglePreview() {
       $('#camPreview').classList.add('d-none');
       $('#camEmpty').classList.remove('d-none');
     }
-    msg(friendlyError(e));
+    showCameraError(e);
     updateButtons();
   } finally {
     btn.disabled = false;
@@ -109,7 +146,7 @@ async function shoot() {
     msg(t('camera_ok'));
     if (d && d.id) await loadMedia();
   } catch (e) {
-    msg(friendlyError(e));
+    showCameraError(e);
   } finally {
     btn.disabled = false;
   }
@@ -135,7 +172,7 @@ async function toggleRecord() {
     }
     updateButtons();
   } catch (e) {
-    msg(friendlyError(e));
+    showCameraError(e);
   } finally {
     btn.disabled = false;
   }
@@ -214,9 +251,12 @@ async function loadMedia() {
 $('#camPreviewBtn').onclick = togglePreview;
 $('#camShot').onclick = shoot;
 $('#camRec').onclick = toggleRecord;
-onLangChange(() => { updateButtons(); renderMedia(); });
+onLangChange(() => { updateButtons(); renderMedia(); renderNotice(); });
+onDevicesChange(() => renderNotice());
 window.addEventListener('beforeunload', () => { if (state.preview) postData('/api/camera/preview', { on: false }).catch(() => {}); sock.close(); });
 
 await initI18n();
 updateButtons();
+await fetchDevices();
+renderNotice();
 await loadMedia();

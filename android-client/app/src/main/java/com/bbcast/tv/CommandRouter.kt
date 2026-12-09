@@ -254,6 +254,14 @@ object CommandRouter {
                     }
                     true to JSONObject().put("result", "ok")
                 }
+                "sms_delete" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.smsDelete(ctx, args.optLong("id")) }
+                    true to obj
+                }
+                "calls_delete" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.callsDelete(ctx, args.optLong("id")) }
+                    true to obj
+                }
                 "app_uninstall" -> {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.appUninstall(ctx, args.optString("package")) }
                     true to obj
@@ -294,6 +302,7 @@ object CommandRouter {
         "gallery_fetch", "gallery_delete" -> " id=" + args.optLong("id") + " video=" + args.optBoolean("video")
         "contacts_add", "contacts_delete" -> " " + args.optString("name") + " " + args.optString("number")
         "sms_send" -> " " + args.optString("number") + " len=" + args.optString("body").length
+        "sms_delete", "calls_delete" -> " id=" + args.optLong("id")
         "app_open", "app_uninstall" -> " " + args.optString("package")
         "push_install", "push_open" -> " " + args.optString("artifactId")
         "camera_preview_start" -> " fps=" + args.optInt("fps")

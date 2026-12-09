@@ -60,16 +60,17 @@ object DeviceOps {
         val arr = JSONArray()
         ctx.contentResolver.query(
             Telephony.Sms.CONTENT_URI,
-            arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE),
+            arrayOf(Telephony.Sms._ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE),
             null, null, Telephony.Sms.DATE + " DESC"
         )?.use { c ->
             var n = 0
             while (c.moveToNext() && n < limit) {
                 arr.put(
                     JSONObject()
-                        .put("address", c.getString(0) ?: "")
-                        .put("body", c.getString(1) ?: "")
-                        .put("date", c.getLong(2))
+                        .put("id", c.getLong(0))
+                        .put("address", c.getString(1) ?: "")
+                        .put("body", c.getString(2) ?: "")
+                        .put("date", c.getLong(3))
                 )
                 n++
             }
@@ -82,22 +83,46 @@ object DeviceOps {
         val arr = JSONArray()
         ctx.contentResolver.query(
             CallLog.Calls.CONTENT_URI,
-            arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DURATION, CallLog.Calls.DATE),
+            arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DURATION, CallLog.Calls.DATE),
             null, null, CallLog.Calls.DATE + " DESC"
         )?.use { c ->
             var n = 0
             while (c.moveToNext() && n < limit) {
                 arr.put(
                     JSONObject()
-                        .put("number", c.getString(0) ?: "")
-                        .put("type", c.getInt(1))
-                        .put("duration", c.getLong(2))
-                        .put("date", c.getLong(3))
+                        .put("id", c.getLong(0))
+                        .put("number", c.getString(1) ?: "")
+                        .put("type", c.getInt(2))
+                        .put("duration", c.getLong(3))
+                        .put("date", c.getLong(4))
                 )
                 n++
             }
         }
         return arr
+    }
+
+    /** 删除单条短信。WRITE_SMS 是系统权限，普通应用通常会被系统拒绝，这里给出明确原因。 */
+    fun smsDelete(ctx: Context, id: Long): JSONObject {
+        if (id <= 0) throw IllegalStateException("缺少短信 ID")
+        val n = try {
+            ctx.contentResolver.delete(ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, id), null, null)
+        } catch (e: SecurityException) {
+            throw IllegalStateException("系统限制：应用没有删除短信的权限（WRITE_SMS 为系统权限）")
+        }
+        if (n <= 0) throw IllegalStateException("删除失败：短信不存在或系统不允许删除")
+        Diag.log("[短信] 已删除 id=$id")
+        return JSONObject().put("deleted", n)
+    }
+
+    /** 删除单条通话记录，需要 WRITE_CALL_LOG。 */
+    fun callsDelete(ctx: Context, id: Long): JSONObject {
+        if (id <= 0) throw IllegalStateException("缺少通话记录 ID")
+        requirePerm(ctx, Manifest.permission.WRITE_CALL_LOG, "通话记录写入")
+        val n = ctx.contentResolver.delete(ContentUris.withAppendedId(CallLog.Calls.CONTENT_URI, id), null, null)
+        if (n <= 0) throw IllegalStateException("删除失败：记录不存在或系统不允许删除")
+        Diag.log("[通话] 已删除 id=$id")
+        return JSONObject().put("deleted", n)
     }
 
     fun contactsList(ctx: Context, limit: Int = 50): JSONArray {

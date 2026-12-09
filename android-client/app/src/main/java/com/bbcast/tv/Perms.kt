@@ -59,6 +59,7 @@ object Perms {
         Item("sms", "短信读取", granted(ctx, Manifest.permission.READ_SMS)),
         Item("sms_send", "短信发送", granted(ctx, Manifest.permission.SEND_SMS)),
         Item("call_log", "通话记录", granted(ctx, Manifest.permission.READ_CALL_LOG)),
+        Item("call_log_write", "删除通话记录", granted(ctx, Manifest.permission.WRITE_CALL_LOG)),
         Item("call", "拨打电话", granted(ctx, Manifest.permission.CALL_PHONE)),
         Item("contacts", "通讯录", contactsGranted(ctx)),
         Item("location", "定位", locationGranted(ctx)),
@@ -87,6 +88,7 @@ object Perms {
             Manifest.permission.READ_SMS,
             Manifest.permission.SEND_SMS,
             Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.WRITE_CALL_LOG,
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.WRITE_CONTACTS,
@@ -121,6 +123,7 @@ object Perms {
         Manifest.permission.READ_SMS -> "短信读取"
         Manifest.permission.SEND_SMS -> "短信发送"
         Manifest.permission.READ_CALL_LOG -> "通话记录"
+        Manifest.permission.WRITE_CALL_LOG -> "通话记录写入"
         Manifest.permission.CALL_PHONE -> "拨打电话"
         Manifest.permission.READ_CONTACTS -> "通讯录"
         Manifest.permission.WRITE_CONTACTS -> "通讯录写入"

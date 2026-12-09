@@ -21,6 +21,35 @@ function parentOf(p) {
   return p.replace(/\/+$/, '').replace(/\/[^/]+$/, '') || '/';
 }
 
+// 路径面包屑：每一级都可点击跳转，不再使用输入框
+function renderCrumb() {
+  const el = $('#filesCrumb');
+  if (!el) return;
+  el.replaceChildren();
+  const parts = (cur || '').split('/').filter(Boolean);
+  const add = (label, path, last) => {
+    if (label !== t('files_root')) {
+      const sep = document.createElement('span');
+      sep.className = 'crumb-sep';
+      sep.textContent = '›';
+      el.appendChild(sep);
+    }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn btn-link btn-sm p-0 files-crumb-link' + (last ? ' text-secondary' : '');
+    b.textContent = label;
+    b.disabled = last;
+    if (!last) b.onclick = () => load(path);
+    el.appendChild(b);
+  };
+  add(t('files_root'), '', parts.length === 0);
+  let acc = '';
+  parts.forEach((p, i) => {
+    acc += '/' + p;
+    add(p, acc, i === parts.length - 1);
+  });
+}
+
 function render() {
   const tb = $('#filesTbody');
   if (!tb) return;
@@ -89,7 +118,7 @@ async function load(path) {
     const d = await getData('/api/files', { path: path || '', limit: 200 });
     cur = d.path || path || '';
     items = d.items || [];
-    $('#filesPath').value = cur;
+    renderCrumb();
     $('#filesUp').disabled = !cur || cur === '/';
     $('#filesGrant').hidden = true;
     render();
@@ -99,7 +128,10 @@ async function load(path) {
     render();
     const f = friendlyError(e);
     msg(f);
-    $('#filesGrant').hidden = f !== t('err_permission');
+    // 设备端可能返回“设备未授予「所有文件访问权限」”等中文原因，统一识别为权限问题并给出授权入口
+    const denied = f === t('err_permission') || /权限|permission|未授予|授权/i.test(f);
+    $('#filesGrant').hidden = !denied;
+    renderCrumb();
   }
 }
 
@@ -355,8 +387,6 @@ $('#filesGrant').onclick = async () => {
     msg(friendlyError(e));
   }
 };
-$('#filesPath').onkeydown = e => { if (e.key === 'Enter') load($('#filesPath').value.trim()); };
-onLangChange(() => render());
-
+onLangChange(() => { renderCrumb(); render(); });
 await initI18n();
 await load('');

@@ -246,5 +246,14 @@
   "gallery_delete_confirm": "确认从设备相册删除该照片/视频？删除后无法恢复。",
   "gallery_deleted": "已删除",
   "gallery_downloading": "正在准备下载…",
-  "push_upload_fail": "上传失败"
+  "push_upload_fail": "上传失败",
+  "files_root": "根目录",
+  "camera_no_device": "暂无设备：请先在设备端完成入网",
+  "camera_device_offline": "设备离线：请检查设备网络或重新连接",
+  "sms_reply": "回复",
+  "sms_reply_title": "回复短信",
+  "sms_delete_confirm": "确认删除这条短信？",
+  "sms_deleted": "短信已删除",
+  "calls_delete_confirm": "确认删除这条通话记录？",
+  "calls_deleted": "通话记录已删除"
 }

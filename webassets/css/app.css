@@ -125,6 +125,12 @@ body { background: #0d0d0f; }
 .bb-vol { width: 120px; accent-color: #2997ff; vertical-align: middle; }
 .bb-vol:disabled { opacity: .45; }
 
+/* 文件路径面包屑：每级可点击跳转 */
+.files-crumb { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 100%; }
+.files-crumb .files-crumb-link { text-decoration: none; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.files-crumb .files-crumb-link:disabled { opacity: 1; }
+.files-crumb .crumb-sep { color: #6c757d; margin: 0 2px; }
+
 /* 设备状态面板（实时画面右侧，客户端权限上方） */
 .live-devlist { display: grid; grid-template-columns: 1fr; gap: 2px; margin-bottom: 8px; }
 .dev-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 4px 2px; border-bottom: 1px solid #1c1c22; }
