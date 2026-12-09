@@ -248,7 +248,7 @@ function connectWS() {
   ws.onopen = () => { state.online = true; renderStatus(); try { ws.send(JSON.stringify({ type: 'rtc', data: { kind: 'hello' } })); } catch (_) {} if (state.livePlaying) sendScreen('start'); }; /* send hello on open */
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
-    if (m.type === 'state') { tv = m; renderPushes(); renderPerms(m); renderDiag(m); }
+    if (m.type === 'state') { tv = m; renderPushes(); renderPerms(m); renderDiag(m); setVolumeFromState(m.volume); }
     else if (m.type === 'screen_frame') onScreenFrame(m.data);
     else if (m.type === 'screen_config') onScreenConfig(m.data);
     else if (m.type === 'audio') onAudioFrame(m.data);
@@ -359,6 +359,7 @@ function startLive() {
   clearTimeout(window.__nh);
   window.__nh = setTimeout(() => { if (state.livePlaying && state.liveFrames === 0) $('#liveInfo').textContent = t('live_noframes'); }, 8000);
   updateLiveToggle(true);
+  var _vse = document.getElementById('volumeSlider'); if (_vse) _vse.disabled = false;
 }
 function stopLive() {
   state.livePlaying = false;
@@ -370,6 +371,8 @@ function stopLive() {
   liveCanvas.hidden = true; liveImg.hidden = true;
   placeholder.hidden = false; placeholder.textContent = t('live_placeholder');
   updateLiveToggle(false);
+  var _vsd = document.getElementById('volumeSlider'); if (_vsd) _vsd.disabled = true;
+  _vsd = null;
   $('#liveInfo').textContent = '';
   setTransport('idle', '');
   stopFpsTimer();
@@ -987,3 +990,29 @@ function stopFpsTimer() {
   const el = document.getElementById('liveFpsNow'); if (el) el.textContent = '0';
 }
 // 右侧权限区仅展示权限状态（不含设备操作）
+
+// ================= 设备音量控制（开启实时画面时可用） =================
+let __volTimer = null, __volDragging = false;
+function initVolumeUI() {
+  const s = document.getElementById('volumeSlider');
+  const lab = document.getElementById('volumeVal');
+  if (!s) return;
+  s.addEventListener('input', function () {
+    __volDragging = true;
+    if (lab) lab.textContent = s.value;
+    clearTimeout(__volTimer);
+    __volTimer = setTimeout(function () { sendVolume(parseInt(s.value, 10)); __volDragging = false; }, 150);
+  });
+}
+async function sendVolume(percent) {
+  if (!currentDeviceId) return;
+  try {
+    await api('/api/device/op', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'volume_set', args: { percent: percent } }) });
+  } catch (_) {}
+}
+function setVolumeFromState(v) {
+  const s = document.getElementById('volumeSlider'); const lab = document.getElementById('volumeVal');
+  if (!s || __volDragging) return;
+  if (typeof v === 'number' && !isNaN(v)) { s.value = v; if (lab) lab.textContent = v; }
+}
+if (document.readyState !== 'loading') initVolumeUI(); else document.addEventListener('DOMContentLoaded', initVolumeUI);

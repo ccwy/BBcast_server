@@ -72,6 +72,16 @@ object CommandRouter {
                     AudioCapture.stop()
                     true to JSONObject()
                 }
+                "volume_set" -> {
+                    // 设置设备媒体音量（0-100）。实时画面期间由网页底部音量滑块控制。
+                    val percent = args.optInt("percent", 50).coerceIn(0, 100)
+                    val am = ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+                    val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    val target = Math.round(percent * max / 100.0).toInt()
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0)
+                    val now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100 / max
+                    true to JSONObject().put("volume", now)
+                }
                 "location_start" -> {
                     val ok = LocationCapture.start(ctx, client)
                     true to JSONObject().put("ok", ok)

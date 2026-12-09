@@ -37,6 +37,11 @@
         <div class="live-statusbar">
           <div class="lsb-row"><span class="lsb-k" data-i18n="xport">传输通道</span><span id="liveTransport" class="badge rounded-pill text-bg-secondary" data-i18n="xport_idle">未连接</span></div>
           <div class="lsb-row"><span class="lsb-k" data-i18n="cur_fps">当前帧率</span><span id="liveFpsNow" class="lsb-v">0</span><span class="lsb-u">fps</span></div>
+          <div class="lsb-row"><span class="lsb-k" data-i18n="fps">帧率</span><div class="btn-group btn-group-sm" id="fpsGroup" role="group">
+            <button class="btn btn-outline-secondary" data-fps="15">15</button>
+            <button class="btn btn-outline-secondary active" data-fps="24">24</button>
+            <button class="btn btn-outline-secondary" data-fps="30">30</button>
+          </div></div>
           <div class="lsb-row"><span id="liveTransportDetail" class="live-transport-detail"></span></div>
           <div class="lsb-row"><span id="liveInfo" class="text-secondary small"></span></div>
           <div class="lsb-row"><span id="livePlaceholder" class="live-placeholder-mini" data-i18n="live_placeholder">点击“开启实时画面”开始</span></div>
@@ -69,12 +74,6 @@
     <div class="d-flex align-items-center gap-2 flex-wrap justify-content-center live-ctrl-row">
       <button id="liveToggle" class="btn btn-primary" data-i18n="live_start">开启实时画面</button>
       <button id="remoteInputToggle" class="btn btn-sm btn-outline-light" data-i18n="remote_input">输入</button>
-      <span class="text-secondary small ms-1" data-i18n="fps">帧率</span>
-      <div class="btn-group btn-group-sm" id="fpsGroup" role="group">
-        <button class="btn btn-outline-secondary" data-fps="15">15</button>
-        <button class="btn btn-outline-secondary active" data-fps="24">24</button>
-        <button class="btn btn-outline-secondary" data-fps="30">30</button>
-      </div>
       <!-- 安卓三键：返回 / 主页 / 最近任务 -->
       <div class="btn-group btn-group-sm" id="navBtns" role="group" aria-label="android nav">
         <button class="btn btn-outline-light" data-key="BACK" title="返回" data-i18n-title="nav_back">◁</button>
@@ -88,6 +87,9 @@
           <option value="internal">内置声音</option>
           <option value="mic">麦克风</option>
         </select>
+        <span class="text-secondary small ms-1">音量</span>
+        <input id="volumeSlider" type="range" min="0" max="100" step="1" value="50" class="bb-vol" title="设备音量" disabled>
+        <span id="volumeVal" class="text-secondary small">50</span>
         <span id="audioHint" class="text-warning small ms-1"></span>
       </div>
     </div>

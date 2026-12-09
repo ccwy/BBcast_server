@@ -116,3 +116,7 @@ body { background: #0d0d0f; }
 
 /* 权限状态行：名称：已授权/未授权（绿色=已授权，红色=未授权） */
 .perm-line { font-size: 12px; padding: 4px 2px; border-bottom: 1px solid #1c1c22; font-weight: 500; }
+
+/* 设备音量滑块 */
+.bb-vol { width: 120px; accent-color: #2997ff; vertical-align: middle; }
+.bb-vol:disabled { opacity: .45; }
