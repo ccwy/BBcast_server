@@ -35,9 +35,32 @@ export function initPush() {
   ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('dragover'); }));
   drop.addEventListener('drop', e => { if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); });
 
-  $('#clearPushes').onclick = () => { api('/api/pushes/clear', { method: 'POST' }); };
+  $('#clearPushes').onclick = () => { api('/api/pushes/clear', { method: 'POST' }).then(refreshPushes).catch(() => {}); };
 
   onLangChange(renderPushes);
+
+  // WS 状态之外再轮询服务端：设备不再上报 state 时，安装记录也不会一直停在“排队中”
+  refreshPushes();
+  setInterval(refreshPushes, 2500);
+}
+
+async function refreshPushes() {
+  if (document.hidden) return;
+  try {
+    const r = await api('/api/pushes');
+    if (!r.ok) return;
+    const d = await r.json();
+    const items = (d && d.items) || [];
+    const byId = new Map(((tv && tv.pushes) || []).map(p => [p.id, p]));
+    const merged = items.map(s => {
+      const old = byId.get(s.id) || {};
+      return { ...old, ...s, action: old.action || 'NONE', size: old.size || 0 };
+    });
+    tv = { ...(tv || {}), pushes: merged };
+    renderPushes();
+  } catch (_) {
+    // 轮询失败不打断上传/WS 状态
+  }
 }
 
 async function addFiles(files) {
@@ -62,7 +85,7 @@ function pump() {
   const xhr = new XMLHttpRequest();
   current = { id, xhr };
   progress[id] = { pct: 0, name: file.name };
-  const done = () => { delete progress[id]; current = null; renderPushes(); pump(); };
+  const done = () => { delete progress[id]; current = null; renderPushes(); refreshPushes(); pump(); };
   xhr.open('POST', '/api/push/' + id + '?' + tokenQuery());
   xhr.upload.onprogress = e => {
     if (e.total) { progress[id].pct = Math.floor(e.loaded / e.total * 100); renderPushes(); }
@@ -94,10 +117,11 @@ function cancelUpload(id) {
 async function retryPush(id) {
   const r = await api('/api/push/' + id + '/retry', { method: 'POST' });
   if (r.ok) $('#upHint').textContent = t('re_push_ok');
+  refreshPushes();
 }
 
 function deletePush(id) {
-  api('/api/push/' + id + '/delete', { method: 'POST' }).then(() => fetchDevices());
+  api('/api/push/' + id + '/delete', { method: 'POST' }).then(() => { fetchDevices(); refreshPushes(); });
 }
 
 async function pushAction(id, action) {

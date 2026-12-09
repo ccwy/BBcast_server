@@ -241,6 +241,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handlePushCreate(w, r, sess)
 	case path == "/api/pushes/clear":
 		s.handlePushesClear(w, r, sess)
+	case path == "/api/pushes":
+		s.handlePushList(w, r, sess)
 	case strings.HasPrefix(path, "/api/push/"):
 		s.handlePushSub(w, r, sess)
 	case path == "/api/enroll-codes":

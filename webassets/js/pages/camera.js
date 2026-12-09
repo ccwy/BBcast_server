@@ -10,13 +10,32 @@ mountNav('camera');
 
 const state = { preview: false, recording: false, items: [], gotFrame: false };
 let frameTimer = null;
+let frameWaiter = null;
 const msg = s => { const el = $('#camMsg'); if (el) el.textContent = s; };
+
+function waitFrame(ms) {
+  return new Promise((resolve, reject) => {
+    if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
+    frameWaiter = resolve;
+    frameTimer = setTimeout(() => {
+      frameWaiter = null;
+      frameTimer = null;
+      reject(new Error(t('camera_frame_timeout')));
+    }, ms);
+  });
+}
 
 // 相机预览帧经现有浏览器 WS 通道下发（设备 -> 服务端 -> 本页）
 const sock = createSocket({
   onMessage(m) {
     if (m && m.type === 'camera_frame' && m.data && m.data.jpegBase64) {
       state.gotFrame = true;
+      if (frameWaiter) {
+        const r = frameWaiter;
+        frameWaiter = null;
+        if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
+        r();
+      }
       const img = $('#camPreview');
       if (!img) return;
       img.src = imageUrl(m.data.jpegBase64, 'image/jpeg');
@@ -41,24 +60,32 @@ async function togglePreview() {
   btn.disabled = true;
   try {
     const on = !state.preview;
-    await postData('/api/camera/preview', { on, fps: 4 });
-    state.preview = on;
-    state.gotFrame = false;
-    if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
     if (!on) {
+      await postData('/api/camera/preview', { on: false, fps: 4 });
+      state.preview = false;
+      state.gotFrame = false;
       $('#camPreview').classList.add('d-none');
       $('#camEmpty').classList.remove('d-none');
       msg('');
     } else {
+      msg(t('camera_starting'));
+      state.gotFrame = false;
+      await postData('/api/camera/preview', { on: true, fps: 4 });
+      // 摄像头可能“打开了但没有任何画面”（未真正授权/被占用），必须等真实首帧才算成功
+      await waitFrame(6000);
+      state.preview = true;
       msg(t('camera_previewing'));
-      // 指令成功但设备没有回传帧时给出明确提示，而不是一直空白
-      frameTimer = setTimeout(() => {
-        if (state.preview && !state.gotFrame) msg(t('camera_no_frame'));
-      }, 3000);
     }
     updateButtons();
   } catch (e) {
+    if (!state.preview) {
+      // 启动失败或超时：确保设备端相机已释放，避免一直占用
+      postData('/api/camera/preview', { on: false, fps: 4 }).catch(() => {});
+      $('#camPreview').classList.add('d-none');
+      $('#camEmpty').classList.remove('d-none');
+    }
     msg(friendlyError(e));
+    updateButtons();
   } finally {
     btn.disabled = false;
   }

@@ -306,7 +306,37 @@ func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *
 	for _, pid := range ids {
 		s.St.UpdatePush(pid, func(p *store.PushRecord) { p.Status = store.PushQueued })
 	}
+	// 让网页立刻看到新记录，不依赖设备下一次 state 上报
+	s.fanoutDeviceState(id, sess.TenantID)
 	writeJSON(w, http.StatusOK, map[string]any{"ids": ids})
+}
+
+// handlePushList 返回当前设备的推送记录。网页轮询它作为 WS 状态之外的兜底，
+// 避免设备不再上报 state 时安装记录永远停在旧状态（如“排队中”）。
+func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	id, _ := s.currentDeviceID(sess)
+	items := make([]map[string]any, 0)
+	for _, p := range s.St.PushesByTenant(sess.TenantID) {
+		if id != "" && p.DeviceID != id {
+			continue
+		}
+		status, note := p.Status, p.Note
+		if (status == store.PushQueued || status == store.PushUploaded) && time.Since(p.CreatedAt) > 10*time.Minute {
+			status = store.PushFailed
+			if note == "" {
+				note = "设备长时间未响应（可能离线），请确认设备在线后重新推送"
+			}
+		}
+		items = append(items, map[string]any{
+			"id": p.ID, "name": p.Name, "status": status, "note": note,
+			"time": p.CreatedAt.UnixMilli(), "artifactId": p.ArtifactID,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -351,6 +381,12 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 func (s *Server) handlePushUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session, rec store.PushRecord) {
 	sha, size, err := s.Art.Save(r.Body)
 	if err != nil {
+		s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
+			p.Status = store.PushFailed
+			p.Note = "保存安装包失败：" + err.Error()
+		})
+		s.fanoutDeviceState(rec.DeviceID, rec.TenantID)
+		log.Printf("[推送] 保存安装包失败 name=%s push=%s：%v", rec.Name, rec.ID, err)
 		writeErr(w, http.StatusInternalServerError, "save failed")
 		return
 	}
@@ -373,7 +409,24 @@ func (s *Server) handlePushUpload(w http.ResponseWriter, r *http.Request, sess *
 	} else {
 		log.Printf("[推送] 已下发安装包 name=%s push=%s size=%d", rec.Name, rec.ID, size)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{})
+	// 立刻刷新网页状态，不再依赖设备下一次 state 上报（否则会长时间停留在“排队中”）
+	s.fanoutDeviceState(rec.DeviceID, rec.TenantID)
+	writeJSON(w, http.StatusOK, map[string]any{"status": store.PushUploaded})
+}
+
+// fanoutDeviceState 把服务端推送记录与设备最近状态合并后推送给浏览器。
+func (s *Server) fanoutDeviceState(deviceID, tenantID string) {
+	dc, ok := s.H.Get(deviceID)
+	if !ok {
+		return
+	}
+	st := dc.State()
+	if st == nil {
+		return
+	}
+	if msg := agent.BuildBrowserState(s.St, tenantID, deviceID, st); msg != nil {
+		s.H.FanoutState(tenantID, deviceID, msg)
+	}
 }
 
 func (s *Server) pushAction(w http.ResponseWriter, r *http.Request, rec store.PushRecord, op string) {

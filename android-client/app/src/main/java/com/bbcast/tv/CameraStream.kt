@@ -46,87 +46,145 @@ object CameraStream {
     @Volatile private var frameErrors = 0L
     @Volatile private var cameraId = -1
 
+    @Volatile private var lastFrameAt = 0L
+
     fun isStreaming(): Boolean = streaming
 
     @Synchronized
     fun startPreview(ctx: Context, c: AgentClient, fps: Int): Boolean {
-        if (streaming) { client = c; targetFps = fps.coerceIn(1, 10); return true }
         if (recorder != null) throw IllegalStateException("正在录像，请先停止录像")
-        if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            throw IllegalStateException("设备未授予相机权限")
-        }
-        val cam = openCamera()
-        try {
-            val params = cam.parameters
-            val size = pickPreviewSize(params)
-            params.setPreviewFormat(ImageFormat.NV21)
-            params.setPreviewSize(size.first, size.second)
-            cam.parameters = params
-            // 关键：给相机一个真实的 SurfaceTexture 作为预览目标。部分电视盒子在“无窗口预览”下
-            // 不会触发 onPreviewFrame，表现为日志显示已开启但网页一片空白。
-            try {
-                val tex = SurfaceTexture(0)
-                tex.setDefaultBufferSize(size.first, size.second)
-                cam.setPreviewTexture(tex)
-                previewTexture = tex
-            } catch (e: Exception) {
-                Diag.log("[相机] 设置预览纹理失败（继续尝试回调）：${e.message}")
+        ensureCameraAllowed(ctx)
+        val wantedFps = fps.coerceIn(1, 10)
+        // 已开启且最近 3 秒内确实收到过画面才算成功；否则视为僵尸预览，重启
+        if (streaming) {
+            if (SystemClock.elapsedRealtime() - lastFrameAt < 3000) {
+                client = c
+                targetFps = wantedFps
+                return true
             }
-            val buffer = ByteArray(size.first * size.second * 3 / 2)
-            cam.addCallbackBuffer(buffer)
-            framesSent = 0
-            frameErrors = 0
-            cam.setPreviewCallbackWithBuffer { data, cam2 ->
+            Diag.log("[相机] 预览超过 3 秒没有画面，重新启动")
+            stopPreview()
+        }
+        var lastError = "未知错误"
+        for (attempt in 1..2) {
+            val cam = try {
+                openCamera()
+            } catch (e: Exception) {
+                lastError = describe(e)
+                Diag.log("[相机] 第 $attempt 次打开相机失败：$lastError")
+                if (attempt < 2) SystemClock.sleep(800)
+                continue
+            }
+            var tex: SurfaceTexture? = null
+            try {
+                val params = cam.parameters
+                val size = pickPreviewSize(params)
+                params.setPreviewFormat(ImageFormat.NV21)
+                params.setPreviewSize(size.first, size.second)
+                cam.parameters = params
+                // 部分电视盒子在“无窗口预览”下不会触发 onPreviewFrame，必须提供真实预览目标
                 try {
-                    if (streaming && data != null) {
-                        val now = System.currentTimeMillis()
-                        val interval = 1000L / targetFps.coerceIn(1, 10)
-                        if (now - lastSent >= interval && busy.compareAndSet(false, true)) {
-                            lastSent = now
-                            val w = size.first
-                            val h = size.second
-                            val c2 = client
-                            // 相机回调 buffer 会立刻被复用，必须先拷贝再交给编码线程
-                            val frame = data.copyOf()
-                            encoder.execute {
-                                try {
-                                    val jpeg = nv21ToJpeg(frame, w, h)
-                                    c2?.sendCameraFrame(Base64.encodeToString(jpeg, Base64.NO_WRAP))
-                                    framesSent++
-                                    if (framesSent == 1L || framesSent % 100 == 0L) {
-                                        Diag.log("[相机] 已回传 $framesSent 帧")
+                    tex = SurfaceTexture(0)
+                    tex.setDefaultBufferSize(size.first, size.second)
+                    cam.setPreviewTexture(tex)
+                } catch (e: Exception) {
+                    Diag.log("[相机] 设置预览纹理失败（继续尝试回调）：${e.message}")
+                }
+                val buffer = ByteArray(size.first * size.second * 3 / 2)
+                cam.addCallbackBuffer(buffer)
+                framesSent = 0
+                frameErrors = 0
+                lastSent = 0L
+                val firstFrame = CountDownLatch(1)
+                cam.setPreviewCallbackWithBuffer { data, cam2 ->
+                    try {
+                        if (data != null) {
+                            lastFrameAt = SystemClock.elapsedRealtime()
+                            if (firstFrame.count > 0L) firstFrame.countDown()
+                            if (streaming) {
+                                val now = System.currentTimeMillis()
+                                val interval = 1000L / targetFps.coerceIn(1, 10)
+                                if (now - lastSent >= interval && busy.compareAndSet(false, true)) {
+                                    lastSent = now
+                                    val w = size.first
+                                    val h = size.second
+                                    val c2 = client
+                                    // 相机回调 buffer 会立刻被复用，必须先拷贝再交给编码线程
+                                    val frame = data.copyOf()
+                                    encoder.execute {
+                                        try {
+                                            val jpeg = nv21ToJpeg(frame, w, h)
+                                            c2?.sendCameraFrame(Base64.encodeToString(jpeg, Base64.NO_WRAP))
+                                            framesSent++
+                                            if (framesSent == 1L || framesSent % 100 == 0L) {
+                                                Diag.log("[相机] 已回传 $framesSent 帧")
+                                            }
+                                        } catch (e: Exception) {
+                                            frameErrors++
+                                            if (frameErrors <= 3) Diag.log("[相机] 帧编码失败：${e.message}")
+                                        } finally {
+                                            busy.set(false)
+                                        }
                                     }
-                                } catch (e: Exception) {
-                                    frameErrors++
-                                    if (frameErrors <= 3) Diag.log("[相机] 帧编码失败：${e.message}")
-                                } finally {
-                                    busy.set(false)
                                 }
                             }
                         }
+                    } catch (_: Exception) {
+                        busy.set(false)
                     }
-                } catch (_: Exception) {
-                    busy.set(false)
+                    try { cam2.addCallbackBuffer(data) } catch (_: Exception) {}
                 }
-                try { cam2.addCallbackBuffer(data) } catch (_: Exception) {}
+                cam.startPreview()
+                // 只启动不校验会出现“日志已开启、页面全黑”：必须等到真实首帧才判定成功
+                if (!firstFrame.await(4, TimeUnit.SECONDS)) {
+                    throw IllegalStateException("相机已打开但 4 秒内没有画面")
+                }
+                camera = cam
+                previewTexture = tex
+                client = c
+                streaming = true
+                targetFps = wantedFps
+                Diag.log("[相机] 预览已开启 ${size.first}x${size.second}@${targetFps}fps（首帧已到达）")
+                return true
+            } catch (e: Exception) {
+                lastError = describe(e)
+                Diag.log("[相机] 第 $attempt 次启动预览失败：$lastError")
+                try { cam.setPreviewCallbackWithBuffer(null) } catch (_: Exception) {}
+                try { cam.stopPreview() } catch (_: Exception) {}
+                try { cam.release() } catch (_: Exception) {}
+                try { tex?.release() } catch (_: Exception) {}
+                if (attempt < 2) SystemClock.sleep(800)
             }
-            cam.startPreview()
-            camera = cam
-            client = c
-            streaming = true
-            targetFps = fps.coerceIn(1, 10)
-            lastSent = 0L
-            Diag.log("[相机] 预览已开启 ${size.first}x${size.second}@${targetFps}fps")
-            return true
-        } catch (e: Exception) {
-            try { cam.release() } catch (_: Exception) {}
-            throw IllegalStateException("启动相机预览失败：${e.message}")
+        }
+        throw IllegalStateException("启动相机预览失败：$lastError")
+    }
+
+    /** 权限 + AppOps 双重校验：部分设备权限列表显示已开启，但系统实际仍禁止相机。 */
+    private fun ensureCameraAllowed(ctx: Context) {
+        if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            throw IllegalStateException("设备未授予相机权限，请先在设备权限中开启「相机」")
+        }
+        try {
+            val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as? android.app.AppOpsManager ?: return
+            val mode = if (Build.VERSION.SDK_INT >= 29) {
+                ops.unsafeCheckOpNoThrow(android.app.AppOpsManager.OPSTR_CAMERA, android.os.Process.myUid(), ctx.packageName)
+            } else {
+                @Suppress("DEPRECATION")
+                ops.checkOpNoThrow(android.app.AppOpsManager.OPSTR_CAMERA, android.os.Process.myUid(), ctx.packageName)
+            }
+            if (mode == android.app.AppOpsManager.MODE_IGNORED || mode == android.app.AppOpsManager.MODE_ERRORED) {
+                throw IllegalStateException("系统实际未允许使用摄像头，请在设备设置中重新开启相机权限")
+            }
+        } catch (e: IllegalStateException) {
+            throw e
+        } catch (_: Exception) {
         }
     }
 
     @Synchronized
     fun stopPreview() {
         streaming = false
+        lastFrameAt = 0L
         val cam = camera
         camera = null
         if (cam != null) {
@@ -144,9 +202,7 @@ object CameraStream {
     fun startRecording(ctx: Context): Boolean {
         if (recorder != null) return true
         stopPreview()
-        if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            throw IllegalStateException("设备未授予相机权限")
-        }
+        ensureCameraAllowed(ctx)
         val cam = openCamera()
         var stage = "读取录像配置"
         try {
@@ -246,9 +302,7 @@ object CameraStream {
     @Synchronized
     fun takePhoto(ctx: Context): ByteArray {
         if (recorder != null) throw IllegalStateException("正在录像，请先停止录像")
-        if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            throw IllegalStateException("设备未授予相机权限")
-        }
+        ensureCameraAllowed(ctx)
         stopPreview()
         val cam = openCamera()
         var tex: SurfaceTexture? = null
