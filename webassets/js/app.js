@@ -29,6 +29,9 @@ const I18N = {
     live_noframes: '未收到画面：请先在设备上开启屏幕共享授权',
     live_frames: '已接收 {0} 帧', live_frames_dec: '已接收 {0} 帧 / 解码 {1} / 解码错误 {2}',
     live_unsupported: '当前浏览器不支持 H.264 解码（WebCodecs），请改用最新版 Chrome / Edge', fps: '帧率', need_device: '请先选择一台在线设备',
+    live_need_screen: '设备未授权屏幕采集，无法开启实时画面。\n请在设备客户端点击「屏幕采集」完成授权后再试。',
+    live_need_a11y: '设备未开启无障碍服务，无法远程操作。\n请在设备客户端开启「无障碍」后再试。',
+    live_need_a11y_hint: '设备未开启无障碍：远程触控与导航键不可用',
     xport: '传输通道', xport_idle: '未连接', xport_trying: 'RTC 协商中…', xport_rtc: 'RTC 直连 (P2P)', xport_ws: 'WS 中继', xport_fallback: 'RTC 不可用，已回退 WS', xport_detail: '通道详情',
     cur_fps: '当前帧率', diag_log: '诊断日志', client_perms: '客户端权限', dev_ops: '设备操作', perm_granted: '已授权', perm_denied: '未授权', no_perm_data: '暂无权限数据（等待客户端上报）', op_camera: '拍照', op_sms: '短信', op_calls: '通话记录', op_contacts: '通讯录', op_files: '文件', op_running: '执行中…', op_req_fail: '失败：', op_empty: '无数据',
     remote_input: '输入', remote_input_ph: '先点按画面里的输入框，再在这里输入文字…',
@@ -60,6 +63,9 @@ const I18N = {
     live_noframes: 'No frames: please enable screen sharing on the device first',
     live_frames: '{0} frames received', live_frames_dec: '{0} frames / {1} decoded / {2} decode errors',
     live_unsupported: 'This browser cannot decode H.264 (WebCodecs); please use the latest Chrome or Edge', fps: 'FPS', need_device: 'Select an online device first',
+    live_need_screen: 'Screen capture is not authorized on the device, live view cannot start.\nTap “Screen capture” in the device app to authorize it, then retry.',
+    live_need_a11y: 'Accessibility service is off on the device, remote control is unavailable.\nEnable “Accessibility” in the device app, then retry.',
+    live_need_a11y_hint: 'Accessibility off: remote touch and navigation keys are unavailable',
     xport: 'Transport', xport_idle: 'Idle', xport_trying: 'RTC negotiating…', xport_rtc: 'RTC (P2P direct)', xport_ws: 'WS relay', xport_fallback: 'RTC unavailable, fell back to WS', xport_detail: 'Channel detail',
     cur_fps: 'FPS', diag_log: 'Diagnostics', client_perms: 'Client permissions', dev_ops: 'Device ops', perm_granted: 'Granted', perm_denied: 'Denied', no_perm_data: 'No permission data (waiting for client)', op_camera: 'Photo', op_sms: 'SMS', op_calls: 'Call log', op_contacts: 'Contacts', op_files: 'Files', op_running: 'Running…', op_req_fail: 'Failed: ', op_empty: 'No data',
     remote_input: 'Type', remote_input_ph: 'Tap the input field on the screen, then type here…',
@@ -205,6 +211,7 @@ async function selectDevice(id) {
   if (!id || id === currentDeviceId) return;
   await api('/api/select-device', { method: 'POST', body: JSON.stringify({ id }), headers: { 'Content-Type': 'application/json' } });
   currentDeviceId = id;
+  tv = null; // 清掉上一台设备的状态，避免权限闸门沿用旧设备的 perms
   renderDevices(); renderStatus();
   if (ws) { try { ws.close(); } catch (_) {} } // 重连以切到新设备
 }
@@ -265,7 +272,26 @@ function connectWS() {
 if (ws === null) connectWS(); // connectWS 内部 onclose 会重连
 
 function sendScreen(op) { try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'screen', op, fps: state.liveFps })); } catch (_) {} }
-function sendTouch(obj) { try { ws && ws.readyState === 1 && ws.send(JSON.stringify(Object.assign({ type: 'touch' }, obj))); } catch (_) {} }
+/**
+ * 设备权限闸门：读设备 state 里上报的 perms（id 见客户端 Perms.list）。
+ * 返回 true/false；设备尚未上报该权限（旧版客户端）时返回 null，按“未知”放行，
+ * 由设备端执行失败再回显原因，避免误拦。
+ */
+function permOk(id) {
+  const arr = (tv && tv.perms) || null;
+  if (!arr) return null;
+  const p = arr.find(x => x.id === id);
+  return p ? !!p.granted : null;
+}
+/** 画布触控/滑动的拒绝提示：非模态，避免拖拽时 alert 连弹 */
+function denyTouchHint() {
+  const el = $('#liveInfo');
+  if (el) el.textContent = t('live_need_a11y_hint');
+}
+function sendTouch(obj) {
+  if (permOk('accessibility') === false) { denyTouchHint(); return; }
+  try { ws && ws.readyState === 1 && ws.send(JSON.stringify(Object.assign({ type: 'touch' }, obj))); } catch (_) {}
+}
 
 // ---------- 视频解码（WebCodecs H.264 + JPEG 兼容回退） ----------
 const liveCanvas = $('#liveCanvas');
@@ -392,6 +418,8 @@ function updateLiveToggle(on) {
 }
 function startLive() {
   if (!currentDeviceId) { alert(t('need_device')); return; }
+  // 采集权限闸门：设备未授权屏幕采集时直接阻止，避免开了画面却一直黑屏
+  if (permOk('screen') === false) { alert(t('live_need_screen')); return; }
   state.livePlaying = true; state.liveFrames = 0; state.liveShown = 0; vConfigured = false; vDecoded = 0; vErrors = 0; vCodec = null;
   window.__waitingFirstFrame = true;
   setTransport('idle', '');
@@ -659,6 +687,8 @@ setInterval(fetchDevices, 5000);
 document.querySelectorAll('#navBtns [data-key]').forEach(b => {
   b.onclick = () => {
     if (!currentDeviceId) { alert(t('need_device')); return; }
+    // 导航键（返回/主页/最近任务等）在设备端依赖无障碍服务注入
+    if (permOk('accessibility') === false) { alert(t('live_need_a11y')); return; }
     try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'key', key: b.dataset.key })); } catch (_) {}
     b.classList.add('active'); setTimeout(() => b.classList.remove('active'), 150);
   };

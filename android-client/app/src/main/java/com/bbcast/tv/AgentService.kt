@@ -43,27 +43,6 @@ class AgentService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // 主界面「重新连接服务端」按钮：忽略退避、立刻重建连接
-        if (intent?.action == ACTION_RECONNECT) scope.launch { forceReconnect() }
-        return START_STICKY
-    }
-
-    /** 手动重连：清退避与失败计数，必要时重新入网，然后立刻重连（不等退避计时） */
-    private suspend fun forceReconnect() {
-        Diag.result("Agent", "手动重连服务端…")
-        reconnect?.cancel()
-        reconnect = null
-        backoffMs = 1000L
-        closeCount = 0
-        startError = null
-        connEpoch++ // 先作废旧连接，后续迟到回调不再触发状态变更与重复重连
-        runCatching { client?.close() }
-        client = null
-        if (!ServerConfig.isConfigured(this)) autoEnroll()
-        withContext(Dispatchers.Main) { connect() }
-    }
-
     override fun onCreate() {
         super.onCreate()
         val nm = getSystemService(NotificationManager::class.java)
@@ -262,9 +241,6 @@ class AgentService : Service() {
 
     companion object {
         private const val CHANNEL = "agent"
-
-        /** 手动重连动作：主界面按钮用 startService 带该 action 触发，立即重建连接 */
-        const val ACTION_RECONNECT = "com.bbcast.tv.action.RECONNECT"
 
         /** 连接/启动失败原因，主界面据此显示 */
         @Volatile var startError: String? = null

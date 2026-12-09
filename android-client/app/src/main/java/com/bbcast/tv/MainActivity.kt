@@ -102,18 +102,6 @@ class MainActivity : Activity() {
         }
         content.addView(permContainer)
 
-        content.addView(Button(this).apply {
-            text = "重新连接服务端"
-            setOnClickListener {
-                // 带 action 启动：服务已在跑时由 onStartCommand 立即重连（不依赖退避计时）
-                val i = Intent(this@MainActivity, AgentService::class.java)
-                    .setAction(AgentService.ACTION_RECONNECT)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
-                render()
-            }
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
-
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(Color.parseColor("#0B0B0D"))
