@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<div id="appNav"></div>
+
+<div class="container-fluid py-3">
+  <section id="tab-camera">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <button id="camShot" class="btn btn-sm btn-primary" data-i18n="camera_capture">拍照</button>
+      <a id="camSave" class="btn btn-sm btn-outline-secondary d-none" data-i18n="download">下载</a>
+      <span id="camMsg" class="small text-secondary"></span>
+    </div>
+    <div class="text-center">
+      <div id="camEmpty" class="alert alert-secondary" data-i18n="camera_empty">点击“拍照”从设备相机取一张照片</div>
+      <img id="camImg" class="img-fluid rounded border d-none" alt="camera">
+    </div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/camera.js"></script>
+</body>
+</html>

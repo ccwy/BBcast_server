@@ -43,6 +43,21 @@ func noStore(w http.ResponseWriter) {
 
 const sessionCookie = "bbcast_sess"
 
+// pageRoutes 控制台页面路径 → webassets/pages 下的模板文件。
+// 首页 / 单独映射到 live.html，其余模块一页一个模板。
+var pageRoutes = map[string]string{
+	"/location": "location.html",
+	"/upload":   "upload.html",
+	"/devices":  "devices.html",
+	"/camera":   "camera.html",
+	"/gallery":  "gallery.html",
+	"/sms":      "sms.html",
+	"/calls":    "calls.html",
+	"/contacts": "contacts.html",
+	"/files":    "files.html",
+	"/apps":     "apps.html",
+}
+
 // sessionToken 统一读取会话令牌：接口用请求头，WebSocket 用查询参数，
 // 页面导航没有自定义请求头，只能依赖登录时下发的 HttpOnly Cookie。
 func sessionToken(r *http.Request) string {
@@ -88,8 +103,12 @@ func (s *Server) pageSession(r *http.Request) *auth.Session {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	pageFile, isPage := pageRoutes[path]
+	if path == "/" {
+		pageFile, isPage = "live.html", true
+	}
 	switch {
-	case path == "/" || path == "/location" || path == "/upload" || path == "/devices":
+	case isPage:
 		if r.Method != http.MethodGet {
 			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
@@ -105,18 +124,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return
 		}
-		var ok bool
-		switch path {
-		case "/location":
-			ok = s.Web.ServePage(w, r, "location.html")
-		case "/upload":
-			ok = s.Web.ServePage(w, r, "upload.html")
-		case "/devices":
-			ok = s.Web.ServePage(w, r, "devices.html")
-		default:
-			ok = s.Web.ServeIndex(w, r)
-		}
-		if !ok {
+		if !s.Web.ServePage(w, r, pageFile) {
 			writeErr(w, http.StatusNotFound, "page not found")
 		}
 	case path == "/login":
@@ -234,6 +242,26 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleEnrollCodes(w, r, sess)
 	case path == "/api/device/op":
 		s.handleDeviceOp(w, r, sess)
+	case path == "/api/camera/photo":
+		s.handleCameraPhoto(w, r, sess)
+	case path == "/api/gallery":
+		s.handleGalleryList(w, r, sess)
+	case path == "/api/gallery/thumb":
+		s.handleGalleryThumb(w, r, sess)
+	case path == "/api/sms":
+		s.handleSMSList(w, r, sess)
+	case path == "/api/calls":
+		s.handleCallsList(w, r, sess)
+	case path == "/api/contacts":
+		s.handleContactsList(w, r, sess)
+	case path == "/api/files":
+		s.handleFilesList(w, r, sess)
+	case path == "/api/files/download":
+		s.handleFileDownload(w, r, sess)
+	case path == "/api/apps":
+		s.handleAppsList(w, r, sess)
+	case path == "/api/apps/open":
+		s.handleAppOpen(w, r, sess)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}

@@ -24,7 +24,7 @@ export function mountNav(activeId) {
       '</div>' +
       '<div class="container-fluid">' +
         '<div class="bb-crumb text-secondary small mb-1"><a class="text-secondary" href="/" data-i18n="home">首页</a> / <span data-i18n="' + cur.i18nKey + '"></span></div>' +
-        '<ul class="nav nav-tabs mb-3">' + tabs + '</ul>' +
+        '<ul class="nav nav-tabs mb-3 flex-wrap">' + tabs + '</ul>' +
       '</div>' +
     '</nav>';
   document.getElementById('langBtn').onclick = () => toggleLang();

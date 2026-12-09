@@ -155,6 +155,28 @@ object CommandRouter {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.filesList(ctx, args.optString("path", ""), args.optInt("limit", 100)) }
                     true to obj
                 }
+                "files_read" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.fileRead(args.optString("path")) }
+                    true to obj
+                }
+                "gallery_list" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.galleryList(ctx, args.optInt("limit", 60)) }
+                    true to obj
+                }
+                "gallery_thumb" -> {
+                    val b64 = withContext(Dispatchers.IO) {
+                        DeviceOps.galleryThumb(ctx, args.optLong("id"), args.optInt("max", 480))
+                    }
+                    true to JSONObject().put("image", b64)
+                }
+                "apps_list" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.appsList(ctx, args.optInt("limit", 200)) }
+                    true to obj
+                }
+                "app_open" -> {
+                    withContext(Dispatchers.Main) { DeviceOps.appOpen(ctx, args.optString("package")) }
+                    true to JSONObject().put("result", "ok")
+                }
                 else -> false to JSONObject().put("reason", "unknown op: $op")
             }
         } catch (e: KeyFailed) {

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<div id="appNav"></div>
+
+<div class="container-fluid py-3">
+  <section id="tab-sms">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <label class="small text-secondary" data-i18n="limit_label">数量</label>
+      <select id="smsLimit" class="form-select form-select-sm w-auto">
+        <option value="30" selected>30</option>
+        <option value="60">60</option>
+        <option value="120">120</option>
+      </select>
+      <button id="smsRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+      <span id="smsMsg" class="small text-danger"></span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle">
+        <thead><tr>
+          <th style="width:140px" data-i18n="sms_time">时间</th>
+          <th style="width:180px" data-i18n="sms_from">号码</th>
+          <th data-i18n="sms_body">内容</th>
+        </tr></thead>
+        <tbody id="smsTbody"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/sms.js"></script>
+</body>
+</html>

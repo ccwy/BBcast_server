@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -649,4 +650,145 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 		out["reason"] = res.Reason
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// clampLimit 把网页传入的数量限制在合理区间，避免一次拉取过多数据拖垮设备与中继。
+func clampLimit(n, def, max int) int {
+	if n <= 0 {
+		return def
+	}
+	if n > max {
+		return max
+	}
+	return n
+}
+
+func queryLimit(r *http.Request, def, max int) int {
+	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	return clampLimit(n, def, max)
+}
+
+// relayData 执行一次设备指令，统一按 {ok,data,reason} 返回给页面。
+func (s *Server) relayData(w http.ResponseWriter, r *http.Request, sess *auth.Session, op string, args map[string]any, timeoutMs int) {
+	res, code, reason := s.doRelay(r, sess, op, args, timeoutMs)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
+		return
+	}
+	out := map[string]any{"ok": res.OK}
+	if len(res.Data) > 0 {
+		var d map[string]any
+		if json.Unmarshal(res.Data, &d) == nil {
+			out["data"] = d
+		}
+	}
+	if !res.OK && res.Reason != "" {
+		out["reason"] = res.Reason
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleSMSList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	s.relayData(w, r, sess, "sms_list", map[string]any{"limit": queryLimit(r, 30, 200)}, 15000)
+}
+
+func (s *Server) handleCallsList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	s.relayData(w, r, sess, "calls_list", map[string]any{"limit": queryLimit(r, 30, 200)}, 15000)
+}
+
+func (s *Server) handleContactsList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	s.relayData(w, r, sess, "contacts_list", map[string]any{"limit": queryLimit(r, 50, 500)}, 20000)
+}
+
+func (s *Server) handleGalleryList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	s.relayData(w, r, sess, "gallery_list", map[string]any{"limit": queryLimit(r, 24, 120)}, 20000)
+}
+
+func (s *Server) handleGalleryThumb(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "missing id")
+		return
+	}
+	s.relayData(w, r, sess, "gallery_thumb", map[string]any{"id": id, "max": 480}, 25000)
+}
+
+func (s *Server) handleCameraPhoto(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	s.relayData(w, r, sess, "camera_photo", nil, 30000)
+}
+
+func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	s.relayData(w, r, sess, "files_list", map[string]any{
+		"path":  r.URL.Query().Get("path"),
+		"limit": queryLimit(r, 100, 500),
+	}, 20000)
+}
+
+func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	path := strings.TrimSpace(r.URL.Query().Get("path"))
+	if path == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "missing path")
+		return
+	}
+	s.relayData(w, r, sess, "files_read", map[string]any{"path": path}, 30000)
+}
+
+func (s *Server) handleAppsList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	s.relayData(w, r, sess, "apps_list", map[string]any{"limit": queryLimit(r, 200, 500)}, 20000)
+}
+
+func (s *Server) handleAppOpen(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Package string `json:"package"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Package = strings.TrimSpace(req.Package)
+	if req.Package == "" || len(req.Package) > 255 {
+		writeErr(w, http.StatusUnprocessableEntity, "invalid package")
+		return
+	}
+	s.relayData(w, r, sess, "app_open", map[string]any{"package": req.Package}, 15000)
 }

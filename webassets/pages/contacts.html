@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<div id="appNav"></div>
+
+<div class="container-fluid py-3">
+  <section id="tab-contacts">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <input id="contactsSearch" class="form-control form-control-sm" style="max-width:260px" data-i18n-ph="contacts_search" placeholder="搜索姓名或号码">
+      <label class="small text-secondary" data-i18n="limit_label">数量</label>
+      <select id="contactsLimit" class="form-select form-select-sm w-auto">
+        <option value="50" selected>50</option>
+        <option value="100">100</option>
+        <option value="200">200</option>
+      </select>
+      <button id="contactsRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+      <span id="contactsMsg" class="small text-danger"></span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle">
+        <thead><tr>
+          <th data-i18n="contacts_name">姓名</th>
+          <th data-i18n="contacts_number">号码</th>
+        </tr></thead>
+        <tbody id="contactsTbody"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/contacts.js"></script>
+</body>
+</html>
