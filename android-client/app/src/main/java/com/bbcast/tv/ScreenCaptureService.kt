@@ -197,28 +197,32 @@ class ScreenCaptureService : Service() {
     }
 
     private fun buildPipeline(proj: MediaProjection) {
-        // 采集尺寸：原生分辨率，长边限制到 1920（画质优先）
+        // 软编检测：模拟器/部分低端盒只有 c2.android/OMX.google 等软件 AVC 编码器，
+        // 1080p 全速编码会把 CPU 打满（软编 60fps 约需 2 个以上大核），自动降档为 720p/低码率。
+        val swEnc = isSoftwareAvcEncoder()
+        // 采集尺寸：长边限制 —— 硬编 1920（画质优先），软编 1280（720p，保住 CPU）
+        val maxSide = if (swEnc) 1280 else 1920
         val dm = resources.displayMetrics
         var w = dm.widthPixels
         var h = dm.heightPixels
         val dpi = dm.densityDpi
-        val maxSide = 1920
         if (maxOf(w, h) > maxSide) {
             val r = maxSide.toFloat() / maxOf(w, h)
             w = ((w * r).toInt() / 2) * 2
             h = ((h * r).toInt() / 2) * 2
         }
         val fps = ScreenStreamer.fps.coerceIn(5, 60)
-        val bitrate = (w.toLong() * h.toLong() * fps * 0.15).toInt().coerceIn(2_000_000, 15_000_000)
+        val bitrate = (w.toLong() * h.toLong() * fps * (if (swEnc) 0.10 else 0.15)).toInt()
+            .coerceIn(2_000_000, if (swEnc) 8_000_000 else 15_000_000)
 
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // 每 1s 一个关键帧，晚来的浏览器很快能起播
-            // 重复帧间隔按最高 60fps 设置，使 45/60 高档位在静态画面下也能达到目标帧率；
-            // 实际发送速率由 drainLoop 按目标 fps 精确节流（低档位减少上行与客户端解码开销）。
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, (1_000_000L / 60))
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2) // 每 2s 一个关键帧，降低关键帧编码开销；晚来的浏览器靠起播关键帧连发快速起播
+            // 重复帧间隔与目标帧率对齐：静止画面按目标 fps 重复编码即可，
+            // 避免静止时仍按 60fps 全速编码（此前 1s/60 导致编码 60fps、发送 24fps，约 60% 编码算力浪费）。
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, (1_000_000L / fps.coerceAtLeast(5)))
         }
 
         val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -235,9 +239,22 @@ class ScreenCaptureService : Service() {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             inputSurface, null, Handler(vdThread!!.looper)
         )
-        Diag.log("采集管线已创建 ${w}x${h} @${fps}fps ${bitrate / 1000}kbps")
+        Diag.log("采集管线已创建 ${w}x${h} @${fps}fps ${bitrate / 1000}kbps 编码器=${if (swEnc) "软件(已降档)" else "硬件"}")
 
         drainThread = Thread { drainLoop(enc) }.also { it.start() }
+    }
+
+    /** 检测默认 AVC 编码器是否为软件实现（c2.android.* / OMX.google.* / *.sw.* 命名特征） */
+    private fun isSoftwareAvcEncoder(): Boolean {
+        val name = try {
+            val mf = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720)
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(mf)
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        val n = name.lowercase()
+        return n.contains("c2.android") || n.contains("omx.google") ||
+            n.contains(".sw.") || n.endsWith(".sw") || n.contains("sw.avc") || n.contains("avc.sw")
     }
 
     private fun teardownPipeline() {
@@ -265,7 +282,7 @@ class ScreenCaptureService : Service() {
                 if (ScreenStreamer.streaming != wasStreaming) {
                     wasStreaming = ScreenStreamer.streaming
                     if (wasStreaming) {
-                        kfBurstUntil = System.currentTimeMillis() + 1500
+                        kfBurstUntil = System.currentTimeMillis() + 1000
                         lastKfMs = 0L
                         if (spsPps != null) {
                             try { ScreenStreamer.setConfig(codecStr, Base64.encodeToString(spsPps!!, Base64.NO_WRAP)) } catch (_: Exception) {}
@@ -273,9 +290,9 @@ class ScreenCaptureService : Service() {
                         Diag.log("开始推流：已重发配置 + 连发关键帧请求")
                     }
                 }
-                // 连发关键帧请求（每 ~120ms 一次，直到 burst 结束），促使尽快出 IDR
+                // 连发关键帧请求（每 ~300ms 一次，直到 burst 结束），促使尽快出 IDR（过密会加重软编负担）
                 val nowMs = System.currentTimeMillis()
-                if (nowMs < kfBurstUntil && nowMs - lastKfMs >= 120) {
+                if (nowMs < kfBurstUntil && nowMs - lastKfMs >= 300) {
                     lastKfMs = nowMs
                     try {
                         val p = android.os.Bundle()

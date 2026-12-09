@@ -100,7 +100,7 @@ let devices = [];
 let currentDeviceId = '';
 let ws = null;
 let tv = null;
-const state = { livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false, transport: 'idle', transportDetail: '' };
+const state = { livePlaying: false, liveFps: 15, liveFrames: 0, liveShown: 0, online: false, transport: 'idle', transportDetail: '' };
 
 // ---------- 标签页 ----------
 function showTab(name) {
