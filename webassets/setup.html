@@ -79,9 +79,18 @@
         body: JSON.stringify({ username, password: p })
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok){ setMsg(j.reason || ('创建失败：HTTP ' + r.status), 'err'); btn.disabled = false; return; }
+      if (!r.ok){
+        // 服务端已存在账号（403 已初始化 / 409 用户名已存在）说明向导已完成，
+        // 直接跳登录页，避免停留在初始化页反复提交。
+        if (r.status === 403 || r.status === 409){
+          setMsg('系统已初始化，正在跳转登录…', 'info');
+          setTimeout(() => { location.replace('/login'); }, 700);
+          return;
+        }
+        setMsg(j.reason || ('创建失败：HTTP ' + r.status), 'err'); btn.disabled = false; return;
+      }
       setMsg('创建成功，正在跳转登录…','ok');
-      setTimeout(() => { location.href = '/login'; }, 700);
+      setTimeout(() => { location.replace('/login'); }, 700);
     } catch (e) {
       setMsg('网络错误：' + e,'err'); btn.disabled = false;
     }

@@ -68,6 +68,14 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, name string) bool
 		ctype = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ctype)
+	// HTML（尤其 setup/login）不能缓存：服务端初始化状态会变化，缓存页会让用户
+	// 停留在“首次使用”页反复提交。其余静态资源允许条件请求（304）但必须回源校验，
+	// 避免升级后仍用旧版 app.js。
+	if filepath.Ext(full) == ".html" {
+		w.Header().Set("Cache-Control", "no-store")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	http.ServeFile(w, r, full)
 	return true
 }

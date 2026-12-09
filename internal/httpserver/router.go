@@ -36,6 +36,11 @@ type ctxKey int
 
 const sessionKey ctxKey = 0
 
+// noStore 让浏览器与代理不缓存该响应，避免初始化状态变化后仍命中旧页面/旧跳转。
+func noStore(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	switch {
@@ -45,6 +50,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.St.UserCount() == 0 {
+			noStore(w)
 			http.Redirect(w, r, "/setup", http.StatusFound)
 			return
 		}
@@ -53,6 +59,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case path == "/login":
 		if s.St.UserCount() == 0 {
+			noStore(w)
 			http.Redirect(w, r, "/setup", http.StatusFound)
 			return
 		}
@@ -61,6 +68,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case path == "/setup":
 		if s.St.UserCount() != 0 {
+			noStore(w)
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return
 		}

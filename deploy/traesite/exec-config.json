@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "build": {
+    "runtime_key": "nodejs20",
+    "build_script": "build.sh",
+    "output_dir": "dist",
+    "environment": {},
+    "timeout_seconds": 900
+  },
+  "runtime": {
+    "runtime_key": "nodejs20",
+    "start_script": "run.sh",
+    "port": 8000,
+    "environment": {}
+  }
+}
