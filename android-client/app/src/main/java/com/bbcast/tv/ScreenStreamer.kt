@@ -11,7 +11,7 @@ import android.content.Context
  */
 object ScreenStreamer {
     @Volatile var streaming = false
-    @Volatile var fps: Int = 15
+    @Volatile var fps: Int = 24
     @Volatile private var client: AgentClient? = null
     @Volatile private var cfgCodec: String? = null
     @Volatile private var cfgSps: String? = null

@@ -220,6 +220,10 @@ class ScreenCaptureService : Service() {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            // 硬性限制编码器输入帧率上限（Surface 输入在框架层子采样）：
+            // 让编码器输出速率 = 目标帧率，发送端逐帧发送、绝不丢帧 ——
+            // H.264 P 帧引用前一帧，发送端丢 P 帧会导致参考帧断裂（花屏/马赛克），只能等 IDR 恢复。
+            setInteger(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2) // 每 2s 一个关键帧，降低关键帧编码开销；晚来的浏览器靠起播关键帧连发快速起播
             // 重复帧间隔与目标帧率对齐：静止画面按目标 fps 重复编码即可，
             // 避免静止时仍按 60fps 全速编码（此前 1s/60 导致编码 60fps、发送 24fps，约 60% 编码算力浪费）。
@@ -276,7 +280,6 @@ class ScreenCaptureService : Service() {
         var sent = 0L
         var kfBurstUntil = 0L
         var lastKfMs = 0L
-        var lastEmitMs = 0L
         while (!stopped) {
             try {
                 // 推流开关 false->true：立即重发编码配置，并在接下来 ~1.5s 内反复请求关键帧（覆盖一个 GOP）
@@ -334,16 +337,12 @@ class ScreenCaptureService : Service() {
                         val key = (bi.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                         produced++
                         if (ScreenStreamer.streaming) {
-                            // 设备端运行时帧率节流：关键帧立即发送；普通帧按用户当前目标 fps 限流。
-                            val targetFps = ScreenStreamer.fps.coerceIn(5, 60)
-                            val minIntervalMs = (1000L / targetFps).coerceAtLeast(1L)
-                            val nowEmit = System.currentTimeMillis()
-                            if (key || nowEmit - lastEmitMs >= minIntervalMs) {
-                                lastEmitMs = nowEmit
-                                val payload = if (key && spsPps != null) spsPps!! + bytes else bytes
-                                ScreenStreamer.emit(payload, key)
-                                sent++
-                            }
+                            // 编码器输出多少就发多少，绝不在发送端丢帧：
+                            // 帧率控制已由 KEY_MAX_FPS_TO_ENCODER + REPEAT_PREVIOUS_FRAME_AFTER 在编码输入端完成，
+                            // 丢 P 帧会打断 H.264 参考链导致花屏（马赛克），只能等 IDR 恢复。
+                            val payload = if (key && spsPps != null) spsPps!! + bytes else bytes
+                            ScreenStreamer.emit(payload, key)
+                            sent++
                         }
                         if (produced % 100L == 1L) Diag.log("编码帧 produced=$produced sent=$sent key=$key size=${bytes.size}")
                     }
