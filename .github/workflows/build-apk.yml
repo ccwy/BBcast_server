@@ -1,9 +1,9 @@
 name: build-apk
 
-# 触发：push 到 feat/remote-touch 分支即出包；也可手动 workflow_dispatch 覆盖 domain/pubkey。
+# 触发：push 到 feat/remote-touch / feat/device-status 分支即出包；也可手动 workflow_dispatch 覆盖 domain/pubkey。
 on:
   push:
-    branches: [ feat/remote-touch, feat/remote-text-input, feat/live-panels-perms ]
+    branches: [ feat/remote-touch, feat/remote-text-input, feat/live-panels-perms, feat/device-status ]
   workflow_dispatch:
     inputs:
       server_domain:
@@ -19,8 +19,8 @@ permissions:
   contents: read
 
 env:
-  SERVER_DOMAIN: "${{ github.event.inputs.server_domain || 'https://mahmhkev-8080.devbridge-s2.hwtunnel.com' }}"
-  SERVER_PUBKEY: "${{ github.event.inputs.server_pubkey || 'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJuVENDQVVTZ0F3SUJBZ0lRUkNDRmM3ME9MY2I5MHR0VENaSzREakFLQmdncWhrak9QUVFEQWpBdk1SQXcKRGdZRFZRUUtFd2RDUWlCRFlYTjBNUnN3R1FZRFZRUURFeEpDUWlCRFlYTjBJRU5sYm5SeVlXd2dRMEV3SGhjTgpNall4TWpBNU1EUTFOVEF6V2hjTk16WXhNakE1TURVMU5UQXpXakF2TVJBd0RnWURWUVFLRXdkQ1FpQkRZWE4wCk1Sc3dHUVlEVlFRREV4SkNRaUJEWVhOMElFTmxiblJ5WVd3Z1EwRXdXVEFUQmdjcWhrak9QUUlCQmdncWhrak8KUFFNQkJ3TkNBQVI4d0NuWVhqRDBnbnkvTisvMjJWc280akp4bTlDYXdLZ1ZGUWhNZytVTzRySXVkSit0MHNzMgpoUERVVTFaa3NiSjZhUjEydWs1ZnpwYTlab0hQeHJXR28wSXdRREFPQmdOVkhROEJBZjhFQkFNQ0FZWXdEd1lEClZSMFRBUUgvQkFVd0F3RUIvekFkQmdOVkhRNEVGZ1FVeGErK2hTMzJ3Qjk4dzVHVGlWcEJ1ai9CYW53d0NnWUkKS29aSXpqMEVBd0lEUndBd1JBSWdEbHJvZTAzS1E1MFlqK1VadWdBaktYYmZ1eG1Gd1UxWWxvNlNadFNGUW1nQwpJRzd0eEloVFFla2p5L1pDSFV2U0dQNVJnYzhlVmcvd0ZTRC9tZ0gySWJFeAotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==' }}"
+  SERVER_DOMAIN: "${{ github.event.inputs.server_domain || 'https://37oodmlqk7d2z8a0klv.traesite.cn' }}"
+  SERVER_PUBKEY: "${{ github.event.inputs.server_pubkey || 'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJuakNDQVVTZ0F3SUJBZ0lRSDZUTktkeEEwZENrcDhtNmJ0YkVoekFLQmdncWhrak9QUVFEQWpBdk1SQXcKRGdZRFZRUUtFd2RDUWlCRFlYTjBNUnN3R1FZRFZRUURFeEpDUWlCRFlYTjBJRU5sYm5SeVlXd2dRMEV3SGhjTgpNall4TWpBNU1EZ3lNREU1V2hjTk16WXhNakE1TURreU1ERTVXakF2TVJBd0RnWURWUVFLRXdkQ1FpQkRZWE4wCk1Sc3dHUVlEVlFRREV4SkNRaUJEWVhOMElFTmxiblJ5WVd3Z1EwRXdXVEFUQmdjcWhrak9QUUlCQmdncWhrak8KUFFNQkJ3TkNBQVNqOUl3cTRYcGF4UTQxczNHQXRwY2ZUSXcvVnNFUEt6amJWUGgwdVJucHZhRGlLYzFFWUJ5QwpvSkNjTlFSZjdJM3pKa05qamg0b2poYmhHZmNBR09hd28wSXdRREFPQmdOVkhROEJBZjhFQkFNQ0FZWXdEd1lEClZSMFRBUUgvQkFVd0F3RUIvekFkQmdOVkhRNEVGZ1FVVGRyZXVySWU5bElveWxreWM5TTF4eVRXTTFrd0NnWUkKS29aSXpqMEVBd0lEU0FBd1JRSWhBSzhwMjArRTNmSXJoWnlIaFZqUTRwZ05INHZmc0lGaDUvUkd3S1ovbWtseApBaUFKWHNNQTZBbURpd0FEejhTZmxGRmtLRmJpMHFtTDZRRHVIOHZmc3dUSHRnPT0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=' }}"
 
 jobs:
   android:
