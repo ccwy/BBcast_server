@@ -84,38 +84,60 @@ object CameraStream {
                 params.setPreviewFormat(ImageFormat.NV21)
                 params.setPreviewSize(size.first, size.second)
                 cam.parameters = params
-                // 部分电视盒子在“无窗口预览”下不会触发 onPreviewFrame，必须提供真实预览目标
-                try {
-                    tex = SurfaceTexture(0)
-                    tex.setDefaultBufferSize(size.first, size.second)
-                    cam.setPreviewTexture(tex)
-                } catch (e: Exception) {
-                    Diag.log("[相机] 设置预览纹理失败（继续尝试回调）：${e.message}")
+                // 部分机型/模拟器会忽略 NV21 请求（返回 YV12）；必须按实际格式分配缓冲并转换，否则颜色异常（绿屏）
+                val actual = cam.parameters
+                val w = actual.previewSize?.width ?: size.first
+                val h = actual.previewSize?.height ?: size.second
+                val fmt = actual.previewFormat
+                // 第 1 次尝试“无预览目标”的纯回调模式：模拟器上挂 dummy SurfaceTexture 时回调缓冲可能全是 0（绿屏）
+                if (attempt == 2) {
+                    try {
+                        tex = SurfaceTexture(0)
+                        tex.setDefaultBufferSize(w, h)
+                        cam.setPreviewTexture(tex)
+                    } catch (e: Exception) {
+                        Diag.log("[相机] 设置预览纹理失败（继续尝试回调）：${e.message}")
+                    }
                 }
-                val buffer = ByteArray(size.first * size.second * 3 / 2)
+                val bits = try { ImageFormat.getBitsPerPixel(fmt) } catch (_: Exception) { 12 }
+                val buffer = ByteArray(w * h * bits / 8)
                 cam.addCallbackBuffer(buffer)
                 framesSent = 0
                 frameErrors = 0
                 lastSent = 0L
                 val firstFrame = CountDownLatch(1)
+                var zeroLogged = false
                 cam.setPreviewCallbackWithBuffer { data, cam2 ->
                     try {
                         if (data != null) {
-                            lastFrameAt = SystemClock.elapsedRealtime()
-                            if (firstFrame.count > 0L) firstFrame.countDown()
+                            val nowElapsed = SystemClock.elapsedRealtime()
+                            if (firstFrame.count > 0L) {
+                                var nonZero = false
+                                for (b in data) {
+                                    if (b.toInt() != 0) { nonZero = true; break }
+                                }
+                                if (nonZero) {
+                                    lastFrameAt = nowElapsed
+                                    firstFrame.countDown()
+                                } else if (!zeroLogged) {
+                                    zeroLogged = true
+                                    Diag.log("[相机] 首帧数据全为 0（预览格式/目标异常），本轮回调不计为成功")
+                                }
+                            } else {
+                                lastFrameAt = nowElapsed
+                            }
                             if (streaming) {
                                 val now = System.currentTimeMillis()
                                 val interval = 1000L / targetFps.coerceIn(1, 10)
                                 if (now - lastSent >= interval && busy.compareAndSet(false, true)) {
                                     lastSent = now
-                                    val w = size.first
-                                    val h = size.second
                                     val c2 = client
                                     // 相机回调 buffer 会立刻被复用，必须先拷贝再交给编码线程
                                     val frame = data.copyOf()
                                     encoder.execute {
                                         try {
-                                            val jpeg = nv21ToJpeg(frame, w, h)
+                                            val nv21 = if (fmt == ImageFormat.YV12) yv12ToNv21(frame, w, h) else frame
+                                            val jpeg = nv21ToJpeg(nv21, w, h)
                                             c2?.sendCameraFrame(Base64.encodeToString(jpeg, Base64.NO_WRAP))
                                             framesSent++
                                             if (framesSent == 1L || framesSent % 100 == 0L) {
@@ -137,16 +159,16 @@ object CameraStream {
                     try { cam2.addCallbackBuffer(data) } catch (_: Exception) {}
                 }
                 cam.startPreview()
-                // 只启动不校验会出现“日志已开启、页面全黑”：必须等到真实首帧才判定成功
+                // 只启动不校验会出现“日志已开启、页面全黑/绿屏”：必须等到真实（非全 0）首帧才判定成功
                 if (!firstFrame.await(8, TimeUnit.SECONDS)) {
-                    throw IllegalStateException("相机已打开但 8 秒内没有画面")
+                    throw IllegalStateException("相机已打开但 8 秒内没有有效画面（格式 ${fmtName(fmt)} ${w}x${h}）")
                 }
                 camera = cam
                 previewTexture = tex
                 client = c
                 streaming = true
                 targetFps = wantedFps
-                Diag.log("[相机] 预览已开启 ${size.first}x${size.second}@${targetFps}fps（首帧已到达）")
+                Diag.log("[相机] 预览已开启 ${w}x${h}@${targetFps}fps 格式=${fmtName(fmt)}（有效首帧已到达）")
                 return true
             } catch (e: Exception) {
                 lastError = describe(e)
@@ -439,5 +461,26 @@ object CameraStream {
         val out = ByteArrayOutputStream()
         yuv.compressToJpeg(Rect(0, 0, w, h), 55, out)
         return out.toByteArray()
+    }
+
+    /** YV12（Y + V + U 平面）转 NV21（Y + VU 交错），避免模拟器返回 YV12 时绿屏/偏色。 */
+    private fun yv12ToNv21(data: ByteArray, w: Int, h: Int): ByteArray {
+        val ySize = w * h
+        val cSize = ySize / 4
+        if (data.size < ySize + cSize * 2) return data
+        val out = ByteArray(ySize + cSize * 2)
+        System.arraycopy(data, 0, out, 0, ySize)
+        for (i in 0 until cSize) {
+            out[ySize + i * 2] = data[ySize + cSize + i]     // V
+            out[ySize + i * 2 + 1] = data[ySize + i]         // U
+        }
+        return out
+    }
+
+    private fun fmtName(fmt: Int): String = when (fmt) {
+        ImageFormat.NV21 -> "NV21"
+        ImageFormat.YV12 -> "YV12"
+        ImageFormat.YUY2 -> "YUY2"
+        else -> fmt.toString()
     }
 }

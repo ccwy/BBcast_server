@@ -127,16 +127,26 @@ class ScreenCaptureService : Service() {
         super.onCreate()
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH, "屏幕共享", NotificationManager.IMPORTANCE_LOW))
+        startForegroundCompat()
+        instance = this
+    }
+
+    /** Android 14 要求 getMediaProjection 前已是 mediaProjection 类型前台服务；重复调用是安全的。 */
+    private fun startForegroundCompat() {
         val n = Notification.Builder(this, CH)
             .setContentTitle("BB Cast 屏幕共享授权")
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        } else {
-            startForeground(NOTIF_ID, n)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            } else {
+                startForeground(NOTIF_ID, n)
+            }
+        } catch (e: Exception) {
+            Diag.log("屏幕采集前台服务启动失败：${e.javaClass.simpleName}: ${e.message}")
+            throw e
         }
-        instance = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -147,14 +157,27 @@ class ScreenCaptureService : Service() {
         else
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         if (rc == 0 || data == null) {
-            Diag.log("屏幕采集启动参数无效，停止服务")
-            stopSelf()
+            // 已在采集时忽略无效的重复启动，不要销毁正在运行的采集服务（否则会丢失屏幕共享授权）
+            if (projection == null) {
+                Diag.log("屏幕采集启动参数无效，停止服务")
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
-        // 缓存本次授权，供 WebRTC 通道/内置音频复用
+        // 同一份 MediaProjection 授权只能使用一次：重复 startService 时不能再调 getMediaProjection，
+        // 否则 Android 14 会抛异常并把已授权的服务停掉（表现为权限区突然显示“未授权”）。
+        if (projection != null) {
+            lastRc = rc
+            lastData = data
+            Diag.log("屏幕共享授权已持有，忽略重复启动")
+            return START_NOT_STICKY
+        }
+        // 缓存本次授权，供内置音频复用
         lastRc = rc
         lastData = data
         try {
+            // 再确保一次前台服务类型（部分机型 onCreate 后类型未生效）
+            startForegroundCompat()
             // 仅拿到并持有 MediaProjection + 注册回调（满足 Android14+ 顺序要求），【不在此开始采集】。
             val mpm = getSystemService(MediaProjectionManager::class.java)
             val proj = mpm.getMediaProjection(rc, data) ?: throw IllegalStateException("getMediaProjection 返回空")
@@ -162,14 +185,19 @@ class ScreenCaptureService : Service() {
             proj.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
                     Diag.log("MediaProjection 被系统停止")
+                    running = false
                     stopSelf()
                 }
             }, Handler(mainLooper))
             running = true
             Diag.log("屏幕共享已授权（待前端开启“实时画面”后再开始采集）")
         } catch (e: Exception) {
-            Diag.log("屏幕采集授权失败：${e.message}")
-            stopSelf()
+            Diag.log("屏幕采集授权失败：${e.javaClass.simpleName}: ${e.message}")
+            // 已有采集管线时绝不能 stopSelf，否则正在使用的授权会一起丢失
+            if (projection == null) {
+                running = false
+                stopSelf()
+            }
         }
         return START_NOT_STICKY
     }
@@ -188,6 +216,15 @@ class ScreenCaptureService : Service() {
                 teardownPipeline()
                 return false
             }
+        } else if (!capturing) {
+            // 关闭实时画面时编码器被挂起、Surface 被摘掉；Android 14 复用旧 Surface 可能不再出帧（画面定格），
+            // 重新开启时直接重建编码器和输入 Surface，保证立刻恢复出帧。
+            synchronized(this) {
+                stopEncoderLocked()
+                startEncoderLocked(ScreenStreamer.fps.coerceIn(5, 60), suspendAfter = false)
+            }
+            Diag.log("重新开启实时画面：已重建编码器")
+            return true
         }
         try { virtualDisplay?.setSurface(inputSurface) } catch (_: Exception) {}
         try {

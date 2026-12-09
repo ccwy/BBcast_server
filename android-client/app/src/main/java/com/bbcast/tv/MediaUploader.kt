@@ -52,8 +52,8 @@ object MediaUploader {
             .post(body)
             .build()
         val http = c.httpClient().newBuilder()
-            .writeTimeout(180, TimeUnit.SECONDS)
-            .readTimeout(180, TimeUnit.SECONDS)
+            .writeTimeout(600, TimeUnit.SECONDS)
+            .readTimeout(600, TimeUnit.SECONDS)
             .build()
         try {
             http.newCall(req).execute().use { resp ->

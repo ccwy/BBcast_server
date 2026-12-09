@@ -59,6 +59,10 @@ const server = http.createServer((req, res) => {
   req.pipe(up);
 });
 
+// 大文件（APK/视频）下载需要设备先直传媒体库，放宽 Node 默认 5 分钟的请求超时
+server.requestTimeout = 30 * 60 * 1000;
+server.headersTimeout = 60 * 1000;
+
 // WebSocket / 任意 Upgrade：拿到原始握手请求后直接透传字节流
 server.on("upgrade", (req, socket, head) => {
   const up = net.connect(BACKEND_PORT, BACKEND_HOST, () => {

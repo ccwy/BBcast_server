@@ -74,9 +74,17 @@ object Setup {
     fun accessibilityServiceActive(ctx: Context): Boolean {
         if (BbAccessibilityService.instance == null) return false
         val me = ComponentName(ctx, BbAccessibilityService::class.java)
-        return ctx.getSystemService(AccessibilityManager::class.java)
-            .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-            .any { ComponentName(it.resolveInfo.serviceInfo.packageName, it.resolveInfo.serviceInfo.name) == me }
+        return try {
+            ctx.getSystemService(AccessibilityManager::class.java)
+                .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                .any { info ->
+                    val si = info.resolveInfo?.serviceInfo ?: return@any false
+                    ComponentName(si.packageName, si.name) == me
+                }
+        } catch (e: Exception) {
+            Diag.log("读取无障碍服务状态失败：${e.javaClass.simpleName}")
+            false
+        }
     }
 
     /**

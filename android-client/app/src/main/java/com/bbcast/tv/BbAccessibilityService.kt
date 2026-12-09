@@ -262,11 +262,16 @@ class BbAccessibilityService : AccessibilityService() {
     }
 
     override fun onServiceConnected() {
-        instance = this
-        Setup.noteAccessibilityBound()
-        // 记下开启过：之后被系统关掉（强行停止）才自动恢复，刚装好还没开过时不动（见 AgentService.restoreAccessibility）
-        getSharedPreferences("bbcast", MODE_PRIVATE).edit().putBoolean("accessibilityEver", true).apply()
-        Diag.log("无障碍服务已连接")
+        super.onServiceConnected()
+        try {
+            instance = this
+            Setup.noteAccessibilityBound()
+            // 记下开启过：之后被系统关掉（强行停止）才自动恢复，刚装好还没开过时不动（见 AgentService.restoreAccessibility）
+            getSharedPreferences("bbcast", MODE_PRIVATE).edit().putBoolean("accessibilityEver", true).apply()
+            Diag.log("无障碍服务已连接")
+        } catch (e: Exception) {
+            Diag.log("无障碍服务初始化失败：${e.javaClass.simpleName}: ${e.message}")
+        }
     }
 
     private var activePromptDismiss: (() -> Unit)? = null
@@ -286,17 +291,22 @@ class BbAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        when (event.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                foregroundPackage = event.packageName?.toString() ?: ""
+        try {
+            when (event.eventType) {
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                    foregroundPackage = event.packageName?.toString() ?: ""
+                }
+                AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                    // 记下用户（穿透点按）刚点中/聚焦的输入框，填字时优先用它
+                    val src = event.source ?: return
+                    val t = editableTarget(src) ?: return
+                    if (t.packageName == packageName) return
+                    lastEditable = AccessibilityNodeInfo.obtain(t)
+                }
             }
-            AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
-                // 记下用户（穿透点按）刚点中/聚焦的输入框，填字时优先用它
-                val src = event.source ?: return
-                val t = editableTarget(src) ?: return
-                if (t.packageName == packageName) return
-                lastEditable = AccessibilityNodeInfo.obtain(t)
-            }
+        } catch (e: Exception) {
+            // 个别系统（Android 9）在窗口切换瞬间会抛节点已失效异常，不能让它把无障碍服务拖崩
+            Diag.log("无障碍事件处理异常：${e.javaClass.simpleName}")
         }
     }
 

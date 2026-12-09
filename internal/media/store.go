@@ -57,18 +57,21 @@ func (s *Store) saveIndexLocked() error {
 	return os.Rename(tmp, filepath.Join(s.dir, "index.json"))
 }
 
-// Save 把数据写入媒体目录并登记索引。kind 仅允许 photo/video，ext 仅保留字母数字。
+// Save 把数据写入媒体目录并登记索引。kind 允许 photo/video/file，ext 仅保留字母数字。
 func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64) (Item, error) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
-	if kind != "photo" && kind != "video" {
+	if kind != "photo" && kind != "video" && kind != "file" {
 		return Item{}, errors.New("kind 无效")
 	}
 	ext = strings.ToLower(strings.Trim(strings.TrimSpace(ext), "."))
 	if ext == "" {
-		if kind == "photo" {
+		switch kind {
+		case "photo":
 			ext = "jpg"
-		} else {
+		case "video":
 			ext = "mp4"
+		default:
+			ext = "bin"
 		}
 	}
 	if !isAlnum(ext) || len(ext) > 8 {

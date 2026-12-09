@@ -1026,7 +1026,7 @@ func (s *Server) handleFileFetch(w http.ResponseWriter, r *http.Request, sess *a
 		writeErr(w, http.StatusUnprocessableEntity, "missing path")
 		return
 	}
-	s.relayData(w, r, sess, "files_fetch", map[string]any{"path": req.Path}, 180000)
+	s.relayData(w, r, sess, "files_fetch", map[string]any{"path": req.Path}, 600000)
 }
 
 // handleFileRename 重命名设备上的文件或目录（仅允许同目录内改名）。

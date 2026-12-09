@@ -138,16 +138,15 @@ async function load(path) {
 async function download(it) {
   msg(t('loading'));
   try {
-    const d = await getData('/api/files/download', { path: it.path });
-    const bin = atob(d.base64 || '');
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const url = URL.createObjectURL(new Blob([bytes]));
+    // 设备把文件直传服务端媒体库，再按 id 下载：不再受 base64/中继大小限制
+    const d = await postData('/api/files/fetch', { path: it.path });
+    if (!d || !d.id) throw new Error(t('need_perm'));
     const a = document.createElement('a');
-    a.href = url;
+    a.href = '/api/media/file/' + encodeURIComponent(d.id) + '?download=1';
     a.download = d.name || it.name || 'file';
+    document.body.appendChild(a);
     a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    a.remove();
     msg(t('download') + ': ' + (d.name || it.name || ''));
   } catch (e) {
     msg(friendlyError(e));

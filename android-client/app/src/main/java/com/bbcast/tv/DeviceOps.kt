@@ -245,13 +245,13 @@ object DeviceOps {
         return JSONObject().put("path", root.absolutePath).put("items", arr)
     }
 
-    /** 下载文件：读取指定路径，返回 {name,size,base64}。上限 8MB，避免一次回传过大压垮中继。 */
-    fun fileRead(ctx: Context, path: String?, maxBytes: Long = 8L * 1024 * 1024): JSONObject {
+    /** 下载文件：读取指定路径，返回 {name,size,base64}。仅保留给小文件/旧前端兼容，新前端走服务端媒体库。 */
+    fun fileRead(ctx: Context, path: String?, maxBytes: Long = 200L * 1024 * 1024): JSONObject {
         requireAllFiles(ctx)
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
         val f = File(path)
         if (!f.isFile) throw IllegalStateException("文件不存在")
-        if (f.length() > maxBytes) throw IllegalStateException("文件超过 8MB，暂不支持下载")
+        if (f.length() > maxBytes) throw IllegalStateException("文件超过 200MB")
         val bytes = f.readBytes()
         return JSONObject()
             .put("name", f.name)
@@ -437,7 +437,7 @@ object DeviceOps {
         return JSONObject().put("result", "ok").put("package", pkg)
     }
 
-    /** 文件管理里预览图片/视频：把文件直传服务端媒体库，浏览器用通用播放器播放。 */
+    /** 文件管理下载：设备直传服务端媒体库（任意类型），浏览器再按 id 下载，避免 base64 大文件限制。 */
     fun filesFetch(ctx: Context, c: AgentClient, path: String?): JSONObject {
         requireAllFiles(ctx)
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
@@ -448,9 +448,9 @@ object DeviceOps {
         val kind = when (ext) {
             "mp4", "webm", "mkv", "mov", "3gp", "m4v", "ts" -> "video"
             "jpg", "jpeg", "png", "gif", "webp", "bmp" -> "photo"
-            else -> throw IllegalStateException("该文件类型不支持预览")
+            else -> "file"
         }
-        Diag.log("[文件] 正在上传预览 ${f.absolutePath}（${f.length() / 1024}KB）")
+        Diag.log("[文件] 正在上传 ${f.absolutePath}（${f.length() / 1024}KB，${kind}）")
         return MediaUploader.uploadFile(c, f, f.name, kind, "files", ext)
     }
 
@@ -592,7 +592,7 @@ object DeviceOps {
 
     /** 打开系统「所有文件访问权限」设置页，供文件管理未授权时一键去开启。 */
     fun openAllFilesSettings(ctx: Context): JSONObject {
-        if (Build.VERSION.SDK_INT < 30) throw IllegalStateException("当前系统无需该权限")
+        if (Build.VERSION.SDK_INT < 30) return JSONObject().put("result", "not_needed")
         val pkg = android.net.Uri.parse("package:${ctx.packageName}")
         try {
             ctx.startActivity(
@@ -600,10 +600,15 @@ object DeviceOps {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         } catch (_: Exception) {
-            ctx.startActivity(
-                Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
+            try {
+                ctx.startActivity(
+                    Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (e: Exception) {
+                // 个别定制系统没有该设置页，不能因此崩溃
+                Diag.log("打开所有文件访问设置失败：${e.javaClass.simpleName}: ${e.message}")
+            }
         }
         return JSONObject().put("result", "ok")
     }

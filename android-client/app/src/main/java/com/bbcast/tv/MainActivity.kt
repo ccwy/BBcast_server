@@ -154,7 +154,12 @@ class MainActivity : Activity() {
                     putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
                     putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
+                } catch (e: Exception) {
+                    // Android 14 在后台启动 mediaProjection 前台服务会被拒绝，记录原因而不是直接崩溃
+                    Diag.log("[权限] 启动屏幕采集服务失败：${e.javaClass.simpleName}: ${e.message}")
+                }
             } else {
                 Diag.log("[权限] 屏幕共享授权被取消或拒绝")
             }
@@ -250,6 +255,14 @@ class MainActivity : Activity() {
         val storageOk = if (Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager()
             else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         val granted = { p: String -> checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED }
+        // Android 9 没有「所有文件访问」页面：申请存储运行时权限；Android 11+ 才跳系统设置授权 MANAGE_EXTERNAL_STORAGE
+        val storagePerms: Array<String> = when {
+            Build.VERSION.SDK_INT >= 30 -> emptyArray()
+            Build.VERSION.SDK_INT <= 28 -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        val storageAction: (() -> Unit)? =
+            if (Build.VERSION.SDK_INT >= 30) ({ DeviceOps.openAllFilesSettings(this) }) else null
         data class SmallPerm(val label: String, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null)
         val small = listOf(
             SmallPerm("相机", arrayOf(Manifest.permission.CAMERA), granted(Manifest.permission.CAMERA)),
@@ -264,7 +277,7 @@ class MainActivity : Activity() {
             SmallPerm("通讯录", arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS),
                 granted(Manifest.permission.READ_CONTACTS) && granted(Manifest.permission.WRITE_CONTACTS)),
             SmallPerm("相册", mediaPerms, mediaOk),
-            SmallPerm("文件存储", emptyArray(), storageOk, { DeviceOps.openAllFilesSettings(this) }),
+            SmallPerm("文件存储", storagePerms, storageOk, storageAction),
         )
         val grid = GridLayout(this).apply { columnCount = 2 }
         val gap = (6 * resources.displayMetrics.density).toInt()

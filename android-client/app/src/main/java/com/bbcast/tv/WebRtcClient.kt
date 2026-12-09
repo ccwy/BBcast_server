@@ -61,6 +61,12 @@ object WebRtcClient {
     @Synchronized
     fun startCapture(ctx: Context, data: Intent): Boolean {
         if (started) return true
+        // 屏幕采集服务已经消费了这份 MediaProjection 授权；Android 14 同一授权不能二次使用，
+        // 再次 getMediaProjection 可能抛异常甚至把已授权的采集停掉。统一走 WS 中继。
+        if (ScreenCaptureService.running) {
+            Diag.log("WebRTC 跳过：屏幕采集中继已占用 MediaProjection")
+            return false
+        }
         try {
             initFactory(ctx)
             val f = factory ?: return false
