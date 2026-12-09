@@ -75,15 +75,9 @@ class ScreenCaptureService : Service() {
             }
         }
 
-        /** 运行时调整编码器目标帧率（best-effort，部分机型可能忽略；实际出帧速率由 drainLoop 节流兜底） */
+        /** 运行时调整编码器目标帧率：同档位仅更新码率提示；换档位则热重建编码器（KEY_MAX_FPS_TO_ENCODER 为 configure 时参数，运行时不可改） */
         fun applyFps(fps: Int) {
-            instance?.let { s ->
-                try {
-                    val p = android.os.Bundle()
-                    p.putInt(MediaFormat.KEY_FRAME_RATE, fps)
-                    s.encoder?.setParameters(p)
-                } catch (_: Exception) {}
-            }
+            instance?.let { s -> s.onFpsChanged(fps) }
         }
 
         /** 前端开启实时画面：创建/恢复采集管线并开始采集。返回是否成功（未授权时为 false）。 */
@@ -102,11 +96,30 @@ class ScreenCaptureService : Service() {
     private var vdThread: HandlerThread? = null
     private var drainThread: Thread? = null
 
-    /** 编码器+VirtualDisplay 是否已创建（一次授权会话内只创建一次，之后复用） */
+    /** 编码器+VirtualDisplay 是否已创建（一次授权会话内只创建一次 VirtualDisplay；编码器可按帧率档位热重建） */
     @Volatile private var pipelineReady = false
     @Volatile private var stopped = false
     private var spsPps: ByteArray? = null
     private var codecStr: String = "avc1.42E01E"
+
+    // 编码器热重建所需状态
+    private val drainStop = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** 重建编码器后置 true：发送端等首个关键帧才发 delta，防止参考断裂（花屏） */
+    @Volatile private var waitForKey = true
+    @Volatile private var builtFps = 0
+    @Volatile private var swEncFound = false
+    private var curW = 0
+    private var curH = 0
+    private var curDpi = 0
+    private var vdHandler: Handler? = null
+
+    /** 任意线程调用：把换档请求投递到采集线程串行执行 */
+    fun onFpsChanged(fps: Int) {
+        val f = fps.coerceIn(5, 60)
+        val h = vdHandler
+        if (h == null) return // 管线未建：buildPipeline 会直接采用 ScreenStreamer.fps
+        h.post { rebuildEncoderIfNeeded(f) }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -200,23 +213,66 @@ class ScreenCaptureService : Service() {
     private fun buildPipeline(proj: MediaProjection) {
         // 软编检测：模拟器/部分低端盒只有 c2.android/OMX.google 等软件 AVC 编码器，
         // 1080p 全速编码会把 CPU 打满（软编 60fps 约需 2 个以上大核），自动降档为 720p/低码率。
-        val swEnc = isSoftwareAvcEncoder()
+        swEncFound = isSoftwareAvcEncoder()
         // 采集尺寸：长边限制 —— 硬编 1920（画质优先），软编 1280（720p，保住 CPU）
-        val maxSide = if (swEnc) 1280 else 1920
+        val maxSide = if (swEncFound) 1280 else 1920
         val dm = resources.displayMetrics
-        var w = dm.widthPixels
-        var h = dm.heightPixels
-        val dpi = dm.densityDpi
-        if (maxOf(w, h) > maxSide) {
-            val r = maxSide.toFloat() / maxOf(w, h)
-            w = ((w * r).toInt() / 2) * 2
-            h = ((h * r).toInt() / 2) * 2
+        curW = dm.widthPixels
+        curH = dm.heightPixels
+        curDpi = dm.densityDpi
+        if (maxOf(curW, curH) > maxSide) {
+            val r = maxSide.toFloat() / maxOf(curW, curH)
+            curW = ((curW * r).toInt() / 2) * 2
+            curH = ((curH * r).toInt() / 2) * 2
         }
-        val fps = ScreenStreamer.fps.coerceIn(5, 60)
-        val bitrate = (w.toLong() * h.toLong() * fps * (if (swEnc) 0.10 else 0.15)).toInt()
-            .coerceIn(2_000_000, if (swEnc) 8_000_000 else 15_000_000)
 
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+        vdThread = HandlerThread("bbcast-vd").also { it.start() }
+        vdHandler = Handler(vdThread!!.looper)
+        builtFps = 0
+        startEncoderLocked(ScreenStreamer.fps.coerceIn(5, 60), suspendAfter = false)
+        // VirtualDisplay 一次授权会话只创建一次（系统限制），帧率档位切换时仅重建编码器并 attach/detach 输出 Surface
+        virtualDisplay = proj.createVirtualDisplay(
+            "bbcast", curW, curH, curDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            inputSurface, null, vdHandler
+        )
+    }
+
+    /** 换档位时热重建编码器：VirtualDisplay 复用，仅更换输出 Surface；同档位只更新码率提示 */
+    private fun rebuildEncoderIfNeeded(targetFps: Int) {
+        synchronized(this) {
+            if (stopped || !pipelineReady || targetFps == builtFps) {
+                if (targetFps != builtFps) return
+                try {
+                    val p = android.os.Bundle(); p.putInt(MediaFormat.KEY_FRAME_RATE, targetFps)
+                    encoder?.setParameters(p)
+                } catch (_: Exception) {}
+                return
+            }
+            val wasCapturing = capturing
+            stopEncoderLocked()
+            startEncoderLocked(targetFps, suspendAfter = !wasCapturing)
+            Diag.log("编码器已按 ${targetFps}fps 热重建（档位切换）")
+        }
+    }
+
+    private fun stopEncoderLocked() {
+        drainStop.set(true)
+        try { drainThread?.join(500) } catch (_: Exception) {}
+        drainThread = null
+        try { virtualDisplay?.setSurface(null) } catch (_: Exception) {}
+        try { encoder?.stop() } catch (_: Exception) {}
+        try { encoder?.release() } catch (_: Exception) {}
+        try { inputSurface?.release() } catch (_: Exception) {}
+        encoder = null
+        inputSurface = null
+    }
+
+    /** 创建/重建编码器（须在 vdHandler 线程或 @Synchronized 上下文中调用） */
+    private fun startEncoderLocked(fps: Int, suspendAfter: Boolean) {
+        val bitrate = (curW.toLong() * curH.toLong() * fps * (if (swEncFound) 0.10 else 0.15)).toInt()
+            .coerceIn(2_000_000, if (swEncFound) 8_000_000 else 15_000_000)
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, curW, curH).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
@@ -241,16 +297,24 @@ class ScreenCaptureService : Service() {
         encoder = enc
         spsPps = null
         codecStr = "avc1.42E01E"
-
-        vdThread = HandlerThread("bbcast-vd").also { it.start() }
-        virtualDisplay = proj.createVirtualDisplay(
-            "bbcast", w, h, dpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            inputSurface, null, Handler(vdThread!!.looper)
-        )
-        Diag.log("采集管线已创建 ${w}x${h} @${fps}fps ${bitrate / 1000}kbps 编码器=${if (swEnc) "软件(已降档)" else "硬件"}")
-
+        builtFps = fps
+        // 重建后先等首个关键帧再发 delta，防止新编码器的 delta 引用旧编码器画面导致花屏
+        waitForKey = true
+        try { virtualDisplay?.setSurface(inputSurface) } catch (_: Exception) {}
+        drainStop.set(false)
         drainThread = Thread { drainLoop(enc) }.also { it.start() }
+        Diag.log("编码器已创建 ${curW}x${curH} @${fps}fps ${bitrate / 1000}kbps 编码器=${if (swEncFound) "软件(已降档)" else "硬件"}")
+        if (suspendAfter) {
+            // 重建时处于非采集状态：挂起编码并摘掉 Surface，保持“待机”语义
+            try {
+                val p = android.os.Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_SUSPEND, 1)
+                enc.setParameters(p)
+            } catch (_: Exception) {}
+            try { virtualDisplay?.setSurface(null) } catch (_: Exception) {}
+        } else {
+            capturing = true
+            requestKeyFrame()
+        }
     }
 
     /** 检测默认 AVC 编码器是否为软件实现（c2.android.* / OMX.google.* / *.sw.* 命名特征） */
@@ -268,6 +332,7 @@ class ScreenCaptureService : Service() {
 
     private fun teardownPipeline() {
         pipelineReady = false
+        drainStop.set(true)
         try { virtualDisplay?.release() } catch (_: Exception) {}
         try { encoder?.stop() } catch (_: Exception) {}
         try { encoder?.release() } catch (_: Exception) {}
@@ -284,7 +349,7 @@ class ScreenCaptureService : Service() {
         var sent = 0L
         var kfBurstUntil = 0L
         var lastKfMs = 0L
-        while (!stopped) {
+        while (!stopped && !drainStop.get()) {
             try {
                 // 推流开关 false->true：立即重发编码配置，并在接下来 ~1.5s 内反复请求关键帧（覆盖一个 GOP）
                 if (ScreenStreamer.streaming != wasStreaming) {
@@ -344,9 +409,13 @@ class ScreenCaptureService : Service() {
                             // 编码器输出多少就发多少，绝不在发送端丢帧：
                             // 帧率控制已由 KEY_MAX_FPS_TO_ENCODER + REPEAT_PREVIOUS_FRAME_AFTER 在编码输入端完成，
                             // 丢 P 帧会打断 H.264 参考链导致花屏（马赛克），只能等 IDR 恢复。
-                            val payload = if (key && spsPps != null) spsPps!! + bytes else bytes
-                            ScreenStreamer.emit(payload, key)
-                            sent++
+                            // waitForKey：编码器刚创建/热重建时，delta 引用的是浏览器从未见过的旧画面 → 先等首个关键帧再恢复发送。
+                            if (key) waitForKey = false
+                            if (!waitForKey) {
+                                val payload = if (key && spsPps != null) spsPps!! + bytes else bytes
+                                ScreenStreamer.emit(payload, key)
+                                sent++
+                            }
                         }
                         if (produced % 100L == 1L) Diag.log("编码帧 produced=$produced sent=$sent key=$key size=${bytes.size}")
                     }
