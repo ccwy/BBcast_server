@@ -113,3 +113,6 @@ body { background: #0d0d0f; }
 .ops-items li { padding: 3px 0; border-bottom: 1px solid #1c1c22; color: #c9c9cf; }
 .ops-photo { max-width: 100%; border-radius: 8px; margin-top: 6px; }
 @media (max-width: 1200px) { .live-grid { grid-template-columns: 1fr; } .live-diaglog { height: 22vh; } }
+
+/* 权限状态行：名称：已授权/未授权（绿色=已授权，红色=未授权） */
+.perm-line { font-size: 13px; padding: 5px 2px; border-bottom: 1px solid #1c1c22; font-weight: 500; }

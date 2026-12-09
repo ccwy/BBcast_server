@@ -10,9 +10,9 @@ import org.json.JSONObject
 
 /**
  * 客户端权限状态与运行时申请。
- * 除原有「无障碍 / 屏幕采集 / 录音」外，本次新增：
- *   相机(CAMERA)、短信(READ_SMS)、通话记录(READ_CALL_LOG)、通讯录(READ_CONTACTS)、文件存储。
- * 网页右侧「客户端权限」面板通过 state 帧拿到 [statusJson] 的结果来显示。
+ * 网页右侧「客户端权限」面板只做【状态展示】，列出客户端是否已获得各项权限：
+ *   相机 / 麦克风 / 短信 / 通话记录 / 通讯录 / 定位 / 文件存储 / 屏幕录制 / 无障碍 / 应用列表。
+ * 状态随 state 帧上报（见 StatePublisher），网页按「名称：已授权/未授权」+颜色显示。
  */
 object Perms {
     data class Item(val id: String, val name: String, val granted: Boolean, val action: String)
@@ -31,16 +31,23 @@ object Perms {
         return granted(ctx, Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
-    /** 权限清单（含本次新增的敏感权限），order 即网页展示顺序；action 非空表示右栏有对应操作按钮 */
+    /** 定位：精确或大致任一已授权即视为已授权 */
+    fun locationGranted(ctx: Context): Boolean =
+        granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION) || granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION)
+
+    /** 权限清单（展示顺序即此顺序）。action 保留字段，当前右栏仅展示、不再提供操作。 */
     fun list(ctx: Context): List<Item> = listOf(
-        Item("camera", "相机", granted(ctx, Manifest.permission.CAMERA), "camera_photo"),
-        Item("sms", "短信", granted(ctx, Manifest.permission.READ_SMS), "sms_list"),
-        Item("call_log", "通话记录", granted(ctx, Manifest.permission.READ_CALL_LOG), "calls_list"),
-        Item("contacts", "通讯录", granted(ctx, Manifest.permission.READ_CONTACTS), "contacts_list"),
-        Item("storage", "文件存储", storageGranted(ctx), "files_list"),
-        Item("record_audio", "录音(内置声音)", granted(ctx, Manifest.permission.RECORD_AUDIO), ""),
-        Item("accessibility", "无障碍服务", Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility, ""),
-        Item("screen", "屏幕采集", ScreenCaptureService.running, ""),
+        Item("camera", "相机", granted(ctx, Manifest.permission.CAMERA), ""),
+        Item("microphone", "麦克风", granted(ctx, Manifest.permission.RECORD_AUDIO), ""),
+        Item("sms", "短信", granted(ctx, Manifest.permission.READ_SMS), ""),
+        Item("call_log", "通话记录", granted(ctx, Manifest.permission.READ_CALL_LOG), ""),
+        Item("contacts", "通讯录", granted(ctx, Manifest.permission.READ_CONTACTS), ""),
+        Item("location", "定位", locationGranted(ctx), ""),
+        Item("storage", "文件存储", storageGranted(ctx), ""),
+        Item("screen", "屏幕录制", ScreenCaptureService.running, ""),
+        Item("accessibility", "无障碍", Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility, ""),
+        // QUERY_ALL_PACKAGES 为普通权限，安装即授予（只要清单声明即可获取应用列表）
+        Item("app_list", "应用列表", true, ""),
     )
 
     fun statusJson(ctx: Context): JSONArray {
@@ -51,7 +58,7 @@ object Perms {
         return arr
     }
 
-    /** 本次新增、需要在设备上运行时授予的权限集合 */
+    /** 需要在设备上运行时授予的敏感权限集合 */
     fun runtimePermissions(): Array<String> {
         val perms = mutableListOf(
             Manifest.permission.CAMERA,

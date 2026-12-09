@@ -887,12 +887,11 @@ function renderPerms(tv) {
     const d = document.createElement('div'); d.className = 'text-secondary small'; d.textContent = t('no_perm_data'); box.appendChild(d); return;
   }
   for (const p of perms) {
-    const row = document.createElement('div'); row.className = 'perm-item';
-    const name = document.createElement('span'); name.className = 'perm-name'; name.textContent = p.name || PERM_CN[p.id] || p.id;
-    const badge = document.createElement('span');
-    badge.className = 'badge ' + (p.granted ? 'text-bg-success' : 'text-bg-danger');
-    badge.textContent = p.granted ? t('perm_granted') : t('perm_denied');
-    row.appendChild(name); row.appendChild(badge); box.appendChild(row);
+    const row = document.createElement('div'); row.className = 'perm-line';
+    row.style.color = p.granted ? '#32D74B' : '#FF6B6B';
+    const name = p.name || PERM_CN[p.id] || p.id;
+    row.textContent = name + '：' + (p.granted ? t('perm_granted') : t('perm_denied'));
+    box.appendChild(row);
   }
 }
 let __diagSig = '';
@@ -984,4 +983,4 @@ function stopFpsTimer() {
   if (__fpsTimer) { clearInterval(__fpsTimer); __fpsTimer = null; }
   const el = document.getElementById('liveFpsNow'); if (el) el.textContent = '0';
 }
-if (document.readyState !== 'loading') renderOps(); else document.addEventListener('DOMContentLoaded', renderOps);
+// 右侧权限区仅展示权限状态（不含设备操作）
