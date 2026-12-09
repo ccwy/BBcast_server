@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -87,6 +88,57 @@ func (s *Server) ServeIndex(w http.ResponseWriter, r *http.Request) bool {
 // ServePage 提供 pages/ 目录下的页面（如 location.html、upload.html、devices.html）。
 func (s *Server) ServePage(w http.ResponseWriter, r *http.Request, name string) bool {
 	return s.Serve(w, r, path.Join("pages", name))
+}
+
+var (
+	includeRe = regexp.MustCompile(`<!--\s*@include\s+([A-Za-z0-9_./-]+)\s*-->`)
+	activeRe  = regexp.MustCompile(`%ACTIVE:([a-zA-Z0-9_-]+)%`)
+)
+
+// renderPage 读取页面模板，把 <!-- @include partials/nav.html --> 展开为共享片段，
+// 并按当前模块标记导航高亮。这样导航 HTML 随页面首包返回，无需等 JS 生成。
+func (s *Server) renderPage(name, active string) ([]byte, bool) {
+	full, ok := s.resolve(path.Join("pages", name))
+	if !ok {
+		return nil, false
+	}
+	raw, err := os.ReadFile(full)
+	if err != nil {
+		return nil, false
+	}
+	html := includeRe.ReplaceAllStringFunc(string(raw), func(m string) string {
+		sub := includeRe.FindStringSubmatch(m)[1]
+		subFull, ok := s.resolve(sub)
+		if !ok {
+			return ""
+		}
+		b, err := os.ReadFile(subFull)
+		if err != nil {
+			return ""
+		}
+		return string(b)
+	})
+	html = activeRe.ReplaceAllStringFunc(html, func(m string) string {
+		if activeRe.FindStringSubmatch(m)[1] == active {
+			return "active"
+		}
+		return ""
+	})
+	html = strings.ReplaceAll(html, "%CRUMB%", "tab_"+active)
+	return []byte(html), true
+}
+
+// ServePageNav 返回展开共享片段后的页面；导航高亮与面包屑由服务端一次性渲染。
+func (s *Server) ServePageNav(w http.ResponseWriter, r *http.Request, name, active string) bool {
+	b, ok := s.renderPage(name, active)
+	if !ok {
+		return false
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
+	return true
 }
 
 func (s *Server) ServeLogin(w http.ResponseWriter, r *http.Request) bool {

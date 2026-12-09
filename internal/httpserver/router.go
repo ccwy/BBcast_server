@@ -124,7 +124,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return
 		}
-		if !s.Web.ServePage(w, r, pageFile) {
+		if !s.Web.ServePageNav(w, r, pageFile, strings.TrimSuffix(pageFile, ".html")) {
 			writeErr(w, http.StatusNotFound, "page not found")
 		}
 	case path == "/login":
