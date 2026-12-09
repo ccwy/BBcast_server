@@ -162,9 +162,9 @@ class AgentService : Service() {
                     }
                 }
 
-                override fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String) {
+                override fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean) {
                     val c2 = client ?: return
-                    ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId)
+                    ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId, silent)
                 }
 
                 override fun onRtc(data: JSONObject) { WebRtcClient.onSignal(this@AgentService, data) }

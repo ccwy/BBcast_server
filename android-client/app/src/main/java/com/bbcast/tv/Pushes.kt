@@ -25,6 +25,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.UUID
+import kotlin.concurrent.thread
 
 /**
  * 推送 APK：网页先为一批文件请求确认 → 电视弹窗“接收并安装” → 网页逐个上传，边收边写到缓存文件 →
@@ -53,6 +54,8 @@ object Pushes {
         /** ACTION_VIEW 回退安装启动前该包的 lastUpdateTime（未安装为 -1），用于区分同版本覆盖安装与点击取消 */
         var beforeUpdate: Long = -1,
         var viewShownAt: Long = 0,
+        /** 静默安装：仅 root 或具备系统 INSTALL_PACKAGES 权限时可用，失败不回退到弹窗安装 */
+        var silent: Boolean = false,
     )
 
     /** 网页和主界面看到的一条记录；TvState 靠 data class 的相等判断有没有变化 */
@@ -118,7 +121,8 @@ object Pushes {
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val p = Push(o.getString("id"), o.getString("name"), o.getLong("size"), o.getString("from"), o.getLong("time"),
-                Status.valueOf(o.getString("status")), loadNote(o), o.getString("pkg"), o.getLong("version"), o.getInt("session"))
+                Status.valueOf(o.getString("status")), loadNote(o), o.getString("pkg"), o.getLong("version"), o.getInt("session"),
+                silent = o.optBoolean("silent", false))
             when (p.status) {
                 // 进程退出（电视重启、BB Cast 被强行停止）时还没传完，不能一直停在“推送中”
                 Status.CONFIRMING, Status.QUEUED, Status.UPLOADING -> fail(p, Msg(R.string.push_interrupted))
@@ -250,9 +254,9 @@ object Pushes {
     }
 
     /** 中心化模式：ArtifactPuller 下载并校验完一个制品后调用，建记录并安装 */
-    fun acceptDownloaded(id: String, name: String, from: String, src: File): Msg? {
+    fun acceptDownloaded(id: String, name: String, from: String, src: File, silent: Boolean = false): Msg? {
         val pushId = id
-        val p = Push(id, name, src.length(), from, System.currentTimeMillis(), Status.QUEUED, Msg(R.string.push_queued), token = "")
+        val p = Push(id, name, src.length(), from, System.currentTimeMillis(), Status.QUEUED, Msg(R.string.push_queued), token = "", silent = silent)
         synchronized(this) {
             list.add(0, p)
             changed()
@@ -329,6 +333,15 @@ object Pushes {
         var installing = list.firstOrNull { it.status == Status.INSTALLING }
         while (installing == null) {
             val next = list.lastOrNull { it.status == Status.WAITING } ?: break
+            if (next.silent) {
+                // 静默安装：后台执行，不再走系统安装确认页
+                next.status = Status.INSTALLING
+                next.note = Msg(R.string.push_silent_installing)
+                report(next, "INSTALLING")
+                installing = next
+                thread { runSilentInstall(next) }
+                break
+            }
             try {
                 if (canConfirmSession()) {
                     val installer = app.packageManager.packageInstaller
@@ -373,6 +386,61 @@ object Pushes {
             }
         }
         changed()
+    }
+
+    /** 静默安装：root（su pm install）→ 系统 INSTALL_PACKAGES 权限；都不可用则直接失败，不弹安装页。 */
+    private fun runSilentInstall(p: Push) {
+        val f = apkFile(p.id)
+        try {
+            if (!f.exists()) throw IOException("安装包不存在")
+            if (tryRootInstall(f)) {
+                if (installedVersion(p.pkg) == p.version) {
+                    Diag.log("[推送] 静默安装成功 ${p.name}")
+                    succeed(p)
+                    commitNext()
+                    return
+                }
+                throw IOException("pm install 未安装目标版本")
+            }
+            if (app.checkSelfPermission(android.Manifest.permission.INSTALL_PACKAGES) == PackageManager.PERMISSION_GRANTED) {
+                startSilentSession(p)
+                return
+            }
+            throw IOException("设备未 root 且无系统安装权限")
+        } catch (e: Exception) {
+            Diag.log("[推送] 静默安装失败 ${p.name}：${e.message}")
+            fail(p, Msg(R.string.push_silent_failed, e.message ?: "未知错误"))
+            commitNext()
+        }
+    }
+
+    private fun tryRootInstall(f: File): Boolean = try {
+        val proc = ProcessBuilder("su", "-c", "pm install -r '${f.absolutePath}'").redirectErrorStream(true).start()
+        val out = proc.inputStream.bufferedReader().readText()
+        val ok = proc.waitFor() == 0 && out.contains("Success", ignoreCase = true)
+        Diag.log("[推送] root 静默安装输出：${out.trim().take(200)}")
+        ok
+    } catch (e: Exception) {
+        Diag.log("[推送] root 静默安装不可用：${e.message}")
+        false
+    }
+
+    /** 系统签名/预装应用持有 INSTALL_PACKAGES 时，PackageInstaller 会话不会弹确认页 */
+    private fun startSilentSession(p: Push) {
+        val f = apkFile(p.id)
+        val installer = app.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(p.pkg)
+            setSize(f.length())
+        }
+        val sid = installer.createSession(params)
+        installer.openSession(sid).use { s ->
+            s.openWrite("base.apk", 0, f.length()).use { out -> f.inputStream().use { it.copyTo(out) } }
+        }
+        p.session = sid
+        val pending = PendingIntent.getBroadcast(app, sid, Intent(app, InstallReceiver::class.java), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        installer.openSession(sid).use { it.commit(pending.intentSender) }
+        Diag.log("[推送] 已提交系统静默安装 ${p.name}")
     }
 
     private fun startViewInstall(p: Push): Boolean {
@@ -611,6 +679,7 @@ object Pushes {
         file.writeText(JSONArray(list.map {
             JSONObject().put("id", it.id).put("name", it.name).put("size", it.size).put("from", it.from).put("time", it.time)
                 .put("status", it.status.name).put("noteKey", app.resources.getResourceEntryName(it.note.id))
+                .put("silent", it.silent)
                 .put("noteArgs", JSONArray(it.note.args.map { a -> a.toString() })).put("pkg", it.pkg).put("version", it.version).put("session", it.session)
         }).toString())
     }

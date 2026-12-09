@@ -87,6 +87,8 @@
   "install_status": "Status",
   "clear": "Clear",
   "install_note": "APK is relayed to the device via the server and installed there.",
+  "install_silent": "Silent install",
+  "install_silent_note": "Requires root or system install permission on the device; if unavailable it fails immediately without showing the installer UI.",
   "col_name": "Name",
   "col_model": "Model",
   "col_status": "Status",

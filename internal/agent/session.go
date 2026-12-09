@@ -219,7 +219,7 @@ func (s *Server) replayPendingPushes(d *hub.DeviceConn) {
 		s.St.UpdatePush(p.ID, func(r *store.PushRecord) { r.Status = store.PushUploaded })
 		d.Send(map[string]any{
 			"t": "artifact", "artifactId": art.ID, "pushId": p.ID,
-			"url": "/dl/" + art.ID, "sha256": art.SHA256, "size": art.Size, "name": p.Name,
+			"url": "/dl/" + art.ID, "sha256": art.SHA256, "size": art.Size, "name": p.Name, "silent": p.Silent,
 		})
 		log.Printf("[推送] 设备上线补偿下发 name=%s push=%s device=%s", p.Name, p.ID, d.ID)
 	}

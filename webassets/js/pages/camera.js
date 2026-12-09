@@ -109,8 +109,8 @@ async function togglePreview() {
       msg(t('camera_starting'));
       state.gotFrame = false;
       await postData('/api/camera/preview', { on: true, fps: 4 });
-      // 摄像头可能“打开了但没有任何画面”（未真正授权/被占用），必须等真实首帧才算成功
-      await waitFrame(6000);
+      // 首次使用会在设备上弹出相机授权，等待时间要覆盖授权 + 相机启动首帧
+      await waitFrame(45000);
       state.preview = true;
       msg(t('camera_previewing'));
       renderNotice();

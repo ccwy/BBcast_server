@@ -275,6 +275,7 @@ func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *
 			Name string `json:"name"`
 			Size int64  `json:"size"`
 		} `json:"files"`
+		Silent bool `json:"silent"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Files) == 0 {
 		writeErr(w, http.StatusUnprocessableEntity, "no files")
@@ -301,7 +302,7 @@ func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *
 	ids := make([]string, 0, len(req.Files))
 	for _, f := range req.Files {
 		pid := store.NewID()
-		s.St.CreatePush(store.PushRecord{ID: pid, TenantID: sess.TenantID, DeviceID: id, Name: f.Name, Status: store.PushPending, CreatedAt: now})
+		s.St.CreatePush(store.PushRecord{ID: pid, TenantID: sess.TenantID, DeviceID: id, Name: f.Name, Status: store.PushPending, Silent: req.Silent, CreatedAt: now})
 		ids = append(ids, pid)
 	}
 	for _, pid := range ids {
@@ -334,7 +335,7 @@ func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *au
 		}
 		items = append(items, map[string]any{
 			"id": p.ID, "name": p.Name, "status": status, "note": note,
-			"time": p.CreatedAt.UnixMilli(), "artifactId": p.ArtifactID,
+			"time": p.CreatedAt.UnixMilli(), "artifactId": p.ArtifactID, "silent": p.Silent,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -474,7 +475,7 @@ func (s *Server) completePushUpload(w http.ResponseWriter, rec store.PushRecord,
 	})
 	s.H.SendFrame(rec.DeviceID, map[string]any{
 		"t": "artifact", "artifactId": art.ID, "pushId": rec.ID, "url": "/dl/" + art.ID,
-		"sha256": sha, "size": size, "name": rec.Name,
+		"sha256": sha, "size": size, "name": rec.Name, "silent": rec.Silent,
 	})
 	if !s.H.IsOnline(rec.DeviceID) {
 		log.Printf("[推送] 安装包已保存但设备离线，等待上线补偿下发 name=%s push=%s", rec.Name, rec.ID)
@@ -545,12 +546,12 @@ func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec sto
 	pid := store.NewID()
 	s.St.CreatePush(store.PushRecord{
 		ID: pid, TenantID: rec.TenantID, DeviceID: rec.DeviceID,
-		ArtifactID: rec.ArtifactID, Name: rec.Name,
+		ArtifactID: rec.ArtifactID, Name: rec.Name, Silent: rec.Silent,
 		Status: store.PushUploaded, CreatedAt: time.Now(),
 	})
 	s.H.SendFrame(rec.DeviceID, map[string]any{
 		"t": "artifact", "artifactId": art.ID, "pushId": pid,
-		"url": "/dl/" + art.ID, "sha256": art.SHA256, "size": art.Size, "name": rec.Name,
+		"url": "/dl/" + art.ID, "sha256": art.SHA256, "size": art.Size, "name": rec.Name, "silent": rec.Silent,
 	})
 	log.Printf("[推送] 重新推送 name=%s push=%s device=%s", rec.Name, pid, rec.DeviceID)
 	writeJSON(w, http.StatusOK, map[string]any{"id": pid})

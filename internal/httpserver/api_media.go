@@ -243,7 +243,8 @@ func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, ses
 	if req.On {
 		op = "camera_preview_start"
 	}
-	s.relayData(w, r, sess, op, map[string]any{"fps": req.Fps}, 15000)
+	// 首次可能需要等待用户在设备上授权相机，超时给足 60 秒
+	s.relayData(w, r, sess, op, map[string]any{"fps": req.Fps}, 60000)
 }
 
 func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

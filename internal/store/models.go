@@ -62,6 +62,7 @@ type PushRecord struct {
 	Name       string    `json:"name"`
 	Status     string    `json:"status"`
 	Note       string    `json:"note"`
+	Silent     bool      `json:"silent"`
 	CreatedAt  time.Time `json:"createdAt"`
 }
 

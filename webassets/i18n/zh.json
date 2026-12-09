@@ -87,6 +87,8 @@
   "install_status": "安装状态",
   "clear": "清除记录",
   "install_note": "APK 经服务端中转后推送到设备安装。",
+  "install_silent": "静默安装",
+  "install_silent_note": "需设备已 root 或具备系统安装权限；不满足时会直接提示失败，不会弹出安装界面。",
   "col_name": "名称",
   "col_model": "型号",
   "col_status": "状态",

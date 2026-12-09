@@ -15,8 +15,10 @@ import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 
 /**
@@ -28,8 +30,8 @@ class MainActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
     private val MP_REQ = 1001
-    private val MIC_REQ = 1002
-    private val LOC_REQ = 1003
+    private val CAM_REQ = 1004
+    private val PERM_REQ = 1005
     private lateinit var domainView: TextView
     private lateinit var statusView: TextView
     private lateinit var deviceView: TextView
@@ -110,6 +112,21 @@ class MainActivity : Activity() {
         scroll.addView(content, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         setContentView(scroll)
+        cameraFromIntent(intent)
+    }
+
+    /** 网页请求相机时拉起本界面并直接弹出系统授权框（singleTop，避免重复实例） */
+    private fun cameraFromIntent(intent: Intent?) {
+        if (intent?.getStringExtra("req_perm") != "camera") return
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) return
+        Diag.log("[权限] 网页请求相机权限，弹出系统授权框")
+        requestPermissions(arrayOf(Manifest.permission.CAMERA), CAM_REQ)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        cameraFromIntent(intent)
     }
 
     private fun launchScreenShare() {
@@ -146,7 +163,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == MIC_REQ || requestCode == LOC_REQ || requestCode == 2001) {
+        if (requestCode == CAM_REQ || requestCode == PERM_REQ || requestCode == 2001) {
             for (i in permissions.indices) {
                 // 授予成功由下一帧的状态对比统一记录，这里只记录被拒绝，避免重复
                 if (grantResults.getOrNull(i) != PackageManager.PERMISSION_GRANTED) {
@@ -182,8 +199,6 @@ class MainActivity : Activity() {
 
         renderPermissions()
     }
-
-    private val sensitiveIds = setOf("camera", "sms", "sms_send", "call_log", "call", "contacts", "photos", "storage")
 
     private fun permLabel(perm: String): String = Perms.labelOf(perm)
 
@@ -228,39 +243,61 @@ class MainActivity : Activity() {
             })
         }
 
-        // 麦克风（声音采集）
-        val micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (micOk) {
-            permContainer.addView(permText("✓ 麦克风：已授权", Color.parseColor("#32D74B")))
-        } else {
-            permContainer.addView(permButton("✗ 麦克风：未授权（点击授权）", Color.parseColor("#FF9F0A")) {
-                Diag.log("[权限] 请求麦克风授权")
-                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQ)
-            })
+        // 敏感权限：每项独立开关，小开关双列排列；屏幕采集/安装/无障碍属于大项，保持单列
+        val mediaPerms = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+            else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        val mediaOk = mediaPerms.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        val storageOk = if (Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager()
+            else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        val granted = { p: String -> checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED }
+        data class SmallPerm(val label: String, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null)
+        val small = listOf(
+            SmallPerm("相机", arrayOf(Manifest.permission.CAMERA), granted(Manifest.permission.CAMERA)),
+            SmallPerm("麦克风", arrayOf(Manifest.permission.RECORD_AUDIO), granted(Manifest.permission.RECORD_AUDIO)),
+            SmallPerm("定位", arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                granted(Manifest.permission.ACCESS_FINE_LOCATION) || granted(Manifest.permission.ACCESS_COARSE_LOCATION)),
+            SmallPerm("短信读取", arrayOf(Manifest.permission.READ_SMS), granted(Manifest.permission.READ_SMS)),
+            SmallPerm("短信发送", arrayOf(Manifest.permission.SEND_SMS), granted(Manifest.permission.SEND_SMS)),
+            SmallPerm("通话记录", arrayOf(Manifest.permission.READ_CALL_LOG), granted(Manifest.permission.READ_CALL_LOG)),
+            SmallPerm("删除通话记录", arrayOf(Manifest.permission.WRITE_CALL_LOG), granted(Manifest.permission.WRITE_CALL_LOG)),
+            SmallPerm("拨打电话", arrayOf(Manifest.permission.CALL_PHONE), granted(Manifest.permission.CALL_PHONE)),
+            SmallPerm("通讯录", arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS),
+                granted(Manifest.permission.READ_CONTACTS) && granted(Manifest.permission.WRITE_CONTACTS)),
+            SmallPerm("相册", mediaPerms, mediaOk),
+            SmallPerm("文件存储", emptyArray(), storageOk, { DeviceOps.openAllFilesSettings(this) }),
+        )
+        val grid = GridLayout(this).apply { columnCount = 2 }
+        val gap = (6 * resources.displayMetrics.density).toInt()
+        for (sp in small) {
+            val cell = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val sw = Switch(this).apply {
+                text = sp.label
+                textSize = 11f
+                isChecked = sp.ok
+                setTextColor(Color.parseColor(if (sp.ok) "#32D74B" else "#FF9F0A"))
+                setPadding(0, 0, 0, 0)
+                scaleX = 0.82f
+                scaleY = 0.82f
+            }
+            sw.setOnCheckedChangeListener { _, checked ->
+                if (checked == sp.ok) return@setOnCheckedChangeListener
+                Diag.log("[权限] ${sp.label}：${if (checked) "申请授权" else "打开应用设置撤销"}")
+                if (!checked) {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                } else if (sp.special != null) {
+                    sp.special.invoke()
+                } else if (sp.perms.isNotEmpty()) {
+                    requestPermissions(sp.perms, PERM_REQ)
+                }
+                render()
+            }
+            cell.addView(sw, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val lp = GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED, 1f), GridLayout.spec(GridLayout.UNDEFINED, 1f))
+            lp.width = 0
+            lp.setMargins(0, gap / 2, gap, gap / 2)
+            grid.addView(cell, lp)
         }
-
-        // 定位（定位采集）
-        val locOk = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (locOk) {
-            permContainer.addView(permText("✓ 定位：已授权", Color.parseColor("#32D74B")))
-        } else {
-            permContainer.addView(permButton("✗ 定位：未授权（点击授权）", Color.parseColor("#FF9F0A")) {
-                Diag.log("[权限] 请求定位授权")
-                requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), LOC_REQ)
-            })
-        }
-
-        // 敏感权限（相机 / 短信 / 通话记录 / 通讯录 / 文件存储）——本次新增
-        val sensitive = Perms.list(this).filter { it.id in sensitiveIds }
-        for (p in sensitive) {
-            if (p.granted) permContainer.addView(permText("✓ " + p.name + "：已授权", Color.parseColor("#32D74B")))
-        }
-        val missing = sensitive.count { !it.granted }
-        if (missing > 0) {
-            permContainer.addView(permButton("✗ 敏感权限：缺 " + missing + " 项（点击授权 相机/短信/通话/通讯录/文件）", Color.parseColor("#FF9F0A")) {
-                Perms.requestAll(this)
-            })
-        }
+        permContainer.addView(grid)
     }
 
     private fun permText(text: String, color: Int): TextView = TextView(this).apply {

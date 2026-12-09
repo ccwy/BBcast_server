@@ -123,6 +123,8 @@
     <string name="push_storage_full">存储空间不足</string>
     <string name="push_not_apk">不是有效的安装包</string>
     <string name="push_install_failed">安装失败：%1$s</string>
+    <string name="push_silent_installing">静默安装中…</string>
+    <string name="push_silent_failed">静默安装失败：%1$s（需 root 或系统安装权限）</string>
     <string name="push_waiting_install_queue">排队安装</string>
     <string name="push_waiting_confirm">等待安装确认</string>
     <string name="push_not_waiting">这条记录不在等待安装</string>

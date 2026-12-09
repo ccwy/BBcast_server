@@ -70,7 +70,10 @@ async function addFiles(files) {
   if (!valid.length) return;
   const r = await api('/api/push', {
     method: 'POST',
-    body: JSON.stringify({ files: valid.map(f => ({ name: f.name, size: f.size })) }),
+    body: JSON.stringify({
+      files: valid.map(f => ({ name: f.name, size: f.size })),
+      silent: !!($('#pushSilent') && $('#pushSilent').checked),
+    }),
     headers: { 'Content-Type': 'application/json' },
   });
   const body = await r.json().catch(() => ({}));

@@ -37,7 +37,7 @@ class AgentClient(
         fun onOpen()
         fun onCommand(op: String, args: JSONObject, reqId: String)
         fun onMouse(op: String, dx: Int, dy: Int)
-        fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String)
+        fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean)
         fun onRtc(data: JSONObject)
         fun onClosed(reason: String)
     }
@@ -125,6 +125,7 @@ class AgentClient(
                 o.optLong("size"),
                 o.optString("name"),
                 o.optString("pushId", ""),
+                o.optBoolean("silent", false),
             )
         }
     }

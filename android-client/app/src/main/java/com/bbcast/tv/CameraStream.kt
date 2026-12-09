@@ -2,6 +2,7 @@ package com.bbcast.tv
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.Rect
@@ -47,6 +48,7 @@ object CameraStream {
     @Volatile private var cameraId = -1
 
     @Volatile private var lastFrameAt = 0L
+    @Volatile private var lastPermAskAt = 0L
 
     fun isStreaming(): Boolean = streaming
 
@@ -136,8 +138,8 @@ object CameraStream {
                 }
                 cam.startPreview()
                 // 只启动不校验会出现“日志已开启、页面全黑”：必须等到真实首帧才判定成功
-                if (!firstFrame.await(4, TimeUnit.SECONDS)) {
-                    throw IllegalStateException("相机已打开但 4 秒内没有画面")
+                if (!firstFrame.await(8, TimeUnit.SECONDS)) {
+                    throw IllegalStateException("相机已打开但 8 秒内没有画面")
                 }
                 camera = cam
                 previewTexture = tex
@@ -162,7 +164,30 @@ object CameraStream {
     /** 权限 + AppOps 双重校验：部分设备权限列表显示已开启，但系统实际仍禁止相机。 */
     private fun ensureCameraAllowed(ctx: Context) {
         if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            throw IllegalStateException("设备未授予相机权限，请先在设备权限中开启「相机」")
+            // 网页只负责下发指令，运行时授权必须由客户端界面弹出：
+            // 拉起客户端并等待用户在系统弹窗中允许，避免“权限弹窗还没关就打开相机”导致必然失败。
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastPermAskAt > 15000) {
+                lastPermAskAt = now
+                try {
+                    ctx.startActivity(Intent(ctx, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra("req_perm", "camera"))
+                    Diag.log("[相机] 未授权，已拉起客户端请求相机权限")
+                } catch (e: Exception) {
+                    Diag.log("[相机] 拉起授权界面失败：${e.message}")
+                }
+            }
+            val deadline = SystemClock.elapsedRealtime() + 20000
+            while (SystemClock.elapsedRealtime() < deadline &&
+                ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+            ) {
+                SystemClock.sleep(300)
+            }
+            if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                throw IllegalStateException("设备未授予相机权限：请在设备弹窗中允许「相机」后重试")
+            }
+            Diag.log("[相机] 用户已授权相机，继续启动预览")
         }
         try {
             val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as? android.app.AppOpsManager ?: return
