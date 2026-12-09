@@ -30,4 +30,5 @@ EXPOSE 8443
 ENTRYPOINT ["/app/bbcast-server"]
 # 单端口 :8443 同时提供网页控制台(HTTPS)与设备Agent(WSS)。数据落 /data，静态资源在 /app/webassets。
 # 放在反向代理/沙箱预览后面时，可改用 -addr 0.0.0.0:PORT -tls false 走明文回源。
-CMD ["-data","/data","-webassets","/app/webassets","-addr","0.0.0.0:8443","-tls","true"]
+# 默认双栈监听（IPv4+IPv6）：:8443；仅 IPv4 用 0.0.0.0:8443，仅 IPv6 用 [::]:8443。
+CMD ["-data","/data","-webassets","/app/webassets","-addr",":8443","-tls","true"]

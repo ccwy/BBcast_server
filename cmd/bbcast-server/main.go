@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -91,6 +92,10 @@ func main() {
 				errCh <- err
 			}
 		}()
+	}
+
+	if strings.HasPrefix(cfg.Addr, "0.0.0.0:") {
+		log.Printf("提示：-addr=%s 只监听 IPv4；如需 IPv6 请改用 :<port>(双栈) 或 [::]:<port>", cfg.Addr)
 	}
 
 	stop := make(chan os.Signal, 1)

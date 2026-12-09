@@ -257,13 +257,56 @@ object ServerConfig {
     private const val KEY_BASE = "baseUrl"
     private const val KEY_DEVICE = "deviceId"
 
-    /** 服务端基础地址：优先已保存值，否则回退到打包注入的 BuildConfig.SERVER_DOMAIN；自动补 https:// 前缀 */
+    /** 服务端基础地址：优先已保存值，否则回退到打包注入的 BuildConfig.SERVER_DOMAIN；自动补协议前缀并规整 IPv6 字面量 */
     fun baseUrl(ctx: Context): String {
         val stored = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_BASE, "") ?: ""
         val raw = stored.ifBlank { BuildConfig.SERVER_DOMAIN }
-        val t = raw.trim().trimEnd('/')
+        return normalizeUrl(raw)
+    }
+
+    /**
+     * 规整服务端地址：缺省补 https://；IPv6 字面量补方括号（URL/OkHttp 必须是 [addr] 形式），
+     * 如 2001:db8::1 -> [2001:db8::1]、2001:db8::1:8443 -> [2001:db8::1]:8443。
+     */
+    fun normalizeUrl(raw: String): String {
+        val t = raw.trim()
         if (t.isEmpty()) return ""
-        return if (t.startsWith("http://") || t.startsWith("https://")) t else "https://$t"
+        val scheme = when {
+            t.startsWith("https://") -> "https://"
+            t.startsWith("http://") -> "http://"
+            else -> "https://"
+        }
+        var rest = if (t.startsWith("https://") || t.startsWith("http://")) t.substring(scheme.length) else t
+        rest = rest.trimEnd('/')
+        if (rest.isNotEmpty() && !rest.startsWith("[")) {
+            val hostPart = rest.substringBefore('/')
+            if (hostPart.count { it == ':' } >= 2) { // 多个冒号 => 疑似 IPv6 字面量；域名/ipv4:端口不会出现 >=2 个冒号
+                val bracketed = tryBracketIpv6(hostPart)
+                if (bracketed != null) rest = bracketed + rest.removePrefix(hostPart)
+            }
+        }
+        return scheme + rest
+    }
+
+    /** 把 IPv6 主机（可带端口）加方括号；非 IPv6 返回 null。仅在已确认含多个冒号时调用，避免对域名做 DNS 解析 */
+    private fun tryBracketIpv6(hostPart: String): String? {
+        try {
+            val a = java.net.InetAddress.getByName(hostPart)
+            if (a is java.net.Inet6Address) return "[$hostPart]"
+            return null
+        } catch (_: Exception) { }
+        val idx = hostPart.lastIndexOf(':')
+        if (idx > 0) {
+            val host = hostPart.substring(0, idx)
+            val p = hostPart.substring(idx + 1).toIntOrNull()
+            if (p != null && p in 1..65535) {
+                try {
+                    val a = java.net.InetAddress.getByName(host)
+                    if (a is java.net.Inet6Address) return "[$host]:$p"
+                } catch (_: Exception) { }
+            }
+        }
+        return null
     }
 
     fun deviceId(ctx: Context): String = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_DEVICE, "") ?: ""
@@ -276,7 +319,7 @@ object ServerConfig {
 
     fun save(ctx: Context, baseUrl: String, deviceId: String) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-            .putString(KEY_BASE, baseUrl.trimEnd('/'))
+            .putString(KEY_BASE, normalizeUrl(baseUrl))
             .putString(KEY_DEVICE, deviceId)
             .apply()
     }

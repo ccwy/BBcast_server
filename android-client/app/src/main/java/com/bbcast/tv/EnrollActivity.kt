@@ -42,7 +42,7 @@ class EnrollActivity : Activity() {
         })
 
         baseUrlInput = EditText(this).apply {
-            hint = "服务端地址，如 https://1.2.3.4:8443"
+            hint = "服务端地址，如 https://1.2.3.4:8443 或 https://[2001:db8::1]:8443"
             setText(ServerConfig.baseUrl(this@EnrollActivity))
             setSingleLine()
         }
@@ -66,7 +66,7 @@ class EnrollActivity : Activity() {
     }
 
     private fun enroll() {
-        val base = baseUrlInput.text.toString().trim().trimEnd('/')
+        val base = ServerConfig.normalizeUrl(baseUrlInput.text.toString())
         val code = codeInput.text.toString().trim()
         if (base.isEmpty() || code.isEmpty()) {
             status.text = "请填写服务端地址与入网码"

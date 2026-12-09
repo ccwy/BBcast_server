@@ -165,13 +165,15 @@ docker buildx build --platform linux/amd64,linux/arm64 -t your/bbcast-server:lat
 | flag | 默认值 | 说明 |
 |---|---|---|
 | `-data` | `./data` | 数据目录：CA/证书、JSON 存储、制品都在这里 |
-| `-addr` | `0.0.0.0:8443` | **统一监听地址**：网页控制台与设备 Agent 复用同一端口 |
+| `-addr` | `:8443` | **统一监听地址**：网页控制台与设备 Agent 复用同一端口。默认 `:8443` 为**双栈**（同时监听 IPv4/IPv6）；仅 IPv4 用 `0.0.0.0:8443`，仅 IPv6 用 `[::]:8443` |
 | `-tls` | `true` | 在 `-addr` 端口启用 TLS（自签 CA）；`false` 为明文，适合反代/沙箱预览 |
 | `-admin-user` | `admin` | 首次启动创建的管理员用户名 |
 | `-admin-pass` | 空 | 管理员密码；空则首次随机生成并打印一次 |
 | `-webassets` | `webassets` | 前端静态资源目录 |
 
 > 说明：若数据目录里已有用户，则不再用 `-admin-user/-admin-pass` 覆盖，直接用库里的账号。
+>
+> **IPv6**：默认 `-addr :8443` 为双栈监听（IPv4 / IPv6 同时可用）；服务器证书会把本机网卡的所有 IPv4/IPv6 地址（含全局 IPv6）写入 SAN，客户端可用 `https://[2001:db8::1]:8443` 这类字面量直连。强制单栈：仅 IPv4 `-addr 0.0.0.0:8443`，仅 IPv6 `-addr [::]:8443`。浏览器与设备端均按 URL 规范处理 IPv6。
 
 ---
 

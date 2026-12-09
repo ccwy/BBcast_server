@@ -123,6 +123,34 @@ func loadOrCreateCA(certPath, keyPath string) (*x509.Certificate, *ecdsa.Private
 	return cert, key, nil
 }
 
+// localIPs 返回写入服务器证书 SAN 的 IP 列表：始终包含 IPv4/IPv6 环回，
+// 并加入本机所有网卡地址（含全局 IPv6），使客户端用 IP 字面量（如 [2001:db8::1]）直连时也能通过主机名校验。
+func localIPs() []net.IP {
+	seen := make(map[string]bool)
+	out := make([]net.IP, 0, 8)
+	add := func(ip net.IP) {
+		if ip == nil || ip.IsUnspecified() {
+			return
+		}
+		k := ip.String()
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, ip)
+	}
+	add(net.ParseIP("127.0.0.1"))
+	add(net.ParseIP("::1"))
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if ipnet, ok := a.(*net.IPNet); ok {
+				add(ipnet.IP)
+			}
+		}
+	}
+	return out
+}
+
 func issueServerCert(caCert *x509.Certificate, caKey *ecdsa.PrivateKey, certPath, keyPath string) (tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -142,7 +170,7 @@ func issueServerCert(caCert *x509.Certificate, caKey *ecdsa.PrivateKey, certPath
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames:     dnsNames,
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
+		IPAddresses:  localIPs(),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
 	if err != nil {
