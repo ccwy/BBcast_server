@@ -7,6 +7,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
@@ -151,9 +152,14 @@ class AgentClient(
     }
 
     /** 视频方案：发送一帧 H.264（Base64, Annex-B），key=是否关键帧 */
-    fun sendScreenFrameVideo(h264Base64: String, key: Boolean) {
-        val data = JSONObject().put("h264", h264Base64).put("key", key)
-        ws?.send(JSONObject().put("t", "screen_frame").put("data", data).toString())
+    /** 视频方案：发送一帧 H.264（二进制帧，省去 base64 + JSON 包装，约省 33% 体积与两端编解码 CPU）。
+     *  帧格式：[0]=kind(1=视频), [1]=flags(bit0=关键帧), [2..]=Annex-B H.264 裸字节。 */
+    fun sendScreenFrameVideo(frame: ByteArray, key: Boolean) {
+        val out = ByteArray(frame.size + 2)
+        out[0] = 1
+        out[1] = if (key) 1 else 0
+        System.arraycopy(frame, 0, out, 2, frame.size)
+        ws?.send(out.toByteString())
     }
 
     /** 视频方案：编码配置（codec 字符串 + SPS/PPS 的 Base64） */

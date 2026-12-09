@@ -26,9 +26,19 @@ object ScreenStreamer {
         client = c
         this.fps = fps.coerceIn(5, 60)
         streaming = true
+        // 把当前选择的目标帧率热更新到（可能已按默认帧率配置的）编码器
+        ScreenCaptureService.applyFps(this.fps)
         val code = cfgCodec
         val sps = cfgSps
         if (code != null && sps != null) c.sendScreenConfig(code, sps)
+    }
+
+    /** 运行时重配帧率：更新目标值并尝试热更新编码器（不重启采集、无需重新授权） */
+    fun setFps(newFps: Int): Int {
+        val f = newFps.coerceIn(5, 60)
+        this.fps = f
+        ScreenCaptureService.applyFps(f)
+        return f
     }
 
     fun stop() {
@@ -43,7 +53,7 @@ object ScreenStreamer {
     }
 
     /** 采集服务每编码出一帧调用；关键帧时附带重发一次配置，保证晚到的浏览器也能起播 */
-    fun emit(h264B64: String, key: Boolean) {
+    fun emit(frame: ByteArray, key: Boolean) {
         if (!streaming) return
         val c = client ?: return
         if (key) {
@@ -51,7 +61,7 @@ object ScreenStreamer {
             val sps = cfgSps
             if (code != null && sps != null) c.sendScreenConfig(code, sps)
         }
-        c.sendScreenFrameVideo(h264B64, key)
+        c.sendScreenFrameVideo(frame, key)
     }
 
     /** 请求关键帧（浏览器解码出错/重新加入时）→ 采集服务强制 IDR */

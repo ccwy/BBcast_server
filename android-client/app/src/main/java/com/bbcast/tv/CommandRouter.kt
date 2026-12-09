@@ -25,6 +25,12 @@ object CommandRouter {
                     AudioCapture.stop()
                     true to JSONObject()
                 }
+                "screen_fps" -> {
+                    // 运行时重配帧率（前端 15/24/30/45/60 档切换，不重启采集）
+                    val fps = args.optInt("fps", 24).coerceIn(5, 60)
+                    ScreenStreamer.setFps(fps)
+                    true to JSONObject().put("fps", fps)
+                }
                 "screen_keyframe" -> {
                     ScreenStreamer.requestKeyFrame()
                     true to JSONObject()

@@ -97,9 +97,18 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for {
-		var m frame
-		if err := conn.ReadJSON(&m); err != nil {
+		mt, raw, err := conn.ReadMessage()
+		if err != nil {
 			return
+		}
+		// 设备实时画面媒体帧：二进制透传给正在观看的浏览器（省去 base64 + JSON 编解码与 33% 体积膨胀）
+		if mt == websocket.BinaryMessage {
+			s.H.FanoutBinaryFrame(d.TenantID, d.ID, raw)
+			continue
+		}
+		var m frame
+		if err := json.Unmarshal(raw, &m); err != nil {
+			continue
 		}
 		switch m.T {
 		case "hb":
@@ -232,13 +241,13 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 	mergedPushes := make([]map[string]any, 0, len(serverPushes))
 	for _, sp := range serverPushes {
 		entry := map[string]any{
-			"id":     sp.ID,
-			"name":   sp.Name,
-			"status": sp.Status,
-			"note":   sp.Note,
-			"time":   sp.CreatedAt.UnixMilli(),
-			"action": "NONE",
-			"size":   0,
+			"id":         sp.ID,
+			"name":       sp.Name,
+			"status":     sp.Status,
+			"note":       sp.Note,
+			"time":       sp.CreatedAt.UnixMilli(),
+			"action":     "NONE",
+			"size":       0,
 			"artifactId": sp.ArtifactID,
 		}
 		// Device may have richer data (action, actual size, install time)

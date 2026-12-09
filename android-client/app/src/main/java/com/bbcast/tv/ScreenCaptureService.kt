@@ -64,6 +64,17 @@ class ScreenCaptureService : Service() {
                 } catch (_: Exception) {}
             }
         }
+
+        /** 运行时调整编码器目标帧率（best-effort，部分机型可能忽略；实际出帧速率由 drainLoop 节流兜底） */
+        fun applyFps(fps: Int) {
+            instance?.let { s ->
+                try {
+                    val p = android.os.Bundle()
+                    p.putInt(MediaFormat.KEY_FRAME_RATE, fps)
+                    s.encoder?.setParameters(p)
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     private var projection: MediaProjection? = null
@@ -145,8 +156,10 @@ class ScreenCaptureService : Service() {
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // 每 1s 一个关键帧，晚来的浏览器很快能起播
-            // 关键：静止画面时也让编码器按目标帧率重复上一帧，保证持续有帧输出（否则 VirtualDisplay 无变化时 0 帧 → 无上行）
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, (1_000_000L / fps))
+            // 关键：静止画面时也让编码器重复上一帧，保证持续有帧输出（否则 VirtualDisplay 无变化时 0 帧 → 无上行）。
+            // 重复间隔按最高 60fps 设置，使 45/60 高档位在静态画面下也能达到目标帧率；
+            // 实际发送速率由 drainLoop 按用户当前目标 fps 精确节流（低档位减少上行带宽与客户端解码开销）。
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, (1_000_000L / 60))
         }
 
         val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -183,6 +196,7 @@ class ScreenCaptureService : Service() {
         var sent = 0L
         var kfBurstUntil = 0L
         var lastKfMs = 0L
+        var lastEmitMs = 0L
         while (!stopped) {
             try {
                 // 推流开关 false->true：立即重发编码配置，并在接下来 ~1.5s 内反复请求关键帧（覆盖一个 GOP）
@@ -240,9 +254,17 @@ class ScreenCaptureService : Service() {
                         val key = (bi.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                         produced++
                         if (ScreenStreamer.streaming) {
-                            val payload = if (key && spsPps != null) spsPps!! + bytes else bytes
-                            ScreenStreamer.emit(Base64.encodeToString(payload, Base64.NO_WRAP), key)
-                            sent++
+                            // 设备端运行时帧率节流：关键帧立即发送；普通帧按用户当前目标 fps 限流。
+                            // 切换 15/24/30/45/60 档可即时生效，降低上行带宽与客户端解码开销。
+                            val targetFps = ScreenStreamer.fps.coerceIn(5, 60)
+                            val minIntervalMs = (1000L / targetFps).coerceAtLeast(1L)
+                            val nowEmit = System.currentTimeMillis()
+                            if (key || nowEmit - lastEmitMs >= minIntervalMs) {
+                                lastEmitMs = nowEmit
+                                val payload = if (key && spsPps != null) spsPps!! + bytes else bytes
+                                ScreenStreamer.emit(payload, key)
+                                sent++
+                            }
                         }
                         if (produced % 100L == 1L) Diag.log("编码帧 produced=$produced sent=$sent key=$key size=${bytes.size}")
                     }

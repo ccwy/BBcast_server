@@ -23,13 +23,21 @@ type Result struct {
 	Reason string
 }
 
+// outMsg 是一条待发送的 WebSocket 消息。
+// bin=false：以 TextMessage 发送（JSON 控制消息）；
+// bin=true ：以 BinaryMessage 发送（媒体帧，二进制透传）。
+type outMsg struct {
+	bin  bool
+	data []byte
+}
+
 type DeviceConn struct {
 	ID       string
 	TenantID string
 	conn     *websocket.Conn
 
 	sendMu sync.Mutex
-	send   chan []byte
+	send   chan outMsg
 
 	pendingMu sync.Mutex
 	pending   map[string]chan Result
@@ -47,7 +55,7 @@ func NewDeviceConn(id, tenant string, conn *websocket.Conn) *DeviceConn {
 		ID:       id,
 		TenantID: tenant,
 		conn:     conn,
-		send:     make(chan []byte, 256),
+		send:     make(chan outMsg, 256),
 		pending:  make(map[string]chan Result),
 		lastSeen: time.Now(),
 		closed:   make(chan struct{}),
@@ -60,7 +68,11 @@ func (d *DeviceConn) StartWriter() {
 			select {
 			case msg := <-d.send:
 				d.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := d.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				mt := websocket.TextMessage
+				if msg.bin {
+					mt = websocket.BinaryMessage
+				}
+				if err := d.conn.WriteMessage(mt, msg.data); err != nil {
 					d.Close()
 					return
 				}
@@ -81,7 +93,17 @@ func (d *DeviceConn) Send(v any) error {
 
 func (d *DeviceConn) SendRaw(b []byte) error {
 	select {
-	case d.send <- b:
+	case d.send <- outMsg{data: b}:
+		return nil
+	case <-d.closed:
+		return ErrOffline
+	}
+}
+
+// SendBinary 以二进制帧发送（保留与浏览器方向的对称能力；当前下发命令均为文本）。
+func (d *DeviceConn) SendBinary(b []byte) error {
+	select {
+	case d.send <- outMsg{bin: true, data: b}:
 		return nil
 	case <-d.closed:
 		return ErrOffline
@@ -161,7 +183,7 @@ type Browser struct {
 	DeviceID string
 
 	conn *websocket.Conn
-	send chan []byte
+	send chan outMsg
 	mu   sync.Mutex
 
 	closed chan struct{}
@@ -169,7 +191,7 @@ type Browser struct {
 }
 
 func NewBrowser(tenant, device string, conn *websocket.Conn) *Browser {
-	return &Browser{TenantID: tenant, DeviceID: device, conn: conn, send: make(chan []byte, 512), closed: make(chan struct{})}
+	return &Browser{TenantID: tenant, DeviceID: device, conn: conn, send: make(chan outMsg, 512), closed: make(chan struct{})}
 }
 
 func (b *Browser) StartWriter() {
@@ -178,7 +200,11 @@ func (b *Browser) StartWriter() {
 			select {
 			case msg := <-b.send:
 				b.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := b.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				mt := websocket.TextMessage
+				if msg.bin {
+					mt = websocket.BinaryMessage
+				}
+				if err := b.conn.WriteMessage(mt, msg.data); err != nil {
 					b.Close()
 					return
 				}
@@ -199,7 +225,7 @@ func (b *Browser) Send(v any) error {
 
 func (b *Browser) SendRaw(msg []byte) error {
 	select {
-	case b.send <- msg:
+	case b.send <- outMsg{data: msg}:
 		return nil
 	case <-b.closed:
 		return errors.New("browser closed")
@@ -216,12 +242,24 @@ func (b *Browser) Close() {
 // TrySend 尝试发送消息，如果缓冲区满则丢弃（用于实时帧，不阻塞）
 func (b *Browser) TrySend(msg []byte) bool {
 	select {
-	case b.send <- msg:
+	case b.send <- outMsg{data: msg}:
 		return true
 	case <-b.closed:
 		return false
 	default:
 		return false // 缓冲区满，丢帧
+	}
+}
+
+// TrySendBinary 尝试发送一帧二进制媒体数据（缓冲区满则丢帧，不阻塞）
+func (b *Browser) TrySendBinary(msg []byte) bool {
+	select {
+	case b.send <- outMsg{bin: true, data: msg}:
+		return true
+	case <-b.closed:
+		return false
+	default:
+		return false
 	}
 }
 
@@ -297,6 +335,17 @@ func (h *Hub) FanoutFrame(tenant, deviceID string, msg []byte) {
 	for b := range h.browsers {
 		if b.TenantID == tenant && (b.DeviceID == "" || b.DeviceID == deviceID) {
 			b.TrySend(msg)
+		}
+	}
+	h.mu.RUnlock()
+}
+
+// FanoutBinaryFrame 以二进制帧把媒体数据透传给正在观看指定设备的浏览器（零拷贝、不阻塞，满则丢帧）
+func (h *Hub) FanoutBinaryFrame(tenant, deviceID string, msg []byte) {
+	h.mu.RLock()
+	for b := range h.browsers {
+		if b.TenantID == tenant && (b.DeviceID == "" || b.DeviceID == deviceID) {
+			b.TrySendBinary(msg)
 		}
 	}
 	h.mu.RUnlock()

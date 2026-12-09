@@ -100,7 +100,7 @@ let devices = [];
 let currentDeviceId = '';
 let ws = null;
 let tv = null;
-const state = { livePlaying: false, liveFps: 24, liveFrames: 0, online: false, transport: 'idle', transportDetail: '' };
+const state = { livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false, transport: 'idle', transportDetail: '' };
 
 // ---------- 标签页 ----------
 function showTab(name) {
@@ -245,9 +245,12 @@ function wsURL() {
 }
 function connectWS() {
   ws = new WebSocket(wsURL());
+  ws.binaryType = 'arraybuffer'; // 二进制媒体帧(H.264)以 ArrayBuffer 到达，避免 Blob 解包
   ws.onopen = () => { state.online = true; renderStatus(); try { ws.send(JSON.stringify({ type: 'rtc', data: { kind: 'hello' } })); } catch (_) {} if (state.livePlaying) sendScreen('start'); }; /* send hello on open */
   ws.onmessage = e => {
-    let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+    const d = e.data;
+    if (d instanceof ArrayBuffer) { onScreenBinary(new Uint8Array(d)); return; } // 二进制视频帧
+    let m; try { m = JSON.parse(d); } catch (_) { return; }
     if (m.type === 'state') { tv = m; renderPushes(); renderPerms(m); renderDiag(m); setVolumeFromState(m.volume); }
     else if (m.type === 'screen_frame') onScreenFrame(m.data);
     else if (m.type === 'screen_config') onScreenConfig(m.data);
@@ -281,6 +284,7 @@ function initDecoder() {
         }
         liveCtx.drawImage(frame, 0, 0);
         vDecoded++;
+        state.liveShown++;
         window.__hadFrame = true;
         if (window.__waitingFirstFrame) { window.__waitingFirstFrame = false; var _li = document.getElementById('liveInfo'); if (_li) _li.textContent = ''; }
         showSurface();
@@ -324,27 +328,47 @@ function onScreenConfig(cfg) {
     }).catch(function () {});
   }
 }
-function onScreenFrame(data) {
-  if (!state.livePlaying || !data) return;
+function noteFrame() {
   state.liveFrames++;
   if (state.transport !== 'rtc') {
     var k = (state.transport === 'trying') ? 'trying' : 'ws';
     setTransport(k, (state.transport === 'trying' ? 'WS 已就绪，等待 RTC 直连… · ' : 'WS 中继 · ') + '已收 ' + state.liveFrames + ' 帧');
   }
+}
+// 直接把 H.264 Annex-B 字节送进 WebCodecs 解码（二进制路径省去 base64 解码）
+function decodeH264(bytes, key) {
+  if (!hasWebCodecs) return;
+  if (!vConfigured || !vdec) { reqKeyframe(); return; }
+  try { vdec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: (vTs += 1000), data: bytes })); }
+  catch (_) { reqKeyframe(); }
+  if (state.liveFrames % 20 === 0) $('#liveInfo').textContent = t('live_frames_dec', state.liveFrames, vDecoded, vErrors);
+}
+// 二进制媒体帧：byte0=kind(1=视频帧), byte1=flags(bit0=关键帧), 其余为 H.264 Annex-B 负载
+function onScreenBinary(u8) {
+  if (!state.livePlaying || !u8 || u8.length < 2) return;
+  const kind = u8[0];
+  if (kind === 1) {
+    noteFrame();
+    const key = (u8[1] & 1) !== 0;
+    decodeH264(u8.subarray(2), key);
+  }
+}
+function onScreenFrame(data) {
+  if (!state.livePlaying || !data) return;
+  noteFrame();
   if (data.h264) {
+    // 兼容旧文本 base64 路径（未升级的发送端）
     if (!hasWebCodecs) return;
-    if (!vConfigured || !vdec) { reqKeyframe(); return; }
     const bin = atob(data.h264);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    try { vdec.decode(new EncodedVideoChunk({ type: data.key ? 'key' : 'delta', timestamp: (vTs += 1000), data: bytes })); }
-    catch (_) { reqKeyframe(); }
-    if (state.liveFrames % 20 === 0) $('#liveInfo').textContent = t('live_frames_dec', state.liveFrames, vDecoded, vErrors);
+    decodeH264(bytes, !!data.key);
     return;
   }
   if (data.jpegBase64) {
     liveImg.src = 'data:image/jpeg;base64,' + data.jpegBase64;
     liveImg.hidden = false; liveCanvas.hidden = true; placeholder.hidden = true;
+    state.liveShown++;
     if (state.liveFrames % 10 === 0) $('#liveInfo').textContent = t('live_frames', state.liveFrames);
   }
 }
@@ -358,7 +382,7 @@ function updateLiveToggle(on) {
 }
 function startLive() {
   if (!currentDeviceId) { alert(t('need_device')); return; }
-  state.livePlaying = true; state.liveFrames = 0; vConfigured = false; vDecoded = 0; vErrors = 0; vCodec = null;
+  state.livePlaying = true; state.liveFrames = 0; state.liveShown = 0; vConfigured = false; vDecoded = 0; vErrors = 0; vCodec = null;
   window.__waitingFirstFrame = true;
   setTransport('idle', '');
   startFpsTimer();
@@ -399,7 +423,8 @@ $('#fpsGroup').querySelectorAll('button').forEach(b => {
   b.onclick = () => {
     state.liveFps = parseInt(b.dataset.fps, 10);
     $('#fpsGroup').querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b));
-    if (state.livePlaying) { stopLive(); setTimeout(startLive, 200); }
+    // 运行时重配帧率，不重启采集（设备端热更新目标 fps）
+    if (state.livePlaying) sendScreen('fps');
   };
 });
 
@@ -994,11 +1019,11 @@ function fmtSize(n) { n = n || 0; if (n >= 1048576) return (n/1048576).toFixed(1
 let __fpsLast = 0, __fpsTimer = null;
 function startFpsTimer() {
   stopFpsTimer();
-  __fpsLast = state.liveFrames;
+  __fpsLast = state.liveShown;
   __fpsTimer = setInterval(function () {
     const el = document.getElementById('liveFpsNow');
-    const diff = state.liveFrames - __fpsLast;
-    __fpsLast = state.liveFrames;
+    const diff = state.liveShown - __fpsLast;
+    __fpsLast = state.liveShown;
     if (el) el.textContent = state.livePlaying ? String(Math.max(0, diff)) : '0';
   }, 1000);
 }
