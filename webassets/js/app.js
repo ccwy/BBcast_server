@@ -926,6 +926,7 @@ Object.assign(I18N.zh, {
   dv_net: '网络', dv_carrier: '运营商', dv_wifi: 'WiFi', dv_phone: '手机号', dv_imei: 'IMEI', dv_traffic: '累计流量',
   dv_cpu: 'CPU', dv_mem: '内存', dv_storage: '存储',
   net_wifi: 'WiFi', net_cell: '移动网络', net_eth: '以太网', net_none: '未连接',
+  dv_batt: '电量', dv_charging: '充电中', dv_uptime: '运行时长', dv_appver: 'App版本', dv_appcpu: 'App占用CPU', dv_appmem: 'App占用内存',
 });
 Object.assign(I18N.en, {
   dev_status: 'Device status', dev_wait: 'No device status yet (waiting for client)', dv_cores: ' cores',
@@ -933,6 +934,7 @@ Object.assign(I18N.en, {
   dv_net: 'Network', dv_carrier: 'Carrier', dv_wifi: 'WiFi', dv_phone: 'Phone', dv_imei: 'IMEI', dv_traffic: 'Traffic',
   dv_cpu: 'CPU', dv_mem: 'Memory', dv_storage: 'Storage',
   net_wifi: 'WiFi', net_cell: 'Cellular', net_eth: 'Ethernet', net_none: 'Offline',
+  dv_batt: 'Battery', dv_charging: 'Charging', dv_uptime: 'Uptime', dv_appver: 'App version', dv_appcpu: 'App CPU', dv_appmem: 'App memory',
 });
 function dvNet(code) {
   if (code === 'wifi') return t('net_wifi');
@@ -962,6 +964,11 @@ function renderDevStatus(tv) {
   add(t('dv_cpu'), (d.cpu != null ? d.cpu : 0) + '%', pct(d.cpu));
   add(t('dv_mem'), (d.memUsed || '-') + ' / ' + (d.memTotal || '-') + ' (' + (d.memPct || 0) + '%)', pct(d.memPct));
   add(t('dv_storage'), (d.stoUsed || '-') + ' / ' + (d.stoTotal || '-') + ' (' + (d.stoPct || 0) + '%)', pct(d.stoPct));
+  add(t('dv_appcpu'), (d.appCpu != null ? d.appCpu : 0) + '%', pct(d.appCpu));
+  add(t('dv_appmem'), d.appMem);
+  add(t('dv_batt'), (d.battPct != null ? (d.battPct + '%') : '—') + (d.charging ? (' · ' + t('dv_charging')) : ''));
+  add(t('dv_uptime'), d.uptime);
+  add(t('dv_appver'), d.appVer);
   for (const r of rows) {
     const line = document.createElement('div'); line.className = 'dev-line';
     const k = document.createElement('span'); k.className = 'dev-k'; k.textContent = r.label;

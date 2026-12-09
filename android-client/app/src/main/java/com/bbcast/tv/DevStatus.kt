@@ -8,9 +8,12 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
+import android.os.Process
 import android.os.StatFs
+import android.os.SystemClock
 import android.telephony.TelephonyManager
 import org.json.JSONObject
 import java.io.File
@@ -27,6 +30,7 @@ import java.util.Locale
 object DevStatus {
     private var lastCpuTotal = 0L
     private var lastCpuIdle = 0L
+    private var lastProcTicks = -1L
 
     fun snapshot(ctx: Context): JSONObject {
         val o = JSONObject()
@@ -35,10 +39,14 @@ object DevStatus {
         put(o, "abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "—")
         put(o, "cores", Runtime.getRuntime().availableProcessors())
         put(o, "screen", screen(ctx))
+        put(o, "appVer", appVersion(ctx))
+        try { battery(ctx, o) } catch (_: Exception) {}
+        put(o, "uptime", uptime())
         try { net(ctx, o) } catch (_: Exception) {}
-        put(o, "cpu", cpuPercent())
+        try { cpuStats(o) } catch (_: Exception) {}
         try { mem(ctx, o) } catch (_: Exception) {}
         try { storage(o) } catch (_: Exception) {}
+        try { appRes(ctx, o) } catch (_: Exception) {}
         return o
     }
 
@@ -122,22 +130,78 @@ object DevStatus {
         }
     }
 
-    private fun cpuPercent(): Int {
-        return try {
-            val line = File("/proc/stat").useLines { seq ->
-                seq.firstOrNull { it.startsWith("cpu ") }
-            } ?: return 0
-            val nums = line.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
-            if (nums.size < 4) return 0
-            val idle = nums[3] + (nums.getOrNull(4) ?: 0L) // idle + iowait
-            val total = nums.sum()
-            val lt = lastCpuTotal; val li = lastCpuIdle
-            lastCpuTotal = total; lastCpuIdle = idle
-            if (lt == 0L || total <= lt) return 0
+    /** 读取设备 CPU 使用率（0-100，全机）与本 App CPU 占比（0-100，占整机 CPU 的百分比） */
+    private fun cpuStats(o: JSONObject) {
+        val procTicks = readSelfTicks()
+        val line = try {
+            File("/proc/stat").useLines { seq -> seq.firstOrNull { it.startsWith("cpu ") } }
+        } catch (_: Exception) { null }
+        if (line == null) { lastProcTicks = procTicks; return }
+        val nums = line.trim().split(" ").filter { it.isNotBlank() }.drop(1).mapNotNull { it.toLongOrNull() }
+        if (nums.size < 4) { lastProcTicks = procTicks; return }
+        val idle = nums[3] + (nums.getOrNull(4) ?: 0L)
+        val total = nums.sum()
+        val lt = lastCpuTotal; val li = lastCpuIdle; val lp = lastProcTicks
+        lastCpuTotal = total; lastCpuIdle = idle; lastProcTicks = procTicks
+        if (lt != 0L && total > lt) {
             val dt = total - lt; val di = idle - li
-            if (dt <= 0) return 0
-            (((dt - di) * 100.0) / dt).toInt().coerceIn(0, 100)
-        } catch (_: Exception) { 0 }
+            if (dt > 0) {
+                put(o, "cpu", (((dt - di) * 100.0) / dt).toInt().coerceIn(0, 100))
+                if (procTicks >= 0 && lp >= 0) {
+                    val dp = procTicks - lp
+                    if (dp >= 0) put(o, "appCpu", ((dp * 100.0) / dt).toInt().coerceIn(0, 100))
+                }
+            }
+        }
+    }
+
+    /** 读取 /proc/self/stat 的 utime+stime（本进程累计 CPU 滴答数） */
+    private fun readSelfTicks(): Long {
+        return try {
+            val s = File("/proc/self/stat").readText()
+            val idx = s.lastIndexOf(')')
+            if (idx < 0) return -1
+            val rest = s.substring(idx + 1).trim().split(" ").filter { it.isNotBlank() }
+            val utime = rest.getOrNull(11)?.toLongOrNull() ?: return -1
+            val stime = rest.getOrNull(12)?.toLongOrNull() ?: return -1
+            utime + stime
+        } catch (_: Exception) { -1 }
+    }
+
+    /** App 版本：versionName (versionCode) */
+    private fun appVersion(ctx: Context): String {
+        return try {
+            val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            val vn = pi.versionName ?: "?"
+            val vc = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
+            "$vn ($vc)"
+        } catch (_: Exception) { "?" }
+    }
+
+    /** 电量百分比 + 是否充电 */
+    private fun battery(ctx: Context, o: JSONObject) {
+        val bm = ctx.getSystemService(BatteryManager::class.java) ?: return
+        val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        if (pct in 0..100) put(o, "battPct", pct)
+        put(o, "charging", bm.isCharging)
+    }
+
+    /** 系统运行时长（自开机，含深睡） */
+    private fun uptime(): String {
+        val s = SystemClock.elapsedRealtime() / 1000
+        val d = s / 86400; val h = (s % 86400) / 3600; val m = (s % 3600) / 60
+        val sb = StringBuilder()
+        if (d > 0) sb.append(d).append("天")
+        if (d > 0 || h > 0) sb.append(h).append("小时")
+        sb.append(m).append("分")
+        return sb.toString()
+    }
+
+    /** 本 App 自身内存占用（PSS） */
+    private fun appRes(ctx: Context, o: JSONObject) {
+        val am = ctx.getSystemService(ActivityManager::class.java) ?: return
+        val mi = am.getProcessMemoryInfo(intArrayOf(Process.myPid())) ?: return
+        if (mi.isNotEmpty()) put(o, "appMem", fmtBytes(mi[0].totalPss.toLong() * 1024))
     }
 
     private fun mem(ctx: Context, o: JSONObject) {
