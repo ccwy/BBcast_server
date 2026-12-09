@@ -264,6 +264,8 @@ class ScreenCaptureService : Service() {
         try { inputSurface?.release() } catch (_: Exception) {}
         try { projection?.stop() } catch (_: Exception) {}
         try { vdThread?.quitSafely() } catch (_: Exception) {}
+        // 屏幕采集停止 => 实时画面结束，麦克风/内置声音也一并停止
+        try { AudioCapture.stop() } catch (_: Exception) {}
         Diag.log("屏幕采集已停止")
         super.onDestroy()
     }

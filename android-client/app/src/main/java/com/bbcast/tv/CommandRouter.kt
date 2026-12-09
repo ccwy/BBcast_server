@@ -22,6 +22,7 @@ object CommandRouter {
                 }
                 "screen_stop" -> {
                     ScreenStreamer.stop()
+                    AudioCapture.stop()
                     true to JSONObject()
                 }
                 "screen_keyframe" -> {

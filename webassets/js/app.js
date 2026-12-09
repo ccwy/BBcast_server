@@ -362,6 +362,8 @@ function startLive() {
 }
 function stopLive() {
   state.livePlaying = false;
+  // 关闭实时画面时，麦克风/内置声音一并停止（音频仅在实时画面期间采集）
+  if (audioOn) { try { audioStop(); } catch (_) {} }
   sendScreen('stop');
   stopWebRtc();
   clearTimeout(window.__nh);
@@ -631,6 +633,7 @@ function audioReasonText(src, reason) {
   return reason ? ('开启失败：' + reason) : '开启失败';
 }
 async function audioStart() {
+  if (!state.livePlaying) { audioOn = false; setAudioUI(); setAudioHint('请先开启“实时画面”再开启声音'); return; }
   const source = ($('#audioSource') && $('#audioSource').value) || 'internal';
   setAudioHint('');
   try {
