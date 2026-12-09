@@ -180,6 +180,7 @@ object Setup {
     class StepView(private val act: Activity, parent: LinearLayout, private val step: Step) {
         private val status = RemotePane.statusView(act)
         private val extras: List<Pair<TextView, (Context) -> Boolean>>
+        private var lastDone: Boolean? = null
 
         init {
             val head = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -196,7 +197,10 @@ object Setup {
             // 设置页在不在由系统决定（部分电视盒子没有），找不到时不放按钮，改为给出 ADB 命令
             val intent = step.settings?.second?.invoke(act)
             val settings = if (intent != null && intent.resolveActivity(act.packageManager) != null) {
-                Ui.button(act, act.getString(step.settings.first)) { act.startActivity(intent) }.also { buttons.addView(it) }
+                Ui.button(act, act.getString(step.settings.first)) {
+                    Diag.log("[引导] 打开设置：${act.getString(step.title)}")
+                    act.startActivity(intent)
+                }.also { buttons.addView(it) }
             } else null
             extras = step.extra.map { (label, run, show) ->
                 Ui.button(act, act.getString(label)) { run(act) }.also { buttons.addView(it, Ui.wrap(act, start = if (buttons.childCount > 0) 10f else 0f)) } to show
@@ -210,6 +214,10 @@ object Setup {
         /** 只在状态变了时改界面：每秒都重设会让界面一直在重绘（uiautomator 等不到空闲，模拟器实测） */
         fun render() {
             val done = step.done(act)
+            if (lastDone != null && lastDone != done) {
+                Diag.log("[引导] ${act.getString(step.title)} " + if (done) "已完成" else "已失效")
+            }
+            lastDone = done
             val state = step.state(act)
             if (state == status.text.toString()) return
             status.text = state

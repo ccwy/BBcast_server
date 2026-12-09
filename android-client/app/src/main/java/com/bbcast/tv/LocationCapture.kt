@@ -22,7 +22,11 @@ object LocationCapture {
     @Synchronized
     fun start(ctx: Context, client: AgentClient): Boolean {
         stop()
-        val manager = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+        val manager = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        if (manager == null) {
+            Diag.log("LocationCapture 不可用：系统没有定位服务")
+            return false
+        }
         lm = manager
         val l = object : LocationListener {
             override fun onLocationChanged(location: Location) {

@@ -147,6 +147,7 @@ class ScreenCaptureService : Service() {
         else
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         if (rc == 0 || data == null) {
+            Diag.log("屏幕采集启动参数无效，停止服务")
             stopSelf()
             return START_NOT_STICKY
         }

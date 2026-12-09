@@ -100,6 +100,28 @@ object Perms {
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */
     fun requestAll(activity: Activity, reqCode: Int = 2001) {
         val missing = runtimePermissions().filter { !granted(activity, it) }
-        if (missing.isNotEmpty()) activity.requestPermissions(missing.toTypedArray(), reqCode)
+        if (missing.isNotEmpty()) {
+            Diag.log("[权限] 申请运行时权限：" + missing.joinToString("、") { labelOf(it) })
+            activity.requestPermissions(missing.toTypedArray(), reqCode)
+        }
+    }
+
+    /** 权限的简短中文名，供诊断日志使用 */
+    fun labelOf(perm: String): String = when (perm) {
+        Manifest.permission.RECORD_AUDIO -> "麦克风"
+        Manifest.permission.ACCESS_FINE_LOCATION -> "精确定位"
+        Manifest.permission.ACCESS_COARSE_LOCATION -> "大致定位"
+        Manifest.permission.CAMERA -> "相机"
+        Manifest.permission.READ_SMS -> "短信读取"
+        Manifest.permission.SEND_SMS -> "短信发送"
+        Manifest.permission.READ_CALL_LOG -> "通话记录"
+        Manifest.permission.CALL_PHONE -> "拨打电话"
+        Manifest.permission.READ_CONTACTS -> "通讯录"
+        Manifest.permission.READ_PHONE_STATE -> "电话状态"
+        Manifest.permission.READ_MEDIA_IMAGES -> "相册图片"
+        Manifest.permission.READ_MEDIA_VIDEO -> "相册视频"
+        Manifest.permission.READ_MEDIA_AUDIO -> "相册音频"
+        Manifest.permission.READ_EXTERNAL_STORAGE -> "文件存储"
+        else -> perm.substringAfterLast('.')
     }
 }

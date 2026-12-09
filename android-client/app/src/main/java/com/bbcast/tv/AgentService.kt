@@ -45,6 +45,7 @@ class AgentService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        Diag.log("Agent 服务启动")
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "BB Cast Agent", NotificationManager.IMPORTANCE_LOW))
         val n = Notification.Builder(this, CHANNEL)
@@ -206,6 +207,7 @@ class AgentService : Service() {
         cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 if (client?.isConnected() != true) {
+                    Diag.log("网络已恢复，尝试重连服务端")
                     backoffMs = 1000L
                     reconnect?.cancel()
                     connect()
@@ -230,6 +232,7 @@ class AgentService : Service() {
     }
 
     override fun onDestroy() {
+        Diag.log("Agent 服务停止")
         StatePublisher.stop()
         heartbeat?.cancel()
         reconnect?.cancel()

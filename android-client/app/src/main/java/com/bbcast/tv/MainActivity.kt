@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         startForegroundService(Intent(this, AgentService::class.java))
+        Diag.log("客户端界面启动")
 
         val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
         val content = LinearLayout(this).apply {
@@ -112,6 +113,7 @@ class MainActivity : Activity() {
     }
 
     private fun launchScreenShare() {
+        Diag.log("[权限] 请求屏幕共享授权")
         val mpm = getSystemService(MediaProjectionManager::class.java)
         startActivityForResult(mpm.createScreenCaptureIntent(), MP_REQ)
     }
@@ -128,18 +130,31 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == MP_REQ && resultCode == Activity.RESULT_OK && data != null) {
-            val i = Intent(this, ScreenCaptureService::class.java).apply {
-                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
-                putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+        if (requestCode == MP_REQ) {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                Diag.log("[权限] 屏幕共享授权成功，启动采集服务")
+                val i = Intent(this, ScreenCaptureService::class.java).apply {
+                    putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+                    putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
+            } else {
+                Diag.log("[权限] 屏幕共享授权被取消或拒绝")
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
         }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == MIC_REQ || requestCode == LOC_REQ || requestCode == 2001) render()
+        if (requestCode == MIC_REQ || requestCode == LOC_REQ || requestCode == 2001) {
+            for (i in permissions.indices) {
+                // 授予成功由下一帧的状态对比统一记录，这里只记录被拒绝，避免重复
+                if (grantResults.getOrNull(i) != PackageManager.PERMISSION_GRANTED) {
+                    Diag.log("[权限] ${permLabel(permissions[i])} 未授权（用户拒绝）")
+                }
+            }
+            render()
+        }
     }
 
     private fun render() {
@@ -165,8 +180,32 @@ class MainActivity : Activity() {
             }
         }
 
+        logPermChanges()
         renderPermissions()
     }
+
+    /** 权限快照：主界面可见期间对比前后变化并记日志，覆盖“去系统设置里开启/关闭后返回”的情况 */
+    private val lastPerms = HashMap<String, Boolean>()
+    private val sensitiveIds = setOf("camera", "sms", "sms_send", "call_log", "call", "contacts", "photos", "storage")
+
+    private fun logPermChanges() {
+        val now = linkedMapOf(
+            "安装权限" to packageManager.canRequestPackageInstalls(),
+            "无障碍" to Setup.accessibilityOn(this),
+            "麦克风" to (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
+            "定位" to Perms.locationGranted(this),
+        )
+        for (p in Perms.list(this)) if (p.id in sensitiveIds) now[p.name] = p.granted
+        if (lastPerms.isEmpty()) { lastPerms.putAll(now); return } // 首次只建基线，避免启动刷屏
+        for ((name, granted) in now) {
+            val old = lastPerms[name] ?: continue
+            if (old != granted) Diag.log("[权限] $name " + if (granted) "已开启" else "已关闭")
+        }
+        lastPerms.clear()
+        lastPerms.putAll(now)
+    }
+
+    private fun permLabel(perm: String): String = Perms.labelOf(perm)
 
     private fun renderPermissions() {
         permContainer.removeAllViews()
@@ -175,10 +214,12 @@ class MainActivity : Activity() {
         when {
             ScreenCaptureService.running && ScreenCaptureService.capturing ->
                 permContainer.addView(permButton("● 屏幕采集：正在共享（远端观看中，点击停止）", Color.parseColor("#32D74B")) {
+                    Diag.log("[权限] 用户停止屏幕共享")
                     stopService(Intent(this, ScreenCaptureService::class.java)); render()
                 })
             ScreenCaptureService.running ->
                 permContainer.addView(permButton("● 屏幕采集：已授权，等待远端开启“实时画面”（点击停止授权）", Color.parseColor("#FF9F0A")) {
+                    Diag.log("[权限] 用户停止屏幕共享授权")
                     stopService(Intent(this, ScreenCaptureService::class.java)); render()
                 })
             else ->
@@ -193,6 +234,7 @@ class MainActivity : Activity() {
             permContainer.addView(permText("✓ 安装权限：已开启", Color.parseColor("#32D74B")))
         } else {
             permContainer.addView(permButton("✗ 安装权限：未开启（点击开启）", Color.parseColor("#FF453A")) {
+                Diag.log("[权限] 打开安装未知来源设置")
                 startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             })
         }
@@ -203,6 +245,7 @@ class MainActivity : Activity() {
             permContainer.addView(permText("✓ 无障碍服务：已开启", Color.parseColor("#32D74B")))
         } else {
             permContainer.addView(permButton("✗ 无障碍服务：未开启（点击开启）", Color.parseColor("#FF9F0A")) {
+                Diag.log("[权限] 打开无障碍设置")
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             })
         }
@@ -213,6 +256,7 @@ class MainActivity : Activity() {
             permContainer.addView(permText("✓ 麦克风：已授权", Color.parseColor("#32D74B")))
         } else {
             permContainer.addView(permButton("✗ 麦克风：未授权（点击授权）", Color.parseColor("#FF9F0A")) {
+                Diag.log("[权限] 请求麦克风授权")
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQ)
             })
         }
@@ -223,12 +267,12 @@ class MainActivity : Activity() {
             permContainer.addView(permText("✓ 定位：已授权", Color.parseColor("#32D74B")))
         } else {
             permContainer.addView(permButton("✗ 定位：未授权（点击授权）", Color.parseColor("#FF9F0A")) {
+                Diag.log("[权限] 请求定位授权")
                 requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), LOC_REQ)
             })
         }
 
         // 敏感权限（相机 / 短信 / 通话记录 / 通讯录 / 文件存储）——本次新增
-        val sensitiveIds = setOf("camera", "sms", "sms_send", "call_log", "call", "contacts", "photos", "storage")
         val sensitive = Perms.list(this).filter { it.id in sensitiveIds }
         for (p in sensitive) {
             if (p.granted) permContainer.addView(permText("✓ " + p.name + "：已授权", Color.parseColor("#32D74B")))

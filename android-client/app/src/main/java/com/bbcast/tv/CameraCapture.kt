@@ -36,6 +36,7 @@ object CameraCapture {
             val chars = mgr.getCameraCharacteristics(id)
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val size: Size = map?.getOutputSizes(ImageFormat.JPEG)?.minByOrNull { it.width * it.height } ?: Size(640, 480)
+            Diag.log("[相机] 开始拍照 id=$id ${size.width}x${size.height}")
             val r = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 1)
             reader = r
             r.setOnImageAvailableListener({ ir ->
@@ -108,7 +109,10 @@ object CameraCapture {
             thread.quitSafely()
         }
         val out = result[0]
-        if (out != null) return out
+        if (out != null) {
+            Diag.log("[相机] 拍照成功约 ${out.length * 3 / 4 / 1024}KB")
+            return out
+        }
         throw IllegalStateException(error[0] ?: "拍照超时或失败")
     }
 

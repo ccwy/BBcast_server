@@ -82,7 +82,14 @@ class GuideActivity : Activity() {
         super.onPause()
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) = render()
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        for (i in permissions.indices) {
+            if (grantResults.getOrNull(i) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                Diag.log("[权限] ${Perms.labelOf(permissions[i])} 未授权（用户拒绝）")
+            }
+        }
+        render()
+    }
 
     @Deprecated("Activity 的返回键回调")
     override fun onBackPressed() {

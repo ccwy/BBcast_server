@@ -77,7 +77,8 @@ class AgentClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 connected = false
-                listener.onClosed(t.message ?: "failure")
+                val code = response?.code
+                listener.onClosed((t.message ?: "failure") + (if (code != null) "（HTTP $code）" else ""))
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
