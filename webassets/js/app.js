@@ -257,6 +257,7 @@ function connectWS() {
     else if (m.type === 'audio') onAudioFrame(m.data);
     else if (m.type === 'location') onLocationFrame(m.data);
     else if (m.type === 'rtc') onRtc(m.data);
+    else if (m.type === 'screen_resync') onScreenResync();
   };
   ws.onclose = () => { state.online = false; renderStatus(); setTimeout(connectWS, 1500); };
   ws.onerror = () => { try { ws.close(); } catch (_) {} };
@@ -272,7 +273,7 @@ const liveImg = $('#liveImg');
 const liveCtx = liveCanvas.getContext('2d');
 const placeholder = $('#livePlaceholder');
 const hasWebCodecs = ('VideoDecoder' in window);
-let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0, vDecoded = 0, vErrors = 0, vCodec = null;
+let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0, vDecoded = 0, vErrors = 0, vCodec = null, vNeedKey = true;
 
 function initDecoder() {
   if (vdec || !hasWebCodecs) return;
@@ -290,7 +291,7 @@ function initDecoder() {
         showSurface();
       } finally { frame.close(); }
     },
-    error: () => { vErrors++; vConfigured = false; reqKeyframe(); try { vdec.reset(); } catch (_) {} },
+    error: () => { vErrors++; vConfigured = false; vNeedKey = true; reqKeyframe(); try { vdec.reset(); } catch (_) {} },
   });
 }
 function reqKeyframe() {
@@ -339,9 +340,18 @@ function noteFrame() {
 function decodeH264(bytes, key) {
   if (!hasWebCodecs) return;
   if (!vConfigured || !vdec) { reqKeyframe(); return; }
+  // 重同步中：上游丢过帧（发送端/服务端缓冲满），delta 引用已断裂 → 跳过，等关键帧再恢复
+  if (!key && vNeedKey) { reqKeyframe(); return; }
+  if (key) vNeedKey = false;
   try { vdec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: (vTs += 1000), data: bytes })); }
-  catch (_) { reqKeyframe(); }
+  catch (_) { vNeedKey = true; reqKeyframe(); }
   if (state.liveFrames % 20 === 0) $('#liveInfo').textContent = t('live_frames_dec', state.liveFrames, vDecoded, vErrors);
+}
+// 服务端缓冲满丢弃视频帧（参考链断裂）→ 进入重同步：跳过 delta，请求并等待下一个关键帧
+function onScreenResync() {
+  vNeedKey = true;
+  reqKeyframe();
+  $('#liveInfo').textContent = '画面丢帧，等待关键帧重同步…';
 }
 // 二进制媒体帧：byte0=kind(1=视频帧), byte1=flags(bit0=关键帧), 其余为 H.264 Annex-B 负载
 function onScreenBinary(u8) {

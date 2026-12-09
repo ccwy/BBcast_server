@@ -345,7 +345,11 @@ func (h *Hub) FanoutBinaryFrame(tenant, deviceID string, msg []byte) {
 	h.mu.RLock()
 	for b := range h.browsers {
 		if b.TenantID == tenant && (b.DeviceID == "" || b.DeviceID == deviceID) {
-			b.TrySendBinary(msg)
+			if !b.TrySendBinary(msg) {
+				// 缓冲满丢帧会打断 H.264 参考链（后续 delta 引用被丢帧）→ 通知浏览器进入重同步：
+				// 跳过 delta 等下一个关键帧，避免花屏（对齐 DD-Remote 的 RESYNC 策略）
+				b.TrySend([]byte(`{"type":"screen_resync"}`))
+			}
 		}
 	}
 	h.mu.RUnlock()
