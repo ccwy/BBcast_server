@@ -25,6 +25,18 @@ import (
 func main() {
 	cfg := config.Parse()
 
+	// 应急恢复：托管环境里账号密码遗失且无法登录时，用 BBCAST_RESET_USERS=1 做一次性重置。
+	// 标记文件保证同一个数据目录只清一次，避免每次实例重启都清空账号。
+	if os.Getenv("BBCAST_RESET_USERS") == "1" {
+		marker := filepath.Join(cfg.DataDir, ".users-reset")
+		if _, err := os.Stat(marker); os.IsNotExist(err) {
+			if err := os.Remove(filepath.Join(cfg.DataDir, "users.json")); err == nil {
+				log.Printf("已按 BBCAST_RESET_USERS 清空本地账号，回到初始化状态")
+			}
+			_ = os.WriteFile(marker, []byte(time.Now().Format(time.RFC3339)), 0o600)
+		}
+	}
+
 	st, err := store.Load(cfg.DataDir)
 	if err != nil {
 		log.Fatalf("加载数据失败: %v", err)
