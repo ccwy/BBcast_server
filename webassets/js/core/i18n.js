@@ -2,21 +2,27 @@
 const KEY = 'bbcast-lang';
 const browserLang = () => ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en');
 let lang = localStorage.getItem(KEY) || browserLang();
+let scope = 'console';
 const dict = {};
 const listeners = [];
+
+const fileOf = (l, s) => l + (s === 'auth' ? '-auth' : '');
 
 export const currentLang = () => lang;
 export const onLangChange = cb => { listeners.push(cb); };
 
 export function t(k, ...a) {
-  const s = (dict[lang] && dict[lang][k]) ?? (dict.zh && dict.zh[k]) ?? k;
+  const cur = dict[fileOf(lang, scope)] || {};
+  const fallback = dict[fileOf('zh', scope)] || {};
+  const s = cur[k] ?? fallback[k] ?? k;
   return String(s).replace(/\{(\d)\}/g, (_, i) => (a[i] ?? ''));
 }
 
-async function load(l) {
-  if (dict[l]) return;
-  try { dict[l] = await (await fetch('/web/i18n/' + l + '.json')).json(); }
-  catch (_) { dict[l] = {}; }
+async function load(l, s) {
+  const key = fileOf(l, s);
+  if (dict[key]) return;
+  try { dict[key] = await (await fetch('/web/i18n/' + key + '.json')).json(); }
+  catch (_) { dict[key] = {}; }
 }
 
 export function applyI18n() {
@@ -32,13 +38,16 @@ export function applyI18n() {
 export async function setLang(l) {
   lang = l === 'en' ? 'en' : 'zh';
   localStorage.setItem(KEY, lang);
-  await initI18n();
+  await initI18n(scope);
 }
 
 export const toggleLang = () => setLang(lang === 'zh' ? 'en' : 'zh');
 
-export async function initI18n() {
-  await load('zh');
-  await load(lang);
+// scope='console' 只加载控制台语言包；scope='auth' 只加载登录/初始化页语言包，
+// 登录页不会顺带下载控制台的模块文案。
+export async function initI18n(s = 'console') {
+  scope = s === 'auth' ? 'auth' : 'console';
+  await load('zh', scope);
+  await load(lang, scope);
   applyI18n();
 }

@@ -16,7 +16,7 @@ if (saved) {
 const langBtn = document.getElementById('langBtn');
 if (langBtn) langBtn.onclick = () => toggleLang();
 
-await initI18n();
+await initI18n('auth');
 
 const form = document.getElementById('form');
 const err = document.getElementById('err');

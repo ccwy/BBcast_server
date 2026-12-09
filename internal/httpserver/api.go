@@ -37,6 +37,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess := s.Auth.Create(u.ID, u.TenantID, u.Role)
+	setSessionCookie(w, r, sess.Token)
 	s.St.Audit("auth.login", map[string]any{"username": u.Username, "tenantId": u.TenantID})
 	writeJSON(w, http.StatusOK, map[string]any{"token": sess.Token, "tenantId": sess.TenantID, "role": sess.Role})
 }
@@ -105,6 +106,7 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request, sess *auth
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	s.Auth.Delete(sess.Token)
+	clearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 

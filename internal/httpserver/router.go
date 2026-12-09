@@ -41,6 +41,51 @@ func noStore(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 }
 
+const sessionCookie = "bbcast_sess"
+
+// sessionToken 统一读取会话令牌：接口用请求头，WebSocket 用查询参数，
+// 页面导航没有自定义请求头，只能依赖登录时下发的 HttpOnly Cookie。
+func sessionToken(r *http.Request) string {
+	if t := r.Header.Get("X-BB-Token"); t != "" {
+		return t
+	}
+	if t := r.URL.Query().Get("t"); t != "" {
+		return t
+	}
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+func isHTTPS(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+// setSessionCookie 下发 HttpOnly 会话 Cookie，仅用于页面导航鉴权；接口仍优先用请求头。
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: token, Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r),
+	})
+}
+
+func clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// pageSession 校验页面访问会话；未登录返回 nil。
+func (s *Server) pageSession(r *http.Request) *auth.Session {
+	t := sessionToken(r)
+	if t == "" {
+		return nil
+	}
+	return s.Auth.Get(t)
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	switch {
@@ -52,6 +97,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.St.UserCount() == 0 {
 			noStore(w)
 			http.Redirect(w, r, "/setup", http.StatusFound)
+			return
+		}
+		// 未登录不返回控制台 HTML，避免先闪出控制台再跳登录页。
+		if s.pageSession(r) == nil {
+			noStore(w)
+			http.Redirect(w, r, "/login", http.StatusFound)
 			return
 		}
 		var ok bool
@@ -74,6 +125,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/setup", http.StatusFound)
 			return
 		}
+		// 已登录用户访问登录页直接回控制台。
+		if s.pageSession(r) != nil {
+			noStore(w)
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
 		if !s.Web.ServeLogin(w, r) {
 			writeErr(w, http.StatusNotFound, "login not found")
 		}
@@ -88,6 +145,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case strings.HasPrefix(path, "/web/"):
 		name := strings.TrimPrefix(path, "/web/")
+		// 控制台页面模板同样要求登录，避免绕过路由直接打开 pages/*.html。
+		if strings.HasPrefix(name, "pages/") {
+			if s.St.UserCount() == 0 {
+				noStore(w)
+				http.Redirect(w, r, "/setup", http.StatusFound)
+				return
+			}
+			if s.pageSession(r) == nil {
+				noStore(w)
+				http.Redirect(w, r, "/login", http.StatusFound)
+				return
+			}
+		}
 		if !s.Web.Serve(w, r, name) {
 			writeErr(w, http.StatusNotFound, "not found")
 		}
@@ -112,11 +182,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) withAuth(h func(http.ResponseWriter, *http.Request, *auth.Session)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := r.Header.Get("X-BB-Token")
-		if token == "" {
-			token = r.URL.Query().Get("t")
-		}
-		sess := s.Auth.Get(token)
+		sess := s.Auth.Get(sessionToken(r))
 		if sess == nil {
 			writeErr(w, http.StatusUnauthorized, "unauthorized")
 			return

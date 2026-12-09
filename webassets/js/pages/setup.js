@@ -11,7 +11,7 @@ const btn = $('#go');
 const langBtn = document.getElementById('langBtn');
 if (langBtn) langBtn.onclick = () => toggleLang();
 
-await initI18n();
+await initI18n('auth');
 
 function setMsg(text, cls) {
   msg.className = 'msg ' + (cls || '');
