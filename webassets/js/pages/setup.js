@@ -1,6 +1,9 @@
 // 首次使用页：创建管理员（403/409 跳 /login，成功跳 /login）
 import { initI18n, t, toggleLang } from '../core/i18n.js';
 
+// 初始化页只会在服务端无账号时出现，本地遗留的旧 token 一定失效，先清掉避免登录页反复跳转。
+localStorage.removeItem('bbcast-token');
+
 const $ = s => document.querySelector(s);
 const msg = $('#msg');
 const btn = $('#go');
@@ -44,6 +47,20 @@ async function submit() {
       return;
     }
     setMsg(t('setup_ok'), 'ok');
+    // 创建成功后直接用同一账号登录，避免用户再次手输导致“初始化了却登录不上”
+    try {
+      const lr = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password: p }),
+      });
+      const lj = await lr.json().catch(() => ({}));
+      if (lr.ok && lj.token) {
+        localStorage.setItem('bbcast-token', lj.token);
+        location.replace('/');
+        return;
+      }
+    } catch (_) {}
     setTimeout(() => { location.replace('/login'); }, 700);
   } catch (e) {
     setMsg(t('setup_network', e), 'err');

@@ -2,7 +2,16 @@
 import { initI18n, t, toggleLang } from '../core/i18n.js';
 
 const KEY = 'bbcast-token';
-if (localStorage.getItem(KEY)) location.replace('/');
+// 旧部署/实例重启后本地 token 往往已失效：先校验，失效就清掉并留在登录页，
+// 避免“有 token 就跳首页 → 首页 401 又跳回登录”的来回闪现。
+const saved = localStorage.getItem(KEY);
+if (saved) {
+  try {
+    const r = await fetch('/api/me', { headers: { 'X-BB-Token': saved } });
+    if (r.ok) location.replace('/');
+    else localStorage.removeItem(KEY);
+  } catch (_) { localStorage.removeItem(KEY); }
+}
 
 const langBtn = document.getElementById('langBtn');
 if (langBtn) langBtn.onclick = () => toggleLang();
