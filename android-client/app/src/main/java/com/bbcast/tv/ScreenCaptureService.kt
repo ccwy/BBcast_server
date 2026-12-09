@@ -268,11 +268,16 @@ class ScreenCaptureService : Service() {
         inputSurface = null
     }
 
-    /** 创建/重建编码器（须在 vdHandler 线程或 @Synchronized 上下文中调用） */
-    private fun startEncoderLocked(fps: Int, suspendAfter: Boolean) {
-        val bitrate = (curW.toLong() * curH.toLong() * fps * (if (swEncFound) 0.10 else 0.15)).toInt()
-            .coerceIn(2_000_000, if (swEncFound) 8_000_000 else 15_000_000)
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, curW, curH).apply {
+    /**
+     * 构造编码 MediaFormat。
+     * [strict] = true 时追加“低延迟 + 帧长可预测”参数（对齐 DD-Remote 的 H264Encoder）：
+     *  - CBR 恒定码率：每帧大小可预测，发送队列不易堆积；
+     *  - KEY_PRIORITY=0 实时优先级：编码线程抢在后台任务前，降低排队延迟；
+     *  - Baseline Profile + 无 B 帧：解码严格按序输出，无重排等待，兼容 WebCodecs。
+     * 部分编码器会拒绝 Profile/CBR/PRIORITY 组合，configure 失败时由调用方降级重试。
+     */
+    private fun buildVideoFormat(fps: Int, bitrate: Int, strict: Boolean): MediaFormat =
+        MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, curW, curH).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
@@ -280,18 +285,38 @@ class ScreenCaptureService : Service() {
             // 让编码器输出速率 = 目标帧率，发送端逐帧发送、绝不丢帧 ——
             // H.264 P 帧引用前一帧，发送端丢 P 帧会导致参考帧断裂（花屏/马赛克），只能等 IDR 恢复。
             setInteger(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2) // 每 2s 一个关键帧，降低关键帧编码开销；晚来的浏览器靠起播关键帧连发快速起播
+            // I 帧间隔 2s：重同步最坏等 2s 恢复；浏览器起播/重连另有主动 keyframe 请求催促立即出 IDR
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             // 重复帧间隔固定 500ms（对齐 DD-Remote）：静止画面仅 2fps 保活重绘、闲置 CPU 近零；
             // 动态画面按内容变化率全速出帧，受上方 KEY_MAX_FPS_TO_ENCODER=目标fps 硬性限流。
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 500_000L)
-        }
-        // 低延迟编码管线（API 30+）：降低编码端排队延迟，远控场景更跟手
-        if (Build.VERSION.SDK_INT >= 30) {
-            try { format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1) } catch (_: Exception) {}
+            if (strict) {
+                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+                // CBR：恒定码率让每帧大小可预测，发送队列更短（对齐 DD-Remote）
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                // 编码器实时优先级（0 = real-time），避免被后台任务抢占
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                // 禁用 B 帧：解码端无需重排缓冲，延迟稳定
+                if (Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                // 低延迟编码管线（API 30+）：降低编码端排队延迟，远控场景更跟手
+                if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            }
         }
 
+    /** 创建/重建编码器（须在 vdHandler 线程或 @Synchronized 上下文中调用） */
+    private fun startEncoderLocked(fps: Int, suspendAfter: Boolean) {
+        val bitrate = (curW.toLong() * curH.toLong() * fps * (if (swEncFound) 0.10 else 0.15)).toInt()
+            .coerceIn(2_000_000, if (swEncFound) 8_000_000 else 15_000_000)
+
         val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        try {
+            enc.configure(buildVideoFormat(fps, bitrate, strict = true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        } catch (e: Exception) {
+            // 部分编码器不支持 Profile/CBR/PRIORITY 组合：降级为基础配置，保住推流可用性
+            Diag.log("编码器低延迟配置被拒绝（${e.message}），降级为基础配置")
+            enc.reset()
+            enc.configure(buildVideoFormat(fps, bitrate, strict = false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        }
         inputSurface = enc.createInputSurface()
         enc.start()
         encoder = enc
