@@ -181,19 +181,31 @@ class ScreenCaptureService : Service() {
         var wasStreaming = false
         var produced = 0L
         var sent = 0L
+        var kfBurstUntil = 0L
+        var lastKfMs = 0L
         while (!stopped) {
             try {
-                // 推流开关切换时请求关键帧（新观看者需要 IDR 才能起播）
+                // 推流开关 false->true：立即重发编码配置，并在接下来 ~1.5s 内反复请求关键帧（覆盖一个 GOP）
                 if (ScreenStreamer.streaming != wasStreaming) {
                     wasStreaming = ScreenStreamer.streaming
                     if (wasStreaming) {
-                        try {
-                            val p = android.os.Bundle()
-                            p.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
-                            enc.setParameters(p)
-                        } catch (_: Exception) {}
-                        Diag.log("开始推流：已请求关键帧")
+                        kfBurstUntil = System.currentTimeMillis() + 1500
+                        lastKfMs = 0L
+                        if (spsPps != null) {
+                            try { ScreenStreamer.setConfig(codecStr, Base64.encodeToString(spsPps!!, Base64.NO_WRAP)) } catch (_: Exception) {}
+                        }
+                        Diag.log("开始推流：已重发配置 + 连发关键帧请求")
                     }
+                }
+                // 连发关键帧请求（每 ~120ms 一次，直到 burst 结束），促使尽快出 IDR
+                val nowMs = System.currentTimeMillis()
+                if (nowMs < kfBurstUntil && nowMs - lastKfMs >= 120) {
+                    lastKfMs = nowMs
+                    try {
+                        val p = android.os.Bundle()
+                        p.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                        enc.setParameters(p)
+                    } catch (_: Exception) {}
                 }
                 if (!formatReady) {
                     val idx = enc.dequeueOutputBuffer(bi, 10_000)

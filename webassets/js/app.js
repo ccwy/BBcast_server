@@ -24,7 +24,7 @@ const I18N = {
     tab_live: '实时画面', tab_upload: '文件上传', tab_devices: '设备管理', tab_location: '定位管理',
     nav_back: '返回', nav_home: '主页', nav_recents: '最近任务',
     live_start: '开启实时画面', live_stop: '停止实时画面',
-    live_placeholder: '点击“开启实时画面”开始', live_loading: '加载中…',
+    live_placeholder: '点击“开启实时画面”开始', live_loading: '加载中…', live_connecting: '连接中…（正在请求关键帧）',
     live_note: '在画面上点按/滑动/长按即可远程操作设备（坐标定位穿透）。实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。',
     live_noframes: '未收到画面：请先在设备上开启屏幕共享授权',
     live_frames: '已接收 {0} 帧', live_frames_dec: '已接收 {0} 帧 / 解码 {1} / 解码错误 {2}',
@@ -55,7 +55,7 @@ const I18N = {
     tab_live: 'Live', tab_upload: 'Upload', tab_devices: 'Devices', tab_location: 'Location',
     nav_back: 'Back', nav_home: 'Home', nav_recents: 'Recents',
     live_start: 'Start live', live_stop: 'Stop live',
-    live_placeholder: 'Click “Start live” to begin', live_loading: 'Loading…',
+    live_placeholder: 'Click “Start live” to begin', live_loading: 'Loading…', live_connecting: 'Connecting… (requesting keyframe)',
     live_note: 'Tap / swipe / long-press on the video to control the device (coordinate pass-through). Live view is continuous screen capture; higher FPS is smoother but uses more power.',
     live_noframes: 'No frames: please enable screen sharing on the device first',
     live_frames: '{0} frames received', live_frames_dec: '{0} frames / {1} decoded / {2} decode errors',
@@ -269,7 +269,7 @@ const liveImg = $('#liveImg');
 const liveCtx = liveCanvas.getContext('2d');
 const placeholder = $('#livePlaceholder');
 const hasWebCodecs = ('VideoDecoder' in window);
-let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0, vDecoded = 0, vErrors = 0;
+let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0, vDecoded = 0, vErrors = 0, vCodec = null;
 
 function initDecoder() {
   if (vdec || !hasWebCodecs) return;
@@ -281,6 +281,8 @@ function initDecoder() {
         }
         liveCtx.drawImage(frame, 0, 0);
         vDecoded++;
+        window.__hadFrame = true;
+        if (window.__waitingFirstFrame) { window.__waitingFirstFrame = false; var _li = document.getElementById('liveInfo'); if (_li) _li.textContent = ''; }
         showSurface();
       } finally { frame.close(); }
     },
@@ -292,27 +294,35 @@ function reqKeyframe() {
   if (now - lastKFReq < 500) return;
   lastKFReq = now; sendScreenRaw('keyframe');
 }
+// 重开时立即连发关键帧请求，覆盖 durationMs（默认 2s≈2 个 GOP），催促设备尽快出 IDR
+function burstKeyframes(durationMs) {
+  clearInterval(window.__kfBurst);
+  var end = Date.now() + (durationMs || 2000);
+  try { sendScreenRaw('keyframe'); } catch (_) {}
+  window.__kfBurst = setInterval(function () {
+    if (!state.livePlaying || Date.now() > end) { clearInterval(window.__kfBurst); window.__kfBurst = null; return; }
+    try { sendScreenRaw('keyframe'); } catch (_) {}
+  }, 300);
+}
 function sendScreenRaw(op) { try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'screen', op })); } catch (_) {} }
 function showSurface() {
   liveCanvas.hidden = false; liveImg.hidden = true; placeholder.hidden = true;
 }
 function onScreenConfig(cfg) {
   if (!cfg || !cfg.codec) return;
-  if (!hasWebCodecs) {
-    $('#liveInfo').textContent = t('live_unsupported');
-    return;
-  }
+  if (!hasWebCodecs) { $('#liveInfo').textContent = t('live_unsupported'); return; }
+  // 已用同一编码配置过就跳过（设备每个关键帧都会带 config，避免重复 configure 反复重置解码器）
+  if (vConfigured && cfg.codec === vCodec) return;
   initDecoder();
-  // 先确认浏览器真的支持这个 H.264 profile，不支持就明确提示，避免“有帧但永远不出画面”
+  // 同步 configure：避免异步 isConfigSupported 期间到达的首个关键帧被丢弃
+  try { vdec.configure({ codec: cfg.codec, optimizeForLatency: true }); vConfigured = true; vCodec = cfg.codec; }
+  catch (_) { vConfigured = false; vCodec = null; }
+  // 后台再确认是否真的支持，不支持才提示（不阻塞首帧解码）
   if (window.VideoDecoder && VideoDecoder.isConfigSupported) {
-    VideoDecoder.isConfigSupported({ codec: cfg.codec, optimizeForLatency: true }).then(s => {
-      if (!s.supported) { vConfigured = false; $('#liveInfo').textContent = t('live_unsupported'); return; }
-      try { vdec.configure({ codec: cfg.codec, optimizeForLatency: true }); vConfigured = true; } catch (_) { vConfigured = false; }
-    }).catch(() => {});
-    return;
+    VideoDecoder.isConfigSupported({ codec: cfg.codec, optimizeForLatency: true }).then(function (r) {
+      if (!r.supported) $('#liveInfo').textContent = t('live_unsupported');
+    }).catch(function () {});
   }
-  try { vdec.configure({ codec: cfg.codec, optimizeForLatency: true }); vConfigured = true; }
-  catch (_) { vConfigured = false; }
 }
 function onScreenFrame(data) {
   if (!state.livePlaying || !data) return;
@@ -322,7 +332,8 @@ function onScreenFrame(data) {
     setTransport(k, (state.transport === 'trying' ? 'WS 已就绪，等待 RTC 直连… · ' : 'WS 中继 · ') + '已收 ' + state.liveFrames + ' 帧');
   }
   if (data.h264) {
-    if (!hasWebCodecs || !vConfigured || !vdec) return;
+    if (!hasWebCodecs) return;
+    if (!vConfigured || !vdec) { reqKeyframe(); return; }
     const bin = atob(data.h264);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -347,15 +358,20 @@ function updateLiveToggle(on) {
 }
 function startLive() {
   if (!currentDeviceId) { alert(t('need_device')); return; }
-  state.livePlaying = true; state.liveFrames = 0; vConfigured = false; vDecoded = 0; vErrors = 0;
+  state.livePlaying = true; state.liveFrames = 0; vConfigured = false; vDecoded = 0; vErrors = 0; vCodec = null;
+  window.__waitingFirstFrame = true;
   setTransport('idle', '');
   startFpsTimer();
   try { vdec && vdec.reset(); } catch (_) {}
-  placeholder.hidden = false; placeholder.textContent = t('live_loading');
-  liveCanvas.hidden = true; liveImg.hidden = true;
-  $('#liveInfo').textContent = hasWebCodecs ? '' : t('live_unsupported');
+  // 体验：重开时若之前有画面，先显示上一帧并标“连接中”；否则显示占位“连接中”，避免长时间黑屏
+  liveImg.hidden = true;
+  if (window.__hadFrame) { liveCanvas.hidden = false; placeholder.hidden = true; }
+  else { placeholder.hidden = false; placeholder.textContent = t('live_connecting'); }
+  $('#liveInfo').textContent = hasWebCodecs ? t('live_connecting') : t('live_unsupported');
   startWebRtc();
   sendScreen('start');
+  // 立即主动连发关键帧请求，覆盖 ~2 秒（约 2 个 GOP），催促设备尽快出 IDR
+  burstKeyframes(2000);
   clearTimeout(window.__nh);
   window.__nh = setTimeout(() => { if (state.livePlaying && state.liveFrames === 0) $('#liveInfo').textContent = t('live_noframes'); }, 8000);
   updateLiveToggle(true);
@@ -368,6 +384,7 @@ function stopLive() {
   sendScreen('stop');
   stopWebRtc();
   clearTimeout(window.__nh);
+  clearInterval(window.__kfBurst); window.__kfBurst = null;
   liveCanvas.hidden = true; liveImg.hidden = true;
   placeholder.hidden = false; placeholder.textContent = t('live_placeholder');
   updateLiveToggle(false);
