@@ -25,6 +25,8 @@ object StatePublisher {
                     // 附带客户端权限状态与诊断日志（供网页左侧诊断日志 / 右侧权限面板显示）
                     j.put("perms", Perms.statusJson(ctx))
                     j.put("logs", org.json.JSONArray(Diag.recent().takeLast(120)))
+                    // 设备状态（型号/配置/网络/CPU/内存/存储），供网页右侧「设备状态」面板
+                    try { j.put("dev", DevStatus.snapshot(ctx)) } catch (e: Exception) { Diag.log("设备状态采集出错：$e") }
                     clientProvider()?.takeIf { it.isConnected() }?.sendState(j)
                 } catch (e: Exception) {
                     Diag.log("状态上报出错：$e")

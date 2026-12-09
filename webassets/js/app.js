@@ -251,7 +251,7 @@ function connectWS() {
     const d = e.data;
     if (d instanceof ArrayBuffer) { onScreenBinary(new Uint8Array(d)); return; } // 二进制视频帧
     let m; try { m = JSON.parse(d); } catch (_) { return; }
-    if (m.type === 'state') { tv = m; renderPushes(); renderPerms(m); renderDiag(m); setVolumeFromState(m.volume); }
+    if (m.type === 'state') { tv = m; renderPushes(); renderPerms(m); renderDevStatus(m); renderDiag(m); setVolumeFromState(m.volume); }
     else if (m.type === 'screen_frame') onScreenFrame(m.data);
     else if (m.type === 'screen_config') onScreenConfig(m.data);
     else if (m.type === 'audio') onAudioFrame(m.data);
@@ -919,6 +919,57 @@ async function onRtc(data) {
 
 // ================= 客户端权限 / 诊断日志 / 设备操作 =================
 const PERM_CN = { camera:'相机', sms:'短信', call_log:'通话记录', contacts:'通讯录', storage:'文件存储', record_audio:'录音', accessibility:'无障碍', screen:'屏幕采集' };
+// ---- 设备状态面板 i18n / 渲染 ----
+Object.assign(I18N.zh, {
+  dev_status: '设备状态', dev_wait: '暂无设备状态（等待客户端上报）', dv_cores: '核',
+  dv_model: '型号', dv_os: '系统', dv_abi: '架构', dv_screen: '分辨率',
+  dv_net: '网络', dv_carrier: '运营商', dv_wifi: 'WiFi', dv_phone: '手机号', dv_imei: 'IMEI', dv_traffic: '累计流量',
+  dv_cpu: 'CPU', dv_mem: '内存', dv_storage: '存储',
+  net_wifi: 'WiFi', net_cell: '移动网络', net_eth: '以太网', net_none: '未连接',
+});
+Object.assign(I18N.en, {
+  dev_status: 'Device status', dev_wait: 'No device status yet (waiting for client)', dv_cores: ' cores',
+  dv_model: 'Model', dv_os: 'OS', dv_abi: 'ABI', dv_screen: 'Screen',
+  dv_net: 'Network', dv_carrier: 'Carrier', dv_wifi: 'WiFi', dv_phone: 'Phone', dv_imei: 'IMEI', dv_traffic: 'Traffic',
+  dv_cpu: 'CPU', dv_mem: 'Memory', dv_storage: 'Storage',
+  net_wifi: 'WiFi', net_cell: 'Cellular', net_eth: 'Ethernet', net_none: 'Offline',
+});
+function dvNet(code) {
+  if (code === 'wifi') return t('net_wifi');
+  if (code === 'cell') return t('net_cell');
+  if (code === 'eth') return t('net_eth');
+  return t('net_none');
+}
+function renderDevStatus(tv) {
+  const box = document.getElementById('liveDevStatus');
+  if (!box) return;
+  const d = (tv && tv.dev) || null;
+  box.replaceChildren();
+  if (!d) { const e = document.createElement('div'); e.className = 'text-secondary small'; e.textContent = t('dev_wait'); box.appendChild(e); return; }
+  const rows = [];
+  const add = (label, val, level) => { if (val === undefined || val === null || val === '') return; rows.push({ label, val: String(val), level }); };
+  const pct = v => (typeof v === 'number' && v >= 0 && v <= 100) ? v : null;
+  add(t('dv_model'), d.model);
+  add(t('dv_os'), d.os);
+  add(t('dv_abi'), (d.abi || '') + (d.cores ? (' · ' + d.cores + t('dv_cores')) : ''));
+  add(t('dv_screen'), d.screen);
+  add(t('dv_net'), dvNet(d.netType));
+  add(t('dv_carrier'), d.carrier);
+  add(t('dv_wifi'), d.wifi);
+  add(t('dv_phone'), d.phone);
+  add(t('dv_imei'), d.imei);
+  if (d.rx || d.tx) add(t('dv_traffic'), '↑' + (d.tx || '-') + '  ↓' + (d.rx || '-'));
+  add(t('dv_cpu'), (d.cpu != null ? d.cpu : 0) + '%', pct(d.cpu));
+  add(t('dv_mem'), (d.memUsed || '-') + ' / ' + (d.memTotal || '-') + ' (' + (d.memPct || 0) + '%)', pct(d.memPct));
+  add(t('dv_storage'), (d.stoUsed || '-') + ' / ' + (d.stoTotal || '-') + ' (' + (d.stoPct || 0) + '%)', pct(d.stoPct));
+  for (const r of rows) {
+    const line = document.createElement('div'); line.className = 'dev-line';
+    const k = document.createElement('span'); k.className = 'dev-k'; k.textContent = r.label;
+    const v = document.createElement('span'); v.className = 'dev-v'; v.textContent = r.val;
+    if (r.level != null) v.style.color = (r.level >= 85 ? '#FF6B6B' : (r.level >= 60 ? '#FF9F0A' : '#32D74B'));
+    line.appendChild(k); line.appendChild(v); box.appendChild(line);
+  }
+}
 const OP_DEFS = [
   { op:'camera_photo', key:'op_camera' },
   { op:'sms_list', key:'op_sms' },
