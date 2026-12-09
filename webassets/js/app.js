@@ -937,6 +937,7 @@ Object.assign(I18N.zh, {
   dv_cpu: 'CPU', dv_mem: '内存', dv_storage: '存储',
   net_wifi: 'WiFi', net_cell: '移动网络', net_eth: '以太网', net_none: '未连接',
   dv_batt: '电量', dv_charging: '充电中', dv_uptime: '运行时长', dv_appver: 'App版本', dv_appcpu: 'App占用CPU', dv_appmem: 'App占用内存',
+  dv_autostart: '开机自启',
 });
 Object.assign(I18N.en, {
   dev_status: 'Device status', dev_wait: 'No device status yet (waiting for client)', dv_cores: ' cores',
@@ -945,6 +946,7 @@ Object.assign(I18N.en, {
   dv_cpu: 'CPU', dv_mem: 'Memory', dv_storage: 'Storage',
   net_wifi: 'WiFi', net_cell: 'Cellular', net_eth: 'Ethernet', net_none: 'Offline',
   dv_batt: 'Battery', dv_charging: 'Charging', dv_uptime: 'Uptime', dv_appver: 'App version', dv_appcpu: 'App CPU', dv_appmem: 'App memory',
+  dv_autostart: 'Auto start',
 });
 function dvNet(code) {
   if (code === 'wifi') return t('net_wifi');
@@ -952,12 +954,49 @@ function dvNet(code) {
   if (code === 'eth') return t('net_eth');
   return t('net_none');
 }
+// 开机自启开关：请求进行中用本地值覆盖，避免 2s 一次的状态刷新把它闪回旧值
+let autoStartPending = null;
+function autoStartRow(dev) {
+  const row = document.createElement('div'); row.className = 'dev-line dev-switch';
+  const k = document.createElement('span'); k.className = 'dev-k'; k.textContent = t('dv_autostart');
+  const label = document.createElement('label'); label.className = 'form-check form-switch dev-switch-ctl';
+  const input = document.createElement('input');
+  input.type = 'checkbox'; input.className = 'form-check-input'; input.setAttribute('role', 'switch');
+  const known = typeof dev.autoStart === 'boolean'; // 旧版本客户端不上报该字段：开关置灰
+  input.checked = autoStartPending !== null ? autoStartPending : (known ? dev.autoStart : false);
+  input.disabled = !known || autoStartPending !== null || !currentDeviceId;
+  input.dataset.known = known ? '1' : '0';
+  input.title = known ? '' : t('dev_wait');
+  input.onchange = () => setAutoStart(input);
+  label.appendChild(input); row.appendChild(k); row.appendChild(label);
+  return row;
+}
+async function setAutoStart(input) {
+  if (!currentDeviceId) return;
+  const want = input.checked;
+  autoStartPending = want;
+  input.disabled = true;
+  try {
+    const r = await api('/api/device/op', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ op:'boot_autostart', args:{ on: want } }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
+    const got = j.data && typeof j.data.autoStart === 'boolean' ? j.data.autoStart : want;
+    autoStartPending = null;
+    input.checked = got;
+    appendDiag('[autostart] ' + (got ? 'on' : 'off'));
+  } catch (e) {
+    autoStartPending = null;
+    input.checked = !want; // 失败回滚
+    appendDiag('[autostart] 失败：' + e.message);
+  } finally { input.disabled = input.dataset.known !== '1'; }
+}
 function renderDevStatus(tv) {
   const box = document.getElementById('liveDevStatus');
   if (!box) return;
   const d = (tv && tv.dev) || null;
   box.replaceChildren();
   if (!d) { const e = document.createElement('div'); e.className = 'text-secondary small'; e.textContent = t('dev_wait'); box.appendChild(e); return; }
+  box.appendChild(autoStartRow(d));
   const rows = [];
   const add = (label, val, level) => { if (val === undefined || val === null || val === '') return; rows.push({ label, val: String(val), level }); };
   const pct = v => (typeof v === 'number' && v >= 0 && v <= 100) ? v : null;

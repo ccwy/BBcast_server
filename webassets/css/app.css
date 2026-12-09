@@ -126,6 +126,11 @@ body { background: #0d0d0f; }
 .dev-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 4px 2px; border-bottom: 1px solid #1c1c22; }
 .dev-k { color: #8e8e93; flex: 0 0 auto; }
 .dev-v { color: #d6d6db; text-align: right; word-break: break-all; font-variant-numeric: tabular-nums; }
+/* 设备状态里的开关行（开机自启）：与其它行同高、同分隔线 */
+.dev-switch .dev-k { display: flex; align-items: center; }
+.dev-switch-ctl { margin: 0; min-height: 0; display: flex; align-items: center; padding-left: 2.5em; }
+.dev-switch-ctl .form-check-input { margin: 0; cursor: pointer; }
+.dev-switch-ctl .form-check-input:disabled { cursor: default; opacity: .6; }
 
 /* 画面与其下方输入框/操作按钮/说明同宽对齐：都在中列 .live-center 内 */
 .live-center { min-width: 0; display: flex; flex-direction: column; }

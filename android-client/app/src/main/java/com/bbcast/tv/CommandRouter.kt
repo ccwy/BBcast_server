@@ -96,6 +96,12 @@ object CommandRouter {
                     LocationCapture.stop()
                     true to JSONObject()
                 }
+                "boot_autostart" -> {
+                    // 远程开关开机自启：写 SharedPreferences，并立即上报一次状态让网页即时回显
+                    val on = AutoStart.set(ctx, args.optBoolean("on", true))
+                    withContext(Dispatchers.Default) { StatePublisher.publishNow(ctx, client) }
+                    true to JSONObject().put("autoStart", on)
+                }
                 "show_prompt" -> {
                     val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
                     val allowed = a11y.prompt(
