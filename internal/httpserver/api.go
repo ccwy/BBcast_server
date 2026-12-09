@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -366,13 +367,17 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 	case "open":
 		s.pushAction(w, r, rec, "push_open")
 	case "cancel":
+		os.Remove(pushPartPath(rec.ID))
 		s.St.UpdatePush(rec.ID, func(p *store.PushRecord) { p.Status = store.PushCanceled })
 		s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_cancel", "args": map[string]any{"artifactId": rec.ArtifactID}})
 		writeJSON(w, http.StatusOK, map[string]any{})
 	case "retry":
 		s.handlePushRetry(w, r, rec)
 	case "delete":
+		os.Remove(pushPartPath(rec.ID))
 		s.handlePushDelete(w, r, rec)
+	case "chunk":
+		s.handlePushChunk(w, r, sess, rec)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}
@@ -381,15 +386,82 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 func (s *Server) handlePushUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session, rec store.PushRecord) {
 	sha, size, err := s.Art.Save(r.Body)
 	if err != nil {
-		s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
-			p.Status = store.PushFailed
-			p.Note = "保存安装包失败：" + err.Error()
-		})
-		s.fanoutDeviceState(rec.DeviceID, rec.TenantID)
-		log.Printf("[推送] 保存安装包失败 name=%s push=%s：%v", rec.Name, rec.ID, err)
+		s.failPush(rec, "保存安装包失败："+err.Error())
 		writeErr(w, http.StatusInternalServerError, "save failed")
 		return
 	}
+	s.completePushUpload(w, rec, sess, sha, size)
+}
+
+// handlePushChunk 分片上传安装包：浏览器按 2MB 分片 POST 原始字节，最后一片 finish=1 时合并校验。
+// 单请求体积因此远低于网关限制，解决大 APK 上传被网关拒绝、记录永远停在“排队中”的问题。
+func (s *Server) handlePushChunk(w http.ResponseWriter, r *http.Request, sess *auth.Session, rec store.PushRecord) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	appendChunk := r.URL.Query().Get("append") == "1"
+	finish := r.URL.Query().Get("finish") == "1"
+	part := pushPartPath(rec.ID)
+	flags := os.O_CREATE | os.O_WRONLY
+	if appendChunk {
+		flags |= os.O_APPEND
+	} else {
+		flags |= os.O_TRUNC
+	}
+	f, err := os.OpenFile(part, flags, 0o600)
+	if err != nil {
+		s.failPush(rec, "创建临时安装包失败："+err.Error())
+		writeErr(w, http.StatusInternalServerError, "open failed")
+		return
+	}
+	n, err := io.Copy(f, http.MaxBytesReader(w, r.Body, 8<<20))
+	cerr := f.Close()
+	if err != nil || cerr != nil {
+		os.Remove(part)
+		msg := "写入安装包失败"
+		if err != nil {
+			msg += "：" + err.Error()
+		}
+		s.failPush(rec, msg)
+		writeErr(w, http.StatusInternalServerError, "write failed")
+		return
+	}
+	if !finish {
+		writeJSON(w, http.StatusOK, map[string]any{"received": n})
+		return
+	}
+	src, err := os.Open(part)
+	if err != nil {
+		s.failPush(rec, "读取临时安装包失败："+err.Error())
+		writeErr(w, http.StatusInternalServerError, "open part failed")
+		return
+	}
+	sha, size, err := s.Art.Save(src)
+	src.Close()
+	os.Remove(part)
+	if err != nil {
+		s.failPush(rec, "保存安装包失败："+err.Error())
+		writeErr(w, http.StatusInternalServerError, "save failed")
+		return
+	}
+	s.completePushUpload(w, rec, sess, sha, size)
+}
+
+func pushPartPath(id string) string { return os.TempDir() + "/bbcast-push-" + id + ".part" }
+
+// failPush 把推送记录标记为失败并立即刷新网页，避免异常时长期停留在“排队中”。
+func (s *Server) failPush(rec store.PushRecord, note string) {
+	s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
+		p.Status = store.PushFailed
+		p.Note = note
+	})
+	s.fanoutDeviceState(rec.DeviceID, rec.TenantID)
+	log.Printf("[推送] 失败 name=%s push=%s：%s", rec.Name, rec.ID, note)
+}
+
+// completePushUpload 安装包落盘后的公共收尾：登记制品、更新状态、下发设备并刷新网页。
+func (s *Server) completePushUpload(w http.ResponseWriter, rec store.PushRecord, sess *auth.Session, sha string, size int64) {
 	pkg, ver := apkmeta.PackageName(s.Art.Path(sha))
 	art := store.Artifact{
 		ID: store.NewID(), TenantID: sess.TenantID, SHA256: sha, Size: size, Name: rec.Name,

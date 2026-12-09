@@ -79,32 +79,61 @@ async function addFiles(files) {
   pump();
 }
 
-function pump() {
-  if (current || !queue.length) return;
-  const { id, file } = queue.shift();
-  const xhr = new XMLHttpRequest();
-  current = { id, xhr };
-  progress[id] = { pct: 0, name: file.name };
-  const done = () => { delete progress[id]; current = null; renderPushes(); refreshPushes(); pump(); };
-  xhr.open('POST', '/api/push/' + id + '?' + tokenQuery());
-  xhr.upload.onprogress = e => {
-    if (e.total) { progress[id].pct = Math.floor(e.loaded / e.total * 100); renderPushes(); }
-  };
-  xhr.onload = () => {
-    if (xhr.status === 401) { forget(); location.replace('/login'); return; }
-    if (xhr.status < 200 || xhr.status >= 300) {
+// 安装包分片上传：每片 2MB，避免大 APK 超过网关单请求限制后记录一直停在“排队中”
+const PUSH_CHUNK = 2 * 1024 * 1024;
+
+function sendChunk(id, blob, append, finish, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    current = { id, xhr };
+    xhr.open('POST', '/api/push/' + id + '/chunk?' + tokenQuery() +
+      '&append=' + (append ? 1 : 0) + '&finish=' + (finish ? 1 : 0));
+    xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
+    xhr.onload = () => {
+      if (xhr.status === 401) { forget(); location.replace('/login'); reject(new Error('401')); return; }
+      if (xhr.status >= 200 && xhr.status < 300) { resolve(); return; }
       let j = null;
       try { j = JSON.parse(xhr.responseText); } catch (_) {}
-      const why = (j && (j.reason || j.message)) || ('HTTP ' + xhr.status);
-      $('#upHint').textContent = t('push_upload_fail') + '：' + why;
-      // 上传失败时把记录标记为失败，避免一直停留在“排队中”
-      api('/api/push/' + id + '/cancel', { method: 'POST' }).catch(() => {});
-    }
-    done();
-  };
-  xhr.onerror = xhr.onabort = done;
-  xhr.send(file);
+      reject(new Error((j && (j.reason || j.message)) || ('HTTP ' + xhr.status)));
+    };
+    xhr.onerror = () => reject(new Error('network error'));
+    xhr.onabort = () => reject(new Error('aborted'));
+    xhr.send(blob);
+  });
+}
+
+async function pump() {
+  if (current || !queue.length) return;
+  const { id, file } = queue.shift();
+  current = { id };
+  progress[id] = { pct: 0, name: file.name };
   renderPushes();
+  try {
+    let offset = 0;
+    while (offset < file.size) {
+      const end = Math.min(offset + PUSH_CHUNK, file.size);
+      const base = offset;
+      const len = end - offset;
+      await sendChunk(id, file.slice(offset, end), base > 0, end === file.size, (loaded, total) => {
+        const part = total ? Math.min(loaded, total) / total : 1;
+        progress[id].pct = Math.min(99, Math.floor((base + part * len) / file.size * 100));
+        renderPushes();
+      });
+      offset = end;
+      progress[id].pct = 100;
+      renderPushes();
+    }
+  } catch (e) {
+    $('#upHint').textContent = t('push_upload_fail') + '：' + ((e && e.message) || '');
+    // 上传中断时标记失败，避免记录停留在“排队中”
+    api('/api/push/' + id + '/cancel', { method: 'POST' }).catch(() => {});
+  } finally {
+    delete progress[id];
+    current = null;
+    renderPushes();
+    refreshPushes();
+    pump();
+  }
 }
 
 function cancelUpload(id) {

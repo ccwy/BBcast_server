@@ -15,6 +15,8 @@ const msg = s => { const el = $('#camMsg'); if (el) el.textContent = s; };
 
 function waitFrame(ms) {
   return new Promise((resolve, reject) => {
+    // 帧可能在指令返回前就已到达（设备启动成功后立即推送首帧）
+    if (state.gotFrame) { resolve(); return; }
     if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
     frameWaiter = resolve;
     frameTimer = setTimeout(() => {
