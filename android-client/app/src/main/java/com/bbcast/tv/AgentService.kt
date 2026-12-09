@@ -38,8 +38,31 @@ class AgentService : Service() {
     /** 连续连接失败次数：服务端重建/数据重置后旧 deviceId 会一直握手失败，需要重新入网 */
     @Volatile private var closeCount = 0
     @Volatile private var reenrolling = false
+    /** 连接代号：每次 connect() 自增；旧连接的迟到回调按代号丢弃，避免重复重连 */
+    @Volatile private var connEpoch = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 主界面「重新连接服务端」按钮：忽略退避、立刻重建连接
+        if (intent?.action == ACTION_RECONNECT) scope.launch { forceReconnect() }
+        return START_STICKY
+    }
+
+    /** 手动重连：清退避与失败计数，必要时重新入网，然后立刻重连（不等退避计时） */
+    private suspend fun forceReconnect() {
+        Diag.result("Agent", "手动重连服务端…")
+        reconnect?.cancel()
+        reconnect = null
+        backoffMs = 1000L
+        closeCount = 0
+        startError = null
+        connEpoch++ // 先作废旧连接，后续迟到回调不再触发状态变更与重复重连
+        runCatching { client?.close() }
+        client = null
+        if (!ServerConfig.isConfigured(this)) autoEnroll()
+        withContext(Dispatchers.Main) { connect() }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -105,12 +128,14 @@ class AgentService : Service() {
             Diag.result("Agent", startError!!)
             return
         }
+        val epoch = ++connEpoch
         val c = AgentClient(
             applicationContext,
             { ServerConfig.baseUrl(this) },
             { ServerConfig.deviceId(this) },
             object : AgentClient.Listener {
                 override fun onOpen() {
+                    if (epoch != connEpoch) return
                     backoffMs = 1000L
                     closeCount = 0
                     startError = null
@@ -151,6 +176,7 @@ class AgentService : Service() {
                 override fun onRtc(data: JSONObject) { WebRtcClient.onSignal(this@AgentService, data) }
 
                 override fun onClosed(reason: String) {
+                    if (epoch != connEpoch) return // 已被手动重连/新连接替换，旧连接的回调不再影响状态
                     connected = false
                     Diag.log("Agent 连接断开：$reason")
                     closeCount++
@@ -236,6 +262,9 @@ class AgentService : Service() {
 
     companion object {
         private const val CHANNEL = "agent"
+
+        /** 手动重连动作：主界面按钮用 startService 带该 action 触发，立即重建连接 */
+        const val ACTION_RECONNECT = "com.bbcast.tv.action.RECONNECT"
 
         /** 连接/启动失败原因，主界面据此显示 */
         @Volatile var startError: String? = null
