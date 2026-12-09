@@ -12,8 +12,8 @@ import org.json.JSONObject
  */
 object CommandRouter {
 
-    /** 音量拖动时请求很密集，诊断日志节流，避免刷掉其它运行日志 */
-    private var lastVolumeLogAt = 0L
+    /** 只在设备音量实际变化时记录，避免相同值反复刷屏 */
+    private var lastVolumeLogged = -1
 
     suspend fun handle(ctx: Context, client: AgentClient, op: String, args: JSONObject): Pair<Boolean, JSONObject> {
         return try {
@@ -92,9 +92,8 @@ object CommandRouter {
                     val target = Math.round(percent * max / 100.0).toInt()
                     am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0)
                     val now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100 / max
-                    val t = System.currentTimeMillis()
-                    if (t - lastVolumeLogAt >= 500) {
-                        lastVolumeLogAt = t
+                    if (now != lastVolumeLogged) {
+                        lastVolumeLogged = now
                         Diag.log("[音量] 设为 $percent%，设备回报 $now%")
                     }
                     true to JSONObject().put("volume", now)
