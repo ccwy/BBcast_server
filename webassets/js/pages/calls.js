@@ -1,6 +1,6 @@
 // 通话记录页：读取设备通话记录（只读）
 import { $, esc, fmtTime } from '../core/dom.js';
-import { getData } from '../core/remote.js';
+import { getData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 
@@ -51,7 +51,7 @@ async function load() {
   } catch (e) {
     items = [];
     render();
-    $('#callsMsg').textContent = t('load_fail', e.message);
+    $('#callsMsg').textContent = friendlyError(e);
   }
 }
 

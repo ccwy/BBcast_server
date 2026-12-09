@@ -1,6 +1,6 @@
 // 相机页：设备相机实时预览（WS 帧）、拍照/录像并保存到服务端媒体库、浏览与删除。
 import { $, fmtTime, fmtSize } from '../core/dom.js';
-import { getData, postData, imageUrl } from '../core/remote.js';
+import { getData, postData, imageUrl, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
@@ -8,13 +8,15 @@ import { openMedia } from '../components/media.js';
 
 mountNav('camera');
 
-const state = { preview: false, recording: false, items: [] };
+const state = { preview: false, recording: false, items: [], gotFrame: false };
+let frameTimer = null;
 const msg = s => { const el = $('#camMsg'); if (el) el.textContent = s; };
 
 // 相机预览帧经现有浏览器 WS 通道下发（设备 -> 服务端 -> 本页）
 const sock = createSocket({
   onMessage(m) {
     if (m && m.type === 'camera_frame' && m.data && m.data.jpegBase64) {
+      state.gotFrame = true;
       const img = $('#camPreview');
       if (!img) return;
       img.src = imageUrl(m.data.jpegBase64, 'image/jpeg');
@@ -41,16 +43,22 @@ async function togglePreview() {
     const on = !state.preview;
     await postData('/api/camera/preview', { on, fps: 4 });
     state.preview = on;
+    state.gotFrame = false;
+    if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
     if (!on) {
       $('#camPreview').classList.add('d-none');
       $('#camEmpty').classList.remove('d-none');
       msg('');
     } else {
       msg(t('camera_previewing'));
+      // 指令成功但设备没有回传帧时给出明确提示，而不是一直空白
+      frameTimer = setTimeout(() => {
+        if (state.preview && !state.gotFrame) msg(t('camera_no_frame'));
+      }, 3000);
     }
     updateButtons();
   } catch (e) {
-    msg(t('action_fail', e.message));
+    msg(friendlyError(e));
   } finally {
     btn.disabled = false;
   }
@@ -72,7 +80,7 @@ async function shoot() {
     msg(t('camera_ok'));
     if (d && d.id) await loadMedia();
   } catch (e) {
-    msg(t('action_fail', e.message));
+    msg(friendlyError(e));
   } finally {
     btn.disabled = false;
   }
@@ -98,7 +106,7 @@ async function toggleRecord() {
     }
     updateButtons();
   } catch (e) {
-    msg(t('action_fail', e.message));
+    msg(friendlyError(e));
   } finally {
     btn.disabled = false;
   }
@@ -149,7 +157,7 @@ async function removeMedia(it) {
     await postData('/api/media/delete', { id: it.id });
     await loadMedia();
   } catch (e) {
-    msg(t('action_fail', e.message));
+    msg(friendlyError(e));
   }
 }
 
@@ -170,7 +178,7 @@ async function loadMedia() {
   } catch (e) {
     state.items = [];
     renderMedia();
-    msg(t('load_fail', e.message));
+    msg(friendlyError(e));
   }
 }
 

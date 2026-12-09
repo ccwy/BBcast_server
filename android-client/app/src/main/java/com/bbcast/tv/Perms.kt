@@ -98,6 +98,7 @@ object Perms {
             perms += Manifest.permission.READ_MEDIA_AUDIO
         } else {
             perms += Manifest.permission.READ_EXTERNAL_STORAGE
+            if (Build.VERSION.SDK_INT <= 28) perms += Manifest.permission.WRITE_EXTERNAL_STORAGE
         }
         return perms.toTypedArray()
     }
@@ -128,6 +129,7 @@ object Perms {
         Manifest.permission.READ_MEDIA_VIDEO -> "相册视频"
         Manifest.permission.READ_MEDIA_AUDIO -> "相册音频"
         Manifest.permission.READ_EXTERNAL_STORAGE -> "文件存储"
+        Manifest.permission.WRITE_EXTERNAL_STORAGE -> "文件写入"
         else -> perm.substringAfterLast('.')
     }
 }

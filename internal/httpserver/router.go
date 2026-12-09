@@ -276,6 +276,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleFileUpload(w, r, sess)
 	case path == "/api/files/fetch":
 		s.handleFileFetch(w, r, sess)
+	case path == "/api/files/permission":
+		s.handleFilePermission(w, r, sess)
 	case path == "/api/sms/send":
 		s.handleSMSSend(w, r, sess)
 	case path == "/api/apps":

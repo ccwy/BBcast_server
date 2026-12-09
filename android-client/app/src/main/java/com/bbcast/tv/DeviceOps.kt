@@ -1,12 +1,15 @@
 package com.bbcast.tv
 
+import android.Manifest
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Environment
 import android.provider.CallLog
 import android.provider.ContactsContract
@@ -25,7 +28,35 @@ import java.io.File
  */
 object DeviceOps {
 
+    /** 分片上传到媒体库时复用同一个 MediaStore Uri，避免每片生成一个文件 */
+    private val pendingUploads = HashMap<String, android.net.Uri>()
+
+    private fun requirePerm(ctx: Context, perm: String, label: String) {
+        if (ctx.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+            throw IllegalStateException("设备未授予「$label」权限")
+        }
+    }
+
+    private fun mediaGranted(ctx: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= 33) {
+            ctx.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                ctx.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+
+    private fun requireMedia(ctx: Context) {
+        if (!mediaGranted(ctx)) throw IllegalStateException("设备未授予「相册」权限")
+    }
+
+    private fun requireAllFiles(ctx: Context) {
+        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+            throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
+        }
+    }
+
     fun smsList(ctx: Context, limit: Int = 30): JSONArray {
+        requirePerm(ctx, Manifest.permission.READ_SMS, "短信读取")
         val arr = JSONArray()
         ctx.contentResolver.query(
             Telephony.Sms.CONTENT_URI,
@@ -47,6 +78,7 @@ object DeviceOps {
     }
 
     fun callsList(ctx: Context, limit: Int = 30): JSONArray {
+        requirePerm(ctx, Manifest.permission.READ_CALL_LOG, "通话记录")
         val arr = JSONArray()
         ctx.contentResolver.query(
             CallLog.Calls.CONTENT_URI,
@@ -69,6 +101,7 @@ object DeviceOps {
     }
 
     fun contactsList(ctx: Context, limit: Int = 50): JSONArray {
+        requirePerm(ctx, Manifest.permission.READ_CONTACTS, "通讯录")
         val arr = JSONArray()
         ctx.contentResolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
@@ -93,6 +126,8 @@ object DeviceOps {
 
     /** 新增联系人：写入本地 RawContacts，再补姓名与手机号。需要 WRITE_CONTACTS 权限。 */
     fun contactsAdd(ctx: Context, name: String?, number: String?): JSONObject {
+        requirePerm(ctx, Manifest.permission.READ_CONTACTS, "通讯录")
+        requirePerm(ctx, Manifest.permission.WRITE_CONTACTS, "通讯录写入")
         val n = (name ?: "").trim()
         val num = (number ?: "").trim()
         if (n.isEmpty()) throw IllegalStateException("缺少联系人姓名")
@@ -128,6 +163,8 @@ object DeviceOps {
 
     /** 删除联系人：按姓名/号码定位联系人后删除对应 RawContacts。需要 WRITE_CONTACTS 权限。 */
     fun contactsDelete(ctx: Context, name: String?, number: String?): JSONObject {
+        requirePerm(ctx, Manifest.permission.READ_CONTACTS, "通讯录")
+        requirePerm(ctx, Manifest.permission.WRITE_CONTACTS, "通讯录写入")
         val n = (name ?: "").trim()
         val num = (number ?: "").trim()
         if (n.isEmpty() && num.isEmpty()) throw IllegalStateException("缺少联系人信息")
@@ -168,6 +205,7 @@ object DeviceOps {
 
     /** 列出目录（默认外部存储根目录），返回 {path, items:[{name,dir,size,path}]} */
     fun filesList(ctx: Context, path: String?, limit: Int = 100): JSONObject {
+        requireAllFiles(ctx)
         val root = if (path.isNullOrBlank()) Environment.getExternalStorageDirectory() else File(path)
         val arr = JSONArray()
         root.listFiles()?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name })?.take(limit)?.forEach { f ->
@@ -183,10 +221,10 @@ object DeviceOps {
     }
 
     /** 下载文件：读取指定路径，返回 {name,size,base64}。上限 8MB，避免一次回传过大压垮中继。 */
-    fun fileRead(path: String?, maxBytes: Long = 8L * 1024 * 1024): JSONObject {
+    fun fileRead(ctx: Context, path: String?, maxBytes: Long = 8L * 1024 * 1024): JSONObject {
+        requireAllFiles(ctx)
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
-        val f = File(path)
-        if (!f.isFile) throw IllegalStateException("文件不存在")
+        val f = File(path)        if (!f.isFile) throw IllegalStateException("文件不存在")
         if (f.length() > maxBytes) throw IllegalStateException("文件超过 8MB，暂不支持下载")
         val bytes = f.readBytes()
         return JSONObject()
@@ -197,6 +235,7 @@ object DeviceOps {
 
     /** 相册：按时间倒序合并设备图片与视频，返回 {items:[{id,type,name,date,size,width,height,mime,duration}]}。 */
     fun galleryList(ctx: Context, limit: Int = 60): JSONObject {
+        requireMedia(ctx)
         val arr = JSONArray()
         val all = ArrayList<Triple<Long, JSONObject, String>>() // date, item, type
 
@@ -253,6 +292,7 @@ object DeviceOps {
 
     /** 相册缩略图：图片按最长边缩放，视频取首帧；统一输出 JPEG Base64。 */
     fun galleryThumb(ctx: Context, id: Long, video: Boolean = false, max: Int = 480): String {
+        requireMedia(ctx)
         val limit = max.coerceIn(120, 1024)
         val raw: Bitmap = if (video) {
             videoThumb(ctx, id, limit) ?: throw IllegalStateException("无法读取视频缩略图")
@@ -299,6 +339,7 @@ object DeviceOps {
 
     /** 相册媒体按需抓取：把原图/原视频直传服务端媒体库，浏览器再用通用播放器播放。 */
     fun galleryFetch(ctx: Context, c: AgentClient, id: Long, video: Boolean): JSONObject {
+        requireMedia(ctx)
         val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val uri = ContentUris.withAppendedId(base, id)
         val mime = ctx.contentResolver.getType(uri) ?: if (video) "video/mp4" else "image/jpeg"
@@ -355,7 +396,8 @@ object DeviceOps {
     }
 
     /** 文件管理里预览图片/视频：把文件直传服务端媒体库，浏览器用通用播放器播放。 */
-    fun filesFetch(c: AgentClient, path: String?): JSONObject {
+    fun filesFetch(ctx: Context, c: AgentClient, path: String?): JSONObject {
+        requireAllFiles(ctx)
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
         val f = File(path)
         if (!f.isFile) throw IllegalStateException("文件不存在")
@@ -371,25 +413,124 @@ object DeviceOps {
 
     /** 浏览器上传文件到设备目录：只允许写入文件名（拒绝路径分隔符），默认外部存储根目录。
      *  append=true 用于分片续写，首次写入时 append=false 会截断旧文件。 */
-    fun filesWrite(dir: String?, name: String?, base64: String?, append: Boolean = false): JSONObject {
+    fun filesWrite(
+        ctx: Context, dir: String?, name: String?, base64: String?,
+        append: Boolean = false, finish: Boolean = false,
+    ): JSONObject {
         val fileName = (name ?: "").trim()
         if (fileName.isEmpty() || fileName == "." || fileName == ".." || fileName.contains('/') || fileName.contains('\\')) {
             throw IllegalStateException("文件名无效")
         }
         if (base64.isNullOrEmpty()) throw IllegalStateException("文件内容为空")
         val base = if (dir.isNullOrBlank()) Environment.getExternalStorageDirectory().absolutePath else dir
+        val bytes = Base64.decode(base64, Base64.DEFAULT)
+
+        // 没有“所有文件访问权限”时不再直接报 Permission denied：媒体文件改走 MediaStore 写入
+        val canDirect = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+        if (!canDirect) return writeViaMediaStore(ctx, base, fileName, bytes, append, finish)
+
         val dirFile = File(base)
         if (!dirFile.isDirectory) throw IllegalStateException("目标目录不存在")
-        val bytes = Base64.decode(base64, Base64.DEFAULT)
         val target = File(dirFile, fileName)
         try {
             java.io.FileOutputStream(target, append).use { it.write(bytes) }
         } catch (e: SecurityException) {
-            throw IllegalStateException("没有写入权限，请在设备上授予“所有文件访问权限”")
+            return writeViaMediaStore(ctx, base, fileName, bytes, append, finish)
         } catch (e: Exception) {
-            throw IllegalStateException("写入失败：${e.message}")
+            val msg = e.message.orEmpty()
+            if (msg.contains("Permission denied", true) || msg.contains("EACCES", true)) {
+                return writeViaMediaStore(ctx, base, fileName, bytes, append, finish)
+            }
+            throw IllegalStateException("写入失败：$msg")
         }
         return JSONObject().put("path", target.absolutePath).put("size", target.length())
+    }
+
+    /** 通过 MediaStore 写入共享媒体库：绕开 MANAGE_EXTERNAL_STORAGE 限制，并能按分片续写同一个文件。 */
+    private fun writeViaMediaStore(
+        ctx: Context, dir: String, name: String, bytes: ByteArray, append: Boolean, finish: Boolean,
+    ): JSONObject {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val isImage = ext in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif")
+        val isVideo = ext in setOf("mp4", "webm", "mkv", "mov", "3gp", "m4v", "ts")
+        val isAudio = ext in setOf("mp3", "aac", "wav", "flac", "ogg", "m4a")
+        val collection = when {
+            isImage -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            isVideo -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            isAudio -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            Build.VERSION.SDK_INT >= 29 -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            else -> throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
+        }
+        val mime = when {
+            isImage -> "image/jpeg"
+            isVideo -> "video/mp4"
+            isAudio -> "audio/mpeg"
+            else -> "application/octet-stream"
+        }
+        var rel = relativeUnderRoot(dir).trim('/')
+        if (rel.isEmpty()) rel = when {
+            isImage -> Environment.DIRECTORY_PICTURES
+            isVideo -> Environment.DIRECTORY_MOVIES
+            isAudio -> Environment.DIRECTORY_MUSIC
+            else -> Environment.DIRECTORY_DOWNLOADS
+        }
+        rel += "/"
+        val key = dir.trimEnd('/') + "/" + name
+        var uri = pendingUploads[key]
+        if (!append || uri == null) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
+                if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            uri = ctx.contentResolver.insert(collection, values) ?: throw IllegalStateException("写入媒体库失败")
+            pendingUploads[key] = uri
+        }
+        val target = uri ?: throw IllegalStateException("无法创建写入目标")
+        try {
+            ctx.contentResolver.openOutputStream(target, if (append) "wa" else "w")?.use { it.write(bytes) }
+                ?: throw IllegalStateException("无法打开写入流")
+        } catch (e: Exception) {
+            pendingUploads.remove(key)
+            throw IllegalStateException("写入失败：${e.message}")
+        }
+        if (finish) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                ctx.contentResolver.update(target, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            }
+            pendingUploads.remove(key)
+        }
+        Diag.log("[文件] 已通过媒体库写入 $rel$name")
+        return JSONObject().put("path", "/storage/emulated/0/" + rel + name).put("size", bytes.size.toLong())
+    }
+
+    private fun relativeUnderRoot(dir: String): String {
+        val root = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+        val d = dir.trimEnd('/')
+        return when {
+            d.isEmpty() || d == root -> ""
+            d.startsWith("$root/") -> d.substring(root.length + 1)
+            else -> ""
+        }
+    }
+
+    /** 打开系统「所有文件访问权限」设置页，供文件管理未授权时一键去开启。 */
+    fun openAllFilesSettings(ctx: Context): JSONObject {
+        if (Build.VERSION.SDK_INT < 30) throw IllegalStateException("当前系统无需该权限")
+        val pkg = android.net.Uri.parse("package:${ctx.packageName}")
+        try {
+            ctx.startActivity(
+                Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (_: Exception) {
+            ctx.startActivity(
+                Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+        return JSONObject().put("result", "ok")
     }
 
     /** 发送短信：单条走 sendTextMessage，超长自动分片。无结果回调（系统层面异步发送）。 */

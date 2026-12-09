@@ -1,6 +1,6 @@
 // 短信页：读取设备短信记录，并可发送短信（号码 + 内容）
 import { $, esc, fmtTime } from '../core/dom.js';
-import { getData, postData } from '../core/remote.js';
+import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 
@@ -37,7 +37,7 @@ async function load() {
   } catch (e) {
     items = [];
     render();
-    $('#smsMsg').textContent = t('load_fail', e.message);
+    $('#smsMsg').textContent = friendlyError(e);
   }
 }
 
@@ -83,7 +83,7 @@ function showSendModal() {
       $('#smsMsg').textContent = t('sms_send_ok');
       await load();
     } catch (e) {
-      $('#smsMsg').textContent = t('action_fail', e.message);
+      $('#smsMsg').textContent = friendlyError(e);
     } finally {
       send.disabled = false;
     }

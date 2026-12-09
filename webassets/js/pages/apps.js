@@ -1,6 +1,6 @@
 // 应用列表页：查看设备已安装应用并远程启动
 import { $, esc } from '../core/dom.js';
-import { getData, postData } from '../core/remote.js';
+import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 
@@ -60,7 +60,7 @@ async function openApp(it, btn) {
     msg(t('apps_opened') + ': ' + name);
     if (btn) btn.textContent = t('apps_opened_btn');
   } catch (e) {
-    msg(t('action_fail', e.message));
+    msg(friendlyError(e));
     if (btn) btn.textContent = t('apps_open');
   } finally {
     if (btn) {
@@ -85,7 +85,7 @@ async function uninstall(it, btn) {
       await pollUninstalled(it.package);
     }
   } catch (e) {
-    msg(t('action_fail', e.message));
+    msg(friendlyError(e));
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = t('apps_uninstall'); }
   }
@@ -114,7 +114,7 @@ async function load() {
   } catch (e) {
     items = [];
     render();
-    msg(t('load_fail', e.message));
+    msg(friendlyError(e));
   }
 }
 

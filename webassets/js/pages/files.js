@@ -1,6 +1,6 @@
 // 文件管理页：浏览设备目录、下载/预览文件、上传浏览器文件到当前目录（多文件、分片上传、进度条）
 import { $, esc, fmtSize } from '../core/dom.js';
-import { getData, postData } from '../core/remote.js';
+import { getData, postData, friendlyError } from '../core/remote.js';
 import { token } from '../core/auth.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
@@ -78,12 +78,15 @@ async function load(path) {
     items = d.items || [];
     $('#filesPath').value = cur;
     $('#filesUp').disabled = !cur || cur === '/';
+    $('#filesGrant').hidden = true;
     render();
     msg('');
   } catch (e) {
     items = [];
     render();
-    msg(t('load_fail', e.message));
+    const f = friendlyError(e);
+    msg(f);
+    $('#filesGrant').hidden = f !== t('err_permission');
   }
 }
 
@@ -102,7 +105,7 @@ async function download(it) {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     msg(t('download') + ': ' + (d.name || it.name || ''));
   } catch (e) {
-    msg(t('action_fail', e.message));
+    msg(friendlyError(e));
   }
 }
 
@@ -114,7 +117,7 @@ async function preview(it, kind) {
     openMedia('/api/media/file/' + encodeURIComponent(d.id), kind, d.name || it.name);
     msg('');
   } catch (e) {
-    msg(t('action_fail', e.message));
+    msg(friendlyError(e));
   }
 }
 
@@ -130,7 +133,7 @@ function readAsBase64(blob) {
   });
 }
 
-function postChunk(dir, name, base64, append, onProgress) {
+function postChunk(dir, name, base64, append, finish, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/files/upload');
@@ -144,7 +147,7 @@ function postChunk(dir, name, base64, append, onProgress) {
       else reject(new Error((j && j.reason) || ('HTTP ' + xhr.status)));
     };
     xhr.onerror = () => reject(new Error('network error'));
-    xhr.send(JSON.stringify({ path: dir, name, base64, append }));
+    xhr.send(JSON.stringify({ path: dir, name, base64, append, finish }));
   });
 }
 
@@ -155,7 +158,7 @@ async function uploadOne(file, dir, onProgress) {
     const base64 = await readAsBase64(file.slice(offset, end));
     const base = offset;
     const chunkLen = end - offset;
-    await postChunk(dir, file.name, base64, base > 0, (loaded, total) => {
+    await postChunk(dir, file.name, base64, base > 0, end === file.size, (loaded, total) => {
       const part = total ? Math.min(loaded, total) / total : 1;
       onProgress(base + part * chunkLen);
     });
@@ -277,7 +280,7 @@ function showUploadModal() {
         st.pct.textContent = '100%';
         refresh();
       } catch (e) {
-        st.pct.textContent = t('action_fail', e.message);
+        st.pct.textContent = friendlyError(e);
         st.pct.className = 'text-danger text-nowrap';
         uploading = false;
         ok.disabled = false;
@@ -304,6 +307,14 @@ function showUploadModal() {
 $('#filesUp').onclick = () => load(parentOf(cur));
 $('#filesRefresh').onclick = () => load(cur);
 $('#filesUpload').onclick = showUploadModal;
+$('#filesGrant').onclick = async () => {
+  try {
+    await postData('/api/files/permission', {});
+    msg(t('files_grant_sent'));
+  } catch (e) {
+    msg(friendlyError(e));
+  }
+};
 $('#filesPath').onkeydown = e => { if (e.key === 'Enter') load($('#filesPath').value.trim()); };
 onLangChange(() => render());
 

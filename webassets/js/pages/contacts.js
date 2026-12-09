@@ -1,6 +1,6 @@
 // 通讯录页：读取设备联系人，支持过滤、添加联系人与删除联系人
 import { $, esc } from '../core/dom.js';
-import { getData, postData } from '../core/remote.js';
+import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 
@@ -80,7 +80,7 @@ function showAddModal() {
       msg(t('contacts_added'));
       await load();
     } catch (e) {
-      msg(t('action_fail', e.message));
+      msg(friendlyError(e));
       ok.disabled = false;
     }
   };
@@ -103,7 +103,7 @@ async function removeContact(it, btn) {
     msg(t('contacts_deleted'));
     await load();
   } catch (e) {
-    msg(t('action_fail', e.message));
+    msg(friendlyError(e));
     if (btn) btn.disabled = false;
   }
 }
@@ -116,7 +116,7 @@ async function load() {
   } catch (e) {
     items = [];
     render();
-    msg(t('load_fail', e.message));
+    msg(friendlyError(e));
   }
 }
 

@@ -1,6 +1,6 @@
 // 相册页：展示设备相册里的图片与视频；图片用缩略图查看，视频按需抓取到服务端后用通用播放器播放。
 import { $ } from '../core/dom.js';
-import { getData, postData, imageUrl } from '../core/remote.js';
+import { getData, postData, imageUrl, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia } from '../components/media.js';
@@ -95,7 +95,7 @@ async function preview(it) {
     if (!b64) throw new Error(t('need_perm'));
     openMedia(imageUrl(b64, 'image/jpeg'), 'image', it.name);
   } catch (e) {
-    $('#galMsg').textContent = t('action_fail', e.message);
+    $('#galMsg').textContent = friendlyError(e);
   }
 }
 
@@ -114,7 +114,7 @@ async function load() {
     items = [];
     render();
     $('#galCount').textContent = '';
-    $('#galMsg').textContent = t('load_fail', e.message);
+    $('#galMsg').textContent = friendlyError(e);
   }
 }
 

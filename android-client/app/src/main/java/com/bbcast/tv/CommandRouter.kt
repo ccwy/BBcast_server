@@ -189,18 +189,19 @@ object CommandRouter {
                     true to obj
                 }
                 "files_read" -> {
-                    val obj = withContext(Dispatchers.IO) { DeviceOps.fileRead(args.optString("path")) }
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.fileRead(ctx, args.optString("path")) }
                     true to obj
                 }
                 "files_fetch" -> {
-                    val obj = withContext(Dispatchers.IO) { DeviceOps.filesFetch(client, args.optString("path")) }
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.filesFetch(ctx, client, args.optString("path")) }
                     true to obj
                 }
                 "files_write" -> {
                     val obj = withContext(Dispatchers.IO) {
                         DeviceOps.filesWrite(
-                            args.optString("dir"), args.optString("name"),
+                            ctx, args.optString("dir"), args.optString("name"),
                             args.optString("base64"), args.optBoolean("append", false),
+                            args.optBoolean("finish", false),
                         )
                     }
                     true to obj
@@ -219,6 +220,10 @@ object CommandRouter {
                     val obj = withContext(Dispatchers.IO) {
                         DeviceOps.galleryFetch(ctx, client, args.optLong("id"), args.optBoolean("video", false))
                     }
+                    true to obj
+                }
+                "files_permission" -> {
+                    val obj = withContext(Dispatchers.Main) { DeviceOps.openAllFilesSettings(ctx) }
                     true to obj
                 }
                 "sms_send" -> {

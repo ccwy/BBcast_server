@@ -1,11 +1,13 @@
 package com.bbcast.tv
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -52,8 +54,16 @@ class AgentService : Service() {
             .setContentTitle(getString(R.string.notif_running))
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        // Android 11+ 在后台使用相机/麦克风必须声明对应的前台服务类型，否则相机能“打开”但拿不到画面
+        var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, n, fgsType)
         } else {
             startForeground(1, n)
         }

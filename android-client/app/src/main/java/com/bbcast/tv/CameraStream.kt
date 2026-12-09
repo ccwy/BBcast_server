@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
 import android.graphics.YuvImage
 import android.hardware.Camera
 import android.media.CamcorderProfile
@@ -39,6 +40,11 @@ object CameraStream {
     @Volatile private var recorder: MediaRecorder? = null
     @Volatile private var recordCamera: Camera? = null
     @Volatile private var recordFile: File? = null
+    /** 预览回调需要相机有输出目标；部分电视盒子没有 SurfaceView 时完全不回调帧 */
+    private var previewTexture: SurfaceTexture? = null
+    @Volatile private var framesSent = 0L
+    @Volatile private var frameErrors = 0L
+    @Volatile private var cameraId = -1
 
     fun isStreaming(): Boolean = streaming
 
@@ -56,8 +62,20 @@ object CameraStream {
             params.setPreviewFormat(ImageFormat.NV21)
             params.setPreviewSize(size.first, size.second)
             cam.parameters = params
+            // 关键：给相机一个真实的 SurfaceTexture 作为预览目标。部分电视盒子在“无窗口预览”下
+            // 不会触发 onPreviewFrame，表现为日志显示已开启但网页一片空白。
+            try {
+                val tex = SurfaceTexture(0)
+                tex.setDefaultBufferSize(size.first, size.second)
+                cam.setPreviewTexture(tex)
+                previewTexture = tex
+            } catch (e: Exception) {
+                Diag.log("[相机] 设置预览纹理失败（继续尝试回调）：${e.message}")
+            }
             val buffer = ByteArray(size.first * size.second * 3 / 2)
             cam.addCallbackBuffer(buffer)
+            framesSent = 0
+            frameErrors = 0
             cam.setPreviewCallbackWithBuffer { data, cam2 ->
                 try {
                     if (streaming && data != null) {
@@ -74,7 +92,13 @@ object CameraStream {
                                 try {
                                     val jpeg = nv21ToJpeg(frame, w, h)
                                     c2?.sendCameraFrame(Base64.encodeToString(jpeg, Base64.NO_WRAP))
-                                } catch (_: Exception) {
+                                    framesSent++
+                                    if (framesSent == 1L || framesSent % 100 == 0L) {
+                                        Diag.log("[相机] 已回传 $framesSent 帧")
+                                    }
+                                } catch (e: Exception) {
+                                    frameErrors++
+                                    if (frameErrors <= 3) Diag.log("[相机] 帧编码失败：${e.message}")
                                 } finally {
                                     busy.set(false)
                                 }
@@ -111,6 +135,8 @@ object CameraStream {
             try { cam.release() } catch (_: Exception) {}
             Diag.log("[相机] 预览已关闭")
         }
+        try { previewTexture?.release() } catch (_: Exception) {}
+        previewTexture = null
     }
 
     /** 开始录像：先停预览（相机独占），录到 cache 目录。 */
@@ -224,6 +250,7 @@ object CameraStream {
         }
         stopPreview()
         val cam = openCamera()
+        var tex: SurfaceTexture? = null
         try {
             val params = cam.parameters
             val size = pickPreviewSize(params)
@@ -231,6 +258,12 @@ object CameraStream {
             params.setPreviewSize(size.first, size.second)
             params.setPictureFormat(ImageFormat.JPEG)
             cam.parameters = params
+            try {
+                tex = SurfaceTexture(0)
+                tex.setDefaultBufferSize(size.first, size.second)
+                cam.setPreviewTexture(tex)
+            } catch (_: Exception) {
+            }
             cam.startPreview()
             val latch = CountDownLatch(1)
             val out = arrayOfNulls<ByteArray>(1)
@@ -245,22 +278,43 @@ object CameraStream {
         } finally {
             try { cam.stopPreview() } catch (_: Exception) {}
             try { cam.release() } catch (_: Exception) {}
+            try { tex?.release() } catch (_: Exception) {}
             Diag.log("[相机] 拍照完成，相机已释放")
         }
     }
 
-    /** 打开相机：刚释放后系统可能短暂报错（第二次预览/录像失败的主因），重试几次再放弃。 */
+    /** 打开相机：优先后置，逐 id 尝试；刚释放后系统可能短暂报错（第二次预览/录像失败的主因），重试几次再放弃。 */
     private fun openCamera(): Camera {
+        val n = Camera.getNumberOfCameras()
+        if (n <= 0) throw IllegalStateException("设备没有可用相机")
         var last: Exception? = null
-        for (attempt in 1..6) {
-            try {
-                return Camera.open()
-            } catch (e: Exception) {
-                last = e
-                if (attempt < 6) SystemClock.sleep(400)
+        for (attempt in 1..4) {
+            for (id in cameraIds(n)) {
+                try {
+                    val c = Camera.open(id)
+                    cameraId = id
+                    return c
+                } catch (e: Exception) {
+                    last = e
+                }
             }
+            if (attempt < 4) SystemClock.sleep(400)
         }
-        throw IllegalStateException("打开相机失败：${describe(last ?: Exception())}（已重试 6 次）")
+        throw IllegalStateException("打开相机失败：${describe(last ?: Exception())}（已重试 4 次）")
+    }
+
+    /** 后置相机优先，其余相机随后。 */
+    private fun cameraIds(n: Int): List<Int> {
+        val preferred = (0 until n).firstOrNull { id ->
+            try {
+                val info = Camera.CameraInfo()
+                Camera.getCameraInfo(id, info)
+                info.facing == Camera.CameraInfo.CAMERA_FACING_BACK
+            } catch (_: Exception) {
+                false
+            }
+        } ?: 0
+        return listOf(preferred) + (0 until n).filter { it != preferred }
     }
 
     private fun describe(e: Throwable): String {
@@ -273,7 +327,12 @@ object CameraStream {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(ctx) else MediaRecorder()
 
     private fun pickProfile(): CamcorderProfile {
+        val id = cameraId.coerceAtLeast(0)
         for (q in intArrayOf(CamcorderProfile.QUALITY_480P, CamcorderProfile.QUALITY_720P, CamcorderProfile.QUALITY_HIGH)) {
+            try {
+                if (CamcorderProfile.hasProfile(id, q)) return CamcorderProfile.get(id, q)
+            } catch (_: Exception) {
+            }
             try {
                 if (CamcorderProfile.hasProfile(q)) return CamcorderProfile.get(q)
             } catch (_: Exception) {

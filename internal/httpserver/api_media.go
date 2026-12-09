@@ -183,6 +183,7 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 		Name   string `json:"name"`
 		Base64 string `json:"base64"`
 		Append bool   `json:"append"`
+		Finish bool   `json:"finish"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxBrowserChunk)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
@@ -198,7 +199,8 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 		return
 	}
 	s.relayData(w, r, sess, "files_write", map[string]any{
-		"dir": req.Path, "name": req.Name, "base64": req.Base64, "append": req.Append,
+		"dir": req.Path, "name": req.Name, "base64": req.Base64,
+		"append": req.Append, "finish": req.Finish,
 	}, 60000)
 }
 

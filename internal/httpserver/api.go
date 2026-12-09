@@ -845,6 +845,15 @@ func (s *Server) handleFileFetch(w http.ResponseWriter, r *http.Request, sess *a
 	s.relayData(w, r, sess, "files_fetch", map[string]any{"path": req.Path}, 180000)
 }
 
+// handleFilePermission 让设备打开系统「所有文件访问权限」设置页。
+func (s *Server) handleFilePermission(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	s.relayData(w, r, sess, "files_permission", map[string]any{}, 15000)
+}
+
 func (s *Server) handleAppsList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
