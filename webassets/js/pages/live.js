@@ -17,7 +17,7 @@ mountNav('live');
 
 const state = {
   livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false,
-  transport: 'idle', transportDetail: '', shotMode: false,
+  transport: 'idle', transportDetail: '', shotMode: false, capture: 'none',
   sdk: 0, accessibilityOn: false,
 };
 const els = {
@@ -57,6 +57,22 @@ function setTransport(kind, detail) {
     badge.textContent = m[1];
   }
   if (d) d.textContent = detail || '';
+}
+
+// ---------- 采集方式（状态帧上报） ----------
+function renderCapture() {
+  const el = document.getElementById('liveCapture');
+  if (!el) return;
+  const map = {
+    none: ['text-bg-secondary', 'capture_none'],
+    screen: ['text-bg-primary', 'capture_screen'],
+    adb: ['text-bg-warning', 'capture_adb'],
+    wireless_adb: ['text-bg-info', 'capture_wireless_adb'],
+    a11y: ['text-bg-success', 'capture_a11y'],
+  };
+  const m = map[state.capture] || map.none;
+  el.className = 'badge rounded-pill ' + m[0];
+  el.textContent = t(m[1]);
 }
 
 // ---------- 开关 / 帧率 ----------
@@ -147,12 +163,16 @@ async function startShotMode() {
   if (!shotSupported()) { $('#liveInfo').textContent = t('live_shot_unsupported'); return; }
   if (state.livePlaying && !state.shotMode) { try { stopLive(); } catch (_) {} }
   resetScreen();
+  let backend = 'a11y';
   try {
     const r = await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_start' }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) { $('#liveInfo').textContent = (j.reason || ('HTTP ' + r.status)); renderShotToggle(); return; }
+    if (j.data && j.data.status) backend = j.data.status;
   } catch (e) { $('#liveInfo').textContent = t('live_shot_fail'); renderShotToggle(); return; }
   state.shotMode = true; state.livePlaying = true; state.liveFrames = 0; state.liveShown = 0;
+  state.capture = backend;
+  renderCapture();
   els.canvas.hidden = true; els.img.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_shot_connecting');
   $('#liveInfo').textContent = t('live_shot_hint');
@@ -164,7 +184,8 @@ async function startShotMode() {
   syncLiveControls();
 }
 function stopShotMode() {
-  state.shotMode = false; state.livePlaying = false;
+  state.shotMode = false; state.livePlaying = false; state.capture = 'none';
+  renderCapture();
   try { api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_stop' }), headers: { 'Content-Type': 'application/json' } }); } catch (_) {}
   els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
@@ -183,6 +204,8 @@ function startLive() {
   state.livePlaying = true;
   state.liveFrames = 0;
   state.liveShown = 0;
+  state.capture = 'screen';
+  renderCapture();
   resetScreen();
   window.__waitingFirstFrame = true;
   setTransport('idle', '');
@@ -205,7 +228,8 @@ function startLive() {
 }
 
 function stopLive() {
-  state.livePlaying = false;
+  state.livePlaying = false; state.capture = 'none';
+  renderCapture();
   // 关闭实时画面时，麦克风/内置声音一并停止（音频仅在实时画面期间采集）
   if (isAudioOn()) { try { audioStop(); } catch (_) {} }
   sendScreen('stop');
@@ -259,6 +283,8 @@ function onMessage(m) {
   if (m.type === 'state') {
     state.sdk = m.sdk || 0;
     state.accessibilityOn = !!m.accessibilityOn;
+    state.capture = m.capture || 'none';
+    renderCapture();
     applyState(m);
     setVolumeFromState(m.volume);
     renderShotToggle();
@@ -279,13 +305,15 @@ initVolumeUI();
 
 onDeviceChange(() => {
   resetDiag();
-  state.sdk = 0; state.accessibilityOn = false;
+  state.sdk = 0; state.accessibilityOn = false; state.capture = 'none';
+  renderCapture();
   if (ws) ws.close();
   renderShotToggle();
   syncLiveControls();
 });
 onLangChange(() => {
   setTransport(state.transport, state.transportDetail);
+  renderCapture();
   updateLiveToggle(state.livePlaying);
   renderShotToggle();
   syncLiveControls();
@@ -293,6 +321,7 @@ onLangChange(() => {
 });
 
 await initI18n();
+renderCapture();
 renderShotToggle();
 syncLiveControls();
 

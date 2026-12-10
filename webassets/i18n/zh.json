@@ -284,5 +284,11 @@
   "apps_closing": "正在关闭…",
   "apps_closed": "已关闭",
   "apps_close_confirm": "确认关闭应用「{0}」？",
-  "live_shot_title": "无障碍/ADB 截屏看屏"
+  "live_shot_title": "无障碍/ADB 截屏看屏",
+  "capture_label": "采集方式",
+  "capture_none": "未采集",
+  "capture_screen": "屏幕采集",
+  "capture_adb": "ADB 调试",
+  "capture_wireless_adb": "无线 ADB 调试",
+  "capture_a11y": "无障碍截屏"
 }

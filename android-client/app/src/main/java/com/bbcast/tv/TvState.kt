@@ -13,6 +13,8 @@ data class TvState(
     /** BB Cast 版本号（网页底部） */
     val version: String,
     val accessibilityOn: Boolean,
+    /** 当前画面采集方式：screen / adb / wireless_adb / a11y / none（网页实时画面状态栏显示） */
+    val capture: String,
     /** 媒体音量 0–100 和是否静音（网页遥控面板的音量条） */
     val volume: Int,
     val muted: Boolean,
@@ -40,6 +42,7 @@ data class TvState(
         // 安卓 API 级别：网页据此区分“不支持截屏”（安卓 11 以下）和“暂不能截屏”（无障碍没开）
         .put("sdk", android.os.Build.VERSION.SDK_INT)
         .put("accessibilityOn", accessibilityOn)
+        .put("capture", capture)
         .put("volume", volume)
         .put("muted", muted)
         .put("features", JSONArray(features.map { JSONObject().put("id", it.id).put("name", it.name).put("state", it.state.name).put("note", it.note) }))
@@ -62,8 +65,13 @@ data class TvState(
             val audio = ctx.getSystemService(AudioManager::class.java)
             val volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             val features = Checks.features(ctx).map { FeatureStatus(it.id, it.name, it.state, it.note) }
+            val capture = when {
+                ScreenStreamer.streaming -> "screen"
+                ScreenShotMode.isRunning() -> ScreenShotMode.backend()
+                else -> "none"
+            }
             return TvState(
-                tvName(ctx), ctx.packageManager.getPackageInfo(pkg, 0).versionName!!, accessibilityOn,
+                tvName(ctx), ctx.packageManager.getPackageInfo(pkg, 0).versionName!!, accessibilityOn, capture,
                 volume, audio.isStreamMute(AudioManager.STREAM_MUSIC), features, Clients.names(), Pushes.views(ctx),
                 RemoteStatus(Remote.mode(), ctx.getString(Remote.mode().label), Remote.connecting, Remote.error?.text(ctx)),
                 emptyList(),

@@ -36,10 +36,18 @@ object ScreenShotMode {
     private var job: Job? = null
     @Volatile private var running = false
     @Volatile private var source = Source.A11Y
+    @Volatile private var wireless = false
 
     fun isRunning(): Boolean = running
 
-    /** 返回实际采集源（"a11y" / "adb"），或抛出可读异常。 */
+    /** 当前看屏采集源："a11y" / "adb" / "wireless_adb"；未运行时为空串。 */
+    fun backend(): String = when {
+        !running -> ""
+        source == Source.ADB -> if (wireless) "wireless_adb" else "adb"
+        else -> "a11y"
+    }
+
+    /** 返回实际采集源（"a11y" / "adb" / "wireless_adb"），或抛出可读异常。 */
     fun start(ctx: Context, client: AgentClient): String {
         val canA11y = Build.VERSION.SDK_INT >= 30 && BbAccessibilityService.instance != null
         val canAdb = !canA11y && Adb.available(ctx)
@@ -56,6 +64,7 @@ object ScreenShotMode {
         }
         stop()
         source = if (canA11y) Source.A11Y else Source.ADB
+        wireless = source == Source.ADB && Adb.isWireless(ctx)
         running = true
         job = CoroutineScope(Dispatchers.Default).launch {
             Diag.log("[看屏] 已开启（${if (source == Source.ADB) "ADB 截屏" else "无障碍截屏"}，约 1fps）")
@@ -76,6 +85,7 @@ object ScreenShotMode {
                     // 这样 Android 11+ 无障碍被策略阻止时仍有兜底，而不是每 1.2 秒空转。
                     if (source == Source.A11Y && Adb.isAuthorized(ctx) && Adb.available(ctx)) {
                         source = Source.ADB
+                        wireless = Adb.isWireless(ctx)
                         Diag.log("[看屏] 无障碍截屏失败，切换到 ADB 截屏")
                         errors = 0
                         continue
@@ -91,7 +101,7 @@ object ScreenShotMode {
             }
             Diag.log("[看屏] 循环退出")
         }
-        return if (source == Source.ADB) "adb" else "a11y"
+        return backend()
     }
 
     private suspend fun capture(ctx: Context): ByteArray {

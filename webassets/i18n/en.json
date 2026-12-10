@@ -284,5 +284,11 @@
   "apps_closing": "Closing…",
   "apps_closed": "Closed",
   "apps_close_confirm": "Close “{0}”?",
-  "live_shot_title": "Accessibility/ADB screen view"
+  "live_shot_title": "Accessibility/ADB screen view",
+  "capture_label": "Capture",
+  "capture_none": "Idle",
+  "capture_screen": "Screen capture",
+  "capture_adb": "ADB",
+  "capture_wireless_adb": "Wireless ADB",
+  "capture_a11y": "Accessibility screenshot"
 }
