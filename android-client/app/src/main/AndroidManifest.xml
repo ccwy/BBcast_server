@@ -20,6 +20,8 @@
          连自己装的也看不到。只侧载发布，不受商店政策限制 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 状态栏显示 Wi-Fi 名称（安卓 9+ 读取 SSID 需要精确定位）。不加大致定位：加了以后用户可以只给“大致位置”，
          那样读不到 SSID；只申请精确定位在安卓 12/13 设备上均能正常弹窗授权 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:ignore="CoarseFineLocation" />

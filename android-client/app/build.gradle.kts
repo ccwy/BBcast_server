@@ -18,7 +18,7 @@ android {
 
     defaultConfig {
         applicationId = "com.bbcast.tv"
-        minSdk = 28
+        minSdk = 23
         targetSdk = 35
         versionCode = 34
         versionName = "1.1.2"

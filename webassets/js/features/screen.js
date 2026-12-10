@@ -136,10 +136,34 @@ export function onFrame(data) {
     return;
   }
   if (data.jpegBase64) {
-    ctx.img.src = 'data:image/jpeg;base64,' + data.jpegBase64;
-    ctx.img.hidden = false;
-    ctx.canvas.hidden = true;
-    ctx.placeholder.hidden = true;
+    // 看屏模式（无障碍截屏）走 JPEG，用 <img> 渲染。加固：
+    //  - ctx.img 缺失时（旧缓存/异常）退化为把 JPEG 画到 canvas，避免整屏黑；
+    //  - <img> 加载失败时给出清晰提示，便于定位“设备返回黑帧”。
+    const src = 'data:image/jpeg;base64,' + data.jpegBase64;
+    if (ctx.img) {
+      if (!ctx.img.__bbErrHooked) {
+        ctx.img.__bbErrHooked = true;
+        ctx.img.addEventListener('error', function () {
+          const li = document.getElementById('liveInfo');
+          if (li) li.textContent = '画面解码失败：收到的 JPEG 无效';
+        });
+      }
+      ctx.img.src = src;
+      ctx.img.hidden = false;
+      ctx.canvas.hidden = true;
+      ctx.placeholder.hidden = true;
+    } else if (paint) {
+      const im = new Image();
+      im.onload = function () {
+        if (ctx.canvas.width !== im.naturalWidth || ctx.canvas.height !== im.naturalHeight) {
+          ctx.canvas.width = im.naturalWidth; ctx.canvas.height = im.naturalHeight;
+        }
+        paint.drawImage(im, 0, 0);
+        ctx.canvas.hidden = false;
+        ctx.placeholder.hidden = true;
+      };
+      im.src = src;
+    }
     ctx.state.liveShown++;
     if (ctx.state.liveFrames % 10 === 0) $('#liveInfo').textContent = t('live_frames', ctx.state.liveFrames);
   }

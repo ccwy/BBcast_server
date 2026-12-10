@@ -48,9 +48,8 @@ class AgentService : Service() {
     override fun onCreate() {
         super.onCreate()
         Diag.log("Agent 服务启动")
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "BB Cast Agent", NotificationManager.IMPORTANCE_LOW))
-        val n = Notification.Builder(this, CHANNEL)
+        Notify.ensureChannel(this, CHANNEL, "BB Cast Agent")
+        val n = Notify.builder(this, CHANNEL)
             .setContentTitle(getString(R.string.notif_running))
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()
@@ -76,6 +75,9 @@ class AgentService : Service() {
         Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) }
         registerNetwork()
         restoreAccessibility()
+        // 保活（跨 Android 6~17）：请求电池优化白名单 + 部署周期看门狗
+        KeepAlive.requestIgnoreBatteryOptimizations(this)
+        KeepAlive.scheduleWatchdog(this)
     }
 
     /** 直接入网：用内置域名 + 固定公钥(TLS) 向服务端登记本机 Ed25519 公钥，无需入网码 */
@@ -218,7 +220,7 @@ class AgentService : Service() {
 
     private fun registerNetwork() {
         val cm = getSystemService(ConnectivityManager::class.java)
-        cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+        val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 if (client?.isConnected() != true) {
                     Diag.log("网络已恢复，尝试重连服务端")
@@ -227,7 +229,16 @@ class AgentService : Service() {
                     connect()
                 }
             }
-        })
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(cb)
+            } else {
+                cm.registerNetworkCallback(android.net.NetworkRequest.Builder().build(), cb)
+            }
+        } catch (e: Exception) {
+            Diag.log("注册网络回调失败：${e.message}")
+        }
     }
 
     private fun restoreAccessibility() {
@@ -243,6 +254,21 @@ class AgentService : Service() {
                 restoringAccessibility = false
             }
         }.start()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 被系统杀掉后尽量重启（配合看门狗 + 开机广播，跨版本提高存活率）
+        return android.app.Service.START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // 从最近任务清除 App 时重新拉起服务（部分 ROM 会拦截，但仍值得做）
+        try {
+            val svc = Intent(applicationContext, AgentService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
+        } catch (_: Exception) {}
+        KeepAlive.scheduleWatchdog(applicationContext)
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

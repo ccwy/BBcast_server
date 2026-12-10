@@ -125,15 +125,14 @@ class ScreenCaptureService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CH, "屏幕共享", NotificationManager.IMPORTANCE_LOW))
+        Notify.ensureChannel(this, CH, "屏幕共享")
         startForegroundCompat()
         instance = this
     }
 
     /** Android 14 要求 getMediaProjection 前已是 mediaProjection 类型前台服务；重复调用是安全的。 */
     private fun startForegroundCompat() {
-        val n = Notification.Builder(this, CH)
+        val n = Notify.builder(this, CH)
             .setContentTitle("BB Cast 屏幕共享授权")
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()

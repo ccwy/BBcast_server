@@ -3,6 +3,7 @@ package com.bbcast.tv
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 
 /**
  * 开机自启开关：网页「设备状态」面板可远程控制，取值持久化在 SharedPreferences。
@@ -31,6 +32,13 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
         Diag.log("收到 ${intent.action}，启动网页服务")
-        ctx.startForegroundService(Intent(ctx, AgentService::class.java))
+        val svc = Intent(ctx, AgentService::class.java)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(svc) else ctx.startService(svc)
+        } catch (e: Exception) {
+            Diag.log("拉起 Agent 服务失败：${e.message}")
+        }
+        // 重置周期看门狗，形成「被杀→闹钟→拉起→再布防」的自维持保活循环
+        KeepAlive.scheduleWatchdog(ctx)
     }
 }
