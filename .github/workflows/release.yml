@@ -112,7 +112,7 @@ jobs:
           if [ -z "$SDKM" ]; then echo "sdkmanager not found under $SDK"; ls -la "$SDK" || true; exit 1; fi
           echo "sdkmanager=$SDKM"
           yes | "$SDKM" --licenses >/dev/null 2>&1 || true
-          "$SDKM" "platform-tools" "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1" 2>&1 | tail -25
+          "$SDKM" "platform-tools" "platforms;android-36" 2>&1 | tail -25
           echo "sdk.dir=$SDK" > local.properties
       - uses: gradle/actions/setup-gradle@v3
       - name: Download cert (from SERVER_PUBKEY URL) + Build APKs
