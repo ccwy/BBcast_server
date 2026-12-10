@@ -53,24 +53,32 @@ object Perms {
     fun contactsGranted(ctx: Context): Boolean =
         granted(ctx, Manifest.permission.READ_CONTACTS) && granted(ctx, Manifest.permission.WRITE_CONTACTS)
 
-    fun list(ctx: Context): List<Item> = listOf(
-        Item("camera", "相机", granted(ctx, Manifest.permission.CAMERA)),
-        Item("microphone", "麦克风", granted(ctx, Manifest.permission.RECORD_AUDIO)),
-        Item("sms", "短信读取", granted(ctx, Manifest.permission.READ_SMS)),
-        Item("sms_send", "短信发送", granted(ctx, Manifest.permission.SEND_SMS)),
-        Item("call_log", "通话记录", granted(ctx, Manifest.permission.READ_CALL_LOG) && granted(ctx, Manifest.permission.WRITE_CALL_LOG)),
-        Item("call", "拨打电话", granted(ctx, Manifest.permission.CALL_PHONE)),
-        Item("contacts", "通讯录", contactsGranted(ctx)),
-        Item("location", "定位", locationGranted(ctx)),
-        Item("photos", "相册", photoGranted(ctx)),
-        Item("storage", "文件存储", storageGranted(ctx)),
-        Item("install", "安装应用", installGranted(ctx)),
-        Item("app_list", "应用列表", true),
-        Item("screen", "屏幕录制", ScreenCaptureService.running),
-        Item("screenshot", "截图", screenshotGranted(ctx)),
-        Item("accessibility", "无障碍", Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility),
-        Item("boot", "开机自启", true),
-    )
+    fun list(ctx: Context): List<Item> {
+        val items = mutableListOf(
+            Item("camera", "相机", granted(ctx, Manifest.permission.CAMERA)),
+            Item("microphone", "麦克风", granted(ctx, Manifest.permission.RECORD_AUDIO)),
+            Item("sms", "短信读取", granted(ctx, Manifest.permission.READ_SMS)),
+            Item("sms_send", "短信发送", granted(ctx, Manifest.permission.SEND_SMS)),
+            Item("call_log", "通话记录", granted(ctx, Manifest.permission.READ_CALL_LOG) && granted(ctx, Manifest.permission.WRITE_CALL_LOG)),
+            Item("call", "拨打电话", granted(ctx, Manifest.permission.CALL_PHONE)),
+            Item("contacts", "通讯录", contactsGranted(ctx)),
+            Item("location", "定位", locationGranted(ctx)),
+        )
+        // 相册 / 文件存储：安卓9及以下(<=28)是同一个存储权限，合并为一项；安卓10+ 分开
+        if (Build.VERSION.SDK_INT <= 28) {
+            items.add(Item("storage", "存储（相册/文件）", storageGranted(ctx)))
+        } else {
+            items.add(Item("photos", "相册", photoGranted(ctx)))
+            items.add(Item("storage", "文件存储", storageGranted(ctx)))
+        }
+        items.add(Item("install", "安装应用", installGranted(ctx)))
+        items.add(Item("app_list", "应用列表", true))
+        items.add(Item("screen", "屏幕录制", ScreenCaptureService.running))
+        items.add(Item("screenshot", "截图", screenshotGranted(ctx)))
+        items.add(Item("accessibility", "无障碍", Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility))
+        items.add(Item("boot", "开机自启", true))
+        return items
+    }
 
     fun statusJson(ctx: Context): JSONArray {
         val arr = JSONArray()

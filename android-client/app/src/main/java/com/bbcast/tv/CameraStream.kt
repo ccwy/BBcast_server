@@ -49,6 +49,12 @@ object CameraStream {
 
     @Volatile private var lastFrameAt = 0L
     @Volatile private var lastPermAskAt = 0L
+    // 最近一帧预览画面（NV21/YV12），供「拍照」直接从预览出图，规避部分系统 takePicture 返回空画面
+    @Volatile private var latestFrame: ByteArray? = null
+    @Volatile private var latestFrameW = 0
+    @Volatile private var latestFrameH = 0
+    @Volatile private var latestFrameFmt = ImageFormat.NV21
+    @Volatile private var latestFrameAt = 0L
 
     fun isStreaming(): Boolean = streaming
 
@@ -135,6 +141,10 @@ object CameraStream {
                                     val c2 = client
                                     // 相机回调 buffer 会立刻被复用，必须先拷贝再交给编码线程
                                     val frame = data.copyOf()
+                                    // 留存最近一帧，供「拍照」直接从预览画面出图（规避部分系统 takePicture 返回空画面）
+                                    latestFrame = frame
+                                    latestFrameW = w; latestFrameH = h; latestFrameFmt = fmt
+                                    latestFrameAt = SystemClock.elapsedRealtime()
                                     encoder.execute {
                                         try {
                                             val nv21 = if (fmt == ImageFormat.YV12) yv12ToNv21(frame, w, h) else frame
@@ -369,6 +379,18 @@ object CameraStream {
     fun takePhoto(ctx: Context): ByteArray {
         if (recorder != null) throw IllegalStateException("正在录像，请先停止录像")
         ensureCameraAllowed(ctx)
+        // 优先从「实时预览帧」出图：安卓14等系统上 Camera1 takePicture 可能返回全 0 空画面，
+        // 而预览通道正常。只要正在预览且有 3 秒内有效帧，就直接编码该帧，保证拍到真实画面。
+        val snap = latestFrame
+        if (streaming && snap != null && snap.isNotEmpty() &&
+            SystemClock.elapsedRealtime() - latestFrameAt < 3000) {
+            val nv21 = if (latestFrameFmt == ImageFormat.YV12) yv12ToNv21(snap, latestFrameW, latestFrameH) else snap
+            val jpeg = nv21ToJpeg(nv21, latestFrameW, latestFrameH)
+            if (isValidJpeg(jpeg)) {
+                Diag.log("[相机] 从预览帧拍照 ${latestFrameW}x${latestFrameH} ${jpeg.size / 1024}KB")
+                return jpeg
+            }
+        }
         val wasStreaming = streaming
         val cam = camera ?: openCamera().also { camera = it }
         var tex: SurfaceTexture? = null
@@ -398,6 +420,7 @@ object CameraStream {
             })
             if (!latch.await(20, TimeUnit.SECONDS)) throw IllegalStateException("拍照超时")
             val data = out[0] ?: throw IllegalStateException("拍照失败：未返回图像")
+            if (!isValidJpeg(data)) throw IllegalStateException("相机返回空画面（请先开启预览并确认画面正常后再拍照）")
             Diag.log("[相机] 拍照完成 ${data.size / 1024}KB")
             try { cam.stopPreview() } catch (_: Exception) {}
             // 保留相机与预览纹理，下一次预览直接复用
@@ -409,6 +432,13 @@ object CameraStream {
                 } catch (e: Exception) {
                     Diag.log("[相机] 拍照后恢复预览失败：${describe(e)}")
                 }
+            } else {
+                // 拍照前没有预览：拍完释放相机，避免一直占用/不关闭
+                try { cam.release() } catch (_: Exception) {}
+                if (camera === cam) camera = null
+                try { tex?.release() } catch (_: Exception) {}
+                previewTexture = null
+                Diag.log("[相机] 拍照后已释放相机")
             }
             return data
         } catch (e: Exception) {
@@ -523,6 +553,14 @@ object CameraStream {
             out[ySize + i * 2 + 1] = data[ySize + i]         // U
         }
         return out
+    }
+
+    /** 校验数据是否为有效 JPEG（部分模拟器 takePicture 会返回全 0 固定长度空画面）。 */
+    private fun isValidJpeg(data: ByteArray?): Boolean {
+        if (data == null || data.size < 512) return false
+        if (data[0] != 0xFF.toByte() || data[1] != 0xD8.toByte()) return false
+        for (b in data) { if (b.toInt() != 0) return true }
+        return false
     }
 
     private fun fmtName(fmt: Int): String = when (fmt) {

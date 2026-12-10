@@ -264,21 +264,29 @@ class MainActivity : Activity() {
         val storageAction: (() -> Unit)? =
             if (Build.VERSION.SDK_INT >= 30) ({ DeviceOps.openAllFilesSettings(this) }) else null
         data class SmallPerm(val label: String, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null)
-        val small = listOf(
+        val small = mutableListOf(
             SmallPerm("相机", arrayOf(Manifest.permission.CAMERA), granted(Manifest.permission.CAMERA)),
             SmallPerm("麦克风", arrayOf(Manifest.permission.RECORD_AUDIO), granted(Manifest.permission.RECORD_AUDIO)),
             SmallPerm("定位", arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
                 granted(Manifest.permission.ACCESS_FINE_LOCATION) || granted(Manifest.permission.ACCESS_COARSE_LOCATION)),
             SmallPerm("短信（读取/发送）", arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS),
                 granted(Manifest.permission.READ_SMS) && granted(Manifest.permission.SEND_SMS)),
-            SmallPerm("通话记录", arrayOf(Manifest.permission.READ_CALL_LOG), granted(Manifest.permission.READ_CALL_LOG)),
-            SmallPerm("删除通话记录", arrayOf(Manifest.permission.WRITE_CALL_LOG), granted(Manifest.permission.WRITE_CALL_LOG)),
+            // 通话记录：读取与删除(写入)属同一业务，合并为一个开关，避免重复
+            SmallPerm("通话记录", arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG),
+                granted(Manifest.permission.READ_CALL_LOG) && granted(Manifest.permission.WRITE_CALL_LOG)),
             SmallPerm("拨打电话", arrayOf(Manifest.permission.CALL_PHONE), granted(Manifest.permission.CALL_PHONE)),
             SmallPerm("通讯录", arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS),
                 granted(Manifest.permission.READ_CONTACTS) && granted(Manifest.permission.WRITE_CONTACTS)),
-            SmallPerm("相册", mediaPerms, mediaOk),
-            SmallPerm("文件存储", storagePerms, storageOk, storageAction),
         )
+        // 相册 / 文件存储：安卓9及以下(<=28)本质是同一个存储权限，合并为一项；安卓10+ 起分开各一项
+        if (Build.VERSION.SDK_INT <= 28) {
+            small.add(SmallPerm("存储（相册/文件）",
+                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                granted(Manifest.permission.READ_EXTERNAL_STORAGE) && granted(Manifest.permission.WRITE_EXTERNAL_STORAGE)))
+        } else {
+            small.add(SmallPerm("相册", mediaPerms, mediaOk))
+            small.add(SmallPerm("文件存储", storagePerms, storageOk, storageAction))
+        }
         val grid = GridLayout(this).apply { columnCount = 2 }
         val gap = (6 * resources.displayMetrics.density).toInt()
         for (sp in small) {
