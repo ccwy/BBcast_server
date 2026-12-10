@@ -31,8 +31,9 @@ android {
         // 服务端默认地址与默认公钥（CA 证书 base64）。由 GitHub Actions Secrets 打包时注入：
         //   -Pbbcast.serverDomain="$SERVER_DOMAIN" -Pbbcast.serverPubKey="$SERVER_PUBKEY"
         // 未注入时为空（首次运行需在“接入电视”里手动填写地址）。
-        val serverDomain = providers.gradleProperty("bbcast.serverDomain").orNull ?: ""
-        val serverPubkey = providers.gradleProperty("bbcast.serverPubKey").orNull ?: ""
+        // 去掉注入值里的换行/制表符：base64 常被折行，直接塞进 BuildConfig.java 会造成 "unclosed string literal"
+        val serverDomain = (providers.gradleProperty("bbcast.serverDomain").orNull ?: "").trim().replace("\n", "").replace("\r", "").replace("\t", "")
+        val serverPubkey = (providers.gradleProperty("bbcast.serverPubKey").orNull ?: "").trim().replace("\n", "").replace("\r", "").replace("\t", "")
         buildConfigField("String", "SERVER_DOMAIN", "\"$serverDomain\"")
         buildConfigField("String", "SERVER_PUBKEY", "\"$serverPubkey\"")
     }
