@@ -5,7 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"log"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -17,6 +20,8 @@ import (
 type Server struct {
 	St *store.Store
 	H  *hub.Hub
+	// Sign 用服务端私钥对客户端随机数签名，向设备证明服务端身份（应用层证书校验/方案B）。
+	Sign func([]byte) ([]byte, error)
 }
 
 var upgrader = websocket.Upgrader{
@@ -37,14 +42,17 @@ type frame struct {
 }
 
 func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
+	ip := realIP(r)
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		log.Printf("[设备] %s WebSocket 升级失败: %v", ip, err)
 		return
 	}
 
 	nonce := make([]byte, 32)
 	rand.Read(nonce)
 	if err := conn.WriteJSON(map[string]string{"t": "challenge", "nonce": base64.StdEncoding.EncodeToString(nonce)}); err != nil {
+		log.Printf("[设备] %s 下发 challenge 失败: %v", ip, err)
 		conn.Close()
 		return
 	}
@@ -52,28 +60,33 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 	var hello frame
 	if err := conn.ReadJSON(&hello); err != nil {
+		log.Printf("[设备] %s 等待 hello 失败（可能设备侧未发送或网络中断）: %v", ip, err)
 		conn.Close()
 		return
 	}
 	if hello.T != "hello" || hello.DeviceID == "" {
+		log.Printf("[设备] %s 首帧不是合法 hello（t=%q deviceId=%q）", ip, hello.T, hello.DeviceID)
 		conn.WriteJSON(map[string]string{"t": "error", "reason": "expected hello"})
 		conn.Close()
 		return
 	}
 	dev, ok := s.St.DeviceByID(hello.DeviceID)
 	if !ok || dev.Revoked {
+		log.Printf("[设备] %s 握手被拒：未知或已吊销的 deviceId=%s", ip, hello.DeviceID)
 		conn.WriteJSON(map[string]string{"t": "error", "reason": "unknown device"})
 		conn.Close()
 		return
 	}
 	pub, err := base64.StdEncoding.DecodeString(dev.PubKeyB64)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
+		log.Printf("[设备] %s deviceId=%s 登记的公钥无效: %v", ip, hello.DeviceID, err)
 		conn.WriteJSON(map[string]string{"t": "error", "reason": "bad key"})
 		conn.Close()
 		return
 	}
 	sig, err := base64.StdEncoding.DecodeString(hello.Sig)
 	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), nonce, sig) {
+		log.Printf("[设备] %s deviceId=%s challenge 签名校验失败: %v", ip, hello.DeviceID, err)
 		conn.WriteJSON(map[string]string{"t": "error", "reason": "bad signature"})
 		conn.Close()
 		return
@@ -87,7 +100,41 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	s.St.SetDeviceOnline(dev.ID, true, time.Now())
 	s.St.Audit("device.online", map[string]any{"deviceId": dev.ID})
 
-	d.Send(map[string]string{"t": "welcome"})
+	// 应用层身份校验：用服务端私钥对设备随机数(hello.nonce)签名，随 welcome 下发；设备用内置公钥验签。
+	serverSig := ""
+	switch {
+	case s.Sign == nil:
+		log.Printf("[设备] deviceId=%s 未配置服务端签名密钥，跳过应用层身份校验（设备侧会放行，仅限调试）", dev.ID)
+	case hello.Nonce == "":
+		log.Printf("[设备] deviceId=%s hello 未携带 nonce，无法生成服务端签名", dev.ID)
+	default:
+		cn, err := base64.StdEncoding.DecodeString(hello.Nonce)
+		if err != nil {
+			log.Printf("[设备] deviceId=%s hello.nonce 不是合法 base64: %v", dev.ID, err)
+			break
+		}
+		sg, err := s.Sign(cn)
+		if err != nil {
+			log.Printf("[设备] deviceId=%s 服务端签名失败（检查 data/server.key 是否可用）: %v", dev.ID, err)
+			break
+		}
+		serverSig = base64.StdEncoding.EncodeToString(sg)
+	}
+	if serverSig == "" {
+		log.Printf("[设备] deviceId=%s 下发的 welcome 不含签名，客户端将拒绝连接", dev.ID)
+	}
+	d.Send(map[string]string{"t": "welcome", "sign": serverSig})
+	// 服务端持有的设备配置（诊断日志开关）随握手同步一次，服务端为准：
+	// 只控制电视上「诊断日志」按钮与窗口的显示（DiagOff=false 即显示，首次安装默认显示）；
+	// 日志始终记录并上报，关掉后服务端诊断页照样有内容。
+	if err := d.Send(map[string]any{"t": "cfg", "data": map[string]any{"diag": !dev.DiagOff}}); err != nil {
+		log.Printf("[设备] deviceId=%s 下发配置失败: %v", dev.ID, err)
+	} else {
+		log.Printf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", dev.ID, !dev.DiagOff)
+	}
+	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线", dev.ID, dev.Name, ip)
+	// 设备断线期间可能错过了安装包下发：上线后立即补偿重发，避免安装记录一直停在“排队中”
+	s.replayPendingPushes(d)
 	go s.pingLoop(d)
 
 	defer func() {
@@ -97,15 +144,26 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for {
-		var m frame
-		if err := conn.ReadJSON(&m); err != nil {
+		mt, raw, err := conn.ReadMessage()
+		if err != nil {
 			return
+		}
+		// 设备实时画面媒体帧：二进制透传给正在观看的浏览器（省去 base64 + JSON 编解码与 33% 体积膨胀）
+		if mt == websocket.BinaryMessage {
+			s.H.FanoutBinaryFrame(d.TenantID, d.ID, raw)
+			continue
+		}
+		var m frame
+		if err := json.Unmarshal(raw, &m); err != nil {
+			continue
 		}
 		switch m.T {
 		case "hb":
 			d.Touch()
 		case "state":
 			d.SetState(m.Data)
+			// 设备上报的关键配置（开机自启）落库，服务端重启/设备离线后仍能看到上次配置
+			s.persistDeviceState(d.ID, m.Data)
 			msg := BuildBrowserState(s.St, d.TenantID, d.ID, m.Data)
 			if msg != nil {
 				s.H.FanoutState(d.TenantID, d.ID, msg)
@@ -136,6 +194,31 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			// 设备音频帧（PCM16 base64），转发给浏览器 WebAudio 播放
 			msg := []byte(`{"type":"audio","data":` + string(m.Data) + `}`)
 			s.H.FanoutFrame(d.TenantID, d.ID, msg)
+		case "camera_frame":
+			// 相机预览帧（JPEG base64），转发给打开相机页的浏览器
+			msg := []byte(`{"type":"camera_frame","data":` + string(m.Data) + `}`)
+			s.H.FanoutFrame(d.TenantID, d.ID, msg)
+		case "location":
+			var loc struct {
+				Lat      float64 `json:"lat"`
+				Lng      float64 `json:"lng"`
+				Accuracy float64 `json:"accuracy"`
+				Provider string  `json:"provider"`
+			}
+			if len(m.Data) > 0 {
+				json.Unmarshal(m.Data, &loc)
+			}
+			now := time.Now()
+			s.St.SetLocation(store.Location{DeviceID: d.ID, TenantID: d.TenantID, Lat: loc.Lat, Lng: loc.Lng, Accuracy: loc.Accuracy, Provider: loc.Provider, UpdatedAt: now})
+			out, _ := json.Marshal(map[string]any{"type": "location", "data": map[string]any{
+				"deviceId": d.ID, "name": dev.Name, "lat": loc.Lat, "lng": loc.Lng,
+				"accuracy": loc.Accuracy, "provider": loc.Provider, "ts": now.UnixMilli(),
+			}})
+			s.H.FanoutFrame(d.TenantID, d.ID, out)
+		case "rtc":
+			// WebRTC 信令：设备 -> 浏览器（经 hub 转发给正在看该设备的浏览器）
+			msg := []byte(`{"type":"rtc","data":` + string(m.Data) + `}`)
+			s.H.FanoutFrame(d.TenantID, d.ID, msg)
 		case "push_status":
 			var ps struct {
 				PushID string `json:"pushId"`
@@ -146,6 +229,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				json.Unmarshal(m.Data, &ps)
 			}
 			if ps.PushID != "" {
+				log.Printf("[推送] 设备回报 status=%s push=%s device=%s reason=%s", ps.Status, ps.PushID, dev.ID, ps.Reason)
 				s.St.UpdatePush(ps.PushID, func(p *store.PushRecord) {
 					p.Status = ps.Status
 					if ps.Reason != "" {
@@ -155,8 +239,35 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				s.St.Audit("push.status", map[string]any{
 					"pushId": ps.PushID, "status": ps.Status, "deviceId": dev.ID,
 				})
+				// 推送状态变化后立刻刷新浏览器，避免安装记录一直显示“排队中”直到下一次状态上报
+				if dc, ok := s.H.Get(d.ID); ok {
+					if st := dc.State(); st != nil {
+						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, st); msg != nil {
+							s.H.FanoutState(d.TenantID, d.ID, msg)
+						}
+					}
+				}
 			}
 		}
+	}
+}
+
+// replayPendingPushes 设备上线时补偿下发未完成的安装包（已上传但设备还没开始下载/安装）。
+func (s *Server) replayPendingPushes(d *hub.DeviceConn) {
+	for _, p := range s.St.PushesByDevice(d.ID) {
+		if p.ArtifactID == "" || (p.Status != store.PushQueued && p.Status != store.PushUploaded) {
+			continue
+		}
+		art, ok := s.St.ArtifactByID(p.ArtifactID)
+		if !ok {
+			continue
+		}
+		s.St.UpdatePush(p.ID, func(r *store.PushRecord) { r.Status = store.PushUploaded })
+		d.Send(map[string]any{
+			"t": "artifact", "artifactId": art.ID, "pushId": p.ID,
+			"url": "/dl/" + art.ID, "sha256": art.SHA256, "size": art.Size, "name": p.Name, "silent": p.Silent,
+		})
+		log.Printf("[推送] 设备上线补偿下发 name=%s push=%s device=%s", p.Name, p.ID, d.ID)
 	}
 }
 
@@ -210,14 +321,22 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 	}
 	mergedPushes := make([]map[string]any, 0, len(serverPushes))
 	for _, sp := range serverPushes {
+		status, note := sp.Status, sp.Note
+		// 上传完成但设备长时间没有回报：多半是设备离线错过了下发，显示为失败以免一直“排队中”
+		if (status == store.PushQueued || status == store.PushUploaded) && time.Since(sp.CreatedAt) > 10*time.Minute {
+			status = store.PushFailed
+			if note == "" {
+				note = "设备长时间未响应（可能离线），请确认设备在线后重新推送"
+			}
+		}
 		entry := map[string]any{
-			"id":     sp.ID,
-			"name":   sp.Name,
-			"status": sp.Status,
-			"note":   sp.Note,
-			"time":   sp.CreatedAt.UnixMilli(),
-			"action": "NONE",
-			"size":   0,
+			"id":         sp.ID,
+			"name":       sp.Name,
+			"status":     status,
+			"note":       note,
+			"time":       sp.CreatedAt.UnixMilli(),
+			"action":     "NONE",
+			"size":       0,
 			"artifactId": sp.ArtifactID,
 		}
 		// Device may have richer data (action, actual size, install time)
@@ -241,4 +360,50 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 		return nil
 	}
 	return b
+}
+
+// realIP 取设备真实来源 IP：优先反代头，其次连接地址。
+func realIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if i := strings.IndexByte(xff, ','); i > 0 {
+			return strings.TrimSpace(xff[:i])
+		}
+		return strings.TrimSpace(xff)
+	}
+	if xr := r.Header.Get("X-Real-IP"); xr != "" {
+		return xr
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+// persistDeviceState 把设备上报的关键配置（开机自启）写进数据库。
+// 只在配置真的变化时写库，设备每 2s 上报一次 state，避免无谓的 UPDATE。
+func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
+	if len(data) == 0 {
+		return
+	}
+	var payload struct {
+		Dev struct {
+			AutoStart *bool `json:"autoStart"`
+		} `json:"dev"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil || payload.Dev.AutoStart == nil {
+		return
+	}
+	want := 0
+	if *payload.Dev.AutoStart {
+		want = 1
+	}
+	dev, ok := s.St.DeviceByID(deviceID)
+	if !ok || dev.AutoStart == want {
+		return
+	}
+	if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) { dv.AutoStart = want }); err != nil {
+		log.Printf("[设备] %s 开机自启配置入库失败: %v", deviceID, err)
+		return
+	}
+	log.Printf("[设备] %s 开机自启配置已入库：%v", deviceID, *payload.Dev.AutoStart)
 }

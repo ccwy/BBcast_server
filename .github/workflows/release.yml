@@ -115,17 +115,21 @@ jobs:
           "$SDKM" "platform-tools" "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1" 2>&1 | tail -25
           echo "sdk.dir=$SDK" > local.properties
       - uses: gradle/actions/setup-gradle@v3
-      - name: Build APKs (arm + x86) with injected domain + pubkey
+      - name: Download cert (from SERVER_PUBKEY URL) + Build APKs
         env:
-          SERVER_DOMAIN: ${{ secrets.SERVER_DOMAIN }}
-          SERVER_PUBKEY: ${{ secrets.SERVER_PUBKEY }}
+          SERVER_DOMAIN: ${{ vars.SERVER_DOMAIN || secrets.SERVER_DOMAIN }}
+          SERVER_PUBKEY: ${{ vars.SERVER_PUBKEY || secrets.SERVER_PUBKEY }}
         run: |
           set -e
+          if [ -z "$SERVER_PUBKEY" ]; then echo "SERVER_PUBKEY(证书下载地址)为空"; exit 1; fi
+          mkdir -p app/src/main/assets
+          echo "下载证书: $SERVER_PUBKEY"
+          curl -fsSL --retry 3 --max-time 60 "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
+          echo "证书大小: $(wc -c < app/src/main/assets/server_pubkey.crt) 字节"
           chmod +x ./gradlew
-          echo "注入域名: ${SERVER_DOMAIN:-<空>}  公钥: $( [ -n "$SERVER_PUBKEY" ] && echo 已配置 || echo '<空>')"
+          echo "注入域名: ${SERVER_DOMAIN:-<空>}"
           ./gradlew --no-daemon assembleDebug \
-            -Pbbcast.serverDomain="$SERVER_DOMAIN" \
-            -Pbbcast.serverPubKey="$SERVER_PUBKEY" --stacktrace
+            -Pbbcast.serverDomain="$SERVER_DOMAIN" --stacktrace
           mkdir -p out
           find app/build/outputs/apk -name '*.apk' -exec cp {} out/ \;
           echo "产物："; ls -lh out/

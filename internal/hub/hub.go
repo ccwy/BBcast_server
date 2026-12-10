@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -17,10 +18,37 @@ var (
 	ErrTimeout = errors.New("device timeout")
 )
 
+const (
+	// 每个观察者允许积压的视频帧数（30fps 下约 200ms）。超过即判定“链路跟不上”：
+	// 继续堆积只会把延迟越拖越长，而丢掉其中一帧 delta 又会让后续 delta 全部引用断裂造成整屏花屏。
+	// 因此这里对齐 DD-Remote 的做法：进入重同步，只放行关键帧。
+	maxQueuedVideo = 6
+	// 重同步最长等待关键帧的时间。超时视为状态卡死，恢复放行 delta，避免永久黑屏。
+	videoResyncMaxWait = 3 * time.Second
+	// 二进制媒体帧头：byte0 媒体类型，byte1 flags(bit0=关键帧)，其后为 H.264 Annex-B 负载。
+	binaryKindVideo = 1
+)
+
+// resyncNotice 告诉浏览器上游已丢帧、参考链断裂：跳过 delta，只等关键帧恢复。
+var resyncNotice = []byte(`{"type":"screen_resync"}`)
+
 type Result struct {
 	OK     bool
 	Data   json.RawMessage
 	Reason string
+}
+
+// outMsg 是一条待发送的 WebSocket 消息。
+// bin=false：以 TextMessage 发送（JSON 控制消息）；
+// bin=true ：以 BinaryMessage 发送（媒体帧，二进制透传）。
+type outMsg struct {
+	bin  bool
+	data []byte
+
+	// 视频帧标记：只有媒体帧会置 video，控制/音频消息不受重同步状态机影响
+	video bool
+	key   bool
+	epoch uint64
 }
 
 type DeviceConn struct {
@@ -29,7 +57,7 @@ type DeviceConn struct {
 	conn     *websocket.Conn
 
 	sendMu sync.Mutex
-	send   chan []byte
+	send   chan outMsg
 
 	pendingMu sync.Mutex
 	pending   map[string]chan Result
@@ -47,7 +75,7 @@ func NewDeviceConn(id, tenant string, conn *websocket.Conn) *DeviceConn {
 		ID:       id,
 		TenantID: tenant,
 		conn:     conn,
-		send:     make(chan []byte, 256),
+		send:     make(chan outMsg, 256),
 		pending:  make(map[string]chan Result),
 		lastSeen: time.Now(),
 		closed:   make(chan struct{}),
@@ -60,7 +88,11 @@ func (d *DeviceConn) StartWriter() {
 			select {
 			case msg := <-d.send:
 				d.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := d.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				mt := websocket.TextMessage
+				if msg.bin {
+					mt = websocket.BinaryMessage
+				}
+				if err := d.conn.WriteMessage(mt, msg.data); err != nil {
 					d.Close()
 					return
 				}
@@ -81,7 +113,17 @@ func (d *DeviceConn) Send(v any) error {
 
 func (d *DeviceConn) SendRaw(b []byte) error {
 	select {
-	case d.send <- b:
+	case d.send <- outMsg{data: b}:
+		return nil
+	case <-d.closed:
+		return ErrOffline
+	}
+}
+
+// SendBinary 以二进制帧发送（保留与浏览器方向的对称能力；当前下发命令均为文本）。
+func (d *DeviceConn) SendBinary(b []byte) error {
+	select {
+	case d.send <- outMsg{bin: true, data: b}:
 		return nil
 	case <-d.closed:
 		return ErrOffline
@@ -161,24 +203,48 @@ type Browser struct {
 	DeviceID string
 
 	conn *websocket.Conn
-	send chan []byte
+	send chan outMsg
 	mu   sync.Mutex
+
+	// 视频重同步状态机（对齐 DD-Remote OutboundQueue）：
+	// 链路跟不上时不是简单丢一帧 delta（后续 delta 会全部引用断裂 → 整屏花屏），
+	// 而是进入 awaitingKey，跳过积压 delta 只放行关键帧，IDR 到达后自动恢复。
+	vmu           sync.Mutex
+	awaitingKey   bool
+	awaitingSince time.Time
+	queuedVideo   int
+	epoch         uint64
+	resyncPending atomic.Bool
 
 	closed chan struct{}
 	once   sync.Once
 }
 
 func NewBrowser(tenant, device string, conn *websocket.Conn) *Browser {
-	return &Browser{TenantID: tenant, DeviceID: device, conn: conn, send: make(chan []byte, 512), closed: make(chan struct{})}
+	return &Browser{
+		TenantID: tenant, DeviceID: device, conn: conn,
+		send: make(chan outMsg, 512), closed: make(chan struct{}),
+		// 新观察者没有任何参考帧，delta 对它无意义：先等关键帧
+		awaitingKey: true, awaitingSince: time.Now(),
+	}
 }
 
 func (b *Browser) StartWriter() {
 	go func() {
 		for {
+			// 重同步通知优先于积压数据发出：队列满时 TrySend 会失败，但浏览器必须知道要等关键帧
+			if b.resyncPending.CompareAndSwap(true, false) {
+				if err := b.writeMsg(outMsg{data: resyncNotice}); err != nil {
+					b.Close()
+					return
+				}
+			}
 			select {
 			case msg := <-b.send:
-				b.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := b.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				if msg.video && !b.claimVideo(msg) {
+					continue // 已被更新的关键帧取代：丢弃，不再占用带宽
+				}
+				if err := b.writeMsg(msg); err != nil {
 					b.Close()
 					return
 				}
@@ -187,6 +253,80 @@ func (b *Browser) StartWriter() {
 			}
 		}
 	}()
+}
+
+func (b *Browser) writeMsg(msg outMsg) error {
+	b.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	mt := websocket.TextMessage
+	if msg.bin {
+		mt = websocket.BinaryMessage
+	}
+	return b.conn.WriteMessage(mt, msg.data)
+}
+
+// claimVideo 出队时校验视频帧是否仍有效：重同步期间入队的旧 delta（epoch 过期）直接丢弃，
+// 让后续关键帧更快到达，而不是把过时的画面继续塞给浏览器。
+func (b *Browser) claimVideo(msg outMsg) bool {
+	b.vmu.Lock()
+	if b.queuedVideo > 0 {
+		b.queuedVideo--
+	}
+	valid := msg.key || msg.epoch == b.epoch
+	b.vmu.Unlock()
+	return valid
+}
+
+// VideoOffer 是一次视频帧投递的结果。
+type VideoOffer int
+
+const (
+	VideoQueued  VideoOffer = iota // 已入队，稍后发送
+	VideoDropped                   // 重同步中：delta 无参考帧，静默丢弃
+	VideoResync                    // 队列溢出：已进入重同步，需要通知浏览器
+)
+
+// OfferVideo 把一帧 H.264 交给该观察者的发送队列。
+// 关键帧永远放行（它是参考链的起点），delta 在重同步期间一律丢弃。
+func (b *Browser) OfferVideo(packet []byte, key bool) VideoOffer {
+	b.vmu.Lock()
+	defer b.vmu.Unlock()
+	now := time.Now()
+	wasAwaiting := b.awaitingKey
+	if b.awaitingKey {
+		switch {
+		case key:
+			b.awaitingKey = false
+			b.awaitingSince = time.Time{}
+		case now.Sub(b.awaitingSince) < videoResyncMaxWait:
+			return VideoDropped
+		default:
+			// 安全阀：久等不到关键帧，恢复放行，避免永久黑屏（浏览器侧另有自己的兜底）
+			b.awaitingKey = false
+			b.awaitingSince = time.Time{}
+		}
+	}
+	if !key && b.queuedVideo >= maxQueuedVideo {
+		b.awaitingKey = true
+		b.awaitingSince = now
+		b.resyncPending.Store(true)
+		return VideoResync
+	}
+	if key && wasAwaiting {
+		// 重同步结束：epoch 自增，使队列里尚未发出的旧 delta 全部作废
+		b.epoch++
+	}
+	select {
+	case b.send <- outMsg{bin: true, data: packet, video: true, key: key, epoch: b.epoch}:
+		b.queuedVideo++
+		return VideoQueued
+	case <-b.closed:
+		return VideoDropped
+	default:
+		b.awaitingKey = true
+		b.awaitingSince = now
+		b.resyncPending.Store(true)
+		return VideoResync
+	}
 }
 
 func (b *Browser) Send(v any) error {
@@ -199,7 +339,7 @@ func (b *Browser) Send(v any) error {
 
 func (b *Browser) SendRaw(msg []byte) error {
 	select {
-	case b.send <- msg:
+	case b.send <- outMsg{data: msg}:
 		return nil
 	case <-b.closed:
 		return errors.New("browser closed")
@@ -216,12 +356,24 @@ func (b *Browser) Close() {
 // TrySend 尝试发送消息，如果缓冲区满则丢弃（用于实时帧，不阻塞）
 func (b *Browser) TrySend(msg []byte) bool {
 	select {
-	case b.send <- msg:
+	case b.send <- outMsg{data: msg}:
 		return true
 	case <-b.closed:
 		return false
 	default:
 		return false // 缓冲区满，丢帧
+	}
+}
+
+// TrySendBinary 尝试发送一帧二进制媒体数据（缓冲区满则丢帧，不阻塞）
+func (b *Browser) TrySendBinary(msg []byte) bool {
+	select {
+	case b.send <- outMsg{bin: true, data: msg}:
+		return true
+	case <-b.closed:
+		return false
+	default:
+		return false
 	}
 }
 
@@ -300,6 +452,32 @@ func (h *Hub) FanoutFrame(tenant, deviceID string, msg []byte) {
 		}
 	}
 	h.mu.RUnlock()
+}
+
+// FanoutBinaryFrame 以二进制帧把媒体数据透传给正在观看指定设备的浏览器（零拷贝、不阻塞）。
+// 视频帧走重同步状态机：积压超限时不是丢掉一帧了事，而是进入 awaitingKey 只放行关键帧，
+// 并通过 resyncPending 让浏览器跳过 delta 等待 IDR —— 全程不会出现参考链断裂的花屏。
+func (h *Hub) FanoutBinaryFrame(tenant, deviceID string, raw []byte) {
+	isVideo := len(raw) >= 2 && raw[0] == binaryKindVideo
+	key := isVideo && raw[1]&1 != 0
+
+	h.mu.RLock()
+	targets := make([]*Browser, 0, len(h.browsers))
+	for b := range h.browsers {
+		if b.TenantID == tenant && (b.DeviceID == "" || b.DeviceID == deviceID) {
+			targets = append(targets, b)
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, b := range targets {
+		if !isVideo {
+			b.TrySendBinary(raw)
+			continue
+		}
+		// 重同步通知由 OfferVideo 内部置位、写协程优先发出，这里无需再判断返回值
+		b.OfferVideo(raw, key)
+	}
 }
 
 func (h *Hub) SendFrame(deviceID string, v any) error {

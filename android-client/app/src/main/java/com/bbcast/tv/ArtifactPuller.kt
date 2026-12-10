@@ -26,10 +26,11 @@ object ArtifactPuller {
         size: Long,
         name: String,
         pushId: String = "",
+        silent: Boolean = false,
     ) {
         thread {
-            // 前置检查：安装权限
-            if (!ctx.packageManager.canRequestPackageInstalls()) {
+            // 前置检查：安装权限（静默安装走 root/系统权限，不依赖「安装未知来源应用」开关）
+            if (!silent && !ctx.packageManager.canRequestPackageInstalls()) {
                 val reason = "缺少安装权限，请在设置中开启「安装未知来源应用」"
                 Diag.log("制品推送失败：$reason ($artifactId)")
                 if (pushId.isNotEmpty()) {
@@ -75,14 +76,11 @@ object ArtifactPuller {
                     if (pushId.isNotEmpty()) {
                         client.sendPushStatus(pushId, "DOWNLOADED")
                     }
-                    // 阶段 3：开始安装
-                    if (pushId.isNotEmpty()) {
-                        client.sendPushStatus(pushId, "INSTALLING")
-                    }
-                    Pushes.acceptDownloaded(artifactId, name.ifEmpty { "update.apk" }, "server", tmp)
-                    // 阶段 4：安装已交付（实际安装结果由系统 PackageInstaller 异步回调决定）
-                    if (pushId.isNotEmpty()) {
-                        client.sendPushStatus(pushId, "INSTALLED")
+                    // 记录 id 与服务端推送 id 保持一致，安装阶段与真实结果由 Pushes 通过 reporter 回报
+                    try {
+                        Pushes.acceptDownloaded(pushId.ifEmpty { artifactId }, name.ifEmpty { "update.apk" }, "server", tmp, silent)
+                    } finally {
+                        tmp.delete()
                     }
                 }
             } catch (e: Exception) {

@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"bbcast/server/internal/auth"
 	"bbcast/server/internal/config"
 	"bbcast/server/internal/hub"
+	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/store"
 	"bbcast/server/internal/webui"
@@ -26,6 +28,7 @@ type Server struct {
 	Auth  *auth.Manager
 	Pki   *pki.PKI
 	Art   *artifact.Store
+	Media *media.Store
 	Web   *webui.Server
 	Agent *agent.Server
 
@@ -36,24 +39,107 @@ type ctxKey int
 
 const sessionKey ctxKey = 0
 
+// noStore 让浏览器与代理不缓存该响应，避免初始化状态变化后仍命中旧页面/旧跳转。
+func noStore(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+}
+
+const sessionCookie = "bbcast_sess"
+
+// pageRoutes 控制台页面路径 → webassets/pages 下的模板文件。
+// 首页 / 单独映射到 live.html，其余模块一页一个模板。
+var pageRoutes = map[string]string{
+	"/location": "location.html",
+	"/install":  "install.html",
+	"/devices":  "devices.html",
+	"/camera":   "camera.html",
+	"/gallery":  "gallery.html",
+	"/sms":      "sms.html",
+	"/calls":    "calls.html",
+	"/contacts": "contacts.html",
+	"/files":    "files.html",
+	"/apps":     "apps.html",
+}
+
+// sessionToken 统一读取会话令牌：接口用请求头，WebSocket 用查询参数，
+// 页面导航没有自定义请求头，只能依赖登录时下发的 HttpOnly Cookie。
+func sessionToken(r *http.Request) string {
+	if t := r.Header.Get("X-BB-Token"); t != "" {
+		return t
+	}
+	if t := r.URL.Query().Get("t"); t != "" {
+		return t
+	}
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+func isHTTPS(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+// setSessionCookie 下发 HttpOnly 会话 Cookie，仅用于页面导航鉴权；接口仍优先用请求头。
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: token, Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r),
+	})
+}
+
+func clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// pageSession 校验页面访问会话；未登录返回 nil。
+func (s *Server) pageSession(r *http.Request) *auth.Session {
+	t := sessionToken(r)
+	if t == "" {
+		return nil
+	}
+	return s.Auth.Get(t)
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	pageFile, isPage := pageRoutes[path]
+	if path == "/" {
+		pageFile, isPage = "live.html", true
+	}
 	switch {
-	case path == "/":
+	case isPage:
 		if r.Method != http.MethodGet {
 			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
 		if s.St.UserCount() == 0 {
+			noStore(w)
 			http.Redirect(w, r, "/setup", http.StatusFound)
 			return
 		}
-		if !s.Web.ServeIndex(w, r) {
-			writeErr(w, http.StatusNotFound, "index not found")
+		// 未登录不返回控制台 HTML，避免先闪出控制台再跳登录页。
+		if s.pageSession(r) == nil {
+			noStore(w)
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		if !s.Web.ServePageNav(w, r, pageFile, strings.TrimSuffix(pageFile, ".html")) {
+			writeErr(w, http.StatusNotFound, "page not found")
 		}
 	case path == "/login":
 		if s.St.UserCount() == 0 {
+			noStore(w)
 			http.Redirect(w, r, "/setup", http.StatusFound)
+			return
+		}
+		// 已登录用户访问登录页直接回控制台。
+		if s.pageSession(r) != nil {
+			noStore(w)
+			http.Redirect(w, r, "/", http.StatusFound)
 			return
 		}
 		if !s.Web.ServeLogin(w, r) {
@@ -61,6 +147,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case path == "/setup":
 		if s.St.UserCount() != 0 {
+			noStore(w)
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return
 		}
@@ -69,6 +156,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case strings.HasPrefix(path, "/web/"):
 		name := strings.TrimPrefix(path, "/web/")
+		// 控制台页面模板同样要求登录，避免绕过路由直接打开 pages/*.html。
+		if strings.HasPrefix(name, "pages/") {
+			if s.St.UserCount() == 0 {
+				noStore(w)
+				http.Redirect(w, r, "/setup", http.StatusFound)
+				return
+			}
+			if s.pageSession(r) == nil {
+				noStore(w)
+				http.Redirect(w, r, "/login", http.StatusFound)
+				return
+			}
+		}
 		if !s.Web.Serve(w, r, name) {
 			writeErr(w, http.StatusNotFound, "not found")
 		}
@@ -78,6 +178,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleSetup(w, r)
 	case path == "/api/enroll":
 		s.handleEnroll(w, r)
+	case path == "/api/media/device":
+		s.handleDeviceMediaUpload(w, r)
+	case path == "/api/media/device/chunk":
+		s.handleDeviceMediaChunk(w, r)
 	case path == "/agent":
 		s.Agent.Serve(w, r)
 	case strings.HasPrefix(path, "/dl/"):
@@ -93,11 +197,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) withAuth(h func(http.ResponseWriter, *http.Request, *auth.Session)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := r.Header.Get("X-BB-Token")
-		if token == "" {
-			token = r.URL.Query().Get("t")
-		}
-		sess := s.Auth.Get(token)
+		sess := s.Auth.Get(sessionToken(r))
 		if sess == nil {
 			writeErr(w, http.StatusUnauthorized, "unauthorized")
 			return
@@ -121,30 +221,96 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleSelectDevice(w, r, sess)
 	case path == "/api/state":
 		s.handleState(w, r, sess)
-	case path == "/api/key":
-		s.handleKey(w, r, sess)
 	case path == "/api/text":
 		s.handleText(w, r, sess)
-	case path == "/api/text/clear":
-		s.handleTextClear(w, r, sess)
-	case path == "/api/remote/retry":
-		s.handleRemote(w, r, sess, "remote_retry")
-	case path == "/api/remote/standard":
-		s.handleRemote(w, r, sess, "remote_standard")
-	case path == "/api/screenshot":
-		s.handleScreenshot(w, r, sess)
-	case path == "/api/diag":
-		s.handleDiag(w, r, sess)
+	case path == "/api/locations":
+		s.handleLocations(w, r, sess)
+	case path == "/api/location/start":
+		s.handleLocationControl(w, r, sess, "start")
+	case path == "/api/location/stop":
+		s.handleLocationControl(w, r, sess, "stop")
+	case path == "/api/audio/start":
+		s.handleAudioControl(w, r, sess, "start")
+	case path == "/api/audio/stop":
+		s.handleAudioControl(w, r, sess, "stop")
+	case path == "/api/server-info":
+		s.handleServerInfo(w, r, sess)
+	case path == "/api/settings":
+		s.handleSettings(w, r, sess)
+	case path == "/api/device/diag":
+		s.handleDeviceDiag(w, r, sess)
+	case path == "/api/device/rename":
+		s.handleDeviceRename(w, r, sess)
+	case path == "/api/device/delete":
+		s.handleDeviceDelete(w, r, sess)
 	case path == "/api/push":
 		s.handlePushCreate(w, r, sess)
 	case path == "/api/pushes/clear":
 		s.handlePushesClear(w, r, sess)
+	case path == "/api/pushes":
+		s.handlePushList(w, r, sess)
 	case strings.HasPrefix(path, "/api/push/"):
 		s.handlePushSub(w, r, sess)
 	case path == "/api/enroll-codes":
 		s.handleEnrollCodes(w, r, sess)
-	case path == "/api/pair" || path == "/api/pair/request":
-		writeErr(w, http.StatusForbidden, "central mode: use /api/login")
+	case path == "/api/device/op":
+		s.handleDeviceOp(w, r, sess)
+	case path == "/api/camera/photo":
+		s.handleCameraPhoto(w, r, sess)
+	case path == "/api/camera/preview":
+		s.handleCameraPreview(w, r, sess)
+	case path == "/api/camera/record":
+		s.handleCameraRecord(w, r, sess)
+	case path == "/api/gallery":
+		s.handleGalleryList(w, r, sess)
+	case path == "/api/gallery/thumb":
+		s.handleGalleryThumb(w, r, sess)
+	case path == "/api/gallery/fetch":
+		s.handleGalleryFetch(w, r, sess)
+	case path == "/api/gallery/delete":
+		s.handleGalleryDelete(w, r, sess)
+	case path == "/api/sms":
+		s.handleSMSList(w, r, sess)
+	case path == "/api/calls":
+		s.handleCallsList(w, r, sess)
+	case path == "/api/contacts":
+		s.handleContactsList(w, r, sess)
+	case path == "/api/contacts/add":
+		s.handleContactsAdd(w, r, sess)
+	case path == "/api/contacts/delete":
+		s.handleContactsDelete(w, r, sess)
+	case path == "/api/files":
+		s.handleFilesList(w, r, sess)
+	case path == "/api/files/download":
+		s.handleFileDownload(w, r, sess)
+	case path == "/api/files/upload":
+		s.handleFileUpload(w, r, sess)
+	case path == "/api/files/fetch":
+		s.handleFileFetch(w, r, sess)
+	case path == "/api/files/rename":
+		s.handleFileRename(w, r, sess)
+	case path == "/api/files/delete":
+		s.handleFileDelete(w, r, sess)
+	case path == "/api/files/permission":
+		s.handleFilePermission(w, r, sess)
+	case path == "/api/sms/send":
+		s.handleSMSSend(w, r, sess)
+	case path == "/api/sms/delete":
+		s.handleSMSDelete(w, r, sess)
+	case path == "/api/calls/delete":
+		s.handleCallsDelete(w, r, sess)
+	case path == "/api/apps":
+		s.handleAppsList(w, r, sess)
+	case path == "/api/apps/open":
+		s.handleAppOpen(w, r, sess)
+	case path == "/api/apps/uninstall":
+		s.handleAppUninstall(w, r, sess)
+	case path == "/api/media":
+		s.handleMediaList(w, r, sess)
+	case strings.HasPrefix(path, "/api/media/file/"):
+		s.handleMediaFile(w, r, sess)
+	case path == "/api/media/delete":
+		s.handleMediaDelete(w, r, sess)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}
@@ -195,29 +361,42 @@ func (s *Server) doRelay(r *http.Request, sess *auth.Session, op string, args an
 		return hub.Result{}, http.StatusNotFound, "no device"
 	}
 	if !s.H.IsOnline(id) {
+		log.Printf("[中继] op=%s device=%s 失败：设备离线", op, id)
 		return hub.Result{}, http.StatusConflict, "device offline"
 	}
+	start := time.Now()
 	res, err := s.H.Request(r.Context(), id, op, args, msDuration(timeoutMs))
 	if err != nil {
 		if errors.Is(err, hub.ErrTimeout) {
+			log.Printf("[中继] op=%s device=%s 超时 %s", op, id, time.Since(start).Round(time.Millisecond))
 			return hub.Result{}, http.StatusGatewayTimeout, "device timeout"
 		}
+		log.Printf("[中继] op=%s device=%s 失败：%v", op, id, err)
 		return hub.Result{}, http.StatusConflict, err.Error()
+	}
+	// gallery_thumb 调用频繁，避免刷屏
+	if op != "gallery_thumb" {
+		log.Printf("[中继] op=%s device=%s ok=%v 耗时=%s", op, id, res.OK, time.Since(start).Round(time.Millisecond))
 	}
 	return res, http.StatusOK, ""
 }
 
 func (s *Server) relayTo(r *http.Request, deviceID, op string, args any, timeoutMs int) (hub.Result, int, string) {
 	if !s.H.IsOnline(deviceID) {
+		log.Printf("[中继] op=%s device=%s 失败：设备离线", op, deviceID)
 		return hub.Result{}, http.StatusConflict, "device offline"
 	}
+	start := time.Now()
 	res, err := s.H.Request(r.Context(), deviceID, op, args, msDuration(timeoutMs))
 	if err != nil {
 		if errors.Is(err, hub.ErrTimeout) {
+			log.Printf("[中继] op=%s device=%s 超时 %s", op, deviceID, time.Since(start).Round(time.Millisecond))
 			return hub.Result{}, http.StatusGatewayTimeout, "device timeout"
 		}
+		log.Printf("[中继] op=%s device=%s 失败：%v", op, deviceID, err)
 		return hub.Result{}, http.StatusConflict, err.Error()
 	}
+	log.Printf("[中继] op=%s device=%s ok=%v 耗时=%s", op, deviceID, res.OK, time.Since(start).Round(time.Millisecond))
 	return res, http.StatusOK, ""
 }
 

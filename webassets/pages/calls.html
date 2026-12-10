@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<!-- @include partials/nav.html -->
+
+<div class="container-fluid py-3">
+  <section id="tab-calls">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <label class="small text-secondary" data-i18n="limit_label">数量</label>
+      <select id="callsLimit" class="form-select form-select-sm w-auto">
+        <option value="30" selected>30</option>
+        <option value="60">60</option>
+        <option value="120">120</option>
+      </select>
+      <button id="callsRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+      <span id="callsMsg" class="small text-danger"></span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle">
+        <thead><tr>
+          <th style="width:140px" data-i18n="calls_time">时间</th>
+          <th style="width:180px" data-i18n="calls_number">号码</th>
+          <th style="width:110px" data-i18n="calls_type">类型</th>
+          <th style="width:100px" data-i18n="calls_duration">时长</th>
+          <th style="width:100px" class="text-end" data-i18n="col_actions">操作</th>
+        </tr></thead>
+        <tbody id="callsTbody"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/calls.js"></script>
+</body>
+</html>

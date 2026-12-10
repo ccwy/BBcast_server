@@ -1,0 +1,41 @@
+// 远程填字：先点按画面里的输入框，再在这里输入并发送到设备当前焦点输入框
+import { $ } from '../core/dom.js';
+import { api } from '../core/auth.js';
+import { currentDeviceId } from '../core/devices.js';
+import { t } from '../core/i18n.js';
+
+export function setupInput() {
+  const panel = $('#inputPanel');
+  const text = $('#remoteText');
+  const hint = $('#remoteTextHint');
+
+  $('#remoteInputToggle').onclick = () => {
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) text.focus();
+  };
+  $('#remoteTextClose').onclick = () => { panel.hidden = true; };
+
+  async function send() {
+    const value = text.value;
+    if (!value) { hint.textContent = t('remote_empty'); return; }
+    if (!currentDeviceId()) { hint.textContent = t('need_device'); return; }
+    try {
+      const r = await api('/api/text', { method: 'POST', body: value });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        hint.textContent = t('remote_fail', j.reason || j.result || ('HTTP ' + r.status));
+        return;
+      }
+      text.value = '';
+      hint.textContent = t('remote_sent');
+      setTimeout(() => { if (hint.textContent === t('remote_sent')) hint.textContent = ''; }, 2000);
+    } catch (e) {
+      hint.textContent = t('remote_fail', e.message);
+    }
+  }
+
+  $('#remoteTextSend').onclick = send;
+  text.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  });
+}

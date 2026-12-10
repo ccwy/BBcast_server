@@ -1,0 +1,257 @@
+// 相机页：设备相机实时预览（WS 帧）、拍照/录像并保存到服务端媒体库、浏览与删除。
+import { $, fmtTime, fmtSize } from '../core/dom.js';
+import { getData, postData, imageUrl, friendlyError } from '../core/remote.js';
+import { initI18n, t, onLangChange } from '../core/i18n.js';
+import { mountNav } from '../components/nav.js';
+import { createSocket } from '../features/ws.js';
+import { openMedia } from '../components/media.js';
+import { devState, onDevicesChange, fetchDevices } from '../core/devices.js';
+
+mountNav('camera');
+
+const state = { preview: false, recording: false, items: [], gotFrame: false };
+let frameTimer = null;
+let frameWaiter = null;
+const msg = s => { const el = $('#camMsg'); if (el) el.textContent = s; };
+
+const currentDevice = () => devState.list.find(d => d.id === devState.currentId);
+
+// 无设备 / 设备离线 / 权限异常的显式提示；有可用设备后自动隐藏
+function renderNotice(extra) {
+  const el = $('#camNotice');
+  if (!el) return;
+  const dev = currentDevice();
+  let text = extra || '';
+  if (!text) {
+    if (!devState.list.length || !dev) text = t('camera_no_device');
+    else if (!dev.online) text = t('camera_device_offline');
+  }
+  el.textContent = text;
+  el.classList.toggle('d-none', !text);
+  const usable = !!(dev && dev.online);
+  if (!usable) {
+    for (const sel of ['#camPreviewBtn', '#camShot', '#camRec']) {
+      const b = $(sel);
+      if (b) b.disabled = true;
+    }
+  } else {
+    for (const sel of ['#camPreviewBtn', '#camShot', '#camRec']) {
+      const b = $(sel);
+      if (b) b.disabled = false;
+    }
+  }
+}
+
+// 权限类错误统一显示在页面顶部提示条
+function showCameraError(e) {
+  const f = friendlyError(e);
+  msg(f);
+  if (/权限|permission|未授予|授权/i.test(f)) renderNotice(f);
+}
+
+function waitFrame(ms) {
+  return new Promise((resolve, reject) => {
+    // 帧可能在指令返回前就已到达（设备启动成功后立即推送首帧）
+    if (state.gotFrame) { resolve(); return; }
+    if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
+    frameWaiter = resolve;
+    frameTimer = setTimeout(() => {
+      frameWaiter = null;
+      frameTimer = null;
+      reject(new Error(t('camera_frame_timeout')));
+    }, ms);
+  });
+}
+
+// 相机预览帧经现有浏览器 WS 通道下发（设备 -> 服务端 -> 本页）
+const sock = createSocket({
+  onMessage(m) {
+    if (m && m.type === 'camera_frame' && m.data && m.data.jpegBase64) {
+      state.gotFrame = true;
+      if (frameWaiter) {
+        const r = frameWaiter;
+        frameWaiter = null;
+        if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
+        r();
+      }
+      const img = $('#camPreview');
+      if (!img) return;
+      img.src = imageUrl(m.data.jpegBase64, 'image/jpeg');
+      img.classList.remove('d-none');
+      $('#camEmpty').classList.add('d-none');
+    }
+  },
+});
+
+function updateButtons() {
+  $('#camPreviewBtn').textContent = t(state.preview ? 'camera_preview_off' : 'camera_preview_on');
+  $('#camPreviewBtn').classList.toggle('btn-outline-primary', !state.preview);
+  $('#camPreviewBtn').classList.toggle('btn-outline-secondary', state.preview);
+  $('#camRec').textContent = t(state.recording ? 'camera_record_stop' : 'camera_record_start');
+  $('#camRec').classList.toggle('btn-danger', !state.recording);
+  $('#camRec').classList.toggle('btn-outline-danger', state.recording);
+}
+
+async function togglePreview() {
+  if (state.recording) { msg(t('camera_need_stop_record')); return; }
+  const btn = $('#camPreviewBtn');
+  btn.disabled = true;
+  try {
+    const on = !state.preview;
+    if (!on) {
+      await postData('/api/camera/preview', { on: false, fps: 4 });
+      state.preview = false;
+      state.gotFrame = false;
+      $('#camPreview').classList.add('d-none');
+      $('#camEmpty').classList.remove('d-none');
+      msg('');
+    } else {
+      msg(t('camera_starting'));
+      state.gotFrame = false;
+      await postData('/api/camera/preview', { on: true, fps: 4 });
+      // 首次使用会在设备上弹出相机授权，等待时间要覆盖授权 + 相机启动首帧
+      await waitFrame(45000);
+      state.preview = true;
+      msg(t('camera_previewing'));
+      renderNotice();
+    }
+    updateButtons();
+  } catch (e) {
+    if (!state.preview) {
+      // 启动失败或超时：确保设备端相机已释放，避免一直占用
+      postData('/api/camera/preview', { on: false, fps: 4 }).catch(() => {});
+      $('#camPreview').classList.add('d-none');
+      $('#camEmpty').classList.remove('d-none');
+    }
+    showCameraError(e);
+    updateButtons();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function shoot() {
+  if (state.recording) { msg(t('camera_need_stop_record')); return; }
+  const btn = $('#camShot');
+  btn.disabled = true;
+  msg(t('camera_capturing'));
+  try {
+    const d = await postData('/api/camera/photo', {});
+    // 设备拍照后会保留相机并自动恢复预览，这里保持预览状态即可
+    msg(t('camera_ok'));
+    if (d && d.id) await loadMedia();
+  } catch (e) {
+    showCameraError(e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function toggleRecord() {
+  const btn = $('#camRec');
+  btn.disabled = true;
+  try {
+    if (!state.recording) {
+      await postData('/api/camera/record', { action: 'start' });
+      state.recording = true;
+      state.preview = false;
+      $('#camPreview').classList.add('d-none');
+      $('#camEmpty').classList.remove('d-none');
+      msg(t('camera_recording'));
+    } else {
+      msg(t('loading'));
+      const d = await postData('/api/camera/record', { action: 'stop' });
+      state.recording = false;
+      msg(t('camera_record_ok'));
+      if (d && d.id) await loadMedia();
+    }
+    updateButtons();
+  } catch (e) {
+    showCameraError(e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function tile(it) {
+  const col = document.createElement('div');
+  col.className = 'col-6 col-md-4 col-lg-3 col-xl-2';
+  const box = document.createElement('div');
+  box.className = 'cam-media-tile';
+  box.title = it.name || '';
+  if (it.kind === 'photo') {
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.src = '/api/media/file/' + encodeURIComponent(it.id);
+    img.alt = it.name || '';
+    box.appendChild(img);
+  } else {
+    const badge = document.createElement('span');
+    badge.className = 'badge text-bg-dark cam-badge';
+    badge.textContent = t('gallery_video');
+    const play = document.createElement('span');
+    play.className = 'display-6';
+    play.textContent = '▶';
+    box.append(badge, play);
+  }
+  const time = document.createElement('div');
+  time.className = 'cam-media-time';
+  time.textContent = fmtTime(it.createdAt ? new Date(it.createdAt).getTime() : 0) + ' · ' + fmtSize(it.size);
+  box.appendChild(time);
+
+  const del = document.createElement('button');
+  del.className = 'btn btn-sm btn-outline-danger cam-del';
+  del.type = 'button';
+  del.textContent = '×';
+  del.title = t('camera_delete');
+  del.onclick = e => { e.stopPropagation(); removeMedia(it); };
+  box.appendChild(del);
+
+  box.onclick = () => openMedia('/api/media/file/' + encodeURIComponent(it.id), it.kind === 'video' ? 'video' : 'image', it.name);
+  col.appendChild(box);
+  return col;
+}
+
+async function removeMedia(it) {
+  if (!confirm(t('camera_delete_confirm'))) return;
+  try {
+    await postData('/api/media/delete', { id: it.id });
+    await loadMedia();
+  } catch (e) {
+    msg(friendlyError(e));
+  }
+}
+
+function renderMedia() {
+  const grid = $('#camMediaGrid');
+  if (!grid) return;
+  grid.replaceChildren();
+  $('#camMediaEmpty').classList.toggle('d-none', state.items.length > 0);
+  for (const it of state.items) grid.appendChild(tile(it));
+  $('#camCount').textContent = String(state.items.length);
+}
+
+async function loadMedia() {
+  try {
+    const d = await getData('/api/media', { source: 'camera' });
+    state.items = d.items || [];
+    renderMedia();
+  } catch (e) {
+    state.items = [];
+    renderMedia();
+    msg(friendlyError(e));
+  }
+}
+
+$('#camPreviewBtn').onclick = togglePreview;
+$('#camShot').onclick = shoot;
+$('#camRec').onclick = toggleRecord;
+onLangChange(() => { updateButtons(); renderMedia(); renderNotice(); });
+onDevicesChange(() => renderNotice());
+window.addEventListener('beforeunload', () => { if (state.preview) postData('/api/camera/preview', { on: false }).catch(() => {}); sock.close(); });
+
+await initI18n();
+updateButtons();
+await fetchDevices();
+renderNotice();
+await loadMedia();

@@ -10,7 +10,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * 首次引导：输入法、无障碍、安装应用、定位、遥控方式，顶部 5 段进度条。
+ * 首次引导：无障碍、安装应用、定位、遥控方式，顶部与步骤数一致的进度条。
  * 每步完成后自动打勾、焦点移到“继续”；没设好也可以“继续”跳过，主界面的状态块和提示条会标出受影响的功能。
  * 走完一次后不再自动打开，设置里的“重新引导”可以重新进入。
  */
@@ -82,7 +82,14 @@ class GuideActivity : Activity() {
         super.onPause()
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) = render()
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        for (i in permissions.indices) {
+            if (grantResults.getOrNull(i) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                Diag.log("[权限] ${Perms.labelOf(permissions[i])} 未授权（用户拒绝）")
+            }
+        }
+        render()
+    }
 
     @Deprecated("Activity 的返回键回调")
     override fun onBackPressed() {

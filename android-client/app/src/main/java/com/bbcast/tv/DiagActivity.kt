@@ -1,0 +1,136 @@
+package com.bbcast.tv
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+
+/**
+ * 诊断日志窗口：查看客户端运行日志与遥控指令日志，最新一条排在最上面。
+ * “复制全部”把日志写进系统剪贴板（长文本，手机/电脑上粘贴即可发给别人排查）；
+ * “清空日志”清空内存日志。每秒自动刷新，视图停在顶部时保持看到最新，往上翻看历史就不打扰。
+ * 显示开关由服务端「设备状态」页控制（只隐藏这个按钮和窗口，日志始终记录并上报），首次安装默认显示。
+ * 设置页导航和主界面都能进入。
+ */
+class DiagActivity : Activity() {
+    // 小屏触屏设备上整页等比缩小（Ui.fit）
+    override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
+
+    private lateinit var scroll: ScrollView
+    private lateinit var logView: TextView
+    private lateinit var countView: TextView
+    private val main = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            // 开着窗口时服务端把入口关了：直接关窗，别让用户停在一个被撤掉的页面
+            if (!Diag.visible) {
+                finish()
+                return
+            }
+            refresh()
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Diag.log("[诊断] 打开诊断日志窗口")
+
+        val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B0B0D"))
+            setPadding(dp(24), dp(16), dp(24), dp(16))
+        }
+
+        // 顶部：标题 + 条数
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        top.addView(TextView(this).apply {
+            text = "诊断日志"
+            textSize = 19f
+            setTextColor(Color.parseColor("#F5F5F7"))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        countView = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#8E8E93"))
+        }
+        top.addView(countView)
+        content.addView(top)
+
+        // 操作按钮：复制 / 清空 / 返回
+        val buttons = LinearLayout(this).apply { setPadding(0, dp(10), 0, dp(10)) }
+        fun act(label: String, onClick: () -> Unit) {
+            buttons.addView(Button(this).apply {
+                text = label
+                textSize = 13f
+                setOnClickListener { onClick() }
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(10)
+            })
+        }
+        act("复制全部") { copyAll() }
+        act("清空日志") {
+            Diag.clear()
+            Diag.log("[诊断] 已清空日志")
+            refresh()
+        }
+        act("返回") { finish() }
+        content.addView(buttons)
+
+        logView = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#C7C7CC"))
+            // 触屏设备上可以直接长按选择文本复制，电视端用上面的“复制全部”
+            setTextIsSelectable(true)
+        }
+        scroll = ScrollView(this).apply { addView(logView) }
+        content.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        setContentView(content)
+        refresh()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 服务端隐藏了诊断入口：窗口当场关掉
+        if (!Diag.visible) {
+            finish()
+            return
+        }
+        tick.run()
+    }
+
+    override fun onPause() {
+        main.removeCallbacks(tick)
+        super.onPause()
+    }
+
+    /** 刷新内容：最新在上，停在顶部时保持跟随最新；用户往下翻看历史时不动 */
+    private fun refresh() {
+        val text = Diag.fullText()
+        val atTop = !scroll.canScrollVertically(-1)
+        logView.text = text
+        countView.text = "运行 ${Diag.recent().size} 条 · 指令 ${Diag.keys().size} 条 · 日志始终上报服务端"
+        if (atTop) scroll.post { scroll.fullScroll(View.FOCUS_UP) }
+    }
+
+    private fun copyAll() {
+        val text = Diag.fullText()
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("BB Cast 诊断日志", text))
+        Toast.makeText(this, "已复制 ${text.length} 字符到剪贴板", Toast.LENGTH_SHORT).show()
+    }
+}

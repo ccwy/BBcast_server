@@ -40,14 +40,11 @@ object Checks {
         val pkg: String = ctx.packageName
         val accessibilityCrashed = Setup.accessibilityCrashed(ctx)
         val accessibilityOn = Setup.accessibilityOn(ctx)
-        val imeIsOurs = Setup.imeIsOurs(ctx)
-        val imeEnabled = Setup.imeEnabled(ctx)
         val canInstall = ctx.packageManager.canRequestPackageInstalls()
         val location = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val serverOk = AgentService.startError == null
 
         val accessibilityFix = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-        val imeFix = Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
         val installFix = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$pkg"))
         val remoteFix = SettingsActivity.page(ctx, SettingsActivity.Page.REMOTE)
     }
@@ -69,14 +66,14 @@ object Checks {
             // 推送前要在电视上弹出“是否接收”，靠无障碍浮层
             if (f.accessibilityOn) null else (a11yCrashedNote ?: s(R.string.need_a11y_confirm)) to f.accessibilityFix,
         )
-        val input = listOfNotNull(if (f.imeIsOurs) null else s(R.string.need_ime_default) to f.imeFix)
-        // 方向键、OK：标准模式走输入法（缺了还能退到焦点导航），增强模式走 IP 控制或 ADB；返回、主页都走无障碍。
-        // 只缺一样时部分可用；增强模式连不上时方向键全部失效，算不可用
+        // 远程输入走无障碍节点写文本（ACTION_SET_TEXT），不再要求 BB Cast 是输入法
+        val input = listOfNotNull(if (f.accessibilityOn) null else (a11yCrashedNote ?: s(R.string.need_a11y)) to f.accessibilityFix)
+        // 方向键、OK：标准模式走无障碍（Android 13+ 全局动作、更早的焦点导航），增强模式走 IP 控制或 ADB；返回、主页都走无障碍。
+        // 增强模式连不上时方向键全部失效，算不可用
         val error = Remote.error
         val enhancedDown = Remote.mode() != Remote.Mode.STANDARD && !Remote.connecting && error != null
         val remote = listOfNotNull(
             when {
-                Remote.mode() == Remote.Mode.STANDARD -> if (f.imeIsOurs) null else s(R.string.need_ime_for_dpad) to f.imeFix
                 Remote.connecting -> s(R.string.remote_connecting) to f.remoteFix
                 enhancedDown -> Msg(R.string.remote_down, error).text(ctx) to f.remoteFix
                 else -> null
@@ -103,23 +100,16 @@ object Checks {
         val f = Facts(ctx)
         fun s(id: Int) = ctx.getString(id)
         val accessibilityOn = f.accessibilityOn
-        val imeIsOurs = f.imeIsOurs
         val accessibilityFix = f.accessibilityFix
         fun needsAccessibility(name: Int) =
             if (accessibilityOn) Item(s(name), State.OK) else Item(s(name), State.BAD, s(R.string.chk_needs_a11y), accessibilityFix)
 
         // 正常时也写明每项权限用来做什么（用户问过“定位是干什么的”）
-        val ime = s(R.string.chk_ime)
         val a11y = s(R.string.chk_a11y)
         val install = s(R.string.chk_install)
         val location = s(R.string.chk_location)
         val port = ctx.getString(R.string.chk_port, Net.PORT)
         val permissions = listOf(
-            when {
-                imeIsOurs -> Item(ime, State.OK, s(R.string.chk_ime_ok))
-                f.imeEnabled -> Item(ime, State.WARN, s(R.string.chk_not_default), f.imeFix)
-                else -> Item(ime, State.BAD, s(R.string.chk_not_enabled), f.imeFix)
-            },
             when {
                 accessibilityOn -> Item(a11y, State.OK, s(R.string.chk_a11y_ok))
                 f.accessibilityCrashed -> Item(a11y, State.BAD, s(R.string.chk_a11y_crashed), accessibilityFix)
@@ -154,7 +144,6 @@ object Checks {
             needsAccessibility(R.string.chk_global),
             if (Build.VERSION.SDK_INT < 33) Item(s(R.string.chk_a11y_dpad), State.BAD, s(R.string.chk_needs_a13)) else needsAccessibility(R.string.chk_a11y_dpad),
             needsAccessibility(R.string.chk_focus_nav),
-            if (imeIsOurs) Item(s(R.string.chk_ime_keys), State.OK) else Item(s(R.string.chk_ime_keys), State.BAD, s(R.string.chk_not_default)),
             touch,
             enhanced(ircc, Remote.Mode.IRCC, Item(ircc, State.INFO, s(if (Remote.sony) R.string.chk_unused else R.string.chk_sony_only))),
             enhanced("ADB", Remote.Mode.ADB, Item("ADB", State.INFO, s(if (adbOn) R.string.chk_adb_on_unused else R.string.chk_adb_off))),
@@ -260,7 +249,7 @@ object Checks {
             .put("version", info.versionName).put("versionCode", info.longVersionCode)
             .put("remoteMode", Remote.mode().name).put("remoteConnecting", Remote.connecting)
             .put("remoteError", Remote.error?.let { Lang.log(it) } ?: "")
-            .put("imeDefault", f.imeIsOurs).put("imeEnabled", f.imeEnabled).put("accessibility", f.accessibilityOn)
+            .put("accessibility", f.accessibilityOn)
             .put("canInstall", f.canInstall).put("location", f.location)
             .put("authorizedDevices", Auth.devices().size).put("connectedPages", Clients.count)
             .put("guided", !GuideActivity.needed(ctx))

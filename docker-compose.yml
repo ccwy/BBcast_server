@@ -1,0 +1,23 @@
+# BBcast 服务端 · 群晖(Container Manager/Synology) 部署
+# 镜像标签统一 latest；容器内监听 23676（明文回源），由群晖反向代理(你的域名+证书+另一端口)转发到 http://<NAS_IP>:23676。
+#
+# 用法：
+#   1) docker load < bbcast-server-latest-linux-amd64.docker.tar.gz   （x86 群晖用 amd64，ARM 群晖用 arm64）
+#   2) Container Manager → 项目 → 新建，选择本 docker-compose.yml
+#   3)【必须】把证书与私钥放进 ./data：server.crt（或 server.cer）+ server.key，两者必须配对。
+#      服务端只读取这两个文件，不会自动生成；缺失、无法解析或与私钥不配对时直接拒绝启动并打印原因（docker logs 可见）。
+#      容器内以 bbcast(UID 100) 运行，文件需可读：chown -R 100:101 ./data && chmod 640 ./data/server.key
+#      GitHub 变量 SERVER_PUBKEY 填「这张 server.crt 的下载地址」，客户端构建时会下载并内置做公钥校验。
+services:
+  bbcast:
+    image: bbcast-server:latest
+    # 本机从源码构建时可用：build: .
+    container_name: bbcast
+    network_mode: bridge
+    ports:
+      - "23676:23676"            # 宿主机同一端口；反代转发到这里
+    volumes:
+      - ./data:/data             # 持久化（群晖可改为 /volume1/docker/bbcast/data）
+    environment:
+      - TZ=Asia/Shanghai
+    restart: unless-stopped

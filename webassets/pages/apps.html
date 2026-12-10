@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<!-- @include partials/nav.html -->
+
+<div class="container-fluid py-3">
+  <section id="tab-apps">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <input id="appsSearch" class="form-control form-control-sm" style="max-width:260px" data-i18n-ph="apps_search" placeholder="搜索应用名或包名">
+      <label class="small text-secondary" data-i18n="limit_label">数量</label>
+      <select id="appsLimit" class="form-select form-select-sm w-auto">
+        <option value="100">100</option>
+        <option value="200" selected>200</option>
+        <option value="500">500</option>
+      </select>
+      <button id="appsRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+      <span id="appsMsg" class="small text-danger"></span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle">
+        <thead><tr>
+          <th data-i18n="apps_name">应用</th>
+          <th data-i18n="apps_package">包名</th>
+          <th style="width:110px" data-i18n="apps_version">版本</th>
+          <th style="width:90px" data-i18n="apps_type">类型</th>
+          <th style="width:100px" class="text-end" data-i18n="col_actions">操作</th>
+        </tr></thead>
+        <tbody id="appsTbody"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/apps.js"></script>
+</body>
+</html>

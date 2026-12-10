@@ -1,0 +1,180 @@
+:root { color-scheme: dark; }
+body { background: #0d0d0f; }
+.navbar-brand { letter-spacing: .2px; }
+
+/* 导航面包屑 */
+.bb-crumb a { text-decoration: none; }
+.bb-crumb a:hover { text-decoration: underline; }
+
+/* 实时画面舞台 */
+.live-stage {
+  position: relative;
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: 12px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.live-stage img,
+.live-stage canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  touch-action: none;
+}
+.live-stage canvas { cursor: crosshair; }
+.live-placeholder {
+  color: #8e8e93;
+  font-size: 15px;
+  text-align: center;
+  padding: 24px;
+}
+/* 点按涟漪反馈 */
+.ripple {
+  position: absolute;
+  width: 22px; height: 22px; margin: -11px 0 0 -11px;
+  border-radius: 50%;
+  border: 2px solid rgba(41,151,255,.9);
+  background: rgba(41,151,255,.22);
+  pointer-events: none;
+  animation: bbripple .42s ease-out forwards;
+}
+@keyframes bbripple { from { transform: scale(.4); opacity: .9; } to { transform: scale(2.2); opacity: 0; } }
+
+/* 上传拖拽区 */
+.upload-drop {
+  border: 2px dashed #3a3a3c;
+  border-radius: 12px;
+  padding: 36px 16px;
+  background: rgba(41,151,255,.05);
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.upload-drop.dragover { border-color: #2997ff; background: rgba(41,151,255,.14); }
+
+.push-row { display: flex; align-items: center; gap: 12px; }
+.push-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.push-row .bar { height: 4px; border-radius: 4px; background: rgba(255,255,255,.12); overflow: hidden; margin-top: 4px; }
+.push-row .bar > i { display: block; height: 100%; width: 0; background: #2997ff; }
+
+.fp { word-break: break-all; }
+
+/* 未用 Bootstrap 的列表项样式微调 */
+.list-group-item { background: #17171a; }
+
+/* 定位地图 */
+.map-box { height: 480px; width: 100%; border-radius: 10px; overflow: hidden; background: #0e0e12; }
+.leaflet-container { background: #0e0e12; }
+#navBtns .btn { min-width: 40px; }
+
+/* 实时画面底部控制行：跟随播放区域宽度并整体居中 */
+.live-ctrl-row { max-width: 1280px; margin: 12px auto 0; }
+
+/* 远程填字面板：与实时画面同宽居中；hidden 必须真正隐藏 */
+#inputPanel { max-width: 1280px; margin: 8px auto 0; display: flex; flex-direction: column; gap: .5rem; }
+#inputPanel[hidden] { display: none; }
+
+/* WebRTC 视频接收 */
+.live-video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+
+/* 传输通道状态浮层：显示当前视频走 RTC 直连还是 WS 中继 */
+.live-transport-bar {
+  position: absolute; top: 10px; left: 10px; z-index: 5;
+  display: flex; align-items: center; gap: 8px;
+  max-width: calc(100% - 20px); pointer-events: none;
+}
+.live-transport-bar .badge { font-size: 12px; }
+.live-transport-detail {
+  color: #e6e6ea; font-size: 12px; background: rgba(0,0,0,.5);
+  padding: 2px 8px; border-radius: 8px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; max-width: 62vw;
+}
+
+/* ===== 实时画面三栏布局：左 状态+诊断 / 中 画面 / 右 权限+操作 ===== */
+.live-grid { display: grid; grid-template-columns: 280px minmax(0,1fr) 380px; gap: 12px; align-items: start; }
+.live-grid .live-stage { max-width: none; margin: 0; width: 100%; }
+.live-side { background: #121216; border: 1px solid #232329; border-radius: 12px; padding: 10px; max-height: 74vh; overflow: auto; }
+.live-panel-title { font-size: 12px; color: #8e8e93; margin: 8px 2px 6px; letter-spacing: .5px; }
+.live-statusbar { display: flex; flex-direction: column; gap: 6px; padding: 4px 2px 8px; border-bottom: 1px solid #232329; }
+.lsb-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #d6d6db; flex-wrap: wrap; }
+.lsb-k { color: #8e8e93; min-width: 64px; }
+.lsb-v { font-weight: 600; color: #2997ff; font-variant-numeric: tabular-nums; }
+.lsb-u { color: #8e8e93; font-size: 12px; }
+.live-left .live-transport-detail { max-width: 100%; white-space: normal; word-break: break-all; }
+.live-placeholder-mini { color: #8e8e93; font-size: 12px; }
+.live-diaglog { height: 42vh; overflow: auto; background: #0a0a0c; border-radius: 8px; padding: 8px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.5; color: #b8f5c8; white-space: pre-wrap; word-break: break-all; }
+.live-permlist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; }
+.perm-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; padding: 4px 2px; border-bottom: 1px solid #1c1c22; }
+.perm-name { color: #d6d6db; }
+.live-ops { display: flex; flex-wrap: wrap; gap: 6px; }
+.live-ops-result { margin-top: 8px; font-size: 12px; color: #d6d6db; max-height: 30vh; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+.ops-items { list-style: none; padding: 0; margin: 6px 0 0; font-size: 12px; }
+.ops-items li { padding: 3px 0; border-bottom: 1px solid #1c1c22; color: #c9c9cf; }
+.ops-photo { max-width: 100%; border-radius: 8px; margin-top: 6px; }
+@media (max-width: 1200px) { .live-grid { grid-template-columns: 1fr; } .live-diaglog { height: 22vh; } }
+
+/* 权限状态行：名称：已授权/未授权（绿色=已授权，红色=未授权） */
+.perm-line { font-size: 12px; padding: 4px 2px; border-bottom: 1px solid #1c1c22; font-weight: 500; }
+
+/* 设备音量滑块 */
+.bb-vol { width: 120px; accent-color: #2997ff; vertical-align: middle; }
+.bb-vol:disabled { opacity: .45; }
+
+/* 文件路径面包屑：每级可点击跳转 */
+.files-crumb { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 100%; }
+.files-crumb .files-crumb-link { text-decoration: none; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.files-crumb .files-crumb-link:disabled { opacity: 1; }
+.files-crumb .crumb-sep { color: #6c757d; margin: 0 2px; }
+
+/* 设备状态面板（实时画面右侧，客户端权限上方） */
+.live-devlist { display: grid; grid-template-columns: 1fr; gap: 2px; margin-bottom: 8px; }
+.dev-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 4px 2px; border-bottom: 1px solid #1c1c22; }
+.dev-k { color: #8e8e93; flex: 0 0 auto; }
+.dev-v { color: #d6d6db; text-align: right; word-break: break-all; font-variant-numeric: tabular-nums; }
+/* 设备状态里的开关行（开机自启）：与其它行同高、同分隔线 */
+.dev-switch .dev-k { display: flex; align-items: center; }
+.dev-switch-ctl { margin: 0; min-height: 0; display: flex; align-items: center; padding-left: 2.5em; }
+.dev-switch-ctl .form-check-input { margin: 0; cursor: pointer; }
+.dev-switch-ctl .form-check-input:disabled { cursor: default; opacity: .6; }
+
+/* 画面与其下方输入框/操作按钮/说明同宽对齐：都在中列 .live-center 内 */
+.live-center { min-width: 0; display: flex; flex-direction: column; }
+.live-center .live-stage { width: 100%; max-width: none; margin: 0; }
+.live-center #inputPanel { max-width: none; margin: 8px 0 0; }
+.live-center .live-ctrl-row { max-width: none; margin: 12px auto 0; }
+
+/* ===== 通用媒体查看器（相册 / 相机 / 文件管理共用） ===== */
+.bb-media-overlay{position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:2000;display:flex;align-items:center;justify-content:center;padding:16px}
+.bb-media-box{max-width:96vw;max-height:92vh;display:flex;flex-direction:column;background:#111114;border:1px solid #2a2a31;border-radius:12px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+.bb-media-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 12px;border-bottom:1px solid #232329;color:#d6d6db;font-size:14px}
+.bb-media-body{overflow:auto;display:flex;align-items:center;justify-content:center;background:#000}
+.bb-media-body img,.bb-media-body video{max-width:92vw;max-height:82vh;display:block}
+
+/* ===== 相机页 ===== */
+.cam-preview{width:100%;max-height:60vh;object-fit:contain;background:#000;border-radius:12px;border:1px solid #232329}
+.cam-media-tile{position:relative;border-radius:10px;overflow:hidden;background:#0c0c0f;border:1px solid #232329;height:150px;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.cam-media-tile img,.cam-media-tile video{width:100%;height:100%;object-fit:cover}
+.cam-media-tile .cam-badge{position:absolute;left:8px;top:8px}
+.cam-media-tile .cam-del{position:absolute;right:6px;top:6px}
+.cam-media-time{position:absolute;left:0;right:0;bottom:0;padding:2px 8px;font-size:11px;color:#e6e6ea;background:linear-gradient(transparent,rgba(0,0,0,.75))}
+
+/* ===== 通用表单模态框（文件上传 / 发送短信） ===== */
+.bb-modal-mask{position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:2100;display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 16px}
+.bb-modal{width:100%;max-width:460px;background:#17171b;border:1px solid #2a2a31;border-radius:12px;overflow:hidden}
+.bb-modal-head{padding:12px 16px;border-bottom:1px solid #232329;font-weight:600}
+.bb-modal-body{padding:16px;display:flex;flex-direction:column;gap:12px}
+.bb-modal-foot{padding:12px 16px;border-top:1px solid #232329;display:flex;justify-content:flex-end;gap:8px}
+
+/* ===== 表格操作列：按钮并排不换行，长文本省略 ===== */
+.act-btns{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap;vertical-align:middle}
+td.cell-ellipsis{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+@media (max-width: 576px){
+  span.cell-ellipsis{max-width:42vw}
+}
+.cam-media-tile .cam-acts{position:absolute;right:6px;bottom:6px;display:flex;gap:4px;z-index:2}

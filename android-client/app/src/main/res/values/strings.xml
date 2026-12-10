@@ -23,7 +23,6 @@
     <string name="key_no_input_connection">No input connection</string>
     <string name="key_send_failed">Send failed (input connection is no longer valid)</string>
     <string name="a11y_off">Accessibility service is off</string>
-    <string name="ime_not_current">BB Cast isn\'t the current input method</string>
     <string name="key_no_system_api">%1$s can\'t use the system API</string>
     <string name="adb_debug_off">USB debugging is off</string>
     <string name="adb_exit_code">Exit code %1$d: %2$s</string>
@@ -38,16 +37,10 @@
     <string name="feat_ok">Available</string>
     <string name="need_install">Requires \"Install unknown apps\" permission</string>
     <string name="need_a11y_confirm">Needs accessibility (receive prompt)</string>
-    <string name="need_ime_default">Set BB Cast as the default input method</string>
-    <string name="need_ime_for_dpad">D-pad needs BB Cast as input method</string>
     <string name="need_a11y_back_home">Back and Home require accessibility</string>
     <string name="need_a11y">Requires accessibility</string>
     <string name="need_android11">Requires Android 11+</string>
     <string name="chk_needs_a11y">Needs accessibility</string>
-    <string name="chk_ime">Input method</string>
-    <string name="chk_ime_ok">Remote input, D-pad</string>
-    <string name="chk_not_default">Not set as default</string>
-    <string name="chk_not_enabled">Not enabled</string>
     <string name="chk_a11y">Accessibility</string>
     <string name="chk_a11y_ok">Prompts, Back, shots</string>
     <string name="chk_not_on">Not on</string>
@@ -66,7 +59,6 @@
     <string name="chk_a11y_dpad">Accessibility D-pad</string>
     <string name="chk_needs_a13">Requires Android 13</string>
     <string name="chk_focus_nav">Focus navigation</string>
-    <string name="chk_ime_keys">Input method keys</string>
     <string name="chk_unused">Unused</string>
     <string name="chk_sony_only">Sony only</string>
     <string name="chk_adb_on_unused">Debugging on · Unused</string>
@@ -92,7 +84,9 @@
     <string name="enter_send">Send</string>
     <string name="enter_previous">Previous</string>
     <string name="enter_done">Done</string>
-    <string name="no_input_field">No input field open on the TV yet</string>
+    <string name="no_input_field">No editable input field found; tap the field on the TV first</string>
+    <string name="no_input_field_diag">No editable input field found (%1$s); tap the field on the TV first</string>
+    <string name="input_write_denied">This field rejects remote input (%1$s); type passwords/secure fields on the TV</string>
     <string name="cleared">Cleared</string>
     <string name="enter_action_done">Input field action executed</string>
     <string name="enter_sent">Enter sent</string>
@@ -121,6 +115,9 @@
     <string name="push_storage_full">Not enough storage</string>
     <string name="push_not_apk">Not a valid install package</string>
     <string name="push_install_failed">Install failed: %1$s</string>
+    <string name="push_silent_installing">Silent install in progress…</string>
+    <string name="push_silent_failed">Silent install failed: %1$s (requires root or system install permission)</string>
+    <string name="push_silent_fallback">Silent install unavailable (%1$s); falling back to installer dialog</string>
     <string name="push_waiting_install_queue">Queued for install</string>
     <string name="push_waiting_confirm">Waiting for install confirmation</string>
     <string name="push_not_waiting">This entry isn\'t waiting to install</string>
@@ -201,7 +198,6 @@
     <string name="stat_no_clients">No devices yet</string>
     <string name="stat_clients">%1$d device(s) connected</string>
     <string name="stat_scan_left">Scan the QR code</string>
-    <string name="pill_ime">Remote input paused: default input method isn\'t BB Cast</string>
     <string name="pill_a11y">Accessibility service is off: push confirmations, screenshots, Back and Home are paused</string>
     <string name="btn_open">Open</string>
     <string name="btn_install">Install</string>
@@ -227,7 +223,7 @@
     <string name="rm_help_adb">Turn on debugging: Settings › About › tap \"Build number\" 7 times to unlock Developer options, then turn on \"USB debugging\" in Developer options. The first time you connect, the TV will ask \"Allow USB debugging?\" — check \"Always allow\" and tap \"Allow\"</string>
     <string name="rm_ircc_settings">IP control settings</string>
     <string name="rm_dev_options">Open developer options</string>
-    <string name="rm_st_standard">Standard mode · D-pad and OK are sent through the BB Cast input method</string>
+    <string name="rm_st_standard">Standard mode · D-pad and OK are sent through accessibility</string>
     <string name="rm_st_connecting">%1$s · Connecting…</string>
     <string name="rm_st_failed">%1$s can\'t connect: %2$s · Won\'t switch back to Standard automatically</string>
     <string name="rm_st_connected">%1$s · Connected · %2$d ms</string>
@@ -237,9 +233,9 @@
     <string name="st_connecting">Connecting</string>
     <string name="st_cannot_connect">Can\'t connect</string>
     <string name="st_connected">Connected</string>
-    <string name="set_ime_not_ours">Not BB Cast</string>
     <string name="set_devices">Authorized devices</string>
     <string name="set_check">Self-check &amp; diagnostics</string>
+    <string name="diag_logs">Diagnostic logs</string>
     <string name="set_reguide">Restart setup guide</string>
     <string name="ircc_title">Turn on Sony IP control</string>
     <string name="ircc_sub">No need to turn on \"Remote start\": BB Cast doesn\'t use it, and leaving it off saves standby power</string>
@@ -264,15 +260,6 @@
     <string name="adb_failed">Failed: %1$s</string>
     <string name="adb_result">ADB %1$s: %2$s</string>
     <string name="adb_done">Done</string>
-    <string name="g_ime_title">Set BB Cast as the default input method</string>
-    <string name="g_ime_note">Remote input, Pinyin on the TV keyboard, and the D-pad in standard mode all depend on it. Once set, use the globe key on the BB Cast keyboard to switch to the system keyboard\'s voice input</string>
-    <string name="g_done_set">Set</string>
-    <string name="g_ime_enabled_not_default">Enabled, not yet set as default (currently %1$s)</string>
-    <string name="g_ime_not_enabled">Not enabled yet (currently %1$s)</string>
-    <string name="g_open_kb_settings">Open keyboard settings</string>
-    <string name="g_pick_ime">Choose input method</string>
-    <string name="g_adb_set">Set with ADB in one step</string>
-    <string name="g_adb_set_what">Set input method</string>
     <string name="g_a11y_title">Turn on BB Cast accessibility service</string>
     <string name="g_a11y_note">It\'s needed for the push confirmation on the TV, Back and Home in remote control, and screenshots. Don\'t force stop BB Cast in system settings or add it to a cleanup list — the system will turn it off</string>
     <string name="g_on">On</string>
@@ -316,7 +303,6 @@
     <string name="chk_recheck">Recheck</string>
     <string name="chk_details">Details</string>
     <string name="label_a11y">BB Cast Remote</string>
-    <string name="label_ime">BB Cast Keyboard</string>
     <string name="btn_regen_qr">Regenerate QR code</string>
     <string name="set_about">About</string>
     <string name="about_version">Version %1$s</string>

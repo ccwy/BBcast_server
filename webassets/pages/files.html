@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<!-- @include partials/nav.html -->
+
+<div class="container-fluid py-3">
+  <section id="tab-files">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <button id="filesUp" class="btn btn-sm btn-outline-secondary" data-i18n="files_up">上一级</button>
+      <nav id="filesCrumb" class="files-crumb small" aria-label="path"></nav>
+      <button id="filesRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+      <button id="filesUpload" class="btn btn-sm btn-primary" data-i18n="files_upload">上传文件</button>
+      <button id="filesGrant" class="btn btn-sm btn-outline-warning" hidden data-i18n="files_grant">去设备开启权限</button>
+      <span id="filesMsg" class="small text-danger"></span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle">
+        <thead><tr>
+          <th data-i18n="files_name">名称</th>
+          <th style="width:100px" data-i18n="files_size">大小</th>
+          <th style="width:110px" data-i18n="files_type">类型</th>
+          <th style="width:110px" class="text-end" data-i18n="col_actions">操作</th>
+        </tr></thead>
+        <tbody id="filesTbody"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/files.js"></script>
+</body>
+</html>

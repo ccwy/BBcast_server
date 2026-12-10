@@ -1,5 +1,15 @@
 # syntax=docker/dockerfile:1
-# BBcast 中心服务端镜像（多阶段、纯静态、非 root）。
+# BBcast 中心服务端镜像（多阶段、纯静态、非 root）。可用于群晖/群晖 Container Manager。
+#
+# 端口：容器内服务端监听 23676（-tls false 明文回源），由你自己的反向代理（另一端口）转发到 host:23676。
+# 数据持久化（挂载 /data 卷即可整体持久化）：
+#   - SQLite 数据库：/data/bbcast.db（+ -wal/-shm）—— 仅存必要基础数据（用户、设备指纹/登录时间、入网码）
+#   - 制品(APK)：/data/artifacts/   - 媒体：/data/media/
+#   - 应用层身份证书/私钥：/data/server.crt（或 server.cer）+ /data/server.key —— 必须由使用者放入且两者配对，
+#     服务端不再生成、也不会覆盖；缺失或不配对时拒绝启动并在日志里说明原因
+#   - 审计：/data/audit.jsonl
+#
+# SQLite 采用纯 Go 驱动 modernc.org/sqlite，无需 CGO/gcc，仍可用 CGO_ENABLED=0 静态编译。
 # 支持交叉构建：buildx --platform linux/amd64 / linux/arm64
 
 # ---------- 构建阶段 ----------
@@ -7,27 +17,23 @@ FROM --platform=$BUILDPLATFORM golang:1.22 AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
-# 先拉依赖，利用缓存
 COPY go.mod go.sum ./
 RUN go env -w GOPROXY=https://proxy.golang.org,direct && go mod download
 COPY . .
-# 纯 Go 静态编译（CGO 关闭）
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w" -o /out/bbcast-server ./cmd/bbcast-server
 
 # ---------- 运行阶段 ----------
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates \
+RUN apk add --no-cache ca-certificates tzdata \
  && addgroup -S bbcast && adduser -S -G bbcast bbcast \
  && mkdir -p /data && chown bbcast:bbcast /data
 WORKDIR /app
 COPY --from=build /out/bbcast-server /app/bbcast-server
 COPY webassets /app/webassets
 USER bbcast
-# 数据目录（CA、JSON 存储、制品仓库）建议挂卷持久化
 VOLUME ["/data"]
-EXPOSE 8443
+EXPOSE 23676
 ENTRYPOINT ["/app/bbcast-server"]
-# 单端口 :8443 同时提供网页控制台(HTTPS)与设备Agent(WSS)。数据落 /data，静态资源在 /app/webassets。
-# 放在反向代理/沙箱预览后面时，可改用 -addr 0.0.0.0:PORT -tls false 走明文回源。
-CMD ["-data","/data","-webassets","/app/webassets","-addr","0.0.0.0:8443","-tls","true"]
+# 内部端口固定 23676、明文(-tls false)：由你的反向代理(另一个端口+你的域名证书)转发到 host:23676。
+CMD ["-data","/data","-webassets","/app/webassets","-addr",":23676","-tls","false"]

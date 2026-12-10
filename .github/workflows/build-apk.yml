@@ -1,9 +1,9 @@
 name: build-apk
 
-# 触发：push 到 feat/remote-touch 分支即出包；也可手动 workflow_dispatch 覆盖 domain/pubkey。
+# 触发：push 到 feat/remote-touch / feat/device-status / perf/live-capture-cpu 分支即出包；也可手动 workflow_dispatch 覆盖 domain/pubkey。
 on:
   push:
-    branches: [ feat/remote-touch ]
+    branches: [ feat/remote-touch, feat/remote-text-input, feat/live-panels-perms, feat/device-status, perf/live-capture-cpu, feat/web-modular-pages, feat/media-modules, feat/media-enhance, feat/media-enhance-min6-keepalive, feat/sqlite-storage, feat/single-cert ]
   workflow_dispatch:
     inputs:
       server_domain:
@@ -11,7 +11,7 @@ on:
         required: false
         default: ''
       server_pubkey:
-        description: 'SERVER_PUBKEY base64（留空用内嵌默认）'
+        description: 'SERVER_PUBKEY 证书下载地址(URL)，构建时下载并打包进客户端'
         required: false
         default: ''
 
@@ -19,8 +19,8 @@ permissions:
   contents: read
 
 env:
-  SERVER_DOMAIN: "${{ github.event.inputs.server_domain || 'https://222ghoqa-18080.devbridge-s2.hwtunnel.com' }}"
-  SERVER_PUBKEY: "${{ github.event.inputs.server_pubkey || 'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJuakNDQVVTZ0F3SUJBZ0lRZHFOeVArQXNiSnpJWXRrUFlsa1kyVEFLQmdncWhrak9QUVFEQWpBdk1SQXcKRGdZRFZRUUtFd2RDUWlCRFlYTjBNUnN3R1FZRFZRUURFeEpDUWlCRFlYTjBJRU5sYm5SeVlXd2dRMEV3SGhjTgpNall4TWpBM01EazBOVEEzV2hjTk16WXhNakEzTVRBME5UQTNXakF2TVJBd0RnWURWUVFLRXdkQ1FpQkRZWE4wCk1Sc3dHUVlEVlFRREV4SkNRaUJEWVhOMElFTmxiblJ5WVd3Z1EwRXdXVEFUQmdjcWhrak9QUUlCQmdncWhrak8KUFFNQkJ3TkNBQVJ4OWpldktQYmZXRzRtNUdsbThtTDM3cUJLUU5OZlhBejVXc2ZYVEtuaVo4MHJ1djBzWUp5YQpPWFd4Nm9meERvbjY4MzlwYVlmN0lheXhKOHpMWnVOTG8wSXdRREFPQmdOVkhROEJBZjhFQkFNQ0FZWXdEd1lEClZSMFRBUUgvQkFVd0F3RUIvekFkQmdOVkhRNEVGZ1FVaVEzSkNheUVZUjlqc3VSOTZzb25kQVJrQjVRd0NnWUkKS29aSXpqMEVBd0lEU0FBd1JRSWhBTUNxYTNLYldKS240VVdQOTcwYWQzWkNqWThPU0xMbThLZTE5bExsUGdINwpBaUJRNGNOS3BLakhNT2NmeXFrQmN6NktsWWdaSVJEYm5yZlFLZE5MVEloVEx3PT0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=' }}"
+  SERVER_DOMAIN: "${{ github.event.inputs.server_domain || vars.SERVER_DOMAIN }}"
+  SERVER_PUBKEY: "${{ github.event.inputs.server_pubkey || vars.SERVER_PUBKEY }}"
 
 jobs:
   android:
@@ -46,14 +46,20 @@ jobs:
           "$SDKM" "platform-tools" "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1" 2>&1 | tail -20
           echo "sdk.dir=$SDK" > local.properties
       - uses: gradle/actions/setup-gradle@v3
-      - name: Build APKs with injected domain + pubkey
+      - name: Download cert (from SERVER_PUBKEY URL) + Build APKs
         run: |
           set -e
+          # 1) SERVER_PUBKEY 现在是「证书下载地址」：下载证书并打包进 assets，供客户端做公钥校验
+          if [ -z "$SERVER_PUBKEY" ]; then echo "SERVER_PUBKEY(证书下载地址)为空，请在仓库变量设置证书下载 URL"; exit 1; fi
+          mkdir -p app/src/main/assets
+          echo "下载证书: $SERVER_PUBKEY"
+          curl -fsSL --retry 3 --max-time 60 "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
+          echo "证书大小: $(wc -c < app/src/main/assets/server_pubkey.crt) 字节"
+          # 2) 构建（仅注入域名；证书已作为 asset 打包，不再作为 base64 注入）
           chmod +x ./gradlew
-          echo "注入域名: ${SERVER_DOMAIN:-<空>}  公钥: $( [ -n "$SERVER_PUBKEY" ] && echo 已配置 || echo '<空>')"
+          echo "注入域名: ${SERVER_DOMAIN:-<空>}"
           ./gradlew --no-daemon assembleDebug \
-            -Pbbcast.serverDomain="$SERVER_DOMAIN" \
-            -Pbbcast.serverPubKey="$SERVER_PUBKEY" --stacktrace
+            -Pbbcast.serverDomain="$SERVER_DOMAIN" --stacktrace
           mkdir -p out
           find app/build/outputs/apk -name '*.apk' -exec cp {} out/ \;
           echo "产物："; ls -lh out/

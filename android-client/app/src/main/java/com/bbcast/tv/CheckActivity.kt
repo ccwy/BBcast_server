@@ -61,6 +61,7 @@ class CheckActivity : Activity() {
 
     private fun render() {
         val featureList = Checks.features(this)
+        logFeatureChanges(featureList)
         val groups = Checks.run(this)
         val ok = featureList.count { it.state == Checks.State.OK }
         summary.text = if (ok == featureList.size) getString(R.string.stat_all_ok) else getString(R.string.chk_summary, ok, featureList.size)
@@ -83,6 +84,21 @@ class CheckActivity : Activity() {
         if (focusedTag != null) {
             // 原来选中的块可能已经消失（问题刚被修好），找不到就回到“重新检测”。类型写 View?：找不到时返回 null
             (features.findViewWithTag<View?>(focusedTag) ?: cards.findViewWithTag<View?>(focusedTag) ?: findViewById(R.id.recheck)).requestFocus()
+        }
+    }
+
+    /** 自检页可见期间记录功能可用性变化，便于在网页诊断日志里看到权限修复后的结果 */
+    private val lastFeatureStates = HashMap<String, Checks.State>()
+
+    private fun logFeatureChanges(list: List<Checks.Feature>) {
+        for (f in list) {
+            val old = lastFeatureStates[f.id]
+            // 只记录“可用/不可用”的翻转，避免连接中之类的中途状态反复刷屏
+            if (old != null && (old == Checks.State.OK) != (f.state == Checks.State.OK)) {
+                val now = if (f.state == Checks.State.OK) "可用" else "不可用（${f.note}）"
+                Diag.log("[自检] ${f.name} $now")
+            }
+            lastFeatureStates[f.id] = f.state
         }
     }
 
@@ -134,6 +150,7 @@ class CheckActivity : Activity() {
     }
 
     private fun openSettings(intent: android.content.Intent) {
+        Diag.log("[自检] 打开设置：${intent.action}")
         try {
             startActivity(intent)
         } catch (e: ActivityNotFoundException) {

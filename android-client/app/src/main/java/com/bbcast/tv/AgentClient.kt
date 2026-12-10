@@ -7,6 +7,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
@@ -36,7 +37,11 @@ class AgentClient(
         fun onOpen()
         fun onCommand(op: String, args: JSONObject, reqId: String)
         fun onMouse(op: String, dx: Int, dy: Int)
-        fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String)
+        fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean)
+        fun onRtc(data: JSONObject)
+
+        /** 服务端下发的设备配置（诊断日志开关等），服务端为准 */
+        fun onConfig(diag: Boolean)
         fun onClosed(reason: String)
     }
 
@@ -75,7 +80,8 @@ class AgentClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 connected = false
-                listener.onClosed(t.message ?: "failure")
+                val code = response?.code
+                listener.onClosed((t.message ?: "failure") + (if (code != null) "（HTTP $code）" else ""))
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -99,11 +105,26 @@ class AgentClient(
                 ws?.send(hello.toString())
             }
             "welcome" -> {
+                val signB64 = o.optString("sign", "")
+                val nonceBytes = Base64.decode(clientNonce, Base64.NO_WRAP)
+                if (!Tls.verifyServerNonce(ctx, nonceBytes, signB64)) {
+                    Diag.log("服务端身份校验失败：内置公钥无法验证服务端签名，拒绝连接（疑似中间人或证书已更换）")
+                    connected = false
+                    listener.onClosed("服务端身份校验失败（证书/私钥可能已更换，请安装最新客户端）")
+                    ws?.close(4003, "server auth failed")
+                    ws = null
+                    return
+                }
                 connected = true
-                Diag.log("服务端验证通过（welcome）")
+                Diag.log("应用层身份校验通过（服务端私钥签名验证成功）")
                 listener.onOpen()
             }
             "ping" -> sendHeartbeat()
+            "cfg" -> {
+                val data = o.optJSONObject("data") ?: JSONObject()
+                if (data.has("diag")) listener.onConfig(data.optBoolean("diag", true))
+            }
+            "rtc" -> listener.onRtc(o.optJSONObject("data") ?: JSONObject())
             "cmd" -> listener.onCommand(
                 o.optString("op"),
                 o.optJSONObject("args") ?: JSONObject(),
@@ -121,6 +142,7 @@ class AgentClient(
                 o.optLong("size"),
                 o.optString("name"),
                 o.optString("pushId", ""),
+                o.optBoolean("silent", false),
             )
         }
     }
@@ -149,9 +171,14 @@ class AgentClient(
     }
 
     /** 视频方案：发送一帧 H.264（Base64, Annex-B），key=是否关键帧 */
-    fun sendScreenFrameVideo(h264Base64: String, key: Boolean) {
-        val data = JSONObject().put("h264", h264Base64).put("key", key)
-        ws?.send(JSONObject().put("t", "screen_frame").put("data", data).toString())
+    /** 视频方案：发送一帧 H.264（二进制帧，省去 base64 + JSON 包装，约省 33% 体积与两端编解码 CPU）。
+     *  帧格式：[0]=kind(1=视频), [1]=flags(bit0=关键帧), [2..]=Annex-B H.264 裸字节。 */
+    fun sendScreenFrameVideo(frame: ByteArray, key: Boolean) {
+        val out = ByteArray(frame.size + 2)
+        out[0] = 1
+        out[1] = if (key) 1 else 0
+        System.arraycopy(frame, 0, out, 2, frame.size)
+        ws?.send(out.toByteString())
     }
 
     /** 视频方案：编码配置（codec 字符串 + SPS/PPS 的 Base64） */
@@ -165,6 +192,24 @@ class AgentClient(
         val data = JSONObject().put("pcm", pcmBase64).put("sr", sampleRate)
         ws?.send(JSONObject().put("t", "audio").put("data", data).toString())
     }
+
+    /** 定位上报：lat/lng/精度/来源 */
+    fun sendLocation(lat: Double, lng: Double, accuracy: Double, provider: String) {
+        val data = JSONObject().put("lat", lat).put("lng", lng).put("accuracy", accuracy).put("provider", provider)
+        ws?.send(JSONObject().put("t", "location").put("data", data).toString())
+    }
+
+    fun sendRtc(data: JSONObject) { ws?.send(JSONObject().put("t","rtc").put("data",data).toString()) }
+
+    /** 相机预览帧（JPEG Base64），服务端原样转发给正在看相机页的浏览器 */
+    fun sendCameraFrame(jpegBase64: String) {
+        val data = JSONObject().put("jpegBase64", jpegBase64)
+        ws?.send(JSONObject().put("t", "camera_frame").put("data", data).toString())
+    }
+
+    /** 设备媒体直传需要的服务端地址与设备 ID */
+    fun serverBaseUrl(): String = baseUrlProvider().trimEnd('/')
+    fun deviceId(): String = deviceIdProvider()
 
     fun sign(bytes: ByteArray): ByteArray {
         val signer = Ed25519Signer()

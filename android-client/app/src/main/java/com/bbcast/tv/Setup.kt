@@ -13,7 +13,6 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.accessibility.AccessibilityManager
-import android.view.inputmethod.InputMethodManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -21,9 +20,9 @@ import android.widget.Toast
 import kotlin.concurrent.thread
 
 /**
- * 首次引导的前四步：默认输入法、无障碍、安装应用、定位。设置页的“输入法”就是第一步。
+ * 首次引导的前三步：无障碍、安装应用、定位（远程输入不再依赖电视输入法，走无障碍写文本）。
  * 每步：做什么用、现在的状态、去设置的按钮；这台电视没有对应设置页时，显示电脑上执行的 ADB 命令。
- * 本机调试已打开时，输入法和无障碍多一个“用 ADB 一键设置”（有的电视里开关用遥控器拨不动）。
+ * 本机调试已打开时，无障碍多一个“用 ADB 一键设置”（有的电视里开关用遥控器拨不动）。
  */
 object Setup {
     class Step(
@@ -41,19 +40,6 @@ object Setup {
         /** 没有设置页时给出的 ADB 命令 */
         val adb: String,
     )
-
-    fun imeName(ctx: Context): String {
-        val id = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
-        return ctx.getSystemService(InputMethodManager::class.java).inputMethodList
-            .firstOrNull { it.id == id }?.loadLabel(ctx.packageManager)?.toString() ?: ctx.getString(R.string.none)
-    }
-
-    fun imeIsOurs(ctx: Context) = ComponentName.unflattenFromString(
-        Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: "",
-    )?.packageName == ctx.packageName
-
-    fun imeEnabled(ctx: Context) =
-        ctx.getSystemService(InputMethodManager::class.java).enabledInputMethodList.any { it.packageName == ctx.packageName }
 
     /** 系统设置里是否已勾选 BB Cast 无障碍服务（按组件名精确匹配） */
     fun accessibilitySettingOn(ctx: Context): Boolean {
@@ -74,9 +60,17 @@ object Setup {
     fun accessibilityServiceActive(ctx: Context): Boolean {
         if (BbAccessibilityService.instance == null) return false
         val me = ComponentName(ctx, BbAccessibilityService::class.java)
-        return ctx.getSystemService(AccessibilityManager::class.java)
-            .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-            .any { ComponentName(it.resolveInfo.serviceInfo.packageName, it.resolveInfo.serviceInfo.name) == me }
+        return try {
+            ctx.getSystemService(AccessibilityManager::class.java)
+                .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                .any { info ->
+                    val si = info.resolveInfo?.serviceInfo ?: return@any false
+                    ComponentName(si.packageName, si.name) == me
+                }
+        } catch (e: Exception) {
+            Diag.log("读取无障碍服务状态失败：${e.javaClass.simpleName}")
+            false
+        }
     }
 
     /**
@@ -114,28 +108,7 @@ object Setup {
         }
     }
 
-    val ime = Step(
-        R.string.g_ime_title,
-        R.string.g_ime_note,
-        R.drawable.ic_kb, Ui.GRAY,
-        ::imeIsOurs,
-        { ctx ->
-            when {
-                imeIsOurs(ctx) -> ctx.getString(R.string.g_done_set)
-                imeEnabled(ctx) -> ctx.getString(R.string.g_ime_enabled_not_default, imeName(ctx))
-                else -> ctx.getString(R.string.g_ime_not_enabled, imeName(ctx))
-            }
-        },
-        R.string.g_open_kb_settings to { _ -> Intent(Settings.ACTION_INPUT_METHOD_SETTINGS) },
-        listOf(
-            Triple(R.string.g_pick_ime, { act -> act.getSystemService(InputMethodManager::class.java).showInputMethodPicker() }, ::imeEnabled),
-            Triple(R.string.g_adb_set, { act -> viaAdb(act, R.string.g_adb_set_what) { Adb.enableIme(it) } }, ::adbOn),
-        ),
-        "adb shell ime enable com.bbcast.tv/.BbIme && adb shell ime set com.bbcast.tv/.BbIme",
-    )
-
     private val steps = listOf(
-        ime,
         Step(
             R.string.g_a11y_title,
             R.string.g_a11y_note,
@@ -180,6 +153,7 @@ object Setup {
     class StepView(private val act: Activity, parent: LinearLayout, private val step: Step) {
         private val status = RemotePane.statusView(act)
         private val extras: List<Pair<TextView, (Context) -> Boolean>>
+        private var lastDone: Boolean? = null
 
         init {
             val head = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -196,7 +170,10 @@ object Setup {
             // 设置页在不在由系统决定（部分电视盒子没有），找不到时不放按钮，改为给出 ADB 命令
             val intent = step.settings?.second?.invoke(act)
             val settings = if (intent != null && intent.resolveActivity(act.packageManager) != null) {
-                Ui.button(act, act.getString(step.settings.first)) { act.startActivity(intent) }.also { buttons.addView(it) }
+                Ui.button(act, act.getString(step.settings.first)) {
+                    Diag.log("[引导] 打开设置：${act.getString(step.title)}")
+                    act.startActivity(intent)
+                }.also { buttons.addView(it) }
             } else null
             extras = step.extra.map { (label, run, show) ->
                 Ui.button(act, act.getString(label)) { run(act) }.also { buttons.addView(it, Ui.wrap(act, start = if (buttons.childCount > 0) 10f else 0f)) } to show
@@ -210,6 +187,10 @@ object Setup {
         /** 只在状态变了时改界面：每秒都重设会让界面一直在重绘（uiautomator 等不到空闲，模拟器实测） */
         fun render() {
             val done = step.done(act)
+            if (lastDone != null && lastDone != done) {
+                Diag.log("[引导] ${act.getString(step.title)} " + if (done) "已完成" else "已失效")
+            }
+            lastDone = done
             val state = step.state(act)
             if (state == status.text.toString()) return
             status.text = state

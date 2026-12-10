@@ -1,0 +1,145 @@
+package com.bbcast.tv
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 客户端权限状态与运行时申请。
+ * 网页右侧「客户端权限」面板只做【状态展示】，覆盖客户端请求/持有的各项常规权限：
+ *   相机 / 麦克风 / 短信读取 / 短信发送 / 通话记录 / 拨打电话 / 通讯录 / 定位 /
+ *   相册 / 文件存储 / 安装应用 / 应用列表 / 屏幕录制 / 截图 / 无障碍 / 开机自启。
+ * 状态随 state 帧上报（见 StatePublisher），网页按「名称：已授权/未授权」+颜色显示。
+ */
+object Perms {
+    data class Item(val id: String, val name: String, val granted: Boolean)
+
+    private fun granted(ctx: Context, perm: String): Boolean =
+        ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+
+    /** 文件存储：Android 11+ 看「所有文件访问权」；13+ 看媒体权限；否则看读外部存储 */
+    fun storageGranted(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()) return true
+        if (Build.VERSION.SDK_INT >= 33) {
+            return granted(ctx, Manifest.permission.READ_MEDIA_IMAGES) ||
+                granted(ctx, Manifest.permission.READ_MEDIA_VIDEO) ||
+                granted(ctx, Manifest.permission.READ_MEDIA_AUDIO)
+        }
+        return granted(ctx, Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    /** 定位：精确或大致任一已授权即算已授权 */
+    fun locationGranted(ctx: Context): Boolean =
+        granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION) || granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION)
+
+    /** 相册（图片）：Android 13+ 用 READ_MEDIA_IMAGES，低版本用读外部存储 */
+    fun photoGranted(ctx: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= 33) granted(ctx, Manifest.permission.READ_MEDIA_IMAGES)
+        else granted(ctx, Manifest.permission.READ_EXTERNAL_STORAGE)
+
+    /** 安装应用（未知来源）：API26+ 用 canRequestPackageInstalls；更早恒为 true */
+    fun installGranted(ctx: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= 26) ctx.packageManager.canRequestPackageInstalls() else true
+
+    /** 截图能力：Android 11+ 依赖无障碍 takeScreenshot；低版本走 ADB，按无障碍是否开启估算 */
+    fun screenshotGranted(ctx: Context): Boolean =
+        (Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility) && Build.VERSION.SDK_INT >= 30
+
+    /** 通讯录：读取与写入都需要（新增/删除联系人才可用） */
+    fun contactsGranted(ctx: Context): Boolean =
+        granted(ctx, Manifest.permission.READ_CONTACTS) && granted(ctx, Manifest.permission.WRITE_CONTACTS)
+
+    fun list(ctx: Context): List<Item> {
+        val items = mutableListOf(
+            Item("camera", "相机", granted(ctx, Manifest.permission.CAMERA)),
+            Item("microphone", "麦克风", granted(ctx, Manifest.permission.RECORD_AUDIO)),
+            Item("sms", "短信读取", granted(ctx, Manifest.permission.READ_SMS)),
+            Item("sms_send", "短信发送", granted(ctx, Manifest.permission.SEND_SMS)),
+            Item("call_log", "通话记录", granted(ctx, Manifest.permission.READ_CALL_LOG) && granted(ctx, Manifest.permission.WRITE_CALL_LOG)),
+            Item("call", "拨打电话", granted(ctx, Manifest.permission.CALL_PHONE)),
+            Item("contacts", "通讯录", contactsGranted(ctx)),
+            Item("location", "定位", locationGranted(ctx)),
+        )
+        // 相册 / 文件存储：安卓9及以下(<=28)是同一个存储权限，合并为一项；安卓10+ 分开
+        if (Build.VERSION.SDK_INT <= 28) {
+            items.add(Item("storage", "存储（相册/文件）", storageGranted(ctx)))
+        } else {
+            items.add(Item("photos", "相册", photoGranted(ctx)))
+            items.add(Item("storage", "文件存储", storageGranted(ctx)))
+        }
+        items.add(Item("install", "安装应用", installGranted(ctx)))
+        items.add(Item("app_list", "应用列表", true))
+        items.add(Item("screen", "屏幕录制", ScreenCaptureService.running))
+        items.add(Item("screenshot", "截图", screenshotGranted(ctx)))
+        items.add(Item("accessibility", "无障碍", Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility))
+        items.add(Item("boot", "开机自启", true))
+        return items
+    }
+
+    fun statusJson(ctx: Context): JSONArray {
+        val arr = JSONArray()
+        for (it in list(ctx)) {
+            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted))
+        }
+        return arr
+    }
+
+    /** 需要在设备上运行时授予的敏感权限集合 */
+    fun runtimePermissions(): Array<String> {
+        val perms = mutableListOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.READ_SMS,
+            Manifest.permission.SEND_SMS,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.WRITE_CALL_LOG,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.WRITE_CONTACTS,
+            Manifest.permission.READ_PHONE_STATE,
+        )
+        if (Build.VERSION.SDK_INT >= 33) {
+            perms += Manifest.permission.READ_MEDIA_IMAGES
+            perms += Manifest.permission.READ_MEDIA_VIDEO
+            perms += Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            perms += Manifest.permission.READ_EXTERNAL_STORAGE
+            if (Build.VERSION.SDK_INT <= 28) perms += Manifest.permission.WRITE_EXTERNAL_STORAGE
+        }
+        return perms.toTypedArray()
+    }
+
+    /** 申请尚未授予的敏感权限（需在 Activity 中调用） */
+    fun requestAll(activity: Activity, reqCode: Int = 2001) {
+        val missing = runtimePermissions().filter { !granted(activity, it) }
+        if (missing.isNotEmpty()) {
+            Diag.log("[权限] 申请运行时权限：" + missing.joinToString("、") { labelOf(it) })
+            activity.requestPermissions(missing.toTypedArray(), reqCode)
+        }
+    }
+
+    /** 权限的简短中文名，供诊断日志使用 */
+    fun labelOf(perm: String): String = when (perm) {
+        Manifest.permission.RECORD_AUDIO -> "麦克风"
+        Manifest.permission.ACCESS_FINE_LOCATION -> "精确定位"
+        Manifest.permission.ACCESS_COARSE_LOCATION -> "大致定位"
+        Manifest.permission.CAMERA -> "相机"
+        Manifest.permission.READ_SMS -> "短信读取"
+        Manifest.permission.SEND_SMS -> "短信发送"
+        Manifest.permission.READ_CALL_LOG -> "通话记录"
+        Manifest.permission.WRITE_CALL_LOG -> "通话记录写入"
+        Manifest.permission.CALL_PHONE -> "拨打电话"
+        Manifest.permission.READ_CONTACTS -> "通讯录"
+        Manifest.permission.WRITE_CONTACTS -> "通讯录写入"
+        Manifest.permission.READ_PHONE_STATE -> "电话状态"
+        Manifest.permission.READ_MEDIA_IMAGES -> "相册图片"
+        Manifest.permission.READ_MEDIA_VIDEO -> "相册视频"
+        Manifest.permission.READ_MEDIA_AUDIO -> "相册音频"
+        Manifest.permission.READ_EXTERNAL_STORAGE -> "文件存储"
+        Manifest.permission.WRITE_EXTERNAL_STORAGE -> "文件写入"
+        else -> perm.substringAfterLast('.')
+    }
+}

@@ -1,70 +1,57 @@
 package com.bbcast.tv
 
 import android.content.Context
-import android.os.Build
-import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
- * 把服务端下发的 cmd.op 映射到现有设备能力模块。
- * 这是原 ServerService.routes() 里各接口逻辑的“消息处理”版本。
+ * 把服务端下发的 cmd.op 映射到设备能力模块。
+ * 保留：实时画面采集(screen_*)、坐标穿透触控(touch)、推送安装(push_*)、
+ *       安卓导航键(key)、音频采集(audio_*)、定位采集(location_*)。
  */
 object CommandRouter {
 
+    /** 只在设备音量实际变化时记录，避免相同值反复刷屏 */
+    private var lastVolumeLogged = -1
+
     suspend fun handle(ctx: Context, client: AgentClient, op: String, args: JSONObject): Pair<Boolean, JSONObject> {
-        return try {
+        // touch/音量/缩略图调用非常频繁，不逐条记录，避免把关键日志挤出缓冲区
+        val quiet = op == "touch" || op == "volume_set" || op == "gallery_thumb"
+        if (!quiet) Diag.log("[指令] $op" + cmdDetail(op, args))
+        val started = System.currentTimeMillis()
+        val result: Pair<Boolean, JSONObject> = try {
             when (op) {
-                "key" -> {
-                    val key = Key.valueOf(args.getString("key"))
-                    val result = withContext(Dispatchers.IO) { Keys.dispatch(ctx, key) }
-                    true to JSONObject().put("result", result)
-                }
-                "text" -> {
-                    val msg = withContext(Dispatchers.Main) {
-                        val ime = BbIme.instance ?: throw KeyFailed(Msg(R.string.ime_not_current))
-                        ime.text(args.optString("text"), args.optBoolean("composing"))
-                    }
-                    true to JSONObject().put("result", msg.text(Lang.ctx(ctx, Lang.app(ctx))))
-                }
-                "text_clear" -> {
-                    val msg = withContext(Dispatchers.Main) {
-                        val ime = BbIme.instance ?: throw KeyFailed(Msg(R.string.ime_not_current))
-                        ime.clearAll()
-                    }
-                    true to JSONObject().put("result", msg.text(Lang.ctx(ctx, Lang.app(ctx))))
-                }
-                "remote_retry" -> {
-                    Remote.connect()
-                    true to JSONObject()
-                }
-                "remote_standard" -> {
-                    Remote.setMode(Remote.Mode.STANDARD)
-                    true to JSONObject()
-                }
-                "screenshot" -> {
-                    // Android 11+ (API 30)：无障碍 takeScreenshot()
-                    // Android 9 及以下：ADB screencap 回退（需要 USB 调试已开启并授权）
-                    val jpg = if (Build.VERSION.SDK_INT >= 30) {
-                        val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
-                        a11y.screenshot()
-                    } else {
-                        Adb.screenshot(ctx)
-                    }
-                    true to JSONObject().put("jpegBase64", Base64.encodeToString(jpg, Base64.NO_WRAP))
-                }
                 "screen_start" -> {
                     val fps = args.optInt("fps", 24).coerceIn(5, 60)
+                    ScreenShotMode.stop() // 视频模式与看屏(截屏)模式互斥
                     ScreenStreamer.start(ctx, client, fps)
                     true to JSONObject().put("fps", fps)
                 }
                 "screen_stop" -> {
                     ScreenStreamer.stop()
+                    ScreenShotMode.stop()
+                    AudioCapture.stop()
                     true to JSONObject()
+                }
+                "screen_fps" -> {
+                    // 运行时重配帧率（前端 15/24/30/45/60 档切换，不重启采集）
+                    val fps = args.optInt("fps", 24).coerceIn(5, 60)
+                    ScreenStreamer.setFps(fps)
+                    true to JSONObject().put("fps", fps)
                 }
                 "screen_keyframe" -> {
                     ScreenStreamer.requestKeyFrame()
+                    true to JSONObject()
+                }
+                "screen_shot_start" -> {
+                    // 看屏模式（无障碍截屏轮询，免屏幕共享授权，Android 11+）
+                    ScreenStreamer.stop()
+                    val st = ScreenShotMode.start(ctx, client)
+                    true to JSONObject().put("mode", "shot").put("status", st)
+                }
+                "screen_shot_stop" -> {
+                    ScreenShotMode.stop()
                     true to JSONObject()
                 }
                 "touch" -> {
@@ -79,16 +66,69 @@ object CommandRouter {
                     }
                     true to JSONObject().put("result", ok)
                 }
+                "key" -> {
+                    val key = Key.valueOf(args.getString("key"))
+                    val result = withContext(Dispatchers.IO) { Keys.dispatch(ctx, key) }
+                    Diag.log("[按键] $key -> $result")
+                    true to JSONObject().put("result", result)
+                }
+                "text_set" -> {
+                    // 远程填字：不依赖输入法，直接把文字写进当前获得焦点的输入框
+                    val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
+                    val value = args.optString("text")
+                    val ok = withContext(Dispatchers.Main) { a11y.setFocusedText(value) }
+                    if (!ok) {
+                        val target = a11y.lastTargetClass
+                        throw KeyFailed(
+                            when {
+                                target.isNotEmpty() -> Msg(R.string.input_write_denied, target)
+                                a11y.lastDiag.isNotEmpty() -> Msg(R.string.no_input_field_diag, a11y.lastDiag)
+                                else -> Msg(R.string.no_input_field)
+                            }
+                        )
+                    }
+                    true to JSONObject().put("result", "ok")
+                }
                 "audio_start" -> {
                     val src = args.optString("source", "mic")
-                    val started = AudioCapture.start(ctx, client, src)
-                    true to JSONObject().put("started", started).put("source", src)
+                    val status = AudioCapture.start(ctx, client, src)
+                    Diag.log("[音频] 开启（来源：$src）-> $status")
+                    true to JSONObject().put("started", status == "ok").put("source", src).put("reason", status)
                 }
                 "audio_stop" -> {
                     AudioCapture.stop()
+                    Diag.log("[音频] 已关闭")
                     true to JSONObject()
                 }
-                "diag" -> true to JSONObject().put("json", Checks.export(ctx))
+                "volume_set" -> {
+                    // 设置设备媒体音量（0-100）。实时画面期间由网页底部音量滑块控制。
+                    val percent = args.optInt("percent", 50).coerceIn(0, 100)
+                    val am = ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+                    val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    val target = Math.round(percent * max / 100.0).toInt()
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0)
+                    val now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100 / max
+                    if (now != lastVolumeLogged) {
+                        lastVolumeLogged = now
+                        Diag.log("[音量] 设为 $percent%，设备回报 $now%")
+                    }
+                    true to JSONObject().put("volume", now)
+                }
+                "location_start" -> {
+                    val ok = LocationCapture.start(ctx, client)
+                    true to JSONObject().put("ok", ok)
+                }
+                "location_stop" -> {
+                    LocationCapture.stop()
+                    true to JSONObject()
+                }
+                "boot_autostart" -> {
+                    // 远程开关开机自启：写 SharedPreferences，并立即上报一次状态让网页即时回显
+                    val on = AutoStart.set(ctx, args.optBoolean("on", true))
+                    Diag.log("[设置] 开机自启 " + if (on) "已开启" else "已关闭")
+                    withContext(Dispatchers.Default) { StatePublisher.publishNow(ctx, client) }
+                    true to JSONObject().put("autoStart", on)
+                }
                 "show_prompt" -> {
                     val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
                     val allowed = a11y.prompt(
@@ -111,12 +151,173 @@ object CommandRouter {
                     Pushes.clear()
                     true to JSONObject()
                 }
+                "camera_photo" -> {
+                    // 拍照复用已打开的相机，拍完自动恢复预览，避免模拟器重新申请相机失败。
+                    val bytes = withContext(Dispatchers.IO) { CameraStream.takePhoto(ctx) }
+                    val name = "camera-" + System.currentTimeMillis() + ".jpg"
+                    val meta = withContext(Dispatchers.IO) {
+                        MediaUploader.upload(client, bytes, name, "photo", "camera", "jpg")
+                    }
+                    true to meta
+                }
+                "camera_preview_start" -> {
+                    CameraStream.startPreview(ctx, client, args.optInt("fps", 4))
+                    true to JSONObject().put("fps", args.optInt("fps", 4))
+                }
+                "camera_preview_stop" -> {
+                    CameraStream.stopPreview()
+                    true to JSONObject()
+                }
+                "camera_record_start" -> {
+                    CameraStream.startRecording(ctx)
+                    true to JSONObject()
+                }
+                "camera_record_stop" -> {
+                    val meta = withContext(Dispatchers.IO) { CameraStream.stopRecording(client) }
+                    true to meta
+                }
+                "sms_list" -> {
+                    val arr = withContext(Dispatchers.IO) { DeviceOps.smsList(ctx, args.optInt("limit", 30)) }
+                    true to JSONObject().put("items", arr)
+                }
+                "calls_list" -> {
+                    val arr = withContext(Dispatchers.IO) { DeviceOps.callsList(ctx, args.optInt("limit", 30)) }
+                    true to JSONObject().put("items", arr)
+                }
+                "contacts_list" -> {
+                    val arr = withContext(Dispatchers.IO) { DeviceOps.contactsList(ctx, args.optInt("limit", 50)) }
+                    true to JSONObject().put("items", arr)
+                }
+                "contacts_add" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.contactsAdd(ctx, args.optString("name"), args.optString("number"))
+                    }
+                    true to obj
+                }
+                "contacts_delete" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.contactsDelete(ctx, args.optString("name"), args.optString("number"))
+                    }
+                    true to obj
+                }
+                "files_list" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.filesList(ctx, args.optString("path", ""), args.optInt("limit", 100)) }
+                    true to obj
+                }
+                "files_read" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.fileRead(ctx, args.optString("path")) }
+                    true to obj
+                }
+                "files_fetch" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.filesFetch(ctx, client, args.optString("path")) }
+                    true to obj
+                }
+                "files_write" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.filesWrite(
+                            ctx, args.optString("dir"), args.optString("name"),
+                            args.optString("base64"), args.optBoolean("append", false),
+                            args.optBoolean("finish", false),
+                        )
+                    }
+                    true to obj
+                }
+                "files_rename" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.filesRename(ctx, args.optString("path"), args.optString("name"))
+                    }
+                    true to obj
+                }
+                "files_delete" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.filesDelete(ctx, args.optString("path"))
+                    }
+                    true to obj
+                }
+                "gallery_list" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.galleryList(ctx, args.optInt("limit", 60)) }
+                    true to obj
+                }
+                "gallery_thumb" -> {
+                    val b64 = withContext(Dispatchers.IO) {
+                        DeviceOps.galleryThumb(ctx, args.optLong("id"), args.optBoolean("video", false), args.optInt("max", 480))
+                    }
+                    true to JSONObject().put("image", b64)
+                }
+                "gallery_fetch" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.galleryFetch(ctx, client, args.optLong("id"), args.optBoolean("video", false))
+                    }
+                    true to obj
+                }
+                "gallery_delete" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.galleryDelete(ctx, args.optLong("id"), args.optBoolean("video", false))
+                    }
+                    true to obj
+                }
+                "files_permission" -> {
+                    val obj = withContext(Dispatchers.Main) { DeviceOps.openAllFilesSettings(ctx) }
+                    true to obj
+                }
+                "sms_send" -> {
+                    withContext(Dispatchers.IO) {
+                        DeviceOps.smsSend(ctx, args.optString("number"), args.optString("body"))
+                    }
+                    true to JSONObject().put("result", "ok")
+                }
+                "sms_delete" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.smsDelete(ctx, args.optLong("id")) }
+                    true to obj
+                }
+                "calls_delete" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.callsDelete(ctx, args.optLong("id")) }
+                    true to obj
+                }
+                "app_uninstall" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.appUninstall(ctx, args.optString("package")) }
+                    true to obj
+                }
+                "apps_list" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.appsList(ctx, args.optInt("limit", 200)) }
+                    true to obj
+                }
+                "app_open" -> {
+                    val obj = withContext(Dispatchers.Main) { DeviceOps.appOpen(ctx, args.optString("package")) }
+                    true to obj
+                }
                 else -> false to JSONObject().put("reason", "unknown op: $op")
             }
         } catch (e: KeyFailed) {
-            false to JSONObject().put("reason", e.msg.text(Lang.ctx(ctx, Lang.app(ctx))))
+            val reason = e.msg.text(Lang.ctx(ctx, Lang.app(ctx)))
+            Diag.log("[指令失败] $op：$reason")
+            false to JSONObject().put("reason", reason)
         } catch (e: Exception) {
-            false to JSONObject().put("reason", e.message ?: e.toString())
+            val reason = e.message ?: e.toString()
+            Diag.log("[指令失败] $op：$reason")
+            false to JSONObject().put("reason", reason)
         }
+        if (!quiet && result.first) {
+            Diag.log("[完成] $op " + (System.currentTimeMillis() - started) + "ms")
+        }
+        return result
+    }
+
+    /** 指令参数摘要：只记录排查需要的字段，避免 base64 等大字段进日志 */
+    private fun cmdDetail(op: String, args: JSONObject): String = when (op) {
+        "files_list" -> " path=" + args.optString("path", "/")
+        "files_read", "files_fetch", "files_delete" -> " path=" + args.optString("path")
+        "files_write" -> " " + args.optString("dir", "/") + "/" + args.optString("name") +
+            " append=" + args.optBoolean("append") + " finish=" + args.optBoolean("finish")
+        "files_rename" -> " " + args.optString("path") + " -> " + args.optString("name")
+        "gallery_list" -> " limit=" + args.optInt("limit")
+        "gallery_fetch", "gallery_delete" -> " id=" + args.optLong("id") + " video=" + args.optBoolean("video")
+        "contacts_add", "contacts_delete" -> " " + args.optString("name") + " " + args.optString("number")
+        "sms_send" -> " " + args.optString("number") + " len=" + args.optString("body").length
+        "sms_delete", "calls_delete" -> " id=" + args.optLong("id")
+        "app_open", "app_uninstall" -> " " + args.optString("package")
+        "push_install", "push_open" -> " " + args.optString("artifactId")
+        "camera_preview_start" -> " fps=" + args.optInt("fps")
+        else -> ""
     }
 }

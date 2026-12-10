@@ -2,6 +2,8 @@ package com.bbcast.tv
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Canvas
@@ -12,6 +14,7 @@ import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
 import android.os.Build
+import android.os.Bundle
 import android.view.Display
 import android.view.Gravity
 import android.view.View
@@ -29,6 +32,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** 无障碍服务：通道 A（全局动作）、A2（焦点导航）、浮层、截屏。 */
@@ -95,12 +99,170 @@ class BbAccessibilityService : AccessibilityService() {
         return dispatchGesture(gd, null, null)
     }
 
+    /** 最近一次填字时是否找到了可编辑目标（用于区分“没有输入框”和“输入框拒绝写入”） */
+    @Volatile var lastTargetClass: String = ""
+    /** 找不到输入框时附带的诊断信息（活动窗口包名/窗口数/可编辑节点数） */
+    @Volatile var lastDiag: String = ""
+    /** 最近一次获得焦点/被点击的可编辑节点：无障碍树一时拿不到焦点时用它兜底 */
+    @Volatile private var lastEditable: AccessibilityNodeInfo? = null
+
+    /**
+     * 远程填字：把文字写进电视上已打开/已聚焦的输入框。
+     * 调用前先用坐标穿透点一下目标输入框。
+     *
+     * 密码框的特殊处理：无障碍读回来只有掩码，没法比对，写入成功就按成功算（见 applyText 里的 isPassword 分支）。
+     */
+    suspend fun setFocusedText(value: String): Boolean {
+        lastTargetClass = ""
+        lastDiag = ""
+        repeat(4) { attempt ->
+            // 优先写“最近一次获得焦点/被点击”的输入框，其次再扫描窗口树
+            val recent = recentEditable()
+            if (recent != null && applyText(recent, value)) return true
+            val targets = collectTargets()
+            if (targets.isNotEmpty()) lastTargetClass = targets.first().className?.toString() ?: ""
+            for (node in targets) {
+                if (applyText(node, value)) return true
+            }
+            if (attempt == 0 && targets.isEmpty()) {
+                val pkg = rootInActiveWindow?.packageName?.toString() ?: "-"
+                lastDiag = "pkg=$pkg,win=${candidateRoots().size},edit=${countEditables()}"
+            }
+            if (attempt < 3) delay(150) // 刚点完输入框时焦点/窗口可能需要一点时间才稳定
+        }
+        // 无障碍写不进去：留一条诊断，导出诊断里能看到是哪个包、有几个可写控件
+        Diag.log("远程输入未生效：pkg=${rootInActiveWindow?.packageName ?: "-"} 可写输入框 ${countEditables()} 个 $lastDiag")
+        return false
+    }
+
+    /** 最近一次事件里的输入框；仅当它属于当前前台应用时才使用，避免写进旧页面 */
+    private fun recentEditable(): AccessibilityNodeInfo? {
+        val n = lastEditable ?: return null
+        val activePkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null } ?: return null
+        return try {
+            n.refresh()
+            if (n.isEditable && n.packageName?.toString() == activePkg) n else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun countEditables(): Int {
+        var c = 0
+        for (r in candidateRoots()) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 3000) {
+                visited++
+                val n = queue.removeFirst()
+                if (n.packageName == packageName) continue
+                if (n.isEditable) c++
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return c
+    }
+
+    private data class Root(val node: AccessibilityNodeInfo, val active: Boolean)
+
+    private fun candidateRoots(): List<Root> {
+        val roots = ArrayList<Root>()
+        rootInActiveWindow?.let { roots.add(Root(it, true)) }
+        if (Build.VERSION.SDK_INT >= 21) {
+            try {
+                windows?.forEach { w ->
+                    // 跳过输入法窗口（软键盘本身不是可写入的输入框）
+                    if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@forEach
+                    w.root?.let { roots.add(Root(it, w.isActive || w.isFocused)) }
+                }
+            } catch (_: Exception) {
+                // 服务刚连接/断开时 getWindows 可能抛异常，忽略
+            }
+        }
+        return roots
+    }
+
+    /** 节点本身不可编辑时，向上找最近的可编辑父节点（部分控件把 EditText 包在容器里） */
+    private fun editableTarget(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        var cur = node
+        var depth = 0
+        while (cur != null && depth < 4) {
+            if (cur.packageName == packageName) return null
+            if (cur.isEditable) return cur
+            cur = cur.parent
+            depth++
+        }
+        return null
+    }
+
+    /**
+     * 收集候选输入框并按可信度排序：焦点节点 > 活动窗口里的节点 > 其他窗口节点。
+     * 密码弹窗常见“背景页也有输入框”，只取第一个可编辑节点容易写错地方。
+     */
+    private fun collectTargets(): List<AccessibilityNodeInfo> {
+        val roots = candidateRoots()
+        val scored = ArrayList<Pair<AccessibilityNodeInfo, Int>>()
+        for (r in roots) {
+            for (type in intArrayOf(AccessibilityNodeInfo.FOCUS_INPUT, AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)) {
+                val t = editableTarget(r.node.findFocus(type)) ?: continue
+                if (t.packageName == packageName) continue
+                var s = 60
+                if (t.isFocused) s += 100
+                scored.add(t to s)
+            }
+        }
+        for (r in roots.sortedByDescending { it.active }) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 3000) {
+                visited++
+                val n = queue.removeFirst()
+                if (n.packageName == packageName) continue
+                if (n.isEditable) {
+                    var s = if (r.active) 40 else 10
+                    if (n.isFocused) s += 100
+                    scored.add(n to s)
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return scored.sortedByDescending { it.second }.map { it.first }.take(6)
+    }
+
+    private fun applyText(node: AccessibilityNodeInfo, value: String): Boolean {
+        if (!node.isFocused) node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+        }
+        if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            node.refresh()
+            if (node.isPassword) return true           // 密码框读回是掩码，无法比对
+            val now = node.text?.toString()
+            if (now == null || now == value) return true // 少数控件文本异步更新，按成功处理
+            return false                                // 读回不一致：说明这个控件没接受写入，换下一个候选
+        }
+        return try {
+            val cm = getSystemService(ClipboardManager::class.java)
+            cm.setPrimaryClip(ClipData.newPlainText("bbcast", value))
+            node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override fun onServiceConnected() {
-        instance = this
-        Setup.noteAccessibilityBound()
-        // 记下开启过：之后被系统关掉（强行停止）才自动恢复，刚装好还没开过时不动（见 AgentService.restoreAccessibility）
-        getSharedPreferences("bbcast", MODE_PRIVATE).edit().putBoolean("accessibilityEver", true).apply()
-        Diag.log("无障碍服务已连接")
+        super.onServiceConnected()
+        try {
+            instance = this
+            Setup.noteAccessibilityBound()
+            // 记下开启过：之后被系统关掉（强行停止）才自动恢复，刚装好还没开过时不动（见 AgentService.restoreAccessibility）
+            getSharedPreferences("bbcast", MODE_PRIVATE).edit().putBoolean("accessibilityEver", true).apply()
+            Diag.log("无障碍服务已连接")
+        } catch (e: Exception) {
+            Diag.log("无障碍服务初始化失败：${e.javaClass.simpleName}: ${e.message}")
+        }
     }
 
     private var activePromptDismiss: (() -> Unit)? = null
@@ -120,8 +282,22 @@ class BbAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            foregroundPackage = event.packageName?.toString() ?: ""
+        try {
+            when (event.eventType) {
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                    foregroundPackage = event.packageName?.toString() ?: ""
+                }
+                AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                    // 记下用户（穿透点按）刚点中/聚焦的输入框，填字时优先用它
+                    val src = event.source ?: return
+                    val t = editableTarget(src) ?: return
+                    if (t.packageName == packageName) return
+                    lastEditable = AccessibilityNodeInfo.obtain(t)
+                }
+            }
+        } catch (e: Exception) {
+            // 个别系统（Android 9）在窗口切换瞬间会抛节点已失效异常，不能让它把无障碍服务拖崩
+            Diag.log("无障碍事件处理异常：${e.javaClass.simpleName}")
         }
     }
 
@@ -178,6 +354,37 @@ class BbAccessibilityService : AccessibilityService() {
             throw KeyFailed(Msg(if (accepted) R.string.key_focus_unchanged_ok else R.string.key_focus_unchanged_refused, describe(next), before))
         }
         return "焦点已移动：$before → ${describe(after)}"
+    }
+
+    /**
+     * 不依赖输入法的“退格 / 回车”，只作用于当前获得焦点的输入框：
+     * 退格按光标位置删掉选中的文字或前一个字符（读不到光标时删末尾），再把整段文本写回去；
+     * 回车 Android 11+ 用 ACTION_IME_ENTER 触发输入框的回车，更早的系统退回到点击输入框。
+     */
+    fun editKey(enter: Boolean): String {
+        val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: throw KeyFailed(Msg(R.string.key_no_focus, foregroundPackage))
+        if (enter) {
+            if (Build.VERSION.SDK_INT >= 30 &&
+                node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            ) return "已发送回车"
+            if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "已点击输入框（回车）"
+            throw KeyFailed(Msg(R.string.key_system_refused))
+        }
+        val text = node.text?.toString().orEmpty()
+        val start = node.textSelectionStart
+        val end = node.textSelectionEnd
+        val left = when {
+            start in 0..text.length && end in start..text.length && start != end -> text.removeRange(start, end)
+            start in 1..text.length -> text.removeRange(start - 1, start)
+            text.isNotEmpty() -> text.dropLast(1)
+            else -> throw KeyFailed(Msg(R.string.key_no_focus, foregroundPackage))
+        }
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, left)
+        }
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) throw KeyFailed(Msg(R.string.key_system_refused))
+        return "已删除一个字符"
     }
 
     private fun describe(n: AccessibilityNodeInfo): String {

@@ -23,7 +23,6 @@
     <string name="key_no_input_connection">没有输入连接</string>
     <string name="key_send_failed">发送失败（输入连接已失效）</string>
     <string name="a11y_off">无障碍服务未开启</string>
-    <string name="ime_not_current">BB Cast 不是当前输入法</string>
     <string name="key_no_system_api">%1$s 不能走系统接口</string>
     <string name="adb_debug_off">USB 调试没打开</string>
     <string name="adb_exit_code">退出码 %1$d：%2$s</string>
@@ -38,16 +37,10 @@
     <string name="feat_ok">可用</string>
     <string name="need_install">需允许安装应用</string>
     <string name="need_a11y_confirm">需开启无障碍（接收确认）</string>
-    <string name="need_ime_default">需设 BB Cast 为默认输入法</string>
-    <string name="need_ime_for_dpad">方向键需设为默认输入法</string>
     <string name="need_a11y_back_home">返回、主页需开启无障碍</string>
     <string name="need_a11y">需开启无障碍</string>
     <string name="need_android11">需 Android 11 以上</string>
     <string name="chk_needs_a11y">需无障碍</string>
-    <string name="chk_ime">输入法</string>
-    <string name="chk_ime_ok">远程输入、方向键</string>
-    <string name="chk_not_default">未设为默认</string>
-    <string name="chk_not_enabled">未启用</string>
     <string name="chk_a11y">无障碍</string>
     <string name="chk_a11y_ok">确认弹窗、返回、截屏</string>
     <string name="chk_not_on">未开启</string>
@@ -66,7 +59,6 @@
     <string name="chk_a11y_dpad">无障碍方向键</string>
     <string name="chk_needs_a13">需 Android 13</string>
     <string name="chk_focus_nav">焦点导航</string>
-    <string name="chk_ime_keys">输入法按键</string>
     <string name="chk_unused">未使用</string>
     <string name="chk_sony_only">仅限索尼</string>
     <string name="chk_adb_on_unused">已开调试 · 未使用</string>
@@ -92,7 +84,9 @@
     <string name="enter_send">发送</string>
     <string name="enter_previous">上一步</string>
     <string name="enter_done">完成</string>
-    <string name="no_input_field">电视上还没有打开输入框</string>
+    <string name="no_input_field">没找到可编辑的输入框，请先在画面上点一下输入框再发送</string>
+    <string name="no_input_field_diag">没找到可编辑的输入框（%1$s），请先在画面上点一下输入框再发送</string>
+    <string name="input_write_denied">该输入框拒绝远程写入（%1$s），密码/安全输入框请直接在电视上输入</string>
     <string name="cleared">已清空</string>
     <string name="enter_action_done">已执行输入框动作</string>
     <string name="enter_sent">已发送回车</string>
@@ -121,6 +115,9 @@
     <string name="push_storage_full">存储空间不足</string>
     <string name="push_not_apk">不是有效的安装包</string>
     <string name="push_install_failed">安装失败：%1$s</string>
+    <string name="push_silent_installing">静默安装中…</string>
+    <string name="push_silent_failed">静默安装失败：%1$s（需 root 或系统安装权限）</string>
+    <string name="push_silent_fallback">静默安装不可用（%1$s），已改为弹窗安装</string>
     <string name="push_waiting_install_queue">排队安装</string>
     <string name="push_waiting_confirm">等待安装确认</string>
     <string name="push_not_waiting">这条记录不在等待安装</string>
@@ -200,7 +197,6 @@
     <string name="stat_no_clients">还没有设备连接</string>
     <string name="stat_clients">%1$d 台设备已连接</string>
     <string name="stat_scan_left">扫左边二维码连接</string>
-    <string name="pill_ime">远程输入已暂停：默认输入法不是 BB Cast</string>
     <string name="pill_a11y">无障碍服务已关闭：推送确认、截屏、返回和主页暂停</string>
     <string name="btn_open">打开</string>
     <string name="btn_install">安装</string>
@@ -226,7 +222,7 @@
     <string name="rm_help_adb">打开调试：设置 › 关于 › 连按“版本号”7 次打开开发者选项，再在开发者选项里打开“USB 调试”。第一次连接时电视会问“允许 USB 调试吗？”，勾选“始终允许”再点“允许”</string>
     <string name="rm_ircc_settings">IP 控制设置</string>
     <string name="rm_dev_options">打开开发者选项</string>
-    <string name="rm_st_standard">标准模式 · 方向键和 OK 经 BB Cast 输入法发送</string>
+    <string name="rm_st_standard">标准模式 · 方向键和 OK 经无障碍发送</string>
     <string name="rm_st_connecting">%1$s · 正在连接…</string>
     <string name="rm_st_failed">%1$s连不上：%2$s · 不会自动切回标准模式</string>
     <string name="rm_st_connected">%1$s · 已连接 · %2$d ms</string>
@@ -236,9 +232,9 @@
     <string name="st_connecting">正在连接</string>
     <string name="st_cannot_connect">连不上</string>
     <string name="st_connected">已连接</string>
-    <string name="set_ime_not_ours">不是 BB Cast</string>
     <string name="set_devices">已授权设备</string>
     <string name="set_check">自检与诊断</string>
+    <string name="diag_logs">诊断日志</string>
     <string name="set_reguide">重新引导</string>
     <string name="ircc_title">打开索尼 IP 控制</string>
     <string name="ircc_sub">不需要打开“远程启动”：BB Cast 用不到，保持关闭可以省待机电</string>
@@ -263,15 +259,6 @@
     <string name="adb_failed">失败：%1$s</string>
     <string name="adb_result">ADB %1$s：%2$s</string>
     <string name="adb_done">已执行</string>
-    <string name="g_ime_title">设 BB Cast 为默认输入法</string>
-    <string name="g_ime_note">远程输入、电视键盘的拼音和标准模式的方向键都靠它。设好后，系统键盘的语音输入要按 BB Cast 键盘上的地球键切过去</string>
-    <string name="g_done_set">已设好</string>
-    <string name="g_ime_enabled_not_default">已启用，还没设为默认（现在是 %1$s）</string>
-    <string name="g_ime_not_enabled">还没启用（现在是 %1$s）</string>
-    <string name="g_open_kb_settings">打开键盘设置</string>
-    <string name="g_pick_ime">选择输入法</string>
-    <string name="g_adb_set">用 ADB 一键设置</string>
-    <string name="g_adb_set_what">设置输入法</string>
     <string name="g_a11y_title">开启 BB Cast 无障碍服务</string>
     <string name="g_a11y_note">推送前在电视上弹出确认、遥控的返回和主页、截屏都靠它。不要在系统设置里强行停止 BB Cast，也别把它加进清理名单，否则系统会把它关掉</string>
     <string name="g_on">已开启</string>
@@ -315,7 +302,6 @@
     <string name="chk_recheck">重新检测</string>
     <string name="chk_details">详情</string>
     <string name="label_a11y">BB Cast 遥控</string>
-    <string name="label_ime">BB Cast 输入法</string>
     <string name="btn_regen_qr">重新生成二维码</string>
     <string name="set_about">关于</string>
     <string name="about_version">版本 %1$s</string>

@@ -31,7 +31,7 @@ enum class Key(val code: Int, val ircc: String?, val label: Int) {
     VOL_DOWN(KeyEvent.KEYCODE_VOLUME_DOWN, "VolumeDown", R.string.k_vol_down),
     MUTE(KeyEvent.KEYCODE_VOLUME_MUTE, "Mute", R.string.k_mute),
     SETTINGS(KeyEvent.KEYCODE_SETTINGS, null, R.string.k_settings),
-    // 网页输入面板的“退格”“回车”：发给电视上获得焦点的输入框
+    // 网页输入面板的“退格”“回车”：作用于电视上获得焦点的输入框（无障碍改文本，增强模式发 ADB 按键）
     DEL(KeyEvent.KEYCODE_DEL, null, R.string.k_del),
     ENTER(KeyEvent.KEYCODE_ENTER, null, R.string.k_enter),
 }
@@ -39,21 +39,21 @@ enum class Key(val code: Int, val ircc: String?, val label: Int) {
 object Keys {
     /**
      * 网页按键按遥控方式分发。两种方式共用：返回、主页走无障碍全局动作；音量、静音、电视设置走系统接口；
-     * 输入面板的退格、回车走输入法（作用于输入框）。
-     * 其余按键：标准模式优先走输入法，没有输入连接时 Android 13+ 走全局动作、更早的走焦点导航；增强模式走 IP 控制或 ADB。
+     * 输入面板的退格、回车主走无障碍（改写当前焦点输入框的文本 / 发回车），增强模式下直接发 ADB 按键。
+     * 其余按键：标准模式 Android 13+ 走全局动作、更早的走焦点导航；增强模式走 IP 控制或 ADB。
      * 按键没有生效时抛 KeyFailed。
      */
     fun dispatch(ctx: Context, key: Key): String {
         fun a11y() = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
-        fun ime() = (BbIme.instance ?: throw KeyFailed(Msg(R.string.ime_not_current))).sendKey(key.code).let { Lang.log(it) }
         return when (key) {
             Key.BACK, Key.HOME, Key.RECENTS -> a11y().globalAction(key)
             Key.VOL_UP, Key.VOL_DOWN, Key.MUTE, Key.SETTINGS -> system(ctx, key)
-            Key.DEL, Key.ENTER -> ime()
+            Key.DEL, Key.ENTER ->
+                if (Remote.mode() != Remote.Mode.STANDARD) Adb.keyevent(ctx, key.code)
+                else a11y().editKey(key == Key.ENTER)
             else -> when {
                 Remote.mode() != Remote.Mode.STANDARD -> Remote.send(key)
                 key == Key.POWER -> a11y().globalAction(key)
-                BbIme.instance?.currentInputConnection != null -> ime()
                 Build.VERSION.SDK_INT >= 33 -> a11y().globalAction(key)
                 else -> a11y().focusNavigate(key)
             }
@@ -74,7 +74,7 @@ object Keys {
     }
 }
 
-/** 通道 C：本机 ADB（127.0.0.1:5555），只执行固定命令：input keyevent / tap / swipe / motionevent、启用输入法、恢复无障碍 */
+/** 通道 C：本机 ADB（127.0.0.1:5555），只执行固定命令：input keyevent / tap / swipe / motionevent、恢复无障碍 */
 object Adb {
     private var dadb: Dadb? = null
 
@@ -99,12 +99,6 @@ object Adb {
             dadb = null
             throw e
         }
-    }
-
-    /** 部分电视的“管理键盘”开关用遥控器拨不动，用 ADB 直接启用并设为默认 */
-    fun enableIme(ctx: Context): String {
-        val ime = "${ctx.packageName}/.BbIme"
-        return run(ctx, "ime enable $ime && ime set $ime")
     }
 
     /** 强行停止或进程异常退出会导致无障碍被关闭或标为 Crashed；已授权 ADB 时自动恢复（保留其他已开启的服务） */
@@ -199,6 +193,12 @@ object Adb {
         val pub = File(ctx.filesDir, "adbkey.pub")
         if (!priv.exists()) AdbKeyPair.generate(priv, pub)
         // 读超时 30 秒：首次连接要等用户在电视上点“允许”；拒绝或没人点时报错，不无限等待
-        return Dadb.create("127.0.0.1", 5555, AdbKeyPair.read(priv, pub), 3000, 30_000).also { dadb = it }
+        return try {
+            Dadb.create("127.0.0.1", 5555, AdbKeyPair.read(priv, pub), 3000, 30_000).also { dadb = it }
+        } catch (e: Exception) {
+            dadb = null
+            Diag.log("[ADB] 连接 127.0.0.1:5555 失败：${e.message ?: e.javaClass.simpleName}")
+            throw e
+        }
     }
 }

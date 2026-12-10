@@ -1,0 +1,7 @@
+{
+  "name": "bbcast-hosted",
+  "private": true,
+  "version": "1.0.0",
+  "description": "BB Cast 托管环境外壳：Node 代理回源到 Go 后端",
+  "engines": { "node": ">=20 <21" }
+}

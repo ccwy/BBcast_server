@@ -23,13 +23,13 @@ import java.util.Locale
 
 /**
  * 设置页（设计稿“设置”）：左侧导航，右侧是当前页。
- * 遥控方式、已授权设备、IP 控制（仅索尼：开启步骤 + 密钥）、输入法（当前值 + 去切换），以及自检、重新引导两个入口。
+ * 遥控方式、已授权设备、IP 控制（仅索尼：开启步骤 + 密钥），以及自检、重新引导两个入口。
  */
 class SettingsActivity : Activity() {
     // 小屏触屏设备上整页等比缩小（Ui.fit）
     override fun attachBaseContext(base: Context) = super.attachBaseContext(Ui.fit(base))
 
-    enum class Page { REMOTE, DEVICES, IRCC, IME, ABOUT }
+    enum class Page { REMOTE, DEVICES, IRCC, ABOUT }
 
     private lateinit var devices: LinearLayout
     private lateinit var nav: LinearLayout
@@ -40,7 +40,6 @@ class SettingsActivity : Activity() {
 
     // 状态变了只刷新这些控件，不重建整页（否则正在输入的密钥框会丢焦点）
     private var remotePane: RemotePane? = null
-    private var imeStep: Setup.StepView? = null
     private var irccStatus: TextView? = null
     /** 关于页的在线升级：状态行和按钮，每秒刷新 */
     private var updateStatus: TextView? = null
@@ -87,7 +86,6 @@ class SettingsActivity : Activity() {
         pane.visibility = if (p == Page.DEVICES) View.GONE else View.VISIBLE
         pane.removeAllViews()
         remotePane = null
-        imeStep = null
         irccStatus = null
         updateStatus = null
         updateButton = null
@@ -98,10 +96,6 @@ class SettingsActivity : Activity() {
                 remotePane = RemotePane(this, pane) { show(Page.IRCC) }
             }
             Page.IRCC -> buildIrcc()
-            Page.IME -> {
-                title(getString(R.string.chk_ime), "")
-                imeStep = Setup.StepView(this, pane, Setup.ime)
-            }
             Page.DEVICES -> {}
             Page.ABOUT -> buildAbout()
         }
@@ -115,13 +109,11 @@ class SettingsActivity : Activity() {
 
     private fun render() {
         remotePane?.render()
-        imeStep?.render()
         irccStatus?.let { RemotePane.showStatus(it) }
         updateStatus?.let { showUpdate(it) }
 
         val list = Auth.devices()
-        val imeIsOurs = Setup.ime.done(this)
-        val remote = "${Remote.mode()} ${Remote.connecting} ${Remote.error} $imeIsOurs"
+        val remote = "${Remote.mode()} ${Remote.connecting} ${Remote.error} ${Diag.visible}"
         // 设备、在线状态或遥控状态变了才重建导航和设备列表，避免焦点所在的按钮每秒闪一下
         val key = "$page $remote " + list.joinToString { "${it.token}${Clients.online(it.token)}" }
         if (key == shown) return
@@ -137,10 +129,13 @@ class SettingsActivity : Activity() {
             Remote.error != null -> R.string.st_cannot_connect
             else -> R.string.st_connected
         }))
-        addNav(Page.IME, R.drawable.ic_kb, Ui.GRAY, getString(R.string.chk_ime), if (imeIsOurs) "BB Cast" else getString(R.string.set_ime_not_ours))
         addNav(Page.DEVICES, R.drawable.ic_phone, Ui.INDIGO, getString(R.string.set_devices), list.size.toString())
         addNav(null, R.drawable.ic_pulse, Ui.GREEN, getString(R.string.set_check), packageManager.getPackageInfo(packageName, 0).versionName!!) {
             startActivity(Intent(this, CheckActivity::class.java))
+        }
+        // 诊断日志入口：服务端可隐藏电视上的按钮与窗口，日志仍照常上报
+        if (Diag.visible) addNav(null, R.drawable.ic_link, Ui.BLUE, getString(R.string.diag_logs), "") {
+            startActivity(Intent(this, DiagActivity::class.java))
         }
         addNav(null, R.drawable.ic_help, Ui.TEAL, getString(R.string.set_reguide), "") { startActivity(Intent(this, GuideActivity::class.java)) }
         addNav(Page.ABOUT, R.drawable.ic_info, Ui.GRAY, getString(R.string.set_about), "")

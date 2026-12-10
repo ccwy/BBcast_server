@@ -1,11 +1,13 @@
 package com.bbcast.tv
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -35,19 +37,32 @@ class AgentService : Service() {
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
     @Volatile private var backoffMs = 1000L
+    /** 连续连接失败次数：服务端重建/数据重置后旧 deviceId 会一直握手失败，需要重新入网 */
+    @Volatile private var closeCount = 0
+    @Volatile private var reenrolling = false
+    /** 连接代号：每次 connect() 自增；旧连接的迟到回调按代号丢弃，避免重复重连 */
+    @Volatile private var connEpoch = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "BB Cast Agent", NotificationManager.IMPORTANCE_LOW))
-        val n = Notification.Builder(this, CHANNEL)
+        Diag.log("Agent 服务启动")
+        Notify.ensureChannel(this, CHANNEL, "BB Cast Agent")
+        val n = Notify.builder(this, CHANNEL)
             .setContentTitle(getString(R.string.notif_running))
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        // Android 11+ 在后台使用相机/麦克风必须声明对应的前台服务类型，否则相机能“打开”但拿不到画面
+        var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, n, fgsType)
         } else {
             startForeground(1, n)
         }
@@ -56,8 +71,13 @@ class AgentService : Service() {
             withContext(Dispatchers.Main) { connect() }
         }
         StatePublisher.start(this, { client }, scope)
+        // 安装真实结果（成功/失败）回写服务端，避免网页安装记录一直停在“排队中”
+        Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) }
         registerNetwork()
         restoreAccessibility()
+        // 保活（跨 Android 6~17）：请求电池优化白名单 + 部署周期看门狗
+        KeepAlive.requestIgnoreBatteryOptimizations(this)
+        KeepAlive.scheduleWatchdog(this)
     }
 
     /** 直接入网：用内置域名 + 固定公钥(TLS) 向服务端登记本机 Ed25519 公钥，无需入网码 */
@@ -102,16 +122,21 @@ class AgentService : Service() {
             Diag.result("Agent", startError!!)
             return
         }
+        val epoch = ++connEpoch
         val c = AgentClient(
             applicationContext,
             { ServerConfig.baseUrl(this) },
             { ServerConfig.deviceId(this) },
             object : AgentClient.Listener {
                 override fun onOpen() {
+                    if (epoch != connEpoch) return
                     backoffMs = 1000L
+                    closeCount = 0
                     startError = null
                     connected = true
                     Diag.result("Agent", "已连接中心服务端")
+                    // 把本机仍进行中的安装状态补报给服务端，修复重连后网页一直显示“排队中”
+                    Pushes.replayStatuses()
                 }
 
                 override fun onCommand(op: String, args: JSONObject, reqId: String) {
@@ -139,19 +164,48 @@ class AgentService : Service() {
                     }
                 }
 
-                override fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String) {
+                override fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean) {
                     val c2 = client ?: return
-                    ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId)
+                    ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId, silent)
+                }
+
+                override fun onRtc(data: JSONObject) { WebRtcClient.onSignal(this@AgentService, data) }
+
+                // 服务端下发诊断入口开关：只控制电视上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
+                override fun onConfig(diag: Boolean) {
+                    val changed = Diag.setVisible(this@AgentService, diag)
+                    if (changed) {
+                        val word = if (diag) "显示" else "隐藏"
+                        Diag.result("Agent", "服务端${word}电视上的诊断日志入口")
+                    }
+                    StatePublisher.publishNow(this@AgentService, client)
                 }
 
                 override fun onClosed(reason: String) {
+                    if (epoch != connEpoch) return // 已被手动重连/新连接替换，旧连接的回调不再影响状态
                     connected = false
                     Diag.log("Agent 连接断开：$reason")
+                    closeCount++
+                    // 服务端重部署/实例重建会清空设备库，旧 deviceId 将永远握手失败。
+                    // 连续失败 3 次后自动用内置域名 + 公钥重新入网（同一公钥会复用/重建设备记录）。
+                    if (closeCount >= 3 && ServerConfig.isConfigured(this@AgentService) && !reenrolling) {
+                        closeCount = 0
+                        reenrolling = true
+                        scope.launch {
+                            Diag.result("Agent", "连续连接失败，尝试重新入网…")
+                            autoEnroll()
+                            runCatching { client?.close() }
+                            connect()
+                            reenrolling = false
+                        }
+                        return
+                    }
                     scheduleReconnect()
                 }
             },
         )
         client = c
+        currentClient = c
         c.connect()
         heartbeat?.cancel()
         heartbeat = scope.launch {
@@ -176,15 +230,25 @@ class AgentService : Service() {
 
     private fun registerNetwork() {
         val cm = getSystemService(ConnectivityManager::class.java)
-        cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+        val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 if (client?.isConnected() != true) {
+                    Diag.log("网络已恢复，尝试重连服务端")
                     backoffMs = 1000L
                     reconnect?.cancel()
                     connect()
                 }
             }
-        })
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(cb)
+            } else {
+                cm.registerNetworkCallback(android.net.NetworkRequest.Builder().build(), cb)
+            }
+        } catch (e: Exception) {
+            Diag.log("注册网络回调失败：${e.message}")
+        }
     }
 
     private fun restoreAccessibility() {
@@ -202,7 +266,23 @@ class AgentService : Service() {
         }.start()
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 被系统杀掉后尽量重启（配合看门狗 + 开机广播，跨版本提高存活率）
+        return android.app.Service.START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // 从最近任务清除 App 时重新拉起服务（部分 ROM 会拦截，但仍值得做）
+        try {
+            val svc = Intent(applicationContext, AgentService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
+        } catch (_: Exception) {}
+        KeepAlive.scheduleWatchdog(applicationContext)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        Diag.log("Agent 服务停止")
         StatePublisher.stop()
         heartbeat?.cancel()
         reconnect?.cancel()
@@ -223,6 +303,9 @@ class AgentService : Service() {
 
         /** 正在用 ADB 恢复无障碍时为 true，主界面这段时间不显示“无障碍已关闭” */
         @Volatile var restoringAccessibility = false
+
+        /** 当前 AgentClient（供 WebRtcClient 发信令）*/
+        @Volatile var currentClient: AgentClient? = null
     }
 }
 
@@ -232,13 +315,56 @@ object ServerConfig {
     private const val KEY_BASE = "baseUrl"
     private const val KEY_DEVICE = "deviceId"
 
-    /** 服务端基础地址：优先已保存值，否则回退到打包注入的 BuildConfig.SERVER_DOMAIN；自动补 https:// 前缀 */
+    /** 服务端基础地址：优先已保存值，否则回退到打包注入的 BuildConfig.SERVER_DOMAIN；自动补协议前缀并规整 IPv6 字面量 */
     fun baseUrl(ctx: Context): String {
         val stored = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_BASE, "") ?: ""
         val raw = stored.ifBlank { BuildConfig.SERVER_DOMAIN }
-        val t = raw.trim().trimEnd('/')
+        return normalizeUrl(raw)
+    }
+
+    /**
+     * 规整服务端地址：缺省补 https://；IPv6 字面量补方括号（URL/OkHttp 必须是 [addr] 形式），
+     * 如 2001:db8::1 -> [2001:db8::1]、2001:db8::1:8443 -> [2001:db8::1]:8443。
+     */
+    fun normalizeUrl(raw: String): String {
+        val t = raw.trim()
         if (t.isEmpty()) return ""
-        return if (t.startsWith("http://") || t.startsWith("https://")) t else "https://$t"
+        val scheme = when {
+            t.startsWith("https://") -> "https://"
+            t.startsWith("http://") -> "http://"
+            else -> "https://"
+        }
+        var rest = if (t.startsWith("https://") || t.startsWith("http://")) t.substring(scheme.length) else t
+        rest = rest.trimEnd('/')
+        if (rest.isNotEmpty() && !rest.startsWith("[")) {
+            val hostPart = rest.substringBefore('/')
+            if (hostPart.count { it == ':' } >= 2) { // 多个冒号 => 疑似 IPv6 字面量；域名/ipv4:端口不会出现 >=2 个冒号
+                val bracketed = tryBracketIpv6(hostPart)
+                if (bracketed != null) rest = bracketed + rest.removePrefix(hostPart)
+            }
+        }
+        return scheme + rest
+    }
+
+    /** 把 IPv6 主机（可带端口）加方括号；非 IPv6 返回 null。仅在已确认含多个冒号时调用，避免对域名做 DNS 解析 */
+    private fun tryBracketIpv6(hostPart: String): String? {
+        try {
+            val a = java.net.InetAddress.getByName(hostPart)
+            if (a is java.net.Inet6Address) return "[$hostPart]"
+            return null
+        } catch (_: Exception) { }
+        val idx = hostPart.lastIndexOf(':')
+        if (idx > 0) {
+            val host = hostPart.substring(0, idx)
+            val p = hostPart.substring(idx + 1).toIntOrNull()
+            if (p != null && p in 1..65535) {
+                try {
+                    val a = java.net.InetAddress.getByName(host)
+                    if (a is java.net.Inet6Address) return "[$host]:$p"
+                } catch (_: Exception) { }
+            }
+        }
+        return null
     }
 
     fun deviceId(ctx: Context): String = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_DEVICE, "") ?: ""
@@ -251,7 +377,7 @@ object ServerConfig {
 
     fun save(ctx: Context, baseUrl: String, deviceId: String) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-            .putString(KEY_BASE, baseUrl.trimEnd('/'))
+            .putString(KEY_BASE, normalizeUrl(baseUrl))
             .putString(KEY_DEVICE, deviceId)
             .apply()
     }

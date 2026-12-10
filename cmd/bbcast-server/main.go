@@ -1,12 +1,18 @@
 package main
 
 import (
+	"bufio"
 	"crypto/tls"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -16,6 +22,7 @@ import (
 	"bbcast/server/internal/config"
 	"bbcast/server/internal/httpserver"
 	"bbcast/server/internal/hub"
+	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/store"
 	"bbcast/server/internal/webui"
@@ -24,9 +31,29 @@ import (
 func main() {
 	cfg := config.Parse()
 
+	// 证书与私钥只从 data 目录读取（server.crt / server.cer + server.key）：
+	// 缺失、无法解析、或两者不配对都会直接拒绝启动，绝不自动生成或覆盖——
+	// 一旦静默换了一套新密钥，所有已分发客户端内置的公钥就全部作废，设备再也入不了网。
+	// 放在最前面，既不产生任何数据文件，也让 docker logs 第一屏就能看到问题。
+	p, err := pki.Ensure(cfg.DataDir)
+	if err != nil {
+		log.Fatalf("服务端证书不可用，拒绝启动: %v", err)
+	}
+
 	st, err := store.Load(cfg.DataDir)
 	if err != nil {
 		log.Fatalf("加载数据失败: %v", err)
+	}
+
+	// 应急恢复：账号密码遗失且无法登录时，用 BBCAST_RESET_USERS=1 一次性清空账号（同一数据目录只清一次）。
+	if os.Getenv("BBCAST_RESET_USERS") == "1" {
+		marker := filepath.Join(cfg.DataDir, ".users-reset")
+		if _, err := os.Stat(marker); os.IsNotExist(err) {
+			if err := st.ResetUsers(); err == nil {
+				log.Printf("已按 BBCAST_RESET_USERS 清空本地账号，回到初始化状态")
+			}
+			_ = os.WriteFile(marker, []byte(time.Now().Format(time.RFC3339)), 0o600)
+		}
 	}
 
 	// 首次使用：若库中没有账号，且未用 -admin-pass 预置，则进入 /setup 向导，由使用者自行设置管理员账号密码
@@ -49,48 +76,36 @@ func main() {
 		}
 	}
 
-	p, err := pki.Ensure(cfg.DataDir)
-	if err != nil {
-		log.Fatalf("初始化 PKI 失败: %v", err)
-	}
-	log.Printf("CA SHA-256 指纹: %s", p.Fingerprint)
-	log.Printf("设备入网时请核对以上指纹（TLS 固定 CA 用）")
-
 	art, err := artifact.New(filepath.Join(cfg.DataDir, "artifacts"))
 	if err != nil {
 		log.Fatalf("初始化制品目录失败: %v", err)
 	}
 
+	mediaStore, err := media.New(filepath.Join(cfg.DataDir, "media"))
+	if err != nil {
+		log.Fatalf("初始化媒体目录失败: %v", err)
+	}
+
 	authMgr := auth.NewManager(24 * time.Hour)
 	h := hub.New()
 	web := webui.New(cfg.WebAssets)
-	agentSrv := &agent.Server{St: st, H: h}
+	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign}
 
 	srv := &httpserver.Server{
-		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Web: web, Agent: agentSrv,
+		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Media: mediaStore, Web: web, Agent: agentSrv,
 	}
 
+	// 同一端口「HTTP + HTTPS 自适应」：反代用 http 回源、或直接 https 访问、或明文 http 访问，都能正常服务，
+	// 从根上避免出现 "Client sent an HTTP request to an HTTPS server"（TLS 监听收到明文）这类协议不匹配问题。
+	tlsCfg := &tls.Config{Certificates: []tls.Certificate{p.TLS}, MinVersion: tls.VersionTLS12}
+	log.Printf("启动完成：数据目录=%s 监听=%s 证书=%s", cfg.DataDir, cfg.Addr, p.CertPath)
 	errCh := make(chan error, 1)
-	httpSrv := &http.Server{
-		Addr:         cfg.Addr,
-		Handler:      srv,
-		TLSNextProto: make(map[string]func(*http.Server, *tls.Conn, http.Handler)), // 禁用 HTTP/2 ALPN，gorilla/websocket 仅支持 HTTP/1.1
-	}
-	if cfg.TLS {
-		httpSrv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{p.TLS}, MinVersion: tls.VersionTLS12}
-		go func() {
-			log.Printf("统一端口(HTTPS/WSS) 监听 %s —— 网页控制台 + 设备 Agent 复用同一端口", cfg.Addr)
-			if err := httpSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
-				errCh <- err
-			}
-		}()
-	} else {
-		go func() {
-			log.Printf("统一端口(HTTP/WS) 监听 %s —— 网页控制台 + 设备 Agent 复用同一端口（明文，适合反代/沙箱预览）", cfg.Addr)
-			if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				errCh <- err
-			}
-		}()
+	go func() {
+		errCh <- serveDual(accessLog(srv), cfg.Addr, tlsCfg)
+	}()
+
+	if strings.HasPrefix(cfg.Addr, "0.0.0.0:") {
+		log.Printf("提示：-addr=%s 只监听 IPv4；如需 IPv6 请改用 :<port>(双栈) 或 [::]:<port>", cfg.Addr)
 	}
 
 	stop := make(chan os.Signal, 1)
@@ -101,5 +116,148 @@ func main() {
 		log.Fatalf("服务异常退出: %v", err)
 	case <-stop:
 		log.Printf("收到退出信号，服务停止")
+	}
+}
+
+// serveDual 在一个监听端口上同时支持「明文 HTTP」与「TLS(HTTPS/WSS)」：
+// 依据连接首字节判断——0x16 为 TLS 握手；否则按明文 HTTP 处理。
+func serveDual(handler http.Handler, addr string, tlsCfg *tls.Config) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	log.Printf("统一端口(HTTP + HTTPS 自适应) 监听 %s —— 网页控制台 + 设备 Agent 复用同一端口", addr)
+	plainCh := make(chan net.Conn, 128)
+	tlsCh := make(chan net.Conn, 128)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				bc := &prefixConn{Conn: c, r: bufio.NewReaderSize(c, 512)}
+				first, err := bc.r.Peek(1)
+				if err != nil {
+					// 设备连上来立刻断开/被重置：过去这里静默 Close，日志里什么都看不到。
+					log.Printf("[连接] %s 未发送任何数据即断开: %v", c.RemoteAddr(), err)
+					c.Close()
+					return
+				}
+				if first[0] == 0x16 { // TLS handshake 记录
+					tlsCh <- tls.Server(bc, tlsCfg)
+				} else {
+					plainCh <- bc
+				}
+			}(c)
+		}
+	}()
+	// 禁用 HTTP/2 ALPN：gorilla/websocket 仅支持 HTTP/1.1。
+	nextProto := make(map[string]func(*http.Server, *tls.Conn, http.Handler))
+	// 自定义 ErrorLog：TLS 握手失败（证书不被设备接受、协议不匹配、连接被重置）都会打到 docker logs。
+	tlsSrv := &http.Server{
+		Handler: handler, TLSConfig: tlsCfg, TLSNextProto: nextProto,
+		ErrorLog: log.New(os.Stderr, "[TLS] ", log.LstdFlags),
+	}
+	plainSrv := &http.Server{
+		Handler: handler, TLSNextProto: nextProto,
+		ErrorLog: log.New(os.Stderr, "[HTTP] ", log.LstdFlags),
+	}
+	go func() { _ = tlsSrv.Serve(&chanListener{ch: tlsCh, addr: ln.Addr(), done: make(chan struct{})}) }()
+	return plainSrv.Serve(&chanListener{ch: plainCh, addr: ln.Addr(), done: make(chan struct{})})
+}
+
+// prefixConn 保留已被 Peek 的缓冲，Read 走 buffered reader。
+type prefixConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *prefixConn) Read(b []byte) (int, error) { return c.r.Read(b) }
+
+// chanListener 把 channel 里的连接当作监听结果交给 http.Server。
+type chanListener struct {
+	addr net.Addr
+	ch   chan net.Conn
+	done chan struct{}
+	once sync.Once
+}
+
+func (l *chanListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.ch:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+func (l *chanListener) Close() error   { l.once.Do(func() { close(l.done) }); return nil }
+func (l *chanListener) Addr() net.Addr { return l.addr }
+
+// accessLog 为每个请求输出一行日志（来源/方法/路径/状态码/耗时）。静态资源不记录，避免刷屏。
+// 保留 Hijack/Flush 能力，否则 /agent 的 WebSocket 升级会失败。
+func accessLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isStatic(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		log.Printf("[请求] %s %s %s -> %d %s",
+			clientIP(r), r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond))
+	})
+}
+
+func isStatic(p string) bool {
+	if strings.HasPrefix(p, "/web/") {
+		return true
+	}
+	switch path.Ext(p) {
+	case ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".map", ".webp":
+		return true
+	}
+	return false
+}
+
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if i := strings.IndexByte(xff, ','); i > 0 {
+			return strings.TrimSpace(xff[:i])
+		}
+		return strings.TrimSpace(xff)
+	}
+	if xr := r.Header.Get("X-Real-IP"); xr != "" {
+		return xr
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) { return r.ResponseWriter.Write(b) }
+
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h, ok := r.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return nil, nil, fmt.Errorf("底层 ResponseWriter 不支持 Hijack")
+}
+
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
 	}
 }

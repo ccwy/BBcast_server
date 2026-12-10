@@ -1,0 +1,27 @@
+<nav class="navbar bg-body-tertiary border-bottom sticky-top">
+  <div class="container-fluid flex-wrap gap-2">
+    <a class="navbar-brand mb-0 fw-bold" href="/">BB <span class="text-primary">Cast</span></a>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <span id="devStatus" class="badge rounded-pill text-bg-secondary">—</span>
+      <select id="deviceSelect" class="form-select form-select-sm w-auto" data-i18n-title="select_device"></select>
+      <button id="langBtn" class="btn btn-sm btn-outline-secondary" type="button">EN</button>
+      <button id="logoutBtn" class="btn btn-sm btn-outline-secondary" type="button" data-i18n="logout">退出</button>
+    </div>
+  </div>
+  <div class="container-fluid">
+    <div class="bb-crumb text-secondary small mb-1"><a class="text-secondary" href="/" data-i18n="home">首页</a> / <span data-i18n="%CRUMB%"></span></div>
+    <ul class="nav nav-tabs mb-3 flex-wrap">
+      <li class="nav-item"><a class="nav-link %ACTIVE:live%" href="/" data-i18n="tab_live">实时画面</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:location%" href="/location" data-i18n="tab_location">定位管理</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:install%" href="/install" data-i18n="tab_install">安装软件</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:devices%" href="/devices" data-i18n="tab_devices">设备管理</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:camera%" href="/camera" data-i18n="tab_camera">相机</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:gallery%" href="/gallery" data-i18n="tab_gallery">相册</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:sms%" href="/sms" data-i18n="tab_sms">短信</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:calls%" href="/calls" data-i18n="tab_calls">通话记录</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:contacts%" href="/contacts" data-i18n="tab_contacts">通讯录</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:files%" href="/files" data-i18n="tab_files">文件管理</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:apps%" href="/apps" data-i18n="tab_apps">应用列表</a></li>
+    </ul>
+  </div>
+</nav>

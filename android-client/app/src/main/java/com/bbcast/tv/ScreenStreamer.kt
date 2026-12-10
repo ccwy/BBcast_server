@@ -25,14 +25,29 @@ object ScreenStreamer {
         }
         client = c
         this.fps = fps.coerceIn(5, 60)
+        // 按需采集：只有前端开启“实时画面”才真正开始采集（设备已授权的前提下）。失败则抛错给前端。
+        if (!ScreenCaptureService.startPipeline()) {
+            throw IllegalStateException("实时画面启动失败：屏幕采集不可用，请在设备上重新授权屏幕共享")
+        }
         streaming = true
+        ScreenCaptureService.applyFps(this.fps)
         val code = cfgCodec
         val sps = cfgSps
         if (code != null && sps != null) c.sendScreenConfig(code, sps)
     }
 
+    /** 运行时重配帧率：更新目标值并尝试热更新编码器（不重启采集、无需重新授权） */
+    fun setFps(newFps: Int): Int {
+        val f = newFps.coerceIn(5, 60)
+        this.fps = f
+        ScreenCaptureService.applyFps(f)
+        return f
+    }
+
     fun stop() {
         streaming = false
+        // 停止采集（停出帧/挂起编码），保留授权，下次开启“实时画面”秒开、无需重新授权
+        ScreenCaptureService.stopPipeline()
     }
 
     /** 采集服务解析出编码配置后调用 */
@@ -43,7 +58,7 @@ object ScreenStreamer {
     }
 
     /** 采集服务每编码出一帧调用；关键帧时附带重发一次配置，保证晚到的浏览器也能起播 */
-    fun emit(h264B64: String, key: Boolean) {
+    fun emit(frame: ByteArray, key: Boolean) {
         if (!streaming) return
         val c = client ?: return
         if (key) {
@@ -51,7 +66,7 @@ object ScreenStreamer {
             val sps = cfgSps
             if (code != null && sps != null) c.sendScreenConfig(code, sps)
         }
-        c.sendScreenFrameVideo(h264B64, key)
+        c.sendScreenFrameVideo(frame, key)
     }
 
     /** 请求关键帧（浏览器解码出错/重新加入时）→ 采集服务强制 IDR */

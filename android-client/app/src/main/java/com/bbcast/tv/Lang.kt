@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 class Msg(val id: Int, vararg val args: Any) {
     fun text(ctx: Context): String = ctx.getString(id, *args.map { if (it is Msg) it.text(ctx) else it }.toTypedArray())
 
-    // 状态（TvState、BbIme.Input）靠相等判断有没有变化
+    // 状态（TvState）靠相等判断有没有变化
     override fun equals(other: Any?) = other is Msg && other.id == id && other.args.contentEquals(args)
     override fun hashCode() = id * 31 + args.contentHashCode()
 }

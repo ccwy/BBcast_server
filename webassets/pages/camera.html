@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<!-- @include partials/nav.html -->
+
+<div class="container-fluid py-3">
+  <section id="tab-camera">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <button id="camPreviewBtn" class="btn btn-sm btn-outline-primary" data-i18n="camera_preview_on">开启预览</button>
+      <button id="camShot" class="btn btn-sm btn-primary" data-i18n="camera_capture">拍照</button>
+      <button id="camRec" class="btn btn-sm btn-danger" data-i18n="camera_record_start">开始录像</button>
+      <span id="camMsg" class="small text-secondary"></span>
+    </div>
+
+    <div id="camNotice" class="alert alert-warning py-2 d-none" role="alert"></div>
+
+    <div class="text-center mb-3">
+      <div id="camEmpty" class="alert alert-secondary" data-i18n="camera_empty">点击“开启预览”查看设备相机画面</div>
+      <img id="camPreview" class="cam-preview d-none" alt="camera preview">
+    </div>
+
+    <div class="d-flex align-items-center gap-2 mb-2">
+      <span class="fw-semibold" data-i18n="camera_media">已保存的相机媒体</span>
+      <span id="camCount" class="small text-secondary"></span>
+    </div>
+    <div id="camMediaGrid" class="row g-2"></div>
+    <div id="camMediaEmpty" class="alert alert-secondary d-none" data-i18n="camera_media_empty">暂无相机照片或视频</div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/camera.js"></script>
+</body>
+</html>

@@ -1,0 +1,130 @@
+// 应用列表页：查看设备已安装应用并远程启动
+import { $, esc } from '../core/dom.js';
+import { getData, postData, friendlyError } from '../core/remote.js';
+import { initI18n, t, onLangChange } from '../core/i18n.js';
+import { mountNav } from '../components/nav.js';
+
+mountNav('apps');
+
+let items = [];
+
+const msg = s => { const el = $('#appsMsg'); if (el) el.textContent = s; };
+
+function render() {
+  const tb = $('#appsTbody');
+  if (!tb) return;
+  const q = ($('#appsSearch').value || '').trim().toLowerCase();
+  const rows = q
+    ? items.filter(x => (x.label || '').toLowerCase().includes(q) || (x.package || '').toLowerCase().includes(q))
+    : items;
+  tb.replaceChildren();
+  if (!rows.length) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td colspan="5" class="text-secondary">' + esc(t('apps_empty')) + '</td>';
+    tb.appendChild(tr);
+    return;
+  }
+  for (const it of rows) {
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td class="text-nowrap">' + esc(it.label || '-') + '</td>' +
+      '<td class="small text-secondary"><span class="cell-ellipsis" title="' + esc(it.package || '') + '">' + esc(it.package || '') + '</span></td>' +
+      '<td class="small text-secondary text-nowrap">' + esc(it.version || '-') + '</td>' +
+      '<td class="text-nowrap"><span class="badge ' + (it.system ? 'text-bg-secondary' : 'text-bg-info') + '">' +
+        esc(it.system ? t('apps_system') : t('apps_user')) + '</span></td>' +
+      '<td class="text-end text-nowrap"></td>';
+    const acts = document.createElement('span');
+    acts.className = 'act-btns';
+    tr.lastElementChild.appendChild(acts);
+    if (it.launchable) {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-sm btn-outline-primary';
+      btn.textContent = t('apps_open');
+      btn.onclick = () => openApp(it, btn);
+      acts.appendChild(btn);
+    }
+    if (!it.system) {
+      const del = document.createElement('button');
+      del.className = 'btn btn-sm btn-outline-danger';
+      del.textContent = t('apps_uninstall');
+      del.onclick = () => uninstall(it, del);
+      acts.appendChild(del);
+    }
+    tb.appendChild(tr);
+  }
+}
+
+async function openApp(it, btn) {
+  const name = it.label || it.package;
+  if (btn) { btn.disabled = true; btn.textContent = t('apps_opening'); }
+  msg(t('loading'));
+  try {
+    await postData('/api/apps/open', { package: it.package });
+    msg(t('apps_opened') + ': ' + name);
+    if (btn) btn.textContent = t('apps_opened_btn');
+  } catch (e) {
+    msg(friendlyError(e));
+    if (btn) btn.textContent = t('apps_open');
+  } finally {
+    if (btn) {
+      setTimeout(() => { btn.disabled = false; btn.textContent = t('apps_open'); }, 1500);
+    }
+  }
+}
+
+async function uninstall(it, btn) {
+  const name = it.label || it.package;
+  if (!confirm(t('apps_uninstall_confirm', name))) return;
+  if (btn) { btn.disabled = true; btn.textContent = t('loading'); }
+  msg(t('loading'));
+  try {
+    const d = await postData('/api/apps/uninstall', { package: it.package });
+    if (d && d.uninstalled) {
+      msg(t('apps_uninstalled'));
+      await load();
+    } else {
+      // 设备弹出系统卸载确认框，用户确认需要时间：轮询应用列表，直到包消失或超时
+      msg(t('apps_uninstall_confirm_dev'));
+      await pollUninstalled(it.package);
+    }
+  } catch (e) {
+    msg(friendlyError(e));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = t('apps_uninstall'); }
+  }
+}
+
+async function pollUninstalled(pkg) {
+  for (let i = 0; i < 6; i++) {
+    await new Promise(r => setTimeout(r, 1500));
+    try {
+      const d = await getData('/api/apps', { limit: $('#appsLimit').value });
+      items = d.items || [];
+      render();
+      if (!items.some(x => x.package === pkg)) { msg(t('apps_uninstalled')); return; }
+    } catch (_) {}
+  }
+  msg(t('apps_uninstall_confirm_dev'));
+}
+
+async function load() {
+  msg(t('loading'));
+  try {
+    const d = await getData('/api/apps', { limit: $('#appsLimit').value });
+    items = d.items || [];
+    render();
+    msg('');
+  } catch (e) {
+    items = [];
+    render();
+    msg(friendlyError(e));
+  }
+}
+
+$('#appsSearch').oninput = render;
+$('#appsRefresh').onclick = load;
+$('#appsLimit').onchange = load;
+onLangChange(() => render());
+
+await initI18n();
+await load();

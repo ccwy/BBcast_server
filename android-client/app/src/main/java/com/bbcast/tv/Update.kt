@@ -138,6 +138,7 @@ object Update {
             try {
                 return parse(fetch(u), u).copy(fallbackSources = urls.drop(i + 1))
             } catch (e: Exception) {
+                Diag.log("[升级] 更新源 $u 不可用：${e.message ?: e}")
                 lastErr = e
             }
         }
@@ -210,12 +211,17 @@ object Update {
             for (src in latest.fallbackSources) {
                 try {
                     val alt = parse(get(src).decodeToString(), src)
-                    if (alt.versionCode != latest.versionCode || alt.size != latest.size || alt.sha256 != latest.sha256) continue
+                    if (alt.versionCode != latest.versionCode || alt.size != latest.size || alt.sha256 != latest.sha256) {
+                        Diag.log("[升级] 备用源 $src 与首选版本信息不一致，跳过")
+                        continue
+                    }
                     to.delete()
                     progress(0)
                     download(alt.url, to, progress)
                     return
-                } catch (_: Exception) {}
+                } catch (e: Exception) {
+                    Diag.log("[升级] 备用源 $src 下载失败：${e.message ?: e}")
+                }
             }
             throw firstErr
         }

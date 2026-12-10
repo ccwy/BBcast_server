@@ -11,6 +11,8 @@ import (
 	"bbcast/server/internal/hub"
 )
 
+// handleBrowserWS 浏览器实时连接：把实时画面(screen)、坐标穿透(touch)、
+// 安卓导航键(key)、音频采集(audio)、定位采集(location) 的控制转发到设备。
 func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	up := websocket.Upgrader{ReadBufferSize: 1 << 16, WriteBufferSize: 1 << 16, CheckOrigin: func(r *http.Request) bool { return true }}
 	conn, err := up.Upgrade(w, r, nil)
@@ -46,32 +48,34 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		if err := json.Unmarshal(raw, &m); err != nil {
 			continue
 		}
-		if m["type"] == "mouse" && deviceID != "" {
-			m["t"] = "mouse"
-			s.H.SendFrame(deviceID, m)
+		if deviceID == "" {
+			continue
 		}
-		if m["type"] == "screen" && deviceID != "" {
+		switch m["type"] {
+		case "screen":
 			op, _ := m["op"].(string)
 			args := map[string]any{}
 			if fps, ok := m["fps"]; ok {
 				args["fps"] = fps
 			}
-			s.H.SendFrame(deviceID, map[string]any{
-				"t":    "cmd",
-				"op":   "screen_" + op,
-				"args": args,
-			})
-		}
-		if m["type"] == "touch" && deviceID != "" {
+			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "screen_" + op, "args": args})
+		case "touch":
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "touch", "args": m})
-		}
-		if m["type"] == "audio" && deviceID != "" {
+		case "key":
+			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "key", "args": map[string]any{"key": m["key"]}})
+		case "audio":
 			op, _ := m["op"].(string)
 			args := map[string]any{}
 			if src, ok := m["source"]; ok {
 				args["source"] = src
 			}
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_" + op, "args": args})
+		case "location":
+			op, _ := m["op"].(string)
+			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_" + op, "args": map[string]any{}})
+		case "rtc":
+			// WebRTC 信令：浏览器 -> 设备（SDP offer/answer / ICE candidate 原样透传）
+			s.H.SendFrame(deviceID, map[string]any{"t": "rtc", "data": m["data"]})
 		}
 	}
 }
