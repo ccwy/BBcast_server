@@ -31,6 +31,8 @@ const ctx = {
   els,
   canvas: els.canvas,
   stage: els.stage,
+  img: els.img,
+  placeholder: els.placeholder,
   send: m => { if (ws) ws.send(typeof m === 'string' ? m : JSON.stringify(m)); },
   sendScreen: op => ctx.send(JSON.stringify({ type: 'screen', op, fps: state.liveFps })),
   sendRaw: op => ctx.send(JSON.stringify({ type: 'screen', op })),
