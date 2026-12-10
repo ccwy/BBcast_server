@@ -296,7 +296,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `{type:"audio", op:"start"|"stop", source:"mic"|"internal"}` | `audio_<op>` |
 | `{type:"location", op:"start"|"stop"}` | `location_<op>` |
 
-**服务端 → 浏览器**（`type`）：`state`（状态，含合并的服务端推送记录/peers）、`screen_frame`（旧版兼容：base64 JPEG/视频帧；新客户端走二进制）、`screen_config`（H.264 编码配置 codec+SPS/PPS）、`screen_resync`（丢帧重同步提示）、`audio`（PCM16）、`camera_frame`（相机 JPEG）、`location`；以及**二进制媒体帧**（H.264 Annex-B：`[0]=kind(1=视频)`，`[1]=flags(bit0=关键帧)`；JPEG 看屏：`[0]=kind(2=JPEG)`，`[1]=flags(保留)`，其后为 JPEG 裸字节）。
+**服务端 → 浏览器**（`type`）：`state`（状态，含合并的服务端推送记录/peers）、`screen_config`（H.264 编码配置 codec+SPS/PPS）、`screen_resync`（丢帧重同步提示）、`audio`（PCM16）、`camera_frame`（相机 JPEG）、`location`；以及**二进制媒体帧**（H.264 Annex-B：`[0]=kind(1=视频)`，`[1]=flags(bit0=关键帧)`；JPEG 看屏：`[0]=kind(2=JPEG)`，`[1]=flags(保留)`，其后为 JPEG 裸字节）。
 
 ---
 
@@ -313,7 +313,6 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
    | 设备→服务端 | `{"t":"hb","ts":...}` | 心跳（每 15s；30s 无心跳判离线） |
    | 设备→服务端 | `{"t":"state","data":{...TvState}}` | 状态上报（缓存 + 广播给浏览器） |
    | 设备→服务端 | `{"t":"res","reqId":"...","ok":true,"data":{...}}` | 命令结果 |
-   | 设备→服务端 | `{"t":"screen_frame","data":{jpegBase64}}` | 旧版看屏 JPEG 帧（兼容保留） |
    | 设备→服务端 | `{"t":"screen_config","data":{codec,sps}}` | H.264 编码配置 |
    | 设备→服务端 | **二进制消息** | 实时画面 H.264 裸帧（`[0]=1`，`[1]` bit0=关键帧）；看屏 JPEG（`[0]=2`，`[1]` 保留，其后 JPEG 裸字节） |
    | 设备→服务端 | `{"t":"audio","data":{...}}` / `{"t":"camera_frame","data":{...}}` / `{"t":"location","data":{lat,lng,accuracy,provider}}` | 音频/相机/定位帧 |

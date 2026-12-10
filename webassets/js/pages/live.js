@@ -5,7 +5,7 @@ import { currentDeviceId, onDeviceChange, renderStatus } from '../core/devices.j
 import { api } from '../core/auth.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
-import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onFrame, onConfig, onResync } from '../features/screen.js';
+import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync } from '../features/screen.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
 import { setupKeys } from '../features/keys.js';
@@ -177,7 +177,6 @@ function stopFpsTimer() {
 function onMessage(m) {
   if (m instanceof ArrayBuffer) { onBinary(new Uint8Array(m)); return; }
   if (m.type === 'state') { applyState(m); setVolumeFromState(m.volume); }
-  else if (m.type === 'screen_frame') onFrame(m.data);
   else if (m.type === 'screen_config') onConfig(m.data);
   else if (m.type === 'audio') onAudioFrame(m.data);
   else if (m.type === 'screen_resync') onResync();

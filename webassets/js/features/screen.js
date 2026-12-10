@@ -165,26 +165,3 @@ export function onBinary(u8) {
     showJpegBytes(u8.subarray(2));
   }
 }
-
-export function onFrame(data) {
-  if (!ctx.state.livePlaying || !data) return;
-  noteFrame();
-  if (data.h264) {
-    // 兼容旧文本 base64 路径（未升级的发送端）
-    if (!hasWebCodecs) return;
-    const bin = atob(data.h264);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    decodeH264(bytes, !!data.key);
-    return;
-  }
-  if (data.jpegBase64) {
-    // 兼容旧客户端：旧版本仍用 JSON + base64 发 JPEG。新版本走二进制 kind=2，不经过 base64。
-    try {
-      const bin = atob(data.jpegBase64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      showJpegBytes(bytes);
-    } catch (_) {}
-  }
-}
