@@ -34,17 +34,8 @@ android {
 
     buildFeatures { buildConfig = true }
 
-    // 按 ABI 分包：arm（armeabi-v7a/arm64-v8a）+ x86（x86/x86_64，供模拟器/Intel 设备）。
-    // WebRTC 的 libjingle_peerconnection_so.so 带 4 个 ABI、合计 40MB+，分包后一个包只装一种，
-    // ARM 电视十几 MB；注意 AGP 不允许在 splits 之外再写 ndk.abiFilters（会冲突报错）。
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
-        }
-    }
-
+    // 已移除 WebRTC 原生库，APK 不再包含 .so，按 ABI 分包只会产出几个完全相同的包，
+    // 因此只产出一个 universal APK。
     if (keystore != null) {
         signingConfigs {
             create("release") {
@@ -54,8 +45,32 @@ android {
                 keyPassword = keystore.getProperty("password")
             }
         }
-        buildTypes {
-            release { signingConfig = signingConfigs.getByName("release") }
+    }
+
+    buildTypes {
+        // 当前 CI 出的是 debug 包；debug 也开 R8，才能把 BouncyCastle/WebRTC 里
+        // 没有走到的类真正裁掉，而不是只靠 release 才瘦身。
+        debug {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        release {
+            if (keystore != null) signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    // BouncyCastle 只用到 Ed25519 轻量 API，pqc/x509 的查表资源（约 1.1MB）全部用不到。
+    packaging {
+        resources {
+            excludes += setOf(
+                "org/bouncycastle/**",
+                "META-INF/versions/**",
+                "META-INF/*.kotlin_module"
+            )
         }
     }
 
@@ -67,7 +82,6 @@ android {
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("io.github.webrtc-sdk:android:125.6422.07") // WebRTC（P2P/UDP 音视频）
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("dev.mobile:dadb:2.0.0")
     implementation("com.google.zxing:core:3.5.4")

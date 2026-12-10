@@ -37,7 +37,7 @@
  ┌───────────────────┐   HTTPS/WSS  ┌──────────────────────────────┐  WSS（设备主动出站） ┌────────────────────┐
  │ webassets 前端     │ ───────────▶ │ 静态托管 + 登录/会话/多租户    │ ◀─────────────────── │ AgentService        │
  │ 实时画面/看屏/触控 │  /api/*  /ws │ 设备注册/入网码 · 命令中继     │   /agent WS          │ AgentClient(WS+TLS) │
- │ 定位/相机/相册     │ ◀─────────── │ 状态缓存 · WebRTC 信令中继     │   /dl/{id} 拉制品     │ CommandRouter       │
+ │ 定位/相机/相册     │ ◀─────────── │ 状态缓存 · WS 媒体/信令中继     │   /dl/{id} 拉制品     │ CommandRouter       │
  │ 短信/通话/通讯录   │              │ 媒体库 · 制品仓库(sha256)      │   /api/media/device  │ ScreenCaptureService│
  │ 文件/应用/推送安装 │              │ 证书/私钥(data) · SQLite       │ ───────────────────▶ │ ScreenShotMode      │
  └───────────────────┘              └──────────────────────────────┘   媒体直传(签名)      │ BbAccessibility     │
@@ -77,7 +77,7 @@
 |---|---|---|
 | 身份 | 登录 / 退出 / 首次初始化向导；多租户隔离；中英双语 | `/api/login`、`/api/setup`、会话 Cookie |
 | 设备 | 直接入网 / 一次性入网码；设备列表/选择/重命名/删除；在线心跳 | `handleEnroll`、`handleEnrollCodes`、`/agent` |
-| 实时画面 | 优先尝试 WebRTC(P2P)，不可用自动回退 **WS 中继 + WebCodecs H.264** 解码；帧率档 15/24/30/45/60 | `ScreenCaptureService`(MediaProjection+MediaCodec) + 前端 `screen.js`/`rtc.js` |
+| 实时画面 | **WS 中继 + WebCodecs H.264** 解码；帧率档 15/24/30/45/60。客户端已移除 WebRTC 原生库，浏览器发 `rtc hello` 会立即收到 `unavailable` 并回退 | `ScreenCaptureService`(MediaProjection+MediaCodec) + 前端 `screen.js` |
 | 看屏模式 | Android 11+ 用**无障碍截屏**轮询出图（约 1fps，免屏幕共享授权），JPEG 经 `<img>` 渲染 | `ScreenShotMode.kt` |
 | 穿透触控 | 在画面上点按/滑动/长按/滚轮控制设备（坐标按 `object-fit:contain` 内容区归一化映射） | 前端 `touch.js` + `BbAccessibilityService` 手势 |
 | 遥控/输入 | 安卓导航键（返回/主页/最近任务/方向/OK/音量/电源…）；远程打字（无障碍 `ACTION_SET_TEXT`，退格/回车也走无障碍，不依赖电视输入法） | `/ws type:key`、`/api/text`、`BbAccessibilityService` |
@@ -318,13 +318,13 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
    | 设备→服务端 | `{"t":"screen_config","data":{codec,sps}}` | H.264 编码配置 |
    | 设备→服务端 | **二进制消息** | 实时画面 H.264 裸帧（`[0]=1`，`[1]` bit0=关键帧） |
    | 设备→服务端 | `{"t":"audio","data":{...}}` / `{"t":"camera_frame","data":{...}}` / `{"t":"location","data":{lat,lng,accuracy,provider}}` | 音频/相机/定位帧 |
-   | 设备→服务端 | `{"t":"rtc","data":{...}}` | WebRTC 信令（answer/ice） |
+   | 设备→服务端 | `{"t":"rtc","data":{...}}` | WebRTC 信令（兼容保留；当前客户端固定回 `unavailable`） |
    | 设备→服务端 | `{"t":"push_status","data":{pushId,status,reason}}` | 安装状态回报 |
    | 服务端→设备 | `{"t":"ping","ts":...}` | 服务端心跳 |
    | 服务端→设备 | `{"t":"cfg","data":{"diag":true}}` | 配置同步：`diag` 控制电视上诊断入口按钮/窗口的显隐。**只有服务端显式设置过**（`devices.diag_set=1`）才在握手后下发，否则保留客户端默认（首次安装隐藏）；网页改开关时即时下发 |
    | 服务端→设备 | `{"t":"cmd","reqId":"...","op":"<op>","args":{...}}` | 下发命令 |
    | 服务端→设备 | `{"t":"artifact","artifactId":"...","pushId":"...","url":"/dl/<id>","sha256":"...","size":...,"name":"x.apk","silent":false}` | 有新制品可拉 |
-   | 服务端→设备 | `{"t":"rtc","data":{...}}` | WebRTC 信令（offer/ice 等，来自浏览器） |
+   | 服务端→设备 | `{"t":"rtc","data":{...}}` | WebRTC 信令（兼容保留；当前客户端不建立 PeerConnection） |
 
 4. **命令 `op` 清单**（设备 `CommandRouter` 的实际映射）：
    - 画面/触控：`screen_start`、`screen_stop`、`screen_fps`、`screen_keyframe`、`screen_shot_start`、`screen_shot_stop`、`touch`、`key`、`text_set`、`show_prompt`
@@ -384,11 +384,11 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 - **功能模块**（`js/features/`）：
   - `ws`：WebSocket 连接/重连；文本 JSON、二进制原样透传。
   - `screen`：H.264 交给 **WebCodecs `VideoDecoder`** 解码到 `<canvas>`；JPEG 帧走 `<img>`；关键帧请求、丢帧重同步。
-  - `rtc`：WebRTC 协商（`RTCPeerConnection` + STUN），失败自动回退 WS。
+  - `rtc`：WebRTC 协商（`RTCPeerConnection` + STUN），失败自动回退 WS；当前客户端无 WebRTC，会在 hello 后立即回 `unavailable`。
   - `touch`：**触控穿透**——事件绑在 `stage` 容器，坐标按「当前可见媒体元素 + `object-fit:contain` 内容区」归一化映射（看屏用 `<img>`、实时画面用 `<canvas>`/`<video>` 都适用）。
   - `keys` / `input` / `audio` / `volume` / `map`（Leaflet OSM/高德/百度，AK 从 `/api/settings` 读、填完即存服务端）/ `push`（分片上传 APK）/ `diag`（权限闸门、状态应用、诊断日志、「设备状态」里的**诊断入口开关**——只控制电视端按钮/窗口显隐，日志始终上报）。
 - **提示样式**：各页面统一用操作栏后的一行小字（`small text-danger`）作为消息位，不再单开 alert 横幅；相机页（拍照/录像/媒体列表/saved 媒体）与短信页保持一致。
-- **画面链路选择**：`实时画面` = 设备持续截屏 + 硬件 H.264 → WS 中继 → 浏览器 WebCodecs（优先尝试 RTC P2P，失败/占用自动回退 WS）；`看屏模式` = 无障碍截屏 JPEG → `<img>`，两者互斥。
+- **画面链路选择**：`实时画面` = 设备持续截屏 + 硬件 H.264 → WS 中继 → 浏览器 WebCodecs（客户端已移除 RTC，`rtc.js` 收到 unavailable 后立即回退）；`看屏模式` = 无障碍截屏 JPEG → `<img>`，两者互斥。
 
 ---
 
@@ -406,7 +406,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `BbAccessibilityService` | 无障碍手势（点/长按/滑/滚）、`setFocusedText`、`takeScreenshot`(API30+)、确认弹窗、悬浮标/光标、ADB 自恢复无障碍 |
 | `Keys` / `Ircc` / `Mouse` / `Remote`/`RemotePane` | 按键分发（含索尼 IRCC 通道）/鼠标/遥控方式选择 |
 | `ScreenCaptureService` | **实时画面**：MediaProjection + MediaCodec 硬件 H.264 编码前台服务（按需采集、帧率热配、关键帧请求） |
-| `ScreenStreamer` / `WebRtcClient` | 画面状态控制；WebRTC（P2P，`ScreenCapturerAndroid`）信令——因 MediaProjection 常被采集服务占用，默认走 WS 中继 |
+| `ScreenStreamer` / `WebRtcClient` | 画面状态控制；`WebRtcClient` 已移除原生实现，只对 `rtc hello` 回 `unavailable`，实时画面固定走 WS 中继 |
 | `ScreenShotMode` | **看屏模式**：Android 11+ 无障碍 `takeScreenshot` 轮询出 JPEG（约 1fps） |
 | `AudioCapture` | 采集设备声音（麦克风 / 内置声音 AudioPlaybackCapture），~23ms 分块 |
 | `CameraStream` | 相机预览/拍照/录像（Camera1 兼容，全版本可用） |
@@ -428,9 +428,9 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 
 **系统兼容**：`minSdk = 23`（Android 6）、`targetSdk = 35`、`compileSdk = 36`；`NotificationChannel`/`adaptive-icon`(改为 layer-list)/`registerDefaultNetworkCallback` 等新 API 均已做版本兜底。看屏模式依赖无障碍截屏，**需 Android 11(API30)+**；更低版本用「实时画面」。
 
-**构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、webrtc-sdk、dadb、zxing、bouncycastle。版本 `versionCode = 35`、`versionName = "1.1.3"`。
+**构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle。客户端已移除 `webrtc-sdk`，不再携带 `libjingle_peerconnection_so.so`。版本 `versionCode = 35`、`versionName = "1.1.3"`。
 
-**按 ABI 分包**（`splits { abi { include("armeabi-v7a","arm64-v8a","x86","x86_64") } }`，**不产出 universal 包**）：WebRTC 的 `libjingle_peerconnection_so.so` 覆盖 4 个 ABI 共 40MB+，合成一个包约 47MB；拆开后 armeabi-v7a ≈13MB、arm64-v8a ≈17MB、x86 ≈18MB、x86_64 ≈19MB，装到设备上体积接近减半。注意 AGP 不允许 `splits` 外再写 `ndk { abiFilters }`（会冲突报错），所以只保留 `splits`。
+**单包构建**：移除 WebRTC 后 APK 不再包含任何 `.so`，ABI 分包失去意义，因此只产出一个 universal APK；debug/release 都开启 R8 + 资源压缩，BouncyCastle 只保留 Ed25519 实际走到的类。实测体积见构建工作流产物。
 
 **证书与地址注入**：
 ```sh
@@ -450,7 +450,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 打 tag（`v*`）或手动 `workflow_dispatch`（指定版本号）触发，一次产出并把**每个文件**作为资产发布到 **GitHub Releases**：
 1. **`binaries`**：交叉编译 x86(`amd64`/`386`) + arm(`arm64`/`arm`) × linux/darwin/windows 共 8 个二进制，各附 `.sha256`。
 2. **`docker`**：`buildx`+`qemu` 构建 `linux/amd64`、`linux/arm64`，`docker save | gzip` 成 `bbcast-server-<ver>-linux-<arch>.docker.tar.gz`（+ `.sha256`）。
-3. **`android`**：`assembleDebug` 出 4 个 ABI 分包 APK（域名 + 证书由仓库变量/Secrets 注入）。
+3. **`android`**：`assembleDebug` 出 1 个 universal APK（域名 + 证书由仓库变量/Secrets 注入）。
 4. **`release`**：`softprops/action-gh-release` 汇总发布。
 
 导入镜像：`docker load < bbcast-server-v1.0.0-linux-amd64.docker.tar.gz`。
@@ -458,7 +458,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 ### 13.2 APK 构建（`.github/workflows/build-apk.yml`）
 - **触发**：push 到白名单分支（`feat/sqlite-storage`、`feat/single-cert` 等），或 `workflow_dispatch`（可用 `server_domain` / `server_pubkey` 输入覆盖默认）。新分支不在白名单里时用 `workflow_dispatch` 指定 ref 手动触发。
 - **注入**：先按仓库变量 `SERVER_PUBKEY`（**证书下载 URL**）`curl` 证书到 `app/src/main/assets/server_pubkey.crt`，再把 `SERVER_DOMAIN` 作为 `-Pbbcast.serverDomain` 传给 `assembleDebug`；构建后把 `app/build/outputs/apk/**/*.apk` 收进 `out/` 并上传 artifact `android-apk`。
-- 产物：`app-armeabi-v7a-debug.apk` / `app-arm64-v8a-debug.apk` / `app-x86-debug.apk` / `app-x86_64-debug.apk`（4 个分包，13–19MB，**无 universal**）。
+- 产物：`app-debug.apk`（单 universal 包；移除 WebRTC 后不含 `.so`，R8 压缩后约 1MB 量级）。
 
 ### 13.3 服务端镜像（`.github/workflows/docker-image.yml`）
 - `buildx` 构建 `linux/amd64` + `linux/arm64`，统一打 `latest` 标签，导出 `docker save | gzip` 的 tar.gz 作为可分发包；同样支持 push 白名单分支与 `workflow_dispatch`。
@@ -472,7 +472,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **证书换了之后设备连不上**：客户端内置的是旧证书公钥，验签失败会主动断开。用新证书重新构建 APK 下发即可（指纹看启动日志里的 `证书 SHA-256 指纹` 与客户端诊断里的 `内置服务端公钥指纹` 是否一致）。
 - **docker logs 只有几行 / 想看请求明细**：默认 `LOG_LEVEL=info`，故意不打印每个请求。排查时加 `-e LOG_LEVEL=debug` 重启，会输出访问日志和设备操作细节；平时别长期开 debug，日志量大既占内存也会拖慢服务。
 - **电视上没有「诊断日志」入口**：现在是默认隐藏——首次安装不显示、入网成功后也隐藏，只有**入网失败时才会自动出现**；需要长期显示就到实时画面 →「设备状态」把**设备端诊断入口**打开（这开关只管按钮/窗口显隐，日志一直有上报，服务端照样能看）。
-- **实时画面一直走 WS、没建立 WebRTC**：设备端同一份 MediaProjection 授权只能创建一路采集，实时画面的 H.264 采集已经占用它，`WebRtcClient` 无法再起一路，会回 `rtc/unavailable` 并说明原因（前端现在会立刻回退并显示原因，不再干等 7 秒超时）。在服务端开 UDP 端口对 P2P 媒体路径没有帮助——媒体是浏览器和设备直连，服务端只转发信令；只有在部署 TURN 并把采集拆成「RTC 独占」模式后 P2P 才有意义。
+- **实时画面一直走 WS、没建立 WebRTC**：客户端已移除 WebRTC 原生库，`WebRtcClient` 只对 `rtc hello` 回 `rtc/unavailable`，前端立即回退 WS 中继；这是当前设计，不是 UDP/防火墙问题。
 - **登录后掉线**：会话在内存，服务重启即失效，重新登录即可。
 - **实时画面黑屏/无画面**：需在设备端「开启屏幕共享」授权一次；浏览器需支持 WebCodecs(H.264)（最新 Chrome/Edge）。`看屏模式`黑屏多为设备侧无障碍截屏受限（`FLAG_SECURE`/模拟器），且需 Android 11+ 无障碍已开。
 - **触控/按键不可用**：设备未开启无障碍服务（看屏模式下同样依赖无障碍做手势）。页面会提示「设备未开启无障碍」。
@@ -494,7 +494,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **证书运维**：证书只能手工放进 `data`，没有自动签发/续期；换证书必须重新打包客户端（内置公钥同步更换）。
 - **APK 元数据/验签**：`apkmeta` 暂为占位（不解析包名/版本、服务端不校验 APK 签名证书），安装把关依赖设备端确认。
 - **命令级签名**：命令级 Ed25519 签名、每租户独立签名密钥尚未启用，当前信任依赖 TLS + 服务端证书验签。
-- **实时画面**：WebRTC 目前是「代码在、但用不上」——同一份 MediaProjection 授权不能同时给 WS 采集和 `ScreenCapturerAndroid`，设备会明确回报 unavailable 并回退 WS 中继。要真正 P2P，需要把采集做成 RTC 独占（单独授权、失败再回 WS）或自绘采集管线，并配 TURN 解决对称 NAT。
+- **实时画面**：WebRTC 已从客户端移除（原生库约 10.8MB/ABI，且同一份 MediaProjection 授权无法同时给 WS 采集和 `ScreenCapturerAndroid`）；当前固定 WS 中继。要恢复 P2P，需要重新引入依赖并把采集做成 RTC 独占，同时配 TURN。
 - **日志**：只有 `debug` 会输出每个请求的访问日志，默认 `info`；如需按天切割/外送，目前要交给 docker 日志驱动。
 - **保活**：跨版本机制已实现，但不同 ROM（厂商后台管控）存活率仍需真机验证。
 - 未见失败重试/离线消息队列、多租户管理后台等。

@@ -1,0 +1,13 @@
+# 保留行号，R8 后崩溃堆栈仍能定位到源码行
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+
+# BouncyCastle 只用 Ed25519 轻量 API，JCA/JNDI/Conscrypt 的可选集成不参与打包
+-dontwarn org.bouncycastle.**
+-dontwarn javax.naming.**
+-dontwarn org.conscrypt.**
+-dontwarn org.slf4j.**
+
+# dadb/okhttp 的可选 TLS 实现不在这条链路上
+-dontwarn org.bouncycastle.jsse.**
+-dontwarn org.bouncycastle.jsse.provider.**

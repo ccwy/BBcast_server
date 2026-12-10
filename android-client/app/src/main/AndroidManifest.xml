@@ -69,12 +69,6 @@
         </activity>
 
         <activity
-            android:name=".EnrollActivity"
-            android:exported="false"
-            android:label="接入电视"
-            android:screenOrientation="sensorLandscape" />
-
-        <activity
             android:name=".CheckActivity"
             android:exported="false"
             android:screenOrientation="sensorLandscape" />

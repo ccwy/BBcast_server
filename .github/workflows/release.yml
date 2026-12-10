@@ -3,7 +3,7 @@ name: release
 # 打 tag（v*）或手动触发：一次性把「服务端」和「客户端」都打好，并全部发布到 GitHub Releases。
 #   1) 服务端二进制：x86(amd64/386) + arm(arm64/arm) × linux/darwin/windows
 #   2) 服务端 Docker 镜像：linux/amd64、linux/arm64（docker save 成 tar.gz）
-#   3) 客户端 APK：arm(armeabi-v7a/arm64-v8a) + x86(x86/x86_64)，默认域名/公钥由 Secrets 注入
+#   3) 客户端 APK：单个 universal APK（已移除 WebRTC 原生库），默认域名/公钥由 Secrets 注入
 #   4) 汇总：把每一个文件都作为资产发布到 GitHub Releases
 on:
   push:
@@ -92,7 +92,7 @@ jobs:
 
   # ---------- 3) 客户端：Android APK（arm + x86），域名/公钥由 Secrets 注入 ----------
   android:
-    name: android apk (arm+x86)
+    name: android apk (universal)
     runs-on: ubuntu-latest
     defaults:
       run:
