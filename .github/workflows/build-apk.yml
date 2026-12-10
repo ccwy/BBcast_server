@@ -3,7 +3,7 @@ name: build-apk
 # 触发：push 到 feat/remote-touch / feat/device-status / perf/live-capture-cpu 分支即出包；也可手动 workflow_dispatch 覆盖 domain/pubkey。
 on:
   push:
-    branches: [ feat/remote-touch, feat/remote-text-input, feat/live-panels-perms, feat/device-status, perf/live-capture-cpu, feat/web-modular-pages, feat/media-modules, feat/media-enhance, feat/media-enhance-min6-keepalive, feat/sqlite-storage, feat/single-cert, feat/adb-permission-control, feat/live-permission-apps-v2 ]
+    branches: [ feat/remote-touch, feat/remote-text-input, feat/live-panels-perms, feat/device-status, perf/live-capture-cpu, feat/web-modular-pages, feat/media-modules, feat/media-enhance, feat/media-enhance-min6-keepalive, feat/sqlite-storage, feat/single-cert, feat/adb-permission-control, feat/live-permission-apps-v2, feat/wireless-adb-pairing ]
   workflow_dispatch:
     inputs:
       server_domain:
