@@ -29,6 +29,8 @@
     <string name="adb_perm_unauthorized">Not authorized</string>
     <string name="adb_perm_disabled">USB debugging off</string>
     <string name="adb_perm_port_closed">Port 5555 not listening</string>
+    <string name="adb_perm_wireless">Wireless debugging detected; Android 11+ uses a TLS pairing port not supported by the classic ADB client (use USB adb tcpip 5555, accessibility, or screen capture)</string>
+    <string name="adb_wireless_pair_hint">Android 11+ wireless debugging uses a random port and TLS pairing. Run adb tcpip 5555 over USB (or use accessibility/screen capture), then retry.</string>
     <string name="adb_perm_unknown">Not authorized (tap “Authorize ADB”)</string>
     <string name="adb_need_authorize">ADB is not authorized: open Settings › Remote › Enhanced (ADB), tap “Authorize ADB”, then allow debugging on the TV</string>
     <string name="adb_auth_btn">Authorize ADB</string>
@@ -145,6 +147,7 @@
     <string name="push_cancelled">Cancelled</string>
     <string name="push_page_closed">Page closed; not uploaded</string>
     <string name="push_no_record">No matching installed record</string>
+    <string name="push_open_failed">Open failed: %1$s</string>
     <string name="push_opened">Opened on the TV</string>
     <string name="k_up">Up</string>
     <string name="k_down">Down</string>

@@ -310,6 +310,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleAppOpen(w, r, sess)
 	case path == "/api/apps/uninstall":
 		s.handleAppUninstall(w, r, sess)
+	case path == "/api/apps/close":
+		s.handleAppClose(w, r, sess)
 	case path == "/api/media":
 		s.handleMediaList(w, r, sess)
 	case strings.HasPrefix(path, "/api/media/file/"):

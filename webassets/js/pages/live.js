@@ -65,6 +65,62 @@ function updateLiveToggle(on) {
   b.textContent = on ? t('live_stop') : t('live_start');
   b.classList.toggle('btn-danger', on);
   b.classList.toggle('btn-primary', !on);
+  syncLiveControls();
+}
+
+/** 按设备上报的权限统一设置实时画面页控件；缺失时直接禁用，而不是点击后才报错。 */
+function canInput() {
+  return permOk('accessibility') === true || permOk('adb') === true ||
+    (permOk('accessibility') === null && permOk('adb') !== false);
+}
+
+function syncLiveControls() {
+  const hasDevice = !!currentDeviceId();
+  const screen = permOk('screen');
+  const mic = permOk('microphone');
+  const live = $('#liveToggle');
+  if (live) {
+    live.disabled = !hasDevice || (screen === false && !state.livePlaying);
+    live.title = (screen === false && !state.livePlaying) ? t('live_need_screen') : '';
+  }
+  syncShotToggle();
+  const input = $('#remoteInputToggle');
+  if (input) {
+    input.disabled = !hasDevice || !canInput();
+    input.title = !canInput() ? t('live_need_a11y') : '';
+    if (input.disabled && !$('#inputPanel').hidden) $('#inputPanel').hidden = true;
+  }
+  document.querySelectorAll('#navBtns [data-key]').forEach(b => {
+    b.disabled = !hasDevice || !canInput();
+    if (!canInput()) b.title = t('live_need_a11y');
+  });
+  // 声音来源：内置需要屏幕采集，麦克风需要录音权限；两者都不可用时禁用声音按钮。
+  const src = $('#audioSource');
+  const internalOk = screen !== false;
+  const micOk = mic !== false;
+  if (src) {
+    const internal = src.querySelector('option[value="internal"]');
+    const micOpt = src.querySelector('option[value="mic"]');
+    if (internal) internal.disabled = !internalOk;
+    if (micOpt) micOpt.disabled = !micOk;
+    if (!internalOk && micOk) src.value = 'mic';
+    else if (internalOk && !micOk) src.value = 'internal';
+    src.disabled = !hasDevice || (!internalOk && !micOk);
+  }
+  const audio = $('#audioToggle');
+  if (audio) {
+    audio.disabled = !hasDevice || (!internalOk && !micOk);
+    audio.title = (!internalOk && !micOk) ? t('live_need_screen') : '';
+  }
+}
+
+function syncShotToggle() {
+  const el = $('#liveShotToggle');
+  if (!el) return;
+  const ok = shotSupported();
+  el.classList.remove('d-none');
+  el.disabled = !ok && !state.shotMode;
+  el.title = ok ? t('live_shot_title') : t('live_shot_unsupported');
 }
 
 // ---------- 看屏模式能力判断 ----------
@@ -73,16 +129,15 @@ function updateLiveToggle(on) {
 // 只有在 ADB 已经授权/5555 已打开时才保留 ADB 看屏作为无障碍不可用时的兜底。
 function shotSupported() {
   if (!state.sdk) return false;
+  // Android 11+ 可用无障碍 takeScreenshot；所有版本都可走已授权的 ADB screencap。
   if (state.sdk >= 30 && state.accessibilityOn) return true;
-  if (state.sdk < 30) return true;
   return permOk('adb') === true;
 }
 
 function renderShotToggle() {
   const el = $('#liveShotToggle');
   if (!el) return;
-  if (!shotSupported()) { el.classList.add('d-none'); return; }
-  el.classList.remove('d-none');
+  syncShotToggle();
   el.textContent = state.shotMode ? t('live_shot_stop') : t('live_shot_start');
   el.classList.toggle('btn-success', state.shotMode);
   el.classList.toggle('btn-outline-secondary', !state.shotMode);
@@ -106,6 +161,7 @@ async function startShotMode() {
   setVolumeEnabled(true);
   startFpsTimer();
   renderShotToggle();
+  syncLiveControls();
 }
 function stopShotMode() {
   state.shotMode = false; state.livePlaying = false;
@@ -116,6 +172,7 @@ function stopShotMode() {
   setVolumeEnabled(false);
   stopFpsTimer();
   renderShotToggle();
+  syncLiveControls();
 }
 
 function startLive() {
@@ -144,6 +201,7 @@ function startLive() {
   }, 8000);
   updateLiveToggle(true);
   setVolumeEnabled(true);
+  syncLiveControls();
 }
 
 function stopLive() {
@@ -162,6 +220,7 @@ function stopLive() {
   $('#liveInfo').textContent = '';
   setTransport('idle', '');
   stopFpsTimer();
+  syncLiveControls();
 }
 
 function sendScreen(op) { ctx.sendScreen(op); }
@@ -203,6 +262,7 @@ function onMessage(m) {
     applyState(m);
     setVolumeFromState(m.volume);
     renderShotToggle();
+    syncLiveControls();
   }
   else if (m.type === 'screen_config') onConfig(m.data);
   else if (m.type === 'audio') onAudioFrame(m.data);
@@ -222,16 +282,19 @@ onDeviceChange(() => {
   state.sdk = 0; state.accessibilityOn = false;
   if (ws) ws.close();
   renderShotToggle();
+  syncLiveControls();
 });
 onLangChange(() => {
   setTransport(state.transport, state.transportDetail);
   updateLiveToggle(state.livePlaying);
   renderShotToggle();
+  syncLiveControls();
   if (!state.livePlaying) els.placeholder.textContent = t('live_placeholder');
 });
 
 await initI18n();
 renderShotToggle();
+syncLiveControls();
 
 ws = createSocket({
   onOpen(c) {

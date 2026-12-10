@@ -43,6 +43,13 @@ function render() {
       btn.onclick = () => openApp(it, btn);
       acts.appendChild(btn);
     }
+    if (it.running && !it.system) {
+      const close = document.createElement('button');
+      close.className = 'btn btn-sm btn-outline-warning';
+      close.textContent = t('apps_close');
+      close.onclick = () => closeApp(it, close);
+      acts.appendChild(close);
+    }
     if (!it.system) {
       const del = document.createElement('button');
       del.className = 'btn btn-sm btn-outline-danger';
@@ -62,6 +69,8 @@ async function openApp(it, btn) {
     await postData('/api/apps/open', { package: it.package });
     msg(t('apps_opened') + ': ' + name);
     if (btn) btn.textContent = t('apps_opened_btn');
+    // 打开后刷新一次，前台包名变化后即出现“关闭”
+    setTimeout(() => { load().then(() => msg(t('apps_opened') + ': ' + name)); }, 900);
   } catch (e) {
     msg(friendlyError(e));
     if (btn) btn.textContent = t('apps_open');
@@ -69,6 +78,21 @@ async function openApp(it, btn) {
     if (btn) {
       setTimeout(() => { btn.disabled = false; btn.textContent = t('apps_open'); }, 1500);
     }
+  }
+}
+
+async function closeApp(it, btn) {
+  const name = it.label || it.package;
+  if (!confirm(t('apps_close_confirm', name))) return;
+  if (btn) { btn.disabled = true; btn.textContent = t('loading'); }
+  msg(t('loading'));
+  try {
+    await postData('/api/apps/close', { package: it.package });
+    msg(t('apps_closed') + ': ' + name);
+    await load();
+  } catch (e) {
+    msg(friendlyError(e));
+    if (btn) { btn.disabled = false; btn.textContent = t('apps_close'); }
   }
 }
 

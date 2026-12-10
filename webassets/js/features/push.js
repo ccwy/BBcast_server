@@ -1,6 +1,7 @@
 // 文件上传：拖拽/选择、队列与进度、安装记录表格，支持重推/取消/删除
 import { $, esc, fmtTime } from '../core/dom.js';
 import { api, tokenQuery, forget } from '../core/auth.js';
+import { postData, friendlyError } from '../core/remote.js';
 import { currentDeviceId, fetchDevices } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 
@@ -157,7 +158,12 @@ function deletePush(id) {
 }
 
 async function pushAction(id, action) {
-  await api('/api/push/' + id + '/' + action, { method: 'POST' });
+  try {
+    await postData('/api/push/' + id + '/' + action, {});
+  } catch (e) {
+    // 以前这里忽略响应和错误：设备端启动失败时页面上完全没反馈，看起来像“按钮没反应”
+    alert(friendlyError(e));
+  }
 }
 
 function renderPushes() {

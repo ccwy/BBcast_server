@@ -279,5 +279,10 @@
   "adb_auth_btn": "授权 ADB",
   "adb_auth_wait": "正在请求电视授权…",
   "adb_auth_ok": "ADB 已授权",
-  "adb_auth_fail": "ADB 授权失败"
+  "adb_auth_fail": "ADB 授权失败",
+  "apps_close": "关闭",
+  "apps_closing": "正在关闭…",
+  "apps_closed": "已关闭",
+  "apps_close_confirm": "确认关闭应用「{0}」？",
+  "live_shot_title": "无障碍/ADB 截屏看屏"
 }

@@ -1,6 +1,8 @@
 package com.bbcast.tv
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -405,6 +407,9 @@ object DeviceOps {
         val arr = JSONArray()
         val apps = pm.getInstalledApplications(0)
             .sortedBy { pm.getApplicationLabel(it).toString().lowercase() }
+        // 优先用无障碍的窗口事件；无障碍不可用时再用 ADB dumpsys 取一次前台包名。
+        val foreground = BbAccessibilityService.instance?.foregroundPackage?.takeIf { it.isNotEmpty() }
+            ?: Adb.foregroundPackage(ctx).orEmpty()
         var n = 0
         for (app in apps) {
             if (n >= limit) break
@@ -420,6 +425,8 @@ object DeviceOps {
                     .put("version", version)
                     .put("system", (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0)
                     .put("launchable", pm.getLaunchIntentForPackage(app.packageName) != null)
+                    // 无障碍能拿到当前前台包名；只有它等于应用包名时才显示“关闭”
+                    .put("running", foreground.isNotEmpty() && foreground == app.packageName)
             )
             n++
         }
@@ -435,6 +442,36 @@ object DeviceOps {
         ctx.startActivity(intent)
         Diag.log("[应用] 已启动 $pkg")
         return JSONObject().put("result", "ok").put("package", pkg)
+    }
+
+    /** 关闭/退出应用：优先 ADB am force-stop；无 ADB 时先回桌面再 kill 后台。 */
+    fun appClose(ctx: Context, pkg: String?): JSONObject {
+        if (pkg.isNullOrBlank()) throw IllegalStateException("缺少包名")
+        if (!pkg.matches(Regex("[A-Za-z0-9_.]+"))) throw IllegalStateException("包名无效")
+        var via = "adb"
+        var ok = false
+        if (Adb.isAuthorized(ctx)) {
+            try {
+                Adb.forceStop(ctx, pkg)
+                ok = true
+            } catch (e: Exception) {
+                Diag.log("[应用] ADB 关闭 $pkg 失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        if (!ok) {
+            val a11y = BbAccessibilityService.instance
+                ?: throw IllegalStateException("关闭应用需要开启无障碍或 ADB")
+            via = "a11y"
+            a11y.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            try {
+                ctx.getSystemService(ActivityManager::class.java).killBackgroundProcesses(pkg)
+                ok = true
+            } catch (e: Exception) {
+                throw IllegalStateException("关闭失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        Diag.log("[应用] 已关闭 $pkg（$via）")
+        return JSONObject().put("result", "ok").put("package", pkg).put("via", via)
     }
 
     /** 文件管理下载：设备直传服务端媒体库（任意类型），浏览器再按 id 下载，避免 base64 大文件限制。 */

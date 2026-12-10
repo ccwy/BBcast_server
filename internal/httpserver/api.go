@@ -1347,6 +1347,26 @@ func (s *Server) handleAppUninstall(w http.ResponseWriter, r *http.Request, sess
 	s.relayData(w, r, sess, "app_uninstall", map[string]any{"package": req.Package}, 30000)
 }
 
+func (s *Server) handleAppClose(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Package string `json:"package"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Package = strings.TrimSpace(req.Package)
+	if req.Package == "" || len(req.Package) > 255 {
+		writeErr(w, http.StatusUnprocessableEntity, "invalid package")
+		return
+	}
+	s.relayData(w, r, sess, "app_close", map[string]any{"package": req.Package}, 15000)
+}
+
 func (s *Server) handleAppOpen(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")

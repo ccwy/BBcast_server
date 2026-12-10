@@ -279,5 +279,10 @@
   "adb_auth_btn": "Authorize ADB",
   "adb_auth_wait": "Requesting TV authorization…",
   "adb_auth_ok": "ADB authorized",
-  "adb_auth_fail": "ADB authorization failed"
+  "adb_auth_fail": "ADB authorization failed",
+  "apps_close": "Close",
+  "apps_closing": "Closing…",
+  "apps_closed": "Closed",
+  "apps_close_confirm": "Close “{0}”?",
+  "live_shot_title": "Accessibility/ADB screen view"
 }

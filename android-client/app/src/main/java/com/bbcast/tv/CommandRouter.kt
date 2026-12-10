@@ -188,7 +188,8 @@ object CommandRouter {
                     true to JSONObject().put("result", msg.text(Lang.ctx(ctx, Lang.app(ctx))))
                 }
                 "push_open" -> {
-                    val msg = withContext(Dispatchers.Main) { Pushes.open(args.optString("artifactId")) }
+                    // ADB 启动可能涉及 socket/握手，不能放在主线程；startActivity 允许从后台线程调用。
+                    val msg = withContext(Dispatchers.IO) { Pushes.open(args.optString("artifactId")) }
                     true to JSONObject().put("result", msg.text(Lang.ctx(ctx, Lang.app(ctx))))
                 }
                 "pushes_clear" -> {
@@ -330,6 +331,10 @@ object CommandRouter {
                     val obj = withContext(Dispatchers.Main) { DeviceOps.appOpen(ctx, args.optString("package")) }
                     true to obj
                 }
+                "app_close" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.appClose(ctx, args.optString("package")) }
+                    true to obj
+                }
                 else -> false to JSONObject().put("reason", "unknown op: $op")
             }
         } catch (e: KeyFailed) {
@@ -359,7 +364,7 @@ object CommandRouter {
         "contacts_add", "contacts_delete" -> " " + args.optString("name") + " " + args.optString("number")
         "sms_send" -> " " + args.optString("number") + " len=" + args.optString("body").length
         "sms_delete", "calls_delete" -> " id=" + args.optLong("id")
-        "app_open", "app_uninstall" -> " " + args.optString("package")
+        "app_open", "app_uninstall", "app_close" -> " " + args.optString("package")
         "push_install", "push_open" -> " " + args.optString("artifactId")
         "camera_preview_start" -> " fps=" + args.optInt("fps")
         else -> ""
