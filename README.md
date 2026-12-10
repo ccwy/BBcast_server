@@ -296,7 +296,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `{type:"audio", op:"start"|"stop", source:"mic"|"internal"}` | `audio_<op>` |
 | `{type:"location", op:"start"|"stop"}` | `location_<op>` |
 
-**服务端 → 浏览器**（`type`）：`state`（状态，含合并的服务端推送记录/peers）、`screen_frame`（JPEG/旧 base64 视频帧）、`screen_config`（H.264 编码配置 codec+SPS/PPS）、`screen_resync`（丢帧重同步提示）、`audio`（PCM16）、`camera_frame`（相机 JPEG）、`location`；以及**二进制媒体帧**（H.264 Annex-B：`[0]=kind(1=视频)`，`[1]=flags(bit0=关键帧)`，其后为裸数据）。
+**服务端 → 浏览器**（`type`）：`state`（状态，含合并的服务端推送记录/peers）、`screen_frame`（旧版兼容：base64 JPEG/视频帧；新客户端走二进制）、`screen_config`（H.264 编码配置 codec+SPS/PPS）、`screen_resync`（丢帧重同步提示）、`audio`（PCM16）、`camera_frame`（相机 JPEG）、`location`；以及**二进制媒体帧**（H.264 Annex-B：`[0]=kind(1=视频)`，`[1]=flags(bit0=关键帧)`；JPEG 看屏：`[0]=kind(2=JPEG)`，`[1]=flags(保留)`，其后为 JPEG 裸字节）。
 
 ---
 
@@ -313,9 +313,9 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
    | 设备→服务端 | `{"t":"hb","ts":...}` | 心跳（每 15s；30s 无心跳判离线） |
    | 设备→服务端 | `{"t":"state","data":{...TvState}}` | 状态上报（缓存 + 广播给浏览器） |
    | 设备→服务端 | `{"t":"res","reqId":"...","ok":true,"data":{...}}` | 命令结果 |
-   | 设备→服务端 | `{"t":"screen_frame","data":{jpegBase64}}` | 看屏 JPEG 帧 |
+   | 设备→服务端 | `{"t":"screen_frame","data":{jpegBase64}}` | 旧版看屏 JPEG 帧（兼容保留） |
    | 设备→服务端 | `{"t":"screen_config","data":{codec,sps}}` | H.264 编码配置 |
-   | 设备→服务端 | **二进制消息** | 实时画面 H.264 裸帧（`[0]=1`，`[1]` bit0=关键帧） |
+   | 设备→服务端 | **二进制消息** | 实时画面 H.264 裸帧（`[0]=1`，`[1]` bit0=关键帧）；看屏 JPEG（`[0]=2`，`[1]` 保留，其后 JPEG 裸字节） |
    | 设备→服务端 | `{"t":"audio","data":{...}}` / `{"t":"camera_frame","data":{...}}` / `{"t":"location","data":{lat,lng,accuracy,provider}}` | 音频/相机/定位帧 |
    | 设备→服务端 | `{"t":"push_status","data":{pushId,status,reason}}` | 安装状态回报 |
    | 服务端→设备 | `{"t":"ping","ts":...}` | 服务端心跳 |
@@ -403,7 +403,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `Keys` / `Ircc` / `Mouse` / `Remote`/`RemotePane` | 按键分发（含索尼 IRCC 通道）/鼠标/遥控方式选择 |
 | `ScreenCaptureService` | **实时画面**：MediaProjection + MediaCodec 硬件 H.264 编码前台服务（按需采集、帧率热配、关键帧请求） |
 | `ScreenStreamer` | 画面状态控制；实时画面固定走 WS 中继（WebRTC 已移除） |
-| `ScreenShotMode` | **看屏模式**：Android 11+ 用无障碍 `takeScreenshot`；低版本/无障碍不可用时用 ADB `screencap`，轮询出 JPEG（约 1fps） |
+| `ScreenShotMode` | **看屏模式**：Android 11+ 用无障碍 `takeScreenshot`；低版本/无障碍不可用时用 ADB `screencap` 的 shell v2 原始字节流，轮询出 JPEG（约 1fps） |
 | `AudioCapture` | 采集设备声音（麦克风 / 内置声音 AudioPlaybackCapture），~23ms 分块 |
 | `CameraStream` | 相机预览/拍照/录像（Camera1 兼容，全版本可用） |
 | `LocationCapture` | 周期采集定位上报 |
@@ -422,7 +422,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 - **电池优化白名单引导**（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`）+ `setAndAllowWhileIdle` **周期看门狗 Alarm**（默认 15 分钟，被杀后拉回）；
 - 版本兼容：通知渠道/Builder（API26+）、前台服务类型（按版本）等均做版本判断，避免低版本崩溃。
 
-**系统兼容**：`minSdk = 23`（Android 6）、`targetSdk = 35`、`compileSdk = 36`；`NotificationChannel`/`adaptive-icon`(改为 layer-list)/`registerDefaultNetworkCallback` 等新 API 均已做版本兜底。看屏模式在 Android 11+ 用无障碍截屏；Android 10 及以下或无障碍不可用时，只要开发者选项的 USB 调试已开且 `127.0.0.1:5555` 可连接，就自动改用 ADB `screencap`。
+**系统兼容**：`minSdk = 23`（Android 6）、`targetSdk = 35`、`compileSdk = 36`；`NotificationChannel`/`adaptive-icon`(改为 layer-list)/`registerDefaultNetworkCallback` 等新 API 均已做版本兜底。看屏模式在 Android 11+ 用无障碍截屏；Android 10 及以下或无障碍不可用时，只要开发者选项的 USB 调试已开且 `127.0.0.1:5555` 可连接，就自动改用 ADB `screencap`（shell v2 直接读原始 PNG，不落临时文件、不做 base64/od 文本转码）。
 
 **构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle。客户端已移除 `webrtc-sdk`，不再携带 `libjingle_peerconnection_so.so`。版本 `versionCode = 35`、`versionName = "1.1.3"`。
 

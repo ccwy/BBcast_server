@@ -25,7 +25,8 @@ const (
 	maxQueuedVideo = 6
 	// 重同步最长等待关键帧的时间。超时视为状态卡死，恢复放行 delta，避免永久黑屏。
 	videoResyncMaxWait = 3 * time.Second
-	// 二进制媒体帧头：byte0 媒体类型，byte1 flags(bit0=关键帧)，其后为 H.264 Annex-B 负载。
+	// 二进制媒体帧头：byte0 媒体类型（1=H.264 视频，2=JPEG 截屏），byte1 flags(bit0=关键帧)，
+	// 其后为负载。非视频帧不进入视频重同步队列，直接透传。
 	binaryKindVideo = 1
 )
 

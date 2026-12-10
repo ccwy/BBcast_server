@@ -162,12 +162,16 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "push_status").put("data", data).toString())
     }
 
-    fun sendScreenFrame(jpegBase64: String) {
-        val data = JSONObject().put("jpegBase64", jpegBase64)
-        ws?.send(JSONObject().put("t", "screen_frame").put("data", data).toString())
+    /** 看屏方案：发送一帧 JPEG（二进制帧，省去 base64 + JSON 包装）。
+     *  帧格式：[0]=kind(2=JPEG 截屏), [1]=flags(保留), [2..]=JPEG 裸字节。 */
+    fun sendScreenFrameJpeg(frame: ByteArray) {
+        val out = ByteArray(frame.size + 2)
+        out[0] = 2
+        out[1] = 0
+        System.arraycopy(frame, 0, out, 2, frame.size)
+        ws?.send(out.toByteString())
     }
 
-    /** 视频方案：发送一帧 H.264（Base64, Annex-B），key=是否关键帧 */
     /** 视频方案：发送一帧 H.264（二进制帧，省去 base64 + JSON 包装，约省 33% 体积与两端编解码 CPU）。
      *  帧格式：[0]=kind(1=视频), [1]=flags(bit0=关键帧), [2..]=Annex-B H.264 裸字节。 */
     fun sendScreenFrameVideo(frame: ByteArray, key: Boolean) {

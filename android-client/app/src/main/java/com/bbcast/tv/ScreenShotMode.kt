@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
-import android.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,10 +19,11 @@ import java.io.ByteArrayOutputStream
  * 采集源按现场能力自动选择：
  *  - Android 11+ 且无障碍已开：用无障碍 takeScreenshot（约 1 帧/秒，免屏幕共享授权）；
  *  - Android 10 及以下，或无障碍不可用但 ADB 可用：用本机 ADB `screencap` 截图，
- *    再 base64 读回、压成 JPEG 上传。ADB 只要求开发者选项里的 USB 调试已开，
+ *    读回 PNG（优先 ADB shell base64，Android 6 回退 od 十六进制），压成 JPEG 后走二进制帧上传。
+ *    ADB 只要求开发者选项里的 USB 调试已开，
  *    并且 127.0.0.1:5555 可连接；不依赖 MediaProjection，也不依赖无障碍。
  *
- * 帧经 AgentClient.sendScreenFrame(JPEG) 下发，网页用 <img> 渲染。
+ * 帧经 AgentClient.sendScreenFrameJpeg() 以二进制下发，网页用 Blob URL + <img> 渲染。
  */
 object ScreenShotMode {
     private const val INTERVAL_MS = 1200L      // 系统限制两次无障碍截屏至少约 1 秒，这里取 1.2s
@@ -61,7 +61,7 @@ object ScreenShotMode {
                     val jpg = capture(ctx)
                     errors = 0
                     val small = downscale(jpg, MAX_SIDE)
-                    client.sendScreenFrame(Base64.encodeToString(small, Base64.NO_WRAP))
+                    client.sendScreenFrameJpeg(small)
                 } catch (e: Exception) {
                     errors++
                     if (errors == 1 || errors % 10 == 0) {

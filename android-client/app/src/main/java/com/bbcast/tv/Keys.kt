@@ -7,9 +7,9 @@ import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
-import android.util.Base64
 import android.view.KeyEvent
 import dadb.AdbKeyPair
+import dadb.AdbShellPacket
 import dadb.Dadb
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -161,24 +161,13 @@ object Adb {
 
     /**
      * ADB 截图（Android 10 及以下、或无障碍不可用时的回退方案）：
-     * 1. screencap 写 PNG 到 /data/local/tmp/
-     * 2. 优先 base64 读回；Android 6 的 toybox 没有 base64，退回 od 十六进制读回
-     * 3. 解码为 Bitmap 再压缩成 JPEG，与无障碍截图接口返回格式一致
+     * 通过 shell v2 直接执行 `screencap -p`，从 StdOut 读取原始 PNG 字节；
+     * 不落临时文件、不做 base64/od 文本转码，避免大图在 shell 文本层膨胀。
      * 需要 ADB 已连接（127.0.0.1:5555），即设备已开启 USB 调试并授权。
      */
     @Synchronized
     fun screenshot(ctx: Context): ByteArray {
-        val tmpPath = "/data/local/tmp/bbcast_screen.png"
-        run(ctx, "screencap -p $tmpPath")
-        val pngBytes = try {
-            val b64 = runCatching { shellOutput(ctx, "base64 $tmpPath") }.getOrNull()
-            val decoded = b64?.takeIf { it.isNotBlank() }
-                ?.let { runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull() }
-            if (decoded != null && decoded.isNotEmpty()) decoded
-            else hexToBytes(shellOutput(ctx, "od -An -v -tx1 $tmpPath"))
-        } finally {
-            try { run(ctx, "rm -f $tmpPath") } catch (_: Exception) {}
-        }
+        val pngBytes = screencapRaw(ctx)
         if (pngBytes.isEmpty()) throw IllegalStateException("截图数据为空")
         val bmp = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
             ?: throw IllegalStateException("无法解码截图 PNG")
@@ -189,32 +178,35 @@ object Adb {
         }
     }
 
-    /** od -An -v -tx1 输出转字节；忽略空白/换行，两个十六进制字符一字节。 */
-    private fun hexToBytes(text: String): ByteArray {
-        val out = ByteArrayOutputStream()
-        var hi = -1
-        for (ch in text) {
-            val v = Character.digit(ch, 16)
-            if (v < 0) continue
-            if (hi < 0) hi = v else { out.write((hi shl 4) or v); hi = -1 }
-        }
-        if (hi >= 0) throw IllegalStateException("截图十六进制数据不完整")
-        return out.toByteArray()
-    }
-
-    /** 执行 shell 命令并返回全部输出（run() 只返回日志，这里需要拿到 stdout） */
-    @Synchronized
-    private fun shellOutput(ctx: Context, cmd: String): String {
+    /** 执行 `screencap -p` 并从 shell v2 的 StdOut 读原始 PNG；非 0 退出码转成可读错误。 */
+    private fun screencapRaw(ctx: Context): ByteArray {
         val d = dadb ?: connect(ctx)
-        val r = try {
-            d.shell(cmd)
+        try {
+            val sh = d.openShell("screencap -p")
+            try {
+                val out = ByteArrayOutputStream()
+                val err = ByteArrayOutputStream()
+                while (true) {
+                    when (val p = sh.read()) {
+                        is AdbShellPacket.StdOut -> out.write(p.payload)
+                        is AdbShellPacket.StdError -> err.write(p.payload)
+                        is AdbShellPacket.Exit -> {
+                            val code = p.payload[0].toInt() and 0xff
+                            if (code != 0) {
+                                throw KeyFailed(Msg(R.string.adb_exit_code, code, String(err.toByteArray()).trim()))
+                            }
+                            return out.toByteArray()
+                        }
+                    }
+                }
+            } finally {
+                sh.close()
+            }
         } catch (e: Exception) {
             d.close()
             dadb = null
             throw e
         }
-        if (r.exitCode != 0) throw KeyFailed(Msg(R.string.adb_exit_code, r.exitCode, r.allOutput.trim()))
-        return r.allOutput.trim()
     }
 
     private fun connect(ctx: Context): Dadb {

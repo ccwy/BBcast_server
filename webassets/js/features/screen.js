@@ -111,12 +111,58 @@ export function onResync() {
   $('#liveInfo').textContent = '画面丢帧，等待关键帧重同步…';
 }
 
-// 二进制媒体帧：byte0=kind(1=视频帧), byte1=flags(bit0=关键帧), 其余为 H.264 Annex-B 负载
+// 用 Blob URL 渲染 JPEG，避免把 JPEG 再转成 base64 data URL
+let jpegUrl = null;
+function showJpegBytes(bytes) {
+  if (!bytes || !bytes.length) return;
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+  const old = jpegUrl;
+  jpegUrl = url;
+  // 旧 URL 延迟释放，避免正在解码的 <img> 立刻断源
+  if (old) setTimeout(function () { URL.revokeObjectURL(old); }, 2000);
+  if (ctx.img) {
+    if (!ctx.img.__bbErrHooked) {
+      ctx.img.__bbErrHooked = true;
+      ctx.img.addEventListener('error', function () {
+        const li = document.getElementById('liveInfo');
+        if (li) li.textContent = '画面解码失败：收到的 JPEG 无效';
+      });
+    }
+    ctx.img.src = url;
+    ctx.img.hidden = false;
+    ctx.canvas.hidden = true;
+    ctx.placeholder.hidden = true;
+  } else if (paint) {
+    const im = new Image();
+    im.onload = function () {
+      if (ctx.canvas.width !== im.naturalWidth || ctx.canvas.height !== im.naturalHeight) {
+        ctx.canvas.width = im.naturalWidth; ctx.canvas.height = im.naturalHeight;
+      }
+      paint.drawImage(im, 0, 0);
+      ctx.canvas.hidden = false;
+      ctx.placeholder.hidden = true;
+    };
+    im.src = url;
+  }
+  ctx.state.liveShown++;
+  window.__hadFrame = true;
+  if (window.__waitingFirstFrame) {
+    window.__waitingFirstFrame = false;
+    const li = document.getElementById('liveInfo');
+    if (li) li.textContent = '';
+  }
+  if (ctx.state.liveFrames % 10 === 0) $('#liveInfo').textContent = t('live_frames', ctx.state.liveFrames);
+}
+
+// 二进制媒体帧：byte0=kind(1=视频帧, 2=JPEG 截屏), byte1=flags(视频 bit0=关键帧), 其余为负载
 export function onBinary(u8) {
   if (!ctx.state.livePlaying || !u8 || u8.length < 2) return;
   if (u8[0] === 1) {
     noteFrame();
     decodeH264(u8.subarray(2), (u8[1] & 1) !== 0);
+  } else if (u8[0] === 2) {
+    noteFrame();
+    showJpegBytes(u8.subarray(2));
   }
 }
 
@@ -133,35 +179,12 @@ export function onFrame(data) {
     return;
   }
   if (data.jpegBase64) {
-    // 看屏模式（无障碍截屏）走 JPEG，用 <img> 渲染。加固：
-    //  - ctx.img 缺失时（旧缓存/异常）退化为把 JPEG 画到 canvas，避免整屏黑；
-    //  - <img> 加载失败时给出清晰提示，便于定位“设备返回黑帧”。
-    const src = 'data:image/jpeg;base64,' + data.jpegBase64;
-    if (ctx.img) {
-      if (!ctx.img.__bbErrHooked) {
-        ctx.img.__bbErrHooked = true;
-        ctx.img.addEventListener('error', function () {
-          const li = document.getElementById('liveInfo');
-          if (li) li.textContent = '画面解码失败：收到的 JPEG 无效';
-        });
-      }
-      ctx.img.src = src;
-      ctx.img.hidden = false;
-      ctx.canvas.hidden = true;
-      ctx.placeholder.hidden = true;
-    } else if (paint) {
-      const im = new Image();
-      im.onload = function () {
-        if (ctx.canvas.width !== im.naturalWidth || ctx.canvas.height !== im.naturalHeight) {
-          ctx.canvas.width = im.naturalWidth; ctx.canvas.height = im.naturalHeight;
-        }
-        paint.drawImage(im, 0, 0);
-        ctx.canvas.hidden = false;
-        ctx.placeholder.hidden = true;
-      };
-      im.src = src;
-    }
-    ctx.state.liveShown++;
-    if (ctx.state.liveFrames % 10 === 0) $('#liveInfo').textContent = t('live_frames', ctx.state.liveFrames);
+    // 兼容旧客户端：旧版本仍用 JSON + base64 发 JPEG。新版本走二进制 kind=2，不经过 base64。
+    try {
+      const bin = atob(data.jpegBase64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      showJpegBytes(bytes);
+    } catch (_) {}
   }
 }
