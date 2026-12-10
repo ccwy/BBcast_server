@@ -298,17 +298,6 @@ class MainActivity : Activity() {
                 })
         }
 
-        // 安装权限
-        val canInstall = packageManager.canRequestPackageInstalls()
-        if (canInstall) {
-            permContainer.addView(permText("✓ 安装权限：已开启", Color.parseColor("#32D74B")))
-        } else {
-            permContainer.addView(permButton("✗ 安装权限：未开启（点击开启）", Color.parseColor("#FF453A")) {
-                Diag.log("[权限] 打开安装未知来源设置")
-                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-            })
-        }
-
         // 无障碍服务（坐标穿透触控 / 导航键用）
         val a11yOn = Setup.accessibilityOn(this)
         if (a11yOn) {
@@ -323,7 +312,7 @@ class MainActivity : Activity() {
         // ADB 调试：无障碍被系统阻止时的看屏/三键/音量/触控兜底；状态需要主动握手才能确认
         renderAdbPermission()
 
-        // 敏感权限：每项独立开关，小开关双列排列；屏幕采集/安装/无障碍属于大项，保持单列
+        // 敏感权限：每项独立开关，小开关双列排列；屏幕采集/无障碍属于大项，保持单列
         val mediaPerms = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
             else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         val mediaOk = mediaPerms.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
@@ -339,7 +328,14 @@ class MainActivity : Activity() {
         val storageAction: (() -> Unit)? =
             if (Build.VERSION.SDK_INT >= 30) ({ DeviceOps.openAllFilesSettings(this) }) else null
         data class SmallPerm(val label: String, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null)
+        val canInstall = packageManager.canRequestPackageInstalls()
+        val installAction: () -> Unit = {
+            Diag.log("[权限] 打开安装未知来源设置")
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+        }
         val small = mutableListOf(
+            // 安装权限和下面的单个小权限放同一组，避免在大权限区单独占一行
+            SmallPerm("安装权限", emptyArray(), canInstall, installAction),
             SmallPerm("相机", arrayOf(Manifest.permission.CAMERA), granted(Manifest.permission.CAMERA)),
             SmallPerm("麦克风", arrayOf(Manifest.permission.RECORD_AUDIO), granted(Manifest.permission.RECORD_AUDIO)),
             SmallPerm("定位", arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
@@ -396,28 +392,34 @@ class MainActivity : Activity() {
         permContainer.addView(grid)
     }
 
-    /** ADB 卡片：显示真实握手/端口状态；未授权时点一下就会触发电视上的“允许 USB 调试” */
+    /** ADB 卡片：显示真实握手/端口状态；Android 12+ 单独给出无线配对入口。 */
     private fun renderAdbPermission() {
+        val neutral = Color.parseColor("#F5F5F7")
         when (Adb.status(this).auth) {
             Adb.Auth.AUTHORIZED ->
                 permContainer.addView(permText("✓ ADB 调试：已授权", Color.parseColor("#32D74B")))
             Adb.Auth.DISABLED ->
-                permContainer.addView(permButton("✗ ADB 调试：USB 调试未开启（点击打开开发者选项）", Color.parseColor("#FF9F0A")) {
+                permContainer.addView(permButton("ADB 调试：USB 调试未开启（点击打开开发者选项）", neutral) {
                     Diag.log("[权限] 打开开发者选项（ADB 未开启）")
                     startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
                 })
             Adb.Auth.PORT_CLOSED ->
-                permContainer.addView(permButton("✗ ADB 调试：5555 端口未监听（点击查看解决办法）", Color.parseColor("#FF9F0A")) {
+                permContainer.addView(permButton("ADB 调试：端口未监听（点击查看解决办法）", neutral) {
                     showAdbPortHelp()
                 })
-            Adb.Auth.UNAUTHORIZED, Adb.Auth.UNKNOWN -> {
-                val wireless = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    WirelessAdb.isWirelessDebuggingEnabled(this) && !WirelessAdb.isPaired(this)
-                val text = if (wireless) "✗ ADB 调试：未配对（点击无线配对）" else "✗ ADB 调试：未授权（点击授权）"
-                permContainer.addView(permButton(text, Color.parseColor("#FF453A")) {
-                    if (wireless) WirelessPairUi.show(this) { render() } else authorizeAdb()
+            Adb.Auth.UNAUTHORIZED, Adb.Auth.UNKNOWN ->
+                permContainer.addView(permButton("ADB 调试：未授权（点击授权）", neutral) {
+                    authorizeAdb()
                 })
-            }
+        }
+        // 入口不能依赖 Adb.status：无论缓存状态如何，Android 12+ 都保留无线配对/重新配对入口
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val paired = WirelessAdb.isPaired(this)
+            val label = if (paired) getString(R.string.adb_wireless_entry_paired)
+                else getString(R.string.adb_wireless_entry_unpaired)
+            permContainer.addView(permButton(label, neutral) {
+                WirelessPairUi.show(this) { render() }
+            })
         }
     }
 

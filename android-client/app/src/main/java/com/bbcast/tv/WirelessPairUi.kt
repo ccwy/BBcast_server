@@ -2,6 +2,8 @@ package com.bbcast.tv
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
 import android.widget.EditText
@@ -29,6 +31,7 @@ object WirelessPairUi {
             .setMessage(R.string.adb_wireless_pair_help)
             .setView(box)
             .setNegativeButton(android.R.string.cancel, null)
+            .setNeutralButton(R.string.adb_wireless_open_settings) { _, _ -> openWirelessSettings(act) }
             .setPositiveButton(R.string.adb_wireless_pair_btn, null)
             .create()
         dialog.setOnShowListener {
@@ -43,6 +46,18 @@ object WirelessPairUi {
             }
         }
         dialog.show()
+    }
+
+    private fun openWirelessSettings(act: Activity) {
+        // Android 12+ 没有公开的“直接打开配对弹窗”接口；先到无线调试页，用户再点“使用配对码配对设备”
+        for (action in listOf("android.settings.WIRELESS_DEBUGGING", Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) {
+            try {
+                act.startActivity(Intent(action))
+                return
+            } catch (_: Exception) {
+            }
+        }
+        Toast.makeText(act, act.getString(R.string.adb_wireless_open_settings_failed), Toast.LENGTH_LONG).show()
     }
 
     private fun pair(act: Activity, code: String, onDone: () -> Unit) {

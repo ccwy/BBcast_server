@@ -37,7 +37,11 @@
     <string name="adb_wireless_connect_failed">已配对，但没有发现无线 ADB 连接端口；请保持无线调试开启后重试。</string>
     <string name="adb_wireless_pair_btn">无线配对</string>
     <string name="adb_wireless_pair_title">无线调试配对</string>
-    <string name="adb_wireless_pair_help">请在电视上打开：开发者选项 › 无线调试 › 使用配对码配对设备，保持弹窗打开，然后输入弹窗里的 6 位配对码。</string>
+    <string name="adb_wireless_entry_unpaired">无线 ADB 调试：未配对（Android 12+，点击配对）</string>
+    <string name="adb_wireless_entry_paired">无线 ADB 调试：已配对（点击重新配对）</string>
+    <string name="adb_wireless_pair_help">6 位配对码由电视上的 Android 系统生成，客户端不能显示，也不能跳过。请打开 开发者选项 › 无线调试 › 使用配对码配对设备，保持系统弹窗，再输入其中的配对码。</string>
+    <string name="adb_wireless_open_settings">打开无线调试设置</string>
+    <string name="adb_wireless_open_settings_failed">无法打开无线调试设置，请手动进入开发者选项。</string>
     <string name="adb_wireless_pair_code_hint">6 位配对码</string>
     <string name="adb_wireless_pairing">正在配对…</string>
     <string name="adb_wireless_pair_ok">无线 ADB 已配对</string>
