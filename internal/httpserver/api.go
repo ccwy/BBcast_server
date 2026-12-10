@@ -4,10 +4,14 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -252,6 +256,136 @@ func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request, sess
 
 // handleDeviceDiag 开关设备端诊断日志。首次安装默认开启，这里只负责「是否关闭」。
 // 设备在线时立刻下发 cfg 帧；离线则记录在库里，下次握手成功（welcome 之后）自动同步。
+// apkVerRe 从文件名里取版本号：bbcast-1.1.4-36.apk → 36；取不到就用修改时间排序。
+var apkVerRe = regexp.MustCompile(`(\d+)\.apk$`)
+
+// pickClientAPK 在 <data>/client-apk 里挑客户端升级包：文件名带 versionCode 的取最大，其次取最新修改的。
+func (s *Server) pickClientAPK() (path, name string, err error) {
+	entries, err := os.ReadDir(s.Cfg.ClientAPKDir)
+	if err != nil {
+		return "", "", fmt.Errorf("读取升级包目录失败: %w", err)
+	}
+	type cand struct {
+		path, name string
+		code       int64
+		mod        time.Time
+	}
+	var list []cand
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".apk") {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		var code int64
+		if m := apkVerRe.FindStringSubmatch(e.Name()); m != nil {
+			code, _ = strconv.ParseInt(m[1], 10, 64)
+		}
+		list = append(list, cand{filepath.Join(s.Cfg.ClientAPKDir, e.Name()), e.Name(), code, info.ModTime()})
+	}
+	if len(list) == 0 {
+		return "", "", fmt.Errorf("升级包目录 %s 里没有 .apk（文件名建议带 versionCode，如 bbcast-1.1.4-36.apk）", s.Cfg.ClientAPKDir)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].code != list[j].code {
+			return list[i].code > list[j].code
+		}
+		return list[i].mod.After(list[j].mod)
+	})
+	return list[0].path, list[0].name, nil
+}
+
+// handleClientUpdate 把 <data>/client-apk 里的客户端 APK 推给指定设备安装：
+// 复用 APK 推送链路（制品仓 + /dl 拉取 + 设备端安装），能静默就静默，装不了设备会回退系统确认弹窗。
+func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID     string `json:"id"`
+		Silent *bool  `json:"silent"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		if cur, ok := s.currentDeviceID(sess); ok {
+			id = cur
+		}
+	}
+	if id == "" {
+		writeErr(w, http.StatusNotFound, "no device")
+		return
+	}
+	dev, ok := s.St.DeviceByID(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "unknown device")
+		return
+	}
+	if dev.TenantID != sess.TenantID {
+		writeErr(w, http.StatusForbidden, "cross-tenant access")
+		return
+	}
+
+	path, name, err := s.pickClientAPK()
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "打开升级包失败")
+		return
+	}
+	sha, size, err := s.Art.Save(f)
+	f.Close()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存升级包失败")
+		return
+	}
+
+	silent := true
+	if req.Silent != nil {
+		silent = *req.Silent
+	}
+	pkg, ver := apkmeta.PackageName(path)
+	art := store.Artifact{
+		ID: store.NewID(), TenantID: sess.TenantID, SHA256: sha, Size: size, Name: name,
+		Pkg: pkg, VerName: ver, CreatedAt: time.Now(), CreatedBy: sess.UserID,
+	}
+	if err := s.St.CreateArtifact(art); err != nil {
+		writeErr(w, http.StatusInternalServerError, "登记制品失败")
+		return
+	}
+	pid := store.NewID()
+	if err := s.St.CreatePush(store.PushRecord{
+		ID: pid, TenantID: sess.TenantID, DeviceID: id, ArtifactID: art.ID, Name: name,
+		Status: store.PushUploaded, Silent: silent, CreatedAt: time.Now(),
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "创建推送记录失败")
+		return
+	}
+
+	online := s.H.IsOnline(id)
+	if online {
+		s.H.SendFrame(id, map[string]any{
+			"t": "artifact", "artifactId": art.ID, "pushId": pid, "url": "/dl/" + art.ID,
+			"sha256": sha, "size": size, "name": name, "silent": silent,
+		})
+	}
+	s.fanoutDeviceState(id, sess.TenantID)
+	log.Printf("[客户端升级] 已推送 %s（%d 字节）到设备 %s，静默=%v 在线=%v", name, size, id, silent, online)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "pushId": pid, "name": name, "size": size, "sha256": sha,
+		"version": ver, "package": pkg, "silent": silent, "online": online,
+	})
+}
+
 func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")

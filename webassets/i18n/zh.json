@@ -265,7 +265,13 @@
   "calls_deleted": "通话记录已删除",
   "col_diag": "诊断入口",
   "dv_diag": "设备端诊断入口",
-  "diag_hint": "控制电视上「诊断日志」按钮和窗口是否显示；日志始终记录并上报，关闭只是让用户看不到入口（默认显示）",
+  "diag_hint": "控制电视上「诊断日志」按钮和窗口是否显示；日志始终记录并上报。默认隐藏，入网失败时设备会自动显示，这里拨开则长期显示",
   "dev_autostart_on": "开机自启：开",
-  "dev_autostart_off": "开机自启：关"
+  "dev_autostart_off": "开机自启：关",
+  "act_upgrade": "升级客户端",
+  "upgrade_title": "客户端升级",
+  "upgrade_hint": "把服务端 data/client-apk 里的客户端 APK 推给设备安装（文件名带 versionCode 优先，如 bbcast-1.1.4-36.apk）。能静默安装就静默，装不了设备会弹系统安装确认。",
+  "upgrade_confirm": "把最新的客户端安装包推给「%s」安装？",
+  "upgrade_pushed": "已推送 %s，设备正在下载安装（可在「安装软件」里看进度）。",
+  "upgrade_offline": "设备离线：升级包已记录，设备上线后会自动下发。"
 }

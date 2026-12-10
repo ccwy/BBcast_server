@@ -42,6 +42,7 @@ function renderTable() {
       '<td class="small text-secondary">' + fmtTime(d.lastSeen) + '</td>' +
       '<td>' + diag + '</td>' +
       '<td class="text-nowrap">' + cur +
+        ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + d.id + '">' + t('act_upgrade') + '</button>' +
         ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + d.id + '">' + t('act_rename') + '</button>' +
         ' <button class="btn btn-sm btn-outline-danger" data-act="delete" data-id="' + d.id + '">' + t('act_delete') + '</button>' +
       '</td>';
@@ -51,6 +52,7 @@ function renderTable() {
     b.onclick = () => {
       const id = b.dataset.id;
       if (b.dataset.act === 'use') selectDevice(id);
+      else if (b.dataset.act === 'upgrade') pushClientUpdate(id);
       else if (b.dataset.act === 'rename') renameDevice(id);
       else if (b.dataset.act === 'delete') deleteDevice(id);
       else if (b.dataset.act === 'diag') setDiag(b);
@@ -74,6 +76,24 @@ async function setDiag(input) {
     alert(e.message || 'failed');
   } finally {
     input.disabled = false;
+  }
+}
+
+// 推送客户端升级：服务端从 data/client-apk 取最新 APK，走和普通推送一致的下载安装链路
+async function pushClientUpdate(id) {
+  const d = getDevices().find(x => x.id === id);
+  if (!confirm(t('upgrade_confirm', d ? (d.name || d.id.slice(0, 8)) : id))) return;
+  try {
+    const r = await api('/api/client-update', {
+      method: 'POST',
+      body: JSON.stringify({ id, silent: true }),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    alert(j.online === false ? t('upgrade_offline') : t('upgrade_pushed', j.name));
+  } catch (e) {
+    alert(e.message || 'failed');
   }
 }
 

@@ -253,8 +253,6 @@ object Checks {
             .put("canInstall", f.canInstall).put("location", f.location)
             .put("authorizedDevices", Auth.devices().size).put("connectedPages", Clients.count)
             .put("guided", !GuideActivity.needed(ctx))
-            .put("autoUpdateCheck", Update.autoCheck(ctx))
-            .put("updateState", Update.diagState())
     }
 
     /** 导出诊断（/api/diag）：在序列化前对日志、详情和错误文字去掉隐私，避免转义绕过或误伤 JSON 键名与设备型号 */

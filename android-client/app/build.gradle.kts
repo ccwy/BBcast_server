@@ -21,10 +21,7 @@ android {
         targetSdk = 35
         versionCode = 35
         versionName = "1.1.3"
-        // 在线升级按顺序尝试的版本文件地址（逗号分隔：优先项目官网同源直链，失败回退 GitHub Releases）；本地测试用 -Pbbcast.updateUrl=… 覆盖
-        val updateUrl = providers.gradleProperty("bbcast.updateUrl").orNull
-            ?: "https://imbbbbb.github.io/bb-cast/dl/latest.json,https://github.com/imbbbbb/bb-cast/releases/latest/download/latest.json"
-        buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"")
+        // 客户端升级不再由 APK 自己联网检查：服务端「设备管理 › 升级客户端」把 <data>/client-apk 里的包推下来安装
         // 服务端默认地址与默认公钥（CA 证书 base64）。由 GitHub Actions Secrets 打包时注入：
         //   -Pbbcast.serverDomain="$SERVER_DOMAIN" -Pbbcast.serverPubKey="$SERVER_PUBKEY"
         // 未注入时为空（首次运行需在“接入电视”里手动填写地址）。

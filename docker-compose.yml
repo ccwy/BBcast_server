@@ -4,9 +4,10 @@
 # 用法：
 #   1) docker load < bbcast-server-latest-linux-amd64.docker.tar.gz   （x86 群晖用 amd64，ARM 群晖用 arm64）
 #   2) Container Manager → 项目 → 新建，选择本 docker-compose.yml
-#   3)【必须】把证书与私钥放进 ./data：server.crt（或 server.cer）+ server.key，两者必须配对。
+#   3)【必须】把证书与私钥放进 ./data/certs：server.crt（或 server.cer）+ server.key，两者必须配对。
+#      证书单独一个目录，不要和 bbcast.db / media 等运行数据混放；客户端升级包放 ./data/client-apk。
 #      服务端只读取这两个文件，不会自动生成；缺失、无法解析或与私钥不配对时直接拒绝启动并打印原因（docker logs 可见）。
-#      容器内以 bbcast(UID 100) 运行，文件需可读：chown -R 100:101 ./data && chmod 640 ./data/server.key
+#      容器内以 bbcast(UID 100) 运行，文件需可读：chown -R 100:101 ./data && chmod 640 ./data/certs/server.key
 #      GitHub 变量 SERVER_PUBKEY 填「这张 server.crt 的下载地址」，客户端构建时会下载并内置做公钥校验。
 services:
   bbcast:

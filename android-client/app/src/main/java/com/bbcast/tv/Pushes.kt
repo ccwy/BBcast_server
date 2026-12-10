@@ -289,38 +289,6 @@ object Pushes {
         return reason
     }
 
-    /**
-     * 本机已有的安装包（在线升级下载并校验过的）：记一条推送记录，走同样的安装流程，
-     * 安装确认、失败原因（签名冲突等）、升级自己后的结果判断都和推送一样。调用方在后台线程
-     */
-    fun installLocal(f: File, name: String, from: String) {
-        val info = app.packageManager.getPackageArchiveInfo(f.path, 0)!!
-        val p = Push(UUID.randomUUID().toString(), name, f.length(), from, System.currentTimeMillis(), Status.UPLOADING,
-            pkg = info.packageName, version = info.longVersionCode)
-        synchronized(this) {
-            list.add(0, p)
-            changed()
-        }
-        val dst = apkFile(p.id)
-        try {
-            if (!f.renameTo(dst)) {
-                f.copyTo(dst, overwrite = true)
-                f.delete()
-            }
-        } catch (e: IOException) {
-            f.delete()
-            dst.delete()
-            Diag.log("准备安装包 $name 失败：$e")
-            finish(p, if (e.message.orEmpty().contains("ENOSPC")) Msg(R.string.push_storage_full) else Msg(R.string.push_install_failed, "${e.message}"))
-            return
-        }
-        synchronized(this) {
-            p.status = Status.WAITING
-            p.note = Msg(R.string.push_waiting_install_queue)
-            commitNext()
-        }
-    }
-
     /** 部分定制 ROM（如小米电视 Android 14）阉割了 PackageInstaller 的 CONFIRM_INSTALL Activity，需回退 ACTION_VIEW */
     private fun canConfirmSession(): Boolean =
         !sessionConfirmBroken && app.packageManager.resolveActivity(Intent(ACTION_CONFIRM_INSTALL), 0) != null

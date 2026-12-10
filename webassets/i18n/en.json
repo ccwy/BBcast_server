@@ -112,7 +112,8 @@
   "act_delete": "Delete",
   "act_install": "Install",
   "act_open": "Open",
-  "act_retry": "Re-push",  "act_cancel": "Cancel",
+  "act_retry": "Re-push",
+  "act_cancel": "Cancel",
   "act_del_rec": "Delete",
   "rename_prompt": "Enter new device name",
   "confirm_delete": "Delete device “{0}”?",
@@ -264,7 +265,13 @@
   "calls_deleted": "Call record deleted",
   "col_diag": "Log UI",
   "dv_diag": "On-device log UI",
-  "diag_hint": "Shows or hides the Diagnostics button and window on the TV. Logs are always recorded and uploaded; off only hides the entry (shown by default)",
+  "diag_hint": "Shows or hides the Diagnostics button and window on the TV. Logs are always recorded and uploaded. Hidden by default; the device shows it automatically when enrollment fails, turn it on here to keep it shown",
   "dev_autostart_on": "Auto start: on",
-  "dev_autostart_off": "Auto start: off"
+  "dev_autostart_off": "Auto start: off",
+  "act_upgrade": "Update client",
+  "upgrade_title": "Client update",
+  "upgrade_hint": "Pushes the client APK from the server data/client-apk folder (a filename with versionCode wins, e.g. bbcast-1.1.4-36.apk). Installs silently when allowed, otherwise the device shows the system install prompt.",
+  "upgrade_confirm": "Push the latest client APK to “%s”?",
+  "upgrade_pushed": "Pushed %s, the device is downloading and installing (see Install apps for progress).",
+  "upgrade_offline": "Device is offline: the update is queued and will be delivered when it reconnects."
 }

@@ -41,10 +41,6 @@ class SettingsActivity : Activity() {
     // 状态变了只刷新这些控件，不重建整页（否则正在输入的密钥框会丢焦点）
     private var remotePane: RemotePane? = null
     private var irccStatus: TextView? = null
-    /** 关于页的在线升级：状态行和按钮，每秒刷新 */
-    private var updateStatus: TextView? = null
-    private var updateButton: TextView? = null
-    private var checkButton: TextView? = null
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -87,9 +83,6 @@ class SettingsActivity : Activity() {
         pane.removeAllViews()
         remotePane = null
         irccStatus = null
-        updateStatus = null
-        updateButton = null
-        checkButton = null
         when (p) {
             Page.REMOTE -> {
                 title(getString(R.string.stat_remote_mode), getString(R.string.set_remote_sub))
@@ -110,7 +103,6 @@ class SettingsActivity : Activity() {
     private fun render() {
         remotePane?.render()
         irccStatus?.let { RemotePane.showStatus(it) }
-        updateStatus?.let { showUpdate(it) }
 
         val list = Auth.devices()
         val remote = "${Remote.mode()} ${Remote.connecting} ${Remote.error} ${Diag.visible}"
@@ -273,47 +265,8 @@ class SettingsActivity : Activity() {
         }, Ui.wrap(this, start = 17f))
         pane.addView(card, Ui.wrap(this, top = 19f))
 
-        // 在线升级：当前状态、检查更新 / 更新、自动检查开关，以及网络请求说明
-        updateStatus = RemotePane.statusView(this).also { pane.addView(it, Ui.wrap(this, top = 19f)) }
-        val auto = Ui.button(this, "") {}
-        fun showAuto() { auto.text = getString(if (Update.autoCheck(this)) R.string.update_auto_on else R.string.update_auto_off) }
-        auto.setOnClickListener { Update.setAutoCheck(this, !Update.autoCheck(this)); showAuto() }
-        showAuto()
-        checkButton = Ui.button(this, getString(R.string.update_check)) { Update.check(this, manual = true) }
-        updateButton = Ui.button(this, getString(R.string.update_now)) { Update.download(this) }
-        pane.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(checkButton)
-            addView(updateButton, Ui.wrap(this@SettingsActivity, start = 10f))
-            addView(auto, Ui.wrap(this@SettingsActivity, start = 10f))
-        }, Ui.wrap(this, top = 11f))
-        pane.addView(Ui.text(this, getString(R.string.update_note), 11f, 0xFF8E8E93.toInt()), Ui.wrap(this, top = 9f))
-        showUpdate(updateStatus!!)
-    }
-
-    private fun showUpdate(view: TextView) {
-        val u = Update.state
-        val available = u is Update.State.Available
-        if (!available && updateButton?.hasFocus() == true) checkButton?.requestFocus()
-        updateButton?.visibility = if (available) View.VISIBLE else View.GONE
-        if (u is Update.State.Idle) {
-            view.visibility = View.GONE
-            return
-        }
-        view.visibility = View.VISIBLE
-        val (dot, line) = when (u) {
-            Update.State.Idle -> return
-            Update.State.Checking -> Ui.DOT_IDLE to getString(R.string.update_checking)
-            Update.State.UpToDate -> Ui.DOT_OK to getString(R.string.update_latest)
-            is Update.State.Available -> Ui.DOT_WARN to listOf(getString(R.string.update_available, u.latest.versionName), Update.notes(this, u.latest))
-                .filter { it.isNotEmpty() }.joinToString(" · ")
-            is Update.State.Downloading -> Ui.DOT_IDLE to getString(R.string.update_downloading, u.latest.versionName, u.percent)
-            is Update.State.Failed -> Ui.DOT_ERROR to getString(R.string.update_failed, u.reason.text(this))
-        }
-        // 变了才改，避免每秒重绘
-        if (line == view.text.toString()) return
-        view.text = line
-        Ui.setLeading(view, Ui.dot(dot), 7f)
+        // 客户端升级：由服务端「设备管理 › 升级客户端」推送安装包，设备端不再自己联网检查版本
+        pane.addView(Ui.text(this, getString(R.string.update_server_note), 11f, 0xFF8E8E93.toInt()), Ui.wrap(this, top = 19f))
     }
 
     // ---------- 已授权设备 ----------

@@ -112,7 +112,6 @@ class GuideActivity : Activity() {
             subtitle.text = getString(R.string.g_remote_sub)
             remotePane = RemotePane(this, content) { startActivity(SettingsActivity.page(this, SettingsActivity.Page.IRCC)) }
             // 在线升级会访问外网，引导最后一步说明，可以在“关于”里关掉
-            content.addView(Ui.text(this, getString(R.string.update_guide_note), 10.5f, 0xFF8E8E93.toInt()), Ui.wrap(this, top = 13f))
             wasDone = true
         }
         prev.visibility = if (i > 0) View.VISIBLE else View.GONE

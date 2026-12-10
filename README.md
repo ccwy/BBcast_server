@@ -55,7 +55,7 @@
 | 组件 | 职责 |
 |---|---|
 | `config` | 命令行 flag（含 `-log-level`，默认取 `LOG_LEVEL`） |
-| `pki` | **只加载** `data/server.crt`（兼容 `.cer`）+ `data/server.key`，校验二者是否配对；不生成、不覆盖任何密钥；缺失/不配对直接拒绝启动，并打印原因与证书指纹 |
+| `pki` | **只加载** `data/certs/server.crt`（兼容 `.cer`）+ `data/certs/server.key`，校验二者是否配对；不生成、不覆盖任何密钥；缺失/不配对直接拒绝启动，并打印原因与证书指纹 |
 | `auth` | PBKDF2 密码、会话 Token、一次性入网码 |
 | `store` | SQLite（`bbcast.db`）持久化用户/设备/入网码/设置/安装记录；内存态定位；`audit.jsonl` 审计 |
 | `logx` | 日志等级（`debug/info/warn/error`）：默认 info 不打印每个请求的访问日志 |
@@ -92,6 +92,7 @@
 | 应用列表 | 列出已安装应用 / 打开 / 卸载（静默优先，失败回退系统确认） | `DeviceOps`、`/api/apps*` |
 | 设备状态 | 型号/系统/架构/分辨率/网络/CPU/内存/存储/电量/运行时长/App 自身占用；**开机自启**与**设备端诊断入口**两个开关都可在此修改（落库到设备记录）；诊断入口默认隐藏，只有在这里显式打开才会下发到设备 | `DevStatus.kt`、`TvState`、`/api/device/diag`、`boot_autostart` |
 | 推送安装 | 上传 APK → 设备确认接收 → 服务端存制品(sha256) → 设备拉取校验 → 安装（可静默）；**安装记录写库并按设备归属**，删设备时一并删除 | `Pushes.kt`、`/api/push/*`、`/dl/{id}`、`pushes` 表 |
+| 客户端升级 | 设备管理页一键把服务端 `data/client-apk/` 里最新的客户端 APK 推给设备，复用推送安装链路（sha256 校验、静默优先、失败弹系统确认）；设备离线则排队，上线自动下发 | `/api/client-update`、`handleClientUpdate` |
 | 制品仓库 | 内容寻址(sha256)；设备凭 Ed25519 签名下载 | `artifact`、`handleDownload` |
 | 安全 | 用户 PBKDF2 + Bearer 会话；设备 Ed25519 入网 + 服务端私钥签名（客户端内置证书公钥验签）；多租户隔离；审计 | `auth`、`pki`、`store.audit` |
 
@@ -104,7 +105,7 @@ BBcast_server/
 ├── cmd/bbcast-server/main.go            # 入口：解析 flag、生效日志等级、校验 data 证书、初始化存储/管理员、起 HTTP(S)
 ├── internal/
 │   ├── config/       # 命令行 flag（-data/-addr/-tls/-log-level…）
-│   ├── pki/          # 只读 data/server.crt|.cer + data/server.key，校验配对，不生成不覆盖
+│   ├── pki/          # 只读 <cert-dir>/server.crt|.cer + server.key（默认 data/certs），校验配对，不生成不覆盖
 │   ├── auth/         # PBKDF2 密码、会话 Token、入网码
 │   ├── store/        # SQLite(bbcast.db)：users/devices/enroll_codes/settings/pushes + 内存定位 + audit.jsonl
 │   ├── logx/         # 日志等级：debug/info/warn/error
@@ -137,7 +138,7 @@ BBcast_server/
 └── README.md
 ```
 
-> 运行时数据目录（默认 `-data ./data`）里**证书必须由你预先放入**（`server.crt`（或 `.cer`）+ `server.key`，两者配对），服务端只读不写；首次启动会自动建 `bbcast.db`，并生成 `artifacts/`、`media/`、`audit.jsonl` 等运行产物，不纳入源码。
+> 运行时数据目录（默认 `-data ./data`）下：**证书单独放在 `data/certs/`**（你预先放入 `server.crt`（或 `.cer`）+ `server.key`，两者配对），**客户端升级包放 `data/client-apk/`**；数据库、制品、媒体、审计等运行产物在 `data/` 根下。证书与数据库/媒体分开，不会混在一起。
 
 ---
 
@@ -147,11 +148,11 @@ BBcast_server/
 
 ### 4.1 准备证书（必须）
 
-把**证书和私钥**放进数据目录，文件名固定：
+把**证书和私钥**放进**证书目录**（默认 `data/certs/`，与数据库/媒体分开），文件名固定：
 
 ```
-data/server.crt     # 或 server.cer（两个名字都认，优先 .crt）
-data/server.key     # 与上面证书配对的私钥（PEM，RSA/ECDSA 均可）
+data/certs/server.crt     # 或 server.cer（两个名字都认，优先 .crt）
+data/certs/server.key     # 与上面证书配对的私钥（PEM，RSA/ECDSA 均可）
 ```
 
 启动时会校验「证书 ↔ 私钥是否配对」。**配对成功就正常启动**；文件缺失、解析失败或两者不配对，服务端会打印明确原因并**直接退出**（不会像老版本那样偷偷重建一套覆盖掉，导致所有已发布客户端的内置公钥失效）。
@@ -178,7 +179,7 @@ go build -o bbcast-server ./cmd/bbcast-server
 ```sh
 docker build -t bbcast-server .
 
-# 证书先放进 ./data（server.crt/.cer + server.key），再挂载进去
+# 证书先放进 ./data/certs（server.crt/.cer + server.key），再挂载进去
 docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
   -e TZ=Asia/Shanghai -e LOG_LEVEL=info \
   bbcast-server -data /data -webassets /app/webassets -addr :23676 -tls false \
@@ -189,7 +190,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 镜像内以非 root（`bbcast`，UID 100）运行，`data` 里的私钥要可读：`chown -R 100:101 ./data && chmod 640 ./data/server.key`。镜像默认 `-tls false` + `:23676` 明文，通常由前面的反向代理（你自己的域名证书）转发，`docker-compose.yml` 已按这个姿势写好。
 
 ### 4.4 历史托管外壳（traesite）
-`deploy/traesite/` 是早期给「单端口 Node 进程」托管平台用的外壳。**它未跟随本轮的证书改造**（仍按 `data/ca.crt` 取文件、数据目录用临时路径），直接使用会因缺少 `server.crt/server.key` 而启动失败，仅作留档参考；现在推荐 4.2/4.3 两种方式。
+`deploy/traesite/` 是早期给「单端口 Node 进程」托管平台用的外壳。**它未跟随证书改造**（按 `data/ca.crt` 取文件、数据目录用临时路径），直接使用会因缺少 `data/certs/server.crt` 而启动失败，仅作留档参考；现在推荐 4.2/4.3 两种方式。
 
 ---
 
@@ -199,7 +200,9 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 
 | flag | 默认 | 说明 |
 |---|---|---|
-| `-data` | `./data` | 数据目录：**证书/私钥（需你预先放入）**、`bbcast.db`、`audit.jsonl`、制品、媒体都在这里 |
+| `-data` | `./data` | 数据目录：`bbcast.db`、`audit.jsonl`、制品、媒体都在这里（证书在 `certs/`、升级包在 `client-apk/`） |
+| `-cert-dir` | `<data>/certs` | 证书目录：只放 `server.crt`（或 `.cer`）+ `server.key`；与运行数据分开 |
+| `-client-apk-dir` | `<data>/client-apk` | 客户端升级包目录：设备管理页「升级客户端」会从这里取最新 APK 推给设备 |
 | `-addr` | `:23676` | **统一监听地址**（控制台 + 设备 Agent 同端口）。默认双栈（IPv4/IPv6）；仅 IPv4 `0.0.0.0:23676`，仅 IPv6 `[::]:23676` |
 | `-tls` | `true` | 该端口启用 TLS（用 data 里的证书）；`false` 明文，适合反代/沙箱预览（Docker 镜像默认 false） |
 | `-admin-user` | `admin` | 首次启动创建的管理员用户名 |
@@ -227,6 +230,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 4. **实时画面 / 看屏**：进入首页「实时画面」。`实时画面`走屏幕采集（设备需手动授权一次屏幕共享）；`看屏模式`（Android 11+）走无障碍截屏，免授权、约 1fps。页面右侧「设备状态」里可直接改**开机自启**和**设备端诊断入口**两个开关。诊断入口默认隐藏：客户端首次安装不显示「诊断日志」按钮/窗口，**入网失败时自动显示**（方便直接导出日志排查），**入网成功后恢复隐藏**；只有在这里显式打开才会一直显示。日志本身始终记录并上报，隐藏的只是电视上的入口。
 5. **控制与功能页**：画面上点按/滑动/长按即穿透触控；右侧导航键、输入、音量、声音来源；顶部导航进入 定位管理 / 安装软件 / 设备管理 / 相机 / 相册 / 短信 / 通话记录 / 通讯录 / 文件管理 / 应用列表。定位管理里填的高德/百度 AK 会存到服务端（`settings` 表），换浏览器或换电脑登录都还在。
 6. **推送安装 APK**：见第 7 节 `/api/push/*` 流程；每次推送的安装记录都写到该设备的 `pushes` 记录里，刷新/重启服务都还在，删设备时一起清掉。
+7. **升级客户端**：把新的 BB Cast APK 放进服务端 `data/client-apk/`（文件名带 versionCode 更好，如 `bbcast-1.1.4-36.apk`），到「设备管理」点该设备的**升级客户端**，服务端把最新那个包推给设备安装；有系统安装权限就静默装，没有就弹系统确认。
 
 ---
 
@@ -259,6 +263,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `GET /api/state` | 当前设备缓存状态（离线返回 `{offline:true}`） |
 | `GET /api/settings` · `POST /api/settings {items:{k:v}}` | 租户级持久化配置（键值入库）：定位管理的高德/百度 AK 等；键 ≤128、值 ≤4096 字符 |
 | `POST /api/device/diag {id,on}` | 开关**设备端诊断入口**：`on=false` 时电视上隐藏诊断按钮/窗口，日志照常记录并上报 |
+| `POST /api/client-update {id?,silent?}` | 把 `data/client-apk/` 里最新的客户端 APK 推给指定设备（不传 `id` 用当前选中设备）；`silent` 默认 `true`，能静默就静默，失败设备回退系统安装确认；设备离线则排队，上线自动下发。返回 `{pushId,name,size,version,online}` |
 | `POST /api/device/rename` | `{id,name}` 重命名 |
 | `POST /api/device/delete` | `{id}` 删除（在线则断连） |
 | `POST /api/text` | body 为纯文本 → 中继 `text_set` 写入设备当前焦点输入框 |
@@ -340,7 +345,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 
 | 位置 | 内容 |
 |---|---|
-| `server.crt`（或 `server.cer`）+ `server.key` | **你提供的**服务端证书与私钥；启动时校验配对，缺失/不配对拒绝启动 |
+| `certs/server.crt`（或 `server.cer`）+ `certs/server.key` | **你提供的**服务端证书与私钥（可用 `-cert-dir` 改目录）；启动时校验配对，缺失/不配对拒绝启动 |
 | `bbcast.db` · `users` | 用户（id/tenant_id/username/pwd_hash/salt/role/created_at） |
 | `bbcast.db` · `devices` | 设备（id/tenant_id/name/model/sdk/pub_key/online/last_seen/revoked/**diag_off**/**diag_set**/**auto_start**）；`diag_set=0` 表示服务端没设置过、握手不下发 cfg；`(tenant_id,pub_key)` 唯一 |
 | `bbcast.db` · `enroll_codes` | 入网码（code_hash/tenant_id/expires_at/used） |
@@ -351,13 +356,13 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `audit.jsonl` | 审计日志（登录、入网、上下线、诊断开关、重命名、删除等），追加写 |
 | 内存态 | `locations`（各设备最近定位）、在线连接、会话 Token；进程重启即丢 |
 
-> **给客户端内置公钥**：把 `data/server.crt` 上传到一个可公开下载的地址，仓库变量 `SERVER_PUBKEY` 填这个**下载 URL**（构建时会 `curl` 下来打包成 `assets/server_pubkey.crt`），`SERVER_DOMAIN` 填服务端地址。
+ > **给客户端内置公钥**：把 `data/certs/server.crt` 上传到一个可公开下载的地址，仓库变量 `SERVER_PUBKEY` 填这个**下载 URL**（构建时会 `curl` 下来打包成 `assets/server_pubkey.crt`），`SERVER_DOMAIN` 填服务端地址。
 
 ---
 
 ## 10. 安全模型
 
-- **传输**：TLS ≥ 1.2，用 `data` 里的 `server.crt`+`server.key`。证书由你提供（通常放在反代后面用公共 CA 签发的域名证书），服务端**只校验二者配对**、绝不自动生成或覆盖。
+- **传输**：TLS ≥ 1.2，用 `data/certs` 里的 `server.crt`+`server.key`。证书由你提供（通常放在反代后面用公共 CA 签发的域名证书），服务端**只校验二者配对**、绝不自动生成或覆盖。
 - **服务端身份（应用层）**：握手时服务端用自身私钥对设备随机数签名，设备用**打包进 APK 的同一张证书的公钥**验签；证书/私钥一换，老客户端就会验签失败，必须重新打包下发。
 - **用户认证**：密码 PBKDF2-HMAC-SHA256（12 万次迭代 + 16 字节随机盐 + 32 字节派生）；会话 Token 为 32 字节随机（hex），24h 过期，**保存在内存**。
 - **设备认证**：设备本地生成 Ed25519 密钥对，**私钥永不出设备**，服务端只登记公钥；连录用「挑战-验签」，下载制品/上传媒体用「对内容/ID 签名」。
@@ -409,7 +414,6 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `DeviceOps` | 短信/通话/通讯录/文件/相册/应用等设备操作 |
 | `Pushes` / `ArtifactPuller` / `MediaUploader` | APK 下载(校验 sha256)/安装(可静默)/状态回报；媒体签名直传服务端 |
 | `StatePublisher` / `TvState` / `DevStatus` / `Checks` | 状态监视与上报 / 设备状态采集 / 自检 |
-| `Update` | 应用自更新（`UPDATE_URL` 指向 latest.json / Releases） |
 | `Tls` / `Auth` / `Perms` / `Privacy` / `Net` / `Diag` / `Lang` / `Ui` | 内置证书公钥验签 / 设备授权 / 权限 / 隐私 / 网络工具 / 诊断（日志最新在上、入口默认隐藏、入网失败显示）/ 文案 / UI |
 | `Notify` / `KeepAlive` / `BootReceiver` | 通知兼容封装 / 跨版本保活 / 开机自启广播 |
 
@@ -436,7 +440,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 ./gradlew assembleDebug -Pbbcast.serverDomain="https://<你的服务端/反代地址>"
 # 或：SERVER_DOMAIN=... SERVER_PUBKEY=<证书URL> ./build-apk.sh
 ```
-`SERVER_PUBKEY` 现在是**证书下载地址（URL）**，不是 CA 的 base64；未注入时也可在设备「接入电视」页手动填地址，但服务端身份验签仍依赖内置证书，所以正式包一定要带。`BuildConfig.UPDATE_URL` 为自更新地址（默认项目官网同源直链，失败回退 GitHub Releases）。
+`SERVER_PUBKEY` 现在是**证书下载地址（URL）**，不是 CA 的 base64；未注入时也可在设备「接入电视」页手动填地址，但服务端身份验签仍依赖内置证书，所以正式包一定要带。客户端已**不再自己联网检查版本**（原来的 `UPDATE_URL/latest.json` 自更新通道已删除），升级统一由服务端推送。
 
 ---
 
@@ -464,7 +468,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 
 ## 14. 常见问题与排障
 
-- **启动即退出 / 证书错误**：`data` 里必须同时有 `server.crt`（或 `server.cer`）和配对的 `server.key`；服务端只在启动时校验配对，失败会打印具体原因（缺哪个文件、解析失败、还是公私钥不匹配）后退出，没放证书就不会起来。容器里注意 UID 100 要能读私钥。
+- **启动即退出 / 证书错误**：`data/certs` 里必须同时有 `server.crt`（或 `server.cer`）和配对的 `server.key`（旧布局放在 `data` 根下仍能兼容启动，但会提示迁移）；服务端只在启动时校验配对，失败会打印具体原因（缺哪个文件、解析失败、还是公私钥不匹配）后退出，没放证书就不会起来。容器里注意 UID 100 要能读私钥。
 - **证书换了之后设备连不上**：客户端内置的是旧证书公钥，验签失败会主动断开。用新证书重新构建 APK 下发即可（指纹看启动日志里的 `证书 SHA-256 指纹` 与客户端诊断里的 `内置服务端公钥指纹` 是否一致）。
 - **docker logs 只有几行 / 想看请求明细**：默认 `LOG_LEVEL=info`，故意不打印每个请求。排查时加 `-e LOG_LEVEL=debug` 重启，会输出访问日志和设备操作细节；平时别长期开 debug，日志量大既占内存也会拖慢服务。
 - **电视上没有「诊断日志」入口**：现在是默认隐藏——首次安装不显示、入网成功后也隐藏，只有**入网失败时才会自动出现**；需要长期显示就到实时画面 →「设备状态」把**设备端诊断入口**打开（这开关只管按钮/窗口显隐，日志一直有上报，服务端照样能看）。

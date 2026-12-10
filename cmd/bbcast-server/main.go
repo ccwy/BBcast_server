@@ -34,13 +34,25 @@ func main() {
 	// 日志等级必须在最前面生效：证书校验那几行也会按等级输出
 	logx.SetLevel(logx.Parse(cfg.LogLevel))
 
-	// 证书与私钥只从 data 目录读取（server.crt / server.cer + server.key）：
+	// 证书与私钥只从「证书目录」（默认 <data>/certs）读取：server.crt（或 server.cer）+ server.key。
 	// 缺失、无法解析、或两者不配对都会直接拒绝启动，绝不自动生成或覆盖——
 	// 一旦静默换了一套新密钥，所有已分发客户端内置的公钥就全部作废，设备再也入不了网。
 	// 放在最前面，既不产生任何数据文件，也让 docker logs 第一屏就能看到问题。
-	p, err := pki.Ensure(cfg.DataDir)
+	if err := os.MkdirAll(cfg.CertDir, 0o755); err != nil {
+		log.Fatalf("创建证书目录失败（%s）: %v", cfg.CertDir, err)
+	}
+	// 兼容旧布局：证书还在数据根目录时直接读旧位置，只打一条迁移提示，不先报一次“加载失败”吓人
+	certDir := cfg.CertDir
+	if cfg.CertDir != cfg.DataDir && !hasCertFiles(cfg.CertDir) && hasCertFiles(cfg.DataDir) {
+		log.Printf("[证书] 警告：证书仍在数据根目录（旧布局），本次已临时兼容；请把 server.crt（或 .cer）与 server.key 移到 %s 后重启", cfg.CertDir)
+		certDir = cfg.DataDir
+	}
+	p, err := pki.Ensure(certDir)
 	if err != nil {
 		log.Fatalf("服务端证书不可用，拒绝启动: %v", err)
+	}
+	if err := os.MkdirAll(cfg.ClientAPKDir, 0o755); err != nil {
+		log.Fatalf("创建客户端升级包目录失败（%s）: %v", cfg.ClientAPKDir, err)
 	}
 
 	st, err := store.Load(cfg.DataDir)
@@ -265,4 +277,14 @@ func (r *statusRecorder) Flush() {
 	if f, ok := r.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// hasCertFiles 报告目录里是否已经有证书（server.crt / server.cer 任一），只用于识别旧布局，不读内容。
+func hasCertFiles(dir string) bool {
+	for _, n := range []string{"server.crt", "server.cer"} {
+		if st, err := os.Stat(filepath.Join(dir, n)); err == nil && !st.IsDir() {
+			return true
+		}
+	}
+	return false
 }

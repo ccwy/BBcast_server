@@ -3,6 +3,7 @@ package config
 import (
 	"flag"
 	"os"
+	"path/filepath"
 )
 
 // Config 服务端配置。网页控制台与设备 Agent 复用同一个监听端口（-addr），
@@ -14,6 +15,11 @@ type Config struct {
 	AdminUser string
 	AdminPass string
 	WebAssets string
+	// CertDir 证书目录：只放 server.crt（或 .cer）+ server.key，默认 <data>/certs，
+	// 与数据库/媒体/制品分开，避免证书和运行数据混在一起。
+	CertDir string
+	// ClientAPKDir 客户端升级包目录：放要推给设备的 BB Cast APK，默认 <data>/client-apk
+	ClientAPKDir string
 	// LogLevel 日志等级：debug 输出全部（含每个请求的访问日志），info 只输出关键事件，warn/error 更少
 	LogLevel string
 }
@@ -28,6 +34,8 @@ func Parse() *Config {
 	flag.StringVar(&c.AdminUser, "admin-user", "admin", "管理员用户名")
 	flag.StringVar(&c.AdminPass, "admin-pass", "", "管理员密码（空则首次随机生成并打印一次）")
 	flag.StringVar(&c.WebAssets, "webassets", "webassets", "web 静态资源目录")
+	flag.StringVar(&c.CertDir, "cert-dir", "", "证书目录（默认 <data>/certs）：只需 server.crt|.cer + server.key")
+	flag.StringVar(&c.ClientAPKDir, "client-apk-dir", "", "客户端升级包目录（默认 <data>/client-apk），放要推给设备的 APK")
 	// 日志等级：环境变量 LOG_LEVEL 或 -log-level 覆盖，默认 info（不打印每个请求）
 	level := os.Getenv("LOG_LEVEL")
 	if level == "" {
@@ -35,5 +43,11 @@ func Parse() *Config {
 	}
 	flag.StringVar(&c.LogLevel, "log-level", level, "日志等级：debug（输出全部，含访问日志）/ info / warn / error")
 	flag.Parse()
+	if c.CertDir == "" {
+		c.CertDir = filepath.Join(c.DataDir, "certs")
+	}
+	if c.ClientAPKDir == "" {
+		c.ClientAPKDir = filepath.Join(c.DataDir, "client-apk")
+	}
 	return c
 }
