@@ -57,7 +57,9 @@ object LocationCapture {
                     manager.requestLocationUpdates(prov, 3000L, 1f, l, Looper.getMainLooper())
                     ok = true
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Diag.log("LocationCapture $prov 注册失败：${e.message}")
+            }
         }
         Diag.log("LocationCapture 开始 ok=$ok")
         return ok

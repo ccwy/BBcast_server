@@ -244,6 +244,7 @@
     <string name="set_ime_not_ours">不是 BB Cast</string>
     <string name="set_devices">已授权设备</string>
     <string name="set_check">自检与诊断</string>
+    <string name="diag_logs">诊断日志</string>
     <string name="set_reguide">重新引导</string>
     <string name="ircc_title">打开索尼 IP 控制</string>
     <string name="ircc_sub">不需要打开“远程启动”：BB Cast 用不到，保持关闭可以省待机电</string>

@@ -99,6 +99,7 @@ class EnrollActivity : Activity() {
                     }
                 }
             } catch (e: Exception) {
+                Diag.log("入网失败：${e.message}")
                 main.post { status.text = "入网失败：${e.message}" }
             }
         }

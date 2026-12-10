@@ -58,4 +58,26 @@ object Diag {
 
     @Synchronized
     fun keys(): List<String> = keyLines.toList()
+
+    /** 诊断日志窗口的“清空”按钮：清掉运行日志与遥控指令（检测结果与崩溃文件保留） */
+    @Synchronized
+    fun clear() {
+        lines.clear()
+        keyLines.clear()
+    }
+
+    /** 诊断日志窗口展示与复制用：运行日志 + 遥控指令 + 上次崩溃 */
+    fun fullText(): String = buildString {
+        appendLine("== 运行日志 ==")
+        recent().forEach { appendLine(it) }
+        appendLine()
+        appendLine("== 遥控指令 ==")
+        keys().forEach { appendLine(it) }
+        val crash = lastCrash()
+        if (crash.isNotEmpty()) {
+            appendLine()
+            appendLine("== 上次崩溃 ==")
+            append(crash)
+        }
+    }
 }

@@ -245,6 +245,7 @@
     <string name="set_ime_not_ours">Not BB Cast</string>
     <string name="set_devices">Authorized devices</string>
     <string name="set_check">Self-check &amp; diagnostics</string>
+    <string name="diag_logs">Diagnostic logs</string>
     <string name="set_reguide">Restart setup guide</string>
     <string name="ircc_title">Turn on Sony IP control</string>
     <string name="ircc_sub">No need to turn on \"Remote start\": BB Cast doesn\'t use it, and leaving it off saves standby power</string>

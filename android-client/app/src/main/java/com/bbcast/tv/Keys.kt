@@ -199,6 +199,12 @@ object Adb {
         val pub = File(ctx.filesDir, "adbkey.pub")
         if (!priv.exists()) AdbKeyPair.generate(priv, pub)
         // 读超时 30 秒：首次连接要等用户在电视上点“允许”；拒绝或没人点时报错，不无限等待
-        return Dadb.create("127.0.0.1", 5555, AdbKeyPair.read(priv, pub), 3000, 30_000).also { dadb = it }
+        return try {
+            Dadb.create("127.0.0.1", 5555, AdbKeyPair.read(priv, pub), 3000, 30_000).also { dadb = it }
+        } catch (e: Exception) {
+            dadb = null
+            Diag.log("[ADB] 连接 127.0.0.1:5555 失败：${e.message ?: e.javaClass.simpleName}")
+            throw e
+        }
     }
 }

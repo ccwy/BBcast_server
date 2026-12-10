@@ -142,6 +142,9 @@ class SettingsActivity : Activity() {
         addNav(null, R.drawable.ic_pulse, Ui.GREEN, getString(R.string.set_check), packageManager.getPackageInfo(packageName, 0).versionName!!) {
             startActivity(Intent(this, CheckActivity::class.java))
         }
+        addNav(null, R.drawable.ic_link, Ui.BLUE, getString(R.string.diag_logs), "") {
+            startActivity(Intent(this, DiagActivity::class.java))
+        }
         addNav(null, R.drawable.ic_help, Ui.TEAL, getString(R.string.set_reguide), "") { startActivity(Intent(this, GuideActivity::class.java)) }
         addNav(Page.ABOUT, R.drawable.ic_info, Ui.GRAY, getString(R.string.set_about), "")
 

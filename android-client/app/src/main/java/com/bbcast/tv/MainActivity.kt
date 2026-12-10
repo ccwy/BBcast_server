@@ -87,9 +87,20 @@ class MainActivity : Activity() {
             textSize = 12f
             setTextColor(Color.parseColor("#8E8E93"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(16))
+            setPadding(0, 0, 0, dp(10))
         }
         content.addView(deviceView)
+
+        // 诊断日志入口：查看运行日志，支持一键复制
+        content.addView(Button(this).apply {
+            text = "诊断日志"
+            textSize = 13f
+            setOnClickListener { startActivity(Intent(this@MainActivity, DiagActivity::class.java)) }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(14)
+            }
+        })
 
         content.addView(TextView(this).apply {
             text = "权限状态"
