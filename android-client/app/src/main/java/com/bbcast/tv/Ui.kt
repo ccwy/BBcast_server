@@ -52,7 +52,7 @@ object Ui {
     /**
      * 界面按电视的 960×540 dp 设计。屏幕比这小时（例如 5 寸 720p 触屏设备，约 640×360 dp），
      * 按长边比 960、短边比 540 调小 density，整页等比缩小，和电视上看到的一样（竖屏启动的服务比例也一致）。电视（960×540 dp）原样不动。
-     * 界面（Activity）、输入法和无障碍浮层调用。
+     * 界面（Activity）和无障碍浮层调用。
      */
     fun fit(base: Context): Context {
         val cfg = base.resources.configuration

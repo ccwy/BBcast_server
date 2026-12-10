@@ -6,7 +6,7 @@
 一句话：**在浏览器里登录这个服务端，就能远程查看并控制已入网的设备——实时画面 / 看屏、穿透触控、遥控按键、远程打字、音量、声音回传、定位、拍照/相册、短信、通话记录、通讯录、文件管理、应用管理、推送安装 APK。** 服务端负责多租户、设备管理、鉴权、命令中继、媒体汇聚与制品分发。
 
 > 控制端是**浏览器**（`webassets/` 里现成的前端，开箱即用，无需另装控制端 App）；
-> 设备端是一个**原生 Android Agent**（`android-client/`），保留无障碍、输入法、屏幕采集、相机、定位、安装等本机能力，只把「内嵌服务端」换成「主动出站连接本服务端的 WebSocket 客户端」。
+> 设备端是一个**原生 Android Agent**（`android-client/`），保留无障碍、屏幕采集、相机、定位、安装等本机能力，只把「内嵌服务端」换成「主动出站连接本服务端的 WebSocket 客户端」。
 
 ---
 
@@ -79,7 +79,7 @@
 | 实时画面 | 优先尝试 WebRTC(P2P)，不可用自动回退 **WS 中继 + WebCodecs H.264** 解码；帧率档 15/24/30/45/60 | `ScreenCaptureService`(MediaProjection+MediaCodec) + 前端 `screen.js`/`rtc.js` |
 | 看屏模式 | Android 11+ 用**无障碍截屏**轮询出图（约 1fps，免屏幕共享授权），JPEG 经 `<img>` 渲染 | `ScreenShotMode.kt` |
 | 穿透触控 | 在画面上点按/滑动/长按/滚轮控制设备（坐标按 `object-fit:contain` 内容区归一化映射） | 前端 `touch.js` + `BbAccessibilityService` 手势 |
-| 遥控/输入 | 安卓导航键（返回/主页/最近任务/方向/OK/音量/电源…）；远程打字（无障碍 `ACTION_SET_TEXT`，可选输入法通道） | `/ws type:key`、`/api/text`、`BbAccessibilityService`/`BbIme` |
+| 遥控/输入 | 安卓导航键（返回/主页/最近任务/方向/OK/音量/电源…）；远程打字（无障碍 `ACTION_SET_TEXT`，退格/回车也走无障碍，不依赖电视输入法） | `/ws type:key`、`/api/text`、`BbAccessibilityService` |
 | 声音 | 回传设备声音（**内置声音 AudioPlaybackCapture** 或**麦克风**），浏览器 WebAudio 播放；设备媒体音量可调 | `AudioCapture.kt`、`/api/audio/*`、`volume_set` |
 | 定位 | 周期采集 GPS/网络定位，定位管理页地图展示（OSM/高德/百度） | `LocationCapture.kt`、`/api/locations` |
 | 相机 | 预览 / 拍照 / 录像（Camera1 兼容实现），画面上传媒体库 | `CameraStream.kt`、`/api/camera/*` |
@@ -373,7 +373,7 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 | `AgentClient` | OkHttp WebSocket + **TLS（固定注入 CA + 系统 CA 复合信任）** + Ed25519 挑战握手 + 帧编解码；`sendState/sendResult/sendHeartbeat/sendScreenFrame(JPEG)/sendScreenFrameVideo(H264)/sendScreenConfig/sendRtc/sendPushStatus` |
 | `CommandRouter` | 把 `cmd.op` 映射到各能力模块（见第 8.4 节清单） |
 | `BbAccessibilityService` | 无障碍手势（点/长按/滑/滚）、`setFocusedText`、`takeScreenshot`(API30+)、确认弹窗、悬浮标/光标、ADB 自恢复无障碍 |
-| `BbIme` / `Keyboard` / `Pinyin`(+C++ 引擎) / `Keys` / `Ircc` / `Mouse` / `Remote`/`RemotePane` | 输入法/电视键盘/拼音/按键分发（含索尼 IRCC 通道）/鼠标/遥控方式选择 |
+| `Keys` / `Ircc` / `Mouse` / `Remote`/`RemotePane` | 按键分发（含索尼 IRCC 通道）/鼠标/遥控方式选择 |
 | `ScreenCaptureService` | **实时画面**：MediaProjection + MediaCodec 硬件 H.264 编码前台服务（按需采集、帧率热配、关键帧请求） |
 | `ScreenStreamer` / `WebRtcClient` | 画面状态控制；WebRTC（P2P，`ScreenCapturerAndroid`）信令——因 MediaProjection 常被采集服务占用，默认走 WS 中继 |
 | `ScreenShotMode` | **看屏模式**：Android 11+ 无障碍 `takeScreenshot` 轮询出 JPEG（约 1fps） |

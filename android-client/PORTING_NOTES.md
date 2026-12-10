@@ -1,7 +1,7 @@
 # Android 客户端改造说明 (端口迁移)
 
 本次把电视 App 从「内嵌 Ktor 服务端、浏览器直连电视」改为「纯客户端 Agent，主动出站连接 Go 中心服务端」。
-设备能力模块（无障碍 / 输入法 / ADB / 安装 / 截屏等）全部保留，只把原来的 HTTP 路由改成消息处理。
+设备能力模块（无障碍 / ADB / 安装 / 截屏等）全部保留，只把原来的 HTTP 路由改成消息处理。
 
 > 本环境无 Android SDK，仅交付源码，不在此编译。以下为改动清单与配置方式。
 
@@ -38,7 +38,7 @@ implementation("com.squareup.okhttp3:okhttp:4.12.0")
 |---|---|
 | `AgentService.kt` | 前台服务，持有到服务端的 WebSocket；指数退避重连（1s→30s）、心跳（15s）、网络回调重连；保留无障碍被关时用 ADB 自动恢复。`BootReceiver` 改为拉起它 |
 | `AgentClient.kt` | TLS（固定内置 CA）+ 设备 Ed25519 密钥 + `challenge`/`hello` 握手 + 帧编解码；`sendState/sendResult/sendHeartbeat`。同文件内含 `AgentKey`（设备密钥）与 `ServerConfig`（地址/deviceId 持久化） |
-| `CommandRouter.kt` | 把 `cmd.op` 映射到现有模块：`key→Keys.dispatch`、`text/text_clear→BbIme`、`screenshot→BbAccessibilityService.screenshot`、`diag→Checks.export`、`show_prompt→BbAccessibilityService.prompt`、`push_*→Pushes`。对应原 `ServerService.routes()` 各接口 |
+| `CommandRouter.kt` | 把 `cmd.op` 映射到现有模块：`key→Keys.dispatch`、`text/text_clear→BbAccessibilityService.setFocusedText`、`screenshot→BbAccessibilityService.screenshot`、`diag→Checks.export`、`show_prompt→BbAccessibilityService.prompt`、`push_*→Pushes`。对应原 `ServerService.routes()` 各接口 |
 | `StatePublisher.kt` | 每 2 秒比较 `TvState`，变化即上报 `{t:"state"}`（与旧实现一致） |
 | `ArtifactPuller.kt` | 收到 `{t:"artifact"}` 后带 `X-BB-Device`/`X-BB-Sig` 拉取 `/dl/{id}`，流式校验 sha256，通过后交 `Pushes.acceptDownloaded` 安装 |
 | `EnrollActivity.kt` | 输入服务端地址 + 一次性入网码 → 生成设备 Ed25519 密钥 → `POST /api/enroll` → 保存 deviceId → 启动 `AgentService` |
@@ -60,7 +60,7 @@ implementation("com.squareup.okhttp3:okhttp:4.12.0")
 2. **固定 CA**：把服务端首次启动生成的 `server/data/ca.crt` 拷到 `android-client/app/src/main/assets/ca.crt`。
    `AgentClient.buildHttpClient` 用它做 TLS 证书固定（Phase1 没有 CA 文件时回退系统信任，仅便于调试）。
 3. **设备密钥**：首次入网时 `AgentKey.loadOrCreate` 生成 Ed25519 密钥对；优先 Android Keystore，不支持时回退应用私有目录（`files/device-ed25519.*`）。公钥以裸 32 字节 base64 提交给 `/api/enroll`。
-4. **无障碍 / 安装权限 / 输入法**：与旧版一致，沿用 `GuideActivity`、`CheckActivity`、`Setup` 的引导。
+4. **无障碍 / 安装权限 / 定位**：与旧版一致，沿用 `GuideActivity`、`CheckActivity`、`Setup` 的引导。
 
 ## 6. 编译（需 Android SDK）
 

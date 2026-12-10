@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 设置页。左侧导航：遥控方式、IP 控制（仅索尼）、输入法、已授权设备、自检与诊断、重新引导、关于 -->
+<!-- 设置页。左侧导航：遥控方式、IP 控制（仅索尼）、已授权设备、自检与诊断、重新引导、关于 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"

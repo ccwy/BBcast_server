@@ -110,8 +110,7 @@ class BbAccessibilityService : AccessibilityService() {
      * 远程填字：把文字写进电视上已打开/已聚焦的输入框。
      * 调用前先用坐标穿透点一下目标输入框。
      *
-     * 密码框的特殊处理：无障碍读不到原文（只有掩码），所以优先走输入法连接 commitText，
-     * 它天然支持密码框、光标位置与选中替换；没有输入法连接时再对无障碍节点 SET_TEXT / 粘贴。
+     * 密码框的特殊处理：无障碍读回来只有掩码，没法比对，写入成功就按成功算（见 applyText 里的 isPassword 分支）。
      */
     suspend fun setFocusedText(value: String): Boolean {
         lastTargetClass = ""
@@ -131,7 +130,9 @@ class BbAccessibilityService : AccessibilityService() {
             }
             if (attempt < 3) delay(150) // 刚点完输入框时焦点/窗口可能需要一点时间才稳定
         }
-        return tryIme(value)
+        // 无障碍写不进去：留一条诊断，导出诊断里能看到是哪个包、有几个可写控件
+        Diag.log("远程输入未生效：pkg=${rootInActiveWindow?.packageName ?: "-"} 可写输入框 ${countEditables()} 个 $lastDiag")
+        return false
     }
 
     /** 最近一次事件里的输入框；仅当它属于当前前台应用时才使用，避免写进旧页面 */
@@ -163,16 +164,6 @@ class BbAccessibilityService : AccessibilityService() {
         return c
     }
 
-    private fun tryIme(value: String): Boolean {
-        val ime = BbIme.instance ?: return false
-        return try {
-            ime.text(value, false)
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     private data class Root(val node: AccessibilityNodeInfo, val active: Boolean)
 
     private fun candidateRoots(): List<Root> {
@@ -181,7 +172,7 @@ class BbAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT >= 21) {
             try {
                 windows?.forEach { w ->
-                    // 跳过输入法窗口（通常是本应用自己的键盘），它不是要写入的目标
+                    // 跳过输入法窗口（软键盘本身不是可写入的输入框）
                     if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@forEach
                     w.root?.let { roots.add(Root(it, w.isActive || w.isFocused)) }
                 }
@@ -363,6 +354,37 @@ class BbAccessibilityService : AccessibilityService() {
             throw KeyFailed(Msg(if (accepted) R.string.key_focus_unchanged_ok else R.string.key_focus_unchanged_refused, describe(next), before))
         }
         return "焦点已移动：$before → ${describe(after)}"
+    }
+
+    /**
+     * 不依赖输入法的“退格 / 回车”，只作用于当前获得焦点的输入框：
+     * 退格按光标位置删掉选中的文字或前一个字符（读不到光标时删末尾），再把整段文本写回去；
+     * 回车 Android 11+ 用 ACTION_IME_ENTER 触发输入框的回车，更早的系统退回到点击输入框。
+     */
+    fun editKey(enter: Boolean): String {
+        val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: throw KeyFailed(Msg(R.string.key_no_focus, foregroundPackage))
+        if (enter) {
+            if (Build.VERSION.SDK_INT >= 30 &&
+                node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            ) return "已发送回车"
+            if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "已点击输入框（回车）"
+            throw KeyFailed(Msg(R.string.key_system_refused))
+        }
+        val text = node.text?.toString().orEmpty()
+        val start = node.textSelectionStart
+        val end = node.textSelectionEnd
+        val left = when {
+            start in 0..text.length && end in start..text.length && start != end -> text.removeRange(start, end)
+            start in 1..text.length -> text.removeRange(start - 1, start)
+            text.isNotEmpty() -> text.dropLast(1)
+            else -> throw KeyFailed(Msg(R.string.key_no_focus, foregroundPackage))
+        }
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, left)
+        }
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) throw KeyFailed(Msg(R.string.key_system_refused))
+        return "已删除一个字符"
     }
 
     private fun describe(n: AccessibilityNodeInfo): String {

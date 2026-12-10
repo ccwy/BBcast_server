@@ -10,7 +10,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 监视 TvState 变化并上报 `{t:"state", data:{...}}`。
- * 输入法、无障碍这类系统设置没有统一变化通知，定时比较即可；与旧实现一致。
+ * 无障碍这类系统设置没有统一变化通知，定时比较即可；与旧实现一致。
  */
 object StatePublisher {
     private var job: Job? = null

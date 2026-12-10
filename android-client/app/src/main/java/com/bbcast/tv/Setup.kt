@@ -13,7 +13,6 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.accessibility.AccessibilityManager
-import android.view.inputmethod.InputMethodManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -21,9 +20,9 @@ import android.widget.Toast
 import kotlin.concurrent.thread
 
 /**
- * 首次引导的前四步：默认输入法、无障碍、安装应用、定位。设置页的“输入法”就是第一步。
+ * 首次引导的前三步：无障碍、安装应用、定位（远程输入不再依赖电视输入法，走无障碍写文本）。
  * 每步：做什么用、现在的状态、去设置的按钮；这台电视没有对应设置页时，显示电脑上执行的 ADB 命令。
- * 本机调试已打开时，输入法和无障碍多一个“用 ADB 一键设置”（有的电视里开关用遥控器拨不动）。
+ * 本机调试已打开时，无障碍多一个“用 ADB 一键设置”（有的电视里开关用遥控器拨不动）。
  */
 object Setup {
     class Step(
@@ -41,19 +40,6 @@ object Setup {
         /** 没有设置页时给出的 ADB 命令 */
         val adb: String,
     )
-
-    fun imeName(ctx: Context): String {
-        val id = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
-        return ctx.getSystemService(InputMethodManager::class.java).inputMethodList
-            .firstOrNull { it.id == id }?.loadLabel(ctx.packageManager)?.toString() ?: ctx.getString(R.string.none)
-    }
-
-    fun imeIsOurs(ctx: Context) = ComponentName.unflattenFromString(
-        Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: "",
-    )?.packageName == ctx.packageName
-
-    fun imeEnabled(ctx: Context) =
-        ctx.getSystemService(InputMethodManager::class.java).enabledInputMethodList.any { it.packageName == ctx.packageName }
 
     /** 系统设置里是否已勾选 BB Cast 无障碍服务（按组件名精确匹配） */
     fun accessibilitySettingOn(ctx: Context): Boolean {
@@ -122,28 +108,7 @@ object Setup {
         }
     }
 
-    val ime = Step(
-        R.string.g_ime_title,
-        R.string.g_ime_note,
-        R.drawable.ic_kb, Ui.GRAY,
-        ::imeIsOurs,
-        { ctx ->
-            when {
-                imeIsOurs(ctx) -> ctx.getString(R.string.g_done_set)
-                imeEnabled(ctx) -> ctx.getString(R.string.g_ime_enabled_not_default, imeName(ctx))
-                else -> ctx.getString(R.string.g_ime_not_enabled, imeName(ctx))
-            }
-        },
-        R.string.g_open_kb_settings to { _ -> Intent(Settings.ACTION_INPUT_METHOD_SETTINGS) },
-        listOf(
-            Triple(R.string.g_pick_ime, { act -> act.getSystemService(InputMethodManager::class.java).showInputMethodPicker() }, ::imeEnabled),
-            Triple(R.string.g_adb_set, { act -> viaAdb(act, R.string.g_adb_set_what) { Adb.enableIme(it) } }, ::adbOn),
-        ),
-        "adb shell ime enable com.bbcast.tv/.BbIme && adb shell ime set com.bbcast.tv/.BbIme",
-    )
-
     private val steps = listOf(
-        ime,
         Step(
             R.string.g_a11y_title,
             R.string.g_a11y_note,

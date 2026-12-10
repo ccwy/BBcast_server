@@ -14,7 +14,6 @@ val keystore = providers.gradleProperty("bbcast.keystore").orNull?.let { path ->
 android {
     namespace = "com.bbcast.tv"
     compileSdk = 36
-    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.bbcast.tv"
@@ -22,8 +21,6 @@ android {
         targetSdk = 35
         versionCode = 35
         versionName = "1.1.3"
-        // 支持的 ABI：arm（armeabi-v7a / arm64-v8a）+ x86（x86 / x86_64，供模拟器/Intel 设备）
-        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
         // 在线升级按顺序尝试的版本文件地址（逗号分隔：优先项目官网同源直链，失败回退 GitHub Releases）；本地测试用 -Pbbcast.updateUrl=… 覆盖
         val updateUrl = providers.gradleProperty("bbcast.updateUrl").orNull
             ?: "https://imbbbbb.github.io/bb-cast/dl/latest.json,https://github.com/imbbbbb/bb-cast/releases/latest/download/latest.json"
@@ -40,16 +37,6 @@ android {
 
     buildFeatures { buildConfig = true }
 
-    // 按 ABI 分包：arm（armeabi-v7a/arm64-v8a）+ x86（x86/x86_64），并额外产出一个通用包（universal）
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
-            isUniversalApk = true
-        }
-    }
-
     if (keystore != null) {
         signingConfigs {
             create("release") {
@@ -63,13 +50,6 @@ android {
             release { signingConfig = signingConfigs.getByName("release") }
         }
     }
-
-    externalNativeBuild {
-        cmake { path = file("src/main/cpp/CMakeLists.txt") }
-    }
-
-    // 词库用文件描述符直接映射，不能被压缩
-    androidResources { noCompress += "dat" }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
