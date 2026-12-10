@@ -17,7 +17,7 @@ mountNav('live');
 
 const state = {
   livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false,
-  transport: 'idle', transportDetail: '', shotMode: false, virtualMode: false, capture: 'none',
+  transport: 'idle', transportDetail: '', shotMode: false, virtualMode: false, virtualStopping: false, capture: 'none',
   sdk: 0, accessibilityOn: false,
 };
 const els = {
@@ -151,7 +151,7 @@ function virtualSupported() {
 function syncVirtualToggle() {
   const el = $('#liveVirtualToggle');
   if (!el) return;
-  el.disabled = !currentDeviceId() ||
+  el.disabled = !currentDeviceId() || state.virtualStopping ||
     (!state.virtualMode && (state.livePlaying || state.shotMode || !virtualSupported()));
   el.title = state.virtualMode ? t('live_virtual_hint') :
     (!virtualSupported() ? t('live_virtual_need_adb') : t('live_virtual_hint'));
@@ -227,6 +227,7 @@ async function stopShotMode() {
 }
 
 async function startVirtual() {
+  if (state.virtualStopping) return;
   if (!currentDeviceId()) { alert(t('need_device')); return; }
   if (!virtualSupported()) { alert(t('live_virtual_need_adb')); return; }
   if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
@@ -290,11 +291,14 @@ async function stopVirtual() {
   state.virtualMode = false;
   state.livePlaying = false;
   state.capture = 'none';
+  state.virtualStopping = true;
   renderCapture();
   renderVirtualToggle();
   try {
     await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_virtual_stop' }), headers: { 'Content-Type': 'application/json' } });
-  } catch (_) {}
+  } catch (_) {} finally {
+    state.virtualStopping = false;
+  }
   clearTimeout(window.__nh);
   stopBurst();
   els.canvas.hidden = true;
@@ -406,7 +410,7 @@ function onMessage(m) {
     state.sdk = m.sdk || 0;
     state.accessibilityOn = !!m.accessibilityOn;
     state.capture = m.capture || 'none';
-    if (state.capture === 'virtual' && !state.virtualMode) {
+    if (state.capture === 'virtual' && !state.virtualMode && !state.virtualStopping) {
       state.virtualMode = true;
       state.livePlaying = true;
       startFpsTimer();
@@ -444,7 +448,7 @@ initVolumeUI();
 onDeviceChange(() => {
   resetDiag();
   state.sdk = 0; state.accessibilityOn = false; state.capture = 'none';
-  state.virtualMode = false; state.shotMode = false; state.livePlaying = false;
+  state.virtualMode = false; state.virtualStopping = false; state.shotMode = false; state.livePlaying = false;
   renderCapture();
   renderVirtualToggle();
   if (ws) ws.close();
