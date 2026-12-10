@@ -15,7 +15,11 @@ import { applyState, resetDiag, permOk } from '../features/diag.js';
 
 mountNav('live');
 
-const state = { livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false, transport: 'idle', transportDetail: '', shotMode: false };
+const state = {
+  livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false,
+  transport: 'idle', transportDetail: '', shotMode: false,
+  sdk: 0, accessibilityOn: false,
+};
 const els = {
   stage: $('#liveStage'),
   canvas: $('#liveCanvas'),
@@ -63,17 +67,29 @@ function updateLiveToggle(on) {
   b.classList.toggle('btn-primary', !on);
 }
 
-// ---------- 看屏模式（Android 11+ 无障碍截屏；低版本/无障碍不可用时走 ADB）----------
+// ---------- 看屏模式能力判断 ----------
+// ADB screencap 命令本身从 Android 4.0（API 14）就有；本项目走的是本机 127.0.0.1:5555，
+// 这个固定端口在 Android 6–10 最可靠。Android 11+ 默认使用无线调试的随机端口，
+// 只有在 ADB 已经授权/5555 已打开时才保留 ADB 看屏作为无障碍不可用时的兜底。
+function shotSupported() {
+  if (!state.sdk) return false;
+  if (state.sdk >= 30 && state.accessibilityOn) return true;
+  if (state.sdk < 30) return true;
+  return permOk('adb') === true;
+}
+
 function renderShotToggle() {
   const el = $('#liveShotToggle');
   if (!el) return;
-  el.classList.remove('d-none'); // 低版本也可能通过 ADB 截屏，启动失败会给出具体原因
+  if (!shotSupported()) { el.classList.add('d-none'); return; }
+  el.classList.remove('d-none');
   el.textContent = state.shotMode ? t('live_shot_stop') : t('live_shot_start');
   el.classList.toggle('btn-success', state.shotMode);
   el.classList.toggle('btn-outline-secondary', !state.shotMode);
 }
 async function startShotMode() {
   if (!currentDeviceId()) { alert(t('need_device')); return; }
+  if (!shotSupported()) { $('#liveInfo').textContent = t('live_shot_unsupported'); return; }
   if (state.livePlaying && !state.shotMode) { try { stopLive(); } catch (_) {} }
   resetScreen();
   try {
@@ -86,6 +102,9 @@ async function startShotMode() {
   els.placeholder.textContent = t('live_shot_connecting');
   $('#liveInfo').textContent = t('live_shot_hint');
   updateLiveToggle(false);
+  // 看屏模式同样走设备音量；此前只有“开启实时画面”才启用滑块，导致 ADB/截屏模式下音量不可调
+  setVolumeEnabled(true);
+  startFpsTimer();
   renderShotToggle();
 }
 function stopShotMode() {
@@ -94,6 +113,8 @@ function stopShotMode() {
   els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
   $('#liveInfo').textContent = '';
+  setVolumeEnabled(false);
+  stopFpsTimer();
   renderShotToggle();
 }
 
@@ -176,7 +197,13 @@ function stopFpsTimer() {
 // ---------- WebSocket 消息路由 ----------
 function onMessage(m) {
   if (m instanceof ArrayBuffer) { onBinary(new Uint8Array(m)); return; }
-  if (m.type === 'state') { applyState(m); setVolumeFromState(m.volume); }
+  if (m.type === 'state') {
+    state.sdk = m.sdk || 0;
+    state.accessibilityOn = !!m.accessibilityOn;
+    applyState(m);
+    setVolumeFromState(m.volume);
+    renderShotToggle();
+  }
   else if (m.type === 'screen_config') onConfig(m.data);
   else if (m.type === 'audio') onAudioFrame(m.data);
   else if (m.type === 'screen_resync') onResync();
@@ -190,7 +217,12 @@ setupKeys(ctx);
 setupAudio(ctx);
 initVolumeUI();
 
-onDeviceChange(() => { resetDiag(); if (ws) ws.close(); renderShotToggle(); });
+onDeviceChange(() => {
+  resetDiag();
+  state.sdk = 0; state.accessibilityOn = false;
+  if (ws) ws.close();
+  renderShotToggle();
+});
 onLangChange(() => {
   setTransport(state.transport, state.transportDetail);
   updateLiveToggle(state.livePlaying);

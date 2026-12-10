@@ -17,10 +17,12 @@ import java.io.ByteArrayOutputStream
  * 「看屏模式」：低频 JPEG 截屏轮询，和 H.264 实时画面互斥。
  *
  * 采集源按现场能力自动选择：
- *  - Android 11+ 且无障碍已开：用无障碍 takeScreenshot（约 1 帧/秒，免屏幕共享授权）；
- *  - Android 10 及以下，或无障碍不可用但 ADB 可用：用本机 ADB `screencap` 截图，
+ *  - Android 11（API 30）及以上且无障碍已开：用无障碍 takeScreenshot（约 1 帧/秒，免屏幕共享授权）；
+ *  - Android 6–10，或 Android 11+ 无障碍不可用但 ADB 已授权：用本机 ADB `screencap` 截图。
+ *    `screencap` 命令本身从 Android 4.0（API 14）起可用；本项目 minSdk 23，因此命令层不设上限。
+ *    但本项目走固定 127.0.0.1:5555，该端口在 Android 6–10 最可靠；Android 11+ 默认改用无线调试
+ *    的随机端口，只有已经通过 USB/无线调试授权且 5555 可连接时才把 ADB 作为兜底。
  *    通过 shell v2 直接读 `screencap -p` 的原始 PNG 字节，压成 JPEG 后走二进制帧上传。
- *    ADB 需要开发者选项里的 USB 调试已开、127.0.0.1:5555 可连接，并在电视上允许过调试授权；
  *    不依赖 MediaProjection，也不依赖无障碍。
  *
  * 帧经 AgentClient.sendScreenFrameJpeg() 以二进制下发，网页用 Blob URL + <img> 渲染。
@@ -69,6 +71,14 @@ object ScreenShotMode {
                     errors++
                     if (errors == 1 || errors % 10 == 0) {
                         Diag.log("[看屏] 截屏失败（${if (source == Source.ADB) "ADB" else "无障碍"}）：${e.javaClass.simpleName}: ${e.message}")
+                    }
+                    // 无障碍服务实例还在、但 takeScreenshot 被系统拦下时，若 ADB 可用就降级。
+                    // 这样 Android 11+ 无障碍被策略阻止时仍有兜底，而不是每 1.2 秒空转。
+                    if (source == Source.A11Y && Adb.isAuthorized(ctx) && Adb.available(ctx)) {
+                        source = Source.ADB
+                        Diag.log("[看屏] 无障碍截屏失败，切换到 ADB 截屏")
+                        errors = 0
+                        continue
                     }
                     // ADB 未授权时不再每 1.2 秒重试，避免反复弹“允许 USB 调试”
                     if (source == Source.ADB && errors >= 3 && Adb.status(ctx).auth != Adb.Auth.AUTHORIZED) {

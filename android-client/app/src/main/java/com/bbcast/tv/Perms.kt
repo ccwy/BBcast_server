@@ -55,12 +55,25 @@ object Perms {
     fun contactsGranted(ctx: Context): Boolean =
         granted(ctx, Manifest.permission.READ_CONTACTS) && granted(ctx, Manifest.permission.WRITE_CONTACTS)
 
+    private fun smsItem(ctx: Context): Item {
+        val read = granted(ctx, Manifest.permission.READ_SMS)
+        val send = granted(ctx, Manifest.permission.SEND_SMS)
+        val detail = when {
+            read && send -> null
+            read -> "仅读取已授权"
+            send -> "仅发送已授权"
+            else -> null
+        }
+        return Item("sms", "短信", read && send, detail)
+    }
+
     fun list(ctx: Context): List<Item> {
         val items = mutableListOf(
             Item("camera", "相机", granted(ctx, Manifest.permission.CAMERA)),
             Item("microphone", "麦克风", granted(ctx, Manifest.permission.RECORD_AUDIO)),
-            Item("sms", "短信读取", granted(ctx, Manifest.permission.READ_SMS)),
-            Item("sms_send", "短信发送", granted(ctx, Manifest.permission.SEND_SMS)),
+            // 读取/发送在系统里是两个运行时权限，但网页只需要一个“短信”入口：
+            // 两项都授予才算已授权；只授予其中一项时用 detail 说明缺哪一项。
+            smsItem(ctx),
             Item("call_log", "通话记录", granted(ctx, Manifest.permission.READ_CALL_LOG) && granted(ctx, Manifest.permission.WRITE_CALL_LOG)),
             Item("call", "拨打电话", granted(ctx, Manifest.permission.CALL_PHONE)),
             Item("contacts", "通讯录", contactsGranted(ctx)),

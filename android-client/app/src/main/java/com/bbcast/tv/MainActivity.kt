@@ -139,7 +139,8 @@ class MainActivity : Activity() {
         when (id) {
             "camera" -> ask(arrayOf(Manifest.permission.CAMERA), CAM_REQ)
             "microphone" -> ask(arrayOf(Manifest.permission.RECORD_AUDIO))
-            "sms" -> ask(arrayOf(Manifest.permission.READ_SMS))
+            // 网页只显示一个“短信”项；读取和发送都是系统独立运行时权限，一次把缺的补全
+            "sms" -> ask(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS))
             "sms_send" -> ask(arrayOf(Manifest.permission.SEND_SMS))
             "call_log" -> ask(arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG))
             "call" -> ask(arrayOf(Manifest.permission.CALL_PHONE))

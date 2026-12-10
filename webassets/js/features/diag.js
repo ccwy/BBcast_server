@@ -248,7 +248,7 @@ function renderPerms(m) {
     row.className = 'perm-line';
     row.style.color = p.granted ? '#32D74B' : '#FF6B6B';
     const name = p.name || PERM_CN[p.id] || p.id;
-    const state = (p.id === 'adb' && p.detail) ? p.detail : (p.granted ? t('perm_granted') : t('perm_denied'));
+    const state = p.detail ? p.detail : (p.granted ? t('perm_granted') : t('perm_denied'));
     const label = document.createElement('span');
     label.textContent = name + '：' + state;
     row.appendChild(label);
