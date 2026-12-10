@@ -30,6 +30,7 @@
     <string name="adb_perm_disabled">USB debugging off</string>
     <string name="adb_perm_port_closed">Port 5555 not listening</string>
     <string name="adb_perm_unknown">Not checked</string>
+    <string name="adb_need_authorize">ADB is not authorized: open Settings › Remote › Enhanced (ADB), tap “Authorize ADB”, then allow debugging on the TV</string>
     <string name="adb_auth_btn">Authorize ADB</string>
     <string name="adb_auth_running">Connecting ADB… On the TV, choose “Always allow” and tap “Allow”</string>
     <string name="adb_auth_ok">ADB authorized</string>

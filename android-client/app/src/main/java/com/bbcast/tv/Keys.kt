@@ -92,15 +92,34 @@ object Adb {
 
     private var dadb: Dadb? = null
     private const val PORT_CACHE_MS = 5_000L
+    private const val PREF = "adb_permission"
+    private const val KEY_AUTHORIZED = "authorized"
 
     @Volatile private var lastAuthorized = false
     @Volatile private var lastAuthError: String? = null
     @Volatile private var lastPortOk = false
     @Volatile private var lastPortAt = 0L
 
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+    /** 授权结果持久化：重启客户端后仍能显示“已授权”，直到 ADB 命令失败或 USB 调试被关。 */
+    private fun writeAuthorized(ctx: Context, ok: Boolean) {
+        lastAuthorized = ok
+        prefs(ctx).edit().putBoolean(KEY_AUTHORIZED, ok).apply()
+    }
+
+    private fun readAuthorized(ctx: Context): Boolean {
+        if (!lastAuthorized) lastAuthorized = prefs(ctx).getBoolean(KEY_AUTHORIZED, false)
+        return lastAuthorized
+    }
+
     private fun debugEnabled(ctx: Context): Boolean {
         val on = Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
-        if (!on) { lastAuthorized = false; lastAuthError = null }
+        if (!on) {
+            lastAuthorized = false
+            lastAuthError = null
+            prefs(ctx).edit().remove(KEY_AUTHORIZED).apply()
+        }
         return on
     }
 
@@ -125,7 +144,7 @@ object Adb {
     fun status(ctx: Context): Status = when {
         !debugEnabled(ctx) -> Status(Auth.DISABLED, R.string.adb_perm_disabled)
         !portOpen() -> Status(Auth.PORT_CLOSED, R.string.adb_perm_port_closed)
-        lastAuthorized -> Status(Auth.AUTHORIZED, R.string.adb_perm_authorized)
+        readAuthorized(ctx) -> Status(Auth.AUTHORIZED, R.string.adb_perm_authorized)
         lastAuthError != null -> Status(Auth.UNAUTHORIZED, R.string.adb_perm_unauthorized)
         else -> Status(Auth.UNKNOWN, R.string.adb_perm_unknown)
     }
@@ -194,12 +213,12 @@ object Adb {
         dadb = null
         try {
             connect(ctx).supportsFeature("shell_v2")
-            lastAuthorized = true
+            writeAuthorized(ctx, true)
             lastAuthError = null
             lastPortOk = true
             lastPortAt = System.currentTimeMillis()
         } catch (e: Exception) {
-            lastAuthorized = false
+            writeAuthorized(ctx, false)
             lastAuthError = e.message ?: e.javaClass.simpleName
             dadb?.close()
             dadb = null
@@ -216,7 +235,7 @@ object Adb {
         } catch (e: Exception) {
             d.close()
             dadb = null
-            lastAuthorized = false
+            writeAuthorized(ctx, false)
             lastAuthError = e.message ?: e.javaClass.simpleName
             throw e
         }

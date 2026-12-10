@@ -41,6 +41,9 @@ object ScreenShotMode {
     fun start(ctx: Context, client: AgentClient): String {
         val canA11y = Build.VERSION.SDK_INT >= 30 && BbAccessibilityService.instance != null
         val canAdb = !canA11y && Adb.available(ctx)
+        if (canAdb && Adb.status(ctx).auth == Adb.Auth.UNAUTHORIZED) {
+            throw IllegalStateException(ctx.getString(R.string.adb_need_authorize))
+        }
         if (!canA11y && !canAdb) {
             throw IllegalStateException(
                 if (Build.VERSION.SDK_INT < 30)
@@ -66,6 +69,11 @@ object ScreenShotMode {
                     errors++
                     if (errors == 1 || errors % 10 == 0) {
                         Diag.log("[看屏] 截屏失败（${if (source == Source.ADB) "ADB" else "无障碍"}）：${e.javaClass.simpleName}: ${e.message}")
+                    }
+                    // ADB 未授权时不再每 1.2 秒重试，避免反复弹“允许 USB 调试”
+                    if (source == Source.ADB && errors >= 3 && Adb.status(ctx).auth != Adb.Auth.AUTHORIZED) {
+                        Diag.log("[看屏] ADB 未授权，停止截屏；请先在客户端设置里授权")
+                        break
                     }
                 }
                 val dt = System.currentTimeMillis() - t0

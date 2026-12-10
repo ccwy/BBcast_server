@@ -30,6 +30,7 @@
     <string name="adb_perm_disabled">USB 调试未开</string>
     <string name="adb_perm_port_closed">5555 端口未监听</string>
     <string name="adb_perm_unknown">未检测</string>
+    <string name="adb_need_authorize">ADB 未授权：请在客户端设置 › 遥控方式 › 增强（ADB）中点“授权 ADB”，并在电视上允许调试</string>
     <string name="adb_auth_btn">授权 ADB</string>
     <string name="adb_auth_running">正在连接 ADB…电视上请选“始终允许”再点“允许”</string>
     <string name="adb_auth_ok">ADB 已授权</string>
