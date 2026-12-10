@@ -96,7 +96,7 @@ func main() {
 		log.Fatalf("初始化制品目录失败: %v", err)
 	}
 
-	mediaStore, err := media.New(filepath.Join(cfg.DataDir, "media"))
+	mediaStore, err := media.New(filepath.Join(cfg.DataDir, "media"), st.DB())
 	if err != nil {
 		log.Fatalf("初始化媒体目录失败: %v", err)
 	}

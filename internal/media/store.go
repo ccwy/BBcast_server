@@ -2,15 +2,15 @@ package media
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -18,43 +18,68 @@ import (
 type Item struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
-	Kind      string    `json:"kind"`   // photo | video
+	Kind      string    `json:"kind"`   // photo | video | file
 	Source    string    `json:"source"` // camera | gallery
 	Ext       string    `json:"ext"`
 	Size      int64     `json:"size"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// Store 把媒体文件与索引持久化到数据目录，索引写盘采用临时文件 + rename，避免半截 JSON。
+// Store 管理媒体文件与索引：文件本体落在 <data>/media/，索引写 SQLite 的 media 表。
+// 早期版本把索引单独存成 media/index.json，重启后只靠这个 JSON 恢复，现在统一由数据库负责。
 type Store struct {
-	dir   string
-	mu    sync.Mutex
-	items map[string]Item
+	dir string
+	db  *sql.DB
 }
 
 var ErrTooLarge = errors.New("文件过大")
 
-func New(dir string) (*Store, error) {
+// New 绑定数据目录与 SQLite 连接；索引表由 store 的建表逻辑创建。
+func New(dir string, db *sql.DB) (*Store, error) {
+	if db == nil {
+		return nil, errors.New("media: 缺少 SQLite 连接")
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, items: map[string]Item{}}
-	if b, err := os.ReadFile(filepath.Join(dir, "index.json")); err == nil {
-		_ = json.Unmarshal(b, &s.items)
-	}
+	s := &Store{dir: dir, db: db}
+	s.importLegacyIndex()
 	return s, nil
 }
 
-func (s *Store) saveIndexLocked() error {
-	b, err := json.MarshalIndent(s.items, "", "  ")
+// importLegacyIndex 把旧版 media/index.json 一次性导入 media 表，成功后删除旧索引文件。
+// 只迁元数据，<data>/media/ 里的照片/录像文件一个都不动。
+func (s *Store) importLegacyIndex() {
+	path := filepath.Join(s.dir, "index.json")
+	b, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		_ = os.Remove(filepath.Join(s.dir, "index.json.tmp"))
+		return
 	}
-	tmp := filepath.Join(s.dir, "index.json.tmp")
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
+	var legacy map[string]Item
+	if err := json.Unmarshal(b, &legacy); err != nil {
+		log.Printf("[媒体] 旧 media/index.json 解析失败（保留文件，索引仍以文件为准）: %v", err)
+		return
 	}
-	return os.Rename(tmp, filepath.Join(s.dir, "index.json"))
+	n := 0
+	for _, it := range legacy {
+		if it.ID == "" || it.Ext == "" {
+			continue
+		}
+		if _, err := s.db.Exec(
+			`INSERT OR IGNORE INTO media(id,name,kind,source,ext,size,created_at) VALUES(?,?,?,?,?,?,?)`,
+			it.ID, it.Name, it.Kind, it.Source, it.Ext, it.Size, it.CreatedAt.UnixMilli()); err != nil {
+			log.Printf("[媒体] 旧 media/index.json 迁移失败（保留文件）: %v", err)
+			return
+		}
+		n++
+	}
+	_ = os.Remove(filepath.Join(s.dir, "index.json.tmp"))
+	if err := os.Remove(path); err != nil {
+		log.Printf("[媒体] 已导入 %d 条索引，但删除旧文件失败: %v", n, err)
+		return
+	}
+	log.Printf("[媒体] 已把 media/index.json 的 %d 条索引导入 SQLite，旧文件已删除；媒体文件本体不变", n)
 }
 
 // Save 把数据写入媒体目录并登记索引。kind 允许 photo/video/file，ext 仅保留字母数字。
@@ -109,11 +134,9 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 	if item.Name == "" {
 		item.Name = id + "." + ext
 	}
-	s.mu.Lock()
-	s.items[id] = item
-	err = s.saveIndexLocked()
-	s.mu.Unlock()
-	if err != nil {
+	if _, err := s.db.Exec(
+		`INSERT INTO media(id,name,kind,source,ext,size,created_at) VALUES(?,?,?,?,?,?,?)`,
+		item.ID, item.Name, item.Kind, item.Source, item.Ext, item.Size, item.CreatedAt.UnixMilli()); err != nil {
 		_ = os.Remove(full)
 		return Item{}, err
 	}
@@ -122,41 +145,58 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 
 // List 按创建时间倒序返回媒体列表；source 非空时只返回该来源。
 func (s *Store) List(source string) []Item {
-	s.mu.Lock()
-	out := make([]Item, 0, len(s.items))
-	for _, it := range s.items {
-		if source == "" || it.Source == source {
-			out = append(out, it)
-		}
+	q := `SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,size,created_at FROM media`
+	args := []any{}
+	if source != "" {
+		q += ` WHERE source=?`
+		args = append(args, source)
 	}
-	s.mu.Unlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	q += ` ORDER BY created_at DESC`
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		log.Printf("[媒体] 读取索引失败: %v", err)
+		return []Item{}
+	}
+	defer rows.Close()
+	out := make([]Item, 0, 16)
+	for rows.Next() {
+		var it Item
+		var ms int64
+		if err := rows.Scan(&it.ID, &it.Name, &it.Kind, &it.Source, &it.Ext, &it.Size, &ms); err != nil {
+			log.Printf("[媒体] 解析索引失败: %v", err)
+			continue
+		}
+		it.CreatedAt = time.UnixMilli(ms)
+		out = append(out, it)
+	}
 	return out
 }
 
 // Get 返回媒体元数据与磁盘路径。
 func (s *Store) Get(id string) (Item, string, bool) {
-	s.mu.Lock()
-	it, ok := s.items[id]
-	s.mu.Unlock()
-	if !ok {
+	var it Item
+	var ms int64
+	err := s.db.QueryRow(
+		`SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,size,created_at FROM media WHERE id=?`, id).
+		Scan(&it.ID, &it.Name, &it.Kind, &it.Source, &it.Ext, &it.Size, &ms)
+	if err != nil {
 		return Item{}, "", false
 	}
+	it.CreatedAt = time.UnixMilli(ms)
 	return it, filepath.Join(s.dir, it.ID+"."+it.Ext), true
 }
 
+// Delete 删除索引与磁盘文件；返回是否确实删掉了记录。
 func (s *Store) Delete(id string) bool {
-	s.mu.Lock()
-	it, ok := s.items[id]
-	if ok {
-		delete(s.items, id)
-		_ = s.saveIndexLocked()
-	}
-	s.mu.Unlock()
-	if !ok {
+	var ext string
+	if err := s.db.QueryRow(`SELECT ext FROM media WHERE id=?`, id).Scan(&ext); err != nil {
 		return false
 	}
-	_ = os.Remove(filepath.Join(s.dir, it.ID+"."+it.Ext))
+	if _, err := s.db.Exec(`DELETE FROM media WHERE id=?`, id); err != nil {
+		log.Printf("[媒体] 删除索引失败 id=%s: %v", id, err)
+		return false
+	}
+	_ = os.Remove(filepath.Join(s.dir, id+"."+ext))
 	return true
 }
 

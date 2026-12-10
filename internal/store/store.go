@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -18,12 +20,11 @@ import (
 //     enroll_codes 一次性入网码、settings 控制台配置、pushes 安装记录（按设备，删设备级联删除）。
 //   - 内存（不持久化）：artifacts（制品元数据）、locations（设备上报定位）——
 //     这些是运行期/展示态数据，设备每次上报即可，重启丢失可接受。
-//   - 文件（直接落盘，随卷持久）：制品(APK)本体 artifacts/、媒体文件 media/、公私钥证书 *.crt/*.key、审计 audit.jsonl。
+//   - 文件（直接落盘，随卷持久）：制品(APK)本体 artifacts/、媒体文件本体 media/、公私钥证书 certs/。
+//     媒体索引与审计流水也都在 SQLite 里（media / audit 表），不再生成 media/index.json、audit.jsonl。
 type Store struct {
-	db        *sql.DB
-	dir       string
-	auditMu   sync.Mutex
-	auditPath string
+	db  *sql.DB
+	dir string
 
 	// 运行期内存态（不持久化）
 	memMu     sync.RWMutex
@@ -48,18 +49,21 @@ func Load(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{
-		db:        db,
-		dir:       dir,
-		auditPath: filepath.Join(dir, "audit.jsonl"),
-		locations: make(map[string]Location),
-	}
+	s := &Store{db: db, dir: dir, locations: make(map[string]Location)}
 	// 进程刚启动没有任何活跃 WS 连接：把所有设备标记为离线（在线状态由 hub 实时维护）。
 	_, _ = db.Exec(`UPDATE devices SET online=0`)
+	// 老版本把审计写在 data/audit.jsonl，这里一次性导入数据库并删掉旧文件。
+	s.importLegacyAuditLog()
 	return s, nil
 }
 
 func (s *Store) Dir() string { return s.dir }
+
+// DB 暴露底层连接（媒体库等模块复用同一个 SQLite，不另开文件）。
+func (s *Store) DB() *sql.DB { return s.db }
+
+// Close 关闭数据库连接（进程退出/测试清理用）。
+func (s *Store) Close() error { return s.db.Close() }
 
 // ===== 时间与布尔转换（SQLite 用 INTEGER 存 unix 毫秒 / 0-1）=====
 func timeToMs(t time.Time) int64 {
@@ -82,24 +86,75 @@ func b2i(b bool) int {
 }
 func i2b(i int) bool { return i != 0 }
 
-// Audit 审计日志仍按 JSONL 追加到文件（操作流水，随卷持久，便于 tail/排查）。
+// Audit 写一条审计流水到 SQLite 的 audit 表（登录、入网、上下线、推送、开关、删除等）。
+// 早期版本追加写 data/audit.jsonl，既和数据库两套持久化，又会在数据目录里多出一个不断增长的文件。
 func (s *Store) Audit(event string, fields map[string]any) {
-	rec := map[string]any{"ts": time.Now().UTC().Format(time.RFC3339), "event": event}
-	for k, v := range fields {
-		rec[k] = v
+	tenant := ""
+	if v, ok := fields["tenantId"].(string); ok {
+		tenant = v
 	}
-	b, err := json.Marshal(rec)
+	b, err := json.Marshal(fields)
 	if err != nil {
 		return
 	}
-	s.auditMu.Lock()
-	defer s.auditMu.Unlock()
-	f, err := os.OpenFile(s.auditPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	now := time.Now()
+	if _, err := s.db.Exec(
+		`INSERT INTO audit(ts,event,tenant_id,fields,created_at) VALUES(?,?,?,?,?)`,
+		now.UTC().Format(time.RFC3339), event, tenant, string(b), timeToMs(now)); err != nil {
+		log.Printf("[审计] 写入数据库失败 event=%s: %v", event, err)
+	}
+}
+
+// importLegacyAuditLog 把旧版 data/audit.jsonl 一次性导入 audit 表，成功后删除旧文件。
+// 解析不了的行直接跳过（不阻塞启动），文件仍删除——审计是流水，不值得为几行坏数据让服务起不来。
+func (s *Store) importLegacyAuditLog() {
+	path := filepath.Join(s.dir, "audit.jsonl")
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
-	defer f.Close()
-	f.Write(append(b, '\n'))
+	tx, err := s.db.Begin()
+	if err != nil {
+		log.Printf("[审计] 旧 audit.jsonl 迁移失败（保留文件）: %v", err)
+		return
+	}
+	n := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		ts, _ := rec["ts"].(string)
+		event, _ := rec["event"].(string)
+		tenant, _ := rec["tenantId"].(string)
+		delete(rec, "ts")
+		delete(rec, "event")
+		fb, _ := json.Marshal(rec)
+		var ms int64
+		if t, e := time.Parse(time.RFC3339, ts); e == nil {
+			ms = timeToMs(t)
+		}
+		if _, err := tx.Exec(`INSERT INTO audit(ts,event,tenant_id,fields,created_at) VALUES(?,?,?,?,?)`,
+			ts, event, tenant, string(fb), ms); err != nil {
+			tx.Rollback()
+			log.Printf("[审计] 旧 audit.jsonl 迁移失败（保留文件）: %v", err)
+			return
+		}
+		n++
+	}
+	if err := tx.Commit(); err != nil {
+		log.Printf("[审计] 旧 audit.jsonl 迁移提交失败（保留文件）: %v", err)
+		return
+	}
+	if err := os.Remove(path); err != nil {
+		log.Printf("[审计] 已导入 %d 条记录，但删除旧文件失败（下次启动可能重复导入）: %v", n, err)
+		return
+	}
+	log.Printf("[审计] 已把 audit.jsonl 的 %d 条记录导入 SQLite，旧文件已删除；之后审计只写数据库", n)
 }
 
 // ================= Users（SQLite）=================

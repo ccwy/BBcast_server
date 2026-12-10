@@ -48,9 +48,11 @@ func openDB(dir string) (*sql.DB, error) {
 //   - devices      设备指纹(公钥)、设备登录时间(last_seen)、基础信息(name/model/sdk)、在线状态
 //   - enroll_codes 一次性入网码（鉴权用，量很小）
 //   - pushes       安装记录（按设备保存，删设备时一并删除）
+//   - media        媒体库索引（文件本体仍在 <data>/media/）
+//   - audit        操作审计流水（原来写 audit.jsonl，现已入库）
 //
-// 说明：媒体文件、转发/上传文件、截图、制品(APK)本体、公私钥文件都以「文件」形式落在 -data 目录，
-// 不进数据库；实时画面/推流帧、设备上报的运行时状态（CPU/内存/网络等）属于展示态，不持久化。
+// 说明：媒体/转发/截图/制品(APK)的**文件本体**、公私钥文件以「文件」形式落在 -data 目录，
+// 只把元数据放进数据库；实时画面/推流帧、设备上报的运行时状态（CPU/内存/网络等）属于展示态，不持久化。
 func migrate(db *sql.DB) error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS users(
@@ -103,6 +105,29 @@ func migrate(db *sql.DB) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS ix_pushes_tenant ON pushes(tenant_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS ix_pushes_device ON pushes(device_id, created_at)`,
+		// media：媒体库索引（相机照片/录像、相册、文件的元数据）。文件本体仍在 <data>/media/，
+		// 但索引进数据库，不再生成 media/index.json。
+		`CREATE TABLE IF NOT EXISTS media(
+			id         TEXT PRIMARY KEY,
+			name       TEXT,
+			kind       TEXT NOT NULL,
+			source     TEXT,
+			ext        TEXT NOT NULL,
+			size       INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS ix_media_created ON media(created_at DESC)`,
+		// audit：操作审计流水（登录、入网、上下线、推送、诊断开关、重命名、删除等）。
+		// 原来是追加写 audit.jsonl，现在统一进库，data 目录只留数据库与实体文件。
+		`CREATE TABLE IF NOT EXISTS audit(
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			ts         TEXT NOT NULL,
+			event      TEXT NOT NULL,
+			tenant_id  TEXT,
+			fields     TEXT,
+			created_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS ix_audit_created ON audit(created_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS enroll_codes(
 			code_hash  TEXT PRIMARY KEY,
 			tenant_id  TEXT NOT NULL,

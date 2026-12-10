@@ -57,12 +57,12 @@
 | `config` | 命令行 flag（含 `-log-level`，默认取 `LOG_LEVEL`） |
 | `pki` | **只加载** `data/certs/server.crt`（兼容 `.cer`）+ `data/certs/server.key`，校验二者是否配对；不生成、不覆盖任何密钥；缺失/不配对直接拒绝启动，并打印原因与证书指纹 |
 | `auth` | PBKDF2 密码、会话 Token、一次性入网码 |
-| `store` | SQLite（`bbcast.db`）持久化用户/设备/入网码/设置/安装记录；内存态定位；`audit.jsonl` 审计 |
+| `store` | SQLite（`bbcast.db`）持久化用户/设备/入网码/设置/安装记录/审计流水；内存态定位 |
 | `logx` | 日志等级（`debug/info/warn/error`）：默认 info 不打印每个请求的访问日志 |
 | `hub` | 设备连接注册表 + 浏览器 hub + 请求/响应关联 + 视频重同步状态机 |
 | `agent` | 设备 WebSocket 会话（挑战验签握手 / 心跳 / 帧中继 / 下发 `cfg`） |
 | `artifact` | 内容寻址制品仓库（sha256） |
-| `media` | 媒体库（相机/相册/文件媒体，索引 `media/index.json`） |
+| `media` | 媒体库（相机/相册/文件媒体；文件本体在 `media/`，索引在 SQLite 的 `media` 表） |
 | `apkmeta` | 读 APK 元数据（当前为占位，Phase2 实现 AXML 解析） |
 | `httpserver` | 路由 + `/api/*` 与 `/ws` 处理器 |
 | `webui` | 托管 `webassets` 静态资源；页面按语言服务端渲染 + 模板 include/导航高亮 |
@@ -107,12 +107,12 @@ BBcast_server/
 │   ├── config/       # 命令行 flag（-data/-addr/-tls/-log-level…）
 │   ├── pki/          # 只读 <cert-dir>/server.crt|.cer + server.key（默认 data/certs），校验配对，不生成不覆盖
 │   ├── auth/         # PBKDF2 密码、会话 Token、入网码
-│   ├── store/        # SQLite(bbcast.db)：users/devices/enroll_codes/settings/pushes + 内存定位 + audit.jsonl
+│   ├── store/        # SQLite(bbcast.db)：users/devices/enroll_codes/settings/pushes/media/audit + 内存定位
 │   ├── logx/         # 日志等级：debug/info/warn/error
 │   ├── hub/          # 设备连接注册表 + 浏览器 hub + 请求关联 + 视频重同步状态机
 │   ├── agent/        # 设备 WebSocket 会话（握手/心跳/帧中继/cfg 下发）
 │   ├── artifact/     # 内容寻址制品仓库（sha256）
-│   ├── media/        # 媒体库（相机/相册/文件，索引 media/index.json）
+│   ├── media/        # 媒体库（相机/相册/文件；文件本体落盘，索引在 SQLite）
 │   ├── apkmeta/      # APK 元数据解析（Phase1 占位）
 │   ├── httpserver/   # 路由 router.go / api.go / api_media.go / ws.go
 │   └── webui/        # 托管 webassets（静态 + 页面模板渲染 + i18n 服务端内联）
@@ -200,7 +200,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 
 | flag | 默认 | 说明 |
 |---|---|---|
-| `-data` | `./data` | 数据目录：`bbcast.db`、`audit.jsonl`、制品、媒体都在这里（证书在 `certs/`、升级包在 `client-apk/`） |
+| `-data` | `./data` | 数据目录：`bbcast.db`（含用户/设备/设置/安装记录/媒体索引/审计）、制品、媒体文件都在这里（证书在 `certs/`、升级包在 `client-apk/`） |
 | `-cert-dir` | `<data>/certs` | 证书目录：只放 `server.crt`（或 `.cer`）+ `server.key`；与运行数据分开 |
 | `-client-apk-dir` | `<data>/client-apk` | 客户端升级包目录：设备管理页「升级客户端」会从这里取最新 APK 推给设备 |
 | `-addr` | `:23676` | **统一监听地址**（控制台 + 设备 Agent 同端口）。默认双栈（IPv4/IPv6）；仅 IPv4 `0.0.0.0:23676`，仅 IPv6 `[::]:23676` |
@@ -352,8 +352,8 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `bbcast.db` · `settings` | 租户级配置（tenant_id/key/value/updated_at），如定位管理的高德/百度 AK |
 | `bbcast.db` · `pushes` | 安装记录（id/tenant_id/**device_id**/artifact_id/name/status/note/silent/created_at + 按租户、按设备两个索引）；删设备时在同一事务里一起删除 |
 | `artifacts/` | 制品实体文件（按 sha256 命名） |
-| `media/` + `media/index.json` | 媒体库实体文件 + 索引（相机照片/录像、相册原图、文件预览） |
-| `audit.jsonl` | 审计日志（登录、入网、上下线、诊断开关、重命名、删除等），追加写 |
+| `media/` | 媒体库实体文件（相机照片/录像、相册原图、文件预览）；索引在 `bbcast.db` 的 `media` 表 |
+| `bbcast.db` 的 `audit` 表 | 审计流水（登录、入网、上下线、推送与安装、诊断开关、重命名、删除等），与其它数据同一个库，不再单独生成 jsonl |
 | 内存态 | `locations`（各设备最近定位）、在线连接、会话 Token；进程重启即丢 |
 
  > **给客户端内置公钥**：把 `data/certs/server.crt` 上传到一个可公开下载的地址，仓库变量 `SERVER_PUBKEY` 填这个**下载 URL**（构建时会 `curl` 下来打包成 `assets/server_pubkey.crt`），`SERVER_DOMAIN` 填服务端地址。
@@ -368,7 +368,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 - **设备认证**：设备本地生成 Ed25519 密钥对，**私钥永不出设备**，服务端只登记公钥；连录用「挑战-验签」，下载制品/上传媒体用「对内容/ID 签名」。
 - **入网门槛**：可选一次性入网码（8 字符、sha256 存储、10 分钟、单用、owner 签发）；直接入网则「同一公钥视为同一设备」。
 - **多租户隔离**：`/api/*` 的租户作用域取自会话，访问他人设备/制品 → 403。
-- **审计**：登录、入网、上下线、设备增删改等写入 `audit.jsonl`。
+- **审计**：登录、入网、上下线、设备增删改等写入 SQLite 的 `audit` 表（老版本的 `audit.jsonl` 会在启动时自动导入并删除）。
 
 > ⚠️ 会话在**内存**中，进程重启后所有 Token 失效（需重新登录）。这是当前实现的简化（见第 15 节）。
 
@@ -480,7 +480,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **设备一直离线**：`/agent` 没连上——域名/端口不通、服务端证书与客户端内置证书不配套、或未完成入网拿到 deviceId。看服务端 `device.online` 审计与设备日志。
 - **入网码 403**：只有 `owner` 能生成入网码。
 - **推送 APK 失败/卡「排队中」**：设备离线或 10 分钟内无响应会标记失败；确认设备在线后「重新推送」。大 APK 走分片上传（`/chunk`）。安装记录已入库，刷新页面/重启服务都还在；换设备看的是那台设备自己的记录。
-- **相机页看不到「已保存的相机媒体」**：媒体已经在服务端 `media/` 里，页面按 `GET /api/media?source=camera` 的 `items` 渲染；若仍为空，确认设备确实上传成功（客户端诊断里有「[相机] 已上传」日志）且服务端 `media/index.json` 有对应条目。
+- **相机页看不到「已保存的相机媒体」**：媒体已经在服务端 `media/` 里，页面按 `GET /api/media?source=camera` 的 `items` 渲染；若仍为空，确认设备确实上传成功（客户端诊断里有「[相机] 已上传」日志）且服务端 `bbcast.db` 的 `media` 表里有对应条目（老版本的 `media/index.json` 启动时自动导入）。
 - **清空安装记录**：`POST /api/pushes/clear` 只清已结束/过期的，进行中的不会被误删。
 - **文件写入设备失败**：Android 11+ 写共享目录需在设备授予「所有文件访问权限」（`/api/files/permission` 引导）。
 - **端口被占用**：改 `-addr` 端口（默认 `:23676`）。
