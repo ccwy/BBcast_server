@@ -6,8 +6,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Point
 import android.media.AudioManager
-import android.net.nsd.NsdManager
-import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.provider.Settings
 import android.view.KeyEvent
@@ -15,14 +13,12 @@ import android.view.WindowManager
 import dadb.AdbAuthException
 import dadb.AdbConnectException
 import dadb.AdbKeyPair
-import dadb.AdbShellPacket
 import dadb.Dadb
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -100,7 +96,7 @@ object Adb {
     enum class Auth { AUTHORIZED, UNAUTHORIZED, DISABLED, PORT_CLOSED, UNKNOWN }
     data class Status(val auth: Auth, val detail: Int)
 
-    private var dadb: Dadb? = null
+    private var transport: AdbTransport? = null
     private const val PORT_CACHE_MS = 5_000L
     private const val PREF = "adb_permission"
     private const val KEY_AUTHORIZED = "authorized"
@@ -112,6 +108,7 @@ object Adb {
     @Volatile private var lastPortAt = 0L
     @Volatile private var portChecked = false
     @Volatile private var activePort = 5555
+    @Volatile private var activeHost = "127.0.0.1"
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
@@ -131,28 +128,26 @@ object Adb {
         Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
 
     /**
-     * 一次性探测 5555 是否在监听。只在“授权”“看屏启动”等明确动作时调用。
-     *
-     * 不能放进 status()：状态面板每 2 秒刷新一次，如果每次都在 5555 上新建/关闭 socket，
-     * 部分模拟器和电视盒子的 adbd 会踢掉已有的 Dadb 长连接，随后命令失败又把授权写成 false，
-     * 表现就是“ADB 已开启 → 过几秒又已关闭”的循环。
+     * 一次性探测端口。5555 是经典 ADB；Android 12+ 再通过 mDNS 找 _adb-tls-connect
+     * 的随机端口。只在“授权”“无线配对”“看屏启动”等明确动作时调用，状态查询只读缓存。
      */
     private fun probePort(ctx: Context, discoverWireless: Boolean = false): Boolean {
         val now = System.currentTimeMillis()
         if (portChecked && now - lastPortAt < PORT_CACHE_MS) return lastPortOk
         lastPortAt = now
-        // Android 11+ 的“无线调试”默认不再使用 5555，而是随机端口（并走 TLS 配对）。
-        // 这里通过 mDNS 发现 _adb-tls-connect/_adb 服务端口，能连上就复用；连不上则保留 5555。
-        // 只有用户主动点“授权 ADB”时才做 mDNS（最多 ~3 秒），状态查询/看屏判断不阻塞 UI。
-        val ports = linkedSetOf(5555)
+        val candidates = linkedSetOf<Pair<String, Int>>()
+        candidates.add("127.0.0.1" to 5555)
         val saved = prefs(ctx).getInt(KEY_PORT, 5555)
-        if (saved != 5555) ports.add(saved)
-        if (activePort != 5555) ports.add(activePort)
-        if (discoverWireless && Build.VERSION.SDK_INT >= 30) wirelessPort(ctx)?.let { ports.add(it) }
+        if (saved != 5555) candidates.add(WirelessAdb.savedHost(ctx) to saved)
+        if (activePort != 5555) candidates.add(activeHost to activePort)
+        if (discoverWireless && WirelessAdb.supported()) {
+            WirelessAdb.discoverConnect(ctx)?.let { candidates.add(it.host to it.port) }
+        }
         lastPortOk = false
-        for (port in ports) {
+        for ((host, port) in candidates) {
             try {
-                Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 800) }
+                Socket().use { it.connect(InetSocketAddress(host, port), 800) }
+                activeHost = host
                 activePort = port
                 if (saved != port) prefs(ctx).edit().putInt(KEY_PORT, port).apply()
                 lastPortOk = true
@@ -163,46 +158,8 @@ object Adb {
         return lastPortOk
     }
 
-    /** 从 Android 无线调试的 mDNS 广播里取随机端口；找不到时返回 null。 */
-    private fun wirelessPort(ctx: Context): Int? {
-        val nsd = ctx.getSystemService(NsdManager::class.java) ?: return null
-        for (type in listOf("_adb-tls-connect._tcp", "_adb._tcp")) {
-            val latch = CountDownLatch(1)
-            val found = java.util.concurrent.atomic.AtomicInteger(0)
-            val listener = object : NsdManager.DiscoveryListener {
-                override fun onDiscoveryStarted(serviceType: String?) {}
-                override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) { latch.countDown() }
-                override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {}
-                override fun onDiscoveryStopped(serviceType: String?) {}
-                override fun onServiceLost(serviceInfo: NsdServiceInfo?) {}
-                override fun onServiceFound(serviceInfo: NsdServiceInfo?) {
-                    if (serviceInfo == null || found.get() > 0) return
-                    try {
-                        nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {}
-                            override fun onServiceResolved(info: NsdServiceInfo?) {
-                                if (info != null && info.port > 0 && found.compareAndSet(0, info.port)) {
-                                    latch.countDown()
-                                }
-                            }
-                        })
-                    } catch (_: Exception) {}
-                }
-            }
-            try {
-                nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
-                latch.await(1500, TimeUnit.MILLISECONDS)
-            } catch (_: Exception) {
-            } finally {
-                try { nsd.stopServiceDiscovery(listener) } catch (_: Exception) {}
-            }
-            if (found.get() > 0) return found.get()
-        }
-        return null
-    }
-
-    /** 看屏启动时做一次明确探测；已经连着 Dadb 长连接时不再额外建连，避免打断它。 */
-    fun available(ctx: Context): Boolean = debugEnabled(ctx) && (dadb != null || probePort(ctx))
+    /** 看屏启动时做一次明确探测；已经连着长连接时不再额外建连，避免打断它。 */
+    fun available(ctx: Context): Boolean = debugEnabled(ctx) && (transport != null || probePort(ctx))
 
     /**
      * 当前授权状态。这里只读缓存，不建 socket、不改 SharedPreferences。
@@ -216,12 +173,16 @@ object Adb {
             portOk = lastPortOk,
             hasAuthError = lastAuthError != null,
         )
+        val wirelessWaiting = WirelessAdb.supported() &&
+            WirelessAdb.isWirelessDebuggingEnabled(ctx) && !WirelessAdb.isPaired(ctx)
         val detail = when (auth) {
             Auth.DISABLED -> R.string.adb_perm_disabled
             Auth.AUTHORIZED -> R.string.adb_perm_authorized
-            Auth.PORT_CLOSED -> if (Build.VERSION.SDK_INT >= 30) R.string.adb_perm_wireless else R.string.adb_perm_port_closed
+            Auth.PORT_CLOSED ->
+                if (wirelessWaiting) R.string.adb_perm_wireless else R.string.adb_perm_port_closed
             Auth.UNAUTHORIZED ->
-                if (Build.VERSION.SDK_INT >= 30 && activePort != 5555) R.string.adb_wireless_pair_hint
+                if (wirelessWaiting) R.string.adb_wireless_pair_required
+                else if (activePort != 5555) R.string.adb_wireless_pair_hint
                 else R.string.adb_perm_unauthorized
             Auth.UNKNOWN -> R.string.adb_perm_unknown
         }
@@ -247,40 +208,67 @@ object Adb {
 
     fun statusText(ctx: Context): String = ctx.getString(status(ctx).detail)
 
-    /** 用户主动点“授权 ADB”时调用：连接一次，触发系统授权框；成功后缓存为已授权。 */
+    /** 用户主动点“授权 ADB”：经典 5555 走 Dadb；Android 12+ 未配对时提示走无线配对。 */
     fun authorize(ctx: Context): Status {
         if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
-        // 用户主动授权时强制重新探测，避免 5 秒缓存挡住刚打开的端口
         portChecked = false
         lastPortAt = 0
         if (!probePort(ctx, discoverWireless = true)) {
             throw KeyFailed(Msg(if (Build.VERSION.SDK_INT >= 30) R.string.adb_wireless_pair_hint else R.string.remote_adb_port_closed))
         }
+        if (WirelessAdb.supported() && activePort != 5555 && !WirelessAdb.isPaired(ctx)) {
+            throw KeyFailed(Msg(R.string.adb_wireless_pair_required))
+        }
         try {
-            probe(ctx, 15_000) // 网页指令 20 秒超时，留出返回余量
+            probe(ctx, 15_000)
         } catch (e: Exception) {
-            // Android 11+ 的无线调试端口使用 TLS 配对，Dadb 只实现了经典 ADB 协议；
-            // 端口能发现但握手失败时给用户明确提示，不要显示成普通的“端口未监听”。
-            if (Build.VERSION.SDK_INT >= 30 && activePort != 5555) {
-                throw KeyFailed(Msg(R.string.adb_wireless_pair_hint))
+            if (WirelessAdb.supported() && activePort != 5555 && !WirelessAdb.isPaired(ctx)) {
+                throw KeyFailed(Msg(R.string.adb_wireless_pair_required))
             }
             throw e
         }
         return status(ctx)
     }
 
+    /**
+     * Android 12+ 无线调试配对：调用方先在系统“无线调试 › 使用配对码配对设备”里取 6 位码。
+     * 配对成功后自动发现 _adb-tls-connect 端口并握手一次。
+     */
+    fun pairWireless(ctx: Context, code: String): Status {
+        if (!WirelessAdb.supported()) throw KeyFailed(Msg(R.string.adb_wireless_android12))
+        if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
+        val ok = WirelessAdb.pair(ctx, code)
+        if (!ok) throw KeyFailed(Msg(R.string.adb_wireless_pair_failed))
+        val endpoint = WirelessAdb.discoverConnect(ctx, 5_000)
+        if (endpoint != null) {
+            activeHost = endpoint.host
+            activePort = endpoint.port
+            WirelessAdb.remember(ctx, endpoint.host, endpoint.port)
+        } else {
+            activeHost = WirelessAdb.savedHost(ctx)
+            activePort = WirelessAdb.savedPort(ctx)
+        }
+        portChecked = false
+        lastPortAt = 0
+        if (!probePort(ctx, discoverWireless = true)) {
+            throw KeyFailed(Msg(R.string.adb_wireless_connect_failed))
+        }
+        probe(ctx, 15_000)
+        return status(ctx)
+    }
+
     /** 认证被明确拒绝才撤销“已授权”；连接超时、socket 断开、命令失败都不能当成撤销。 */
     private fun noteFailure(ctx: Context, e: Exception) {
-        dadb?.close()
-        dadb = null
+        transport?.close()
+        transport = null
         val message = e.message ?: e.javaClass.simpleName
         when {
-            e is AdbAuthException -> {
+            e is AdbAuthException || e is WirelessAuthException -> {
                 writeAuthorized(ctx, false)
                 lastAuthError = message
-                // 认证失败说明端口是通的，只是密钥没被接受
                 portChecked = true
                 lastPortOk = true
+                if (e is WirelessAuthException) WirelessAdb.forget(ctx)
             }
             e is AdbConnectException && message.contains("Failed to connect") -> {
                 portChecked = true
@@ -331,14 +319,14 @@ object Adb {
     fun forceStop(ctx: Context, pkg: String): String = run(ctx, "am force-stop ${safePackage(pkg)}")
 
     /** 当前 ADB 是否走非 5555 的无线调试端口（用于网页显示采集方式）。 */
-    fun isWireless(ctx: Context): Boolean = activePort != 5555
+    fun isWireless(ctx: Context): Boolean = activePort != 5555 && WirelessAdb.isPaired(ctx)
 
     /** 读取当前前台包名（无障碍不可用时用于应用列表的“运行中”判断）；ADB 未授权返回 null。 */
     fun foregroundPackage(ctx: Context): String? {
         if (!isAuthorized(ctx)) return null
         return try {
-            val d = dadb ?: connect(ctx)
-            val out = d.shell("dumpsys activity activities").allOutput
+            val t = transport ?: connect(ctx)
+            val out = t.shell("dumpsys activity activities").output
             noteSuccess(ctx)
             Regex("(?:mResumedActivity|topResumedActivity)[^\\n]*?\\s([A-Za-z0-9_.]+)/")
                 .find(out)?.groupValues?.getOrNull(1)
@@ -357,15 +345,15 @@ object Adb {
 
     /** 打开长连接 shell 流用于按住拖拽连续坐标事件（仅由 Mouse 写入固定整数坐标） */
     @Synchronized
-    fun openShell(ctx: Context): dadb.AdbShellStream {
-        val d = dadb ?: try {
+    fun openShell(ctx: Context): AdbShellSink {
+        val t = transport ?: try {
             connect(ctx)
         } catch (e: Exception) {
             noteFailure(ctx, e)
             throw e
         }
         return try {
-            d.openShell("sh")
+            t.openShell("sh")
         } catch (e: Exception) {
             noteFailure(ctx, e)
             throw e
@@ -391,8 +379,8 @@ object Adb {
     @Synchronized
     fun probe(ctx: Context, timeoutMs: Int = 30_000) {
         if (Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) != 1) throw KeyFailed(Msg(R.string.adb_debug_off))
-        dadb?.close()
-        dadb = null
+        transport?.close()
+        transport = null
         try {
             connect(ctx, timeoutMs).supportsFeature("shell_v2")
             noteSuccess(ctx)
@@ -405,20 +393,23 @@ object Adb {
     /** 执行失败时断开，下次重新连接；连接异常原样抛出，由调用方换成原因 */
     @Synchronized
     private fun run(ctx: Context, cmd: String): String {
-        val d = dadb ?: try {
+        val t = transport ?: try {
             connect(ctx)
         } catch (e: Exception) {
             noteFailure(ctx, e)
             throw e
         }
         val r = try {
-            d.shell(cmd)
+            t.shell(cmd)
+        } catch (e: AdbCommandException) {
+            noteFailure(ctx, e)
+            throw KeyFailed(Msg(R.string.adb_exit_code, e.exitCode, e.message ?: ""))
         } catch (e: Exception) {
             noteFailure(ctx, e)
             throw e
         }
         noteSuccess(ctx)
-        if (r.exitCode != 0) throw KeyFailed(Msg(R.string.adb_exit_code, r.exitCode, r.allOutput.trim()))
+        if (r.exitCode != 0) throw KeyFailed(Msg(R.string.adb_exit_code, r.exitCode, r.output.trim()))
         return Lang.log(R.string.adb_done)
     }
 
@@ -426,7 +417,7 @@ object Adb {
      * ADB 截图（Android 10 及以下、或无障碍不可用时的回退方案）：
      * 通过 shell v2 直接执行 `screencap -p`，从 StdOut 读取原始 PNG 字节；
      * 不落临时文件、不做 base64/od 文本转码，避免大图在 shell 文本层膨胀。
-     * 需要 ADB 已连接（127.0.0.1:5555），即设备已开启 USB 调试并授权。
+     * 经典 5555 和 Android 12+ 无线 TLS 通道都走同一入口。
      */
     @Synchronized
     fun screenshot(ctx: Context): ByteArray {
@@ -443,40 +434,24 @@ object Adb {
 
     /** 执行 `screencap -p` 并从 shell v2 的 StdOut 读原始 PNG；非 0 退出码转成可读错误。 */
     private fun screencapRaw(ctx: Context): ByteArray {
-        val d = dadb ?: try {
+        val t = transport ?: try {
             connect(ctx)
         } catch (e: Exception) {
             noteFailure(ctx, e)
             throw e
         }
         try {
-            val sh = d.openShell("screencap -p")
-            try {
-                val out = ByteArrayOutputStream()
-                val err = ByteArrayOutputStream()
-                while (true) {
-                    when (val p = sh.read()) {
-                        is AdbShellPacket.StdOut -> out.write(p.payload)
-                        is AdbShellPacket.StdError -> err.write(p.payload)
-                        is AdbShellPacket.Exit -> {
-                            val code = p.payload[0].toInt() and 0xff
-                            if (code != 0) {
-                                throw KeyFailed(Msg(R.string.adb_exit_code, code, String(err.toByteArray()).trim()))
-                            }
-                            noteSuccess(ctx)
-                            return out.toByteArray()
-                        }
-                    }
-                }
-            } finally {
-                sh.close()
-            }
+            val bytes = t.shellBytes("screencap -p")
+            noteSuccess(ctx)
+            return bytes
+        } catch (e: AdbCommandException) {
+            noteFailure(ctx, e)
+            throw KeyFailed(Msg(R.string.adb_exit_code, e.exitCode, e.message ?: ""))
         } catch (e: Exception) {
             noteFailure(ctx, e)
             throw e
         }
     }
-
     /**
      * 通过 ADB 设置绝对媒体音量。
      *
@@ -598,15 +573,46 @@ object Adb {
         return swipe(ctx, cx, y1, cx, y2, 150)
     }
 
-    private fun connect(ctx: Context, readTimeoutMs: Int = 30_000): Dadb {
+    /**
+     * 连接 ADB。Android 12+ 且已完成无线配对、端口不是 5555 时走 TLS 无线通道；
+     * 其余情况保持 Dadb 经典通道（USB / adb tcpip 5555）。
+     */
+    @Synchronized
+    private fun connect(ctx: Context, readTimeoutMs: Int = 30_000): AdbTransport {
+        if (WirelessAdb.supported() && WirelessAdb.isPaired(ctx)) {
+            if (activePort == 5555) {
+                val saved = WirelessAdb.savedPort(ctx)
+                if (saved > 0) {
+                    activePort = saved
+                    activeHost = WirelessAdb.savedHost(ctx)
+                }
+            }
+            if (activePort != 5555) {
+                var last: Exception? = null
+                for (host in listOf(activeHost, "127.0.0.1").distinct()) {
+                    try {
+                        return WirelessAdb.connect(ctx, host, activePort).also {
+                            activeHost = host
+                            transport = it
+                        }
+                    } catch (e: Exception) {
+                        last = e
+                        Diag.log("[ADB] 无线连接 $host:$activePort 失败：${e.message ?: e.javaClass.simpleName}")
+                    }
+                }
+                transport = null
+                throw last ?: IOException("无线 ADB 连接失败")
+            }
+        }
         val priv = File(ctx.filesDir, "adbkey")
         val pub = File(ctx.filesDir, "adbkey.pub")
         if (!priv.exists()) AdbKeyPair.generate(priv, pub)
         // 读超时 30 秒：首次连接要等用户在电视上点“允许”；拒绝或没人点时报错，不无限等待
         return try {
-            Dadb.create("127.0.0.1", activePort, AdbKeyPair.read(priv, pub), 3000, readTimeoutMs).also { dadb = it }
+            val d = Dadb.create("127.0.0.1", activePort, AdbKeyPair.read(priv, pub), 3000, readTimeoutMs)
+            DadbTransport(d).also { transport = it }
         } catch (e: Exception) {
-            dadb = null
+            transport = null
             Diag.log("[ADB] 连接 127.0.0.1:$activePort 失败：${e.message ?: e.javaClass.simpleName}")
             throw e
         }

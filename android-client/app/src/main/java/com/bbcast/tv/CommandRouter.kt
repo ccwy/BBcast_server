@@ -69,6 +69,17 @@ object CommandRouter {
                     Diag.log("[ADB] 网页请求授权：${st.auth}")
                     true to JSONObject().put("auth", st.auth.name).put("detail", ctx.getString(st.detail))
                 }
+                "adb_pair" -> {
+                    // Android 12+ 无线调试配对：网页输入系统弹窗里的 6 位码，设备端完成 TLS/SPAKE2+
+                    val code = args.optString("code").trim()
+                    if (!code.matches(Regex("\\d{6}"))) {
+                        false to JSONObject().put("reason", "adb_wireless_pair_code_invalid")
+                    } else {
+                        val st = withContext(Dispatchers.IO) { Adb.pairWireless(ctx, code) }
+                        Diag.log("[ADB] 网页请求无线配对：${st.auth}")
+                        true to JSONObject().put("auth", st.auth.name).put("detail", ctx.getString(st.detail))
+                    }
+                }
                 "perm_request" -> {
                     // 网页客户端权限列表点击未授权项：拉起客户端界面弹系统授权框/打开设置页。
                     // 这里只负责发起，授权结果由客户端下一次 state 帧的 perms 回传。

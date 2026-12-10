@@ -410,10 +410,14 @@ class MainActivity : Activity() {
                 permContainer.addView(permButton("✗ ADB 调试：5555 端口未监听（点击查看解决办法）", Color.parseColor("#FF9F0A")) {
                     showAdbPortHelp()
                 })
-            Adb.Auth.UNAUTHORIZED, Adb.Auth.UNKNOWN ->
-                permContainer.addView(permButton("✗ ADB 调试：未授权（点击授权）", Color.parseColor("#FF453A")) {
-                    authorizeAdb()
+            Adb.Auth.UNAUTHORIZED, Adb.Auth.UNKNOWN -> {
+                val wireless = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    WirelessAdb.isWirelessDebuggingEnabled(this) && !WirelessAdb.isPaired(this)
+                val text = if (wireless) "✗ ADB 调试：未配对（点击无线配对）" else "✗ ADB 调试：未授权（点击授权）"
+                permContainer.addView(permButton(text, Color.parseColor("#FF453A")) {
+                    if (wireless) WirelessPairUi.show(this) { render() } else authorizeAdb()
                 })
+            }
         }
     }
 

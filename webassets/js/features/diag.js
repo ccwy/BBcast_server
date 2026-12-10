@@ -202,6 +202,34 @@ async function authorizeAdb(btn) {
   }
 }
 
+async function pairAdb(btn) {
+  const info = document.getElementById('liveInfo');
+  if (!currentDeviceId()) return;
+  const code = (window.prompt(t('adb_pair_prompt')) || '').trim();
+  if (!/^\d{6}$/.test(code)) {
+    if (info) info.textContent = t('adb_pair_code_invalid');
+    return;
+  }
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = t('adb_pairing');
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'adb_pair', args: { code } }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
+    if (info) info.textContent = t('adb_pair_ok');
+  } catch (e) {
+    if (info) info.textContent = t('adb_pair_fail') + ': ' + (e.message || e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
 async function requestPermission(p, row) {
   const info = document.getElementById('liveInfo');
   if (!currentDeviceId()) {
@@ -266,6 +294,12 @@ function renderPerms(m) {
       btn.textContent = t('adb_auth_btn');
       btn.addEventListener('click', (e) => { e.stopPropagation(); authorizeAdb(btn); });
       row.appendChild(btn);
+      const pair = document.createElement('button');
+      pair.type = 'button';
+      pair.className = 'btn btn-sm btn-outline-info ms-1 py-0';
+      pair.textContent = t('adb_pair_btn');
+      pair.addEventListener('click', (e) => { e.stopPropagation(); pairAdb(pair); });
+      row.appendChild(pair);
     }
     box.appendChild(row);
   }

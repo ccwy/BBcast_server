@@ -6,7 +6,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.WindowManager
-import dadb.AdbShellStream
 import kotlin.concurrent.thread
 import kotlin.math.hypot
 
@@ -23,7 +22,7 @@ object Mouse {
     private const val IDLE_MS = 15_000L
     private val streamDrag get() = Build.VERSION.SDK_INT >= 33
 
-    private var dragShell: AdbShellStream? = null
+    private var dragShell: AdbShellSink? = null
     private var x = -1f
     private var y = -1f
     private var downX = 0
@@ -228,7 +227,7 @@ object Mouse {
     fun close() {
         main.removeCallbacks(idleTask)
         BbAccessibilityService.instance?.hideCursor()
-        val shell: AdbShellStream?
+        val shell: AdbShellSink?
         val needUp: Boolean
         val ux: Int
         val uy: Int

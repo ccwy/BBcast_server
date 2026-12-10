@@ -1,0 +1,696 @@
+package com.bbcast.tv
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.net.ssl.SSLSockets
+import android.os.Build
+import android.provider.Settings
+import dadb.AdbKeyPair
+import dadb.AdbShellPacket
+import dadb.AdbShellStream
+import dadb.Dadb
+import moe.shizuku.manager.adb.PairingContext
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.IOException
+import java.math.BigInteger
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.Principal
+import java.security.PrivateKey
+import java.security.Signature
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.security.interfaces.RSAPrivateCrtKey
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.RSAPublicKeySpec
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509ExtendedKeyManager
+import javax.net.ssl.X509TrustManager
+
+/** 一次 ADB shell 命令的结果；exitCode 为远端 shell 的退出码。 */
+internal data class AdbShellResult(val exitCode: Int, val output: String)
+
+/** 经典 ADB / 无线 TLS ADB 的统一接口，Adb 只依赖这一层。 */
+internal interface AdbTransport : Closeable {
+    fun shell(command: String): AdbShellResult
+    fun shellBytes(command: String): ByteArray
+    fun openShell(command: String): AdbShellSink
+    fun supportsFeature(feature: String): Boolean
+}
+
+/** Mouse 拖拽用的长连接 shell；经典通道和无线通道各自实现。 */
+interface AdbShellSink : Closeable {
+    fun write(text: String)
+}
+
+internal class AdbCommandException(val exitCode: Int, message: String) : IOException(message)
+
+internal class WirelessAuthException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/**
+ * Android 12+ 无线调试：mDNS 发现配对/连接端口，TLS + SPAKE2+ 配对，STLS 升级后执行 ADB shell。
+ * 原生 SPAKE2+ 来自 Shizuku 的 adb_pairing.cpp（Apache-2.0），随 APK 打包为 libadb.so。
+ */
+internal object WirelessAdb {
+    private const val PREF = "adb_permission"
+    private const val KEY_PAIRED = "wireless_paired"
+    private const val KEY_HOST = "wireless_host"
+    private const val KEY_PORT = "wireless_port"
+    private const val PAIRING_SERVICE = "_adb-tls-pairing._tcp"
+    private const val CONNECT_SERVICE = "_adb-tls-connect._tcp"
+
+    fun supported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    fun isWirelessDebuggingEnabled(ctx: Context): Boolean = runCatching {
+        Settings.Global.getInt(ctx.contentResolver, "adb_wifi_enabled", 0) == 1
+    }.getOrDefault(false)
+
+    fun isPaired(ctx: Context): Boolean {
+        if (!supported()) return false
+        val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        return p.getBoolean(KEY_PAIRED, false) &&
+            File(ctx.filesDir, "adbkey").isFile &&
+            File(ctx.filesDir, "adbkey.pub").isFile
+    }
+
+    fun savedHost(ctx: Context): String =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_HOST, "127.0.0.1") ?: "127.0.0.1"
+
+    fun savedPort(ctx: Context): Int =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getInt(KEY_PORT, 0)
+
+    fun remember(ctx: Context, host: String, port: Int) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+            .putString(KEY_HOST, host)
+            .putInt(KEY_PORT, port)
+            .putBoolean(KEY_PAIRED, true)
+            .apply()
+    }
+
+    fun forget(ctx: Context) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+            .remove(KEY_PAIRED).remove(KEY_HOST).remove(KEY_PORT).apply()
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.S)
+    fun discoverPairing(ctx: Context, timeoutMs: Long = 8_000): Endpoint? =
+        discover(ctx, PAIRING_SERVICE, timeoutMs)
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.S)
+    fun discoverConnect(ctx: Context, timeoutMs: Long = 3_000): Endpoint? {
+        discover(ctx, CONNECT_SERVICE, timeoutMs)?.let { return it }
+        // mDNS 被系统省电策略挡住时，Android 会把当前无线调试端口写到 Settings.Global
+        val port = runCatching {
+            Settings.Global.getString(ctx.contentResolver, "adb_wifi_port")?.toIntOrNull()
+        }.getOrNull()
+        return if (port != null && port > 0) Endpoint("127.0.0.1", port) else null
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.S)
+    private fun discover(ctx: Context, type: String, timeoutMs: Long): Endpoint? {
+        val nsd = ctx.getSystemService(NsdManager::class.java) ?: return null
+        val latch = CountDownLatch(1)
+        val result = java.util.concurrent.atomic.AtomicReference<Endpoint?>()
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String?) {}
+            override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) { latch.countDown() }
+            override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {}
+            override fun onDiscoveryStopped(serviceType: String?) {}
+            override fun onServiceLost(serviceInfo: NsdServiceInfo?) {}
+            override fun onServiceFound(serviceInfo: NsdServiceInfo?) {
+                if (serviceInfo == null || result.get() != null) return
+                runCatching {
+                    nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {}
+                        override fun onServiceResolved(info: NsdServiceInfo?) {
+                            if (info == null || info.port <= 0) return
+                            val host = info.host?.hostAddress ?: return
+                            if (result.compareAndSet(null, Endpoint(host, info.port))) latch.countDown()
+                        }
+                    })
+                }
+            }
+        }
+        return try {
+            nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            result.get()
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { nsd.stopServiceDiscovery(listener) }
+        }
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.S)
+    fun pair(ctx: Context, code: String): Boolean {
+        val endpoint = discoverPairing(ctx)
+            ?: throw IOException("未发现系统无线调试配对服务，请先在开发者选项里点“使用配对码配对设备”")
+        val key = AdbTlsKey.load(ctx)
+        // adbd 的配对服务通常监听所有网卡；优先用 mDNS 解析出的地址，失败再试回环地址
+        for (host in listOf(endpoint.host, "127.0.0.1").distinct()) {
+            val ok = runCatching {
+                WirelessPairingClient(host, endpoint.port, code, key).use { it.pair() }
+            }.getOrDefault(false)
+            if (ok) {
+                remember(ctx, host, endpoint.port)
+                return true
+            }
+        }
+        return false
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.S)
+    fun connect(ctx: Context, host: String, port: Int): WirelessAdbConnection {
+        val key = AdbTlsKey.load(ctx)
+        return WirelessAdbConnection(host, port, key).also { it.connect() }
+    }
+
+    data class Endpoint(val host: String, val port: Int)
+}
+
+/**
+ * ADB 无线调试的 TLS 连接。首次连接前必须已完成 SPAKE2+ 配对；adbd 通过配对时写入的公钥识别客户端，
+ * 因此客户端对 adbd 的自签证书不做 CA 校验（和 adb/Shizuku 的行为一致），只允许连接本机/本机 Wi-Fi 地址。
+ */
+internal class WirelessAdbConnection(
+    private val host: String,
+    private val port: Int,
+    private val key: AdbTlsKey,
+) : AdbTransport {
+    private val socket = Socket()
+    private var tlsSocket: SSLSocket? = null
+    private lateinit var input: DataInputStream
+    private lateinit var output: DataOutputStream
+    private val nextLocalId = AtomicInteger(1)
+    private val writeLock = Any()
+    @Volatile private var connected = false
+    @Volatile private var closed = false
+
+    fun connect() {
+        if (connected) return
+        socket.tcpNoDelay = true
+        socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+        socket.soTimeout = READ_TIMEOUT_MS
+        input = DataInputStream(socket.getInputStream())
+        output = DataOutputStream(socket.getOutputStream())
+
+        writeMessage(A_CNXN, A_VERSION, A_MAXDATA, "host::".toByteArray() + byteArrayOf(0))
+        var message = readMessage()
+        if (message.command != A_STLS) {
+            throw IOException("无线调试端口没有返回 STLS（可能不是 Android 12+ 无线调试端口）")
+        }
+        writeMessage(A_STLS, A_VERSION, 0, null)
+        val ssl = key.sslContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
+        tlsSocket = ssl
+        ssl.soTimeout = READ_TIMEOUT_MS
+        ssl.startHandshake()
+        input = DataInputStream(ssl.getInputStream())
+        output = DataOutputStream(ssl.getOutputStream())
+        message = readMessage()
+        if (message.command == A_AUTH) {
+            throw WirelessAuthException("无线调试拒绝了已配对的 ADB 密钥，请重新配对")
+        }
+        if (message.command != A_CNXN) {
+            throw IOException("无线 ADB 握手失败：command=${message.command}")
+        }
+        connected = true
+    }
+
+    override fun shell(command: String): AdbShellResult {
+        val raw = requestService("shell,v2:$command")
+        val frames = decodeV2(raw)
+        val text = String(frames.stdout, Charsets.UTF_8) +
+            String(frames.stderr, Charsets.UTF_8)
+        if (frames.exitCode != 0) {
+            throw AdbCommandException(frames.exitCode, text.trim())
+        }
+        return AdbShellResult(frames.exitCode, text)
+    }
+
+    override fun shellBytes(command: String): ByteArray {
+        val raw = requestService("shell,v2:$command")
+        val frames = decodeV2(raw)
+        if (frames.exitCode != 0) {
+            throw AdbCommandException(
+                frames.exitCode,
+                String(frames.stderr, Charsets.UTF_8).trim()
+            )
+        }
+        return frames.stdout
+    }
+
+    override fun openShell(command: String): AdbShellSink {
+        connect()
+        val localId = nextLocalId.getAndIncrement()
+        synchronized(writeLock) {
+            writeMessage(A_OPEN, localId, 0, "shell:$command".toByteArray() + byteArrayOf(0))
+            while (true) {
+                val message = readMessage()
+                if (message.arg1 != localId) continue
+                if (message.command == A_OKAY) {
+                    return WirelessShell(this, localId, message.arg0)
+                }
+                if (message.command == A_CLSE) {
+                    throw IOException("无线 ADB 拒绝打开 shell:$command")
+                }
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        throw IOException("unreachable")
+    }
+
+    override fun supportsFeature(feature: String): Boolean = true
+
+    private fun requestService(destination: String): ByteArray = synchronized(writeLock) {
+        connect()
+        val localId = nextLocalId.getAndIncrement()
+        val out = ByteArrayOutputStream()
+        writeMessage(A_OPEN, localId, 0, destination.toByteArray() + byteArrayOf(0))
+        var accepted = false
+        while (true) {
+            val message = readMessage()
+            if (message.arg1 != localId) continue
+            when (message.command) {
+                A_OKAY -> accepted = true
+                A_WRTE -> {
+                    out.write(message.payload)
+                    writeMessage(A_OKAY, localId, message.arg0, null)
+                }
+                A_CLSE -> {
+                    if (!accepted) throw IOException("无线 ADB 拒绝服务：$destination")
+                    writeMessage(A_CLSE, localId, message.arg0, null)
+                    return out.toByteArray()
+                }
+                else -> throw IOException("无线 ADB 返回未知包：0x${Integer.toHexString(message.command)}")
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        byteArrayOf()
+    }
+
+    internal fun writeShell(localId: Int, remoteId: Int, text: String) {
+        synchronized(writeLock) {
+            writeMessage(A_WRTE, localId, remoteId, text.toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    internal fun closeShell(localId: Int, remoteId: Int) {
+        synchronized(writeLock) {
+            runCatching { writeMessage(A_CLSE, localId, remoteId, null) }
+        }
+        close()
+    }
+
+    private fun writeMessage(command: Int, arg0: Int, arg1: Int, payload: ByteArray?) {
+        val bytes = payload ?: ByteArray(0)
+        val header = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(command).putInt(arg0).putInt(arg1).putInt(bytes.size)
+            .putInt(bytes.checksum()).putInt(command xor -1).array()
+        output.write(header)
+        if (bytes.isNotEmpty()) output.write(bytes)
+        output.flush()
+    }
+
+    private fun readMessage(): AdbMessage {
+        val header = ByteArray(24)
+        input.readFully(header)
+        val b = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        val command = b.int
+        val arg0 = b.int
+        val arg1 = b.int
+        val length = b.int
+        val checksum = b.int
+        val magic = b.int
+        if (magic != (command xor -1) || length < 0 || length > A_MAXDATA) {
+            throw IOException("无线 ADB 包头无效")
+        }
+        val payload = ByteArray(length)
+        if (length > 0) input.readFully(payload)
+        if (payload.checksum() != checksum) throw IOException("无线 ADB 载荷校验失败")
+        return AdbMessage(command, arg0, arg1, payload)
+    }
+
+    private fun decodeV2(raw: ByteArray): V2Frames {
+        val out = ByteArrayOutputStream()
+        val err = ByteArrayOutputStream()
+        var exit = 0
+        val b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        while (b.remaining() >= 5) {
+            val id = b.get().toInt() and 0xff
+            val length = b.int
+            if (length < 0 || length > b.remaining()) throw IOException("无线 ADB shell v2 帧无效")
+            val payload = ByteArray(length).also { b.get(it) }
+            when (id) {
+                1 -> out.write(payload)
+                2 -> err.write(payload)
+                3 -> if (payload.isNotEmpty()) exit = payload[0].toInt() and 0xff
+            }
+        }
+        return V2Frames(out.toByteArray(), err.toByteArray(), exit)
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        connected = false
+        runCatching { tlsSocket?.close() }
+        runCatching { socket.close() }
+    }
+
+    private data class V2Frames(val stdout: ByteArray, val stderr: ByteArray, val exitCode: Int)
+    private data class AdbMessage(val command: Int, val arg0: Int, val arg1: Int, val payload: ByteArray)
+
+    private class WirelessShell(
+        private val connection: WirelessAdbConnection,
+        private val localId: Int,
+        private val remoteId: Int,
+    ) : AdbShellSink {
+        @Volatile private var closed = false
+        override fun write(text: String) {
+            if (closed) throw IOException("无线 shell 已关闭")
+            connection.writeShell(localId, remoteId, text)
+        }
+        override fun close() {
+            if (closed) return
+            closed = true
+            connection.closeShell(localId, remoteId)
+        }
+    }
+
+    private companion object {
+        const val A_CNXN = 0x4e584e43
+        const val A_AUTH = 0x48545541
+        const val A_OPEN = 0x4e45504f
+        const val A_OKAY = 0x59414b4f
+        const val A_CLSE = 0x45534c43
+        const val A_WRTE = 0x45545257
+        const val A_STLS = 0x534c5453
+        const val A_VERSION = 0x01000000
+        const val A_MAXDATA = 1024 * 1024
+        const val CONNECT_TIMEOUT_MS = 5_000
+        const val READ_TIMEOUT_MS = 10_000
+
+        fun ByteArray.checksum(): Int {
+            var sum = 0
+            forEach { sum += it.toInt() and 0xff }
+            return sum
+        }
+    }
+}
+
+/** 把 Dadb 包装成统一 transport，经典 5555/USB tcpip 继续走这里。 */
+internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
+    override fun shell(command: String): AdbShellResult {
+        val r = dadb.shell(command)
+        return AdbShellResult(r.exitCode, r.allOutput)
+    }
+
+    override fun shellBytes(command: String): ByteArray {
+        val sh = dadb.openShell(command)
+        try {
+            val out = ByteArrayOutputStream()
+            val err = ByteArrayOutputStream()
+            while (true) {
+                when (val p = sh.read()) {
+                    is AdbShellPacket.StdOut -> out.write(p.payload)
+                    is AdbShellPacket.StdError -> err.write(p.payload)
+                    is AdbShellPacket.Exit -> {
+                        val code = p.payload[0].toInt() and 0xff
+                        if (code != 0) {
+                            throw AdbCommandException(code, String(err.toByteArray()).trim())
+                        }
+                        return out.toByteArray()
+                    }
+                }
+            }
+        } finally {
+            runCatching { sh.close() }
+        }
+    }
+
+    override fun openShell(command: String): AdbShellSink {
+        val sh = dadb.openShell(command)
+        return object : AdbShellSink {
+            override fun write(text: String) = sh.write(text)
+            override fun close() = sh.close()
+        }
+    }
+
+    override fun supportsFeature(feature: String): Boolean = dadb.supportsFeature(feature)
+    override fun close() = dadb.close()
+}
+
+@android.annotation.TargetApi(Build.VERSION_CODES.S)
+internal class WirelessPairingClient(
+    private val host: String,
+    private val port: Int,
+    private val code: String,
+    private val key: AdbTlsKey,
+) : Closeable {
+    private lateinit var input: DataInputStream
+    private lateinit var output: DataOutputStream
+    private var pairing: PairingContext? = null
+
+    fun pair(): Boolean {
+        Socket().use { socket ->
+            socket.tcpNoDelay = true
+            socket.connect(InetSocketAddress(host, port), 3_000)
+            socket.soTimeout = 8_000
+            val ssl = key.sslContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
+            ssl.use {
+                ssl.soTimeout = 8_000
+                ssl.startHandshake()
+                input = DataInputStream(ssl.getInputStream())
+                output = DataOutputStream(ssl.getOutputStream())
+                val material = SSLSockets.exportKeyingMaterial(ssl, "adb-label\u0000", null, 64)
+                    ?: throw IOException("无法导出 ADB 配对 keying material")
+                val password = code.toByteArray(Charsets.UTF_8) + material
+                val ctx = PairingContext.create(password)
+                    ?: throw IOException("无法创建 SPAKE2+ 配对上下文")
+                pairing = ctx
+                return try {
+                    exchangeSpake2(ctx) && exchangePeerInfo(ctx)
+                } finally {
+                    ctx.destroy()
+                    pairing = null
+                }
+            }
+        }
+    }
+
+    private fun exchangeSpake2(ctx: PairingContext): Boolean {
+        writePacket(0, ctx.msg)
+        val (type, payload) = readPacket() ?: return false
+        if (type != 0) return false
+        return ctx.initCipher(payload)
+    }
+
+    private fun exchangePeerInfo(ctx: PairingContext): Boolean {
+        val info = ByteArray(8192)
+        info[0] = 0
+        System.arraycopy(key.publicKeyBytes, 0, info, 1, minOf(key.publicKeyBytes.size, 8191))
+        val encrypted = ctx.encrypt(info) ?: return false
+        writePacket(1, encrypted)
+        val (type, payload) = readPacket() ?: return false
+        if (type != 1) return false
+        val decrypted = ctx.decrypt(payload) ?: return false
+        return decrypted.size == 8192
+    }
+
+    private fun writePacket(type: Int, payload: ByteArray) {
+        val header = ByteBuffer.allocate(6).order(ByteOrder.BIG_ENDIAN)
+            .put(1).put(type.toByte()).putInt(payload.size).array()
+        output.write(header)
+        output.write(payload)
+        output.flush()
+    }
+
+    private fun readPacket(): Pair<Int, ByteArray>? {
+        val header = ByteArray(6)
+        input.readFully(header)
+        val b = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
+        val version = b.get().toInt() and 0xff
+        val type = b.get().toInt() and 0xff
+        val size = b.int
+        if (version != 1 || size <= 0 || size > 16384) return null
+        val payload = ByteArray(size)
+        input.readFully(payload)
+        return type to payload
+    }
+
+    override fun close() {
+        pairing?.destroy()
+        pairing = null
+    }
+}
+
+/**
+ * ADB RSA 密钥。私钥沿用 Dadb 的 adbkey（PKCS#8 PEM），公钥文件 adbkey.pub 是 ADB 的 524 字节结构；
+ * TLS 客户端证书由同一把 RSA 密钥现场生成，配对成功后 adbd 记住公钥。
+ */
+internal class AdbTlsKey private constructor(
+    private val privateKey: RSAPrivateCrtKey,
+    val publicKeyBytes: ByteArray,
+) {
+    val sslContext: SSLContext by lazy { createSslContext() }
+
+    @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
+    private fun createSslContext(): SSLContext {
+        val cert = createSelfSignedCertificate(privateKey)
+        val keyManager = object : X509ExtendedKeyManager() {
+            private val alias = "adb"
+            override fun chooseClientAlias(keyTypes: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?): String? =
+                keyTypes?.firstOrNull { it == "RSA" }?.let { alias }
+            override fun chooseEngineClientAlias(keyTypes: Array<out String>?, issuers: Array<out Principal>?, engine: SSLEngine?): String? =
+                keyTypes?.firstOrNull { it == "RSA" }?.let { alias }
+            override fun chooseServerAlias(keyType: String?, issuers: Array<out Principal>?, socket: Socket?): String? = null
+            override fun chooseEngineServerAlias(keyType: String?, issuers: Array<out Principal>?, engine: SSLEngine?): String? = null
+            override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
+            override fun getServerAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
+            override fun getCertificateChain(alias: String?): Array<X509Certificate>? =
+                if (alias == this.alias) arrayOf(cert) else null
+            override fun getPrivateKey(alias: String?): PrivateKey? =
+                if (alias == this.alias) privateKey else null
+        }
+        val trust = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        return SSLContext.getInstance("TLS").apply { init(arrayOf(keyManager), arrayOf(trust), null) }
+    }
+
+    private fun createSelfSignedCertificate(privateKey: RSAPrivateCrtKey): X509Certificate {
+        val alg = derSequence(derOid("1.2.840.113549.1.1.11"), derNull())
+        val name = derSequence(derSet(derSequence(derOid("2.5.4.3"), derUtf8String("BBcast"))))
+        val validity = derSequence(
+            derGeneralizedTime("20200101000000Z"),
+            derGeneralizedTime("20491231235959Z")
+        )
+        val tbs = derSequence(
+            derInteger(BigInteger.ONE), alg, name, validity, name,
+            KeyFactory.getInstance("RSA")
+                .generatePublic(RSAPublicKeySpec(privateKey.modulus, privateKey.publicExponent))
+                .encoded
+        )
+        val signature = Signature.getInstance("SHA256withRSA").run {
+            initSign(privateKey)
+            update(tbs)
+            sign()
+        }
+        val cert = derSequence(tbs, alg, derBitString(signature))
+        return CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(cert)) as X509Certificate
+    }
+
+    companion object {
+        private const val KEY_BYTES = 256
+        private const val KEY_WORDS = 64
+
+        @Synchronized
+        fun load(ctx: Context): AdbTlsKey {
+            val priv = File(ctx.filesDir, "adbkey")
+            val pub = File(ctx.filesDir, "adbkey.pub")
+            if (!priv.isFile || !pub.isFile) AdbKeyPair.generate(priv, pub)
+            val pem = priv.readText(Charsets.UTF_8)
+                .replace("-----BEGIN PRIVATE KEY-----", "")
+                .replace("-----END PRIVATE KEY-----", "")
+                .replace(Regex("\\s+"), "")
+            val key = KeyFactory.getInstance("RSA")
+                .generatePrivate(PKCS8EncodedKeySpec(android.util.Base64.decode(pem, android.util.Base64.DEFAULT))) as? RSAPrivateCrtKey
+                ?: throw IOException("本机 ADB 私钥不是 RSA CRT 格式")
+            val pubBytes = runCatching {
+                val text = pub.readText(Charsets.UTF_8).trim().split(Regex("\\s+")).first()
+                android.util.Base64.decode(text, android.util.Base64.DEFAULT)
+            }.getOrNull()?.takeIf { it.size == 524 } ?: adbPublicKeyBytes(key)
+            return AdbTlsKey(key, pubBytes)
+        }
+
+        private fun adbPublicKeyBytes(key: RSAPrivateCrtKey): ByteArray {
+            val publicKey = KeyFactory.getInstance("RSA")
+                .generatePublic(RSAPublicKeySpec(key.modulus, key.publicExponent)) as RSAPublicKey
+            val r32 = BigInteger.ZERO.setBit(32)
+            val n0Inv = key.modulus.remainder(r32).modInverse(r32).negate()
+            val rr = BigInteger.ZERO.setBit(KEY_WORDS * 32).modPow(BigInteger.valueOf(2), key.modulus)
+            return ByteBuffer.allocate(524).order(ByteOrder.LITTLE_ENDIAN).run {
+                putInt(KEY_WORDS); putInt(n0Inv.toInt())
+                words(key.modulus).forEach { putInt(it) }
+                words(rr).forEach { putInt(it) }
+                putInt(publicKey.publicExponent.toInt())
+                array()
+            }
+        }
+
+        private fun words(value: BigInteger): IntArray {
+            val out = IntArray(KEY_WORDS)
+            val r32 = BigInteger.ZERO.setBit(32)
+            var current = value
+            for (i in out.indices) {
+                val (q, r) = current.divideAndRemainder(r32)
+                out[i] = r.toInt()
+                current = q
+            }
+            return out
+        }
+
+        private fun derSequence(vararg v: ByteArray) = derTagged(0x30, v.concat())
+        private fun derSet(vararg v: ByteArray) = derTagged(0x31, v.concat())
+        private fun derNull() = byteArrayOf(0x05, 0x00)
+        private fun derUtf8String(s: String) = derTagged(0x0c, s.toByteArray(Charsets.UTF_8))
+        private fun derGeneralizedTime(s: String) = derTagged(0x18, s.toByteArray(Charsets.US_ASCII))
+        private fun derBitString(v: ByteArray) = derTagged(0x03, byteArrayOf(0) + v)
+        private fun derInteger(v: BigInteger) = derTagged(0x02, v.toByteArray())
+        private fun derOid(value: String): ByteArray {
+            val parts = value.split(".").map { it.toLong() }
+            val body = ByteArrayOutputStream()
+            body.write((parts[0] * 40 + parts[1]).toInt())
+            parts.drop(2).forEach { part ->
+                val stack = ArrayDeque<Byte>()
+                var current = part
+                stack.addFirst((current and 0x7f).toByte())
+                current = current shr 7
+                while (current > 0) {
+                    stack.addFirst(((current and 0x7f) or 0x80).toByte())
+                    current = current shr 7
+                }
+                stack.forEach { body.write(it.toInt()) }
+            }
+            return derTagged(0x06, body.toByteArray())
+        }
+        private fun derTagged(tag: Int, body: ByteArray) =
+            byteArrayOf(tag.toByte()) + derLength(body.size) + body
+        private fun derLength(length: Int): ByteArray {
+            if (length < 128) return byteArrayOf(length.toByte())
+            var current = length
+            val bytes = ArrayDeque<Byte>()
+            while (current > 0) {
+                bytes.addFirst((current and 0xff).toByte())
+                current = current shr 8
+            }
+            return byteArrayOf((0x80 or bytes.size).toByte()) + bytes.toByteArray()
+        }
+        private fun Array<out ByteArray>.concat(): ByteArray {
+            val out = ByteArrayOutputStream()
+            forEach { out.write(it) }
+            return out.toByteArray()
+        }
+    }
+}

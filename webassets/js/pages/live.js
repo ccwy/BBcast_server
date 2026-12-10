@@ -96,8 +96,9 @@ function syncLiveControls() {
   const mic = permOk('microphone');
   const live = $('#liveToggle');
   if (live) {
-    live.disabled = !hasDevice || (screen === false && !state.livePlaying);
-    live.title = (screen === false && !state.livePlaying) ? t('live_need_screen') : '';
+    live.disabled = !hasDevice || state.shotMode || (screen === false && !state.livePlaying);
+    live.title = state.shotMode ? t('live_shot_only_one') :
+      ((screen === false && !state.livePlaying) ? t('live_need_screen') : '');
   }
   syncShotToggle();
   const input = $('#remoteInputToggle');
@@ -135,8 +136,9 @@ function syncShotToggle() {
   if (!el) return;
   const ok = shotSupported();
   el.classList.remove('d-none');
-  el.disabled = !ok && !state.shotMode;
-  el.title = ok ? t('live_shot_title') : t('live_shot_unsupported');
+  el.disabled = (!ok && !state.shotMode) || (state.livePlaying && !state.shotMode);
+  el.title = (state.livePlaying && !state.shotMode) ? t('live_shot_only_one') :
+    (ok ? t('live_shot_title') : t('live_shot_unsupported'));
 }
 
 // ---------- 看屏模式能力判断 ----------
@@ -320,7 +322,20 @@ onLangChange(() => {
   if (!state.livePlaying) els.placeholder.textContent = t('live_placeholder');
 });
 
+function setupCollapse() {
+  document.querySelectorAll('.live-collapse').forEach(btn => {
+    const target = document.getElementById(btn.dataset.collapse);
+    if (!target) return;
+    btn.addEventListener('click', () => {
+      const collapsed = target.classList.toggle('d-none');
+      btn.classList.toggle('collapsed', collapsed);
+      btn.setAttribute('aria-expanded', String(!collapsed));
+    });
+  });
+}
+
 await initI18n();
+setupCollapse();
 renderCapture();
 renderShotToggle();
 syncLiveControls();

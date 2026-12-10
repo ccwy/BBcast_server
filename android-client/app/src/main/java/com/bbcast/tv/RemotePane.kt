@@ -2,6 +2,7 @@ package com.bbcast.tv
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -25,6 +26,7 @@ class RemotePane(private val act: Activity, parent: LinearLayout, private val op
     private val actions: LinearLayout
     private val second: TextView
     private lateinit var adbAuth: TextView
+    private lateinit var adbPair: TextView
 
     init {
         val row = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
@@ -73,6 +75,10 @@ class RemotePane(private val act: Activity, parent: LinearLayout, private val op
             addView(second, Ui.wrap(act, start = 10f))
             adbAuth = Ui.button(act, act.getString(R.string.adb_auth_btn)) { authorizeAdb() }
             addView(adbAuth, Ui.wrap(act, start = 10f))
+            adbPair = Ui.button(act, act.getString(R.string.adb_wireless_pair_btn)) {
+                WirelessPairUi.show(act) { render(); if (Adb.isAuthorized(act)) Remote.connect() }
+            }
+            addView(adbPair, Ui.wrap(act, start = 10f))
         }
         parent.addView(actions, Ui.wrap(act, top = 13f))
     }
@@ -92,7 +98,9 @@ class RemotePane(private val act: Activity, parent: LinearLayout, private val op
         val adbMode = mode == Remote.Mode.ADB
         adbStatus.visibility = if (adbMode) View.VISIBLE else View.GONE
         if (adbMode) adbStatus.text = act.getString(R.string.adb_perm_name) + "：" + Adb.statusText(act)
-        adbAuth.visibility = if (adbMode && !Adb.isAuthorized(act)) View.VISIBLE else View.GONE
+        val needAuth = adbMode && !Adb.isAuthorized(act)
+        adbAuth.visibility = if (needAuth) View.VISIBLE else View.GONE
+        adbPair.visibility = if (needAuth && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) View.VISIBLE else View.GONE
     }
 
     /** 触发一次 ADB 连接：电视上会弹“允许 USB 调试吗”，用户确认后缓存为已授权。 */
@@ -109,9 +117,11 @@ class RemotePane(private val act: Activity, parent: LinearLayout, private val op
             act.runOnUiThread {
                 Toast.makeText(act, result, Toast.LENGTH_LONG).show()
                 adbStatus.text = act.getString(R.string.adb_perm_name) + "：" + Adb.statusText(act)
-                adbAuth.visibility = if (Adb.isAuthorized(act)) View.GONE else View.VISIBLE
+                val need = !Adb.isAuthorized(act)
+                adbAuth.visibility = if (need) View.VISIBLE else View.GONE
+                adbPair.visibility = if (need && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) View.VISIBLE else View.GONE
                 // 授权成功后同步增强模式状态；失败时保留 Remote 的错误说明
-                if (Adb.isAuthorized(act)) Remote.connect()
+                if (!need) Remote.connect()
             }
         }
     }

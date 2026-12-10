@@ -77,9 +77,13 @@
       </div>
       <!-- 右：客户端权限 + 设备操作 -->
       <aside class="live-side live-right">
-        <div class="live-panel-title" data-i18n="dev_status">设备状态</div>
+        <button type="button" class="live-panel-title live-collapse" data-collapse="liveDevStatus" aria-expanded="true">
+          <span data-i18n="dev_status">设备状态</span><span class="live-chevron">▾</span>
+        </button>
         <div class="live-devlist" id="liveDevStatus"></div>
-        <div class="live-panel-title" data-i18n="client_perms">客户端权限（状态展示）</div>
+        <button type="button" class="live-panel-title live-collapse" data-collapse="livePermList" aria-expanded="true">
+          <span data-i18n="client_perms">客户端权限（状态展示）</span><span class="live-chevron">▾</span>
+        </button>
         <div class="live-permlist" id="livePermList"></div>
       </aside>
     </div>

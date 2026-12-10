@@ -17,3 +17,4 @@ bbcast-server-*
 /android-client/**/build/
 /android-client/.gradle/
 /android-client/local.properties
+/android-client/out/

@@ -97,6 +97,10 @@ body { background: #0d0d0f; }
 .live-grid .live-stage { max-width: none; margin: 0; width: 100%; }
 .live-side { background: #121216; border: 1px solid #232329; border-radius: 12px; padding: 10px; max-height: 74vh; overflow: auto; }
 .live-panel-title { font-size: 12px; color: #8e8e93; margin: 8px 2px 6px; letter-spacing: .5px; }
+.live-collapse { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 0; background: transparent; border: 0; text-align: left; cursor: pointer; }
+.live-collapse:hover { color: #d6d6db; }
+.live-chevron { font-size: 10px; line-height: 1; transition: transform .15s ease; }
+.live-collapse.collapsed .live-chevron { transform: rotate(-90deg); }
 .live-statusbar { display: flex; flex-direction: column; gap: 6px; padding: 4px 2px 8px; border-bottom: 1px solid #232329; }
 .lsb-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #d6d6db; flex-wrap: wrap; }
 .lsb-k { color: #8e8e93; min-width: 64px; }

@@ -68,10 +68,16 @@ implementation("com.squareup.okhttp3:okhttp:4.12.0")
 ```bash
 cd android-client
 ./gradlew assembleDebug
-# 需设置 ANDROID_HOME / ANDROID_SDK_ROOT，安装 compileSdk=36（已无 C/C++ 代码，不需要 NDK/cmake）
+# 需设置 ANDROID_HOME / ANDROID_SDK_ROOT，安装 compileSdk=36；无线 ADB 配对使用预编译 libadb.so，不需要本机 NDK/cmake
 ```
 
-本环境无 Android SDK，未执行编译。
+无线 ADB 配对（Android 12+）：
+- `app/src/main/jniLibs/<abi>/libadb.so` 来自 Shizuku `adb_pairing.cpp` + BoringSSL（Apache-2.0），提供 SPAKE2+。
+- `moe.shizuku.manager.adb.PairingContext` 的包名/类名不能改，native 符号表按此查找。
+- `WirelessAdb.kt` 负责 mDNS（`_adb-tls-pairing._tcp` / `_adb-tls-connect._tcp`）、TLS exporter、配对和 `STLS` 升级；经典 5555 仍走 Dadb。
+- 许可证随 APK 打在 `assets/licenses/libadb/`。Android 11 及以下不支持该无线配对路径，继续用 USB `adb tcpip 5555`、无障碍或屏幕采集。
+
+本环境无 Android SDK 时未执行编译。
 
 ## 7. 协议对应关系（PROTOCOL.md）
 
