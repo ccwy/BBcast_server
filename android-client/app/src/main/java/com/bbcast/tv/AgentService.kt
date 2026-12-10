@@ -176,7 +176,7 @@ class AgentService : Service() {
                     val changed = Diag.setEnabled(this@AgentService, diag)
                     if (changed) {
                         val word = if (diag) "开启" else "关闭"
-                        Diag.result("Agent", "服务端$word诊断日志")
+                        Diag.result("Agent", "服务端${word}诊断日志")
                     }
                     StatePublisher.publishNow(this@AgentService, client)
                 }
