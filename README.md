@@ -77,12 +77,12 @@
 |---|---|---|
 | 身份 | 登录 / 退出 / 首次初始化向导；多租户隔离；中英双语 | `/api/login`、`/api/setup`、会话 Cookie |
 | 设备 | 直接入网 / 一次性入网码；设备列表/选择/重命名/删除；在线心跳 | `handleEnroll`、`handleEnrollCodes`、`/agent` |
-| 实时画面 | **WS 中继 + WebCodecs H.264** 解码；帧率档 15/24/30/45/60。客户端已移除 WebRTC 原生库，浏览器发 `rtc hello` 会立即收到 `unavailable` 并回退 | `ScreenCaptureService`(MediaProjection+MediaCodec) + 前端 `screen.js` |
+| 实时画面 | **WS 中继 + WebCodecs H.264** 解码；帧率档 15/24/30/45/60。客户端与服务端均已移除 WebRTC，实时画面固定走 WS 中继 | `ScreenCaptureService`(MediaProjection+MediaCodec) + 前端 `screen.js` |
 | 看屏模式 | Android 11+ 用**无障碍截屏**轮询出图（约 1fps，免屏幕共享授权），JPEG 经 `<img>` 渲染 | `ScreenShotMode.kt` |
 | 穿透触控 | 在画面上点按/滑动/长按/滚轮控制设备（坐标按 `object-fit:contain` 内容区归一化映射） | 前端 `touch.js` + `BbAccessibilityService` 手势 |
 | 遥控/输入 | 安卓导航键（返回/主页/最近任务/方向/OK/音量/电源…）；远程打字（无障碍 `ACTION_SET_TEXT`，退格/回车也走无障碍，不依赖电视输入法） | `/ws type:key`、`/api/text`、`BbAccessibilityService` |
 | 声音 | 回传设备声音（**内置声音 AudioPlaybackCapture** 或**麦克风**），浏览器 WebAudio 播放；设备媒体音量可调 | `AudioCapture.kt`、`/api/audio/*`、`volume_set` |
-| 定位 | 周期采集 GPS/网络定位，定位管理页地图展示（OSM/高德/百度）；高德/百度 AK 保存在服务端 `settings` 表（换浏览器/换电脑仍生效） | `LocationCapture.kt`、`/api/locations`、`/api/settings` |
+| 定位 | 周期采集 GPS/网络定位，定位管理页地图展示（OSM/高德/百度）；设备上报 WGS-84，前端按地图源转 GCJ-02/BD-09；高德/百度 AK 保存在服务端 `settings` 表（换浏览器/换电脑仍生效） | `LocationCapture.kt`、`/api/locations`、`/api/settings` |
 | 相机 | 预览 / 拍照 / 录像（Camera1 兼容实现），画面上传媒体库 | `CameraStream.kt`、`/api/camera/*` |
 | 相册 | 列出设备相册、缩略图、按需拉取原图/原视频到媒体库播放、删除 | `DeviceOps`、`/api/gallery/*` |
 | 短信 | 列表 / 发送 / 删除 | `/api/sms*` |
@@ -121,7 +121,7 @@ BBcast_server/
 │   ├── pages/        # 每个模块一页：live/location/install/devices/camera/gallery/sms/calls/contacts/files/apps
 │   ├── js/core/      # auth / devices / dom / i18n / remote
 │   ├── js/components/# nav / media（通用图片/视频查看器）
-│   ├── js/features/  # ws / screen / rtc / touch / keys / input / audio / volume / map / push / diag
+│   ├── js/features/  # ws / screen / touch / keys / input / audio / volume / map / push / diag
 │   ├── js/pages/     # 每页装配
 │   ├── i18n/         # zh.json / en.json / zh-auth.json / en-auth.json
 │   ├── css/ lib/     # app.css / auth.css / bootstrap / leaflet
@@ -295,9 +295,8 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `{type:"key", key:"BACK"|"HOME"|"RECENTS"|...}` | `key` |
 | `{type:"audio", op:"start"|"stop", source:"mic"|"internal"}` | `audio_<op>` |
 | `{type:"location", op:"start"|"stop"}` | `location_<op>` |
-| `{type:"rtc", data:{kind:"hello"|"offer"|"answer"|"ice"|"bye", sdp?, candidate?}}` | `rtc`（原样转发给设备） |
 
-**服务端 → 浏览器**（`type`）：`state`（状态，含合并的服务端推送记录/peers）、`screen_frame`（JPEG/旧 base64 视频帧）、`screen_config`（H.264 编码配置 codec+SPS/PPS）、`screen_resync`（丢帧重同步提示）、`audio`（PCM16）、`camera_frame`（相机 JPEG）、`location`、`rtc`（信令）；以及**二进制媒体帧**（H.264 Annex-B：`[0]=kind(1=视频)`，`[1]=flags(bit0=关键帧)`，其后为裸数据）。
+**服务端 → 浏览器**（`type`）：`state`（状态，含合并的服务端推送记录/peers）、`screen_frame`（JPEG/旧 base64 视频帧）、`screen_config`（H.264 编码配置 codec+SPS/PPS）、`screen_resync`（丢帧重同步提示）、`audio`（PCM16）、`camera_frame`（相机 JPEG）、`location`；以及**二进制媒体帧**（H.264 Annex-B：`[0]=kind(1=视频)`，`[1]=flags(bit0=关键帧)`，其后为裸数据）。
 
 ---
 
@@ -318,13 +317,11 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
    | 设备→服务端 | `{"t":"screen_config","data":{codec,sps}}` | H.264 编码配置 |
    | 设备→服务端 | **二进制消息** | 实时画面 H.264 裸帧（`[0]=1`，`[1]` bit0=关键帧） |
    | 设备→服务端 | `{"t":"audio","data":{...}}` / `{"t":"camera_frame","data":{...}}` / `{"t":"location","data":{lat,lng,accuracy,provider}}` | 音频/相机/定位帧 |
-   | 设备→服务端 | `{"t":"rtc","data":{...}}` | WebRTC 信令（兼容保留；当前客户端固定回 `unavailable`） |
    | 设备→服务端 | `{"t":"push_status","data":{pushId,status,reason}}` | 安装状态回报 |
    | 服务端→设备 | `{"t":"ping","ts":...}` | 服务端心跳 |
    | 服务端→设备 | `{"t":"cfg","data":{"diag":true}}` | 配置同步：`diag` 控制电视上诊断入口按钮/窗口的显隐。**只有服务端显式设置过**（`devices.diag_set=1`）才在握手后下发，否则保留客户端默认（首次安装隐藏）；网页改开关时即时下发 |
    | 服务端→设备 | `{"t":"cmd","reqId":"...","op":"<op>","args":{...}}` | 下发命令 |
    | 服务端→设备 | `{"t":"artifact","artifactId":"...","pushId":"...","url":"/dl/<id>","sha256":"...","size":...,"name":"x.apk","silent":false}` | 有新制品可拉 |
-   | 服务端→设备 | `{"t":"rtc","data":{...}}` | WebRTC 信令（兼容保留；当前客户端不建立 PeerConnection） |
 
 4. **命令 `op` 清单**（设备 `CommandRouter` 的实际映射）：
    - 画面/触控：`screen_start`、`screen_stop`、`screen_fps`、`screen_keyframe`、`screen_shot_start`、`screen_shot_stop`、`touch`、`key`、`text_set`、`show_prompt`
@@ -384,11 +381,10 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 - **功能模块**（`js/features/`）：
   - `ws`：WebSocket 连接/重连；文本 JSON、二进制原样透传。
   - `screen`：H.264 交给 **WebCodecs `VideoDecoder`** 解码到 `<canvas>`；JPEG 帧走 `<img>`；关键帧请求、丢帧重同步。
-  - `rtc`：WebRTC 协商（`RTCPeerConnection` + STUN），失败自动回退 WS；当前客户端无 WebRTC，会在 hello 后立即回 `unavailable`。
   - `touch`：**触控穿透**——事件绑在 `stage` 容器，坐标按「当前可见媒体元素 + `object-fit:contain` 内容区」归一化映射（看屏用 `<img>`、实时画面用 `<canvas>`/`<video>` 都适用）。
   - `keys` / `input` / `audio` / `volume` / `map`（Leaflet OSM/高德/百度，AK 从 `/api/settings` 读、填完即存服务端）/ `push`（分片上传 APK）/ `diag`（权限闸门、状态应用、诊断日志、「设备状态」里的**诊断入口开关**——只控制电视端按钮/窗口显隐，日志始终上报）。
 - **提示样式**：各页面统一用操作栏后的一行小字（`small text-danger`）作为消息位，不再单开 alert 横幅；相机页（拍照/录像/媒体列表/saved 媒体）与短信页保持一致。
-- **画面链路选择**：`实时画面` = 设备持续截屏 + 硬件 H.264 → WS 中继 → 浏览器 WebCodecs（客户端已移除 RTC，`rtc.js` 收到 unavailable 后立即回退）；`看屏模式` = 无障碍截屏 JPEG → `<img>`，两者互斥。
+- **画面链路选择**：`实时画面` = 设备持续截屏 + 硬件 H.264 → WS 中继 → 浏览器 WebCodecs；`看屏模式` = 无障碍截屏 JPEG → `<img>`，两者互斥。
 
 ---
 
@@ -406,7 +402,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `BbAccessibilityService` | 无障碍手势（点/长按/滑/滚）、`setFocusedText`、`takeScreenshot`(API30+)、确认弹窗、悬浮标/光标、ADB 自恢复无障碍 |
 | `Keys` / `Ircc` / `Mouse` / `Remote`/`RemotePane` | 按键分发（含索尼 IRCC 通道）/鼠标/遥控方式选择 |
 | `ScreenCaptureService` | **实时画面**：MediaProjection + MediaCodec 硬件 H.264 编码前台服务（按需采集、帧率热配、关键帧请求） |
-| `ScreenStreamer` / `WebRtcClient` | 画面状态控制；`WebRtcClient` 已移除原生实现，只对 `rtc hello` 回 `unavailable`，实时画面固定走 WS 中继 |
+| `ScreenStreamer` | 画面状态控制；实时画面固定走 WS 中继（WebRTC 已移除） |
 | `ScreenShotMode` | **看屏模式**：Android 11+ 无障碍 `takeScreenshot` 轮询出 JPEG（约 1fps） |
 | `AudioCapture` | 采集设备声音（麦克风 / 内置声音 AudioPlaybackCapture），~23ms 分块 |
 | `CameraStream` | 相机预览/拍照/录像（Camera1 兼容，全版本可用） |
@@ -472,7 +468,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **证书换了之后设备连不上**：客户端内置的是旧证书公钥，验签失败会主动断开。用新证书重新构建 APK 下发即可（指纹看启动日志里的 `证书 SHA-256 指纹` 与客户端诊断里的 `内置服务端公钥指纹` 是否一致）。
 - **docker logs 只有几行 / 想看请求明细**：默认 `LOG_LEVEL=info`，故意不打印每个请求。排查时加 `-e LOG_LEVEL=debug` 重启，会输出访问日志和设备操作细节；平时别长期开 debug，日志量大既占内存也会拖慢服务。
 - **电视上没有「诊断日志」入口**：现在是默认隐藏——首次安装不显示、入网成功后也隐藏，只有**入网失败时才会自动出现**；需要长期显示就到实时画面 →「设备状态」把**设备端诊断入口**打开（这开关只管按钮/窗口显隐，日志一直有上报，服务端照样能看）。
-- **实时画面一直走 WS、没建立 WebRTC**：客户端已移除 WebRTC 原生库，`WebRtcClient` 只对 `rtc hello` 回 `rtc/unavailable`，前端立即回退 WS 中继；这是当前设计，不是 UDP/防火墙问题。
+- **实时画面一直走 WS、没有 WebRTC**：客户端与服务端均已移除 WebRTC，实时画面固定走 WS 中继；这是当前设计，不是 UDP/防火墙问题。
 - **登录后掉线**：会话在内存，服务重启即失效，重新登录即可。
 - **实时画面黑屏/无画面**：需在设备端「开启屏幕共享」授权一次；浏览器需支持 WebCodecs(H.264)（最新 Chrome/Edge）。`看屏模式`黑屏多为设备侧无障碍截屏受限（`FLAG_SECURE`/模拟器），且需 Android 11+ 无障碍已开。
 - **触控/按键不可用**：设备未开启无障碍服务（看屏模式下同样依赖无障碍做手势）。页面会提示「设备未开启无障碍」。
@@ -494,7 +490,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **证书运维**：证书只能手工放进 `data`，没有自动签发/续期；换证书必须重新打包客户端（内置公钥同步更换）。
 - **APK 元数据/验签**：`apkmeta` 暂为占位（不解析包名/版本、服务端不校验 APK 签名证书），安装把关依赖设备端确认。
 - **命令级签名**：命令级 Ed25519 签名、每租户独立签名密钥尚未启用，当前信任依赖 TLS + 服务端证书验签。
-- **实时画面**：WebRTC 已从客户端移除（原生库约 10.8MB/ABI，且同一份 MediaProjection 授权无法同时给 WS 采集和 `ScreenCapturerAndroid`）；当前固定 WS 中继。要恢复 P2P，需要重新引入依赖并把采集做成 RTC 独占，同时配 TURN。
+- **实时画面**：WebRTC 已从客户端与服务端移除（原生库约 10.8MB/ABI，且同一份 MediaProjection 授权无法同时给 WS 采集和 `ScreenCapturerAndroid`）；当前固定 WS 中继。要恢复 P2P，需要重新引入依赖并把采集做成 RTC 独占，同时配 TURN。
 - **日志**：只有 `debug` 会输出每个请求的访问日志，默认 `info`；如需按天切割/外送，目前要交给 docker 日志驱动。
 - **保活**：跨版本机制已实现，但不同 ROM（厂商后台管控）存活率仍需真机验证。
 - 未见失败重试/离线消息队列、多租户管理后台等。

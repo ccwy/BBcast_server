@@ -79,10 +79,7 @@ body { background: #0d0d0f; }
 #inputPanel { max-width: 1280px; margin: 8px auto 0; display: flex; flex-direction: column; gap: .5rem; }
 #inputPanel[hidden] { display: none; }
 
-/* WebRTC 视频接收 */
-.live-video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
-
-/* 传输通道状态浮层：显示当前视频走 RTC 直连还是 WS 中继 */
+/* 传输通道状态浮层：显示当前视频的 WS 中继状态 */
 .live-transport-bar {
   position: absolute; top: 10px; left: 10px; z-index: 5;
   display: flex; align-items: center; gap: 8px;

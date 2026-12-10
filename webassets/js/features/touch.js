@@ -1,6 +1,6 @@
 // 画布坐标穿透：点按 / 滑动 / 长按 / 滚轮 + 点击涟漪
 // 兼容两种渲染：
-//   - 实时画面：canvas(H.264 WebCodecs) / video(WebRTC) 渲染；
+//   - 实时画面：canvas(H.264 WebCodecs) 渲染；
 //   - 看屏模式：<img> 渲染 JPEG 截屏。
 // 关键修复：
 //   1) 事件统一绑定到 stage 容器（看屏模式下 canvas 是 hidden 的，绑在 canvas 上根本收不到事件 → 穿透失效）；
@@ -28,8 +28,6 @@ export function setupTouch(ctx) {
   // 当前正在显示的媒体元素及其原始像素尺寸（用于 object-fit:contain 的留边换算）
   function visibleMedia() {
     const els = ctx.els || {};
-    const v = els.video;
-    if (v && !v.hidden && v.videoWidth > 0) return { el: v, iw: v.videoWidth, ih: v.videoHeight };
     const img = ctx.img || els.img;
     if (img && !img.hidden && img.naturalWidth > 0) return { el: img, iw: img.naturalWidth, ih: img.naturalHeight };
     const c = ctx.canvas || els.canvas;

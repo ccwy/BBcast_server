@@ -171,8 +171,61 @@ function renderLocMarkers() {
   for (const d of locList) { if (d.hasLoc && d.lat) placeMarker(d); }
 }
 
+// 设备侧 LocationManager 上报的是 WGS-84；高德要 GCJ-02，百度要 BD-09。
+// 只在地图渲染时转换，数据库/表格里保留原始 WGS-84，避免重复转换。
+const PI = Math.PI, GCJ_A = 6378245.0, GCJ_EE = 0.00669342162296594323;
+
+function outOfChina(lat, lng) {
+  return lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271;
+}
+
+function transformLat(x, y) {
+  let r = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
+  r += (20 * Math.sin(6 * x * PI) + 20 * Math.sin(2 * x * PI)) * 2 / 3;
+  r += (20 * Math.sin(y * PI) + 40 * Math.sin(y / 3 * PI)) * 2 / 3;
+  r += (160 * Math.sin(y / 12 * PI) + 320 * Math.sin(y * PI / 30)) * 2 / 3;
+  return r;
+}
+
+function transformLng(x, y) {
+  let r = 300 + x + 2 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
+  r += (20 * Math.sin(6 * x * PI) + 20 * Math.sin(2 * x * PI)) * 2 / 3;
+  r += (20 * Math.sin(x * PI) + 40 * Math.sin(x / 3 * PI)) * 2 / 3;
+  r += (150 * Math.sin(x / 12 * PI) + 300 * Math.sin(x / 30 * PI)) * 2 / 3;
+  return r;
+}
+
+function wgs84ToGcj02(lat, lng) {
+  if (outOfChina(lat, lng)) return { lat, lng };
+  let dLat = transformLat(lng - 105, lat - 35);
+  let dLng = transformLng(lng - 105, lat - 35);
+  const radLat = lat / 180 * PI;
+  let magic = Math.sin(radLat);
+  magic = 1 - GCJ_EE * magic * magic;
+  const sqrtMagic = Math.sqrt(magic);
+  dLat = (dLat * 180) / ((GCJ_A * (1 - GCJ_EE)) / (magic * sqrtMagic) * PI);
+  dLng = (dLng * 180) / (GCJ_A / sqrtMagic * Math.cos(radLat) * PI);
+  return { lat: lat + dLat, lng: lng + dLng };
+}
+
+function gcj02ToBd09(lat, lng) {
+  const z = Math.sqrt(lng * lng + lat * lat) + 0.00002 * Math.sin(lat * PI * 3000 / 180);
+  const theta = Math.atan2(lat, lng) + 0.000003 * Math.cos(lng * PI * 3000 / 180);
+  return { lat: z * Math.sin(theta) + 0.006, lng: z * Math.cos(theta) + 0.0065 };
+}
+
+function displayCoord(lat, lng) {
+  if (provider === 'amap') return wgs84ToGcj02(lat, lng);
+  if (provider === 'baidu') {
+    const g = wgs84ToGcj02(lat, lng);
+    return gcj02ToBd09(g.lat, g.lng);
+  }
+  return { lat, lng }; // OSM / Leaflet 使用 WGS-84
+}
+
 function placeMarker(d) {
-  const lat = Number(d.lat), lng = Number(d.lng);
+  const p = displayCoord(Number(d.lat), Number(d.lng));
+  const lat = p.lat, lng = p.lng;
   if (provider === 'osm' && lmap && window.L) {
     if (lmarkers[d.deviceId]) lmarkers[d.deviceId].setLatLng([lat, lng]);
     else lmarkers[d.deviceId] = L.circleMarker([lat, lng], { radius: 8, color: '#2997ff', fillColor: '#2997ff', fillOpacity: .6 }).addTo(lmap).bindPopup(esc(d.name || d.deviceId));

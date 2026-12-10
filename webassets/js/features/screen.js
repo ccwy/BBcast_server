@@ -89,10 +89,7 @@ export function onConfig(cfg) {
 
 function noteFrame() {
   ctx.state.liveFrames++;
-  if (ctx.state.transport !== 'rtc') {
-    const k = (ctx.state.transport === 'trying') ? 'trying' : 'ws';
-    ctx.setTransport(k, (ctx.state.transport === 'trying' ? 'WS 已就绪，等待 RTC 直连… · ' : 'WS 中继 · ') + '已收 ' + ctx.state.liveFrames + ' 帧');
-  }
+  ctx.setTransport('ws', 'WS 中继 · 已收 ' + ctx.state.liveFrames + ' 帧');
 }
 
 // 直接把 H.264 Annex-B 字节送进 WebCodecs 解码（二进制路径省去 base64 解码）
