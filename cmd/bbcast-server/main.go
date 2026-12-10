@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"crypto/tls"
-	"encoding/base64"
 	"log"
 	"net"
 	"net/http"
@@ -71,7 +70,6 @@ func main() {
 		log.Fatalf("初始化 PKI 失败: %v", err)
 	}
 	log.Printf("服务端证书 SHA-256 指纹: %s", p.Fingerprint)
-	log.Printf("SERVER_PUBKEY(把下面 Base64 填到 GitHub 变量 SERVER_PUBKEY): %s", base64.StdEncoding.EncodeToString(p.CertPEM))
 
 	art, err := artifact.New(filepath.Join(cfg.DataDir, "artifacts"))
 	if err != nil {
