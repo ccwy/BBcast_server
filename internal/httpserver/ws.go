@@ -73,9 +73,6 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		case "location":
 			op, _ := m["op"].(string)
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_" + op, "args": map[string]any{}})
-		case "rtc":
-			// WebRTC 信令：浏览器 -> 设备（SDP offer/answer / ICE candidate 原样透传）
-			s.H.SendFrame(deviceID, map[string]any{"t": "rtc", "data": m["data"]})
 		}
 	}
 }

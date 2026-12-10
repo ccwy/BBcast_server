@@ -59,7 +59,7 @@ class ScreenCaptureService : Service() {
         /** 内置声音采集需要 MediaProjection（AudioPlaybackCapture）*/
         fun currentProjection(): MediaProjection? = instance?.projection
 
-        /** 最近一次屏幕共享授权（供 WebRTC 复用同一授权建立 RTC 通道）*/
+        /** 最近一次屏幕共享授权 */
         @Volatile var lastRc: Int = 0
         @Volatile var lastData: Intent? = null
         fun lastResultData(): Intent? = lastData

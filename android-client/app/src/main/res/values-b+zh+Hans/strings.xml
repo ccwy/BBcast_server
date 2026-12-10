@@ -307,24 +307,6 @@
     <string name="about_version">版本 %1$s</string>
     <string name="about_contact">联系作者</string>
     <string name="about_contact_note">手机扫码在 Telegram 联系 · 问题反馈请在 GitHub 提 Issue</string>
-    <string name="update_available">有新版本 %1$s</string>
-    <string name="update_now">更新</string>
-    <string name="update_downloading">正在下载新版本 %1$s · %2$d%%</string>
-    <string name="update_failed">更新失败：%1$s</string>
-    <string name="update_checking">正在检查新版本…</string>
-    <string name="update_latest">已是最新版本</string>
-    <string name="update_check">检查更新</string>
-    <string name="update_auto_on">自动检查新版本：开</string>
-    <string name="update_auto_off">自动检查新版本：关</string>
-    <string name="update_note">打开 BB Cast 时会从项目官网或 GitHub 读取最新版本号，不发送任何设备信息；关掉自动检查后不会访问外网。</string>
-    <string name="update_from">在线升级</string>
-    <string name="update_guide_note">BB Cast 每次打开会检查新版本（访问项目官网或 GitHub），可以在 设置 › 关于 里关掉</string>
-    <string name="upd_err_network">连不上更新服务器</string>
-    <string name="upd_err_format">版本信息格式不对</string>
-    <string name="upd_err_size">文件大小不对</string>
-    <string name="upd_err_hash">文件校验不通过</string>
-    <string name="upd_err_package">不是 BB Cast 的安装包</string>
-    <string name="upd_err_version">版本不比当前的新</string>
     <string name="push_play_protect">被 Google Play 保护机制拦截</string>
     <string name="chk_touch">触控板</string>
     <string name="chk_touch_hid">ADB 全场景触控</string>
@@ -335,4 +317,5 @@
     <string name="touch_drag_needs_adb">按住拖拽需开启“增强 · ADB 调试”</string>
     <string name="chk_a11y_crashed">异常断开 · 请在设置中先关闭再重新开启</string>
     <string name="pill_a11y_crashed">无障碍服务异常断开：请在系统无障碍设置中将其关闭再重新开启</string>
+    <string name="update_server_note">客户端升级由服务端「设备管理 › 升级客户端」推送安装包，电视端不再自己联网检查版本。</string>
 </resources>

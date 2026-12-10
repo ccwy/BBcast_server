@@ -4,10 +4,14 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -91,6 +95,9 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	// 用请求头里的有效 token 重新下发页面 Cookie：移动端退出浏览器后
+	// 会话 Cookie 可能已丢失，登录页靠这次 /api/me 把 Cookie 补回来，避免反复跳转。
+	setSessionCookie(w, r, sess.Token)
 	name := ""
 	if u, ok := s.St.UserByID(sess.UserID); ok {
 		name = u.Username
@@ -120,7 +127,8 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		SDK      int       `json:"sdk"`
 		Online   bool      `json:"online"`
 		LastSeen time.Time `json:"lastSeen"`
-		// Diag 诊断日志是否开启（由服务端「设备状态」页控制）
+		// Diag 诊断入口是否显示：默认 false（客户端首次安装隐藏），
+		// 只有服务端在「设备状态」里显式拨开过（DiagSet）才为 true。
 		Diag bool `json:"diag"`
 		// AutoStart 开机自启（null=设备从未上报），来自落库的设备配置
 		AutoStart *bool `json:"autoStart"`
@@ -130,7 +138,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if d.Revoked {
 			continue
 		}
-		it := item{ID: d.ID, Name: d.Name, Model: d.Model, SDK: d.SDK, LastSeen: d.LastSeen, Diag: !d.DiagOff}
+		it := item{ID: d.ID, Name: d.Name, Model: d.Model, SDK: d.SDK, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff}
 		if d.AutoStart >= 0 {
 			on := d.AutoStart == 1
 			it.AutoStart = &on
@@ -141,7 +149,15 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		}
 		list = append(list, it)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": list, "fingerprint": s.Pki.Fingerprint})
+	// 只返回“显式选过”的设备：为空时前端才会自动选一台并入网；
+	// 这样切换页面/刷新时不会把用户已经选好的 A 设备覆盖成列表里的第一台。
+	selected := ""
+	if id := s.Auth.Device(sess.Token); id != "" {
+		if d, ok := s.St.DeviceByID(id); ok && d.TenantID == sess.TenantID && !d.Revoked {
+			selected = d.ID
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": list, "fingerprint": s.Pki.Fingerprint, "currentDeviceId": selected})
 }
 
 func (s *Server) handleSelectDevice(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -251,6 +267,136 @@ func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request, sess
 
 // handleDeviceDiag 开关设备端诊断日志。首次安装默认开启，这里只负责「是否关闭」。
 // 设备在线时立刻下发 cfg 帧；离线则记录在库里，下次握手成功（welcome 之后）自动同步。
+// apkVerRe 从文件名里取版本号：bbcast-1.1.4-36.apk → 36；取不到就用修改时间排序。
+var apkVerRe = regexp.MustCompile(`(\d+)\.apk$`)
+
+// pickClientAPK 在 <data>/client-apk 里挑客户端升级包：文件名带 versionCode 的取最大，其次取最新修改的。
+func (s *Server) pickClientAPK() (path, name string, err error) {
+	entries, err := os.ReadDir(s.Cfg.ClientAPKDir)
+	if err != nil {
+		return "", "", fmt.Errorf("读取升级包目录失败: %w", err)
+	}
+	type cand struct {
+		path, name string
+		code       int64
+		mod        time.Time
+	}
+	var list []cand
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".apk") {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		var code int64
+		if m := apkVerRe.FindStringSubmatch(e.Name()); m != nil {
+			code, _ = strconv.ParseInt(m[1], 10, 64)
+		}
+		list = append(list, cand{filepath.Join(s.Cfg.ClientAPKDir, e.Name()), e.Name(), code, info.ModTime()})
+	}
+	if len(list) == 0 {
+		return "", "", fmt.Errorf("升级包目录 %s 里没有 .apk（文件名建议带 versionCode，如 bbcast-1.1.4-36.apk）", s.Cfg.ClientAPKDir)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].code != list[j].code {
+			return list[i].code > list[j].code
+		}
+		return list[i].mod.After(list[j].mod)
+	})
+	return list[0].path, list[0].name, nil
+}
+
+// handleClientUpdate 把 <data>/client-apk 里的客户端 APK 推给指定设备安装：
+// 复用 APK 推送链路（制品仓 + /dl 拉取 + 设备端安装），能静默就静默，装不了设备会回退系统确认弹窗。
+func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID     string `json:"id"`
+		Silent *bool  `json:"silent"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		if cur, ok := s.currentDeviceID(sess); ok {
+			id = cur
+		}
+	}
+	if id == "" {
+		writeErr(w, http.StatusNotFound, "no device")
+		return
+	}
+	dev, ok := s.St.DeviceByID(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "unknown device")
+		return
+	}
+	if dev.TenantID != sess.TenantID {
+		writeErr(w, http.StatusForbidden, "cross-tenant access")
+		return
+	}
+
+	path, name, err := s.pickClientAPK()
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "打开升级包失败")
+		return
+	}
+	sha, size, err := s.Art.Save(f)
+	f.Close()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存升级包失败")
+		return
+	}
+
+	silent := true
+	if req.Silent != nil {
+		silent = *req.Silent
+	}
+	pkg, ver := apkmeta.PackageName(path)
+	art := store.Artifact{
+		ID: store.NewID(), TenantID: sess.TenantID, SHA256: sha, Size: size, Name: name,
+		Pkg: pkg, VerName: ver, CreatedAt: time.Now(), CreatedBy: sess.UserID,
+	}
+	if err := s.St.CreateArtifact(art); err != nil {
+		writeErr(w, http.StatusInternalServerError, "登记制品失败")
+		return
+	}
+	pid := store.NewID()
+	if err := s.St.CreatePush(store.PushRecord{
+		ID: pid, TenantID: sess.TenantID, DeviceID: id, ArtifactID: art.ID, Name: name,
+		Status: store.PushUploaded, Silent: silent, CreatedAt: time.Now(),
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "创建推送记录失败")
+		return
+	}
+
+	online := s.H.IsOnline(id)
+	if online {
+		s.H.SendFrame(id, map[string]any{
+			"t": "artifact", "artifactId": art.ID, "pushId": pid, "url": "/dl/" + art.ID,
+			"sha256": sha, "size": size, "name": name, "silent": silent,
+		})
+	}
+	s.fanoutDeviceState(id, sess.TenantID)
+	log.Printf("[客户端升级] 已推送 %s（%d 字节）到设备 %s，静默=%v 在线=%v", name, size, id, silent, online)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "pushId": pid, "name": name, "size": size, "sha256": sha,
+		"version": ver, "package": pkg, "silent": silent, "online": online,
+	})
+}
+
 func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -273,8 +419,9 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusForbidden, "cross-tenant access")
 		return
 	}
-	// 只控制设备端「诊断日志」按钮/窗口的显示；日志照常上报，所以关掉不影响服务端看日志
-	s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.DiagOff = !req.On })
+	// 只控制设备端「诊断日志」按钮/窗口的显示；日志照常上报，所以关掉不影响服务端看日志。
+	// DiagSet 记录「用户显式设置过」，之后握手才会下发 cfg；没设过就保留客户端自己的默认（首次安装隐藏）。
+	s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.DiagSet = true; dv.DiagOff = !req.On })
 	s.St.Audit("device.diag", map[string]any{"deviceId": req.ID, "on": req.On})
 
 	sent := false
@@ -407,11 +554,12 @@ func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *au
 		return
 	}
 	id, _ := s.currentDeviceID(sess)
+	list := s.St.PushesByTenant(sess.TenantID)
+	if id != "" {
+		list = s.St.PushesByDevice(id) // 安装记录按设备存，天然只带这台设备的
+	}
 	items := make([]map[string]any, 0)
-	for _, p := range s.St.PushesByTenant(sess.TenantID) {
-		if id != "" && p.DeviceID != id {
-			continue
-		}
+	for _, p := range list {
 		status, note := p.Status, p.Note
 		if (status == store.PushQueued || status == store.PushUploaded) && time.Since(p.CreatedAt) > 10*time.Minute {
 			status = store.PushFailed
@@ -700,6 +848,8 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	dev := store.Device{
 		ID: id, TenantID: tenant, Name: name, Model: req.Model, SDK: req.SDK,
 		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
+		// 新设备默认隐藏电视上的诊断入口（客户端首次安装也是隐藏），DiagSet=false 表示服务端没设过、握手不下发
+		DiagOff: true,
 	}
 	if err := s.St.CreateDevice(dev); err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建设备失败")

@@ -308,24 +308,6 @@
     <string name="about_version">Version %1$s</string>
     <string name="about_contact">Contact the author</string>
     <string name="about_contact_note">Scan with your phone for Telegram · Report issues on GitHub</string>
-    <string name="update_available">New version %1$s</string>
-    <string name="update_now">Update</string>
-    <string name="update_downloading">Downloading %1$s · %2$d%%</string>
-    <string name="update_failed">Update failed: %1$s</string>
-    <string name="update_checking">Checking for updates…</string>
-    <string name="update_latest">You\'re up to date</string>
-    <string name="update_check">Check for updates</string>
-    <string name="update_auto_on">Auto-check: On</string>
-    <string name="update_auto_off">Auto-check: Off</string>
-    <string name="update_note">When BB Cast opens, it reads the latest version number from the project site or GitHub and sends no device information. Turn auto-check off and BB Cast never goes online.</string>
-    <string name="update_from">Online update</string>
-    <string name="update_guide_note">BB Cast checks for new versions when it opens (via the project site or GitHub). You can turn this off in Settings › About.</string>
-    <string name="upd_err_network">Can\'t reach the update server</string>
-    <string name="upd_err_format">Invalid version info</string>
-    <string name="upd_err_size">File size doesn\'t match</string>
-    <string name="upd_err_hash">File checksum doesn\'t match</string>
-    <string name="upd_err_package">Not a BB Cast package</string>
-    <string name="upd_err_version">Not newer than the installed version</string>
     <string name="push_play_protect">Blocked by Google Play Protect</string>
     <string name="chk_touch">Trackpad</string>
     <string name="chk_touch_hid">ADB full touch</string>
@@ -336,4 +318,5 @@
     <string name="touch_drag_needs_adb">Press-and-drag requires \"Enhanced · ADB debugging\"</string>
     <string name="chk_a11y_crashed">Disconnected · Turn off and back on in settings</string>
     <string name="pill_a11y_crashed">Accessibility disconnected: turn BB Cast off and back on in Accessibility settings</string>
+    <string name="update_server_note">Client updates are pushed from the server (Devices › Update client). The TV no longer checks for updates online.</string>
 </resources>

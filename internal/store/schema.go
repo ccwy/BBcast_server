@@ -47,9 +47,12 @@ func openDB(dir string) (*sql.DB, error) {
 //   - users        登录用户信息
 //   - devices      设备指纹(公钥)、设备登录时间(last_seen)、基础信息(name/model/sdk)、在线状态
 //   - enroll_codes 一次性入网码（鉴权用，量很小）
+//   - pushes       安装记录（按设备保存，删设备时一并删除）
+//   - media        媒体库索引（文件本体仍在 <data>/media/）
+//   - audit        操作审计流水（原来写 audit.jsonl，现已入库）
 //
-// 说明：媒体文件、转发/上传文件、截图、制品(APK)本体、公私钥文件都以「文件」形式落在 -data 目录，
-// 不进数据库；实时画面/推流帧、设备上报的运行时状态（CPU/内存/网络等）属于展示态，不持久化。
+// 说明：媒体/转发/截图/制品(APK)的**文件本体**、公私钥文件以「文件」形式落在 -data 目录，
+// 只把元数据放进数据库；实时画面/推流帧、设备上报的运行时状态（CPU/内存/网络等）属于展示态，不持久化。
 func migrate(db *sql.DB) error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS users(
@@ -72,7 +75,8 @@ func migrate(db *sql.DB) error {
 			last_seen  INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL DEFAULT 0,
 			revoked    INTEGER NOT NULL DEFAULT 0,
-			diag_off   INTEGER NOT NULL DEFAULT 0,
+			diag_off   INTEGER NOT NULL DEFAULT 1,
+			diag_set   INTEGER NOT NULL DEFAULT 0,
 			auto_start INTEGER NOT NULL DEFAULT -1
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_tenant_pubkey ON devices(tenant_id, pub_key)`,
@@ -86,6 +90,44 @@ func migrate(db *sql.DB) error {
 			updated_at INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY(tenant_id, key)
 		)`,
+		// pushes：安装记录按设备落库（原来放内存，服务重启就丢；网页刷新也看不到历史）。
+		// 归属 device_id，删设备时级联删除，不跨设备串数据。
+		`CREATE TABLE IF NOT EXISTS pushes(
+			id          TEXT PRIMARY KEY,
+			tenant_id   TEXT NOT NULL,
+			device_id   TEXT NOT NULL,
+			artifact_id TEXT,
+			name        TEXT,
+			status      TEXT NOT NULL,
+			note        TEXT,
+			silent      INTEGER NOT NULL DEFAULT 0,
+			created_at  INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS ix_pushes_tenant ON pushes(tenant_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS ix_pushes_device ON pushes(device_id, created_at)`,
+		// media：媒体库索引（相机照片/录像、相册、文件的元数据）。文件本体仍在 <data>/media/，
+		// 但索引进数据库，不再生成 media/index.json。
+		`CREATE TABLE IF NOT EXISTS media(
+			id         TEXT PRIMARY KEY,
+			name       TEXT,
+			kind       TEXT NOT NULL,
+			source     TEXT,
+			ext        TEXT NOT NULL,
+			size       INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS ix_media_created ON media(created_at DESC)`,
+		// audit：操作审计流水（登录、入网、上下线、推送、诊断开关、重命名、删除等）。
+		// 原来是追加写 audit.jsonl，现在统一进库，data 目录只留数据库与实体文件。
+		`CREATE TABLE IF NOT EXISTS audit(
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			ts         TEXT NOT NULL,
+			event      TEXT NOT NULL,
+			tenant_id  TEXT,
+			fields     TEXT,
+			created_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS ix_audit_created ON audit(created_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS enroll_codes(
 			code_hash  TEXT PRIMARY KEY,
 			tenant_id  TEXT NOT NULL,
@@ -102,6 +144,7 @@ func migrate(db *sql.DB) error {
 	// 增量列：老库升级时补列（SQLite 的 ADD COLUMN 不支持 IF NOT EXISTS，先查 PRAGMA）
 	adds := []struct{ table, column, ddl string }{
 		{"devices", "diag_off", `ALTER TABLE devices ADD COLUMN diag_off INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "diag_set", `ALTER TABLE devices ADD COLUMN diag_set INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "auto_start", `ALTER TABLE devices ADD COLUMN auto_start INTEGER NOT NULL DEFAULT -1`},
 	}
 	for _, a := range adds {

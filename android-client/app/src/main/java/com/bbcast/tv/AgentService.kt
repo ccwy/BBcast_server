@@ -85,6 +85,8 @@ class AgentService : Service() {
         val base = ServerConfig.baseUrl(this)
         if (base.isEmpty()) {
             startError = "未内置服务端域名（SERVER_DOMAIN）"
+            // 入网失败：把诊断入口显示出来，用户可以直接在电视上导出日志排查
+            Diag.setVisible(this, true)
             return
         }
         try {
@@ -104,14 +106,18 @@ class AgentService : Service() {
             if (did.isEmpty()) {
                 startError = "入网失败：$txt"
                 Diag.result("Agent", startError!!)
+                Diag.setVisible(this, true)
             } else {
                 ServerConfig.save(this, base, did)
                 startError = null
                 Diag.result("Agent", "自动入网成功 deviceId=$did")
+                // 顺利入网：默认把诊断入口收起来（服务端显式开启时，握手后的 cfg 会再打开）
+                Diag.setVisible(this, false)
             }
         } catch (e: Exception) {
             startError = "入网失败：${e.javaClass.simpleName} ${e.message ?: ""}"
             Diag.result("Agent", startError!!)
+            Diag.setVisible(this, true)
         }
     }
 
@@ -169,8 +175,6 @@ class AgentService : Service() {
                     ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId, silent)
                 }
 
-                override fun onRtc(data: JSONObject) { WebRtcClient.onSignal(this@AgentService, data) }
-
                 // 服务端下发诊断入口开关：只控制电视上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
                 override fun onConfig(diag: Boolean) {
                     val changed = Diag.setVisible(this@AgentService, diag)
@@ -205,7 +209,6 @@ class AgentService : Service() {
             },
         )
         client = c
-        currentClient = c
         c.connect()
         heartbeat?.cancel()
         heartbeat = scope.launch {
@@ -303,9 +306,6 @@ class AgentService : Service() {
 
         /** 正在用 ADB 恢复无障碍时为 true，主界面这段时间不显示“无障碍已关闭” */
         @Volatile var restoringAccessibility = false
-
-        /** 当前 AgentClient（供 WebRtcClient 发信令）*/
-        @Volatile var currentClient: AgentClient? = null
     }
 }
 

@@ -12,8 +12,10 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 运行日志（最近 200 条）、各项测试的最近结果、上次崩溃，供电视自检页、网页和导出诊断使用。
  *
- * 开关：只控制电视上「诊断日志」入口按钮和诊断窗口是否显示，首次安装默认显示，由服务端「设备状态」页切换；
- * 日志本身不受开关影响——始终记录、始终上报，服务端随时能看（关闭只是让用户看不见这个入口）。
+ * 开关：只控制电视上「诊断日志」入口按钮和诊断窗口是否显示。
+ * 默认策略：首次安装隐藏；入网失败时自动显示（方便用户自己导出日志排查）；
+ * 入网成功后回到隐藏；服务端在「设备状态」里显式拨动过开关时以服务端为准。
+ * 日志本身不受开关影响——始终记录、始终上报，服务端随时能看（隐藏只是让用户看不见这个入口）。
  * 顺序：对外导出一律「最新在上」，电视上的诊断窗口也是最新的排在最前面。
  */
 object Diag {
@@ -26,9 +28,9 @@ object Diag {
     private lateinit var crashFile: File
     private var prefs: SharedPreferences? = null
 
-    /** 电视上是否显示诊断日志入口与窗口：首次安装默认显示，服务端可隐藏；日志始终记录并上报 */
+    /** 电视上是否显示诊断日志入口与窗口：首次安装默认隐藏，入网失败才显示；日志始终记录并上报 */
     @Volatile
-    var visible: Boolean = true
+    var visible: Boolean = false
         private set
 
     /** 测试项名称 → 最近一次结果 */
@@ -37,7 +39,8 @@ object Diag {
     /** 进程崩溃时内存日志会丢失，把崩溃堆栈写进文件，下次启动后仍能导出 */
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
-        visible = prefs?.getBoolean(KEY_UI, prefs?.getBoolean(KEY_LEGACY, true) ?: true) ?: true
+        // 没有存过（首次安装）→ 隐藏；老版本存过 diagEnabled 的沿用用户上次选择
+        visible = prefs?.getBoolean(KEY_UI, prefs?.getBoolean(KEY_LEGACY, false) ?: false) ?: false
         crashFile = File(ctx.filesDir, "crash.txt")
         val system = Thread.getDefaultUncaughtExceptionHandler()!!
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
@@ -58,7 +61,7 @@ object Diag {
         if (on == visible) return false
         visible = on
         prefs?.edit()?.putBoolean(KEY_UI, on)?.apply()
-        log(if (on) "[诊断] 服务端已显示电视上的诊断日志入口" else "[诊断] 服务端已隐藏电视上的诊断日志入口（日志仍照常记录并上报）")
+        log(if (on) "[诊断] 已显示电视上的诊断日志入口" else "[诊断] 已隐藏电视上的诊断日志入口（日志仍照常记录并上报）")
         return true
     }
 

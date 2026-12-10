@@ -141,6 +141,16 @@ func (m *Manager) SetDevice(token, deviceID string) {
 	m.mu.Unlock()
 }
 
+// Device 返回会话显式选中的设备；没有选过时为空，由调用方决定回退策略。
+func (m *Manager) Device(token string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if s, ok := m.sessions[token]; ok {
+		return s.DeviceID
+	}
+	return ""
+}
+
 func HashEnrollCode(code string) string {
 	sum := sha256.Sum256([]byte(code))
 	return hex.EncodeToString(sum[:])

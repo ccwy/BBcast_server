@@ -1,0 +1,64 @@
+package store
+
+import (
+	"testing"
+	"time"
+)
+
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	st, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatalf("打开库失败: %v", err)
+	}
+	return st
+}
+
+// 安装记录必须落库：重启（重新 Load）后还在，且能按设备查出来。
+func TestPushPersistsAcrossReload(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Load(dir)
+	if err != nil {
+		t.Fatalf("打开库失败: %v", err)
+	}
+	if err := st.CreateDevice(Device{ID: "dev-1", TenantID: "t1", Name: "客厅", PubKeyB64: "pk"}); err != nil {
+		t.Fatalf("建设备失败: %v", err)
+	}
+	rec := PushRecord{ID: "push-1", TenantID: "t1", DeviceID: "dev-1", Name: "a.apk", Status: PushQueued, CreatedAt: time.Now()}
+	if err := st.CreatePush(rec); err != nil {
+		t.Fatalf("写安装记录失败: %v", err)
+	}
+	if err := st.UpdatePush("push-1", func(p *PushRecord) { p.Status = PushInstalled }); err != nil {
+		t.Fatalf("更新安装记录失败: %v", err)
+	}
+
+	// 模拟服务重启：重新打开同一个数据目录
+	st2, err := Load(dir)
+	if err != nil {
+		t.Fatalf("重启后打开失败: %v", err)
+	}
+	list := st2.PushesByDevice("dev-1")
+	if len(list) != 1 {
+		t.Fatalf("重启后应还有 1 条安装记录，实际 %d 条", len(list))
+	}
+	if list[0].Status != PushInstalled || list[0].Name != "a.apk" {
+		t.Fatalf("安装记录内容不对: %+v", list[0])
+	}
+}
+
+// 删设备时安装记录一起删掉，不留孤儿数据。
+func TestDeleteDeviceRemovesPushes(t *testing.T) {
+	st := newTestStore(t)
+	if err := st.CreateDevice(Device{ID: "dev-2", TenantID: "t1", Name: "卧室", PubKeyB64: "pk2"}); err != nil {
+		t.Fatalf("建设备失败: %v", err)
+	}
+	if err := st.CreatePush(PushRecord{ID: "push-2", TenantID: "t1", DeviceID: "dev-2", Name: "b.apk", Status: PushInstalled, CreatedAt: time.Now()}); err != nil {
+		t.Fatalf("写安装记录失败: %v", err)
+	}
+	if err := st.DeleteDevice("dev-2"); err != nil {
+		t.Fatalf("删设备失败: %v", err)
+	}
+	if got := st.PushesByDevice("dev-2"); len(got) != 0 {
+		t.Fatalf("删设备后安装记录应清空，实际还有 %d 条", len(got))
+	}
+}

@@ -54,11 +54,12 @@ implementation("com.squareup.okhttp3:okhttp:4.12.0")
 ## 5. 配置方式
 
 1. **服务端地址 / 设备 ID**：通过 `EnrollActivity` 入网时写入 `SharedPreferences("agent")`：
-   - `baseUrl`（如 `https://1.2.3.4:8443`）
+   - `baseUrl`（如 `https://bbcast.example.com`，指向服务端/反代地址）
    - `deviceId`
    也可用 adb 预置：`adb shell am start -n com.bbcast.tv/.EnrollActivity`。
-2. **固定 CA**：把服务端首次启动生成的 `server/data/ca.crt` 拷到 `android-client/app/src/main/assets/ca.crt`。
-   `AgentClient.buildHttpClient` 用它做 TLS 证书固定（Phase1 没有 CA 文件时回退系统信任，仅便于调试）。
+2. **服务端证书**：服务端不再自签/自建证书，只使用你放进 `data/server.crt`（或 `.cer`）+ `data/server.key` 的那一对（启动时校验配对）。
+   把这张 `server.crt` 下载到 `android-client/app/src/main/assets/server_pubkey.crt`（CI 按 `SERVER_PUBKEY` 的下载 URL 自动做这一步），
+   客户端 `Tls.verifyServerNonce` 用它的公钥验证服务端握手签名；TLS 传输层走系统信任（通常由反代提供域名证书）。
 3. **设备密钥**：首次入网时 `AgentKey.loadOrCreate` 生成 Ed25519 密钥对；优先 Android Keystore，不支持时回退应用私有目录（`files/device-ed25519.*`）。公钥以裸 32 字节 base64 提交给 `/api/enroll`。
 4. **无障碍 / 安装权限 / 定位**：与旧版一致，沿用 `GuideActivity`、`CheckActivity`、`Setup` 的引导。
 
@@ -67,7 +68,7 @@ implementation("com.squareup.okhttp3:okhttp:4.12.0")
 ```bash
 cd android-client
 ./gradlew assembleDebug
-# 需设置 ANDROID_HOME / ANDROID_SDK_ROOT，安装 compileSdk=36、NDK 28.2 与 cmake
+# 需设置 ANDROID_HOME / ANDROID_SDK_ROOT，安装 compileSdk=36（已无 C/C++ 代码，不需要 NDK/cmake）
 ```
 
 本环境无 Android SDK，未执行编译。

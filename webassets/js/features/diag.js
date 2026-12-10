@@ -84,7 +84,8 @@ async function setAutoStart(input) {
 // 诊断日志开关：默认开启，由服务端控制关闭；设备离线时服务端记住，上线握手后自动同步
 let diagPending = null;
 
-function diagRow(dev) {
+// 开关状态来自设备 state 的顶层 diag（dev 里没有这个字段，之前取 dev.diag 永远 undefined → 开关一直置灰）
+function diagRow(state) {
   const row = document.createElement('div');
   row.className = 'dev-line dev-switch';
   const k = document.createElement('span');
@@ -96,8 +97,8 @@ function diagRow(dev) {
   input.type = 'checkbox';
   input.className = 'form-check-input';
   input.setAttribute('role', 'switch');
-  const known = typeof dev.diag === 'boolean'; // 旧版客户端不上报该字段：开关置灰
-  input.checked = diagPending !== null ? diagPending : (known ? dev.diag : true);
+  const known = typeof state.diag === 'boolean'; // 旧版客户端不上报该字段：开关置灰
+  input.checked = diagPending !== null ? diagPending : (known ? state.diag : true);
   input.disabled = !known || diagPending !== null || !currentDeviceId();
   input.title = known ? t('diag_hint') : t('dev_wait');
   input.onchange = () => setDiag(input);
@@ -140,7 +141,7 @@ function renderDevStatus(m) {
     return;
   }
   box.appendChild(autoStartRow(d));
-  box.appendChild(diagRow(d));
+  box.appendChild(diagRow(m));
   const rows = [];
   const add = (label, val, level) => { if (val === undefined || val === null || val === '') return; rows.push({ label, val: String(val), level }); };
   const pct = v => (typeof v === 'number' && v >= 0 && v <= 100) ? v : null;

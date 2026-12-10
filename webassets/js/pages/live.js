@@ -6,7 +6,6 @@ import { api } from '../core/auth.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
 import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onFrame, onConfig, onResync } from '../features/screen.js';
-import { initRtc, startWebRtc, stopWebRtc, onRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
 import { setupKeys } from '../features/keys.js';
@@ -21,7 +20,6 @@ const els = {
   stage: $('#liveStage'),
   canvas: $('#liveCanvas'),
   img: $('#liveImg'),
-  video: $('#liveVideo'),
   placeholder: $('#livePlaceholder'),
 };
 let ws = null;
@@ -39,7 +37,7 @@ const ctx = {
   setTransport,
 };
 
-// ---------- 传输通道状态：优先 RTC，不可用自动回退 WS ----------
+// ---------- 传输通道状态：固定 WS 中继 ----------
 function setTransport(kind, detail) {
   state.transport = kind;
   state.transportDetail = detail || '';
@@ -48,10 +46,7 @@ function setTransport(kind, detail) {
   if (badge) {
     const map = {
       idle: ['text-bg-secondary', t('xport_idle')],
-      trying: ['text-bg-warning', t('xport_trying')],
-      rtc: ['text-bg-success', t('xport_rtc')],
       ws: ['text-bg-primary', t('xport_ws')],
-      fallback: ['text-bg-primary', t('xport_fallback')],
     };
     const m = map[kind] || map.idle;
     badge.className = 'badge rounded-pill ' + m[0];
@@ -123,9 +118,8 @@ function startLive() {
   if (window.__hadFrame) { els.canvas.hidden = false; els.placeholder.hidden = true; }
   else { els.placeholder.hidden = false; els.placeholder.textContent = t('live_connecting'); }
   $('#liveInfo').textContent = ('VideoDecoder' in window) ? t('live_connecting') : t('live_unsupported');
-  // 先让设备开挖采集管线，再发起 RTC 协商，避免 hello 早于 screen_start 被设备忽略
+  // 客户端不再有 WebRTC，直接开挖采集管线，画面固定走 WS 中继
   sendScreen('start');
-  startWebRtc();
   burstKeyframes(2000);
   clearTimeout(window.__nh);
   window.__nh = setTimeout(() => {
@@ -140,7 +134,6 @@ function stopLive() {
   // 关闭实时画面时，麦克风/内置声音一并停止（音频仅在实时画面期间采集）
   if (isAudioOn()) { try { audioStop(); } catch (_) {} }
   sendScreen('stop');
-  stopWebRtc();
   clearTimeout(window.__nh);
   stopBurst();
   els.canvas.hidden = true;
@@ -191,13 +184,11 @@ function onMessage(m) {
   else if (m.type === 'screen_frame') onFrame(m.data);
   else if (m.type === 'screen_config') onConfig(m.data);
   else if (m.type === 'audio') onAudioFrame(m.data);
-  else if (m.type === 'rtc') onRtc(m.data);
   else if (m.type === 'screen_resync') onResync();
 }
 
 // ---------- 装配与启动 ----------
 initScreen(ctx);
-initRtc(ctx);
 setupTouch(ctx);
 setupInput();
 setupKeys(ctx);
@@ -219,12 +210,8 @@ ws = createSocket({
   onOpen(c) {
     state.online = true;
     renderStatus();
-    // 只有实时画面开启时才发起 RTC 协商；否则会给设备发无意义的 hello，
-    // 触发设备重复启动已占用的 MediaProjection（诊断日志刷屏）。
-    if (state.livePlaying) {
-      c.send(JSON.stringify({ type: 'rtc', data: { kind: 'hello' } }));
-      sendScreen('start');
-    }
+    // 实时画面固定走 WS 中继；重连后重新拉起设备采集
+    if (state.livePlaying) sendScreen('start');
   },
   onClose() { state.online = false; renderStatus(); },
   onMessage,

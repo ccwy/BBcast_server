@@ -15,6 +15,7 @@ import (
 	"bbcast/server/internal/auth"
 	"bbcast/server/internal/config"
 	"bbcast/server/internal/hub"
+	"bbcast/server/internal/logx"
 	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/store"
@@ -84,6 +85,10 @@ func isHTTPS(r *http.Request) bool {
 func setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: token, Path: "/",
+		// 必须是持久 Cookie：移动端浏览器彻底退出后会丢弃会话 Cookie，
+		// 但 localStorage 里的 token 还在，重开页面就会在 / 与 /login 之间反复跳。
+		// 这里与会话默认 24h 对齐；服务端会话失效后，登录页会校验失败并清掉本地 token。
+		MaxAge:   24 * 60 * 60,
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r),
 	})
 }
@@ -136,12 +141,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/setup", http.StatusFound)
 			return
 		}
-		// 已登录用户访问登录页直接回控制台。
-		if s.pageSession(r) != nil {
-			noStore(w)
-			http.Redirect(w, r, "/", http.StatusFound)
-			return
-		}
+		// 这里故意不再仅凭 Cookie 跳回首页：页面鉴权 Cookie 可能还在，
+		// 但 localStorage 里的 token 已被浏览器清掉。此时 auth.js 会把页面送回
+		// /login，而 /login 又凭 Cookie 跳回 /，形成无限闪烁。
+		// 是否已登录交给 login.js 用 token + /api/me 判断，服务端只负责渲染登录页。
 		if !s.Web.ServeLogin(w, r) {
 			writeErr(w, http.StatusNotFound, "login not found")
 		}
@@ -237,6 +240,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleServerInfo(w, r, sess)
 	case path == "/api/settings":
 		s.handleSettings(w, r, sess)
+	case path == "/api/client-update":
+		s.handleClientUpdate(w, r, sess)
 	case path == "/api/device/diag":
 		s.handleDeviceDiag(w, r, sess)
 	case path == "/api/device/rename":
@@ -318,6 +323,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	// 接口状态（登录态、设备选择）变化快，禁止浏览器/代理缓存，避免移动端恢复旧响应。
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
 }
@@ -327,8 +334,8 @@ func writeErr(w http.ResponseWriter, status int, reason string) {
 }
 
 func (s *Server) currentDeviceID(sess *auth.Session) (string, bool) {
-	if sess.DeviceID != "" {
-		if d, ok := s.St.DeviceByID(sess.DeviceID); ok && d.TenantID == sess.TenantID && !d.Revoked {
+	if id := s.Auth.Device(sess.Token); id != "" {
+		if d, ok := s.St.DeviceByID(id); ok && d.TenantID == sess.TenantID && !d.Revoked {
 			return d.ID, true
 		}
 	}
@@ -374,10 +381,8 @@ func (s *Server) doRelay(r *http.Request, sess *auth.Session, op string, args an
 		log.Printf("[中继] op=%s device=%s 失败：%v", op, id, err)
 		return hub.Result{}, http.StatusConflict, err.Error()
 	}
-	// gallery_thumb 调用频繁，避免刷屏
-	if op != "gallery_thumb" {
-		log.Printf("[中继] op=%s device=%s ok=%v 耗时=%s", op, id, res.OK, time.Since(start).Round(time.Millisecond))
-	}
+	// 成功的中继日志只在 debug 输出（设备操作很频繁，默认 info 下会刷满日志）
+	logx.Debugf("[中继] op=%s device=%s ok=%v 耗时=%s", op, id, res.OK, time.Since(start).Round(time.Millisecond))
 	return res, http.StatusOK, ""
 }
 
@@ -396,7 +401,7 @@ func (s *Server) relayTo(r *http.Request, deviceID, op string, args any, timeout
 		log.Printf("[中继] op=%s device=%s 失败：%v", op, deviceID, err)
 		return hub.Result{}, http.StatusConflict, err.Error()
 	}
-	log.Printf("[中继] op=%s device=%s ok=%v 耗时=%s", op, deviceID, res.OK, time.Since(start).Round(time.Millisecond))
+	logx.Debugf("[中继] op=%s device=%s ok=%v 耗时=%s", op, deviceID, res.OK, time.Since(start).Round(time.Millisecond))
 	return res, http.StatusOK, ""
 }
 

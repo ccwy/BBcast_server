@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"bbcast/server/internal/hub"
+	"bbcast/server/internal/logx"
 	"bbcast/server/internal/store"
 )
 
@@ -45,14 +46,14 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	ip := realIP(r)
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		log.Printf("[设备] %s WebSocket 升级失败: %v", ip, err)
+		logx.Debugf("[设备] %s WebSocket 升级失败: %v", ip, err)
 		return
 	}
 
 	nonce := make([]byte, 32)
 	rand.Read(nonce)
 	if err := conn.WriteJSON(map[string]string{"t": "challenge", "nonce": base64.StdEncoding.EncodeToString(nonce)}); err != nil {
-		log.Printf("[设备] %s 下发 challenge 失败: %v", ip, err)
+		logx.Debugf("[设备] %s 下发 challenge 失败: %v", ip, err)
 		conn.Close()
 		return
 	}
@@ -60,12 +61,12 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 	var hello frame
 	if err := conn.ReadJSON(&hello); err != nil {
-		log.Printf("[设备] %s 等待 hello 失败（可能设备侧未发送或网络中断）: %v", ip, err)
+		logx.Debugf("[设备] %s 等待 hello 失败（可能设备侧未发送或网络中断）: %v", ip, err)
 		conn.Close()
 		return
 	}
 	if hello.T != "hello" || hello.DeviceID == "" {
-		log.Printf("[设备] %s 首帧不是合法 hello（t=%q deviceId=%q）", ip, hello.T, hello.DeviceID)
+		logx.Debugf("[设备] %s 首帧不是合法 hello（t=%q deviceId=%q）", ip, hello.T, hello.DeviceID)
 		conn.WriteJSON(map[string]string{"t": "error", "reason": "expected hello"})
 		conn.Close()
 		return
@@ -124,13 +125,15 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[设备] deviceId=%s 下发的 welcome 不含签名，客户端将拒绝连接", dev.ID)
 	}
 	d.Send(map[string]string{"t": "welcome", "sign": serverSig})
-	// 服务端持有的设备配置（诊断日志开关）随握手同步一次，服务端为准：
-	// 只控制电视上「诊断日志」按钮与窗口的显示（DiagOff=false 即显示，首次安装默认显示）；
-	// 日志始终记录并上报，关掉后服务端诊断页照样有内容。
-	if err := d.Send(map[string]any{"t": "cfg", "data": map[string]any{"diag": !dev.DiagOff}}); err != nil {
-		log.Printf("[设备] deviceId=%s 下发配置失败: %v", dev.ID, err)
-	} else {
-		log.Printf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", dev.ID, !dev.DiagOff)
+	// 设备配置（诊断入口开关）随握手同步一次，但只在服务端「显式设置过」时才下发：
+	// 客户端首次安装默认隐藏入口、入网失败时本地显示；服务端没设过就不下发，避免把它重新打开。
+	// 日志始终记录并上报，隐藏的只是电视上的按钮/窗口。
+	if dev.DiagSet {
+		if err := d.Send(map[string]any{"t": "cfg", "data": map[string]any{"diag": !dev.DiagOff}}); err != nil {
+			log.Printf("[设备] deviceId=%s 下发配置失败: %v", dev.ID, err)
+		} else {
+			logx.Debugf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", dev.ID, !dev.DiagOff)
+		}
 	}
 	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线", dev.ID, dev.Name, ip)
 	// 设备断线期间可能错过了安装包下发：上线后立即补偿重发，避免安装记录一直停在“排队中”
@@ -215,10 +218,6 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				"accuracy": loc.Accuracy, "provider": loc.Provider, "ts": now.UnixMilli(),
 			}})
 			s.H.FanoutFrame(d.TenantID, d.ID, out)
-		case "rtc":
-			// WebRTC 信令：设备 -> 浏览器（经 hub 转发给正在看该设备的浏览器）
-			msg := []byte(`{"type":"rtc","data":` + string(m.Data) + `}`)
-			s.H.FanoutFrame(d.TenantID, d.ID, msg)
 		case "push_status":
 			var ps struct {
 				PushID string `json:"pushId"`
@@ -402,8 +401,8 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		return
 	}
 	if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) { dv.AutoStart = want }); err != nil {
-		log.Printf("[设备] %s 开机自启配置入库失败: %v", deviceID, err)
+		logx.Debugf("[设备] %s 开机自启配置入库失败: %v", deviceID, err)
 		return
 	}
-	log.Printf("[设备] %s 开机自启配置已入库：%v", deviceID, *payload.Dev.AutoStart)
+	logx.Debugf("[设备] %s 开机自启配置已入库：%v", deviceID, *payload.Dev.AutoStart)
 }

@@ -51,7 +51,7 @@ func Ensure(dir string) (*PKI, error) {
 	keyPath := filepath.Join(dir, keyFileName)
 	keyPEM, err := os.ReadFile(keyPath)
 	if err != nil {
-		err = fmt.Errorf("缺少私钥 %s（已找到证书 %s）。证书与私钥必须成对放入 data 目录，"+
+		err = fmt.Errorf("缺少私钥 %s（已找到证书 %s）。证书与私钥必须成对放入证书目录（默认 data/certs），"+
 			"服务端不会自动生成；请把 server.key 放到同一目录后重启: %w", keyPath, certPath, err)
 		log.Printf("[证书] 加载失败: %v", err)
 		return nil, err

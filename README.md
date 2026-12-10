@@ -3,7 +3,7 @@
 **BB Cast 中心化服务端（Go 实现）。** 把原来「电视 App 内嵌 HTTP 服务、浏览器在局域网内直连电视」的局部工具，改造成
 「**一个中心服务端 + 多台电视/设备以纯客户端 Agent 主动出站接入 + 浏览器登录后端远程控制**」的集中式远程管理系统。
 
-一句话：**在浏览器里登录这个服务端，就能远程查看并控制已入网的设备——实时画面 / 看屏、穿透触控、遥控按键、远程打字、音量、声音回传、定位、拍照/相册、短信、通话记录、通讯录、文件管理、应用管理、推送安装 APK。** 服务端负责多租户、设备管理、鉴权、命令中继、媒体汇聚与制品分发。
+一句话：**在浏览器里登录这个服务端，就能远程查看并控制已入网的设备——实时画面 / 看屏、穿透触控、遥控按键、远程打字、音量、声音回传、定位、拍照/相册、短信、通话记录、通讯录、文件管理、应用管理、推送安装 APK（安装记录按设备落库）。** 服务端负责多租户、设备管理、鉴权、命令中继、媒体汇聚与制品分发。
 
 > 控制端是**浏览器**（`webassets/` 里现成的前端，开箱即用，无需另装控制端 App）；
 > 设备端是一个**原生 Android Agent**（`android-client/`），保留无障碍、屏幕采集、相机、定位、安装等本机能力，只把「内嵌服务端」换成「主动出站连接本服务端的 WebSocket 客户端」。
@@ -37,10 +37,10 @@
  ┌───────────────────┐   HTTPS/WSS  ┌──────────────────────────────┐  WSS（设备主动出站） ┌────────────────────┐
  │ webassets 前端     │ ───────────▶ │ 静态托管 + 登录/会话/多租户    │ ◀─────────────────── │ AgentService        │
  │ 实时画面/看屏/触控 │  /api/*  /ws │ 设备注册/入网码 · 命令中继     │   /agent WS          │ AgentClient(WS+TLS) │
- │ 定位/相机/相册     │ ◀─────────── │ 状态缓存 · WebRTC 信令中继     │   /dl/{id} 拉制品     │ CommandRouter       │
+ │ 定位/相机/相册     │ ◀─────────── │ 状态缓存 · WS 媒体/信令中继     │   /dl/{id} 拉制品     │ CommandRouter       │
  │ 短信/通话/通讯录   │              │ 媒体库 · 制品仓库(sha256)      │   /api/media/device  │ ScreenCaptureService│
- │ 文件/应用/推送安装 │              │ 自签 CA/TLS · JSON 持久化      │ ───────────────────▶ │ ScreenShotMode      │
- └───────────────────┘              └──────────────────────────────┘   媒体直传(签名)      │ BbAccessibility/IME │
+ │ 文件/应用/推送安装 │              │ 证书/私钥(data) · SQLite       │ ───────────────────▶ │ ScreenShotMode      │
+ └───────────────────┘              └──────────────────────────────┘   媒体直传(签名)      │ BbAccessibility     │
                                                                                            └────────────────────┘
 ```
 
@@ -54,14 +54,15 @@
 
 | 组件 | 职责 |
 |---|---|
-| `config` | 命令行 flag |
-| `pki` | 自签 CA + 服务器证书（支持 IPv6 SAN、环境变量注入固定 CA） |
+| `config` | 命令行 flag（含 `-log-level`，默认取 `LOG_LEVEL`） |
+| `pki` | **只加载** `data/certs/server.crt`（兼容 `.cer`）+ `data/certs/server.key`，校验二者是否配对；不生成、不覆盖任何密钥；缺失/不配对直接拒绝启动，并打印原因与证书指纹 |
 | `auth` | PBKDF2 密码、会话 Token、一次性入网码 |
-| `store` | JSON 文件持久化 + 数据模型（用户/设备/入网码/制品/推送/定位） |
+| `store` | SQLite（`bbcast.db`）持久化用户/设备/入网码/设置/安装记录/审计流水；内存态定位 |
+| `logx` | 日志等级（`debug/info/warn/error`）：默认 info 不打印每个请求的访问日志 |
 | `hub` | 设备连接注册表 + 浏览器 hub + 请求/响应关联 + 视频重同步状态机 |
-| `agent` | 设备 WebSocket 会话（挑战验签握手 / 心跳 / 帧中继） |
+| `agent` | 设备 WebSocket 会话（挑战验签握手 / 心跳 / 帧中继 / 下发 `cfg`） |
 | `artifact` | 内容寻址制品仓库（sha256） |
-| `media` | 媒体库（相机/相册/文件媒体，索引 JSON） |
+| `media` | 媒体库（相机/相册/文件媒体；文件本体在 `media/`，索引在 SQLite 的 `media` 表） |
 | `apkmeta` | 读 APK 元数据（当前为占位，Phase2 实现 AXML 解析） |
 | `httpserver` | 路由 + `/api/*` 与 `/ws` 处理器 |
 | `webui` | 托管 `webassets` 静态资源；页面按语言服务端渲染 + 模板 include/导航高亮 |
@@ -76,12 +77,12 @@
 |---|---|---|
 | 身份 | 登录 / 退出 / 首次初始化向导；多租户隔离；中英双语 | `/api/login`、`/api/setup`、会话 Cookie |
 | 设备 | 直接入网 / 一次性入网码；设备列表/选择/重命名/删除；在线心跳 | `handleEnroll`、`handleEnrollCodes`、`/agent` |
-| 实时画面 | 优先尝试 WebRTC(P2P)，不可用自动回退 **WS 中继 + WebCodecs H.264** 解码；帧率档 15/24/30/45/60 | `ScreenCaptureService`(MediaProjection+MediaCodec) + 前端 `screen.js`/`rtc.js` |
+| 实时画面 | **WS 中继 + WebCodecs H.264** 解码；帧率档 15/24/30/45/60。客户端与服务端均已移除 WebRTC，实时画面固定走 WS 中继 | `ScreenCaptureService`(MediaProjection+MediaCodec) + 前端 `screen.js` |
 | 看屏模式 | Android 11+ 用**无障碍截屏**轮询出图（约 1fps，免屏幕共享授权），JPEG 经 `<img>` 渲染 | `ScreenShotMode.kt` |
 | 穿透触控 | 在画面上点按/滑动/长按/滚轮控制设备（坐标按 `object-fit:contain` 内容区归一化映射） | 前端 `touch.js` + `BbAccessibilityService` 手势 |
 | 遥控/输入 | 安卓导航键（返回/主页/最近任务/方向/OK/音量/电源…）；远程打字（无障碍 `ACTION_SET_TEXT`，退格/回车也走无障碍，不依赖电视输入法） | `/ws type:key`、`/api/text`、`BbAccessibilityService` |
 | 声音 | 回传设备声音（**内置声音 AudioPlaybackCapture** 或**麦克风**），浏览器 WebAudio 播放；设备媒体音量可调 | `AudioCapture.kt`、`/api/audio/*`、`volume_set` |
-| 定位 | 周期采集 GPS/网络定位，定位管理页地图展示（OSM/高德/百度） | `LocationCapture.kt`、`/api/locations` |
+| 定位 | 周期采集 GPS/网络定位，定位管理页地图展示（OSM/高德/百度）；设备上报 WGS-84，前端按地图源转 GCJ-02/BD-09；高德/百度 AK 保存在服务端 `settings` 表（换浏览器/换电脑仍生效） | `LocationCapture.kt`、`/api/locations`、`/api/settings` |
 | 相机 | 预览 / 拍照 / 录像（Camera1 兼容实现），画面上传媒体库 | `CameraStream.kt`、`/api/camera/*` |
 | 相册 | 列出设备相册、缩略图、按需拉取原图/原视频到媒体库播放、删除 | `DeviceOps`、`/api/gallery/*` |
 | 短信 | 列表 / 发送 / 删除 | `/api/sms*` |
@@ -89,10 +90,11 @@
 | 通讯录 | 列表 / 新增 / 删除 | `/api/contacts*` |
 | 文件管理 | 浏览 / 下载(读) / 上传(分片) / 预览(拉取到媒体库) / 重命名 / 删除 / 引导授权所有文件访问 | `DeviceOps`、`/api/files*` |
 | 应用列表 | 列出已安装应用 / 打开 / 卸载（静默优先，失败回退系统确认） | `DeviceOps`、`/api/apps*` |
-| 设备状态 | 型号/系统/架构/分辨率/网络/CPU/内存/存储/电量/运行时长/App 自身占用/开机自启开关 | `DevStatus.kt`、`TvState` |
-| 推送安装 | 上传 APK → 设备确认接收 → 服务端存制品(sha256) → 设备拉取校验 → 安装（可静默） | `Pushes.kt`、`/api/push/*`、`/dl/{id}` |
+| 设备状态 | 型号/系统/架构/分辨率/网络/CPU/内存/存储/电量/运行时长/App 自身占用；**开机自启**与**设备端诊断入口**两个开关都可在此修改（落库到设备记录）；诊断入口默认隐藏，只有在这里显式打开才会下发到设备 | `DevStatus.kt`、`TvState`、`/api/device/diag`、`boot_autostart` |
+| 推送安装 | 上传 APK → 设备确认接收 → 服务端存制品(sha256) → 设备拉取校验 → 安装（可静默）；**安装记录写库并按设备归属**，删设备时一并删除 | `Pushes.kt`、`/api/push/*`、`/dl/{id}`、`pushes` 表 |
+| 客户端升级 | 设备管理页一键把服务端 `data/client-apk/` 里最新的客户端 APK 推给设备，复用推送安装链路（sha256 校验、静默优先、失败弹系统确认）；设备离线则排队，上线自动下发 | `/api/client-update`、`handleClientUpdate` |
 | 制品仓库 | 内容寻址(sha256)；设备凭 Ed25519 签名下载 | `artifact`、`handleDownload` |
-| 安全 | 用户 PBKDF2 + Bearer 会话；设备 Ed25519 入网、TLS 固定 CA；多租户隔离；审计 | `auth`、`pki`、`store.audit` |
+| 安全 | 用户 PBKDF2 + Bearer 会话；设备 Ed25519 入网 + 服务端私钥签名（客户端内置证书公钥验签）；多租户隔离；审计 | `auth`、`pki`、`store.audit` |
 
 ---
 
@@ -100,16 +102,17 @@
 
 ```
 BBcast_server/
-├── cmd/bbcast-server/main.go            # 入口：解析 flag、初始化存储/PKI/管理员、起 HTTP(S)
+├── cmd/bbcast-server/main.go            # 入口：解析 flag、生效日志等级、校验 data 证书、初始化存储/管理员、起 HTTP(S)
 ├── internal/
-│   ├── config/       # 命令行 flag
-│   ├── pki/          # 自签 CA + 服务器证书（ca.crt/server.crt…），支持 env 注入固定 CA
+│   ├── config/       # 命令行 flag（-data/-addr/-tls/-log-level…）
+│   ├── pki/          # 只读 <cert-dir>/server.crt|.cer + server.key（默认 data/certs），校验配对，不生成不覆盖
 │   ├── auth/         # PBKDF2 密码、会话 Token、入网码
-│   ├── store/        # JSON 持久化 + 数据模型（users/devices/enrollcodes/artifacts/pushes/locations/audit）
+│   ├── store/        # SQLite(bbcast.db)：users/devices/enroll_codes/settings/pushes/media/audit + 内存定位
+│   ├── logx/         # 日志等级：debug/info/warn/error
 │   ├── hub/          # 设备连接注册表 + 浏览器 hub + 请求关联 + 视频重同步状态机
-│   ├── agent/        # 设备 WebSocket 会话（握手/心跳/帧中继）
+│   ├── agent/        # 设备 WebSocket 会话（握手/心跳/帧中继/cfg 下发）
 │   ├── artifact/     # 内容寻址制品仓库（sha256）
-│   ├── media/        # 媒体库（相机/相册/文件，索引 index.json）
+│   ├── media/        # 媒体库（相机/相册/文件；文件本体落盘，索引在 SQLite）
 │   ├── apkmeta/      # APK 元数据解析（Phase1 占位）
 │   ├── httpserver/   # 路由 router.go / api.go / api_media.go / ws.go
 │   └── webui/        # 托管 webassets（静态 + 页面模板渲染 + i18n 服务端内联）
@@ -118,32 +121,43 @@ BBcast_server/
 │   ├── pages/        # 每个模块一页：live/location/install/devices/camera/gallery/sms/calls/contacts/files/apps
 │   ├── js/core/      # auth / devices / dom / i18n / remote
 │   ├── js/components/# nav / media（通用图片/视频查看器）
-│   ├── js/features/  # ws / screen / rtc / touch / keys / input / audio / volume / map / push / diag
+│   ├── js/features/  # ws / screen / touch / keys / input / audio / volume / map / push / diag
 │   ├── js/pages/     # 每页装配
 │   ├── i18n/         # zh.json / en.json / zh-auth.json / en-auth.json
 │   ├── css/ lib/     # app.css / auth.css / bootstrap / leaflet
-├── android-client/   # 原生 Android Agent（Kotlin + C++ 拼音引擎）
+├── android-client/   # 原生 Android Agent（纯 Kotlin，无 C/C++）
 │   ├── app/src/main/java/com/bbcast/tv/   # 见第 12 节
-│   ├── app/src/main/cpp/                  # AOSP 拼音引擎（native）
-│   ├── app/build.gradle.kts / build-apk.sh / inject/（server_domain.txt / ca_pub.b64）
+│   ├── app/build.gradle.kts / build-apk.sh / inject/（server_domain.txt / ca_pub.b64，本地兜底注入用）
 │   └── PORTING_NOTES.md
-├── deploy/traesite/  # 托管环境外壳：Node 回源代理 + build.sh/run.sh/exec-config.json
+├── deploy/traesite/  # 历史托管外壳（Node 回源代理）；当前证书改为强制读 data/，此脚本未同步，仅留档
 ├── Dockerfile        # 多阶段、纯静态、非 root、amd64/arm64
-├── .github/workflows/build-apk.yml   # 注入隧道域名+CA公钥，构建 APK（push 分支触发 / 手动）
+├── .github/workflows/build-apk.yml   # 下载证书 + 注入域名，构建 APK（push 白名单分支 / 手动）
+├── .github/workflows/docker-image.yml # 构建 amd64/arm64 镜像并导出 docker save 包
 ├── .github/workflows/release.yml     # 打 tag：服务端二进制 + Docker 镜像 + APK，发布到 Releases
 ├── go.mod / go.sum
 └── README.md
 ```
 
-> 运行时数据目录（默认 `-data ./data`）会在启动后生成 `ca.crt`/`server.crt`/`*.json`/`artifacts/`/`media/` 等，属于运行产物，不纳入源码。
+> 运行时数据目录（默认 `-data ./data`）下：**证书单独放在 `data/certs/`**（你预先放入 `server.crt`（或 `.cer`）+ `server.key`，两者配对），**客户端升级包放 `data/client-apk/`**；数据库、制品、媒体、审计等运行产物在 `data/` 根下。证书与数据库/媒体分开，不会混在一起。
 
 ---
 
 ## 4. 快速开始
 
-需要 **Go 1.22+**。
+需要 **Go 1.22+**。服务端**不自签、不生成证书**，启动前必须自己备好一对证书。
 
-### 4.1 从源码编译运行
+### 4.1 准备证书（必须）
+
+把**证书和私钥**放进**证书目录**（默认 `data/certs/`，与数据库/媒体分开），文件名固定：
+
+```
+data/certs/server.crt     # 或 server.cer（两个名字都认，优先 .crt）
+data/certs/server.key     # 与上面证书配对的私钥（PEM，RSA/ECDSA 均可）
+```
+
+启动时会校验「证书 ↔ 私钥是否配对」。**配对成功就正常启动**；文件缺失、解析失败或两者不配对，服务端会打印明确原因并**直接退出**（不会像老版本那样偷偷重建一套覆盖掉，导致所有已发布客户端的内置公钥失效）。
+
+### 4.2 从源码编译运行
 ```sh
 export GOPROXY=https://goproxy.cn,direct      # 国内可换镜像
 
@@ -151,26 +165,32 @@ go build -o bbcast-server ./cmd/bbcast-server
 
 ./bbcast-server \
   -data ./data \
-  -addr 0.0.0.0:8443 \
+  -addr :23676 \
   -admin-user admin \
   -admin-pass '改成你的强密码'
 ```
 启动后：
-- 控制台打印 **`CA SHA-256 指纹: XX:XX:...`**（客户端固定 CA / 设备入网核对用）。
+- 控制台打印 `[证书] 已加载 …，证书与私钥配对校验通过`、`[证书] SHA-256 指纹: XX:XX:…`、证书有效期警告（未生效/已过期会提示）、`日志等级=info`、监听地址与数据目录；失败则打印 `[证书] 加载失败/校验失败: <原因>` 后退出。
 - 若 `-admin-pass` 留空且库中无账号，首次访问自动跳转 **`/setup`** 创建管理员。
-- 浏览器打开 `https://<ip>:8443/`（自签证书需先信任 CA）→ 登录。
+- 浏览器打开 `https://<ip>:23676/`（用你自己的证书；证书若是自签的，需要先在本机信任）→ 登录。
 - **网页控制台与设备 Agent 复用同一个 `-addr` 端口**（同端口即 HTTPS/WSS，也可 `-tls=false` 明文回源）。
 
-### 4.2 Docker
+### 4.3 Docker
 ```sh
 docker build -t bbcast-server .
-docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shanghai \
-  bbcast-server -data /data -webassets /app/webassets -addr :8443 -admin-user admin -admin-pass '强密码'
+
+# 证书先放进 ./data/certs（server.crt/.cer + server.key），再挂载进去
+docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
+  -e TZ=Asia/Shanghai -e LOG_LEVEL=info \
+  bbcast-server -data /data -webassets /app/webassets -addr :23676 -tls false \
+  -admin-user admin -admin-pass '强密码'
+
 # 多架构：docker buildx build --platform linux/amd64,linux/arm64 -t your/bbcast-server:latest --push .
 ```
+镜像内以非 root（`bbcast`，UID 100）运行，`data` 里的私钥要可读：`chown -R 100:101 ./data && chmod 640 ./data/server.key`。镜像默认 `-tls false` + `:23676` 明文，通常由前面的反向代理（你自己的域名证书）转发，`docker-compose.yml` 已按这个姿势写好。
 
-### 4.3 托管环境（traesite）
-`deploy/traesite/` 是给「单端口 Node 进程」的托管平台用的外壳：`run.sh` 先在回环 `127.0.0.1:19701` 以 `-tls=false` 拉起 Go 后端，再用 `server.js`（Node）把外部 `:8000` 的 HTTP 与 WebSocket 原样转发给后端，并额外提供 `GET /ca.crt` 供设备取 CA。适合把服务端放到需要明文回源的反代/沙箱预览后面。
+### 4.4 历史托管外壳（traesite）
+`deploy/traesite/` 是早期给「单端口 Node 进程」托管平台用的外壳。**它未跟随证书改造**（按 `data/ca.crt` 取文件、数据目录用临时路径），直接使用会因缺少 `data/certs/server.crt` 而启动失败，仅作留档参考；现在推荐 4.2/4.3 两种方式。
 
 ---
 
@@ -180,16 +200,21 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 
 | flag | 默认 | 说明 |
 |---|---|---|
-| `-data` | `./data` | 数据目录：CA/证书、JSON 存储、制品、媒体都在这里 |
-| `-addr` | `:8443` | **统一监听地址**（控制台 + 设备 Agent 同端口）。默认双栈（IPv4/IPv6）；仅 IPv4 `0.0.0.0:8443`，仅 IPv6 `[::]:8443` |
-| `-tls` | `true` | 该端口启用 TLS（自签 CA）；`false` 明文，适合反代/沙箱预览 |
+| `-data` | `./data` | 数据目录：`bbcast.db`（含用户/设备/设置/安装记录/媒体索引/审计）、制品、媒体文件都在这里（证书在 `certs/`、升级包在 `client-apk/`） |
+| `-cert-dir` | `<data>/certs` | 证书目录：只放 `server.crt`（或 `.cer`）+ `server.key`；与运行数据分开 |
+| `-client-apk-dir` | `<data>/client-apk` | 客户端升级包目录：设备管理页「升级客户端」会从这里取最新 APK 推给设备 |
+| `-addr` | `:23676` | **统一监听地址**（控制台 + 设备 Agent 同端口）。默认双栈（IPv4/IPv6）；仅 IPv4 `0.0.0.0:23676`，仅 IPv6 `[::]:23676` |
+| `-tls` | `true` | 该端口启用 TLS（用 data 里的证书）；`false` 明文，适合反代/沙箱预览（Docker 镜像默认 false） |
 | `-admin-user` | `admin` | 首次启动创建的管理员用户名 |
 | `-admin-pass` | 空 | 管理员密码；空则首次随机生成并打印一次 |
 | `-webassets` | `webassets` | 前端静态资源目录 |
+| `-log-level` | `info`（默认值取 `LOG_LEVEL`，flag 优先） | 日志等级：`debug` 输出全部（含每个请求的访问日志、设备操作、握手细节、配置入库）；`info` 只输出启动/证书/握手/推送/错误；`warn` / `error` 更少 |
 
 环境变量：
-- `BBCAST_CA_CERT_B64` / `BBCAST_CA_KEY_B64`：注入固定 CA 证书与私钥（PEM 的 Base64，需同时设置）。用于重部署/实例重建后保持 CA 指纹不变，设备无需重新入网。
+- `LOG_LEVEL`：日志等级，默认 `info`。默认不打印每个请求的访问日志，避免 docker logs 被刷满、占内存拖慢服务；排查问题时用 `-e LOG_LEVEL=debug` 临时打开。
 - `BBCAST_RESET_USERS=1`：应急一次性清空本地账号（同一数据目录只清一次），用于密码遗失且无法登录时回到 `/setup`。
+
+> 证书**只能**放在 `data` 目录里、以文件形式提供，不再支持通过环境变量注入 CA/证书；服务端也不会自动生成。换证书后必须重新打包客户端（内置公钥要一起换）。
 
 > 数据目录里已有用户时，不会用 `-admin-user/-admin-pass` 覆盖，直接用库里的账号。
 
@@ -199,12 +224,13 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 
 1. **初始化 / 登录**：首次访问 `/setup` 创建 owner 管理员；之后 `/login` 登录，前端拿到 Token（`X-BB-Token`）并下发 HttpOnly 会话 Cookie（页面导航用）。
 2. **设备入网**：设备端有两种方式——
-   - **直接入网**（推荐，打包时注入域名+CA公钥）：设备生成 Ed25519 密钥，`POST /api/enroll {pubKey,name,model,sdk}`，服务端按公钥登记/复用设备，返回 `deviceId`。**同一公钥视为同一设备**。
+   - **直接入网**（推荐，打包时注入域名 + 服务端证书）：设备生成 Ed25519 密钥，`POST /api/enroll {pubKey,name,model,sdk}`，服务端按公钥登记/复用设备，返回 `deviceId`。**同一公钥视为同一设备**。
    - **一次性入网码**（owner 生成）：`POST /api/enroll-codes → {code}`（8 字符、10 分钟、单用），设备端填入服务端地址 + 入网码完成入网。
 3. **选择设备**：`GET /api/devices` 列出本租户设备；`POST /api/select-device {id}` 选中（不选时服务端自动挑本租户第一台在线设备）。
-4. **实时画面 / 看屏**：进入首页「实时画面」。`实时画面`走屏幕采集（设备需手动授权一次屏幕共享）；`看屏模式`（Android 11+）走无障碍截屏，免授权、约 1fps。
-5. **控制与功能页**：画面上点按/滑动/长按即穿透触控；右侧导航键、输入、音量、声音来源；顶部导航进入 定位管理 / 安装软件 / 设备管理 / 相机 / 相册 / 短信 / 通话记录 / 通讯录 / 文件管理 / 应用列表。
-6. **推送安装 APK**：见第 7 节 `/api/push/*` 流程。
+4. **实时画面 / 看屏**：进入首页「实时画面」。`实时画面`走屏幕采集（设备需手动授权一次屏幕共享）；`看屏模式`（Android 11+）走无障碍截屏，免授权、约 1fps。页面右侧「设备状态」里可直接改**开机自启**和**设备端诊断入口**两个开关。诊断入口默认隐藏：客户端首次安装不显示「诊断日志」按钮/窗口，**入网失败时自动显示**（方便直接导出日志排查），**入网成功后恢复隐藏**；只有在这里显式打开才会一直显示。日志本身始终记录并上报，隐藏的只是电视上的入口。
+5. **控制与功能页**：画面上点按/滑动/长按即穿透触控；右侧导航键、输入、音量、声音来源；顶部导航进入 定位管理 / 安装软件 / 设备管理 / 相机 / 相册 / 短信 / 通话记录 / 通讯录 / 文件管理 / 应用列表。定位管理里填的高德/百度 AK 会存到服务端（`settings` 表），换浏览器或换电脑登录都还在。
+6. **推送安装 APK**：见第 7 节 `/api/push/*` 流程；每次推送的安装记录都写到该设备的 `pushes` 记录里，刷新/重启服务都还在，删设备时一起清掉。
+7. **升级客户端**：把新的 BB Cast APK 放进服务端 `data/client-apk/`（文件名带 versionCode 更好，如 `bbcast-1.1.4-36.apk`），到「设备管理」点该设备的**升级客户端**，服务端把最新那个包推给设备安装；有系统安装权限就静默装，没有就弹系统确认。
 
 ---
 
@@ -222,7 +248,7 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 | `POST /api/setup` | `{username,password}`，仅库中无用户时可用，创建 owner |
 | `POST /api/enroll` | 设备直接入网：`{pubKey,name,model,sdk}` → `{deviceId,reused?}`（pubKey 为 Ed25519 裸公钥 32 字节 base64） |
 | `POST /api/media/device` | 设备媒体单请求直传（头 `X-BB-Device`+`X-BB-Sig`，对 body 的 sha256 签名） |
-| `POST /api/media/device/chunk` | 设备媒体**分片**直传（8MB/片，按片签名；`upload`=?&append=1&finish=1`） |
+| `POST /api/media/device/chunk` | 设备媒体**分片**直传（8MB/片，按片签名；`?upload=<id>&append=1&finish=1`，`finish=1` 时落库） |
 | `GET /agent` | 设备 Agent 的 WebSocket（见第 8 节） |
 | `GET /dl/{artifactId}` | 制品下载，需头 `X-BB-Device` + `X-BB-Sig`（对 artifactId 的 Ed25519 签名） |
 | `WS /ws` | 浏览器实时通道（需登录；见 7.3） |
@@ -231,10 +257,13 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 | 方法 路径 | 说明 |
 |---|---|
 | `GET /api/me` · `GET /api/whoami` · `POST /api/logout` | 当前用户信息 / 注销 |
-| `GET /api/server-info` | `{fingerprint,tenantId}`（设备接入展示 CA 指纹） |
-| `GET /api/devices` | 本租户设备 `{devices:[{id,name,model,sdk,online,lastSeen}],fingerprint}` |
+| `GET /api/server-info` | `{fingerprint,tenantId}`（服务端证书 SHA-256 指纹，设备接入页展示、与客户端内置证书比对用） |
+| `GET /api/devices` | 本租户设备 `{devices:[{id,name,model,sdk,online,lastSeen,diag,autoStart}],fingerprint}`（`diag`/`autoStart` 来自落库的设备配置，`autoStart` 为 `null` 表示设备从未上报） |
 | `POST /api/select-device` | `{id}` 设定当前会话控制的设备 |
 | `GET /api/state` | 当前设备缓存状态（离线返回 `{offline:true}`） |
+| `GET /api/settings` · `POST /api/settings {items:{k:v}}` | 租户级持久化配置（键值入库）：定位管理的高德/百度 AK 等；键 ≤128、值 ≤4096 字符 |
+| `POST /api/device/diag {id,on}` | 开关**设备端诊断入口**：`on=false` 时电视上隐藏诊断按钮/窗口，日志照常记录并上报 |
+| `POST /api/client-update {id?,silent?}` | 把 `data/client-apk/` 里最新的客户端 APK 推给指定设备（不传 `id` 用当前选中设备）；`silent` 默认 `true`，能静默就静默，失败设备回退系统安装确认；设备离线则排队，上线自动下发。返回 `{pushId,name,size,version,online}` |
 | `POST /api/device/rename` | `{id,name}` 重命名 |
 | `POST /api/device/delete` | `{id}` 删除（在线则断连） |
 | `POST /api/text` | body 为纯文本 → 中继 `text_set` 写入设备当前焦点输入框 |
@@ -249,8 +278,8 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 | **通讯录** `GET /api/contacts?limit` · `POST /api/contacts/add {name,number}` · `POST /api/contacts/delete {name,number}` | 通讯录 |
 | **文件** `GET /api/files?path&limit` · `GET /api/files/download?path`（读文件内容）· `POST /api/files/upload {path,name,base64,append,finish}`（分片写设备）· `POST /api/files/fetch {path}`（拉到媒体库预览）· `POST /api/files/rename {path,name}` · `POST /api/files/delete {path}` · `POST /api/files/permission`（设备打开授权页） | 文件管理 |
 | **应用** `GET /api/apps?limit` · `POST /api/apps/open {package}` · `POST /api/apps/uninstall {package}` | 应用管理 |
-| **媒体库** `GET /api/media?source` · `GET /api/media/file/{id}`（内联图片/视频）· `POST /api/media/delete {id}` | 服务端媒体库 |
-| **推送** `POST /api/push {files:[{name,size}],silent}` → `{ids}` · `POST /api/push/{id}`（raw body 上传 APK）· `POST /api/push/{id}/chunk?append=1&finish=1`（2MB 分片）· `POST /api/push/{id}/install|open|cancel|retry|delete` · `GET /api/pushes` · `POST /api/pushes/clear` | APK 推送安装 |
+| **媒体库** `GET /api/media?source=camera|gallery|file` · `GET /api/media/file/{id}`（内联图片/视频）· `POST /api/media/delete {id}` | 服务端媒体库；列表直接返回 `{items:[...]}`（**不是** `{ok,data}` 包装），前端据此渲染「已保存的相机媒体」 |
+| **推送** `POST /api/push {files:[{name,size}],silent}` → `{ids}` · `POST /api/push/{id}`（raw body 上传 APK）· `POST /api/push/{id}/chunk?append=1&finish=1`（2MB 分片）· `POST /api/push/{id}/install|open|cancel|retry|delete` · `GET /api/pushes`（返回当前选中设备的安装记录，来自 `pushes` 表）· `POST /api/pushes/clear` | APK 推送安装 |
 | `POST /api/enroll-codes` | **owner** 生成一次性入网码 `{code,expiresAt}` |
 
 > 推送状态：`PENDING → CONFIRMING → QUEUED → UPLOADED → (DOWNLOADING → DOWNLOADED → INSTALLING →) INSTALLED`，异常为 `FAILED`，取消为 `CANCELED`。
@@ -266,9 +295,8 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 | `{type:"key", key:"BACK"|"HOME"|"RECENTS"|...}` | `key` |
 | `{type:"audio", op:"start"|"stop", source:"mic"|"internal"}` | `audio_<op>` |
 | `{type:"location", op:"start"|"stop"}` | `location_<op>` |
-| `{type:"rtc", data:{kind:"hello"|"offer"|"answer"|"ice"|"bye", sdp?, candidate?}}` | `rtc`（原样转发给设备） |
 
-**服务端 → 浏览器**（`type`）：`state`（状态，含合并的服务端推送记录/peers）、`screen_frame`（JPEG/旧 base64 视频帧）、`screen_config`（H.264 编码配置 codec+SPS/PPS）、`screen_resync`（丢帧重同步提示）、`audio`（PCM16）、`camera_frame`（相机 JPEG）、`location`、`rtc`（信令）；以及**二进制媒体帧**（H.264 Annex-B：`[0]=kind(1=视频)`，`[1]=flags(bit0=关键帧)`，其后为裸数据）。
+**服务端 → 浏览器**（`type`）：`state`（状态，含合并的服务端推送记录/peers）、`screen_frame`（JPEG/旧 base64 视频帧）、`screen_config`（H.264 编码配置 codec+SPS/PPS）、`screen_resync`（丢帧重同步提示）、`audio`（PCM16）、`camera_frame`（相机 JPEG）、`location`；以及**二进制媒体帧**（H.264 Annex-B：`[0]=kind(1=视频)`，`[1]=flags(bit0=关键帧)`，其后为裸数据）。
 
 ---
 
@@ -277,7 +305,7 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 设备主动拨号到 `wss://<host>:<port>/agent`，**双向认证 + 挑战验签**：
 
 1. 服务端先发挑战：`{"t":"challenge","nonce":"<base64 32B>"}`
-2. 设备回 hello（对 nonce 的 Ed25519 签名）：`{"t":"hello","deviceId":"<id>","sig":"<base64(ed25519(nonce))>","nonce":"<客户端随机>"}`。服务端用登记的该设备公钥验签，通过回 `{"t":"welcome"}`。
+2. 设备回 hello（对 nonce 的 Ed25519 签名）：`{"t":"hello","deviceId":"<id>","sig":"<base64(ed25519(nonce))>","nonce":"<客户端随机>"}`。服务端用登记的该设备公钥验签，通过后回 `{"t":"welcome","sign":"<base64(服务端私钥对 hello.nonce 的签名)>"}`——设备用**打包进 APK 的服务端证书公钥**验这个签名，验不过就主动断开（防止连到仿冒服务端）。紧接着服务端下发 `cfg` 同步配置。
 3. **运行期帧：**
 
    | 方向 | 帧 | 说明 |
@@ -289,12 +317,11 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
    | 设备→服务端 | `{"t":"screen_config","data":{codec,sps}}` | H.264 编码配置 |
    | 设备→服务端 | **二进制消息** | 实时画面 H.264 裸帧（`[0]=1`，`[1]` bit0=关键帧） |
    | 设备→服务端 | `{"t":"audio","data":{...}}` / `{"t":"camera_frame","data":{...}}` / `{"t":"location","data":{lat,lng,accuracy,provider}}` | 音频/相机/定位帧 |
-   | 设备→服务端 | `{"t":"rtc","data":{...}}` | WebRTC 信令（answer/ice） |
    | 设备→服务端 | `{"t":"push_status","data":{pushId,status,reason}}` | 安装状态回报 |
    | 服务端→设备 | `{"t":"ping","ts":...}` | 服务端心跳 |
+   | 服务端→设备 | `{"t":"cfg","data":{"diag":true}}` | 配置同步：`diag` 控制电视上诊断入口按钮/窗口的显隐。**只有服务端显式设置过**（`devices.diag_set=1`）才在握手后下发，否则保留客户端默认（首次安装隐藏）；网页改开关时即时下发 |
    | 服务端→设备 | `{"t":"cmd","reqId":"...","op":"<op>","args":{...}}` | 下发命令 |
    | 服务端→设备 | `{"t":"artifact","artifactId":"...","pushId":"...","url":"/dl/<id>","sha256":"...","size":...,"name":"x.apk","silent":false}` | 有新制品可拉 |
-   | 服务端→设备 | `{"t":"rtc","data":{...}}` | WebRTC 信令（offer/ice 等，来自浏览器） |
 
 4. **命令 `op` 清单**（设备 `CommandRouter` 的实际映射）：
    - 画面/触控：`screen_start`、`screen_stop`、`screen_fps`、`screen_keyframe`、`screen_shot_start`、`screen_shot_stop`、`touch`、`key`、`text_set`、`show_prompt`
@@ -311,34 +338,34 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 
 ## 9. 数据存储
 
-全部持久化在 `-data` 目录（JSON 文件，`sync.RWMutex` 保护，写时先写 `.tmp` 再 rename 保证原子性；无需数据库）：
+全部持久化在 `-data` 目录：**结构化数据走 SQLite（`bbcast.db`）**，媒体/制品/证书/审计走文件。
 
-| 文件/目录 | 内容 |
+| 位置 | 内容 |
 |---|---|
-| `users.json` | 用户（id/tenantId/username/pwdHash/salt/role） |
-| `devices.json` | 设备（id/tenantId/name/model/sdk/pubKey/online/lastSeen/revoked） |
-| `enrollcodes.json` | 入网码（codeHash/tenantId/expiresAt/used） |
-| `artifacts.json` | 制品（id/tenantId/sha256/size/name/pkg/verName…） |
-| `pushes.json` | 推送记录（status 见 7.2） |
-| `locations` | 设备最近定位（内存态 + 供页面读取） |
-| `serverkeys.json` | 预留（命令签名密钥，Phase2） |
-| `audit.jsonl` | 审计日志（登录、入网、上下线、重命名、删除等） |
-| `ca.crt`/`ca.key`/`server.crt`/`server.key` | TLS 自签 CA + 服务器证书 |
+| `certs/server.crt`（或 `server.cer`）+ `certs/server.key` | **你提供的**服务端证书与私钥（可用 `-cert-dir` 改目录）；启动时校验配对，缺失/不配对拒绝启动 |
+| `bbcast.db` · `users` | 用户（id/tenant_id/username/pwd_hash/salt/role/created_at） |
+| `bbcast.db` · `devices` | 设备（id/tenant_id/name/model/sdk/pub_key/online/last_seen/revoked/**diag_off**/**diag_set**/**auto_start**）；`diag_set=0` 表示服务端没设置过、握手不下发 cfg；`(tenant_id,pub_key)` 唯一 |
+| `bbcast.db` · `enroll_codes` | 入网码（code_hash/tenant_id/expires_at/used） |
+| `bbcast.db` · `settings` | 租户级配置（tenant_id/key/value/updated_at），如定位管理的高德/百度 AK |
+| `bbcast.db` · `pushes` | 安装记录（id/tenant_id/**device_id**/artifact_id/name/status/note/silent/created_at + 按租户、按设备两个索引）；删设备时在同一事务里一起删除 |
 | `artifacts/` | 制品实体文件（按 sha256 命名） |
-| `media/` + `media/index.json` | 媒体库实体文件 + 索引 |
+| `media/` | 媒体库实体文件（相机照片/录像、相册原图、文件预览）；索引在 `bbcast.db` 的 `media` 表 |
+| `bbcast.db` 的 `audit` 表 | 审计流水（登录、入网、上下线、推送与安装、诊断开关、重命名、删除等），与其它数据同一个库，不再单独生成 jsonl |
+| 内存态 | `locations`（各设备最近定位）、在线连接、会话 Token；进程重启即丢 |
 
-> **取 CA 给客户端固定公钥**：`data/ca.crt` 即服务器 CA。Android 打包时把 `base64 -w0 data/ca.crt` 作为 `SERVER_PUBKEY`（CA）注入、`SERVER_DOMAIN` 注入域名即可。
+ > **给客户端内置公钥**：把 `data/certs/server.crt` 上传到一个可公开下载的地址，仓库变量 `SERVER_PUBKEY` 填这个**下载 URL**（构建时会 `curl` 下来打包成 `assets/server_pubkey.crt`），`SERVER_DOMAIN` 填服务端地址。
 
 ---
 
 ## 10. 安全模型
 
-- **传输**：TLS ≥ 1.2 + 自签 CA；客户端固定 CA（首次启动打印指纹），防中间人。
+- **传输**：TLS ≥ 1.2，用 `data/certs` 里的 `server.crt`+`server.key`。证书由你提供（通常放在反代后面用公共 CA 签发的域名证书），服务端**只校验二者配对**、绝不自动生成或覆盖。
+- **服务端身份（应用层）**：握手时服务端用自身私钥对设备随机数签名，设备用**打包进 APK 的同一张证书的公钥**验签；证书/私钥一换，老客户端就会验签失败，必须重新打包下发。
 - **用户认证**：密码 PBKDF2-HMAC-SHA256（12 万次迭代 + 16 字节随机盐 + 32 字节派生）；会话 Token 为 32 字节随机（hex），24h 过期，**保存在内存**。
 - **设备认证**：设备本地生成 Ed25519 密钥对，**私钥永不出设备**，服务端只登记公钥；连录用「挑战-验签」，下载制品/上传媒体用「对内容/ID 签名」。
 - **入网门槛**：可选一次性入网码（8 字符、sha256 存储、10 分钟、单用、owner 签发）；直接入网则「同一公钥视为同一设备」。
 - **多租户隔离**：`/api/*` 的租户作用域取自会话，访问他人设备/制品 → 403。
-- **审计**：登录、入网、上下线、设备增删改等写入 `audit.jsonl`。
+- **审计**：登录、入网、上下线、设备增删改等写入 SQLite 的 `audit` 表（老版本的 `audit.jsonl` 会在启动时自动导入并删除）。
 
 > ⚠️ 会话在**内存**中，进程重启后所有 Token 失效（需重新登录）。这是当前实现的简化（见第 15 节）。
 
@@ -354,10 +381,10 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 - **功能模块**（`js/features/`）：
   - `ws`：WebSocket 连接/重连；文本 JSON、二进制原样透传。
   - `screen`：H.264 交给 **WebCodecs `VideoDecoder`** 解码到 `<canvas>`；JPEG 帧走 `<img>`；关键帧请求、丢帧重同步。
-  - `rtc`：WebRTC 协商（`RTCPeerConnection` + STUN），失败自动回退 WS。
   - `touch`：**触控穿透**——事件绑在 `stage` 容器，坐标按「当前可见媒体元素 + `object-fit:contain` 内容区」归一化映射（看屏用 `<img>`、实时画面用 `<canvas>`/`<video>` 都适用）。
-  - `keys` / `input` / `audio` / `volume` / `map`（Leaflet OSM/高德/百度）/ `push`（分片上传 APK）/ `diag`（权限闸门、状态应用、诊断日志）。
-- **画面链路选择**：`实时画面` = 设备持续截屏 + 硬件 H.264 → WS 中继 → 浏览器 WebCodecs（优先尝试 RTC P2P，失败/占用自动回退 WS）；`看屏模式` = 无障碍截屏 JPEG → `<img>`，两者互斥。
+  - `keys` / `input` / `audio` / `volume` / `map`（Leaflet OSM/高德/百度，AK 从 `/api/settings` 读、填完即存服务端）/ `push`（分片上传 APK）/ `diag`（权限闸门、状态应用、诊断日志、「设备状态」里的**诊断入口开关**——只控制电视端按钮/窗口显隐，日志始终上报）。
+- **提示样式**：各页面统一用操作栏后的一行小字（`small text-danger`）作为消息位，不再单开 alert 横幅；相机页（拍照/录像/媒体列表/saved 媒体）与短信页保持一致。
+- **画面链路选择**：`实时画面` = 设备持续截屏 + 硬件 H.264 → WS 中继 → 浏览器 WebCodecs；`看屏模式` = 无障碍截屏 JPEG → `<img>`，两者互斥。
 
 ---
 
@@ -368,14 +395,14 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 | 模块 | 职责 |
 |---|---|
 | `App` | Application 初始化（Diag/Auth/Pushes/Remote） |
-| `MainActivity` / `SettingsActivity` / `CheckActivity` / `GuideActivity` / `EnrollActivity` | 主界面 / 设置 / 自检 / 首次引导 / 入网 |
-| `AgentService` | **前台服务**：持有到服务端的出站 WS；指数退避重连（1s→30s）、15s 心跳、网络回调重连、自动入网/连续失败重入网；驱动 `StatePublisher`/`Pushes` 回报；**保活**（见下） |
-| `AgentClient` | OkHttp WebSocket + **TLS（固定注入 CA + 系统 CA 复合信任）** + Ed25519 挑战握手 + 帧编解码；`sendState/sendResult/sendHeartbeat/sendScreenFrame(JPEG)/sendScreenFrameVideo(H264)/sendScreenConfig/sendRtc/sendPushStatus` |
-| `CommandRouter` | 把 `cmd.op` 映射到各能力模块（见第 8.4 节清单） |
+| `MainActivity` / `SettingsActivity` / `CheckActivity` / `DiagActivity` / `GuideActivity` / `EnrollActivity` / `Setup` | 主界面 / 设置 / 自检 / 诊断日志（受服务端开关控制显隐）/ 首次引导 / 入网 / 引导状态 |
+| `AgentService` | **前台服务**：持有到服务端的出站 WS；指数退避重连（1s→30s）、15s 心跳、网络回调重连、自动入网/连续失败重入网；处理 `cfg` 帧（诊断入口开关）；驱动 `StatePublisher`/`Pushes` 回报；**保活**（见下） |
+| `AgentClient` | OkHttp WebSocket + **TLS 走系统信任**（连反代域名证书）+ 应用层 Ed25519/证书公钥验签 + 帧编解码；`sendState/sendResult/sendHeartbeat/sendScreenFrame(JPEG)/sendScreenFrameVideo(H264)/sendScreenConfig/sendRtc/sendPushStatus` |
+| `CommandRouter` | 把 `cmd.op` 映射到各能力模块（见第 8 节命令清单） |
 | `BbAccessibilityService` | 无障碍手势（点/长按/滑/滚）、`setFocusedText`、`takeScreenshot`(API30+)、确认弹窗、悬浮标/光标、ADB 自恢复无障碍 |
 | `Keys` / `Ircc` / `Mouse` / `Remote`/`RemotePane` | 按键分发（含索尼 IRCC 通道）/鼠标/遥控方式选择 |
 | `ScreenCaptureService` | **实时画面**：MediaProjection + MediaCodec 硬件 H.264 编码前台服务（按需采集、帧率热配、关键帧请求） |
-| `ScreenStreamer` / `WebRtcClient` | 画面状态控制；WebRTC（P2P，`ScreenCapturerAndroid`）信令——因 MediaProjection 常被采集服务占用，默认走 WS 中继 |
+| `ScreenStreamer` | 画面状态控制；实时画面固定走 WS 中继（WebRTC 已移除） |
 | `ScreenShotMode` | **看屏模式**：Android 11+ 无障碍 `takeScreenshot` 轮询出 JPEG（约 1fps） |
 | `AudioCapture` | 采集设备声音（麦克风 / 内置声音 AudioPlaybackCapture），~23ms 分块 |
 | `CameraStream` | 相机预览/拍照/录像（Camera1 兼容，全版本可用） |
@@ -383,8 +410,7 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 | `DeviceOps` | 短信/通话/通讯录/文件/相册/应用等设备操作 |
 | `Pushes` / `ArtifactPuller` / `MediaUploader` | APK 下载(校验 sha256)/安装(可静默)/状态回报；媒体签名直传服务端 |
 | `StatePublisher` / `TvState` / `DevStatus` / `Checks` | 状态监视与上报 / 设备状态采集 / 自检 |
-| `Update` | 应用自更新（`UPDATE_URL` 指向 latest.json / Releases） |
-| `Tls` / `Auth` / `Perms` / `Privacy` / `Net` / `Diag` / `Lang` / `Ui` | TLS 复合信任 / 设备授权 / 权限 / 隐私 / 网络工具 / 诊断 / 文案 / UI |
+| `Tls` / `Auth` / `Perms` / `Privacy` / `Net` / `Diag` / `Lang` / `Ui` | 内置证书公钥验签 / 设备授权 / 权限 / 隐私 / 网络工具 / 诊断（日志最新在上、入口默认隐藏、入网失败显示）/ 文案 / UI |
 | `Notify` / `KeepAlive` / `BootReceiver` | 通知兼容封装 / 跨版本保活 / 开机自启广播 |
 
 **实时画面链路**：`MediaProjection → VirtualDisplay → MediaCodec(硬编 H.264) → ScreenStreamer.emit → AgentClient（二进制帧）→ 服务端 FanoutBinaryFrame → 浏览器 WebCodecs`。
@@ -398,14 +424,19 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 
 **系统兼容**：`minSdk = 23`（Android 6）、`targetSdk = 35`、`compileSdk = 36`；`NotificationChannel`/`adaptive-icon`(改为 layer-list)/`registerDefaultNetworkCallback` 等新 API 均已做版本兜底。看屏模式依赖无障碍截屏，**需 Android 11(API30)+**；更低版本用「实时画面」。
 
-**构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，NDK 28.2 + CMake（拼音引擎），依赖 okhttp、webrtc-sdk、dadb、zxing、bouncycastle；按 ABI 分包 `armeabi-v7a/arm64-v8a/x86/x86_64` + `universal`。设备连接的服务端地址与 CA 公钥通过 Gradle 属性在打包时注入 `BuildConfig`：
+**构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle。客户端已移除 `webrtc-sdk`，不再携带 `libjingle_peerconnection_so.so`。版本 `versionCode = 35`、`versionName = "1.1.3"`。
+
+**单包构建**：移除 WebRTC 后 APK 不再包含任何 `.so`，ABI 分包失去意义，因此只产出一个 universal APK；debug/release 都开启 R8 + 资源压缩，BouncyCastle 只保留 Ed25519 实际走到的类。实测体积见构建工作流产物。
+
+**证书与地址注入**：
 ```sh
-./gradlew assembleDebug \
-  -Pbbcast.serverDomain="https://<隧道或服务端地址>" \
-  -Pbbcast.serverPubKey="<base64(data/ca.crt)>"
-# 或：SERVER_DOMAIN=... SERVER_PUBKEY=... ./build-apk.sh
+# 把 server.crt 下载进 assets（构建脚本里做的就是这一步），再注入域名
+mkdir -p app/src/main/assets
+curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
+./gradlew assembleDebug -Pbbcast.serverDomain="https://<你的服务端/反代地址>"
+# 或：SERVER_DOMAIN=... SERVER_PUBKEY=<证书URL> ./build-apk.sh
 ```
-`BuildConfig.UPDATE_URL` 为自更新地址（默认项目官网同源直链，失败回退 GitHub Releases）。
+`SERVER_PUBKEY` 现在是**证书下载地址（URL）**，不是 CA 的 base64；未注入时也可在设备「接入电视」页手动填地址，但服务端身份验签仍依赖内置证书，所以正式包一定要带。客户端已**不再自己联网检查版本**（原来的 `UPDATE_URL/latest.json` 自更新通道已删除），升级统一由服务端推送。
 
 ---
 
@@ -415,42 +446,54 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 打 tag（`v*`）或手动 `workflow_dispatch`（指定版本号）触发，一次产出并把**每个文件**作为资产发布到 **GitHub Releases**：
 1. **`binaries`**：交叉编译 x86(`amd64`/`386`) + arm(`arm64`/`arm`) × linux/darwin/windows 共 8 个二进制，各附 `.sha256`。
 2. **`docker`**：`buildx`+`qemu` 构建 `linux/amd64`、`linux/arm64`，`docker save | gzip` 成 `bbcast-server-<ver>-linux-<arch>.docker.tar.gz`（+ `.sha256`）。
-3. **`android`**：`assembleDebug` 出 arm/x86/universal APK（域名/公钥由 Secrets 注入）。
+3. **`android`**：`assembleDebug` 出 1 个 universal APK（域名 + 证书由仓库变量/Secrets 注入）。
 4. **`release`**：`softprops/action-gh-release` 汇总发布。
 
 导入镜像：`docker load < bbcast-server-v1.0.0-linux-amd64.docker.tar.gz`。
 
 ### 13.2 APK 构建（`.github/workflows/build-apk.yml`）
-- **触发**：push 到若干 `feat/*`、`perf/*` 分支（含 `feat/media-enhance` 等），或 `workflow_dispatch`（可用 `server_domain` / `server_pubkey` 输入覆盖默认）。
-- **注入**：把 `SERVER_DOMAIN`（隧道/服务端地址）与 `SERVER_PUBKEY`（`base64(data/ca.crt)`）作为 `-Pbbcast.serverDomain` / `-Pbbcast.serverPubKey` 传入 `assembleDebug`，构建后把 `app/build/outputs/apk/**/*.apk` 收进 `out/` 并上传 artifact `android-apk`。
-- 产物按 ABI：`app-armeabi-v7a/arm64-v8a/x86/x86_64-debug.apk` + `app-universal-debug.apk`。
+- **触发**：push 到白名单分支（`feat/sqlite-storage`、`feat/single-cert` 等），或 `workflow_dispatch`（可用 `server_domain` / `server_pubkey` 输入覆盖默认）。新分支不在白名单里时用 `workflow_dispatch` 指定 ref 手动触发。
+- **注入**：先按仓库变量 `SERVER_PUBKEY`（**证书下载 URL**）`curl` 证书到 `app/src/main/assets/server_pubkey.crt`，再把 `SERVER_DOMAIN` 作为 `-Pbbcast.serverDomain` 传给 `assembleDebug`；构建后把 `app/build/outputs/apk/**/*.apk` 收进 `out/` 并上传 artifact `android-apk`。
+- 产物：`app-debug.apk`（单 universal 包；移除 WebRTC 后不含 `.so`，R8 压缩后约 1MB 量级）。
 
-### 13.3 其它
-- Docker 镜像见第 4.2 节；托管外壳见第 4.3 节。
+### 13.3 服务端镜像（`.github/workflows/docker-image.yml`）
+- `buildx` 构建 `linux/amd64` + `linux/arm64`，统一打 `latest` 标签，导出 `docker save | gzip` 的 tar.gz 作为可分发包；同样支持 push 白名单分支与 `workflow_dispatch`。
+- 运行方式见第 4.3 节：挂载 `data`（证书必须先在里面）、`-v <卷>:/data`、按需设 `LOG_LEVEL`。
 
 ---
 
 ## 14. 常见问题与排障
 
-- **打不开 / 证书错误**：默认自签证书。信任 `data/ca.crt`，或用反代换可信证书；Android 端靠注入 `SERVER_PUBKEY`（CA）固定。
+- **启动即退出 / 证书错误**：`data/certs` 里必须同时有 `server.crt`（或 `server.cer`）和配对的 `server.key`（旧布局放在 `data` 根下仍能兼容启动，但会提示迁移）；服务端只在启动时校验配对，失败会打印具体原因（缺哪个文件、解析失败、还是公私钥不匹配）后退出，没放证书就不会起来。容器里注意 UID 100 要能读私钥。
+- **证书换了之后设备连不上**：客户端内置的是旧证书公钥，验签失败会主动断开。用新证书重新构建 APK 下发即可（指纹看启动日志里的 `证书 SHA-256 指纹` 与客户端诊断里的 `内置服务端公钥指纹` 是否一致）。
+- **docker logs 只有几行 / 想看请求明细**：默认 `LOG_LEVEL=info`，故意不打印每个请求。排查时加 `-e LOG_LEVEL=debug` 重启，会输出访问日志和设备操作细节；平时别长期开 debug，日志量大既占内存也会拖慢服务。
+- **电视上没有「诊断日志」入口**：现在是默认隐藏——首次安装不显示、入网成功后也隐藏，只有**入网失败时才会自动出现**；需要长期显示就到实时画面 →「设备状态」把**设备端诊断入口**打开（这开关只管按钮/窗口显隐，日志一直有上报，服务端照样能看）。
+- **实时画面一直走 WS、没有 WebRTC**：客户端与服务端均已移除 WebRTC，实时画面固定走 WS 中继；这是当前设计，不是 UDP/防火墙问题。
 - **登录后掉线**：会话在内存，服务重启即失效，重新登录即可。
+- **移动端重开浏览器，登录页不停闪烁跳转**：页面鉴权用的 `bbcast_sess` Cookie 现在是 24h 持久 Cookie；登录页还会用 localStorage 里的 token 调 `/api/me` 补发 Cookie。若 4 秒内又被弹回登录页，前端会停止自动跳转并清掉失效 token，避免 `/` 与 `/login` 无限循环。
+- **切换页面后设备从 A 跳到 B**：设备选择以服务端会话为准，`/api/devices` 会返回 `currentDeviceId`；前端只在服务端没有选择时才自动挑一台，已选设备离线也保持锁定。localStorage 只做服务端会话丢失时的兜底。
 - **实时画面黑屏/无画面**：需在设备端「开启屏幕共享」授权一次；浏览器需支持 WebCodecs(H.264)（最新 Chrome/Edge）。`看屏模式`黑屏多为设备侧无障碍截屏受限（`FLAG_SECURE`/模拟器），且需 Android 11+ 无障碍已开。
 - **触控/按键不可用**：设备未开启无障碍服务（看屏模式下同样依赖无障碍做手势）。页面会提示「设备未开启无障碍」。
-- **设备一直离线**：`/agent` 没连上——域名/端口不通、TLS CA 不匹配、或未完成入网拿到 deviceId。看服务端 `device.online` 审计与设备日志。
+- **远程打字打不进去**：走无障碍 `ACTION_SET_TEXT`，需无障碍已开且光标在可编辑框内；增强模式回退 ADB `keyevent`。项目已移除电视端拼音输入法，不再依赖电视自带输入法弹窗。
+- **设备一直离线**：`/agent` 没连上——域名/端口不通、服务端证书与客户端内置证书不配套、或未完成入网拿到 deviceId。看服务端 `device.online` 审计与设备日志。
 - **入网码 403**：只有 `owner` 能生成入网码。
-- **推送 APK 失败/卡「排队中」**：设备离线或 10 分钟内无响应会标记失败；确认设备在线后「重新推送」。大 APK 走分片上传（`/chunk`）。
+- **推送 APK 失败/卡「排队中」**：设备离线或 10 分钟内无响应会标记失败；确认设备在线后「重新推送」。大 APK 走分片上传（`/chunk`）。安装记录已入库，刷新页面/重启服务都还在；换设备看的是那台设备自己的记录。
+- **相机页看不到「已保存的相机媒体」**：媒体已经在服务端 `media/` 里，页面按 `GET /api/media?source=camera` 的 `items` 渲染；若仍为空，确认设备确实上传成功（客户端诊断里有「[相机] 已上传」日志）且服务端 `bbcast.db` 的 `media` 表里有对应条目（老版本的 `media/index.json` 启动时自动导入）。
+- **清空安装记录**：`POST /api/pushes/clear` 只清已结束/过期的，进行中的不会被误删。
 - **文件写入设备失败**：Android 11+ 写共享目录需在设备授予「所有文件访问权限」（`/api/files/permission` 引导）。
-- **端口被占用**：改 `-addr` 端口。
+- **端口被占用**：改 `-addr` 端口（默认 `:23676`）。
 
 ---
 
 ## 15. 当前局限与后续路线
 
-- **存储**：JSON 文件（单机、非高并发）——规模化可换 SQLite/Postgres；`locations` 为内存态。
+- **存储**：SQLite（单文件，适合单机/小规模）；`locations` 与在线连接为内存态，重启后由设备重新上报。
 - **会话**：内存保存，重启失效——可持久化。
+- **证书运维**：证书只能手工放进 `data`，没有自动签发/续期；换证书必须重新打包客户端（内置公钥同步更换）。
 - **APK 元数据/验签**：`apkmeta` 暂为占位（不解析包名/版本、服务端不校验 APK 签名证书），安装把关依赖设备端确认。
-- **命令级签名**：命令级 Ed25519 签名、每租户独立签名密钥（`serverkeys.json` 已预留）尚未启用，当前信任依赖 TLS + CA 固定。
-- **实时画面**：WebRTC 因 MediaProjection 被采集服务占用通常回退 WS 中继；可进一步拆分采集管线实现纯 P2P。
+- **命令级签名**：命令级 Ed25519 签名、每租户独立签名密钥尚未启用，当前信任依赖 TLS + 服务端证书验签。
+- **实时画面**：WebRTC 已从客户端与服务端移除（原生库约 10.8MB/ABI，且同一份 MediaProjection 授权无法同时给 WS 采集和 `ScreenCapturerAndroid`）；当前固定 WS 中继。要恢复 P2P，需要重新引入依赖并把采集做成 RTC 独占，同时配 TURN。
+- **日志**：只有 `debug` 会输出每个请求的访问日志，默认 `info`；如需按天切割/外送，目前要交给 docker 日志驱动。
 - **保活**：跨版本机制已实现，但不同 ROM（厂商后台管控）存活率仍需真机验证。
 - 未见失败重试/离线消息队列、多租户管理后台等。
 

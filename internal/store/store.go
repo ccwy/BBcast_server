@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -15,20 +17,18 @@ import (
 //
 // 存储分层（按需求）：
 //   - SQLite（持久化，<data>/bbcast.db，随 Docker 卷持久）：users 登录用户、devices 设备指纹(公钥)/登录时间/基础信息、
-//     enroll_codes 一次性入网码——即「必要的基础数据」。
-//   - 内存（不持久化）：artifacts（制品元数据）、pushes（安装记录）、locations（设备上报定位）——
+//     enroll_codes 一次性入网码、settings 控制台配置、pushes 安装记录（按设备，删设备级联删除）。
+//   - 内存（不持久化）：artifacts（制品元数据）、locations（设备上报定位）——
 //     这些是运行期/展示态数据，设备每次上报即可，重启丢失可接受。
-//   - 文件（直接落盘，随卷持久）：制品(APK)本体 artifacts/、媒体文件 media/、公私钥证书 *.crt/*.key、审计 audit.jsonl。
+//   - 文件（直接落盘，随卷持久）：制品(APK)本体 artifacts/、媒体文件本体 media/、公私钥证书 certs/。
+//     媒体索引与审计流水也都在 SQLite 里（media / audit 表），不再生成 media/index.json、audit.jsonl。
 type Store struct {
-	db        *sql.DB
-	dir       string
-	auditMu   sync.Mutex
-	auditPath string
+	db  *sql.DB
+	dir string
 
 	// 运行期内存态（不持久化）
 	memMu     sync.RWMutex
 	artifacts []Artifact
-	pushes    []PushRecord
 	locations map[string]Location
 }
 
@@ -49,18 +49,21 @@ func Load(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{
-		db:        db,
-		dir:       dir,
-		auditPath: filepath.Join(dir, "audit.jsonl"),
-		locations: make(map[string]Location),
-	}
+	s := &Store{db: db, dir: dir, locations: make(map[string]Location)}
 	// 进程刚启动没有任何活跃 WS 连接：把所有设备标记为离线（在线状态由 hub 实时维护）。
 	_, _ = db.Exec(`UPDATE devices SET online=0`)
+	// 老版本把审计写在 data/audit.jsonl，这里一次性导入数据库并删掉旧文件。
+	s.importLegacyAuditLog()
 	return s, nil
 }
 
 func (s *Store) Dir() string { return s.dir }
+
+// DB 暴露底层连接（媒体库等模块复用同一个 SQLite，不另开文件）。
+func (s *Store) DB() *sql.DB { return s.db }
+
+// Close 关闭数据库连接（进程退出/测试清理用）。
+func (s *Store) Close() error { return s.db.Close() }
 
 // ===== 时间与布尔转换（SQLite 用 INTEGER 存 unix 毫秒 / 0-1）=====
 func timeToMs(t time.Time) int64 {
@@ -83,24 +86,75 @@ func b2i(b bool) int {
 }
 func i2b(i int) bool { return i != 0 }
 
-// Audit 审计日志仍按 JSONL 追加到文件（操作流水，随卷持久，便于 tail/排查）。
+// Audit 写一条审计流水到 SQLite 的 audit 表（登录、入网、上下线、推送、开关、删除等）。
+// 早期版本追加写 data/audit.jsonl，既和数据库两套持久化，又会在数据目录里多出一个不断增长的文件。
 func (s *Store) Audit(event string, fields map[string]any) {
-	rec := map[string]any{"ts": time.Now().UTC().Format(time.RFC3339), "event": event}
-	for k, v := range fields {
-		rec[k] = v
+	tenant := ""
+	if v, ok := fields["tenantId"].(string); ok {
+		tenant = v
 	}
-	b, err := json.Marshal(rec)
+	b, err := json.Marshal(fields)
 	if err != nil {
 		return
 	}
-	s.auditMu.Lock()
-	defer s.auditMu.Unlock()
-	f, err := os.OpenFile(s.auditPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	now := time.Now()
+	if _, err := s.db.Exec(
+		`INSERT INTO audit(ts,event,tenant_id,fields,created_at) VALUES(?,?,?,?,?)`,
+		now.UTC().Format(time.RFC3339), event, tenant, string(b), timeToMs(now)); err != nil {
+		log.Printf("[审计] 写入数据库失败 event=%s: %v", event, err)
+	}
+}
+
+// importLegacyAuditLog 把旧版 data/audit.jsonl 一次性导入 audit 表，成功后删除旧文件。
+// 解析不了的行直接跳过（不阻塞启动），文件仍删除——审计是流水，不值得为几行坏数据让服务起不来。
+func (s *Store) importLegacyAuditLog() {
+	path := filepath.Join(s.dir, "audit.jsonl")
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
-	defer f.Close()
-	f.Write(append(b, '\n'))
+	tx, err := s.db.Begin()
+	if err != nil {
+		log.Printf("[审计] 旧 audit.jsonl 迁移失败（保留文件）: %v", err)
+		return
+	}
+	n := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		ts, _ := rec["ts"].(string)
+		event, _ := rec["event"].(string)
+		tenant, _ := rec["tenantId"].(string)
+		delete(rec, "ts")
+		delete(rec, "event")
+		fb, _ := json.Marshal(rec)
+		var ms int64
+		if t, e := time.Parse(time.RFC3339, ts); e == nil {
+			ms = timeToMs(t)
+		}
+		if _, err := tx.Exec(`INSERT INTO audit(ts,event,tenant_id,fields,created_at) VALUES(?,?,?,?,?)`,
+			ts, event, tenant, string(fb), ms); err != nil {
+			tx.Rollback()
+			log.Printf("[审计] 旧 audit.jsonl 迁移失败（保留文件）: %v", err)
+			return
+		}
+		n++
+	}
+	if err := tx.Commit(); err != nil {
+		log.Printf("[审计] 旧 audit.jsonl 迁移提交失败（保留文件）: %v", err)
+		return
+	}
+	if err := os.Remove(path); err != nil {
+		log.Printf("[审计] 已导入 %d 条记录，但删除旧文件失败（下次启动可能重复导入）: %v", n, err)
+		return
+	}
+	log.Printf("[审计] 已把 audit.jsonl 的 %d 条记录导入 SQLite，旧文件已删除；之后审计只写数据库", n)
 }
 
 // ================= Users（SQLite）=================
@@ -144,19 +198,20 @@ func scanUser(row *sql.Row) (User, bool) {
 }
 
 // ================= Devices（SQLite）=================
-const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked,diag_off,auto_start`
+const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked,diag_off,diag_set,auto_start`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanDevice(sc rowScanner) (Device, bool) {
 	var d Device
-	var online, revoked, diagOff, autoStart int
+	var online, revoked, diagOff, diagSet, autoStart int
 	var lastSeen, createdAt int64
 	if err := sc.Scan(&d.ID, &d.TenantID, &d.Name, &d.Model, &d.SDK, &d.PubKeyB64,
-		&online, &lastSeen, &createdAt, &revoked, &diagOff, &autoStart); err != nil {
+		&online, &lastSeen, &createdAt, &revoked, &diagOff, &diagSet, &autoStart); err != nil {
 		return Device{}, false
 	}
 	d.DiagOff = diagOff != 0
+	d.DiagSet = diagSet != 0
 	d.AutoStart = autoStart
 	d.Online = i2b(online)
 	d.LastSeen = msToTime(lastSeen)
@@ -167,9 +222,9 @@ func scanDevice(sc rowScanner) (Device, bool) {
 
 func (s *Store) CreateDevice(d Device) error {
 	_, err := s.db.Exec(
-		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), d.AutoStart)
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart)
 	return err
 }
 
@@ -214,15 +269,36 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 	}
 	fn(&d)
 	_, err := s.db.Exec(
-		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,auto_start=? WHERE id=?`,
+		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=? WHERE id=?`,
 		d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), d.AutoStart, id)
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, id)
 	return err
 }
 
+// DeleteDevice 删除设备，并级联删除这台设备的安装记录与内存里的定位，
+// 避免设备删掉后安装记录还挂在库里（用户要求：记录属于设备，设备没了记录也没了）。
 func (s *Store) DeleteDevice(id string) error {
-	_, err := s.db.Exec(`DELETE FROM devices WHERE id=?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM pushes WHERE device_id=?`, id); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM devices WHERE id=?`, id); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.memMu.Lock()
+	if s.locations != nil {
+		delete(s.locations, id)
+	}
+	s.memMu.Unlock()
+	return nil
 }
 
 // ================= EnrollCodes（SQLite）=================
@@ -273,43 +349,60 @@ func (s *Store) ArtifactByID(id string) (Artifact, bool) {
 	return Artifact{}, false
 }
 
-// ================= Pushes（内存：安装记录属展示态）=================
+// ================= Pushes（SQLite：安装记录按设备落库，删设备级联删除）=================
+const pushCols = `id,tenant_id,device_id,artifact_id,name,status,note,silent,created_at`
+
+// scanPush 把一行记录读成 PushRecord（artifact_id/name/note 允许为空）。
+func scanPush(sc interface{ Scan(...any) error }) (PushRecord, error) {
+	var p PushRecord
+	var artifact, name, status, note sql.NullString
+	var silent int
+	var created int64
+	if err := sc.Scan(&p.ID, &p.TenantID, &p.DeviceID, &artifact, &name, &status, &note, &silent, &created); err != nil {
+		return PushRecord{}, err
+	}
+	p.ArtifactID = artifact.String
+	p.Name = name.String
+	p.Status = status.String
+	p.Note = note.String
+	p.Silent = silent != 0
+	p.CreatedAt = msToTime(created)
+	return p, nil
+}
+
 func (s *Store) CreatePush(p PushRecord) error {
-	s.memMu.Lock()
-	s.pushes = append(s.pushes, p)
-	s.memMu.Unlock()
-	return nil
+	_, err := s.db.Exec(
+		`INSERT INTO pushes(id,tenant_id,device_id,artifact_id,name,status,note,silent,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt))
+	return err
 }
 
 func (s *Store) PushByID(id string) (PushRecord, bool) {
-	s.memMu.RLock()
-	defer s.memMu.RUnlock()
-	for _, p := range s.pushes {
-		if p.ID == id {
-			return p, true
-		}
+	row := s.db.QueryRow(`SELECT `+pushCols+` FROM pushes WHERE id=?`, id)
+	p, err := scanPush(row)
+	if err != nil {
+		return PushRecord{}, false
 	}
-	return PushRecord{}, false
+	return p, true
 }
 
 func (s *Store) PushesByTenant(tenant string) []PushRecord {
-	s.memMu.RLock()
-	defer s.memMu.RUnlock()
-	out := make([]PushRecord, 0)
-	for _, p := range s.pushes {
-		if p.TenantID == tenant {
-			out = append(out, p)
-		}
-	}
-	return out
+	return s.queryPushes(`SELECT `+pushCols+` FROM pushes WHERE tenant_id=? ORDER BY created_at DESC, id DESC`, tenant)
 }
 
 func (s *Store) PushesByDevice(deviceID string) []PushRecord {
-	s.memMu.RLock()
-	defer s.memMu.RUnlock()
+	return s.queryPushes(`SELECT `+pushCols+` FROM pushes WHERE device_id=? ORDER BY created_at DESC, id DESC`, deviceID)
+}
+
+func (s *Store) queryPushes(q string, args ...any) []PushRecord {
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
 	out := make([]PushRecord, 0)
-	for _, p := range s.pushes {
-		if p.DeviceID == deviceID {
+	for rows.Next() {
+		if p, err := scanPush(rows); err == nil {
 			out = append(out, p)
 		}
 	}
@@ -318,46 +411,38 @@ func (s *Store) PushesByDevice(deviceID string) []PushRecord {
 
 // ClearFinishedPushes 清除某租户已结束（成功/失败/取消）以及超时未响应的推送记录。
 func (s *Store) ClearFinishedPushes(tenant string) int {
-	s.memMu.Lock()
-	defer s.memMu.Unlock()
-	kept := make([]PushRecord, 0, len(s.pushes))
-	removed := 0
-	for _, p := range s.pushes {
-		if p.TenantID == tenant {
-			stale := (p.Status == PushQueued || p.Status == PushUploaded) && time.Since(p.CreatedAt) > 10*time.Minute
-			if p.Status == PushInstalled || p.Status == PushFailed || p.Status == PushCanceled || stale {
-				removed++
-				continue
-			}
-		}
-		kept = append(kept, p)
+	staleBefore := timeToMs(time.Now().Add(-10 * time.Minute))
+	res, err := s.db.Exec(
+		`DELETE FROM pushes WHERE tenant_id=? AND (status IN (?,?,?) OR (status IN (?,?) AND created_at < ?))`,
+		tenant, PushInstalled, PushFailed, PushCanceled, PushQueued, PushUploaded, staleBefore)
+	if err != nil {
+		return 0
 	}
-	s.pushes = kept
-	return removed
+	n, _ := res.RowsAffected()
+	return int(n)
 }
 
 func (s *Store) DeletePush(id string) error {
-	s.memMu.Lock()
-	defer s.memMu.Unlock()
-	for i := range s.pushes {
-		if s.pushes[i].ID == id {
-			s.pushes = append(s.pushes[:i], s.pushes[i+1:]...)
-			return nil
-		}
-	}
-	return nil
+	_, err := s.db.Exec(`DELETE FROM pushes WHERE id=?`, id)
+	return err
+}
+
+// DeletePushesByDevice 删除某设备的全部安装记录（删设备时也走级联，这里供单独清理用）。
+func (s *Store) DeletePushesByDevice(deviceID string) error {
+	_, err := s.db.Exec(`DELETE FROM pushes WHERE device_id=?`, deviceID)
+	return err
 }
 
 func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
-	s.memMu.Lock()
-	defer s.memMu.Unlock()
-	for i := range s.pushes {
-		if s.pushes[i].ID == id {
-			fn(&s.pushes[i])
-			return nil
-		}
+	p, ok := s.PushByID(id)
+	if !ok {
+		return nil
 	}
-	return nil
+	fn(&p)
+	_, err := s.db.Exec(
+		`UPDATE pushes SET tenant_id=?,device_id=?,artifact_id=?,name=?,status=?,note=?,silent=?,created_at=? WHERE id=?`,
+		p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt), id)
+	return err
 }
 
 // ================= Locations（内存：设备上报展示，不持久化）=================

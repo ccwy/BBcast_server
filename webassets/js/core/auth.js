@@ -2,7 +2,11 @@
 const TOKEN_KEY = 'bbcast-token';
 
 export const token = () => localStorage.getItem(TOKEN_KEY);
-export function forget() { localStorage.removeItem(TOKEN_KEY); }
+export function forget() {
+  localStorage.removeItem(TOKEN_KEY);
+  // 换账号时不要沿用上一个账号的设备选择；devices.js 会用服务端会话重新初始化。
+  localStorage.removeItem('bbcast-device-id');
+}
 
 if (!token()) {
   location.replace('/login');

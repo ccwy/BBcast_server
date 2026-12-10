@@ -22,6 +22,7 @@ import (
 	"bbcast/server/internal/config"
 	"bbcast/server/internal/httpserver"
 	"bbcast/server/internal/hub"
+	"bbcast/server/internal/logx"
 	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/store"
@@ -30,14 +31,28 @@ import (
 
 func main() {
 	cfg := config.Parse()
+	// 日志等级必须在最前面生效：证书校验那几行也会按等级输出
+	logx.SetLevel(logx.Parse(cfg.LogLevel))
 
-	// 证书与私钥只从 data 目录读取（server.crt / server.cer + server.key）：
+	// 证书与私钥只从「证书目录」（默认 <data>/certs）读取：server.crt（或 server.cer）+ server.key。
 	// 缺失、无法解析、或两者不配对都会直接拒绝启动，绝不自动生成或覆盖——
 	// 一旦静默换了一套新密钥，所有已分发客户端内置的公钥就全部作废，设备再也入不了网。
 	// 放在最前面，既不产生任何数据文件，也让 docker logs 第一屏就能看到问题。
-	p, err := pki.Ensure(cfg.DataDir)
+	if err := os.MkdirAll(cfg.CertDir, 0o755); err != nil {
+		log.Fatalf("创建证书目录失败（%s）: %v", cfg.CertDir, err)
+	}
+	// 兼容旧布局：证书还在数据根目录时直接读旧位置，只打一条迁移提示，不先报一次“加载失败”吓人
+	certDir := cfg.CertDir
+	if cfg.CertDir != cfg.DataDir && !hasCertFiles(cfg.CertDir) && hasCertFiles(cfg.DataDir) {
+		log.Printf("[证书] 警告：证书仍在数据根目录（旧布局），本次已临时兼容；请把 server.crt（或 .cer）与 server.key 移到 %s 后重启", cfg.CertDir)
+		certDir = cfg.DataDir
+	}
+	p, err := pki.Ensure(certDir)
 	if err != nil {
 		log.Fatalf("服务端证书不可用，拒绝启动: %v", err)
+	}
+	if err := os.MkdirAll(cfg.ClientAPKDir, 0o755); err != nil {
+		log.Fatalf("创建客户端升级包目录失败（%s）: %v", cfg.ClientAPKDir, err)
 	}
 
 	st, err := store.Load(cfg.DataDir)
@@ -81,7 +96,7 @@ func main() {
 		log.Fatalf("初始化制品目录失败: %v", err)
 	}
 
-	mediaStore, err := media.New(filepath.Join(cfg.DataDir, "media"))
+	mediaStore, err := media.New(filepath.Join(cfg.DataDir, "media"), st.DB())
 	if err != nil {
 		log.Fatalf("初始化媒体目录失败: %v", err)
 	}
@@ -98,7 +113,8 @@ func main() {
 	// 同一端口「HTTP + HTTPS 自适应」：反代用 http 回源、或直接 https 访问、或明文 http 访问，都能正常服务，
 	// 从根上避免出现 "Client sent an HTTP request to an HTTPS server"（TLS 监听收到明文）这类协议不匹配问题。
 	tlsCfg := &tls.Config{Certificates: []tls.Certificate{p.TLS}, MinVersion: tls.VersionTLS12}
-	log.Printf("启动完成：数据目录=%s 监听=%s 证书=%s", cfg.DataDir, cfg.Addr, p.CertPath)
+	log.Printf("启动完成：数据目录=%s 监听=%s 证书=%s 日志等级=%s（请求访问日志仅 debug 输出，用 LOG_LEVEL=debug 打开）",
+		cfg.DataDir, cfg.Addr, p.CertPath, logx.Name(logx.Get()))
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- serveDual(accessLog(srv), cfg.Addr, tlsCfg)
@@ -195,17 +211,18 @@ func (l *chanListener) Close() error   { l.once.Do(func() { close(l.done) }); re
 func (l *chanListener) Addr() net.Addr { return l.addr }
 
 // accessLog 为每个请求输出一行日志（来源/方法/路径/状态码/耗时）。静态资源不记录，避免刷屏。
+// 只有 LOG_LEVEL=debug 时才输出：默认 info 下请求日志会很快刷满 docker logs 并占用大量内存。
 // 保留 Hijack/Flush 能力，否则 /agent 的 WebSocket 升级会失败。
 func accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isStatic(r.URL.Path) {
+		if isStatic(r.URL.Path) || !logx.Enabled(logx.Debug) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
-		log.Printf("[请求] %s %s %s -> %d %s",
+		logx.Debugf("[请求] %s %s %s -> %d %s",
 			clientIP(r), r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond))
 	})
 }
@@ -260,4 +277,14 @@ func (r *statusRecorder) Flush() {
 	if f, ok := r.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// hasCertFiles 报告目录里是否已经有证书（server.crt / server.cer 任一），只用于识别旧布局，不读内容。
+func hasCertFiles(dir string) bool {
+	for _, n := range []string{"server.crt", "server.cer"} {
+		if st, err := os.Stat(filepath.Join(dir, n)); err == nil && !st.IsDir() {
+			return true
+		}
+	}
+	return false
 }

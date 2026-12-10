@@ -4,14 +4,28 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"bbcast/server/internal/store"
 )
 
-func TestStoreSaveListGetDelete(t *testing.T) {
+// newTestStore 用临时目录里的真库建表，媒体索引与线上一致地落在 SQLite。
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
 	dir := t.TempDir()
-	s, err := New(dir)
+	st, err := store.Load(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { st.Close() })
+	m, err := New(dir, st.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestStoreSaveListGetDelete(t *testing.T) {
+	s := newTestStore(t)
 	it, err := s.Save("a.jpg", "photo", "camera", "jpg", strings.NewReader("hello"), 1<<20)
 	if err != nil {
 		t.Fatalf("save: %v", err)
@@ -40,15 +54,12 @@ func TestStoreSaveListGetDelete(t *testing.T) {
 		t.Fatal("second delete should fail")
 	}
 	if len(s.List("")) != 0 {
-		t.Fatal("index not cleaned")
+		t.Fatal("索引未清理")
 	}
 }
 
 func TestStoreRejectsTooLargeAndBadKind(t *testing.T) {
-	s, err := New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := newTestStore(t)
 	if _, err := s.Save("x", "photo", "camera", "jpg", bytes.NewReader(make([]byte, 32)), 8); err != ErrTooLarge {
 		t.Fatalf("want ErrTooLarge, got %v", err)
 	}
