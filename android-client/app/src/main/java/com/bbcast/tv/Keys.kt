@@ -4,10 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Point
 import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
 import android.view.KeyEvent
+import android.view.WindowManager
 import dadb.AdbAuthException
 import dadb.AdbConnectException
 import dadb.AdbKeyPair
@@ -17,6 +19,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** 按键白名单：网页只能发这些按键，任何通道都不接受任意命令。label 用于电视顶部浮标 */
 enum class Key(val code: Int, val ircc: String?, val label: Int) {
@@ -367,27 +371,124 @@ object Adb {
     }
 
     /**
-     * 通过 ADB 设置绝对媒体音量。`media volume --stream 3 --set` 从老系统到新系统都有，
-     * 但个别 ROM 会返回成功却不生效；最后用 AudioManager 读回实际值，不一致就回退本地设置。
+     * 通过 ADB 设置绝对媒体音量。
+     *
+     * 优先走音量键（KEYCODE_VOLUME_UP/DOWN）：它和网页音量键走同一条 ADB 通道，
+     * 在模拟器/电视盒子上比 `media volume` 稳，也不受 `media` 命令在 Android 7 及以下缺失的影响。
+     * 只有步数过大或按键无效时，才退回 `media volume`，最后再用本机 AudioManager 兜底。
      */
     fun setVolume(ctx: Context, percent: Int): Int {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
         val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val target = Math.round(percent.coerceIn(0, 100) * max / 100.0).toInt()
-        if (controlActive(ctx)) {
+        val before = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        // 没有 ADB 授权时不要尝试连接 5555：否则标准模式下每次拖滑块都要等一次连接超时
+        val adb = Adb.isAuthorized(ctx) || (Adb.controlActive(ctx) && !Remote.connecting)
+
+        // ADB 模式/无障碍不可用：先用按键把音量推到目标值，避免依赖 media 命令
+        if (adb && before != target) {
+            try {
+                volumeKeySteps(before, target)?.let { (code, steps) ->
+                    runVolumeKeys(ctx, code, steps)
+                }
+            } catch (_: Exception) {
+                // 按键失败不在这里报错，下面继续走 media / AudioManager 兜底
+            }
+        }
+
+        var now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        // 步数过大、按键被系统策略吞掉，或 ADB 不在控制模式时，再尝试绝对设置
+        if (adb && now != target) {
             try {
                 run(ctx, "media volume --stream 3 --set $target")
             } catch (_: Exception) {
                 try { run(ctx, "cmd media_session volume --stream 3 --set $target") } catch (_: Exception) {}
             }
+            now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
         }
-        var now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+
+        // 标准模式下无障碍正常、但本机 AudioManager 仍被 ROM 忽略时，ADB 已授权就用按键兜底
+        if (adb && now != target) {
+            try {
+                volumeKeySteps(now, target)?.let { (code, steps) ->
+                    runVolumeKeys(ctx, code, steps)
+                }
+            } catch (_: Exception) {}
+            now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        }
+
         // ADB 命令失败或被 ROM 忽略时，保证滑块仍然生效
         if (now != target) {
             am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0)
             now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
         }
         return now * 100 / max
+    }
+
+    /** 纯计算：从 current 到 target 需要发哪个音量键、几次。便于单测，不碰 Android Context。 */
+    internal fun volumeKeySteps(current: Int, target: Int): Pair<Int, Int>? {
+        val delta = target - current
+        if (delta == 0) return null
+        val code = if (delta > 0) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
+        return code to abs(delta)
+    }
+
+    /** 一次 shell 里连发多个音量键；步数过大时交给 media 命令，避免拉起过多 input 进程。 */
+    private fun runVolumeKeys(ctx: Context, code: Int, steps: Int) {
+        if (steps <= 0) return
+        if (steps > 30) throw IllegalStateException("volume step too large: $steps")
+        val prefix = if (cmdInput) "cmd input keyevent" else "input keyevent"
+        val cmd = (1..steps).joinToString("; ") { "$prefix $code" }
+        run(ctx, cmd)
+    }
+
+    /** 归一化坐标 -> ADB 当前显示坐标；与无障碍 GestureDescription 使用同一套屏幕尺寸。 */
+    private fun displaySize(ctx: Context): Pair<Int, Int> {
+        val wm = ctx.getSystemService(WindowManager::class.java)
+        return if (Build.VERSION.SDK_INT >= 30) {
+            val b = wm.maximumWindowMetrics.bounds
+            b.width().coerceAtLeast(1) to b.height().coerceAtLeast(1)
+        } else {
+            @Suppress("DEPRECATION")
+            Point().also { wm.defaultDisplay.getRealSize(it) }.let { it.x.coerceAtLeast(1) to it.y.coerceAtLeast(1) }
+        }
+    }
+
+    private fun point(nx: Double, ny: Double, w: Int, h: Int): Pair<Int, Int> =
+        (nx.coerceIn(0.0, 1.0) * (w - 1)).roundToInt() to
+            (ny.coerceIn(0.0, 1.0) * (h - 1)).roundToInt()
+
+    fun tapNormalized(ctx: Context, nx: Double, ny: Double): String {
+        val (w, h) = displaySize(ctx)
+        val (x, y) = point(nx, ny, w, h)
+        return tap(ctx, x, y)
+    }
+
+    fun longPressNormalized(ctx: Context, nx: Double, ny: Double): String {
+        val (w, h) = displaySize(ctx)
+        val (x, y) = point(nx, ny, w, h)
+        // 同点滑动 650ms 等价于长按，兼容没有 motionevent 的低版本
+        return swipe(ctx, x, y, x, y, 650)
+    }
+
+    fun swipeNormalized(ctx: Context, nx1: Double, ny1: Double, nx2: Double, ny2: Double, ms: Int): String {
+        val (w, h) = displaySize(ctx)
+        val (x1, y1) = point(nx1, ny1, w, h)
+        val (x2, y2) = point(nx2, ny2, w, h)
+        return swipe(ctx, x1, y1, x2, y2, ms)
+    }
+
+    /** 滚轮：dy>0 向下滚，与无障碍 remoteScroll 的方向保持一致。 */
+    fun scrollNormalized(ctx: Context, nx: Double, ny: Double, dy: Double): String {
+        if (dy == 0.0) return ""
+        val (w, h) = displaySize(ctx)
+        val (cx, cy) = point(nx, ny, w, h)
+        val frac = (abs(dy) / 600.0).coerceIn(0.15, 0.6)
+        val dist = (h * frac).toFloat()
+        val dir = if (dy > 0) 1f else -1f
+        val y1 = (cy + dir * dist / 2f).coerceIn(0f, (h - 1).toFloat()).roundToInt()
+        val y2 = (cy - dir * dist / 2f).coerceIn(0f, (h - 1).toFloat()).roundToInt()
+        return swipe(ctx, cx, y1, cx, y2, 150)
     }
 
     private fun connect(ctx: Context, readTimeoutMs: Int = 30_000): Dadb {

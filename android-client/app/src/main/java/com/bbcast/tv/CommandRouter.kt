@@ -70,14 +70,38 @@ object CommandRouter {
                     true to JSONObject().put("auth", st.auth.name).put("detail", ctx.getString(st.detail))
                 }
                 "touch" -> {
-                    val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
+                    // 画面穿透：ADB 控制可用时优先走 ADB 坐标注入，不依赖无障碍；
+                    // 只有无障碍可用且 ADB 不在控制模式时才走 GestureDescription。
                     val a = args.optString("a")
-                    val ok = when (a) {
-                        "tap" -> a11y.remoteTap(args.optDouble("x"), args.optDouble("y"))
-                        "long" -> a11y.remoteLongPress(args.optDouble("x"), args.optDouble("y"))
-                        "swipe" -> a11y.remoteSwipe(args.optDouble("x"), args.optDouble("y"), args.optDouble("x2"), args.optDouble("y2"), args.optInt("ms", 200))
-                        "scroll" -> a11y.remoteScroll(args.optDouble("x"), args.optDouble("y"), args.optDouble("dy"))
-                        else -> false
+                    val nx = args.optDouble("x")
+                    val ny = args.optDouble("y")
+                    val adbTouch = if (Remote.mode() == Remote.Mode.ADB) {
+                        if (Remote.connecting) throw KeyFailed(Msg(R.string.remote_connecting))
+                        Remote.error?.let { throw KeyFailed(Msg(R.string.remote_down, it)) }
+                        true
+                    } else {
+                        Adb.controlActive(ctx)
+                    }
+                    val ok = if (adbTouch) {
+                        when (a) {
+                            "tap" -> { Adb.tapNormalized(ctx, nx, ny); true }
+                            "long" -> { Adb.longPressNormalized(ctx, nx, ny); true }
+                            "swipe" -> {
+                                Adb.swipeNormalized(ctx, nx, ny, args.optDouble("x2"), args.optDouble("y2"), args.optInt("ms", 200))
+                                true
+                            }
+                            "scroll" -> { Adb.scrollNormalized(ctx, nx, ny, args.optDouble("dy")); true }
+                            else -> false
+                        }
+                    } else {
+                        val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
+                        when (a) {
+                            "tap" -> a11y.remoteTap(nx, ny)
+                            "long" -> a11y.remoteLongPress(nx, ny)
+                            "swipe" -> a11y.remoteSwipe(nx, ny, args.optDouble("x2"), args.optDouble("y2"), args.optInt("ms", 200))
+                            "scroll" -> a11y.remoteScroll(nx, ny, args.optDouble("dy"))
+                            else -> false
+                        }
                     }
                     true to JSONObject().put("result", ok)
                 }
