@@ -11,45 +11,67 @@ import java.security.cert.X509Certificate
 
 /**
  * 方案B：单套自签证书做「应用层身份密钥」。
- *  - 传输层(TLS)：走系统默认信任（客户端连的是你的反代域名，反代用你自己的域名证书，通常公共 CA 签发）；
- *  - 应用层：服务端用其私钥对客户端随机数签名，客户端用内置公钥（BuildConfig.SERVER_PUBKEY = 服务端 server.crt 的公钥）验签。
- * 两者都对上，才认为「连到的是持有该私钥的真服务端」。更换服务端证书/私钥后，内置公钥验签失败 → 必须重打包新客户端才能连。
+ *  - 传输层(TLS)：走系统默认信任（客户端连你的反代域名，反代用你自己的域名证书，通常公共 CA 签发）。
+ *  - 应用层：服务端用其私钥对客户端随机数签名，客户端用内置公钥验签。
+ *    「内置公钥」来源：构建时从 GitHub 变量 SERVER_PUBKEY(证书下载地址) 下载证书文件，打包进 assets/server_pubkey.crt；
+ *    运行期读取该证书取公钥。更换服务端证书/私钥后，内置公钥验签失败 → 必须重打包新客户端才能连。
  */
 object Tls {
+    @Volatile private var cachedPub: PublicKey? = null
+    @Volatile private var pubLoaded = false
+
     /** 传输层用系统默认信任（反代域名证书）。应用层身份校验由 [verifyServerNonce] 负责。 */
     fun client(ctx: Context): OkHttpClient = OkHttpClient.Builder().build()
 
-    /** 内置的「服务端证书」公钥（BuildConfig.SERVER_PUBKEY 可以是：base64(DER 证书) / base64(PEM) / 直接 PEM 文本，允许带换行）。 */
-    fun serverPublicKey(): PublicKey? {
-        val raw = BuildConfig.SERVER_PUBKEY.trim()
-        if (raw.isEmpty()) return null
-        return try {
-            val cf = CertificateFactory.getInstance("X.509")
-            val cert = if (raw.contains("BEGIN CERTIFICATE")) {
-                cf.generateCertificate(ByteArrayInputStream(raw.toByteArray(Charsets.US_ASCII))) as X509Certificate
-            } else {
-                val cleaned = raw.replace(Regex("\\s+"), "") // 去掉换行/空白，兼容被折行的 base64
-                val der = Base64.decode(cleaned, Base64.DEFAULT)
-                cf.generateCertificate(ByteArrayInputStream(der)) as X509Certificate
-            }
-            cert.publicKey
-        } catch (e: Exception) {
-            Diag.log("解析内置服务端公钥失败：$e")
-            null
+    /** 从打包进 assets 的证书文件读取服务端公钥（兼容 PEM / DER）。 */
+    fun serverPublicKey(ctx: Context): PublicKey? {
+        if (pubLoaded) return cachedPub
+        synchronized(this) {
+            if (pubLoaded) return cachedPub
+            cachedPub = loadPubFromAsset(ctx) ?: loadPubFromBuildConfig()
+            pubLoaded = true
+            if (cachedPub == null) Diag.log("未找到内置服务端证书(assets/server_pubkey.crt 或 SERVER_PUBKEY)")
+            return cachedPub
         }
     }
 
+    private fun loadPubFromAsset(ctx: Context): PublicKey? = try {
+        val bytes = ctx.assets.open("server_pubkey.crt").use { it.readBytes() }
+        parseCert(bytes)?.publicKey
+    } catch (e: Exception) {
+        Diag.log("读取 assets/server_pubkey.crt 失败：$e")
+        null
+    }
+
+    /** 兼容：仍支持构建时把 base64/PEM 直接注入 BuildConfig.SERVER_PUBKEY（本地调试用）。 */
+    private fun loadPubFromBuildConfig(): PublicKey? = try {
+        val raw = BuildConfig.SERVER_PUBKEY.trim()
+        when {
+            raw.isEmpty() -> null
+            raw.contains("BEGIN CERTIFICATE") -> parseCert(raw.toByteArray(Charsets.US_ASCII))?.publicKey
+            else -> parseCert(Base64.decode(raw.replace(Regex("\\s+"), ""), Base64.DEFAULT))?.publicKey
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun parseCert(bytes: ByteArray): X509Certificate? = try {
+        CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(bytes)) as X509Certificate
+    } catch (e: Exception) {
+        Diag.log("解析证书失败：$e")
+        null
+    }
+
     /**
-     * 验证服务端对 nonce 的签名。按内置公钥类型选择算法：
-     *  - EC  -> SHA256withECDSA
-     *  - RSA -> SHA256withRSA
-     * - 未内置公钥（SERVER_PUBKEY 为空）：dev 兜底放行并告警（严谨部署必须内置）。
+     * 验证服务端对 nonce 的签名。按内置公钥类型选择算法：EC→SHA256withECDSA，RSA→SHA256withRSA。
+     * - 未内置证书：dev 兜底放行并告警（严谨部署必须内置）。
      * - 已内置：必须验签通过，否则拒连。
      */
-    fun verifyServerNonce(nonce: ByteArray, sigBase64: String): Boolean {
-        val pub = serverPublicKey()
+    fun verifyServerNonce(ctx: Context, nonce: ByteArray, sigBase64: String): Boolean {
+        val pub = serverPublicKey(ctx)
         if (pub == null) {
-            Diag.log("警告：未内置服务端公钥(SERVER_PUBKEY 为空)，跳过应用层身份校验（仅限开发调试）")
+            Diag.log("警告：未内置服务端证书，跳过应用层身份校验（仅限开发调试）")
             return true
         }
         if (sigBase64.isBlank()) return false

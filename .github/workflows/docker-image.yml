@@ -1,7 +1,7 @@
 name: docker-image
 
-# 构建服务端 Docker 镜像（amd64 + arm64），导出 docker save 的 tar.gz 作为可分发制品。
-# 数据持久化说明见 Dockerfile / docker-compose.yml：运行 `-v <卷>:/data` 即可持久化 SQLite 与文件。
+# 构建服务端 Docker 镜像（amd64 + arm64），统一打 latest 标签，导出 docker save 的 tar.gz 作为可分发制品。
+# 数据持久化见 Dockerfile / docker-compose.yml：运行 `-v <卷>:/data` 即可持久化 SQLite 与文件。
 on:
   workflow_dispatch:
   push:
@@ -22,13 +22,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
-      - name: Build & save image (linux/${{ matrix.arch }})
+      - name: Build & save image (linux/${{ matrix.arch }}, tag latest)
         run: |
           set -e
-          IMG="bbcast-server:${GITHUB_SHA::8}-${{ matrix.arch }}"
-          docker buildx build --platform linux/${{ matrix.arch }} -t "$IMG" --load .
-          fname="bbcast-server-${GITHUB_SHA::8}-linux-${{ matrix.arch }}.docker.tar.gz"
-          docker save "$IMG" | gzip > "$fname"
+          docker buildx build --platform linux/${{ matrix.arch }} -t bbcast-server:latest --load .
+          fname="bbcast-server-latest-linux-${{ matrix.arch }}.docker.tar.gz"
+          docker save bbcast-server:latest | gzip > "$fname"
           sha256sum "$fname" > "$fname.sha256"
           ls -lh "$fname"
       - uses: actions/upload-artifact@v4
