@@ -68,12 +68,15 @@ object VirtualScreen {
         Adb.exec(ctx, startCommand(ctx, size.first, size.second, dpi, f))
 
         var last: Exception? = null
-        for (i in 0 until 30) {
+        for (i in 0 until 10) {
             if (gen != generation) return false
             try {
                 val s = Socket()
                 s.tcpNoDelay = true
                 s.connect(InetSocketAddress("127.0.0.1", PORT), 700)
+                // 引擎可能已经 accept 但还在创建编码器；没有读超时会一直卡住，
+                // 导致设备命令线程和网页请求一起挂死。
+                s.soTimeout = 1500
                 val o = DataOutputStream(s.getOutputStream())
                 o.writeByte(0)
                 o.writeUTF(token)
@@ -88,6 +91,7 @@ object VirtualScreen {
                 width = hello.optInt("width", size.first)
                 height = hello.optInt("height", size.second)
                 if (displayId <= 0) throw IllegalStateException("虚拟屏创建失败（displayId=$displayId）")
+                s.soTimeout = 0
                 active = true
                 reader = thread(name = "bb-virtual-reader", isDaemon = true) { readLoop(input, gen) }
                 Diag.log("[虚拟屏] 已就绪 display=${displayId} ${width}x${height}")
