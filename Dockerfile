@@ -1,10 +1,12 @@
 # syntax=docker/dockerfile:1
-# BBcast 中心服务端镜像（多阶段、纯静态、非 root）。
+# BBcast 中心服务端镜像（多阶段、纯静态、非 root）。可用于群晖/群晖 Container Manager。
 #
+# 端口：容器内服务端监听 23676（-tls false 明文回源），由你自己的反向代理（另一端口）转发到 host:23676。
 # 数据持久化（挂载 /data 卷即可整体持久化）：
 #   - SQLite 数据库：/data/bbcast.db（+ -wal/-shm）—— 仅存必要基础数据（用户、设备指纹/登录时间、入网码）
-#   - 制品(APK)本体：/data/artifacts/     - 媒体文件：/data/media/
-#   - 公私钥/证书：  /data/*.crt /data/*.key   - 审计：/data/audit.jsonl
+#   - 制品(APK)：/data/artifacts/   - 媒体：/data/media/
+#   - 应用层身份证书/私钥：/data/server.crt、/data/server.key（自签一套；也可用 BBCAST_CERT_B64/BBCAST_KEY_B64 注入）
+#   - 审计：/data/audit.jsonl
 #
 # SQLite 采用纯 Go 驱动 modernc.org/sqlite，无需 CGO/gcc，仍可用 CGO_ENABLED=0 静态编译。
 # 支持交叉构建：buildx --platform linux/amd64 / linux/arm64
@@ -14,11 +16,9 @@ FROM --platform=$BUILDPLATFORM golang:1.22 AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
-# 先拉依赖，利用缓存（含 SQLite 纯 Go 依赖）
 COPY go.mod go.sum ./
 RUN go env -w GOPROXY=https://proxy.golang.org,direct && go mod download
 COPY . .
-# 纯 Go 静态编译（CGO 关闭；modernc.org/sqlite 为纯 Go 实现）
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w" -o /out/bbcast-server ./cmd/bbcast-server
 
@@ -31,11 +31,8 @@ WORKDIR /app
 COPY --from=build /out/bbcast-server /app/bbcast-server
 COPY webassets /app/webassets
 USER bbcast
-# 数据目录（SQLite 库 + 制品 + 媒体 + 证书 + 审计）务必挂载此卷持久化
 VOLUME ["/data"]
-EXPOSE 8443
+EXPOSE 23676
 ENTRYPOINT ["/app/bbcast-server"]
-# 单端口 :8443 同时提供网页控制台(HTTPS)与设备Agent(WSS)。数据落 /data，静态资源在 /app/webassets。
-# 放在反向代理/沙箱预览后面时，可改用 -addr 0.0.0.0:PORT -tls false 走明文回源。
-# 默认双栈监听（IPv4+IPv6）：:8443；仅 IPv4 用 0.0.0.0:8443，仅 IPv6 用 [::]:8443。
-CMD ["-data","/data","-webassets","/app/webassets","-addr",":8443","-tls","true"]
+# 内部端口固定 23676、明文(-tls false)：由你的反向代理(另一个端口+你的域名证书)转发到 host:23676。
+CMD ["-data","/data","-webassets","/app/webassets","-addr",":23676","-tls","false"]

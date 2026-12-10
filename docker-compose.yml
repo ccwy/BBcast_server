@@ -1,22 +1,26 @@
-# BBcast 服务端 Docker 部署（数据持久化）。
-# 使用命名卷 bbcast-data 挂载 /data：SQLite 数据库、制品(APK)、媒体、证书、审计都在此卷内，
-# 容器删除/重建后数据依然保留（docker compose down 不加 -v 即保留卷）。
+# BBcast 服务端 · 群晖(Container Manager/Synology) 部署
+# 服务端容器内监听 23676（明文回源）；由群晖"反向代理"用你的域名+证书(另一端口)转发到 http://<NAS_IP>:23676。
+#
+# 用法：
+#   1) 把本目录 + Dockerfile 放到群晖某共享目录（或用 CI 产出的镜像 tar: docker load 后把 build 换成 image）；
+#   2) Container Manager → 项目 → 新建，选择本 docker-compose.yml；
+#   3) 首次启动会在 ./data 生成 server.crt / server.key：
+#        - server.crt 的 base64 → 填到 GitHub 变量 SERVER_PUBKEY（客户端内置公钥）
+#        - 你的反代域名(含端口) → 填到 GitHub 变量 SERVER_DOMAIN
+#      然后触发 APK 打包。
 services:
   bbcast:
-    image: bbcast-server:latest
-    # 也可以本地构建：把上一行注释掉，改用下一行
-    # build: .
+    build: .
+    # 若已 docker load 了镜像，注释掉上面 build，改用：
+    # image: bbcast-server:latest
     container_name: bbcast
     ports:
-      - "8443:8443"
+      - "23676:23676"            # 宿主机同一端口；反代转发到这里
     volumes:
-      - bbcast-data:/data
+      - ./data:/data             # 持久化（群晖可改成 /volume1/docker/bbcast/data）
     environment:
       - TZ=Asia/Shanghai
+      # 可选：注入固定证书/私钥（PEM 的 base64），不填则首启自动生成到 ./data
+      # - BBCAST_CERT_B64=
+      # - BBCAST_KEY_B64=
     restart: unless-stopped
-    # 如需固定 CA（重部署后设备无需重新入网核对指纹），可注入下面两项（PEM 的 base64）：
-    #   - BBCAST_CA_CERT_B64=<base64(ca.crt)>
-    #   - BBCAST_CA_KEY_B64=<base64(ca.key)>
-
-volumes:
-  bbcast-data:

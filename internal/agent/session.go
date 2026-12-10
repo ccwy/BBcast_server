@@ -18,6 +18,8 @@ import (
 type Server struct {
 	St *store.Store
 	H  *hub.Hub
+	// Sign 用服务端私钥对客户端随机数签名，向设备证明服务端身份（应用层证书校验/方案B）。
+	Sign func([]byte) ([]byte, error)
 }
 
 var upgrader = websocket.Upgrader{
@@ -88,7 +90,16 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	s.St.SetDeviceOnline(dev.ID, true, time.Now())
 	s.St.Audit("device.online", map[string]any{"deviceId": dev.ID})
 
-	d.Send(map[string]string{"t": "welcome"})
+	// 应用层身份校验：用服务端私钥对设备随机数(hello.nonce)签名，随 welcome 下发；设备用内置公钥验签。
+	serverSig := ""
+	if s.Sign != nil && hello.Nonce != "" {
+		if cn, err := base64.StdEncoding.DecodeString(hello.Nonce); err == nil {
+			if sg, err := s.Sign(cn); err == nil {
+				serverSig = base64.StdEncoding.EncodeToString(sg)
+			}
+		}
+	}
+	d.Send(map[string]string{"t": "welcome", "sign": serverSig})
 	// 设备断线期间可能错过了安装包下发：上线后立即补偿重发，避免安装记录一直停在“排队中”
 	s.replayPendingPushes(d)
 	go s.pingLoop(d)

@@ -102,8 +102,18 @@ class AgentClient(
                 ws?.send(hello.toString())
             }
             "welcome" -> {
+                val signB64 = o.optString("sign", "")
+                val nonceBytes = Base64.decode(clientNonce, Base64.NO_WRAP)
+                if (!Tls.verifyServerNonce(nonceBytes, signB64)) {
+                    Diag.log("服务端身份校验失败：内置公钥无法验证服务端签名，拒绝连接（疑似中间人或证书已更换）")
+                    connected = false
+                    listener.onClosed("服务端身份校验失败（证书/私钥可能已更换，请安装最新客户端）")
+                    ws?.close(4003, "server auth failed")
+                    ws = null
+                    return
+                }
                 connected = true
-                Diag.log("服务端验证通过（welcome）")
+                Diag.log("应用层身份校验通过（服务端私钥签名验证成功）")
                 listener.onOpen()
             }
             "ping" -> sendHeartbeat()

@@ -16,8 +16,8 @@ type Config struct {
 func Parse() *Config {
 	c := &Config{}
 	flag.StringVar(&c.DataDir, "data", "./data", "数据目录")
-	flag.StringVar(&c.Addr, "addr", ":8443",
-		"统一监听地址：网页控制台与设备 Agent 复用同一端口。默认 :8443 为双栈(同时监听 IPv4/IPv6)；仅 IPv4 用 0.0.0.0:8443，仅 IPv6 用 [::]:8443")
+	flag.StringVar(&c.Addr, "addr", ":23676",
+		"统一监听地址：网页控制台与设备 Agent 复用同一端口。默认 :23676 为双栈(同时监听 IPv4/IPv6)；仅 IPv4 用 0.0.0.0:23676，仅 IPv6 用 [::]:23676")
 	flag.BoolVar(&c.TLS, "tls", true,
 		"在 -addr 端口启用 TLS（自签 CA）。关闭则为明文，适合放在反向代理/沙箱预览后面")
 	flag.StringVar(&c.AdminUser, "admin-user", "admin", "管理员用户名")

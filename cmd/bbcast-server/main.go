@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/tls"
+	"encoding/base64"
 	"log"
 	"net/http"
 	"os"
@@ -66,8 +67,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("初始化 PKI 失败: %v", err)
 	}
-	log.Printf("CA SHA-256 指纹: %s", p.Fingerprint)
-	log.Printf("设备入网时请核对以上指纹（TLS 固定 CA 用）")
+	log.Printf("服务端证书 SHA-256 指纹: %s", p.Fingerprint)
+	log.Printf("SERVER_PUBKEY(把下面 Base64 填到 GitHub 变量 SERVER_PUBKEY): %s", base64.StdEncoding.EncodeToString(p.CertPEM))
 
 	art, err := artifact.New(filepath.Join(cfg.DataDir, "artifacts"))
 	if err != nil {
@@ -82,7 +83,7 @@ func main() {
 	authMgr := auth.NewManager(24 * time.Hour)
 	h := hub.New()
 	web := webui.New(cfg.WebAssets)
-	agentSrv := &agent.Server{St: st, H: h}
+	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign}
 
 	srv := &httpserver.Server{
 		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Media: mediaStore, Web: web, Agent: agentSrv,
