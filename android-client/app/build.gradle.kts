@@ -21,9 +21,6 @@ android {
         targetSdk = 35
         versionCode = 35
         versionName = "1.1.3"
-        // WebRTC（libjingle_peerconnection_so.so）带 4 个 ABI 的 .so，合计 40MB+；
-        // 按 ABI 分包后一个包只装一种，ARM 电视十几 MB，不用再塞 x86
-        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
         // 在线升级按顺序尝试的版本文件地址（逗号分隔：优先项目官网同源直链，失败回退 GitHub Releases）；本地测试用 -Pbbcast.updateUrl=… 覆盖
         val updateUrl = providers.gradleProperty("bbcast.updateUrl").orNull
             ?: "https://imbbbbb.github.io/bb-cast/dl/latest.json,https://github.com/imbbbbb/bb-cast/releases/latest/download/latest.json"
@@ -40,8 +37,9 @@ android {
 
     buildFeatures { buildConfig = true }
 
-    // 按 ABI 分包：arm（armeabi-v7a/arm64-v8a）+ x86（x86/x86_64，供模拟器/Intel 设备），
-    // 这样 ARM 电视不会带着 x86 的 .so 一起变大
+    // 按 ABI 分包：arm（armeabi-v7a/arm64-v8a）+ x86（x86/x86_64，供模拟器/Intel 设备）。
+    // WebRTC 的 libjingle_peerconnection_so.so 带 4 个 ABI、合计 40MB+，分包后一个包只装一种，
+    // ARM 电视十几 MB；注意 AGP 不允许在 splits 之外再写 ndk.abiFilters（会冲突报错）。
     splits {
         abi {
             isEnable = true
