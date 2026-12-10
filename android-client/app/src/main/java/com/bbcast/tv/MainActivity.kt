@@ -311,6 +311,7 @@ class MainActivity : Activity() {
 
         // ADB 调试：无障碍被系统阻止时的看屏/三键/音量/触控兜底；状态需要主动握手才能确认
         renderAdbPermission()
+        renderVirtualScreenPermission()
 
         // 敏感权限：每项独立开关，小开关双列排列；屏幕采集/无障碍属于大项，保持单列
         val mediaPerms = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
@@ -421,6 +422,24 @@ class MainActivity : Activity() {
                 WirelessPairUi.show(this) { render() }
             })
         }
+    }
+
+    /** 虚拟屏入口：真实状态 + 需要的 ADB 前置条件，避免网页点了才发现没权限。 */
+    private fun renderVirtualScreenPermission() {
+        val (text, color) = when {
+            VirtualScreen.active -> "● 虚拟屏：运行中（点击关闭）" to Color.parseColor("#32D74B")
+            Build.VERSION.SDK_INT < 29 -> "✗ 虚拟屏：需要 Android 10 及以上" to Color.parseColor("#FF9F0A")
+            Adb.isAuthorized(this) -> "✓ 虚拟屏：已就绪（网页实时画面可打开）" to Color.parseColor("#32D74B")
+            else -> "✗ 虚拟屏：需要 ADB 调试授权（点击申请）" to Color.parseColor("#FF9F0A")
+        }
+        permContainer.addView(permButton(text, color) {
+            if (VirtualScreen.active) {
+                ScreenStreamer.stop()
+                render()
+            } else {
+                VirtualScreenUi.show(this) { render() }
+            }
+        })
     }
 
     private fun authorizeAdb() {

@@ -1,0 +1,69 @@
+DD-Remote
+Copyright 2026 ybblab
+
+This product includes software developed by ybblab, licensed under the Apache License 2.0 (see LICENSE).
+
+Full licence texts for the components below are in LICENSES/, host/android/adb/src/main/assets/licenses/,
+host/android/tsnet/THIRD_PARTY_LICENSES.txt, controller/core/THIRD_PARTY_LICENSES.txt and
+controller/core/mobile/THIRD_PARTY_LICENSES.txt. The Android apps carry them under assets/licenses/, the macOS app
+under Contents/Resources/licenses/, the iOS app under licenses/, and the Windows and Linux apps in a licenses folder
+next to the program.
+
+Adapted code
+
+1. Jiumi and Droidance (ybblab, Apache License 2.0). Adapted from Jiumi: the four ways of getting a
+   shell identity (wireless debugging, network debugging, Shizuku, Root), the wireless-debugging pairing
+   client in host/android/adb, the shell launcher in host/android/app/src/main/cpp, and the setup and
+   pairing pages. Adapted from Droidance: the virtual display flags and the display input method policy.
+
+Bundled in the Android host
+
+2. libadb.so, built from Shizuku's adb pairing JNI source (RikkaApps, Apache License 2.0) with statically
+   linked BoringSSL (OpenSSL, SSLeay, ISC and fiat-crypto MIT terms) and the NDK C++ runtime. Source locks,
+   build recipe and provenance are in host/android/third_party/libadb; licences in
+   host/android/adb/src/main/assets/licenses/.
+3. Shizuku API and provider, dev.rikka.shizuku 13.1.5 (RikkaW, MIT License): LICENSES/Shizuku-API-MIT.txt.
+4. stream-video-webrtc-android 145.19.0 (Stream.io, BSD 3-Clause License), a build of the WebRTC project
+   (Copyright (c) 2011 The WebRTC project authors, BSD 3-Clause License, with Google's additional patent
+   grant): LICENSES/WebRTC-BSD-3-Clause.txt and LICENSES/WebRTC-PATENTS.txt. Stream's notice and the
+   additional licence texts from the pinned WebRTC dependencies are in LICENSES/WebRTC-Third-Party.txt.
+5. The built-in Tailscale helper (host/android/tsnet), which links tailscale.com (Tailscale Inc. and
+   contributors, BSD 3-Clause License), wireguard-go (MIT), gVisor (Apache License 2.0), the Go standard
+   library (BSD 3-Clause License) and the modules listed with their licences in
+   host/android/tsnet/THIRD_PARTY_LICENSES.txt.
+6. Android Jetpack: AndroidX Core, Activity, Lifecycle and Compose, including Material 3 (Android Open Source
+   Project, Apache License 2.0).
+7. Kotlin standard library and kotlinx.coroutines (JetBrains s.r.o. and contributors, Apache License 2.0).
+8. ZXing core 3.5.3 (ZXing authors, Apache License 2.0), used to draw the pairing QR code.
+9. Lucide icons (Lucide Icons and Contributors, ISC License), some derived from Feather (Cole Bemis, MIT
+   License): LICENSES/Lucide-ISC-and-Feather-MIT.txt. Used for the app's interface icons.
+
+Bundled in the controllers
+
+10. The controller core (controller/core), which links tailscale.com (BSD 3-Clause License), wireguard-go
+    (MIT), gVisor (Apache License 2.0), the Go standard library (BSD 3-Clause License) and the modules
+    listed with their licences in controller/core/THIRD_PARTY_LICENSES.txt (macOS, Windows, Linux) and
+    controller/core/mobile/THIRD_PARTY_LICENSES.txt (Android, iOS). The Android and iOS builds also link the
+    gomobile binding runtime, golang.org/x/mobile (The Go Authors, BSD 3-Clause License).
+11. Windows controller: the .NET runtime and Windows Desktop runtime (.NET Foundation and Microsoft, MIT
+    License, with the third-party notices shipped beside it) and the Microsoft Edge WebView2 SDK (Microsoft,
+    BSD-style licence); the texts ship in its licenses folder. The WebView2 Runtime itself is part of Windows.
+12. Android controller: AndroidX Core, AppCompat, WebKit and Biometric (Android Open Source Project, Apache
+    License 2.0) and the Kotlin standard library (JetBrains s.r.o. and contributors, Apache License 2.0).
+13. Linux controller: links GTK 3 and WebKitGTK (GNU LGPL 2.1 or later) dynamically from the system; they are
+    not shipped with it.
+
+14. jsQR 1.4.0 (Cosmo Wolfe and contributors, Apache License 2.0), bundled as
+    controller/core/shell/qr-decoder.js for on-device invitation scanning: https://github.com/cozmo/jsQR.
+15. The Windows installer and uninstaller use NSIS (zlib/libpng license): LICENSES/NSIS-Zlib.txt.
+16. Tailcat (Tailscale Inc. and contributors, BSD 3-Clause License), linked into the Android host helper
+    and the controller core for accountless connections. The licence text ships in each Go program's
+    THIRD_PARTY_LICENSES.txt.
+
+Trademarks
+
+"Tailscale" is a trademark of Tailscale Inc. DD-Remote uses Tailscale's open-source client library to reach
+your own devices and is not affiliated with or endorsed by Tailscale Inc. "Android" is a trademark of
+Google LLC. "Apple", "macOS", "iOS", "iPhone", "iPad", "Touch ID", "Face ID" and "Xcode" are trademarks of
+Apple Inc. "Windows" and "Microsoft" are trademarks of Microsoft Corporation. "Linux" is a registered
+trademark of Linus Torvalds. All other product names and trademarks belong to their respective owners.

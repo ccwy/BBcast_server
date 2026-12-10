@@ -11,3 +11,7 @@
 # dadb/okhttp 的可选 TLS 实现不在这条链路上
 -dontwarn org.bouncycastle.jsse.**
 -dontwarn org.bouncycastle.jsse.provider.**
+
+# 虚拟屏引擎由 app_process 以类名启动，R8 不能改名或裁掉
+-keep class com.bbcast.tv.virtual.** { *; }
+-keepclassmembers class com.bbcast.tv.virtual.** { *; }

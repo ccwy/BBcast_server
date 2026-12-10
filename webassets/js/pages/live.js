@@ -17,7 +17,7 @@ mountNav('live');
 
 const state = {
   livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false,
-  transport: 'idle', transportDetail: '', shotMode: false, capture: 'none',
+  transport: 'idle', transportDetail: '', shotMode: false, virtualMode: false, capture: 'none',
   sdk: 0, accessibilityOn: false,
 };
 const els = {
@@ -66,6 +66,7 @@ function renderCapture() {
   const map = {
     none: ['text-bg-secondary', 'capture_none'],
     screen: ['text-bg-primary', 'capture_screen'],
+    virtual: ['text-bg-info', 'capture_virtual'],
     adb: ['text-bg-warning', 'capture_adb'],
     wireless_adb: ['text-bg-info', 'capture_wireless_adb'],
     a11y: ['text-bg-success', 'capture_a11y'],
@@ -96,11 +97,13 @@ function syncLiveControls() {
   const mic = permOk('microphone');
   const live = $('#liveToggle');
   if (live) {
-    live.disabled = !hasDevice || state.shotMode || (screen === false && !state.livePlaying);
-    live.title = state.shotMode ? t('live_shot_only_one') :
+    live.disabled = !hasDevice || state.shotMode || state.virtualMode ||
+      (screen === false && !state.livePlaying);
+    live.title = state.shotMode || state.virtualMode ? t('live_shot_only_one') :
       ((screen === false && !state.livePlaying) ? t('live_need_screen') : '');
   }
   syncShotToggle();
+  syncVirtualToggle();
   const input = $('#remoteInputToggle');
   if (input) {
     input.disabled = !hasDevice || !canInput();
@@ -141,6 +144,28 @@ function syncShotToggle() {
     (ok ? t('live_shot_title') : t('live_shot_unsupported'));
 }
 
+function virtualSupported() {
+  return state.sdk >= 29 && permOk('adb') === true;
+}
+
+function syncVirtualToggle() {
+  const el = $('#liveVirtualToggle');
+  if (!el) return;
+  el.disabled = !currentDeviceId() ||
+    (!state.virtualMode && (state.livePlaying || state.shotMode || !virtualSupported()));
+  el.title = state.virtualMode ? t('live_virtual_hint') :
+    (!virtualSupported() ? t('live_virtual_need_adb') : t('live_virtual_hint'));
+}
+
+function renderVirtualToggle() {
+  const el = $('#liveVirtualToggle');
+  if (!el) return;
+  el.textContent = state.virtualMode ? t('live_virtual_stop') : t('live_virtual_start');
+  el.classList.toggle('btn-info', state.virtualMode);
+  el.classList.toggle('btn-outline-info', !state.virtualMode);
+  syncVirtualToggle();
+}
+
 // ---------- 看屏模式能力判断 ----------
 // ADB screencap 命令本身从 Android 4.0（API 14）就有；本项目走的是本机 127.0.0.1:5555，
 // 这个固定端口在 Android 6–10 最可靠。Android 11+ 默认使用无线调试的随机端口，
@@ -163,7 +188,8 @@ function renderShotToggle() {
 async function startShotMode() {
   if (!currentDeviceId()) { alert(t('need_device')); return; }
   if (!shotSupported()) { $('#liveInfo').textContent = t('live_shot_unsupported'); return; }
-  if (state.livePlaying && !state.shotMode) { try { stopLive(); } catch (_) {} }
+  if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
+  if (state.livePlaying && !state.shotMode) { try { await stopLive(); } catch (_) {} }
   resetScreen();
   let backend = 'a11y';
   try {
@@ -185,10 +211,12 @@ async function startShotMode() {
   renderShotToggle();
   syncLiveControls();
 }
-function stopShotMode() {
+async function stopShotMode() {
   state.shotMode = false; state.livePlaying = false; state.capture = 'none';
   renderCapture();
-  try { api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_stop' }), headers: { 'Content-Type': 'application/json' } }); } catch (_) {}
+  try {
+    await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_stop' }), headers: { 'Content-Type': 'application/json' } });
+  } catch (_) {}
   els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
   $('#liveInfo').textContent = '';
@@ -198,9 +226,94 @@ function stopShotMode() {
   syncLiveControls();
 }
 
+async function startVirtual() {
+  if (!currentDeviceId()) { alert(t('need_device')); return; }
+  if (!virtualSupported()) { alert(t('live_virtual_need_adb')); return; }
+  if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
+  if (state.livePlaying && !state.virtualMode) { try { await stopLive(); } catch (_) {} }
+  state.virtualMode = true;
+  state.livePlaying = true;
+  state.liveFrames = 0;
+  state.liveShown = 0;
+  state.capture = 'virtual';
+  renderCapture();
+  resetScreen();
+  window.__waitingFirstFrame = true;
+  setTransport('idle', '');
+  els.img.hidden = true;
+  els.canvas.hidden = true;
+  els.placeholder.hidden = false;
+  els.placeholder.textContent = t('live_virtual_connecting');
+  $('#liveInfo').textContent = ('VideoDecoder' in window) ? t('live_virtual_connecting') : t('live_unsupported');
+  updateLiveToggle(false);
+  renderVirtualToggle();
+  syncLiveControls();
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      body: JSON.stringify({ op: 'screen_virtual_start', args: { fps: state.liveFps } }),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error((j.data && j.data.reason) || j.reason || ('HTTP ' + r.status));
+    startFpsTimer();
+    setVolumeEnabled(true);
+    $('#liveInfo').textContent = t('live_virtual_hint');
+    burstKeyframes(2000);
+    window.__nh = setTimeout(() => {
+      if (state.livePlaying && state.liveFrames === 0) $('#liveInfo').textContent = t('live_noframes');
+    }, 8000);
+  } catch (e) {
+    // HTTP 超时/中断时设备可能已经把引擎拉起来了，best-effort 收尾，避免留下孤儿虚拟屏
+    try {
+      api('/api/device/op', {
+        method: 'POST',
+        body: JSON.stringify({ op: 'screen_virtual_stop' }),
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch (_) {}
+    state.virtualMode = false;
+    state.livePlaying = false;
+    state.capture = 'none';
+    renderCapture();
+    renderVirtualToggle();
+    stopFpsTimer();
+    updateLiveToggle(false);
+    syncLiveControls();
+    $('#liveInfo').textContent = (e && e.message) ? e.message : t('live_virtual_fail');
+    els.placeholder.hidden = false;
+    els.placeholder.textContent = t('live_placeholder');
+  }
+}
+
+async function stopVirtual() {
+  state.virtualMode = false;
+  state.livePlaying = false;
+  state.capture = 'none';
+  renderCapture();
+  renderVirtualToggle();
+  try {
+    await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_virtual_stop' }), headers: { 'Content-Type': 'application/json' } });
+  } catch (_) {}
+  clearTimeout(window.__nh);
+  stopBurst();
+  els.canvas.hidden = true;
+  els.img.hidden = true;
+  els.placeholder.hidden = false;
+  els.placeholder.textContent = t('live_placeholder');
+  $('#liveInfo').textContent = '';
+  setVolumeEnabled(false);
+  setTransport('idle', '');
+  stopFpsTimer();
+  updateLiveToggle(false);
+  renderVirtualToggle();
+  syncLiveControls();
+}
+
 function startLive() {
   if (!currentDeviceId()) { alert(t('need_device')); return; }
-  if (state.shotMode) { try { stopShotMode(); } catch (_) {} }
+  if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
+  if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
   // 采集权限闸门：设备未授权屏幕采集时直接阻止，避免开了画面却一直黑屏
   if (permOk('screen') === false) { alert(t('live_need_screen')); return; }
   state.livePlaying = true;
@@ -229,12 +342,18 @@ function startLive() {
   syncLiveControls();
 }
 
-function stopLive() {
+async function stopLive() {
+  if (state.virtualMode) { return stopVirtual(); }
   state.livePlaying = false; state.capture = 'none';
   renderCapture();
   // 关闭实时画面时，麦克风/内置声音一并停止（音频仅在实时画面期间采集）
   if (isAudioOn()) { try { audioStop(); } catch (_) {} }
-  sendScreen('stop');
+  try {
+    await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_stop' }), headers: { 'Content-Type': 'application/json' } });
+  } catch (_) {
+    // HTTP 不可用时退回 WS 通道
+    try { sendScreen('stop'); } catch (_) {}
+  }
   clearTimeout(window.__nh);
   stopBurst();
   els.canvas.hidden = true;
@@ -253,6 +372,7 @@ function sendScreen(op) { ctx.sendScreen(op); }
 
 $('#liveToggle').onclick = () => { state.livePlaying ? stopLive() : startLive(); };
 if ($('#liveShotToggle')) $('#liveShotToggle').onclick = () => { state.shotMode ? stopShotMode() : startShotMode(); };
+if ($('#liveVirtualToggle')) $('#liveVirtualToggle').onclick = () => { state.virtualMode ? stopVirtual() : startVirtual(); };
 $('#fpsGroup').querySelectorAll('button').forEach(b => {
   b.onclick = () => {
     state.liveFps = parseInt(b.dataset.fps, 10);
@@ -286,10 +406,26 @@ function onMessage(m) {
     state.sdk = m.sdk || 0;
     state.accessibilityOn = !!m.accessibilityOn;
     state.capture = m.capture || 'none';
+    if (state.capture === 'virtual' && !state.virtualMode) {
+      state.virtualMode = true;
+      state.livePlaying = true;
+      startFpsTimer();
+      setVolumeEnabled(true);
+      updateLiveToggle(false);
+      renderVirtualToggle();
+    } else if (state.capture !== 'virtual' && state.virtualMode) {
+      // 另一端已停止虚拟屏/切换成普通采集，本页同步回退，避免按钮停留在“关闭虚拟屏”
+      state.virtualMode = false;
+      state.livePlaying = state.capture === 'screen' || state.capture === 'adb';
+      stopFpsTimer();
+      updateLiveToggle(state.livePlaying);
+      renderVirtualToggle();
+    }
     renderCapture();
     applyState(m);
     setVolumeFromState(m.volume);
     renderShotToggle();
+    renderVirtualToggle();
     syncLiveControls();
   }
   else if (m.type === 'screen_config') onConfig(m.data);
@@ -308,7 +444,9 @@ initVolumeUI();
 onDeviceChange(() => {
   resetDiag();
   state.sdk = 0; state.accessibilityOn = false; state.capture = 'none';
+  state.virtualMode = false; state.shotMode = false; state.livePlaying = false;
   renderCapture();
+  renderVirtualToggle();
   if (ws) ws.close();
   renderShotToggle();
   syncLiveControls();
@@ -318,6 +456,7 @@ onLangChange(() => {
   renderCapture();
   updateLiveToggle(state.livePlaying);
   renderShotToggle();
+  renderVirtualToggle();
   syncLiveControls();
   if (!state.livePlaying) els.placeholder.textContent = t('live_placeholder');
 });
@@ -338,6 +477,7 @@ await initI18n();
 setupCollapse();
 renderCapture();
 renderShotToggle();
+renderVirtualToggle();
 syncLiveControls();
 
 ws = createSocket({

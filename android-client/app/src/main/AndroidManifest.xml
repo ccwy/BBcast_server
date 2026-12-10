@@ -75,6 +75,18 @@
             android:exported="false"
             android:screenOrientation="sensorLandscape" />
 
+        <!-- 虚拟屏桌面：只在独立 VirtualDisplay 上启动，不需要电视切前台 -->
+        <activity
+            android:name=".VirtualHomeActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.bbcast.tv.virtualhome"
+            android:excludeFromRecents="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation|uiMode"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
         <activity
             android:name=".DiagActivity"
             android:exported="false"

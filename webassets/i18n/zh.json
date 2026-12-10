@@ -19,6 +19,12 @@
   "live_shot_connecting": "看屏模式：正在截屏…（无障碍/ADB，约1帧/秒）",
   "live_shot_hint": "看屏模式：Android 11 及以上优先用无障碍截屏；无障碍不可用时若 ADB 已授权会回退到 ADB。Android 6–10 用 ADB screencap（需开启 USB 调试并授权 127.0.0.1:5555），约1帧/秒。需要流畅视频请点「开启实时画面」",
   "live_shot_fail": "看屏模式启动失败：Android 11 及以上请开启无障碍；Android 6–10 请开启并授权 ADB 调试（127.0.0.1:5555）。也可以改用「开启实时画面」走系统屏幕共享",
+  "live_virtual_start": "打开虚拟屏",
+  "live_virtual_stop": "关闭虚拟屏",
+  "live_virtual_need_adb": "虚拟屏需要先授权 ADB 调试（Android 10 及以上）",
+  "live_virtual_connecting": "虚拟屏：正在创建独立显示…",
+  "live_virtual_hint": "虚拟屏是独立显示，电视当前画面不受影响；点画面里的应用图标即可在虚拟屏内打开。",
+  "live_virtual_fail": "虚拟屏启动失败：请确认 ADB 调试已授权，且系统为 Android 10 及以上。",
   "live_shot_unsupported": "当前设备没有可用的看屏通道：Android 11 及以上请开启无障碍；Android 6–10 请开启并授权 ADB 调试。可改用「开启实时画面」",
   "live_stop": "停止实时画面",
   "live_placeholder": "点击“开启实时画面”开始",
@@ -297,5 +303,6 @@
   "capture_screen": "屏幕采集",
   "capture_adb": "ADB 调试",
   "capture_wireless_adb": "无线 ADB 调试",
-  "capture_a11y": "无障碍截屏"
+  "capture_a11y": "无障碍截屏",
+  "capture_virtual": "虚拟屏"
 }

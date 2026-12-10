@@ -19,6 +19,12 @@
   "live_shot_connecting": "View mode: capturing… (accessibility/ADB, ~1fps)",
   "live_shot_hint": "View mode: accessibility screenshots on Android 11+; if accessibility is unavailable, ADB is used when already authorized. Android 6–10 uses ADB screencap (USB debugging and 127.0.0.1:5555 authorization required), ~1fps. Use Start live for smooth video.",
   "live_shot_fail": "View mode failed: enable accessibility on Android 11+, or enable and authorize ADB debugging (127.0.0.1:5555) on Android 6–10. You can also use Start live (MediaProjection).",
+  "live_virtual_start": "Open virtual display",
+  "live_virtual_stop": "Close virtual display",
+  "live_virtual_need_adb": "Virtual display requires authorized ADB debugging (Android 10+).",
+  "live_virtual_connecting": "Virtual display: creating a separate display…",
+  "live_virtual_hint": "The virtual display is separate; the TV screen is unaffected. Tap an app icon in the stream to open it there.",
+  "live_virtual_fail": "Virtual display failed: check ADB authorization and Android 10+.",
   "live_shot_unsupported": "No view channel is available: enable accessibility on Android 11+, or enable and authorize ADB debugging on Android 6–10. Use Start live instead.",
   "live_stop": "Stop live",
   "live_placeholder": "Click “Start live” to begin",
@@ -297,5 +303,6 @@
   "capture_screen": "Screen capture",
   "capture_adb": "ADB",
   "capture_wireless_adb": "Wireless ADB",
-  "capture_a11y": "Accessibility screenshot"
+  "capture_a11y": "Accessibility screenshot",
+  "capture_virtual": "Virtual display"
 }

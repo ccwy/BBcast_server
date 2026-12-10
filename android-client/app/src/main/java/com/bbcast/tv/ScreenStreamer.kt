@@ -12,14 +12,21 @@ import android.content.Context
 object ScreenStreamer {
     @Volatile var streaming = false
     @Volatile var fps: Int = 24
+    /** 当前视频源是否为虚拟屏（不走 MediaProjection / ScreenCaptureService） */
+    @Volatile var virtual = false
+        private set
     @Volatile private var client: AgentClient? = null
     @Volatile private var cfgCodec: String? = null
     @Volatile private var cfgSps: String? = null
 
-    fun isRunning(): Boolean = ScreenCaptureService.running
+    fun isRunning(): Boolean = ScreenCaptureService.running || VirtualScreen.active
 
     /** web 请求开始播放：若采集服务未运行（设备端未授权），抛出可读异常 */
     fun start(ctx: Context, c: AgentClient, fps: Int = 24) {
+        if (virtual) {
+            VirtualScreen.stop()
+            virtual = false
+        }
         if (!ScreenCaptureService.running) {
             throw IllegalStateException("实时画面需要先在电视/设备上点“开启屏幕共享”完成授权")
         }
@@ -36,18 +43,51 @@ object ScreenStreamer {
         if (code != null && sps != null) c.sendScreenConfig(code, sps)
     }
 
+    /**
+     * 开启虚拟屏视频源：引擎已经编码，不需要 MediaProjection；本对象只负责把帧交给 WS。
+     */
+    fun startVirtual(ctx: Context, c: AgentClient, fps: Int = 30) {
+        if (ScreenCaptureService.capturing) ScreenCaptureService.stopPipeline()
+        // 即使采集已挂起，也摘掉旧 Surface，避免两路输出同时存在
+        client = c
+        this.fps = fps.coerceIn(5, 60)
+        streaming = true
+        virtual = true
+        try {
+            if (!VirtualScreen.start(ctx, this.fps)) {
+                throw IllegalStateException("虚拟屏启动被新的请求取消")
+            }
+        } catch (e: Exception) {
+            streaming = false
+            virtual = false
+            throw e
+        }
+    }
+
     /** 运行时重配帧率：更新目标值并尝试热更新编码器（不重启采集、无需重新授权） */
     fun setFps(newFps: Int): Int {
         val f = newFps.coerceIn(5, 60)
         this.fps = f
-        ScreenCaptureService.applyFps(f)
+        if (virtual) VirtualScreen.setFps(f) else ScreenCaptureService.applyFps(f)
         return f
     }
 
     fun stop() {
         streaming = false
+        if (virtual) {
+            virtual = false
+            VirtualScreen.stop()
+            return
+        }
         // 停止采集（停出帧/挂起编码），保留授权，下次开启“实时画面”秒开、无需重新授权
         ScreenCaptureService.stopPipeline()
+    }
+
+    /** 虚拟屏引擎断开时调用：清理本地状态，避免网页继续显示“正在推流”。 */
+    fun onVirtualEnded() {
+        if (!virtual) return
+        virtual = false
+        streaming = false
     }
 
     /** 采集服务解析出编码配置后调用 */
@@ -71,6 +111,6 @@ object ScreenStreamer {
 
     /** 请求关键帧（浏览器解码出错/重新加入时）→ 采集服务强制 IDR */
     fun requestKeyFrame() {
-        ScreenCaptureService.requestKeyFrame()
+        if (virtual) VirtualScreen.requestKeyFrame() else ScreenCaptureService.requestKeyFrame()
     }
 }

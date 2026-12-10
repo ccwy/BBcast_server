@@ -13,7 +13,7 @@ data class TvState(
     /** BB Cast 版本号（网页底部） */
     val version: String,
     val accessibilityOn: Boolean,
-    /** 当前画面采集方式：screen / adb / wireless_adb / a11y / none（网页实时画面状态栏显示） */
+    /** 当前画面采集方式：screen / virtual / adb / wireless_adb / a11y / none（网页实时画面状态栏显示） */
     val capture: String,
     /** 媒体音量 0–100 和是否静音（网页遥控面板的音量条） */
     val volume: Int,
@@ -66,6 +66,7 @@ data class TvState(
             val volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             val features = Checks.features(ctx).map { FeatureStatus(it.id, it.name, it.state, it.note) }
             val capture = when {
+                VirtualScreen.active -> "virtual"
                 ScreenStreamer.streaming -> "screen"
                 ScreenShotMode.isRunning() -> ScreenShotMode.backend()
                 else -> "none"

@@ -1,0 +1,74 @@
+# 虚拟屏（Virtual Display）移植说明
+
+本文记录 BBcast 从 [DD-Remote](https://github.com/ybblab/DD-Remote)（Apache-2.0）移植虚拟屏时抄了什么、没抄什么，以及为什么。
+
+## 1. DD-Remote 的做法
+
+DD-Remote 的虚拟屏不是普通 `MediaProjection` 镜像，而是以 Android shell（uid 2000）身份运行一个独立引擎：
+
+```text
+app_process /system/bin --nice-name=ddremote_engine \
+  com.ybblab.ddremote.engine.EngineMain ...
+```
+
+引擎内部：
+
+1. 用 `DisplayManager.createVirtualDisplay()` 创建独立公共显示（`PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL`，Android 13+ 追加 `TRUSTED | OWN_DISPLAY_GROUP | ALWAYS_UNLOCKED`，Android 14+ 追加 `OWN_FOCUS`）。
+2. 用 `am start --display <id>` 把应用启动到虚拟屏。
+3. 用隐藏 API `PowerManager.newWakeLock(..., displayId)` / `wakeUp(..., displayId)` 保持虚拟屏点亮。
+4. `H264Encoder` 直接把 `VirtualDisplay` 的输入 Surface 硬编成 H.264（Baseline、CBR、低延迟、无 B 帧、关键帧带 SPS/PPS）。
+5. 通过 WebRTC data channel 发送视频，TLS WebSocket 只做信令/回退，另有 Tailscale 跨网。
+
+关键参考文件：
+
+- `engine/VirtualDisplayController.java`
+- `engine/EngineMain.java`
+- `engine/EngineBridge.kt`
+- `engine/H264Encoder.java`
+- `engine/H264SpsPatcher.java`
+- `engine/ShellContext.java`
+- `engine/PlatformCompat.java`
+- `VirtualHomeActivity.kt`
+- `EngineLaunch.kt`
+
+## 2. BBcast 抄了什么
+
+- `VirtualEngine` / `H264Encoder` / `H264SpsPatcher` / `ShellContext` / `PlatformCompat` 的显示创建、shell 身份、编码和保活思路。
+- `VirtualHomeActivity`：虚拟 display 没有系统 Launcher，自己画一个应用网格。
+- `Keys` / `Mouse`：虚拟屏下所有输入都走 `input -d <displayId>`，应用启动走 `am start --display`。
+- `app_process` 启动方式、`--nice-name`、token 握手、H.264 Annex-B 帧和关键帧携带 SPS/PPS。
+
+BBcast 的实现位置：
+
+```text
+android-client/app/src/main/java/com/bbcast/tv/virtual/   # shell 引擎
+android-client/app/src/main/java/com/bbcast/tv/VirtualScreen.kt
+android-client/app/src/main/java/com/bbcast/tv/VirtualHomeActivity.kt
+android-client/app/src/main/java/com/bbcast/tv/VirtualScreenUi.kt
+webassets/pages/live.html
+webassets/js/pages/live.js
+```
+
+## 3. 传输方式为什么没有整体抄
+
+DD-Remote 用 WebRTC data channel（UDP）传视频，需要：
+
+- `libwebrtc` 原生库和 JNI；
+- SDP/ICE 信令、STUN/TURN；
+- 额外的 NAT/跨网方案（DD 用 Tailscale）。
+
+BBcast 当前是：
+
+```text
+Android H.264 → WebSocket 二进制帧 → Go 中继 → 浏览器 WebCodecs
+```
+
+这条链路已经去掉了 WebRTC，并且服务端只做 WS 中继，部署简单。整体换 WebRTC 会重新引入大量原生依赖、信令和 TURN，和项目当前方向冲突。因此只复用 DD 的**编码参数和 Annex-B 帧格式**，传输继续走现有 WS。若以后确实需要 UDP 低延迟，再单独评估 WebRTC 或 QUIC，不混在本次虚拟屏改造里。
+
+## 4. 使用条件
+
+- Android 10（API 29）及以上；
+- 客户端已授权 ADB 调试（虚拟屏引擎必须以 shell 身份启动）；
+- 网页实时画面页点“打开虚拟屏”；虚拟屏与“开启实时画面”“看屏模式”互斥。
+
+普通应用只能镜像默认屏幕；要创建可承载其他应用的独立公共显示，必须 shell/root，这也是本功能依赖 ADB 的原因。

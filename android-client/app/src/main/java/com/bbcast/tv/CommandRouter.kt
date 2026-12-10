@@ -37,6 +37,25 @@ object CommandRouter {
                         true to JSONObject().put("mode", "shot").put("backend", backend)
                     }
                 }
+                "screen_virtual_start" -> {
+                    // 虚拟屏：shell 引擎创建独立显示并硬编 H.264，和屏幕采集/看屏互斥
+                    val fps = args.optInt("fps", 30).coerceIn(5, 60)
+                    ScreenShotMode.stop()
+                    // 虚拟屏只有画面，没有屏幕音频；避免上一路实时画面的麦克风继续占用
+                    AudioCapture.stop()
+                    try {
+                        ScreenStreamer.startVirtual(ctx, client, fps)
+                        true to JSONObject().put("mode", "virtual").put("fps", fps)
+                    } catch (e: Exception) {
+                        ScreenStreamer.stop()
+                        Diag.log("[虚拟屏] 启动失败：${e.message}")
+                        false to JSONObject().put("reason", e.message ?: "virtual_start_failed")
+                    }
+                }
+                "screen_virtual_stop" -> {
+                    ScreenStreamer.stop()
+                    true to JSONObject()
+                }
                 "screen_stop" -> {
                     ScreenStreamer.stop()
                     ScreenShotMode.stop()
@@ -94,7 +113,7 @@ object CommandRouter {
                     val a = args.optString("a")
                     val nx = args.optDouble("x")
                     val ny = args.optDouble("y")
-                    val adbTouch = if (Remote.mode() == Remote.Mode.ADB) {
+                    val adbTouch = if (VirtualScreen.active || Remote.mode() == Remote.Mode.ADB) {
                         if (Remote.connecting) throw KeyFailed(Msg(R.string.remote_connecting))
                         Remote.error?.let { throw KeyFailed(Msg(R.string.remote_down, it)) }
                         true

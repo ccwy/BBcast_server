@@ -1,0 +1,227 @@
+package com.bbcast.tv
+
+import android.content.Context
+import android.os.Build
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import org.json.JSONObject
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.SecureRandom
+import kotlin.concurrent.thread
+
+/**
+ * 虚拟屏客户端：通过本机 ADB 以 shell 身份启动 [com.bbcast.tv.virtual.VirtualEngine]，
+ * 由引擎创建独立 VirtualDisplay 并硬件编码 H.264，这里接收编码帧后复用现有 WS 视频链路。
+ *
+ * 为什么必须走 shell：普通应用只能用 MediaProjection 镜像默认屏幕；要创建可承载其他
+ * 应用的独立公共显示，需要 shell/root 才能调用 DisplayManager.createVirtualDisplay。
+ */
+object VirtualScreen {
+    const val PORT = 47831
+
+    @Volatile var active = false
+        private set
+    @Volatile var displayId = -1
+        private set
+    @Volatile var width = 0
+        private set
+    @Volatile var height = 0
+        private set
+
+    private var socket: Socket? = null
+    private var out: DataOutputStream? = null
+    private var reader: Thread? = null
+    private var token: String = ""
+    private var generation = 0
+
+    fun supported(ctx: Context): Boolean =
+        Build.VERSION.SDK_INT >= 29 && Adb.isAuthorized(ctx)
+
+    fun status(ctx: Context): String = when {
+        active -> "运行中 ${width}x${height}"
+        Build.VERSION.SDK_INT < 29 -> "需要 Android 10+"
+        !Adb.isAuthorized(ctx) -> "需要 ADB 调试授权"
+        else -> "可用"
+    }
+
+    /** 启动虚拟屏；调用前应已停止屏幕采集/看屏。失败抛异常给网页显示原因。 */
+    @Synchronized
+    fun start(ctx: Context, fps: Int = 30): Boolean {
+        stop()
+        if (Build.VERSION.SDK_INT < 29) {
+            throw IllegalStateException("虚拟屏需要 Android 10 及以上")
+        }
+        if (!Adb.isAuthorized(ctx)) {
+            throw IllegalStateException("虚拟屏需要先在客户端授权 ADB 调试")
+        }
+        val size = screenSize(ctx)
+        val dpi = ctx.resources.displayMetrics.densityDpi.coerceIn(120, 640)
+        val f = fps.coerceIn(5, 60)
+        token = randomToken()
+        generation++
+        val gen = generation
+
+        Diag.log("[虚拟屏] 启动引擎 ${size.first}x${size.second}@${dpi}dpi ${f}fps")
+        Adb.exec(ctx, startCommand(ctx, size.first, size.second, dpi, f))
+
+        var last: Exception? = null
+        for (i in 0 until 30) {
+            if (gen != generation) return false
+            try {
+                val s = Socket()
+                s.tcpNoDelay = true
+                s.connect(InetSocketAddress("127.0.0.1", PORT), 700)
+                val o = DataOutputStream(s.getOutputStream())
+                o.writeByte(0)
+                o.writeUTF(token)
+                o.flush()
+                val input = DataInputStream(s.getInputStream())
+                val p = readPacket(input) ?: throw IllegalStateException("虚拟屏引擎没有返回握手")
+                if (p.type != 9) throw IllegalStateException("虚拟屏握手类型错误")
+                val hello = JSONObject(String(p.data, Charsets.UTF_8))
+                socket = s
+                out = o
+                displayId = hello.optInt("displayId", -1)
+                width = hello.optInt("width", size.first)
+                height = hello.optInt("height", size.second)
+                if (displayId <= 0) throw IllegalStateException("虚拟屏创建失败（displayId=$displayId）")
+                active = true
+                reader = thread(name = "bb-virtual-reader", isDaemon = true) { readLoop(input, gen) }
+                Diag.log("[虚拟屏] 已就绪 display=${displayId} ${width}x${height}")
+                return true
+            } catch (e: Exception) {
+                last = e
+                try { socket?.close() } catch (_: Exception) {}
+                socket = null
+                Thread.sleep(250)
+            }
+        }
+        stop()
+        throw IllegalStateException("虚拟屏启动失败：${last?.message ?: "引擎未响应"}")
+    }
+
+    @Synchronized
+    fun stop() {
+        generation++
+        val wasActive = active
+        active = false
+        displayId = -1
+        width = 0
+        height = 0
+        try { out?.write("QUIT\n".toByteArray()); out?.flush() } catch (_: Exception) {}
+        try { socket?.close() } catch (_: Exception) {}
+        socket = null
+        out = null
+        reader = null
+        if (wasActive) Diag.log("[虚拟屏] 已关闭")
+    }
+
+    fun setFps(fps: Int) = command("FPS ${fps.coerceIn(5, 60)}")
+
+    fun requestKeyFrame() = command("KEYFRAME")
+
+    fun openApp(component: String): Boolean {
+        if (!component.matches(Regex("[A-Za-z0-9_.$/]+"))) return false
+        return command("LAUNCH $component")
+    }
+
+    fun home() = command("HOME")
+
+    fun touchSize(ctx: Context): Pair<Int, Int> =
+        if (active && width > 0 && height > 0) width to height else screenSize(ctx)
+
+    private fun command(line: String): Boolean {
+        if (!active) return false
+        return try {
+            synchronized(this) {
+                out?.write((line + "\n").toByteArray())
+                out?.flush()
+            }
+            true
+        } catch (e: Exception) {
+            Diag.log("[虚拟屏] 指令失败：${e.message}")
+            false
+        }
+    }
+
+    private fun readLoop(input: DataInputStream, gen: Int) {
+        try {
+            while (active && gen == generation) {
+                val p = readPacket(input) ?: break
+                when (p.type) {
+                    3 -> {
+                        val cfg = JSONObject(String(p.data, Charsets.UTF_8))
+                        val codec = cfg.optString("codec", "avc1.42E01F")
+                        val sps = cfg.optString("sps", "")
+                        ScreenStreamer.setConfig(codec, sps)
+                    }
+                    8 -> Diag.log("[虚拟屏] " + String(p.data, Charsets.UTF_8))
+                    1 -> ScreenStreamer.emit(p.data, (p.flags and 1) != 0)
+                }
+            }
+        } catch (e: Exception) {
+            if (active) Diag.log("[虚拟屏] 读取结束：${e.message}")
+        } finally {
+            if (gen == generation && active) {
+                Diag.log("[虚拟屏] 引擎已断开")
+                active = false
+                displayId = -1
+                ScreenStreamer.onVirtualEnded()
+            }
+        }
+    }
+
+    private data class Packet(val type: Int, val flags: Int, val data: ByteArray)
+
+    private fun readPacket(input: DataInputStream): Packet? {
+        val type = try { input.readUnsignedByte() } catch (_: Exception) { return null }
+        val flags = input.readUnsignedByte()
+        val len = input.readInt()
+        if (len < 0 || len > 4 * 1024 * 1024) throw IllegalStateException("虚拟屏帧长度异常：$len")
+        val data = ByteArray(len)
+        input.readFully(data)
+        return Packet(type, flags, data)
+    }
+
+    private fun screenSize(ctx: Context): Pair<Int, Int> {
+        val wm = ctx.getSystemService(WindowManager::class.java)
+        val bounds = if (Build.VERSION.SDK_INT >= 30) wm.maximumWindowMetrics.bounds
+        else {
+            val p = android.graphics.Point()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealSize(p)
+            android.graphics.Rect(0, 0, p.x, p.y)
+        }
+        var w = bounds.width().coerceAtLeast(640)
+        var h = bounds.height().coerceAtLeast(360)
+        // 虚拟屏按横屏主画面处理，避免电视竖屏配置把应用挤成窄条
+        if (h > w) { val t = w; w = h; h = t }
+        val maxSide = 1600
+        if (maxOf(w, h) > maxSide) {
+            val r = maxSide.toFloat() / maxOf(w, h)
+            w = ((w * r).toInt() / 2) * 2
+            h = ((h * r).toInt() / 2) * 2
+        }
+        return w.coerceAtLeast(640) to h.coerceAtLeast(360)
+    }
+
+    private fun randomToken(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    private fun startCommand(ctx: Context, w: Int, h: Int, dpi: Int, fps: Int): String {
+        val apk = ctx.applicationInfo.sourceDir.replace("'", "'\\''")
+        val uid = ctx.applicationInfo.uid
+        val pkg = ctx.packageName
+        val main = "com.bbcast.tv.virtual.VirtualEngine"
+        val inner = "CLASSPATH='$apk' app_process /system/bin --nice-name=bbcast_virtual $main $uid $w $h $dpi '$token' '$pkg' $fps"
+        return "for p in \$(pidof bbcast_virtual 2>/dev/null); do kill \$p 2>/dev/null; done; " +
+            "(setsid sh -c \"$inner\" </dev/null >/data/local/tmp/bbcast_virtual.log 2>&1 &); " +
+            "sleep 1"
+    }
+}
