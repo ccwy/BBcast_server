@@ -12,21 +12,23 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 运行日志（最近 200 条）、各项测试的最近结果、上次崩溃，供电视自检页、网页和导出诊断使用。
  *
- * 开关：首次安装默认开启，之后由服务端通过 WS 的 cfg 帧下发（服务端「设备状态」页可关）；
- * 关闭后 log/key 不再记录（logcat 仍输出，便于 adb 抓），崩溃文件仍然记录。
+ * 开关：只控制电视上「诊断日志」入口按钮和诊断窗口是否显示，首次安装默认显示，由服务端「设备状态」页切换；
+ * 日志本身不受开关影响——始终记录、始终上报，服务端随时能看（关闭只是让用户看不见这个入口）。
  * 顺序：对外导出一律「最新在上」，电视上的诊断窗口也是最新的排在最前面。
  */
 object Diag {
-    private const val KEY_ENABLED = "diagEnabled"
+    private const val KEY_UI = "diagUi"
+    /** 旧版本用的是 diagEnabled（那时是真关日志），升级时沿用用户上次的选择 */
+    private const val KEY_LEGACY = "diagEnabled"
 
     private val lines = ArrayDeque<String>()
     private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
     private lateinit var crashFile: File
     private var prefs: SharedPreferences? = null
 
-    /** 诊断日志是否记录：首次安装默认开启，服务端可关闭 */
+    /** 电视上是否显示诊断日志入口与窗口：首次安装默认显示，服务端可隐藏；日志始终记录并上报 */
     @Volatile
-    var enabled: Boolean = true
+    var visible: Boolean = true
         private set
 
     /** 测试项名称 → 最近一次结果 */
@@ -35,7 +37,7 @@ object Diag {
     /** 进程崩溃时内存日志会丢失，把崩溃堆栈写进文件，下次启动后仍能导出 */
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
-        enabled = prefs?.getBoolean(KEY_ENABLED, true) ?: true
+        visible = prefs?.getBoolean(KEY_UI, prefs?.getBoolean(KEY_LEGACY, true) ?: true) ?: true
         crashFile = File(ctx.filesDir, "crash.txt")
         val system = Thread.getDefaultUncaughtExceptionHandler()!!
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
@@ -49,28 +51,21 @@ object Diag {
     fun lastCrashTime(): Long = crashFile.lastModified()
 
     /**
-     * 服务端下发诊断日志开关，返回是否发生变化。
-     * 关闭前先记一条痕迹，之后不再产生新日志，便于事后看出是什么时候被关掉的。
+     * 服务端下发诊断入口开关，返回是否发生变化。
+     * 只切换电视上按钮/窗口的显示，日志照常记录与上报，所以两种状态都留一条日志便于回溯。
      */
-    fun setEnabled(ctx: Context, on: Boolean): Boolean {
-        if (on == enabled) return false
-        if (on) {
-            enabled = true
-            prefs?.edit()?.putBoolean(KEY_ENABLED, true)?.apply()
-            log("[诊断] 服务端已开启诊断日志")
-        } else {
-            log("[诊断] 服务端已关闭诊断日志（此后不再记录运行日志与遥控指令）")
-            enabled = false
-            prefs?.edit()?.putBoolean(KEY_ENABLED, false)?.apply()
-        }
+    fun setVisible(ctx: Context, on: Boolean): Boolean {
+        if (on == visible) return false
+        visible = on
+        prefs?.edit()?.putBoolean(KEY_UI, on)?.apply()
+        log(if (on) "[诊断] 服务端已显示电视上的诊断日志入口" else "[诊断] 服务端已隐藏电视上的诊断日志入口（日志仍照常记录并上报）")
         return true
     }
 
     @Synchronized
     fun log(msg: String) {
-        // logcat 始终输出（开关只影响内存诊断日志），方便 adb 现场排查
+        // logcat 与内存日志始终记录，不受电视上入口的显示开关影响
         Log.i("BBCast", msg)
-        if (!enabled) return
         lines.addLast("${time.format(Date())} $msg")
         if (lines.size > 200) lines.removeFirst()
     }
@@ -94,7 +89,6 @@ object Diag {
     /** 遥控指令单独记最近 200 条，带耗时，不挤掉运行日志 */
     @Synchronized
     fun key(line: String) {
-        if (!enabled) return
         keyLines.addLast("${keyTime.format(Date())} $line")
         if (keyLines.size > 200) keyLines.removeFirst()
     }
@@ -116,7 +110,7 @@ object Diag {
 
     /** 诊断日志窗口展示与复制用：运行日志 + 遥控指令 + 上次崩溃，均最新在上 */
     fun fullText(): String = buildString {
-        appendLine(if (enabled) "== 运行日志（最新在上） ==" else "== 运行日志（诊断日志已由服务端关闭，不再记录） ==")
+        appendLine("== 运行日志（最新在上） ==")
         recentNewestFirst().forEach { appendLine(it) }
         appendLine()
         appendLine("== 遥控指令（最新在上） ==")

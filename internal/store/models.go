@@ -23,7 +23,7 @@ type Device struct {
 	LastSeen  time.Time `json:"lastSeen"`
 	CreatedAt time.Time `json:"createdAt"`
 	Revoked   bool      `json:"revoked"`
-	// DiagOff 诊断日志被服务端关闭。零值 false = 开启（首次安装默认开启），
+	// DiagOff 设备端「诊断日志」入口被服务端隐藏（日志本身始终记录并上报）。零值 false = 显示（首次安装默认显示），
 	// 用「关闭」而不是「开启」作为存储语义，历史设备升级后仍然是开启状态。
 	DiagOff bool `json:"diagOff"`
 	// AutoStart 开机自启配置：-1 未知（设备从未上报）、0 关闭、1 开启。

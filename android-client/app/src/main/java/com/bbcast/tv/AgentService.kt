@@ -171,12 +171,12 @@ class AgentService : Service() {
 
                 override fun onRtc(data: JSONObject) { WebRtcClient.onSignal(this@AgentService, data) }
 
-                // 服务端下发诊断日志开关：服务端为准，落地到本地并立刻回报一次，网页开关状态即时更新
+                // 服务端下发诊断入口开关：只控制电视上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
                 override fun onConfig(diag: Boolean) {
-                    val changed = Diag.setEnabled(this@AgentService, diag)
+                    val changed = Diag.setVisible(this@AgentService, diag)
                     if (changed) {
-                        val word = if (diag) "开启" else "关闭"
-                        Diag.result("Agent", "服务端${word}诊断日志")
+                        val word = if (diag) "显示" else "隐藏"
+                        Diag.result("Agent", "服务端${word}电视上的诊断日志入口")
                     }
                     StatePublisher.publishNow(this@AgentService, client)
                 }

@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.GridLayout
@@ -36,6 +37,8 @@ class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var deviceView: TextView
     private lateinit var permContainer: LinearLayout
+    /** 诊断日志入口按钮：服务端可在「设备状态」里隐藏（日志照常上报） */
+    private lateinit var diagButton: Button
     private val main = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -91,8 +94,8 @@ class MainActivity : Activity() {
         }
         content.addView(deviceView)
 
-        // 诊断日志入口：查看运行日志，支持一键复制
-        content.addView(Button(this).apply {
+        // 诊断日志入口：查看运行日志，支持一键复制；显示与否由服务端开关控制（见 render）
+        diagButton = Button(this).apply {
             text = "诊断日志"
             textSize = 13f
             setOnClickListener { startActivity(Intent(this@MainActivity, DiagActivity::class.java)) }
@@ -100,7 +103,8 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(14)
             }
-        })
+        }
+        content.addView(diagButton)
 
         content.addView(TextView(this).apply {
             text = "权限状态"
@@ -191,6 +195,7 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
+        diagButton.visibility = if (Diag.visible) View.VISIBLE else View.GONE
         val domain = BuildConfig.SERVER_DOMAIN.trim()
         domainView.text = if (domain.isEmpty()) "服务端域名：未内置" else "服务端：$domain"
 

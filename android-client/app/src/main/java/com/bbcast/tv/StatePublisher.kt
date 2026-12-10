@@ -41,9 +41,9 @@ object StatePublisher {
             val j = now.json()
             // 附带客户端权限状态与诊断日志（供网页左侧诊断日志 / 右侧权限面板显示）
             j.put("perms", Perms.statusJson(ctx))
-            // 诊断日志开关由服务端控制：上报当前开关状态，关闭时不再上报日志内容
-            j.put("diag", Diag.enabled)
-            j.put("logs", if (Diag.enabled) org.json.JSONArray(Diag.recent().takeLast(120)) else org.json.JSONArray())
+            // diag 只表示电视上是否显示诊断入口；日志无论开关都照常上报，服务端诊断页始终有内容
+            j.put("diag", Diag.visible)
+            j.put("logs", org.json.JSONArray(Diag.recent().takeLast(120)))
             // 设备状态（型号/配置/网络/CPU/内存/存储/开机自启），供网页右侧「设备状态」面板
             try { j.put("dev", DevStatus.snapshot(ctx)) } catch (e: Exception) { Diag.log("设备状态采集出错：$e") }
             client?.takeIf { it.isConnected() }?.sendState(j)

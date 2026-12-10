@@ -262,9 +262,9 @@
   "sms_deleted": "SMS deleted",
   "calls_delete_confirm": "Delete this call record?",
   "calls_deleted": "Call record deleted",
-  "col_diag": "Diagnostics",
-  "dv_diag": "Diagnostics",
-  "diag_hint": "When off, the device stops recording run logs (on by default, controlled by server)",
+  "col_diag": "Log UI",
+  "dv_diag": "On-device log UI",
+  "diag_hint": "Shows or hides the Diagnostics button and window on the TV. Logs are always recorded and uploaded; off only hides the entry (shown by default)",
   "dev_autostart_on": "Auto start: on",
   "dev_autostart_off": "Auto start: off"
 }

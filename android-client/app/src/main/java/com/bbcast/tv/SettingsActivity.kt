@@ -113,7 +113,7 @@ class SettingsActivity : Activity() {
         updateStatus?.let { showUpdate(it) }
 
         val list = Auth.devices()
-        val remote = "${Remote.mode()} ${Remote.connecting} ${Remote.error}"
+        val remote = "${Remote.mode()} ${Remote.connecting} ${Remote.error} ${Diag.visible}"
         // 设备、在线状态或遥控状态变了才重建导航和设备列表，避免焦点所在的按钮每秒闪一下
         val key = "$page $remote " + list.joinToString { "${it.token}${Clients.online(it.token)}" }
         if (key == shown) return
@@ -133,7 +133,8 @@ class SettingsActivity : Activity() {
         addNav(null, R.drawable.ic_pulse, Ui.GREEN, getString(R.string.set_check), packageManager.getPackageInfo(packageName, 0).versionName!!) {
             startActivity(Intent(this, CheckActivity::class.java))
         }
-        addNav(null, R.drawable.ic_link, Ui.BLUE, getString(R.string.diag_logs), "") {
+        // 诊断日志入口：服务端可隐藏电视上的按钮与窗口，日志仍照常上报
+        if (Diag.visible) addNav(null, R.drawable.ic_link, Ui.BLUE, getString(R.string.diag_logs), "") {
             startActivity(Intent(this, DiagActivity::class.java))
         }
         addNav(null, R.drawable.ic_help, Ui.TEAL, getString(R.string.set_reguide), "") { startActivity(Intent(this, GuideActivity::class.java)) }
