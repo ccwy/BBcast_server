@@ -124,6 +124,13 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[设备] deviceId=%s 下发的 welcome 不含签名，客户端将拒绝连接", dev.ID)
 	}
 	d.Send(map[string]string{"t": "welcome", "sign": serverSig})
+	// 服务端持有的设备配置（诊断日志开关）随握手同步一次，服务端为准：
+	// 默认开启（DiagOff=false），在网页「设备状态」关掉后设备端立即停止记录。
+	if err := d.Send(map[string]any{"t": "cfg", "data": map[string]any{"diag": !dev.DiagOff}}); err != nil {
+		log.Printf("[设备] deviceId=%s 下发配置失败: %v", dev.ID, err)
+	} else {
+		log.Printf("[设备] deviceId=%s 下发配置：诊断日志=%v", dev.ID, !dev.DiagOff)
+	}
 	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线", dev.ID, dev.Name, ip)
 	// 设备断线期间可能错过了安装包下发：上线后立即补偿重发，避免安装记录一直停在“排队中”
 	s.replayPendingPushes(d)

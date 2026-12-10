@@ -14,7 +14,7 @@ function renderTable() {
   tb.replaceChildren();
   if (!devices.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="5" class="text-secondary">' + t('no_devices') + '</td>';
+    tr.innerHTML = '<td colspan="6" class="text-secondary">' + t('no_devices') + '</td>';
     tb.appendChild(tr);
     return;
   }
@@ -26,11 +26,17 @@ function renderTable() {
     const cur = d.id === devState.currentId
       ? ('<button class="btn btn-sm btn-primary disabled">' + t('act_current') + '</button>')
       : ('<button class="btn btn-sm btn-outline-primary" data-act="use" data-id="' + d.id + '">' + t('act_control') + '</button>');
+    // 诊断日志开关：默认开启，关闭后设备端不再记录运行日志（服务端为准，离线也会记住，上线自动同步）
+    const diagOn = d.diag !== false;
+    const diag = '<div class="form-check form-switch m-0">' +
+      '<input class="form-check-input" type="checkbox" role="switch" data-act="diag" data-id="' + d.id + '"' +
+      (diagOn ? ' checked' : '') + ' title="' + esc(t('diag_hint')) + '"></div>';
     tr.innerHTML =
       '<td>' + esc(d.name || d.id.slice(0, 8)) + '</td>' +
       '<td>' + esc(d.model || '-') + '</td>' +
       '<td>' + status + '</td>' +
       '<td class="small text-secondary">' + fmtTime(d.lastSeen) + '</td>' +
+      '<td>' + diag + '</td>' +
       '<td class="text-nowrap">' + cur +
         ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + d.id + '">' + t('act_rename') + '</button>' +
         ' <button class="btn btn-sm btn-outline-danger" data-act="delete" data-id="' + d.id + '">' + t('act_delete') + '</button>' +
@@ -43,8 +49,28 @@ function renderTable() {
       if (b.dataset.act === 'use') selectDevice(id);
       else if (b.dataset.act === 'rename') renameDevice(id);
       else if (b.dataset.act === 'delete') deleteDevice(id);
+      else if (b.dataset.act === 'diag') setDiag(b);
     };
   });
+}
+
+// 开关设备端诊断日志：改动立刻下发；设备离线时服务端记住，下次上线握手后自动同步
+async function setDiag(input) {
+  const id = input.dataset.id;
+  const want = input.checked;
+  input.disabled = true;
+  try {
+    const r = await api('/api/device/diag', { method: 'POST', body: JSON.stringify({ id, on: want }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    input.checked = j.diag !== false;
+    if (j.sent === false) console.info('设备离线，诊断开关已保存，上线后自动同步');
+  } catch (e) {
+    input.checked = !want; // 失败回滚
+    alert(e.message || 'failed');
+  } finally {
+    input.disabled = false;
+  }
 }
 
 async function renameDevice(id) {

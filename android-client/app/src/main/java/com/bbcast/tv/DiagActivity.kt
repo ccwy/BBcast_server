@@ -18,9 +18,10 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * 诊断日志窗口：查看客户端运行日志与遥控指令日志。
+ * 诊断日志窗口：查看客户端运行日志与遥控指令日志，最新一条排在最上面。
  * “复制全部”把日志写进系统剪贴板（长文本，手机/电脑上粘贴即可发给别人排查）；
- * “清空日志”清空内存日志。每秒自动刷新，视图停在底部时自动滚动到最新一条。
+ * “清空日志”清空内存日志。每秒自动刷新，视图停在顶部时保持看到最新，往上翻看历史就不打扰。
+ * 开关由服务端「设备状态」页控制，首次安装默认开启。
  * 设置页导航和主界面都能进入。
  */
 class DiagActivity : Activity() {
@@ -107,13 +108,14 @@ class DiagActivity : Activity() {
         super.onPause()
     }
 
-    /** 刷新内容；用户停在底部时保持跟随最新日志，往上翻了就不打扰 */
+    /** 刷新内容：最新在上，停在顶部时保持跟随最新；用户往下翻看历史时不动 */
     private fun refresh() {
         val text = Diag.fullText()
-        val pinned = scroll.canScrollVertically(1)
+        val atTop = !scroll.canScrollVertically(-1)
         logView.text = text
-        countView.text = "运行 ${Diag.recent().size} 条 · 指令 ${Diag.keys().size} 条"
-        if (!pinned) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        countView.text = "运行 ${Diag.recent().size} 条 · 指令 ${Diag.keys().size} 条 · 诊断日志" +
+            (if (Diag.enabled) "开启" else "已关闭（服务端）")
+        if (atTop) scroll.post { scroll.fullScroll(View.FOCUS_UP) }
     }
 
     private fun copyAll() {

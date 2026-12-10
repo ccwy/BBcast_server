@@ -20,8 +20,8 @@ android {
         applicationId = "com.bbcast.tv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 34
-        versionName = "1.1.2"
+        versionCode = 35
+        versionName = "1.1.3"
         // 支持的 ABI：arm（armeabi-v7a / arm64-v8a）+ x86（x86 / x86_64，供模拟器/Intel 设备）
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
         // 在线升级按顺序尝试的版本文件地址（逗号分隔：优先项目官网同源直链，失败回退 GitHub Releases）；本地测试用 -Pbbcast.updateUrl=… 覆盖

@@ -81,6 +81,52 @@ async function setAutoStart(input) {
   }
 }
 
+// 诊断日志开关：默认开启，由服务端控制关闭；设备离线时服务端记住，上线握手后自动同步
+let diagPending = null;
+
+function diagRow(dev) {
+  const row = document.createElement('div');
+  row.className = 'dev-line dev-switch';
+  const k = document.createElement('span');
+  k.className = 'dev-k';
+  k.textContent = t('dv_diag');
+  const label = document.createElement('label');
+  label.className = 'form-check form-switch dev-switch-ctl';
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.className = 'form-check-input';
+  input.setAttribute('role', 'switch');
+  const known = typeof dev.diag === 'boolean'; // 旧版客户端不上报该字段：开关置灰
+  input.checked = diagPending !== null ? diagPending : (known ? dev.diag : true);
+  input.disabled = !known || diagPending !== null || !currentDeviceId();
+  input.title = known ? t('diag_hint') : t('dev_wait');
+  input.onchange = () => setDiag(input);
+  label.appendChild(input);
+  row.appendChild(k);
+  row.appendChild(label);
+  return row;
+}
+
+async function setDiag(input) {
+  const id = currentDeviceId();
+  if (!id) return;
+  const want = input.checked;
+  diagPending = want;
+  input.disabled = true;
+  try {
+    const r = await api('/api/device/diag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, on: want }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    diagPending = null;
+    input.checked = j.diag !== false;
+  } catch (e) {
+    diagPending = null;
+    input.checked = !want; // 失败回滚
+  } finally {
+    input.disabled = false;
+  }
+}
+
 function renderDevStatus(m) {
   const box = document.getElementById('liveDevStatus');
   if (!box) return;
@@ -94,6 +140,7 @@ function renderDevStatus(m) {
     return;
   }
   box.appendChild(autoStartRow(d));
+  box.appendChild(diagRow(d));
   const rows = [];
   const add = (label, val, level) => { if (val === undefined || val === null || val === '') return; rows.push({ label, val: String(val), level }); };
   const pct = v => (typeof v === 'number' && v >= 0 && v <= 100) ? v : null;

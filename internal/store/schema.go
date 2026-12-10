@@ -71,7 +71,8 @@ func migrate(db *sql.DB) error {
 			online     INTEGER NOT NULL DEFAULT 0,
 			last_seen  INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL DEFAULT 0,
-			revoked    INTEGER NOT NULL DEFAULT 0
+			revoked    INTEGER NOT NULL DEFAULT 0,
+			diag_off   INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_tenant_pubkey ON devices(tenant_id, pub_key)`,
 		`CREATE INDEX IF NOT EXISTS ix_devices_tenant ON devices(tenant_id)`,
@@ -88,5 +89,41 @@ func migrate(db *sql.DB) error {
 			return fmt.Errorf("建表失败: %w", err)
 		}
 	}
+	// 增量列：老库升级时补列（SQLite 的 ADD COLUMN 不支持 IF NOT EXISTS，先查 PRAGMA）
+	adds := []struct{ table, column, ddl string }{
+		{"devices", "diag_off", `ALTER TABLE devices ADD COLUMN diag_off INTEGER NOT NULL DEFAULT 0`},
+	}
+	for _, a := range adds {
+		has, err := hasColumn(db, a.table, a.column)
+		if err != nil {
+			return err
+		}
+		if !has {
+			if _, err := db.Exec(a.ddl); err != nil {
+				return fmt.Errorf("补列 %s.%s 失败: %w", a.table, a.column, err)
+			}
+		}
+	}
 	return nil
+}
+
+// hasColumn 判断表中是否已有某列（用于老库升级补列）。
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return false, fmt.Errorf("读取表结构 %s 失败: %w", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return false, fmt.Errorf("解析表结构 %s 失败: %w", table, err)
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }

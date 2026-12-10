@@ -262,5 +262,8 @@
   "sms_delete_confirm": "确认删除这条短信？",
   "sms_deleted": "短信已删除",
   "calls_delete_confirm": "确认删除这条通话记录？",
-  "calls_deleted": "通话记录已删除"
+  "calls_deleted": "通话记录已删除",
+  "col_diag": "诊断日志",
+  "dv_diag": "诊断日志",
+  "diag_hint": "关闭后设备端不再记录运行日志（默认开启，服务端控制）"
 }

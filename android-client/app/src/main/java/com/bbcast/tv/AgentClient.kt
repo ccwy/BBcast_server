@@ -39,6 +39,9 @@ class AgentClient(
         fun onMouse(op: String, dx: Int, dy: Int)
         fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean)
         fun onRtc(data: JSONObject)
+
+        /** 服务端下发的设备配置（诊断日志开关等），服务端为准 */
+        fun onConfig(diag: Boolean)
         fun onClosed(reason: String)
     }
 
@@ -117,6 +120,10 @@ class AgentClient(
                 listener.onOpen()
             }
             "ping" -> sendHeartbeat()
+            "cfg" -> {
+                val data = o.optJSONObject("data") ?: JSONObject()
+                if (data.has("diag")) listener.onConfig(data.optBoolean("diag", true))
+            }
             "rtc" -> listener.onRtc(o.optJSONObject("data") ?: JSONObject())
             "cmd" -> listener.onCommand(
                 o.optString("op"),

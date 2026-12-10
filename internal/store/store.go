@@ -144,18 +144,19 @@ func scanUser(row *sql.Row) (User, bool) {
 }
 
 // ================= Devices（SQLite）=================
-const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked`
+const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked,diag_off`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanDevice(sc rowScanner) (Device, bool) {
 	var d Device
-	var online, revoked int
+	var online, revoked, diagOff int
 	var lastSeen, createdAt int64
 	if err := sc.Scan(&d.ID, &d.TenantID, &d.Name, &d.Model, &d.SDK, &d.PubKeyB64,
-		&online, &lastSeen, &createdAt, &revoked); err != nil {
+		&online, &lastSeen, &createdAt, &revoked, &diagOff); err != nil {
 		return Device{}, false
 	}
+	d.DiagOff = diagOff != 0
 	d.Online = i2b(online)
 	d.LastSeen = msToTime(lastSeen)
 	d.CreatedAt = msToTime(createdAt)
@@ -165,9 +166,9 @@ func scanDevice(sc rowScanner) (Device, bool) {
 
 func (s *Store) CreateDevice(d Device) error {
 	_, err := s.db.Exec(
-		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked))
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff))
 	return err
 }
 
@@ -212,9 +213,9 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 	}
 	fn(&d)
 	_, err := s.db.Exec(
-		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=? WHERE id=?`,
+		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=? WHERE id=?`,
 		d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), id)
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), id)
 	return err
 }
 

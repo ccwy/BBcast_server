@@ -261,5 +261,8 @@
   "sms_delete_confirm": "Delete this SMS?",
   "sms_deleted": "SMS deleted",
   "calls_delete_confirm": "Delete this call record?",
-  "calls_deleted": "Call record deleted"
+  "calls_deleted": "Call record deleted",
+  "col_diag": "Diagnostics",
+  "dv_diag": "Diagnostics",
+  "diag_hint": "When off, the device stops recording run logs (on by default, controlled by server)"
 }

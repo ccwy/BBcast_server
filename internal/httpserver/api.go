@@ -120,13 +120,15 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		SDK      int       `json:"sdk"`
 		Online   bool      `json:"online"`
 		LastSeen time.Time `json:"lastSeen"`
+		// Diag 诊断日志是否开启（由服务端「设备状态」页控制）
+		Diag bool `json:"diag"`
 	}
 	list := make([]item, 0)
 	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
 		if d.Revoked {
 			continue
 		}
-		it := item{ID: d.ID, Name: d.Name, Model: d.Model, SDK: d.SDK, LastSeen: d.LastSeen}
+		it := item{ID: d.ID, Name: d.Name, Model: d.Model, SDK: d.SDK, LastSeen: d.LastSeen, Diag: !d.DiagOff}
 		if dc, ok := s.H.Get(d.ID); ok {
 			it.Online = true
 			it.LastSeen = dc.LastSeen()
@@ -239,6 +241,48 @@ func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request, sess
 	s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.Name = req.Name })
 	s.St.Audit("device.rename", map[string]any{"deviceId": req.ID, "name": req.Name})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleDeviceDiag 开关设备端诊断日志。首次安装默认开启，这里只负责「是否关闭」。
+// 设备在线时立刻下发 cfg 帧；离线则记录在库里，下次握手成功（welcome 之后）自动同步。
+func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+		On bool   `json:"on"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	d, ok := s.St.DeviceByID(req.ID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "unknown device")
+		return
+	}
+	if d.TenantID != sess.TenantID {
+		writeErr(w, http.StatusForbidden, "cross-tenant access")
+		return
+	}
+	s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.DiagOff = !req.On })
+	s.St.Audit("device.diag", map[string]any{"deviceId": req.ID, "on": req.On})
+
+	sent := false
+	if dc, online := s.H.Get(req.ID); online {
+		err := dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"diag": req.On}})
+		sent = err == nil
+		if err != nil {
+			log.Printf("[设备] %s 下发诊断开关失败（设备可能刚断开）: %v", req.ID, err)
+		} else {
+			log.Printf("[设备] %s 诊断日志已下发：%v", req.ID, req.On)
+		}
+	} else {
+		log.Printf("[设备] %s 当前离线，诊断开关已保存：%v（下次上线自动同步）", req.ID, req.On)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "diag": req.On, "sent": sent})
 }
 
 // handleDeviceDelete 删除设备（在线则同时断开其连接）。

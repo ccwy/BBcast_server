@@ -23,6 +23,9 @@ type Device struct {
 	LastSeen  time.Time `json:"lastSeen"`
 	CreatedAt time.Time `json:"createdAt"`
 	Revoked   bool      `json:"revoked"`
+	// DiagOff 诊断日志被服务端关闭。零值 false = 开启（首次安装默认开启），
+	// 用「关闭」而不是「开启」作为存储语义，历史设备升级后仍然是开启状态。
+	DiagOff bool `json:"diagOff"`
 }
 
 type EnrollCode struct {

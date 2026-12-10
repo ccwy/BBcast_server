@@ -30,9 +30,21 @@ object Tls {
             if (pubLoaded) return cachedPub
             cachedPub = loadPubFromAsset(ctx) ?: loadPubFromBuildConfig()
             pubLoaded = true
-            if (cachedPub == null) Diag.log("未找到内置服务端证书(assets/server_pubkey.crt 或 SERVER_PUBKEY)")
+            val pub = cachedPub
+            if (pub == null) {
+                Diag.log("未找到内置服务端证书(assets/server_pubkey.crt 或 SERVER_PUBKEY)")
+            } else {
+                // 与服务端启动日志里的「SHA-256 指纹」对比即可判断 APK 与服务端是否配套
+                Diag.log("内置服务端公钥指纹=${fingerprint(pub)}")
+            }
             return cachedPub
         }
+    }
+
+    private fun fingerprint(k: PublicKey): String = try {
+        java.security.MessageDigest.getInstance("SHA-256").digest(k.encoded).joinToString(":") { "%02X".format(it) }
+    } catch (e: Exception) {
+        "?"
     }
 
     private fun loadPubFromAsset(ctx: Context): PublicKey? = try {
@@ -52,6 +64,7 @@ object Tls {
             else -> parseCert(Base64.decode(raw.replace(Regex("\\s+"), ""), Base64.DEFAULT))?.publicKey
         }
     } catch (e: Exception) {
+        Diag.log("解析 BuildConfig.SERVER_PUBKEY 失败：${e.javaClass.simpleName} ${e.message ?: ""}")
         null
     }
 

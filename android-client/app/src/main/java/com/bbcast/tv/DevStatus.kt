@@ -42,14 +42,26 @@ object DevStatus {
         put(o, "appVer", appVersion(ctx))
         // 开机自启开关状态：网页「设备状态」面板据此渲染开关
         put(o, "autoStart", AutoStart.enabled(ctx))
-        try { battery(ctx, o) } catch (_: Exception) {}
+        collect("电池") { battery(ctx, o) }
         put(o, "uptime", uptime())
-        try { net(ctx, o) } catch (_: Exception) {}
-        try { cpuStats(o) } catch (_: Exception) {}
-        try { mem(ctx, o) } catch (_: Exception) {}
-        try { storage(o) } catch (_: Exception) {}
-        try { appRes(ctx, o) } catch (_: Exception) {}
+        collect("网络") { net(ctx, o) }
+        collect("CPU") { cpuStats(o) }
+        collect("内存") { mem(ctx, o) }
+        collect("存储") { storage(o) }
+        collect("应用占用") { appRes(ctx, o) }
         return o
+    }
+
+    /** 已失败的采集项：只在「刚开始失败」和「恢复正常」时各记一条日志，避免每 2s 刷屏 */
+    private val failedParts = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private fun collect(name: String, block: () -> Unit) {
+        try {
+            block()
+            if (failedParts.remove(name)) Diag.log("[设备状态] $name 采集已恢复")
+        } catch (e: Exception) {
+            if (failedParts.add(name)) Diag.log("[设备状态] $name 采集失败：${e.javaClass.simpleName} ${e.message ?: ""}")
+        }
     }
 
     private fun put(o: JSONObject, key: String, value: Any?) {
