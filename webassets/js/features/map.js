@@ -6,6 +6,9 @@ import { t, onLangChange } from '../core/i18n.js';
 
 let send = () => {};
 let provider = localStorage.getItem('bbcast-map-provider') || 'osm';
+// 高德/百度的 AK 存服务端数据库（/api/settings），换浏览器或换设备登录后仍然生效；
+// localStorage 只作离线缓存，网络异常时仍能画出地图。
+let keyByProvider = { amap: localStorage.getItem('bbcast-map-key-amap') || '', baidu: localStorage.getItem('bbcast-map-key-baidu') || '' };
 let mapKey = localStorage.getItem('bbcast-map-key') || '';
 let locList = [];
 let lmap = null, lmarkers = {}, amap = null, amapMarkers = {}, bmap = null, bmapMarkers = {};
@@ -13,16 +16,24 @@ let lmap = null, lmarkers = {}, amap = null, amapMarkers = {}, bmap = null, bmap
 export function initLocationFeature(deps) {
   send = (deps && deps.send) || send;
   $('#mapProvider').value = provider;
-  $('#mapKey').value = mapKey;
+  $('#mapKey').value = keyOf(provider) || mapKey;
   $('#mapApply').onclick = () => {
     provider = $('#mapProvider').value;
     mapKey = $('#mapKey').value.trim();
+    if (provider === 'amap' || provider === 'baidu') keyByProvider[provider] = mapKey;
     localStorage.setItem('bbcast-map-provider', provider);
     localStorage.setItem('bbcast-map-key', mapKey);
+    localStorage.setItem('bbcast-map-key-' + provider, mapKey);
+    saveMapSettings(provider, mapKey);
     buildMap();
     renderLocMarkers();
   };
-  $('#mapProvider').onchange = () => { $('#mapApply').click(); };
+  // 切换地图源时带出该源自己的 AK，避免把另一个源的 key 覆盖掉
+  $('#mapProvider').onchange = () => {
+    const p = $('#mapProvider').value;
+    $('#mapKey').value = keyOf(p);
+    $('#mapApply').click();
+  };
   $('#locRefresh').onclick = loadLocations;
   $('#locStart').onclick = () => {
     if (!currentDeviceId()) { alert(t('need_device')); return; }
@@ -34,8 +45,46 @@ export function initLocationFeature(deps) {
     send({ type: 'location', op: 'stop' });
   };
   buildMap();
+  loadMapSettings();
   loadLocations();
   onLangChange(renderLocTable);
+}
+
+const keyOf = p => (p === 'amap' || p === 'baidu') ? (keyByProvider[p] || '') : '';
+
+/** 从数据库读取定位配置（map.provider / map.key.amap / map.key.baidu） */
+async function loadMapSettings() {
+  let st = {};
+  try {
+    const r = await api('/api/settings');
+    if (r.ok) st = ((await r.json()).settings) || {};
+  } catch (_) { return; }
+  if (st['map.provider']) provider = st['map.provider'];
+  keyByProvider.amap = st['map.key.amap'] || '';
+  keyByProvider.baidu = st['map.key.baidu'] || '';
+  // 旧版本只把 AK 存在浏览器里：数据库为空时迁移一次，避免升级后要重填
+  const legacyProvider = localStorage.getItem('bbcast-map-provider') || '';
+  const legacyKey = (localStorage.getItem('bbcast-map-key') || '').trim();
+  if (legacyKey && !keyByProvider.amap && !keyByProvider.baidu) {
+    const lp = legacyProvider === 'baidu' ? 'baidu' : 'amap';
+    keyByProvider[lp] = legacyKey;
+    saveMapSettings(lp, legacyKey);
+  }
+  $('#mapProvider').value = provider;
+  mapKey = keyOf(provider);
+  $('#mapKey').value = mapKey;
+  localStorage.setItem('bbcast-map-provider', provider);
+  buildMap();
+  renderLocMarkers();
+}
+
+/** 把定位配置写进数据库；失败只影响下次换浏览器，本次仍用本地缓存 */
+async function saveMapSettings(p, k) {
+  const items = { 'map.provider': provider };
+  if (p === 'amap' || p === 'baidu') items['map.key.' + p] = k;
+  try {
+    await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items }) });
+  } catch (_) {}
 }
 
 function buildMap() {

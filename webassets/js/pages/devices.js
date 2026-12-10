@@ -31,8 +31,12 @@ function renderTable() {
     const diag = '<div class="form-check form-switch m-0">' +
       '<input class="form-check-input" type="checkbox" role="switch" data-act="diag" data-id="' + d.id + '"' +
       (diagOn ? ' checked' : '') + ' title="' + esc(t('diag_hint')) + '"></div>';
+    // 开机自启来自数据库（设备上报后落库），离线也能看到上次配置
+    const auto = d.autoStart === true ? t('dev_autostart_on') : (d.autoStart === false ? t('dev_autostart_off') : '');
+    const nameCell = '<td>' + esc(d.name || d.id.slice(0, 8)) +
+      (auto ? '<div class="small text-secondary">' + esc(auto) + '</div>' : '') + '</td>';
     tr.innerHTML =
-      '<td>' + esc(d.name || d.id.slice(0, 8)) + '</td>' +
+      nameCell +
       '<td>' + esc(d.model || '-') + '</td>' +
       '<td>' + status + '</td>' +
       '<td class="small text-secondary">' + fmtTime(d.lastSeen) + '</td>' +

@@ -72,10 +72,20 @@ func migrate(db *sql.DB) error {
 			last_seen  INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL DEFAULT 0,
 			revoked    INTEGER NOT NULL DEFAULT 0,
-			diag_off   INTEGER NOT NULL DEFAULT 0
+			diag_off   INTEGER NOT NULL DEFAULT 0,
+			auto_start INTEGER NOT NULL DEFAULT -1
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_tenant_pubkey ON devices(tenant_id, pub_key)`,
 		`CREATE INDEX IF NOT EXISTS ix_devices_tenant ON devices(tenant_id)`,
+		// settings：控制台侧的持久化配置（定位管理的 map.provider / map.key.amap / map.key.baidu 等），
+		// 存数据库而不是浏览器 localStorage，换浏览器/换设备登录后仍然生效。
+		`CREATE TABLE IF NOT EXISTS settings(
+			tenant_id  TEXT NOT NULL,
+			key        TEXT NOT NULL,
+			value      TEXT,
+			updated_at INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY(tenant_id, key)
+		)`,
 		`CREATE TABLE IF NOT EXISTS enroll_codes(
 			code_hash  TEXT PRIMARY KEY,
 			tenant_id  TEXT NOT NULL,
@@ -92,6 +102,7 @@ func migrate(db *sql.DB) error {
 	// 增量列：老库升级时补列（SQLite 的 ADD COLUMN 不支持 IF NOT EXISTS，先查 PRAGMA）
 	adds := []struct{ table, column, ddl string }{
 		{"devices", "diag_off", `ALTER TABLE devices ADD COLUMN diag_off INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "auto_start", `ALTER TABLE devices ADD COLUMN auto_start INTEGER NOT NULL DEFAULT -1`},
 	}
 	for _, a := range adds {
 		has, err := hasColumn(db, a.table, a.column)

@@ -122,6 +122,8 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		LastSeen time.Time `json:"lastSeen"`
 		// Diag 诊断日志是否开启（由服务端「设备状态」页控制）
 		Diag bool `json:"diag"`
+		// AutoStart 开机自启（null=设备从未上报），来自落库的设备配置
+		AutoStart *bool `json:"autoStart"`
 	}
 	list := make([]item, 0)
 	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
@@ -129,6 +131,10 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 			continue
 		}
 		it := item{ID: d.ID, Name: d.Name, Model: d.Model, SDK: d.SDK, LastSeen: d.LastSeen, Diag: !d.DiagOff}
+		if d.AutoStart >= 0 {
+			on := d.AutoStart == 1
+			it.AutoStart = &on
+		}
 		if dc, ok := s.H.Get(d.ID); ok {
 			it.Online = true
 			it.LastSeen = dc.LastSeen()
@@ -283,6 +289,41 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 		log.Printf("[设备] %s 当前离线，诊断开关已保存：%v（下次上线自动同步）", req.ID, req.On)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "diag": req.On, "sent": sent})
+}
+
+// handleSettings 控制台配置读写（定位管理的地图 provider/AK 等），按租户存数据库。
+// GET  返回 {settings:{key:value}}
+// POST {"items":{"map.provider":"amap","map.key.amap":"xxxx"}} 批量写入；值为空串表示删除该项。
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"settings": s.St.Settings(sess.TenantID)})
+	case http.MethodPost:
+		var req struct {
+			Items map[string]string `json:"items"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Items) == 0 {
+			writeErr(w, http.StatusUnprocessableEntity, "bad json")
+			return
+		}
+		for k, v := range req.Items {
+			if k == "" || len(k) > 128 || len(v) > 4096 {
+				writeErr(w, http.StatusUnprocessableEntity, "配置项名称或内容过长")
+				return
+			}
+		}
+		for k, v := range req.Items {
+			if err := s.St.SetSetting(sess.TenantID, k, v); err != nil {
+				log.Printf("[配置] 保存 %s 失败: %v", k, err)
+				writeErr(w, http.StatusInternalServerError, "保存失败")
+				return
+			}
+		}
+		log.Printf("[配置] 已保存 %d 项（租户 %s）", len(req.Items), sess.TenantID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": s.St.Settings(sess.TenantID)})
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
 }
 
 // handleDeviceDelete 删除设备（在线则同时断开其连接）。

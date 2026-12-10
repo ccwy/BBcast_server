@@ -235,6 +235,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleAudioControl(w, r, sess, "stop")
 	case path == "/api/server-info":
 		s.handleServerInfo(w, r, sess)
+	case path == "/api/settings":
+		s.handleSettings(w, r, sess)
 	case path == "/api/device/diag":
 		s.handleDeviceDiag(w, r, sess)
 	case path == "/api/device/rename":

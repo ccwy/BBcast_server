@@ -265,5 +265,7 @@
   "calls_deleted": "通话记录已删除",
   "col_diag": "诊断日志",
   "dv_diag": "诊断日志",
-  "diag_hint": "关闭后设备端不再记录运行日志（默认开启，服务端控制）"
+  "diag_hint": "关闭后设备端不再记录运行日志（默认开启，服务端控制）",
+  "dev_autostart_on": "开机自启：开",
+  "dev_autostart_off": "开机自启：关"
 }

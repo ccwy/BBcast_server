@@ -144,19 +144,20 @@ func scanUser(row *sql.Row) (User, bool) {
 }
 
 // ================= Devices（SQLite）=================
-const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked,diag_off`
+const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked,diag_off,auto_start`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanDevice(sc rowScanner) (Device, bool) {
 	var d Device
-	var online, revoked, diagOff int
+	var online, revoked, diagOff, autoStart int
 	var lastSeen, createdAt int64
 	if err := sc.Scan(&d.ID, &d.TenantID, &d.Name, &d.Model, &d.SDK, &d.PubKeyB64,
-		&online, &lastSeen, &createdAt, &revoked, &diagOff); err != nil {
+		&online, &lastSeen, &createdAt, &revoked, &diagOff, &autoStart); err != nil {
 		return Device{}, false
 	}
 	d.DiagOff = diagOff != 0
+	d.AutoStart = autoStart
 	d.Online = i2b(online)
 	d.LastSeen = msToTime(lastSeen)
 	d.CreatedAt = msToTime(createdAt)
@@ -166,9 +167,9 @@ func scanDevice(sc rowScanner) (Device, bool) {
 
 func (s *Store) CreateDevice(d Device) error {
 	_, err := s.db.Exec(
-		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff))
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), d.AutoStart)
 	return err
 }
 
@@ -213,9 +214,9 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 	}
 	fn(&d)
 	_, err := s.db.Exec(
-		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=? WHERE id=?`,
+		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,auto_start=? WHERE id=?`,
 		d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), id)
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), d.AutoStart, id)
 	return err
 }
 
@@ -386,4 +387,43 @@ func (s *Store) LocationsByTenant(tenantID string) []Location {
 		}
 	}
 	return out
+}
+
+// ---------- 控制台配置（settings 表）----------
+
+// GetSetting 读取一个租户维度的配置项。
+func (s *Store) GetSetting(tenant, key string) (string, bool) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE tenant_id=? AND key=?`, tenant, key).Scan(&v)
+	if err != nil {
+		return "", false
+	}
+	return v, true
+}
+
+// Settings 读取某租户的全部配置项。
+func (s *Store) Settings(tenant string) map[string]string {
+	out := map[string]string{}
+	rows, err := s.db.Query(`SELECT key,value FROM settings WHERE tenant_id=?`, tenant)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		var v sql.NullString
+		if err := rows.Scan(&k, &v); err == nil {
+			out[k] = v.String
+		}
+	}
+	return out
+}
+
+// SetSetting 写入/覆盖一个配置项。
+func (s *Store) SetSetting(tenant, key, value string) error {
+	_, err := s.db.Exec(
+		`INSERT INTO settings(tenant_id,key,value,updated_at) VALUES(?,?,?,?)
+		 ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+		tenant, key, value, timeToMs(time.Now()))
+	return err
 }

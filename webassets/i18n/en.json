@@ -264,5 +264,7 @@
   "calls_deleted": "Call record deleted",
   "col_diag": "Diagnostics",
   "dv_diag": "Diagnostics",
-  "diag_hint": "When off, the device stops recording run logs (on by default, controlled by server)"
+  "diag_hint": "When off, the device stops recording run logs (on by default, controlled by server)",
+  "dev_autostart_on": "Auto start: on",
+  "dev_autostart_off": "Auto start: off"
 }

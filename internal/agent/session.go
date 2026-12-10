@@ -161,6 +161,8 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			d.Touch()
 		case "state":
 			d.SetState(m.Data)
+			// 设备上报的关键配置（开机自启）落库，服务端重启/设备离线后仍能看到上次配置
+			s.persistDeviceState(d.ID, m.Data)
 			msg := BuildBrowserState(s.St, d.TenantID, d.ID, m.Data)
 			if msg != nil {
 				s.H.FanoutState(d.TenantID, d.ID, msg)
@@ -374,4 +376,33 @@ func realIP(r *http.Request) string {
 		return host
 	}
 	return r.RemoteAddr
+}
+
+// persistDeviceState 把设备上报的关键配置（开机自启）写进数据库。
+// 只在配置真的变化时写库，设备每 2s 上报一次 state，避免无谓的 UPDATE。
+func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
+	if len(data) == 0 {
+		return
+	}
+	var payload struct {
+		Dev struct {
+			AutoStart *bool `json:"autoStart"`
+		} `json:"dev"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil || payload.Dev.AutoStart == nil {
+		return
+	}
+	want := 0
+	if *payload.Dev.AutoStart {
+		want = 1
+	}
+	dev, ok := s.St.DeviceByID(deviceID)
+	if !ok || dev.AutoStart == want {
+		return
+	}
+	if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) { dv.AutoStart = want }); err != nil {
+		log.Printf("[设备] %s 开机自启配置入库失败: %v", deviceID, err)
+		return
+	}
+	log.Printf("[设备] %s 开机自启配置已入库：%v", deviceID, *payload.Dev.AutoStart)
 }

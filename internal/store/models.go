@@ -26,6 +26,9 @@ type Device struct {
 	// DiagOff 诊断日志被服务端关闭。零值 false = 开启（首次安装默认开启），
 	// 用「关闭」而不是「开启」作为存储语义，历史设备升级后仍然是开启状态。
 	DiagOff bool `json:"diagOff"`
+	// AutoStart 开机自启配置：-1 未知（设备从未上报）、0 关闭、1 开启。
+	// 设备上报的 state.dev.autoStart 会落库，服务端重启或设备离线后仍能看到上次配置。
+	AutoStart int `json:"autoStart"`
 }
 
 type EnrollCode struct {
