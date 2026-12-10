@@ -186,8 +186,10 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 | `-admin-user` | `admin` | 首次启动创建的管理员用户名 |
 | `-admin-pass` | 空 | 管理员密码；空则首次随机生成并打印一次 |
 | `-webassets` | `webassets` | 前端静态资源目录 |
+| `-log-level` | `info`（可被 `LOG_LEVEL` 覆盖） | 日志等级：`debug` 输出全部（含每个请求的访问日志、设备操作、握手细节）；`info` 只输出启动/握手/推送/错误；`warn` / `error` 更少 |
 
 环境变量：
+- `LOG_LEVEL`：日志等级，默认 `info`。默认不打印每个请求的访问日志，避免 docker logs 被刷满、占内存拖慢服务；排查问题时用 `-e LOG_LEVEL=debug` 临时打开。
 - `BBCAST_CA_CERT_B64` / `BBCAST_CA_KEY_B64`：注入固定 CA 证书与私钥（PEM 的 Base64，需同时设置）。用于重部署/实例重建后保持 CA 指纹不变，设备无需重新入网。
 - `BBCAST_RESET_USERS=1`：应急一次性清空本地账号（同一数据目录只清一次），用于密码遗失且无法登录时回到 `/setup`。
 
@@ -323,6 +325,7 @@ docker run -d --name bbcast -p 8443:8443 -v bbcast-data:/data -e TZ=Asia/Shangha
 | `locations` | 设备最近定位（内存态 + 供页面读取） |
 | `serverkeys.json` | 预留（命令签名密钥，Phase2） |
 | `audit.jsonl` | 审计日志（登录、入网、上下线、重命名、删除等） |
+| `bbcast.db` 的 `pushes` 表 | 安装记录（按设备保存，删设备时一起删除；媒体文件/APK 本体仍在文件目录里） |
 | `ca.crt`/`ca.key`/`server.crt`/`server.key` | TLS 自签 CA + 服务器证书 |
 | `artifacts/` | 制品实体文件（按 sha256 命名） |
 | `media/` + `media/index.json` | 媒体库实体文件 + 索引 |

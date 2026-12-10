@@ -15,6 +15,7 @@ import (
 	"bbcast/server/internal/auth"
 	"bbcast/server/internal/config"
 	"bbcast/server/internal/hub"
+	"bbcast/server/internal/logx"
 	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/store"
@@ -374,10 +375,8 @@ func (s *Server) doRelay(r *http.Request, sess *auth.Session, op string, args an
 		log.Printf("[中继] op=%s device=%s 失败：%v", op, id, err)
 		return hub.Result{}, http.StatusConflict, err.Error()
 	}
-	// gallery_thumb 调用频繁，避免刷屏
-	if op != "gallery_thumb" {
-		log.Printf("[中继] op=%s device=%s ok=%v 耗时=%s", op, id, res.OK, time.Since(start).Round(time.Millisecond))
-	}
+	// 成功的中继日志只在 debug 输出（设备操作很频繁，默认 info 下会刷满日志）
+	logx.Debugf("[中继] op=%s device=%s ok=%v 耗时=%s", op, id, res.OK, time.Since(start).Round(time.Millisecond))
 	return res, http.StatusOK, ""
 }
 
@@ -396,7 +395,7 @@ func (s *Server) relayTo(r *http.Request, deviceID, op string, args any, timeout
 		log.Printf("[中继] op=%s device=%s 失败：%v", op, deviceID, err)
 		return hub.Result{}, http.StatusConflict, err.Error()
 	}
-	log.Printf("[中继] op=%s device=%s ok=%v 耗时=%s", op, deviceID, res.OK, time.Since(start).Round(time.Millisecond))
+	logx.Debugf("[中继] op=%s device=%s ok=%v 耗时=%s", op, deviceID, res.OK, time.Since(start).Round(time.Millisecond))
 	return res, http.StatusOK, ""
 }
 

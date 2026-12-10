@@ -1,6 +1,7 @@
 // 相机页：设备相机实时预览（WS 帧）、拍照/录像并保存到服务端媒体库、浏览与删除。
 import { $, fmtTime, fmtSize } from '../core/dom.js';
-import { getData, postData, imageUrl, friendlyError } from '../core/remote.js';
+import { postData, imageUrl, friendlyError } from '../core/remote.js';
+import { api } from '../core/auth.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
@@ -16,18 +17,16 @@ const msg = s => { const el = $('#camMsg'); if (el) el.textContent = s; };
 
 const currentDevice = () => devState.list.find(d => d.id === devState.currentId);
 
-// 无设备 / 设备离线 / 权限异常的显式提示；有可用设备后自动隐藏
+// 无设备 / 设备离线 / 权限异常：和短信页等页面一样，提示写在操作栏后面的消息位置（不再单独一条 alert 横幅）
 function renderNotice(extra) {
-  const el = $('#camNotice');
-  if (!el) return;
   const dev = currentDevice();
   let text = extra || '';
   if (!text) {
     if (!devState.list.length || !dev) text = t('camera_no_device');
     else if (!dev.online) text = t('camera_device_offline');
   }
-  el.textContent = text;
-  el.classList.toggle('d-none', !text);
+  const el = $('#camMsg');
+  if (el) el.textContent = text;
   const usable = !!(dev && dev.online);
   if (!usable) {
     for (const sel of ['#camPreviewBtn', '#camShot', '#camRec']) {
@@ -233,8 +232,11 @@ function renderMedia() {
 
 async function loadMedia() {
   try {
-    const d = await getData('/api/media', { source: 'camera' });
-    state.items = d.items || [];
+    // /api/media 直接返回 {items:[...]}（不是 {ok,data} 包装），不能用 getData（它会取 .data，列表恒为空）
+    const r = await api('/api/media?source=camera');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json().catch(() => ({}));
+    state.items = (d && d.items) || [];
     renderMedia();
   } catch (e) {
     state.items = [];

@@ -47,6 +47,7 @@ func openDB(dir string) (*sql.DB, error) {
 //   - users        登录用户信息
 //   - devices      设备指纹(公钥)、设备登录时间(last_seen)、基础信息(name/model/sdk)、在线状态
 //   - enroll_codes 一次性入网码（鉴权用，量很小）
+//   - pushes       安装记录（按设备保存，删设备时一并删除）
 //
 // 说明：媒体文件、转发/上传文件、截图、制品(APK)本体、公私钥文件都以「文件」形式落在 -data 目录，
 // 不进数据库；实时画面/推流帧、设备上报的运行时状态（CPU/内存/网络等）属于展示态，不持久化。
@@ -86,6 +87,21 @@ func migrate(db *sql.DB) error {
 			updated_at INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY(tenant_id, key)
 		)`,
+		// pushes：安装记录按设备落库（原来放内存，服务重启就丢；网页刷新也看不到历史）。
+		// 归属 device_id，删设备时级联删除，不跨设备串数据。
+		`CREATE TABLE IF NOT EXISTS pushes(
+			id          TEXT PRIMARY KEY,
+			tenant_id   TEXT NOT NULL,
+			device_id   TEXT NOT NULL,
+			artifact_id TEXT,
+			name        TEXT,
+			status      TEXT NOT NULL,
+			note        TEXT,
+			silent      INTEGER NOT NULL DEFAULT 0,
+			created_at  INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS ix_pushes_tenant ON pushes(tenant_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS ix_pushes_device ON pushes(device_id, created_at)`,
 		`CREATE TABLE IF NOT EXISTS enroll_codes(
 			code_hash  TEXT PRIMARY KEY,
 			tenant_id  TEXT NOT NULL,

@@ -407,11 +407,12 @@ func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *au
 		return
 	}
 	id, _ := s.currentDeviceID(sess)
+	list := s.St.PushesByTenant(sess.TenantID)
+	if id != "" {
+		list = s.St.PushesByDevice(id) // 安装记录按设备存，天然只带这台设备的
+	}
 	items := make([]map[string]any, 0)
-	for _, p := range s.St.PushesByTenant(sess.TenantID) {
-		if id != "" && p.DeviceID != id {
-			continue
-		}
+	for _, p := range list {
 		status, note := p.Status, p.Note
 		if (status == store.PushQueued || status == store.PushUploaded) && time.Since(p.CreatedAt) > 10*time.Minute {
 			status = store.PushFailed

@@ -15,8 +15,8 @@ import (
 //
 // 存储分层（按需求）：
 //   - SQLite（持久化，<data>/bbcast.db，随 Docker 卷持久）：users 登录用户、devices 设备指纹(公钥)/登录时间/基础信息、
-//     enroll_codes 一次性入网码——即「必要的基础数据」。
-//   - 内存（不持久化）：artifacts（制品元数据）、pushes（安装记录）、locations（设备上报定位）——
+//     enroll_codes 一次性入网码、settings 控制台配置、pushes 安装记录（按设备，删设备级联删除）。
+//   - 内存（不持久化）：artifacts（制品元数据）、locations（设备上报定位）——
 //     这些是运行期/展示态数据，设备每次上报即可，重启丢失可接受。
 //   - 文件（直接落盘，随卷持久）：制品(APK)本体 artifacts/、媒体文件 media/、公私钥证书 *.crt/*.key、审计 audit.jsonl。
 type Store struct {
@@ -28,7 +28,6 @@ type Store struct {
 	// 运行期内存态（不持久化）
 	memMu     sync.RWMutex
 	artifacts []Artifact
-	pushes    []PushRecord
 	locations map[string]Location
 }
 
@@ -220,9 +219,30 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 	return err
 }
 
+// DeleteDevice 删除设备，并级联删除这台设备的安装记录与内存里的定位，
+// 避免设备删掉后安装记录还挂在库里（用户要求：记录属于设备，设备没了记录也没了）。
 func (s *Store) DeleteDevice(id string) error {
-	_, err := s.db.Exec(`DELETE FROM devices WHERE id=?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM pushes WHERE device_id=?`, id); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM devices WHERE id=?`, id); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.memMu.Lock()
+	if s.locations != nil {
+		delete(s.locations, id)
+	}
+	s.memMu.Unlock()
+	return nil
 }
 
 // ================= EnrollCodes（SQLite）=================
@@ -273,43 +293,60 @@ func (s *Store) ArtifactByID(id string) (Artifact, bool) {
 	return Artifact{}, false
 }
 
-// ================= Pushes（内存：安装记录属展示态）=================
+// ================= Pushes（SQLite：安装记录按设备落库，删设备级联删除）=================
+const pushCols = `id,tenant_id,device_id,artifact_id,name,status,note,silent,created_at`
+
+// scanPush 把一行记录读成 PushRecord（artifact_id/name/note 允许为空）。
+func scanPush(sc interface{ Scan(...any) error }) (PushRecord, error) {
+	var p PushRecord
+	var artifact, name, status, note sql.NullString
+	var silent int
+	var created int64
+	if err := sc.Scan(&p.ID, &p.TenantID, &p.DeviceID, &artifact, &name, &status, &note, &silent, &created); err != nil {
+		return PushRecord{}, err
+	}
+	p.ArtifactID = artifact.String
+	p.Name = name.String
+	p.Status = status.String
+	p.Note = note.String
+	p.Silent = silent != 0
+	p.CreatedAt = msToTime(created)
+	return p, nil
+}
+
 func (s *Store) CreatePush(p PushRecord) error {
-	s.memMu.Lock()
-	s.pushes = append(s.pushes, p)
-	s.memMu.Unlock()
-	return nil
+	_, err := s.db.Exec(
+		`INSERT INTO pushes(id,tenant_id,device_id,artifact_id,name,status,note,silent,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt))
+	return err
 }
 
 func (s *Store) PushByID(id string) (PushRecord, bool) {
-	s.memMu.RLock()
-	defer s.memMu.RUnlock()
-	for _, p := range s.pushes {
-		if p.ID == id {
-			return p, true
-		}
+	row := s.db.QueryRow(`SELECT `+pushCols+` FROM pushes WHERE id=?`, id)
+	p, err := scanPush(row)
+	if err != nil {
+		return PushRecord{}, false
 	}
-	return PushRecord{}, false
+	return p, true
 }
 
 func (s *Store) PushesByTenant(tenant string) []PushRecord {
-	s.memMu.RLock()
-	defer s.memMu.RUnlock()
-	out := make([]PushRecord, 0)
-	for _, p := range s.pushes {
-		if p.TenantID == tenant {
-			out = append(out, p)
-		}
-	}
-	return out
+	return s.queryPushes(`SELECT `+pushCols+` FROM pushes WHERE tenant_id=? ORDER BY created_at DESC, id DESC`, tenant)
 }
 
 func (s *Store) PushesByDevice(deviceID string) []PushRecord {
-	s.memMu.RLock()
-	defer s.memMu.RUnlock()
+	return s.queryPushes(`SELECT `+pushCols+` FROM pushes WHERE device_id=? ORDER BY created_at DESC, id DESC`, deviceID)
+}
+
+func (s *Store) queryPushes(q string, args ...any) []PushRecord {
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
 	out := make([]PushRecord, 0)
-	for _, p := range s.pushes {
-		if p.DeviceID == deviceID {
+	for rows.Next() {
+		if p, err := scanPush(rows); err == nil {
 			out = append(out, p)
 		}
 	}
@@ -318,46 +355,38 @@ func (s *Store) PushesByDevice(deviceID string) []PushRecord {
 
 // ClearFinishedPushes 清除某租户已结束（成功/失败/取消）以及超时未响应的推送记录。
 func (s *Store) ClearFinishedPushes(tenant string) int {
-	s.memMu.Lock()
-	defer s.memMu.Unlock()
-	kept := make([]PushRecord, 0, len(s.pushes))
-	removed := 0
-	for _, p := range s.pushes {
-		if p.TenantID == tenant {
-			stale := (p.Status == PushQueued || p.Status == PushUploaded) && time.Since(p.CreatedAt) > 10*time.Minute
-			if p.Status == PushInstalled || p.Status == PushFailed || p.Status == PushCanceled || stale {
-				removed++
-				continue
-			}
-		}
-		kept = append(kept, p)
+	staleBefore := timeToMs(time.Now().Add(-10 * time.Minute))
+	res, err := s.db.Exec(
+		`DELETE FROM pushes WHERE tenant_id=? AND (status IN (?,?,?) OR (status IN (?,?) AND created_at < ?))`,
+		tenant, PushInstalled, PushFailed, PushCanceled, PushQueued, PushUploaded, staleBefore)
+	if err != nil {
+		return 0
 	}
-	s.pushes = kept
-	return removed
+	n, _ := res.RowsAffected()
+	return int(n)
 }
 
 func (s *Store) DeletePush(id string) error {
-	s.memMu.Lock()
-	defer s.memMu.Unlock()
-	for i := range s.pushes {
-		if s.pushes[i].ID == id {
-			s.pushes = append(s.pushes[:i], s.pushes[i+1:]...)
-			return nil
-		}
-	}
-	return nil
+	_, err := s.db.Exec(`DELETE FROM pushes WHERE id=?`, id)
+	return err
+}
+
+// DeletePushesByDevice 删除某设备的全部安装记录（删设备时也走级联，这里供单独清理用）。
+func (s *Store) DeletePushesByDevice(deviceID string) error {
+	_, err := s.db.Exec(`DELETE FROM pushes WHERE device_id=?`, deviceID)
+	return err
 }
 
 func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
-	s.memMu.Lock()
-	defer s.memMu.Unlock()
-	for i := range s.pushes {
-		if s.pushes[i].ID == id {
-			fn(&s.pushes[i])
-			return nil
-		}
+	p, ok := s.PushByID(id)
+	if !ok {
+		return nil
 	}
-	return nil
+	fn(&p)
+	_, err := s.db.Exec(
+		`UPDATE pushes SET tenant_id=?,device_id=?,artifact_id=?,name=?,status=?,note=?,silent=?,created_at=? WHERE id=?`,
+		p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt), id)
+	return err
 }
 
 // ================= Locations（内存：设备上报展示，不持久化）=================

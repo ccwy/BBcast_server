@@ -22,6 +22,7 @@ import (
 	"bbcast/server/internal/config"
 	"bbcast/server/internal/httpserver"
 	"bbcast/server/internal/hub"
+	"bbcast/server/internal/logx"
 	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/store"
@@ -30,6 +31,8 @@ import (
 
 func main() {
 	cfg := config.Parse()
+	// 日志等级必须在最前面生效：证书校验那几行也会按等级输出
+	logx.SetLevel(logx.Parse(cfg.LogLevel))
 
 	// 证书与私钥只从 data 目录读取（server.crt / server.cer + server.key）：
 	// 缺失、无法解析、或两者不配对都会直接拒绝启动，绝不自动生成或覆盖——
@@ -98,7 +101,8 @@ func main() {
 	// 同一端口「HTTP + HTTPS 自适应」：反代用 http 回源、或直接 https 访问、或明文 http 访问，都能正常服务，
 	// 从根上避免出现 "Client sent an HTTP request to an HTTPS server"（TLS 监听收到明文）这类协议不匹配问题。
 	tlsCfg := &tls.Config{Certificates: []tls.Certificate{p.TLS}, MinVersion: tls.VersionTLS12}
-	log.Printf("启动完成：数据目录=%s 监听=%s 证书=%s", cfg.DataDir, cfg.Addr, p.CertPath)
+	log.Printf("启动完成：数据目录=%s 监听=%s 证书=%s 日志等级=%s（请求访问日志仅 debug 输出，用 LOG_LEVEL=debug 打开）",
+		cfg.DataDir, cfg.Addr, p.CertPath, logx.Name(logx.Get()))
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- serveDual(accessLog(srv), cfg.Addr, tlsCfg)
@@ -195,17 +199,18 @@ func (l *chanListener) Close() error   { l.once.Do(func() { close(l.done) }); re
 func (l *chanListener) Addr() net.Addr { return l.addr }
 
 // accessLog 为每个请求输出一行日志（来源/方法/路径/状态码/耗时）。静态资源不记录，避免刷屏。
+// 只有 LOG_LEVEL=debug 时才输出：默认 info 下请求日志会很快刷满 docker logs 并占用大量内存。
 // 保留 Hijack/Flush 能力，否则 /agent 的 WebSocket 升级会失败。
 func accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isStatic(r.URL.Path) {
+		if isStatic(r.URL.Path) || !logx.Enabled(logx.Debug) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
-		log.Printf("[请求] %s %s %s -> %d %s",
+		logx.Debugf("[请求] %s %s %s -> %d %s",
 			clientIP(r), r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond))
 	})
 }
