@@ -1005,7 +1005,12 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 	if req.Args == nil {
 		req.Args = map[string]any{}
 	}
-	res, code, reason := s.doRelay(r, sess, req.Op, req.Args, 20000)
+	// ADB 授权要等用户在电视上点“允许”，客户端读超时 15 秒；给网页请求留 35 秒
+	timeout := 20000
+	if req.Op == "adb_auth" {
+		timeout = 35000
+	}
+	res, code, reason := s.doRelay(r, sess, req.Op, req.Args, timeout)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return

@@ -30,7 +30,7 @@
   "fps": "FPS",
   "need_device": "Select an online device first",
   "live_need_screen": "Screen capture is not authorized on the device, live view cannot start.\nTap “Screen capture” in the device app to authorize it, then retry.",
-  "live_need_a11y": "Accessibility is off and ADB is not authorized, remote control is unavailable.\nEnable “Accessibility” in the device app, or authorize ADB in Settings.",
+  "live_need_a11y": "Accessibility is off and ADB is not authorized, remote control is unavailable.\nEnable “Accessibility” in the device app, or tap “Authorize ADB” under Client permissions.",
   "live_need_a11y_hint": "Accessibility off and ADB unauthorized: remote touch and navigation keys are unavailable",
   "xport": "Transport",
   "xport_idle": "Idle",
@@ -270,5 +270,9 @@
   "upgrade_hint": "Pushes the client APK from the server data/client-apk folder (a filename with versionCode wins, e.g. bbcast-1.1.4-36.apk). Installs silently when allowed, otherwise the device shows the system install prompt.",
   "upgrade_confirm": "Push the latest client APK to “%s”?",
   "upgrade_pushed": "Pushed %s, the device is downloading and installing (see Install apps for progress).",
-  "upgrade_offline": "Device is offline: the update is queued and will be delivered when it reconnects."
+  "upgrade_offline": "Device is offline: the update is queued and will be delivered when it reconnects.",
+  "adb_auth_btn": "Authorize ADB",
+  "adb_auth_wait": "Requesting TV authorization…",
+  "adb_auth_ok": "ADB authorized",
+  "adb_auth_fail": "ADB authorization failed"
 }

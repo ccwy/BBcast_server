@@ -179,6 +179,29 @@ function renderDevStatus(m) {
   }
 }
 
+async function authorizeAdb(btn) {
+  const info = document.getElementById('liveInfo');
+  if (!currentDeviceId()) return;
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = t('adb_auth_wait');
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'adb_auth' }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
+    if (info) info.textContent = t('adb_auth_ok');
+  } catch (e) {
+    if (info) info.textContent = t('adb_auth_fail') + ': ' + (e.message || e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
 function renderPerms(m) {
   const box = document.getElementById('livePermList');
   if (!box) return;
@@ -197,7 +220,18 @@ function renderPerms(m) {
     row.style.color = p.granted ? '#32D74B' : '#FF6B6B';
     const name = p.name || PERM_CN[p.id] || p.id;
     const state = (p.id === 'adb' && p.detail) ? p.detail : (p.granted ? t('perm_granted') : t('perm_denied'));
-    row.textContent = name + '：' + state;
+    const label = document.createElement('span');
+    label.textContent = name + '：' + state;
+    row.appendChild(label);
+    // ADB 权限必须主动握手才能确认；未授权时直接给一个入口，避免前端按键被拦却无处可点
+    if (p.id === 'adb' && !p.granted) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-sm btn-outline-warning ms-2 py-0';
+      btn.textContent = t('adb_auth_btn');
+      btn.addEventListener('click', () => authorizeAdb(btn));
+      row.appendChild(btn);
+    }
     box.appendChild(row);
   }
 }

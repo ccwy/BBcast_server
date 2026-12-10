@@ -2,6 +2,7 @@ package com.bbcast.tv
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
@@ -21,6 +22,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
+import kotlin.concurrent.thread
 
 /**
  * 集中式客户端主界面。启动即拉起前台 [AgentService] 主动出站连接服务端，
@@ -264,6 +267,9 @@ class MainActivity : Activity() {
             })
         }
 
+        // ADB 调试：无障碍被系统阻止时的看屏/三键/音量/触控兜底；状态需要主动握手才能确认
+        renderAdbPermission()
+
         // 敏感权限：每项独立开关，小开关双列排列；屏幕采集/安装/无障碍属于大项，保持单列
         val mediaPerms = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
             else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -335,6 +341,59 @@ class MainActivity : Activity() {
             grid.addView(cell, lp)
         }
         permContainer.addView(grid)
+    }
+
+    /** ADB 卡片：显示真实握手/端口状态；未授权时点一下就会触发电视上的“允许 USB 调试” */
+    private fun renderAdbPermission() {
+        when (Adb.status(this).auth) {
+            Adb.Auth.AUTHORIZED ->
+                permContainer.addView(permText("✓ ADB 调试：已授权", Color.parseColor("#32D74B")))
+            Adb.Auth.DISABLED ->
+                permContainer.addView(permButton("✗ ADB 调试：USB 调试未开启（点击打开开发者选项）", Color.parseColor("#FF9F0A")) {
+                    Diag.log("[权限] 打开开发者选项（ADB 未开启）")
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                })
+            Adb.Auth.PORT_CLOSED ->
+                permContainer.addView(permButton("✗ ADB 调试：5555 端口未监听（点击查看解决办法）", Color.parseColor("#FF9F0A")) {
+                    showAdbPortHelp()
+                })
+            Adb.Auth.UNAUTHORIZED, Adb.Auth.UNKNOWN ->
+                permContainer.addView(permButton("✗ ADB 调试：未授权（点击授权）", Color.parseColor("#FF453A")) {
+                    authorizeAdb()
+                })
+        }
+    }
+
+    private fun authorizeAdb() {
+        Toast.makeText(this, "正在连接 ADB…请在电视上选“始终允许”再点“允许”", Toast.LENGTH_LONG).show()
+        val app = this
+        thread {
+            val msg = try {
+                Adb.authorize(app)
+                "ADB 已授权"
+            } catch (e: Exception) {
+                "ADB 授权失败：${e.message ?: e.javaClass.simpleName}"
+            }
+            Diag.log("[权限] $msg")
+            app.runOnUiThread {
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+                render()
+            }
+        }
+    }
+
+    private fun showAdbPortHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("ADB 5555 端口未监听")
+            .setMessage("USB 调试已开，但本机 5555 没有监听。\n\n" +
+                "TV 盒子：重新打开一次 USB 调试，或重启设备后再点“授权”。\n" +
+                "手机/平板：Android 9 以上默认不监听 5555，需要先用电脑 USB 连接执行一次 adb tcpip 5555。\n" +
+                "模拟器：请确认模拟器的 ADB 调试端口已映射到本机。")
+            .setPositiveButton("打开开发者选项") { _, _ ->
+                startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+            }
+            .setNegativeButton("知道了", null)
+            .show()
     }
 
     private fun permText(text: String, color: Int): TextView = TextView(this).apply {

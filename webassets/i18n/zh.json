@@ -30,7 +30,7 @@
   "fps": "帧率",
   "need_device": "请先选择一台在线设备",
   "live_need_screen": "设备未授权屏幕采集，无法开启实时画面。\n请在设备客户端点击「屏幕采集」完成授权后再试。",
-  "live_need_a11y": "设备未开启无障碍，也未授权 ADB，无法远程操作。\n请在设备客户端开启「无障碍」，或在设置中授权 ADB。",
+  "live_need_a11y": "设备未开启无障碍，也未授权 ADB，无法远程操作。\n请在设备客户端开启「无障碍」，或在右侧「客户端权限」点“授权 ADB”。",
   "live_need_a11y_hint": "无障碍未开启且 ADB 未授权：远程触控与导航键不可用",
   "xport": "传输通道",
   "xport_idle": "未连接",
@@ -270,5 +270,9 @@
   "upgrade_hint": "把服务端 data/client-apk 里的客户端 APK 推给设备安装（文件名带 versionCode 优先，如 bbcast-1.1.4-36.apk）。能静默安装就静默，装不了设备会弹系统安装确认。",
   "upgrade_confirm": "把最新的客户端安装包推给「%s」安装？",
   "upgrade_pushed": "已推送 %s，设备正在下载安装（可在「安装软件」里看进度）。",
-  "upgrade_offline": "设备离线：升级包已记录，设备上线后会自动下发。"
+  "upgrade_offline": "设备离线：升级包已记录，设备上线后会自动下发。",
+  "adb_auth_btn": "授权 ADB",
+  "adb_auth_wait": "正在请求电视授权…",
+  "adb_auth_ok": "ADB 已授权",
+  "adb_auth_fail": "ADB 授权失败"
 }

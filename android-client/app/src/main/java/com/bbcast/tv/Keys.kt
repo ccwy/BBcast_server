@@ -158,7 +158,7 @@ object Adb {
         if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
         lastPortAt = 0 // 用户主动授权时强制重新探测，避免 5 秒缓存挡住刚打开的端口
         if (!portOpen()) throw KeyFailed(Msg(R.string.remote_adb_port_closed))
-        probe(ctx)
+        probe(ctx, 15_000) // 网页指令 20 秒超时，留出返回余量
         return status(ctx)
     }
 
@@ -207,12 +207,12 @@ object Adb {
 
     /** 增强模式连接：只握手（读设备特性），不执行命令；没授权时电视上会弹“允许调试吗”，最多等 30 秒 */
     @Synchronized
-    fun probe(ctx: Context) {
+    fun probe(ctx: Context, timeoutMs: Int = 30_000) {
         if (Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) != 1) throw KeyFailed(Msg(R.string.adb_debug_off))
         dadb?.close()
         dadb = null
         try {
-            connect(ctx).supportsFeature("shell_v2")
+            connect(ctx, timeoutMs).supportsFeature("shell_v2")
             writeAuthorized(ctx, true)
             lastAuthError = null
             lastPortOk = true
@@ -317,13 +317,13 @@ object Adb {
         return now * 100 / max
     }
 
-    private fun connect(ctx: Context): Dadb {
+    private fun connect(ctx: Context, readTimeoutMs: Int = 30_000): Dadb {
         val priv = File(ctx.filesDir, "adbkey")
         val pub = File(ctx.filesDir, "adbkey.pub")
         if (!priv.exists()) AdbKeyPair.generate(priv, pub)
         // 读超时 30 秒：首次连接要等用户在电视上点“允许”；拒绝或没人点时报错，不无限等待
         return try {
-            Dadb.create("127.0.0.1", 5555, AdbKeyPair.read(priv, pub), 3000, 30_000).also { dadb = it }
+            Dadb.create("127.0.0.1", 5555, AdbKeyPair.read(priv, pub), 3000, readTimeoutMs).also { dadb = it }
         } catch (e: Exception) {
             dadb = null
             Diag.log("[ADB] 连接 127.0.0.1:5555 失败：${e.message ?: e.javaClass.simpleName}")

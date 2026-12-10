@@ -63,6 +63,12 @@ object CommandRouter {
                     ScreenShotMode.stop()
                     true to JSONObject()
                 }
+                "adb_auth" -> {
+                    // 网页“授权 ADB”：主动握手一次，触发电视上的“允许 USB 调试”，成功后状态会随 state 上报
+                    val st = withContext(Dispatchers.IO) { Adb.authorize(ctx) }
+                    Diag.log("[ADB] 网页请求授权：${st.auth}")
+                    true to JSONObject().put("auth", st.auth.name).put("detail", ctx.getString(st.detail))
+                }
                 "touch" -> {
                     val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
                     val a = args.optString("a")
