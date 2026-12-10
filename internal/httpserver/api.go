@@ -273,6 +273,7 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusForbidden, "cross-tenant access")
 		return
 	}
+	// 只控制设备端「诊断日志」按钮/窗口的显示；日志照常上报，所以关掉不影响服务端看日志
 	s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.DiagOff = !req.On })
 	s.St.Audit("device.diag", map[string]any{"deviceId": req.ID, "on": req.On})
 
@@ -281,12 +282,12 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 		err := dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"diag": req.On}})
 		sent = err == nil
 		if err != nil {
-			log.Printf("[设备] %s 下发诊断开关失败（设备可能刚断开）: %v", req.ID, err)
+			log.Printf("[设备] %s 下发诊断入口开关失败（设备可能刚断开）: %v", req.ID, err)
 		} else {
-			log.Printf("[设备] %s 诊断日志已下发：%v", req.ID, req.On)
+			log.Printf("[设备] %s 设备端诊断入口已下发：%v", req.ID, req.On)
 		}
 	} else {
-		log.Printf("[设备] %s 当前离线，诊断开关已保存：%v（下次上线自动同步）", req.ID, req.On)
+		log.Printf("[设备] %s 当前离线，诊断入口开关已保存：%v（下次上线自动同步）", req.ID, req.On)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "diag": req.On, "sent": sent})
 }
