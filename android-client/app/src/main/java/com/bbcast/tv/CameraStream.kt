@@ -96,8 +96,8 @@ object CameraStream {
                 val w = actual.previewSize?.width ?: size.first
                 val h = actual.previewSize?.height ?: size.second
                 val fmt = actual.previewFormat
-                // 第 1 次尝试“无预览目标”的纯回调模式：模拟器上挂 dummy SurfaceTexture 时回调缓冲可能全是 0（绿屏）
-                if (attempt == 2) {
+                // 优先挂 dummy SurfaceTexture 出帧（这是多数设备/模拟器能真正出帧的路径）；失败再回退无预览目标
+                if (attempt == 1) {
                     try {
                         tex = SurfaceTexture(0)
                         tex.setDefaultBufferSize(w, h)
@@ -171,8 +171,8 @@ object CameraStream {
                 }
                 cam.startPreview()
                 // 只启动不校验会出现“日志已开启、页面全黑/绿屏”：必须等到真实（非全 0）首帧才判定成功
-                if (!firstFrame.await(8, TimeUnit.SECONDS)) {
-                    throw IllegalStateException("相机已打开但 8 秒内没有有效画面（格式 ${fmtName(fmt)} ${w}x${h}）")
+                if (!firstFrame.await(4, TimeUnit.SECONDS)) {
+                    throw IllegalStateException("相机已打开但 4 秒内没有有效画面（格式 ${fmtName(fmt)} ${w}x${h}）")
                 }
                 camera = cam
                 if (tex != null) previewTexture = tex
@@ -305,6 +305,7 @@ object CameraStream {
                     try { cam.lock() } catch (_: Exception) {}
                     try { cam.release() } catch (_: Exception) {}
                     if (camera === cam) camera = null
+                    SystemClock.sleep(350)
                 }
             }
         }
@@ -352,6 +353,7 @@ object CameraStream {
             try { cam.lock() } catch (_: Exception) {}
             try { cam.release() } catch (_: Exception) {}
             if (camera === cam) camera = null
+            SystemClock.sleep(350) // 释放后稍等，给相机 HAL 释放时间，避免紧接着重开失败
         }
         if (file == null || !file.isFile || file.length() <= 0) {
             throw IllegalStateException("录像失败：没有生成视频文件")
@@ -449,6 +451,7 @@ object CameraStream {
             if (camera === cam) camera = null
             try { tex?.release() } catch (_: Exception) {}
             previewTexture = null
+            SystemClock.sleep(350)
             throw IllegalStateException("拍照失败：${describe(e)}")
         }
     }

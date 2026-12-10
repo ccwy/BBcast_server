@@ -24,11 +24,13 @@ object CommandRouter {
             when (op) {
                 "screen_start" -> {
                     val fps = args.optInt("fps", 24).coerceIn(5, 60)
+                    ScreenShotMode.stop() // 视频模式与看屏(截屏)模式互斥
                     ScreenStreamer.start(ctx, client, fps)
                     true to JSONObject().put("fps", fps)
                 }
                 "screen_stop" -> {
                     ScreenStreamer.stop()
+                    ScreenShotMode.stop()
                     AudioCapture.stop()
                     true to JSONObject()
                 }
@@ -40,6 +42,16 @@ object CommandRouter {
                 }
                 "screen_keyframe" -> {
                     ScreenStreamer.requestKeyFrame()
+                    true to JSONObject()
+                }
+                "screen_shot_start" -> {
+                    // 看屏模式（无障碍截屏轮询，免屏幕共享授权，Android 11+）
+                    ScreenStreamer.stop()
+                    val st = ScreenShotMode.start(ctx, client)
+                    true to JSONObject().put("mode", "shot").put("status", st)
+                }
+                "screen_shot_stop" -> {
+                    ScreenShotMode.stop()
                     true to JSONObject()
                 }
                 "touch" -> {

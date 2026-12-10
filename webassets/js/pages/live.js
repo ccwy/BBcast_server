@@ -1,7 +1,8 @@
 // 实时画面页：WebSocket 消息路由 + 画面开关/帧率 + 各功能模块装配
 import { $ } from '../core/dom.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
-import { currentDeviceId, onDeviceChange, renderStatus } from '../core/devices.js';
+import { currentDeviceId, onDeviceChange, renderStatus, devState } from '../core/devices.js';
+import { api } from '../core/auth.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
 import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onFrame, onConfig, onResync } from '../features/screen.js';
@@ -15,7 +16,7 @@ import { applyState, resetDiag, permOk } from '../features/diag.js';
 
 mountNav('live');
 
-const state = { livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false, transport: 'idle', transportDetail: '' };
+const state = { livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false, transport: 'idle', transportDetail: '', shotMode: false };
 const els = {
   stage: $('#liveStage'),
   canvas: $('#liveCanvas'),
@@ -65,8 +66,47 @@ function updateLiveToggle(on) {
   b.classList.toggle('btn-primary', !on);
 }
 
+// ---------- 看屏模式（无障碍截屏，Android 11+，免屏幕共享授权）----------
+function deviceSdkNow() {
+  const cur = devState.list.find(d => d.id === devState.currentId);
+  return cur ? (cur.sdk || 0) : 0;
+}
+function renderShotToggle() {
+  const el = $('#liveShotToggle');
+  if (!el) return;
+  el.classList.toggle('d-none', deviceSdkNow() < 30); // 仅 Android 11+ 显示
+  el.textContent = state.shotMode ? t('live_shot_stop') : t('live_shot_start');
+  el.classList.toggle('btn-success', state.shotMode);
+  el.classList.toggle('btn-outline-secondary', !state.shotMode);
+}
+async function startShotMode() {
+  if (!currentDeviceId()) { alert(t('need_device')); return; }
+  if (state.livePlaying && !state.shotMode) { try { stopLive(); } catch (_) {} }
+  resetScreen();
+  try {
+    const r = await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_start' }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) { $('#liveInfo').textContent = (j.reason || ('HTTP ' + r.status)); renderShotToggle(); return; }
+  } catch (e) { $('#liveInfo').textContent = t('live_shot_fail'); renderShotToggle(); return; }
+  state.shotMode = true; state.livePlaying = true; state.liveFrames = 0; state.liveShown = 0;
+  els.canvas.hidden = true; els.img.hidden = true; els.placeholder.hidden = false;
+  els.placeholder.textContent = t('live_shot_connecting');
+  $('#liveInfo').textContent = t('live_shot_hint');
+  updateLiveToggle(false);
+  renderShotToggle();
+}
+function stopShotMode() {
+  state.shotMode = false; state.livePlaying = false;
+  try { api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_stop' }), headers: { 'Content-Type': 'application/json' } }); } catch (_) {}
+  els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
+  els.placeholder.textContent = t('live_placeholder');
+  $('#liveInfo').textContent = '';
+  renderShotToggle();
+}
+
 function startLive() {
   if (!currentDeviceId()) { alert(t('need_device')); return; }
+  if (state.shotMode) { try { stopShotMode(); } catch (_) {} }
   // 采集权限闸门：设备未授权屏幕采集时直接阻止，避免开了画面却一直黑屏
   if (permOk('screen') === false) { alert(t('live_need_screen')); return; }
   state.livePlaying = true;
@@ -115,6 +155,7 @@ function stopLive() {
 function sendScreen(op) { ctx.sendScreen(op); }
 
 $('#liveToggle').onclick = () => { state.livePlaying ? stopLive() : startLive(); };
+if ($('#liveShotToggle')) $('#liveShotToggle').onclick = () => { state.shotMode ? stopShotMode() : startShotMode(); };
 $('#fpsGroup').querySelectorAll('button').forEach(b => {
   b.onclick = () => {
     state.liveFps = parseInt(b.dataset.fps, 10);
@@ -161,14 +202,16 @@ setupKeys(ctx);
 setupAudio(ctx);
 initVolumeUI();
 
-onDeviceChange(() => { resetDiag(); if (ws) ws.close(); });
+onDeviceChange(() => { resetDiag(); if (ws) ws.close(); renderShotToggle(); });
 onLangChange(() => {
   setTransport(state.transport, state.transportDetail);
   updateLiveToggle(state.livePlaying);
+  renderShotToggle();
   if (!state.livePlaying) els.placeholder.textContent = t('live_placeholder');
 });
 
 await initI18n();
+renderShotToggle();
 
 ws = createSocket({
   onOpen(c) {
