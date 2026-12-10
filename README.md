@@ -423,7 +423,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 
 **系统兼容**：`minSdk = 23`（Android 6）、`targetSdk = 35`、`compileSdk = 36`；`NotificationChannel`/`adaptive-icon`(改为 layer-list)/`registerDefaultNetworkCallback` 等新 API 均已做版本兜底。看屏模式在 Android 11+ 用无障碍截屏；Android 10 及以下或无障碍不可用时，只要开发者选项的 USB 调试已开且 `127.0.0.1:5555` 可连接，就自动改用 ADB `screencap`（shell v2 直接读原始 PNG，不落临时文件、不做 base64/od 文本转码）。
 
-**ADB 权限与控制**：设置页/首次引导的 ADB 卡片会显示「ADB 调试：已授权 / 未授权 / USB 调试未开 / 5555 端口未监听 / 未检测」，并提供「授权 ADB」按钮触发一次本机连接，电视上确认“允许 USB 调试”后缓存为已授权；实时画面右侧「客户端权限」也会显示同一状态。ADB 控制可用时，底部返回/主页/最近任务、音量键与触控穿透优先走 ADB；音量滑块的绝对值优先用 `media volume --stream 3 --set`，ROM 忽略命令时回退 `AudioManager`。ADB 触控不依赖无障碍，但无障碍不可用时不会显示圆点光标（触控仍然生效）。
+**ADB 权限与控制**：客户端主页权限区、设置页/首次引导的 ADB 卡片会显示「ADB 调试：已授权 / 未授权 / USB 调试未开 / 5555 端口未监听 / 未检测」，并提供「授权 ADB」按钮触发一次本机连接；服务端实时画面右侧「客户端权限」里也有「授权 ADB」按钮，可通过 `adb_auth` 指令远程触发同一授权流程，电视上确认“允许 USB 调试”后缓存为已授权；实时画面右侧「客户端权限」也会显示同一状态。ADB 控制可用时，底部返回/主页/最近任务、音量键与触控穿透优先走 ADB；音量滑块的绝对值优先用 `media volume --stream 3 --set`，ROM 忽略命令时回退 `AudioManager`。ADB 触控不依赖无障碍，但无障碍不可用时不会显示圆点光标（触控仍然生效）。
 
 **构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle。客户端已移除 `webrtc-sdk`，不再携带 `libjingle_peerconnection_so.so`。版本 `versionCode = 35`、`versionName = "1.1.3"`。
 
