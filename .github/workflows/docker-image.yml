@@ -1,0 +1,40 @@
+name: docker-image
+
+# 构建服务端 Docker 镜像（amd64 + arm64），导出 docker save 的 tar.gz 作为可分发制品。
+# 数据持久化说明见 Dockerfile / docker-compose.yml：运行 `-v <卷>:/data` 即可持久化 SQLite 与文件。
+on:
+  workflow_dispatch:
+  push:
+    branches: [ feat/sqlite-storage ]
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    name: docker linux/${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [ amd64, arm64 ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build & save image (linux/${{ matrix.arch }})
+        run: |
+          set -e
+          IMG="bbcast-server:${GITHUB_SHA::8}-${{ matrix.arch }}"
+          docker buildx build --platform linux/${{ matrix.arch }} -t "$IMG" --load .
+          fname="bbcast-server-${GITHUB_SHA::8}-linux-${{ matrix.arch }}.docker.tar.gz"
+          docker save "$IMG" | gzip > "$fname"
+          sha256sum "$fname" > "$fname.sha256"
+          ls -lh "$fname"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docker-linux-${{ matrix.arch }}
+          path: |
+            *.docker.tar.gz
+            *.docker.tar.gz.sha256
+          if-no-files-found: error

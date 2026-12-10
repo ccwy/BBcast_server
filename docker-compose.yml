@@ -1,0 +1,22 @@
+# BBcast 服务端 Docker 部署（数据持久化）。
+# 使用命名卷 bbcast-data 挂载 /data：SQLite 数据库、制品(APK)、媒体、证书、审计都在此卷内，
+# 容器删除/重建后数据依然保留（docker compose down 不加 -v 即保留卷）。
+services:
+  bbcast:
+    image: bbcast-server:latest
+    # 也可以本地构建：把上一行注释掉，改用下一行
+    # build: .
+    container_name: bbcast
+    ports:
+      - "8443:8443"
+    volumes:
+      - bbcast-data:/data
+    environment:
+      - TZ=Asia/Shanghai
+    restart: unless-stopped
+    # 如需固定 CA（重部署后设备无需重新入网核对指纹），可注入下面两项（PEM 的 base64）：
+    #   - BBCAST_CA_CERT_B64=<base64(ca.crt)>
+    #   - BBCAST_CA_KEY_B64=<base64(ca.key)>
+
+volumes:
+  bbcast-data:

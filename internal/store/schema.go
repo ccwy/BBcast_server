@@ -1,0 +1,92 @@
+package store
+
+import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
+
+	// 纯 Go SQLite 驱动（无 CGO），可继续用 CGO_ENABLED=0 静态编译进 Docker。
+	_ "modernc.org/sqlite"
+)
+
+// openDB 打开（或创建）数据目录下的 SQLite 数据库，设置 PRAGMA 并建表。
+// 数据库文件固定放在 -data 目录下（bbcast.db + WAL 边车文件），随 Docker 卷整体持久化。
+func openDB(dir string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", filepath.Join(dir, "bbcast.db"))
+	if err != nil {
+		return nil, err
+	}
+	// SQLite 单机单写者：串行化连接，避免并发写触发 "database is locked"。
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	// journal_mode=WAL 会返回一行结果，用 QueryRow 读取；其余 PRAGMA 用 Exec。
+	var mode string
+	if err := db.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("设置 journal_mode=WAL 失败: %w", err)
+	}
+	for _, p := range []string{
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA busy_timeout=5000",
+		"PRAGMA foreign_keys=ON",
+	} {
+		if _, err := db.Exec(p); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("设置 %s 失败: %w", p, err)
+		}
+	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// migrate 建表。只保存「必要的基础数据」：
+//   - users        登录用户信息
+//   - devices      设备指纹(公钥)、设备登录时间(last_seen)、基础信息(name/model/sdk)、在线状态
+//   - enroll_codes 一次性入网码（鉴权用，量很小）
+//
+// 说明：媒体文件、转发/上传文件、截图、制品(APK)本体、公私钥文件都以「文件」形式落在 -data 目录，
+// 不进数据库；实时画面/推流帧、设备上报的运行时状态（CPU/内存/网络等）属于展示态，不持久化。
+func migrate(db *sql.DB) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS users(
+			id         TEXT PRIMARY KEY,
+			tenant_id  TEXT NOT NULL,
+			username   TEXT NOT NULL UNIQUE,
+			pwd_hash   TEXT NOT NULL,
+			salt       TEXT NOT NULL,
+			role       TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS devices(
+			id         TEXT PRIMARY KEY,
+			tenant_id  TEXT NOT NULL,
+			name       TEXT,
+			model      TEXT,
+			sdk        INTEGER,
+			pub_key    TEXT NOT NULL,
+			online     INTEGER NOT NULL DEFAULT 0,
+			last_seen  INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL DEFAULT 0,
+			revoked    INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_tenant_pubkey ON devices(tenant_id, pub_key)`,
+		`CREATE INDEX IF NOT EXISTS ix_devices_tenant ON devices(tenant_id)`,
+		`CREATE TABLE IF NOT EXISTS enroll_codes(
+			code_hash  TEXT PRIMARY KEY,
+			tenant_id  TEXT NOT NULL,
+			expires_at INTEGER NOT NULL DEFAULT 0,
+			used       INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL DEFAULT 0
+		)`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			return fmt.Errorf("建表失败: %w", err)
+		}
+	}
+	return nil
+}

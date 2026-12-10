@@ -117,8 +117,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
       - name: Build APKs (arm + x86) with injected domain + pubkey
         env:
-          SERVER_DOMAIN: ${{ secrets.SERVER_DOMAIN }}
-          SERVER_PUBKEY: ${{ secrets.SERVER_PUBKEY }}
+          SERVER_DOMAIN: ${{ vars.SERVER_DOMAIN || secrets.SERVER_DOMAIN }}
+          SERVER_PUBKEY: ${{ vars.SERVER_PUBKEY || secrets.SERVER_PUBKEY }}
         run: |
           set -e
           chmod +x ./gradlew

@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -10,18 +11,25 @@ import (
 	"time"
 )
 
+// Store 是服务端的数据访问层。
+//
+// 存储分层（按需求）：
+//   - SQLite（持久化，<data>/bbcast.db，随 Docker 卷持久）：users 登录用户、devices 设备指纹(公钥)/登录时间/基础信息、
+//     enroll_codes 一次性入网码——即「必要的基础数据」。
+//   - 内存（不持久化）：artifacts（制品元数据）、pushes（安装记录）、locations（设备上报定位）——
+//     这些是运行期/展示态数据，设备每次上报即可，重启丢失可接受。
+//   - 文件（直接落盘，随卷持久）：制品(APK)本体 artifacts/、媒体文件 media/、公私钥证书 *.crt/*.key、审计 audit.jsonl。
 type Store struct {
-	mu         sync.RWMutex
-	auditMu    sync.Mutex
-	dir        string
-	auditPath  string
-	users      []User
-	devices    []Device
-	codes      []EnrollCode
-	artifacts  []Artifact
-	pushes     []PushRecord
-	serverKeys []ServerKey
-	locations  map[string]Location
+	db        *sql.DB
+	dir       string
+	auditMu   sync.Mutex
+	auditPath string
+
+	// 运行期内存态（不持久化）
+	memMu     sync.RWMutex
+	artifacts []Artifact
+	pushes    []PushRecord
+	locations map[string]Location
 }
 
 func NewID() string {
@@ -32,43 +40,50 @@ func NewID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// Load 打开（或创建）<dir>/bbcast.db，初始化内存态，返回 Store。
 func Load(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, auditPath: filepath.Join(dir, "audit.jsonl")}
-	s.locations = make(map[string]Location)
-	_ = s.loadJSON("users.json", &s.users)
-	_ = s.loadJSON("devices.json", &s.devices)
-	_ = s.loadJSON("enrollcodes.json", &s.codes)
-	_ = s.loadJSON("artifacts.json", &s.artifacts)
-	_ = s.loadJSON("pushes.json", &s.pushes)
-	_ = s.loadJSON("serverkeys.json", &s.serverKeys)
+	db, err := openDB(dir)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{
+		db:        db,
+		dir:       dir,
+		auditPath: filepath.Join(dir, "audit.jsonl"),
+		locations: make(map[string]Location),
+	}
+	// 进程刚启动没有任何活跃 WS 连接：把所有设备标记为离线（在线状态由 hub 实时维护）。
+	_, _ = db.Exec(`UPDATE devices SET online=0`)
 	return s, nil
 }
 
 func (s *Store) Dir() string { return s.dir }
 
-func (s *Store) loadJSON(name string, v any) error {
-	b, err := os.ReadFile(filepath.Join(s.dir, name))
-	if err != nil {
-		return err
+// ===== 时间与布尔转换（SQLite 用 INTEGER 存 unix 毫秒 / 0-1）=====
+func timeToMs(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
 	}
-	return json.Unmarshal(b, v)
+	return t.UnixNano() / int64(time.Millisecond)
 }
-
-func (s *Store) save(name string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
+func msToTime(ms int64) time.Time {
+	if ms == 0 {
+		return time.Time{}
 	}
-	tmp := filepath.Join(s.dir, name+".tmp")
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(s.dir, name))
+	return time.Unix(0, ms*int64(time.Millisecond))
 }
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+func i2b(i int) bool { return i != 0 }
 
+// Audit 审计日志仍按 JSONL 追加到文件（操作流水，随卷持久，便于 tail/排查）。
 func (s *Store) Audit(event string, fields map[string]any) {
 	rec := map[string]any{"ts": time.Now().UTC().Format(time.RFC3339), "event": event}
 	for k, v := range fields {
@@ -88,65 +103,91 @@ func (s *Store) Audit(event string, fields map[string]any) {
 	f.Write(append(b, '\n'))
 }
 
+// ================= Users（SQLite）=================
 func (s *Store) UserCount() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.users)
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	return n
 }
 
 func (s *Store) CreateUser(u User) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.users = append(s.users, u)
-	return s.save("users.json", s.users)
+	_, err := s.db.Exec(
+		`INSERT INTO users(id,tenant_id,username,pwd_hash,salt,role,created_at) VALUES(?,?,?,?,?,?,?)`,
+		u.ID, u.TenantID, u.Username, u.PwdHash, u.Salt, u.Role, timeToMs(u.CreatedAt))
+	return err
+}
+
+// ResetUsers 清空所有用户（应急恢复：BBCAST_RESET_USERS=1）。
+func (s *Store) ResetUsers() error {
+	_, err := s.db.Exec(`DELETE FROM users`)
+	return err
 }
 
 func (s *Store) UserByUsername(name string) (User, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, u := range s.users {
-		if u.Username == name {
-			return u, true
-		}
-	}
-	return User{}, false
+	return scanUser(s.db.QueryRow(
+		`SELECT id,tenant_id,username,pwd_hash,salt,role,created_at FROM users WHERE username=?`, name))
 }
 
 func (s *Store) UserByID(id string) (User, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, u := range s.users {
-		if u.ID == id {
-			return u, true
-		}
+	return scanUser(s.db.QueryRow(
+		`SELECT id,tenant_id,username,pwd_hash,salt,role,created_at FROM users WHERE id=?`, id))
+}
+
+func scanUser(row *sql.Row) (User, bool) {
+	var u User
+	var ca int64
+	if err := row.Scan(&u.ID, &u.TenantID, &u.Username, &u.PwdHash, &u.Salt, &u.Role, &ca); err != nil {
+		return User{}, false
 	}
-	return User{}, false
+	u.CreatedAt = msToTime(ca)
+	return u, true
+}
+
+// ================= Devices（SQLite）=================
+const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked`
+
+type rowScanner interface{ Scan(dest ...any) error }
+
+func scanDevice(sc rowScanner) (Device, bool) {
+	var d Device
+	var online, revoked int
+	var lastSeen, createdAt int64
+	if err := sc.Scan(&d.ID, &d.TenantID, &d.Name, &d.Model, &d.SDK, &d.PubKeyB64,
+		&online, &lastSeen, &createdAt, &revoked); err != nil {
+		return Device{}, false
+	}
+	d.Online = i2b(online)
+	d.LastSeen = msToTime(lastSeen)
+	d.CreatedAt = msToTime(createdAt)
+	d.Revoked = i2b(revoked)
+	return d, true
 }
 
 func (s *Store) CreateDevice(d Device) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.devices = append(s.devices, d)
-	return s.save("devices.json", s.devices)
+	_, err := s.db.Exec(
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked))
+	return err
 }
 
 func (s *Store) DeviceByID(id string) (Device, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, d := range s.devices {
-		if d.ID == id {
-			return d, true
-		}
-	}
-	return Device{}, false
+	return scanDevice(s.db.QueryRow(`SELECT `+deviceCols+` FROM devices WHERE id=?`, id))
+}
+
+func (s *Store) DeviceByPubKey(tenant, pub string) (Device, bool) {
+	return scanDevice(s.db.QueryRow(`SELECT `+deviceCols+` FROM devices WHERE tenant_id=? AND pub_key=?`, tenant, pub))
 }
 
 func (s *Store) DevicesByTenant(tenant string) []Device {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT `+deviceCols+` FROM devices WHERE tenant_id=?`, tenant)
+	if err != nil {
+		return []Device{}
+	}
+	defer rows.Close()
 	out := make([]Device, 0)
-	for _, d := range s.devices {
-		if d.TenantID == tenant {
+	for rows.Next() {
+		if d, ok := scanDevice(rows); ok {
 			out = append(out, d)
 		}
 	}
@@ -154,106 +195,74 @@ func (s *Store) DevicesByTenant(tenant string) []Device {
 }
 
 func (s *Store) SetDeviceOnline(id string, online bool, lastSeen time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.devices {
-		if s.devices[i].ID == id {
-			s.devices[i].Online = online
-			s.devices[i].LastSeen = lastSeen
-			return s.save("devices.json", s.devices)
-		}
-	}
-	return nil
+	_, err := s.db.Exec(`UPDATE devices SET online=?, last_seen=? WHERE id=?`, b2i(online), timeToMs(lastSeen), id)
+	return err
 }
 
 func (s *Store) SetDeviceLastSeen(id string, lastSeen time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.devices {
-		if s.devices[i].ID == id {
-			s.devices[i].LastSeen = lastSeen
-			return s.save("devices.json", s.devices)
-		}
-	}
-	return nil
+	_, err := s.db.Exec(`UPDATE devices SET last_seen=? WHERE id=?`, timeToMs(lastSeen), id)
+	return err
 }
 
-func (s *Store) DeviceByPubKey(tenant, pub string) (Device, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, d := range s.devices {
-		if d.TenantID == tenant && d.PubKeyB64 == pub {
-			return d, true
-		}
-	}
-	return Device{}, false
-}
-
+// UpdateDevice 读-改-写：读取设备 -> 调用 fn 修改 -> 全列写回。
 func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.devices {
-		if s.devices[i].ID == id {
-			fn(&s.devices[i])
-			return s.save("devices.json", s.devices)
-		}
+	d, ok := s.DeviceByID(id)
+	if !ok {
+		return nil
 	}
-	return nil
+	fn(&d)
+	_, err := s.db.Exec(
+		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=? WHERE id=?`,
+		d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), id)
+	return err
 }
 
-// DeleteDevice 从存储中彻底移除一台设备。
 func (s *Store) DeleteDevice(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.devices {
-		if s.devices[i].ID == id {
-			s.devices = append(s.devices[:i], s.devices[i+1:]...)
-			return s.save("devices.json", s.devices)
-		}
-	}
-	return nil
+	_, err := s.db.Exec(`DELETE FROM devices WHERE id=?`, id)
+	return err
 }
 
+// ================= EnrollCodes（SQLite）=================
 func (s *Store) CreateEnrollCode(c EnrollCode) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.codes = append(s.codes, c)
-	return s.save("enrollcodes.json", s.codes)
+	_, err := s.db.Exec(
+		`INSERT INTO enroll_codes(code_hash,tenant_id,expires_at,used,created_at) VALUES(?,?,?,?,?)`,
+		c.CodeHash, c.TenantID, timeToMs(c.ExpiresAt), b2i(c.Used), timeToMs(c.CreatedAt))
+	return err
 }
 
 func (s *Store) EnrollCodeByHash(hash string) (EnrollCode, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, c := range s.codes {
-		if c.CodeHash == hash {
-			return c, true
-		}
+	var c EnrollCode
+	var used int
+	var exp, ca int64
+	err := s.db.QueryRow(
+		`SELECT code_hash,tenant_id,expires_at,used,created_at FROM enroll_codes WHERE code_hash=?`, hash).
+		Scan(&c.CodeHash, &c.TenantID, &exp, &used, &ca)
+	if err != nil {
+		return EnrollCode{}, false
 	}
-	return EnrollCode{}, false
+	c.ExpiresAt = msToTime(exp)
+	c.Used = i2b(used)
+	c.CreatedAt = msToTime(ca)
+	return c, true
 }
 
 func (s *Store) MarkEnrollCodeUsed(hash string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.codes {
-		if s.codes[i].CodeHash == hash {
-			s.codes[i].Used = true
-			return s.save("enrollcodes.json", s.codes)
-		}
-	}
+	_, err := s.db.Exec(`UPDATE enroll_codes SET used=1 WHERE code_hash=?`, hash)
+	return err
+}
+
+// ================= Artifacts（内存：APK 本体落盘 artifacts/，元数据运行期）=================
+func (s *Store) CreateArtifact(a Artifact) error {
+	s.memMu.Lock()
+	s.artifacts = append(s.artifacts, a)
+	s.memMu.Unlock()
 	return nil
 }
 
-func (s *Store) CreateArtifact(a Artifact) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.artifacts = append(s.artifacts, a)
-	return s.save("artifacts.json", s.artifacts)
-}
-
 func (s *Store) ArtifactByID(id string) (Artifact, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.memMu.RLock()
+	defer s.memMu.RUnlock()
 	for _, a := range s.artifacts {
 		if a.ID == id {
 			return a, true
@@ -262,16 +271,17 @@ func (s *Store) ArtifactByID(id string) (Artifact, bool) {
 	return Artifact{}, false
 }
 
+// ================= Pushes（内存：安装记录属展示态）=================
 func (s *Store) CreatePush(p PushRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.memMu.Lock()
 	s.pushes = append(s.pushes, p)
-	return s.save("pushes.json", s.pushes)
+	s.memMu.Unlock()
+	return nil
 }
 
 func (s *Store) PushByID(id string) (PushRecord, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.memMu.RLock()
+	defer s.memMu.RUnlock()
 	for _, p := range s.pushes {
 		if p.ID == id {
 			return p, true
@@ -281,8 +291,8 @@ func (s *Store) PushByID(id string) (PushRecord, bool) {
 }
 
 func (s *Store) PushesByTenant(tenant string) []PushRecord {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.memMu.RLock()
+	defer s.memMu.RUnlock()
 	out := make([]PushRecord, 0)
 	for _, p := range s.pushes {
 		if p.TenantID == tenant {
@@ -293,8 +303,8 @@ func (s *Store) PushesByTenant(tenant string) []PushRecord {
 }
 
 func (s *Store) PushesByDevice(deviceID string) []PushRecord {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.memMu.RLock()
+	defer s.memMu.RUnlock()
 	out := make([]PushRecord, 0)
 	for _, p := range s.pushes {
 		if p.DeviceID == deviceID {
@@ -306,8 +316,8 @@ func (s *Store) PushesByDevice(deviceID string) []PushRecord {
 
 // ClearFinishedPushes 清除某租户已结束（成功/失败/取消）以及超时未响应的推送记录。
 func (s *Store) ClearFinishedPushes(tenant string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
 	kept := make([]PushRecord, 0, len(s.pushes))
 	removed := 0
 	for _, p := range s.pushes {
@@ -320,40 +330,38 @@ func (s *Store) ClearFinishedPushes(tenant string) int {
 		}
 		kept = append(kept, p)
 	}
-	if removed > 0 {
-		s.pushes = kept
-		_ = s.save("pushes.json", s.pushes)
-	}
+	s.pushes = kept
 	return removed
 }
 
 func (s *Store) DeletePush(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
 	for i := range s.pushes {
 		if s.pushes[i].ID == id {
 			s.pushes = append(s.pushes[:i], s.pushes[i+1:]...)
-			return s.save("pushes.json", s.pushes)
+			return nil
 		}
 	}
 	return nil
 }
 
 func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
 	for i := range s.pushes {
 		if s.pushes[i].ID == id {
 			fn(&s.pushes[i])
-			return s.save("pushes.json", s.pushes)
+			return nil
 		}
 	}
 	return nil
 }
 
+// ================= Locations（内存：设备上报展示，不持久化）=================
 func (s *Store) SetLocation(loc Location) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
 	if s.locations == nil {
 		s.locations = make(map[string]Location)
 	}
@@ -361,15 +369,15 @@ func (s *Store) SetLocation(loc Location) {
 }
 
 func (s *Store) LocationByDevice(deviceID string) (Location, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.memMu.RLock()
+	defer s.memMu.RUnlock()
 	loc, ok := s.locations[deviceID]
 	return loc, ok
 }
 
 func (s *Store) LocationsByTenant(tenantID string) []Location {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.memMu.RLock()
+	defer s.memMu.RUnlock()
 	out := make([]Location, 0)
 	for _, loc := range s.locations {
 		if loc.TenantID == tenantID {
