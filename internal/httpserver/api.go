@@ -120,7 +120,8 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		SDK      int       `json:"sdk"`
 		Online   bool      `json:"online"`
 		LastSeen time.Time `json:"lastSeen"`
-		// Diag 诊断日志是否开启（由服务端「设备状态」页控制）
+		// Diag 诊断入口是否显示：默认 false（客户端首次安装隐藏），
+		// 只有服务端在「设备状态」里显式拨开过（DiagSet）才为 true。
 		Diag bool `json:"diag"`
 		// AutoStart 开机自启（null=设备从未上报），来自落库的设备配置
 		AutoStart *bool `json:"autoStart"`
@@ -130,7 +131,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if d.Revoked {
 			continue
 		}
-		it := item{ID: d.ID, Name: d.Name, Model: d.Model, SDK: d.SDK, LastSeen: d.LastSeen, Diag: !d.DiagOff}
+		it := item{ID: d.ID, Name: d.Name, Model: d.Model, SDK: d.SDK, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff}
 		if d.AutoStart >= 0 {
 			on := d.AutoStart == 1
 			it.AutoStart = &on
@@ -273,8 +274,9 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusForbidden, "cross-tenant access")
 		return
 	}
-	// 只控制设备端「诊断日志」按钮/窗口的显示；日志照常上报，所以关掉不影响服务端看日志
-	s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.DiagOff = !req.On })
+	// 只控制设备端「诊断日志」按钮/窗口的显示；日志照常上报，所以关掉不影响服务端看日志。
+	// DiagSet 记录「用户显式设置过」，之后握手才会下发 cfg；没设过就保留客户端自己的默认（首次安装隐藏）。
+	s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.DiagSet = true; dv.DiagOff = !req.On })
 	s.St.Audit("device.diag", map[string]any{"deviceId": req.ID, "on": req.On})
 
 	sent := false
@@ -701,6 +703,8 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	dev := store.Device{
 		ID: id, TenantID: tenant, Name: name, Model: req.Model, SDK: req.SDK,
 		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
+		// 新设备默认隐藏电视上的诊断入口（客户端首次安装也是隐藏），DiagSet=false 表示服务端没设过、握手不下发
+		DiagOff: true,
 	}
 	if err := s.St.CreateDevice(dev); err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建设备失败")

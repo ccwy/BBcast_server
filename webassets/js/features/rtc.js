@@ -7,7 +7,7 @@ function startFallbackTimer(ms) {
   clearTimeout(fallbackTimer);
   fallbackTimer = setTimeout(() => {
     if (ctx.state.transport === 'trying') {
-      ctx.setTransport('fallback', 'RTC 协商超时（UDP 可能被网络/隧道阻断），已回退 WS 中继');
+      ctx.setTransport('fallback', '设备端没有回 WebRTC 应答（已回退 WS 中继，诊断日志里有具体原因）');
     }
   }, ms || 7000);
 }
@@ -81,6 +81,14 @@ export function stopWebRtc() {
 
 export async function onRtc(data) {
   if (!data || !data.kind) return;
+  if (data.kind === 'unavailable') {
+    // 设备端明确说这次起不了 RTC（例如屏幕共享授权已被 WS 中继占用），立即回退并显示真实原因
+    clearTimeout(fallbackTimer);
+    try { if (pc) { pc.close(); pc = null; } } catch (_) {}
+    if (ctx.els.video) { ctx.els.video.hidden = true; try { ctx.els.video.srcObject = null; } catch (_) {} }
+    ctx.setTransport('fallback', '设备端未启用 WebRTC：' + (data.reason || '原因未知') + '（已用 WS 中继）');
+    return;
+  }
   if (data.kind === 'offer') {
     if (!window.RTCPeerConnection) return;
     if (!pc) startWebRtc();

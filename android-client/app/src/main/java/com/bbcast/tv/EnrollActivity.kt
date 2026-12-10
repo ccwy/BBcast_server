@@ -92,6 +92,7 @@ class EnrollActivity : Activity() {
                     val deviceId = JSONObject(body).getString("deviceId")
                     ServerConfig.save(this, base, deviceId)
                     Diag.log("入网成功，deviceId=$deviceId")
+                    Diag.setVisible(this, false)
                     main.post {
                         Toast.makeText(this, "入网成功", Toast.LENGTH_SHORT).show()
                         startForegroundService(android.content.Intent(this, AgentService::class.java))
@@ -100,6 +101,7 @@ class EnrollActivity : Activity() {
                 }
             } catch (e: Exception) {
                 Diag.log("入网失败：${e.message}")
+                Diag.setVisible(this, true) // 入网失败：显示诊断入口，方便导出日志
                 main.post { status.text = "入网失败：${e.message}" }
             }
         }

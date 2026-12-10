@@ -145,22 +145,30 @@ object WebRtcClient {
             "hello" -> {
                 // 只有前端真正开启“实时画面”（screen_start）时才尝试 RTC；
                 // 否则浏览器每次连上 WS 发来的 hello 都会去重复启动已被占用的 MediaProjection。
+                // 任何一条走不通都明确回 unavailable + 原因，别让浏览器干等到超时还以为“UDP 被墙”。
                 if (!ScreenStreamer.streaming) {
+                    // screen_start 与 hello 可能几乎同时到达，这里只是还没开始推流，不算失败：
+                    // 保持静默，浏览器会在 700ms 后补发一次 hello。
                     return
                 }
-                if (unavailable) return
+                if (unavailable) {
+                    sendUnavailable("屏幕共享授权已被 WS 中继占用，本次会话无法再启动 RTC")
+                    return
+                }
                 val d = ScreenCaptureService.lastResultData()
                 if (d != null && ScreenCaptureService.running) {
                     if (!started) {
                         if (!startCapture(ctx, d)) {
                             unavailable = true
                             Diag.log("WebRTC 不可用（屏幕共享授权已被采集服务占用），继续使用 WS 中继")
+                            sendUnavailable("屏幕共享授权已被 WS 中继占用，同一份授权不能二次使用")
                         }
                     } else {
                         reoffer()
                     }
                 } else {
                     Diag.log("收到 RTC hello，但屏幕共享未授权或无 resultData，保持 WS 视频")
+                    sendUnavailable("设备端没有可用的屏幕共享授权，先用「看屏/实时画面」在电视上授权")
                 }
             }
             "answer" -> {
@@ -175,6 +183,12 @@ object WebRtcClient {
             }
             "bye" -> stop()
         }
+    }
+
+    /** 明确告诉浏览器「RTC 这次起不来」+ 原因，浏览器据此立即回退 WS 中继并显示真实原因。 */
+    private fun sendUnavailable(reason: String) {
+        Diag.log("WebRTC 不可用：$reason")
+        sendRtc(JSONObject().put("kind", "unavailable").put("reason", reason))
     }
 
     private fun sendRtc(obj: JSONObject) {

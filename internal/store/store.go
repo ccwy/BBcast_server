@@ -143,19 +143,20 @@ func scanUser(row *sql.Row) (User, bool) {
 }
 
 // ================= Devices（SQLite）=================
-const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked,diag_off,auto_start`
+const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked,diag_off,diag_set,auto_start`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanDevice(sc rowScanner) (Device, bool) {
 	var d Device
-	var online, revoked, diagOff, autoStart int
+	var online, revoked, diagOff, diagSet, autoStart int
 	var lastSeen, createdAt int64
 	if err := sc.Scan(&d.ID, &d.TenantID, &d.Name, &d.Model, &d.SDK, &d.PubKeyB64,
-		&online, &lastSeen, &createdAt, &revoked, &diagOff, &autoStart); err != nil {
+		&online, &lastSeen, &createdAt, &revoked, &diagOff, &diagSet, &autoStart); err != nil {
 		return Device{}, false
 	}
 	d.DiagOff = diagOff != 0
+	d.DiagSet = diagSet != 0
 	d.AutoStart = autoStart
 	d.Online = i2b(online)
 	d.LastSeen = msToTime(lastSeen)
@@ -166,9 +167,9 @@ func scanDevice(sc rowScanner) (Device, bool) {
 
 func (s *Store) CreateDevice(d Device) error {
 	_, err := s.db.Exec(
-		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), d.AutoStart)
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart)
 	return err
 }
 
@@ -213,9 +214,9 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 	}
 	fn(&d)
 	_, err := s.db.Exec(
-		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,auto_start=? WHERE id=?`,
+		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=? WHERE id=?`,
 		d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), d.AutoStart, id)
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, id)
 	return err
 }
 

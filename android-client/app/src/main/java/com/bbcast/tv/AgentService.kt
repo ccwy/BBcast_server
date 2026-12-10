@@ -85,6 +85,8 @@ class AgentService : Service() {
         val base = ServerConfig.baseUrl(this)
         if (base.isEmpty()) {
             startError = "未内置服务端域名（SERVER_DOMAIN）"
+            // 入网失败：把诊断入口显示出来，用户可以直接在电视上导出日志排查
+            Diag.setVisible(this, true)
             return
         }
         try {
@@ -104,14 +106,18 @@ class AgentService : Service() {
             if (did.isEmpty()) {
                 startError = "入网失败：$txt"
                 Diag.result("Agent", startError!!)
+                Diag.setVisible(this, true)
             } else {
                 ServerConfig.save(this, base, did)
                 startError = null
                 Diag.result("Agent", "自动入网成功 deviceId=$did")
+                // 顺利入网：默认把诊断入口收起来（服务端显式开启时，握手后的 cfg 会再打开）
+                Diag.setVisible(this, false)
             }
         } catch (e: Exception) {
             startError = "入网失败：${e.javaClass.simpleName} ${e.message ?: ""}"
             Diag.result("Agent", startError!!)
+            Diag.setVisible(this, true)
         }
     }
 

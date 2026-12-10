@@ -73,7 +73,8 @@ func migrate(db *sql.DB) error {
 			last_seen  INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL DEFAULT 0,
 			revoked    INTEGER NOT NULL DEFAULT 0,
-			diag_off   INTEGER NOT NULL DEFAULT 0,
+			diag_off   INTEGER NOT NULL DEFAULT 1,
+			diag_set   INTEGER NOT NULL DEFAULT 0,
 			auto_start INTEGER NOT NULL DEFAULT -1
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_tenant_pubkey ON devices(tenant_id, pub_key)`,
@@ -118,6 +119,7 @@ func migrate(db *sql.DB) error {
 	// 增量列：老库升级时补列（SQLite 的 ADD COLUMN 不支持 IF NOT EXISTS，先查 PRAGMA）
 	adds := []struct{ table, column, ddl string }{
 		{"devices", "diag_off", `ALTER TABLE devices ADD COLUMN diag_off INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "diag_set", `ALTER TABLE devices ADD COLUMN diag_set INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "auto_start", `ALTER TABLE devices ADD COLUMN auto_start INTEGER NOT NULL DEFAULT -1`},
 	}
 	for _, a := range adds {

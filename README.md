@@ -90,7 +90,7 @@
 | 通讯录 | 列表 / 新增 / 删除 | `/api/contacts*` |
 | 文件管理 | 浏览 / 下载(读) / 上传(分片) / 预览(拉取到媒体库) / 重命名 / 删除 / 引导授权所有文件访问 | `DeviceOps`、`/api/files*` |
 | 应用列表 | 列出已安装应用 / 打开 / 卸载（静默优先，失败回退系统确认） | `DeviceOps`、`/api/apps*` |
-| 设备状态 | 型号/系统/架构/分辨率/网络/CPU/内存/存储/电量/运行时长/App 自身占用；**开机自启**与**设备端诊断入口**两个开关都可在此修改（落库到设备记录） | `DevStatus.kt`、`TvState`、`/api/device/diag`、`boot_autostart` |
+| 设备状态 | 型号/系统/架构/分辨率/网络/CPU/内存/存储/电量/运行时长/App 自身占用；**开机自启**与**设备端诊断入口**两个开关都可在此修改（落库到设备记录）；诊断入口默认隐藏，只有在这里显式打开才会下发到设备 | `DevStatus.kt`、`TvState`、`/api/device/diag`、`boot_autostart` |
 | 推送安装 | 上传 APK → 设备确认接收 → 服务端存制品(sha256) → 设备拉取校验 → 安装（可静默）；**安装记录写库并按设备归属**，删设备时一并删除 | `Pushes.kt`、`/api/push/*`、`/dl/{id}`、`pushes` 表 |
 | 制品仓库 | 内容寻址(sha256)；设备凭 Ed25519 签名下载 | `artifact`、`handleDownload` |
 | 安全 | 用户 PBKDF2 + Bearer 会话；设备 Ed25519 入网 + 服务端私钥签名（客户端内置证书公钥验签）；多租户隔离；审计 | `auth`、`pki`、`store.audit` |
@@ -224,7 +224,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
    - **直接入网**（推荐，打包时注入域名 + 服务端证书）：设备生成 Ed25519 密钥，`POST /api/enroll {pubKey,name,model,sdk}`，服务端按公钥登记/复用设备，返回 `deviceId`。**同一公钥视为同一设备**。
    - **一次性入网码**（owner 生成）：`POST /api/enroll-codes → {code}`（8 字符、10 分钟、单用），设备端填入服务端地址 + 入网码完成入网。
 3. **选择设备**：`GET /api/devices` 列出本租户设备；`POST /api/select-device {id}` 选中（不选时服务端自动挑本租户第一台在线设备）。
-4. **实时画面 / 看屏**：进入首页「实时画面」。`实时画面`走屏幕采集（设备需手动授权一次屏幕共享）；`看屏模式`（Android 11+）走无障碍截屏，免授权、约 1fps。页面右侧「设备状态」里可直接改**开机自启**和**设备端诊断入口**两个开关：诊断入口开启时电视上显示「诊断日志」按钮与窗口，关闭则隐藏（日志仍照常记录并上报到服务端，只是用户看不到入口）。
+4. **实时画面 / 看屏**：进入首页「实时画面」。`实时画面`走屏幕采集（设备需手动授权一次屏幕共享）；`看屏模式`（Android 11+）走无障碍截屏，免授权、约 1fps。页面右侧「设备状态」里可直接改**开机自启**和**设备端诊断入口**两个开关。诊断入口默认隐藏：客户端首次安装不显示「诊断日志」按钮/窗口，**入网失败时自动显示**（方便直接导出日志排查），**入网成功后恢复隐藏**；只有在这里显式打开才会一直显示。日志本身始终记录并上报，隐藏的只是电视上的入口。
 5. **控制与功能页**：画面上点按/滑动/长按即穿透触控；右侧导航键、输入、音量、声音来源；顶部导航进入 定位管理 / 安装软件 / 设备管理 / 相机 / 相册 / 短信 / 通话记录 / 通讯录 / 文件管理 / 应用列表。定位管理里填的高德/百度 AK 会存到服务端（`settings` 表），换浏览器或换电脑登录都还在。
 6. **推送安装 APK**：见第 7 节 `/api/push/*` 流程；每次推送的安装记录都写到该设备的 `pushes` 记录里，刷新/重启服务都还在，删设备时一起清掉。
 
@@ -316,7 +316,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
    | 设备→服务端 | `{"t":"rtc","data":{...}}` | WebRTC 信令（answer/ice） |
    | 设备→服务端 | `{"t":"push_status","data":{pushId,status,reason}}` | 安装状态回报 |
    | 服务端→设备 | `{"t":"ping","ts":...}` | 服务端心跳 |
-   | 服务端→设备 | `{"t":"cfg","data":{"diag":true}}` | 配置同步：`diag` 控制电视上诊断入口按钮/窗口的显隐（握手成功后自动下发一次，网页改开关时即时下发） |
+   | 服务端→设备 | `{"t":"cfg","data":{"diag":true}}` | 配置同步：`diag` 控制电视上诊断入口按钮/窗口的显隐。**只有服务端显式设置过**（`devices.diag_set=1`）才在握手后下发，否则保留客户端默认（首次安装隐藏）；网页改开关时即时下发 |
    | 服务端→设备 | `{"t":"cmd","reqId":"...","op":"<op>","args":{...}}` | 下发命令 |
    | 服务端→设备 | `{"t":"artifact","artifactId":"...","pushId":"...","url":"/dl/<id>","sha256":"...","size":...,"name":"x.apk","silent":false}` | 有新制品可拉 |
    | 服务端→设备 | `{"t":"rtc","data":{...}}` | WebRTC 信令（offer/ice 等，来自浏览器） |
@@ -342,7 +342,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 |---|---|
 | `server.crt`（或 `server.cer`）+ `server.key` | **你提供的**服务端证书与私钥；启动时校验配对，缺失/不配对拒绝启动 |
 | `bbcast.db` · `users` | 用户（id/tenant_id/username/pwd_hash/salt/role/created_at） |
-| `bbcast.db` · `devices` | 设备（id/tenant_id/name/model/sdk/pub_key/online/last_seen/revoked/**diag_off**/**auto_start**）；`(tenant_id,pub_key)` 唯一 |
+| `bbcast.db` · `devices` | 设备（id/tenant_id/name/model/sdk/pub_key/online/last_seen/revoked/**diag_off**/**diag_set**/**auto_start**）；`diag_set=0` 表示服务端没设置过、握手不下发 cfg；`(tenant_id,pub_key)` 唯一 |
 | `bbcast.db` · `enroll_codes` | 入网码（code_hash/tenant_id/expires_at/used） |
 | `bbcast.db` · `settings` | 租户级配置（tenant_id/key/value/updated_at），如定位管理的高德/百度 AK |
 | `bbcast.db` · `pushes` | 安装记录（id/tenant_id/**device_id**/artifact_id/name/status/note/silent/created_at + 按租户、按设备两个索引）；删设备时在同一事务里一起删除 |
@@ -410,7 +410,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `Pushes` / `ArtifactPuller` / `MediaUploader` | APK 下载(校验 sha256)/安装(可静默)/状态回报；媒体签名直传服务端 |
 | `StatePublisher` / `TvState` / `DevStatus` / `Checks` | 状态监视与上报 / 设备状态采集 / 自检 |
 | `Update` | 应用自更新（`UPDATE_URL` 指向 latest.json / Releases） |
-| `Tls` / `Auth` / `Perms` / `Privacy` / `Net` / `Diag` / `Lang` / `Ui` | 内置证书公钥验签 / 设备授权 / 权限 / 隐私 / 网络工具 / 诊断（日志最新在上 + 入口显隐）/ 文案 / UI |
+| `Tls` / `Auth` / `Perms` / `Privacy` / `Net` / `Diag` / `Lang` / `Ui` | 内置证书公钥验签 / 设备授权 / 权限 / 隐私 / 网络工具 / 诊断（日志最新在上、入口默认隐藏、入网失败显示）/ 文案 / UI |
 | `Notify` / `KeepAlive` / `BootReceiver` | 通知兼容封装 / 跨版本保活 / 开机自启广播 |
 
 **实时画面链路**：`MediaProjection → VirtualDisplay → MediaCodec(硬编 H.264) → ScreenStreamer.emit → AgentClient（二进制帧）→ 服务端 FanoutBinaryFrame → 浏览器 WebCodecs`。
@@ -467,7 +467,8 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **启动即退出 / 证书错误**：`data` 里必须同时有 `server.crt`（或 `server.cer`）和配对的 `server.key`；服务端只在启动时校验配对，失败会打印具体原因（缺哪个文件、解析失败、还是公私钥不匹配）后退出，没放证书就不会起来。容器里注意 UID 100 要能读私钥。
 - **证书换了之后设备连不上**：客户端内置的是旧证书公钥，验签失败会主动断开。用新证书重新构建 APK 下发即可（指纹看启动日志里的 `证书 SHA-256 指纹` 与客户端诊断里的 `内置服务端公钥指纹` 是否一致）。
 - **docker logs 只有几行 / 想看请求明细**：默认 `LOG_LEVEL=info`，故意不打印每个请求。排查时加 `-e LOG_LEVEL=debug` 重启，会输出访问日志和设备操作细节；平时别长期开 debug，日志量大既占内存也会拖慢服务。
-- **电视上没有「诊断日志」入口**：实时画面 →「设备状态」里的**设备端诊断入口**被关掉了，打开即可（这开关只管按钮/窗口显隐，日志一直有上报，服务端照样能看）。
+- **电视上没有「诊断日志」入口**：现在是默认隐藏——首次安装不显示、入网成功后也隐藏，只有**入网失败时才会自动出现**；需要长期显示就到实时画面 →「设备状态」把**设备端诊断入口**打开（这开关只管按钮/窗口显隐，日志一直有上报，服务端照样能看）。
+- **实时画面一直走 WS、没建立 WebRTC**：设备端同一份 MediaProjection 授权只能创建一路采集，实时画面的 H.264 采集已经占用它，`WebRtcClient` 无法再起一路，会回 `rtc/unavailable` 并说明原因（前端现在会立刻回退并显示原因，不再干等 7 秒超时）。在服务端开 UDP 端口对 P2P 媒体路径没有帮助——媒体是浏览器和设备直连，服务端只转发信令；只有在部署 TURN 并把采集拆成「RTC 独占」模式后 P2P 才有意义。
 - **登录后掉线**：会话在内存，服务重启即失效，重新登录即可。
 - **实时画面黑屏/无画面**：需在设备端「开启屏幕共享」授权一次；浏览器需支持 WebCodecs(H.264)（最新 Chrome/Edge）。`看屏模式`黑屏多为设备侧无障碍截屏受限（`FLAG_SECURE`/模拟器），且需 Android 11+ 无障碍已开。
 - **触控/按键不可用**：设备未开启无障碍服务（看屏模式下同样依赖无障碍做手势）。页面会提示「设备未开启无障碍」。
@@ -489,7 +490,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **证书运维**：证书只能手工放进 `data`，没有自动签发/续期；换证书必须重新打包客户端（内置公钥同步更换）。
 - **APK 元数据/验签**：`apkmeta` 暂为占位（不解析包名/版本、服务端不校验 APK 签名证书），安装把关依赖设备端确认。
 - **命令级签名**：命令级 Ed25519 签名、每租户独立签名密钥尚未启用，当前信任依赖 TLS + 服务端证书验签。
-- **实时画面**：WebRTC 因 MediaProjection 被采集服务占用通常回退 WS 中继；可进一步拆分采集管线实现纯 P2P。
+- **实时画面**：WebRTC 目前是「代码在、但用不上」——同一份 MediaProjection 授权不能同时给 WS 采集和 `ScreenCapturerAndroid`，设备会明确回报 unavailable 并回退 WS 中继。要真正 P2P，需要把采集做成 RTC 独占（单独授权、失败再回 WS）或自绘采集管线，并配 TURN 解决对称 NAT。
 - **日志**：只有 `debug` 会输出每个请求的访问日志，默认 `info`；如需按天切割/外送，目前要交给 docker 日志驱动。
 - **保活**：跨版本机制已实现，但不同 ROM（厂商后台管控）存活率仍需真机验证。
 - 未见失败重试/离线消息队列、多租户管理后台等。
