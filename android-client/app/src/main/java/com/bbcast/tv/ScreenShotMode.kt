@@ -41,7 +41,7 @@ object ScreenShotMode {
     fun start(ctx: Context, client: AgentClient): String {
         val canA11y = Build.VERSION.SDK_INT >= 30 && BbAccessibilityService.instance != null
         val canAdb = !canA11y && Adb.available(ctx)
-        if (canAdb && Adb.status(ctx).auth == Adb.Auth.UNAUTHORIZED) {
+        if (canAdb && Adb.status(ctx).auth != Adb.Auth.AUTHORIZED) {
             throw IllegalStateException(ctx.getString(R.string.adb_need_authorize))
         }
         if (!canA11y && !canAdb) {
@@ -89,7 +89,7 @@ object ScreenShotMode {
             val a11y = BbAccessibilityService.instance
             if (a11y != null) return a11y.screenshot()
             // 无障碍在运行中被系统关掉时，如果 ADB 还可用就无缝换过去，不让看屏直接断掉。
-            if (Adb.available(ctx)) {
+            if (Adb.isAuthorized(ctx) && Adb.available(ctx)) {
                 source = Source.ADB
                 Diag.log("[看屏] 无障碍已断开，切换到 ADB 截屏")
             } else {

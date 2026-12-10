@@ -8,6 +8,8 @@ import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
 import android.view.KeyEvent
+import dadb.AdbAuthException
+import dadb.AdbConnectException
 import dadb.AdbKeyPair
 import dadb.AdbShellPacket
 import dadb.Dadb
@@ -99,10 +101,11 @@ object Adb {
     @Volatile private var lastAuthError: String? = null
     @Volatile private var lastPortOk = false
     @Volatile private var lastPortAt = 0L
+    @Volatile private var portChecked = false
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-    /** 授权结果持久化：重启客户端后仍能显示“已授权”，直到 ADB 命令失败或 USB 调试被关。 */
+    /** 授权结果持久化：只有明确认证成功/失败才改；USB 调试开关变化不清除。 */
     private fun writeAuthorized(ctx: Context, ok: Boolean) {
         lastAuthorized = ok
         prefs(ctx).edit().putBoolean(KEY_AUTHORIZED, ok).apply()
@@ -113,40 +116,69 @@ object Adb {
         return lastAuthorized
     }
 
-    private fun debugEnabled(ctx: Context): Boolean {
-        val on = Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
-        if (!on) {
-            lastAuthorized = false
-            lastAuthError = null
-            prefs(ctx).edit().remove(KEY_AUTHORIZED).apply()
-        }
-        return on
-    }
+    /** 只读系统开关，不在这里清除授权；USB 调试关掉再打开时，原来的密钥通常仍然有效。 */
+    private fun debugEnabled(ctx: Context): Boolean =
+        Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
 
-    /** 5555 是否在监听；5 秒缓存，避免状态面板每 2 秒都做一次 socket 探测。 */
-    private fun portOpen(): Boolean {
+    /**
+     * 一次性探测 5555 是否在监听。只在“授权”“看屏启动”等明确动作时调用。
+     *
+     * 不能放进 status()：状态面板每 2 秒刷新一次，如果每次都在 5555 上新建/关闭 socket，
+     * 部分模拟器和电视盒子的 adbd 会踢掉已有的 Dadb 长连接，随后命令失败又把授权写成 false，
+     * 表现就是“ADB 已开启 → 过几秒又已关闭”的循环。
+     */
+    private fun probePort(): Boolean {
         val now = System.currentTimeMillis()
-        if (now - lastPortAt < PORT_CACHE_MS) return lastPortOk
+        if (portChecked && now - lastPortAt < PORT_CACHE_MS) return lastPortOk
         lastPortAt = now
         lastPortOk = try {
-            Socket().use { it.connect(InetSocketAddress("127.0.0.1", 5555), 300) }
+            Socket().use { it.connect(InetSocketAddress("127.0.0.1", 5555), 800) }
             true
         } catch (_: Exception) {
             false
         }
+        portChecked = true
         return lastPortOk
     }
 
-    /** 只做低成本探测，不连接、不触发“允许 USB 调试”弹窗。 */
-    fun available(ctx: Context): Boolean = debugEnabled(ctx) && portOpen()
+    /** 看屏启动时做一次明确探测；已经连着 Dadb 长连接时不再额外建连，避免打断它。 */
+    fun available(ctx: Context): Boolean = debugEnabled(ctx) && (dadb != null || probePort())
 
-    /** 当前授权状态；未主动连接过时返回 UNKNOWN，不把“没检测”误报成“未授权”。 */
-    fun status(ctx: Context): Status = when {
-        !debugEnabled(ctx) -> Status(Auth.DISABLED, R.string.adb_perm_disabled)
-        !portOpen() -> Status(Auth.PORT_CLOSED, R.string.adb_perm_port_closed)
-        readAuthorized(ctx) -> Status(Auth.AUTHORIZED, R.string.adb_perm_authorized)
-        lastAuthError != null -> Status(Auth.UNAUTHORIZED, R.string.adb_perm_unauthorized)
-        else -> Status(Auth.UNKNOWN, R.string.adb_perm_unknown)
+    /**
+     * 当前授权状态。这里只读缓存，不建 socket、不改 SharedPreferences。
+     * 授权只能由 probe() 或一次真实 ADB 命令的结果明确改变，避免状态查询本身造成抖动。
+     */
+    fun status(ctx: Context): Status {
+        val auth = classify(
+            debug = debugEnabled(ctx),
+            authorized = readAuthorized(ctx),
+            portChecked = portChecked,
+            portOk = lastPortOk,
+            hasAuthError = lastAuthError != null,
+        )
+        val detail = when (auth) {
+            Auth.DISABLED -> R.string.adb_perm_disabled
+            Auth.AUTHORIZED -> R.string.adb_perm_authorized
+            Auth.PORT_CLOSED -> R.string.adb_perm_port_closed
+            Auth.UNAUTHORIZED -> R.string.adb_perm_unauthorized
+            Auth.UNKNOWN -> R.string.adb_perm_unknown
+        }
+        return Status(auth, detail)
+    }
+
+    /** 纯状态判定，便于单测；不碰 Android Context、不做 I/O。 */
+    internal fun classify(
+        debug: Boolean,
+        authorized: Boolean,
+        portChecked: Boolean,
+        portOk: Boolean,
+        hasAuthError: Boolean,
+    ): Auth = when {
+        !debug -> Auth.DISABLED
+        authorized && (!portChecked || portOk) -> Auth.AUTHORIZED
+        portChecked && !portOk -> Auth.PORT_CLOSED
+        hasAuthError -> Auth.UNAUTHORIZED
+        else -> Auth.UNKNOWN
     }
 
     fun isAuthorized(ctx: Context): Boolean = status(ctx).auth == Auth.AUTHORIZED
@@ -156,10 +188,45 @@ object Adb {
     /** 用户主动点“授权 ADB”时调用：连接一次，触发系统授权框；成功后缓存为已授权。 */
     fun authorize(ctx: Context): Status {
         if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
-        lastPortAt = 0 // 用户主动授权时强制重新探测，避免 5 秒缓存挡住刚打开的端口
-        if (!portOpen()) throw KeyFailed(Msg(R.string.remote_adb_port_closed))
+        // 用户主动授权时强制重新探测，避免 5 秒缓存挡住刚打开的端口
+        portChecked = false
+        lastPortAt = 0
+        if (!probePort()) throw KeyFailed(Msg(R.string.remote_adb_port_closed))
         probe(ctx, 15_000) // 网页指令 20 秒超时，留出返回余量
         return status(ctx)
+    }
+
+    /** 认证被明确拒绝才撤销“已授权”；连接超时、socket 断开、命令失败都不能当成撤销。 */
+    private fun noteFailure(ctx: Context, e: Exception) {
+        dadb?.close()
+        dadb = null
+        val message = e.message ?: e.javaClass.simpleName
+        when {
+            e is AdbAuthException -> {
+                writeAuthorized(ctx, false)
+                lastAuthError = message
+                // 认证失败说明端口是通的，只是密钥没被接受
+                portChecked = true
+                lastPortOk = true
+            }
+            e is AdbConnectException && message.contains("Failed to connect") -> {
+                portChecked = true
+                lastPortOk = false
+            }
+            // 命令退出码、shell 流被拒、超时、socket 断开：只断开连接，不碰授权状态
+            else -> Unit
+        }
+    }
+
+    /** 一次真实连接/命令成功，说明端口和密钥都有效；写回状态供后续只读查询。 */
+    private fun noteSuccess(ctx: Context) {
+        if (!readAuthorized(ctx) || lastAuthError != null) {
+            writeAuthorized(ctx, true)
+            lastAuthError = null
+        }
+        portChecked = true
+        lastPortOk = true
+        lastPortAt = System.currentTimeMillis()
     }
 
     /** ADB 是否是当前实际控制通道：选了增强 ADB，或无障碍不可用但 ADB 已授权。 */
@@ -180,12 +247,16 @@ object Adb {
     /** 打开长连接 shell 流用于按住拖拽连续坐标事件（仅由 Mouse 写入固定整数坐标） */
     @Synchronized
     fun openShell(ctx: Context): dadb.AdbShellStream {
-        val d = dadb ?: connect(ctx)
+        val d = dadb ?: try {
+            connect(ctx)
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            throw e
+        }
         return try {
             d.openShell("sh")
         } catch (e: Exception) {
-            d.close()
-            dadb = null
+            noteFailure(ctx, e)
             throw e
         }
     }
@@ -213,15 +284,9 @@ object Adb {
         dadb = null
         try {
             connect(ctx, timeoutMs).supportsFeature("shell_v2")
-            writeAuthorized(ctx, true)
-            lastAuthError = null
-            lastPortOk = true
-            lastPortAt = System.currentTimeMillis()
+            noteSuccess(ctx)
         } catch (e: Exception) {
-            writeAuthorized(ctx, false)
-            lastAuthError = e.message ?: e.javaClass.simpleName
-            dadb?.close()
-            dadb = null
+            noteFailure(ctx, e)
             throw e
         }
     }
@@ -229,16 +294,19 @@ object Adb {
     /** 执行失败时断开，下次重新连接；连接异常原样抛出，由调用方换成原因 */
     @Synchronized
     private fun run(ctx: Context, cmd: String): String {
-        val d = dadb ?: connect(ctx)
+        val d = dadb ?: try {
+            connect(ctx)
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            throw e
+        }
         val r = try {
             d.shell(cmd)
         } catch (e: Exception) {
-            d.close()
-            dadb = null
-            writeAuthorized(ctx, false)
-            lastAuthError = e.message ?: e.javaClass.simpleName
+            noteFailure(ctx, e)
             throw e
         }
+        noteSuccess(ctx)
         if (r.exitCode != 0) throw KeyFailed(Msg(R.string.adb_exit_code, r.exitCode, r.allOutput.trim()))
         return Lang.log(R.string.adb_done)
     }
@@ -264,7 +332,12 @@ object Adb {
 
     /** 执行 `screencap -p` 并从 shell v2 的 StdOut 读原始 PNG；非 0 退出码转成可读错误。 */
     private fun screencapRaw(ctx: Context): ByteArray {
-        val d = dadb ?: connect(ctx)
+        val d = dadb ?: try {
+            connect(ctx)
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            throw e
+        }
         try {
             val sh = d.openShell("screencap -p")
             try {
@@ -279,6 +352,7 @@ object Adb {
                             if (code != 0) {
                                 throw KeyFailed(Msg(R.string.adb_exit_code, code, String(err.toByteArray()).trim()))
                             }
+                            noteSuccess(ctx)
                             return out.toByteArray()
                         }
                     }
@@ -287,8 +361,7 @@ object Adb {
                 sh.close()
             }
         } catch (e: Exception) {
-            d.close()
-            dadb = null
+            noteFailure(ctx, e)
             throw e
         }
     }
