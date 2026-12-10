@@ -140,7 +140,7 @@ object CommandRouter {
                     true to JSONObject()
                 }
                 "camera_photo" -> {
-                    // 拍照与预览共用 Camera1：内部会先停预览并在拍完后释放相机，避免二次预览失败。
+                    // 拍照复用已打开的相机，拍完自动恢复预览，避免模拟器重新申请相机失败。
                     val bytes = withContext(Dispatchers.IO) { CameraStream.takePhoto(ctx) }
                     val name = "camera-" + System.currentTimeMillis() + ".jpg"
                     val meta = withContext(Dispatchers.IO) {

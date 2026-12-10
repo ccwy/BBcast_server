@@ -180,6 +180,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleEnroll(w, r)
 	case path == "/api/media/device":
 		s.handleDeviceMediaUpload(w, r)
+	case path == "/api/media/device/chunk":
+		s.handleDeviceMediaChunk(w, r)
 	case path == "/agent":
 		s.Agent.Serve(w, r)
 	case strings.HasPrefix(path, "/dl/"):

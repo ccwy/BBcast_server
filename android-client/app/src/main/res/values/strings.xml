@@ -125,6 +125,7 @@
     <string name="push_install_failed">Install failed: %1$s</string>
     <string name="push_silent_installing">Silent install in progress…</string>
     <string name="push_silent_failed">Silent install failed: %1$s (requires root or system install permission)</string>
+    <string name="push_silent_fallback">Silent install unavailable (%1$s); falling back to installer dialog</string>
     <string name="push_waiting_install_queue">Queued for install</string>
     <string name="push_waiting_confirm">Waiting for install confirmation</string>
     <string name="push_not_waiting">This entry isn\'t waiting to install</string>

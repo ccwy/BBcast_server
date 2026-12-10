@@ -83,7 +83,12 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 	if err != nil {
 		return Item{}, err
 	}
-	n, err := io.Copy(f, io.LimitReader(r, maxBytes+1))
+	var n int64
+	if maxBytes > 0 {
+		n, err = io.Copy(f, io.LimitReader(r, maxBytes+1))
+	} else {
+		n, err = io.Copy(f, r)
+	}
 	cerr := f.Close()
 	if err != nil {
 		_ = os.Remove(full)

@@ -408,8 +408,13 @@ object Pushes {
             }
             throw IOException("设备未 root 且无系统安装权限")
         } catch (e: Exception) {
-            Diag.log("[推送] 静默安装失败 ${p.name}：${e.message}")
-            fail(p, Msg(R.string.push_silent_failed, e.message ?: "未知错误"))
+            val reason = e.message ?: "未知错误"
+            Diag.log("[推送] 静默安装失败 ${p.name}：$reason，回退弹窗安装")
+            // 静默不可用时不能直接失败结束，回退到系统安装确认页，并把原因展示给用户
+            if (startViewInstall(p)) {
+                p.note = Msg(R.string.push_silent_fallback, reason)
+                report(p, "INSTALLING")
+            }
             commitNext()
         }
     }

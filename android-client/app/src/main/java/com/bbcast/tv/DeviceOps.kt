@@ -245,13 +245,13 @@ object DeviceOps {
         return JSONObject().put("path", root.absolutePath).put("items", arr)
     }
 
-    /** 下载文件：读取指定路径，返回 {name,size,base64}。仅保留给小文件/旧前端兼容，新前端走服务端媒体库。 */
-    fun fileRead(ctx: Context, path: String?, maxBytes: Long = 200L * 1024 * 1024): JSONObject {
+    /** 下载文件：读取指定路径，返回 {name,size,base64}。仅保留给小文件/旧前端兼容，新前端走媒体库分片上传。 */
+    fun fileRead(ctx: Context, path: String?, maxBytes: Long = 0): JSONObject {
         requireAllFiles(ctx)
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
         val f = File(path)
         if (!f.isFile) throw IllegalStateException("文件不存在")
-        if (f.length() > maxBytes) throw IllegalStateException("文件超过 200MB")
+        if (maxBytes > 0 && f.length() > maxBytes) throw IllegalStateException("文件过大")
         val bytes = f.readBytes()
         return JSONObject()
             .put("name", f.name)
@@ -443,7 +443,6 @@ object DeviceOps {
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
         val f = File(path)
         if (!f.isFile) throw IllegalStateException("文件不存在")
-        if (f.length() > 200L * 1024 * 1024) throw IllegalStateException("文件超过 200MB")
         val ext = f.extension.lowercase()
         val kind = when (ext) {
             "mp4", "webm", "mkv", "mov", "3gp", "m4v", "ts" -> "video"

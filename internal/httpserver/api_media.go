@@ -9,14 +9,30 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"bbcast/server/internal/auth"
 )
 
 const (
-	maxDeviceMediaBytes = 200 << 20
+	// 媒体/文件不再限制整体大小；设备按 8MB 分片上传，绕开网关单请求上限
+	maxDeviceMediaBytes = int64(8) << 30
+	mediaChunkBytes     = 8 << 20
 	// 浏览器上传按分片转发（前端每片 2MB），单片上限放宽到 64MB，整体文件大小不再限制
 	maxBrowserChunk = 64 << 20
+)
+
+type mediaUpload struct {
+	deviceID string
+	path     string
+	size     int64
+	updated  time.Time
+}
+
+var (
+	mediaChunkMu sync.Mutex
+	mediaChunks  = map[string]*mediaUpload{}
 )
 
 var mediaContentTypes = map[string]string{
@@ -165,6 +181,139 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 	}
 	defer f.Close()
 	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), f, maxDeviceMediaBytes)
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": item.ID, "name": item.Name, "kind": item.Kind, "size": item.Size,
+		"url": "/api/media/file/" + item.ID,
+	})
+}
+
+// handleDeviceMediaChunk 设备分片上传媒体（避免网关对单请求体积的限制）：每片 8MB，按片签名。
+// upload 为设备生成的唯一 ID；append=1 续写，finish=1 表示最后一片并落库。
+func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	deviceID := r.Header.Get("X-BB-Device")
+	sigB64 := r.Header.Get("X-BB-Sig")
+	if deviceID == "" || sigB64 == "" {
+		writeErr(w, http.StatusUnauthorized, "device auth required")
+		return
+	}
+	dev, ok := s.St.DeviceByID(deviceID)
+	if !ok || dev.Revoked {
+		writeErr(w, http.StatusUnauthorized, "unknown device")
+		return
+	}
+	pub, err := base64.StdEncoding.DecodeString(dev.PubKeyB64)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		writeErr(w, http.StatusUnauthorized, "bad key")
+		return
+	}
+	q := r.URL.Query()
+	uploadID := strings.TrimSpace(q.Get("upload"))
+	if uploadID == "" || len(uploadID) > 80 || strings.ContainsAny(uploadID, "/\\") {
+		writeErr(w, http.StatusBadRequest, "bad upload id")
+		return
+	}
+	appendMode := q.Get("append") == "1"
+	finish := q.Get("finish") == "1"
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, mediaChunkBytes+1))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "read body failed")
+		return
+	}
+	if len(body) > mediaChunkBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "分片过大")
+		return
+	}
+	digest := sha256.Sum256(body)
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), digest[:], sig) {
+		writeErr(w, http.StatusForbidden, "bad signature")
+		return
+	}
+
+	now := time.Now()
+	mediaChunkMu.Lock()
+	// 清理超过 30 分钟未完成的临时分片
+	for id, up := range mediaChunks {
+		if now.Sub(up.updated) > 30*time.Minute {
+			_ = os.Remove(up.path)
+			delete(mediaChunks, id)
+		}
+	}
+	up := mediaChunks[uploadID]
+	if !appendMode || up == nil {
+		f, err := os.CreateTemp("", "bbcast-media-*")
+		if err != nil {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusInternalServerError, "temp file failed")
+			return
+		}
+		_ = f.Close()
+		up = &mediaUpload{deviceID: deviceID, path: f.Name()}
+		mediaChunks[uploadID] = up
+	}
+	if up.deviceID != deviceID {
+		mediaChunkMu.Unlock()
+		writeErr(w, http.StatusForbidden, "device mismatch")
+		return
+	}
+	path := up.path
+	if len(body) > 0 {
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusInternalServerError, "open temp failed")
+			return
+		}
+		_, werr := f.Write(body)
+		_ = f.Close()
+		if werr != nil {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusInternalServerError, "write failed")
+			return
+		}
+	}
+	up.size += int64(len(body))
+	up.updated = now
+	total := up.size
+	mediaChunkMu.Unlock()
+
+	if !finish {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "received": total})
+		return
+	}
+
+	mediaChunkMu.Lock()
+	delete(mediaChunks, uploadID)
+	mediaChunkMu.Unlock()
+	defer os.Remove(path)
+
+	name := strings.TrimSpace(q.Get("name"))
+	if len([]rune(name)) > 200 {
+		name = string([]rune(name)[:200])
+	}
+	source := q.Get("source")
+	switch source {
+	case "gallery", "files":
+	default:
+		source = "camera"
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "open temp failed")
+		return
+	}
+	defer f.Close()
+	// maxBytes 传 0 表示不限制大小
+	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), f, 0)
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return

@@ -70,7 +70,8 @@ object CameraStream {
         var lastError = "未知错误"
         for (attempt in 1..2) {
             val cam = try {
-                openCamera()
+                // 复用已经打开的相机（模拟器每次重新 Camera.open 都可能卡住/拿不到帧）
+                camera ?: openCamera().also { camera = it }
             } catch (e: Exception) {
                 lastError = describe(e)
                 Diag.log("[相机] 第 $attempt 次打开相机失败：$lastError")
@@ -164,7 +165,7 @@ object CameraStream {
                     throw IllegalStateException("相机已打开但 8 秒内没有有效画面（格式 ${fmtName(fmt)} ${w}x${h}）")
                 }
                 camera = cam
-                previewTexture = tex
+                if (tex != null) previewTexture = tex
                 client = c
                 streaming = true
                 targetFps = wantedFps
@@ -176,6 +177,7 @@ object CameraStream {
                 try { cam.setPreviewCallbackWithBuffer(null) } catch (_: Exception) {}
                 try { cam.stopPreview() } catch (_: Exception) {}
                 try { cam.release() } catch (_: Exception) {}
+                if (camera === cam) camera = null
                 try { tex?.release() } catch (_: Exception) {}
                 if (attempt < 2) SystemClock.sleep(800)
             }
@@ -244,43 +246,59 @@ object CameraStream {
         previewTexture = null
     }
 
-    /** 开始录像：先停预览（相机独占），录到 cache 目录。 */
+    /** 开始录像：复用已打开的相机，按分辨率/有无音频逐级回退（模拟器往往只支持低分辨率）。 */
     @Synchronized
     fun startRecording(ctx: Context): Boolean {
         if (recorder != null) return true
-        stopPreview()
         ensureCameraAllowed(ctx)
-        val cam = openCamera()
-        var stage = "读取录像配置"
-        try {
-            val profile = pickProfile()
-            val file = File(ctx.cacheDir, "bbcast-" + System.currentTimeMillis() + ".mp4")
-            var useAudio = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            var rec = newRecorder(ctx)
-            stage = "配置录像器"
-            try {
-                setupRecorder(rec, cam, profile, file, useAudio)
-            } catch (e: Exception) {
-                // 部分电视盒子没有麦克风：带音频 prepare 失败时回退为纯视频录制
-                try { rec.reset() } catch (_: Exception) {}
-                try { rec.release() } catch (_: Exception) {}
-                if (!useAudio) throw e
-                useAudio = false
-                stage = "配置纯视频录像"
-                rec = newRecorder(ctx)
-                setupRecorder(rec, cam, profile, file, false)
-            }
-            recorder = rec
-            recordCamera = cam
-            recordFile = file
-            Diag.log("[相机] 开始录像 ${profile.videoFrameWidth}x${profile.videoFrameHeight} -> ${file.name}")
-            return true
-        } catch (e: Exception) {
-            Diag.log("[相机] 开始录像失败（${stage}）：${describe(e)}")
-            try { cam.lock() } catch (_: Exception) {}
-            try { cam.release() } catch (_: Exception) {}
-            throw IllegalStateException("开始录像失败（${stage}）：${describe(e)}")
+        val profileList = try { profiles() } catch (e: Exception) {
+            throw IllegalStateException("开始录像失败：${describe(e)}")
         }
+        var lastError: Exception? = null
+        var lastStage = "读取录像配置"
+        val hasMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        for (profile in profileList) {
+            val audioOptions = if (hasMic) listOf(true, false) else listOf(false)
+            for (useAudio in audioOptions) {
+                val cam = try {
+                    camera ?: openCamera().also { camera = it }
+                } catch (e: Exception) {
+                    lastError = e
+                    continue
+                }
+                var rec: MediaRecorder? = null
+                var stage = "配置录像器"
+                try {
+                    streaming = false
+                    try { cam.setPreviewCallbackWithBuffer(null) } catch (_: Exception) {}
+                    try { cam.stopPreview() } catch (_: Exception) {}
+                    try {
+                        val p = cam.parameters
+                        p.setPreviewSize(profile.videoFrameWidth, profile.videoFrameHeight)
+                        cam.parameters = p
+                    } catch (_: Exception) {}
+                    val file = File(ctx.cacheDir, "bbcast-" + System.currentTimeMillis() + ".mp4")
+                    rec = newRecorder(ctx)
+                    stage = if (useAudio) "配置录像器" else "配置纯视频录像"
+                    setupRecorder(rec, cam, profile, file, useAudio)
+                    recorder = rec
+                    recordCamera = cam
+                    recordFile = file
+                    Diag.log("[相机] 开始录像 ${profile.videoFrameWidth}x${profile.videoFrameHeight} audio=$useAudio -> ${file.name}")
+                    return true
+                } catch (e: Exception) {
+                    lastError = e
+                    lastStage = stage
+                    Diag.log("[相机] 录像尝试 ${profile.videoFrameWidth}x${profile.videoFrameHeight} audio=$useAudio 失败（$stage）：${describe(e)}")
+                    try { rec?.reset() } catch (_: Exception) {}
+                    try { rec?.release() } catch (_: Exception) {}
+                    try { cam.lock() } catch (_: Exception) {}
+                    try { cam.release() } catch (_: Exception) {}
+                    if (camera === cam) camera = null
+                }
+            }
+        }
+        throw IllegalStateException("开始录像失败（$lastStage）：${describe(lastError ?: Exception())}")
     }
 
     @Suppress("DEPRECATION")
@@ -323,6 +341,7 @@ object CameraStream {
         if (cam != null) {
             try { cam.lock() } catch (_: Exception) {}
             try { cam.release() } catch (_: Exception) {}
+            if (camera === cam) camera = null
         }
         if (file == null || !file.isFile || file.length() <= 0) {
             throw IllegalStateException("录像失败：没有生成视频文件")
@@ -343,17 +362,20 @@ object CameraStream {
     fun isRecording(): Boolean = recorder != null
 
     /**
-     * 拍照（Camera1）：与预览/录像共用同一套相机开关。拍照前先释放预览，拍完立即释放，
-     * 避免 Camera1 预览与 Camera2 拍照互相抢相机导致“只能成功一次”和照片上传失败。
+     * 拍照（Camera1）：优先复用已打开的相机，拍完不销毁实例并自动恢复预览。
+     * 模拟器每次重新 Camera.open 都会重新走一遍系统授权/初始化，很容易出现“拍照后预览一直失败”。
      */
     @Synchronized
     fun takePhoto(ctx: Context): ByteArray {
         if (recorder != null) throw IllegalStateException("正在录像，请先停止录像")
         ensureCameraAllowed(ctx)
-        stopPreview()
-        val cam = openCamera()
+        val wasStreaming = streaming
+        val cam = camera ?: openCamera().also { camera = it }
         var tex: SurfaceTexture? = null
         try {
+            streaming = false
+            try { cam.setPreviewCallbackWithBuffer(null) } catch (_: Exception) {}
+            try { cam.stopPreview() } catch (_: Exception) {}
             val params = cam.parameters
             val size = pickPreviewSize(params)
             params.setPreviewFormat(ImageFormat.NV21)
@@ -374,18 +396,30 @@ object CameraStream {
                 out[0] = data
                 latch.countDown()
             })
-            if (!latch.await(15, TimeUnit.SECONDS)) throw IllegalStateException("拍照超时")
+            if (!latch.await(20, TimeUnit.SECONDS)) throw IllegalStateException("拍照超时")
             val data = out[0] ?: throw IllegalStateException("拍照失败：未返回图像")
             Diag.log("[相机] 拍照完成 ${data.size / 1024}KB")
+            try { cam.stopPreview() } catch (_: Exception) {}
+            // 保留相机与预览纹理，下一次预览直接复用
+            previewTexture = tex
+            if (wasStreaming && client != null) {
+                try {
+                    startPreview(ctx, client!!, targetFps)
+                    Diag.log("[相机] 拍照后已恢复预览")
+                } catch (e: Exception) {
+                    Diag.log("[相机] 拍照后恢复预览失败：${describe(e)}")
+                }
+            }
             return data
         } catch (e: Exception) {
             Diag.log("[相机] 拍照失败：${describe(e)}")
-            throw IllegalStateException("拍照失败：${describe(e)}")
-        } finally {
+            // 拍照失败可能已破坏相机状态，释放后让下一次预览重新打开
             try { cam.stopPreview() } catch (_: Exception) {}
             try { cam.release() } catch (_: Exception) {}
+            if (camera === cam) camera = null
             try { tex?.release() } catch (_: Exception) {}
-            Diag.log("[相机] 拍照完成，相机已释放")
+            previewTexture = null
+            throw IllegalStateException("拍照失败：${describe(e)}")
         }
     }
 
@@ -394,7 +428,7 @@ object CameraStream {
         val n = Camera.getNumberOfCameras()
         if (n <= 0) throw IllegalStateException("设备没有可用相机")
         var last: Exception? = null
-        for (attempt in 1..4) {
+        for (attempt in 1..6) {
             for (id in cameraIds(n)) {
                 try {
                     val c = Camera.open(id)
@@ -404,9 +438,9 @@ object CameraStream {
                     last = e
                 }
             }
-            if (attempt < 4) SystemClock.sleep(400)
+            if (attempt < 6) SystemClock.sleep(600)
         }
-        throw IllegalStateException("打开相机失败：${describe(last ?: Exception())}（已重试 4 次）")
+        throw IllegalStateException("打开相机失败：${describe(last ?: Exception())}（已重试 6 次）")
     }
 
     /** 后置相机优先，其余相机随后。 */
@@ -432,19 +466,33 @@ object CameraStream {
     private fun newRecorder(ctx: Context): MediaRecorder =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(ctx) else MediaRecorder()
 
-    private fun pickProfile(): CamcorderProfile {
+    /** 录像配置候选：模拟器优先低分辨率（高分辨率 prepare 常失败），真机优先 480P/720P。 */
+    private fun profiles(): List<CamcorderProfile> {
         val id = cameraId.coerceAtLeast(0)
-        for (q in intArrayOf(CamcorderProfile.QUALITY_480P, CamcorderProfile.QUALITY_720P, CamcorderProfile.QUALITY_HIGH)) {
+        val out = mutableListOf<CamcorderProfile>()
+        for (q in intArrayOf(
+            CamcorderProfile.QUALITY_480P, CamcorderProfile.QUALITY_720P, CamcorderProfile.QUALITY_HIGH,
+            CamcorderProfile.QUALITY_LOW, CamcorderProfile.QUALITY_QCIF,
+        )) {
             try {
-                if (CamcorderProfile.hasProfile(id, q)) return CamcorderProfile.get(id, q)
+                if (CamcorderProfile.hasProfile(id, q)) out += CamcorderProfile.get(id, q)
             } catch (_: Exception) {
             }
             try {
-                if (CamcorderProfile.hasProfile(q)) return CamcorderProfile.get(q)
+                if (CamcorderProfile.hasProfile(q)) out += CamcorderProfile.get(q)
             } catch (_: Exception) {
             }
         }
-        throw IllegalStateException("设备不支持录像配置")
+        if (out.isEmpty()) throw IllegalStateException("设备不支持录像配置")
+        return if (isEmulator()) out.sortedBy { it.videoFrameWidth * it.videoFrameHeight } else out
+    }
+
+    private fun isEmulator(): Boolean {
+        val f = Build.FINGERPRINT.lowercase()
+        val m = Build.MODEL.lowercase()
+        val p = Build.PRODUCT.lowercase()
+        return f.contains("generic") || f.contains("emulator") || m.contains("emulator") ||
+            m.contains("sdk_gphone") || p.contains("sdk") || p.contains("emulator")
     }
 
     /** 选最接近 640x480 的预览尺寸，控制回传带宽与 JPEG 编码 CPU。 */

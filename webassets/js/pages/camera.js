@@ -137,12 +137,7 @@ async function shoot() {
   msg(t('camera_capturing'));
   try {
     const d = await postData('/api/camera/photo', {});
-    // 设备拍照会先停预览，这里同步状态
-    if (state.preview) {
-      state.preview = false;
-      $('#camPreview').classList.add('d-none');
-      updateButtons();
-    }
+    // 设备拍照后会保留相机并自动恢复预览，这里保持预览状态即可
     msg(t('camera_ok'));
     if (d && d.id) await loadMedia();
   } catch (e) {

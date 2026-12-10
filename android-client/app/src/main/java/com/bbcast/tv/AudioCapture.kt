@@ -53,11 +53,24 @@ object AudioCapture {
             .build()
         val record: AudioRecord? = try {
             if (src == "internal") {
-                val cfg = AudioPlaybackCaptureConfiguration.Builder(mp!!)
-                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                    .build()
+                val builder = AudioPlaybackCaptureConfiguration.Builder(mp!!)
+                // 尽可能覆盖媒体/游戏/系统提示音；漏掉某类会出现“采集成功但一直静音”
+                val usages = intArrayOf(
+                    AudioAttributes.USAGE_MEDIA, AudioAttributes.USAGE_GAME, AudioAttributes.USAGE_UNKNOWN,
+                    AudioAttributes.USAGE_ALARM, AudioAttributes.USAGE_NOTIFICATION,
+                    AudioAttributes.USAGE_NOTIFICATION_RINGTONE, AudioAttributes.USAGE_NOTIFICATION_EVENT,
+                    AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_REQUEST,
+                    AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT,
+                    AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_DELAYED,
+                    AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
+                    AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
+                    AudioAttributes.USAGE_ASSISTANCE_SONIFICATION,
+                    AudioAttributes.USAGE_ASSISTANT,
+                )
+                for (u in usages) {
+                    try { builder.addMatchingUsage(u) } catch (_: Exception) {}
+                }
+                val cfg = builder.build()
                 AudioRecord.Builder()
                     .setAudioFormat(fmt)
                     .setBufferSizeInBytes(buf)
@@ -93,6 +106,8 @@ object AudioCapture {
         worker = thread(name = "bbcast-audio") {
             val chunk = ByteArray(readChunk)
             var lastLog = System.currentTimeMillis()
+            val startedAt = lastLog
+            var silentLogged = false
             var accSq = 0L
             var accN = 0L
             var accFrames = 0L
@@ -116,6 +131,10 @@ object AudioCapture {
                     if (now - lastLog >= 1000) {
                         lastRms = if (accN > 0) Math.sqrt(accSq.toDouble() / accN) / 32768.0 else 0.0
                         Diag.log("AudioCapture[$source] rms=" + "%.4f".format(lastRms) + " +frames=" + accFrames + " total=" + frames)
+                        if (src == "internal" && !silentLogged && frames > 0 && now - startedAt > 3000 && lastRms == 0.0) {
+                            silentLogged = true
+                            Diag.log("AudioCapture[internal] 连续静音：请确认系统正在播放声音，且该应用允许被录制（部分系统/模拟器不支持内录）")
+                        }
                         lastLog = now; accSq = 0L; accN = 0L; accFrames = 0
                     }
                 } else if (n < 0) {
