@@ -39,7 +39,7 @@
     <string name="need_a11y_confirm">Needs accessibility (receive prompt)</string>
     <string name="need_a11y_back_home">Back and Home require accessibility</string>
     <string name="need_a11y">Requires accessibility</string>
-    <string name="need_android11">Requires Android 11+</string>
+    <string name="need_android11">Requires Android 11+, or enable ADB debugging</string>
     <string name="chk_needs_a11y">Needs accessibility</string>
     <string name="chk_a11y">Accessibility</string>
     <string name="chk_a11y_ok">Prompts, Back, shots</string>
@@ -63,8 +63,9 @@
     <string name="chk_sony_only">Sony only</string>
     <string name="chk_adb_on_unused">Debugging on · Unused</string>
     <string name="chk_adb_off">Debugging off</string>
+    <string name="chk_shot_adb">ADB screenshot</string>
     <string name="chk_shot">Screenshot</string>
-    <string name="chk_needs_a11">Requires Android 11</string>
+    <string name="chk_needs_a11">Requires Android 11 or ADB</string>
     <string name="chk_bg_confirm">Background confirm</string>
     <string name="chk_last_crash">Last crash</string>
     <string name="chk_crash_note">%1$s · Logged to diagnostics</string>

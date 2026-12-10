@@ -1,7 +1,7 @@
 // 实时画面页：WebSocket 消息路由 + 画面开关/帧率 + 各功能模块装配
 import { $ } from '../core/dom.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
-import { currentDeviceId, onDeviceChange, renderStatus, devState } from '../core/devices.js';
+import { currentDeviceId, onDeviceChange, renderStatus } from '../core/devices.js';
 import { api } from '../core/auth.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
@@ -63,15 +63,11 @@ function updateLiveToggle(on) {
   b.classList.toggle('btn-primary', !on);
 }
 
-// ---------- 看屏模式（无障碍截屏，Android 11+，免屏幕共享授权）----------
-function deviceSdkNow() {
-  const cur = devState.list.find(d => d.id === devState.currentId);
-  return cur ? (cur.sdk || 0) : 0;
-}
+// ---------- 看屏模式（Android 11+ 无障碍截屏；低版本/无障碍不可用时走 ADB）----------
 function renderShotToggle() {
   const el = $('#liveShotToggle');
   if (!el) return;
-  el.classList.toggle('d-none', deviceSdkNow() < 30); // 仅 Android 11+ 显示
+  el.classList.remove('d-none'); // 低版本也可能通过 ADB 截屏，启动失败会给出具体原因
   el.textContent = state.shotMode ? t('live_shot_stop') : t('live_shot_start');
   el.classList.toggle('btn-success', state.shotMode);
   el.classList.toggle('btn-outline-secondary', !state.shotMode);

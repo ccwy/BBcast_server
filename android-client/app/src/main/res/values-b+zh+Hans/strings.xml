@@ -39,7 +39,7 @@
     <string name="need_a11y_confirm">需开启无障碍（接收确认）</string>
     <string name="need_a11y_back_home">返回、主页需开启无障碍</string>
     <string name="need_a11y">需开启无障碍</string>
-    <string name="need_android11">需 Android 11 以上</string>
+    <string name="need_android11">需 Android 11 以上，或开启 ADB 调试</string>
     <string name="chk_needs_a11y">需无障碍</string>
     <string name="chk_a11y">无障碍</string>
     <string name="chk_a11y_ok">确认弹窗、返回、截屏</string>
@@ -63,8 +63,9 @@
     <string name="chk_sony_only">仅限索尼</string>
     <string name="chk_adb_on_unused">已开调试 · 未使用</string>
     <string name="chk_adb_off">未开调试</string>
+    <string name="chk_shot_adb">ADB 截屏</string>
     <string name="chk_shot">截屏</string>
-    <string name="chk_needs_a11">需 Android 11</string>
+    <string name="chk_needs_a11">需 Android 11 或 ADB</string>
     <string name="chk_bg_confirm">后台确认</string>
     <string name="chk_last_crash">上次崩溃</string>
     <string name="chk_crash_note">%1$s · 已记入诊断</string>

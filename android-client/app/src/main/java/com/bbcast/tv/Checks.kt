@@ -80,9 +80,13 @@ object Checks {
             },
             if (f.accessibilityOn) null else (a11yCrashedNote ?: s(R.string.need_a11y_back_home)) to f.accessibilityFix,
         )
+        val adbShot = Adb.available(ctx)
         val shot = when {
-            Build.VERSION.SDK_INT < 30 -> listOf(s(R.string.need_android11) to null)
+            // Android 10 及以下没有无障碍截屏 API，但 ADB 可用时仍能看屏
+            Build.VERSION.SDK_INT < 30 && adbShot -> emptyList()
+            Build.VERSION.SDK_INT < 30 -> listOf(s(R.string.need_android11) to f.remoteFix)
             f.accessibilityOn -> emptyList()
+            adbShot -> emptyList()
             else -> listOf((a11yCrashedNote ?: s(R.string.need_a11y)) to f.accessibilityFix)
         }
         return listOf(
@@ -122,6 +126,7 @@ object Checks {
         )
 
         val adbOn = Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
+        val adbShot = Adb.available(ctx)
         // 增强模式正在用的通道显示连接状态；没在用的只作说明
         fun enhanced(name: String, mode: Remote.Mode, idle: Item): Item {
             val error = Remote.error
@@ -153,7 +158,13 @@ object Checks {
         val crash = Diag.lastCrash()
         val crashRecent = crash.isNotEmpty() && System.currentTimeMillis() - Diag.lastCrashTime() < 3 * 86_400_000L
         val others = listOfNotNull(
-            if (Build.VERSION.SDK_INT < 30) Item(s(R.string.chk_shot), State.BAD, s(R.string.chk_needs_a11)) else needsAccessibility(R.string.chk_shot),
+            when {
+                Build.VERSION.SDK_INT < 30 && adbShot -> Item(s(R.string.chk_shot), State.OK, s(R.string.chk_shot_adb))
+                Build.VERSION.SDK_INT < 30 -> Item(s(R.string.chk_shot), State.BAD, s(R.string.chk_needs_a11))
+                accessibilityOn -> Item(s(R.string.chk_shot), State.OK)
+                adbShot -> Item(s(R.string.chk_shot), State.OK, s(R.string.chk_shot_adb))
+                else -> Item(s(R.string.chk_shot), State.BAD, s(R.string.chk_needs_a11y), accessibilityFix)
+            },
             needsAccessibility(R.string.chk_bg_confirm),
             if (crashRecent) Item(s(R.string.chk_last_crash), State.INFO,
                 ctx.getString(R.string.chk_crash_note, crash.lineSequence().first().substringBefore(" 线程"))) else null,

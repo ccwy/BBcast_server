@@ -25,8 +25,17 @@ object CommandRouter {
                 "screen_start" -> {
                     val fps = args.optInt("fps", 24).coerceIn(5, 60)
                     ScreenShotMode.stop() // 视频模式与看屏(截屏)模式互斥
-                    ScreenStreamer.start(ctx, client, fps)
-                    true to JSONObject().put("fps", fps)
+                    try {
+                        ScreenStreamer.start(ctx, client, fps)
+                        true to JSONObject().put("fps", fps)
+                    } catch (e: Exception) {
+                        // MediaProjection 不可用（低版本/授权被拒/编码管线失败）时，
+                        // 只要无障碍或 ADB 截屏可用，就自动退到低频 JPEG 看屏，而不是整页报错。
+                        try { ScreenStreamer.stop() } catch (_: Exception) {}
+                        val backend = ScreenShotMode.start(ctx, client)
+                        Diag.log("[看屏] 实时画面不可用，已自动回退截屏：$backend（${e.message}）")
+                        true to JSONObject().put("mode", "shot").put("backend", backend)
+                    }
                 }
                 "screen_stop" -> {
                     ScreenStreamer.stop()
@@ -45,7 +54,7 @@ object CommandRouter {
                     true to JSONObject()
                 }
                 "screen_shot_start" -> {
-                    // 看屏模式（无障碍截屏轮询，免屏幕共享授权，Android 11+）
+                    // 看屏模式（Android 11+ 无障碍截屏；低版本/无障碍不可用走 ADB 截屏，免屏幕共享授权）
                     ScreenStreamer.stop()
                     val st = ScreenShotMode.start(ctx, client)
                     true to JSONObject().put("mode", "shot").put("status", st)

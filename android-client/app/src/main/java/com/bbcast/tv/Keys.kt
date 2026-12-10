@@ -13,6 +13,8 @@ import dadb.AdbKeyPair
 import dadb.Dadb
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
 
 /** 按键白名单：网页只能发这些按键，任何通道都不接受任意命令。label 用于电视顶部浮标 */
 enum class Key(val code: Int, val ircc: String?, val label: Int) {
@@ -77,6 +79,17 @@ object Keys {
 /** 通道 C：本机 ADB（127.0.0.1:5555），只执行固定命令：input keyevent / tap / swipe / motionevent、恢复无障碍 */
 object Adb {
     private var dadb: Dadb? = null
+
+    /** ADB 调试已开且本机 5555 端口在监听；只做轻量探测，不触发授权弹窗。 */
+    fun available(ctx: Context): Boolean {
+        if (Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) != 1) return false
+        return try {
+            Socket().use { it.connect(InetSocketAddress("127.0.0.1", 5555), 500) }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     /** Android 13+ 支持 cmd input 直调系统服务；Android 9–12 上 cmd input 无实现且静默返回退出码 0，必须调 input */
     private val cmdInput get() = Build.VERSION.SDK_INT >= 33
@@ -147,9 +160,9 @@ object Adb {
     }
 
     /**
-     * ADB 截图（Android 9 及以下回退方案）：
+     * ADB 截图（Android 10 及以下、或无障碍不可用时的回退方案）：
      * 1. screencap 写 PNG 到 /data/local/tmp/
-     * 2. base64 编码后通过 shell 输出读回（避免需要存储权限）
+     * 2. 优先 base64 读回；Android 6 的 toybox 没有 base64，退回 od 十六进制读回
      * 3. 解码为 Bitmap 再压缩成 JPEG，与无障碍截图接口返回格式一致
      * 需要 ADB 已连接（127.0.0.1:5555），即设备已开启 USB 调试并授权。
      */
@@ -157,13 +170,16 @@ object Adb {
     fun screenshot(ctx: Context): ByteArray {
         val tmpPath = "/data/local/tmp/bbcast_screen.png"
         run(ctx, "screencap -p $tmpPath")
-        val base64Str = try {
-            shellOutput(ctx, "base64 $tmpPath")
+        val pngBytes = try {
+            val b64 = runCatching { shellOutput(ctx, "base64 $tmpPath") }.getOrNull()
+            val decoded = b64?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull() }
+            if (decoded != null && decoded.isNotEmpty()) decoded
+            else hexToBytes(shellOutput(ctx, "od -An -v -tx1 $tmpPath"))
         } finally {
             try { run(ctx, "rm -f $tmpPath") } catch (_: Exception) {}
         }
-        if (base64Str.isBlank()) throw IllegalStateException("截图数据为空")
-        val pngBytes = Base64.decode(base64Str, Base64.DEFAULT)
+        if (pngBytes.isEmpty()) throw IllegalStateException("截图数据为空")
         val bmp = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
             ?: throw IllegalStateException("无法解码截图 PNG")
         return try {
@@ -171,6 +187,19 @@ object Adb {
         } finally {
             bmp.recycle()
         }
+    }
+
+    /** od -An -v -tx1 输出转字节；忽略空白/换行，两个十六进制字符一字节。 */
+    private fun hexToBytes(text: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        var hi = -1
+        for (ch in text) {
+            val v = Character.digit(ch, 16)
+            if (v < 0) continue
+            if (hi < 0) hi = v else { out.write((hi shl 4) or v); hi = -1 }
+        }
+        if (hi >= 0) throw IllegalStateException("截图十六进制数据不完整")
+        return out.toByteArray()
     }
 
     /** 执行 shell 命令并返回全部输出（run() 只返回日志，这里需要拿到 stdout） */

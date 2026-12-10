@@ -11,48 +11,84 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
 /**
- * 「看屏模式」：Android 11+ 用无障碍 takeScreenshot 轮询出图（约 1 帧/秒），
- * 无需每次屏幕共享(MediaProjection)手动授权，设备重启后只要无障碍仍开启即可免授权看屏。
- * 默认关闭，由控制端手动开启。帧经 AgentClient.sendScreenFrame(JPEG) 下发，
- * 网页用 <img> 渲染（与 H.264 视频路径互斥）。
+ * 「看屏模式」：低频 JPEG 截屏轮询，和 H.264 实时画面互斥。
+ *
+ * 采集源按现场能力自动选择：
+ *  - Android 11+ 且无障碍已开：用无障碍 takeScreenshot（约 1 帧/秒，免屏幕共享授权）；
+ *  - Android 10 及以下，或无障碍不可用但 ADB 可用：用本机 ADB `screencap` 截图，
+ *    再 base64 读回、压成 JPEG 上传。ADB 只要求开发者选项里的 USB 调试已开，
+ *    并且 127.0.0.1:5555 可连接；不依赖 MediaProjection，也不依赖无障碍。
+ *
+ * 帧经 AgentClient.sendScreenFrame(JPEG) 下发，网页用 <img> 渲染。
  */
 object ScreenShotMode {
-    private const val INTERVAL_MS = 1200L      // 系统限制两次截屏至少约 1 秒，这里取 1.2s
+    private const val INTERVAL_MS = 1200L      // 系统限制两次无障碍截屏至少约 1 秒，这里取 1.2s
     private const val MAX_SIDE = 1280          // 下采样长边，控制带宽
+
+    private enum class Source { A11Y, ADB }
 
     private var job: Job? = null
     @Volatile private var running = false
+    @Volatile private var source = Source.A11Y
 
     fun isRunning(): Boolean = running
 
-    /** 返回 "ok" 或抛出可读异常（SDK<30 / 无障碍未开）。 */
+    /** 返回实际采集源（"a11y" / "adb"），或抛出可读异常。 */
     fun start(ctx: Context, client: AgentClient): String {
-        if (Build.VERSION.SDK_INT < 30) throw IllegalStateException("看屏模式需要 Android 11+（系统没有无障碍截屏接口）")
-        if (BbAccessibilityService.instance == null) throw IllegalStateException("看屏模式需要先开启无障碍服务")
+        val canA11y = Build.VERSION.SDK_INT >= 30 && BbAccessibilityService.instance != null
+        val canAdb = !canA11y && Adb.available(ctx)
+        if (!canA11y && !canAdb) {
+            throw IllegalStateException(
+                if (Build.VERSION.SDK_INT < 30)
+                    "看屏模式需要 ADB 调试：请在开发者选项开启 USB 调试，并确认 127.0.0.1:5555 可连接"
+                else
+                    "看屏模式需要先开启无障碍服务，或开启 ADB 调试（127.0.0.1:5555）"
+            )
+        }
         stop()
+        source = if (canA11y) Source.A11Y else Source.ADB
         running = true
         job = CoroutineScope(Dispatchers.Default).launch {
-            Diag.log("[看屏] 已开启（无障碍截屏，约 1fps）")
+            Diag.log("[看屏] 已开启（${if (source == Source.ADB) "ADB 截屏" else "无障碍截屏"}，约 1fps）")
+            var errors = 0
             while (isActive && running) {
                 val t0 = System.currentTimeMillis()
                 try {
-                    val a11y = BbAccessibilityService.instance
-                    if (a11y == null) { Diag.log("[看屏] 无障碍已断开，退出"); break }
-                    val jpg = a11y.screenshot()
+                    val jpg = capture(ctx)
+                    errors = 0
                     val small = downscale(jpg, MAX_SIDE)
                     client.sendScreenFrame(Base64.encodeToString(small, Base64.NO_WRAP))
                 } catch (e: Exception) {
-                    Diag.log("[看屏] 截屏失败：${e.javaClass.simpleName}: ${e.message}")
+                    errors++
+                    if (errors == 1 || errors % 10 == 0) {
+                        Diag.log("[看屏] 截屏失败（${if (source == Source.ADB) "ADB" else "无障碍"}）：${e.javaClass.simpleName}: ${e.message}")
+                    }
                 }
                 val dt = System.currentTimeMillis() - t0
                 delay((INTERVAL_MS - dt).coerceAtLeast(200L))
             }
             Diag.log("[看屏] 循环退出")
         }
-        return "ok"
+        return if (source == Source.ADB) "adb" else "a11y"
+    }
+
+    private suspend fun capture(ctx: Context): ByteArray {
+        if (source == Source.A11Y) {
+            val a11y = BbAccessibilityService.instance
+            if (a11y != null) return a11y.screenshot()
+            // 无障碍在运行中被系统关掉时，如果 ADB 还可用就无缝换过去，不让看屏直接断掉。
+            if (Adb.available(ctx)) {
+                source = Source.ADB
+                Diag.log("[看屏] 无障碍已断开，切换到 ADB 截屏")
+            } else {
+                throw IllegalStateException("无障碍服务已断开，且 ADB 不可用")
+            }
+        }
+        return withContext(Dispatchers.IO) { Adb.screenshot(ctx) }
     }
 
     fun stop() {

@@ -78,7 +78,7 @@
 | 身份 | 登录 / 退出 / 首次初始化向导；多租户隔离；中英双语 | `/api/login`、`/api/setup`、会话 Cookie |
 | 设备 | 直接入网 / 一次性入网码；设备列表/选择/重命名/删除；在线心跳 | `handleEnroll`、`handleEnrollCodes`、`/agent` |
 | 实时画面 | **WS 中继 + WebCodecs H.264** 解码；帧率档 15/24/30/45/60。客户端与服务端均已移除 WebRTC，实时画面固定走 WS 中继 | `ScreenCaptureService`(MediaProjection+MediaCodec) + 前端 `screen.js` |
-| 看屏模式 | Android 11+ 用**无障碍截屏**轮询出图（约 1fps，免屏幕共享授权），JPEG 经 `<img>` 渲染 | `ScreenShotMode.kt` |
+| 看屏模式 | Android 11+ 优先用**无障碍截屏**轮询出图（约 1fps，免屏幕共享授权）；Android 10 及以下或无障碍不可用且 ADB 可用时，自动改用 **ADB `screencap`**，JPEG 经 `<img>` 渲染 | `ScreenShotMode.kt`、`Adb.screenshot()` |
 | 穿透触控 | 在画面上点按/滑动/长按/滚轮控制设备（坐标按 `object-fit:contain` 内容区归一化映射） | 前端 `touch.js` + `BbAccessibilityService` 手势 |
 | 遥控/输入 | 安卓导航键（返回/主页/最近任务/方向/OK/音量/电源…）；远程打字（无障碍 `ACTION_SET_TEXT`，退格/回车也走无障碍，不依赖电视输入法） | `/ws type:key`、`/api/text`、`BbAccessibilityService` |
 | 声音 | 回传设备声音（**内置声音 AudioPlaybackCapture** 或**麦克风**），浏览器 WebAudio 播放；设备媒体音量可调 | `AudioCapture.kt`、`/api/audio/*`、`volume_set` |
@@ -227,7 +227,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
    - **直接入网**（推荐，打包时注入域名 + 服务端证书）：设备生成 Ed25519 密钥，`POST /api/enroll {pubKey,name,model,sdk}`，服务端按公钥登记/复用设备，返回 `deviceId`。**同一公钥视为同一设备**。
    - **一次性入网码**（owner 生成）：`POST /api/enroll-codes → {code}`（8 字符、10 分钟、单用），设备端填入服务端地址 + 入网码完成入网。
 3. **选择设备**：`GET /api/devices` 列出本租户设备；`POST /api/select-device {id}` 选中（不选时服务端自动挑本租户第一台在线设备）。
-4. **实时画面 / 看屏**：进入首页「实时画面」。`实时画面`走屏幕采集（设备需手动授权一次屏幕共享）；`看屏模式`（Android 11+）走无障碍截屏，免授权、约 1fps。页面右侧「设备状态」里可直接改**开机自启**和**设备端诊断入口**两个开关。诊断入口默认隐藏：客户端首次安装不显示「诊断日志」按钮/窗口，**入网失败时自动显示**（方便直接导出日志排查），**入网成功后恢复隐藏**；只有在这里显式打开才会一直显示。日志本身始终记录并上报，隐藏的只是电视上的入口。
+4. **实时画面 / 看屏**：进入首页「实时画面」。`实时画面`走屏幕采集（设备需手动授权一次屏幕共享）；`看屏模式`优先走无障碍截屏（Android 11+），低版本或无障碍不可用时自动走 ADB 截图，约 1fps。实时画面启动失败时也会自动回退到看屏模式。页面右侧「设备状态」里可直接改**开机自启**和**设备端诊断入口**两个开关。诊断入口默认隐藏：客户端首次安装不显示「诊断日志」按钮/窗口，**入网失败时自动显示**（方便直接导出日志排查），**入网成功后恢复隐藏**；只有在这里显式打开才会一直显示。日志本身始终记录并上报，隐藏的只是电视上的入口。
 5. **控制与功能页**：画面上点按/滑动/长按即穿透触控；右侧导航键、输入、音量、声音来源；顶部导航进入 定位管理 / 安装软件 / 设备管理 / 相机 / 相册 / 短信 / 通话记录 / 通讯录 / 文件管理 / 应用列表。定位管理里填的高德/百度 AK 会存到服务端（`settings` 表），换浏览器或换电脑登录都还在。
 6. **推送安装 APK**：见第 7 节 `/api/push/*` 流程；每次推送的安装记录都写到该设备的 `pushes` 记录里，刷新/重启服务都还在，删设备时一起清掉。
 7. **升级客户端**：把新的 BB Cast APK 放进服务端 `data/client-apk/`（文件名带 versionCode 更好，如 `bbcast-1.1.4-36.apk`），到「设备管理」点该设备的**升级客户端**，服务端把最新那个包推给设备安装；有系统安装权限就静默装，没有就弹系统确认。
@@ -384,7 +384,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
   - `touch`：**触控穿透**——事件绑在 `stage` 容器，坐标按「当前可见媒体元素 + `object-fit:contain` 内容区」归一化映射（看屏用 `<img>`、实时画面用 `<canvas>`/`<video>` 都适用）。
   - `keys` / `input` / `audio` / `volume` / `map`（Leaflet OSM/高德/百度，AK 从 `/api/settings` 读、填完即存服务端）/ `push`（分片上传 APK）/ `diag`（权限闸门、状态应用、诊断日志、「设备状态」里的**诊断入口开关**——只控制电视端按钮/窗口显隐，日志始终上报）。
 - **提示样式**：各页面统一用操作栏后的一行小字（`small text-danger`）作为消息位，不再单开 alert 横幅；相机页（拍照/录像/媒体列表/saved 媒体）与短信页保持一致。
-- **画面链路选择**：`实时画面` = 设备持续截屏 + 硬件 H.264 → WS 中继 → 浏览器 WebCodecs；`看屏模式` = 无障碍截屏 JPEG → `<img>`，两者互斥。
+- **画面链路选择**：`实时画面` = 设备持续截屏 + 硬件 H.264 → WS 中继 → 浏览器 WebCodecs；`看屏模式` = 无障碍截屏或 ADB `screencap` JPEG → `<img>`，两者互斥；实时画面不可用时会自动回退到看屏模式。
 
 ---
 
@@ -403,7 +403,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `Keys` / `Ircc` / `Mouse` / `Remote`/`RemotePane` | 按键分发（含索尼 IRCC 通道）/鼠标/遥控方式选择 |
 | `ScreenCaptureService` | **实时画面**：MediaProjection + MediaCodec 硬件 H.264 编码前台服务（按需采集、帧率热配、关键帧请求） |
 | `ScreenStreamer` | 画面状态控制；实时画面固定走 WS 中继（WebRTC 已移除） |
-| `ScreenShotMode` | **看屏模式**：Android 11+ 无障碍 `takeScreenshot` 轮询出 JPEG（约 1fps） |
+| `ScreenShotMode` | **看屏模式**：Android 11+ 用无障碍 `takeScreenshot`；低版本/无障碍不可用时用 ADB `screencap`，轮询出 JPEG（约 1fps） |
 | `AudioCapture` | 采集设备声音（麦克风 / 内置声音 AudioPlaybackCapture），~23ms 分块 |
 | `CameraStream` | 相机预览/拍照/录像（Camera1 兼容，全版本可用） |
 | `LocationCapture` | 周期采集定位上报 |
@@ -422,7 +422,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 - **电池优化白名单引导**（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`）+ `setAndAllowWhileIdle` **周期看门狗 Alarm**（默认 15 分钟，被杀后拉回）；
 - 版本兼容：通知渠道/Builder（API26+）、前台服务类型（按版本）等均做版本判断，避免低版本崩溃。
 
-**系统兼容**：`minSdk = 23`（Android 6）、`targetSdk = 35`、`compileSdk = 36`；`NotificationChannel`/`adaptive-icon`(改为 layer-list)/`registerDefaultNetworkCallback` 等新 API 均已做版本兜底。看屏模式依赖无障碍截屏，**需 Android 11(API30)+**；更低版本用「实时画面」。
+**系统兼容**：`minSdk = 23`（Android 6）、`targetSdk = 35`、`compileSdk = 36`；`NotificationChannel`/`adaptive-icon`(改为 layer-list)/`registerDefaultNetworkCallback` 等新 API 均已做版本兜底。看屏模式在 Android 11+ 用无障碍截屏；Android 10 及以下或无障碍不可用时，只要开发者选项的 USB 调试已开且 `127.0.0.1:5555` 可连接，就自动改用 ADB `screencap`。
 
 **构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle。客户端已移除 `webrtc-sdk`，不再携带 `libjingle_peerconnection_so.so`。版本 `versionCode = 35`、`versionName = "1.1.3"`。
 
@@ -472,8 +472,8 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **登录后掉线**：会话在内存，服务重启即失效，重新登录即可。
 - **移动端重开浏览器，登录页不停闪烁跳转**：页面鉴权用的 `bbcast_sess` Cookie 现在是 24h 持久 Cookie；登录页还会用 localStorage 里的 token 调 `/api/me` 补发 Cookie。若 4 秒内又被弹回登录页，前端会停止自动跳转并清掉失效 token，避免 `/` 与 `/login` 无限循环。
 - **切换页面后设备从 A 跳到 B**：设备选择以服务端会话为准，`/api/devices` 会返回 `currentDeviceId`；前端只在服务端没有选择时才自动挑一台，已选设备离线也保持锁定。localStorage 只做服务端会话丢失时的兜底。
-- **实时画面黑屏/无画面**：需在设备端「开启屏幕共享」授权一次；浏览器需支持 WebCodecs(H.264)（最新 Chrome/Edge）。`看屏模式`黑屏多为设备侧无障碍截屏受限（`FLAG_SECURE`/模拟器），且需 Android 11+ 无障碍已开。
-- **触控/按键不可用**：设备未开启无障碍服务（看屏模式下同样依赖无障碍做手势）。页面会提示「设备未开启无障碍」。
+- **实时画面黑屏/无画面**：需在设备端「开启屏幕共享」授权一次；浏览器需支持 WebCodecs(H.264)（最新 Chrome/Edge）。`看屏模式`黑屏先看设备诊断：Android 11+ 需无障碍已开；低版本需 ADB 调试已开且电视上点过“允许调试”。`FLAG_SECURE`/部分模拟器仍会返回黑帧。
+- **触控/按键不可用**：设备未开启无障碍服务（看屏画面可用 ADB 截屏，但触控仍默认走无障碍；低版本可把「增强」切到 ADB 用 `input` 注入）。页面会提示「设备未开启无障碍」。
 - **远程打字打不进去**：走无障碍 `ACTION_SET_TEXT`，需无障碍已开且光标在可编辑框内；增强模式回退 ADB `keyevent`。项目已移除电视端拼音输入法，不再依赖电视自带输入法弹窗。
 - **设备一直离线**：`/agent` 没连上——域名/端口不通、服务端证书与客户端内置证书不配套、或未完成入网拿到 deviceId。看服务端 `device.online` 审计与设备日志。
 - **入网码 403**：只有 `owner` 能生成入网码。
