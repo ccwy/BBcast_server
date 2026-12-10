@@ -528,12 +528,16 @@ object DeviceOps {
         val isImage = ext in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif")
         val isVideo = ext in setOf("mp4", "webm", "mkv", "mov", "3gp", "m4v", "ts")
         val isAudio = ext in setOf("mp3", "aac", "wav", "flac", "ogg", "m4a")
-        val collection = when {
+        val collection: android.net.Uri? = when {
             isImage -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             isVideo -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
             isAudio -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
             Build.VERSION.SDK_INT >= 29 -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            else -> throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
+            else -> null
+        }
+        if (collection == null) {
+            // Android 9 及以下没有 MediaStore.Downloads（也无分区存储）：直接写公共下载目录，绝不能误报「所有文件访问权限」
+            return writeDirectDownload(name, bytes, append, finish)
         }
         val mime = when {
             isImage -> "image/jpeg"
@@ -577,6 +581,22 @@ object DeviceOps {
         }
         if (finish) Diag.log("[文件] 已通过媒体库写入完成 $rel$name（${bytes.size} 字节）")
         return JSONObject().put("path", "/storage/emulated/0/" + rel + name).put("size", bytes.size.toLong())
+    }
+
+    /** Android 9 及以下：直接写公共下载目录（无分区存储限制），避免误报「所有文件访问权限」。 */
+    private fun writeDirectDownload(name: String, bytes: ByteArray, append: Boolean, finish: Boolean): JSONObject {
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        if (!dir.exists()) dir.mkdirs()
+        val target = File(dir, name)
+        try {
+            java.io.FileOutputStream(target, append).use { it.write(bytes) }
+        } catch (e: SecurityException) {
+            throw IllegalStateException("写入失败：请授予「文件存储/存储写入」权限后重试")
+        } catch (e: Exception) {
+            throw IllegalStateException("写入失败：${e.message}")
+        }
+        if (finish) Diag.log("[文件] 已写入 ${target.absolutePath}（${target.length()} 字节）")
+        return JSONObject().put("path", target.absolutePath).put("size", target.length())
     }
 
     private fun relativeUnderRoot(dir: String): String {

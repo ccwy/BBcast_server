@@ -147,14 +147,10 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 	defer os.Remove(tmpName)
 
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r.Body, maxDeviceMediaBytes+1))
+	_, err = io.Copy(io.MultiWriter(tmp, h), r.Body)
 	_ = tmp.Close()
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "read body failed")
-		return
-	}
-	if n > maxDeviceMediaBytes {
-		writeErr(w, http.StatusRequestEntityTooLarge, "文件过大")
 		return
 	}
 	sig, err := base64.StdEncoding.DecodeString(sigB64)
@@ -180,7 +176,7 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer f.Close()
-	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), f, maxDeviceMediaBytes)
+	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), f, 0)
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return

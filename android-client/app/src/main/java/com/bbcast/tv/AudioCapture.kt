@@ -1,7 +1,9 @@
 package com.bbcast.tv
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
@@ -84,8 +86,9 @@ object AudioCapture {
                     .build()
             }
         } catch (e: Exception) {
-            Diag.log("AudioCapture 初始化失败: $e")
-            return "record_init_failed"
+            Diag.log("AudioCapture 初始化失败: ${e.javaClass.simpleName}: ${e.message}")
+            val hasRec = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            return if (!hasRec) "no_record_audio" else "record_init_failed"
         }
         val r = record ?: return "record_init_failed"
         if (r.state != AudioRecord.STATE_INITIALIZED) {
@@ -101,7 +104,9 @@ object AudioCapture {
             running = false
             try { r.release() } catch (_: Exception) {}
             rec = null
-            return "record_start_failed"
+            Diag.log("AudioCapture 启动失败: ${e.javaClass.simpleName}: ${e.message}")
+            val hasRec = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            return if (!hasRec) "no_record_audio" else "record_start_failed"
         }
         worker = thread(name = "bbcast-audio") {
             val chunk = ByteArray(readChunk)

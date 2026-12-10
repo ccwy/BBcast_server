@@ -28,6 +28,7 @@ function setAudioHint(msg) { const h = $('#audioHint'); if (h) h.textContent = m
 
 function audioReasonText(src, reason) {
   if (reason === 'no_projection') return src === 'internal' ? '内置声音需先开启“实时画面/屏幕共享”' : '未拿到屏幕共享投影';
+  if (reason === 'no_record_audio') return '请先在设备上授予「麦克风/录音」权限后重试';
   if (reason === 'sdk_too_low') return '系统版本过低（内置声音需 Android 10+）';
   if (reason === 'record_init_failed') return '采集初始化失败（检查麦克风权限/设备是否支持）';
   if (reason === 'record_not_initialized') return '采集器初始化未就绪';

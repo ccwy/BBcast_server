@@ -98,7 +98,7 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 		_ = os.Remove(full)
 		return Item{}, cerr
 	}
-	if n > maxBytes {
+	if maxBytes > 0 && n > maxBytes {
 		_ = os.Remove(full)
 		return Item{}, ErrTooLarge
 	}
