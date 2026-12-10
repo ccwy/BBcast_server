@@ -19,9 +19,9 @@ import java.io.ByteArrayOutputStream
  * 采集源按现场能力自动选择：
  *  - Android 11+ 且无障碍已开：用无障碍 takeScreenshot（约 1 帧/秒，免屏幕共享授权）；
  *  - Android 10 及以下，或无障碍不可用但 ADB 可用：用本机 ADB `screencap` 截图，
- *    读回 PNG（优先 ADB shell base64，Android 6 回退 od 十六进制），压成 JPEG 后走二进制帧上传。
- *    ADB 只要求开发者选项里的 USB 调试已开，
- *    并且 127.0.0.1:5555 可连接；不依赖 MediaProjection，也不依赖无障碍。
+ *    通过 shell v2 直接读 `screencap -p` 的原始 PNG 字节，压成 JPEG 后走二进制帧上传。
+ *    ADB 需要开发者选项里的 USB 调试已开、127.0.0.1:5555 可连接，并在电视上允许过调试授权；
+ *    不依赖 MediaProjection，也不依赖无障碍。
  *
  * 帧经 AgentClient.sendScreenFrameJpeg() 以二进制下发，网页用 Blob URL + <img> 渲染。
  */

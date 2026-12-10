@@ -16,7 +16,7 @@ import org.json.JSONObject
  * 状态随 state 帧上报（见 StatePublisher），网页按「名称：已授权/未授权」+颜色显示。
  */
 object Perms {
-    data class Item(val id: String, val name: String, val granted: Boolean)
+    data class Item(val id: String, val name: String, val granted: Boolean, val detail: String? = null)
 
     private fun granted(ctx: Context, perm: String): Boolean =
         ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
@@ -45,9 +45,10 @@ object Perms {
     fun installGranted(ctx: Context): Boolean =
         if (Build.VERSION.SDK_INT >= 26) ctx.packageManager.canRequestPackageInstalls() else true
 
-    /** 截图能力：Android 11+ 依赖无障碍 takeScreenshot；低版本走 ADB，按无障碍是否开启估算 */
+    /** 截图能力：Android 11+ 依赖无障碍 takeScreenshot；低版本/无障碍不可用时看 ADB 是否已授权。 */
     fun screenshotGranted(ctx: Context): Boolean =
-        (Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility) && Build.VERSION.SDK_INT >= 30
+        ((Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility) && Build.VERSION.SDK_INT >= 30) ||
+            Adb.isAuthorized(ctx)
 
     /** 通讯录：读取与写入都需要（新增/删除联系人才可用） */
     fun contactsGranted(ctx: Context): Boolean =
@@ -76,6 +77,8 @@ object Perms {
         items.add(Item("screen", "屏幕录制", ScreenCaptureService.running))
         items.add(Item("screenshot", "截图", screenshotGranted(ctx)))
         items.add(Item("accessibility", "无障碍", Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility))
+        val adb = Adb.status(ctx)
+        items.add(Item("adb", ctx.getString(R.string.adb_perm_name), adb.auth == Adb.Auth.AUTHORIZED, ctx.getString(adb.detail)))
         items.add(Item("boot", "开机自启", true))
         return items
     }
@@ -83,7 +86,7 @@ object Perms {
     fun statusJson(ctx: Context): JSONArray {
         val arr = JSONArray()
         for (it in list(ctx)) {
-            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted))
+            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted).put("detail", it.detail ?: ""))
         }
         return arr
     }

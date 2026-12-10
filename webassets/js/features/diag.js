@@ -4,7 +4,7 @@ import { currentDeviceId } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 
 let tv = null;
-const PERM_CN = { camera: '相机', sms: '短信', call_log: '通话记录', contacts: '通讯录', storage: '文件存储', record_audio: '录音', accessibility: '无障碍', screen: '屏幕采集' };
+const PERM_CN = { camera: '相机', sms: '短信', call_log: '通话记录', contacts: '通讯录', storage: '文件存储', record_audio: '录音', accessibility: '无障碍', adb: 'ADB 调试', screen: '屏幕采集' };
 
 export const getTv = () => tv;
 export function resetDiag() { tv = null; }
@@ -196,7 +196,8 @@ function renderPerms(m) {
     row.className = 'perm-line';
     row.style.color = p.granted ? '#32D74B' : '#FF6B6B';
     const name = p.name || PERM_CN[p.id] || p.id;
-    row.textContent = name + '：' + (p.granted ? t('perm_granted') : t('perm_denied'));
+    const state = (p.id === 'adb' && p.detail) ? p.detail : (p.granted ? t('perm_granted') : t('perm_denied'));
+    row.textContent = name + '：' + state;
     box.appendChild(row);
   }
 }

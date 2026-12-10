@@ -71,6 +71,7 @@ object Checks {
         // 方向键、OK：标准模式走无障碍（Android 13+ 全局动作、更早的焦点导航），增强模式走 IP 控制或 ADB；返回、主页都走无障碍。
         // 增强模式连不上时方向键全部失效，算不可用
         val error = Remote.error
+        val adbControl = Adb.isAuthorized(ctx)
         val enhancedDown = Remote.mode() != Remote.Mode.STANDARD && !Remote.connecting && error != null
         val remote = listOfNotNull(
             when {
@@ -78,7 +79,7 @@ object Checks {
                 enhancedDown -> Msg(R.string.remote_down, error).text(ctx) to f.remoteFix
                 else -> null
             },
-            if (f.accessibilityOn) null else (a11yCrashedNote ?: s(R.string.need_a11y_back_home)) to f.accessibilityFix,
+            if (f.accessibilityOn || adbControl) null else (a11yCrashedNote ?: s(R.string.need_a11y_back_home)) to f.accessibilityFix,
         )
         val adbShot = Adb.available(ctx)
         val shot = when {
@@ -125,8 +126,8 @@ object Checks {
             if (f.serverOk) Item(port, State.OK, s(R.string.chk_port_ok)) else Item(port, State.BAD, s(R.string.chk_port_busy)),
         )
 
-        val adbOn = Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
         val adbShot = Adb.available(ctx)
+        val adbStatus = Adb.status(ctx)
         // 增强模式正在用的通道显示连接状态；没在用的只作说明
         fun enhanced(name: String, mode: Remote.Mode, idle: Item): Item {
             val error = Remote.error
@@ -139,10 +140,11 @@ object Checks {
         }
         val ircc = s(R.string.mode_ircc)
         val touch = when {
-            !accessibilityOn -> Item(s(R.string.chk_touch), State.BAD, s(R.string.chk_needs_a11y), accessibilityFix)
             Remote.mode() == Remote.Mode.ADB && Remote.connecting -> Item(s(R.string.chk_touch), State.WARN, s(R.string.chk_connecting), f.remoteFix)
             Remote.mode() == Remote.Mode.ADB && Remote.error != null -> Item(s(R.string.chk_touch), State.BAD, Remote.error!!.text(ctx), f.remoteFix)
             Remote.mode() == Remote.Mode.ADB -> Item(s(R.string.chk_touch), State.OK, s(R.string.chk_touch_hid))
+            !accessibilityOn && Adb.isAuthorized(ctx) -> Item(s(R.string.chk_touch), State.OK, s(R.string.chk_touch_hid))
+            !accessibilityOn -> Item(s(R.string.chk_touch), State.BAD, s(R.string.chk_needs_a11y), accessibilityFix)
             else -> Item(s(R.string.chk_touch), State.OK, s(R.string.chk_touch_a11y))
         }
         val channels = listOf(
@@ -151,7 +153,8 @@ object Checks {
             needsAccessibility(R.string.chk_focus_nav),
             touch,
             enhanced(ircc, Remote.Mode.IRCC, Item(ircc, State.INFO, s(if (Remote.sony) R.string.chk_unused else R.string.chk_sony_only))),
-            enhanced("ADB", Remote.Mode.ADB, Item("ADB", State.INFO, s(if (adbOn) R.string.chk_adb_on_unused else R.string.chk_adb_off))),
+            enhanced("ADB", Remote.Mode.ADB,
+                Item("ADB", if (adbStatus.auth == Adb.Auth.AUTHORIZED) State.OK else State.INFO, s(adbStatus.detail))),
         )
 
         // 上次崩溃只作信息展示，3 天后自动隐藏；堆栈仍保留在导出诊断里

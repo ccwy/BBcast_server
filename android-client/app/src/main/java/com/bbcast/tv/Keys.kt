@@ -40,18 +40,23 @@ enum class Key(val code: Int, val ircc: String?, val label: Int) {
 
 object Keys {
     /**
-     * 网页按键按遥控方式分发。两种方式共用：返回、主页走无障碍全局动作；音量、静音、电视设置走系统接口；
-     * 输入面板的退格、回车主走无障碍（改写当前焦点输入框的文本 / 发回车），增强模式下直接发 ADB 按键。
+     * 网页按键按遥控方式分发。ADB 控制可用时，返回/主页/最近任务、音量/静音和输入面板按键优先走 ADB；
+     * 否则返回/主页走无障碍全局动作，音量/静音/电视设置走系统接口。
      * 其余按键：标准模式 Android 13+ 走全局动作、更早的走焦点导航；增强模式走 IP 控制或 ADB。
      * 按键没有生效时抛 KeyFailed。
      */
     fun dispatch(ctx: Context, key: Key): String {
         fun a11y() = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
         return when (key) {
-            Key.BACK, Key.HOME, Key.RECENTS -> a11y().globalAction(key)
-            Key.VOL_UP, Key.VOL_DOWN, Key.MUTE, Key.SETTINGS -> system(ctx, key)
+            // 三键优先走 ADB：无障碍被系统阻止时，返回/主页/最近任务仍然可用
+            Key.BACK, Key.HOME, Key.RECENTS ->
+                if (Adb.controlActive(ctx)) adbKey(ctx, key) else a11y().globalAction(key)
+            // 音量键在 ADB 通道下用 keyevent，避免依赖无障碍；设置键仍走系统接口
+            Key.VOL_UP, Key.VOL_DOWN, Key.MUTE ->
+                if (Adb.controlActive(ctx)) adbKey(ctx, key) else system(ctx, key)
+            Key.SETTINGS -> system(ctx, key)
             Key.DEL, Key.ENTER ->
-                if (Remote.mode() != Remote.Mode.STANDARD) Adb.keyevent(ctx, key.code)
+                if (Adb.controlActive(ctx)) adbKey(ctx, key)
                 else a11y().editKey(key == Key.ENTER)
             else -> when {
                 Remote.mode() != Remote.Mode.STANDARD -> Remote.send(key)
@@ -61,6 +66,10 @@ object Keys {
             }
         }
     }
+
+    /** ADB 模式下交给 Remote 维护连接错误；标准模式但无障碍不可用时直接走本机 ADB。 */
+    private fun adbKey(ctx: Context, key: Key): String =
+        if (Remote.mode() == Remote.Mode.ADB) Remote.send(key) else Adb.keyevent(ctx, key.code)
 
     /** 不需要注入的按键直接调系统接口 */
     private fun system(ctx: Context, key: Key): String {
@@ -78,18 +87,66 @@ object Keys {
 
 /** 通道 C：本机 ADB（127.0.0.1:5555），只执行固定命令：input keyevent / tap / swipe / motionevent、恢复无障碍 */
 object Adb {
-    private var dadb: Dadb? = null
+    enum class Auth { AUTHORIZED, UNAUTHORIZED, DISABLED, PORT_CLOSED, UNKNOWN }
+    data class Status(val auth: Auth, val detail: Int)
 
-    /** ADB 调试已开且本机 5555 端口在监听；只做轻量探测，不触发授权弹窗。 */
-    fun available(ctx: Context): Boolean {
-        if (Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) != 1) return false
-        return try {
-            Socket().use { it.connect(InetSocketAddress("127.0.0.1", 5555), 500) }
+    private var dadb: Dadb? = null
+    private const val PORT_CACHE_MS = 5_000L
+
+    @Volatile private var lastAuthorized = false
+    @Volatile private var lastAuthError: String? = null
+    @Volatile private var lastPortOk = false
+    @Volatile private var lastPortAt = 0L
+
+    private fun debugEnabled(ctx: Context): Boolean {
+        val on = Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
+        if (!on) { lastAuthorized = false; lastAuthError = null }
+        return on
+    }
+
+    /** 5555 是否在监听；5 秒缓存，避免状态面板每 2 秒都做一次 socket 探测。 */
+    private fun portOpen(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastPortAt < PORT_CACHE_MS) return lastPortOk
+        lastPortAt = now
+        lastPortOk = try {
+            Socket().use { it.connect(InetSocketAddress("127.0.0.1", 5555), 300) }
             true
         } catch (_: Exception) {
             false
         }
+        return lastPortOk
     }
+
+    /** 只做低成本探测，不连接、不触发“允许 USB 调试”弹窗。 */
+    fun available(ctx: Context): Boolean = debugEnabled(ctx) && portOpen()
+
+    /** 当前授权状态；未主动连接过时返回 UNKNOWN，不把“没检测”误报成“未授权”。 */
+    fun status(ctx: Context): Status = when {
+        !debugEnabled(ctx) -> Status(Auth.DISABLED, R.string.adb_perm_disabled)
+        !portOpen() -> Status(Auth.PORT_CLOSED, R.string.adb_perm_port_closed)
+        lastAuthorized -> Status(Auth.AUTHORIZED, R.string.adb_perm_authorized)
+        lastAuthError != null -> Status(Auth.UNAUTHORIZED, R.string.adb_perm_unauthorized)
+        else -> Status(Auth.UNKNOWN, R.string.adb_perm_unknown)
+    }
+
+    fun isAuthorized(ctx: Context): Boolean = status(ctx).auth == Auth.AUTHORIZED
+
+    fun statusText(ctx: Context): String = ctx.getString(status(ctx).detail)
+
+    /** 用户主动点“授权 ADB”时调用：连接一次，触发系统授权框；成功后缓存为已授权。 */
+    fun authorize(ctx: Context): Status {
+        if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
+        lastPortAt = 0 // 用户主动授权时强制重新探测，避免 5 秒缓存挡住刚打开的端口
+        if (!portOpen()) throw KeyFailed(Msg(R.string.remote_adb_port_closed))
+        probe(ctx)
+        return status(ctx)
+    }
+
+    /** ADB 是否是当前实际控制通道：选了增强 ADB，或无障碍不可用但 ADB 已授权。 */
+    fun controlActive(ctx: Context): Boolean =
+        Remote.mode() == Remote.Mode.ADB ||
+            (BbAccessibilityService.instance == null && isAuthorized(ctx))
 
     /** Android 13+ 支持 cmd input 直调系统服务；Android 9–12 上 cmd input 无实现且静默返回退出码 0，必须调 input */
     private val cmdInput get() = Build.VERSION.SDK_INT >= 33
@@ -137,7 +194,13 @@ object Adb {
         dadb = null
         try {
             connect(ctx).supportsFeature("shell_v2")
+            lastAuthorized = true
+            lastAuthError = null
+            lastPortOk = true
+            lastPortAt = System.currentTimeMillis()
         } catch (e: Exception) {
+            lastAuthorized = false
+            lastAuthError = e.message ?: e.javaClass.simpleName
             dadb?.close()
             dadb = null
             throw e
@@ -153,6 +216,8 @@ object Adb {
         } catch (e: Exception) {
             d.close()
             dadb = null
+            lastAuthorized = false
+            lastAuthError = e.message ?: e.javaClass.simpleName
             throw e
         }
         if (r.exitCode != 0) throw KeyFailed(Msg(R.string.adb_exit_code, r.exitCode, r.allOutput.trim()))
@@ -207,6 +272,30 @@ object Adb {
             dadb = null
             throw e
         }
+    }
+
+    /**
+     * 通过 ADB 设置绝对媒体音量。`media volume --stream 3 --set` 从老系统到新系统都有，
+     * 但个别 ROM 会返回成功却不生效；最后用 AudioManager 读回实际值，不一致就回退本地设置。
+     */
+    fun setVolume(ctx: Context, percent: Int): Int {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val target = Math.round(percent.coerceIn(0, 100) * max / 100.0).toInt()
+        if (controlActive(ctx)) {
+            try {
+                run(ctx, "media volume --stream 3 --set $target")
+            } catch (_: Exception) {
+                try { run(ctx, "cmd media_session volume --stream 3 --set $target") } catch (_: Exception) {}
+            }
+        }
+        var now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        // ADB 命令失败或被 ROM 忽略时，保证滑块仍然生效
+        if (now != target) {
+            am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0)
+            now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        }
+        return now * 100 / max
     }
 
     private fun connect(ctx: Context): Dadb {

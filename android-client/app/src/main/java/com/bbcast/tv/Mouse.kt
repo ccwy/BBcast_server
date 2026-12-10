@@ -13,9 +13,10 @@ import kotlin.math.hypot
 /**
  * 触控板双轨控制器：
  * 两种模式统一由 BbAccessibilityService 渲染 iPadOS 风格半透明圆点光标（不再唤出安卓系统老式硬件黑箭头）；
- * - 遥控方式为“增强 · ADB 调试”且已连接时，通过本机 ADB 注入全场景坐标点击、滑动滚轮与按住拖拽
- *   （Android 13+ 走 cmd input motionevent 实时拖拽；Android 9–12 走 input tap / swipe 兼容长按与拖拽，并合并滚动积压）；
+ * - 遥控方式为“增强 · ADB 调试”，或无障碍不可用但 ADB 已授权时，通过本机 ADB 注入全场景坐标点击、
+ *   滑动滚轮与按住拖拽（Android 13+ 走 cmd input motionevent 实时拖拽；Android 9–12 走 input tap / swipe）；
  * - 其余方式（标准、索尼 IP 控制）通过无障碍交互窗口树坐标命中执行点击、长按与列表滚动。
+ * ADB 触控不依赖无障碍，但没有无障碍时不会显示圆点光标（触控本身仍然生效）。
  * 离开触控面板、网页断开或闲置 15 秒无操作时自动释放连接并淡出圆点光标。
  */
 object Mouse {
@@ -39,10 +40,11 @@ object Mouse {
     @Synchronized
     fun open(ctx: Context) {
         touchIdle()
-        checkMode()
-        val a11y = a11y()
+        val adb = checkMode(ctx)
+        val a11y = BbAccessibilityService.instance
+        if (!adb && a11y == null) throw KeyFailed(Msg(R.string.a11y_off))
         ensureCoords(ctx)
-        a11y.moveCursor(x.toInt(), y.toInt())
+        a11y?.moveCursor(x.toInt(), y.toInt())
     }
 
     @Synchronized
@@ -51,7 +53,7 @@ object Mouse {
         val mx = dx.coerceIn(-500, 500)
         val my = dy.coerceIn(-500, 500)
         if (mx == 0 && my == 0) return
-        val adb = checkMode()
+        val adb = checkMode(ctx)
         if (!adb && holdingA11y) {
             if (!draggedA11y) {
                 draggedA11y = true
@@ -59,13 +61,14 @@ object Mouse {
             }
             return
         }
-        val a11y = a11y()
+        val a11y = BbAccessibilityService.instance
+        if (!adb && a11y == null) throw KeyFailed(Msg(R.string.a11y_off))
         val (w, h) = ensureCoords(ctx)
         x = (x + mx).coerceIn(0f, (w - 1).toFloat())
         y = (y + my).coerceIn(0f, (h - 1).toFloat())
         val px = x.toInt()
         val py = y.toInt()
-        a11y.moveCursor(px, py)
+        a11y?.moveCursor(px, py)
         if (adb && holdingAdb && streamDrag) {
             writeDrag(ctx, "MOVE", px, py)
         }
@@ -73,18 +76,19 @@ object Mouse {
 
     fun click(ctx: Context): String {
         val adb: Boolean
-        val a11y: BbAccessibilityService
+        val a11y: BbAccessibilityService?
         val px: Int
         val py: Int
         synchronized(this) {
             touchIdle()
-            adb = checkMode()
-            a11y = a11y()
+            adb = checkMode(ctx)
+            a11y = BbAccessibilityService.instance
+            if (!adb && a11y == null) throw KeyFailed(Msg(R.string.a11y_off))
             ensureCoords(ctx)
             px = x.toInt()
             py = y.toInt()
-            a11y.moveCursor(px, py)
-            a11y.pulseCursor()
+            a11y?.moveCursor(px, py)
+            a11y?.pulseCursor()
         }
         return if (adb) {
             try {
@@ -94,20 +98,21 @@ object Mouse {
             }
             "ADB 触控点击 @($px,$py)"
         } else {
-            a11y.clickAt(px, py)
+            (a11y ?: throw KeyFailed(Msg(R.string.a11y_off))).clickAt(px, py)
         }
     }
 
     @Synchronized
     fun down(ctx: Context) {
         touchIdle()
-        val adb = checkMode()
-        val a11y = a11y()
+        val adb = checkMode(ctx)
+        val a11y = BbAccessibilityService.instance
+        if (!adb && a11y == null) throw KeyFailed(Msg(R.string.a11y_off))
         ensureCoords(ctx)
         val px = x.toInt()
         val py = y.toInt()
-        a11y.moveCursor(px, py)
-        a11y.setCursorHolding(true)
+        a11y?.moveCursor(px, py)
+        a11y?.setCursorHolding(true)
         if (adb) {
             holdingAdb = true
             downX = px
@@ -127,7 +132,7 @@ object Mouse {
         val uy: Int
         synchronized(this) {
             touchIdle()
-            adb = checkMode()
+            adb = checkMode(ctx)
             BbAccessibilityService.instance?.setCursorHolding(false)
             if (adb) {
                 if (!holdingAdb) return null
@@ -165,24 +170,25 @@ object Mouse {
         val step0 = dy.coerceIn(-20, 20)
         if (step0 == 0) return ""
         val adb: Boolean
-        val a11y: BbAccessibilityService
+        val a11y: BbAccessibilityService?
         val px: Int
         val py: Int
         synchronized(this) {
             touchIdle()
-            adb = checkMode()
-            a11y = a11y()
+            adb = checkMode(ctx)
+            a11y = BbAccessibilityService.instance
+            if (!adb && a11y == null) throw KeyFailed(Msg(R.string.a11y_off))
             ensureCoords(ctx)
             px = x.toInt()
             py = y.toInt()
-            a11y.moveCursor(px, py)
+            a11y?.moveCursor(px, py)
             if (adb) {
                 pendingScroll = (pendingScroll + step0).coerceIn(-20, 20)
                 if (scrolling) return ""
                 scrolling = true
             }
         }
-        if (!adb) return a11y.scrollAt(px, py, step0)
+        if (!adb) return (a11y ?: throw KeyFailed(Msg(R.string.a11y_off))).scrollAt(px, py, step0)
         var lastStep = 0
         try {
             while (true) {
@@ -249,11 +255,14 @@ object Mouse {
     }
 
     /** 返回是否使用 ADB 全场景触控通道；若处于 ADB 模式但未连接则按规范直接报错 */
-    private fun checkMode(): Boolean {
-        if (Remote.mode() != Remote.Mode.ADB) return false
-        if (Remote.connecting) throw KeyFailed(Msg(R.string.remote_connecting))
-        Remote.error?.let { throw KeyFailed(Msg(R.string.remote_down, it)) }
-        return true
+    private fun checkMode(ctx: Context): Boolean {
+        if (Remote.mode() == Remote.Mode.ADB) {
+            if (Remote.connecting) throw KeyFailed(Msg(R.string.remote_connecting))
+            Remote.error?.let { throw KeyFailed(Msg(R.string.remote_down, it)) }
+            return true
+        }
+        // 标准模式但无障碍被系统阻止：只要 ADB 已授权，就用 ADB 触控兜底
+        return BbAccessibilityService.instance == null && Adb.isAuthorized(ctx)
     }
 
     private fun a11y(): BbAccessibilityService =

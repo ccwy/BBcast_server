@@ -396,7 +396,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `App` | Application 初始化（Diag/Auth/Pushes/Remote） |
 | `MainActivity` / `SettingsActivity` / `CheckActivity` / `DiagActivity` / `GuideActivity` / `EnrollActivity` / `Setup` | 主界面 / 设置 / 自检 / 诊断日志（受服务端开关控制显隐）/ 首次引导 / 入网 / 引导状态 |
 | `AgentService` | **前台服务**：持有到服务端的出站 WS；指数退避重连（1s→30s）、15s 心跳、网络回调重连、自动入网/连续失败重入网；处理 `cfg` 帧（诊断入口开关）；驱动 `StatePublisher`/`Pushes` 回报；**保活**（见下） |
-| `AgentClient` | OkHttp WebSocket + **TLS 走系统信任**（连反代域名证书）+ 应用层 Ed25519/证书公钥验签 + 帧编解码；`sendState/sendResult/sendHeartbeat/sendScreenFrame(JPEG)/sendScreenFrameVideo(H264)/sendScreenConfig/sendRtc/sendPushStatus` |
+| `AgentClient` | OkHttp WebSocket + **TLS 走系统信任**（连反代域名证书）+ 应用层 Ed25519/证书公钥验签 + 帧编解码；`sendState/sendResult/sendHeartbeat/sendScreenFrameJpeg(JPEG binary)/sendScreenFrameVideo(H264)/sendScreenConfig/sendPushStatus` |
 | `CommandRouter` | 把 `cmd.op` 映射到各能力模块（见第 8 节命令清单） |
 | `BbAccessibilityService` | 无障碍手势（点/长按/滑/滚）、`setFocusedText`、`takeScreenshot`(API30+)、确认弹窗、悬浮标/光标、ADB 自恢复无障碍 |
 | `Keys` / `Ircc` / `Mouse` / `Remote`/`RemotePane` | 按键分发（含索尼 IRCC 通道）/鼠标/遥控方式选择 |
@@ -422,6 +422,8 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 - 版本兼容：通知渠道/Builder（API26+）、前台服务类型（按版本）等均做版本判断，避免低版本崩溃。
 
 **系统兼容**：`minSdk = 23`（Android 6）、`targetSdk = 35`、`compileSdk = 36`；`NotificationChannel`/`adaptive-icon`(改为 layer-list)/`registerDefaultNetworkCallback` 等新 API 均已做版本兜底。看屏模式在 Android 11+ 用无障碍截屏；Android 10 及以下或无障碍不可用时，只要开发者选项的 USB 调试已开且 `127.0.0.1:5555` 可连接，就自动改用 ADB `screencap`（shell v2 直接读原始 PNG，不落临时文件、不做 base64/od 文本转码）。
+
+**ADB 权限与控制**：设置页/首次引导的 ADB 卡片会显示「ADB 调试：已授权 / 未授权 / USB 调试未开 / 5555 端口未监听 / 未检测」，并提供「授权 ADB」按钮触发一次本机连接，电视上确认“允许 USB 调试”后缓存为已授权；实时画面右侧「客户端权限」也会显示同一状态。ADB 控制可用时，底部返回/主页/最近任务、音量键与触控穿透优先走 ADB；音量滑块的绝对值优先用 `media volume --stream 3 --set`，ROM 忽略命令时回退 `AudioManager`。ADB 触控不依赖无障碍，但无障碍不可用时不会显示圆点光标（触控仍然生效）。
 
 **构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle。客户端已移除 `webrtc-sdk`，不再携带 `libjingle_peerconnection_so.so`。版本 `versionCode = 35`、`versionName = "1.1.3"`。
 

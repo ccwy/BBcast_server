@@ -21,7 +21,10 @@ export function setupTouch(ctx) {
   try { stage.style.touchAction = 'none'; } catch (_) {}
 
   function sendTouch(obj) {
-    if (permOk('accessibility') === false) { denyTouchHint(); return; }
+    // ADB 触控不依赖无障碍；无障碍被阻止时只要 ADB 已授权仍然可以点按/滑动
+    const a11y = permOk('accessibility');
+    const adb = permOk('adb');
+    if (a11y === false && adb !== true) { denyTouchHint(); return; }
     ctx.send(JSON.stringify(Object.assign({ type: 'touch' }, obj)));
   }
 

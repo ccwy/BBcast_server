@@ -24,6 +24,16 @@
     <string name="key_send_failed">Send failed (input connection is no longer valid)</string>
     <string name="a11y_off">Accessibility service is off</string>
     <string name="key_no_system_api">%1$s can\'t use the system API</string>
+    <string name="adb_perm_name">ADB debugging</string>
+    <string name="adb_perm_authorized">Authorized</string>
+    <string name="adb_perm_unauthorized">Not authorized</string>
+    <string name="adb_perm_disabled">USB debugging off</string>
+    <string name="adb_perm_port_closed">Port 5555 not listening</string>
+    <string name="adb_perm_unknown">Not checked</string>
+    <string name="adb_auth_btn">Authorize ADB</string>
+    <string name="adb_auth_running">Connecting ADB… On the TV, choose “Always allow” and tap “Allow”</string>
+    <string name="adb_auth_ok">ADB authorized</string>
+    <string name="adb_auth_failed">ADB authorization failed: %1$s</string>
     <string name="adb_debug_off">USB debugging is off</string>
     <string name="adb_exit_code">Exit code %1$d: %2$s</string>
     <string name="ircc_no_key">Key not entered yet</string>
@@ -221,7 +231,7 @@
     <string name="rm_recommended">%1$s · Recommended</string>
     <string name="rm_help_standard">In a few dialogs and in the player, the D-pad may not work; the phone web page will warn you. Choose Enhanced if you need it to work everywhere</string>
     <string name="rm_help_ircc">Enter the key under \"IP control\"</string>
-    <string name="rm_help_adb">Turn on debugging: Settings › About › tap \"Build number\" 7 times to unlock Developer options, then turn on \"USB debugging\" in Developer options. The first time you connect, the TV will ask \"Allow USB debugging?\" — check \"Always allow\" and tap \"Allow\"</string>
+    <string name="rm_help_adb">Turn on debugging: Settings › About › tap \"Build number\" 7 times to unlock Developer options, then turn on \"USB debugging\" in Developer options. The first time you connect, the TV will ask \"Allow USB debugging?\" — check \"Always allow\" and tap \"Allow\". If the status shows port 5555 not listening, run adb tcpip 5555 once from a computer on phone/tablet devices</string>
     <string name="rm_ircc_settings">IP control settings</string>
     <string name="rm_dev_options">Open developer options</string>
     <string name="rm_st_standard">Standard mode · D-pad and OK are sent through accessibility</string>

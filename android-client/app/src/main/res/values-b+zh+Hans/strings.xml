@@ -24,6 +24,16 @@
     <string name="key_send_failed">发送失败（输入连接已失效）</string>
     <string name="a11y_off">无障碍服务未开启</string>
     <string name="key_no_system_api">%1$s 不能走系统接口</string>
+    <string name="adb_perm_name">ADB 调试</string>
+    <string name="adb_perm_authorized">已授权</string>
+    <string name="adb_perm_unauthorized">未授权</string>
+    <string name="adb_perm_disabled">USB 调试未开</string>
+    <string name="adb_perm_port_closed">5555 端口未监听</string>
+    <string name="adb_perm_unknown">未检测</string>
+    <string name="adb_auth_btn">授权 ADB</string>
+    <string name="adb_auth_running">正在连接 ADB…电视上请选“始终允许”再点“允许”</string>
+    <string name="adb_auth_ok">ADB 已授权</string>
+    <string name="adb_auth_failed">ADB 授权失败：%1$s</string>
     <string name="adb_debug_off">USB 调试没打开</string>
     <string name="adb_exit_code">退出码 %1$d：%2$s</string>
     <string name="ircc_no_key">还没有填密钥</string>
@@ -220,7 +230,7 @@
     <string name="rm_recommended">%1$s · 推荐</string>
     <string name="rm_help_standard">少数弹窗和播放器里方向键可能不起作用，手机网页上会提示；需要所有界面可用时选增强</string>
     <string name="rm_help_ircc">密钥在“IP 控制”里填写</string>
-    <string name="rm_help_adb">打开调试：设置 › 关于 › 连按“版本号”7 次打开开发者选项，再在开发者选项里打开“USB 调试”。第一次连接时电视会问“允许 USB 调试吗？”，勾选“始终允许”再点“允许”</string>
+    <string name="rm_help_adb">打开调试：设置 › 关于 › 连按“版本号”7 次打开开发者选项，再打开“USB 调试”。第一次连接时电视会问“允许 USB 调试吗？”，勾选“始终允许”再点“允许”。若状态显示 5555 端口未监听，手机/平板需先在电脑上执行一次 adb tcpip 5555</string>
     <string name="rm_ircc_settings">IP 控制设置</string>
     <string name="rm_dev_options">打开开发者选项</string>
     <string name="rm_st_standard">标准模式 · 方向键和 OK 经无障碍发送</string>
