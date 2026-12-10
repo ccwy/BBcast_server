@@ -202,6 +202,35 @@ async function authorizeAdb(btn) {
   }
 }
 
+async function requestPermission(p, row) {
+  const info = document.getElementById('liveInfo');
+  if (!currentDeviceId()) {
+    if (info) info.textContent = t('need_device');
+    return;
+  }
+  if (row.dataset.busy === '1') return;
+  row.dataset.busy = '1';
+  row.style.opacity = '0.55';
+  if (info) info.textContent = t('perm_request_wait');
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'perm_request', args: { id: p.id } }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) {
+      throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
+    }
+    if (info) info.textContent = t('perm_request_sent', p.name || PERM_CN[p.id] || p.id);
+  } catch (e) {
+    if (info) info.textContent = t('perm_request_fail', e.message || e);
+  } finally {
+    delete row.dataset.busy;
+    row.style.opacity = '';
+  }
+}
+
 function renderPerms(m) {
   const box = document.getElementById('livePermList');
   if (!box) return;
@@ -223,13 +252,19 @@ function renderPerms(m) {
     const label = document.createElement('span');
     label.textContent = name + '：' + state;
     row.appendChild(label);
+    // 未授权项整行可点：由客户端拉起系统授权框/对应设置页；ADB 行仍保留显式按钮
+    if (!p.granted) {
+      row.style.cursor = 'pointer';
+      row.title = t('perm_click_hint');
+      row.addEventListener('click', () => requestPermission(p, row));
+    }
     // ADB 权限必须主动握手才能确认；未授权时直接给一个入口，避免前端按键被拦却无处可点
     if (p.id === 'adb' && !p.granted) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn-sm btn-outline-warning ms-2 py-0';
       btn.textContent = t('adb_auth_btn');
-      btn.addEventListener('click', () => authorizeAdb(btn));
+      btn.addEventListener('click', (e) => { e.stopPropagation(); authorizeAdb(btn); });
       row.appendChild(btn);
     }
     box.appendChild(row);

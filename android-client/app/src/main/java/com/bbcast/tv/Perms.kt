@@ -3,6 +3,7 @@ package com.bbcast.tv
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import org.json.JSONArray
@@ -114,6 +115,34 @@ object Perms {
         }
         return perms.toTypedArray()
     }
+
+    /**
+     * 网页「客户端权限」列表点击未授权项时调用：拉起客户端界面，由界面弹出系统授权框/打开对应设置页。
+     * 这里只负责发起，实际结果通过 state 帧的 perms 回传。
+     */
+    fun request(ctx: Context, id: String): Boolean {
+        if (id !in REQUESTABLE) {
+            Diag.log("[权限] 网页请求了不支持的权限：$id")
+            return false
+        }
+        return try {
+            ctx.startActivity(
+                Intent(ctx, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra("req_perm", id)
+            )
+            Diag.log("[权限] 网页请求授权：$id")
+            true
+        } catch (e: Exception) {
+            Diag.log("[权限] 拉起授权界面失败（$id）：${e.javaClass.simpleName}: ${e.message}")
+            false
+        }
+    }
+
+    private val REQUESTABLE = setOf(
+        "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
+        "location", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb",
+    )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */
     fun requestAll(activity: Activity, reqCode: Int = 2001) {

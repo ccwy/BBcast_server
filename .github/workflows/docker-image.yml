@@ -5,7 +5,7 @@ name: docker-image
 on:
   workflow_dispatch:
   push:
-    branches: [ feat/sqlite-storage, feat/single-cert ]
+    branches: [ feat/sqlite-storage, feat/single-cert, feat/adb-permission-control ]
 
 permissions:
   contents: read

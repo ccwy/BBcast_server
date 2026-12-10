@@ -130,21 +130,73 @@ class MainActivity : Activity() {
         scroll.addView(content, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         setContentView(scroll)
-        cameraFromIntent(intent)
+        main.post { permissionFromIntent(intent) }
     }
 
-    /** 网页请求相机时拉起本界面并直接弹出系统授权框（singleTop，避免重复实例） */
-    private fun cameraFromIntent(intent: Intent?) {
-        if (intent?.getStringExtra("req_perm") != "camera") return
-        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) return
-        Diag.log("[权限] 网页请求相机权限，弹出系统授权框")
-        requestPermissions(arrayOf(Manifest.permission.CAMERA), CAM_REQ)
+    /** 网页「客户端权限」点击未授权项时拉起本界面：运行时权限弹系统框，特殊权限打开对应设置页。 */
+    private fun permissionFromIntent(intent: Intent?) {
+        val id = intent?.getStringExtra("req_perm") ?: return
+        when (id) {
+            "camera" -> ask(arrayOf(Manifest.permission.CAMERA), CAM_REQ)
+            "microphone" -> ask(arrayOf(Manifest.permission.RECORD_AUDIO))
+            "sms" -> ask(arrayOf(Manifest.permission.READ_SMS))
+            "sms_send" -> ask(arrayOf(Manifest.permission.SEND_SMS))
+            "call_log" -> ask(arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG))
+            "call" -> ask(arrayOf(Manifest.permission.CALL_PHONE))
+            "contacts" -> ask(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
+            "location" -> ask(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            "photos" -> ask(
+                if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+                else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            )
+            "storage" -> {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Diag.log("[权限] 打开所有文件访问设置")
+                    DeviceOps.openAllFilesSettings(this)
+                } else {
+                    val perms = mutableListOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    if (Build.VERSION.SDK_INT <= 28) perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    ask(perms.toTypedArray())
+                }
+            }
+            "install" -> {
+                Diag.log("[权限] 打开安装未知来源设置")
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            }
+            "accessibility" -> {
+                Diag.log("[权限] 打开无障碍设置")
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            "screenshot" -> {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Diag.log("[权限] 截图依赖无障碍，打开无障碍设置")
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } else {
+                    authorizeAdb()
+                }
+            }
+            "screen" -> launchScreenShare()
+            "adb" -> authorizeAdb()
+            else -> Diag.log("[权限] 未知的网页授权项：$id")
+        }
+    }
+
+    /** 只申请还没授予的运行时权限，避免系统对已授权项不弹框却一直等待 */
+    private fun ask(perms: Array<String>, reqCode: Int = PERM_REQ) {
+        val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            Diag.log("[权限] 目标权限已授权，无需再次申请")
+            render()
+            return
+        }
+        Diag.log("[权限] 网页请求系统授权：" + missing.joinToString("、") { permLabel(it) })
+        requestPermissions(missing.toTypedArray(), reqCode)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        cameraFromIntent(intent)
+        permissionFromIntent(intent)
     }
 
     private fun launchScreenShare() {

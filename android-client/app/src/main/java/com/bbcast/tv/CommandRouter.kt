@@ -69,6 +69,14 @@ object CommandRouter {
                     Diag.log("[ADB] 网页请求授权：${st.auth}")
                     true to JSONObject().put("auth", st.auth.name).put("detail", ctx.getString(st.detail))
                 }
+                "perm_request" -> {
+                    // 网页客户端权限列表点击未授权项：拉起客户端界面弹系统授权框/打开设置页。
+                    // 这里只负责发起，授权结果由客户端下一次 state 帧的 perms 回传。
+                    val id = args.optString("id")
+                    val ok = Perms.request(ctx, id)
+                    if (!ok) false to JSONObject().put("reason", "unsupported permission: $id")
+                    else true to JSONObject().put("requested", id)
+                }
                 "touch" -> {
                     // 画面穿透：ADB 控制可用时优先走 ADB 坐标注入，不依赖无障碍；
                     // 只有无障碍可用且 ADB 不在控制模式时才走 GestureDescription。
