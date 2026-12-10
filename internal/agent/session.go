@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -40,14 +42,17 @@ type frame struct {
 }
 
 func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
+	ip := realIP(r)
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		log.Printf("[设备] %s WebSocket 升级失败: %v", ip, err)
 		return
 	}
 
 	nonce := make([]byte, 32)
 	rand.Read(nonce)
 	if err := conn.WriteJSON(map[string]string{"t": "challenge", "nonce": base64.StdEncoding.EncodeToString(nonce)}); err != nil {
+		log.Printf("[设备] %s 下发 challenge 失败: %v", ip, err)
 		conn.Close()
 		return
 	}
@@ -55,28 +60,33 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 	var hello frame
 	if err := conn.ReadJSON(&hello); err != nil {
+		log.Printf("[设备] %s 等待 hello 失败（可能设备侧未发送或网络中断）: %v", ip, err)
 		conn.Close()
 		return
 	}
 	if hello.T != "hello" || hello.DeviceID == "" {
+		log.Printf("[设备] %s 首帧不是合法 hello（t=%q deviceId=%q）", ip, hello.T, hello.DeviceID)
 		conn.WriteJSON(map[string]string{"t": "error", "reason": "expected hello"})
 		conn.Close()
 		return
 	}
 	dev, ok := s.St.DeviceByID(hello.DeviceID)
 	if !ok || dev.Revoked {
+		log.Printf("[设备] %s 握手被拒：未知或已吊销的 deviceId=%s", ip, hello.DeviceID)
 		conn.WriteJSON(map[string]string{"t": "error", "reason": "unknown device"})
 		conn.Close()
 		return
 	}
 	pub, err := base64.StdEncoding.DecodeString(dev.PubKeyB64)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
+		log.Printf("[设备] %s deviceId=%s 登记的公钥无效: %v", ip, hello.DeviceID, err)
 		conn.WriteJSON(map[string]string{"t": "error", "reason": "bad key"})
 		conn.Close()
 		return
 	}
 	sig, err := base64.StdEncoding.DecodeString(hello.Sig)
 	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), nonce, sig) {
+		log.Printf("[设备] %s deviceId=%s challenge 签名校验失败: %v", ip, hello.DeviceID, err)
 		conn.WriteJSON(map[string]string{"t": "error", "reason": "bad signature"})
 		conn.Close()
 		return
@@ -92,14 +102,29 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 
 	// 应用层身份校验：用服务端私钥对设备随机数(hello.nonce)签名，随 welcome 下发；设备用内置公钥验签。
 	serverSig := ""
-	if s.Sign != nil && hello.Nonce != "" {
-		if cn, err := base64.StdEncoding.DecodeString(hello.Nonce); err == nil {
-			if sg, err := s.Sign(cn); err == nil {
-				serverSig = base64.StdEncoding.EncodeToString(sg)
-			}
+	switch {
+	case s.Sign == nil:
+		log.Printf("[设备] deviceId=%s 未配置服务端签名密钥，跳过应用层身份校验（设备侧会放行，仅限调试）", dev.ID)
+	case hello.Nonce == "":
+		log.Printf("[设备] deviceId=%s hello 未携带 nonce，无法生成服务端签名", dev.ID)
+	default:
+		cn, err := base64.StdEncoding.DecodeString(hello.Nonce)
+		if err != nil {
+			log.Printf("[设备] deviceId=%s hello.nonce 不是合法 base64: %v", dev.ID, err)
+			break
 		}
+		sg, err := s.Sign(cn)
+		if err != nil {
+			log.Printf("[设备] deviceId=%s 服务端签名失败（检查 data/server.key 是否可用）: %v", dev.ID, err)
+			break
+		}
+		serverSig = base64.StdEncoding.EncodeToString(sg)
+	}
+	if serverSig == "" {
+		log.Printf("[设备] deviceId=%s 下发的 welcome 不含签名，客户端将拒绝连接", dev.ID)
 	}
 	d.Send(map[string]string{"t": "welcome", "sign": serverSig})
+	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线", dev.ID, dev.Name, ip)
 	// 设备断线期间可能错过了安装包下发：上线后立即补偿重发，避免安装记录一直停在“排队中”
 	s.replayPendingPushes(d)
 	go s.pingLoop(d)
@@ -325,4 +350,21 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 		return nil
 	}
 	return b
+}
+
+// realIP 取设备真实来源 IP：优先反代头，其次连接地址。
+func realIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if i := strings.IndexByte(xff, ','); i > 0 {
+			return strings.TrimSpace(xff[:i])
+		}
+		return strings.TrimSpace(xff)
+	}
+	if xr := r.Header.Get("X-Real-IP"); xr != "" {
+		return xr
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }

@@ -1,13 +1,13 @@
 package pki
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/pem"
 	"math/big"
 	"os"
@@ -16,74 +16,178 @@ import (
 	"time"
 )
 
-// 环境变量注入固定 CA 后，Ensure 必须使用该 CA，并删除旧 CA 签发的服务端证书。
-func TestEnvCAOverride(t *testing.T) {
+// mkPair 生成一对自签 ECDSA 证书/私钥 PEM。
+func mkPair(t *testing.T, cn string) (certPEM, keyPEM []byte, cert *x509.Certificate) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "BB Cast Test CA"},
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: cn, Organization: []string{"BB Cast"}},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(24 * time.Hour),
-		IsCA:                  true,
 		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:              []string{"localhost"},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	cert, err = x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
 	pk8, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk8})
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk8}), cert
+}
 
-	dir := t.TempDir()
-	// 预置一套旧证书，确认注入新 CA 后会被清理。
-	if err := os.WriteFile(filepath.Join(dir, "server.crt"), []byte("old"), 0o600); err != nil {
+func writeFile(t *testing.T, dir, name string, b []byte) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BBCAST_CA_CERT_B64", base64.StdEncoding.EncodeToString(certPEM))
-	t.Setenv("BBCAST_CA_KEY_B64", base64.StdEncoding.EncodeToString(keyPEM))
+	return p
+}
+
+// 目录里什么都没有时必须报错，且不得生成任何文件（历史实现会静默生成一套新证书）。
+func TestEnsureMissingFilesFails(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Ensure(dir); err == nil {
+		t.Fatal("空目录应当报错")
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 0 {
+		t.Fatalf("不应生成任何文件，实际生成了 %d 个", len(entries))
+	}
+}
+
+// 只有证书没有私钥：报错，且证书内容必须原样保留（不允许覆盖）。
+func TestEnsureMissingKeyFailsAndKeepsCert(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, _, _ := mkPair(t, "only-cert")
+	certPath := writeFile(t, dir, "server.crt", certPEM)
+
+	if _, err := Ensure(dir); err == nil {
+		t.Fatal("缺少 server.key 时应当报错")
+	}
+	after, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, certPEM) {
+		t.Fatal("证书被改写了，应当保持原样")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "server.key")); err == nil {
+		t.Fatal("不应自动生成 server.key")
+	}
+}
+
+// 只有私钥没有证书：报错。
+func TestEnsureMissingCertFails(t *testing.T) {
+	dir := t.TempDir()
+	_, keyPEM, _ := mkPair(t, "only-key")
+	writeFile(t, dir, "server.key", keyPEM)
+	if _, err := Ensure(dir); err == nil {
+		t.Fatal("缺少证书时应当报错")
+	}
+}
+
+// 证书与私钥不配对：报错，且两个文件都不能被覆盖。
+func TestEnsureMismatchedPairFails(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, _, _ := mkPair(t, "cert-a")
+	_, otherKeyPEM, _ := mkPair(t, "key-b")
+	certPath := writeFile(t, dir, "server.crt", certPEM)
+	keyPath := writeFile(t, dir, "server.key", otherKeyPEM)
+
+	if _, err := Ensure(dir); err == nil {
+		t.Fatal("证书与私钥不配对时应当报错")
+	}
+	afterCert, _ := os.ReadFile(certPath)
+	afterKey, _ := os.ReadFile(keyPath)
+	if !bytes.Equal(afterCert, certPEM) || !bytes.Equal(afterKey, otherKeyPEM) {
+		t.Fatal("校验失败时不允许改写任何文件")
+	}
+}
+
+// 配对正确：成功加载，指纹与证书一致，文件不被改写。
+func TestEnsureValidPairOK(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM, cert := mkPair(t, "bbcast-server")
+	certPath := writeFile(t, dir, "server.crt", certPEM)
+	writeFile(t, dir, "server.key", keyPEM)
+
+	p, err := Ensure(dir)
+	if err != nil {
+		t.Fatalf("配对正确应当加载成功: %v", err)
+	}
+	sum := sha256.Sum256(cert.Raw)
+	if p.Fingerprint != fingerprint(sum[:]) {
+		t.Fatalf("指纹不匹配: %s != %s", p.Fingerprint, fingerprint(sum[:]))
+	}
+	if p.CertPath != certPath {
+		t.Fatalf("证书路径不对: %s", p.CertPath)
+	}
+	after, _ := os.ReadFile(certPath)
+	if !bytes.Equal(after, certPEM) {
+		t.Fatal("加载成功时不应改写证书")
+	}
+}
+
+// 兼容 server.cer 这个文件名。
+func TestEnsureAcceptsCerExtension(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM, _ := mkPair(t, "cer")
+	writeFile(t, dir, "server.cer", certPEM)
+	writeFile(t, dir, "server.key", keyPEM)
+	if _, err := Ensure(dir); err != nil {
+		t.Fatalf("server.cer 应当被接受: %v", err)
+	}
+}
+
+// 证书内容不是 PEM：必须报错，不能重建。
+func TestEnsureBadPEMFails(t *testing.T) {
+	dir := t.TempDir()
+	_, keyPEM, _ := mkPair(t, "junk")
+	writeFile(t, dir, "server.crt", []byte("old"))
+	writeFile(t, dir, "server.key", keyPEM)
+	if _, err := Ensure(dir); err == nil {
+		t.Fatal("非 PEM 证书应当报错")
+	}
+}
+
+// 签名可被证书公钥验签（等价于客户端 SHA256withECDSA 的校验）。
+func TestSignVerifiableByCert(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM, cert := mkPair(t, "signer")
+	writeFile(t, dir, "server.crt", certPEM)
+	writeFile(t, dir, "server.key", keyPEM)
 
 	p, err := Ensure(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256(der)
-	if p.Fingerprint != fingerprint(sum[:]) {
-		t.Fatalf("指纹不匹配：%s != %s", p.Fingerprint, fingerprint(sum[:]))
-	}
-	srvPEM, err := os.ReadFile(filepath.Join(dir, "server.crt"))
+	nonce := []byte("0123456789abcdef")
+	sig, err := p.Sign(nonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	block, _ := pem.Decode(srvPEM)
-	if block == nil {
-		t.Fatal("server.crt 不是合法 PEM")
+	digest := sha256.Sum256(nonce)
+	pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatal("公钥类型不是 ECDSA")
 	}
-	srvCert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if srvCert.Issuer.CommonName != "BB Cast Test CA" {
-		t.Fatalf("服务端证书应由注入的 CA 重新签发，实际签发者 %q", srvCert.Issuer.CommonName)
-	}
-}
-
-func TestEnvCAIncompleteRejected(t *testing.T) {
-	t.Setenv("BBCAST_CA_CERT_B64", "abc")
-	t.Setenv("BBCAST_CA_KEY_B64", "")
-	if err := applyEnvCA(t.TempDir()); err == nil {
-		t.Fatal("只设置证书未设置私钥时应报错")
-	}
-	t.Setenv("BBCAST_CA_CERT_B64", "")
-	t.Setenv("BBCAST_CA_KEY_B64", "")
-	if err := applyEnvCA(t.TempDir()); err != nil {
-		t.Fatalf("未设置环境变量时应直接跳过，实际 %v", err)
+	if !ecdsa.VerifyASN1(pub, digest[:], sig) {
+		t.Fatal("签名无法用证书公钥验证")
 	}
 }

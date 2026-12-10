@@ -5,7 +5,8 @@
 # 数据持久化（挂载 /data 卷即可整体持久化）：
 #   - SQLite 数据库：/data/bbcast.db（+ -wal/-shm）—— 仅存必要基础数据（用户、设备指纹/登录时间、入网码）
 #   - 制品(APK)：/data/artifacts/   - 媒体：/data/media/
-#   - 应用层身份证书/私钥：/data/server.crt、/data/server.key（自签一套；也可用 BBCAST_CERT_B64/BBCAST_KEY_B64 注入）
+#   - 应用层身份证书/私钥：/data/server.crt（或 server.cer）+ /data/server.key —— 必须由使用者放入且两者配对，
+#     服务端不再生成、也不会覆盖；缺失或不配对时拒绝启动并在日志里说明原因
 #   - 审计：/data/audit.jsonl
 #
 # SQLite 采用纯 Go 驱动 modernc.org/sqlite，无需 CGO/gcc，仍可用 CGO_ENABLED=0 静态编译。
