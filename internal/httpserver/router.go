@@ -141,12 +141,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/setup", http.StatusFound)
 			return
 		}
-		// 已登录用户访问登录页直接回控制台。
-		if s.pageSession(r) != nil {
-			noStore(w)
-			http.Redirect(w, r, "/", http.StatusFound)
-			return
-		}
+		// 这里故意不再仅凭 Cookie 跳回首页：页面鉴权 Cookie 可能还在，
+		// 但 localStorage 里的 token 已被浏览器清掉。此时 auth.js 会把页面送回
+		// /login，而 /login 又凭 Cookie 跳回 /，形成无限闪烁。
+		// 是否已登录交给 login.js 用 token + /api/me 判断，服务端只负责渲染登录页。
 		if !s.Web.ServeLogin(w, r) {
 			writeErr(w, http.StatusNotFound, "login not found")
 		}
