@@ -79,3 +79,25 @@ func TestNewHandlersValidateEarly(t *testing.T) {
 		t.Errorf("空包名应为 422，实际 %d", rec.Code)
 	}
 }
+
+// 移动端彻底退出浏览器会丢弃会话 Cookie；页面鉴权 Cookie 必须是持久 Cookie，
+// 否则 localStorage 里还有 token 时会在 / 与 /login 之间反复跳。
+func TestSessionCookieIsPersistent(t *testing.T) {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "https://example.test/", nil)
+	setSessionCookie(rec, req, "tok-123")
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("应下发 1 个 Cookie，实际 %d", len(cookies))
+	}
+	c := cookies[0]
+	if c.Name != sessionCookie || c.Value != "tok-123" {
+		t.Fatalf("Cookie 名称/值错误：%s=%s", c.Name, c.Value)
+	}
+	if c.MaxAge <= 0 {
+		t.Fatalf("页面鉴权 Cookie 必须是持久 Cookie，MaxAge=%d", c.MaxAge)
+	}
+	if !c.HttpOnly {
+		t.Fatal("页面鉴权 Cookie 必须是 HttpOnly")
+	}
+}

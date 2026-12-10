@@ -85,6 +85,10 @@ func isHTTPS(r *http.Request) bool {
 func setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: token, Path: "/",
+		// 必须是持久 Cookie：移动端浏览器彻底退出后会丢弃会话 Cookie，
+		// 但 localStorage 里的 token 还在，重开页面就会在 / 与 /login 之间反复跳。
+		// 这里与会话默认 24h 对齐；服务端会话失效后，登录页会校验失败并清掉本地 token。
+		MaxAge:   24 * 60 * 60,
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r),
 	})
 }
@@ -321,6 +325,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	// 接口状态（登录态、设备选择）变化快，禁止浏览器/代理缓存，避免移动端恢复旧响应。
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
 }
@@ -330,8 +336,8 @@ func writeErr(w http.ResponseWriter, status int, reason string) {
 }
 
 func (s *Server) currentDeviceID(sess *auth.Session) (string, bool) {
-	if sess.DeviceID != "" {
-		if d, ok := s.St.DeviceByID(sess.DeviceID); ok && d.TenantID == sess.TenantID && !d.Revoked {
+	if id := s.Auth.Device(sess.Token); id != "" {
+		if d, ok := s.St.DeviceByID(id); ok && d.TenantID == sess.TenantID && !d.Revoked {
 			return d.ID, true
 		}
 	}

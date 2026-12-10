@@ -95,6 +95,9 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	// 用请求头里的有效 token 重新下发页面 Cookie：移动端退出浏览器后
+	// 会话 Cookie 可能已丢失，登录页靠这次 /api/me 把 Cookie 补回来，避免反复跳转。
+	setSessionCookie(w, r, sess.Token)
 	name := ""
 	if u, ok := s.St.UserByID(sess.UserID); ok {
 		name = u.Username
@@ -146,7 +149,15 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		}
 		list = append(list, it)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": list, "fingerprint": s.Pki.Fingerprint})
+	// 只返回“显式选过”的设备：为空时前端才会自动选一台并入网；
+	// 这样切换页面/刷新时不会把用户已经选好的 A 设备覆盖成列表里的第一台。
+	selected := ""
+	if id := s.Auth.Device(sess.Token); id != "" {
+		if d, ok := s.St.DeviceByID(id); ok && d.TenantID == sess.TenantID && !d.Revoked {
+			selected = d.ID
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": list, "fingerprint": s.Pki.Fingerprint, "currentDeviceId": selected})
 }
 
 func (s *Server) handleSelectDevice(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
