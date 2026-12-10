@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"crypto/tls"
 	"encoding/base64"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -89,28 +92,13 @@ func main() {
 		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Media: mediaStore, Web: web, Agent: agentSrv,
 	}
 
+	// 同一端口「HTTP + HTTPS 自适应」：反代用 http 回源、或直接 https 访问、或明文 http 访问，都能正常服务，
+	// 从根上避免出现 "Client sent an HTTP request to an HTTPS server"（TLS 监听收到明文）这类协议不匹配问题。
+	tlsCfg := &tls.Config{Certificates: []tls.Certificate{p.TLS}, MinVersion: tls.VersionTLS12}
 	errCh := make(chan error, 1)
-	httpSrv := &http.Server{
-		Addr:         cfg.Addr,
-		Handler:      srv,
-		TLSNextProto: make(map[string]func(*http.Server, *tls.Conn, http.Handler)), // 禁用 HTTP/2 ALPN，gorilla/websocket 仅支持 HTTP/1.1
-	}
-	if cfg.TLS {
-		httpSrv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{p.TLS}, MinVersion: tls.VersionTLS12}
-		go func() {
-			log.Printf("统一端口(HTTPS/WSS) 监听 %s —— 网页控制台 + 设备 Agent 复用同一端口", cfg.Addr)
-			if err := httpSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
-				errCh <- err
-			}
-		}()
-	} else {
-		go func() {
-			log.Printf("统一端口(HTTP/WS) 监听 %s —— 网页控制台 + 设备 Agent 复用同一端口（明文，适合反代/沙箱预览）", cfg.Addr)
-			if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				errCh <- err
-			}
-		}()
-	}
+	go func() {
+		errCh <- serveDual(srv, cfg.Addr, tlsCfg)
+	}()
 
 	if strings.HasPrefix(cfg.Addr, "0.0.0.0:") {
 		log.Printf("提示：-addr=%s 只监听 IPv4；如需 IPv6 请改用 :<port>(双栈) 或 [::]:<port>", cfg.Addr)
@@ -126,3 +114,69 @@ func main() {
 		log.Printf("收到退出信号，服务停止")
 	}
 }
+
+// serveDual 在一个监听端口上同时支持「明文 HTTP」与「TLS(HTTPS/WSS)」：
+// 依据连接首字节判断——0x16 为 TLS 握手；否则按明文 HTTP 处理。
+func serveDual(handler http.Handler, addr string, tlsCfg *tls.Config) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	log.Printf("统一端口(HTTP + HTTPS 自适应) 监听 %s —— 网页控制台 + 设备 Agent 复用同一端口", addr)
+	plainCh := make(chan net.Conn, 128)
+	tlsCh := make(chan net.Conn, 128)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				bc := &prefixConn{Conn: c, r: bufio.NewReaderSize(c, 512)}
+				first, err := bc.r.Peek(1)
+				if err != nil {
+					c.Close()
+					return
+				}
+				if first[0] == 0x16 { // TLS handshake 记录
+					tlsCh <- tls.Server(bc, tlsCfg)
+				} else {
+					plainCh <- bc
+				}
+			}(c)
+		}
+	}()
+	// 禁用 HTTP/2 ALPN：gorilla/websocket 仅支持 HTTP/1.1。
+	nextProto := make(map[string]func(*http.Server, *tls.Conn, http.Handler))
+	tlsSrv := &http.Server{Handler: handler, TLSConfig: tlsCfg, TLSNextProto: nextProto}
+	plainSrv := &http.Server{Handler: handler, TLSNextProto: nextProto}
+	go func() { _ = tlsSrv.Serve(&chanListener{ch: tlsCh, addr: ln.Addr(), done: make(chan struct{})}) }()
+	return plainSrv.Serve(&chanListener{ch: plainCh, addr: ln.Addr(), done: make(chan struct{})})
+}
+
+// prefixConn 保留已被 Peek 的缓冲，Read 走 buffered reader。
+type prefixConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *prefixConn) Read(b []byte) (int, error) { return c.r.Read(b) }
+
+// chanListener 把 channel 里的连接当作监听结果交给 http.Server。
+type chanListener struct {
+	addr net.Addr
+	ch   chan net.Conn
+	done chan struct{}
+	once sync.Once
+}
+
+func (l *chanListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.ch:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+func (l *chanListener) Close() error   { l.once.Do(func() { close(l.done) }); return nil }
+func (l *chanListener) Addr() net.Addr { return l.addr }
