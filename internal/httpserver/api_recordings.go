@@ -14,7 +14,7 @@ import (
 type recordingView struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
-	Storage   string    `json:"storage"` // client | server
+	Storage   string    `json:"storage"` // 录音统一由服务端保存
 	Origin    string    `json:"origin"`  // device | server
 	Ext       string    `json:"ext"`
 	Size      int64     `json:"size"`
