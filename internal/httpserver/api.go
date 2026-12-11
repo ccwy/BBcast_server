@@ -996,12 +996,18 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	var req struct {
-		Source string `json:"source"`
+		Source  string `json:"source"`
+		ForceWs bool   `json:"forceWs"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	args := map[string]any{}
 	if req.Source != "" {
 		args["source"] = req.Source
+	}
+	// 监听/实时对话在网页端只消费 WS 音频帧；RTC 活跃时必须强制音频回 WS，
+	// 否则设备把音频推给 RTC，网页听不到任何声音。
+	if req.ForceWs {
+		args["forceWs"] = true
 	}
 	res, code, reason := s.doRelay(r, sess, "audio_"+op, args, 8000)
 	if code != http.StatusOK {

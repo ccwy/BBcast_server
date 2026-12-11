@@ -28,6 +28,7 @@ import (
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/recording"
 	"bbcast/server/internal/store"
+	"bbcast/server/internal/transcode"
 	"bbcast/server/internal/turnserver"
 	"bbcast/server/internal/webui"
 )
@@ -158,6 +159,11 @@ func main() {
 	}
 	agentSrv.AudioSink = rec
 	log.Printf("[录音] 服务端录音临时目录=%s，成品保存到媒体库", recording.DefaultDir(cfg.DataDir))
+	if transcode.Available() {
+		log.Printf("[录音] ffmpeg=%s 可用：录音停止/上传后自动转 MP3", transcode.FFmpegPath())
+	} else {
+		log.Printf("[录音] 警告：找不到 ffmpeg（%s），录音将保留 WAV；Docker 镜像默认已内置 ffmpeg", transcode.FFmpegPath())
+	}
 
 	srv := &httpserver.Server{
 		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Media: mediaStore, Rec: rec, Web: web, Agent: agentSrv, Turn: turnSrv,

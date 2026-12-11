@@ -335,6 +335,14 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleRecordings(w, r, sess, "delete")
 	case path == "/api/recordings/upload":
 		s.handleRecordings(w, r, sess, "upload")
+	case path == "/api/recordings/local":
+		s.handleRecordings(w, r, sess, "local")
+	case path == "/api/recordings/local/upload":
+		s.handleRecordings(w, r, sess, "local_upload")
+	case path == "/api/recordings/local/delete":
+		s.handleRecordings(w, r, sess, "local_delete")
+	case path == "/api/recordings/local/rename":
+		s.handleRecordings(w, r, sess, "local_rename")
 	case path == "/api/media":
 		s.handleMediaList(w, r, sess)
 	case strings.HasPrefix(path, "/api/media/file/"):
