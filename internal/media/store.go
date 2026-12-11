@@ -117,6 +117,14 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 		}
 		base, path := uniqueFileName(dir, audioFileName(name, ext), "")
 		fileName, full = filepath.ToSlash(filepath.Join("recordings", base)), path
+	} else if source == "screenshot" {
+		// 截屏单独放在 <data>/media/screenshots/ 子目录（“截屏文件夹”）。
+		dir := filepath.Join(s.dir, "screenshots")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return Item{}, err
+		}
+		base, path := uniqueFileName(dir, audioFileName(name, ext), "")
+		fileName, full = filepath.ToSlash(filepath.Join("screenshots", base)), path
 	} else {
 		full = filepath.Join(s.dir, fileName)
 	}
@@ -147,8 +155,8 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 		ID: id, Name: strings.TrimSpace(name), Kind: kind, Source: source,
 		Ext: ext, FileName: fileName, Size: n, CreatedAt: time.Now(),
 	}
-	if kind == "audio" {
-		// 录音文件名直接使用录制时的原始名称（已做安全处理并保证不重名），
+	if kind == "audio" || source == "screenshot" {
+		// 录音/截屏的文件名直接使用处理过的原始名称（已做安全处理并保证不重名），
 		// 列表、下载与磁盘上的文件名保持一致，不再使用随机 ID。
 		item.Name = filepath.Base(fileName)
 	}

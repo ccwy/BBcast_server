@@ -340,6 +340,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleRecordings(w, r, sess, "delete")
 	case path == "/api/media":
 		s.handleMediaList(w, r, sess)
+	case path == "/api/screenshot":
+		s.handleScreenshot(w, r, sess)
 	case strings.HasPrefix(path, "/api/media/file/"):
 		s.handleMediaFile(w, r, sess)
 	case path == "/api/media/delete":

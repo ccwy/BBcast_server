@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -429,4 +430,47 @@ func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess
 		op = "camera_record_start"
 	}
 	s.relayData(w, r, sess, op, map[string]any{}, 60000)
+}
+
+// handleScreenshot 保存“实时画面截屏”到媒体库的“截屏”文件夹（source=screenshot）。
+// 前端把当前画面编码成 dataURL(JPEG/PNG) POST 上来，解码后落到 <data>/media/screenshots/。
+func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Image string `json:"image"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 48<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	data := strings.TrimSpace(req.Image)
+	if data == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "缺少图片数据")
+		return
+	}
+	ext := "jpg"
+	if strings.HasPrefix(data, "data:") {
+		if i := strings.IndexByte(data, ','); i >= 0 {
+			if strings.Contains(data[:i], "png") {
+				ext = "png"
+			}
+			data = data[i+1:]
+		}
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(data))
+	if err != nil || len(raw) == 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "无效的图片数据")
+		return
+	}
+	name := "截图-" + time.Now().Format("20060102-150405")
+	it, err := s.Media.Save(name, "photo", "screenshot", ext, bytes.NewReader(raw), 0)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存截屏失败")
+		return
+	}
+	s.St.Audit("screenshot.save", map[string]any{"id": it.ID, "size": it.Size})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": it.ID, "name": it.Name, "size": it.Size})
 }

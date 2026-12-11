@@ -4,6 +4,7 @@ import { t, initI18n, onLangChange } from '../core/i18n.js';
 import { currentDeviceId, onDeviceChange, renderStatus } from '../core/devices.js';
 import { api } from '../core/auth.js';
 import { mountNav } from '../components/nav.js';
+import { openMedia } from '../components/media.js';
 import { createSocket } from '../features/ws.js';
 import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo } from '../features/screen.js';
 import { createRtc } from '../features/rtc.js';
@@ -549,6 +550,57 @@ if (fsBtn) {
   document.addEventListener('fullscreenchange', onFsChange);
   document.addEventListener('webkitfullscreenchange', onFsChange);
 }
+
+// ===== 截屏：把当前画面存成图片，POST 到服务端保存进媒体库“截屏”文件夹 =====
+function currentSurfaceCanvas() {
+  const cv = els.canvas, im = els.img;
+  const off = document.createElement('canvas');
+  const cvVisible = cv && !cv.hidden && cv.width > 0 && cv.height > 0;
+  const imVisible = im && !im.hidden && im.naturalWidth > 0;
+  if (cvVisible) { off.width = cv.width; off.height = cv.height; off.getContext('2d').drawImage(cv, 0, 0); return off; }
+  if (imVisible) { off.width = im.naturalWidth; off.height = im.naturalHeight; off.getContext('2d').drawImage(im, 0, 0); return off; }
+  return null;
+}
+async function captureLiveShot() {
+  const li = document.getElementById('liveInfo');
+  const off = currentSurfaceCanvas();
+  if (!off) { if (li) li.textContent = '暂无画面可截屏'; return; }
+  if (li) li.textContent = '正在保存截屏…';
+  try {
+    const dataUrl = off.toDataURL('image/jpeg', 0.92);
+    const r = await api('/api/screenshot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: dataUrl }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    if (li) li.textContent = '已保存截屏 ✓';
+    loadLiveShots();
+  } catch (e) {
+    if (li) li.textContent = '截屏保存失败：' + (e && e.message ? e.message : e);
+  }
+}
+async function loadLiveShots() {
+  const box = document.getElementById('liveShots');
+  if (!box) return;
+  try {
+    const r = await api('/api/media?source=screenshot');
+    if (!r.ok) return;
+    const d = await r.json().catch(() => ({}));
+    const items = (d && d.items) || [];
+    box.replaceChildren();
+    if (!items.length) { box.hidden = true; return; }
+    box.hidden = false;
+    for (const it of items.slice(0, 12)) {
+      const im = document.createElement('img');
+      im.className = 'live-shot-thumb';
+      im.src = '/api/media/file/' + encodeURIComponent(it.id);
+      im.title = it.name || '截屏';
+      im.onclick = () => { try { openMedia('/api/media/file/' + encodeURIComponent(it.id), 'image', it.name || '截屏'); } catch (_) {} };
+      box.appendChild(im);
+    }
+  } catch (_) {}
+}
+const liveShotBtn = document.getElementById('liveShotCapture');
+if (liveShotBtn) liveShotBtn.onclick = captureLiveShot;
+loadLiveShots();
 if ($('#liveShotToggle')) $('#liveShotToggle').onclick = () => { state.shotMode ? stopShotMode() : startShotMode(); };
 if ($('#liveVirtualToggle')) $('#liveVirtualToggle').onclick = () => { state.virtualMode ? stopVirtual() : startVirtual(); };
 $('#fpsGroup').querySelectorAll('button').forEach(b => {
