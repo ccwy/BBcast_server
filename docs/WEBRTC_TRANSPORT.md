@@ -223,3 +223,17 @@ curl -k -H "X-BB-Token: <token>" -H "Content-Type: application/json" \
 curl -k -H "X-BB-Token: <token>" -H "Content-Type: application/json" \
   -d '{"op":"diag_logcat"}' https://<host>:<port>/api/device/op
 ```
+
+## 9. 看屏模式在“强制 WebRTC”下黑屏（服务端 1.4.9）
+
+现象：传输策略选“强制 WebRTC”时，点“无障碍/ADB 截屏看屏”，页面一直停在“正在截屏…（约 1 帧/秒）”，但设备端 `screen_shot_start` 已成功、`[看屏] 已开启` 也正常；把策略切到“自动”或“仅 WS 中继”后画面立刻出现。
+
+根因不在 RTC 连接，也不在设备截屏：看屏模式为了低开销固定走 WS 二进制 JPEG，但前端 `onMessage` 在 `transportMode === 'rtc'` 时把所有 WS 二进制帧直接 `return` 丢弃了。页面因此收不到任何一帧，表现为黑屏；切到 WS 策略只是绕过了这个丢弃分支。
+
+修复：
+
+- `onMessage` 只在**非看屏模式**丢弃 WS 视频帧：`if (!state.shotMode && (transportMode === 'rtc' || transportMode === 'p2p')) return;`
+- 看屏模式切换传输策略时不再重启 PeerConnection；
+- 新增“仅 P2P（禁用 TURN）”策略，只保留 STUN，用于验证打洞是否能成功，失败不会回退 WS。
+
+验证：自动策略下看屏模式收到 5 帧、`1 fps`、画面正常；强制 RTC 下旧版本黑屏、新版本同样能出图。

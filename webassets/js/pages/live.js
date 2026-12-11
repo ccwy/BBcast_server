@@ -32,7 +32,7 @@ let lastCaptureLogged = '';
 let transportMode = 'auto';
 try {
   const savedMode = localStorage.getItem('bbcast.transportMode');
-  if (['auto', 'rtc', 'ws'].includes(savedMode)) transportMode = savedMode;
+  if (['auto', 'rtc', 'p2p', 'ws'].includes(savedMode)) transportMode = savedMode;
 } catch (_) {}
 
 const ctx = {
@@ -110,6 +110,12 @@ function applyTransportMode() {
   const sel = $('#transportMode');
   if (sel) sel.value = transportMode;
   if (!state.livePlaying) return;
+  // 看屏模式固定走 WS 截屏帧，和实时视频的 RTC 策略无关；这里不要重启 RTC，
+  // 否则会在截屏循环运行时重建 PeerConnection，白等一轮协商。
+  if (state.shotMode) {
+    setTransport('ws', '看屏模式固定走 WS 中继');
+    return;
+  }
   if (transportMode === 'ws') {
     if (rtc && rtc.isReady()) rtc.sendControl({ type: 'video_route', route: 'ws' });
     try { rtc?.close(); } catch (_) {}
@@ -119,7 +125,8 @@ function applyTransportMode() {
   }
   if (!rtc) return;
   rtc.start();
-  setTransport('idle', transportMode === 'rtc' ? '强制 WebRTC 协商中…' : 'WebRTC 协商中…');
+  setTransport('idle', transportMode === 'p2p' ? '仅 P2P：禁用 TURN，等待直连…'
+    : transportMode === 'rtc' ? '强制 WebRTC 协商中…' : 'WebRTC 协商中…');
 }
 
 // ---------- 采集方式（状态帧上报） ----------
@@ -312,7 +319,9 @@ async function startVirtual() {
   rtcWasReady = false;
   window.__waitingFirstFrame = true;
   setTransport(transportMode === 'ws' ? 'ws' : 'idle',
-    transportMode === 'ws' ? '手动选择 WS 中继' : transportMode === 'rtc' ? '强制 WebRTC：等待设备 answer…' : 'WebRTC 协商中…');
+    transportMode === 'ws' ? '手动选择 WS 中继'
+      : transportMode === 'p2p' ? '仅 P2P：禁用 TURN，等待设备 answer…'
+      : transportMode === 'rtc' ? '强制 WebRTC：等待设备 answer…' : 'WebRTC 协商中…');
   diagEvent('[会话] 开启虚拟屏采集 fps=' + state.liveFps + '，策略=' + transportMode);
   els.img.hidden = true;
   els.canvas.hidden = true;
@@ -411,7 +420,9 @@ async function startLive() {
   rtcWasReady = false;
   window.__waitingFirstFrame = true;
   setTransport(transportMode === 'ws' ? 'ws' : 'idle',
-    transportMode === 'ws' ? '手动选择 WS 中继' : transportMode === 'rtc' ? '强制 WebRTC：等待设备 answer…' : 'WebRTC 协商中…');
+    transportMode === 'ws' ? '手动选择 WS 中继'
+      : transportMode === 'p2p' ? '仅 P2P：禁用 TURN，等待设备 answer…'
+      : transportMode === 'rtc' ? '强制 WebRTC：等待设备 answer…' : 'WebRTC 协商中…');
   diagEvent('[会话] 开启屏幕采集 fps=' + state.liveFps + '，策略=' + transportMode);
   startFpsTimer();
   els.img.hidden = true;
@@ -538,8 +549,10 @@ function onMessage(m) {
     return;
   }
   if (m instanceof ArrayBuffer) {
-    // 强制 WebRTC 时不接受 WS 视频帧，避免“明明选了 RTC 实际还在走 WS”的假象。
-    if (transportMode === 'rtc') return;
+    // 实时视频：强制 RTC / 仅 P2P 时不接受 WS 视频帧，避免“选了 RTC 实际还在走 WS”的假象。
+    // 看屏模式是例外：设备端截屏 JPEG 只走 WS，此时即使策略是 RTC 也必须接收，
+    // 否则页面会一直停在“正在截屏…”的黑屏占位。
+    if (!state.shotMode && (transportMode === 'rtc' || transportMode === 'p2p')) return;
     onBinary(new Uint8Array(m));
     return;
   }
@@ -643,7 +656,7 @@ if (transportSelect) {
   transportSelect.value = transportMode;
   transportSelect.onchange = () => {
     const next = transportSelect.value;
-    if (!['auto', 'rtc', 'ws'].includes(next)) return;
+    if (!['auto', 'rtc', 'p2p', 'ws'].includes(next)) return;
     transportMode = next;
     try { localStorage.setItem('bbcast.transportMode', next); } catch (_) {}
     diagEvent('[传输] 手动切换策略：' + next);
@@ -660,7 +673,15 @@ rtc = createRtc({
   getIceServers: async () => {
     const r = await api('/api/rtc/config');
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    return r.json();
+    const cfg = await r.json();
+    if (transportMode === 'p2p' && Array.isArray(cfg.iceServers)) {
+      // 仅 P2P 诊断：删掉所有 turn:/turns: URL，只保留 STUN，用来验证能否打洞。
+      cfg.iceServers = cfg.iceServers.map(s => {
+        const urls = Array.isArray(s.urls) ? s.urls : [s.urls];
+        return { ...s, urls: urls.filter(u => !/^turns?:/i.test(String(u))) };
+      }).filter(s => s.urls.length);
+    }
+    return cfg;
   },
   onPath: path => {
     const label = path === 'relay' ? 'WebRTC 中继（TURN）'
@@ -682,16 +703,17 @@ rtc = createRtc({
       rtcWasReady = false;
       state.transportPath = '';
       if (reason) {
-        if (transportMode === 'rtc') {
-          setTransport('failed', 'WebRTC 失败：' + reason + '（手动强制，未回退 WS）');
+        if (transportMode === 'rtc' || transportMode === 'p2p') {
+          setTransport('failed', (transportMode === 'p2p' ? 'P2P 打洞失败：' : 'WebRTC 失败：')
+            + reason + (transportMode === 'p2p' ? '（仅 P2P，未加载 TURN，也未回退 WS）' : '（手动强制，未回退 WS）'));
         } else {
           setTransport('ws', 'WebRTC 不可用：' + reason + ' · 已回退 WS');
         }
       } else {
-        setTransport('ws', transportMode === 'rtc' ? 'WebRTC 未就绪' : 'WS 中继');
+        setTransport('ws', transportMode === 'rtc' || transportMode === 'p2p' ? 'WebRTC 未就绪' : 'WS 中继');
       }
       // 从 RTC 退回 WS 时参考链已断，等一个 WS 关键帧再恢复画面。
-      if (was && transportMode !== 'rtc') onResync();
+      if (was && transportMode !== 'rtc' && transportMode !== 'p2p') onResync();
     }
   },
 });

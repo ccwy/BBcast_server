@@ -51,9 +51,14 @@ func (s *Server) handleRTCHealth(w http.ResponseWriter, r *http.Request, _ *auth
 	turnPort := s.Cfg.TURNPort
 	relayMin, relayMax := s.Cfg.TURNMinPort, s.Cfg.TURNMaxPort
 	if s.Turn != nil {
+		if e := s.Turn.InitError(); e != "" {
+			checkErr = "TURN 启动失败: " + e
+		}
 		c, e, t := s.Turn.LastCheck()
 		checks = c
-		checkErr = e
+		if e != "" {
+			checkErr = e
+		}
 		if !t.IsZero() {
 			checkedAt = t.Format("2006-01-02T15:04:05Z07:00")
 		}
@@ -77,15 +82,21 @@ func (s *Server) handleRTCHealth(w http.ResponseWriter, r *http.Request, _ *auth
 		"signaling": "wss",
 		"stun":      defaultSTUNServers,
 		"turn": map[string]any{
-			"enabled":      turnEnabled,
-			"listening":    turnEnabled,
-			"publicIp":     s.Cfg.TURNPublicIP,
-			"port":         turnPort,
-			"relayMin":     relayMin,
-			"relayMax":     relayMax,
-			"checkedAt":    checkedAt,
-			"checks":       checks,
-			"error":        checkErr,
+			"enabled":   turnEnabled,
+			"listening": turnEnabled,
+			"publicIp":  s.Cfg.TURNPublicIP,
+			"port":      turnPort,
+			"relayMin":  relayMin,
+			"relayMax":  relayMax,
+			"checkedAt": checkedAt,
+			"checks":    checks,
+			"error":     checkErr,
+			"initError": func() string {
+				if s.Turn != nil {
+					return s.Turn.InitError()
+				}
+				return ""
+			}(),
 			"externalNote": "容器内只能验证监听、凭据与 relay 分配；公网端口/防火墙需从外网验证",
 		},
 	})

@@ -321,6 +321,7 @@
   "xport_mode_auto": "Auto (prefer WebRTC)",
   "xport_mode_rtc": "Force WebRTC",
   "xport_mode_ws": "WS relay only",
-  "xport_mode_hint": "Auto: try WebRTC then fall back to WS; Force: WebRTC only; WS only: do not negotiate WebRTC",
-  "xport_failed": "WebRTC failed"
+  "xport_mode_hint": "Auto: try WebRTC then fall back to WS; Force: WebRTC only; P2P only: no TURN, hole punching only; WS only: do not negotiate WebRTC",
+  "xport_failed": "WebRTC failed",
+  "xport_mode_p2p": "Direct P2P only (disable TURN)"
 }

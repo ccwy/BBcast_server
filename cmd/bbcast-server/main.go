@@ -127,6 +127,8 @@ func main() {
 	switch {
 	case !cfg.TURNEnabled:
 		log.Printf("[RTC] TURN 已关闭（TURN_ENABLED=false），只下发 STUN；对称 NAT/运营商网络会回退 WS")
+	case turnSrv.InitError() != "":
+		log.Printf("[RTC] TURN 未启动：%s；服务继续运行，只下发 STUN（不会因启动时 DNS 抖动反复重启容器）", turnSrv.InitError())
 	case !turnSrv.Enabled():
 		log.Printf("[RTC] TURN 未启动：TURN_PUBLIC_IP 为空，只下发 STUN；跨对称 NAT/运营商网络会回退 WS。设置 TURN_PUBLIC_IP 并放行 UDP/TCP %d 与 relay 端口 %d-%d 可启用中转", cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
 	default:

@@ -59,6 +59,7 @@ type Server struct {
 	families   []int
 	minPort    int
 	maxPort    int
+	initErr    string
 
 	healthMu     sync.Mutex
 	lastChecks   []CheckResult
@@ -73,9 +74,13 @@ func New(cfg Config) (*Server, error) {
 		return &Server{}, nil
 	}
 	publicHost := strings.TrimSpace(cfg.PublicIP)
-	resolved, err := resolvePublic(publicHost)
+	// Docker 启动瞬间 127.0.0.11 内置 DNS 可能还没就绪；之前这里一次解析失败就
+	// log.Fatalf，容器退出后被 restart 拉起才恢复。这里先短暂重试，仍失败则让
+	// 服务端继续启动（仅 STUN），不要把整个容器打崩。
+	resolved, err := resolvePublicWithRetry(publicHost, 3)
 	if err != nil {
-		return nil, err
+		log.Printf("[TURN] 解析 TURN_PUBLIC_IP=%q 失败，TURN 暂不启用，服务继续启动（仅 STUN）：%v", publicHost, err)
+		return &Server{initErr: err.Error()}, nil
 	}
 	if cfg.Port <= 0 || cfg.Port > 65535 {
 		return nil, fmt.Errorf("TURN_PORT 非法: %d", cfg.Port)
@@ -219,6 +224,15 @@ func closeClosers(closers []io.Closer) {
 	for _, c := range closers {
 		_ = c.Close()
 	}
+}
+
+// InitError 返回启动时阻止 TURN 启用的原因（目前主要是 DNS 解析失败）。
+// 非空时 TURN 未运行，但服务端其他功能正常。
+func (s *Server) InitError() string {
+	if s == nil {
+		return ""
+	}
+	return s.initErr
 }
 
 // Enabled 表示 TURN 是否真正在运行。
@@ -375,6 +389,26 @@ func normalizeHost(raw string) string {
 		host = host[1 : len(host)-1]
 	}
 	return host
+}
+
+// resolvePublicWithRetry 在容器刚启动、Docker 内置 DNS 尚未就绪时做短暂退避重试。
+// 每次 resolvePublic 自己带 5s 超时；这里总等待时间可控，避免启动被长时间挂住。
+func resolvePublicWithRetry(raw string, attempts int) (publicAddress, error) {
+	if attempts < 1 {
+		attempts = 1
+	}
+	var last error
+	for i := 0; i < attempts; i++ {
+		addr, err := resolvePublic(raw)
+		if err == nil {
+			return addr, nil
+		}
+		last = err
+		if i+1 < attempts {
+			time.Sleep(time.Duration(i+1) * time.Second)
+		}
+	}
+	return publicAddress{}, last
 }
 
 // resolvePublic 解析 TURN_PUBLIC_IP：IPv4/IPv6 字面量或域名。
