@@ -108,10 +108,9 @@ object RtcSession {
                     }
                     if (current) {
                         sendSignal(id, JSONObject().put("type", "rtc_state").put("ready", up))
-                        if (up) {
-                            sendConfigNow()
-                            onNeedKeyFrame?.invoke()
-                        }
+                        // 无论切到 RTC 还是退回 WS，都强制一个 IDR，避免解码器参考链断开后花屏。
+                        sendConfigNow()
+                        onNeedKeyFrame?.invoke()
                     }
                 },
             )
@@ -143,7 +142,8 @@ object RtcSession {
     fun setVideoRoute(useRtc: Boolean) {
         val ok = useRtc && ready && link != null
         videoRoute = ok
-        if (ok) onNeedKeyFrame?.invoke()
+        // 路由切换的两端都从关键帧重新起播。
+        onNeedKeyFrame?.invoke()
     }
 
     fun videoActive(): Boolean = videoRoute && ready && link != null
@@ -192,8 +192,10 @@ object RtcSession {
 
     fun close() {
         val old: RtcLink?
+        val wasActive: Boolean
         synchronized(lock) {
             old = link
+            wasActive = ready || videoRoute
             link = null
             currentId = -1
             expectedToken = ""
@@ -201,5 +203,6 @@ object RtcSession {
             videoRoute = false
         }
         old?.close()
+        if (wasActive) onNeedKeyFrame?.invoke()
     }
 }

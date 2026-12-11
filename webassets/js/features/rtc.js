@@ -228,6 +228,8 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
 
   function close() {
     if (closed) return;
+    // 主动停流/切页时告诉设备释放 PeerConnection；WS 已断时 send 会被静默忽略。
+    send({ type: 'rtc_cancel', rtcId: id });
     closed = true;
     ready = false;
     clearTimeout(disconnectTimer);

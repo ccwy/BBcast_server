@@ -29,6 +29,7 @@ const els = {
 };
 let ws = null;
 let rtc = null;
+let rtcWasReady = false;
 
 const ctx = {
   state,
@@ -246,6 +247,7 @@ async function startVirtual() {
   state.capture = 'virtual';
   renderCapture();
   resetScreen();
+  rtcWasReady = false;
   window.__waitingFirstFrame = true;
   setTransport('idle', '');
   els.img.hidden = true;
@@ -267,6 +269,7 @@ async function startVirtual() {
     startFpsTimer();
     setVolumeEnabled(true);
     $('#liveInfo').textContent = t('live_virtual_hint');
+    rtcWasReady = false;
     burstKeyframes(2000);
     rtc?.start();
     window.__nh = setTimeout(() => {
@@ -335,6 +338,7 @@ function startLive() {
   state.capture = 'screen';
   renderCapture();
   resetScreen();
+  rtcWasReady = false;
   window.__waitingFirstFrame = true;
   setTransport('idle', '');
   startFpsTimer();
@@ -506,9 +510,17 @@ rtc = createRtc({
   onControl: m => onMessage(m),
   onVideo: (bytes, key) => onRtcVideo(bytes, key),
   onState: (up, reason) => {
-    if (up) setTransport('rtc', 'WebRTC 直连');
-    else if (reason) setTransport('ws', 'WebRTC 不可用：' + reason + ' · 已回退 WS');
-    else setTransport('ws', 'WS 中继');
+    if (up) {
+      rtcWasReady = true;
+      setTransport('rtc', 'WebRTC 直连');
+    } else {
+      const was = rtcWasReady;
+      rtcWasReady = false;
+      if (reason) setTransport('ws', 'WebRTC 不可用：' + reason + ' · 已回退 WS');
+      else setTransport('ws', 'WS 中继');
+      // 从 RTC 退回 WS 时参考链已断，等一个 WS 关键帧再恢复画面。
+      if (was) onResync();
+    }
   },
 });
 
