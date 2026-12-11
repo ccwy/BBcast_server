@@ -23,6 +23,18 @@ env:
   SERVER_PUBKEY: "${{ github.event.inputs.server_pubkey || vars.SERVER_PUBKEY }}"
 
 jobs:
+
+  web:
+    name: web js syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check web ES modules
+        run: bash scripts/check-web-js.sh
+
   android:
     name: android apk (arm+x86)
     runs-on: ubuntu-latest

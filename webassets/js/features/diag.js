@@ -202,10 +202,69 @@ async function authorizeAdb(btn) {
   }
 }
 
+async function askPairCode() {
+  // 浏览器不能打开电视的系统设置，也不能替系统弹出配对码。把顺序写清楚，避免用户只看到一个“要 6 位码”的输入框。
+  const fallback = () => (window.prompt(t('adb_pair_prompt')) || '').trim();
+  if (typeof HTMLDialogElement === 'undefined' || !document.body) return fallback();
+  return new Promise(resolve => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'bb-pair-dialog';
+    dlg.innerHTML = `
+      <div class="bb-pair-head">
+        <strong>${t('adb_pair_title')}</strong>
+        <button type="button" class="bb-pair-x" data-close aria-label="${t('adb_pair_cancel')}">×</button>
+      </div>
+      <div class="bb-pair-body">
+        <p>${t('adb_pair_help')}</p>
+        <ol>
+          <li>${t('adb_pair_step_wifi')}</li>
+          <li>${t('adb_pair_step_open')}</li>
+          <li>${t('adb_pair_step_show')}</li>
+          <li>${t('adb_pair_step_keep')}</li>
+        </ol>
+        <label class="bb-pair-label">${t('adb_pair_code_label')}</label>
+        <input class="bb-pair-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
+        <p class="bb-pair-error" hidden>${t('adb_pair_code_invalid')}</p>
+      </div>
+      <div class="bb-pair-actions">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-close>${t('adb_pair_cancel')}</button>
+        <button type="button" class="btn btn-sm btn-primary" data-ok>${t('adb_pair_start')}</button>
+      </div>`;
+    document.body.appendChild(dlg);
+    const input = dlg.querySelector('.bb-pair-input');
+    const err = dlg.querySelector('.bb-pair-error');
+    let done = false;
+    const finish = value => {
+      if (done) return;
+      done = true;
+      try { dlg.close(); } catch (_) {}
+      dlg.remove();
+      resolve(value);
+    };
+    dlg.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => finish(null)));
+    dlg.addEventListener('cancel', e => { e.preventDefault(); finish(null); });
+    dlg.querySelector('[data-ok]').addEventListener('click', () => {
+      const code = (input.value || '').trim();
+      if (!/^\d{6}$/.test(code)) {
+        err.hidden = false;
+        input.focus();
+        return;
+      }
+      finish(code);
+    });
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); dlg.querySelector('[data-ok]').click(); }
+    });
+    try { dlg.showModal(); } catch (_) { dlg.remove(); resolve(fallback()); return; }
+    input.focus();
+  });
+}
+
 async function pairAdb(btn) {
   const info = document.getElementById('liveInfo');
   if (!currentDeviceId()) return;
-  const code = (window.prompt(t('adb_pair_prompt')) || '').trim();
+  const code = await askPairCode();
+  if (code == null) return;
   if (!/^\d{6}$/.test(code)) {
     if (info) info.textContent = t('adb_pair_code_invalid');
     return;

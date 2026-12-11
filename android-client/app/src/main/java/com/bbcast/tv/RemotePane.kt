@@ -75,7 +75,7 @@ class RemotePane(private val act: Activity, parent: LinearLayout, private val op
             addView(second, Ui.wrap(act, start = 10f))
             adbAuth = Ui.button(act, act.getString(R.string.adb_auth_btn)) { authorizeAdb() }
             addView(adbAuth, Ui.wrap(act, start = 10f))
-            adbPair = Ui.button(act, act.getString(R.string.adb_wireless_pair_btn)) {
+            adbPair = Ui.button(act, act.getString(R.string.adb_wireless_entry_btn)) {
                 WirelessPairUi.show(act) { render(); if (Adb.isAuthorized(act)) Remote.connect() }
             }
             addView(adbPair, Ui.wrap(act, start = 10f))

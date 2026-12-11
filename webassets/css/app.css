@@ -179,3 +179,49 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
   span.cell-ellipsis{max-width:42vw}
 }
 .cam-media-tile .cam-acts{position:absolute;right:6px;bottom:6px;display:flex;gap:4px;z-index:2}
+
+/* 无线调试配对引导：电视系统生成的配对码不能由网页直接弹出，先把四步写在弹窗里 */
+.bb-pair-dialog {
+  width: min(540px, calc(100vw - 28px));
+  padding: 0;
+  border: 1px solid #3a3a3c;
+  border-radius: 14px;
+  background: #1c1c1e;
+  color: #f5f5f7;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, .55);
+}
+.bb-pair-dialog::backdrop { background: rgba(0, 0, 0, .62); }
+.bb-pair-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 18px 10px;
+  font-size: 16px;
+}
+.bb-pair-x {
+  border: 0;
+  background: transparent;
+  color: #8e8e93;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+.bb-pair-body { padding: 0 18px 4px; font-size: 13px; line-height: 1.65; color: #d1d1d6; }
+.bb-pair-body p { margin: 0 0 8px; }
+.bb-pair-body ol { margin: 0 0 12px; padding-left: 20px; }
+.bb-pair-body li { margin: 4px 0; }
+.bb-pair-label { display: block; color: #f5f5f7; margin-bottom: 6px; }
+.bb-pair-input {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid #48484a;
+  border-radius: 8px;
+  background: #2c2c2e;
+  color: #fff;
+  font-size: 18px;
+  letter-spacing: 4px;
+  text-align: center;
+}
+.bb-pair-input:focus { outline: 2px solid #0d6efd; border-color: transparent; }
+.bb-pair-error { color: #ff6b6b; margin: 6px 0 0; }
+.bb-pair-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 18px 18px; }

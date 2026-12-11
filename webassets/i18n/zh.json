@@ -284,8 +284,8 @@
   "upgrade_pushed": "已推送 %s，设备正在下载安装（可在「安装软件」里看进度）。",
   "upgrade_offline": "设备离线：升级包已记录，设备上线后会自动下发。",
   "adb_auth_btn": "授权 ADB",
-  "adb_pair_btn": "无线配对",
-  "adb_pair_prompt": "请输入电视“无线调试 › 使用配对码配对设备”弹窗里的 6 位码",
+  "adb_pair_btn": "无线调试配对",
+  "adb_pair_prompt": "配对码由电视系统生成：先连 Wi-Fi，再打开 开发者选项 › 无线调试 › 使用配对码配对设备，保持系统弹窗，输入其中的 6 位码。",
   "adb_pairing": "正在配对…",
   "adb_pair_ok": "无线 ADB 已配对",
   "adb_pair_fail": "无线配对失败",
@@ -305,5 +305,16 @@
   "capture_adb": "ADB 调试",
   "capture_wireless_adb": "无线 ADB 调试",
   "capture_a11y": "无障碍截屏",
-  "capture_virtual": "虚拟屏"
+  "capture_virtual": "虚拟屏",
+  "status_loading": "加载中…",
+  "status_load_failed": "设备列表加载失败，点此重试",
+  "adb_pair_title": "无线调试配对",
+  "adb_pair_help": "配对码由电视上的 Android 系统生成，网页不能直接弹出电视的系统配对框。请按顺序操作：",
+  "adb_pair_step_wifi": "电视先连接 Wi-Fi。只有有线网络时，Android 不提供无线调试，也不会出现配对码。",
+  "adb_pair_step_open": "电视打开 开发者选项 › 无线调试，并开启。",
+  "adb_pair_step_show": "点“使用配对码配对设备”，系统会弹出 6 位配对码和 IP:端口。",
+  "adb_pair_step_keep": "保持系统弹窗不要关闭，回到本页输入这 6 位码。",
+  "adb_pair_code_label": "6 位配对码",
+  "adb_pair_cancel": "取消",
+  "adb_pair_start": "开始配对"
 }

@@ -14,8 +14,6 @@ import { setupAudio, audioStop, isAudioOn, onAudioFrame, onAudioRtc } from '../f
 import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/volume.js';
 import { applyState, resetDiag, permOk } from '../features/diag.js';
 
-mountNav('live');
-
 const state = {
   livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false,
   transport: 'idle', transportDetail: '', shotMode: false, virtualMode: false, virtualStopping: false, capture: 'none',
@@ -331,7 +329,7 @@ async function stopVirtual() {
   syncLiveControls();
 }
 
-function startLive() {
+async function startLive() {
   if (!currentDeviceId()) { alert(t('need_device')); return; }
   if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
   if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
@@ -504,6 +502,7 @@ function setupCollapse() {
 }
 
 await initI18n();
+mountNav('live');
 setupCollapse();
 renderCapture();
 renderShotToggle();

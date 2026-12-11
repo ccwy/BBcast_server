@@ -416,8 +416,12 @@ class MainActivity : Activity() {
         // 入口不能依赖 Adb.status：无论缓存状态如何，Android 12+ 都保留无线配对/重新配对入口
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val paired = WirelessAdb.isPaired(this)
-            val label = if (paired) getString(R.string.adb_wireless_entry_paired)
-                else getString(R.string.adb_wireless_entry_unpaired)
+            val label = when {
+                !WirelessAdb.hasWifi(this) -> getString(R.string.adb_wireless_entry_no_wifi)
+                !WirelessAdb.isWirelessDebuggingEnabled(this) -> getString(R.string.adb_wireless_entry_off)
+                paired -> getString(R.string.adb_wireless_entry_paired)
+                else -> getString(R.string.adb_wireless_entry_unpaired)
+            }
             permContainer.addView(permButton(label, neutral) {
                 WirelessPairUi.show(this) { render() }
             })

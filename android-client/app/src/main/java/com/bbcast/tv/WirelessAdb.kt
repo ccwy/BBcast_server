@@ -2,6 +2,8 @@ package com.bbcast.tv
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.ssl.SSLSockets
@@ -80,6 +82,14 @@ internal object WirelessAdb {
 
     fun isWirelessDebuggingEnabled(ctx: Context): Boolean = runCatching {
         Settings.Global.getInt(ctx.contentResolver, "adb_wifi_enabled", 0) == 1
+    }.getOrDefault(false)
+
+    /** 是否有 Wi-Fi 网络。Android 的无线调试只通过 Wi-Fi 提供，纯有线电视不会出现配对码。 */
+    fun hasWifi(ctx: Context): Boolean = runCatching {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
+        cm.allNetworks.any { n ->
+            cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
     }.getOrDefault(false)
 
     fun isPaired(ctx: Context): Boolean {
@@ -162,7 +172,7 @@ internal object WirelessAdb {
     @android.annotation.TargetApi(Build.VERSION_CODES.S)
     fun pair(ctx: Context, code: String): Boolean {
         val endpoint = discoverPairing(ctx)
-            ?: throw IOException("未发现系统无线调试配对服务，请先在开发者选项里点“使用配对码配对设备”")
+            ?: throw IOException(ctx.getString(R.string.adb_wireless_pair_service_missing))
         val key = AdbTlsKey.load(ctx)
         // adbd 的配对服务通常监听所有网卡；优先用 mDNS 解析出的地址，失败再试回环地址
         for (host in listOf(endpoint.host, "127.0.0.1").distinct()) {
