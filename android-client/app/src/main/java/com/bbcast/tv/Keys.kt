@@ -358,6 +358,16 @@ object Adb {
     fun tap(ctx: Context, x: Int, y: Int) =
         run(ctx, if (cmdInput) "cmd input ${displayArg()}tap $x $y" else "input ${displayArg()}tap $x $y")
 
+    /** 通过 ADB input text 注入文字。仅作无障碍失败后的兜底；中文/复杂字符不一定被系统 KeyCharacterMap 接受。 */
+    fun inputText(ctx: Context, text: String): Boolean {
+        if (text.isEmpty()) return true
+        // input text 用 %s 表示空格；换行在 shell 命令里按空格处理，避免一条命令被拆成多行。
+        val oneLine = text.replace("\r\n", "\n").replace('\n', ' ')
+        val arg = oneLine.replace(" ", "%s").replace("'", "'\\''")
+        run(ctx, if (cmdInput) "cmd input ${displayArg()}text '$arg'" else "input ${displayArg()}text '$arg'")
+        return true
+    }
+
     fun swipe(ctx: Context, x1: Int, y1: Int, x2: Int, y2: Int, ms: Int) =
         run(ctx, if (cmdInput) "cmd input ${displayArg()}swipe $x1 $y1 $x2 $y2 $ms"
         else "input ${displayArg()}swipe $x1 $y1 $x2 $y2 $ms")

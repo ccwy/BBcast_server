@@ -3,6 +3,7 @@ package com.bbcast.tv.rtc
 import android.content.Context
 import android.util.Log
 import com.bbcast.tv.AgentClient
+import com.bbcast.tv.Diag
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -81,8 +82,10 @@ object RtcSession {
         val token = data.optString("rtcToken")
         if (id < 0 || sdp.isEmpty() || token.isEmpty()) {
             Log.w(TAG, "invalid rtc offer id=$id sdp=${sdp.length} token=${token.length}")
+            Diag.log("[WebRTC] 忽略无效 offer id=$id sdp=${sdp.length} token=${token.length}")
             return
         }
+        Diag.log("[WebRTC] 收到 offer id=$id sdp=${sdp.length} token=${token.length}")
         val old: RtcLink?
         val newLink: RtcLink
         synchronized(lock) {
@@ -112,6 +115,7 @@ object RtcSession {
                         }
                     }
                     if (current) {
+                        Diag.log("[WebRTC] 链路${if (up) "就绪" else "断开"} id=$id")
                         sendSignal(id, JSONObject().put("type", "rtc_state").put("ready", up))
                         // 无论切到 RTC 还是退回 WS，都强制一个 IDR，避免解码器参考链断开后花屏。
                         sendConfigNow()
@@ -173,6 +177,7 @@ object RtcSession {
     /** 浏览器确认 RTC 可用后切视频到 DataChannel；失败时切回 WS。 */
     fun setVideoRoute(useRtc: Boolean) {
         val ok = useRtc && ready && link != null
+        if (ok != videoRoute) Diag.log("[WebRTC] 视频路由 -> ${if (ok) "RTC/DataChannel" else "WS 中继"}")
         videoRoute = ok
         // 路由切换的两端都从关键帧重新起播。
         onNeedKeyFrame?.invoke()
@@ -253,6 +258,9 @@ object RtcSession {
             audioSeq.set(0)
         }
         old?.close()
-        if (wasActive) onNeedKeyFrame?.invoke()
+        if (wasActive) {
+            Diag.log("[WebRTC] 会话关闭，视频回退 WS")
+            onNeedKeyFrame?.invoke()
+        }
     }
 }

@@ -135,7 +135,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			logx.Debugf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", dev.ID, !dev.DiagOff)
 		}
 	}
-	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线", dev.ID, dev.Name, ip)
+	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线（传输=WSS/TLS）", dev.ID, dev.Name, ip)
 	// 设备断线期间可能错过了安装包下发：上线后立即补偿重发，避免安装记录一直停在“排队中”
 	s.replayPendingPushes(d)
 	go s.pingLoop(d)
@@ -149,6 +149,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	for {
 		mt, raw, err := conn.ReadMessage()
 		if err != nil {
+			log.Printf("[设备] deviceId=%s 连接断开：%v", dev.ID, err)
 			return
 		}
 		// 设备实时画面媒体帧：二进制透传给正在观看的浏览器（省去 base64 + JSON 编解码与 33% 体积膨胀）

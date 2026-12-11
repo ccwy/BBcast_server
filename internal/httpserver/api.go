@@ -221,7 +221,16 @@ func (s *Server) handleText(w http.ResponseWriter, r *http.Request, sess *auth.S
 		writeErr(w, code, reason)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "result": resultText(res)})
+	out := map[string]any{"ok": res.OK, "result": resultText(res)}
+	if len(res.Data) > 0 {
+		var data map[string]any
+		if json.Unmarshal(res.Data, &data) == nil {
+			if via, ok := data["via"].(string); ok {
+				out["via"] = via
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleServerInfo 返回设备接入所需的信息（TLS 固定 CA 指纹），供「设备管理/添加设备」展示。

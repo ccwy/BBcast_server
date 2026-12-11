@@ -4,6 +4,7 @@ import { currentDeviceId } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 
 let tv = null;
+const localLines = [];
 const PERM_CN = { camera: '相机', sms: '短信', call_log: '通话记录', contacts: '通讯录', storage: '文件存储', record_audio: '录音', accessibility: '无障碍', adb: 'ADB 调试', screen: '屏幕采集' };
 
 export const getTv = () => tv;
@@ -374,15 +375,24 @@ function renderPerms(m) {
 }
 
 let diagSig = '';
-// 诊断日志只展示设备上报的运行日志（设备端 Diag 内存环形，随状态每 2s 上报）
+// 浏览器侧事件：连接、传输切换、采集方式、RTC 路径。和设备日志放在同一个框里，排查时按时间顺序看。
+export function diagEvent(msg) {
+  const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  localLines.push(t + ' [网页] ' + msg);
+  if (localLines.length > 80) localLines.shift();
+  diagSig = '';
+  renderDiag(tv || {});
+}
+
+// 诊断日志展示浏览器侧事件 + 设备上报的运行日志（设备端 Diag 内存环形，随状态每 2s 上报）
 function renderDiag(m) {
   const box = document.getElementById('liveDiagLog');
   if (!box) return;
   const logs = (m && m.logs) || [];
-  const sig = logs.length + '|' + (logs[logs.length - 1] || '');
+  const sig = localLines.length + '|' + logs.length + '|' + (logs[logs.length - 1] || '');
   if (sig === diagSig) return;
   diagSig = sig;
-  box.textContent = logs.slice(-120).join('\n');
+  box.textContent = [...localLines, ...logs.slice(-120)].join('\n');
   box.scrollTop = box.scrollHeight;
 }
 

@@ -316,5 +316,11 @@
   "adb_pair_step_keep": "不要离开电视的系统配对码页面；在手机/电脑的本页输入这 6 位码，服务端会让电视后台完成配对。",
   "adb_pair_code_label": "6 位配对码",
   "adb_pair_cancel": "取消",
-  "adb_pair_start": "开始配对"
+  "adb_pair_start": "开始配对",
+  "xport_mode": "传输策略",
+  "xport_mode_auto": "自动（优先 WebRTC）",
+  "xport_mode_rtc": "强制 WebRTC",
+  "xport_mode_ws": "仅 WS 中继",
+  "xport_mode_hint": "自动：先 WebRTC，失败回退 WS；强制：只接受 WebRTC；仅 WS：不协商 WebRTC",
+  "xport_failed": "WebRTC 失败"
 }

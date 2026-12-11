@@ -77,11 +77,11 @@
 |---|---|---|
 | 身份 | 登录 / 退出 / 首次初始化向导；多租户隔离；中英双语 | `/api/login`、`/api/setup`、会话 Cookie |
 | 设备 | 直接入网 / 一次性入网码；设备列表/选择/重命名/删除；在线心跳 | `handleEnroll`、`handleEnrollCodes`、`/agent` |
-| 实时画面 | **WS 中继 + WebRTC DataChannel 双传输 + WebCodecs H.264** 解码；帧率档 15/24/30/45/60。能打洞时视频走 WebRTC 直连，失败自动回退 WS 中继 | `ScreenCaptureService`(MediaProjection+MediaCodec) + 前端 `screen.js` / `rtc.js` |
+| 实时画面 | **WS 中继 + WebRTC DataChannel 双传输 + WebCodecs H.264** 解码；帧率档 15/24/30/45/60；传输策略可手动选自动/强制 WebRTC/仅 WS。能打洞时视频走 WebRTC 直连，自动模式失败回退 WS 中继 | `ScreenCaptureService`(MediaProjection+MediaCodec) + 前端 `screen.js` / `rtc.js` |
 | 看屏模式 | Android 11+ 优先用**无障碍截屏**轮询出图（约 1fps，免屏幕共享授权）；Android 10 及以下或无障碍不可用且 ADB 可用时，自动改用 **ADB `screencap`**，JPEG 经 `<img>` 渲染 | `ScreenShotMode.kt`、`Adb.screenshot()` |
 | 穿透触控 | 在画面上点按/滑动/长按/滚轮控制设备（坐标按 `object-fit:contain` 内容区归一化映射） | 前端 `touch.js` + `BbAccessibilityService` 手势 |
-| 遥控/输入 | 安卓导航键（返回/主页/最近任务/方向/OK/音量/电源…）；远程打字（无障碍 `ACTION_SET_TEXT`，退格/回车也走无障碍，不依赖电视输入法） | `/ws type:key`、`/api/text`、`BbAccessibilityService` |
-| 声音 | 回传设备声音（**内置声音 AudioPlaybackCapture** 或**麦克风**），浏览器 WebAudio 播放；设备媒体音量可调 | `AudioCapture.kt`、`/api/audio/*`、`volume_set` |
+| 遥控/输入 | 安卓导航键（返回/主页/最近任务/方向/OK/音量/电源…）；远程打字（无障碍 `ACTION_SET_TEXT` 优先，失败且 ADB 已授权时用 `input text` 兜底；不依赖电视输入法） | `/ws type:key`、`/api/text`、`BbAccessibilityService` |
+| 声音 | 回传设备声音（**内置声音 AudioPlaybackCapture** 或**麦克风**），浏览器 WebAudio 播放；虚拟屏视频引擎本身不含音频，但可独立开麦克风/内录；设备媒体音量可调 | `AudioCapture.kt`、`/api/audio/*`、`volume_set` |
 | 定位 | 周期采集 GPS/网络定位，定位管理页地图展示（OSM/高德/百度）；设备上报 WGS-84，前端按地图源转 GCJ-02/BD-09；高德/百度 AK 保存在服务端 `settings` 表（换浏览器/换电脑仍生效） | `LocationCapture.kt`、`/api/locations`、`/api/settings` |
 | 相机 | 预览 / 拍照 / 录像（Camera1 兼容实现），画面上传媒体库 | `CameraStream.kt`、`/api/camera/*` |
 | 相册 | 列出设备相册、缩略图、按需拉取原图/原视频到媒体库播放、删除 | `DeviceOps`、`/api/gallery/*` |
@@ -474,7 +474,7 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 
 **ADB 权限与控制**：客户端主页权限区、设置页/首次引导的 ADB 卡片会显示「ADB 调试：已授权 / 未授权 / USB 调试未开 / 5555 端口未监听 / 未检测」，并提供「授权 ADB」按钮触发一次本机连接；服务端实时画面右侧「客户端权限」里也有「授权 ADB」按钮，可通过 `adb_auth` 指令远程触发同一授权流程，电视上确认“允许 USB 调试”后缓存为已授权；实时画面右侧「客户端权限」也会显示同一状态。ADB 控制可用时，底部返回/主页/最近任务、音量键与触控穿透优先走 ADB；音量滑块的绝对值优先用 `media volume --stream 3 --set`，ROM 忽略命令时回退 `AudioManager`。ADB 触控不依赖无障碍，但无障碍不可用时不会显示圆点光标（触控仍然生效）。
 
-**构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无自研 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle，以及 `stream-video-webrtc-android`（内含 `libjingle_peerconnection_so.so`，与 DD-Remote 同版本）。版本 `versionCode = 40`、`versionName = "1.4.3"`。
+**构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无自研 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle，以及 `stream-video-webrtc-android`（内含 `libjingle_peerconnection_so.so`，与 DD-Remote 同版本）。版本 `versionCode = 42`、`versionName = "1.4.5"`。
 
 **单包构建**：重新引入 WebRTC 后 APK 含 arm64-v8a/armeabi-v7a/x86/x86_64 的 `libjingle_peerconnection_so.so`，继续只产出一个 universal APK；debug/release 都开启 R8 + 资源压缩。实测约 49MB，体积主要来自 WebRTC 原生库。
 
@@ -519,14 +519,14 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **docker logs 只有几行 / 想看请求明细**：默认 `LOG_LEVEL=info`，故意不打印每个请求。排查时加 `-e LOG_LEVEL=debug` 重启，会输出访问日志和设备操作细节；平时别长期开 debug，日志量大既占内存也会拖慢服务。
 - **电视上没有「诊断日志」入口**：现在是默认隐藏——首次安装不显示、入网成功后也隐藏，只有**入网失败时才会自动出现**；需要长期显示就到实时画面 →「设备状态」把**设备端诊断入口**打开（这开关只管按钮/窗口显隐，日志一直有上报，服务端照样能看）。
 - **Android 12+ 无线调试的 6 位配对码从哪里来**：配对码由电视上的 Android 系统生成，普通 App 没有公开接口直接弹出系统配对框。1.4.4 起改为**服务端发起配对**：电视只负责打开并停留在“使用配对码配对设备”的系统页面，用户在**手机/电脑**的 BBcast 网页点“无线调试配对”，由服务端先让电视打开开发者选项，再把网页输入的 6 位码转发给设备后台完成 SPAKE2+。不要在电视上返回 App 输入配对码——一旦切换页面，Android 会立即让配对码失效。正确顺序是：电视先连 Wi-Fi → 开发者选项 › 无线调试（打开）→ 点“使用配对码配对设备” → 电视保持该系统页面 → 手机/电脑网页输入 6 位码。只有有线网络、没有 Wi-Fi 的电视，Android 不会提供无线调试，也就不会出现配对码；这种机器只能用 USB `adb tcpip 5555`、网络调试或无障碍/截屏方案。
-- **实时画面一直走 WS、没有 WebRTC**：先确认浏览器支持 `RTCPeerConnection`，再看实时画面「传输通道」徽标；RTC 协商失败后会先 ICE restart/重试，仍失败才回退 WS。若跨对称 NAT/运营商网络仍走 WS，检查 `TURN_PUBLIC_IP` 是否填写、3478 与 relay 端口范围是否放行。
+- **实时画面一直走 WS、没有 WebRTC**：先看实时画面「传输策略」是否被设为“仅 WS”；设为“自动”或“强制 WebRTC”后，再看「传输通道」徽标和左侧诊断日志里的 `[WebRTC]`/`[传输]` 事件。RTC 协商失败后会先 ICE restart/重试，自动模式仍失败才回退 WS。若跨对称 NAT/运营商网络仍走 WS，检查 `TURN_PUBLIC_IP` 是否填写、3478 与 relay 端口范围是否放行。
 - **IPv6 TURN 连不上**：确认 `TURN_PUBLIC_IP` 是公网 IPv6 或含 AAAA 的域名、Docker 使用 host 网络或已启用 IPv6 并发布 `[::]` 端口、`ip6tables`/云安全组放行 `3478` 与 relay 范围；用 `ss -lntup | grep 3478` 和 `curl -6` 检查监听与连通性。
 - **登录后掉线**：会话在内存，服务重启即失效，重新登录即可。
 - **移动端重开浏览器，登录页不停闪烁跳转**：页面鉴权用的 `bbcast_sess` Cookie 现在是 24h 持久 Cookie；登录页还会用 localStorage 里的 token 调 `/api/me` 补发 Cookie。若 4 秒内又被弹回登录页，前端会停止自动跳转并清掉失效 token，避免 `/` 与 `/login` 无限循环。
 - **切换页面后设备从 A 跳到 B**：设备选择以服务端会话为准，`/api/devices` 会返回 `currentDeviceId`；前端只在服务端没有选择时才自动挑一台，已选设备离线也保持锁定。localStorage 只做服务端会话丢失时的兜底。
 - **实时画面黑屏/无画面**：需在设备端「开启屏幕共享」授权一次；浏览器需支持 WebCodecs(H.264)（最新 Chrome/Edge）。`看屏模式`黑屏先看设备诊断：Android 11+ 需无障碍已开；低版本需 ADB 调试已开且电视上点过“允许调试”。`FLAG_SECURE`/部分模拟器仍会返回黑帧。
 - **触控/按键不可用**：设备未开启无障碍服务（看屏画面可用 ADB 截屏，但触控仍默认走无障碍；低版本可把「增强」切到 ADB 用 `input` 注入）。页面会提示「设备未开启无障碍」。
-- **远程打字打不进去**：走无障碍 `ACTION_SET_TEXT`，需无障碍已开且光标在可编辑框内；增强模式回退 ADB `keyevent`。项目已移除电视端拼音输入法，不再依赖电视自带输入法弹窗。
+- **远程打字打不进去**：优先走无障碍 `ACTION_SET_TEXT`；无障碍不可用或写入失败时，若 ADB 已授权会自动用 `input text` 兜底。ADB 对中文/复杂字符不保证成功，仍建议先开无障碍；发送后输入框下方会显示实际使用的通道（无障碍/ADB）。
 - **设备一直离线**：`/agent` 没连上——域名/端口不通、服务端证书与客户端内置证书不配套、或未完成入网拿到 deviceId。看服务端 `device.online` 审计与设备日志。
 - **入网码 403**：只有 `owner` 能生成入网码。
 - **推送 APK 失败/卡「排队中」**：设备离线或 10 分钟内无响应会标记失败；确认设备在线后「重新推送」。大 APK 走分片上传（`/chunk`）。安装记录已入库，刷新页面/重启服务都还在；换设备看的是那台设备自己的记录。
@@ -545,7 +545,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **APK 元数据/验签**：`apkmeta` 暂为占位（不解析包名/版本、服务端不校验 APK 签名证书），安装把关依赖设备端确认。
 - **命令级签名**：命令级 Ed25519 签名、每租户独立签名密钥尚未启用，当前信任依赖 TLS + 服务端证书验签。
 - **TURN 公网地址**：`TURN_PUBLIC_IP` 支持 IPv4、IPv6 或域名。域名同时有 A/AAAA 时会同时启动 IPv4/IPv6 监听；运行中每 1 分钟按协议族检查 DNS，IP 变了以后新 allocation 用新地址，旧连接由 ICE restart/重连恢复。
-- **实时画面传输**：WebRTC 作为第二套传输已接入，浏览器和设备通过现有 TLS WebSocket 交换信令；没有 Tailscale。服务端内置 TURN（pion/turn），浏览器通过 `/api/rtc/config` 获取 STUN + TURN 临时凭据并放进 offer，Android 从 offer 读取。视频和音频都走 DataChannel，RTC 未就绪或失败时才回退 WS。详见 `docs/WEBRTC_TRANSPORT.md`。
+- **实时画面传输**：WebRTC 作为第二套传输已接入，浏览器和设备通过现有 TLS WebSocket 交换信令；没有 Tailscale。服务端内置 TURN（pion/turn），浏览器通过 `/api/rtc/config` 获取 STUN + TURN 临时凭据并放进 offer，Android 从 offer 读取。视频和音频都走 DataChannel；实时画面左侧可手动选“自动 / 强制 WebRTC / 仅 WS”，强制 WebRTC 失败时不会偷偷回退。详见 `docs/WEBRTC_TRANSPORT.md`。
 - **日志**：只有 `debug` 会输出每个请求的访问日志，默认 `info`；如需按天切割/外送，目前要交给 docker 日志驱动。
 - **保活**：跨版本机制已实现，但不同 ROM（厂商后台管控）存活率仍需真机验证。
 - 未见失败重试/离线消息队列、多租户管理后台等。

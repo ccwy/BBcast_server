@@ -25,7 +25,7 @@ function randomToken() {
   return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 }
 
-export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, onPath, getIceServers }) {
+export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, onPath, onLog, getIceServers }) {
   let pc = null;
   let ctl = null;
   let video = null;
@@ -50,6 +50,8 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
 
   function isReady() { return ready && !closed; }
 
+  function log(msg) { try { onLog && onLog(msg); } catch (_) {} }
+
   function send(obj) {
     if (!active) return;
     try { sendSignal(obj); } catch (_) {}
@@ -73,6 +75,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     restartTimer = 0;
     sendControl({ type: 'video_route', route: 'rtc' });
     sendControl({ type: 'keyframe' });
+    log('DataChannel 就绪，视频切到 RTC');
     detectPath();
     try { onState(true); } catch (_) {}
   }
@@ -118,6 +121,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
   // 整条连接失败：销毁后按 1s/2s/3s 退避重建（重新 offer），最多 3 次。
   function fail(reason) {
     const wasReady = ready;
+    log('失败：' + reason + '，已重试 ' + attempt + '/' + MAX_ATTEMPTS);
     downgrade(reason);
     clearTimeout(disconnectTimer);
     clearTimeout(restartTimer);
@@ -176,6 +180,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     lastFrameId = -1;
     frames = new Map();
     pc = new RTCPeerConnection({ iceServers });
+    log('创建 PeerConnection，ICE 服务器 ' + iceServers.length + ' 个');
     ctl = pc.createDataChannel('ctl');
     video = pc.createDataChannel('video', { ordered: false, maxPacketLifeTime: 220 });
     const audio = pc.createDataChannel('audio', { ordered: false, maxPacketLifeTime: 80 });
@@ -230,8 +235,10 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
         maybeReady();
         if (!ready) detectPath();
       } else if (st === 'failed' || st === 'closed') {
+        log('ICE 状态：' + st);
         fail('ICE ' + st);
       } else if (st === 'disconnected') {
+        log('ICE 状态：disconnected，准备 ICE restart');
         downgrade('ICE disconnected');
         // 不立刻失败：先给 ICE restart 一次机会，超时后由 restart 内部的 fail 处理。
         scheduleRestart();
@@ -246,6 +253,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
       .then(() => {
         if (closed || !pc) return;
         offerSent = true;
+        log('offer 已发送，等待设备 answer');
         send({ type: 'rtc_offer', rtcId: id, rtcToken: token, sdp: pc.localDescription.sdp, iceServers });
         for (const ice of pendingIce) send({ type: 'rtc_ice', rtcId: id, ...ice });
         pendingIce = [];
@@ -256,6 +264,8 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
   function start() {
     active = false;
     epoch += 1;
+    clearTimeout(retryTimer);
+    retryTimer = 0;
     teardown(true);
     active = true;
     attempt = 0;
@@ -327,6 +337,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
       if (!pc || (!offerSent && !restartInFlight)) return true;
       pc.setRemoteDescription({ type: 'answer', sdp: m.sdp })
         .then(() => {
+          log('收到设备 answer');
           remoteSet = true;
           offerSent = true;
           restartInFlight = false;

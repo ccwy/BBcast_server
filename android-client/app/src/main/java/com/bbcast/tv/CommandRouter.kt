@@ -41,8 +41,10 @@ object CommandRouter {
                     // 虚拟屏：shell 引擎创建独立显示并硬编 H.264，和屏幕采集/看屏互斥
                     val fps = args.optInt("fps", 30).coerceIn(5, 60)
                     ScreenShotMode.stop()
-                    // 虚拟屏只有画面，没有屏幕音频；避免上一路实时画面的麦克风继续占用
-                    AudioCapture.stop()
+                    // 虚拟屏引擎只编码画面；音频由 AudioCapture 独立采集，不能在这里停掉麦克风。
+                    if (AudioCapture.isRunning) {
+                        Diag.log("[虚拟屏] 音频继续独立采集 source=${AudioCapture.source}")
+                    }
                     try {
                         ScreenStreamer.startVirtual(ctx, client, fps)
                         true to JSONObject().put("mode", "virtual").put("fps", fps)
@@ -159,11 +161,23 @@ object CommandRouter {
                     true to JSONObject().put("result", result)
                 }
                 "text_set" -> {
-                    // 远程填字：不依赖输入法，直接把文字写进当前获得焦点的输入框
-                    val a11y = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
+                    // 远程填字：无障碍 SET_TEXT 优先（支持中文/富文本），失败后再用 ADB input text 兜底。
                     val value = args.optString("text")
-                    val ok = withContext(Dispatchers.Main) { a11y.setFocusedText(value) }
+                    val a11y = BbAccessibilityService.instance
+                    var ok = if (a11y != null) withContext(Dispatchers.Main) { a11y.setFocusedText(value) } else false
+                    var via = "a11y"
+                    if (!ok && Adb.isAuthorized(ctx)) {
+                        via = "adb"
+                        ok = try {
+                            withContext(Dispatchers.IO) { Adb.inputText(ctx, value) }
+                        } catch (e: Exception) {
+                            Diag.log("[远程输入] ADB 兜底失败：${e.message}")
+                            false
+                        }
+                    }
                     if (!ok) {
+                        if (a11y == null && !Adb.isAuthorized(ctx)) throw KeyFailed(Msg(R.string.a11y_off))
+                        if (a11y == null) throw KeyFailed(Msg(R.string.input_adb_failed))
                         val target = a11y.lastTargetClass
                         throw KeyFailed(
                             when {
@@ -173,7 +187,8 @@ object CommandRouter {
                             }
                         )
                     }
-                    true to JSONObject().put("result", "ok")
+                    Diag.log("[远程输入] 写入成功 via=$via chars=${value.length}")
+                    true to JSONObject().put("result", "ok").put("via", via)
                 }
                 "audio_start" -> {
                     val src = args.optString("source", "mic")

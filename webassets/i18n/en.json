@@ -316,5 +316,11 @@
   "adb_pair_step_keep": "Do not leave the TV system pairing-code screen. Enter the code on this page on your phone/computer; the server tells the TV to finish pairing in the background.",
   "adb_pair_code_label": "6-digit pairing code",
   "adb_pair_cancel": "Cancel",
-  "adb_pair_start": "Pair"
+  "adb_pair_start": "Pair",
+  "xport_mode": "Transport policy",
+  "xport_mode_auto": "Auto (prefer WebRTC)",
+  "xport_mode_rtc": "Force WebRTC",
+  "xport_mode_ws": "WS relay only",
+  "xport_mode_hint": "Auto: try WebRTC then fall back to WS; Force: WebRTC only; WS only: do not negotiate WebRTC",
+  "xport_failed": "WebRTC failed"
 }

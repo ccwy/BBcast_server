@@ -127,6 +127,7 @@
     <string name="enter_done">完成</string>
     <string name="no_input_field">没找到可编辑的输入框，请先在画面上点一下输入框再发送</string>
     <string name="no_input_field_diag">没找到可编辑的输入框（%1$s），请先在画面上点一下输入框再发送</string>
+    <string name="input_adb_failed">无障碍不可用，ADB 文本注入也失败；请先点中输入框，或改用英文/数字重试</string>
     <string name="input_write_denied">该输入框拒绝远程写入（%1$s），密码/安全输入框请直接在电视上输入</string>
     <string name="cleared">已清空</string>
     <string name="enter_action_done">已执行输入框动作</string>

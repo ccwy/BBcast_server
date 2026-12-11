@@ -5,6 +5,7 @@
 - 能打洞：浏览器和设备之间走 WebRTC DataChannel（DTLS/SCTP over UDP），P2P 成功时视频/音频不经过服务端；
 - 打不通：自动使用服务端内置 TURN（UDP 优先，TCP 兜底）中继，保证对称 NAT、运营商级 NAT 也能连；
 - ICE 断开：先做 ICE restart，仍失败则按 1s/2s/3s 退避重建连接，最后才回退 WS；
+- 实时画面左侧提供「传输策略」：自动（WebRTC 优先，失败回退 WS）、强制 WebRTC（失败不回退，适合排查）、仅 WS 中继（不协商 WebRTC）；
 - 不使用 Tailscale，也不依赖第三方 TURN 服务；TURN 由 BBcast 服务端自己提供。
 
 ## 1. 接入点分析
@@ -145,18 +146,19 @@ relay 端口范围固定而不是随机，就是为了让这层端口映射可�
 ## 5. 路由与重试策略
 
 1. 开始实时画面先走 WS 中继，保证首帧最快出现；
-2. 同时请求 ICE 配置并创建 `RTCPeerConnection`，通过现有 WSS 交换 offer/answer/ICE；
+2. 策略为“自动/强制 WebRTC”时，同时请求 ICE 配置并创建 `RTCPeerConnection`，通过现有 WSS 交换 offer/answer/ICE；
 3. `ctl` 鉴权通过、`video` 打开、ICE `connected/completed` 后，浏览器发 `video_route: rtc`；
 4. 设备收到后 `ScreenStreamer.emit()` 只发 DataChannel，音频采集也切到 `audio` DataChannel；
 5. ICE `disconnected`：浏览器先保留 PeerConnection，1.2s 后发 `rtc_restart` 做 ICE restart；
 6. ICE restart 6s 未恢复、ICE `failed`、DataChannel 关闭或设备 `rtc_state.ready=false`：
-   - 立即发 `video_route: ws`，设备切回 WS 并请求关键帧；
-   - 浏览器销毁旧连接，按 1s/2s/3s 退避重新 offer，最多 3 次；
-   - 全部失败后保持 WS 中继，页面不会黑屏。
+   - 自动模式：立即发 `video_route: ws`，设备切回 WS 并请求关键帧；浏览器销毁旧连接，按 1s/2s/3s 退避重新 offer，最多 3 次；全部失败后保持 WS 中继，页面不会黑屏。
+   - 强制 WebRTC：徽标变红并显示失败原因，**不偷偷回退 WS**，避免误判实际传输路径；用户可切回自动或仅 WS。
+   - 仅 WS：不创建 PeerConnection，设备始终走 WS。
 7. 连接成功后用 `getStats` 读取选中的 candidate pair，徽标显示实际路径：
    - `WebRTC 局域网直连`（host/host）
    - `WebRTC 公网 P2P`（srflx/prflx）
    - `WebRTC 中继（TURN）`（relay）
+8. 左侧诊断日志会记录浏览器侧 `[连接]`、`[传输]`、`[采集]`、`[WebRTC]` 事件，以及设备侧 `[WebRTC]`、`[采集]`、`[连接]` 日志，便于区分“信令没通”“ICE 没通”“设备没起采集”。
 
 ## 6. 安全
 

@@ -3,6 +3,7 @@ package com.bbcast.tv
 import android.content.Context
 import android.media.AudioManager
 import android.provider.Settings
+import com.bbcast.tv.rtc.RtcSession
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,6 +44,11 @@ data class TvState(
         .put("sdk", android.os.Build.VERSION.SDK_INT)
         .put("accessibilityOn", accessibilityOn)
         .put("capture", capture)
+        .put("transport", when {
+            RtcSession.videoActive() -> "rtc"
+            ScreenStreamer.streaming -> "ws"
+            else -> "none"
+        })
         .put("volume", volume)
         .put("muted", muted)
         .put("features", JSONArray(features.map { JSONObject().put("id", it.id).put("name", it.name).put("state", it.state.name).put("note", it.note) }))

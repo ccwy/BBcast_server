@@ -127,6 +127,7 @@
     <string name="enter_done">Done</string>
     <string name="no_input_field">No editable input field found; tap the field on the TV first</string>
     <string name="no_input_field_diag">No editable input field found (%1$s); tap the field on the TV first</string>
+    <string name="input_adb_failed">Accessibility is unavailable and ADB text injection also failed. Tap the input field first, or retry with ASCII text.</string>
     <string name="input_write_denied">This field rejects remote input (%1$s); type passwords/secure fields on the TV</string>
     <string name="cleared">Cleared</string>
     <string name="enter_action_done">Input field action executed</string>

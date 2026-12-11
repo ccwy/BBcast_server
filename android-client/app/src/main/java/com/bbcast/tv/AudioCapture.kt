@@ -35,6 +35,7 @@ object AudioCapture {
     @Volatile var source: String = "mic"; private set
     @Volatile var lastRms: Double = 0.0; private set
     @Volatile var frames: Long = 0; private set
+    @Volatile var isRunning: Boolean = false; private set
 
     /** 返回 "ok" 或失败原因：sdk_too_low / no_projection / record_init_failed / record_not_initialized / record_start_failed */
     @SuppressLint("MissingPermission")
@@ -98,6 +99,7 @@ object AudioCapture {
         }
         rec = r
         running = true
+        isRunning = true
         frames = 0
         try {
             r.startRecording()
@@ -154,6 +156,8 @@ object AudioCapture {
             }
             try { if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop() } catch (_: Exception) {}
             try { r.release() } catch (_: Exception) {}
+            running = false
+            isRunning = false
         }
         Diag.log("AudioCapture 开始 source=$src readChunk=$readChunk buf=$buf")
         return "ok"
@@ -162,6 +166,7 @@ object AudioCapture {
     @Synchronized
     fun stop() {
         running = false
+        isRunning = false
         val r = rec
         rec = null
         try { if (r != null && r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop() } catch (_: Exception) {}

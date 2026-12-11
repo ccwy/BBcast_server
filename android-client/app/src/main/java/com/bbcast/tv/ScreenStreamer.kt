@@ -40,6 +40,7 @@ object ScreenStreamer {
             throw IllegalStateException("实时画面启动失败：屏幕采集不可用，请在设备上重新授权屏幕共享")
         }
         streaming = true
+        Diag.log("[采集] 屏幕共享 H.264 启动 fps=${this.fps}")
         ScreenCaptureService.applyFps(this.fps)
         val code = cfgCodec
         val sps = cfgSps
@@ -56,6 +57,7 @@ object ScreenStreamer {
         this.fps = fps.coerceIn(5, 60)
         streaming = true
         virtual = true
+        Diag.log("[采集] 虚拟屏 H.264 启动 fps=${this.fps}（音频由 AudioCapture 独立采集）")
         try {
             if (!VirtualScreen.start(ctx, this.fps)) {
                 throw IllegalStateException("虚拟屏启动被新的请求取消")
@@ -76,6 +78,7 @@ object ScreenStreamer {
     }
 
     fun stop() {
+        if (streaming) Diag.log("[采集] 停止（${if (virtual) "虚拟屏" else "屏幕共享"}）")
         streaming = false
         RtcSession.close()
         if (virtual) {
