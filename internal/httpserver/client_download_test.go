@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"bbcast/server/internal/config"
 )
@@ -90,4 +92,47 @@ func TestDownloadClientAPKProgress(t *testing.T) {
 	if lastRead != int64(len(payload)) || lastTotal != int64(len(payload)) {
 		t.Fatalf("progress read=%d total=%d", lastRead, lastTotal)
 	}
+}
+
+// TestClientDownloadJobRunsInBackground 验证：下载任务在服务端后台 goroutine 中运行，
+// 不依赖发起请求的连接存活——调用方拿到 job id 后即可“离开”，任务仍继续推进直到完成，
+// 之后可随时用 id 通过 status 查询进度。这正是“下载中离开页面，下载继续、回来能看到进度”的服务端保证。
+func TestClientDownloadJobRunsInBackground(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, 8192)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-bg.apk"`)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}}
+	id := s.startClientDownloadJob(srv.URL + "/download") // 立即返回 id，下载与调用方解耦
+	if id == "" {
+		t.Fatal("empty job id")
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		j, ok := clientDownloadJobs.get(id)
+		if !ok {
+			t.Fatal("job not found")
+		}
+		switch j.Status {
+		case "done":
+			if j.Size != int64(len(payload)) {
+				t.Fatalf("size=%d want %d", j.Size, len(payload))
+			}
+			got, err := os.ReadFile(filepath.Join(dir, j.Name))
+			if err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("saved file mismatch: %v", err)
+			}
+			return
+		case "error":
+			t.Fatalf("job error: %s", j.Error)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("download job did not finish in time")
 }

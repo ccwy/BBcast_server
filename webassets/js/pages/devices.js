@@ -140,28 +140,72 @@ async function loadClientUpdateMeta() {
   } catch (_) { /* 页面其他功能不受影响 */ }
 }
 
+const CLIENT_APK_JOB_KEY = 'bbcast.clientApkJob';
 let clientApkPoll = null;
+
+function readApkJobId() { try { return localStorage.getItem(CLIENT_APK_JOB_KEY) || ''; } catch (_) { return ''; } }
+function saveApkJobId(id) { try { if (id) localStorage.setItem(CLIENT_APK_JOB_KEY, id); else localStorage.removeItem(CLIENT_APK_JOB_KEY); } catch (_) {} }
+
+// 轮询服务端后台下载任务，把进度渲染到“客户端升级”卡片。
+// 下载在服务端后台 goroutine 里跑，页面只负责显示；jobId 存 localStorage，
+// 所以下载中即使离开/刷新页面，回来也能凭 jobId 继续显示真实进度。
+function watchClientApkJob(id, btn) {
+  const msg = $('#clientApkMsg');
+  const bar = $('#clientApkBar');
+  const wrap = $('#clientApkProgressWrap');
+  if (clientApkPoll) { clearTimeout(clientApkPoll); clientApkPoll = null; }
+  if (wrap) wrap.classList.remove('d-none');
+  if (bar) { bar.className = 'progress-bar progress-bar-striped progress-bar-animated'; bar.style.width = '0%'; }
+  if (msg) msg.textContent = t('upgrade_downloading_hint');
+  return new Promise((resolve, reject) => {
+    const tick = async () => {
+      try {
+        const rr = await api('/api/client-update/download/status?id=' + encodeURIComponent(id));
+        const jj = await rr.json().catch(() => ({}));
+        if (rr.status === 404) { // 任务已过期或服务重启，无法再跟踪
+          saveApkJobId('');
+          if (wrap) wrap.classList.add('d-none');
+          if (bar) { bar.style.width = '0%'; bar.className = 'progress-bar'; }
+          if (msg) msg.textContent = '';
+          resolve(null);
+          return;
+        }
+        if (!rr.ok || !jj.ok) throw new Error(jj.reason || ('HTTP ' + rr.status));
+        const read = Number(jj.read || 0);
+        const total = Number(jj.total || 0);
+        const pct = total > 0 ? Math.min(100, Math.round(read * 100 / total)) : 0;
+        if (bar) bar.style.width = pct + '%';
+        if (msg) msg.textContent = t('upgrade_download_progress', pct, (read / 1048576).toFixed(1), total > 0 ? (total / 1048576).toFixed(1) : '?', (Number(jj.speed || 0) / 1048576).toFixed(2));
+        if (jj.status === 'done') {
+          if (bar) { bar.style.width = '100%'; bar.className = 'progress-bar bg-success'; }
+          if (msg) msg.textContent = t('upgrade_download_ok', jj.name, Math.round((jj.size || 0) / 1048576));
+          saveApkJobId('');
+          resolve(jj);
+          return;
+        }
+        if (jj.status === 'error') throw new Error(jj.error || t('upgrade_download_fail', ''));
+        clientApkPoll = setTimeout(tick, 500);
+      } catch (e) {
+        saveApkJobId('');
+        if (bar) bar.className = 'progress-bar bg-danger';
+        if (msg) msg.textContent = t('upgrade_download_fail', e.message || 'failed');
+        reject(e);
+      }
+    };
+    tick();
+  });
+}
 
 async function downloadClientAPK() {
   const input = $('#clientApkUrl');
   const btn = $('#clientApkDownload');
-  const msg = $('#clientApkMsg');
-  const wrap = $('#clientApkProgressWrap');
-  const bar = $('#clientApkBar');
   if (!input || !btn) return;
   const url = input.value.trim();
-  if (clientApkPoll) { clearTimeout(clientApkPoll); clientApkPoll = null; }
   btn.disabled = true;
   const old = btn.textContent;
   btn.textContent = t('upgrade_downloading');
-  if (wrap) wrap.classList.remove('d-none');
-  if (bar) {
-    bar.className = 'progress-bar progress-bar-striped progress-bar-animated';
-    bar.style.width = '0%';
-  }
-  if (msg) msg.textContent = t('upgrade_downloading_hint');
   try {
-    // 服务端后台下载，页面轮询任务进度，避免长请求没有任何反馈。
+    // 服务端后台下载；拿到任务 id 存起来，页面轮询进度，离开页面回来仍可续显示。
     const sr = await api('/api/client-update/download/start', {
       method: 'POST',
       body: JSON.stringify({ url }),
@@ -169,44 +213,29 @@ async function downloadClientAPK() {
     });
     const sj = await sr.json().catch(() => ({}));
     if (!sr.ok || !sj.ok || !sj.id) throw new Error(sj.reason || ('HTTP ' + sr.status));
-    const done = await new Promise((resolve, reject) => {
-      const tick = async () => {
-        try {
-          const rr = await api('/api/client-update/download/status?id=' + encodeURIComponent(sj.id));
-          const jj = await rr.json().catch(() => ({}));
-          if (!rr.ok || !jj.ok) throw new Error(jj.reason || ('HTTP ' + rr.status));
-          const read = Number(jj.read || 0);
-          const total = Number(jj.total || 0);
-          const pct = total > 0 ? Math.min(100, Math.round(read * 100 / total)) : 0;
-          if (bar) bar.style.width = pct + '%';
-          if (msg) {
-            msg.textContent = t('upgrade_download_progress', pct,
-              (read / 1048576).toFixed(1),
-              total > 0 ? (total / 1048576).toFixed(1) : '?',
-              (Number(jj.speed || 0) / 1048576).toFixed(2));
-          }
-          if (jj.status === 'done') {
-            if (bar) { bar.style.width = '100%'; bar.className = 'progress-bar bg-success'; }
-            resolve(jj);
-            return;
-          }
-          if (jj.status === 'error') throw new Error(jj.error || t('upgrade_download_fail', ''));
-          clientApkPoll = setTimeout(tick, 500);
-        } catch (e) { reject(e); }
-      };
-      tick();
-    });
-    if (msg) msg.textContent = t('upgrade_download_ok', done.name, Math.round((done.size || 0) / 1048576));
+    saveApkJobId(sj.id);
+    await watchClientApkJob(sj.id, btn);
   } catch (e) {
+    const msg = $('#clientApkMsg');
+    const bar = $('#clientApkBar');
     if (bar) bar.className = 'progress-bar bg-danger';
     if (msg) msg.textContent = t('upgrade_download_fail', e.message || 'failed');
-    else alert(e.message || 'failed');
   } finally {
-    if (clientApkPoll) { clearTimeout(clientApkPoll); clientApkPoll = null; }
     btn.disabled = false;
     btn.textContent = old;
   }
 }
+
+// 页面加载时若本地记录了未完成的下载任务，重新挂上进度显示（下载本身在服务端一直在跑）。
+async function resumeClientDownloadIfAny() {
+  const id = readApkJobId();
+  if (!id) return;
+  const btn = $('#clientApkDownload');
+  if (btn) btn.disabled = true;
+  try { await watchClientApkJob(id, btn); } catch (_) {}
+  finally { if (btn) btn.disabled = false; }
+}
+
 $('#clientApkDownload')?.addEventListener('click', downloadClientAPK);
 
 onDevicesChange(renderTable);
@@ -215,3 +244,4 @@ renderTable();
 
 await initI18n();
 await loadClientUpdateMeta();
+await resumeClientDownloadIfAny();
