@@ -1,0 +1,165 @@
+name: build
+
+# 只保留两条构建线：
+#   - server：服务端 Docker 镜像（amd64 / arm64），每个架构构建完立即发布
+#   - android：客户端 APK，构建完立即发布
+# 两个 job 互不等待；打 tag（v*）或手动触发都会发布到同一个 GitHub Release。
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发布版本号（如 v1.4.11）'
+        required: true
+        default: 'v0.0.0-manual'
+      server_domain:
+        description: 'SERVER_DOMAIN（留空用仓库变量）'
+        required: false
+        default: ''
+      server_pubkey:
+        description: 'SERVER_PUBKEY 证书下载地址（留空用仓库变量）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  VERSION: "${{ github.event.inputs.version || github.ref_name }}"
+  SAFE_VERSION: "${{ github.event.inputs.version || github.ref_name }}"
+
+jobs:
+  # ---------- 服务端：Docker 镜像（每个架构独立构建、独立发布） ----------
+  docker:
+    name: server docker linux/${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: build-docker-${{ github.ref }}-${{ matrix.arch }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [ amd64, arm64 ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build & save image
+        env:
+          VERSION: "${{ env.VERSION }}"
+          SAFE_VERSION: "${{ env.SAFE_VERSION }}"
+        run: |
+          set -euo pipefail
+          safe="${SAFE_VERSION//\//-}"
+          img="bbcast-server:${safe}-${{ matrix.arch }}"
+          docker buildx build --platform linux/${{ matrix.arch }} -t "$img" --load .
+          mkdir -p dist
+          fname="bbcast-server-${safe}-linux-${{ matrix.arch }}.docker.tar.gz"
+          docker save "$img" | gzip > "dist/$fname"
+          ( cd dist && sha256sum "$fname" > "$fname.sha256" )
+          ls -lh dist
+
+      - name: Publish server image to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ env.VERSION }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then echo "缺少发布 tag"; exit 1; fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" \
+              --title "BBcast Server $TAG" --generate-notes >/dev/null 2>&1 || true
+          fi
+          for i in $(seq 1 12); do
+            if gh release upload "$TAG" dist/* --clobber; then
+              if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                gh release edit "$TAG" --latest >/dev/null 2>&1 || true
+              fi
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "发布 Docker 产物失败：$TAG"
+          exit 1
+
+  # ---------- 客户端：Android APK，构建完立即发布 ----------
+  android:
+    name: client android apk
+    runs-on: ubuntu-latest
+    concurrency:
+      group: build-android-${{ github.ref }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: android-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        run: |
+          set -e
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK"
+          SDKM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
+          if [ -z "$SDKM" ]; then echo "sdkmanager not found under $SDK"; ls -la "$SDK" || true; exit 1; fi
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          "$SDKM" "platform-tools" "platforms;android-36" 2>&1 | tail -25
+          echo "sdk.dir=$SDK" > local.properties
+
+      - uses: gradle/actions/setup-gradle@v3
+
+      - name: Build APK
+        env:
+          VERSION: "${{ env.VERSION }}"
+          SAFE_VERSION: "${{ env.SAFE_VERSION }}"
+          SERVER_DOMAIN: "${{ github.event.inputs.server_domain || vars.SERVER_DOMAIN || secrets.SERVER_DOMAIN }}"
+          SERVER_PUBKEY: "${{ github.event.inputs.server_pubkey || vars.SERVER_PUBKEY || secrets.SERVER_PUBKEY }}"
+        run: |
+          set -euo pipefail
+          if [ -z "$SERVER_PUBKEY" ]; then echo "SERVER_PUBKEY(证书下载地址)为空"; exit 1; fi
+          mkdir -p app/src/main/assets
+          echo "下载证书: $SERVER_PUBKEY"
+          curl -fsSL --retry 3 --max-time 60 "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
+          echo "证书大小: $(wc -c < app/src/main/assets/server_pubkey.crt) 字节"
+          chmod +x ./gradlew
+          echo "注入域名: ${SERVER_DOMAIN:-<空>}"
+          ./gradlew --no-daemon assembleDebug \
+            -Pbbcast.serverDomain="$SERVER_DOMAIN" --stacktrace
+          rm -rf out dist
+          mkdir -p out dist
+          find app/build/outputs/apk -name '*.apk' -exec cp {} out/ \;
+          safe="${SAFE_VERSION//\//-}"
+          for f in out/*.apk; do cp "$f" "dist/BBcast-${safe}.apk"; done
+          ( cd dist && sha256sum BBcast-*.apk > "BBcast-${safe}.apk.sha256" )
+          echo "产物："; ls -lh dist
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ env.VERSION }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then echo "缺少发布 tag"; exit 1; fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" \
+              --title "BBcast Server $TAG" --generate-notes >/dev/null 2>&1 || true
+          fi
+          for i in $(seq 1 12); do
+            if gh release upload "$TAG" dist/* --clobber; then
+              if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                gh release edit "$TAG" --latest >/dev/null 2>&1 || true
+              fi
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "发布 APK 失败：$TAG"
+          exit 1
