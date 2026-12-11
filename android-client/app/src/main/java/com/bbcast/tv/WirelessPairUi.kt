@@ -2,8 +2,8 @@ package com.bbcast.tv
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ComponentName
 import android.content.Intent
+import android.os.Bundle
 import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
@@ -19,10 +19,15 @@ import kotlin.concurrent.thread
  * Android 12+ 无线调试配对引导。
  *
  * 系统没有公开接口让普通 App 直接弹出“使用配对码配对设备”，配对码只能由系统在开发者选项里生成。
- * 所以这里不再一上来就只给一个输入框，而是把 Wi-Fi、无线调试、配对码三件事按顺序讲清楚，
- * 并让“打开设置”按钮不关闭弹窗，用户从系统设置回来可以继续输入配对码。
+ * DD-Remote 的做法也不是直接弹系统框：打开开发者选项并高亮“无线调试”，由用户点进
+ * “使用配对码配对设备”，App 只负责发现配对服务、接收 6 位码并完成 TLS/SPAKE2+ 配对。
+ * 所以这里不再尝试直接打开 WirelessDebuggingFragment（部分电视 ROM 会白屏），而是打开
+ * 开发者选项并高亮无线调试；弹窗不关闭，用户从系统设置回来还能继续输入。
  */
 object WirelessPairUi {
+    private const val KEY_WIRELESS_DEBUGGING = "toggle_adb_wireless"
+    private const val EXTRA_FRAGMENT_ARG_KEY = ":settings:fragment_args_key"
+    private const val EXTRA_SHOW_FRAGMENT_ARGS = ":settings:show_fragment_args"
     fun show(act: Activity, onDone: () -> Unit = {}) {
         if (!WirelessAdb.supported()) {
             Toast.makeText(act, act.getString(R.string.adb_wireless_android12), Toast.LENGTH_LONG).show()
@@ -38,7 +43,8 @@ object WirelessPairUi {
             }
         )
         val body = TextView(act).apply {
-            text = status + "\n\n" + act.getString(R.string.adb_wireless_guide_steps)
+            text = status + "\n\n" + act.getString(R.string.adb_wireless_guide_system_only) + "\n\n" +
+                act.getString(R.string.adb_wireless_guide_steps)
             textSize = 14f
             setLineSpacing(0f, 1.15f)
             val pad = dp(act, 20)
@@ -102,20 +108,18 @@ object WirelessPairUi {
     }
 
     private fun openWirelessSettings(act: Activity) {
-        // 优先尝试各家 ROM 的无线调试页；没有公开 action 时退回开发者选项。
-        val intents = listOf(
-            Intent("android.settings.WIRELESS_DEBUGGING"),
-            Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.Settings\$WirelessDebuggingActivity")),
-            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
-        )
-        for (intent in intents) {
-            try {
-                act.startActivity(intent)
-                return
-            } catch (_: Exception) {
-            }
+        // 对齐 DD-Remote：不直接打开 WirelessDebuggingFragment（部分 OEM/电视 ROM 会白屏），
+        // 而是打开开发者选项，并用 Settings 的 fragment 参数把“无线调试”滚到可见位置。
+        val args = Bundle().apply { putString(EXTRA_FRAGMENT_ARG_KEY, KEY_WIRELESS_DEBUGGING) }
+        val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+            putExtra(EXTRA_FRAGMENT_ARG_KEY, KEY_WIRELESS_DEBUGGING)
+            putExtra(EXTRA_SHOW_FRAGMENT_ARGS, args)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-        Toast.makeText(act, act.getString(R.string.adb_wireless_open_settings_failed), Toast.LENGTH_LONG).show()
+        runCatching { act.startActivity(intent) }
+            .onFailure {
+                Toast.makeText(act, act.getString(R.string.adb_wireless_open_settings_failed), Toast.LENGTH_LONG).show()
+            }
     }
 
     private fun pair(act: Activity, code: String, onDone: () -> Unit) {
