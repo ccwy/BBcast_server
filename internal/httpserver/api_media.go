@@ -6,8 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
-	"log"
-	"mime"
 	"net/http"
 	"os"
 	"strings"
@@ -15,7 +13,6 @@ import (
 	"time"
 
 	"bbcast/server/internal/auth"
-	"bbcast/server/internal/transcode"
 )
 
 const (
@@ -25,19 +22,6 @@ const (
 	// 浏览器上传按分片转发（前端每片 2MB），单片上限放宽到 64MB，整体文件大小不再限制
 	maxBrowserChunk = 64 << 20
 )
-
-// saveAudioMedia 在设备录音落库前转成 MP3；ffmpeg 不可用时回退保存 WAV，保证录音不丢。
-func saveAudioMedia(kind, source, ext, path string) (string, string) {
-	if kind != "audio" || source != "recording-device" || ext != "wav" {
-		return path, ext
-	}
-	mp3, err := transcode.ToMP3(path)
-	if err != nil {
-		log.Printf("[媒体] 录音转 MP3 失败，回退 WAV：%v", err)
-		return path, ext
-	}
-	return mp3, "mp3"
-}
 
 type mediaUpload struct {
 	deviceID string
@@ -112,21 +96,9 @@ func (s *Server) handleMediaFile(w http.ResponseWriter, r *http.Request, sess *a
 	if r.URL.Query().Get("download") != "" {
 		disposition = "attachment"
 	}
-	// 下载名必须带扩展名；旧数据的 Name 可能没有后缀，这里统一补齐。
-	name := strings.TrimSpace(it.Name)
-	if name == "" {
-		name = it.ID
-	}
-	if it.Ext != "" && !strings.HasSuffix(strings.ToLower(name), "."+strings.ToLower(it.Ext)) {
-		name += "." + it.Ext
-	}
-	cd := mime.FormatMediaType(disposition, map[string]string{"filename": name})
-	if cd == "" {
-		cd = disposition + "; filename=\"" + strings.ReplaceAll(name, "\"", "") + "\""
-	}
-	w.Header().Set("Content-Disposition", cd)
+	w.Header().Set("Content-Disposition", disposition+"; filename=\""+strings.ReplaceAll(it.Name, "\"", "")+"\"")
 	w.Header().Set("Cache-Control", "private, max-age=300")
-	http.ServeContent(w, r, name, it.CreatedAt, f)
+	http.ServeContent(w, r, it.Name, it.CreatedAt, f)
 }
 
 func (s *Server) handleMediaDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -204,17 +176,13 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 	default:
 		source = "camera"
 	}
-	savedPath, savedExt := saveAudioMedia(q.Get("kind"), source, q.Get("ext"), tmpName)
-	if savedPath != tmpName {
-		defer os.Remove(savedPath)
-	}
-	f, err := os.Open(savedPath)
+	f, err := os.Open(tmpName)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "open temp failed")
 		return
 	}
 	defer f.Close()
-	item, err := s.Media.Save(name, q.Get("kind"), source, savedExt, f, 0)
+	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), f, 0)
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -340,18 +308,14 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	default:
 		source = "camera"
 	}
-	savedPath, savedExt := saveAudioMedia(q.Get("kind"), source, q.Get("ext"), path)
-	if savedPath != path {
-		defer os.Remove(savedPath)
-	}
-	f, err := os.Open(savedPath)
+	f, err := os.Open(path)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "open temp failed")
 		return
 	}
 	defer f.Close()
 	// maxBytes 传 0 表示不限制大小
-	item, err := s.Media.Save(name, q.Get("kind"), source, savedExt, f, 0)
+	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), f, 0)
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return

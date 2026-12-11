@@ -244,33 +244,9 @@ object CommandRouter {
                     true to JSONObject().put("started", status == "ok").put("reason", status).put("name", name)
                 }
                 "rec_stop" -> {
-                    val res = withContext(Dispatchers.IO) { DeviceRecorder.stop() }
+                    val res = withContext(Dispatchers.IO) { DeviceRecorder.stopAndUpload(client) }
                     val ok = res.optBoolean("ok", false)
-                    Diag.log("[录音] 设备端停止并保存本地 -> " + (if (ok) "ok" else res.optString("reason")))
-                    ok to res
-                }
-                "rec_list" -> {
-                    val res = withContext(Dispatchers.IO) { DeviceRecorder.list(ctx) }
-                    true to res
-                }
-                "rec_upload" -> {
-                    val id = args.optString("id", "")
-                    val res = withContext(Dispatchers.IO) { DeviceRecorder.upload(client, ctx, id) }
-                    val ok = res.optBoolean("ok", false)
-                    Diag.log("[录音] 客户端本地上传 $id -> " + (if (ok) "ok" else res.optString("reason")))
-                    ok to res
-                }
-                "rec_delete" -> {
-                    val id = args.optString("id", "")
-                    val ok = withContext(Dispatchers.IO) { DeviceRecorder.delete(ctx, id) }
-                    Diag.log("[录音] 删除客户端本地 $id -> $ok")
-                    ok to JSONObject().put("ok", ok)
-                }
-                "rec_rename" -> {
-                    val id = args.optString("id", "")
-                    val res = withContext(Dispatchers.IO) { DeviceRecorder.rename(ctx, id, args.optString("name", "")) }
-                    val ok = res.optBoolean("ok", false)
-                    Diag.log("[录音] 重命名客户端本地 $id -> " + (if (ok) res.optString("id") else res.optString("reason")))
+                    Diag.log("[录音] 设备端停止上传 -> " + (if (ok) "ok" else res.optString("reason")))
                     ok to res
                 }
                 "audio_play" -> {

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"bbcast/server/internal/media"
-	"bbcast/server/internal/transcode"
 )
 
 const (
@@ -128,26 +127,18 @@ func (m *Manager) Stop(tenantID, deviceID string) (media.Item, bool, error) {
 		os.Remove(s.path)
 		return media.Item{}, true, err
 	}
-	// 优先转成 MP3，浏览器播放兼容性更好；失败则保留 WAV，录音不丢。
-	savedPath, ext := s.path, "wav"
-	if mp3, err := transcode.ToMP3(s.path); err != nil {
-		log.Printf("[录音] 转 MP3 失败，保留 WAV device=%s: %v", deviceID, err)
-	} else {
-		savedPath, ext = mp3, "mp3"
-		defer os.Remove(mp3)
-	}
-	f, err := os.Open(savedPath)
+	f, err := os.Open(s.path)
 	if err != nil {
 		os.Remove(s.path)
 		return media.Item{}, true, err
 	}
-	item, err := m.media.Save(s.name, "audio", "recording-server", ext, f, 0)
+	item, err := m.media.Save(s.name, "audio", "recording-server", "wav", f, 0)
 	f.Close()
 	os.Remove(s.path)
 	if err != nil {
 		return media.Item{}, true, err
 	}
-	log.Printf("[录音] 服务端录音完成 device=%s name=%s size=%d ext=%s", deviceID, item.Name, item.Size, ext)
+	log.Printf("[录音] 服务端录音完成 device=%s name=%s size=%d", deviceID, item.Name, item.Size)
 	return item, true, nil
 }
 

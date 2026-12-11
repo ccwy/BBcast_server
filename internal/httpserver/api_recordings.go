@@ -16,9 +16,8 @@ const maxBrowserRecordingBytes = int64(512) << 20
 type recordingView struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
-	Storage   string    `json:"storage"`         // client | server
-	Origin    string    `json:"origin"`          // device | browser | server
-	Local     bool      `json:"local,omitempty"` // true 表示还在设备本地，只可上传/删除
+	Storage   string    `json:"storage"` // client | server
+	Origin    string    `json:"origin"`  // device | browser | server
 	Ext       string    `json:"ext"`
 	Size      int64     `json:"size"`
 	Duration  float64   `json:"duration"`
@@ -27,25 +26,18 @@ type recordingView struct {
 }
 
 func viewRecording(it media.Item) recordingView {
-	// 媒体库里的文件本体都在服务端；设备本地录音由 /api/recordings/local 单独标记为 client。
 	storage := "server"
 	origin := "server"
 	switch it.Source {
 	case "recording-device":
-		origin = "device"
+		storage, origin = "client", "device"
 	case "recording-browser":
 		origin = "browser"
 	}
 	duration := 0.0
-	switch strings.ToLower(it.Ext) {
-	case "wav":
-		if it.Size > 44 {
-			// 服务端/设备端录音统一为 PCM16 单声道 44.1kHz WAV。
-			duration = float64(it.Size-44) / (44100 * 2)
-		}
-	case "mp3":
-		// 128kbps MP3，用文件大小估算时长，避免列表里全是 0。
-		duration = float64(it.Size) * 8 / 128000
+	if strings.EqualFold(it.Ext, "wav") && it.Size > 44 {
+		// 服务端/设备端录音统一为 PCM16 单声道 44.1kHz WAV。
+		duration = float64(it.Size-44) / (44100 * 2)
 	}
 	return recordingView{
 		ID: it.ID, Name: it.Name, Storage: storage, Origin: origin, Ext: it.Ext,
@@ -78,14 +70,6 @@ func (s *Server) handleRecordings(w http.ResponseWriter, r *http.Request, sess *
 		s.handleRecordingDelete(w, r, sess)
 	case "upload":
 		s.handleRecordingUpload(w, r, sess)
-	case "local":
-		s.handleLocalRecordings(w, r, sess)
-	case "local_upload":
-		s.handleLocalRecordingUpload(w, r, sess)
-	case "local_delete":
-		s.handleLocalRecordingDelete(w, r, sess)
-	case "local_rename":
-		s.handleLocalRecordingRename(w, r, sess)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}
@@ -276,133 +260,6 @@ func (s *Server) handleRecordingDelete(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// handleLocalRecordings 列出设备本地录音（还没上传到服务端的文件）。
-func (s *Server) handleLocalRecordings(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	if r.Method != http.MethodGet {
-		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	res, code, reason := s.doRelay(r, sess, "rec_list", map[string]any{}, 15000)
-	if code == http.StatusNotFound && reason == "no device" {
-		// 还没选设备时不是错误，返回空列表，避免页面控制台反复报 404。
-		writeJSON(w, http.StatusOK, map[string]any{"items": []recordingView{}})
-		return
-	}
-	if code != http.StatusOK {
-		writeErr(w, code, reason)
-		return
-	}
-	if !res.OK {
-		writeErr(w, http.StatusConflict, resultText(res))
-		return
-	}
-	var data struct {
-		Items []struct {
-			ID        string  `json:"id"`
-			Name      string  `json:"name"`
-			Size      int64   `json:"size"`
-			Duration  float64 `json:"duration"`
-			CreatedAt int64   `json:"createdAt"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(res.Data, &data); err != nil {
-		writeErr(w, http.StatusBadGateway, "设备返回的录音列表格式错误")
-		return
-	}
-	out := make([]recordingView, 0, len(data.Items))
-	for _, it := range data.Items {
-		if it.ID == "" {
-			continue
-		}
-		name := strings.TrimSpace(it.Name)
-		if name == "" {
-			name = strings.TrimSuffix(it.ID, ".wav")
-		}
-		out = append(out, recordingView{
-			ID: it.ID, Name: name, Storage: "client", Origin: "device", Local: true,
-			Ext: "wav", Size: it.Size, Duration: it.Duration,
-			CreatedAt: time.UnixMilli(it.CreatedAt),
-		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
-}
-
-// handleLocalRecordingUpload 让设备把本地录音手动上传到服务端媒体库，本地文件保留。
-func (s *Server) handleLocalRecordingUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	var req struct {
-		ID string `json:"id"`
-	}
-	if json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req) != nil || strings.TrimSpace(req.ID) == "" {
-		writeErr(w, http.StatusUnprocessableEntity, "缺少录音文件")
-		return
-	}
-	res, code, reason := s.doRelay(r, sess, "rec_upload", map[string]any{"id": req.ID}, 180000)
-	if code != http.StatusOK {
-		writeErr(w, code, reason)
-		return
-	}
-	if !res.OK {
-		writeErr(w, http.StatusConflict, resultText(res))
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// handleLocalRecordingDelete 删除设备本地录音。
-func (s *Server) handleLocalRecordingDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	var req struct {
-		ID string `json:"id"`
-	}
-	if json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req) != nil || strings.TrimSpace(req.ID) == "" {
-		writeErr(w, http.StatusUnprocessableEntity, "缺少录音文件")
-		return
-	}
-	res, code, reason := s.doRelay(r, sess, "rec_delete", map[string]any{"id": req.ID}, 15000)
-	if code != http.StatusOK {
-		writeErr(w, code, reason)
-		return
-	}
-	if !res.OK {
-		writeErr(w, http.StatusConflict, resultText(res))
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// handleLocalRecordingRename 重命名设备本地录音。
-func (s *Server) handleLocalRecordingRename(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	var req struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	if json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req) != nil || strings.TrimSpace(req.ID) == "" || strings.TrimSpace(req.Name) == "" {
-		writeErr(w, http.StatusUnprocessableEntity, "缺少录音文件或名称")
-		return
-	}
-	res, code, reason := s.doRelay(r, sess, "rec_rename", map[string]any{"id": req.ID, "name": req.Name}, 15000)
-	if code != http.StatusOK {
-		writeErr(w, code, reason)
-		return
-	}
-	if !res.OK {
-		writeErr(w, http.StatusConflict, resultText(res))
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": json.RawMessage(res.Data)})
 }
 
 // handleRecordingUpload 接收浏览器 MediaRecorder 录好的音频（webm/ogg 等）并入库。

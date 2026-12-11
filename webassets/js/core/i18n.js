@@ -22,12 +22,7 @@ export function t(k, ...a) {
   const cur = dict[fileOf(lang, scope)] || {};
   const fallback = dict[fileOf('zh', scope)] || {};
   const s = cur[k] ?? fallback[k] ?? k;
-  // 兼容两种占位符：{0} 与 printf 风格的 %s/%d（历史文案里两种都有）。
-  let seq = 0;
-  return String(s).replace(/\{(\d)\}|%[sd]/g, (m, i) => {
-    if (i !== undefined) return a[i] ?? '';
-    return a[seq++] ?? '';
-  });
+  return String(s).replace(/\{(\d)\}/g, (_, i) => (a[i] ?? ''));
 }
 
 async function load(l, s) {

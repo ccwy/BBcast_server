@@ -8,7 +8,6 @@ import (
 
 	"bbcast/server/internal/media"
 	"bbcast/server/internal/store"
-	"bbcast/server/internal/transcode"
 )
 
 func TestManagerWritesWAVAndSavesMedia(t *testing.T) {
@@ -37,26 +36,18 @@ func TestManagerWritesWAVAndSavesMedia(t *testing.T) {
 	if err != nil || !existed {
 		t.Fatalf("stop existed=%v err=%v", existed, err)
 	}
-	if item.Kind != "audio" || item.Source != "recording-server" || item.Size <= 0 {
+	if item.Kind != "audio" || item.Source != "recording-server" || item.Size != int64(44+len(pcm)*3) {
 		t.Fatalf("unexpected item: %+v", item)
 	}
-	// 录音必须落在 media/recordings/server/ 分类目录。
-	full := filepath.Join(dataDir, "media", "recordings", "server", item.ID+"."+item.Ext)
+	full := filepath.Join(dataDir, "media", item.ID+".wav")
 	b, err := os.ReadFile(full)
 	if err != nil {
-		t.Fatalf("录音未写入分类目录: %v", err)
+		t.Fatal(err)
 	}
-	if transcode.Available() {
-		if item.Ext != "mp3" {
-			t.Fatalf("期望 MP3，实际 %s", item.Ext)
-		}
-		if len(b) < 4 || (string(b[:3]) != "ID3" && !(b[0] == 0xff && b[1]&0xe0 == 0xe0)) {
-			t.Fatalf("不是 MP3: %x", b[:4])
-		}
-	} else if string(b[0:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
-		t.Fatalf("ffmpeg 不可用时应回退 WAV，实际: %q", b[:12])
+	if string(b[0:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
+		t.Fatalf("not a wav: %q", b[:12])
 	}
-	if !transcode.Available() && !bytes.Equal(b[44:], append(append([]byte{}, pcm...), append(pcm, pcm...)...)) {
+	if !bytes.Equal(b[44:], append(append([]byte{}, pcm...), append(pcm, pcm...)...)) {
 		t.Fatal("pcm payload mismatch")
 	}
 }

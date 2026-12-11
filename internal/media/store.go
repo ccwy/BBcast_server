@@ -82,40 +82,7 @@ func (s *Store) importLegacyIndex() {
 	log.Printf("[媒体] 已把 media/index.json 的 %d 条索引导入 SQLite，旧文件已删除；媒体文件本体不变", n)
 }
 
-// audioDir 返回录音在媒体目录下的分类子目录：客户端录音、服务端录音、浏览器录音。
-func audioDir(source string) string {
-	switch source {
-	case "recording-device":
-		return filepath.Join("recordings", "client")
-	case "recording-server":
-		return filepath.Join("recordings", "server")
-	case "recording-browser":
-		return filepath.Join("recordings", "browser")
-	default:
-		return filepath.Join("recordings", "other")
-	}
-}
-
-// relPath 是媒体文件相对 <data>/media 的路径；录音按来源分目录，其它媒体仍在根目录。
-func (s *Store) relPath(it Item) string {
-	if it.Kind == "audio" {
-		return filepath.Join(audioDir(it.Source), it.ID+"."+it.Ext)
-	}
-	return it.ID + "." + it.Ext
-}
-
-// fullPath 返回媒体实体文件路径。
-func (s *Store) fullPath(it Item) string {
-	return filepath.Join(s.dir, s.relPath(it))
-}
-
-// legacyPath 返回旧版录音（全部平铺在 media 根目录）的路径。
-func (s *Store) legacyPath(it Item) string {
-	return filepath.Join(s.dir, it.ID+"."+it.Ext)
-}
-
-// Save 把数据写入媒体目录并登记索引。kind 允许 photo/video/file/audio，ext 仅保留字母数字。
-// 录音按来源写入 media/recordings/{client|server|browser|other}/，避免和相机、相册文件混在一起。
+// Save 把数据写入媒体目录并登记索引。kind 允许 photo/video/file，ext 仅保留字母数字。
 func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64) (Item, error) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if kind != "photo" && kind != "video" && kind != "file" && kind != "audio" {
@@ -138,11 +105,7 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 		return Item{}, errors.New("扩展名无效")
 	}
 	id := newID()
-	item := Item{ID: id, Name: strings.TrimSpace(name), Kind: kind, Source: source, Ext: ext, CreatedAt: time.Now()}
-	full := s.fullPath(item)
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return Item{}, err
-	}
+	full := filepath.Join(s.dir, id+"."+ext)
 	f, err := os.Create(full)
 	if err != nil {
 		return Item{}, err
@@ -166,7 +129,10 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 		_ = os.Remove(full)
 		return Item{}, ErrTooLarge
 	}
-	item.Size = n
+	item := Item{
+		ID: id, Name: strings.TrimSpace(name), Kind: kind, Source: source,
+		Ext: ext, Size: n, CreatedAt: time.Now(),
+	}
 	if item.Name == "" {
 		item.Name = id + "." + ext
 	}
@@ -219,11 +185,7 @@ func (s *Store) Get(id string) (Item, string, bool) {
 		return Item{}, "", false
 	}
 	it.CreatedAt = time.UnixMilli(ms)
-	full := s.fullPath(it)
-	if _, err := os.Stat(full); err != nil {
-		full = s.legacyPath(it)
-	}
-	return it, full, true
+	return it, filepath.Join(s.dir, it.ID+"."+it.Ext), true
 }
 
 // ListKind 按类型返回媒体列表，供录音页等专用列表使用。
@@ -266,16 +228,15 @@ func (s *Store) Rename(id, name string) bool {
 
 // Delete 删除索引与磁盘文件；返回是否确实删掉了记录。
 func (s *Store) Delete(id string) bool {
-	it, _, ok := s.Get(id)
-	if !ok {
+	var ext string
+	if err := s.db.QueryRow(`SELECT ext FROM media WHERE id=?`, id).Scan(&ext); err != nil {
 		return false
 	}
 	if _, err := s.db.Exec(`DELETE FROM media WHERE id=?`, id); err != nil {
 		log.Printf("[媒体] 删除索引失败 id=%s: %v", id, err)
 		return false
 	}
-	_ = os.Remove(s.fullPath(it))
-	_ = os.Remove(s.legacyPath(it))
+	_ = os.Remove(filepath.Join(s.dir, id+"."+ext))
 	return true
 }
 

@@ -28,7 +28,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 # ---------- 运行阶段 ----------
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates tzdata ffmpeg \
+RUN apk add --no-cache ca-certificates tzdata \
  && addgroup -S bbcast && adduser -S -G bbcast bbcast \
  && mkdir -p /data && chown bbcast:bbcast /data
 WORKDIR /app

@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -17,32 +16,29 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * 设备端录音：用 AudioRecord 把麦克风 PCM16 写成 WAV，默认只保存在设备本地。
- * 服务端可以列出本地录音、手动上传、删除；上传只是复制到服务端媒体库，本地文件保留。
+ * 设备端录音：用 AudioRecord 把麦克风 PCM16 直接写成 WAV，停止后上传到服务端媒体库。
+ * 与 AudioCapture 的区别：AudioCapture 是实时推流，这里是本地落文件、录完再上传。
  */
 object DeviceRecorder {
     private const val SR = 44100
-    private const val HEADER = 44
     private var rec: AudioRecord? = null
     private var worker: Thread? = null
     private var file: File? = null
+    private var displayName: String = ""
     @Volatile private var running = false
     @Volatile var isRecording: Boolean = false; private set
 
-    private fun dir(ctx: Context): File = File(ctx.filesDir, "recordings").apply { mkdirs() }
-
     @Synchronized
     fun start(ctx: Context, name: String): String {
-        // 如果上一段录音还在进行，先按正常停止流程补 WAV 头并保留文件。
-        if (isRecording) { try { stop() } catch (_: Exception) {} } else stopLocal()
+        stopLocal()
         if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return "no_record_audio"
         }
         // 实时推流和本地录音不能同时占用麦克风；开始本地录音前先停掉推流。
         try { AudioCapture.stop() } catch (_: Exception) {}
-        val d = dir(ctx)
+        val dir = File(ctx.filesDir, "recordings").apply { mkdirs() }
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val f = File(d, "rec-$ts.wav")
+        val f = File(dir, "rec-$ts.wav")
         val out = try { FileOutputStream(f) } catch (e: Exception) {
             Diag.log("[录音] 创建文件失败：${e.message}")
             return "file_create_failed"
@@ -92,6 +88,7 @@ object DeviceRecorder {
         }
         rec = r
         file = f
+        displayName = name.ifBlank { "录音-$ts" }
         running = true
         isRecording = true
         worker = thread(name = "bbcast-recorder") {
@@ -114,13 +111,13 @@ object DeviceRecorder {
                 isRecording = false
             }
         }
-        Diag.log("[录音] 开始 file=${f.name}${if (name.isBlank()) "" else " name=$name"}")
+        Diag.log("[录音] 开始 name=$displayName file=${f.name}")
         return "ok"
     }
 
-    /** 停止录音，只落本地文件，不上传。返回本地录音元数据。 */
+    /** 停止并上传；返回上传接口的 JSON（含 id/name/size）。 */
     @Synchronized
-    fun stop(): JSONObject {
+    fun stopAndUpload(c: AgentClient): JSONObject {
         running = false
         val r = rec
         rec = null
@@ -134,95 +131,29 @@ object DeviceRecorder {
         isRecording = false
         val f = file
         file = null
-        if (f == null || !f.exists() || f.length() <= HEADER) {
+        if (f == null || !f.exists() || f.length() <= 44) {
             f?.delete()
             Diag.log("[录音] 停止，但没有有效录音数据")
             return JSONObject().put("ok", false).put("reason", "empty_recording")
         }
+        val bytes = f.length() - 44
         try {
             RandomAccessFile(f, "rw").use { raf ->
                 raf.seek(0)
-                raf.write(wavHeader((f.length() - HEADER).toInt()))
+                raf.write(wavHeader(bytes.toInt()))
             }
         } catch (e: Exception) {
             Diag.log("[录音] 补 WAV 头失败：${e.message}")
         }
-        Diag.log("[录音] 已保存到设备本地 ${f.name} size=${f.length()}")
-        return JSONObject().put("ok", true)
-            .put("id", f.name)
-            .put("name", f.name.removeSuffix(".wav"))
-            .put("size", f.length())
-            .put("duration", durationSec(f))
-    }
-
-    /** 列出设备本地录音，最新的在前。 */
-    fun list(ctx: Context): JSONObject {
-        val files = dir(ctx).listFiles { f -> f.isFile && f.name.endsWith(".wav") } ?: emptyArray()
-        files.sortByDescending { it.lastModified() }
-        val arr = JSONArray()
-        for (f in files) {
-            arr.put(
-                JSONObject()
-                    .put("id", f.name)
-                    .put("name", f.name.removeSuffix(".wav"))
-                    .put("size", f.length())
-                    .put("duration", durationSec(f))
-                    .put("createdAt", f.lastModified())
-            )
-        }
-        return JSONObject().put("items", arr)
-    }
-
-    /** 手动上传一条本地录音到服务端媒体库；本地文件保留。 */
-    fun upload(c: AgentClient, ctx: Context, id: String): JSONObject {
-        if (isRecording) return JSONObject().put("ok", false).put("reason", "recording")
-        val f = findIn(ctx, id) ?: return JSONObject().put("ok", false).put("reason", "not_found")
-        if (f.length() <= HEADER) return JSONObject().put("ok", false).put("reason", "empty_recording")
         return try {
-            val res = MediaUploader.uploadFile(c, f, f.name.removeSuffix(".wav"), "audio", "recording-device", "wav")
-            Diag.log("[录音] 已手动上传 ${f.name} size=${f.length()}")
-            JSONObject().put("ok", true).put("id", f.name).put("item", res)
+            val res = MediaUploader.uploadFile(c, f, displayName, "audio", "recording-device", "wav")
+            Diag.log("[录音] 已上传 name=$displayName size=${f.length()}")
+            f.delete()
+            JSONObject().put("ok", true).put("name", displayName).put("size", bytes).put("item", res)
         } catch (e: Exception) {
-            Diag.log("[录音] 手动上传失败 ${f.name}：${e.message}")
+            Diag.log("[录音] 上传失败：${e.message}")
             JSONObject().put("ok", false).put("reason", e.message ?: "upload_failed")
         }
-    }
-
-    /** 重命名一条本地录音，保留 .wav 后缀。 */
-    fun rename(ctx: Context, id: String, name: String): JSONObject {
-        if (isRecording && file?.name == id) return JSONObject().put("ok", false).put("reason", "recording")
-        val f = findIn(ctx, id) ?: return JSONObject().put("ok", false).put("reason", "not_found")
-        var base = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").removeSuffix(".wav")
-        if (base.isBlank()) return JSONObject().put("ok", false).put("reason", "empty_name")
-        if (base.length > 80) base = base.take(80)
-        val dest = File(dir(ctx), "$base.wav")
-        if (dest.absolutePath == f.absolutePath) {
-            return JSONObject().put("ok", true).put("id", f.name).put("name", base)
-        }
-        if (dest.exists()) return JSONObject().put("ok", false).put("reason", "name_exists")
-        if (!f.renameTo(dest)) return JSONObject().put("ok", false).put("reason", "rename_failed")
-        Diag.log("[录音] 本地重命名 ${f.name} -> ${dest.name}")
-        return JSONObject().put("ok", true).put("id", dest.name).put("name", base)
-    }
-
-    /** 删除一条本地录音。 */
-    fun delete(ctx: Context, id: String): Boolean {
-        if (isRecording && file?.name == id) return false
-        val f = findIn(ctx, id) ?: return false
-        return f.delete()
-    }
-
-    private fun findIn(ctx: Context, id: String): File? {
-        val name = id.trim()
-        if (name.isEmpty() || name.contains('/') || name.contains('\\') || !name.endsWith(".wav")) return null
-        if (File(name).name != name) return null
-        val f = File(dir(ctx), name)
-        return if (f.isFile) f else null
-    }
-
-    private fun durationSec(f: File): Double {
-        val bytes = (f.length() - HEADER).coerceAtLeast(0)
-        return bytes.toDouble() / (SR * 2.0)
     }
 
     /** 只清理本地状态，不删除已录文件（用于重新开始前复位）。 */
