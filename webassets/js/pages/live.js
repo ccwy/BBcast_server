@@ -667,7 +667,10 @@ rtc = createRtc({
       : path === 'lan' ? 'WebRTC 局域网直连'
       : 'WebRTC 公网 P2P';
     diagEvent('[WebRTC] 实际路径：' + label);
-    rtc?.setTransportPath(label);
+    // 路径标签必须写回页面状态：RTC 没有 setTransportPath 方法，
+    // 之前这里调用会抛异常，导致顶部一直显示默认的“WebRTC 直连”。
+    state.transportPath = label;
+    if (state.transport === 'rtc') setTransport('rtc', label);
   },
   onState: (up, reason) => {
     if (up) {

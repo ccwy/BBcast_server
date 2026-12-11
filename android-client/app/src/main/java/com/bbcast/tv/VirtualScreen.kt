@@ -154,7 +154,7 @@ object VirtualScreen {
             }
             true
         } catch (e: Exception) {
-            Diag.log("[虚拟屏] 指令失败：${e.message}")
+            Diag.log("[虚拟屏] 指令失败：${e.javaClass.simpleName}: ${e.message}")
             false
         }
     }

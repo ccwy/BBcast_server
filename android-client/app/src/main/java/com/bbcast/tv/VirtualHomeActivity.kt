@@ -132,11 +132,6 @@ class VirtualHomeActivity : Activity() {
 
     private fun open(pkg: String, cls: String) {
         val component = "$pkg/$cls"
-        // 正常路径：通过 shell 引擎的 LAUNCH 命令启动到虚拟 display。
-        if (VirtualScreen.openApp(component)) return
-
-        // 兜底：引擎控制 socket 暂时不可用时，直接让系统把目标 Activity 启动到当前
-        // 虚拟 display。这样用户点图标不会只看到“请从网页重新打开”而无法操作。
         val intent = packageManager.getLaunchIntentForPackage(pkg)?.apply {
             setClassName(pkg, cls)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -147,16 +142,20 @@ class VirtualHomeActivity : Activity() {
             @Suppress("DEPRECATION")
             windowManager.defaultDisplay.displayId
         }
-        if (intent == null || displayId <= 0) {
-            Toast.makeText(this, "无法启动 $pkg", Toast.LENGTH_SHORT).show()
-            return
+        // 优先直接启动到当前虚拟 display。VirtualHomeActivity 本身就在这个 display 上，
+        // displayId 是确定的；比经控制 socket 再转发 LAUNCH 更可靠。
+        if (intent != null && displayId > 0) {
+            try {
+                val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
+                startActivity(intent, options.toBundle())
+                return
+            } catch (_: Exception) {
+                // 继续走引擎 LAUNCH 兜底
+            }
         }
-        try {
-            val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
-            startActivity(intent, options.toBundle())
-        } catch (e: Exception) {
-            Toast.makeText(this, "启动失败：${e.message ?: pkg}", Toast.LENGTH_SHORT).show()
-        }
+        // 兜底：通过 shell 引擎启动到虚拟 display。
+        if (VirtualScreen.openApp(component)) return
+        Toast.makeText(this, "无法启动 $pkg", Toast.LENGTH_SHORT).show()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
