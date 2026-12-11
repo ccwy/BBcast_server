@@ -263,6 +263,15 @@ async function askPairCode() {
 async function pairAdb(btn) {
   const info = document.getElementById('liveInfo');
   if (!currentDeviceId()) return;
+  // 由服务端发起：先让电视打开系统无线调试页，并保持在那里；
+  // 用户在手机/电脑的本页输入配对码，避免电视切回 App 导致配对码失效。
+  try {
+    await api('/api/device/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'adb_pair_prepare' }),
+    });
+  } catch (_) {}
   const code = await askPairCode();
   if (code == null) return;
   if (!/^\d{6}$/.test(code)) {

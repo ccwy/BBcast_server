@@ -88,6 +88,12 @@ object CommandRouter {
                     Diag.log("[ADB] 网页请求授权：${st.auth}")
                     true to JSONObject().put("auth", st.auth.name).put("detail", ctx.getString(st.detail))
                 }
+                "adb_pair_prepare" -> {
+                    // 服务端发起配对：只打开并停留在系统无线调试页，电视端不再输入配对码。
+                    val opened = withContext(Dispatchers.IO) { WirelessPairUi.openSettings(ctx) }
+                    if (opened) true to JSONObject().put("opened", true)
+                    else false to JSONObject().put("reason", "adb_wireless_open_settings_failed")
+                }
                 "adb_pair" -> {
                     // Android 12+ 无线调试配对：网页输入系统弹窗里的 6 位码，设备端完成 TLS/SPAKE2+
                     val code = args.optString("code").trim()
