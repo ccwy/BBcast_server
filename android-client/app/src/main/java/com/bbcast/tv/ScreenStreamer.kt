@@ -113,15 +113,26 @@ object ScreenStreamer {
         // RTC 已就绪且浏览器确认切换后，视频只走 DataChannel；不能再同时发 WS，
         // 否则两条路径的帧会交叉，WebCodecs 参考链会花屏。RTC 断开时 RtcSession 会把路由切回 WS。
         if (RtcSession.videoActive()) {
-            RtcSession.sendVideo(frame, key)
-            return
+            try {
+                RtcSession.sendVideo(frame, key)
+                return
+            } catch (e: Exception) {
+                // DataChannel 发送异常不能把虚拟屏的 reader 线程带死，否则画面还在、
+                // VirtualScreen.active 已被清空，后续点击就会提示“虚拟屏未连接”。
+                Diag.log("[视频] RTC 发送失败，本帧回退 WS：${e.message}")
+            }
         }
-        if (key) {
-            val code = cfgCodec
-            val sps = cfgSps
-            if (code != null && sps != null) c.sendScreenConfig(code, sps)
+        try {
+            if (key) {
+                val code = cfgCodec
+                val sps = cfgSps
+                if (code != null && sps != null) c.sendScreenConfig(code, sps)
+            }
+            c.sendScreenFrameVideo(frame, key)
+        } catch (e: Exception) {
+            // 单帧发送失败只丢这一帧，保持采集/控制会话继续运行。
+            Diag.log("[视频] WS 发送失败：${e.message}")
         }
-        c.sendScreenFrameVideo(frame, key)
     }
 
     /** 请求关键帧（浏览器解码出错/重新加入时）→ 采集服务强制 IDR */

@@ -66,7 +66,8 @@ data class TvState(
             val volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             val features = Checks.features(ctx).map { FeatureStatus(it.id, it.name, it.state, it.note) }
             val capture = when {
-                VirtualScreen.active -> "virtual"
+                // 控制 socket 短暂断开但 display 还在时仍上报虚拟屏，避免网页把触控切回默认屏。
+                VirtualScreen.controlActive -> "virtual"
                 ScreenStreamer.streaming -> "screen"
                 ScreenShotMode.isRunning() -> ScreenShotMode.backend()
                 else -> "none"

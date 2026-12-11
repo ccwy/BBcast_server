@@ -16,7 +16,7 @@ import { applyState, resetDiag, permOk } from '../features/diag.js';
 
 const state = {
   livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false,
-  transport: 'idle', transportDetail: '', shotMode: false, virtualMode: false, virtualStopping: false, capture: 'none',
+  transport: 'idle', transportDetail: '', shotMode: false, virtualMode: false, virtualStarting: false, virtualStopping: false, capture: 'none',
   sdk: 0, accessibilityOn: false,
 };
 const els = {
@@ -162,7 +162,7 @@ function virtualSupported() {
 function syncVirtualToggle() {
   const el = $('#liveVirtualToggle');
   if (!el) return;
-  el.disabled = !currentDeviceId() || state.virtualStopping ||
+  el.disabled = !currentDeviceId() || state.virtualStarting || state.virtualStopping ||
     (!state.virtualMode && (state.livePlaying || state.shotMode || !virtualSupported()));
   el.title = state.virtualMode ? t('live_virtual_hint') :
     (!virtualSupported() ? t('live_virtual_need_adb') : t('live_virtual_hint'));
@@ -244,6 +244,7 @@ async function startVirtual() {
   if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
   if (state.livePlaying && !state.virtualMode) { try { await stopLive(); } catch (_) {} }
   state.virtualMode = true;
+  state.virtualStarting = true;
   state.livePlaying = true;
   state.liveFrames = 0;
   state.liveShown = 0;
@@ -261,6 +262,9 @@ async function startVirtual() {
   updateLiveToggle(false);
   renderVirtualToggle();
   syncLiveControls();
+  // 先把 WebRTC 谈判跑起来，再等虚拟屏引擎启动；这样第一帧 H264 生成时
+  // DataChannel 通常已经就绪，不会像之前那样先跑一段 WS 再等下一次协商。
+  try { rtc?.start(); } catch (_) {}
   try {
     const r = await api('/api/device/op', {
       method: 'POST',
@@ -269,12 +273,12 @@ async function startVirtual() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) throw new Error((j.data && j.data.reason) || j.reason || ('HTTP ' + r.status));
+    state.virtualStarting = false;
     startFpsTimer();
     setVolumeEnabled(true);
     $('#liveInfo').textContent = t('live_virtual_hint');
     rtcWasReady = false;
     burstKeyframes(2000);
-    rtc?.start();
     window.__nh = setTimeout(() => {
       if (state.livePlaying && state.liveFrames === 0) $('#liveInfo').textContent = t('live_noframes');
     }, 8000);
@@ -287,9 +291,12 @@ async function startVirtual() {
         headers: { 'Content-Type': 'application/json' },
       });
     } catch (_) {}
+    state.virtualStarting = false;
     state.virtualMode = false;
     state.livePlaying = false;
     state.capture = 'none';
+    try { rtc?.close(); } catch (_) {}
+    setTransport('idle', '');
     renderCapture();
     renderVirtualToggle();
     stopFpsTimer();
@@ -441,6 +448,17 @@ function onMessage(m) {
       updateLiveToggle(false);
       renderVirtualToggle();
     } else if (state.capture !== 'virtual' && state.virtualMode) {
+      // 启动过程中设备状态帧可能还停留在 screen/none（引擎尚未上报 hello），
+      // 这时不能把刚打开的 virtualMode 清掉，否则 UI 会闪回“打开虚拟屏”。
+      if (state.virtualStarting) {
+        renderCapture();
+        applyState(m);
+        setVolumeFromState(m.volume);
+        renderShotToggle();
+        renderVirtualToggle();
+        syncLiveControls();
+        return;
+      }
       // 另一端已停止虚拟屏/切换成普通采集，本页同步回退，避免按钮停留在“关闭虚拟屏”
       state.virtualMode = false;
       state.livePlaying = state.capture === 'screen' || state.capture === 'adb';

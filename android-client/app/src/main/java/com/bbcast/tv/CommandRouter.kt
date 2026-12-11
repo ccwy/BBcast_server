@@ -113,12 +113,15 @@ object CommandRouter {
                     val a = args.optString("a")
                     val nx = args.optDouble("x")
                     val ny = args.optDouble("y")
-                    val adbTouch = if (VirtualScreen.active || Remote.mode() == Remote.Mode.ADB) {
-                        if (Remote.connecting) throw KeyFailed(Msg(R.string.remote_connecting))
-                        Remote.error?.let { throw KeyFailed(Msg(R.string.remote_down, it)) }
-                        true
-                    } else {
-                        Adb.controlActive(ctx)
+                    val adbTouch = when {
+                        // 虚拟屏永远走本机 ADB；不要再被“增强模式”的连接状态拦住。
+                        VirtualScreen.controlActive -> true
+                        Remote.mode() == Remote.Mode.ADB -> {
+                            if (Remote.connecting) throw KeyFailed(Msg(R.string.remote_connecting))
+                            Remote.error?.let { throw KeyFailed(Msg(R.string.remote_down, it)) }
+                            true
+                        }
+                        else -> Adb.controlActive(ctx)
                     }
                     val ok = if (adbTouch) {
                         when (a) {

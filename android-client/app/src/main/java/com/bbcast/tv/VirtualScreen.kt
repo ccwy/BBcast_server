@@ -26,6 +26,9 @@ object VirtualScreen {
         private set
     @Volatile var displayId = -1
         private set
+    /** 最近一次成功创建的虚拟 display。控制 socket 短暂异常时仍可用它给 ADB 注入输入。 */
+    @Volatile var inputDisplayId = -1
+        private set
     @Volatile var width = 0
         private set
     @Volatile var height = 0
@@ -36,6 +39,9 @@ object VirtualScreen {
     private var reader: Thread? = null
     private var token: String = ""
     private var generation = 0
+
+    /** 是否仍有虚拟 display 可接收输入（不要求控制 socket 当前可用）。 */
+    val controlActive: Boolean get() = inputDisplayId > 0
 
     fun supported(ctx: Context): Boolean =
         Build.VERSION.SDK_INT >= 29 && Adb.isAuthorized(ctx)
@@ -88,6 +94,7 @@ object VirtualScreen {
                 socket = s
                 out = o
                 displayId = hello.optInt("displayId", -1)
+                inputDisplayId = displayId
                 width = hello.optInt("width", size.first)
                 height = hello.optInt("height", size.second)
                 if (displayId <= 0) throw IllegalStateException("虚拟屏创建失败（displayId=$displayId）")
@@ -113,6 +120,7 @@ object VirtualScreen {
         val wasActive = active
         active = false
         displayId = -1
+        inputDisplayId = -1
         width = 0
         height = 0
         try { out?.write("QUIT\n".toByteArray()); out?.flush() } catch (_: Exception) {}
@@ -135,7 +143,7 @@ object VirtualScreen {
     fun home() = command("HOME")
 
     fun touchSize(ctx: Context): Pair<Int, Int> =
-        if (active && width > 0 && height > 0) width to height else screenSize(ctx)
+        if (controlActive && width > 0 && height > 0) width to height else screenSize(ctx)
 
     private fun command(line: String): Boolean {
         if (!active) return false
@@ -163,7 +171,12 @@ object VirtualScreen {
                         ScreenStreamer.setConfig(codec, sps)
                     }
                     8 -> Diag.log("[虚拟屏] " + String(p.data, Charsets.UTF_8))
-                    1 -> ScreenStreamer.emit(p.data, (p.flags and 1) != 0)
+                    1 -> try {
+                        ScreenStreamer.emit(p.data, (p.flags and 1) != 0)
+                    } catch (e: Exception) {
+                        // 编码帧发送失败不能结束控制 socket；否则虚拟屏还在，点击却报未连接。
+                        Diag.log("[虚拟屏] 帧发送失败：${e.message}")
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -172,7 +185,8 @@ object VirtualScreen {
             if (gen == generation && active) {
                 Diag.log("[虚拟屏] 引擎已断开")
                 active = false
-                displayId = -1
+                // 故意保留 inputDisplayId/width/height：控制 socket 先断、display 还在时，
+                // 网页触控仍可通过 ADB -d 注入；真正 stop() 时才清空。
                 ScreenStreamer.onVirtualEnded()
             }
         }

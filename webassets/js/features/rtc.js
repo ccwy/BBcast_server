@@ -41,6 +41,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
   let attempt = 0;
   let pendingIce = [];
   let disconnectTimer = 0;
+  let connectTimer = 0;
   let retryTimer = 0;
   let restartTimer = 0;
   let restartInFlight = false;
@@ -66,6 +67,8 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     ready = true;
     attempt = 0;
     restartInFlight = false;
+    clearTimeout(connectTimer);
+    connectTimer = 0;
     clearTimeout(restartTimer);
     restartTimer = 0;
     sendControl({ type: 'video_route', route: 'rtc' });
@@ -157,6 +160,12 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     if (!active || ep !== epoch) return;
 
     closed = false;
+    // 首次连接整体超时：ICE 长时间停在 checking 时也要给用户明确结果并走重试/降级，
+    // 不能一直让徽标停留在 WS 中继却没有任何提示。
+    clearTimeout(connectTimer);
+    connectTimer = setTimeout(() => {
+      if (!closed && !ready) fail('WebRTC 连接超时');
+    }, 12000);
     id = (id + 1) | 0;
     token = randomToken();
     authed = false;
@@ -364,8 +373,10 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     closed = true;
     ready = false;
     clearTimeout(disconnectTimer);
+    clearTimeout(connectTimer);
     clearTimeout(restartTimer);
     disconnectTimer = 0;
+    connectTimer = 0;
     restartTimer = 0;
     restartInFlight = false;
     try { ctl && ctl.close(); } catch (_) {}

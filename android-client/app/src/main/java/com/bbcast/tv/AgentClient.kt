@@ -187,13 +187,21 @@ class AgentClient(
         out[0] = 1
         out[1] = if (key) 1 else 0
         System.arraycopy(frame, 0, out, 2, frame.size)
-        ws?.send(out.toByteString())
+        try {
+            ws?.send(out.toByteString())
+        } catch (e: Exception) {
+            Diag.log("[视频] WS 帧发送异常：${e.message}")
+        }
     }
 
     /** 视频方案：编码配置（codec 字符串 + SPS/PPS 的 Base64） */
     fun sendScreenConfig(codec: String, spsPpsBase64: String) {
         val data = JSONObject().put("codec", codec).put("spsPps", spsPpsBase64)
-        ws?.send(JSONObject().put("t", "screen_config").put("data", data).toString())
+        try {
+            ws?.send(JSONObject().put("t", "screen_config").put("data", data).toString())
+        } catch (e: Exception) {
+            Diag.log("[视频] WS 配置发送异常：${e.message}")
+        }
     }
 
     /** 音频：一帧 PCM16 Base64（单声道） */

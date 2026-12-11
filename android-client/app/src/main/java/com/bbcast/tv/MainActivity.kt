@@ -431,13 +431,13 @@ class MainActivity : Activity() {
     /** 虚拟屏入口：真实状态 + 需要的 ADB 前置条件，避免网页点了才发现没权限。 */
     private fun renderVirtualScreenPermission() {
         val (text, color) = when {
-            VirtualScreen.active -> "● 虚拟屏：运行中（点击关闭）" to Color.parseColor("#32D74B")
+            VirtualScreen.controlActive -> "● 虚拟屏：运行中（点击关闭）" to Color.parseColor("#32D74B")
             Build.VERSION.SDK_INT < 29 -> "✗ 虚拟屏：需要 Android 10 及以上" to Color.parseColor("#FF9F0A")
             Adb.isAuthorized(this) -> "✓ 虚拟屏：已就绪（网页实时画面可打开）" to Color.parseColor("#32D74B")
             else -> "✗ 虚拟屏：需要 ADB 调试授权（点击申请）" to Color.parseColor("#FF9F0A")
         }
         permContainer.addView(permButton(text, color) {
-            if (VirtualScreen.active) {
+            if (VirtualScreen.controlActive) {
                 ScreenStreamer.stop()
                 render()
             } else {

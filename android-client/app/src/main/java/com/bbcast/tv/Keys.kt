@@ -55,7 +55,7 @@ object Keys {
         fun a11y() = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
         // 虚拟屏是独立 display，必须用 ADB 的 -d 参数注入，不能走无障碍/默认屏幕。
         // 虚拟 display 没有系统 Launcher，HOME 直接拉回我们自己的虚拟桌面。
-        if (VirtualScreen.active) {
+        if (VirtualScreen.controlActive) {
             if (key == Key.HOME) {
                 VirtualScreen.home()
                 return "虚拟屏主页"
@@ -323,8 +323,8 @@ object Adb {
         val safe = safePackage(pkg)
         val target = component?.takeIf { it.matches(Regex("[A-Za-z0-9_.$/]+")) }
         val cmd = when {
-            VirtualScreen.active && target != null -> "am start --display ${VirtualScreen.displayId} -n $target"
-            VirtualScreen.active -> "am start --display ${VirtualScreen.displayId} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $safe"
+            VirtualScreen.controlActive && target != null -> "am start --display ${VirtualScreen.inputDisplayId} -n $target"
+            VirtualScreen.controlActive -> "am start --display ${VirtualScreen.inputDisplayId} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $safe"
             target != null -> "am start -n $target"
             else -> "monkey -p $safe -c android.intent.category.LAUNCHER 1"
         }
@@ -411,7 +411,7 @@ object Adb {
 
     /** 给虚拟屏注入输入时使用的 display 参数；普通模式为空，保持原命令完全不变。 */
     private fun displayArg(): String =
-        if (VirtualScreen.active && VirtualScreen.displayId > 0) "-d ${VirtualScreen.displayId} " else ""
+        if (VirtualScreen.controlActive) "-d ${VirtualScreen.inputDisplayId} " else ""
 
     /** 执行一条 shell 命令并返回原始输出（虚拟屏引擎启动等需要读输出的场景）。 */
     @Synchronized
@@ -569,7 +569,7 @@ object Adb {
 
     /** 归一化坐标 -> ADB 当前显示坐标；与无障碍 GestureDescription 使用同一套屏幕尺寸。 */
     private fun displaySize(ctx: Context): Pair<Int, Int> {
-        if (VirtualScreen.active) return VirtualScreen.touchSize(ctx)
+        if (VirtualScreen.controlActive) return VirtualScreen.touchSize(ctx)
         val wm = ctx.getSystemService(WindowManager::class.java)
         return if (Build.VERSION.SDK_INT >= 30) {
             val b = wm.maximumWindowMetrics.bounds

@@ -270,7 +270,7 @@ object Mouse {
     private fun writeDrag(ctx: Context, action: String, px: Int, py: Int) {
         try {
             val s = dragShell ?: Adb.openShell(ctx).also { dragShell = it }
-            val d = if (VirtualScreen.active && VirtualScreen.displayId > 0) "-d ${VirtualScreen.displayId} " else ""
+            val d = if (VirtualScreen.controlActive) "-d ${VirtualScreen.inputDisplayId} " else ""
             s.write("cmd input ${d}motionevent $action $px $py\n")
         } catch (e: Exception) {
             holdingAdb = false
@@ -293,7 +293,7 @@ object Mouse {
     }
 
     private fun screenSize(ctx: Context): Pair<Int, Int> {
-        if (VirtualScreen.active) return VirtualScreen.touchSize(ctx)
+        if (VirtualScreen.controlActive) return VirtualScreen.touchSize(ctx)
         val wm = ctx.getSystemService(WindowManager::class.java)
         return if (Build.VERSION.SDK_INT >= 30) {
             val b = wm.maximumWindowMetrics.bounds
