@@ -8,12 +8,12 @@ const hasWebCodecs = ('VideoDecoder' in window);
 let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0, vDecoded = 0, vErrors = 0, vCodec = null, vNeedKey = true;
 let burstTimer = null;
 
-// 舞台按“画面真实比例 + 当前可视区域”计算尺寸，避免手机横屏时固定 16:9
-// 比浏览器可视高度还高，画面被挤出屏幕或只剩一截。
+// 舞台可用高度 = 100svh - 顶部导航 - 画面下方控制区。
+// 宽度只由这个稳定高度和画面比例算一次写入 --live-w，不用 innerHeight/visualViewport：
+// 滚动、地址栏收起、输入框展开都不会反过来改变舞台尺寸，避免画面反复跳大跳小。
 let stageRatio = 16 / 9;
 let stageFitBound = false;
 let fitRaf = 0;
-let fitTimer = 0;
 
 function setStageRatio(w, h) {
   if (!w || !h) return;
@@ -25,58 +25,74 @@ function setStageRatio(w, h) {
   scheduleStageFit();
 }
 
-function fitStage() {
+// 100svh：浏览器地址栏展开时的“最小可视高度”，滚动/地址栏收起都不会变化，
+// 用它算舞台尺寸可避免小屏上画面随地址栏来回跳大跳小。
+function smallViewportHeight() {
+  try {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:100svh;visibility:hidden;pointer-events:none';
+    document.body.appendChild(probe);
+    const h = probe.getBoundingClientRect().height;
+    probe.remove();
+    if (h > 0) return h;
+  } catch (_) {}
+  return window.innerHeight;
+}
+
+function boxHeight(el) {
+  if (!el || el.hidden) return 0;
+  const cs = getComputedStyle(el);
+  if (cs.display === 'none' || cs.visibility === 'hidden') return 0;
+  const r = el.getBoundingClientRect();
+  return r.height + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+}
+
+function measureStage() {
   fitRaf = 0;
   const stage = ctx && ctx.stage;
   if (!stage || !stage.isConnected) return;
-  if (document.fullscreenElement === stage || stage.webkitDisplayingFullscreen) return;
   const parent = stage.parentElement;
   if (!parent) return;
-  const vv = window.visualViewport;
-  const vh = (vv && vv.height) ? vv.height : window.innerHeight;
   const rect = stage.getBoundingClientRect();
-  // 用文档内偏移而不是滚动后的 top：页面滚动时舞台尺寸保持稳定，不会忽大忽小
+  // 文档内偏移，不受页面滚动影响
   const top = Math.max(0, rect.top + (window.scrollY || document.documentElement.scrollTop || 0));
-  // 只按视口剩余高度缩放；手机横屏地址栏/导航占用更多高度时也随之变小
-  const availH = Math.max(120, vh - top - 12);
-  const availW = parent.clientWidth;
-  if (!availW) return;
-  const w = Math.max(1, Math.min(availW, availH * stageRatio));
-  stage.style.setProperty('aspect-ratio', String(stageRatio));
-  stage.style.width = Math.floor(w) + 'px';
-  stage.style.maxWidth = '100%';
+  // 同列下方所有可见内容（控制按钮、输入框、说明）都算进预留高度，保证三键不被挡住
+  let below = 0;
+  for (const el of parent.children) {
+    if (el !== stage) below += boxHeight(el);
+  }
+  // 16px 底部留白，避免贴住浏览器工具栏
+  const chrome = Math.round(top + below + 16);
+  const vh = smallViewportHeight();
+  const availH = Math.max(96, vh - chrome);
+  const availW = parent.clientWidth || 0;
+  if (availW > 0) {
+    const w = Math.max(1, Math.min(availW, availH * stageRatio));
+    stage.style.setProperty('--live-w', Math.floor(w) + 'px');
+  }
+  stage.style.setProperty('--live-ratio', String(stageRatio));
 }
 
 function scheduleStageFit() {
   if (fitRaf) return;
-  fitRaf = requestAnimationFrame(fitStage);
+  fitRaf = requestAnimationFrame(measureStage);
 }
 
 function bindStageFit() {
   if (stageFitBound) return;
   stageFitBound = true;
-  const later = function () {
-    clearTimeout(fitTimer);
-    fitTimer = setTimeout(scheduleStageFit, 120);
-  };
-  window.addEventListener('resize', later, { passive: true });
-  window.addEventListener('orientationchange', later, { passive: true });
-  if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', later, { passive: true });
-  }
-  document.addEventListener('fullscreenchange', function () {
-    const stage = ctx && ctx.stage;
-    if (stage && document.fullscreenElement === stage) {
-      stage.style.width = '';
-      stage.style.maxWidth = '';
-      stage.style.aspectRatio = '';
-    } else {
-      scheduleStageFit();
+  window.addEventListener('resize', scheduleStageFit, { passive: true });
+  window.addEventListener('orientationchange', scheduleStageFit, { passive: true });
+  document.addEventListener('fullscreenchange', scheduleStageFit);
+  if (window.ResizeObserver && ctx.stage) {
+    const ro = new ResizeObserver(scheduleStageFit);
+    // 只观察导航和画面下方控制区，它们的高度不受舞台尺寸影响，不会形成回环
+    const nav = document.querySelector('.navbar');
+    if (nav) ro.observe(nav);
+    const parent = ctx.stage.parentElement;
+    if (parent) {
+      for (const el of parent.children) if (el !== ctx.stage) ro.observe(el);
     }
-  });
-  // 页面内面板展开/收起会改变舞台上方高度，重新量一次
-  if (window.ResizeObserver && ctx.stage && ctx.stage.parentElement) {
-    try { new ResizeObserver(scheduleStageFit).observe(ctx.stage.parentElement); } catch (_) {}
   }
 }
 
@@ -84,7 +100,6 @@ export function initScreen(c) {
   ctx = c;
   paint = ctx.canvas.getContext('2d');
   bindStageFit();
-  // 首帧前先按当前视口约束一次，避免固定 16:9 在手机横屏撑出首屏
   scheduleStageFit();
 }
 
