@@ -117,6 +117,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
       - name: Download cert (from SERVER_PUBKEY URL) + Build APKs
         env:
+          VERSION: ${{ github.event.inputs.version || github.ref_name }}
           SERVER_DOMAIN: ${{ vars.SERVER_DOMAIN || secrets.SERVER_DOMAIN }}
           SERVER_PUBKEY: ${{ vars.SERVER_PUBKEY || secrets.SERVER_PUBKEY }}
         run: |
@@ -132,6 +133,8 @@ jobs:
             -Pbbcast.serverDomain="$SERVER_DOMAIN" --stacktrace
           mkdir -p out
           find app/build/outputs/apk -name '*.apk' -exec cp {} out/ \;
+          # Release 资产用带版本号的文件名，避免升级时只看到 app-debug.apk。
+          for f in out/*.apk; do mv "$f" "out/BBcast-${VERSION#v}.apk"; done
           echo "产物："; ls -lh out/
       - uses: actions/upload-artifact@v4
         with:
