@@ -90,7 +90,7 @@
 | 通讯录 | 列表 / 新增 / 删除 | `/api/contacts*` |
 | 文件管理 | 浏览 / 下载(读) / 上传(分片) / 预览(拉取到媒体库) / 重命名 / 删除 / 引导授权所有文件访问 | `DeviceOps`、`/api/files*` |
 | 应用列表 | 列出已安装应用 / 打开 / 卸载（静默优先，失败回退系统确认） | `DeviceOps`、`/api/apps*` |
-| 录音 | 浏览器麦克风录音；设备端录音后上传；服务端持续保存设备麦克风；实时对话（浏览器麦克风 ↔ 设备扬声器/麦克风）；列表下载/重命名/删除，标明客户端或服务端存储 | `DeviceRecorder.kt`、`AudioPlayer.kt`、`/api/recordings/*`、`/ws type:talk` |
+| 录音 | 设备麦克风录音（停止后自动上传）；服务端持续保存设备麦克风；实时对话（浏览器麦克风 ↔ 设备扬声器/麦克风）；客户端麦克风监听（只播放设备麦克风）；列表波形播放/下载/重命名/删除 | `DeviceRecorder.kt`、`AudioPlayer.kt`、Wavesurfer.js、`/api/recordings/*`、`/api/audio/*`、`/ws type:talk` |
 | 设备状态 | 型号/系统/架构/分辨率/网络/CPU/内存/存储/电量/运行时长/App 自身占用；**开机自启**与**设备端诊断入口**两个开关都可在此修改（落库到设备记录）；诊断入口默认隐藏，只有在这里显式打开才会下发到设备 | `DevStatus.kt`、`TvState`、`/api/device/diag`、`boot_autostart` |
 | 推送安装 | 上传 APK → 设备确认接收 → 服务端存制品(sha256) → 设备拉取校验 → 安装（可静默）；**安装记录写库并按设备归属**，删设备时一并删除 | `Pushes.kt`、`/api/push/*`、`/dl/{id}`、`pushes` 表 |
 | 客户端升级 | 设备管理页一键把服务端 `data/client-apk/` 里最新的客户端 APK 推给设备，复用推送安装链路（sha256 校验、静默优先、失败弹系统确认）；设备离线则排队，上线自动下发 | `/api/client-update`、`handleClientUpdate` |
@@ -333,7 +333,7 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 | **通讯录** `GET /api/contacts?limit` · `POST /api/contacts/add {name,number}` · `POST /api/contacts/delete {name,number}` | 通讯录 |
 | **文件** `GET /api/files?path&limit` · `GET /api/files/download?path`（读文件内容）· `POST /api/files/upload {path,name,base64,append,finish}`（分片写设备）· `POST /api/files/fetch {path}`（拉到媒体库预览）· `POST /api/files/rename {path,name}` · `POST /api/files/delete {path}` · `POST /api/files/permission`（设备打开授权页） | 文件管理 |
 | **应用** `GET /api/apps?limit` · `POST /api/apps/open {package}` · `POST /api/apps/uninstall {package}` | 应用管理 |
-| **录音** `GET /api/recordings` · `POST /api/recordings/start {mode:device|server,name?,source?}` · `POST /api/recordings/stop {mode}` · `POST /api/recordings/rename {id,name}` · `POST /api/recordings/delete {id}` · `POST /api/recordings/upload?name=&ext=`（浏览器 MediaRecorder 原始音频） | 录音页；设备端录音停止后自动上传，服务端录音由 `internal/recording` 持续写 WAV |
+| **录音** `GET /api/recordings` · `POST /api/recordings/start {mode:device|server,name?,source?}` · `POST /api/recordings/stop {mode}` · `POST /api/recordings/rename {id,name}` · `POST /api/recordings/delete {id}` | 录音页；设备麦克风录音停止后自动上传，服务端录音由 `internal/recording` 持续写 WAV；播放使用 Wavesurfer.js |
 | **媒体库** `GET /api/media?source=camera|gallery|file` · `GET /api/media/file/{id}`（内联图片/视频）· `POST /api/media/delete {id}` | 服务端媒体库；列表直接返回 `{items:[...]}`（**不是** `{ok,data}` 包装），前端据此渲染「已保存的相机媒体」 |
 | **推送** `POST /api/push {files:[{name,size}],silent}` → `{ids}` · `POST /api/push/{id}`（raw body 上传 APK）· `POST /api/push/{id}/chunk?append=1&finish=1`（2MB 分片）· `POST /api/push/{id}/install|open|cancel|retry|delete` · `GET /api/pushes`（返回当前选中设备的安装记录，来自 `pushes` 表）· `POST /api/pushes/clear` | APK 推送安装 |
 | `POST /api/enroll-codes` | **owner** 生成一次性入网码 `{code,expiresAt}` |
@@ -406,8 +406,9 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 | `bbcast.db` · `settings` | 租户级配置（tenant_id/key/value/updated_at），如定位管理的高德/百度 AK |
 | `bbcast.db` · `pushes` | 安装记录（id/tenant_id/**device_id**/artifact_id/name/status/note/silent/created_at + 按租户、按设备两个索引）；删设备时在同一事务里一起删除 |
 | `artifacts/` | 制品实体文件（按 sha256 命名） |
-| `media/` | 媒体库实体文件（相机照片/录像、相册原图、文件预览、录音）；索引在 `bbcast.db` 的 `media` 表 |
-| `recordings-tmp/` | 服务端录音的临时 WAV，停止后转入 `media/`；异常退出可能残留，可安全清理 |
+| `media/` | 媒体库实体文件（相机照片/录像、相册原图、文件预览）；索引在 `bbcast.db` 的 `media` 表 |
+| `media/recordings/` | 录音文件（设备麦克风录音自动上传、服务端录音）；索引同样在 `media` 表 |
+| `recordings-tmp/` | 服务端录音的临时 WAV，停止后转入 `media/recordings/`；异常退出可能残留，可安全清理 |
 | `bbcast.db` 的 `audit` 表 | 审计流水（登录、入网、上下线、推送与安装、诊断开关、重命名、删除等），与其它数据同一个库，不再单独生成 jsonl |
 | 内存态 | `locations`（各设备最近定位）、在线连接、会话 Token；进程重启即丢 |
 
@@ -567,3 +568,5 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 ## 16. License
 
 源码文件头标注 **`SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0`**（个人/非商业使用；商业使用请联系作者授权）。使用前请遵守该许可证条款。
+
+网页录音波形播放使用 [Wavesurfer.js](https://wavesurfer.xyz/) v7.12.0，遵循 BSD-3-Clause 许可，许可文本见 `webassets/lib/wavesurfer.LICENSE`。

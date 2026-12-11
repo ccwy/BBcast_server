@@ -19,7 +19,7 @@ type Item struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	Kind      string    `json:"kind"`   // photo | video | file | audio
-	Source    string    `json:"source"` // camera | gallery | recording-device | recording-server | recording-browser
+	Source    string    `json:"source"` // camera | gallery | recording-device | recording-server
 	Ext       string    `json:"ext"`
 	Size      int64     `json:"size"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -105,7 +105,12 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 		return Item{}, errors.New("扩展名无效")
 	}
 	id := newID()
-	full := filepath.Join(s.dir, id+"."+ext)
+	full := s.filePath(kind, id, ext)
+	if kind == "audio" {
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return Item{}, err
+		}
+	}
 	f, err := os.Create(full)
 	if err != nil {
 		return Item{}, err
@@ -185,7 +190,23 @@ func (s *Store) Get(id string) (Item, string, bool) {
 		return Item{}, "", false
 	}
 	it.CreatedAt = time.UnixMilli(ms)
-	return it, filepath.Join(s.dir, it.ID+"."+it.Ext), true
+	full := s.filePath(it.Kind, it.ID, it.Ext)
+	if _, err := os.Stat(full); err != nil {
+		// 兼容 03f0cd8 之前平铺在 media/ 根目录的录音；新录音统一写入 media/recordings/。
+		legacy := filepath.Join(s.dir, it.ID+"."+it.Ext)
+		if _, statErr := os.Stat(legacy); statErr == nil {
+			full = legacy
+		}
+	}
+	return it, full, true
+}
+
+// filePath 按媒体类型决定落盘目录：录音统一放到 media/recordings/，其它媒体仍在 media/ 根目录。
+func (s *Store) filePath(kind, id, ext string) string {
+	if kind == "audio" {
+		return filepath.Join(s.dir, "recordings", id+"."+ext)
+	}
+	return filepath.Join(s.dir, id+"."+ext)
 }
 
 // ListKind 按类型返回媒体列表，供录音页等专用列表使用。
@@ -228,15 +249,19 @@ func (s *Store) Rename(id, name string) bool {
 
 // Delete 删除索引与磁盘文件；返回是否确实删掉了记录。
 func (s *Store) Delete(id string) bool {
-	var ext string
-	if err := s.db.QueryRow(`SELECT ext FROM media WHERE id=?`, id).Scan(&ext); err != nil {
+	var ext, kind string
+	if err := s.db.QueryRow(`SELECT kind,ext FROM media WHERE id=?`, id).Scan(&kind, &ext); err != nil {
 		return false
 	}
 	if _, err := s.db.Exec(`DELETE FROM media WHERE id=?`, id); err != nil {
 		log.Printf("[媒体] 删除索引失败 id=%s: %v", id, err)
 		return false
 	}
-	_ = os.Remove(filepath.Join(s.dir, id+"."+ext))
+	_ = os.Remove(s.filePath(kind, id, ext))
+	if kind == "audio" {
+		// 兼容旧版平铺在 media/ 根目录的录音。
+		_ = os.Remove(filepath.Join(s.dir, id+"."+ext))
+	}
 	return true
 }
 

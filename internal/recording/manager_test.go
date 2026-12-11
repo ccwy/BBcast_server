@@ -39,7 +39,13 @@ func TestManagerWritesWAVAndSavesMedia(t *testing.T) {
 	if item.Kind != "audio" || item.Source != "recording-server" || item.Size != int64(44+len(pcm)*3) {
 		t.Fatalf("unexpected item: %+v", item)
 	}
-	full := filepath.Join(dataDir, "media", item.ID+".wav")
+	_, full, ok := mstore.Get(item.ID)
+	if !ok {
+		t.Fatal("media item missing")
+	}
+	if filepath.Base(filepath.Dir(full)) != "recordings" {
+		t.Fatalf("recording path = %s, want media/recordings", full)
+	}
 	b, err := os.ReadFile(full)
 	if err != nil {
 		t.Fatal(err)

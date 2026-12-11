@@ -996,12 +996,16 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	var req struct {
-		Source string `json:"source"`
+		Source  string `json:"source"`
+		ForceWs bool   `json:"forceWs"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	args := map[string]any{}
 	if req.Source != "" {
 		args["source"] = req.Source
+	}
+	if req.ForceWs {
+		args["forceWs"] = true
 	}
 	res, code, reason := s.doRelay(r, sess, "audio_"+op, args, 8000)
 	if code != http.StatusOK {

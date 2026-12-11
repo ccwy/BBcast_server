@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"bbcast/server/internal/auth"
+	"bbcast/server/internal/media"
 )
 
 const (
@@ -96,9 +98,21 @@ func (s *Server) handleMediaFile(w http.ResponseWriter, r *http.Request, sess *a
 	if r.URL.Query().Get("download") != "" {
 		disposition = "attachment"
 	}
-	w.Header().Set("Content-Disposition", disposition+"; filename=\""+strings.ReplaceAll(it.Name, "\"", "")+"\"")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": mediaDownloadName(it)}))
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	http.ServeContent(w, r, it.Name, it.CreatedAt, f)
+}
+
+func mediaDownloadName(it media.Item) string {
+	name := strings.TrimSpace(it.Name)
+	if name == "" {
+		name = it.ID
+	}
+	ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(it.Ext)), ".")
+	if ext != "" && !strings.HasSuffix(strings.ToLower(name), "."+ext) {
+		name += "." + strings.TrimPrefix(it.Ext, ".")
+	}
+	return name
 }
 
 func (s *Server) handleMediaDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

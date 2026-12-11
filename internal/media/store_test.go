@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -68,5 +69,23 @@ func TestStoreRejectsTooLargeAndBadKind(t *testing.T) {
 	}
 	if _, err := s.Save("x", "photo", "camera", "../x", strings.NewReader("x"), 8); err == nil {
 		t.Fatal("bad ext should fail")
+	}
+}
+
+func TestAudioStoredInRecordingsSubdir(t *testing.T) {
+	s := newTestStore(t)
+	it, err := s.Save("r", "audio", "recording-device", "wav", strings.NewReader("hello"), 1<<20)
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	_, full, ok := s.Get(it.ID)
+	if !ok {
+		t.Fatal("get failed")
+	}
+	if !strings.Contains(full, string(filepath.Separator)+"recordings"+string(filepath.Separator)) {
+		t.Fatalf("audio path = %s, want recordings subdir", full)
+	}
+	if !s.Delete(it.ID) {
+		t.Fatal("delete failed")
 	}
 }

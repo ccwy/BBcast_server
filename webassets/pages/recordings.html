@@ -14,13 +14,13 @@
   <section id="tab-recordings">
     <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
       <button id="recTalk" class="btn btn-sm btn-danger" data-i18n="rec_talk">实时对话</button>
-      <button id="recDevice" class="btn btn-sm btn-primary" data-i18n="rec_device">录音（设备端存储）</button>
+      <button id="recDevice" class="btn btn-sm btn-primary" data-i18n="rec_device">录音（设备麦克风）</button>
       <button id="recServer" class="btn btn-sm btn-warning" data-i18n="rec_server">录音（服务端存储）</button>
-      <button id="recMic" class="btn btn-sm btn-outline-light" data-i18n="rec_mic">麦克风录音</button>
+      <button id="recListen" class="btn btn-sm btn-outline-light" data-i18n="rec_listen">客户端麦克风监听</button>
       <button id="recRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
       <span id="recStatus" class="small text-secondary" data-i18n="rec_idle">空闲</span>
     </div>
-    <p class="text-secondary small mb-3" data-i18n="rec_note">实时对话使用浏览器麦克风与设备双向通话；设备端录音在设备本地录完后上传，服务端录音由服务端持续保存设备麦克风音频。</p>
+    <p class="text-secondary small mb-3" data-i18n="rec_note">实时对话使用浏览器麦克风与设备双向通话；设备麦克风录音停止后自动上传；服务端录音由服务端持续保存；客户端麦克风监听只播放设备麦克风声音。</p>
     <div id="recMsg" class="alert alert-secondary py-2 d-none" role="alert"></div>
 
     <div class="table-responsive">

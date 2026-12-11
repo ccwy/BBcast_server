@@ -22,7 +22,8 @@ export function t(k, ...a) {
   const cur = dict[fileOf(lang, scope)] || {};
   const fallback = dict[fileOf('zh', scope)] || {};
   const s = cur[k] ?? fallback[k] ?? k;
-  return String(s).replace(/\{(\d)\}/g, (_, i) => (a[i] ?? ''));
+  let n = 0;
+  return String(s).replace(/\{(\d+)\}|%[sd]/g, (_, i) => (i !== undefined ? (a[Number(i)] ?? '') : (a[n++] ?? '')));
 }
 
 async function load(l, s) {
