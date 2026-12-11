@@ -11,6 +11,8 @@
   "tab_devices": "设备管理",
   "tab_location": "定位管理",
   "loc_settings": "设置",
+  "loc_settings_load_fail": "地图设置加载失败，当前使用本地缓存",
+  "loc_locations_load_fail": "定位数据加载失败，请稍后重试",
   "loc_settings_title": "地图设置",
   "loc_provider": "地图源",
   "loc_key": "地图 Key",

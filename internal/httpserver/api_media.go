@@ -18,9 +18,12 @@ import (
 )
 
 const (
-	// 媒体/文件不再限制整体大小；设备按 8MB 分片上传，绕开网关单请求上限
-	maxDeviceMediaBytes = int64(8) << 30
+	// 单个媒体文件上限。设备按 8MB 分片上传，绕开网关单请求上限；
+	// 但总大小必须有上限，否则未登录的伪造请求也能把磁盘写满。
+	maxDeviceMediaBytes = int64(2) << 30
 	mediaChunkBytes     = 8 << 20
+	maxChunkUploads     = 64
+	maxMediaUploads     = 3
 	// 浏览器上传按分片转发（前端每片 2MB），单片上限放宽到 64MB，整体文件大小不再限制
 	maxBrowserChunk = 64 << 20
 )
@@ -35,6 +38,8 @@ type mediaUpload struct {
 var (
 	mediaChunkMu sync.Mutex
 	mediaChunks  = map[string]*mediaUpload{}
+	// 限制同时写入的整文件上传数量，避免大量并发请求占满磁盘 IO。
+	mediaUploadSlots = make(chan struct{}, maxMediaUploads)
 )
 
 var mediaContentTypes = map[string]string{
@@ -158,6 +163,18 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if r.ContentLength > maxDeviceMediaBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "文件过大")
+		return
+	}
+	select {
+	case mediaUploadSlots <- struct{}{}:
+		defer func() { <-mediaUploadSlots }()
+	default:
+		writeErr(w, http.StatusTooManyRequests, "上传任务过多，请稍后重试")
+		return
+	}
+
 	tmp, err := os.CreateTemp("", "bbcast-media-*")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "temp file failed")
@@ -167,10 +184,14 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 	defer os.Remove(tmpName)
 
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(tmp, h), r.Body)
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r.Body, maxDeviceMediaBytes+1))
 	_ = tmp.Close()
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "read body failed")
+		return
+	}
+	if n > maxDeviceMediaBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "文件过大")
 		return
 	}
 	sig, err := base64.StdEncoding.DecodeString(sigB64)
@@ -266,6 +287,14 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	}
 	up := mediaChunks[uploadID]
 	if !appendMode || up == nil {
+		if len(mediaChunks) >= maxChunkUploads {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusTooManyRequests, "上传任务过多，请稍后重试")
+			return
+		}
+		if up != nil {
+			_ = os.Remove(up.path) // 同一 upload id 重新开始：清掉旧临时文件
+		}
 		f, err := os.CreateTemp("", "bbcast-media-*")
 		if err != nil {
 			mediaChunkMu.Unlock()
@@ -279,6 +308,13 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	if up.deviceID != deviceID {
 		mediaChunkMu.Unlock()
 		writeErr(w, http.StatusForbidden, "device mismatch")
+		return
+	}
+	if up.size+int64(len(body)) > maxDeviceMediaBytes {
+		delete(mediaChunks, uploadID)
+		mediaChunkMu.Unlock()
+		_ = os.Remove(up.path)
+		writeErr(w, http.StatusRequestEntityTooLarge, "文件过大")
 		return
 	}
 	path := up.path

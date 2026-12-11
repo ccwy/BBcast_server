@@ -104,12 +104,21 @@ class AgentService : Service() {
                 .url("$base/api/enroll")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
-            val txt = withContext(Dispatchers.IO) {
-                Tls.client(this@AgentService).newCall(req).execute().use { it.body?.string().orEmpty() }
+            val (code, txt) = withContext(Dispatchers.IO) {
+                Tls.client(this@AgentService).newCall(req).execute().use {
+                    it.code to it.body?.string().orEmpty()
+                }
+            }
+            if (code !in 200..299) {
+                startError = "入网失败：${HttpErr.message(code, txt)}"
+                Diag.result("Agent", startError!!)
+                Diag.setVisible(this, true)
+                return
             }
             val did = try { JSONObject(txt).optString("deviceId", "") } catch (e: Exception) { "" }
             if (did.isEmpty()) {
-                startError = "入网失败：$txt"
+                // 反向代理返回 200 的 HTML 错误页时，不要把整页内容展示出来。
+                startError = "入网失败：${HttpErr.message(code, txt)}"
                 Diag.result("Agent", startError!!)
                 Diag.setVisible(this, true)
             } else {
@@ -120,7 +129,7 @@ class AgentService : Service() {
                 Diag.setVisible(this, false)
             }
         } catch (e: Exception) {
-            startError = "入网失败：${e.javaClass.simpleName} ${e.message ?: ""}"
+            startError = "入网失败：${HttpErr.exception(e)}"
             Diag.result("Agent", startError!!)
             Diag.setVisible(this, true)
         }
@@ -282,9 +291,13 @@ class AgentService : Service() {
     private fun scheduleReconnect() {
         if (reconnect?.isActive == true) return
         reconnect = scope.launch {
-            // 掉线/服务端 IP 变化：前 10 分钟每 10 秒试一次；超过 10 分钟仍连不上，改为每 30 秒持续轮询。
+            // 掉线/服务端 IP 变化：前 10 分钟每 10 秒、10~30 分钟每 20 秒、30 分钟后每 30 秒持续重试。
             val downMs = if (downSince == 0L) 0L else System.currentTimeMillis() - downSince
-            val wait = if (downMs < 10 * 60_000L) 10_000L else 30_000L
+            val wait = when {
+                downMs < 10 * 60_000L -> 10_000L
+                downMs < 30 * 60_000L -> 20_000L
+                else -> 30_000L
+            }
             Diag.log("${wait}ms 后重连中心服务端（已断开 ${downMs / 1000}s）")
             delay(wait)
             runCatching { client?.close() }

@@ -7,7 +7,9 @@ import android.view.WindowManager
 import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
@@ -22,7 +24,8 @@ import kotlin.concurrent.thread
  * 应用的独立公共显示，需要 shell/root 才能调用 DisplayManager.createVirtualDisplay。
  */
 object VirtualScreen {
-    const val PORT = 47831
+    // 每次启动分配一个空闲端口，避免固定 47831 在旧引擎还没完全退出时被占用。
+    @Volatile private var port = 0
 
     @Volatile var active = false
         private set
@@ -40,7 +43,7 @@ object VirtualScreen {
     private var out: DataOutputStream? = null
     private var reader: Thread? = null
     private var token: String = ""
-    private var generation = 0
+    @Volatile private var generation = 0
     private var textLatch: CountDownLatch? = null
     private var textOk = false
 
@@ -72,19 +75,22 @@ object VirtualScreen {
         val dpi = spec.second
         val f = fps.coerceIn(5, 60)
         token = randomToken()
+        port = freePort()
         generation++
         val gen = generation
 
-        Diag.log("[虚拟屏] 启动引擎 ${size.first}x${size.second}@${dpi}dpi ${f}fps")
-        Adb.exec(ctx, startCommand(ctx, size.first, size.second, dpi, f))
+        Diag.log("[虚拟屏] 启动引擎 ${size.first}x${size.second}@${dpi}dpi ${f}fps port=$port")
+        Adb.exec(ctx, startCommand(ctx, size.first, size.second, dpi, f, port))
 
         var last: Exception? = null
-        for (i in 0 until 10) {
+        for (i in 0 until 14) {
             if (gen != generation) return false
+            var probe: Socket? = null
             try {
                 val s = Socket()
+                probe = s
                 s.tcpNoDelay = true
-                s.connect(InetSocketAddress("127.0.0.1", PORT), 700)
+                s.connect(InetSocketAddress("127.0.0.1", port), 700)
                 // 引擎可能已经 accept 但还在创建编码器；没有读超时会一直卡住，
                 // 导致设备命令线程和网页请求一起挂死。
                 s.soTimeout = 1500
@@ -96,26 +102,32 @@ object VirtualScreen {
                 val p = readPacket(input) ?: throw IllegalStateException("虚拟屏引擎没有返回握手")
                 if (p.type != 9) throw IllegalStateException("虚拟屏握手类型错误")
                 val hello = JSONObject(String(p.data, Charsets.UTF_8))
-                socket = s
-                out = o
                 displayId = hello.optInt("displayId", -1)
                 inputDisplayId = displayId
                 width = hello.optInt("width", size.first)
                 height = hello.optInt("height", size.second)
                 if (displayId <= 0) throw IllegalStateException("虚拟屏创建失败（displayId=$displayId）")
                 s.soTimeout = 0
+                socket = s
+                out = o
+                probe = null
                 active = true
                 reader = thread(name = "bb-virtual-reader", isDaemon = true) { readLoop(input, gen) }
                 Diag.log("[虚拟屏] 已就绪 display=${displayId} ${width}x${height}")
                 return true
             } catch (e: Exception) {
                 last = e
+                // 关键：握手失败时 probe 还没有赋给 socket，必须关掉本地连接，
+                // 否则引擎的单客户端 accept 会一直被这条半开连接占住，重开必失败。
+                try { probe?.close() } catch (_: Exception) {}
                 try { socket?.close() } catch (_: Exception) {}
                 socket = null
+                out = null
                 Thread.sleep(250)
             }
         }
         stop()
+        killEngine(ctx)
         throw IllegalStateException("虚拟屏启动失败：${last?.message ?: "引擎未响应"}")
     }
 
@@ -130,9 +142,14 @@ object VirtualScreen {
         height = 0
         try { out?.write("QUIT\n".toByteArray()); out?.flush() } catch (_: Exception) {}
         try { socket?.close() } catch (_: Exception) {}
+        val r = reader
         socket = null
         out = null
         reader = null
+        port = 0
+        // 给引擎一点时间执行 shutdown（释放 VirtualDisplay/MediaCodec），
+        // 不要立刻 SIGKILL，否则下次启动会遇到编码器资源未释放。
+        try { r?.join(800) } catch (_: InterruptedException) {}
         if (wasActive) Diag.log("[虚拟屏] 已关闭")
     }
 
@@ -267,20 +284,34 @@ object VirtualScreen {
         return (w.coerceAtLeast(320) to h.coerceAtLeast(320)) to dpi
     }
 
+    private fun freePort(): Int =
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+
+    private fun killEngine(ctx: Context) {
+        runCatching {
+            Adb.exec(ctx, "for p in \$(pidof bbcast_virtual 2>/dev/null); do kill -9 \$p 2>/dev/null; done")
+        }
+    }
+
     private fun randomToken(): String {
         val bytes = ByteArray(16)
         SecureRandom().nextBytes(bytes)
         return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
-    private fun startCommand(ctx: Context, w: Int, h: Int, dpi: Int, fps: Int): String {
+    private fun startCommand(ctx: Context, w: Int, h: Int, dpi: Int, fps: Int, port: Int): String {
         val apk = ctx.applicationInfo.sourceDir.replace("'", "'\\''")
         val uid = ctx.applicationInfo.uid
         val pkg = ctx.packageName
         val main = "com.bbcast.tv.virtual.VirtualEngine"
-        val inner = "CLASSPATH='$apk' app_process /system/bin --nice-name=bbcast_virtual $main $uid $w $h $dpi '$token' '$pkg' $fps"
-        return "for p in \$(pidof bbcast_virtual 2>/dev/null); do kill \$p 2>/dev/null; done; " +
+        val inner = "CLASSPATH='$apk' app_process /system/bin --nice-name=bbcast_virtual $main $uid $w $h $dpi '$token' '$pkg' $fps $port"
+        // 先等旧引擎收到 QUIT 后自行退出；超过 4 秒才强杀，避免刚启动就被 SIGKILL
+        // 导致 VirtualDisplay/MediaCodec 资源没释放。再等进程真正消失后启动新引擎。
+        return "i=0; while pidof bbcast_virtual >/dev/null 2>&1 && [ \$i -lt 4 ]; do sleep 1; i=\$((i+1)); done; " +
+            "for p in \$(pidof bbcast_virtual 2>/dev/null); do kill \$p 2>/dev/null; done; " +
+            "i=0; while pidof bbcast_virtual >/dev/null 2>&1 && [ \$i -lt 3 ]; do sleep 1; i=\$((i+1)); done; " +
+            "for p in \$(pidof bbcast_virtual 2>/dev/null); do kill -9 \$p 2>/dev/null; done; " +
             "(setsid sh -c \"$inner\" </dev/null >/data/local/tmp/bbcast_virtual.log 2>&1 &); " +
-            "sleep 1"
+            "sleep 0.6"
     }
 }

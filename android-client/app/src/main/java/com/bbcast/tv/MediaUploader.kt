@@ -94,7 +94,7 @@ object MediaUploader {
         try {
             http.newCall(req).execute().use { resp ->
                 val txt = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IllegalStateException("上传媒体失败 HTTP ${resp.code}: $txt")
+                if (!resp.isSuccessful) throw IllegalStateException("上传媒体失败：${HttpErr.message(resp.code, txt)}")
                 if (finish) Diag.log("[媒体] 已上传 $name（$source/$kind）")
                 return JSONObject(txt)
             }

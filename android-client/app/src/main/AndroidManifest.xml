@@ -52,6 +52,8 @@
     <application
         android:name=".App"
         android:label="BB Cast"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/banner"
         android:usesCleartextTraffic="true"

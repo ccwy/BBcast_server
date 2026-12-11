@@ -22,6 +22,8 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 	if err != nil {
 		return
 	}
+	// 浏览器只发控制指令/小段 PCM，1MB 足够；限制后可避免单个登录会话用超大帧打满内存。
+	conn.SetReadLimit(1 << 20)
 	deviceID, ok := s.currentDeviceID(sess)
 	if !ok {
 		deviceID = ""

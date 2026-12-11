@@ -50,7 +50,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class VirtualEngine {
     private static final String TAG = "BBVirtualEngine";
-    public static final int PORT = 47831;
     private static final int TYPE_FRAME = 1;
     private static final int TYPE_CONFIG = 3;
     private static final int TYPE_LOG = 8;
@@ -91,8 +90,8 @@ public final class VirtualEngine {
 
     public static void main(String[] args) {
         try {
-            if (Process.myUid() != 2000 || args.length < 6) {
-                throw new SecurityException("shell identity and 6 arguments required");
+            if (Process.myUid() != 2000 || args.length < 8) {
+                throw new SecurityException("shell identity and 8 arguments required");
             }
             int appUid = Integer.parseInt(args[0]);
             int width = Integer.parseInt(args[1]);
@@ -100,7 +99,9 @@ public final class VirtualEngine {
             int density = Integer.parseInt(args[3]);
             String token = args[4];
             String pkg = args[5];
-            int fps = args.length > 6 ? Integer.parseInt(args[6]) : 30;
+            int fps = Integer.parseInt(args[6]);
+            int port = Integer.parseInt(args[7]);
+            if (port < 1024 || port > 65535) throw new IllegalArgumentException("invalid port");
 
             Looper.prepareMainLooper();
             Context context = ShellContext.create();
@@ -108,7 +109,7 @@ public final class VirtualEngine {
 
             ServerSocket server = new ServerSocket();
             server.setReuseAddress(true);
-            server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT), 1);
+            server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 1);
             server.setSoTimeout(20_000);
             Socket socket = server.accept();
             socket.setTcpNoDelay(true);

@@ -11,6 +11,8 @@
   "tab_devices": "Devices",
   "tab_location": "Location",
   "loc_settings": "Settings",
+  "loc_settings_load_fail": "Failed to load map settings; using cached values",
+  "loc_locations_load_fail": "Failed to load location data; try again later",
   "loc_settings_title": "Map settings",
   "loc_provider": "Map provider",
   "loc_key": "Map key",

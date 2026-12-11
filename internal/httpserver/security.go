@@ -133,7 +133,7 @@ func setSecurityHeaders(w http.ResponseWriter, r *http.Request) {
 			"object-src 'none'; "+
 			"frame-ancestors 'none'; "+
 			"form-action 'self'; "+
-			"script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https:; "+
+			"script-src 'self' blob:; "+
 			"style-src 'self' 'unsafe-inline'; "+
 			"img-src 'self' data: blob: https:; "+
 			"media-src 'self' blob: data:; "+

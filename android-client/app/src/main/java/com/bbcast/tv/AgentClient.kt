@@ -81,12 +81,16 @@ class AgentClient(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 connected = false
                 val code = response?.code
-                listener.onClosed((t.message ?: "failure") + (if (code != null) "（HTTP $code）" else ""))
+                // 只取错误页/JSON 的关键信息；不要把 NGINX 整页 HTML 写进状态和日志。
+                val body = runCatching { response?.peekBody(4096)?.string().orEmpty() }.getOrDefault("")
+                val reason = if (code != null) HttpErr.message(code, body) else HttpErr.exception(t)
+                try { response?.close() } catch (_: Exception) {}
+                listener.onClosed(reason)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 connected = false
-                listener.onClosed("closed $code $reason")
+                listener.onClosed("连接已关闭（$code）" + if (reason.isBlank()) "" else "：${HttpErr.summarize(reason, 120)}")
             }
         })
     }

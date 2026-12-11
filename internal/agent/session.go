@@ -57,9 +57,15 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		logx.Debugf("[设备] %s WebSocket 升级失败: %v", ip, err)
 		return
 	}
+	// 鉴权前只允许很小的 hello 帧：未登录连接不能先发一个超大 JSON 把内存打满。
+	conn.SetReadLimit(64 << 10)
 
 	nonce := make([]byte, 32)
-	rand.Read(nonce)
+	if _, err := rand.Read(nonce); err != nil {
+		logx.Debugf("[设备] %s 生成 challenge 失败: %v", ip, err)
+		conn.Close()
+		return
+	}
 	if err := conn.WriteJSON(map[string]string{"t": "challenge", "nonce": base64.StdEncoding.EncodeToString(nonce)}); err != nil {
 		logx.Debugf("[设备] %s 下发 challenge 失败: %v", ip, err)
 		conn.Close()

@@ -32,8 +32,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	// 限制口令长度：PBKDF2 的输入再大也不会更安全，反而会被超长口令拖慢 CPU。
+	if len(req.Username) > 128 || len(req.Password) > 256 {
+		writeErr(w, http.StatusUnprocessableEntity, "用户名或密码过长")
 		return
 	}
 	// 登录限流：按来源 IP 统计失败次数，超过阈值临时锁定，抵御暴力破解。
@@ -87,13 +92,13 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
-	if len(req.Username) < 3 || len(req.Password) < 6 {
-		writeErr(w, http.StatusUnprocessableEntity, "用户名至少 3 位、密码至少 6 位")
+	if len(req.Username) < 3 || len(req.Username) > 64 || len(req.Password) < 6 || len(req.Password) > 256 {
+		writeErr(w, http.StatusUnprocessableEntity, "用户名 3-64 位、密码 6-256 位")
 		return
 	}
 	if _, ok := s.St.UserByUsername(req.Username); ok {
@@ -139,7 +144,7 @@ func (s *Server) handleAccountCredentials(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusUnauthorized, "账号不存在")
 		return
 	}
-	if !auth.VerifyPassword(req.CurrentPassword, u.Salt, u.PwdHash) {
+	if len(req.CurrentPassword) > 256 || !auth.VerifyPassword(req.CurrentPassword, u.Salt, u.PwdHash) {
 		s.St.Audit("auth.credentials_change_failed", map[string]any{"username": u.Username, "reason": "current_password"})
 		writeErr(w, http.StatusForbidden, "当前密码不正确")
 		return
@@ -160,8 +165,8 @@ func (s *Server) handleAccountCredentials(w http.ResponseWriter, r *http.Request
 
 	pwdHash, salt := u.PwdHash, u.Salt
 	if req.NewPassword != "" {
-		if len(req.NewPassword) < 6 {
-			writeErr(w, http.StatusUnprocessableEntity, "新密码至少 6 位")
+		if len(req.NewPassword) < 6 || len(req.NewPassword) > 256 {
+			writeErr(w, http.StatusUnprocessableEntity, "新密码 6-256 位")
 			return
 		}
 		var err error
@@ -310,6 +315,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 		msg, _ = json.Marshal(m)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	w.Write(msg)
 }
@@ -944,6 +950,15 @@ func (s *Server) handleEnrollCodes(w http.ResponseWriter, r *http.Request, sess 
 	writeJSON(w, http.StatusOK, map[string]any{"code": code, "expiresAt": exp})
 }
 
+// truncateRunes 按字符截断，避免只按字节截断把中文拆坏。
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
 // handleEnroll：客户端「直接入网」。安全模型是「服务端控制客户端」，客户端只需信任内置的域名 + 公钥（TLS 固定 CA）。
 // 同一公钥视为同一设备，重复入网复用其 id。
 func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
@@ -957,7 +972,8 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		Model  string `json:"model"`
 		SDK    int    `json:"sdk"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.PubKey == "" {
+	// 入网是未登录接口：限制请求体与字段长度，避免伪造请求写爆数据库。
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || req.PubKey == "" {
 		writeErr(w, http.StatusUnprocessableEntity, "缺少公钥")
 		return
 	}
@@ -966,26 +982,36 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, "公钥无效")
 		return
 	}
-	name := strings.TrimSpace(req.Name)
+	name := truncateRunes(strings.TrimSpace(req.Name), 64)
 	if name == "" {
 		name = "未命名设备"
 	}
+	model := truncateRunes(strings.TrimSpace(req.Model), 64)
 	const tenant = "tenant-default"
 	now := time.Now()
 	if exist, ok := s.St.DeviceByPubKey(tenant, req.PubKey); ok {
+		// 已吊销的设备不能靠重新入网“复活”，否则被管理员删除/吊销的客户端可以自己回来。
+		if exist.Revoked {
+			writeErr(w, http.StatusForbidden, "设备已被吊销，请联系管理员")
+			return
+		}
 		s.St.UpdateDevice(exist.ID, func(d *store.Device) {
 			d.Name = name
-			d.Model = req.Model
+			d.Model = model
 			d.SDK = req.SDK
 			d.LastSeen = now
-			d.Revoked = false
 		})
 		writeJSON(w, http.StatusOK, map[string]any{"deviceId": exist.ID, "reused": true})
 		return
 	}
+	// 未登录接口的兜底上限：防止自动化脚本无限注册设备占满数据库/设备列表。
+	if len(s.St.DevicesByTenant(tenant)) >= 500 {
+		writeErr(w, http.StatusTooManyRequests, "设备数量已达上限")
+		return
+	}
 	id := store.NewID()
 	dev := store.Device{
-		ID: id, TenantID: tenant, Name: name, Model: req.Model, SDK: req.SDK,
+		ID: id, TenantID: tenant, Name: name, Model: model, SDK: req.SDK,
 		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
 		// 新设备默认隐藏电视上的诊断入口（客户端首次安装也是隐藏），DiagSet=false 表示服务端没设过、握手不下发
 		DiagOff: true,
