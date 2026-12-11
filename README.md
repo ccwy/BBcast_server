@@ -324,7 +324,7 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 | `POST /api/text` | body 为纯文本 → 中继 `text_set` 写入设备当前焦点输入框 |
 | `GET /api/locations` | 本租户各设备最新定位 `{locations:[...]}` |
 | `POST /api/location/start` · `POST /api/location/stop` | 控制设备定位采集启停 |
-| `POST /api/audio/start` · `POST /api/audio/stop` | `{source:"mic"|"internal"}` 控制设备声音采集；回传 `{started,reason}` |
+| `POST /api/audio/start` · `POST /api/audio/stop` | `{source:"mic"|"internal", forceWs?:true}` 控制设备声音采集；`forceWs` 让音频帧走 WS，供录音页客户端麦克风监听；回传 `{started,reason}` |
 | `POST /api/device/op` | 通用中继：`{op,args}` → 下发设备执行并回 `{ok,data,reason}`（20s 超时；承载拍照等杂项） |
 | **相机** `POST /api/camera/photo` · `POST /api/camera/preview {on,fps}` · `POST /api/camera/record {action:start|stop}` | 拍照 / 预览 / 录像（预览首次可能等用户授权，60s 超时） |
 | **相册** `GET /api/gallery?limit` · `GET /api/gallery/thumb?id&video` · `POST /api/gallery/fetch {id,video}`（拉到媒体库）· `POST /api/gallery/delete {id,video}` | 相册列表 / 缩略图 / 取原图 / 删除 |
