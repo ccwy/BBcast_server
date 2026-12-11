@@ -68,7 +68,4 @@ func TestDeleteDeviceRevokesAndRemovesPushes(t *testing.T) {
 	if !d.Revoked {
 		t.Fatal("删除设备时必须把 revoked 置为 true")
 	}
-	if got := st.CountActiveDevices("t1"); got != 0 {
-		t.Fatalf("已吊销设备不应占用入网名额，实际 active=%d", got)
-	}
 }

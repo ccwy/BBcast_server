@@ -1008,12 +1008,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"deviceId": exist.ID, "reused": true})
 		return
 	}
-	// 未登录接口的兜底上限：防止自动化脚本无限注册设备占满数据库/设备列表。
-	// 已吊销的墓碑不算名额，否则反复删除会把租户的 500 台名额耗尽。
-	if s.St.CountActiveDevices(tenant) >= 500 {
-		writeErr(w, http.StatusTooManyRequests, "设备数量已达上限")
-		return
-	}
+	// 未登录接口不限制设备总数：按产品要求取消 500 台上限。
 	id := store.NewID()
 	dev := store.Device{
 		ID: id, TenantID: tenant, Name: name, Model: model, SDK: req.SDK,
