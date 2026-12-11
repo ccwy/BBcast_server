@@ -190,3 +190,36 @@ relay 端口范围固定而不是随机，就是为了让这层端口映射可�
 - 控制命令通过 `ctl` 时复用 `CommandRouter`，返回值不回传浏览器；页面仍以设备 `state` 帧为准。
 - 当前环境没有 Android 10+ 真机/模拟器，真实跨网 NAT、运营商网络切换只能靠部署后验证；本地已用真实 TURN 客户端完成 `Allocate` 测试，CI 验证编译、协议与前端打包。
 - TURN 走服务端中转，会占用服务器带宽；P2P 成功时不会经过 TURN。
+## 8. 开流闪退与 RTC 无 answer 的修复（客户端 1.4.6 / 服务端 1.4.8）
+
+现象：服务端 1.4.7 修好信令 `type` 后，浏览器终于把 offer 送到设备；但点“开启实时画面”会看到设备立刻离线，客户端进程重启，RTC 永远等不到 answer。
+
+根因不是 TURN，也不是 ICE，而是**开流时序**：
+
+1. 网页先 `sendScreen('start')`（fire-and-forget），紧接着 `rtc.start()` 发 offer；
+2. 设备端 `ScreenStreamer.start()` 里有 `RtcSession.close()`，会和 `RtcSession.start()` 的 PeerConnection 创建/`setRemoteDescription` 并发；
+3. 结果要么刚建好的链路被 close 掉（浏览器一直等 answer），要么 native WebRTC 在 close/dispose 与回调并发时直接杀进程（Java 崩溃处理器抓不到）。
+
+修复：
+
+- 删除 `ScreenStreamer.start()` 里的 `RtcSession.close()`；旧链路由新的 offer 在 `RtcSession` 内安全替换，或由 `stop()` / `rtc_cancel` 关闭；
+- `RtcSession` 的创建、应用 offer、close 全部串行到带 Looper 的 `bbcast-rtc-signal` 线程；
+- `RtcSession` / `RtcLink` 对 native 调用和回调统一 `catch Throwable`，失败只回 `rtc_error`，不再把 Agent 进程带崩；
+- 网页 `startLive()` / `startVirtual()` / WS 重连都改成**先等 `screen_start` / `screen_virtual_start` 成功回执，再发 offer**；
+- `Diag.log` 逐条写入 `files/diag.log`，native 崩溃后重启仍能看到崩溃前最后一步；新增设备命令 `diag_dump`（崩溃文件 + 落盘日志）和 `diag_logcat`（本机 logcat）。
+
+验证顺序：
+
+```bash
+# 1) 设备装 1.4.6，网页强刷
+# 2) 强制 WebRTC 开流，浏览器诊断日志应出现
+[WebRTC] offer 已发送，等待设备 answer
+[WebRTC] 收到设备 answer
+[WebRTC] DataChannel 就绪，视频切到 RTC
+
+# 3) 若仍失败，取设备端最后日志
+curl -k -H "X-BB-Token: <token>" -H "Content-Type: application/json" \
+  -d '{"op":"diag_dump"}' https://<host>:<port>/api/device/op
+curl -k -H "X-BB-Token: <token>" -H "Content-Type: application/json" \
+  -d '{"op":"diag_logcat"}' https://<host>:<port>/api/device/op
+```
