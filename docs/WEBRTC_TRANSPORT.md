@@ -126,7 +126,7 @@ TURN 关键配置（服务端）：
 | --- | --- | --- |
 | `TURN_ENABLED` | `true` | 开关内嵌 TURN |
 | `TURN_PORT` | `3478` | UDP/TCP 共用端口，需要在防火墙/路由器放行 |
-| `TURN_PUBLIC_IP` | 空 | **必填才会启用**；填服务器公网 IPv4 或域名。域名解析成 IPv4 做 relay 地址，`turn:` URL 保留域名 |
+| `TURN_PUBLIC_IP` | 空 | **必填才会启用**；填服务器公网 IPv4、IPv6 或域名。域名同时有 A/AAAA 时会同时启动双栈，`turn:` URL 保留域名 |
 | `TURN_SECRET` | 随机 | TURN REST 共享密钥；多实例部署时固定同一个值 |
 | `TURN_CRED_TTL` | `1h` | 临时凭据有效期 |
 | `TURN_MIN_PORT` / `TURN_MAX_PORT` | `49160` / `49200` | TURN relay 端口范围，必须与 Docker/路由器映射一致 |
@@ -134,9 +134,13 @@ TURN 关键配置（服务端）：
 TURN 使用 `turn.GenerateLongTermCredentials` 生成 `timestamp:user` 形式的临时用户名和 HMAC 密码；
 服务端用 `turn.LongTermTURNRESTAuthHandler` 校验，长期密钥不会下发到浏览器。
 
-Docker 需要同时映射 `3478/udp`、`3478/tcp`，以及 relay 端口范围 `49160-49200/udp`、`49160-49200/tcp`。
-如果服务器在路由器/群晖后面，把路由器 WAN IP 或 DDNS 域名填到 `TURN_PUBLIC_IP`，并做同样三组端口映射；否则 TURN 返回的 relay 地址不可达。填域名时服务端每 1 分钟重新解析一次，IP 变化后新 allocation 使用新地址；已经建立的 relay 连接会断开，客户端通过 ICE restart/重连恢复。
+Docker/防火墙需要同时放行 `3478/udp`、`3478/tcp`，以及 relay 端口范围 `49160-49200/udp`、`49160-49200/tcp`。IPv4 和 IPv6 都要放行；IPv6 地址在 `turn:` URL 里写成 `turn:[2001:db8::10]:3478`。
+
+Docker 默认 bridge 只发布 IPv4。IPv6 推荐 `network_mode: host`（见 `docker-compose.ipv6.yml`）；如果坚持 bridge，需要在 daemon 开启 `ipv6`/`ip6tables`、网络启用 `enable_ipv6`，并把同样的端口以 `[::]` 形式发布，否则域名有 AAAA 也连不上。
+如果服务器在路由器/群晖后面，把路由器 WAN IPv4/IPv6 或 DDNS 域名填到 `TURN_PUBLIC_IP`，并做同样三组端口映射；否则 TURN 返回的 relay 地址不可达。填域名时服务端每 1 分钟重新解析一次，IP 变化后新 allocation 使用新地址；已经建立的 relay 连接会断开，客户端通过 ICE restart/重连恢复。
 relay 端口范围固定而不是随机，就是为了让这层端口映射可配置；桥接网络下随机 relay 端口会直接丢包。
+
+`TURN_PUBLIC_IP` 的域名会按 A/AAAA 解析：有 A 就启动 IPv4 监听，有 AAAA 就启动 IPv6 监听；两种记录都有时同时启动。运行中每 1 分钟按协议族重新解析，DDNS 变化后新 allocation 使用新地址，旧 relay 连接需要客户端重连。IPv6 字面量可直接填 `2001:db8::10` 或 `[2001:db8::10]`。
 
 ## 5. 路由与重试策略
 

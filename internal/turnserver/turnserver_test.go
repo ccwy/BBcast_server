@@ -147,25 +147,36 @@ func TestTURNDomainPublicHost(t *testing.T) {
 	}
 }
 
-func TestResolvePublicIPv4(t *testing.T) {
-	ip, err := resolveIPv4("127.0.0.1")
-	if err != nil || ip.String() != "127.0.0.1" {
-		t.Fatalf("resolve 127.0.0.1 = %v, %v", ip, err)
+func TestResolvePublicIPv4AndIPv6(t *testing.T) {
+	addr, err := resolvePublic("127.0.0.1")
+	if err != nil || addr.v4 == nil || addr.v6 != nil || addr.host != "127.0.0.1" {
+		t.Fatalf("resolve 127.0.0.1 = %+v, %v", addr, err)
 	}
-	ip, err = resolveIPv4("localhost")
-	if err != nil || ip.To4() == nil {
-		t.Fatalf("resolve localhost = %v, %v", ip, err)
+	addr, err = resolvePublic("::1")
+	if err != nil || addr.v4 != nil || addr.v6 == nil || addr.host != "::1" {
+		t.Fatalf("resolve ::1 = %+v, %v", addr, err)
 	}
-	if _, err := resolveIPv4("::1"); err == nil {
-		t.Fatal("IPv6 字面量应被拒绝（当前 TURN 只监听 ipv4）")
+	addr, err = resolvePublic("[::1]")
+	if err != nil || addr.v6 == nil || addr.host != "::1" {
+		t.Fatalf("resolve [::1] = %+v, %v", addr, err)
+	}
+	addr, err = resolvePublic("localhost")
+	if err != nil || (addr.v4 == nil && addr.v6 == nil) {
+		t.Fatalf("resolve localhost = %+v, %v", addr, err)
+	}
+	if ip, err := resolveFamily("::1", 6); err != nil || ip.To4() != nil {
+		t.Fatalf("resolveFamily ::1/6 = %v, %v", ip, err)
+	}
+	if _, err := resolveFamily("::1", 4); err == nil {
+		t.Fatal("IPv6 字面量不应被当成 IPv4")
 	}
 }
 
 func TestRelayGeneratorRefreshesDomain(t *testing.T) {
-	g := newRelayGenerator("turn.example.test", net.ParseIP("192.0.2.10"), 49160, 49200)
+	g := newRelayGenerator("turn.example.test", net.ParseIP("192.0.2.10"), 4, 49160, 49200)
 	g.ttl = 0
 	calls := 0
-	g.resolve = func(string) (net.IP, error) {
+	g.resolve = func(string, int) (net.IP, error) {
 		calls++
 		if calls == 1 {
 			return net.ParseIP("192.0.2.11"), nil
@@ -184,5 +195,55 @@ func TestRelayGeneratorRefreshesDomain(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("期望解析两次，实际 %d", calls)
+	}
+}
+
+func TestTURNIpv6ListenerAndRelay(t *testing.T) {
+	// 先确认内核支持 IPv6；CI/部分容器没有 ::1 时跳过，不影响 IPv4 用例。
+	probe, err := net.ListenPacket("udp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 unavailable: %v", err)
+	}
+	_ = probe.Close()
+
+	ln, err := net.ListenPacket("udp6", "[::]:0")
+	if err != nil {
+		t.Skipf("IPv6 wildcard bind unavailable: %v", err)
+	}
+	port := ln.LocalAddr().(*net.UDPAddr).Port
+	_ = ln.Close()
+
+	s, err := New(Config{
+		Enabled: true, Port: port, PublicIP: "::1", Realm: "bbcast-test", Secret: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ice, err := s.ICEConfig()
+	if err != nil || len(ice) != 1 {
+		t.Fatalf("ICEConfig: %+v, %v", ice, err)
+	}
+	for _, u := range ice[0].URLs {
+		if !strings.Contains(u, "turn:[::1]:") {
+			t.Fatalf("IPv6 TURN URL 格式错误: %s", u)
+		}
+	}
+
+	// Pion 的 turn.Client 目前把 STUN/TURN 地址硬编码成 udp4，不能用来测 IPv6；
+	// 这里直接验证 IPv6 relay 生成器能绑定 udp6 并返回 ::1 的 relay 地址。
+	relay := newRelayGenerator("::1", net.ParseIP("::1"), 6, 49160, 49200)
+	gen, err := relay.current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, addr, err := gen.AllocatePacketConn("udp6", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	udpAddr, ok := addr.(*net.UDPAddr)
+	if !ok || udpAddr.IP.To4() != nil || udpAddr.IP.String() != "::1" {
+		t.Fatalf("IPv6 relay 地址错误: %v", addr)
 	}
 }

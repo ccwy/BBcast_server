@@ -23,6 +23,12 @@ services:
       # TURN relay 端口范围：必须和 TURN_MIN_PORT/TURN_MAX_PORT 一致，否则中继数据回不来。
       - "${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/udp"
       - "${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/tcp"
+      # IPv6：默认 bridge 不发布 IPv6。TURN 建议直接用 host 网络的 docker-compose.ipv6.yml；
+      # 如果已给 Docker 开启 ipv6/ip6tables，再取消下面四行注释（端口需与上面一致）。
+      # - "[::]:3478:3478/udp"
+      # - "[::]:3478:3478/tcp"
+      # - "[::]:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/udp"
+      # - "[::]:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/tcp"
     volumes:
       - ./data:/data             # 持久化（群晖可改为 /volume1/docker/bbcast/data）
     environment:
@@ -30,9 +36,9 @@ services:
       # 日志等级：info（默认，只输出启动/握手/推送/错误）、debug（再输出每个请求的访问日志和设备操作日志）、warn、error。
       # 默认 info 就是为了不让请求日志把 docker logs 刷满、占内存拖慢服务；排查问题时临时改成 debug。
       - LOG_LEVEL=info
-      # 【跨网打洞必填】服务器公网 IPv4 或 DDNS 域名。填了才会下发 turn: 地址；不填只下发 STUN，对称 NAT 会退回 WS。
-      # 群晖在公网路由器后时，这里填路由器 WAN IP，并把 3478 UDP/TCP 映射到本机。
-      # 公网 IPv4 或 DDNS 域名；域名会解析成 IPv4 做 relay 地址
+      # 【跨网打洞必填】服务器公网 IPv4、IPv6 或 DDNS 域名。填了才会下发 turn: 地址；不填只下发 STUN，对称 NAT 会退回 WS。
+      # 群晖在公网路由器后时，这里填路由器 WAN IP/WAN IPv6，并把 3478 UDP/TCP 与 relay 范围映射到本机。
+      # 域名同时有 A/AAAA 时会自动启动 IPv4/IPv6 双栈监听；IPv6 建议使用 docker-compose.ipv6.yml 的 host 网络。
       - TURN_PUBLIC_IP=${TURN_PUBLIC_IP:-}
       - TURN_PORT=3478
       - TURN_ENABLED=true

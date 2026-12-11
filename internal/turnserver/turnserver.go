@@ -14,6 +14,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"strconv"
@@ -29,8 +30,8 @@ import (
 type Config struct {
 	Enabled bool
 	Port    int
-	// PublicIP 是公网地址：可以填 IPv4，也可以填域名。填域名时会解析成 IPv4
-	// 作为 relay 地址，并把域名写进下发给浏览器的 turn: URL，DNS 变了客户端也能重新解析。
+	// PublicIP 是公网地址：可以填 IPv4、IPv6 或域名。
+	// 域名同时有 A/AAAA 时会同时启动 IPv4/IPv6 监听，并把域名写进下发给浏览器的 turn: URL。
 	PublicIP string
 	Realm    string
 	Secret   string
@@ -39,25 +40,31 @@ type Config struct {
 	MaxPort  int
 }
 
+// publicAddress 是 TURN_PUBLIC_IP 的解析结果。域名可能同时有 A 和 AAAA。
+type publicAddress struct {
+	host string
+	v4   net.IP
+	v6   net.IP
+}
+
 // Server 持有 TURN 实例；未启用时为零值，所有方法都可安全调用。
 type Server struct {
 	srv        *turn.Server
 	publicHost string
-	relay      *relayGenerator
 	port       int
 	secret     string
 	realm      string
 	credTTL    time.Duration
 }
 
-// New 启动 UDP + TCP 两个 TURN 监听。
+// New 启动 UDP + TCP 的 TURN 监听；IPv4/IPv6 按 TURN_PUBLIC_IP 自动启用。
 // UDP 是 WebRTC 首选；TCP 用于 UDP 被运营商封掉的网络，二者共用同一端口。
 func New(cfg Config) (*Server, error) {
 	if !cfg.Enabled || strings.TrimSpace(cfg.PublicIP) == "" {
 		return &Server{}, nil
 	}
 	publicHost := strings.TrimSpace(cfg.PublicIP)
-	ip, err := resolveIPv4(publicHost)
+	resolved, err := resolvePublic(publicHost)
 	if err != nil {
 		return nil, err
 	}
@@ -79,16 +86,6 @@ func New(cfg Config) (*Server, error) {
 		secret = hex.EncodeToString(buf)
 	}
 
-	udp, err := net.ListenPacket("udp4", "0.0.0.0:"+strconv.Itoa(cfg.Port))
-	if err != nil {
-		return nil, fmt.Errorf("TURN UDP 监听失败: %w", err)
-	}
-	tcp, err := net.Listen("tcp4", "0.0.0.0:"+strconv.Itoa(cfg.Port))
-	if err != nil {
-		_ = udp.Close()
-		return nil, fmt.Errorf("TURN TCP 监听失败: %w", err)
-	}
-
 	loggerFactory := logging.NewDefaultLoggerFactory()
 	loggerFactory.DefaultLogLevel = logging.LogLevelWarn
 
@@ -101,42 +98,113 @@ func New(cfg Config) (*Server, error) {
 	if cfg.MaxPort > 65535 {
 		return nil, fmt.Errorf("TURN_MAX_PORT 超出 65535: %d", cfg.MaxPort)
 	}
-	// 固定 relay 端口范围，Docker/路由器才能按范围做端口映射；
-	// 随机端口在容器桥接网络下会因为外层没有映射而不可达。
-	// 域名会周期性重新解析：IP 变了以后新分配走新地址，旧连接由客户端重连恢复。
-	relay := newRelayGenerator(publicHost, ip, cfg.MinPort, cfg.MaxPort)
+
+	families := make([]int, 0, 2)
+	if resolved.v4 != nil {
+		families = append(families, 4)
+	}
+	if resolved.v6 != nil {
+		families = append(families, 6)
+	}
+	isLiteral := net.ParseIP(normalizeHost(publicHost)) != nil
+
+	var packetConfigs []turn.PacketConnConfig
+	var listenerConfigs []turn.ListenerConfig
+	var opened []io.Closer
+	var firstErr error
+	for _, family := range families {
+		ip := resolved.v4
+		if family == 6 {
+			ip = resolved.v6
+		}
+		relay := newRelayGenerator(publicHost, ip, family, cfg.MinPort, cfg.MaxPort)
+		packetCfg, listenerCfg, err := openFamily(cfg.Port, family, relay)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			// 域名同时有 A/AAAA 时，某一种协议族不可用（例如内核关闭 IPv6）不应拖垮另一种；
+			// 但用户明确填了 IPv4/IPv6 字面量时，绑定失败必须报错，不能悄悄降级。
+			if isLiteral || len(families) == 1 {
+				closeClosers(opened)
+				return nil, err
+			}
+			log.Printf("[TURN] IPv%d 监听不可用，继续使用其他协议族: %v", family, err)
+			continue
+		}
+		packetConfigs = append(packetConfigs, packetCfg)
+		listenerConfigs = append(listenerConfigs, listenerCfg)
+		opened = append(opened, packetCfg.PacketConn, listenerCfg.Listener)
+	}
+	if len(packetConfigs) == 0 {
+		if firstErr != nil {
+			return nil, fmt.Errorf("TURN 没有可用监听: %w", firstErr)
+		}
+		return nil, fmt.Errorf("TURN 没有可用监听")
+	}
+
 	srv, err := turn.NewServer(turn.ServerConfig{
-		Realm:       cfg.Realm,
-		AuthHandler: turn.LongTermTURNRESTAuthHandler(secret, loggerFactory.NewLogger("turn")),
-		PacketConnConfigs: []turn.PacketConnConfig{{
-			PacketConn:            udp,
-			RelayAddressGenerator: relay,
-		}},
-		ListenerConfigs: []turn.ListenerConfig{{
-			Listener:              tcp,
-			RelayAddressGenerator: relay,
-		}},
+		Realm:             cfg.Realm,
+		AuthHandler:       turn.LongTermTURNRESTAuthHandler(secret, loggerFactory.NewLogger("turn")),
+		PacketConnConfigs: packetConfigs,
+		ListenerConfigs:   listenerConfigs,
 	})
 	if err != nil {
-		_ = udp.Close()
-		_ = tcp.Close()
+		closeClosers(opened)
 		return nil, fmt.Errorf("TURN 启动失败: %w", err)
 	}
 
+	ips := make([]string, 0, 2)
+	if resolved.v4 != nil {
+		ips = append(ips, resolved.v4.String())
+	}
+	if resolved.v6 != nil {
+		ips = append(ips, resolved.v6.String())
+	}
 	relayDesc := publicHost
-	if publicHost != ip.String() {
-		relayDesc = fmt.Sprintf("%s (%s)", publicHost, ip)
+	if publicHost != strings.Join(ips, ", ") {
+		relayDesc = fmt.Sprintf("%s (%s)", publicHost, strings.Join(ips, ", "))
 	}
 	log.Printf("TURN 已启动: udp/tcp :%d, 公网 relay %s, relay 端口 %d-%d", cfg.Port, relayDesc, cfg.MinPort, cfg.MaxPort)
+
 	return &Server{
 		srv:        srv,
-		publicHost: publicHost,
-		relay:      relay,
+		publicHost: resolved.host,
 		port:       cfg.Port,
 		secret:     secret,
 		realm:      cfg.Realm,
 		credTTL:    cfg.CredTTL,
 	}, nil
+}
+
+// openFamily 打开一个协议族的 UDP/TCP 监听；任一个失败都会关掉已经打开的另一个。
+func openFamily(port, family int, relay *relayGenerator) (turn.PacketConnConfig, turn.ListenerConfig, error) {
+	udpNetwork, tcpNetwork, bind := "udp4", "tcp4", "0.0.0.0:%d"
+	if family == 6 {
+		udpNetwork, tcpNetwork, bind = "udp6", "tcp6", "[::]:%d"
+	}
+	udp, err := net.ListenPacket(udpNetwork, fmt.Sprintf(bind, port))
+	if err != nil {
+		return turn.PacketConnConfig{}, turn.ListenerConfig{}, fmt.Errorf("TURN IPv%d UDP 监听失败: %w", family, err)
+	}
+	tcp, err := net.Listen(tcpNetwork, fmt.Sprintf(bind, port))
+	if err != nil {
+		_ = udp.Close()
+		return turn.PacketConnConfig{}, turn.ListenerConfig{}, fmt.Errorf("TURN IPv%d TCP 监听失败: %w", family, err)
+	}
+	return turn.PacketConnConfig{
+			PacketConn:            udp,
+			RelayAddressGenerator: relay,
+		}, turn.ListenerConfig{
+			Listener:              tcp,
+			RelayAddressGenerator: relay,
+		}, nil
+}
+
+func closeClosers(closers []io.Closer) {
+	for _, c := range closers {
+		_ = c.Close()
+	}
 }
 
 // Enabled 表示 TURN 是否真正在运行。
@@ -171,61 +239,126 @@ func (s *Server) Close() error {
 	return s.srv.Close()
 }
 
-// resolveIPv4 把 TURN_PUBLIC_IP 解析成 IPv4。
-// TURN 的 UDP/TCP 监听目前都是 ipv4，IPv6 字面量会被明确拒绝，避免启动后才出现不可达的 relay 地址。
-func resolveIPv4(raw string) (net.IP, error) {
+func normalizeHost(raw string) string {
 	host := strings.TrimSpace(raw)
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	return host
+}
+
+// resolvePublic 解析 TURN_PUBLIC_IP：IPv4/IPv6 字面量或域名。
+// 域名可能同时返回 A 和 AAAA；调用方会按可用协议族分别启动监听。
+func resolvePublic(raw string) (publicAddress, error) {
+	host := normalizeHost(raw)
+	if host == "" {
+		return publicAddress{}, fmt.Errorf("TURN_PUBLIC_IP 为空")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if v4 := ip.To4(); v4 != nil {
+			return publicAddress{host: v4.String(), v4: v4}, nil
+		}
+		return publicAddress{host: ip.String(), v6: ip}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	if err != nil {
+		return publicAddress{}, fmt.Errorf("解析 TURN_PUBLIC_IP 域名 %q 失败: %w", raw, err)
+	}
+	out := publicAddress{host: host}
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil {
+			if out.v4 == nil {
+				out.v4 = v4
+			}
+			continue
+		}
+		if out.v6 == nil {
+			out.v6 = ip
+		}
+	}
+	if out.v4 == nil && out.v6 == nil {
+		return publicAddress{}, fmt.Errorf("TURN_PUBLIC_IP 域名 %q 没有 A/AAAA 记录", raw)
+	}
+	return out, nil
+}
+
+// resolveFamily 在运行中重新解析某一协议族；DNS 抖动时由 relayGenerator 保留旧地址。
+func resolveFamily(raw string, family int) (net.IP, error) {
+	host := normalizeHost(raw)
 	if host == "" {
 		return nil, fmt.Errorf("TURN_PUBLIC_IP 为空")
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		v4 := ip.To4()
-		if v4 == nil {
-			return nil, fmt.Errorf("TURN_PUBLIC_IP 目前只支持 IPv4: %q", raw)
+		if family == 4 {
+			if v4 := ip.To4(); v4 != nil {
+				return v4, nil
+			}
+			return nil, fmt.Errorf("TURN_PUBLIC_IP 不是 IPv4: %q", raw)
 		}
-		return v4, nil
+		if ip.To4() != nil {
+			return nil, fmt.Errorf("TURN_PUBLIC_IP 不是 IPv6: %q", raw)
+		}
+		return ip, nil
+	}
+
+	network := "ip4"
+	if family == 6 {
+		network = "ip6"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	ips, err := net.DefaultResolver.LookupIP(ctx, network, host)
 	if err != nil {
-		return nil, fmt.Errorf("解析 TURN_PUBLIC_IP 域名 %q 失败: %w", raw, err)
+		return nil, fmt.Errorf("解析 TURN_PUBLIC_IP 域名 %q 的 IPv%d 地址失败: %w", raw, family, err)
 	}
-	if len(ips) == 0 {
-		return nil, fmt.Errorf("TURN_PUBLIC_IP 域名 %q 没有 A 记录", raw)
+	for _, ip := range ips {
+		if family == 4 {
+			if v4 := ip.To4(); v4 != nil {
+				return v4, nil
+			}
+		} else if ip.To4() == nil {
+			return ip, nil
+		}
 	}
-	v4 := ips[0].To4()
-	if v4 == nil {
-		return nil, fmt.Errorf("TURN_PUBLIC_IP 域名 %q 没有可用的 IPv4 地址", raw)
-	}
-	return v4, nil
+	return nil, fmt.Errorf("TURN_PUBLIC_IP 域名 %q 没有 IPv%d 地址", raw, family)
 }
 
 // relayGenerator 在每次需要分配 relay 时检查域名解析结果。
 // 缓存 1 分钟，避免每个 ICE allocation 都打 DNS；解析失败时保留上一次成功的地址，
 // 不让一次 DNS 抖动把正在工作的 TURN 直接打挂。
 type relayGenerator struct {
-	host    string
-	minPort int
-	maxPort int
-	ttl     time.Duration
-	resolve func(string) (net.IP, error)
+	host        string
+	family      int
+	bindAddress string
+	minPort     int
+	maxPort     int
+	ttl         time.Duration
+	resolve     func(string, int) (net.IP, error)
 
 	mu          sync.Mutex
 	generator   *turn.RelayAddressGeneratorPortRange
 	lastAttempt time.Time
 }
 
-func newRelayGenerator(host string, ip net.IP, minPort, maxPort int) *relayGenerator {
+func newRelayGenerator(host string, ip net.IP, family, minPort, maxPort int) *relayGenerator {
+	bindAddress := "0.0.0.0"
+	if family == 6 {
+		bindAddress = "[::]"
+	}
 	return &relayGenerator{
-		host:    host,
-		minPort: minPort,
-		maxPort: maxPort,
-		ttl:     time.Minute,
-		resolve: resolveIPv4,
+		host:        host,
+		family:      family,
+		bindAddress: bindAddress,
+		minPort:     minPort,
+		maxPort:     maxPort,
+		ttl:         time.Minute,
+		resolve:     resolveFamily,
 		generator: &turn.RelayAddressGeneratorPortRange{
 			RelayAddress: ip,
-			Address:      "0.0.0.0",
+			Address:      bindAddress,
 			MinPort:      uint16(minPort),
 			MaxPort:      uint16(maxPort),
 			MaxRetries:   32,
@@ -246,7 +379,7 @@ func (g *relayGenerator) current() (*turn.RelayAddressGeneratorPortRange, error)
 	// 先记下尝试时间：DNS 失败时下个 allocation 不会立刻再阻塞一次，
 	// 而是继续用上一次成功的地址，等 TTL 后再试。
 	g.lastAttempt = time.Now()
-	ip, err := g.resolve(g.host)
+	ip, err := g.resolve(g.host, g.family)
 	if err != nil {
 		if g.generator != nil {
 			return g.generator, nil
@@ -256,12 +389,12 @@ func (g *relayGenerator) current() (*turn.RelayAddressGeneratorPortRange, error)
 	if g.generator == nil || !g.generator.RelayAddress.Equal(ip) {
 		g.generator = &turn.RelayAddressGeneratorPortRange{
 			RelayAddress: ip,
-			Address:      "0.0.0.0",
+			Address:      g.bindAddress,
 			MinPort:      uint16(g.minPort),
 			MaxPort:      uint16(g.maxPort),
 			MaxRetries:   32,
 		}
-		log.Printf("[TURN] 公网地址更新: %s -> %s", g.host, ip)
+		log.Printf("[TURN] IPv%d 公网地址更新: %s -> %s", g.family, g.host, ip)
 	}
 	if err := g.generator.Validate(); err != nil {
 		return nil, err

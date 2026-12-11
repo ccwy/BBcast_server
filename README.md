@@ -180,7 +180,8 @@ go build -o bbcast-server ./cmd/bbcast-server
 docker build -t bbcast-server .
 
 # 证书先放进 ./data/certs（server.crt/.cer + server.key），再挂载进去
-# TURN 必须同时放行 UDP/TCP 3478；TURN_PUBLIC_IP 填服务器公网 IPv4 或 DDNS 域名
+# TURN 必须同时放行 UDP/TCP 3478；TURN_PUBLIC_IP 填公网 IPv4、IPv6 或 DDNS 域名
+# IPv6/双栈建议用 host 网络：见 4.3.1；默认 bridge 只发布 IPv4
 docker run -d --name bbcast -p 23676:23676 -p 3478:3478/udp -p 3478:3478/tcp \
   -p 49160-49200:49160-49200/udp -p 49160-49200:49160-49200/tcp \
   -v "$PWD/data:/data" \
@@ -192,6 +193,42 @@ docker run -d --name bbcast -p 23676:23676 -p 3478:3478/udp -p 3478:3478/tcp \
 # 多架构：docker buildx build --platform linux/amd64,linux/arm64 -t your/bbcast-server:latest --push .
 ```
 镜像内以非 root（`bbcast`，UID 100）运行，`data` 里的私钥要可读：`chown -R 100:101 ./data && chmod 640 ./data/server.key`。镜像默认 `-tls=false` + `:23676` 明文，通常由前面的反向代理（你自己的域名证书）转发，`docker-compose.yml` 已按这个姿势写好。
+
+### 4.3.1 IPv6 / 双栈部署
+
+`TURN_PUBLIC_IP` 可以直接填 IPv6 字面量（`2001:db8::10`，也兼容 `[2001:db8::10]`），或填同时有 A/AAAA 的域名。服务端会按解析结果自动启动 IPv4/IPv6 的 UDP/TCP 监听，relay 地址使用对应协议族。
+
+Docker 默认的 `bridge` 网络只发布 IPv4；TURN 涉及大量 relay 端口，IPv6 推荐直接用 **host 网络**，避免 Docker NAT 和端口映射：
+
+```sh
+docker run -d --name bbcast --network host \
+  -v "$PWD/data:/data" \
+  -e TZ=Asia/Shanghai -e LOG_LEVEL=info \
+  -e TURN_PUBLIC_IP=2001:db8::10 \
+  -e TURN_PORT=3478 -e TURN_MIN_PORT=49160 -e TURN_MAX_PORT=49200 \
+  bbcast-server -data /data -webassets /app/webassets -addr :23676 -tls=false \
+  -admin-user admin -admin-pass '强密码'
+```
+
+如果坚持 `bridge`，需要 Docker 开启 IPv6（`daemon.json` 里 `"ipv6": true, "ip6tables": true`，并给网络 `enable_ipv6: true`），同时把 `3478/udp`、`3478/tcp`、`49160-49200/udp`、`49160-49200/tcp` 以 `[::]` 形式再发布一遍；否则 IPv6 客户端能解析到域名却连不上。`docker-compose.ipv6.yml` 是 host 网络的现成模板。
+
+防火墙要同时放行 IPv4 和 IPv6：
+
+```sh
+# IPv4
+sudo iptables -A INPUT -p udp --dport 3478 -j ACCEPT
+sudo iptables -A INPUT -p tcp --dport 3478 -j ACCEPT
+sudo iptables -A INPUT -p udp --dport 49160:49200 -j ACCEPT
+sudo iptables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
+
+# IPv6
+sudo ip6tables -A INPUT -p udp --dport 3478 -j ACCEPT
+sudo ip6tables -A INPUT -p tcp --dport 3478 -j ACCEPT
+sudo ip6tables -A INPUT -p udp --dport 49160:49200 -j ACCEPT
+sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
+```
+
+路由器/云安全组同样要放行 IPv6 的 `3478` 和 relay 范围；IPv6 通常不做 NAT，但要确认运营商/路由器没有丢弃入站。若服务器在 NAT66 后面，仍需把上述端口映射到内网 IPv6 地址。
 
 ### 4.4 历史托管外壳（traesite）
 `deploy/traesite/` 是早期给「单端口 Node 进程」托管平台用的外壳。**它未跟随证书改造**（按 `data/ca.crt` 取文件、数据目录用临时路径），直接使用会因缺少 `data/certs/server.crt` 而启动失败，仅作留档参考；现在推荐 4.2/4.3 两种方式。
@@ -215,7 +252,7 @@ docker run -d --name bbcast -p 23676:23676 -p 3478:3478/udp -p 3478:3478/tcp \
 | `-log-level` | `info`（默认值取 `LOG_LEVEL`，flag 优先） | 日志等级：`debug` 输出全部（含每个请求的访问日志、设备操作、握手细节、配置入库）；`info` 只输出启动/证书/握手/推送/错误；`warn` / `error` 更少 |
 | `-turn` | `true`（`TURN_ENABLED`） | 启用内嵌 TURN 中转 |
 | `-turn-port` | `3478`（`TURN_PORT`） | TURN UDP/TCP 端口，需要在防火墙和 Docker 放行 |
-| `-turn-public-ip` | 空（`TURN_PUBLIC_IP`） | **填了才启用 TURN**；服务器公网 IPv4 或域名。填域名时解析成 IPv4 做 relay 地址，下发的 `turn:` URL 保留域名，DNS 变化后客户端可重新解析 |
+| `-turn-public-ip` | 空（`TURN_PUBLIC_IP`） | **填了才启用 TURN**；可填公网 IPv4、IPv6 或域名。域名同时有 A/AAAA 时会同时启动 IPv4/IPv6 监听；下发的 `turn:` URL 保留域名，DNS 变化后客户端可重新解析 |
 | `-turn-secret` | 随机（`TURN_SECRET`） | TURN REST 共享密钥；多实例部署固定同一个值 |
 | `-turn-cred-ttl` | `1h`（`TURN_CRED_TTL`） | TURN 临时凭据有效期 |
 | `-turn-min-port` | `49160`（`TURN_MIN_PORT`） | TURN relay 起始端口，Docker/路由器需按范围映射 |
@@ -224,7 +261,7 @@ docker run -d --name bbcast -p 23676:23676 -p 3478:3478/udp -p 3478:3478/tcp \
 环境变量：
 - `LOG_LEVEL`：日志等级，默认 `info`。默认不打印每个请求的访问日志，避免 docker logs 被刷满、占内存拖慢服务；排查问题时用 `-e LOG_LEVEL=debug` 临时打开。
 - `BBCAST_RESET_USERS=1`：应急一次性清空本地账号（同一数据目录只清一次），用于密码遗失且无法登录时回到 `/setup`。
-- `TURN_PUBLIC_IP` / `TURN_PORT` / `TURN_ENABLED` / `TURN_SECRET` / `TURN_CRED_TTL` / `TURN_MIN_PORT` / `TURN_MAX_PORT`：内嵌 TURN 配置，等价于对应命令行 flag。公网地址不填时只下发 STUN，对称 NAT 会回退 WS；填域名时启动和运行中都会解析，IP 变化后新连接走新地址，旧连接需要重连。
+- `TURN_PUBLIC_IP` / `TURN_PORT` / `TURN_ENABLED` / `TURN_SECRET` / `TURN_CRED_TTL` / `TURN_MIN_PORT` / `TURN_MAX_PORT`：内嵌 TURN 配置，等价于对应命令行 flag。公网地址不填时只下发 STUN，对称 NAT 会回退 WS；填域名时启动和运行中都会解析 A/AAAA，IP 变化后新连接走新地址，旧连接需要重连。
 
 > 证书**只能**放在 `data` 目录里、以文件形式提供，不再支持通过环境变量注入 CA/证书；服务端也不会自动生成。换证书后必须重新打包客户端（内置公钥要一起换）。
 
@@ -437,7 +474,7 @@ docker run -d --name bbcast -p 23676:23676 -p 3478:3478/udp -p 3478:3478/tcp \
 
 **ADB 权限与控制**：客户端主页权限区、设置页/首次引导的 ADB 卡片会显示「ADB 调试：已授权 / 未授权 / USB 调试未开 / 5555 端口未监听 / 未检测」，并提供「授权 ADB」按钮触发一次本机连接；服务端实时画面右侧「客户端权限」里也有「授权 ADB」按钮，可通过 `adb_auth` 指令远程触发同一授权流程，电视上确认“允许 USB 调试”后缓存为已授权；实时画面右侧「客户端权限」也会显示同一状态。ADB 控制可用时，底部返回/主页/最近任务、音量键与触控穿透优先走 ADB；音量滑块的绝对值优先用 `media volume --stream 3 --set`，ROM 忽略命令时回退 `AudioManager`。ADB 触控不依赖无障碍，但无障碍不可用时不会显示圆点光标（触控仍然生效）。
 
-**构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无自研 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle，以及 `stream-video-webrtc-android`（内含 `libjingle_peerconnection_so.so`，与 DD-Remote 同版本）。版本 `versionCode = 37`、`versionName = "1.4.0"`。
+**构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无自研 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle，以及 `stream-video-webrtc-android`（内含 `libjingle_peerconnection_so.so`，与 DD-Remote 同版本）。版本 `versionCode = 40`、`versionName = "1.4.3"`。
 
 **单包构建**：重新引入 WebRTC 后 APK 含 arm64-v8a/armeabi-v7a/x86/x86_64 的 `libjingle_peerconnection_so.so`，继续只产出一个 universal APK；debug/release 都开启 R8 + 资源压缩。实测约 49MB，体积主要来自 WebRTC 原生库。
 
@@ -483,6 +520,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **电视上没有「诊断日志」入口**：现在是默认隐藏——首次安装不显示、入网成功后也隐藏，只有**入网失败时才会自动出现**；需要长期显示就到实时画面 →「设备状态」把**设备端诊断入口**打开（这开关只管按钮/窗口显隐，日志一直有上报，服务端照样能看）。
 - **Android 12+ 无线调试的 6 位配对码从哪里来**：配对码由电视上的 Android 系统生成，普通 App 没有公开接口直接弹出系统配对框。DD-Remote 也没有直接弹：它只打开开发者选项并用 `toggle_adb_wireless` 高亮“无线调试”，由用户自己点“使用配对码配对设备”；随后它用 mDNS 找 `_adb-tls-pairing._tcp`，再通过通知栏输入/分屏/磁贴接收 6 位码。正确顺序是：电视先连 Wi-Fi → 开发者选项 › 无线调试（打开）→ 点“使用配对码配对设备” → 系统弹出 6 位码和 IP:端口 → 保持弹窗，在客户端输入这 6 位码。只有有线网络、没有 Wi-Fi 的电视，Android 不会提供无线调试，也就不会出现配对码；这种机器只能用 USB `adb tcpip 5555`、网络调试或无障碍/截屏方案。客户端 1.4.3 起按 DD-Remote 的方式打开开发者选项并高亮无线调试，不再直接尝试会白屏的 WirelessDebuggingFragment。
 - **实时画面一直走 WS、没有 WebRTC**：先确认浏览器支持 `RTCPeerConnection`，再看实时画面「传输通道」徽标；RTC 协商失败后会先 ICE restart/重试，仍失败才回退 WS。若跨对称 NAT/运营商网络仍走 WS，检查 `TURN_PUBLIC_IP` 是否填写、3478 与 relay 端口范围是否放行。
+- **IPv6 TURN 连不上**：确认 `TURN_PUBLIC_IP` 是公网 IPv6 或含 AAAA 的域名、Docker 使用 host 网络或已启用 IPv6 并发布 `[::]` 端口、`ip6tables`/云安全组放行 `3478` 与 relay 范围；用 `ss -lntup | grep 3478` 和 `curl -6` 检查监听与连通性。
 - **登录后掉线**：会话在内存，服务重启即失效，重新登录即可。
 - **移动端重开浏览器，登录页不停闪烁跳转**：页面鉴权用的 `bbcast_sess` Cookie 现在是 24h 持久 Cookie；登录页还会用 localStorage 里的 token 调 `/api/me` 补发 Cookie。若 4 秒内又被弹回登录页，前端会停止自动跳转并清掉失效 token，避免 `/` 与 `/login` 无限循环。
 - **切换页面后设备从 A 跳到 B**：设备选择以服务端会话为准，`/api/devices` 会返回 `currentDeviceId`；前端只在服务端没有选择时才自动挑一台，已选设备离线也保持锁定。localStorage 只做服务端会话丢失时的兜底。
@@ -506,7 +544,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **证书运维**：证书只能手工放进 `data`，没有自动签发/续期；换证书必须重新打包客户端（内置公钥同步更换）。
 - **APK 元数据/验签**：`apkmeta` 暂为占位（不解析包名/版本、服务端不校验 APK 签名证书），安装把关依赖设备端确认。
 - **命令级签名**：命令级 Ed25519 签名、每租户独立签名密钥尚未启用，当前信任依赖 TLS + 服务端证书验签。
-- **TURN 公网地址**：`TURN_PUBLIC_IP` 支持 IPv4 或域名。域名会解析成 IPv4 作为 relay 地址，并保留在 `turn:` URL 里；运行中每 1 分钟检查一次 DNS，IP 变了以后新 allocation 用新地址，旧连接由 ICE restart/重连恢复。
+- **TURN 公网地址**：`TURN_PUBLIC_IP` 支持 IPv4、IPv6 或域名。域名同时有 A/AAAA 时会同时启动 IPv4/IPv6 监听；运行中每 1 分钟按协议族检查 DNS，IP 变了以后新 allocation 用新地址，旧连接由 ICE restart/重连恢复。
 - **实时画面传输**：WebRTC 作为第二套传输已接入，浏览器和设备通过现有 TLS WebSocket 交换信令；没有 Tailscale。服务端内置 TURN（pion/turn），浏览器通过 `/api/rtc/config` 获取 STUN + TURN 临时凭据并放进 offer，Android 从 offer 读取。视频和音频都走 DataChannel，RTC 未就绪或失败时才回退 WS。详见 `docs/WEBRTC_TRANSPORT.md`。
 - **日志**：只有 `debug` 会输出每个请求的访问日志，默认 `info`；如需按天切割/外送，目前要交给 docker 日志驱动。
 - **保活**：跨版本机制已实现，但不同 ROM（厂商后台管控）存活率仍需真机验证。

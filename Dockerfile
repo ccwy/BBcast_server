@@ -2,7 +2,9 @@
 # BBcast 中心服务端镜像（多阶段、纯静态、非 root）。可用于群晖/群晖 Container Manager。
 #
 # 端口：容器内服务端监听 23676（-tls=false 明文回源），由你自己的反向代理（另一端口）转发到 host:23676。
-# TURN：默认监听 3478 UDP/TCP。设置 TURN_PUBLIC_IP 为公网 IPv4 或 DDNS 域名后才会下发 turn: 地址并启用中转。
+# TURN：默认监听 3478 UDP/TCP。设置 TURN_PUBLIC_IP 为公网 IPv4、IPv6 或 DDNS 域名后才会下发 turn: 地址并启用中转。
+# IPv6/双栈：TURN 会按 TURN_PUBLIC_IP 的 A/AAAA 自动监听；Docker 默认 bridge 只发布 IPv4，
+# IPv6 建议用 host 网络（见 docker-compose.ipv6.yml），或在 daemon 开启 ipv6/ip6tables 后发布 [::] 端口。
 # 数据持久化（挂载 /data 卷即可整体持久化）：
 #   - SQLite 数据库：/data/bbcast.db（+ -wal/-shm）—— 仅存必要基础数据（用户、设备指纹/登录时间、入网码）
 #   - 制品(APK)：/data/artifacts/   - 媒体：/data/media/
@@ -34,6 +36,7 @@ COPY --from=build /out/bbcast-server /app/bbcast-server
 COPY webassets /app/webassets
 USER bbcast
 VOLUME ["/data"]
+# EXPOSE 仅作文档说明，不会自动放行；IPv4/IPv6 都要在 docker run/compose 或宿主机防火墙放行。
 EXPOSE 23676
 EXPOSE 3478/udp
 EXPOSE 3478/tcp

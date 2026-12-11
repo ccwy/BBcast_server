@@ -1,0 +1,33 @@
+# BBcast 服务端 · IPv6/双栈 + TURN 推荐部署
+#
+# 为什么用 host 网络：TURN 需要 3478/udp+tcp 和 49160-49200/udp+tcp，
+# 默认 Docker bridge 只发布 IPv4，且大量 relay 端口走 NAT 容易丢包。
+# host 网络让服务端直接监听宿主机 IPv4/IPv6，避免端口映射和 userland proxy。
+#
+# 用法：
+#   docker compose -f docker-compose.ipv6.yml up -d
+#
+# 前置条件：
+#   1) 宿主机/云主机有公网 IPv6，且安全组/防火墙放行：
+#      3478/udp、3478/tcp、49160-49200/udp、49160-49200/tcp（IPv4 和 IPv6 都要）。
+#   2) 证书放在 ./data/certs（server.crt/.cer + server.key），容器 UID 100 可读。
+#   3) TURN_PUBLIC_IP 填公网 IPv6、公网 IPv4 或同时有 A/AAAA 的域名。
+services:
+  bbcast:
+    image: bbcast-server:latest
+    container_name: bbcast
+    network_mode: host
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Asia/Shanghai
+      - LOG_LEVEL=info
+      # 例：2001:db8::10 / [2001:db8::10] / turn.example.com
+      - TURN_PUBLIC_IP=${TURN_PUBLIC_IP:-}
+      - TURN_PORT=3478
+      - TURN_ENABLED=true
+      - TURN_MIN_PORT=49160
+      - TURN_MAX_PORT=49200
+      - TURN_SECRET=${TURN_SECRET:-}
+    restart: unless-stopped
+    # host 网络不需要 ports；反向代理直接转发到宿主机的 23676。
