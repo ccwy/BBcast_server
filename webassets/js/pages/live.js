@@ -98,7 +98,15 @@ function setTransport(kind, detail) {
     };
     const m = map[kind] || map.idle;
     badge.className = 'badge rounded-pill ' + m[0];
-    badge.textContent = m[1];
+    let label = m[1];
+    if (kind === 'rtc' && state.transportPath) {
+      // 顶部徽标显示实际路径，不能无论 P2P/局域网/TURN 都写“WebRTC 直连”。
+      const p = state.transportPath;
+      label = p.includes('中继') ? 'WebRTC 中继'
+        : p.includes('局域网') ? 'WebRTC 局域网'
+        : p.includes('P2P') ? 'WebRTC P2P' : label;
+    }
+    badge.textContent = label;
   }
   if (d) d.textContent = detail || '';
 }
@@ -691,6 +699,14 @@ rtc = createRtc({
     // 路径标签必须写回页面状态：RTC 没有 setTransportPath 方法，
     // 之前这里调用会抛异常，导致顶部一直显示默认的“WebRTC 直连”。
     state.transportPath = label;
+    if (transportMode === 'p2p' && path === 'relay') {
+      // 仅 P2P 诊断模式不允许把 TURN 中继当成成功：一旦选中 relay 直接判失败，
+      // 避免页面显示“P2P 成功”但实际仍走服务器中转。
+      diagEvent('[WebRTC] 仅 P2P 模式出现 relay 候选，判定失败');
+      setTransport('failed', 'P2P 打洞失败：实际选中了 TURN 中继');
+      try { rtc?.close(); } catch (_) {}
+      return;
+    }
     if (state.transport === 'rtc') setTransport('rtc', label);
   },
   onState: (up, reason) => {

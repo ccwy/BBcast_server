@@ -48,6 +48,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
   let restartInFlight = false;
   let lastFrameId = -1;
   let frames = new Map();
+  let iceSeen = new Set();
 
   function isReady() { return ready && !closed; }
 
@@ -180,6 +181,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     pendingIce = [];
     lastFrameId = -1;
     frames = new Map();
+    iceSeen = new Set();
     pc = new RTCPeerConnection({ iceServers });
     log('创建 PeerConnection，ICE 服务器 ' + iceServers.length + ' 个');
     ctl = pc.createDataChannel('ctl');
@@ -223,7 +225,13 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
 
     pc.onicecandidate = e => {
       if (closed || !e.candidate || !e.candidate.candidate) return;
-      const ice = { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex };
+      const c = e.candidate;
+      const key = (c.type || '?') + '/' + (c.protocol || '?');
+      if (!iceSeen.has(key)) {
+        iceSeen.add(key);
+        log('ICE 本地候选 ' + key);
+      }
+      const ice = { candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex };
       if (offerSent || restartInFlight) send({ type: 'rtc_ice', rtcId: id, ...ice });
       else pendingIce.push(ice);
     };
@@ -281,7 +289,12 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
 
   function detectPath() {
     if (!pc || typeof onPath !== 'function') return;
+    // 切换策略/重试时旧连接可能刚好返回 getStats，必须丢弃旧 epoch 的结果，
+    // 否则 P2P 模式会被上一条 TURN 连接的“relay”路径标签污染。
+    const myPc = pc;
+    const myEpoch = epoch;
     pc.getStats().then(report => {
+      if (closed || myPc !== pc || myEpoch !== epoch) return;
       let pair = null;
       let selectedId = '';
       report.forEach(s => {
