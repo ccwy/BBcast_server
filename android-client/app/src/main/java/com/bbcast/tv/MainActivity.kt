@@ -53,6 +53,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         startForegroundService(Intent(this, AgentService::class.java))
+        val ver = appVersion()
+        Diag.log("客户端版本 $ver")
         Diag.log("客户端界面启动")
 
         val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
@@ -74,7 +76,14 @@ class MainActivity : Activity() {
             textSize = 13f
             setTextColor(Color.parseColor("#8E8E93"))
             gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, dp(16))
+            setPadding(0, dp(6), 0, dp(4))
+        })
+        content.addView(TextView(this).apply {
+            text = "客户端版本 $ver"
+            textSize = 11f
+            setTextColor(Color.parseColor("#8E8E93"))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(14))
         })
         domainView = TextView(this).apply {
             textSize = 13f
@@ -393,12 +402,27 @@ class MainActivity : Activity() {
         permContainer.addView(grid)
     }
 
-    /** ADB 卡片：显示真实握手/端口状态；Android 12+ 单独给出无线配对入口。 */
+    /** ADB 卡片：有线/无线只保留当前生效的一条，已授权后不再显示可点击的 ADB 按钮。 */
     private fun renderAdbPermission() {
         val neutral = Color.parseColor("#F5F5F7")
-        when (Adb.status(this).auth) {
-            Adb.Auth.AUTHORIZED ->
-                permContainer.addView(permText("✓ ADB 调试：已授权", Color.parseColor("#32D74B")))
+        val auth = Adb.status(this).auth
+        val wirelessActive = Adb.isWireless(this)
+        val paired = WirelessAdb.isPaired(this)
+
+        if (auth == Adb.Auth.AUTHORIZED) {
+            val via = if (wirelessActive) "无线调试" else "USB/本机"
+            permContainer.addView(permText("✓ ADB 调试：已授权（$via）", Color.parseColor("#32D74B")))
+            // 已授权就隐藏授权/配对按钮；无线已生效时更不能再冒出有线入口。
+            return
+        }
+
+        // 无线已配对（可能还在握手）时只显示无线入口，避免同时出现“有线授权”按钮。
+        if (paired || wirelessActive) {
+            permContainer.addView(wirelessEntryButton(neutral))
+            return
+        }
+
+        when (auth) {
             Adb.Auth.DISABLED ->
                 permContainer.addView(permButton("ADB 调试：USB 调试未开启（点击打开开发者选项）", neutral) {
                     Diag.log("[权限] 打开开发者选项（ADB 未开启）")
@@ -412,19 +436,24 @@ class MainActivity : Activity() {
                 permContainer.addView(permButton("ADB 调试：未授权（点击授权）", neutral) {
                     authorizeAdb()
                 })
+            Adb.Auth.AUTHORIZED -> Unit
         }
-        // 入口不能依赖 Adb.status：无论缓存状态如何，Android 12+ 都保留无线配对/重新配对入口
+        // 尚未配对时才给出无线入口；一旦有线成功，上面的 AUTHORIZED 分支会直接返回。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val paired = WirelessAdb.isPaired(this)
-            val label = when {
-                !WirelessAdb.hasWifi(this) -> getString(R.string.adb_wireless_entry_no_wifi)
-                !WirelessAdb.isWirelessDebuggingEnabled(this) -> getString(R.string.adb_wireless_entry_off)
-                paired -> getString(R.string.adb_wireless_entry_paired)
-                else -> getString(R.string.adb_wireless_entry_unpaired)
-            }
-            permContainer.addView(permButton(label, neutral) {
-                WirelessPairUi.show(this) { render() }
-            })
+            permContainer.addView(wirelessEntryButton(neutral))
+        }
+    }
+
+    private fun wirelessEntryButton(neutral: Int): Button {
+        val paired = WirelessAdb.isPaired(this)
+        val label = when {
+            !WirelessAdb.hasWifi(this) -> getString(R.string.adb_wireless_entry_no_wifi)
+            !WirelessAdb.isWirelessDebuggingEnabled(this) -> getString(R.string.adb_wireless_entry_off)
+            paired -> getString(R.string.adb_wireless_entry_paired)
+            else -> getString(R.string.adb_wireless_entry_unpaired)
+        }
+        return permButton(label, neutral) {
+            WirelessPairUi.show(this) { render() }
         }
     }
 
@@ -462,6 +491,14 @@ class MainActivity : Activity() {
                 render()
             }
         }
+    }
+
+    private fun appVersion(): String {
+        return try {
+            val pi = packageManager.getPackageInfo(packageName, 0)
+            val vc = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
+            "${pi.versionName ?: "?"} ($vc)"
+        } catch (_: Exception) { "?" }
     }
 
     private fun showAdbPortHelp() {

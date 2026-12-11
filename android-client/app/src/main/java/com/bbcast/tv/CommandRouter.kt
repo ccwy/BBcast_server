@@ -161,35 +161,56 @@ object CommandRouter {
                     true to JSONObject().put("result", result)
                 }
                 "text_set" -> {
-                    // 远程填字：物理屏优先无障碍 SET_TEXT；虚拟屏的无障碍只覆盖默认 display，
-                    // 直接走 ADB。ASCII 用 input text，中文/emoji 用剪贴板 + 粘贴键，避免
-                    // input text 的 KeyCharacterMap 只接受 ASCII 导致“找不到输入框”的误报。
+                    // 远程填字：
+                    // 1) 虚拟屏必须交给 shell 引擎，用本 display 上真正获得焦点的 editor 做
+                    //    ACTION_SET_TEXT；这条路不依赖默认输入法，中文/数字/英文一致。
+                    // 2) 物理屏仍优先无障碍 SET_TEXT。
+                    // 3) 最后才回退 ADB input text（仅 ASCII）或剪贴板粘贴。
                     val value = args.optString("text")
                     val virtual = VirtualScreen.controlActive
-                    val a11y = if (virtual) null else BbAccessibilityService.instance
-                    var ok = if (a11y != null) withContext(Dispatchers.Main) { a11y.setFocusedText(value) } else false
                     var via = "a11y"
-                    if (!ok && Adb.isAuthorized(ctx)) {
-                        val nonAscii = value.any { it.code > 127 }
+                    var ok = false
+
+                    if (virtual) {
+                        via = "virtual"
                         ok = try {
-                            if (virtual || nonAscii) {
-                                via = "adb-clip"
-                                withContext(Dispatchers.IO) { Adb.pasteText(ctx, value) }
-                            } else {
-                                via = "adb"
-                                withContext(Dispatchers.IO) { Adb.inputText(ctx, value) }
-                            }
+                            withContext(Dispatchers.IO) { VirtualScreen.text(value) }
                         } catch (e: Exception) {
-                            Diag.log("[远程输入] ADB 兜底失败（$via）：${e.message}")
-                            // 剪贴板路径失败时再试一次 input text，至少保证 ASCII 可输入。
-                            if (via == "adb-clip" && !nonAscii) {
-                                via = "adb"
-                                try { withContext(Dispatchers.IO) { Adb.inputText(ctx, value) } } catch (_: Exception) { false }
-                            } else false
+                            Diag.log("[远程输入] 虚拟屏填字失败：${e.message}")
+                            false
+                        }
+                    } else {
+                        val a11y = BbAccessibilityService.instance
+                        if (a11y != null) {
+                            ok = withContext(Dispatchers.Main) { a11y.setFocusedText(value) }
                         }
                     }
+
+                    if (!ok && Adb.isAuthorized(ctx)) {
+                        val nonAscii = value.any { it.code > 127 }
+                        if (!nonAscii) {
+                            via = "adb"
+                            ok = try {
+                                withContext(Dispatchers.IO) { Adb.inputText(ctx, value) }
+                            } catch (e: Exception) {
+                                Diag.log("[远程输入] adb 失败：${e.message}")
+                                false
+                            }
+                        }
+                        if (!ok && nonAscii) {
+                            via = "adb-clip"
+                            ok = try {
+                                withContext(Dispatchers.IO) { Adb.pasteText(ctx, value) }
+                            } catch (e: Exception) {
+                                Diag.log("[远程输入] 剪贴板兜底失败：${e.message}")
+                                false
+                            }
+                        }
+                    }
+
                     if (!ok) {
                         if (virtual) throw KeyFailed(Msg(R.string.input_adb_failed))
+                        val a11y = BbAccessibilityService.instance
                         if (a11y == null && !Adb.isAuthorized(ctx)) throw KeyFailed(Msg(R.string.a11y_off))
                         if (a11y == null) throw KeyFailed(Msg(R.string.input_adb_failed))
                         val target = a11y.lastTargetClass

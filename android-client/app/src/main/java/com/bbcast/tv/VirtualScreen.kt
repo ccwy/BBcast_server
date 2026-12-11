@@ -10,6 +10,8 @@ import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -39,6 +41,8 @@ object VirtualScreen {
     private var reader: Thread? = null
     private var token: String = ""
     private var generation = 0
+    private var textLatch: CountDownLatch? = null
+    private var textOk = false
 
     /** 是否仍有虚拟 display 可接收输入（不要求控制 socket 当前可用）。 */
     val controlActive: Boolean get() = inputDisplayId > 0
@@ -131,6 +135,30 @@ object VirtualScreen {
         if (wasActive) Diag.log("[虚拟屏] 已关闭")
     }
 
+    /**
+     * 通过引擎进程（shell 身份）写入文字。引擎用 UiAutomation 只找本虚拟屏上真正获得焦点的
+     * 输入框，ACTION_SET_TEXT 支持中文/emoji，不切换默认输入法。
+     */
+    @Synchronized
+    fun text(value: String): Boolean {
+        if (!active || value.isEmpty()) return false
+        val latch = CountDownLatch(1)
+        textLatch = latch
+        textOk = false
+        val b64 = android.util.Base64.encodeToString(value.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        if (!command("TEXT $b64")) {
+            textLatch = null
+            return false
+        }
+        return try {
+            latch.await(3000, TimeUnit.MILLISECONDS) && textOk
+        } catch (_: InterruptedException) {
+            false
+        } finally {
+            textLatch = null
+        }
+    }
+
     fun setFps(fps: Int) = command("FPS ${fps.coerceIn(5, 60)}")
 
     fun requestKeyFrame() = command("KEYFRAME")
@@ -170,6 +198,13 @@ object VirtualScreen {
                         val sps = cfg.optString("sps", "")
                         ScreenStreamer.setConfig(codec, sps)
                     }
+                    10 -> try {
+                        val j = JSONObject(String(p.data, Charsets.UTF_8))
+                        if (j.optString("cmd") == "text" && j.has("ok")) {
+                            textOk = j.optBoolean("ok", false)
+                            textLatch?.countDown()
+                        }
+                    } catch (_: Exception) {}
                     8 -> Diag.log("[虚拟屏] " + String(p.data, Charsets.UTF_8))
                     1 -> try {
                         ScreenStreamer.emit(p.data, (p.flags and 1) != 0)

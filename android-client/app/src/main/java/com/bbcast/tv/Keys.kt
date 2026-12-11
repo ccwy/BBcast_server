@@ -355,12 +355,12 @@ object Adb {
     }
 
     fun keyevent(ctx: Context, code: Int) =
-        run(ctx, if (cmdInput) "cmd input ${displayArg()}keyevent $code" else "input ${displayArg()}keyevent $code")
+        run(ctx, "${inputBin()} ${displayArg()}keyevent $code")
 
     fun tap(ctx: Context, x: Int, y: Int) =
-        run(ctx, if (cmdInput) "cmd input ${displayArg()}tap $x $y" else "input ${displayArg()}tap $x $y")
+        run(ctx, "${inputBin()} ${displayArg()}tap $x $y")
 
-    /** 通过系统剪贴板 + ADB 粘贴键注入任意文字；中文/emoji 也能写入虚拟屏焦点输入框。 */
+    /** 通过系统剪贴板 + ADB 粘贴键注入任意文字；作为输入法不可用时的兜底。 */
     fun pasteText(ctx: Context, text: String): Boolean {
         if (text.isEmpty()) return true
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -377,13 +377,12 @@ object Adb {
         // input text 用 %s 表示空格；换行在 shell 命令里按空格处理，避免一条命令被拆成多行。
         val oneLine = text.replace("\r\n", "\n").replace('\n', ' ')
         val arg = oneLine.replace(" ", "%s").replace("'", "'\\''")
-        run(ctx, if (cmdInput) "cmd input ${displayArg()}text '$arg'" else "input ${displayArg()}text '$arg'")
+        run(ctx, "${inputBin()} ${displayArg()}text '$arg'")
         return true
     }
 
     fun swipe(ctx: Context, x1: Int, y1: Int, x2: Int, y2: Int, ms: Int) =
-        run(ctx, if (cmdInput) "cmd input ${displayArg()}swipe $x1 $y1 $x2 $y2 $ms"
-        else "input ${displayArg()}swipe $x1 $y1 $x2 $y2 $ms")
+        run(ctx, "${inputBin()} ${displayArg()}swipe $x1 $y1 $x2 $y2 $ms")
 
     /** 打开长连接 shell 流用于按住拖拽连续坐标事件（仅由 Mouse 写入固定整数坐标） */
     @Synchronized
@@ -431,6 +430,14 @@ object Adb {
             throw e
         }
     }
+
+    /**
+     * 虚拟屏必须用 `input` 而不是 `cmd input`：`cmd input` 对 `-d` 的解析随版本不同，
+     * 实测 Android 14 上会把 `-d <id>` 当成未知子命令并静默返回 0，表现是所有文字
+     * （包括数字）都“发送成功但没有填进去”。`input` 明确支持 `input -d <id> text`。
+     */
+    private fun inputBin(): String =
+        if (VirtualScreen.controlActive) "input" else if (cmdInput) "cmd input" else "input"
 
     /** 给虚拟屏注入输入时使用的 display 参数；普通模式为空，保持原命令完全不变。 */
     private fun displayArg(): String =

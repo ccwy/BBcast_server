@@ -14,7 +14,7 @@ function renderTable() {
   tb.replaceChildren();
   if (!devices.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="6" class="text-secondary">' + t('no_devices') + '</td>';
+    tr.innerHTML = '<td colspan="7" class="text-secondary">' + t('no_devices') + '</td>';
     tb.appendChild(tr);
     return;
   }
@@ -38,6 +38,7 @@ function renderTable() {
     tr.innerHTML =
       nameCell +
       '<td>' + esc(d.model || '-') + '</td>' +
+      '<td class="small text-secondary">' + esc(d.appVer || '-') + '</td>' +
       '<td>' + status + '</td>' +
       '<td class="small text-secondary">' + fmtTime(d.lastSeen) + '</td>' +
       '<td>' + diag + '</td>' +
@@ -82,7 +83,14 @@ async function setDiag(input) {
 // 推送客户端升级：服务端从 data/client-apk 取最新 APK，走和普通推送一致的下载安装链路
 async function pushClientUpdate(id) {
   const d = getDevices().find(x => x.id === id);
-  if (!confirm(t('upgrade_confirm', d ? (d.name || d.id.slice(0, 8)) : id))) return;
+  const deviceName = d ? (d.name || d.id.slice(0, 8)) : id;
+  let apkName = '';
+  try {
+    const meta = await api('/api/client-update');
+    const mj = await meta.json().catch(() => ({}));
+    if (meta.ok && mj.name) apkName = mj.name;
+  } catch (_) { /* 没有升级包时 POST 会给出具体错误，这里不阻断确认框 */ }
+  if (!confirm(t('upgrade_confirm', deviceName, apkName || t('upgrade_unknown_apk')))) return;
   try {
     const r = await api('/api/client-update', {
       method: 'POST',

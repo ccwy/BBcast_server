@@ -119,6 +119,22 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, sess *auth
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
+// appVerFromState 从设备 state 原始 JSON 中取 dev.appVer，避免设备列表为版本再开一条通道。
+func appVerFromState(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var m struct {
+		Dev struct {
+			AppVer string `json:"appVer"`
+		} `json:"dev"`
+	}
+	if json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	return m.Dev.AppVer
+}
+
 func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	type item struct {
 		ID       string    `json:"id"`
@@ -132,6 +148,8 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		Diag bool `json:"diag"`
 		// AutoStart 开机自启（null=设备从未上报），来自落库的设备配置
 		AutoStart *bool `json:"autoStart"`
+		// AppVer 客户端版本（来自设备最近一次 state.dev.appVer；离线时为空）
+		AppVer string `json:"appVer"`
 	}
 	list := make([]item, 0)
 	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
@@ -146,6 +164,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if dc, ok := s.H.Get(d.ID); ok {
 			it.Online = true
 			it.LastSeen = dc.LastSeen()
+			it.AppVer = appVerFromState(dc.State())
 		}
 		list = append(list, it)
 	}
@@ -320,6 +339,16 @@ func (s *Server) pickClientAPK() (path, name string, err error) {
 // handleClientUpdate 把 <data>/client-apk 里的客户端 APK 推给指定设备安装：
 // 复用 APK 推送链路（制品仓 + /dl 拉取 + 设备端安装），能静默就静默，装不了设备会回退系统确认弹窗。
 func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	// GET 只返回当前最新安装包的文件名，供网页在确认框里展示；真正推送仍走 POST。
+	if r.Method == http.MethodGet {
+		_, name, err := s.pickClientAPK()
+		if err != nil {
+			writeErr(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

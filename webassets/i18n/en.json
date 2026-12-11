@@ -280,7 +280,7 @@
   "act_upgrade": "Update client",
   "upgrade_title": "Client update",
   "upgrade_hint": "Pushes the client APK from the server data/client-apk folder (a filename with versionCode wins, e.g. bbcast-1.1.4-36.apk). Installs silently when allowed, otherwise the device shows the system install prompt.",
-  "upgrade_confirm": "Push the latest client APK to “%s”?",
+  "upgrade_confirm": "Push the latest client APK “{1}” to “{0}”?",
   "upgrade_pushed": "Pushed %s, the device is downloading and installing (see Install apps for progress).",
   "upgrade_offline": "Device is offline: the update is queued and will be delivered when it reconnects.",
   "adb_auth_btn": "Authorize ADB",
@@ -323,5 +323,7 @@
   "xport_mode_ws": "WS relay only",
   "xport_mode_hint": "Auto: try WebRTC then fall back to WS; Force: WebRTC only; P2P only: no TURN, hole punching only; WS only: do not negotiate WebRTC",
   "xport_failed": "WebRTC failed",
-  "xport_mode_p2p": "Direct P2P only (disable TURN)"
+  "xport_mode_p2p": "Direct P2P only (disable TURN)",
+  "col_appver": "App version",
+  "upgrade_unknown_apk": "latest client APK"
 }

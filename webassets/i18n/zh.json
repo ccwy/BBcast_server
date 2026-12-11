@@ -280,7 +280,7 @@
   "act_upgrade": "升级客户端",
   "upgrade_title": "客户端升级",
   "upgrade_hint": "把服务端 data/client-apk 里的客户端 APK 推给设备安装（文件名带 versionCode 优先，如 bbcast-1.1.4-36.apk）。能静默安装就静默，装不了设备会弹系统安装确认。",
-  "upgrade_confirm": "把最新的客户端安装包推给「%s」安装？",
+  "upgrade_confirm": "把最新的客户端安装包「{1}」推给「{0}」安装？",
   "upgrade_pushed": "已推送 %s，设备正在下载安装（可在「安装软件」里看进度）。",
   "upgrade_offline": "设备离线：升级包已记录，设备上线后会自动下发。",
   "adb_auth_btn": "授权 ADB",
@@ -323,5 +323,7 @@
   "xport_mode_ws": "仅 WS 中继",
   "xport_mode_hint": "自动：先 WebRTC，失败回退 WS；强制：只接受 WebRTC；仅 P2P：不加载 TURN，只验证打洞；仅 WS：不协商 WebRTC",
   "xport_failed": "WebRTC 失败",
-  "xport_mode_p2p": "仅 P2P（禁用 TURN）"
+  "xport_mode_p2p": "仅 P2P（禁用 TURN）",
+  "col_appver": "客户端版本",
+  "upgrade_unknown_apk": "最新客户端安装包"
 }

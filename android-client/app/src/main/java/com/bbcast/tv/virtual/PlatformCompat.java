@@ -25,7 +25,12 @@ final class PlatformCompat {
         return sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
     }
 
-    static int virtualDisplayFlags(int sdk, boolean remoteIme) {
+    /**
+     * @param ownFocus 是否让虚拟屏拥有独立输入焦点。Android 14 只有 OWN_FOCUS 才能把按键/文字
+     *                 事件路由到虚拟屏；关掉它会加 STEAL_TOP_FOCUS_DISABLED，虚拟屏永远拿不到焦点。
+     *                 这里不使用系统输入法，但仍必须打开 ownFocus。
+     */
+    static int virtualDisplayFlags(int sdk, boolean ownFocus) {
         // OWN_CONTENT_ONLY blocks physical-screen mirroring; DESTROY_CONTENT_ON_REMOVAL keeps tasks from moving to display 0.
         int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL;
         if (sdk >= Build.VERSION_CODES.TIRAMISU) {
@@ -33,8 +38,9 @@ final class PlatformCompat {
         }
         if (hasOwnDisplayFocus(sdk)) {
             flags |= OWN_FOCUS;
-            // Android only binds an IME to the globally focused display.
-            if (!remoteIme) flags |= STEAL_TOP_FOCUS_DISABLED;
+            // Android only binds an IME to the globally focused display；不启用 OWN_FOCUS 时
+            // 必须显式禁止抢焦点，否则系统会把虚拟屏当成“抢焦点”的异常显示。我们需要焦点来注入文字。
+            if (!ownFocus) flags |= STEAL_TOP_FOCUS_DISABLED;
         }
         return flags;
     }

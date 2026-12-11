@@ -55,6 +55,7 @@ public final class VirtualEngine {
     private static final int TYPE_CONFIG = 3;
     private static final int TYPE_LOG = 8;
     private static final int TYPE_HELLO = 9;
+    private static final int TYPE_ACK = 10;
     private static final long WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L;
     private static final int SCREEN_BRIGHT_WAKE_LOCK = 0x0000000a;
     private static final int ACQUIRE_CAUSES_WAKEUP = 0x10000000;
@@ -211,7 +212,9 @@ public final class VirtualEngine {
 
         DisplayManager dm = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
         if (dm == null) throw new IllegalStateException("DisplayManager unavailable");
-        int flags = PlatformCompat.virtualDisplayFlags(Build.VERSION.SDK_INT, false);
+        // 必须让虚拟屏拥有独立焦点，否则 Android 14 上所有 key/text 注入都找不到目标窗口，
+        // 表现就是数字、英文、中文全部填不进去（不是 Unicode 的问题）。
+        int flags = PlatformCompat.virtualDisplayFlags(Build.VERSION.SDK_INT, true);
         VirtualDisplay created = dm.createVirtualDisplay("BB Cast Virtual", this.width, this.height,
                 this.density, h264.getInputSurface(), flags, new VirtualDisplay.Callback() {
                     @Override
@@ -302,6 +305,22 @@ public final class VirtualEngine {
                     }
                 } else if (line.equals("HOME")) {
                     launchHome();
+                } else if (line.startsWith("TEXT ")) {
+                    String okText = line.substring(5).trim();
+                    boolean ok = false;
+                    try {
+                        String text = new String(android.util.Base64.decode(okText, android.util.Base64.NO_WRAP), StandardCharsets.UTF_8);
+                        ok = FocusedTextInput.insert(displayId, text);
+                    } catch (Throwable t) {
+                        log("text inject failed: " + t);
+                    }
+                    try {
+                        JSONObject ack = new JSONObject();
+                        ack.put("cmd", "text");
+                        ack.put("ok", ok);
+                        send(TYPE_ACK, 0, ack.toString().getBytes(StandardCharsets.UTF_8));
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
         } catch (Throwable t) {
