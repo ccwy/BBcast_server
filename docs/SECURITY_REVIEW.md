@@ -16,7 +16,7 @@
 | 中 | `/api/login`、`/api/setup`、`/api/enroll` 无请求体上限，入网字段长度无限制 | 登录/初始化 16KB、入网 64KB；设备名/型号按字符截断到 64 |
 | 中 | 超长口令会拖慢 PBKDF2，可被用来做 CPU 消耗 | 用户名/当前密码/新密码分别限制 128/256/256 字节 |
 | 中 | 设备入网无数量兜底，自动化脚本可无限注册设备 | 默认租户设备上限 500，超过返回 429 |
-| 中 | CSP 允许 `'unsafe-inline' 'unsafe-eval' https:` 脚本，XSS 防线偏弱 | 收紧为 `script-src 'self' blob:`；页面无内联脚本/内联事件，浏览器回归通过 |
+| 中 | CSP 允许 `'unsafe-inline' 'unsafe-eval' https:` 脚本，XSS 防线偏弱 | 收紧为 `script-src 'self' blob:`，仅放行高德/百度地图 SDK 的公开域名；页面无内联脚本/内联事件 |
 | 中 | Android 允许系统备份，设备长期私钥和入网信息可能被备份带出 | `android:allowBackup="false"`、`fullBackupContent="false"` |
 | 低 | 设备状态接口单独写响应，未明确禁止缓存 | 补 `Cache-Control: no-store`（其余 JSON 接口已统一 no-store） |
 
@@ -43,6 +43,6 @@
 - `go vet ./...`：通过。
 - `go test ./...`：全部通过。
 - `go build ./cmd/bbcast-server`：通过。
-- 浏览器登录后访问 `/`、`/location`、`/devices`、`/apps`、`/install`、`/files`、`/recordings`：页面正常加载，CSP 收紧后无脚本错误。
+- 浏览器登录后访问 `/`、`/location`、`/devices`、`/apps`、`/install`、`/files`、`/recordings`：页面正常加载；OSM 使用本地 Leaflet 正常，高德/百度在无真实 Key 时只报 Key 无效，未出现 CSP 拦截。
 - `/api/login` 200KB 请求体返回 422；`/api/enroll` 100KB 请求体返回 422；正常入网返回 deviceId。
-- 响应头确认 CSP 为 `script-src 'self' blob:`，并含 `X-Frame-Options: DENY`、`nosniff`、`Referrer-Policy`、`Permissions-Policy`。
+- 响应头确认 `script-src 'self' blob:` 加高德/百度地图域名白名单，并含 `X-Frame-Options: DENY`、`nosniff`、`Referrer-Policy`、`Permissions-Policy`；HTTPS 额外下发 `upgrade-insecure-requests`。

@@ -118,28 +118,42 @@ func init() {
 
 // ===== 安全响应头 =====
 // setSecurityHeaders 为所有响应补充基础安全头。
-// CSP 采用宽松但有效的策略：允许自身与外链脚本/地图瓦片、内联样式、ws/wss 与 blob/媒体，
-// 以免影响实时画面、地图、WebRTC 等既有功能；同时禁止被 iframe 嵌套（防点击劫持）、
-// 禁止 object 加载、限制 base-uri / form-action。
+// CSP 默认只允许同源脚本；定位页会按用户选择加载高德/百度地图 SDK，
+// 因此对这两家 SDK 的公开资源域名做最小放行，而不是整体放开 https:。
+// 地图瓦片仍由 img-src 的 https: 覆盖，API 请求由 connect-src 的 https: 覆盖。
+const (
+	cspMapScript = "https://webapi.amap.com https://*.amap.com " +
+		"https://api.map.baidu.com https://*.map.baidu.com https://map.baidu.com " +
+		"https://*.bdimg.com https://*.bdstatic.com https://dlswbr.baidu.com"
+	cspMapStyle = "https://*.amap.com https://api.map.baidu.com " +
+		"https://*.map.baidu.com https://*.bdimg.com https://*.bdstatic.com"
+)
+
 func setSecurityHeaders(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 	h.Set("Permissions-Policy", "camera=(self), microphone=(self), geolocation=(self)")
-	h.Set("Content-Security-Policy",
-		"default-src 'self'; "+
-			"base-uri 'self'; "+
-			"object-src 'none'; "+
-			"frame-ancestors 'none'; "+
-			"form-action 'self'; "+
-			"script-src 'self' blob:; "+
-			"style-src 'self' 'unsafe-inline'; "+
-			"img-src 'self' data: blob: https:; "+
-			"media-src 'self' blob: data:; "+
-			"font-src 'self' data:; "+
-			"worker-src 'self' blob:; "+
-			"connect-src 'self' ws: wss: https:")
+	csp := "default-src 'self'; " +
+		"base-uri 'self'; " +
+		"object-src 'none'; " +
+		"frame-ancestors 'none'; " +
+		"form-action 'self'; " +
+		"script-src 'self' blob: " + cspMapScript + "; " +
+		"style-src 'self' 'unsafe-inline' " + cspMapStyle + "; " +
+		"img-src 'self' data: blob: https:; " +
+		"media-src 'self' blob: data:; " +
+		"font-src 'self' data: " + cspMapStyle + "; " +
+		"worker-src 'self' blob: " + cspMapScript + "; " +
+		"frame-src 'self' https://*.amap.com https://*.map.baidu.com https://map.baidu.com; " +
+		"connect-src 'self' ws: wss: https:"
+	// 百度地图 SDK 的校验/反作弊脚本可能按页面协议拼出 http:// 地址；
+	// 在 HTTPS 页面上用 upgrade-insecure-requests 自动升级，避免混合内容被拦截。
+	if isHTTPS(r) {
+		csp += "; upgrade-insecure-requests"
+	}
+	h.Set("Content-Security-Policy", csp)
 	if isHTTPS(r) {
 		h.Set("Strict-Transport-Security", "max-age=31536000")
 	}
