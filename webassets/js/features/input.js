@@ -27,7 +27,8 @@ export function setupInput() {
         return;
       }
       text.value = '';
-      hint.textContent = t('remote_sent') + (j.via === 'adb' ? ' · ADB' : j.via === 'a11y' ? ' · 无障碍' : '');
+      const via = j.via === 'adb-clip' ? ' · 剪贴板' : j.via === 'adb' ? ' · ADB' : j.via === 'a11y' ? ' · 无障碍' : '';
+      hint.textContent = t('remote_sent') + via;
       setTimeout(() => { if (hint.textContent.startsWith(t('remote_sent'))) hint.textContent = ''; }, 2500);
     } catch (e) {
       hint.textContent = t('remote_fail', e.message);

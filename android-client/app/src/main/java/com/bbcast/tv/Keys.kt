@@ -1,5 +1,7 @@
 package com.bbcast.tv
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -357,6 +359,17 @@ object Adb {
 
     fun tap(ctx: Context, x: Int, y: Int) =
         run(ctx, if (cmdInput) "cmd input ${displayArg()}tap $x $y" else "input ${displayArg()}tap $x $y")
+
+    /** 通过系统剪贴板 + ADB 粘贴键注入任意文字；中文/emoji 也能写入虚拟屏焦点输入框。 */
+    fun pasteText(ctx: Context, text: String): Boolean {
+        if (text.isEmpty()) return true
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("BBcast", text))
+        // 给系统一点时间把 ClipData 同步到输入法/焦点窗口，再发粘贴键。
+        Thread.sleep(120)
+        keyevent(ctx, KeyEvent.KEYCODE_PASTE)
+        return true
+    }
 
     /** 通过 ADB input text 注入文字。仅作无障碍失败后的兜底；中文/复杂字符不一定被系统 KeyCharacterMap 接受。 */
     fun inputText(ctx: Context, text: String): Boolean {
