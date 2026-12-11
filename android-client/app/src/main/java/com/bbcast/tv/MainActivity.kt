@@ -58,16 +58,19 @@ class MainActivity : Activity() {
         Diag.log("客户端界面启动")
 
         val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
+        // 手机竖屏左右边距收窄，横屏电视保持原布局；整页仍可滚动，不会因竖屏变高截断。
+        val portrait = Ui.isPortrait(this)
+        val padX = if (portrait) dp(20) else dp(32)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(Color.parseColor("#0B0B0D"))
-            setPadding(dp(32), dp(28), dp(32), dp(28))
+            setPadding(padX, dp(if (portrait) 22 else 28), padX, dp(24))
         }
 
         content.addView(TextView(this).apply {
             text = "BB Cast 客户端"
-            textSize = 24f
+            textSize = if (portrait) 22f else 24f
             setTextColor(Color.parseColor("#F5F5F7"))
             gravity = Gravity.CENTER
         })
@@ -107,9 +110,13 @@ class MainActivity : Activity() {
         content.addView(deviceView)
 
         // 诊断日志入口：查看运行日志，支持一键复制；显示与否由服务端开关控制（见 render）
+        val buttonScale = if (portrait) 0.82f else 1f
         diagButton = Button(this).apply {
             text = "诊断日志"
-            textSize = 13f
+            textSize = 13f * buttonScale
+            minHeight = dp((48 * buttonScale).toInt())
+            minimumWidth = 0
+            setPadding(dp((14 * buttonScale).toInt()), dp(4), dp((14 * buttonScale).toInt()), dp(4))
             setOnClickListener { startActivity(Intent(this@MainActivity, DiagActivity::class.java)) }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -379,7 +386,8 @@ class MainActivity : Activity() {
             small.add(SmallPerm("相册", mediaPerms, mediaOk))
             small.add(SmallPerm("文件存储", storagePerms, storageOk, storageAction))
         }
-        val grid = GridLayout(this).apply { columnCount = 2 }
+        // 电视横屏维持双列；手机竖屏单列，避免开关文字被挤成两行截断。
+        val grid = GridLayout(this).apply { columnCount = if (Ui.isPortrait(this@MainActivity)) 1 else 2 }
         val gap = (6 * resources.displayMetrics.density).toInt()
         for (sp in small) {
             val cell = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -537,11 +545,17 @@ class MainActivity : Activity() {
 
     private fun permButton(text: String, color: Int, onClick: () -> Unit): Button = Button(this).apply {
         this.text = text
-        textSize = 12f
         setTextColor(color)
         setOnClickListener { onClick() }
+        // 竖屏按同一比例缩小按钮，而不是继续用电视尺寸或铺满整行。
+        val scale = if (Ui.isPortrait(this@MainActivity)) 0.82f else 1f
+        textSize = 12f * scale
+        minHeight = Ui.dp(this@MainActivity, 44f * scale)
+        minimumWidth = 0
+        setPadding(Ui.dp(this@MainActivity, 12f * scale), Ui.dp(this@MainActivity, 3f),
+            Ui.dp(this@MainActivity, 12f * scale), Ui.dp(this@MainActivity, 3f))
         val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lp.topMargin = (resources.displayMetrics.density * 4).toInt()
+        lp.topMargin = Ui.dp(this@MainActivity, 4f)
         layoutParams = lp
     }
 }

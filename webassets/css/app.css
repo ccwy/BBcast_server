@@ -26,18 +26,27 @@ body { background: #0d0d0f; }
   .bb-version { font-size: 10px; }
 }
 
-/* 实时画面舞台 */
+/* 实时画面舞台：宽高比跟随设备画面（竖屏设备就是 9:16），
+   同时受可用高度限制，整体等比例缩小，不会为了铺满宽度把竖屏画面压扁或截断。 */
 .live-stage {
+  --live-ratio: 1.7777778; /* 宽 / 高，收到首帧后由 screen.js 改成实际比例 */
+  --live-max-h: max(240px, calc(100dvh - 280px));
   position: relative;
-  width: 100%;
+  width: min(100%, calc(var(--live-max-h) * var(--live-ratio)));
   max-width: 1280px;
   margin: 0 auto;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: var(--live-ratio);
   background: #000;
   border-radius: 12px;
   overflow: hidden;
   display: grid;
   place-items: center;
+}
+@supports not (height: 100dvh) {
+  .live-stage { --live-max-h: max(240px, calc(100vh - 280px)); }
+}
+@media (min-width: 768px) {
+  .live-stage { --live-max-h: 74vh; }
 }
 .live-stage img,
 .live-stage canvas {
@@ -114,7 +123,7 @@ body { background: #0d0d0f; }
 
 /* ===== 实时画面三栏布局：左 状态+诊断 / 中 画面 / 右 权限+操作 ===== */
 .live-grid { display: grid; grid-template-columns: 280px minmax(0,1fr) 380px; gap: 12px; align-items: start; }
-.live-grid .live-stage { max-width: none; margin: 0; width: 100%; }
+.live-grid .live-stage { max-width: none; margin: 0 auto; }
 .live-side { background: #121216; border: 1px solid #232329; border-radius: 12px; padding: 10px; max-height: 74vh; overflow: auto; }
 .live-panel-title { font-size: 12px; color: #8e8e93; margin: 8px 2px 6px; letter-spacing: .5px; }
 .live-collapse { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 0; background: transparent; border: 0; text-align: left; cursor: pointer; }
@@ -137,7 +146,25 @@ body { background: #0d0d0f; }
 .ops-items { list-style: none; padding: 0; margin: 6px 0 0; font-size: 12px; }
 .ops-items li { padding: 3px 0; border-bottom: 1px solid #1c1c22; color: #c9c9cf; }
 .ops-photo { max-width: 100%; border-radius: 8px; margin-top: 6px; }
-@media (max-width: 1200px) { .live-grid { grid-template-columns: 1fr; } .live-diaglog { height: 22vh; } }
+@media (max-width: 1200px) {
+  .live-grid { grid-template-columns: 1fr; }
+  /* 单列时把播放区提到最前，手机上不用先滚过状态和日志才能看到画面 */
+  .live-grid .live-center { order: -1; }
+  .live-diaglog { height: 22vh; }
+}
+
+/* 手机上的实时画面控制区：按钮和输入控件同比缩小，避免一行只放得下一个大按钮 */
+@media (max-width: 767.98px) {
+  .live-ctrl-row { gap: .35rem !important; margin-top: 8px; }
+  .live-ctrl-row > .btn,
+  .live-ctrl-row .btn-group .btn { font-size: 12px; padding: .28rem .55rem; }
+  .live-ctrl-row > .btn-primary { font-size: 13px; padding: .4rem .75rem; }
+  .live-ctrl-row .form-select-sm { font-size: 12px; }
+  .live-ctrl-row .bb-vol { width: 88px; }
+  .live-stage { border-radius: 10px; }
+  .live-transport-bar { top: 6px; left: 6px; gap: 5px; }
+  .live-transport-detail { max-width: 58vw; }
+}
 
 /* 权限状态行：名称：已授权/未授权（绿色=已授权，红色=未授权） */
 .perm-line { font-size: 12px; padding: 4px 2px; border-bottom: 1px solid #1c1c22; font-weight: 500; }
@@ -165,7 +192,7 @@ body { background: #0d0d0f; }
 
 /* 画面与其下方输入框/操作按钮/说明同宽对齐：都在中列 .live-center 内 */
 .live-center { min-width: 0; display: flex; flex-direction: column; }
-.live-center .live-stage { width: 100%; max-width: none; margin: 0; }
+.live-center .live-stage { max-width: none; margin: 0 auto; }
 .live-center #inputPanel { max-width: none; margin: 8px 0 0; }
 .live-center .live-ctrl-row { max-width: none; margin: 12px auto 0; }
 

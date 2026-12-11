@@ -1,6 +1,7 @@
 package com.bbcast.tv
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.Drawable
@@ -48,6 +49,10 @@ object Ui {
     const val DOT_IDLE = 0xFF636366.toInt()
 
     fun dp(ctx: Context, v: Float) = (v * ctx.resources.displayMetrics.density).roundToInt()
+
+    /** 当前是竖屏。手机竖屏时各页改成纵向排布，不再沿用电视的左右分栏。 */
+    fun isPortrait(ctx: Context): Boolean =
+        ctx.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
     /**
      * 界面按电视的 960×540 dp 设计。屏幕比这小时（例如 5 寸 720p 触屏设备，约 640×360 dp），
@@ -104,9 +109,12 @@ object Ui {
         if (medium) typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
     }
 
-    /** 设计稿 .bt 按钮，获得焦点时放大 */
+    /** 设计稿 .bt 按钮，获得焦点时放大；手机竖屏按比例缩小，避免电视尺寸按钮占满屏幕 */
     fun button(ctx: Context, label: String, onClick: () -> Unit) = TextView(ctx, null, 0, R.style.Btn).apply {
+        val factor = if (isPortrait(ctx)) 0.82f else 1f
         text = label
+        textSize = 13f * factor
+        setPadding(dp(ctx, 19f * factor), dp(ctx, 8f * factor), dp(ctx, 19f * factor), dp(ctx, 8f * factor))
         setOnClickListener { onClick() }
         scaleOnFocus(this)
     }

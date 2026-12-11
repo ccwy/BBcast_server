@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 设置页。左侧导航：遥控方式、IP 控制（仅索尼）、已授权设备、自检与诊断、重新引导、关于 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/bg_screen"
@@ -20,6 +21,7 @@
         android:textStyle="bold" />
 
     <LinearLayout
+        android:id="@+id/body"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_marginTop="15dp"
@@ -27,13 +29,23 @@
         android:baselineAligned="false"
         android:orientation="horizontal">
 
-        <LinearLayout
-            android:id="@+id/nav"
+        <!-- 横屏时是左侧竖向导航；手机竖屏由 SettingsActivity 改成顶部横向滚动导航 -->
+        <HorizontalScrollView
+            android:id="@+id/navScroll"
             android:layout_width="250dp"
-            android:layout_height="wrap_content"
-            android:orientation="vertical" />
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/nav"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </HorizontalScrollView>
 
         <ScrollView
+            android:id="@+id/paneScroll"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_marginStart="13dp"

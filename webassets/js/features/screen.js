@@ -13,6 +13,16 @@ export function initScreen(c) {
   paint = ctx.canvas.getContext('2d');
 }
 
+/** 让舞台宽高比跟随设备实际画面：竖屏设备 9:16，横屏设备 16:9，CSS 再按可用高度等比缩放。 */
+function applyStageAspect(w, h) {
+  if (!ctx || !ctx.stage || !w || !h) return;
+  const ratio = w / h;
+  if (!isFinite(ratio) || ratio <= 0) return;
+  if (Math.abs((ctx.stage.__bbRatio || 0) - ratio) < 0.005) return;
+  ctx.stage.__bbRatio = ratio;
+  ctx.stage.style.setProperty('--live-ratio', String(ratio));
+}
+
 export function resetScreen() {
   vConfigured = false; vDecoded = 0; vErrors = 0; vCodec = null; vNeedKey = true;
   try { vdec && vdec.reset(); } catch (_) {}
@@ -27,6 +37,7 @@ function initDecoder() {
           ctx.canvas.width = frame.displayWidth;
           ctx.canvas.height = frame.displayHeight;
         }
+        applyStageAspect(frame.displayWidth, frame.displayHeight);
         paint.drawImage(frame, 0, 0);
         vDecoded++;
         ctx.state.liveShown++;
@@ -132,6 +143,12 @@ function showJpegBytes(bytes) {
         if (li) li.textContent = '画面解码失败：收到的 JPEG 无效';
       });
     }
+    if (!ctx.img.__bbLoadHooked) {
+      ctx.img.__bbLoadHooked = true;
+      ctx.img.addEventListener('load', function () {
+        applyStageAspect(this.naturalWidth, this.naturalHeight);
+      });
+    }
     ctx.img.src = url;
     ctx.img.hidden = false;
     ctx.canvas.hidden = true;
@@ -142,6 +159,7 @@ function showJpegBytes(bytes) {
       if (ctx.canvas.width !== im.naturalWidth || ctx.canvas.height !== im.naturalHeight) {
         ctx.canvas.width = im.naturalWidth; ctx.canvas.height = im.naturalHeight;
       }
+      applyStageAspect(im.naturalWidth, im.naturalHeight);
       paint.drawImage(im, 0, 0);
       ctx.canvas.hidden = false;
       ctx.placeholder.hidden = true;

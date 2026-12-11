@@ -58,6 +58,27 @@ class SettingsActivity : Activity() {
         devicesPane = findViewById(R.id.devicesPane)
         devices.setBackgroundResource(R.drawable.bg_group)
 
+        // 手机竖屏：导航从左侧竖排改成顶部横向滚动，正文占满下方。
+        // 电视/手机横屏仍保持左侧导航 + 右侧内容，原布局不变。
+        if (Ui.isPortrait(this)) {
+            val body = findViewById<LinearLayout>(R.id.body)
+            val navScroll = findViewById<android.widget.HorizontalScrollView>(R.id.navScroll)
+            val paneScroll = findViewById<android.widget.ScrollView>(R.id.paneScroll)
+            val root = findViewById<LinearLayout>(R.id.root)
+            body.orientation = LinearLayout.VERTICAL
+            nav.orientation = LinearLayout.HORIZONTAL
+            nav.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            navScroll.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            paneScroll.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                marginStart = 0
+                topMargin = Ui.dp(this@SettingsActivity, 12f)
+            }
+            root.setPadding(Ui.dp(this, 20f), Ui.dp(this, 18f), Ui.dp(this, 20f), Ui.dp(this, 18f))
+        }
+
         val regenerate = findViewById<View>(R.id.regenerate)
         regenerate.setBackgroundResource(R.drawable.bg_group)
         regenerate.setOnClickListener { confirmRegenerate() }
@@ -172,12 +193,23 @@ class SettingsActivity : Activity() {
             background = Ui.square(context, colors, 7f)
             setPadding(Ui.dp(context, 5f), Ui.dp(context, 5f), Ui.dp(context, 5f), Ui.dp(context, 5f))
         }, LinearLayout.LayoutParams(Ui.dp(this, 25f), Ui.dp(this, 25f)))
+        val horizontal = nav.orientation == LinearLayout.HORIZONTAL
         row.addView(Ui.text(this, title, 13f, 0xFFF5F5F7.toInt(), medium = true),
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = Ui.dp(this@SettingsActivity, 11f) })
+            LinearLayout.LayoutParams(
+                if (horizontal) LinearLayout.LayoutParams.WRAP_CONTENT else 0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                if (horizontal) 0f else 1f).apply {
+                marginStart = Ui.dp(this@SettingsActivity, 11f)
+            })
         row.addView(Ui.text(this, value, 10.5f, 0xFF8E8E93.toInt()))
         Ui.scaleOnFocus(row)
-        nav.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            if (nav.childCount > 0) topMargin = Ui.dp(this@SettingsActivity, 3f)
+        nav.addView(row, LinearLayout.LayoutParams(
+            if (horizontal) LinearLayout.LayoutParams.WRAP_CONTENT else LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            if (nav.childCount > 0) {
+                if (horizontal) marginStart = Ui.dp(this@SettingsActivity, 8f)
+                else topMargin = Ui.dp(this@SettingsActivity, 3f)
+            }
         })
     }
 

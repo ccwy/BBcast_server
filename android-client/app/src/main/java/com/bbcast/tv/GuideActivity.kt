@@ -37,10 +37,14 @@ class GuideActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 手机竖屏收窄左右边距，正文不再固定 620dp（会被屏幕裁掉），改为占满可用宽度。
+        val portrait = Ui.isPortrait(this)
+        val padX = Ui.dp(this, if (portrait) 24f else 48f)
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(Ui.dp(context, 48f), Ui.dp(context, 27f), Ui.dp(context, 48f), Ui.dp(context, 27f))
+            setPadding(padX, Ui.dp(context, if (portrait) 20f else 27f), padX,
+                Ui.dp(context, if (portrait) 20f else 27f))
         }
         bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         repeat(Setup.count) {
@@ -54,7 +58,8 @@ class GuideActivity : Activity() {
         subtitle = Ui.text(this, "", 11f, 0xFF8E8E93.toInt())
         column.addView(subtitle, Ui.wrap(this, top = 4f))
         content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        column.addView(content, LinearLayout.LayoutParams(Ui.dp(this, 620f), 0, 1f))
+        column.addView(content, LinearLayout.LayoutParams(
+            if (portrait) LinearLayout.LayoutParams.MATCH_PARENT else Ui.dp(this, 620f), 0, 1f))
         prev = Ui.button(this, getString(R.string.btn_prev)) { show(index - 1) }
         next = Ui.button(this, "") { if (index == Setup.count - 1) done() else show(index + 1) }
         column.addView(LinearLayout(this).apply {
@@ -69,7 +74,12 @@ class GuideActivity : Activity() {
             setBackgroundResource(R.drawable.bg_screen)
             addView(column, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         })
-        show(0)
+        show(savedInstanceState?.getInt(KEY_STEP, 0) ?: 0)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt(KEY_STEP, index)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
@@ -155,6 +165,8 @@ class GuideActivity : Activity() {
     }
 
     companion object {
+        private const val KEY_STEP = "guide_step"
+
         /** 还没走过引导：主界面启动时打开它 */
         fun needed(ctx: Context) = !prefs(ctx).getBoolean("guided", false)
 

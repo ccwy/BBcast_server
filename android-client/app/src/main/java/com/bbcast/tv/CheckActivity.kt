@@ -36,6 +36,11 @@ class CheckActivity : Activity() {
         summary = findViewById(R.id.summary)
         features = findViewById(R.id.features)
         cards = findViewById(R.id.cards)
+        // 手机竖屏把“功能块”和“详情卡片”两排横排改成纵向堆叠；
+        // 电视横屏仍保持一排四项 / 三张卡片，布局不变。
+        val stack = Ui.isPortrait(this)
+        features.orientation = if (stack) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        cards.orientation = if (stack) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         findViewById<TextView>(R.id.device).text = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}"
         findViewById<TextView>(R.id.version).text = packageManager.getPackageInfo(packageName, 0).versionName
 
@@ -144,8 +149,15 @@ class CheckActivity : Activity() {
             Ui.scaleOnFocus(tile)
             tile.setOnClickListener { openSettings(fix) }
         }
-        features.addView(tile, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
-            if (features.childCount > 0) marginStart = Ui.dp(this@CheckActivity, 13f)
+        val vertical = features.orientation == LinearLayout.VERTICAL
+        features.addView(tile, LinearLayout.LayoutParams(
+            if (vertical) LinearLayout.LayoutParams.MATCH_PARENT else 0,
+            if (vertical) LinearLayout.LayoutParams.WRAP_CONTENT else LinearLayout.LayoutParams.MATCH_PARENT,
+            if (vertical) 0f else 1f).apply {
+            if (features.childCount > 0) {
+                if (vertical) topMargin = Ui.dp(this@CheckActivity, 10f)
+                else marginStart = Ui.dp(this@CheckActivity, 13f)
+            }
         })
     }
 
@@ -182,9 +194,16 @@ class CheckActivity : Activity() {
             })
             for (item in g.items) card.addView(row(g.title, item))
         }
-        // 三张卡片等高（高度取最高的一张）
-        cards.addView(card, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
-            if (cards.childCount > 0) marginStart = Ui.dp(this@CheckActivity, 13f)
+        // 横屏三张卡片等高（高度取最高的一张）；竖屏改为上下排列，宽度占满
+        val vertical = cards.orientation == LinearLayout.VERTICAL
+        cards.addView(card, LinearLayout.LayoutParams(
+            if (vertical) LinearLayout.LayoutParams.MATCH_PARENT else 0,
+            if (vertical) LinearLayout.LayoutParams.WRAP_CONTENT else LinearLayout.LayoutParams.MATCH_PARENT,
+            if (vertical) 0f else 1f).apply {
+            if (cards.childCount > 0) {
+                if (vertical) topMargin = Ui.dp(this@CheckActivity, 10f)
+                else marginStart = Ui.dp(this@CheckActivity, 13f)
+            }
         })
     }
 
