@@ -46,6 +46,12 @@ var mediaContentTypes = map[string]string{
 	"mkv":  "video/x-matroska",
 	"3gp":  "video/3gpp",
 	"mov":  "video/quicktime",
+	"wav":  "audio/wav",
+	"mp3":  "audio/mpeg",
+	"m4a":  "audio/mp4",
+	"aac":  "audio/aac",
+	"ogg":  "audio/ogg",
+	"opus": "audio/opus",
 }
 
 // handleMediaList 返回服务端媒体库（相机照片/录像、相册抓取的媒体）。
@@ -166,7 +172,7 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 	}
 	source := q.Get("source")
 	switch source {
-	case "gallery", "files":
+	case "gallery", "files", "recording-device":
 	default:
 		source = "camera"
 	}
@@ -298,7 +304,7 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	}
 	source := q.Get("source")
 	switch source {
-	case "gallery", "files":
+	case "gallery", "files", "recording-device":
 	default:
 		source = "camera"
 	}

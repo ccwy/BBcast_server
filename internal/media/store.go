@@ -14,12 +14,12 @@ import (
 	"time"
 )
 
-// Item 是一份服务端媒体文件（相机拍照/录像，或从设备相册按需抓取的媒体）。
+// Item 是一份服务端媒体文件（相机拍照/录像、相册抓取，或通话/麦克风录音）。
 type Item struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
-	Kind      string    `json:"kind"`   // photo | video | file
-	Source    string    `json:"source"` // camera | gallery
+	Kind      string    `json:"kind"`   // photo | video | file | audio
+	Source    string    `json:"source"` // camera | gallery | recording-device | recording-server | recording-browser
 	Ext       string    `json:"ext"`
 	Size      int64     `json:"size"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -85,7 +85,7 @@ func (s *Store) importLegacyIndex() {
 // Save 把数据写入媒体目录并登记索引。kind 允许 photo/video/file，ext 仅保留字母数字。
 func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64) (Item, error) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
-	if kind != "photo" && kind != "video" && kind != "file" {
+	if kind != "photo" && kind != "video" && kind != "file" && kind != "audio" {
 		return Item{}, errors.New("kind 无效")
 	}
 	ext = strings.ToLower(strings.Trim(strings.TrimSpace(ext), "."))
@@ -95,6 +95,8 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 			ext = "jpg"
 		case "video":
 			ext = "mp4"
+		case "audio":
+			ext = "wav"
 		default:
 			ext = "bin"
 		}
@@ -184,6 +186,44 @@ func (s *Store) Get(id string) (Item, string, bool) {
 	}
 	it.CreatedAt = time.UnixMilli(ms)
 	return it, filepath.Join(s.dir, it.ID+"."+it.Ext), true
+}
+
+// ListKind 按类型返回媒体列表，供录音页等专用列表使用。
+func (s *Store) ListKind(kind string) []Item {
+	q := `SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,size,created_at FROM media WHERE kind=? ORDER BY created_at DESC`
+	rows, err := s.db.Query(q, kind)
+	if err != nil {
+		log.Printf("[媒体] 读取 %s 列表失败: %v", kind, err)
+		return []Item{}
+	}
+	defer rows.Close()
+	out := make([]Item, 0, 16)
+	for rows.Next() {
+		var it Item
+		var ms int64
+		if err := rows.Scan(&it.ID, &it.Name, &it.Kind, &it.Source, &it.Ext, &it.Size, &ms); err != nil {
+			log.Printf("[媒体] 解析 %s 列表失败: %v", kind, err)
+			continue
+		}
+		it.CreatedAt = time.UnixMilli(ms)
+		out = append(out, it)
+	}
+	return out
+}
+
+// Rename 只改显示名，不改磁盘文件名（磁盘名始终用 id，避免路径穿越）。
+func (s *Store) Rename(id, name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || len([]rune(name)) > 200 {
+		return false
+	}
+	res, err := s.db.Exec(`UPDATE media SET name=? WHERE id=?`, name, id)
+	if err != nil {
+		log.Printf("[媒体] 重命名失败 id=%s: %v", id, err)
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n > 0
 }
 
 // Delete 删除索引与磁盘文件；返回是否确实删掉了记录。

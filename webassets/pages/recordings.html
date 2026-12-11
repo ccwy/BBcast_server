@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<!-- @include partials/nav.html -->
+
+<div class="container-fluid py-3">
+  <section id="tab-recordings">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+      <button id="recTalk" class="btn btn-sm btn-danger" data-i18n="rec_talk">实时对话</button>
+      <button id="recDevice" class="btn btn-sm btn-primary" data-i18n="rec_device">录音（设备端存储）</button>
+      <button id="recServer" class="btn btn-sm btn-warning" data-i18n="rec_server">录音（服务端存储）</button>
+      <button id="recMic" class="btn btn-sm btn-outline-light" data-i18n="rec_mic">麦克风录音</button>
+      <button id="recRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+      <span id="recStatus" class="small text-secondary" data-i18n="rec_idle">空闲</span>
+    </div>
+    <p class="text-secondary small mb-3" data-i18n="rec_note">实时对话使用浏览器麦克风与设备双向通话；设备端录音在设备本地录完后上传，服务端录音由服务端持续保存设备麦克风音频。</p>
+    <div id="recMsg" class="alert alert-secondary py-2 d-none" role="alert"></div>
+
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle">
+        <thead><tr>
+          <th data-i18n="rec_name">名称</th>
+          <th style="width:100px" data-i18n="rec_storage">存储位置</th>
+          <th style="width:100px" data-i18n="rec_origin">录制来源</th>
+          <th style="width:90px" data-i18n="rec_duration">时长</th>
+          <th style="width:100px" data-i18n="rec_size">大小</th>
+          <th style="width:160px" data-i18n="rec_time">时间</th>
+          <th style="width:220px" class="text-end" data-i18n="rec_actions">操作</th>
+        </tr></thead>
+        <tbody id="recTbody"></tbody>
+      </table>
+    </div>
+    <div id="recEmpty" class="text-secondary small d-none" data-i18n="rec_empty">还没有录音文件。</div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/recordings.js"></script>
+</body>
+</html>

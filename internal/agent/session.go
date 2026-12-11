@@ -18,11 +18,19 @@ import (
 	"bbcast/server/internal/store"
 )
 
+// AudioSink 接收设备实时上报的 PCM16 音频；用于服务端录音等服务端侧消费音频的场景。
+// 它不能阻塞设备 WebSocket 读循环太久，实现方应快速返回。
+type AudioSink interface {
+	WriteAudio(deviceID, tenantID string, pcm []byte, sampleRate int)
+}
+
 type Server struct {
 	St *store.Store
 	H  *hub.Hub
 	// Sign 用服务端私钥对客户端随机数签名，向设备证明服务端身份（应用层证书校验/方案B）。
 	Sign func([]byte) ([]byte, error)
+	// AudioSink 可选：设备音频除转发给浏览器外，再交给服务端录音器落盘。
+	AudioSink AudioSink
 }
 
 var upgrader = websocket.Upgrader{
@@ -216,8 +224,20 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				s.H.FanoutSignaling(d.TenantID, d.ID, b)
 			}
 		case "audio":
-			// 设备音频帧（PCM16 base64），转发给浏览器 WebAudio 播放
+			// 设备音频帧（PCM16 base64），转发给浏览器 WebAudio 播放；
+			// 服务端录音开启时同时落盘，不影响原有实时播放链路。
 			msg := []byte(`{"type":"audio","data":` + string(m.Data) + `}`)
+			if s.AudioSink != nil {
+				var a struct {
+					PCM string `json:"pcm"`
+					SR  int    `json:"sr"`
+				}
+				if json.Unmarshal(m.Data, &a) == nil && a.PCM != "" {
+					if pcm, err := base64.StdEncoding.DecodeString(a.PCM); err == nil {
+						s.AudioSink.WriteAudio(d.ID, d.TenantID, pcm, a.SR)
+					}
+				}
+			}
 			s.H.FanoutFrame(d.TenantID, d.ID, msg)
 		case "camera_frame":
 			// 相机预览帧（JPEG base64），转发给打开相机页的浏览器

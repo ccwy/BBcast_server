@@ -26,6 +26,7 @@ import (
 	"bbcast/server/internal/logx"
 	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
+	"bbcast/server/internal/recording"
 	"bbcast/server/internal/store"
 	"bbcast/server/internal/turnserver"
 	"bbcast/server/internal/webui"
@@ -151,8 +152,15 @@ func main() {
 		}
 	}
 
+	rec, err := recording.New(recording.DefaultDir(cfg.DataDir), mediaStore)
+	if err != nil {
+		log.Fatalf("录音存储初始化失败: %v", err)
+	}
+	agentSrv.AudioSink = rec
+	log.Printf("[录音] 服务端录音临时目录=%s，成品保存到媒体库", recording.DefaultDir(cfg.DataDir))
+
 	srv := &httpserver.Server{
-		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Media: mediaStore, Web: web, Agent: agentSrv, Turn: turnSrv,
+		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Media: mediaStore, Rec: rec, Web: web, Agent: agentSrv, Turn: turnSrv,
 	}
 
 	// 同一端口「HTTP + HTTPS 自适应」：反代用 http 回源、或直接 https 访问、或明文 http 访问，都能正常服务，

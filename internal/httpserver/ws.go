@@ -75,6 +75,14 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		case "location":
 			op, _ := m["op"].(string)
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_" + op, "args": map[string]any{}})
+		case "talk":
+			// 实时对话：浏览器麦克风 PCM16 base64 → 设备扬声器。
+			pcm, _ := m["pcm"].(string)
+			if pcm != "" {
+				s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_play", "args": map[string]any{"pcm": pcm, "sr": 44100}})
+			}
+		case "talk_stop":
+			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_play_stop", "args": map[string]any{}})
 		case "rtc_offer", "rtc_restart", "rtc_ice", "rtc_cancel":
 			// WebRTC 信令只做鉴权后的转发，服务端不解析 SDP。
 			// 浏览器消息是 rtc_offer/rtc_answer 这种带前缀的类型；设备端 RtcSession

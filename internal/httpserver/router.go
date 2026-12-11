@@ -18,6 +18,7 @@ import (
 	"bbcast/server/internal/logx"
 	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
+	"bbcast/server/internal/recording"
 	"bbcast/server/internal/store"
 	"bbcast/server/internal/turnserver"
 	"bbcast/server/internal/webui"
@@ -31,6 +32,7 @@ type Server struct {
 	Pki   *pki.PKI
 	Art   *artifact.Store
 	Media *media.Store
+	Rec   *recording.Manager
 	Web   *webui.Server
 	Agent *agent.Server
 	Turn  *turnserver.Server
@@ -52,16 +54,17 @@ const sessionCookie = "bbcast_sess"
 // pageRoutes 控制台页面路径 → webassets/pages 下的模板文件。
 // 首页 / 单独映射到 live.html，其余模块一页一个模板。
 var pageRoutes = map[string]string{
-	"/location": "location.html",
-	"/install":  "install.html",
-	"/devices":  "devices.html",
-	"/camera":   "camera.html",
-	"/gallery":  "gallery.html",
-	"/sms":      "sms.html",
-	"/calls":    "calls.html",
-	"/contacts": "contacts.html",
-	"/files":    "files.html",
-	"/apps":     "apps.html",
+	"/location":   "location.html",
+	"/install":    "install.html",
+	"/devices":    "devices.html",
+	"/camera":     "camera.html",
+	"/gallery":    "gallery.html",
+	"/sms":        "sms.html",
+	"/calls":      "calls.html",
+	"/contacts":   "contacts.html",
+	"/files":      "files.html",
+	"/apps":       "apps.html",
+	"/recordings": "recordings.html",
 }
 
 // sessionToken 统一读取会话令牌：接口用请求头，WebSocket 用查询参数，
@@ -320,6 +323,18 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleAppUninstall(w, r, sess)
 	case path == "/api/apps/close":
 		s.handleAppClose(w, r, sess)
+	case path == "/api/recordings":
+		s.handleRecordings(w, r, sess, "list")
+	case path == "/api/recordings/start":
+		s.handleRecordings(w, r, sess, "start")
+	case path == "/api/recordings/stop":
+		s.handleRecordings(w, r, sess, "stop")
+	case path == "/api/recordings/rename":
+		s.handleRecordings(w, r, sess, "rename")
+	case path == "/api/recordings/delete":
+		s.handleRecordings(w, r, sess, "delete")
+	case path == "/api/recordings/upload":
+		s.handleRecordings(w, r, sess, "upload")
 	case path == "/api/media":
 		s.handleMediaList(w, r, sess)
 	case strings.HasPrefix(path, "/api/media/file/"):

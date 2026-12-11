@@ -17,7 +17,7 @@ object CommandRouter {
 
     suspend fun handle(ctx: Context, client: AgentClient, op: String, args: JSONObject): Pair<Boolean, JSONObject> {
         // touch/音量/缩略图调用非常频繁，不逐条记录，避免把关键日志挤出缓冲区
-        val quiet = op == "touch" || op == "volume_set" || op == "gallery_thumb"
+        val quiet = op == "touch" || op == "volume_set" || op == "gallery_thumb" || op == "audio_play"
         if (!quiet) Diag.log("[指令] $op" + cmdDetail(op, args))
         val started = System.currentTimeMillis()
         val result: Pair<Boolean, JSONObject> = try {
@@ -227,13 +227,45 @@ object CommandRouter {
                 }
                 "audio_start" -> {
                     val src = args.optString("source", "mic")
-                    val status = AudioCapture.start(ctx, client, src)
+                    val forceWs = args.optBoolean("forceWs", false)
+                    val status = AudioCapture.start(ctx, client, src, forceWs)
                     Diag.log("[音频] 开启（来源：$src）-> $status")
                     true to JSONObject().put("started", status == "ok").put("source", src).put("reason", status)
                 }
                 "audio_stop" -> {
                     AudioCapture.stop()
                     Diag.log("[音频] 已关闭")
+                    true to JSONObject()
+                }
+                "rec_start" -> {
+                    val name = args.optString("name", "")
+                    val status = DeviceRecorder.start(ctx, name)
+                    Diag.log("[录音] 设备端开始 -> $status")
+                    true to JSONObject().put("started", status == "ok").put("reason", status).put("name", name)
+                }
+                "rec_stop" -> {
+                    val res = withContext(Dispatchers.IO) { DeviceRecorder.stopAndUpload(client) }
+                    val ok = res.optBoolean("ok", false)
+                    Diag.log("[录音] 设备端停止上传 -> " + (if (ok) "ok" else res.optString("reason")))
+                    ok to res
+                }
+                "audio_play" -> {
+                    val b64 = args.optString("pcm", "")
+                    if (b64.isEmpty()) {
+                        false to JSONObject().put("reason", "empty_pcm")
+                    } else {
+                        try {
+                            val pcm = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP)
+                            AudioPlayer.write(pcm)
+                            true to JSONObject()
+                        } catch (e: Exception) {
+                            false to JSONObject().put("reason", e.message ?: "audio_play_failed")
+                        }
+                    }
+                }
+                "audio_play_stop" -> {
+                    AudioPlayer.stop()
+                    Diag.log("[通话] 已停止设备扬声器播放")
                     true to JSONObject()
                 }
                 "volume_set" -> {

@@ -63,7 +63,7 @@ func TestStoreRejectsTooLargeAndBadKind(t *testing.T) {
 	if _, err := s.Save("x", "photo", "camera", "jpg", bytes.NewReader(make([]byte, 32)), 8); err != ErrTooLarge {
 		t.Fatalf("want ErrTooLarge, got %v", err)
 	}
-	if _, err := s.Save("x", "audio", "camera", "mp3", strings.NewReader("x"), 8); err == nil {
+	if _, err := s.Save("x", "script", "camera", "mp3", strings.NewReader("x"), 8); err == nil {
 		t.Fatal("bad kind should fail")
 	}
 	if _, err := s.Save("x", "photo", "camera", "../x", strings.NewReader("x"), 8); err == nil {

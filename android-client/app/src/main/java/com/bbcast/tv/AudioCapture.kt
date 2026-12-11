@@ -36,12 +36,15 @@ object AudioCapture {
     @Volatile var lastRms: Double = 0.0; private set
     @Volatile var frames: Long = 0; private set
     @Volatile var isRunning: Boolean = false; private set
+    // 服务端录音必须让音频回到服务端 WS（才能写入 WAV）；此时不再走 RTC DataChannel。
+    @Volatile private var forceWs: Boolean = false
 
     /** 返回 "ok" 或失败原因：sdk_too_low / no_projection / record_init_failed / record_not_initialized / record_start_failed */
     @SuppressLint("MissingPermission")
     @Synchronized
-    fun start(ctx: Context, client: AgentClient, src: String): String {
+    fun start(ctx: Context, client: AgentClient, src: String, forceWs: Boolean = false): String {
         stop()
+        this.forceWs = forceWs
         source = src
         val mp: MediaProjection? = if (src == "internal") {
             if (Build.VERSION.SDK_INT < 29) return "sdk_too_low"
@@ -124,7 +127,7 @@ object AudioCapture {
                 if (n > 0) {
                     // RTC 已就绪时音频走 DataChannel（UDP/TURN），不再重复 base64 编码；
                     // 未就绪/打洞失败时继续走原来的 WS 中继。
-                    val viaRtc = try { RtcSession.sendAudio(chunk, n, SR) } catch (_: Exception) { false }
+                    val viaRtc = if (forceWs) false else try { RtcSession.sendAudio(chunk, n, SR) } catch (_: Exception) { false }
                     if (!viaRtc) {
                         val b64 = Base64.encodeToString(chunk, 0, n, Base64.NO_WRAP)
                         try { client.sendAudio(b64, SR) } catch (_: Exception) {}

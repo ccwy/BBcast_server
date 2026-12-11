@@ -1,0 +1,97 @@
+package com.bbcast.tv
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import kotlin.concurrent.thread
+
+/**
+ * 实时对话：把浏览器麦克风 PCM16 通过 AudioTrack 播放到设备扬声器。
+ * 连续 2 秒没有新数据就自动释放，避免网页异常断开后一直占着音频输出。
+ */
+object AudioPlayer {
+    private const val SR = 44100
+    private var track: AudioTrack? = null
+    private var lastWrite = 0L
+    private var watchdog: Thread? = null
+
+    @Synchronized
+    fun write(pcm: ByteArray) {
+        if (pcm.isEmpty()) return
+        val t = ensure()
+        if (t == null) return
+        lastWrite = System.currentTimeMillis()
+        try { t.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING) } catch (e: Exception) {
+            Diag.log("[通话] 播放失败：${e.message}")
+            closeLocked()
+        }
+    }
+
+    @Synchronized
+    fun stop() {
+        closeLocked()
+    }
+
+    private fun ensure(): AudioTrack? {
+        val old = track
+        if (old != null && old.playState == AudioTrack.PLAYSTATE_PLAYING) return old
+        closeLocked()
+        val min = AudioTrack.getMinBufferSize(SR, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val buf = if (min > 0) min * 4 else 16384
+        val t = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(SR)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(buf)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (e: Exception) {
+            Diag.log("[通话] AudioTrack 初始化失败：${e.message}")
+            return null
+        }
+        try { t.play() } catch (e: Exception) {
+            try { t.release() } catch (_: Exception) {}
+            Diag.log("[通话] AudioTrack 启动失败：${e.message}")
+            return null
+        }
+        track = t
+        lastWrite = System.currentTimeMillis()
+        if (watchdog == null) {
+            watchdog = thread(name = "bbcast-audio-out-watchdog") {
+                while (true) {
+                    Thread.sleep(500)
+                    var idle: Long
+                    synchronized(this@AudioPlayer) {
+                        if (track == null) { watchdog = null; return@thread }
+                        idle = System.currentTimeMillis() - lastWrite
+                        if (idle > 2000) {
+                            Diag.log("[通话] 2 秒无音频，自动释放设备扬声器")
+                            closeLocked()
+                            watchdog = null
+                            return@thread
+                        }
+                    }
+                }
+            }
+        }
+        return t
+    }
+
+    private fun closeLocked() {
+        val t = track
+        track = null
+        try { if (t != null && t.playState == AudioTrack.PLAYSTATE_PLAYING) t.stop() } catch (_: Exception) {}
+        try { t?.release() } catch (_: Exception) {}
+    }
+}
