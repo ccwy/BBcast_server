@@ -70,6 +70,28 @@ export function setupAudio(c) {
   onLangChange(setAudioUI);
 }
 
+function playPcm(pcm, sr) {
+  const c = ensureAudio();
+  if (!c) return;
+  const buf = c.createBuffer(1, pcm.length, sr || 44100);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = c.createBufferSource();
+  src.buffer = buf;
+  src.connect(c.destination);
+  const now = c.currentTime;
+  if (audioNext < now + 0.05 || audioNext > now + 0.35) audioNext = now + 0.05;
+  try { src.start(audioNext); } catch (_) {}
+  audioNext += buf.duration;
+}
+
+/** RTC audio DataChannel：8 字节头（sr/seq）+ PCM16LE，不经过 base64。 */
+export function onAudioRtc(bytes, sampleRate) {
+  if (!audioOn || !bytes || bytes.byteLength < 2) return;
+  const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+  playPcm(pcm, sampleRate);
+}
+
 export function onAudioFrame(data) {
   if (!audioOn || !data || !data.pcm) return;
   const c = ensureAudio();
@@ -81,15 +103,5 @@ export function onAudioFrame(data) {
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   } catch (_) { return; }
   const pcm = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
-  const sr = data.sr || 44100;
-  const b = c.createBuffer(1, pcm.length, sr);
-  const ch = b.getChannelData(0);
-  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
-  const src = c.createBufferSource();
-  src.buffer = b;
-  src.connect(c.destination);
-  const now = c.currentTime;
-  if (audioNext < now + 0.05 || audioNext > now + 0.35) audioNext = now + 0.05; // 低延迟：50ms 缓冲，积压>350ms 时重同步
-  try { src.start(audioNext); } catch (_) {}
-  audioNext += b.duration;
+  playPcm(pcm, data.sr || 44100);
 }

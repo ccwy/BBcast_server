@@ -19,6 +19,7 @@ import (
 	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/store"
+	"bbcast/server/internal/turnserver"
 	"bbcast/server/internal/webui"
 )
 
@@ -32,6 +33,7 @@ type Server struct {
 	Media *media.Store
 	Web   *webui.Server
 	Agent *agent.Server
+	Turn  *turnserver.Server
 
 	upgrader websocket.Upgrader
 }
@@ -236,6 +238,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleAudioControl(w, r, sess, "start")
 	case path == "/api/audio/stop":
 		s.handleAudioControl(w, r, sess, "stop")
+	case path == "/api/rtc/config":
+		s.handleRTCConfig(w, r, sess)
 	case path == "/api/server-info":
 		s.handleServerInfo(w, r, sess)
 	case path == "/api/settings":

@@ -12,8 +12,10 @@ import java.util.concurrent.Executors
  * 信令走现有的 TLS WebSocket 中继（Go 服务端只做鉴权后的消息转发，不解析 SDP），
  * 媒体走 WebRTC DataChannel（DTLS/SCTP over UDP），失败时回退现有 WS 中继。
  *
- * 不引入 Tailscale；跨网只使用公共 STUN 做 NAT 打洞。打洞失败或对端在对称 NAT 后时，
- * 由 [com.bbcast.tv.ScreenStreamer] 自动回退 WS，不会出现“完全没画面”。
+ * 不引入 Tailscale。ICE 配置由服务端 /api/rtc/config 下发：STUN 负责直连打洞，
+ * TURN 负责对称 NAT/运营商网络下的中继兜底。浏览器把同一份配置放进 offer，
+ * 设备从 offer 读取，因此两端不会各自维护一套硬编码服务器。
+ * 全部失败时由 [com.bbcast.tv.ScreenStreamer] 回退 WS，不会出现“完全没画面”。
  */
 class RtcTransport(private val context: Context) {
     private val teardown = Executors.newSingleThreadExecutor { task ->
@@ -29,21 +31,27 @@ class RtcTransport(private val context: Context) {
     }
 
     fun newLink(
+        iceServers: List<IceServer>,
         signal: (JSONObject) -> Unit,
         authenticate: (String) -> Boolean,
         onControl: (String) -> Unit,
         onReadyChanged: (Boolean) -> Unit,
-    ): RtcLink = RtcLink(factory, STUN_SERVERS, signal, authenticate, onControl, onReadyChanged, teardown)
+    ): RtcLink = RtcLink(factory, iceServers.ifEmpty { DEFAULT_ICE_SERVERS }, signal, authenticate, onControl, onReadyChanged, teardown)
+
+    /** 一个 ICE 服务器；TURN 才需要 username/credential。 */
+    data class IceServer(
+        val urls: List<String>,
+        val username: String? = null,
+        val credential: String? = null,
+    )
 
     companion object {
-        /**
-         * 与 DD-Remote 相同的公共 STUN 列表。只做 NAT 打洞，不经过任何第三方中继；
-         * 打不通时继续走 BBcast 自己的 WS 中继。
-         */
-        val STUN_SERVERS = listOf(
+        /** 与 DD-Remote 相同的公共 STUN 列表；服务端不可达时的兜底。 */
+        val STUN_URLS = listOf(
             "stun:stun.chat.bilibili.com:3478",
             "stun:stun.cloudflare.com:3478",
             "stun:stun.l.google.com:19302",
         )
+        val DEFAULT_ICE_SERVERS = listOf(IceServer(STUN_URLS))
     }
 }

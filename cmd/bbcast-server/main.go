@@ -26,6 +26,7 @@ import (
 	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/store"
+	"bbcast/server/internal/turnserver"
 	"bbcast/server/internal/webui"
 )
 
@@ -106,8 +107,26 @@ func main() {
 	web := webui.New(cfg.WebAssets)
 	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign}
 
+	turnSrv, err := turnserver.New(turnserver.Config{
+		Enabled:  cfg.TURNEnabled,
+		Port:     cfg.TURNPort,
+		PublicIP: cfg.TURNPublicIP,
+		Realm:    cfg.TURNRealm,
+		Secret:   cfg.TURNSecret,
+		CredTTL:  cfg.TURNCredTTL,
+		MinPort:  cfg.TURNMinPort,
+		MaxPort:  cfg.TURNMaxPort,
+	})
+	if err != nil {
+		log.Fatalf("TURN 初始化失败: %v", err)
+	}
+	defer turnSrv.Close()
+	if cfg.TURNEnabled && !turnSrv.Enabled() {
+		log.Printf("[TURN] 未配置 TURN_PUBLIC_IP，当前只下发 STUN；跨对称 NAT/运营商网络会退回 WS。设置 TURN_PUBLIC_IP 并放行 UDP/TCP %d 及 relay 端口 %d-%d 可启用中转", cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
+	}
+
 	srv := &httpserver.Server{
-		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Media: mediaStore, Web: web, Agent: agentSrv,
+		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Media: mediaStore, Web: web, Agent: agentSrv, Turn: turnSrv,
 	}
 
 	// 同一端口「HTTP + HTTPS 自适应」：反代用 http 回源、或直接 https 访问、或明文 http 访问，都能正常服务，
@@ -132,6 +151,7 @@ func main() {
 		log.Fatalf("服务异常退出: %v", err)
 	case <-stop:
 		log.Printf("收到退出信号，服务停止")
+		_ = turnSrv.Close()
 	}
 }
 

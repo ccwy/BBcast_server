@@ -20,14 +20,14 @@ import java.util.concurrent.atomic.AtomicInteger
  * 一个浏览器到设备的 WebRTC 连接。浏览器发 offer，并打开三个 DataChannel：
  * - `ctl`：有序可靠，承载鉴权、控制命令、ping/pong；
  * - `video`：无序、maxPacketLifeTime=220ms，承载 H.264 分片；
- * - `audio`：无序、maxPacketLifeTime=80ms，当前保留但不启用（BBcast 音频仍走 WS）。
+ * - `audio`：无序、maxPacketLifeTime=80ms，承载 8 字节头 + PCM16LE；RTC 未就绪时音频回退 WS。
  *
  * 信令由现有 TLS WebSocket 中继转发，因此中继本身是可信的；即便如此，`ctl` 第一条消息仍要求
  * 浏览器再次携带本次会话随机生成的 token（[authenticate]），未鉴权前不执行任何控制命令。
  */
 class RtcLink(
     private val factory: PeerConnectionFactory,
-    iceServers: List<String>,
+    iceServers: List<RtcTransport.IceServer>,
     private val signal: (JSONObject) -> Unit,
     private val authenticate: (String) -> Boolean,
     private val onControl: (String) -> Unit,
@@ -51,11 +51,23 @@ class RtcLink(
 
     private val peer: PeerConnection = factory.createPeerConnection(
         PeerConnection.RTCConfiguration(
-            iceServers.map { PeerConnection.IceServer.builder(it).createIceServer() },
+            iceServers.flatMap { server ->
+                server.urls.map { url ->
+                    val builder = PeerConnection.IceServer.builder(url)
+                    if (!server.username.isNullOrEmpty()) {
+                        builder.setUsername(server.username)
+                        builder.setPassword(server.credential.orEmpty())
+                    }
+                    builder.createIceServer()
+                }
+            },
         ).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            // TCP 候选让 UDP 被封的网络也能经 TURN/TCP 建链；不改变优先走 UDP 的策略。
             tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
         },
         object : PeerConnection.Observer {
             override fun onSignalingChange(state: PeerConnection.SignalingState) {}

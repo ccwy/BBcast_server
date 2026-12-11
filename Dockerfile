@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # BBcast 中心服务端镜像（多阶段、纯静态、非 root）。可用于群晖/群晖 Container Manager。
 #
-# 端口：容器内服务端监听 23676（-tls false 明文回源），由你自己的反向代理（另一端口）转发到 host:23676。
+# 端口：容器内服务端监听 23676（-tls=false 明文回源），由你自己的反向代理（另一端口）转发到 host:23676。
+# TURN：默认监听 3478 UDP/TCP。设置 TURN_PUBLIC_IP 为公网 IP 后才会下发 turn: 地址并启用中转。
 # 数据持久化（挂载 /data 卷即可整体持久化）：
 #   - SQLite 数据库：/data/bbcast.db（+ -wal/-shm）—— 仅存必要基础数据（用户、设备指纹/登录时间、入网码）
 #   - 制品(APK)：/data/artifacts/   - 媒体：/data/media/
@@ -34,6 +35,10 @@ COPY webassets /app/webassets
 USER bbcast
 VOLUME ["/data"]
 EXPOSE 23676
+EXPOSE 3478/udp
+EXPOSE 3478/tcp
+EXPOSE 49160-49200/udp
+EXPOSE 49160-49200/tcp
 ENTRYPOINT ["/app/bbcast-server"]
 # 内部端口固定 23676、明文(-tls false)：由你的反向代理(另一个端口+你的域名证书)转发到 host:23676。
-CMD ["-data","/data","-webassets","/app/webassets","-addr",":23676","-tls","false"]
+CMD ["-data","/data","-webassets","/app/webassets","-addr",":23676","-tls=false"]

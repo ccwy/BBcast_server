@@ -4,6 +4,8 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strconv"
+	"time"
 )
 
 // Config 服务端配置。网页控制台与设备 Agent 复用同一个监听端口（-addr），
@@ -22,6 +24,15 @@ type Config struct {
 	ClientAPKDir string
 	// LogLevel 日志等级：debug 输出全部（含每个请求的访问日志），info 只输出关键事件，warn/error 更少
 	LogLevel string
+	// TURN 内嵌中转：跨网打洞失败时的兜底。公网 IP 未配置时不启动，只下发 STUN。
+	TURNEnabled  bool
+	TURNPort     int
+	TURNPublicIP string
+	TURNRealm    string
+	TURNSecret   string
+	TURNCredTTL  time.Duration
+	TURNMinPort  int
+	TURNMaxPort  int
 }
 
 func Parse() *Config {
@@ -42,6 +53,19 @@ func Parse() *Config {
 		level = "info"
 	}
 	flag.StringVar(&c.LogLevel, "log-level", level, "日志等级：debug（输出全部，含访问日志）/ info / warn / error")
+
+	// TURN：默认启用监听，但只有填了公网 IP 才会真正启动并向浏览器下发 turn: 地址。
+	// 服务器在 NAT/容器后时，必须显式告诉客户端“从公网看我在哪个 IP”，否则 TURN 的 relay 地址不可达。
+	turnPort := envInt("TURN_PORT", 3478)
+	turnTTL := envDuration("TURN_CRED_TTL", time.Hour)
+	flag.BoolVar(&c.TURNEnabled, "turn", envBool("TURN_ENABLED", true), "启用内嵌 TURN 中转（需要 -turn-public-ip）")
+	flag.IntVar(&c.TURNPort, "turn-port", turnPort, "TURN UDP/TCP 监听端口")
+	flag.StringVar(&c.TURNPublicIP, "turn-public-ip", os.Getenv("TURN_PUBLIC_IP"), "TURN 公网 IP（必填才会启用）")
+	flag.StringVar(&c.TURNRealm, "turn-realm", envString("TURN_REALM", "bbcast"), "TURN realm")
+	flag.StringVar(&c.TURNSecret, "turn-secret", os.Getenv("TURN_SECRET"), "TURN REST 共享密钥（空则随机生成，重启后旧凭据失效）")
+	flag.DurationVar(&c.TURNCredTTL, "turn-cred-ttl", turnTTL, "TURN 临时凭据有效期")
+	flag.IntVar(&c.TURNMinPort, "turn-min-port", envInt("TURN_MIN_PORT", 49160), "TURN relay 最小端口")
+	flag.IntVar(&c.TURNMaxPort, "turn-max-port", envInt("TURN_MAX_PORT", 49200), "TURN relay 最大端口")
 	flag.Parse()
 	if c.CertDir == "" {
 		c.CertDir = filepath.Join(c.DataDir, "certs")
@@ -50,4 +74,35 @@ func Parse() *Config {
 		c.ClientAPKDir = filepath.Join(c.DataDir, "client-apk")
 	}
 	return c
+}
+
+func envString(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	if v, err := strconv.Atoi(os.Getenv(key)); err == nil && v > 0 {
+		return v
+	}
+	return def
+}
+
+func envBool(key string, def bool) bool {
+	switch os.Getenv(key) {
+	case "1", "true", "TRUE", "yes", "YES", "on", "ON":
+		return true
+	case "0", "false", "FALSE", "no", "NO", "off", "OFF":
+		return false
+	}
+	return def
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	if v, err := time.ParseDuration(os.Getenv(key)); err == nil && v > 0 {
+		return v
+	}
+	return def
 }

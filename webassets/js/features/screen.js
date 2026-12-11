@@ -90,7 +90,7 @@ export function onConfig(cfg) {
 function noteFrame(source) {
   ctx.state.liveFrames++;
   if (source === 'rtc') {
-    ctx.setTransport('rtc', 'WebRTC 直连 · 已收 ' + ctx.state.liveFrames + ' 帧');
+    ctx.setTransport('rtc', (ctx.state.transportPath || 'WebRTC 直连') + ' · 已收 ' + ctx.state.liveFrames + ' 帧');
   } else {
     ctx.setTransport('ws', 'WS 中继 · 已收 ' + ctx.state.liveFrames + ' 帧');
   }

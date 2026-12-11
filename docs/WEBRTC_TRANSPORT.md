@@ -2,9 +2,10 @@
 
 本文记录 BBcast 如何把 DD-Remote 的 WebRTC 传输接进现有架构。目标不是替换 WS 中继，而是增加一条跨网直连路径：
 
-- 能打洞：浏览器和设备之间走 WebRTC DataChannel（DTLS/SCTP over UDP），视频不再经过服务端；
-- 打不通 / ICE 断开：自动回退现有 WS 中继，页面不黑屏；
-- 不使用 Tailscale，也不引入第三方中继服务；跨网只依赖公共 STUN。
+- 能打洞：浏览器和设备之间走 WebRTC DataChannel（DTLS/SCTP over UDP），P2P 成功时视频/音频不经过服务端；
+- 打不通：自动使用服务端内置 TURN（UDP 优先，TCP 兜底）中继，保证对称 NAT、运营商级 NAT 也能连；
+- ICE 断开：先做 ICE restart，仍失败则按 1s/2s/3s 退避重建连接，最后才回退 WS；
+- 不使用 Tailscale，也不依赖第三方 TURN 服务；TURN 由 BBcast 服务端自己提供。
 
 ## 1. 接入点分析
 
@@ -27,7 +28,8 @@ DD-Remote 的链路：
 
 ```
 浏览器 --TLS WSS(信令 rtc_*)--> Go 服务端 --WSS(rtc)--> Android
-浏览器 <======== WebRTC DataChannel(video/ctl) ========> Android
+浏览器 <======== WebRTC DataChannel(video/audio/ctl) ========> Android
+             （P2P 打不通时经服务端内置 TURN 转发）
 ```
 
 这样不需要新建信令服务，也天然复用了现有的登录、设备选择和租户隔离。
@@ -39,7 +41,7 @@ DD-Remote 的链路：
 通过现有 `/ws` 发送：
 
 ```json
-{"type":"rtc_offer","rtcId":1,"rtcToken":"...","sdp":"..."}
+{"type":"rtc_offer","rtcId":1,"rtcToken":"...","sdp":"...","iceServers":[{"urls":["stun:..."],"username":"...","credential":"..."}]}
 {"type":"rtc_ice","rtcId":1,"candidate":"...","sdpMid":"0","sdpMLineIndex":0}
 {"type":"rtc_restart","rtcId":1,"sdp":"..."}
 {"type":"rtc_cancel","rtcId":1}
@@ -66,7 +68,7 @@ Go 服务端把 `data.type` 提升为 `rtc_answer` / `rtc_ice` / `rtc_state` / `
 
 - `ctl`：有序可靠；第一条消息 `{"type":"auth","token":"..."}`，设备校验通过回 `auth_ok`；
 - `video`：无序，`maxPacketLifeTime: 220`；
-- `audio`：无序，`maxPacketLifeTime: 80`（当前保留，BBcast 音频仍走 WS）。
+- `audio`：无序，`maxPacketLifeTime: 80`；8 字节头 `sampleRate u32 LE | sequence u32 LE` + PCM16LE 单声道，RTC 未就绪时自动回退 WS 的 PCM base64。
 
 视频帧按 15,000 字节切片，每片 22 字节头：
 
@@ -83,41 +85,86 @@ Android：
 - `android-client/app/src/main/java/com/bbcast/tv/rtc/RtcTransport.kt`：PeerConnectionFactory 与 STUN 列表
 - `.../rtc/RtcLink.kt`：answer 方、DataChannel、分片发送、鉴权
 - `.../rtc/VideoChunker.kt`：22 字节头分片
-- `.../rtc/RtcSession.kt`：一个设备一个当前连接、信令分发、路由切换
+- `.../rtc/RtcSession.kt`：一个设备一个当前连接、从 offer 读取 ICE 配置、信令分发、音视频路由
 - `AgentClient.kt` / `AgentService.kt`：`rtc` 帧收发、ctl 命令复用 `CommandRouter`
 - `ScreenStreamer.kt`：RTC 就绪后 emit 只走 DataChannel，否则走 WS
 
 服务端：
 
+- `internal/httpserver/rtc_config.go`：`GET /api/rtc/config` 下发 STUN + TURN 临时凭据
+- `internal/turnserver/`：内嵌 pion/turn，UDP/TCP 3478，TURN REST 临时凭据
 - `internal/httpserver/ws.go`：浏览器 `rtc_*` -> 设备 `t:"rtc"`
 - `internal/agent/session.go`：设备 `t:"rtc"` -> 浏览器 `rtc_*`
 
 网页：
 
-- `webassets/js/features/rtc.js`：offer、ICE、DataChannel、分片重组
+- `webassets/js/features/rtc.js`：offer、动态 ICE、ICE restart/重试、DataChannel、分片重组、路径识别
 - `webassets/js/pages/live.js`：实时画面启动时并行协商，成功切换，失败回退
 - `webassets/js/features/screen.js`：RTC 帧复用同一个 WebCodecs 解码器
 
-## 4. 路由策略
+## 4. ICE 配置与完整打洞
+
+浏览器开始实时画面时请求 `GET /api/rtc/config`，服务端返回：
+
+```json
+{
+  "turn": true,
+  "iceServers": [
+    {"urls": ["stun:stun.chat.bilibili.com:3478", "..."]},
+    {"urls": ["turn:203.0.113.10:3478?transport=udp", "turn:203.0.113.10:3478?transport=tcp"],
+     "username": "1760000000:...", "credential": "..."}
+  ]
+}
+```
+
+浏览器把同一份 `iceServers` 放进 `rtc_offer`，Android `RtcSession` 从 offer 读取并构造 `PeerConnection.IceServer`。
+因此两端看到的是同一组 STUN/TURN，不再各自硬编码。
+
+TURN 关键配置（服务端）：
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `TURN_ENABLED` | `true` | 开关内嵌 TURN |
+| `TURN_PORT` | `3478` | UDP/TCP 共用端口，需要在防火墙/路由器放行 |
+| `TURN_PUBLIC_IP` | 空 | **必填才会启用**；填服务器公网 IP，TURN relay 地址用它 |
+| `TURN_SECRET` | 随机 | TURN REST 共享密钥；多实例部署时固定同一个值 |
+| `TURN_CRED_TTL` | `1h` | 临时凭据有效期 |
+| `TURN_MIN_PORT` / `TURN_MAX_PORT` | `49160` / `49200` | TURN relay 端口范围，必须与 Docker/路由器映射一致 |
+
+TURN 使用 `turn.GenerateLongTermCredentials` 生成 `timestamp:user` 形式的临时用户名和 HMAC 密码；
+服务端用 `turn.LongTermTURNRESTAuthHandler` 校验，长期密钥不会下发到浏览器。
+
+Docker 需要同时映射 `3478/udp`、`3478/tcp`，以及 relay 端口范围 `49160-49200/udp`、`49160-49200/tcp`。
+如果服务器在路由器/群晖后面，把路由器 WAN IP 填到 `TURN_PUBLIC_IP`，并做同样三组端口映射；否则 TURN 返回的 relay 地址不可达。
+relay 端口范围固定而不是随机，就是为了让这层端口映射可配置；桥接网络下随机 relay 端口会直接丢包。
+
+## 5. 路由与重试策略
 
 1. 开始实时画面先走 WS 中继，保证首帧最快出现；
-2. 同时创建 `RTCPeerConnection`，通过现有 WSS 交换 offer/answer/ICE；
+2. 同时请求 ICE 配置并创建 `RTCPeerConnection`，通过现有 WSS 交换 offer/answer/ICE；
 3. `ctl` 鉴权通过、`video` 打开、ICE `connected/completed` 后，浏览器发 `video_route: rtc`；
-4. 设备收到后 `ScreenStreamer.emit()` 只发 DataChannel，不再发 WS；
-5. ICE `disconnected/failed`、DataChannel 关闭或设备 `rtc_state.ready=false` 时：
-   - 浏览器发 `video_route: ws`；
-   - 设备路由切回 WS，并请求关键帧；
-   - 页面继续显示 WS 画面，传输徽标回到「WS 中继」。
+4. 设备收到后 `ScreenStreamer.emit()` 只发 DataChannel，音频采集也切到 `audio` DataChannel；
+5. ICE `disconnected`：浏览器先保留 PeerConnection，1.2s 后发 `rtc_restart` 做 ICE restart；
+6. ICE restart 6s 未恢复、ICE `failed`、DataChannel 关闭或设备 `rtc_state.ready=false`：
+   - 立即发 `video_route: ws`，设备切回 WS 并请求关键帧；
+   - 浏览器销毁旧连接，按 1s/2s/3s 退避重新 offer，最多 3 次；
+   - 全部失败后保持 WS 中继，页面不会黑屏。
+7. 连接成功后用 `getStats` 读取选中的 candidate pair，徽标显示实际路径：
+   - `WebRTC 局域网直连`（host/host）
+   - `WebRTC 公网 P2P`（srflx/prflx）
+   - `WebRTC 中继（TURN）`（relay）
 
-## 5. 安全
+## 6. 安全
 
 - 信令只走已登录的浏览器 WSS 和已签名的设备 WSS，服务端只转发到当前设备；
 - DataChannel 仍要求 `ctl` 首包携带浏览器生成的随机 `rtcToken`，设备在 offer 中拿到同一 token 后才接受控制；
 - 不使用 Tailscale，不把设备暴露到公网端口；WebRTC 只做 outbound ICE。
+- TURN 只接受服务端签发的短时凭据；`TURN_SECRET` 不下发，凭据默认 1 小时过期。
+- 设备只接受 `stun:` / `turn:` / `turns:` 的 ICE URL，避免 offer 注入任意地址。
 
-## 6. 已知限制
+## 7. 已知限制
 
-- 只配置了公共 STUN，没有 TURN。双方都在对称 NAT / 部分运营商网络下时打洞会失败，此时自动回退 WS 中继；如果要求“任何网络都直连”，需要部署 coturn 并把 TURN 凭据下发到 `iceServers`。
-- 当前只把视频切到 RTC；音频仍走 WS 的 PCM base64。DD-Remote 的 Opus/ADPCM 音频链路依赖虚拟屏引擎的音频输出，BBcast 暂未接入。
+- 一个设备同时只保留一个浏览器的 RTC 连接（与 DD-Remote 的单 controller 模型一致）；第二个观看者会顶掉前一个。
 - 控制命令通过 `ctl` 时复用 `CommandRouter`，返回值不回传浏览器；页面仍以设备 `state` 帧为准。
-- 没有在真实跨网 NAT 环境验收；本地构建、单元测试和 CI 只能验证编译与协议一致性。
+- 当前环境没有 Android 10+ 真机/模拟器，真实跨网 NAT、运营商网络切换只能靠部署后验证；本地已用真实 TURN 客户端完成 `Allocate` 测试，CI 验证编译、协议与前端打包。
+- TURN 走服务端中转，会占用服务器带宽；P2P 成功时不会经过 TURN。

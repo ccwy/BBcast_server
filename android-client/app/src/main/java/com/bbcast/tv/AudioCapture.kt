@@ -12,6 +12,7 @@ import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
 import android.util.Base64
+import com.bbcast.tv.rtc.RtcSession
 import kotlin.concurrent.thread
 
 /**
@@ -119,8 +120,13 @@ object AudioCapture {
             while (running) {
                 val n = try { r.read(chunk, 0, chunk.size) } catch (e: Exception) { -1 }
                 if (n > 0) {
-                    val b64 = Base64.encodeToString(chunk, 0, n, Base64.NO_WRAP)
-                    try { client.sendAudio(b64, SR) } catch (_: Exception) {}
+                    // RTC 已就绪时音频走 DataChannel（UDP/TURN），不再重复 base64 编码；
+                    // 未就绪/打洞失败时继续走原来的 WS 中继。
+                    val viaRtc = try { RtcSession.sendAudio(chunk, n, SR) } catch (_: Exception) { false }
+                    if (!viaRtc) {
+                        val b64 = Base64.encodeToString(chunk, 0, n, Base64.NO_WRAP)
+                        try { client.sendAudio(b64, SR) } catch (_: Exception) {}
+                    }
                     frames++
                     accFrames++
                     // 极轻量 RMS：每 4 个采样取 1 个、整数平方累加（sqrt 每秒算一次），不拖慢读取线程

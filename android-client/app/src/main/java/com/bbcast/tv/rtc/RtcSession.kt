@@ -4,6 +4,9 @@ import android.content.Context
 import android.util.Log
 import com.bbcast.tv.AgentClient
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 设备侧的 WebRTC 会话管理：一个设备同一时间只保留一个浏览器的 PeerConnection。
@@ -27,6 +30,7 @@ object RtcSession {
     private var onNeedKeyFrame: (() -> Unit)? = null
     private var lastCodec: String? = null
     private var lastSps: String? = null
+    private val audioSeq = AtomicInteger()
 
     @Volatile var ready: Boolean = false
         private set
@@ -90,6 +94,7 @@ object RtcSession {
             videoRoute = false
             val t = transport ?: return
             newLink = t.newLink(
+                iceServers = parseIceServers(data),
                 signal = { msg -> sendSignal(id, msg) },
                 authenticate = { candidate -> candidate == expectedToken },
                 onControl = { text ->
@@ -132,6 +137,33 @@ object RtcSession {
         if (current == null) start(data) else current.handleOffer(sdp)
     }
 
+    /**
+     * 从 offer 读取服务端下发的 ICE 配置。浏览器和服务端已经校验过来源，
+     * 这里只接受 stun:/turn:/turns:，避免把任意 URL 塞进 WebRTC 栈。
+     */
+    private fun parseIceServers(data: JSONObject): List<RtcTransport.IceServer> {
+        val arr = data.optJSONArray("iceServers") ?: return RtcTransport.DEFAULT_ICE_SERVERS
+        val out = ArrayList<RtcTransport.IceServer>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val urls = ArrayList<String>()
+            when (val raw = item.opt("urls")) {
+                is String -> urls.add(raw)
+                is org.json.JSONArray -> for (j in 0 until raw.length()) {
+                    raw.optString(j).takeIf { it.isNotEmpty() }?.let(urls::add)
+                }
+            }
+            val safe = urls.filter {
+                it.startsWith("stun:") || it.startsWith("turn:") || it.startsWith("turns:")
+            }
+            if (safe.isEmpty()) continue
+            val user = item.optString("username").takeIf { it.isNotEmpty() }
+            val pass = item.optString("credential").takeIf { it.isNotEmpty() }
+            out.add(RtcTransport.IceServer(safe, user, pass))
+        }
+        return out.ifEmpty { RtcTransport.DEFAULT_ICE_SERVERS }
+    }
+
     private fun sendSignal(id: Int, msg: JSONObject) {
         val c = synchronized(lock) { client } ?: return
         msg.put("rtcId", id)
@@ -162,6 +194,23 @@ object RtcSession {
                 true
             }
         }
+    }
+
+    /**
+     * 音频走 RTC 的 audio DataChannel。包格式：
+     * [0..3] sampleRate LE，[4..7] sequence LE，[8..] PCM16LE 单声道。
+     * 返回 false 表示 RTC 还没就绪，调用方继续走 WS 的 base64 音频。
+     */
+    fun sendAudio(pcm: ByteArray, length: Int, sampleRate: Int): Boolean {
+        val l = synchronized(lock) { link } ?: return false
+        if (!ready || length <= 0) return false
+        val packet = ByteBuffer.allocate(8 + length)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(sampleRate)
+            .putInt(audioSeq.incrementAndGet())
+            .put(pcm, 0, length)
+            .array()
+        return l.sendAudio(packet)
     }
 
     /** 编码配置也走 ctl 发一份，浏览器在 RTC 路径上不依赖 WS 的 screen_config。 */
@@ -201,6 +250,7 @@ object RtcSession {
             expectedToken = ""
             ready = false
             videoRoute = false
+            audioSeq.set(0)
         }
         old?.close()
         if (wasActive) onNeedKeyFrame?.invoke()

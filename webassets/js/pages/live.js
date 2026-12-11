@@ -10,7 +10,7 @@ import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
 import { setupKeys } from '../features/keys.js';
-import { setupAudio, audioStop, isAudioOn, onAudioFrame } from '../features/audio.js';
+import { setupAudio, audioStop, isAudioOn, onAudioFrame, onAudioRtc } from '../features/audio.js';
 import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/volume.js';
 import { applyState, resetDiag, permOk } from '../features/diag.js';
 
@@ -46,12 +46,17 @@ const ctx = {
     ctx.send(JSON.stringify({ type: 'screen', op }));
   },
   setTransport,
+  setTransportPath: detail => {
+    state.transportPath = detail || '';
+    if (state.transport === 'rtc') setTransport('rtc', state.transportPath);
+  },
 };
 
-// ---------- 传输通道状态：固定 WS 中继 ----------
+// ---------- 传输通道状态：WS 中继 / WebRTC 打洞 / TURN 中转 ----------
 function setTransport(kind, detail) {
   state.transport = kind;
   state.transportDetail = detail || '';
+  if (kind !== 'rtc') state.transportPath = '';
   const badge = document.getElementById('liveTransport');
   const d = document.getElementById('liveTransportDetail');
   if (badge) {
@@ -509,13 +514,26 @@ rtc = createRtc({
   sendSignal: m => { if (ws) ws.send(JSON.stringify(m)); },
   onControl: m => onMessage(m),
   onVideo: (bytes, key) => onRtcVideo(bytes, key),
+  onAudio: (pcm, sr) => onAudioRtc(pcm, sr),
+  getIceServers: async () => {
+    const r = await api('/api/rtc/config');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  },
+  onPath: path => {
+    const label = path === 'relay' ? 'WebRTC 中继（TURN）'
+      : path === 'lan' ? 'WebRTC 局域网直连'
+      : 'WebRTC 公网 P2P';
+    rtc?.setTransportPath(label);
+  },
   onState: (up, reason) => {
     if (up) {
       rtcWasReady = true;
-      setTransport('rtc', 'WebRTC 直连');
+      setTransport('rtc', 'WebRTC 连接中…');
     } else {
       const was = rtcWasReady;
       rtcWasReady = false;
+      state.transportPath = '';
       if (reason) setTransport('ws', 'WebRTC 不可用：' + reason + ' · 已回退 WS');
       else setTransport('ws', 'WS 中继');
       // 从 RTC 退回 WS 时参考链已断，等一个 WS 关键帧再恢复画面。

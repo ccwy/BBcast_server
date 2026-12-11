@@ -1,10 +1,15 @@
 // 浏览器侧 WebRTC 传输：offer 方，信令复用现有 TLS WebSocket，媒体走 DataChannel。
 //
-// 这是 WS 中继之外的第二条路径：能打洞时视频走 UDP/DTLS/SCTP，打不通或 ICE 断开时
-// 页面继续用 WS 中继，不会出现“没有 Tailscale 就完全不可用”。
+// 传输策略与 DD-Remote 一致：
+// 1. 服务端下发 STUN + TURN（临时凭据），浏览器放进 offer，Android 从 offer 读取；
+// 2. 优先 UDP 打洞；对称 NAT / 运营商网络打不通时由 TURN 中继；
+// 3. ICE 断开先做 ICE restart，仍失败才整条连接重试；
+// 4. 全部失败后回退现有 WS 中继，保证页面始终有画面；
+// 5. 用 getStats 识别实际路径（局域网 / 公网 P2P / TURN 中继）并显示。
+//
 // 分片格式与设备端 RtcLink/VideoChunker 严格一致。
 
-const ICE_SERVERS = [
+const FALLBACK_ICE = [
   { urls: 'stun:stun.chat.bilibili.com:3478' },
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
@@ -12,6 +17,7 @@ const ICE_SERVERS = [
 
 const VIDEO_TYPE = 0x03;
 const MAX_FRAME_PARTS = 64;
+const MAX_ATTEMPTS = 3;
 
 function randomToken() {
   const b = new Uint8Array(16);
@@ -19,7 +25,7 @@ function randomToken() {
   return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 }
 
-export function createRtc({ sendSignal, onControl, onVideo, onState }) {
+export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, onPath, getIceServers }) {
   let pc = null;
   let ctl = null;
   let video = null;
@@ -30,15 +36,21 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
   let remoteSet = false;
   let ready = false;
   let closed = true;
+  let active = false;
+  let epoch = 0;
+  let attempt = 0;
   let pendingIce = [];
   let disconnectTimer = 0;
+  let retryTimer = 0;
+  let restartTimer = 0;
+  let restartInFlight = false;
   let lastFrameId = -1;
   let frames = new Map();
 
   function isReady() { return ready && !closed; }
 
   function send(obj) {
-    if (closed) return;
+    if (!active) return;
     try { sendSignal(obj); } catch (_) {}
   }
 
@@ -52,11 +64,17 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
     if (!video || video.readyState !== 'open') return;
     if (!['connected', 'completed'].includes(pc.iceConnectionState)) return;
     ready = true;
+    attempt = 0;
+    restartInFlight = false;
+    clearTimeout(restartTimer);
+    restartTimer = 0;
     sendControl({ type: 'video_route', route: 'rtc' });
     sendControl({ type: 'keyframe' });
+    detectPath();
     try { onState(true); } catch (_) {}
   }
 
+  // 只降级，不销毁 PC：网络短断时保留连接做 ICE restart，避免直接掉回 WS。
   function downgrade(reason) {
     if (ready) {
       ready = false;
@@ -65,17 +83,79 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
     }
   }
 
-  function fail(reason) {
-    downgrade(reason);
-    close();
+  function scheduleRestart() {
+    if (closed || !pc || !remoteSet || restartTimer || restartInFlight) return;
+    restartTimer = setTimeout(() => {
+      restartTimer = 0;
+      iceRestart();
+    }, 1200);
   }
 
-  function start() {
-    close();
+  function iceRestart() {
+    if (closed || !pc || !remoteSet || restartInFlight) return;
+    restartInFlight = true;
+    pc.createOffer({ iceRestart: true })
+      .then(offer => pc.setLocalDescription(offer))
+      .then(() => {
+        if (closed || !pc) return;
+        send({ type: 'rtc_restart', rtcId: id, sdp: pc.localDescription.sdp });
+      })
+      .catch(() => {
+        restartInFlight = false;
+        fail('ICE restart failed');
+      });
+    setTimeout(() => {
+      if (!closed && restartInFlight) {
+        restartInFlight = false;
+        fail('ICE restart timeout');
+      }
+    }, 6000);
+  }
+
+  // 整条连接失败：销毁后按 1s/2s/3s 退避重建（重新 offer），最多 3 次。
+  function fail(reason) {
+    const wasReady = ready;
+    downgrade(reason);
+    clearTimeout(disconnectTimer);
+    clearTimeout(restartTimer);
+    disconnectTimer = 0;
+    restartTimer = 0;
+    restartInFlight = false;
+    teardown(false);
+    if (!active) return;
+    if (attempt >= MAX_ATTEMPTS) {
+      // 首次连接就一直失败时，downgrade 不会触发 onState；这里补一次最终状态，避免徽标卡在“连接中”。
+      if (!wasReady) { try { onState(false, reason); } catch (_) {} }
+      return;
+    }
+    attempt += 1;
+    const ep = epoch;
+    retryTimer = setTimeout(() => {
+      retryTimer = 0;
+      if (active && ep === epoch) boot(ep);
+    }, attempt * 1000);
+  }
+
+  async function loadIce() {
+    try {
+      const cfg = typeof getIceServers === 'function' ? await getIceServers() : null;
+      const list = cfg && Array.isArray(cfg.iceServers) ? cfg.iceServers : [];
+      if (list.length) return list;
+    } catch (_) {}
+    return FALLBACK_ICE;
+  }
+
+  async function boot(ep) {
+    teardown(false);
+    if (!active || ep !== epoch) return;
     if (typeof RTCPeerConnection !== 'function') {
       try { onState(false, '浏览器不支持 WebRTC'); } catch (_) {}
-      return false;
+      active = false;
+      return;
     }
+    const iceServers = await loadIce();
+    if (!active || ep !== epoch) return;
+
     closed = false;
     id = (id + 1) | 0;
     token = randomToken();
@@ -86,15 +166,22 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
     pendingIce = [];
     lastFrameId = -1;
     frames = new Map();
-    pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    pc = new RTCPeerConnection({ iceServers });
     ctl = pc.createDataChannel('ctl');
     video = pc.createDataChannel('video', { ordered: false, maxPacketLifeTime: 220 });
     const audio = pc.createDataChannel('audio', { ordered: false, maxPacketLifeTime: 80 });
     audio.binaryType = 'arraybuffer';
+    audio.onmessage = e => {
+      if (closed || !(e.data instanceof ArrayBuffer) || e.data.byteLength <= 8) return;
+      const v = new DataView(e.data);
+      const sampleRate = v.getUint32(0, true);
+      const pcm = new Uint8Array(e.data, 8);
+      try { onAudio && onAudio(pcm, sampleRate); } catch (_) {}
+    };
 
     video.binaryType = 'arraybuffer';
     video.onopen = maybeReady;
-    video.onclose = video.onerror = () => fail('视频通道关闭');
+    video.onclose = video.onerror = () => { if (!closed) fail('视频通道关闭'); };
     video.onmessage = e => {
       if (closed || !(e.data instanceof ArrayBuffer)) return;
       maybeReady();
@@ -104,7 +191,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
     ctl.onopen = () => {
       if (!closed) ctl.send(JSON.stringify({ type: 'auth', token }));
     };
-    ctl.onclose = ctl.onerror = () => fail('控制通道关闭');
+    ctl.onclose = ctl.onerror = () => { if (!closed) fail('控制通道关闭'); };
     ctl.onmessage = e => {
       if (closed || typeof e.data !== 'string') return;
       let m;
@@ -122,7 +209,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
     pc.onicecandidate = e => {
       if (closed || !e.candidate || !e.candidate.candidate) return;
       const ice = { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex };
-      if (offerSent) send({ type: 'rtc_ice', rtcId: id, ...ice });
+      if (offerSent || restartInFlight) send({ type: 'rtc_ice', rtcId: id, ...ice });
       else pendingIce.push(ice);
     };
     pc.oniceconnectionstatechange = () => {
@@ -132,13 +219,13 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
         clearTimeout(disconnectTimer);
         disconnectTimer = 0;
         maybeReady();
+        if (!ready) detectPath();
       } else if (st === 'failed' || st === 'closed') {
         fail('ICE ' + st);
       } else if (st === 'disconnected') {
         downgrade('ICE disconnected');
-        if (!disconnectTimer) {
-          disconnectTimer = setTimeout(() => { disconnectTimer = 0; if (!closed) fail('ICE disconnected'); }, 2500);
-        }
+        // 不立刻失败：先给 ICE restart 一次机会，超时后由 restart 内部的 fail 处理。
+        scheduleRestart();
       }
     };
     pc.onconnectionstatechange = () => {
@@ -148,14 +235,49 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
     pc.createOffer()
       .then(offer => pc.setLocalDescription(offer))
       .then(() => {
-        if (closed) return;
+        if (closed || !pc) return;
         offerSent = true;
-        send({ type: 'rtc_offer', rtcId: id, rtcToken: token, sdp: pc.localDescription.sdp });
+        send({ type: 'rtc_offer', rtcId: id, rtcToken: token, sdp: pc.localDescription.sdp, iceServers });
         for (const ice of pendingIce) send({ type: 'rtc_ice', rtcId: id, ...ice });
         pendingIce = [];
       })
       .catch(() => fail('offer failed'));
+  }
+
+  function start() {
+    active = false;
+    epoch += 1;
+    teardown(true);
+    active = true;
+    attempt = 0;
+    const ep = epoch;
+    boot(ep);
     return true;
+  }
+
+  function detectPath() {
+    if (!pc || typeof onPath !== 'function') return;
+    pc.getStats().then(report => {
+      let pair = null;
+      let selectedId = '';
+      report.forEach(s => {
+        if (s.type === 'transport' && s.selectedCandidatePairId) selectedId = s.selectedCandidatePairId;
+      });
+      report.forEach(s => {
+        if (!pair && s.type === 'candidate-pair' && (s.id === selectedId || s.nominated || s.state === 'succeeded')) pair = s;
+      });
+      if (!pair) return;
+      let localType = '';
+      let remoteType = '';
+      report.forEach(s => {
+        if (pair.localCandidateId && s.id === pair.localCandidateId) localType = s.candidateType || '';
+        if (pair.remoteCandidateId && s.id === pair.remoteCandidateId) remoteType = s.candidateType || '';
+      });
+      let path = 'p2p';
+      if (localType === 'relay' || remoteType === 'relay') path = 'relay';
+      else if (localType === 'host' && remoteType === 'host') path = 'lan';
+      try { onPath(path); } catch (_) {}
+    }).catch(() => {});
   }
 
   function receiveFrame(buffer) {
@@ -193,10 +315,14 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
   function handleSignal(m) {
     if (closed || !m || m.rtcId !== id) return false;
     if (m.type === 'rtc_answer') {
-      if (!offerSent || remoteSet || !pc) return true;
+      if (!pc || (!offerSent && !restartInFlight)) return true;
       pc.setRemoteDescription({ type: 'answer', sdp: m.sdp })
         .then(() => {
           remoteSet = true;
+          offerSent = true;
+          restartInFlight = false;
+          clearTimeout(restartTimer);
+          restartTimer = 0;
           for (const ice of pendingIce) {
             try { pc.addIceCandidate(ice); } catch (_) {}
           }
@@ -216,7 +342,11 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
       return true;
     }
     if (m.type === 'rtc_state') {
-      if (!m.ready) downgrade('设备端 RTC 未就绪');
+      if (m.ready) maybeReady();
+      else {
+        downgrade('设备端 RTC 未就绪');
+        scheduleRestart();
+      }
       return true;
     }
     if (m.type === 'rtc_error') {
@@ -226,14 +356,18 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
     return false;
   }
 
-  function close() {
-    if (closed) return;
-    // 主动停流/切页时告诉设备释放 PeerConnection；WS 已断时 send 会被静默忽略。
-    send({ type: 'rtc_cancel', rtcId: id });
+  function teardown(cancel) {
+    if (cancel && !closed) {
+      // 主动停流/切页时告诉设备释放 PeerConnection；WS 已断时 send 会被静默忽略。
+      try { sendSignal({ type: 'rtc_cancel', rtcId: id }); } catch (_) {}
+    }
     closed = true;
     ready = false;
     clearTimeout(disconnectTimer);
+    clearTimeout(restartTimer);
     disconnectTimer = 0;
+    restartTimer = 0;
+    restartInFlight = false;
     try { ctl && ctl.close(); } catch (_) {}
     try { video && video.close(); } catch (_) {}
     try { pc && pc.close(); } catch (_) {}
@@ -241,6 +375,14 @@ export function createRtc({ sendSignal, onControl, onVideo, onState }) {
     frames = new Map();
     pendingIce = [];
     lastFrameId = -1;
+  }
+
+  function close() {
+    active = false;
+    epoch += 1;
+    clearTimeout(retryTimer);
+    retryTimer = 0;
+    teardown(true);
   }
 
   return { start, close, handleSignal, sendControl, isReady, handleIce: handleSignal };

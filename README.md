@@ -180,14 +180,18 @@ go build -o bbcast-server ./cmd/bbcast-server
 docker build -t bbcast-server .
 
 # 证书先放进 ./data/certs（server.crt/.cer + server.key），再挂载进去
-docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
+# TURN 必须同时放行 UDP/TCP 3478；TURN_PUBLIC_IP 填服务器公网 IP
+docker run -d --name bbcast -p 23676:23676 -p 3478:3478/udp -p 3478:3478/tcp \
+  -p 49160-49200:49160-49200/udp -p 49160-49200:49160-49200/tcp \
+  -v "$PWD/data:/data" \
   -e TZ=Asia/Shanghai -e LOG_LEVEL=info \
-  bbcast-server -data /data -webassets /app/webassets -addr :23676 -tls false \
+  -e TURN_PUBLIC_IP=203.0.113.10 \
+  bbcast-server -data /data -webassets /app/webassets -addr :23676 -tls=false \
   -admin-user admin -admin-pass '强密码'
 
 # 多架构：docker buildx build --platform linux/amd64,linux/arm64 -t your/bbcast-server:latest --push .
 ```
-镜像内以非 root（`bbcast`，UID 100）运行，`data` 里的私钥要可读：`chown -R 100:101 ./data && chmod 640 ./data/server.key`。镜像默认 `-tls false` + `:23676` 明文，通常由前面的反向代理（你自己的域名证书）转发，`docker-compose.yml` 已按这个姿势写好。
+镜像内以非 root（`bbcast`，UID 100）运行，`data` 里的私钥要可读：`chown -R 100:101 ./data && chmod 640 ./data/server.key`。镜像默认 `-tls=false` + `:23676` 明文，通常由前面的反向代理（你自己的域名证书）转发，`docker-compose.yml` 已按这个姿势写好。
 
 ### 4.4 历史托管外壳（traesite）
 `deploy/traesite/` 是早期给「单端口 Node 进程」托管平台用的外壳。**它未跟随证书改造**（按 `data/ca.crt` 取文件、数据目录用临时路径），直接使用会因缺少 `data/certs/server.crt` 而启动失败，仅作留档参考；现在推荐 4.2/4.3 两种方式。
@@ -209,10 +213,18 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `-admin-pass` | 空 | 管理员密码；空则首次随机生成并打印一次 |
 | `-webassets` | `webassets` | 前端静态资源目录 |
 | `-log-level` | `info`（默认值取 `LOG_LEVEL`，flag 优先） | 日志等级：`debug` 输出全部（含每个请求的访问日志、设备操作、握手细节、配置入库）；`info` 只输出启动/证书/握手/推送/错误；`warn` / `error` 更少 |
+| `-turn` | `true`（`TURN_ENABLED`） | 启用内嵌 TURN 中转 |
+| `-turn-port` | `3478`（`TURN_PORT`） | TURN UDP/TCP 端口，需要在防火墙和 Docker 放行 |
+| `-turn-public-ip` | 空（`TURN_PUBLIC_IP`） | **填了才启用 TURN**；服务器公网 IP，TURN relay 地址用它 |
+| `-turn-secret` | 随机（`TURN_SECRET`） | TURN REST 共享密钥；多实例部署固定同一个值 |
+| `-turn-cred-ttl` | `1h`（`TURN_CRED_TTL`） | TURN 临时凭据有效期 |
+| `-turn-min-port` | `49160`（`TURN_MIN_PORT`） | TURN relay 起始端口，Docker/路由器需按范围映射 |
+| `-turn-max-port` | `49200`（`TURN_MAX_PORT`） | TURN relay 结束端口 |
 
 环境变量：
 - `LOG_LEVEL`：日志等级，默认 `info`。默认不打印每个请求的访问日志，避免 docker logs 被刷满、占内存拖慢服务；排查问题时用 `-e LOG_LEVEL=debug` 临时打开。
 - `BBCAST_RESET_USERS=1`：应急一次性清空本地账号（同一数据目录只清一次），用于密码遗失且无法登录时回到 `/setup`。
+- `TURN_PUBLIC_IP` / `TURN_PORT` / `TURN_ENABLED` / `TURN_SECRET` / `TURN_CRED_TTL` / `TURN_MIN_PORT` / `TURN_MAX_PORT`：内嵌 TURN 配置，等价于对应命令行 flag。公网 IP 不填时只下发 STUN，对称 NAT 会回退 WS。
 
 > 证书**只能**放在 `data` 目录里、以文件形式提供，不再支持通过环境变量注入 CA/证书；服务端也不会自动生成。换证书后必须重新打包客户端（内置公钥要一起换）。
 
@@ -469,7 +481,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **证书换了之后设备连不上**：客户端内置的是旧证书公钥，验签失败会主动断开。用新证书重新构建 APK 下发即可（指纹看启动日志里的 `证书 SHA-256 指纹` 与客户端诊断里的 `内置服务端公钥指纹` 是否一致）。
 - **docker logs 只有几行 / 想看请求明细**：默认 `LOG_LEVEL=info`，故意不打印每个请求。排查时加 `-e LOG_LEVEL=debug` 重启，会输出访问日志和设备操作细节；平时别长期开 debug，日志量大既占内存也会拖慢服务。
 - **电视上没有「诊断日志」入口**：现在是默认隐藏——首次安装不显示、入网成功后也隐藏，只有**入网失败时才会自动出现**；需要长期显示就到实时画面 →「设备状态」把**设备端诊断入口**打开（这开关只管按钮/窗口显隐，日志一直有上报，服务端照样能看）。
-- **实时画面一直走 WS、没有 WebRTC**：先确认浏览器支持 `RTCPeerConnection`，再看实时画面「传输通道」徽标；RTC 协商失败或双方在对称 NAT 后会回退 WS。当前只配了公共 STUN、没有 TURN，跨网直连不是 100% 成功。
+- **实时画面一直走 WS、没有 WebRTC**：先确认浏览器支持 `RTCPeerConnection`，再看实时画面「传输通道」徽标；RTC 协商失败后会先 ICE restart/重试，仍失败才回退 WS。若跨对称 NAT/运营商网络仍走 WS，检查 `TURN_PUBLIC_IP` 是否填写、3478 与 relay 端口范围是否放行。
 - **登录后掉线**：会话在内存，服务重启即失效，重新登录即可。
 - **移动端重开浏览器，登录页不停闪烁跳转**：页面鉴权用的 `bbcast_sess` Cookie 现在是 24h 持久 Cookie；登录页还会用 localStorage 里的 token 调 `/api/me` 补发 Cookie。若 4 秒内又被弹回登录页，前端会停止自动跳转并清掉失效 token，避免 `/` 与 `/login` 无限循环。
 - **切换页面后设备从 A 跳到 B**：设备选择以服务端会话为准，`/api/devices` 会返回 `currentDeviceId`；前端只在服务端没有选择时才自动挑一台，已选设备离线也保持锁定。localStorage 只做服务端会话丢失时的兜底。
@@ -493,7 +505,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **证书运维**：证书只能手工放进 `data`，没有自动签发/续期；换证书必须重新打包客户端（内置公钥同步更换）。
 - **APK 元数据/验签**：`apkmeta` 暂为占位（不解析包名/版本、服务端不校验 APK 签名证书），安装把关依赖设备端确认。
 - **命令级签名**：命令级 Ed25519 签名、每租户独立签名密钥尚未启用，当前信任依赖 TLS + 服务端证书验签。
-- **实时画面传输**：WebRTC 作为第二套传输已接入，浏览器和设备通过现有 TLS WebSocket 交换信令；没有 Tailscale，跨网只靠公共 STUN，打洞失败会回退 WS。要保证所有网络都能直连，需要部署 TURN（coturn）并把凭据加入 `iceServers`。当前只把视频切到 RTC，音频仍走 WS。详见 `docs/WEBRTC_TRANSPORT.md`。
+- **实时画面传输**：WebRTC 作为第二套传输已接入，浏览器和设备通过现有 TLS WebSocket 交换信令；没有 Tailscale。服务端内置 TURN（pion/turn），浏览器通过 `/api/rtc/config` 获取 STUN + TURN 临时凭据并放进 offer，Android 从 offer 读取。视频和音频都走 DataChannel，RTC 未就绪或失败时才回退 WS。详见 `docs/WEBRTC_TRANSPORT.md`。
 - **日志**：只有 `debug` 会输出每个请求的访问日志，默认 `info`；如需按天切割/外送，目前要交给 docker 日志驱动。
 - **保活**：跨版本机制已实现，但不同 ROM（厂商后台管控）存活率仍需真机验证。
 - 未见失败重试/离线消息队列、多租户管理后台等。

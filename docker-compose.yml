@@ -17,6 +17,12 @@ services:
     network_mode: bridge
     ports:
       - "23676:23676"            # 宿主机同一端口；反代转发到这里
+      # TURN 中转：UDP 优先，TCP 用于 UDP 被运营商封掉的网络。两行都必须放行。
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      # TURN relay 端口范围：必须和 TURN_MIN_PORT/TURN_MAX_PORT 一致，否则中继数据回不来。
+      - "${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/udp"
+      - "${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/tcp"
     volumes:
       - ./data:/data             # 持久化（群晖可改为 /volume1/docker/bbcast/data）
     environment:
@@ -24,4 +30,13 @@ services:
       # 日志等级：info（默认，只输出启动/握手/推送/错误）、debug（再输出每个请求的访问日志和设备操作日志）、warn、error。
       # 默认 info 就是为了不让请求日志把 docker logs 刷满、占内存拖慢服务；排查问题时临时改成 debug。
       - LOG_LEVEL=info
+      # 【跨网打洞必填】服务器公网 IP。填了才会下发 turn: 地址；不填只下发 STUN，对称 NAT 会退回 WS。
+      # 群晖在公网路由器后时，这里填路由器 WAN IP，并把 3478 UDP/TCP 映射到本机。
+      - TURN_PUBLIC_IP=${TURN_PUBLIC_IP:-}
+      - TURN_PORT=3478
+      - TURN_ENABLED=true
+      - TURN_MIN_PORT=49160
+      - TURN_MAX_PORT=49200
+      # 可选：固定 REST 密钥，多实例/重启后旧临时凭据仍可用；留空则每次启动随机。
+      - TURN_SECRET=${TURN_SECRET:-}
     restart: unless-stopped
