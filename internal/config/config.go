@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -22,6 +23,9 @@ type Config struct {
 	CertDir string
 	// ClientAPKDir 客户端升级包目录：放要推给设备的 BB Cast APK，默认 <data>/client-apk
 	ClientAPKDir string
+	// ClientAPKURL 预置的客户端 APK 下载地址（普通直链或 GitHub Releases latest 页面），
+	// 网页“客户端升级”卡片默认填入这个地址，也可以在页面里临时改。
+	ClientAPKURL string
 	// LogLevel 日志等级：debug 输出全部（含每个请求的访问日志），info 只输出关键事件，warn/error 更少
 	LogLevel string
 	// TURN 内嵌中转：跨网打洞失败时的兜底。公网地址未配置时不启动，只下发 STUN。
@@ -37,6 +41,8 @@ type Config struct {
 	TURNMaxPort  int
 }
 
+const defaultClientAPKURL = "https://gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest"
+
 func Parse() *Config {
 	c := &Config{}
 	flag.StringVar(&c.DataDir, "data", "./data", "数据目录")
@@ -49,6 +55,12 @@ func Parse() *Config {
 	flag.StringVar(&c.WebAssets, "webassets", "webassets", "web 静态资源目录")
 	flag.StringVar(&c.CertDir, "cert-dir", "", "证书目录（默认 <data>/certs）：只需 server.crt|.cer + server.key")
 	flag.StringVar(&c.ClientAPKDir, "client-apk-dir", "", "客户端升级包目录（默认 <data>/client-apk），放要推给设备的 APK")
+	clientAPKURL := strings.TrimSpace(os.Getenv("CLIENT_APK_URL"))
+	if clientAPKURL == "" {
+		clientAPKURL = defaultClientAPKURL
+	}
+	flag.StringVar(&c.ClientAPKURL, "client-apk-url", clientAPKURL,
+		"预置的客户端 APK 下载地址（默认项目 GitHub Releases latest）；网页客户端升级卡片默认显示")
 	// 日志等级：环境变量 LOG_LEVEL 或 -log-level 覆盖，默认 info（不打印每个请求）
 	level := os.Getenv("LOG_LEVEL")
 	if level == "" {

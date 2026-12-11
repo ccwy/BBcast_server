@@ -327,11 +327,13 @@ func (s *Server) pickClientAPK() (path, name string, err error) {
 	if len(list) == 0 {
 		return "", "", fmt.Errorf("升级包目录 %s 里没有 .apk（文件名建议带 versionCode，如 bbcast-1.1.4-36.apk）", s.Cfg.ClientAPKDir)
 	}
+	// 网页刚下载的包就是“最新包”：先按修改时间，再按文件名里的 versionCode。
+	// 否则 GitHub Release 资产名不带 versionCode（如 BBcast-1.4.9.apk）时，会被旧的 -46.apk 压住。
 	sort.Slice(list, func(i, j int) bool {
-		if list[i].code != list[j].code {
-			return list[i].code > list[j].code
+		if !list[i].mod.Equal(list[j].mod) {
+			return list[i].mod.After(list[j].mod)
 		}
-		return list[i].mod.After(list[j].mod)
+		return list[i].code > list[j].code
 	})
 	return list[0].path, list[0].name, nil
 }
@@ -339,14 +341,14 @@ func (s *Server) pickClientAPK() (path, name string, err error) {
 // handleClientUpdate 把 <data>/client-apk 里的客户端 APK 推给指定设备安装：
 // 复用 APK 推送链路（制品仓 + /dl 拉取 + 设备端安装），能静默就静默，装不了设备会回退系统确认弹窗。
 func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	// GET 只返回当前最新安装包的文件名，供网页在确认框里展示；真正推送仍走 POST。
+	// GET 返回当前最新安装包的文件名 + 预置下载地址；没有包也返回 200，
+	// 这样网页仍能显示 CLIENT_APK_URL 并触发首次下载。真正推送仍走 POST。
 	if r.Method == http.MethodGet {
-		_, name, err := s.pickClientAPK()
-		if err != nil {
-			writeErr(w, http.StatusNotFound, err.Error())
-			return
+		resp := map[string]any{"ok": true, "downloadUrl": strings.TrimSpace(s.Cfg.ClientAPKURL)}
+		if _, name, err := s.pickClientAPK(); err == nil {
+			resp["name"] = name
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 	if r.Method != http.MethodPost {

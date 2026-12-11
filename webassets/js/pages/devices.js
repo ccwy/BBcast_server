@@ -126,8 +126,54 @@ async function deleteDevice(id) {
   } else alert((await r.json()).reason || 'failed');
 }
 
+
+// 客户端升级卡片：预置 CLIENT_APK_URL，下载 GitHub Release latest / 直链 / 镜像直链到 data/client-apk
+async function loadClientUpdateMeta() {
+  const input = $('#clientApkUrl');
+  if (!input) return;
+  try {
+    const r = await api('/api/client-update');
+    const j = await r.json().catch(() => ({}));
+    if (j.downloadUrl && !input.value) input.value = j.downloadUrl;
+    const msg = $('#clientApkMsg');
+    if (msg && j.name) msg.textContent = t('upgrade_current', j.name);
+  } catch (_) { /* 页面其他功能不受影响 */ }
+}
+
+async function downloadClientAPK() {
+  const input = $('#clientApkUrl');
+  const btn = $('#clientApkDownload');
+  const msg = $('#clientApkMsg');
+  if (!input || !btn) return;
+  const url = input.value.trim();
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = t('upgrade_downloading');
+  if (msg) msg.textContent = t('upgrade_downloading_hint');
+  try {
+    const r = await api('/api/client-update/download', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    if (msg) msg.textContent = t('upgrade_download_ok', j.name, Math.round((j.size || 0) / 1048576));
+    else alert(t('upgrade_download_ok', j.name, Math.round((j.size || 0) / 1048576)));
+  } catch (e) {
+    if (msg) msg.textContent = t('upgrade_download_fail', e.message || 'failed');
+    else alert(e.message || 'failed');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+$('#clientApkDownload')?.addEventListener('click', downloadClientAPK);
+
 onDevicesChange(renderTable);
 onLangChange(renderTable);
 renderTable();
 
 await initI18n();
+await loadClientUpdateMeta();

@@ -1,0 +1,322 @@
+package httpserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"bbcast/server/internal/auth"
+)
+
+const maxClientAPKSize = 512 << 20 // 512 MiB，足够 universal APK，避免误下大文件
+
+// 支持 /releases、/releases/latest，以及明确指定 latest 标签的 /releases/tag/latest。
+var githubReleasePath = regexp.MustCompile(`^/([^/]+)/([^/]+)/releases(?:/latest|/tag/([^/]+))?/?$`)
+
+// handleClientDownload 下载客户端 APK 到 <data>/client-apk。
+// 支持普通直链、GitHub Releases 的 latest 页面，以及 ghproxy 一类加速镜像
+// （镜像地址里嵌了 github.com/.../releases/latest 时，会先解析出真实 APK 资产）。
+func (s *Server) handleClientDownload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	raw := strings.TrimSpace(req.URL)
+	if raw == "" {
+		raw = strings.TrimSpace(s.Cfg.ClientAPKURL)
+	}
+	if raw == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "请填写客户端 APK 下载地址，或在服务端设置 CLIENT_APK_URL")
+		return
+	}
+	name, size, err := s.downloadClientAPK(r.Context(), raw)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	s.St.Audit("client.apk_download", map[string]any{"url": raw, "name": name, "size": size})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "size": size})
+}
+
+func (s *Server) downloadClientAPK(ctx context.Context, raw string) (string, int64, error) {
+	target, suggested, err := resolveClientDownload(ctx, raw)
+	if err != nil {
+		return "", 0, err
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return "", 0, fmt.Errorf("下载地址无效: %w", err)
+	}
+	req.Header.Set("User-Agent", "BBcast-server/client-download")
+	req.Header.Set("Accept", "application/octet-stream, application/vnd.android.package-archive, */*")
+	c := &http.Client{Timeout: 10 * time.Minute}
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", 0, fmt.Errorf("下载失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", 0, fmt.Errorf("下载失败：HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength > maxClientAPKSize {
+		return "", 0, fmt.Errorf("安装包过大（%d MB），上限 %d MB", resp.ContentLength>>20, maxClientAPKSize>>20)
+	}
+
+	name := suggested
+	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
+		if _, params, e := mime.ParseMediaType(cd); e == nil {
+			if v := strings.TrimSpace(params["filename"]); v != "" {
+				name = v
+			}
+		}
+	}
+	if name == "" {
+		if u, e := url.Parse(target); e == nil {
+			name = filepath.Base(u.Path)
+		}
+	}
+	name = safeAPKName(name)
+	if err := os.MkdirAll(s.Cfg.ClientAPKDir, 0o755); err != nil {
+		return "", 0, fmt.Errorf("创建升级包目录失败: %w", err)
+	}
+	tmp, err := os.CreateTemp(s.Cfg.ClientAPKDir, ".client-apk-*.part")
+	if err != nil {
+		return "", 0, fmt.Errorf("创建临时文件失败: %w", err)
+	}
+	tmpName := tmp.Name()
+	ok := false
+	defer func() {
+		tmp.Close()
+		if !ok {
+			os.Remove(tmpName)
+		}
+	}()
+
+	n, err := io.Copy(tmp, io.LimitReader(resp.Body, maxClientAPKSize+1))
+	if err != nil {
+		return "", 0, fmt.Errorf("写入安装包失败: %w", err)
+	}
+	if n > maxClientAPKSize {
+		return "", 0, fmt.Errorf("安装包超过 %d MB 上限", maxClientAPKSize>>20)
+	}
+	if n < 1024 {
+		return "", 0, fmt.Errorf("下载内容过小（%d 字节），不像是 APK", n)
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		return "", 0, err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", 0, err
+	}
+	final := filepath.Join(s.Cfg.ClientAPKDir, name)
+	if err := os.Rename(tmpName, final); err != nil {
+		return "", 0, fmt.Errorf("保存安装包失败: %w", err)
+	}
+	ok = true
+	return name, n, nil
+}
+
+// resolveClientDownload 把 GitHub release 页面/镜像页面解析成真正的 APK 下载地址。
+// 普通直链原样返回；GitHub API 的 asset 名会作为建议文件名。
+func resolveClientDownload(ctx context.Context, raw string) (target, name string, err error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", "", fmt.Errorf("只支持 http/https 下载地址")
+	}
+	// gh-proxy.com/https://github.com/... 这类镜像：取出里面真正的 GitHub 地址再判断，
+	// 同时记下镜像前缀，解析出的资产地址仍走镜像下载，避免又回到直连 GitHub。
+	mirror := ""
+	if !strings.EqualFold(u.Hostname(), "github.com") && !strings.EqualFold(u.Hostname(), "www.github.com") {
+		if inner := embeddedGitHubURL(raw); inner != "" {
+			if iu, e := url.Parse(inner); e == nil && githubReleasePath.MatchString(iu.Path) {
+				if i := strings.Index(raw, inner); i > 0 {
+					mirror = raw[:i]
+				}
+				raw, u = inner, iu
+			}
+		}
+	}
+	viaMirror := func(s string) string {
+		if mirror != "" && strings.HasPrefix(s, "https://github.com/") {
+			return mirror + s
+		}
+		return s
+	}
+	if !strings.EqualFold(u.Hostname(), "github.com") && !strings.EqualFold(u.Hostname(), "www.github.com") {
+		return raw, "", nil // 普通直链/镜像直链
+	}
+	m := githubReleasePath.FindStringSubmatch(u.Path)
+	if m == nil {
+		return raw, "", nil // 已经是 releases/download/... 的直链
+	}
+	owner, repo := m[1], m[2]
+	tag := ""
+	if len(m) > 3 {
+		tag, _ = url.PathUnescape(m[3])
+	}
+	api := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", owner, repo)
+	if tag != "" {
+		api = fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/tags/%s", owner, repo, url.PathEscape(tag))
+	}
+	apiURL := api
+	if mirror != "" {
+		apiURL = mirror + api // gh-proxy 也支持代理 api.github.com，避免共享出口 IP 被限流
+	}
+	req, e := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if e != nil {
+		return "", "", e
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "BBcast-server")
+	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, e := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if e == nil {
+		defer resp.Body.Close()
+	}
+	if e != nil || resp.StatusCode != http.StatusOK {
+		// GitHub API 未登录时很容易被共享出口 IP 打到 60 次/小时限流。
+		// Release 页面本身是服务端渲染的，退回解析 HTML 里的 .apk 链接，默认地址无需 token 也能用。
+		if u, n, he := githubReleaseFromHTML(ctx, owner, repo, tag); he == nil {
+			return viaMirror(u), n, nil
+		}
+		if e != nil {
+			return "", "", fmt.Errorf("查询 GitHub 最新 Release 失败: %w", e)
+		}
+		return "", "", fmt.Errorf("查询 GitHub 最新 Release 失败：HTTP %d", resp.StatusCode)
+	}
+	var rel struct {
+		Tag    string `json:"tag_name"`
+		Assets []struct {
+			Name string `json:"name"`
+			URL  string `json:"browser_download_url"`
+			Size int64  `json:"size"`
+		} `json:"assets"`
+	}
+	if e := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); e != nil {
+		return "", "", fmt.Errorf("解析 GitHub Release 失败: %w", e)
+	}
+	var fallback string
+	for _, a := range rel.Assets {
+		if !strings.HasSuffix(strings.ToLower(a.Name), ".apk") || a.URL == "" {
+			continue
+		}
+		if fallback == "" {
+			fallback = a.URL
+		}
+		if strings.Contains(strings.ToLower(a.Name), "universal") || strings.Contains(strings.ToLower(a.Name), "arm64") {
+			return viaMirror(a.URL), a.Name, nil
+		}
+	}
+	if fallback != "" {
+		for _, a := range rel.Assets {
+			if a.URL == fallback {
+				return viaMirror(a.URL), a.Name, nil
+			}
+		}
+	}
+	return "", "", fmt.Errorf("Release %s 里没有 .apk 资产", rel.Tag)
+}
+
+func githubReleaseFromHTML(ctx context.Context, owner, repo, tag string) (target, name string, err error) {
+	page := fmt.Sprintf("https://github.com/%s/%s/releases/latest", owner, repo)
+	if tag != "" {
+		page = fmt.Sprintf("https://github.com/%s/%s/releases/tag/%s", owner, repo, url.PathEscape(tag))
+	}
+	req, e := http.NewRequestWithContext(ctx, http.MethodGet, page, nil)
+	if e != nil {
+		return "", "", e
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 BBcast-server")
+	resp, e := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if e != nil {
+		return "", "", e
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if e != nil {
+		return "", "", e
+	}
+	re := regexp.MustCompile(`href="([^"]*/releases/download/[^"]+?\.apk)"`)
+	matches := re.FindAllStringSubmatch(string(body), -1)
+	var fallback string
+	for _, m := range matches {
+		link := html.UnescapeString(m[1])
+		u, e := url.Parse(link)
+		if e != nil {
+			continue
+		}
+		abs := resp.Request.URL.ResolveReference(u).String()
+		if fallback == "" {
+			fallback = abs
+		}
+		low := strings.ToLower(link)
+		if strings.Contains(low, "universal") || strings.Contains(low, "arm64") {
+			return abs, filepath.Base(u.Path), nil
+		}
+	}
+	if fallback != "" {
+		u, _ := url.Parse(fallback)
+		return fallback, filepath.Base(u.Path), nil
+	}
+	return "", "", fmt.Errorf("Release 页面里没有 .apk 链接")
+}
+
+func embeddedGitHubURL(raw string) string {
+	for _, p := range []string{"https://github.com/", "http://github.com/"} {
+		if i := strings.Index(raw, p); i > 0 {
+			return raw[i:]
+		}
+	}
+	return ""
+}
+
+func safeAPKName(name string) string {
+	name = strings.ReplaceAll(name, "\\", "/")
+	name = filepath.Base(name)
+	name = strings.TrimSpace(strings.SplitN(name, "?", 2)[0])
+	if name == "" || name == "." || name == "/" {
+		name = fmt.Sprintf("bbcast-client-%d.apk", time.Now().Unix())
+	}
+	ext := strings.ToLower(filepath.Ext(name))
+	if ext != ".apk" {
+		name = strings.TrimSuffix(name, filepath.Ext(name)) + ".apk"
+	}
+	base := strings.TrimSuffix(name, filepath.Ext(name))
+	var b strings.Builder
+	for _, r := range base {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	base = strings.Trim(b.String(), ".-_")
+	if base == "" {
+		base = fmt.Sprintf("bbcast-client-%d", time.Now().Unix())
+	}
+	return base + ".apk"
+}

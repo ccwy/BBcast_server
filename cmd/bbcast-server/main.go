@@ -56,6 +56,11 @@ func main() {
 	if err := os.MkdirAll(cfg.ClientAPKDir, 0o755); err != nil {
 		log.Fatalf("创建客户端升级包目录失败（%s）: %v", cfg.ClientAPKDir, err)
 	}
+	if cfg.ClientAPKURL != "" {
+		log.Printf("[升级包] 目录=%s 预置下载地址=%s", cfg.ClientAPKDir, cfg.ClientAPKURL)
+	} else {
+		log.Printf("[升级包] 目录=%s（未预置 CLIENT_APK_URL，可在设备管理页临时填写）", cfg.ClientAPKDir)
+	}
 
 	st, err := store.Load(cfg.DataDir)
 	if err != nil {

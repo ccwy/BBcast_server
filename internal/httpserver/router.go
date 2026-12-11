@@ -248,6 +248,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleSettings(w, r, sess)
 	case path == "/api/client-update":
 		s.handleClientUpdate(w, r, sess)
+	case path == "/api/client-update/download":
+		s.handleClientDownload(w, r, sess)
 	case path == "/api/device/diag":
 		s.handleDeviceDiag(w, r, sess)
 	case path == "/api/device/rename":

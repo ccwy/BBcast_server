@@ -22,6 +22,9 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - LOG_LEVEL=info
+      # 可选：预置客户端 APK 下载地址（普通直链 / GitHub Releases latest / 加速镜像直链）。
+      # 设备管理页“客户端升级”卡片会默认填入；也可以留空，在网页里临时输入。
+      - CLIENT_APK_URL=${CLIENT_APK_URL:-https://gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest}
       # 例：2001:db8::10 / [2001:db8::10] / turn.example.com
       - TURN_PUBLIC_IP=${TURN_PUBLIC_IP:-}
       - TURN_PORT=3478

@@ -244,6 +244,7 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 | `-data` | `./data` | 数据目录：`bbcast.db`（含用户/设备/设置/安装记录/媒体索引/审计）、制品、媒体文件都在这里（证书在 `certs/`、升级包在 `client-apk/`） |
 | `-cert-dir` | `<data>/certs` | 证书目录：只放 `server.crt`（或 `.cer`）+ `server.key`；与运行数据分开 |
 | `-client-apk-dir` | `<data>/client-apk` | 客户端升级包目录：设备管理页「升级客户端」会从这里取最新 APK 推给设备 |
+| `-client-apk-url` | 项目 GitHub Releases latest | 预置客户端 APK 下载地址；也可用环境变量 `CLIENT_APK_URL`。支持普通直链、`releases/latest`、`releases/tag/latest` 和加速镜像直链 |
 | `-addr` | `:23676` | **统一监听地址**（控制台 + 设备 Agent 同端口）。默认双栈（IPv4/IPv6）；仅 IPv4 `0.0.0.0:23676`，仅 IPv6 `[::]:23676` |
 | `-tls` | `true` | 该端口启用 TLS（用 data 里的证书）；`false` 明文，适合反代/沙箱预览（Docker 镜像默认 false） |
 | `-admin-user` | `admin` | 首次启动创建的管理员用户名 |
@@ -281,7 +282,7 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 4. **实时画面 / 看屏**：进入首页「实时画面」。`实时画面`走屏幕采集（设备需手动授权一次屏幕共享）；`看屏模式`优先走无障碍截屏（Android 11+），低版本或无障碍不可用时自动走 ADB 截图，约 1fps。实时画面启动失败时也会自动回退到看屏模式。页面右侧「设备状态」里可直接改**开机自启**和**设备端诊断入口**两个开关。诊断入口默认隐藏：客户端首次安装不显示「诊断日志」按钮/窗口，**入网失败时自动显示**（方便直接导出日志排查），**入网成功后恢复隐藏**；只有在这里显式打开才会一直显示。日志本身始终记录并上报，隐藏的只是电视上的入口。
 5. **控制与功能页**：画面上点按/滑动/长按即穿透触控；右侧导航键、输入、音量、声音来源；顶部导航进入 定位管理 / 安装软件 / 设备管理 / 相机 / 相册 / 短信 / 通话记录 / 通讯录 / 文件管理 / 应用列表。定位管理里填的高德/百度 AK 会存到服务端（`settings` 表），换浏览器或换电脑登录都还在。
 6. **推送安装 APK**：见第 7 节 `/api/push/*` 流程；每次推送的安装记录都写到该设备的 `pushes` 记录里，刷新/重启服务都还在，删设备时一起清掉。
-7. **升级客户端**：把新的 BB Cast APK 放进服务端 `data/client-apk/`（文件名带 versionCode 更好，如 `bbcast-1.1.4-36.apk`），到「设备管理」点该设备的**升级客户端**，服务端把最新那个包推给设备安装；有系统安装权限就静默装，没有就弹系统确认。
+7. **升级客户端**：设备管理页的「客户端升级」卡片可以直接填下载地址并点“下载”。默认地址是 `https://github.com/ccwy/BBcast_server/releases/latest`；也支持 APK 直链、`releases/tag/latest` 和 ghproxy 一类加速镜像直链。服务端会解析 GitHub Release 里的 `.apk` 资产（优先 universal/arm64），下载并保存到 `data/client-apk/`。下载完成后点设备行的**升级客户端**推送；有系统安装权限就静默装，没有就弹系统确认。也可以继续手动把 APK 放进 `data/client-apk/`。
 
 ---
 
@@ -314,6 +315,8 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 | `GET /api/state` | 当前设备缓存状态（离线返回 `{offline:true}`） |
 | `GET /api/settings` · `POST /api/settings {items:{k:v}}` | 租户级持久化配置（键值入库）：定位管理的高德/百度 AK 等；键 ≤128、值 ≤4096 字符 |
 | `POST /api/device/diag {id,on}` | 开关**设备端诊断入口**：`on=false` 时电视上隐藏诊断按钮/窗口，日志照常记录并上报 |
+| `GET /api/client-update` | 返回 `{name?,downloadUrl}`：当前升级包文件名和预置下载地址 |
+| `POST /api/client-update/download {url?}` | 下载 APK 到 `data/client-apk/`；`url` 为空时用 `CLIENT_APK_URL`。支持直链、GitHub `releases/latest`/`releases/tag/latest`、镜像直链。返回 `{ok,name,size}` |
 | `POST /api/client-update {id?,silent?}` | 把 `data/client-apk/` 里最新的客户端 APK 推给指定设备（不传 `id` 用当前选中设备）；`silent` 默认 `true`，能静默就静默，失败设备回退系统安装确认；设备离线则排队，上线自动下发。返回 `{pushId,name,size,version,online}` |
 | `POST /api/device/rename` | `{id,name}` 重命名 |
 | `POST /api/device/delete` | `{id}` 删除（在线则断连） |

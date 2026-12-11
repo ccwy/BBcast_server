@@ -325,5 +325,13 @@
   "xport_failed": "WebRTC 失败",
   "xport_mode_p2p": "仅 P2P（禁用 TURN）",
   "col_appver": "客户端版本",
-  "upgrade_unknown_apk": "最新客户端安装包"
+  "upgrade_unknown_apk": "最新客户端安装包",
+  "upgrade_url_label": "客户端 APK 下载地址",
+  "upgrade_url_placeholder": "GitHub Releases latest 页面，或 APK 直链 / 镜像直链",
+  "upgrade_download": "下载",
+  "upgrade_downloading": "下载中…",
+  "upgrade_downloading_hint": "服务端正在下载并保存到 data/client-apk，请稍候…",
+  "upgrade_download_ok": "已保存 %s（%d MB），现在可以点设备行的“升级客户端”。",
+  "upgrade_download_fail": "下载失败：%s",
+  "upgrade_current": "当前升级包：%s"
 }

@@ -325,5 +325,13 @@
   "xport_failed": "WebRTC failed",
   "xport_mode_p2p": "Direct P2P only (disable TURN)",
   "col_appver": "App version",
-  "upgrade_unknown_apk": "latest client APK"
+  "upgrade_unknown_apk": "latest client APK",
+  "upgrade_url_label": "Client APK download URL",
+  "upgrade_url_placeholder": "GitHub Releases latest page, or an APK / mirror direct link",
+  "upgrade_download": "Download",
+  "upgrade_downloading": "Downloading…",
+  "upgrade_downloading_hint": "The server is downloading into data/client-apk, please wait…",
+  "upgrade_download_ok": "Saved %s (%d MB). You can now use “Upgrade client” on a device row.",
+  "upgrade_download_fail": "Download failed: %s",
+  "upgrade_current": "Current package: %s"
 }

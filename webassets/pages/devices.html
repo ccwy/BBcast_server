@@ -31,6 +31,14 @@
       <div class="card-body">
         <h6 class="card-title" data-i18n="upgrade_title">客户端升级</h6>
         <p class="card-text small text-secondary" data-i18n="upgrade_hint">把服务端 data/client-apk 里的客户端 APK 推给设备安装。</p>
+        <label class="form-label small mb-1" for="clientApkUrl" data-i18n="upgrade_url_label">客户端 APK 下载地址</label>
+        <div class="input-group">
+          <input id="clientApkUrl" class="form-control" type="url" autocomplete="off"
+                 data-i18n-ph="upgrade_url_placeholder"
+                 placeholder="https://github.com/owner/repo/releases/latest 或 APK 直链">
+          <button id="clientApkDownload" class="btn btn-primary" type="button" data-i18n="upgrade_download">下载</button>
+        </div>
+        <div id="clientApkMsg" class="form-text"></div>
       </div>
     </div>
     <div class="card mt-3">
