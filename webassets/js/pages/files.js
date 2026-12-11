@@ -1,7 +1,6 @@
 // 文件管理页：浏览设备目录、下载/预览文件、上传浏览器文件到当前目录（多文件、分片上传、进度条）
 import { $, esc, fmtSize } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
-import { token } from '../core/auth.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia, mediaKind } from '../components/media.js';
@@ -209,7 +208,6 @@ function postChunk(dir, name, base64, append, finish, onProgress) {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/files/upload');
     xhr.setRequestHeader('Content-Type', 'application/json');
-    if (token()) xhr.setRequestHeader('X-BB-Token', token());
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
     xhr.onload = () => {
       let j = null;

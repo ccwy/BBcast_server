@@ -48,6 +48,15 @@ body { background: #0d0d0f; }
   touch-action: none;
 }
 .live-stage canvas { cursor: crosshair; }
+/* 实时画面全屏：铺满整个屏幕，内容等比 contain（手机竖屏也能沉浸观看） */
+.live-stage:fullscreen, .live-stage:-webkit-full-screen {
+  width: 100vw; height: 100vh; max-width: none; max-height: none;
+  aspect-ratio: auto !important; border-radius: 0; background: #000;
+}
+.live-stage:fullscreen img, .live-stage:fullscreen canvas,
+.live-stage:-webkit-full-screen img, .live-stage:-webkit-full-screen canvas {
+  width: 100%; height: 100%; object-fit: contain;
+}
 .live-placeholder {
   color: #8e8e93;
   font-size: 15px;
@@ -137,7 +146,7 @@ body { background: #0d0d0f; }
 .ops-items { list-style: none; padding: 0; margin: 6px 0 0; font-size: 12px; }
 .ops-items li { padding: 3px 0; border-bottom: 1px solid #1c1c22; color: #c9c9cf; }
 .ops-photo { max-width: 100%; border-radius: 8px; margin-top: 6px; }
-@media (max-width: 1200px) { .live-grid { grid-template-columns: 1fr; } .live-diaglog { height: 22vh; } }
+@media (max-width: 1200px) { .live-grid { grid-template-columns: 1fr; } .live-center { order: -1; } .live-diaglog { height: 22vh; } }
 
 /* 权限状态行：名称：已授权/未授权（绿色=已授权，红色=未授权） */
 .perm-line { font-size: 12px; padding: 4px 2px; border-bottom: 1px solid #1c1c22; font-weight: 500; }

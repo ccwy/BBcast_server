@@ -116,27 +116,6 @@ func init() {
 	dummySaltB64, dummyHashB64, _ = auth.HashPassword("bbcast-timing-equalizer-dummy")
 }
 
-// validatePasswordStrength 返回空串表示通过，否则返回中文失败原因。
-// 策略：至少 10 位，且同时包含字母和数字，拒绝 123456 这类弱口令。
-func validatePasswordStrength(pw string) string {
-	if len([]rune(pw)) < 10 {
-		return "密码至少 10 位"
-	}
-	var hasLetter, hasDigit bool
-	for _, c := range pw {
-		switch {
-		case c >= '0' && c <= '9':
-			hasDigit = true
-		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c > 0x7f:
-			hasLetter = true
-		}
-	}
-	if !hasLetter || !hasDigit {
-		return "密码需同时包含字母和数字"
-	}
-	return ""
-}
-
 // ===== 安全响应头 =====
 // setSecurityHeaders 为所有响应补充基础安全头。
 // CSP 采用宽松但有效的策略：允许自身与外链脚本/地图瓦片、内联样式、ws/wss 与 blob/媒体，
@@ -146,7 +125,7 @@ func setSecurityHeaders(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
-	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 	h.Set("Permissions-Policy", "camera=(self), microphone=(self), geolocation=(self)")
 	h.Set("Content-Security-Policy",
 		"default-src 'self'; "+
@@ -154,11 +133,12 @@ func setSecurityHeaders(w http.ResponseWriter, r *http.Request) {
 			"object-src 'none'; "+
 			"frame-ancestors 'none'; "+
 			"form-action 'self'; "+
-			"script-src 'self' 'unsafe-inline' https:; "+
+			"script-src 'self' 'unsafe-inline' blob: https:; "+
 			"style-src 'self' 'unsafe-inline'; "+
 			"img-src 'self' data: blob: https:; "+
 			"media-src 'self' blob: data:; "+
 			"font-src 'self' data:; "+
+			"worker-src 'self' blob:; "+
 			"connect-src 'self' ws: wss: https:")
 	if isHTTPS(r) {
 		h.Set("Strict-Transport-Security", "max-age=31536000")

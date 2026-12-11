@@ -13,6 +13,13 @@ export function initScreen(c) {
   paint = ctx.canvas.getContext('2d');
 }
 
+// 让画面舞台跟随实际帧的宽高比：竖屏设备→竖屏舞台，横屏设备→横屏舞台。
+// 这是“实时画面只能横屏”的根因修复：原来 .live-stage 固定 16:9，竖屏设备被压成横条。
+function syncStageAspect(w, h) {
+  if (!ctx || !ctx.stage || !w || !h) return;
+  try { ctx.stage.style.aspectRatio = w + ' / ' + h; } catch (_) {}
+}
+
 export function resetScreen() {
   vConfigured = false; vDecoded = 0; vErrors = 0; vCodec = null; vNeedKey = true;
   try { vdec && vdec.reset(); } catch (_) {}
@@ -27,6 +34,7 @@ function initDecoder() {
           ctx.canvas.width = frame.displayWidth;
           ctx.canvas.height = frame.displayHeight;
         }
+        syncStageAspect(frame.displayWidth, frame.displayHeight);
         paint.drawImage(frame, 0, 0);
         vDecoded++;
         ctx.state.liveShown++;
@@ -132,6 +140,12 @@ function showJpegBytes(bytes) {
         if (li) li.textContent = '画面解码失败：收到的 JPEG 无效';
       });
     }
+    if (!ctx.img.__bbLoadHooked) {
+      ctx.img.__bbLoadHooked = true;
+      ctx.img.addEventListener('load', function () {
+        syncStageAspect(ctx.img.naturalWidth, ctx.img.naturalHeight);
+      });
+    }
     ctx.img.src = url;
     ctx.img.hidden = false;
     ctx.canvas.hidden = true;
@@ -142,6 +156,7 @@ function showJpegBytes(bytes) {
       if (ctx.canvas.width !== im.naturalWidth || ctx.canvas.height !== im.naturalHeight) {
         ctx.canvas.width = im.naturalWidth; ctx.canvas.height = im.naturalHeight;
       }
+      syncStageAspect(im.naturalWidth, im.naturalHeight);
       paint.drawImage(im, 0, 0);
       ctx.canvas.hidden = false;
       ctx.placeholder.hidden = true;

@@ -92,12 +92,8 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
-	if len(req.Username) < 3 {
-		writeErr(w, http.StatusUnprocessableEntity, "用户名至少 3 位")
-		return
-	}
-	if msg := validatePasswordStrength(req.Password); msg != "" {
-		writeErr(w, http.StatusUnprocessableEntity, msg)
+	if len(req.Username) < 3 || len(req.Password) < 6 {
+		writeErr(w, http.StatusUnprocessableEntity, "用户名至少 3 位、密码至少 6 位")
 		return
 	}
 	if _, ok := s.St.UserByUsername(req.Username); ok {
@@ -164,8 +160,8 @@ func (s *Server) handleAccountCredentials(w http.ResponseWriter, r *http.Request
 
 	pwdHash, salt := u.PwdHash, u.Salt
 	if req.NewPassword != "" {
-		if msg := validatePasswordStrength(req.NewPassword); msg != "" {
-			writeErr(w, http.StatusUnprocessableEntity, msg)
+		if len(req.NewPassword) < 6 {
+			writeErr(w, http.StatusUnprocessableEntity, "新密码至少 6 位")
 			return
 		}
 		var err error

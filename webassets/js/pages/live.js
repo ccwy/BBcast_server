@@ -526,6 +526,29 @@ async function startScreenCapture() {
 }
 
 $('#liveToggle').onclick = () => { state.livePlaying ? stopLive() : startLive(); };
+// 全屏按钮：把画面舞台铺满整个屏幕，手机竖屏时可沉浸观看（内容等比 contain）。
+// 这是“实时画面只能横屏看”的实用解法：竖屏手机全屏后画面最大化，横屏设备全屏后更沉浸。
+const fsBtn = document.getElementById('liveFullscreen');
+if (fsBtn) {
+  fsBtn.onclick = () => {
+    const st = els.stage;
+    if (!st) return;
+    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+      const req = st.requestFullscreen || st.webkitRequestFullscreen || st.msRequestFullscreen;
+      if (req) req.call(st);
+    } else {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen;
+      if (exit) exit.call(document);
+    }
+  };
+  const onFsChange = () => {
+    const active = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    fsBtn.textContent = active ? '✕ 退出全屏' : '⛶ 全屏';
+    setTimeout(() => { try { window.dispatchEvent(new Event('resize')); } catch (_) {} }, 120);
+  };
+  document.addEventListener('fullscreenchange', onFsChange);
+  document.addEventListener('webkitfullscreenchange', onFsChange);
+}
 if ($('#liveShotToggle')) $('#liveShotToggle').onclick = () => { state.shotMode ? stopShotMode() : startShotMode(); };
 if ($('#liveVirtualToggle')) $('#liveVirtualToggle').onclick = () => { state.virtualMode ? stopVirtual() : startVirtual(); };
 $('#fpsGroup').querySelectorAll('button').forEach(b => {

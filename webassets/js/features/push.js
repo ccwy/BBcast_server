@@ -1,6 +1,6 @@
 // 文件上传：拖拽/选择、队列与进度、安装记录表格，支持重推/取消/删除
 import { $, esc, fmtTime } from '../core/dom.js';
-import { api, token, forget } from '../core/auth.js';
+import { api, forget } from '../core/auth.js';
 import { postData, friendlyError } from '../core/remote.js';
 import { currentDeviceId, fetchDevices } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
@@ -92,7 +92,6 @@ function sendChunk(id, blob, append, finish, onProgress) {
     current = { id, xhr };
     xhr.open('POST', '/api/push/' + id + '/chunk?append=' + (append ? 1 : 0) +
       '&finish=' + (finish ? 1 : 0));
-    xhr.setRequestHeader('X-BB-Token', token() || '');
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
     xhr.onload = () => {
       if (xhr.status === 401) { forget(); location.replace('/login'); reject(new Error('401')); return; }
