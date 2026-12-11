@@ -21,6 +21,7 @@
   "live_shot_fail": "View mode failed: enable accessibility on Android 11+, or enable and authorize ADB debugging (127.0.0.1:5555) on Android 6–10. You can also use Start live (MediaProjection).",
   "live_virtual_start": "Open virtual display",
   "live_virtual_stop": "Close virtual display",
+  "live_virtual_need_android10": "Virtual screen requires Android 10 or newer",
   "live_virtual_need_adb": "Virtual display requires authorized ADB debugging (Android 10+).",
   "live_virtual_connecting": "Virtual display: creating a separate display…",
   "live_virtual_hint": "The virtual display is separate; the TV screen is unaffected. Tap an app icon in the stream to open it there.",
