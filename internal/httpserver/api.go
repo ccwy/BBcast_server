@@ -612,7 +612,8 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, sess *au
 	}
 }
 
-// handleDeviceDelete 删除设备（在线则同时断开其连接）。
+// handleDeviceDelete 删除设备：在线则断开，并在同一操作里吊销该设备公钥。
+// 设备行保留为墓碑，前端列表通过 revoked 过滤，不再出现。
 func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -635,9 +636,12 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	s.H.Unregister(req.ID) // 在线则断开
-	s.St.DeleteDevice(req.ID)
-	s.St.Audit("device.delete", map[string]any{"deviceId": req.ID})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if err := s.St.DeleteDevice(req.ID); err != nil {
+		writeErr(w, http.StatusInternalServerError, "删除设备失败")
+		return
+	}
+	s.St.Audit("device.revoke", map[string]any{"deviceId": req.ID})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revoked": true})
 }
 
 func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -990,7 +994,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	const tenant = "tenant-default"
 	now := time.Now()
 	if exist, ok := s.St.DeviceByPubKey(tenant, req.PubKey); ok {
-		// 已吊销的设备不能靠重新入网“复活”，否则被管理员删除/吊销的客户端可以自己回来。
+		// 删除设备时会保留吊销墓碑：同一把公钥不能再靠重新入网“复活”。
 		if exist.Revoked {
 			writeErr(w, http.StatusForbidden, "设备已被吊销，请联系管理员")
 			return
@@ -1005,7 +1009,8 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 未登录接口的兜底上限：防止自动化脚本无限注册设备占满数据库/设备列表。
-	if len(s.St.DevicesByTenant(tenant)) >= 500 {
+	// 已吊销的墓碑不算名额，否则反复删除会把租户的 500 台名额耗尽。
+	if s.St.CountActiveDevices(tenant) >= 500 {
 		writeErr(w, http.StatusTooManyRequests, "设备数量已达上限")
 		return
 	}

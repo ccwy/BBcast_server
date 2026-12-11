@@ -46,8 +46,8 @@ func TestPushPersistsAcrossReload(t *testing.T) {
 	}
 }
 
-// 删设备时安装记录一起删掉，不留孤儿数据。
-func TestDeleteDeviceRemovesPushes(t *testing.T) {
+// 删设备时同步吊销：设备行保留为墓碑，安装记录清空，同一把公钥不能再次入网。
+func TestDeleteDeviceRevokesAndRemovesPushes(t *testing.T) {
 	st := newTestStore(t)
 	if err := st.CreateDevice(Device{ID: "dev-2", TenantID: "t1", Name: "卧室", PubKeyB64: "pk2"}); err != nil {
 		t.Fatalf("建设备失败: %v", err)
@@ -60,5 +60,15 @@ func TestDeleteDeviceRemovesPushes(t *testing.T) {
 	}
 	if got := st.PushesByDevice("dev-2"); len(got) != 0 {
 		t.Fatalf("删设备后安装记录应清空，实际还有 %d 条", len(got))
+	}
+	d, ok := st.DeviceByPubKey("t1", "pk2")
+	if !ok {
+		t.Fatal("删设备后必须保留吊销墓碑，否则同一把公钥可以重新入网")
+	}
+	if !d.Revoked {
+		t.Fatal("删除设备时必须把 revoked 置为 true")
+	}
+	if got := st.CountActiveDevices("t1"); got != 0 {
+		t.Fatalf("已吊销设备不应占用入网名额，实际 active=%d", got)
 	}
 }

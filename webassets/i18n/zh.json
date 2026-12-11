@@ -174,7 +174,7 @@
   "act_cancel": "取消",
   "act_del_rec": "删除",
   "rename_prompt": "输入新的设备名称",
-  "confirm_delete": "确认删除设备「{0}」？",
+  "confirm_delete": "确认删除并吊销设备「{0}」？删除后该设备将无法再次入网。",
   "uploading": "上传中 {0}%",
   "re_push_ok": "已重新推送",
   "st_pending": "等待确认",

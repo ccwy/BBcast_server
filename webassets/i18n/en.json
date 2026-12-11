@@ -174,7 +174,7 @@
   "act_cancel": "Cancel",
   "act_del_rec": "Delete",
   "rename_prompt": "Enter new device name",
-  "confirm_delete": "Delete device “{0}”?",
+  "confirm_delete": "Delete and revoke device “{0}”? This device will no longer be able to enroll.",
   "uploading": "Uploading {0}%",
   "re_push_ok": "Re-pushed",
   "st_pending": "Pending",

@@ -290,8 +290,19 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 	return err
 }
 
-// DeleteDevice 删除设备，并级联删除这台设备的安装记录与内存里的定位，
-// 避免设备删掉后安装记录还挂在库里（用户要求：记录属于设备，设备没了记录也没了）。
+// CountActiveDevices 返回未吊销设备数。已吊销的设备会保留为墓碑，
+// 不能算进入网上限，否则反复删除会占满租户名额。
+func (s *Store) CountActiveDevices(tenant string) int {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM devices WHERE tenant_id=? AND revoked=0`, tenant).Scan(&n); err != nil {
+		return 0
+	}
+	return n
+}
+
+// DeleteDevice 删除设备时同步吊销：保留 devices 行作为墓碑并把 revoked 置 1，
+// 这样同一把公钥再次入网会被 handleEnroll 拒绝；同时清空安装记录和内存定位。
+// 删除的不只是列表项，服务端从此不再接受这把设备公钥。
 func (s *Store) DeleteDevice(id string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -301,7 +312,7 @@ func (s *Store) DeleteDevice(id string) error {
 		tx.Rollback()
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM devices WHERE id=?`, id); err != nil {
+	if _, err := tx.Exec(`UPDATE devices SET revoked=1, online=0 WHERE id=?`, id); err != nil {
 		tx.Rollback()
 		return err
 	}

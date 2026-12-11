@@ -322,7 +322,7 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 | `GET /api/client-update/download/status?id=` | 返回 `{status,read,total,size,speed,name,error}`；`speed` 单位字节/秒 |
 | `POST /api/client-update {id?,silent?}` | 把 `data/client-apk/` 里最新的客户端 APK 推给指定设备（不传 `id` 用当前选中设备）；`silent` 默认 `true`，能静默就静默，失败设备回退系统安装确认；设备离线则排队，上线自动下发。返回 `{pushId,name,size,version,online}` |
 | `POST /api/device/rename` | `{id,name}` 重命名 |
-| `POST /api/device/delete` | `{id}` 删除（在线则断连） |
+| `POST /api/device/delete` | `{id}` 删除并吊销设备（在线则断连，保留公钥墓碑，不能再次入网） |
 | `POST /api/text` | body 为纯文本 → 中继 `text_set` 写入设备当前焦点输入框 |
 | `GET /api/locations` | 本租户各设备最新定位 `{locations:[...]}` |
 | `POST /api/location/start` · `POST /api/location/stop` | 控制设备定位采集启停 |
