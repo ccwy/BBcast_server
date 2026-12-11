@@ -16,8 +16,8 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * 设备端录音：用 AudioRecord 把麦克风 PCM16 直接写成 WAV，停止后上传到服务端媒体库。
- * 与 AudioCapture 的区别：AudioCapture 是实时推流，这里是本地落文件、录完再上传。
+ * 设备端录音：用 AudioRecord 把麦克风 PCM16 直接写成临时 WAV，停止后自动上传到服务端并删除本地文件。
+ * 与 AudioCapture 的区别：AudioCapture 是实时推流，这里是临时落文件、录完立即上传。
  */
 object DeviceRecorder {
     private const val SR = 44100
@@ -37,6 +37,8 @@ object DeviceRecorder {
         // 实时推流和本地录音不能同时占用麦克风；开始本地录音前先停掉推流。
         try { AudioCapture.stop() } catch (_: Exception) {}
         val dir = File(ctx.filesDir, "recordings").apply { mkdirs() }
+        // 客户端不保留录音：清理上次异常退出/上传失败可能留下的临时 WAV。
+        dir.listFiles()?.forEach { if (it.isFile && it.name.endsWith(".wav")) it.delete() }
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val f = File(dir, "rec-$ts.wav")
         val out = try { FileOutputStream(f) } catch (e: Exception) {
@@ -152,6 +154,8 @@ object DeviceRecorder {
             JSONObject().put("ok", true).put("name", displayName).put("size", bytes).put("item", res)
         } catch (e: Exception) {
             Diag.log("[录音] 上传失败：${e.message}")
+            // 客户端不保存录音文件；上传失败也删除临时文件，避免在设备上残留。
+            f.delete()
             JSONObject().put("ok", false).put("reason", e.message ?: "upload_failed")
         }
     }

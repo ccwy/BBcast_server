@@ -19,7 +19,7 @@ type Item struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	Kind      string    `json:"kind"`   // photo | video | file | audio
-	Source    string    `json:"source"` // camera | gallery | recording-device | recording-server | recording-browser
+	Source    string    `json:"source"` // camera | gallery | recording-device | recording-server
 	Ext       string    `json:"ext"`
 	Size      int64     `json:"size"`
 	CreatedAt time.Time `json:"createdAt"`

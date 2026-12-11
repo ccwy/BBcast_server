@@ -225,3 +225,11 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 .bb-pair-input:focus { outline: 2px solid #0d6efd; border-color: transparent; }
 .bb-pair-error { color: #ff6b6b; margin: 6px 0 0; }
 .bb-pair-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 18px 18px; }
+
+/* 录音列表内嵌波形播放器 */
+.rec-wave {
+  margin-top: 6px;
+  min-height: 38px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .03);
+}

@@ -1,4 +1,5 @@
-// 录音页：浏览器麦克风、设备端录音、服务端录音，以及录音文件管理。
+// 录音页：设备端录音（停止后自动上传）、服务端录音、实时对话，以及录音文件管理。
+import WaveSurfer from '../../lib/wavesurfer.esm.js';
 import { $ } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { currentDeviceId, onDevicesChange } from '../core/devices.js';
@@ -10,10 +11,14 @@ import { friendlyError } from '../core/remote.js';
 mountNav('recordings');
 
 const state = {
-  talkOn: false, deviceRecOn: false, serverRecOn: false, browserRecOn: false,
+  talkOn: false, deviceRecOn: false, serverRecOn: false,
   ws: null, wsReady: false, audioCtx: null, micStream: null, micNode: null,
-  mediaRecorder: null, mediaChunks: [], pendingStop: null, items: [],
+  items: [], deviceId: '',
 };
+
+// 每个录音行一个波形播放器；列表重绘时销毁，避免残留 audio 元素和定时器。
+const players = new Map();
+const blobCache = new Map();
 
 function setMsg(text, kind = 'secondary') {
   const el = $('#recMsg');
@@ -72,9 +77,24 @@ function badge(text, cls) {
   return s;
 }
 
+function destroyPlayers() {
+  for (const ws of players.values()) {
+    try { ws.destroy(); } catch (_) {}
+  }
+  players.clear();
+}
+
+function itemFileName(it) {
+  const base = String(it.name || it.id || 'recording').trim();
+  const ext = String(it.ext || '').replace(/^\./, '');
+  if (!ext) return base;
+  return base.toLowerCase().endsWith('.' + ext.toLowerCase()) ? base : base + '.' + ext;
+}
+
 function renderList() {
   const tb = $('#recTbody');
   if (!tb) return;
+  destroyPlayers();
   tb.replaceChildren();
   $('#recEmpty').classList.toggle('d-none', state.items.length > 0);
   for (const it of state.items) {
@@ -84,20 +104,18 @@ function renderList() {
     name.className = 'fw-semibold';
     name.textContent = it.name || it.id;
     nameTd.appendChild(name);
-    const audio = document.createElement('audio');
-    audio.controls = true;
-    audio.preload = 'none';
-    audio.src = it.url;
-    audio.className = 'mt-1';
-    audio.style.maxWidth = '320px';
-    audio.style.height = '30px';
-    nameTd.appendChild(audio);
+
+    // wavesurfer 容器：点击“播放”后按需拉取带鉴权的 blob，再交给播放器解码。
+    const wave = document.createElement('div');
+    wave.className = 'rec-wave';
+    wave.style.width = '320px';
+    wave.style.maxWidth = '100%';
+    wave.style.height = '38px';
+    nameTd.appendChild(wave);
     tr.appendChild(nameTd);
 
     const storageTd = document.createElement('td');
-    storageTd.appendChild(it.storage === 'client'
-      ? badge(t('rec_storage_client'), 'text-bg-info')
-      : badge(t('rec_storage_server'), 'text-bg-success'));
+    storageTd.appendChild(badge(t('rec_storage_server'), 'text-bg-success'));
     tr.appendChild(storageTd);
 
     const originTd = document.createElement('td');
@@ -119,10 +137,15 @@ function renderList() {
 
     const actTd = document.createElement('td');
     actTd.className = 'text-end text-nowrap';
-    const dl = document.createElement('a');
+    const play = document.createElement('button');
+    play.className = 'btn btn-sm btn-outline-info me-1';
+    play.textContent = t('rec_play');
+    play.dataset.on = '';
+    play.onclick = () => togglePlay(it, wave, play);
+    const dl = document.createElement('button');
     dl.className = 'btn btn-sm btn-outline-secondary me-1';
     dl.textContent = t('rec_download');
-    dl.href = it.url + '?download=1';
+    dl.onclick = () => downloadItem(it);
     const rn = document.createElement('button');
     rn.className = 'btn btn-sm btn-outline-light me-1';
     rn.textContent = t('rec_rename');
@@ -131,7 +154,7 @@ function renderList() {
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('rec_delete');
     del.onclick = () => deleteItem(it);
-    actTd.append(dl, rn, del);
+    actTd.append(play, dl, rn, del);
     tr.appendChild(actTd);
     tb.appendChild(tr);
   }
@@ -145,6 +168,72 @@ async function loadList() {
     renderList();
   } catch (e) {
     setMsg(t('rec_load_fail', friendlyError(e)), 'danger');
+  }
+}
+
+async function getBlob(it) {
+  if (blobCache.has(it.id)) return blobCache.get(it.id);
+  const r = await api(it.url);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const blob = await r.blob();
+  if (!blob.size) throw new Error('empty recording');
+  blobCache.set(it.id, blob);
+  return blob;
+}
+
+async function togglePlay(it, wave, btn) {
+  let ws = players.get(it.id);
+  if (ws && ws.isPlaying()) {
+    ws.pause();
+    btn.textContent = t('rec_play');
+    return;
+  }
+  btn.disabled = true;
+  try {
+    if (!ws) {
+      ws = WaveSurfer.create({
+        container: wave,
+        height: 38,
+        waveColor: '#6c757d',
+        progressColor: '#0dcaf0',
+        cursorColor: '#0dcaf0',
+        cursorWidth: 1,
+        barWidth: 2,
+        barGap: 2,
+        barRadius: 2,
+        normalize: true,
+        sampleRate: 44100,
+      });
+      ws.on('play', () => { btn.textContent = t('rec_pause'); });
+      ws.on('pause', () => { btn.textContent = t('rec_play'); });
+      ws.on('finish', () => { btn.textContent = t('rec_play'); });
+      ws.on('error', err => setMsg(friendlyError(err), 'danger'));
+      players.set(it.id, ws);
+      await ws.loadBlob(await getBlob(it));
+    }
+    await ws.play();
+  } catch (e) {
+    try { ws?.destroy(); } catch (_) {}
+    players.delete(it.id);
+    setMsg(t('rec_play_fail', friendlyError(e)), 'danger');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function downloadItem(it) {
+  try {
+    const blob = await getBlob(it);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = itemFileName(it);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  } catch (e) {
+    setMsg(t('rec_download_fail', friendlyError(e)), 'danger');
   }
 }
 
@@ -163,12 +252,13 @@ async function deleteItem(it) {
   if (!confirm(t('rec_delete_confirm', it.name || it.id))) return;
   try {
     await post('/api/recordings/delete', { id: it.id });
+    blobCache.delete(it.id);
     if (state.items.some(x => x.id === it.id)) state.items = state.items.filter(x => x.id !== it.id);
     renderList();
   } catch (e) { setMsg(friendlyError(e), 'danger'); }
 }
 
-// ---------- 音频播放 ----------
+// ---------- 音频播放（实时对话） ----------
 function ensureAudio() {
   if (!state.audioCtx) {
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -225,7 +315,7 @@ function pcm16Base64(float32, inRate, outRate = 44100) {
 async function startTalk() {
   if (!needDevice()) return;
   if (!state.wsReady) { setMsg(t('rec_ws_not_ready'), 'warning'); return; }
-  if (state.deviceRecOn || state.serverRecOn || state.browserRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  if (state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     setMsg(t('rec_mic_unsupported'), 'warning');
     return;
@@ -281,7 +371,7 @@ async function stopTalk(silent = false) {
 // ---------- 设备端 / 服务端录音 ----------
 async function startDeviceRec() {
   if (!needDevice()) return;
-  if (state.talkOn || state.serverRecOn || state.browserRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  if (state.talkOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
   const name = '设备录音-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
   setMsg(t('rec_device_starting'), 'secondary');
   try {
@@ -317,7 +407,7 @@ async function stopDeviceRec() {
 
 async function startServerRec() {
   if (!needDevice()) return;
-  if (state.talkOn || state.deviceRecOn || state.browserRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  if (state.talkOn || state.deviceRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
   const name = '服务端录音-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
   setMsg(t('rec_server_starting'), 'secondary');
   try {
@@ -350,48 +440,6 @@ async function stopServerRec() {
   }
 }
 
-// ---------- 浏览器麦克风录音 ----------
-async function startBrowserRec() {
-  if (state.talkOn || state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
-  if (!window.MediaRecorder) { setMsg(t('rec_mic_unsupported'), 'warning'); return; }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-    const mr = new MediaRecorder(stream, { mimeType: mime });
-    state.mediaChunks = [];
-    mr.ondataavailable = e => { if (e.data && e.data.size) state.mediaChunks.push(e.data); };
-    mr.onstop = async () => {
-      try { stream.getTracks().forEach(x => x.stop()); } catch (_) {}
-      const blob = new Blob(state.mediaChunks, { type: 'audio/webm' });
-      const name = '麦克风-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
-      setMsg(t('rec_uploading'), 'secondary');
-      try {
-        const r = await api('/api/recordings/upload?name=' + encodeURIComponent(name) + '&ext=webm', {
-          method: 'POST', body: blob, headers: { 'Content-Type': 'audio/webm' },
-        });
-        await readJSON(r);
-        setMsg(t('rec_saved'), 'success');
-        await loadList();
-      } catch (e) { setMsg(friendlyError(e), 'danger'); }
-      state.browserRecOn = false;
-      setButton($('#recMic'), false, t('rec_mic'));
-      setStatus('rec_idle');
-    };
-    state.mediaRecorder = mr;
-    state.browserRecOn = true;
-    mr.start(250);
-    setButton($('#recMic'), true, t('rec_mic_stop'));
-    setStatus('rec_status_browser');
-    setMsg(t('rec_mic_hint'), 'info');
-  } catch (e) { setMsg(friendlyError(e), 'danger'); }
-}
-
-function stopBrowserRec() {
-  const mr = state.mediaRecorder;
-  if (mr && mr.state !== 'inactive') mr.stop();
-  state.mediaRecorder = null;
-}
-
 // ---------- 按钮状态 ----------
 function setButton(el, on, label) {
   if (!el) return;
@@ -405,10 +453,17 @@ function bind() {
   $('#recTalk').onclick = () => state.talkOn ? stopTalk() : startTalk();
   $('#recDevice').onclick = () => state.deviceRecOn ? stopDeviceRec() : startDeviceRec();
   $('#recServer').onclick = () => state.serverRecOn ? stopServerRec() : startServerRec();
-  $('#recMic').onclick = () => state.browserRecOn ? stopBrowserRec() : startBrowserRec();
   $('#recRefresh').onclick = loadList;
-  onDevicesChange(renderList);
-  onLangChange(() => { renderList(); setStatus(state.talkOn ? 'rec_status_talk' : state.deviceRecOn ? 'rec_status_device' : state.serverRecOn ? 'rec_status_server' : state.browserRecOn ? 'rec_status_browser' : 'rec_idle'); });
+  onDevicesChange(() => {
+    const id = currentDeviceId();
+    if (id === state.deviceId) return;
+    state.deviceId = id;
+    loadList();
+  });
+  onLangChange(() => {
+    renderList();
+    setStatus(state.talkOn ? 'rec_status_talk' : state.deviceRecOn ? 'rec_status_device' : state.serverRecOn ? 'rec_status_server' : 'rec_idle');
+  });
 }
 
 async function main() {
@@ -425,9 +480,6 @@ async function main() {
   window.addEventListener('beforeunload', () => {
     if (state.talkOn && state.ws && state.wsReady) {
       try { state.ws.send(JSON.stringify({ type: 'talk_stop' })); } catch (_) {}
-    }
-    if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
-      try { state.mediaRecorder.stop(); } catch (_) {}
     }
   });
 }

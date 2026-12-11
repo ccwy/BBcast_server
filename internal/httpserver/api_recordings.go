@@ -11,13 +11,11 @@ import (
 	"bbcast/server/internal/media"
 )
 
-const maxBrowserRecordingBytes = int64(512) << 20
-
 type recordingView struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
-	Storage   string    `json:"storage"` // client | server
-	Origin    string    `json:"origin"`  // device | browser | server
+	Storage   string    `json:"storage"` // 统一为 server：设备端录音也会自动上传
+	Origin    string    `json:"origin"`  // device | server
 	Ext       string    `json:"ext"`
 	Size      int64     `json:"size"`
 	Duration  float64   `json:"duration"`
@@ -26,13 +24,9 @@ type recordingView struct {
 }
 
 func viewRecording(it media.Item) recordingView {
-	storage := "server"
 	origin := "server"
-	switch it.Source {
-	case "recording-device":
-		storage, origin = "client", "device"
-	case "recording-browser":
-		origin = "browser"
+	if it.Source == "recording-device" {
+		origin = "device"
 	}
 	duration := 0.0
 	if strings.EqualFold(it.Ext, "wav") && it.Size > 44 {
@@ -40,7 +34,7 @@ func viewRecording(it media.Item) recordingView {
 		duration = float64(it.Size-44) / (44100 * 2)
 	}
 	return recordingView{
-		ID: it.ID, Name: it.Name, Storage: storage, Origin: origin, Ext: it.Ext,
+		ID: it.ID, Name: it.Name, Storage: "server", Origin: origin, Ext: it.Ext,
 		Size: it.Size, Duration: duration, CreatedAt: it.CreatedAt,
 		URL: "/api/media/file/" + it.ID,
 	}
@@ -68,8 +62,6 @@ func (s *Server) handleRecordings(w http.ResponseWriter, r *http.Request, sess *
 		s.handleRecordingRename(w, r, sess)
 	case "delete":
 		s.handleRecordingDelete(w, r, sess)
-	case "upload":
-		s.handleRecordingUpload(w, r, sess)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}
@@ -260,27 +252,4 @@ func (s *Server) handleRecordingDelete(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// handleRecordingUpload 接收浏览器 MediaRecorder 录好的音频（webm/ogg 等）并入库。
-func (s *Server) handleRecordingUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	name := strings.TrimSpace(r.URL.Query().Get("name"))
-	ext := strings.TrimSpace(r.URL.Query().Get("ext"))
-	if ext == "" {
-		ext = "webm"
-	}
-	if r.ContentLength > maxBrowserRecordingBytes {
-		writeErr(w, http.StatusRequestEntityTooLarge, "录音文件过大")
-		return
-	}
-	item, err := s.Media.Save(name, "audio", "recording-browser", ext, io.LimitReader(r.Body, maxBrowserRecordingBytes+1), maxBrowserRecordingBytes)
-	if err != nil {
-		writeErr(w, http.StatusUnprocessableEntity, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": viewRecording(item)})
 }
