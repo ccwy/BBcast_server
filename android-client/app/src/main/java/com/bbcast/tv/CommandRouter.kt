@@ -402,13 +402,19 @@ object CommandRouter {
                                     .getOrElse { "ADB 失败：${adbErr.message}" }
                             }
                     }
+                    if (args.optBoolean("full", false)) {
+                        return true to JSONObject().put("log", raw.takeLast(200000))
+                    }
                     val keep = raw.lineSequence().filter { line ->
                         line.contains("bbcast", true) || line.contains("AndroidRuntime", true) ||
                             line.contains("DEBUG", true) || line.contains("libc", true) ||
                             line.contains("tombstone", true) || line.contains("FATAL", true) ||
+                            line.contains("Fatal", true) || line.contains("Check failed", true) ||
+                            line.contains("libjingle", true) || line.contains("jni_zero", true) ||
+                            line.contains("webrtc", true) || line.contains("Abort message", true) ||
                             line.contains("BBcastRtc", true)
                     }.joinToString("\n")
-                    true to JSONObject().put("log", keep.takeLast(60000))
+                    true to JSONObject().put("log", keep.takeLast(120000))
                 }
                 else -> false to JSONObject().put("reason", "unknown op: $op")
             }
