@@ -432,38 +432,40 @@ func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess
 	s.relayData(w, r, sess, op, map[string]any{}, 60000)
 }
 
-// handleScreenshot 保存“实时画面截屏”到媒体库的“截屏”文件夹（source=screenshot）。
-// 前端把当前画面编码成 dataURL(JPEG/PNG) POST 上来，解码后落到 <data>/media/screenshots/。
+// handleScreenshot 触发“设备端真截屏”，并把截图保存到媒体库的“截屏”文件夹（source=screenshot）。
+// 由设备客户端自己截屏（Android 11+ 无障碍 takeScreenshot，或本机 ADB screencap），回传 JPEG(base64)，
+// 服务端解码后落到 <data>/media/screenshots/。
 func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	var req struct {
-		Image string `json:"image"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 48<<20)).Decode(&req); err != nil {
-		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+	res, code, reason := s.doRelay(r, sess, "screenshot", map[string]any{}, 20000)
+	if code != http.StatusOK {
+		writeErr(w, code, reason)
 		return
 	}
-	data := strings.TrimSpace(req.Image)
-	if data == "" {
-		writeErr(w, http.StatusUnprocessableEntity, "缺少图片数据")
-		return
-	}
-	ext := "jpg"
-	if strings.HasPrefix(data, "data:") {
-		if i := strings.IndexByte(data, ','); i >= 0 {
-			if strings.Contains(data[:i], "png") {
-				ext = "png"
-			}
-			data = data[i+1:]
+	if !res.OK {
+		msg := res.Reason
+		if msg == "" {
+			msg = "截屏失败"
 		}
-	}
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(data))
-	if err != nil || len(raw) == 0 {
-		writeErr(w, http.StatusUnprocessableEntity, "无效的图片数据")
+		writeErr(w, http.StatusConflict, msg)
 		return
+	}
+	var d struct {
+		Image string `json:"image"`
+		Ext   string `json:"ext"`
+	}
+	_ = json.Unmarshal(res.Data, &d)
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(d.Image))
+	if err != nil || len(raw) == 0 {
+		writeErr(w, http.StatusInternalServerError, "设备返回的截图无效")
+		return
+	}
+	ext := strings.ToLower(strings.TrimSpace(d.Ext))
+	if ext == "" {
+		ext = "jpg"
 	}
 	name := "截图-" + time.Now().Format("20060102-150405")
 	it, err := s.Media.Save(name, "photo", "screenshot", ext, bytes.NewReader(raw), 0)

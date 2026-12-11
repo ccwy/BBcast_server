@@ -84,6 +84,12 @@ object CommandRouter {
                     ScreenShotMode.stop()
                     true to JSONObject()
                 }
+                "screenshot" -> {
+                    // 设备端真截屏（无障碍/ADB），回传 JPEG base64，由服务端保存到媒体库“截屏”文件夹
+                    val jpg = ScreenShotMode.captureOnce(ctx)
+                    val b64 = android.util.Base64.encodeToString(jpg, android.util.Base64.NO_WRAP)
+                    true to JSONObject().put("image", b64).put("ext", "jpg")
+                }
                 "adb_auth" -> {
                     // 网页“授权 ADB”：主动握手一次，触发电视上的“允许 USB 调试”，成功后状态会随 state 上报
                     val st = withContext(Dispatchers.IO) { Adb.authorize(ctx) }

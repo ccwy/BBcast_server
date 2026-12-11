@@ -119,6 +119,28 @@ object ScreenShotMode {
         return withContext(Dispatchers.IO) { Adb.screenshot(ctx) }
     }
 
+    /** 一次性截屏（供网页“截屏保存到媒体库”调用）：用与看屏相同的采集源抓一帧，返回 JPEG 字节。 */
+    suspend fun captureOnce(ctx: Context, maxSide: Int = 1280): ByteArray {
+        val canA11y = Build.VERSION.SDK_INT >= 30 && BbAccessibilityService.instance != null
+        if (canA11y) {
+            val a11y = BbAccessibilityService.instance
+            if (a11y != null) {
+                try {
+                    return downscale(a11y.screenshot(), maxSide)
+                } catch (e: Exception) {
+                    Diag.log("[截屏] 无障碍截屏失败：${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }
+        if (Adb.available(ctx) && Adb.isAuthorized(ctx)) {
+            return withContext(Dispatchers.IO) { downscale(Adb.screenshot(ctx), maxSide) }
+        }
+        throw IllegalStateException(
+            if (Build.VERSION.SDK_INT < 30) "截屏需要开启 ADB 调试（127.0.0.1:5555）"
+            else "截屏需要先开启无障碍服务，或开启 ADB 调试"
+        )
+    }
+
     fun stop() {
         running = false
         job?.cancel(); job = null
