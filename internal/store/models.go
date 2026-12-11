@@ -69,6 +69,7 @@ type PushRecord struct {
 	DeviceID   string    `json:"deviceId"`
 	ArtifactID string    `json:"artifactId"`
 	Name       string    `json:"name"`
+	Size       int64     `json:"size"`
 	Status     string    `json:"status"`
 	Note       string    `json:"note"`
 	Silent     bool      `json:"silent"`

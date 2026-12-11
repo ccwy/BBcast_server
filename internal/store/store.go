@@ -365,7 +365,7 @@ func (s *Store) ArtifactByID(id string) (Artifact, bool) {
 }
 
 // ================= Pushes（SQLite：安装记录按设备落库，删设备级联删除）=================
-const pushCols = `id,tenant_id,device_id,artifact_id,name,status,note,silent,created_at`
+const pushCols = `id,tenant_id,device_id,artifact_id,name,size,status,note,silent,created_at`
 
 // scanPush 把一行记录读成 PushRecord（artifact_id/name/note 允许为空）。
 func scanPush(sc interface{ Scan(...any) error }) (PushRecord, error) {
@@ -373,7 +373,7 @@ func scanPush(sc interface{ Scan(...any) error }) (PushRecord, error) {
 	var artifact, name, status, note sql.NullString
 	var silent int
 	var created int64
-	if err := sc.Scan(&p.ID, &p.TenantID, &p.DeviceID, &artifact, &name, &status, &note, &silent, &created); err != nil {
+	if err := sc.Scan(&p.ID, &p.TenantID, &p.DeviceID, &artifact, &name, &p.Size, &status, &note, &silent, &created); err != nil {
 		return PushRecord{}, err
 	}
 	p.ArtifactID = artifact.String
@@ -387,8 +387,8 @@ func scanPush(sc interface{ Scan(...any) error }) (PushRecord, error) {
 
 func (s *Store) CreatePush(p PushRecord) error {
 	_, err := s.db.Exec(
-		`INSERT INTO pushes(id,tenant_id,device_id,artifact_id,name,status,note,silent,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt))
+		`INSERT INTO pushes(id,tenant_id,device_id,artifact_id,name,size,status,note,silent,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt))
 	return err
 }
 
@@ -455,8 +455,8 @@ func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
 	}
 	fn(&p)
 	_, err := s.db.Exec(
-		`UPDATE pushes SET tenant_id=?,device_id=?,artifact_id=?,name=?,status=?,note=?,silent=?,created_at=? WHERE id=?`,
-		p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt), id)
+		`UPDATE pushes SET tenant_id=?,device_id=?,artifact_id=?,name=?,size=?,status=?,note=?,silent=?,created_at=? WHERE id=?`,
+		p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt), id)
 	return err
 }
 

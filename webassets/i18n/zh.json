@@ -98,6 +98,7 @@
   "choose_file": "选择文件",
   "install_records": "安装记录",
   "install_file": "文件名",
+  "install_size": "文件大小",
   "install_time": "安装时间",
   "install_status": "安装状态",
   "clear": "清除记录",

@@ -507,7 +507,7 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 	}
 	pid := store.NewID()
 	if err := s.St.CreatePush(store.PushRecord{
-		ID: pid, TenantID: sess.TenantID, DeviceID: id, ArtifactID: art.ID, Name: name,
+		ID: pid, TenantID: sess.TenantID, DeviceID: id, ArtifactID: art.ID, Name: name, Size: size,
 		Status: store.PushUploaded, Silent: silent, CreatedAt: time.Now(),
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建推送记录失败")
@@ -667,7 +667,7 @@ func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *
 	ids := make([]string, 0, len(req.Files))
 	for _, f := range req.Files {
 		pid := store.NewID()
-		s.St.CreatePush(store.PushRecord{ID: pid, TenantID: sess.TenantID, DeviceID: id, Name: f.Name, Status: store.PushPending, Silent: req.Silent, CreatedAt: now})
+		s.St.CreatePush(store.PushRecord{ID: pid, TenantID: sess.TenantID, DeviceID: id, Name: f.Name, Size: f.Size, Status: store.PushPending, Silent: req.Silent, CreatedAt: now})
 		ids = append(ids, pid)
 	}
 	for _, pid := range ids {
@@ -699,8 +699,14 @@ func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *au
 				note = "设备长时间未响应（可能离线），请确认设备在线后重新推送"
 			}
 		}
+		size := p.Size
+		if size <= 0 && p.ArtifactID != "" {
+			if art, ok := s.St.ArtifactByID(p.ArtifactID); ok {
+				size = art.Size
+			}
+		}
 		items = append(items, map[string]any{
-			"id": p.ID, "name": p.Name, "status": status, "note": note,
+			"id": p.ID, "name": p.Name, "size": size, "status": status, "note": note,
 			"time": p.CreatedAt.UnixMilli(), "artifactId": p.ArtifactID, "silent": p.Silent,
 		})
 	}
@@ -837,6 +843,7 @@ func (s *Server) completePushUpload(w http.ResponseWriter, rec store.PushRecord,
 	s.St.CreateArtifact(art)
 	s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
 		p.ArtifactID = art.ID
+		p.Size = size
 		p.Status = store.PushUploaded
 	})
 	s.H.SendFrame(rec.DeviceID, map[string]any{
@@ -912,7 +919,7 @@ func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec sto
 	pid := store.NewID()
 	s.St.CreatePush(store.PushRecord{
 		ID: pid, TenantID: rec.TenantID, DeviceID: rec.DeviceID,
-		ArtifactID: rec.ArtifactID, Name: rec.Name, Silent: rec.Silent,
+		ArtifactID: rec.ArtifactID, Name: rec.Name, Size: art.Size, Silent: rec.Silent,
 		Status: store.PushUploaded, CreatedAt: time.Now(),
 	})
 	s.H.SendFrame(rec.DeviceID, map[string]any{

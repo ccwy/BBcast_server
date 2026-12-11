@@ -1,5 +1,5 @@
 // 设备管理页：设备表格、重命名/删除/切换控制、添加设备信息
-import { $, esc, fmtTime } from '../core/dom.js';
+import { $, esc, fmtDateTime } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
 import { getDevices, devState, fetchDevices, selectDevice, onDevicesChange } from '../core/devices.js';
@@ -40,7 +40,7 @@ function renderTable() {
       '<td>' + esc(d.model || '-') + '</td>' +
       '<td class="small text-secondary">' + esc(d.appVer || '-') + '</td>' +
       '<td>' + status + '</td>' +
-      '<td class="small text-secondary">' + fmtTime(d.lastSeen) + '</td>' +
+      '<td class="small text-secondary text-nowrap">' + fmtDateTime(d.lastSeen) + '</td>' +
       '<td>' + diag + '</td>' +
       '<td class="text-nowrap">' + cur +
         ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + d.id + '">' + t('act_upgrade') + '</button>' +

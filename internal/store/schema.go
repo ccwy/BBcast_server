@@ -98,6 +98,7 @@ func migrate(db *sql.DB) error {
 			device_id   TEXT NOT NULL,
 			artifact_id TEXT,
 			name        TEXT,
+			size        INTEGER NOT NULL DEFAULT 0,
 			status      TEXT NOT NULL,
 			note        TEXT,
 			silent      INTEGER NOT NULL DEFAULT 0,
@@ -148,6 +149,7 @@ func migrate(db *sql.DB) error {
 		{"devices", "diag_set", `ALTER TABLE devices ADD COLUMN diag_set INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "auto_start", `ALTER TABLE devices ADD COLUMN auto_start INTEGER NOT NULL DEFAULT -1`},
 		{"media", "file_name", `ALTER TABLE media ADD COLUMN file_name TEXT`},
+		{"pushes", "size", `ALTER TABLE pushes ADD COLUMN size INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, a := range adds {
 		has, err := hasColumn(db, a.table, a.column)

@@ -1,5 +1,5 @@
 // 文件上传：拖拽/选择、队列与进度、安装记录表格，支持重推/取消/删除
-import { $, esc, fmtTime } from '../core/dom.js';
+import { $, esc, fmtDateTime, fmtSize } from '../core/dom.js';
 import { api, forget } from '../core/auth.js';
 import { postData, friendlyError } from '../core/remote.js';
 import { currentDeviceId, fetchDevices } from '../core/devices.js';
@@ -55,7 +55,7 @@ async function refreshPushes() {
     const byId = new Map(((tv && tv.pushes) || []).map(p => [p.id, p]));
     const merged = items.map(s => {
       const old = byId.get(s.id) || {};
-      return { ...old, ...s, action: old.action || 'NONE', size: old.size || 0 };
+      return { ...old, ...s, action: old.action || 'NONE', size: s.size || old.size || 0 };
     });
     tv = { ...(tv || {}), pushes: merged };
     renderPushes();
@@ -110,7 +110,7 @@ async function pump() {
   if (current || !queue.length) return;
   const { id, file } = queue.shift();
   current = { id };
-  progress[id] = { pct: 0, name: file.name };
+  progress[id] = { pct: 0, name: file.name, size: file.size };
   renderPushes();
   try {
     let offset = 0;
@@ -180,6 +180,7 @@ function renderPushes() {
     const tr = document.createElement('tr');
     tr.innerHTML =
       '<td class="cell-ellipsis" title="' + esc(st.name || id) + '">' + esc(st.name || id) + '</td>' +
+      '<td class="small text-secondary text-nowrap">' + (st.size > 0 ? fmtSize(st.size) : '-') + '</td>' +
       '<td class="small text-secondary text-nowrap">-</td>' +
       '<td><div class="d-flex align-items-center gap-2">' +
         '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar" style="width:' + st.pct + '%"></div></div>' +
@@ -211,7 +212,8 @@ function renderPushes() {
     const tr = document.createElement('tr');
     tr.innerHTML =
       '<td class="cell-ellipsis" title="' + esc(p.name || p.id) + '">' + esc(p.name || p.id) + '</td>' +
-      '<td class="small text-secondary text-nowrap">' + fmtTime(p.time) + '</td>' +
+      '<td class="small text-secondary text-nowrap">' + (p.size > 0 ? fmtSize(p.size) : '-') + '</td>' +
+      '<td class="small text-secondary text-nowrap">' + fmtDateTime(p.time) + '</td>' +
       '<td class="text-nowrap"><span class="badge ' + badgeClass + '">' + esc(statusTxt) + '</span></td>' +
       '<td class="text-end text-nowrap"><span class="act-btns">' + actions.join('') + '</span></td>';
     tb.appendChild(tr);

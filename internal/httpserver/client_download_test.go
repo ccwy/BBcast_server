@@ -82,7 +82,7 @@ func TestDownloadClientAPKProgress(t *testing.T) {
 	var lastRead, lastTotal int64
 	name, size, err := s.downloadClientAPKProgress(context.Background(), srv.URL+"/download", func(read, total int64) {
 		lastRead, lastTotal = read, total
-	})
+	}, func(string) {})
 	if err != nil {
 		t.Fatal(err)
 	}

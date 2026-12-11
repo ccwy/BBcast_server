@@ -98,6 +98,7 @@
   "choose_file": "Choose files",
   "install_records": "Installations",
   "install_file": "File name",
+  "install_size": "File size",
   "install_time": "Install time",
   "install_status": "Status",
   "clear": "Clear",

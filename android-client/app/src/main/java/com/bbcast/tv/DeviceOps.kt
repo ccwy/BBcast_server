@@ -401,7 +401,43 @@ object DeviceOps {
         }
     }
 
-    /** 应用列表：读取已安装应用（含系统应用），返回 {items:[{package,label,version,system,launchable}]}。 */
+    /**
+     * 通过一次 ADB ps 取出所有正在运行的进程名，得到“有进程存活”的包集合。
+     * 只靠无障碍的前台包名会让后台运行/虚拟屏里的应用看起来没运行，网页就不显示“关闭”。
+     * ps 不可用（无 ADB 或系统限制）时返回空集合，仍保留前台包名兜底。
+     */
+    private fun runningPackages(ctx: Context): Set<String> {
+        if (!Adb.isAuthorized(ctx)) return emptySet()
+        // Android 8+ 优先用 toybox 的 ps -A -o NAME；老系统（Android 6/7）不支持 -A 时回退到 ps。
+        val out = try {
+            Adb.exec(ctx, "ps -A -o NAME")
+        } catch (_: Exception) {
+            ""
+        }
+        val packages = parseRunningPackages(out)
+        if (packages.isNotEmpty()) return packages
+        return try {
+            parseRunningPackages(Adb.exec(ctx, "ps"))
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    private fun parseRunningPackages(out: String): Set<String> {
+        val packages = HashSet<String>()
+        for (raw in out.lineSequence()) {
+            val line = raw.trim()
+            if (line.isEmpty() || line == "NAME" || line.startsWith("USER ")) continue
+            // “ps -A -o NAME” 只有进程名；“ps” 是 USER PID ... NAME，取最后一列。
+            val name = if (line.indexOf(' ') >= 0) line.substringAfterLast(' ') else line
+            val pkg = name.substringBefore(':')
+            // 排除 kworker/u16:1、init、logd 等非应用进程。
+            if (pkg.matches(Regex("[A-Za-z0-9_][A-Za-z0-9_.]*"))) packages.add(pkg)
+        }
+        return packages
+    }
+
+    /** 应用列表：读取已安装应用（含系统应用），返回 {items:[{package,label,version,system,launchable,running}]}。 */
     fun appsList(ctx: Context, limit: Int = 200): JSONObject {
         val pm = ctx.packageManager
         val arr = JSONArray()
@@ -410,6 +446,9 @@ object DeviceOps {
         // 优先用无障碍的窗口事件；无障碍不可用时再用 ADB dumpsys 取一次前台包名。
         val foreground = BbAccessibilityService.instance?.foregroundPackage?.takeIf { it.isNotEmpty() }
             ?: Adb.foregroundPackage(ctx).orEmpty()
+        // ps 能看到后台进程和虚拟屏里的进程；前台包名再补进去，避免 ps 权限受限时漏掉。
+        val running = runningPackages(ctx).toMutableSet()
+        if (foreground.isNotEmpty()) running.add(foreground)
         var n = 0
         for (app in apps) {
             if (n >= limit) break
@@ -425,8 +464,8 @@ object DeviceOps {
                     .put("version", version)
                     .put("system", (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0)
                     .put("launchable", pm.getLaunchIntentForPackage(app.packageName) != null)
-                    // 无障碍能拿到当前前台包名；只有它等于应用包名时才显示“关闭”
-                    .put("running", foreground.isNotEmpty() && foreground == app.packageName)
+                    // 进程存在（前台/后台/虚拟屏）即显示“关闭”，由 am force-stop 真正结束
+                    .put("running", running.contains(app.packageName))
             )
             n++
         }

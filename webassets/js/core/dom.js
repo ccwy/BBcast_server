@@ -18,6 +18,17 @@ export function fmtTime(ts) {
   return pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 }
 
+// 完整日期时间：设备“最后在线”、安装记录等需要明确到哪一天，不能只显示 HH:mm。
+// 使用浏览器本地时区，格式固定为 YYYY-MM-DD HH:mm。
+export function fmtDateTime(ts) {
+  if (!ts) return '-';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '-';
+  const pad = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+    ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
 export function fmtSize(n) {
   n = n || 0;
   if (n >= 1048576) return (n / 1048576).toFixed(1) + 'MB';

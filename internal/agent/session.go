@@ -329,6 +329,22 @@ func (s *Server) pingLoop(d *hub.DeviceConn) {
 	}
 }
 
+// positiveSize 判断设备上报的大小是否大于 0，避免用 0 覆盖服务端已知的安装包大小。
+func positiveSize(v any) bool {
+	switch n := v.(type) {
+	case float64:
+		return n > 0
+	case int:
+		return n > 0
+	case int64:
+		return n > 0
+	case json.Number:
+		f, err := n.Float64()
+		return err == nil && f > 0
+	}
+	return false
+}
+
 func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []byte) []byte {
 	var m map[string]any
 	if len(raw) > 0 {
@@ -370,6 +386,12 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 				note = "设备长时间未响应（可能离线），请确认设备在线后重新推送"
 			}
 		}
+		size := sp.Size
+		if size <= 0 && sp.ArtifactID != "" {
+			if art, ok := st.ArtifactByID(sp.ArtifactID); ok {
+				size = art.Size
+			}
+		}
 		entry := map[string]any{
 			"id":         sp.ID,
 			"name":       sp.Name,
@@ -377,7 +399,7 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 			"note":       note,
 			"time":       sp.CreatedAt.UnixMilli(),
 			"action":     "NONE",
-			"size":       0,
+			"size":       size,
 			"artifactId": sp.ArtifactID,
 		}
 		// Device may have richer data (action, actual size, install time)
@@ -385,7 +407,7 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 			if v, ok := dp["action"]; ok {
 				entry["action"] = v
 			}
-			if v, ok := dp["size"]; ok {
+			if v, ok := dp["size"]; ok && positiveSize(v) {
 				entry["size"] = v
 			}
 			if v, ok := dp["time"]; ok {
