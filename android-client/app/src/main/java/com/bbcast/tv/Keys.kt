@@ -221,6 +221,36 @@ object Adb {
 
     fun statusText(ctx: Context): String = ctx.getString(status(ctx).detail)
 
+    @Volatile private var lastAutoAttemptAt = 0L
+
+    /**
+     * 前台自动授权：USB 调试已开启且 127.0.0.1:5555 可连时，直接发起一次 ADB 握手，
+     * 由系统弹出“允许 USB 调试吗”。不再要求用户先点客户端的“授权 ADB”按钮。
+     *
+     * Android 的安全模型无法绕过这一步：首次连接必须由用户在电视上点一次“允许”，
+     * 之后同一台电视会记住密钥，后续开机不再弹。这里只负责把“点按钮”省掉。
+     * 60 秒冷却 + 仅在 onResume 触发，避免用户拒绝后每秒重弹。
+     */
+    @Synchronized
+    fun autoAuthorize(ctx: Context) {
+        if (transport != null) return
+        if (!debugEnabled(ctx)) return
+        if (readAuthorized(ctx) && lastPortOk) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoAttemptAt < 60_000L) return
+        lastAutoAttemptAt = now
+        portChecked = false
+        lastPortAt = 0L
+        // 有线场景只探 5555 和已保存端口；不在这里触发无线 mDNS，避免和配对流程抢状态。
+        if (!probePort(ctx)) return
+        if (status(ctx).auth == Auth.AUTHORIZED) return
+        try {
+            probe(ctx, 20_000)
+        } catch (_: Exception) {
+            // 用户拒绝/超时是正常分支：保持 UNAUTHORIZED，界面仍有手动“授权”入口
+        }
+    }
+
     /** 用户主动点“授权 ADB”：经典 5555 走 Dadb；Android 12+ 未配对时提示走无线配对。 */
     fun authorize(ctx: Context): Status {
         if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))

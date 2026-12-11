@@ -219,6 +219,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 	switch {
 	case path == "/api/me":
 		s.handleMe(w, r, sess)
+	case path == "/api/account/credentials":
+		s.handleAccountCredentials(w, r, sess)
 	case path == "/api/logout":
 		s.handleLogout(w, r, sess)
 	case path == "/api/whoami":

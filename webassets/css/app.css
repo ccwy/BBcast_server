@@ -2,9 +2,29 @@
 body { background: #0d0d0f; }
 .navbar-brand { letter-spacing: .2px; }
 
-/* 导航面包屑 */
-.bb-crumb a { text-decoration: none; }
+/* 导航面包屑：桌面和移动端都固定显示，移动端不换行、可横向滚动 */
+.bb-crumb { display: flex; align-items: center; gap: 5px; min-width: 0; line-height: 1.5; }
+.bb-crumb a { text-decoration: none; white-space: nowrap; }
 .bb-crumb a:hover { text-decoration: underline; }
+.bb-crumb-sep { opacity: .55; flex: 0 0 auto; }
+.bb-crumb-current { color: #d6d6db; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bb-version { margin-left: 6px; color: #8e8e93; font-size: 11px; font-weight: 500; letter-spacing: 0; }
+
+@media (max-width: 767.98px) {
+  /* 移动端把模块导航收成单行横向滚动，避免 12 个 tab 换成四排把面包屑挤走 */
+  .navbar .nav-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .navbar .nav-tabs::-webkit-scrollbar { display: none; }
+  .navbar .nav-tabs .nav-item { flex: 0 0 auto; }
+  .navbar .nav-tabs .nav-link { white-space: nowrap; }
+  .bb-crumb { font-size: 12px; padding: 2px 0 4px; }
+  .bb-version { font-size: 10px; }
+}
 
 /* 实时画面舞台 */
 .live-stage {
@@ -232,4 +252,13 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
   min-height: 38px;
   border-radius: 6px;
   background: rgba(255, 255, 255, .03);
+}
+
+/* 账号设置弹窗 */
+.bb-account-field { display: flex; flex-direction: column; gap: 4px; }
+.bb-account-field .form-label { color: #8e8e93; }
+
+@media (max-width: 576px) {
+  .bb-modal-mask { padding: 5vh 12px 12px; }
+  .bb-modal { max-width: 100%; }
 }

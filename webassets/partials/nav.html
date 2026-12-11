@@ -1,16 +1,21 @@
 <nav class="navbar bg-body-tertiary border-bottom sticky-top">
   <div class="container-fluid flex-wrap gap-2">
-    <a class="navbar-brand mb-0 fw-bold" href="/">BB <span class="text-primary">Cast</span></a>
+    <a class="navbar-brand mb-0 fw-bold" href="/">BB <span class="text-primary">Cast</span><span class="bb-version" data-i18n-title="server_version" title="服务端版本">%SERVER_VERSION%</span></a>
     <div class="d-flex align-items-center gap-2 flex-wrap">
       <span id="devStatus" class="badge rounded-pill text-bg-secondary">—</span>
       <select id="deviceSelect" class="form-select form-select-sm w-auto" data-i18n-title="select_device"><option value="" data-i18n="status_loading">加载中…</option></select>
+      <button id="accountBtn" class="btn btn-sm btn-outline-secondary" type="button" data-i18n="account_btn" data-i18n-title="account_title">账号</button>
       <button id="langBtn" class="btn btn-sm btn-outline-secondary" type="button">EN</button>
       <button id="logoutBtn" class="btn btn-sm btn-outline-secondary" type="button" data-i18n="logout">退出</button>
     </div>
   </div>
   <div class="container-fluid">
-    <div class="bb-crumb text-secondary small mb-1"><a class="text-secondary" href="/" data-i18n="home">首页</a> / <span data-i18n="%CRUMB%"></span></div>
-    <ul class="nav nav-tabs mb-3 flex-wrap">
+    <div class="bb-crumb text-secondary small mb-1" role="navigation" aria-label="面包屑">
+      <a class="text-secondary" href="/" data-i18n="home">首页</a>
+      <span class="bb-crumb-sep" aria-hidden="true">/</span>
+      <span class="bb-crumb-current" data-i18n="%CRUMB%" aria-current="page"></span>
+    </div>
+    <ul class="nav nav-tabs mb-3">
       <li class="nav-item"><a class="nav-link %ACTIVE:live%" href="/" data-i18n="tab_live">实时画面</a></li>
       <li class="nav-item"><a class="nav-link %ACTIVE:location%" href="/location" data-i18n="tab_location">定位管理</a></li>
       <li class="nav-item"><a class="nav-link %ACTIVE:install%" href="/install" data-i18n="tab_install">安装软件</a></li>

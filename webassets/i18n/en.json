@@ -388,5 +388,21 @@
   "rec_play_fail": "Playback failed: %s",
   "rec_download_fail": "Download failed: %s",
   "adb_pair_unsupported": "This device runs below Android 11 and has no wireless debugging pairing",
-  "upgrade_download_progress": "Downloaded {0}% · {1}/{2} MB · {3} MB/s"
+  "upgrade_download_progress": "Downloaded {0}% · {1}/{2} MB · {3} MB/s",
+  "account_btn": "Account",
+  "account_title": "Change login",
+  "account_username": "Username",
+  "account_current_password": "Current password",
+  "account_new_password": "New password (leave blank to keep)",
+  "account_confirm_password": "Confirm new password",
+  "account_save": "Save",
+  "account_cancel": "Cancel",
+  "account_saving": "Saving…",
+  "account_saved": "Saved. The new login takes effect next time.",
+  "account_err_required": "Enter your current password",
+  "account_err_username": "Username must be at least 3 characters",
+  "account_err_password": "New password must be at least 6 characters",
+  "account_err_mismatch": "New passwords do not match",
+  "account_err_generic": "Change failed: {0}",
+  "server_version": "Server version"
 }

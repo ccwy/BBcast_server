@@ -218,6 +218,17 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         tick.run()
+        // USB 调试已开时自动发起一次握手，系统会直接弹“允许 USB 调试吗”；
+        // Adb 内部有 60 秒冷却，onResume 频繁触发也不会反复弹窗。
+        Thread {
+            try {
+                Adb.autoAuthorize(this)
+            } catch (_: Exception) {
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) render()
+            }
+        }.start()
     }
 
     override fun onPause() {

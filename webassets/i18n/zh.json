@@ -388,5 +388,21 @@
   "rec_play_fail": "播放失败：%s",
   "rec_download_fail": "下载失败：%s",
   "adb_pair_unsupported": "当前设备系统低于 Android 11，没有无线调试配对能力",
-  "upgrade_download_progress": "已下载 {0}% · {1}/{2} MB · {3} MB/s"
+  "upgrade_download_progress": "已下载 {0}% · {1}/{2} MB · {3} MB/s",
+  "account_btn": "账号",
+  "account_title": "修改登录账号密码",
+  "account_username": "登录账号",
+  "account_current_password": "当前密码",
+  "account_new_password": "新密码（留空则不修改）",
+  "account_confirm_password": "确认新密码",
+  "account_save": "保存",
+  "account_cancel": "取消",
+  "account_saving": "保存中…",
+  "account_saved": "已保存，新账号密码下次登录生效",
+  "account_err_required": "请输入当前密码",
+  "account_err_username": "用户名至少 3 位",
+  "account_err_password": "新密码至少 6 位",
+  "account_err_mismatch": "两次输入的新密码不一致",
+  "account_err_generic": "修改失败：{0}",
+  "server_version": "服务端版本"
 }

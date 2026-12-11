@@ -16,13 +16,15 @@ import (
 // 支持子目录（如 css/app.css、js/core/auth.js、lib/bootstrap.min.css），并做好路径穿越防护。
 type Server struct {
 	dir string
+	// Version 是构建时注入的服务端版本号；导航栏和启动日志共用同一份值。
+	Version string
 
 	i18nMu sync.RWMutex
 	i18n   map[string]map[string]string
 }
 
 func New(dir string) *Server {
-	return &Server{dir: dir, i18n: map[string]map[string]string{}}
+	return &Server{dir: dir, Version: "dev", i18n: map[string]map[string]string{}}
 }
 
 // resolve 将请求的相对路径安全地解析为磁盘文件路径。
@@ -96,6 +98,10 @@ func (s *Server) ServeIndex(w http.ResponseWriter, r *http.Request) bool {
 // ServePage 提供 pages/ 目录下的页面（如 location.html、install.html、devices.html）。
 func (s *Server) ServePage(w http.ResponseWriter, r *http.Request, name string) bool {
 	return s.Serve(w, r, path.Join("pages", name))
+}
+
+func escapeHTML(s string) string {
+	return html.EscapeString(s)
 }
 
 var (
@@ -241,6 +247,7 @@ func (s *Server) renderPage(name, active string) ([]byte, bool) {
 		return ""
 	})
 	html = strings.ReplaceAll(html, "%CRUMB%", "tab_"+active)
+	html = strings.ReplaceAll(html, "%SERVER_VERSION%", escapeHTML(s.Version))
 	return []byte(html), true
 }
 

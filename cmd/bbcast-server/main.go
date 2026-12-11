@@ -29,6 +29,7 @@ import (
 	"bbcast/server/internal/recording"
 	"bbcast/server/internal/store"
 	"bbcast/server/internal/turnserver"
+	"bbcast/server/internal/version"
 	"bbcast/server/internal/webui"
 )
 
@@ -36,6 +37,7 @@ func main() {
 	cfg := config.Parse()
 	// 日志等级必须在最前面生效：证书校验那几行也会按等级输出
 	logx.SetLevel(logx.Parse(cfg.LogLevel))
+	log.Printf("BBcast Server %s 启动中（数据目录=%s）", version.String(), cfg.DataDir)
 
 	// 证书与私钥只从「证书目录」（默认 <data>/certs）读取：server.crt（或 server.cer）+ server.key。
 	// 缺失、无法解析、或两者不配对都会直接拒绝启动，绝不自动生成或覆盖——
@@ -112,6 +114,7 @@ func main() {
 	authMgr := auth.NewManager(24 * time.Hour)
 	h := hub.New()
 	web := webui.New(cfg.WebAssets)
+	web.Version = version.String()
 	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign}
 
 	log.Printf("[RTC] 启动检查：信令=WSS（网页与设备 /agent 复用 %s）；TURN_ENABLED=%v TURN_PUBLIC_IP=%q TURN_PORT=%d relay=%d-%d",

@@ -20,6 +20,7 @@ import (
 	"bbcast/server/internal/apkmeta"
 	"bbcast/server/internal/auth"
 	"bbcast/server/internal/store"
+	"bbcast/server/internal/version"
 )
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +93,73 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	log.Printf("初始化管理员：%q", u.Username)
 	s.St.Audit("setup.init", map[string]any{"username": u.Username})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleAccountCredentials 修改当前登录账号/密码；必须校验当前密码。
+// 只撤销该用户的其它会话，保留发起修改的当前会话，避免刚保存就被踢回登录页。
+func (s *Server) handleAccountCredentials(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Username        string `json:"username"`
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	u, ok := s.St.UserByID(sess.UserID)
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "账号不存在")
+		return
+	}
+	if !auth.VerifyPassword(req.CurrentPassword, u.Salt, u.PwdHash) {
+		s.St.Audit("auth.credentials_change_failed", map[string]any{"username": u.Username, "reason": "current_password"})
+		writeErr(w, http.StatusForbidden, "当前密码不正确")
+		return
+	}
+
+	username := strings.TrimSpace(req.Username)
+	if username == "" {
+		username = u.Username
+	}
+	if len([]rune(username)) < 3 || len([]rune(username)) > 64 {
+		writeErr(w, http.StatusUnprocessableEntity, "用户名至少 3 位、最多 64 位")
+		return
+	}
+	if exist, ok := s.St.UserByUsername(username); ok && exist.ID != u.ID {
+		writeErr(w, http.StatusConflict, "用户名已存在")
+		return
+	}
+
+	pwdHash, salt := u.PwdHash, u.Salt
+	if req.NewPassword != "" {
+		if len(req.NewPassword) < 6 {
+			writeErr(w, http.StatusUnprocessableEntity, "新密码至少 6 位")
+			return
+		}
+		var err error
+		salt, pwdHash, err = auth.HashPassword(req.NewPassword)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "生成密码失败")
+			return
+		}
+	}
+	if err := s.St.UpdateUserCredentials(u.ID, username, pwdHash, salt); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			writeErr(w, http.StatusConflict, "用户名已存在")
+			return
+		}
+		log.Printf("修改账号失败 user=%s: %v", u.Username, err)
+		writeErr(w, http.StatusInternalServerError, "修改失败")
+		return
+	}
+	s.Auth.DeleteByUser(u.ID, sess.Token)
+	s.St.Audit("auth.credentials_change", map[string]any{"oldUsername": u.Username, "username": username, "passwordChanged": req.NewPassword != ""})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": username})
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -257,6 +325,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request, sess *
 	writeJSON(w, http.StatusOK, map[string]any{
 		"fingerprint": s.Pki.Fingerprint,
 		"tenantId":    sess.TenantID,
+		"version":     version.String(),
 	})
 }
 

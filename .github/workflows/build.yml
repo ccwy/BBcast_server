@@ -54,7 +54,8 @@ jobs:
           set -euo pipefail
           safe="${SAFE_VERSION//\//-}"
           img="bbcast-server:latest"
-          docker buildx build --platform linux/${{ matrix.arch }} -t "$img" --load .
+          docker buildx build --platform linux/${{ matrix.arch }} \
+            --build-arg VERSION="$VERSION" -t "$img" --load .
           mkdir -p dist
           fname="bbcast-server-${safe}-linux-${{ matrix.arch }}.docker.tar.gz"
           docker save "$img" | gzip > "dist/$fname"

@@ -19,12 +19,16 @@
 FROM --platform=$BUILDPLATFORM golang:1.22 AS build
 ARG TARGETOS
 ARG TARGETARCH
+# 发布版本号由 GitHub Actions 通过 --build-arg VERSION=v1.4.16 注入；
+# 直接 docker build 未传时保留 dev，避免把开发版误认为正式版。
+ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go env -w GOPROXY=https://proxy.golang.org,direct && go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags "-s -w" -o /out/bbcast-server ./cmd/bbcast-server
+    go build -trimpath -ldflags "-s -w -X bbcast/server/internal/version.Version=${VERSION}" \
+    -o /out/bbcast-server ./cmd/bbcast-server
 
 # ---------- 运行阶段 ----------
 FROM alpine:3.20

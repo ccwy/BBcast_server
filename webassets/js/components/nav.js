@@ -2,10 +2,13 @@
 import { logout } from '../core/auth.js';
 import { fetchDevices, startDevicePolling, renderDeviceSelect, renderStatus, selectDevice } from '../core/devices.js';
 import { toggleLang } from '../core/i18n.js';
+import { openAccountModal } from './account.js';
 
 export function mountNav() {
   const langBtn = document.getElementById('langBtn');
   if (langBtn) langBtn.onclick = toggleLang;
+  const accountBtn = document.getElementById('accountBtn');
+  if (accountBtn) accountBtn.onclick = openAccountModal;
   const logoutBtn = document.getElementById('logoutBtn');
   if (logoutBtn) logoutBtn.onclick = logout;
   const deviceSelect = document.getElementById('deviceSelect');

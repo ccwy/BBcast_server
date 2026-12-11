@@ -187,6 +187,21 @@ func (s *Store) UserByID(id string) (User, bool) {
 		`SELECT id,tenant_id,username,pwd_hash,salt,role,created_at FROM users WHERE id=?`, id))
 }
 
+// UpdateUserCredentials 修改登录名与密码哈希。调用方先校验当前密码和用户名唯一性。
+func (s *Store) UpdateUserCredentials(id, username, pwdHash, salt string) error {
+	res, err := s.db.Exec(
+		`UPDATE users SET username=?,pwd_hash=?,salt=? WHERE id=?`,
+		username, pwdHash, salt, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func scanUser(row *sql.Row) (User, bool) {
 	var u User
 	var ca int64
