@@ -298,3 +298,12 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
   .bb-modal-mask { padding: 5vh 12px 12px; }
   .bb-modal { max-width: 100%; }
 }
+
+/* 客户端升级下载：文件名、大小、速度、百分比同排展示，窄屏自动换行 */
+.client-apk-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 6px; font-size: 12px; }
+.client-apk-name { max-width: min(52vw, 460px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: #e6e6ea; }
+.client-apk-meta #clientApkPct { margin-left: auto; font-variant-numeric: tabular-nums; }
+@media (max-width: 575.98px) {
+  .client-apk-name { flex: 0 0 100%; max-width: 100%; }
+  .client-apk-meta #clientApkPct { margin-left: 0; }
+}

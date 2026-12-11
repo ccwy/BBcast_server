@@ -149,6 +149,50 @@ function saveApkJobId(id) { try { if (id) localStorage.setItem(CLIENT_APK_JOB_KE
 // 轮询服务端后台下载任务，把进度渲染到“客户端升级”卡片。
 // 下载在服务端后台 goroutine 里跑，页面只负责显示；jobId 存 localStorage，
 // 所以下载中即使离开/刷新页面，回来也能凭 jobId 继续显示真实进度。
+
+function apkMB(bytes, digits) {
+  const n = Number(bytes || 0);
+  const d = typeof digits === 'number' ? digits : (n >= 100 * 1048576 ? 0 : 1);
+  return (n / 1048576).toFixed(d);
+}
+
+function resetClientApkMeta() {
+  const meta = $('#clientApkMeta');
+  const name = $('#clientApkName');
+  const size = $('#clientApkSize');
+  const speed = $('#clientApkSpeed');
+  const pct = $('#clientApkPct');
+  if (meta) meta.classList.add('d-none');
+  if (name) { name.textContent = ''; name.title = ''; }
+  if (size) size.textContent = '';
+  if (speed) speed.textContent = '';
+  if (pct) pct.textContent = '';
+}
+
+// 进度条下方的信息行：文件名 → 已下载/总大小 → 速度 → 百分比
+function renderClientApkMeta(jj, read, total, pct) {
+  const meta = $('#clientApkMeta');
+  if (!meta) return;
+  const name = $('#clientApkName');
+  const size = $('#clientApkSize');
+  const speed = $('#clientApkSpeed');
+  const pctEl = $('#clientApkPct');
+  if (name) {
+    if (jj.name) { name.textContent = jj.name; name.title = jj.name; }
+    name.hidden = !name.textContent;
+  }
+  if (size) size.textContent = total > 0
+    ? apkMB(read) + ' / ' + apkMB(total) + ' MB'
+    : (read > 0 ? apkMB(read) + ' MB' : '');
+  if (speed) {
+    const sp = Number(jj.speed || 0);
+    speed.textContent = jj.status === 'done' ? '' : (sp > 0 ? apkMB(sp, 2) + ' MB/s' : '—');
+    speed.hidden = !speed.textContent;
+  }
+  if (pctEl) pctEl.textContent = total > 0 ? pct + '%' : '—';
+  meta.classList.remove('d-none');
+}
+
 function watchClientApkJob(id, btn) {
   const msg = $('#clientApkMsg');
   const bar = $('#clientApkBar');
@@ -156,6 +200,7 @@ function watchClientApkJob(id, btn) {
   if (clientApkPoll) { clearTimeout(clientApkPoll); clientApkPoll = null; }
   if (wrap) wrap.classList.remove('d-none');
   if (bar) { bar.className = 'progress-bar progress-bar-striped progress-bar-animated'; bar.style.width = '0%'; }
+  resetClientApkMeta();
   if (msg) msg.textContent = t('upgrade_downloading_hint');
   return new Promise((resolve, reject) => {
     const tick = async () => {
@@ -166,6 +211,7 @@ function watchClientApkJob(id, btn) {
           saveApkJobId('');
           if (wrap) wrap.classList.add('d-none');
           if (bar) { bar.style.width = '0%'; bar.className = 'progress-bar'; }
+          resetClientApkMeta();
           if (msg) msg.textContent = '';
           resolve(null);
           return;
@@ -175,9 +221,11 @@ function watchClientApkJob(id, btn) {
         const total = Number(jj.total || 0);
         const pct = total > 0 ? Math.min(100, Math.round(read * 100 / total)) : 0;
         if (bar) bar.style.width = pct + '%';
-        if (msg) msg.textContent = t('upgrade_download_progress', pct, (read / 1048576).toFixed(1), total > 0 ? (total / 1048576).toFixed(1) : '?', (Number(jj.speed || 0) / 1048576).toFixed(2));
+        renderClientApkMeta(jj, read, total, pct);
+        if (msg) msg.textContent = t('upgrade_downloading_hint');
         if (jj.status === 'done') {
           if (bar) { bar.style.width = '100%'; bar.className = 'progress-bar bg-success'; }
+          renderClientApkMeta(jj, total || read, total || read, 100);
           if (msg) msg.textContent = t('upgrade_download_ok', jj.name, Math.round((jj.size || 0) / 1048576));
           saveApkJobId('');
           resolve(jj);
@@ -188,6 +236,8 @@ function watchClientApkJob(id, btn) {
       } catch (e) {
         saveApkJobId('');
         if (bar) bar.className = 'progress-bar bg-danger';
+        const speed = $('#clientApkSpeed');
+        if (speed) speed.textContent = '';
         if (msg) msg.textContent = t('upgrade_download_fail', e.message || 'failed');
         reject(e);
       }
@@ -202,6 +252,7 @@ async function downloadClientAPK() {
   if (!input || !btn) return;
   const url = input.value.trim();
   btn.disabled = true;
+  resetClientApkMeta();
   const old = btn.textContent;
   btn.textContent = t('upgrade_downloading');
   try {

@@ -67,8 +67,9 @@ object VirtualScreen {
         if (!Adb.isAuthorized(ctx)) {
             throw IllegalStateException("虚拟屏需要先在客户端授权 ADB 调试")
         }
-        val size = screenSize(ctx)
-        val dpi = ctx.resources.displayMetrics.densityDpi.coerceIn(120, 640)
+        val spec = screenSpec(ctx)
+        val size = spec.first
+        val dpi = spec.second
         val f = fps.coerceIn(5, 60)
         token = randomToken()
         generation++
@@ -171,7 +172,7 @@ object VirtualScreen {
     fun home() = command("HOME")
 
     fun touchSize(ctx: Context): Pair<Int, Int> =
-        if (controlActive && width > 0 && height > 0) width to height else screenSize(ctx)
+        if (controlActive && width > 0 && height > 0) width to height else screenSpec(ctx).first
 
     private fun command(line: String): Boolean {
         if (!active) return false
@@ -239,7 +240,13 @@ object VirtualScreen {
         return Packet(type, flags, data)
     }
 
-    private fun screenSize(ctx: Context): Pair<Int, Int> {
+    /**
+     * 虚拟屏尺寸/密度必须成比例缩放：
+     * 1080x2400@420dpi 是 411x914dp；如果只把分辨率压到 720x1600 却仍用 420dpi，
+     * 逻辑尺寸会变成 274x609dp，应用会被整体放大、挤成一团，投到网页舞台就是“没缩放对”。
+     * 因此这里保持设备当前横竖方向，按长边上限等比缩分辨率，并把 dpi 同比例缩小。
+     */
+    private fun screenSpec(ctx: Context): Pair<Pair<Int, Int>, Int> {
         val wm = ctx.getSystemService(WindowManager::class.java)
         val bounds = if (Build.VERSION.SDK_INT >= 30) wm.maximumWindowMetrics.bounds
         else {
@@ -248,17 +255,16 @@ object VirtualScreen {
             wm.defaultDisplay.getRealSize(p)
             android.graphics.Rect(0, 0, p.x, p.y)
         }
-        var w = bounds.width().coerceAtLeast(640)
-        var h = bounds.height().coerceAtLeast(360)
-        // 虚拟屏按横屏主画面处理，避免电视竖屏配置把应用挤成窄条
-        if (h > w) { val t = w; w = h; h = t }
+        var w = bounds.width().coerceAtLeast(320)
+        var h = bounds.height().coerceAtLeast(320)
+        val baseDpi = ctx.resources.displayMetrics.densityDpi.coerceIn(120, 640)
         val maxSide = 1600
-        if (maxOf(w, h) > maxSide) {
-            val r = maxSide.toFloat() / maxOf(w, h)
-            w = ((w * r).toInt() / 2) * 2
-            h = ((h * r).toInt() / 2) * 2
-        }
-        return w.coerceAtLeast(640) to h.coerceAtLeast(360)
+        var scale = 1f
+        if (maxOf(w, h) > maxSide) scale = maxSide.toFloat() / maxOf(w, h)
+        w = ((w * scale).toInt() / 2) * 2
+        h = ((h * scale).toInt() / 2) * 2
+        val dpi = (baseDpi * scale).toInt().coerceIn(120, 640)
+        return (w.coerceAtLeast(320) to h.coerceAtLeast(320)) to dpi
     }
 
     private fun randomToken(): String {

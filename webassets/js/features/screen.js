@@ -164,6 +164,9 @@ export function showSurface() {
 
 export function onConfig(cfg) {
   if (!cfg || !cfg.codec) return;
+  // 编码配置里带真实输出宽高：虚拟屏/不同分辨率设备在首帧解码前就能把舞台比例摆正，
+  // 避免先按上一块屏幕的比例显示、首帧到达后再跳一下。
+  if (cfg.width && cfg.height) setStageRatio(cfg.width, cfg.height);
   if (!hasWebCodecs) { $('#liveInfo').textContent = t('live_unsupported'); return; }
   // 已用同一编码配置过就跳过（设备每个关键帧都会带 config，避免重复 configure 反复重置解码器）
   if (vConfigured && cfg.codec === vCodec) return;

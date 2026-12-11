@@ -59,10 +59,10 @@ func (s *Server) handleClientDownload(w http.ResponseWriter, r *http.Request, se
 }
 
 func (s *Server) downloadClientAPK(ctx context.Context, raw string) (string, int64, error) {
-	return s.downloadClientAPKProgress(ctx, raw, nil)
+	return s.downloadClientAPKProgress(ctx, raw, nil, nil)
 }
 
-func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, progress func(read, total int64)) (string, int64, error) {
+func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, progress func(read, total int64), onName func(string)) (string, int64, error) {
 	target, suggested, err := resolveClientDownload(ctx, raw)
 	if err != nil {
 		return "", 0, err
@@ -102,6 +102,9 @@ func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, prog
 		}
 	}
 	name = safeAPKName(name)
+	if onName != nil && name != "" {
+		onName(name)
+	}
 	if err := os.MkdirAll(s.Cfg.ClientAPKDir, 0o755); err != nil {
 		return "", 0, fmt.Errorf("创建升级包目录失败: %w", err)
 	}
@@ -220,6 +223,15 @@ func (s *clientDownloadJobStore) progress(id string, read, total int64) {
 	}
 }
 
+func (s *clientDownloadJobStore) setName(id, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil && name != "" {
+		j.Name = name
+		j.Updated = time.Now()
+	}
+}
+
 func (s *clientDownloadJobStore) done(id, name string, size int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -259,6 +271,8 @@ func (s *Server) startClientDownloadJob(raw string) string {
 		defer cancel()
 		name, size, err := s.downloadClientAPKProgress(ctx, raw, func(read, total int64) {
 			clientDownloadJobs.progress(job.ID, read, total)
+		}, func(name string) {
+			clientDownloadJobs.setName(job.ID, name)
 		})
 		if err != nil {
 			clientDownloadJobs.fail(job.ID, err)

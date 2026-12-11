@@ -165,6 +165,9 @@ public final class VirtualEngine {
         int[] aligned = H264Encoder.alignDimensions(width, height);
         int encW = aligned[0];
         int encH = aligned[1];
+        // 编码器可能因对齐/能力上限改变尺寸；显示面必须用同一尺寸，否则画面会被二次拉伸。
+        float dimScale = Math.min(encW / (float) this.width, encH / (float) this.height);
+        int displayDensity = Math.max(120, Math.round(this.density * dimScale));
         int bitRate = Math.min(15_000_000, Math.max(2_000_000,
                 (int) ((long) encW * encH * fps * 0.15)));
         final H264Encoder[] holder = new H264Encoder[1];
@@ -215,8 +218,8 @@ public final class VirtualEngine {
         // 必须让虚拟屏拥有独立焦点，否则 Android 14 上所有 key/text 注入都找不到目标窗口，
         // 表现就是数字、英文、中文全部填不进去（不是 Unicode 的问题）。
         int flags = PlatformCompat.virtualDisplayFlags(Build.VERSION.SDK_INT, true);
-        VirtualDisplay created = dm.createVirtualDisplay("BB Cast Virtual", this.width, this.height,
-                this.density, h264.getInputSurface(), flags, new VirtualDisplay.Callback() {
+        VirtualDisplay created = dm.createVirtualDisplay("BB Cast Virtual", encW, encH,
+                displayDensity, h264.getInputSurface(), flags, new VirtualDisplay.Callback() {
                     @Override
                     public void onPaused() {
                         displayPaused = true;
@@ -239,9 +242,9 @@ public final class VirtualEngine {
 
         JSONObject hello = new JSONObject()
                 .put("displayId", displayId)
-                .put("width", this.width)
-                .put("height", this.height)
-                .put("density", this.density);
+                .put("width", encW)
+                .put("height", encH)
+                .put("density", displayDensity);
         send(TYPE_HELLO, 0, hello.toString().getBytes(StandardCharsets.UTF_8));
         String pending;
         synchronized (this) {
@@ -253,7 +256,7 @@ public final class VirtualEngine {
             send(TYPE_CONFIG, 0, pending.getBytes(StandardCharsets.UTF_8));
         }
         launchHome();
-        log("virtual display ready id=" + displayId + " " + this.width + "x" + this.height);
+        log("virtual display ready id=" + displayId + " " + encW + "x" + encH + "@" + displayDensity + "dpi");
         displayHandler.postDelayed(this::maintainDisplay, 5000);
     }
 
