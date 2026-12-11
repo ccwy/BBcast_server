@@ -100,7 +100,7 @@ func (s *Server) handleMediaFile(w http.ResponseWriter, r *http.Request, sess *a
 	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": mediaDownloadName(it)}))
 	w.Header().Set("Cache-Control", "private, max-age=300")
-	http.ServeContent(w, r, it.Name, it.CreatedAt, f)
+	http.ServeContent(w, r, mediaDownloadName(it), it.CreatedAt, f)
 }
 
 func mediaDownloadName(it media.Item) string {
