@@ -47,10 +47,26 @@ android {
         }
     }
 
+    // CI 每次 runner 都是干净的，默认 debug key 每次重新生成，导致新包无法覆盖旧包
+    // （INSTALL_FAILED_UPDATE_INCOMPATIBLE）。仓库内固定一把仅用于 debug 的签名钥匙，
+    // 让 GitHub Actions 的连续构建可以互相覆盖安装。release 仍只使用仓库外的正式 key。
+    val ciDebugKeystore = rootProject.file("ci-debug.keystore")
+    if (ciDebugKeystore.exists()) {
+        signingConfigs {
+            create("ciDebug") {
+                storeFile = ciDebugKeystore
+                storePassword = "android"
+                keyAlias = "bbcast"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         // 当前 CI 出的是 debug 包；debug 也开 R8，才能把 BouncyCastle/WebRTC 里
         // 没有走到的类真正裁掉，而不是只靠 release 才瘦身。
         debug {
+            if (ciDebugKeystore.exists()) signingConfig = signingConfigs.getByName("ciDebug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
