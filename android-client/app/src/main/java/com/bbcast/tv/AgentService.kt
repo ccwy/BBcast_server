@@ -37,7 +37,8 @@ class AgentService : Service() {
     private var client: AgentClient? = null
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
-    @Volatile private var backoffMs = 1000L
+    /** 首次断线时间：10 分钟内每 10 秒重连，超过 10 分钟改为每 30 秒。 */
+    @Volatile private var downSince = 0L
     /** 连续连接失败次数：服务端重建/数据重置后旧 deviceId 会一直握手失败，需要重新入网 */
     @Volatile private var closeCount = 0
     @Volatile private var reenrolling = false
@@ -141,7 +142,7 @@ class AgentService : Service() {
             object : AgentClient.Listener {
                 override fun onOpen() {
                     if (epoch != connEpoch) return
-                    backoffMs = 1000L
+                    downSince = 0L
                     closeCount = 0
                     startError = null
                     connected = true
@@ -211,6 +212,7 @@ class AgentService : Service() {
                     connected = false
                     RtcSession.detach()
                     Diag.log("Agent 连接断开：$reason")
+                    if (downSince == 0L) downSince = System.currentTimeMillis()
                     closeCount++
                     // 服务端重部署/实例重建会清空设备库，旧 deviceId 将永远握手失败。
                     // 连续失败 3 次后自动用内置域名 + 公钥重新入网（同一公钥会复用/重建设备记录）。
@@ -280,9 +282,10 @@ class AgentService : Service() {
     private fun scheduleReconnect() {
         if (reconnect?.isActive == true) return
         reconnect = scope.launch {
-            val wait = backoffMs
-            backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
-            Diag.log("${wait}ms 后重连中心服务端")
+            // 掉线/服务端 IP 变化：前 10 分钟每 10 秒试一次；超过 10 分钟仍连不上，改为每 30 秒持续轮询。
+            val downMs = if (downSince == 0L) 0L else System.currentTimeMillis() - downSince
+            val wait = if (downMs < 10 * 60_000L) 10_000L else 30_000L
+            Diag.log("${wait}ms 后重连中心服务端（已断开 ${downMs / 1000}s）")
             delay(wait)
             runCatching { client?.close() }
             connect()
@@ -295,7 +298,6 @@ class AgentService : Service() {
             override fun onAvailable(network: Network) {
                 if (client?.isConnected() != true) {
                     Diag.log("网络已恢复，尝试重连服务端")
-                    backoffMs = 1000L
                     reconnect?.cancel()
                     connect()
                 }

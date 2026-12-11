@@ -1080,8 +1080,22 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// 停止定位时先结束轨迹，再下发停止指令。即使设备此刻离线、指令下发失败，
+	// 服务端也不能留下一个永远 RECORDING 的轨迹。
+	if op == "stop" {
+		if id, ok := s.currentDeviceID(sess); ok {
+			if _, err := s.tracks().Stop(sess.TenantID, id, ""); err == nil {
+				log.Printf("[轨迹] 停止定位，已结束设备 %s 的活动轨迹", id)
+			}
+		}
+	}
 	res, code, reason := s.doRelay(r, sess, "location_"+op, map[string]any{}, 8000)
 	if code != http.StatusOK {
+		// 轨迹已经在上面结束；设备离线时停止指令下发失败不应让网页显示“停止失败”。
+		if op == "stop" && strings.Contains(reason, "offline") {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "warning": reason})
+			return
+		}
 		writeErr(w, code, reason)
 		return
 	}

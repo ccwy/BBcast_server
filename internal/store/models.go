@@ -99,3 +99,39 @@ const (
 	PushFailed      = "FAILED"
 	PushCanceled    = "CANCELED"
 )
+
+// LocationTrack 服务端轨迹记录。轨迹在服务端持续采样/落库，浏览器关闭也不会中断。
+type LocationTrack struct {
+	ID         string    `json:"id"`
+	TenantID   string    `json:"tenantId"`
+	DeviceID   string    `json:"deviceId"`
+	Name       string    `json:"name"`
+	StartName  string    `json:"startName"`
+	EndName    string    `json:"endName"`
+	Status     string    `json:"status"` // RECORDING / FINISHED
+	DistanceM  float64   `json:"distanceM"`
+	PointCount int       `json:"pointCount"`
+	StartLat   float64   `json:"startLat"`
+	StartLng   float64   `json:"startLng"`
+	EndLat     float64   `json:"endLat"`
+	EndLng     float64   `json:"endLng"`
+	StartedAt  time.Time `json:"startedAt"`
+	EndedAt    time.Time `json:"endedAt"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// LocationTrackPoint 轨迹采样点，保存设备上报的 WGS-84 原始坐标。
+type LocationTrackPoint struct {
+	ID         int64     `json:"id"`
+	TrackID    string    `json:"trackId"`
+	Lat        float64   `json:"lat"`
+	Lng        float64   `json:"lng"`
+	Accuracy   float64   `json:"accuracy"`
+	Provider   string    `json:"provider"`
+	RecordedAt time.Time `json:"recordedAt"`
+}
+
+const (
+	TrackRecording = "RECORDING"
+	TrackFinished  = "FINISHED"
+)

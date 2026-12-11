@@ -165,6 +165,8 @@ func main() {
 	srv := &httpserver.Server{
 		Cfg: cfg, St: st, H: h, Auth: authMgr, Login: httpserver.NewLoginLimiter(), Pki: p, Art: art, Media: mediaStore, Rec: rec, Web: web, Agent: agentSrv, Turn: turnSrv,
 	}
+	// 服务重启后恢复未结束的轨迹采样；轨迹的采样/落库都在服务端，不依赖浏览器。
+	srv.ResumeTracks()
 
 	// 同一端口「HTTP + HTTPS 自适应」：反代用 http 回源、或直接 https 访问、或明文 http 访问，都能正常服务，
 	// 从根上避免出现 "Client sent an HTTP request to an HTTPS server"（TLS 监听收到明文）这类协议不匹配问题。

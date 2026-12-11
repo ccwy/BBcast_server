@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -38,8 +39,21 @@ type Server struct {
 	Agent *agent.Server
 	Turn  *turnserver.Server
 
+	// TrackMgr 服务端轨迹采样器；按需初始化，避免每个测试都构造后台 goroutine。
+	TrackMgr  *TrackManager
+	trackOnce sync.Once
+
 	upgrader websocket.Upgrader
 }
+
+// tracks 返回轨迹管理器（单例）。轨迹采样在服务端进行，与浏览器连接无关。
+func (s *Server) tracks() *TrackManager {
+	s.trackOnce.Do(func() { s.TrackMgr = NewTrackManager(s) })
+	return s.TrackMgr
+}
+
+// ResumeTracks 服务启动时恢复未结束的轨迹采样。
+func (s *Server) ResumeTracks() { s.tracks().Resume() }
 
 type ctxKey int
 
@@ -238,6 +252,14 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleLocationControl(w, r, sess, "start")
 	case path == "/api/location/stop":
 		s.handleLocationControl(w, r, sess, "stop")
+	case path == "/api/location/tracks":
+		s.handleLocationTracks(w, r, sess)
+	case path == "/api/location/tracks/start":
+		s.handleLocationTrackStart(w, r, sess)
+	case path == "/api/location/tracks/stop":
+		s.handleLocationTrackStop(w, r, sess)
+	case path == "/api/location/tracks/points":
+		s.handleLocationTrackPoints(w, r, sess)
 	case path == "/api/audio/start":
 		s.handleAudioControl(w, r, sess, "start")
 	case path == "/api/audio/stop":

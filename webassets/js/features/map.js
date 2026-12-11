@@ -1,120 +1,271 @@
-// 定位管理（OpenStreetMap / 高德 / 百度）：地图、定位表格、标记
-import { $, esc } from '../core/dom.js';
+// 定位管理：地图（OSM/高德/百度）+ 服务端轨迹记录 + 地图源设置模态框
+import { $, esc, fmtDateTime } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { currentDeviceId } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 
-let send = () => {};
 let provider = localStorage.getItem('bbcast-map-provider') || 'osm';
-// 高德/百度的 AK 存服务端数据库（/api/settings），换浏览器或换设备登录后仍然生效；
-// localStorage 只作离线缓存，网络异常时仍能画出地图。
-let keyByProvider = { amap: localStorage.getItem('bbcast-map-key-amap') || '', baidu: localStorage.getItem('bbcast-map-key-baidu') || '' };
-let mapKey = localStorage.getItem('bbcast-map-key') || '';
-let locList = [];
-let lmap = null, lmarkers = {}, amap = null, amapMarkers = {}, bmap = null, bmapMarkers = {};
+// 高德/百度的 AK 存服务端数据库（/api/settings）；localStorage 只作离线缓存。
+let keyByProvider = {
+  amap: localStorage.getItem('bbcast-map-key-amap') || '',
+  baidu: localStorage.getItem('bbcast-map-key-baidu') || '',
+};
+let currentLoc = null;
+let tracks = [];
+let activeTrackId = '';
+let viewedTrackId = '';
+let trackPoints = new Map();
+let follow = false;
+let pendingLocate = false;
+let buildToken = 0;
+let pollTimer = null;
+
+let lmap = null, lmarker = null, lacc = null, ltrack = null, ltrackStart = null, ltrackEnd = null;
+let amap = null, amapMarker = null, amapAcc = null, amapLine = null, amapStart = null, amapEnd = null;
+let bmap = null, bmapMarker = null, bmapAcc = null, bmapLine = null, bmapStart = null, bmapEnd = null;
+
+const needDevice = () => !currentDeviceId();
 
 export function initLocationFeature(deps) {
-  send = (deps && deps.send) || send;
-  $('#mapProvider').value = provider;
-  $('#mapKey').value = keyOf(provider) || mapKey;
-  $('#mapApply').onclick = () => {
-    provider = $('#mapProvider').value;
-    mapKey = $('#mapKey').value.trim();
-    if (provider === 'amap' || provider === 'baidu') keyByProvider[provider] = mapKey;
-    localStorage.setItem('bbcast-map-provider', provider);
-    localStorage.setItem('bbcast-map-key', mapKey);
-    localStorage.setItem('bbcast-map-key-' + provider, mapKey);
-    saveMapSettings(provider, mapKey);
-    buildMap();
-    renderLocMarkers();
-  };
-  // 切换地图源时带出该源自己的 AK，避免把另一个源的 key 覆盖掉
-  $('#mapProvider').onchange = () => {
-    const p = $('#mapProvider').value;
-    $('#mapKey').value = keyOf(p);
-    $('#mapApply').click();
-  };
-  $('#locRefresh').onclick = loadLocations;
-  $('#locStart').onclick = () => {
-    if (!currentDeviceId()) { alert(t('need_device')); return; }
-    send({ type: 'location', op: 'start' });
-    setTimeout(loadLocations, 800);
-  };
-  $('#locStop').onclick = () => {
-    if (!currentDeviceId()) { alert(t('need_device')); return; }
-    send({ type: 'location', op: 'stop' });
-  };
+  bindUi();
   buildMap();
   loadMapSettings();
   loadLocations();
-  onLangChange(renderLocTable);
+  loadTracks();
+  // 轨迹采样在服务端，这里只是刷新列表/当前查看的轨迹线。
+  pollTimer = setInterval(() => {
+    if (document.hidden) return;
+    loadTracks();
+    if (viewedTrackId && activeTrackId === viewedTrackId) loadTrackPoints(viewedTrackId, false);
+  }, 5000);
+  onLangChange(() => { renderTracks(); syncTrackButton(); });
+  window.addEventListener('resize', () => resizeMap());
+}
+
+// 切换设备时清空上一台设备的标记/轨迹，再加载新设备的位置与轨迹。
+export function resetLocationForDevice() {
+  currentLoc = null;
+  follow = false;
+  tracks = [];
+  activeTrackId = '';
+  viewedTrackId = '';
+  trackPoints.clear();
+  buildMap();
+  renderTracks();
+  syncTrackButton();
+  loadLocations();
+  loadTracks();
+}
+
+function bindUi() {
+  const settings = $('#mapSettingsBtn');
+  if (settings) settings.onclick = openSettings;
+  const stop = $('#locStop');
+  if (stop) stop.onclick = stopLocation;
+  const track = $('#trackBtn');
+  if (track) track.onclick = toggleTrack;
+  const locate = $('#mapLocateBtn');
+  if (locate) locate.onclick = locateNow;
 }
 
 const keyOf = p => (p === 'amap' || p === 'baidu') ? (keyByProvider[p] || '') : '';
 
-/** 从数据库读取定位配置（map.provider / map.key.amap / map.key.baidu） */
+function setHint(text) {
+  const el = $('#locHint');
+  if (el) el.textContent = text || '';
+}
+
 async function loadMapSettings() {
   let st = {};
   try {
     const r = await api('/api/settings');
     if (r.ok) st = ((await r.json()).settings) || {};
-  } catch (_) { return; }
+  } catch (_) { /* 离线时继续用本地缓存 */ }
   if (st['map.provider']) provider = st['map.provider'];
   keyByProvider.amap = st['map.key.amap'] || '';
   keyByProvider.baidu = st['map.key.baidu'] || '';
-  // 旧版本只把 AK 存在浏览器里：数据库为空时迁移一次，避免升级后要重填
+  // 旧版本只把 AK 存在浏览器里：数据库为空时迁移一次。
   const legacyProvider = localStorage.getItem('bbcast-map-provider') || '';
   const legacyKey = (localStorage.getItem('bbcast-map-key') || '').trim();
   if (legacyKey && !keyByProvider.amap && !keyByProvider.baidu) {
     const lp = legacyProvider === 'baidu' ? 'baidu' : 'amap';
     keyByProvider[lp] = legacyKey;
-    saveMapSettings(lp, legacyKey);
+    saveMapSettings().catch(() => {});
   }
-  $('#mapProvider').value = provider;
-  mapKey = keyOf(provider);
-  $('#mapKey').value = mapKey;
   localStorage.setItem('bbcast-map-provider', provider);
   buildMap();
-  renderLocMarkers();
+  placeMarker(currentLoc);
+  if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
 }
 
-/** 把定位配置写进数据库；失败只影响下次换浏览器，本次仍用本地缓存 */
-async function saveMapSettings(p, k) {
-  const items = { 'map.provider': provider };
-  if (p === 'amap' || p === 'baidu') items['map.key.' + p] = k;
-  try {
-    await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items }) });
-  } catch (_) {}
+async function saveMapSettings() {
+  const items = {
+    'map.provider': provider,
+    'map.key.amap': keyByProvider.amap || '',
+    'map.key.baidu': keyByProvider.baidu || '',
+  };
+  const r = await api('/api/settings', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items }),
+  });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+}
+
+function openSettings() {
+  if ($('#mapSettingsModal')) return;
+  const mask = document.createElement('div');
+  mask.className = 'bb-modal-mask';
+  mask.id = 'mapSettingsModal';
+  const box = document.createElement('div');
+  box.className = 'bb-modal';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+
+  const head = document.createElement('div');
+  head.className = 'bb-modal-head d-flex align-items-center justify-content-between';
+  const title = document.createElement('span');
+  title.textContent = t('loc_settings_title');
+  const x = document.createElement('button');
+  x.type = 'button'; x.className = 'btn btn-sm btn-outline-secondary py-0'; x.textContent = '×';
+  const close = () => mask.remove();
+  x.onclick = close;
+  head.append(title, x);
+
+  const body = document.createElement('div');
+  body.className = 'bb-modal-body';
+  const providerLabel = document.createElement('label');
+  providerLabel.className = 'form-label small mb-0';
+  providerLabel.textContent = t('loc_provider');
+  const select = document.createElement('select');
+  select.id = 'mapProvider';
+  select.className = 'form-select form-select-sm';
+  for (const [value, label] of [['osm', 'OpenStreetMap（免 Key）'], ['amap', t('loc_amap')], ['baidu', t('loc_baidu')]]) {
+    const opt = document.createElement('option');
+    opt.value = value; opt.textContent = label;
+    select.appendChild(opt);
+  }
+  select.value = provider;
+
+  const keyLabel = document.createElement('label');
+  keyLabel.className = 'form-label small mb-0';
+  keyLabel.textContent = t('loc_key');
+  const keyInput = document.createElement('input');
+  keyInput.id = 'mapKey';
+  keyInput.className = 'form-control form-control-sm';
+  keyInput.type = 'text';
+  keyInput.autocomplete = 'off';
+  const keyTip = document.createElement('div');
+  keyTip.className = 'small text-secondary';
+  keyTip.textContent = t('loc_key_tip');
+  const msg = document.createElement('div');
+  msg.className = 'small text-danger';
+
+  const syncKey = () => {
+    const p = select.value;
+    keyInput.disabled = p === 'osm';
+    keyInput.value = p === 'osm' ? '' : keyOf(p);
+    keyInput.placeholder = p === 'osm' ? t('loc_no_key') : (p === 'amap' ? '高德 Web端 Key' : '百度 Web端 AK');
+    keyTip.textContent = p === 'osm' ? t('loc_osm_tip') : t('loc_key_tip');
+  };
+  select.onchange = syncKey;
+  syncKey();
+  body.append(providerLabel, select, keyLabel, keyInput, keyTip, msg);
+
+  const foot = document.createElement('div');
+  foot.className = 'bb-modal-foot';
+  const cancel = document.createElement('button');
+  cancel.type = 'button'; cancel.id = 'mapSettingCancel'; cancel.className = 'btn btn-sm btn-outline-secondary'; cancel.textContent = t('loc_cancel');
+  cancel.onclick = close;
+  const save = document.createElement('button');
+  save.type = 'button'; save.id = 'mapSettingSave'; save.className = 'btn btn-sm btn-primary'; save.textContent = t('loc_save');
+  foot.append(cancel, save);
+  box.append(head, body, foot);
+  mask.appendChild(box);
+  document.body.appendChild(mask);
+  mask.addEventListener('click', e => { if (e.target === mask) close(); });
+  keyInput.focus();
+
+  save.onclick = async () => {
+    const p = select.value;
+    const k = keyInput.value.trim();
+    if ((p === 'amap' || p === 'baidu') && !k) {
+      msg.textContent = t('loc_key_required');
+      keyInput.focus();
+      return;
+    }
+    if (p === 'amap' || p === 'baidu') keyByProvider[p] = k;
+    provider = p;
+    localStorage.setItem('bbcast-map-provider', provider);
+    if (k) localStorage.setItem('bbcast-map-key-' + p, k);
+    save.disabled = true;
+    const old = save.textContent;
+    save.textContent = t('loc_saving');
+    try {
+      await saveMapSettings();
+      close();
+      buildMap();
+      placeMarker(currentLoc);
+      if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
+      setHint(t('loc_saved'));
+    } catch (e) {
+      msg.textContent = t('loc_save_fail', e.message || e);
+    } finally {
+      save.disabled = false;
+      save.textContent = old;
+    }
+  };
+}
+
+function resizeMap() {
+  try { if (lmap) lmap.invalidateSize(); } catch (_) {}
+  try { if (amap) amap.resize(); } catch (_) {}
 }
 
 function buildMap() {
   const el = $('#map');
+  if (!el) return;
+  const token = ++buildToken;
+  clearTrackLine();
   try { if (lmap) lmap.remove(); } catch (_) {}
-  lmap = null; amap = null; bmap = null; lmarkers = {}; amapMarkers = {}; bmapMarkers = {};
+  lmap = null; lmarker = null; lacc = null;
+  amap = null; amapMarker = null; amapAcc = null;
+  bmap = null; bmapMarker = null; bmapAcc = null;
   el.innerHTML = '';
   if (provider === 'osm') {
     if (!window.L) { el.textContent = 'Leaflet 未加载'; return; }
     lmap = L.map(el).setView([34.5, 108.9], 4);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(lmap);
+    lmap.on('dragstart', () => { follow = false; });
     setTimeout(() => { try { lmap.invalidateSize(); } catch (_) {} }, 120);
   } else if (provider === 'amap') {
-    if (!mapKey) { el.innerHTML = '<div class="p-3 text-secondary small">高德地图：请填写 Web端 AK 后点“应用Key”。</div>'; return; }
-    loadScript('https://webapi.amap.com/maps?v=2.0&key=' + encodeURIComponent(mapKey), () => {
-      if (!window.AMap) { el.textContent = '高德地图加载失败（AK无效或网络）'; return; }
-      amap = new AMap.Map(el, { zoom: 4, center: [108.9, 34.5] });
-      renderLocMarkers();
+    if (!keyOf('amap')) { mapPlaceholder(t('loc_amap_key_required')); return; }
+    loadScript('https://webapi.amap.com/maps?v=2.0&key=' + encodeURIComponent(keyOf('amap')), () => {
+      if (token !== buildToken) return;
+      if (!window.AMap) { el.textContent = t('loc_amap_fail'); return; }
+      amap = new AMap.Map(el, { zoom: 4, center: [108.9, 34.5], resizeEnable: true });
+      amap.on('dragstart', () => { follow = false; });
+      if (currentLoc) placeMarker(currentLoc);
+      if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
     });
   } else if (provider === 'baidu') {
-    if (!mapKey) { el.innerHTML = '<div class="p-3 text-secondary small">百度地图：请填写 Web端 AK 后点“应用Key”。</div>'; return; }
+    if (!keyOf('baidu')) { mapPlaceholder(t('loc_baidu_key_required')); return; }
     window.__bmapInit = () => {
-      if (!window.BMap) { el.textContent = '百度地图加载失败（AK无效或网络）'; return; }
+      if (token !== buildToken) return;
+      if (!window.BMap) { el.textContent = t('loc_baidu_fail'); return; }
       bmap = new BMap.Map(el);
       bmap.centerAndZoom(new BMap.Point(108.9, 34.5), 5);
       bmap.enableScrollWheelZoom(true);
-      renderLocMarkers();
+      bmap.addEventListener('dragstart', () => { follow = false; });
+      if (currentLoc) placeMarker(currentLoc);
+      if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
     };
-    loadScript('https://api.map.baidu.com/api?v=3.0&type=webgl&ak=' + encodeURIComponent(mapKey) + '&callback=__bmapInit');
+    loadScript('https://api.map.baidu.com/api?v=3.0&type=webgl&ak=' + encodeURIComponent(keyOf('baidu')) + '&callback=__bmapInit');
   }
+}
+
+function mapPlaceholder(text) {
+  const el = $('#map');
+  if (!el) return;
+  el.innerHTML = '<div class="p-3 text-secondary small">' + esc(text) + '</div>';
 }
 
 function loadScript(src, cb) {
@@ -130,49 +281,32 @@ async function loadLocations() {
     const r = await api('/api/locations');
     if (!r.ok) return;
     const d = await r.json();
-    locList = d.locations || [];
-    renderLocTable();
-    renderLocMarkers();
+    const id = currentDeviceId();
+    const found = (d.locations || []).find(x => x.deviceId === id && x.hasLoc);
+    if (found) {
+      currentLoc = found;
+      placeMarker(currentLoc);
+      if (follow) focusCurrent();
+    }
   } catch (_) {}
 }
 
 export function onLocationFrame(data) {
-  if (!data || !data.deviceId) return;
-  const rec = { deviceId: data.deviceId, name: data.name, online: true, lat: data.lat, lng: data.lng, accuracy: data.accuracy, provider: data.provider, updatedAt: data.ts, hasLoc: true };
-  const i = locList.findIndex(x => x.deviceId === data.deviceId);
-  if (i >= 0) locList[i] = Object.assign(locList[i], rec);
-  else locList.push(rec);
-  renderLocTable();
-  renderLocMarkers();
-}
-
-function renderLocTable() {
-  const tb = $('#locTbody');
-  if (!tb) return;
-  tb.replaceChildren();
-  if (!locList.length) {
-    const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="3" class="text-secondary">' + t('no_devices') + '</td>';
-    tb.appendChild(tr);
-    return;
-  }
-  for (const d of locList) {
-    const tr = document.createElement('tr');
-    const status = d.online
-      ? '<span class="badge text-bg-success">' + t('status_online') + '</span>'
-      : '<span class="badge text-bg-secondary">' + t('status_offline') + '</span>';
-    const loc = (d.hasLoc && d.lat) ? (Number(d.lat).toFixed(5) + ', ' + Number(d.lng).toFixed(5) + (d.accuracy ? ' ±' + Math.round(d.accuracy) + 'm' : '')) : '—';
-    tr.innerHTML = '<td>' + esc(d.name || (d.deviceId || '').slice(0, 8)) + '</td><td>' + status + '</td><td class="small">' + loc + '</td>';
-    tb.appendChild(tr);
-  }
+  if (!data || !data.deviceId || data.deviceId !== currentDeviceId()) return;
+  currentLoc = {
+    deviceId: data.deviceId, name: data.name, online: true,
+    lat: data.lat, lng: data.lng, accuracy: data.accuracy,
+    provider: data.provider, updatedAt: data.ts, hasLoc: true,
+  };
+  placeMarker(currentLoc);
+  if (pendingLocate) { pendingLocate = false; setHint(t('loc_located')); }
 }
 
 function renderLocMarkers() {
-  for (const d of locList) { if (d.hasLoc && d.lat) placeMarker(d); }
+  placeMarker(currentLoc);
 }
 
-// 设备侧 LocationManager 上报的是 WGS-84；高德要 GCJ-02，百度要 BD-09。
-// 只在地图渲染时转换，数据库/表格里保留原始 WGS-84，避免重复转换。
+// 设备侧上报 WGS-84；高德要 GCJ-02，百度要 BD-09。只在地图渲染时转换。
 const PI = Math.PI, GCJ_A = 6378245.0, GCJ_EE = 0.00669342162296594323;
 
 function outOfChina(lat, lng) {
@@ -220,24 +354,260 @@ function displayCoord(lat, lng) {
     const g = wgs84ToGcj02(lat, lng);
     return gcj02ToBd09(g.lat, g.lng);
   }
-  return { lat, lng }; // OSM / Leaflet 使用 WGS-84
+  return { lat, lng };
 }
 
 function placeMarker(d) {
-  const p = displayCoord(Number(d.lat), Number(d.lng));
-  const lat = p.lat, lng = p.lng;
+  if (!d || !d.hasLoc || d.lat == null || d.lng == null) return;
+  const lat0 = Number(d.lat), lng0 = Number(d.lng);
+  if (!isFinite(lat0) || !isFinite(lng0)) return;
+  const p = displayCoord(lat0, lng0);
+  const zoom = 18;
+  const radius = Math.max(Number(d.accuracy) || 0, 30);
   if (provider === 'osm' && lmap && window.L) {
-    if (lmarkers[d.deviceId]) lmarkers[d.deviceId].setLatLng([lat, lng]);
-    else lmarkers[d.deviceId] = L.circleMarker([lat, lng], { radius: 8, color: '#2997ff', fillColor: '#2997ff', fillOpacity: .6 }).addTo(lmap).bindPopup(esc(d.name || d.deviceId));
-    try { lmap.panTo([lat, lng]); } catch (_) {}
+    if (lmarker) lmarker.setLatLng([p.lat, p.lng]);
+    else lmarker = L.circleMarker([p.lat, p.lng], { radius: 8, color: '#2997ff', fillColor: '#2997ff', fillOpacity: .75 }).addTo(lmap).bindPopup(esc(d.name || '当前位置'));
+    if (lacc) lacc.setLatLng([p.lat, p.lng]).setRadius(radius);
+    else lacc = L.circle([p.lat, p.lng], { radius, color: '#2997ff', weight: 1, fillColor: '#2997ff', fillOpacity: .08 }).addTo(lmap);
+    if (follow) lmap.setView([p.lat, p.lng], zoom, { animate: true });
   } else if (provider === 'amap' && amap && window.AMap) {
-    if (amapMarkers[d.deviceId]) amapMarkers[d.deviceId].setPosition([lng, lat]);
-    else { const mk = new AMap.Marker({ position: [lng, lat] }); amap.add(mk); amapMarkers[d.deviceId] = mk; }
-    try { amap.setCenter([lng, lat]); } catch (_) {}
+    if (amapMarker) amapMarker.setPosition([p.lng, p.lat]);
+    else amapMarker = new AMap.Marker({ position: [p.lng, p.lat] , map: amap });
+    if (amapAcc) { amapAcc.setCenter([p.lng, p.lat]); amapAcc.setRadius(radius); }
+    else amapAcc = new AMap.Circle({ center: [p.lng, p.lat], radius, strokeColor: '#2997ff', strokeWeight: 1, fillColor: '#2997ff', fillOpacity: .08, map: amap });
+    if (follow) amap.setZoomAndCenter(zoom, [p.lng, p.lat]);
   } else if (provider === 'baidu' && bmap && window.BMap) {
-    const pt = new BMap.Point(lng, lat);
-    if (bmapMarkers[d.deviceId]) bmapMarkers[d.deviceId].setPosition(pt);
-    else { const mk = new BMap.Marker(pt); bmap.addOverlay(mk); bmapMarkers[d.deviceId] = mk; }
-    try { bmap.panTo(pt); } catch (_) {}
+    const pt = new BMap.Point(p.lng, p.lat);
+    if (bmapMarker) bmapMarker.setPosition(pt);
+    else { bmapMarker = new BMap.Marker(pt); bmap.addOverlay(bmapMarker); }
+    if (bmapAcc) { bmapAcc.setCenter(pt); bmapAcc.setRadius(radius); }
+    else { bmapAcc = new BMap.Circle(pt, radius, { strokeColor: '#2997ff', strokeWeight: 1, fillColor: '#2997ff', fillOpacity: .08 }); bmap.addOverlay(bmapAcc); }
+    if (follow) bmap.centerAndZoom(pt, zoom);
+  }
+}
+
+function focusCurrent() {
+  if (!currentLoc || currentLoc.lat == null) { setHint(t('loc_no_loc')); return; }
+  follow = true;
+  pendingLocate = false;
+  placeMarker(currentLoc);
+  setHint(t('loc_located'));
+}
+
+async function locateNow() {
+  if (needDevice()) { setHint(t('need_device')); return; }
+  follow = true;
+  pendingLocate = !currentLoc;
+  setHint(t('loc_starting'));
+  try {
+    const r = await api('/api/location/start', { method: 'POST' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (currentLoc) focusCurrent();
+    else setHint(t('loc_no_loc'));
+  } catch (e) {
+    setHint(t('loc_start_fail', e.message || e));
+  }
+}
+
+async function stopLocation() {
+  follow = false;
+  try {
+    const r = await api('/api/location/stop', { method: 'POST' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    setHint(t('loc_stopped'));
+    await loadTracks();
+  } catch (e) {
+    setHint(t('loc_stop_fail', e.message || e));
+  }
+}
+
+async function loadTracks() {
+  const id = currentDeviceId();
+  if (!id) {
+    tracks = []; activeTrackId = ''; renderTracks(); syncTrackButton(); return;
+  }
+  try {
+    const r = await api('/api/location/tracks?limit=50');
+    if (!r.ok) return;
+    const d = await r.json();
+    tracks = d.tracks || [];
+    activeTrackId = (tracks.find(x => x.status === 'RECORDING') || {}).id || '';
+    renderTracks();
+    syncTrackButton();
+    // 首次进入/切换设备时，把正在记录的轨迹直接画出来，不必再点一次“查看”。
+    if (activeTrackId && !viewedTrackId) {
+      viewedTrackId = activeTrackId;
+      renderTracks();
+      loadTrackPoints(activeTrackId, true);
+    }
+  } catch (_) {}
+}
+
+function syncTrackButton() {
+  const btn = $('#trackBtn');
+  if (!btn) return;
+  const active = !!activeTrackId;
+  btn.textContent = active ? t('loc_track_stop') : t('loc_track_start');
+  btn.className = active ? 'btn btn-sm btn-outline-danger' : 'btn btn-sm btn-primary';
+}
+
+function renderTracks() {
+  const box = $('#trackList');
+  if (!box) return;
+  const count = $('#trackCount');
+  if (count) count.textContent = tracks.length ? String(tracks.length) : '';
+  box.replaceChildren();
+  if (!tracks.length) {
+    const empty = document.createElement('div');
+    empty.className = 'p-3 small text-secondary';
+    empty.textContent = t('loc_track_empty');
+    box.appendChild(empty);
+    return;
+  }
+  for (const tr of tracks) {
+    const item = document.createElement('div');
+    item.className = 'bb-track-item' + (tr.id === viewedTrackId ? ' active' : '');
+    const top = document.createElement('div');
+    top.className = 'bb-track-item-top';
+    const name = document.createElement('div');
+    name.className = 'bb-track-name';
+    name.title = tr.name || tr.id;
+    name.textContent = tr.name || t('loc_track_unnamed');
+    const badge = document.createElement('span');
+    badge.className = 'badge ' + (tr.status === 'RECORDING' ? 'text-bg-warning' : 'text-bg-secondary');
+    badge.textContent = tr.status === 'RECORDING' ? t('loc_track_recording') : t('loc_track_finished');
+    top.append(name, badge);
+
+    const meta = document.createElement('div');
+    meta.className = 'bb-track-meta';
+    const dist = tr.distanceM > 0
+      ? (tr.distanceM >= 1000 ? (tr.distanceM / 1000).toFixed(2) + ' km' : Math.round(tr.distanceM) + ' m')
+      : '-';
+    meta.textContent = fmtDateTime(tr.startedAt) + ' · ' + t('loc_track_distance') + ' ' + dist + ' · ' + t('loc_track_points', tr.pointCount || 0);
+
+    const foot = document.createElement('div');
+    foot.className = 'bb-track-foot';
+    const view = document.createElement('button');
+    view.type = 'button';
+    view.className = 'btn btn-sm btn-outline-secondary';
+    view.textContent = t('loc_track_view');
+    view.onclick = e => { e.stopPropagation(); viewTrack(tr.id, true); };
+    foot.appendChild(view);
+    item.append(top, meta, foot);
+    item.onclick = () => viewTrack(tr.id, true);
+    box.appendChild(item);
+  }
+}
+
+async function viewTrack(id, fit) {
+  if (!id) return;
+  viewedTrackId = id;
+  renderTracks();
+  try {
+    const r = await api('/api/location/tracks/points?id=' + encodeURIComponent(id));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    const pts = d.points || [];
+    trackPoints.set(id, pts);
+    if (!pts.length) { setHint(t('loc_track_empty_points')); clearTrackLine(); return; }
+    drawTrack(pts, fit);
+    setHint('');
+  } catch (e) {
+    setHint(t('loc_track_load_fail', e.message || e));
+  }
+}
+
+async function loadTrackPoints(id, fit) {
+  try {
+    const r = await api('/api/location/tracks/points?id=' + encodeURIComponent(id));
+    if (!r.ok) return;
+    const d = await r.json();
+    const pts = d.points || [];
+    trackPoints.set(id, pts);
+    if (id === viewedTrackId) drawTrack(pts, fit);
+  } catch (_) {}
+}
+
+function clearTrackLine() {
+  try { if (lmap && ltrack) lmap.removeLayer(ltrack); } catch (_) {}
+  try { if (lmap && ltrackStart) lmap.removeLayer(ltrackStart); } catch (_) {}
+  try { if (lmap && ltrackEnd) lmap.removeLayer(ltrackEnd); } catch (_) {}
+  try { if (amap && amapLine) amap.remove(amapLine); } catch (_) {}
+  try { if (amap && amapStart) amap.remove(amapStart); } catch (_) {}
+  try { if (amap && amapEnd) amap.remove(amapEnd); } catch (_) {}
+  try { if (bmap && bmapLine) bmap.removeOverlay(bmapLine); } catch (_) {}
+  try { if (bmap && bmapStart) bmap.removeOverlay(bmapStart); } catch (_) {}
+  try { if (bmap && bmapEnd) bmap.removeOverlay(bmapEnd); } catch (_) {}
+  ltrack = null; ltrackStart = null; ltrackEnd = null;
+  amapLine = null; amapStart = null; amapEnd = null;
+  bmapLine = null; bmapStart = null; bmapEnd = null;
+}
+
+function drawTrack(points, fit) {
+  if (!points || !points.length) return;
+  const coords = points
+    .map(p => displayCoord(Number(p.lat), Number(p.lng)))
+    .filter(p => isFinite(p.lat) && isFinite(p.lng));
+  if (!coords.length) return;
+  clearTrackLine();
+  if (provider === 'osm' && lmap && window.L) {
+    const latlngs = coords.map(p => [p.lat, p.lng]);
+    ltrack = L.polyline(latlngs, { color: '#f59e0b', weight: 5, opacity: .9 }).addTo(lmap);
+    ltrackStart = L.circleMarker(latlngs[0], { radius: 6, color: '#22c55e', fillColor: '#22c55e', fillOpacity: 1 }).addTo(lmap);
+    ltrackEnd = L.circleMarker(latlngs[latlngs.length - 1], { radius: 6, color: '#ef4444', fillColor: '#ef4444', fillOpacity: 1 }).addTo(lmap);
+    if (fit) lmap.fitBounds(ltrack.getBounds(), { padding: [30, 30], maxZoom: 17 });
+  } else if (provider === 'amap' && amap && window.AMap) {
+    const path = coords.map(p => [p.lng, p.lat]);
+    amapLine = new AMap.Polyline({ path, strokeColor: '#f59e0b', strokeWeight: 5, strokeOpacity: .9, lineJoin: 'round' });
+    amap.add(amapLine);
+    amapStart = new AMap.CircleMarker({ center: path[0], radius: 7, strokeColor: '#22c55e', fillColor: '#22c55e', fillOpacity: 1, map: amap });
+    amapEnd = new AMap.CircleMarker({ center: path[path.length - 1], radius: 7, strokeColor: '#ef4444', fillColor: '#ef4444', fillOpacity: 1, map: amap });
+    if (fit) amap.setFitView([amapLine], false, [30, 30, 30, 30], 17);
+  } else if (provider === 'baidu' && bmap && window.BMap) {
+    const pts = coords.map(p => new BMap.Point(p.lng, p.lat));
+    bmapLine = new BMap.Polyline(pts, { strokeColor: '#f59e0b', strokeWeight: 5, strokeOpacity: .9 });
+    bmap.addOverlay(bmapLine);
+    bmapStart = new BMap.Circle(pts[0], 5, { strokeColor: '#22c55e', fillColor: '#22c55e', fillOpacity: 1 });
+    bmapEnd = new BMap.Circle(pts[pts.length - 1], 5, { strokeColor: '#ef4444', fillColor: '#ef4444', fillOpacity: 1 });
+    bmap.addOverlay(bmapStart); bmap.addOverlay(bmapEnd);
+    if (fit) bmap.setViewport(pts, { margins: [30, 30, 30, 30] });
+  }
+}
+
+async function toggleTrack() {
+  if (needDevice()) { setHint(t('need_device')); return; }
+  const active = !!activeTrackId;
+  const btn = $('#trackBtn');
+  if (btn) btn.disabled = true;
+  try {
+    if (active) {
+      const r = await api('/api/location/tracks/stop', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: activeTrackId }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+      activeTrackId = '';
+      setHint(t('loc_track_stopped'));
+      await loadTracks();
+      if (j.track && j.track.id) await viewTrack(j.track.id, true);
+    } else {
+      const r = await api('/api/location/tracks/start', { method: 'POST' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+      setHint(t('loc_track_started'));
+      await loadTracks();
+      if (j.track && j.track.id) {
+        activeTrackId = j.track.id;
+        await viewTrack(j.track.id, true);
+      }
+      follow = true;
+      if (currentLoc) focusCurrent();
+    }
+  } catch (e) {
+    const raw = String(e.message || e);
+    setHint(/device offline|设备离线/i.test(raw) ? t('loc_track_offline') : t('loc_track_error', raw));
+  } finally {
+    if (btn) btn.disabled = false;
+    syncTrackButton();
   }
 }

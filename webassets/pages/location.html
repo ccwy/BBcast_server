@@ -12,30 +12,32 @@
 <!-- @include partials/nav.html -->
 
 <div class="container-fluid py-3">
-  <!-- 定位管理（实时地图） -->
+  <!-- 定位管理：左侧地图，右侧轨迹记录；地图源/Key 收进“设置”模态框 -->
   <section id="tab-location">
     <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
-      <select id="mapProvider" class="form-select form-select-sm w-auto">
-        <option value="osm">OpenStreetMap（免Key）</option>
-        <option value="amap">高德地图</option>
-        <option value="baidu">百度地图</option>
-      </select>
-      <input id="mapKey" class="form-control form-control-sm" style="max-width:240px" placeholder="高德/百度 Web端 AK">
-      <button id="mapApply" class="btn btn-sm btn-outline-secondary">应用Key</button>
-      <button id="locStart" class="btn btn-sm btn-success">开始定位(当前设备)</button>
-      <button id="locStop" class="btn btn-sm btn-danger">停止定位(当前设备)</button>
-      <button id="locRefresh" class="btn btn-sm btn-outline-secondary ms-auto">刷新</button>
+      <button id="mapSettingsBtn" class="btn btn-sm btn-outline-secondary" data-i18n="loc_settings">设置</button>
+      <button id="locStop" class="btn btn-sm btn-danger" data-i18n="loc_stop">停止定位</button>
+      <button id="trackBtn" class="btn btn-sm btn-primary" data-i18n="loc_track_start">开始轨迹记录</button>
+      <span id="locHint" class="small text-secondary"></span>
     </div>
     <div class="row g-3">
-      <div class="col-lg-8"><div id="map" class="map-box">地图加载中…</div></div>
+      <div class="col-lg-8">
+        <div class="map-wrap">
+          <div id="map" class="map-box">地图加载中…</div>
+          <button id="mapLocateBtn" class="map-locate-btn" type="button" title="定位当前位置" data-i18n-title="loc_locate">◎</button>
+        </div>
+      </div>
       <div class="col-lg-4">
-        <div class="table-responsive"><table class="table table-sm align-middle">
-          <thead><tr><th data-i18n="col_device">设备</th><th data-i18n="col_status">状态</th><th data-i18n="col_location">最新定位</th></tr></thead>
-          <tbody id="locTbody"></tbody>
-        </table></div>
+        <div class="card bb-track-card">
+          <div class="card-header d-flex align-items-center justify-content-between py-2">
+            <span class="fw-semibold" data-i18n="loc_track_title">轨迹记录</span>
+            <span id="trackCount" class="small text-secondary"></span>
+          </div>
+          <div id="trackList" class="bb-track-list"></div>
+        </div>
       </div>
     </div>
-    <p class="text-secondary small mt-2 mb-0">OpenStreetMap 免 Key 直接可用；高德/百度需填各自 Web 端 AK。表格与数据库保留设备上报的 <b>WGS-84</b> 原始坐标，地图渲染时按所选源自动转 GCJ-02 / BD-09，避免约 500–1300 米的坐标系偏移。<b>定位采集由服务端控制</b>（开始/停止），设备端需授予定位权限。</p>
+    <p class="text-secondary small mt-2 mb-0" data-i18n="loc_note">轨迹记录由服务端持续采样并保存，关闭浏览器不会中断；点击地图右上角“◎”定位当前位置并放大到约 30–50 米范围。</p>
   </section>
 </div>
 

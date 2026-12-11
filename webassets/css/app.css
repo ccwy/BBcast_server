@@ -379,3 +379,28 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
   .client-apk-name { flex: 0 0 100%; max-width: 100%; }
   .client-apk-meta #clientApkPct { margin-left: 0; }
 }
+
+/* ===== 定位管理：地图定位按钮 + 右侧轨迹记录 ===== */
+.map-wrap{position:relative}
+.map-locate-btn{position:absolute;right:12px;top:12px;z-index:900;width:38px;height:38px;border-radius:50%;border:0;background:#2997ff;color:#fff;font-size:22px;line-height:1;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
+.map-locate-btn:hover{background:#1677d2}
+.map-locate-btn:active{transform:scale(.96)}
+.bb-track-card{height:480px;display:flex;flex-direction:column;background:#141418;border:1px solid #26262d}
+.bb-track-card .card-header{background:#17171c;border-bottom:1px solid #26262d}
+.bb-track-list{flex:1;overflow:auto;min-height:0}
+.bb-track-item{padding:10px 12px;border-bottom:1px solid #232329;cursor:pointer;transition:background .15s}
+.bb-track-item:hover{background:#1b1b21}
+.bb-track-item.active{background:#1d2733;box-shadow:inset 3px 0 0 #2997ff}
+.bb-track-item-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.bb-track-name{font-size:13px;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.bb-track-meta{font-size:11.5px;color:#9aa0aa;margin-top:5px;line-height:1.45}
+.bb-track-foot{display:flex;justify-content:flex-end;margin-top:6px}
+@media (max-width: 991.98px){
+  .map-box{height:52vh;min-height:320px}
+  .bb-track-card{height:auto;max-height:42vh}
+  .bb-track-list{max-height:34vh}
+}
+@media (max-width: 575.98px){
+  .map-locate-btn{width:34px;height:34px;font-size:20px;right:10px;top:10px}
+  .map-box{height:46vh;min-height:280px}
+}
