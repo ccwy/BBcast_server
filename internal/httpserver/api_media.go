@@ -1,7 +1,6 @@
 package httpserver
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -187,7 +186,7 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 	}
 	source := q.Get("source")
 	switch source {
-	case "gallery", "files", "recording-device":
+	case "gallery", "files", "recording-device", "screenshot":
 	default:
 		source = "camera"
 	}
@@ -319,7 +318,7 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	}
 	source := q.Get("source")
 	switch source {
-	case "gallery", "files", "recording-device":
+	case "gallery", "files", "recording-device", "screenshot":
 	default:
 		source = "camera"
 	}
@@ -432,47 +431,13 @@ func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess
 	s.relayData(w, r, sess, op, map[string]any{}, 60000)
 }
 
-// handleScreenshot 触发“设备端真截屏”，并把截图保存到媒体库的“截屏”文件夹（source=screenshot）。
-// 由设备客户端自己截屏（Android 11+ 无障碍 takeScreenshot，或本机 ADB screencap），回传 JPEG(base64)，
-// 服务端解码后落到 <data>/media/screenshots/。
+// handleScreenshot 触发“设备端真截屏”：设备自己截屏（无障碍 takeScreenshot / 本机 ADB screencap），
+// 截到的图片由设备走二进制分片上传（MediaUploader → /api/media/device/chunk，source=screenshot）直接存入
+// 媒体库 <data>/media/screenshots/。这里只做指令中继，不再回传/解码 base64。
 func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	res, code, reason := s.doRelay(r, sess, "screenshot", map[string]any{}, 20000)
-	if code != http.StatusOK {
-		writeErr(w, code, reason)
-		return
-	}
-	if !res.OK {
-		msg := res.Reason
-		if msg == "" {
-			msg = "截屏失败"
-		}
-		writeErr(w, http.StatusConflict, msg)
-		return
-	}
-	var d struct {
-		Image string `json:"image"`
-		Ext   string `json:"ext"`
-	}
-	_ = json.Unmarshal(res.Data, &d)
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(d.Image))
-	if err != nil || len(raw) == 0 {
-		writeErr(w, http.StatusInternalServerError, "设备返回的截图无效")
-		return
-	}
-	ext := strings.ToLower(strings.TrimSpace(d.Ext))
-	if ext == "" {
-		ext = "jpg"
-	}
-	name := "截图-" + time.Now().Format("20060102-150405")
-	it, err := s.Media.Save(name, "photo", "screenshot", ext, bytes.NewReader(raw), 0)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "保存截屏失败")
-		return
-	}
-	s.St.Audit("screenshot.save", map[string]any{"id": it.ID, "size": it.Size})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": it.ID, "name": it.Name, "size": it.Size})
+	s.relayData(w, r, sess, "screenshot", map[string]any{}, 60000)
 }
