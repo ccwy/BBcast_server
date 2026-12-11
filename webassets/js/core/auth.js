@@ -19,8 +19,6 @@ export async function api(url, opts = {}) {
   return r;
 }
 
-export const tokenQuery = () => 't=' + encodeURIComponent(token() || '');
-
 export async function logout() {
   try { await api('/api/logout', { method: 'POST' }); } catch (_) {}
   forget();

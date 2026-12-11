@@ -36,12 +36,35 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
+	// 登录限流：按来源 IP 统计失败次数，超过阈值临时锁定，抵御暴力破解。
+	ipKey := "ip:" + remoteIP(r)
+	if s.Login != nil {
+		if d, blocked := s.Login.Blocked(ipKey); blocked {
+			w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
+			writeErr(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+			return
+		}
+	}
+
 	u, ok := s.St.UserByUsername(req.Username)
-	if !ok || !auth.VerifyPassword(req.Password, u.Salt, u.PwdHash) {
+	valid := false
+	if ok {
+		valid = auth.VerifyPassword(req.Password, u.Salt, u.PwdHash)
+	} else {
+		// 恒定时：用户不存在时也走一次等价的 PBKDF2 校验，避免通过响应时间枚举账号。
+		auth.VerifyPassword(req.Password, dummySaltB64, dummyHashB64)
+	}
+	if !ok || !valid {
+		if s.Login != nil {
+			s.Login.Fail(ipKey)
+		}
 		log.Printf("登录失败：用户 %q 不存在或密码错误", req.Username)
-		s.St.Audit("auth.login_failed", map[string]any{"username": req.Username})
+		s.St.Audit("auth.login_failed", map[string]any{"username": req.Username, "ip": remoteIP(r)})
 		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
+	}
+	if s.Login != nil {
+		s.Login.Reset(ipKey)
 	}
 	sess := s.Auth.Create(u.ID, u.TenantID, u.Role)
 	setSessionCookie(w, r, sess.Token)
@@ -69,8 +92,12 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
-	if len(req.Username) < 3 || len(req.Password) < 6 {
-		writeErr(w, http.StatusUnprocessableEntity, "用户名至少 3 位、密码至少 6 位")
+	if len(req.Username) < 3 {
+		writeErr(w, http.StatusUnprocessableEntity, "用户名至少 3 位")
+		return
+	}
+	if msg := validatePasswordStrength(req.Password); msg != "" {
+		writeErr(w, http.StatusUnprocessableEntity, msg)
 		return
 	}
 	if _, ok := s.St.UserByUsername(req.Username); ok {
@@ -137,8 +164,8 @@ func (s *Server) handleAccountCredentials(w http.ResponseWriter, r *http.Request
 
 	pwdHash, salt := u.PwdHash, u.Salt
 	if req.NewPassword != "" {
-		if len(req.NewPassword) < 6 {
-			writeErr(w, http.StatusUnprocessableEntity, "新密码至少 6 位")
+		if msg := validatePasswordStrength(req.NewPassword); msg != "" {
+			writeErr(w, http.StatusUnprocessableEntity, msg)
 			return
 		}
 		var err error

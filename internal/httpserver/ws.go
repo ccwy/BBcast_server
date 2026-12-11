@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gorilla/websocket"
@@ -16,7 +17,7 @@ import (
 // handleBrowserWS 浏览器实时连接：把实时画面(screen)、坐标穿透(touch)、
 // 安卓导航键(key)、音频采集(audio)、定位采集(location) 的控制转发到设备。
 func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	up := websocket.Upgrader{ReadBufferSize: 1 << 16, WriteBufferSize: 1 << 16, CheckOrigin: func(r *http.Request) bool { return true }}
+	up := websocket.Upgrader{ReadBufferSize: 1 << 16, WriteBufferSize: 1 << 16, CheckOrigin: sameOriginWS}
 	conn, err := up.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -109,4 +110,18 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 // 转成设备端 RtcSession 认的 offer/answer/ice/cancel。
 func rtcDeviceType(browserType string) string {
 	return strings.TrimPrefix(browserType, "rtc_")
+}
+
+// sameOriginWS 只允许同源页面建立 WebSocket，防止跨站 WebSocket 劫持（CSWSH）：
+// 浏览器发起的握手一定带 Origin，比较其 host 与请求 Host 一致才放行；无 Origin 视为非浏览器客户端。
+func sameOriginWS(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }

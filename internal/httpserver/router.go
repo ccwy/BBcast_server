@@ -29,6 +29,7 @@ type Server struct {
 	St    *store.Store
 	H     *hub.Hub
 	Auth  *auth.Manager
+	Login *LoginLimiter
 	Pki   *pki.PKI
 	Art   *artifact.Store
 	Media *media.Store
@@ -67,13 +68,10 @@ var pageRoutes = map[string]string{
 	"/recordings": "recordings.html",
 }
 
-// sessionToken 统一读取会话令牌：接口用请求头，WebSocket 用查询参数，
-// 页面导航没有自定义请求头，只能依赖登录时下发的 HttpOnly Cookie。
+// sessionToken 统一读取会话令牌：接口用请求头，页面与 WebSocket 同源于 Cookie。
+// 不再接受 URL 查询参数（?t=）里的 token，避免令牌泄漏进访问日志 / 浏览器历史 / Referer。
 func sessionToken(r *http.Request) string {
 	if t := r.Header.Get("X-BB-Token"); t != "" {
-		return t
-	}
-	if t := r.URL.Query().Get("t"); t != "" {
 		return t
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil {
@@ -115,6 +113,7 @@ func (s *Server) pageSession(r *http.Request) *auth.Session {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w, r)
 	path := r.URL.Path
 	pageFile, isPage := pageRoutes[path]
 	if path == "/" {

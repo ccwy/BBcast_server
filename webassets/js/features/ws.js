@@ -1,9 +1,8 @@
 // 浏览器 WebSocket：连接、重连、消息分发（文本消息自动 JSON.parse，二进制原样透传）
-import { tokenQuery } from '../core/auth.js';
-
 function wsURL() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return proto + '//' + location.host + '/ws?' + tokenQuery();
+  // 令牌不再放进 URL：WebSocket 握手会带上同源的 HttpOnly 会话 Cookie。
+  return proto + '//' + location.host + '/ws';
 }
 
 export function createSocket({ onOpen, onClose, onMessage }) {
