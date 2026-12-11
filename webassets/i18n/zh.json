@@ -406,5 +406,6 @@
   "account_err_generic": "修改失败：{0}",
   "server_version": "服务端版本",
   "live_fullscreen": "全屏",
-  "live_fs_exit": "退出全屏"
+  "live_fs_exit": "退出全屏",
+  "more": "更多"
 }

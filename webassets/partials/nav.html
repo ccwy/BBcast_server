@@ -1,13 +1,16 @@
 <nav class="navbar bg-body-tertiary border-bottom sticky-top">
-  <div class="container-fluid flex-wrap gap-2">
+  <div class="container-fluid bb-nav-top">
     <a class="navbar-brand mb-0 fw-bold" href="/">BB <span class="text-primary">Cast</span><span class="bb-version" data-i18n-title="server_version" title="服务端版本">%SERVER_VERSION%</span></a>
-    <div class="d-flex align-items-center gap-2 flex-wrap">
+    <div class="bb-nav-device">
       <span id="devStatus" class="badge rounded-pill text-bg-secondary">—</span>
-      <select id="deviceSelect" class="form-select form-select-sm w-auto" data-i18n-title="select_device"><option value="" data-i18n="status_loading">加载中…</option></select>
+      <select id="deviceSelect" class="form-select form-select-sm" data-i18n-title="select_device"><option value="" data-i18n="status_loading">加载中…</option></select>
+    </div>
+    <div class="bb-nav-actions" id="navActions">
       <button id="accountBtn" class="btn btn-sm btn-outline-secondary" type="button" data-i18n="account_btn" data-i18n-title="account_title">账号</button>
       <button id="langBtn" class="btn btn-sm btn-outline-secondary" type="button">EN</button>
       <button id="logoutBtn" class="btn btn-sm btn-outline-secondary" type="button" data-i18n="logout">退出</button>
     </div>
+    <button id="navMoreBtn" class="btn btn-sm btn-outline-secondary bb-nav-more" type="button" aria-expanded="false" aria-controls="navActions" title="更多" data-i18n-title="more">⋯</button>
   </div>
   <div class="container-fluid">
     <div class="bb-crumb text-secondary small mb-1" role="navigation" aria-label="面包屑">

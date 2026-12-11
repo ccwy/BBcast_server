@@ -406,5 +406,6 @@
   "account_err_generic": "Change failed: {0}",
   "server_version": "Server version",
   "live_fullscreen": "Fullscreen",
-  "live_fs_exit": "Exit fullscreen"
+  "live_fs_exit": "Exit fullscreen",
+  "more": "More"
 }

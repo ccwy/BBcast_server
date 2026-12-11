@@ -13,6 +13,33 @@ export function mountNav() {
   if (logoutBtn) logoutBtn.onclick = logout;
   const deviceSelect = document.getElementById('deviceSelect');
   if (deviceSelect) deviceSelect.onchange = e => selectDevice(e.target.value);
+
+  // 手机端“⋯”菜单：账号/语言/退出收进浮层，避免顶部换行占掉半屏。
+  const moreBtn = document.getElementById('navMoreBtn');
+  const actions = document.getElementById('navActions');
+  if (moreBtn && actions) {
+    const closeMenu = () => {
+      actions.classList.remove('show');
+      moreBtn.setAttribute('aria-expanded', 'false');
+    };
+    moreBtn.onclick = e => {
+      e.stopPropagation();
+      const open = !actions.classList.contains('show');
+      actions.classList.toggle('show', open);
+      moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+    actions.querySelectorAll('button').forEach(b => b.addEventListener('click', closeMenu));
+    document.addEventListener('click', e => {
+      if (!actions.classList.contains('show')) return;
+      if (actions.contains(e.target) || moreBtn.contains(e.target)) return;
+      closeMenu();
+    });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 820) closeMenu();
+    }, { passive: true });
+  }
+
   renderDeviceSelect();
   renderStatus();
   fetchDevices();
