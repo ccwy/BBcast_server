@@ -4,7 +4,7 @@ import { t } from '../core/i18n.js';
 import { permOk } from './diag.js';
 
 export function setupKeys(ctx) {
-  document.querySelectorAll('#navBtns [data-key]').forEach(b => {
+  document.querySelectorAll('.bb-nav-key').forEach(b => {
     b.onclick = () => {
       if (!currentDeviceId()) { alert(t('need_device')); return; }
       // 导航键优先走 ADB；只有无障碍和 ADB 都不可用时才拦截

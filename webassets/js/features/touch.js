@@ -64,8 +64,9 @@ export function setupTouch(ctx) {
   let ptr = null, longTimer = null;
   const cancelLong = () => { if (longTimer) { clearTimeout(longTimer); longTimer = null; } };
 
+  const onStageUi = e => !!(e.target && e.target.closest && e.target.closest('[data-touch-ignore]'));
   stage.addEventListener('pointerdown', e => {
-    if (!ctx.state.livePlaying) return;
+    if (!ctx.state.livePlaying || onStageUi(e)) return;
     e.preventDefault(); ripple(e.clientX, e.clientY);
     const p = norm(e.clientX, e.clientY);
     ptr = { x0: p.x, y0: p.y, t0: performance.now(), moved: false, longFired: false };
@@ -92,7 +93,7 @@ export function setupTouch(ctx) {
   stage.addEventListener('pointerup', end);
   stage.addEventListener('pointercancel', () => { cancelLong(); ptr = null; });
   stage.addEventListener('wheel', e => {
-    if (!ctx.state.livePlaying) return;
+    if (!ctx.state.livePlaying || onStageUi(e)) return;
     e.preventDefault();
     const p = norm(e.clientX, e.clientY);
     sendTouch({ a: 'scroll', x: p.x, y: p.y, dy: e.deltaY });

@@ -404,5 +404,7 @@
   "account_err_password": "新密码至少 6 位",
   "account_err_mismatch": "两次输入的新密码不一致",
   "account_err_generic": "修改失败：{0}",
-  "server_version": "服务端版本"
+  "server_version": "服务端版本",
+  "live_fullscreen": "全屏",
+  "live_fs_exit": "退出全屏"
 }

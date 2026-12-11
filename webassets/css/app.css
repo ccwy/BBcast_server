@@ -84,6 +84,46 @@ body { background: #0d0d0f; }
 .live-stage:-webkit-full-screen img, .live-stage:-webkit-full-screen canvas {
   max-width: 100%; max-height: 100%; width: auto; height: auto;
 }
+/* 全屏统一由 JS 加 is-fs：原生全屏或 iOS/受限浏览器退回页面内全屏都走同一套布局 */
+.live-stage.is-fs {
+  /* 必须压过 .live-center .live-stage 里按 --live-w 算出的宽度，否则页面内全屏只有中列宽 */
+  width: 100vw !important; max-width: none !important; max-height: none;
+  height: 100vh; height: 100dvh;
+  aspect-ratio: auto !important; border-radius: 0; background: #000;
+  box-sizing: border-box;
+}
+.live-stage.is-pseudo-fs {
+  position: fixed; inset: 0; margin: 0; z-index: 1080;
+}
+body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
+/* 全屏底部安卓三键：浮在画面上方，不参与视频解码，也不会被当成远程触控点 */
+.live-fs-dock {
+  display: none; position: absolute; left: 0; right: 0; bottom: 0;
+  align-items: center; justify-content: center; gap: 12px;
+  padding: 10px calc(12px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
+  background: linear-gradient(180deg, rgba(0,0,0,0), rgba(0,0,0,.82) 38%);
+  z-index: 6; pointer-events: none;
+}
+.live-fs-dock .btn { pointer-events: auto; }
+.live-stage.is-fs .live-fs-dock { display: flex; }
+.live-fs-keys { display: flex; align-items: center; gap: 10px; }
+.live-fs-keys .btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 64px; min-height: 44px; padding: 0 16px;
+  font-size: 20px; line-height: 1; border-color: rgba(255,255,255,.45);
+}
+.live-fs-keys .btn.active { background: rgba(255,255,255,.9); color: #000; }
+.live-fs-exit { min-height: 34px; }
+@media (max-width: 480px) {
+  .live-fs-dock { gap: 8px; padding-left: calc(8px + env(safe-area-inset-left, 0px)); padding-right: calc(8px + env(safe-area-inset-right, 0px)); }
+  .live-fs-keys { gap: 6px; }
+  .live-fs-keys .btn { min-width: 48px; padding: 0 10px; font-size: 18px; }
+  .live-fs-exit { padding: 0 8px; font-size: 12px; }
+}
+@media (max-height: 430px) {
+  .live-fs-dock { padding-top: 5px; padding-bottom: calc(5px + env(safe-area-inset-bottom, 0px)); }
+  .live-fs-keys .btn { min-width: 54px; min-height: 38px; font-size: 18px; }
+}
 .live-placeholder {
   color: #8e8e93;
   font-size: 15px;

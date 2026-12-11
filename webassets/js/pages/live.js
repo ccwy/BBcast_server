@@ -192,7 +192,7 @@ function syncLiveControls() {
     input.title = !canInput() ? t('live_need_a11y') : '';
     if (input.disabled && !$('#inputPanel').hidden) $('#inputPanel').hidden = true;
   }
-  document.querySelectorAll('#navBtns [data-key]').forEach(b => {
+  document.querySelectorAll('.bb-nav-key').forEach(b => {
     b.disabled = !hasDevice || !canInput();
     if (!canInput()) b.title = t('live_need_a11y');
   });
@@ -526,29 +526,88 @@ async function startScreenCapture() {
 }
 
 $('#liveToggle').onclick = () => { state.livePlaying ? stopLive() : startLive(); };
-// 全屏按钮：把画面舞台铺满整个屏幕，手机竖屏时可沉浸观看（内容等比 contain）。
-// 这是“实时画面只能横屏看”的实用解法：竖屏手机全屏后画面最大化，横屏设备全屏后更沉浸。
+// 全屏：优先浏览器原生全屏；iOS Safari / 受限 WebView 不支持元素全屏时，
+// 自动退回“页面内全屏”（fixed 铺满视口），保证移动端按钮一定有反应。
+// 全屏后底部三键是网页浮层，不烧进视频帧：既不遮挡设备真实画面，也不会改变触控坐标。
 const fsBtn = document.getElementById('liveFullscreen');
-if (fsBtn) {
-  fsBtn.onclick = () => {
-    const st = els.stage;
-    if (!st) return;
-    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
-      const req = st.requestFullscreen || st.webkitRequestFullscreen || st.msRequestFullscreen;
-      if (req) req.call(st);
-    } else {
-      const exit = document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen;
-      if (exit) exit.call(document);
-    }
-  };
-  const onFsChange = () => {
-    const active = !!(document.fullscreenElement || document.webkitFullscreenElement);
-    fsBtn.textContent = active ? '✕ 退出全屏' : '⛶ 全屏';
-    setTimeout(() => { try { window.dispatchEvent(new Event('resize')); } catch (_) {} }, 120);
-  };
-  document.addEventListener('fullscreenchange', onFsChange);
-  document.addEventListener('webkitfullscreenchange', onFsChange);
+const fsExitBtn = document.getElementById('liveFsExit');
+const fsStage = els.stage;
+
+function nativeFsEl() {
+  return document.fullscreenElement || document.webkitFullscreenElement ||
+    document.msFullscreenElement || null;
 }
+function fsActive() {
+  return !!nativeFsEl() || (fsStage && fsStage.classList.contains('is-pseudo-fs'));
+}
+function syncFsUi() {
+  if (!fsStage) return;
+  const active = fsActive();
+  const native = !!nativeFsEl();
+  if (native) fsStage.classList.remove('is-pseudo-fs');
+  fsStage.classList.toggle('is-fs', active);
+  document.body.classList.toggle('live-fs-lock', active && !native);
+  if (fsBtn) {
+    fsBtn.textContent = active ? '✕ ' + t('live_fs_exit') : '⛶ ' + t('live_fullscreen');
+    fsBtn.title = active ? t('live_fs_exit') : t('live_fullscreen');
+    fsBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  if (fsExitBtn) {
+    fsExitBtn.textContent = '✕ ' + t('live_fs_exit');
+  }
+  // 进入/退出后可用空间变化，让 stage 重新按新视口计算一次
+  setTimeout(() => { try { window.dispatchEvent(new Event('resize')); } catch (_) {} }, 120);
+}
+function enterPseudoFs() {
+  if (!fsStage || fsStage.classList.contains('is-pseudo-fs')) return;
+  fsStage.classList.add('is-pseudo-fs');
+  diagEvent('[全屏] 当前浏览器不支持元素全屏，已启用页面内全屏');
+  syncFsUi();
+}
+function exitFs() {
+  if (nativeFsEl()) {
+    const exit = document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen;
+    if (exit) {
+      try {
+        const p = exit.call(document);
+        if (p && p.catch) p.catch(() => {});
+      } catch (_) {}
+    }
+    return;
+  }
+  if (fsStage && fsStage.classList.contains('is-pseudo-fs')) {
+    fsStage.classList.remove('is-pseudo-fs');
+    syncFsUi();
+  }
+}
+function enterFs() {
+  if (fsActive()) { exitFs(); return; }
+  if (!fsStage) return;
+  const req = fsStage.requestFullscreen || fsStage.webkitRequestFullscreen || fsStage.msRequestFullscreen;
+  if (!req) { enterPseudoFs(); return; }
+  let ret;
+  try { ret = req.call(fsStage); } catch (_) { enterPseudoFs(); return; }
+  if (ret && ret.catch) ret.catch(() => { if (!nativeFsEl()) enterPseudoFs(); });
+  // 部分 WebView 的 fullscreenchange 事件会延迟/丢失，主动同步一次 UI。
+  setTimeout(syncFsUi, 150);
+  // 有的 Android WebView 会静默忽略 requestFullscreen：600ms 内没进入原生全屏就兜底。
+  setTimeout(() => {
+    if (!nativeFsEl() && fsStage && !fsStage.classList.contains('is-pseudo-fs')) enterPseudoFs();
+  }, 600);
+}
+if (fsBtn) fsBtn.onclick = enterFs;
+if (fsExitBtn) fsExitBtn.onclick = exitFs;
+document.addEventListener('fullscreenchange', syncFsUi);
+document.addEventListener('webkitfullscreenchange', syncFsUi);
+document.addEventListener('fullscreenerror', () => { if (!nativeFsEl()) enterPseudoFs(); });
+document.addEventListener('webkitfullscreenerror', () => { if (!nativeFsEl()) enterPseudoFs(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && fsStage && fsStage.classList.contains('is-pseudo-fs')) {
+    fsStage.classList.remove('is-pseudo-fs');
+    syncFsUi();
+  }
+});
+syncFsUi();
 
 // ===== 截屏：由设备端真截屏（无障碍/ADB），服务端保存到媒体库“截屏”文件夹 =====
 async function captureLiveShot() {
@@ -679,6 +738,7 @@ onLangChange(() => {
   renderShotToggle();
   renderVirtualToggle();
   syncLiveControls();
+  syncFsUi();
   if (!state.livePlaying) els.placeholder.textContent = t('live_placeholder');
 });
 
@@ -695,6 +755,7 @@ function setupCollapse() {
 }
 
 await initI18n();
+syncFsUi();
 mountNav('live');
 setupCollapse();
 renderCapture();
