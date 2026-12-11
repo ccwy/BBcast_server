@@ -5,7 +5,8 @@ import { currentDeviceId, onDeviceChange, renderStatus } from '../core/devices.j
 import { api } from '../core/auth.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
-import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync } from '../features/screen.js';
+import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo } from '../features/screen.js';
+import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
 import { setupKeys } from '../features/keys.js';
@@ -27,6 +28,7 @@ const els = {
   placeholder: $('#livePlaceholder'),
 };
 let ws = null;
+let rtc = null;
 
 const ctx = {
   state,
@@ -37,7 +39,11 @@ const ctx = {
   placeholder: els.placeholder,
   send: m => { if (ws) ws.send(typeof m === 'string' ? m : JSON.stringify(m)); },
   sendScreen: op => ctx.send(JSON.stringify({ type: 'screen', op, fps: state.liveFps })),
-  sendRaw: op => ctx.send(JSON.stringify({ type: 'screen', op })),
+  sendRaw: op => {
+    // RTC 已接管时，关键帧请求走 ctl，避免它落到已经停发的 WS 视频通道。
+    if (op === 'keyframe' && rtc && rtc.isReady()) { rtc.sendControl({ type: 'keyframe' }); return; }
+    ctx.send(JSON.stringify({ type: 'screen', op }));
+  },
   setTransport,
 };
 
@@ -51,6 +57,7 @@ function setTransport(kind, detail) {
     const map = {
       idle: ['text-bg-secondary', t('xport_idle')],
       ws: ['text-bg-primary', t('xport_ws')],
+      rtc: ['text-bg-success', t('xport_rtc')],
     };
     const m = map[kind] || map.idle;
     badge.className = 'badge rounded-pill ' + m[0];
@@ -261,6 +268,7 @@ async function startVirtual() {
     setVolumeEnabled(true);
     $('#liveInfo').textContent = t('live_virtual_hint');
     burstKeyframes(2000);
+    rtc?.start();
     window.__nh = setTimeout(() => {
       if (state.livePlaying && state.liveFrames === 0) $('#liveInfo').textContent = t('live_noframes');
     }, 8000);
@@ -301,6 +309,7 @@ async function stopVirtual() {
   }
   clearTimeout(window.__nh);
   stopBurst();
+  rtc?.close();
   els.canvas.hidden = true;
   els.img.hidden = true;
   els.placeholder.hidden = false;
@@ -334,8 +343,10 @@ function startLive() {
   if (window.__hadFrame) { els.canvas.hidden = false; els.placeholder.hidden = true; }
   else { els.placeholder.hidden = false; els.placeholder.textContent = t('live_connecting'); }
   $('#liveInfo').textContent = ('VideoDecoder' in window) ? t('live_connecting') : t('live_unsupported');
-  // 客户端不再有 WebRTC，直接开挖采集管线，画面固定走 WS 中继
+  // 先开挖采集管线并走 WS，WebRTC 在后台协商成功后自动切换。
   sendScreen('start');
+  // WS 先起播；RTC 在后台协商，成功后再把视频切到 DataChannel。
+  rtc?.start();
   burstKeyframes(2000);
   clearTimeout(window.__nh);
   window.__nh = setTimeout(() => {
@@ -360,6 +371,7 @@ async function stopLive() {
   }
   clearTimeout(window.__nh);
   stopBurst();
+  rtc?.close();
   els.canvas.hidden = true;
   els.img.hidden = true;
   els.placeholder.hidden = false;
@@ -405,6 +417,10 @@ function stopFpsTimer() {
 
 // ---------- WebSocket 消息路由 ----------
 function onMessage(m) {
+  if (m && typeof m === 'object' && typeof m.type === 'string' && m.type.startsWith('rtc_')) {
+    rtc?.handleSignal(m);
+    return;
+  }
   if (m instanceof ArrayBuffer) { onBinary(new Uint8Array(m)); return; }
   if (m.type === 'state') {
     state.sdk = m.sdk || 0;
@@ -451,6 +467,7 @@ onDeviceChange(() => {
   state.virtualMode = false; state.virtualStopping = false; state.shotMode = false; state.livePlaying = false;
   renderCapture();
   renderVirtualToggle();
+  rtc?.close();
   if (ws) ws.close();
   renderShotToggle();
   syncLiveControls();
@@ -484,13 +501,24 @@ renderShotToggle();
 renderVirtualToggle();
 syncLiveControls();
 
+rtc = createRtc({
+  sendSignal: m => { if (ws) ws.send(JSON.stringify(m)); },
+  onControl: m => onMessage(m),
+  onVideo: (bytes, key) => onRtcVideo(bytes, key),
+  onState: (up, reason) => {
+    if (up) setTransport('rtc', 'WebRTC 直连');
+    else if (reason) setTransport('ws', 'WebRTC 不可用：' + reason + ' · 已回退 WS');
+    else setTransport('ws', 'WS 中继');
+  },
+});
+
 ws = createSocket({
   onOpen(c) {
     state.online = true;
     renderStatus();
-    // 实时画面固定走 WS 中继；重连后重新拉起设备采集
-    if (state.livePlaying) sendScreen('start');
+    // 重连后重新拉起设备采集，并重新协商 RTC
+    if (state.livePlaying) { sendScreen('start'); rtc?.start(); }
   },
-  onClose() { state.online = false; renderStatus(); },
+  onClose() { state.online = false; renderStatus(); rtc?.close(); },
   onMessage,
 });

@@ -77,7 +77,7 @@
 |---|---|---|
 | 身份 | 登录 / 退出 / 首次初始化向导；多租户隔离；中英双语 | `/api/login`、`/api/setup`、会话 Cookie |
 | 设备 | 直接入网 / 一次性入网码；设备列表/选择/重命名/删除；在线心跳 | `handleEnroll`、`handleEnrollCodes`、`/agent` |
-| 实时画面 | **WS 中继 + WebCodecs H.264** 解码；帧率档 15/24/30/45/60。客户端与服务端均已移除 WebRTC，实时画面固定走 WS 中继 | `ScreenCaptureService`(MediaProjection+MediaCodec) + 前端 `screen.js` |
+| 实时画面 | **WS 中继 + WebRTC DataChannel 双传输 + WebCodecs H.264** 解码；帧率档 15/24/30/45/60。能打洞时视频走 WebRTC 直连，失败自动回退 WS 中继 | `ScreenCaptureService`(MediaProjection+MediaCodec) + 前端 `screen.js` / `rtc.js` |
 | 看屏模式 | Android 11+ 优先用**无障碍截屏**轮询出图（约 1fps，免屏幕共享授权）；Android 10 及以下或无障碍不可用且 ADB 可用时，自动改用 **ADB `screencap`**，JPEG 经 `<img>` 渲染 | `ScreenShotMode.kt`、`Adb.screenshot()` |
 | 穿透触控 | 在画面上点按/滑动/长按/滚轮控制设备（坐标按 `object-fit:contain` 内容区归一化映射） | 前端 `touch.js` + `BbAccessibilityService` 手势 |
 | 遥控/输入 | 安卓导航键（返回/主页/最近任务/方向/OK/音量/电源…）；远程打字（无障碍 `ACTION_SET_TEXT`，退格/回车也走无障碍，不依赖电视输入法） | `/ws type:key`、`/api/text`、`BbAccessibilityService` |
@@ -401,7 +401,7 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 | `BbAccessibilityService` | 无障碍手势（点/长按/滑/滚）、`setFocusedText`、`takeScreenshot`(API30+)、确认弹窗、悬浮标/光标、ADB 自恢复无障碍 |
 | `Keys` / `Ircc` / `Mouse` / `Remote`/`RemotePane` | 按键分发（含索尼 IRCC 通道）/鼠标/遥控方式选择 |
 | `ScreenCaptureService` | **实时画面**：MediaProjection + MediaCodec 硬件 H.264 编码前台服务（按需采集、帧率热配、关键帧请求） |
-| `ScreenStreamer` | 画面状态控制；实时画面固定走 WS 中继（WebRTC 已移除） |
+| `ScreenStreamer` | 画面状态控制；RTC 就绪且浏览器确认后走 DataChannel，否则 WS 中继 |
 | `ScreenShotMode` | **看屏模式**：Android 11+ 用无障碍 `takeScreenshot`；低版本/无障碍不可用时用 ADB `screencap` 的 shell v2 原始字节流，轮询出 JPEG（约 1fps） |
 | `AudioCapture` | 采集设备声音（麦克风 / 内置声音 AudioPlaybackCapture），~23ms 分块 |
 | `CameraStream` | 相机预览/拍照/录像（Camera1 兼容，全版本可用） |
@@ -425,9 +425,9 @@ docker run -d --name bbcast -p 23676:23676 -v "$PWD/data:/data" \
 
 **ADB 权限与控制**：客户端主页权限区、设置页/首次引导的 ADB 卡片会显示「ADB 调试：已授权 / 未授权 / USB 调试未开 / 5555 端口未监听 / 未检测」，并提供「授权 ADB」按钮触发一次本机连接；服务端实时画面右侧「客户端权限」里也有「授权 ADB」按钮，可通过 `adb_auth` 指令远程触发同一授权流程，电视上确认“允许 USB 调试”后缓存为已授权；实时画面右侧「客户端权限」也会显示同一状态。ADB 控制可用时，底部返回/主页/最近任务、音量键与触控穿透优先走 ADB；音量滑块的绝对值优先用 `media volume --stream 3 --set`，ROM 忽略命令时回退 `AudioManager`。ADB 触控不依赖无障碍，但无障碍不可用时不会显示圆点光标（触控仍然生效）。
 
-**构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle。客户端已移除 `webrtc-sdk`，不再携带 `libjingle_peerconnection_so.so`。版本 `versionCode = 35`、`versionName = "1.1.3"`。
+**构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无自研 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle，以及 `stream-video-webrtc-android`（内含 `libjingle_peerconnection_so.so`，与 DD-Remote 同版本）。版本 `versionCode = 37`、`versionName = "1.4.0"`。
 
-**单包构建**：移除 WebRTC 后 APK 不再包含任何 `.so`，ABI 分包失去意义，因此只产出一个 universal APK；debug/release 都开启 R8 + 资源压缩，BouncyCastle 只保留 Ed25519 实际走到的类。实测体积见构建工作流产物。
+**单包构建**：重新引入 WebRTC 后 APK 含 arm64-v8a/armeabi-v7a/x86/x86_64 的 `libjingle_peerconnection_so.so`，继续只产出一个 universal APK；debug/release 都开启 R8 + 资源压缩。实测约 49MB，体积主要来自 WebRTC 原生库。
 
 **证书与地址注入**：
 ```sh
@@ -455,7 +455,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 ### 13.2 APK 构建（`.github/workflows/build-apk.yml`）
 - **触发**：push 到白名单分支（`feat/sqlite-storage`、`feat/single-cert` 等），或 `workflow_dispatch`（可用 `server_domain` / `server_pubkey` 输入覆盖默认）。新分支不在白名单里时用 `workflow_dispatch` 指定 ref 手动触发。
 - **注入**：先按仓库变量 `SERVER_PUBKEY`（**证书下载 URL**）`curl` 证书到 `app/src/main/assets/server_pubkey.crt`，再把 `SERVER_DOMAIN` 作为 `-Pbbcast.serverDomain` 传给 `assembleDebug`；构建后把 `app/build/outputs/apk/**/*.apk` 收进 `out/` 并上传 artifact `android-apk`。
-- 产物：`app-debug.apk`（单 universal 包；移除 WebRTC 后不含 `.so`，R8 压缩后约 1MB 量级）。
+- 产物：`app-debug.apk`（单 universal 包；含 WebRTC 原生库，约 49MB）。
 
 ### 13.3 服务端镜像（`.github/workflows/docker-image.yml`）
 - `buildx` 构建 `linux/amd64` + `linux/arm64`，统一打 `latest` 标签，导出 `docker save | gzip` 的 tar.gz 作为可分发包；同样支持 push 白名单分支与 `workflow_dispatch`。
@@ -469,7 +469,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **证书换了之后设备连不上**：客户端内置的是旧证书公钥，验签失败会主动断开。用新证书重新构建 APK 下发即可（指纹看启动日志里的 `证书 SHA-256 指纹` 与客户端诊断里的 `内置服务端公钥指纹` 是否一致）。
 - **docker logs 只有几行 / 想看请求明细**：默认 `LOG_LEVEL=info`，故意不打印每个请求。排查时加 `-e LOG_LEVEL=debug` 重启，会输出访问日志和设备操作细节；平时别长期开 debug，日志量大既占内存也会拖慢服务。
 - **电视上没有「诊断日志」入口**：现在是默认隐藏——首次安装不显示、入网成功后也隐藏，只有**入网失败时才会自动出现**；需要长期显示就到实时画面 →「设备状态」把**设备端诊断入口**打开（这开关只管按钮/窗口显隐，日志一直有上报，服务端照样能看）。
-- **实时画面一直走 WS、没有 WebRTC**：客户端与服务端均已移除 WebRTC，实时画面固定走 WS 中继；这是当前设计，不是 UDP/防火墙问题。
+- **实时画面一直走 WS、没有 WebRTC**：先确认浏览器支持 `RTCPeerConnection`，再看实时画面「传输通道」徽标；RTC 协商失败或双方在对称 NAT 后会回退 WS。当前只配了公共 STUN、没有 TURN，跨网直连不是 100% 成功。
 - **登录后掉线**：会话在内存，服务重启即失效，重新登录即可。
 - **移动端重开浏览器，登录页不停闪烁跳转**：页面鉴权用的 `bbcast_sess` Cookie 现在是 24h 持久 Cookie；登录页还会用 localStorage 里的 token 调 `/api/me` 补发 Cookie。若 4 秒内又被弹回登录页，前端会停止自动跳转并清掉失效 token，避免 `/` 与 `/login` 无限循环。
 - **切换页面后设备从 A 跳到 B**：设备选择以服务端会话为准，`/api/devices` 会返回 `currentDeviceId`；前端只在服务端没有选择时才自动挑一台，已选设备离线也保持锁定。localStorage 只做服务端会话丢失时的兜底。
@@ -493,7 +493,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **证书运维**：证书只能手工放进 `data`，没有自动签发/续期；换证书必须重新打包客户端（内置公钥同步更换）。
 - **APK 元数据/验签**：`apkmeta` 暂为占位（不解析包名/版本、服务端不校验 APK 签名证书），安装把关依赖设备端确认。
 - **命令级签名**：命令级 Ed25519 签名、每租户独立签名密钥尚未启用，当前信任依赖 TLS + 服务端证书验签。
-- **实时画面**：WebRTC 已从客户端与服务端移除（原生库约 10.8MB/ABI，且同一份 MediaProjection 授权无法同时给 WS 采集和 `ScreenCapturerAndroid`）；当前固定 WS 中继。要恢复 P2P，需要重新引入依赖并把采集做成 RTC 独占，同时配 TURN。
+- **实时画面传输**：WebRTC 作为第二套传输已接入，浏览器和设备通过现有 TLS WebSocket 交换信令；没有 Tailscale，跨网只靠公共 STUN，打洞失败会回退 WS。要保证所有网络都能直连，需要部署 TURN（coturn）并把凭据加入 `iceServers`。当前只把视频切到 RTC，音频仍走 WS。详见 `docs/WEBRTC_TRANSPORT.md`。
 - **日志**：只有 `debug` 会输出每个请求的访问日志，默认 `info`；如需按天切割/外送，目前要交给 docker 日志驱动。
 - **保活**：跨版本机制已实现，但不同 ROM（厂商后台管控）存活率仍需真机验证。
 - 未见失败重试/离线消息队列、多租户管理后台等。

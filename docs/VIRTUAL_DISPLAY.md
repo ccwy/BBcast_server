@@ -49,7 +49,7 @@ webassets/pages/live.html
 webassets/js/pages/live.js
 ```
 
-## 3. 传输方式为什么没有整体抄
+## 3. 传输方式的演进
 
 DD-Remote 用 WebRTC data channel（UDP）传视频，需要：
 
@@ -57,13 +57,9 @@ DD-Remote 用 WebRTC data channel（UDP）传视频，需要：
 - SDP/ICE 信令、STUN/TURN；
 - 额外的 NAT/跨网方案（DD 用 Tailscale）。
 
-BBcast 当前是：
+虚拟屏首版为了控制改造面，只复用了 DD 的**编码参数、Annex-B 帧格式和 shell 虚拟屏引擎**，视频继续走现有 WS 中继；WebRTC 没有混进虚拟屏改造。
 
-```text
-Android H.264 → WebSocket 二进制帧 → Go 中继 → 浏览器 WebCodecs
-```
-
-这条链路已经去掉了 WebRTC，并且服务端只做 WS 中继，部署简单。整体换 WebRTC 会重新引入大量原生依赖、信令和 TURN，和项目当前方向冲突。因此只复用 DD 的**编码参数和 Annex-B 帧格式**，传输继续走现有 WS。若以后确实需要 UDP 低延迟，再单独评估 WebRTC 或 QUIC，不混在本次虚拟屏改造里。
+后续已经按用户要求单独新建 `feat/webrtc-transport` 分支，把 DD 的 WebRTC DataChannel 传输作为**第二套传输**接入：信令复用 BBcast 现有 TLS WebSocket，媒体走 DataChannel，失败自动回退 WS，不使用 Tailscale。虚拟屏的帧同样经过 `ScreenStreamer.emit()`，因此无需为虚拟屏再写一套发送逻辑。详见 `docs/WEBRTC_TRANSPORT.md`。
 
 ## 4. 使用条件
 

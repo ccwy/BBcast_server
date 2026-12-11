@@ -73,6 +73,19 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		case "location":
 			op, _ := m["op"].(string)
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_" + op, "args": map[string]any{}})
+		case "rtc_offer", "rtc_restart", "rtc_ice", "rtc_cancel":
+			// WebRTC 信令只做鉴权后的原样转发，服务端不解析 SDP。
+			// 浏览器已经按 rtcId 关联本次尝试，设备也只保留一个当前 PeerConnection。
+			payload := make(map[string]any, len(m))
+			for k, v := range m {
+				if k == "type" {
+					continue
+				}
+				payload[k] = v
+			}
+			if err := s.H.SendFrame(deviceID, map[string]any{"t": "rtc", "data": payload}); err != nil {
+				b.Send(map[string]any{"type": "rtc_error", "rtcId": payload["rtcId"], "reason": "device offline"})
+			}
 		}
 	}
 }

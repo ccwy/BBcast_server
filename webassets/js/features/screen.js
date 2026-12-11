@@ -87,9 +87,13 @@ export function onConfig(cfg) {
   }
 }
 
-function noteFrame() {
+function noteFrame(source) {
   ctx.state.liveFrames++;
-  ctx.setTransport('ws', 'WS 中继 · 已收 ' + ctx.state.liveFrames + ' 帧');
+  if (source === 'rtc') {
+    ctx.setTransport('rtc', 'WebRTC 直连 · 已收 ' + ctx.state.liveFrames + ' 帧');
+  } else {
+    ctx.setTransport('ws', 'WS 中继 · 已收 ' + ctx.state.liveFrames + ' 帧');
+  }
 }
 
 // 直接把 H.264 Annex-B 字节送进 WebCodecs 解码（二进制路径省去 base64 解码）
@@ -158,10 +162,19 @@ function showJpegBytes(bytes) {
 export function onBinary(u8) {
   if (!ctx.state.livePlaying || !u8 || u8.length < 2) return;
   if (u8[0] === 1) {
-    noteFrame();
+    // RTC 已接管视频后，迟到的 WS 视频帧直接丢弃，避免两路参考链交叉花屏。
+    if (ctx.state.transport === 'rtc') return;
+    noteFrame('ws');
     decodeH264(u8.subarray(2), (u8[1] & 1) !== 0);
   } else if (u8[0] === 2) {
-    noteFrame();
+    noteFrame('ws');
     showJpegBytes(u8.subarray(2));
   }
+}
+
+/** RTC DataChannel 重组后的 H.264 负载；与 WS 路径共用同一个 WebCodecs 解码器。 */
+export function onRtcVideo(bytes, key) {
+  if (!ctx || !ctx.state.livePlaying || !bytes || !bytes.length) return;
+  noteFrame('rtc');
+  decodeH264(bytes, key);
 }

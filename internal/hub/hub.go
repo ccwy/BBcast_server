@@ -444,6 +444,22 @@ func (h *Hub) FanoutState(tenant, deviceID string, msg []byte) {
 	}
 }
 
+// FanoutSignaling 发送 WebRTC 信令到指定设备的浏览器。信令不能像视频帧一样静默丢弃，
+// 因此走 SendRaw（队列满时等待），而不是 TrySend。
+func (h *Hub) FanoutSignaling(tenant, deviceID string, msg []byte) {
+	h.mu.RLock()
+	targets := make([]*Browser, 0)
+	for b := range h.browsers {
+		if b.TenantID == tenant && (b.DeviceID == "" || b.DeviceID == deviceID) {
+			targets = append(targets, b)
+		}
+	}
+	h.mu.RUnlock()
+	for _, b := range targets {
+		b.SendRaw(msg)
+	}
+}
+
 // FanoutFrame 发送实时帧到正在观看指定设备的浏览器（缓冲区满时丢帧，不阻塞）
 func (h *Hub) FanoutFrame(tenant, deviceID string, msg []byte) {
 	h.mu.RLock()

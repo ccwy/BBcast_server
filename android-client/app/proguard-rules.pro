@@ -15,3 +15,8 @@
 # 虚拟屏引擎由 app_process 以类名启动，R8 不能改名或裁掉
 -keep class com.bbcast.tv.virtual.** { *; }
 -keepclassmembers class com.bbcast.tv.virtual.** { *; }
+
+# WebRTC 原生库通过 JNI 反查 Java 类/字段名，R8 不能改名或裁掉
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-keep class com.bbcast.tv.rtc.** { *; }

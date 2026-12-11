@@ -19,8 +19,8 @@ android {
         applicationId = "com.bbcast.tv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 36
-        versionName = "1.3.0"
+        versionCode = 37
+        versionName = "1.4.0"
         // 客户端升级不再由 APK 自己联网检查：服务端「设备管理 › 升级客户端」把 <data>/client-apk 里的包推下来安装
         // 服务端默认地址与默认公钥（CA 证书 base64）。由 GitHub Actions Secrets 打包时注入：
         //   -Pbbcast.serverDomain="$SERVER_DOMAIN" -Pbbcast.serverPubKey="$SERVER_PUBKEY"
@@ -34,8 +34,8 @@ android {
 
     buildFeatures { buildConfig = true }
 
-    // 已移除 WebRTC 原生库，APK 不再包含 .so，按 ABI 分包只会产出几个完全相同的包，
-    // 因此只产出一个 universal APK。
+    // WebRTC 原生库随 Stream 的 libwebrtc 一起打包（含 arm64-v8a/armeabi-v7a/x86_64），
+    // 继续只产出一个 universal APK，避免不同 ABI 包内容不一致。
     if (keystore != null) {
         signingConfigs {
             create("release") {
@@ -86,6 +86,8 @@ dependencies {
     implementation("dev.mobile:dadb:2.0.0")
     implementation("com.google.zxing:core:3.5.4")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    // WebRTC DataChannel 传输（与 DD-Remote 相同的 libwebrtc 版本，内含 org.webrtc.*）
+    implementation("io.getstream:stream-video-webrtc-android:145.19.0")
     testImplementation("junit:junit:4.13.2")
     // 安卓自带的 org.json 在 JVM 单元测试里是空壳，测试用真实实现
     testImplementation("org.json:json:20260814")

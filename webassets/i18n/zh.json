@@ -42,6 +42,7 @@
   "xport": "传输通道",
   "xport_idle": "未连接",
   "xport_ws": "WS 中继",
+  "xport_rtc": "WebRTC 直连",
   "cur_fps": "当前帧率",
   "diag_log": "诊断日志",
   "client_perms": "客户端权限",

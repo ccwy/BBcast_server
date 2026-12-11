@@ -40,6 +40,8 @@ class AgentClient(
         fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean)
         /** 服务端下发的设备配置（诊断日志开关等），服务端为准 */
         fun onConfig(diag: Boolean)
+        /** WebRTC 信令（offer/ice/restart/cancel），由 [com.bbcast.tv.rtc.RtcSession] 处理 */
+        fun onRtc(data: JSONObject)
         fun onClosed(reason: String)
     }
 
@@ -122,6 +124,7 @@ class AgentClient(
                 val data = o.optJSONObject("data") ?: JSONObject()
                 if (data.has("diag")) listener.onConfig(data.optBoolean("diag", true))
             }
+            "rtc" -> listener.onRtc(o.optJSONObject("data") ?: JSONObject())
             "cmd" -> listener.onCommand(
                 o.optString("op"),
                 o.optJSONObject("args") ?: JSONObject(),
@@ -154,6 +157,11 @@ class AgentClient(
 
     fun sendResult(reqId: String, ok: Boolean, data: JSONObject) {
         ws?.send(JSONObject().put("t", "res").put("reqId", reqId).put("ok", ok).put("data", data).toString())
+    }
+
+    /** WebRTC 信令：由 RtcSession 填入 type/rtcId/sdp/candidate 等字段。 */
+    fun sendRtc(data: JSONObject) {
+        ws?.send(JSONObject().put("t", "rtc").put("data", data).toString())
     }
 
     fun sendPushStatus(pushId: String, status: String, reason: String? = null) {

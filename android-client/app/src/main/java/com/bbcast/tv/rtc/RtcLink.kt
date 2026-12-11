@@ -1,0 +1,279 @@
+package com.bbcast.tv.rtc
+
+import android.util.Log
+import org.json.JSONObject
+import org.webrtc.DataChannel
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpReceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import java.nio.ByteBuffer
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 一个浏览器到设备的 WebRTC 连接。浏览器发 offer，并打开三个 DataChannel：
+ * - `ctl`：有序可靠，承载鉴权、控制命令、ping/pong；
+ * - `video`：无序、maxPacketLifeTime=220ms，承载 H.264 分片；
+ * - `audio`：无序、maxPacketLifeTime=80ms，当前保留但不启用（BBcast 音频仍走 WS）。
+ *
+ * 信令由现有 TLS WebSocket 中继转发，因此中继本身是可信的；即便如此，`ctl` 第一条消息仍要求
+ * 浏览器再次携带本次会话随机生成的 token（[authenticate]），未鉴权前不执行任何控制命令。
+ */
+class RtcLink(
+    private val factory: PeerConnectionFactory,
+    iceServers: List<String>,
+    private val signal: (JSONObject) -> Unit,
+    private val authenticate: (String) -> Boolean,
+    private val onControl: (String) -> Unit,
+    private val onReadyChanged: (Boolean) -> Unit,
+    private val teardown: Executor,
+) {
+    enum class Offer { QUEUED, DROPPED, RESYNC }
+
+    @Volatile private var control: DataChannel? = null
+    @Volatile private var video: DataChannel? = null
+    @Volatile private var audio: DataChannel? = null
+    private val channelLock = Any()
+    @Volatile private var authed = false
+    private val closed = AtomicBoolean(false)
+    @Volatile private var iceUp = false
+    private val frameIds = AtomicInteger()
+    @Volatile private var awaitingKey = true
+    private val lastReady = AtomicBoolean(false)
+    private val pendingIce = ArrayList<IceCandidate>()
+    private var remoteSet = false // Guarded by pendingIce.
+
+    private val peer: PeerConnection = factory.createPeerConnection(
+        PeerConnection.RTCConfiguration(
+            iceServers.map { PeerConnection.IceServer.builder(it).createIceServer() },
+        ).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+        },
+        object : PeerConnection.Observer {
+            override fun onSignalingChange(state: PeerConnection.SignalingState) {}
+            override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+                Log.d(TAG, "ice $state")
+                iceUp = state == PeerConnection.IceConnectionState.CONNECTED ||
+                    state == PeerConnection.IceConnectionState.COMPLETED
+                refreshReady()
+                if (state == PeerConnection.IceConnectionState.FAILED) reportFailure("device ICE failed")
+            }
+
+            override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {}
+            override fun onIceCandidate(candidate: IceCandidate) {
+                if (closed.get()) return
+                signal(
+                    JSONObject().put("type", "rtc_ice")
+                        .put("candidate", candidate.sdp)
+                        .put("sdpMid", candidate.sdpMid)
+                        .put("sdpMLineIndex", candidate.sdpMLineIndex),
+                )
+            }
+
+            override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
+            override fun onAddStream(stream: MediaStream) {}
+            override fun onRemoveStream(stream: MediaStream) {}
+            override fun onDataChannel(channel: DataChannel) { attach(channel) }
+            override fun onRenegotiationNeeded() {}
+            override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) {}
+        },
+    ) ?: throw IllegalStateException("peer connection unavailable")
+
+    /** 读取就绪状态不应进入 WebRTC 信令线程。 */
+    val ready: Boolean get() = !closed.get() && lastReady.get()
+
+    private fun attach(channel: DataChannel) {
+        if (closed.get()) {
+            runCatching { channel.close() }
+            runCatching { channel.dispose() }
+            return
+        }
+        val accepted = synchronized(channelLock) {
+            if (closed.get()) {
+                false
+            } else when (channel.label()) {
+                "ctl" -> if (control == null) { control = channel; true } else false
+                "video" -> if (video == null) { video = channel; true } else false
+                "audio" -> if (audio == null) { audio = channel; true } else false
+                else -> false
+            }
+        }
+        if (!accepted) {
+            runCatching { channel.close() }
+            runCatching { channel.dispose() }
+            return
+        }
+        channel.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previous: Long) {}
+            override fun onStateChange() { refreshReady() }
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                if (channel.label() != "ctl" || buffer.binary) return
+                val size = buffer.data.remaining()
+                if (size <= 0 || size > MAX_CONTROL_BYTES) {
+                    Log.w(TAG, "data channel control message rejected: size=$size")
+                    close()
+                    return
+                }
+                val bytes = ByteArray(size).also { buffer.data.get(it) }
+                handleControl(String(bytes, Charsets.UTF_8))
+            }
+        })
+        refreshReady()
+    }
+
+    private fun handleControl(text: String) {
+        if (closed.get()) return
+        if (!authed) {
+            val token = runCatching { JSONObject(text) }.getOrNull()
+                ?.takeIf { it.optString("type") == "auth" }?.optString("token")
+            if (token != null && authenticate(token)) {
+                authed = true
+                sendControl(JSONObject().put("type", "auth_ok").toString())
+                refreshReady()
+            } else {
+                Log.w(TAG, "data channel auth rejected")
+                close()
+            }
+            return
+        }
+        onControl(text)
+    }
+
+    private fun refreshReady() {
+        val now = !closed.get() && authed && iceUp &&
+            control?.state() == DataChannel.State.OPEN && video?.state() == DataChannel.State.OPEN
+        if (lastReady.getAndSet(now) == now) return
+        Log.i(TAG, "link ready=$now")
+        awaitingKey = true
+        onReadyChanged(now)
+    }
+
+    fun handleOffer(sdp: String) {
+        if (closed.get()) return
+        peer.setRemoteDescription(object : SimpleSdp() {
+            override fun onSetSuccess() {
+                if (closed.get()) return
+                val queued = synchronized(pendingIce) {
+                    remoteSet = true
+                    pendingIce.toList().also { pendingIce.clear() }
+                }
+                queued.forEach(::applyIce)
+                peer.createAnswer(object : SimpleSdp() {
+                    override fun onCreateSuccess(description: SessionDescription) {
+                        if (closed.get()) return
+                        peer.setLocalDescription(object : SimpleSdp() {
+                            override fun onSetSuccess() {
+                                signal(JSONObject().put("type", "rtc_answer").put("sdp", description.description))
+                            }
+                        }, description)
+                    }
+                }, MediaConstraints())
+            }
+        }, SessionDescription(SessionDescription.Type.OFFER, sdp))
+    }
+
+    fun addIce(message: JSONObject) {
+        val candidate = IceCandidate(
+            message.optString("sdpMid"), message.optInt("sdpMLineIndex"), message.optString("candidate"),
+        )
+        synchronized(pendingIce) {
+            if (!remoteSet) {
+                if (pendingIce.size < MAX_PENDING_ICE) pendingIce.add(candidate)
+                return
+            }
+        }
+        applyIce(candidate)
+    }
+
+    private fun applyIce(candidate: IceCandidate) {
+        if (!closed.get() && !peer.addIceCandidate(candidate)) Log.d(TAG, "remote ICE candidate rejected")
+    }
+
+    fun sendControl(text: String) {
+        synchronized(channelLock) {
+            if (closed.get()) return
+            val channel = control?.takeIf { it.state() == DataChannel.State.OPEN } ?: return
+            channel.send(DataChannel.Buffer(ByteBuffer.wrap(text.toByteArray(Charsets.UTF_8)), false))
+        }
+    }
+
+    /** 发送一帧视频。RESYNC 表示链路落后、已丢帧，需要请求关键帧。 */
+    fun sendVideo(streamId: Int, ptsUs: Long, key: Boolean, data: ByteArray): Offer {
+        synchronized(channelLock) {
+            val channel = video?.takeIf { ready && it.state() == DataChannel.State.OPEN }
+                ?: return Offer.DROPPED
+            val id = frameIds.incrementAndGet()
+            if (key) awaitingKey = false
+            else if (awaitingKey) return Offer.DROPPED
+            if (channel.bufferedAmount() > MAX_BUFFERED_BYTES) {
+                awaitingKey = true
+                return Offer.RESYNC
+            }
+            for (chunk in VideoChunker.chunk(id, streamId, ptsUs, key, data)) {
+                if (!channel.send(DataChannel.Buffer(chunk, true))) {
+                    awaitingKey = true
+                    return Offer.RESYNC
+                }
+            }
+            return Offer.QUEUED
+        }
+    }
+
+    fun sendAudio(packet: ByteArray): Boolean {
+        synchronized(channelLock) {
+            val channel = audio?.takeIf { ready && it.state() == DataChannel.State.OPEN } ?: return false
+            if (channel.bufferedAmount() > MAX_AUDIO_BUFFERED_BYTES) return false
+            return channel.send(DataChannel.Buffer(ByteBuffer.wrap(packet), true))
+        }
+    }
+
+    fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        teardown.execute {
+            val ctl: DataChannel?
+            val vid: DataChannel?
+            val aud: DataChannel?
+            synchronized(channelLock) {
+                ctl = control; control = null
+                vid = video; video = null
+                aud = audio; audio = null
+            }
+            for (ch in listOfNotNull(ctl, vid, aud)) {
+                runCatching { ch.unregisterObserver() }
+                runCatching { ch.close() }
+                runCatching { ch.dispose() }
+            }
+            runCatching { peer.close() }.onFailure { Log.w(TAG, "Could not close peer connection", it) }
+            runCatching { peer.dispose() }.onFailure { Log.w(TAG, "Could not dispose peer connection", it) }
+            refreshReady()
+        }
+    }
+
+    private fun reportFailure(reason: String) {
+        if (!closed.get()) signal(JSONObject().put("type", "rtc_error").put("reason", reason))
+    }
+
+    private open inner class SimpleSdp : SdpObserver {
+        override fun onCreateSuccess(description: SessionDescription) {}
+        override fun onSetSuccess() {}
+        override fun onCreateFailure(error: String?) { reportFailure("device could not create SDP") }
+        override fun onSetFailure(error: String?) { reportFailure("device could not apply SDP") }
+    }
+
+    companion object {
+        private const val TAG = "BBcastRtc"
+        private const val MAX_PENDING_ICE = 256
+        private const val MAX_CONTROL_BYTES = 512 * 1024
+        const val MAX_BUFFERED_BYTES = 512 * 1024L
+        const val MAX_AUDIO_BUFFERED_BYTES = 32 * 1024L
+    }
+}

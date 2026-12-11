@@ -42,6 +42,7 @@
   "xport": "Transport",
   "xport_idle": "Idle",
   "xport_ws": "WS relay",
+  "xport_rtc": "WebRTC direct",
   "cur_fps": "FPS",
   "diag_log": "Diagnostics",
   "client_perms": "Client permissions",

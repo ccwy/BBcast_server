@@ -22,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import com.bbcast.tv.rtc.RtcSession
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -143,6 +144,13 @@ class AgentService : Service() {
                     Diag.result("Agent", "已连接中心服务端")
                     // 把本机仍进行中的安装状态补报给服务端，修复重连后网页一直显示“排队中”
                     Pushes.replayStatuses()
+                    // WebRTC 信令复用这条已鉴权的 Agent WebSocket；RTC 媒体则走 DataChannel。
+                    val c2 = client
+                    if (c2 != null) {
+                        RtcSession.attach(this@AgentService, c2, ::handleRtcControl) {
+                            ScreenStreamer.requestKeyFrame()
+                        }
+                    }
                 }
 
                 override fun onCommand(op: String, args: JSONObject, reqId: String) {
@@ -175,6 +183,10 @@ class AgentService : Service() {
                     ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId, silent)
                 }
 
+                override fun onRtc(data: JSONObject) {
+                    RtcSession.onSignal(data)
+                }
+
                 // 服务端下发诊断入口开关：只控制电视上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
                 override fun onConfig(diag: Boolean) {
                     val changed = Diag.setVisible(this@AgentService, diag)
@@ -188,6 +200,7 @@ class AgentService : Service() {
                 override fun onClosed(reason: String) {
                     if (epoch != connEpoch) return // 已被手动重连/新连接替换，旧连接的回调不再影响状态
                     connected = false
+                    RtcSession.detach()
                     Diag.log("Agent 连接断开：$reason")
                     closeCount++
                     // 服务端重部署/实例重建会清空设备库，旧 deviceId 将永远握手失败。
@@ -215,6 +228,42 @@ class AgentService : Service() {
             while (isActive) {
                 delay(15_000)
                 client?.takeIf { it.isConnected() }?.sendHeartbeat()
+            }
+        }
+    }
+
+    /**
+     * RTC ctl 通道上的控制消息。消息形状与浏览器 WS 一致（screen/touch/key/audio/location），
+     * 因此直接复用 [CommandRouter]，避免两套命令实现。
+     */
+    private fun handleRtcControl(m: JSONObject) {
+        val c = client ?: return
+        when (m.optString("type")) {
+            "ping" -> RtcSession.sendControl(JSONObject().put("type", "pong").put("t", m.optLong("t")))
+            "video_route" -> RtcSession.setVideoRoute(m.optString("route") == "rtc")
+            "keyframe" -> ScreenStreamer.requestKeyFrame()
+            "screen" -> {
+                val op = m.optString("op")
+                if (op.isNotEmpty()) {
+                    scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "screen_$op", m) } }
+                }
+            }
+            "touch" -> scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "touch", m) } }
+            "key" -> {
+                val args = JSONObject().put("key", m.opt("key"))
+                scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "key", args) } }
+            }
+            "audio" -> {
+                val op = m.optString("op")
+                if (op.isNotEmpty()) {
+                    scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "audio_$op", m) } }
+                }
+            }
+            "location" -> {
+                val op = m.optString("op")
+                if (op.isNotEmpty()) {
+                    scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "location_$op", m) } }
+                }
             }
         }
     }

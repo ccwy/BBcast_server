@@ -189,6 +189,28 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			// 视频编码配置（codec + SPS/PPS），转发给浏览器用于 WebCodecs configure
 			msg := []byte(`{"type":"screen_config","data":` + string(m.Data) + `}`)
 			s.H.FanoutFrame(d.TenantID, d.ID, msg)
+		case "rtc":
+			// WebRTC 信令（answer/ice/state/error）：设备 -> 浏览器。
+			// 服务端不解析 SDP，只把 data.type 提升为浏览器消息 type，并原样保留 rtcId 供页面过滤。
+			var payload map[string]any
+			if len(m.Data) == 0 || json.Unmarshal(m.Data, &payload) != nil {
+				continue
+			}
+			typ, _ := payload["type"].(string)
+			if typ == "" {
+				continue
+			}
+			out := make(map[string]any, len(payload))
+			for k, v := range payload {
+				if k == "type" {
+					continue
+				}
+				out[k] = v
+			}
+			out["type"] = "rtc_" + typ
+			if b, err := json.Marshal(out); err == nil {
+				s.H.FanoutSignaling(d.TenantID, d.ID, b)
+			}
 		case "audio":
 			// 设备音频帧（PCM16 base64），转发给浏览器 WebAudio 播放
 			msg := []byte(`{"type":"audio","data":` + string(m.Data) + `}`)

@@ -1,6 +1,7 @@
 package com.bbcast.tv
 
 import android.content.Context
+import com.bbcast.tv.rtc.RtcSession
 
 /**
  * 实时画面控制器（RustDesk 式视频链路）。
@@ -23,6 +24,8 @@ object ScreenStreamer {
 
     /** web 请求开始播放：若采集服务未运行（设备端未授权），抛出可读异常 */
     fun start(ctx: Context, c: AgentClient, fps: Int = 24) {
+        // 新一轮实时画面由浏览器重新发 offer；旧 PeerConnection 不能继续占用。
+        RtcSession.close()
         if (virtual) {
             VirtualScreen.stop()
             virtual = false
@@ -74,6 +77,7 @@ object ScreenStreamer {
 
     fun stop() {
         streaming = false
+        RtcSession.close()
         if (virtual) {
             virtual = false
             VirtualScreen.stop()
@@ -86,6 +90,7 @@ object ScreenStreamer {
     /** 虚拟屏引擎断开时调用：清理本地状态，避免网页继续显示“正在推流”。 */
     fun onVirtualEnded() {
         if (!virtual) return
+        RtcSession.close()
         virtual = false
         streaming = false
     }
@@ -94,13 +99,23 @@ object ScreenStreamer {
     fun setConfig(codec: String, spsB64: String) {
         cfgCodec = codec
         cfgSps = spsB64
-        if (streaming) client?.sendScreenConfig(codec, spsB64)
+        if (streaming) {
+            client?.sendScreenConfig(codec, spsB64)
+            // RTC 路径不依赖 WS 的 screen_config，单独在 ctl 上再发一份，避免切到 RTC 后没有解码配置。
+            RtcSession.sendConfig(codec, spsB64)
+        }
     }
 
     /** 采集服务每编码出一帧调用；关键帧时附带重发一次配置，保证晚到的浏览器也能起播 */
     fun emit(frame: ByteArray, key: Boolean) {
         if (!streaming) return
         val c = client ?: return
+        // RTC 已就绪且浏览器确认切换后，视频只走 DataChannel；不能再同时发 WS，
+        // 否则两条路径的帧会交叉，WebCodecs 参考链会花屏。RTC 断开时 RtcSession 会把路由切回 WS。
+        if (RtcSession.videoActive()) {
+            RtcSession.sendVideo(frame, key)
+            return
+        }
         if (key) {
             val code = cfgCodec
             val sps = cfgSps
