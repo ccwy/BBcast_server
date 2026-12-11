@@ -36,3 +36,57 @@ func (s *Server) handleRTCConfig(w http.ResponseWriter, r *http.Request, _ *auth
 		"turn":       s.Turn != nil && s.Turn.Enabled(),
 	})
 }
+
+// handleRTCHealth 返回启动时的 TURN 自检结果，便于在网页/Docker 外确认 RTC 中转状态。
+func (s *Server) handleRTCHealth(w http.ResponseWriter, r *http.Request, _ *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	turnEnabled := s.Turn != nil && s.Turn.Enabled()
+	status := "stun_only"
+	checks := []turnserver.CheckResult{}
+	checkErr := ""
+	checkedAt := ""
+	turnPort := s.Cfg.TURNPort
+	relayMin, relayMax := s.Cfg.TURNMinPort, s.Cfg.TURNMaxPort
+	if s.Turn != nil {
+		c, e, t := s.Turn.LastCheck()
+		checks = c
+		checkErr = e
+		if !t.IsZero() {
+			checkedAt = t.Format("2006-01-02T15:04:05Z07:00")
+		}
+		if rm, rx := s.Turn.RelayPorts(); rm > 0 {
+			relayMin, relayMax = rm, rx
+		}
+	}
+	if turnEnabled {
+		switch {
+		case checkErr != "":
+			status = "degraded"
+		case len(checks) > 0:
+			status = "ok"
+		default:
+			status = "unknown"
+		}
+	}
+	noStore(w)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":    status,
+		"signaling": "wss",
+		"stun":      defaultSTUNServers,
+		"turn": map[string]any{
+			"enabled":      turnEnabled,
+			"listening":    turnEnabled,
+			"publicIp":     s.Cfg.TURNPublicIP,
+			"port":         turnPort,
+			"relayMin":     relayMin,
+			"relayMax":     relayMax,
+			"checkedAt":    checkedAt,
+			"checks":       checks,
+			"error":        checkErr,
+			"externalNote": "容器内只能验证监听、凭据与 relay 分配；公网端口/防火墙需从外网验证",
+		},
+	})
+}

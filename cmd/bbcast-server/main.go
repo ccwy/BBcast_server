@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"log"
@@ -107,6 +108,8 @@ func main() {
 	web := webui.New(cfg.WebAssets)
 	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign}
 
+	log.Printf("[RTC] 启动检查：信令=WSS（网页与设备 /agent 复用 %s）；TURN_ENABLED=%v TURN_PUBLIC_IP=%q TURN_PORT=%d relay=%d-%d",
+		cfg.Addr, cfg.TURNEnabled, cfg.TURNPublicIP, cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
 	turnSrv, err := turnserver.New(turnserver.Config{
 		Enabled:  cfg.TURNEnabled,
 		Port:     cfg.TURNPort,
@@ -121,8 +124,24 @@ func main() {
 		log.Fatalf("TURN 初始化失败: %v", err)
 	}
 	defer turnSrv.Close()
-	if cfg.TURNEnabled && !turnSrv.Enabled() {
-		log.Printf("[TURN] 未配置 TURN_PUBLIC_IP，当前只下发 STUN；跨对称 NAT/运营商网络会退回 WS。设置 TURN_PUBLIC_IP 并放行 UDP/TCP %d 及 relay 端口 %d-%d 可启用中转", cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
+	switch {
+	case !cfg.TURNEnabled:
+		log.Printf("[RTC] TURN 已关闭（TURN_ENABLED=false），只下发 STUN；对称 NAT/运营商网络会回退 WS")
+	case !turnSrv.Enabled():
+		log.Printf("[RTC] TURN 未启动：TURN_PUBLIC_IP 为空，只下发 STUN；跨对称 NAT/运营商网络会回退 WS。设置 TURN_PUBLIC_IP 并放行 UDP/TCP %d 与 relay 端口 %d-%d 可启用中转", cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
+	default:
+		log.Printf("[RTC] TURN 监听已建立：udp/tcp :%d，公网 relay %s，relay 端口 %d-%d", cfg.TURNPort, cfg.TURNPublicIP, cfg.TURNMinPort, cfg.TURNMaxPort)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		checks, checkErr := turnSrv.SelfCheck(ctx)
+		cancel()
+		for _, c := range checks {
+			log.Printf("[RTC] TURN 自检通过：%s relay=%s", c.Family, c.Relay)
+		}
+		if checkErr != nil {
+			log.Printf("[RTC] TURN 自检失败：%v（信令与 STUN 不受影响，但 TURN 中转可能不可用）", checkErr)
+		} else {
+			log.Printf("[RTC] TURN 自检通过：临时凭据认证、UDP relay 分配均正常；公网端口映射/防火墙仍需从外网验证")
+		}
 	}
 
 	srv := &httpserver.Server{

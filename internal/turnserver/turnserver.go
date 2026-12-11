@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -55,6 +56,14 @@ type Server struct {
 	secret     string
 	realm      string
 	credTTL    time.Duration
+	families   []int
+	minPort    int
+	maxPort    int
+
+	healthMu     sync.Mutex
+	lastChecks   []CheckResult
+	lastCheckErr string
+	lastCheckAt  time.Time
 }
 
 // New 启动 UDP + TCP 的 TURN 监听；IPv4/IPv6 按 TURN_PUBLIC_IP 自动启用。
@@ -111,6 +120,7 @@ func New(cfg Config) (*Server, error) {
 	var packetConfigs []turn.PacketConnConfig
 	var listenerConfigs []turn.ListenerConfig
 	var opened []io.Closer
+	var activeFamilies []int
 	var firstErr error
 	for _, family := range families {
 		ip := resolved.v4
@@ -135,6 +145,7 @@ func New(cfg Config) (*Server, error) {
 		packetConfigs = append(packetConfigs, packetCfg)
 		listenerConfigs = append(listenerConfigs, listenerCfg)
 		opened = append(opened, packetCfg.PacketConn, listenerCfg.Listener)
+		activeFamilies = append(activeFamilies, family)
 	}
 	if len(packetConfigs) == 0 {
 		if firstErr != nil {
@@ -174,6 +185,9 @@ func New(cfg Config) (*Server, error) {
 		secret:     secret,
 		realm:      cfg.Realm,
 		credTTL:    cfg.CredTTL,
+		families:   activeFamilies,
+		minPort:    cfg.MinPort,
+		maxPort:    cfg.MaxPort,
 	}, nil
 }
 
@@ -229,6 +243,122 @@ func (s *Server) ICEConfig() ([]ICEServer, error) {
 		Username:   username,
 		Credential: password,
 	}}, nil
+}
+
+// CheckResult 是一次 TURN 自检的结果。
+type CheckResult struct {
+	Family string `json:"family"`
+	Relay  string `json:"relay"`
+}
+
+// SelfCheck 用下发给前端的同一套临时凭据，向本机 TURN 申请一次 relay。
+// 这能验证：监听已建立、REST 凭据可认证、relay 端口可分配。
+// 注意：容器内无法验证公网端口映射/防火墙，外部可达性仍需从外网探测。
+func (s *Server) SelfCheck(ctx context.Context) ([]CheckResult, error) {
+	if !s.Enabled() {
+		return nil, errors.New("TURN 未启用")
+	}
+	ice, err := s.ICEConfig()
+	if err != nil {
+		return nil, fmt.Errorf("生成 TURN 临时凭据失败: %w", err)
+	}
+	if len(ice) == 0 || ice[0].Username == "" || ice[0].Credential == "" {
+		return nil, errors.New("TURN 凭据为空")
+	}
+
+	var results []CheckResult
+	var errs []error
+	for _, family := range s.families {
+		res, err := s.checkFamily(ctx, family, ice[0])
+		if err != nil {
+			errs = append(errs, fmt.Errorf("IPv%d: %w", family, err))
+			continue
+		}
+		results = append(results, res)
+	}
+	checkErr := errors.Join(errs...)
+	s.healthMu.Lock()
+	s.lastChecks = append([]CheckResult(nil), results...)
+	if checkErr != nil {
+		s.lastCheckErr = checkErr.Error()
+	} else {
+		s.lastCheckErr = ""
+	}
+	s.lastCheckAt = time.Now()
+	s.healthMu.Unlock()
+	if len(results) == 0 {
+		return nil, checkErr
+	}
+	return results, checkErr
+}
+
+// LastCheck 返回最近一次启动自检的结果快照，供 /api/rtc/health 查询。
+func (s *Server) LastCheck() ([]CheckResult, string, time.Time) {
+	if s == nil {
+		return nil, "TURN 未初始化", time.Time{}
+	}
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	return append([]CheckResult(nil), s.lastChecks...), s.lastCheckErr, s.lastCheckAt
+}
+
+// RelayPorts 返回配置的 relay 端口范围。
+func (s *Server) RelayPorts() (int, int) {
+	if s == nil {
+		return 0, 0
+	}
+	return s.minPort, s.maxPort
+}
+
+func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (CheckResult, error) {
+	if err := ctx.Err(); err != nil {
+		return CheckResult{}, err
+	}
+	host := "127.0.0.1"
+	network := "udp4"
+	if family == 6 {
+		host = "::1"
+		network = "udp6"
+	}
+	conn, err := net.ListenPacket(network, net.JoinHostPort(host, "0"))
+	if err != nil {
+		return CheckResult{}, fmt.Errorf("创建本机 UDP socket 失败: %w", err)
+	}
+	defer conn.Close()
+
+	addr := net.JoinHostPort(host, strconv.Itoa(s.port))
+	loggerFactory := logging.NewDefaultLoggerFactory()
+	loggerFactory.DefaultLogLevel = logging.LogLevelError
+	client, err := turn.NewClient(&turn.ClientConfig{
+		STUNServerAddr: addr,
+		TURNServerAddr: addr,
+		Conn:           conn,
+		Username:       ice.Username,
+		Password:       ice.Credential,
+		Realm:          s.realm,
+		RTO:            500 * time.Millisecond,
+		LoggerFactory:  loggerFactory,
+	})
+	if err != nil {
+		return CheckResult{}, fmt.Errorf("创建 TURN 客户端失败: %w", err)
+	}
+	defer client.Close()
+	if err := client.Listen(); err != nil {
+		return CheckResult{}, fmt.Errorf("启动 TURN 客户端失败: %w", err)
+	}
+	relay, err := client.Allocate()
+	if err != nil {
+		return CheckResult{}, fmt.Errorf("申请 relay 失败（检查 UDP/TCP %d 与 relay 端口 %d-%d）: %w", s.port, s.minPort, s.maxPort, err)
+	}
+	defer relay.Close()
+	relayAddr := ""
+	if relay.LocalAddr() != nil {
+		relayAddr = relay.LocalAddr().String()
+	}
+	if relayAddr == "" {
+		return CheckResult{}, errors.New("relay 地址为空")
+	}
+	return CheckResult{Family: fmt.Sprintf("IPv%d", family), Relay: relayAddr}, nil
 }
 
 // Close 停止 TURN 并释放 relay 端口。

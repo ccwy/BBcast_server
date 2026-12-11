@@ -1,6 +1,7 @@
 package turnserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -119,6 +120,30 @@ func TestTURNAllocationWithIssuedCredentials(t *testing.T) {
 	}
 	_ = relay.Close()
 	time.Sleep(50 * time.Millisecond)
+}
+
+func TestTURNSelfCheck(t *testing.T) {
+	ln, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.LocalAddr().(*net.UDPAddr).Port
+	_ = ln.Close()
+
+	s, err := New(Config{
+		Enabled: true, Port: port, PublicIP: "127.0.0.1", Realm: "bbcast-test", Secret: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	results, err := s.SelfCheck(context.Background())
+	if err != nil {
+		t.Fatalf("SelfCheck failed: %v", err)
+	}
+	if len(results) != 1 || results[0].Relay == "" {
+		t.Fatalf("unexpected self check results: %+v", results)
+	}
 }
 
 func TestTURNDomainPublicHost(t *testing.T) {

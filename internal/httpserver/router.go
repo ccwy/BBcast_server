@@ -240,6 +240,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleAudioControl(w, r, sess, "stop")
 	case path == "/api/rtc/config":
 		s.handleRTCConfig(w, r, sess)
+	case path == "/api/rtc/health":
+		s.handleRTCHealth(w, r, sess)
 	case path == "/api/server-info":
 		s.handleServerInfo(w, r, sess)
 	case path == "/api/settings":

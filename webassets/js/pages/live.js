@@ -56,6 +56,26 @@ const ctx = {
   },
 };
 
+// ---------- 服务端 RTC 自检 ----------
+async function logServerRtcHealth() {
+  try {
+    const r = await api('/api/rtc/health');
+    if (!r.ok) { diagEvent('[服务端] RTC 健康检查 HTTP ' + r.status); return; }
+    const h = await r.json();
+    const turn = h.turn || {};
+    if (h.status === 'ok') {
+      const relays = (turn.checks || []).map(c => c.family + ' ' + c.relay).join('，');
+      diagEvent('[服务端] RTC 正常 · 信令=' + h.signaling + ' · TURN ' + (relays || '已就绪'));
+    } else if (h.status === 'stun_only') {
+      diagEvent('[服务端] RTC 仅 STUN · TURN 未启用' + (turn.publicIp ? '' : '（TURN_PUBLIC_IP 为空）'));
+    } else {
+      diagEvent('[服务端] RTC ' + h.status + ' · ' + (turn.error || 'TURN 未完成自检'));
+    }
+  } catch (e) {
+    diagEvent('[服务端] RTC 健康检查失败：' + (e && e.message ? e.message : e));
+  }
+}
+
 // ---------- 传输通道状态：WS 中继 / WebRTC 打洞 / TURN 中转 ----------
 function setTransport(kind, detail) {
   const beforeKind = state.transport;
@@ -637,6 +657,7 @@ ws = createSocket({
     state.online = true;
     renderStatus();
     diagEvent('[连接] WebSocket 已连接 ' + location.host + '/ws');
+    logServerRtcHealth();
     // 重连后重新拉起设备采集；策略允许时重新协商 RTC
     if (state.livePlaying) {
       sendScreen('start');

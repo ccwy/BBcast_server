@@ -143,6 +143,21 @@ relay 端口范围固定而不是随机，就是为了让这层端口映射可�
 
 `TURN_PUBLIC_IP` 的域名会按 A/AAAA 解析：有 A 就启动 IPv4 监听，有 AAAA 就启动 IPv6 监听；两种记录都有时同时启动。运行中每 1 分钟按协议族重新解析，DDNS 变化后新 allocation 使用新地址，旧 relay 连接需要客户端重连。IPv6 字面量可直接填 `2001:db8::10` 或 `[2001:db8::10]`。
 
+### 4.1 启动自检
+
+服务端启动时固定输出：
+
+```text
+[RTC] 启动检查：信令=WSS（网页与设备 /agent 复用 :23676）；TURN_ENABLED=true TURN_PUBLIC_IP="..." TURN_PORT=3478 relay=49160-49200
+[RTC] TURN 监听已建立：udp/tcp :3478，公网 relay ...，relay 端口 49160-49200
+[RTC] TURN 自检通过：IPv4 relay=...
+[RTC] TURN 自检通过：临时凭据认证、UDP relay 分配均正常；公网端口映射/防火墙仍需从外网验证
+```
+
+自检使用 `/api/rtc/config` 下发给浏览器的同一套 TURN REST 临时凭据，从本机 loopback 向 TURN 发起一次 `Allocate`，因此能验证监听、凭据和 relay 端口分配。它不能验证云安全组、路由器端口映射或运营商封锁，这部分必须从外网做 UDP/TCP 探测。
+
+运行中登录后可访问 `GET /api/rtc/health`，返回 `status`（`ok` / `stun_only` / `degraded` / `unknown`）、监听协议族、relay 地址、最近的错误和检查时间。
+
 ## 5. 路由与重试策略
 
 1. 开始实时画面先走 WS 中继，保证首帧最快出现；
