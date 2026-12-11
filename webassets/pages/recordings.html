@@ -14,14 +14,13 @@
   <section id="tab-recordings">
     <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
       <button id="recTalk" class="btn btn-sm btn-danger" data-i18n="rec_talk">实时对话</button>
-      <button id="recDevice" class="btn btn-sm btn-primary" data-i18n="rec_device">录音（设备麦克风）</button>
-      <button id="recServer" class="btn btn-sm btn-warning" data-i18n="rec_server">录音（服务端存储）</button>
+      <button id="recDevice" class="btn btn-sm btn-primary" data-i18n="rec_device">设备端录音（本地录制后上传）</button>
+      <button id="recServer" class="btn btn-sm btn-warning" data-i18n="rec_server">服务端录音（实时采集麦克风）</button>
       <button id="recListen" class="btn btn-sm btn-outline-light" data-i18n="rec_listen">客户端麦克风监听</button>
-      <button id="recRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
       <span id="recStatus" class="small text-secondary" data-i18n="rec_idle">空闲</span>
+      <span id="recMsg" class="small text-danger"></span>
     </div>
-    <p class="text-secondary small mb-3" data-i18n="rec_note">实时对话使用浏览器麦克风与设备双向通话；设备麦克风录音停止后自动上传；服务端录音由服务端持续保存；客户端麦克风监听只播放设备麦克风声音。</p>
-    <div id="recMsg" class="alert alert-secondary py-2 d-none" role="alert"></div>
+    <p class="text-secondary small mb-3" data-i18n="rec_note">设备端录音先在设备本地录完，再上传到服务端；服务端录音由服务端实时采集并保存客户端麦克风；实时对话使用浏览器麦克风与设备双向通话；客户端麦克风监听只播放设备麦克风声音。</p>
 
     <div class="table-responsive">
       <table class="table table-sm table-hover align-middle">

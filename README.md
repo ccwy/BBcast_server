@@ -317,7 +317,9 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 | `GET /api/settings` · `POST /api/settings {items:{k:v}}` | 租户级持久化配置（键值入库）：定位管理的高德/百度 AK 等；键 ≤128、值 ≤4096 字符 |
 | `POST /api/device/diag {id,on}` | 开关**设备端诊断入口**：`on=false` 时电视上隐藏诊断按钮/窗口，日志照常记录并上报 |
 | `GET /api/client-update` | 返回 `{name?,downloadUrl}`：当前升级包文件名和预置下载地址 |
-| `POST /api/client-update/download {url?}` | 下载 APK 到 `data/client-apk/`；`url` 为空时用 `CLIENT_APK_URL`。支持直链、GitHub `releases/latest`/`releases/tag/latest`、镜像直链。返回 `{ok,name,size}` |
+| `POST /api/client-update/download {url?}` | 同步下载 APK 到 `data/client-apk/`；`url` 为空时用 `CLIENT_APK_URL`。支持直链、GitHub `releases/latest`/`releases/tag/latest`、镜像直链。返回 `{ok,name,size}` |
+| `POST /api/client-update/download/start {url?}` | 异步下载 APK，立即返回 `{ok,id}`；页面轮询进度 |
+| `GET /api/client-update/download/status?id=` | 返回 `{status,read,total,size,speed,name,error}`；`speed` 单位字节/秒 |
 | `POST /api/client-update {id?,silent?}` | 把 `data/client-apk/` 里最新的客户端 APK 推给指定设备（不传 `id` 用当前选中设备）；`silent` 默认 `true`，能静默就静默，失败设备回退系统安装确认；设备离线则排队，上线自动下发。返回 `{pushId,name,size,version,online}` |
 | `POST /api/device/rename` | `{id,name}` 重命名 |
 | `POST /api/device/delete` | `{id}` 删除（在线则断连） |
@@ -333,7 +335,7 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 | **通讯录** `GET /api/contacts?limit` · `POST /api/contacts/add {name,number}` · `POST /api/contacts/delete {name,number}` | 通讯录 |
 | **文件** `GET /api/files?path&limit` · `GET /api/files/download?path`（读文件内容）· `POST /api/files/upload {path,name,base64,append,finish}`（分片写设备）· `POST /api/files/fetch {path}`（拉到媒体库预览）· `POST /api/files/rename {path,name}` · `POST /api/files/delete {path}` · `POST /api/files/permission`（设备打开授权页） | 文件管理 |
 | **应用** `GET /api/apps?limit` · `POST /api/apps/open {package}` · `POST /api/apps/uninstall {package}` | 应用管理 |
-| **录音** `GET /api/recordings` · `POST /api/recordings/start {mode:device|server,name?,source?}` · `POST /api/recordings/stop {mode}` · `POST /api/recordings/rename {id,name}` · `POST /api/recordings/delete {id}` | 录音页；设备麦克风录音停止后自动上传，服务端录音由 `internal/recording` 持续写 WAV；播放使用 Wavesurfer.js |
+| **录音** `GET /api/recordings` · `POST /api/recordings/start {mode:device|server,name?,source?}` · `POST /api/recordings/stop {mode}` · `POST /api/recordings/rename {id,name}` · `POST /api/recordings/delete {id}` | 录音页；设备麦克风录音停止后自动上传，服务端录音由 `internal/recording` 持续写 WAV；播放使用 Wavesurfer.js；磁盘名使用录音原始名 |
 | **媒体库** `GET /api/media?source=camera|gallery|file` · `GET /api/media/file/{id}`（内联图片/视频）· `POST /api/media/delete {id}` | 服务端媒体库；列表直接返回 `{items:[...]}`（**不是** `{ok,data}` 包装），前端据此渲染「已保存的相机媒体」 |
 | **推送** `POST /api/push {files:[{name,size}],silent}` → `{ids}` · `POST /api/push/{id}`（raw body 上传 APK）· `POST /api/push/{id}/chunk?append=1&finish=1`（2MB 分片）· `POST /api/push/{id}/install|open|cancel|retry|delete` · `GET /api/pushes`（返回当前选中设备的安装记录，来自 `pushes` 表）· `POST /api/pushes/clear` | APK 推送安装 |
 | `POST /api/enroll-codes` | **owner** 生成一次性入网码 `{code,expiresAt}` |
@@ -407,7 +409,7 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 | `bbcast.db` · `pushes` | 安装记录（id/tenant_id/**device_id**/artifact_id/name/status/note/silent/created_at + 按租户、按设备两个索引）；删设备时在同一事务里一起删除 |
 | `artifacts/` | 制品实体文件（按 sha256 命名） |
 | `media/` | 媒体库实体文件（相机照片/录像、相册原图、文件预览）；索引在 `bbcast.db` 的 `media` 表 |
-| `media/recordings/` | 录音文件（设备麦克风录音自动上传、服务端录音）；索引同样在 `media` 表 |
+| `media/recordings/` | 录音文件（设备麦克风录音自动上传、服务端录音）；磁盘名直接使用录音名（如 `设备录音-20261211-120000.wav`），重名自动加 `-2`；索引同样在 `media` 表 |
 | `recordings-tmp/` | 服务端录音的临时 WAV，停止后转入 `media/recordings/`；异常退出可能残留，可安全清理 |
 | `bbcast.db` 的 `audit` 表 | 审计流水（登录、入网、上下线、推送与安装、诊断开关、重命名、删除等），与其它数据同一个库，不再单独生成 jsonl |
 | 内存态 | `locations`（各设备最近定位）、在线连接、会话 Token；进程重启即丢 |

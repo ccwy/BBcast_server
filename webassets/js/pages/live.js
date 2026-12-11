@@ -235,7 +235,7 @@ function syncVirtualToggle() {
   if (!el) return;
   const sdkOk = state.sdk >= 29;
   // 设备系统低于 Android 10 时虚拟屏根本不可用，直接隐藏，而不是只置灰。
-  el.classList.toggle('d-none', !state.virtualMode && (!currentDeviceId() || !sdkOk));
+  el.classList.toggle('d-none', !currentDeviceId() || !sdkOk);
   el.disabled = !currentDeviceId() || state.virtualStarting || state.virtualStopping ||
     (!state.virtualMode && (state.livePlaying || state.shotMode || !virtualSupported()));
   el.title = state.virtualMode ? t('live_virtual_hint') :

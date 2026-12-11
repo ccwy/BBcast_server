@@ -459,11 +459,10 @@ class MainActivity : Activity() {
 
     /** 虚拟屏入口：真实状态 + 需要的 ADB 前置条件，避免网页点了才发现没权限。 */
     private fun renderVirtualScreenPermission() {
-        // 系统低于 Android 10 时虚拟屏不可用，直接不显示入口，避免用户反复点一个必然失败的按钮。
-        if (Build.VERSION.SDK_INT < 29 && !VirtualScreen.controlActive) return
+        // 系统低于 Android 10 时虚拟屏不可用，无论残留什么状态都不显示入口。
+        if (Build.VERSION.SDK_INT < 29) return
         val (text, color) = when {
             VirtualScreen.controlActive -> "● 虚拟屏：运行中（点击关闭）" to Color.parseColor("#32D74B")
-            Build.VERSION.SDK_INT < 29 -> "✗ 虚拟屏：需要 Android 10 及以上" to Color.parseColor("#FF9F0A")
             Adb.isAuthorized(this) -> "✓ 虚拟屏：已就绪（网页实时画面可打开）" to Color.parseColor("#32D74B")
             else -> "✗ 虚拟屏：需要 ADB 调试授权（点击申请）" to Color.parseColor("#FF9F0A")
         }

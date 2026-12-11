@@ -89,6 +89,9 @@ func (s *Server) handleRecordingStart(w http.ResponseWriter, r *http.Request, se
 	}
 	name := strings.TrimSpace(req.Name)
 	if mode == "device" {
+		if name == "" {
+			name = "设备录音-" + time.Now().Format("20060102-150405")
+		}
 		args := map[string]any{"name": name, "source": "mic"}
 		res, code, reason := s.doRelay(r, sess, "rec_start", args, 10000)
 		if code != http.StatusOK {
@@ -124,7 +127,7 @@ func (s *Server) handleRecordingStart(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 	if name == "" {
-		name = "录音-" + time.Now().Format("20060102-150405")
+		name = "服务端录音-" + time.Now().Format("20060102-150405")
 	}
 	// 先让设备开始采集麦克风；启动失败就不要留下空录音会话。
 	src := strings.TrimSpace(req.Source)

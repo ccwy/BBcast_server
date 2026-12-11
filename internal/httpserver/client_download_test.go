@@ -65,3 +65,29 @@ func TestResolveClientDownloadMirrorLatest(t *testing.T) {
 	}
 	t.Logf("resolved %s -> %s", name, target)
 }
+
+func TestDownloadClientAPKProgress(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, 4096)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "16384")
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-progress.apk"`)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}}
+	var lastRead, lastTotal int64
+	name, size, err := s.downloadClientAPKProgress(context.Background(), srv.URL+"/download", func(read, total int64) {
+		lastRead, lastTotal = read, total
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "BBcast-progress.apk" || size != int64(len(payload)) {
+		t.Fatalf("name=%q size=%d", name, size)
+	}
+	if lastRead != int64(len(payload)) || lastTotal != int64(len(payload)) {
+		t.Fatalf("progress read=%d total=%d", lastRead, lastTotal)
+	}
+}

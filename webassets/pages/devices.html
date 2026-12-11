@@ -38,6 +38,9 @@
                  placeholder="https://github.com/owner/repo/releases/latest 或 APK 直链">
           <button id="clientApkDownload" class="btn btn-primary" type="button" data-i18n="upgrade_download">下载</button>
         </div>
+        <div id="clientApkProgressWrap" class="progress mt-2 d-none" style="height:6px" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+          <div id="clientApkBar" class="progress-bar progress-bar-striped progress-bar-animated" style="width:0%"></div>
+        </div>
         <div id="clientApkMsg" class="form-text"></div>
       </div>
     </div>

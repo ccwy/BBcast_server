@@ -23,9 +23,9 @@ const blobCache = new Map();
 function setMsg(text, kind = 'secondary') {
   const el = $('#recMsg');
   if (!el) return;
-  el.className = 'alert alert-' + kind + ' py-2';
+  const colors = { danger: 'text-danger', warning: 'text-danger', success: 'text-success', info: 'text-secondary', secondary: 'text-secondary' };
+  el.className = 'small ' + (colors[kind] || 'text-secondary');
   el.textContent = text || '';
-  el.classList.toggle('d-none', !text);
 }
 
 function setStatus(key) {
@@ -482,7 +482,6 @@ function bind() {
   $('#recListen').onclick = () => state.listenOn ? stopListen() : startListen();
   $('#recDevice').onclick = () => state.deviceRecOn ? stopDeviceRec() : startDeviceRec();
   $('#recServer').onclick = () => state.serverRecOn ? stopServerRec() : startServerRec();
-  $('#recRefresh').onclick = loadList;
   onDevicesChange(() => {
     const id = currentDeviceId();
     if (id === state.deviceId) return;

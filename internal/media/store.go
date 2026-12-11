@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Item 是一份服务端媒体文件（相机拍照/录像、相册抓取，或通话/麦克风录音）。
@@ -21,6 +23,7 @@ type Item struct {
 	Kind      string    `json:"kind"`   // photo | video | file | audio
 	Source    string    `json:"source"` // camera | gallery | recording-device | recording-server
 	Ext       string    `json:"ext"`
+	FileName  string    `json:"-"` // 相对 <data>/media/ 的实际存储路径；空表示旧版 id.ext
 	Size      int64     `json:"size"`
 	CreatedAt time.Time `json:"createdAt"`
 }
@@ -105,13 +108,19 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 		return Item{}, errors.New("扩展名无效")
 	}
 	id := newID()
-	full := s.filePath(kind, id, ext)
+	fileName := id + "." + ext
+	var full string
 	if kind == "audio" {
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		dir := filepath.Join(s.dir, "recordings")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return Item{}, err
 		}
+		base, path := uniqueFileName(dir, audioFileName(name, ext), "")
+		fileName, full = filepath.ToSlash(filepath.Join("recordings", base)), path
+	} else {
+		full = filepath.Join(s.dir, fileName)
 	}
-	f, err := os.Create(full)
+	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return Item{}, err
 	}
@@ -136,14 +145,19 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 	}
 	item := Item{
 		ID: id, Name: strings.TrimSpace(name), Kind: kind, Source: source,
-		Ext: ext, Size: n, CreatedAt: time.Now(),
+		Ext: ext, FileName: fileName, Size: n, CreatedAt: time.Now(),
+	}
+	if kind == "audio" {
+		// 录音文件名直接使用录制时的原始名称（已做安全处理并保证不重名），
+		// 列表、下载与磁盘上的文件名保持一致，不再使用随机 ID。
+		item.Name = filepath.Base(fileName)
 	}
 	if item.Name == "" {
-		item.Name = id + "." + ext
+		item.Name = fileName
 	}
 	if _, err := s.db.Exec(
-		`INSERT INTO media(id,name,kind,source,ext,size,created_at) VALUES(?,?,?,?,?,?,?)`,
-		item.ID, item.Name, item.Kind, item.Source, item.Ext, item.Size, item.CreatedAt.UnixMilli()); err != nil {
+		`INSERT INTO media(id,name,kind,source,ext,file_name,size,created_at) VALUES(?,?,?,?,?,?,?,?)`,
+		item.ID, item.Name, item.Kind, item.Source, item.Ext, item.FileName, item.Size, item.CreatedAt.UnixMilli()); err != nil {
 		_ = os.Remove(full)
 		return Item{}, err
 	}
@@ -152,7 +166,7 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 
 // List 按创建时间倒序返回媒体列表；source 非空时只返回该来源。
 func (s *Store) List(source string) []Item {
-	q := `SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,size,created_at FROM media`
+	q := `SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,COALESCE(file_name,''),size,created_at FROM media`
 	args := []any{}
 	if source != "" {
 		q += ` WHERE source=?`
@@ -169,7 +183,7 @@ func (s *Store) List(source string) []Item {
 	for rows.Next() {
 		var it Item
 		var ms int64
-		if err := rows.Scan(&it.ID, &it.Name, &it.Kind, &it.Source, &it.Ext, &it.Size, &ms); err != nil {
+		if err := rows.Scan(&it.ID, &it.Name, &it.Kind, &it.Source, &it.Ext, &it.FileName, &it.Size, &ms); err != nil {
 			log.Printf("[媒体] 解析索引失败: %v", err)
 			continue
 		}
@@ -184,21 +198,88 @@ func (s *Store) Get(id string) (Item, string, bool) {
 	var it Item
 	var ms int64
 	err := s.db.QueryRow(
-		`SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,size,created_at FROM media WHERE id=?`, id).
-		Scan(&it.ID, &it.Name, &it.Kind, &it.Source, &it.Ext, &it.Size, &ms)
+		`SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,COALESCE(file_name,''),size,created_at FROM media WHERE id=?`, id).
+		Scan(&it.ID, &it.Name, &it.Kind, &it.Source, &it.Ext, &it.FileName, &it.Size, &ms)
 	if err != nil {
 		return Item{}, "", false
 	}
 	it.CreatedAt = time.UnixMilli(ms)
-	full := s.filePath(it.Kind, it.ID, it.Ext)
+	full := s.pathFor(it)
 	if _, err := os.Stat(full); err != nil {
-		// 兼容 03f0cd8 之前平铺在 media/ 根目录的录音；新录音统一写入 media/recordings/。
-		legacy := filepath.Join(s.dir, it.ID+"."+it.Ext)
-		if _, statErr := os.Stat(legacy); statErr == nil {
-			full = legacy
+		// 兼容旧版本：录音曾平铺在 media/ 根目录，随后改为 media/<id>.wav。
+		var legacy []string
+		if it.Kind == "audio" {
+			legacy = append(legacy, filepath.Join(s.dir, "recordings", it.ID+"."+it.Ext))
+		}
+		legacy = append(legacy, filepath.Join(s.dir, it.ID+"."+it.Ext))
+		for _, p := range legacy {
+			if _, statErr := os.Stat(p); statErr == nil {
+				full = p
+				break
+			}
 		}
 	}
 	return it, full, true
+}
+
+// pathFor 返回媒体实际路径：优先使用数据库记录的 file_name，旧记录回退到 id.ext。
+func (s *Store) pathFor(it Item) string {
+	if name := strings.TrimSpace(it.FileName); name != "" {
+		full := filepath.Join(s.dir, filepath.FromSlash(name))
+		if rel, err := filepath.Rel(s.dir, full); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return full
+		}
+	}
+	return s.filePath(it.Kind, it.ID, it.Ext)
+}
+
+// audioFileName 把录音原始名称变成安全的文件名；保留中文和扩展名。
+func audioFileName(name, ext string) string {
+	name = strings.TrimSpace(name)
+	name = filepath.Base(name)
+	name = strings.Map(func(r rune) rune {
+		if r < 32 || strings.ContainsRune(`/\:*?"<>|`, r) {
+			return '-'
+		}
+		return r
+	}, name)
+	name = strings.Trim(name, ". ")
+	if name == "" {
+		name = "录音-" + time.Now().Format("20060102-150405")
+	}
+	ext = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
+	if ext != "" && !strings.HasSuffix(strings.ToLower(name), "."+ext) {
+		name += "." + ext
+	}
+	if utf8.RuneCountInString(name) > 120 {
+		suffix := "." + ext
+		stem := strings.TrimSuffix(name, suffix)
+		r := []rune(stem)
+		if len(r) > 110 {
+			r = r[:110]
+		}
+		name = string(r) + suffix
+	}
+	return name
+}
+
+// uniqueFileName 在目录内生成不重名的文件名；excludeFull 用于重命名时跳过当前文件。
+func uniqueFileName(dir, base, excludeFull string) (string, string) {
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	for i := 1; ; i++ {
+		name := base
+		if i > 1 {
+			name = fmt.Sprintf("%s-%d%s", stem, i, ext)
+		}
+		full := filepath.Join(dir, name)
+		if excludeFull != "" && filepath.Clean(full) == filepath.Clean(excludeFull) {
+			return name, full
+		}
+		if _, err := os.Stat(full); os.IsNotExist(err) {
+			return name, full
+		}
+	}
 }
 
 // filePath 按媒体类型决定落盘目录：录音统一放到 media/recordings/，其它媒体仍在 media/ 根目录。
@@ -211,7 +292,7 @@ func (s *Store) filePath(kind, id, ext string) string {
 
 // ListKind 按类型返回媒体列表，供录音页等专用列表使用。
 func (s *Store) ListKind(kind string) []Item {
-	q := `SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,size,created_at FROM media WHERE kind=? ORDER BY created_at DESC`
+	q := `SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,COALESCE(file_name,''),size,created_at FROM media WHERE kind=? ORDER BY created_at DESC`
 	rows, err := s.db.Query(q, kind)
 	if err != nil {
 		log.Printf("[媒体] 读取 %s 列表失败: %v", kind, err)
@@ -222,7 +303,7 @@ func (s *Store) ListKind(kind string) []Item {
 	for rows.Next() {
 		var it Item
 		var ms int64
-		if err := rows.Scan(&it.ID, &it.Name, &it.Kind, &it.Source, &it.Ext, &it.Size, &ms); err != nil {
+		if err := rows.Scan(&it.ID, &it.Name, &it.Kind, &it.Source, &it.Ext, &it.FileName, &it.Size, &ms); err != nil {
 			log.Printf("[媒体] 解析 %s 列表失败: %v", kind, err)
 			continue
 		}
@@ -232,15 +313,48 @@ func (s *Store) ListKind(kind string) []Item {
 	return out
 }
 
-// Rename 只改显示名，不改磁盘文件名（磁盘名始终用 id，避免路径穿越）。
+// Rename 修改显示名；录音同时把磁盘文件改成同名文件，保证下载名与存储名一致。
 func (s *Store) Rename(id, name string) bool {
 	name = strings.TrimSpace(name)
 	if name == "" || len([]rune(name)) > 200 {
 		return false
 	}
-	res, err := s.db.Exec(`UPDATE media SET name=? WHERE id=?`, name, id)
+	it, oldPath, ok := s.Get(id)
+	if !ok {
+		return false
+	}
+	if it.Kind != "audio" {
+		res, err := s.db.Exec(`UPDATE media SET name=? WHERE id=?`, name, id)
+		if err != nil {
+			log.Printf("[媒体] 重命名失败 id=%s: %v", id, err)
+			return false
+		}
+		n, _ := res.RowsAffected()
+		return n > 0
+	}
+	// 录音按原始名称落盘；重命名后同步移动文件，避免磁盘名与列表名再次不一致。
+	recDir := filepath.Join(s.dir, "recordings")
+	if err := os.MkdirAll(recDir, 0o755); err != nil {
+		return false
+	}
+	newBase, newPath := uniqueFileName(recDir, audioFileName(name, it.Ext), oldPath)
+	moved := false
+	if filepath.Clean(oldPath) != filepath.Clean(newPath) {
+		if _, err := os.Stat(oldPath); err == nil {
+			if err := os.Rename(oldPath, newPath); err != nil {
+				log.Printf("[媒体] 重命名录音文件失败 id=%s: %v", id, err)
+				return false
+			}
+			moved = true
+		}
+	}
+	rel := filepath.ToSlash(filepath.Join("recordings", newBase))
+	res, err := s.db.Exec(`UPDATE media SET name=?,file_name=? WHERE id=?`, newBase, rel, id)
 	if err != nil {
 		log.Printf("[媒体] 重命名失败 id=%s: %v", id, err)
+		if moved {
+			_ = os.Rename(newPath, oldPath)
+		}
 		return false
 	}
 	n, _ := res.RowsAffected()
@@ -249,17 +363,18 @@ func (s *Store) Rename(id, name string) bool {
 
 // Delete 删除索引与磁盘文件；返回是否确实删掉了记录。
 func (s *Store) Delete(id string) bool {
-	var ext, kind string
-	if err := s.db.QueryRow(`SELECT kind,ext FROM media WHERE id=?`, id).Scan(&kind, &ext); err != nil {
+	var ext, kind, fileName string
+	if err := s.db.QueryRow(`SELECT kind,ext,COALESCE(file_name,'') FROM media WHERE id=?`, id).Scan(&kind, &ext, &fileName); err != nil {
 		return false
 	}
 	if _, err := s.db.Exec(`DELETE FROM media WHERE id=?`, id); err != nil {
 		log.Printf("[媒体] 删除索引失败 id=%s: %v", id, err)
 		return false
 	}
-	_ = os.Remove(s.filePath(kind, id, ext))
+	_ = os.Remove(s.pathFor(Item{ID: id, Kind: kind, Ext: ext, FileName: fileName}))
 	if kind == "audio" {
-		// 兼容旧版平铺在 media/ 根目录的录音。
+		// 兼容旧版：可能是 recordings/<id>.wav，也可能平铺在 media/ 根目录。
+		_ = os.Remove(filepath.Join(s.dir, "recordings", id+"."+ext))
 		_ = os.Remove(filepath.Join(s.dir, id+"."+ext))
 	}
 	return true

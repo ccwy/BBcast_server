@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -87,5 +88,48 @@ func TestAudioStoredInRecordingsSubdir(t *testing.T) {
 	}
 	if !s.Delete(it.ID) {
 		t.Fatal("delete failed")
+	}
+}
+
+func TestAudioUsesOriginalFileNameAndRenameMovesFile(t *testing.T) {
+	s := newTestStore(t)
+	it, err := s.Save("设备录音-20261211-120000.wav", "audio", "recording-device", "wav", strings.NewReader("hello"), 1<<20)
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if it.Name != "设备录音-20261211-120000.wav" {
+		t.Fatalf("name = %q", it.Name)
+	}
+	_, full, ok := s.Get(it.ID)
+	if !ok {
+		t.Fatal("get failed")
+	}
+	if got := filepath.Base(full); got != it.Name {
+		t.Fatalf("disk name = %q, want %q", got, it.Name)
+	}
+	if !s.Rename(it.ID, "重命名后的录音.wav") {
+		t.Fatal("rename failed")
+	}
+	it2, full2, ok := s.Get(it.ID)
+	if !ok || it2.Name != "重命名后的录音.wav" || filepath.Base(full2) != "重命名后的录音.wav" {
+		t.Fatalf("renamed item=%+v path=%s", it2, full2)
+	}
+	if _, err := os.Stat(full); !os.IsNotExist(err) {
+		t.Fatalf("old file still exists: %s", full)
+	}
+}
+
+func TestAudioNameCollisionGetsSuffix(t *testing.T) {
+	s := newTestStore(t)
+	a, err := s.Save("同名录音.wav", "audio", "recording-server", "wav", strings.NewReader("a"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Save("同名录音.wav", "audio", "recording-server", "wav", strings.NewReader("b"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Name != "同名录音.wav" || b.Name != "同名录音-2.wav" {
+		t.Fatalf("names = %q, %q", a.Name, b.Name)
 	}
 }

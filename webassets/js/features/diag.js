@@ -263,6 +263,10 @@ async function askPairCode() {
 
 async function pairAdb(btn) {
   const info = document.getElementById('liveInfo');
+  if (!tv || Number(tv.sdk) < 30) {
+    if (info) info.textContent = t('adb_pair_unsupported');
+    return;
+  }
   if (!currentDeviceId()) return;
   // 由服务端发起：先让电视打开系统无线调试页，并保持在那里；
   // 用户在手机/电脑的本页输入配对码，避免电视切回 App 导致配对码失效。
@@ -363,12 +367,15 @@ function renderPerms(m) {
       btn.textContent = t('adb_auth_btn');
       btn.addEventListener('click', (e) => { e.stopPropagation(); authorizeAdb(btn); });
       row.appendChild(btn);
-      const pair = document.createElement('button');
-      pair.type = 'button';
-      pair.className = 'btn btn-sm btn-outline-info ms-1 py-0';
-      pair.textContent = t('adb_pair_btn');
-      pair.addEventListener('click', (e) => { e.stopPropagation(); pairAdb(pair); });
-      row.appendChild(pair);
+      // 无线调试配对是 Android 11（SDK 30）才有的系统能力；低版本不显示入口。
+      if (m && Number(m.sdk) >= 30) {
+        const pair = document.createElement('button');
+        pair.type = 'button';
+        pair.className = 'btn btn-sm btn-outline-info ms-1 py-0';
+        pair.textContent = t('adb_pair_btn');
+        pair.addEventListener('click', (e) => { e.stopPropagation(); pairAdb(pair); });
+        row.appendChild(pair);
+      }
     }
     box.appendChild(row);
   }

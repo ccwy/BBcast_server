@@ -2,6 +2,8 @@ package httpserver
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -13,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"bbcast/server/internal/auth"
@@ -56,6 +59,10 @@ func (s *Server) handleClientDownload(w http.ResponseWriter, r *http.Request, se
 }
 
 func (s *Server) downloadClientAPK(ctx context.Context, raw string) (string, int64, error) {
+	return s.downloadClientAPKProgress(ctx, raw, nil)
+}
+
+func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, progress func(read, total int64)) (string, int64, error) {
 	target, suggested, err := resolveClientDownload(ctx, raw)
 	if err != nil {
 		return "", 0, err
@@ -111,7 +118,8 @@ func (s *Server) downloadClientAPK(ctx context.Context, raw string) (string, int
 		}
 	}()
 
-	n, err := io.Copy(tmp, io.LimitReader(resp.Body, maxClientAPKSize+1))
+	pw := &clientDownloadProgressWriter{w: tmp, total: resp.ContentLength, cb: progress}
+	n, err := io.Copy(pw, io.LimitReader(resp.Body, maxClientAPKSize+1))
 	if err != nil {
 		return "", 0, fmt.Errorf("写入安装包失败: %w", err)
 	}
@@ -133,6 +141,183 @@ func (s *Server) downloadClientAPK(ctx context.Context, raw string) (string, int
 	}
 	ok = true
 	return name, n, nil
+}
+
+type clientDownloadProgressWriter struct {
+	w     io.Writer
+	total int64
+	n     int64
+	cb    func(read, total int64)
+}
+
+func (w *clientDownloadProgressWriter) Write(b []byte) (int, error) {
+	n, err := w.w.Write(b)
+	if n > 0 {
+		w.n += int64(n)
+		if w.cb != nil {
+			w.cb(w.n, w.total)
+		}
+	}
+	return n, err
+}
+
+type clientDownloadJob struct {
+	ID      string
+	Status  string // downloading | done | error
+	Name    string
+	Error   string
+	Read    int64
+	Total   int64
+	Size    int64
+	Speed   int64 // bytes/s
+	Started time.Time
+	Updated time.Time
+}
+
+type clientDownloadJobStore struct {
+	mu   sync.Mutex
+	jobs map[string]*clientDownloadJob
+}
+
+var clientDownloadJobs = &clientDownloadJobStore{jobs: make(map[string]*clientDownloadJob)}
+
+func newClientDownloadJobID() string {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}
+
+func (s *clientDownloadJobStore) create() *clientDownloadJob {
+	j := &clientDownloadJob{ID: newClientDownloadJobID(), Status: "downloading", Started: time.Now(), Updated: time.Now()}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, old := range s.jobs {
+		if time.Since(old.Updated) > 30*time.Minute {
+			delete(s.jobs, id)
+		}
+	}
+	s.jobs[j.ID] = j
+	return j
+}
+
+func (s *clientDownloadJobStore) progress(id string, read, total int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.jobs[id]
+	if j == nil {
+		return
+	}
+	now := time.Now()
+	if dt := now.Sub(j.Updated).Seconds(); dt >= 0.2 {
+		j.Speed = int64(float64(read-j.Read) / dt)
+		j.Updated = now
+	}
+	j.Read = read
+	if total > 0 {
+		j.Total = total
+	}
+}
+
+func (s *clientDownloadJobStore) done(id, name string, size int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil {
+		j.Status, j.Name, j.Size, j.Read, j.Total, j.Speed = "done", name, size, size, size, 0
+		if j.Total < size {
+			j.Total = size
+		}
+		j.Updated = time.Now()
+	}
+}
+
+func (s *clientDownloadJobStore) fail(id string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil {
+		j.Status, j.Error, j.Speed = "error", err.Error(), 0
+		j.Updated = time.Now()
+	}
+}
+
+func (s *clientDownloadJobStore) get(id string) (clientDownloadJob, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.jobs[id]
+	if j == nil {
+		return clientDownloadJob{}, false
+	}
+	return *j, true
+}
+
+// startClientDownloadJob 启动后台下载并立刻返回任务 ID；页面轮询 status 获取进度和速度。
+func (s *Server) startClientDownloadJob(raw string) string {
+	job := clientDownloadJobs.create()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+		defer cancel()
+		name, size, err := s.downloadClientAPKProgress(ctx, raw, func(read, total int64) {
+			clientDownloadJobs.progress(job.ID, read, total)
+		})
+		if err != nil {
+			clientDownloadJobs.fail(job.ID, err)
+			return
+		}
+		clientDownloadJobs.done(job.ID, name, size)
+	}()
+	return job.ID
+}
+
+// handleClientDownloadStart 异步下载入口。
+func (s *Server) handleClientDownloadStart(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	raw := strings.TrimSpace(req.URL)
+	if raw == "" {
+		raw = strings.TrimSpace(s.Cfg.ClientAPKURL)
+	}
+	if raw == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "请填写客户端 APK 下载地址，或在服务端设置 CLIENT_APK_URL")
+		return
+	}
+	if u, err := url.Parse(raw); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		writeErr(w, http.StatusUnprocessableEntity, "只支持 http/https 下载地址")
+		return
+	}
+	id := s.startClientDownloadJob(raw)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+// handleClientDownloadStatus 返回异步下载任务进度。
+func (s *Server) handleClientDownloadStatus(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "missing id")
+		return
+	}
+	j, ok := clientDownloadJobs.get(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "任务不存在或已过期")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "id": j.ID, "status": j.Status, "name": j.Name, "error": j.Error,
+		"read": j.Read, "total": j.Total, "size": j.Size, "speed": j.Speed,
+	})
 }
 
 // resolveClientDownload 把 GitHub release 页面/镜像页面解析成真正的 APK 下载地址。
