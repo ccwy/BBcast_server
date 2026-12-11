@@ -101,3 +101,17 @@ func TestSessionCookieIsPersistent(t *testing.T) {
 		t.Fatal("页面鉴权 Cookie 必须是 HttpOnly")
 	}
 }
+
+func TestRTCDeviceType(t *testing.T) {
+	cases := map[string]string{
+		"rtc_offer":   "offer",
+		"rtc_restart": "restart",
+		"rtc_ice":     "ice",
+		"rtc_cancel":  "cancel",
+	}
+	for in, want := range cases {
+		if got := rtcDeviceType(in); got != want {
+			t.Fatalf("rtcDeviceType(%q)=%q, want %q", in, got, want)
+		}
+	}
+}

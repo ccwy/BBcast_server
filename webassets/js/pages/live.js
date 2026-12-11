@@ -311,7 +311,8 @@ async function startVirtual() {
   resetScreen();
   rtcWasReady = false;
   window.__waitingFirstFrame = true;
-  setTransport(transportMode === 'ws' ? 'ws' : 'idle', transportMode === 'ws' ? '手动选择 WS 中继' : '');
+  setTransport(transportMode === 'ws' ? 'ws' : 'idle',
+    transportMode === 'ws' ? '手动选择 WS 中继' : transportMode === 'rtc' ? '强制 WebRTC：等待设备 answer…' : 'WebRTC 协商中…');
   diagEvent('[会话] 开启虚拟屏采集 fps=' + state.liveFps + '，策略=' + transportMode);
   els.img.hidden = true;
   els.canvas.hidden = true;
@@ -410,7 +411,8 @@ async function startLive() {
   resetScreen();
   rtcWasReady = false;
   window.__waitingFirstFrame = true;
-  setTransport(transportMode === 'ws' ? 'ws' : 'idle', transportMode === 'ws' ? '手动选择 WS 中继' : '');
+  setTransport(transportMode === 'ws' ? 'ws' : 'idle',
+    transportMode === 'ws' ? '手动选择 WS 中继' : transportMode === 'rtc' ? '强制 WebRTC：等待设备 answer…' : 'WebRTC 协商中…');
   diagEvent('[会话] 开启屏幕采集 fps=' + state.liveFps + '，策略=' + transportMode);
   startFpsTimer();
   els.img.hidden = true;

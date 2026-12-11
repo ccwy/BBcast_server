@@ -3,12 +3,14 @@ package httpserver
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/gorilla/websocket"
 
 	"bbcast/server/internal/agent"
 	"bbcast/server/internal/auth"
 	"bbcast/server/internal/hub"
+	"bbcast/server/internal/logx"
 )
 
 // handleBrowserWS 浏览器实时连接：把实时画面(screen)、坐标穿透(touch)、
@@ -74,8 +76,10 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			op, _ := m["op"].(string)
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_" + op, "args": map[string]any{}})
 		case "rtc_offer", "rtc_restart", "rtc_ice", "rtc_cancel":
-			// WebRTC 信令只做鉴权后的原样转发，服务端不解析 SDP。
-			// 浏览器已经按 rtcId 关联本次尝试，设备也只保留一个当前 PeerConnection。
+			// WebRTC 信令只做鉴权后的转发，服务端不解析 SDP。
+			// 浏览器消息是 rtc_offer/rtc_answer 这种带前缀的类型；设备端 RtcSession
+			// 只认 offer/restart/ice/cancel。这里必须把 type 转成设备端枚举再放回 data，
+			// 否则设备收到一个没有 type 的 data，会静默忽略，表现为浏览器一直等 answer。
 			payload := make(map[string]any, len(m))
 			for k, v := range m {
 				if k == "type" {
@@ -83,9 +87,18 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 				}
 				payload[k] = v
 			}
+			payload["type"] = rtcDeviceType(m["type"].(string))
+			logx.Debugf("[RTC] 浏览器信令 %s -> 设备 %s（rtcId=%v）", payload["type"], deviceID, payload["rtcId"])
 			if err := s.H.SendFrame(deviceID, map[string]any{"t": "rtc", "data": payload}); err != nil {
+				logx.Debugf("[RTC] 浏览器信令转发失败：设备 %s 不在线/%v", deviceID, err)
 				b.Send(map[string]any{"type": "rtc_error", "rtcId": payload["rtcId"], "reason": "device offline"})
 			}
 		}
 	}
+}
+
+// rtcDeviceType 把浏览器侧的 rtc_offer/rtc_answer/rtc_ice/rtc_cancel
+// 转成设备端 RtcSession 认的 offer/answer/ice/cancel。
+func rtcDeviceType(browserType string) string {
+	return strings.TrimPrefix(browserType, "rtc_")
 }

@@ -48,7 +48,8 @@ DD-Remote 的链路：
 {"type":"rtc_cancel","rtcId":1}
 ```
 
-Go 服务端转成 `{"t":"rtc","data":{...}}` 下发给当前设备。
+Go 服务端转成 `{"t":"rtc","data":{...}}` 下发给当前设备，并把类型去掉 `rtc_` 前缀：
+`rtc_offer -> offer`、`rtc_restart -> restart`、`rtc_ice -> ice`、`rtc_cancel -> cancel`。设备端 `RtcSession` 只认这些短类型。
 
 ### 设备 -> 浏览器
 
@@ -61,7 +62,7 @@ Go 服务端转成 `{"t":"rtc","data":{...}}` 下发给当前设备。
 {"t":"rtc","data":{"type":"error","rtcId":1,"reason":"..."}}
 ```
 
-Go 服务端把 `data.type` 提升为 `rtc_answer` / `rtc_ice` / `rtc_state` / `rtc_error` 并广播给该设备的浏览器；浏览器按 `rtcId` 过滤，避免多标签页串线。
+Go 服务端把 `data.type` 提升为 `rtc_answer` / `rtc_ice` / `rtc_state` / `rtc_error` 并广播给该设备的浏览器；浏览器按 `rtcId` 过滤，避免多标签页串线。设备端可能发 `answer` 或 `rtc_answer`，服务端会先去掉已有前缀再补一次，避免出现 `rtc_rtc_answer`。
 
 ### DataChannel
 

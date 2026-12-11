@@ -42,6 +42,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
   let pendingIce = [];
   let disconnectTimer = 0;
   let connectTimer = 0;
+  let answerTimer = 0;
   let retryTimer = 0;
   let restartTimer = 0;
   let restartInFlight = false;
@@ -257,6 +258,10 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
         send({ type: 'rtc_offer', rtcId: id, rtcToken: token, sdp: pc.localDescription.sdp, iceServers });
         for (const ice of pendingIce) send({ type: 'rtc_ice', rtcId: id, ...ice });
         pendingIce = [];
+        clearTimeout(answerTimer);
+        answerTimer = setTimeout(() => {
+          if (!closed && !remoteSet && !ready) fail('设备未回 answer（信令可能被服务端或设备丢弃）');
+        }, 5000);
       })
       .catch(() => fail('offer failed'));
   }
@@ -338,6 +343,8 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
       pc.setRemoteDescription({ type: 'answer', sdp: m.sdp })
         .then(() => {
           log('收到设备 answer');
+          clearTimeout(answerTimer);
+          answerTimer = 0;
           remoteSet = true;
           offerSent = true;
           restartInFlight = false;
@@ -385,9 +392,11 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     ready = false;
     clearTimeout(disconnectTimer);
     clearTimeout(connectTimer);
+    clearTimeout(answerTimer);
     clearTimeout(restartTimer);
     disconnectTimer = 0;
     connectTimer = 0;
+    answerTimer = 0;
     restartTimer = 0;
     restartInFlight = false;
     try { ctl && ctl.close(); } catch (_) {}

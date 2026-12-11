@@ -201,6 +201,9 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			if typ == "" {
 				continue
 			}
+			// 设备端可能发 rtc_answer（新代码）或 answer（旧代码）；统一成浏览器认的 rtc_answer，
+			// 不能无脑再加一次前缀，否则会变成 rtc_rtc_answer 被浏览器丢弃。
+			typ = strings.TrimPrefix(typ, "rtc_")
 			out := make(map[string]any, len(payload))
 			for k, v := range payload {
 				if k == "type" {
@@ -208,7 +211,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				}
 				out[k] = v
 			}
-			out["type"] = "rtc_" + typ
+			out["type"] = browserRtcType(typ)
 			if b, err := json.Marshal(out); err == nil {
 				s.H.FanoutSignaling(d.TenantID, d.ID, b)
 			}
@@ -424,4 +427,10 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		return
 	}
 	logx.Debugf("[设备] %s 开机自启配置已入库：%v", deviceID, *payload.Dev.AutoStart)
+}
+
+// browserRtcType 把设备回报的 rtc_answer/answer 统一成浏览器认的 rtc_answer，
+// 避免把已经带 rtc_ 前缀的类型再加一次。
+func browserRtcType(deviceType string) string {
+	return "rtc_" + strings.TrimPrefix(deviceType, "rtc_")
 }
