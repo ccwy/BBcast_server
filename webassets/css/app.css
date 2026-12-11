@@ -10,8 +10,8 @@ body { background: #0d0d0f; }
 .bb-crumb-current { color: #d6d6db; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bb-version { margin-left: 6px; color: #8e8e93; font-size: 11px; font-weight: 500; letter-spacing: 0; }
 
-@media (max-width: 767.98px) {
-  /* 移动端把模块导航收成单行横向滚动，避免 12 个 tab 换成四排把面包屑挤走 */
+@media (max-width: 1200px) {
+  /* 移动端/窄屏把模块导航收成单行横向滚动，避免 tab 换行挤占画面高度 */
   .navbar .nav-tabs {
     flex-wrap: nowrap;
     overflow-x: auto;
@@ -26,6 +26,15 @@ body { background: #0d0d0f; }
   .bb-version { font-size: 10px; }
 }
 
+/* 手机横屏等“矮视口”：压缩顶部占位，把高度尽量留给实时画面。
+   舞台本身由 screen.js 按可视高度等比计算，这里只减少导航占用的固定高度。 */
+@media (max-width: 1200px) and (max-height: 520px) {
+  .navbar { padding-top: .25rem !important; padding-bottom: .25rem !important; }
+  .navbar .nav-tabs .nav-link { padding-top: .3rem; padding-bottom: .3rem; font-size: 13px; }
+  .bb-crumb { padding: 0 0 2px; font-size: 11px; }
+  .live-center .live-ctrl-row { margin-top: 6px !important; }
+}
+
 /* 实时画面舞台 */
 .live-stage {
   position: relative;
@@ -33,6 +42,10 @@ body { background: #0d0d0f; }
   max-width: 1280px;
   margin: 0 auto;
   aspect-ratio: 16 / 9;
+  /* JS 会按实际可视高度算出精确尺寸；这里保留纯 CSS 兜底，避免脚本未加载时
+     固定 16:9 在手机横屏撑出首屏。 */
+  max-height: calc(100vh - 140px);
+  max-height: calc(100dvh - 140px);
   background: #000;
   border-radius: 12px;
   overflow: hidden;
@@ -180,7 +193,7 @@ body { background: #0d0d0f; }
 
 /* 画面与其下方输入框/操作按钮/说明同宽对齐：都在中列 .live-center 内 */
 .live-center { min-width: 0; display: flex; flex-direction: column; }
-.live-center .live-stage { width: 100%; max-width: none; margin: 0; }
+.live-center .live-stage { width: 100%; max-width: none; margin-left: auto; margin-right: auto; }
 .live-center #inputPanel { max-width: none; margin: 8px 0 0; }
 .live-center .live-ctrl-row { max-width: none; margin: 12px auto 0; }
 

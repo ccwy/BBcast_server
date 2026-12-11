@@ -8,9 +8,84 @@ const hasWebCodecs = ('VideoDecoder' in window);
 let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0, vDecoded = 0, vErrors = 0, vCodec = null, vNeedKey = true;
 let burstTimer = null;
 
+// 舞台按“画面真实比例 + 当前可视区域”计算尺寸，避免手机横屏时固定 16:9
+// 比浏览器可视高度还高，画面被挤出屏幕或只剩一截。
+let stageRatio = 16 / 9;
+let stageFitBound = false;
+let fitRaf = 0;
+let fitTimer = 0;
+
+function setStageRatio(w, h) {
+  if (!w || !h) return;
+  const r = w / h;
+  // 过滤异常帧尺寸，避免把舞台拉成一条线
+  if (!isFinite(r) || r < 0.2 || r > 5) return;
+  if (Math.abs(r - stageRatio) < 0.002) return;
+  stageRatio = r;
+  scheduleStageFit();
+}
+
+function fitStage() {
+  fitRaf = 0;
+  const stage = ctx && ctx.stage;
+  if (!stage || !stage.isConnected) return;
+  if (document.fullscreenElement === stage || stage.webkitDisplayingFullscreen) return;
+  const parent = stage.parentElement;
+  if (!parent) return;
+  const vv = window.visualViewport;
+  const vh = (vv && vv.height) ? vv.height : window.innerHeight;
+  const rect = stage.getBoundingClientRect();
+  // 用文档内偏移而不是滚动后的 top：页面滚动时舞台尺寸保持稳定，不会忽大忽小
+  const top = Math.max(0, rect.top + (window.scrollY || document.documentElement.scrollTop || 0));
+  // 只按视口剩余高度缩放；手机横屏地址栏/导航占用更多高度时也随之变小
+  const availH = Math.max(120, vh - top - 12);
+  const availW = parent.clientWidth;
+  if (!availW) return;
+  const w = Math.max(1, Math.min(availW, availH * stageRatio));
+  stage.style.setProperty('aspect-ratio', String(stageRatio));
+  stage.style.width = Math.floor(w) + 'px';
+  stage.style.maxWidth = '100%';
+}
+
+function scheduleStageFit() {
+  if (fitRaf) return;
+  fitRaf = requestAnimationFrame(fitStage);
+}
+
+function bindStageFit() {
+  if (stageFitBound) return;
+  stageFitBound = true;
+  const later = function () {
+    clearTimeout(fitTimer);
+    fitTimer = setTimeout(scheduleStageFit, 120);
+  };
+  window.addEventListener('resize', later, { passive: true });
+  window.addEventListener('orientationchange', later, { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', later, { passive: true });
+  }
+  document.addEventListener('fullscreenchange', function () {
+    const stage = ctx && ctx.stage;
+    if (stage && document.fullscreenElement === stage) {
+      stage.style.width = '';
+      stage.style.maxWidth = '';
+      stage.style.aspectRatio = '';
+    } else {
+      scheduleStageFit();
+    }
+  });
+  // 页面内面板展开/收起会改变舞台上方高度，重新量一次
+  if (window.ResizeObserver && ctx.stage && ctx.stage.parentElement) {
+    try { new ResizeObserver(scheduleStageFit).observe(ctx.stage.parentElement); } catch (_) {}
+  }
+}
+
 export function initScreen(c) {
   ctx = c;
   paint = ctx.canvas.getContext('2d');
+  bindStageFit();
+  // 首帧前先按当前视口约束一次，避免固定 16:9 在手机横屏撑出首屏
+  scheduleStageFit();
 }
 
 export function resetScreen() {
@@ -23,6 +98,7 @@ function initDecoder() {
   vdec = new VideoDecoder({
     output: frame => {
       try {
+        setStageRatio(frame.displayWidth, frame.displayHeight);
         if (ctx.canvas.width !== frame.displayWidth || ctx.canvas.height !== frame.displayHeight) {
           ctx.canvas.width = frame.displayWidth;
           ctx.canvas.height = frame.displayHeight;
@@ -132,6 +208,10 @@ function showJpegBytes(bytes) {
         if (li) li.textContent = '画面解码失败：收到的 JPEG 无效';
       });
     }
+    if (!ctx.img.__bbRatioHooked) {
+      ctx.img.__bbRatioHooked = true;
+      ctx.img.addEventListener('load', function () { setStageRatio(ctx.img.naturalWidth, ctx.img.naturalHeight); });
+    }
     ctx.img.src = url;
     ctx.img.hidden = false;
     ctx.canvas.hidden = true;
@@ -139,6 +219,7 @@ function showJpegBytes(bytes) {
   } else if (paint) {
     const im = new Image();
     im.onload = function () {
+      setStageRatio(im.naturalWidth, im.naturalHeight);
       if (ctx.canvas.width !== im.naturalWidth || ctx.canvas.height !== im.naturalHeight) {
         ctx.canvas.width = im.naturalWidth; ctx.canvas.height = im.naturalHeight;
       }
