@@ -26,7 +26,11 @@ object Diag {
     private val lines = ArrayDeque<String>()
     private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
     private lateinit var crashFile: File
+    private lateinit var journalFile: File
     private var prefs: SharedPreferences? = null
+
+    /** 落盘日志上限：进程被 native 代码直接杀掉时，内存日志留不下来，只能靠这个文件。 */
+    private const val JOURNAL_MAX_BYTES = 128 * 1024L
 
     /** 电视上是否显示诊断日志入口与窗口：首次安装默认隐藏，入网失败才显示；日志始终记录并上报 */
     @Volatile
@@ -42,9 +46,23 @@ object Diag {
         // 没有存过（首次安装）→ 隐藏；老版本存过 diagEnabled 的沿用用户上次选择
         visible = prefs?.getBoolean(KEY_UI, prefs?.getBoolean(KEY_LEGACY, false) ?: false) ?: false
         crashFile = File(ctx.filesDir, "crash.txt")
+        journalFile = File(ctx.filesDir, "diag.log")
+        runCatching {
+            if (journalFile.length() > JOURNAL_MAX_BYTES) {
+                val tail = journalFile.readLines().takeLast(300)
+                journalFile.writeText(tail.joinToString("\n", postfix = "\n"))
+            }
+            journalFile.appendText("---- ${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())} 进程启动 ----\n")
+        }
         val system = Thread.getDefaultUncaughtExceptionHandler()!!
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
-            crashFile.writeText("${SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date())} 线程 ${thread.name}\n最近日志（最新在上）：\n${recent().takeLast(20).asReversed().joinToString("\n")}\n\n${Log.getStackTraceString(e)}")
+            runCatching {
+                crashFile.writeText(
+                    "${SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date())} 线程 ${thread.name}\n" +
+                        "最近日志（最新在上）：\n${recent().takeLast(20).asReversed().joinToString("\n")}\n\n" +
+                        Log.getStackTraceString(e),
+                )
+            }
             system.uncaughtException(thread, e)
         }
     }
@@ -52,6 +70,11 @@ object Diag {
     fun lastCrash(): String = if (crashFile.exists()) crashFile.readText() else ""
 
     fun lastCrashTime(): Long = crashFile.lastModified()
+
+    /** 跨进程保留的日志尾部；native 崩溃后重启也能看到崩溃前最后几步。 */
+    fun lastJournal(maxChars: Int = 12000): String = runCatching {
+        if (!journalFile.exists()) "" else journalFile.readText().takeLast(maxChars)
+    }.getOrDefault("")
 
     /**
      * 服务端下发诊断入口开关，返回是否发生变化。
@@ -69,8 +92,19 @@ object Diag {
     fun log(msg: String) {
         // logcat 与内存日志始终记录，不受电视上入口的显示开关影响
         Log.i("BBCast", msg)
-        lines.addLast("${time.format(Date())} $msg")
+        val line = "${time.format(Date())} $msg"
+        lines.addLast(line)
         if (lines.size > 200) lines.removeFirst()
+        // 必须逐条落盘：RTC / MediaCodec 的 native 崩溃不会走 Java 崩溃处理器。
+        runCatching {
+            if (::journalFile.isInitialized) {
+                if (journalFile.length() > JOURNAL_MAX_BYTES) {
+                    val tail = journalFile.readLines().takeLast(300)
+                    journalFile.writeText(tail.joinToString("\n", postfix = "\n"))
+                }
+                journalFile.appendText(line + "\n")
+            }
+        }
     }
 
     fun result(item: String, value: String) {

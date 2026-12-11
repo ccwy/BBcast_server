@@ -389,6 +389,27 @@ object CommandRouter {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.appClose(ctx, args.optString("package")) }
                     true to obj
                 }
+                // 崩溃排查：crash.txt 只有 Java 崩溃才有；diag.log 是逐条落盘的，native 崩溃也能看到最后几步。
+                "diag_dump" -> true to JSONObject()
+                    .put("crash", Diag.lastCrash().takeLast(16000))
+                    .put("journal", Diag.lastJournal(16000))
+                // 直接抓本机 logcat（优先走已授权的无线 ADB，失败再尝试应用内 logcat）。
+                "diag_logcat" -> {
+                    val raw = withContext(Dispatchers.IO) {
+                        runCatching { Adb.exec(ctx, "logcat -d -v threadtime -t 2500") }
+                            .getOrElse { adbErr ->
+                                runCatching { readLogcat() }
+                                    .getOrElse { "ADB 失败：${adbErr.message}" }
+                            }
+                    }
+                    val keep = raw.lineSequence().filter { line ->
+                        line.contains("bbcast", true) || line.contains("AndroidRuntime", true) ||
+                            line.contains("DEBUG", true) || line.contains("libc", true) ||
+                            line.contains("tombstone", true) || line.contains("FATAL", true) ||
+                            line.contains("BBcastRtc", true)
+                    }.joinToString("\n")
+                    true to JSONObject().put("log", keep.takeLast(60000))
+                }
                 else -> false to JSONObject().put("reason", "unknown op: $op")
             }
         } catch (e: KeyFailed) {
@@ -404,6 +425,19 @@ object CommandRouter {
             Diag.log("[完成] $op " + (System.currentTimeMillis() - started) + "ms")
         }
         return result
+    }
+
+    /** 应用内直接执行 logcat：无线 ADB 不可用时仍能拿到本进程崩溃栈。 */
+    private fun readLogcat(): String {
+        val p = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "2500")
+            .redirectErrorStream(true)
+            .start()
+        return try {
+            p.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            runCatching { p.waitFor() }
+            runCatching { p.destroy() }
+        }
     }
 
     /** 指令参数摘要：只记录排查需要的字段，避免 base64 等大字段进日志 */

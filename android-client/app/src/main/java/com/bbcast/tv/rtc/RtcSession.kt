@@ -1,6 +1,8 @@
 package com.bbcast.tv.rtc
 
 import android.content.Context
+import android.os.Handler
+import android.os.HandlerThread
 import android.util.Log
 import com.bbcast.tv.AgentClient
 import com.bbcast.tv.Diag
@@ -33,6 +35,13 @@ object RtcSession {
     private var lastSps: String? = null
     private val audioSeq = AtomicInteger()
 
+    /**
+     * 所有 PeerConnection 的创建、应用 offer、关闭都放到同一条带 Looper 的线程上串行执行。
+     * WebSocket 回调线程没有 Looper，native WebRTC 在这里初始化更稳；也避免 close 和 start 并发。
+     */
+    private val signalThread = HandlerThread("bbcast-rtc-signal").apply { start() }
+    private val signalHandler = Handler(signalThread.looper)
+
     @Volatile var ready: Boolean = false
         private set
 
@@ -63,16 +72,27 @@ object RtcSession {
     }
 
     fun onSignal(data: JSONObject) {
-        when (data.optString("type")) {
-            "offer" -> start(data)
-            "restart" -> restart(data)
-            "ice" -> {
-                val id = data.optInt("rtcId", -1)
-                synchronized(lock) {
-                    if (id == currentId) link?.addIce(data)
+        val copy = runCatching { JSONObject(data.toString()) }.getOrNull() ?: return
+        signalHandler.post { handleSignal(copy) }
+    }
+
+    private fun handleSignal(data: JSONObject) {
+        try {
+            when (data.optString("type")) {
+                "offer" -> start(data)
+                "restart" -> restart(data)
+                "ice" -> {
+                    val id = data.optInt("rtcId", -1)
+                    val current = synchronized(lock) {
+                        if (id == currentId) link else null
+                    }
+                    current?.addIce(data)
                 }
+                "cancel" -> closeInternal()
+                else -> Diag.log("[WebRTC] 忽略未知信令 type=${data.optString("type")}")
             }
-            "cancel" -> close()
+        } catch (t: Throwable) {
+            fail(data.optInt("rtcId", -1), "信令处理", t)
         }
     }
 
@@ -86,47 +106,72 @@ object RtcSession {
             return
         }
         Diag.log("[WebRTC] 收到 offer id=$id sdp=${sdp.length} token=${token.length}")
-        val old: RtcLink?
-        val newLink: RtcLink
-        synchronized(lock) {
-            old = link
-            link = null
-            currentId = id
-            expectedToken = token
-            ready = false
-            videoRoute = false
-            val t = transport ?: return
-            newLink = t.newLink(
-                iceServers = parseIceServers(data),
-                signal = { msg -> sendSignal(id, msg) },
-                authenticate = { candidate -> candidate == expectedToken },
-                onControl = { text ->
-                    val obj = runCatching { JSONObject(text) }.getOrNull()
-                    if (obj != null) onControl?.invoke(obj)
-                },
-                onReadyChanged = { up ->
-                    val current = synchronized(lock) {
-                        if (currentId != id) {
-                            false
-                        } else {
-                            ready = up
-                            if (!up) videoRoute = false
-                            true
+
+        var old: RtcLink? = null
+        var created: RtcLink? = null
+        try {
+            synchronized(lock) {
+                old = link
+                link = null
+                currentId = id
+                expectedToken = token
+                ready = false
+                videoRoute = false
+                val t = transport ?: throw IllegalStateException("RTC 传输未初始化")
+                Diag.log("[WebRTC] 初始化 PeerConnectionFactory id=$id")
+                created = t.newLink(
+                    iceServers = parseIceServers(data),
+                    signal = { msg -> sendSignal(id, msg) },
+                    authenticate = { candidate -> candidate == expectedToken },
+                    onControl = { text ->
+                        val obj = runCatching { JSONObject(text) }.getOrNull()
+                        if (obj != null) onControl?.invoke(obj)
+                    },
+                    onReadyChanged = { up ->
+                        val current = synchronized(lock) {
+                            if (currentId != id) {
+                                false
+                            } else {
+                                ready = up
+                                if (!up) videoRoute = false
+                                true
+                            }
                         }
-                    }
-                    if (current) {
-                        Diag.log("[WebRTC] 链路${if (up) "就绪" else "断开"} id=$id")
-                        sendSignal(id, JSONObject().put("type", "rtc_state").put("ready", up))
-                        // 无论切到 RTC 还是退回 WS，都强制一个 IDR，避免解码器参考链断开后花屏。
-                        sendConfigNow()
-                        onNeedKeyFrame?.invoke()
-                    }
-                },
-            )
-            link = newLink
+                        if (current) {
+                            Diag.log("[WebRTC] 链路${if (up) "就绪" else "断开"} id=$id")
+                            sendSignal(id, JSONObject().put("type", "rtc_state").put("ready", up))
+                            // 无论切到 RTC 还是退回 WS，都强制一个 IDR，避免解码器参考链断开后花屏。
+                            sendConfigNow()
+                            onNeedKeyFrame?.invoke()
+                        }
+                    },
+                )
+                link = created
+                Diag.log("[WebRTC] PeerConnection 创建成功 id=$id")
+            }
+        } catch (t: Throwable) {
+            runCatching { created?.close() }
+            synchronized(lock) {
+                if (link === created) link = null
+                if (currentId == id) {
+                    currentId = -1
+                    ready = false
+                    videoRoute = false
+                }
+            }
+            fail(id, "初始化", t)
+            return
         }
-        old?.close()
-        newLink.handleOffer(sdp)
+
+        runCatching { old?.close() }.onFailure {
+            Diag.log("[WebRTC] 关闭旧链路失败：${it.javaClass.simpleName} ${it.message ?: ""}")
+        }
+        try {
+            created?.handleOffer(sdp)
+            Diag.log("[WebRTC] offer 已交给 PeerConnection id=$id")
+        } catch (t: Throwable) {
+            fail(id, "应用 offer", t)
+        }
     }
 
     private fun restart(data: JSONObject) {
@@ -138,7 +183,38 @@ object RtcSession {
             if (id != currentId) return
             current = link
         }
-        if (current == null) start(data) else current.handleOffer(sdp)
+        try {
+            if (current == null) start(data) else current.handleOffer(sdp)
+        } catch (t: Throwable) {
+            fail(id, "应用 restart", t)
+        }
+    }
+
+    /** 任何 RTC 异常都只让这条 RTC 链接失败，不能把 Agent 进程带崩；浏览器会收到 rtc_error。 */
+    private fun fail(id: Int, phase: String, t: Throwable) {
+        val short = "${t.javaClass.simpleName}: ${t.message ?: ""}"
+        Diag.log("[WebRTC] $phase 失败：$short")
+        Log.e(TAG, phase, t)
+        runCatching {
+            Diag.log("[WebRTC] 失败堆栈：\n" + Log.getStackTraceString(t).take(4000))
+        }
+        val dead: RtcLink?
+        synchronized(lock) {
+            dead = if (id < 0 || id == currentId) link else null
+            if (id < 0 || id == currentId) {
+                link = null
+                currentId = -1
+                ready = false
+                videoRoute = false
+            }
+        }
+        runCatching { dead?.close() }
+        if (id >= 0) {
+            runCatching {
+                sendSignal(id, JSONObject().put("type", "rtc_error").put("reason", "设备 RTC $phase 失败：$short"))
+            }
+        }
+        onNeedKeyFrame?.invoke()
     }
 
     /**
@@ -245,6 +321,14 @@ object RtcSession {
     }
 
     fun close() {
+        if (signalThread.isAlive) {
+            signalHandler.post { closeInternal() }
+        } else {
+            closeInternal()
+        }
+    }
+
+    private fun closeInternal() {
         val old: RtcLink?
         val wasActive: Boolean
         synchronized(lock) {
@@ -257,7 +341,9 @@ object RtcSession {
             videoRoute = false
             audioSeq.set(0)
         }
-        old?.close()
+        runCatching { old?.close() }.onFailure {
+            Diag.log("[WebRTC] 关闭链路失败：${it.javaClass.simpleName} ${it.message ?: ""}")
+        }
         if (wasActive) {
             Diag.log("[WebRTC] 会话关闭，视频回退 WS")
             onNeedKeyFrame?.invoke()

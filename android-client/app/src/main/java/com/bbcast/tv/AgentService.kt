@@ -186,7 +186,11 @@ class AgentService : Service() {
                 }
 
                 override fun onRtc(data: JSONObject) {
-                    RtcSession.onSignal(data)
+                    try {
+                        RtcSession.onSignal(data)
+                    } catch (t: Throwable) {
+                        Diag.log("[WebRTC] 信令入口异常：${t.javaClass.simpleName} ${t.message ?: ""}")
+                    }
                 }
 
                 // 服务端下发诊断入口开关：只控制电视上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次

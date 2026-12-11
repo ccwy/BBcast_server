@@ -24,8 +24,9 @@ object ScreenStreamer {
 
     /** web 请求开始播放：若采集服务未运行（设备端未授权），抛出可读异常 */
     fun start(ctx: Context, c: AgentClient, fps: Int = 24) {
-        // 新一轮实时画面由浏览器重新发 offer；旧 PeerConnection 不能继续占用。
-        RtcSession.close()
+        // 不能在这里 close RTC：浏览器开流时会紧接着发 offer，close 和 PeerConnection 初始化/应用 offer 并发，
+        // 既会把刚建好的链路关掉，也可能在 native WebRTC 线程里直接崩进程。
+        // 旧链路由下一次 offer 在 RtcSession 内安全替换，或由 stop()/cancel 关闭。
         if (virtual) {
             VirtualScreen.stop()
             virtual = false

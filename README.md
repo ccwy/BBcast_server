@@ -476,7 +476,7 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 
 **ADB 权限与控制**：客户端主页权限区、设置页/首次引导的 ADB 卡片会显示「ADB 调试：已授权 / 未授权 / USB 调试未开 / 5555 端口未监听 / 未检测」，并提供「授权 ADB」按钮触发一次本机连接；服务端实时画面右侧「客户端权限」里也有「授权 ADB」按钮，可通过 `adb_auth` 指令远程触发同一授权流程，电视上确认“允许 USB 调试”后缓存为已授权；实时画面右侧「客户端权限」也会显示同一状态。ADB 控制可用时，底部返回/主页/最近任务、音量键与触控穿透优先走 ADB；音量滑块的绝对值优先用 `media volume --stream 3 --set`，ROM 忽略命令时回退 `AudioManager`。ADB 触控不依赖无障碍，但无障碍不可用时不会显示圆点光标（触控仍然生效）。
 
-**构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无自研 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle，以及 `stream-video-webrtc-android`（内含 `libjingle_peerconnection_so.so`，与 DD-Remote 同版本）。版本 `versionCode = 42`、`versionName = "1.4.5"`。
+**构建（依赖 & 注入）**：Gradle Kotlin DSL，AGP 9.5.1 / Kotlin 2.4.21，**无自研 C/C++ 代码、不需要 NDK/CMake**；依赖 okhttp、dadb、zxing、bouncycastle，以及 `stream-video-webrtc-android`（内含 `libjingle_peerconnection_so.so`，与 DD-Remote 同版本）。版本 `versionCode = 43`、`versionName = "1.4.6"`；1.4.6 修复开流时 `RtcSession.close()` 与 RTC 初始化并发导致的闪退/无 answer。
 
 **单包构建**：重新引入 WebRTC 后 APK 含 arm64-v8a/armeabi-v7a/x86/x86_64 的 `libjingle_peerconnection_so.so`，继续只产出一个 universal APK；debug/release 都开启 R8 + 资源压缩。实测约 49MB，体积主要来自 WebRTC 原生库。
 
@@ -522,6 +522,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **判断服务端 RTC/TURN 是否正常**：`docker logs` 里搜 `[RTC]`。看到 `TURN 监听已建立` + `TURN 自检通过` 才说明 TURN 真正可用；只有 `TURN 未启动：TURN_PUBLIC_IP 为空` 表示只下发了 STUN，跨对称 NAT 会退回 WS。也可以登录后请求 `/api/rtc/health`，`status=ok` 为正常，`stun_only` 为未启用 TURN，`degraded` 会带失败原因。
 - **电视上没有「诊断日志」入口**：现在是默认隐藏——首次安装不显示、入网成功后也隐藏，只有**入网失败时才会自动出现**；需要长期显示就到实时画面 →「设备状态」把**设备端诊断入口**打开（这开关只管按钮/窗口显隐，日志一直有上报，服务端照样能看）。
 - **Android 12+ 无线调试的 6 位配对码从哪里来**：配对码由电视上的 Android 系统生成，普通 App 没有公开接口直接弹出系统配对框。1.4.4 起改为**服务端发起配对**：电视只负责打开并停留在“使用配对码配对设备”的系统页面，用户在**手机/电脑**的 BBcast 网页点“无线调试配对”，由服务端先让电视打开开发者选项，再把网页输入的 6 位码转发给设备后台完成 SPAKE2+。不要在电视上返回 App 输入配对码——一旦切换页面，Android 会立即让配对码失效。正确顺序是：电视先连 Wi-Fi → 开发者选项 › 无线调试（打开）→ 点“使用配对码配对设备” → 电视保持该系统页面 → 手机/电脑网页输入 6 位码。只有有线网络、没有 Wi-Fi 的电视，Android 不会提供无线调试，也就不会出现配对码；这种机器只能用 USB `adb tcpip 5555`、网络调试或无障碍/截屏方案。
+- **开启实时画面客户端闪退 / 强制 RTC 一直等 answer**：1.4.6 起设备端把 RTC 创建/关闭串行到独立 Looper 线程，并移除了 `ScreenStreamer.start()` 里的 `RtcSession.close()`；网页也改为先等 `screen_start` 成功回执再发 offer。若仍闪退，装 1.4.6 后在网页控制台执行 `POST /api/device/op {"op":"diag_dump"}` 或 `{"op":"diag_logcat"}` 取设备端最后日志（`diag_dump` 还会返回跨进程的 `diag.log`）。
 - **实时画面一直走 WS、没有 WebRTC**：先看实时画面「传输策略」是否被设为“仅 WS”；设为“自动”或“强制 WebRTC”后，再看「传输通道」徽标和左侧诊断日志里的 `[WebRTC]`/`[传输]` 事件。RTC 协商失败后会先 ICE restart/重试，自动模式仍失败才回退 WS。若跨对称 NAT/运营商网络仍走 WS，检查 `TURN_PUBLIC_IP` 是否填写、3478 与 relay 端口范围是否放行。
 - **IPv6 TURN 连不上**：确认 `TURN_PUBLIC_IP` 是公网 IPv6 或含 AAAA 的域名、Docker 使用 host 网络或已启用 IPv6 并发布 `[::]` 端口、`ip6tables`/云安全组放行 `3478` 与 relay 范围；用 `ss -lntup | grep 3478` 和 `curl -6` 检查监听与连通性。
 - **登录后掉线**：会话在内存，服务重启即失效，重新登录即可。

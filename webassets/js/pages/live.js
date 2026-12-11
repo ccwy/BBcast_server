@@ -322,9 +322,7 @@ async function startVirtual() {
   updateLiveToggle(false);
   renderVirtualToggle();
   syncLiveControls();
-  // 先把 WebRTC 谈判跑起来，再等虚拟屏引擎启动；这样第一帧 H264 生成时
-  // DataChannel 通常已经就绪，不会像之前那样先跑一段 WS 再等下一次协商。
-  if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
+  // 先让虚拟屏引擎真正启动，再发 RTC offer；避免设备端启动虚拟屏/关闭旧链路与 RTC 初始化并发。
   try {
     const r = await api('/api/device/op', {
       method: 'POST',
@@ -333,6 +331,7 @@ async function startVirtual() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) throw new Error((j.data && j.data.reason) || j.reason || ('HTTP ' + r.status));
+    if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
     state.virtualStarting = false;
     startFpsTimer();
     setVolumeEnabled(true);
@@ -420,9 +419,21 @@ async function startLive() {
   if (window.__hadFrame) { els.canvas.hidden = false; els.placeholder.hidden = true; }
   else { els.placeholder.hidden = false; els.placeholder.textContent = t('live_connecting'); }
   $('#liveInfo').textContent = ('VideoDecoder' in window) ? t('live_connecting') : t('live_unsupported');
-  // 先开挖采集管线并走 WS，WebRTC 在后台协商成功后自动切换。
-  sendScreen('start');
-  // WS 先起播；策略允许时 RTC 在后台协商，成功后再把视频切到 DataChannel。
+  // 先启动采集，拿到设备成功回执后再发 offer；顺序反了会触发设备端 close/start 并发。
+  const captureOk = await startScreenCapture();
+  if (!captureOk) {
+    state.livePlaying = false;
+    state.capture = 'none';
+    renderCapture();
+    setTransport('failed', '屏幕采集启动失败');
+    els.placeholder.hidden = false;
+    els.placeholder.textContent = t('live_placeholder');
+    $('#liveInfo').textContent = t('live_need_screen');
+    updateLiveToggle(false);
+    syncLiveControls();
+    return;
+  }
+  // 采集已在设备端就绪，再开始 RTC 协商；成功后自动把视频切到 DataChannel。
   if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
   burstKeyframes(2000);
   clearTimeout(window.__nh);
@@ -462,6 +473,34 @@ async function stopLive() {
 }
 
 function sendScreen(op) { ctx.sendScreen(op); }
+
+/**
+ * 先等设备真正把屏幕采集管线拉起来，再发 RTC offer。
+ * 之前 sendScreen('start') 是 fire-and-forget，紧接着就发 offer：
+ * 设备端 ScreenStreamer.start 里的 RtcSession.close() 会和 PeerConnection 初始化/应用 offer 并发，
+ * 轻则刚建好的链路被关掉（浏览器一直等不到 answer），重则 native WebRTC 直接崩进程。
+ */
+async function startScreenCapture() {
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'screen_start', args: { fps: state.liveFps } }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) {
+      diagEvent('[采集] 启动失败：' + ((j && (j.reason || (j.data && j.data.reason))) || ('HTTP ' + r.status)));
+      return false;
+    }
+    diagEvent('[采集] 设备已启动屏幕采集');
+    return true;
+  } catch (e) {
+    // HTTP 通道异常时保留原来的 WS 指令兜底；此时不阻塞 RTC，由设备侧自行串行处理。
+    diagEvent('[采集] HTTP 启动失败，改走 WS：' + (e && e.message ? e.message : e));
+    try { sendScreen('start'); } catch (_) {}
+    return true;
+  }
+}
 
 $('#liveToggle').onclick = () => { state.livePlaying ? stopLive() : startLive(); };
 if ($('#liveShotToggle')) $('#liveShotToggle').onclick = () => { state.shotMode ? stopShotMode() : startShotMode(); };
@@ -660,11 +699,12 @@ ws = createSocket({
     renderStatus();
     diagEvent('[连接] WebSocket 已连接 ' + location.host + '/ws');
     logServerRtcHealth();
-    // 重连后重新拉起设备采集；策略允许时重新协商 RTC
+    // 重连后重新拉起设备采集；必须等采集就绪后再协商 RTC，避免设备端 close/start 并发。
     if (state.livePlaying) {
-      sendScreen('start');
-      if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
-      else setTransport('ws', '手动选择 WS 中继');
+      void startScreenCapture().then(ok => {
+        if (state.livePlaying && ok && rtcWanted()) { try { rtc?.start(); } catch (_) {} }
+        else if (state.livePlaying && !rtcWanted()) setTransport('ws', '手动选择 WS 中继');
+      });
     }
   },
   onClose() {

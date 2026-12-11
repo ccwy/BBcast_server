@@ -1,6 +1,7 @@
 package com.bbcast.tv.rtc
 
 import android.util.Log
+import com.bbcast.tv.Diag
 import org.json.JSONObject
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
@@ -72,29 +73,44 @@ class RtcLink(
         object : PeerConnection.Observer {
             override fun onSignalingChange(state: PeerConnection.SignalingState) {}
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
-                Log.d(TAG, "ice $state")
-                iceUp = state == PeerConnection.IceConnectionState.CONNECTED ||
-                    state == PeerConnection.IceConnectionState.COMPLETED
-                refreshReady()
-                if (state == PeerConnection.IceConnectionState.FAILED) reportFailure("device ICE failed")
+                try {
+                    Log.d(TAG, "ice $state")
+                    Diag.log("[WebRTC] ICE 状态 $state")
+                    iceUp = state == PeerConnection.IceConnectionState.CONNECTED ||
+                        state == PeerConnection.IceConnectionState.COMPLETED
+                    refreshReady()
+                    if (state == PeerConnection.IceConnectionState.FAILED) reportFailure("device ICE failed")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "onIceConnectionChange failed", t)
+                    reportFailure("device ICE callback failed: ${t.javaClass.simpleName}")
+                }
             }
 
             override fun onIceConnectionReceivingChange(receiving: Boolean) {}
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {}
             override fun onIceCandidate(candidate: IceCandidate) {
                 if (closed.get()) return
-                signal(
-                    JSONObject().put("type", "rtc_ice")
-                        .put("candidate", candidate.sdp)
-                        .put("sdpMid", candidate.sdpMid)
-                        .put("sdpMLineIndex", candidate.sdpMLineIndex),
-                )
+                try {
+                    signal(
+                        JSONObject().put("type", "rtc_ice")
+                            .put("candidate", candidate.sdp)
+                            .put("sdpMid", candidate.sdpMid)
+                            .put("sdpMLineIndex", candidate.sdpMLineIndex),
+                    )
+                } catch (t: Throwable) {
+                    Log.w(TAG, "send ICE failed", t)
+                }
             }
 
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
             override fun onAddStream(stream: MediaStream) {}
             override fun onRemoveStream(stream: MediaStream) {}
-            override fun onDataChannel(channel: DataChannel) { attach(channel) }
+            override fun onDataChannel(channel: DataChannel) {
+                try { attach(channel) } catch (t: Throwable) {
+                    Log.e(TAG, "attach data channel failed", t)
+                    reportFailure("device data channel failed: ${t.javaClass.simpleName}")
+                }
+            }
             override fun onRenegotiationNeeded() {}
             override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) {}
         },
@@ -161,36 +177,58 @@ class RtcLink(
     }
 
     private fun refreshReady() {
-        val now = !closed.get() && authed && iceUp &&
-            control?.state() == DataChannel.State.OPEN && video?.state() == DataChannel.State.OPEN
+        val controlOpen = channelOpen(control)
+        val videoOpen = channelOpen(video)
+        val now = !closed.get() && authed && iceUp && controlOpen && videoOpen
         if (lastReady.getAndSet(now) == now) return
         Log.i(TAG, "link ready=$now")
+        Diag.log("[WebRTC] DataChannel 状态 ctl=$controlOpen video=$videoOpen ready=$now")
         awaitingKey = true
-        onReadyChanged(now)
+        runCatching { onReadyChanged(now) }.onFailure {
+            Log.e(TAG, "onReadyChanged failed", it)
+        }
     }
+
+    /** DataChannel.state() 是 native 调用；关闭/释放并发时不能让它把进程带崩。 */
+    private fun channelOpen(channel: DataChannel?): Boolean =
+        channel != null && runCatching { channel.state() == DataChannel.State.OPEN }.getOrDefault(false)
 
     fun handleOffer(sdp: String) {
         if (closed.get()) return
-        peer.setRemoteDescription(object : SimpleSdp() {
-            override fun onSetSuccess() {
-                if (closed.get()) return
-                val queued = synchronized(pendingIce) {
-                    remoteSet = true
-                    pendingIce.toList().also { pendingIce.clear() }
-                }
-                queued.forEach(::applyIce)
-                peer.createAnswer(object : SimpleSdp() {
-                    override fun onCreateSuccess(description: SessionDescription) {
+        try {
+            Diag.log("[WebRTC] setRemoteDescription(offer)")
+            peer.setRemoteDescription(object : SimpleSdp() {
+                override fun onSetSuccess() {
+                    try {
                         if (closed.get()) return
-                        peer.setLocalDescription(object : SimpleSdp() {
-                            override fun onSetSuccess() {
-                                signal(JSONObject().put("type", "rtc_answer").put("sdp", description.description))
+                        val queued = synchronized(pendingIce) {
+                            remoteSet = true
+                            pendingIce.toList().also { pendingIce.clear() }
+                        }
+                        queued.forEach(::applyIce)
+                        peer.createAnswer(object : SimpleSdp() {
+                            override fun onCreateSuccess(description: SessionDescription) {
+                                try {
+                                    if (closed.get()) return
+                                    peer.setLocalDescription(object : SimpleSdp() {
+                                        override fun onSetSuccess() {
+                                            signal(JSONObject().put("type", "rtc_answer").put("sdp", description.description))
+                                            Diag.log("[WebRTC] answer 已发送")
+                                        }
+                                    }, description)
+                                } catch (t: Throwable) {
+                                    reportFailure("device apply answer failed: ${t.javaClass.simpleName}")
+                                }
                             }
-                        }, description)
+                        }, MediaConstraints())
+                    } catch (t: Throwable) {
+                        reportFailure("device create answer failed: ${t.javaClass.simpleName}")
                     }
-                }, MediaConstraints())
-            }
-        }, SessionDescription(SessionDescription.Type.OFFER, sdp))
+                }
+            }, SessionDescription(SessionDescription.Type.OFFER, sdp))
+        } catch (t: Throwable) {
+            reportFailure("device set offer failed: ${t.javaClass.simpleName}")
+        }
     }
 
     fun addIce(message: JSONObject) {
@@ -207,22 +245,25 @@ class RtcLink(
     }
 
     private fun applyIce(candidate: IceCandidate) {
-        if (!closed.get() && !peer.addIceCandidate(candidate)) Log.d(TAG, "remote ICE candidate rejected")
+        if (closed.get()) return
+        runCatching { peer.addIceCandidate(candidate) }
+            .onFailure { Log.w(TAG, "remote ICE candidate rejected", it) }
     }
 
     fun sendControl(text: String) {
         synchronized(channelLock) {
             if (closed.get()) return
-            val channel = control?.takeIf { it.state() == DataChannel.State.OPEN } ?: return
-            channel.send(DataChannel.Buffer(ByteBuffer.wrap(text.toByteArray(Charsets.UTF_8)), false))
+            val channel = control ?: return
+            if (!channelOpen(channel)) return
+            runCatching { channel.send(DataChannel.Buffer(ByteBuffer.wrap(text.toByteArray(Charsets.UTF_8)), false)) }
         }
     }
 
     /** 发送一帧视频。RESYNC 表示链路落后、已丢帧，需要请求关键帧。 */
     fun sendVideo(streamId: Int, ptsUs: Long, key: Boolean, data: ByteArray): Offer {
         synchronized(channelLock) {
-            val channel = video?.takeIf { ready && it.state() == DataChannel.State.OPEN }
-                ?: return Offer.DROPPED
+            val channel = video ?: return Offer.DROPPED
+            if (!ready || !channelOpen(channel)) return Offer.DROPPED
             val id = frameIds.incrementAndGet()
             if (key) awaitingKey = false
             else if (awaitingKey) return Offer.DROPPED
@@ -242,7 +283,8 @@ class RtcLink(
 
     fun sendAudio(packet: ByteArray): Boolean {
         synchronized(channelLock) {
-            val channel = audio?.takeIf { ready && it.state() == DataChannel.State.OPEN } ?: return false
+            val channel = audio ?: return false
+            if (!ready || !channelOpen(channel)) return false
             if (channel.bufferedAmount() > MAX_AUDIO_BUFFERED_BYTES) return false
             return channel.send(DataChannel.Buffer(ByteBuffer.wrap(packet), true))
         }

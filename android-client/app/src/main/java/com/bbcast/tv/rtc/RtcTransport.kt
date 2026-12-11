@@ -1,6 +1,8 @@
 package com.bbcast.tv.rtc
 
 import android.content.Context
+import android.os.Build
+import com.bbcast.tv.Diag
 import org.json.JSONObject
 import org.webrtc.PeerConnectionFactory
 import java.util.concurrent.Executors
@@ -23,11 +25,15 @@ class RtcTransport(private val context: Context) {
     }
 
     private val factory: PeerConnectionFactory by lazy {
+        Diag.log("[WebRTC] 加载原生库 abi=${Build.SUPPORTED_ABIS.firstOrNull() ?: "?"}")
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
                 .createInitializationOptions(),
         )
-        PeerConnectionFactory.builder().createPeerConnectionFactory()
+        Diag.log("[WebRTC] PeerConnectionFactory.initialize 完成")
+        PeerConnectionFactory.builder().createPeerConnectionFactory().also {
+            Diag.log("[WebRTC] PeerConnectionFactory 创建完成")
+        }
     }
 
     fun newLink(
@@ -36,7 +42,10 @@ class RtcTransport(private val context: Context) {
         authenticate: (String) -> Boolean,
         onControl: (String) -> Unit,
         onReadyChanged: (Boolean) -> Unit,
-    ): RtcLink = RtcLink(factory, iceServers.ifEmpty { DEFAULT_ICE_SERVERS }, signal, authenticate, onControl, onReadyChanged, teardown)
+    ): RtcLink {
+        Diag.log("[WebRTC] 创建 PeerConnection，ICE=${iceServers.size}")
+        return RtcLink(factory, iceServers.ifEmpty { DEFAULT_ICE_SERVERS }, signal, authenticate, onControl, onReadyChanged, teardown)
+    }
 
     /** 一个 ICE 服务器；TURN 才需要 username/credential。 */
     data class IceServer(
