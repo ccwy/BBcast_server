@@ -1,6 +1,7 @@
 package turnserver
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -118,4 +119,70 @@ func TestTURNAllocationWithIssuedCredentials(t *testing.T) {
 	}
 	_ = relay.Close()
 	time.Sleep(50 * time.Millisecond)
+}
+
+func TestTURNDomainPublicHost(t *testing.T) {
+	ln, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.LocalAddr().(*net.UDPAddr).Port
+	_ = ln.Close()
+
+	s, err := New(Config{
+		Enabled: true, Port: port, PublicIP: "localhost", Realm: "bbcast-test", Secret: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ice, err := s.ICEConfig()
+	if err != nil || len(ice) != 1 {
+		t.Fatalf("ICEConfig: %+v, %v", ice, err)
+	}
+	for _, u := range ice[0].URLs {
+		if !strings.Contains(u, "turn:localhost:") {
+			t.Fatalf("域名应保留在 TURN URL 中，实际: %s", u)
+		}
+	}
+}
+
+func TestResolvePublicIPv4(t *testing.T) {
+	ip, err := resolveIPv4("127.0.0.1")
+	if err != nil || ip.String() != "127.0.0.1" {
+		t.Fatalf("resolve 127.0.0.1 = %v, %v", ip, err)
+	}
+	ip, err = resolveIPv4("localhost")
+	if err != nil || ip.To4() == nil {
+		t.Fatalf("resolve localhost = %v, %v", ip, err)
+	}
+	if _, err := resolveIPv4("::1"); err == nil {
+		t.Fatal("IPv6 字面量应被拒绝（当前 TURN 只监听 ipv4）")
+	}
+}
+
+func TestRelayGeneratorRefreshesDomain(t *testing.T) {
+	g := newRelayGenerator("turn.example.test", net.ParseIP("192.0.2.10"), 49160, 49200)
+	g.ttl = 0
+	calls := 0
+	g.resolve = func(string) (net.IP, error) {
+		calls++
+		if calls == 1 {
+			return net.ParseIP("192.0.2.11"), nil
+		}
+		return nil, errors.New("dns down")
+	}
+
+	first, err := g.current()
+	if err != nil || !first.RelayAddress.Equal(net.ParseIP("192.0.2.11")) {
+		t.Fatalf("第一次解析: %v, %v", first, err)
+	}
+	// ttl=0 会立刻再解析；DNS 失败时保留上次成功地址，不能把 TURN 打挂。
+	second, err := g.current()
+	if err != nil || !second.RelayAddress.Equal(net.ParseIP("192.0.2.11")) {
+		t.Fatalf("DNS 失败后应保留旧地址: %v, %v", second, err)
+	}
+	if calls != 2 {
+		t.Fatalf("期望解析两次，实际 %d", calls)
+	}
 }

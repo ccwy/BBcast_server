@@ -180,12 +180,12 @@ go build -o bbcast-server ./cmd/bbcast-server
 docker build -t bbcast-server .
 
 # 证书先放进 ./data/certs（server.crt/.cer + server.key），再挂载进去
-# TURN 必须同时放行 UDP/TCP 3478；TURN_PUBLIC_IP 填服务器公网 IP
+# TURN 必须同时放行 UDP/TCP 3478；TURN_PUBLIC_IP 填服务器公网 IPv4 或 DDNS 域名
 docker run -d --name bbcast -p 23676:23676 -p 3478:3478/udp -p 3478:3478/tcp \
   -p 49160-49200:49160-49200/udp -p 49160-49200:49160-49200/tcp \
   -v "$PWD/data:/data" \
   -e TZ=Asia/Shanghai -e LOG_LEVEL=info \
-  -e TURN_PUBLIC_IP=203.0.113.10 \
+  -e TURN_PUBLIC_IP=turn.example.com \
   bbcast-server -data /data -webassets /app/webassets -addr :23676 -tls=false \
   -admin-user admin -admin-pass '强密码'
 
@@ -215,7 +215,7 @@ docker run -d --name bbcast -p 23676:23676 -p 3478:3478/udp -p 3478:3478/tcp \
 | `-log-level` | `info`（默认值取 `LOG_LEVEL`，flag 优先） | 日志等级：`debug` 输出全部（含每个请求的访问日志、设备操作、握手细节、配置入库）；`info` 只输出启动/证书/握手/推送/错误；`warn` / `error` 更少 |
 | `-turn` | `true`（`TURN_ENABLED`） | 启用内嵌 TURN 中转 |
 | `-turn-port` | `3478`（`TURN_PORT`） | TURN UDP/TCP 端口，需要在防火墙和 Docker 放行 |
-| `-turn-public-ip` | 空（`TURN_PUBLIC_IP`） | **填了才启用 TURN**；服务器公网 IP，TURN relay 地址用它 |
+| `-turn-public-ip` | 空（`TURN_PUBLIC_IP`） | **填了才启用 TURN**；服务器公网 IPv4 或域名。填域名时解析成 IPv4 做 relay 地址，下发的 `turn:` URL 保留域名，DNS 变化后客户端可重新解析 |
 | `-turn-secret` | 随机（`TURN_SECRET`） | TURN REST 共享密钥；多实例部署固定同一个值 |
 | `-turn-cred-ttl` | `1h`（`TURN_CRED_TTL`） | TURN 临时凭据有效期 |
 | `-turn-min-port` | `49160`（`TURN_MIN_PORT`） | TURN relay 起始端口，Docker/路由器需按范围映射 |
@@ -224,7 +224,7 @@ docker run -d --name bbcast -p 23676:23676 -p 3478:3478/udp -p 3478:3478/tcp \
 环境变量：
 - `LOG_LEVEL`：日志等级，默认 `info`。默认不打印每个请求的访问日志，避免 docker logs 被刷满、占内存拖慢服务；排查问题时用 `-e LOG_LEVEL=debug` 临时打开。
 - `BBCAST_RESET_USERS=1`：应急一次性清空本地账号（同一数据目录只清一次），用于密码遗失且无法登录时回到 `/setup`。
-- `TURN_PUBLIC_IP` / `TURN_PORT` / `TURN_ENABLED` / `TURN_SECRET` / `TURN_CRED_TTL` / `TURN_MIN_PORT` / `TURN_MAX_PORT`：内嵌 TURN 配置，等价于对应命令行 flag。公网 IP 不填时只下发 STUN，对称 NAT 会回退 WS。
+- `TURN_PUBLIC_IP` / `TURN_PORT` / `TURN_ENABLED` / `TURN_SECRET` / `TURN_CRED_TTL` / `TURN_MIN_PORT` / `TURN_MAX_PORT`：内嵌 TURN 配置，等价于对应命令行 flag。公网地址不填时只下发 STUN，对称 NAT 会回退 WS；填域名时启动和运行中都会解析，IP 变化后新连接走新地址，旧连接需要重连。
 
 > 证书**只能**放在 `data` 目录里、以文件形式提供，不再支持通过环境变量注入 CA/证书；服务端也不会自动生成。换证书后必须重新打包客户端（内置公钥要一起换）。
 
@@ -506,6 +506,7 @@ curl -fsSL "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
 - **证书运维**：证书只能手工放进 `data`，没有自动签发/续期；换证书必须重新打包客户端（内置公钥同步更换）。
 - **APK 元数据/验签**：`apkmeta` 暂为占位（不解析包名/版本、服务端不校验 APK 签名证书），安装把关依赖设备端确认。
 - **命令级签名**：命令级 Ed25519 签名、每租户独立签名密钥尚未启用，当前信任依赖 TLS + 服务端证书验签。
+- **TURN 公网地址**：`TURN_PUBLIC_IP` 支持 IPv4 或域名。域名会解析成 IPv4 作为 relay 地址，并保留在 `turn:` URL 里；运行中每 1 分钟检查一次 DNS，IP 变了以后新 allocation 用新地址，旧连接由 ICE restart/重连恢复。
 - **实时画面传输**：WebRTC 作为第二套传输已接入，浏览器和设备通过现有 TLS WebSocket 交换信令；没有 Tailscale。服务端内置 TURN（pion/turn），浏览器通过 `/api/rtc/config` 获取 STUN + TURN 临时凭据并放进 offer，Android 从 offer 读取。视频和音频都走 DataChannel，RTC 未就绪或失败时才回退 WS。详见 `docs/WEBRTC_TRANSPORT.md`。
 - **日志**：只有 `debug` 会输出每个请求的访问日志，默认 `info`；如需按天切割/外送，目前要交给 docker 日志驱动。
 - **保活**：跨版本机制已实现，但不同 ROM（厂商后台管控）存活率仍需真机验证。

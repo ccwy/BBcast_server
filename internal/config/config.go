@@ -24,7 +24,8 @@ type Config struct {
 	ClientAPKDir string
 	// LogLevel 日志等级：debug 输出全部（含每个请求的访问日志），info 只输出关键事件，warn/error 更少
 	LogLevel string
-	// TURN 内嵌中转：跨网打洞失败时的兜底。公网 IP 未配置时不启动，只下发 STUN。
+	// TURN 内嵌中转：跨网打洞失败时的兜底。公网地址未配置时不启动，只下发 STUN。
+	// TURNPublicIP 可填 IPv4 或域名；域名会解析成 IPv4 作为 relay 地址，并把域名写进下发的 turn: URL。
 	TURNEnabled  bool
 	TURNPort     int
 	TURNPublicIP string
@@ -60,7 +61,7 @@ func Parse() *Config {
 	turnTTL := envDuration("TURN_CRED_TTL", time.Hour)
 	flag.BoolVar(&c.TURNEnabled, "turn", envBool("TURN_ENABLED", true), "启用内嵌 TURN 中转（需要 -turn-public-ip）")
 	flag.IntVar(&c.TURNPort, "turn-port", turnPort, "TURN UDP/TCP 监听端口")
-	flag.StringVar(&c.TURNPublicIP, "turn-public-ip", os.Getenv("TURN_PUBLIC_IP"), "TURN 公网 IP（必填才会启用）")
+	flag.StringVar(&c.TURNPublicIP, "turn-public-ip", os.Getenv("TURN_PUBLIC_IP"), "TURN 公网 IPv4 或域名（必填才会启用；域名解析为 IPv4）")
 	flag.StringVar(&c.TURNRealm, "turn-realm", envString("TURN_REALM", "bbcast"), "TURN realm")
 	flag.StringVar(&c.TURNSecret, "turn-secret", os.Getenv("TURN_SECRET"), "TURN REST 共享密钥（空则随机生成，重启后旧凭据失效）")
 	flag.DurationVar(&c.TURNCredTTL, "turn-cred-ttl", turnTTL, "TURN 临时凭据有效期")

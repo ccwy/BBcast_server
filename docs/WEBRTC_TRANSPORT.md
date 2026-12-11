@@ -126,7 +126,7 @@ TURN 关键配置（服务端）：
 | --- | --- | --- |
 | `TURN_ENABLED` | `true` | 开关内嵌 TURN |
 | `TURN_PORT` | `3478` | UDP/TCP 共用端口，需要在防火墙/路由器放行 |
-| `TURN_PUBLIC_IP` | 空 | **必填才会启用**；填服务器公网 IP，TURN relay 地址用它 |
+| `TURN_PUBLIC_IP` | 空 | **必填才会启用**；填服务器公网 IPv4 或域名。域名解析成 IPv4 做 relay 地址，`turn:` URL 保留域名 |
 | `TURN_SECRET` | 随机 | TURN REST 共享密钥；多实例部署时固定同一个值 |
 | `TURN_CRED_TTL` | `1h` | 临时凭据有效期 |
 | `TURN_MIN_PORT` / `TURN_MAX_PORT` | `49160` / `49200` | TURN relay 端口范围，必须与 Docker/路由器映射一致 |
@@ -135,7 +135,7 @@ TURN 使用 `turn.GenerateLongTermCredentials` 生成 `timestamp:user` 形式的
 服务端用 `turn.LongTermTURNRESTAuthHandler` 校验，长期密钥不会下发到浏览器。
 
 Docker 需要同时映射 `3478/udp`、`3478/tcp`，以及 relay 端口范围 `49160-49200/udp`、`49160-49200/tcp`。
-如果服务器在路由器/群晖后面，把路由器 WAN IP 填到 `TURN_PUBLIC_IP`，并做同样三组端口映射；否则 TURN 返回的 relay 地址不可达。
+如果服务器在路由器/群晖后面，把路由器 WAN IP 或 DDNS 域名填到 `TURN_PUBLIC_IP`，并做同样三组端口映射；否则 TURN 返回的 relay 地址不可达。填域名时服务端每 1 分钟重新解析一次，IP 变化后新 allocation 使用新地址；已经建立的 relay 连接会断开，客户端通过 ICE restart/重连恢复。
 relay 端口范围固定而不是随机，就是为了让这层端口映射可配置；桥接网络下随机 relay 端口会直接丢包。
 
 ## 5. 路由与重试策略
