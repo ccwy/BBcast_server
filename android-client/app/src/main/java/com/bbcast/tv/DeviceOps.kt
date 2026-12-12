@@ -529,24 +529,43 @@ object DeviceOps {
     }
 
     /** 从服务端 HTTP 下载文件并写入设备指定目录（二进制，不再使用 Base64）。 */
-    fun filesWriteUrl(ctx: Context, c: AgentClient, dir: String, name: String, url: String): JSONObject {
+    fun filesWriteUrl(ctx: Context, c: AgentClient, dir: String, name: String, url: String, artifactId: String = "", sha256: String = ""): JSONObject {
         if (name.isBlank()) throw IllegalStateException("文件名无效")
         val targetDir = if (dir.isBlank()) "/sdcard/Download" else dir
         val targetFile = java.io.File(targetDir, name)
         try {
             val fullUrl = if (url.startsWith("http")) url else c.serverBaseUrl() + url
-            val req = okhttp3.Request.Builder().url(fullUrl).build()
+            val reqB = okhttp3.Request.Builder().url(fullUrl)
+            // /dl/<id> 需要设备签名鉴权（与 APK 推送同一条链路），否则会 HTTP 401。
+            if (artifactId.isNotBlank()) {
+                val sig = android.util.Base64.encodeToString(c.sign(artifactId.toByteArray()), android.util.Base64.NO_WRAP)
+                reqB.header("X-BB-Device", c.deviceId()).header("X-BB-Sig", sig)
+            }
             val http = c.httpClient().newBuilder()
                 .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
                 .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
                 .build()
-            http.newCall(req).execute().use { resp ->
+            http.newCall(reqB.build()).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("下载失败：HTTP ${resp.code}")
                 val body = resp.body ?: throw IllegalStateException("下载失败：空响应")
                 targetFile.parentFile?.mkdirs()
+                val md = if (sha256.isNotBlank()) java.security.MessageDigest.getInstance("SHA-256") else null
                 body.byteStream().use { input ->
                     java.io.FileOutputStream(targetFile).use { output ->
-                        input.copyTo(output)
+                        val buf = ByteArray(256 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (md != null) md.update(buf, 0, n)
+                            output.write(buf, 0, n)
+                        }
+                    }
+                }
+                if (md != null) {
+                    val got = md.digest().joinToString("") { "%02x".format(it) }
+                    if (!got.equals(sha256, ignoreCase = true)) {
+                        try { targetFile.delete() } catch (_: Exception) {}
+                        throw IllegalStateException("校验失败：sha256 不一致")
                     }
                 }
             }

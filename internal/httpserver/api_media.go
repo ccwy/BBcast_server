@@ -17,6 +17,7 @@ import (
 
 	"bbcast/server/internal/auth"
 	"bbcast/server/internal/media"
+	"bbcast/server/internal/store"
 )
 
 const (
@@ -642,15 +643,20 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 		return
 	}
 	defer f.Close()
-	item, err := s.Media.Save(name, "file", "upload", "", f, 0)
+	// 存为内容寻址制品，让设备用 /dl/<id> + 设备签名(X-BB-Device/X-BB-Sig) 下载。
+	// 复用 APK 推送同一条“设备鉴权下载”链路；原来的 /api/media/file/<id> 只认浏览器会话，设备下载会 401。
+	sha, size, err := s.Art.Save(f)
 	if err != nil {
-		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+		writeErr(w, http.StatusInternalServerError, "保存文件失败")
 		return
 	}
-
-	// 通知设备从服务端下载文件并写入目标路径（二进制 HTTP，无 Base64）
+	art := store.Artifact{ID: store.NewID(), TenantID: sess.TenantID, SHA256: sha, Size: size, Name: name, CreatedAt: time.Now(), CreatedBy: sess.UserID}
+	if err := s.St.CreateArtifact(art); err != nil {
+		writeErr(w, http.StatusInternalServerError, "登记文件失败")
+		return
+	}
 	s.relayData(w, r, sess, "files_write_url", map[string]any{
-		"dir": dir, "name": name, "url": "/api/media/file/" + item.ID, "size": item.Size,
+		"dir": dir, "name": name, "url": "/dl/" + art.ID, "artifactId": art.ID, "sha256": sha, "size": size,
 	}, 120000)
 }
 

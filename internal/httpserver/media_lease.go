@@ -352,6 +352,7 @@ var mediaUploadOps = map[string]bool{
 	"camera_photo":       true,
 	"camera_record_stop": true,
 	"screenshot":         true,
+	"gallery_thumb":      true,
 	"gallery_fetch":      true,
 	"files_fetch":        true,
 	"rec_stop":           true,

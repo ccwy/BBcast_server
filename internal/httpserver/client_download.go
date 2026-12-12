@@ -62,11 +62,31 @@ func (s *Server) downloadClientAPK(ctx context.Context, raw string) (string, int
 	return s.downloadClientAPKProgress(ctx, raw, nil, nil)
 }
 
+// downloadClientAPKProgress 把一个 URL 解析成“全部 .apk 资产”并逐个下载到 <data>/client-apk，
+// 这样一次下载就能同时拿到 full 与 wsonly 两个包（GitHub Release 里有两个 APK 时不再只下一个）。
 func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, progress func(read, total int64), onName func(string)) (string, int64, error) {
-	target, suggested, err := resolveClientDownload(ctx, raw)
+	assets, err := resolveClientDownloadAssets(ctx, raw)
 	if err != nil {
 		return "", 0, err
 	}
+	if len(assets) == 0 {
+		return "", 0, fmt.Errorf("没有可下载的 .apk 资产")
+	}
+	var names []string
+	var totalSize int64
+	for _, a := range assets {
+		name, size, e := s.downloadOneAsset(ctx, a.URL, a.Name, progress, onName)
+		if e != nil {
+			return strings.Join(names, ", "), totalSize, e
+		}
+		names = append(names, name)
+		totalSize += size
+	}
+	return strings.Join(names, ", "), totalSize, nil
+}
+
+// downloadOneAsset 下载单个 APK 直链到 <data>/client-apk。
+func (s *Server) downloadOneAsset(ctx context.Context, target, suggested string, progress func(read, total int64), onName func(string)) (string, int64, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
@@ -175,6 +195,7 @@ type clientDownloadJob struct {
 	Speed   int64 // bytes/s
 	Started time.Time
 	Updated time.Time
+	Cancel  context.CancelFunc
 }
 
 type clientDownloadJobStore struct {
@@ -253,6 +274,29 @@ func (s *clientDownloadJobStore) fail(id string, err error) {
 	}
 }
 
+func (s *clientDownloadJobStore) setCancel(id string, cancel context.CancelFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil {
+		j.Cancel = cancel
+	}
+}
+
+// cancel 取消一个正在进行的下载任务；成功返回 true。
+func (s *clientDownloadJobStore) cancel(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.jobs[id]
+	if j == nil || j.Status != "downloading" {
+		return false
+	}
+	if j.Cancel != nil {
+		j.Cancel()
+	}
+	j.Status, j.Error, j.Speed, j.Updated = "canceled", "已取消", 0, time.Now()
+	return true
+}
+
 func (s *clientDownloadJobStore) get(id string) (clientDownloadJob, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -266,8 +310,9 @@ func (s *clientDownloadJobStore) get(id string) (clientDownloadJob, bool) {
 // startClientDownloadJob 启动后台下载并立刻返回任务 ID；页面轮询 status 获取进度和速度。
 func (s *Server) startClientDownloadJob(raw string) string {
 	job := clientDownloadJobs.create()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	clientDownloadJobs.setCancel(job.ID, cancel)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 		defer cancel()
 		name, size, err := s.downloadClientAPKProgress(ctx, raw, func(read, total int64) {
 			clientDownloadJobs.progress(job.ID, read, total)
@@ -332,6 +377,154 @@ func (s *Server) handleClientDownloadStatus(w http.ResponseWriter, r *http.Reque
 		"ok": true, "id": j.ID, "status": j.Status, "name": j.Name, "error": j.Error,
 		"read": j.Read, "total": j.Total, "size": j.Size, "speed": j.Speed,
 	})
+}
+
+// handleClientDownloadCancel 取消正在进行的下载任务。
+func (s *Server) handleClientDownloadCancel(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "missing id")
+		return
+	}
+	ok := clientDownloadJobs.cancel(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+}
+
+// clientAssetRef 是一个可下载的 APK 资产（文件名 + 直链）。
+type clientAssetRef struct {
+	Name string
+	URL  string
+}
+
+// resolveClientDownloadAssets 把 URL 解析成“全部 .apk 资产”：GitHub Release 页面/镜像 → 该 release 里所有 .apk；
+// 普通直链 → 单个资产。用于一次性把 full + wsonly 两个包都下下来。
+func resolveClientDownloadAssets(ctx context.Context, raw string) ([]clientAssetRef, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, fmt.Errorf("只支持 http/https 下载地址")
+	}
+	mirror := ""
+	if !strings.EqualFold(u.Hostname(), "github.com") && !strings.EqualFold(u.Hostname(), "www.github.com") {
+		if inner := embeddedGitHubURL(raw); inner != "" {
+			if iu, e := url.Parse(inner); e == nil && githubReleasePath.MatchString(iu.Path) {
+				if i := strings.Index(raw, inner); i > 0 {
+					mirror = raw[:i]
+				}
+				raw, u = inner, iu
+			}
+		}
+	}
+	viaMirror := func(s string) string {
+		if mirror != "" && strings.HasPrefix(s, "https://github.com/") {
+			return mirror + s
+		}
+		return s
+	}
+	if !strings.EqualFold(u.Hostname(), "github.com") && !strings.EqualFold(u.Hostname(), "www.github.com") {
+		return []clientAssetRef{{Name: "", URL: raw}}, nil
+	}
+	m := githubReleasePath.FindStringSubmatch(u.Path)
+	if m == nil {
+		return []clientAssetRef{{Name: "", URL: raw}}, nil
+	}
+	owner, repo := m[1], m[2]
+	tag := ""
+	if len(m) > 3 {
+		tag, _ = url.PathUnescape(m[3])
+	}
+	api := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", owner, repo)
+	if tag != "" {
+		api = fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/tags/%s", owner, repo, url.PathEscape(tag))
+	}
+	apiURL := api
+	if mirror != "" {
+		apiURL = mirror + api
+	}
+	req, e := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if e == nil {
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", "BBcast-server")
+		if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, de := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		if de == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var rel struct {
+					Assets []struct {
+						Name string `json:"name"`
+						URL  string `json:"browser_download_url"`
+					} `json:"assets"`
+				}
+				if json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel) == nil {
+					var out []clientAssetRef
+					for _, a := range rel.Assets {
+						if strings.HasSuffix(strings.ToLower(a.Name), ".apk") && a.URL != "" {
+							out = append(out, clientAssetRef{Name: a.Name, URL: viaMirror(a.URL)})
+						}
+					}
+					if len(out) > 0 {
+						return out, nil
+					}
+				}
+			}
+		}
+	}
+	// 退回解析 HTML 里的 .apk 链接（API 限流时）
+	assets, herr := githubReleaseAssetsFromHTML(ctx, owner, repo, tag)
+	if herr != nil {
+		return nil, fmt.Errorf("解析 GitHub Release APK 失败: %w", herr)
+	}
+	out := make([]clientAssetRef, 0, len(assets))
+	for _, a := range assets {
+		out = append(out, clientAssetRef{Name: a.Name, URL: viaMirror(a.URL)})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("Release 里没有 .apk 资产")
+	}
+	return out, nil
+}
+
+// githubReleaseAssetsFromHTML 从 release 页面解析出所有 .apk 直链。
+func githubReleaseAssetsFromHTML(ctx context.Context, owner, repo, tag string) ([]clientAssetRef, error) {
+	page := fmt.Sprintf("https://github.com/%s/%s/releases/latest", owner, repo)
+	if tag != "" {
+		page = fmt.Sprintf("https://github.com/%s/%s/releases/tag/%s", owner, repo, url.PathEscape(tag))
+	}
+	req, e := http.NewRequestWithContext(ctx, http.MethodGet, page, nil)
+	if e != nil {
+		return nil, e
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 BBcast-server")
+	resp, e := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if e != nil {
+		return nil, e
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if e != nil {
+		return nil, e
+	}
+	re := regexp.MustCompile(`href="([^"]*/releases/download/[^"]+?\.apk)"`)
+	var out []clientAssetRef
+	for _, mm := range re.FindAllStringSubmatch(string(body), -1) {
+		link := html.UnescapeString(mm[1])
+		uu, e := url.Parse(link)
+		if e != nil {
+			continue
+		}
+		abs := resp.Request.URL.ResolveReference(uu).String()
+		out = append(out, clientAssetRef{Name: filepath.Base(uu.Path), URL: abs})
+	}
+	return out, nil
 }
 
 // resolveClientDownload 把 GitHub release 页面/镜像页面解析成真正的 APK 下载地址。

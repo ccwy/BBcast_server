@@ -316,12 +316,12 @@ object CommandRouter {
                     true to JSONObject().put("allowed", allowed == true)
                 }
                 "push_install" -> {
-                    val msg = withContext(Dispatchers.Main) { Pushes.install(args.optString("artifactId")) }
+                    val msg = withContext(Dispatchers.Main) { Pushes.install(args.optString("pushId", args.optString("artifactId"))) }
                     true to JSONObject().put("result", msg.text(Lang.ctx(ctx, Lang.app(ctx))))
                 }
                 "push_open" -> {
                     // ADB 启动可能涉及 socket/握手，不能放在主线程；startActivity 允许从后台线程调用。
-                    val msg = withContext(Dispatchers.IO) { Pushes.open(args.optString("artifactId")) }
+                    val msg = withContext(Dispatchers.IO) { Pushes.open(args.optString("pushId", args.optString("artifactId"))) }
                     true to JSONObject().put("result", msg.text(Lang.ctx(ctx, Lang.app(ctx))))
                 }
                 "pushes_clear" -> {
@@ -391,7 +391,7 @@ object CommandRouter {
                 }
                 "files_write_url" -> {
                     val obj = withContext(Dispatchers.IO) {
-                        DeviceOps.filesWriteUrl(ctx, client, args.optString("dir"), args.optString("name"), args.optString("url"))
+                        DeviceOps.filesWriteUrl(ctx, client, args.optString("dir"), args.optString("name"), args.optString("url"), args.optString("artifactId"), args.optString("sha256"))
                     }
                     true to obj
                 }

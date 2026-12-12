@@ -438,6 +438,50 @@ func (s *Server) pickClientAPK() (path, name string, err error) {
 	return list[0].path, list[0].name, nil
 }
 
+// pickClientAPKByName 按文件名精确挑升级包；name 为空时退回“最新包”。
+func (s *Server) pickClientAPKByName(name string) (path, outName string, err error) {
+	name = filepath.Base(strings.TrimSpace(name))
+	if name == "" || name == "." {
+		return s.pickClientAPK()
+	}
+	p := filepath.Join(s.Cfg.ClientAPKDir, name)
+	info, e := os.Stat(p)
+	if e != nil || info.IsDir() {
+		return "", "", fmt.Errorf("升级包 %s 不存在", name)
+	}
+	return p, name, nil
+}
+
+// listClientAPKs 列出 <data>/client-apk 下所有升级包（最新在前，第一个标记 latest），供网页选择推送哪个。
+func (s *Server) listClientAPKs() []map[string]any {
+	entries, err := os.ReadDir(s.Cfg.ClientAPKDir)
+	if err != nil {
+		return []map[string]any{}
+	}
+	type it struct {
+		name string
+		size int64
+		mod  time.Time
+	}
+	var list []it
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".apk") {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		list = append(list, it{e.Name(), info.Size(), info.ModTime()})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].mod.After(list[j].mod) })
+	out := make([]map[string]any, 0, len(list))
+	for i, x := range list {
+		out = append(out, map[string]any{"name": x.name, "size": x.size, "latest": i == 0})
+	}
+	return out
+}
+
 // handleClientUpdate 把 <data>/client-apk 里的客户端 APK 推给指定设备安装：
 // 复用 APK 推送链路（制品仓 + /dl 拉取 + 设备端安装），能静默就静默，装不了设备会回退系统确认弹窗。
 func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -448,6 +492,7 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 		if _, name, err := s.pickClientAPK(); err == nil {
 			resp["name"] = name
 		}
+		resp["apks"] = s.listClientAPKs()
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
@@ -457,6 +502,7 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 	}
 	var req struct {
 		ID     string `json:"id"`
+		Name   string `json:"name"`
 		Silent *bool  `json:"silent"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -483,7 +529,7 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 
-	path, name, err := s.pickClientAPK()
+	path, name, err := s.pickClientAPKByName(req.Name)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
@@ -892,7 +938,8 @@ func (s *Server) pushAction(w http.ResponseWriter, r *http.Request, rec store.Pu
 		writeErr(w, http.StatusUnprocessableEntity, "no artifact")
 		return
 	}
-	res, code, reason := s.relayTo(r, rec.DeviceID, op, map[string]any{"artifactId": rec.ArtifactID}, 15000)
+	// 设备端 Pushes 记录以 pushId(=rec.ID) 为键；同时带上 artifactId 供下载用。
+	res, code, reason := s.relayTo(r, rec.DeviceID, op, map[string]any{"artifactId": rec.ArtifactID, "pushId": rec.ID}, 15000)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return

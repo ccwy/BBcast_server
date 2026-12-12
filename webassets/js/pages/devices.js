@@ -80,21 +80,56 @@ async function setDiag(input) {
   }
 }
 
-// 推送客户端升级：服务端从 data/client-apk 取最新 APK，走和普通推送一致的下载安装链路
+// 自定义“选择客户端版本并推送”弹窗（替代浏览器 confirm），默认选最新包
+function openUpgradeDialog(deviceName, apks, cur) {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:#17171c;border:1px solid #2a2a33;border-radius:12px;max-width:460px;width:92%;padding:18px 20px;color:#e8e8ee;box-shadow:0 12px 40px rgba(0,0,0,.5)';
+    let opts = '';
+    apks.forEach(a => {
+      const sel = (a.name === cur || (!cur && a.latest)) ? ' selected' : '';
+      const tag = a.latest ? (' [' + t('upgrade_latest') + ']') : '';
+      const sizeTxt = a.size > 0 ? (' — ' + (a.size / 1048576).toFixed(1) + ' MB') : '';
+      opts += '<option value="' + esc(a.name) + '"' + sel + '>' + esc(a.name + sizeTxt + tag) + '</option>';
+    });
+    box.innerHTML =
+      '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + esc(t('upgrade_dialog_title')) + '</div>' +
+      '<div style="font-size:12px;color:#9aa7b2;margin-bottom:4px">' + esc(deviceName) + '</div>' +
+      '<div style="font-size:12px;color:#9aa7b2;margin-bottom:8px">' + esc(t('upgrade_dialog_choose')) + '</div>' +
+      '<select id="upgradeApkSelect" style="width:100%;padding:8px;border-radius:8px;border:1px solid #333;background:#0f0f13;color:#e8e8ee">' + opts + '</select>' +
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">' +
+        '<button id="upgradeCancelBtn" class="btn btn-sm btn-outline-secondary" type="button">' + esc(t('upgrade_cancel')) + '</button>' +
+        '<button id="upgradeOkBtn" class="btn btn-sm btn-primary" type="button">' + esc(t('upgrade_push_btn')) + '</button>' +
+      '</div>';
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+    const close = v => { overlay.remove(); resolve(v); };
+    box.querySelector('#upgradeCancelBtn').onclick = () => close(null);
+    box.querySelector('#upgradeOkBtn').onclick = () => close(box.querySelector('#upgradeApkSelect').value);
+    overlay.addEventListener('click', e => { if (e.target === overlay) close(null); });
+  });
+}
+
+// 推送客户端升级：弹窗里选具体哪个 APK（data/client-apk 里可能有 full/wsonly 两个），默认最新。
 async function pushClientUpdate(id) {
   const d = getDevices().find(x => x.id === id);
   const deviceName = d ? (d.name || d.id.slice(0, 8)) : id;
-  let apkName = '';
+  let apks = [], cur = '';
   try {
     const meta = await api('/api/client-update');
     const mj = await meta.json().catch(() => ({}));
-    if (meta.ok && mj.name) apkName = mj.name;
-  } catch (_) { /* 没有升级包时 POST 会给出具体错误，这里不阻断确认框 */ }
-  if (!confirm(t('upgrade_confirm', deviceName, apkName || t('upgrade_unknown_apk')))) return;
+    apks = Array.isArray(mj.apks) ? mj.apks : [];
+    cur = mj.name || '';
+  } catch (_) { /* 没有升级包时下面会提示 */ }
+  if (!apks.length) { alert(t('upgrade_unknown_apk')); return; }
+  const picked = await openUpgradeDialog(deviceName, apks, cur);
+  if (!picked) return;
   try {
     const r = await api('/api/client-update', {
       method: 'POST',
-      body: JSON.stringify({ id, silent: true }),
+      body: JSON.stringify({ id, name: picked, silent: true }),
       headers: { 'Content-Type': 'application/json' },
     });
     const j = await r.json().catch(() => ({}));
@@ -142,6 +177,7 @@ async function loadClientUpdateMeta() {
 
 const CLIENT_APK_JOB_KEY = 'bbcast.clientApkJob';
 let clientApkPoll = null;
+let clientApkCancelled = false;
 
 function readApkJobId() { try { return localStorage.getItem(CLIENT_APK_JOB_KEY) || ''; } catch (_) { return ''; } }
 function saveApkJobId(id) { try { if (id) localStorage.setItem(CLIENT_APK_JOB_KEY, id); else localStorage.removeItem(CLIENT_APK_JOB_KEY); } catch (_) {} }
@@ -197,13 +233,26 @@ function watchClientApkJob(id, btn) {
   const msg = $('#clientApkMsg');
   const bar = $('#clientApkBar');
   const wrap = $('#clientApkProgressWrap');
+  const hideCancel = () => { const cb = $('#clientApkCancel'); if (cb) cb.classList.add('d-none'); };
+  clientApkCancelled = false;
   if (clientApkPoll) { clearTimeout(clientApkPoll); clientApkPoll = null; }
   if (wrap) wrap.classList.remove('d-none');
   if (bar) { bar.className = 'progress-bar progress-bar-striped progress-bar-animated'; bar.style.width = '0%'; }
   resetClientApkMeta();
   if (msg) msg.textContent = t('upgrade_downloading_hint');
+  const cancelBtn = $('#clientApkCancel'); if (cancelBtn) cancelBtn.classList.remove('d-none');
   return new Promise((resolve, reject) => {
     const tick = async () => {
+      if (clientApkCancelled) {
+        saveApkJobId('');
+        if (wrap) wrap.classList.add('d-none');
+        if (bar) { bar.style.width = '0%'; bar.className = 'progress-bar'; }
+        resetClientApkMeta();
+        if (msg) msg.textContent = t('upgrade_download_canceled');
+        hideCancel();
+        resolve(null);
+        return;
+      }
       try {
         const rr = await api('/api/client-update/download/status?id=' + encodeURIComponent(id));
         const jj = await rr.json().catch(() => ({}));
@@ -213,6 +262,7 @@ function watchClientApkJob(id, btn) {
           if (bar) { bar.style.width = '0%'; bar.className = 'progress-bar'; }
           resetClientApkMeta();
           if (msg) msg.textContent = '';
+          hideCancel();
           resolve(null);
           return;
         }
@@ -228,6 +278,7 @@ function watchClientApkJob(id, btn) {
           renderClientApkMeta(jj, total || read, total || read, 100);
           if (msg) msg.textContent = t('upgrade_download_ok', jj.name, Math.round((jj.size || 0) / 1048576));
           saveApkJobId('');
+          hideCancel();
           resolve(jj);
           return;
         }
@@ -239,6 +290,7 @@ function watchClientApkJob(id, btn) {
         const speed = $('#clientApkSpeed');
         if (speed) speed.textContent = '';
         if (msg) msg.textContent = t('upgrade_download_fail', e.message || 'failed');
+        hideCancel();
         reject(e);
       }
     };
@@ -287,7 +339,15 @@ async function resumeClientDownloadIfAny() {
   finally { if (btn) btn.disabled = false; }
 }
 
+async function cancelClientDownload() {
+  // 置本地标志，让正在轮询的 tick 立即收尾；同时通知服务端停止后台下载
+  clientApkCancelled = true;
+  const id = readApkJobId();
+  if (id) { try { await api('/api/client-update/download/cancel?id=' + encodeURIComponent(id), { method: 'POST' }); } catch (_) {} }
+}
+
 $('#clientApkDownload')?.addEventListener('click', downloadClientAPK);
+$('#clientApkCancel')?.addEventListener('click', cancelClientDownload);
 
 onDevicesChange(renderTable);
 onLangChange(renderTable);

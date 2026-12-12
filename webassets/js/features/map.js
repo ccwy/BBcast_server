@@ -387,7 +387,10 @@ function placeMarker(d) {
   const radius = Math.max(Number(d.accuracy) || 0, 30);
   if (provider === 'osm' && lmap && window.L) {
     if (lmarker) lmarker.setLatLng([p.lat, p.lng]);
-    else lmarker = L.circleMarker([p.lat, p.lng], { radius: 8, color: '#2997ff', fillColor: '#2997ff', fillOpacity: .75 }).addTo(lmap).bindPopup(esc(d.name || '当前位置'));
+    else {
+      const pin = L.divIcon({ className: 'bb-loc-pin', html: '<span class="bb-loc-pin-dot"></span>', iconSize: [28, 28], iconAnchor: [14, 14], popupAnchor: [0, -16] });
+      lmarker = L.marker([p.lat, p.lng], { icon: pin, keyboard: false }).addTo(lmap).bindPopup(esc(d.name || '当前位置'));
+    }
     if (lacc) lacc.setLatLng([p.lat, p.lng]).setRadius(radius);
     else lacc = L.circle([p.lat, p.lng], { radius, color: '#2997ff', weight: 1, fillColor: '#2997ff', fillOpacity: .08 }).addTo(lmap);
     if (follow) lmap.setView([p.lat, p.lng], zoom, { animate: true });

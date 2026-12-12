@@ -307,6 +307,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleClientDownloadStart(w, r, sess)
 	case path == "/api/client-update/download/status":
 		s.handleClientDownloadStatus(w, r, sess)
+	case path == "/api/client-update/download/cancel":
+		s.handleClientDownloadCancel(w, r, sess)
 	case path == "/api/device/diag":
 		s.handleDeviceDiag(w, r, sess)
 	case path == "/api/device/rename":
