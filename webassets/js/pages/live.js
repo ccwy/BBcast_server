@@ -1,7 +1,7 @@
 // 实时画面页：WebSocket 消息路由 + 画面开关/帧率 + 各功能模块装配
 import { $ } from '../core/dom.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
-import { currentDeviceId, onDeviceChange, renderStatus } from '../core/devices.js';
+import { currentDeviceId, onDeviceChange, onDevicesChange, getDevices, renderStatus } from '../core/devices.js';
 import { api } from '../core/auth.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
@@ -192,6 +192,12 @@ function canInput() {
 
 function syncLiveControls() {
   const hasDevice = !!currentDeviceId();
+  const li = $('#liveInfo');
+  if (li && !state.livePlaying) {
+    const d = getDevices().find(x => x.id === currentDeviceId());
+    if (!hasDevice) li.textContent = t('need_device');
+    else if (d && !d.online) li.textContent = t('err_device_offline');
+  }
   const screen = permOk('screen');
   const mic = permOk('microphone');
   const live = $('#liveToggle');
@@ -745,6 +751,7 @@ setupKeys(ctx);
 setupAudio(ctx);
 initVolumeUI();
 
+onDevicesChange(() => syncLiveControls());
 onDeviceChange(() => {
   resetDiag();
   state.sdk = 0; state.accessibilityOn = false; state.capture = 'none';
