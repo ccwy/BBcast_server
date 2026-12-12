@@ -248,6 +248,30 @@ class ScreenCaptureService : Service() {
         Diag.log("已停止采集（保留授权，等待下次开启）")
     }
 
+    /** 横竖屏切换（含 App 强制横屏）：采集尺寸跟随重建，播放画面随之变横/竖。 */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        synchronized(this) {
+            if (!pipelineReady || stopped) return
+            val dm = resources.displayMetrics
+            val maxSide = if (swEncFound) 1280 else 1920
+            var w = dm.widthPixels; var h = dm.heightPixels
+            if (maxOf(w, h) > maxSide) {
+                val r = maxSide.toFloat() / maxOf(w, h)
+                w = ((w * r).toInt() / 2) * 2; h = ((h * r).toInt() / 2) * 2
+            }
+            if (w == curW && h == curH) return
+            Diag.log("屏幕方向/尺寸变化 ${curW}x$curH -> ${w}x$h，重建采集管线")
+            curW = w; curH = h; curDpi = dm.densityDpi
+            val wasCapturing = capturing
+            try { virtualDisplay?.resize(curW, curH, curDpi) } catch (_: Exception) {}
+            stopEncoderLocked()
+            startEncoderLocked(ScreenStreamer.fps.coerceIn(5, 60), suspendAfter = !wasCapturing)
+            try { virtualDisplay?.setSurface(inputSurface) } catch (_: Exception) {}
+            if (wasCapturing) requestKeyFrame()
+        }
+    }
+
     private fun buildPipeline(proj: MediaProjection) {
         // 软编检测：模拟器/部分低端盒只有 c2.android/OMX.google 等软件 AVC 编码器，
         // 1080p 全速编码会把 CPU 打满（软编 60fps 约需 2 个以上大核），自动降档为 720p/低码率。
