@@ -1,0 +1,243 @@
+package com.bbcast.tv
+
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.media.MediaRecorder
+import android.os.SystemClock
+import java.io.File
+import java.nio.ByteBuffer
+import kotlin.concurrent.thread
+
+/**
+ * 从预览 NV21 帧直接编码录像（MediaCodec AVC + 可选 AAC 音频 + MediaMuxer）。
+ * 不走 MediaRecorder Surface 双流：部分 HAL/模拟器双流时给录像面喂空帧（绿幕），
+ * 预览帧编码保证录到的就是预览看到的真实画面，且录像期间预览不中断。
+ */
+class FrameRecorder(
+    private val file: File,
+    private val width: Int,
+    private val height: Int,
+    private val withAudio: Boolean,
+) {
+    @Volatile private var running = false
+    private var videoCodec: MediaCodec? = null
+    private var audioCodec: MediaCodec? = null
+    private var muxer: MediaMuxer? = null
+    private var videoTrack = -1
+    private var audioTrack = -1
+    private var muxerStarted = false
+    private val muxerLock = Any()
+    private var startPtsUs = 0L
+    @Volatile var framesWritten = 0L
+        private set
+
+    fun start() {
+        val vFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar)
+            setInteger(MediaFormat.KEY_BIT_RATE, 2_500_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, 15)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+        }
+        videoCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+            configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            start()
+        }
+        if (withAudio) {
+            val aFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 1).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+            }
+            audioCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+                configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                start()
+            }
+        }
+        muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        running = true
+        startPtsUs = SystemClock.elapsedRealtime() * 1000
+        thread(name = "bbcast-rec-video") { drainVideo() }
+        if (withAudio) thread(name = "bbcast-rec-audio") { recordAudio() }
+    }
+
+    /** 喂一帧 NV21（预览帧），转 NV12 后送编码器 */
+    fun offerFrame(nv21: ByteArray) {
+        val codec = videoCodec ?: return
+        if (!running) return
+        val idx = try { codec.dequeueInputBuffer(0) } catch (_: Exception) { -1 }
+        if (idx < 0) return
+        val buf = codec.getInputBuffer(idx) ?: return
+        buf.clear()
+        val ySize = width * height
+        if (nv21.size < ySize * 3 / 2) { codec.queueInputBuffer(idx, 0, 0, 0, 0); return }
+        buf.put(nv21, 0, ySize)
+        // NV21 的 VU 交织 -> NV12 的 UV 交织
+        var i = ySize
+        while (i + 1 < nv21.size) {
+            buf.put(nv21[i + 1]); buf.put(nv21[i]); i += 2
+        }
+        val pts = SystemClock.elapsedRealtime() * 1000 - startPtsUs
+        try { codec.queueInputBuffer(idx, 0, ySize * 3 / 2, pts, 0) } catch (_: Exception) {}
+    }
+
+    private fun recordAudio() {
+        val minBuf = AudioRecord.getMinBufferSize(44100, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val rec = try {
+            AudioRecord(MediaRecorder.AudioSource.MIC, 44100, AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, 8192))
+        } catch (_: Exception) { null }
+        if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
+            try { rec?.release() } catch (_: Exception) {}
+            drainAudio()
+            return
+        }
+        val pcm = ByteArray(4096)
+        try {
+            rec.startRecording()
+            while (running) {
+                val n = rec.read(pcm, 0, pcm.size)
+                if (n > 0) {
+                    val codec = audioCodec ?: break
+                    val idx = try { codec.dequeueInputBuffer(10_000) } catch (_: Exception) { -1 }
+                    if (idx >= 0) {
+                        val buf = codec.getInputBuffer(idx)
+                        if (buf != null) {
+                            buf.clear(); buf.put(pcm, 0, n)
+                            val pts = SystemClock.elapsedRealtime() * 1000 - startPtsUs
+                            try { codec.queueInputBuffer(idx, 0, n, pts, 0) } catch (_: Exception) {}
+                        }
+                    }
+                }
+                drainAudioOnce()
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { rec.stop() } catch (_: Exception) {}
+            try { rec.release() } catch (_: Exception) {}
+            // 通知音频编码器结束并排空
+            try {
+                val codec = audioCodec
+                if (codec != null) {
+                    val idx = codec.dequeueInputBuffer(100_000)
+                    if (idx >= 0) codec.queueInputBuffer(idx, 0, 0,
+                        SystemClock.elapsedRealtime() * 1000 - startPtsUs,
+                        MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                }
+            } catch (_: Exception) {}
+            drainAudio()
+        }
+    }
+
+    private fun drainAudio() {
+        while (true) { if (!drainAudioOnce()) break }
+    }
+
+    private fun drainAudioOnce(): Boolean {
+        val codec = audioCodec ?: return false
+        val info = MediaCodec.BufferInfo()
+        val idx = try { codec.dequeueOutputBuffer(info, 10_000) } catch (_: Exception) { return false }
+        when {
+            idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                synchronized(muxerLock) {
+                    audioTrack = muxer?.addTrack(codec.outputFormat) ?: -1
+                    maybeStartMuxer()
+                }
+                return true
+            }
+            idx >= 0 -> {
+                val buf = codec.getOutputBuffer(idx)
+                if (buf != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    writeSample(audioTrack, buf, info)
+                }
+                try { codec.releaseOutputBuffer(idx, false) } catch (_: Exception) {}
+                return (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0
+            }
+            else -> return running
+        }
+    }
+
+    private fun drainVideo() {
+        val codec = videoCodec ?: return
+        val info = MediaCodec.BufferInfo()
+        while (true) {
+            val idx = try { codec.dequeueOutputBuffer(info, 10_000) } catch (_: Exception) { break }
+            when {
+                idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    synchronized(muxerLock) {
+                        videoTrack = muxer?.addTrack(codec.outputFormat) ?: -1
+                        maybeStartMuxer()
+                    }
+                }
+                idx >= 0 -> {
+                    val buf = codec.getOutputBuffer(idx)
+                    if (buf != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                        if (writeSample(videoTrack, buf, info)) framesWritten++
+                    }
+                    try { codec.releaseOutputBuffer(idx, false) } catch (_: Exception) {}
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                }
+                else -> if (!running && framesWritten > 0) {
+                    // 停止后等 EOS；超时兜底退出
+                    if (SystemClock.elapsedRealtime() * 1000 - startPtsUs > 0 && eosSentAt > 0 &&
+                        SystemClock.elapsedRealtime() - eosSentAt > 3000) break
+                }
+            }
+        }
+    }
+
+    @Volatile private var eosSentAt = 0L
+
+    private fun maybeStartMuxer() {
+        if (muxerStarted) return
+        if (videoTrack < 0) return
+        if (withAudio && audioTrack < 0) return
+        muxer?.start()
+        muxerStarted = true
+    }
+
+    private fun writeSample(track: Int, buf: ByteBuffer, info: MediaCodec.BufferInfo): Boolean {
+        if (track < 0) return false
+        synchronized(muxerLock) {
+            if (!muxerStarted) return false
+            buf.position(info.offset)
+            buf.limit(info.offset + info.size)
+            return try {
+                muxer?.writeSampleData(track, buf, info)
+                true
+            } catch (_: Exception) { false }
+        }
+    }
+
+    /** 停止并收尾，返回是否生成有效文件 */
+    fun stop(): Boolean {
+        running = false
+        // 视频 EOS
+        try {
+            val codec = videoCodec
+            if (codec != null) {
+                val idx = codec.dequeueInputBuffer(100_000)
+                if (idx >= 0) codec.queueInputBuffer(idx, 0, 0,
+                    SystemClock.elapsedRealtime() * 1000 - startPtsUs,
+                    MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            }
+        } catch (_: Exception) {}
+        eosSentAt = SystemClock.elapsedRealtime()
+        SystemClock.sleep(600)
+        var ok = framesWritten > 0
+        synchronized(muxerLock) {
+            try { if (muxerStarted) muxer?.stop() } catch (_: Exception) { ok = false }
+            try { muxer?.release() } catch (_: Exception) {}
+            muxer = null; muxerStarted = false
+        }
+        try { videoCodec?.stop() } catch (_: Exception) {}
+        try { videoCodec?.release() } catch (_: Exception) {}
+        try { audioCodec?.stop() } catch (_: Exception) {}
+        try { audioCodec?.release() } catch (_: Exception) {}
+        videoCodec = null; audioCodec = null
+        return ok && file.isFile && file.length() > 0
+    }
+}

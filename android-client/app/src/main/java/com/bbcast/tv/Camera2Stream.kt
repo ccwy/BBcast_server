@@ -55,7 +55,8 @@ object Camera2Stream {
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
 
-    @Volatile private var recorder: MediaRecorder? = null
+    @Volatile private var recorder: FrameRecorder? = null
+    @Volatile private var lastRecordFrameAt = 0L
     @Volatile private var recordFile: File? = null
 
     @Volatile private var latestFrame: ByteArray? = null
@@ -140,6 +141,12 @@ object Camera2Stream {
                 lastFrameAt = nowElapsed
             }
             val now = System.currentTimeMillis()
+            // 录像：预览帧直接喂编码器（15fps），录到的就是预览真实画面
+            val rec = recorder
+            if (rec != null && now - lastRecordFrameAt >= 66) {
+                lastRecordFrameAt = now
+                try { rec.offerFrame(yuv420ToNv21(image)) } catch (_: Exception) {}
+            }
             val interval = 1000L / targetFps.coerceIn(1, 10)
             if (now - lastSent >= interval && busy.compareAndSet(false, true)) {
                 lastSent = now
@@ -199,145 +206,28 @@ object Camera2Stream {
         if (!streaming || device == null || reader == null) throw IllegalStateException("请先开启预览，再开始录像")
         appCtx = ctx.applicationContext
         val hasMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        // 记住把相机打死过的录像尺寸（持久化）：下次直接跳过，
-        // 不再每次先崩一次 HAL、重开预览等 4 秒才开始录。
-        val prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
-        val badKey = "camBadRecSizes_${cameraId ?: "?"}"
-        val badSizes = prefs.getStringSet(badKey, emptySet()) ?: emptySet()
-        val sizes = listOf(
-            Size(1280, 720), Size(previewW, previewH), Size(640, 480), Size(320, 240),
-        ).distinctBy { it.width to it.height }
-            .filter { "${it.width}x${it.height}" !in badSizes }
-            .ifEmpty { listOf(Size(previewW, previewH)) }
-        if (badSizes.isNotEmpty()) Diag.log("[相机2] 跳过已知不支持的录像尺寸：${badSizes.joinToString()}")
-        var lastError: Exception? = null
-        for (recSize in sizes) {
-            for (useAudio in if (hasMic) listOf(true, false) else listOf(false)) {
-                var deviceDied = false
-                var rec: MediaRecorder? = null
-                try {
-                    val dev = device ?: throw IllegalStateException("相机已断开")
-                    val rd = reader ?: throw IllegalStateException("预览已关闭")
-                    val file = File(ctx.cacheDir, "bbcast-" + System.currentTimeMillis() + ".mp4")
-                    rec = newRecorder(ctx)
-                    if (useAudio) rec.setAudioSource(MediaRecorder.AudioSource.MIC)
-                    rec.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-                    rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                    if (useAudio) {
-                        rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                        rec.setAudioEncodingBitRate(96_000)
-                        rec.setAudioSamplingRate(44_100)
-                    }
-                    rec.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-                    rec.setVideoSize(recSize.width, recSize.height)
-                    rec.setVideoFrameRate(30)
-                    rec.setVideoEncodingBitRate(if (recSize.width >= 1280) 6_000_000 else 2_500_000)
-                    rec.setOrientationHint(sensorOrientation)
-                    rec.setOutputFile(file.absolutePath)
-                    rec.prepare()
-                    try { session?.stopRepeating() } catch (_: Exception) {}
-                    try { session?.close() } catch (_: Exception) {}
-                    session = createSession(dev, listOf(rd.surface, rec.surface))
-                    startRepeating(listOf(rd.surface, rec.surface), record = true)
-                    rec.start()
-                    // 存活检测：双流组合不被 HAL 支持时相机立即报错断开，帧也会停
-                    val frameMark = lastFrameAt
-                    SystemClock.sleep(900)
-                    if (device == null || !streaming || lastFrameAt == frameMark) {
-                        throw IllegalStateException("录像启动后相机无响应（${recSize.width}x${recSize.height} 双流组合可能不被支持）")
-                    }
-                    recorder = rec
-                    recordFile = file
-                    Diag.log("[相机2] 开始录像 ${recSize.width}x${recSize.height} audio=$useAudio -> ${file.name}")
-                    return true
-                } catch (e: Exception) {
-                    lastError = e
-                    Diag.log("[相机2] 录像尝试 ${recSize.width}x${recSize.height} audio=$useAudio 失败：${describe(e)}")
-                    try { rec?.stop() } catch (_: Exception) {}
-                    try { rec?.reset() } catch (_: Exception) {}
-                    try { rec?.release() } catch (_: Exception) {}
-                    // 相机可能已被 HAL 杀掉：重开预览，保证下一档尝试和用户预览可用
-                    if (device == null || !streaming) {
-                        deviceDied = true
-                        // 记住该尺寸，下次录像直接跳过
-                        val prefs2 = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
-                        val key2 = "camBadRecSizes_${cameraId ?: "?"}"
-                        val set2 = (prefs2.getStringSet(key2, emptySet()) ?: emptySet()) + "${recSize.width}x${recSize.height}"
-                        prefs2.edit().putStringSet(key2, set2).apply()
-                        val c2 = client
-                        val ctx2 = appCtx
-                        if (c2 != null && ctx2 != null) {
-                            // HAL 崩溃后相机列表可能短暂为空（报“没有后置摄像头”），
-                            // 等待恢复并多次重试，而不是一次失败就放弃整个录像。
-                            var reopened = false
-                            var lastReopenError: Exception? = null
-                            for (attempt in 1..6) {
-                                try {
-                                    cleanup()
-                                    streaming = false
-                                    SystemClock.sleep(400L + attempt * 300L)
-                                    startPreview(ctx2, c2, targetFps, facing)
-                                    reopened = true
-                                    break
-                                } catch (e2: Exception) {
-                                    lastReopenError = e2
-                                    Diag.log("[相机2] 录像失败后重开预览第 $attempt 次失败：${describe(e2)}")
-                                }
-                            }
-                            if (reopened) {
-                                Diag.log("[相机2] 录像失败后已重开预览")
-                            } else {
-                                throw IllegalStateException("开始录像失败且预览恢复失败：${describe(lastReopenError ?: Exception())}")
-                            }
-                        }
-                    } else {
-                        // 相机还活着：切回纯预览会话
-                        try {
-                            val dev = device!!; val rd = reader!!
-                            session = createSession(dev, listOf(rd.surface))
-                            startRepeating(listOf(rd.surface))
-                        } catch (_: Exception) {
-                        }
-                    }
-                    // 该尺寸已把相机打死：同尺寸换 audio 再试只会再崩一次 HAL，直接降下一档
-                    if (deviceDied) break
-                }
-            }
-        }
-        throw IllegalStateException("开始录像失败：${describe(lastError ?: Exception())}")
+        val file = File(ctx.cacheDir, "bbcast-" + System.currentTimeMillis() + ".mp4")
+        // 预览帧编码录像：不走 MediaRecorder 双流（模拟器/HAL 会给录像面喂绿幕空帧）
+        val rec = FrameRecorder(file, previewW, previewH, hasMic)
+        rec.start()
+        recorder = rec
+        recordFile = file
+        Diag.log("[相机2] 开始录像 ${previewW}x${previewH} audio=$hasMic（预览帧编码） -> ${file.name}")
+        return true
     }
 
-    /** 停止录像并上传；预览会话切回纯预览，画面不中断、不重开相机。 */
+    /** 停止录像并上传；预览全程不中断。 */
     @Synchronized
     fun stopRecording(ctx: Context, c: AgentClient, lease: MediaUploader.UploadLease?): org.json.JSONObject {
         val rec = recorder ?: throw IllegalStateException("当前没有进行中的录像")
         val file = recordFile
         recorder = null
         recordFile = null
-        var stopOk = true
-        try { rec.stop() } catch (_: Exception) { stopOk = false } finally {
-            try { rec.reset() } catch (_: Exception) {}
-            try { rec.release() } catch (_: Exception) {}
-        }
-        // 切回纯预览会话
-        val dev = device; val rd = reader
-        if (dev != null && rd != null && streaming) {
-            try {
-                try { session?.stopRepeating() } catch (_: Exception) {}
-                try { session?.close() } catch (_: Exception) {}
-                session = createSession(dev, listOf(rd.surface))
-                startRepeating(listOf(rd.surface))
-                Diag.log("[相机2] 录像后已恢复纯预览会话")
-            } catch (e: Exception) {
-                Diag.log("[相机2] 录像后恢复预览失败：${describe(e)}")
-            }
-        }
-        if (file == null || !file.isFile || file.length() <= 0) {
-            throw IllegalStateException("录像失败：没有生成视频文件")
-        }
-        if (!stopOk) {
-            file.delete()
-            throw IllegalStateException("录像时间过短或录制异常")
+        val stopOk = rec.stop()
+        Diag.log("[相机2] 录像停止，写入 ${rec.framesWritten} 帧")
+        if (file == null || !file.isFile || file.length() <= 0 || !stopOk) {
+            file?.delete()
+            throw IllegalStateException("录像失败：没有生成有效视频（帧数=${rec.framesWritten}）")
         }
         try {
             val meta = MediaUploader.uploadFile(c, file, file.name, "video", "camera", "mp4", lease)
