@@ -687,16 +687,21 @@ func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 	var req struct {
-		On  bool `json:"on"`
-		Fps int  `json:"fps"`
+		On     bool   `json:"on"`
+		Fps    int    `json:"fps"`
+		Facing string `json:"facing"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
 	op := "camera_preview_stop"
 	if req.On {
 		op = "camera_preview_start"
 	}
+	facing := "back"
+	if req.Facing == "front" {
+		facing = "front"
+	}
 	// 首次可能需要等待用户在设备上授权相机，超时给足 60 秒
-	s.relayData(w, r, sess, op, map[string]any{"fps": req.Fps}, 60000)
+	s.relayData(w, r, sess, op, map[string]any{"fps": req.Fps, "facing": facing}, 60000)
 }
 
 func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

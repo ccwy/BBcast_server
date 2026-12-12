@@ -340,8 +340,9 @@ object CommandRouter {
                     true to meta
                 }
                 "camera_preview_start" -> {
-                    CameraStream.startPreview(ctx, client, args.optInt("fps", 4))
-                    true to JSONObject().put("fps", args.optInt("fps", 4))
+                    val facing = if (args.optString("facing") == "front") "front" else "back"
+                    CameraStream.startPreview(ctx, client, args.optInt("fps", 4), facing)
+                    true to JSONObject().put("fps", args.optInt("fps", 4)).put("facing", facing)
                 }
                 "camera_preview_stop" -> {
                     CameraStream.stopPreview()
@@ -352,7 +353,7 @@ object CommandRouter {
                     true to JSONObject()
                 }
                 "camera_record_stop" -> {
-                    val meta = withContext(Dispatchers.IO) { CameraStream.stopRecording(client, uploadLease) }
+                    val meta = withContext(Dispatchers.IO) { CameraStream.stopRecording(ctx, client, uploadLease) }
                     true to meta
                 }
                 "sms_list" -> {

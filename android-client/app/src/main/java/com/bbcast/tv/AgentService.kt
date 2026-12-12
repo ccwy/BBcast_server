@@ -41,7 +41,9 @@ class AgentService : Service() {
     @Volatile private var downSince = 0L
     /** 连续连接失败次数：服务端重建/数据重置后旧 deviceId 会一直握手失败，需要重新入网 */
     @Volatile private var closeCount = 0
-    @Volatile private var reenrolling = false
+    /** 入网重试任务与首次失败时间：按失败时长分档间隔，一直重试到入网成功 */
+    private var enrollJob: Job? = null
+    @Volatile private var enrollSince = 0L
     /** 连接代号：每次 connect() 自增；旧连接的迟到回调按代号丢弃，避免重复重连 */
     @Volatile private var connEpoch = 0
 
@@ -79,8 +81,11 @@ class AgentService : Service() {
             KeepAlive.scheduleWatchdog(this)
         }
         scope.launch {
-            if (!ServerConfig.isConfigured(this@AgentService)) autoEnroll()
-            withContext(Dispatchers.Main) { connect() }
+            if (ServerConfig.isConfigured(this@AgentService)) {
+                withContext(Dispatchers.Main) { connect() }
+            } else {
+                startEnrollRetry()
+            }
         }
         StatePublisher.start(this, { client }, scope)
         // 安装真实结果（成功/失败）回写服务端，避免网页安装记录一直停在“排队中”
@@ -92,14 +97,45 @@ class AgentService : Service() {
         KeepAlive.scheduleWatchdog(this)
     }
 
-    /** 直接入网：用内置域名 + 固定公钥(TLS) 向服务端登记本机 Ed25519 公钥，无需入网码 */
-    private suspend fun autoEnroll() {
+    /** 入网失败重试间隔：前 10 分钟每 5 秒，10–30 分钟每 10 秒，30–60 分钟每 20 秒，60 分钟后每 30 秒。 */
+    private fun enrollRetryDelayMs(elapsedMs: Long): Long = when {
+        elapsedMs < 10 * 60_000L -> 5_000L
+        elapsedMs < 30 * 60_000L -> 10_000L
+        elapsedMs < 60 * 60_000L -> 20_000L
+        else -> 30_000L
+    }
+
+    /**
+     * 入网重试循环：入网失败后按分档间隔持续重试，直到成功后连接服务端。
+     * 此前失败只调一次 connect() 就返回、没有任何重试调度，网络变化最多再触发一次，
+     * 表现为“重试两次就停了”。
+     */
+    private fun startEnrollRetry() {
+        if (enrollJob?.isActive == true) return
+        if (enrollSince == 0L) enrollSince = System.currentTimeMillis()
+        enrollJob = scope.launch {
+            while (isActive && !ServerConfig.isConfigured(this@AgentService)) {
+                if (autoEnroll()) break
+                val elapsed = System.currentTimeMillis() - enrollSince
+                val wait = enrollRetryDelayMs(elapsed)
+                Diag.log("入网失败，${wait / 1000} 秒后重试（已失败 ${elapsed / 1000}s）")
+                delay(wait)
+            }
+            if (ServerConfig.isConfigured(this@AgentService)) {
+                enrollSince = 0L
+                withContext(Dispatchers.Main) { connect() }
+            }
+        }
+    }
+
+    /** 直接入网：用内置域名 + 固定公钥(TLS) 向服务端登记本机 Ed25519 公钥，无需入网码。返回是否入网成功。 */
+    private suspend fun autoEnroll(): Boolean {
         val base = ServerConfig.baseUrl(this)
         if (base.isEmpty()) {
             startError = "未内置服务端域名（SERVER_DOMAIN）"
             // 入网失败：把诊断入口显示出来，用户可以直接在电视上导出日志排查
             Diag.setVisible(this, true)
-            return
+            return false
         }
         try {
             val payload = JSONObject()
@@ -120,7 +156,7 @@ class AgentService : Service() {
                 startError = "入网失败：${HttpErr.message(code, txt)}"
                 Diag.result("Agent", startError!!)
                 Diag.setVisible(this, true)
-                return
+                return false
             }
             val did = try { JSONObject(txt).optString("deviceId", "") } catch (e: Exception) { "" }
             if (did.isEmpty()) {
@@ -134,11 +170,14 @@ class AgentService : Service() {
                 Diag.result("Agent", "自动入网成功 deviceId=$did")
                 // 顺利入网：默认把诊断入口收起来（服务端显式开启时，握手后的 cfg 会再打开）
                 Diag.setVisible(this, false)
+                return true
             }
+            return false
         } catch (e: Exception) {
             startError = "入网失败：${HttpErr.exception(e)}"
             Diag.result("Agent", startError!!)
             Diag.setVisible(this, true)
+            return false
         }
     }
 
@@ -147,6 +186,7 @@ class AgentService : Service() {
             if (startError == null) startError = "尚未入网（自动入网未完成）：请检查服务端域名与网络"
             connected = false
             Diag.result("Agent", startError!!)
+            startEnrollRetry()
             return
         }
         val epoch = ++connEpoch
@@ -237,16 +277,14 @@ class AgentService : Service() {
                     closeCount++
                     // 服务端重部署/实例重建会清空设备库，旧 deviceId 将永远握手失败。
                     // 连续失败 3 次后自动用内置域名 + 公钥重新入网（同一公钥会复用/重建设备记录）。
-                    if (closeCount >= 3 && ServerConfig.isConfigured(this@AgentService) && !reenrolling) {
+                    if (closeCount >= 3 && ServerConfig.isConfigured(this@AgentService)) {
                         closeCount = 0
-                        reenrolling = true
-                        scope.launch {
-                            Diag.result("Agent", "连续连接失败，尝试重新入网…")
-                            autoEnroll()
-                            runCatching { client?.close() }
-                            connect()
-                            reenrolling = false
-                        }
+                        Diag.result("Agent", "连续连接失败，尝试重新入网…")
+                        runCatching { client?.close() }
+                        // 清掉旧 deviceId 后走入网重试循环，失败按分档间隔一直重试到成功
+                        ServerConfig.clearDevice(this@AgentService)
+                        enrollSince = 0L
+                        startEnrollRetry()
                         return
                     }
                     scheduleReconnect()
@@ -324,7 +362,7 @@ class AgentService : Service() {
                 if (client?.isConnected() != true) {
                     Diag.log("网络已恢复，尝试重连服务端")
                     reconnect?.cancel()
-                    connect()
+                    if (ServerConfig.isConfigured(this@AgentService)) connect() else startEnrollRetry()
                 }
             }
         }
@@ -376,6 +414,7 @@ class AgentService : Service() {
         StatePublisher.stop()
         heartbeat?.cancel()
         reconnect?.cancel()
+        enrollJob?.cancel()
         client?.close()
         client = null
         scope.cancel()

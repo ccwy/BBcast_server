@@ -45,6 +45,8 @@ object CameraStream {
     @Volatile private var framesSent = 0L
     @Volatile private var frameErrors = 0L
     @Volatile private var cameraId = -1
+    /** 当前选择的摄像头朝向："back" 后置 / "front" 前置 */
+    @Volatile private var facing = "back"
 
     @Volatile private var lastFrameAt = 0L
     @Volatile private var lastPermAskAt = 0L
@@ -58,9 +60,16 @@ object CameraStream {
     fun isStreaming(): Boolean = streaming
 
     @Synchronized
-    fun startPreview(ctx: Context, c: AgentClient, fps: Int): Boolean {
+    fun startPreview(ctx: Context, c: AgentClient, fps: Int, facing: String = "back"): Boolean {
         if (recorder != null) throw IllegalStateException("正在录像，请先停止录像")
         ensureCameraAllowed(ctx)
+        val wantedFacing = if (facing == "front") "front" else "back"
+        if (wantedFacing != this.facing) {
+            // 切换前后置：先释放当前相机，再按新朝向打开
+            if (streaming || camera != null) stopPreview()
+            this.facing = wantedFacing
+            Diag.log("[相机] 切换摄像头：${if (wantedFacing == "front") "前置" else "后置"}")
+        }
         val wantedFps = fps.coerceIn(1, 10)
         // 已开启且最近 3 秒内确实收到过画面才算成功；否则视为僵尸预览，重启
         if (streaming) {
@@ -76,7 +85,7 @@ object CameraStream {
         for (attempt in 1..2) {
             val cam = try {
                 // 复用已经打开的相机（模拟器每次重新 Camera.open 都可能卡住/拿不到帧）
-                camera ?: openCamera().also { camera = it }
+                camera ?: openCamera(facing).also { camera = it }
             } catch (e: Exception) {
                 lastError = describe(e)
                 Diag.log("[相机] 第 $attempt 次打开相机失败：$lastError")
@@ -255,10 +264,14 @@ object CameraStream {
         previewTexture = null
     }
 
-    /** 开始录像：复用已打开的相机，按分辨率/有无音频逐级回退（模拟器往往只支持低分辨率）。 */
+    /**
+     * 开始录像：必须先开启预览（录像期间保持预览帧回传，网页能看到画面）。
+     * 复用预览已打开的相机，按分辨率/有无音频逐级回退（模拟器往往只支持低分辨率）。
+     */
     @Synchronized
     fun startRecording(ctx: Context): Boolean {
         if (recorder != null) return true
+        if (!streaming || camera == null) throw IllegalStateException("请先开启预览，再开始录像")
         ensureCameraAllowed(ctx)
         val profileList = try { profiles() } catch (e: Exception) {
             throw IllegalStateException("开始录像失败：${describe(e)}")
@@ -270,7 +283,7 @@ object CameraStream {
             val audioOptions = if (hasMic) listOf(true, false) else listOf(false)
             for (useAudio in audioOptions) {
                 val cam = try {
-                    camera ?: openCamera().also { camera = it }
+                    camera ?: openCamera(facing).also { camera = it }
                 } catch (e: Exception) {
                     lastError = e
                     continue
@@ -278,8 +291,8 @@ object CameraStream {
                 var rec: MediaRecorder? = null
                 var stage = "配置录像器"
                 try {
-                    streaming = false
-                    try { cam.setPreviewCallbackWithBuffer(null) } catch (_: Exception) {}
+                    // 不清预览回调、不停预览：录像期间继续回传预览帧，网页保持可见画面。
+                    // 只把预览尺寸对齐录像尺寸，避免 MediaRecorder prepare 因尺寸不一致失败。
                     try { cam.stopPreview() } catch (_: Exception) {}
                     try {
                         val p = cam.parameters
@@ -304,6 +317,7 @@ object CameraStream {
                     try { cam.lock() } catch (_: Exception) {}
                     try { cam.release() } catch (_: Exception) {}
                     if (camera === cam) camera = null
+                    streaming = false
                     SystemClock.sleep(350)
                 }
             }
@@ -317,6 +331,11 @@ object CameraStream {
     ) {
         cam.unlock()
         rec.setCamera(cam)
+        // 给录像器一个预览目标（复用预览纹理），部分机型没有预览目标 prepare 会失败
+        try {
+            previewTexture?.let { rec.setPreviewDisplay(android.view.Surface(it)) }
+        } catch (_: Exception) {
+        }
         if (useAudio) rec.setAudioSource(MediaRecorder.AudioSource.MIC)
         rec.setVideoSource(MediaRecorder.VideoSource.CAMERA)
         rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
@@ -336,7 +355,7 @@ object CameraStream {
 
     /** 停止录像并上传服务端，返回媒体元数据 JSON。 */
     @Synchronized
-    fun stopRecording(c: AgentClient, lease: MediaUploader.UploadLease?): org.json.JSONObject {
+    fun stopRecording(ctx: Context, c: AgentClient, lease: MediaUploader.UploadLease?): org.json.JSONObject {
         val rec = recorder ?: throw IllegalStateException("当前没有进行中的录像")
         val cam = recordCamera
         val file = recordFile
@@ -364,6 +383,16 @@ object CameraStream {
         try {
             val meta = MediaUploader.uploadFile(c, file, file.name, "video", "camera", "mp4", lease)
             Diag.log("[相机] 录像已上传 ${file.length() / 1024}KB")
+            // 录像前是预览状态：停止后自动恢复预览，网页画面不中断
+            if (streaming && client != null) {
+                streaming = false
+                try {
+                    startPreview(ctx, client!!, targetFps, facing)
+                    Diag.log("[相机] 录像后已恢复预览")
+                } catch (e: Exception) {
+                    Diag.log("[相机] 录像后恢复预览失败：${describe(e)}")
+                }
+            }
             return meta
         } finally {
             file.delete()
@@ -379,6 +408,7 @@ object CameraStream {
     @Synchronized
     fun takePhoto(ctx: Context): ByteArray {
         if (recorder != null) throw IllegalStateException("正在录像，请先停止录像")
+        if (!streaming || camera == null) throw IllegalStateException("请先开启预览，再拍照")
         ensureCameraAllowed(ctx)
         // 优先从「实时预览帧」出图：安卓14等系统上 Camera1 takePicture 可能返回全 0 空画面，
         // 而预览通道正常。只要正在预览且有 3 秒内有效帧，就直接编码该帧，保证拍到真实画面。
@@ -393,7 +423,7 @@ object CameraStream {
             }
         }
         val wasStreaming = streaming
-        val cam = camera ?: openCamera().also { camera = it }
+        val cam = camera ?: openCamera(facing).also { camera = it }
         var tex: SurfaceTexture? = null
         try {
             streaming = false
@@ -428,7 +458,7 @@ object CameraStream {
             previewTexture = tex
             if (wasStreaming && client != null) {
                 try {
-                    startPreview(ctx, client!!, targetFps)
+                    startPreview(ctx, client!!, targetFps, facing)
                     Diag.log("[相机] 拍照后已恢复预览")
                 } catch (e: Exception) {
                     Diag.log("[相机] 拍照后恢复预览失败：${describe(e)}")
@@ -455,13 +485,17 @@ object CameraStream {
         }
     }
 
-    /** 打开相机：优先后置，逐 id 尝试；刚释放后系统可能短暂报错（第二次预览/录像失败的主因），重试几次再放弃。 */
-    private fun openCamera(): Camera {
+    /** 打开指定朝向相机；刚释放后系统可能短暂报错（第二次预览/录像失败的主因），重试几次再放弃。 */
+    private fun openCamera(facing: String): Camera {
         val n = Camera.getNumberOfCameras()
         if (n <= 0) throw IllegalStateException("设备没有可用相机")
+        val ids = cameraIds(n, facing)
+        if (ids.isEmpty()) {
+            throw IllegalStateException(if (facing == "front") "设备没有前置摄像头" else "设备没有后置摄像头")
+        }
         var last: Exception? = null
         for (attempt in 1..6) {
-            for (id in cameraIds(n)) {
+            for (id in ids) {
                 try {
                     val c = Camera.open(id)
                     cameraId = id
@@ -475,18 +509,19 @@ object CameraStream {
         throw IllegalStateException("打开相机失败：${describe(last ?: Exception())}（已重试 6 次）")
     }
 
-    /** 后置相机优先，其余相机随后。 */
-    private fun cameraIds(n: Int): List<Int> {
-        val preferred = (0 until n).firstOrNull { id ->
+    /** 指定朝向的相机 id 列表（多摄时全部候选，逐个尝试）。 */
+    private fun cameraIds(n: Int, facing: String): List<Int> {
+        val want = if (facing == "front") Camera.CameraInfo.CAMERA_FACING_FRONT
+            else Camera.CameraInfo.CAMERA_FACING_BACK
+        return (0 until n).filter { id ->
             try {
                 val info = Camera.CameraInfo()
                 Camera.getCameraInfo(id, info)
-                info.facing == Camera.CameraInfo.CAMERA_FACING_BACK
+                info.facing == want
             } catch (_: Exception) {
                 false
             }
-        } ?: 0
-        return listOf(preferred) + (0 until n).filter { it != preferred }
+        }
     }
 
     private fun describe(e: Throwable): String {

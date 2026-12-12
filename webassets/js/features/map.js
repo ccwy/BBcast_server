@@ -18,6 +18,9 @@ let viewedTrackId = '';
 let trackPoints = new Map();
 let follow = false;
 let pendingLocate = false;
+// 打开定位页时：若定位未关闭，首个位置（新鲜缓存或实时帧）按默认缩放居中；用户先手动操作地图则取消
+let initialFocusPending = true;
+let userAdjustedMap = false;
 let locating = false;
 let buildToken = 0;
 let pollTimer = null;
@@ -28,6 +31,8 @@ let amap = null, amapMarker = null, amapAcc = null, amapLine = null, amapStart =
 let bmap = null, bmapMarker = null, bmapAcc = null, bmapLine = null, bmapStart = null, bmapEnd = null;
 
 const needDevice = () => !currentDeviceId();
+// 默认定位缩放：17 级时比例尺约 100 米（18 级约 50 米，太近）
+const DEFAULT_ZOOM = 17;
 
 export function initLocationFeature(deps) {
   bindUi();
@@ -50,6 +55,8 @@ export function initLocationFeature(deps) {
 export function resetLocationForDevice() {
   currentLoc = null;
   follow = false;
+  initialFocusPending = true;
+  userAdjustedMap = false;
   locating = false;
   tracks = [];
   activeTrackId = '';
@@ -73,9 +80,16 @@ function bindUi() {
   const locate = $('#mapLocateBtn');
   if (locate) locate.onclick = locateNow;
   const zin = $('#mapZoomIn');
-  if (zin) zin.onclick = () => zoomMap(1);
+  if (zin) zin.onclick = () => { userAdjustedMap = true; initialFocusPending = false; zoomMap(1); };
   const zout = $('#mapZoomOut');
-  if (zout) zout.onclick = () => zoomMap(-1);
+  if (zout) zout.onclick = () => { userAdjustedMap = true; initialFocusPending = false; zoomMap(-1); };
+  const mapEl = $('#map');
+  if (mapEl) {
+    const cancelInitial = () => { userAdjustedMap = true; initialFocusPending = false; };
+    mapEl.addEventListener('wheel', cancelInitial, { passive: true });
+    mapEl.addEventListener('pointerdown', cancelInitial);
+    mapEl.addEventListener('touchstart', cancelInitial, { passive: true });
+  }
 }
 
 const keyOf = p => (p === 'amap' || p === 'baidu') ? (keyByProvider[p] || '') : '';
@@ -111,7 +125,7 @@ async function loadMapSettings() {
   }
   localStorage.setItem('bbcast-map-provider', provider);
   buildMap();
-  placeMarker(currentLoc);
+  if (!tryInitialFocus()) placeMarker(currentLoc);
   if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
 }
 
@@ -252,6 +266,8 @@ function buildMap() {
     if (!window.L) { el.textContent = 'Leaflet 未加载'; return; }
     lmap = L.map(el, { zoomControl: false }).setView([34.5, 108.9], 4);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(lmap);
+    // 左下角比例尺（公制）
+    L.control.scale({ position: 'bottomleft', imperial: false, maxWidth: 120 }).addTo(lmap);
     lmap.on('dragstart', () => { follow = false; });
     setTimeout(() => { try { lmap.invalidateSize(); } catch (_) {} }, 120);
   } else if (provider === 'amap') {
@@ -260,8 +276,12 @@ function buildMap() {
       if (token !== buildToken) return;
       if (!window.AMap) { el.textContent = t('loc_amap_fail'); return; }
       amap = new AMap.Map(el, { zoom: 4, center: [108.9, 34.5], resizeEnable: true });
+      // 左下角比例尺
+      try {
+        AMap.plugin(['AMap.Scale'], () => { try { amap.addControl(new AMap.Scale({ position: 'LB' })); } catch (_) {} });
+      } catch (_) {}
       amap.on('dragstart', () => { follow = false; });
-      if (currentLoc) placeMarker(currentLoc);
+      if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
     });
   } else if (provider === 'baidu') {
@@ -272,8 +292,10 @@ function buildMap() {
       bmap = new BMap.Map(el);
       bmap.centerAndZoom(new BMap.Point(108.9, 34.5), 5);
       bmap.enableScrollWheelZoom(true);
+      // 左下角比例尺
+      try { bmap.addControl(new BMap.ScaleControl({ anchor: window.BMAP_ANCHOR_BOTTOM_LEFT })); } catch (_) {}
       bmap.addEventListener('dragstart', () => { follow = false; });
-      if (currentLoc) placeMarker(currentLoc);
+      if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
     };
     loadScript('https://api.map.baidu.com/api?v=3.0&type=webgl&ak=' + encodeURIComponent(keyOf('baidu')) + '&callback=__bmapInit');
@@ -303,8 +325,14 @@ async function loadLocations() {
     const found = (d.locations || []).find(x => x.deviceId === id && x.hasLoc);
     if (found) {
       currentLoc = found;
-      placeMarker(currentLoc);
-      if (follow) focusCurrent();
+      // 位置在 60 秒内更新过说明定位未关闭：打开页面按默认缩放居中到定位位置
+      if (initialFocusPending && isFresh(found, 60000)) {
+        locating = true; syncLocButton();
+        if (!tryInitialFocus()) placeMarker(currentLoc);
+      } else {
+        placeMarker(currentLoc);
+        if (follow) focusCurrent();
+      }
     }
   } catch (_) {
     setHint(t('loc_locations_load_fail'), 'danger');
@@ -318,13 +346,29 @@ export function onLocationFrame(data) {
     lat: data.lat, lng: data.lng, accuracy: data.accuracy,
     provider: data.provider, updatedAt: data.ts, hasLoc: true,
   };
-  placeMarker(currentLoc);
   if (!locating) { locating = true; syncLocButton(); }
+  // 打开页面后收到实时帧 = 定位未关闭：首次按默认缩放居中
+  if (initialFocusPending && !userAdjustedMap) {
+    if (!tryInitialFocus()) placeMarker(currentLoc);
+  } else {
+    placeMarker(currentLoc);
+  }
   if (pendingLocate) { pendingLocate = false; clearLocateTimeout(); focusCurrent(); }
 }
 
 function renderLocMarkers() {
   placeMarker(currentLoc);
+}
+
+// 打开页面时定位未关闭：按默认缩放居中到当前位置（只做一次，用户手动调整后不再抢）
+function tryInitialFocus() {
+  if (!initialFocusPending || userAdjustedMap || !currentLoc) return false;
+  follow = true;
+  placeMarker(currentLoc, true);
+  // 地图源异步加载未就绪时 placeMarker 无效，保留 pending 等建图回调再试
+  const ready = (provider === 'osm' && lmap) || (provider === 'amap' && amap) || (provider === 'baidu' && bmap);
+  if (ready) initialFocusPending = false;
+  return ready;
 }
 
 // 设备侧上报 WGS-84；高德要 GCJ-02，百度要 BD-09。只在地图渲染时转换。
@@ -378,12 +422,12 @@ function displayCoord(lat, lng) {
   return { lat, lng };
 }
 
-function placeMarker(d) {
+function placeMarker(d, focusZoom = false) {
   if (!d || !d.hasLoc || d.lat == null || d.lng == null) return;
   const lat0 = Number(d.lat), lng0 = Number(d.lng);
   if (!isFinite(lat0) || !isFinite(lng0)) return;
   const p = displayCoord(lat0, lng0);
-  const zoom = 18;
+  const zoom = DEFAULT_ZOOM;
   const radius = Math.max(Number(d.accuracy) || 0, 30);
   if (provider === 'osm' && lmap && window.L) {
     if (lmarker) lmarker.setLatLng([p.lat, p.lng]);
@@ -393,20 +437,31 @@ function placeMarker(d) {
     }
     if (lacc) lacc.setLatLng([p.lat, p.lng]).setRadius(radius);
     else lacc = L.circle([p.lat, p.lng], { radius, color: '#2997ff', weight: 1, fillColor: '#2997ff', fillOpacity: .08 }).addTo(lmap);
-    if (follow) lmap.setView([p.lat, p.lng], zoom, { animate: true });
+    // 跟随定位只平移居中，不强行改缩放：滚轮/加减号调过的比例保持不变。
+    // 仅显式点击定位（focusZoom）且当前太远时才拉到默认缩放。
+    if (follow) {
+      if (focusZoom && lmap.getZoom() < zoom) lmap.setView([p.lat, p.lng], zoom, { animate: true });
+      else lmap.panTo([p.lat, p.lng], { animate: true });
+    }
   } else if (provider === 'amap' && amap && window.AMap) {
     if (amapMarker) amapMarker.setPosition([p.lng, p.lat]);
     else amapMarker = new AMap.Marker({ position: [p.lng, p.lat] , map: amap });
     if (amapAcc) { amapAcc.setCenter([p.lng, p.lat]); amapAcc.setRadius(radius); }
     else amapAcc = new AMap.Circle({ center: [p.lng, p.lat], radius, strokeColor: '#2997ff', strokeWeight: 1, fillColor: '#2997ff', fillOpacity: .08, map: amap });
-    if (follow) amap.setZoomAndCenter(zoom, [p.lng, p.lat]);
+    if (follow) {
+      if (focusZoom && amap.getZoom() < zoom) amap.setZoomAndCenter(zoom, [p.lng, p.lat]);
+      else amap.setCenter([p.lng, p.lat]);
+    }
   } else if (provider === 'baidu' && bmap && window.BMap) {
     const pt = new BMap.Point(p.lng, p.lat);
     if (bmapMarker) bmapMarker.setPosition(pt);
     else { bmapMarker = new BMap.Marker(pt); bmap.addOverlay(bmapMarker); }
     if (bmapAcc) { bmapAcc.setCenter(pt); bmapAcc.setRadius(radius); }
     else { bmapAcc = new BMap.Circle(pt, radius, { strokeColor: '#2997ff', strokeWeight: 1, fillColor: '#2997ff', fillOpacity: .08 }); bmap.addOverlay(bmapAcc); }
-    if (follow) bmap.centerAndZoom(pt, zoom);
+    if (follow) {
+      if (focusZoom && bmap.getZoom() < zoom) bmap.centerAndZoom(pt, zoom);
+      else bmap.panTo(pt);
+    }
   }
 }
 
@@ -415,7 +470,7 @@ function focusCurrent() {
   follow = true;
   pendingLocate = false;
   clearLocateTimeout();
-  placeMarker(currentLoc);
+  placeMarker(currentLoc, true);
   setHint(t('loc_located'), 'success');
 }
 

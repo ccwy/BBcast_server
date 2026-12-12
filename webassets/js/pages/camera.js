@@ -16,6 +16,7 @@ let frameWaiter = null;
 const msg = s => { const el = $('#camMsg'); if (el) el.textContent = s; };
 
 const currentDevice = () => devState.list.find(d => d.id === devState.currentId);
+const facing = () => ($('#camFacing') && $('#camFacing').value === 'front') ? 'front' : 'back';
 
 // 无设备 / 设备离线 / 权限异常：和短信页等页面一样，提示写在操作栏后面的消息位置（不再单独一条 alert 横幅）
 function renderNotice(extra) {
@@ -28,17 +29,15 @@ function renderNotice(extra) {
   const el = $('#camMsg');
   if (el) el.textContent = text;
   const usable = !!(dev && dev.online);
-  if (!usable) {
-    for (const sel of ['#camPreviewBtn', '#camShot', '#camRec']) {
-      const b = $(sel);
-      if (b) b.disabled = true;
-    }
-  } else {
-    for (const sel of ['#camPreviewBtn', '#camShot', '#camRec']) {
-      const b = $(sel);
-      if (b) b.disabled = false;
-    }
-  }
+  // 拍照/录像必须先开启预览；录像中预览保持可见，停止录像按钮可用
+  const previewBtn = $('#camPreviewBtn');
+  if (previewBtn) previewBtn.disabled = !usable || state.recording;
+  const shot = $('#camShot');
+  if (shot) shot.disabled = !usable || !state.preview || state.recording;
+  const rec = $('#camRec');
+  if (rec) rec.disabled = !usable || (!state.preview && !state.recording);
+  const facing = $('#camFacing');
+  if (facing) facing.disabled = !usable || state.recording;
 }
 
 // 权限类错误统一显示在页面顶部提示条
@@ -101,6 +100,7 @@ function updateButtons() {
   $('#camRec').textContent = t(state.recording ? 'camera_record_stop' : 'camera_record_start');
   $('#camRec').classList.toggle('btn-danger', !state.recording);
   $('#camRec').classList.toggle('btn-outline-danger', state.recording);
+  renderNotice();
 }
 
 async function togglePreview() {
@@ -119,7 +119,7 @@ async function togglePreview() {
     } else {
       msg(t('camera_starting'));
       state.gotFrame = false;
-      await postData('/api/camera/preview', { on: true, fps: 4 });
+      await postData('/api/camera/preview', { on: true, fps: 4, facing: facing() });
       // 首次使用会在设备上弹出相机授权，等待时间要覆盖授权 + 相机启动首帧
       await waitFrame(45000);
       state.preview = true;
@@ -143,6 +143,7 @@ async function togglePreview() {
 
 async function shoot() {
   if (state.recording) { msg(t('camera_need_stop_record')); return; }
+  if (!state.preview) { msg(t('camera_need_preview')); return; }
   const btn = $('#camShot');
   btn.disabled = true;
   msg(t('camera_capturing'));
@@ -163,18 +164,20 @@ async function toggleRecord() {
   btn.disabled = true;
   try {
     if (!state.recording) {
+      if (!state.preview) { msg(t('camera_need_preview')); return; }
       await postData('/api/camera/record', { action: 'start' });
       state.recording = true;
-      state.preview = false;
-      $('#camPreview').classList.add('d-none');
-      $('#camEmpty').classList.remove('d-none');
+      // 录像期间保持预览状态与画面可见，不隐藏预览图
       msg(t('camera_recording'));
     } else {
       msg(t('loading'));
+      state.gotFrame = false;
       const d = await postData('/api/camera/record', { action: 'stop' });
       state.recording = false;
       msg(t('camera_record_ok'));
       if (d && d.id) await loadMedia();
+      // 设备停止录像后自动恢复预览，等一帧确认画面回来
+      if (state.preview) waitFrame(15000).catch(() => {});
     }
     updateButtons();
   } catch (e) {
@@ -258,6 +261,22 @@ async function loadMedia() {
 }
 
 $('#camPreviewBtn').onclick = togglePreview;
+$('#camFacing').onchange = async () => {
+  if (!state.preview || state.recording) return;
+  msg(t('camera_starting'));
+  state.gotFrame = false;
+  try {
+    await postData('/api/camera/preview', { on: true, fps: 4, facing: facing() });
+    await waitFrame(45000);
+    msg(t('camera_previewing'));
+  } catch (e) {
+    state.preview = false;
+    $('#camPreview').classList.add('d-none');
+    $('#camEmpty').classList.remove('d-none');
+    showCameraError(e);
+  }
+  updateButtons();
+};
 $('#camShot').onclick = shoot;
 $('#camRec').onclick = toggleRecord;
 onLangChange(() => { updateButtons(); renderMedia(); renderNotice(); });
