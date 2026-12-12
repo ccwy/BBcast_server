@@ -1200,7 +1200,12 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 	if req.ForceWs {
 		args["forceWs"] = true
 	}
-	res, code, reason := s.doRelay(r, sess, "audio_"+op, args, 8000)
+	// auto/shell 会按版本逐层尝试内录模式（拉引擎、握手、失败回退），给足时间避免误报超时。
+	relayTimeout := 8000
+	if op == "start" {
+		relayTimeout = 30000
+	}
+	res, code, reason := s.doRelay(r, sess, "audio_"+op, args, relayTimeout)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return
@@ -1215,6 +1220,9 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 	}
 	if v, ok := m["reason"]; ok {
 		out["reason"] = v
+	}
+	if v, ok := m["actualSource"]; ok {
+		out["actualSource"] = v
 	}
 	if !res.OK {
 		if _, ok := out["reason"]; !ok {

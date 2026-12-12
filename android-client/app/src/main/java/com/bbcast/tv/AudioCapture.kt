@@ -24,14 +24,20 @@ import kotlin.concurrent.thread
 
 /**
  * 采集设备声音并推给服务端。采集来源（source）：
- *  - "auto"     ：自动，按 **shell(系统内录) → MediaProjection(系统内录) → 麦克风** 逐级回退（默认）
- *  - "shell"    ：shell 权限内录（B 方案）。以 shell(uid 2000) 跑 AudioEngine，用 AudioPolicy/AudioMix
- *                 回环 + REMOTE_SUBMIX 抓系统内其它 App 的声音；需 ADB 授权、API 26+。能覆盖 TV 直通/多数 App。
- *  - "internal" ：MediaProjection 内录（A 方案 AudioPlaybackCapture，API 29+，需先开屏幕共享）
+ *  - "auto"     ：自动分层回退（默认），见 start() 内顺序
+ *  - "shell"    ：shell(uid 2000) 身份内录（AudioEngine），按版本选模式：
+ *                   Android 13+ playback（AudioPolicy 回环复制，电视照常外放；App 可 opt-out 静音）
+ *                   → output（REMOTE_SUBMIX 整机输出，电视本机静音）
+ *                   Android 11–12 output → legacy（OEM 给 shell 额外权限时才可能成的回环复制）
+ *                   Android 6–10 legacy（best-effort，无权限立刻失败）
+ *                 需 ADB 授权。
+ *  - "internal" ：MediaProjection 内录（AudioPlaybackCapture，API 29+，需先开屏幕共享；
+ *                 只能抓 usage=media/game/unknown 且未 opt-out 的 App）
  *  - "mic"      ：麦克风（AudioRecord）
- * 统一按引擎/采集器实际采样率发送 PCM16。start() 返回 "ok" 或失败原因，便于网页排障。
+ * 统一发送 PCM16 单声道（shell 引擎内下混），采样率随帧上报。start() 返回 "ok" 或失败原因。
+ * 实际生效来源见 [source]（如 "shell-playback" / "shell-output" / "internal" / "mic"）。
  *
- * 低延迟：每帧读约 23ms 小块；热路径只做最轻量的 RMS 统计。
+ * 低延迟：每帧读约 21–23ms 小块；热路径只做最轻量的 RMS 统计。
  */
 object AudioCapture {
     private const val SR = 44100
@@ -52,7 +58,10 @@ object AudioCapture {
     /**
      * 返回 "ok" 或失败原因：
      *  sdk_too_low / no_projection / record_init_failed / record_not_initialized / record_start_failed /
-     *  no_record_audio / no_shell / sdk_too_low_shell / shell_exec_failed / shell_start_failed
+     *  no_record_audio / no_shell / shell_exec_failed / shell_engine_not_started / shell_handshake_failed /
+     *  shell_no_permission / shell_legacy_no_permission / shell_policy_register_failed /
+     *  shell_record_not_initialized / shell_record_start_failed / shell_playback_failed /
+     *  shell_output_failed / shell_legacy_failed
      */
     @SuppressLint("MissingPermission")
     @Synchronized
@@ -64,36 +73,62 @@ object AudioCapture {
         val hasProj = ScreenCaptureService.currentProjection() != null
 
         when (src) {
-            "mic" -> { source = "mic"; return startMic(ctx, client) }
+            "mic" -> return startMic(ctx, client)
             "shell" -> {
-                source = "shell"
-                if (sdk < 26) return "sdk_too_low_shell"
                 if (!adbOk) return "no_shell"
-                return startShell(ctx, client)
+                val modes = when {
+                    sdk >= 33 -> listOf("playback", "output")
+                    sdk >= 30 -> listOf("output", "legacy")
+                    else -> listOf("legacy")
+                }
+                var last = "shell_start_failed"
+                for (mode in modes) {
+                    val r = startShell(ctx, client, mode)
+                    if (r == "ok") return "ok"
+                    last = r
+                    Diag.log("AudioCapture shell：$mode 模式失败($r)" +
+                        if (mode != modes.last()) "，尝试下一模式" else "")
+                    stop()
+                }
+                return last
             }
             "internal", "projection" -> {
-                source = "internal"
                 if (sdk < 29) return "sdk_too_low"
                 if (!hasProj) return "no_projection"
                 return startProjection(ctx, client)
             }
         }
-        // auto（默认/空/未知）：shell 优先 → MediaProjection → 麦克风
-        if (adbOk && sdk >= 26) {
-            source = "shell"
-            val r = startShell(ctx, client)
+
+        // auto 分层：优先保留电视外放的复制型内录，最后才用会让电视静音的整机输出，麦克风兜底。
+        // 1) Android 13+ shell playback 复制（无需投屏授权）
+        if (sdk >= 33 && adbOk) {
+            val r = startShell(ctx, client, "playback")
             if (r == "ok") return "ok"
-            Diag.log("AudioCapture auto：shell 内录失败($r)，尝试 MediaProjection")
+            Diag.log("AudioCapture auto：shell playback 内录失败($r)，尝试 MediaProjection")
             stop()
         }
+        // 2) Android 10+ MediaProjection 复制（需已开屏幕共享）
         if (sdk >= 29 && hasProj) {
-            source = "internal"
             val r = startProjection(ctx, client)
             if (r == "ok") return "ok"
-            Diag.log("AudioCapture auto：MediaProjection 内录失败($r)，尝试麦克风")
+            Diag.log("AudioCapture auto：MediaProjection 内录失败($r)，尝试 shell")
             stop()
         }
-        source = "mic"
+        // 3) Android 11+ shell 整机输出（电视本机将静音，界面会按实际来源提示）
+        if (sdk >= 30 && adbOk) {
+            val r = startShell(ctx, client, "output")
+            if (r == "ok") return "ok"
+            Diag.log("AudioCapture auto：shell output 内录失败($r)，尝试麦克风")
+            stop()
+        }
+        // 4) Android 6–10 shell legacy 回环（仅 OEM 给 shell 授了路由/捕获权限的机型可能成功）
+        if (sdk < 30 && adbOk) {
+            val r = startShell(ctx, client, "legacy")
+            if (r == "ok") return "ok"
+            Diag.log("AudioCapture auto：shell legacy 内录失败($r)，尝试麦克风")
+            stop()
+        }
+        // 5) 麦克风声学采集兜底（不是内录）
         return startMic(ctx, client)
     }
 
@@ -106,7 +141,7 @@ object AudioCapture {
         frames++
     }
 
-    // ---------------- MediaProjection（AudioPlaybackCapture，A 方案） ----------------
+    // ---------------- MediaProjection（AudioPlaybackCapture） ----------------
     @SuppressLint("MissingPermission")
     private fun startProjection(ctx: Context, client: AgentClient): String {
         val mp: MediaProjection = ScreenCaptureService.currentProjection() ?: return "no_projection"
@@ -119,14 +154,12 @@ object AudioCapture {
             .build()
         val record: AudioRecord = try {
             val builder = AudioPlaybackCaptureConfiguration.Builder(mp)
-            val usages = intArrayOf(
-                AudioAttributes.USAGE_MEDIA, AudioAttributes.USAGE_GAME, AudioAttributes.USAGE_UNKNOWN,
-                AudioAttributes.USAGE_ALARM, AudioAttributes.USAGE_NOTIFICATION,
-                AudioAttributes.USAGE_NOTIFICATION_RINGTONE, AudioAttributes.USAGE_NOTIFICATION_EVENT,
-                AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE, AudioAttributes.USAGE_ASSISTANCE_SONIFICATION,
-                AudioAttributes.USAGE_ASSISTANT,
-            )
-            for (u in usages) { try { builder.addMatchingUsage(u) } catch (_: Exception) {} }
+            // 官方 API 只允许抓这三种 usage，加别的只会被拒/忽略；源 App 还可 opt-out。
+            for (u in intArrayOf(
+                AudioAttributes.USAGE_MEDIA, AudioAttributes.USAGE_GAME, AudioAttributes.USAGE_UNKNOWN
+            )) {
+                builder.addMatchingUsage(u)
+            }
             AudioRecord.Builder()
                 .setAudioFormat(fmt)
                 .setBufferSizeInBytes(buf)
@@ -181,7 +214,7 @@ object AudioCapture {
             Diag.log("AudioCapture[$label] 启动失败: ${e.javaClass.simpleName}: ${e.message}")
             return if (!hasRecordPerm(ctx)) "no_record_audio" else "record_start_failed"
         }
-        // RustDesk 同款：启动后必须校验真的进入 RECORDING，否则读数恒为 0 / 静音
+        // 启动后必须校验真的进入 RECORDING，否则读数恒为 0 / 静音
         if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
             Diag.log("AudioCapture[$label] 未进入 RECORDING（state=${record.recordingState}）")
             running = false; isRunning = false
@@ -189,6 +222,7 @@ object AudioCapture {
             rec = null
             return "record_start_failed"
         }
+        source = label
         val readChunk = minOf(TARGET_READ_BYTES, maxOf(1024, record.bufferSizeInFrames * 4))
         worker = thread(name = "bbcast-audio-$label") {
             val chunk = ByteArray(readChunk)
@@ -220,73 +254,138 @@ object AudioCapture {
         return "ok"
     }
 
-    // ---------------- shell 权限内录（B 方案，AudioPolicy/AudioMix + REMOTE_SUBMIX） ----------------
-    private fun startShell(ctx: Context, client: AgentClient): String {
+    // ---------------- shell 身份内录（AudioEngine: playback / output / legacy） ----------------
+    private fun startShell(ctx: Context, client: AgentClient, mode: String): String {
         val port = freePort()
         val token = randomToken()
         val apk = ctx.applicationInfo.sourceDir.replace("'", "'\\''")
         val uid = ctx.applicationInfo.uid
-        val inner = "CLASSPATH='$apk' app_process /system/bin --nice-name=bbcast_audio com.bbcast.tv.virtual.AudioEngine $port '$token' $uid"
-        Diag.log("[AudioCapture][shell] 启动音频引擎 port=$port")
+        val inner = "CLASSPATH='$apk' app_process /system/bin --nice-name=bbcast_audio com.bbcast.tv.virtual.AudioEngine $port '$token' $uid $mode"
+        Diag.log("[AudioCapture][shell/$mode] 启动音频引擎 port=$port")
         try {
             // 先清理旧引擎，再后台拉起（与虚拟屏引擎同套路）
             Adb.exec(ctx, "for p in \$(pidof bbcast_audio 2>/dev/null); do kill \$p 2>/dev/null; done; " +
                 "(setsid sh -c \"$inner\" </dev/null >/data/local/tmp/bbcast_audio.log 2>&1 &); sleep 0.4")
         } catch (e: Exception) {
-            Diag.log("[AudioCapture][shell] 引擎启动失败：${e.message}")
+            Diag.log("[AudioCapture][shell/$mode] 引擎启动命令失败：${e.message}")
             return "shell_exec_failed"
         }
-        var last: Exception? = null
-        for (i in 0 until 30) {
-            var probe: Socket? = null
+
+        var lastConnectError: Exception? = null
+        for (attempt in 0 until 20) {
+            val s = Socket()
             try {
-                val s = Socket(); probe = s
-                s.tcpNoDelay = true
                 s.connect(InetSocketAddress("127.0.0.1", port), 700)
-                s.soTimeout = 4000
+            } catch (e: Exception) {
+                // 引擎还没 bind 时连接被拒属正常，继续等；这不是最终失败原因。
+                lastConnectError = e
+                try { s.close() } catch (_: Exception) {}
+                Thread.sleep(250)
+                continue
+            }
+            // 已连上：引擎是单客户端，这次连接即被消费。握手成败都是最终结果，
+            // 不能再重试——重试只会得到 ECONNREFUSED 并掩盖真正的握手错误。
+            try {
+                s.tcpNoDelay = true
+                s.soTimeout = 6000
                 val o = DataOutputStream(s.getOutputStream())
                 o.writeByte(0); o.writeUTF(token); o.flush()
                 val input = DataInputStream(s.getInputStream())
-                val p = readPacket(input) ?: throw IllegalStateException("音频引擎无握手")
-                if (p.type != 9) throw IllegalStateException("音频握手类型错误")
-                val hello = JSONObject(String(p.data, Charsets.UTF_8))
-                val sr = hello.optInt("sampleRate", 48000).let { if (it in 8000..48000) it else 48000 }
-                s.soTimeout = 0
-                shellSocket = s; shellOut = o
-                probe = null
-                running = true; isRunning = true; frames = 0
-                worker = thread(name = "bbcast-audio-shell") { shellReadLoop(input, client, sr) }
-                Diag.log("[AudioCapture][shell] 引擎就绪 sr=$sr port=$port")
-                return "ok"
+                while (true) {
+                    val p = readPacket(input)
+                        ?: throw IllegalStateException("音频引擎握手中断（EOF）")
+                    when (p.type) {
+                        8 -> Diag.log("[音频引擎] " + String(p.data, Charsets.UTF_8))
+                        9 -> {
+                            val hello = JSONObject(String(p.data, Charsets.UTF_8))
+                            if (!hello.optBoolean("ok", false)) {
+                                val reason = hello.optString("reason", "unknown")
+                                val detail = hello.optString("detail", "")
+                                Diag.log("[AudioCapture][shell/$mode] 引擎采集失败 reason=$reason detail=$detail")
+                                try { s.close() } catch (_: Exception) {}
+                                fetchEngineLog(ctx)
+                                return shellReason(mode, reason)
+                            }
+                            val sr = hello.optInt("sampleRate", 48000)
+                                .let { if (it in 8000..48000) it else 48000 }
+                            val channels = hello.optInt("channels", 1)
+                            if (channels != 1) {
+                                Diag.log("[AudioCapture][shell/$mode] 引擎声道数异常 channels=$channels，按单声道处理")
+                            }
+                            s.soTimeout = 0
+                            shellSocket = s; shellOut = o
+                            running = true; isRunning = true; frames = 0
+                            source = "shell-$mode"
+                            worker = thread(name = "bbcast-audio-shell") { shellReadLoop(input, client, sr, mode) }
+                            Diag.log("[AudioCapture][shell/$mode] 引擎就绪 sr=$sr port=$port" +
+                                if (mode == "output") "（整机输出模式，电视本机将静音）" else "")
+                            return "ok"
+                        }
+                        else -> throw IllegalStateException("音频握手类型错误 type=${p.type}")
+                    }
+                }
             } catch (e: Exception) {
-                last = e
-                try { probe?.close() } catch (_: Exception) {}
-                try { shellSocket?.close() } catch (_: Exception) {}
+                Diag.log("[AudioCapture][shell/$mode] 握手失败：${e.javaClass.simpleName}: ${e.message}")
+                try { s.close() } catch (_: Exception) {}
                 shellSocket = null; shellOut = null
-                Thread.sleep(300)
+                fetchEngineLog(ctx)
+                return "shell_handshake_failed"
             }
         }
-        Diag.log("[AudioCapture][shell] 连接引擎失败：${last?.message}")
-        return "shell_start_failed"
+        Diag.log("[AudioCapture][shell/$mode] 引擎未监听端口：${lastConnectError?.message}")
+        fetchEngineLog(ctx)
+        return "shell_engine_not_started"
     }
 
-    private fun shellReadLoop(input: DataInputStream, client: AgentClient, sr: Int) {
+    /** 引擎 hello 的失败码映射为对外稳定的 reason。 */
+    private fun shellReason(mode: String, reason: String): String = when (reason) {
+        "no_permission" -> if (mode == "legacy") "shell_legacy_no_permission" else "shell_no_permission"
+        "policy_register_failed" -> "shell_policy_register_failed"
+        "record_not_initialized" -> "shell_record_not_initialized"
+        "record_start_failed" -> "shell_record_start_failed"
+        else -> "shell_${mode}_failed"
+    }
+
+    /** 失败时把引擎日志尾部读回来，否则 /data/local/tmp/bbcast_audio.log 写了也没人看。 */
+    private fun fetchEngineLog(ctx: Context) {
+        try {
+            val tail = Adb.exec(ctx, "tail -n 40 /data/local/tmp/bbcast_audio.log 2>/dev/null || true").trim()
+            if (tail.isNotEmpty()) {
+                Diag.log("[音频引擎日志] " + tail.takeLast(4000).replace("\n", "\n[音频引擎日志] "))
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun shellReadLoop(input: DataInputStream, client: AgentClient, sr: Int, mode: String) {
         var lastLog = System.currentTimeMillis()
+        var accSq = 0L; var accN = 0L; var accFrames = 0L
         try {
             while (running) {
                 val p = readPacket(input) ?: break
                 when (p.type) {
                     1 -> {
                         safePcm(client, p.data, p.data.size, sr)
+                        accFrames++
+                        var i = 0
+                        while (i + 1 < p.data.size) {
+                            val v = (p.data[i].toInt() and 0xFF) or ((p.data[i + 1].toInt() and 0xFF) shl 8)
+                            val s = v.toShort().toLong(); accSq += s * s; accN++; i += 8
+                        }
                         val now = System.currentTimeMillis()
-                        if (now - lastLog >= 1000) { Diag.log("[AudioCapture][shell] 已收 frames=$frames sr=$sr"); lastLog = now }
+                        if (now - lastLog >= 1000) {
+                            lastRms = if (accN > 0) Math.sqrt(accSq.toDouble() / accN) / 32768.0 else 0.0
+                            Diag.log("[AudioCapture][shell/$mode] rms=" + "%.4f".format(lastRms) +
+                                " +frames=" + accFrames + " total=" + frames + " sr=" + sr)
+                            lastLog = now; accSq = 0L; accN = 0L; accFrames = 0
+                        }
                     }
                     8 -> Diag.log("[音频引擎] " + String(p.data, Charsets.UTF_8))
                     else -> {}
                 }
             }
         } catch (e: Exception) {
-            if (running) Diag.log("[AudioCapture][shell] 读取结束：${e.message}")
+            if (running) Diag.log("[AudioCapture][shell/$mode] 读取结束：${e.message}")
         } finally {
             running = false; isRunning = false
         }

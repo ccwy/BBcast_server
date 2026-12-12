@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	sampleRate = 44100
-	channels   = 1
-	bits       = 16
+	defaultSampleRate = 44100
+	channels          = 1
+	bits              = 16
 )
 
 type session struct {
@@ -27,7 +27,10 @@ type session struct {
 	path     string
 	file     *os.File
 	bytes    int64
-	started  time.Time
+	// sampleRate 取第一帧上报的实际采样率（麦克风/投屏 44.1kHz，shell 内录 48kHz），
+	// 写 WAV 头时用它，不能写死，否则时长/音调都会错。
+	sampleRate int
+	started    time.Time
 }
 
 // Manager 一台设备同一时间只允许一个服务端录音会话。
@@ -72,7 +75,7 @@ func (m *Manager) Start(tenantID, deviceID, name string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(wavHeader(0)); err != nil {
+	if _, err := f.Write(wavHeader(0, defaultSampleRate)); err != nil {
 		f.Close()
 		os.Remove(f.Name())
 		return err
@@ -100,6 +103,9 @@ func (m *Manager) Write(deviceID, tenantID string, pcm []byte, sr int) {
 	if s == nil || (tenantID != "" && s.tenantID != tenantID) {
 		m.mu.Unlock()
 		return
+	}
+	if s.sampleRate == 0 && sr >= 8000 && sr <= 48000 {
+		s.sampleRate = sr
 	}
 	_, err := s.file.Write(pcm)
 	if err == nil {
@@ -149,13 +155,17 @@ func finalizeWAV(s *session) error {
 	if _, err := s.file.Seek(0, 0); err != nil {
 		return err
 	}
-	if _, err := s.file.Write(wavHeader(uint32(s.bytes))); err != nil {
+	sr := s.sampleRate
+	if sr == 0 {
+		sr = defaultSampleRate
+	}
+	if _, err := s.file.Write(wavHeader(uint32(s.bytes), sr)); err != nil {
 		return err
 	}
 	return s.file.Close()
 }
 
-func wavHeader(dataLen uint32) []byte {
+func wavHeader(dataLen uint32, sampleRate int) []byte {
 	const headerLen = 44
 	b := make([]byte, headerLen)
 	copy(b[0:4], "RIFF")
@@ -165,8 +175,8 @@ func wavHeader(dataLen uint32) []byte {
 	binary.LittleEndian.PutUint32(b[16:20], 16)
 	binary.LittleEndian.PutUint16(b[20:22], 1)
 	binary.LittleEndian.PutUint16(b[22:24], channels)
-	binary.LittleEndian.PutUint32(b[24:28], sampleRate)
-	binary.LittleEndian.PutUint32(b[28:32], sampleRate*channels*bits/8)
+	binary.LittleEndian.PutUint32(b[24:28], uint32(sampleRate))
+	binary.LittleEndian.PutUint32(b[28:32], uint32(sampleRate*channels*bits/8))
 	binary.LittleEndian.PutUint16(b[32:34], channels*bits/8)
 	binary.LittleEndian.PutUint16(b[34:36], bits)
 	copy(b[36:40], "data")

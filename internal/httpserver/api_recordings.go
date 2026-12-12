@@ -1,9 +1,11 @@
 package httpserver
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -23,21 +25,52 @@ type recordingView struct {
 	URL       string    `json:"url"`
 }
 
-func viewRecording(it media.Item) recordingView {
+func (s *Server) viewRecording(it media.Item) recordingView {
 	origin := "server"
 	if it.Source == "recording-device" {
 		origin = "device"
 	}
 	duration := 0.0
 	if strings.EqualFold(it.Ext, "wav") && it.Size > 44 {
-		// 服务端/设备端录音统一为 PCM16 单声道 44.1kHz WAV。
-		duration = float64(it.Size-44) / (44100 * 2)
+		// 采样率随来源不同（麦克风/投屏 44.1kHz、shell 内录 48kHz），读 WAV 头算时长。
+		duration = s.wavDuration(it)
 	}
 	return recordingView{
 		ID: it.ID, Name: it.Name, Storage: "server", Origin: origin, Ext: it.Ext,
 		Size: it.Size, Duration: duration, CreatedAt: it.CreatedAt,
 		URL: "/api/media/file/" + it.ID,
 	}
+}
+
+// wavDuration 读 WAV 头（声道数/采样率/位深）算时长；读不到时回退 44.1kHz 单声道估算。
+func (s *Server) wavDuration(it media.Item) float64 {
+	fallback := float64(it.Size-44) / (44100 * 2)
+	if s.Media == nil {
+		return fallback
+	}
+	_, full, ok := s.Media.Get(it.ID)
+	if !ok {
+		return fallback
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return fallback
+	}
+	defer f.Close()
+	header := make([]byte, 44)
+	if _, err := io.ReadFull(f, header); err != nil {
+		return fallback
+	}
+	if string(header[0:4]) != "RIFF" || string(header[8:12]) != "WAVE" {
+		return fallback
+	}
+	channels := int(binary.LittleEndian.Uint16(header[22:24]))
+	sampleRate := int(binary.LittleEndian.Uint32(header[24:28]))
+	bits := int(binary.LittleEndian.Uint16(header[34:36]))
+	if channels <= 0 || sampleRate <= 0 || bits <= 0 {
+		return fallback
+	}
+	return float64(it.Size-44) / float64(sampleRate*channels*bits/8)
 }
 
 // handleRecordings 录音页的列表与操作入口。
@@ -51,7 +84,7 @@ func (s *Server) handleRecordings(w http.ResponseWriter, r *http.Request, sess *
 		items := s.Media.ListKind("audio")
 		out := make([]recordingView, 0, len(items))
 		for _, it := range items {
-			out = append(out, viewRecording(it))
+			out = append(out, s.viewRecording(it))
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"items": out})
 	case "start":
@@ -205,7 +238,7 @@ func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, ses
 		writeErr(w, http.StatusConflict, "当前没有服务端录音")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "server", "item": viewRecording(item)})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "server", "item": s.viewRecording(item)})
 }
 
 func (s *Server) handleRecordingRename(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

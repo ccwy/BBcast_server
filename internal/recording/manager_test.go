@@ -2,6 +2,7 @@ package recording
 
 import (
 	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,9 +29,10 @@ func TestManagerWritesWAVAndSavesMedia(t *testing.T) {
 	if err := mgr.Start("t1", "dev1", "测试录音"); err != nil {
 		t.Fatal(err)
 	}
-	pcm := bytes.Repeat([]byte{0x01, 0x00}, 4410) // 0.1s
+	pcm := bytes.Repeat([]byte{0x01, 0x00}, 4410)
 	for i := 0; i < 3; i++ {
-		mgr.WriteAudio("dev1", "t1", pcm, 44100)
+		// shell 内录是 48kHz，WAV 头必须写实际采样率而不是写死的 44.1kHz。
+		mgr.WriteAudio("dev1", "t1", pcm, 48000)
 	}
 	item, existed, err := mgr.Stop("t1", "dev1")
 	if err != nil || !existed {
@@ -52,6 +54,12 @@ func TestManagerWritesWAVAndSavesMedia(t *testing.T) {
 	}
 	if string(b[0:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
 		t.Fatalf("not a wav: %q", b[:12])
+	}
+	if got := binary.LittleEndian.Uint32(b[24:28]); got != 48000 {
+		t.Fatalf("wav sample rate = %d, want 48000", got)
+	}
+	if got := binary.LittleEndian.Uint32(b[28:32]); got != 48000*2 {
+		t.Fatalf("wav byte rate = %d, want %d", got, 48000*2)
 	}
 	if !bytes.Equal(b[44:], append(append([]byte{}, pcm...), append(pcm, pcm...)...)) {
 		t.Fatal("pcm payload mismatch")

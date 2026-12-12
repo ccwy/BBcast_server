@@ -240,8 +240,10 @@ object CommandRouter {
                     val src = args.optString("source", "mic")
                     val forceWs = args.optBoolean("forceWs", false)
                     val status = AudioCapture.start(ctx, client, src, forceWs)
-                    Diag.log("[音频] 开启（来源：$src）-> $status")
-                    true to JSONObject().put("started", status == "ok").put("source", src).put("reason", status)
+                    Diag.log("[音频] 开启（来源：$src）-> $status，实际来源：${AudioCapture.source}")
+                    true to JSONObject().put("started", status == "ok").put("source", src)
+                        .put("actualSource", if (status == "ok") AudioCapture.source else "")
+                        .put("reason", status)
                 }
                 "audio_stop" -> {
                     AudioCapture.stop()

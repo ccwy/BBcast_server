@@ -29,8 +29,10 @@ function setAudioHint(msg) { const h = $('#audioHint'); if (h) h.textContent = m
 function audioReasonText(src, reason) {
   if (reason === 'no_projection') return '该来源需先开启“实时画面/屏幕共享”';
   if (reason === 'no_shell') return '系统内录(Shell)需先授权 ADB 调试';
-  if (reason === 'sdk_too_low_shell') return '系统版本过低（Shell 内录需 Android 8.0+）';
-  if (reason === 'shell_exec_failed' || reason === 'shell_start_failed') return 'Shell 内录引擎启动失败（该机型可能未给 shell 录音权限，可改用麦克风）';
+  if (reason === 'shell_legacy_no_permission') return '该机型未给 shell 内录权限（低版本系统无可靠内录，可改用麦克风）';
+  if (reason === 'shell_no_permission' || reason === 'shell_policy_register_failed') return 'Shell 内录权限不足（该机型可能未给 shell 录音/路由权限，可改用自动或麦克风）';
+  if (reason === 'shell_engine_not_started' || reason === 'shell_handshake_failed' || reason === 'shell_exec_failed' || reason === 'shell_start_failed') return 'Shell 内录引擎启动失败（详情见设备诊断日志，可改用麦克风）';
+  if (reason && reason.startsWith('shell_')) return 'Shell 内录启动失败（' + reason + '，可改用自动或麦克风）';
   if (reason === 'no_record_audio') return '请先在设备上授予「麦克风/录音」权限后重试';
   if (reason === 'sdk_too_low') return '系统版本过低（屏幕共享内录需 Android 10+）';
   if (reason === 'record_init_failed') return '采集初始化失败（检查权限/设备是否支持）';
@@ -48,7 +50,13 @@ async function audioStart() {
     const r = await api('/api/audio/start', { method: 'POST', body: JSON.stringify({ source }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { audioOn = false; setAudioUI(); setAudioHint(j.reason || ('HTTP ' + r.status)); return; }
-    if (j.started) { audioOn = true; setAudioHint(''); }
+    if (j.started) {
+      audioOn = true;
+      // 按实际生效来源提示：整机输出模式会让电视本机静音；回退麦克风则不是内录。
+      if (j.actualSource === 'shell-output') setAudioHint('整机输出内录中，电视本机将静音');
+      else if (j.actualSource === 'mic' && source !== 'mic') setAudioHint('内录不可用，已回退麦克风');
+      else setAudioHint('');
+    }
     else { audioOn = false; setAudioHint(audioReasonText(source, j.reason || '')); }
     setAudioUI();
   } catch (e) { audioOn = false; setAudioUI(); setAudioHint('网络错误'); }
