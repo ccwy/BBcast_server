@@ -3,6 +3,7 @@ import { logout } from '../core/auth.js';
 import { fetchDevices, startDevicePolling, renderDeviceSelect, renderStatus, selectDevice } from '../core/devices.js';
 import { toggleLang } from '../core/i18n.js';
 import { openAccountModal } from './account.js';
+import { mountDiagFloat } from './diagFloat.js';
 
 export function mountNav() {
   const langBtn = document.getElementById('langBtn');
@@ -40,6 +41,7 @@ export function mountNav() {
     }, { passive: true });
   }
 
+  mountDiagFloat();
   renderDeviceSelect();
   renderStatus();
   fetchDevices();

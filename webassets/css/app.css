@@ -430,3 +430,15 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
   .map-ctrl-btn{width:34px;height:34px;font-size:18px}
   .map-box{height:46vh;min-height:280px}
 }
+
+/* 全局悬浮诊断日志：圆形折叠按钮 + 可拖动悬浮窗 */
+.bb-diag-float{position:fixed;right:16px;bottom:16px;z-index:1200}
+.bb-diag-fab{width:46px;height:46px;border-radius:50%;border:1px solid #2c2c34;background:#17171c;color:#b8f5c8;font-size:20px;line-height:1;cursor:grab;box-shadow:0 6px 20px rgba(0,0,0,.45);touch-action:none}
+.bb-diag-fab:active{cursor:grabbing}
+.bb-diag-panel{width:min(520px,92vw);background:#101014;border:1px solid #2c2c34;border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.55);overflow:hidden}
+.bb-diag-head{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#17171c;cursor:grab;touch-action:none;user-select:none}
+.bb-diag-head:active{cursor:grabbing}
+.bb-diag-title{font-size:13px;font-weight:600;color:#f5f5f7}
+.bb-diag-actions{display:flex;gap:6px}
+.bb-diag-btn{width:28px;height:28px;border-radius:50%;border:1px solid #2c2c34;background:#1d1d24;color:#c7c7cc;cursor:pointer;line-height:1}
+.bb-diag-body{height:46vh;overflow:auto;padding:8px 10px;background:#0a0a0c;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;color:#b8f5c8;white-space:pre-wrap;word-break:break-all}
