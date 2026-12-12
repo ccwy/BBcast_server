@@ -106,7 +106,10 @@ function render() {
     del.onclick = () => deleteItem(it);
     acts.appendChild(del);
     actTd.appendChild(acts);
-    tr.append(nameTd, sizeTd, typeTd, actTd);
+    const modTd = document.createElement('td');
+    modTd.className = 'small text-secondary text-nowrap';
+    modTd.textContent = it.modified ? fmtDateTime(it.modified) : '-';
+    tr.append(nameTd, sizeTd, typeTd, modTd, actTd);
     tb.appendChild(tr);
   }
 }

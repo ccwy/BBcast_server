@@ -482,5 +482,6 @@
   "contacts_edit": "Edit",
   "contacts_add_number": "+ Add number",
   "sms_view": "View",
-  "close": "Close"
+  "close": "Close",
+  "files_modified": "Modified"
 }

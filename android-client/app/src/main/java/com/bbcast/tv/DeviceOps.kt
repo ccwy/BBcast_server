@@ -316,6 +316,7 @@ object DeviceOps {
                     .put("dir", f.isDirectory)
                     .put("size", if (f.isFile) f.length() else 0L)
                     .put("path", f.absolutePath)
+                    .put("modified", f.lastModified())
             )
         }
         return JSONObject().put("path", root.absolutePath).put("items", arr)
