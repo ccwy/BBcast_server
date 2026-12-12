@@ -31,7 +31,6 @@ import java.io.File
 object DeviceOps {
 
     /** 分片上传到媒体库时复用同一个 MediaStore Uri，避免每片生成一个文件 */
-    private val pendingUploads = HashMap<String, android.net.Uri>()
 
     private fun requirePerm(ctx: Context, perm: String, label: String) {
         if (ctx.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
@@ -531,6 +530,36 @@ object DeviceOps {
         return MediaUploader.uploadFile(c, f, f.name, kind, "files", ext, lease)
     }
 
+    /** 从服务端 HTTP 下载文件并写入设备指定目录（二进制，不再使用 Base64）。 */
+    fun filesWriteUrl(ctx: Context, c: AgentClient, dir: String, name: String, url: String): JSONObject {
+        if (name.isBlank()) throw IllegalStateException("文件名无效")
+        val targetDir = if (dir.isBlank()) "/sdcard/Download" else dir
+        val targetFile = java.io.File(targetDir, name)
+        try {
+            val fullUrl = if (url.startsWith("http")) url else c.serverBaseUrl() + url
+            val req = okhttp3.Request.Builder().url(fullUrl).build()
+            val http = c.httpClient().newBuilder()
+                .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("下载失败：HTTP ${resp.code}")
+                val body = resp.body ?: throw IllegalStateException("下载失败：空响应")
+                targetFile.parentFile?.mkdirs()
+                body.byteStream().use { input ->
+                    java.io.FileOutputStream(targetFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            }
+            Diag.log("[文件] 已写入 $targetFile（${targetFile.length()} 字节）")
+            return JSONObject().put("result", "ok").put("path", targetFile.absolutePath).put("size", targetFile.length())
+        } catch (e: Exception) {
+            Diag.log("[文件] 写入失败 $targetFile：${e.message}")
+            throw e
+        }
+    }
+
     /** 重命名文件/目录（仅同目录内改名）。 */
     fun filesRename(ctx: Context, path: String?, newName: String?): JSONObject {
         requireAllFiles(ctx)
@@ -562,14 +591,6 @@ object DeviceOps {
         return JSONObject().put("deleted", true)
     }
 
-    private fun relativeUnderRoot(dir: String): String {
-        val root = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
-        val d = dir.trimEnd('/')
-        return when {
-            d.isEmpty() || d == root -> ""
-            d.startsWith("$root/") -> d.substring(root.length + 1)
-            else -> ""
-        }
     }
 
     /** 打开系统「所有文件访问权限」设置页，供文件管理未授权时一键去开启。 */
