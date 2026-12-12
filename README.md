@@ -31,7 +31,7 @@ docker load < bbcast-server-latest-linux-amd64.docker.tar.gz   # 或 arm64
 docker compose up -d
 ```
 
-4. 反向代理把你的域名（HTTPS/WSS）转发到 `http://<服务器IP>:23676`。首次打开网页创建管理员账号，生成入网码，设备端填入即可入网。
+4. 反向代理把你的域名（HTTPS/WSS）转发到 `http://<服务器IP>:23676`。首次打开网页创建管理员账号。设备端安装客户端 APK 后打开即自动入网（安装包内置服务器地址与入网公钥，无需填写，见下「自用打包客户端」）。
 
 IPv6 / host 网络用 `docker-compose.ipv6.yml`。
 
@@ -62,12 +62,27 @@ IPv6 / host 网络用 `docker-compose.ipv6.yml`。
 | `bbcast-server-latest-linux-amd64.docker.tar.gz` | 服务端镜像（x86 服务器/群晖），`docker load` 导入 |
 | `bbcast-server-latest-linux-arm64.docker.tar.gz` | 服务端镜像（ARM 服务器/群晖），`docker load` 导入 |
 
-使用：服务端导入镜像后 `docker compose up -d`；设备安装 APK 后打开，填服务端地址与入网码，授予需要的权限即可。客户端升级可在网页「设备管理」里推送新版 APK。
+使用：服务端导入镜像后 `docker compose up -d`；设备安装 APK 后打开即自动入网，授予需要的权限即可。客户端升级可在网页「设备管理」里推送新版 APK。
+
+## 自用打包客户端（重要）
+
+Release 里的客户端 APK 内置的是发布者的服务器地址与入网公钥，**自用必须用自己的域名和证书重新打包**，否则设备会连到别人的服务器。打包走 GitHub Actions 工作流（`.github/workflows/build.yml`），步骤：
+
+1. Fork 本仓库到自己的 GitHub 账号。
+2. 准备自己的服务端证书：把配对的 `server.crt` + `server.key` 放到服务端 `./data/certs/`（见上「部署」），并把 `server.crt`（公钥证书）放到一个工作流能下载到的 HTTPS 地址（例如自己的服务器静态目录、对象存储直链）。
+3. 在 Fork 仓库 **Settings → Secrets and variables → Actions → Variables** 添加两个仓库变量：
+   - `SERVER_DOMAIN`：你的服务器域名，如 `bbcast.example.com`（只填域名，不要带 `https://` 和端口）。打包时注入客户端，设备打开后连这个域名。
+   - `SERVER_PUBKEY`：上一步证书 `server.crt` 的下载地址，如 `https://example.com/server.crt`。打包时工作流下载它并内置为入网公钥，设备用它校验服务端身份。**必须是与服务端 `server.key` 配对的那张证书**，换证书后要重新打包客户端。
+4. 触发打包：仓库 **Actions → build → Run workflow**，填版本号（如 `v1.0.0`），`server_domain` / `server_pubkey` 留空即用上面两个仓库变量（也可以临时填覆盖）。或推送 `v*` tag 自动触发。
+5. 打包完成在仓库 **Releases** 下载 `BBcast-vX.Y.Z-full.apk`（或 wsonly 精简版）与服务端镜像。设备安装 APK 打开即自动入网，无需填写任何地址。
+
+注意：`SERVER_PUBKEY` 为空工作流会直接失败；证书下载地址要能公网访问（工作流在 GitHub 服务器上下载）。
 
 ## 项目来源与参考
 
-- 本项目原始来源是 **bb-cast** 项目（电视 App 内嵌 HTTP 服务、浏览器在局域网内直连电视的远程控制工具），在此基础上改造为「中心服务端 + 设备 Agent 主动出站接入 + 浏览器登录控制」的集中式架构，设备端能力（无障碍、屏幕采集、相机、定位、安装等）沿用并扩展自原项目。
-- 系统内录（AudioPolicy / REMOTE_SUBMIX 方案）参考 [scrcpy](https://github.com/Genymobile/scrcpy) 的音频采集实现思路。
+- [bb-cast](https://github.com/imbbbbb/bb-cast)：本项目原始来源。原项目是电视 App 内嵌 HTTP 服务、浏览器在局域网内直连电视的远程控制工具；在此基础上改造为「中心服务端 + 设备 Agent 主动出站接入 + 浏览器登录控制」的集中式架构，设备端能力（无障碍、屏幕采集、相机、定位、安装等）沿用并扩展自原项目。
+- [DD-Remote](https://github.com/ybblab/DD-Remote)：虚拟屏远程（独立虚拟屏幕运行应用、锁屏不亮屏、shell 引擎创建虚拟屏并注入输入）的实现思路参考。
+- [scrcpy](https://github.com/Genymobile/scrcpy)：系统内录（AudioPolicy / REMOTE_SUBMIX / AudioPlaybackCapture 方案）与屏幕采集的音频实现思路参考。
 - 实时画面传输使用 WebRTC，失败时回退 WebSocket。
 
 ## 目录
