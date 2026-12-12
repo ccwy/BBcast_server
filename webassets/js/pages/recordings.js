@@ -284,14 +284,14 @@ function playPcm(pcm, sr) {
   playNext += buf.duration;
 }
 
-function onAudioFrame(data) {
-  if (!data || !data.pcm || (!state.talkOn && !state.listenOn)) return;
-  try {
-    const bin = atob(data.pcm);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    playPcm(new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2)), data.sr || 44100);
-  } catch (_) {}
+function onAudioBinary(u8) {
+  if (!u8 || u8.byteLength < 8 || u8[0] !== 3 || (!state.talkOn && !state.listenOn)) return;
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const sr = dv.getUint32(2, true);
+  if (sr < 8000 || sr > 48000) return;
+  const payload = u8.subarray(6);
+  if (!payload.byteLength || payload.byteLength % 2) return;
+  playPcm(new Int16Array(payload.slice().buffer, 0, payload.byteLength / 2), sr);
 }
 
 // ---------- 客户端麦克风监听 ----------
@@ -323,7 +323,7 @@ async function stopListen(silent = false) {
 }
 
 // ---------- 实时对话 ----------
-function pcm16Base64(float32, inRate, outRate = 44100) {
+function pcm16Bytes(float32, inRate, outRate = 44100) {
   const ratio = inRate / outRate;
   const n = Math.floor(float32.length / ratio);
   const out = new Int16Array(n);
@@ -332,12 +332,17 @@ function pcm16Base64(float32, inRate, outRate = 44100) {
     s = Math.max(-1, Math.min(1, s));
     out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
-  const bytes = new Uint8Array(out.buffer);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(bin);
+  return new Uint8Array(out.buffer);
+}
+
+/** 对讲音频帧：[0]=3 [1]=0 [2..5]=sampleRate uint32 LE [6..]=PCM16LE */
+function audioFrame(pcm, sr = 44100) {
+  const out = new Uint8Array(6 + pcm.byteLength);
+  out[0] = 3;
+  out[1] = 0;
+  new DataView(out.buffer).setUint32(2, sr, true);
+  out.set(pcm, 6);
+  return out;
 }
 
 async function startTalk() {
@@ -364,8 +369,8 @@ async function startTalk() {
     mute.gain.value = 0;
     node.onaudioprocess = e => {
       if (!state.talkOn || !state.wsReady || !state.ws) return;
-      const pcm = pcm16Base64(e.inputBuffer.getChannelData(0), c.sampleRate, 44100);
-      state.ws.send(JSON.stringify({ type: 'talk', pcm, sr: 44100 }));
+      const pcm = pcm16Bytes(e.inputBuffer.getChannelData(0), c.sampleRate, 44100);
+      state.ws.sendBinary(audioFrame(pcm, 44100));
     };
     src.connect(node); node.connect(mute); mute.connect(c.destination);
     state.micNode = { src, node, mute };
@@ -502,7 +507,7 @@ async function main() {
     onOpen: () => { state.wsReady = true; },
     onClose: () => { state.wsReady = false; if (state.talkOn) stopTalk(true); if (state.listenOn) stopListen(true); },
     onMessage: m => {
-      if (m && m.type === 'audio') onAudioFrame(m.data);
+      if (m instanceof ArrayBuffer) onAudioBinary(new Uint8Array(m));
     },
   });
   window.addEventListener('beforeunload', () => {

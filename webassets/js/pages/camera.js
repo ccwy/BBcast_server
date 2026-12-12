@@ -1,6 +1,6 @@
 // 相机页：设备相机实时预览（WS 帧）、拍照/录像并保存到服务端媒体库、浏览与删除。
 import { $, fmtTime, fmtSize } from '../core/dom.js';
-import { postData, imageUrl, friendlyError } from '../core/remote.js';
+import { postData, friendlyError } from '../core/remote.js';
 import { api } from '../core/auth.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
@@ -62,25 +62,37 @@ function waitFrame(ms) {
   });
 }
 
-// 相机预览帧经现有浏览器 WS 通道下发（设备 -> 服务端 -> 本页）
+// 相机预览帧经现有浏览器 WS 通道下发（设备 -> 服务端 -> 本页）。
+// 帧格式：[0]=4 [1]=flags [2..]=JPEG；浏览器直接用 Blob URL 显示，不再经过 Base64。
+let previewUrl = null;
+function onCameraFrame(u8) {
+  if (!u8 || u8.byteLength < 3 || u8[0] !== 4) return;
+  state.gotFrame = true;
+  if (frameWaiter) {
+    const r = frameWaiter;
+    frameWaiter = null;
+    if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
+    r();
+  }
+  const img = $('#camPreview');
+  if (!img) return;
+  const blob = new Blob([u8.subarray(2)], { type: 'image/jpeg' });
+  const url = URL.createObjectURL(blob);
+  const old = previewUrl;
+  previewUrl = url;
+  img.onload = () => { if (old) URL.revokeObjectURL(old); };
+  img.src = url;
+  img.classList.remove('d-none');
+  $('#camEmpty').classList.add('d-none');
+}
+
 const sock = createSocket({
   onMessage(m) {
-    if (m && m.type === 'camera_frame' && m.data && m.data.jpegBase64) {
-      state.gotFrame = true;
-      if (frameWaiter) {
-        const r = frameWaiter;
-        frameWaiter = null;
-        if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
-        r();
-      }
-      const img = $('#camPreview');
-      if (!img) return;
-      img.src = imageUrl(m.data.jpegBase64, 'image/jpeg');
-      img.classList.remove('d-none');
-      $('#camEmpty').classList.add('d-none');
-    }
+    if (m instanceof ArrayBuffer) onCameraFrame(new Uint8Array(m));
   },
 });
+
+window.addEventListener('beforeunload', () => { if (previewUrl) URL.revokeObjectURL(previewUrl); });
 
 function updateButtons() {
   $('#camPreviewBtn').textContent = t(state.preview ? 'camera_preview_off' : 'camera_preview_on');

@@ -10,14 +10,18 @@ import kotlin.concurrent.thread
  * 连续 2 秒没有新数据就自动释放，避免网页异常断开后一直占着音频输出。
  */
 object AudioPlayer {
-    private const val SR = 44100
+    private var sampleRate = 44100
     private var track: AudioTrack? = null
     private var lastWrite = 0L
     private var watchdog: Thread? = null
 
     @Synchronized
-    fun write(pcm: ByteArray) {
+    fun write(pcm: ByteArray, sr: Int = 44100) {
         if (pcm.isEmpty()) return
+        if (sr != sampleRate) {
+            closeLocked()
+            sampleRate = sr
+        }
         val t = ensure()
         if (t == null) return
         lastWrite = System.currentTimeMillis()
@@ -36,7 +40,7 @@ object AudioPlayer {
         val old = track
         if (old != null && old.playState == AudioTrack.PLAYSTATE_PLAYING) return old
         closeLocked()
-        val min = AudioTrack.getMinBufferSize(SR, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val min = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val buf = if (min > 0) min * 4 else 16384
         val t = try {
             AudioTrack.Builder()
@@ -49,7 +53,7 @@ object AudioPlayer {
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(SR)
+                        .setSampleRate(sampleRate)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )

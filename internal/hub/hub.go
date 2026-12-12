@@ -25,9 +25,8 @@ const (
 	maxQueuedVideo = 6
 	// 重同步最长等待关键帧的时间。超时视为状态卡死，恢复放行 delta，避免永久黑屏。
 	videoResyncMaxWait = 3 * time.Second
-	// 二进制媒体帧头：byte0 媒体类型（1=H.264 视频，2=JPEG 截屏），byte1 flags(bit0=关键帧)，
+	// 二进制媒体帧头见 media_frame.go：byte0 媒体类型，byte1 flags(bit0=关键帧)，
 	// 其后为负载。非视频帧不进入视频重同步队列，直接透传。
-	binaryKindVideo = 1
 )
 
 // resyncNotice 告诉浏览器上游已丢帧、参考链断裂：跳过 delta，只等关键帧恢复。
@@ -121,13 +120,26 @@ func (d *DeviceConn) SendRaw(b []byte) error {
 	}
 }
 
-// SendBinary 以二进制帧发送（保留与浏览器方向的对称能力；当前下发命令均为文本）。
+// SendBinary 以二进制帧发送（保留与浏览器方向的对称能力；下发控制命令仍为文本）。
 func (d *DeviceConn) SendBinary(b []byte) error {
 	select {
 	case d.send <- outMsg{bin: true, data: b}:
 		return nil
 	case <-d.closed:
 		return ErrOffline
+	}
+}
+
+// TrySendBinary 以二进制帧非阻塞发送。对讲音频是实时流，设备发送队列满时宁可丢这一小段，
+// 也不能让浏览器 WS 读循环被阻塞，否则会把控制消息一起拖住。
+func (d *DeviceConn) TrySendBinary(b []byte) bool {
+	select {
+	case d.send <- outMsg{bin: true, data: b}:
+		return true
+	case <-d.closed:
+		return false
+	default:
+		return false
 	}
 }
 
@@ -475,8 +487,12 @@ func (h *Hub) FanoutFrame(tenant, deviceID string, msg []byte) {
 // 视频帧走重同步状态机：积压超限时不是丢掉一帧了事，而是进入 awaitingKey 只放行关键帧，
 // 并通过 resyncPending 让浏览器跳过 delta 等待 IDR —— 全程不会出现参考链断裂的花屏。
 func (h *Hub) FanoutBinaryFrame(tenant, deviceID string, raw []byte) {
-	isVideo := len(raw) >= 2 && raw[0] == binaryKindVideo
-	key := isVideo && raw[1]&1 != 0
+	f, ok := ParseMediaFrame(raw)
+	if !ok {
+		return
+	}
+	isVideo := f.Kind == MediaKindVideo
+	key := isVideo && f.Flags&1 != 0
 
 	h.mu.RLock()
 	targets := make([]*Browser, 0, len(h.browsers))
@@ -489,12 +505,31 @@ func (h *Hub) FanoutBinaryFrame(tenant, deviceID string, raw []byte) {
 
 	for _, b := range targets {
 		if !isVideo {
+			// 音频/相机/截屏都是独立小帧，不进入视频重同步状态机。
 			b.TrySendBinary(raw)
 			continue
 		}
 		// 重同步通知由 OfferVideo 内部置位、写协程优先发出，这里无需再判断返回值
 		b.OfferVideo(raw, key)
 	}
+}
+
+// SendBinary 把二进制帧下发给设备（浏览器→设备实时对讲）。
+func (h *Hub) SendBinary(deviceID string, raw []byte) error {
+	d, ok := h.Get(deviceID)
+	if !ok {
+		return ErrOffline
+	}
+	return d.SendBinary(raw)
+}
+
+// TrySendBinary 非阻塞下发实时音频；队列满时丢弃，不阻塞浏览器读循环。
+func (h *Hub) TrySendBinary(deviceID string, raw []byte) bool {
+	d, ok := h.Get(deviceID)
+	if !ok {
+		return false
+	}
+	return d.TrySendBinary(raw)
 }
 
 func (h *Hub) SendFrame(deviceID string, v any) error {

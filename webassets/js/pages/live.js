@@ -10,7 +10,7 @@ import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
 import { setupKeys } from '../features/keys.js';
-import { setupAudio, audioStop, isAudioOn, onAudioFrame, onAudioRtc } from '../features/audio.js';
+import { setupAudio, audioStop, isAudioOn, onAudioBinary, onAudioRtc } from '../features/audio.js';
 import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/volume.js';
 import { applyState, resetDiag, permOk, diagEvent } from '../features/diag.js';
 
@@ -659,11 +659,14 @@ function onMessage(m) {
     return;
   }
   if (m instanceof ArrayBuffer) {
+    const u8 = new Uint8Array(m);
+    // 音频和视频共用一条 WSS：按帧头 kind 分派，音频不能交给视频解码器。
+    if (u8[0] === 3) { onAudioBinary(u8); return; }
     // 实时视频：强制 RTC / 仅 P2P 时不接受 WS 视频帧，避免“选了 RTC 实际还在走 WS”的假象。
     // 看屏模式是例外：设备端截屏 JPEG 只走 WS，此时即使策略是 RTC 也必须接收，
     // 否则页面会一直停在“正在截屏…”的黑屏占位。
     if (!state.shotMode && (transportMode === 'rtc' || transportMode === 'p2p')) return;
-    onBinary(new Uint8Array(m));
+    onBinary(u8);
     return;
   }
   if (m.type === 'state') {
@@ -708,7 +711,6 @@ function onMessage(m) {
     syncLiveControls();
   }
   else if (m.type === 'screen_config') onConfig(m.data);
-  else if (m.type === 'audio') onAudioFrame(m.data);
   else if (m.type === 'screen_resync') onResync();
 }
 

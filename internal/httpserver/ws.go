@@ -45,9 +45,22 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 	}
 
 	for {
-		_, raw, err := conn.ReadMessage()
+		mt, raw, err := conn.ReadMessage()
 		if err != nil {
 			return
+		}
+		// 浏览器→设备实时对讲：只接受二进制 PCM16 音频帧，控制消息仍走 JSON。
+		// 其他二进制类型一律丢弃，避免登录会话伪造视频/相机帧占用设备队列。
+		if mt == websocket.BinaryMessage {
+			if deviceID == "" || len(raw) > 256<<10 {
+				continue
+			}
+			f, ok := hub.ParseMediaFrame(raw)
+			if !ok || f.Kind != hub.MediaKindAudio {
+				continue
+			}
+			s.H.TrySendBinary(deviceID, raw)
+			continue
 		}
 		var m map[string]any
 		if err := json.Unmarshal(raw, &m); err != nil {

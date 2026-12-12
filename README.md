@@ -354,10 +354,17 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 | `{type:"key", key:"BACK"|"HOME"|"RECENTS"|...}` | `key` |
 | `{type:"audio", op:"start"|"stop", source:"mic"|"internal"}` | `audio_<op>` |
 | `{type:"location", op:"start"|"stop"}` | `location_<op>` |
-| `{type:"talk", pcm:"<base64 PCM16>", sr:44100}` | `audio_play`（浏览器麦克风 → 设备扬声器） |
-| `{type:"talk_stop"}` | `audio_play_stop` |
+| **二进制音频帧** `[3][flags][sampleRate u32 LE][PCM16LE]` | 直接下发设备播放（浏览器麦克风 → 设备扬声器），不再 Base64 |
+| `{type:"talk_stop"}` | `audio_play_stop`（兼容旧页面；新页面仍用这条 JSON 控制停止） |
 
-**服务端 → 浏览器**（`type`）：`state`（状态，含合并的服务端推送记录/peers）、`screen_config`（H.264 编码配置 codec+SPS/PPS）、`screen_resync`（丢帧重同步提示）、`audio`（PCM16）、`camera_frame`（相机 JPEG）、`location`；以及**二进制媒体帧**（H.264 Annex-B：`[0]=kind(1=视频)`，`[1]=flags(bit0=关键帧)`；JPEG 看屏：`[0]=kind(2=JPEG)`，`[1]=flags(保留)`，其后为 JPEG 裸字节）。
+**服务端 → 浏览器**：控制/状态仍走 JSON 文本——`state`（状态，含合并的服务端推送记录/peers）、`screen_config`（H.264 编码配置 codec+SPS/PPS）、`screen_resync`（丢帧重同步提示）、`location`。媒体统一走**二进制帧**：
+
+| kind | 格式 | 用途 |
+|---|---|---|
+| 1 | `[1][flags bit0=关键帧][H.264 Annex-B]` | 实时视频 |
+| 2 | `[2][flags][JPEG]` | 看屏截屏 |
+| 3 | `[3][flags][sampleRate u32 LE][PCM16LE]` | 设备声音/对讲音频 |
+| 4 | `[4][flags][JPEG]` | 相机预览 |
 
 ---
 
@@ -375,8 +382,9 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
    | 设备→服务端 | `{"t":"state","data":{...TvState}}` | 状态上报（缓存 + 广播给浏览器） |
    | 设备→服务端 | `{"t":"res","reqId":"...","ok":true,"data":{...}}` | 命令结果 |
    | 设备→服务端 | `{"t":"screen_config","data":{codec,sps}}` | H.264 编码配置 |
-   | 设备→服务端 | **二进制消息** | 实时画面 H.264 裸帧（`[0]=1`，`[1]` bit0=关键帧）；看屏 JPEG（`[0]=2`，`[1]` 保留，其后 JPEG 裸字节） |
-   | 设备→服务端 | `{"t":"audio","data":{...}}` / `{"t":"camera_frame","data":{...}}` / `{"t":"location","data":{lat,lng,accuracy,provider}}` | 音频/相机/定位帧 |
+   | 设备→服务端 | **二进制消息** | 媒体统一二进制：`1` H.264 视频（`[1]` bit0=关键帧）；`2` 看屏 JPEG；`3` PCM16 音频（`[2..5]` 采样率 u32 LE，`[6..]` PCM）；`4` 相机 JPEG |
+   | 设备→服务端 | `{"t":"location","data":{lat,lng,accuracy,provider}}` | 定位帧（控制/状态类仍走 JSON） |
+   | 服务端→设备 | **二进制消息** `[3][flags][sampleRate u32 LE][PCM16LE]` | 浏览器实时对讲音频 |
    | 设备→服务端 | `{"t":"push_status","data":{pushId,status,reason}}` | 安装状态回报 |
    | 服务端→设备 | `{"t":"ping","ts":...}` | 服务端心跳 |
    | 服务端→设备 | `{"t":"cfg","data":{"diag":true}}` | 配置同步：`diag` 控制电视上诊断入口按钮/窗口的显隐。**只有服务端显式设置过**（`devices.diag_set=1`）才在握手后下发，否则保留客户端默认（首次安装隐藏）；网页改开关时即时下发 |

@@ -166,8 +166,17 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[设备] deviceId=%s 连接断开：%v", dev.ID, err)
 			return
 		}
-		// 设备实时画面媒体帧：二进制透传给正在观看的浏览器（省去 base64 + JSON 编解码与 33% 体积膨胀）
+		// 设备实时媒体帧：二进制直接分发，不再走 base64 + JSON。
 		if mt == websocket.BinaryMessage {
+			f, ok := hub.ParseMediaFrame(raw)
+			if !ok {
+				continue
+			}
+			if f.Kind == hub.MediaKindAudio && s.AudioSink != nil {
+				// 录音器可能把数据交给后台写盘，复制一份，避免复用 WebSocket 读缓冲区。
+				pcm := append([]byte(nil), f.Payload...)
+				s.AudioSink.WriteAudio(d.ID, d.TenantID, pcm, int(f.SampleRate))
+			}
 			s.H.FanoutBinaryFrame(d.TenantID, d.ID, raw)
 			continue
 		}
@@ -230,25 +239,43 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				s.H.FanoutSignaling(d.TenantID, d.ID, b)
 			}
 		case "audio":
-			// 设备音频帧（PCM16 base64），转发给浏览器 WebAudio 播放；
-			// 服务端录音开启时同时落盘，不影响原有实时播放链路。
-			msg := []byte(`{"type":"audio","data":` + string(m.Data) + `}`)
-			if s.AudioSink != nil {
-				var a struct {
-					PCM string `json:"pcm"`
-					SR  int    `json:"sr"`
-				}
-				if json.Unmarshal(m.Data, &a) == nil && a.PCM != "" {
-					if pcm, err := base64.StdEncoding.DecodeString(a.PCM); err == nil {
-						s.AudioSink.WriteAudio(d.ID, d.TenantID, pcm, a.SR)
-					}
-				}
+			// 兼容旧客户端：旧版把 PCM16 以 base64 放在 JSON 里。
+			// 服务端解码后统一转成二进制帧再发给浏览器，新浏览器不再需要 base64 解码。
+			var a struct {
+				PCM string `json:"pcm"`
+				SR  int    `json:"sr"`
 			}
-			s.H.FanoutFrame(d.TenantID, d.ID, msg)
+			if json.Unmarshal(m.Data, &a) != nil || a.PCM == "" {
+				continue
+			}
+			pcm, err := base64.StdEncoding.DecodeString(a.PCM)
+			if err != nil || len(pcm) == 0 {
+				continue
+			}
+			sr := a.SR
+			if sr <= 0 {
+				sr = 44100
+			}
+			if sr < 8000 || sr > 48000 {
+				continue
+			}
+			if s.AudioSink != nil {
+				s.AudioSink.WriteAudio(d.ID, d.TenantID, pcm, sr)
+			}
+			s.H.FanoutBinaryFrame(d.TenantID, d.ID, hub.BuildAudioFrame(uint32(sr), pcm))
 		case "camera_frame":
-			// 相机预览帧（JPEG base64），转发给打开相机页的浏览器
-			msg := []byte(`{"type":"camera_frame","data":` + string(m.Data) + `}`)
-			s.H.FanoutFrame(d.TenantID, d.ID, msg)
+			// 兼容旧客户端：相机 JPEG 以 base64 放在 JSON 里；转成二进制相机帧后转发。
+			var c struct {
+				JPEGBase64 string `json:"jpegBase64"`
+			}
+			if json.Unmarshal(m.Data, &c) != nil || c.JPEGBase64 == "" {
+				continue
+			}
+			jpeg, err := base64.StdEncoding.DecodeString(c.JPEGBase64)
+			if err != nil || len(jpeg) == 0 {
+				continue
+			}
+			s.H.FanoutBinaryFrame(d.TenantID, d.ID, hub.BuildCameraFrame(jpeg))
 		case "location":
 			var loc struct {
 				Lat      float64 `json:"lat"`

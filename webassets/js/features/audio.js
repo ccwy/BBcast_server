@@ -92,16 +92,15 @@ export function onAudioRtc(bytes, sampleRate) {
   playPcm(pcm, sampleRate);
 }
 
-export function onAudioFrame(data) {
-  if (!audioOn || !data || !data.pcm) return;
-  const c = ensureAudio();
-  if (!c) return;
-  let bytes;
-  try {
-    const bin = atob(data.pcm);
-    bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  } catch (_) { return; }
-  const pcm = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
-  playPcm(pcm, data.sr || 44100);
+/** WSS 二进制音频帧：[0]=3 [1]=flags [2..5]=sampleRate uint32 LE [6..]=PCM16LE。 */
+export function onAudioBinary(u8) {
+  if (!audioOn || !u8 || u8.byteLength < 8 || u8[0] !== 3) return;
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const sr = dv.getUint32(2, true);
+  if (sr < 8000 || sr > 48000) return;
+  const payload = u8.subarray(6);
+  if (!payload.byteLength || payload.byteLength % 2) return;
+  // subarray 的 byteOffset 可能不是 2 的倍数，复制一份再按 Int16 解析，避免对齐异常。
+  const pcm = new Int16Array(payload.slice().buffer, 0, payload.byteLength / 2);
+  playPcm(pcm, sr);
 }

@@ -70,7 +70,7 @@ Go 服务端把 `data.type` 提升为 `rtc_answer` / `rtc_ice` / `rtc_state` / `
 
 - `ctl`：有序可靠；第一条消息 `{"type":"auth","token":"..."}`，设备校验通过回 `auth_ok`；
 - `video`：无序，`maxPacketLifeTime: 220`；
-- `audio`：无序，`maxPacketLifeTime: 80`；8 字节头 `sampleRate u32 LE | sequence u32 LE` + PCM16LE 单声道，RTC 未就绪时自动回退 WS 的 PCM base64。
+- `audio`：无序，`maxPacketLifeTime: 80`；8 字节头 `sampleRate u32 LE | sequence u32 LE` + PCM16LE 单声道，RTC 未就绪时自动回退 WSS 二进制 PCM 帧（`[3][flags][sampleRate u32 LE][PCM16LE]`），不再 Base64。
 
 视频帧按 15,000 字节切片，每片 22 字节头：
 

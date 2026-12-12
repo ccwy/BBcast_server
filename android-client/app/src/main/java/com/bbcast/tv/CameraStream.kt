@@ -13,7 +13,6 @@ import android.media.CamcorderProfile
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.SystemClock
-import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -149,7 +148,7 @@ object CameraStream {
                                         try {
                                             val nv21 = if (fmt == ImageFormat.YV12) yv12ToNv21(frame, w, h) else frame
                                             val jpeg = nv21ToJpeg(nv21, w, h)
-                                            c2?.sendCameraFrame(Base64.encodeToString(jpeg, Base64.NO_WRAP))
+                                            c2?.sendCameraFrame(jpeg)
                                             framesSent++
                                             if (framesSent == 1L || framesSent % 100 == 0L) {
                                                 Diag.log("[相机] 已回传 $framesSent 帧")

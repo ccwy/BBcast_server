@@ -44,6 +44,8 @@ class AgentClient(
         fun onConfig(diag: Boolean)
         /** WebRTC 信令（offer/ice/restart/cancel），由 [com.bbcast.tv.rtc.RtcSession] 处理 */
         fun onRtc(data: JSONObject)
+        /** 服务端下发的二进制对讲音频（PCM16LE），直接写设备扬声器，不再走 Base64/JSON。 */
+        fun onAudioBinary(pcm: ByteArray, sampleRate: Int)
         fun onClosed(reason: String)
     }
 
@@ -77,6 +79,14 @@ class AgentClient(
                     handle(text)
                 } catch (e: Exception) {
                     Diag.log("处理服务端帧失败：$e")
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+                try {
+                    handleBinary(bytes.toByteArray())
+                } catch (e: Exception) {
+                    Diag.log("处理服务端二进制帧失败：$e")
                 }
             }
 
@@ -153,6 +163,23 @@ class AgentClient(
         }
     }
 
+    /**
+     * 服务端下行二进制帧（目前只有实时对讲音频）：
+     * [0]=3 [1]=flags [2..5]=sampleRate uint32 LE [6..]=PCM16LE。
+     * 其他类型直接丢弃，避免把未知二进制误当音频播放。
+     */
+    private fun handleBinary(data: ByteArray) {
+        if (data.size < 6 || data[0].toInt() != 3) return
+        val sr = (data[2].toInt() and 0xff) or
+            ((data[3].toInt() and 0xff) shl 8) or
+            ((data[4].toInt() and 0xff) shl 16) or
+            ((data[5].toInt() and 0xff) shl 24)
+        if (sr < 8000 || sr > 48000) return
+        val pcm = data.copyOfRange(6, data.size)
+        if (pcm.isEmpty() || pcm.size % 2 != 0) return
+        listener.onAudioBinary(pcm, sr)
+    }
+
     fun sendHeartbeat() {
         ws?.send(JSONObject().put("t", "hb").put("ts", System.currentTimeMillis()).toString())
     }
@@ -210,10 +237,24 @@ class AgentClient(
         }
     }
 
-    /** 音频：一帧 PCM16 Base64（单声道） */
-    fun sendAudio(pcmBase64: String, sampleRate: Int) {
-        val data = JSONObject().put("pcm", pcmBase64).put("sr", sampleRate)
-        ws?.send(JSONObject().put("t", "audio").put("data", data).toString())
+    /** 音频：发送一帧 PCM16 二进制（单声道）。
+     *  帧格式：[0]=kind(3=音频), [1]=flags, [2..5]=sampleRate uint32 LE, [6..]=PCM16LE。
+     *  WSS/RTC 回退都走二进制，不再 Base64。 */
+    fun sendAudio(pcm: ByteArray, sampleRate: Int) {
+        if (pcm.isEmpty()) return
+        val out = ByteArray(pcm.size + 6)
+        out[0] = 3
+        out[1] = 0
+        out[2] = (sampleRate and 0xff).toByte()
+        out[3] = ((sampleRate ushr 8) and 0xff).toByte()
+        out[4] = ((sampleRate ushr 16) and 0xff).toByte()
+        out[5] = ((sampleRate ushr 24) and 0xff).toByte()
+        System.arraycopy(pcm, 0, out, 6, pcm.size)
+        try {
+            ws?.send(out.toByteString())
+        } catch (e: Exception) {
+            Diag.log("[音频] WS 帧发送异常：${e.message}")
+        }
     }
 
     /** 定位上报：lat/lng/精度/来源 */
@@ -222,10 +263,19 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "location").put("data", data).toString())
     }
 
-    /** 相机预览帧（JPEG Base64），服务端原样转发给正在看相机页的浏览器 */
-    fun sendCameraFrame(jpegBase64: String) {
-        val data = JSONObject().put("jpegBase64", jpegBase64)
-        ws?.send(JSONObject().put("t", "camera_frame").put("data", data).toString())
+    /** 相机预览帧：二进制 JPEG。
+     *  帧格式：[0]=kind(4=相机), [1]=flags, [2..]=JPEG 裸字节。 */
+    fun sendCameraFrame(jpeg: ByteArray) {
+        if (jpeg.isEmpty()) return
+        val out = ByteArray(jpeg.size + 2)
+        out[0] = 4
+        out[1] = 0
+        System.arraycopy(jpeg, 0, out, 2, jpeg.size)
+        try {
+            ws?.send(out.toByteString())
+        } catch (e: Exception) {
+            Diag.log("[相机] WS 帧发送异常：${e.message}")
+        }
     }
 
     /** 设备媒体直传需要的服务端地址与设备 ID */
