@@ -1431,7 +1431,7 @@ func (s *Server) handleContactsAdd(w http.ResponseWriter, r *http.Request, sess 
 		writeErr(w, http.StatusUnprocessableEntity, "姓名或号码无效")
 		return
 	}
-	s.relayData(w, r, sess, "contacts_add", map[string]any{"name": req.Name, "numbers": nums}, 20000)
+	s.relayData(w, r, sess, "contacts_add", map[string]any{"name": req.Name, "numbers": nums, "number": nums[0]}, 20000)
 }
 
 func cleanNumbers(numbers []string, single string) []string {
@@ -1469,7 +1469,7 @@ func (s *Server) handleContactsEdit(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusUnprocessableEntity, "联系人信息无效")
 		return
 	}
-	s.relayData(w, r, sess, "contacts_edit", map[string]any{"id": req.ID, "name": req.Name, "numbers": nums}, 20000)
+	s.relayData(w, r, sess, "contacts_edit", map[string]any{"id": req.ID, "name": req.Name, "numbers": nums, "number": nums[0]}, 20000)
 }
 
 // handleContactsDelete 按姓名/号码删除设备通讯录中的联系人。
