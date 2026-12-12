@@ -55,12 +55,35 @@ class AgentService : Service() {
         val vc = if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
         Diag.log("客户端版本 ${pi.versionName ?: "?"} ($vc)")
         Diag.log("Agent 服务启动")
+        startForegroundWithTypes()
+        scope.launch {
+            if (ServerConfig.isConfigured(this@AgentService)) {
+                withContext(Dispatchers.Main) { connect() }
+            } else {
+                startEnrollRetry()
+            }
+        }
+        StatePublisher.start(this, { client }, scope)
+        // 安装真实结果（成功/失败）回写服务端，避免网页安装记录一直停在“排队中”
+        Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) }
+        registerNetwork()
+        restoreAccessibility()
+        // 保活（跨 Android 6~17）：部署周期看门狗。
+        // 电池优化白名单改在 MainActivity 前台申请，后台 startActivity 会被拦截。
+        KeepAlive.scheduleWatchdog(this)
+    }
+
+    /**
+     * 按当前已授予权限刷新前台服务类型。
+     * Android 11+ 后台使用相机/麦克风必须带对应 FGS 类型；服务启动后才授予的权限
+     * 必须重新 startForeground 补上类型，否则相机能“打开”但拿不到画面（偶发失败主因）。
+     */
+    private fun startForegroundWithTypes() {
         Notify.ensureChannel(this, CHANNEL, "BB Cast Agent")
         val n = Notify.builder(this, CHANNEL)
             .setContentTitle(getString(R.string.notif_running))
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()
-        // Android 11+ 在后台使用相机/麦克风必须声明对应的前台服务类型，否则相机能“打开”但拿不到画面
         var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
@@ -80,21 +103,6 @@ class AgentService : Service() {
             Diag.log("startForeground 失败：${e.javaClass.simpleName}: ${e.message}")
             KeepAlive.scheduleWatchdog(this)
         }
-        scope.launch {
-            if (ServerConfig.isConfigured(this@AgentService)) {
-                withContext(Dispatchers.Main) { connect() }
-            } else {
-                startEnrollRetry()
-            }
-        }
-        StatePublisher.start(this, { client }, scope)
-        // 安装真实结果（成功/失败）回写服务端，避免网页安装记录一直停在“排队中”
-        Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) }
-        registerNetwork()
-        restoreAccessibility()
-        // 保活（跨 Android 6~17）：部署周期看门狗。
-        // 电池优化白名单改在 MainActivity 前台申请，后台 startActivity 会被拦截。
-        KeepAlive.scheduleWatchdog(this)
     }
 
     /** 入网失败重试间隔：前 10 分钟每 5 秒，10–30 分钟每 10 秒，30–60 分钟每 20 秒，60 分钟后每 30 秒。 */
@@ -393,6 +401,7 @@ class AgentService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_REFRESH_FGS) startForegroundWithTypes()
         // 被系统杀掉后尽量重启（配合看门狗 + 开机广播，跨版本提高存活率）
         return android.app.Service.START_STICKY
     }
@@ -423,6 +432,15 @@ class AgentService : Service() {
 
     companion object {
         private const val CHANNEL = "agent"
+        private const val ACTION_REFRESH_FGS = "com.bbcast.tv.REFRESH_FGS"
+
+        /** 权限刚授予后刷新 FGS 类型（相机/麦克风），服务未运行时忽略。 */
+        fun refreshForegroundTypes(ctx: Context) {
+            try {
+                ctx.startService(Intent(ctx, AgentService::class.java).setAction(ACTION_REFRESH_FGS))
+            } catch (_: Exception) {
+            }
+        }
 
         /** 连接/启动失败原因，主界面据此显示 */
         @Volatile var startError: String? = null
