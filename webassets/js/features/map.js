@@ -309,7 +309,14 @@ function updateScaleLabel() {
 
 setInterval(() => {
   const el = $('#map');
-  if (el && el.offsetParent !== null) updateScaleLabel();
+  if (el && el.offsetParent !== null) {
+    updateScaleLabel();
+    if (currentLoc && currentLoc.hasLoc) {
+      const keepFollow = follow; follow = false;
+      placeMarker(currentLoc);
+      follow = keepFollow;
+    }
+  }
 }, 500);
 
 function buildMap() {
@@ -498,10 +505,10 @@ function placeMarker(d, focusZoom = false) {
   const zoom = DEFAULT_ZOOM;
   const radius = Math.max(Number(d.accuracy) || 0, 30);
   if (provider === 'osm' && lmap && window.L) {
-    if (lmarker) lmarker.setLatLng([p.lat, p.lng]);
+    if (lmarker) { lmarker.setLatLng([p.lat, p.lng]); if (!lmap.hasLayer(lmarker)) lmarker.addTo(lmap); lmarker.setZIndexOffset(1000); }
     else {
       const pin = L.divIcon({ className: 'bb-loc-pin', html: '<span class="bb-loc-pin-dot"></span>', iconSize: [28, 28], iconAnchor: [14, 14], popupAnchor: [0, -16] });
-      lmarker = L.marker([p.lat, p.lng], { icon: pin, keyboard: false }).addTo(lmap).bindPopup(esc(d.name || '当前位置'));
+      lmarker = L.marker([p.lat, p.lng], { icon: pin, keyboard: false, zIndexOffset: 1000 }).addTo(lmap).bindPopup(esc(d.name || '当前位置'));
     }
     if (lacc) lacc.setLatLng([p.lat, p.lng]).setRadius(radius);
     else lacc = L.circle([p.lat, p.lng], { radius, color: '#2997ff', weight: 1, fillColor: '#2997ff', fillOpacity: .08 }).addTo(lmap);
@@ -512,8 +519,8 @@ function placeMarker(d, focusZoom = false) {
       else lmap.panTo([p.lat, p.lng], { animate: true });
     }
   } else if (provider === 'amap' && amap && window.AMap) {
-    if (amapMarker) amapMarker.setPosition([p.lng, p.lat]);
-    else amapMarker = new AMap.Marker({ position: [p.lng, p.lat] , map: amap });
+    if (amapMarker) { amapMarker.setPosition([p.lng, p.lat]); amapMarker.setMap(amap); }
+    else amapMarker = new AMap.Marker({ position: [p.lng, p.lat], map: amap, zIndex: 1000 });
     if (amapAcc) { amapAcc.setCenter([p.lng, p.lat]); amapAcc.setRadius(radius); }
     else amapAcc = new AMap.Circle({ center: [p.lng, p.lat], radius, strokeColor: '#2997ff', strokeWeight: 1, fillColor: '#2997ff', fillOpacity: .08, map: amap });
     if (follow) {
@@ -522,7 +529,7 @@ function placeMarker(d, focusZoom = false) {
     }
   } else if (provider === 'baidu' && bmap && window.BMap) {
     const pt = new BMap.Point(p.lng, p.lat);
-    if (bmapMarker) bmapMarker.setPosition(pt);
+    if (bmapMarker) { bmapMarker.setPosition(pt); if (!bmap.getOverlays().includes(bmapMarker)) bmap.addOverlay(bmapMarker); }
     else { bmapMarker = new BMap.Marker(pt); bmap.addOverlay(bmapMarker); }
     if (bmapAcc) { bmapAcc.setCenter(pt); bmapAcc.setRadius(radius); }
     else { bmapAcc = new BMap.Circle(pt, radius, { strokeColor: '#2997ff', strokeWeight: 1, fillColor: '#2997ff', fillOpacity: .08 }); bmap.addOverlay(bmapAcc); }
