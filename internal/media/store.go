@@ -41,6 +41,58 @@ type Store struct {
 	mu     sync.Mutex
 	items  []Item
 	loaded bool
+
+	// mem 相册/文件预览内存存储：预览不是下载，不落持久化目录；
+	// 总量限额内放内存，超限才走磁盘临时目录兜底。10 分钟过期。
+	memMu    sync.Mutex
+	mem      map[string]memItem
+	memBytes int64
+}
+
+type memItem struct {
+	item Item
+	data []byte
+	at   time.Time
+}
+
+const memPreviewCap = 256 << 20
+
+func (s *Store) saveMem(item Item, data []byte) (Item, bool) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	now := time.Now()
+	for id, m := range s.mem {
+		if now.Sub(m.at) > 10*time.Minute {
+			s.memBytes -= int64(len(m.data))
+			delete(s.mem, id)
+		}
+	}
+	if s.memBytes+int64(len(data)) > memPreviewCap {
+		return item, false
+	}
+	if s.mem == nil {
+		s.mem = map[string]memItem{}
+	}
+	item.ID = "m_" + newID()
+	item.Size = int64(len(data))
+	s.mem[item.ID] = memItem{item: item, data: data, at: now}
+	s.memBytes += int64(len(data))
+	return item, true
+}
+
+// GetMem 返回内存预览文件内容。
+func (s *Store) GetMem(id string) (Item, []byte, bool) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	m, ok := s.mem[id]
+	if !ok || time.Since(m.at) > 10*time.Minute {
+		if ok {
+			s.memBytes -= int64(len(m.data))
+			delete(s.mem, id)
+		}
+		return Item{}, nil, false
+	}
+	return m.item, m.data, true
 }
 
 func (s *Store) invalidate() {
@@ -156,6 +208,22 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 	}
 	if !isAlnum(ext) || len(ext) > 8 {
 		return Item{}, errors.New("扩展名无效")
+	}
+	if source == "gallery" || source == "files" {
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return Item{}, err
+		}
+		item := Item{Name: strings.TrimSpace(name), Kind: kind, Source: source,
+			Ext: ext, CreatedAt: time.Now()}
+		if item.Name == "" {
+			item.Name = "preview." + ext
+		}
+		if saved, ok := s.saveMem(item, data); ok {
+			return saved, nil
+		}
+		// 内存超限兜底走磁盘临时目录
+		r = strings.NewReader(string(data))
 	}
 	id := newID()
 	fileName := id + "." + ext
@@ -586,6 +654,16 @@ func (s *Store) CleanupGalleryTemp(maxAge time.Duration) int {
 
 // Delete 删除索引与磁盘文件；返回是否确实删掉了记录。
 func (s *Store) Delete(id string) bool {
+	if strings.HasPrefix(id, "m_") {
+		s.memMu.Lock()
+		m, ok := s.mem[id]
+		if ok {
+			s.memBytes -= int64(len(m.data))
+			delete(s.mem, id)
+		}
+		s.memMu.Unlock()
+		return ok
+	}
 	if rel, direct := decodeDirectID(id); direct {
 		full := filepath.Join(s.dir, filepath.FromSlash(rel))
 		if !s.withinMedia(full) {

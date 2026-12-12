@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -85,6 +86,22 @@ func (s *Server) handleMediaFile(w http.ResponseWriter, r *http.Request, sess *a
 	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/media/file/"), "/")
 	if id == "" || strings.Contains(id, "/") {
 		writeErr(w, http.StatusUnprocessableEntity, "missing id")
+		return
+	}
+	// 相册/文件预览在内存里，直接 ServeContent 支持 Range 播放
+	if it, data, ok := s.Media.GetMem(id); ok {
+		ctype := mediaContentTypes[it.Ext]
+		if ctype == "" {
+			ctype = "application/octet-stream"
+		}
+		w.Header().Set("Content-Type", ctype)
+		disposition := "inline"
+		if r.URL.Query().Get("download") != "" {
+			disposition = "attachment"
+		}
+		w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": mediaDownloadName(it)}))
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		http.ServeContent(w, r, mediaDownloadName(it), it.CreatedAt, bytes.NewReader(data))
 		return
 	}
 	it, full, ok := s.Media.Get(id)
