@@ -135,6 +135,7 @@ class ScreenCaptureService : Service() {
         val n = Notify.builder(this, CH)
             .setContentTitle("BB Cast 屏幕共享授权")
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFFE0031.toInt())
             .build()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

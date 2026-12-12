@@ -101,6 +101,7 @@ class AgentService : Service() {
         val n = Notify.builder(this, CHANNEL)
             .setContentTitle(getString(R.string.notif_running))
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFFE0031.toInt())
             .build()
         var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
