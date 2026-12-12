@@ -383,7 +383,13 @@ function renderPerms(m) {
 
 let diagSig = '';
 // 浏览器侧事件：连接、传输切换、采集方式、RTC 路径。和设备日志放在同一个框里，排查时按时间顺序看。
+let lastDiagMsg = '';
 export function diagEvent(msg) {
+  // 传输状态变化只更新顶部徽标，不进诊断日志（会刷屏并拖慢画面渲染）；
+  // RTC 初始化等关键日志保留。
+  if (msg.startsWith('[传输]') || msg.startsWith('[设备] 视频路由')) return;
+  if (msg === lastDiagMsg) return;
+  lastDiagMsg = msg;
   const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
   localLines.push(t + ' [网页] ' + msg);
   if (localLines.length > 500) localLines.shift();
@@ -392,10 +398,22 @@ export function diagEvent(msg) {
 }
 
 // 诊断日志展示浏览器侧事件 + 设备上报的运行日志（设备端 Diag 内存环形，随状态每 2s 上报）
+// 渲染限流：500 行文本反复排序+重排会抢占视频解码的 CPU，合并到最多每 800ms 一次。
+let diagRenderAt = 0;
+let diagRenderTimer = null;
 function renderDiag(m) {
+  const now = Date.now();
+  if (now - diagRenderAt < 800) {
+    if (!diagRenderTimer) {
+      diagRenderTimer = setTimeout(() => { diagRenderTimer = null; renderDiag(tv || m || {}); }, 800 - (now - diagRenderAt));
+    }
+    return;
+  }
+  diagRenderAt = now;
   const box = document.getElementById('liveDiagLog');
-  if (!box) return;
-  const logs = (m && m.logs) || [];
+  if (!box || document.hidden) return;
+  if (m && m.logs) renderDiag.lastLogs = m.logs;
+  const logs = renderDiag.lastLogs || [];
   const maxLines = (m && m.diagLogLines) || 500;
   const sig = localLines.length + '|' + logs.length + '|' + (logs[logs.length - 1] || '') + '|' + maxLines;
   if (sig === diagSig) return;
@@ -404,13 +422,19 @@ function renderDiag(m) {
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
   const oldHeight = box.scrollHeight;
   const oldTop = box.scrollTop;
-  // 网页侧日志与设备日志都以 HH:mm:ss 开头，按时间合并成一条时间线跟随滚动
-  const merged = [...localLines, ...logs].sort((a, b) => String(a).slice(0, 8).localeCompare(String(b).slice(0, 8)));
+  // 两组日志各自按时间有序，线性合并成一条时间线（避免全量 sort）
+  const merged = [];
+  let i = 0, j = 0;
+  while (i < localLines.length && j < logs.length) {
+    if (String(localLines[i]).slice(0, 8) <= String(logs[j]).slice(0, 8)) merged.push(localLines[i++]);
+    else merged.push(logs[j++]);
+  }
+  while (i < localLines.length) merged.push(localLines[i++]);
+  while (j < logs.length) merged.push(logs[j++]);
   box.textContent = merged.slice(-maxLines).join('\n');
   if (nearBottom) {
     box.scrollTop = box.scrollHeight;
   } else {
-    // 顶部旧日志被截断时补偿高度差，正在看的那几行不跳动
     box.scrollTop = Math.max(0, oldTop + (box.scrollHeight - oldHeight));
   }
 }

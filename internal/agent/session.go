@@ -201,6 +201,20 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		case "hb":
 			d.Touch()
 		case "state":
+			// 客户端日志无变化时省略 logs：用上一帧缓存补齐，网页/悬浮窗始终有完整日志
+			if prev := d.State(); prev != nil {
+				var cur, old map[string]any
+				if json.Unmarshal(m.Data, &cur) == nil && json.Unmarshal(prev, &old) == nil {
+					if _, ok := cur["logs"]; !ok {
+						if logs, ok := old["logs"]; ok {
+							cur["logs"] = logs
+							if b, err := json.Marshal(cur); err == nil {
+								m.Data = b
+							}
+						}
+					}
+				}
+			}
 			d.SetState(m.Data)
 			// 设备上报的关键配置（开机自启）落库，服务端重启/设备离线后仍能看到上次配置
 			s.persistDeviceState(d.ID, m.Data)

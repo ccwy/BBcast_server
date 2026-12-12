@@ -14,6 +14,8 @@ import kotlinx.coroutines.launch
  */
 object StatePublisher {
     private var job: Job? = null
+    private var lastLogSeq = -1L
+    private var lastLogSentAt = 0L
 
     /** 上一次的权限快照：系统设置类权限没有统一广播，靠每 2s 对比发现是否刚被开启/关闭 */
     private val lastPerms = HashMap<String, Boolean>()
@@ -43,7 +45,13 @@ object StatePublisher {
             j.put("perms", Perms.statusJson(ctx))
             // diag 只表示电视上是否显示诊断入口；日志无论开关都照常上报，服务端诊断页始终有内容
             j.put("diag", Diag.visible)
-            j.put("logs", org.json.JSONArray(Diag.recent().takeLast(Diag.maxLines)))
+            // 日志没变化时不重复上报 500 行（服务端用缓存补齐），降低设备与网页 CPU
+            val nowMs = System.currentTimeMillis()
+            if (Diag.seq != lastLogSeq || nowMs - lastLogSentAt > 30_000) {
+                j.put("logs", org.json.JSONArray(Diag.recent().takeLast(Diag.maxLines)))
+                lastLogSeq = Diag.seq
+                lastLogSentAt = nowMs
+            }
             // 设备状态（型号/配置/网络/CPU/内存/存储/开机自启），供网页右侧「设备状态」面板
             try { j.put("dev", DevStatus.snapshot(ctx)) } catch (e: Exception) { Diag.log("设备状态采集出错：$e") }
             client?.takeIf { it.isConnected() }?.sendState(j)

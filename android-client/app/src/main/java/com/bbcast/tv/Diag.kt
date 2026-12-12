@@ -39,6 +39,10 @@ object Diag {
         log("[诊断] 日志保留条数已设为 $n 条")
     }
 
+    /** 日志序号：状态上报据此判断日志是否有变化，没变化就不重复带 500 行 */
+    @Volatile var seq: Long = 0
+        private set
+
     private val lines = ArrayDeque<String>()
     private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
     private lateinit var crashFile: File
@@ -161,6 +165,7 @@ object Diag {
         // logcat 与内存日志始终记录，不受电视上入口的显示开关影响
         Log.i("BBCast", msg)
         val line = "${time.format(Date())} $msg"
+        seq++
         lines.addLast(line)
         while (lines.size > maxLines) lines.removeFirst()
         // 必须逐条落盘：RTC / MediaCodec 的 native 崩溃不会走 Java 崩溃处理器。
