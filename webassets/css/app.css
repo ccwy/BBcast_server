@@ -463,7 +463,9 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 
 /* 表格小屏幕不换行：列保持单行，超出横向滚动（短信正文等 text-break 除外） */
 .table-responsive { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.table-responsive .table { width: max-content; min-width: 100%; }
 .table-responsive .table th,
-.table-responsive .table td { white-space: nowrap; }
+.table-responsive .table td { white-space: nowrap !important; }
+.table-responsive .table td .btn { white-space: nowrap !important; }
 .table-responsive .table td.text-break,
 .table-responsive .table td .text-break { white-space: normal; word-break: break-word; }
