@@ -49,7 +49,7 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		if err != nil {
 			return
 		}
-		// 浏览器→设备实时对讲：只接受二进制 PCM16 音频帧，控制消息仍走 JSON。
+		// 浏览器→设备实时对讲：二进制 PCM16 音频帧直接转发给设备（不再经过 Base64 + JSON）。
 		// 其他二进制类型一律丢弃，避免登录会话伪造视频/相机帧占用设备队列。
 		if mt == websocket.BinaryMessage {
 			if deviceID == "" || len(raw) > 256<<10 {
@@ -91,12 +91,6 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		case "location":
 			op, _ := m["op"].(string)
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_" + op, "args": map[string]any{}})
-		case "talk":
-			// 实时对话：浏览器麦克风 PCM16 base64 → 设备扬声器。
-			pcm, _ := m["pcm"].(string)
-			if pcm != "" {
-				s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_play", "args": map[string]any{"pcm": pcm, "sr": 44100}})
-			}
 		case "talk_stop":
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_play_stop", "args": map[string]any{}})
 		case "rtc_offer", "rtc_restart", "rtc_ice", "rtc_cancel":

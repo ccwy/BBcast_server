@@ -191,23 +191,15 @@ async function deleteItem(it) {
   }
 }
 
-function readAsBase64(blob) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => {
-      const s = String(r.result || '');
-      resolve(s.slice(s.indexOf(',') + 1));
-    };
-    r.onerror = () => reject(new Error('read failed'));
-    r.readAsDataURL(blob);
-  });
-}
-
-function postChunk(dir, name, base64, append, finish, onProgress) {
+function postChunkBinary(dir, name, uploadId, chunk, append, finish, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/files/upload');
-    xhr.setRequestHeader('Content-Type', 'application/json');
+    const params = new URLSearchParams({
+      path: dir || '', name, upload: uploadId,
+      append: append ? '1' : '0', finish: finish ? '1' : '0',
+    });
+    xhr.open('POST', '/api/files/upload?' + params.toString());
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
     xhr.onload = () => {
       let j = null;
@@ -216,18 +208,19 @@ function postChunk(dir, name, base64, append, finish, onProgress) {
       else reject(new Error((j && j.reason) || ('HTTP ' + xhr.status)));
     };
     xhr.onerror = () => reject(new Error('network error'));
-    xhr.send(JSON.stringify({ path: dir, name, base64, append, finish }));
+    xhr.send(chunk);
   });
 }
 
 async function uploadOne(file, dir, onProgress) {
+  const uploadId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
   let offset = 0;
   while (offset < file.size) {
     const end = Math.min(offset + CHUNK, file.size);
-    const base64 = await readAsBase64(file.slice(offset, end));
+    const chunk = file.slice(offset, end);
     const base = offset;
     const chunkLen = end - offset;
-    await postChunk(dir, file.name, base64, base > 0, end === file.size, (loaded, total) => {
+    await postChunkBinary(dir, file.name, uploadId, chunk, base > 0, end === file.size, (loaded, total) => {
       const part = total ? Math.min(loaded, total) / total : 1;
       onProgress(base + part * chunkLen);
     });

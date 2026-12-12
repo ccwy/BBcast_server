@@ -17,7 +17,7 @@ object CommandRouter {
 
     suspend fun handle(ctx: Context, client: AgentClient, op: String, args: JSONObject): Pair<Boolean, JSONObject> {
         // touch/音量/缩略图调用非常频繁，不逐条记录，避免把关键日志挤出缓冲区
-        val quiet = op == "touch" || op == "volume_set" || op == "gallery_thumb" || op == "audio_play"
+        val quiet = op == "touch" || op == "volume_set" || op == "audio_play"
         if (!quiet) Diag.log("[指令] $op" + cmdDetail(op, args))
         val started = System.currentTimeMillis()
         val uploadLease = MediaUploader.leaseFrom(args, op)
@@ -399,6 +399,12 @@ object CommandRouter {
                     }
                     true to obj
                 }
+                "files_write_url" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.filesWriteUrl(ctx, client, args.optString("dir"), args.optString("name"), args.optString("url"))
+                    }
+                    true to obj
+                }
                 "files_rename" -> {
                     val obj = withContext(Dispatchers.IO) {
                         DeviceOps.filesRename(ctx, args.optString("path"), args.optString("name"))
@@ -416,10 +422,10 @@ object CommandRouter {
                     true to obj
                 }
                 "gallery_thumb" -> {
-                    val b64 = withContext(Dispatchers.IO) {
-                        DeviceOps.galleryThumb(ctx, args.optLong("id"), args.optBoolean("video", false), args.optInt("max", 480))
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.galleryThumbUpload(ctx, client, args.optLong("id"), args.optBoolean("video", false), args.optInt("max", 480), uploadLease)
                     }
-                    true to JSONObject().put("image", b64)
+                    true to obj
                 }
                 "gallery_fetch" -> {
                     val obj = withContext(Dispatchers.IO) {
@@ -529,6 +535,7 @@ object CommandRouter {
         "files_list" -> " path=" + args.optString("path", "/")
         "files_read", "files_fetch", "files_delete" -> " path=" + args.optString("path")
         "files_write" -> " " + args.optString("dir", "/") + "/" + args.optString("name") +
+        "files_write_url" -> " " + args.optString("dir", "/") + "/" + args.optString("name") +
             " append=" + args.optBoolean("append") + " finish=" + args.optBoolean("finish")
         "files_rename" -> " " + args.optString("path") + " -> " + args.optString("name")
         "gallery_list" -> " limit=" + args.optInt("limit")

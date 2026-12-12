@@ -542,37 +542,116 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// handleFileUpload 浏览器上传文件到设备当前目录（base64 经设备中继写入）。
+// handleFileUpload 浏览器上传文件到设备当前目录（二进制 HTTP，不再使用 Base64）。
 // 支持分片：append=true 表示续写同一个文件；前端按 2MB 分片，因此不再限制单个文件大小。
+// 元数据通过 query params 传递，文件内容走 HTTP 二进制 body。
+// 服务端把分片写入临时文件，全部收完后让设备通过 HTTP 下载完整文件（二进制，无 Base64）。
 func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	var req struct {
-		Path   string `json:"path"`
-		Name   string `json:"name"`
-		Base64 string `json:"base64"`
-		Append bool   `json:"append"`
-		Finish bool   `json:"finish"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxBrowserChunk)).Decode(&req); err != nil {
-		writeErr(w, http.StatusUnprocessableEntity, "bad json")
-		return
-	}
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" || strings.ContainsAny(req.Name, "/\\") {
+	q := r.URL.Query()
+	dir := strings.TrimSpace(q.Get("path"))
+	name := strings.TrimSpace(q.Get("name"))
+	if name == "" || strings.ContainsAny(name, "/\\") {
 		writeErr(w, http.StatusUnprocessableEntity, "文件名无效")
 		return
 	}
-	if req.Base64 == "" {
-		writeErr(w, http.StatusUnprocessableEntity, "文件为空")
+	appendMode := q.Get("append") == "1" || q.Get("append") == "true"
+	finish := q.Get("finish") == "1" || q.Get("finish") == "true"
+	uploadID := strings.TrimSpace(q.Get("upload"))
+	if uploadID == "" {
+		uploadID = name + "-" + sess.TenantID
+	}
+
+	// 读取二进制 body
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBrowserChunk))
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "read body failed")
 		return
 	}
-	s.relayData(w, r, sess, "files_write", map[string]any{
-		"dir": req.Path, "name": req.Name, "base64": req.Base64,
-		"append": req.Append, "finish": req.Finish,
-	}, 60000)
+
+	// 用临时文件存储分片（复用 mediaChunks 机制）
+	now := time.Now()
+	mediaChunkMu.Lock()
+	for id, up := range mediaChunks {
+		if now.Sub(up.updated) > 30*time.Minute {
+			_ = os.Remove(up.path)
+			delete(mediaChunks, id)
+		}
+	}
+	up := mediaChunks[uploadID]
+	if up == nil {
+		if appendMode {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusConflict, "upload not started")
+			return
+		}
+		if len(mediaChunks) >= maxChunkUploads {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusTooManyRequests, "上传任务过多，请稍后重试")
+			return
+		}
+		f, err := os.CreateTemp("", "bbcast-file-upload-*")
+		if err != nil {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusInternalServerError, "temp file failed")
+			return
+		}
+		_ = f.Close()
+		up = &mediaUpload{deviceID: "", taskID: "", path: f.Name()}
+		mediaChunks[uploadID] = up
+	}
+	if len(body) > 0 {
+		f, err := os.OpenFile(up.path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusInternalServerError, "open temp failed")
+			return
+		}
+		_, werr := f.Write(body)
+		_ = f.Close()
+		if werr != nil {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusInternalServerError, "write failed")
+			return
+		}
+	}
+	up.size += int64(len(body))
+	up.updated = now
+	total := up.size
+	path := up.path
+	mediaChunkMu.Unlock()
+
+	if !finish {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "received": total})
+		return
+	}
+
+	// 所有分片已收完：删除临时记录，让设备通过 HTTP 下载完整文件
+	mediaChunkMu.Lock()
+	delete(mediaChunks, uploadID)
+	mediaChunkMu.Unlock()
+	defer os.Remove(path)
+
+	// 把临时文件放到媒体库，让设备通过 HTTP 二进制下载
+	f, err := os.Open(path)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "open temp failed")
+		return
+	}
+	defer f.Close()
+	item, err := s.Media.Save(name, "file", "upload", "", f, 0)
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+
+	// 通知设备从服务端下载文件并写入目标路径（二进制 HTTP，无 Base64）
+	s.relayData(w, r, sess, "files_write_url", map[string]any{
+		"dir": dir, "name": name, "url": "/api/media/file/" + item.ID, "size": item.Size,
+	}, 120000)
 }
 
 func (s *Server) handleSMSSend(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

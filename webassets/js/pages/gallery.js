@@ -1,6 +1,6 @@
 // 相册页：展示设备相册里的图片与视频；图片用缩略图查看，视频按需抓取到服务端后用通用播放器播放。
 import { $ } from '../core/dom.js';
-import { getData, postData, imageUrl, friendlyError } from '../core/remote.js';
+import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia } from '../components/media.js';
@@ -18,12 +18,12 @@ function fmtDur(ms) {
 
 function setThumb(it) {
   const box = it._box;
-  if (!box || !it.thumb) return;
+  if (!box || !it.thumbUrl) return;
   box.textContent = '';
   const img = document.createElement('img');
   img.className = 'w-100 h-100';
   img.style.objectFit = 'cover';
-  img.src = imageUrl(it.thumb, 'image/jpeg');
+  img.src = it.thumbUrl;
   box.appendChild(img);
   if (it.type === 'video') {
     const badge = document.createElement('span');
@@ -63,10 +63,10 @@ function render() {
     card.onclick = () => preview(it);
     col.appendChild(card);
     it._box = box;
-    if (it.thumb) setThumb(it);
+    if (it.thumbUrl) setThumb(it);
     grid.appendChild(col);
   }
-  loadThumbs(items.filter(x => !x.thumb));
+  loadThumbs(items.filter(x => !x.thumbUrl));
 }
 
 async function loadThumbs(list) {
@@ -76,8 +76,8 @@ async function loadThumbs(list) {
       const it = list[i++];
       try {
         const d = await getData('/api/gallery/thumb', { id: it.id, video: it.type === 'video' ? 1 : '' });
-        if (d.image) {
-          it.thumb = d.image;
+        if (d.id) {
+          it.thumbUrl = '/api/media/file/' + encodeURIComponent(d.id);
           setThumb(it);
         }
       } catch (_) { /* 单张失败不影响其它媒体 */ }
@@ -97,15 +97,17 @@ async function preview(it) {
       openMedia('/api/media/file/' + encodeURIComponent(d.id), 'video', it.name);
       return;
     }
-    let b64 = it.thumb;
-    if (!b64) {
+    let thumbUrl = it.thumbUrl;
+    if (!thumbUrl) {
       const d = await getData('/api/gallery/thumb', { id: it.id, max: 1024 });
-      b64 = d.image;
-      it.thumb = b64;
-      setThumb(it);
+      if (d.id) {
+        thumbUrl = '/api/media/file/' + encodeURIComponent(d.id);
+        it.thumbUrl = thumbUrl;
+        setThumb(it);
+      }
     }
-    if (!b64) throw new Error(t('need_perm'));
-    openMedia(imageUrl(b64, 'image/jpeg'), 'image', it.name);
+    if (!thumbUrl) throw new Error(t('need_perm'));
+    openMedia(thumbUrl, 'image', it.name);
   } catch (e) {
     $('#galMsg').textContent = friendlyError(e);
   }

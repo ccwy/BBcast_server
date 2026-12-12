@@ -318,8 +318,8 @@ object DeviceOps {
         }
     }
 
-    /** 相册缩略图：图片按最长边缩放，视频取首帧；统一输出 JPEG Base64。 */
-    fun galleryThumb(ctx: Context, id: Long, video: Boolean = false, max: Int = 480): String {
+    /** 相册缩略图：图片按最长边缩放，视频取首帧；生成 JPEG 后上传到服务端媒体库，返回媒体 ID（不再用 Base64）。 */
+    fun galleryThumbUpload(ctx: Context, c: AgentClient, id: Long, video: Boolean = false, max: Int = 480, lease: MediaUploader.UploadLease?): JSONObject {
         requireMedia(ctx)
         val limit = max.coerceIn(120, 1024)
         val raw: Bitmap = if (video) {
@@ -343,7 +343,9 @@ object DeviceOps {
         bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
         if (bmp !== raw) bmp.recycle()
         raw.recycle()
-        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        val bytes = out.toByteArray()
+        val name = "thumb_$id.jpg"
+        return MediaUploader.upload(c, bytes, name, "photo", "gallery-thumb", "jpg", lease)
     }
 
     private fun videoThumb(ctx: Context, id: Long, size: Int): Bitmap? {

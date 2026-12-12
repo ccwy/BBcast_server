@@ -238,44 +238,6 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			if b, err := json.Marshal(out); err == nil {
 				s.H.FanoutSignaling(d.TenantID, d.ID, b)
 			}
-		case "audio":
-			// 兼容旧客户端：旧版把 PCM16 以 base64 放在 JSON 里。
-			// 服务端解码后统一转成二进制帧再发给浏览器，新浏览器不再需要 base64 解码。
-			var a struct {
-				PCM string `json:"pcm"`
-				SR  int    `json:"sr"`
-			}
-			if json.Unmarshal(m.Data, &a) != nil || a.PCM == "" {
-				continue
-			}
-			pcm, err := base64.StdEncoding.DecodeString(a.PCM)
-			if err != nil || len(pcm) == 0 {
-				continue
-			}
-			sr := a.SR
-			if sr <= 0 {
-				sr = 44100
-			}
-			if sr < 8000 || sr > 48000 {
-				continue
-			}
-			if s.AudioSink != nil {
-				s.AudioSink.WriteAudio(d.ID, d.TenantID, pcm, sr)
-			}
-			s.H.FanoutBinaryFrame(d.TenantID, d.ID, hub.BuildAudioFrame(uint32(sr), pcm))
-		case "camera_frame":
-			// 兼容旧客户端：相机 JPEG 以 base64 放在 JSON 里；转成二进制相机帧后转发。
-			var c struct {
-				JPEGBase64 string `json:"jpegBase64"`
-			}
-			if json.Unmarshal(m.Data, &c) != nil || c.JPEGBase64 == "" {
-				continue
-			}
-			jpeg, err := base64.StdEncoding.DecodeString(c.JPEGBase64)
-			if err != nil || len(jpeg) == 0 {
-				continue
-			}
-			s.H.FanoutBinaryFrame(d.TenantID, d.ID, hub.BuildCameraFrame(jpeg))
 		case "location":
 			var loc struct {
 				Lat      float64 `json:"lat"`
