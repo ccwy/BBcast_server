@@ -464,6 +464,3 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 .table-responsive .table td { white-space: nowrap; }
 .table-responsive .table td.text-break,
 .table-responsive .table td .text-break { white-space: normal; word-break: break-word; }
-
-/* 定位轨迹：小屏幕文字单行省略，不挤压换行 */
-.bb-track-item-top, .bb-track-item .small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
