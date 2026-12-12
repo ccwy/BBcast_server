@@ -168,7 +168,7 @@
   "col_device": "设备",
   "col_location": "最新定位",
   "add_device": "添加设备",
-  "add_device_hint": "在设备上安装 BBcast 客户端安装包（APK），打开后填入下方服务器地址、核对 CA 指纹即可入网。安装包可在 GitHub Release 下载，或在上方「客户端升级」里下载到服务端后推送安装。",
+  "add_device_hint": "在设备上安装 BBcast 客户端安装包（APK）即可：安装包已内置服务器地址与入网公钥，打开后自动入网，无需填写。安装包可在 GitHub Release 下载，或在上方「客户端升级」里下载到服务端后推送安装。",
   "server_addr": "服务器地址",
   "ca_fp": "CA 指纹",
   "no_devices": "暂无设备",
