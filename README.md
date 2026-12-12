@@ -66,7 +66,7 @@ IPv6 / host 网络用 `docker-compose.ipv6.yml`。
 
 ## 项目来源与参考
 
-- 本项目由早期的「电视 App 内嵌 HTTP 服务、浏览器局域网直连电视」工具改造而来，改为中心服务端 + 设备 Agent 出站接入的集中式架构。
+- 本项目原始来源是 **bb-cast** 项目（电视 App 内嵌 HTTP 服务、浏览器在局域网内直连电视的远程控制工具），在此基础上改造为「中心服务端 + 设备 Agent 主动出站接入 + 浏览器登录控制」的集中式架构，设备端能力（无障碍、屏幕采集、相机、定位、安装等）沿用并扩展自原项目。
 - 系统内录（AudioPolicy / REMOTE_SUBMIX 方案）参考 [scrcpy](https://github.com/Genymobile/scrcpy) 的音频采集实现思路。
 - 实时画面传输使用 WebRTC，失败时回退 WebSocket。
 
