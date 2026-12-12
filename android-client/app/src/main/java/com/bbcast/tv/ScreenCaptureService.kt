@@ -134,7 +134,7 @@ class ScreenCaptureService : Service() {
     private fun startForegroundCompat() {
         val n = Notify.builder(this, CH)
             .setContentTitle("BB Cast 屏幕共享授权")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .build()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

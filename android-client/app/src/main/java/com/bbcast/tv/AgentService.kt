@@ -100,7 +100,7 @@ class AgentService : Service() {
         Notify.ensureChannel(this, CHANNEL, "BB Cast Agent")
         val n = Notify.builder(this, CHANNEL)
             .setContentTitle(getString(R.string.notif_running))
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .build()
         var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
