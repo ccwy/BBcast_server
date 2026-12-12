@@ -361,4 +361,5 @@
     <string name="chk_a11y_crashed">异常断开 · 请在设置中先关闭再重新开启</string>
     <string name="pill_a11y_crashed">无障碍服务异常断开：请在系统无障碍设置中将其关闭再重新开启</string>
     <string name="update_server_note">客户端升级由服务端「设备管理 › 升级客户端」推送安装包，电视端不再自己联网检查版本。</string>
+    <string name="k_recents">最近任务</string>
 </resources>
