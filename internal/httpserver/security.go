@@ -121,6 +121,10 @@ func init() {
 // CSP 默认只允许同源脚本；定位页会按用户选择加载高德/百度地图 SDK，
 // 因此对这两家 SDK 的公开资源域名做最小放行，而不是整体放开 https:。
 // 地图瓦片仍由 img-src 的 https: 覆盖，API 请求由 connect-src 的 https: 覆盖。
+// 注意：高德 JS API v2.0 内核使用 eval/new Function 与 javascript: URL 实现，
+// 因此 script-src 必须放开 'unsafe-eval'（必需）与 'unsafe-inline'（javascript: URL 需要），
+// 否则报 EvalError 与 "JavaScript URL violates CSP"，并连锁导致 WebGLRender 模块无法构造、地图空白。
+// 这是接入高德 v2.0 的已知安全取舍；OpenStreetMap（默认源）无需此放宽。
 const (
 	cspMapScript = "https://webapi.amap.com https://*.amap.com " +
 		"https://api.map.baidu.com https://*.map.baidu.com https://map.baidu.com " +
@@ -140,7 +144,7 @@ func setSecurityHeaders(w http.ResponseWriter, r *http.Request) {
 		"object-src 'none'; " +
 		"frame-ancestors 'none'; " +
 		"form-action 'self'; " +
-		"script-src 'self' blob: " + cspMapScript + "; " +
+		"script-src 'self' 'unsafe-eval' 'unsafe-inline' blob: " + cspMapScript + "; " +
 		"style-src 'self' 'unsafe-inline' " + cspMapStyle + "; " +
 		"img-src 'self' data: blob: https:; " +
 		"media-src 'self' blob: data:; " +

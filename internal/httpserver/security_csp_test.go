@@ -27,8 +27,14 @@ func TestSecurityHeadersAllowMapSDKs(t *testing.T) {
 		}
 	}
 	script := cspDirective(csp, "script-src")
-	if strings.Contains(script, "'unsafe-eval'") || strings.Contains(script, "'unsafe-inline'") {
-		t.Fatalf("script-src 不应放开 unsafe-eval/unsafe-inline: %s", script)
+	// 高德 JS API v2.0 内核使用 eval/new Function 与 javascript: URL，
+	// 接入高德必须放开 'unsafe-eval'（必需）与 'unsafe-inline'（javascript: URL）。
+	// 这是第三方地图 SDK 的已知安全取舍；OpenStreetMap（默认源）不需要。
+	if !strings.Contains(script, "'unsafe-eval'") {
+		t.Fatalf("接入高德地图需要 script-src 放开 'unsafe-eval': %s", script)
+	}
+	if !strings.Contains(script, "'unsafe-inline'") {
+		t.Fatalf("接入高德地图需要 script-src 放开 'unsafe-inline': %s", script)
 	}
 	if strings.Contains(csp, "upgrade-insecure-requests") {
 		t.Fatalf("HTTP 请求不应下发 upgrade-insecure-requests: %s", csp)

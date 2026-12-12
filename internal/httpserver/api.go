@@ -1125,7 +1125,12 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 		writeErr(w, code, reason)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK})
+	// 把设备侧的可读原因（未授权/定位未开启等）透传给前端，便于定位页做权限/失败提示。
+	out := map[string]any{"ok": res.OK}
+	if !res.OK && res.Reason != "" {
+		out["reason"] = res.Reason
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleAudioControl 控制当前设备音频采集的开始/停止（服务端控制），并把设备端 started/失败原因回传网页。

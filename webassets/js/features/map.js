@@ -3,6 +3,7 @@ import { $, esc, fmtDateTime } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { currentDeviceId } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
+import { friendlyError } from '../core/remote.js';
 
 let provider = localStorage.getItem('bbcast-map-provider') || 'osm';
 // 高德/百度的 AK 存服务端数据库（/api/settings）；localStorage 只作离线缓存。
@@ -17,8 +18,10 @@ let viewedTrackId = '';
 let trackPoints = new Map();
 let follow = false;
 let pendingLocate = false;
+let locating = false;
 let buildToken = 0;
 let pollTimer = null;
+let locateTimer = null;
 
 let lmap = null, lmarker = null, lacc = null, ltrack = null, ltrackStart = null, ltrackEnd = null;
 let amap = null, amapMarker = null, amapAcc = null, amapLine = null, amapStart = null, amapEnd = null;
@@ -28,6 +31,7 @@ const needDevice = () => !currentDeviceId();
 
 export function initLocationFeature(deps) {
   bindUi();
+  syncLocButton();
   buildMap();
   loadMapSettings();
   loadLocations();
@@ -38,7 +42,7 @@ export function initLocationFeature(deps) {
     loadTracks();
     if (viewedTrackId && activeTrackId === viewedTrackId) loadTrackPoints(viewedTrackId, false);
   }, 5000);
-  onLangChange(() => { renderTracks(); syncTrackButton(); });
+  onLangChange(() => { renderTracks(); syncTrackButton(); syncLocButton(); });
   window.addEventListener('resize', () => resizeMap());
 }
 
@@ -46,6 +50,7 @@ export function initLocationFeature(deps) {
 export function resetLocationForDevice() {
   currentLoc = null;
   follow = false;
+  locating = false;
   tracks = [];
   activeTrackId = '';
   viewedTrackId = '';
@@ -53,6 +58,7 @@ export function resetLocationForDevice() {
   buildMap();
   renderTracks();
   syncTrackButton();
+  syncLocButton();
   loadLocations();
   loadTracks();
 }
@@ -61,11 +67,15 @@ function bindUi() {
   const settings = $('#mapSettingsBtn');
   if (settings) settings.onclick = openSettings;
   const stop = $('#locStop');
-  if (stop) stop.onclick = stopLocation;
+  if (stop) stop.onclick = toggleLocation;
   const track = $('#trackBtn');
   if (track) track.onclick = toggleTrack;
   const locate = $('#mapLocateBtn');
   if (locate) locate.onclick = locateNow;
+  const zin = $('#mapZoomIn');
+  if (zin) zin.onclick = () => zoomMap(1);
+  const zout = $('#mapZoomOut');
+  if (zout) zout.onclick = () => zoomMap(-1);
 }
 
 const keyOf = p => (p === 'amap' || p === 'baidu') ? (keyByProvider[p] || '') : '';
@@ -240,7 +250,7 @@ function buildMap() {
   el.innerHTML = '';
   if (provider === 'osm') {
     if (!window.L) { el.textContent = 'Leaflet 未加载'; return; }
-    lmap = L.map(el).setView([34.5, 108.9], 4);
+    lmap = L.map(el, { zoomControl: false }).setView([34.5, 108.9], 4);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(lmap);
     lmap.on('dragstart', () => { follow = false; });
     setTimeout(() => { try { lmap.invalidateSize(); } catch (_) {} }, 120);
@@ -309,7 +319,8 @@ export function onLocationFrame(data) {
     provider: data.provider, updatedAt: data.ts, hasLoc: true,
   };
   placeMarker(currentLoc);
-  if (pendingLocate) { pendingLocate = false; setHint(t('loc_located'), 'success'); }
+  if (!locating) { locating = true; syncLocButton(); }
+  if (pendingLocate) { pendingLocate = false; clearLocateTimeout(); focusCurrent(); }
 }
 
 function renderLocMarkers() {
@@ -400,30 +411,107 @@ function focusCurrent() {
   if (!currentLoc || currentLoc.lat == null) { setHint(t('loc_no_loc'), 'warning'); return; }
   follow = true;
   pendingLocate = false;
+  clearLocateTimeout();
   placeMarker(currentLoc);
   setHint(t('loc_located'), 'success');
 }
 
+// 判断一条定位是否足够“新”（默认 8 秒内）：点击定位时据此决定“直接居中”还是“等新帧”，避免用旧坐标。
+function isFresh(d, maxMs = 8000) {
+  if (!d || d.updatedAt == null) return false;
+  const ts = typeof d.updatedAt === 'number' ? d.updatedAt : Date.parse(d.updatedAt);
+  if (!isFinite(ts)) return false;
+  return Date.now() - ts <= maxMs;
+}
+
+// 开启定位/点击定位后，若设备迟迟不返回任何“实时”定位帧（无信号/定位服务异常），给一次明确提示，
+// 避免界面一直停在“正在请求设备定位…”。
+function armLocateTimeout() {
+  clearLocateTimeout();
+  locateTimer = setTimeout(() => {
+    locateTimer = null;
+    if (pendingLocate) { pendingLocate = false; setHint(t('loc_no_fix'), 'warning'); }
+  }, 15000);
+}
+function clearLocateTimeout() {
+  if (locateTimer) { clearTimeout(locateTimer); locateTimer = null; }
+}
+
 async function locateNow() {
+  // ◎ 按钮：每次点击都获取“实时”位置——坐标足够新才直接居中，否则等设备下一帧实时定位再居中（不用旧坐标）。
   if (needDevice()) { setHint(t('need_device'), 'warning'); return; }
   follow = true;
-  pendingLocate = !currentLoc;
+  if (locating && isFresh(currentLoc)) { focusCurrent(); return; }
+  pendingLocate = true;
+  if (!locating) { await startLocation(); return; }
+  setHint(t('loc_starting'), 'secondary'); // 已开启，等待下一帧实时定位
+  armLocateTimeout();
+}
+
+// 定位开关按钮文案/配色：关闭态显示“开始定位”（绿色），开启态显示“关闭定位”（红色）。
+function syncLocButton() {
+  const btn = $('#locStop');
+  if (!btn) return;
+  if (locating) {
+    btn.textContent = t('loc_close_btn');
+    btn.className = 'btn btn-sm btn-danger';
+  } else {
+    btn.textContent = t('loc_start_btn');
+    btn.className = 'btn btn-sm btn-success';
+  }
+}
+
+async function toggleLocation() {
+  if (locating) { await stopLocation(); }
+  else { await startLocation(); }
+}
+
+async function startLocation() {
+  if (needDevice()) { setHint(t('need_device'), 'warning'); return; }
+  follow = true;
+  // 不在旧坐标上居中：等设备上报的下一帧“实时”定位到达后再居中（见 onLocationFrame）。
+  pendingLocate = true;
   setHint(t('loc_starting'), 'secondary');
+  armLocateTimeout();
   try {
     const r = await api('/api/location/start', { method: 'POST' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    if (currentLoc) focusCurrent();
-    else setHint(t('loc_no_loc'), 'warning');
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    // 设备侧明确返回失败（未授权/定位服务未开启/注册失败等）：给出与其它页面一致的可读提示，不误显示“已开始”
+    if (j.ok === false) {
+      locating = false; pendingLocate = false; clearLocateTimeout(); syncLocButton();
+      setHint(friendlyError(j.reason || '设备侧未能开始定位'), 'danger');
+      return;
+    }
+    locating = true;
+    syncLocButton();
+    setHint(t('loc_started'), 'success');
   } catch (e) {
-    setHint(t('loc_start_fail', e.message || e), 'danger');
+    pendingLocate = false; clearLocateTimeout();
+    setHint(t('loc_start_fail', friendlyError(e)), 'danger');
+  }
+}
+
+// 地图右侧缩放按钮：按当前地图源调用对应 SDK 的缩放。
+function zoomMap(dir) {
+  if (provider === 'osm' && lmap) {
+    if (dir > 0) lmap.zoomIn(); else lmap.zoomOut();
+  } else if (provider === 'amap' && amap) {
+    if (dir > 0) amap.zoomIn(); else amap.zoomOut();
+  } else if (provider === 'baidu' && bmap) {
+    bmap.setZoom(bmap.getZoom() + dir);
   }
 }
 
 async function stopLocation() {
   follow = false;
+  pendingLocate = false;
+  clearLocateTimeout();
   try {
     const r = await api('/api/location/stop', { method: 'POST' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
+    locating = false;
+    syncLocButton();
     setHint(t('loc_stopped'), 'success');
     await loadTracks();
   } catch (e) {
