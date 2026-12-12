@@ -205,6 +205,7 @@ object Camera2Stream {
         var lastError: Exception? = null
         for (recSize in sizes) {
             for (useAudio in if (hasMic) listOf(true, false) else listOf(false)) {
+                var deviceDied = false
                 var rec: MediaRecorder? = null
                 try {
                     val dev = device ?: throw IllegalStateException("相机已断开")
@@ -249,18 +250,31 @@ object Camera2Stream {
                     try { rec?.release() } catch (_: Exception) {}
                     // 相机可能已被 HAL 杀掉：重开预览，保证下一档尝试和用户预览可用
                     if (device == null || !streaming) {
+                        deviceDied = true
                         val c2 = client
                         val ctx2 = appCtx
                         if (c2 != null && ctx2 != null) {
-                            try {
-                                cleanup()
-                                streaming = false
-                                SystemClock.sleep(400)
-                                startPreview(ctx2, c2, targetFps, facing)
+                            // HAL 崩溃后相机列表可能短暂为空（报“没有后置摄像头”），
+                            // 等待恢复并多次重试，而不是一次失败就放弃整个录像。
+                            var reopened = false
+                            var lastReopenError: Exception? = null
+                            for (attempt in 1..6) {
+                                try {
+                                    cleanup()
+                                    streaming = false
+                                    SystemClock.sleep(400L + attempt * 300L)
+                                    startPreview(ctx2, c2, targetFps, facing)
+                                    reopened = true
+                                    break
+                                } catch (e2: Exception) {
+                                    lastReopenError = e2
+                                    Diag.log("[相机2] 录像失败后重开预览第 $attempt 次失败：${describe(e2)}")
+                                }
+                            }
+                            if (reopened) {
                                 Diag.log("[相机2] 录像失败后已重开预览")
-                            } catch (e2: Exception) {
-                                Diag.log("[相机2] 录像失败后重开预览失败：${describe(e2)}")
-                                throw IllegalStateException("开始录像失败且预览恢复失败：${describe(e2)}")
+                            } else {
+                                throw IllegalStateException("开始录像失败且预览恢复失败：${describe(lastReopenError ?: Exception())}")
                             }
                         }
                     } else {
@@ -272,6 +286,8 @@ object Camera2Stream {
                         } catch (_: Exception) {
                         }
                     }
+                    // 该尺寸已把相机打死：同尺寸换 audio 再试只会再崩一次 HAL，直接降下一档
+                    if (deviceDied) break
                 }
             }
         }
