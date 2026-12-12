@@ -83,7 +83,10 @@ object VirtualScreen {
         Adb.exec(ctx, startCommand(ctx, size.first, size.second, dpi, f, port))
 
         var last: Exception? = null
-        for (i in 0 until 14) {
+        // 注意：引擎端口尚未监听时，connect 会立即返回 ECONNREFUSED（而不是等满 700ms），
+        // 所以原 14 次 × 250ms 实际只等 ~3.5s；慢设备上 app_process 起引擎常来不及 → 偶发启动失败。
+        // 放宽到最多 ~40 次 × 300ms（约 12s+），给引擎绑定端口留足时间。
+        for (i in 0 until 40) {
             if (gen != generation) return false
             var probe: Socket? = null
             try {
@@ -123,7 +126,7 @@ object VirtualScreen {
                 try { socket?.close() } catch (_: Exception) {}
                 socket = null
                 out = null
-                Thread.sleep(250)
+                Thread.sleep(300)
             }
         }
         stop()

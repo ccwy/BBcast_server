@@ -19,8 +19,8 @@ android {
         applicationId = "com.bbcast.tv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 71
-        versionName = "1.4.36"
+        versionCode = 72
+        versionName = "1.4.37"
         // 客户端升级不再由 APK 自己联网检查：服务端「设备管理 › 升级客户端」把 <data>/client-apk 里的包推下来安装
         // 服务端默认地址与默认公钥（CA 证书 base64）。由 GitHub Actions Secrets 打包时注入：
         //   -Pbbcast.serverDomain="$SERVER_DOMAIN" -Pbbcast.serverPubKey="$SERVER_PUBKEY"
@@ -46,8 +46,10 @@ android {
         }
         create("wsonly") {
             dimension = "transport"
-            // 独立 applicationId，便于与全量客户端同机共存、区分安装
-            applicationIdSuffix = ".ws"
+            // 与全量客户端使用同一 applicationId(=namespace com.bbcast.tv)，即“不带 RTC 的同一个 App”：
+            // 虚拟屏/推送安装/无障碍/定位等按“包”授权的系统能力无需重新授权，行为与全量客户端一致。
+            // 注意：因此 wsonly 与 full 不能装在同一台设备（同一包名，二选一）。
+            // versionName 加 -ws 仅用于产物/版本展示区分，不影响 applicationId。
             versionNameSuffix = "-ws"
             buildConfigField("String", "TRANSPORT", "\"ws\"")
         }
