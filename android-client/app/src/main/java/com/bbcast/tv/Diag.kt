@@ -47,6 +47,8 @@ object Diag {
     private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
     private lateinit var crashFile: File
     private lateinit var journalFile: File
+    private var journalOut: java.io.BufferedOutputStream? = null
+    private var journalBytes = 0L
     private var prefs: SharedPreferences? = null
 
     /** 落盘日志上限：进程被 native 代码直接杀掉时，内存日志留不下来，只能靠这个文件。 */
@@ -168,14 +170,24 @@ object Diag {
         seq++
         lines.addLast(line)
         while (lines.size > maxLines) lines.removeFirst()
-        // 必须逐条落盘：RTC / MediaCodec 的 native 崩溃不会走 Java 崩溃处理器。
+        // 逐条写常开缓冲流并 flush（不逐条开/关文件、不查 length）：
+        // native 崩溃时 OS 缓冲仍在，日志不丢；减少闪存写入与系统调用。
         runCatching {
             if (::journalFile.isInitialized) {
-                if (journalFile.length() > JOURNAL_MAX_BYTES) {
+                if (journalOut == null) {
+                    journalBytes = journalFile.length()
+                    journalOut = java.io.BufferedOutputStream(java.io.FileOutputStream(journalFile, true), 8192)
+                }
+                val bytes = (line + "\n").toByteArray()
+                journalOut?.write(bytes)
+                journalOut?.flush()
+                journalBytes += bytes.size
+                if (journalBytes > JOURNAL_MAX_BYTES) {
+                    journalOut?.close(); journalOut = null
                     val tail = journalFile.readLines().takeLast(maxLines)
                     journalFile.writeText(tail.joinToString("\n", postfix = "\n"))
+                    journalBytes = journalFile.length()
                 }
-                journalFile.appendText(line + "\n")
             }
         }
     }

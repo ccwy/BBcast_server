@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"bbcast/server/internal/auth"
@@ -85,29 +87,37 @@ func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, prog
 	return strings.Join(names, ", "), totalSize, nil
 }
 
-// downloadOneAsset 下载单个 APK 直链到 <data>/client-apk。
+// downloadOneAsset 下载单个 APK 直链：多线程分段下载到内存合并，校验后一次落盘，
+// 减少硬盘写入（不再边下边写 .part 临时文件）。不支持 Range/未知大小时单线程内存下载。
 func (s *Server) downloadOneAsset(ctx context.Context, target, suggested string, progress func(read, total int64), onName func(string)) (string, int64, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
+	c := &http.Client{Timeout: 10 * time.Minute}
+	newReq := func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "BBcast-server/client-download")
+		req.Header.Set("Accept", "application/octet-stream, application/vnd.android.package-archive, */*")
+		return req, nil
+	}
+	req, err := newReq()
 	if err != nil {
 		return "", 0, fmt.Errorf("下载地址无效: %w", err)
 	}
-	req.Header.Set("User-Agent", "BBcast-server/client-download")
-	req.Header.Set("Accept", "application/octet-stream, application/vnd.android.package-archive, */*")
-	c := &http.Client{Timeout: 10 * time.Minute}
 	resp, err := c.Do(req)
 	if err != nil {
 		return "", 0, fmt.Errorf("下载失败: %w", err)
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp.Body.Close()
 		return "", 0, fmt.Errorf("下载失败：HTTP %d", resp.StatusCode)
 	}
 	if resp.ContentLength > maxClientAPKSize {
+		resp.Body.Close()
 		return "", 0, fmt.Errorf("安装包过大（%d MB），上限 %d MB", resp.ContentLength>>20, maxClientAPKSize>>20)
 	}
-
 	name := suggested
 	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
 		if _, params, e := mime.ParseMediaType(cd); e == nil {
@@ -125,45 +135,125 @@ func (s *Server) downloadOneAsset(ctx context.Context, target, suggested string,
 	if onName != nil && name != "" {
 		onName(name)
 	}
+
+	total := resp.ContentLength
+	acceptRanges := strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes")
+	finalURL := target
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
+
+	var data []byte
+	// 多线程分段：文件够大且服务端支持 Range 时 8 线程并行拉到内存
+	if acceptRanges && total >= 4<<20 {
+		resp.Body.Close()
+		data, err = downloadRangedToMemory(reqCtx, c, finalURL, total, progress)
+		if err != nil {
+			return "", 0, err
+		}
+	} else {
+		defer resp.Body.Close()
+		var buf bytes.Buffer
+		if total > 0 {
+			buf.Grow(int(total))
+		}
+		pw := &clientDownloadProgressWriter{w: &buf, total: total, cb: progress}
+		n, e := io.Copy(pw, io.LimitReader(resp.Body, maxClientAPKSize+1))
+		if e != nil {
+			return "", 0, fmt.Errorf("下载失败: %w", e)
+		}
+		if n > maxClientAPKSize {
+			return "", 0, fmt.Errorf("安装包超过 %d MB 上限", maxClientAPKSize>>20)
+		}
+		data = buf.Bytes()
+	}
+	if len(data) < 1024 {
+		return "", 0, fmt.Errorf("下载内容过小（%d 字节），不像是 APK", len(data))
+	}
+	if len(data) < 2 || data[0] != 'P' || data[1] != 'K' {
+		return "", 0, fmt.Errorf("下载内容不是 APK（ZIP）文件")
+	}
 	if err := os.MkdirAll(s.Cfg.ClientAPKDir, 0o755); err != nil {
 		return "", 0, fmt.Errorf("创建升级包目录失败: %w", err)
 	}
-	tmp, err := os.CreateTemp(s.Cfg.ClientAPKDir, ".client-apk-*.part")
-	if err != nil {
-		return "", 0, fmt.Errorf("创建临时文件失败: %w", err)
-	}
-	tmpName := tmp.Name()
-	ok := false
-	defer func() {
-		tmp.Close()
-		if !ok {
-			os.Remove(tmpName)
-		}
-	}()
-
-	pw := &clientDownloadProgressWriter{w: tmp, total: resp.ContentLength, cb: progress}
-	n, err := io.Copy(pw, io.LimitReader(resp.Body, maxClientAPKSize+1))
-	if err != nil {
-		return "", 0, fmt.Errorf("写入安装包失败: %w", err)
-	}
-	if n > maxClientAPKSize {
-		return "", 0, fmt.Errorf("安装包超过 %d MB 上限", maxClientAPKSize>>20)
-	}
-	if n < 1024 {
-		return "", 0, fmt.Errorf("下载内容过小（%d 字节），不像是 APK", n)
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		return "", 0, err
-	}
-	if err := tmp.Close(); err != nil {
-		return "", 0, err
-	}
 	final := filepath.Join(s.Cfg.ClientAPKDir, name)
-	if err := os.Rename(tmpName, final); err != nil {
+	// 内存里已完整校验，一次写入最终文件
+	if err := os.WriteFile(final, data, 0o644); err != nil {
 		return "", 0, fmt.Errorf("保存安装包失败: %w", err)
 	}
-	ok = true
-	return name, n, nil
+	return name, int64(len(data)), nil
+}
+
+// downloadRangedToMemory 8 线程 Range 分段下载到预分配内存缓冲并合并。
+func downloadRangedToMemory(ctx context.Context, c *http.Client, target string, total int64, progress func(read, total int64)) ([]byte, error) {
+	const workers = 8
+	data := make([]byte, total)
+	seg := (total + workers - 1) / workers
+	var readTotal atomic.Int64
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		start := int64(i) * seg
+		if start >= total {
+			break
+		}
+		end := start + seg - 1
+		if end >= total {
+			end = total - 1
+		}
+		wg.Add(1)
+		go func(start, end int64) {
+			defer wg.Done()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			req.Header.Set("User-Agent", "BBcast-server/client-download")
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+			resp, err := c.Do(req)
+			if err != nil {
+				errCh <- fmt.Errorf("分段下载失败: %w", err)
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusPartialContent {
+				errCh <- fmt.Errorf("分段下载失败：HTTP %d（服务端不支持 Range）", resp.StatusCode)
+				return
+			}
+			// 直接读进预分配缓冲的对应区间，零拷贝合并
+			buf := data[start : end+1]
+			n := 0
+			for n < len(buf) {
+				m, e := resp.Body.Read(buf[n:])
+				if m > 0 {
+					n += m
+					done := readTotal.Add(int64(m))
+					if progress != nil {
+						progress(done, total)
+					}
+				}
+				if e != nil {
+					if e == io.EOF {
+						break
+					}
+					errCh <- fmt.Errorf("分段下载失败: %w", e)
+					return
+				}
+			}
+			if int64(n) != end-start+1 {
+				errCh <- fmt.Errorf("分段下载不完整：%d/%d", n, end-start+1)
+			}
+		}(start, end)
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		if e != nil {
+			return nil, e
+		}
+	}
+	return data, nil
 }
 
 type clientDownloadProgressWriter struct {
