@@ -245,6 +245,20 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 	return item, nil
 }
 
+// withinMedia 校验解析后的真实路径仍在媒体目录内（防符号链接逃逸）。
+func (s *Store) withinMedia(full string) bool {
+	realDir, err := filepath.EvalSymlinks(s.dir)
+	if err != nil {
+		realDir = s.dir
+	}
+	realFull, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		realFull = full
+	}
+	rel, err := filepath.Rel(realDir, realFull)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
 func directID(rel string) string {
 	return "f_" + base64.RawURLEncoding.EncodeToString([]byte(rel))
 }
@@ -258,7 +272,14 @@ func decodeDirectID(id string) (string, bool) {
 		return "", false
 	}
 	rel := string(b)
-	if rel == "" || strings.Contains(rel, "..") {
+	// 只允许 recordings/ 与 camera/ 下的单个文件名，拒绝任何路径穿透：
+	// 不接受 ..、绝对路径、反斜杠、多级子目录。
+	if !strings.HasPrefix(rel, "recordings/") && !strings.HasPrefix(rel, "camera/") {
+		return "", false
+	}
+	base := rel[strings.Index(rel, "/")+1:]
+	if base == "" || strings.Contains(base, "/") || strings.Contains(base, "\\") ||
+		base == "." || base == ".." || strings.ContainsRune(base, 0) {
 		return "", false
 	}
 	return rel, true
@@ -334,6 +355,9 @@ func (s *Store) pruneMissing(out []Item) []Item {
 func (s *Store) Get(id string) (Item, string, bool) {
 	if rel, ok := decodeDirectID(id); ok {
 		full := filepath.Join(s.dir, filepath.FromSlash(rel))
+		if !s.withinMedia(full) {
+			return Item{}, "", false
+		}
 		info, err := os.Stat(full)
 		if err != nil || info.IsDir() {
 			return Item{}, "", false
@@ -563,7 +587,11 @@ func (s *Store) CleanupGalleryTemp(maxAge time.Duration) int {
 // Delete 删除索引与磁盘文件；返回是否确实删掉了记录。
 func (s *Store) Delete(id string) bool {
 	if rel, direct := decodeDirectID(id); direct {
-		return os.Remove(filepath.Join(s.dir, filepath.FromSlash(rel))) == nil
+		full := filepath.Join(s.dir, filepath.FromSlash(rel))
+		if !s.withinMedia(full) {
+			return false
+		}
+		return os.Remove(full) == nil
 	}
 	var ext, kind, fileName string
 	if err := s.db.QueryRow(`SELECT kind,ext,COALESCE(file_name,'') FROM media WHERE id=?`, id).Scan(&kind, &ext, &fileName); err != nil {
