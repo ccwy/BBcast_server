@@ -644,6 +644,9 @@ object Pushes {
     private val reported = HashMap<String, String>()
 
     private fun report(p: Push, status: String, reason: String? = null) {
+        // reporter 未注入时（init 阶段判定自升级结果）不能记为已报，
+        // 否则重连 replayStatuses 被去重挡住，服务端永远停在“安装中”
+        if (reporter == null) return
         // 重连/升级重启后 replayStatuses 会重复补报终态：同一记录同一状态只记一次
         synchronized(reported) {
             if (reported[p.id] == status) return
