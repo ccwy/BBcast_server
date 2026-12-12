@@ -4,6 +4,8 @@ import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia, mediaKind } from '../components/media.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 // 分片上传：每片 2MB，整体文件大小不设上限；服务端逐片转发给设备追加写入
 const CHUNK = 2 * 1024 * 1024;
@@ -12,6 +14,13 @@ mountNav('files');
 
 let cur = '';
 let items = [];
+let filesQuery = '';
+const filesSelected = new Set();
+const filesRows = () => {
+  let rows = filesQuery ? items.filter(x => (x.name||'').toLowerCase().includes(filesQuery)) : items;
+  return rows.slice(0, parseInt(($('#filesLimit')||{}).value || '200', 10));
+};
+function syncFilesBatch() { const rows = filesRows(); syncSelectAll($('#filesSelectAll'), rows.length, rows.filter(x=>filesSelected.has(x.path)).length); syncBatchBtn($('#filesBatchDel'), filesSelected.size); }
 
 const msg = s => { const el = $('#filesMsg'); if (el) el.textContent = s; };
 
@@ -53,14 +62,23 @@ function render() {
   const tb = $('#filesTbody');
   if (!tb) return;
   tb.replaceChildren();
-  if (!items.length) {
+  const rows = filesRows();
+  if (!rows.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="4" class="text-secondary">' + esc(t('files_empty')) + '</td>';
+    tr.innerHTML = '<td colspan="7" class="text-secondary">' + esc(t('files_empty')) + '</td>';
     tb.appendChild(tr);
+    syncFilesBatch();
     return;
   }
-  for (const it of items) {
+  rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
+    const chkTd = document.createElement('td');
+    chkTd.appendChild(makeCheck(filesSelected.has(it.path), on => { on ? filesSelected.add(it.path) : filesSelected.delete(it.path); syncFilesBatch(); }));
+    tr.appendChild(chkTd);
+    const noTd = document.createElement('td');
+    noTd.className = 'small text-secondary';
+    noTd.textContent = String(idx + 1);
+    tr.appendChild(noTd);
     const nameTd = document.createElement('td');
     nameTd.className = it.dir ? 'text-primary' : '';
     nameTd.style.cursor = it.dir ? 'pointer' : 'default';
@@ -111,15 +129,17 @@ function render() {
     modTd.textContent = it.modified ? fmtDateTime(it.modified) : '-';
     tr.append(nameTd, sizeTd, typeTd, modTd, actTd);
     tb.appendChild(tr);
-  }
+  });
+  syncFilesBatch();
 }
 
 async function load(path) {
   msg(t('loading'));
   try {
-    const d = await getData('/api/files', { path: path || '', limit: 200 });
+    const d = await getData('/api/files', { path: path || '', limit: parseInt(($('#filesLimit')||{}).value || '200', 10) });
     cur = d.path || path || '';
     items = d.items || [];
+    filesSelected.clear();
     renderCrumb();
     $('#filesUp').disabled = !cur || cur === '/';
     $('#filesGrant').hidden = true;
@@ -381,6 +401,17 @@ function showUploadModal() {
 
 $('#filesUp').onclick = () => load(parentOf(cur));
 $('#filesRefresh').onclick = () => load(cur);
+bindEnterSearch($('#filesSearch'), v => { filesQuery = v.toLowerCase(); render(); });
+$('#filesLimit').onchange = () => load(cur);
+$('#filesSelectAll').onchange = e => { filesRows().forEach(x => e.target.checked ? filesSelected.add(x.path) : filesSelected.delete(x.path)); render(); };
+$('#filesBatchDel').onclick = async () => {
+  const sel = items.filter(x => filesSelected.has(x.path));
+  const r = await batchDelete(sel, it => postData('/api/files/delete', { path: it.path }));
+  if (!r) return;
+  filesSelected.clear();
+  await load(cur);
+  msg(batchResultText(r));
+};
 $('#filesUpload').onclick = showUploadModal;
 $('#filesGrant').onclick = async () => {
   try {

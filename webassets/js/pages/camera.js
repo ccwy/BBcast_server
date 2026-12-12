@@ -7,10 +7,20 @@ import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
 import { openMedia } from '../components/media.js';
 import { devState, onDevicesChange, fetchDevices } from '../core/devices.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 mountNav('camera');
 
 const state = { preview: false, recording: false, items: [], gotFrame: false };
+let camQuery = '';
+const camSelected = new Set();
+const camRows = () => {
+  let rows = camQuery ? state.items.filter(x => (x.name||'').toLowerCase().includes(camQuery)) : state.items;
+  const lim = parseInt(($('#camLimit')||{}).value || '50', 10);
+  return rows.slice(0, lim);
+};
+function syncCamBatch() { const rows = camRows(); syncSelectAll($('#camSelectAll'), rows.length, rows.filter(x=>camSelected.has(x.id)).length); syncBatchBtn($('#camBatchDel'), camSelected.size); }
 let frameTimer = null;
 let frameWaiter = null;
 const msg = s => { const el = $('#camMsg'); if (el) el.textContent = s; };
@@ -217,7 +227,7 @@ setInterval(async () => {
   }
 }
 
-function tile(it) {
+function tile(it, idx) {
   const col = document.createElement('div');
   col.className = 'col-6 col-md-4 col-lg-3 col-xl-2';
   const box = document.createElement('div');
@@ -251,6 +261,13 @@ function tile(it) {
   del.onclick = e => { e.stopPropagation(); removeMedia(it); };
   box.appendChild(del);
 
+  const chk = makeCheck(camSelected.has(it.id), on => { on ? camSelected.add(it.id) : camSelected.delete(it.id); syncCamBatch(); });
+  chk.classList.add('bb-check');
+  box.appendChild(chk);
+  const no = document.createElement('span');
+  no.className = 'badge text-bg-dark bb-no';
+  no.textContent = String(idx + 1);
+  box.appendChild(no);
   box.onclick = () => openMedia('/api/media/file/' + encodeURIComponent(it.id), it.kind === 'video' ? 'video' : 'image', it.name);
   col.appendChild(box);
   return col;
@@ -285,9 +302,11 @@ function renderMedia() {
   const grid = $('#camMediaGrid');
   if (!grid) return;
   grid.replaceChildren();
-  $('#camMediaEmpty').classList.toggle('d-none', state.items.length > 0);
-  for (const it of state.items) grid.appendChild(tile(it));
-  $('#camCount').textContent = String(state.items.length);
+  const rows = camRows();
+  $('#camMediaEmpty').classList.toggle('d-none', rows.length > 0);
+  rows.forEach((it, idx) => grid.appendChild(tile(it, idx)));
+  $('#camCount').textContent = String(rows.length);
+  syncCamBatch();
 }
 
 async function loadMedia() {
@@ -323,6 +342,17 @@ $('#camFacing').onchange = async () => {
   updateButtons();
 };
 $('#camShot').onclick = shoot;
+bindEnterSearch($('#camSearch'), v => { camQuery = v.toLowerCase(); renderMedia(); });
+$('#camLimit').onchange = renderMedia;
+$('#camSelectAll').onchange = e => { camRows().forEach(x => e.target.checked ? camSelected.add(x.id) : camSelected.delete(x.id)); renderMedia(); };
+$('#camBatchDel').onclick = async () => {
+  const sel = state.items.filter(x => camSelected.has(x.id));
+  const r = await batchDelete(sel, it => postData('/api/media/delete', { id: it.id }));
+  if (!r) return;
+  camSelected.clear();
+  await loadMedia();
+  msg(batchResultText(r));
+};
 $('#camRec').onclick = toggleRecord;
 onLangChange(() => { updateButtons(); renderMedia(); renderNotice(); });
 onDevicesChange(() => renderNotice());

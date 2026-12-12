@@ -22,9 +22,16 @@
     </div>
     <p class="text-secondary small mb-3" data-i18n="rec_note">设备端录音先在设备本地录完，再上传到服务端；服务端录音由服务端实时采集并保存客户端麦克风；实时对话使用浏览器麦克风与设备双向通话；客户端麦克风监听只播放设备麦克风声音。</p>
 
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+      <input id="recSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
+      <label class="small text-secondary" data-i18n="limit_label">数量</label><select id="recLimit" class="form-select form-select-sm w-auto"><option value="20">20</option><option value="50" selected>50</option><option value="100">100</option><option value="200">200</option></select>
+      <button id="recBatchDel" class="btn btn-sm btn-outline-danger" disabled data-i18n="batch_delete">批量删除</button>
+    </div>
     <div class="table-responsive">
       <table class="table table-sm table-hover align-middle">
         <thead><tr>
+          <th style="width:36px"><input type="checkbox" class="form-check-input" id="recSelectAll"></th>
+          <th style="width:56px" data-i18n="col_no">序号</th>
           <th data-i18n="rec_name">名称</th>
           <th style="width:100px" data-i18n="rec_storage">存储位置</th>
           <th style="width:100px" data-i18n="rec_origin">录制来源</th>

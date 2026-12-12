@@ -7,6 +7,8 @@ import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
 import { friendlyError } from '../core/remote.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 mountNav('recordings');
 
@@ -17,6 +19,13 @@ const state = {
 };
 
 // 每个录音行一个波形播放器；列表重绘时销毁，避免残留 audio 元素和定时器。
+let recQuery = '';
+const recSelected = new Set();
+const recRows = () => {
+  let rows = recQuery ? state.items.filter(x => (x.name||'').toLowerCase().includes(recQuery)) : state.items;
+  return rows.slice(0, parseInt(($('#recLimit')||{}).value || '50', 10));
+};
+function syncRecBatch() { const rows = recRows(); syncSelectAll($('#recSelectAll'), rows.length, rows.filter(x=>recSelected.has(x.id)).length); syncBatchBtn($('#recBatchDel'), recSelected.size); }
 const players = new Map();
 const blobCache = new Map();
 
@@ -96,9 +105,17 @@ function renderList() {
   if (!tb) return;
   destroyPlayers();
   tb.replaceChildren();
-  $('#recEmpty').classList.toggle('d-none', state.items.length > 0);
-  for (const it of state.items) {
+  const rows = recRows();
+  $('#recEmpty').classList.toggle('d-none', rows.length > 0);
+  rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
+    const chkTd = document.createElement('td');
+    chkTd.appendChild(makeCheck(recSelected.has(it.id), on => { on ? recSelected.add(it.id) : recSelected.delete(it.id); syncRecBatch(); }));
+    tr.appendChild(chkTd);
+    const noTd = document.createElement('td');
+    noTd.className = 'small text-secondary';
+    noTd.textContent = String(idx + 1);
+    tr.appendChild(noTd);
     const nameTd = document.createElement('td');
     const name = document.createElement('div');
     name.className = 'fw-semibold';
@@ -157,7 +174,8 @@ function renderList() {
     actTd.append(play, dl, rn, del);
     tr.appendChild(actTd);
     tb.appendChild(tr);
-  }
+  });
+  syncRecBatch();
 }
 
 async function loadList() {
@@ -513,6 +531,18 @@ function bind() {
 
 async function main() {
   bind();
+  bindEnterSearch($('#recSearch'), v => { recQuery = v.toLowerCase(); renderList(); });
+  $('#recLimit').onchange = renderList;
+  $('#recSelectAll').onchange = e => { recRows().forEach(x => e.target.checked ? recSelected.add(x.id) : recSelected.delete(x.id)); renderList(); };
+  $('#recBatchDel').onclick = async () => {
+    const sel = state.items.filter(x => recSelected.has(x.id));
+    const r = await batchDelete(sel, it => post('/api/recordings/delete', { id: it.id }));
+    if (!r) return;
+    sel.forEach(it => blobCache.delete(it.id));
+    recSelected.clear();
+    await loadList();
+    setMsg(batchResultText(r), r.fail ? 'danger' : 'success');
+  };
   await initI18n();
   await loadList();
   // 录音文件实时自动刷新：文件夹有变动时列表自动更新（5 秒轮询，签名不变不重绘，避免打断播放）

@@ -4,10 +4,17 @@ import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia } from '../components/media.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 mountNav('gallery');
 
 let items = [];
+let galQuery = '';
+const galSelected = new Set();
+const galKey = x => x.type + ':' + x.id;
+const galRows = () => galQuery ? items.filter(x => (x.name||'').toLowerCase().includes(galQuery)) : items;
+function syncGalBatch() { const rows = galRows(); syncSelectAll($('#galSelectAll'), rows.length, rows.filter(x=>galSelected.has(galKey(x))).length); syncBatchBtn($('#galBatchDel'), galSelected.size); }
 let seq = 0;
 
 // 相册预览文件在服务端是临时文件（media/tmp/）：预览完成主动删，服务端另有定时清理兜底
@@ -52,8 +59,9 @@ function render() {
   const grid = $('#galGrid');
   if (!grid) return;
   grid.replaceChildren();
-  $('#galEmpty').classList.toggle('d-none', items.length > 0);
-  for (const it of items) {
+  const rows = galRows();
+  $('#galEmpty').classList.toggle('d-none', rows.length > 0);
+  rows.forEach((it, idx) => {
     const col = document.createElement('div');
     col.className = 'col-6 col-md-4 col-lg-3 col-xl-2';
     const card = document.createElement('div');
@@ -75,13 +83,21 @@ function render() {
     del.onclick = e => { e.stopPropagation(); deleteItem(it); };
     acts.append(dl, del);
     card.appendChild(acts);
+    const chk = makeCheck(galSelected.has(galKey(it)), on => { on ? galSelected.add(galKey(it)) : galSelected.delete(galKey(it)); syncGalBatch(); });
+    chk.classList.add('bb-check');
+    card.appendChild(chk);
+    const no = document.createElement('span');
+    no.className = 'badge text-bg-dark bb-no';
+    no.textContent = String(idx + 1);
+    card.appendChild(no);
     card.onclick = () => preview(it);
     col.appendChild(card);
     it._box = box;
     if (it.thumbUrl) setThumb(it);
     grid.appendChild(col);
-  }
-  loadThumbs(items.filter(x => !x.thumbUrl));
+  });
+  syncGalBatch();
+  loadThumbs(rows.filter(x => !x.thumbUrl));
 }
 
 async function loadThumbs(list) {
@@ -164,6 +180,7 @@ async function load() {
     const d = await getData('/api/gallery', { limit: $('#galLimit').value });
     if (my !== seq) return;
     items = d.items || [];
+    galSelected.clear();
     render();
     const photos = items.filter(x => x.type !== 'video').length;
     $('#galCount').textContent = t('gallery_count', items.length) + (items.length ? ' · ' + photos + ' / ' + (items.length - photos) : '');
@@ -177,6 +194,16 @@ async function load() {
 }
 
 $('#galRefresh').onclick = load;
+bindEnterSearch($('#galSearch'), v => { galQuery = v.toLowerCase(); render(); });
+$('#galSelectAll').onchange = e => { galRows().forEach(x => e.target.checked ? galSelected.add(galKey(x)) : galSelected.delete(galKey(x))); render(); };
+$('#galBatchDel').onclick = async () => {
+  const sel = items.filter(x => galSelected.has(galKey(x)));
+  const r = await batchDelete(sel, it => postData('/api/gallery/delete', { id: it.id, video: it.type === 'video' }));
+  if (!r) return;
+  galSelected.clear();
+  await load();
+  $('#galMsg').textContent = batchResultText(r);
+};
 $('#galLimit').onchange = load;
 onLangChange(() => render());
 
