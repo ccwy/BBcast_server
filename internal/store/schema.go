@@ -29,6 +29,8 @@ func openDB(dir string) (*sql.DB, error) {
 	for _, p := range []string{
 		"PRAGMA synchronous=NORMAL",
 		"PRAGMA busy_timeout=5000",
+		"PRAGMA cache_size=-8000",
+		"PRAGMA mmap_size=67108864",
 		"PRAGMA foreign_keys=ON",
 	} {
 		if _, err := db.Exec(p); err != nil {
