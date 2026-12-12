@@ -85,50 +85,54 @@ class FrameRecorder(
     }
 
     private fun recordAudio() {
+        // 音频线程最高优先级 + 大缓冲 + 独立排空线程，避免读/编码互相阻塞丢帧导致断断续续
+        try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) } catch (_: Exception) {}
         val minBuf = AudioRecord.getMinBufferSize(44100, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val rec = try {
             AudioRecord(MediaRecorder.AudioSource.MIC, 44100, AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, 8192))
+                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf * 4, 65536))
         } catch (_: Exception) { null }
         if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
             try { rec?.release() } catch (_: Exception) {}
             drainAudio()
             return
         }
-        val pcm = ByteArray(4096)
+        thread(name = "bbcast-rec-audio-drain") { drainAudio() }
+        val pcm = ByteArray(2048)
+        var samplesSent = 0L // 采样计数算 PTS，连续无抖动，不用墙钟
         try {
             rec.startRecording()
             while (running) {
                 val n = rec.read(pcm, 0, pcm.size)
-                if (n > 0) {
-                    val codec = audioCodec ?: break
-                    val idx = try { codec.dequeueInputBuffer(10_000) } catch (_: Exception) { -1 }
-                    if (idx >= 0) {
-                        val buf = codec.getInputBuffer(idx)
-                        if (buf != null) {
-                            buf.clear(); buf.put(pcm, 0, n)
-                            val pts = SystemClock.elapsedRealtime() * 1000 - startPtsUs
-                            try { codec.queueInputBuffer(idx, 0, n, pts, 0) } catch (_: Exception) {}
-                        }
-                    }
+                if (n <= 0) continue
+                val codec = audioCodec ?: break
+                // 阻塞等编码输入缓冲，绝不丢 PCM（丢一包就是一处断音）
+                var idx = -1
+                while (running && idx < 0) {
+                    idx = try { codec.dequeueInputBuffer(50_000) } catch (_: Exception) { -1 }
                 }
-                drainAudioOnce()
+                if (idx < 0) break
+                val buf = codec.getInputBuffer(idx)
+                if (buf != null) {
+                    buf.clear(); buf.put(pcm, 0, n)
+                    val pts = samplesSent * 1_000_000L / 44100L
+                    try { codec.queueInputBuffer(idx, 0, n, pts, 0) } catch (_: Exception) {}
+                    samplesSent += n / 2
+                }
             }
         } catch (_: Exception) {
         } finally {
             try { rec.stop() } catch (_: Exception) {}
             try { rec.release() } catch (_: Exception) {}
-            // 通知音频编码器结束并排空
             try {
                 val codec = audioCodec
                 if (codec != null) {
                     val idx = codec.dequeueInputBuffer(100_000)
                     if (idx >= 0) codec.queueInputBuffer(idx, 0, 0,
-                        SystemClock.elapsedRealtime() * 1000 - startPtsUs,
+                        samplesSent * 1_000_000L / 44100L,
                         MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                 }
             } catch (_: Exception) {}
-            drainAudio()
         }
     }
 
