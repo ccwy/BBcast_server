@@ -16,7 +16,9 @@ export function mountDiagFloat() {
   const root = document.createElement('div');
   root.className = 'bb-diag-float';
   root.innerHTML = `
-    <button type="button" class="bb-diag-fab" title="${t('diag_log')}" aria-label="${t('diag_log')}">≡</button>
+    <button type="button" class="bb-diag-fab" title="${t('diag_log')}" aria-label="${t('diag_log')}">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1.3" fill="#fff" stroke="none"/><circle cx="4" cy="12" r="1.3" fill="#fff" stroke="none"/><circle cx="4" cy="18" r="1.3" fill="#fff" stroke="none"/></svg>
+    </button>
     <div class="bb-diag-panel" hidden>
       <div class="bb-diag-head">
         <span class="bb-diag-title">${t('diag_log')}</span>

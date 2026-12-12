@@ -433,7 +433,8 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 
 /* 全局悬浮诊断日志：圆形折叠按钮 + 可拖动悬浮窗 */
 .bb-diag-float{position:fixed;right:16px;bottom:16px;z-index:1200}
-.bb-diag-fab{width:46px;height:46px;border-radius:50%;border:1px solid #2c2c34;background:#17171c;color:#b8f5c8;font-size:20px;line-height:1;cursor:grab;box-shadow:0 6px 20px rgba(0,0,0,.45);touch-action:none}
+.bb-diag-fab{width:52px;height:52px;border-radius:50%;border:2px solid #fff;background:linear-gradient(145deg,#ff9500,#ff3b30);color:#fff;display:flex;align-items:center;justify-content:center;cursor:grab;box-shadow:0 6px 22px rgba(255,59,48,.55),0 0 0 4px rgba(255,149,0,.35);touch-action:none;animation:bb-diag-pulse 2.4s ease-in-out infinite}
+@keyframes bb-diag-pulse{0%,100%{box-shadow:0 6px 22px rgba(255,59,48,.55),0 0 0 4px rgba(255,149,0,.35)}50%{box-shadow:0 6px 26px rgba(255,59,48,.75),0 0 0 9px rgba(255,149,0,.12)}}
 .bb-diag-fab:active{cursor:grabbing}
 .bb-diag-panel{width:min(520px,92vw);background:#101014;border:1px solid #2c2c34;border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.55);overflow:hidden}
 .bb-diag-head{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#17171c;cursor:grab;touch-action:none;user-select:none}
