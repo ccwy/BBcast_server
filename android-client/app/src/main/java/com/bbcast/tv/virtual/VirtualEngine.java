@@ -339,8 +339,35 @@ public final class VirtualEngine {
 
     private void launchHome() {
         if (displayId <= 0) return;
-        runAm("start", "--display", String.valueOf(displayId), "-n",
-                packageName + "/" + packageName + ".VirtualHomeActivity");
+        String homeClass = resolveHomeActivityClass();
+        if (homeClass == null) {
+            log("home activity not found in package " + packageName);
+            return;
+        }
+        runAm("start", "--display", String.valueOf(displayId), "-n", packageName + "/" + homeClass);
+    }
+
+    /**
+     * 解析本包“虚拟屏桌面”Activity 的完整类名。
+     * 不能用 packageName + ".VirtualHomeActivity" 直接拼：applicationId 带 flavor 后缀（如 .ws）时，
+     * 与 Java 包名（namespace，固定 com.bbcast.tv）不一致，拼出来的类不存在，导致虚拟屏创建成功
+     * 但桌面起不来、编码器无任何画面帧（网页一直停在“正在创建独立显示…”）。
+     */
+    private String resolveHomeActivityClass() {
+        try {
+            android.content.pm.PackageInfo info = context.getPackageManager()
+                    .getPackageInfo(packageName, android.content.pm.PackageManager.GET_ACTIVITIES);
+            if (info != null && info.activities != null) {
+                for (android.content.pm.ActivityInfo ai : info.activities) {
+                    if (ai != null && ai.name != null && ai.name.endsWith(".VirtualHomeActivity")) {
+                        return ai.name;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            log("resolve home activity failed: " + t);
+        }
+        return null;
     }
 
     private void runAm(String... args) {
