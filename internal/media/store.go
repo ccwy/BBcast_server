@@ -224,7 +224,22 @@ func (s *Store) List(source string) []Item {
 		it.CreatedAt = time.UnixMilli(ms)
 		out = append(out, it)
 	}
-	return out
+	rows.Close()
+	return s.pruneMissing(out)
+}
+
+// pruneMissing 清理文件已被外部删除的记录：列表只返回真实存在的文件，
+// 前端自动刷新时不存在的记录随之消失。
+func (s *Store) pruneMissing(out []Item) []Item {
+	kept := out[:0]
+	for _, it := range out {
+		if _, err := os.Stat(s.pathFor(it)); err != nil {
+			_, _ = s.db.Exec(`DELETE FROM media WHERE id=?`, it.ID)
+			continue
+		}
+		kept = append(kept, it)
+	}
+	return kept
 }
 
 // Get 返回媒体元数据与磁盘路径。
@@ -344,7 +359,8 @@ func (s *Store) ListKind(kind string) []Item {
 		it.CreatedAt = time.UnixMilli(ms)
 		out = append(out, it)
 	}
-	return out
+	rows.Close()
+	return s.pruneMissing(out)
 }
 
 // Rename 修改显示名；录音同时把磁盘文件改成同名文件，保证下载名与存储名一致。
