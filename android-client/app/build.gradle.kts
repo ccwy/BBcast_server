@@ -34,6 +34,25 @@ android {
 
     buildFeatures { buildConfig = true }
 
+    // 传输能力 flavor：同一份源码产出两个客户端
+    //   full   —— 保留 WebRTC(DataChannel) 传输，功能与现网客户端一致
+    //   wsonly —— 仅 WS 中继传输：不引入 WebRTC 依赖、不含 libjingle 原生库，安装包更小
+    // 两者共享全部业务代码；差异仅在 rtc 包(src/full 真实现 / src/wsonly 空桩)与一条依赖。
+    flavorDimensions += "transport"
+    productFlavors {
+        create("full") {
+            dimension = "transport"
+            buildConfigField("String", "TRANSPORT", "\"full\"")
+        }
+        create("wsonly") {
+            dimension = "transport"
+            // 独立 applicationId，便于与全量客户端同机共存、区分安装
+            applicationIdSuffix = ".ws"
+            versionNameSuffix = "-ws"
+            buildConfigField("String", "TRANSPORT", "\"ws\"")
+        }
+    }
+
     // WebRTC 原生库随 Stream 的 libwebrtc 一起打包（含 arm64-v8a/armeabi-v7a/x86_64），
     // 继续只产出一个 universal APK，避免不同 ABI 包内容不一致。
     if (keystore != null) {
@@ -103,7 +122,8 @@ dependencies {
     implementation("com.google.zxing:core:3.5.4")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     // WebRTC DataChannel 传输（与 DD-Remote 相同的 libwebrtc 版本，内含 org.webrtc.*）
-    implementation("io.getstream:stream-video-webrtc-android:145.19.0")
+    // 只打进 full flavor；wsonly 不引入，因此该变体 APK 内不会有 libjingle_peerconnection_so.so
+    add("fullImplementation", "io.getstream:stream-video-webrtc-android:145.19.0")
     testImplementation("junit:junit:4.13.2")
     // 安卓自带的 org.json 在 JVM 单元测试里是空壳，测试用真实实现
     testImplementation("org.json:json:20260814")

@@ -45,6 +45,7 @@ type frame struct {
 	DeviceID string          `json:"deviceId"`
 	Sig      string          `json:"sig"`
 	Nonce    string          `json:"nonce"`
+	Caps     string          `json:"caps"`
 	ReqID    string          `json:"reqId"`
 	OK       *bool           `json:"ok"`
 	Data     json.RawMessage `json:"data"`
@@ -110,6 +111,8 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadDeadline(time.Time{})
 	conn.SetReadLimit(16 << 20)
 	d := hub.NewDeviceConn(dev.ID, dev.TenantID, conn)
+	// 设备在 hello 里声明的传输能力：full=全通道 / ws=仅 WS；缺省(空)视为 full，兼容未上报的老客户端。
+	d.SetCaps(hello.Caps)
 	s.H.Register(d)
 	d.StartWriter()
 	s.St.SetDeviceOnline(dev.ID, true, time.Now())
@@ -191,7 +194,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			d.SetState(m.Data)
 			// 设备上报的关键配置（开机自启）落库，服务端重启/设备离线后仍能看到上次配置
 			s.persistDeviceState(d.ID, m.Data)
-			msg := BuildBrowserState(s.St, d.TenantID, d.ID, m.Data)
+			msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), m.Data)
 			if msg != nil {
 				s.H.FanoutState(d.TenantID, d.ID, msg)
 			}
@@ -278,7 +281,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				// 推送状态变化后立刻刷新浏览器，避免安装记录一直显示“排队中”直到下一次状态上报
 				if dc, ok := s.H.Get(d.ID); ok {
 					if st := dc.State(); st != nil {
-						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, st); msg != nil {
+						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), st); msg != nil {
 							s.H.FanoutState(d.TenantID, d.ID, msg)
 						}
 					}
@@ -340,7 +343,7 @@ func positiveSize(v any) bool {
 	return false
 }
 
-func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []byte) []byte {
+func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps string, raw []byte) []byte {
 	var m map[string]any
 	if len(raw) > 0 {
 		json.Unmarshal(raw, &m)
@@ -349,6 +352,12 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 		m = make(map[string]any)
 	}
 	m["type"] = "state"
+	// 传输能力透传给前端：前端据此决定“传输策略”下拉是否允许选 WebRTC/P2P。
+	// 空值（老客户端未上报）按 full 处理，保持现网全通道客户端行为不变。
+	if caps == "" {
+		caps = "full"
+	}
+	m["caps"] = caps
 	peers := make([]map[string]string, 0)
 	for _, d := range st.DevicesByTenant(tenantID) {
 		if d.ID == excludeDeviceID || d.Revoked {

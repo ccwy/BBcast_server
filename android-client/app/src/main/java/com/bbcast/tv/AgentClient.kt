@@ -118,6 +118,7 @@ class AgentClient(
                     .put("deviceId", deviceIdProvider())
                     .put("sig", Base64.encodeToString(sig, Base64.NO_WRAP))
                     .put("nonce", clientNonce)
+                    .put("caps", BuildConfig.TRANSPORT)
                 ws?.send(hello.toString())
             }
             "welcome" -> {

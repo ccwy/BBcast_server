@@ -113,6 +113,27 @@ function setTransport(kind, detail) {
 
 function rtcWanted() { return transportMode !== 'ws'; }
 
+// 设备传输能力门控：服务端在 state 帧里下发 m.caps（"full"=全通道 / "ws"=仅 WS 中继）。
+// 仅 WS 设备：禁用 auto/rtc/p2p 三个选项并强制 ws；全通道设备 / 老客户端(无 caps)：全部可选，行为不变。
+let deviceCaps = null;
+function applyTransportCaps(caps) {
+  caps = (caps === 'ws') ? 'ws' : 'full';
+  if (caps === deviceCaps) return;
+  deviceCaps = caps;
+  const sel = $('#transportMode');
+  const wsOnly = caps === 'ws';
+  if (sel) {
+    for (const opt of sel.options) opt.disabled = wsOnly && opt.value !== 'ws';
+  }
+  if (wsOnly && transportMode !== 'ws') {
+    transportMode = 'ws';
+    if (sel) sel.value = 'ws';
+    try { localStorage.setItem('bbcast.transportMode', 'ws'); } catch (_) {}
+    diagEvent('[传输] 该设备仅支持 WS 中继，已自动禁用其它通道');
+    if (state.livePlaying) applyTransportMode();
+  }
+}
+
 /** 手动切换传输策略：auto=WebRTC 优先失败回退；rtc=只接受 WebRTC；ws=完全关闭 RTC。 */
 function applyTransportMode() {
   const sel = $('#transportMode');
@@ -676,6 +697,7 @@ function onMessage(m) {
       state.deviceTransport = m.transport;
       diagEvent('[设备] 视频路由上报：' + m.transport);
     }
+    if (typeof m.caps === 'string') applyTransportCaps(m.caps);
     state.capture = m.capture || 'none';
     if (state.capture === 'virtual' && !state.virtualMode && !state.virtualStopping) {
       state.virtualMode = true;
@@ -771,6 +793,7 @@ if (transportSelect) {
   transportSelect.onchange = () => {
     const next = transportSelect.value;
     if (!['auto', 'rtc', 'p2p', 'ws'].includes(next)) return;
+    if (deviceCaps === 'ws' && next !== 'ws') return; // 仅 WS 设备不允许切到其它通道
     transportMode = next;
     try { localStorage.setItem('bbcast.transportMode', next); } catch (_) {}
     diagEvent('[传输] 手动切换策略：' + next);

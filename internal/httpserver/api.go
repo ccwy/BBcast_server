@@ -304,10 +304,12 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 	}
 	dc, online := s.H.Get(id)
 	var state []byte
+	caps := ""
 	if online {
 		state = dc.State()
+		caps = dc.Caps()
 	}
-	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, state)
+	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, caps, state)
 	if !online || state == nil {
 		var m map[string]any
 		json.Unmarshal(msg, &m)
@@ -880,7 +882,7 @@ func (s *Server) fanoutDeviceState(deviceID, tenantID string) {
 	if st == nil {
 		return
 	}
-	if msg := agent.BuildBrowserState(s.St, tenantID, deviceID, st); msg != nil {
+	if msg := agent.BuildBrowserState(s.St, tenantID, deviceID, dc.Caps(), st); msg != nil {
 		s.H.FanoutState(tenantID, deviceID, msg)
 	}
 }

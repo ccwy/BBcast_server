@@ -33,7 +33,13 @@ esac
 echo "注入域名: $DOMAIN"
 echo "证书: $( [ -n "${PUBKEY:-}" ] || [ -f app/src/main/assets/server_pubkey.crt ] && echo 已配置 || echo 空 )"
 
-./gradlew --no-daemon assembleDebug "${ARGS[@]}" --stacktrace
+# FLAVOR=full(默认，保留 WebRTC) / wsonly(仅 WS 中继，安装包更小)
+case "${FLAVOR:-full}" in
+  wsonly) GRADLE_TASK="assembleWsonlyDebug" ;;
+  *)      GRADLE_TASK="assembleFullDebug" ;;
+esac
+echo "构建变体: ${GRADLE_TASK}"
+./gradlew --no-daemon "${GRADLE_TASK}" "${ARGS[@]}" --stacktrace
 mkdir -p out
 find app/build/outputs/apk -name '*.apk' -exec cp {} out/ \;
 echo "产物:"; ls -lh out/ 2>/dev/null || true

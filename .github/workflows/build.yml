@@ -130,13 +130,19 @@ jobs:
           echo "证书大小: $(wc -c < app/src/main/assets/server_pubkey.crt) 字节"
           chmod +x ./gradlew
           echo "注入域名: ${SERVER_DOMAIN:-<空>}"
-          ./gradlew --no-daemon assembleDebug \
+          ./gradlew --no-daemon assembleFullDebug assembleWsonlyDebug \
             -Pbbcast.serverDomain="$SERVER_DOMAIN" --stacktrace
           rm -rf out dist
           mkdir -p out dist
           find app/build/outputs/apk -name '*.apk' -exec cp {} out/ \;
           safe="${SAFE_VERSION//\//-}"
-          for f in out/*.apk; do cp "$f" "dist/BBcast-${safe}.apk"; done
+          for f in out/*.apk; do
+            bn="$(basename "$f")"
+            case "$bn" in
+              *wsonly*) cp "$f" "dist/BBcast-${safe}-wsonly.apk" ;;
+              *)        cp "$f" "dist/BBcast-${safe}-full.apk" ;;
+            esac
+          done
           echo "产物："; ls -lh dist
 
       - name: Publish APK to GitHub Release

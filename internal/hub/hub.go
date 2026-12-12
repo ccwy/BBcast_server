@@ -68,6 +68,23 @@ type DeviceConn struct {
 
 	closed chan struct{}
 	once   sync.Once
+
+	capsMu sync.RWMutex
+	caps   string
+}
+
+// SetCaps / Caps 保存并读取设备连接的传输能力（"full"=全通道，"ws"=仅 WS）。
+// 握手时设置一次，之后可被其它 goroutine 并发读取，故用读写锁保护。
+func (d *DeviceConn) SetCaps(c string) {
+	d.capsMu.Lock()
+	d.caps = c
+	d.capsMu.Unlock()
+}
+
+func (d *DeviceConn) Caps() string {
+	d.capsMu.RLock()
+	defer d.capsMu.RUnlock()
+	return d.caps
 }
 
 func NewDeviceConn(id, tenant string, conn *websocket.Conn) *DeviceConn {
