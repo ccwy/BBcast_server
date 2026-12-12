@@ -185,6 +185,7 @@ class ScreenCaptureService : Service() {
                 override fun onStop() {
                     Diag.log("MediaProjection 被系统停止")
                     running = false
+                    try { AudioCapture.stop() } catch (_: Exception) {}
                     stopSelf()
                 }
             }, Handler(mainLooper))

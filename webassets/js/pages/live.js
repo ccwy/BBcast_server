@@ -217,23 +217,25 @@ function syncLiveControls() {
     b.disabled = !hasDevice || !canInput();
     if (!canInput()) b.title = t('live_need_a11y');
   });
-  // 声音来源：内置需要屏幕采集，麦克风需要录音权限；两者都不可用时禁用声音按钮。
+  // 声音来源：shell 内录需 ADB 授权；屏幕共享内录需屏幕采集；麦克风需录音权限；都不可用时禁用声音按钮。
   const src = $('#audioSource');
   const internalOk = screen !== false;
   const micOk = mic !== false;
+  const shellOk = (typeof permOk === 'function') ? permOk('adb') : false;
   if (src) {
-    const internal = src.querySelector('option[value="internal"]');
-    const micOpt = src.querySelector('option[value="mic"]');
-    if (internal) internal.disabled = !internalOk;
-    if (micOpt) micOpt.disabled = !micOk;
-    if (!internalOk && micOk) src.value = 'mic';
-    else if (internalOk && !micOk) src.value = 'internal';
-    src.disabled = !hasDevice || (!internalOk && !micOk);
+    const setOpt = (v, on) => { const o = src.querySelector('option[value="' + v + '"]'); if (o) o.disabled = !on; };
+    setOpt('shell', shellOk);
+    setOpt('internal', internalOk);
+    setOpt('mic', micOk);
+    setOpt('auto', shellOk || internalOk || micOk);
+    const okOf = v => v === 'shell' ? shellOk : v === 'internal' ? internalOk : v === 'mic' ? micOk : (shellOk || internalOk || micOk);
+    if (!okOf(src.value)) src.value = shellOk ? 'shell' : (internalOk ? 'internal' : (micOk ? 'mic' : 'auto'));
+    src.disabled = !hasDevice || (!shellOk && !internalOk && !micOk);
   }
   const audio = $('#audioToggle');
   if (audio) {
-    audio.disabled = !hasDevice || (!internalOk && !micOk);
-    audio.title = (!internalOk && !micOk) ? t('live_need_screen') : '';
+    audio.disabled = !hasDevice || (!shellOk && !internalOk && !micOk);
+    audio.title = (!shellOk && !internalOk && !micOk) ? t('live_need_screen') : '';
   }
 }
 

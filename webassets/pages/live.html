@@ -84,7 +84,9 @@
       <div class="d-inline-flex align-items-center gap-2 ms-1">
         <button id="audioToggle" class="btn btn-sm btn-outline-secondary" data-i18n="audio_off">声音：关</button>
         <select id="audioSource" class="form-select form-select-sm w-auto" title="采集声音来源" data-i18n-title="audio_src_title">
-          <option value="internal" data-i18n="audio_src_internal">内置声音</option>
+          <option value="auto" data-i18n="audio_src_auto">自动（优先系统内录）</option>
+          <option value="shell" data-i18n="audio_src_shell">系统内录（Shell 权限）</option>
+          <option value="internal" data-i18n="audio_src_internal">系统内录（屏幕共享）</option>
           <option value="mic" data-i18n="audio_src_mic">麦克风</option>
         </select>
         <span class="text-secondary small ms-1" data-i18n="volume">音量</span>

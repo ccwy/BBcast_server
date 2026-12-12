@@ -27,10 +27,13 @@ function setAudioUI() {
 function setAudioHint(msg) { const h = $('#audioHint'); if (h) h.textContent = msg || ''; }
 
 function audioReasonText(src, reason) {
-  if (reason === 'no_projection') return src === 'internal' ? '内置声音需先开启“实时画面/屏幕共享”' : '未拿到屏幕共享投影';
+  if (reason === 'no_projection') return '该来源需先开启“实时画面/屏幕共享”';
+  if (reason === 'no_shell') return '系统内录(Shell)需先授权 ADB 调试';
+  if (reason === 'sdk_too_low_shell') return '系统版本过低（Shell 内录需 Android 8.0+）';
+  if (reason === 'shell_exec_failed' || reason === 'shell_start_failed') return 'Shell 内录引擎启动失败（该机型可能未给 shell 录音权限，可改用麦克风）';
   if (reason === 'no_record_audio') return '请先在设备上授予「麦克风/录音」权限后重试';
-  if (reason === 'sdk_too_low') return '系统版本过低（内置声音需 Android 10+）';
-  if (reason === 'record_init_failed') return '采集初始化失败（检查麦克风权限/设备是否支持）';
+  if (reason === 'sdk_too_low') return '系统版本过低（屏幕共享内录需 Android 10+）';
+  if (reason === 'record_init_failed') return '采集初始化失败（检查权限/设备是否支持）';
   if (reason === 'record_not_initialized') return '采集器初始化未就绪';
   if (reason === 'record_start_failed') return '采集启动失败（可能无麦克风权限）';
   if (reason === 'device offline') return '设备离线';
@@ -39,7 +42,7 @@ function audioReasonText(src, reason) {
 
 async function audioStart() {
   if (!ctx.state.livePlaying) { audioOn = false; setAudioUI(); setAudioHint('请先开启“实时画面”再开启声音'); return; }
-  const source = ($('#audioSource') && $('#audioSource').value) || 'internal';
+  const source = ($('#audioSource') && $('#audioSource').value) || 'auto';
   setAudioHint('');
   try {
     const r = await api('/api/audio/start', { method: 'POST', body: JSON.stringify({ source }), headers: { 'Content-Type': 'application/json' } });
