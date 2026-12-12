@@ -181,6 +181,7 @@ func (s *Server) downloadOneAsset(ctx context.Context, target, suggested string,
 	if err := os.WriteFile(final, data, 0o644); err != nil {
 		return "", 0, fmt.Errorf("保存安装包失败: %w", err)
 	}
+	invalidateAPKListCache()
 	return name, int64(len(data)), nil
 }
 

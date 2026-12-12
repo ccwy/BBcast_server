@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"bbcast/server/internal/agent"
@@ -459,8 +460,39 @@ func (s *Server) pickClientAPKByName(name string) (path, outName string, err err
 	return p, name, nil
 }
 
+var apkListCache struct {
+	sync.Mutex
+	dir string
+	at  time.Time
+	out []map[string]any
+}
+
 // listClientAPKs 列出 <data>/client-apk 下所有升级包（最新在前，第一个标记 latest），供网页选择推送哪个。
+// 结果缓存 60 秒：设备管理页打开不反复扫目录读盘；下载新包后由下载完成处失效。
 func (s *Server) listClientAPKs() []map[string]any {
+	apkListCache.Lock()
+	if apkListCache.dir == s.Cfg.ClientAPKDir && time.Since(apkListCache.at) < time.Minute && apkListCache.out != nil {
+		out := apkListCache.out
+		apkListCache.Unlock()
+		return out
+	}
+	apkListCache.Unlock()
+	out := s.listClientAPKsFresh()
+	apkListCache.Lock()
+	apkListCache.dir = s.Cfg.ClientAPKDir
+	apkListCache.at = time.Now()
+	apkListCache.out = out
+	apkListCache.Unlock()
+	return out
+}
+
+func invalidateAPKListCache() {
+	apkListCache.Lock()
+	apkListCache.out = nil
+	apkListCache.Unlock()
+}
+
+func (s *Server) listClientAPKsFresh() []map[string]any {
 	entries, err := os.ReadDir(s.Cfg.ClientAPKDir)
 	if err != nil {
 		return []map[string]any{}
