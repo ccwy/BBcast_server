@@ -168,7 +168,7 @@
   "col_device": "Device",
   "col_location": "Latest location",
   "add_device": "Add device",
-  "add_device_hint": "On the device, enter the server address and verify the CA fingerprint to enroll.",
+  "add_device_hint": "Install the BBcast client APK on the device, open it, enter the server address below and verify the CA fingerprint to enroll. Get the APK from GitHub Releases, or download it to the server in Client Upgrade above and push-install.",
   "server_addr": "Server address",
   "ca_fp": "CA fingerprint",
   "no_devices": "No devices",
