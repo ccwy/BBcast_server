@@ -3,27 +3,44 @@ import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 mountNav('sms');
 
 let items = [];
+let query = '';
+const selected = new Set();
+const rowsOf = () => query ? items.filter(x => (x.name||'').toLowerCase().includes(query) || (x.address||'').includes(query) || (x.body||'').toLowerCase().includes(query)) : items;
+function syncBatch() { const rows = rowsOf(); syncSelectAll($('#smsSelectAll'), rows.length, rows.filter(x=>selected.has(x.id)).length); syncBatchBtn($('#smsBatchDel'), selected.size); }
 
 function render() {
   const tb = $('#smsTbody');
   if (!tb) return;
   tb.replaceChildren();
-  if (!items.length) {
+  const rows = rowsOf();
+  if (!rows.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="4" class="text-secondary">' + esc(t('empty')) + '</td>';
+    tr.innerHTML = '<td colspan="6" class="text-secondary">' + esc(t('empty')) + '</td>';
     tb.appendChild(tr);
+    syncBatch();
     return;
   }
-  for (const it of items) {
+  rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
-    tr.innerHTML =
+    const chkTd = document.createElement('td');
+    chkTd.appendChild(makeCheck(selected.has(it.id), on => { on ? selected.add(it.id) : selected.delete(it.id); syncBatch(); }));
+    tr.appendChild(chkTd);
+    const noTd = document.createElement('td');
+    noTd.className = 'small text-secondary';
+    noTd.textContent = String(idx + 1);
+    tr.appendChild(noTd);
+    const cells = document.createElement('template');
+    cells.innerHTML =
       '<td class="small text-secondary text-nowrap">' + esc(fmtDateTime(it.date)) + '</td>' +
       '<td class="text-nowrap">' + esc(it.name ? it.name + ' (' + (it.address || '-') + ')' : (it.address || '-')) + '</td>' +
       '<td class="text-break">' + esc(it.body || '') + '</td>';
+    tr.append(...cells.content.childNodes);
     const actTd = document.createElement('td');
     actTd.className = 'text-end text-nowrap';
     const acts = document.createElement('span');
@@ -44,7 +61,8 @@ function render() {
     actTd.appendChild(acts);
     tr.appendChild(actTd);
     tb.appendChild(tr);
-  }
+  });
+  syncBatch();
 }
 
 async function deleteItem(it) {
@@ -65,6 +83,7 @@ async function load() {
   try {
     const d = await getData('/api/sms', { limit: $('#smsLimit').value });
     items = d.items || [];
+    selected.clear();
     render();
   } catch (e) {
     items = [];
@@ -134,6 +153,16 @@ function showSendModal(prefill) {
 }
 
 $('#smsRefresh').onclick = load;
+bindEnterSearch($('#smsSearch'), v => { query = v.toLowerCase(); render(); });
+$('#smsSelectAll').onchange = e => { rowsOf().forEach(x => e.target.checked ? selected.add(x.id) : selected.delete(x.id)); render(); };
+$('#smsBatchDel').onclick = async () => {
+  const sel = items.filter(x => selected.has(x.id));
+  const r = await batchDelete(sel, it => postData('/api/sms/delete', { id: it.id }));
+  if (!r) return;
+  selected.clear();
+  await load();
+  $('#smsMsg').textContent = batchResultText(r);
+};
 $('#smsLimit').onchange = load;
 $('#smsSendBtn').onclick = () => showSendModal('');
 onLangChange(() => render());

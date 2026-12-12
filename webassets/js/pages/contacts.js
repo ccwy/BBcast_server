@@ -3,17 +3,23 @@ import { $, esc } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 mountNav('contacts');
 
 let items = [];
+let query = '';
+const selected = new Set();
+const keyOf = x => x.id || ((x.name||'') + '|' + (x.number||''));
+function syncBatch(rows) { syncSelectAll($('#contactsSelectAll'), rows.length, rows.filter(x=>selected.has(keyOf(x))).length); syncBatchBtn($('#contactsBatchDel'), selected.size); }
 
 const msg = s => { const el = $('#contactsMsg'); if (el) el.textContent = s; };
 
 function render() {
   const tb = $('#contactsTbody');
   if (!tb) return;
-  const q = ($('#contactsSearch').value || '').trim().toLowerCase();
+  const q = query;
   const numsOf = x => x.numbers && x.numbers.length ? x.numbers : (x.number ? [x.number] : []);
   const rows = q
     ? items.filter(x => (x.name || '').toLowerCase().includes(q) || numsOf(x).some(n => n.includes(q)))
@@ -21,16 +27,26 @@ function render() {
   tb.replaceChildren();
   if (!rows.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="3" class="text-secondary">' + esc(t('contacts_empty')) + '</td>';
+    tr.innerHTML = '<td colspan="5" class="text-secondary">' + esc(t('contacts_empty')) + '</td>';
     tb.appendChild(tr);
+    syncBatch(rows);
     return;
   }
-  for (const it of rows) {
+  rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
-    tr.innerHTML =
+    const chkTd = document.createElement('td');
+    chkTd.appendChild(makeCheck(selected.has(keyOf(it)), on => { on ? selected.add(keyOf(it)) : selected.delete(keyOf(it)); syncBatch(rows); }));
+    tr.appendChild(chkTd);
+    const noTd = document.createElement('td');
+    noTd.className = 'small text-secondary';
+    noTd.textContent = String(idx + 1);
+    tr.appendChild(noTd);
+    const cells = document.createElement('template');
+    cells.innerHTML =
       '<td>' + esc(it.name || '-') + '</td>' +
       '<td>' + esc(numsOf(it).join(' / ') || '-') + '</td>' +
       '<td class="text-end"></td>';
+    tr.append(...cells.content.childNodes);
     const edit = document.createElement('button');
     edit.className = 'btn btn-sm btn-outline-secondary me-1';
     edit.textContent = t('contacts_edit');
@@ -42,7 +58,8 @@ function render() {
     del.onclick = () => removeContact(it, del);
     tr.lastElementChild.appendChild(del);
     tb.appendChild(tr);
-  }
+  });
+  syncBatch(rows);
 }
 
 function showContactModal(existing) {
@@ -141,6 +158,7 @@ async function load() {
   try {
     const d = await getData('/api/contacts', { limit: $('#contactsLimit').value });
     items = d.items || [];
+    selected.clear();
     render();
   } catch (e) {
     items = [];
@@ -149,7 +167,22 @@ async function load() {
   }
 }
 
-$('#contactsSearch').oninput = render;
+bindEnterSearch($('#contactsSearch'), v => { query = v.toLowerCase(); render(); });
+$('#contactsSelectAll').onchange = e => {
+  const q = query;
+  const numsOf = x => x.numbers && x.numbers.length ? x.numbers : (x.number ? [x.number] : []);
+  const rows = q ? items.filter(x => (x.name||'').toLowerCase().includes(q) || numsOf(x).some(n=>n.includes(q))) : items;
+  rows.forEach(x => e.target.checked ? selected.add(keyOf(x)) : selected.delete(keyOf(x)));
+  render();
+};
+$('#contactsBatchDel').onclick = async () => {
+  const sel = items.filter(x => selected.has(keyOf(x)));
+  const r = await batchDelete(sel, it => postData('/api/contacts/delete', { id: it.id || 0, name: it.name || '', number: it.number || '' }));
+  if (!r) return;
+  selected.clear();
+  await load();
+  msg(batchResultText(r));
+};
 $('#contactsRefresh').onclick = load;
 $('#contactsLimit').onchange = load;
 $('#contactsAdd').onclick = () => showContactModal(null);
