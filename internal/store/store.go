@@ -41,6 +41,11 @@ type Store struct {
 	// 推送状态变化时写库并同步缓存。
 	pushMu sync.RWMutex
 	pushes map[string]PushRecord
+
+	// userCount/settings 内存缓存：每页请求都要判断是否已初始化/读配置，走内存。
+	metaMu    sync.RWMutex
+	userCount int
+	settings  map[string]string
 }
 
 func NewID() string {
@@ -65,6 +70,7 @@ func Load(dir string) (*Store, error) {
 	_, _ = db.Exec(`UPDATE devices SET online=0`)
 	s.loadDevices()
 	s.loadPushes()
+	s.loadMeta()
 	// 老版本把审计写在 data/audit.jsonl，这里一次性导入数据库并删掉旧文件。
 	s.importLegacyAuditLog()
 	return s, nil
@@ -171,22 +177,55 @@ func (s *Store) importLegacyAuditLog() {
 }
 
 // ================= Users（SQLite）=================
-func (s *Store) UserCount() int {
+func (s *Store) loadMeta() {
 	var n int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
-	return n
+	s.metaMu.Lock()
+	s.userCount = n
+	s.settings = map[string]string{}
+	s.metaMu.Unlock()
+	rows, err := s.db.Query(`SELECT tenant_id,key,value FROM settings`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	for rows.Next() {
+		var tenant, key string
+		var v sql.NullString
+		if err := rows.Scan(&tenant, &key, &v); err == nil {
+			s.settings[tenant+"|"+key] = v.String
+		}
+	}
+}
+
+func (s *Store) UserCount() int {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.userCount
 }
 
 func (s *Store) CreateUser(u User) error {
 	_, err := s.db.Exec(
 		`INSERT INTO users(id,tenant_id,username,pwd_hash,salt,role,created_at) VALUES(?,?,?,?,?,?,?)`,
 		u.ID, u.TenantID, u.Username, u.PwdHash, u.Salt, u.Role, timeToMs(u.CreatedAt))
+	if err == nil {
+		s.metaMu.Lock()
+		s.userCount++
+		s.metaMu.Unlock()
+	}
 	return err
 }
 
 // ResetUsers 清空所有用户（应急恢复：BBCAST_RESET_USERS=1）。
 func (s *Store) ResetUsers() error {
 	_, err := s.db.Exec(`DELETE FROM users`)
+	if err == nil {
+		s.metaMu.Lock()
+		s.userCount = 0
+		s.metaMu.Unlock()
+	}
 	return err
 }
 
@@ -569,6 +608,7 @@ func (s *Store) ClearFinishedPushes(tenant string) int {
 		s.pushes = make(map[string]PushRecord)
 		s.pushMu.Unlock()
 		s.loadPushes()
+		s.loadMeta()
 	}
 	return int(n)
 }
@@ -648,27 +688,21 @@ func (s *Store) LocationsByTenant(tenantID string) []Location {
 
 // GetSetting 读取一个租户维度的配置项。
 func (s *Store) GetSetting(tenant, key string) (string, bool) {
-	var v string
-	err := s.db.QueryRow(`SELECT value FROM settings WHERE tenant_id=? AND key=?`, tenant, key).Scan(&v)
-	if err != nil {
-		return "", false
-	}
-	return v, true
+	s.metaMu.RLock()
+	v, ok := s.settings[tenant+"|"+key]
+	s.metaMu.RUnlock()
+	return v, ok
 }
 
-// Settings 读取某租户的全部配置项。
+// Settings 读取某租户的全部配置项（内存缓存）。
 func (s *Store) Settings(tenant string) map[string]string {
 	out := map[string]string{}
-	rows, err := s.db.Query(`SELECT key,value FROM settings WHERE tenant_id=?`, tenant)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var k string
-		var v sql.NullString
-		if err := rows.Scan(&k, &v); err == nil {
-			out[k] = v.String
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	prefix := tenant + "|"
+	for k, v := range s.settings {
+		if strings.HasPrefix(k, prefix) {
+			out[strings.TrimPrefix(k, prefix)] = v
 		}
 	}
 	return out
@@ -680,5 +714,13 @@ func (s *Store) SetSetting(tenant, key, value string) error {
 		`INSERT INTO settings(tenant_id,key,value,updated_at) VALUES(?,?,?,?)
 		 ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
 		tenant, key, value, timeToMs(time.Now()))
+	if err == nil {
+		s.metaMu.Lock()
+		if s.settings == nil {
+			s.settings = map[string]string{}
+		}
+		s.settings[tenant+"|"+key] = value
+		s.metaMu.Unlock()
+	}
 	return err
 }
