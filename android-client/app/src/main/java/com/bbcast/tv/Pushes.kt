@@ -641,7 +641,14 @@ object Pushes {
     /** 安装结果回报给服务端（push_status），由 AgentService 注入；id 就是服务端推送记录 id。 */
     @Volatile internal var reporter: ((id: String, status: String, reason: String?) -> Unit)? = null
 
+    private val reported = HashMap<String, String>()
+
     private fun report(p: Push, status: String, reason: String? = null) {
+        // 重连/升级重启后 replayStatuses 会重复补报终态：同一记录同一状态只记一次
+        synchronized(reported) {
+            if (reported[p.id] == status) return
+            reported[p.id] = status
+        }
         Diag.log("[推送] ${p.name} -> $status" + if (reason.isNullOrBlank()) "" else "（$reason）")
         try { reporter?.invoke(p.id, status, reason) } catch (_: Exception) {}
     }

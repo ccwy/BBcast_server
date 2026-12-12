@@ -43,7 +43,7 @@ object StatePublisher {
             j.put("perms", Perms.statusJson(ctx))
             // diag 只表示电视上是否显示诊断入口；日志无论开关都照常上报，服务端诊断页始终有内容
             j.put("diag", Diag.visible)
-            j.put("logs", org.json.JSONArray(Diag.recent().takeLast(120)))
+            j.put("logs", org.json.JSONArray(Diag.recent().takeLast(Diag.maxLines)))
             // 设备状态（型号/配置/网络/CPU/内存/存储/开机自启），供网页右侧「设备状态」面板
             try { j.put("dev", DevStatus.snapshot(ctx)) } catch (e: Exception) { Diag.log("设备状态采集出错：$e") }
             client?.takeIf { it.isConnected() }?.sendState(j)

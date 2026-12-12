@@ -41,7 +41,7 @@ class AgentClient(
         fun onMouse(op: String, dx: Int, dy: Int)
         fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean)
         /** 服务端下发的设备配置（诊断日志开关等），服务端为准 */
-        fun onConfig(diag: Boolean)
+        fun onConfig(diag: Boolean?, diagLogLines: Int)
         /** WebRTC 信令（offer/ice/restart/cancel），由 [com.bbcast.tv.rtc.RtcSession] 处理 */
         fun onRtc(data: JSONObject)
         /** 服务端下发的二进制对讲音频（PCM16LE），直接写设备扬声器，不再走 Base64/JSON。 */
@@ -139,7 +139,7 @@ class AgentClient(
             "ping" -> sendHeartbeat()
             "cfg" -> {
                 val data = o.optJSONObject("data") ?: JSONObject()
-                if (data.has("diag")) listener.onConfig(data.optBoolean("diag", true))
+                listener.onConfig(if (data.has("diag")) data.optBoolean("diag", true) else null, data.optInt("diagLogLines", 0))
             }
             "rtc" -> listener.onRtc(o.optJSONObject("data") ?: JSONObject())
             "cmd" -> listener.onCommand(

@@ -31,6 +31,8 @@ type Server struct {
 	Sign func([]byte) ([]byte, error)
 	// AudioSink 可选：设备音频除转发给浏览器外，再交给服务端录音器落盘。
 	AudioSink AudioSink
+	// DiagLogLines 诊断日志条数，随握手 cfg 下发给客户端（<=0 用默认 500）
+	DiagLogLines int
 }
 
 var upgrader = websocket.Upgrader{
@@ -145,8 +147,16 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	// 设备配置（诊断入口开关）随握手同步一次，但只在服务端「显式设置过」时才下发：
 	// 客户端首次安装默认隐藏入口、入网失败时本地显示；服务端没设过就不下发，避免把它重新打开。
 	// 日志始终记录并上报，隐藏的只是电视上的按钮/窗口。
-	if dev.DiagSet {
-		if err := d.Send(map[string]any{"t": "cfg", "data": map[string]any{"diag": !dev.DiagOff}}); err != nil {
+	{
+		lines := s.DiagLogLines
+		if lines <= 0 {
+			lines = 500
+		}
+		data := map[string]any{"diagLogLines": lines}
+		if dev.DiagSet {
+			data["diag"] = !dev.DiagOff
+		}
+		if err := d.Send(map[string]any{"t": "cfg", "data": data}); err != nil {
 			log.Printf("[设备] deviceId=%s 下发配置失败: %v", dev.ID, err)
 		} else {
 			logx.Debugf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", dev.ID, !dev.DiagOff)

@@ -88,7 +88,8 @@ function openUpgradeDialog(deviceName, apks, cur) {
     const box = document.createElement('div');
     box.style.cssText = 'background:#17171c;border:1px solid #2a2a33;border-radius:12px;max-width:460px;width:92%;padding:18px 20px;color:#e8e8ee;box-shadow:0 12px 40px rgba(0,0,0,.5)';
     let opts = '';
-    apks.forEach(a => {
+    // 旧版本在上、最新版本在最下方
+    [...apks].sort((x, y) => String(x.name).localeCompare(String(y.name))).forEach(a => {
       const sel = (a.name === cur || (!cur && a.latest)) ? ' selected' : '';
       const tag = a.latest ? (' [' + t('upgrade_latest') + ']') : '';
       const sizeTxt = a.size > 0 ? (' — ' + (a.size / 1048576).toFixed(1) + ' MB') : '';

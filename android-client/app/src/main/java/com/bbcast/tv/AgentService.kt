@@ -121,7 +121,7 @@ class AgentService : Service() {
                 return true
             } catch (e: Exception) {
                 lastErr = e
-                Diag.log("startForeground 失败（type=$type）：${e.javaClass.simpleName}: ${e.message}")
+                Diag.log("startForeground type=$type 不可用（${e.javaClass.simpleName}），降级重试")
             }
         }
         Diag.log("startForeground 全部降级仍失败：${lastErr?.javaClass?.simpleName}: ${lastErr?.message}")
@@ -291,7 +291,9 @@ class AgentService : Service() {
                 }
 
                 // 服务端下发诊断入口开关：只控制电视上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
-                override fun onConfig(diag: Boolean) {
+                override fun onConfig(diag: Boolean?, diagLogLines: Int) {
+                    if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
+                    if (diag == null) return
                     val changed = Diag.setVisible(this@AgentService, diag)
                     if (changed) {
                         val word = if (diag) "显示" else "隐藏"

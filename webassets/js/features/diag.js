@@ -386,7 +386,7 @@ let diagSig = '';
 export function diagEvent(msg) {
   const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
   localLines.push(t + ' [网页] ' + msg);
-  if (localLines.length > 80) localLines.shift();
+  if (localLines.length > 500) localLines.shift();
   diagSig = '';
   renderDiag(tv || {});
 }
@@ -396,14 +396,17 @@ function renderDiag(m) {
   const box = document.getElementById('liveDiagLog');
   if (!box) return;
   const logs = (m && m.logs) || [];
-  const sig = localLines.length + '|' + logs.length + '|' + (logs[logs.length - 1] || '');
+  const maxLines = (m && m.diagLogLines) || 500;
+  const sig = localLines.length + '|' + logs.length + '|' + (logs[logs.length - 1] || '') + '|' + maxLines;
   if (sig === diagSig) return;
   diagSig = sig;
   // 默认跟随最新日志；用户向上翻看历史时保持位置，不强行拉回底部
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
   const oldHeight = box.scrollHeight;
   const oldTop = box.scrollTop;
-  box.textContent = [...localLines, ...logs.slice(-120)].join('\n');
+  // 网页侧日志与设备日志都以 HH:mm:ss 开头，按时间合并成一条时间线跟随滚动
+  const merged = [...localLines, ...logs].sort((a, b) => String(a).slice(0, 8).localeCompare(String(b).slice(0, 8)));
+  box.textContent = merged.slice(-maxLines).join('\n');
   if (nearBottom) {
     box.scrollTop = box.scrollHeight;
   } else {

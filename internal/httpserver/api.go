@@ -310,6 +310,13 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 		caps = dc.Caps()
 	}
 	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, caps, state)
+	if s.Cfg != nil && s.Cfg.DiagLogLines > 0 {
+		var m map[string]any
+		if json.Unmarshal(msg, &m) == nil {
+			m["diagLogLines"] = s.Cfg.DiagLogLines
+			msg, _ = json.Marshal(m)
+		}
+	}
 	if !online || state == nil {
 		var m map[string]any
 		json.Unmarshal(msg, &m)

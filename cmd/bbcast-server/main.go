@@ -161,6 +161,7 @@ func main() {
 		log.Fatalf("录音存储初始化失败: %v", err)
 	}
 	agentSrv.AudioSink = rec
+	agentSrv.DiagLogLines = cfg.DiagLogLines
 	log.Printf("[录音] 服务端录音临时目录=%s，成品保存到媒体库", recording.DefaultDir(cfg.DataDir))
 
 	// 传输管道注册器：每个通道可独立启用/禁用

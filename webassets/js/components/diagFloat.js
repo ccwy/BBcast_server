@@ -1,7 +1,7 @@
 // 全局悬浮诊断日志：折叠为圆形按钮，展开为可拖动悬浮窗，每个页面都能看设备日志。
 // 位置与展开状态存 localStorage；展开时每 2 秒轮询 /api/state 取设备上报日志。
 import { api } from '../core/auth.js';
-import { t } from '../core/i18n.js';
+import { t, onLangChange } from '../core/i18n.js';
 
 const POS_KEY = 'bbcast-diag-float-pos';
 const OPEN_KEY = 'bbcast-diag-float-open';
@@ -86,7 +86,7 @@ export function mountDiagFloat() {
       const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 48;
       const oldHeight = body.scrollHeight;
       const oldTop = body.scrollTop;
-      body.textContent = logs.slice(-160).join('\n') || t('dev_wait');
+      body.textContent = logs.slice(-((m && m.diagLogLines) || 500)).join('\n') || t('dev_wait');
       if (nearBottom) body.scrollTop = body.scrollHeight;
       else body.scrollTop = Math.max(0, oldTop + (body.scrollHeight - oldHeight));
     } catch (_) { /* 轮询失败下轮再试 */ }
@@ -130,6 +130,11 @@ export function mountDiagFloat() {
     try { await navigator.clipboard.writeText(body.textContent); } catch (_) {}
   };
   window.addEventListener('resize', clamp);
+  onLangChange(() => {
+    root.querySelector('.bb-diag-title').textContent = t('diag_log');
+    fab.title = t('diag_log');
+    fab.setAttribute('aria-label', t('diag_log'));
+  });
 
   let open = false;
   try { open = localStorage.getItem(OPEN_KEY) === '1'; } catch (_) {}

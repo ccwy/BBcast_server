@@ -26,6 +26,9 @@ type Config struct {
 	// ClientAPKURL 预置的客户端 APK 下载地址（普通直链或 GitHub Releases latest 页面），
 	// 网页“客户端升级”卡片默认填入这个地址，也可以在页面里临时改。
 	ClientAPKURL string
+	// DiagLogLines 诊断日志保留/展示条数（默认 500，环境变量 DIAG_LOG_LINES），
+	// 下发给客户端统一应用：客户端内存/落盘/本地窗口与服务端网页都遵守。
+	DiagLogLines int
 	// LogLevel 日志等级：debug 输出全部（含每个请求的访问日志），info 只输出关键事件，warn/error 更少
 	LogLevel string
 	// TURN 内嵌中转：跨网打洞失败时的兜底。公网地址未配置时不启动，只下发 STUN。
@@ -73,6 +76,7 @@ func Parse() *Config {
 	if level == "" {
 		level = "info"
 	}
+	flag.IntVar(&c.DiagLogLines, "diag-log-lines", envInt("DIAG_LOG_LINES", 500), "诊断日志保留/展示条数（默认 500，环境变量 DIAG_LOG_LINES）")
 	flag.StringVar(&c.LogLevel, "log-level", level, "日志等级：debug（输出全部，含访问日志）/ info / warn / error")
 
 	// TURN：默认启用监听，但只有填了公网 IP 才会真正启动并向浏览器下发 turn: 地址。

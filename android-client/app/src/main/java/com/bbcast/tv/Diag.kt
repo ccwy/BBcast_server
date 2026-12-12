@@ -26,6 +26,19 @@ object Diag {
     /** 旧版本用的是 diagEnabled（那时是真关日志），升级时沿用用户上次的选择 */
     private const val KEY_LEGACY = "diagEnabled"
 
+    /** 诊断日志保留条数：默认 500，服务端经 DIAG_LOG_LINES 下发后应用并持久化 */
+    @Volatile var maxLines: Int = 500
+        private set
+
+    @Synchronized
+    fun setMaxLines(n: Int) {
+        if (n <= 0 || n == maxLines) return
+        maxLines = n
+        prefs?.edit()?.putInt("diagLogLines", n)?.apply()
+        while (lines.size > maxLines) lines.removeFirst()
+        log("[诊断] 日志保留条数已设为 $n 条")
+    }
+
     private val lines = ArrayDeque<String>()
     private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
     private lateinit var crashFile: File
@@ -56,11 +69,12 @@ object Diag {
         // 没有存过（首次安装）→ 隐藏；老版本存过 diagEnabled 的沿用用户上次选择
         // 默认关闭；仅服务端长期开启或入网失败自动显示时为开（状态持久化，重启保持）
         visible = prefs?.getBoolean(KEY_UI, false) ?: false
+        maxLines = prefs?.getInt("diagLogLines", 500)?.takeIf { it > 0 } ?: 500
         crashFile = File(ctx.filesDir, "crash.txt")
         journalFile = File(ctx.filesDir, "diag.log")
         runCatching {
             if (journalFile.length() > JOURNAL_MAX_BYTES) {
-                val tail = journalFile.readLines().takeLast(300)
+                val tail = journalFile.readLines().takeLast(maxLines)
                 journalFile.writeText(tail.joinToString("\n", postfix = "\n"))
             }
             journalFile.appendText("---- ${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())} 进程启动 ----\n")
@@ -148,12 +162,12 @@ object Diag {
         Log.i("BBCast", msg)
         val line = "${time.format(Date())} $msg"
         lines.addLast(line)
-        if (lines.size > 200) lines.removeFirst()
+        while (lines.size > maxLines) lines.removeFirst()
         // 必须逐条落盘：RTC / MediaCodec 的 native 崩溃不会走 Java 崩溃处理器。
         runCatching {
             if (::journalFile.isInitialized) {
                 if (journalFile.length() > JOURNAL_MAX_BYTES) {
-                    val tail = journalFile.readLines().takeLast(300)
+                    val tail = journalFile.readLines().takeLast(maxLines)
                     journalFile.writeText(tail.joinToString("\n", postfix = "\n"))
                 }
                 journalFile.appendText(line + "\n")
