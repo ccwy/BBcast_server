@@ -154,16 +154,15 @@ func TestCameraSubdirAndGalleryTempCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, gfull, ok := s.Get(gal.ID)
-	if !ok || !strings.Contains(gfull, "tmp"+string(filepath.Separator)) {
-		t.Fatalf("gallery tmp path = %s ok=%v", gfull, ok)
+	// 相册预览走内存，不落盘
+	if _, data, ok := s.GetMem(gal.ID); !ok || string(data) != "y" {
+		t.Fatalf("gallery mem preview ok=%v data=%q", ok, data)
 	}
-	s.CleanupGalleryTemp(-time.Hour) // cutoff in future: everything expired
-	if _, _, ok := s.Get(gal.ID); ok {
-		t.Fatal("gallery temp not cleaned")
+	if !s.Delete(gal.ID) {
+		t.Fatal("gallery mem delete failed")
 	}
-	if _, err := os.Stat(gfull); !os.IsNotExist(err) {
-		t.Fatal("gallery temp file still exists")
+	if _, _, ok := s.GetMem(gal.ID); ok {
+		t.Fatal("gallery mem not deleted")
 	}
 	if _, _, ok := s.Get(cam.ID); !ok {
 		t.Fatal("camera item wrongly cleaned")
