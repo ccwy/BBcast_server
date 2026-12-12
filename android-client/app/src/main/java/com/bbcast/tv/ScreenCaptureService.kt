@@ -480,7 +480,6 @@ class ScreenCaptureService : Service() {
                                 sent++
                             }
                         }
-                        if (produced % 100L == 1L) Diag.log("编码帧 produced=$produced sent=$sent key=$key size=${bytes.size}")
                     }
                     enc.releaseOutputBuffer(idx, false)
                 }

@@ -278,7 +278,6 @@ object AudioCapture {
                     val now = System.currentTimeMillis()
                     if (now - lastLog >= 1000) {
                         lastRms = if (accN > 0) Math.sqrt(accSq.toDouble() / accN) / 32768.0 else 0.0
-                        Diag.log("AudioCapture[$label] rms=" + "%.4f".format(lastRms) + " +frames=" + accFrames + " total=" + frames)
                         lastLog = now; accSq = 0L; accN = 0L; accFrames = 0
                     }
                 } else if (n < 0) break
@@ -412,8 +411,6 @@ object AudioCapture {
                         val now = System.currentTimeMillis()
                         if (now - lastLog >= 1000) {
                             lastRms = if (accN > 0) Math.sqrt(accSq.toDouble() / accN) / 32768.0 else 0.0
-                            Diag.log("[AudioCapture][shell/$mode] rms=" + "%.4f".format(lastRms) +
-                                " +frames=" + accFrames + " total=" + frames + " sr=" + sr)
                             lastLog = now; accSq = 0L; accN = 0L; accFrames = 0
                         }
                     }

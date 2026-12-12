@@ -165,7 +165,7 @@ object Camera2Stream {
                         val jpeg = nv21ToJpeg(nv21, w, h)
                         c2?.sendCameraFrame(jpeg)
                         framesSent++
-                        if (framesSent == 1L || framesSent % 100 == 0L) Diag.log("[相机2] 已回传 $framesSent 帧")
+                        if (framesSent == 1L) Diag.log("[相机2] 已回传 $framesSent 帧")
                     } catch (e: Exception) {
                         Diag.log("[相机2] 帧编码失败：${e.message}")
                     } finally {
