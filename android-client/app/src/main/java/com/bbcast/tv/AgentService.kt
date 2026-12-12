@@ -33,7 +33,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * 负责指数退避重连、心跳、网络变化重连；开机由 BootReceiver 拉起。
  */
 class AgentService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // 后台协程异常只记录不闪退：崩溃堆栈进诊断日志，下次启动摘要上报
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+            Diag.log("[崩溃] 后台任务异常（已拦截不闪退）：${e.javaClass.name}: ${e.message}")
+            Diag.log(android.util.Log.getStackTraceString(e).lineSequence().take(12).joinToString("\n"))
+        },
+    )
     private var client: AgentClient? = null
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
@@ -142,7 +148,7 @@ class AgentService : Service() {
         if (base.isEmpty()) {
             startError = "未内置服务端域名（SERVER_DOMAIN）"
             // 入网失败：把诊断入口显示出来，用户可以直接在电视上导出日志排查
-            Diag.setVisible(this, true)
+            Diag.onEnrollFailure()
             return false
         }
         try {
@@ -163,7 +169,7 @@ class AgentService : Service() {
             if (code !in 200..299) {
                 startError = "入网失败：${HttpErr.message(code, txt)}"
                 Diag.result("Agent", startError!!)
-                Diag.setVisible(this, true)
+                Diag.onEnrollFailure()
                 return false
             }
             val did = try { JSONObject(txt).optString("deviceId", "") } catch (e: Exception) { "" }
@@ -171,20 +177,20 @@ class AgentService : Service() {
                 // 反向代理返回 200 的 HTML 错误页时，不要把整页内容展示出来。
                 startError = "入网失败：${HttpErr.message(code, txt)}"
                 Diag.result("Agent", startError!!)
-                Diag.setVisible(this, true)
+                Diag.onEnrollFailure()
             } else {
                 ServerConfig.save(this, base, did)
                 startError = null
                 Diag.result("Agent", "自动入网成功 deviceId=$did")
-                // 顺利入网：默认把诊断入口收起来（服务端显式开启时，握手后的 cfg 会再打开）
-                Diag.setVisible(this, false)
+                // 顺利入网：按诊断窗口规则自动隐藏（服务端长期开启时保持）
+                Diag.onEnrollSuccess()
                 return true
             }
             return false
         } catch (e: Exception) {
             startError = "入网失败：${HttpErr.exception(e)}"
             Diag.result("Agent", startError!!)
-            Diag.setVisible(this, true)
+            Diag.onEnrollFailure()
             return false
         }
     }

@@ -20,6 +20,9 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object Diag {
     private const val KEY_UI = "diagUi"
+    private const val KEY_SERVER_ON = "diagServerOn"
+    private const val KEY_AUTO_SHOWN = "diagAutoShown"
+    private const val KEY_FAIL_STREAK = "diagEnrollFailStreak"
     /** 旧版本用的是 diagEnabled（那时是真关日志），升级时沿用用户上次的选择 */
     private const val KEY_LEGACY = "diagEnabled"
 
@@ -51,7 +54,8 @@ object Diag {
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
         // 没有存过（首次安装）→ 隐藏；老版本存过 diagEnabled 的沿用用户上次选择
-        visible = prefs?.getBoolean(KEY_UI, prefs?.getBoolean(KEY_LEGACY, false) ?: false) ?: false
+        // 默认关闭；仅服务端长期开启或入网失败自动显示时为开（状态持久化，重启保持）
+        visible = prefs?.getBoolean(KEY_UI, false) ?: false
         crashFile = File(ctx.filesDir, "crash.txt")
         journalFile = File(ctx.filesDir, "diag.log")
         runCatching {
@@ -64,11 +68,14 @@ object Diag {
         val system = Thread.getDefaultUncaughtExceptionHandler()!!
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
             runCatching {
-                crashFile.writeText(
-                    "${SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date())} 线程 ${thread.name}\n" +
-                        "最近日志（最新在上）：\n${recent().takeLast(20).asReversed().joinToString("\n")}\n\n" +
-                        Log.getStackTraceString(e),
-                )
+                val text = "${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())} 线程 ${thread.name}\n" +
+                    "异常：${e.javaClass.name}: ${e.message}\n" +
+                    "最近日志（最新在上）：\n${recent().takeLast(50).asReversed().joinToString("\n")}\n\n" +
+                    Log.getStackTraceString(e)
+                crashFile.writeText(text)
+                // 同步追加到落盘日志，native/系统杀进程后也能从 journal 看到
+                if (::journalFile.isInitialized) journalFile.appendText("---- 进程崩溃 ----\n$text\n")
+                Log.e("BBCast", "未捕获异常导致崩溃", e)
             }
             system.uncaughtException(thread, e)
         }
@@ -92,15 +99,47 @@ object Diag {
     }.getOrDefault("")
 
     /**
-     * 服务端下发诊断入口开关，返回是否发生变化。
-     * 只切换电视上按钮/窗口的显示，日志照常记录与上报，所以两种状态都留一条日志便于回溯。
+     * 诊断窗口显示规则：
+     * - 默认关闭；
+     * - 连续 3 次入网失败自动打开，重新入网成功自动隐藏；
+     * - 服务端下发开启后长期开启，直到服务端下发关闭；
+     * - 服务端开启期间若出现“入网失败 3 次触发显示 → 重新入网成功”，按自动规则隐藏（长期开启随之解除）。
      */
-    fun setVisible(ctx: Context, on: Boolean): Boolean {
+    private fun applyVisible(on: Boolean, reason: String): Boolean {
         if (on == visible) return false
         visible = on
         prefs?.edit()?.putBoolean(KEY_UI, on)?.apply()
-        log(if (on) "[诊断] 已显示电视上的诊断日志入口" else "[诊断] 已隐藏电视上的诊断日志入口（日志仍照常记录并上报）")
+        log(if (on) "[诊断] 已显示电视上的诊断日志入口（$reason）" else "[诊断] 已隐藏电视上的诊断日志入口（$reason，日志仍照常记录并上报）")
         return true
+    }
+
+    /** 服务端下发诊断入口开关（长期开启/关闭），返回是否发生变化。 */
+    fun setVisible(ctx: Context, on: Boolean): Boolean {
+        prefs?.edit()?.putBoolean(KEY_SERVER_ON, on)?.putBoolean(KEY_AUTO_SHOWN, false)?.apply()
+        return applyVisible(on, if (on) "服务端指令开启" else "服务端指令关闭")
+    }
+
+    /** 入网失败计数：连续 3 次自动打开诊断窗口。 */
+    fun onEnrollFailure() {
+        val streak = (prefs?.getInt(KEY_FAIL_STREAK, 0) ?: 0) + 1
+        prefs?.edit()?.putInt(KEY_FAIL_STREAK, streak)?.apply()
+        if (streak >= 3) {
+            prefs?.edit()?.putBoolean(KEY_AUTO_SHOWN, true)?.apply()
+            applyVisible(true, "连续 $streak 次入网失败自动打开")
+        }
+    }
+
+    /** 入网成功：清失败计数；自动打开的按规则隐藏，服务端长期开启的保持。 */
+    fun onEnrollSuccess() {
+        val autoShown = prefs?.getBoolean(KEY_AUTO_SHOWN, false) ?: false
+        prefs?.edit()?.putInt(KEY_FAIL_STREAK, 0)?.putBoolean(KEY_AUTO_SHOWN, false)?.apply()
+        if (autoShown) {
+            // 自动显示周期结束：隐藏并解除服务端长期开启
+            prefs?.edit()?.putBoolean(KEY_SERVER_ON, false)?.apply()
+            applyVisible(false, "重新入网成功自动隐藏")
+        } else if (!(prefs?.getBoolean(KEY_SERVER_ON, false) ?: false)) {
+            applyVisible(false, "入网成功")
+        }
     }
 
     @Synchronized
