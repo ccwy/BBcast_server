@@ -57,11 +57,18 @@ class AgentService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // startForegroundService 后必须在约 5 秒内 startForeground，
+        // 否则系统以 ForegroundServiceDidNotStartInTimeException 杀进程：
+        // 先进前台，再做其它初始化。
+        if (!startForegroundWithTypes()) {
+            KeepAlive.scheduleWatchdog(this)
+            stopSelf()
+            return
+        }
         val pi = packageManager.getPackageInfo(packageName, 0)
         val vc = if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
         Diag.logVersionOnce("${pi.versionName ?: "?"} ($vc)")
         Diag.log("Agent 服务启动")
-        startForegroundWithTypes()
         scope.launch {
             if (ServerConfig.isConfigured(this@AgentService)) {
                 withContext(Dispatchers.Main) { connect() }
@@ -84,7 +91,12 @@ class AgentService : Service() {
      * Android 11+ 后台使用相机/麦克风必须带对应 FGS 类型；服务启动后才授予的权限
      * 必须重新 startForeground 补上类型，否则相机能“打开”但拿不到画面（偶发失败主因）。
      */
-    private fun startForegroundWithTypes() {
+    /**
+     * 返回是否成功进入前台。带类型失败时逐级降级（完整类型 -> specialUse -> 无类型），
+     * 全部失败返回 false，调用方立即 stopSelf 并靠看门狗重试：
+     * 裸奔等待只会被系统以 ForegroundServiceDidNotStartInTimeException 杀掉闪退。
+     */
+    private fun startForegroundWithTypes(): Boolean {
         Notify.ensureChannel(this, CHANNEL, "BB Cast Agent")
         val n = Notify.builder(this, CHANNEL)
             .setContentTitle(getString(R.string.notif_running))
@@ -97,18 +109,23 @@ class AgentService : Service() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
-        try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(1, n, fgsType)
-            } else {
-                startForeground(1, n)
-            }
-        } catch (e: Exception) {
-            // Android 12+ 后台启动前台服务受限（看门狗闹钟等非豁免情形）：
-            // 记录并布防看门狗重试，而不是让进程直接崩掉。
-            Diag.log("startForeground 失败：${e.javaClass.simpleName}: ${e.message}")
-            KeepAlive.scheduleWatchdog(this)
+        val attempts: List<Int?> = if (Build.VERSION.SDK_INT >= 29) {
+            listOf(fgsType, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, null)
+        } else {
+            listOf(null)
         }
+        var lastErr: Exception? = null
+        for (type in attempts) {
+            try {
+                if (type != null) startForeground(1, n, type) else startForeground(1, n)
+                return true
+            } catch (e: Exception) {
+                lastErr = e
+                Diag.log("startForeground 失败（type=$type）：${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+        Diag.log("startForeground 全部降级仍失败：${lastErr?.javaClass?.simpleName}: ${lastErr?.message}")
+        return false
     }
 
     /** 入网失败重试间隔：前 10 分钟每 5 秒，10–30 分钟每 10 秒，30–60 分钟每 20 秒，60 分钟后每 30 秒。 */
@@ -408,7 +425,12 @@ class AgentService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_REFRESH_FGS) startForegroundWithTypes()
+        // 每次 startForegroundService 都要求约 5 秒内 startForeground，
+        // 服务已在运行时也一样，统一在这里补上（同时刷新权限类型）。
+        if (!startForegroundWithTypes()) {
+            KeepAlive.scheduleWatchdog(this)
+            stopSelf(startId)
+        }
         // 被系统杀掉后尽量重启（配合看门狗 + 开机广播，跨版本提高存活率）
         return android.app.Service.START_STICKY
     }
