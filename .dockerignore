@@ -10,3 +10,4 @@ bbcast-server-*
 *.test
 README.md
 SELFTEST.md
+android-client
