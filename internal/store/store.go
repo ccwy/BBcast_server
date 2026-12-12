@@ -30,6 +30,11 @@ type Store struct {
 	memMu     sync.RWMutex
 	artifacts []Artifact
 	locations map[string]Location
+
+	// devices 全量内存缓存：设备列表/状态查询每页每轮询都读，走内存；
+	// 只有设备数据变化时才写数据库并同步缓存。
+	devMu   sync.RWMutex
+	devices map[string]Device
 }
 
 func NewID() string {
@@ -49,9 +54,10 @@ func Load(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, dir: dir, locations: make(map[string]Location)}
+	s := &Store{db: db, dir: dir, locations: make(map[string]Location), devices: make(map[string]Device)}
 	// 进程刚启动没有任何活跃 WS 连接：把所有设备标记为离线（在线状态由 hub 实时维护）。
 	_, _ = db.Exec(`UPDATE devices SET online=0`)
+	s.loadDevices()
 	// 老版本把审计写在 data/audit.jsonl，这里一次性导入数据库并删掉旧文件。
 	s.importLegacyAuditLog()
 	return s, nil
@@ -235,31 +241,62 @@ func scanDevice(sc rowScanner) (Device, bool) {
 	return d, true
 }
 
+func (s *Store) loadDevices() {
+	rows, err := s.db.Query(`SELECT ` + deviceCols + ` FROM devices`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	s.devMu.Lock()
+	defer s.devMu.Unlock()
+	for rows.Next() {
+		if d, ok := scanDevice(rows); ok {
+			s.devices[d.ID] = d
+		}
+	}
+}
+
+func (s *Store) cacheDevice(d Device) {
+	s.devMu.Lock()
+	s.devices[d.ID] = d
+	s.devMu.Unlock()
+}
+
 func (s *Store) CreateDevice(d Device) error {
 	_, err := s.db.Exec(
 		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
 		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart)
+	if err == nil {
+		s.cacheDevice(d)
+	}
 	return err
 }
 
 func (s *Store) DeviceByID(id string) (Device, bool) {
-	return scanDevice(s.db.QueryRow(`SELECT `+deviceCols+` FROM devices WHERE id=?`, id))
+	s.devMu.RLock()
+	d, ok := s.devices[id]
+	s.devMu.RUnlock()
+	return d, ok
 }
 
 func (s *Store) DeviceByPubKey(tenant, pub string) (Device, bool) {
-	return scanDevice(s.db.QueryRow(`SELECT `+deviceCols+` FROM devices WHERE tenant_id=? AND pub_key=?`, tenant, pub))
+	s.devMu.RLock()
+	defer s.devMu.RUnlock()
+	for _, d := range s.devices {
+		if d.TenantID == tenant && d.PubKeyB64 == pub {
+			return d, true
+		}
+	}
+	return Device{}, false
 }
 
 func (s *Store) DevicesByTenant(tenant string) []Device {
-	rows, err := s.db.Query(`SELECT `+deviceCols+` FROM devices WHERE tenant_id=?`, tenant)
-	if err != nil {
-		return []Device{}
-	}
-	defer rows.Close()
-	out := make([]Device, 0)
-	for rows.Next() {
-		if d, ok := scanDevice(rows); ok {
+	s.devMu.RLock()
+	defer s.devMu.RUnlock()
+	out := make([]Device, 0, len(s.devices))
+	for _, d := range s.devices {
+		if d.TenantID == tenant {
 			out = append(out, d)
 		}
 	}
@@ -268,12 +305,28 @@ func (s *Store) DevicesByTenant(tenant string) []Device {
 
 func (s *Store) SetDeviceOnline(id string, online bool, lastSeen time.Time) error {
 	_, err := s.db.Exec(`UPDATE devices SET online=?, last_seen=? WHERE id=?`, b2i(online), timeToMs(lastSeen), id)
+	if err == nil {
+		s.devMu.Lock()
+		if d, ok := s.devices[id]; ok {
+			d.Online = online
+			d.LastSeen = lastSeen
+			s.devices[id] = d
+		}
+		s.devMu.Unlock()
+	}
 	return err
 }
 
 func (s *Store) SetDeviceLastSeen(id string, lastSeen time.Time) error {
-	_, err := s.db.Exec(`UPDATE devices SET last_seen=? WHERE id=?`, timeToMs(lastSeen), id)
-	return err
+	// 只更新内存：last_seen 是展示态，心跳/状态频繁更新不值得每次写库；
+	// 上下线时 SetDeviceOnline 会把最新值落库。
+	s.devMu.Lock()
+	if d, ok := s.devices[id]; ok {
+		d.LastSeen = lastSeen
+		s.devices[id] = d
+	}
+	s.devMu.Unlock()
+	return nil
 }
 
 // UpdateDevice 读-改-写：读取设备 -> 调用 fn 修改 -> 全列写回。
@@ -287,6 +340,9 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=? WHERE id=?`,
 		d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
 		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, id)
+	if err == nil {
+		s.cacheDevice(d)
+	}
 	return err
 }
 
@@ -314,6 +370,13 @@ func (s *Store) DeleteDevice(id string) error {
 		delete(s.locations, id)
 	}
 	s.memMu.Unlock()
+	s.devMu.Lock()
+	if d, ok := s.devices[id]; ok {
+		d.Revoked = true
+		d.Online = false
+		s.devices[id] = d
+	}
+	s.devMu.Unlock()
 	return nil
 }
 
