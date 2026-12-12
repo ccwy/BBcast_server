@@ -519,6 +519,7 @@ function bind() {
   $('#recServer').onclick = () => state.serverRecOn ? stopServerRec() : startServerRec();
   onDevicesChange(() => {
     const id = currentDeviceId();
+    if (!id) setMsg(t('rec_need_device'), 'warning');
     if (id === state.deviceId) return;
     state.deviceId = id;
     loadList();
