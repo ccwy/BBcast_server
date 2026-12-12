@@ -40,9 +40,13 @@ export function initPush() {
 
   onLangChange(renderPushes);
 
-  // WS 状态之外再轮询服务端：设备不再上报 state 时，安装记录也不会一直停在“排队中”
+  // 安装记录打开页面查一次；只有存在进行中的推送时才轮询，全部结束即停。
   refreshPushes();
-  setInterval(refreshPushes, 2500);
+  setInterval(() => {
+    const active = ((tv && tv.pushes) || []).some(p =>
+      !['INSTALLED', 'FAILED', 'CANCELED'].includes(p.status));
+    if (active) refreshPushes();
+  }, 2500);
 }
 
 async function refreshPushes() {
