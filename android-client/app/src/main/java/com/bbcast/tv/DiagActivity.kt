@@ -101,11 +101,17 @@ class DiagActivity : Activity() {
                 false
             }
         }
-        scroll = ScrollView(this).apply { addView(logView) }
+        logView.isFocusable = false
+        scroll = ScrollView(this).apply {
+            addView(logView)
+            descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
         content.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(content)
         refresh()
+        // 最新日志在顶部：打开默认停在顶部，不要被焦点带到最底下
+        scroll.post { scroll.scrollTo(0, 0) }
     }
 
     override fun onResume() {
@@ -124,6 +130,7 @@ class DiagActivity : Activity() {
     }
 
     private var lastText = ""
+    private var firstRefresh = true
 
     /**
      * 刷新内容：最新在上，停在顶部时保持跟随最新；
@@ -133,13 +140,14 @@ class DiagActivity : Activity() {
         val text = Diag.fullText()
         countView.text = "运行 ${Diag.recent().size} 条 · 指令 ${Diag.keys().size} 条 · 点一行复制该条"
         if (text == lastText) return
-        val atTop = scroll.scrollY <= 8
+        val atTop = firstRefresh || scroll.scrollY <= 8
+        firstRefresh = false
         val oldY = scroll.scrollY
         val oldHeight = logView.height
         lastText = text
         logView.text = text
         if (atTop) {
-            scroll.post { scroll.fullScroll(View.FOCUS_UP) }
+            scroll.post { scroll.scrollTo(0, 0) }
         } else {
             scroll.post {
                 val diff = logView.height - oldHeight
