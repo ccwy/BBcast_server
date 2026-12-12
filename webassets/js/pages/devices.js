@@ -4,21 +4,32 @@ import { api } from '../core/auth.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
 import { getDevices, devState, fetchDevices, selectDevice, onDevicesChange } from '../core/devices.js';
 import { mountNav } from '../components/nav.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 mountNav('devices');
+let devQuery = '';
+const devSelected = new Set();
+const devRows = () => {
+  let rows = getDevices();
+  if (devQuery) rows = rows.filter(d => (d.name||'').toLowerCase().includes(devQuery) || (d.model||'').toLowerCase().includes(devQuery) || (d.id||'').includes(devQuery));
+  return rows.slice(0, parseInt(($('#devLimit')||{}).value || '50', 10));
+};
+function syncDevBatch() { const rows = devRows(); syncSelectAll($('#devSelectAll'), rows.length, rows.filter(d=>devSelected.has(d.id)).length); syncBatchBtn($('#devBatchDel'), devSelected.size); }
 
 function renderTable() {
   const tb = $('#devTbody');
   if (!tb) return;
-  const devices = getDevices();
+  const devices = devRows();
   tb.replaceChildren();
   if (!devices.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="7" class="text-secondary">' + t('no_devices') + '</td>';
+    tr.innerHTML = '<td colspan="9" class="text-secondary">' + t('no_devices') + '</td>';
     tb.appendChild(tr);
+    syncDevBatch();
     return;
   }
-  for (const d of devices) {
+  devices.forEach((d, idx) => {
     const tr = document.createElement('tr');
     const status = d.online
       ? '<span class="badge text-bg-success">' + t('status_online') + '</span>'
@@ -35,7 +46,15 @@ function renderTable() {
     const auto = d.autoStart === true ? t('dev_autostart_on') : (d.autoStart === false ? t('dev_autostart_off') : '');
     const nameCell = '<td>' + esc(d.name || d.id.slice(0, 8)) +
       (auto ? '<div class="small text-secondary">' + esc(auto) + '</div>' : '') + '</td>';
-    tr.innerHTML =
+    const chkTd = document.createElement('td');
+    chkTd.appendChild(makeCheck(devSelected.has(d.id), on => { on ? devSelected.add(d.id) : devSelected.delete(d.id); syncDevBatch(); }));
+    tr.appendChild(chkTd);
+    const noTd = document.createElement('td');
+    noTd.className = 'small text-secondary';
+    noTd.textContent = String(idx + 1);
+    tr.appendChild(noTd);
+    const cells = document.createElement('template');
+    cells.innerHTML =
       nameCell +
       '<td>' + esc(d.model || '-') + '</td>' +
       '<td class="small text-secondary">' + esc(d.appVer || '-') + '</td>' +
@@ -47,8 +66,10 @@ function renderTable() {
         ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + d.id + '">' + t('act_rename') + '</button>' +
         ' <button class="btn btn-sm btn-outline-danger" data-act="delete" data-id="' + d.id + '">' + t('act_delete') + '</button>' +
       '</td>';
+    tr.append(...cells.content.childNodes);
     tb.appendChild(tr);
-  }
+  });
+  syncDevBatch();
   tb.querySelectorAll('[data-act]').forEach(b => {
     b.onclick = () => {
       const id = b.dataset.id;
@@ -351,6 +372,21 @@ $('#clientApkDownload')?.addEventListener('click', downloadClientAPK);
 $('#clientApkCancel')?.addEventListener('click', cancelClientDownload);
 
 onDevicesChange(renderTable);
+bindEnterSearch($('#devSearch'), v => { devQuery = v.toLowerCase(); renderTable(); });
+$('#devLimit').onchange = renderTable;
+$('#devSelectAll').onchange = e => { devRows().forEach(d => e.target.checked ? devSelected.add(d.id) : devSelected.delete(d.id)); renderTable(); };
+$('#devBatchDel').onclick = async () => {
+  const sel = getDevices().filter(d => devSelected.has(d.id));
+  const r = await batchDelete(sel, async d => {
+    const rr = await api('/api/device/delete', { method: 'POST', body: JSON.stringify({ id: d.id }), headers: { 'Content-Type': 'application/json' } });
+    if (!rr.ok) throw new Error('HTTP ' + rr.status);
+    if (d.id === devState.currentId) devState.currentId = '';
+  });
+  if (!r) return;
+  devSelected.clear();
+  fetchDevices();
+  $('#devMsg').textContent = batchResultText(r);
+};
 onLangChange(renderTable);
 renderTable();
 

@@ -28,13 +28,20 @@
       </div>
       <span class="text-secondary small" data-i18n="install_silent_note">需设备已 root 或具备系统安装权限；不满足时会直接提示失败，不会弹出安装界面。</span>
     </div>
-    <div class="d-flex justify-content-between align-items-center mt-3" id="pushHead" hidden>
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3" id="pushHead" hidden>
       <span class="fw-semibold" data-i18n="install_records">安装记录</span>
-      <button class="btn btn-sm btn-outline-secondary" id="clearPushes" data-i18n="clear">清除记录</button>
+      <span class="d-flex flex-wrap align-items-center gap-2">
+        <input id="pushSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
+        <label class="small text-secondary" data-i18n="limit_label">数量</label><select id="pushLimit" class="form-select form-select-sm w-auto"><option value="20">20</option><option value="50" selected>50</option><option value="100">100</option><option value="200">200</option></select>
+        <button class="btn btn-sm btn-outline-danger" id="pushBatchDel" disabled data-i18n="batch_delete">批量删除</button>
+        <button class="btn btn-sm btn-outline-secondary" id="clearPushes" data-i18n="clear">清除记录</button>
+      </span>
     </div>
     <div class="table-responsive mt-2">
       <table class="table table-sm table-hover align-middle">
         <thead><tr>
+          <th style="width:36px"><input type="checkbox" class="form-check-input" id="pushSelectAll"></th>
+          <th style="width:56px" data-i18n="col_no">序号</th>
           <th data-i18n="install_file">文件名</th>
           <th style="width:110px" data-i18n="install_size">文件大小</th>
           <th style="width:180px" data-i18n="install_time">安装时间</th>

@@ -4,12 +4,22 @@ import { api, forget } from '../core/auth.js';
 import { postData, friendlyError } from '../core/remote.js';
 import { currentDeviceId, fetchDevices } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 let tv = null;
 const queue = [];      // { id, file }
 const progress = {};   // id -> { pct, name }
 let current = null;    // { id, xhr }
 let inited = false;
+let pushQuery = '';
+const pushSelected = new Set();
+const pushRows = () => {
+  let rows = ((tv && tv.pushes) || []).filter(p => progress[p.id] === undefined);
+  if (pushQuery) rows = rows.filter(p => (p.name||'').toLowerCase().includes(pushQuery));
+  return rows.slice(0, parseInt(($('#pushLimit')||{}).value || '50', 10));
+};
+function syncPushBatch() { const rows = pushRows(); syncSelectAll($('#pushSelectAll'), rows.length, rows.filter(p=>pushSelected.has(p.id)).length); syncBatchBtn($('#pushBatchDel'), pushSelected.size); }
 
 export function applyPushState(m) { tv = m; renderPushes(); }
 export function resetPushes() { tv = null; renderPushes(); }
@@ -37,6 +47,21 @@ export function initPush() {
   drop.addEventListener('drop', e => { if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); });
 
   $('#clearPushes').onclick = () => { api('/api/pushes/clear', { method: 'POST' }).then(refreshPushes).catch(() => {}); };
+  bindEnterSearch($('#pushSearch'), v => { pushQuery = v.toLowerCase(); renderPushes(); });
+  $('#pushLimit').onchange = renderPushes;
+  $('#pushSelectAll').onchange = e => { pushRows().forEach(p => e.target.checked ? pushSelected.add(p.id) : pushSelected.delete(p.id)); renderPushes(); };
+  $('#pushBatchDel').onclick = async () => {
+    const sel = ((tv && tv.pushes) || []).filter(p => pushSelected.has(p.id));
+    const r = await batchDelete(sel, async p => {
+      const rr = await api('/api/push/' + p.id + '/delete', { method: 'POST' });
+      if (!rr.ok) throw new Error('HTTP ' + rr.status);
+    });
+    if (!r) return;
+    pushSelected.clear();
+    fetchDevices();
+    await refreshPushes();
+    $('#upHint').textContent = batchResultText(r);
+  };
 
   onLangChange(renderPushes);
 
@@ -178,11 +203,14 @@ function renderPushes() {
   $('#pushHead').hidden = !pushes.length && !uploading.length;
   tb.replaceChildren();
 
+  let rowNo = 0;
   // 本页正在上传（进度行）
   for (const id of uploading) {
+    rowNo++;
     const st = progress[id];
     const tr = document.createElement('tr');
     tr.innerHTML =
+      '<td></td><td class="small text-secondary">' + rowNo + '</td>' +
       '<td class="cell-ellipsis" title="' + esc(st.name || id) + '">' + esc(st.name || id) + '</td>' +
       '<td class="small text-secondary text-nowrap">' + (st.size > 0 ? fmtSize(st.size) : '-') + '</td>' +
       '<td class="small text-secondary text-nowrap">-</td>' +
@@ -194,8 +222,8 @@ function renderPushes() {
     tb.appendChild(tr);
   }
 
-  for (const p of pushes) {
-    if (progress[p.id] !== undefined) continue;
+  for (const p of pushRows()) {
+    rowNo++;
     const statusKey = STATUS_KEY[p.status] || 'st_pending';
     let statusTxt = t(statusKey);
     if (p.status === 'FAILED' && p.note) statusTxt += '：' + p.note;
@@ -214,14 +242,24 @@ function renderPushes() {
     }
     actions.push('<button class="btn btn-sm btn-outline-danger" data-a="delete" data-id="' + p.id + '">' + t('act_del_rec') + '</button>');
     const tr = document.createElement('tr');
-    tr.innerHTML =
+    const chkTd = document.createElement('td');
+    chkTd.appendChild(makeCheck(pushSelected.has(p.id), on => { on ? pushSelected.add(p.id) : pushSelected.delete(p.id); syncPushBatch(); }));
+    tr.appendChild(chkTd);
+    const noTd = document.createElement('td');
+    noTd.className = 'small text-secondary';
+    noTd.textContent = String(rowNo);
+    tr.appendChild(noTd);
+    const cells = document.createElement('template');
+    cells.innerHTML =
       '<td class="cell-ellipsis" title="' + esc(p.name || p.id) + '">' + esc(p.name || p.id) + '</td>' +
       '<td class="small text-secondary text-nowrap">' + (p.size > 0 ? fmtSize(p.size) : '-') + '</td>' +
       '<td class="small text-secondary text-nowrap">' + fmtDateTime(p.time) + '</td>' +
       '<td class="text-nowrap"><span class="badge ' + badgeClass + '">' + esc(statusTxt) + '</span></td>' +
       '<td class="text-end text-nowrap"><span class="act-btns">' + actions.join('') + '</span></td>';
+    tr.append(...cells.content.childNodes);
     tb.appendChild(tr);
   }
+  syncPushBatch();
 
   tb.querySelectorAll('[data-a]').forEach(b => {
     b.onclick = () => {

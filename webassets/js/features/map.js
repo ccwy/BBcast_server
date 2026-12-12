@@ -4,6 +4,8 @@ import { api } from '../core/auth.js';
 import { currentDeviceId } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { friendlyError } from '../core/remote.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 let provider = localStorage.getItem('bbcast-map-provider') || 'osm';
 // 高德/百度的 AK 存服务端数据库（/api/settings）；localStorage 只作离线缓存。
@@ -13,6 +15,13 @@ let keyByProvider = {
 };
 let currentLoc = null;
 let tracks = [];
+let trackQuery = '';
+const trackSelected = new Set();
+const trackRows = () => {
+  let rows = trackQuery ? tracks.filter(x => (x.name||'').toLowerCase().includes(trackQuery)) : tracks;
+  return rows.slice(0, parseInt(($('#trackLimit')||{}).value || '50', 10));
+};
+function syncTrackBatch() { const rows = trackRows().filter(x=>x.status!=='RECORDING'); syncSelectAll($('#trackSelectAll'), rows.length, rows.filter(x=>trackSelected.has(x.id)).length); syncBatchBtn($('#trackBatchDel'), trackSelected.size); }
 let activeTrackId = '';
 let viewedTrackId = '';
 let trackPoints = new Map();
@@ -77,6 +86,24 @@ function bindUi() {
   if (settings) settings.onclick = openSettings;
   const stop = $('#locStop');
   if (stop) stop.onclick = toggleLocation;
+  bindEnterSearch($('#trackSearch'), v => { trackQuery = v.toLowerCase(); renderTracks(); });
+  const tLimit = $('#trackLimit');
+  if (tLimit) tLimit.onchange = loadTracks;
+  const tAll = $('#trackSelectAll');
+  if (tAll) tAll.onchange = e => { trackRows().filter(x=>x.status!=='RECORDING').forEach(x => e.target.checked ? trackSelected.add(x.id) : trackSelected.delete(x.id)); renderTracks(); };
+  const tBatch = $('#trackBatchDel');
+  if (tBatch) tBatch.onclick = async () => {
+    const sel = tracks.filter(x => trackSelected.has(x.id) && x.status !== 'RECORDING');
+    const r = await batchDelete(sel, async tr => {
+      const rr = await api('/api/location/tracks/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: tr.id }) });
+      if (!rr.ok) throw new Error('HTTP ' + rr.status);
+      if (viewedTrackId === tr.id) { viewedTrackId = ''; clearTrackLine(); }
+    });
+    if (!r) return;
+    trackSelected.clear();
+    await loadTracks();
+    setHint(batchResultText(r), r.fail ? 'danger' : 'success');
+  };
   const track = $('#trackBtn');
   if (track) track.onclick = toggleTrack;
   const locate = $('#mapLocateBtn');
@@ -624,7 +651,7 @@ async function loadTracks() {
     tracks = []; activeTrackId = ''; renderTracks(); syncTrackButton(); return;
   }
   try {
-    const r = await api('/api/location/tracks?limit=50');
+    const r = await api('/api/location/tracks?limit=' + parseInt(($('#trackLimit')||{}).value || '50', 10));
     if (!r.ok) return;
     const d = await r.json();
     tracks = d.tracks || [];
@@ -656,18 +683,27 @@ function renderTracks() {
   const count = $('#trackCount');
   if (count) count.textContent = tracks.length ? String(tracks.length) : '';
   box.replaceChildren();
-  if (!tracks.length) {
+  const rows = trackRows();
+  if (!rows.length) {
     const empty = document.createElement('div');
     empty.className = 'p-3 small text-secondary';
     empty.textContent = t('loc_track_empty');
     box.appendChild(empty);
+    syncTrackBatch();
     return;
   }
-  for (const tr of tracks) {
+  rows.forEach((tr, idx) => {
     const item = document.createElement('div');
     item.className = 'bb-track-item' + (tr.id === viewedTrackId ? ' active' : '');
     const top = document.createElement('div');
     top.className = 'bb-track-item-top';
+    const chk = makeCheck(trackSelected.has(tr.id), on => { on ? trackSelected.add(tr.id) : trackSelected.delete(tr.id); syncTrackBatch(); }, tr.status === 'RECORDING');
+    chk.classList.add('bb-track-check');
+    top.appendChild(chk);
+    const no = document.createElement('span');
+    no.className = 'small text-secondary';
+    no.textContent = String(idx + 1) + '.';
+    top.appendChild(no);
     const name = document.createElement('div');
     name.className = 'bb-track-name';
     name.title = tr.name || tr.id;
@@ -724,7 +760,8 @@ function renderTracks() {
     item.append(top, meta, foot);
     item.onclick = () => viewTrack(tr.id, true);
     box.appendChild(item);
-  }
+  });
+  syncTrackBatch();
 }
 
 async function viewTrack(id, fit) {

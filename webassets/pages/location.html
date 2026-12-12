@@ -37,6 +37,12 @@
             <span class="fw-semibold" data-i18n="loc_track_title">轨迹记录</span>
             <span id="trackCount" class="small text-secondary"></span>
           </div>
+          <div class="d-flex flex-wrap align-items-center gap-1 p-2 border-bottom">
+            <input id="trackSearch" class="form-control form-control-sm" style="max-width:150px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
+            <label class="small text-secondary" data-i18n="limit_label">数量</label><select id="trackLimit" class="form-select form-select-sm w-auto"><option value="20">20</option><option value="50" selected>50</option><option value="100">100</option><option value="200">200</option></select>
+            <label class="small text-secondary"><input type="checkbox" class="form-check-input" id="trackSelectAll"> <span data-i18n="select_all">全选</span></label>
+            <button id="trackBatchDel" class="btn btn-sm btn-outline-danger" disabled data-i18n="batch_delete">批量删除</button>
+          </div>
           <div id="trackList" class="bb-track-list"></div>
         </div>
       </div>

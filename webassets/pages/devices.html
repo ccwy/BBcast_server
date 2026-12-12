@@ -13,9 +13,17 @@
 <div class="container-fluid py-3">
   <!-- 设备管理 -->
   <section id="tab-devices">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+      <input id="devSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
+      <label class="small text-secondary" data-i18n="limit_label">数量</label><select id="devLimit" class="form-select form-select-sm w-auto"><option value="20">20</option><option value="50" selected>50</option><option value="100">100</option><option value="200">200</option></select>
+      <button id="devBatchDel" class="btn btn-sm btn-outline-danger" disabled data-i18n="batch_delete">批量删除</button>
+      <span id="devMsg" class="small text-danger"></span>
+    </div>
     <div class="table-responsive">
       <table class="table table-hover align-middle">
         <thead><tr>
+          <th style="width:36px"><input type="checkbox" class="form-check-input" id="devSelectAll"></th>
+          <th style="width:56px" data-i18n="col_no">序号</th>
           <th data-i18n="col_name">名称</th>
           <th data-i18n="col_model">型号</th>
           <th data-i18n="col_appver">客户端版本</th>
