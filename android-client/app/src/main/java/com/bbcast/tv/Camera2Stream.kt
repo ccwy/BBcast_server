@@ -199,9 +199,17 @@ object Camera2Stream {
         if (!streaming || device == null || reader == null) throw IllegalStateException("请先开启预览，再开始录像")
         appCtx = ctx.applicationContext
         val hasMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        // 记住把相机打死过的录像尺寸（持久化）：下次直接跳过，
+        // 不再每次先崩一次 HAL、重开预览等 4 秒才开始录。
+        val prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
+        val badKey = "camBadRecSizes_${cameraId ?: "?"}"
+        val badSizes = prefs.getStringSet(badKey, emptySet()) ?: emptySet()
         val sizes = listOf(
             Size(1280, 720), Size(previewW, previewH), Size(640, 480), Size(320, 240),
         ).distinctBy { it.width to it.height }
+            .filter { "${it.width}x${it.height}" !in badSizes }
+            .ifEmpty { listOf(Size(previewW, previewH)) }
+        if (badSizes.isNotEmpty()) Diag.log("[相机2] 跳过已知不支持的录像尺寸：${badSizes.joinToString()}")
         var lastError: Exception? = null
         for (recSize in sizes) {
             for (useAudio in if (hasMic) listOf(true, false) else listOf(false)) {
@@ -251,6 +259,11 @@ object Camera2Stream {
                     // 相机可能已被 HAL 杀掉：重开预览，保证下一档尝试和用户预览可用
                     if (device == null || !streaming) {
                         deviceDied = true
+                        // 记住该尺寸，下次录像直接跳过
+                        val prefs2 = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
+                        val key2 = "camBadRecSizes_${cameraId ?: "?"}"
+                        val set2 = (prefs2.getStringSet(key2, emptySet()) ?: emptySet()) + "${recSize.width}x${recSize.height}"
+                        prefs2.edit().putStringSet(key2, set2).apply()
                         val c2 = client
                         val ctx2 = appCtx
                         if (c2 != null && ctx2 != null) {
