@@ -61,13 +61,31 @@ class FrameRecorder(
         running = true
         startPtsUs = SystemClock.elapsedRealtime() * 1000
         thread(name = "bbcast-rec-video") { drainVideo() }
+        thread(name = "bbcast-rec-feed") { feedVideo() }
         if (withAudio) thread(name = "bbcast-rec-audio") { recordAudio() }
     }
 
-    /** 喂一帧 NV21（预览帧），转 NV12 后送编码器 */
+    private val frameQueue = java.util.concurrent.ArrayBlockingQueue<ByteArray>(2)
+
+    /** 喂一帧 NV21：只入队不阻塞相机回调线程，转换/编码在独立线程做，避免抢音频 CPU */
     fun offerFrame(nv21: ByteArray) {
-        val codec = videoCodec ?: return
         if (!running) return
+        if (!frameQueue.offer(nv21)) {
+            frameQueue.poll() // 满则丢最旧帧，保实时
+            frameQueue.offer(nv21)
+        }
+    }
+
+    private fun feedVideo() {
+        while (running || frameQueue.isNotEmpty()) {
+            val nv21 = try { frameQueue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Exception) { null } ?: continue
+            encodeFrame(nv21)
+        }
+    }
+
+    private fun encodeFrame(nv21: ByteArray) {
+        val codec = videoCodec ?: return
+        if (!running && frameQueue.isNotEmpty()) { /* 停止后仍排空队列帧 */ }
         val idx = try { codec.dequeueInputBuffer(0) } catch (_: Exception) { -1 }
         if (idx < 0) return
         val buf = codec.getInputBuffer(idx) ?: return

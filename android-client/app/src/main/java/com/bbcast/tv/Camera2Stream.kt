@@ -142,15 +142,19 @@ object Camera2Stream {
             }
             val now = System.currentTimeMillis()
             // 录像：预览帧直接喂编码器（15fps），录到的就是预览真实画面
-            val rec = recorder
-            if (rec != null && now - lastRecordFrameAt >= 66) {
-                lastRecordFrameAt = now
-                try { rec.offerFrame(yuv420ToNv21(image)) } catch (_: Exception) {}
-            }
             val interval = 1000L / targetFps.coerceIn(1, 10)
-            if (now - lastSent >= interval && busy.compareAndSet(false, true)) {
+            val wantPreview = now - lastSent >= interval
+            val rec = recorder
+            val wantRecord = rec != null && now - lastRecordFrameAt >= 66
+            // 录像与预览共用一次 YUV 转换，避免同帧转两遍抢 CPU 影响音频
+            val sharedNv21 = if (wantRecord || wantPreview) yuv420ToNv21(image) else null
+            if (wantRecord && sharedNv21 != null) {
+                lastRecordFrameAt = now
+                try { rec.offerFrame(sharedNv21) } catch (_: Exception) {}
+            }
+            if (wantPreview && busy.compareAndSet(false, true)) {
                 lastSent = now
-                val nv21 = yuv420ToNv21(image)
+                val nv21 = sharedNv21 ?: yuv420ToNv21(image)
                 latestFrame = nv21
                 latestFrameW = image.width; latestFrameH = image.height
                 latestFrameAt = nowElapsed
