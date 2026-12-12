@@ -39,6 +39,13 @@ type Config struct {
 	TURNCredTTL  time.Duration
 	TURNMinPort  int
 	TURNMaxPort  int
+
+	// 传输管道开关：每个通道可独立启用/禁用。
+	// 禁用的管道对应的路由返回 503，WebSocket 不处理该类型消息。
+	PipelineSignaling bool // 信令管道（WSS JSON 控制/信令）
+	PipelineMedia     bool // 媒体管道（WSS 二进制帧）
+	PipelineFile      bool // 文件管道（HTTP 二进制文件传输）
+	PipelineWebRTC    bool // WebRTC 管道（P2P + TURN）
 }
 
 const defaultClientAPKURL = "https://gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest"
@@ -80,6 +87,11 @@ func Parse() *Config {
 	flag.DurationVar(&c.TURNCredTTL, "turn-cred-ttl", turnTTL, "TURN 临时凭据有效期")
 	flag.IntVar(&c.TURNMinPort, "turn-min-port", envInt("TURN_MIN_PORT", 49160), "TURN relay 最小端口")
 	flag.IntVar(&c.TURNMaxPort, "turn-max-port", envInt("TURN_MAX_PORT", 49200), "TURN relay 最大端口")
+	// 传输管道开关：默认全部启用，可通过命令行参数或环境变量单独关闭
+	flag.BoolVar(&c.PipelineSignaling, "pipeline-signaling", envBool("PIPELINE_SIGNALING", true), "启用信令管道（WSS JSON 控制/信令）")
+	flag.BoolVar(&c.PipelineMedia, "pipeline-media", envBool("PIPELINE_MEDIA", true), "启用媒体管道（WSS 二进制帧）")
+	flag.BoolVar(&c.PipelineFile, "pipeline-file", envBool("PIPELINE_FILE", true), "启用文件管道（HTTP 二进制文件传输）")
+	flag.BoolVar(&c.PipelineWebRTC, "pipeline-webrtc", envBool("PIPELINE_WEBRTC", true), "启用 WebRTC 管道（P2P + TURN）")
 	flag.Parse()
 	if c.CertDir == "" {
 		c.CertDir = filepath.Join(c.DataDir, "certs")

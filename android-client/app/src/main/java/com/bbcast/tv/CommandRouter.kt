@@ -389,16 +389,6 @@ object CommandRouter {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.filesFetch(ctx, client, args.optString("path"), uploadLease) }
                     true to obj
                 }
-                "files_write" -> {
-                    val obj = withContext(Dispatchers.IO) {
-                        DeviceOps.filesWrite(
-                            ctx, args.optString("dir"), args.optString("name"),
-                            args.optString("base64"), args.optBoolean("append", false),
-                            args.optBoolean("finish", false),
-                        )
-                    }
-                    true to obj
-                }
                 "files_write_url" -> {
                     val obj = withContext(Dispatchers.IO) {
                         DeviceOps.filesWriteUrl(ctx, client, args.optString("dir"), args.optString("name"), args.optString("url"))
@@ -534,7 +524,6 @@ object CommandRouter {
     private fun cmdDetail(op: String, args: JSONObject): String = when (op) {
         "files_list" -> " path=" + args.optString("path", "/")
         "files_read", "files_fetch", "files_delete" -> " path=" + args.optString("path")
-        "files_write" -> " " + args.optString("dir", "/") + "/" + args.optString("name") +
         "files_write_url" -> " " + args.optString("dir", "/") + "/" + args.optString("name") +
             " append=" + args.optBoolean("append") + " finish=" + args.optBoolean("finish")
         "files_rename" -> " " + args.optString("path") + " -> " + args.optString("name")

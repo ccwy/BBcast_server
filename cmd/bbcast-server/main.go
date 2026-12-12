@@ -28,6 +28,7 @@ import (
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/recording"
 	"bbcast/server/internal/store"
+	"bbcast/server/internal/transport"
 	"bbcast/server/internal/turnserver"
 	"bbcast/server/internal/version"
 	"bbcast/server/internal/webui"
@@ -162,8 +163,22 @@ func main() {
 	agentSrv.AudioSink = rec
 	log.Printf("[录音] 服务端录音临时目录=%s，成品保存到媒体库", recording.DefaultDir(cfg.DataDir))
 
+	// 传输管道注册器：每个通道可独立启用/禁用
+	transportReg := transport.NewRegistry()
+	transportReg.Register(transport.Wrap(transport.NewSignalingPipeline(cfg.PipelineSignaling), cfg.PipelineSignaling))
+	transportReg.Register(transport.Wrap(transport.NewMediaPipeline(cfg.PipelineMedia), cfg.PipelineMedia))
+	transportReg.Register(transport.Wrap(transport.NewFilePipeline(cfg.PipelineFile), cfg.PipelineFile))
+	transportReg.Register(transport.Wrap(transport.NewWebRTCPipeline(cfg.PipelineWebRTC), cfg.PipelineWebRTC))
+	if err := transportReg.Start(); err != nil {
+		log.Fatalf("传输管道启动失败: %v", err)
+	}
+	defer transportReg.Stop()
+	log.Printf("[传输] 管道状态：signaling=%v media=%v file=%v webrtc=%v",
+		cfg.PipelineSignaling, cfg.PipelineMedia, cfg.PipelineFile, cfg.PipelineWebRTC)
+
 	srv := &httpserver.Server{
 		Cfg: cfg, St: st, H: h, Auth: authMgr, Login: httpserver.NewLoginLimiter(), Pki: p, Art: art, Media: mediaStore, Rec: rec, Web: web, Agent: agentSrv, Turn: turnSrv,
+		Transport: transportReg,
 	}
 	// 上传任务/租约只存在内存：进程重启后旧任务全部作废，上次留下的临时分片也必须清掉，
 	// 客户端不能用旧 uploadId/offset 续传，只能重新发起命令从头上传。

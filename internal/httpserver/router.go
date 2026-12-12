@@ -21,6 +21,7 @@ import (
 	"bbcast/server/internal/pki"
 	"bbcast/server/internal/recording"
 	"bbcast/server/internal/store"
+	"bbcast/server/internal/transport"
 	"bbcast/server/internal/turnserver"
 	"bbcast/server/internal/webui"
 )
@@ -38,6 +39,9 @@ type Server struct {
 	Web   *webui.Server
 	Agent *agent.Server
 	Turn  *turnserver.Server
+
+	// Transport 管道注册器：每个传输通道可独立启用/禁用。
+	Transport *transport.Registry
 
 	// TrackMgr 服务端轨迹采样器；按需初始化，避免每个测试都构造后台 goroutine。
 	TrackMgr  *TrackManager
@@ -200,16 +204,36 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/enroll":
 		s.handleEnroll(w, r)
 	case path == "/api/media/device/lease":
+		if !s.pipelineEnabled("file") {
+			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")
+			return
+		}
 		s.handleMediaLeaseClaim(w, r)
 	case path == "/api/media/device":
+		if !s.pipelineEnabled("file") {
+			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")
+			return
+		}
 		s.handleDeviceMediaUpload(w, r)
 	case path == "/api/media/device/chunk":
+		if !s.pipelineEnabled("file") {
+			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")
+			return
+		}
 		s.handleDeviceMediaChunk(w, r)
 	case path == "/agent":
+		if !s.pipelineEnabled("signaling") {
+			writeErr(w, http.StatusServiceUnavailable, "信令管道已禁用")
+			return
+		}
 		s.Agent.Serve(w, r)
 	case strings.HasPrefix(path, "/dl/"):
 		s.handleDownload(w, r)
 	case path == "/ws":
+		if !s.pipelineEnabled("signaling") && !s.pipelineEnabled("media") {
+			writeErr(w, http.StatusServiceUnavailable, "WebSocket 管道已禁用")
+			return
+		}
 		s.withAuth(s.handleBrowserWS)(w, r)
 	case strings.HasPrefix(path, "/api/"):
 		s.withAuth(s.dispatchAPI)(w, r)
@@ -267,6 +291,7 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 	case path == "/api/audio/stop":
 		s.handleAudioControl(w, r, sess, "stop")
 	case path == "/api/rtc/config":
+		if !s.pipelineEnabled("webrtc") { writeErr(w, http.StatusServiceUnavailable, "WebRTC 管道已禁用"); return }
 		s.handleRTCConfig(w, r, sess)
 	case path == "/api/rtc/health":
 		s.handleRTCHealth(w, r, sess)
@@ -329,6 +354,7 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 	case path == "/api/files/download":
 		s.handleFileDownload(w, r, sess)
 	case path == "/api/files/upload":
+		if !s.pipelineEnabled("file") { writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用"); return }
 		s.handleFileUpload(w, r, sess)
 	case path == "/api/files/fetch":
 		s.handleFileFetch(w, r, sess)
@@ -369,6 +395,7 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 	case strings.HasPrefix(path, "/api/media/file/"):
 		s.handleMediaFile(w, r, sess)
 	case path == "/api/media/delete":
+		if !s.pipelineEnabled("file") { writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用"); return }
 		s.handleMediaDelete(w, r, sess)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
@@ -385,6 +412,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeErr(w http.ResponseWriter, status int, reason string) {
 	writeJSON(w, status, map[string]string{"reason": reason})
+}
+
+// pipelineEnabled 检查指定传输管道是否已启用。
+// 未配置 Transport 注册器时默认全部启用（向后兼容）。
+func (s *Server) pipelineEnabled(name string) bool {
+	if s.Transport == nil {
+		return true
+	}
+	if p, ok := s.Transport.Get(name); ok {
+		return p.Enabled()
+	}
+	return true
 }
 
 func (s *Server) currentDeviceID(sess *auth.Session) (string, bool) {
