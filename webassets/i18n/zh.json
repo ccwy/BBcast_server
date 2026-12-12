@@ -514,5 +514,6 @@
   "live_shot_doing": "正在截屏（设备端）…",
   "live_shot_saved": "已保存截屏到媒体库 ✓",
   "live_exit_fs": "✕ 退出全屏",
-  "live_screenshot": "截屏"
+  "live_screenshot": "截屏",
+  "loc_leaflet_fail": "Leaflet 未加载"
 }

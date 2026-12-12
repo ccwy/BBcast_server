@@ -514,5 +514,6 @@
   "live_shot_doing": "Taking screenshot on device…",
   "live_shot_saved": "Screenshot saved to media library ✓",
   "live_exit_fs": "✕ Exit fullscreen",
-  "live_screenshot": "Screenshot"
+  "live_screenshot": "Screenshot",
+  "loc_leaflet_fail": "Leaflet failed to load"
 }

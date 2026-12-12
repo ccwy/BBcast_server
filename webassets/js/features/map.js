@@ -327,7 +327,7 @@ function buildMap() {
   bmap = null; bmapMarker = null; bmapAcc = null;
   el.innerHTML = '';
   if (provider === 'osm') {
-    if (!window.L) { el.textContent = 'Leaflet 未加载'; return; }
+    if (!window.L) { el.textContent = t('loc_leaflet_fail'); return; }
     lmap = L.map(el, { zoomControl: false }).setView([34.5, 108.9], 4);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(lmap);
     // 左下角比例尺（公制）
