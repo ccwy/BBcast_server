@@ -144,14 +144,10 @@ async function loadMapSettings() {
   if (st['map.provider']) provider = st['map.provider'];
   keyByProvider.amap = st['map.key.amap'] || '';
   keyByProvider.baidu = st['map.key.baidu'] || '';
-  // 旧版本只把 AK 存在浏览器里：数据库为空时迁移一次。
-  const legacyProvider = localStorage.getItem('bbcast-map-provider') || '';
-  const legacyKey = (localStorage.getItem('bbcast-map-key') || '').trim();
-  if (legacyKey && !keyByProvider.amap && !keyByProvider.baidu) {
-    const lp = legacyProvider === 'baidu' ? 'baidu' : 'amap';
-    keyByProvider[lp] = legacyKey;
-    saveMapSettings().catch(() => {});
-  }
+  // 服务端为准：数据库清空后同步清浏览器缓存，避免旧 Key 复活
+  if (!keyByProvider.amap) localStorage.removeItem('bbcast-map-key-amap');
+  if (!keyByProvider.baidu) localStorage.removeItem('bbcast-map-key-baidu');
+  localStorage.removeItem('bbcast-map-key');
   localStorage.setItem('bbcast-map-provider', provider);
   buildMap();
   if (!tryInitialFocus()) placeMarker(currentLoc);
