@@ -342,7 +342,7 @@ func decodeDirectID(id string) (string, bool) {
 	rel := string(b)
 	// 只允许 recordings/ 与 camera/ 下的单个文件名，拒绝任何路径穿透：
 	// 不接受 ..、绝对路径、反斜杠、多级子目录。
-	if !strings.HasPrefix(rel, "recordings/") && !strings.HasPrefix(rel, "camera/") {
+	if !strings.HasPrefix(rel, "recordings/") && !strings.HasPrefix(rel, "camera/") && !strings.HasPrefix(rel, "screenshots/") {
 		return "", false
 	}
 	base := rel[strings.Index(rel, "/")+1:]
@@ -393,7 +393,10 @@ func (s *Store) scanDirect(sub, kind, source string) []Item {
 // List 按创建时间倒序返回媒体列表；相机走文件夹直读，其余走内存缓存。
 func (s *Store) List(source string) []Item {
 	if source == "camera" {
-		return s.scanDirect("camera", "", "camera")
+		// 相机页已保存媒体同时加载截屏文件夹，合并按时间倒序
+		out := append(s.scanDirect("camera", "", "camera"), s.scanDirect("screenshots", "photo", "screenshot")...)
+		sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+		return out
 	}
 	out := make([]Item, 0, 16)
 	for _, it := range s.allItems() {
