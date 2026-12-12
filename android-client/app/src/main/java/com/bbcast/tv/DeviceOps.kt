@@ -30,8 +30,6 @@ import java.io.File
  */
 object DeviceOps {
 
-    /** 分片上传到媒体库时复用同一个 MediaStore Uri，避免每片生成一个文件 */
-
     private fun requirePerm(ctx: Context, perm: String, label: String) {
         if (ctx.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException("设备未授予「$label」权限")
@@ -589,8 +587,6 @@ object DeviceOps {
         if (!ok) throw IllegalStateException("删除失败（无权限或文件被占用）")
         Diag.log("[文件] 已删除 ${f.absolutePath}")
         return JSONObject().put("deleted", true)
-    }
-
     }
 
     /** 打开系统「所有文件访问权限」设置页，供文件管理未授权时一键去开启。 */
