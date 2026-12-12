@@ -152,7 +152,7 @@ async function load() {
 
 $('#appsSearch').oninput = render;
 $('#appsRefresh').onclick = load;
-$('#appsLimit').onchange = load;
+['input','change'].forEach(ev => $('#appsLimit').addEventListener(ev, load));
 onLangChange(() => render());
 
 await initI18n();

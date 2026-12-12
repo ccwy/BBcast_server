@@ -88,7 +88,7 @@ function bindUi() {
   if (stop) stop.onclick = toggleLocation;
   bindEnterSearch($('#trackSearch'), v => { trackQuery = v.toLowerCase(); renderTracks(); });
   const tLimit = $('#trackLimit');
-  if (tLimit) tLimit.onchange = loadTracks;
+  if (tLimit) ['input','change'].forEach(ev => tLimit.addEventListener(ev, loadTracks));
   const tAll = $('#trackSelectAll');
   if (tAll) tAll.onchange = e => { trackRows().filter(x=>x.status!=='RECORDING').forEach(x => e.target.checked ? trackSelected.add(x.id) : trackSelected.delete(x.id)); renderTracks(); };
   const tBatch = $('#trackBatchDel');

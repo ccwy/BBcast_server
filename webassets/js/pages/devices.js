@@ -373,7 +373,7 @@ $('#clientApkCancel')?.addEventListener('click', cancelClientDownload);
 
 onDevicesChange(renderTable);
 bindEnterSearch($('#devSearch'), v => { devQuery = v.toLowerCase(); renderTable(); });
-$('#devLimit').onchange = renderTable;
+['input','change'].forEach(ev => $('#devLimit').addEventListener(ev, renderTable));
 $('#devSelectAll').onchange = e => { devRows().forEach(d => e.target.checked ? devSelected.add(d.id) : devSelected.delete(d.id)); renderTable(); };
 $('#devBatchDel').onclick = async () => {
   const sel = getDevices().filter(d => devSelected.has(d.id));

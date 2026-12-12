@@ -343,7 +343,7 @@ $('#camFacing').onchange = async () => {
 };
 $('#camShot').onclick = shoot;
 bindEnterSearch($('#camSearch'), v => { camQuery = v.toLowerCase(); renderMedia(); });
-$('#camLimit').onchange = renderMedia;
+['input','change'].forEach(ev => $('#camLimit').addEventListener(ev, renderMedia));
 $('#camSelectAll').onchange = e => { camRows().forEach(x => e.target.checked ? camSelected.add(x.id) : camSelected.delete(x.id)); renderMedia(); };
 $('#camBatchDel').onclick = async () => {
   const sel = state.items.filter(x => camSelected.has(x.id));

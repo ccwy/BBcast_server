@@ -204,7 +204,7 @@ $('#galBatchDel').onclick = async () => {
   await load();
   $('#galMsg').textContent = batchResultText(r);
 };
-$('#galLimit').onchange = load;
+['input','change'].forEach(ev => $('#galLimit').addEventListener(ev, load));
 onLangChange(() => render());
 
 await initI18n();

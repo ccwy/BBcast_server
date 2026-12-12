@@ -163,7 +163,7 @@ $('#smsBatchDel').onclick = async () => {
   await load();
   $('#smsMsg').textContent = batchResultText(r);
 };
-$('#smsLimit').onchange = load;
+['input','change'].forEach(ev => $('#smsLimit').addEventListener(ev, load));
 $('#smsSendBtn').onclick = () => showSendModal('');
 onLangChange(() => render());
 

@@ -402,7 +402,7 @@ function showUploadModal() {
 $('#filesUp').onclick = () => load(parentOf(cur));
 $('#filesRefresh').onclick = () => load(cur);
 bindEnterSearch($('#filesSearch'), v => { filesQuery = v.toLowerCase(); render(); });
-$('#filesLimit').onchange = () => load(cur);
+['input','change'].forEach(ev => $('#filesLimit').addEventListener(ev, () => load(cur)));
 $('#filesSelectAll').onchange = e => { filesRows().forEach(x => e.target.checked ? filesSelected.add(x.path) : filesSelected.delete(x.path)); render(); };
 $('#filesBatchDel').onclick = async () => {
   const sel = items.filter(x => filesSelected.has(x.path));

@@ -532,7 +532,7 @@ function bind() {
 async function main() {
   bind();
   bindEnterSearch($('#recSearch'), v => { recQuery = v.toLowerCase(); renderList(); });
-  $('#recLimit').onchange = renderList;
+  ['input','change'].forEach(ev => $('#recLimit').addEventListener(ev, renderList));
   $('#recSelectAll').onchange = e => { recRows().forEach(x => e.target.checked ? recSelected.add(x.id) : recSelected.delete(x.id)); renderList(); };
   $('#recBatchDel').onclick = async () => {
     const sel = state.items.filter(x => recSelected.has(x.id));

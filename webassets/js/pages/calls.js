@@ -109,7 +109,7 @@ $('#callsBatchDel').onclick = async () => {
   await load();
   $('#callsMsg').textContent = batchResultText(r);
 };
-$('#callsLimit').onchange = load;
+['input','change'].forEach(ev => $('#callsLimit').addEventListener(ev, load));
 onLangChange(() => render());
 
 await initI18n();

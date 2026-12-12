@@ -184,7 +184,7 @@ $('#contactsBatchDel').onclick = async () => {
   msg(batchResultText(r));
 };
 $('#contactsRefresh').onclick = load;
-$('#contactsLimit').onchange = load;
+['input','change'].forEach(ev => $('#contactsLimit').addEventListener(ev, load));
 $('#contactsAdd').onclick = () => showContactModal(null);
 onLangChange(() => render());
 

@@ -48,7 +48,7 @@ export function initPush() {
 
   $('#clearPushes').onclick = () => { api('/api/pushes/clear', { method: 'POST' }).then(refreshPushes).catch(() => {}); };
   bindEnterSearch($('#pushSearch'), v => { pushQuery = v.toLowerCase(); renderPushes(); });
-  $('#pushLimit').onchange = renderPushes;
+  ['input','change'].forEach(ev => $('#pushLimit').addEventListener(ev, renderPushes));
   $('#pushSelectAll').onchange = e => { pushRows().forEach(p => e.target.checked ? pushSelected.add(p.id) : pushSelected.delete(p.id)); renderPushes(); };
   $('#pushBatchDel').onclick = async () => {
     const sel = ((tv && tv.pushes) || []).filter(p => pushSelected.has(p.id));
