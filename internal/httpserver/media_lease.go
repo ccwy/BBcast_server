@@ -311,7 +311,6 @@ func (s *mediaLeaseStore) Cleanup() {
 	mediaChunkMu.Lock()
 	for id, up := range mediaChunks {
 		if _, ok := s.Task(up.taskID); !ok {
-			_ = os.Remove(up.path)
 			delete(mediaChunks, id)
 		}
 	}

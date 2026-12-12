@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -1144,14 +1145,18 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "cross-tenant access")
 		return
 	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", "attachment; filename="+art.Name)
+	if data, ok := s.Art.OpenMem(art.SHA256); ok {
+		http.ServeContent(w, r, art.Name, art.CreatedAt, bytes.NewReader(data))
+		return
+	}
 	f, err := s.Art.Open(art.SHA256)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "artifact file missing")
 		return
 	}
 	defer f.Close()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", "attachment; filename="+art.Name)
 	http.ServeContent(w, r, art.Name, art.CreatedAt, f)
 }
 

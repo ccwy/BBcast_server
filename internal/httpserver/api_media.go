@@ -32,10 +32,11 @@ const (
 	maxBrowserChunk = 64 << 20
 )
 
+// mediaUpload 中转分片内存缓冲：服务端只是中转，分片不落持久化目录。
 type mediaUpload struct {
 	deviceID string
 	taskID   string
-	path     string
+	buf      []byte
 	size     int64
 	updated  time.Time
 }
@@ -303,17 +304,9 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	tmp, err := os.CreateTemp(s.Media.TmpDir(), "bbcast-media-*")
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "temp file failed")
-		return
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r.Body, maxDeviceMediaBytes+1))
-	_ = tmp.Close()
+	data, err := io.ReadAll(io.TeeReader(io.LimitReader(r.Body, maxDeviceMediaBytes+1), h))
+	n := int64(len(data))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "read body failed")
 		return
@@ -340,13 +333,7 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 	default:
 		source = "camera"
 	}
-	f, err := os.Open(tmpName)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "open temp failed")
-		return
-	}
-	defer f.Close()
-	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), f, 0)
+	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), bytes.NewReader(data), 0)
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -442,7 +429,6 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	// 清理超过 30 分钟未完成的临时分片
 	for id, up := range mediaChunks {
 		if now.Sub(up.updated) > 30*time.Minute {
-			_ = os.Remove(up.path)
 			delete(mediaChunks, id)
 		}
 	}
@@ -466,14 +452,7 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, code, reason)
 			return
 		}
-		f, err := os.CreateTemp(s.Media.TmpDir(), "bbcast-media-*")
-		if err != nil {
-			mediaChunkMu.Unlock()
-			writeErr(w, http.StatusInternalServerError, "temp file failed")
-			return
-		}
-		_ = f.Close()
-		up = &mediaUpload{deviceID: deviceID, taskID: task.ID, path: f.Name()}
+		up = &mediaUpload{deviceID: deviceID, taskID: task.ID}
 		mediaChunks[uploadID] = up
 	}
 	if up.deviceID != deviceID || up.taskID != task.ID {
@@ -495,26 +474,10 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	if up.size+int64(len(body)) > maxDeviceMediaBytes {
 		delete(mediaChunks, uploadID)
 		mediaChunkMu.Unlock()
-		_ = os.Remove(up.path)
 		writeErr(w, http.StatusRequestEntityTooLarge, "文件过大")
 		return
 	}
-	path := up.path
-	if len(body) > 0 {
-		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			mediaChunkMu.Unlock()
-			writeErr(w, http.StatusInternalServerError, "open temp failed")
-			return
-		}
-		_, werr := f.Write(body)
-		_ = f.Close()
-		if werr != nil {
-			mediaChunkMu.Unlock()
-			writeErr(w, http.StatusInternalServerError, "write failed")
-			return
-		}
-	}
+	up.buf = append(up.buf, body...)
 	up.size += int64(len(body))
 	up.updated = now
 	total := up.size
@@ -528,8 +491,8 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 
 	mediaChunkMu.Lock()
 	delete(mediaChunks, uploadID)
+	data := up.buf
 	mediaChunkMu.Unlock()
-	defer os.Remove(path)
 
 	name := strings.TrimSpace(q.Get("name"))
 	if len([]rune(name)) > 200 {
@@ -541,14 +504,8 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	default:
 		source = "camera"
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "open temp failed")
-		return
-	}
-	defer f.Close()
 	// maxBytes 传 0 表示不限制大小
-	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), f, 0)
+	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), bytes.NewReader(data), 0)
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -595,7 +552,6 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 	mediaChunkMu.Lock()
 	for id, up := range mediaChunks {
 		if now.Sub(up.updated) > 30*time.Minute {
-			_ = os.Remove(up.path)
 			delete(mediaChunks, id)
 		}
 	}
@@ -611,35 +567,13 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 			writeErr(w, http.StatusTooManyRequests, "上传任务过多，请稍后重试")
 			return
 		}
-		f, err := os.CreateTemp(s.Media.TmpDir(), "bbcast-file-upload-*")
-		if err != nil {
-			mediaChunkMu.Unlock()
-			writeErr(w, http.StatusInternalServerError, "temp file failed")
-			return
-		}
-		_ = f.Close()
-		up = &mediaUpload{deviceID: "", taskID: "", path: f.Name()}
+		up = &mediaUpload{deviceID: "", taskID: ""}
 		mediaChunks[uploadID] = up
 	}
-	if len(body) > 0 {
-		f, err := os.OpenFile(up.path, os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			mediaChunkMu.Unlock()
-			writeErr(w, http.StatusInternalServerError, "open temp failed")
-			return
-		}
-		_, werr := f.Write(body)
-		_ = f.Close()
-		if werr != nil {
-			mediaChunkMu.Unlock()
-			writeErr(w, http.StatusInternalServerError, "write failed")
-			return
-		}
-	}
+	up.buf = append(up.buf, body...)
 	up.size += int64(len(body))
 	up.updated = now
 	total := up.size
-	path := up.path
 	mediaChunkMu.Unlock()
 
 	if !finish {
@@ -650,16 +584,9 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 	// 所有分片已收完：删除临时记录，让设备通过 HTTP 下载完整文件
 	mediaChunkMu.Lock()
 	delete(mediaChunks, uploadID)
+	data := up.buf
 	mediaChunkMu.Unlock()
-	defer os.Remove(path)
-
-	// 把临时文件放到媒体库，让设备通过 HTTP 二进制下载
-	f, err := os.Open(path)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "open temp failed")
-		return
-	}
-	defer f.Close()
+	f := bytes.NewReader(data)
 	// 存为内容寻址制品，让设备用 /dl/<id> + 设备签名(X-BB-Device/X-BB-Sig) 下载。
 	// 复用 APK 推送同一条“设备鉴权下载”链路；原来的 /api/media/file/<id> 只认浏览器会话，设备下载会 401。
 	// 上传到设备的中转文件放 artifacts/tmp/ 临时目录，设备下载完成即清理
