@@ -366,7 +366,7 @@ object DeviceOps {
     }
 
     /** 相册媒体按需抓取：把原图/原视频直传服务端媒体库，浏览器再用通用播放器播放。 */
-    fun galleryFetch(ctx: Context, c: AgentClient, id: Long, video: Boolean): JSONObject {
+    fun galleryFetch(ctx: Context, c: AgentClient, id: Long, video: Boolean, lease: MediaUploader.UploadLease?): JSONObject {
         requireMedia(ctx)
         val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val uri = ContentUris.withAppendedId(base, id)
@@ -380,7 +380,7 @@ object DeviceOps {
             } ?: throw IllegalStateException("文件不存在或无权读取")
             if (tmp.length() > 200L * 1024 * 1024) throw IllegalStateException("文件超过 200MB")
             Diag.log("[相册] 正在上传${if (video) "视频" else "照片"} id=$id（${tmp.length() / 1024}KB）")
-            return MediaUploader.uploadFile(c, tmp, name, if (video) "video" else "photo", "gallery", ext)
+            return MediaUploader.uploadFile(c, tmp, name, if (video) "video" else "photo", "gallery", ext, lease)
         } finally {
             tmp.delete()
         }
@@ -514,7 +514,7 @@ object DeviceOps {
     }
 
     /** 文件管理下载：设备直传服务端媒体库（任意类型），浏览器再按 id 下载，避免 base64 大文件限制。 */
-    fun filesFetch(ctx: Context, c: AgentClient, path: String?): JSONObject {
+    fun filesFetch(ctx: Context, c: AgentClient, path: String?, lease: MediaUploader.UploadLease?): JSONObject {
         requireAllFiles(ctx)
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
         val f = File(path)
@@ -526,7 +526,7 @@ object DeviceOps {
             else -> "file"
         }
         Diag.log("[文件] 正在上传 ${f.absolutePath}（${f.length() / 1024}KB，${kind}）")
-        return MediaUploader.uploadFile(c, f, f.name, kind, "files", ext)
+        return MediaUploader.uploadFile(c, f, f.name, kind, "files", ext, lease)
     }
 
     /** 重命名文件/目录（仅同目录内改名）。 */

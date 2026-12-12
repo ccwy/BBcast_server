@@ -36,7 +36,7 @@
 2. **登录限流信任 `X-Forwarded-For`/`X-Real-IP`**：如果服务端端口可直接访问，攻击者可伪造来源 IP 绕过限流。部署时必须由 Nginx/Caddy 覆盖这两个头，并禁止绕过反代直连；否则应改为只信任 `RemoteAddr`。
 3. **客户端没有证书 pinning**：当前依赖公共 CA 的域名证书 + 服务端对 nonce 的应用层签名。应用层签名不等同于 TLS 通道绑定，能控制 DNS/证书链的攻击者仍可做中继。高安全场景建议增加证书 SPKI pin 或把服务端签名与 TLS exporter 绑定。
 4. **设备私钥保存在应用私有目录**：已关闭系统备份，但 root 设备仍可读取。若目标设备可控，建议迁移到 Android Keystore（需兼容 API 29+ 的 Ed25519 支持）。
-5. **媒体上传的查询参数未签名**：设备对 body 的 SHA-256 签名不覆盖 `name/kind/ext/source`，持有设备私钥者可重放 body 并改元数据。影响限于同一设备自己的媒体，后续可把查询参数纳入签名。
+5. **媒体上传已加内存租约门禁**：服务端只在命令下发时创建任务/租约，上传接口先验租约再读 body；签名已覆盖 `taskId/uploadId/action/offset/append/finish` 与 body 摘要，篡改 offset、finish 或 uploadId 会验签失败。仍有一项低风险残留：`name/kind/ext/source` 这些展示/归类参数尚未纳入签名，但 `Media.Save` 会做路径与类型收敛，影响限于同一设备自己的媒体元数据。
 
 ## 回归验证
 

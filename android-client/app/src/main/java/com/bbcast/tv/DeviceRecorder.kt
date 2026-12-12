@@ -117,7 +117,7 @@ object DeviceRecorder {
 
     /** 停止并上传；返回上传接口的 JSON（含 id/name/size）。 */
     @Synchronized
-    fun stopAndUpload(c: AgentClient): JSONObject {
+    fun stopAndUpload(c: AgentClient, lease: MediaUploader.UploadLease?): JSONObject {
         running = false
         val r = rec
         rec = null
@@ -146,7 +146,7 @@ object DeviceRecorder {
             Diag.log("[录音] 补 WAV 头失败：${e.message}")
         }
         return try {
-            val res = MediaUploader.uploadFile(c, f, displayName, "audio", "recording-device", "wav")
+            val res = MediaUploader.uploadFile(c, f, displayName, "audio", "recording-device", "wav", lease)
             Diag.log("[录音] 已上传 name=$displayName size=${f.length()}")
             f.delete()
             JSONObject().put("ok", true).put("name", displayName).put("size", bytes).put("item", res)

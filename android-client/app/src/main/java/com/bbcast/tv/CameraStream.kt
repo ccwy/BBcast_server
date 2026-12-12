@@ -337,7 +337,7 @@ object CameraStream {
 
     /** 停止录像并上传服务端，返回媒体元数据 JSON。 */
     @Synchronized
-    fun stopRecording(c: AgentClient): org.json.JSONObject {
+    fun stopRecording(c: AgentClient, lease: MediaUploader.UploadLease?): org.json.JSONObject {
         val rec = recorder ?: throw IllegalStateException("当前没有进行中的录像")
         val cam = recordCamera
         val file = recordFile
@@ -363,7 +363,7 @@ object CameraStream {
             throw IllegalStateException("录像时间过短或录制异常")
         }
         try {
-            val meta = MediaUploader.uploadFile(c, file, file.name, "video", "camera", "mp4")
+            val meta = MediaUploader.uploadFile(c, file, file.name, "video", "camera", "mp4", lease)
             Diag.log("[相机] 录像已上传 ${file.length() / 1024}KB")
             return meta
         } finally {

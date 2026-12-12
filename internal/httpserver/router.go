@@ -199,6 +199,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleSetup(w, r)
 	case path == "/api/enroll":
 		s.handleEnroll(w, r)
+	case path == "/api/media/device/lease":
+		s.handleMediaLeaseClaim(w, r)
 	case path == "/api/media/device":
 		s.handleDeviceMediaUpload(w, r)
 	case path == "/api/media/device/chunk":
@@ -423,6 +425,7 @@ func (s *Server) doRelay(r *http.Request, sess *auth.Session, op string, args an
 		log.Printf("[中继] op=%s device=%s 失败：设备离线", op, id)
 		return hub.Result{}, http.StatusConflict, "device offline"
 	}
+	args = injectMediaLease(id, op, args)
 	start := time.Now()
 	res, err := s.H.Request(r.Context(), id, op, args, msDuration(timeoutMs))
 	if err != nil {
@@ -443,6 +446,7 @@ func (s *Server) relayTo(r *http.Request, deviceID, op string, args any, timeout
 		log.Printf("[中继] op=%s device=%s 失败：设备离线", op, deviceID)
 		return hub.Result{}, http.StatusConflict, "device offline"
 	}
+	args = injectMediaLease(deviceID, op, args)
 	start := time.Now()
 	res, err := s.H.Request(r.Context(), deviceID, op, args, msDuration(timeoutMs))
 	if err != nil {

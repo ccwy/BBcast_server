@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +32,7 @@ const (
 
 type mediaUpload struct {
 	deviceID string
+	taskID   string
 	path     string
 	size     int64
 	updated  time.Time
@@ -139,8 +142,107 @@ func (s *Server) handleMediaDelete(w http.ResponseWriter, r *http.Request, sess 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// leaseErrorStatus 把内存租约错误映射成对设备可操作的 HTTP 状态：
+// 410 表示任务已随服务端重启/撤销消失，客户端必须换新任务从头传；
+// 401/403 表示租约缺失、设备或动作不匹配。
+func leaseErrorStatus(err error) (int, string) {
+	switch {
+	case errors.Is(err, errLeaseMissing):
+		return http.StatusUnauthorized, "lease required"
+	case errors.Is(err, errTaskGone), errors.Is(err, errLeaseExpired):
+		return http.StatusGone, "task expired, restart upload"
+	case errors.Is(err, errLeaseInvalid):
+		return http.StatusForbidden, "lease mismatch"
+	case errors.Is(err, errTaskBusy):
+		return http.StatusConflict, "task busy"
+	default:
+		return http.StatusInternalServerError, "lease error"
+	}
+}
+
+// requireMediaLease 必须在读 body / 创建临时文件之前调用。
+func (s *Server) requireMediaLease(w http.ResponseWriter, r *http.Request, deviceID string) (mediaTask, bool) {
+	action := strings.TrimSpace(r.Header.Get("X-BB-Action"))
+	if action == "" {
+		writeErr(w, http.StatusUnauthorized, "lease action required")
+		return mediaTask{}, false
+	}
+	task, err := mediaLeases.Validate(r.Header.Get("X-BB-Lease"), deviceID, action)
+	if err != nil {
+		code, reason := leaseErrorStatus(err)
+		writeErr(w, code, reason)
+		return mediaTask{}, false
+	}
+	return task, true
+}
+
+// handleMediaLeaseClaim 设备凭服务端下发的 taskId 换一张新租约。
+// 任务只在内存里：服务端重启后 taskId 查不到，返回 410，客户端必须重新发起命令、从头上传。
+func (s *Server) handleMediaLeaseClaim(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	deviceID := strings.TrimSpace(r.Header.Get("X-BB-Device"))
+	sigB64 := strings.TrimSpace(r.Header.Get("X-BB-Sig"))
+	if deviceID == "" || sigB64 == "" {
+		writeErr(w, http.StatusUnauthorized, "device auth required")
+		return
+	}
+	dev, ok := s.St.DeviceByID(deviceID)
+	if !ok || dev.Revoked {
+		writeErr(w, http.StatusUnauthorized, "unknown device")
+		return
+	}
+	var req struct {
+		TaskID string `json:"taskId"`
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil ||
+		strings.TrimSpace(req.TaskID) == "" || strings.TrimSpace(req.Action) == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "bad request")
+		return
+	}
+	req.TaskID = strings.TrimSpace(req.TaskID)
+	req.Action = strings.TrimSpace(req.Action)
+	pub, err := base64.StdEncoding.DecodeString(dev.PubKeyB64)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		writeErr(w, http.StatusUnauthorized, "bad key")
+		return
+	}
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), []byte(req.TaskID+"\n"+req.Action), sig) {
+		writeErr(w, http.StatusForbidden, "bad signature")
+		return
+	}
+	token, expires, err := mediaLeases.Claim(req.TaskID, deviceID, req.Action)
+	if err != nil {
+		code, reason := leaseErrorStatus(err)
+		writeErr(w, code, reason)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"lease": token, "taskId": req.TaskID, "expiresAt": expires.UnixMilli(),
+	})
+}
+
+// mediaUploadSigningPayload 绑定设备、任务、上传 ID、动作、offset、追加/结束标记和 body 摘要。
+// 只签 body 会让中途篡改 offset/finish/upload 成为可能，因此这些元数据必须一起签名。
+func mediaUploadSigningPayload(deviceID, taskID, uploadID, action string, offset int64, appendMode, finish bool, digest []byte) []byte {
+	appendBit, finishBit := "0", "0"
+	if appendMode {
+		appendBit = "1"
+	}
+	if finish {
+		finishBit = "1"
+	}
+	return []byte("bbcast-media-v2\n" + deviceID + "\n" + taskID + "\n" + uploadID + "\n" +
+		action + "\n" + strconv.FormatInt(offset, 10) + "\n" + appendBit + "\n" + finishBit + "\n" +
+		base64.StdEncoding.EncodeToString(digest))
+}
+
 // handleDeviceMediaUpload 接收设备直传的媒体文件（相机拍照/录像、相册按需抓取）。
-// 设备用长期 Ed25519 私钥对 body 的 SHA-256 签名，避免媒体被任意第三方写入。
+// 默认拒绝：没有服务端下发的内存租约，不允许上传，也不创建临时文件。
 func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -155,6 +257,14 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 	dev, ok := s.St.DeviceByID(deviceID)
 	if !ok || dev.Revoked {
 		writeErr(w, http.StatusUnauthorized, "unknown device")
+		return
+	}
+	task, ok := s.requireMediaLease(w, r, deviceID)
+	if !ok {
+		return
+	}
+	if task.UploadID != "" || task.Received > 0 {
+		writeErr(w, http.StatusConflict, "task already has chunks")
 		return
 	}
 	pub, err := base64.StdEncoding.DecodeString(dev.PubKeyB64)
@@ -195,7 +305,8 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	sig, err := base64.StdEncoding.DecodeString(sigB64)
-	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), h.Sum(nil), sig) {
+	payload := mediaUploadSigningPayload(deviceID, task.ID, "", strings.TrimSpace(r.Header.Get("X-BB-Action")), 0, false, true, h.Sum(nil))
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), payload, sig) {
 		writeErr(w, http.StatusForbidden, "bad signature")
 		return
 	}
@@ -222,6 +333,7 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	mediaLeases.Complete(task.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": item.ID, "name": item.Name, "kind": item.Kind, "size": item.Size,
 		"url": "/api/media/file/" + item.ID,
@@ -246,6 +358,11 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusUnauthorized, "unknown device")
 		return
 	}
+	// 先验租约，再读 body。租约失效时这里直接返回，不会创建/追加临时文件。
+	task, ok := s.requireMediaLease(w, r, deviceID)
+	if !ok {
+		return
+	}
 	pub, err := base64.StdEncoding.DecodeString(dev.PubKeyB64)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
 		writeErr(w, http.StatusUnauthorized, "bad key")
@@ -259,6 +376,31 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	}
 	appendMode := q.Get("append") == "1"
 	finish := q.Get("finish") == "1"
+	offset := int64(0)
+	if v := strings.TrimSpace(q.Get("offset")); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			writeErr(w, http.StatusBadRequest, "bad offset")
+			return
+		}
+		offset = n
+	} else if appendMode {
+		// 旧客户端没有 offset；分片续传必须明确 offset，否则无法判断是否重复追加。
+		writeErr(w, http.StatusBadRequest, "offset required")
+		return
+	}
+
+	// 任务的第一个分片必须从 0 开始。服务端重启后任务不存在，客户端拿旧 task/uploadId
+	// 过来时会走 410，必须重新创建任务、使用新的 uploadId 从 0 上传。
+	if task.UploadID == "" {
+		if appendMode || offset != 0 {
+			writeErr(w, http.StatusGone, "task expired, restart upload")
+			return
+		}
+	} else if task.UploadID != uploadID {
+		writeErr(w, http.StatusConflict, "upload id mismatch")
+		return
+	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, mediaChunkBytes+1))
 	if err != nil {
@@ -271,7 +413,8 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	}
 	digest := sha256.Sum256(body)
 	sig, err := base64.StdEncoding.DecodeString(sigB64)
-	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), digest[:], sig) {
+	payload := mediaUploadSigningPayload(deviceID, task.ID, uploadID, strings.TrimSpace(r.Header.Get("X-BB-Action")), offset, appendMode, finish, digest[:])
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), payload, sig) {
 		writeErr(w, http.StatusForbidden, "bad signature")
 		return
 	}
@@ -286,14 +429,24 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	up := mediaChunks[uploadID]
-	if !appendMode || up == nil {
+	if up == nil {
+		// 任务存在但内存分片状态没了，说明状态不一致（典型是服务端重启/被清理），
+		// 不能把新分片直接 append 到一个不存在的文件，必须让客户端从头开始。
+		if task.Received > 0 || appendMode || offset != 0 {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusGone, "upload state lost, restart upload")
+			return
+		}
 		if len(mediaChunks) >= maxChunkUploads {
 			mediaChunkMu.Unlock()
 			writeErr(w, http.StatusTooManyRequests, "上传任务过多，请稍后重试")
 			return
 		}
-		if up != nil {
-			_ = os.Remove(up.path) // 同一 upload id 重新开始：清掉旧临时文件
+		if err := mediaLeases.BindUpload(task.ID, uploadID); err != nil {
+			mediaChunkMu.Unlock()
+			code, reason := leaseErrorStatus(err)
+			writeErr(w, code, reason)
+			return
 		}
 		f, err := os.CreateTemp("", "bbcast-media-*")
 		if err != nil {
@@ -302,12 +455,23 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		_ = f.Close()
-		up = &mediaUpload{deviceID: deviceID, path: f.Name()}
+		up = &mediaUpload{deviceID: deviceID, taskID: task.ID, path: f.Name()}
 		mediaChunks[uploadID] = up
 	}
-	if up.deviceID != deviceID {
+	if up.deviceID != deviceID || up.taskID != task.ID {
 		mediaChunkMu.Unlock()
-		writeErr(w, http.StatusForbidden, "device mismatch")
+		writeErr(w, http.StatusForbidden, "device/task mismatch")
+		return
+	}
+	if appendMode && offset != up.size {
+		received := up.size
+		mediaChunkMu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"reason": "offset mismatch", "received": received})
+		return
+	}
+	if !appendMode && up.size != 0 {
+		mediaChunkMu.Unlock()
+		writeErr(w, http.StatusConflict, "upload already started")
 		return
 	}
 	if up.size+int64(len(body)) > maxDeviceMediaBytes {
@@ -337,6 +501,7 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	up.updated = now
 	total := up.size
 	mediaChunkMu.Unlock()
+	mediaLeases.Progress(task.ID, total)
 
 	if !finish {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "received": total})
@@ -370,6 +535,7 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	mediaLeases.Complete(task.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": item.ID, "name": item.Name, "kind": item.Kind, "size": item.Size,
 		"url": "/api/media/file/" + item.ID,

@@ -48,7 +48,7 @@
 - **浏览器 → 服务端**：`/api/*`（JSON，`X-BB-Token`/Cookie 鉴权）与 `/ws`（实时控制与画面推送）。
 - **服务端 → 设备**：把 `/api/*` 或 `/ws` 的请求转成 `cmd` 帧经设备 WebSocket 下发，再等设备回 `res`。
 - **设备 → 服务端**：心跳 `hb`、状态 `state`、命令结果 `res`；实时画面/音频/相机/定位/媒体帧；APK 就绪时按 `artifact` 帧到 `/dl/{id}` 拉取。
-- **媒体直传**：设备把相机照片/录像、相册原图、文件预览等按 Ed25519 签名直传 `/api/media/device`（分片），汇总到服务端媒体库，浏览器再统一播放。
+- **媒体直传（默认拒绝）**：只有服务端下发“会产生上传”的命令时，才附带内存任务租约 `_taskId/_lease`；设备凭租约 + Ed25519 签名分片上传，没有租约的上传一律拒绝。租约与任务进度只存在内存，服务端重启后旧 `taskId/uploadId/offset` 全部作废，客户端必须重新发起命令从 0 上传。
 
 **核心组件（`internal/`）：**
 
@@ -300,8 +300,9 @@ sudo ip6tables -A INPUT -p tcp --dport 49160:49200 -j ACCEPT
 | `POST /api/login` | `{username,password}` → `{token,tenantId,role}`（并下发会话 Cookie） |
 | `POST /api/setup` | `{username,password}`，仅库中无用户时可用，创建 owner |
 | `POST /api/enroll` | 设备直接入网：`{pubKey,name,model,sdk}` → `{deviceId,reused?}`（pubKey 为 Ed25519 裸公钥 32 字节 base64） |
-| `POST /api/media/device` | 设备媒体单请求直传（头 `X-BB-Device`+`X-BB-Sig`，对 body 的 sha256 签名） |
-| `POST /api/media/device/chunk` | 设备媒体**分片**直传（8MB/片，按片签名；`?upload=<id>&append=1&finish=1`，`finish=1` 时落库） |
+| `POST /api/media/device/lease` | 设备凭服务端下发的 `taskId` 换租约（`X-BB-Device` + `X-BB-Sig`，签名原文 `taskId+"\n"+action`；任务已随重启消失返回 410） |
+| `POST /api/media/device` | 设备媒体单请求直传（必须带 `X-BB-Lease` + `X-BB-Action`；签名绑定设备/任务/offset/body 摘要） |
+| `POST /api/media/device/chunk` | 设备媒体**分片**直传（必须带租约；`?upload=<id>&offset=<n>&append=1&finish=1`，签名绑定 upload/offset/append/finish/body 摘要；`finish=1` 时落库） |
 | `GET /agent` | 设备 Agent 的 WebSocket（见第 8 节） |
 | `GET /dl/{artifactId}` | 制品下载，需头 `X-BB-Device` + `X-BB-Sig`（对 artifactId 的 Ed25519 签名） |
 | `WS /ws` | 浏览器实时通道（需登录；见 7.3） |

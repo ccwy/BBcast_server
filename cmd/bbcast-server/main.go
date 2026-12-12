@@ -165,6 +165,12 @@ func main() {
 	srv := &httpserver.Server{
 		Cfg: cfg, St: st, H: h, Auth: authMgr, Login: httpserver.NewLoginLimiter(), Pki: p, Art: art, Media: mediaStore, Rec: rec, Web: web, Agent: agentSrv, Turn: turnSrv,
 	}
+	// 上传任务/租约只存在内存：进程重启后旧任务全部作废，上次留下的临时分片也必须清掉，
+	// 客户端不能用旧 uploadId/offset 续传，只能重新发起命令从头上传。
+	if n := httpserver.CleanupOrphanMediaUploads(); n > 0 {
+		log.Printf("[媒体] 已清理上次进程遗留的临时上传文件 %d 个", n)
+	}
+	httpserver.StartMediaLeaseJanitor()
 	// 服务重启后恢复未结束的轨迹采样；轨迹的采样/落库都在服务端，不依赖浏览器。
 	srv.ResumeTracks()
 

@@ -2,8 +2,10 @@ package com.bbcast.tv
 
 import android.content.Context
 import android.util.Base64
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -238,6 +240,29 @@ class AgentClient(
     }
 
     fun isConnected(): Boolean = connected
+
+    /**
+     * 租约过期但服务端任务还在内存时，用 taskId 换一张新租约。
+     * 服务端重启/任务被撤销会返回 410，此时返回 null，调用方必须停止本轮上传并重新发起任务。
+     */
+    fun claimMediaLease(taskId: String, action: String): String? {
+        val msg = "$taskId\n$action"
+        val sig = sign(msg.toByteArray())
+        val body = JSONObject().put("taskId", taskId).put("action", action)
+        val req = Request.Builder()
+            .url(serverBaseUrl() + "/api/media/device/lease")
+            .header("X-BB-Device", deviceId())
+            .header("X-BB-Sig", Base64.encodeToString(sig, Base64.NO_WRAP))
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val txt = resp.body?.string().orEmpty()
+            if (resp.code == 410) return null
+            if (!resp.isSuccessful) throw IllegalStateException("申请上传租约失败：${HttpErr.message(resp.code, txt)}")
+            return JSONObject(txt).optString("lease", "").takeIf { it.isNotEmpty() }
+        }
+        return null
+    }
 
     fun close() {
         ws?.close(1000, "bye")

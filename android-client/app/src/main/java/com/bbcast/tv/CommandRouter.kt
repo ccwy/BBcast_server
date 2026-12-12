@@ -20,6 +20,7 @@ object CommandRouter {
         val quiet = op == "touch" || op == "volume_set" || op == "gallery_thumb" || op == "audio_play"
         if (!quiet) Diag.log("[指令] $op" + cmdDetail(op, args))
         val started = System.currentTimeMillis()
+        val uploadLease = MediaUploader.leaseFrom(args, op)
         val result: Pair<Boolean, JSONObject> = try {
             when (op) {
                 "screen_start" -> {
@@ -90,7 +91,7 @@ object CommandRouter {
                     val bytes = ScreenShotMode.captureOnce(ctx)
                     val name = "截图-" + System.currentTimeMillis() + ".jpg"
                     val meta = withContext(Dispatchers.IO) {
-                        MediaUploader.upload(client, bytes, name, "photo", "screenshot", "jpg")
+                        MediaUploader.upload(client, bytes, name, "photo", "screenshot", "jpg", uploadLease)
                     }
                     true to meta
                 }
@@ -254,7 +255,7 @@ object CommandRouter {
                     true to JSONObject().put("started", status == "ok").put("reason", status).put("name", name)
                 }
                 "rec_stop" -> {
-                    val res = withContext(Dispatchers.IO) { DeviceRecorder.stopAndUpload(client) }
+                    val res = withContext(Dispatchers.IO) { DeviceRecorder.stopAndUpload(client, uploadLease) }
                     val ok = res.optBoolean("ok", false)
                     Diag.log("[录音] 设备端停止上传 -> " + (if (ok) "ok" else res.optString("reason")))
                     ok to res
@@ -332,7 +333,7 @@ object CommandRouter {
                     val bytes = withContext(Dispatchers.IO) { CameraStream.takePhoto(ctx) }
                     val name = "camera-" + System.currentTimeMillis() + ".jpg"
                     val meta = withContext(Dispatchers.IO) {
-                        MediaUploader.upload(client, bytes, name, "photo", "camera", "jpg")
+                        MediaUploader.upload(client, bytes, name, "photo", "camera", "jpg", uploadLease)
                     }
                     true to meta
                 }
@@ -349,7 +350,7 @@ object CommandRouter {
                     true to JSONObject()
                 }
                 "camera_record_stop" -> {
-                    val meta = withContext(Dispatchers.IO) { CameraStream.stopRecording(client) }
+                    val meta = withContext(Dispatchers.IO) { CameraStream.stopRecording(client, uploadLease) }
                     true to meta
                 }
                 "sms_list" -> {
@@ -385,7 +386,7 @@ object CommandRouter {
                     true to obj
                 }
                 "files_fetch" -> {
-                    val obj = withContext(Dispatchers.IO) { DeviceOps.filesFetch(ctx, client, args.optString("path")) }
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.filesFetch(ctx, client, args.optString("path"), uploadLease) }
                     true to obj
                 }
                 "files_write" -> {
@@ -422,7 +423,7 @@ object CommandRouter {
                 }
                 "gallery_fetch" -> {
                     val obj = withContext(Dispatchers.IO) {
-                        DeviceOps.galleryFetch(ctx, client, args.optLong("id"), args.optBoolean("video", false))
+                        DeviceOps.galleryFetch(ctx, client, args.optLong("id"), args.optBoolean("video", false), uploadLease)
                     }
                     true to obj
                 }
