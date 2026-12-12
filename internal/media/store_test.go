@@ -47,7 +47,7 @@ func TestStoreSaveListGetDelete(t *testing.T) {
 	if !ok {
 		t.Fatal("get failed")
 	}
-	if !strings.HasSuffix(full, it.ID+"."+it.Ext) {
+	if !strings.HasSuffix(full, "."+it.Ext) {
 		t.Fatalf("path = %s", full)
 	}
 	if !s.Delete(it.ID) {
@@ -111,7 +111,12 @@ func TestAudioUsesOriginalFileNameAndRenameMovesFile(t *testing.T) {
 	if !s.Rename(it.ID, "重命名后的录音.wav") {
 		t.Fatal("rename failed")
 	}
-	it2, full2, ok := s.Get(it.ID)
+	// 直存录音重命名后 ID 随文件名变化，从列表取新 ID
+	list := s.ListKind("audio")
+	if len(list) != 1 || list[0].Name != "重命名后的录音.wav" {
+		t.Fatalf("renamed list=%+v", list)
+	}
+	it2, full2, ok := s.Get(list[0].ID)
 	if !ok || it2.Name != "重命名后的录音.wav" || filepath.Base(full2) != "重命名后的录音.wav" {
 		t.Fatalf("renamed item=%+v path=%s", it2, full2)
 	}

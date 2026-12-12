@@ -3,6 +3,7 @@ package media
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -228,6 +230,11 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 	if item.Name == "" {
 		item.Name = fileName
 	}
+	if kind == "audio" || source == "camera" {
+		// 录音/相机文件直接存储，不记数据库；列表扫文件夹，ID 编码相对路径。
+		item.ID = directID(fileName)
+		return item, nil
+	}
 	if _, err := s.db.Exec(
 		`INSERT INTO media(id,name,kind,source,ext,file_name,size,created_at) VALUES(?,?,?,?,?,?,?,?)`,
 		item.ID, item.Name, item.Kind, item.Source, item.Ext, item.FileName, item.Size, item.CreatedAt.UnixMilli()); err != nil {
@@ -238,8 +245,67 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 	return item, nil
 }
 
-// List 按创建时间倒序返回媒体列表；source 非空时只返回该来源。走内存缓存。
+func directID(rel string) string {
+	return "f_" + base64.RawURLEncoding.EncodeToString([]byte(rel))
+}
+
+func decodeDirectID(id string) (string, bool) {
+	if !strings.HasPrefix(id, "f_") {
+		return "", false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(id, "f_"))
+	if err != nil {
+		return "", false
+	}
+	rel := string(b)
+	if rel == "" || strings.Contains(rel, "..") {
+		return "", false
+	}
+	return rel, true
+}
+
+// scanDirect 扫文件夹生成列表（录音 recordings/、相机 camera/），不查数据库。
+func (s *Store) scanDirect(sub, kind, source string) []Item {
+	entries, err := os.ReadDir(filepath.Join(s.dir, sub))
+	if err != nil {
+		return []Item{}
+	}
+	out := make([]Item, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(e.Name())), ".")
+		k := kind
+		if k == "" {
+			switch ext {
+			case "jpg", "jpeg", "png", "webp":
+				k = "photo"
+			case "mp4", "mov", "webm":
+				k = "video"
+			default:
+				k = "file"
+			}
+		}
+		rel := filepath.ToSlash(filepath.Join(sub, e.Name()))
+		out = append(out, Item{
+			ID: directID(rel), Name: e.Name(), Kind: k, Source: source,
+			Ext: ext, FileName: rel, Size: info.Size(), CreatedAt: info.ModTime(),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
+// List 按创建时间倒序返回媒体列表；相机走文件夹直读，其余走内存缓存。
 func (s *Store) List(source string) []Item {
+	if source == "camera" {
+		return s.scanDirect("camera", "", "camera")
+	}
 	out := make([]Item, 0, 16)
 	for _, it := range s.allItems() {
 		if source == "" || it.Source == source {
@@ -266,6 +332,28 @@ func (s *Store) pruneMissing(out []Item) []Item {
 
 // Get 返回媒体元数据与磁盘路径。
 func (s *Store) Get(id string) (Item, string, bool) {
+	if rel, ok := decodeDirectID(id); ok {
+		full := filepath.Join(s.dir, filepath.FromSlash(rel))
+		info, err := os.Stat(full)
+		if err != nil || info.IsDir() {
+			return Item{}, "", false
+		}
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(rel)), ".")
+		kind := "file"
+		source := ""
+		if strings.HasPrefix(rel, "recordings/") {
+			kind, source = "audio", "recording-server"
+		} else if strings.HasPrefix(rel, "camera/") {
+			source = "camera"
+			if ext == "mp4" || ext == "mov" || ext == "webm" {
+				kind = "video"
+			} else {
+				kind = "photo"
+			}
+		}
+		return Item{ID: id, Name: filepath.Base(rel), Kind: kind, Source: source,
+			Ext: ext, FileName: rel, Size: info.Size(), CreatedAt: info.ModTime()}, full, true
+	}
 	var it Item
 	var ms int64
 	err := s.db.QueryRow(
@@ -363,6 +451,9 @@ func (s *Store) filePath(kind, id, ext string) string {
 
 // ListKind 按类型返回媒体列表，供录音页等专用列表使用。走内存缓存。
 func (s *Store) ListKind(kind string) []Item {
+	if kind == "audio" {
+		return s.scanDirect("recordings", "audio", "recording-server")
+	}
 	out := make([]Item, 0, 16)
 	for _, it := range s.allItems() {
 		if it.Kind == kind {
@@ -406,6 +497,9 @@ func (s *Store) Rename(id, name string) bool {
 			}
 			moved = true
 		}
+	}
+	if _, direct := decodeDirectID(id); direct {
+		return true // 直存录音只改文件名，不记数据库
 	}
 	rel := filepath.ToSlash(filepath.Join("recordings", newBase))
 	res, err := s.db.Exec(`UPDATE media SET name=?,file_name=? WHERE id=?`, newBase, rel, id)
@@ -468,6 +562,9 @@ func (s *Store) CleanupGalleryTemp(maxAge time.Duration) int {
 
 // Delete 删除索引与磁盘文件；返回是否确实删掉了记录。
 func (s *Store) Delete(id string) bool {
+	if rel, direct := decodeDirectID(id); direct {
+		return os.Remove(filepath.Join(s.dir, filepath.FromSlash(rel))) == nil
+	}
 	var ext, kind, fileName string
 	if err := s.db.QueryRow(`SELECT kind,ext,COALESCE(file_name,'') FROM media WHERE id=?`, id).Scan(&kind, &ext, &fileName); err != nil {
 		return false
