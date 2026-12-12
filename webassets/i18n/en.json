@@ -487,5 +487,13 @@
   "apps_permissions": "Permissions",
   "apps_granted": "Granted",
   "apps_not_granted": "Not granted",
-  "apps_no_permissions": "No declared permissions"
+  "apps_no_permissions": "No declared permissions",
+  "col_no": "No.",
+  "batch_delete": "Delete selected",
+  "batch_delete_n": "Delete selected ({0})",
+  "batch_delete_confirm": "Delete the {0} selected items?",
+  "batch_delete_done": "Deleted {0} items",
+  "batch_delete_partial": "Deleted {0}, failed {1}",
+  "search_ph": "Search (Enter)",
+  "select_all": "Select all"
 }

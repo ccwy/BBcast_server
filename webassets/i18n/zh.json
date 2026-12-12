@@ -487,5 +487,13 @@
   "apps_permissions": "权限",
   "apps_granted": "已授权",
   "apps_not_granted": "未授权",
-  "apps_no_permissions": "该应用未声明权限"
+  "apps_no_permissions": "该应用未声明权限",
+  "col_no": "序号",
+  "batch_delete": "批量删除",
+  "batch_delete_n": "批量删除 ({0})",
+  "batch_delete_confirm": "确认删除选中的 {0} 项？",
+  "batch_delete_done": "已删除 {0} 项",
+  "batch_delete_partial": "已删除 {0} 项，失败 {1} 项",
+  "search_ph": "搜索（回车确认）",
+  "select_all": "全选"
 }
