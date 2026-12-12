@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,11 @@ type Store struct {
 	// 只有设备数据变化时才写数据库并同步缓存。
 	devMu   sync.RWMutex
 	devices map[string]Device
+
+	// pushes 推送记录内存缓存：状态帧每帧都要合并推送记录，走内存；
+	// 推送状态变化时写库并同步缓存。
+	pushMu sync.RWMutex
+	pushes map[string]PushRecord
 }
 
 func NewID() string {
@@ -54,10 +60,11 @@ func Load(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, dir: dir, locations: make(map[string]Location), devices: make(map[string]Device)}
+	s := &Store{db: db, dir: dir, locations: make(map[string]Location), devices: make(map[string]Device), pushes: make(map[string]PushRecord)}
 	// 进程刚启动没有任何活跃 WS 连接：把所有设备标记为离线（在线状态由 hub 实时维护）。
 	_, _ = db.Exec(`UPDATE devices SET online=0`)
 	s.loadDevices()
+	s.loadPushes()
 	// 老版本把审计写在 data/audit.jsonl，这里一次性导入数据库并删掉旧文件。
 	s.importLegacyAuditLog()
 	return s, nil
@@ -377,6 +384,13 @@ func (s *Store) DeleteDevice(id string) error {
 		s.devices[id] = d
 	}
 	s.devMu.Unlock()
+	s.pushMu.Lock()
+	for pid, p := range s.pushes {
+		if p.DeviceID == id {
+			delete(s.pushes, pid)
+		}
+	}
+	s.pushMu.Unlock()
 	return nil
 }
 
@@ -474,28 +488,55 @@ func scanPush(sc interface{ Scan(...any) error }) (PushRecord, error) {
 	return p, nil
 }
 
+func (s *Store) loadPushes() {
+	for _, p := range s.queryPushes(`SELECT ` + pushCols + ` FROM pushes`) {
+		s.pushes[p.ID] = p
+	}
+}
+
 func (s *Store) CreatePush(p PushRecord) error {
 	_, err := s.db.Exec(
 		`INSERT INTO pushes(id,tenant_id,device_id,artifact_id,name,size,status,note,silent,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
 		p.ID, p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt))
+	if err == nil {
+		s.pushMu.Lock()
+		s.pushes[p.ID] = p
+		s.pushMu.Unlock()
+	}
 	return err
 }
 
 func (s *Store) PushByID(id string) (PushRecord, bool) {
-	row := s.db.QueryRow(`SELECT `+pushCols+` FROM pushes WHERE id=?`, id)
-	p, err := scanPush(row)
-	if err != nil {
-		return PushRecord{}, false
-	}
-	return p, true
+	s.pushMu.RLock()
+	p, ok := s.pushes[id]
+	s.pushMu.RUnlock()
+	return p, ok
 }
 
 func (s *Store) PushesByTenant(tenant string) []PushRecord {
-	return s.queryPushes(`SELECT `+pushCols+` FROM pushes WHERE tenant_id=? ORDER BY created_at DESC, id DESC`, tenant)
+	return s.cachedPushes(func(p PushRecord) bool { return p.TenantID == tenant })
 }
 
 func (s *Store) PushesByDevice(deviceID string) []PushRecord {
-	return s.queryPushes(`SELECT `+pushCols+` FROM pushes WHERE device_id=? ORDER BY created_at DESC, id DESC`, deviceID)
+	return s.cachedPushes(func(p PushRecord) bool { return p.DeviceID == deviceID })
+}
+
+func (s *Store) cachedPushes(match func(PushRecord) bool) []PushRecord {
+	s.pushMu.RLock()
+	out := make([]PushRecord, 0)
+	for _, p := range s.pushes {
+		if match(p) {
+			out = append(out, p)
+		}
+	}
+	s.pushMu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID > out[j].ID
+	})
+	return out
 }
 
 func (s *Store) queryPushes(q string, args ...any) []PushRecord {
@@ -523,17 +564,37 @@ func (s *Store) ClearFinishedPushes(tenant string) int {
 		return 0
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.pushMu.Lock()
+		s.pushes = make(map[string]PushRecord)
+		s.pushMu.Unlock()
+		s.loadPushes()
+	}
 	return int(n)
 }
 
 func (s *Store) DeletePush(id string) error {
 	_, err := s.db.Exec(`DELETE FROM pushes WHERE id=?`, id)
+	if err == nil {
+		s.pushMu.Lock()
+		delete(s.pushes, id)
+		s.pushMu.Unlock()
+	}
 	return err
 }
 
 // DeletePushesByDevice 删除某设备的全部安装记录（删设备时也走级联，这里供单独清理用）。
 func (s *Store) DeletePushesByDevice(deviceID string) error {
 	_, err := s.db.Exec(`DELETE FROM pushes WHERE device_id=?`, deviceID)
+	if err == nil {
+		s.pushMu.Lock()
+		for id, p := range s.pushes {
+			if p.DeviceID == deviceID {
+				delete(s.pushes, id)
+			}
+		}
+		s.pushMu.Unlock()
+	}
 	return err
 }
 
@@ -546,6 +607,11 @@ func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
 	_, err := s.db.Exec(
 		`UPDATE pushes SET tenant_id=?,device_id=?,artifact_id=?,name=?,size=?,status=?,note=?,silent=?,created_at=? WHERE id=?`,
 		p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt), id)
+	if err == nil {
+		s.pushMu.Lock()
+		s.pushes[id] = p
+		s.pushMu.Unlock()
+	}
 	return err
 }
 
