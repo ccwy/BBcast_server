@@ -2,12 +2,15 @@ package com.bbcast.tv
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
+import kotlin.concurrent.thread
 
 /**
  * 选择遥控方式面板：标准、增强两张卡片（● 可用、◐ 部分可用），
@@ -18,9 +21,12 @@ class RemotePane(private val act: Activity, parent: LinearLayout, private val op
     private val modeViews = mutableMapOf<Remote.Mode, View>()
     private val enhancedCard: LinearLayout
     private val status: TextView
+    private lateinit var adbStatus: TextView
     private val help: TextView
     private val actions: LinearLayout
     private val second: TextView
+    private lateinit var adbAuth: TextView
+    private lateinit var adbPair: TextView
 
     init {
         val row = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
@@ -56,15 +62,23 @@ class RemotePane(private val act: Activity, parent: LinearLayout, private val op
 
         status = statusView(act)
         parent.addView(status, Ui.wrap(act, top = 17f))
+        adbStatus = Ui.text(act, "", 11f, 0xFF8E8E93.toInt())
+        parent.addView(adbStatus, Ui.wrap(act, top = 6f))
         help = Ui.text(act, "", 11f, 0xFF8E8E93.toInt())
         parent.addView(help, Ui.wrap(act, top = 5f))
         second = Ui.button(act, "") {
-            if (Remote.mode() == Remote.Mode.IRCC) openIrcc() else act.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+            if (Remote.mode() == Remote.Mode.IRCC) openIrcc() else DevSettings.openUsbDebugging(act)
         }
         actions = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(Ui.button(act, act.getString(R.string.btn_retry)) { Remote.connect() }.apply { tag = "retry" })
             addView(second, Ui.wrap(act, start = 10f))
+            adbAuth = Ui.button(act, act.getString(R.string.adb_auth_btn)) { authorizeAdb() }
+            addView(adbAuth, Ui.wrap(act, start = 10f))
+            adbPair = Ui.button(act, act.getString(R.string.adb_wireless_entry_btn)) {
+                WirelessPairUi.show(act) { render(); if (Adb.isAuthorized(act)) Remote.connect() }
+            }
+            addView(adbPair, Ui.wrap(act, start = 10f))
         }
         parent.addView(actions, Ui.wrap(act, top = 13f))
     }
@@ -81,6 +95,36 @@ class RemotePane(private val act: Activity, parent: LinearLayout, private val op
         })
         actions.visibility = if (mode == Remote.Mode.STANDARD) View.GONE else View.VISIBLE
         second.text = act.getString(if (mode == Remote.Mode.IRCC) R.string.rm_ircc_settings else R.string.rm_dev_options)
+        val adbMode = mode == Remote.Mode.ADB
+        adbStatus.visibility = if (adbMode) View.VISIBLE else View.GONE
+        if (adbMode) adbStatus.text = act.getString(R.string.adb_perm_name) + "：" + Adb.statusText(act)
+        val needAuth = adbMode && !Adb.isAuthorized(act)
+        adbAuth.visibility = if (needAuth) View.VISIBLE else View.GONE
+        // 已授权经典 5555 但还没做无线配对时也要保留入口
+        adbPair.visibility = if (adbMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !WirelessAdb.isPaired(act)) View.VISIBLE else View.GONE
+    }
+
+    /** 触发一次 ADB 连接：电视上会弹“允许 USB 调试吗”，用户确认后缓存为已授权。 */
+    private fun authorizeAdb() {
+        Toast.makeText(act, act.getString(R.string.adb_auth_running), Toast.LENGTH_LONG).show()
+        thread {
+            val result = try {
+                Adb.authorize(act)
+                act.getString(R.string.adb_auth_ok)
+            } catch (e: Exception) {
+                act.getString(R.string.adb_auth_failed, e.message ?: e.toString())
+            }
+            Diag.result("ADB 授权", result)
+            act.runOnUiThread {
+                Toast.makeText(act, result, Toast.LENGTH_LONG).show()
+                adbStatus.text = act.getString(R.string.adb_perm_name) + "：" + Adb.statusText(act)
+                val need = !Adb.isAuthorized(act)
+                adbAuth.visibility = if (need) View.VISIBLE else View.GONE
+                adbPair.visibility = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !WirelessAdb.isPaired(act)) View.VISIBLE else View.GONE
+                // 授权成功后同步增强模式状态；失败时保留 Remote 的错误说明
+                if (!need) Remote.connect()
+            }
+        }
     }
 
     private fun card(colors: IntArray, title: String, subtitle: String, scenes: List<Pair<String, Boolean>>): LinearLayout {

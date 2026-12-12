@@ -134,7 +134,8 @@ class ScreenCaptureService : Service() {
     private fun startForegroundCompat() {
         val n = Notify.builder(this, CH)
             .setContentTitle("BB Cast 屏幕共享授权")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFFE0031.toInt())
             .build()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -185,6 +186,7 @@ class ScreenCaptureService : Service() {
                 override fun onStop() {
                     Diag.log("MediaProjection 被系统停止")
                     running = false
+                    try { AudioCapture.stop() } catch (_: Exception) {}
                     stopSelf()
                 }
             }, Handler(mainLooper))
@@ -245,6 +247,30 @@ class ScreenCaptureService : Service() {
         } catch (_: Exception) {}
         try { virtualDisplay?.setSurface(null) } catch (_: Exception) {}
         Diag.log("已停止采集（保留授权，等待下次开启）")
+    }
+
+    /** 横竖屏切换（含 App 强制横屏）：采集尺寸跟随重建，播放画面随之变横/竖。 */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        synchronized(this) {
+            if (!pipelineReady || stopped) return
+            val dm = resources.displayMetrics
+            val maxSide = if (swEncFound) 1280 else 1920
+            var w = dm.widthPixels; var h = dm.heightPixels
+            if (maxOf(w, h) > maxSide) {
+                val r = maxSide.toFloat() / maxOf(w, h)
+                w = ((w * r).toInt() / 2) * 2; h = ((h * r).toInt() / 2) * 2
+            }
+            if (w == curW && h == curH) return
+            Diag.log("屏幕方向/尺寸变化 ${curW}x$curH -> ${w}x$h，重建采集管线")
+            curW = w; curH = h; curDpi = dm.densityDpi
+            val wasCapturing = capturing
+            try { virtualDisplay?.resize(curW, curH, curDpi) } catch (_: Exception) {}
+            stopEncoderLocked()
+            startEncoderLocked(ScreenStreamer.fps.coerceIn(5, 60), suspendAfter = !wasCapturing)
+            try { virtualDisplay?.setSurface(inputSurface) } catch (_: Exception) {}
+            if (wasCapturing) requestKeyFrame()
+        }
     }
 
     private fun buildPipeline(proj: MediaProjection) {
@@ -479,7 +505,6 @@ class ScreenCaptureService : Service() {
                                 sent++
                             }
                         }
-                        if (produced % 100L == 1L) Diag.log("编码帧 produced=$produced sent=$sent key=$key size=${bytes.size}")
                     }
                     enc.releaseOutputBuffer(idx, false)
                 }

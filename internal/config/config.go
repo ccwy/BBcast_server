@@ -4,6 +4,9 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // Config 服务端配置。网页控制台与设备 Agent 复用同一个监听端口（-addr），
@@ -20,9 +23,35 @@ type Config struct {
 	CertDir string
 	// ClientAPKDir 客户端升级包目录：放要推给设备的 BB Cast APK，默认 <data>/client-apk
 	ClientAPKDir string
+	// ClientAPKURL 预置的客户端 APK 下载地址（普通直链或 GitHub Releases latest 页面），
+	// 网页“客户端升级”卡片默认填入这个地址，也可以在页面里临时改。
+	ClientAPKURL string
+	// DiagLogLines 诊断日志保留/展示条数（默认 500，环境变量 DIAG_LOG_LINES），
+	// 下发给客户端统一应用：客户端内存/落盘/本地窗口与服务端网页都遵守。
+	DiagLogLines int
 	// LogLevel 日志等级：debug 输出全部（含每个请求的访问日志），info 只输出关键事件，warn/error 更少
 	LogLevel string
+	// TURN 内嵌中转：跨网打洞失败时的兜底。公网地址未配置时不启动，只下发 STUN。
+	// TURNPublicIP 可填 IPv4、IPv6 或域名；域名同时有 A/AAAA 时会同时启动 IPv4/IPv6 监听，
+	// 并把域名写进下发的 turn: URL。
+	TURNEnabled  bool
+	TURNPort     int
+	TURNPublicIP string
+	TURNRealm    string
+	TURNSecret   string
+	TURNCredTTL  time.Duration
+	TURNMinPort  int
+	TURNMaxPort  int
+
+	// 传输管道开关：每个通道可独立启用/禁用。
+	// 禁用的管道对应的路由返回 503，WebSocket 不处理该类型消息。
+	PipelineSignaling bool // 信令管道（WSS JSON 控制/信令）
+	PipelineMedia     bool // 媒体管道（WSS 二进制帧）
+	PipelineFile      bool // 文件管道（HTTP 二进制文件传输）
+	PipelineWebRTC    bool // WebRTC 管道（P2P + TURN）
 }
+
+const defaultClientAPKURL = "https://gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest"
 
 func Parse() *Config {
 	c := &Config{}
@@ -36,12 +65,37 @@ func Parse() *Config {
 	flag.StringVar(&c.WebAssets, "webassets", "webassets", "web 静态资源目录")
 	flag.StringVar(&c.CertDir, "cert-dir", "", "证书目录（默认 <data>/certs）：只需 server.crt|.cer + server.key")
 	flag.StringVar(&c.ClientAPKDir, "client-apk-dir", "", "客户端升级包目录（默认 <data>/client-apk），放要推给设备的 APK")
+	clientAPKURL := strings.TrimSpace(os.Getenv("CLIENT_APK_URL"))
+	if clientAPKURL == "" {
+		clientAPKURL = defaultClientAPKURL
+	}
+	flag.StringVar(&c.ClientAPKURL, "client-apk-url", clientAPKURL,
+		"预置的客户端 APK 下载地址（默认项目 GitHub Releases latest）；网页客户端升级卡片默认显示")
 	// 日志等级：环境变量 LOG_LEVEL 或 -log-level 覆盖，默认 info（不打印每个请求）
 	level := os.Getenv("LOG_LEVEL")
 	if level == "" {
 		level = "info"
 	}
+	flag.IntVar(&c.DiagLogLines, "diag-log-lines", envInt("DIAG_LOG_LINES", 500), "诊断日志保留/展示条数（默认 500，环境变量 DIAG_LOG_LINES）")
 	flag.StringVar(&c.LogLevel, "log-level", level, "日志等级：debug（输出全部，含访问日志）/ info / warn / error")
+
+	// TURN：默认启用监听，但只有填了公网 IP 才会真正启动并向浏览器下发 turn: 地址。
+	// 服务器在 NAT/容器后时，必须显式告诉客户端“从公网看我在哪个 IP”，否则 TURN 的 relay 地址不可达。
+	turnPort := envInt("TURN_PORT", 3478)
+	turnTTL := envDuration("TURN_CRED_TTL", time.Hour)
+	flag.BoolVar(&c.TURNEnabled, "turn", envBool("TURN_ENABLED", true), "启用内嵌 TURN 中转（需要 -turn-public-ip）")
+	flag.IntVar(&c.TURNPort, "turn-port", turnPort, "TURN UDP/TCP 监听端口")
+	flag.StringVar(&c.TURNPublicIP, "turn-public-ip", os.Getenv("TURN_PUBLIC_IP"), "TURN 公网 IPv4/IPv6 或域名（必填才会启用；域名按 A/AAAA 双栈解析）")
+	flag.StringVar(&c.TURNRealm, "turn-realm", envString("TURN_REALM", "bbcast"), "TURN realm")
+	flag.StringVar(&c.TURNSecret, "turn-secret", os.Getenv("TURN_SECRET"), "TURN REST 共享密钥（空则随机生成，重启后旧凭据失效）")
+	flag.DurationVar(&c.TURNCredTTL, "turn-cred-ttl", turnTTL, "TURN 临时凭据有效期")
+	flag.IntVar(&c.TURNMinPort, "turn-min-port", envInt("TURN_MIN_PORT", 49160), "TURN relay 最小端口")
+	flag.IntVar(&c.TURNMaxPort, "turn-max-port", envInt("TURN_MAX_PORT", 49200), "TURN relay 最大端口")
+	// 传输管道开关：默认全部启用，可通过命令行参数或环境变量单独关闭
+	flag.BoolVar(&c.PipelineSignaling, "pipeline-signaling", envBool("PIPELINE_SIGNALING", true), "启用信令管道（WSS JSON 控制/信令）")
+	flag.BoolVar(&c.PipelineMedia, "pipeline-media", envBool("PIPELINE_MEDIA", true), "启用媒体管道（WSS 二进制帧）")
+	flag.BoolVar(&c.PipelineFile, "pipeline-file", envBool("PIPELINE_FILE", true), "启用文件管道（HTTP 二进制文件传输）")
+	flag.BoolVar(&c.PipelineWebRTC, "pipeline-webrtc", envBool("PIPELINE_WEBRTC", true), "启用 WebRTC 管道（P2P + TURN）")
 	flag.Parse()
 	if c.CertDir == "" {
 		c.CertDir = filepath.Join(c.DataDir, "certs")
@@ -50,4 +104,35 @@ func Parse() *Config {
 		c.ClientAPKDir = filepath.Join(c.DataDir, "client-apk")
 	}
 	return c
+}
+
+func envString(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	if v, err := strconv.Atoi(os.Getenv(key)); err == nil && v > 0 {
+		return v
+	}
+	return def
+}
+
+func envBool(key string, def bool) bool {
+	switch os.Getenv(key) {
+	case "1", "true", "TRUE", "yes", "YES", "on", "ON":
+		return true
+	case "0", "false", "FALSE", "no", "NO", "off", "OFF":
+		return false
+	}
+	return def
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	if v, err := time.ParseDuration(os.Getenv(key)); err == nil && v > 0 {
+		return v
+	}
+	return def
 }

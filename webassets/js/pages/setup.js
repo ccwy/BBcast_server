@@ -1,8 +1,7 @@
 // 首次使用页：创建管理员（403/409 跳 /login，成功跳 /login）
 import { initI18n, t, toggleLang } from '../core/i18n.js';
 
-// 初始化页只会在服务端无账号时出现，本地遗留的旧 token 一定失效，先清掉避免登录页反复跳转。
-localStorage.removeItem('bbcast-token');
+// 初始化页只会在服务端无账号时出现；会话使用 HttpOnly Cookie，不再涉及 localStorage token。
 
 const $ = s => document.querySelector(s);
 const msg = $('#msg');
@@ -52,11 +51,12 @@ async function submit() {
       const lr = await fetch('/api/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify({ username, password: p }),
       });
       const lj = await lr.json().catch(() => ({}));
       if (lr.ok && lj.token) {
-        localStorage.setItem('bbcast-token', lj.token);
+        // 登录响应已下发 HttpOnly Cookie，直接进首页即可。
         location.replace('/');
         return;
       }

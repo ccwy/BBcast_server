@@ -133,6 +133,17 @@ func (m *Manager) Delete(token string) {
 	m.mu.Unlock()
 }
 
+// DeleteByUser 撤销该用户的其它会话，保留当前会话，改密码后无需立刻重新登录。
+func (m *Manager) DeleteByUser(userID, exceptToken string) {
+	m.mu.Lock()
+	for token, s := range m.sessions {
+		if s.UserID == userID && token != exceptToken {
+			delete(m.sessions, token)
+		}
+	}
+	m.mu.Unlock()
+}
+
 func (m *Manager) SetDevice(token, deviceID string) {
 	m.mu.Lock()
 	if s, ok := m.sessions[token]; ok {

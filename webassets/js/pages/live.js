@@ -1,21 +1,24 @@
 // 实时画面页：WebSocket 消息路由 + 画面开关/帧率 + 各功能模块装配
 import { $ } from '../core/dom.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
-import { currentDeviceId, onDeviceChange, renderStatus, devState } from '../core/devices.js';
+import { currentDeviceId, onDeviceChange, onDevicesChange, getDevices, renderStatus } from '../core/devices.js';
 import { api } from '../core/auth.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
-import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onFrame, onConfig, onResync } from '../features/screen.js';
+import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo } from '../features/screen.js';
+import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
 import { setupKeys } from '../features/keys.js';
-import { setupAudio, audioStop, isAudioOn, onAudioFrame } from '../features/audio.js';
+import { setupAudio, audioStop, isAudioOn, onAudioBinary, onAudioRtc } from '../features/audio.js';
 import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/volume.js';
-import { applyState, resetDiag, permOk } from '../features/diag.js';
+import { applyState, resetDiag, permOk, diagEvent } from '../features/diag.js';
 
-mountNav('live');
-
-const state = { livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false, transport: 'idle', transportDetail: '', shotMode: false };
+const state = {
+  livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false,
+  transport: 'idle', transportDetail: '', deviceTransport: 'none', shotMode: false, virtualMode: false, virtualStarting: false, virtualStopping: false, capture: 'none',
+  sdk: 0, accessibilityOn: false,
+};
 const els = {
   stage: $('#liveStage'),
   canvas: $('#liveCanvas'),
@@ -23,6 +26,14 @@ const els = {
   placeholder: $('#livePlaceholder'),
 };
 let ws = null;
+let rtc = null;
+let rtcWasReady = false;
+let lastCaptureLogged = '';
+let transportMode = 'auto';
+try {
+  const savedMode = localStorage.getItem('bbcast.transportMode');
+  if (['auto', 'rtc', 'p2p', 'ws'].includes(savedMode)) transportMode = savedMode;
+} catch (_) {}
 
 const ctx = {
   state,
@@ -33,26 +44,135 @@ const ctx = {
   placeholder: els.placeholder,
   send: m => { if (ws) ws.send(typeof m === 'string' ? m : JSON.stringify(m)); },
   sendScreen: op => ctx.send(JSON.stringify({ type: 'screen', op, fps: state.liveFps })),
-  sendRaw: op => ctx.send(JSON.stringify({ type: 'screen', op })),
+  sendRaw: op => {
+    // RTC 已接管时，关键帧请求走 ctl，避免它落到已经停发的 WS 视频通道。
+    if (op === 'keyframe' && rtc && rtc.isReady()) { rtc.sendControl({ type: 'keyframe' }); return; }
+    ctx.send(JSON.stringify({ type: 'screen', op }));
+  },
   setTransport,
+  setTransportPath: detail => {
+    state.transportPath = detail || '';
+    if (state.transport === 'rtc') setTransport('rtc', state.transportPath);
+  },
 };
 
-// ---------- 传输通道状态：固定 WS 中继 ----------
+// ---------- 服务端 RTC 自检 ----------
+async function logServerRtcHealth() {
+  try {
+    const r = await api('/api/rtc/health');
+    if (!r.ok) { diagEvent('[服务端] RTC 健康检查 HTTP ' + r.status); return; }
+    const h = await r.json();
+    const turn = h.turn || {};
+    if (h.status === 'ok') {
+      const relays = (turn.checks || []).map(c => c.family + ' ' + c.relay).join('，');
+      diagEvent('[服务端] RTC 正常 · 信令=' + h.signaling + ' · TURN ' + (relays || '已就绪'));
+    } else if (h.status === 'stun_only') {
+      diagEvent('[服务端] RTC 仅 STUN · TURN 未启用' + (turn.publicIp ? '' : '（TURN_PUBLIC_IP 为空）'));
+    } else {
+      diagEvent('[服务端] RTC ' + h.status + ' · ' + (turn.error || 'TURN 未完成自检'));
+    }
+  } catch (e) {
+    diagEvent('[服务端] RTC 健康检查失败：' + (e && e.message ? e.message : e));
+  }
+}
+
+// ---------- 传输通道状态：WS 中继 / WebRTC 打洞 / TURN 中转 ----------
 function setTransport(kind, detail) {
+  const beforeKind = state.transport;
+  const beforeDetail = state.transportDetail;
   state.transport = kind;
   state.transportDetail = detail || '';
+  if (kind !== 'rtc') state.transportPath = '';
+  // 传输状态只更新徽标，日志直接黑洞，不给浏览器/设备增加压力
+  void beforeKind; void beforeDetail;
   const badge = document.getElementById('liveTransport');
   const d = document.getElementById('liveTransportDetail');
   if (badge) {
     const map = {
       idle: ['text-bg-secondary', t('xport_idle')],
       ws: ['text-bg-primary', t('xport_ws')],
+      rtc: ['text-bg-success', t('xport_rtc')],
+      failed: ['text-bg-danger', t('xport_failed')],
     };
     const m = map[kind] || map.idle;
     badge.className = 'badge rounded-pill ' + m[0];
-    badge.textContent = m[1];
+    let label = m[1];
+    if (kind === 'rtc' && state.transportPath) {
+      // 顶部徽标显示实际路径，不能无论 P2P/局域网/TURN 都写“WebRTC 直连”。
+      const p = state.transportPath;
+      label = p.includes('中继') ? 'WebRTC 中继'
+        : p.includes('局域网') ? 'WebRTC 局域网'
+        : p.includes('P2P') ? 'WebRTC P2P' : label;
+    }
+    badge.textContent = label;
   }
   if (d) d.textContent = detail || '';
+}
+
+function rtcWanted() { return transportMode !== 'ws'; }
+
+// 设备传输能力门控：服务端在 state 帧里下发 m.caps（"full"=全通道 / "ws"=仅 WS 中继）。
+// 仅 WS 设备：禁用 auto/rtc/p2p 三个选项并强制 ws；全通道设备 / 老客户端(无 caps)：全部可选，行为不变。
+let deviceCaps = null;
+function applyTransportCaps(caps) {
+  caps = (caps === 'ws') ? 'ws' : 'full';
+  if (caps === deviceCaps) return;
+  deviceCaps = caps;
+  const sel = $('#transportMode');
+  const wsOnly = caps === 'ws';
+  if (sel) {
+    for (const opt of sel.options) opt.disabled = wsOnly && opt.value !== 'ws';
+  }
+  if (wsOnly && transportMode !== 'ws') {
+    transportMode = 'ws';
+    if (sel) sel.value = 'ws';
+    try { localStorage.setItem('bbcast.transportMode', 'ws'); } catch (_) {}
+    if (state.livePlaying) applyTransportMode();
+  }
+}
+
+/** 手动切换传输策略：auto=WebRTC 优先失败回退；rtc=只接受 WebRTC；ws=完全关闭 RTC。 */
+function applyTransportMode() {
+  const sel = $('#transportMode');
+  if (sel) sel.value = transportMode;
+  if (!state.livePlaying) return;
+  // 看屏模式固定走 WS 截屏帧，和实时视频的 RTC 策略无关；这里不要重启 RTC，
+  // 否则会在截屏循环运行时重建 PeerConnection，白等一轮协商。
+  if (state.shotMode) {
+    setTransport('ws', '看屏模式固定走 WS 中继');
+    return;
+  }
+  if (transportMode === 'ws') {
+    if (rtc && rtc.isReady()) rtc.sendControl({ type: 'video_route', route: 'ws' });
+    try { rtc?.close(); } catch (_) {}
+    setTransport('ws', '手动选择 WS 中继');
+    try { sendRaw('keyframe'); } catch (_) {}
+    return;
+  }
+  if (!rtc) return;
+  rtc.start();
+  setTransport('idle', transportMode === 'p2p' ? '仅 P2P：禁用 TURN，等待直连…'
+    : transportMode === 'rtc' ? '强制 WebRTC 协商中…' : 'WebRTC 协商中…');
+}
+
+// ---------- 采集方式（状态帧上报） ----------
+function renderCapture() {
+  const el = document.getElementById('liveCapture');
+  if (!el) return;
+  const map = {
+    none: ['text-bg-secondary', 'capture_none'],
+    screen: ['text-bg-primary', 'capture_screen'],
+    virtual: ['text-bg-info', 'capture_virtual'],
+    adb: ['text-bg-warning', 'capture_adb'],
+    wireless_adb: ['text-bg-info', 'capture_wireless_adb'],
+    a11y: ['text-bg-success', 'capture_a11y'],
+  };
+  const m = map[state.capture] || map.none;
+  el.className = 'badge rounded-pill ' + m[0];
+  el.textContent = t(m[1]);
+  if (state.capture !== lastCaptureLogged) {
+    lastCaptureLogged = state.capture;
+  }
 }
 
 // ---------- 开关 / 帧率 ----------
@@ -61,65 +181,316 @@ function updateLiveToggle(on) {
   b.textContent = on ? t('live_stop') : t('live_start');
   b.classList.toggle('btn-danger', on);
   b.classList.toggle('btn-primary', !on);
+  syncLiveControls();
 }
 
-// ---------- 看屏模式（无障碍截屏，Android 11+，免屏幕共享授权）----------
-function deviceSdkNow() {
-  const cur = devState.list.find(d => d.id === devState.currentId);
-  return cur ? (cur.sdk || 0) : 0;
+/** 按设备上报的权限统一设置实时画面页控件；缺失时直接禁用，而不是点击后才报错。 */
+function canInput() {
+  return permOk('accessibility') === true || permOk('adb') === true ||
+    (permOk('accessibility') === null && permOk('adb') !== false);
 }
+
+function syncLiveControls() {
+  const hasDevice = !!currentDeviceId();
+  const li = $('#liveInfo');
+  if (li && !state.livePlaying) {
+    const d = getDevices().find(x => x.id === currentDeviceId());
+    if (!hasDevice) li.textContent = t('need_device');
+    else if (d && !d.online) li.textContent = t('err_device_offline');
+  }
+  const screen = permOk('screen');
+  const mic = permOk('microphone');
+  const live = $('#liveToggle');
+  if (live) {
+    live.disabled = !hasDevice || state.shotMode || state.virtualMode ||
+      (screen === false && !state.livePlaying);
+    live.title = state.shotMode || state.virtualMode ? t('live_shot_only_one') :
+      ((screen === false && !state.livePlaying) ? t('live_need_screen') : '');
+  }
+  syncShotToggle();
+  syncVirtualToggle();
+  // 输入/经典三键/音频选择：三个播放按钮（屏幕/看屏/虚拟屏）任一开启时才可用
+  const anyPlaying = state.livePlaying || state.shotMode || state.virtualMode;
+  const input = $('#remoteInputToggle');
+  if (input) {
+    input.disabled = !hasDevice || !canInput() || !anyPlaying;
+    input.title = !canInput() ? t('live_need_a11y') : (!anyPlaying ? t('live_need_playing') : '');
+    if (input.disabled && !$('#inputPanel').hidden) $('#inputPanel').hidden = true;
+  }
+  document.querySelectorAll('.bb-nav-key').forEach(b => {
+    b.disabled = !hasDevice || !canInput() || !anyPlaying;
+    if (!canInput()) b.title = t('live_need_a11y');
+  });
+  // 声音来源按系统版本禁用不支持的内录：shell 内录需 Android 11+ 且 ADB 授权；
+  // 屏幕共享内录需 Android 10+ 且可屏幕采集；auto 只做内录（不退麦克风），
+  // Android 9 及以下没有任何内录路径，auto/shell/internal 全部禁用，只剩麦克风。
+  // sdk=0 表示设备状态还没上报，先不禁用，等状态帧到达后再收紧。
+  const src = $('#audioSource');
+  const sdkKnown = state.sdk > 0;
+  const internalOk = screen !== false && (!sdkKnown || state.sdk >= 29);
+  const micOk = mic !== false;
+  const shellOk = ((typeof permOk === 'function') ? permOk('adb') : false) && (!sdkKnown || state.sdk >= 30);
+  const autoOk = (!sdkKnown || state.sdk >= 29) && (shellOk || internalOk);
+  if (src) {
+    const setOpt = (v, on) => { const o = src.querySelector('option[value="' + v + '"]'); if (o) o.disabled = !on; };
+    setOpt('shell', shellOk);
+    setOpt('shell-mute', shellOk);
+    setOpt('internal', internalOk);
+    setOpt('mic', micOk);
+    setOpt('auto', autoOk);
+    const okOf = v => (v === 'shell' || v === 'shell-mute') ? shellOk
+      : v === 'internal' ? internalOk : v === 'mic' ? micOk : autoOk;
+    if (!okOf(src.value)) src.value = autoOk ? 'auto' : (micOk ? 'mic' : 'auto');
+    src.disabled = !hasDevice || (!autoOk && !micOk) || !(state.livePlaying || state.shotMode || state.virtualMode);
+    src.title = (sdkKnown && state.sdk < 29) ? '该系统版本不支持内录（需 Android 10+），仅可使用麦克风' : t('audio_src_title');
+  }
+  const audio = $('#audioToggle');
+  if (audio) {
+    audio.disabled = !hasDevice || (!autoOk && !micOk) || !(state.livePlaying || state.shotMode || state.virtualMode);
+    audio.title = (!autoOk && !micOk) ? t('live_need_screen') :
+      (!(state.livePlaying || state.shotMode || state.virtualMode) ? t('live_need_playing') : '');
+  }
+}
+
+function syncShotToggle() {
+  const el = $('#liveShotToggle');
+  if (!el) return;
+  const ok = shotSupported();
+  el.classList.remove('d-none');
+  el.disabled = (!ok && !state.shotMode) || (state.livePlaying && !state.shotMode);
+  el.title = (state.livePlaying && !state.shotMode) ? t('live_shot_only_one') :
+    (ok ? t('live_shot_title') : t('live_shot_unsupported'));
+}
+
+function virtualSupported() {
+  return state.sdk >= 29 && permOk('adb') === true;
+}
+
+function syncVirtualToggle() {
+  const el = $('#liveVirtualToggle');
+  if (!el) return;
+  const sdkOk = state.sdk >= 29;
+  // 设备系统低于 Android 10 时虚拟屏根本不可用，直接隐藏，而不是只置灰。
+  el.classList.toggle('d-none', !currentDeviceId() || !sdkOk);
+  el.disabled = !currentDeviceId() || state.virtualStarting || state.virtualStopping ||
+    (!state.virtualMode && (state.livePlaying || state.shotMode || !virtualSupported()));
+  el.title = state.virtualMode ? t('live_virtual_hint') :
+    (!sdkOk ? t('live_virtual_need_android10') :
+      (!permOk('adb') ? t('live_virtual_need_adb') : t('live_virtual_hint')));
+}
+
+function renderVirtualToggle() {
+  const el = $('#liveVirtualToggle');
+  if (!el) return;
+  el.textContent = state.virtualMode ? t('live_virtual_stop') : t('live_virtual_start');
+  el.classList.toggle('btn-info', state.virtualMode);
+  el.classList.toggle('btn-outline-info', !state.virtualMode);
+  syncVirtualToggle();
+}
+
+// ---------- 看屏模式能力判断 ----------
+// ADB screencap 命令本身从 Android 4.0（API 14）就有；本项目走的是本机 127.0.0.1:5555，
+// 这个固定端口在 Android 6–10 最可靠。Android 11+ 默认使用无线调试的随机端口，
+// 只有在 ADB 已经授权/5555 已打开时才保留 ADB 看屏作为无障碍不可用时的兜底。
+function shotSupported() {
+  if (!state.sdk) return false;
+  // Android 11+ 可用无障碍 takeScreenshot；所有版本都可走已授权的 ADB screencap。
+  if (state.sdk >= 30 && state.accessibilityOn) return true;
+  return permOk('adb') === true;
+}
+
 function renderShotToggle() {
   const el = $('#liveShotToggle');
   if (!el) return;
-  el.classList.toggle('d-none', deviceSdkNow() < 30); // 仅 Android 11+ 显示
+  syncShotToggle();
   el.textContent = state.shotMode ? t('live_shot_stop') : t('live_shot_start');
   el.classList.toggle('btn-success', state.shotMode);
   el.classList.toggle('btn-outline-secondary', !state.shotMode);
 }
 async function startShotMode() {
   if (!currentDeviceId()) { alert(t('need_device')); return; }
-  if (state.livePlaying && !state.shotMode) { try { stopLive(); } catch (_) {} }
+  if (!shotSupported()) { $('#liveInfo').textContent = t('live_shot_unsupported'); return; }
+  if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
+  if (state.livePlaying && !state.shotMode) { try { await stopLive(); } catch (_) {} }
   resetScreen();
+  let backend = 'a11y';
   try {
     const r = await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_start' }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) { $('#liveInfo').textContent = (j.reason || ('HTTP ' + r.status)); renderShotToggle(); return; }
+    if (j.data && j.data.status) backend = j.data.status;
   } catch (e) { $('#liveInfo').textContent = t('live_shot_fail'); renderShotToggle(); return; }
   state.shotMode = true; state.livePlaying = true; state.liveFrames = 0; state.liveShown = 0;
+  state.capture = backend;
+  renderCapture();
+  setTransport('ws', '看屏模式固定走 WS 中继');
   els.canvas.hidden = true; els.img.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_shot_connecting');
   $('#liveInfo').textContent = t('live_shot_hint');
   updateLiveToggle(false);
+  // 看屏模式同样走设备音量；此前只有“开启实时画面”才启用滑块，导致 ADB/截屏模式下音量不可调
+  setVolumeEnabled(true);
+  startFpsTimer();
   renderShotToggle();
+  syncLiveControls();
 }
-function stopShotMode() {
-  state.shotMode = false; state.livePlaying = false;
-  try { api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_stop' }), headers: { 'Content-Type': 'application/json' } }); } catch (_) {}
+async function stopShotMode() {
+  state.shotMode = false; state.livePlaying = false; state.capture = 'none';
+  renderCapture();
+  try {
+    await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_stop' }), headers: { 'Content-Type': 'application/json' } });
+  } catch (_) {}
   els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
   $('#liveInfo').textContent = '';
+  setVolumeEnabled(false);
+  stopFpsTimer();
   renderShotToggle();
+  syncLiveControls();
 }
 
-function startLive() {
+async function startVirtual() {
+  if (state.virtualStopping) return;
   if (!currentDeviceId()) { alert(t('need_device')); return; }
-  if (state.shotMode) { try { stopShotMode(); } catch (_) {} }
+  if (!virtualSupported()) { alert(t('live_virtual_need_adb')); return; }
+  if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
+  if (state.livePlaying && !state.virtualMode) { try { await stopLive(); } catch (_) {} }
+  state.virtualMode = true;
+  state.virtualStarting = true;
+  state.livePlaying = true;
+  state.liveFrames = 0;
+  state.liveShown = 0;
+  state.capture = 'virtual';
+  renderCapture();
+  resetScreen();
+  rtcWasReady = false;
+  window.__waitingFirstFrame = true;
+  setTransport(transportMode === 'ws' ? 'ws' : 'idle',
+    transportMode === 'ws' ? '手动选择 WS 中继'
+      : transportMode === 'p2p' ? '仅 P2P：禁用 TURN，等待设备 answer…'
+      : transportMode === 'rtc' ? '强制 WebRTC：等待设备 answer…' : 'WebRTC 协商中…');
+  els.img.hidden = true;
+  els.canvas.hidden = true;
+  els.placeholder.hidden = false;
+  els.placeholder.textContent = t('live_virtual_connecting');
+  $('#liveInfo').textContent = ('VideoDecoder' in window) ? t('live_virtual_connecting') : t('live_unsupported');
+  updateLiveToggle(false);
+  renderVirtualToggle();
+  syncLiveControls();
+  // 先让虚拟屏引擎真正启动，再发 RTC offer；避免设备端启动虚拟屏/关闭旧链路与 RTC 初始化并发。
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      body: JSON.stringify({ op: 'screen_virtual_start', args: { fps: state.liveFps } }),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error((j.data && j.data.reason) || j.reason || ('HTTP ' + r.status));
+    if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
+    state.virtualStarting = false;
+    startFpsTimer();
+    setVolumeEnabled(true);
+    $('#liveInfo').textContent = t('live_virtual_hint');
+    rtcWasReady = false;
+    burstKeyframes(2000);
+    window.__nh = setTimeout(() => {
+      if (state.livePlaying && state.liveFrames === 0) $('#liveInfo').textContent = t('live_noframes');
+    }, 8000);
+  } catch (e) {
+    // HTTP 超时/中断时设备可能已经把引擎拉起来了，best-effort 收尾，避免留下孤儿虚拟屏
+    try {
+      api('/api/device/op', {
+        method: 'POST',
+        body: JSON.stringify({ op: 'screen_virtual_stop' }),
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch (_) {}
+    state.virtualStarting = false;
+    state.virtualMode = false;
+    state.livePlaying = false;
+    state.capture = 'none';
+    try { rtc?.close(); } catch (_) {}
+    setTransport('idle', '');
+    renderCapture();
+    renderVirtualToggle();
+    stopFpsTimer();
+    updateLiveToggle(false);
+    syncLiveControls();
+    $('#liveInfo').textContent = (e && e.message) ? e.message : t('live_virtual_fail');
+    els.placeholder.hidden = false;
+    els.placeholder.textContent = t('live_placeholder');
+  }
+}
+
+async function stopVirtual() {
+  state.virtualMode = false;
+  state.livePlaying = false;
+  state.capture = 'none';
+  if (isAudioOn()) { try { await audioStop(); } catch (_) {} }
+  state.virtualStopping = true;
+  renderCapture();
+  renderVirtualToggle();
+  try {
+    await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_virtual_stop' }), headers: { 'Content-Type': 'application/json' } });
+  } catch (_) {} finally {
+    state.virtualStopping = false;
+  }
+  clearTimeout(window.__nh);
+  stopBurst();
+  rtc?.close();
+  els.canvas.hidden = true;
+  els.img.hidden = true;
+  els.placeholder.hidden = false;
+  els.placeholder.textContent = t('live_placeholder');
+  $('#liveInfo').textContent = '';
+  setVolumeEnabled(false);
+  setTransport('idle', '');
+  stopFpsTimer();
+  updateLiveToggle(false);
+  renderVirtualToggle();
+  syncLiveControls();
+}
+
+async function startLive() {
+  if (!currentDeviceId()) { alert(t('need_device')); return; }
+  if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
+  if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
   // 采集权限闸门：设备未授权屏幕采集时直接阻止，避免开了画面却一直黑屏
   if (permOk('screen') === false) { alert(t('live_need_screen')); return; }
   state.livePlaying = true;
   state.liveFrames = 0;
   state.liveShown = 0;
+  state.capture = 'screen';
+  renderCapture();
   resetScreen();
+  rtcWasReady = false;
   window.__waitingFirstFrame = true;
-  setTransport('idle', '');
+  setTransport(transportMode === 'ws' ? 'ws' : 'idle',
+    transportMode === 'ws' ? '手动选择 WS 中继'
+      : transportMode === 'p2p' ? '仅 P2P：禁用 TURN，等待设备 answer…'
+      : transportMode === 'rtc' ? '强制 WebRTC：等待设备 answer…' : 'WebRTC 协商中…');
   startFpsTimer();
   els.img.hidden = true;
   // 体验：重开时若之前有画面，先显示上一帧并标“连接中”；否则显示占位“连接中”
   if (window.__hadFrame) { els.canvas.hidden = false; els.placeholder.hidden = true; }
   else { els.placeholder.hidden = false; els.placeholder.textContent = t('live_connecting'); }
   $('#liveInfo').textContent = ('VideoDecoder' in window) ? t('live_connecting') : t('live_unsupported');
-  // 客户端不再有 WebRTC，直接开挖采集管线，画面固定走 WS 中继
-  sendScreen('start');
+  // 先启动采集，拿到设备成功回执后再发 offer；顺序反了会触发设备端 close/start 并发。
+  const captureOk = await startScreenCapture();
+  if (!captureOk) {
+    state.livePlaying = false;
+    state.capture = 'none';
+    renderCapture();
+    setTransport('failed', '屏幕采集启动失败');
+    els.placeholder.hidden = false;
+    els.placeholder.textContent = t('live_placeholder');
+    $('#liveInfo').textContent = t('live_need_screen');
+    updateLiveToggle(false);
+    syncLiveControls();
+    return;
+  }
+  // 采集已在设备端就绪，再开始 RTC 协商；成功后自动把视频切到 DataChannel。
+  if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
   burstKeyframes(2000);
   clearTimeout(window.__nh);
   window.__nh = setTimeout(() => {
@@ -127,15 +498,24 @@ function startLive() {
   }, 8000);
   updateLiveToggle(true);
   setVolumeEnabled(true);
+  syncLiveControls();
 }
 
-function stopLive() {
-  state.livePlaying = false;
+async function stopLive() {
+  if (state.virtualMode) { return stopVirtual(); }
+  state.livePlaying = false; state.capture = 'none';
+  renderCapture();
   // 关闭实时画面时，麦克风/内置声音一并停止（音频仅在实时画面期间采集）
   if (isAudioOn()) { try { audioStop(); } catch (_) {} }
-  sendScreen('stop');
+  try {
+    await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_stop' }), headers: { 'Content-Type': 'application/json' } });
+  } catch (_) {
+    // HTTP 不可用时退回 WS 通道
+    try { sendScreen('stop'); } catch (_) {}
+  }
   clearTimeout(window.__nh);
   stopBurst();
+  rtc?.close();
   els.canvas.hidden = true;
   els.img.hidden = true;
   els.placeholder.hidden = false;
@@ -145,12 +525,136 @@ function stopLive() {
   $('#liveInfo').textContent = '';
   setTransport('idle', '');
   stopFpsTimer();
+  syncLiveControls();
 }
 
 function sendScreen(op) { ctx.sendScreen(op); }
 
+/**
+ * 先等设备真正把屏幕采集管线拉起来，再发 RTC offer。
+ * 之前 sendScreen('start') 是 fire-and-forget，紧接着就发 offer：
+ * 设备端 ScreenStreamer.start 里的 RtcSession.close() 会和 PeerConnection 初始化/应用 offer 并发，
+ * 轻则刚建好的链路被关掉（浏览器一直等不到 answer），重则 native WebRTC 直接崩进程。
+ */
+async function startScreenCapture() {
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'screen_start', args: { fps: state.liveFps } }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) {
+      return false;
+    }
+    return true;
+  } catch (e) {
+    // HTTP 通道异常时保留原来的 WS 指令兜底；此时不阻塞 RTC，由设备侧自行串行处理。
+    try { sendScreen('start'); } catch (_) {}
+    return true;
+  }
+}
+
 $('#liveToggle').onclick = () => { state.livePlaying ? stopLive() : startLive(); };
+// 全屏：优先浏览器原生全屏；iOS Safari / 受限 WebView 不支持元素全屏时，
+// 自动退回“页面内全屏”（fixed 铺满视口），保证移动端按钮一定有反应。
+// 全屏后底部三键是网页浮层，不烧进视频帧：既不遮挡设备真实画面，也不会改变触控坐标。
+const fsBtn = document.getElementById('liveFullscreen');
+const fsExitBtn = document.getElementById('liveFsExit');
+const fsStage = els.stage;
+
+function nativeFsEl() {
+  return document.fullscreenElement || document.webkitFullscreenElement ||
+    document.msFullscreenElement || null;
+}
+function fsActive() {
+  return !!nativeFsEl() || (fsStage && fsStage.classList.contains('is-pseudo-fs'));
+}
+function syncFsUi() {
+  if (!fsStage) return;
+  const active = fsActive();
+  const native = !!nativeFsEl();
+  if (native) fsStage.classList.remove('is-pseudo-fs');
+  fsStage.classList.toggle('is-fs', active);
+  document.body.classList.toggle('live-fs-lock', active && !native);
+  if (fsBtn) {
+    fsBtn.textContent = active ? '✕ ' + t('live_fs_exit') : '⛶ ' + t('live_fullscreen');
+    fsBtn.title = active ? t('live_fs_exit') : t('live_fullscreen');
+    fsBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  if (fsExitBtn) {
+    fsExitBtn.textContent = '✕ ' + t('live_fs_exit');
+  }
+  // 进入/退出后可用空间变化，让 stage 重新按新视口计算一次
+  setTimeout(() => { try { window.dispatchEvent(new Event('resize')); } catch (_) {} }, 120);
+}
+function enterPseudoFs() {
+  if (!fsStage || fsStage.classList.contains('is-pseudo-fs')) return;
+  fsStage.classList.add('is-pseudo-fs');
+  syncFsUi();
+}
+function exitFs() {
+  if (nativeFsEl()) {
+    const exit = document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen;
+    if (exit) {
+      try {
+        const p = exit.call(document);
+        if (p && p.catch) p.catch(() => {});
+      } catch (_) {}
+    }
+    return;
+  }
+  if (fsStage && fsStage.classList.contains('is-pseudo-fs')) {
+    fsStage.classList.remove('is-pseudo-fs');
+    syncFsUi();
+  }
+}
+function enterFs() {
+  if (fsActive()) { exitFs(); return; }
+  if (!fsStage) return;
+  const req = fsStage.requestFullscreen || fsStage.webkitRequestFullscreen || fsStage.msRequestFullscreen;
+  if (!req) { enterPseudoFs(); return; }
+  let ret;
+  try { ret = req.call(fsStage); } catch (_) { enterPseudoFs(); return; }
+  if (ret && ret.catch) ret.catch(() => { if (!nativeFsEl()) enterPseudoFs(); });
+  // 部分 WebView 的 fullscreenchange 事件会延迟/丢失，主动同步一次 UI。
+  setTimeout(syncFsUi, 150);
+  // 有的 Android WebView 会静默忽略 requestFullscreen：600ms 内没进入原生全屏就兜底。
+  setTimeout(() => {
+    if (!nativeFsEl() && fsStage && !fsStage.classList.contains('is-pseudo-fs')) enterPseudoFs();
+  }, 600);
+}
+if (fsBtn) fsBtn.onclick = enterFs;
+if (fsExitBtn) fsExitBtn.onclick = exitFs;
+document.addEventListener('fullscreenchange', syncFsUi);
+document.addEventListener('webkitfullscreenchange', syncFsUi);
+document.addEventListener('fullscreenerror', () => { if (!nativeFsEl()) enterPseudoFs(); });
+document.addEventListener('webkitfullscreenerror', () => { if (!nativeFsEl()) enterPseudoFs(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && fsStage && fsStage.classList.contains('is-pseudo-fs')) {
+    fsStage.classList.remove('is-pseudo-fs');
+    syncFsUi();
+  }
+});
+syncFsUi();
+
+// ===== 截屏：由设备端真截屏（无障碍/ADB），服务端保存到媒体库“截屏”文件夹 =====
+async function captureLiveShot() {
+  const li = document.getElementById('liveInfo');
+  if (li) li.textContent = t('live_shot_doing');
+  try {
+    const r = await api('/api/screenshot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    if (li) li.textContent = t('live_shot_saved');
+  } catch (e) {
+    if (li) li.textContent = t('live_shot_fail', e && e.message ? e.message : e);
+  }
+}
+const liveShotBtn = document.getElementById('liveShotCapture');
+if (liveShotBtn) liveShotBtn.onclick = captureLiveShot;
 if ($('#liveShotToggle')) $('#liveShotToggle').onclick = () => { state.shotMode ? stopShotMode() : startShotMode(); };
+if ($('#liveVirtualToggle')) $('#liveVirtualToggle').onclick = () => { state.virtualMode ? stopVirtual() : startVirtual(); };
 $('#fpsGroup').querySelectorAll('button').forEach(b => {
   b.onclick = () => {
     state.liveFps = parseInt(b.dataset.fps, 10);
@@ -179,11 +683,63 @@ function stopFpsTimer() {
 
 // ---------- WebSocket 消息路由 ----------
 function onMessage(m) {
-  if (m instanceof ArrayBuffer) { onBinary(new Uint8Array(m)); return; }
-  if (m.type === 'state') { applyState(m); setVolumeFromState(m.volume); }
-  else if (m.type === 'screen_frame') onFrame(m.data);
+  if (m && typeof m === 'object' && typeof m.type === 'string' && m.type.startsWith('rtc_')) {
+    rtc?.handleSignal(m);
+    return;
+  }
+  if (m instanceof ArrayBuffer) {
+    const u8 = new Uint8Array(m);
+    // 音频和视频共用一条 WSS：按帧头 kind 分派，音频不能交给视频解码器。
+    if (u8[0] === 3) { onAudioBinary(u8); return; }
+    // 实时视频：强制 RTC / 仅 P2P 时不接受 WS 视频帧，避免“选了 RTC 实际还在走 WS”的假象。
+    // 看屏模式是例外：设备端截屏 JPEG 只走 WS，此时即使策略是 RTC 也必须接收，
+    // 否则页面会一直停在“正在截屏…”的黑屏占位。
+    if (!state.shotMode && (transportMode === 'rtc' || transportMode === 'p2p')) return;
+    onBinary(u8);
+    return;
+  }
+  if (m.type === 'state') {
+    state.sdk = m.sdk || 0;
+    state.accessibilityOn = !!m.accessibilityOn;
+    if (m.transport && m.transport !== state.deviceTransport) {
+      state.deviceTransport = m.transport;
+    }
+    if (typeof m.caps === 'string') applyTransportCaps(m.caps);
+    state.capture = m.capture || 'none';
+    if (state.capture === 'virtual' && !state.virtualMode && !state.virtualStopping) {
+      state.virtualMode = true;
+      state.livePlaying = true;
+      startFpsTimer();
+      setVolumeEnabled(true);
+      updateLiveToggle(false);
+      renderVirtualToggle();
+    } else if (state.capture !== 'virtual' && state.virtualMode) {
+      // 启动过程中设备状态帧可能还停留在 screen/none（引擎尚未上报 hello），
+      // 这时不能把刚打开的 virtualMode 清掉，否则 UI 会闪回“打开虚拟屏”。
+      if (state.virtualStarting) {
+        renderCapture();
+        applyState(m);
+        setVolumeFromState(m.volume);
+        renderShotToggle();
+        renderVirtualToggle();
+        syncLiveControls();
+        return;
+      }
+      // 另一端已停止虚拟屏/切换成普通采集，本页同步回退，避免按钮停留在“关闭虚拟屏”
+      state.virtualMode = false;
+      state.livePlaying = state.capture === 'screen' || state.capture === 'adb';
+      stopFpsTimer();
+      updateLiveToggle(state.livePlaying);
+      renderVirtualToggle();
+    }
+    renderCapture();
+    applyState(m);
+    setVolumeFromState(m.volume);
+    renderShotToggle();
+    renderVirtualToggle();
+    syncLiveControls();
+  }
   else if (m.type === 'screen_config') onConfig(m.data);
-  else if (m.type === 'audio') onAudioFrame(m.data);
   else if (m.type === 'screen_resync') onResync();
 }
 
@@ -195,24 +751,168 @@ setupKeys(ctx);
 setupAudio(ctx);
 initVolumeUI();
 
-onDeviceChange(() => { resetDiag(); if (ws) ws.close(); renderShotToggle(); });
+onDevicesChange(() => syncLiveControls());
+onDeviceChange(() => {
+  resetDiag();
+  state.sdk = 0; state.accessibilityOn = false; state.capture = 'none';
+  state.virtualMode = false; state.virtualStopping = false; state.shotMode = false; state.livePlaying = false;
+  renderCapture();
+  renderVirtualToggle();
+  rtc?.close();
+  if (ws) ws.close();
+  renderShotToggle();
+  syncLiveControls();
+});
 onLangChange(() => {
   setTransport(state.transport, state.transportDetail);
+  renderCapture();
   updateLiveToggle(state.livePlaying);
   renderShotToggle();
+  renderVirtualToggle();
+  syncLiveControls();
+  syncFsUi();
   if (!state.livePlaying) els.placeholder.textContent = t('live_placeholder');
 });
 
+function setupCollapse() {
+  document.querySelectorAll('.live-collapse').forEach(btn => {
+    const target = document.getElementById(btn.dataset.collapse);
+    if (!target) return;
+    btn.addEventListener('click', () => {
+      const collapsed = target.classList.toggle('d-none');
+      btn.classList.toggle('collapsed', collapsed);
+      btn.setAttribute('aria-expanded', String(!collapsed));
+    });
+  });
+}
+
+// PC 大屏（>1200px 三栏）：左右卡片底边对齐画面下方说明文字下沿，而不是只对齐画面/按钮行。
+// 中列高度随按钮换行/输入面板/提示变化，用 ResizeObserver 跟随；窄屏单列时清除内联高度。
+function syncSideHeights() {
+  const grid = document.querySelector('.live-grid');
+  const ctrl = document.querySelector('.live-center p.live-ctrl-row') || document.querySelector('.live-center .live-ctrl-row');
+  const sides = document.querySelectorAll('.live-side');
+  if (!grid || !ctrl || !sides.length) return;
+  if (window.innerWidth <= 1200) {
+    sides.forEach(el => { el.style.height = ''; });
+    return;
+  }
+  const h = Math.round(ctrl.getBoundingClientRect().bottom - grid.getBoundingClientRect().top);
+  if (h > 0) sides.forEach(el => { el.style.height = h + 'px'; });
+}
+function bindSideHeights() {
+  window.addEventListener('resize', syncSideHeights, { passive: true });
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(syncSideHeights);
+    const center = document.querySelector('.live-center');
+    if (center) ro.observe(center);
+  }
+  syncSideHeights();
+}
+
 await initI18n();
+syncFsUi();
+mountNav('live');
+setupCollapse();
+renderCapture();
 renderShotToggle();
+renderVirtualToggle();
+syncLiveControls();
+bindSideHeights();
+
+const transportSelect = $('#transportMode');
+if (transportSelect) {
+  transportSelect.value = transportMode;
+  transportSelect.onchange = () => {
+    const next = transportSelect.value;
+    if (!['auto', 'rtc', 'p2p', 'ws'].includes(next)) return;
+    if (deviceCaps === 'ws' && next !== 'ws') return; // 仅 WS 设备不允许切到其它通道
+    transportMode = next;
+    try { localStorage.setItem('bbcast.transportMode', next); } catch (_) {}
+    applyTransportMode();
+  };
+}
+
+rtc = createRtc({
+  sendSignal: m => { if (ws) ws.send(JSON.stringify(m)); },
+  onLog: msg => diagEvent('[WebRTC] ' + msg),
+  onControl: m => onMessage(m),
+  onVideo: (bytes, key) => onRtcVideo(bytes, key),
+  onAudio: (pcm, sr) => onAudioRtc(pcm, sr),
+  getIceServers: async () => {
+    const r = await api('/api/rtc/config');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const cfg = await r.json();
+    if (transportMode === 'p2p' && Array.isArray(cfg.iceServers)) {
+      // 仅 P2P 诊断：删掉所有 turn:/turns: URL，只保留 STUN，用来验证能否打洞。
+      cfg.iceServers = cfg.iceServers.map(s => {
+        const urls = Array.isArray(s.urls) ? s.urls : [s.urls];
+        return { ...s, urls: urls.filter(u => !/^turns?:/i.test(String(u))) };
+      }).filter(s => s.urls.length);
+    }
+    return cfg;
+  },
+  onPath: path => {
+    const label = path === 'relay' ? 'WebRTC 中继（TURN）'
+      : path === 'lan' ? 'WebRTC 局域网直连'
+      : 'WebRTC 公网 P2P';
+    diagEvent('[WebRTC] 实际路径：' + label);
+    // 路径标签必须写回页面状态：RTC 没有 setTransportPath 方法，
+    // 之前这里调用会抛异常，导致顶部一直显示默认的“WebRTC 直连”。
+    state.transportPath = label;
+    if (transportMode === 'p2p' && path === 'relay') {
+      // 仅 P2P 诊断模式不允许把 TURN 中继当成成功：一旦选中 relay 直接判失败，
+      // 避免页面显示“P2P 成功”但实际仍走服务器中转。
+      diagEvent('[WebRTC] 仅 P2P 模式出现 relay 候选，判定失败');
+      setTransport('failed', 'P2P 打洞失败：实际选中了 TURN 中继');
+      try { rtc?.close(); } catch (_) {}
+      return;
+    }
+    if (state.transport === 'rtc') setTransport('rtc', label);
+  },
+  onState: (up, reason) => {
+    if (up) {
+      rtcWasReady = true;
+      setTransport('rtc', 'WebRTC 连接中…');
+      diagEvent('[WebRTC] DataChannel 已接管视频');
+    } else {
+      const was = rtcWasReady;
+      rtcWasReady = false;
+      state.transportPath = '';
+      if (reason) {
+        if (transportMode === 'rtc' || transportMode === 'p2p') {
+          setTransport('failed', (transportMode === 'p2p' ? 'P2P 打洞失败：' : 'WebRTC 失败：')
+            + reason + (transportMode === 'p2p' ? '（仅 P2P，未加载 TURN，也未回退 WS）' : '（手动强制，未回退 WS）'));
+        } else {
+          setTransport('ws', 'WebRTC 不可用：' + reason + ' · 已回退 WS');
+        }
+      } else {
+        setTransport('ws', transportMode === 'rtc' || transportMode === 'p2p' ? 'WebRTC 未就绪' : 'WS 中继');
+      }
+      // 从 RTC 退回 WS 时参考链已断，等一个 WS 关键帧再恢复画面。
+      if (was && transportMode !== 'rtc' && transportMode !== 'p2p') onResync();
+    }
+  },
+});
 
 ws = createSocket({
   onOpen(c) {
     state.online = true;
     renderStatus();
-    // 实时画面固定走 WS 中继；重连后重新拉起设备采集
-    if (state.livePlaying) sendScreen('start');
+    logServerRtcHealth();
+    // 重连后重新拉起设备采集；必须等采集就绪后再协商 RTC，避免设备端 close/start 并发。
+    if (state.livePlaying) {
+      void startScreenCapture().then(ok => {
+        if (state.livePlaying && ok && rtcWanted()) { try { rtc?.start(); } catch (_) {} }
+        else if (state.livePlaying && !rtcWanted()) setTransport('ws', '手动选择 WS 中继');
+      });
+    }
   },
-  onClose() { state.online = false; renderStatus(); },
+  onClose() {
+    state.online = false;
+    renderStatus();
+    rtc?.close();
+    setTransport('idle', 'WebSocket 已断开');
+  },
   onMessage,
 });

@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -14,12 +15,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"bbcast/server/internal/agent"
 	"bbcast/server/internal/apkmeta"
 	"bbcast/server/internal/auth"
 	"bbcast/server/internal/store"
+	"bbcast/server/internal/version"
 )
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -31,16 +34,44 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
+	// 限制口令长度：PBKDF2 的输入再大也不会更安全，反而会被超长口令拖慢 CPU。
+	if len(req.Username) > 128 || len(req.Password) > 256 {
+		writeErr(w, http.StatusUnprocessableEntity, "用户名或密码过长")
+		return
+	}
+	// 登录限流：按来源 IP 统计失败次数，超过阈值临时锁定，抵御暴力破解。
+	ipKey := "ip:" + remoteIP(r)
+	if s.Login != nil {
+		if d, blocked := s.Login.Blocked(ipKey); blocked {
+			w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
+			writeErr(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+			return
+		}
+	}
+
 	u, ok := s.St.UserByUsername(req.Username)
-	if !ok || !auth.VerifyPassword(req.Password, u.Salt, u.PwdHash) {
+	valid := false
+	if ok {
+		valid = auth.VerifyPassword(req.Password, u.Salt, u.PwdHash)
+	} else {
+		// 恒定时：用户不存在时也走一次等价的 PBKDF2 校验，避免通过响应时间枚举账号。
+		auth.VerifyPassword(req.Password, dummySaltB64, dummyHashB64)
+	}
+	if !ok || !valid {
+		if s.Login != nil {
+			s.Login.Fail(ipKey)
+		}
 		log.Printf("登录失败：用户 %q 不存在或密码错误", req.Username)
-		s.St.Audit("auth.login_failed", map[string]any{"username": req.Username})
+		s.St.Audit("auth.login_failed", map[string]any{"username": req.Username, "ip": remoteIP(r)})
 		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
+	}
+	if s.Login != nil {
+		s.Login.Reset(ipKey)
 	}
 	sess := s.Auth.Create(u.ID, u.TenantID, u.Role)
 	setSessionCookie(w, r, sess.Token)
@@ -63,13 +94,13 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
-	if len(req.Username) < 3 || len(req.Password) < 6 {
-		writeErr(w, http.StatusUnprocessableEntity, "用户名至少 3 位、密码至少 6 位")
+	if len(req.Username) < 3 || len(req.Username) > 64 || len(req.Password) < 6 || len(req.Password) > 256 {
+		writeErr(w, http.StatusUnprocessableEntity, "用户名 3-64 位、密码 6-256 位")
 		return
 	}
 	if _, ok := s.St.UserByUsername(req.Username); ok {
@@ -92,6 +123,73 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	log.Printf("初始化管理员：%q", u.Username)
 	s.St.Audit("setup.init", map[string]any{"username": u.Username})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleAccountCredentials 修改当前登录账号/密码；必须校验当前密码。
+// 只撤销该用户的其它会话，保留发起修改的当前会话，避免刚保存就被踢回登录页。
+func (s *Server) handleAccountCredentials(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Username        string `json:"username"`
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	u, ok := s.St.UserByID(sess.UserID)
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "账号不存在")
+		return
+	}
+	if len(req.CurrentPassword) > 256 || !auth.VerifyPassword(req.CurrentPassword, u.Salt, u.PwdHash) {
+		s.St.Audit("auth.credentials_change_failed", map[string]any{"username": u.Username, "reason": "current_password"})
+		writeErr(w, http.StatusForbidden, "当前密码不正确")
+		return
+	}
+
+	username := strings.TrimSpace(req.Username)
+	if username == "" {
+		username = u.Username
+	}
+	if len([]rune(username)) < 3 || len([]rune(username)) > 64 {
+		writeErr(w, http.StatusUnprocessableEntity, "用户名至少 3 位、最多 64 位")
+		return
+	}
+	if exist, ok := s.St.UserByUsername(username); ok && exist.ID != u.ID {
+		writeErr(w, http.StatusConflict, "用户名已存在")
+		return
+	}
+
+	pwdHash, salt := u.PwdHash, u.Salt
+	if req.NewPassword != "" {
+		if len(req.NewPassword) < 6 || len(req.NewPassword) > 256 {
+			writeErr(w, http.StatusUnprocessableEntity, "新密码 6-256 位")
+			return
+		}
+		var err error
+		salt, pwdHash, err = auth.HashPassword(req.NewPassword)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "生成密码失败")
+			return
+		}
+	}
+	if err := s.St.UpdateUserCredentials(u.ID, username, pwdHash, salt); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			writeErr(w, http.StatusConflict, "用户名已存在")
+			return
+		}
+		log.Printf("修改账号失败 user=%s: %v", u.Username, err)
+		writeErr(w, http.StatusInternalServerError, "修改失败")
+		return
+	}
+	s.Auth.DeleteByUser(u.ID, sess.Token)
+	s.St.Audit("auth.credentials_change", map[string]any{"oldUsername": u.Username, "username": username, "passwordChanged": req.NewPassword != ""})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": username})
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -119,6 +217,22 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, sess *auth
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
+// appVerFromState 从设备 state 原始 JSON 中取 dev.appVer，避免设备列表为版本再开一条通道。
+func appVerFromState(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var m struct {
+		Dev struct {
+			AppVer string `json:"appVer"`
+		} `json:"dev"`
+	}
+	if json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	return m.Dev.AppVer
+}
+
 func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	type item struct {
 		ID       string    `json:"id"`
@@ -132,6 +246,8 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		Diag bool `json:"diag"`
 		// AutoStart 开机自启（null=设备从未上报），来自落库的设备配置
 		AutoStart *bool `json:"autoStart"`
+		// AppVer 客户端版本（来自设备最近一次 state.dev.appVer；离线时为空）
+		AppVer string `json:"appVer"`
 	}
 	list := make([]item, 0)
 	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
@@ -146,6 +262,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if dc, ok := s.H.Get(d.ID); ok {
 			it.Online = true
 			it.LastSeen = dc.LastSeen()
+			it.AppVer = appVerFromState(dc.State())
 		}
 		list = append(list, it)
 	}
@@ -189,10 +306,19 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 	}
 	dc, online := s.H.Get(id)
 	var state []byte
+	caps := ""
 	if online {
 		state = dc.State()
+		caps = dc.Caps()
 	}
-	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, state)
+	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, caps, state)
+	if s.Cfg != nil && s.Cfg.DiagLogLines > 0 {
+		var m map[string]any
+		if json.Unmarshal(msg, &m) == nil {
+			m["diagLogLines"] = s.Cfg.DiagLogLines
+			msg, _ = json.Marshal(m)
+		}
+	}
 	if !online || state == nil {
 		var m map[string]any
 		json.Unmarshal(msg, &m)
@@ -200,6 +326,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 		msg, _ = json.Marshal(m)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	w.Write(msg)
 }
@@ -221,7 +348,16 @@ func (s *Server) handleText(w http.ResponseWriter, r *http.Request, sess *auth.S
 		writeErr(w, code, reason)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "result": resultText(res)})
+	out := map[string]any{"ok": res.OK, "result": resultText(res)}
+	if len(res.Data) > 0 {
+		var data map[string]any
+		if json.Unmarshal(res.Data, &data) == nil {
+			if via, ok := data["via"].(string); ok {
+				out["via"] = via
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleServerInfo 返回设备接入所需的信息（TLS 固定 CA 指纹），供「设备管理/添加设备」展示。
@@ -229,6 +365,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request, sess *
 	writeJSON(w, http.StatusOK, map[string]any{
 		"fingerprint": s.Pki.Fingerprint,
 		"tenantId":    sess.TenantID,
+		"version":     version.String(),
 	})
 }
 
@@ -299,24 +436,113 @@ func (s *Server) pickClientAPK() (path, name string, err error) {
 	if len(list) == 0 {
 		return "", "", fmt.Errorf("升级包目录 %s 里没有 .apk（文件名建议带 versionCode，如 bbcast-1.1.4-36.apk）", s.Cfg.ClientAPKDir)
 	}
+	// 网页刚下载的包就是“最新包”：先按修改时间，再按文件名里的 versionCode。
+	// 否则 GitHub Release 资产名不带 versionCode（如 BBcast-1.4.9.apk）时，会被旧的 -46.apk 压住。
 	sort.Slice(list, func(i, j int) bool {
-		if list[i].code != list[j].code {
-			return list[i].code > list[j].code
+		if !list[i].mod.Equal(list[j].mod) {
+			return list[i].mod.After(list[j].mod)
 		}
-		return list[i].mod.After(list[j].mod)
+		return list[i].code > list[j].code
 	})
 	return list[0].path, list[0].name, nil
+}
+
+// pickClientAPKByName 按文件名精确挑升级包；name 为空时退回“最新包”。
+func (s *Server) pickClientAPKByName(name string) (path, outName string, err error) {
+	name = filepath.Base(strings.TrimSpace(name))
+	if name == "" || name == "." {
+		return s.pickClientAPK()
+	}
+	p := filepath.Join(s.Cfg.ClientAPKDir, name)
+	info, e := os.Stat(p)
+	if e != nil || info.IsDir() {
+		return "", "", fmt.Errorf("升级包 %s 不存在", name)
+	}
+	return p, name, nil
+}
+
+var apkListCache struct {
+	sync.Mutex
+	dir string
+	at  time.Time
+	out []map[string]any
+}
+
+// listClientAPKs 列出 <data>/client-apk 下所有升级包（最新在前，第一个标记 latest），供网页选择推送哪个。
+// 结果缓存 60 秒：设备管理页打开不反复扫目录读盘；下载新包后由下载完成处失效。
+func (s *Server) listClientAPKs() []map[string]any {
+	apkListCache.Lock()
+	if apkListCache.dir == s.Cfg.ClientAPKDir && time.Since(apkListCache.at) < time.Minute && apkListCache.out != nil {
+		out := apkListCache.out
+		apkListCache.Unlock()
+		return out
+	}
+	apkListCache.Unlock()
+	out := s.listClientAPKsFresh()
+	apkListCache.Lock()
+	apkListCache.dir = s.Cfg.ClientAPKDir
+	apkListCache.at = time.Now()
+	apkListCache.out = out
+	apkListCache.Unlock()
+	return out
+}
+
+func invalidateAPKListCache() {
+	apkListCache.Lock()
+	apkListCache.out = nil
+	apkListCache.Unlock()
+}
+
+func (s *Server) listClientAPKsFresh() []map[string]any {
+	entries, err := os.ReadDir(s.Cfg.ClientAPKDir)
+	if err != nil {
+		return []map[string]any{}
+	}
+	type it struct {
+		name string
+		size int64
+		mod  time.Time
+	}
+	var list []it
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".apk") {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		list = append(list, it{e.Name(), info.Size(), info.ModTime()})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].mod.After(list[j].mod) })
+	out := make([]map[string]any, 0, len(list))
+	for i, x := range list {
+		out = append(out, map[string]any{"name": x.name, "size": x.size, "latest": i == 0})
+	}
+	return out
 }
 
 // handleClientUpdate 把 <data>/client-apk 里的客户端 APK 推给指定设备安装：
 // 复用 APK 推送链路（制品仓 + /dl 拉取 + 设备端安装），能静默就静默，装不了设备会回退系统确认弹窗。
 func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	// GET 返回当前最新安装包的文件名 + 预置下载地址；没有包也返回 200，
+	// 这样网页仍能显示 CLIENT_APK_URL 并触发首次下载。真正推送仍走 POST。
+	if r.Method == http.MethodGet {
+		resp := map[string]any{"ok": true, "downloadUrl": strings.TrimSpace(s.Cfg.ClientAPKURL)}
+		if _, name, err := s.pickClientAPK(); err == nil {
+			resp["name"] = name
+		}
+		resp["apks"] = s.listClientAPKs()
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
 		ID     string `json:"id"`
+		Name   string `json:"name"`
 		Silent *bool  `json:"silent"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -343,7 +569,7 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 
-	path, name, err := s.pickClientAPK()
+	path, name, err := s.pickClientAPKByName(req.Name)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
@@ -375,7 +601,7 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 	}
 	pid := store.NewID()
 	if err := s.St.CreatePush(store.PushRecord{
-		ID: pid, TenantID: sess.TenantID, DeviceID: id, ArtifactID: art.ID, Name: name,
+		ID: pid, TenantID: sess.TenantID, DeviceID: id, ArtifactID: art.ID, Name: name, Size: size,
 		Status: store.PushUploaded, Silent: silent, CreatedAt: time.Now(),
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建推送记录失败")
@@ -474,7 +700,8 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, sess *au
 	}
 }
 
-// handleDeviceDelete 删除设备（在线则同时断开其连接）。
+// handleDeviceDelete 删除设备：在线则断开，并在同一操作里吊销该设备公钥。
+// 设备行保留为墓碑，前端列表通过 revoked 过滤，不再出现。
 func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -497,9 +724,12 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	s.H.Unregister(req.ID) // 在线则断开
-	s.St.DeleteDevice(req.ID)
-	s.St.Audit("device.delete", map[string]any{"deviceId": req.ID})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if err := s.St.DeleteDevice(req.ID); err != nil {
+		writeErr(w, http.StatusInternalServerError, "删除设备失败")
+		return
+	}
+	s.St.Audit("device.revoke", map[string]any{"deviceId": req.ID})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revoked": true})
 }
 
 func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -535,7 +765,7 @@ func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *
 	ids := make([]string, 0, len(req.Files))
 	for _, f := range req.Files {
 		pid := store.NewID()
-		s.St.CreatePush(store.PushRecord{ID: pid, TenantID: sess.TenantID, DeviceID: id, Name: f.Name, Status: store.PushPending, Silent: req.Silent, CreatedAt: now})
+		s.St.CreatePush(store.PushRecord{ID: pid, TenantID: sess.TenantID, DeviceID: id, Name: f.Name, Size: f.Size, Status: store.PushPending, Silent: req.Silent, CreatedAt: now})
 		ids = append(ids, pid)
 	}
 	for _, pid := range ids {
@@ -567,8 +797,14 @@ func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *au
 				note = "设备长时间未响应（可能离线），请确认设备在线后重新推送"
 			}
 		}
+		size := p.Size
+		if size <= 0 && p.ArtifactID != "" {
+			if art, ok := s.St.ArtifactByID(p.ArtifactID); ok {
+				size = art.Size
+			}
+		}
 		items = append(items, map[string]any{
-			"id": p.ID, "name": p.Name, "status": status, "note": note,
+			"id": p.ID, "name": p.Name, "size": size, "status": status, "note": note,
 			"time": p.CreatedAt.UnixMilli(), "artifactId": p.ArtifactID, "silent": p.Silent,
 		})
 	}
@@ -705,6 +941,7 @@ func (s *Server) completePushUpload(w http.ResponseWriter, rec store.PushRecord,
 	s.St.CreateArtifact(art)
 	s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
 		p.ArtifactID = art.ID
+		p.Size = size
 		p.Status = store.PushUploaded
 	})
 	s.H.SendFrame(rec.DeviceID, map[string]any{
@@ -731,7 +968,7 @@ func (s *Server) fanoutDeviceState(deviceID, tenantID string) {
 	if st == nil {
 		return
 	}
-	if msg := agent.BuildBrowserState(s.St, tenantID, deviceID, st); msg != nil {
+	if msg := agent.BuildBrowserState(s.St, tenantID, deviceID, dc.Caps(), st); msg != nil {
 		s.H.FanoutState(tenantID, deviceID, msg)
 	}
 }
@@ -741,7 +978,8 @@ func (s *Server) pushAction(w http.ResponseWriter, r *http.Request, rec store.Pu
 		writeErr(w, http.StatusUnprocessableEntity, "no artifact")
 		return
 	}
-	res, code, reason := s.relayTo(r, rec.DeviceID, op, map[string]any{"artifactId": rec.ArtifactID}, 15000)
+	// 设备端 Pushes 记录以 pushId(=rec.ID) 为键；同时带上 artifactId 供下载用。
+	res, code, reason := s.relayTo(r, rec.DeviceID, op, map[string]any{"artifactId": rec.ArtifactID, "pushId": rec.ID}, 15000)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return
@@ -780,7 +1018,7 @@ func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec sto
 	pid := store.NewID()
 	s.St.CreatePush(store.PushRecord{
 		ID: pid, TenantID: rec.TenantID, DeviceID: rec.DeviceID,
-		ArtifactID: rec.ArtifactID, Name: rec.Name, Silent: rec.Silent,
+		ArtifactID: rec.ArtifactID, Name: rec.Name, Size: art.Size, Silent: rec.Silent,
 		Status: store.PushUploaded, CreatedAt: time.Now(),
 	})
 	s.H.SendFrame(rec.DeviceID, map[string]any{
@@ -805,6 +1043,15 @@ func (s *Server) handleEnrollCodes(w http.ResponseWriter, r *http.Request, sess 
 	writeJSON(w, http.StatusOK, map[string]any{"code": code, "expiresAt": exp})
 }
 
+// truncateRunes 按字符截断，避免只按字节截断把中文拆坏。
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
 // handleEnroll：客户端「直接入网」。安全模型是「服务端控制客户端」，客户端只需信任内置的域名 + 公钥（TLS 固定 CA）。
 // 同一公钥视为同一设备，重复入网复用其 id。
 func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
@@ -818,7 +1065,8 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		Model  string `json:"model"`
 		SDK    int    `json:"sdk"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.PubKey == "" {
+	// 入网是未登录接口：限制请求体与字段长度，避免伪造请求写爆数据库。
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || req.PubKey == "" {
 		writeErr(w, http.StatusUnprocessableEntity, "缺少公钥")
 		return
 	}
@@ -827,26 +1075,32 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, "公钥无效")
 		return
 	}
-	name := strings.TrimSpace(req.Name)
+	name := truncateRunes(strings.TrimSpace(req.Name), 64)
 	if name == "" {
 		name = "未命名设备"
 	}
+	model := truncateRunes(strings.TrimSpace(req.Model), 64)
 	const tenant = "tenant-default"
 	now := time.Now()
 	if exist, ok := s.St.DeviceByPubKey(tenant, req.PubKey); ok {
+		// 删除设备时会保留吊销墓碑：同一把公钥不能再靠重新入网“复活”。
+		if exist.Revoked {
+			writeErr(w, http.StatusForbidden, "设备已被吊销，请联系管理员")
+			return
+		}
 		s.St.UpdateDevice(exist.ID, func(d *store.Device) {
 			d.Name = name
-			d.Model = req.Model
+			d.Model = model
 			d.SDK = req.SDK
 			d.LastSeen = now
-			d.Revoked = false
 		})
 		writeJSON(w, http.StatusOK, map[string]any{"deviceId": exist.ID, "reused": true})
 		return
 	}
+	// 未登录接口不限制设备总数：按产品要求取消 500 台上限。
 	id := store.NewID()
 	dev := store.Device{
-		ID: id, TenantID: tenant, Name: name, Model: req.Model, SDK: req.SDK,
+		ID: id, TenantID: tenant, Name: name, Model: model, SDK: req.SDK,
 		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
 		// 新设备默认隐藏电视上的诊断入口（客户端首次安装也是隐藏），DiagSet=false 表示服务端没设过、握手不下发
 		DiagOff: true,
@@ -891,14 +1145,18 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "cross-tenant access")
 		return
 	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", "attachment; filename="+art.Name)
+	if data, ok := s.Art.OpenMem(art.SHA256); ok {
+		http.ServeContent(w, r, art.Name, art.CreatedAt, bytes.NewReader(data))
+		return
+	}
 	f, err := s.Art.Open(art.SHA256)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "artifact file missing")
 		return
 	}
 	defer f.Close()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", "attachment; filename="+art.Name)
 	http.ServeContent(w, r, art.Name, art.CreatedAt, f)
 }
 
@@ -941,12 +1199,31 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// 停止定位时先结束轨迹，再下发停止指令。即使设备此刻离线、指令下发失败，
+	// 服务端也不能留下一个永远 RECORDING 的轨迹。
+	if op == "stop" {
+		if id, ok := s.currentDeviceID(sess); ok {
+			if _, err := s.tracks().Stop(sess.TenantID, id, ""); err == nil {
+				log.Printf("[轨迹] 停止定位，已结束设备 %s 的活动轨迹", id)
+			}
+		}
+	}
 	res, code, reason := s.doRelay(r, sess, "location_"+op, map[string]any{}, 8000)
 	if code != http.StatusOK {
+		// 轨迹已经在上面结束；设备离线时停止指令下发失败不应让网页显示“停止失败”。
+		if op == "stop" && strings.Contains(reason, "offline") {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "warning": reason})
+			return
+		}
 		writeErr(w, code, reason)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK})
+	// 把设备侧的可读原因（未授权/定位未开启等）透传给前端，便于定位页做权限/失败提示。
+	out := map[string]any{"ok": res.OK}
+	if !res.OK && res.Reason != "" {
+		out["reason"] = res.Reason
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleAudioControl 控制当前设备音频采集的开始/停止（服务端控制），并把设备端 started/失败原因回传网页。
@@ -956,14 +1233,23 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	var req struct {
-		Source string `json:"source"`
+		Source  string `json:"source"`
+		ForceWs bool   `json:"forceWs"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	args := map[string]any{}
 	if req.Source != "" {
 		args["source"] = req.Source
 	}
-	res, code, reason := s.doRelay(r, sess, "audio_"+op, args, 8000)
+	if req.ForceWs {
+		args["forceWs"] = true
+	}
+	// auto/shell 会按版本逐层尝试内录模式（拉引擎、握手、失败回退），给足时间避免误报超时。
+	relayTimeout := 8000
+	if op == "start" {
+		relayTimeout = 30000
+	}
+	res, code, reason := s.doRelay(r, sess, "audio_"+op, args, relayTimeout)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return
@@ -978,6 +1264,9 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 	}
 	if v, ok := m["reason"]; ok {
 		out["reason"] = v
+	}
+	if v, ok := m["actualSource"]; ok {
+		out["actualSource"] = v
 	}
 	if !res.OK {
 		if _, ok := out["reason"]; !ok {
@@ -1005,7 +1294,12 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 	if req.Args == nil {
 		req.Args = map[string]any{}
 	}
-	res, code, reason := s.doRelay(r, sess, req.Op, req.Args, 20000)
+	// ADB 授权要等用户在电视上点“允许”，无线配对还要等 mDNS 和 SPAKE2+；给网页请求留足时间
+	timeout := 20000
+	if req.Op == "adb_auth" || req.Op == "adb_pair" {
+		timeout = 45000
+	}
+	res, code, reason := s.doRelay(r, sess, req.Op, req.Args, timeout)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return
@@ -1040,11 +1334,11 @@ func queryLimit(r *http.Request, def, max int) int {
 }
 
 // relayData 执行一次设备指令，统一按 {ok,data,reason} 返回给页面。
-func (s *Server) relayData(w http.ResponseWriter, r *http.Request, sess *auth.Session, op string, args map[string]any, timeoutMs int) {
+func (s *Server) relayData(w http.ResponseWriter, r *http.Request, sess *auth.Session, op string, args map[string]any, timeoutMs int) bool {
 	res, code, reason := s.doRelay(r, sess, op, args, timeoutMs)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
-		return
+		return false
 	}
 	out := map[string]any{"ok": res.OK}
 	if len(res.Data) > 0 {
@@ -1057,6 +1351,7 @@ func (s *Server) relayData(w http.ResponseWriter, r *http.Request, sess *auth.Se
 		out["reason"] = res.Reason
 	}
 	writeJSON(w, http.StatusOK, out)
+	return res.OK
 }
 
 func (s *Server) handleSMSList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -1122,20 +1417,59 @@ func (s *Server) handleContactsAdd(w http.ResponseWriter, r *http.Request, sess 
 		return
 	}
 	var req struct {
-		Name   string `json:"name"`
-		Number string `json:"number"`
+		Name    string   `json:"name"`
+		Number  string   `json:"number"`
+		Numbers []string `json:"numbers"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	req.Number = strings.TrimSpace(req.Number)
-	if req.Name == "" || req.Number == "" || len([]rune(req.Name)) > 100 || len(req.Number) > 32 {
+	nums := cleanNumbers(req.Numbers, req.Number)
+	if req.Name == "" || len(nums) == 0 || len([]rune(req.Name)) > 100 {
 		writeErr(w, http.StatusUnprocessableEntity, "姓名或号码无效")
 		return
 	}
-	s.relayData(w, r, sess, "contacts_add", map[string]any{"name": req.Name, "number": req.Number}, 20000)
+	s.relayData(w, r, sess, "contacts_add", map[string]any{"name": req.Name, "numbers": nums}, 20000)
+}
+
+func cleanNumbers(numbers []string, single string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, n := range append(numbers, single) {
+		n = strings.TrimSpace(n)
+		if n == "" || len(n) > 32 || seen[n] || len(out) >= 10 {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	return out
+}
+
+// handleContactsEdit 按联系人 ID 编辑姓名与全部号码。
+func (s *Server) handleContactsEdit(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID      int64    `json:"id"`
+		Name    string   `json:"name"`
+		Numbers []string `json:"numbers"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	nums := cleanNumbers(req.Numbers, "")
+	if req.ID <= 0 || req.Name == "" || len(nums) == 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "联系人信息无效")
+		return
+	}
+	s.relayData(w, r, sess, "contacts_edit", map[string]any{"id": req.ID, "name": req.Name, "numbers": nums}, 20000)
 }
 
 // handleContactsDelete 按姓名/号码删除设备通讯录中的联系人。
@@ -1145,6 +1479,7 @@ func (s *Server) handleContactsDelete(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 	var req struct {
+		ID     int64  `json:"id"`
 		Name   string `json:"name"`
 		Number string `json:"number"`
 	}
@@ -1154,11 +1489,11 @@ func (s *Server) handleContactsDelete(w http.ResponseWriter, r *http.Request, se
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.Number = strings.TrimSpace(req.Number)
-	if req.Name == "" && req.Number == "" {
+	if req.ID <= 0 && req.Name == "" && req.Number == "" {
 		writeErr(w, http.StatusUnprocessableEntity, "缺少联系人信息")
 		return
 	}
-	s.relayData(w, r, sess, "contacts_delete", map[string]any{"name": req.Name, "number": req.Number}, 20000)
+	s.relayData(w, r, sess, "contacts_delete", map[string]any{"id": req.ID, "name": req.Name, "number": req.Number}, 20000)
 }
 
 func (s *Server) handleGalleryList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -1321,6 +1656,21 @@ func (s *Server) handleAppsList(w http.ResponseWriter, r *http.Request, sess *au
 	s.relayData(w, r, sess, "apps_list", map[string]any{"limit": queryLimit(r, 200, 500)}, 20000)
 }
 
+func (s *Server) handleAppPermissions(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Package string `json:"package"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || strings.TrimSpace(req.Package) == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "invalid package")
+		return
+	}
+	s.relayData(w, r, sess, "app_permissions", map[string]any{"package": strings.TrimSpace(req.Package)}, 20000)
+}
+
 // handleAppUninstall 尝试卸载设备应用：设备端先试静默（su/pm），失败回退系统卸载确认框。
 func (s *Server) handleAppUninstall(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
@@ -1340,6 +1690,26 @@ func (s *Server) handleAppUninstall(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	s.relayData(w, r, sess, "app_uninstall", map[string]any{"package": req.Package}, 30000)
+}
+
+func (s *Server) handleAppClose(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Package string `json:"package"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Package = strings.TrimSpace(req.Package)
+	if req.Package == "" || len(req.Package) > 255 {
+		writeErr(w, http.StatusUnprocessableEntity, "invalid package")
+		return
+	}
+	s.relayData(w, r, sess, "app_close", map[string]any{"package": req.Package}, 15000)
 }
 
 func (s *Server) handleAppOpen(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

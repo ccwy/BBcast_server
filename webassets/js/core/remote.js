@@ -41,5 +41,3 @@ export async function postData(url, body) {
   }));
 }
 
-// 把设备回传的 Base64 图片转成可直接放进 <img> 的 data URL。
-export const imageUrl = (b64, mime = 'image/jpeg') => 'data:' + mime + ';base64,' + b64;

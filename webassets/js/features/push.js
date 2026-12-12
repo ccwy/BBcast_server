@@ -1,14 +1,25 @@
 // 文件上传：拖拽/选择、队列与进度、安装记录表格，支持重推/取消/删除
-import { $, esc, fmtTime } from '../core/dom.js';
-import { api, tokenQuery, forget } from '../core/auth.js';
-import { currentDeviceId, fetchDevices } from '../core/devices.js';
+import { $, esc, fmtDateTime, fmtSize } from '../core/dom.js';
+import { api, forget } from '../core/auth.js';
+import { postData, friendlyError } from '../core/remote.js';
+import { currentDeviceId, fetchDevices, onDevicesChange } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 let tv = null;
 const queue = [];      // { id, file }
 const progress = {};   // id -> { pct, name }
 let current = null;    // { id, xhr }
 let inited = false;
+let pushQuery = '';
+const pushSelected = new Set();
+const pushRows = () => {
+  let rows = ((tv && tv.pushes) || []).filter(p => progress[p.id] === undefined);
+  if (pushQuery) rows = rows.filter(p => (p.name||'').toLowerCase().includes(pushQuery));
+  return rows.slice(0, parseInt(($('#pushLimit')||{}).value || '50', 10));
+};
+function syncPushBatch() { const rows = pushRows(); syncSelectAll($('#pushSelectAll'), rows.length, rows.filter(p=>pushSelected.has(p.id)).length); syncBatchBtn($('#pushBatchDel'), pushSelected.size); }
 
 export function applyPushState(m) { tv = m; renderPushes(); }
 export function resetPushes() { tv = null; renderPushes(); }
@@ -24,6 +35,7 @@ const ACTIVE = new Set(['PENDING', 'CONFIRMING', 'QUEUED', 'UPLOADING']);
 export function initPush() {
   if (inited) return;
   inited = true;
+  onDevicesChange(() => { if (!currentDeviceId()) { const h = $('#upHint'); if (h) h.textContent = t('need_device'); } });
   const fileInput = $('#fileInput');
   const drop = $('#drop');
 
@@ -36,12 +48,31 @@ export function initPush() {
   drop.addEventListener('drop', e => { if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); });
 
   $('#clearPushes').onclick = () => { api('/api/pushes/clear', { method: 'POST' }).then(refreshPushes).catch(() => {}); };
+  bindEnterSearch($('#pushSearch'), v => { pushQuery = v.toLowerCase(); renderPushes(); });
+  ['input','change'].forEach(ev => $('#pushLimit').addEventListener(ev, renderPushes));
+  $('#pushSelectAll').onchange = e => { pushRows().forEach(p => e.target.checked ? pushSelected.add(p.id) : pushSelected.delete(p.id)); renderPushes(); };
+  $('#pushBatchDel').onclick = async () => {
+    const sel = ((tv && tv.pushes) || []).filter(p => pushSelected.has(p.id));
+    const r = await batchDelete(sel, async p => {
+      const rr = await api('/api/push/' + p.id + '/delete', { method: 'POST' });
+      if (!rr.ok) throw new Error('HTTP ' + rr.status);
+    });
+    if (!r) return;
+    pushSelected.clear();
+    fetchDevices();
+    await refreshPushes();
+    $('#upHint').textContent = batchResultText(r);
+  };
 
   onLangChange(renderPushes);
 
-  // WS 状态之外再轮询服务端：设备不再上报 state 时，安装记录也不会一直停在“排队中”
+  // 安装记录打开页面查一次；只有存在进行中的推送时才轮询，全部结束即停。
   refreshPushes();
-  setInterval(refreshPushes, 2500);
+  setInterval(() => {
+    const active = ((tv && tv.pushes) || []).some(p =>
+      !['INSTALLED', 'FAILED', 'CANCELED'].includes(p.status));
+    if (active) refreshPushes();
+  }, 2500);
 }
 
 async function refreshPushes() {
@@ -54,7 +85,7 @@ async function refreshPushes() {
     const byId = new Map(((tv && tv.pushes) || []).map(p => [p.id, p]));
     const merged = items.map(s => {
       const old = byId.get(s.id) || {};
-      return { ...old, ...s, action: old.action || 'NONE', size: old.size || 0 };
+      return { ...old, ...s, action: old.action || 'NONE', size: s.size || old.size || 0 };
     });
     tv = { ...(tv || {}), pushes: merged };
     renderPushes();
@@ -89,8 +120,8 @@ function sendChunk(id, blob, append, finish, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     current = { id, xhr };
-    xhr.open('POST', '/api/push/' + id + '/chunk?' + tokenQuery() +
-      '&append=' + (append ? 1 : 0) + '&finish=' + (finish ? 1 : 0));
+    xhr.open('POST', '/api/push/' + id + '/chunk?append=' + (append ? 1 : 0) +
+      '&finish=' + (finish ? 1 : 0));
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
     xhr.onload = () => {
       if (xhr.status === 401) { forget(); location.replace('/login'); reject(new Error('401')); return; }
@@ -109,7 +140,7 @@ async function pump() {
   if (current || !queue.length) return;
   const { id, file } = queue.shift();
   current = { id };
-  progress[id] = { pct: 0, name: file.name };
+  progress[id] = { pct: 0, name: file.name, size: file.size };
   renderPushes();
   try {
     let offset = 0;
@@ -157,7 +188,12 @@ function deletePush(id) {
 }
 
 async function pushAction(id, action) {
-  await api('/api/push/' + id + '/' + action, { method: 'POST' });
+  try {
+    await postData('/api/push/' + id + '/' + action, {});
+  } catch (e) {
+    // 以前这里忽略响应和错误：设备端启动失败时页面上完全没反馈，看起来像“按钮没反应”
+    alert(friendlyError(e));
+  }
 }
 
 function renderPushes() {
@@ -168,12 +204,16 @@ function renderPushes() {
   $('#pushHead').hidden = !pushes.length && !uploading.length;
   tb.replaceChildren();
 
+  let rowNo = 0;
   // 本页正在上传（进度行）
   for (const id of uploading) {
+    rowNo++;
     const st = progress[id];
     const tr = document.createElement('tr');
     tr.innerHTML =
+      '<td></td><td class="small text-secondary">' + rowNo + '</td>' +
       '<td class="cell-ellipsis" title="' + esc(st.name || id) + '">' + esc(st.name || id) + '</td>' +
+      '<td class="small text-secondary text-nowrap">' + (st.size > 0 ? fmtSize(st.size) : '-') + '</td>' +
       '<td class="small text-secondary text-nowrap">-</td>' +
       '<td><div class="d-flex align-items-center gap-2">' +
         '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar" style="width:' + st.pct + '%"></div></div>' +
@@ -183,8 +223,8 @@ function renderPushes() {
     tb.appendChild(tr);
   }
 
-  for (const p of pushes) {
-    if (progress[p.id] !== undefined) continue;
+  for (const p of pushRows()) {
+    rowNo++;
     const statusKey = STATUS_KEY[p.status] || 'st_pending';
     let statusTxt = t(statusKey);
     if (p.status === 'FAILED' && p.note) statusTxt += '：' + p.note;
@@ -203,13 +243,24 @@ function renderPushes() {
     }
     actions.push('<button class="btn btn-sm btn-outline-danger" data-a="delete" data-id="' + p.id + '">' + t('act_del_rec') + '</button>');
     const tr = document.createElement('tr');
-    tr.innerHTML =
+    const chkTd = document.createElement('td');
+    chkTd.appendChild(makeCheck(pushSelected.has(p.id), on => { on ? pushSelected.add(p.id) : pushSelected.delete(p.id); syncPushBatch(); }));
+    tr.appendChild(chkTd);
+    const noTd = document.createElement('td');
+    noTd.className = 'small text-secondary';
+    noTd.textContent = String(rowNo);
+    tr.appendChild(noTd);
+    const cells = document.createElement('template');
+    cells.innerHTML =
       '<td class="cell-ellipsis" title="' + esc(p.name || p.id) + '">' + esc(p.name || p.id) + '</td>' +
-      '<td class="small text-secondary text-nowrap">' + fmtTime(p.time) + '</td>' +
+      '<td class="small text-secondary text-nowrap">' + (p.size > 0 ? fmtSize(p.size) : '-') + '</td>' +
+      '<td class="small text-secondary text-nowrap">' + fmtDateTime(p.time) + '</td>' +
       '<td class="text-nowrap"><span class="badge ' + badgeClass + '">' + esc(statusTxt) + '</span></td>' +
       '<td class="text-end text-nowrap"><span class="act-btns">' + actions.join('') + '</span></td>';
+    tr.append(...cells.content.childNodes);
     tb.appendChild(tr);
   }
+  syncPushBatch();
 
   tb.querySelectorAll('[data-a]').forEach(b => {
     b.onclick = () => {

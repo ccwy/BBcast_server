@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"log"
@@ -25,7 +26,11 @@ import (
 	"bbcast/server/internal/logx"
 	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
+	"bbcast/server/internal/recording"
 	"bbcast/server/internal/store"
+	"bbcast/server/internal/transport"
+	"bbcast/server/internal/turnserver"
+	"bbcast/server/internal/version"
 	"bbcast/server/internal/webui"
 )
 
@@ -33,6 +38,7 @@ func main() {
 	cfg := config.Parse()
 	// 日志等级必须在最前面生效：证书校验那几行也会按等级输出
 	logx.SetLevel(logx.Parse(cfg.LogLevel))
+	log.Printf("BBcast Server %s 启动中（数据目录=%s）", version.String(), cfg.DataDir)
 
 	// 证书与私钥只从「证书目录」（默认 <data>/certs）读取：server.crt（或 server.cer）+ server.key。
 	// 缺失、无法解析、或两者不配对都会直接拒绝启动，绝不自动生成或覆盖——
@@ -53,6 +59,11 @@ func main() {
 	}
 	if err := os.MkdirAll(cfg.ClientAPKDir, 0o755); err != nil {
 		log.Fatalf("创建客户端升级包目录失败（%s）: %v", cfg.ClientAPKDir, err)
+	}
+	if cfg.ClientAPKURL != "" {
+		log.Printf("[升级包] 目录=%s 预置下载地址=%s", cfg.ClientAPKDir, cfg.ClientAPKURL)
+	} else {
+		log.Printf("[升级包] 目录=%s（未预置 CLIENT_APK_URL，可在设备管理页临时填写）", cfg.ClientAPKDir)
 	}
 
 	st, err := store.Load(cfg.DataDir)
@@ -104,11 +115,80 @@ func main() {
 	authMgr := auth.NewManager(24 * time.Hour)
 	h := hub.New()
 	web := webui.New(cfg.WebAssets)
+	web.Version = version.String()
 	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign}
 
-	srv := &httpserver.Server{
-		Cfg: cfg, St: st, H: h, Auth: authMgr, Pki: p, Art: art, Media: mediaStore, Web: web, Agent: agentSrv,
+	log.Printf("[RTC] 启动检查：信令=WSS（网页与设备 /agent 复用 %s）；TURN_ENABLED=%v TURN_PUBLIC_IP=%q TURN_PORT=%d relay=%d-%d",
+		cfg.Addr, cfg.TURNEnabled, cfg.TURNPublicIP, cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
+	turnSrv, err := turnserver.New(turnserver.Config{
+		Enabled:  cfg.TURNEnabled,
+		Port:     cfg.TURNPort,
+		PublicIP: cfg.TURNPublicIP,
+		Realm:    cfg.TURNRealm,
+		Secret:   cfg.TURNSecret,
+		CredTTL:  cfg.TURNCredTTL,
+		MinPort:  cfg.TURNMinPort,
+		MaxPort:  cfg.TURNMaxPort,
+	})
+	if err != nil {
+		log.Fatalf("TURN 初始化失败: %v", err)
 	}
+	defer turnSrv.Close()
+	switch {
+	case !cfg.TURNEnabled:
+		log.Printf("[RTC] TURN 已关闭（TURN_ENABLED=false），只下发 STUN；对称 NAT/运营商网络会回退 WS")
+	case turnSrv.InitError() != "":
+		log.Printf("[RTC] TURN 未启动：%s；服务继续运行，只下发 STUN（不会因启动时 DNS 抖动反复重启容器）", turnSrv.InitError())
+	case !turnSrv.Enabled():
+		log.Printf("[RTC] TURN 未启动：TURN_PUBLIC_IP 为空，只下发 STUN；跨对称 NAT/运营商网络会回退 WS。设置 TURN_PUBLIC_IP 并放行 UDP/TCP %d 与 relay 端口 %d-%d 可启用中转", cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
+	default:
+		log.Printf("[RTC] TURN 监听已建立：udp/tcp :%d，公网 relay %s，relay 端口 %d-%d", cfg.TURNPort, cfg.TURNPublicIP, cfg.TURNMinPort, cfg.TURNMaxPort)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		checks, checkErr := turnSrv.SelfCheck(ctx)
+		cancel()
+		for _, c := range checks {
+			log.Printf("[RTC] TURN 自检通过：%s relay=%s", c.Family, c.Relay)
+		}
+		if checkErr != nil {
+			log.Printf("[RTC] TURN 自检失败：%v（信令与 STUN 不受影响，但 TURN 中转可能不可用）", checkErr)
+		} else {
+			log.Printf("[RTC] TURN 自检通过：临时凭据认证、UDP relay 分配均正常；公网端口映射/防火墙仍需从外网验证")
+		}
+	}
+
+	rec, err := recording.New(recording.DefaultDir(cfg.DataDir), mediaStore)
+	if err != nil {
+		log.Fatalf("录音存储初始化失败: %v", err)
+	}
+	agentSrv.AudioSink = rec
+	agentSrv.DiagLogLines = cfg.DiagLogLines
+	log.Printf("[录音] 服务端录音临时目录=%s，成品保存到媒体库", recording.DefaultDir(cfg.DataDir))
+
+	// 传输管道注册器：每个通道可独立启用/禁用
+	transportReg := transport.NewRegistry()
+	transportReg.Register(transport.Wrap(transport.NewSignalingPipeline(cfg.PipelineSignaling), cfg.PipelineSignaling))
+	transportReg.Register(transport.Wrap(transport.NewMediaPipeline(cfg.PipelineMedia), cfg.PipelineMedia))
+	transportReg.Register(transport.Wrap(transport.NewFilePipeline(cfg.PipelineFile), cfg.PipelineFile))
+	transportReg.Register(transport.Wrap(transport.NewWebRTCPipeline(cfg.PipelineWebRTC), cfg.PipelineWebRTC))
+	if err := transportReg.Start(); err != nil {
+		log.Fatalf("传输管道启动失败: %v", err)
+	}
+	defer transportReg.Stop()
+	log.Printf("[传输] 管道状态：signaling=%v media=%v file=%v webrtc=%v",
+		cfg.PipelineSignaling, cfg.PipelineMedia, cfg.PipelineFile, cfg.PipelineWebRTC)
+
+	srv := &httpserver.Server{
+		Cfg: cfg, St: st, H: h, Auth: authMgr, Login: httpserver.NewLoginLimiter(), Pki: p, Art: art, Media: mediaStore, Rec: rec, Web: web, Agent: agentSrv, Turn: turnSrv,
+		Transport: transportReg,
+	}
+	// 上传任务/租约只存在内存：进程重启后旧任务全部作废，上次留下的临时分片也必须清掉，
+	// 客户端不能用旧 uploadId/offset 续传，只能重新发起命令从头上传。
+	if n := httpserver.CleanupOrphanMediaUploads(); n > 0 {
+		log.Printf("[媒体] 已清理上次进程遗留的临时上传文件 %d 个", n)
+	}
+	httpserver.StartMediaLeaseJanitor()
+	// 服务重启后恢复未结束的轨迹采样；轨迹的采样/落库都在服务端，不依赖浏览器。
+	srv.ResumeTracks()
 
 	// 同一端口「HTTP + HTTPS 自适应」：反代用 http 回源、或直接 https 访问、或明文 http 访问，都能正常服务，
 	// 从根上避免出现 "Client sent an HTTP request to an HTTPS server"（TLS 监听收到明文）这类协议不匹配问题。
@@ -132,6 +212,7 @@ func main() {
 		log.Fatalf("服务异常退出: %v", err)
 	case <-stop:
 		log.Printf("收到退出信号，服务停止")
+		_ = turnSrv.Close()
 	}
 }
 

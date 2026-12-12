@@ -20,13 +20,39 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object Diag {
     private const val KEY_UI = "diagUi"
+    private const val KEY_SERVER_ON = "diagServerOn"
+    private const val KEY_AUTO_SHOWN = "diagAutoShown"
+    private const val KEY_FAIL_STREAK = "diagEnrollFailStreak"
     /** 旧版本用的是 diagEnabled（那时是真关日志），升级时沿用用户上次的选择 */
     private const val KEY_LEGACY = "diagEnabled"
+
+    /** 诊断日志保留条数：默认 500，服务端经 DIAG_LOG_LINES 下发后应用并持久化 */
+    @Volatile var maxLines: Int = 500
+        private set
+
+    @Synchronized
+    fun setMaxLines(n: Int) {
+        if (n <= 0 || n == maxLines) return
+        maxLines = n
+        prefs?.edit()?.putInt("diagLogLines", n)?.apply()
+        while (lines.size > maxLines) lines.removeFirst()
+        log("[诊断] 日志保留条数已设为 $n 条")
+    }
+
+    /** 日志序号：状态上报据此判断日志是否有变化，没变化就不重复带 500 行 */
+    @Volatile var seq: Long = 0
+        private set
 
     private val lines = ArrayDeque<String>()
     private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
     private lateinit var crashFile: File
+    private lateinit var journalFile: File
+    private var journalOut: java.io.BufferedOutputStream? = null
+    private var journalBytes = 0L
     private var prefs: SharedPreferences? = null
+
+    /** 落盘日志上限：进程被 native 代码直接杀掉时，内存日志留不下来，只能靠这个文件。 */
+    private const val JOURNAL_MAX_BYTES = 128 * 1024L
 
     /** 电视上是否显示诊断日志入口与窗口：首次安装默认隐藏，入网失败才显示；日志始终记录并上报 */
     @Volatile
@@ -36,16 +62,50 @@ object Diag {
     /** 测试项名称 → 最近一次结果 */
     val results = ConcurrentHashMap<String, String>()
 
+    private val versionLogged = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** 客户端版本只上报一次（MainActivity 与 AgentService 启动时都会走到这里，避免连续两条）。 */
+    fun logVersionOnce(version: String) {
+        if (versionLogged.compareAndSet(false, true)) log("客户端版本 $version")
+    }
+
     /** 进程崩溃时内存日志会丢失，把崩溃堆栈写进文件，下次启动后仍能导出 */
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
         // 没有存过（首次安装）→ 隐藏；老版本存过 diagEnabled 的沿用用户上次选择
-        visible = prefs?.getBoolean(KEY_UI, prefs?.getBoolean(KEY_LEGACY, false) ?: false) ?: false
+        // 默认关闭；仅服务端长期开启或入网失败自动显示时为开（状态持久化，重启保持）
+        visible = prefs?.getBoolean(KEY_UI, false) ?: false
+        maxLines = prefs?.getInt("diagLogLines", 500)?.takeIf { it > 0 } ?: 500
         crashFile = File(ctx.filesDir, "crash.txt")
+        journalFile = File(ctx.filesDir, "diag.log")
+        runCatching {
+            if (journalFile.length() > JOURNAL_MAX_BYTES) {
+                val tail = journalFile.readLines().takeLast(maxLines)
+                journalFile.writeText(tail.joinToString("\n", postfix = "\n"))
+            }
+            journalFile.appendText("---- ${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())} 进程启动 ----\n")
+        }
         val system = Thread.getDefaultUncaughtExceptionHandler()!!
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
-            crashFile.writeText("${SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date())} 线程 ${thread.name}\n最近日志（最新在上）：\n${recent().takeLast(20).asReversed().joinToString("\n")}\n\n${Log.getStackTraceString(e)}")
+            runCatching {
+                val text = "${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())} 线程 ${thread.name}\n" +
+                    "异常：${e.javaClass.name}: ${e.message}\n" +
+                    "最近日志（最新在上）：\n${recent().takeLast(50).asReversed().joinToString("\n")}\n\n" +
+                    Log.getStackTraceString(e)
+                crashFile.writeText(text)
+                // 同步追加到落盘日志，native/系统杀进程后也能从 journal 看到
+                if (::journalFile.isInitialized) journalFile.appendText("---- 进程崩溃 ----\n$text\n")
+                Log.e("BBCast", "未捕获异常导致崩溃", e)
+            }
             system.uncaughtException(thread, e)
+        }
+        // 上次崩溃摘要启动即上报，服务端诊断日志能直接看到闪退原因（完整堆栈在导出诊断里）
+        runCatching {
+            if (crashFile.exists() && System.currentTimeMillis() - crashFile.lastModified() < 3 * 86_400_000L) {
+                val head = crashFile.readLines().take(2).joinToString(" ")
+                val stack = crashFile.readLines().firstOrNull { it.contains("Exception") || it.contains("Error") } ?: ""
+                log("[崩溃] 上次进程崩溃：$head $stack")
+            }
         }
     }
 
@@ -53,24 +113,83 @@ object Diag {
 
     fun lastCrashTime(): Long = crashFile.lastModified()
 
+    /** 跨进程保留的日志尾部；native 崩溃后重启也能看到崩溃前最后几步。 */
+    fun lastJournal(maxChars: Int = 12000): String = runCatching {
+        if (!journalFile.exists()) "" else journalFile.readText().takeLast(maxChars)
+    }.getOrDefault("")
+
     /**
-     * 服务端下发诊断入口开关，返回是否发生变化。
-     * 只切换电视上按钮/窗口的显示，日志照常记录与上报，所以两种状态都留一条日志便于回溯。
+     * 诊断窗口显示规则：
+     * - 默认关闭；
+     * - 连续 3 次入网失败自动打开，重新入网成功自动隐藏；
+     * - 服务端下发开启后长期开启，直到服务端下发关闭；
+     * - 服务端开启期间若出现“入网失败 3 次触发显示 → 重新入网成功”，按自动规则隐藏（长期开启随之解除）。
      */
-    fun setVisible(ctx: Context, on: Boolean): Boolean {
+    private fun applyVisible(on: Boolean, reason: String): Boolean {
         if (on == visible) return false
         visible = on
         prefs?.edit()?.putBoolean(KEY_UI, on)?.apply()
-        log(if (on) "[诊断] 已显示电视上的诊断日志入口" else "[诊断] 已隐藏电视上的诊断日志入口（日志仍照常记录并上报）")
+        log(if (on) "[诊断] 已显示电视上的诊断日志入口（$reason）" else "[诊断] 已隐藏电视上的诊断日志入口（$reason，日志仍照常记录并上报）")
         return true
+    }
+
+    /** 服务端下发诊断入口开关（长期开启/关闭），返回是否发生变化。 */
+    fun setVisible(ctx: Context, on: Boolean): Boolean {
+        prefs?.edit()?.putBoolean(KEY_SERVER_ON, on)?.putBoolean(KEY_AUTO_SHOWN, false)?.apply()
+        return applyVisible(on, if (on) "服务端指令开启" else "服务端指令关闭")
+    }
+
+    /** 入网失败计数：连续 3 次自动打开诊断窗口。 */
+    fun onEnrollFailure() {
+        val streak = (prefs?.getInt(KEY_FAIL_STREAK, 0) ?: 0) + 1
+        prefs?.edit()?.putInt(KEY_FAIL_STREAK, streak)?.apply()
+        if (streak >= 3) {
+            prefs?.edit()?.putBoolean(KEY_AUTO_SHOWN, true)?.apply()
+            applyVisible(true, "连续 $streak 次入网失败自动打开")
+        }
+    }
+
+    /** 入网成功：清失败计数；自动打开的按规则隐藏，服务端长期开启的保持。 */
+    fun onEnrollSuccess() {
+        val autoShown = prefs?.getBoolean(KEY_AUTO_SHOWN, false) ?: false
+        prefs?.edit()?.putInt(KEY_FAIL_STREAK, 0)?.putBoolean(KEY_AUTO_SHOWN, false)?.apply()
+        if (autoShown) {
+            // 自动显示周期结束：隐藏并解除服务端长期开启
+            prefs?.edit()?.putBoolean(KEY_SERVER_ON, false)?.apply()
+            applyVisible(false, "重新入网成功自动隐藏")
+        } else if (!(prefs?.getBoolean(KEY_SERVER_ON, false) ?: false)) {
+            applyVisible(false, "入网成功")
+        }
     }
 
     @Synchronized
     fun log(msg: String) {
         // logcat 与内存日志始终记录，不受电视上入口的显示开关影响
         Log.i("BBCast", msg)
-        lines.addLast("${time.format(Date())} $msg")
-        if (lines.size > 200) lines.removeFirst()
+        val line = "${time.format(Date())} $msg"
+        seq++
+        lines.addLast(line)
+        while (lines.size > maxLines) lines.removeFirst()
+        // 逐条写常开缓冲流并 flush（不逐条开/关文件、不查 length）：
+        // native 崩溃时 OS 缓冲仍在，日志不丢；减少闪存写入与系统调用。
+        runCatching {
+            if (::journalFile.isInitialized) {
+                if (journalOut == null) {
+                    journalBytes = journalFile.length()
+                    journalOut = java.io.BufferedOutputStream(java.io.FileOutputStream(journalFile, true), 8192)
+                }
+                val bytes = (line + "\n").toByteArray()
+                journalOut?.write(bytes)
+                journalOut?.flush()
+                journalBytes += bytes.size
+                if (journalBytes > JOURNAL_MAX_BYTES) {
+                    journalOut?.close(); journalOut = null
+                    val tail = journalFile.readLines().takeLast(maxLines)
+                    journalFile.writeText(tail.joinToString("\n", postfix = "\n"))
+                    journalBytes = journalFile.length()
+                }
+            }
+        }
     }
 
     fun result(item: String, value: String) {

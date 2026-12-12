@@ -27,28 +27,40 @@ function setAudioUI() {
 function setAudioHint(msg) { const h = $('#audioHint'); if (h) h.textContent = msg || ''; }
 
 function audioReasonText(src, reason) {
-  if (reason === 'no_projection') return src === 'internal' ? '内置声音需先开启“实时画面/屏幕共享”' : '未拿到屏幕共享投影';
-  if (reason === 'no_record_audio') return '请先在设备上授予「麦克风/录音」权限后重试';
-  if (reason === 'sdk_too_low') return '系统版本过低（内置声音需 Android 10+）';
-  if (reason === 'record_init_failed') return '采集初始化失败（检查麦克风权限/设备是否支持）';
-  if (reason === 'record_not_initialized') return '采集器初始化未就绪';
-  if (reason === 'record_start_failed') return '采集启动失败（可能无麦克风权限）';
+  if (reason === 'no_projection') return t('audio_err_no_projection');
+  if (reason === 'no_shell') return t('audio_err_no_shell');
+  if (reason === 'internal_unavailable_sdk' || reason === 'shell_unsupported_sdk') return t('audio_err_sdk');
+  if (reason === 'internal_unavailable') return t('audio_err_unavailable');
+  if (reason === 'shell_legacy_no_permission') return t('audio_err_legacy_perm');
+  if (reason === 'shell_no_permission' || reason === 'shell_policy_register_failed') return t('audio_err_shell_perm');
+  if (reason === 'shell_engine_not_started' || reason === 'shell_handshake_failed' || reason === 'shell_exec_failed' || reason === 'shell_start_failed') return t('audio_err_shell_start', reason);
+  if (reason && reason.startsWith('shell_')) return t('audio_err_shell_start', reason);
+  if (reason === 'no_record_audio') return t('audio_err_no_mic_perm');
+  if (reason === 'sdk_too_low') return t('audio_err_sdk_low');
+  if (reason === 'record_init_failed') return t('audio_err_init');
+  if (reason === 'record_not_initialized') return t('audio_err_not_ready');
+  if (reason === 'record_start_failed') return t('audio_err_start');
   if (reason === 'device offline') return '设备离线';
   return reason ? ('开启失败：' + reason) : '开启失败';
 }
 
 async function audioStart() {
-  if (!ctx.state.livePlaying) { audioOn = false; setAudioUI(); setAudioHint('请先开启“实时画面”再开启声音'); return; }
-  const source = ($('#audioSource') && $('#audioSource').value) || 'internal';
+  if (!ctx.state.livePlaying) { audioOn = false; setAudioUI(); setAudioHint(t('audio_need_live')); return; }
+  const source = ($('#audioSource') && $('#audioSource').value) || 'auto';
   setAudioHint('');
   try {
     const r = await api('/api/audio/start', { method: 'POST', body: JSON.stringify({ source }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { audioOn = false; setAudioUI(); setAudioHint(j.reason || ('HTTP ' + r.status)); return; }
-    if (j.started) { audioOn = true; setAudioHint(''); }
+    if (j.started) {
+      audioOn = true;
+      // 按实际生效来源提示：屏蔽外放模式下设备本机不出声。
+      if (j.actualSource === 'shell-output' || j.actualSource === 'shell-playback-mute') setAudioHint(t('audio_muted_hint'));
+      else setAudioHint('');
+    }
     else { audioOn = false; setAudioHint(audioReasonText(source, j.reason || '')); }
     setAudioUI();
-  } catch (e) { audioOn = false; setAudioUI(); setAudioHint('网络错误'); }
+  } catch (e) { audioOn = false; setAudioUI(); setAudioHint(t('net_error')); }
 }
 
 export async function audioStop() {
@@ -70,26 +82,37 @@ export function setupAudio(c) {
   onLangChange(setAudioUI);
 }
 
-export function onAudioFrame(data) {
-  if (!audioOn || !data || !data.pcm) return;
+function playPcm(pcm, sr) {
   const c = ensureAudio();
   if (!c) return;
-  let bytes;
-  try {
-    const bin = atob(data.pcm);
-    bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  } catch (_) { return; }
-  const pcm = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
-  const sr = data.sr || 44100;
-  const b = c.createBuffer(1, pcm.length, sr);
-  const ch = b.getChannelData(0);
+  const buf = c.createBuffer(1, pcm.length, sr || 44100);
+  const ch = buf.getChannelData(0);
   for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
   const src = c.createBufferSource();
-  src.buffer = b;
+  src.buffer = buf;
   src.connect(c.destination);
   const now = c.currentTime;
-  if (audioNext < now + 0.05 || audioNext > now + 0.35) audioNext = now + 0.05; // 低延迟：50ms 缓冲，积压>350ms 时重同步
+  if (audioNext < now + 0.05 || audioNext > now + 0.35) audioNext = now + 0.05;
   try { src.start(audioNext); } catch (_) {}
-  audioNext += b.duration;
+  audioNext += buf.duration;
+}
+
+/** RTC audio DataChannel：8 字节头（sr/seq）+ PCM16LE，不经过 base64。 */
+export function onAudioRtc(bytes, sampleRate) {
+  if (!audioOn || !bytes || bytes.byteLength < 2) return;
+  const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+  playPcm(pcm, sampleRate);
+}
+
+/** WSS 二进制音频帧：[0]=3 [1]=flags [2..5]=sampleRate uint32 LE [6..]=PCM16LE。 */
+export function onAudioBinary(u8) {
+  if (!audioOn || !u8 || u8.byteLength < 8 || u8[0] !== 3) return;
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const sr = dv.getUint32(2, true);
+  if (sr < 8000 || sr > 48000) return;
+  const payload = u8.subarray(6);
+  if (!payload.byteLength || payload.byteLength % 2) return;
+  // subarray 的 byteOffset 可能不是 2 的倍数，复制一份再按 Int16 解析，避免对齐异常。
+  const pcm = new Int16Array(payload.slice().buffer, 0, payload.byteLength / 2);
+  playPcm(pcm, sr);
 }

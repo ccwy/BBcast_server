@@ -18,11 +18,21 @@ import (
 	"bbcast/server/internal/store"
 )
 
+// AudioSink 接收设备实时上报的 PCM16 音频；用于服务端录音等服务端侧消费音频的场景。
+// 它不能阻塞设备 WebSocket 读循环太久，实现方应快速返回。
+type AudioSink interface {
+	WriteAudio(deviceID, tenantID string, pcm []byte, sampleRate int)
+}
+
 type Server struct {
 	St *store.Store
 	H  *hub.Hub
 	// Sign 用服务端私钥对客户端随机数签名，向设备证明服务端身份（应用层证书校验/方案B）。
 	Sign func([]byte) ([]byte, error)
+	// AudioSink 可选：设备音频除转发给浏览器外，再交给服务端录音器落盘。
+	AudioSink AudioSink
+	// DiagLogLines 诊断日志条数，随握手 cfg 下发给客户端（<=0 用默认 500）
+	DiagLogLines int
 }
 
 var upgrader = websocket.Upgrader{
@@ -37,6 +47,7 @@ type frame struct {
 	DeviceID string          `json:"deviceId"`
 	Sig      string          `json:"sig"`
 	Nonce    string          `json:"nonce"`
+	Caps     string          `json:"caps"`
 	ReqID    string          `json:"reqId"`
 	OK       *bool           `json:"ok"`
 	Data     json.RawMessage `json:"data"`
@@ -49,9 +60,15 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		logx.Debugf("[设备] %s WebSocket 升级失败: %v", ip, err)
 		return
 	}
+	// 鉴权前只允许很小的 hello 帧：未登录连接不能先发一个超大 JSON 把内存打满。
+	conn.SetReadLimit(64 << 10)
 
 	nonce := make([]byte, 32)
-	rand.Read(nonce)
+	if _, err := rand.Read(nonce); err != nil {
+		logx.Debugf("[设备] %s 生成 challenge 失败: %v", ip, err)
+		conn.Close()
+		return
+	}
 	if err := conn.WriteJSON(map[string]string{"t": "challenge", "nonce": base64.StdEncoding.EncodeToString(nonce)}); err != nil {
 		logx.Debugf("[设备] %s 下发 challenge 失败: %v", ip, err)
 		conn.Close()
@@ -96,6 +113,8 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadDeadline(time.Time{})
 	conn.SetReadLimit(16 << 20)
 	d := hub.NewDeviceConn(dev.ID, dev.TenantID, conn)
+	// 设备在 hello 里声明的传输能力：full=全通道 / ws=仅 WS；缺省(空)视为 full，兼容未上报的老客户端。
+	d.SetCaps(hello.Caps)
 	s.H.Register(d)
 	d.StartWriter()
 	s.St.SetDeviceOnline(dev.ID, true, time.Now())
@@ -128,14 +147,22 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	// 设备配置（诊断入口开关）随握手同步一次，但只在服务端「显式设置过」时才下发：
 	// 客户端首次安装默认隐藏入口、入网失败时本地显示；服务端没设过就不下发，避免把它重新打开。
 	// 日志始终记录并上报，隐藏的只是电视上的按钮/窗口。
-	if dev.DiagSet {
-		if err := d.Send(map[string]any{"t": "cfg", "data": map[string]any{"diag": !dev.DiagOff}}); err != nil {
+	{
+		lines := s.DiagLogLines
+		if lines <= 0 {
+			lines = 500
+		}
+		data := map[string]any{"diagLogLines": lines}
+		if dev.DiagSet {
+			data["diag"] = !dev.DiagOff
+		}
+		if err := d.Send(map[string]any{"t": "cfg", "data": data}); err != nil {
 			log.Printf("[设备] deviceId=%s 下发配置失败: %v", dev.ID, err)
 		} else {
 			logx.Debugf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", dev.ID, !dev.DiagOff)
 		}
 	}
-	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线", dev.ID, dev.Name, ip)
+	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线（传输=WSS/TLS）", dev.ID, dev.Name, ip)
 	// 设备断线期间可能错过了安装包下发：上线后立即补偿重发，避免安装记录一直停在“排队中”
 	s.replayPendingPushes(d)
 	go s.pingLoop(d)
@@ -149,10 +176,20 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	for {
 		mt, raw, err := conn.ReadMessage()
 		if err != nil {
+			log.Printf("[设备] deviceId=%s 连接断开：%v", dev.ID, err)
 			return
 		}
-		// 设备实时画面媒体帧：二进制透传给正在观看的浏览器（省去 base64 + JSON 编解码与 33% 体积膨胀）
+		// 设备实时媒体帧：二进制直接分发，不再走 base64 + JSON。
 		if mt == websocket.BinaryMessage {
+			f, ok := hub.ParseMediaFrame(raw)
+			if !ok {
+				continue
+			}
+			if f.Kind == hub.MediaKindAudio && s.AudioSink != nil {
+				// 录音器可能把数据交给后台写盘，复制一份，避免复用 WebSocket 读缓冲区。
+				pcm := append([]byte(nil), f.Payload...)
+				s.AudioSink.WriteAudio(d.ID, d.TenantID, pcm, int(f.SampleRate))
+			}
 			s.H.FanoutBinaryFrame(d.TenantID, d.ID, raw)
 			continue
 		}
@@ -164,10 +201,24 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		case "hb":
 			d.Touch()
 		case "state":
+			// 客户端日志无变化时省略 logs：用上一帧缓存补齐，网页/悬浮窗始终有完整日志
+			if prev := d.State(); prev != nil {
+				var cur, old map[string]any
+				if json.Unmarshal(m.Data, &cur) == nil && json.Unmarshal(prev, &old) == nil {
+					if _, ok := cur["logs"]; !ok {
+						if logs, ok := old["logs"]; ok {
+							cur["logs"] = logs
+							if b, err := json.Marshal(cur); err == nil {
+								m.Data = b
+							}
+						}
+					}
+				}
+			}
 			d.SetState(m.Data)
 			// 设备上报的关键配置（开机自启）落库，服务端重启/设备离线后仍能看到上次配置
 			s.persistDeviceState(d.ID, m.Data)
-			msg := BuildBrowserState(s.St, d.TenantID, d.ID, m.Data)
+			msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), m.Data)
 			if msg != nil {
 				s.H.FanoutState(d.TenantID, d.ID, msg)
 			}
@@ -185,22 +236,35 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				reason = r
 			}
 			d.Resolve(m.ReqID, hub.Result{OK: okv, Data: m.Data, Reason: reason})
-		case "screen_frame":
-			// 设备实时画面帧（视频 H.264 / 兼容 JPEG），转发给正在观看该设备的浏览器
-			msg := []byte(`{"type":"screen_frame","data":` + string(m.Data) + `}`)
-			s.H.FanoutFrame(d.TenantID, d.ID, msg)
 		case "screen_config":
 			// 视频编码配置（codec + SPS/PPS），转发给浏览器用于 WebCodecs configure
 			msg := []byte(`{"type":"screen_config","data":` + string(m.Data) + `}`)
 			s.H.FanoutFrame(d.TenantID, d.ID, msg)
-		case "audio":
-			// 设备音频帧（PCM16 base64），转发给浏览器 WebAudio 播放
-			msg := []byte(`{"type":"audio","data":` + string(m.Data) + `}`)
-			s.H.FanoutFrame(d.TenantID, d.ID, msg)
-		case "camera_frame":
-			// 相机预览帧（JPEG base64），转发给打开相机页的浏览器
-			msg := []byte(`{"type":"camera_frame","data":` + string(m.Data) + `}`)
-			s.H.FanoutFrame(d.TenantID, d.ID, msg)
+		case "rtc":
+			// WebRTC 信令（answer/ice/state/error）：设备 -> 浏览器。
+			// 服务端不解析 SDP，只把 data.type 提升为浏览器消息 type，并原样保留 rtcId 供页面过滤。
+			var payload map[string]any
+			if len(m.Data) == 0 || json.Unmarshal(m.Data, &payload) != nil {
+				continue
+			}
+			typ, _ := payload["type"].(string)
+			if typ == "" {
+				continue
+			}
+			// 设备端可能发 rtc_answer（新代码）或 answer（旧代码）；统一成浏览器认的 rtc_answer，
+			// 不能无脑再加一次前缀，否则会变成 rtc_rtc_answer 被浏览器丢弃。
+			typ = strings.TrimPrefix(typ, "rtc_")
+			out := make(map[string]any, len(payload))
+			for k, v := range payload {
+				if k == "type" {
+					continue
+				}
+				out[k] = v
+			}
+			out["type"] = browserRtcType(typ)
+			if b, err := json.Marshal(out); err == nil {
+				s.H.FanoutSignaling(d.TenantID, d.ID, b)
+			}
 		case "location":
 			var loc struct {
 				Lat      float64 `json:"lat"`
@@ -241,7 +305,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				// 推送状态变化后立刻刷新浏览器，避免安装记录一直显示“排队中”直到下一次状态上报
 				if dc, ok := s.H.Get(d.ID); ok {
 					if st := dc.State(); st != nil {
-						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, st); msg != nil {
+						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), st); msg != nil {
 							s.H.FanoutState(d.TenantID, d.ID, msg)
 						}
 					}
@@ -287,7 +351,23 @@ func (s *Server) pingLoop(d *hub.DeviceConn) {
 	}
 }
 
-func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []byte) []byte {
+// positiveSize 判断设备上报的大小是否大于 0，避免用 0 覆盖服务端已知的安装包大小。
+func positiveSize(v any) bool {
+	switch n := v.(type) {
+	case float64:
+		return n > 0
+	case int:
+		return n > 0
+	case int64:
+		return n > 0
+	case json.Number:
+		f, err := n.Float64()
+		return err == nil && f > 0
+	}
+	return false
+}
+
+func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps string, raw []byte) []byte {
 	var m map[string]any
 	if len(raw) > 0 {
 		json.Unmarshal(raw, &m)
@@ -296,6 +376,12 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 		m = make(map[string]any)
 	}
 	m["type"] = "state"
+	// 传输能力透传给前端：前端据此决定“传输策略”下拉是否允许选 WebRTC/P2P。
+	// 空值（老客户端未上报）按 full 处理，保持现网全通道客户端行为不变。
+	if caps == "" {
+		caps = "full"
+	}
+	m["caps"] = caps
 	peers := make([]map[string]string, 0)
 	for _, d := range st.DevicesByTenant(tenantID) {
 		if d.ID == excludeDeviceID || d.Revoked {
@@ -328,6 +414,12 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 				note = "设备长时间未响应（可能离线），请确认设备在线后重新推送"
 			}
 		}
+		size := sp.Size
+		if size <= 0 && sp.ArtifactID != "" {
+			if art, ok := st.ArtifactByID(sp.ArtifactID); ok {
+				size = art.Size
+			}
+		}
 		entry := map[string]any{
 			"id":         sp.ID,
 			"name":       sp.Name,
@@ -335,7 +427,7 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 			"note":       note,
 			"time":       sp.CreatedAt.UnixMilli(),
 			"action":     "NONE",
-			"size":       0,
+			"size":       size,
 			"artifactId": sp.ArtifactID,
 		}
 		// Device may have richer data (action, actual size, install time)
@@ -343,7 +435,7 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID string, raw []
 			if v, ok := dp["action"]; ok {
 				entry["action"] = v
 			}
-			if v, ok := dp["size"]; ok {
+			if v, ok := dp["size"]; ok && positiveSize(v) {
 				entry["size"] = v
 			}
 			if v, ok := dp["time"]; ok {
@@ -405,4 +497,10 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		return
 	}
 	logx.Debugf("[设备] %s 开机自启配置已入库：%v", deviceID, *payload.Dev.AutoStart)
+}
+
+// browserRtcType 把设备回报的 rtc_answer/answer 统一成浏览器认的 rtc_answer，
+// 避免把已经带 rtc_ 前缀的类型再加一次。
+func browserRtcType(deviceType string) string {
+	return "rtc_" + strings.TrimPrefix(deviceType, "rtc_")
 }

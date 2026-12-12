@@ -14,8 +14,12 @@
   <section id="tab-camera">
     <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
       <button id="camPreviewBtn" class="btn btn-sm btn-outline-primary" data-i18n="camera_preview_on">开启预览</button>
-      <button id="camShot" class="btn btn-sm btn-primary" data-i18n="camera_capture">拍照</button>
-      <button id="camRec" class="btn btn-sm btn-danger" data-i18n="camera_record_start">开始录像</button>
+      <select id="camFacing" class="form-select form-select-sm w-auto" data-i18n-title="camera_facing">
+        <option value="back" data-i18n="camera_facing_back">后置摄像头</option>
+        <option value="front" data-i18n="camera_facing_front">前置摄像头</option>
+      </select>
+      <button id="camShot" class="btn btn-sm btn-primary" data-i18n="camera_capture" disabled>拍照</button>
+      <button id="camRec" class="btn btn-sm btn-danger" data-i18n="camera_record_start" disabled>开始录像</button>
       <span id="camMsg" class="small text-danger"></span>
     </div>
 
@@ -24,9 +28,13 @@
       <img id="camPreview" class="cam-preview d-none" alt="camera preview">
     </div>
 
-    <div class="d-flex align-items-center gap-2 mb-2">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
       <span class="fw-semibold" data-i18n="camera_media">已保存的相机媒体</span>
       <span id="camCount" class="small text-secondary"></span>
+      <input id="camSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
+      <label class="small text-secondary" data-i18n="limit_label">数量</label><select id="camLimit" class="form-select form-select-sm w-auto"><option value="20">20</option><option value="50" selected>50</option><option value="100">100</option><option value="200">200</option></select>
+      <label class="small text-secondary"><input type="checkbox" class="form-check-input" id="camSelectAll"> <span data-i18n="select_all">全选</span></label>
+      <button id="camBatchDel" class="btn btn-sm btn-outline-danger" disabled data-i18n="batch_delete">批量删除</button>
     </div>
     <div id="camMediaGrid" class="row g-2"></div>
     <div id="camMediaEmpty" class="alert alert-secondary d-none" data-i18n="camera_media_empty">暂无相机照片或视频</div>

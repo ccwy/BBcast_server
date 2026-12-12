@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -18,7 +19,10 @@ import (
 	"bbcast/server/internal/logx"
 	"bbcast/server/internal/media"
 	"bbcast/server/internal/pki"
+	"bbcast/server/internal/recording"
 	"bbcast/server/internal/store"
+	"bbcast/server/internal/transport"
+	"bbcast/server/internal/turnserver"
 	"bbcast/server/internal/webui"
 )
 
@@ -27,14 +31,33 @@ type Server struct {
 	St    *store.Store
 	H     *hub.Hub
 	Auth  *auth.Manager
+	Login *LoginLimiter
 	Pki   *pki.PKI
 	Art   *artifact.Store
 	Media *media.Store
+	Rec   *recording.Manager
 	Web   *webui.Server
 	Agent *agent.Server
+	Turn  *turnserver.Server
+
+	// Transport 管道注册器：每个传输通道可独立启用/禁用。
+	Transport *transport.Registry
+
+	// TrackMgr 服务端轨迹采样器；按需初始化，避免每个测试都构造后台 goroutine。
+	TrackMgr  *TrackManager
+	trackOnce sync.Once
 
 	upgrader websocket.Upgrader
 }
+
+// tracks 返回轨迹管理器（单例）。轨迹采样在服务端进行，与浏览器连接无关。
+func (s *Server) tracks() *TrackManager {
+	s.trackOnce.Do(func() { s.TrackMgr = NewTrackManager(s) })
+	return s.TrackMgr
+}
+
+// ResumeTracks 服务启动时恢复未结束的轨迹采样。
+func (s *Server) ResumeTracks() { s.tracks().Resume() }
 
 type ctxKey int
 
@@ -50,25 +73,23 @@ const sessionCookie = "bbcast_sess"
 // pageRoutes 控制台页面路径 → webassets/pages 下的模板文件。
 // 首页 / 单独映射到 live.html，其余模块一页一个模板。
 var pageRoutes = map[string]string{
-	"/location": "location.html",
-	"/install":  "install.html",
-	"/devices":  "devices.html",
-	"/camera":   "camera.html",
-	"/gallery":  "gallery.html",
-	"/sms":      "sms.html",
-	"/calls":    "calls.html",
-	"/contacts": "contacts.html",
-	"/files":    "files.html",
-	"/apps":     "apps.html",
+	"/location":   "location.html",
+	"/install":    "install.html",
+	"/devices":    "devices.html",
+	"/camera":     "camera.html",
+	"/gallery":    "gallery.html",
+	"/sms":        "sms.html",
+	"/calls":      "calls.html",
+	"/contacts":   "contacts.html",
+	"/files":      "files.html",
+	"/apps":       "apps.html",
+	"/recordings": "recordings.html",
 }
 
-// sessionToken 统一读取会话令牌：接口用请求头，WebSocket 用查询参数，
-// 页面导航没有自定义请求头，只能依赖登录时下发的 HttpOnly Cookie。
+// sessionToken 统一读取会话令牌：接口用请求头，页面与 WebSocket 同源于 Cookie。
+// 不再接受 URL 查询参数（?t=）里的 token，避免令牌泄漏进访问日志 / 浏览器历史 / Referer。
 func sessionToken(r *http.Request) string {
 	if t := r.Header.Get("X-BB-Token"); t != "" {
-		return t
-	}
-	if t := r.URL.Query().Get("t"); t != "" {
 		return t
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil {
@@ -110,6 +131,7 @@ func (s *Server) pageSession(r *http.Request) *auth.Session {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w, r)
 	path := r.URL.Path
 	pageFile, isPage := pageRoutes[path]
 	if path == "/" {
@@ -181,15 +203,37 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleSetup(w, r)
 	case path == "/api/enroll":
 		s.handleEnroll(w, r)
+	case path == "/api/media/device/lease":
+		if !s.pipelineEnabled("file") {
+			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")
+			return
+		}
+		s.handleMediaLeaseClaim(w, r)
 	case path == "/api/media/device":
+		if !s.pipelineEnabled("file") {
+			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")
+			return
+		}
 		s.handleDeviceMediaUpload(w, r)
 	case path == "/api/media/device/chunk":
+		if !s.pipelineEnabled("file") {
+			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")
+			return
+		}
 		s.handleDeviceMediaChunk(w, r)
 	case path == "/agent":
+		if !s.pipelineEnabled("signaling") {
+			writeErr(w, http.StatusServiceUnavailable, "信令管道已禁用")
+			return
+		}
 		s.Agent.Serve(w, r)
 	case strings.HasPrefix(path, "/dl/"):
 		s.handleDownload(w, r)
 	case path == "/ws":
+		if !s.pipelineEnabled("signaling") && !s.pipelineEnabled("media") {
+			writeErr(w, http.StatusServiceUnavailable, "WebSocket 管道已禁用")
+			return
+		}
 		s.withAuth(s.handleBrowserWS)(w, r)
 	case strings.HasPrefix(path, "/api/"):
 		s.withAuth(s.dispatchAPI)(w, r)
@@ -214,6 +258,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 	switch {
 	case path == "/api/me":
 		s.handleMe(w, r, sess)
+	case path == "/api/account/credentials":
+		s.handleAccountCredentials(w, r, sess)
 	case path == "/api/logout":
 		s.handleLogout(w, r, sess)
 	case path == "/api/whoami":
@@ -232,16 +278,44 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleLocationControl(w, r, sess, "start")
 	case path == "/api/location/stop":
 		s.handleLocationControl(w, r, sess, "stop")
+	case path == "/api/location/tracks":
+		s.handleLocationTracks(w, r, sess)
+	case path == "/api/location/tracks/start":
+		s.handleLocationTrackStart(w, r, sess)
+	case path == "/api/location/tracks/stop":
+		s.handleLocationTrackStop(w, r, sess)
+	case path == "/api/location/tracks/delete":
+		s.handleLocationTrackDelete(w, r, sess)
+	case path == "/api/location/tracks/rename":
+		s.handleLocationTrackRename(w, r, sess)
+	case path == "/api/location/tracks/points":
+		s.handleLocationTrackPoints(w, r, sess)
 	case path == "/api/audio/start":
 		s.handleAudioControl(w, r, sess, "start")
 	case path == "/api/audio/stop":
 		s.handleAudioControl(w, r, sess, "stop")
+	case path == "/api/rtc/config":
+		if !s.pipelineEnabled("webrtc") {
+			writeErr(w, http.StatusServiceUnavailable, "WebRTC 管道已禁用")
+			return
+		}
+		s.handleRTCConfig(w, r, sess)
+	case path == "/api/rtc/health":
+		s.handleRTCHealth(w, r, sess)
 	case path == "/api/server-info":
 		s.handleServerInfo(w, r, sess)
 	case path == "/api/settings":
 		s.handleSettings(w, r, sess)
 	case path == "/api/client-update":
 		s.handleClientUpdate(w, r, sess)
+	case path == "/api/client-update/download":
+		s.handleClientDownload(w, r, sess)
+	case path == "/api/client-update/download/start":
+		s.handleClientDownloadStart(w, r, sess)
+	case path == "/api/client-update/download/status":
+		s.handleClientDownloadStatus(w, r, sess)
+	case path == "/api/client-update/download/cancel":
+		s.handleClientDownloadCancel(w, r, sess)
 	case path == "/api/device/diag":
 		s.handleDeviceDiag(w, r, sess)
 	case path == "/api/device/rename":
@@ -282,6 +356,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleContactsList(w, r, sess)
 	case path == "/api/contacts/add":
 		s.handleContactsAdd(w, r, sess)
+	case path == "/api/contacts/edit":
+		s.handleContactsEdit(w, r, sess)
 	case path == "/api/contacts/delete":
 		s.handleContactsDelete(w, r, sess)
 	case path == "/api/files":
@@ -289,6 +365,10 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 	case path == "/api/files/download":
 		s.handleFileDownload(w, r, sess)
 	case path == "/api/files/upload":
+		if !s.pipelineEnabled("file") {
+			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")
+			return
+		}
 		s.handleFileUpload(w, r, sess)
 	case path == "/api/files/fetch":
 		s.handleFileFetch(w, r, sess)
@@ -306,15 +386,35 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleCallsDelete(w, r, sess)
 	case path == "/api/apps":
 		s.handleAppsList(w, r, sess)
+	case path == "/api/apps/permissions":
+		s.handleAppPermissions(w, r, sess)
 	case path == "/api/apps/open":
 		s.handleAppOpen(w, r, sess)
 	case path == "/api/apps/uninstall":
 		s.handleAppUninstall(w, r, sess)
+	case path == "/api/apps/close":
+		s.handleAppClose(w, r, sess)
+	case path == "/api/recordings":
+		s.handleRecordings(w, r, sess, "list")
+	case path == "/api/recordings/start":
+		s.handleRecordings(w, r, sess, "start")
+	case path == "/api/recordings/stop":
+		s.handleRecordings(w, r, sess, "stop")
+	case path == "/api/recordings/rename":
+		s.handleRecordings(w, r, sess, "rename")
+	case path == "/api/recordings/delete":
+		s.handleRecordings(w, r, sess, "delete")
 	case path == "/api/media":
 		s.handleMediaList(w, r, sess)
+	case path == "/api/screenshot":
+		s.handleScreenshot(w, r, sess)
 	case strings.HasPrefix(path, "/api/media/file/"):
 		s.handleMediaFile(w, r, sess)
 	case path == "/api/media/delete":
+		if !s.pipelineEnabled("file") {
+			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")
+			return
+		}
 		s.handleMediaDelete(w, r, sess)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
@@ -331,6 +431,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeErr(w http.ResponseWriter, status int, reason string) {
 	writeJSON(w, status, map[string]string{"reason": reason})
+}
+
+// pipelineEnabled 检查指定传输管道是否已启用。
+// 未配置 Transport 注册器时默认全部启用（向后兼容）。
+func (s *Server) pipelineEnabled(name string) bool {
+	if s.Transport == nil {
+		return true
+	}
+	if p, ok := s.Transport.Get(name); ok {
+		return p.Enabled()
+	}
+	return true
 }
 
 func (s *Server) currentDeviceID(sess *auth.Session) (string, bool) {
@@ -371,6 +483,7 @@ func (s *Server) doRelay(r *http.Request, sess *auth.Session, op string, args an
 		log.Printf("[中继] op=%s device=%s 失败：设备离线", op, id)
 		return hub.Result{}, http.StatusConflict, "device offline"
 	}
+	args = injectMediaLease(id, op, args)
 	start := time.Now()
 	res, err := s.H.Request(r.Context(), id, op, args, msDuration(timeoutMs))
 	if err != nil {
@@ -391,6 +504,7 @@ func (s *Server) relayTo(r *http.Request, deviceID, op string, args any, timeout
 		log.Printf("[中继] op=%s device=%s 失败：设备离线", op, deviceID)
 		return hub.Result{}, http.StatusConflict, "device offline"
 	}
+	args = injectMediaLease(deviceID, op, args)
 	start := time.Now()
 	res, err := s.H.Request(r.Context(), deviceID, op, args, msDuration(timeoutMs))
 	if err != nil {

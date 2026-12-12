@@ -19,8 +19,8 @@ android {
         applicationId = "com.bbcast.tv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 35
-        versionName = "1.1.3"
+        versionCode = 99
+        versionName = "1.4.64"
         // 客户端升级不再由 APK 自己联网检查：服务端「设备管理 › 升级客户端」把 <data>/client-apk 里的包推下来安装
         // 服务端默认地址与默认公钥（CA 证书 base64）。由 GitHub Actions Secrets 打包时注入：
         //   -Pbbcast.serverDomain="$SERVER_DOMAIN" -Pbbcast.serverPubKey="$SERVER_PUBKEY"
@@ -34,8 +34,29 @@ android {
 
     buildFeatures { buildConfig = true }
 
-    // 已移除 WebRTC 原生库，APK 不再包含 .so，按 ABI 分包只会产出几个完全相同的包，
-    // 因此只产出一个 universal APK。
+    // 传输能力 flavor：同一份源码产出两个客户端
+    //   full   —— 保留 WebRTC(DataChannel) 传输，功能与现网客户端一致
+    //   wsonly —— 仅 WS 中继传输：不引入 WebRTC 依赖、不含 libjingle 原生库，安装包更小
+    // 两者共享全部业务代码；差异仅在 rtc 包(src/full 真实现 / src/wsonly 空桩)与一条依赖。
+    flavorDimensions += "transport"
+    productFlavors {
+        create("full") {
+            dimension = "transport"
+            buildConfigField("String", "TRANSPORT", "\"full\"")
+        }
+        create("wsonly") {
+            dimension = "transport"
+            // 与全量客户端使用同一 applicationId(=namespace com.bbcast.tv)，即“不带 RTC 的同一个 App”：
+            // 虚拟屏/推送安装/无障碍/定位等按“包”授权的系统能力无需重新授权，行为与全量客户端一致。
+            // 注意：因此 wsonly 与 full 不能装在同一台设备（同一包名，二选一）。
+            // versionName 加 -ws 仅用于产物/版本展示区分，不影响 applicationId。
+            versionNameSuffix = "-ws"
+            buildConfigField("String", "TRANSPORT", "\"ws\"")
+        }
+    }
+
+    // WebRTC 原生库随 Stream 的 libwebrtc 一起打包（含 arm64-v8a/armeabi-v7a/x86_64），
+    // 继续只产出一个 universal APK，避免不同 ABI 包内容不一致。
     if (keystore != null) {
         signingConfigs {
             create("release") {
@@ -47,10 +68,26 @@ android {
         }
     }
 
+    // CI 每次 runner 都是干净的，默认 debug key 每次重新生成，导致新包无法覆盖旧包
+    // （INSTALL_FAILED_UPDATE_INCOMPATIBLE）。仓库内固定一把仅用于 debug 的签名钥匙，
+    // 让 GitHub Actions 的连续构建可以互相覆盖安装。release 仍只使用仓库外的正式 key。
+    val ciDebugKeystore = rootProject.file("ci-debug.keystore")
+    if (ciDebugKeystore.exists()) {
+        signingConfigs {
+            create("ciDebug") {
+                storeFile = ciDebugKeystore
+                storePassword = "android"
+                keyAlias = "bbcast"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         // 当前 CI 出的是 debug 包；debug 也开 R8，才能把 BouncyCastle/WebRTC 里
         // 没有走到的类真正裁掉，而不是只靠 release 才瘦身。
         debug {
+            if (ciDebugKeystore.exists()) signingConfig = signingConfigs.getByName("ciDebug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -86,6 +123,9 @@ dependencies {
     implementation("dev.mobile:dadb:2.0.0")
     implementation("com.google.zxing:core:3.5.4")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    // WebRTC DataChannel 传输（与 DD-Remote 相同的 libwebrtc 版本，内含 org.webrtc.*）
+    // 只打进 full flavor；wsonly 不引入，因此该变体 APK 内不会有 libjingle_peerconnection_so.so
+    add("fullImplementation", "io.getstream:stream-video-webrtc-android:145.19.0")
     testImplementation("junit:junit:4.13.2")
     // 安卓自带的 org.json 在 JVM 单元测试里是空壳，测试用真实实现
     testImplementation("org.json:json:20260814")

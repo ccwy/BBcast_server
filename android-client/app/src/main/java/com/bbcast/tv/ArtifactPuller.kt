@@ -40,6 +40,7 @@ object ArtifactPuller {
             }
 
             // 阶段 1：开始下载
+            Diag.log("[推送] 开始下载 $name（预期 ${size / 1024}KB）")
             if (pushId.isNotEmpty()) {
                 client.sendPushStatus(pushId, "DOWNLOADING")
             }
@@ -71,7 +72,7 @@ object ArtifactPuller {
                         tmp.delete()
                         throw IOException("sha256 不一致：$got != $sha256")
                     }
-                    Diag.log("制品下载完成：$name ($artifactId)")
+                    Diag.log("[推送] 下载完成且 sha256 校验通过：$name（${tmp.length() / 1024}KB）")
                     // 阶段 2：下载完成
                     if (pushId.isNotEmpty()) {
                         client.sendPushStatus(pushId, "DOWNLOADED")

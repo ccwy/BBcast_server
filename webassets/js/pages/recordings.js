@@ -1,0 +1,581 @@
+// 录音页：设备端录音（停止后自动上传）、服务端录音、实时对话、客户端麦克风监听，以及录音文件管理。
+import WaveSurfer from '../../lib/wavesurfer.esm.js';
+import { $ } from '../core/dom.js';
+import { api } from '../core/auth.js';
+import { currentDeviceId, onDevicesChange } from '../core/devices.js';
+import { initI18n, t, onLangChange } from '../core/i18n.js';
+import { mountNav } from '../components/nav.js';
+import { createSocket } from '../features/ws.js';
+import { friendlyError } from '../core/remote.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
+
+mountNav('recordings');
+
+const state = {
+  talkOn: false, listenOn: false, deviceRecOn: false, serverRecOn: false,
+  ws: null, wsReady: false, audioCtx: null, micStream: null, micNode: null,
+  items: [], deviceId: '',
+};
+
+// 每个录音行一个波形播放器；列表重绘时销毁，避免残留 audio 元素和定时器。
+let recQuery = '';
+const recSelected = new Set();
+const recRows = () => {
+  let rows = recQuery ? state.items.filter(x => (x.name||'').toLowerCase().includes(recQuery)) : state.items;
+  return rows.slice(0, parseInt(($('#recLimit')||{}).value || '50', 10));
+};
+function syncRecBatch() { const rows = recRows(); syncSelectAll($('#recSelectAll'), rows.length, rows.filter(x=>recSelected.has(x.id)).length); syncBatchBtn($('#recBatchDel'), recSelected.size); }
+const players = new Map();
+const blobCache = new Map();
+
+function setMsg(text, kind = 'secondary') {
+  const el = $('#recMsg');
+  if (!el) return;
+  const colors = { danger: 'text-danger', warning: 'text-danger', success: 'text-success', info: 'text-secondary', secondary: 'text-secondary' };
+  el.className = 'small ' + (colors[kind] || 'text-secondary');
+  el.textContent = text || '';
+}
+
+function setStatus(key) {
+  const el = $('#recStatus');
+  if (el) el.textContent = t(key);
+}
+
+function fmtSize(n) {
+  if (!n) return '0 B';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function fmtDuration(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m + ':' + String(s).padStart(2, '0');
+}
+
+function fmtTime(v) {
+  if (!v) return '';
+  try { return new Date(v).toLocaleString(); } catch (_) { return String(v); }
+}
+
+function needDevice() {
+  if (currentDeviceId()) return true;
+  setMsg(t('rec_need_device'), 'warning');
+  return false;
+}
+
+async function readJSON(r) {
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) throw new Error(j.reason || ('HTTP ' + r.status));
+  return j;
+}
+
+async function post(url, body) {
+  return readJSON(await api(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
+  }));
+}
+
+// ---------- 录音列表 ----------
+function badge(text, cls) {
+  const s = document.createElement('span');
+  s.className = 'badge ' + cls;
+  s.textContent = text;
+  return s;
+}
+
+function destroyPlayers() {
+  for (const ws of players.values()) {
+    try { ws.destroy(); } catch (_) {}
+  }
+  players.clear();
+}
+
+function itemFileName(it) {
+  const base = String(it.name || it.id || 'recording').trim();
+  const ext = String(it.ext || '').replace(/^\./, '');
+  if (!ext) return base;
+  return base.toLowerCase().endsWith('.' + ext.toLowerCase()) ? base : base + '.' + ext;
+}
+
+function renderList() {
+  const tb = $('#recTbody');
+  if (!tb) return;
+  destroyPlayers();
+  tb.replaceChildren();
+  const rows = recRows();
+  $('#recEmpty').classList.toggle('d-none', rows.length > 0);
+  rows.forEach((it, idx) => {
+    const tr = document.createElement('tr');
+    const chkTd = document.createElement('td');
+    chkTd.appendChild(makeCheck(recSelected.has(it.id), on => { on ? recSelected.add(it.id) : recSelected.delete(it.id); syncRecBatch(); }));
+    tr.appendChild(chkTd);
+    const noTd = document.createElement('td');
+    noTd.className = 'small text-secondary';
+    noTd.textContent = String(idx + 1);
+    tr.appendChild(noTd);
+    const nameTd = document.createElement('td');
+    const name = document.createElement('div');
+    name.className = 'fw-semibold';
+    name.textContent = it.name || it.id;
+    nameTd.appendChild(name);
+
+    // wavesurfer 容器：点击“播放”后按需拉取带鉴权的 blob，再交给播放器解码。
+    const wave = document.createElement('div');
+    wave.className = 'rec-wave';
+    wave.style.width = '320px';
+    wave.style.maxWidth = '100%';
+    wave.style.height = '38px';
+    nameTd.appendChild(wave);
+    tr.appendChild(nameTd);
+
+    const storageTd = document.createElement('td');
+    storageTd.appendChild(badge(t('rec_storage_server'), 'text-bg-success'));
+    tr.appendChild(storageTd);
+
+    const originTd = document.createElement('td');
+    originTd.textContent = t('rec_origin_' + it.origin);
+    tr.appendChild(originTd);
+
+    const durTd = document.createElement('td');
+    durTd.textContent = it.duration ? fmtDuration(it.duration) : '—';
+    tr.appendChild(durTd);
+
+    const sizeTd = document.createElement('td');
+    sizeTd.textContent = fmtSize(it.size);
+    tr.appendChild(sizeTd);
+
+    const timeTd = document.createElement('td');
+    timeTd.className = 'small text-secondary';
+    timeTd.textContent = fmtTime(it.createdAt);
+    tr.appendChild(timeTd);
+
+    const actTd = document.createElement('td');
+    actTd.className = 'text-end text-nowrap';
+    const play = document.createElement('button');
+    play.className = 'btn btn-sm btn-outline-info me-1';
+    play.textContent = t('rec_play');
+    play.dataset.on = '';
+    play.onclick = () => togglePlay(it, wave, play);
+    const dl = document.createElement('button');
+    dl.className = 'btn btn-sm btn-outline-secondary me-1';
+    dl.textContent = t('rec_download');
+    dl.onclick = () => downloadItem(it);
+    const rn = document.createElement('button');
+    rn.className = 'btn btn-sm btn-outline-light me-1';
+    rn.textContent = t('rec_rename');
+    rn.onclick = () => renameItem(it);
+    const del = document.createElement('button');
+    del.className = 'btn btn-sm btn-outline-danger';
+    del.textContent = t('rec_delete');
+    del.onclick = () => deleteItem(it);
+    actTd.append(play, dl, rn, del);
+    tr.appendChild(actTd);
+    tb.appendChild(tr);
+  });
+  syncRecBatch();
+}
+
+async function loadList() {
+  try {
+    const r = await api('/api/recordings');
+    const j = await readJSON(r);
+    state.items = j.items || [];
+    renderList();
+  } catch (e) {
+    setMsg(t('rec_load_fail', friendlyError(e)), 'danger');
+  }
+}
+
+async function getBlob(it) {
+  if (blobCache.has(it.id)) return blobCache.get(it.id);
+  const r = await api(it.url);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const blob = await r.blob();
+  if (!blob.size) throw new Error('empty recording');
+  blobCache.set(it.id, blob);
+  return blob;
+}
+
+async function togglePlay(it, wave, btn) {
+  let ws = players.get(it.id);
+  if (ws && ws.isPlaying()) {
+    ws.pause();
+    btn.textContent = t('rec_play');
+    return;
+  }
+  btn.disabled = true;
+  try {
+    if (!ws) {
+      ws = WaveSurfer.create({
+        container: wave,
+        height: 38,
+        waveColor: '#6c757d',
+        progressColor: '#0dcaf0',
+        cursorColor: '#0dcaf0',
+        cursorWidth: 1,
+        barWidth: 2,
+        barGap: 2,
+        barRadius: 2,
+        normalize: true,
+        sampleRate: 44100,
+      });
+      ws.on('play', () => { btn.textContent = t('rec_pause'); });
+      ws.on('pause', () => { btn.textContent = t('rec_play'); });
+      ws.on('finish', () => { btn.textContent = t('rec_play'); });
+      ws.on('error', err => setMsg(friendlyError(err), 'danger'));
+      players.set(it.id, ws);
+      await ws.loadBlob(await getBlob(it));
+    }
+    await ws.play();
+  } catch (e) {
+    try { ws?.destroy(); } catch (_) {}
+    players.delete(it.id);
+    setMsg(t('rec_play_fail', friendlyError(e)), 'danger');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function downloadItem(it) {
+  try {
+    const blob = await getBlob(it);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = itemFileName(it);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  } catch (e) {
+    setMsg(t('rec_download_fail', friendlyError(e)), 'danger');
+  }
+}
+
+async function renameItem(it) {
+  const name = prompt(t('rec_rename_prompt'), it.name || '');
+  if (name === null) return;
+  const v = name.trim();
+  if (!v) return;
+  try {
+    await post('/api/recordings/rename', { id: it.id, name: v });
+    await loadList();
+  } catch (e) { setMsg(friendlyError(e), 'danger'); }
+}
+
+async function deleteItem(it) {
+  if (!confirm(t('rec_delete_confirm', it.name || it.id))) return;
+  try {
+    await post('/api/recordings/delete', { id: it.id });
+    blobCache.delete(it.id);
+    if (state.items.some(x => x.id === it.id)) state.items = state.items.filter(x => x.id !== it.id);
+    renderList();
+  } catch (e) { setMsg(friendlyError(e), 'danger'); }
+}
+
+// ---------- 音频播放（实时对话） ----------
+function ensureAudio() {
+  if (!state.audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) state.audioCtx = new AC();
+  }
+  if (state.audioCtx && state.audioCtx.state === 'suspended') state.audioCtx.resume();
+  return state.audioCtx;
+}
+
+let playNext = 0;
+function playPcm(pcm, sr) {
+  const c = ensureAudio();
+  if (!c) return;
+  const buf = c.createBuffer(1, pcm.length, sr || 44100);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = c.createBufferSource();
+  src.buffer = buf;
+  src.connect(c.destination);
+  const now = c.currentTime;
+  if (playNext < now + 0.05 || playNext > now + 0.35) playNext = now + 0.05;
+  try { src.start(playNext); } catch (_) {}
+  playNext += buf.duration;
+}
+
+function onAudioBinary(u8) {
+  if (!u8 || u8.byteLength < 8 || u8[0] !== 3 || (!state.talkOn && !state.listenOn)) return;
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const sr = dv.getUint32(2, true);
+  if (sr < 8000 || sr > 48000) return;
+  const payload = u8.subarray(6);
+  if (!payload.byteLength || payload.byteLength % 2) return;
+  playPcm(new Int16Array(payload.slice().buffer, 0, payload.byteLength / 2), sr);
+}
+
+// ---------- 客户端麦克风监听 ----------
+async function startListen() {
+  if (!needDevice()) return;
+  if (!state.wsReady) { setMsg(t('rec_ws_not_ready'), 'warning'); return; }
+  if (state.talkOn || state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  setMsg(t('rec_listen_starting'), 'secondary');
+  try {
+    const j = await post('/api/audio/start', { source: 'mic', forceWs: true });
+    if (!j.started) throw new Error(j.reason || t('rec_mic_start_fail'));
+    ensureAudio();
+    state.listenOn = true;
+    setButton($('#recListen'), true, t('rec_listen_stop'));
+    setStatus('rec_status_listen');
+    setMsg(t('rec_listen_hint'), 'success');
+  } catch (e) {
+    state.listenOn = false;
+    setMsg(friendlyError(e), 'danger');
+  }
+}
+
+async function stopListen(silent = false) {
+  state.listenOn = false;
+  try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}
+  setButton($('#recListen'), false, t('rec_listen'));
+  setStatus('rec_idle');
+  if (!silent) setMsg('', 'secondary');
+}
+
+// ---------- 实时对话 ----------
+function pcm16Bytes(float32, inRate, outRate = 44100) {
+  const ratio = inRate / outRate;
+  const n = Math.floor(float32.length / ratio);
+  const out = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    let s = float32[Math.floor(i * ratio)] || 0;
+    s = Math.max(-1, Math.min(1, s));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return new Uint8Array(out.buffer);
+}
+
+/** 对讲音频帧：[0]=3 [1]=0 [2..5]=sampleRate uint32 LE [6..]=PCM16LE */
+function audioFrame(pcm, sr = 44100) {
+  const out = new Uint8Array(6 + pcm.byteLength);
+  out[0] = 3;
+  out[1] = 0;
+  new DataView(out.buffer).setUint32(2, sr, true);
+  out.set(pcm, 6);
+  return out;
+}
+
+async function startTalk() {
+  if (!needDevice()) return;
+  if (!state.wsReady) { setMsg(t('rec_ws_not_ready'), 'warning'); return; }
+  if (state.listenOn || state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setMsg(t('rec_mic_unsupported'), 'warning');
+    return;
+  }
+  setMsg(t('rec_talk_starting'), 'secondary');
+  try {
+    const j = await post('/api/audio/start', { source: 'mic', forceWs: true });
+    if (!j.started) throw new Error(j.reason || t('rec_mic_start_fail'));
+    ensureAudio();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    state.micStream = stream;
+    const c = ensureAudio();
+    const src = c.createMediaStreamSource(stream);
+    const node = c.createScriptProcessor(4096, 1, 1);
+    const mute = c.createGain();
+    mute.gain.value = 0;
+    node.onaudioprocess = e => {
+      if (!state.talkOn || !state.wsReady || !state.ws) return;
+      const pcm = pcm16Bytes(e.inputBuffer.getChannelData(0), c.sampleRate, 44100);
+      state.ws.sendBinary(audioFrame(pcm, 44100));
+    };
+    src.connect(node); node.connect(mute); mute.connect(c.destination);
+    state.micNode = { src, node, mute };
+    state.talkOn = true;
+    setButton($('#recTalk'), true, t('rec_talk_stop'));
+    setStatus('rec_status_talk');
+    setMsg(t('rec_talk_hint'), 'success');
+  } catch (e) {
+    await stopTalk(true);
+    setMsg(friendlyError(e), 'danger');
+  }
+}
+
+async function stopTalk(silent = false) {
+  state.talkOn = false;
+  if (state.micNode) {
+    try { state.micNode.node.disconnect(); state.micNode.src.disconnect(); state.micNode.mute.disconnect(); } catch (_) {}
+    state.micNode = null;
+  }
+  if (state.micStream) {
+    try { state.micStream.getTracks().forEach(x => x.stop()); } catch (_) {}
+    state.micStream = null;
+  }
+  if (state.ws && state.wsReady) state.ws.send(JSON.stringify({ type: 'talk_stop' }));
+  try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}
+  setButton($('#recTalk'), false, t('rec_talk'));
+  setStatus('rec_idle');
+  if (!silent) setMsg('', 'secondary');
+}
+
+// ---------- 设备端 / 服务端录音 ----------
+async function startDeviceRec() {
+  if (!needDevice()) return;
+  if (state.talkOn || state.listenOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  const name = '设备录音-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
+  setMsg(t('rec_device_starting'), 'secondary');
+  try {
+    await post('/api/recordings/start', { mode: 'device', name });
+    state.deviceRecOn = true;
+    setButton($('#recDevice'), true, t('rec_device_stop'));
+    setStatus('rec_status_device');
+    setMsg(t('rec_device_hint'), 'info');
+  } catch (e) { setMsg(friendlyError(e), 'danger'); }
+}
+
+async function stopDeviceRec() {
+  const btn = $('#recDevice');
+  if (btn) btn.disabled = true;
+  setMsg(t('rec_uploading'), 'secondary');
+  try {
+    const j = await post('/api/recordings/stop', { mode: 'device' });
+    state.deviceRecOn = false;
+    setButton(btn, false, t('rec_device'));
+    setStatus('rec_idle');
+    setMsg(t('rec_saved'), 'success');
+    await loadList();
+    return j;
+  } catch (e) {
+    state.deviceRecOn = false;
+    setButton(btn, false, t('rec_device'));
+    setStatus('rec_idle');
+    setMsg(friendlyError(e), 'danger');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function startServerRec() {
+  if (!needDevice()) return;
+  if (state.talkOn || state.listenOn || state.deviceRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  const name = '服务端录音-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
+  setMsg(t('rec_server_starting'), 'secondary');
+  try {
+    await post('/api/recordings/start', { mode: 'server', name });
+    state.serverRecOn = true;
+    setButton($('#recServer'), true, t('rec_server_stop'));
+    setStatus('rec_status_server');
+    setMsg(t('rec_server_hint'), 'info');
+  } catch (e) { setMsg(friendlyError(e), 'danger'); }
+}
+
+async function stopServerRec() {
+  const btn = $('#recServer');
+  if (btn) btn.disabled = true;
+  setMsg(t('rec_server_stopping'), 'secondary');
+  try {
+    await post('/api/recordings/stop', { mode: 'server' });
+    state.serverRecOn = false;
+    setButton(btn, false, t('rec_server'));
+    setStatus('rec_idle');
+    setMsg(t('rec_saved'), 'success');
+    await loadList();
+  } catch (e) {
+    state.serverRecOn = false;
+    setButton(btn, false, t('rec_server'));
+    setStatus('rec_idle');
+    setMsg(friendlyError(e), 'danger');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ---------- 按钮状态 ----------
+// 四个麦克风按钮互斥：任一开启时其余三个禁用，当前按钮可点停止。
+function syncMicButtons() {
+  const map = [['#recTalk', state.talkOn], ['#recListen', state.listenOn],
+    ['#recDevice', state.deviceRecOn], ['#recServer', state.serverRecOn]];
+  const anyOn = map.some(([, on]) => on);
+  for (const [sel, on] of map) {
+    const el = $(sel);
+    if (el) el.disabled = anyOn && !on;
+  }
+}
+
+function setButton(el, on, label) {
+  if (!el) return;
+  el.textContent = label;
+  el.dataset.on = on ? '1' : '';
+  el.classList.toggle('btn-danger', on && el.id === 'recTalk');
+  el.classList.toggle('btn-outline-danger', !on && el.id === 'recTalk');
+  syncMicButtons();
+}
+
+function bind() {
+  $('#recTalk').onclick = () => state.talkOn ? stopTalk() : startTalk();
+  $('#recListen').onclick = () => state.listenOn ? stopListen() : startListen();
+  $('#recDevice').onclick = () => state.deviceRecOn ? stopDeviceRec() : startDeviceRec();
+  $('#recServer').onclick = () => state.serverRecOn ? stopServerRec() : startServerRec();
+  onDevicesChange(() => {
+    const id = currentDeviceId();
+    if (!id) setMsg(t('rec_need_device'), 'warning');
+    if (id === state.deviceId) return;
+    state.deviceId = id;
+    loadList();
+  });
+  onLangChange(() => {
+    renderList();
+    setStatus(state.talkOn ? 'rec_status_talk' : state.listenOn ? 'rec_status_listen' : state.deviceRecOn ? 'rec_status_device' : state.serverRecOn ? 'rec_status_server' : 'rec_idle');
+  });
+}
+
+async function main() {
+  bind();
+  bindEnterSearch($('#recSearch'), v => { recQuery = v.toLowerCase(); renderList(); });
+  ['input','change'].forEach(ev => $('#recLimit').addEventListener(ev, renderList));
+  $('#recSelectAll').onchange = e => { recRows().forEach(x => e.target.checked ? recSelected.add(x.id) : recSelected.delete(x.id)); renderList(); };
+  $('#recBatchDel').onclick = async () => {
+    const sel = state.items.filter(x => recSelected.has(x.id));
+    const r = await batchDelete(sel, it => post('/api/recordings/delete', { id: it.id }));
+    if (!r) return;
+    sel.forEach(it => blobCache.delete(it.id));
+    recSelected.clear();
+    await loadList();
+    setMsg(batchResultText(r), r.fail ? 'danger' : 'success');
+  };
+  await initI18n();
+  await loadList();
+  // 录音文件实时自动刷新：文件夹有变动时列表自动更新（5 秒轮询，签名不变不重绘，避免打断播放）
+  setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const r = await api('/api/recordings');
+      if (!r.ok) return;
+      const d = await r.json().catch(() => ({}));
+      const items = (d && (d.items || d.recordings)) || [];
+      const sig = items.map(i => i.id + ':' + (i.size || 0)).join(',');
+      if (sig !== state.items.map(i => i.id + ':' + (i.size || 0)).join(',')) {
+        state.items = items;
+        renderList();
+      }
+    } catch (_) {}
+  }, 5000);
+  state.ws = createSocket({
+    onOpen: () => { state.wsReady = true; },
+    onClose: () => { state.wsReady = false; if (state.talkOn) stopTalk(true); if (state.listenOn) stopListen(true); },
+    onMessage: m => {
+      if (m instanceof ArrayBuffer) onAudioBinary(new Uint8Array(m));
+    },
+  });
+  window.addEventListener('beforeunload', () => {
+    if (state.talkOn && state.ws && state.wsReady) {
+      try { state.ws.send(JSON.stringify({ type: 'talk_stop' })); } catch (_) {}
+    }
+    if (state.listenOn) {
+      try { navigator.sendBeacon('/api/audio/stop'); } catch (_) {}
+    }
+  });
+}
+
+main();

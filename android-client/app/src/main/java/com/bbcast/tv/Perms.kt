@@ -3,6 +3,7 @@ package com.bbcast.tv
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import org.json.JSONArray
@@ -16,7 +17,7 @@ import org.json.JSONObject
  * 状态随 state 帧上报（见 StatePublisher），网页按「名称：已授权/未授权」+颜色显示。
  */
 object Perms {
-    data class Item(val id: String, val name: String, val granted: Boolean)
+    data class Item(val id: String, val name: String, val granted: Boolean, val detail: String? = null)
 
     private fun granted(ctx: Context, perm: String): Boolean =
         ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
@@ -45,20 +46,34 @@ object Perms {
     fun installGranted(ctx: Context): Boolean =
         if (Build.VERSION.SDK_INT >= 26) ctx.packageManager.canRequestPackageInstalls() else true
 
-    /** 截图能力：Android 11+ 依赖无障碍 takeScreenshot；低版本走 ADB，按无障碍是否开启估算 */
+    /** 截图能力：Android 11+ 依赖无障碍 takeScreenshot；低版本/无障碍不可用时看 ADB 是否已授权。 */
     fun screenshotGranted(ctx: Context): Boolean =
-        (Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility) && Build.VERSION.SDK_INT >= 30
+        ((Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility) && Build.VERSION.SDK_INT >= 30) ||
+            Adb.isAuthorized(ctx)
 
     /** 通讯录：读取与写入都需要（新增/删除联系人才可用） */
     fun contactsGranted(ctx: Context): Boolean =
         granted(ctx, Manifest.permission.READ_CONTACTS) && granted(ctx, Manifest.permission.WRITE_CONTACTS)
 
+    private fun smsItem(ctx: Context): Item {
+        val read = granted(ctx, Manifest.permission.READ_SMS)
+        val send = granted(ctx, Manifest.permission.SEND_SMS)
+        val detail = when {
+            read && send -> null
+            read -> "仅读取已授权"
+            send -> "仅发送已授权"
+            else -> null
+        }
+        return Item("sms", "短信", read && send, detail)
+    }
+
     fun list(ctx: Context): List<Item> {
         val items = mutableListOf(
             Item("camera", "相机", granted(ctx, Manifest.permission.CAMERA)),
             Item("microphone", "麦克风", granted(ctx, Manifest.permission.RECORD_AUDIO)),
-            Item("sms", "短信读取", granted(ctx, Manifest.permission.READ_SMS)),
-            Item("sms_send", "短信发送", granted(ctx, Manifest.permission.SEND_SMS)),
+            // 读取/发送在系统里是两个运行时权限，但网页只需要一个“短信”入口：
+            // 两项都授予才算已授权；只授予其中一项时用 detail 说明缺哪一项。
+            smsItem(ctx),
             Item("call_log", "通话记录", granted(ctx, Manifest.permission.READ_CALL_LOG) && granted(ctx, Manifest.permission.WRITE_CALL_LOG)),
             Item("call", "拨打电话", granted(ctx, Manifest.permission.CALL_PHONE)),
             Item("contacts", "通讯录", contactsGranted(ctx)),
@@ -76,6 +91,8 @@ object Perms {
         items.add(Item("screen", "屏幕录制", ScreenCaptureService.running))
         items.add(Item("screenshot", "截图", screenshotGranted(ctx)))
         items.add(Item("accessibility", "无障碍", Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility))
+        val adb = Adb.status(ctx)
+        items.add(Item("adb", ctx.getString(R.string.adb_perm_name), adb.auth == Adb.Auth.AUTHORIZED, ctx.getString(adb.detail)))
         items.add(Item("boot", "开机自启", true))
         return items
     }
@@ -83,7 +100,7 @@ object Perms {
     fun statusJson(ctx: Context): JSONArray {
         val arr = JSONArray()
         for (it in list(ctx)) {
-            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted))
+            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted).put("detail", it.detail ?: ""))
         }
         return arr
     }
@@ -111,6 +128,34 @@ object Perms {
         }
         return perms.toTypedArray()
     }
+
+    /**
+     * 网页「客户端权限」列表点击未授权项时调用：拉起客户端界面，由界面弹出系统授权框/打开对应设置页。
+     * 这里只负责发起，实际结果通过 state 帧的 perms 回传。
+     */
+    fun request(ctx: Context, id: String): Boolean {
+        if (id !in REQUESTABLE) {
+            Diag.log("[权限] 网页请求了不支持的权限：$id")
+            return false
+        }
+        return try {
+            ctx.startActivity(
+                Intent(ctx, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra("req_perm", id)
+            )
+            Diag.log("[权限] 网页请求授权：$id")
+            true
+        } catch (e: Exception) {
+            Diag.log("[权限] 拉起授权界面失败（$id）：${e.javaClass.simpleName}: ${e.message}")
+            false
+        }
+    }
+
+    private val REQUESTABLE = setOf(
+        "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
+        "location", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb",
+    )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */
     fun requestAll(activity: Activity, reqCode: Int = 2001) {

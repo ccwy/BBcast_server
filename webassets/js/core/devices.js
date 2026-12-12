@@ -10,7 +10,7 @@ const DEVICE_KEY = 'bbcast-device-id';
 const savedDevice = () => { try { return localStorage.getItem(DEVICE_KEY) || ''; } catch (_) { return ''; } };
 const rememberDevice = id => { try { if (id) localStorage.setItem(DEVICE_KEY, id); else localStorage.removeItem(DEVICE_KEY); } catch (_) {} };
 
-export const devState = { list: [], currentId: savedDevice() };
+export const devState = { list: [], currentId: savedDevice(), loaded: false, loading: false, error: '' };
 const devicesListeners = [];
 const changeListeners = [];
 
@@ -30,11 +30,15 @@ async function syncSelection(id) {
 }
 
 export async function fetchDevices() {
+  if (devState.loading) return;
+  devState.loading = true;
   try {
     const r = await api('/api/devices');
-    if (!r.ok) return;
+    if (!r.ok) throw new Error('HTTP ' + r.status);
     const data = await r.json();
     devState.list = data.devices || [];
+    devState.loaded = true;
+    devState.error = '';
     if (data.fingerprint) {
       const addr = document.getElementById('srvAddr');
       const fp = document.getElementById('caFp');
@@ -78,7 +82,16 @@ export async function fetchDevices() {
     renderStatus();
     notifyDevices();
     if (changed) notifyChange();
-  } catch (_) { /* 忽略瞬时错误 */ }
+  } catch (e) {
+    // 以前这里静默吞异常，接口 500/401 时下拉框会一直空白，现场无法判断是没设备还是没加载成功。
+    devState.error = (e && e.message) ? e.message : 'network';
+    devState.loaded = true;
+    console.warn('[devices] 设备列表加载失败', e);
+    renderDeviceSelect();
+    renderStatus();
+  } finally {
+    devState.loading = false;
+  }
 }
 
 export function renderDeviceSelect() {
@@ -87,8 +100,16 @@ export function renderDeviceSelect() {
   sel.replaceChildren();
   if (!devState.list.length) {
     const o = document.createElement('option');
-    o.textContent = t('status_none');
-    o.value = '';
+    if (devState.error) {
+      o.textContent = t('status_load_failed');
+      o.value = '__retry__';
+    } else if (!devState.loaded) {
+      o.textContent = t('status_loading');
+      o.value = '';
+    } else {
+      o.textContent = t('status_none');
+      o.value = '';
+    }
     sel.appendChild(o);
     return;
   }
@@ -104,13 +125,26 @@ export function renderDeviceSelect() {
 export function renderStatus() {
   const el = $('#devStatus');
   if (!el) return;
+  if (devState.error) {
+    el.className = 'badge rounded-pill text-bg-danger';
+    el.textContent = t('status_load_failed');
+    el.title = devState.error;
+    return;
+  }
+  if (!devState.loaded) {
+    el.className = 'badge rounded-pill text-bg-secondary';
+    el.textContent = t('status_loading');
+    return;
+  }
   const d = devState.list.find(x => x.id === devState.currentId);
+  el.title = '';
   if (!d) { el.className = 'badge rounded-pill text-bg-secondary'; el.textContent = t('status_none'); return; }
   el.className = 'badge rounded-pill ' + (d.online ? 'text-bg-success' : 'text-bg-secondary');
   el.textContent = (d.name || d.id.slice(0, 8)) + ' · ' + (d.online ? t('status_online') : t('status_offline'));
 }
 
 export async function selectDevice(id) {
+  if (id === '__retry__') { fetchDevices(); return; }
   if (!id || id === devState.currentId) return;
   await api('/api/select-device', { method: 'POST', body: JSON.stringify({ id }), headers: { 'Content-Type': 'application/json' } });
   devState.currentId = id;

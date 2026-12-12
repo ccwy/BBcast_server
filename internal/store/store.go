@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,21 @@ type Store struct {
 	memMu     sync.RWMutex
 	artifacts []Artifact
 	locations map[string]Location
+
+	// devices 全量内存缓存：设备列表/状态查询每页每轮询都读，走内存；
+	// 只有设备数据变化时才写数据库并同步缓存。
+	devMu   sync.RWMutex
+	devices map[string]Device
+
+	// pushes 推送记录内存缓存：状态帧每帧都要合并推送记录，走内存；
+	// 推送状态变化时写库并同步缓存。
+	pushMu sync.RWMutex
+	pushes map[string]PushRecord
+
+	// userCount/settings 内存缓存：每页请求都要判断是否已初始化/读配置，走内存。
+	metaMu    sync.RWMutex
+	userCount int
+	settings  map[string]string
 }
 
 func NewID() string {
@@ -49,9 +65,12 @@ func Load(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, dir: dir, locations: make(map[string]Location)}
+	s := &Store{db: db, dir: dir, locations: make(map[string]Location), devices: make(map[string]Device), pushes: make(map[string]PushRecord)}
 	// 进程刚启动没有任何活跃 WS 连接：把所有设备标记为离线（在线状态由 hub 实时维护）。
 	_, _ = db.Exec(`UPDATE devices SET online=0`)
+	s.loadDevices()
+	s.loadPushes()
+	s.loadMeta()
 	// 老版本把审计写在 data/audit.jsonl，这里一次性导入数据库并删掉旧文件。
 	s.importLegacyAuditLog()
 	return s, nil
@@ -158,22 +177,55 @@ func (s *Store) importLegacyAuditLog() {
 }
 
 // ================= Users（SQLite）=================
-func (s *Store) UserCount() int {
+func (s *Store) loadMeta() {
 	var n int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
-	return n
+	s.metaMu.Lock()
+	s.userCount = n
+	s.settings = map[string]string{}
+	s.metaMu.Unlock()
+	rows, err := s.db.Query(`SELECT tenant_id,key,value FROM settings`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	for rows.Next() {
+		var tenant, key string
+		var v sql.NullString
+		if err := rows.Scan(&tenant, &key, &v); err == nil {
+			s.settings[tenant+"|"+key] = v.String
+		}
+	}
+}
+
+func (s *Store) UserCount() int {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.userCount
 }
 
 func (s *Store) CreateUser(u User) error {
 	_, err := s.db.Exec(
 		`INSERT INTO users(id,tenant_id,username,pwd_hash,salt,role,created_at) VALUES(?,?,?,?,?,?,?)`,
 		u.ID, u.TenantID, u.Username, u.PwdHash, u.Salt, u.Role, timeToMs(u.CreatedAt))
+	if err == nil {
+		s.metaMu.Lock()
+		s.userCount++
+		s.metaMu.Unlock()
+	}
 	return err
 }
 
 // ResetUsers 清空所有用户（应急恢复：BBCAST_RESET_USERS=1）。
 func (s *Store) ResetUsers() error {
 	_, err := s.db.Exec(`DELETE FROM users`)
+	if err == nil {
+		s.metaMu.Lock()
+		s.userCount = 0
+		s.metaMu.Unlock()
+	}
 	return err
 }
 
@@ -185,6 +237,21 @@ func (s *Store) UserByUsername(name string) (User, bool) {
 func (s *Store) UserByID(id string) (User, bool) {
 	return scanUser(s.db.QueryRow(
 		`SELECT id,tenant_id,username,pwd_hash,salt,role,created_at FROM users WHERE id=?`, id))
+}
+
+// UpdateUserCredentials 修改登录名与密码哈希。调用方先校验当前密码和用户名唯一性。
+func (s *Store) UpdateUserCredentials(id, username, pwdHash, salt string) error {
+	res, err := s.db.Exec(
+		`UPDATE users SET username=?,pwd_hash=?,salt=? WHERE id=?`,
+		username, pwdHash, salt, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func scanUser(row *sql.Row) (User, bool) {
@@ -220,31 +287,62 @@ func scanDevice(sc rowScanner) (Device, bool) {
 	return d, true
 }
 
+func (s *Store) loadDevices() {
+	rows, err := s.db.Query(`SELECT ` + deviceCols + ` FROM devices`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	s.devMu.Lock()
+	defer s.devMu.Unlock()
+	for rows.Next() {
+		if d, ok := scanDevice(rows); ok {
+			s.devices[d.ID] = d
+		}
+	}
+}
+
+func (s *Store) cacheDevice(d Device) {
+	s.devMu.Lock()
+	s.devices[d.ID] = d
+	s.devMu.Unlock()
+}
+
 func (s *Store) CreateDevice(d Device) error {
 	_, err := s.db.Exec(
 		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
 		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart)
+	if err == nil {
+		s.cacheDevice(d)
+	}
 	return err
 }
 
 func (s *Store) DeviceByID(id string) (Device, bool) {
-	return scanDevice(s.db.QueryRow(`SELECT `+deviceCols+` FROM devices WHERE id=?`, id))
+	s.devMu.RLock()
+	d, ok := s.devices[id]
+	s.devMu.RUnlock()
+	return d, ok
 }
 
 func (s *Store) DeviceByPubKey(tenant, pub string) (Device, bool) {
-	return scanDevice(s.db.QueryRow(`SELECT `+deviceCols+` FROM devices WHERE tenant_id=? AND pub_key=?`, tenant, pub))
+	s.devMu.RLock()
+	defer s.devMu.RUnlock()
+	for _, d := range s.devices {
+		if d.TenantID == tenant && d.PubKeyB64 == pub {
+			return d, true
+		}
+	}
+	return Device{}, false
 }
 
 func (s *Store) DevicesByTenant(tenant string) []Device {
-	rows, err := s.db.Query(`SELECT `+deviceCols+` FROM devices WHERE tenant_id=?`, tenant)
-	if err != nil {
-		return []Device{}
-	}
-	defer rows.Close()
-	out := make([]Device, 0)
-	for rows.Next() {
-		if d, ok := scanDevice(rows); ok {
+	s.devMu.RLock()
+	defer s.devMu.RUnlock()
+	out := make([]Device, 0, len(s.devices))
+	for _, d := range s.devices {
+		if d.TenantID == tenant {
 			out = append(out, d)
 		}
 	}
@@ -253,12 +351,28 @@ func (s *Store) DevicesByTenant(tenant string) []Device {
 
 func (s *Store) SetDeviceOnline(id string, online bool, lastSeen time.Time) error {
 	_, err := s.db.Exec(`UPDATE devices SET online=?, last_seen=? WHERE id=?`, b2i(online), timeToMs(lastSeen), id)
+	if err == nil {
+		s.devMu.Lock()
+		if d, ok := s.devices[id]; ok {
+			d.Online = online
+			d.LastSeen = lastSeen
+			s.devices[id] = d
+		}
+		s.devMu.Unlock()
+	}
 	return err
 }
 
 func (s *Store) SetDeviceLastSeen(id string, lastSeen time.Time) error {
-	_, err := s.db.Exec(`UPDATE devices SET last_seen=? WHERE id=?`, timeToMs(lastSeen), id)
-	return err
+	// 只更新内存：last_seen 是展示态，心跳/状态频繁更新不值得每次写库；
+	// 上下线时 SetDeviceOnline 会把最新值落库。
+	s.devMu.Lock()
+	if d, ok := s.devices[id]; ok {
+		d.LastSeen = lastSeen
+		s.devices[id] = d
+	}
+	s.devMu.Unlock()
+	return nil
 }
 
 // UpdateDevice 读-改-写：读取设备 -> 调用 fn 修改 -> 全列写回。
@@ -272,11 +386,15 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=? WHERE id=?`,
 		d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
 		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, id)
+	if err == nil {
+		s.cacheDevice(d)
+	}
 	return err
 }
 
-// DeleteDevice 删除设备，并级联删除这台设备的安装记录与内存里的定位，
-// 避免设备删掉后安装记录还挂在库里（用户要求：记录属于设备，设备没了记录也没了）。
+// DeleteDevice 删除设备时同步吊销：保留 devices 行作为墓碑并把 revoked 置 1，
+// 这样同一把公钥再次入网会被 handleEnroll 拒绝；同时清空安装记录和内存定位。
+// 删除的不只是列表项，服务端从此不再接受这把设备公钥。
 func (s *Store) DeleteDevice(id string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -286,7 +404,7 @@ func (s *Store) DeleteDevice(id string) error {
 		tx.Rollback()
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM devices WHERE id=?`, id); err != nil {
+	if _, err := tx.Exec(`UPDATE devices SET revoked=1, online=0 WHERE id=?`, id); err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -298,6 +416,20 @@ func (s *Store) DeleteDevice(id string) error {
 		delete(s.locations, id)
 	}
 	s.memMu.Unlock()
+	s.devMu.Lock()
+	if d, ok := s.devices[id]; ok {
+		d.Revoked = true
+		d.Online = false
+		s.devices[id] = d
+	}
+	s.devMu.Unlock()
+	s.pushMu.Lock()
+	for pid, p := range s.pushes {
+		if p.DeviceID == id {
+			delete(s.pushes, pid)
+		}
+	}
+	s.pushMu.Unlock()
 	return nil
 }
 
@@ -338,6 +470,31 @@ func (s *Store) CreateArtifact(a Artifact) error {
 	return nil
 }
 
+// DeleteArtifact 删除制品元数据（文件本体由 artifact.Store.Remove 清理）。
+func (s *Store) DeleteArtifact(id string) (Artifact, bool) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	for i, a := range s.artifacts {
+		if a.ID == id {
+			s.artifacts = append(s.artifacts[:i], s.artifacts[i+1:]...)
+			return a, true
+		}
+	}
+	return Artifact{}, false
+}
+
+// ArtifactSHAReferenced 判断同一内容是否还被其他制品引用（内容寻址去重，删文件前先查）。
+func (s *Store) ArtifactSHAReferenced(sha, exceptID string) bool {
+	s.memMu.RLock()
+	defer s.memMu.RUnlock()
+	for _, a := range s.artifacts {
+		if a.SHA256 == sha && a.ID != exceptID {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) ArtifactByID(id string) (Artifact, bool) {
 	s.memMu.RLock()
 	defer s.memMu.RUnlock()
@@ -350,7 +507,7 @@ func (s *Store) ArtifactByID(id string) (Artifact, bool) {
 }
 
 // ================= Pushes（SQLite：安装记录按设备落库，删设备级联删除）=================
-const pushCols = `id,tenant_id,device_id,artifact_id,name,status,note,silent,created_at`
+const pushCols = `id,tenant_id,device_id,artifact_id,name,size,status,note,silent,created_at`
 
 // scanPush 把一行记录读成 PushRecord（artifact_id/name/note 允许为空）。
 func scanPush(sc interface{ Scan(...any) error }) (PushRecord, error) {
@@ -358,7 +515,7 @@ func scanPush(sc interface{ Scan(...any) error }) (PushRecord, error) {
 	var artifact, name, status, note sql.NullString
 	var silent int
 	var created int64
-	if err := sc.Scan(&p.ID, &p.TenantID, &p.DeviceID, &artifact, &name, &status, &note, &silent, &created); err != nil {
+	if err := sc.Scan(&p.ID, &p.TenantID, &p.DeviceID, &artifact, &name, &p.Size, &status, &note, &silent, &created); err != nil {
 		return PushRecord{}, err
 	}
 	p.ArtifactID = artifact.String
@@ -370,28 +527,55 @@ func scanPush(sc interface{ Scan(...any) error }) (PushRecord, error) {
 	return p, nil
 }
 
+func (s *Store) loadPushes() {
+	for _, p := range s.queryPushes(`SELECT ` + pushCols + ` FROM pushes`) {
+		s.pushes[p.ID] = p
+	}
+}
+
 func (s *Store) CreatePush(p PushRecord) error {
 	_, err := s.db.Exec(
-		`INSERT INTO pushes(id,tenant_id,device_id,artifact_id,name,status,note,silent,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt))
+		`INSERT INTO pushes(id,tenant_id,device_id,artifact_id,name,size,status,note,silent,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt))
+	if err == nil {
+		s.pushMu.Lock()
+		s.pushes[p.ID] = p
+		s.pushMu.Unlock()
+	}
 	return err
 }
 
 func (s *Store) PushByID(id string) (PushRecord, bool) {
-	row := s.db.QueryRow(`SELECT `+pushCols+` FROM pushes WHERE id=?`, id)
-	p, err := scanPush(row)
-	if err != nil {
-		return PushRecord{}, false
-	}
-	return p, true
+	s.pushMu.RLock()
+	p, ok := s.pushes[id]
+	s.pushMu.RUnlock()
+	return p, ok
 }
 
 func (s *Store) PushesByTenant(tenant string) []PushRecord {
-	return s.queryPushes(`SELECT `+pushCols+` FROM pushes WHERE tenant_id=? ORDER BY created_at DESC, id DESC`, tenant)
+	return s.cachedPushes(func(p PushRecord) bool { return p.TenantID == tenant })
 }
 
 func (s *Store) PushesByDevice(deviceID string) []PushRecord {
-	return s.queryPushes(`SELECT `+pushCols+` FROM pushes WHERE device_id=? ORDER BY created_at DESC, id DESC`, deviceID)
+	return s.cachedPushes(func(p PushRecord) bool { return p.DeviceID == deviceID })
+}
+
+func (s *Store) cachedPushes(match func(PushRecord) bool) []PushRecord {
+	s.pushMu.RLock()
+	out := make([]PushRecord, 0)
+	for _, p := range s.pushes {
+		if match(p) {
+			out = append(out, p)
+		}
+	}
+	s.pushMu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID > out[j].ID
+	})
+	return out
 }
 
 func (s *Store) queryPushes(q string, args ...any) []PushRecord {
@@ -419,17 +603,38 @@ func (s *Store) ClearFinishedPushes(tenant string) int {
 		return 0
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.pushMu.Lock()
+		s.pushes = make(map[string]PushRecord)
+		s.pushMu.Unlock()
+		s.loadPushes()
+		s.loadMeta()
+	}
 	return int(n)
 }
 
 func (s *Store) DeletePush(id string) error {
 	_, err := s.db.Exec(`DELETE FROM pushes WHERE id=?`, id)
+	if err == nil {
+		s.pushMu.Lock()
+		delete(s.pushes, id)
+		s.pushMu.Unlock()
+	}
 	return err
 }
 
 // DeletePushesByDevice 删除某设备的全部安装记录（删设备时也走级联，这里供单独清理用）。
 func (s *Store) DeletePushesByDevice(deviceID string) error {
 	_, err := s.db.Exec(`DELETE FROM pushes WHERE device_id=?`, deviceID)
+	if err == nil {
+		s.pushMu.Lock()
+		for id, p := range s.pushes {
+			if p.DeviceID == deviceID {
+				delete(s.pushes, id)
+			}
+		}
+		s.pushMu.Unlock()
+	}
 	return err
 }
 
@@ -440,8 +645,13 @@ func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
 	}
 	fn(&p)
 	_, err := s.db.Exec(
-		`UPDATE pushes SET tenant_id=?,device_id=?,artifact_id=?,name=?,status=?,note=?,silent=?,created_at=? WHERE id=?`,
-		p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt), id)
+		`UPDATE pushes SET tenant_id=?,device_id=?,artifact_id=?,name=?,size=?,status=?,note=?,silent=?,created_at=? WHERE id=?`,
+		p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt), id)
+	if err == nil {
+		s.pushMu.Lock()
+		s.pushes[id] = p
+		s.pushMu.Unlock()
+	}
 	return err
 }
 
@@ -478,27 +688,21 @@ func (s *Store) LocationsByTenant(tenantID string) []Location {
 
 // GetSetting 读取一个租户维度的配置项。
 func (s *Store) GetSetting(tenant, key string) (string, bool) {
-	var v string
-	err := s.db.QueryRow(`SELECT value FROM settings WHERE tenant_id=? AND key=?`, tenant, key).Scan(&v)
-	if err != nil {
-		return "", false
-	}
-	return v, true
+	s.metaMu.RLock()
+	v, ok := s.settings[tenant+"|"+key]
+	s.metaMu.RUnlock()
+	return v, ok
 }
 
-// Settings 读取某租户的全部配置项。
+// Settings 读取某租户的全部配置项（内存缓存）。
 func (s *Store) Settings(tenant string) map[string]string {
 	out := map[string]string{}
-	rows, err := s.db.Query(`SELECT key,value FROM settings WHERE tenant_id=?`, tenant)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var k string
-		var v sql.NullString
-		if err := rows.Scan(&k, &v); err == nil {
-			out[k] = v.String
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	prefix := tenant + "|"
+	for k, v := range s.settings {
+		if strings.HasPrefix(k, prefix) {
+			out[strings.TrimPrefix(k, prefix)] = v
 		}
 	}
 	return out
@@ -510,5 +714,13 @@ func (s *Store) SetSetting(tenant, key, value string) error {
 		`INSERT INTO settings(tenant_id,key,value,updated_at) VALUES(?,?,?,?)
 		 ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
 		tenant, key, value, timeToMs(time.Now()))
+	if err == nil {
+		s.metaMu.Lock()
+		if s.settings == nil {
+			s.settings = map[string]string{}
+		}
+		s.settings[tenant+"|"+key] = value
+		s.metaMu.Unlock()
+	}
 	return err
 }

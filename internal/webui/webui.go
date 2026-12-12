@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bytes"
 	"encoding/json"
 	"html"
 	"net/http"
@@ -10,19 +11,66 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Server 提供 webassets 目录下的静态资源。
 // 支持子目录（如 css/app.css、js/core/auth.js、lib/bootstrap.min.css），并做好路径穿越防护。
 type Server struct {
 	dir string
+	// Version 是构建时注入的服务端版本号；导航栏和启动日志共用同一份值。
+	Version string
 
 	i18nMu sync.RWMutex
 	i18n   map[string]map[string]string
+
+	// files 启动时全量预载的静态资源（总共不到 1MB）：页面点击不再读硬盘，
+	// 机械硬盘/NAS 上不会每次点页面都听到寻道声。升级重启即刷新。
+	files map[string]cachedFile
+}
+
+type cachedFile struct {
+	data []byte
+	mod  time.Time
 }
 
 func New(dir string) *Server {
-	return &Server{dir: dir, i18n: map[string]map[string]string{}}
+	s := &Server{dir: dir, Version: "dev", i18n: map[string]map[string]string{}, files: map[string]cachedFile{}}
+	_ = filepath.Walk(dir, func(full string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, full)
+		if err != nil {
+			return nil
+		}
+		if b, err := os.ReadFile(full); err == nil {
+			s.files[filepath.ToSlash(rel)] = cachedFile{data: b, mod: info.ModTime()}
+		}
+		return nil
+	})
+	return s
+}
+
+// readCached 优先读内存缓存，未命中才读盘（开发时改文件未重启的兜底）。
+func (s *Server) readCached(clean string) ([]byte, time.Time, bool) {
+	if f, ok := s.files[clean]; ok {
+		return f.data, f.mod, true
+	}
+	full, ok := s.resolve(clean)
+	if !ok {
+		return nil, time.Time{}, false
+	}
+	b, err := os.ReadFile(full)
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+	info, _ := os.Stat(full)
+	mod := time.Time{}
+	if info != nil {
+		mod = info.ModTime()
+	}
+	return b, mod, true
 }
 
 // resolve 将请求的相对路径安全地解析为磁盘文件路径。
@@ -68,11 +116,12 @@ var contentTypes = map[string]string{
 }
 
 func (s *Server) Serve(w http.ResponseWriter, r *http.Request, name string) bool {
-	full, ok := s.resolve(name)
+	clean := strings.TrimPrefix(path.Clean("/"+name), "/")
+	data, mod, ok := s.readCached(clean)
 	if !ok {
 		return false
 	}
-	ctype, ok := contentTypes[filepath.Ext(full)]
+	ctype, ok := contentTypes[filepath.Ext(clean)]
 	if !ok {
 		ctype = "application/octet-stream"
 	}
@@ -80,12 +129,12 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, name string) bool
 	// HTML（尤其 setup/login）不能缓存：服务端初始化状态会变化，缓存页会让用户
 	// 停留在“首次使用”页反复提交。其余静态资源允许条件请求（304）但必须回源校验，
 	// 避免升级后仍用旧版 app.js。
-	if filepath.Ext(full) == ".html" {
+	if filepath.Ext(clean) == ".html" {
 		w.Header().Set("Cache-Control", "no-store")
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
 	}
-	http.ServeFile(w, r, full)
+	http.ServeContent(w, r, filepath.Base(clean), mod, bytes.NewReader(data))
 	return true
 }
 
@@ -96,6 +145,10 @@ func (s *Server) ServeIndex(w http.ResponseWriter, r *http.Request) bool {
 // ServePage 提供 pages/ 目录下的页面（如 location.html、install.html、devices.html）。
 func (s *Server) ServePage(w http.ResponseWriter, r *http.Request, name string) bool {
 	return s.Serve(w, r, path.Join("pages", name))
+}
+
+func escapeHTML(s string) string {
+	return html.EscapeString(s)
 }
 
 var (
@@ -139,7 +192,7 @@ func (s *Server) dict(lang, scope string) map[string]string {
 		return d
 	}
 	m := map[string]string{}
-	if b, err := os.ReadFile(filepath.Join(s.dir, "i18n", name+".json")); err == nil {
+	if b, _, ok := s.readCached("i18n/" + name + ".json"); ok {
 		_ = json.Unmarshal(b, &m)
 	}
 	s.i18nMu.Lock()
@@ -214,22 +267,14 @@ func (s *Server) localize(page, lang, scope string) string {
 // renderPage 读取页面模板，把 <!-- @include partials/nav.html --> 展开为共享片段，
 // 并按当前模块标记导航高亮。这样导航 HTML 随页面首包返回，无需等 JS 生成。
 func (s *Server) renderPage(name, active string) ([]byte, bool) {
-	full, ok := s.resolve(path.Join("pages", name))
+	raw, _, ok := s.readCached(path.Join("pages", name))
 	if !ok {
-		return nil, false
-	}
-	raw, err := os.ReadFile(full)
-	if err != nil {
 		return nil, false
 	}
 	html := includeRe.ReplaceAllStringFunc(string(raw), func(m string) string {
 		sub := includeRe.FindStringSubmatch(m)[1]
-		subFull, ok := s.resolve(sub)
+		b, _, ok := s.readCached(sub)
 		if !ok {
-			return ""
-		}
-		b, err := os.ReadFile(subFull)
-		if err != nil {
 			return ""
 		}
 		return string(b)
@@ -241,6 +286,7 @@ func (s *Server) renderPage(name, active string) ([]byte, bool) {
 		return ""
 	})
 	html = strings.ReplaceAll(html, "%CRUMB%", "tab_"+active)
+	html = strings.ReplaceAll(html, "%SERVER_VERSION%", escapeHTML(s.Version))
 	return []byte(html), true
 }
 
@@ -260,12 +306,8 @@ func (s *Server) ServePageNav(w http.ResponseWriter, r *http.Request, name, acti
 
 // serveLocalized 读取静态页并按目标语言内联渲染（登录/初始化页同样不再闪中文）。
 func (s *Server) serveLocalized(w http.ResponseWriter, r *http.Request, name, scope string) bool {
-	full, ok := s.resolve(name)
+	raw, _, ok := s.readCached(name)
 	if !ok {
-		return false
-	}
-	raw, err := os.ReadFile(full)
-	if err != nil {
 		return false
 	}
 	page := s.localize(string(raw), langFromRequest(r), scope)

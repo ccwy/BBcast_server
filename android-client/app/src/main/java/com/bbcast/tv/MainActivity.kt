@@ -2,6 +2,7 @@ package com.bbcast.tv
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
@@ -21,6 +22,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
+import kotlin.concurrent.thread
 
 /**
  * 集中式客户端主界面。启动即拉起前台 [AgentService] 主动出站连接服务端，
@@ -49,7 +52,14 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        startForegroundService(Intent(this, AgentService::class.java))
+        // 后台拉起界面时 Android 12+ 可能禁止启动前台服务，兜底不让界面闪退
+        try {
+            startForegroundService(Intent(this, AgentService::class.java))
+        } catch (e: Exception) {
+            Diag.log("启动 Agent 服务失败：${e.javaClass.simpleName}: ${e.message}")
+        }
+        val ver = appVersion()
+        Diag.logVersionOnce(ver)
         Diag.log("客户端界面启动")
 
         val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
@@ -71,7 +81,14 @@ class MainActivity : Activity() {
             textSize = 13f
             setTextColor(Color.parseColor("#8E8E93"))
             gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, dp(16))
+            setPadding(0, dp(6), 0, dp(4))
+        })
+        content.addView(TextView(this).apply {
+            text = "客户端版本 $ver"
+            textSize = 11f
+            setTextColor(Color.parseColor("#8E8E93"))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(14))
         })
         domainView = TextView(this).apply {
             textSize = 13f
@@ -127,21 +144,79 @@ class MainActivity : Activity() {
         scroll.addView(content, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         setContentView(scroll)
-        cameraFromIntent(intent)
+        // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
+        }
+        main.post { permissionFromIntent(intent) }
     }
 
-    /** 网页请求相机时拉起本界面并直接弹出系统授权框（singleTop，避免重复实例） */
-    private fun cameraFromIntent(intent: Intent?) {
-        if (intent?.getStringExtra("req_perm") != "camera") return
-        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) return
-        Diag.log("[权限] 网页请求相机权限，弹出系统授权框")
-        requestPermissions(arrayOf(Manifest.permission.CAMERA), CAM_REQ)
+    /** 网页「客户端权限」点击未授权项时拉起本界面：运行时权限弹系统框，特殊权限打开对应设置页。 */
+    private fun permissionFromIntent(intent: Intent?) {
+        val id = intent?.getStringExtra("req_perm") ?: return
+        when (id) {
+            "camera" -> ask(arrayOf(Manifest.permission.CAMERA), CAM_REQ)
+            "microphone" -> ask(arrayOf(Manifest.permission.RECORD_AUDIO))
+            // 网页只显示一个“短信”项；读取和发送都是系统独立运行时权限，一次把缺的补全
+            "sms" -> ask(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS))
+            "sms_send" -> ask(arrayOf(Manifest.permission.SEND_SMS))
+            "call_log" -> ask(arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG))
+            "call" -> ask(arrayOf(Manifest.permission.CALL_PHONE))
+            "contacts" -> ask(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
+            "location" -> ask(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            "photos" -> ask(
+                if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+                else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            )
+            "storage" -> {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Diag.log("[权限] 打开所有文件访问设置")
+                    DeviceOps.openAllFilesSettings(this)
+                } else {
+                    val perms = mutableListOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    if (Build.VERSION.SDK_INT <= 28) perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    ask(perms.toTypedArray())
+                }
+            }
+            "install" -> {
+                Diag.log("[权限] 打开安装未知来源设置")
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            }
+            "accessibility" -> {
+                Diag.log("[权限] 打开无障碍设置")
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            "screenshot" -> {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Diag.log("[权限] 截图依赖无障碍，打开无障碍设置")
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } else {
+                    authorizeAdb()
+                }
+            }
+            "screen" -> launchScreenShare()
+            "adb" -> authorizeAdb()
+            else -> Diag.log("[权限] 未知的网页授权项：$id")
+        }
+    }
+
+    /** 只申请还没授予的运行时权限，避免系统对已授权项不弹框却一直等待 */
+    private fun ask(perms: Array<String>, reqCode: Int = PERM_REQ) {
+        val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            Diag.log("[权限] 目标权限已授权，无需再次申请")
+            render()
+            return
+        }
+        Diag.log("[权限] 网页请求系统授权：" + missing.joinToString("、") { permLabel(it) })
+        requestPermissions(missing.toTypedArray(), reqCode)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        cameraFromIntent(intent)
+        permissionFromIntent(intent)
     }
 
     private fun launchScreenShare() {
@@ -150,9 +225,29 @@ class MainActivity : Activity() {
         startActivityForResult(mpm.createScreenCaptureIntent(), MP_REQ)
     }
 
+    override fun onDestroy() {
+        Diag.log("[界面] onDestroy")
+        super.onDestroy()
+    }
+
     override fun onResume() {
         super.onResume()
+        Diag.log("[界面] onResume")
         tick.run()
+        // 电池优化白名单必须在前台申请：后台服务里 startActivity 会被系统拦截，
+        // 之前在 AgentService 里申请等于没申请。带冷却，不会每次进来都弹。
+        KeepAlive.requestIgnoreBatteryOptimizations(this)
+        // USB 调试已开时自动发起一次握手，系统会直接弹“允许 USB 调试吗”；
+        // Adb 内部有 60 秒冷却，onResume 频繁触发也不会反复弹窗。
+        Thread {
+            try {
+                Adb.autoAuthorize(this)
+            } catch (_: Exception) {
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) render()
+            }
+        }.start()
     }
 
     override fun onPause() {
@@ -183,6 +278,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        Diag.log("[权限] 结果回调 req=$requestCode ${permissions.joinToString()} -> ${grantResults.joinToString()}")
         if (requestCode == CAM_REQ || requestCode == PERM_REQ || requestCode == 2001) {
             for (i in permissions.indices) {
                 // 授予成功由下一帧的状态对比统一记录，这里只记录被拒绝，避免重复
@@ -242,29 +338,12 @@ class MainActivity : Activity() {
                 })
         }
 
-        // 安装权限
-        val canInstall = packageManager.canRequestPackageInstalls()
-        if (canInstall) {
-            permContainer.addView(permText("✓ 安装权限：已开启", Color.parseColor("#32D74B")))
-        } else {
-            permContainer.addView(permButton("✗ 安装权限：未开启（点击开启）", Color.parseColor("#FF453A")) {
-                Diag.log("[权限] 打开安装未知来源设置")
-                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-            })
-        }
+        // 无障碍服务已并入下方小开关组（见 small 列表头部）
 
-        // 无障碍服务（坐标穿透触控 / 导航键用）
-        val a11yOn = Setup.accessibilityOn(this)
-        if (a11yOn) {
-            permContainer.addView(permText("✓ 无障碍服务：已开启", Color.parseColor("#32D74B")))
-        } else {
-            permContainer.addView(permButton("✗ 无障碍服务：未开启（点击开启）", Color.parseColor("#FF9F0A")) {
-                Diag.log("[权限] 打开无障碍设置")
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            })
-        }
+        // ADB 调试 / 无线调试 / 虚拟屏 / 电池白名单与下方小权限同组小开关，
+        // 不再单独占大按钮行（见 small 列表头部）。
 
-        // 敏感权限：每项独立开关，小开关双列排列；屏幕采集/安装/无障碍属于大项，保持单列
+        // 敏感权限：每项独立开关，小开关双列排列；屏幕采集属于大项，保持单列
         val mediaPerms = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
             else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         val mediaOk = mediaPerms.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
@@ -279,8 +358,63 @@ class MainActivity : Activity() {
         }
         val storageAction: (() -> Unit)? =
             if (Build.VERSION.SDK_INT >= 30) ({ DeviceOps.openAllFilesSettings(this) }) else null
-        data class SmallPerm(val label: String, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null)
-        val small = mutableListOf(
+        data class SmallPerm(val label: String, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null, val action: (() -> Unit)? = null)
+        val canInstall = packageManager.canRequestPackageInstalls()
+        val installAction: () -> Unit = {
+            Diag.log("[权限] 打开安装未知来源设置")
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+        }
+        val small = mutableListOf<SmallPerm>()
+        // 无障碍服务：小开关，点击打开无障碍设置
+        small.add(SmallPerm("无障碍服务", emptyArray(), Setup.accessibilityOn(this), action = {
+            Diag.log("[权限] 打开无障碍设置")
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }))
+        // USB 调试：状态决定点击动作，未开启时跳开发者选项并高亮“USB 调试”项
+        run {
+            val auth = Adb.status(this).auth
+            val (label, ok, act) = when (auth) {
+                Adb.Auth.AUTHORIZED -> Triple("USB调试·已授权", true, { DevSettings.openUsbDebugging(this); Unit })
+                Adb.Auth.DISABLED -> Triple("USB调试·未开启", false, {
+                    Diag.log("[权限] 打开开发者选项并定位 USB 调试")
+                    DevSettings.openUsbDebugging(this); Unit
+                })
+                Adb.Auth.PORT_CLOSED -> Triple("USB调试·端口未监听", false, { showAdbPortHelp() })
+                else -> Triple("USB调试·未授权", false, { authorizeAdb() })
+            }
+            small.add(SmallPerm(label, emptyArray(), ok, action = act))
+        }
+        // 无线调试（Android 12+）：小开关，点击进配对引导
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val paired = WirelessAdb.isPaired(this)
+            val label = when {
+                !WirelessAdb.hasWifi(this) -> "无线调试·无WiFi"
+                !WirelessAdb.isWirelessDebuggingEnabled(this) -> "无线调试·未开启"
+                paired -> "无线调试·已配对"
+                else -> "无线调试·未配对"
+            }
+            small.add(SmallPerm(label, emptyArray(), paired || Adb.isWireless(this),
+                action = { WirelessPairUi.show(this) { render() } }))
+        }
+        // 虚拟屏（Android 10+）：运行中点击关闭，已就绪/未授权点击看说明
+        if (Build.VERSION.SDK_INT >= 29) {
+            val (label, ok) = when {
+                VirtualScreen.controlActive -> "虚拟屏·运行中" to true
+                Adb.isAuthorized(this) -> "虚拟屏·已就绪" to true
+                else -> "虚拟屏·需ADB" to false
+            }
+            small.add(SmallPerm(label, emptyArray(), ok, action = {
+                if (VirtualScreen.controlActive) { ScreenStreamer.stop(); render() }
+                else VirtualScreenUi.show(this) { render() }
+            }))
+        }
+        // 电池优化白名单：保活关键项，未加入时点击申请
+        small.add(SmallPerm("电池优化白名单", emptyArray(),
+            KeepAlive.isIgnoringBatteryOptimizations(this),
+            action = { KeepAlive.requestIgnoreBatteryOptimizations(this, force = true) }))
+        small.addAll(listOf(
+            // 安装权限和下面的单个小权限放同一组，避免在大权限区单独占一行
+            SmallPerm("安装权限", emptyArray(), canInstall, installAction),
             SmallPerm("相机", arrayOf(Manifest.permission.CAMERA), granted(Manifest.permission.CAMERA)),
             SmallPerm("麦克风", arrayOf(Manifest.permission.RECORD_AUDIO), granted(Manifest.permission.RECORD_AUDIO)),
             SmallPerm("定位", arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
@@ -293,7 +427,7 @@ class MainActivity : Activity() {
             SmallPerm("拨打电话", arrayOf(Manifest.permission.CALL_PHONE), granted(Manifest.permission.CALL_PHONE)),
             SmallPerm("通讯录", arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS),
                 granted(Manifest.permission.READ_CONTACTS) && granted(Manifest.permission.WRITE_CONTACTS)),
-        )
+        ))
         // 相册 / 文件存储：安卓9及以下(<=28)本质是同一个存储权限，合并为一项；安卓10+ 起分开各一项
         if (Build.VERSION.SDK_INT <= 28) {
             small.add(SmallPerm("存储（相册/文件）",
@@ -317,6 +451,12 @@ class MainActivity : Activity() {
                 scaleY = 0.82f
             }
             sw.setOnCheckedChangeListener { _, checked ->
+                if (sp.action != null) {
+                    Diag.log("[权限] ${sp.label}：打开")
+                    sp.action.invoke()
+                    render()
+                    return@setOnCheckedChangeListener
+                }
                 if (checked == sp.ok) return@setOnCheckedChangeListener
                 Diag.log("[权限] ${sp.label}：${if (checked) "申请授权" else "打开应用设置撤销"}")
                 if (!checked) {
@@ -335,6 +475,46 @@ class MainActivity : Activity() {
             grid.addView(cell, lp)
         }
         permContainer.addView(grid)
+    }
+
+    private fun authorizeAdb() {
+        Toast.makeText(this, "正在连接 ADB…请在电视上选“始终允许”再点“允许”", Toast.LENGTH_LONG).show()
+        val app = this
+        thread {
+            val msg = try {
+                Adb.authorize(app)
+                "ADB 已授权"
+            } catch (e: Exception) {
+                "ADB 授权失败：${e.message ?: e.javaClass.simpleName}"
+            }
+            Diag.log("[权限] $msg")
+            app.runOnUiThread {
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+                render()
+            }
+        }
+    }
+
+    private fun appVersion(): String {
+        return try {
+            val pi = packageManager.getPackageInfo(packageName, 0)
+            val vc = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
+            "${pi.versionName ?: "?"} ($vc)"
+        } catch (_: Exception) { "?" }
+    }
+
+    private fun showAdbPortHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("ADB 5555 端口未监听")
+            .setMessage("USB 调试已开，但本机 5555 没有监听。\n\n" +
+                "TV 盒子：重新打开一次 USB 调试，或重启设备后再点“授权”。\n" +
+                "手机/平板：Android 9 以上默认不监听 5555，需要先用电脑 USB 连接执行一次 adb tcpip 5555。\n" +
+                "模拟器：请确认模拟器的 ADB 调试端口已映射到本机。")
+            .setPositiveButton("打开开发者选项") { _, _ ->
+                DevSettings.openUsbDebugging(this)
+            }
+            .setNegativeButton("知道了", null)
+            .show()
     }
 
     private fun permText(text: String, color: Int): TextView = TextView(this).apply {

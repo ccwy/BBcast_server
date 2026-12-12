@@ -29,6 +29,10 @@ func openDB(dir string) (*sql.DB, error) {
 	for _, p := range []string{
 		"PRAGMA synchronous=NORMAL",
 		"PRAGMA busy_timeout=5000",
+		"PRAGMA cache_size=-8000",
+		"PRAGMA mmap_size=67108864",
+		"PRAGMA wal_autocheckpoint=256",
+		"PRAGMA journal_size_limit=4194304",
 		"PRAGMA foreign_keys=ON",
 	} {
 		if _, err := db.Exec(p); err != nil {
@@ -98,6 +102,7 @@ func migrate(db *sql.DB) error {
 			device_id   TEXT NOT NULL,
 			artifact_id TEXT,
 			name        TEXT,
+			size        INTEGER NOT NULL DEFAULT 0,
 			status      TEXT NOT NULL,
 			note        TEXT,
 			silent      INTEGER NOT NULL DEFAULT 0,
@@ -105,6 +110,38 @@ func migrate(db *sql.DB) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS ix_pushes_tenant ON pushes(tenant_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS ix_pushes_device ON pushes(device_id, created_at)`,
+		// location_tracks / location_track_points：服务端轨迹记录与采样点。
+		// 轨迹由服务端后台采样，浏览器关闭后继续记录；点保留 WGS-84 原始坐标。
+		`CREATE TABLE IF NOT EXISTS location_tracks(
+			id          TEXT PRIMARY KEY,
+			tenant_id   TEXT NOT NULL,
+			device_id   TEXT NOT NULL,
+			name        TEXT,
+			start_name  TEXT,
+			end_name    TEXT,
+			status      TEXT NOT NULL,
+			distance_m  REAL NOT NULL DEFAULT 0,
+			point_count INTEGER NOT NULL DEFAULT 0,
+			start_lat   REAL NOT NULL DEFAULT 0,
+			start_lng   REAL NOT NULL DEFAULT 0,
+			end_lat     REAL NOT NULL DEFAULT 0,
+			end_lng     REAL NOT NULL DEFAULT 0,
+			started_at  INTEGER NOT NULL DEFAULT 0,
+			ended_at    INTEGER NOT NULL DEFAULT 0,
+			created_at  INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS ix_tracks_device ON location_tracks(device_id, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS ix_tracks_tenant ON location_tracks(tenant_id, created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS location_track_points(
+			id          INTEGER PRIMARY KEY AUTOINCREMENT,
+			track_id    TEXT NOT NULL,
+			lat         REAL NOT NULL,
+			lng         REAL NOT NULL,
+			accuracy    REAL NOT NULL DEFAULT 0,
+			provider    TEXT,
+			recorded_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS ix_track_points_track ON location_track_points(track_id, recorded_at)`,
 		// media：媒体库索引（相机照片/录像、相册、文件的元数据）。文件本体仍在 <data>/media/，
 		// 但索引进数据库，不再生成 media/index.json。
 		`CREATE TABLE IF NOT EXISTS media(
@@ -113,6 +150,7 @@ func migrate(db *sql.DB) error {
 			kind       TEXT NOT NULL,
 			source     TEXT,
 			ext        TEXT NOT NULL,
+			file_name  TEXT,
 			size       INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL DEFAULT 0
 		)`,
@@ -146,6 +184,8 @@ func migrate(db *sql.DB) error {
 		{"devices", "diag_off", `ALTER TABLE devices ADD COLUMN diag_off INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "diag_set", `ALTER TABLE devices ADD COLUMN diag_set INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "auto_start", `ALTER TABLE devices ADD COLUMN auto_start INTEGER NOT NULL DEFAULT -1`},
+		{"media", "file_name", `ALTER TABLE media ADD COLUMN file_name TEXT`},
+		{"pushes", "size", `ALTER TABLE pushes ADD COLUMN size INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, a := range adds {
 		has, err := hasColumn(db, a.table, a.column)

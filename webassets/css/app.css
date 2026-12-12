@@ -1,33 +1,161 @@
 :root { color-scheme: dark; }
-body { background: #0d0d0f; }
+body { background: #0d0d0f; overflow-x: clip; }
 .navbar-brand { letter-spacing: .2px; }
+/* 顶部工具条：桌面一行铺开；手机端设备选择留在首行，账号/语言/退出收进“⋯”菜单 */
+.navbar > .bb-nav-top { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; position: relative; }
+.bb-nav-device { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
+.bb-nav-device select { width: auto; max-width: 280px; min-width: 0; text-overflow: ellipsis; }
+.bb-nav-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.bb-nav-more { display: none; flex: 0 0 auto; }
 
-/* 导航面包屑 */
-.bb-crumb a { text-decoration: none; }
+/* 导航面包屑：桌面和移动端都固定显示，移动端不换行、可横向滚动 */
+.bb-crumb { display: flex; align-items: center; gap: 5px; min-width: 0; line-height: 1.5; }
+.bb-crumb a { text-decoration: none; white-space: nowrap; }
 .bb-crumb a:hover { text-decoration: underline; }
+.bb-crumb-sep { opacity: .55; flex: 0 0 auto; }
+.bb-crumb-current { color: #d6d6db; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bb-version { margin-left: 6px; color: #8e8e93; font-size: 11px; font-weight: 500; letter-spacing: 0; }
+
+@media (max-width: 820px) {
+  .bb-nav-top { gap: 6px; padding-left: 8px; padding-right: 8px; }
+  .navbar-brand { font-size: 17px; padding-top: 0; padding-bottom: 0; white-space: nowrap; }
+  .navbar .bb-version { font-size: 9px; margin-left: 3px; }
+  .bb-nav-device { flex: 1 1 auto; justify-content: flex-end; }
+  .bb-nav-device select { width: 100%; max-width: 190px; font-size: 12px; padding-top: .15rem; padding-bottom: .15rem; }
+  .bb-nav-actions {
+    display: none; position: absolute; right: 0; top: calc(100% + 4px); z-index: 1060;
+    min-width: 150px; padding: 8px; flex-direction: column; align-items: stretch; gap: 6px;
+    background: #17171a; border: 1px solid #2f2f37; border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.45);
+  }
+  .bb-nav-actions.show { display: flex; }
+  .bb-nav-actions .btn { width: 100%; text-align: left; }
+  .bb-nav-more { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; font-size: 16px; line-height: 1; }
+  .navbar .bb-crumb { padding: 2px 8px 3px; font-size: 11px; }
+  .navbar .nav-tabs { margin-bottom: .45rem !important; }
+  .navbar .nav-tabs .nav-link { padding: .32rem .55rem; font-size: 13px; }
+}
+@media (max-width: 520px) {
+  #devStatus { display: none; }
+}
+@media (max-width: 380px) {
+  .bb-version { display: none; }
+  .bb-nav-device select { max-width: none; }
+}
+@media (max-width: 1200px) {
+  /* 移动端/窄屏把模块导航收成单行横向滚动，避免 tab 换行挤占画面高度 */
+  .navbar .nav-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .navbar .nav-tabs::-webkit-scrollbar { display: none; }
+  .navbar .nav-tabs .nav-item { flex: 0 0 auto; }
+  .navbar .nav-tabs .nav-link { white-space: nowrap; }
+  .bb-crumb { font-size: 12px; padding: 2px 0 4px; }
+  .bb-version { font-size: 10px; }
+}
+
+/* 手机横屏等“矮视口”：压缩顶部占位，把高度尽量留给实时画面。
+   舞台本身由 screen.js 按可视高度等比计算，这里只减少导航占用的固定高度。 */
+@media (max-width: 1200px) and (max-height: 520px) {
+  .navbar { padding-top: .25rem !important; padding-bottom: .25rem !important; }
+  .navbar .nav-tabs .nav-link { padding-top: .3rem; padding-bottom: .3rem; font-size: 13px; }
+  .bb-crumb { padding: 0 0 2px; font-size: 11px; }
+  .live-center .live-ctrl-row { margin-top: 6px !important; }
+  .live-center p.live-ctrl-row { display: none; }
+}
+
+/* 手机/窄屏控制按钮同比收紧，减少控制区占高，给画面留空间 */
+@media (max-width: 900px) {
+  .live-center .live-ctrl-row { gap: 4px !important; }
+  .live-center .live-ctrl-row .btn { padding: .2rem .45rem; font-size: 12px; }
+  .live-center .live-ctrl-row .form-select-sm { padding: .2rem 1.4rem .2rem .45rem; font-size: 12px; }
+  .live-center .live-ctrl-row .bb-vol { width: 80px; }
+}
 
 /* 实时画面舞台 */
 .live-stage {
   position: relative;
-  width: 100%;
-  max-width: 1280px;
+  /* 宽度由 JS 按“100svh - 顶部导航 - 下方控制区”算好后写入 --live-w；
+     高度由 aspect-ratio 跟随真实画面比例。不要把宽度写成 100%，
+     否则竖屏画面会被拉成横向大黑框，并挤压/遮挡下方按钮。 */
+  width: var(--live-w, 100%);
+  max-width: min(1280px, 100%);
   margin: 0 auto;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: var(--live-ratio, 16 / 9);
   background: #000;
   border-radius: 12px;
   overflow: hidden;
-  display: grid;
-  place-items: center;
+  /* 用 flex 居中 + 子元素按自身比例缩放到容器内。
+     不能用 grid + 子元素 height:100%：单行 auto 网格里百分比高度解析不出舞台高度，
+     竖屏画布会退回原始(很高的)高度，被 overflow 裁成“只有一截”。 */
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .live-stage img,
 .live-stage canvas {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
+  /* 关键：按自身宽高比完整缩放进舞台，居中、不裁剪、不拉伸（竖屏缩小居中、横屏铺满） */
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
   display: block;
   touch-action: none;
 }
 .live-stage canvas { cursor: crosshair; }
+/* 实时画面全屏：铺满整个屏幕，内容等比 contain（手机竖屏也能沉浸观看） */
+.live-stage:fullscreen, .live-stage:-webkit-full-screen {
+  width: 100vw; height: 100vh; max-width: none; max-height: none;
+  aspect-ratio: auto !important; border-radius: 0; background: #000;
+}
+.live-stage:fullscreen img, .live-stage:fullscreen canvas,
+.live-stage:-webkit-full-screen img, .live-stage:-webkit-full-screen canvas {
+  max-width: 100%; max-height: 100%; width: auto; height: auto;
+}
+/* 全屏统一由 JS 加 is-fs：原生全屏或 iOS/受限浏览器退回页面内全屏都走同一套布局 */
+.live-stage.is-fs {
+  /* 必须压过 .live-center .live-stage 里按 --live-w 算出的宽度，否则页面内全屏只有中列宽 */
+  width: 100vw !important; max-width: none !important; max-height: none;
+  height: 100vh; height: 100dvh;
+  aspect-ratio: auto !important; border-radius: 0; background: #000;
+  box-sizing: border-box;
+}
+.live-stage.is-pseudo-fs {
+  position: fixed; inset: 0; margin: 0; z-index: 1080;
+}
+body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
+/* 全屏底部安卓三键：浮在画面上方，不参与视频解码，也不会被当成远程触控点 */
+.live-fs-dock {
+  display: none; position: absolute; left: 0; right: 0; bottom: 0;
+  align-items: center; justify-content: center; gap: 12px;
+  padding: 10px calc(12px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
+  background: linear-gradient(180deg, rgba(0,0,0,0), rgba(0,0,0,.82) 38%);
+  z-index: 6; pointer-events: none;
+}
+.live-fs-dock .btn { pointer-events: auto; }
+.live-stage.is-fs .live-fs-dock { display: flex; }
+.live-fs-keys { display: flex; align-items: center; gap: 10px; }
+.live-fs-keys .btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 64px; min-height: 44px; padding: 0 16px;
+  font-size: 20px; line-height: 1; border-color: rgba(255,255,255,.45);
+}
+.live-fs-keys .btn.active { background: rgba(255,255,255,.9); color: #000; }
+.live-fs-exit { min-height: 34px; }
+@media (max-width: 480px) {
+  .live-fs-dock { gap: 8px; padding-left: calc(8px + env(safe-area-inset-left, 0px)); padding-right: calc(8px + env(safe-area-inset-right, 0px)); }
+  .live-fs-keys { gap: 6px; }
+  .live-fs-keys .btn { min-width: 48px; padding: 0 10px; font-size: 18px; }
+  .live-fs-exit { padding: 0 8px; font-size: 12px; }
+}
+@media (max-height: 430px) {
+  .live-fs-dock { padding-top: 5px; padding-bottom: calc(5px + env(safe-area-inset-bottom, 0px)); }
+  .live-fs-keys .btn { min-width: 54px; min-height: 38px; font-size: 18px; }
+}
 .live-placeholder {
   color: #8e8e93;
   font-size: 15px;
@@ -68,7 +196,10 @@ body { background: #0d0d0f; }
 .list-group-item { background: #17171a; }
 
 /* 定位地图 */
-.map-box { height: 480px; width: 100%; border-radius: 10px; overflow: hidden; background: #0e0e12; }
+.map-box { height: calc(100vh - 230px); min-height: 520px; width: 100%; border-radius: 10px; overflow: hidden; background: #0e0e12; }
+/* 定位点图标：蓝色圆点 + 白色描边 + 光晕，清晰可见（不依赖外部图片，避免图标丢失） */
+.bb-loc-pin { background: transparent; border: none; }
+.bb-loc-pin-dot { display: block; width: 18px; height: 18px; margin: 5px auto 0; border-radius: 50%; background: #2997ff; border: 3px solid #fff; box-shadow: 0 0 0 4px rgba(41,151,255,.35), 0 2px 7px rgba(0,0,0,.5); }
 .leaflet-container { background: #0e0e12; }
 #navBtns .btn { min-width: 40px; }
 
@@ -94,9 +225,13 @@ body { background: #0d0d0f; }
 
 /* ===== 实时画面三栏布局：左 状态+诊断 / 中 画面 / 右 权限+操作 ===== */
 .live-grid { display: grid; grid-template-columns: 280px minmax(0,1fr) 380px; gap: 12px; align-items: start; }
-.live-grid .live-stage { max-width: none; margin: 0; width: 100%; }
+.live-grid .live-stage { max-width: min(1280px, 100%); margin: 0 auto; width: var(--live-w, 100%); }
 .live-side { background: #121216; border: 1px solid #232329; border-radius: 12px; padding: 10px; max-height: 74vh; overflow: auto; }
 .live-panel-title { font-size: 12px; color: #8e8e93; margin: 8px 2px 6px; letter-spacing: .5px; }
+.live-collapse { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 0; background: transparent; border: 0; text-align: left; cursor: pointer; }
+.live-collapse:hover { color: #d6d6db; }
+.live-chevron { font-size: 10px; line-height: 1; transition: transform .15s ease; }
+.live-collapse.collapsed .live-chevron { transform: rotate(-90deg); }
 .live-statusbar { display: flex; flex-direction: column; gap: 6px; padding: 4px 2px 8px; border-bottom: 1px solid #232329; }
 .lsb-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #d6d6db; flex-wrap: wrap; }
 .lsb-k { color: #8e8e93; min-width: 64px; }
@@ -113,7 +248,7 @@ body { background: #0d0d0f; }
 .ops-items { list-style: none; padding: 0; margin: 6px 0 0; font-size: 12px; }
 .ops-items li { padding: 3px 0; border-bottom: 1px solid #1c1c22; color: #c9c9cf; }
 .ops-photo { max-width: 100%; border-radius: 8px; margin-top: 6px; }
-@media (max-width: 1200px) { .live-grid { grid-template-columns: 1fr; } .live-diaglog { height: 22vh; } }
+@media (max-width: 1200px) { .live-grid { grid-template-columns: 1fr; } .live-center { order: -1; } .live-diaglog { height: 22vh; } }
 
 /* 权限状态行：名称：已授权/未授权（绿色=已授权，红色=未授权） */
 .perm-line { font-size: 12px; padding: 4px 2px; border-bottom: 1px solid #1c1c22; font-weight: 500; }
@@ -141,9 +276,26 @@ body { background: #0d0d0f; }
 
 /* 画面与其下方输入框/操作按钮/说明同宽对齐：都在中列 .live-center 内 */
 .live-center { min-width: 0; display: flex; flex-direction: column; }
-.live-center .live-stage { width: 100%; max-width: none; margin: 0; }
+.live-center .live-stage { width: var(--live-w, 100%); max-width: min(1280px, 100%); margin-left: auto; margin-right: auto; }
 .live-center #inputPanel { max-width: none; margin: 8px 0 0; }
-.live-center .live-ctrl-row { max-width: none; margin: 12px auto 0; }
+.live-center .live-ctrl-row { max-width: none; width: 100%; margin: 12px auto 0; box-sizing: border-box; }
+.live-center .live-ctrl-row > * { min-width: 0; }
+.live-center .live-ctrl-row .btn { white-space: nowrap; }
+/* 音频控件组必须能换行：声音按钮+来源下拉+音量+提示在手机上必然超宽，
+   不换行会把整页横向撑宽（按钮被遮挡、提示被挤成竖排贴在右边缘） */
+.live-audio-group { flex-wrap: wrap; justify-content: center; max-width: 100%; min-width: 0; }
+#audioSource { max-width: min(100%, 280px); min-width: 0; flex: 0 1 auto; }
+#audioHint { flex: 1 1 100%; text-align: center; }
+#audioHint:empty { display: none; }
+/* 音量标签+滑块+数值绑成一组，换行时一起走，不把“音量”留在上一行 */
+.live-volume-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; white-space: nowrap; }
+/* PC 大屏：左右卡片高度由 JS 对齐到画面下方说明文字下沿（见 live.js syncSideHeights），
+   不再用 74vh 上限只对齐画面；左侧诊断日志撑满卡片剩余高度 */
+@media (min-width: 1201px) {
+  .live-side { max-height: none; }
+  .live-left { display: flex; flex-direction: column; }
+  .live-left .live-diaglog { flex: 1 1 auto; height: auto; min-height: 120px; }
+}
 
 /* ===== 通用媒体查看器（相册 / 相机 / 文件管理共用） ===== */
 .bb-media-overlay{position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:2000;display:flex;align-items:center;justify-content:center;padding:16px}
@@ -175,3 +327,145 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
   span.cell-ellipsis{max-width:42vw}
 }
 .cam-media-tile .cam-acts{position:absolute;right:6px;bottom:6px;display:flex;gap:4px;z-index:2}
+
+/* 无线调试配对引导：电视系统生成的配对码不能由网页直接弹出，先把四步写在弹窗里 */
+.bb-pair-dialog {
+  width: min(540px, calc(100vw - 28px));
+  padding: 0;
+  border: 1px solid #3a3a3c;
+  border-radius: 14px;
+  background: #1c1c1e;
+  color: #f5f5f7;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, .55);
+}
+.bb-pair-dialog::backdrop { background: rgba(0, 0, 0, .62); }
+.bb-pair-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 18px 10px;
+  font-size: 16px;
+}
+.bb-pair-x {
+  border: 0;
+  background: transparent;
+  color: #8e8e93;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+.bb-pair-body { padding: 0 18px 4px; font-size: 13px; line-height: 1.65; color: #d1d1d6; }
+.bb-pair-body p { margin: 0 0 8px; }
+.bb-pair-body ol { margin: 0 0 12px; padding-left: 20px; }
+.bb-pair-body li { margin: 4px 0; }
+.bb-pair-label { display: block; color: #f5f5f7; margin-bottom: 6px; }
+.bb-pair-input {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid #48484a;
+  border-radius: 8px;
+  background: #2c2c2e;
+  color: #fff;
+  font-size: 18px;
+  letter-spacing: 4px;
+  text-align: center;
+}
+.bb-pair-input:focus { outline: 2px solid #0d6efd; border-color: transparent; }
+.bb-pair-error { color: #ff6b6b; margin: 6px 0 0; }
+.bb-pair-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 18px 18px; }
+
+/* 录音列表内嵌波形播放器 */
+.rec-wave {
+  margin-top: 6px;
+  min-height: 38px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .03);
+}
+
+/* 账号设置弹窗 */
+.bb-account-field { display: flex; flex-direction: column; gap: 4px; }
+.bb-account-field .form-label { color: #8e8e93; }
+
+@media (max-width: 576px) {
+  .bb-modal-mask { padding: 5vh 12px 12px; }
+  .bb-modal { max-width: 100%; }
+}
+
+/* 客户端升级下载：文件名、大小、速度、百分比同排展示，窄屏自动换行 */
+.client-apk-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 6px; font-size: 12px; }
+.client-apk-name { max-width: min(52vw, 460px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: #e6e6ea; }
+.client-apk-meta #clientApkPct { margin-left: auto; font-variant-numeric: tabular-nums; }
+@media (max-width: 575.98px) {
+  .client-apk-name { flex: 0 0 100%; max-width: 100%; }
+  .client-apk-meta #clientApkPct { margin-left: 0; }
+}
+
+/* ===== 定位管理：地图定位按钮 + 右侧轨迹记录 ===== */
+.map-wrap{position:relative}
+.map-locate-btn{position:absolute;right:12px;bottom:12px;z-index:900;width:38px;height:38px;border-radius:50%;border:0;background:#2997ff;color:#fff;font-size:22px;line-height:1;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
+.map-locate-btn:hover{background:#1677d2}
+.map-locate-btn:active{transform:scale(.96)}
+.map-zoom-ctrl{position:absolute;right:12px;top:50%;transform:translateY(-50%);z-index:900;display:flex;flex-direction:column;gap:8px}
+.map-ctrl-btn{width:38px;height:38px;border:0;border-radius:8px;background:rgba(28,28,36,.92);color:#fff;font-size:20px;font-weight:600;line-height:1;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
+.map-ctrl-btn:hover{background:#2997ff}
+.map-ctrl-btn:active{transform:scale(.96)}
+.bb-track-card{height:calc(100vh - 230px);min-height:520px;display:flex;flex-direction:column;background:#141418;border:1px solid #26262d}
+.bb-track-card .card-header{background:#17171c;border-bottom:1px solid #26262d}
+.bb-track-list{flex:1;overflow:auto;min-height:0}
+.bb-track-item{padding:10px 12px;border-bottom:1px solid #232329;cursor:pointer;transition:background .15s}
+.bb-track-item:hover{background:#1b1b21}
+.bb-track-item.active{background:#1d2733;box-shadow:inset 3px 0 0 #2997ff}
+.bb-track-item-top{display:flex;align-items:center;justify-content:flex-start;gap:6px}
+.bb-track-item-top .bb-track-name{flex:1;min-width:0}
+.bb-track-item-top .badge{margin-left:auto;flex:none}
+.bb-track-check{flex:none;margin:0}
+.bb-track-name{font-size:13px;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.bb-track-meta{font-size:11.5px;color:#9aa0aa;margin-top:5px;line-height:1.45}
+.bb-track-foot{display:flex;justify-content:flex-end;margin-top:6px}
+@media (max-width: 991.98px){
+  .map-box{height:52vh;min-height:320px}
+  .bb-track-card{height:auto;max-height:42vh}
+  .bb-track-list{max-height:34vh}
+}
+@media (max-width: 575.98px){
+  .map-locate-btn{width:34px;height:34px;font-size:20px;right:10px;bottom:10px}
+  .map-zoom-ctrl{right:10px;gap:6px}
+  .map-ctrl-btn{width:34px;height:34px;font-size:18px}
+  .map-box{height:46vh;min-height:280px}
+}
+
+/* 全局悬浮诊断日志：圆形折叠按钮 + 可拖动悬浮窗 */
+.bb-diag-float{position:fixed;right:16px;bottom:16px;z-index:1200}
+.bb-diag-fab{width:52px;height:52px;border-radius:50%;border:2px solid #fff;background:linear-gradient(145deg,#ff9500,#ff3b30);color:#fff;display:flex;align-items:center;justify-content:center;cursor:grab;box-shadow:0 6px 22px rgba(255,59,48,.55),0 0 0 4px rgba(255,149,0,.35);touch-action:none;animation:bb-diag-pulse 2.4s ease-in-out infinite}
+@keyframes bb-diag-pulse{0%,100%{box-shadow:0 6px 22px rgba(255,59,48,.55),0 0 0 4px rgba(255,149,0,.35)}50%{box-shadow:0 6px 26px rgba(255,59,48,.75),0 0 0 9px rgba(255,149,0,.12)}}
+.bb-diag-fab:active{cursor:grabbing}
+.bb-diag-panel{width:min(520px,92vw);background:#101014;border:1px solid #2c2c34;border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.55);overflow:hidden}
+.bb-diag-head{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#17171c;cursor:grab;touch-action:none;user-select:none}
+.bb-diag-head:active{cursor:grabbing}
+.bb-diag-title{font-size:13px;font-weight:600;color:#f5f5f7}
+.bb-diag-actions{display:flex;gap:6px}
+.bb-diag-btn{width:28px;height:28px;border-radius:50%;border:1px solid #2c2c34;background:#1d1d24;color:#c7c7cc;cursor:pointer;line-height:1}
+.bb-diag-body{height:46vh;overflow:auto;padding:8px 10px;background:#0a0a0c;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;color:#b8f5c8;white-space:pre-wrap;word-break:break-all}
+
+@media (max-width: 640px){
+  .bb-diag-fab{width:40px;height:40px}
+  .bb-diag-fab svg{width:19px;height:19px}
+  .bb-diag-panel{width:94vw}
+  .bb-diag-body{height:40vh;font-size:10px}
+  .bb-diag-btn{width:24px;height:24px}
+}
+.bb-map-scale-label{position:absolute;left:10px;bottom:26px;z-index:800;background:rgba(10,10,12,.72);color:#f5f5f7;font-size:11px;line-height:1;padding:4px 6px;border-radius:4px;pointer-events:none;display:flex;align-items:center;gap:6px}
+.bb-map-scale-bar{display:inline-block;height:5px;border:1.5px solid #f5f5f7;border-top:none}
+#map{position:relative}
+.bb-check{position:absolute;left:6px;top:6px;z-index:3;width:18px;height:18px;cursor:pointer}
+.bb-no{position:absolute;left:6px;bottom:6px;z-index:3}
+.bb-track-check{flex:none;margin-right:6px}
+
+/* 表格小屏幕不换行：列保持单行，超出横向滚动（短信正文等 text-break 除外） */
+.table-responsive { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.table-responsive .table { width: max-content; min-width: 100%; }
+.table-responsive .table th,
+.table-responsive .table td { white-space: nowrap !important; }
+.table-responsive .table td .btn { white-space: nowrap !important; }
+.table-responsive .table td.text-break,
+.table-responsive .table td .text-break { white-space: normal; word-break: break-word; }

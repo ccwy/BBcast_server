@@ -4,9 +4,15 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
+import org.json.JSONObject
+import java.net.ConnectException
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLException
 
 object Net {
     const val PORT = 6688
@@ -42,5 +48,61 @@ object Net {
         @Suppress("DEPRECATION")
         val ssid = ctx.getSystemService(WifiManager::class.java).connectionInfo?.ssid?.removeSurrounding("\"") ?: return null
         return ssid.takeUnless { it == "<unknown ssid>" || it.isEmpty() }?.also { Privacy.note(it) }
+    }
+}
+
+
+/**
+ * 把服务端/NGINX 的错误网页压成一句可读提示。
+ * 客户端日志和电视状态栏只显示关键信息，绝不把整段 HTML 或整页错误日志塞进去。
+ */
+object HttpErr {
+    fun message(code: Int, body: String?): String {
+        val base = when (code) {
+            301, 302, 303, 307, 308 -> "连接被重定向"
+            400 -> "请求参数错误"
+            401, 403 -> "认证失败"
+            404 -> "连接地址不存在"
+            408 -> "请求超时"
+            413 -> "请求内容过大"
+            429 -> "请求过于频繁"
+            500 -> "服务端内部错误"
+            502, 503, 504 -> "服务端未启动或网关异常"
+            in 500..599 -> "服务端异常"
+            200 -> "服务端返回异常"
+            else -> "HTTP 状态异常"
+        }
+        val reason = jsonReason(body)
+        return if (reason.isBlank()) "$base（HTTP $code）" else "$base：$reason（HTTP $code）"
+    }
+
+    fun exception(t: Throwable): String {
+        val raw = summarize(t.message, 140)
+        return when (t) {
+            is UnknownHostException -> "域名解析失败，请检查服务端域名和网络"
+            is ConnectException -> "无法连接服务端（端口未开放或被拒绝）"
+            is SocketTimeoutException -> "连接服务端超时"
+            is SSLException, is CertificateException -> "TLS/证书校验失败，请检查域名和证书"
+            else -> if (raw.isBlank()) t.javaClass.simpleName else "${t.javaClass.simpleName}：$raw"
+        }
+    }
+
+    private fun jsonReason(body: String?): String {
+        if (body.isNullOrBlank() || body.length > 4096) return ""
+        val s = body.trim()
+        if (!s.startsWith("{")) return ""
+        return runCatching {
+            val o = JSONObject(s)
+            val v = o.optString("reason").ifBlank { o.optString("error") }.ifBlank { o.optString("message") }
+            summarize(v, 120)
+        }.getOrDefault("")
+    }
+
+    fun summarize(text: String?, max: Int = 160): String {
+        if (text.isNullOrBlank()) return ""
+        return text.replace(Regex("<[^>]*>"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(max)
     }
 }

@@ -1,0 +1,138 @@
+package httpserver
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"bbcast/server/internal/config"
+)
+
+func TestDownloadClientAPKDirect(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, 2048)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-1.4.9.apk"`)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}}
+	name, size, err := s.downloadClientAPK(context.Background(), srv.URL+"/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "BBcast-1.4.9.apk" || size != int64(len(payload)) {
+		t.Fatalf("name=%q size=%d", name, size)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("saved payload mismatch: %v", err)
+	}
+}
+
+func TestSafeAPKName(t *testing.T) {
+	cases := map[string]string{
+		"BBcast 1.4.9.apk": "BBcast-1.4.9.apk",
+		"../../evil":       "evil.apk",
+		"":                 "",
+	}
+	for in, want := range cases {
+		if got := safeAPKName(in); want != "" && got != want {
+			t.Errorf("safeAPKName(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+func TestResolveClientDownloadMirrorLatest(t *testing.T) {
+	if os.Getenv("BB_TEST_NETWORK") == "" {
+		t.Skip("set BB_TEST_NETWORK=1 to run network test")
+	}
+	target, name, err := resolveClientDownload(context.Background(), "https://gh-proxy.com/https://github.com/termux/termux-app/releases/latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name == "" || len(name) < 4 || name[len(name)-4:] != ".apk" {
+		t.Fatalf("unexpected asset name %q", name)
+	}
+	if !strings.HasPrefix(target, "https://gh-proxy.com/https://github.com/") {
+		t.Fatalf("target did not stay on mirror: %q", target)
+	}
+	t.Logf("resolved %s -> %s", name, target)
+}
+
+func TestDownloadClientAPKProgress(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, 4096)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "16384")
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-progress.apk"`)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}}
+	var lastRead, lastTotal int64
+	name, size, err := s.downloadClientAPKProgress(context.Background(), srv.URL+"/download", func(read, total int64) {
+		lastRead, lastTotal = read, total
+	}, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "BBcast-progress.apk" || size != int64(len(payload)) {
+		t.Fatalf("name=%q size=%d", name, size)
+	}
+	if lastRead != int64(len(payload)) || lastTotal != int64(len(payload)) {
+		t.Fatalf("progress read=%d total=%d", lastRead, lastTotal)
+	}
+}
+
+// TestClientDownloadJobRunsInBackground 验证：下载任务在服务端后台 goroutine 中运行，
+// 不依赖发起请求的连接存活——调用方拿到 job id 后即可“离开”，任务仍继续推进直到完成，
+// 之后可随时用 id 通过 status 查询进度。这正是“下载中离开页面，下载继续、回来能看到进度”的服务端保证。
+func TestClientDownloadJobRunsInBackground(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, 8192)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-bg.apk"`)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}}
+	id := s.startClientDownloadJob(srv.URL + "/download") // 立即返回 id，下载与调用方解耦
+	if id == "" {
+		t.Fatal("empty job id")
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		j, ok := clientDownloadJobs.get(id)
+		if !ok {
+			t.Fatal("job not found")
+		}
+		switch j.Status {
+		case "done":
+			if j.Size != int64(len(payload)) {
+				t.Fatalf("size=%d want %d", j.Size, len(payload))
+			}
+			got, err := os.ReadFile(filepath.Join(dir, j.Name))
+			if err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("saved file mismatch: %v", err)
+			}
+			return
+		case "error":
+			t.Fatalf("job error: %s", j.Error)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("download job did not finish in time")
+}

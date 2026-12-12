@@ -1,10 +1,11 @@
 // 文件管理页：浏览设备目录、下载/预览文件、上传浏览器文件到当前目录（多文件、分片上传、进度条）
-import { $, esc, fmtSize } from '../core/dom.js';
+import { $, esc, fmtSize, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
-import { token } from '../core/auth.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia, mediaKind } from '../components/media.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 // 分片上传：每片 2MB，整体文件大小不设上限；服务端逐片转发给设备追加写入
 const CHUNK = 2 * 1024 * 1024;
@@ -13,6 +14,13 @@ mountNav('files');
 
 let cur = '';
 let items = [];
+let filesQuery = '';
+const filesSelected = new Set();
+const filesRows = () => {
+  let rows = filesQuery ? items.filter(x => (x.name||'').toLowerCase().includes(filesQuery)) : items;
+  return rows.slice(0, parseInt(($('#filesLimit')||{}).value || '200', 10));
+};
+function syncFilesBatch() { const rows = filesRows(); syncSelectAll($('#filesSelectAll'), rows.length, rows.filter(x=>filesSelected.has(x.path)).length); syncBatchBtn($('#filesBatchDel'), filesSelected.size); }
 
 const msg = s => { const el = $('#filesMsg'); if (el) el.textContent = s; };
 
@@ -54,14 +62,23 @@ function render() {
   const tb = $('#filesTbody');
   if (!tb) return;
   tb.replaceChildren();
-  if (!items.length) {
+  const rows = filesRows();
+  if (!rows.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="4" class="text-secondary">' + esc(t('files_empty')) + '</td>';
+    tr.innerHTML = '<td colspan="7" class="text-secondary">' + esc(t('files_empty')) + '</td>';
     tb.appendChild(tr);
+    syncFilesBatch();
     return;
   }
-  for (const it of items) {
+  rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
+    const chkTd = document.createElement('td');
+    chkTd.appendChild(makeCheck(filesSelected.has(it.path), on => { on ? filesSelected.add(it.path) : filesSelected.delete(it.path); syncFilesBatch(); }));
+    tr.appendChild(chkTd);
+    const noTd = document.createElement('td');
+    noTd.className = 'small text-secondary';
+    noTd.textContent = String(idx + 1);
+    tr.appendChild(noTd);
     const nameTd = document.createElement('td');
     nameTd.className = it.dir ? 'text-primary' : '';
     nameTd.style.cursor = it.dir ? 'pointer' : 'default';
@@ -107,17 +124,22 @@ function render() {
     del.onclick = () => deleteItem(it);
     acts.appendChild(del);
     actTd.appendChild(acts);
-    tr.append(nameTd, sizeTd, typeTd, actTd);
+    const modTd = document.createElement('td');
+    modTd.className = 'small text-secondary text-nowrap';
+    modTd.textContent = it.modified ? fmtDateTime(it.modified) : '-';
+    tr.append(nameTd, sizeTd, typeTd, modTd, actTd);
     tb.appendChild(tr);
-  }
+  });
+  syncFilesBatch();
 }
 
 async function load(path) {
   msg(t('loading'));
   try {
-    const d = await getData('/api/files', { path: path || '', limit: 200 });
+    const d = await getData('/api/files', { path: path || '', limit: parseInt(($('#filesLimit')||{}).value || '200', 10) });
     cur = d.path || path || '';
     items = d.items || [];
+    filesSelected.clear();
     renderCrumb();
     $('#filesUp').disabled = !cur || cur === '/';
     $('#filesGrant').hidden = true;
@@ -135,6 +157,15 @@ async function load(path) {
   }
 }
 
+// 设备文件抓取到服务端的是临时文件（media/tmp/）：下载/预览完成主动删，服务端定时清理兜底
+function deleteTemp(id) {
+  if (!id) return;
+  fetch('/api/media/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id }), keepalive: true,
+  }).catch(() => {});
+}
+
 async function download(it) {
   msg(t('loading'));
   try {
@@ -148,6 +179,7 @@ async function download(it) {
     a.click();
     a.remove();
     msg(t('download') + ': ' + (d.name || it.name || ''));
+    setTimeout(() => deleteTemp(d.id), 120000);
   } catch (e) {
     msg(friendlyError(e));
   }
@@ -158,7 +190,7 @@ async function preview(it, kind) {
   try {
     const d = await postData('/api/files/fetch', { path: it.path });
     if (!d || !d.id) throw new Error(t('need_perm'));
-    openMedia('/api/media/file/' + encodeURIComponent(d.id), kind, d.name || it.name);
+    openMedia('/api/media/file/' + encodeURIComponent(d.id), kind, d.name || it.name, () => deleteTemp(d.id));
     msg('');
   } catch (e) {
     msg(friendlyError(e));
@@ -192,24 +224,15 @@ async function deleteItem(it) {
   }
 }
 
-function readAsBase64(blob) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => {
-      const s = String(r.result || '');
-      resolve(s.slice(s.indexOf(',') + 1));
-    };
-    r.onerror = () => reject(new Error('read failed'));
-    r.readAsDataURL(blob);
-  });
-}
-
-function postChunk(dir, name, base64, append, finish, onProgress) {
+function postChunkBinary(dir, name, uploadId, chunk, append, finish, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/files/upload');
-    xhr.setRequestHeader('Content-Type', 'application/json');
-    if (token()) xhr.setRequestHeader('X-BB-Token', token());
+    const params = new URLSearchParams({
+      path: dir || '', name, upload: uploadId,
+      append: append ? '1' : '0', finish: finish ? '1' : '0',
+    });
+    xhr.open('POST', '/api/files/upload?' + params.toString());
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
     xhr.onload = () => {
       let j = null;
@@ -218,18 +241,19 @@ function postChunk(dir, name, base64, append, finish, onProgress) {
       else reject(new Error((j && j.reason) || ('HTTP ' + xhr.status)));
     };
     xhr.onerror = () => reject(new Error('network error'));
-    xhr.send(JSON.stringify({ path: dir, name, base64, append, finish }));
+    xhr.send(chunk);
   });
 }
 
 async function uploadOne(file, dir, onProgress) {
+  const uploadId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
   let offset = 0;
   while (offset < file.size) {
     const end = Math.min(offset + CHUNK, file.size);
-    const base64 = await readAsBase64(file.slice(offset, end));
+    const chunk = file.slice(offset, end);
     const base = offset;
     const chunkLen = end - offset;
-    await postChunk(dir, file.name, base64, base > 0, end === file.size, (loaded, total) => {
+    await postChunkBinary(dir, file.name, uploadId, chunk, base > 0, end === file.size, (loaded, total) => {
       const part = total ? Math.min(loaded, total) / total : 1;
       onProgress(base + part * chunkLen);
     });
@@ -377,6 +401,17 @@ function showUploadModal() {
 
 $('#filesUp').onclick = () => load(parentOf(cur));
 $('#filesRefresh').onclick = () => load(cur);
+bindEnterSearch($('#filesSearch'), v => { filesQuery = v.toLowerCase(); render(); });
+['input','change'].forEach(ev => $('#filesLimit').addEventListener(ev, () => load(cur)));
+$('#filesSelectAll').onchange = e => { filesRows().forEach(x => e.target.checked ? filesSelected.add(x.path) : filesSelected.delete(x.path)); render(); };
+$('#filesBatchDel').onclick = async () => {
+  const sel = items.filter(x => filesSelected.has(x.path));
+  const r = await batchDelete(sel, it => postData('/api/files/delete', { path: it.path }));
+  if (!r) return;
+  filesSelected.clear();
+  await load(cur);
+  msg(batchResultText(r));
+};
 $('#filesUpload').onclick = showUploadModal;
 $('#filesGrant').onclick = async () => {
   try {

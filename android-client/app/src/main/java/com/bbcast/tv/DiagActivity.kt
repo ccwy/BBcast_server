@@ -93,14 +93,25 @@ class DiagActivity : Activity() {
             textSize = 11f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#C7C7CC"))
-            // 触屏设备上可以直接长按选择文本复制，电视端用上面的“复制全部”
-            setTextIsSelectable(true)
+            // 点任意一行复制该条日志；“复制全部”复制整份
+            setOnTouchListener { v, e ->
+                if (e.action == android.view.MotionEvent.ACTION_UP) {
+                    copyLineAt(e.x, e.y)
+                }
+                false
+            }
         }
-        scroll = ScrollView(this).apply { addView(logView) }
+        logView.isFocusable = false
+        scroll = ScrollView(this).apply {
+            addView(logView)
+            descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
         content.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(content)
         refresh()
+        // 最新日志在顶部：打开默认停在顶部，不要被焦点带到最底下
+        scroll.post { scroll.scrollTo(0, 0) }
     }
 
     override fun onResume() {
@@ -118,13 +129,45 @@ class DiagActivity : Activity() {
         super.onPause()
     }
 
-    /** 刷新内容：最新在上，停在顶部时保持跟随最新；用户往下翻看历史时不动 */
+    private var lastText = ""
+    private var firstRefresh = true
+
+    /**
+     * 刷新内容：最新在上，停在顶部时保持跟随最新；
+     * 用户往下翻看历史时保持正在看的位置（新日志从顶部插入，补偿高度差不跳动）。
+     */
     private fun refresh() {
         val text = Diag.fullText()
-        val atTop = !scroll.canScrollVertically(-1)
+        countView.text = "运行 ${Diag.recent().size} 条 · 指令 ${Diag.keys().size} 条 · 点一行复制该条"
+        if (text == lastText) return
+        val atTop = firstRefresh || scroll.scrollY <= 8
+        firstRefresh = false
+        val oldY = scroll.scrollY
+        val oldHeight = logView.height
+        lastText = text
         logView.text = text
-        countView.text = "运行 ${Diag.recent().size} 条 · 指令 ${Diag.keys().size} 条 · 日志始终上报服务端"
-        if (atTop) scroll.post { scroll.fullScroll(View.FOCUS_UP) }
+        if (atTop) {
+            scroll.post { scroll.scrollTo(0, 0) }
+        } else {
+            scroll.post {
+                val diff = logView.height - oldHeight
+                scroll.scrollTo(0, (oldY + diff).coerceAtLeast(0))
+            }
+        }
+    }
+
+    /** 按点击位置定位文本行并复制单条日志 */
+    private fun copyLineAt(x: Float, y: Float) {
+        val layout = logView.layout ?: return
+        val line = layout.getLineForVertical(y.toInt() - logView.paddingTop)
+        if (line < 0 || line >= layout.lineCount) return
+        val start = layout.getLineStart(line)
+        val end = layout.getLineEnd(line)
+        val text = logView.text?.substring(start, end)?.trim().orEmpty()
+        if (text.isEmpty()) return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("BB Cast 诊断日志", text))
+        Toast.makeText(this, "已复制该条日志", Toast.LENGTH_SHORT).show()
     }
 
     private fun copyAll() {

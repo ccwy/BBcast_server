@@ -8,9 +8,99 @@ const hasWebCodecs = ('VideoDecoder' in window);
 let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0, vDecoded = 0, vErrors = 0, vCodec = null, vNeedKey = true;
 let burstTimer = null;
 
+// 舞台可用高度 = 100svh - 顶部导航 - 画面下方控制区。
+// 宽度只由这个稳定高度和画面比例算一次写入 --live-w，不用 innerHeight/visualViewport：
+// 滚动、地址栏收起、输入框展开都不会反过来改变舞台尺寸，避免画面反复跳大跳小。
+let stageRatio = 16 / 9;
+let stageFitBound = false;
+let fitRaf = 0;
+
+function setStageRatio(w, h) {
+  if (!w || !h) return;
+  const r = w / h;
+  // 过滤异常帧尺寸，避免把舞台拉成一条线
+  if (!isFinite(r) || r < 0.2 || r > 5) return;
+  if (Math.abs(r - stageRatio) < 0.002) return;
+  stageRatio = r;
+  scheduleStageFit();
+}
+
+// 100svh：浏览器地址栏展开时的“最小可视高度”，滚动/地址栏收起都不会变化，
+// 用它算舞台尺寸可避免小屏上画面随地址栏来回跳大跳小。
+function smallViewportHeight() {
+  try {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:100svh;visibility:hidden;pointer-events:none';
+    document.body.appendChild(probe);
+    const h = probe.getBoundingClientRect().height;
+    probe.remove();
+    if (h > 0) return h;
+  } catch (_) {}
+  return window.innerHeight;
+}
+
+function boxHeight(el) {
+  if (!el || el.hidden) return 0;
+  const cs = getComputedStyle(el);
+  if (cs.display === 'none' || cs.visibility === 'hidden') return 0;
+  const r = el.getBoundingClientRect();
+  return r.height + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+}
+
+function measureStage() {
+  fitRaf = 0;
+  const stage = ctx && ctx.stage;
+  if (!stage || !stage.isConnected) return;
+  const parent = stage.parentElement;
+  if (!parent) return;
+  const rect = stage.getBoundingClientRect();
+  // 文档内偏移，不受页面滚动影响
+  const top = Math.max(0, rect.top + (window.scrollY || document.documentElement.scrollTop || 0));
+  // 同列下方所有可见内容（控制按钮、输入框、说明）都算进预留高度，保证三键不被挡住
+  let below = 0;
+  for (const el of parent.children) {
+    if (el !== stage) below += boxHeight(el);
+  }
+  // 16px 底部留白，避免贴住浏览器工具栏
+  const chrome = Math.round(top + below + 16);
+  const vh = smallViewportHeight();
+  const availH = Math.max(96, vh - chrome);
+  const availW = parent.clientWidth || 0;
+  if (availW > 0) {
+    const w = Math.max(1, Math.min(availW, availH * stageRatio));
+    stage.style.setProperty('--live-w', Math.floor(w) + 'px');
+  }
+  stage.style.setProperty('--live-ratio', String(stageRatio));
+}
+
+function scheduleStageFit() {
+  if (fitRaf) return;
+  fitRaf = requestAnimationFrame(measureStage);
+}
+
+function bindStageFit() {
+  if (stageFitBound) return;
+  stageFitBound = true;
+  window.addEventListener('resize', scheduleStageFit, { passive: true });
+  window.addEventListener('orientationchange', scheduleStageFit, { passive: true });
+  document.addEventListener('fullscreenchange', scheduleStageFit);
+  if (window.ResizeObserver && ctx.stage) {
+    const ro = new ResizeObserver(scheduleStageFit);
+    // 只观察导航和画面下方控制区，它们的高度不受舞台尺寸影响，不会形成回环
+    const nav = document.querySelector('.navbar');
+    if (nav) ro.observe(nav);
+    const parent = ctx.stage.parentElement;
+    if (parent) {
+      for (const el of parent.children) if (el !== ctx.stage) ro.observe(el);
+    }
+  }
+}
+
 export function initScreen(c) {
   ctx = c;
   paint = ctx.canvas.getContext('2d');
+  bindStageFit();
+  scheduleStageFit();
 }
 
 export function resetScreen() {
@@ -23,6 +113,7 @@ function initDecoder() {
   vdec = new VideoDecoder({
     output: frame => {
       try {
+        setStageRatio(frame.displayWidth, frame.displayHeight);
         if (ctx.canvas.width !== frame.displayWidth || ctx.canvas.height !== frame.displayHeight) {
           ctx.canvas.width = frame.displayWidth;
           ctx.canvas.height = frame.displayHeight;
@@ -73,6 +164,9 @@ export function showSurface() {
 
 export function onConfig(cfg) {
   if (!cfg || !cfg.codec) return;
+  // 编码配置里带真实输出宽高：虚拟屏/不同分辨率设备在首帧解码前就能把舞台比例摆正，
+  // 避免先按上一块屏幕的比例显示、首帧到达后再跳一下。
+  if (cfg.width && cfg.height) setStageRatio(cfg.width, cfg.height);
   if (!hasWebCodecs) { $('#liveInfo').textContent = t('live_unsupported'); return; }
   // 已用同一编码配置过就跳过（设备每个关键帧都会带 config，避免重复 configure 反复重置解码器）
   if (vConfigured && cfg.codec === vCodec) return;
@@ -87,9 +181,13 @@ export function onConfig(cfg) {
   }
 }
 
-function noteFrame() {
+function noteFrame(source) {
   ctx.state.liveFrames++;
-  ctx.setTransport('ws', 'WS 中继 · 已收 ' + ctx.state.liveFrames + ' 帧');
+  if (source === 'rtc') {
+    ctx.setTransport('rtc', (ctx.state.transportPath || 'WebRTC 直连') + ' · 已收 ' + ctx.state.liveFrames + ' 帧');
+  } else {
+    ctx.setTransport('ws', 'WS 中继 · 已收 ' + ctx.state.liveFrames + ' 帧');
+  }
 }
 
 // 直接把 H.264 Annex-B 字节送进 WebCodecs 解码（二进制路径省去 base64 解码）
@@ -111,57 +209,71 @@ export function onResync() {
   $('#liveInfo').textContent = '画面丢帧，等待关键帧重同步…';
 }
 
-// 二进制媒体帧：byte0=kind(1=视频帧), byte1=flags(bit0=关键帧), 其余为 H.264 Annex-B 负载
+// 用 Blob URL 渲染 JPEG，避免把 JPEG 再转成 base64 data URL
+let jpegUrl = null;
+function showJpegBytes(bytes) {
+  if (!bytes || !bytes.length) return;
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+  const old = jpegUrl;
+  jpegUrl = url;
+  // 旧 URL 延迟释放，避免正在解码的 <img> 立刻断源
+  if (old) setTimeout(function () { URL.revokeObjectURL(old); }, 2000);
+  if (ctx.img) {
+    if (!ctx.img.__bbErrHooked) {
+      ctx.img.__bbErrHooked = true;
+      ctx.img.addEventListener('error', function () {
+        const li = document.getElementById('liveInfo');
+        if (li) li.textContent = '画面解码失败：收到的 JPEG 无效';
+      });
+    }
+    if (!ctx.img.__bbRatioHooked) {
+      ctx.img.__bbRatioHooked = true;
+      ctx.img.addEventListener('load', function () { setStageRatio(ctx.img.naturalWidth, ctx.img.naturalHeight); });
+    }
+    ctx.img.src = url;
+    ctx.img.hidden = false;
+    ctx.canvas.hidden = true;
+    ctx.placeholder.hidden = true;
+  } else if (paint) {
+    const im = new Image();
+    im.onload = function () {
+      setStageRatio(im.naturalWidth, im.naturalHeight);
+      if (ctx.canvas.width !== im.naturalWidth || ctx.canvas.height !== im.naturalHeight) {
+        ctx.canvas.width = im.naturalWidth; ctx.canvas.height = im.naturalHeight;
+      }
+      paint.drawImage(im, 0, 0);
+      ctx.canvas.hidden = false;
+      ctx.placeholder.hidden = true;
+    };
+    im.src = url;
+  }
+  ctx.state.liveShown++;
+  window.__hadFrame = true;
+  if (window.__waitingFirstFrame) {
+    window.__waitingFirstFrame = false;
+    const li = document.getElementById('liveInfo');
+    if (li) li.textContent = '';
+  }
+  if (ctx.state.liveFrames % 10 === 0) $('#liveInfo').textContent = t('live_frames', ctx.state.liveFrames);
+}
+
+// 二进制媒体帧：byte0=kind(1=视频帧, 2=JPEG 截屏), byte1=flags(视频 bit0=关键帧), 其余为负载
 export function onBinary(u8) {
   if (!ctx.state.livePlaying || !u8 || u8.length < 2) return;
   if (u8[0] === 1) {
-    noteFrame();
+    // RTC 已接管视频后，迟到的 WS 视频帧直接丢弃，避免两路参考链交叉花屏。
+    if (ctx.state.transport === 'rtc') return;
+    noteFrame('ws');
     decodeH264(u8.subarray(2), (u8[1] & 1) !== 0);
+  } else if (u8[0] === 2) {
+    noteFrame('ws');
+    showJpegBytes(u8.subarray(2));
   }
 }
 
-export function onFrame(data) {
-  if (!ctx.state.livePlaying || !data) return;
-  noteFrame();
-  if (data.h264) {
-    // 兼容旧文本 base64 路径（未升级的发送端）
-    if (!hasWebCodecs) return;
-    const bin = atob(data.h264);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    decodeH264(bytes, !!data.key);
-    return;
-  }
-  if (data.jpegBase64) {
-    // 看屏模式（无障碍截屏）走 JPEG，用 <img> 渲染。加固：
-    //  - ctx.img 缺失时（旧缓存/异常）退化为把 JPEG 画到 canvas，避免整屏黑；
-    //  - <img> 加载失败时给出清晰提示，便于定位“设备返回黑帧”。
-    const src = 'data:image/jpeg;base64,' + data.jpegBase64;
-    if (ctx.img) {
-      if (!ctx.img.__bbErrHooked) {
-        ctx.img.__bbErrHooked = true;
-        ctx.img.addEventListener('error', function () {
-          const li = document.getElementById('liveInfo');
-          if (li) li.textContent = '画面解码失败：收到的 JPEG 无效';
-        });
-      }
-      ctx.img.src = src;
-      ctx.img.hidden = false;
-      ctx.canvas.hidden = true;
-      ctx.placeholder.hidden = true;
-    } else if (paint) {
-      const im = new Image();
-      im.onload = function () {
-        if (ctx.canvas.width !== im.naturalWidth || ctx.canvas.height !== im.naturalHeight) {
-          ctx.canvas.width = im.naturalWidth; ctx.canvas.height = im.naturalHeight;
-        }
-        paint.drawImage(im, 0, 0);
-        ctx.canvas.hidden = false;
-        ctx.placeholder.hidden = true;
-      };
-      im.src = src;
-    }
-    ctx.state.liveShown++;
-    if (ctx.state.liveFrames % 10 === 0) $('#liveInfo').textContent = t('live_frames', ctx.state.liveFrames);
-  }
+/** RTC DataChannel 重组后的 H.264 负载；与 WS 路径共用同一个 WebCodecs 解码器。 */
+export function onRtcVideo(bytes, key) {
+  if (!ctx || !ctx.state.livePlaying || !bytes || !bytes.length) return;
+  noteFrame('rtc');
+  decodeH264(bytes, key);
 }

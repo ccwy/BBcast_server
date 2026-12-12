@@ -24,7 +24,7 @@ func TestPushPersistsAcrossReload(t *testing.T) {
 	if err := st.CreateDevice(Device{ID: "dev-1", TenantID: "t1", Name: "客厅", PubKeyB64: "pk"}); err != nil {
 		t.Fatalf("建设备失败: %v", err)
 	}
-	rec := PushRecord{ID: "push-1", TenantID: "t1", DeviceID: "dev-1", Name: "a.apk", Status: PushQueued, CreatedAt: time.Now()}
+	rec := PushRecord{ID: "push-1", TenantID: "t1", DeviceID: "dev-1", Name: "a.apk", Size: 123456, Status: PushQueued, CreatedAt: time.Now()}
 	if err := st.CreatePush(rec); err != nil {
 		t.Fatalf("写安装记录失败: %v", err)
 	}
@@ -41,13 +41,13 @@ func TestPushPersistsAcrossReload(t *testing.T) {
 	if len(list) != 1 {
 		t.Fatalf("重启后应还有 1 条安装记录，实际 %d 条", len(list))
 	}
-	if list[0].Status != PushInstalled || list[0].Name != "a.apk" {
+	if list[0].Status != PushInstalled || list[0].Name != "a.apk" || list[0].Size != 123456 {
 		t.Fatalf("安装记录内容不对: %+v", list[0])
 	}
 }
 
-// 删设备时安装记录一起删掉，不留孤儿数据。
-func TestDeleteDeviceRemovesPushes(t *testing.T) {
+// 删设备时同步吊销：设备行保留为墓碑，安装记录清空，同一把公钥不能再次入网。
+func TestDeleteDeviceRevokesAndRemovesPushes(t *testing.T) {
 	st := newTestStore(t)
 	if err := st.CreateDevice(Device{ID: "dev-2", TenantID: "t1", Name: "卧室", PubKeyB64: "pk2"}); err != nil {
 		t.Fatalf("建设备失败: %v", err)
@@ -60,5 +60,12 @@ func TestDeleteDeviceRemovesPushes(t *testing.T) {
 	}
 	if got := st.PushesByDevice("dev-2"); len(got) != 0 {
 		t.Fatalf("删设备后安装记录应清空，实际还有 %d 条", len(got))
+	}
+	d, ok := st.DeviceByPubKey("t1", "pk2")
+	if !ok {
+		t.Fatal("删设备后必须保留吊销墓碑，否则同一把公钥可以重新入网")
+	}
+	if !d.Revoked {
+		t.Fatal("删除设备时必须把 revoked 置为 true")
 	}
 }

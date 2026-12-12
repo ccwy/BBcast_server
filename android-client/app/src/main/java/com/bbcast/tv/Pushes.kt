@@ -249,7 +249,11 @@ object Pushes {
             commitNext()
             if (p.status == Status.FAILED) return p.note
         }
-        Diag.log("已接收 ${p.name}（${p.pkg} ${info.versionName}），交给系统安装")
+        val cur = installedVersion(p.pkg)
+        Diag.log("[推送] 已接收 ${p.name}（${p.pkg} ${info.versionName}，已装版本码 ${cur ?: "无"} -> ${info.longVersionCode}），交给系统安装")
+        if (p.pkg == app.packageName) {
+            Diag.log("[推送] 这是客户端自身升级，安装完成后进程会被系统重启，新版本启动后继续上报")
+        }
         return null
     }
 
@@ -595,10 +599,25 @@ object Pushes {
     fun open(id: String): Msg {
         val pkg = synchronized(this) { list.firstOrNull { it.id == id && it.status == Status.INSTALLED }?.pkg } ?: return Msg(R.string.push_no_record)
         val intent = launchIntent(pkg) ?: return Msg(R.string.push_no_launcher)
-        // 无障碍服务被系统绑定着，后台服务可以直接启动 Activity
-        app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        Diag.log("已打开 $pkg")
-        return Msg(R.string.push_opened)
+        // Android 10+ 对后台启动 Activity 有系统限制，startActivity 可能静默失败。
+        // ADB 已授权时优先用 am start/monkey；失败再回退到进程内启动。
+        if (Adb.isAuthorized(app)) {
+            try {
+                Adb.launchApp(app, pkg, intent.component?.flattenToShortString())
+                Diag.log("已通过 ADB 打开 $pkg")
+                return Msg(R.string.push_opened)
+            } catch (e: Exception) {
+                Diag.log("ADB 打开 $pkg 失败，回退 startActivity：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        return try {
+            app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+            Diag.log("已打开 $pkg")
+            Msg(R.string.push_opened)
+        } catch (e: Exception) {
+            Diag.log("打开 $pkg 失败：${e.message ?: e.javaClass.simpleName}")
+            Msg(R.string.push_open_failed, e.message ?: e.javaClass.simpleName)
+        }
     }
 
     private fun launchIntent(pkg: String): Intent? =
@@ -622,7 +641,17 @@ object Pushes {
     /** 安装结果回报给服务端（push_status），由 AgentService 注入；id 就是服务端推送记录 id。 */
     @Volatile internal var reporter: ((id: String, status: String, reason: String?) -> Unit)? = null
 
+    private val reported = HashMap<String, String>()
+
     private fun report(p: Push, status: String, reason: String? = null) {
+        // reporter 未注入时（init 阶段判定自升级结果）不能记为已报，
+        // 否则重连 replayStatuses 被去重挡住，服务端永远停在“安装中”
+        if (reporter == null) return
+        // 重连/升级重启后 replayStatuses 会重复补报终态：同一记录同一状态只记一次
+        synchronized(reported) {
+            if (reported[p.id] == status) return
+            reported[p.id] = status
+        }
         Diag.log("[推送] ${p.name} -> $status" + if (reason.isNullOrBlank()) "" else "（$reason）")
         try { reporter?.invoke(p.id, status, reason) } catch (_: Exception) {}
     }

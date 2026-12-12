@@ -19,12 +19,16 @@
         <option value="60">60</option>
         <option value="120">120</option>
       </select>
+      <input id="callsSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
+      <button id="callsBatchDel" class="btn btn-sm btn-outline-danger" disabled data-i18n="batch_delete">批量删除</button>
       <button id="callsRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
       <span id="callsMsg" class="small text-danger"></span>
     </div>
     <div class="table-responsive">
       <table class="table table-sm table-hover align-middle">
         <thead><tr>
+          <th style="width:36px"><input type="checkbox" class="form-check-input" id="callsSelectAll"></th>
+          <th style="width:56px" data-i18n="col_no">序号</th>
           <th style="width:140px" data-i18n="calls_time">时间</th>
           <th style="width:180px" data-i18n="calls_number">号码</th>
           <th style="width:110px" data-i18n="calls_type">类型</th>

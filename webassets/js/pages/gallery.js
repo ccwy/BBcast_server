@@ -1,14 +1,36 @@
 // 相册页：展示设备相册里的图片与视频；图片用缩略图查看，视频按需抓取到服务端后用通用播放器播放。
 import { $ } from '../core/dom.js';
-import { getData, postData, imageUrl, friendlyError } from '../core/remote.js';
+import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia } from '../components/media.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 mountNav('gallery');
 
 let items = [];
+let galQuery = '';
+const galSelected = new Set();
+const galKey = x => x.type + ':' + x.id;
+const galRows = () => galQuery ? items.filter(x => (x.name||'').toLowerCase().includes(galQuery)) : items;
+function syncGalBatch() { const rows = galRows(); syncSelectAll($('#galSelectAll'), rows.length, rows.filter(x=>galSelected.has(galKey(x))).length); syncBatchBtn($('#galBatchDel'), galSelected.size); }
 let seq = 0;
+
+// 相册预览文件在服务端是临时文件（media/tmp/）：预览完成主动删，服务端另有定时清理兜底
+function deleteTemp(id) {
+  if (!id) return;
+  fetch('/api/media/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id }), keepalive: true,
+  }).catch(() => {});
+}
+function cleanupThumbs() {
+  for (const it of items) {
+    if (it.thumbId) { deleteTemp(it.thumbId); it.thumbId = ''; it.thumbUrl = ''; }
+  }
+}
+window.addEventListener('pagehide', cleanupThumbs);
 
 function fmtDur(ms) {
   if (!ms) return '';
@@ -18,12 +40,12 @@ function fmtDur(ms) {
 
 function setThumb(it) {
   const box = it._box;
-  if (!box || !it.thumb) return;
+  if (!box || !it.thumbUrl) return;
   box.textContent = '';
   const img = document.createElement('img');
   img.className = 'w-100 h-100';
   img.style.objectFit = 'cover';
-  img.src = imageUrl(it.thumb, 'image/jpeg');
+  img.src = it.thumbUrl;
   box.appendChild(img);
   if (it.type === 'video') {
     const badge = document.createElement('span');
@@ -37,8 +59,9 @@ function render() {
   const grid = $('#galGrid');
   if (!grid) return;
   grid.replaceChildren();
-  $('#galEmpty').classList.toggle('d-none', items.length > 0);
-  for (const it of items) {
+  const rows = galRows();
+  $('#galEmpty').classList.toggle('d-none', rows.length > 0);
+  rows.forEach((it, idx) => {
     const col = document.createElement('div');
     col.className = 'col-6 col-md-4 col-lg-3 col-xl-2';
     const card = document.createElement('div');
@@ -60,13 +83,21 @@ function render() {
     del.onclick = e => { e.stopPropagation(); deleteItem(it); };
     acts.append(dl, del);
     card.appendChild(acts);
+    const chk = makeCheck(galSelected.has(galKey(it)), on => { on ? galSelected.add(galKey(it)) : galSelected.delete(galKey(it)); syncGalBatch(); });
+    chk.classList.add('bb-check');
+    card.appendChild(chk);
+    const no = document.createElement('span');
+    no.className = 'badge text-bg-dark bb-no';
+    no.textContent = String(idx + 1);
+    card.appendChild(no);
     card.onclick = () => preview(it);
     col.appendChild(card);
     it._box = box;
-    if (it.thumb) setThumb(it);
+    if (it.thumbUrl) setThumb(it);
     grid.appendChild(col);
-  }
-  loadThumbs(items.filter(x => !x.thumb));
+  });
+  syncGalBatch();
+  loadThumbs(rows.filter(x => !x.thumbUrl));
 }
 
 async function loadThumbs(list) {
@@ -76,8 +107,9 @@ async function loadThumbs(list) {
       const it = list[i++];
       try {
         const d = await getData('/api/gallery/thumb', { id: it.id, video: it.type === 'video' ? 1 : '' });
-        if (d.image) {
-          it.thumb = d.image;
+        if (d.id) {
+          it.thumbId = d.id;
+          it.thumbUrl = '/api/media/file/' + encodeURIComponent(d.id);
           setThumb(it);
         }
       } catch (_) { /* 单张失败不影响其它媒体 */ }
@@ -94,18 +126,13 @@ async function preview(it) {
       const d = await postData('/api/gallery/fetch', { id: it.id, video: true });
       $('#galMsg').textContent = '';
       if (!d || !d.id) throw new Error(t('need_perm'));
-      openMedia('/api/media/file/' + encodeURIComponent(d.id), 'video', it.name);
+      openMedia('/api/media/file/' + encodeURIComponent(d.id), 'video', it.name, () => deleteTemp(d.id));
       return;
     }
-    let b64 = it.thumb;
-    if (!b64) {
-      const d = await getData('/api/gallery/thumb', { id: it.id, max: 1024 });
-      b64 = d.image;
-      it.thumb = b64;
-      setThumb(it);
-    }
-    if (!b64) throw new Error(t('need_perm'));
-    openMedia(imageUrl(b64, 'image/jpeg'), 'image', it.name);
+    // 大图预览单独抓临时文件，关闭预览即清理，不影响网格缩略图
+    const d = await getData('/api/gallery/thumb', { id: it.id, max: 1024 });
+    if (!d || !d.id) throw new Error(t('need_perm'));
+    openMedia('/api/media/file/' + encodeURIComponent(d.id), 'image', it.name, () => deleteTemp(d.id));
   } catch (e) {
     $('#galMsg').textContent = friendlyError(e);
   }
@@ -123,6 +150,8 @@ async function downloadItem(it) {
     a.click();
     a.remove();
     $('#galMsg').textContent = '';
+    // 下载用的抓取文件也是临时文件，留足下载时间后清理
+    setTimeout(() => deleteTemp(d.id), 120000);
   } catch (e) {
     $('#galMsg').textContent = friendlyError(e);
   }
@@ -144,12 +173,14 @@ async function deleteItem(it) {
 }
 
 async function load() {
+  cleanupThumbs();
   const my = ++seq;
   $('#galMsg').textContent = '';
   try {
     const d = await getData('/api/gallery', { limit: $('#galLimit').value });
     if (my !== seq) return;
     items = d.items || [];
+    galSelected.clear();
     render();
     const photos = items.filter(x => x.type !== 'video').length;
     $('#galCount').textContent = t('gallery_count', items.length) + (items.length ? ' · ' + photos + ' / ' + (items.length - photos) : '');
@@ -163,7 +194,17 @@ async function load() {
 }
 
 $('#galRefresh').onclick = load;
-$('#galLimit').onchange = load;
+bindEnterSearch($('#galSearch'), v => { galQuery = v.toLowerCase(); render(); });
+$('#galSelectAll').onchange = e => { galRows().forEach(x => e.target.checked ? galSelected.add(galKey(x)) : galSelected.delete(galKey(x))); render(); };
+$('#galBatchDel').onclick = async () => {
+  const sel = items.filter(x => galSelected.has(galKey(x)));
+  const r = await batchDelete(sel, it => postData('/api/gallery/delete', { id: it.id, video: it.type === 'video' }));
+  if (!r) return;
+  galSelected.clear();
+  await load();
+  $('#galMsg').textContent = batchResultText(r);
+};
+['input','change'].forEach(ev => $('#galLimit').addEventListener(ev, load));
 onLangChange(() => render());
 
 await initI18n();

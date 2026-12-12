@@ -1,18 +1,28 @@
 package com.bbcast.tv
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Point
 import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
-import android.util.Base64
 import android.view.KeyEvent
+import android.view.WindowManager
+import dadb.AdbAuthException
+import dadb.AdbConnectException
 import dadb.AdbKeyPair
 import dadb.Dadb
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Socket
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** 按键白名单：网页只能发这些按键，任何通道都不接受任意命令。label 用于电视顶部浮标 */
 enum class Key(val code: Int, val ircc: String?, val label: Int) {
@@ -38,18 +48,34 @@ enum class Key(val code: Int, val ircc: String?, val label: Int) {
 
 object Keys {
     /**
-     * 网页按键按遥控方式分发。两种方式共用：返回、主页走无障碍全局动作；音量、静音、电视设置走系统接口；
-     * 输入面板的退格、回车主走无障碍（改写当前焦点输入框的文本 / 发回车），增强模式下直接发 ADB 按键。
+     * 网页按键按遥控方式分发。ADB 控制可用时，返回/主页/最近任务、音量/静音和输入面板按键优先走 ADB；
+     * 否则返回/主页走无障碍全局动作，音量/静音/电视设置走系统接口。
      * 其余按键：标准模式 Android 13+ 走全局动作、更早的走焦点导航；增强模式走 IP 控制或 ADB。
      * 按键没有生效时抛 KeyFailed。
      */
     fun dispatch(ctx: Context, key: Key): String {
         fun a11y() = BbAccessibilityService.instance ?: throw KeyFailed(Msg(R.string.a11y_off))
+        // 虚拟屏是独立 display，必须用 ADB 的 -d 参数注入，不能走无障碍/默认屏幕。
+        // 虚拟 display 没有系统 Launcher，HOME 直接拉回我们自己的虚拟桌面。
+        if (VirtualScreen.controlActive) {
+            if (key == Key.HOME) {
+                VirtualScreen.home()
+                return "虚拟屏主页"
+            }
+            if (key !in setOf(Key.POWER, Key.VOL_UP, Key.VOL_DOWN, Key.MUTE)) {
+                return Adb.keyevent(ctx, key.code)
+            }
+        }
         return when (key) {
-            Key.BACK, Key.HOME, Key.RECENTS -> a11y().globalAction(key)
-            Key.VOL_UP, Key.VOL_DOWN, Key.MUTE, Key.SETTINGS -> system(ctx, key)
+            // 三键优先走 ADB：无障碍被系统阻止时，返回/主页/最近任务仍然可用
+            Key.BACK, Key.HOME, Key.RECENTS ->
+                if (Adb.controlActive(ctx)) adbKey(ctx, key) else a11y().globalAction(key)
+            // 音量键在 ADB 通道下用 keyevent，避免依赖无障碍；设置键仍走系统接口
+            Key.VOL_UP, Key.VOL_DOWN, Key.MUTE ->
+                if (Adb.controlActive(ctx)) adbKey(ctx, key) else system(ctx, key)
+            Key.SETTINGS -> system(ctx, key)
             Key.DEL, Key.ENTER ->
-                if (Remote.mode() != Remote.Mode.STANDARD) Adb.keyevent(ctx, key.code)
+                if (Adb.controlActive(ctx)) adbKey(ctx, key)
                 else a11y().editKey(key == Key.ENTER)
             else -> when {
                 Remote.mode() != Remote.Mode.STANDARD -> Remote.send(key)
@@ -59,6 +85,10 @@ object Keys {
             }
         }
     }
+
+    /** ADB 模式下交给 Remote 维护连接错误；标准模式但无障碍不可用时直接走本机 ADB。 */
+    private fun adbKey(ctx: Context, key: Key): String =
+        if (Remote.mode() == Remote.Mode.ADB) Remote.send(key) else Adb.keyevent(ctx, key.code)
 
     /** 不需要注入的按键直接调系统接口 */
     private fun system(ctx: Context, key: Key): String {
@@ -76,27 +106,327 @@ object Keys {
 
 /** 通道 C：本机 ADB（127.0.0.1:5555），只执行固定命令：input keyevent / tap / swipe / motionevent、恢复无障碍 */
 object Adb {
-    private var dadb: Dadb? = null
+    enum class Auth { AUTHORIZED, UNAUTHORIZED, DISABLED, PORT_CLOSED, UNKNOWN }
+    data class Status(val auth: Auth, val detail: Int)
+
+    private var transport: AdbTransport? = null
+    private const val PORT_CACHE_MS = 5_000L
+    private const val PREF = "adb_permission"
+    private const val KEY_AUTHORIZED = "authorized"
+    private const val KEY_PORT = "port"
+
+    @Volatile private var lastAuthorized = false
+    @Volatile private var lastAuthError: String? = null
+    @Volatile private var lastPortOk = false
+    @Volatile private var lastPortAt = 0L
+    @Volatile private var portChecked = false
+    @Volatile private var activePort = 5555
+    @Volatile private var activeHost = "127.0.0.1"
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+    /** 授权结果持久化：只有明确认证成功/失败才改；USB 调试开关变化不清除。 */
+    private fun writeAuthorized(ctx: Context, ok: Boolean) {
+        lastAuthorized = ok
+        prefs(ctx).edit().putBoolean(KEY_AUTHORIZED, ok).apply()
+    }
+
+    private fun readAuthorized(ctx: Context): Boolean {
+        if (!lastAuthorized) lastAuthorized = prefs(ctx).getBoolean(KEY_AUTHORIZED, false)
+        return lastAuthorized
+    }
+
+    /** 只读系统开关，不在这里清除授权；USB 调试关掉再打开时，原来的密钥通常仍然有效。 */
+    private fun debugEnabled(ctx: Context): Boolean =
+        Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
+
+    /**
+     * 一次性探测端口。5555 是经典 ADB；Android 12+ 再通过 mDNS 找 _adb-tls-connect
+     * 的随机端口。只在“授权”“无线配对”“看屏启动”等明确动作时调用，状态查询只读缓存。
+     */
+    private fun probePort(ctx: Context, discoverWireless: Boolean = false): Boolean {
+        val now = System.currentTimeMillis()
+        if (portChecked && now - lastPortAt < PORT_CACHE_MS) return lastPortOk
+        lastPortAt = now
+        val candidates = linkedSetOf<Pair<String, Int>>()
+        candidates.add("127.0.0.1" to 5555)
+        val saved = prefs(ctx).getInt(KEY_PORT, 5555)
+        if (saved != 5555) candidates.add(WirelessAdb.savedHost(ctx) to saved)
+        if (activePort != 5555) candidates.add(activeHost to activePort)
+        if (discoverWireless && WirelessAdb.supported()) {
+            WirelessAdb.discoverConnect(ctx)?.let { candidates.add(it.host to it.port) }
+        }
+        lastPortOk = false
+        for ((host, port) in candidates) {
+            try {
+                Socket().use { it.connect(InetSocketAddress(host, port), 800) }
+                activeHost = host
+                activePort = port
+                if (saved != port) prefs(ctx).edit().putInt(KEY_PORT, port).apply()
+                lastPortOk = true
+                break
+            } catch (_: Exception) {}
+        }
+        portChecked = true
+        return lastPortOk
+    }
+
+    /** 看屏启动时做一次明确探测；已经连着长连接时不再额外建连，避免打断它。 */
+    fun available(ctx: Context): Boolean = debugEnabled(ctx) && (transport != null || probePort(ctx))
+
+    /**
+     * 当前授权状态。这里只读缓存，不建 socket、不改 SharedPreferences。
+     * 授权只能由 probe() 或一次真实 ADB 命令的结果明确改变，避免状态查询本身造成抖动。
+     */
+    fun status(ctx: Context): Status {
+        val auth = classify(
+            debug = debugEnabled(ctx),
+            authorized = readAuthorized(ctx),
+            portChecked = portChecked,
+            portOk = lastPortOk,
+            hasAuthError = lastAuthError != null,
+        )
+        val wirelessWaiting = WirelessAdb.supported() &&
+            WirelessAdb.isWirelessDebuggingEnabled(ctx) && !WirelessAdb.isPaired(ctx)
+        val detail = when (auth) {
+            Auth.DISABLED -> R.string.adb_perm_disabled
+            Auth.AUTHORIZED -> R.string.adb_perm_authorized
+            Auth.PORT_CLOSED ->
+                if (wirelessWaiting) R.string.adb_perm_wireless else R.string.adb_perm_port_closed
+            Auth.UNAUTHORIZED ->
+                if (wirelessWaiting) R.string.adb_wireless_pair_required
+                else if (activePort != 5555) R.string.adb_wireless_pair_hint
+                else R.string.adb_perm_unauthorized
+            Auth.UNKNOWN -> R.string.adb_perm_unknown
+        }
+        return Status(auth, detail)
+    }
+
+    /** 纯状态判定，便于单测；不碰 Android Context、不做 I/O。 */
+    internal fun classify(
+        debug: Boolean,
+        authorized: Boolean,
+        portChecked: Boolean,
+        portOk: Boolean,
+        hasAuthError: Boolean,
+    ): Auth = when {
+        !debug -> Auth.DISABLED
+        authorized && (!portChecked || portOk) -> Auth.AUTHORIZED
+        portChecked && !portOk -> Auth.PORT_CLOSED
+        hasAuthError -> Auth.UNAUTHORIZED
+        else -> Auth.UNKNOWN
+    }
+
+    fun isAuthorized(ctx: Context): Boolean = status(ctx).auth == Auth.AUTHORIZED
+
+    fun statusText(ctx: Context): String = ctx.getString(status(ctx).detail)
+
+    @Volatile private var lastAutoAttemptAt = 0L
+
+    /**
+     * 前台自动授权：USB 调试已开启且 127.0.0.1:5555 可连时，直接发起一次 ADB 握手，
+     * 由系统弹出“允许 USB 调试吗”。不再要求用户先点客户端的“授权 ADB”按钮。
+     *
+     * Android 的安全模型无法绕过这一步：首次连接必须由用户在电视上点一次“允许”，
+     * 之后同一台电视会记住密钥，后续开机不再弹。这里只负责把“点按钮”省掉。
+     * 60 秒冷却 + 仅在 onResume 触发，避免用户拒绝后每秒重弹。
+     */
+    @Synchronized
+    fun autoAuthorize(ctx: Context) {
+        if (transport != null) return
+        if (!debugEnabled(ctx)) return
+        if (readAuthorized(ctx) && lastPortOk) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoAttemptAt < 60_000L) return
+        lastAutoAttemptAt = now
+        portChecked = false
+        lastPortAt = 0L
+        // 有线场景只探 5555 和已保存端口；不在这里触发无线 mDNS，避免和配对流程抢状态。
+        if (!probePort(ctx)) return
+        if (status(ctx).auth == Auth.AUTHORIZED) return
+        try {
+            probe(ctx, 20_000)
+        } catch (_: Exception) {
+            // 用户拒绝/超时是正常分支：保持 UNAUTHORIZED，界面仍有手动“授权”入口
+        }
+    }
+
+    /** 用户主动点“授权 ADB”：经典 5555 走 Dadb；Android 12+ 未配对时提示走无线配对。 */
+    fun authorize(ctx: Context): Status {
+        if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
+        portChecked = false
+        lastPortAt = 0
+        if (!probePort(ctx, discoverWireless = true)) {
+            throw KeyFailed(Msg(if (Build.VERSION.SDK_INT >= 30) R.string.adb_wireless_pair_hint else R.string.remote_adb_port_closed))
+        }
+        if (WirelessAdb.supported() && activePort != 5555 && !WirelessAdb.isPaired(ctx)) {
+            throw KeyFailed(Msg(R.string.adb_wireless_pair_required))
+        }
+        try {
+            probe(ctx, 15_000)
+        } catch (e: Exception) {
+            if (WirelessAdb.supported() && activePort != 5555 && !WirelessAdb.isPaired(ctx)) {
+                throw KeyFailed(Msg(R.string.adb_wireless_pair_required))
+            }
+            throw e
+        }
+        return status(ctx)
+    }
+
+    /**
+     * Android 12+ 无线调试配对：调用方先在系统“无线调试 › 使用配对码配对设备”里取 6 位码。
+     * 配对成功后自动发现 _adb-tls-connect 端口并握手一次。
+     */
+    fun pairWireless(ctx: Context, code: String): Status {
+        if (!WirelessAdb.supported()) throw KeyFailed(Msg(R.string.adb_wireless_android12))
+        if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
+        val ok = WirelessAdb.pair(ctx, code)
+        if (!ok) throw KeyFailed(Msg(R.string.adb_wireless_pair_failed))
+        val endpoint = WirelessAdb.discoverConnect(ctx, 5_000)
+        if (endpoint != null) {
+            activeHost = endpoint.host
+            activePort = endpoint.port
+            WirelessAdb.remember(ctx, endpoint.host, endpoint.port)
+        } else {
+            activeHost = WirelessAdb.savedHost(ctx)
+            activePort = WirelessAdb.savedPort(ctx)
+        }
+        portChecked = false
+        lastPortAt = 0
+        if (!probePort(ctx, discoverWireless = true)) {
+            throw KeyFailed(Msg(R.string.adb_wireless_connect_failed))
+        }
+        probe(ctx, 15_000)
+        return status(ctx)
+    }
+
+    /** 认证被明确拒绝才撤销“已授权”；连接超时、socket 断开、命令失败都不能当成撤销。 */
+    private fun noteFailure(ctx: Context, e: Exception) {
+        transport?.close()
+        transport = null
+        val message = e.message ?: e.javaClass.simpleName
+        when {
+            e is AdbAuthException || e is WirelessAuthException -> {
+                writeAuthorized(ctx, false)
+                lastAuthError = message
+                portChecked = true
+                lastPortOk = true
+                if (e is WirelessAuthException) WirelessAdb.forget(ctx)
+            }
+            e is AdbConnectException && message.contains("Failed to connect") -> {
+                portChecked = true
+                lastPortOk = false
+            }
+            // 命令退出码、shell 流被拒、超时、socket 断开：只断开连接，不碰授权状态
+            else -> Unit
+        }
+    }
+
+    /** 一次真实连接/命令成功，说明端口和密钥都有效；写回状态供后续只读查询。 */
+    private fun noteSuccess(ctx: Context) {
+        if (!readAuthorized(ctx) || lastAuthError != null) {
+            writeAuthorized(ctx, true)
+            lastAuthError = null
+        }
+        portChecked = true
+        lastPortOk = true
+        lastPortAt = System.currentTimeMillis()
+    }
+
+    /** ADB 是否是当前实际控制通道：选了增强 ADB，或无障碍不可用但 ADB 已授权。 */
+    fun controlActive(ctx: Context): Boolean =
+        Remote.mode() == Remote.Mode.ADB ||
+            (BbAccessibilityService.instance == null && isAuthorized(ctx))
 
     /** Android 13+ 支持 cmd input 直调系统服务；Android 9–12 上 cmd input 无实现且静默返回退出码 0，必须调 input */
     private val cmdInput get() = Build.VERSION.SDK_INT >= 33
 
-    fun keyevent(ctx: Context, code: Int) = run(ctx, if (cmdInput) "cmd input keyevent $code" else "input keyevent $code")
+    private fun safePackage(pkg: String): String {
+        if (!pkg.matches(Regex("[A-Za-z0-9_.]+"))) throw IllegalArgumentException("非法包名")
+        return pkg
+    }
 
-    fun tap(ctx: Context, x: Int, y: Int) = run(ctx, if (cmdInput) "cmd input tap $x $y" else "input tap $x $y")
+    /**
+     * 通过 ADB 启动应用。ADB 已授权时比后台 startActivity 可靠：
+     * Android 10+ 对后台启动 Activity 有限制，网页点“打开”时 startActivity 可能静默失败。
+     * component 由 PackageManager 返回的启动 Intent 提供，只允许包名/类名安全字符。
+     */
+    fun launchApp(ctx: Context, pkg: String, component: String? = null): String {
+        val safe = safePackage(pkg)
+        val target = component?.takeIf { it.matches(Regex("[A-Za-z0-9_.$/]+")) }
+        val cmd = when {
+            VirtualScreen.controlActive && target != null -> "am start --display ${VirtualScreen.inputDisplayId} -n $target"
+            VirtualScreen.controlActive -> "am start --display ${VirtualScreen.inputDisplayId} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $safe"
+            target != null -> "am start -n $target"
+            else -> "monkey -p $safe -c android.intent.category.LAUNCHER 1"
+        }
+        return run(ctx, cmd)
+    }
+
+    /** 通过 ADB 强制停止应用（等价于系统“强行停止”，会结束进程和前台界面）。 */
+    fun forceStop(ctx: Context, pkg: String): String = run(ctx, "am force-stop ${safePackage(pkg)}")
+
+    /** 当前 ADB 是否走非 5555 的无线调试端口（用于网页显示采集方式）。 */
+    fun isWireless(ctx: Context): Boolean = activePort != 5555 && WirelessAdb.isPaired(ctx)
+
+    /** 读取当前前台包名（无障碍不可用时用于应用列表的“运行中”判断）；ADB 未授权返回 null。 */
+    fun foregroundPackage(ctx: Context): String? {
+        if (!isAuthorized(ctx)) return null
+        return try {
+            val t = transport ?: connect(ctx)
+            val out = t.shell("dumpsys activity activities").output
+            noteSuccess(ctx)
+            Regex("(?:mResumedActivity|topResumedActivity)[^\\n]*?\\s([A-Za-z0-9_.]+)/")
+                .find(out)?.groupValues?.getOrNull(1)
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            null
+        }
+    }
+
+    fun keyevent(ctx: Context, code: Int) =
+        run(ctx, "${inputBin()} ${displayArg()}keyevent $code")
+
+    fun tap(ctx: Context, x: Int, y: Int) =
+        run(ctx, "${inputBin()} ${displayArg()}tap $x $y")
+
+    /** 通过系统剪贴板 + ADB 粘贴键注入任意文字；作为输入法不可用时的兜底。 */
+    fun pasteText(ctx: Context, text: String): Boolean {
+        if (text.isEmpty()) return true
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("BBcast", text))
+        // 给系统一点时间把 ClipData 同步到输入法/焦点窗口，再发粘贴键。
+        Thread.sleep(120)
+        keyevent(ctx, KeyEvent.KEYCODE_PASTE)
+        return true
+    }
+
+    /** 通过 ADB input text 注入文字。仅作无障碍失败后的兜底；中文/复杂字符不一定被系统 KeyCharacterMap 接受。 */
+    fun inputText(ctx: Context, text: String): Boolean {
+        if (text.isEmpty()) return true
+        // input text 用 %s 表示空格；换行在 shell 命令里按空格处理，避免一条命令被拆成多行。
+        val oneLine = text.replace("\r\n", "\n").replace('\n', ' ')
+        val arg = oneLine.replace(" ", "%s").replace("'", "'\\''")
+        run(ctx, "${inputBin()} ${displayArg()}text '$arg'")
+        return true
+    }
 
     fun swipe(ctx: Context, x1: Int, y1: Int, x2: Int, y2: Int, ms: Int) =
-        run(ctx, if (cmdInput) "cmd input swipe $x1 $y1 $x2 $y2 $ms" else "input swipe $x1 $y1 $x2 $y2 $ms")
+        run(ctx, "${inputBin()} ${displayArg()}swipe $x1 $y1 $x2 $y2 $ms")
 
     /** 打开长连接 shell 流用于按住拖拽连续坐标事件（仅由 Mouse 写入固定整数坐标） */
     @Synchronized
-    fun openShell(ctx: Context): dadb.AdbShellStream {
-        val d = dadb ?: connect(ctx)
-        return try {
-            d.openShell("sh")
+    fun openShell(ctx: Context): AdbShellSink {
+        val t = transport ?: try {
+            connect(ctx)
         } catch (e: Exception) {
-            d.close()
-            dadb = null
+            noteFailure(ctx, e)
+            throw e
+        }
+        return try {
+            t.openShell("sh")
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
             throw e
         }
     }
@@ -118,15 +448,47 @@ object Adb {
 
     /** 增强模式连接：只握手（读设备特性），不执行命令；没授权时电视上会弹“允许调试吗”，最多等 30 秒 */
     @Synchronized
-    fun probe(ctx: Context) {
+    fun probe(ctx: Context, timeoutMs: Int = 30_000) {
         if (Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) != 1) throw KeyFailed(Msg(R.string.adb_debug_off))
-        dadb?.close()
-        dadb = null
+        transport?.close()
+        transport = null
         try {
-            connect(ctx).supportsFeature("shell_v2")
+            connect(ctx, timeoutMs).supportsFeature("shell_v2")
+            noteSuccess(ctx)
         } catch (e: Exception) {
-            dadb?.close()
-            dadb = null
+            noteFailure(ctx, e)
+            throw e
+        }
+    }
+
+    /**
+     * 虚拟屏必须用 `input` 而不是 `cmd input`：`cmd input` 对 `-d` 的解析随版本不同，
+     * 实测 Android 14 上会把 `-d <id>` 当成未知子命令并静默返回 0，表现是所有文字
+     * （包括数字）都“发送成功但没有填进去”。`input` 明确支持 `input -d <id> text`。
+     */
+    private fun inputBin(): String =
+        if (VirtualScreen.controlActive) "input" else if (cmdInput) "cmd input" else "input"
+
+    /** 给虚拟屏注入输入时使用的 display 参数；普通模式为空，保持原命令完全不变。 */
+    private fun displayArg(): String =
+        if (VirtualScreen.controlActive) "-d ${VirtualScreen.inputDisplayId} " else ""
+
+    /** 执行一条 shell 命令并返回原始输出（虚拟屏引擎启动等需要读输出的场景）。 */
+    @Synchronized
+    fun exec(ctx: Context, cmd: String): String {
+        val t = transport ?: try {
+            connect(ctx)
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            throw e
+        }
+        return try {
+            val r = t.shell(cmd)
+            noteSuccess(ctx)
+            if (r.exitCode != 0) throw KeyFailed(Msg(R.string.adb_exit_code, r.exitCode, r.output.trim()))
+            r.output
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
             throw e
         }
     }
@@ -134,36 +496,36 @@ object Adb {
     /** 执行失败时断开，下次重新连接；连接异常原样抛出，由调用方换成原因 */
     @Synchronized
     private fun run(ctx: Context, cmd: String): String {
-        val d = dadb ?: connect(ctx)
-        val r = try {
-            d.shell(cmd)
+        val t = transport ?: try {
+            connect(ctx)
         } catch (e: Exception) {
-            d.close()
-            dadb = null
+            noteFailure(ctx, e)
             throw e
         }
-        if (r.exitCode != 0) throw KeyFailed(Msg(R.string.adb_exit_code, r.exitCode, r.allOutput.trim()))
+        val r = try {
+            t.shell(cmd)
+        } catch (e: AdbCommandException) {
+            noteFailure(ctx, e)
+            throw KeyFailed(Msg(R.string.adb_exit_code, e.exitCode, e.message ?: ""))
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            throw e
+        }
+        noteSuccess(ctx)
+        if (r.exitCode != 0) throw KeyFailed(Msg(R.string.adb_exit_code, r.exitCode, r.output.trim()))
         return Lang.log(R.string.adb_done)
     }
 
     /**
-     * ADB 截图（Android 9 及以下回退方案）：
-     * 1. screencap 写 PNG 到 /data/local/tmp/
-     * 2. base64 编码后通过 shell 输出读回（避免需要存储权限）
-     * 3. 解码为 Bitmap 再压缩成 JPEG，与无障碍截图接口返回格式一致
-     * 需要 ADB 已连接（127.0.0.1:5555），即设备已开启 USB 调试并授权。
+     * ADB 截图（Android 10 及以下、或无障碍不可用时的回退方案）：
+     * 通过 shell v2 直接执行 `screencap -p`，从 StdOut 读取原始 PNG 字节；
+     * 不落临时文件、不做 base64/od 文本转码，避免大图在 shell 文本层膨胀。
+     * 经典 5555 和 Android 12+ 无线 TLS 通道都走同一入口。
      */
     @Synchronized
     fun screenshot(ctx: Context): ByteArray {
-        val tmpPath = "/data/local/tmp/bbcast_screen.png"
-        run(ctx, "screencap -p $tmpPath")
-        val base64Str = try {
-            shellOutput(ctx, "base64 $tmpPath")
-        } finally {
-            try { run(ctx, "rm -f $tmpPath") } catch (_: Exception) {}
-        }
-        if (base64Str.isBlank()) throw IllegalStateException("截图数据为空")
-        val pngBytes = Base64.decode(base64Str, Base64.DEFAULT)
+        val pngBytes = screencapRaw(ctx)
+        if (pngBytes.isEmpty()) throw IllegalStateException("截图数据为空")
         val bmp = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
             ?: throw IllegalStateException("无法解码截图 PNG")
         return try {
@@ -173,31 +535,189 @@ object Adb {
         }
     }
 
-    /** 执行 shell 命令并返回全部输出（run() 只返回日志，这里需要拿到 stdout） */
-    @Synchronized
-    private fun shellOutput(ctx: Context, cmd: String): String {
-        val d = dadb ?: connect(ctx)
-        val r = try {
-            d.shell(cmd)
+    /** 执行 `screencap -p` 并从 shell v2 的 StdOut 读原始 PNG；非 0 退出码转成可读错误。 */
+    private fun screencapRaw(ctx: Context): ByteArray {
+        val t = transport ?: try {
+            connect(ctx)
         } catch (e: Exception) {
-            d.close()
-            dadb = null
+            noteFailure(ctx, e)
             throw e
         }
-        if (r.exitCode != 0) throw KeyFailed(Msg(R.string.adb_exit_code, r.exitCode, r.allOutput.trim()))
-        return r.allOutput.trim()
+        try {
+            val bytes = t.shellBytes("screencap -p")
+            noteSuccess(ctx)
+            return bytes
+        } catch (e: AdbCommandException) {
+            noteFailure(ctx, e)
+            throw KeyFailed(Msg(R.string.adb_exit_code, e.exitCode, e.message ?: ""))
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            throw e
+        }
+    }
+    /**
+     * 通过 ADB 设置绝对媒体音量。
+     *
+     * 优先走音量键（KEYCODE_VOLUME_UP/DOWN）：它和网页音量键走同一条 ADB 通道，
+     * 在模拟器/电视盒子上比 `media volume` 稳，也不受 `media` 命令在 Android 7 及以下缺失的影响。
+     * 只有步数过大或按键无效时，才退回 `media volume`，最后再用本机 AudioManager 兜底。
+     */
+    fun setVolume(ctx: Context, percent: Int): Int {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val target = Math.round(percent.coerceIn(0, 100) * max / 100.0).toInt()
+        val before = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        // 没有 ADB 授权时不要尝试连接 5555：否则标准模式下每次拖滑块都要等一次连接超时
+        val adb = Adb.isAuthorized(ctx) || (Adb.controlActive(ctx) && !Remote.connecting)
+
+        // ADB 模式/无障碍不可用：先用按键把音量推到目标值，避免依赖 media 命令
+        if (adb && before != target) {
+            try {
+                volumeKeySteps(before, target)?.let { (code, steps) ->
+                    runVolumeKeys(ctx, code, steps)
+                }
+            } catch (_: Exception) {
+                // 按键失败不在这里报错，下面继续走 media / AudioManager 兜底
+            }
+        }
+
+        var now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        // 步数过大、按键被系统策略吞掉，或 ADB 不在控制模式时，再尝试绝对设置
+        if (adb && now != target) {
+            try {
+                run(ctx, "media volume --stream 3 --set $target")
+            } catch (_: Exception) {
+                try { run(ctx, "cmd media_session volume --stream 3 --set $target") } catch (_: Exception) {}
+            }
+            now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        }
+
+        // 标准模式下无障碍正常、但本机 AudioManager 仍被 ROM 忽略时，ADB 已授权就用按键兜底
+        if (adb && now != target) {
+            try {
+                volumeKeySteps(now, target)?.let { (code, steps) ->
+                    runVolumeKeys(ctx, code, steps)
+                }
+            } catch (_: Exception) {}
+            now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        }
+
+        // ADB 命令失败或被 ROM 忽略时，保证滑块仍然生效
+        if (now != target) {
+            am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0)
+            now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        }
+        return now * 100 / max
     }
 
-    private fun connect(ctx: Context): Dadb {
+    /** 纯计算：从 current 到 target 需要发哪个音量键、几次。便于单测，不碰 Android Context。 */
+    internal fun volumeKeySteps(current: Int, target: Int): Pair<Int, Int>? {
+        val delta = target - current
+        if (delta == 0) return null
+        val code = if (delta > 0) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
+        return code to abs(delta)
+    }
+
+    /** 一次 shell 里连发多个音量键；步数过大时交给 media 命令，避免拉起过多 input 进程。 */
+    private fun runVolumeKeys(ctx: Context, code: Int, steps: Int) {
+        if (steps <= 0) return
+        if (steps > 30) throw IllegalStateException("volume step too large: $steps")
+        val prefix = if (cmdInput) "cmd input keyevent" else "input keyevent"
+        val cmd = (1..steps).joinToString("; ") { "$prefix $code" }
+        run(ctx, cmd)
+    }
+
+    /** 归一化坐标 -> ADB 当前显示坐标；与无障碍 GestureDescription 使用同一套屏幕尺寸。 */
+    private fun displaySize(ctx: Context): Pair<Int, Int> {
+        if (VirtualScreen.controlActive) return VirtualScreen.touchSize(ctx)
+        val wm = ctx.getSystemService(WindowManager::class.java)
+        return if (Build.VERSION.SDK_INT >= 30) {
+            val b = wm.maximumWindowMetrics.bounds
+            b.width().coerceAtLeast(1) to b.height().coerceAtLeast(1)
+        } else {
+            @Suppress("DEPRECATION")
+            Point().also { wm.defaultDisplay.getRealSize(it) }.let { it.x.coerceAtLeast(1) to it.y.coerceAtLeast(1) }
+        }
+    }
+
+    private fun point(nx: Double, ny: Double, w: Int, h: Int): Pair<Int, Int> =
+        (nx.coerceIn(0.0, 1.0) * (w - 1)).roundToInt() to
+            (ny.coerceIn(0.0, 1.0) * (h - 1)).roundToInt()
+
+    fun tapNormalized(ctx: Context, nx: Double, ny: Double): String {
+        val (w, h) = displaySize(ctx)
+        val (x, y) = point(nx, ny, w, h)
+        return tap(ctx, x, y)
+    }
+
+    fun longPressNormalized(ctx: Context, nx: Double, ny: Double): String {
+        val (w, h) = displaySize(ctx)
+        val (x, y) = point(nx, ny, w, h)
+        // 同点滑动 650ms 等价于长按，兼容没有 motionevent 的低版本
+        return swipe(ctx, x, y, x, y, 650)
+    }
+
+    fun swipeNormalized(ctx: Context, nx1: Double, ny1: Double, nx2: Double, ny2: Double, ms: Int): String {
+        val (w, h) = displaySize(ctx)
+        val (x1, y1) = point(nx1, ny1, w, h)
+        val (x2, y2) = point(nx2, ny2, w, h)
+        return swipe(ctx, x1, y1, x2, y2, ms)
+    }
+
+    /** 滚轮：dy>0 向下滚，与无障碍 remoteScroll 的方向保持一致。 */
+    fun scrollNormalized(ctx: Context, nx: Double, ny: Double, dy: Double): String {
+        if (dy == 0.0) return ""
+        val (w, h) = displaySize(ctx)
+        val (cx, cy) = point(nx, ny, w, h)
+        val frac = (abs(dy) / 600.0).coerceIn(0.15, 0.6)
+        val dist = (h * frac).toFloat()
+        val dir = if (dy > 0) 1f else -1f
+        val y1 = (cy + dir * dist / 2f).coerceIn(0f, (h - 1).toFloat()).roundToInt()
+        val y2 = (cy - dir * dist / 2f).coerceIn(0f, (h - 1).toFloat()).roundToInt()
+        return swipe(ctx, cx, y1, cx, y2, 150)
+    }
+
+    /**
+     * 连接 ADB。Android 12+ 且已完成无线配对、端口不是 5555 时走 TLS 无线通道；
+     * 其余情况保持 Dadb 经典通道（USB / adb tcpip 5555）。
+     */
+    @Synchronized
+    private fun connect(ctx: Context, readTimeoutMs: Int = 30_000): AdbTransport {
+        if (WirelessAdb.supported() && WirelessAdb.isPaired(ctx)) {
+            if (activePort == 5555) {
+                val saved = WirelessAdb.savedPort(ctx)
+                if (saved > 0) {
+                    activePort = saved
+                    activeHost = WirelessAdb.savedHost(ctx)
+                }
+            }
+            if (activePort != 5555) {
+                var last: Exception? = null
+                for (host in listOf(activeHost, "127.0.0.1").distinct()) {
+                    try {
+                        return WirelessAdb.connect(ctx, host, activePort).also {
+                            activeHost = host
+                            transport = it
+                        }
+                    } catch (e: Exception) {
+                        last = e
+                        Diag.log("[ADB] 无线连接 $host:$activePort 失败：${e.message ?: e.javaClass.simpleName}")
+                    }
+                }
+                transport = null
+                throw last ?: IOException("无线 ADB 连接失败")
+            }
+        }
         val priv = File(ctx.filesDir, "adbkey")
         val pub = File(ctx.filesDir, "adbkey.pub")
         if (!priv.exists()) AdbKeyPair.generate(priv, pub)
         // 读超时 30 秒：首次连接要等用户在电视上点“允许”；拒绝或没人点时报错，不无限等待
         return try {
-            Dadb.create("127.0.0.1", 5555, AdbKeyPair.read(priv, pub), 3000, 30_000).also { dadb = it }
+            val d = Dadb.create("127.0.0.1", activePort, AdbKeyPair.read(priv, pub), 3000, readTimeoutMs)
+            DadbTransport(d).also { transport = it }
         } catch (e: Exception) {
-            dadb = null
-            Diag.log("[ADB] 连接 127.0.0.1:5555 失败：${e.message ?: e.javaClass.simpleName}")
+            transport = null
+            Diag.log("[ADB] 连接 127.0.0.1:$activePort 失败：${e.message ?: e.javaClass.simpleName}")
             throw e
         }
     }

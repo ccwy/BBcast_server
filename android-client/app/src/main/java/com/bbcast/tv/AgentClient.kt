@@ -2,8 +2,10 @@ package com.bbcast.tv
 
 import android.content.Context
 import android.util.Base64
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -39,7 +41,11 @@ class AgentClient(
         fun onMouse(op: String, dx: Int, dy: Int)
         fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean)
         /** 服务端下发的设备配置（诊断日志开关等），服务端为准 */
-        fun onConfig(diag: Boolean)
+        fun onConfig(diag: Boolean?, diagLogLines: Int)
+        /** WebRTC 信令（offer/ice/restart/cancel），由 [com.bbcast.tv.rtc.RtcSession] 处理 */
+        fun onRtc(data: JSONObject)
+        /** 服务端下发的二进制对讲音频（PCM16LE），直接写设备扬声器，不再走 Base64/JSON。 */
+        fun onAudioBinary(pcm: ByteArray, sampleRate: Int)
         fun onClosed(reason: String)
     }
 
@@ -76,15 +82,27 @@ class AgentClient(
                 }
             }
 
+            override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+                try {
+                    handleBinary(bytes.toByteArray())
+                } catch (e: Exception) {
+                    Diag.log("处理服务端二进制帧失败：$e")
+                }
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 connected = false
                 val code = response?.code
-                listener.onClosed((t.message ?: "failure") + (if (code != null) "（HTTP $code）" else ""))
+                // 只取错误页/JSON 的关键信息；不要把 NGINX 整页 HTML 写进状态和日志。
+                val body = runCatching { response?.peekBody(4096)?.string().orEmpty() }.getOrDefault("")
+                val reason = if (code != null) HttpErr.message(code, body) else HttpErr.exception(t)
+                try { response?.close() } catch (_: Exception) {}
+                listener.onClosed(reason)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 connected = false
-                listener.onClosed("closed $code $reason")
+                listener.onClosed("连接已关闭（$code）" + if (reason.isBlank()) "" else "：${HttpErr.summarize(reason, 120)}")
             }
         })
     }
@@ -100,6 +118,7 @@ class AgentClient(
                     .put("deviceId", deviceIdProvider())
                     .put("sig", Base64.encodeToString(sig, Base64.NO_WRAP))
                     .put("nonce", clientNonce)
+                    .put("caps", BuildConfig.TRANSPORT)
                 ws?.send(hello.toString())
             }
             "welcome" -> {
@@ -120,8 +139,9 @@ class AgentClient(
             "ping" -> sendHeartbeat()
             "cfg" -> {
                 val data = o.optJSONObject("data") ?: JSONObject()
-                if (data.has("diag")) listener.onConfig(data.optBoolean("diag", true))
+                listener.onConfig(if (data.has("diag")) data.optBoolean("diag", true) else null, data.optInt("diagLogLines", 0))
             }
+            "rtc" -> listener.onRtc(o.optJSONObject("data") ?: JSONObject())
             "cmd" -> listener.onCommand(
                 o.optString("op"),
                 o.optJSONObject("args") ?: JSONObject(),
@@ -144,6 +164,23 @@ class AgentClient(
         }
     }
 
+    /**
+     * 服务端下行二进制帧（目前只有实时对讲音频）：
+     * [0]=3 [1]=flags [2..5]=sampleRate uint32 LE [6..]=PCM16LE。
+     * 其他类型直接丢弃，避免把未知二进制误当音频播放。
+     */
+    private fun handleBinary(data: ByteArray) {
+        if (data.size < 6 || data[0].toInt() != 3) return
+        val sr = (data[2].toInt() and 0xff) or
+            ((data[3].toInt() and 0xff) shl 8) or
+            ((data[4].toInt() and 0xff) shl 16) or
+            ((data[5].toInt() and 0xff) shl 24)
+        if (sr < 8000 || sr > 48000) return
+        val pcm = data.copyOfRange(6, data.size)
+        if (pcm.isEmpty() || pcm.size % 2 != 0) return
+        listener.onAudioBinary(pcm, sr)
+    }
+
     fun sendHeartbeat() {
         ws?.send(JSONObject().put("t", "hb").put("ts", System.currentTimeMillis()).toString())
     }
@@ -156,18 +193,27 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "res").put("reqId", reqId).put("ok", ok).put("data", data).toString())
     }
 
+    /** WebRTC 信令：由 RtcSession 填入 type/rtcId/sdp/candidate 等字段。 */
+    fun sendRtc(data: JSONObject) {
+        ws?.send(JSONObject().put("t", "rtc").put("data", data).toString())
+    }
+
     fun sendPushStatus(pushId: String, status: String, reason: String? = null) {
         val data = JSONObject().put("pushId", pushId).put("status", status)
         if (reason != null) data.put("reason", reason)
         ws?.send(JSONObject().put("t", "push_status").put("data", data).toString())
     }
 
-    fun sendScreenFrame(jpegBase64: String) {
-        val data = JSONObject().put("jpegBase64", jpegBase64)
-        ws?.send(JSONObject().put("t", "screen_frame").put("data", data).toString())
+    /** 看屏方案：发送一帧 JPEG（二进制帧，省去 base64 + JSON 包装）。
+     *  帧格式：[0]=kind(2=JPEG 截屏), [1]=flags(保留), [2..]=JPEG 裸字节。 */
+    fun sendScreenFrameJpeg(frame: ByteArray) {
+        val out = ByteArray(frame.size + 2)
+        out[0] = 2
+        out[1] = 0
+        System.arraycopy(frame, 0, out, 2, frame.size)
+        ws?.send(out.toByteString())
     }
 
-    /** 视频方案：发送一帧 H.264（Base64, Annex-B），key=是否关键帧 */
     /** 视频方案：发送一帧 H.264（二进制帧，省去 base64 + JSON 包装，约省 33% 体积与两端编解码 CPU）。
      *  帧格式：[0]=kind(1=视频), [1]=flags(bit0=关键帧), [2..]=Annex-B H.264 裸字节。 */
     fun sendScreenFrameVideo(frame: ByteArray, key: Boolean) {
@@ -175,19 +221,41 @@ class AgentClient(
         out[0] = 1
         out[1] = if (key) 1 else 0
         System.arraycopy(frame, 0, out, 2, frame.size)
-        ws?.send(out.toByteString())
+        try {
+            ws?.send(out.toByteString())
+        } catch (e: Exception) {
+            Diag.log("[视频] WS 帧发送异常：${e.message}")
+        }
     }
 
     /** 视频方案：编码配置（codec 字符串 + SPS/PPS 的 Base64） */
     fun sendScreenConfig(codec: String, spsPpsBase64: String) {
         val data = JSONObject().put("codec", codec).put("spsPps", spsPpsBase64)
-        ws?.send(JSONObject().put("t", "screen_config").put("data", data).toString())
+        try {
+            ws?.send(JSONObject().put("t", "screen_config").put("data", data).toString())
+        } catch (e: Exception) {
+            Diag.log("[视频] WS 配置发送异常：${e.message}")
+        }
     }
 
-    /** 音频：一帧 PCM16 Base64（单声道） */
-    fun sendAudio(pcmBase64: String, sampleRate: Int) {
-        val data = JSONObject().put("pcm", pcmBase64).put("sr", sampleRate)
-        ws?.send(JSONObject().put("t", "audio").put("data", data).toString())
+    /** 音频：发送一帧 PCM16 二进制（单声道）。
+     *  帧格式：[0]=kind(3=音频), [1]=flags, [2..5]=sampleRate uint32 LE, [6..]=PCM16LE。
+     *  WSS/RTC 回退都走二进制，不再 Base64。 */
+    fun sendAudio(pcm: ByteArray, sampleRate: Int) {
+        if (pcm.isEmpty()) return
+        val out = ByteArray(pcm.size + 6)
+        out[0] = 3
+        out[1] = 0
+        out[2] = (sampleRate and 0xff).toByte()
+        out[3] = ((sampleRate ushr 8) and 0xff).toByte()
+        out[4] = ((sampleRate ushr 16) and 0xff).toByte()
+        out[5] = ((sampleRate ushr 24) and 0xff).toByte()
+        System.arraycopy(pcm, 0, out, 6, pcm.size)
+        try {
+            ws?.send(out.toByteString())
+        } catch (e: Exception) {
+            Diag.log("[音频] WS 帧发送异常：${e.message}")
+        }
     }
 
     /** 定位上报：lat/lng/精度/来源 */
@@ -196,10 +264,19 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "location").put("data", data).toString())
     }
 
-    /** 相机预览帧（JPEG Base64），服务端原样转发给正在看相机页的浏览器 */
-    fun sendCameraFrame(jpegBase64: String) {
-        val data = JSONObject().put("jpegBase64", jpegBase64)
-        ws?.send(JSONObject().put("t", "camera_frame").put("data", data).toString())
+    /** 相机预览帧：二进制 JPEG。
+     *  帧格式：[0]=kind(4=相机), [1]=flags, [2..]=JPEG 裸字节。 */
+    fun sendCameraFrame(jpeg: ByteArray) {
+        if (jpeg.isEmpty()) return
+        val out = ByteArray(jpeg.size + 2)
+        out[0] = 4
+        out[1] = 0
+        System.arraycopy(jpeg, 0, out, 2, jpeg.size)
+        try {
+            ws?.send(out.toByteString())
+        } catch (e: Exception) {
+            Diag.log("[相机] WS 帧发送异常：${e.message}")
+        }
     }
 
     /** 设备媒体直传需要的服务端地址与设备 ID */
@@ -214,6 +291,29 @@ class AgentClient(
     }
 
     fun isConnected(): Boolean = connected
+
+    /**
+     * 租约过期但服务端任务还在内存时，用 taskId 换一张新租约。
+     * 服务端重启/任务被撤销会返回 410，此时返回 null，调用方必须停止本轮上传并重新发起任务。
+     */
+    fun claimMediaLease(taskId: String, action: String): String? {
+        val msg = "$taskId\n$action"
+        val sig = sign(msg.toByteArray())
+        val body = JSONObject().put("taskId", taskId).put("action", action)
+        val req = Request.Builder()
+            .url(serverBaseUrl() + "/api/media/device/lease")
+            .header("X-BB-Device", deviceId())
+            .header("X-BB-Sig", Base64.encodeToString(sig, Base64.NO_WRAP))
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val txt = resp.body?.string().orEmpty()
+            if (resp.code == 410) return null
+            if (!resp.isSuccessful) throw IllegalStateException("申请上传租约失败：${HttpErr.message(resp.code, txt)}")
+            return JSONObject(txt).optString("lease", "").takeIf { it.isNotEmpty() }
+        }
+        return null
+    }
 
     fun close() {
         ws?.close(1000, "bye")

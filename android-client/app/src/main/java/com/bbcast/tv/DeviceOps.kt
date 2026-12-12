@@ -1,6 +1,8 @@
 package com.bbcast.tv
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -28,9 +30,6 @@ import java.io.File
  */
 object DeviceOps {
 
-    /** 分片上传到媒体库时复用同一个 MediaStore Uri，避免每片生成一个文件 */
-    private val pendingUploads = HashMap<String, android.net.Uri>()
-
     private fun requirePerm(ctx: Context, perm: String, label: String) {
         if (ctx.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException("设备未授予「$label」权限")
@@ -55,6 +54,17 @@ object DeviceOps {
         }
     }
 
+    /** 按号码查通讯录姓名（PhoneLookup 模糊匹配），无权限/查不到返回空。 */
+    private fun lookupName(ctx: Context, number: String): String {
+        if (number.isBlank()) return ""
+        return try {
+            val uri = android.net.Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI, android.net.Uri.encode(number))
+            ctx.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) ?: "" else "" } ?: ""
+        } catch (_: Exception) { "" }
+    }
+
     fun smsList(ctx: Context, limit: Int = 30): JSONArray {
         requirePerm(ctx, Manifest.permission.READ_SMS, "短信读取")
         val arr = JSONArray()
@@ -69,6 +79,7 @@ object DeviceOps {
                     JSONObject()
                         .put("id", c.getLong(0))
                         .put("address", c.getString(1) ?: "")
+                        .put("name", lookupName(ctx, c.getString(1) ?: ""))
                         .put("body", c.getString(2) ?: "")
                         .put("date", c.getLong(3))
                 )
@@ -92,6 +103,7 @@ object DeviceOps {
                     JSONObject()
                         .put("id", c.getLong(0))
                         .put("number", c.getString(1) ?: "")
+                        .put("name", lookupName(ctx, c.getString(1) ?: ""))
                         .put("type", c.getInt(2))
                         .put("duration", c.getLong(3))
                         .put("date", c.getLong(4))
@@ -125,38 +137,63 @@ object DeviceOps {
         return JSONObject().put("deleted", n)
     }
 
+    /** 通讯录列表：按联系人聚合全部号码（一个联系人可有多个号码）。 */
     fun contactsList(ctx: Context, limit: Int = 50): JSONArray {
         requirePerm(ctx, Manifest.permission.READ_CONTACTS, "通讯录")
-        val arr = JSONArray()
+        val byId = LinkedHashMap<Long, JSONObject>()
         ctx.contentResolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
             arrayOf(
+                ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                 ContactsContract.CommonDataKinds.Phone.NUMBER
             ),
             null, null, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
         )?.use { c ->
-            var n = 0
-            while (c.moveToNext() && n < limit) {
-                arr.put(
-                    JSONObject()
-                        .put("name", c.getString(0) ?: "")
-                        .put("number", c.getString(1) ?: "")
-                )
-                n++
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                val num = (c.getString(2) ?: "").trim()
+                val obj = byId.getOrPut(id) {
+                    if (byId.size >= limit) return@getOrPut JSONObject()
+                    JSONObject().put("id", id).put("name", c.getString(1) ?: "")
+                        .put("numbers", JSONArray())
+                }
+                if (obj.length() == 0) continue
+                val nums = obj.getJSONArray("numbers")
+                if (num.isNotEmpty() && (0 until nums.length()).none { nums.optString(it) == num }) {
+                    nums.put(num)
+                }
             }
+        }
+        val arr = JSONArray()
+        for (obj in byId.values) {
+            if (obj.length() == 0) continue
+            val nums = obj.getJSONArray("numbers")
+            obj.put("number", if (nums.length() > 0) nums.optString(0) else "")
+            arr.put(obj)
         }
         return arr
     }
 
-    /** 新增联系人：写入本地 RawContacts，再补姓名与手机号。需要 WRITE_CONTACTS 权限。 */
-    fun contactsAdd(ctx: Context, name: String?, number: String?): JSONObject {
+    private fun insertPhones(ctx: Context, rawId: Long, numbers: List<String>) {
+        for (num in numbers) {
+            ctx.contentResolver.insert(ContactsContract.Data.CONTENT_URI, ContentValues().apply {
+                put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+                put(ContactsContract.CommonDataKinds.Phone.NUMBER, num)
+                put(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+            })
+        }
+    }
+
+    /** 新增联系人（姓名 + 多个号码）。需要 WRITE_CONTACTS。 */
+    fun contactsAdd(ctx: Context, name: String?, numbers: List<String>): JSONObject {
         requirePerm(ctx, Manifest.permission.READ_CONTACTS, "通讯录")
         requirePerm(ctx, Manifest.permission.WRITE_CONTACTS, "通讯录写入")
         val n = (name ?: "").trim()
-        val num = (number ?: "").trim()
+        val nums = numbers.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (n.isEmpty()) throw IllegalStateException("缺少联系人姓名")
-        if (num.isEmpty()) throw IllegalStateException("缺少联系人号码")
+        if (nums.isEmpty()) throw IllegalStateException("缺少联系人号码")
         val resolver = ctx.contentResolver
         val raw = resolver.insert(
             ContactsContract.RawContacts.CONTENT_URI,
@@ -172,45 +209,85 @@ object DeviceOps {
                 put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
                 put(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, n)
             })
-            resolver.insert(ContactsContract.Data.CONTENT_URI, ContentValues().apply {
-                put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
-                put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
-                put(ContactsContract.CommonDataKinds.Phone.NUMBER, num)
-                put(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
-            })
+            insertPhones(ctx, rawId, nums)
         } catch (e: Exception) {
             try { resolver.delete(raw, null, null) } catch (_: Exception) {}
             throw IllegalStateException("写入联系人失败：${e.message}")
         }
-        Diag.log("[通讯录] 已添加 $n $num")
+        Diag.log("[通讯录] 已添加 $n ${nums.joinToString()}")
         return JSONObject().put("result", "ok")
     }
 
-    /** 删除联系人：按姓名/号码定位联系人后删除对应 RawContacts。需要 WRITE_CONTACTS 权限。 */
-    fun contactsDelete(ctx: Context, name: String?, number: String?): JSONObject {
+    /** 编辑联系人：按 ID 更新姓名并整体替换号码列表。 */
+    fun contactsEdit(ctx: Context, contactId: Long, name: String?, numbers: List<String>): JSONObject {
         requirePerm(ctx, Manifest.permission.READ_CONTACTS, "通讯录")
         requirePerm(ctx, Manifest.permission.WRITE_CONTACTS, "通讯录写入")
         val n = (name ?: "").trim()
-        val num = (number ?: "").trim()
-        if (n.isEmpty() && num.isEmpty()) throw IllegalStateException("缺少联系人信息")
-        val sel = StringBuilder()
-        val args = ArrayList<String>()
-        if (n.isNotEmpty()) {
-            sel.append(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME).append("=?")
-            args.add(n)
+        val nums = numbers.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (contactId <= 0 || n.isEmpty() || nums.isEmpty()) throw IllegalStateException("联系人信息无效")
+        val resolver = ctx.contentResolver
+        val rawIds = ArrayList<Long>()
+        resolver.query(
+            ContactsContract.RawContacts.CONTENT_URI,
+            arrayOf(ContactsContract.RawContacts._ID),
+            ContactsContract.RawContacts.CONTACT_ID + "=?", arrayOf(contactId.toString()), null
+        )?.use { c -> while (c.moveToNext()) rawIds.add(c.getLong(0)) }
+        if (rawIds.isEmpty()) throw IllegalStateException("未找到该联系人")
+        val rawId = rawIds[0]
+        // 更新姓名（无则插入）
+        val updated = resolver.update(
+            ContactsContract.Data.CONTENT_URI,
+            ContentValues().apply { put(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, n) },
+            ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
+            arrayOf(rawId.toString(), ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+        )
+        if (updated == 0) {
+            resolver.insert(ContactsContract.Data.CONTENT_URI, ContentValues().apply {
+                put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                put(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, n)
+            })
         }
-        if (num.isNotEmpty()) {
-            if (sel.isNotEmpty()) sel.append(" AND ")
-            sel.append(ContactsContract.CommonDataKinds.Phone.NUMBER).append("=?")
-            args.add(num)
+        // 号码整体替换：删旧插新（跨该联系人全部 RawContacts 清理旧号码）
+        for (rid in rawIds) {
+            resolver.delete(
+                ContactsContract.Data.CONTENT_URI,
+                ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
+                arrayOf(rid.toString(), ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+            )
         }
+        insertPhones(ctx, rawId, nums)
+        Diag.log("[通讯录] 已编辑 $n ${nums.joinToString()}")
+        return JSONObject().put("result", "ok")
+    }
+
+    /** 删除联系人：优先按 ID，其次按姓名/号码。需要 WRITE_CONTACTS。 */
+    fun contactsDelete(ctx: Context, contactId: Long, name: String?, number: String?): JSONObject {
+        requirePerm(ctx, Manifest.permission.READ_CONTACTS, "通讯录")
+        requirePerm(ctx, Manifest.permission.WRITE_CONTACTS, "通讯录写入")
         val ids = LinkedHashSet<Long>()
-        ctx.contentResolver.query(
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            arrayOf(ContactsContract.CommonDataKinds.Phone.CONTACT_ID),
-            sel.toString(), args.toTypedArray(), null
-        )?.use { c ->
-            while (c.moveToNext()) ids.add(c.getLong(0))
+        if (contactId > 0) {
+            ids.add(contactId)
+        } else {
+            val n = (name ?: "").trim()
+            val num = (number ?: "").trim()
+            if (n.isEmpty() && num.isEmpty()) throw IllegalStateException("缺少联系人信息")
+            val sel = StringBuilder()
+            val args = ArrayList<String>()
+            if (n.isNotEmpty()) {
+                sel.append(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME).append("=?")
+                args.add(n)
+            }
+            if (num.isNotEmpty()) {
+                if (sel.isNotEmpty()) sel.append(" AND ")
+                sel.append(ContactsContract.CommonDataKinds.Phone.NUMBER).append("=?")
+                args.add(num)
+            }
+            ctx.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.CONTACT_ID),
+                sel.toString(), args.toTypedArray(), null
+            )?.use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
         }
         if (ids.isEmpty()) throw IllegalStateException("未找到该联系人")
         val rawUri = ContactsContract.RawContacts.CONTENT_URI.buildUpon()
@@ -224,11 +301,10 @@ object DeviceOps {
                 arrayOf(id.toString()),
             )
         }
-        Diag.log("[通讯录] 已删除 ${ids.size} 个联系人（raw=${deleted}）")
+        Diag.log("[通讯录] 已删除 ${ids.size} 个联系人（raw=$deleted）")
         return JSONObject().put("deleted", deleted)
     }
 
-    /** 列出目录（默认外部存储根目录），返回 {path, items:[{name,dir,size,path}]} */
     fun filesList(ctx: Context, path: String?, limit: Int = 100): JSONObject {
         requireAllFiles(ctx)
         val root = if (path.isNullOrBlank()) Environment.getExternalStorageDirectory() else File(path)
@@ -240,6 +316,7 @@ object DeviceOps {
                     .put("dir", f.isDirectory)
                     .put("size", if (f.isFile) f.length() else 0L)
                     .put("path", f.absolutePath)
+                    .put("modified", f.lastModified())
             )
         }
         return JSONObject().put("path", root.absolutePath).put("items", arr)
@@ -316,8 +393,8 @@ object DeviceOps {
         }
     }
 
-    /** 相册缩略图：图片按最长边缩放，视频取首帧；统一输出 JPEG Base64。 */
-    fun galleryThumb(ctx: Context, id: Long, video: Boolean = false, max: Int = 480): String {
+    /** 相册缩略图：图片按最长边缩放，视频取首帧；生成 JPEG 后上传到服务端媒体库，返回媒体 ID（不再用 Base64）。 */
+    fun galleryThumbUpload(ctx: Context, c: AgentClient, id: Long, video: Boolean = false, max: Int = 480, lease: MediaUploader.UploadLease?): JSONObject {
         requireMedia(ctx)
         val limit = max.coerceIn(120, 1024)
         val raw: Bitmap = if (video) {
@@ -341,7 +418,9 @@ object DeviceOps {
         bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
         if (bmp !== raw) bmp.recycle()
         raw.recycle()
-        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        val bytes = out.toByteArray()
+        val name = "thumb_$id.jpg"
+        return MediaUploader.upload(c, bytes, name, "photo", "gallery-thumb", "jpg", lease)
     }
 
     private fun videoThumb(ctx: Context, id: Long, size: Int): Bitmap? {
@@ -364,7 +443,7 @@ object DeviceOps {
     }
 
     /** 相册媒体按需抓取：把原图/原视频直传服务端媒体库，浏览器再用通用播放器播放。 */
-    fun galleryFetch(ctx: Context, c: AgentClient, id: Long, video: Boolean): JSONObject {
+    fun galleryFetch(ctx: Context, c: AgentClient, id: Long, video: Boolean, lease: MediaUploader.UploadLease?): JSONObject {
         requireMedia(ctx)
         val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val uri = ContentUris.withAppendedId(base, id)
@@ -378,7 +457,7 @@ object DeviceOps {
             } ?: throw IllegalStateException("文件不存在或无权读取")
             if (tmp.length() > 200L * 1024 * 1024) throw IllegalStateException("文件超过 200MB")
             Diag.log("[相册] 正在上传${if (video) "视频" else "照片"} id=$id（${tmp.length() / 1024}KB）")
-            return MediaUploader.uploadFile(c, tmp, name, if (video) "video" else "photo", "gallery", ext)
+            return MediaUploader.uploadFile(c, tmp, name, if (video) "video" else "photo", "gallery", ext, lease)
         } finally {
             tmp.delete()
         }
@@ -399,12 +478,54 @@ object DeviceOps {
         }
     }
 
-    /** 应用列表：读取已安装应用（含系统应用），返回 {items:[{package,label,version,system,launchable}]}。 */
+    /**
+     * 通过一次 ADB ps 取出所有正在运行的进程名，得到“有进程存活”的包集合。
+     * 只靠无障碍的前台包名会让后台运行/虚拟屏里的应用看起来没运行，网页就不显示“关闭”。
+     * ps 不可用（无 ADB 或系统限制）时返回空集合，仍保留前台包名兜底。
+     */
+    private fun runningPackages(ctx: Context): Set<String> {
+        if (!Adb.isAuthorized(ctx)) return emptySet()
+        // Android 8+ 优先用 toybox 的 ps -A -o NAME；老系统（Android 6/7）不支持 -A 时回退到 ps。
+        val out = try {
+            Adb.exec(ctx, "ps -A -o NAME")
+        } catch (_: Exception) {
+            ""
+        }
+        val packages = parseRunningPackages(out)
+        if (packages.isNotEmpty()) return packages
+        return try {
+            parseRunningPackages(Adb.exec(ctx, "ps"))
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    private fun parseRunningPackages(out: String): Set<String> {
+        val packages = HashSet<String>()
+        for (raw in out.lineSequence()) {
+            val line = raw.trim()
+            if (line.isEmpty() || line == "NAME" || line.startsWith("USER ")) continue
+            // “ps -A -o NAME” 只有进程名；“ps” 是 USER PID ... NAME，取最后一列。
+            val name = if (line.indexOf(' ') >= 0) line.substringAfterLast(' ') else line
+            val pkg = name.substringBefore(':')
+            // 排除 kworker/u16:1、init、logd 等非应用进程。
+            if (pkg.matches(Regex("[A-Za-z0-9_][A-Za-z0-9_.]*"))) packages.add(pkg)
+        }
+        return packages
+    }
+
+    /** 应用列表：读取已安装应用（含系统应用），返回 {items:[{package,label,version,system,launchable,running}]}。 */
     fun appsList(ctx: Context, limit: Int = 200): JSONObject {
         val pm = ctx.packageManager
         val arr = JSONArray()
         val apps = pm.getInstalledApplications(0)
             .sortedBy { pm.getApplicationLabel(it).toString().lowercase() }
+        // 优先用无障碍的窗口事件；无障碍不可用时再用 ADB dumpsys 取一次前台包名。
+        val foreground = BbAccessibilityService.instance?.foregroundPackage?.takeIf { it.isNotEmpty() }
+            ?: Adb.foregroundPackage(ctx).orEmpty()
+        // ps 能看到后台进程和虚拟屏里的进程；前台包名再补进去，避免 ps 权限受限时漏掉。
+        val running = runningPackages(ctx).toMutableSet()
+        if (foreground.isNotEmpty()) running.add(foreground)
         var n = 0
         for (app in apps) {
             if (n >= limit) break
@@ -420,10 +541,35 @@ object DeviceOps {
                     .put("version", version)
                     .put("system", (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0)
                     .put("launchable", pm.getLaunchIntentForPackage(app.packageName) != null)
+                    // 进程存在（前台/后台/虚拟屏）即显示“关闭”，由 am force-stop 真正结束
+                    .put("running", running.contains(app.packageName))
             )
             n++
         }
         return JSONObject().put("items", arr)
+    }
+
+    /** 应用权限：声明权限 + 运行时授权状态。 */
+    fun appPermissions(ctx: Context, pkg: String?): JSONObject {
+        val name = (pkg ?: "").trim()
+        if (name.isEmpty()) throw IllegalStateException("缺少包名")
+        val pm = ctx.packageManager
+        val info = try {
+            pm.getPackageInfo(name, android.content.pm.PackageManager.GET_PERMISSIONS)
+        } catch (_: Exception) { throw IllegalStateException("应用不存在") }
+        val arr = JSONArray()
+        val requested = info.requestedPermissions ?: emptyArray()
+        val flags = info.requestedPermissionsFlags ?: IntArray(0)
+        for (i in requested.indices) {
+            val perm = requested[i]
+            val granted = i < flags.size &&
+                (flags[i] and android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+            val label = try {
+                pm.getPermissionInfo(perm, 0).loadLabel(pm).toString()
+            } catch (_: Exception) { perm.substringAfterLast('.') }
+            arr.put(JSONObject().put("name", perm).put("label", label).put("granted", granted))
+        }
+        return JSONObject().put("package", name).put("items", arr)
     }
 
     /** 启动应用：优先使用桌面入口 Intent，返回操作结果。 */
@@ -437,8 +583,38 @@ object DeviceOps {
         return JSONObject().put("result", "ok").put("package", pkg)
     }
 
+    /** 关闭/退出应用：优先 ADB am force-stop；无 ADB 时先回桌面再 kill 后台。 */
+    fun appClose(ctx: Context, pkg: String?): JSONObject {
+        if (pkg.isNullOrBlank()) throw IllegalStateException("缺少包名")
+        if (!pkg.matches(Regex("[A-Za-z0-9_.]+"))) throw IllegalStateException("包名无效")
+        var via = "adb"
+        var ok = false
+        if (Adb.isAuthorized(ctx)) {
+            try {
+                Adb.forceStop(ctx, pkg)
+                ok = true
+            } catch (e: Exception) {
+                Diag.log("[应用] ADB 关闭 $pkg 失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        if (!ok) {
+            val a11y = BbAccessibilityService.instance
+                ?: throw IllegalStateException("关闭应用需要开启无障碍或 ADB")
+            via = "a11y"
+            a11y.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            try {
+                ctx.getSystemService(ActivityManager::class.java).killBackgroundProcesses(pkg)
+                ok = true
+            } catch (e: Exception) {
+                throw IllegalStateException("关闭失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        Diag.log("[应用] 已关闭 $pkg（$via）")
+        return JSONObject().put("result", "ok").put("package", pkg).put("via", via)
+    }
+
     /** 文件管理下载：设备直传服务端媒体库（任意类型），浏览器再按 id 下载，避免 base64 大文件限制。 */
-    fun filesFetch(ctx: Context, c: AgentClient, path: String?): JSONObject {
+    fun filesFetch(ctx: Context, c: AgentClient, path: String?, lease: MediaUploader.UploadLease?): JSONObject {
         requireAllFiles(ctx)
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
         val f = File(path)
@@ -450,7 +626,56 @@ object DeviceOps {
             else -> "file"
         }
         Diag.log("[文件] 正在上传 ${f.absolutePath}（${f.length() / 1024}KB，${kind}）")
-        return MediaUploader.uploadFile(c, f, f.name, kind, "files", ext)
+        return MediaUploader.uploadFile(c, f, f.name, kind, "files", ext, lease)
+    }
+
+    /** 从服务端 HTTP 下载文件并写入设备指定目录（二进制，不再使用 Base64）。 */
+    fun filesWriteUrl(ctx: Context, c: AgentClient, dir: String, name: String, url: String, artifactId: String = "", sha256: String = ""): JSONObject {
+        if (name.isBlank()) throw IllegalStateException("文件名无效")
+        val targetDir = if (dir.isBlank()) "/sdcard/Download" else dir
+        val targetFile = java.io.File(targetDir, name)
+        try {
+            val fullUrl = if (url.startsWith("http")) url else c.serverBaseUrl() + url
+            val reqB = okhttp3.Request.Builder().url(fullUrl)
+            // /dl/<id> 需要设备签名鉴权（与 APK 推送同一条链路），否则会 HTTP 401。
+            if (artifactId.isNotBlank()) {
+                val sig = android.util.Base64.encodeToString(c.sign(artifactId.toByteArray()), android.util.Base64.NO_WRAP)
+                reqB.header("X-BB-Device", c.deviceId()).header("X-BB-Sig", sig)
+            }
+            val http = c.httpClient().newBuilder()
+                .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            http.newCall(reqB.build()).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("下载失败：HTTP ${resp.code}")
+                val body = resp.body ?: throw IllegalStateException("下载失败：空响应")
+                targetFile.parentFile?.mkdirs()
+                val md = if (sha256.isNotBlank()) java.security.MessageDigest.getInstance("SHA-256") else null
+                body.byteStream().use { input ->
+                    java.io.FileOutputStream(targetFile).use { output ->
+                        val buf = ByteArray(256 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (md != null) md.update(buf, 0, n)
+                            output.write(buf, 0, n)
+                        }
+                    }
+                }
+                if (md != null) {
+                    val got = md.digest().joinToString("") { "%02x".format(it) }
+                    if (!got.equals(sha256, ignoreCase = true)) {
+                        try { targetFile.delete() } catch (_: Exception) {}
+                        throw IllegalStateException("校验失败：sha256 不一致")
+                    }
+                }
+            }
+            Diag.log("[文件] 已写入 $targetFile（${targetFile.length()} 字节）")
+            return JSONObject().put("result", "ok").put("path", targetFile.absolutePath).put("size", targetFile.length())
+        } catch (e: Exception) {
+            Diag.log("[文件] 写入失败 $targetFile：${e.message}")
+            throw e
+        }
     }
 
     /** 重命名文件/目录（仅同目录内改名）。 */
@@ -482,131 +707,6 @@ object DeviceOps {
         if (!ok) throw IllegalStateException("删除失败（无权限或文件被占用）")
         Diag.log("[文件] 已删除 ${f.absolutePath}")
         return JSONObject().put("deleted", true)
-    }
-
-    /** 浏览器上传文件到设备目录：只允许写入文件名（拒绝路径分隔符），默认外部存储根目录。
-     *  append=true 用于分片续写，首次写入时 append=false 会截断旧文件。 */
-    fun filesWrite(
-        ctx: Context, dir: String?, name: String?, base64: String?,
-        append: Boolean = false, finish: Boolean = false,
-    ): JSONObject {
-        val fileName = (name ?: "").trim()
-        if (fileName.isEmpty() || fileName == "." || fileName == ".." || fileName.contains('/') || fileName.contains('\\')) {
-            throw IllegalStateException("文件名无效")
-        }
-        if (base64.isNullOrEmpty()) throw IllegalStateException("文件内容为空")
-        val base = if (dir.isNullOrBlank()) Environment.getExternalStorageDirectory().absolutePath else dir
-        val bytes = Base64.decode(base64, Base64.DEFAULT)
-
-        // 没有“所有文件访问权限”时不再直接报 Permission denied：媒体文件改走 MediaStore 写入
-        val canDirect = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
-        if (!canDirect) return writeViaMediaStore(ctx, base, fileName, bytes, append, finish)
-
-        val dirFile = File(base)
-        if (!dirFile.isDirectory) throw IllegalStateException("目标目录不存在")
-        val target = File(dirFile, fileName)
-        try {
-            java.io.FileOutputStream(target, append).use { it.write(bytes) }
-        } catch (e: SecurityException) {
-            return writeViaMediaStore(ctx, base, fileName, bytes, append, finish)
-        } catch (e: Exception) {
-            val msg = e.message.orEmpty()
-            if (msg.contains("Permission denied", true) || msg.contains("EACCES", true)) {
-                return writeViaMediaStore(ctx, base, fileName, bytes, append, finish)
-            }
-            throw IllegalStateException("写入失败：$msg")
-        }
-        if (finish) Diag.log("[文件] 已写入 ${target.absolutePath}（${target.length()} 字节）")
-        return JSONObject().put("path", target.absolutePath).put("size", target.length())
-    }
-
-    /** 通过 MediaStore 写入共享媒体库：绕开 MANAGE_EXTERNAL_STORAGE 限制，并能按分片续写同一个文件。 */
-    private fun writeViaMediaStore(
-        ctx: Context, dir: String, name: String, bytes: ByteArray, append: Boolean, finish: Boolean,
-    ): JSONObject {
-        val ext = name.substringAfterLast('.', "").lowercase()
-        val isImage = ext in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif")
-        val isVideo = ext in setOf("mp4", "webm", "mkv", "mov", "3gp", "m4v", "ts")
-        val isAudio = ext in setOf("mp3", "aac", "wav", "flac", "ogg", "m4a")
-        val collection: android.net.Uri? = when {
-            isImage -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            isVideo -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            isAudio -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            Build.VERSION.SDK_INT >= 29 -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            else -> null
-        }
-        if (collection == null) {
-            // Android 9 及以下没有 MediaStore.Downloads（也无分区存储）：直接写公共下载目录，绝不能误报「所有文件访问权限」
-            return writeDirectDownload(name, bytes, append, finish)
-        }
-        val mime = when {
-            isImage -> "image/jpeg"
-            isVideo -> "video/mp4"
-            isAudio -> "audio/mpeg"
-            else -> "application/octet-stream"
-        }
-        var rel = relativeUnderRoot(dir).trim('/')
-        if (rel.isEmpty()) rel = when {
-            isImage -> Environment.DIRECTORY_PICTURES
-            isVideo -> Environment.DIRECTORY_MOVIES
-            isAudio -> Environment.DIRECTORY_MUSIC
-            else -> Environment.DIRECTORY_DOWNLOADS
-        }
-        rel += "/"
-        val key = dir.trimEnd('/') + "/" + name
-        var uri = pendingUploads[key]
-        if (!append || uri == null) {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
-                if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            uri = ctx.contentResolver.insert(collection, values) ?: throw IllegalStateException("写入媒体库失败")
-            pendingUploads[key] = uri
-        }
-        val target = uri ?: throw IllegalStateException("无法创建写入目标")
-        try {
-            ctx.contentResolver.openOutputStream(target, if (append) "wa" else "w")?.use { it.write(bytes) }
-                ?: throw IllegalStateException("无法打开写入流")
-        } catch (e: Exception) {
-            pendingUploads.remove(key)
-            throw IllegalStateException("写入失败：${e.message}")
-        }
-        if (finish) {
-            if (Build.VERSION.SDK_INT >= 29) {
-                ctx.contentResolver.update(target, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-            }
-            pendingUploads.remove(key)
-        }
-        if (finish) Diag.log("[文件] 已通过媒体库写入完成 $rel$name（${bytes.size} 字节）")
-        return JSONObject().put("path", "/storage/emulated/0/" + rel + name).put("size", bytes.size.toLong())
-    }
-
-    /** Android 9 及以下：直接写公共下载目录（无分区存储限制），避免误报「所有文件访问权限」。 */
-    private fun writeDirectDownload(name: String, bytes: ByteArray, append: Boolean, finish: Boolean): JSONObject {
-        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        if (!dir.exists()) dir.mkdirs()
-        val target = File(dir, name)
-        try {
-            java.io.FileOutputStream(target, append).use { it.write(bytes) }
-        } catch (e: SecurityException) {
-            throw IllegalStateException("写入失败：请授予「文件存储/存储写入」权限后重试")
-        } catch (e: Exception) {
-            throw IllegalStateException("写入失败：${e.message}")
-        }
-        if (finish) Diag.log("[文件] 已写入 ${target.absolutePath}（${target.length()} 字节）")
-        return JSONObject().put("path", target.absolutePath).put("size", target.length())
-    }
-
-    private fun relativeUnderRoot(dir: String): String {
-        val root = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
-        val d = dir.trimEnd('/')
-        return when {
-            d.isEmpty() || d == root -> ""
-            d.startsWith("$root/") -> d.substring(root.length + 1)
-            else -> ""
-        }
     }
 
     /** 打开系统「所有文件访问权限」设置页，供文件管理未授权时一键去开启。 */

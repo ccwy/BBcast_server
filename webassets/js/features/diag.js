@@ -4,7 +4,8 @@ import { currentDeviceId } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 
 let tv = null;
-const PERM_CN = { camera: '相机', sms: '短信', call_log: '通话记录', contacts: '通讯录', storage: '文件存储', record_audio: '录音', accessibility: '无障碍', screen: '屏幕采集' };
+const localLines = [];
+const PERM_CN = { camera: '相机', sms: '短信', call_log: '通话记录', contacts: '通讯录', storage: '文件存储', record_audio: '录音', accessibility: '无障碍', adb: 'ADB 调试', screen: '屏幕采集' };
 
 export const getTv = () => tv;
 export function resetDiag() { tv = null; }
@@ -179,6 +180,158 @@ function renderDevStatus(m) {
   }
 }
 
+async function authorizeAdb(btn) {
+  const info = document.getElementById('liveInfo');
+  if (!currentDeviceId()) return;
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = t('adb_auth_wait');
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'adb_auth' }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
+    if (info) info.textContent = t('adb_auth_ok');
+  } catch (e) {
+    if (info) info.textContent = t('adb_auth_fail') + ': ' + (e.message || e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+async function askPairCode() {
+  // 浏览器不能打开电视的系统设置，也不能替系统弹出配对码。把顺序写清楚，避免用户只看到一个“要 6 位码”的输入框。
+  const fallback = () => (window.prompt(t('adb_pair_prompt')) || '').trim();
+  if (typeof HTMLDialogElement === 'undefined' || !document.body) return fallback();
+  return new Promise(resolve => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'bb-pair-dialog';
+    dlg.innerHTML = `
+      <div class="bb-pair-head">
+        <strong>${t('adb_pair_title')}</strong>
+        <button type="button" class="bb-pair-x" data-close aria-label="${t('adb_pair_cancel')}">×</button>
+      </div>
+      <div class="bb-pair-body">
+        <p>${t('adb_pair_help')}</p>
+        <ol>
+          <li>${t('adb_pair_step_wifi')}</li>
+          <li>${t('adb_pair_step_open')}</li>
+          <li>${t('adb_pair_step_show')}</li>
+          <li>${t('adb_pair_step_keep')}</li>
+        </ol>
+        <label class="bb-pair-label">${t('adb_pair_code_label')}</label>
+        <input class="bb-pair-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
+        <p class="bb-pair-error" hidden>${t('adb_pair_code_invalid')}</p>
+      </div>
+      <div class="bb-pair-actions">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-close>${t('adb_pair_cancel')}</button>
+        <button type="button" class="btn btn-sm btn-primary" data-ok>${t('adb_pair_start')}</button>
+      </div>`;
+    document.body.appendChild(dlg);
+    const input = dlg.querySelector('.bb-pair-input');
+    const err = dlg.querySelector('.bb-pair-error');
+    let done = false;
+    const finish = value => {
+      if (done) return;
+      done = true;
+      try { dlg.close(); } catch (_) {}
+      dlg.remove();
+      resolve(value);
+    };
+    dlg.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => finish(null)));
+    dlg.addEventListener('cancel', e => { e.preventDefault(); finish(null); });
+    dlg.querySelector('[data-ok]').addEventListener('click', () => {
+      const code = (input.value || '').trim();
+      if (!/^\d{6}$/.test(code)) {
+        err.hidden = false;
+        input.focus();
+        return;
+      }
+      finish(code);
+    });
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); dlg.querySelector('[data-ok]').click(); }
+    });
+    try { dlg.showModal(); } catch (_) { dlg.remove(); resolve(fallback()); return; }
+    input.focus();
+  });
+}
+
+async function pairAdb(btn) {
+  const info = document.getElementById('liveInfo');
+  if (!tv || Number(tv.sdk) < 30) {
+    if (info) info.textContent = t('adb_pair_unsupported');
+    return;
+  }
+  if (!currentDeviceId()) return;
+  // 由服务端发起：先让电视打开系统无线调试页，并保持在那里；
+  // 用户在手机/电脑的本页输入配对码，避免电视切回 App 导致配对码失效。
+  try {
+    await api('/api/device/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'adb_pair_prepare' }),
+    });
+  } catch (_) {}
+  const code = await askPairCode();
+  if (code == null) return;
+  if (!/^\d{6}$/.test(code)) {
+    if (info) info.textContent = t('adb_pair_code_invalid');
+    return;
+  }
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = t('adb_pairing');
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'adb_pair', args: { code } }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
+    if (info) info.textContent = t('adb_pair_ok');
+  } catch (e) {
+    if (info) info.textContent = t('adb_pair_fail') + ': ' + (e.message || e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+async function requestPermission(p, row) {
+  const info = document.getElementById('liveInfo');
+  if (!currentDeviceId()) {
+    if (info) info.textContent = t('need_device');
+    return;
+  }
+  if (row.dataset.busy === '1') return;
+  row.dataset.busy = '1';
+  row.style.opacity = '0.55';
+  if (info) info.textContent = t('perm_request_wait');
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'perm_request', args: { id: p.id } }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) {
+      throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
+    }
+    if (info) info.textContent = t('perm_request_sent', p.name || PERM_CN[p.id] || p.id);
+  } catch (e) {
+    if (info) info.textContent = t('perm_request_fail', e.message || e);
+  } finally {
+    delete row.dataset.busy;
+    row.style.opacity = '';
+  }
+}
+
 function renderPerms(m) {
   const box = document.getElementById('livePermList');
   if (!box) return;
@@ -196,22 +349,94 @@ function renderPerms(m) {
     row.className = 'perm-line';
     row.style.color = p.granted ? '#32D74B' : '#FF6B6B';
     const name = p.name || PERM_CN[p.id] || p.id;
-    row.textContent = name + '：' + (p.granted ? t('perm_granted') : t('perm_denied'));
+    const state = p.detail ? p.detail : (p.granted ? t('perm_granted') : t('perm_denied'));
+    const label = document.createElement('span');
+    label.textContent = name + '：' + state;
+    row.appendChild(label);
+    // 未授权项整行可点：由客户端拉起系统授权框/对应设置页；ADB 行仍保留显式按钮
+    if (!p.granted) {
+      row.style.cursor = 'pointer';
+      row.title = t('perm_click_hint');
+      row.addEventListener('click', () => requestPermission(p, row));
+    }
+    // ADB 权限必须主动握手才能确认；未授权时直接给一个入口，避免前端按键被拦却无处可点
+    if (p.id === 'adb' && !p.granted) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-sm btn-outline-warning ms-2 py-0';
+      btn.textContent = t('adb_auth_btn');
+      btn.addEventListener('click', (e) => { e.stopPropagation(); authorizeAdb(btn); });
+      row.appendChild(btn);
+      // 无线调试配对是 Android 11（SDK 30）才有的系统能力；低版本不显示入口。
+      if (m && Number(m.sdk) >= 30) {
+        const pair = document.createElement('button');
+        pair.type = 'button';
+        pair.className = 'btn btn-sm btn-outline-info ms-1 py-0';
+        pair.textContent = t('adb_pair_btn');
+        pair.addEventListener('click', (e) => { e.stopPropagation(); pairAdb(pair); });
+        row.appendChild(pair);
+      }
+    }
     box.appendChild(row);
   }
 }
 
 let diagSig = '';
-// 诊断日志只展示设备上报的运行日志（设备端 Diag 内存环形，随状态每 2s 上报）
+// 浏览器侧事件：连接、传输切换、采集方式、RTC 路径。和设备日志放在同一个框里，排查时按时间顺序看。
+let lastDiagMsg = '';
+export function diagEvent(msg) {
+  // 网页侧只保留 RTC 状态日志，其余（传输/会话/采集/连接等）直接黑洞，
+  // 左侧诊断窗口与悬浮窗一致：RTC 状态 + 客户端上传日志。
+  if (!msg.startsWith('[服务端] RTC') && !msg.startsWith('[WebRTC]')) return;
+  if (msg === lastDiagMsg) return;
+  lastDiagMsg = msg;
+  const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  localLines.push(t + ' [网页] ' + msg);
+  if (localLines.length > 500) localLines.shift();
+  diagSig = '';
+  renderDiag(tv || {});
+}
+
+// 诊断日志展示浏览器侧事件 + 设备上报的运行日志（设备端 Diag 内存环形，随状态每 2s 上报）
+// 渲染限流：500 行文本反复排序+重排会抢占视频解码的 CPU，合并到最多每 800ms 一次。
+let diagRenderAt = 0;
+let diagRenderTimer = null;
 function renderDiag(m) {
+  const now = Date.now();
+  if (now - diagRenderAt < 800) {
+    if (!diagRenderTimer) {
+      diagRenderTimer = setTimeout(() => { diagRenderTimer = null; renderDiag(tv || m || {}); }, 800 - (now - diagRenderAt));
+    }
+    return;
+  }
+  diagRenderAt = now;
   const box = document.getElementById('liveDiagLog');
-  if (!box) return;
-  const logs = (m && m.logs) || [];
-  const sig = logs.length + '|' + (logs[logs.length - 1] || '');
+  if (!box || document.hidden) return;
+  if (m && m.logs) renderDiag.lastLogs = m.logs;
+  const logs = renderDiag.lastLogs || [];
+  const maxLines = (m && m.diagLogLines) || 500;
+  const sig = localLines.length + '|' + logs.length + '|' + (logs[logs.length - 1] || '') + '|' + maxLines;
   if (sig === diagSig) return;
   diagSig = sig;
-  box.textContent = logs.slice(-120).join('\n');
-  box.scrollTop = box.scrollHeight;
+  // 默认跟随最新日志；用户向上翻看历史时保持位置，不强行拉回底部
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+  const oldHeight = box.scrollHeight;
+  const oldTop = box.scrollTop;
+  // 两组日志各自按时间有序，线性合并成一条时间线（避免全量 sort）
+  const merged = [];
+  let i = 0, j = 0;
+  while (i < localLines.length && j < logs.length) {
+    if (String(localLines[i]).slice(0, 8) <= String(logs[j]).slice(0, 8)) merged.push(localLines[i++]);
+    else merged.push(logs[j++]);
+  }
+  while (i < localLines.length) merged.push(localLines[i++]);
+  while (j < logs.length) merged.push(logs[j++]);
+  box.textContent = merged.slice(-maxLines).join('\n');
+  if (nearBottom) {
+    box.scrollTop = box.scrollHeight;
+  } else {
+    box.scrollTop = Math.max(0, oldTop + (box.scrollHeight - oldHeight));
+  }
 }
 
 // 语言切换后重新渲染动态面板（设备状态 / 权限 / 诊断日志）

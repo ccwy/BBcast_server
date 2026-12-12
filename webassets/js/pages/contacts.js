@@ -3,60 +3,105 @@ import { $, esc } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 mountNav('contacts');
 
 let items = [];
+let query = '';
+const selected = new Set();
+const keyOf = x => x.id || ((x.name||'') + '|' + (x.number||''));
+function syncBatch(rows) { syncSelectAll($('#contactsSelectAll'), rows.length, rows.filter(x=>selected.has(keyOf(x))).length); syncBatchBtn($('#contactsBatchDel'), selected.size); }
 
 const msg = s => { const el = $('#contactsMsg'); if (el) el.textContent = s; };
 
 function render() {
   const tb = $('#contactsTbody');
   if (!tb) return;
-  const q = ($('#contactsSearch').value || '').trim().toLowerCase();
+  const q = query;
+  const numsOf = x => x.numbers && x.numbers.length ? x.numbers : (x.number ? [x.number] : []);
   const rows = q
-    ? items.filter(x => (x.name || '').toLowerCase().includes(q) || (x.number || '').includes(q))
+    ? items.filter(x => (x.name || '').toLowerCase().includes(q) || numsOf(x).some(n => n.includes(q)))
     : items;
   tb.replaceChildren();
   if (!rows.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="3" class="text-secondary">' + esc(t('contacts_empty')) + '</td>';
+    tr.innerHTML = '<td colspan="5" class="text-secondary">' + esc(t('contacts_empty')) + '</td>';
     tb.appendChild(tr);
+    syncBatch(rows);
     return;
   }
-  for (const it of rows) {
+  rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
-    tr.innerHTML =
+    const chkTd = document.createElement('td');
+    chkTd.appendChild(makeCheck(selected.has(keyOf(it)), on => { on ? selected.add(keyOf(it)) : selected.delete(keyOf(it)); syncBatch(rows); }));
+    tr.appendChild(chkTd);
+    const noTd = document.createElement('td');
+    noTd.className = 'small text-secondary';
+    noTd.textContent = String(idx + 1);
+    tr.appendChild(noTd);
+    const cells = document.createElement('template');
+    cells.innerHTML =
       '<td>' + esc(it.name || '-') + '</td>' +
-      '<td class="text-nowrap">' + esc(it.number || '-') + '</td>' +
+      '<td>' + esc(numsOf(it).join(' / ') || '-') + '</td>' +
       '<td class="text-end"></td>';
+    tr.append(...cells.content.childNodes);
+    const edit = document.createElement('button');
+    edit.className = 'btn btn-sm btn-outline-secondary me-1';
+    edit.textContent = t('contacts_edit');
+    edit.onclick = () => showContactModal(it);
+    tr.lastElementChild.appendChild(edit);
     const del = document.createElement('button');
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('contacts_delete');
     del.onclick = () => removeContact(it, del);
     tr.lastElementChild.appendChild(del);
     tb.appendChild(tr);
-  }
+  });
+  syncBatch(rows);
 }
 
-function showAddModal() {
+function showContactModal(existing) {
   const mask = document.createElement('div');
   mask.className = 'bb-modal-mask';
   const box = document.createElement('div');
   box.className = 'bb-modal';
   const head = document.createElement('div');
   head.className = 'bb-modal-head';
-  head.textContent = t('contacts_add');
+  head.textContent = existing ? t('contacts_edit') : t('contacts_add');
   const body = document.createElement('div');
   body.className = 'bb-modal-body';
 
   const nameInput = document.createElement('input');
   nameInput.className = 'form-control mb-2';
   nameInput.placeholder = t('contacts_name');
-  const numInput = document.createElement('input');
-  numInput.className = 'form-control';
-  numInput.placeholder = t('contacts_number');
-  body.append(nameInput, numInput);
+  if (existing) nameInput.value = existing.name || '';
+  body.append(nameInput);
+  const numBox = document.createElement('div');
+  body.append(numBox);
+  const addNumRow = (val) => {
+    const row = document.createElement('div');
+    row.className = 'd-flex gap-1 mb-1';
+    const inp = document.createElement('input');
+    inp.className = 'form-control';
+    inp.placeholder = t('contacts_number');
+    inp.value = val || '';
+    const rm = document.createElement('button');
+    rm.className = 'btn btn-sm btn-outline-danger';
+    rm.textContent = '✕';
+    rm.onclick = () => row.remove();
+    row.append(inp, rm);
+    numBox.appendChild(row);
+    return inp;
+  };
+  const initNums = existing ? (existing.numbers && existing.numbers.length ? existing.numbers : [existing.number || '']) : [''];
+  initNums.forEach(n => addNumRow(n));
+  const addNum = document.createElement('button');
+  addNum.className = 'btn btn-sm btn-outline-secondary';
+  addNum.textContent = t('contacts_add_number');
+  addNum.onclick = () => addNumRow('').focus();
+  body.append(addNum);
 
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
@@ -70,12 +115,13 @@ function showAddModal() {
 
   ok.onclick = async () => {
     const name = nameInput.value.trim();
-    const number = numInput.value.trim();
-    if (!name || !number) { msg(t('contacts_required')); return; }
+    const numbers = [...numBox.querySelectorAll('input')].map(i => i.value.trim()).filter(Boolean);
+    if (!name || !numbers.length) { msg(t('contacts_required')); return; }
     ok.disabled = true;
     msg(t('loading'));
     try {
-      await postData('/api/contacts/add', { name, number });
+      if (existing) await postData('/api/contacts/edit', { id: existing.id, name, numbers });
+      else await postData('/api/contacts/add', { name, numbers });
       close();
       msg(t('contacts_added'));
       await load();
@@ -99,7 +145,7 @@ async function removeContact(it, btn) {
   if (btn) btn.disabled = true;
   msg(t('loading'));
   try {
-    await postData('/api/contacts/delete', { name: it.name || '', number: it.number || '' });
+    await postData('/api/contacts/delete', { id: it.id || 0, name: it.name || '', number: it.number || '' });
     msg(t('contacts_deleted'));
     await load();
   } catch (e) {
@@ -112,6 +158,7 @@ async function load() {
   try {
     const d = await getData('/api/contacts', { limit: $('#contactsLimit').value });
     items = d.items || [];
+    selected.clear();
     render();
   } catch (e) {
     items = [];
@@ -120,10 +167,25 @@ async function load() {
   }
 }
 
-$('#contactsSearch').oninput = render;
+bindEnterSearch($('#contactsSearch'), v => { query = v.toLowerCase(); render(); });
+$('#contactsSelectAll').onchange = e => {
+  const q = query;
+  const numsOf = x => x.numbers && x.numbers.length ? x.numbers : (x.number ? [x.number] : []);
+  const rows = q ? items.filter(x => (x.name||'').toLowerCase().includes(q) || numsOf(x).some(n=>n.includes(q))) : items;
+  rows.forEach(x => e.target.checked ? selected.add(keyOf(x)) : selected.delete(keyOf(x)));
+  render();
+};
+$('#contactsBatchDel').onclick = async () => {
+  const sel = items.filter(x => selected.has(keyOf(x)));
+  const r = await batchDelete(sel, it => postData('/api/contacts/delete', { id: it.id || 0, name: it.name || '', number: it.number || '' }));
+  if (!r) return;
+  selected.clear();
+  await load();
+  msg(batchResultText(r));
+};
 $('#contactsRefresh').onclick = load;
-$('#contactsLimit').onchange = load;
-$('#contactsAdd').onclick = showAddModal;
+['input','change'].forEach(ev => $('#contactsLimit').addEventListener(ev, load));
+$('#contactsAdd').onclick = () => showContactModal(null);
 onLangChange(() => render());
 
 await initI18n();

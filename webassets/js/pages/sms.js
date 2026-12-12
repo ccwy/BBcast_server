@@ -1,33 +1,54 @@
 // 短信页：读取设备短信记录，并可发送短信（号码 + 内容）
-import { $, esc, fmtTime } from '../core/dom.js';
+import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
 
 mountNav('sms');
 
 let items = [];
+let query = '';
+const selected = new Set();
+const rowsOf = () => query ? items.filter(x => (x.name||'').toLowerCase().includes(query) || (x.address||'').includes(query) || (x.body||'').toLowerCase().includes(query)) : items;
+function syncBatch() { const rows = rowsOf(); syncSelectAll($('#smsSelectAll'), rows.length, rows.filter(x=>selected.has(x.id)).length); syncBatchBtn($('#smsBatchDel'), selected.size); }
 
 function render() {
   const tb = $('#smsTbody');
   if (!tb) return;
   tb.replaceChildren();
-  if (!items.length) {
+  const rows = rowsOf();
+  if (!rows.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="4" class="text-secondary">' + esc(t('empty')) + '</td>';
+    tr.innerHTML = '<td colspan="6" class="text-secondary">' + esc(t('empty')) + '</td>';
     tb.appendChild(tr);
+    syncBatch();
     return;
   }
-  for (const it of items) {
+  rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
-    tr.innerHTML =
-      '<td class="small text-secondary text-nowrap">' + esc(fmtTime(it.date)) + '</td>' +
-      '<td class="text-nowrap">' + esc(it.address || '-') + '</td>' +
+    const chkTd = document.createElement('td');
+    chkTd.appendChild(makeCheck(selected.has(it.id), on => { on ? selected.add(it.id) : selected.delete(it.id); syncBatch(); }));
+    tr.appendChild(chkTd);
+    const noTd = document.createElement('td');
+    noTd.className = 'small text-secondary';
+    noTd.textContent = String(idx + 1);
+    tr.appendChild(noTd);
+    const cells = document.createElement('template');
+    cells.innerHTML =
+      '<td class="small text-secondary text-nowrap">' + esc(fmtDateTime(it.date)) + '</td>' +
+      '<td class="text-nowrap">' + esc(it.name ? it.name + ' (' + (it.address || '-') + ')' : (it.address || '-')) + '</td>' +
       '<td class="text-break">' + esc(it.body || '') + '</td>';
+    tr.append(...cells.content.childNodes);
     const actTd = document.createElement('td');
     actTd.className = 'text-end text-nowrap';
     const acts = document.createElement('span');
     acts.className = 'act-btns';
+    const view = document.createElement('button');
+    view.className = 'btn btn-sm btn-outline-secondary';
+    view.textContent = t('sms_view');
+    view.onclick = () => showViewModal(it);
     const reply = document.createElement('button');
     reply.className = 'btn btn-sm btn-outline-primary';
     reply.textContent = t('sms_reply');
@@ -36,11 +57,12 @@ function render() {
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('act_delete');
     del.onclick = () => deleteItem(it);
-    acts.append(reply, del);
+    acts.append(view, reply, del);
     actTd.appendChild(acts);
     tr.appendChild(actTd);
     tb.appendChild(tr);
-  }
+  });
+  syncBatch();
 }
 
 async function deleteItem(it) {
@@ -61,6 +83,7 @@ async function load() {
   try {
     const d = await getData('/api/sms', { limit: $('#smsLimit').value });
     items = d.items || [];
+    selected.clear();
     render();
   } catch (e) {
     items = [];
@@ -130,9 +153,55 @@ function showSendModal(prefill) {
 }
 
 $('#smsRefresh').onclick = load;
-$('#smsLimit').onchange = load;
+bindEnterSearch($('#smsSearch'), v => { query = v.toLowerCase(); render(); });
+$('#smsSelectAll').onchange = e => { rowsOf().forEach(x => e.target.checked ? selected.add(x.id) : selected.delete(x.id)); render(); };
+$('#smsBatchDel').onclick = async () => {
+  const sel = items.filter(x => selected.has(x.id));
+  const r = await batchDelete(sel, it => postData('/api/sms/delete', { id: it.id }));
+  if (!r) return;
+  selected.clear();
+  await load();
+  $('#smsMsg').textContent = batchResultText(r);
+};
+['input','change'].forEach(ev => $('#smsLimit').addEventListener(ev, load));
 $('#smsSendBtn').onclick = () => showSendModal('');
 onLangChange(() => render());
 
 await initI18n();
 await load();
+
+/** 查看短信全文模态框 */
+function showViewModal(it) {
+  const mask = document.createElement('div');
+  mask.className = 'bb-modal-mask';
+  const box = document.createElement('div');
+  box.className = 'bb-modal';
+  const head = document.createElement('div');
+  head.className = 'bb-modal-head';
+  head.textContent = (it.name ? it.name + ' (' + (it.address || '') + ')' : (it.address || '')) + ' · ' + fmtDateTime(it.date);
+  const body = document.createElement('div');
+  body.className = 'bb-modal-body';
+  body.style.whiteSpace = 'pre-wrap';
+  body.style.wordBreak = 'break-word';
+  body.textContent = it.body || '';
+  const foot = document.createElement('div');
+  foot.className = 'bb-modal-foot';
+  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
+  const reply = document.createElement('button');
+  reply.className = 'btn btn-sm btn-outline-primary';
+  reply.textContent = t('sms_reply');
+  reply.onclick = () => { close(); showSendModal(it.address || ''); };
+  const del = document.createElement('button');
+  del.className = 'btn btn-sm btn-outline-danger';
+  del.textContent = t('act_delete');
+  del.onclick = () => { close(); deleteItem(it); };
+  const ok = document.createElement('button');
+  ok.className = 'btn btn-sm btn-primary';
+  ok.textContent = t('close');
+  ok.onclick = close;
+  foot.append(reply, del, ok);
+  box.append(head, body, foot);
+  mask.appendChild(box);
+  mask.onclick = e => { if (e.target === mask) close(); };
+  document.body.appendChild(mask);
+}

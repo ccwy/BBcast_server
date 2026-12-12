@@ -22,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import com.bbcast.tv.rtc.RtcSession
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -32,14 +33,23 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * 负责指数退避重连、心跳、网络变化重连；开机由 BootReceiver 拉起。
  */
 class AgentService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // 后台协程异常只记录不闪退：崩溃堆栈进诊断日志，下次启动摘要上报
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+            Diag.log("[崩溃] 后台任务异常（已拦截不闪退）：${e.javaClass.name}: ${e.message}")
+            Diag.log(android.util.Log.getStackTraceString(e).lineSequence().take(12).joinToString("\n"))
+        },
+    )
     private var client: AgentClient? = null
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
-    @Volatile private var backoffMs = 1000L
+    /** 首次断线时间：10 分钟内每 10 秒重连，超过 10 分钟改为每 30 秒。 */
+    @Volatile private var downSince = 0L
     /** 连续连接失败次数：服务端重建/数据重置后旧 deviceId 会一直握手失败，需要重新入网 */
     @Volatile private var closeCount = 0
-    @Volatile private var reenrolling = false
+    /** 入网重试任务与首次失败时间：按失败时长分档间隔，一直重试到入网成功 */
+    private var enrollJob: Job? = null
+    @Volatile private var enrollSince = 0L
     /** 连接代号：每次 connect() 自增；旧连接的迟到回调按代号丢弃，避免重复重连 */
     @Volatile private var connEpoch = 0
 
@@ -47,13 +57,52 @@ class AgentService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // startForegroundService 后必须在约 5 秒内 startForeground，
+        // 否则系统以 ForegroundServiceDidNotStartInTimeException 杀进程：
+        // 先进前台，再做其它初始化。
+        if (!startForegroundWithTypes()) {
+            KeepAlive.scheduleWatchdog(this)
+            stopSelf()
+            return
+        }
+        val pi = packageManager.getPackageInfo(packageName, 0)
+        val vc = if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
+        Diag.logVersionOnce("${pi.versionName ?: "?"} ($vc)")
         Diag.log("Agent 服务启动")
+        scope.launch {
+            if (ServerConfig.isConfigured(this@AgentService)) {
+                withContext(Dispatchers.Main) { connect() }
+            } else {
+                startEnrollRetry()
+            }
+        }
+        StatePublisher.start(this, { client }, scope)
+        // 安装真实结果（成功/失败）回写服务端，避免网页安装记录一直停在“排队中”
+        Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) }
+        registerNetwork()
+        restoreAccessibility()
+        // 保活（跨 Android 6~17）：部署周期看门狗。
+        // 电池优化白名单改在 MainActivity 前台申请，后台 startActivity 会被拦截。
+        KeepAlive.scheduleWatchdog(this)
+    }
+
+    /**
+     * 按当前已授予权限刷新前台服务类型。
+     * Android 11+ 后台使用相机/麦克风必须带对应 FGS 类型；服务启动后才授予的权限
+     * 必须重新 startForeground 补上类型，否则相机能“打开”但拿不到画面（偶发失败主因）。
+     */
+    /**
+     * 返回是否成功进入前台。带类型失败时逐级降级（完整类型 -> specialUse -> 无类型），
+     * 全部失败返回 false，调用方立即 stopSelf 并靠看门狗重试：
+     * 裸奔等待只会被系统以 ForegroundServiceDidNotStartInTimeException 杀掉闪退。
+     */
+    private fun startForegroundWithTypes(): Boolean {
         Notify.ensureChannel(this, CHANNEL, "BB Cast Agent")
         val n = Notify.builder(this, CHANNEL)
             .setContentTitle(getString(R.string.notif_running))
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFFE0031.toInt())
             .build()
-        // Android 11+ 在后台使用相机/麦克风必须声明对应的前台服务类型，否则相机能“打开”但拿不到画面
         var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
@@ -61,33 +110,64 @@ class AgentService : Service() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(1, n, fgsType)
+        val attempts: List<Int?> = if (Build.VERSION.SDK_INT >= 29) {
+            listOf(fgsType, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, null)
         } else {
-            startForeground(1, n)
+            listOf(null)
         }
-        scope.launch {
-            if (!ServerConfig.isConfigured(this@AgentService)) autoEnroll()
-            withContext(Dispatchers.Main) { connect() }
+        var lastErr: Exception? = null
+        for (type in attempts) {
+            try {
+                if (type != null) startForeground(1, n, type) else startForeground(1, n)
+                return true
+            } catch (e: Exception) {
+                lastErr = e
+                Diag.log("startForeground type=$type 不可用（${e.javaClass.simpleName}），降级重试")
+            }
         }
-        StatePublisher.start(this, { client }, scope)
-        // 安装真实结果（成功/失败）回写服务端，避免网页安装记录一直停在“排队中”
-        Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) }
-        registerNetwork()
-        restoreAccessibility()
-        // 保活（跨 Android 6~17）：请求电池优化白名单 + 部署周期看门狗
-        KeepAlive.requestIgnoreBatteryOptimizations(this)
-        KeepAlive.scheduleWatchdog(this)
+        Diag.log("startForeground 全部降级仍失败：${lastErr?.javaClass?.simpleName}: ${lastErr?.message}")
+        return false
     }
 
-    /** 直接入网：用内置域名 + 固定公钥(TLS) 向服务端登记本机 Ed25519 公钥，无需入网码 */
-    private suspend fun autoEnroll() {
+    /** 入网失败重试间隔：前 10 分钟每 5 秒，10–30 分钟每 10 秒，30–60 分钟每 20 秒，60 分钟后每 30 秒。 */
+    private fun enrollRetryDelayMs(elapsedMs: Long): Long = when {
+        elapsedMs < 10 * 60_000L -> 5_000L
+        elapsedMs < 30 * 60_000L -> 10_000L
+        elapsedMs < 60 * 60_000L -> 20_000L
+        else -> 30_000L
+    }
+
+    /**
+     * 入网重试循环：入网失败后按分档间隔持续重试，直到成功后连接服务端。
+     * 此前失败只调一次 connect() 就返回、没有任何重试调度，网络变化最多再触发一次，
+     * 表现为“重试两次就停了”。
+     */
+    private fun startEnrollRetry() {
+        if (enrollJob?.isActive == true) return
+        if (enrollSince == 0L) enrollSince = System.currentTimeMillis()
+        enrollJob = scope.launch {
+            while (isActive && !ServerConfig.isConfigured(this@AgentService)) {
+                if (autoEnroll()) break
+                val elapsed = System.currentTimeMillis() - enrollSince
+                val wait = enrollRetryDelayMs(elapsed)
+                Diag.log("入网失败，${wait / 1000} 秒后重试（已失败 ${elapsed / 1000}s）")
+                delay(wait)
+            }
+            if (ServerConfig.isConfigured(this@AgentService)) {
+                enrollSince = 0L
+                withContext(Dispatchers.Main) { connect() }
+            }
+        }
+    }
+
+    /** 直接入网：用内置域名 + 固定公钥(TLS) 向服务端登记本机 Ed25519 公钥，无需入网码。返回是否入网成功。 */
+    private suspend fun autoEnroll(): Boolean {
         val base = ServerConfig.baseUrl(this)
         if (base.isEmpty()) {
             startError = "未内置服务端域名（SERVER_DOMAIN）"
             // 入网失败：把诊断入口显示出来，用户可以直接在电视上导出日志排查
-            Diag.setVisible(this, true)
-            return
+            Diag.onEnrollFailure()
+            return false
         }
         try {
             val payload = JSONObject()
@@ -99,25 +179,37 @@ class AgentService : Service() {
                 .url("$base/api/enroll")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
-            val txt = withContext(Dispatchers.IO) {
-                Tls.client(this@AgentService).newCall(req).execute().use { it.body?.string().orEmpty() }
+            val (code, txt) = withContext(Dispatchers.IO) {
+                Tls.client(this@AgentService).newCall(req).execute().use {
+                    it.code to it.body?.string().orEmpty()
+                }
+            }
+            if (code !in 200..299) {
+                startError = "入网失败：${HttpErr.message(code, txt)}"
+                Diag.result("Agent", startError!!)
+                Diag.onEnrollFailure()
+                return false
             }
             val did = try { JSONObject(txt).optString("deviceId", "") } catch (e: Exception) { "" }
             if (did.isEmpty()) {
-                startError = "入网失败：$txt"
+                // 反向代理返回 200 的 HTML 错误页时，不要把整页内容展示出来。
+                startError = "入网失败：${HttpErr.message(code, txt)}"
                 Diag.result("Agent", startError!!)
-                Diag.setVisible(this, true)
+                Diag.onEnrollFailure()
             } else {
                 ServerConfig.save(this, base, did)
                 startError = null
                 Diag.result("Agent", "自动入网成功 deviceId=$did")
-                // 顺利入网：默认把诊断入口收起来（服务端显式开启时，握手后的 cfg 会再打开）
-                Diag.setVisible(this, false)
+                // 顺利入网：按诊断窗口规则自动隐藏（服务端长期开启时保持）
+                Diag.onEnrollSuccess()
+                return true
             }
+            return false
         } catch (e: Exception) {
-            startError = "入网失败：${e.javaClass.simpleName} ${e.message ?: ""}"
+            startError = "入网失败：${HttpErr.exception(e)}"
             Diag.result("Agent", startError!!)
-            Diag.setVisible(this, true)
+            Diag.onEnrollFailure()
+            return false
         }
     }
 
@@ -126,9 +218,11 @@ class AgentService : Service() {
             if (startError == null) startError = "尚未入网（自动入网未完成）：请检查服务端域名与网络"
             connected = false
             Diag.result("Agent", startError!!)
+            startEnrollRetry()
             return
         }
         val epoch = ++connEpoch
+        Diag.log("[连接] 正在连接中心服务端 ${ServerConfig.baseUrl(this)}（WSS/TLS，device=${ServerConfig.deviceId(this)}）")
         val c = AgentClient(
             applicationContext,
             { ServerConfig.baseUrl(this) },
@@ -136,13 +230,21 @@ class AgentService : Service() {
             object : AgentClient.Listener {
                 override fun onOpen() {
                     if (epoch != connEpoch) return
-                    backoffMs = 1000L
+                    downSince = 0L
                     closeCount = 0
                     startError = null
                     connected = true
-                    Diag.result("Agent", "已连接中心服务端")
+                    Diag.result("Agent", "已连接中心服务端（WSS/TLS）")
+                    Diag.log("[连接] 链路已建立：设备 -> 服务端 WebSocket（WSS/TLS）")
                     // 把本机仍进行中的安装状态补报给服务端，修复重连后网页一直显示“排队中”
                     Pushes.replayStatuses()
+                    // WebRTC 信令复用这条已鉴权的 Agent WebSocket；RTC 媒体则走 DataChannel。
+                    val c2 = client
+                    if (c2 != null) {
+                        RtcSession.attach(this@AgentService, c2, ::handleRtcControl) {
+                            ScreenStreamer.requestKeyFrame()
+                        }
+                    }
                 }
 
                 override fun onCommand(op: String, args: JSONObject, reqId: String) {
@@ -171,12 +273,28 @@ class AgentService : Service() {
                 }
 
                 override fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean) {
+                    Diag.log("[推送] 收到服务端推送安装：$name（${size / 1024}KB，${if (silent) "静默" else "弹窗确认"}）push=$pushId")
                     val c2 = client ?: return
                     ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId, silent)
                 }
 
+                override fun onRtc(data: JSONObject) {
+                    try {
+                        RtcSession.onSignal(data)
+                    } catch (t: Throwable) {
+                        Diag.log("[WebRTC] 信令入口异常：${t.javaClass.simpleName} ${t.message ?: ""}")
+                    }
+                }
+
+                // 浏览器实时对讲：服务端下发的二进制 PCM16，直接写扬声器，不再 Base64 解码。
+                override fun onAudioBinary(pcm: ByteArray, sampleRate: Int) {
+                    AudioPlayer.write(pcm, sampleRate)
+                }
+
                 // 服务端下发诊断入口开关：只控制电视上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
-                override fun onConfig(diag: Boolean) {
+                override fun onConfig(diag: Boolean?, diagLogLines: Int) {
+                    if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
+                    if (diag == null) return
                     val changed = Diag.setVisible(this@AgentService, diag)
                     if (changed) {
                         val word = if (diag) "显示" else "隐藏"
@@ -188,20 +306,20 @@ class AgentService : Service() {
                 override fun onClosed(reason: String) {
                     if (epoch != connEpoch) return // 已被手动重连/新连接替换，旧连接的回调不再影响状态
                     connected = false
+                    RtcSession.detach()
                     Diag.log("Agent 连接断开：$reason")
+                    if (downSince == 0L) downSince = System.currentTimeMillis()
                     closeCount++
                     // 服务端重部署/实例重建会清空设备库，旧 deviceId 将永远握手失败。
                     // 连续失败 3 次后自动用内置域名 + 公钥重新入网（同一公钥会复用/重建设备记录）。
-                    if (closeCount >= 3 && ServerConfig.isConfigured(this@AgentService) && !reenrolling) {
+                    if (closeCount >= 3 && ServerConfig.isConfigured(this@AgentService)) {
                         closeCount = 0
-                        reenrolling = true
-                        scope.launch {
-                            Diag.result("Agent", "连续连接失败，尝试重新入网…")
-                            autoEnroll()
-                            runCatching { client?.close() }
-                            connect()
-                            reenrolling = false
-                        }
+                        Diag.result("Agent", "连续连接失败，尝试重新入网…")
+                        runCatching { client?.close() }
+                        // 清掉旧 deviceId 后走入网重试循环，失败按分档间隔一直重试到成功
+                        ServerConfig.clearDevice(this@AgentService)
+                        enrollSince = 0L
+                        startEnrollRetry()
                         return
                     }
                     scheduleReconnect()
@@ -219,12 +337,53 @@ class AgentService : Service() {
         }
     }
 
+    /**
+     * RTC ctl 通道上的控制消息。消息形状与浏览器 WS 一致（screen/touch/key/audio/location），
+     * 因此直接复用 [CommandRouter]，避免两套命令实现。
+     */
+    private fun handleRtcControl(m: JSONObject) {
+        val c = client ?: return
+        when (m.optString("type")) {
+            "ping" -> RtcSession.sendControl(JSONObject().put("type", "pong").put("t", m.optLong("t")))
+            "video_route" -> RtcSession.setVideoRoute(m.optString("route") == "rtc")
+            "keyframe" -> ScreenStreamer.requestKeyFrame()
+            "screen" -> {
+                val op = m.optString("op")
+                if (op.isNotEmpty()) {
+                    scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "screen_$op", m) } }
+                }
+            }
+            "touch" -> scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "touch", m) } }
+            "key" -> {
+                val args = JSONObject().put("key", m.opt("key"))
+                scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "key", args) } }
+            }
+            "audio" -> {
+                val op = m.optString("op")
+                if (op.isNotEmpty()) {
+                    scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "audio_$op", m) } }
+                }
+            }
+            "location" -> {
+                val op = m.optString("op")
+                if (op.isNotEmpty()) {
+                    scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "location_$op", m) } }
+                }
+            }
+        }
+    }
+
     private fun scheduleReconnect() {
         if (reconnect?.isActive == true) return
         reconnect = scope.launch {
-            val wait = backoffMs
-            backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
-            Diag.log("${wait}ms 后重连中心服务端")
+            // 掉线/服务端 IP 变化：前 10 分钟每 10 秒、10~30 分钟每 20 秒、30 分钟后每 30 秒持续重试。
+            val downMs = if (downSince == 0L) 0L else System.currentTimeMillis() - downSince
+            val wait = when {
+                downMs < 10 * 60_000L -> 10_000L
+                downMs < 30 * 60_000L -> 20_000L
+                else -> 30_000L
+            }
+            Diag.log("${wait}ms 后重连中心服务端（已断开 ${downMs / 1000}s）")
             delay(wait)
             runCatching { client?.close() }
             connect()
@@ -237,9 +396,8 @@ class AgentService : Service() {
             override fun onAvailable(network: Network) {
                 if (client?.isConnected() != true) {
                     Diag.log("网络已恢复，尝试重连服务端")
-                    backoffMs = 1000L
                     reconnect?.cancel()
-                    connect()
+                    if (ServerConfig.isConfigured(this@AgentService)) connect() else startEnrollRetry()
                 }
             }
         }
@@ -270,6 +428,12 @@ class AgentService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 每次 startForegroundService 都要求约 5 秒内 startForeground，
+        // 服务已在运行时也一样，统一在这里补上（同时刷新权限类型）。
+        if (!startForegroundWithTypes()) {
+            KeepAlive.scheduleWatchdog(this)
+            stopSelf(startId)
+        }
         // 被系统杀掉后尽量重启（配合看门狗 + 开机广播，跨版本提高存活率）
         return android.app.Service.START_STICKY
     }
@@ -286,9 +450,12 @@ class AgentService : Service() {
 
     override fun onDestroy() {
         Diag.log("Agent 服务停止")
+        // 服务被销毁时重新布防看门狗，保证 15 分钟内能被拉回
+        KeepAlive.scheduleWatchdog(applicationContext)
         StatePublisher.stop()
         heartbeat?.cancel()
         reconnect?.cancel()
+        enrollJob?.cancel()
         client?.close()
         client = null
         scope.cancel()
@@ -297,6 +464,15 @@ class AgentService : Service() {
 
     companion object {
         private const val CHANNEL = "agent"
+        private const val ACTION_REFRESH_FGS = "com.bbcast.tv.REFRESH_FGS"
+
+        /** 权限刚授予后刷新 FGS 类型（相机/麦克风），服务未运行时忽略。 */
+        fun refreshForegroundTypes(ctx: Context) {
+            try {
+                ctx.startService(Intent(ctx, AgentService::class.java).setAction(ACTION_REFRESH_FGS))
+            } catch (_: Exception) {
+            }
+        }
 
         /** 连接/启动失败原因，主界面据此显示 */
         @Volatile var startError: String? = null

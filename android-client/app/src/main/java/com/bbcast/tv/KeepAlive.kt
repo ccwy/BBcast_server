@@ -40,13 +40,18 @@ object KeepAlive {
         }
     }
 
-    /** 弹系统对话框请求忽略电池优化；无此页的 ROM 回退到电池优化列表设置页。 */
-    fun requestIgnoreBatteryOptimizations(ctx: Context) {
+    /**
+     * 弹系统对话框请求忽略电池优化；无此页的 ROM 回退到电池优化列表设置页。
+     * 必须在前台（Activity）调用，后台 startActivity 会被系统拦截。
+     * 自动申请带 7 天冷却（拒绝后不会每次打开都弹）；用户主动点击时 force 跳过冷却。
+     */
+    fun requestIgnoreBatteryOptimizations(ctx: Context, force: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         if (isIgnoringBatteryOptimizations(ctx)) return
         val sp = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
-        if (sp.getBoolean("battOptAsked", false)) return
-        sp.edit().putBoolean("battOptAsked", true).apply()
+        val now = System.currentTimeMillis()
+        if (!force && now - sp.getLong("battOptAskedAt", 0L) < 7 * 24 * 3600_000L) return
+        sp.edit().putLong("battOptAskedAt", now).apply()
         try {
             val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
             i.data = Uri.parse("package:" + ctx.packageName)
@@ -69,7 +74,11 @@ object KeepAlive {
             val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val pi = watchdogIntent(ctx)
             val triggerAt = SystemClock.elapsedRealtime() + intervalMs
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && am.canScheduleExactAlarms()) {
+                // 精确闹钟触发是 Android 12+ 后台启动前台服务的豁免情形之一，
+                // 看门狗拉起 AgentService 不会被 ForegroundServiceStartNotAllowed 拦下。
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
             } else {
                 am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)

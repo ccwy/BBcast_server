@@ -1,120 +1,383 @@
-// 定位管理（OpenStreetMap / 高德 / 百度）：地图、定位表格、标记
-import { $, esc } from '../core/dom.js';
+// 定位管理：地图（OSM/高德/百度）+ 服务端轨迹记录 + 地图源设置模态框
+import { $, esc, fmtDateTime } from '../core/dom.js';
 import { api } from '../core/auth.js';
-import { currentDeviceId } from '../core/devices.js';
+import { currentDeviceId, onDevicesChange } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
+import { friendlyError } from '../core/remote.js';
+import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
-let send = () => {};
+
 let provider = localStorage.getItem('bbcast-map-provider') || 'osm';
-// 高德/百度的 AK 存服务端数据库（/api/settings），换浏览器或换设备登录后仍然生效；
-// localStorage 只作离线缓存，网络异常时仍能画出地图。
-let keyByProvider = { amap: localStorage.getItem('bbcast-map-key-amap') || '', baidu: localStorage.getItem('bbcast-map-key-baidu') || '' };
-let mapKey = localStorage.getItem('bbcast-map-key') || '';
-let locList = [];
-let lmap = null, lmarkers = {}, amap = null, amapMarkers = {}, bmap = null, bmapMarkers = {};
+// 高德/百度的 AK 存服务端数据库（/api/settings）；localStorage 只作离线缓存。
+let keyByProvider = {
+  amap: localStorage.getItem('bbcast-map-key-amap') || '',
+  baidu: localStorage.getItem('bbcast-map-key-baidu') || '',
+};
+let currentLoc = null;
+let tracks = [];
+let trackQuery = '';
+const trackSelected = new Set();
+const trackRows = () => {
+  let rows = trackQuery ? tracks.filter(x => (x.name||'').toLowerCase().includes(trackQuery)) : tracks;
+  return rows.slice(0, parseInt(($('#trackLimit')||{}).value || '50', 10));
+};
+function syncTrackBatch() { const rows = trackRows().filter(x=>x.status!=='RECORDING'); syncSelectAll($('#trackSelectAll'), rows.length, rows.filter(x=>trackSelected.has(x.id)).length); syncBatchBtn($('#trackBatchDel'), trackSelected.size); }
+let activeTrackId = '';
+let viewedTrackId = '';
+let trackPoints = new Map();
+let follow = false;
+let pendingLocate = false;
+// 打开定位页时：若定位未关闭，首个位置（新鲜缓存或实时帧）按默认缩放居中；用户先手动操作地图则取消
+let initialFocusPending = true;
+let userAdjustedMap = false;
+let locating = false;
+let buildToken = 0;
+let pollTimer = null;
+let locateTimer = null;
+
+let lmap = null, lmarker = null, lacc = null, ltrack = null, ltrackStart = null, ltrackEnd = null;
+let amap = null, amapMarker = null, amapAcc = null, amapLine = null, amapStart = null, amapEnd = null;
+let bmap = null, bmapMarker = null, bmapAcc = null, bmapLine = null, bmapStart = null, bmapEnd = null;
+
+const needDevice = () => !currentDeviceId();
+// 默认定位缩放：17 级时比例尺约 100 米（18 级约 50 米，太近）
+const DEFAULT_ZOOM = 17;
 
 export function initLocationFeature(deps) {
-  send = (deps && deps.send) || send;
-  $('#mapProvider').value = provider;
-  $('#mapKey').value = keyOf(provider) || mapKey;
-  $('#mapApply').onclick = () => {
-    provider = $('#mapProvider').value;
-    mapKey = $('#mapKey').value.trim();
-    if (provider === 'amap' || provider === 'baidu') keyByProvider[provider] = mapKey;
-    localStorage.setItem('bbcast-map-provider', provider);
-    localStorage.setItem('bbcast-map-key', mapKey);
-    localStorage.setItem('bbcast-map-key-' + provider, mapKey);
-    saveMapSettings(provider, mapKey);
-    buildMap();
-    renderLocMarkers();
-  };
-  // 切换地图源时带出该源自己的 AK，避免把另一个源的 key 覆盖掉
-  $('#mapProvider').onchange = () => {
-    const p = $('#mapProvider').value;
-    $('#mapKey').value = keyOf(p);
-    $('#mapApply').click();
-  };
-  $('#locRefresh').onclick = loadLocations;
-  $('#locStart').onclick = () => {
-    if (!currentDeviceId()) { alert(t('need_device')); return; }
-    send({ type: 'location', op: 'start' });
-    setTimeout(loadLocations, 800);
-  };
-  $('#locStop').onclick = () => {
-    if (!currentDeviceId()) { alert(t('need_device')); return; }
-    send({ type: 'location', op: 'stop' });
-  };
+  onDevicesChange(() => { if (!currentDeviceId()) setHint(t('need_device'), 'warning'); });
+  bindUi();
+  syncLocButton();
   buildMap();
   loadMapSettings();
   loadLocations();
-  onLangChange(renderLocTable);
+  loadTracks();
+  // 轨迹采样在服务端，这里只是刷新列表/当前查看的轨迹线。
+  pollTimer = setInterval(() => {
+    if (document.hidden) return;
+    // 只在轨迹记录中才轮询；平时打开页面一次查询即可，不反复查库
+    if (!activeTrackId) return;
+    loadTracks();
+    if (viewedTrackId && activeTrackId === viewedTrackId) loadTrackPoints(viewedTrackId, false);
+  }, 5000);
+  onLangChange(() => { renderTracks(); syncTrackButton(); syncLocButton(); });
+  window.addEventListener('resize', () => resizeMap());
+}
+
+// 切换设备时清空上一台设备的标记/轨迹，再加载新设备的位置与轨迹。
+export function resetLocationForDevice() {
+  currentLoc = null;
+  follow = false;
+  initialFocusPending = true;
+  userAdjustedMap = false;
+  locating = false;
+  tracks = [];
+  activeTrackId = '';
+  viewedTrackId = '';
+  trackPoints.clear();
+  buildMap();
+  renderTracks();
+  syncTrackButton();
+  syncLocButton();
+  loadLocations();
+  loadTracks();
+}
+
+function bindUi() {
+  const settings = $('#mapSettingsBtn');
+  if (settings) settings.onclick = openSettings;
+  const stop = $('#locStop');
+  if (stop) stop.onclick = toggleLocation;
+  bindEnterSearch($('#trackSearch'), v => { trackQuery = v.toLowerCase(); renderTracks(); });
+  const tLimit = $('#trackLimit');
+  if (tLimit) ['input','change'].forEach(ev => tLimit.addEventListener(ev, loadTracks));
+  const tAll = $('#trackSelectAll');
+  if (tAll) tAll.onchange = e => { trackRows().filter(x=>x.status!=='RECORDING').forEach(x => e.target.checked ? trackSelected.add(x.id) : trackSelected.delete(x.id)); renderTracks(); };
+  const tBatch = $('#trackBatchDel');
+  if (tBatch) tBatch.onclick = async () => {
+    const sel = tracks.filter(x => trackSelected.has(x.id) && x.status !== 'RECORDING');
+    const r = await batchDelete(sel, async tr => {
+      const rr = await api('/api/location/tracks/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: tr.id }) });
+      if (!rr.ok) throw new Error('HTTP ' + rr.status);
+      if (viewedTrackId === tr.id) { viewedTrackId = ''; clearTrackLine(); }
+    });
+    if (!r) return;
+    trackSelected.clear();
+    await loadTracks();
+    setHint(batchResultText(r), r.fail ? 'danger' : 'success');
+  };
+  const track = $('#trackBtn');
+  if (track) track.onclick = toggleTrack;
+  const locate = $('#mapLocateBtn');
+  if (locate) locate.onclick = locateNow;
+  const zin = $('#mapZoomIn');
+  if (zin) zin.onclick = () => { userAdjustedMap = true; initialFocusPending = false; zoomMap(1); };
+  const zout = $('#mapZoomOut');
+  if (zout) zout.onclick = () => { userAdjustedMap = true; initialFocusPending = false; zoomMap(-1); };
+  const mapEl = $('#map');
+  if (mapEl) {
+    const cancelInitial = () => { userAdjustedMap = true; initialFocusPending = false; };
+    mapEl.addEventListener('wheel', cancelInitial, { passive: true });
+    mapEl.addEventListener('pointerdown', cancelInitial);
+    mapEl.addEventListener('touchstart', cancelInitial, { passive: true });
+  }
 }
 
 const keyOf = p => (p === 'amap' || p === 'baidu') ? (keyByProvider[p] || '') : '';
 
-/** 从数据库读取定位配置（map.provider / map.key.amap / map.key.baidu） */
+// 与录音/相机等页面一致：操作栏后的消息按类型着色，成功绿色、失败红色。
+function setHint(text, kind = 'secondary') {
+  const el = $('#locHint');
+  if (!el) return;
+  const colors = { danger: 'text-danger', warning: 'text-danger', success: 'text-success', info: 'text-secondary', secondary: 'text-secondary' };
+  el.className = 'small ' + (colors[kind] || 'text-secondary');
+  el.textContent = text || '';
+}
+
 async function loadMapSettings() {
   let st = {};
   try {
     const r = await api('/api/settings');
     if (r.ok) st = ((await r.json()).settings) || {};
-  } catch (_) { return; }
+  } catch (_) {
+    // 离线时继续用本地缓存，但必须告诉用户当前看到的不一定是服务端最新设置。
+    setHint(t('loc_settings_load_fail'), 'danger');
+  }
   if (st['map.provider']) provider = st['map.provider'];
   keyByProvider.amap = st['map.key.amap'] || '';
   keyByProvider.baidu = st['map.key.baidu'] || '';
-  // 旧版本只把 AK 存在浏览器里：数据库为空时迁移一次，避免升级后要重填
-  const legacyProvider = localStorage.getItem('bbcast-map-provider') || '';
-  const legacyKey = (localStorage.getItem('bbcast-map-key') || '').trim();
-  if (legacyKey && !keyByProvider.amap && !keyByProvider.baidu) {
-    const lp = legacyProvider === 'baidu' ? 'baidu' : 'amap';
-    keyByProvider[lp] = legacyKey;
-    saveMapSettings(lp, legacyKey);
-  }
-  $('#mapProvider').value = provider;
-  mapKey = keyOf(provider);
-  $('#mapKey').value = mapKey;
+  // 服务端为准：数据库清空后同步清浏览器缓存，避免旧 Key 复活
+  if (!keyByProvider.amap) localStorage.removeItem('bbcast-map-key-amap');
+  if (!keyByProvider.baidu) localStorage.removeItem('bbcast-map-key-baidu');
+  localStorage.removeItem('bbcast-map-key');
   localStorage.setItem('bbcast-map-provider', provider);
   buildMap();
-  renderLocMarkers();
+  if (!tryInitialFocus()) placeMarker(currentLoc);
+  if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
 }
 
-/** 把定位配置写进数据库；失败只影响下次换浏览器，本次仍用本地缓存 */
-async function saveMapSettings(p, k) {
-  const items = { 'map.provider': provider };
-  if (p === 'amap' || p === 'baidu') items['map.key.' + p] = k;
-  try {
-    await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items }) });
-  } catch (_) {}
+async function saveMapSettings() {
+  const items = {
+    'map.provider': provider,
+    'map.key.amap': keyByProvider.amap || '',
+    'map.key.baidu': keyByProvider.baidu || '',
+  };
+  const r = await api('/api/settings', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) throw new Error(j.reason || ('HTTP ' + r.status));
 }
+
+function openSettings() {
+  if ($('#mapSettingsModal')) return;
+  const mask = document.createElement('div');
+  mask.className = 'bb-modal-mask';
+  mask.id = 'mapSettingsModal';
+  const box = document.createElement('div');
+  box.className = 'bb-modal';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+
+  const head = document.createElement('div');
+  head.className = 'bb-modal-head d-flex align-items-center justify-content-between';
+  const title = document.createElement('span');
+  title.textContent = t('loc_settings_title');
+  const x = document.createElement('button');
+  x.type = 'button'; x.className = 'btn btn-sm btn-outline-secondary py-0'; x.textContent = '×';
+  const close = () => mask.remove();
+  x.onclick = close;
+  head.append(title, x);
+
+  const body = document.createElement('div');
+  body.className = 'bb-modal-body';
+  const providerLabel = document.createElement('label');
+  providerLabel.className = 'form-label small mb-0';
+  providerLabel.textContent = t('loc_provider');
+  const select = document.createElement('select');
+  select.id = 'mapProvider';
+  select.className = 'form-select form-select-sm';
+  for (const [value, label] of [['osm', 'OpenStreetMap（免 Key）'], ['amap', t('loc_amap')], ['baidu', t('loc_baidu')]]) {
+    const opt = document.createElement('option');
+    opt.value = value; opt.textContent = label;
+    select.appendChild(opt);
+  }
+  select.value = provider;
+
+  const keyLabel = document.createElement('label');
+  keyLabel.className = 'form-label small mb-0';
+  keyLabel.textContent = t('loc_key');
+  const keyInput = document.createElement('input');
+  keyInput.id = 'mapKey';
+  keyInput.className = 'form-control form-control-sm';
+  keyInput.type = 'text';
+  keyInput.autocomplete = 'off';
+  const keyTip = document.createElement('div');
+  keyTip.className = 'small text-secondary';
+  keyTip.textContent = t('loc_key_tip');
+  const msg = document.createElement('div');
+  msg.className = 'small text-danger';
+
+  const syncKey = () => {
+    const p = select.value;
+    keyInput.disabled = p === 'osm';
+    keyInput.value = p === 'osm' ? '' : keyOf(p);
+    keyInput.placeholder = p === 'osm' ? t('loc_no_key') : (p === 'amap' ? '高德 Web端 Key' : '百度 Web端 AK');
+    keyTip.textContent = p === 'osm' ? t('loc_osm_tip') : t('loc_key_tip');
+  };
+  select.onchange = syncKey;
+  syncKey();
+  body.append(providerLabel, select, keyLabel, keyInput, keyTip, msg);
+
+  const foot = document.createElement('div');
+  foot.className = 'bb-modal-foot';
+  const cancel = document.createElement('button');
+  cancel.type = 'button'; cancel.id = 'mapSettingCancel'; cancel.className = 'btn btn-sm btn-outline-secondary'; cancel.textContent = t('loc_cancel');
+  cancel.onclick = close;
+  const save = document.createElement('button');
+  save.type = 'button'; save.id = 'mapSettingSave'; save.className = 'btn btn-sm btn-primary'; save.textContent = t('loc_save');
+  foot.append(cancel, save);
+  box.append(head, body, foot);
+  mask.appendChild(box);
+  document.body.appendChild(mask);
+  mask.addEventListener('click', e => { if (e.target === mask) close(); });
+  keyInput.focus();
+
+  save.onclick = async () => {
+    const p = select.value;
+    const k = keyInput.value.trim();
+    if ((p === 'amap' || p === 'baidu') && !k) {
+      msg.textContent = t('loc_key_required');
+      keyInput.focus();
+      return;
+    }
+    if (p === 'amap' || p === 'baidu') keyByProvider[p] = k;
+    provider = p;
+    localStorage.setItem('bbcast-map-provider', provider);
+    if (k) localStorage.setItem('bbcast-map-key-' + p, k);
+    save.disabled = true;
+    const old = save.textContent;
+    save.textContent = t('loc_saving');
+    try {
+      await saveMapSettings();
+      close();
+      buildMap();
+      placeMarker(currentLoc);
+      if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
+      setHint(t('loc_saved'), 'success');
+    } catch (e) {
+      msg.textContent = t('loc_save_fail', e.message || e);
+    } finally {
+      save.disabled = false;
+      save.textContent = old;
+    }
+  };
+}
+
+function resizeMap() {
+  try { if (lmap) lmap.invalidateSize(); } catch (_) {}
+  try { if (amap) amap.resize(); } catch (_) {}
+}
+
+// 左下角比例尺标签：明确标出当前缩放对应的实际距离（原生控件在部分地图源不显示数字）
+function updateScaleLabel() {
+  const el = $('#map');
+  if (!el) return;
+  let label = el.querySelector('.bb-map-scale-label');
+  if (!label) {
+    label = document.createElement('div');
+    label.className = 'bb-map-scale-label';
+    el.appendChild(label);
+  }
+  let zoom = null, lat = 34.5;
+  try {
+    if (lmap) { zoom = lmap.getZoom(); lat = lmap.getCenter().lat; }
+    else if (amap) { zoom = amap.getZoom(); lat = amap.getCenter().lat; }
+    else if (bmap) { zoom = bmap.getZoom(); lat = bmap.getCenter().lat; }
+  } catch (_) {}
+  if (zoom == null) { label.textContent = ''; return; }
+  const mpp = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, zoom);
+  const raw = mpp * 100; // 100px 对应米数
+  const nice = [1,2,5,10,20,50,100,200,500,1000,2000,5000,10000,20000,50000,100000,200000,500000]
+    .reduce((a,b) => Math.abs(b-raw) < Math.abs(a-raw) ? b : a);
+  const px = Math.round(nice / mpp);
+  const txt = nice >= 1000 ? (nice/1000) + ' km' : nice + ' m';
+  label.innerHTML = '<span class="bb-map-scale-bar" style="width:' + px + 'px"></span>' + txt;
+}
+
+setInterval(() => {
+  const el = $('#map');
+  if (el && el.offsetParent !== null) {
+    updateScaleLabel();
+    if (currentLoc && currentLoc.hasLoc) {
+      const keepFollow = follow; follow = false;
+      placeMarker(currentLoc);
+      follow = keepFollow;
+    }
+  }
+}, 500);
 
 function buildMap() {
   const el = $('#map');
+  if (!el) return;
+  const token = ++buildToken;
+  clearTrackLine();
   try { if (lmap) lmap.remove(); } catch (_) {}
-  lmap = null; amap = null; bmap = null; lmarkers = {}; amapMarkers = {}; bmapMarkers = {};
+  lmap = null; lmarker = null; lacc = null;
+  amap = null; amapMarker = null; amapAcc = null;
+  bmap = null; bmapMarker = null; bmapAcc = null;
   el.innerHTML = '';
   if (provider === 'osm') {
-    if (!window.L) { el.textContent = 'Leaflet 未加载'; return; }
-    lmap = L.map(el).setView([34.5, 108.9], 4);
+    if (!window.L) { el.textContent = t('loc_leaflet_fail'); return; }
+    lmap = L.map(el, { zoomControl: false }).setView([34.5, 108.9], 4);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(lmap);
+    // 左下角比例尺（公制）
+    L.control.scale({ position: 'bottomleft', imperial: false, maxWidth: 120 }).addTo(lmap);
+    lmap.on('dragstart', () => { follow = false; });
+    lmap.on('zoom zoomend move moveend', updateScaleLabel);
+    setTimeout(updateScaleLabel, 150);
     setTimeout(() => { try { lmap.invalidateSize(); } catch (_) {} }, 120);
   } else if (provider === 'amap') {
-    if (!mapKey) { el.innerHTML = '<div class="p-3 text-secondary small">高德地图：请填写 Web端 AK 后点“应用Key”。</div>'; return; }
-    loadScript('https://webapi.amap.com/maps?v=2.0&key=' + encodeURIComponent(mapKey), () => {
-      if (!window.AMap) { el.textContent = '高德地图加载失败（AK无效或网络）'; return; }
-      amap = new AMap.Map(el, { zoom: 4, center: [108.9, 34.5] });
-      renderLocMarkers();
+    if (!keyOf('amap')) { mapPlaceholder(t('loc_amap_key_required')); return; }
+    loadScript('https://webapi.amap.com/maps?v=2.0&key=' + encodeURIComponent(keyOf('amap')), () => {
+      if (token !== buildToken) return;
+      if (!window.AMap) { el.textContent = t('loc_amap_fail'); return; }
+      amap = new AMap.Map(el, { zoom: 4, center: [108.9, 34.5], resizeEnable: true });
+      // 左下角比例尺
+      try {
+        AMap.plugin(['AMap.Scale'], () => { try { amap.addControl(new AMap.Scale({ position: 'LB' })); } catch (_) {} });
+      } catch (_) {}
+      amap.on('dragstart', () => { follow = false; });
+      amap.on('zoomchange', updateScaleLabel); amap.on('mapmove', updateScaleLabel); amap.on('moveend', updateScaleLabel);
+      setTimeout(updateScaleLabel, 150);
+      if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
+      if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
     });
   } else if (provider === 'baidu') {
-    if (!mapKey) { el.innerHTML = '<div class="p-3 text-secondary small">百度地图：请填写 Web端 AK 后点“应用Key”。</div>'; return; }
+    if (!keyOf('baidu')) { mapPlaceholder(t('loc_baidu_key_required')); return; }
     window.__bmapInit = () => {
-      if (!window.BMap) { el.textContent = '百度地图加载失败（AK无效或网络）'; return; }
+      if (token !== buildToken) return;
+      if (!window.BMap) { el.textContent = t('loc_baidu_fail'); return; }
       bmap = new BMap.Map(el);
       bmap.centerAndZoom(new BMap.Point(108.9, 34.5), 5);
       bmap.enableScrollWheelZoom(true);
-      renderLocMarkers();
+      // 左下角比例尺
+      try { bmap.addControl(new BMap.ScaleControl({ anchor: window.BMAP_ANCHOR_BOTTOM_LEFT })); } catch (_) {}
+      bmap.addEventListener('dragstart', () => { follow = false; });
+      bmap.addEventListener('zoomend', updateScaleLabel);
+      bmap.addEventListener('moveend', updateScaleLabel);
+      bmap.addEventListener('moving', updateScaleLabel);
+      setTimeout(updateScaleLabel, 150);
+      if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
+      if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
     };
-    loadScript('https://api.map.baidu.com/api?v=3.0&type=webgl&ak=' + encodeURIComponent(mapKey) + '&callback=__bmapInit');
+    loadScript('https://api.map.baidu.com/api?v=3.0&type=webgl&ak=' + encodeURIComponent(keyOf('baidu')) + '&callback=__bmapInit');
   }
+}
+
+function mapPlaceholder(text) {
+  const el = $('#map');
+  if (!el) return;
+  el.innerHTML = '<div class="p-3 text-secondary small">' + esc(text) + '</div>';
 }
 
 function loadScript(src, cb) {
@@ -130,49 +393,57 @@ async function loadLocations() {
     const r = await api('/api/locations');
     if (!r.ok) return;
     const d = await r.json();
-    locList = d.locations || [];
-    renderLocTable();
-    renderLocMarkers();
-  } catch (_) {}
+    const id = currentDeviceId();
+    const found = (d.locations || []).find(x => x.deviceId === id && x.hasLoc);
+    if (found) {
+      currentLoc = found;
+      // 位置在 60 秒内更新过说明定位未关闭：打开页面按默认缩放居中到定位位置
+      if (initialFocusPending && isFresh(found, 60000)) {
+        locating = true; syncLocButton();
+        if (!tryInitialFocus()) placeMarker(currentLoc);
+      } else {
+        placeMarker(currentLoc);
+        if (follow) focusCurrent();
+      }
+    }
+  } catch (_) {
+    setHint(t('loc_locations_load_fail'), 'danger');
+  }
 }
 
 export function onLocationFrame(data) {
-  if (!data || !data.deviceId) return;
-  const rec = { deviceId: data.deviceId, name: data.name, online: true, lat: data.lat, lng: data.lng, accuracy: data.accuracy, provider: data.provider, updatedAt: data.ts, hasLoc: true };
-  const i = locList.findIndex(x => x.deviceId === data.deviceId);
-  if (i >= 0) locList[i] = Object.assign(locList[i], rec);
-  else locList.push(rec);
-  renderLocTable();
-  renderLocMarkers();
-}
-
-function renderLocTable() {
-  const tb = $('#locTbody');
-  if (!tb) return;
-  tb.replaceChildren();
-  if (!locList.length) {
-    const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="3" class="text-secondary">' + t('no_devices') + '</td>';
-    tb.appendChild(tr);
-    return;
+  if (!data || !data.deviceId || data.deviceId !== currentDeviceId()) return;
+  currentLoc = {
+    deviceId: data.deviceId, name: data.name, online: true,
+    lat: data.lat, lng: data.lng, accuracy: data.accuracy,
+    provider: data.provider, updatedAt: data.ts, hasLoc: true,
+  };
+  if (!locating) { locating = true; syncLocButton(); }
+  // 打开页面后收到实时帧 = 定位未关闭：首次按默认缩放居中
+  if (initialFocusPending && !userAdjustedMap) {
+    if (!tryInitialFocus()) placeMarker(currentLoc);
+  } else {
+    placeMarker(currentLoc);
   }
-  for (const d of locList) {
-    const tr = document.createElement('tr');
-    const status = d.online
-      ? '<span class="badge text-bg-success">' + t('status_online') + '</span>'
-      : '<span class="badge text-bg-secondary">' + t('status_offline') + '</span>';
-    const loc = (d.hasLoc && d.lat) ? (Number(d.lat).toFixed(5) + ', ' + Number(d.lng).toFixed(5) + (d.accuracy ? ' ±' + Math.round(d.accuracy) + 'm' : '')) : '—';
-    tr.innerHTML = '<td>' + esc(d.name || (d.deviceId || '').slice(0, 8)) + '</td><td>' + status + '</td><td class="small">' + loc + '</td>';
-    tb.appendChild(tr);
-  }
+  if (pendingLocate) { pendingLocate = false; clearLocateTimeout(); focusCurrent(); }
 }
 
 function renderLocMarkers() {
-  for (const d of locList) { if (d.hasLoc && d.lat) placeMarker(d); }
+  placeMarker(currentLoc);
 }
 
-// 设备侧 LocationManager 上报的是 WGS-84；高德要 GCJ-02，百度要 BD-09。
-// 只在地图渲染时转换，数据库/表格里保留原始 WGS-84，避免重复转换。
+// 打开页面时定位未关闭：按默认缩放居中到当前位置（只做一次，用户手动调整后不再抢）
+function tryInitialFocus() {
+  if (!initialFocusPending || userAdjustedMap || !currentLoc) return false;
+  follow = true;
+  placeMarker(currentLoc, true);
+  // 地图源异步加载未就绪时 placeMarker 无效，保留 pending 等建图回调再试
+  const ready = (provider === 'osm' && lmap) || (provider === 'amap' && amap) || (provider === 'baidu' && bmap);
+  if (ready) initialFocusPending = false;
+  return ready;
+}
+
+// 设备侧上报 WGS-84；高德要 GCJ-02，百度要 BD-09。只在地图渲染时转换。
 const PI = Math.PI, GCJ_A = 6378245.0, GCJ_EE = 0.00669342162296594323;
 
 function outOfChina(lat, lng) {
@@ -220,24 +491,395 @@ function displayCoord(lat, lng) {
     const g = wgs84ToGcj02(lat, lng);
     return gcj02ToBd09(g.lat, g.lng);
   }
-  return { lat, lng }; // OSM / Leaflet 使用 WGS-84
+  return { lat, lng };
 }
 
-function placeMarker(d) {
-  const p = displayCoord(Number(d.lat), Number(d.lng));
-  const lat = p.lat, lng = p.lng;
+function placeMarker(d, focusZoom = false) {
+  if (!d || !d.hasLoc || d.lat == null || d.lng == null) return;
+  const lat0 = Number(d.lat), lng0 = Number(d.lng);
+  if (!isFinite(lat0) || !isFinite(lng0)) return;
+  const p = displayCoord(lat0, lng0);
+  const zoom = DEFAULT_ZOOM;
+  const radius = Math.max(Number(d.accuracy) || 0, 30);
   if (provider === 'osm' && lmap && window.L) {
-    if (lmarkers[d.deviceId]) lmarkers[d.deviceId].setLatLng([lat, lng]);
-    else lmarkers[d.deviceId] = L.circleMarker([lat, lng], { radius: 8, color: '#2997ff', fillColor: '#2997ff', fillOpacity: .6 }).addTo(lmap).bindPopup(esc(d.name || d.deviceId));
-    try { lmap.panTo([lat, lng]); } catch (_) {}
+    if (lmarker) { lmarker.setLatLng([p.lat, p.lng]); if (!lmap.hasLayer(lmarker)) lmarker.addTo(lmap); lmarker.setZIndexOffset(1000); }
+    else {
+      const pin = L.divIcon({ className: 'bb-loc-pin', html: '<span class="bb-loc-pin-dot"></span>', iconSize: [28, 28], iconAnchor: [14, 14], popupAnchor: [0, -16] });
+      lmarker = L.marker([p.lat, p.lng], { icon: pin, keyboard: false, zIndexOffset: 1000 }).addTo(lmap).bindPopup(esc(d.name || '当前位置'));
+    }
+    if (lacc) lacc.setLatLng([p.lat, p.lng]).setRadius(radius);
+    else lacc = L.circle([p.lat, p.lng], { radius, color: '#2997ff', weight: 1, fillColor: '#2997ff', fillOpacity: .08 }).addTo(lmap);
+    // 跟随定位只平移居中，不强行改缩放：滚轮/加减号调过的比例保持不变。
+    // 仅显式点击定位（focusZoom）且当前太远时才拉到默认缩放。
+    if (follow) {
+      if (focusZoom && lmap.getZoom() < zoom) lmap.setView([p.lat, p.lng], zoom, { animate: true });
+      else lmap.panTo([p.lat, p.lng], { animate: true });
+    }
   } else if (provider === 'amap' && amap && window.AMap) {
-    if (amapMarkers[d.deviceId]) amapMarkers[d.deviceId].setPosition([lng, lat]);
-    else { const mk = new AMap.Marker({ position: [lng, lat] }); amap.add(mk); amapMarkers[d.deviceId] = mk; }
-    try { amap.setCenter([lng, lat]); } catch (_) {}
+    if (amapMarker) { amapMarker.setPosition([p.lng, p.lat]); amapMarker.setMap(amap); }
+    else amapMarker = new AMap.Marker({ position: [p.lng, p.lat], map: amap, zIndex: 1000 });
+    if (amapAcc) { amapAcc.setCenter([p.lng, p.lat]); amapAcc.setRadius(radius); }
+    else amapAcc = new AMap.Circle({ center: [p.lng, p.lat], radius, strokeColor: '#2997ff', strokeWeight: 1, fillColor: '#2997ff', fillOpacity: .08, map: amap });
+    if (follow) {
+      if (focusZoom && amap.getZoom() < zoom) amap.setZoomAndCenter(zoom, [p.lng, p.lat]);
+      else amap.setCenter([p.lng, p.lat]);
+    }
   } else if (provider === 'baidu' && bmap && window.BMap) {
-    const pt = new BMap.Point(lng, lat);
-    if (bmapMarkers[d.deviceId]) bmapMarkers[d.deviceId].setPosition(pt);
-    else { const mk = new BMap.Marker(pt); bmap.addOverlay(mk); bmapMarkers[d.deviceId] = mk; }
-    try { bmap.panTo(pt); } catch (_) {}
+    const pt = new BMap.Point(p.lng, p.lat);
+    if (bmapMarker) { bmapMarker.setPosition(pt); if (!bmap.getOverlays().includes(bmapMarker)) bmap.addOverlay(bmapMarker); }
+    else { bmapMarker = new BMap.Marker(pt); bmap.addOverlay(bmapMarker); }
+    if (bmapAcc) { bmapAcc.setCenter(pt); bmapAcc.setRadius(radius); }
+    else { bmapAcc = new BMap.Circle(pt, radius, { strokeColor: '#2997ff', strokeWeight: 1, fillColor: '#2997ff', fillOpacity: .08 }); bmap.addOverlay(bmapAcc); }
+    if (follow) {
+      if (focusZoom && bmap.getZoom() < zoom) bmap.centerAndZoom(pt, zoom);
+      else bmap.panTo(pt);
+    }
+  }
+}
+
+function focusCurrent() {
+  if (!currentLoc || currentLoc.lat == null) { setHint(t('loc_no_loc'), 'warning'); return; }
+  follow = true;
+  pendingLocate = false;
+  clearLocateTimeout();
+  placeMarker(currentLoc, true);
+  setHint(t('loc_located'), 'success');
+}
+
+// 判断一条定位是否足够“新”（默认 8 秒内）：点击定位时据此决定“直接居中”还是“等新帧”，避免用旧坐标。
+function isFresh(d, maxMs = 8000) {
+  if (!d || d.updatedAt == null) return false;
+  const ts = typeof d.updatedAt === 'number' ? d.updatedAt : Date.parse(d.updatedAt);
+  if (!isFinite(ts)) return false;
+  return Date.now() - ts <= maxMs;
+}
+
+// 开启定位/点击定位后，若设备迟迟不返回任何“实时”定位帧（无信号/定位服务异常），给一次明确提示，
+// 避免界面一直停在“正在请求设备定位…”。
+function armLocateTimeout() {
+  clearLocateTimeout();
+  locateTimer = setTimeout(() => {
+    locateTimer = null;
+    if (pendingLocate) { pendingLocate = false; setHint(t('loc_no_fix'), 'warning'); }
+  }, 15000);
+}
+function clearLocateTimeout() {
+  if (locateTimer) { clearTimeout(locateTimer); locateTimer = null; }
+}
+
+async function locateNow() {
+  // ◎ 按钮：每次点击都获取“实时”位置——坐标足够新才直接居中，否则等设备下一帧实时定位再居中（不用旧坐标）。
+  if (needDevice()) { setHint(t('need_device'), 'warning'); return; }
+  follow = true;
+  if (locating && isFresh(currentLoc)) { focusCurrent(); return; }
+  pendingLocate = true;
+  if (!locating) { await startLocation(); return; }
+  setHint(t('loc_starting'), 'secondary'); // 已开启，等待下一帧实时定位
+  armLocateTimeout();
+}
+
+// 定位开关按钮文案/配色：关闭态显示“开始定位”（绿色），开启态显示“关闭定位”（红色）。
+function syncLocButton() {
+  const btn = $('#locStop');
+  if (!btn) return;
+  if (locating) {
+    btn.textContent = t('loc_close_btn');
+    btn.className = 'btn btn-sm btn-danger';
+  } else {
+    btn.textContent = t('loc_start_btn');
+    btn.className = 'btn btn-sm btn-success';
+  }
+}
+
+async function toggleLocation() {
+  if (locating) { await stopLocation(); }
+  else { await startLocation(); }
+}
+
+async function startLocation() {
+  if (needDevice()) { setHint(t('need_device'), 'warning'); return; }
+  follow = true;
+  // 不在旧坐标上居中：等设备上报的下一帧“实时”定位到达后再居中（见 onLocationFrame）。
+  pendingLocate = true;
+  setHint(t('loc_starting'), 'secondary');
+  armLocateTimeout();
+  try {
+    const r = await api('/api/location/start', { method: 'POST' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    // 设备侧明确返回失败（未授权/定位服务未开启/注册失败等）：给出与其它页面一致的可读提示，不误显示“已开始”
+    if (j.ok === false) {
+      locating = false; pendingLocate = false; clearLocateTimeout(); syncLocButton();
+      setHint(friendlyError(j.reason || '设备侧未能开始定位'), 'danger');
+      return;
+    }
+    locating = true;
+    syncLocButton();
+    setHint(t('loc_started'), 'success');
+  } catch (e) {
+    pendingLocate = false; clearLocateTimeout();
+    setHint(t('loc_start_fail', friendlyError(e)), 'danger');
+  }
+}
+
+// 地图右侧缩放按钮：按当前地图源调用对应 SDK 的缩放。
+function zoomMap(dir) {
+  if (provider === 'osm' && lmap) {
+    if (dir > 0) lmap.zoomIn(); else lmap.zoomOut();
+  } else if (provider === 'amap' && amap) {
+    if (dir > 0) amap.zoomIn(); else amap.zoomOut();
+  } else if (provider === 'baidu' && bmap) {
+    bmap.setZoom(bmap.getZoom() + dir);
+  }
+}
+
+async function stopLocation() {
+  follow = false;
+  pendingLocate = false;
+  clearLocateTimeout();
+  try {
+    const r = await api('/api/location/stop', { method: 'POST' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    locating = false;
+    syncLocButton();
+    setHint(t('loc_stopped'), 'success');
+    await loadTracks();
+  } catch (e) {
+    setHint(t('loc_stop_fail', e.message || e), 'danger');
+  }
+}
+
+async function loadTracks() {
+  const id = currentDeviceId();
+  if (!id) {
+    tracks = []; activeTrackId = ''; renderTracks(); syncTrackButton(); return;
+  }
+  try {
+    const r = await api('/api/location/tracks?limit=' + parseInt(($('#trackLimit')||{}).value || '50', 10));
+    if (!r.ok) return;
+    const d = await r.json();
+    tracks = d.tracks || [];
+    activeTrackId = (tracks.find(x => x.status === 'RECORDING') || {}).id || '';
+    renderTracks();
+    syncTrackButton();
+    // 首次进入/切换设备时，把正在记录的轨迹直接画出来，不必再点一次“查看”。
+    if (activeTrackId && !viewedTrackId) {
+      viewedTrackId = activeTrackId;
+      renderTracks();
+      loadTrackPoints(activeTrackId, true);
+    }
+  } catch (e) {
+    setHint(t('loc_track_load_fail', e.message || e), 'danger');
+  }
+}
+
+function syncTrackButton() {
+  const btn = $('#trackBtn');
+  if (!btn) return;
+  const active = !!activeTrackId;
+  btn.textContent = active ? t('loc_track_stop') : t('loc_track_start');
+  btn.className = active ? 'btn btn-sm btn-outline-danger' : 'btn btn-sm btn-primary';
+}
+
+function renderTracks() {
+  const box = $('#trackList');
+  if (!box) return;
+  const count = $('#trackCount');
+  if (count) count.textContent = tracks.length ? String(tracks.length) : '';
+  box.replaceChildren();
+  const rows = trackRows();
+  if (!rows.length) {
+    const empty = document.createElement('div');
+    empty.className = 'p-3 small text-secondary';
+    empty.textContent = t('loc_track_empty');
+    box.appendChild(empty);
+    syncTrackBatch();
+    return;
+  }
+  rows.forEach((tr, idx) => {
+    const item = document.createElement('div');
+    item.className = 'bb-track-item' + (tr.id === viewedTrackId ? ' active' : '');
+    const top = document.createElement('div');
+    top.className = 'bb-track-item-top';
+    const chk = makeCheck(trackSelected.has(tr.id), on => { on ? trackSelected.add(tr.id) : trackSelected.delete(tr.id); syncTrackBatch(); }, tr.status === 'RECORDING');
+    chk.classList.add('bb-track-check');
+    top.appendChild(chk);
+    const no = document.createElement('span');
+    no.className = 'small text-secondary';
+    no.textContent = String(idx + 1) + '.';
+    top.appendChild(no);
+    const name = document.createElement('div');
+    name.className = 'bb-track-name';
+    name.title = tr.name || tr.id;
+    name.textContent = tr.name || t('loc_track_unnamed');
+    const badge = document.createElement('span');
+    badge.className = 'badge ' + (tr.status === 'RECORDING' ? 'text-bg-warning' : 'text-bg-secondary');
+    badge.textContent = tr.status === 'RECORDING' ? t('loc_track_recording') : t('loc_track_finished');
+    top.append(name, badge);
+
+    const meta = document.createElement('div');
+    meta.className = 'bb-track-meta';
+    const dist = tr.distanceM > 0
+      ? (tr.distanceM >= 1000 ? (tr.distanceM / 1000).toFixed(2) + ' km' : Math.round(tr.distanceM) + ' m')
+      : '-';
+    meta.textContent = fmtDateTime(tr.startedAt) + ' · ' + t('loc_track_distance') + ' ' + dist + ' · ' + t('loc_track_points', tr.pointCount || 0);
+
+    const foot = document.createElement('div');
+    foot.className = 'bb-track-foot';
+    const view = document.createElement('button');
+    view.type = 'button';
+    view.className = 'btn btn-sm btn-outline-secondary';
+    view.textContent = t('loc_track_view');
+    view.onclick = e => { e.stopPropagation(); viewTrack(tr.id, true); };
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.className = 'btn btn-sm btn-outline-secondary ms-1';
+    rename.textContent = t('loc_track_rename');
+    rename.onclick = async e => {
+      e.stopPropagation();
+      const v = prompt(t('loc_track_rename_prompt'), tr.name || '');
+      if (!v || !v.trim()) return;
+      try {
+        const r = await api('/api/location/tracks/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: tr.id, name: v.trim() }) });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        await loadTracks();
+      } catch (err) { setHint(String(err.message || err), 'danger'); }
+    };
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'btn btn-sm btn-outline-danger ms-1';
+    del.textContent = t('loc_track_delete');
+    del.disabled = tr.status === 'RECORDING';
+    del.onclick = async e => {
+      e.stopPropagation();
+      if (!confirm(t('loc_track_delete_confirm'))) return;
+      try {
+        const r = await api('/api/location/tracks/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: tr.id }) });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (viewedTrackId === tr.id) { viewedTrackId = ''; clearTrackLine(); }
+        await loadTracks();
+      } catch (err) { setHint(String(err.message || err), 'danger'); }
+    };
+    foot.append(view, rename, del);
+    item.append(top, meta, foot);
+    item.onclick = () => viewTrack(tr.id, true);
+    box.appendChild(item);
+  });
+  syncTrackBatch();
+}
+
+async function viewTrack(id, fit) {
+  if (!id) return;
+  viewedTrackId = id;
+  renderTracks();
+  try {
+    const r = await api('/api/location/tracks/points?id=' + encodeURIComponent(id));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    const pts = d.points || [];
+    trackPoints.set(id, pts);
+    if (!pts.length) { setHint(t('loc_track_empty_points'), 'warning'); clearTrackLine(); return; }
+    drawTrack(pts, fit);
+    setHint('');
+  } catch (e) {
+    setHint(t('loc_track_load_fail', e.message || e), 'danger');
+  }
+}
+
+async function loadTrackPoints(id, fit) {
+  try {
+    const r = await api('/api/location/tracks/points?id=' + encodeURIComponent(id));
+    if (!r.ok) return;
+    const d = await r.json();
+    const pts = d.points || [];
+    trackPoints.set(id, pts);
+    if (id === viewedTrackId) drawTrack(pts, fit);
+  } catch (e) {
+    // 轮询失败不反复刷错误；首次加载才提示。
+    if (id === viewedTrackId && !trackPoints.has(id)) setHint(t('loc_track_load_fail', e.message || e), 'danger');
+  }
+}
+
+function clearTrackLine() {
+  try { if (lmap && ltrack) lmap.removeLayer(ltrack); } catch (_) {}
+  try { if (lmap && ltrackStart) lmap.removeLayer(ltrackStart); } catch (_) {}
+  try { if (lmap && ltrackEnd) lmap.removeLayer(ltrackEnd); } catch (_) {}
+  try { if (amap && amapLine) amap.remove(amapLine); } catch (_) {}
+  try { if (amap && amapStart) amap.remove(amapStart); } catch (_) {}
+  try { if (amap && amapEnd) amap.remove(amapEnd); } catch (_) {}
+  try { if (bmap && bmapLine) bmap.removeOverlay(bmapLine); } catch (_) {}
+  try { if (bmap && bmapStart) bmap.removeOverlay(bmapStart); } catch (_) {}
+  try { if (bmap && bmapEnd) bmap.removeOverlay(bmapEnd); } catch (_) {}
+  ltrack = null; ltrackStart = null; ltrackEnd = null;
+  amapLine = null; amapStart = null; amapEnd = null;
+  bmapLine = null; bmapStart = null; bmapEnd = null;
+}
+
+function drawTrack(points, fit) {
+  if (!points || !points.length) return;
+  const coords = points
+    .map(p => displayCoord(Number(p.lat), Number(p.lng)))
+    .filter(p => isFinite(p.lat) && isFinite(p.lng));
+  if (!coords.length) return;
+  clearTrackLine();
+  if (provider === 'osm' && lmap && window.L) {
+    const latlngs = coords.map(p => [p.lat, p.lng]);
+    ltrack = L.polyline(latlngs, { color: '#f59e0b', weight: 5, opacity: .9 }).addTo(lmap);
+    ltrackStart = L.circleMarker(latlngs[0], { radius: 6, color: '#22c55e', fillColor: '#22c55e', fillOpacity: 1 }).addTo(lmap);
+    ltrackEnd = L.circleMarker(latlngs[latlngs.length - 1], { radius: 6, color: '#ef4444', fillColor: '#ef4444', fillOpacity: 1 }).addTo(lmap);
+    if (fit) lmap.fitBounds(ltrack.getBounds(), { padding: [30, 30], maxZoom: 17 });
+  } else if (provider === 'amap' && amap && window.AMap) {
+    const path = coords.map(p => [p.lng, p.lat]);
+    amapLine = new AMap.Polyline({ path, strokeColor: '#f59e0b', strokeWeight: 5, strokeOpacity: .9, lineJoin: 'round' });
+    amap.add(amapLine);
+    amapStart = new AMap.CircleMarker({ center: path[0], radius: 7, strokeColor: '#22c55e', fillColor: '#22c55e', fillOpacity: 1, map: amap });
+    amapEnd = new AMap.CircleMarker({ center: path[path.length - 1], radius: 7, strokeColor: '#ef4444', fillColor: '#ef4444', fillOpacity: 1, map: amap });
+    if (fit) amap.setFitView([amapLine], false, [30, 30, 30, 30], 17);
+  } else if (provider === 'baidu' && bmap && window.BMap) {
+    const pts = coords.map(p => new BMap.Point(p.lng, p.lat));
+    bmapLine = new BMap.Polyline(pts, { strokeColor: '#f59e0b', strokeWeight: 5, strokeOpacity: .9 });
+    bmap.addOverlay(bmapLine);
+    bmapStart = new BMap.Circle(pts[0], 5, { strokeColor: '#22c55e', fillColor: '#22c55e', fillOpacity: 1 });
+    bmapEnd = new BMap.Circle(pts[pts.length - 1], 5, { strokeColor: '#ef4444', fillColor: '#ef4444', fillOpacity: 1 });
+    bmap.addOverlay(bmapStart); bmap.addOverlay(bmapEnd);
+    if (fit) bmap.setViewport(pts, { margins: [30, 30, 30, 30] });
+  }
+}
+
+async function toggleTrack() {
+  if (needDevice()) { setHint(t('need_device'), 'warning'); return; }
+  const active = !!activeTrackId;
+  const btn = $('#trackBtn');
+  if (btn) btn.disabled = true;
+  try {
+    if (active) {
+      const r = await api('/api/location/tracks/stop', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: activeTrackId }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+      activeTrackId = '';
+      setHint(t('loc_track_stopped'), 'success');
+      await loadTracks();
+      if (j.track && j.track.id) await viewTrack(j.track.id, true);
+    } else {
+      const r = await api('/api/location/tracks/start', { method: 'POST' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+      setHint(t('loc_track_started'), 'success');
+      await loadTracks();
+      if (j.track && j.track.id) {
+        activeTrackId = j.track.id;
+        await viewTrack(j.track.id, true);
+      }
+      follow = true;
+      if (currentLoc) focusCurrent();
+    }
+  } catch (e) {
+    const raw = String(e.message || e);
+    setHint(/device offline|设备离线/i.test(raw) ? t('loc_track_offline') : t('loc_track_error', raw), 'danger');
+  } finally {
+    if (btn) btn.disabled = false;
+    syncTrackButton();
   }
 }
