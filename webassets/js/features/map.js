@@ -1,7 +1,7 @@
 // 定位管理：地图（OSM/高德/百度）+ 服务端轨迹记录 + 地图源设置模态框
 import { $, esc, fmtDateTime } from '../core/dom.js';
 import { api } from '../core/auth.js';
-import { currentDeviceId } from '../core/devices.js';
+import { currentDeviceId, onDevicesChange } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { friendlyError } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
@@ -44,6 +44,7 @@ const needDevice = () => !currentDeviceId();
 const DEFAULT_ZOOM = 17;
 
 export function initLocationFeature(deps) {
+  onDevicesChange(() => { if (!currentDeviceId()) setHint(t('need_device'), 'warning'); });
   bindUi();
   syncLocButton();
   buildMap();

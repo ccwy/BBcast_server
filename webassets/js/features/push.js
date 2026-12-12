@@ -2,7 +2,7 @@
 import { $, esc, fmtDateTime, fmtSize } from '../core/dom.js';
 import { api, forget } from '../core/auth.js';
 import { postData, friendlyError } from '../core/remote.js';
-import { currentDeviceId, fetchDevices } from '../core/devices.js';
+import { currentDeviceId, fetchDevices, onDevicesChange } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
@@ -35,6 +35,7 @@ const ACTIVE = new Set(['PENDING', 'CONFIRMING', 'QUEUED', 'UPLOADING']);
 export function initPush() {
   if (inited) return;
   inited = true;
+  onDevicesChange(() => { if (!currentDeviceId()) { const h = $('#upHint'); if (h) h.textContent = t('need_device'); } });
   const fileInput = $('#fileInput');
   const drop = $('#drop');
 
