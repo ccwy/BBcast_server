@@ -134,6 +134,15 @@ async function load(path) {
   }
 }
 
+// 设备文件抓取到服务端的是临时文件（media/tmp/）：下载/预览完成主动删，服务端定时清理兜底
+function deleteTemp(id) {
+  if (!id) return;
+  fetch('/api/media/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id }), keepalive: true,
+  }).catch(() => {});
+}
+
 async function download(it) {
   msg(t('loading'));
   try {
@@ -147,6 +156,7 @@ async function download(it) {
     a.click();
     a.remove();
     msg(t('download') + ': ' + (d.name || it.name || ''));
+    setTimeout(() => deleteTemp(d.id), 120000);
   } catch (e) {
     msg(friendlyError(e));
   }
@@ -157,7 +167,7 @@ async function preview(it, kind) {
   try {
     const d = await postData('/api/files/fetch', { path: it.path });
     if (!d || !d.id) throw new Error(t('need_perm'));
-    openMedia('/api/media/file/' + encodeURIComponent(d.id), kind, d.name || it.name);
+    openMedia('/api/media/file/' + encodeURIComponent(d.id), kind, d.name || it.name, () => deleteTemp(d.id));
     msg('');
   } catch (e) {
     msg(friendlyError(e));

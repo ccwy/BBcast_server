@@ -142,8 +142,8 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 		}
 		fileName = filepath.ToSlash(filepath.Join("camera", fileName))
 		full = filepath.Join(dir, id+"."+ext)
-	} else if source == "gallery" {
-		// 相册预览（缩略图/抓取播放）是临时文件，放在 <data>/media/tmp/，
+	} else if source == "gallery" || source == "files" {
+		// 相册预览与文件管理器下载/预览抓取是临时文件，放在 <data>/media/tmp/，
 		// 预览关闭时前端主动删，另有定时清理兜底。
 		dir := filepath.Join(s.dir, "tmp")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -395,10 +395,17 @@ func (s *Store) Rename(id, name string) bool {
 	return n > 0
 }
 
-// CleanupGalleryTemp 清理超过 maxAge 的相册预览临时文件（索引 + 磁盘 + tmp 目录孤儿文件）。
+// TmpDir 返回媒体临时目录 <data>/media/tmp/（中转分片等临时文件统一放这里，便于定时清理）。
+func (s *Store) TmpDir() string {
+	dir := filepath.Join(s.dir, "tmp")
+	_ = os.MkdirAll(dir, 0o755)
+	return dir
+}
+
+// CleanupGalleryTemp 清理超过 maxAge 的相册/文件预览下载临时文件（索引 + 磁盘 + tmp 目录孤儿文件）。
 func (s *Store) CleanupGalleryTemp(maxAge time.Duration) int {
 	cutoff := time.Now().Add(-maxAge)
-	rows, err := s.db.Query(`SELECT id FROM media WHERE source='gallery' AND created_at < ?`, cutoff.UnixMilli())
+	rows, err := s.db.Query(`SELECT id FROM media WHERE source IN ('gallery','files') AND created_at < ?`, cutoff.UnixMilli())
 	if err == nil {
 		var ids []string
 		for rows.Next() {
@@ -412,7 +419,7 @@ func (s *Store) CleanupGalleryTemp(maxAge time.Duration) int {
 			s.Delete(id)
 		}
 		if len(ids) > 0 {
-			log.Printf("[媒体] 定时清理相册预览临时文件 %d 个", len(ids))
+			log.Printf("[媒体] 定时清理预览/下载临时文件 %d 个", len(ids))
 		}
 	}
 	// tmp 目录里没有索引的孤儿文件（崩溃/旧版本遗留）同样按年龄清

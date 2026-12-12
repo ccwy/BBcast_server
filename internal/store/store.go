@@ -354,6 +354,31 @@ func (s *Store) CreateArtifact(a Artifact) error {
 	return nil
 }
 
+// DeleteArtifact 删除制品元数据（文件本体由 artifact.Store.Remove 清理）。
+func (s *Store) DeleteArtifact(id string) (Artifact, bool) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	for i, a := range s.artifacts {
+		if a.ID == id {
+			s.artifacts = append(s.artifacts[:i], s.artifacts[i+1:]...)
+			return a, true
+		}
+	}
+	return Artifact{}, false
+}
+
+// ArtifactSHAReferenced 判断同一内容是否还被其他制品引用（内容寻址去重，删文件前先查）。
+func (s *Store) ArtifactSHAReferenced(sha, exceptID string) bool {
+	s.memMu.RLock()
+	defer s.memMu.RUnlock()
+	for _, a := range s.artifacts {
+		if a.SHA256 == sha && a.ID != exceptID {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) ArtifactByID(id string) (Artifact, bool) {
 	s.memMu.RLock()
 	defer s.memMu.RUnlock()

@@ -286,7 +286,7 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	tmp, err := os.CreateTemp("", "bbcast-media-*")
+	tmp, err := os.CreateTemp(s.Media.TmpDir(), "bbcast-media-*")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "temp file failed")
 		return
@@ -449,7 +449,7 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, code, reason)
 			return
 		}
-		f, err := os.CreateTemp("", "bbcast-media-*")
+		f, err := os.CreateTemp(s.Media.TmpDir(), "bbcast-media-*")
 		if err != nil {
 			mediaChunkMu.Unlock()
 			writeErr(w, http.StatusInternalServerError, "temp file failed")
@@ -594,7 +594,7 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 			writeErr(w, http.StatusTooManyRequests, "上传任务过多，请稍后重试")
 			return
 		}
-		f, err := os.CreateTemp("", "bbcast-file-upload-*")
+		f, err := os.CreateTemp(s.Media.TmpDir(), "bbcast-file-upload-*")
 		if err != nil {
 			mediaChunkMu.Unlock()
 			writeErr(w, http.StatusInternalServerError, "temp file failed")
@@ -645,7 +645,8 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 	defer f.Close()
 	// 存为内容寻址制品，让设备用 /dl/<id> + 设备签名(X-BB-Device/X-BB-Sig) 下载。
 	// 复用 APK 推送同一条“设备鉴权下载”链路；原来的 /api/media/file/<id> 只认浏览器会话，设备下载会 401。
-	sha, size, err := s.Art.Save(f)
+	// 上传到设备的中转文件放 artifacts/tmp/ 临时目录，设备下载完成即清理
+	sha, size, err := s.Art.SaveTemp(f)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存文件失败")
 		return
@@ -655,9 +656,21 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusInternalServerError, "登记文件失败")
 		return
 	}
-	s.relayData(w, r, sess, "files_write_url", map[string]any{
+	ok := s.relayData(w, r, sess, "files_write_url", map[string]any{
 		"dir": dir, "name": name, "url": "/dl/" + art.ID, "artifactId": art.ID, "sha256": sha, "size": size,
 	}, 120000)
+	cleanup := func() {
+		if a, found := s.St.DeleteArtifact(art.ID); found && !s.St.ArtifactSHAReferenced(a.SHA256, a.ID) {
+			s.Art.Remove(a.SHA256)
+		}
+	}
+	if ok {
+		// 设备已下载写入完成，立即清理中转临时文件
+		cleanup()
+	} else {
+		// 失败/超时设备可能还在下载，延时 10 分钟再清理
+		time.AfterFunc(10*time.Minute, cleanup)
+	}
 }
 
 func (s *Server) handleSMSSend(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

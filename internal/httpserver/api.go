@@ -1290,11 +1290,11 @@ func queryLimit(r *http.Request, def, max int) int {
 }
 
 // relayData 执行一次设备指令，统一按 {ok,data,reason} 返回给页面。
-func (s *Server) relayData(w http.ResponseWriter, r *http.Request, sess *auth.Session, op string, args map[string]any, timeoutMs int) {
+func (s *Server) relayData(w http.ResponseWriter, r *http.Request, sess *auth.Session, op string, args map[string]any, timeoutMs int) bool {
 	res, code, reason := s.doRelay(r, sess, op, args, timeoutMs)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
-		return
+		return false
 	}
 	out := map[string]any{"ok": res.OK}
 	if len(res.Data) > 0 {
@@ -1307,6 +1307,7 @@ func (s *Server) relayData(w http.ResponseWriter, r *http.Request, sess *auth.Se
 		out["reason"] = res.Reason
 	}
 	writeJSON(w, http.StatusOK, out)
+	return res.OK
 }
 
 func (s *Server) handleSMSList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
