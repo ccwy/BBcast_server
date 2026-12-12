@@ -41,6 +41,16 @@ export function mountNav() {
     }, { passive: true });
   }
 
+  // 移动端导航横向滚动：切换页面后自动滚到当前页标签居中，不回到最左
+  const activeLink = document.querySelector('.navbar .nav-tabs .nav-link.active');
+  if (activeLink) {
+    requestAnimationFrame(() => {
+      try { activeLink.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'instant' }); } catch (_) {
+        activeLink.scrollIntoView();
+      }
+    });
+  }
+
   mountDiagFloat();
   renderDeviceSelect();
   renderStatus();
