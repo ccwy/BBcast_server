@@ -280,6 +280,11 @@ function updateScaleLabel() {
   label.innerHTML = '<span class="bb-map-scale-bar" style="width:' + px + 'px"></span>' + txt;
 }
 
+setInterval(() => {
+  const el = $('#map');
+  if (el && el.offsetParent !== null) updateScaleLabel();
+}, 500);
+
 function buildMap() {
   const el = $('#map');
   if (!el) return;
@@ -297,7 +302,7 @@ function buildMap() {
     // 左下角比例尺（公制）
     L.control.scale({ position: 'bottomleft', imperial: false, maxWidth: 120 }).addTo(lmap);
     lmap.on('dragstart', () => { follow = false; });
-    lmap.on('zoomend moveend', updateScaleLabel);
+    lmap.on('zoom zoomend move moveend', updateScaleLabel);
     setTimeout(updateScaleLabel, 150);
     setTimeout(() => { try { lmap.invalidateSize(); } catch (_) {} }, 120);
   } else if (provider === 'amap') {
@@ -311,7 +316,7 @@ function buildMap() {
         AMap.plugin(['AMap.Scale'], () => { try { amap.addControl(new AMap.Scale({ position: 'LB' })); } catch (_) {} });
       } catch (_) {}
       amap.on('dragstart', () => { follow = false; });
-      amap.on('zoomend moveend', updateScaleLabel);
+      amap.on('zoomchange', updateScaleLabel); amap.on('mapmove', updateScaleLabel); amap.on('moveend', updateScaleLabel);
       setTimeout(updateScaleLabel, 150);
       if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
@@ -329,6 +334,7 @@ function buildMap() {
       bmap.addEventListener('dragstart', () => { follow = false; });
       bmap.addEventListener('zoomend', updateScaleLabel);
       bmap.addEventListener('moveend', updateScaleLabel);
+      bmap.addEventListener('moving', updateScaleLabel);
       setTimeout(updateScaleLabel, 150);
       if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
