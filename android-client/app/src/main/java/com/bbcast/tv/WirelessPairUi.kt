@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
-import android.os.Bundle
 import android.provider.Settings
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -21,9 +20,6 @@ import android.widget.Toast
  * 设备后台完成 SPAKE2+。这样电视不需要切页面，配对码不会因为返回 App 而失效。
  */
 object WirelessPairUi {
-    private const val KEY_WIRELESS_DEBUGGING = "toggle_adb_wireless"
-    private const val EXTRA_FRAGMENT_ARG_KEY = ":settings:fragment_args_key"
-    private const val EXTRA_SHOW_FRAGMENT_ARGS = ":settings:show_fragment_args"
 
     fun show(act: Activity, onDone: () -> Unit = {}) {
         if (!WirelessAdb.supported()) {
@@ -72,24 +68,16 @@ object WirelessPairUi {
      * Activity 启动限制；未授权时退回普通 startActivity，由用户在电视上点一下确认。
      */
     fun openSettings(ctx: Context): Boolean {
-        val intent = wirelessSettingsIntent()
+        val intent = DevSettings.intent(DevSettings.KEY_WIRELESS_DEBUGGING)
         if (Adb.isAuthorized(ctx)) {
             val cmd = "am start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS " +
-                "--es ':settings:fragment_args_key' $KEY_WIRELESS_DEBUGGING --activity-clear-top"
+                "--es ':settings:fragment_args_key' ${DevSettings.KEY_WIRELESS_DEBUGGING} --activity-clear-top"
             val ok = runCatching { Adb.exec(ctx, cmd); true }.getOrDefault(false)
             if (ok) return true
         }
         return runCatching { ctx.startActivity(intent); true }.getOrDefault(false)
     }
 
-    private fun wirelessSettingsIntent(): Intent {
-        val args = Bundle().apply { putString(EXTRA_FRAGMENT_ARG_KEY, KEY_WIRELESS_DEBUGGING) }
-        return Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
-            putExtra(EXTRA_FRAGMENT_ARG_KEY, KEY_WIRELESS_DEBUGGING)
-            putExtra(EXTRA_SHOW_FRAGMENT_ARGS, args)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-    }
 
     private fun openWifiSettings(ctx: Context) {
         runCatching { ctx.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }

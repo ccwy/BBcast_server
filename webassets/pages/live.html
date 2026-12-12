@@ -81,7 +81,7 @@
         <button class="btn btn-outline-light bb-nav-key" data-key="RECENTS" title="最近任务" data-i18n-title="nav_recents">▣</button>
       </div>
       <!-- 音频：麦克风开关 + 内置/麦克风下拉 -->
-      <div class="d-inline-flex align-items-center gap-2 ms-1">
+      <div class="d-inline-flex align-items-center gap-2 live-audio-group">
         <button id="audioToggle" class="btn btn-sm btn-outline-secondary" data-i18n="audio_off">声音：关</button>
         <select id="audioSource" class="form-select form-select-sm w-auto" title="采集声音来源" data-i18n-title="audio_src_title">
           <option value="auto" data-i18n="audio_src_auto">自动（优先系统内录）</option>
@@ -90,9 +90,11 @@
           <option value="internal" data-i18n="audio_src_internal">系统内录（屏幕共享）</option>
           <option value="mic" data-i18n="audio_src_mic">麦克风</option>
         </select>
-        <span class="text-secondary small ms-1" data-i18n="volume">音量</span>
-        <input id="volumeSlider" type="range" min="0" max="100" step="1" value="50" class="bb-vol" title="设备音量" disabled>
-        <span id="volumeVal" class="text-secondary small">50</span>
+        <span class="live-volume-group">
+          <span class="text-secondary small" data-i18n="volume">音量</span>
+          <input id="volumeSlider" type="range" min="0" max="100" step="1" value="50" class="bb-vol" title="设备音量" disabled>
+          <span id="volumeVal" class="text-secondary small">50</span>
+        </span>
         <span id="audioHint" class="text-warning small ms-1"></span>
       </div>
     </div>

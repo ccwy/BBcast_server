@@ -2,8 +2,6 @@ package com.bbcast.tv
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Intent
-import android.provider.Settings
 import android.widget.Toast
 
 /** 客户端“虚拟屏”权限说明：虚拟屏由 shell 引擎创建，前提是 ADB 调试已授权。 */
@@ -30,9 +28,7 @@ object VirtualScreenUi {
                 if (!Adb.isAuthorized(act)) authorize(act, onDone)
             }
             .setNeutralButton("开发者选项") { _, _ ->
-                try {
-                    act.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-                } catch (_: Exception) {
+                if (!DevSettings.openUsbDebugging(act)) {
                     Toast.makeText(act, "无法打开开发者选项", Toast.LENGTH_SHORT).show()
                 }
             }

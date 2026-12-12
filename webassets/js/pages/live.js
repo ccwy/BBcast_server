@@ -788,6 +788,30 @@ function setupCollapse() {
   });
 }
 
+// PC 大屏（>1200px 三栏）：左右卡片底边对齐画面下方说明文字下沿，而不是只对齐画面/按钮行。
+// 中列高度随按钮换行/输入面板/提示变化，用 ResizeObserver 跟随；窄屏单列时清除内联高度。
+function syncSideHeights() {
+  const grid = document.querySelector('.live-grid');
+  const ctrl = document.querySelector('.live-center p.live-ctrl-row') || document.querySelector('.live-center .live-ctrl-row');
+  const sides = document.querySelectorAll('.live-side');
+  if (!grid || !ctrl || !sides.length) return;
+  if (window.innerWidth <= 1200) {
+    sides.forEach(el => { el.style.height = ''; });
+    return;
+  }
+  const h = Math.round(ctrl.getBoundingClientRect().bottom - grid.getBoundingClientRect().top);
+  if (h > 0) sides.forEach(el => { el.style.height = h + 'px'; });
+}
+function bindSideHeights() {
+  window.addEventListener('resize', syncSideHeights, { passive: true });
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(syncSideHeights);
+    const center = document.querySelector('.live-center');
+    if (center) ro.observe(center);
+  }
+  syncSideHeights();
+}
+
 await initI18n();
 syncFsUi();
 mountNav('live');
@@ -796,6 +820,7 @@ renderCapture();
 renderShotToggle();
 renderVirtualToggle();
 syncLiveControls();
+bindSideHeights();
 
 const transportSelect = $('#transportMode');
 if (transportSelect) {

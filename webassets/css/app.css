@@ -1,5 +1,5 @@
 :root { color-scheme: dark; }
-body { background: #0d0d0f; }
+body { background: #0d0d0f; overflow-x: clip; }
 .navbar-brand { letter-spacing: .2px; }
 /* 顶部工具条：桌面一行铺开；手机端设备选择留在首行，账号/语言/退出收进“⋯”菜单 */
 .navbar > .bb-nav-top { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; position: relative; }
@@ -278,7 +278,24 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 .live-center { min-width: 0; display: flex; flex-direction: column; }
 .live-center .live-stage { width: var(--live-w, 100%); max-width: min(1280px, 100%); margin-left: auto; margin-right: auto; }
 .live-center #inputPanel { max-width: none; margin: 8px 0 0; }
-.live-center .live-ctrl-row { max-width: none; margin: 12px auto 0; }
+.live-center .live-ctrl-row { max-width: none; width: 100%; margin: 12px auto 0; box-sizing: border-box; }
+.live-center .live-ctrl-row > * { min-width: 0; }
+.live-center .live-ctrl-row .btn { white-space: nowrap; }
+/* 音频控件组必须能换行：声音按钮+来源下拉+音量+提示在手机上必然超宽，
+   不换行会把整页横向撑宽（按钮被遮挡、提示被挤成竖排贴在右边缘） */
+.live-audio-group { flex-wrap: wrap; justify-content: center; max-width: 100%; min-width: 0; }
+#audioSource { max-width: min(100%, 280px); min-width: 0; flex: 0 1 auto; }
+#audioHint { flex: 1 1 100%; text-align: center; }
+#audioHint:empty { display: none; }
+/* 音量标签+滑块+数值绑成一组，换行时一起走，不把“音量”留在上一行 */
+.live-volume-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; white-space: nowrap; }
+/* PC 大屏：左右卡片高度由 JS 对齐到画面下方说明文字下沿（见 live.js syncSideHeights），
+   不再用 74vh 上限只对齐画面；左侧诊断日志撑满卡片剩余高度 */
+@media (min-width: 1201px) {
+  .live-side { max-height: none; }
+  .live-left { display: flex; flex-direction: column; }
+  .live-left .live-diaglog { flex: 1 1 auto; height: auto; min-height: 120px; }
+}
 
 /* ===== 通用媒体查看器（相册 / 相机 / 文件管理共用） ===== */
 .bb-media-overlay{position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:2000;display:flex;align-items:center;justify-content:center;padding:16px}

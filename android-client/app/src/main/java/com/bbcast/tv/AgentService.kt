@@ -66,10 +66,17 @@ class AgentService : Service() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(1, n, fgsType)
-        } else {
-            startForeground(1, n)
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(1, n, fgsType)
+            } else {
+                startForeground(1, n)
+            }
+        } catch (e: Exception) {
+            // Android 12+ 后台启动前台服务受限（看门狗闹钟等非豁免情形）：
+            // 记录并布防看门狗重试，而不是让进程直接崩掉。
+            Diag.log("startForeground 失败：${e.javaClass.simpleName}: ${e.message}")
+            KeepAlive.scheduleWatchdog(this)
         }
         scope.launch {
             if (!ServerConfig.isConfigured(this@AgentService)) autoEnroll()
@@ -80,8 +87,8 @@ class AgentService : Service() {
         Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) }
         registerNetwork()
         restoreAccessibility()
-        // 保活（跨 Android 6~17）：请求电池优化白名单 + 部署周期看门狗
-        KeepAlive.requestIgnoreBatteryOptimizations(this)
+        // 保活（跨 Android 6~17）：部署周期看门狗。
+        // 电池优化白名单改在 MainActivity 前台申请，后台 startActivity 会被拦截。
         KeepAlive.scheduleWatchdog(this)
     }
 
@@ -364,6 +371,8 @@ class AgentService : Service() {
 
     override fun onDestroy() {
         Diag.log("Agent 服务停止")
+        // 服务被销毁时重新布防看门狗，保证 15 分钟内能被拉回
+        KeepAlive.scheduleWatchdog(applicationContext)
         StatePublisher.stop()
         heartbeat?.cancel()
         reconnect?.cancel()

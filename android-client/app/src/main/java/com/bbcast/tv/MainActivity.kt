@@ -139,6 +139,11 @@ class MainActivity : Activity() {
         scroll.addView(content, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         setContentView(scroll)
+        // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
+        }
         main.post { permissionFromIntent(intent) }
     }
 
@@ -218,6 +223,9 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         tick.run()
+        // 电池优化白名单必须在前台申请：后台服务里 startActivity 会被系统拦截，
+        // 之前在 AgentService 里申请等于没申请。带冷却，不会每次进来都弹。
+        KeepAlive.requestIgnoreBatteryOptimizations(this)
         // USB 调试已开时自动发起一次握手，系统会直接弹“允许 USB 调试吗”；
         // Adb 内部有 60 秒冷却，onResume 频繁触发也不会反复弹窗。
         Thread {
@@ -329,9 +337,8 @@ class MainActivity : Activity() {
             })
         }
 
-        // ADB 调试：无障碍被系统阻止时的看屏/三键/音量/触控兜底；状态需要主动握手才能确认
-        renderAdbPermission()
-        renderVirtualScreenPermission()
+        // ADB 调试 / 无线调试 / 虚拟屏 / 电池白名单与下方小权限同组小开关，
+        // 不再单独占大按钮行（见 small 列表头部）。
 
         // 敏感权限：每项独立开关，小开关双列排列；屏幕采集/无障碍属于大项，保持单列
         val mediaPerms = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
@@ -348,13 +355,56 @@ class MainActivity : Activity() {
         }
         val storageAction: (() -> Unit)? =
             if (Build.VERSION.SDK_INT >= 30) ({ DeviceOps.openAllFilesSettings(this) }) else null
-        data class SmallPerm(val label: String, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null)
+        data class SmallPerm(val label: String, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null, val action: (() -> Unit)? = null)
         val canInstall = packageManager.canRequestPackageInstalls()
         val installAction: () -> Unit = {
             Diag.log("[权限] 打开安装未知来源设置")
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
         }
-        val small = mutableListOf(
+        val small = mutableListOf<SmallPerm>()
+        // USB 调试：状态决定点击动作，未开启时跳开发者选项并高亮“USB 调试”项
+        run {
+            val auth = Adb.status(this).auth
+            val (label, ok, act) = when (auth) {
+                Adb.Auth.AUTHORIZED -> Triple("USB调试·已授权", true, { DevSettings.openUsbDebugging(this); Unit })
+                Adb.Auth.DISABLED -> Triple("USB调试·未开启", false, {
+                    Diag.log("[权限] 打开开发者选项并定位 USB 调试")
+                    DevSettings.openUsbDebugging(this); Unit
+                })
+                Adb.Auth.PORT_CLOSED -> Triple("USB调试·端口未监听", false, { showAdbPortHelp() })
+                else -> Triple("USB调试·未授权", false, { authorizeAdb() })
+            }
+            small.add(SmallPerm(label, emptyArray(), ok, action = act))
+        }
+        // 无线调试（Android 12+）：小开关，点击进配对引导
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val paired = WirelessAdb.isPaired(this)
+            val label = when {
+                !WirelessAdb.hasWifi(this) -> "无线调试·无WiFi"
+                !WirelessAdb.isWirelessDebuggingEnabled(this) -> "无线调试·未开启"
+                paired -> "无线调试·已配对"
+                else -> "无线调试·未配对"
+            }
+            small.add(SmallPerm(label, emptyArray(), paired || Adb.isWireless(this),
+                action = { WirelessPairUi.show(this) { render() } }))
+        }
+        // 虚拟屏（Android 10+）：运行中点击关闭，已就绪/未授权点击看说明
+        if (Build.VERSION.SDK_INT >= 29) {
+            val (label, ok) = when {
+                VirtualScreen.controlActive -> "虚拟屏·运行中" to true
+                Adb.isAuthorized(this) -> "虚拟屏·已就绪" to true
+                else -> "虚拟屏·需ADB" to false
+            }
+            small.add(SmallPerm(label, emptyArray(), ok, action = {
+                if (VirtualScreen.controlActive) { ScreenStreamer.stop(); render() }
+                else VirtualScreenUi.show(this) { render() }
+            }))
+        }
+        // 电池优化白名单：保活关键项，未加入时点击申请
+        small.add(SmallPerm("电池优化白名单", emptyArray(),
+            KeepAlive.isIgnoringBatteryOptimizations(this),
+            action = { KeepAlive.requestIgnoreBatteryOptimizations(this, force = true) }))
+        small.addAll(listOf(
             // 安装权限和下面的单个小权限放同一组，避免在大权限区单独占一行
             SmallPerm("安装权限", emptyArray(), canInstall, installAction),
             SmallPerm("相机", arrayOf(Manifest.permission.CAMERA), granted(Manifest.permission.CAMERA)),
@@ -369,7 +419,7 @@ class MainActivity : Activity() {
             SmallPerm("拨打电话", arrayOf(Manifest.permission.CALL_PHONE), granted(Manifest.permission.CALL_PHONE)),
             SmallPerm("通讯录", arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS),
                 granted(Manifest.permission.READ_CONTACTS) && granted(Manifest.permission.WRITE_CONTACTS)),
-        )
+        ))
         // 相册 / 文件存储：安卓9及以下(<=28)本质是同一个存储权限，合并为一项；安卓10+ 起分开各一项
         if (Build.VERSION.SDK_INT <= 28) {
             small.add(SmallPerm("存储（相册/文件）",
@@ -393,6 +443,12 @@ class MainActivity : Activity() {
                 scaleY = 0.82f
             }
             sw.setOnCheckedChangeListener { _, checked ->
+                if (sp.action != null) {
+                    Diag.log("[权限] ${sp.label}：打开")
+                    sp.action.invoke()
+                    render()
+                    return@setOnCheckedChangeListener
+                }
                 if (checked == sp.ok) return@setOnCheckedChangeListener
                 Diag.log("[权限] ${sp.label}：${if (checked) "申请授权" else "打开应用设置撤销"}")
                 if (!checked) {
@@ -411,80 +467,6 @@ class MainActivity : Activity() {
             grid.addView(cell, lp)
         }
         permContainer.addView(grid)
-    }
-
-    /** ADB 卡片：有线/无线只保留当前生效的一条，已授权后不再显示可点击的 ADB 按钮。 */
-    private fun renderAdbPermission() {
-        val neutral = Color.parseColor("#F5F5F7")
-        val auth = Adb.status(this).auth
-        val wirelessActive = Adb.isWireless(this)
-        val paired = WirelessAdb.isPaired(this)
-
-        if (auth == Adb.Auth.AUTHORIZED) {
-            val via = if (wirelessActive) "无线调试" else "USB/本机"
-            permContainer.addView(permText("✓ ADB 调试：已授权（$via）", Color.parseColor("#32D74B")))
-            // 已授权就隐藏授权/配对按钮；无线已生效时更不能再冒出有线入口。
-            return
-        }
-
-        // 无线已配对（可能还在握手）时只显示无线入口，避免同时出现“有线授权”按钮。
-        if (paired || wirelessActive) {
-            permContainer.addView(wirelessEntryButton(neutral))
-            return
-        }
-
-        when (auth) {
-            Adb.Auth.DISABLED ->
-                permContainer.addView(permButton("ADB 调试：USB 调试未开启（点击打开开发者选项）", neutral) {
-                    Diag.log("[权限] 打开开发者选项（ADB 未开启）")
-                    startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-                })
-            Adb.Auth.PORT_CLOSED ->
-                permContainer.addView(permButton("ADB 调试：端口未监听（点击查看解决办法）", neutral) {
-                    showAdbPortHelp()
-                })
-            Adb.Auth.UNAUTHORIZED, Adb.Auth.UNKNOWN ->
-                permContainer.addView(permButton("ADB 调试：未授权（点击授权）", neutral) {
-                    authorizeAdb()
-                })
-            Adb.Auth.AUTHORIZED -> Unit
-        }
-        // 尚未配对时才给出无线入口；一旦有线成功，上面的 AUTHORIZED 分支会直接返回。
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            permContainer.addView(wirelessEntryButton(neutral))
-        }
-    }
-
-    private fun wirelessEntryButton(neutral: Int): Button {
-        val paired = WirelessAdb.isPaired(this)
-        val label = when {
-            !WirelessAdb.hasWifi(this) -> getString(R.string.adb_wireless_entry_no_wifi)
-            !WirelessAdb.isWirelessDebuggingEnabled(this) -> getString(R.string.adb_wireless_entry_off)
-            paired -> getString(R.string.adb_wireless_entry_paired)
-            else -> getString(R.string.adb_wireless_entry_unpaired)
-        }
-        return permButton(label, neutral) {
-            WirelessPairUi.show(this) { render() }
-        }
-    }
-
-    /** 虚拟屏入口：真实状态 + 需要的 ADB 前置条件，避免网页点了才发现没权限。 */
-    private fun renderVirtualScreenPermission() {
-        // 系统低于 Android 10 时虚拟屏不可用，无论残留什么状态都不显示入口。
-        if (Build.VERSION.SDK_INT < 29) return
-        val (text, color) = when {
-            VirtualScreen.controlActive -> "● 虚拟屏：运行中（点击关闭）" to Color.parseColor("#32D74B")
-            Adb.isAuthorized(this) -> "✓ 虚拟屏：已就绪（网页实时画面可打开）" to Color.parseColor("#32D74B")
-            else -> "✗ 虚拟屏：需要 ADB 调试授权（点击申请）" to Color.parseColor("#FF9F0A")
-        }
-        permContainer.addView(permButton(text, color) {
-            if (VirtualScreen.controlActive) {
-                ScreenStreamer.stop()
-                render()
-            } else {
-                VirtualScreenUi.show(this) { render() }
-            }
-        })
     }
 
     private fun authorizeAdb() {
@@ -521,7 +503,7 @@ class MainActivity : Activity() {
                 "手机/平板：Android 9 以上默认不监听 5555，需要先用电脑 USB 连接执行一次 adb tcpip 5555。\n" +
                 "模拟器：请确认模拟器的 ADB 调试端口已映射到本机。")
             .setPositiveButton("打开开发者选项") { _, _ ->
-                startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                DevSettings.openUsbDebugging(this)
             }
             .setNegativeButton("知道了", null)
             .show()

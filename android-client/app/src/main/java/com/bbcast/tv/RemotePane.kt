@@ -67,7 +67,7 @@ class RemotePane(private val act: Activity, parent: LinearLayout, private val op
         help = Ui.text(act, "", 11f, 0xFF8E8E93.toInt())
         parent.addView(help, Ui.wrap(act, top = 5f))
         second = Ui.button(act, "") {
-            if (Remote.mode() == Remote.Mode.IRCC) openIrcc() else act.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+            if (Remote.mode() == Remote.Mode.IRCC) openIrcc() else DevSettings.openUsbDebugging(act)
         }
         actions = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
