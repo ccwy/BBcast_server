@@ -221,7 +221,12 @@ object AudioCapture {
             .build()
         val record: AudioRecord = try {
             AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.MIC)
+                .setAudioSource(
+                    if (android.os.Build.VERSION.SDK_INT >= 24 &&
+                        (ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager)
+                            ?.getProperty(android.media.AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+                    ) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.MIC
+                )
                 .setAudioFormat(fmt)
                 .setBufferSizeInBytes(buf)
                 .build()
@@ -238,6 +243,16 @@ object AudioCapture {
             try { record.release() } catch (_: Exception) {}
             return "record_not_initialized"
         }
+        // 关系统 AGC/降噪/回声消除：自动增益会让音量忽大忽小（泵动）
+        try {
+            val sid = record.audioSessionId
+            if (android.media.audiofx.AutomaticGainControl.isAvailable())
+                android.media.audiofx.AutomaticGainControl.create(sid)?.apply { enabled = false; release() }
+            if (android.media.audiofx.NoiseSuppressor.isAvailable())
+                android.media.audiofx.NoiseSuppressor.create(sid)?.apply { enabled = false; release() }
+            if (android.media.audiofx.AcousticEchoCanceler.isAvailable())
+                android.media.audiofx.AcousticEchoCanceler.create(sid)?.apply { enabled = false; release() }
+        } catch (_: Exception) {}
         rec = record
         running = true
         isRunning = true
