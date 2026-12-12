@@ -385,9 +385,9 @@ let diagSig = '';
 // 浏览器侧事件：连接、传输切换、采集方式、RTC 路径。和设备日志放在同一个框里，排查时按时间顺序看。
 let lastDiagMsg = '';
 export function diagEvent(msg) {
-  // 传输状态变化只更新顶部徽标，不进诊断日志（会刷屏并拖慢画面渲染）；
-  // RTC 初始化等关键日志保留。
-  if (msg.startsWith('[传输]') || msg.startsWith('[设备] 视频路由')) return;
+  // 网页侧只保留 RTC 状态日志，其余（传输/会话/采集/连接等）直接黑洞，
+  // 左侧诊断窗口与悬浮窗一致：RTC 状态 + 客户端上传日志。
+  if (!msg.startsWith('[服务端] RTC') && !msg.startsWith('[WebRTC]')) return;
   if (msg === lastDiagMsg) return;
   lastDiagMsg = msg;
   const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });

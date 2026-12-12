@@ -83,10 +83,8 @@ function setTransport(kind, detail) {
   state.transport = kind;
   state.transportDetail = detail || '';
   if (kind !== 'rtc') state.transportPath = '';
-  if (beforeKind !== kind || beforeDetail !== state.transportDetail) {
-    const name = kind === 'rtc' ? 'WebRTC' : kind === 'ws' ? 'WS 中继' : kind === 'failed' ? 'WebRTC 失败' : '空闲';
-    diagEvent('[传输] ' + name + (state.transportDetail ? ' · ' + state.transportDetail : ''));
-  }
+  // 传输状态只更新徽标，日志直接黑洞，不给浏览器/设备增加压力
+  void beforeKind; void beforeDetail;
   const badge = document.getElementById('liveTransport');
   const d = document.getElementById('liveTransportDetail');
   if (badge) {
@@ -129,7 +127,6 @@ function applyTransportCaps(caps) {
     transportMode = 'ws';
     if (sel) sel.value = 'ws';
     try { localStorage.setItem('bbcast.transportMode', 'ws'); } catch (_) {}
-    diagEvent('[传输] 该设备仅支持 WS 中继，已自动禁用其它通道');
     if (state.livePlaying) applyTransportMode();
   }
 }
@@ -175,7 +172,6 @@ function renderCapture() {
   el.textContent = t(m[1]);
   if (state.capture !== lastCaptureLogged) {
     lastCaptureLogged = state.capture;
-    diagEvent('[采集] ' + t(m[1]));
   }
 }
 
@@ -319,7 +315,6 @@ async function startShotMode() {
   state.capture = backend;
   renderCapture();
   setTransport('ws', '看屏模式固定走 WS 中继');
-  diagEvent('[会话] 开启看屏模式 backend=' + backend);
   els.canvas.hidden = true; els.img.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_shot_connecting');
   $('#liveInfo').textContent = t('live_shot_hint');
@@ -365,7 +360,6 @@ async function startVirtual() {
     transportMode === 'ws' ? '手动选择 WS 中继'
       : transportMode === 'p2p' ? '仅 P2P：禁用 TURN，等待设备 answer…'
       : transportMode === 'rtc' ? '强制 WebRTC：等待设备 answer…' : 'WebRTC 协商中…');
-  diagEvent('[会话] 开启虚拟屏采集 fps=' + state.liveFps + '，策略=' + transportMode);
   els.img.hidden = true;
   els.canvas.hidden = true;
   els.placeholder.hidden = false;
@@ -466,7 +460,6 @@ async function startLive() {
     transportMode === 'ws' ? '手动选择 WS 中继'
       : transportMode === 'p2p' ? '仅 P2P：禁用 TURN，等待设备 answer…'
       : transportMode === 'rtc' ? '强制 WebRTC：等待设备 answer…' : 'WebRTC 协商中…');
-  diagEvent('[会话] 开启屏幕采集 fps=' + state.liveFps + '，策略=' + transportMode);
   startFpsTimer();
   els.img.hidden = true;
   // 体验：重开时若之前有画面，先显示上一帧并标“连接中”；否则显示占位“连接中”
@@ -543,14 +536,11 @@ async function startScreenCapture() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) {
-      diagEvent('[采集] 启动失败：' + ((j && (j.reason || (j.data && j.data.reason))) || ('HTTP ' + r.status)));
       return false;
     }
-    diagEvent('[采集] 设备已启动屏幕采集');
     return true;
   } catch (e) {
     // HTTP 通道异常时保留原来的 WS 指令兜底；此时不阻塞 RTC，由设备侧自行串行处理。
-    diagEvent('[采集] HTTP 启动失败，改走 WS：' + (e && e.message ? e.message : e));
     try { sendScreen('start'); } catch (_) {}
     return true;
   }
@@ -592,7 +582,6 @@ function syncFsUi() {
 function enterPseudoFs() {
   if (!fsStage || fsStage.classList.contains('is-pseudo-fs')) return;
   fsStage.classList.add('is-pseudo-fs');
-  diagEvent('[全屏] 当前浏览器不支持元素全屏，已启用页面内全屏');
   syncFsUi();
 }
 function exitFs() {
@@ -705,7 +694,6 @@ function onMessage(m) {
     state.accessibilityOn = !!m.accessibilityOn;
     if (m.transport && m.transport !== state.deviceTransport) {
       state.deviceTransport = m.transport;
-      diagEvent('[设备] 视频路由上报：' + m.transport);
     }
     if (typeof m.caps === 'string') applyTransportCaps(m.caps);
     state.capture = m.capture || 'none';
@@ -831,7 +819,6 @@ if (transportSelect) {
     if (deviceCaps === 'ws' && next !== 'ws') return; // 仅 WS 设备不允许切到其它通道
     transportMode = next;
     try { localStorage.setItem('bbcast.transportMode', next); } catch (_) {}
-    diagEvent('[传输] 手动切换策略：' + next);
     applyTransportMode();
   };
 }
@@ -902,7 +889,6 @@ ws = createSocket({
   onOpen(c) {
     state.online = true;
     renderStatus();
-    diagEvent('[连接] WebSocket 已连接 ' + location.host + '/ws');
     logServerRtcHealth();
     // 重连后重新拉起设备采集；必须等采集就绪后再协商 RTC，避免设备端 close/start 并发。
     if (state.livePlaying) {
@@ -915,7 +901,6 @@ ws = createSocket({
   onClose() {
     state.online = false;
     renderStatus();
-    diagEvent('[连接] WebSocket 断开，1.5 秒后重连');
     rtc?.close();
     setTransport('idle', 'WebSocket 已断开');
   },
