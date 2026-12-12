@@ -203,14 +203,16 @@ function syncLiveControls() {
   }
   syncShotToggle();
   syncVirtualToggle();
+  // 输入/经典三键/音频选择：三个播放按钮（屏幕/看屏/虚拟屏）任一开启时才可用
+  const anyPlaying = state.livePlaying || state.shotMode || state.virtualMode;
   const input = $('#remoteInputToggle');
   if (input) {
-    input.disabled = !hasDevice || !canInput();
-    input.title = !canInput() ? t('live_need_a11y') : '';
+    input.disabled = !hasDevice || !canInput() || !anyPlaying;
+    input.title = !canInput() ? t('live_need_a11y') : (!anyPlaying ? t('live_need_playing') : '');
     if (input.disabled && !$('#inputPanel').hidden) $('#inputPanel').hidden = true;
   }
   document.querySelectorAll('.bb-nav-key').forEach(b => {
-    b.disabled = !hasDevice || !canInput();
+    b.disabled = !hasDevice || !canInput() || !anyPlaying;
     if (!canInput()) b.title = t('live_need_a11y');
   });
   // 声音来源按系统版本禁用不支持的内录：shell 内录需 Android 11+ 且 ADB 授权；
@@ -233,7 +235,7 @@ function syncLiveControls() {
     const okOf = v => (v === 'shell' || v === 'shell-mute') ? shellOk
       : v === 'internal' ? internalOk : v === 'mic' ? micOk : autoOk;
     if (!okOf(src.value)) src.value = autoOk ? 'auto' : (micOk ? 'mic' : 'auto');
-    src.disabled = !hasDevice || (!autoOk && !micOk);
+    src.disabled = !hasDevice || (!autoOk && !micOk) || !(state.livePlaying || state.shotMode || state.virtualMode);
     src.title = (sdkKnown && state.sdk < 29) ? '该系统版本不支持内录（需 Android 10+），仅可使用麦克风' : t('audio_src_title');
   }
   const audio = $('#audioToggle');

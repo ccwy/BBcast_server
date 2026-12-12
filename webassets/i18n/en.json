@@ -65,8 +65,8 @@
   "nav_back": "Back",
   "nav_home": "Home",
   "nav_recents": "Recents",
-  "live_start": "Start live",
-  "live_shot_start": "View (screenshot/ADB)",
+  "live_start": "Start Screen",
+  "live_shot_start": "Start View",
   "live_shot_stop": "Stop view",
   "live_shot_connecting": "View mode: capturing… (accessibility/ADB, ~1fps)",
   "live_shot_hint": "View mode: accessibility screenshots on Android 11+; if accessibility is unavailable, ADB is used when already authorized. Android 6–10 uses ADB screencap (USB debugging and 127.0.0.1:5555 authorization required), ~1fps. Use Start live for smooth video.",
@@ -79,7 +79,7 @@
   "live_virtual_hint": "The virtual display is separate; the TV screen is unaffected. Tap an app icon in the stream to open it there.",
   "live_virtual_fail": "Virtual display failed: check ADB authorization and Android 10+.",
   "live_shot_unsupported": "No view channel is available: enable accessibility on Android 11+, or enable and authorize ADB debugging on Android 6–10. Use Start live instead.",
-  "live_stop": "Stop live",
+  "live_stop": "Stop Screen",
   "live_placeholder": "Click “Start live” to begin",
   "live_connecting": "Connecting… (requesting keyframe)",
   "live_note": "Tap / swipe / long-press on the video to control the device (coordinate pass-through). Live view is continuous screen capture; higher FPS is smoother but uses more power.",
@@ -477,5 +477,6 @@
   "loc_track_rename": "Rename",
   "loc_track_delete": "Delete",
   "loc_track_delete_confirm": "Delete this track?",
-  "loc_track_rename_prompt": "Track name"
+  "loc_track_rename_prompt": "Track name",
+  "live_need_playing": "Start screen/view/virtual first"
 }

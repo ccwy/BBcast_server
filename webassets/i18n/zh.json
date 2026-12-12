@@ -65,8 +65,8 @@
   "nav_back": "返回",
   "nav_home": "主页",
   "nav_recents": "最近任务",
-  "live_start": "开启实时画面",
-  "live_shot_start": "看屏模式(截屏/ADB)",
+  "live_start": "开启屏幕",
+  "live_shot_start": "开启看屏",
   "live_shot_stop": "关闭看屏",
   "live_shot_connecting": "看屏模式：正在截屏…（无障碍/ADB，约1帧/秒）",
   "live_shot_hint": "看屏模式：Android 11 及以上优先用无障碍截屏；无障碍不可用时若 ADB 已授权会回退到 ADB。Android 6–10 用 ADB screencap（需开启 USB 调试并授权 127.0.0.1:5555），约1帧/秒。需要流畅视频请点「开启实时画面」",
@@ -79,7 +79,7 @@
   "live_virtual_hint": "虚拟屏是独立显示，电视当前画面不受影响；点画面里的应用图标即可在虚拟屏内打开。",
   "live_virtual_fail": "虚拟屏启动失败：请确认 ADB 调试已授权，且系统为 Android 10 及以上。",
   "live_shot_unsupported": "当前设备没有可用的看屏通道：Android 11 及以上请开启无障碍；Android 6–10 请开启并授权 ADB 调试。可改用「开启实时画面」",
-  "live_stop": "停止实时画面",
+  "live_stop": "关闭屏幕",
   "live_placeholder": "点击“开启实时画面”开始",
   "live_connecting": "连接中…（正在请求关键帧）",
   "live_note": "在画面上点按/滑动/长按即可远程操作设备（坐标定位穿透）。实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。",
@@ -477,5 +477,6 @@
   "loc_track_rename": "重命名",
   "loc_track_delete": "删除",
   "loc_track_delete_confirm": "确定删除这条轨迹记录吗？",
-  "loc_track_rename_prompt": "轨迹名称"
+  "loc_track_rename_prompt": "轨迹名称",
+  "live_need_playing": "请先开启屏幕/看屏/虚拟屏"
 }
