@@ -225,8 +225,14 @@ class MainActivity : Activity() {
         startActivityForResult(mpm.createScreenCaptureIntent(), MP_REQ)
     }
 
+    override fun onDestroy() {
+        Diag.log("[界面] onDestroy")
+        super.onDestroy()
+    }
+
     override fun onResume() {
         super.onResume()
+        Diag.log("[界面] onResume")
         tick.run()
         // 电池优化白名单必须在前台申请：后台服务里 startActivity 会被系统拦截，
         // 之前在 AgentService 里申请等于没申请。带冷却，不会每次进来都弹。
@@ -272,6 +278,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        Diag.log("[权限] 结果回调 req=$requestCode ${permissions.joinToString()} -> ${grantResults.joinToString()}")
         if (requestCode == CAM_REQ || requestCode == PERM_REQ || requestCode == 2001) {
             for (i in permissions.indices) {
                 // 授予成功由下一帧的状态对比统一记录，这里只记录被拒绝，避免重复
