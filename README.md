@@ -71,7 +71,7 @@ Release 里的客户端 APK 内置的是发布者的服务器地址与入网公�
 1. Fork 本仓库到自己的 GitHub 账号。
 2. 准备自己的服务端证书：把配对的 `server.crt` + `server.key` 放到服务端 `./data/certs/`（见上「部署」），并把 `server.crt`（公钥证书）放到一个工作流能下载到的 HTTPS 地址（例如自己的服务器静态目录、对象存储直链）。
 3. 在 Fork 仓库 **Settings → Secrets and variables → Actions → Variables** 添加两个仓库变量：
-   - `SERVER_DOMAIN`：你的服务器完整地址带端口号，如 `https://bbcast.example.com:8443`（反向代理对外地址，端口按你的代理配置填，443 也写全）。打包时注入客户端，设备打开后连这个地址。
+   - `SERVER_DOMAIN`：你的服务器完整地址带端口号，如 `https://bbcast.example.com:8443`（反向代理对外地址，端口按你的代理配置填；443 是 https 默认端口可省略）。打包时注入客户端，设备打开后连这个地址。
    - `SERVER_PUBKEY`：上一步证书 `server.crt` 的下载地址，如 `https://example.com/server.crt`。打包时工作流下载它并内置为入网公钥，设备用它校验服务端身份。**必须是与服务端 `server.key` 配对的那张证书**，换证书后要重新打包客户端。
 4. 触发打包：仓库 **Actions → build → Run workflow**，填版本号（如 `v1.0.0`），`server_domain` / `server_pubkey` 留空即用上面两个仓库变量（也可以临时填覆盖）。或推送 `v*` tag 自动触发。
 5. 打包完成在仓库 **Releases** 下载 `BBcast-vX.Y.Z-full.apk`（或 wsonly 精简版）与服务端镜像。设备安装 APK 打开即自动入网，无需填写任何地址。
