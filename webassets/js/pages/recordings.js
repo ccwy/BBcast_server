@@ -474,12 +474,24 @@ async function stopServerRec() {
 }
 
 // ---------- 按钮状态 ----------
+// 四个麦克风按钮互斥：任一开启时其余三个禁用，当前按钮可点停止。
+function syncMicButtons() {
+  const map = [['#recTalk', state.talkOn], ['#recListen', state.listenOn],
+    ['#recDevice', state.deviceRecOn], ['#recServer', state.serverRecOn]];
+  const anyOn = map.some(([, on]) => on);
+  for (const [sel, on] of map) {
+    const el = $(sel);
+    if (el) el.disabled = anyOn && !on;
+  }
+}
+
 function setButton(el, on, label) {
   if (!el) return;
   el.textContent = label;
   el.dataset.on = on ? '1' : '';
   el.classList.toggle('btn-danger', on && el.id === 'recTalk');
   el.classList.toggle('btn-outline-danger', !on && el.id === 'recTalk');
+  syncMicButtons();
 }
 
 function bind() {
