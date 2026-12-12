@@ -59,11 +59,34 @@ export function mountDiagFloat() {
     }
   } catch (_) {}
 
+  // 按钮位置单独记忆：展开面板被钳制移位后，关闭时按钮精确回到原位，不自动位移
+  let fabPos = null;
   const setOpen = open => {
-    panel.hidden = !open;
-    fab.hidden = open;
+    if (open) {
+      const r = root.getBoundingClientRect();
+      fabPos = { x: r.left, y: r.top, right: r.right, bottom: r.bottom };
+      panel.hidden = false;
+      fab.hidden = true;
+      // 面板右下角对齐按钮右下角，再钳制进视口
+      const pr = root.getBoundingClientRect();
+      root.style.left = (fabPos.right - pr.width) + 'px';
+      root.style.top = (fabPos.bottom - pr.height) + 'px';
+      root.style.right = 'auto';
+      root.style.bottom = 'auto';
+      clamp();
+    } else {
+      panel.hidden = true;
+      fab.hidden = false;
+      if (fabPos) {
+        root.style.left = fabPos.x + 'px';
+        root.style.top = fabPos.y + 'px';
+        root.style.right = 'auto';
+        root.style.bottom = 'auto';
+        clamp();
+        savePos();
+      }
+    }
     try { localStorage.setItem(OPEN_KEY, open ? '1' : '0'); } catch (_) {}
-    clamp();
     if (open) {
       refresh();
       if (!timer) timer = setInterval(refresh, 2000);

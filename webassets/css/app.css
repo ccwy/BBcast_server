@@ -443,3 +443,11 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 .bb-diag-actions{display:flex;gap:6px}
 .bb-diag-btn{width:28px;height:28px;border-radius:50%;border:1px solid #2c2c34;background:#1d1d24;color:#c7c7cc;cursor:pointer;line-height:1}
 .bb-diag-body{height:46vh;overflow:auto;padding:8px 10px;background:#0a0a0c;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;color:#b8f5c8;white-space:pre-wrap;word-break:break-all}
+
+@media (max-width: 640px){
+  .bb-diag-fab{width:40px;height:40px}
+  .bb-diag-fab svg{width:19px;height:19px}
+  .bb-diag-panel{width:94vw}
+  .bb-diag-body{height:40vh;font-size:10px}
+  .bb-diag-btn{width:24px;height:24px}
+}
