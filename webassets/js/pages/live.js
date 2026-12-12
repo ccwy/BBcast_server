@@ -240,8 +240,9 @@ function syncLiveControls() {
   }
   const audio = $('#audioToggle');
   if (audio) {
-    audio.disabled = !hasDevice || (!autoOk && !micOk);
-    audio.title = (!autoOk && !micOk) ? t('live_need_screen') : '';
+    audio.disabled = !hasDevice || (!autoOk && !micOk) || !(state.livePlaying || state.shotMode || state.virtualMode);
+    audio.title = (!autoOk && !micOk) ? t('live_need_screen') :
+      (!(state.livePlaying || state.shotMode || state.virtualMode) ? t('live_need_playing') : '');
   }
 }
 
