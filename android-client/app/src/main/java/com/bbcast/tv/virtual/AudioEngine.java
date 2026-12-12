@@ -131,14 +131,31 @@ public final class AudioEngine {
                 log("setInternalCapturePreset not available: " + t);
             }
             if (registration != null && !registration.isEmpty()) {
-                aab.addTag("addr=" + registration);
+                // addTag 是 @hide（公开 SDK 不可见），走反射
+                try {
+                    Method addTag = AudioAttributes.Builder.class.getMethod("addTag", String.class);
+                    addTag.invoke(aab, "addr=" + registration);
+                } catch (Throwable t) {
+                    log("addTag not available: " + t);
+                }
             }
             AudioAttributes capAttrs = aab.build();
 
             AudioRecord.Builder arb = new AudioRecord.Builder()
                     .setAudioFormat(fmt)
-                    .setBufferSizeInBytes(buf)
-                    .setAudioAttributes(capAttrs);
+                    .setBufferSizeInBytes(buf);
+            // setAudioAttributes 是 @hide，走反射；不可用时回退 setAudioSource(REMOTE_SUBMIX)
+            boolean attrsSet = false;
+            try {
+                Method setAttrs = AudioRecord.Builder.class.getMethod("setAudioAttributes", AudioAttributes.class);
+                setAttrs.invoke(arb, capAttrs);
+                attrsSet = true;
+            } catch (Throwable t) {
+                log("setAudioAttributes not available: " + t);
+            }
+            if (!attrsSet) {
+                try { arb.setAudioSource(REMOTE_SUBMIX); } catch (Throwable t) { log("setAudioSource(REMOTE_SUBMIX) failed: " + t); }
+            }
             rec = arb.build();
             if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
                 log("AudioRecord not initialized (state=" + rec.getState() + ")");
