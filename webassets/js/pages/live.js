@@ -635,14 +635,14 @@ syncFsUi();
 // ===== 截屏：由设备端真截屏（无障碍/ADB），服务端保存到媒体库“截屏”文件夹 =====
 async function captureLiveShot() {
   const li = document.getElementById('liveInfo');
-  if (li) li.textContent = '正在截屏（设备端）…';
+  if (li) li.textContent = t('live_shot_doing');
   try {
     const r = await api('/api/screenshot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
-    if (li) li.textContent = '已保存截屏到媒体库 ✓';
+    if (li) li.textContent = t('live_shot_saved');
   } catch (e) {
-    if (li) li.textContent = '截屏失败：' + (e && e.message ? e.message : e);
+    if (li) li.textContent = t('live_shot_fail', e && e.message ? e.message : e);
   }
 }
 const liveShotBtn = document.getElementById('liveShotCapture');

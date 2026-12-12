@@ -27,25 +27,25 @@ function setAudioUI() {
 function setAudioHint(msg) { const h = $('#audioHint'); if (h) h.textContent = msg || ''; }
 
 function audioReasonText(src, reason) {
-  if (reason === 'no_projection') return '该来源需先开启“实时画面/屏幕共享”';
-  if (reason === 'no_shell') return '系统内录(Shell)需先授权 ADB 调试';
-  if (reason === 'internal_unavailable_sdk' || reason === 'shell_unsupported_sdk') return '该系统版本不支持内录（屏幕共享内录需 Android 10+，Shell 内录需 Android 11+），仅可使用麦克风';
-  if (reason === 'internal_unavailable') return '内录不可用（检查 ADB 授权/屏幕共享状态），未自动切换麦克风';
-  if (reason === 'shell_legacy_no_permission') return '该机型未给 shell 内录权限（低版本系统无可靠内录，可改用麦克风）';
-  if (reason === 'shell_no_permission' || reason === 'shell_policy_register_failed') return 'Shell 内录权限不足（该机型可能未给 shell 录音/路由权限，可改用自动或麦克风）';
-  if (reason === 'shell_engine_not_started' || reason === 'shell_handshake_failed' || reason === 'shell_exec_failed' || reason === 'shell_start_failed') return 'Shell 内录引擎启动失败（详情见设备诊断日志，可改用麦克风）';
-  if (reason && reason.startsWith('shell_')) return 'Shell 内录启动失败（' + reason + '，可改用自动或麦克风）';
-  if (reason === 'no_record_audio') return '请先在设备上授予「麦克风/录音」权限后重试';
-  if (reason === 'sdk_too_low') return '系统版本过低（屏幕共享内录需 Android 10+）';
-  if (reason === 'record_init_failed') return '采集初始化失败（检查权限/设备是否支持）';
-  if (reason === 'record_not_initialized') return '采集器初始化未就绪';
-  if (reason === 'record_start_failed') return '采集启动失败（可能无麦克风权限）';
+  if (reason === 'no_projection') return t('audio_err_no_projection');
+  if (reason === 'no_shell') return t('audio_err_no_shell');
+  if (reason === 'internal_unavailable_sdk' || reason === 'shell_unsupported_sdk') return t('audio_err_sdk');
+  if (reason === 'internal_unavailable') return t('audio_err_unavailable');
+  if (reason === 'shell_legacy_no_permission') return t('audio_err_legacy_perm');
+  if (reason === 'shell_no_permission' || reason === 'shell_policy_register_failed') return t('audio_err_shell_perm');
+  if (reason === 'shell_engine_not_started' || reason === 'shell_handshake_failed' || reason === 'shell_exec_failed' || reason === 'shell_start_failed') return t('audio_err_shell_start', reason);
+  if (reason && reason.startsWith('shell_')) return t('audio_err_shell_start', reason);
+  if (reason === 'no_record_audio') return t('audio_err_no_mic_perm');
+  if (reason === 'sdk_too_low') return t('audio_err_sdk_low');
+  if (reason === 'record_init_failed') return t('audio_err_init');
+  if (reason === 'record_not_initialized') return t('audio_err_not_ready');
+  if (reason === 'record_start_failed') return t('audio_err_start');
   if (reason === 'device offline') return '设备离线';
   return reason ? ('开启失败：' + reason) : '开启失败';
 }
 
 async function audioStart() {
-  if (!ctx.state.livePlaying) { audioOn = false; setAudioUI(); setAudioHint('请先开启“实时画面”再开启声音'); return; }
+  if (!ctx.state.livePlaying) { audioOn = false; setAudioUI(); setAudioHint(t('audio_need_live')); return; }
   const source = ($('#audioSource') && $('#audioSource').value) || 'auto';
   setAudioHint('');
   try {
@@ -55,12 +55,12 @@ async function audioStart() {
     if (j.started) {
       audioOn = true;
       // 按实际生效来源提示：屏蔽外放模式下设备本机不出声。
-      if (j.actualSource === 'shell-output' || j.actualSource === 'shell-playback-mute') setAudioHint('内录中，已屏蔽设备外放');
+      if (j.actualSource === 'shell-output' || j.actualSource === 'shell-playback-mute') setAudioHint(t('audio_muted_hint'));
       else setAudioHint('');
     }
     else { audioOn = false; setAudioHint(audioReasonText(source, j.reason || '')); }
     setAudioUI();
-  } catch (e) { audioOn = false; setAudioUI(); setAudioHint('网络错误'); }
+  } catch (e) { audioOn = false; setAudioUI(); setAudioHint(t('net_error')); }
 }
 
 export async function audioStop() {
