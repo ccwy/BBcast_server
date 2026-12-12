@@ -78,6 +78,13 @@ Release 里的客户端 APK 内置的是发布者的服务器地址与入网公�
 
 注意：`SERVER_PUBKEY` 为空工作流会直接失败；证书下载地址要能公网访问（工作流在 GitHub 服务器上下载）。
 
+## 地图 Key 获取（定位管理）
+
+定位管理默认用 OpenStreetMap（免 Key）。切换高德/百度需自备 Key，在定位页「设置」里填：
+
+- **高德**：[高德开放平台控制台](https://console.amap.com/dev/key/app) → 应用管理 → 创建应用 → 添加 Key，服务平台选「Web端(JS API)」，域名白名单填你的控制台域名，把 Key 填入。
+- **百度**：[百度地图开放平台控制台](https://lbsyun.baidu.com/apiconsole/key) → 应用管理 → 创建应用，应用类型选「浏览器端」，Referer 白名单填你的控制台域名，把 AK 填入。
+
 ## 项目来源与参考
 
 - [bb-cast](https://github.com/imbbbbb/bb-cast)：本项目原始来源。原项目是电视 App 内嵌 HTTP 服务、浏览器在局域网内直连电视的远程控制工具；在此基础上改造为「中心服务端 + 设备 Agent 主动出站接入 + 浏览器登录控制」的集中式架构，设备端能力（无障碍、屏幕采集、相机、定位、安装等）沿用并扩展自原项目。

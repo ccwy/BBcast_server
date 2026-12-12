@@ -222,7 +222,15 @@ function openSettings() {
     keyInput.disabled = p === 'osm';
     keyInput.value = p === 'osm' ? '' : keyOf(p);
     keyInput.placeholder = p === 'osm' ? t('loc_no_key') : (p === 'amap' ? '高德 Web端 Key' : '百度 Web端 AK');
-    keyTip.textContent = p === 'osm' ? t('loc_osm_tip') : t('loc_key_tip');
+    keyTip.textContent = p === 'osm' ? t('loc_osm_tip') : t(p === 'amap' ? 'loc_amap_key_guide' : 'loc_baidu_key_guide');
+    const url = p === 'amap' ? 'https://console.amap.com/dev/key/app' : 'https://lbsyun.baidu.com/apiconsole/key';
+    if (p !== 'osm') {
+      keyTip.append(' ');
+      const a = document.createElement('a');
+      a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      a.textContent = t('loc_key_get');
+      keyTip.appendChild(a);
+    }
   };
   select.onchange = syncKey;
   syncKey();

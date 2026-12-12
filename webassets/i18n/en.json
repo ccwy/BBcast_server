@@ -515,5 +515,8 @@
   "live_shot_saved": "Screenshot saved to media library ✓",
   "live_exit_fs": "✕ Exit fullscreen",
   "live_screenshot": "Screenshot",
-  "loc_leaflet_fail": "Leaflet failed to load"
+  "loc_leaflet_fail": "Leaflet failed to load",
+  "loc_amap_key_guide": "Get an Amap key: Amap Open Platform → Console → Apps → Create app → Add key (platform: Web JS API), paste it here; whitelist your console domain.",
+  "loc_baidu_key_guide": "Get a Baidu AK: Baidu Map Open Platform → Console → Apps → Create app (type: Browser), paste the AK here; whitelist your console domain as Referer.",
+  "loc_key_get": "Apply"
 }

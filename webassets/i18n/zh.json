@@ -515,5 +515,8 @@
   "live_shot_saved": "已保存截屏到媒体库 ✓",
   "live_exit_fs": "✕ 退出全屏",
   "live_screenshot": "截屏",
-  "loc_leaflet_fail": "Leaflet 未加载"
+  "loc_leaflet_fail": "Leaflet 未加载",
+  "loc_amap_key_guide": "获取高德 Key：高德开放平台 → 控制台 → 应用管理 → 创建应用 → 添加 Key（服务平台选「Web端(JS API)」），把 Key 填到这里；域名白名单填你的控制台域名。",
+  "loc_baidu_key_guide": "获取百度 AK：百度地图开放平台 → 控制台 → 应用管理 → 创建应用（应用类型选「浏览器端」），把 AK 填到这里；Referer 白名单填你的控制台域名。",
+  "loc_key_get": "去申请"
 }
