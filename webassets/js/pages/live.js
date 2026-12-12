@@ -217,25 +217,33 @@ function syncLiveControls() {
     b.disabled = !hasDevice || !canInput();
     if (!canInput()) b.title = t('live_need_a11y');
   });
-  // 声音来源：shell 内录需 ADB 授权；屏幕共享内录需屏幕采集；麦克风需录音权限；都不可用时禁用声音按钮。
+  // 声音来源按系统版本禁用不支持的内录：shell 内录需 Android 11+ 且 ADB 授权；
+  // 屏幕共享内录需 Android 10+ 且可屏幕采集；auto 只做内录（不退麦克风），
+  // Android 9 及以下没有任何内录路径，auto/shell/internal 全部禁用，只剩麦克风。
+  // sdk=0 表示设备状态还没上报，先不禁用，等状态帧到达后再收紧。
   const src = $('#audioSource');
-  const internalOk = screen !== false;
+  const sdkKnown = state.sdk > 0;
+  const internalOk = screen !== false && (!sdkKnown || state.sdk >= 29);
   const micOk = mic !== false;
-  const shellOk = (typeof permOk === 'function') ? permOk('adb') : false;
+  const shellOk = ((typeof permOk === 'function') ? permOk('adb') : false) && (!sdkKnown || state.sdk >= 30);
+  const autoOk = (!sdkKnown || state.sdk >= 29) && (shellOk || internalOk);
   if (src) {
     const setOpt = (v, on) => { const o = src.querySelector('option[value="' + v + '"]'); if (o) o.disabled = !on; };
     setOpt('shell', shellOk);
+    setOpt('shell-mute', shellOk);
     setOpt('internal', internalOk);
     setOpt('mic', micOk);
-    setOpt('auto', shellOk || internalOk || micOk);
-    const okOf = v => v === 'shell' ? shellOk : v === 'internal' ? internalOk : v === 'mic' ? micOk : (shellOk || internalOk || micOk);
-    if (!okOf(src.value)) src.value = shellOk ? 'shell' : (internalOk ? 'internal' : (micOk ? 'mic' : 'auto'));
-    src.disabled = !hasDevice || (!shellOk && !internalOk && !micOk);
+    setOpt('auto', autoOk);
+    const okOf = v => (v === 'shell' || v === 'shell-mute') ? shellOk
+      : v === 'internal' ? internalOk : v === 'mic' ? micOk : autoOk;
+    if (!okOf(src.value)) src.value = autoOk ? 'auto' : (micOk ? 'mic' : 'auto');
+    src.disabled = !hasDevice || (!autoOk && !micOk);
+    src.title = (sdkKnown && state.sdk < 29) ? '该系统版本不支持内录（需 Android 10+），仅可使用麦克风' : t('audio_src_title');
   }
   const audio = $('#audioToggle');
   if (audio) {
-    audio.disabled = !hasDevice || (!shellOk && !internalOk && !micOk);
-    audio.title = (!shellOk && !internalOk && !micOk) ? t('live_need_screen') : '';
+    audio.disabled = !hasDevice || (!autoOk && !micOk);
+    audio.title = (!autoOk && !micOk) ? t('live_need_screen') : '';
   }
 }
 

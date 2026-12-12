@@ -24,13 +24,15 @@ import kotlin.concurrent.thread
 
 /**
  * 采集设备声音并推给服务端。采集来源（source）：
- *  - "auto"     ：自动分层回退（默认），见 start() 内顺序
- *  - "shell"    ：shell(uid 2000) 身份内录（AudioEngine），按版本选模式：
+ *  - "auto"     ：自动分层内录（默认），见 start() 内顺序。内录不可用时直接失败，
+ *                 不自动退回麦克风（麦克风不是内录，静默回退只会误导排障）。
+ *                 虚拟屏开启时优先屏蔽物理外放（playback-mute / output）。
+ *  - "shell"    ：shell(uid 2000) 身份内录（AudioEngine），需 ADB 授权、Android 11+：
  *                   Android 13+ playback（AudioPolicy 回环复制，电视照常外放；App 可 opt-out 静音）
  *                   → output（REMOTE_SUBMIX 整机输出，电视本机静音）
  *                   Android 11–12 output → legacy（OEM 给 shell 额外权限时才可能成的回环复制）
- *                   Android 6–10 legacy（best-effort，无权限立刻失败）
- *                 需 ADB 授权。
+ *  - "shell-mute"：同 shell，但屏蔽物理外放：Android 13+ playback-mute（只回环不渲染），
+ *                 Android 11–12 output 本身即静音。
  *  - "internal" ：MediaProjection 内录（AudioPlaybackCapture，API 29+，需先开屏幕共享；
  *                 只能抓 usage=media/game/unknown 且未 opt-out 的 App）
  *  - "mic"      ：麦克风（AudioRecord）
@@ -74,23 +76,18 @@ object AudioCapture {
 
         when (src) {
             "mic" -> return startMic(ctx, client)
-            "shell" -> {
+            "shell", "shell-mute" -> {
+                // Android 10 及以下 shell 没有 MODIFY_AUDIO_ROUTING（13 才给）、
+                // 直接 REMOTE_SUBMIX 也要 11+，没有通用 shell 内录，直接报不支持。
+                if (sdk < 30) return "shell_unsupported_sdk"
                 if (!adbOk) return "no_shell"
                 val modes = when {
+                    src == "shell-mute" && sdk >= 33 -> listOf("playback-mute", "output")
                     sdk >= 33 -> listOf("playback", "output")
-                    sdk >= 30 -> listOf("output", "legacy")
-                    else -> listOf("legacy")
+                    src == "shell-mute" -> listOf("output")
+                    else -> listOf("output", "legacy")
                 }
-                var last = "shell_start_failed"
-                for (mode in modes) {
-                    val r = startShell(ctx, client, mode)
-                    if (r == "ok") return "ok"
-                    last = r
-                    Diag.log("AudioCapture shell：$mode 模式失败($r)" +
-                        if (mode != modes.last()) "，尝试下一模式" else "")
-                    stop()
-                }
-                return last
+                return tryShellModes(ctx, client, modes, src)
             }
             "internal", "projection" -> {
                 if (sdk < 29) return "sdk_too_low"
@@ -99,37 +96,77 @@ object AudioCapture {
             }
         }
 
-        // auto 分层：优先保留电视外放的复制型内录，最后才用会让电视静音的整机输出，麦克风兜底。
-        // 1) Android 13+ shell playback 复制（无需投屏授权）
-        if (sdk >= 33 && adbOk) {
-            val r = startShell(ctx, client, "playback")
-            if (r == "ok") return "ok"
-            Diag.log("AudioCapture auto：shell playback 内录失败($r)，尝试 MediaProjection")
-            stop()
+        // auto：只做内录，失败就报错，不退麦克风。Android 9 及以下没有任何通用内录路径
+        //（MediaProjection 内录要 10+，shell 路径要 11+/13+），直接报不支持。
+        if (sdk < 29) return "internal_unavailable_sdk"
+        var last = if (!adbOk && !hasProj) "no_shell" else "internal_unavailable"
+
+        if (VirtualScreen.active) {
+            // 虚拟屏是远程独占显示，物理扬声器再出声就是泄漏：优先屏蔽外放的模式。
+            if (adbOk && sdk >= 33) {
+                val r = tryShellModes(ctx, client, listOf("playback-mute", "output"), "auto")
+                if (r == "ok") return "ok"
+                last = r
+            } else if (adbOk && sdk >= 30) {
+                val r = tryShellModes(ctx, client, listOf("output"), "auto")
+                if (r == "ok") return "ok"
+                last = r
+            } else if (hasProj) {
+                // Android 10 的 MediaProjection 只能复制、屏蔽不了外放，明确打日志。
+                Diag.log("AudioCapture auto：虚拟屏下 MediaProjection 内录无法屏蔽物理外放")
+                val r = startProjection(ctx, client)
+                if (r == "ok") return "ok"
+                last = r
+                stop()
+            } else if (adbOk) {
+                val r = tryShellModes(ctx, client, listOf("legacy"), "auto")
+                if (r == "ok") return "ok"
+                last = r
+            }
+            Diag.log("AudioCapture auto：内录不可用($last)，不回退麦克风")
+            return last
         }
-        // 2) Android 10+ MediaProjection 复制（需已开屏幕共享）
-        if (sdk >= 29 && hasProj) {
+
+        // 普通屏幕：优先保留电视外放的复制型内录，最后才用会让电视静音的整机输出。
+        if (sdk >= 33 && adbOk) {
+            val r = tryShellModes(ctx, client, listOf("playback"), "auto")
+            if (r == "ok") return "ok"
+            last = r
+        }
+        if (hasProj) {
             val r = startProjection(ctx, client)
             if (r == "ok") return "ok"
-            Diag.log("AudioCapture auto：MediaProjection 内录失败($r)，尝试 shell")
+            Diag.log("AudioCapture auto：MediaProjection 内录失败($r)")
+            last = r
             stop()
         }
-        // 3) Android 11+ shell 整机输出（电视本机将静音，界面会按实际来源提示）
         if (sdk >= 30 && adbOk) {
-            val r = startShell(ctx, client, "output")
+            val r = tryShellModes(ctx, client, listOf("output"), "auto")
             if (r == "ok") return "ok"
-            Diag.log("AudioCapture auto：shell output 内录失败($r)，尝试麦克风")
+            last = r
+        }
+        if (sdk == 29 && adbOk) {
+            // Android 10 无投屏时最后试 OEM legacy 回环（多数机型 shell 无权限会快速失败）。
+            val r = tryShellModes(ctx, client, listOf("legacy"), "auto")
+            if (r == "ok") return "ok"
+            last = r
+        }
+        Diag.log("AudioCapture auto：内录不可用($last)，不回退麦克风")
+        return last
+    }
+
+    /** 依次尝试 shell 引擎模式，成功返回 "ok"，全失败返回最后一个失败原因。 */
+    private fun tryShellModes(ctx: Context, client: AgentClient, modes: List<String>, label: String): String {
+        var last = "shell_start_failed"
+        for (mode in modes) {
+            val r = startShell(ctx, client, mode)
+            if (r == "ok") return "ok"
+            last = r
+            Diag.log("AudioCapture $label：shell $mode 内录失败($r)" +
+                if (mode != modes.last()) "，尝试下一模式" else "")
             stop()
         }
-        // 4) Android 6–10 shell legacy 回环（仅 OEM 给 shell 授了路由/捕获权限的机型可能成功）
-        if (sdk < 30 && adbOk) {
-            val r = startShell(ctx, client, "legacy")
-            if (r == "ok") return "ok"
-            Diag.log("AudioCapture auto：shell legacy 内录失败($r)，尝试麦克风")
-            stop()
-        }
-        // 5) 麦克风声学采集兜底（不是内录）
-        return startMic(ctx, client)
+        return last
     }
 
     private fun safePcm(client: AgentClient, pcm: ByteArray, length: Int, sr: Int) {
@@ -318,7 +355,7 @@ object AudioCapture {
                             source = "shell-$mode"
                             worker = thread(name = "bbcast-audio-shell") { shellReadLoop(input, client, sr, mode) }
                             Diag.log("[AudioCapture][shell/$mode] 引擎就绪 sr=$sr port=$port" +
-                                if (mode == "output") "（整机输出模式，电视本机将静音）" else "")
+                                if (mode == "output" || mode == "playback-mute") "（已屏蔽物理外放）" else "")
                             return "ok"
                         }
                         else -> throw IllegalStateException("音频握手类型错误 type=${p.type}")

@@ -5,6 +5,9 @@
 //
 //   playback（Android 13+，首选）：AudioPolicy/AudioMix 回环复制
 //     （ROUTE_FLAG_LOOP_BACK|ROUTE_FLAG_RENDER），电视扬声器照常外放。
+//   playback-mute（Android 13+）：只回环不渲染（ROUTE_FLAG_LOOP_BACK），
+//     匹配到的播放只进引擎、不出物理扬声器；虚拟屏远程观看时用它屏蔽本机外放。
+//     注意作用域是全系统匹配 usage 的播放，不是只限虚拟屏上的 App。
 //     shell 在 Android 13 才拿到 MODIFY_AUDIO_ROUTING，所以这条路不能往低版本套。
 //     App 可通过 capture policy opt-out，这类 App 会静音（平台限制，无法绕过）。
 //   output（Android 11+）：AudioRecord(REMOTE_SUBMIX) 抓整机输出，覆盖面最全，
@@ -19,7 +22,7 @@
 // 协议（本机 TCP，单客户端，与 VirtualEngine 一致）：
 //   app -> engine: byte 0 + UTF token，随后可发一个字节 'Q' 表示退出
 //   engine -> app: [type:byte][flags:byte][len:int][payload]
-//     type 9 = hello JSON {"ok":bool,"mode":"playback|output|legacy","reason":"...",
+//     type 9 = hello JSON {"ok":bool,"mode":"playback|playback-mute|output|legacy","reason":"...",
 //                          "sampleRate":48000,"channels":1,"encoding":"pcm16"}
 //              hello 必须是客户端收到的第一个包；hello 前的日志先缓存、hello 后再发。
 //              ok=false 时 reason 给出稳定失败码，引擎发完 hello 即退出，客户端据此回退下一层。
@@ -105,7 +108,7 @@ public final class AudioEngine {
             int port = Integer.parseInt(args[0]);
             String token = args[1];
             String mode = args.length >= 4 ? args[3] : defaultMode();
-            if (!"playback".equals(mode) && !"output".equals(mode) && !"legacy".equals(mode)) {
+            if (!"playback".equals(mode) && !"playback-mute".equals(mode) && !"output".equals(mode) && !"legacy".equals(mode)) {
                 throw new IllegalArgumentException("unknown mode: " + mode);
             }
             if (port < 1024 || port > 65535) throw new IllegalArgumentException("invalid port");
@@ -139,7 +142,9 @@ public final class AudioEngine {
             System.out.println("[AudioEngine] engine stopped: " + t);
             exitCode = 1;
         }
-        System.exit(exitCode);
+        // 不用 System.exit：旧版本 Android 会把 exit callstack 打进日志，污染排障信息。
+        if (exitCode != 0) Log.w(TAG, "engine exit code=" + exitCode);
+        Process.killProcess(Process.myPid());
     }
 
     private static String defaultMode() {
@@ -196,13 +201,14 @@ public final class AudioEngine {
             int sdk = Build.VERSION.SDK_INT;
             switch (mode) {
                 case "playback":
+                case "playback-mute":
                     if (sdk < 33) return SetupResult.fail("playback_requires_android13", "sdk=" + sdk);
-                    return setupPolicyCapture(true);
+                    return setupPolicyCapture(true, "playback".equals(mode));
                 case "output":
                     if (sdk < 30) return SetupResult.fail("output_requires_android11", "sdk=" + sdk);
                     return setupOutputCapture();
                 default: // legacy
-                    return setupPolicyCapture(false);
+                    return setupPolicyCapture(false, true);
             }
         } catch (Throwable t) {
             Log.e(TAG, "setupAudio failed", t);
@@ -214,8 +220,9 @@ public final class AudioEngine {
      * AudioPolicy 回环复制（playback / legacy 共用）。
      * expanded=true 时匹配更广的 usage（含通知/闹钟/assistant/语音通信），仅 Android 13+ 使用；
      * legacy 只用低版本就存在的 usage，避免未知 usage 让整条规则被拒。
+     * renderToDevice=false 时只回环不渲染，匹配播放不出物理扬声器（屏蔽外放）。
      */
-    private SetupResult setupPolicyCapture(boolean expanded) {
+    private SetupResult setupPolicyCapture(boolean expanded, boolean renderToDevice) {
         String missing = missingPermission(PERM_MODIFY_AUDIO_ROUTING, PERM_CAPTURE_AUDIO_OUTPUT);
         if (missing != null) {
             log("shell missing permission: " + missing);
@@ -264,8 +271,10 @@ public final class AudioEngine {
                     .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
                     .build();
             mixBCls.getMethod("setFormat", AudioFormat.class).invoke(mixB, mixFmt);
-            int routeFlags = staticIntField(mixCls, "ROUTE_FLAG_LOOP_BACK", 0x2)
-                    | staticIntField(mixCls, "ROUTE_FLAG_RENDER", 0x1);
+            int routeFlags = staticIntField(mixCls, "ROUTE_FLAG_LOOP_BACK", 0x2);
+            if (renderToDevice) {
+                routeFlags |= staticIntField(mixCls, "ROUTE_FLAG_RENDER", 0x1);
+            }
             mixBCls.getMethod("setRouteFlags", int.class).invoke(mixB, routeFlags);
             Object audioMix = mixBCls.getMethod("build").invoke(mixB);
 

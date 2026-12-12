@@ -120,6 +120,7 @@
   "audio_src_internal": "系统内录（屏幕共享）",
   "audio_src_mic": "麦克风",
   "audio_src_auto": "自动（优先系统内录）",
+  "audio_src_shell_mute": "系统内录（Shell，屏蔽外放）",
   "audio_src_shell": "系统内录（Shell 权限）",
   "dev_status": "设备状态",
   "dev_wait": "暂无设备状态（等待客户端上报）",
