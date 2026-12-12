@@ -249,7 +249,11 @@ object Pushes {
             commitNext()
             if (p.status == Status.FAILED) return p.note
         }
-        Diag.log("已接收 ${p.name}（${p.pkg} ${info.versionName}），交给系统安装")
+        val cur = installedVersion(p.pkg)
+        Diag.log("[推送] 已接收 ${p.name}（${p.pkg} ${info.versionName}，已装版本码 ${cur ?: "无"} -> ${info.longVersionCode}），交给系统安装")
+        if (p.pkg == app.packageName) {
+            Diag.log("[推送] 这是客户端自身升级，安装完成后进程会被系统重启，新版本启动后继续上报")
+        }
         return null
     }
 

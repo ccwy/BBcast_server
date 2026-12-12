@@ -255,6 +255,7 @@ class AgentService : Service() {
                 }
 
                 override fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean) {
+                    Diag.log("[推送] 收到服务端推送安装：$name（${size / 1024}KB，${if (silent) "静默" else "弹窗确认"}）push=$pushId")
                     val c2 = client ?: return
                     ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId, silent)
                 }
