@@ -478,5 +478,7 @@
   "loc_track_delete": "删除",
   "loc_track_delete_confirm": "确定删除这条轨迹记录吗？",
   "loc_track_rename_prompt": "轨迹名称",
-  "live_need_playing": "请先开启屏幕/看屏/虚拟屏"
+  "live_need_playing": "请先开启屏幕/看屏/虚拟屏",
+  "contacts_edit": "编辑",
+  "contacts_add_number": "+ 添加号码"
 }

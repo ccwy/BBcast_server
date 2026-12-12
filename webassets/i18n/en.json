@@ -478,5 +478,7 @@
   "loc_track_delete": "Delete",
   "loc_track_delete_confirm": "Delete this track?",
   "loc_track_rename_prompt": "Track name",
-  "live_need_playing": "Start screen/view/virtual first"
+  "live_need_playing": "Start screen/view/virtual first",
+  "contacts_edit": "Edit",
+  "contacts_add_number": "+ Add number"
 }

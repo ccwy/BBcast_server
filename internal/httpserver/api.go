@@ -1417,20 +1417,59 @@ func (s *Server) handleContactsAdd(w http.ResponseWriter, r *http.Request, sess 
 		return
 	}
 	var req struct {
-		Name   string `json:"name"`
-		Number string `json:"number"`
+		Name    string   `json:"name"`
+		Number  string   `json:"number"`
+		Numbers []string `json:"numbers"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	req.Number = strings.TrimSpace(req.Number)
-	if req.Name == "" || req.Number == "" || len([]rune(req.Name)) > 100 || len(req.Number) > 32 {
+	nums := cleanNumbers(req.Numbers, req.Number)
+	if req.Name == "" || len(nums) == 0 || len([]rune(req.Name)) > 100 {
 		writeErr(w, http.StatusUnprocessableEntity, "姓名或号码无效")
 		return
 	}
-	s.relayData(w, r, sess, "contacts_add", map[string]any{"name": req.Name, "number": req.Number}, 20000)
+	s.relayData(w, r, sess, "contacts_add", map[string]any{"name": req.Name, "numbers": nums}, 20000)
+}
+
+func cleanNumbers(numbers []string, single string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, n := range append(numbers, single) {
+		n = strings.TrimSpace(n)
+		if n == "" || len(n) > 32 || seen[n] || len(out) >= 10 {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	return out
+}
+
+// handleContactsEdit 按联系人 ID 编辑姓名与全部号码。
+func (s *Server) handleContactsEdit(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID      int64    `json:"id"`
+		Name    string   `json:"name"`
+		Numbers []string `json:"numbers"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	nums := cleanNumbers(req.Numbers, "")
+	if req.ID <= 0 || req.Name == "" || len(nums) == 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "联系人信息无效")
+		return
+	}
+	s.relayData(w, r, sess, "contacts_edit", map[string]any{"id": req.ID, "name": req.Name, "numbers": nums}, 20000)
 }
 
 // handleContactsDelete 按姓名/号码删除设备通讯录中的联系人。
@@ -1440,6 +1479,7 @@ func (s *Server) handleContactsDelete(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 	var req struct {
+		ID     int64  `json:"id"`
 		Name   string `json:"name"`
 		Number string `json:"number"`
 	}
@@ -1449,11 +1489,11 @@ func (s *Server) handleContactsDelete(w http.ResponseWriter, r *http.Request, se
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.Number = strings.TrimSpace(req.Number)
-	if req.Name == "" && req.Number == "" {
+	if req.ID <= 0 && req.Name == "" && req.Number == "" {
 		writeErr(w, http.StatusUnprocessableEntity, "缺少联系人信息")
 		return
 	}
-	s.relayData(w, r, sess, "contacts_delete", map[string]any{"name": req.Name, "number": req.Number}, 20000)
+	s.relayData(w, r, sess, "contacts_delete", map[string]any{"id": req.ID, "name": req.Name, "number": req.Number}, 20000)
 }
 
 func (s *Server) handleGalleryList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

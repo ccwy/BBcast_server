@@ -11,6 +11,15 @@ import org.json.JSONObject
  *       安卓导航键(key)、音频采集(audio_*)、定位采集(location_*)。
  */
 object CommandRouter {
+    private fun optNumbers(args: JSONObject): List<String> {
+        val arr = args.optJSONArray("numbers")
+        val out = ArrayList<String>()
+        if (arr != null) for (i in 0 until arr.length()) out.add(arr.optString(i))
+        val single = args.optString("number")
+        if (single.isNotEmpty()) out.add(single)
+        return out
+    }
+
 
     /** 只在设备音量实际变化时记录，避免相同值反复刷屏 */
     private var lastVolumeLogged = -1
@@ -370,13 +379,19 @@ object CommandRouter {
                 }
                 "contacts_add" -> {
                     val obj = withContext(Dispatchers.IO) {
-                        DeviceOps.contactsAdd(ctx, args.optString("name"), args.optString("number"))
+                        DeviceOps.contactsAdd(ctx, args.optString("name"), optNumbers(args))
+                    }
+                    true to obj
+                }
+                "contacts_edit" -> {
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.contactsEdit(ctx, args.optLong("id"), args.optString("name"), optNumbers(args))
                     }
                     true to obj
                 }
                 "contacts_delete" -> {
                     val obj = withContext(Dispatchers.IO) {
-                        DeviceOps.contactsDelete(ctx, args.optString("name"), args.optString("number"))
+                        DeviceOps.contactsDelete(ctx, args.optLong("id"), args.optString("name"), args.optString("number"))
                     }
                     true to obj
                 }
@@ -532,7 +547,7 @@ object CommandRouter {
         "files_rename" -> " " + args.optString("path") + " -> " + args.optString("name")
         "gallery_list" -> " limit=" + args.optInt("limit")
         "gallery_fetch", "gallery_delete" -> " id=" + args.optLong("id") + " video=" + args.optBoolean("video")
-        "contacts_add", "contacts_delete" -> " " + args.optString("name") + " " + args.optString("number")
+        "contacts_add", "contacts_edit", "contacts_delete" -> " " + args.optString("name") + " " + args.optString("number")
         "sms_send" -> " " + args.optString("number") + " len=" + args.optString("body").length
         "sms_delete", "calls_delete" -> " id=" + args.optLong("id")
         "app_open", "app_uninstall", "app_close" -> " " + args.optString("package")

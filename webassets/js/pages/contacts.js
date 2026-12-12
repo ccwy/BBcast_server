@@ -14,8 +14,9 @@ function render() {
   const tb = $('#contactsTbody');
   if (!tb) return;
   const q = ($('#contactsSearch').value || '').trim().toLowerCase();
+  const numsOf = x => x.numbers && x.numbers.length ? x.numbers : (x.number ? [x.number] : []);
   const rows = q
-    ? items.filter(x => (x.name || '').toLowerCase().includes(q) || (x.number || '').includes(q))
+    ? items.filter(x => (x.name || '').toLowerCase().includes(q) || numsOf(x).some(n => n.includes(q)))
     : items;
   tb.replaceChildren();
   if (!rows.length) {
@@ -28,8 +29,13 @@ function render() {
     const tr = document.createElement('tr');
     tr.innerHTML =
       '<td>' + esc(it.name || '-') + '</td>' +
-      '<td class="text-nowrap">' + esc(it.number || '-') + '</td>' +
+      '<td>' + esc(numsOf(it).join(' / ') || '-') + '</td>' +
       '<td class="text-end"></td>';
+    const edit = document.createElement('button');
+    edit.className = 'btn btn-sm btn-outline-secondary me-1';
+    edit.textContent = t('contacts_edit');
+    edit.onclick = () => showContactModal(it);
+    tr.lastElementChild.appendChild(edit);
     const del = document.createElement('button');
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('contacts_delete');
@@ -39,24 +45,46 @@ function render() {
   }
 }
 
-function showAddModal() {
+function showContactModal(existing) {
   const mask = document.createElement('div');
   mask.className = 'bb-modal-mask';
   const box = document.createElement('div');
   box.className = 'bb-modal';
   const head = document.createElement('div');
   head.className = 'bb-modal-head';
-  head.textContent = t('contacts_add');
+  head.textContent = existing ? t('contacts_edit') : t('contacts_add');
   const body = document.createElement('div');
   body.className = 'bb-modal-body';
 
   const nameInput = document.createElement('input');
   nameInput.className = 'form-control mb-2';
   nameInput.placeholder = t('contacts_name');
-  const numInput = document.createElement('input');
-  numInput.className = 'form-control';
-  numInput.placeholder = t('contacts_number');
-  body.append(nameInput, numInput);
+  if (existing) nameInput.value = existing.name || '';
+  body.append(nameInput);
+  const numBox = document.createElement('div');
+  body.append(numBox);
+  const addNumRow = (val) => {
+    const row = document.createElement('div');
+    row.className = 'd-flex gap-1 mb-1';
+    const inp = document.createElement('input');
+    inp.className = 'form-control';
+    inp.placeholder = t('contacts_number');
+    inp.value = val || '';
+    const rm = document.createElement('button');
+    rm.className = 'btn btn-sm btn-outline-danger';
+    rm.textContent = '✕';
+    rm.onclick = () => row.remove();
+    row.append(inp, rm);
+    numBox.appendChild(row);
+    return inp;
+  };
+  const initNums = existing ? (existing.numbers && existing.numbers.length ? existing.numbers : [existing.number || '']) : [''];
+  initNums.forEach(n => addNumRow(n));
+  const addNum = document.createElement('button');
+  addNum.className = 'btn btn-sm btn-outline-secondary';
+  addNum.textContent = t('contacts_add_number');
+  addNum.onclick = () => addNumRow('').focus();
+  body.append(addNum);
 
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
@@ -70,12 +98,13 @@ function showAddModal() {
 
   ok.onclick = async () => {
     const name = nameInput.value.trim();
-    const number = numInput.value.trim();
-    if (!name || !number) { msg(t('contacts_required')); return; }
+    const numbers = [...numBox.querySelectorAll('input')].map(i => i.value.trim()).filter(Boolean);
+    if (!name || !numbers.length) { msg(t('contacts_required')); return; }
     ok.disabled = true;
     msg(t('loading'));
     try {
-      await postData('/api/contacts/add', { name, number });
+      if (existing) await postData('/api/contacts/edit', { id: existing.id, name, numbers });
+      else await postData('/api/contacts/add', { name, numbers });
       close();
       msg(t('contacts_added'));
       await load();
@@ -99,7 +128,7 @@ async function removeContact(it, btn) {
   if (btn) btn.disabled = true;
   msg(t('loading'));
   try {
-    await postData('/api/contacts/delete', { name: it.name || '', number: it.number || '' });
+    await postData('/api/contacts/delete', { id: it.id || 0, name: it.name || '', number: it.number || '' });
     msg(t('contacts_deleted'));
     await load();
   } catch (e) {
@@ -123,7 +152,7 @@ async function load() {
 $('#contactsSearch').oninput = render;
 $('#contactsRefresh').onclick = load;
 $('#contactsLimit').onchange = load;
-$('#contactsAdd').onclick = showAddModal;
+$('#contactsAdd').onclick = () => showContactModal(null);
 onLangChange(() => render());
 
 await initI18n();

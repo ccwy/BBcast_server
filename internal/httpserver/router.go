@@ -356,6 +356,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleContactsList(w, r, sess)
 	case path == "/api/contacts/add":
 		s.handleContactsAdd(w, r, sess)
+	case path == "/api/contacts/edit":
+		s.handleContactsEdit(w, r, sess)
 	case path == "/api/contacts/delete":
 		s.handleContactsDelete(w, r, sess)
 	case path == "/api/files":

@@ -124,38 +124,63 @@ object DeviceOps {
         return JSONObject().put("deleted", n)
     }
 
+    /** 通讯录列表：按联系人聚合全部号码（一个联系人可有多个号码）。 */
     fun contactsList(ctx: Context, limit: Int = 50): JSONArray {
         requirePerm(ctx, Manifest.permission.READ_CONTACTS, "通讯录")
-        val arr = JSONArray()
+        val byId = LinkedHashMap<Long, JSONObject>()
         ctx.contentResolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
             arrayOf(
+                ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                 ContactsContract.CommonDataKinds.Phone.NUMBER
             ),
             null, null, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
         )?.use { c ->
-            var n = 0
-            while (c.moveToNext() && n < limit) {
-                arr.put(
-                    JSONObject()
-                        .put("name", c.getString(0) ?: "")
-                        .put("number", c.getString(1) ?: "")
-                )
-                n++
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                val num = (c.getString(2) ?: "").trim()
+                val obj = byId.getOrPut(id) {
+                    if (byId.size >= limit) return@getOrPut JSONObject()
+                    JSONObject().put("id", id).put("name", c.getString(1) ?: "")
+                        .put("numbers", JSONArray())
+                }
+                if (obj.length() == 0) continue
+                val nums = obj.getJSONArray("numbers")
+                if (num.isNotEmpty() && (0 until nums.length()).none { nums.optString(it) == num }) {
+                    nums.put(num)
+                }
             }
+        }
+        val arr = JSONArray()
+        for (obj in byId.values) {
+            if (obj.length() == 0) continue
+            val nums = obj.getJSONArray("numbers")
+            obj.put("number", if (nums.length() > 0) nums.optString(0) else "")
+            arr.put(obj)
         }
         return arr
     }
 
-    /** 新增联系人：写入本地 RawContacts，再补姓名与手机号。需要 WRITE_CONTACTS 权限。 */
-    fun contactsAdd(ctx: Context, name: String?, number: String?): JSONObject {
+    private fun insertPhones(ctx: Context, rawId: Long, numbers: List<String>) {
+        for (num in numbers) {
+            ctx.contentResolver.insert(ContactsContract.Data.CONTENT_URI, ContentValues().apply {
+                put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+                put(ContactsContract.CommonDataKinds.Phone.NUMBER, num)
+                put(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+            })
+        }
+    }
+
+    /** 新增联系人（姓名 + 多个号码）。需要 WRITE_CONTACTS。 */
+    fun contactsAdd(ctx: Context, name: String?, numbers: List<String>): JSONObject {
         requirePerm(ctx, Manifest.permission.READ_CONTACTS, "通讯录")
         requirePerm(ctx, Manifest.permission.WRITE_CONTACTS, "通讯录写入")
         val n = (name ?: "").trim()
-        val num = (number ?: "").trim()
+        val nums = numbers.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (n.isEmpty()) throw IllegalStateException("缺少联系人姓名")
-        if (num.isEmpty()) throw IllegalStateException("缺少联系人号码")
+        if (nums.isEmpty()) throw IllegalStateException("缺少联系人号码")
         val resolver = ctx.contentResolver
         val raw = resolver.insert(
             ContactsContract.RawContacts.CONTENT_URI,
@@ -171,45 +196,85 @@ object DeviceOps {
                 put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
                 put(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, n)
             })
-            resolver.insert(ContactsContract.Data.CONTENT_URI, ContentValues().apply {
-                put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
-                put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
-                put(ContactsContract.CommonDataKinds.Phone.NUMBER, num)
-                put(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
-            })
+            insertPhones(ctx, rawId, nums)
         } catch (e: Exception) {
             try { resolver.delete(raw, null, null) } catch (_: Exception) {}
             throw IllegalStateException("写入联系人失败：${e.message}")
         }
-        Diag.log("[通讯录] 已添加 $n $num")
+        Diag.log("[通讯录] 已添加 $n ${nums.joinToString()}")
         return JSONObject().put("result", "ok")
     }
 
-    /** 删除联系人：按姓名/号码定位联系人后删除对应 RawContacts。需要 WRITE_CONTACTS 权限。 */
-    fun contactsDelete(ctx: Context, name: String?, number: String?): JSONObject {
+    /** 编辑联系人：按 ID 更新姓名并整体替换号码列表。 */
+    fun contactsEdit(ctx: Context, contactId: Long, name: String?, numbers: List<String>): JSONObject {
         requirePerm(ctx, Manifest.permission.READ_CONTACTS, "通讯录")
         requirePerm(ctx, Manifest.permission.WRITE_CONTACTS, "通讯录写入")
         val n = (name ?: "").trim()
-        val num = (number ?: "").trim()
-        if (n.isEmpty() && num.isEmpty()) throw IllegalStateException("缺少联系人信息")
-        val sel = StringBuilder()
-        val args = ArrayList<String>()
-        if (n.isNotEmpty()) {
-            sel.append(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME).append("=?")
-            args.add(n)
+        val nums = numbers.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (contactId <= 0 || n.isEmpty() || nums.isEmpty()) throw IllegalStateException("联系人信息无效")
+        val resolver = ctx.contentResolver
+        val rawIds = ArrayList<Long>()
+        resolver.query(
+            ContactsContract.RawContacts.CONTENT_URI,
+            arrayOf(ContactsContract.RawContacts._ID),
+            ContactsContract.RawContacts.CONTACT_ID + "=?", arrayOf(contactId.toString()), null
+        )?.use { c -> while (c.moveToNext()) rawIds.add(c.getLong(0)) }
+        if (rawIds.isEmpty()) throw IllegalStateException("未找到该联系人")
+        val rawId = rawIds[0]
+        // 更新姓名（无则插入）
+        val updated = resolver.update(
+            ContactsContract.Data.CONTENT_URI,
+            ContentValues().apply { put(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, n) },
+            ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
+            arrayOf(rawId.toString(), ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+        )
+        if (updated == 0) {
+            resolver.insert(ContactsContract.Data.CONTENT_URI, ContentValues().apply {
+                put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                put(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, n)
+            })
         }
-        if (num.isNotEmpty()) {
-            if (sel.isNotEmpty()) sel.append(" AND ")
-            sel.append(ContactsContract.CommonDataKinds.Phone.NUMBER).append("=?")
-            args.add(num)
+        // 号码整体替换：删旧插新（跨该联系人全部 RawContacts 清理旧号码）
+        for (rid in rawIds) {
+            resolver.delete(
+                ContactsContract.Data.CONTENT_URI,
+                ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
+                arrayOf(rid.toString(), ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+            )
         }
+        insertPhones(ctx, rawId, nums)
+        Diag.log("[通讯录] 已编辑 $n ${nums.joinToString()}")
+        return JSONObject().put("result", "ok")
+    }
+
+    /** 删除联系人：优先按 ID，其次按姓名/号码。需要 WRITE_CONTACTS。 */
+    fun contactsDelete(ctx: Context, contactId: Long, name: String?, number: String?): JSONObject {
+        requirePerm(ctx, Manifest.permission.READ_CONTACTS, "通讯录")
+        requirePerm(ctx, Manifest.permission.WRITE_CONTACTS, "通讯录写入")
         val ids = LinkedHashSet<Long>()
-        ctx.contentResolver.query(
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            arrayOf(ContactsContract.CommonDataKinds.Phone.CONTACT_ID),
-            sel.toString(), args.toTypedArray(), null
-        )?.use { c ->
-            while (c.moveToNext()) ids.add(c.getLong(0))
+        if (contactId > 0) {
+            ids.add(contactId)
+        } else {
+            val n = (name ?: "").trim()
+            val num = (number ?: "").trim()
+            if (n.isEmpty() && num.isEmpty()) throw IllegalStateException("缺少联系人信息")
+            val sel = StringBuilder()
+            val args = ArrayList<String>()
+            if (n.isNotEmpty()) {
+                sel.append(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME).append("=?")
+                args.add(n)
+            }
+            if (num.isNotEmpty()) {
+                if (sel.isNotEmpty()) sel.append(" AND ")
+                sel.append(ContactsContract.CommonDataKinds.Phone.NUMBER).append("=?")
+                args.add(num)
+            }
+            ctx.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.CONTACT_ID),
+                sel.toString(), args.toTypedArray(), null
+            )?.use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
         }
         if (ids.isEmpty()) throw IllegalStateException("未找到该联系人")
         val rawUri = ContactsContract.RawContacts.CONTENT_URI.buildUpon()
@@ -223,11 +288,10 @@ object DeviceOps {
                 arrayOf(id.toString()),
             )
         }
-        Diag.log("[通讯录] 已删除 ${ids.size} 个联系人（raw=${deleted}）")
+        Diag.log("[通讯录] 已删除 ${ids.size} 个联系人（raw=$deleted）")
         return JSONObject().put("deleted", deleted)
     }
 
-    /** 列出目录（默认外部存储根目录），返回 {path, items:[{name,dir,size,path}]} */
     fun filesList(ctx: Context, path: String?, limit: Int = 100): JSONObject {
         requireAllFiles(ctx)
         val root = if (path.isNullOrBlank()) Environment.getExternalStorageDirectory() else File(path)
