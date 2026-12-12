@@ -122,33 +122,7 @@ export function renderDeviceSelect() {
   }
 }
 
-// 全页面统一通知：无设备 / 当前设备离线时在导航下显示横幅
-function renderDeviceBanner() {
-  let el = document.getElementById('devBanner');
-  if (!el) {
-    const nav = document.querySelector('.navbar');
-    if (!nav) return;
-    el = document.createElement('div');
-    el.id = 'devBanner';
-    el.className = 'alert alert-warning py-2 px-3 mb-0 rounded-0 small text-center';
-    el.hidden = true;
-    nav.after(el);
-  }
-  if (!devState.loaded || devState.error) { el.hidden = true; return; }
-  const d = devState.list.find(x => x.id === devState.currentId);
-  if (!devState.list.length || !d) {
-    el.textContent = t('need_device');
-    el.hidden = false;
-  } else if (!d.online) {
-    el.textContent = t('err_device_offline');
-    el.hidden = false;
-  } else {
-    el.hidden = true;
-  }
-}
-
 export function renderStatus() {
-  renderDeviceBanner();
   const el = $('#devStatus');
   if (!el) return;
   if (devState.error) {
