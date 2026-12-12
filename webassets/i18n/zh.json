@@ -483,5 +483,9 @@
   "contacts_add_number": "+ 添加号码",
   "sms_view": "查看",
   "close": "关闭",
-  "files_modified": "修改日期"
+  "files_modified": "修改日期",
+  "apps_permissions": "权限",
+  "apps_granted": "已授权",
+  "apps_not_granted": "未授权",
+  "apps_no_permissions": "该应用未声明权限"
 }

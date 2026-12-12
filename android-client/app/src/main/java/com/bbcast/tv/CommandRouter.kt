@@ -469,6 +469,10 @@ object CommandRouter {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.appUninstall(ctx, args.optString("package")) }
                     true to obj
                 }
+                "app_permissions" -> {
+                    val obj = withContext(Dispatchers.IO) { DeviceOps.appPermissions(ctx, args.optString("package")) }
+                    true to obj
+                }
                 "apps_list" -> {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.appsList(ctx, args.optInt("limit", 200)) }
                     true to obj

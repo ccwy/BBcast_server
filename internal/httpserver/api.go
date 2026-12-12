@@ -1656,6 +1656,21 @@ func (s *Server) handleAppsList(w http.ResponseWriter, r *http.Request, sess *au
 	s.relayData(w, r, sess, "apps_list", map[string]any{"limit": queryLimit(r, 200, 500)}, 20000)
 }
 
+func (s *Server) handleAppPermissions(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Package string `json:"package"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || strings.TrimSpace(req.Package) == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "invalid package")
+		return
+	}
+	s.relayData(w, r, sess, "app_permissions", map[string]any{"package": strings.TrimSpace(req.Package)}, 20000)
+}
+
 // handleAppUninstall 尝试卸载设备应用：设备端先试静默（su/pm），失败回退系统卸载确认框。
 func (s *Server) handleAppUninstall(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {

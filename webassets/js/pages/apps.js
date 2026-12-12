@@ -36,6 +36,11 @@ function render() {
     const acts = document.createElement('span');
     acts.className = 'act-btns';
     tr.lastElementChild.appendChild(acts);
+    const perm = document.createElement('button');
+    perm.className = 'btn btn-sm btn-outline-secondary';
+    perm.textContent = t('apps_permissions');
+    perm.onclick = () => showPermissions(it);
+    acts.appendChild(perm);
     if (it.launchable) {
       const btn = document.createElement('button');
       btn.className = 'btn btn-sm btn-outline-primary';
@@ -152,3 +157,49 @@ onLangChange(() => render());
 
 await initI18n();
 await load();
+
+/** 应用权限弹窗：声明权限 + 是否已授权 */
+async function showPermissions(it) {
+  msg(t('loading'));
+  let items = [];
+  try {
+    const d = await postData('/api/apps/permissions', { package: it.package });
+    items = d.items || [];
+    msg('');
+  } catch (e) { msg(friendlyError(e)); return; }
+  const mask = document.createElement('div');
+  mask.className = 'bb-modal-mask';
+  const box = document.createElement('div');
+  box.className = 'bb-modal';
+  const head = document.createElement('div');
+  head.className = 'bb-modal-head';
+  head.textContent = (it.label || it.package) + ' · ' + t('apps_permissions') + ' (' + items.length + ')';
+  const body = document.createElement('div');
+  body.className = 'bb-modal-body';
+  body.style.maxHeight = '60vh';
+  body.style.overflowY = 'auto';
+  if (!items.length) body.textContent = t('apps_no_permissions');
+  for (const p of items) {
+    const row = document.createElement('div');
+    row.className = 'd-flex justify-content-between gap-2 py-1 border-bottom';
+    const left = document.createElement('span');
+    left.innerHTML = esc(p.label || p.name) + '<br><span class="small text-secondary">' + esc(p.name) + '</span>';
+    const badge = document.createElement('span');
+    badge.className = 'badge ' + (p.granted ? 'text-bg-success' : 'text-bg-secondary');
+    badge.textContent = p.granted ? t('apps_granted') : t('apps_not_granted');
+    row.append(left, badge);
+    body.appendChild(row);
+  }
+  const foot = document.createElement('div');
+  foot.className = 'bb-modal-foot';
+  const ok = document.createElement('button');
+  ok.className = 'btn btn-sm btn-primary';
+  ok.textContent = t('close');
+  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
+  ok.onclick = close;
+  foot.append(ok);
+  box.append(head, body, foot);
+  mask.appendChild(box);
+  mask.onclick = e => { if (e.target === mask) close(); };
+  document.body.appendChild(mask);
+}

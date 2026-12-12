@@ -549,6 +549,29 @@ object DeviceOps {
         return JSONObject().put("items", arr)
     }
 
+    /** 应用权限：声明权限 + 运行时授权状态。 */
+    fun appPermissions(ctx: Context, pkg: String?): JSONObject {
+        val name = (pkg ?: "").trim()
+        if (name.isEmpty()) throw IllegalStateException("缺少包名")
+        val pm = ctx.packageManager
+        val info = try {
+            pm.getPackageInfo(name, android.content.pm.PackageManager.GET_PERMISSIONS)
+        } catch (_: Exception) { throw IllegalStateException("应用不存在") }
+        val arr = JSONArray()
+        val requested = info.requestedPermissions ?: emptyArray()
+        val flags = info.requestedPermissionsFlags ?: IntArray(0)
+        for (i in requested.indices) {
+            val perm = requested[i]
+            val granted = i < flags.size &&
+                (flags[i] and android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+            val label = try {
+                pm.getPermissionInfo(perm, 0).loadLabel(pm).toString()
+            } catch (_: Exception) { perm.substringAfterLast('.') }
+            arr.put(JSONObject().put("name", perm).put("label", label).put("granted", granted))
+        }
+        return JSONObject().put("package", name).put("items", arr)
+    }
+
     /** 启动应用：优先使用桌面入口 Intent，返回操作结果。 */
     fun appOpen(ctx: Context, pkg: String?): JSONObject {
         if (pkg.isNullOrBlank()) throw IllegalStateException("缺少包名")

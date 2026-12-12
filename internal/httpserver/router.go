@@ -386,6 +386,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleCallsDelete(w, r, sess)
 	case path == "/api/apps":
 		s.handleAppsList(w, r, sess)
+	case path == "/api/apps/permissions":
+		s.handleAppPermissions(w, r, sess)
 	case path == "/api/apps/open":
 		s.handleAppOpen(w, r, sess)
 	case path == "/api/apps/uninstall":

@@ -483,5 +483,9 @@
   "contacts_add_number": "+ Add number",
   "sms_view": "View",
   "close": "Close",
-  "files_modified": "Modified"
+  "files_modified": "Modified",
+  "apps_permissions": "Permissions",
+  "apps_granted": "Granted",
+  "apps_not_granted": "Not granted",
+  "apps_no_permissions": "No declared permissions"
 }
