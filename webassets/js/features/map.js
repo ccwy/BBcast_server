@@ -44,6 +44,8 @@ export function initLocationFeature(deps) {
   // 轨迹采样在服务端，这里只是刷新列表/当前查看的轨迹线。
   pollTimer = setInterval(() => {
     if (document.hidden) return;
+    // 只在轨迹记录中才轮询；平时打开页面一次查询即可，不反复查库
+    if (!activeTrackId) return;
     loadTracks();
     if (viewedTrackId && activeTrackId === viewedTrackId) loadTrackPoints(viewedTrackId, false);
   }, 5000);

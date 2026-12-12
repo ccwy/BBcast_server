@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -33,6 +34,44 @@ type Item struct {
 type Store struct {
 	dir string
 	db  *sql.DB
+
+	// items 媒体索引内存缓存：列表查询走内存，Save/Delete/Rename/清理时失效重载。
+	mu     sync.Mutex
+	items  []Item
+	loaded bool
+}
+
+func (s *Store) invalidate() {
+	s.mu.Lock()
+	s.loaded = false
+	s.items = nil
+	s.mu.Unlock()
+}
+
+func (s *Store) allItems() []Item {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loaded {
+		return append([]Item(nil), s.items...)
+	}
+	rows, err := s.db.Query(`SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,COALESCE(file_name,''),size,created_at FROM media ORDER BY created_at DESC`)
+	if err != nil {
+		return []Item{}
+	}
+	defer rows.Close()
+	out := make([]Item, 0, 16)
+	for rows.Next() {
+		var it Item
+		var ms int64
+		if err := rows.Scan(&it.ID, &it.Name, &it.Kind, &it.Source, &it.Ext, &it.FileName, &it.Size, &ms); err != nil {
+			continue
+		}
+		it.CreatedAt = time.UnixMilli(ms)
+		out = append(out, it)
+	}
+	s.items = out
+	s.loaded = true
+	return append([]Item(nil), out...)
 }
 
 var ErrTooLarge = errors.New("文件过大")
@@ -195,36 +234,18 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 		_ = os.Remove(full)
 		return Item{}, err
 	}
+	s.invalidate()
 	return item, nil
 }
 
-// List 按创建时间倒序返回媒体列表；source 非空时只返回该来源。
+// List 按创建时间倒序返回媒体列表；source 非空时只返回该来源。走内存缓存。
 func (s *Store) List(source string) []Item {
-	q := `SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,COALESCE(file_name,''),size,created_at FROM media`
-	args := []any{}
-	if source != "" {
-		q += ` WHERE source=?`
-		args = append(args, source)
-	}
-	q += ` ORDER BY created_at DESC`
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		log.Printf("[媒体] 读取索引失败: %v", err)
-		return []Item{}
-	}
-	defer rows.Close()
 	out := make([]Item, 0, 16)
-	for rows.Next() {
-		var it Item
-		var ms int64
-		if err := rows.Scan(&it.ID, &it.Name, &it.Kind, &it.Source, &it.Ext, &it.FileName, &it.Size, &ms); err != nil {
-			log.Printf("[媒体] 解析索引失败: %v", err)
-			continue
+	for _, it := range s.allItems() {
+		if source == "" || it.Source == source {
+			out = append(out, it)
 		}
-		it.CreatedAt = time.UnixMilli(ms)
-		out = append(out, it)
 	}
-	rows.Close()
 	return s.pruneMissing(out)
 }
 
@@ -235,6 +256,7 @@ func (s *Store) pruneMissing(out []Item) []Item {
 	for _, it := range out {
 		if _, err := os.Stat(s.pathFor(it)); err != nil {
 			_, _ = s.db.Exec(`DELETE FROM media WHERE id=?`, it.ID)
+			s.invalidate()
 			continue
 		}
 		kept = append(kept, it)
@@ -339,27 +361,14 @@ func (s *Store) filePath(kind, id, ext string) string {
 	return filepath.Join(s.dir, id+"."+ext)
 }
 
-// ListKind 按类型返回媒体列表，供录音页等专用列表使用。
+// ListKind 按类型返回媒体列表，供录音页等专用列表使用。走内存缓存。
 func (s *Store) ListKind(kind string) []Item {
-	q := `SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,COALESCE(file_name,''),size,created_at FROM media WHERE kind=? ORDER BY created_at DESC`
-	rows, err := s.db.Query(q, kind)
-	if err != nil {
-		log.Printf("[媒体] 读取 %s 列表失败: %v", kind, err)
-		return []Item{}
-	}
-	defer rows.Close()
 	out := make([]Item, 0, 16)
-	for rows.Next() {
-		var it Item
-		var ms int64
-		if err := rows.Scan(&it.ID, &it.Name, &it.Kind, &it.Source, &it.Ext, &it.FileName, &it.Size, &ms); err != nil {
-			log.Printf("[媒体] 解析 %s 列表失败: %v", kind, err)
-			continue
+	for _, it := range s.allItems() {
+		if it.Kind == kind {
+			out = append(out, it)
 		}
-		it.CreatedAt = time.UnixMilli(ms)
-		out = append(out, it)
 	}
-	rows.Close()
 	return s.pruneMissing(out)
 }
 
@@ -408,6 +417,9 @@ func (s *Store) Rename(id, name string) bool {
 		return false
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.invalidate()
+	}
 	return n > 0
 }
 
@@ -470,6 +482,7 @@ func (s *Store) Delete(id string) bool {
 		_ = os.Remove(filepath.Join(s.dir, "recordings", id+"."+ext))
 		_ = os.Remove(filepath.Join(s.dir, id+"."+ext))
 	}
+	s.invalidate()
 	return true
 }
 
