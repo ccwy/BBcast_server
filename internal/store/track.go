@@ -46,6 +46,14 @@ func (s *Store) UpdateLocationTrack(t LocationTrack) error {
 	return err
 }
 
+func (s *Store) DeleteLocationTrack(id string) error {
+	if _, err := s.db.Exec(`DELETE FROM location_track_points WHERE track_id=?`, id); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM location_tracks WHERE id=?`, id)
+	return err
+}
+
 func (s *Store) LocationTrackByID(id string) (LocationTrack, bool) {
 	row := s.db.QueryRow(`SELECT `+trackCols+` FROM location_tracks WHERE id=?`, id)
 	t, err := scanTrack(row)

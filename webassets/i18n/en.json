@@ -473,5 +473,9 @@
   "server_version": "Server version",
   "live_fullscreen": "Fullscreen",
   "live_fs_exit": "Exit fullscreen",
-  "more": "More"
+  "more": "More",
+  "loc_track_rename": "Rename",
+  "loc_track_delete": "Delete",
+  "loc_track_delete_confirm": "Delete this track?",
+  "loc_track_rename_prompt": "Track name"
 }

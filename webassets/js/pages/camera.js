@@ -152,6 +152,21 @@ async function shoot() {
     // 设备拍照后会保留相机并自动恢复预览，这里保持预览状态即可
     msg(t('camera_ok'));
     if (d && d.id) await loadMedia();
+// 已保存媒体实时自动刷新：文件夹有变动时卡片自动更新（5 秒轮询，签名不变不重绘）
+setInterval(async () => {
+  if (document.hidden) return;
+  try {
+    const r = await api('/api/media?source=camera');
+    if (!r.ok) return;
+    const d = await r.json().catch(() => ({}));
+    const items = (d && d.items) || [];
+    const sig = items.map(i => i.id + ':' + (i.size || 0)).join(',');
+    if (sig !== state.items.map(i => i.id + ':' + (i.size || 0)).join(',')) {
+      state.items = items;
+      renderMedia();
+    }
+  } catch (_) {}
+}, 5000);
   } catch (e) {
     showCameraError(e);
   } finally {
@@ -176,6 +191,21 @@ async function toggleRecord() {
       state.recording = false;
       msg(t('camera_record_ok'));
       if (d && d.id) await loadMedia();
+// 已保存媒体实时自动刷新：文件夹有变动时卡片自动更新（5 秒轮询，签名不变不重绘）
+setInterval(async () => {
+  if (document.hidden) return;
+  try {
+    const r = await api('/api/media?source=camera');
+    if (!r.ok) return;
+    const d = await r.json().catch(() => ({}));
+    const items = (d && d.items) || [];
+    const sig = items.map(i => i.id + ':' + (i.size || 0)).join(',');
+    if (sig !== state.items.map(i => i.id + ':' + (i.size || 0)).join(',')) {
+      state.items = items;
+      renderMedia();
+    }
+  } catch (_) {}
+}, 5000);
       // 设备停止录像后自动恢复预览，等一帧确认画面回来
       if (state.preview) waitFrame(15000).catch(() => {});
     }
@@ -231,6 +261,21 @@ async function removeMedia(it) {
   try {
     await postData('/api/media/delete', { id: it.id });
     await loadMedia();
+// 已保存媒体实时自动刷新：文件夹有变动时卡片自动更新（5 秒轮询，签名不变不重绘）
+setInterval(async () => {
+  if (document.hidden) return;
+  try {
+    const r = await api('/api/media?source=camera');
+    if (!r.ok) return;
+    const d = await r.json().catch(() => ({}));
+    const items = (d && d.items) || [];
+    const sig = items.map(i => i.id + ':' + (i.size || 0)).join(',');
+    if (sig !== state.items.map(i => i.id + ':' + (i.size || 0)).join(',')) {
+      state.items = items;
+      renderMedia();
+    }
+  } catch (_) {}
+}, 5000);
   } catch (e) {
     msg(friendlyError(e));
   }
@@ -288,3 +333,18 @@ updateButtons();
 await fetchDevices();
 renderNotice();
 await loadMedia();
+// 已保存媒体实时自动刷新：文件夹有变动时卡片自动更新（5 秒轮询，签名不变不重绘）
+setInterval(async () => {
+  if (document.hidden) return;
+  try {
+    const r = await api('/api/media?source=camera');
+    if (!r.ok) return;
+    const d = await r.json().catch(() => ({}));
+    const items = (d && d.items) || [];
+    const sig = items.map(i => i.id + ':' + (i.size || 0)).join(',');
+    if (sig !== state.items.map(i => i.id + ':' + (i.size || 0)).join(',')) {
+      state.items = items;
+      renderMedia();
+    }
+  } catch (_) {}
+}, 5000);

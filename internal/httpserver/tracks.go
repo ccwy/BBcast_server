@@ -535,3 +535,62 @@ func (s *Server) handleLocationTrackPoints(w http.ResponseWriter, r *http.Reques
 		"points": points,
 	})
 }
+
+func (s *Server) trackForRequest(w http.ResponseWriter, r *http.Request, sess *auth.Session) (store.LocationTrack, string, bool) {
+	var req struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	t, ok := s.St.LocationTrackByID(strings.TrimSpace(req.ID))
+	if !ok || t.TenantID != sess.TenantID {
+		writeErr(w, http.StatusNotFound, "track not found")
+		return t, "", false
+	}
+	if dev, ok := s.currentDeviceID(sess); !ok || t.DeviceID != dev {
+		writeErr(w, http.StatusNotFound, "track not found")
+		return t, "", false
+	}
+	return t, strings.TrimSpace(req.Name), true
+}
+
+func (s *Server) handleLocationTrackDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	t, _, ok := s.trackForRequest(w, r, sess)
+	if !ok {
+		return
+	}
+	if t.Status == "RECORDING" {
+		writeErr(w, http.StatusConflict, "轨迹记录中，请先结束再删除")
+		return
+	}
+	if err := s.St.DeleteLocationTrack(t.ID); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleLocationTrackRename(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	t, name, ok := s.trackForRequest(w, r, sess)
+	if !ok {
+		return
+	}
+	if name == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "name required")
+		return
+	}
+	t.Name = name
+	if err := s.St.UpdateLocationTrack(t); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
+}

@@ -252,6 +252,32 @@ function resizeMap() {
   try { if (amap) amap.resize(); } catch (_) {}
 }
 
+// 左下角比例尺标签：明确标出当前缩放对应的实际距离（原生控件在部分地图源不显示数字）
+function updateScaleLabel() {
+  const el = $('#map');
+  if (!el) return;
+  let label = el.querySelector('.bb-map-scale-label');
+  if (!label) {
+    label = document.createElement('div');
+    label.className = 'bb-map-scale-label';
+    el.appendChild(label);
+  }
+  let zoom = null, lat = 34.5;
+  try {
+    if (lmap) { zoom = lmap.getZoom(); lat = lmap.getCenter().lat; }
+    else if (amap) { zoom = amap.getZoom(); lat = amap.getCenter().lat; }
+    else if (bmap) { zoom = bmap.getZoom(); lat = bmap.getCenter().lat; }
+  } catch (_) {}
+  if (zoom == null) { label.textContent = ''; return; }
+  const mpp = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, zoom);
+  const raw = mpp * 100; // 100px 对应米数
+  const nice = [1,2,5,10,20,50,100,200,500,1000,2000,5000,10000,20000,50000,100000,200000,500000]
+    .reduce((a,b) => Math.abs(b-raw) < Math.abs(a-raw) ? b : a);
+  const px = Math.round(nice / mpp);
+  const txt = nice >= 1000 ? (nice/1000) + ' km' : nice + ' m';
+  label.innerHTML = '<span class="bb-map-scale-bar" style="width:' + px + 'px"></span>' + txt;
+}
+
 function buildMap() {
   const el = $('#map');
   if (!el) return;
@@ -269,6 +295,8 @@ function buildMap() {
     // 左下角比例尺（公制）
     L.control.scale({ position: 'bottomleft', imperial: false, maxWidth: 120 }).addTo(lmap);
     lmap.on('dragstart', () => { follow = false; });
+    lmap.on('zoomend moveend', updateScaleLabel);
+    setTimeout(updateScaleLabel, 150);
     setTimeout(() => { try { lmap.invalidateSize(); } catch (_) {} }, 120);
   } else if (provider === 'amap') {
     if (!keyOf('amap')) { mapPlaceholder(t('loc_amap_key_required')); return; }
@@ -281,6 +309,8 @@ function buildMap() {
         AMap.plugin(['AMap.Scale'], () => { try { amap.addControl(new AMap.Scale({ position: 'LB' })); } catch (_) {} });
       } catch (_) {}
       amap.on('dragstart', () => { follow = false; });
+      amap.on('zoomend moveend', updateScaleLabel);
+      setTimeout(updateScaleLabel, 150);
       if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
     });
@@ -295,6 +325,9 @@ function buildMap() {
       // 左下角比例尺
       try { bmap.addControl(new BMap.ScaleControl({ anchor: window.BMAP_ANCHOR_BOTTOM_LEFT })); } catch (_) {}
       bmap.addEventListener('dragstart', () => { follow = false; });
+      bmap.addEventListener('zoomend', updateScaleLabel);
+      bmap.addEventListener('moveend', updateScaleLabel);
+      setTimeout(updateScaleLabel, 150);
       if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
     };
@@ -650,7 +683,36 @@ function renderTracks() {
     view.className = 'btn btn-sm btn-outline-secondary';
     view.textContent = t('loc_track_view');
     view.onclick = e => { e.stopPropagation(); viewTrack(tr.id, true); };
-    foot.appendChild(view);
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.className = 'btn btn-sm btn-outline-secondary ms-1';
+    rename.textContent = t('loc_track_rename');
+    rename.onclick = async e => {
+      e.stopPropagation();
+      const v = prompt(t('loc_track_rename_prompt'), tr.name || '');
+      if (!v || !v.trim()) return;
+      try {
+        const r = await api('/api/location/tracks/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: tr.id, name: v.trim() }) });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        await loadTracks();
+      } catch (err) { setHint(String(err.message || err), 'danger'); }
+    };
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'btn btn-sm btn-outline-danger ms-1';
+    del.textContent = t('loc_track_delete');
+    del.disabled = tr.status === 'RECORDING';
+    del.onclick = async e => {
+      e.stopPropagation();
+      if (!confirm(t('loc_track_delete_confirm'))) return;
+      try {
+        const r = await api('/api/location/tracks/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: tr.id }) });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (viewedTrackId === tr.id) { viewedTrackId = ''; clearTrackLine(); }
+        await loadTracks();
+      } catch (err) { setHint(String(err.message || err), 'danger'); }
+    };
+    foot.append(view, rename, del);
     item.append(top, meta, foot);
     item.onclick = () => viewTrack(tr.id, true);
     box.appendChild(item);

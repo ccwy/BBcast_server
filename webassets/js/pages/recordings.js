@@ -503,6 +503,21 @@ async function main() {
   bind();
   await initI18n();
   await loadList();
+  // 录音文件实时自动刷新：文件夹有变动时列表自动更新（5 秒轮询，签名不变不重绘，避免打断播放）
+  setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const r = await api('/api/recordings');
+      if (!r.ok) return;
+      const d = await r.json().catch(() => ({}));
+      const items = (d && (d.items || d.recordings)) || [];
+      const sig = items.map(i => i.id + ':' + (i.size || 0)).join(',');
+      if (sig !== state.items.map(i => i.id + ':' + (i.size || 0)).join(',')) {
+        state.items = items;
+        renderList();
+      }
+    } catch (_) {}
+  }, 5000);
   state.ws = createSocket({
     onOpen: () => { state.wsReady = true; },
     onClose: () => { state.wsReady = false; if (state.talkOn) stopTalk(true); if (state.listenOn) stopListen(true); },

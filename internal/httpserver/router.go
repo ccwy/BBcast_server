@@ -284,6 +284,10 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleLocationTrackStart(w, r, sess)
 	case path == "/api/location/tracks/stop":
 		s.handleLocationTrackStop(w, r, sess)
+	case path == "/api/location/tracks/delete":
+		s.handleLocationTrackDelete(w, r, sess)
+	case path == "/api/location/tracks/rename":
+		s.handleLocationTrackRename(w, r, sess)
 	case path == "/api/location/tracks/points":
 		s.handleLocationTrackPoints(w, r, sess)
 	case path == "/api/audio/start":
@@ -291,7 +295,10 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 	case path == "/api/audio/stop":
 		s.handleAudioControl(w, r, sess, "stop")
 	case path == "/api/rtc/config":
-		if !s.pipelineEnabled("webrtc") { writeErr(w, http.StatusServiceUnavailable, "WebRTC 管道已禁用"); return }
+		if !s.pipelineEnabled("webrtc") {
+			writeErr(w, http.StatusServiceUnavailable, "WebRTC 管道已禁用")
+			return
+		}
 		s.handleRTCConfig(w, r, sess)
 	case path == "/api/rtc/health":
 		s.handleRTCHealth(w, r, sess)
@@ -356,7 +363,10 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 	case path == "/api/files/download":
 		s.handleFileDownload(w, r, sess)
 	case path == "/api/files/upload":
-		if !s.pipelineEnabled("file") { writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用"); return }
+		if !s.pipelineEnabled("file") {
+			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")
+			return
+		}
 		s.handleFileUpload(w, r, sess)
 	case path == "/api/files/fetch":
 		s.handleFileFetch(w, r, sess)
@@ -397,7 +407,10 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 	case strings.HasPrefix(path, "/api/media/file/"):
 		s.handleMediaFile(w, r, sess)
 	case path == "/api/media/delete":
-		if !s.pipelineEnabled("file") { writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用"); return }
+		if !s.pipelineEnabled("file") {
+			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")
+			return
+		}
 		s.handleMediaDelete(w, r, sess)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")

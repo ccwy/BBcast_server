@@ -473,5 +473,9 @@
   "server_version": "服务端版本",
   "live_fullscreen": "全屏",
   "live_fs_exit": "退出全屏",
-  "more": "更多"
+  "more": "更多",
+  "loc_track_rename": "重命名",
+  "loc_track_delete": "删除",
+  "loc_track_delete_confirm": "确定删除这条轨迹记录吗？",
+  "loc_track_rename_prompt": "轨迹名称"
 }
