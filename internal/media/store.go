@@ -47,6 +47,15 @@ func New(dir string, db *sql.DB) (*Store, error) {
 	}
 	s := &Store{dir: dir, db: db}
 	s.importLegacyIndex()
+	// 相册预览临时文件定时清理：启动先清一轮，之后每 10 分钟清超过 1 小时的
+	s.CleanupGalleryTemp(time.Hour)
+	go func() {
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for range t.C {
+			s.CleanupGalleryTemp(time.Hour)
+		}
+	}()
 	return s, nil
 }
 
@@ -125,6 +134,23 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 		}
 		base, path := uniqueFileName(dir, audioFileName(name, ext), "")
 		fileName, full = filepath.ToSlash(filepath.Join("screenshots", base)), path
+	} else if source == "camera" {
+		// 相机拍照/录像单独放在 <data>/media/camera/ 子目录，不与媒体根目录混放。
+		dir := filepath.Join(s.dir, "camera")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return Item{}, err
+		}
+		fileName = filepath.ToSlash(filepath.Join("camera", fileName))
+		full = filepath.Join(dir, id+"."+ext)
+	} else if source == "gallery" {
+		// 相册预览（缩略图/抓取播放）是临时文件，放在 <data>/media/tmp/，
+		// 预览关闭时前端主动删，另有定时清理兜底。
+		dir := filepath.Join(s.dir, "tmp")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return Item{}, err
+		}
+		fileName = filepath.ToSlash(filepath.Join("tmp", fileName))
+		full = filepath.Join(dir, id+"."+ext)
 	} else {
 		full = filepath.Join(s.dir, fileName)
 	}
@@ -367,6 +393,42 @@ func (s *Store) Rename(id, name string) bool {
 	}
 	n, _ := res.RowsAffected()
 	return n > 0
+}
+
+// CleanupGalleryTemp 清理超过 maxAge 的相册预览临时文件（索引 + 磁盘 + tmp 目录孤儿文件）。
+func (s *Store) CleanupGalleryTemp(maxAge time.Duration) int {
+	cutoff := time.Now().Add(-maxAge)
+	rows, err := s.db.Query(`SELECT id FROM media WHERE source='gallery' AND created_at < ?`, cutoff.UnixMilli())
+	if err == nil {
+		var ids []string
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+		for _, id := range ids {
+			s.Delete(id)
+		}
+		if len(ids) > 0 {
+			log.Printf("[媒体] 定时清理相册预览临时文件 %d 个", len(ids))
+		}
+	}
+	// tmp 目录里没有索引的孤儿文件（崩溃/旧版本遗留）同样按年龄清
+	n := 0
+	entries, _ := os.ReadDir(filepath.Join(s.dir, "tmp"))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+			if os.Remove(filepath.Join(s.dir, "tmp", e.Name())) == nil {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // Delete 删除索引与磁盘文件；返回是否确实删掉了记录。

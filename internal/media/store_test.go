@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"bbcast/server/internal/store"
 )
@@ -131,5 +132,35 @@ func TestAudioNameCollisionGetsSuffix(t *testing.T) {
 	}
 	if a.Name != "同名录音.wav" || b.Name != "同名录音-2.wav" {
 		t.Fatalf("names = %q, %q", a.Name, b.Name)
+	}
+}
+
+func TestCameraSubdirAndGalleryTempCleanup(t *testing.T) {
+	s := newTestStore(t)
+	cam, err := s.Save("camera-1.jpg", "photo", "camera", "jpg", strings.NewReader("x"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, full, ok := s.Get(cam.ID)
+	if !ok || !strings.Contains(full, filepath.Join("media", "camera")+string(filepath.Separator)) && !strings.Contains(full, "camera"+string(filepath.Separator)) {
+		t.Fatalf("camera path = %s ok=%v", full, ok)
+	}
+	gal, err := s.Save("gallery-1.jpg", "photo", "gallery", "jpg", strings.NewReader("y"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, gfull, ok := s.Get(gal.ID)
+	if !ok || !strings.Contains(gfull, "tmp"+string(filepath.Separator)) {
+		t.Fatalf("gallery tmp path = %s ok=%v", gfull, ok)
+	}
+	s.CleanupGalleryTemp(-time.Hour) // cutoff in future: everything expired
+	if _, _, ok := s.Get(gal.ID); ok {
+		t.Fatal("gallery temp not cleaned")
+	}
+	if _, err := os.Stat(gfull); !os.IsNotExist(err) {
+		t.Fatal("gallery temp file still exists")
+	}
+	if _, _, ok := s.Get(cam.ID); !ok {
+		t.Fatal("camera item wrongly cleaned")
 	}
 }

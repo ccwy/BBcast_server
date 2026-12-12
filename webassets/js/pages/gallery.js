@@ -10,6 +10,21 @@ mountNav('gallery');
 let items = [];
 let seq = 0;
 
+// 相册预览文件在服务端是临时文件（media/tmp/）：预览完成主动删，服务端另有定时清理兜底
+function deleteTemp(id) {
+  if (!id) return;
+  fetch('/api/media/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id }), keepalive: true,
+  }).catch(() => {});
+}
+function cleanupThumbs() {
+  for (const it of items) {
+    if (it.thumbId) { deleteTemp(it.thumbId); it.thumbId = ''; it.thumbUrl = ''; }
+  }
+}
+window.addEventListener('pagehide', cleanupThumbs);
+
 function fmtDur(ms) {
   if (!ms) return '';
   const s = Math.round(ms / 1000);
@@ -77,6 +92,7 @@ async function loadThumbs(list) {
       try {
         const d = await getData('/api/gallery/thumb', { id: it.id, video: it.type === 'video' ? 1 : '' });
         if (d.id) {
+          it.thumbId = d.id;
           it.thumbUrl = '/api/media/file/' + encodeURIComponent(d.id);
           setThumb(it);
         }
@@ -94,20 +110,13 @@ async function preview(it) {
       const d = await postData('/api/gallery/fetch', { id: it.id, video: true });
       $('#galMsg').textContent = '';
       if (!d || !d.id) throw new Error(t('need_perm'));
-      openMedia('/api/media/file/' + encodeURIComponent(d.id), 'video', it.name);
+      openMedia('/api/media/file/' + encodeURIComponent(d.id), 'video', it.name, () => deleteTemp(d.id));
       return;
     }
-    let thumbUrl = it.thumbUrl;
-    if (!thumbUrl) {
-      const d = await getData('/api/gallery/thumb', { id: it.id, max: 1024 });
-      if (d.id) {
-        thumbUrl = '/api/media/file/' + encodeURIComponent(d.id);
-        it.thumbUrl = thumbUrl;
-        setThumb(it);
-      }
-    }
-    if (!thumbUrl) throw new Error(t('need_perm'));
-    openMedia(thumbUrl, 'image', it.name);
+    // 大图预览单独抓临时文件，关闭预览即清理，不影响网格缩略图
+    const d = await getData('/api/gallery/thumb', { id: it.id, max: 1024 });
+    if (!d || !d.id) throw new Error(t('need_perm'));
+    openMedia('/api/media/file/' + encodeURIComponent(d.id), 'image', it.name, () => deleteTemp(d.id));
   } catch (e) {
     $('#galMsg').textContent = friendlyError(e);
   }
@@ -125,6 +134,8 @@ async function downloadItem(it) {
     a.click();
     a.remove();
     $('#galMsg').textContent = '';
+    // 下载用的抓取文件也是临时文件，留足下载时间后清理
+    setTimeout(() => deleteTemp(d.id), 120000);
   } catch (e) {
     $('#galMsg').textContent = friendlyError(e);
   }
@@ -146,6 +157,7 @@ async function deleteItem(it) {
 }
 
 async function load() {
+  cleanupThumbs();
   const my = ++seq;
   $('#galMsg').textContent = '';
   try {

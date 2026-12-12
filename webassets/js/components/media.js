@@ -3,6 +3,7 @@
 
 let overlay = null;
 let keyHandler = null;
+let closeCallback = null;
 
 // 根据文件名推断媒体类型；返回 'video' | 'image' | ''
 export function mediaKind(name) {
@@ -12,8 +13,9 @@ export function mediaKind(name) {
   return '';
 }
 
-export function openMedia(src, kind, name) {
+export function openMedia(src, kind, name, onClose) {
   closeMedia();
+  closeCallback = typeof onClose === 'function' ? onClose : null;
   const mask = document.createElement('div');
   mask.className = 'bb-media-overlay';
   const box = document.createElement('div');
@@ -55,6 +57,9 @@ export function openMedia(src, kind, name) {
 }
 
 export function closeMedia() {
+  const cb = closeCallback;
+  closeCallback = null;
+  if (cb) { try { cb(); } catch (_) {} }
   if (keyHandler) {
     document.removeEventListener('keydown', keyHandler);
     keyHandler = null;
