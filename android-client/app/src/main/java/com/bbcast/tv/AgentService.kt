@@ -53,7 +53,7 @@ class AgentService : Service() {
         super.onCreate()
         val pi = packageManager.getPackageInfo(packageName, 0)
         val vc = if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
-        Diag.log("客户端版本 ${pi.versionName ?: "?"} ($vc)")
+        Diag.logVersionOnce("${pi.versionName ?: "?"} ($vc)")
         Diag.log("Agent 服务启动")
         startForegroundWithTypes()
         scope.launch {

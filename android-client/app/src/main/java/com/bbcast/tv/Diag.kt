@@ -40,6 +40,13 @@ object Diag {
     /** 测试项名称 → 最近一次结果 */
     val results = ConcurrentHashMap<String, String>()
 
+    private val versionLogged = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** 客户端版本只上报一次（MainActivity 与 AgentService 启动时都会走到这里，避免连续两条）。 */
+    fun logVersionOnce(version: String) {
+        if (versionLogged.compareAndSet(false, true)) log("客户端版本 $version")
+    }
+
     /** 进程崩溃时内存日志会丢失，把崩溃堆栈写进文件，下次启动后仍能导出 */
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
@@ -64,6 +71,14 @@ object Diag {
                 )
             }
             system.uncaughtException(thread, e)
+        }
+        // 上次崩溃摘要启动即上报，服务端诊断日志能直接看到闪退原因（完整堆栈在导出诊断里）
+        runCatching {
+            if (crashFile.exists() && System.currentTimeMillis() - crashFile.lastModified() < 3 * 86_400_000L) {
+                val head = crashFile.readLines().take(2).joinToString(" ")
+                val stack = crashFile.readLines().firstOrNull { it.contains("Exception") || it.contains("Error") } ?: ""
+                log("[崩溃] 上次进程崩溃：$head $stack")
+            }
         }
     }
 

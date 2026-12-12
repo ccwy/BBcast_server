@@ -52,9 +52,14 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        startForegroundService(Intent(this, AgentService::class.java))
+        // 后台拉起界面时 Android 12+ 可能禁止启动前台服务，兜底不让界面闪退
+        try {
+            startForegroundService(Intent(this, AgentService::class.java))
+        } catch (e: Exception) {
+            Diag.log("启动 Agent 服务失败：${e.javaClass.simpleName}: ${e.message}")
+        }
         val ver = appVersion()
-        Diag.log("客户端版本 $ver")
+        Diag.logVersionOnce(ver)
         Diag.log("客户端界面启动")
 
         val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
