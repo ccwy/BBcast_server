@@ -26,7 +26,7 @@ export function fmtDateTime(ts) {
   if (isNaN(d.getTime())) return '-';
   const pad = n => String(n).padStart(2, '0');
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
-    ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+    ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
 }
 
 export function fmtSize(n) {
@@ -35,3 +35,4 @@ export function fmtSize(n) {
   if (n >= 1024) return (n / 1024).toFixed(0) + 'KB';
   return n + 'B';
 }
+

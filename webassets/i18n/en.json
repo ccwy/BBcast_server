@@ -480,5 +480,7 @@
   "loc_track_rename_prompt": "Track name",
   "live_need_playing": "Start screen/view/virtual first",
   "contacts_edit": "Edit",
-  "contacts_add_number": "+ Add number"
+  "contacts_add_number": "+ Add number",
+  "sms_view": "View",
+  "close": "Close"
 }

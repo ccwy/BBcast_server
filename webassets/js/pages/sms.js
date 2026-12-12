@@ -1,5 +1,5 @@
 // 短信页：读取设备短信记录，并可发送短信（号码 + 内容）
-import { $, esc, fmtTime } from '../core/dom.js';
+import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
@@ -21,13 +21,17 @@ function render() {
   for (const it of items) {
     const tr = document.createElement('tr');
     tr.innerHTML =
-      '<td class="small text-secondary text-nowrap">' + esc(fmtTime(it.date)) + '</td>' +
-      '<td class="text-nowrap">' + esc(it.address || '-') + '</td>' +
+      '<td class="small text-secondary text-nowrap">' + esc(fmtDateTime(it.date)) + '</td>' +
+      '<td class="text-nowrap">' + esc(it.name ? it.name + ' (' + (it.address || '-') + ')' : (it.address || '-')) + '</td>' +
       '<td class="text-break">' + esc(it.body || '') + '</td>';
     const actTd = document.createElement('td');
     actTd.className = 'text-end text-nowrap';
     const acts = document.createElement('span');
     acts.className = 'act-btns';
+    const view = document.createElement('button');
+    view.className = 'btn btn-sm btn-outline-secondary';
+    view.textContent = t('sms_view');
+    view.onclick = () => showViewModal(it);
     const reply = document.createElement('button');
     reply.className = 'btn btn-sm btn-outline-primary';
     reply.textContent = t('sms_reply');
@@ -36,7 +40,7 @@ function render() {
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('act_delete');
     del.onclick = () => deleteItem(it);
-    acts.append(reply, del);
+    acts.append(view, reply, del);
     actTd.appendChild(acts);
     tr.appendChild(actTd);
     tb.appendChild(tr);
@@ -136,3 +140,39 @@ onLangChange(() => render());
 
 await initI18n();
 await load();
+
+/** 查看短信全文模态框 */
+function showViewModal(it) {
+  const mask = document.createElement('div');
+  mask.className = 'bb-modal-mask';
+  const box = document.createElement('div');
+  box.className = 'bb-modal';
+  const head = document.createElement('div');
+  head.className = 'bb-modal-head';
+  head.textContent = (it.name ? it.name + ' (' + (it.address || '') + ')' : (it.address || '')) + ' · ' + fmtDateTime(it.date);
+  const body = document.createElement('div');
+  body.className = 'bb-modal-body';
+  body.style.whiteSpace = 'pre-wrap';
+  body.style.wordBreak = 'break-word';
+  body.textContent = it.body || '';
+  const foot = document.createElement('div');
+  foot.className = 'bb-modal-foot';
+  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
+  const reply = document.createElement('button');
+  reply.className = 'btn btn-sm btn-outline-primary';
+  reply.textContent = t('sms_reply');
+  reply.onclick = () => { close(); showSendModal(it.address || ''); };
+  const del = document.createElement('button');
+  del.className = 'btn btn-sm btn-outline-danger';
+  del.textContent = t('act_delete');
+  del.onclick = () => { close(); deleteItem(it); };
+  const ok = document.createElement('button');
+  ok.className = 'btn btn-sm btn-primary';
+  ok.textContent = t('close');
+  ok.onclick = close;
+  foot.append(reply, del, ok);
+  box.append(head, body, foot);
+  mask.appendChild(box);
+  mask.onclick = e => { if (e.target === mask) close(); };
+  document.body.appendChild(mask);
+}

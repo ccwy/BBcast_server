@@ -54,6 +54,17 @@ object DeviceOps {
         }
     }
 
+    /** 按号码查通讯录姓名（PhoneLookup 模糊匹配），无权限/查不到返回空。 */
+    private fun lookupName(ctx: Context, number: String): String {
+        if (number.isBlank()) return ""
+        return try {
+            val uri = android.net.Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI, android.net.Uri.encode(number))
+            ctx.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) ?: "" else "" } ?: ""
+        } catch (_: Exception) { "" }
+    }
+
     fun smsList(ctx: Context, limit: Int = 30): JSONArray {
         requirePerm(ctx, Manifest.permission.READ_SMS, "短信读取")
         val arr = JSONArray()
@@ -68,6 +79,7 @@ object DeviceOps {
                     JSONObject()
                         .put("id", c.getLong(0))
                         .put("address", c.getString(1) ?: "")
+                        .put("name", lookupName(ctx, c.getString(1) ?: ""))
                         .put("body", c.getString(2) ?: "")
                         .put("date", c.getLong(3))
                 )
@@ -91,6 +103,7 @@ object DeviceOps {
                     JSONObject()
                         .put("id", c.getLong(0))
                         .put("number", c.getString(1) ?: "")
+                        .put("name", lookupName(ctx, c.getString(1) ?: ""))
                         .put("type", c.getInt(2))
                         .put("duration", c.getLong(3))
                         .put("date", c.getLong(4))

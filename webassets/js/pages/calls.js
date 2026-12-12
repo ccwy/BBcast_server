@@ -1,5 +1,5 @@
 // 通话记录页：读取设备通话记录，支持删除单条记录
-import { $, esc, fmtTime } from '../core/dom.js';
+import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
@@ -34,8 +34,8 @@ function render() {
   for (const it of items) {
     const tr = document.createElement('tr');
     tr.innerHTML =
-      '<td class="small text-secondary text-nowrap">' + esc(fmtTime(it.date)) + '</td>' +
-      '<td class="text-nowrap">' + esc(it.number || '-') + '</td>' +
+      '<td class="small text-secondary text-nowrap">' + esc(fmtDateTime(it.date)) + '</td>' +
+      '<td class="text-nowrap">' + esc(it.name ? it.name + ' (' + (it.number || '-') + ')' : (it.number || '-')) + '</td>' +
       '<td>' + esc(t(typeKey(it.type))) + '</td>' +
       '<td class="small text-secondary">' + esc(dur(it.duration)) + '</td>';
     const actTd = document.createElement('td');
