@@ -415,7 +415,10 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 .bb-track-item{padding:10px 12px;border-bottom:1px solid #232329;cursor:pointer;transition:background .15s}
 .bb-track-item:hover{background:#1b1b21}
 .bb-track-item.active{background:#1d2733;box-shadow:inset 3px 0 0 #2997ff}
-.bb-track-item-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.bb-track-item-top{display:flex;align-items:center;justify-content:flex-start;gap:6px}
+.bb-track-item-top .bb-track-name{flex:1;min-width:0}
+.bb-track-item-top .badge{margin-left:auto;flex:none}
+.bb-track-check{flex:none;margin:0}
 .bb-track-name{font-size:13px;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .bb-track-meta{font-size:11.5px;color:#9aa0aa;margin-top:5px;line-height:1.45}
 .bb-track-foot{display:flex;justify-content:flex-end;margin-top:6px}
