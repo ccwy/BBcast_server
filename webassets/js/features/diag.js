@@ -399,8 +399,17 @@ function renderDiag(m) {
   const sig = localLines.length + '|' + logs.length + '|' + (logs[logs.length - 1] || '');
   if (sig === diagSig) return;
   diagSig = sig;
+  // 默认跟随最新日志；用户向上翻看历史时保持位置，不强行拉回底部
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+  const oldHeight = box.scrollHeight;
+  const oldTop = box.scrollTop;
   box.textContent = [...localLines, ...logs.slice(-120)].join('\n');
-  box.scrollTop = box.scrollHeight;
+  if (nearBottom) {
+    box.scrollTop = box.scrollHeight;
+  } else {
+    // 顶部旧日志被截断时补偿高度差，正在看的那几行不跳动
+    box.scrollTop = Math.max(0, oldTop + (box.scrollHeight - oldHeight));
+  }
 }
 
 // 语言切换后重新渲染动态面板（设备状态 / 权限 / 诊断日志）

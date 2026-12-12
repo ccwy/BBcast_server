@@ -118,13 +118,29 @@ class DiagActivity : Activity() {
         super.onPause()
     }
 
-    /** 刷新内容：最新在上，停在顶部时保持跟随最新；用户往下翻看历史时不动 */
+    private var lastText = ""
+
+    /**
+     * 刷新内容：最新在上，停在顶部时保持跟随最新；
+     * 用户往下翻看历史时保持正在看的位置（新日志从顶部插入，补偿高度差不跳动）。
+     */
     private fun refresh() {
         val text = Diag.fullText()
-        val atTop = !scroll.canScrollVertically(-1)
-        logView.text = text
         countView.text = "运行 ${Diag.recent().size} 条 · 指令 ${Diag.keys().size} 条 · 日志始终上报服务端"
-        if (atTop) scroll.post { scroll.fullScroll(View.FOCUS_UP) }
+        if (text == lastText) return
+        val atTop = scroll.scrollY <= 8
+        val oldY = scroll.scrollY
+        val oldHeight = logView.height
+        lastText = text
+        logView.text = text
+        if (atTop) {
+            scroll.post { scroll.fullScroll(View.FOCUS_UP) }
+        } else {
+            scroll.post {
+                val diff = logView.height - oldHeight
+                scroll.scrollTo(0, (oldY + diff).coerceAtLeast(0))
+            }
+        }
     }
 
     private fun copyAll() {
