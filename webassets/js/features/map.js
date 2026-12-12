@@ -366,7 +366,7 @@ function buildMap() {
       if (token !== buildToken) return;
       if (!window.BMapGL) { el.textContent = t('loc_baidu_fail'); return; }
       bmap = new BMapGL.Map(el);
-      bmap.centerAndZoom(new BMapGL.Point(108.9, 34.5), 5);
+      bmap.centerAndZoom(new BMapGL.Point(108.9, 34.5), 4);
       bmap.enableScrollWheelZoom(true);
       // 左下角比例尺
       try { bmap.addControl(new BMapGL.ScaleControl({ anchor: window.BMAP_ANCHOR_BOTTOM_LEFT })); } catch (_) {}
@@ -535,7 +535,14 @@ function placeMarker(d, focusZoom = false) {
   } else if (provider === 'baidu' && bmap && window.BMapGL) {
     const pt = new BMapGL.Point(p.lng, p.lat);
     if (bmapMarker) { bmapMarker.setPosition(pt); if (!bmap.getOverlays().includes(bmapMarker)) bmap.addOverlay(bmapMarker); }
-    else { bmapMarker = new BMapGL.Marker(pt); bmap.addOverlay(bmapMarker); }
+    else {
+      // 与高德/OSM 一致的蓝点定位标（默认红色图钉在 WebGL 下常不显示）
+      const svg = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><circle cx="14" cy="14" r="8" fill="#2997ff" stroke="#fff" stroke-width="3"/></svg>');
+      const icon = new BMapGL.Icon(svg, new BMapGL.Size(28, 28), { anchor: new BMapGL.Size(14, 14) });
+      bmapMarker = new BMapGL.Marker(pt, { icon });
+      bmap.addOverlay(bmapMarker);
+      try { bmapMarker.setZIndex(1000); } catch (_) {}
+    }
     if (bmapAcc) { bmapAcc.setCenter(pt); bmapAcc.setRadius(radius); }
     else { bmapAcc = new BMapGL.Circle(pt, radius, { strokeColor: '#2997ff', strokeWeight: 1, fillColor: '#2997ff', fillOpacity: .08 }); bmap.addOverlay(bmapAcc); }
     if (follow) {
@@ -847,8 +854,8 @@ function drawTrack(points, fit) {
     const pts = coords.map(p => new BMapGL.Point(p.lng, p.lat));
     bmapLine = new BMapGL.Polyline(pts, { strokeColor: '#f59e0b', strokeWeight: 5, strokeOpacity: .9 });
     bmap.addOverlay(bmapLine);
-    bmapStart = new BMapGL.Circle(pts[0], 5, { strokeColor: '#22c55e', fillColor: '#22c55e', fillOpacity: 1 });
-    bmapEnd = new BMapGL.Circle(pts[pts.length - 1], 5, { strokeColor: '#ef4444', fillColor: '#ef4444', fillOpacity: 1 });
+    bmapStart = new BMapGL.Circle(pts[0], 30, { strokeColor: '#22c55e', fillColor: '#22c55e', fillOpacity: 1 });
+    bmapEnd = new BMapGL.Circle(pts[pts.length - 1], 30, { strokeColor: '#ef4444', fillColor: '#ef4444', fillOpacity: 1 });
     bmap.addOverlay(bmapStart); bmap.addOverlay(bmapEnd);
     if (fit) bmap.setViewport(pts, { margins: [30, 30, 30, 30] });
   }
