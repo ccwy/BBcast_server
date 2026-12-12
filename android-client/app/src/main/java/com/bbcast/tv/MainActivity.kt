@@ -338,21 +338,12 @@ class MainActivity : Activity() {
                 })
         }
 
-        // 无障碍服务（坐标穿透触控 / 导航键用）
-        val a11yOn = Setup.accessibilityOn(this)
-        if (a11yOn) {
-            permContainer.addView(permText("✓ 无障碍服务：已开启", Color.parseColor("#32D74B")))
-        } else {
-            permContainer.addView(permButton("✗ 无障碍服务：未开启（点击开启）", Color.parseColor("#FF9F0A")) {
-                Diag.log("[权限] 打开无障碍设置")
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            })
-        }
+        // 无障碍服务已并入下方小开关组（见 small 列表头部）
 
         // ADB 调试 / 无线调试 / 虚拟屏 / 电池白名单与下方小权限同组小开关，
         // 不再单独占大按钮行（见 small 列表头部）。
 
-        // 敏感权限：每项独立开关，小开关双列排列；屏幕采集/无障碍属于大项，保持单列
+        // 敏感权限：每项独立开关，小开关双列排列；屏幕采集属于大项，保持单列
         val mediaPerms = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
             else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         val mediaOk = mediaPerms.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
@@ -374,6 +365,11 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
         }
         val small = mutableListOf<SmallPerm>()
+        // 无障碍服务：小开关，点击打开无障碍设置
+        small.add(SmallPerm("无障碍服务", emptyArray(), Setup.accessibilityOn(this), action = {
+            Diag.log("[权限] 打开无障碍设置")
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }))
         // USB 调试：状态决定点击动作，未开启时跳开发者选项并高亮“USB 调试”项
         run {
             val auth = Adb.status(this).auth
