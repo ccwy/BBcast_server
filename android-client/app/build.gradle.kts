@@ -19,8 +19,8 @@ android {
         applicationId = "com.bbcast.tv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 85
-        versionName = "1.4.50"
+        versionCode = 86
+        versionName = "1.4.51"
         // 客户端升级不再由 APK 自己联网检查：服务端「设备管理 › 升级客户端」把 <data>/client-apk 里的包推下来安装
         // 服务端默认地址与默认公钥（CA 证书 base64）。由 GitHub Actions Secrets 打包时注入：
         //   -Pbbcast.serverDomain="$SERVER_DOMAIN" -Pbbcast.serverPubKey="$SERVER_PUBKEY"
