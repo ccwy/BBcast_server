@@ -14,10 +14,10 @@ import android.os.Build
  */
 object Notify {
     /** 创建通知渠道（仅 API 26+ 生效；低版本是 no-op） */
-    fun ensureChannel(ctx: Context, id: String, name: String) {
+    fun ensureChannel(ctx: Context, id: String, name: String, importance: Int = NotificationManager.IMPORTANCE_MIN) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = ctx.getSystemService(NotificationManager::class.java)
-            nm?.createNotificationChannel(NotificationChannel(id, name, NotificationManager.IMPORTANCE_MIN))
+            nm?.createNotificationChannel(NotificationChannel(id, name, importance))
         }
     }
 

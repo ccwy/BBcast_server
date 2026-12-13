@@ -62,7 +62,7 @@ object NotifyStore {
     /** 用户关闭弹窗时上报服务端（AgentService 注入 WS 发送）；服务端远程关闭/同 id 替换不重复上报。 */
     @Volatile var onClosed: ((String) -> Unit)? = null
     private val suppressClosedReport = HashSet<String>()
-    private const val CHANNEL = "bbcast_msg"
+    private const val CHANNEL = "bbcast_msg_v2" // v2: IMPORTANCE_DEFAULT 带声音（旧渠道 MIN 无声且不可改）
     private const val NOTIF_BASE = 0xBB00
 
     private fun notifId(id: String): Int = NOTIF_BASE + (id.hashCode() and 0x3FF)
@@ -91,7 +91,7 @@ object NotifyStore {
         val allowCopy = allowCopy(ctx)
         val allowClose = allowClose(ctx)
         if (bar) {
-            Notify.ensureChannel(ctx, CHANNEL, "BB Cast 消息")
+            Notify.ensureChannel(ctx, CHANNEL, "BB Cast 消息", android.app.NotificationManager.IMPORTANCE_DEFAULT)
             val n = Notify.builder(ctx, CHANNEL)
                 .setContentTitle("BB Cast")
                 .setContentText(body)
