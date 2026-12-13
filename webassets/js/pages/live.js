@@ -191,7 +191,8 @@ function canInput() {
 }
 
 function syncLiveControls() {
-  const hasDevice = !!currentDeviceId();
+  const curDev = getDevices().find(x => x.id === currentDeviceId());
+  const hasDevice = !!curDev && curDev.online !== false;
   const li = $('#liveInfo');
   if (li && !state.livePlaying) {
     const d = getDevices().find(x => x.id === currentDeviceId());
@@ -209,6 +210,10 @@ function syncLiveControls() {
   }
   syncShotToggle();
   syncVirtualToggle();
+  for (const id of ['liveFullscreen','liveShotCapture','liveReboot','liveShutdown']) {
+    const b = $('#' + id);
+    if (b) b.disabled = !hasDevice;
+  }
   // 输入/经典三键/音频选择：三个播放按钮（屏幕/看屏/虚拟屏）任一开启时才可用
   const anyPlaying = state.livePlaying || state.shotMode || state.virtualMode;
   const input = $('#remoteInputToggle');
