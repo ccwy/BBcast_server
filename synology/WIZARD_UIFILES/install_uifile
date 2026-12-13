@@ -111,28 +111,6 @@
             "defaultValue": ""
           }
         ]
-      },
-      {
-        "type": "textfield",
-        "desc": "TURN realm（默认 bbcast）",
-        "subitems": [
-          {
-            "key": "wizard_turn_realm",
-            "desc": "TURN_REALM",
-            "defaultValue": "bbcast"
-          }
-        ]
-      },
-      {
-        "type": "textfield",
-        "desc": "TURN 临时凭据有效期（默认 1h）",
-        "subitems": [
-          {
-            "key": "wizard_turn_cred_ttl",
-            "desc": "TURN_CRED_TTL",
-            "defaultValue": "1h"
-          }
-        ]
       }
     ]
   }
