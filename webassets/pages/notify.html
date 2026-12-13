@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<!-- @include partials/nav.html -->
+
+<div class="container-fluid py-3">
+  <section id="tab-notify">
+    <div class="row g-3">
+      <div class="col-lg-7">
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+          <strong data-i18n="notify_live">设备通知栏（实时）</strong>
+          <span id="notifyListener" class="badge text-bg-secondary"></span>
+          <button id="notifyRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+          <button id="notifyCopyAll" class="btn btn-sm btn-outline-secondary" data-i18n="notify_copy_all">复制全部</button>
+          <button id="notifyClear" class="btn btn-sm btn-outline-danger" data-i18n="notify_clear">清理</button>
+          <span id="notifyMsg" class="small text-danger"></span>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle">
+            <thead><tr>
+              <th style="width:56px" data-i18n="col_no">序号</th>
+              <th style="width:140px" data-i18n="sms_time">时间</th>
+              <th style="width:140px" data-i18n="notify_app">应用</th>
+              <th data-i18n="notify_content">标题 / 内容</th>
+              <th style="width:90px" class="text-end" data-i18n="col_actions">操作</th>
+            </tr></thead>
+            <tbody id="notifyTbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="col-lg-5">
+        <strong data-i18n="notify_send">发送通知到设备</strong>
+        <div class="mt-2 d-grid gap-2">
+          <input id="notifyTitle" class="form-control form-control-sm" data-i18n-ph="notify_title_ph" placeholder="标题">
+          <textarea id="notifyBody" class="form-control form-control-sm" rows="3" data-i18n-ph="notify_body_ph" placeholder="内容"></textarea>
+          <div class="d-flex gap-3">
+            <label class="form-check"><input type="checkbox" id="notifyPopup" class="form-check-input" checked> <span data-i18n="notify_popup">弹窗</span></label>
+            <label class="form-check"><input type="checkbox" id="notifyBar" class="form-check-input" checked> <span data-i18n="notify_bar">通知栏</span></label>
+          </div>
+          <div class="d-flex align-items-center gap-2">
+            <button id="notifySend" class="btn btn-sm btn-primary" data-i18n="notify_send_btn">发送</button>
+            <span id="notifySendMsg" class="small text-secondary"></span>
+          </div>
+        </div>
+        <strong class="d-block mt-3 mb-2" data-i18n="notify_sent">已发送记录</strong>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle">
+            <thead><tr>
+              <th style="width:140px" data-i18n="sms_time">时间</th>
+              <th data-i18n="notify_content">标题 / 内容</th>
+              <th style="width:110px" data-i18n="notify_mode">方式</th>
+              <th style="width:90px" class="text-end" data-i18n="col_actions">操作</th>
+            </tr></thead>
+            <tbody id="notifySentTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/notify.js"></script>
+</body>
+</html>
