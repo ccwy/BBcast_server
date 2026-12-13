@@ -56,8 +56,9 @@ reload_inst_variables ()
         # we cannot source the file to reload the variables, when values have special characters like <, >, ...
         for _line in $(cat "${INST_VARIABLES}"); do
             _key="$(echo ${_line} | awk -F'=' '{print $1}')"
-            _value="$(echo ${_line} | awk -F'=' '{print $2}')"
-            declare "${_key}=${_value}"
+            _value="$(echo ${_line} | cut -d'=' -f2-)"
+            eval "_cur=\${${_key}:-}"
+            [ -z "${_cur}" ] && declare "${_key}=${_value}"
         done
     fi
 }
