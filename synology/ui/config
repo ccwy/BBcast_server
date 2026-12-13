@@ -1,0 +1,13 @@
+{
+    ".url": {
+        "SYNO.SDS.BBcast.Application": {
+            "title": "BBcast",
+            "desc": "BBcast Web UI",
+            "icon": "images/bbcast-{0}.png",
+            "type": "url",
+            "protocol": "https",
+            "port": "23676",
+            "allUsers": false
+        }
+    }
+}

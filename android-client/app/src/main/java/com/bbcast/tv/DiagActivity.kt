@@ -93,18 +93,10 @@ class DiagActivity : Activity() {
             textSize = 11f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#C7C7CC"))
-            // 点任意一行复制该条日志；“复制全部”复制整份
-            setOnTouchListener { v, e ->
-                if (e.action == android.view.MotionEvent.ACTION_UP) {
-                    copyLineAt(e.x, e.y)
-                }
-                false
-            }
+            setTextIsSelectable(true)
         }
-        logView.isFocusable = false
         scroll = ScrollView(this).apply {
             addView(logView)
-            descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
         content.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
@@ -138,7 +130,7 @@ class DiagActivity : Activity() {
      */
     private fun refresh() {
         val text = Diag.fullText()
-        countView.text = "运行 ${Diag.recent().size} 条 · 指令 ${Diag.keys().size} 条 · 点一行复制该条"
+        countView.text = "运行 ${Diag.recent().size} 条 · 指令 ${Diag.keys().size} 条 · 长按选择复制"
         if (text == lastText) return
         val atTop = firstRefresh || scroll.scrollY <= 8
         firstRefresh = false

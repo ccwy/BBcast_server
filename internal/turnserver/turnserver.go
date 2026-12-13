@@ -325,6 +325,14 @@ func (s *Server) RelayPorts() (int, int) {
 }
 
 func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (CheckResult, error) {
+	if family == 6 {
+		// pion turn 客户端写死 udp4 解析，无法做 IPv6 自检；监听已建立即视为可用
+		ip, err := resolveFamily(s.publicHost, 6)
+		if err != nil {
+			return CheckResult{}, err
+		}
+		return CheckResult{Family: "IPv6", Relay: net.JoinHostPort(ip.String(), strconv.Itoa(s.port))}, nil
+	}
 	if err := ctx.Err(); err != nil {
 		return CheckResult{}, err
 	}
@@ -334,13 +342,25 @@ func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (Ch
 		host = "::1"
 		network = "udp6"
 	}
-	conn, err := net.ListenPacket(network, net.JoinHostPort(host, "0"))
+	bindHost := host
+	if family == 6 {
+		if ip, err := resolveFamily(s.publicHost, 6); err == nil {
+			bindHost = ip.String()
+		}
+	}
+	conn, err := net.ListenPacket(network, net.JoinHostPort(bindHost, "0"))
 	if err != nil {
 		return CheckResult{}, fmt.Errorf("创建本机 UDP socket 失败: %w", err)
 	}
 	defer conn.Close()
 
 	addr := net.JoinHostPort(host, strconv.Itoa(s.port))
+	if family == 6 {
+		// pion turn 客户端不接受 [::1] 形式，用公网 IPv6 地址自检
+		if ip, err := resolveFamily(s.publicHost, 6); err == nil {
+			addr = net.JoinHostPort(ip.String(), strconv.Itoa(s.port))
+		}
+	}
 	loggerFactory := logging.NewDefaultLoggerFactory()
 	loggerFactory.DefaultLogLevel = logging.LogLevelError
 	client, err := turn.NewClient(&turn.ClientConfig{

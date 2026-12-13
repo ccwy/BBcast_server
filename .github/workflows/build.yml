@@ -168,3 +168,39 @@ jobs:
           done
           echo "发布 APK 失败：$TAG"
           exit 1
+  # ---------- 群晖 SPK 套件（DSM 7.0+） ----------
+  spk:
+    name: synology spk ${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, spk: x64 }
+          - { arch: arm64, spk: arm64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.22' }
+      - name: Build SPK
+        run: |
+          set -euo pipefail
+          ver="${VERSION#v}"
+          CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} go build -trimpath -ldflags "-s -w -X bbcast/server/internal/version.Version=${VERSION}" -o /tmp/bbcast-server ./cmd/bbcast-server
+          synology/build-spk.sh "$ver" ${{ matrix.spk }} /tmp/bbcast-server
+          mkdir -p dist && mv synology/*.spk dist/
+      - name: Publish SPK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ env.VERSION }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "BBcast Server $TAG" --generate-notes >/dev/null 2>&1 || true
+          fi
+          for i in $(seq 1 12); do
+            if gh release upload "$TAG" dist/*.spk --clobber; then exit 0; fi
+            sleep 5
+          done
+          exit 1

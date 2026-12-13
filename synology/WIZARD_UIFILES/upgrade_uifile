@@ -1,0 +1,117 @@
+[
+  {
+    "step_title": "BBcast 设置",
+    "items": [
+      {
+        "type": "textfield",
+        "desc": "证书目录（放 server.crt + server.key，留空用套件 var/certs）",
+        "subitems": [
+          {
+            "key": "wizard_cert_dir",
+            "desc": "证书目录路径",
+            "defaultValue": ""
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "TURN 公网 IP 或域名（留空不启用 TURN）",
+        "subitems": [
+          {
+            "key": "wizard_turn_public_ip",
+            "desc": "TURN_PUBLIC_IP",
+            "defaultValue": ""
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "日志等级 debug/info/warn/error（默认 info，debug 输出全部含访问日志）",
+        "subitems": [
+          {
+            "key": "wizard_log_level",
+            "desc": "LOG_LEVEL",
+            "defaultValue": "info"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "诊断日志保留/展示条数（默认 500）",
+        "subitems": [
+          {
+            "key": "wizard_diag_log_lines",
+            "desc": "DIAG_LOG_LINES",
+            "defaultValue": "500"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "客户端升级包下载地址 CLIENT_APK_URL（留空用默认）",
+        "subitems": [
+          {
+            "key": "wizard_client_apk_url",
+            "desc": "CLIENT_APK_URL",
+            "defaultValue": "https://gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "TURN 监听端口 UDP/TCP（默认 3478）",
+        "subitems": [
+          {
+            "key": "wizard_turn_port",
+            "desc": "TURN_PORT",
+            "defaultValue": "3478"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "TURN relay 端口范围最小值（默认 49160）",
+        "subitems": [
+          {
+            "key": "wizard_turn_min_port",
+            "desc": "TURN_MIN_PORT",
+            "defaultValue": "49160"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "TURN relay 端口范围最大值（默认 49200）",
+        "subitems": [
+          {
+            "key": "wizard_turn_max_port",
+            "desc": "TURN_MAX_PORT",
+            "defaultValue": "49200"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "启用 TURN 中转 true/false（默认 true，需填公网 IP 才真正启用）",
+        "subitems": [
+          {
+            "key": "wizard_turn_enabled",
+            "desc": "TURN_ENABLED",
+            "defaultValue": "true"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "TURN REST 共享密钥（留空每次启动随机，重启后旧凭据失效）",
+        "subitems": [
+          {
+            "key": "wizard_turn_secret",
+            "desc": "TURN_SECRET",
+            "defaultValue": ""
+          }
+        ]
+      }
+    ]
+  }
+]
