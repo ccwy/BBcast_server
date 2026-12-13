@@ -44,7 +44,7 @@ object Checks {
         val location = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val serverOk = AgentService.startError == null
 
-        val accessibilityFix = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        val accessibilityFix = AccessibilitySettingsDetail.explicitIntent(ctx)
         val installFix = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$pkg"))
         val remoteFix = SettingsActivity.page(ctx, SettingsActivity.Page.REMOTE)
     }

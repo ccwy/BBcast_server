@@ -1,7 +1,6 @@
 package com.bbcast.tv
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
@@ -153,10 +152,14 @@ class CheckActivity : Activity() {
         Diag.log("[自检] 打开设置：${intent.action}")
         try {
             startActivity(intent)
-        } catch (e: ActivityNotFoundException) {
-            // 部分电视精简掉了对应的系统设置页，这里给出提示
-            Toast.makeText(this, getString(R.string.no_settings_page), Toast.LENGTH_LONG).show()
-            Diag.log("设置页不存在：${intent.action}")
+        } catch (e: Exception) {
+            // 显式组件在厂商 Settings 上不存在/被拦时退无障碍列表；其余设置页不存在给提示
+            Diag.log("设置页打开失败：${intent.action} ${e.javaClass.simpleName}")
+            val fallbackOk = intent.component?.packageName == "com.android.settings" &&
+                runCatching {
+                    startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)); true
+                }.getOrDefault(false)
+            if (!fallbackOk) Toast.makeText(this, getString(R.string.no_settings_page), Toast.LENGTH_LONG).show()
         }
     }
 
