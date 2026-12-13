@@ -84,6 +84,7 @@ var pageRoutes = map[string]string{
 	"/files":      "files.html",
 	"/apps":       "apps.html",
 	"/recordings": "recordings.html",
+	"/notify":     "notify.html",
 }
 
 // sessionToken 统一读取会话令牌：接口用请求头，页面与 WebSocket 同源于 Cookie。
@@ -408,6 +409,16 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleMediaList(w, r, sess)
 	case path == "/api/screenshot":
 		s.handleScreenshot(w, r, sess)
+	case path == "/api/notify/list":
+		s.handleNotifyList(w, r, sess)
+	case path == "/api/notify/clear":
+		s.handleNotifyClear(w, r, sess)
+	case path == "/api/notify/send":
+		s.handleNotifySend(w, r, sess)
+	case path == "/api/notify/sent":
+		s.handleNotifySent(w, r, sess)
+	case path == "/api/notify/close":
+		s.handleNotifyClose(w, r, sess)
 	case path == "/api/device/power":
 		s.handleDevicePower(w, r, sess)
 	case strings.HasPrefix(path, "/api/media/file/"):
