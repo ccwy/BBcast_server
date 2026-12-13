@@ -27,7 +27,7 @@ object AutoStart {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         // 开机自启受开关控制；应用被覆盖安装后的自恢复不受影响，避免升级后设备掉线
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED && !AutoStart.enabled(ctx)) {
+        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED && !AutoStart.enabled(ctx)) {
             Diag.log("收到 ${intent.action}，但开机自启已关闭，跳过")
             return
         }
@@ -36,7 +36,7 @@ class BootReceiver : BroadcastReceiver() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(svc) else ctx.startService(svc)
         } catch (e: Exception) {
-            Diag.log("拉起 Agent 服务失败：${e.message}")
+            Diag.log("拉起 Agent 服务失败：${e.javaClass.simpleName} ${e.message}")
         }
         // 重置周期看门狗，形成「被杀→闹钟→拉起→再布防」的自维持保活循环
         KeepAlive.scheduleWatchdog(ctx)
