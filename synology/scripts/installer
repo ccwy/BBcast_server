@@ -296,6 +296,7 @@ preupgrade ()
 postupgrade ()
 {
     log_step "postupgrade"
+    call_func "save_wizard_variables" install_log
 
     call_func "service_restore" install_log
 
