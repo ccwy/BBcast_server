@@ -843,7 +843,7 @@ rtc = createRtc({
   onLog: msg => diagEvent('[WebRTC] ' + msg),
   onControl: m => onMessage(m),
   onVideo: (bytes, key) => onRtcVideo(bytes, key),
-  onAudio: (pcm, sr) => onAudioRtc(pcm, sr),
+  onAudio: (data, sr, flags) => onAudioRtc(data, sr, flags),
   getIceServers: async () => {
     const r = await api('/api/rtc/config');
     if (!r.ok) throw new Error('HTTP ' + r.status);

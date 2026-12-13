@@ -189,11 +189,12 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     const audio = pc.createDataChannel('audio', { ordered: false, maxPacketLifeTime: 80 });
     audio.binaryType = 'arraybuffer';
     audio.onmessage = e => {
-      if (closed || !(e.data instanceof ArrayBuffer) || e.data.byteLength <= 8) return;
+      if (closed || !(e.data instanceof ArrayBuffer) || e.data.byteLength <= 9) return;
       const v = new DataView(e.data);
       const sampleRate = v.getUint32(0, true);
-      const pcm = new Uint8Array(e.data, 8);
-      try { onAudio && onAudio(pcm, sampleRate); } catch (_) {}
+      const flags = v.getUint8(8);
+      const payload = new Uint8Array(e.data, 9);
+      try { onAudio && onAudio(payload, sampleRate, flags); } catch (_) {}
     };
 
     video.binaryType = 'arraybuffer';

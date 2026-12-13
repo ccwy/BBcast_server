@@ -8,6 +8,9 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
@@ -36,7 +39,8 @@ import kotlin.concurrent.thread
  *  - "internal" ：MediaProjection 内录（AudioPlaybackCapture，API 29+，需先开屏幕共享；
  *                 只能抓 usage=media/game/unknown 且未 opt-out 的 App）
  *  - "mic"      ：麦克风（AudioRecord）
- * 统一发送 PCM16 单声道（shell 引擎内下混），采样率随帧上报。start() 返回 "ok" 或失败原因。
+ * 内录统一发送 PCM16 单声道（shell 引擎内下混）；麦克风监听/对讲（aac=true）发送
+ * AAC-LC 裸帧（flags bit0=1，64kbps），带宽约为 PCM 的 1/10，抗抖动。采样率随帧上报。
  * 实际生效来源见 [source]（如 "shell-playback" / "shell-output" / "internal" / "mic"）。
  *
  * 低延迟：每帧读约 21–23ms 小块；热路径只做最轻量的 RMS 统计。
@@ -52,6 +56,7 @@ object AudioCapture {
     @Volatile var frames: Long = 0; private set
     @Volatile var isRunning: Boolean = false; private set
     @Volatile private var forceWs: Boolean = false
+    @Volatile private var encodeAac: Boolean = false
 
     // shell 引擎连接
     private var shellSocket: Socket? = null
@@ -67,9 +72,10 @@ object AudioCapture {
      */
     @SuppressLint("MissingPermission")
     @Synchronized
-    fun start(ctx: Context, client: AgentClient, src: String, forceWs: Boolean = false): String {
+    fun start(ctx: Context, client: AgentClient, src: String, forceWs: Boolean = false, aac: Boolean = false): String {
         stop()
         this.forceWs = forceWs
+        this.encodeAac = aac
         val sdk = Build.VERSION.SDK_INT
         val adbOk = try { Adb.isAuthorized(ctx) } catch (_: Exception) { false }
         val hasProj = ScreenCaptureService.currentProjection() != null
@@ -169,13 +175,33 @@ object AudioCapture {
         return last
     }
 
-    private fun safePcm(client: AgentClient, pcm: ByteArray, length: Int, sr: Int) {
+    private fun safePcm(client: AgentClient, pcm: ByteArray, length: Int, sr: Int) =
+        safeAudio(client, pcm, length, sr, 0)
+
+    /** flags bit0=1 为 AAC 裸帧，否则 PCM16LE。 */
+    private fun safeAudio(client: AgentClient, data: ByteArray, length: Int, sr: Int, flags: Int) {
         if (length <= 0) return
-        val viaRtc = if (forceWs) false else try { RtcSession.sendAudio(pcm, length, sr) } catch (_: Exception) { false }
+        val viaRtc = if (forceWs) false else try { RtcSession.sendAudio(data, length, sr, flags) } catch (_: Exception) { false }
         if (!viaRtc) {
-            try { client.sendAudio(if (length == pcm.size) pcm else pcm.copyOf(length), sr) } catch (_: Exception) {}
+            try { client.sendAudio(if (length == data.size) data else data.copyOf(length), sr, flags) } catch (_: Exception) {}
         }
         frames++
+    }
+
+    /** 麦克风 AAC-LC 编码器（64kbps 单声道）；初始化失败返回 null，调用方明确报错不静默回退 PCM。 */
+    private fun createAacEncoder(sr: Int): MediaCodec? = try {
+        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sr, 1).apply {
+            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            setInteger(MediaFormat.KEY_BIT_RATE, 64_000)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+        }
+        MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            start()
+        }
+    } catch (e: Exception) {
+        Diag.log("[音频采集] AAC 编码器初始化失败：${e.javaClass.simpleName}: ${e.message}")
+        null
     }
 
     // ---------------- MediaProjection（AudioPlaybackCapture） ----------------
@@ -274,16 +300,30 @@ object AudioCapture {
             rec = null
             return "record_start_failed"
         }
+        // 只有麦克风监听/对讲走 AAC；内录（internal/shell）保持 PCM 不动。
+        val aacCodec = if (label == "mic" && encodeAac) createAacEncoder(sr) else null
+        if (label == "mic" && encodeAac && aacCodec == null) {
+            try { record.stop() } catch (_: Exception) {}
+            try { record.release() } catch (_: Exception) {}
+            running = false; isRunning = false; rec = null
+            return "aac_encoder_unavailable"
+        }
         source = label
         val readChunk = minOf(TARGET_READ_BYTES, maxOf(1024, record.bufferSizeInFrames * 4))
         worker = thread(name = "bbcast-audio-$label") {
             val chunk = ByteArray(readChunk)
+            var samplesSent = 0L
             var lastLog = System.currentTimeMillis()
             var accSq = 0L; var accN = 0L; var accFrames = 0L
             while (running) {
                 val n = try { record.read(chunk, 0, chunk.size) } catch (_: Exception) { -1 }
                 if (n > 0) {
-                    safePcm(client, chunk, n, sr)
+                    if (aacCodec != null) {
+                        feedAac(aacCodec, client, chunk, n, sr, samplesSent)
+                        samplesSent += n / 2
+                    } else {
+                        safePcm(client, chunk, n, sr)
+                    }
                     accFrames++
                     var i = 0
                     while (i + 1 < n) {
@@ -299,10 +339,47 @@ object AudioCapture {
             }
             try { if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop() } catch (_: Exception) {}
             try { record.release() } catch (_: Exception) {}
+            try { aacCodec?.stop() } catch (_: Exception) {}
+            try { aacCodec?.release() } catch (_: Exception) {}
             running = false; isRunning = false
         }
-        Diag.log("[音频采集] 开始 来源=$label 采样率=$sr")
+        Diag.log("[音频采集] 开始 来源=$label 采样率=$sr" + if (aacCodec != null) " AAC编码" else "")
         return "ok"
+    }
+
+    /** 喂一帧 PCM 给 AAC 编码器并排空输出裸帧发送；编码器满时丢弃本帧保实时（不阻塞采集）。 */
+    private fun feedAac(codec: MediaCodec, client: AgentClient, pcm: ByteArray, n: Int, sr: Int, samplesSent: Long) {
+        try {
+            val idx = codec.dequeueInputBuffer(10_000)
+            if (idx >= 0) {
+                val buf = codec.getInputBuffer(idx)
+                if (buf != null) {
+                    buf.clear()
+                    buf.put(pcm, 0, minOf(n, buf.capacity()))
+                    codec.queueInputBuffer(idx, 0, minOf(n, buf.capacity()),
+                        samplesSent * 1_000_000L / sr, 0)
+                }
+            }
+        } catch (_: Exception) {}
+        val info = MediaCodec.BufferInfo()
+        while (true) {
+            val idx = try { codec.dequeueOutputBuffer(info, 0) } catch (_: Exception) { return }
+            if (idx < 0) return
+            try {
+                val buf = codec.getOutputBuffer(idx)
+                if (buf != null && info.size > 0 &&
+                    (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    buf.position(info.offset)
+                    buf.limit(info.offset + info.size)
+                    val frame = ByteArray(info.size)
+                    buf.get(frame)
+                    safeAudio(client, frame, frame.size, sr, 1)
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { codec.releaseOutputBuffer(idx, false) } catch (_: Exception) {}
+            }
+        }
     }
 
     // ---------------- shell 身份内录（AudioEngine: playback / output / legacy） ----------------

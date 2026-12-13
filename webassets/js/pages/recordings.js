@@ -6,6 +6,7 @@ import { currentDeviceId, onDevicesChange } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
+import { createAacDecoder } from '../features/aac.js';
 import { friendlyError } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
@@ -287,12 +288,9 @@ function ensureAudio() {
 }
 
 let playNext = 0;
-function playPcm(pcm, sr) {
+function playBuffer(buf) {
   const c = ensureAudio();
   if (!c) return;
-  const buf = c.createBuffer(1, pcm.length, sr || 44100);
-  const ch = buf.getChannelData(0);
-  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
   const src = c.createBufferSource();
   src.buffer = buf;
   src.connect(c.destination);
@@ -301,6 +299,15 @@ function playPcm(pcm, sr) {
   try { src.start(playNext); } catch (_) {}
   playNext += buf.duration;
 }
+function playPcm(pcm, sr) {
+  const c = ensureAudio();
+  if (!c) return;
+  const buf = c.createBuffer(1, pcm.length, sr || 44100);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  playBuffer(buf);
+}
+const aacDecoder = createAacDecoder(ensureAudio, playBuffer);
 
 function onAudioBinary(u8) {
   if (!u8 || u8.byteLength < 8 || u8[0] !== 3 || (!state.talkOn && !state.listenOn)) return;
@@ -308,7 +315,9 @@ function onAudioBinary(u8) {
   const sr = dv.getUint32(2, true);
   if (sr < 8000 || sr > 48000) return;
   const payload = u8.subarray(6);
-  if (!payload.byteLength || payload.byteLength % 2) return;
+  if (!payload.byteLength) return;
+  if (u8[1] & 1) { aacDecoder.push(payload.slice(), sr); return; }
+  if (payload.byteLength % 2) return;
   playPcm(new Int16Array(payload.slice().buffer, 0, payload.byteLength / 2), sr);
 }
 
@@ -319,7 +328,7 @@ async function startListen() {
   if (state.talkOn || state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
   setMsg(t('rec_listen_starting'), 'secondary');
   try {
-    const j = await post('/api/audio/start', { source: 'mic', forceWs: true });
+    const j = await post('/api/audio/start', { source: 'mic', forceWs: true, aac: true });
     if (!j.started) throw new Error(j.reason || t('rec_mic_start_fail'));
     ensureAudio();
     state.listenOn = true;
@@ -334,6 +343,7 @@ async function startListen() {
 
 async function stopListen(silent = false) {
   state.listenOn = false;
+  aacDecoder.reset();
   try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}
   setButton($('#recListen'), false, t('rec_listen'));
   setStatus('rec_idle');
@@ -353,14 +363,52 @@ function pcm16Bytes(float32, inRate, outRate = 44100) {
   return new Uint8Array(out.buffer);
 }
 
-/** 对讲音频帧：[0]=3 [1]=0 [2..5]=sampleRate uint32 LE [6..]=PCM16LE */
-function audioFrame(pcm, sr = 44100) {
-  const out = new Uint8Array(6 + pcm.byteLength);
+/** 对讲音频帧：[0]=3 [1]=flags(bit0=AAC) [2..5]=sampleRate uint32 LE [6..]=载荷 */
+function audioFrame(data, sr = 44100, flags = 0) {
+  const out = new Uint8Array(6 + data.byteLength);
   out[0] = 3;
-  out[1] = 0;
+  out[1] = flags;
   new DataView(out.buffer).setUint32(2, sr, true);
-  out.set(pcm, 6);
+  out.set(data, 6);
   return out;
+}
+
+/** 浏览器麦克风 AAC 编码器（WebCodecs）；不支持返回 null，调用方明示回退 PCM。 */
+async function createTalkEncoder() {
+  if (typeof AudioEncoder === 'undefined') return null;
+  const config = { codec: 'mp4a.40.2', sampleRate: 44100, numberOfChannels: 1, bitrate: 64000, aac: { format: 'aac' } };
+  try {
+    const support = await AudioEncoder.isConfigSupported(config);
+    if (!support.supported) return null;
+  } catch (_) { return null; }
+  let timestamp = 0;
+  const encoder = new AudioEncoder({
+    output: chunk => {
+      if (!state.talkOn || !state.wsReady || !state.ws) return;
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      state.ws.sendBinary(audioFrame(data, 44100, 1));
+    },
+    error: () => { state.aacEncoder = null; },
+  });
+  try { encoder.configure(config); } catch (_) { return null; }
+  return {
+    encode(float32, inRate) {
+      // 重采样到 44100 后按 f32-planar 喂编码器
+      const ratio = inRate / 44100;
+      const n = Math.floor(float32.length / ratio);
+      const data = new Float32Array(n);
+      for (let i = 0; i < n; i++) data[i] = float32[Math.floor(i * ratio)] || 0;
+      const audioData = new AudioData({
+        format: 'f32-planar', sampleRate: 44100, numberOfFrames: n,
+        numberOfChannels: 1, timestamp, data,
+      });
+      timestamp += Math.round(n * 1e6 / 44100);
+      try { encoder.encode(audioData); } catch (_) {}
+      audioData.close();
+    },
+    close() { try { encoder.close(); } catch (_) {} },
+  };
 }
 
 async function startTalk() {
@@ -373,7 +421,7 @@ async function startTalk() {
   }
   setMsg(t('rec_talk_starting'), 'secondary');
   try {
-    const j = await post('/api/audio/start', { source: 'mic', forceWs: true });
+    const j = await post('/api/audio/start', { source: 'mic', forceWs: true, aac: true });
     if (!j.started) throw new Error(j.reason || t('rec_mic_start_fail'));
     ensureAudio();
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -385,10 +433,15 @@ async function startTalk() {
     const node = c.createScriptProcessor(4096, 1, 1);
     const mute = c.createGain();
     mute.gain.value = 0;
+    state.aacEncoder = await createTalkEncoder();
     node.onaudioprocess = e => {
       if (!state.talkOn || !state.wsReady || !state.ws) return;
-      const pcm = pcm16Bytes(e.inputBuffer.getChannelData(0), c.sampleRate, 44100);
-      state.ws.sendBinary(audioFrame(pcm, 44100));
+      if (state.aacEncoder) {
+        state.aacEncoder.encode(e.inputBuffer.getChannelData(0), c.sampleRate);
+      } else {
+        const pcm = pcm16Bytes(e.inputBuffer.getChannelData(0), c.sampleRate, 44100);
+        state.ws.sendBinary(audioFrame(pcm, 44100, 0));
+      }
     };
     src.connect(node); node.connect(mute); mute.connect(c.destination);
     state.micNode = { src, node, mute };
@@ -404,6 +457,8 @@ async function startTalk() {
 
 async function stopTalk(silent = false) {
   state.talkOn = false;
+  aacDecoder.reset();
+  if (state.aacEncoder) { try { state.aacEncoder.close(); } catch (_) {} state.aacEncoder = null; }
   if (state.micNode) {
     try { state.micNode.node.disconnect(); state.micNode.src.disconnect(); state.micNode.mute.disconnect(); } catch (_) {}
     state.micNode = null;

@@ -167,7 +167,7 @@ func (s *Server) handleRecordingStart(w http.ResponseWriter, r *http.Request, se
 	if src != "internal" && src != "mic" {
 		src = "mic"
 	}
-	res, code, reason := s.doRelay(r, sess, "audio_start", map[string]any{"source": src, "forceWs": true}, 10000)
+	res, code, reason := s.doRelay(r, sess, "audio_start", map[string]any{"source": src, "forceWs": true, "aac": false}, 10000)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return

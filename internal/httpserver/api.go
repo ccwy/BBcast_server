@@ -1235,6 +1235,7 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 	var req struct {
 		Source  string `json:"source"`
 		ForceWs bool   `json:"forceWs"`
+		Aac     bool   `json:"aac"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	args := map[string]any{}
@@ -1243,6 +1244,9 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 	}
 	if req.ForceWs {
 		args["forceWs"] = true
+	}
+	if req.Aac {
+		args["aac"] = true
 	}
 	// auto/shell 会按版本逐层尝试内录模式（拉引擎、握手、失败回退），给足时间避免误报超时。
 	relayTimeout := 8000

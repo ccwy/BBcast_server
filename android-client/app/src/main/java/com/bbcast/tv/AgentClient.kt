@@ -44,8 +44,8 @@ class AgentClient(
         fun onConfig(diag: Boolean?, diagLogLines: Int)
         /** WebRTC 信令（offer/ice/restart/cancel），由 [com.bbcast.tv.rtc.RtcSession] 处理 */
         fun onRtc(data: JSONObject)
-        /** 服务端下发的二进制对讲音频（PCM16LE），直接写设备扬声器，不再走 Base64/JSON。 */
-        fun onAudioBinary(pcm: ByteArray, sampleRate: Int)
+        /** 服务端下发的二进制对讲音频：flags bit0=1 为 AAC 裸帧，否则 PCM16LE。 */
+        fun onAudioBinary(data: ByteArray, sampleRate: Int, flags: Int)
         fun onClosed(reason: String)
     }
 
@@ -166,7 +166,7 @@ class AgentClient(
 
     /**
      * 服务端下行二进制帧（目前只有实时对讲音频）：
-     * [0]=3 [1]=flags [2..5]=sampleRate uint32 LE [6..]=PCM16LE。
+     * [0]=3 [1]=flags(bit0=AAC) [2..5]=sampleRate uint32 LE [6..]=载荷。
      * 其他类型直接丢弃，避免把未知二进制误当音频播放。
      */
     private fun handleBinary(data: ByteArray) {
@@ -176,9 +176,11 @@ class AgentClient(
             ((data[4].toInt() and 0xff) shl 16) or
             ((data[5].toInt() and 0xff) shl 24)
         if (sr < 8000 || sr > 48000) return
-        val pcm = data.copyOfRange(6, data.size)
-        if (pcm.isEmpty() || pcm.size % 2 != 0) return
-        listener.onAudioBinary(pcm, sr)
+        val flags = data[1].toInt() and 0xff
+        val payload = data.copyOfRange(6, data.size)
+        if (payload.isEmpty()) return
+        if (flags and 1 == 0 && payload.size % 2 != 0) return
+        listener.onAudioBinary(payload, sr, flags)
     }
 
     fun sendHeartbeat() {
@@ -243,14 +245,14 @@ class AgentClient(
         }
     }
 
-    /** 音频：发送一帧 PCM16 二进制（单声道）。
-     *  帧格式：[0]=kind(3=音频), [1]=flags, [2..5]=sampleRate uint32 LE, [6..]=PCM16LE。
-     *  WSS/RTC 回退都走二进制，不再 Base64。 */
-    fun sendAudio(pcm: ByteArray, sampleRate: Int) {
+    /** 音频：发送一帧音频二进制（单声道）。
+     *  帧格式：[0]=kind(3=音频), [1]=flags(bit0=AAC 裸帧，否则 PCM16LE),
+     *  [2..5]=sampleRate uint32 LE, [6..]=载荷。WSS/RTC 回退都走二进制，不再 Base64。 */
+    fun sendAudio(pcm: ByteArray, sampleRate: Int, flags: Int = 0) {
         if (pcm.isEmpty()) return
         val out = ByteArray(pcm.size + 6)
         out[0] = 3
-        out[1] = 0
+        out[1] = flags.toByte()
         out[2] = (sampleRate and 0xff).toByte()
         out[3] = ((sampleRate ushr 8) and 0xff).toByte()
         out[4] = ((sampleRate ushr 16) and 0xff).toByte()

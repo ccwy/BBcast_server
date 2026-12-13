@@ -46,7 +46,7 @@ object RtcSession {
 
     fun sendVideo(frame: ByteArray, key: Boolean): Boolean = false
 
-    fun sendAudio(pcm: ByteArray, length: Int, sampleRate: Int): Boolean = false
+    fun sendAudio(pcm: ByteArray, length: Int, sampleRate: Int, flags: Int = 0): Boolean = false
 
     fun sendConfig(codec: String, spsPpsBase64: String) {}
 

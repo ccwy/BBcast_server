@@ -299,9 +299,10 @@ class AgentService : Service() {
                     }
                 }
 
-                // 浏览器实时对讲：服务端下发的二进制 PCM16，直接写扬声器，不再 Base64 解码。
-                override fun onAudioBinary(pcm: ByteArray, sampleRate: Int) {
-                    AudioPlayer.write(pcm, sampleRate)
+                // 浏览器实时对讲：AAC 裸帧先解码，PCM 直接写扬声器，不再 Base64 解码。
+                override fun onAudioBinary(data: ByteArray, sampleRate: Int, flags: Int) {
+                    if (flags and 1 != 0) AacTalkDecoder.write(data, sampleRate)
+                    else AudioPlayer.write(data, sampleRate)
                 }
 
                 // 服务端下发诊断入口开关：只控制电视上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次

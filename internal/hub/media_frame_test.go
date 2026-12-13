@@ -18,6 +18,14 @@ func TestParseMediaFrame(t *testing.T) {
 		t.Fatal("sample rate is not little endian")
 	}
 
+	// AAC 裸帧奇数长度合法，flags bit0 标识。
+	aac := BuildAudioFrame(44100, []byte{1, 2, 3})
+	aac[1] = AudioFlagAAC
+	f, ok = ParseMediaFrame(aac)
+	if !ok || f.Flags&AudioFlagAAC == 0 || len(f.Payload) != 3 {
+		t.Fatalf("unexpected aac frame: %+v ok=%v", f, ok)
+	}
+
 	cam := BuildCameraFrame([]byte{0xff, 0xd8, 0xff})
 	f, ok = ParseMediaFrame(cam)
 	if !ok || f.Kind != MediaKindCamera || len(f.Payload) != 3 {
@@ -41,6 +49,7 @@ func TestParseMediaFrameRejectsInvalid(t *testing.T) {
 		{MediaKindAudio, 0, 0xff, 0xff, 0, 0, 1, 2}, // 采样率越界
 		{99, 0, 1, 2},        // 未知类型
 		{MediaKindCamera, 0}, // 空相机帧
+		{MediaKindAudio, 2, 0x44, 0xac, 0, 0, 1, 2}, // 未知音频 flags
 	}
 	for _, c := range cases {
 		if _, ok := ParseMediaFrame(c); ok {

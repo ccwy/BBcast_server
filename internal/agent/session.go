@@ -187,7 +187,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				continue
 			}
-			if f.Kind == hub.MediaKindAudio && s.AudioSink != nil {
+			if f.Kind == hub.MediaKindAudio && f.Flags&hub.AudioFlagAAC == 0 && s.AudioSink != nil {
 				// 录音器可能把数据交给后台写盘，复制一份，避免复用 WebSocket 读缓冲区。
 				pcm := append([]byte(nil), f.Payload...)
 				s.AudioSink.WriteAudio(d.ID, d.TenantID, pcm, int(f.SampleRate))

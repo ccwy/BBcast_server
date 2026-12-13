@@ -259,7 +259,8 @@ object CommandRouter {
                 "audio_start" -> {
                     val src = args.optString("source", "mic")
                     val forceWs = args.optBoolean("forceWs", false)
-                    val status = AudioCapture.start(ctx, client, src, forceWs)
+                    val aac = args.optBoolean("aac", false)
+                    val status = AudioCapture.start(ctx, client, src, forceWs, aac)
                     Diag.log("[音频] 开启（来源：$src）-> $status，实际来源：${AudioCapture.source}")
                     true to JSONObject().put("started", status == "ok").put("source", src)
                         .put("actualSource", if (status == "ok") AudioCapture.source else "")
@@ -297,6 +298,7 @@ object CommandRouter {
                     }
                 }
                 "audio_play_stop" -> {
+                    AacTalkDecoder.stop()
                     AudioPlayer.stop()
                     Diag.log("[通话] 已停止设备扬声器播放")
                     true to JSONObject()

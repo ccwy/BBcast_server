@@ -10,15 +10,21 @@ import "encoding/binary"
 //
 // 音频额外带 4 字节采样率（小端）：
 //
-//	[0]=3 [1]=flags [2:6]=sampleRate uint32 LE [6:] PCM16LE
+//	[0]=3 [1]=flags [2:6]=sampleRate uint32 LE [6:] 载荷
+//
+// flags bit0=1 表示载荷是 AAC-LC 裸帧（麦克风监听/对讲编码传输），
+// bit0=0 表示 PCM16LE（内录/录屏/服务端录音）。
 //
 // 屏幕视频、截屏沿用原有 [kind][flags][payload]，不改变已有视频链路。
 const (
 	MediaKindVideo      byte = 1 // H.264 Annex-B
 	MediaKindScreenJPEG byte = 2 // 看屏模式 JPEG
-	MediaKindAudio      byte = 3 // PCM16LE，带采样率
+	MediaKindAudio      byte = 3 // 音频，带采样率；flags 区分 PCM/AAC
 	MediaKindCamera     byte = 4 // 相机预览 JPEG
 )
+
+// AudioFlagAAC 是音频帧 flags bit0：载荷为 AAC-LC 裸帧（单声道）。
+const AudioFlagAAC byte = 1
 
 const (
 	mediaHeaderBytes      = 2
@@ -63,7 +69,14 @@ func ParseMediaFrame(raw []byte) (MediaFrame, bool) {
 			return MediaFrame{}, false
 		}
 		payload := raw[mediaAudioHeaderBytes:]
-		if len(payload) == 0 || len(payload) > maxAudioPayload || len(payload)%2 != 0 {
+		if len(payload) == 0 || len(payload) > maxAudioPayload {
+			return MediaFrame{}, false
+		}
+		// PCM 必须是偶数字节；AAC 裸帧长度任意。未知 flags 直接拒绝，不猜测。
+		if f.Flags&^AudioFlagAAC != 0 {
+			return MediaFrame{}, false
+		}
+		if f.Flags&AudioFlagAAC == 0 && len(payload)%2 != 0 {
 			return MediaFrame{}, false
 		}
 		f.Payload = payload
