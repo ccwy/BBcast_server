@@ -85,8 +85,7 @@ object NotifyStore {
                 dialogs.remove(id)?.dismiss()
                 val tv = android.widget.TextView(act).apply {
                     text = body; setTextIsSelectable(allowCopy); textSize = 16f
-                    setBackgroundColor(0xFFFFF8DC.toInt()) // 淡黄色
-                    setTextColor(0xFF333333.toInt())
+                    setTextColor(0xFFFFF8DC.toInt()) // 文字淡黄色
                     val pad = (20 * act.resources.displayMetrics.density).toInt(); setPadding(pad, pad, pad, pad)
                 }
                 val builder = AlertDialog.Builder(act)
@@ -98,7 +97,6 @@ object NotifyStore {
                     .setCancelable(allowClose)
                     .setOnDismissListener { dialogs.remove(id) }
                     .create()
-                dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xFFFFF8DC.toInt()))
                 dialogs[id] = dlg
                 dlg.show()
                 // 复制后不关闭弹窗：show 后重设 neutral 按钮监听，覆盖默认 dismiss
