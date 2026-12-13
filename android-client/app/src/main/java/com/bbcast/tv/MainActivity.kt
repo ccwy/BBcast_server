@@ -420,13 +420,24 @@ class MainActivity : Activity() {
                 else granted(Manifest.permission.ACCESS_FINE_LOCATION),
                 action = {
                     Diag.log("[权限] 打开定位权限设置（选始终允许）")
-                    try {
+                    if (Build.VERSION.SDK_INT < 29) {
+                        // Android 10 以下无后台定位档位，弹窗申请定位即可
+                        requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 1001)
+                    } else try {
                         startActivity(Intent("android.intent.action.MANAGE_APP_PERMISSION").apply {
+                            setPackage("com.google.android.permissioncontroller")
                             putExtra("android.intent.extra.PACKAGE_NAME", packageName)
+                            putExtra("android.intent.extra.PERMISSION_GROUP_NAME", "android.permission-group.LOCATION")
                             putExtra("android.intent.extra.PERMISSION_NAME", Manifest.permission.ACCESS_FINE_LOCATION)
                         })
                     } catch (_: Exception) {
-                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                        try {
+                            startActivity(Intent("android.intent.action.MANAGE_APP_PERMISSIONS").apply {
+                                putExtra("android.intent.extra.PACKAGE_NAME", packageName)
+                            })
+                        } catch (_: Exception) {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                        }
                     }
                 }),
             // 通知读取：跳系统“通知使用权”设置授权 BbNotificationListener
