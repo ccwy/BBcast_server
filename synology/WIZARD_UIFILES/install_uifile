@@ -53,7 +53,7 @@
           {
             "key": "wizard_client_apk_url",
             "desc": "CLIENT_APK_URL",
-            "defaultValue": ""
+            "defaultValue": "https://gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest"
           }
         ]
       },
