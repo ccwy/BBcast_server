@@ -92,7 +92,7 @@ function playPcm(pcm, sr) {
   src.buffer = buf;
   src.connect(c.destination);
   const now = c.currentTime;
-  if (audioNext < now + 0.05 || audioNext > now + 0.35) audioNext = now + 0.05;
+  if (audioNext < now + 0.02 || audioNext > now + 0.6) audioNext = now + 0.12; // 120ms 抖动缓冲防断续
   try { src.start(audioNext); } catch (_) {}
   audioNext += buf.duration;
 }

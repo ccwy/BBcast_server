@@ -43,7 +43,7 @@ import kotlin.concurrent.thread
  */
 object AudioCapture {
     private const val SR = 44100
-    private const val TARGET_READ_BYTES = 2048 // ≈23ms @44.1k
+    private const val TARGET_READ_BYTES = 4096 // ≈46ms @44.1k，读满再发避免小包断续
     private var rec: AudioRecord? = null
     private var worker: Thread? = null
     @Volatile private var running = false
@@ -183,7 +183,7 @@ object AudioCapture {
     private fun startProjection(ctx: Context, client: AgentClient): String {
         val mp: MediaProjection = ScreenCaptureService.currentProjection() ?: return "no_projection"
         val minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val buf = if (minBuf > 0) minBuf * 2 else 16384
+        val buf = if (minBuf > 0) minBuf * 4 else 32768
         val fmt = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setSampleRate(SR)
@@ -288,8 +288,16 @@ object AudioCapture {
             val chunk = ByteArray(readChunk)
             var lastLog = System.currentTimeMillis()
             var accSq = 0L; var accN = 0L; var accFrames = 0L
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
             while (running) {
-                val n = try { record.read(chunk, 0, chunk.size) } catch (_: Exception) { -1 }
+                // 读满一帧再发：AudioRecord.read 可能返回半包，小包高频发送易断续
+                var filled = 0
+                while (running && filled < chunk.size) {
+                    val r = try { record.read(chunk, filled, chunk.size - filled) } catch (_: Exception) { -1 }
+                    if (r <= 0) { filled = if (filled > 0) filled else r; break }
+                    filled += r
+                }
+                val n = filled
                 if (n > 0) {
                     if (label == "mic") applyMicGain(chunk, n)
                     safePcm(client, chunk, n, sr)

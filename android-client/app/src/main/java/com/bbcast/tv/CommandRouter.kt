@@ -25,8 +25,10 @@ object CommandRouter {
     private var lastVolumeLogged = -1
 
     suspend fun handle(ctx: Context, client: AgentClient, op: String, args: JSONObject): Pair<Boolean, JSONObject> {
-        // touch/音量/缩略图调用非常频繁，不逐条记录，避免把关键日志挤出缓冲区
-        val quiet = op == "touch" || op == "volume_set" || op == "audio_play"
+        // touch/音量/音频播放/只读轮询（如 notify_list 每5秒）调用频繁，不逐条记录，
+        // 避免刷屏把关键日志挤出缓冲区；失败仍在下方记录
+        val quiet = op == "touch" || op == "volume_set" || op == "audio_play" ||
+            op.endsWith("_list") || op == "diag_dump"
         if (!quiet) Diag.log("[指令] $op" + cmdDetail(op, args))
         val started = System.currentTimeMillis()
         val uploadLease = MediaUploader.leaseFrom(args, op)

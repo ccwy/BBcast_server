@@ -160,47 +160,19 @@ class MainActivity : Activity() {
         Diag.log("[权限] 打开定位权限设置（选始终允许）SDK=${Build.VERSION.SDK_INT}")
         if (Build.VERSION.SDK_INT < 29) {
             // Android 10 以下无后台定位档位，弹窗申请定位即可
-            Diag.log("[权限] 定位跳转走：弹窗申请（SDK<29）")
+            Diag.log("[权限] 定位跳转走：弹窗申请（安卓10以下无始终允许档位）")
             ask(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
             return
         }
-        // Android 12+ 用 APP_LOCATION_SETTINGS+data 直达本应用位置权限页；
-        // 11 以下（及 12+ 失败）用 MANAGE_APP_PERMISSION。注意权限控制器包名：
-        // AOSP/模拟器是 com.android.permissioncontroller，Pixel 是 com.google.android.permissioncontroller，
-        // 写死任一都会在另一边失败，故不指定包名优先、再逐个指定尝试。每步写诊断日志。
-        fun managePerm(pkg: String?) = Intent("android.intent.action.MANAGE_APP_PERMISSION").apply {
-            if (pkg != null) setPackage(pkg)
-            putExtra("android.intent.extra.PACKAGE_NAME", packageName)
-            putExtra("android.intent.extra.PERMISSION_GROUP_NAME", "android.permission-group.LOCATION")
-            putExtra("android.intent.extra.PERMISSION_NAME", Manifest.permission.ACCESS_FINE_LOCATION)
-            putExtra("android.intent.extra.USER", android.os.Process.myUserHandle())
-        }
-        val attempts = mutableListOf<Pair<String, Intent>>()
-        // MANAGE_APP_PERMISSION 才是定位权限详情页；APP_LOCATION_SETTINGS 只到定位总页，
-        // 且能成功打开，排前面会让尝试链提前停、永远轮不到详情页，故放后面兜底。
-        attempts += "MANAGE_APP_PERMISSION(不限包名)" to managePerm(null)
-        attempts += "MANAGE_APP_PERMISSION(com.android.permissioncontroller)" to
-            managePerm("com.android.permissioncontroller")
-        attempts += "MANAGE_APP_PERMISSION(com.google.android.permissioncontroller)" to
-            managePerm("com.google.android.permissioncontroller")
-        if (Build.VERSION.SDK_INT >= 31) {
-            attempts += "APP_LOCATION_SETTINGS+data(定位总页兜底)" to Intent(
-                "android.settings.APP_LOCATION_SETTINGS", Uri.parse("package:$packageName"))
-        }
-        attempts += "MANAGE_APP_PERMISSIONS(应用权限列表)" to
-            Intent("android.intent.action.MANAGE_APP_PERMISSIONS").apply {
-                putExtra("android.intent.extra.PACKAGE_NAME", packageName)
-            }
-        attempts += "应用详情页" to
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
-        for ((name, intent) in attempts) {
-            try {
-                startActivity(intent)
-                Diag.log("[权限] 定位跳转走：$name（已打开，是否位置权限页以画面为准）")
-                return
-            } catch (e: Exception) {
-                Diag.log("[权限] 定位跳转失败：$name ${e.javaClass.simpleName}: ${e.message}")
-            }
+        // 系统限制（真机日志证实，SDK=34）：定位权限详情页 MANAGE_APP_PERMISSION
+        // 需 GRANT_RUNTIME_PERMISSIONS 权限、APP_LOCATION_SETTINGS 无对应 Activity，
+        // 第三方应用无法直达。直接跳应用详情页，用户手动进 权限 > 位置 选“始终允许”。
+        Diag.log("[权限] 定位详情页系统限制第三方无法直达，跳应用详情页，请手动进权限>位置选始终允许")
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            Diag.log("[权限] 定位跳转走：应用详情页（手动进权限>位置选始终允许）")
+        } catch (e: Exception) {
+            Diag.log("[权限] 定位跳转失败：应用详情页 ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
