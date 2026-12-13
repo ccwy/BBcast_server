@@ -419,8 +419,15 @@ class MainActivity : Activity() {
                 if (Build.VERSION.SDK_INT >= 29) granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
                 else granted(Manifest.permission.ACCESS_FINE_LOCATION),
                 action = {
-                    Diag.log("[权限] 打开应用设置（定位选始终允许）")
-                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    Diag.log("[权限] 打开定位权限设置（选始终允许）")
+                    try {
+                        startActivity(Intent("android.intent.action.MANAGE_APP_PERMISSION").apply {
+                            putExtra("android.intent.extra.PACKAGE_NAME", packageName)
+                            putExtra("android.intent.extra.PERMISSION_NAME", Manifest.permission.ACCESS_FINE_LOCATION)
+                        })
+                    } catch (_: Exception) {
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    }
                 }),
             // 通知读取：跳系统“通知使用权”设置授权 BbNotificationListener
             SmallPerm("通知读取", emptyArray(), NotifyStore.listenerOn(this), action = {
