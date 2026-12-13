@@ -433,7 +433,12 @@ class AgentService : Service() {
                 }.start()
                 return
             }
-            if (!on) {
+            if (!granted) {
+                // USB 关着时无法授权，等用户开一次后周期补授权
+                android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed({ ensureUsbDebuggingDirect() }, 30000)
+            }
+            if (!on && granted) {
                 val ok = android.provider.Settings.Global.putInt(
                     contentResolver, android.provider.Settings.Global.ADB_ENABLED, 1)
                 Diag.log("直接写 USB 调试开关：" + if (ok) "成功" else "失败")
