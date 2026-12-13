@@ -445,6 +445,13 @@ class AgentService : Service() {
                 android.os.Handler(android.os.Looper.getMainLooper())
                     .postDelayed({ ensureUsbDebuggingDirect() }, 30000)
             }
+            if (granted && android.os.Build.VERSION.SDK_INT >= 30) {
+                // 已配对过无线调试时，写开关即可恢复 ADB 通道
+                runCatching {
+                    android.provider.Settings.Global.putInt(
+                        contentResolver, "adb_wifi_enabled", 1)
+                }
+            }
             if (!on && granted) {
                 val ok = android.provider.Settings.Global.putInt(
                     contentResolver, android.provider.Settings.Global.ADB_ENABLED, 1)
