@@ -74,7 +74,6 @@ object NotifyStore {
     fun saveSettings(ctx: Context, allowCopy: Boolean, allowClose: Boolean) {
         prefs(ctx).edit().putBoolean("notify_allow_copy", allowCopy)
             .putBoolean("notify_allow_close", allowClose).apply()
-        Diag.log("[通知] 弹窗设置已保存 allowCopy=$allowCopy allowClose=$allowClose")
         // 实时生效：已显示弹窗立即按新设置重建（重建抑制关闭上报，不撤通知栏）
         Handler(Looper.getMainLooper()).post {
             val act = MainActivity.instance
@@ -83,7 +82,6 @@ object NotifyStore {
                 dialogs.remove(id)?.let { suppressClosedReport.add(id); it.dismiss() }
                 showPopup(act, id, content.first, content.second)
             }
-            Diag.log("[通知] 已显示弹窗按新设置重建 count=${popupContents.size}")
         }
     }
     fun settingsJson(ctx: Context): JSONObject =
@@ -151,7 +149,7 @@ object NotifyStore {
             .create()
         dialogs[id] = dlg
         dlg.show()
-        Diag.log("[通知] 弹窗已显示 id=$id allowCopy=$allowCopy allowClose=$allowClose")
+        Diag.log("[通知] 弹窗显示 允许复制=$allowCopy 允许关闭=$allowClose")
         // 复制按钮紧挨关闭按钮（negative+positive 右侧相邻）；show 后重设监听，复制不关闭
         if (allowCopy) dlg.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener { v ->
             val btn = v as android.widget.Button
