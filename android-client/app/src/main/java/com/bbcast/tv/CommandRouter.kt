@@ -108,7 +108,7 @@ object CommandRouter {
                     val action = args.optString("action")
                     val cmd = when (action) {
                         "reboot" -> "reboot"
-                        "shutdown" -> "reboot -p"
+                        "shutdown" -> "svc power shutdown || setprop sys.powerctl shutdown"
                         else -> throw IllegalArgumentException("unknown action")
                     }
                     withContext(Dispatchers.IO) { Adb.exec(ctx, cmd) }
