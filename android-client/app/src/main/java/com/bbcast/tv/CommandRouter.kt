@@ -29,7 +29,6 @@ object CommandRouter {
         // 避免刷屏把关键日志挤出缓冲区；失败仍在下方记录
         val quiet = op == "touch" || op == "volume_set" || op == "audio_play" ||
             op.endsWith("_list") || op == "diag_dump" || op == "notify_settings"
-        if (!quiet) Diag.log("[指令] $op" + cmdDetail(op, args))
         val started = System.currentTimeMillis()
         val uploadLease = MediaUploader.leaseFrom(args, op)
         val result: Pair<Boolean, JSONObject> = try {
@@ -559,9 +558,6 @@ object CommandRouter {
             val reason = e.message ?: e.toString()
             Diag.log("[指令失败] $op：$reason")
             false to JSONObject().put("reason", reason)
-        }
-        if (!quiet && result.first) {
-            Diag.log("[完成] $op " + (System.currentTimeMillis() - started) + "ms")
         }
         return result
     }
