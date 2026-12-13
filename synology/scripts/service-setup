@@ -5,6 +5,11 @@ PACKAGE_BASE="/var/packages/${SYNOPKG_PKGNAME}/target"
 SVC_CWD="${SYNOPKG_PKGVAR}"
 LOG_FILE="${SYNOPKG_PKGVAR}/bbcast.log"
 PID_FILE="${SYNOPKG_PKGVAR}/bbcast.pid"
-SERVICE_COMMAND[0]="${PACKAGE_BASE}/bin/bbcast-server -data ${SYNOPKG_PKGVAR} -addr :23676 -webassets ${PACKAGE_BASE}/webassets"
+[ -r "/var/packages/${SYNOPKG_PKGNAME}/etc/installer-variables" ] && . "/var/packages/${SYNOPKG_PKGNAME}/etc/installer-variables" 2>/dev/null
+[ -n "${wizard_turn_public_ip:-}" ] && export TURN_PUBLIC_IP="${wizard_turn_public_ip}"
+CERT_OPT=""; [ -n "${wizard_cert_dir:-}" ] && CERT_OPT="-cert-dir ${wizard_cert_dir}"
+ADMIN_OPT=""; [ -n "${wizard_admin_user:-}" ] && ADMIN_OPT="-admin-user ${wizard_admin_user}"
+[ -n "${wizard_admin_pass:-}" ] && ADMIN_OPT="${ADMIN_OPT} -admin-pass ${wizard_admin_pass}"
+SERVICE_COMMAND[0]="${PACKAGE_BASE}/bin/bbcast-server -data ${SYNOPKG_PKGVAR} -addr :23676 -webassets ${PACKAGE_BASE}/webassets ${CERT_OPT} ${ADMIN_OPT}"
 SVC_BACKGROUND=y
 SVC_WRITE_PID=y

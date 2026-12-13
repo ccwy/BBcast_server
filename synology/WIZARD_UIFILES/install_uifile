@@ -1,0 +1,20 @@
+[{
+  "step_title": "BBcast 设置",
+  "items": [{
+    "type": "textfield",
+    "desc": "证书目录（放 server.crt + server.key，留空用套件 var/certs）",
+    "subitems": [{ "key": "wizard_cert_dir", "desc": "证书目录路径", "defaultValue": "" }]
+  }, {
+    "type": "textfield",
+    "desc": "TURN 公网 IP 或域名（留空不启用 TURN）",
+    "subitems": [{ "key": "wizard_turn_public_ip", "desc": "TURN_PUBLIC_IP", "defaultValue": "" }]
+  }, {
+    "type": "textfield",
+    "desc": "管理员用户名",
+    "subitems": [{ "key": "wizard_admin_user", "desc": "管理员用户名", "defaultValue": "admin" }]
+  }, {
+    "type": "textfield",
+    "desc": "管理员密码（留空首次随机生成看日志）",
+    "subitems": [{ "key": "wizard_admin_pass", "desc": "管理员密码", "defaultValue": "" }]
+  }]
+}]

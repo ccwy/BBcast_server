@@ -74,5 +74,9 @@ save_wizard_variables ()
     if [ -n "${SHARE_PATH}" ]; then
         echo "SHARE_PATH=${SHARE_PATH}" >> ${INST_VARIABLES}
     fi
+    for _k in wizard_cert_dir wizard_turn_public_ip wizard_admin_user wizard_admin_pass; do
+        eval "_v=\${${_k}:-}"
+        echo "${_k}=${_v}" >> ${INST_VARIABLES}
+    done
 }
 
