@@ -432,8 +432,15 @@ class MainActivity : Activity() {
             // 通知读取：跳系统“通知使用权”设置授权 BbNotificationListener
             SmallPerm("通知读取", emptyArray(), NotifyStore.listenerOn(this), action = {
                 Diag.log("[权限] 打开通知使用权设置")
-                try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-                catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                try {
+                    startActivity(Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS").apply {
+                        putExtra("android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+                            android.content.ComponentName(this@MainActivity, BbNotificationListener::class.java).flattenToString())
+                    })
+                } catch (_: Exception) {
+                    try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                    catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                }
             }),
             SmallPerm("短信（读取/发送）", arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS),
                 granted(Manifest.permission.READ_SMS) && granted(Manifest.permission.SEND_SMS)),
