@@ -66,14 +66,6 @@ object Camera2Stream {
     @Volatile private var appCtx: Context? = null
     @Volatile private var previewW = 640
     @Volatile private var previewH = 480
-    /** 首帧亮度均值（Y 平面抽样），-1=尚未收到帧；纯黑帧约 16（limited range）或 0 */
-    @Volatile private var firstFrameMean = -1
-    @Volatile private var firstFrameLogged = false
-    /** 当前相机支持的 AE 帧率范围，null=不设置 */
-    @Volatile private var aeFpsRange: android.util.Range<Int>? = null
-
-    /** 亮度均值低于此值判定全黑（黑电平 16，留少量余量）；等 AE 收敛后仍全黑则换相机 */
-    private const val BLACK_MEAN_MAX = 18
 
     fun isStreaming(): Boolean = streaming
     fun isRecording(): Boolean = recorder != null
@@ -96,56 +88,37 @@ object Camera2Stream {
 
         val manager = ctx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
             ?: throw IllegalStateException("设备不支持 Camera2")
-        val candidates = rankedCameraIds(manager, wantedFacing)
-        if (candidates.isEmpty()) {
-            throw IllegalStateException(if (wantedFacing == "front") "设备没有前置摄像头" else "设备没有后置摄像头")
-        }
-        ensureThread()
-        // 逐个候选尝试：打开失败或等 AE 收敛后仍全黑，关掉换下一个同朝向相机
-        var lastError: Exception? = null
-        for ((index, id) in candidates.withIndex()) {
-            try {
-                tryStartPreview(manager, id)
-                return true
-            } catch (e: Exception) {
-                lastError = e
-                Diag.log("[相机2] 相机 id=$id 启动失败（${index + 1}/${candidates.size}）：${describe(e)}" +
-                    if (index + 1 < candidates.size) "，换下一个相机重试" else "")
-                cleanup()
-            }
-        }
-        throw IllegalStateException("Camera2 启动预览失败：${describe(lastError ?: IllegalStateException("无可用相机"))}")
-    }
-
-    /** 打开单个相机并等非全黑首帧（给 AE 收敛时间）；全黑/超时抛异常由上层换相机。 */
-    private fun tryStartPreview(manager: CameraManager, id: String) {
+        val id = pickCameraId(manager, wantedFacing)
+            ?: throw IllegalStateException(if (wantedFacing == "front") "设备没有前置摄像头" else "设备没有后置摄像头")
         cameraId = id
         val chars = manager.getCameraCharacteristics(id)
         sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
         val level = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
         val size = pickSize(chars, ImageFormat.YUV_420_888, 640, 480)
         previewW = size.width; previewH = size.height
-        aeFpsRange = pickAeFpsRange(chars)
-        firstFrameMean = -1
-        firstFrameLogged = false
 
+        ensureThread()
         val firstFrame = CountDownLatch(1)
-        val r = ImageReader.newInstance(previewW, previewH, ImageFormat.YUV_420_888, 3)
-        reader = r
-        r.setOnImageAvailableListener({ rd -> onImage(rd, firstFrame) }, handler)
+        try {
+            val r = ImageReader.newInstance(previewW, previewH, ImageFormat.YUV_420_888, 3)
+            reader = r
+            r.setOnImageAvailableListener({ rd -> onImage(rd, firstFrame) }, handler)
 
-        device = openDevice(manager, id)
-        session = createSession(device!!, listOf(r.surface))
-        startRepeating(listOf(r.surface))
-        if (!firstFrame.await(5, TimeUnit.SECONDS)) {
-            throw IllegalStateException(
-                if (firstFrameMean in 0..BLACK_MEAN_MAX)
-                    "Camera2 画面全黑（亮度均值=$firstFrameMean，${previewW}x${previewH}）"
-                else "Camera2 已打开但 5 秒内没有有效画面（${previewW}x${previewH}）")
+            device = openDevice(manager, id)
+            session = createSession(device!!, listOf(r.surface))
+            startRepeating(listOf(r.surface))
+            if (!firstFrame.await(5, TimeUnit.SECONDS)) {
+                throw IllegalStateException("Camera2 已打开但 5 秒内没有有效画面（${previewW}x${previewH}）")
+            }
+            streaming = true
+            framesSent = 0
+            Diag.log("[相机2] 预览已开启 id=$id ${previewW}x${previewH}@${targetFps}fps level=$level（有效首帧已到达）")
+            return true
+        } catch (e: Exception) {
+            Diag.log("[相机2] 启动预览失败：${describe(e)}")
+            cleanup()
+            throw IllegalStateException("Camera2 启动预览失败：${describe(e)}")
         }
-        streaming = true
-        framesSent = 0
-        Diag.log("[相机2] 预览已开启 id=$id ${previewW}x${previewH}@${targetFps}fps level=$level（有效首帧亮度均值=$firstFrameMean）")
     }
 
     private fun onImage(rd: ImageReader, firstFrame: CountDownLatch) {
@@ -154,19 +127,15 @@ object Camera2Stream {
             image = rd.acquireLatestImage() ?: return
             val nowElapsed = SystemClock.elapsedRealtime()
             if (firstFrame.count > 0L) {
-                // 首帧有效性看亮度均值：纯黑帧 Y≈16 非零，只查非零会把黑屏当有效画面。
-                // 全黑时不回传、不计数，继续等 AE 收敛；超时由启动方换相机。
-                val mean = frameBrightnessMean(image)
-                firstFrameMean = mean
-                if (!firstFrameLogged) {
-                    firstFrameLogged = true
-                    Diag.log("[相机2] 首帧亮度均值=$mean（全黑阈值<=$BLACK_MEAN_MAX）")
-                }
-                if (mean > BLACK_MEAN_MAX) {
+                // 首帧有效性：Y 平面不能全 0
+                val y = image.planes[0].buffer.duplicate()
+                var nonZero = false
+                val probe = ByteArray(minOf(y.remaining(), 4096))
+                y.get(probe)
+                for (b in probe) if (b.toInt() != 0) { nonZero = true; break }
+                if (nonZero) {
                     lastFrameAt = nowElapsed
                     firstFrame.countDown()
-                } else {
-                    return
                 }
             } else {
                 lastFrameAt = nowElapsed
@@ -284,13 +253,7 @@ object Camera2Stream {
         }
         val jpeg = nv21ToJpeg(snap, latestFrameW, latestFrameH)
         if (jpeg.size < 512) throw IllegalStateException("拍照失败：画面为空")
-        // NV21 前 w*h 字节是 Y 平面，抽样亮度均值便于对照黑图问题
-        var sum = 0L; var n = 0L
-        val yEnd = minOf(snap.size, latestFrameW * latestFrameH)
-        var i = 0
-        while (i < yEnd) { sum += snap[i].toInt() and 0xFF; n++; i += 97 }
-        val mean = if (n > 0) sum / n else 0
-        Diag.log("[相机2] 从预览帧拍照 ${latestFrameW}x${latestFrameH} ${jpeg.size / 1024}KB 亮度均值=$mean")
+        Diag.log("[相机2] 从预览帧拍照 ${latestFrameW}x${latestFrameH} ${jpeg.size / 1024}KB")
         return jpeg
     }
 
@@ -353,22 +316,13 @@ object Camera2Stream {
         val s = session ?: throw IllegalStateException("相机会话未创建")
         val builder = dev.createCaptureRequest(if (record) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW)
         for (surface in surfaces) builder.addTarget(surface)
-        // 明确全自动 3A：CONTROL_MODE_AUTO 下 AE/AWB/AF 才按各自模式工作，
-        // 部分模拟器/HAL 在模板默认值下 AE 不收敛、画面一直全黑。
-        builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-        builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
-        aeFpsRange?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
         s.setRepeatingRequest(builder.build(), null, handler)
     }
 
-    /**
-     * 按朝向列候选相机（无 YUV 输出的深度/红外等直接排除），按硬件等级排序后逐个尝试。
-     * 注意等级常量数值不是优劣序：LIMITED=0、FULL=1、LEGACY=2、LEVEL_3=3、EXTERNAL=4，
-     * 直接取最大值会选到 LEGACY/外接辅助相机（可能出黑帧），必须映射成评分。
-     */
-    private fun rankedCameraIds(manager: CameraManager, facing: String): List<String> {
+    /** 按朝向选相机：优先非 LEGACY、非辅助（深度/红外等无 YUV 输出的直接排除）。 */
+    private fun pickCameraId(manager: CameraManager, facing: String): String? {
         val want = if (facing == "front") CameraCharacteristics.LENS_FACING_FRONT
             else CameraCharacteristics.LENS_FACING_BACK
         val candidates = mutableListOf<Pair<String, Int>>()
@@ -381,49 +335,13 @@ object Camera2Stream {
                 if (yuvSizes.isNullOrEmpty()) continue
                 val level = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
                     ?: CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
-                val score = when (level) {
-                    CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> 4
-                    CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> 3
-                    CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> 2
-                    CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL -> 1
-                    else -> 0 // LEGACY
-                }
-                candidates += id to score
+                candidates += id to level
             } catch (_: Exception) {
             }
         }
-        // 评分高优先，同级保持枚举顺序（主摄通常在前）；sortedByDescending 是稳定排序
-        val ranked = candidates.sortedByDescending { it.second }.map { it.first }
-        if (ranked.size > 1) Diag.log("[相机2] 同朝向候选相机顺序：${ranked.joinToString(",")}")
-        return ranked
-    }
-
-    /** AE 帧率范围：下限越低暗光曝光越充分，同下限取上限高者；无可用范围返回 null。 */
-    private fun pickAeFpsRange(chars: CameraCharacteristics): android.util.Range<Int>? {
-        val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-        if (ranges.isNullOrEmpty()) return null
-        return ranges.minWithOrNull(compareBy({ it.lower }, { -it.upper }))
-    }
-
-    /** Y 平面亮度均值（0~255，stride 感知网格抽样），用于全黑判定与诊断日志。 */
-    private fun frameBrightnessMean(image: Image): Int {
-        val plane = image.planes[0]
-        val buf = plane.buffer.duplicate()
-        val w = image.width; val h = image.height
-        val stepX = maxOf(1, w / 64); val stepY = maxOf(1, h / 48)
-        var sum = 0L; var n = 0L
-        var row = 0
-        while (row < h) {
-            var col = 0
-            val rowBase = row * plane.rowStride
-            while (col < w) {
-                val idx = rowBase + col * plane.pixelStride
-                if (idx < buf.limit()) { sum += buf.get(idx).toInt() and 0xFF; n++ }
-                col += stepX
-            }
-            row += stepY
-        }
-        return if (n > 0) (sum / n).toInt() else 0
+        if (candidates.isEmpty()) return null
+        // 硬件等级越高越优先（FULL > LIMITED > LEGACY），同级保持枚举顺序（主摄通常在前）
+        return candidates.maxByOrNull { it.second }?.first
     }
 
     private fun pickSize(chars: CameraCharacteristics, format: Int?, targetW: Int, targetH: Int): Size {
@@ -446,20 +364,10 @@ object Camera2Stream {
         val yPlane = image.planes[0]
         val yBuf = yPlane.buffer.duplicate()
         var pos = 0
-        if (yPlane.pixelStride == 1) {
-            for (row in 0 until h) {
-                yBuf.position(row * yPlane.rowStride)
-                yBuf.get(out, pos, w)
-                pos += w
-            }
-        } else {
-            // 个别 HAL 的 Y 平面 pixelStride>1，逐像素取样，不能整行拷贝
-            for (row in 0 until h) {
-                val rowBase = row * yPlane.rowStride
-                for (col in 0 until w) {
-                    out[pos++] = yBuf.get(rowBase + col * yPlane.pixelStride)
-                }
-            }
+        for (row in 0 until h) {
+            yBuf.position(row * yPlane.rowStride)
+            yBuf.get(out, pos, w)
+            pos += w
         }
         val uPlane = image.planes[1]
         val vPlane = image.planes[2]
