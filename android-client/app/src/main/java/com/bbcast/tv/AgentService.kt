@@ -412,7 +412,24 @@ class AgentService : Service() {
         }
     }
 
+    // 参考 TogglDev：shell 一次性授予 WRITE_SECURE_SETTINGS 后，
+    // 重启 USB 调试被关时直接写 Settings.Global 恢复，无需点开关
+    private fun ensureUsbDebuggingDirect() {
+        try {
+            val on = android.provider.Settings.Global.getInt(
+                contentResolver, android.provider.Settings.Global.ADB_ENABLED, 0) == 1
+            if (!on) {
+                val ok = android.provider.Settings.Global.putInt(
+                    contentResolver, android.provider.Settings.Global.ADB_ENABLED, 1)
+                Diag.log("直接写 USB 调试开关：" + if (ok) "成功" else "失败（未授予 WRITE_SECURE_SETTINGS）")
+            }
+        } catch (e: Exception) {
+            Diag.log("直接写 USB 调试失败：${e.javaClass.simpleName}")
+        }
+    }
+
     private fun restoreAccessibility() {
+        ensureUsbDebuggingDirect()
         if (Setup.accessibilityOn(this) || restoringAccessibility) return
         if (!getSharedPreferences("bbcast", MODE_PRIVATE).getBoolean("accessibilityEver", false)) return
         restoringAccessibility = true
