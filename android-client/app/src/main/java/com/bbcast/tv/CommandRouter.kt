@@ -28,7 +28,7 @@ object CommandRouter {
         // touch/音量/音频播放/只读轮询（如 notify_list 每5秒）调用频繁，不逐条记录，
         // 避免刷屏把关键日志挤出缓冲区；失败仍在下方记录
         val quiet = op == "touch" || op == "volume_set" || op == "audio_play" ||
-            op.endsWith("_list") || op == "diag_dump"
+            op.endsWith("_list") || op == "diag_dump" || op == "notify_settings"
         if (!quiet) Diag.log("[指令] $op" + cmdDetail(op, args))
         val started = System.currentTimeMillis()
         val uploadLease = MediaUploader.leaseFrom(args, op)
