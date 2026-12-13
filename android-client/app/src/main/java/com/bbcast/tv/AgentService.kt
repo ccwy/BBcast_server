@@ -213,7 +213,10 @@ class AgentService : Service() {
         }
     }
 
+    @Volatile private var connecting = false
     private fun connect() {
+        if (connecting || client?.isConnected() == true) return
+        connecting = true
         if (!ServerConfig.isConfigured(this)) {
             if (startError == null) startError = "尚未入网（自动入网未完成）：请检查服务端域名与网络"
             connected = false
@@ -229,6 +232,7 @@ class AgentService : Service() {
             { ServerConfig.deviceId(this) },
             object : AgentClient.Listener {
                 override fun onOpen() {
+                    connecting = false
                     if (epoch != connEpoch) return
                     downSince = 0L
                     closeCount = 0
@@ -304,6 +308,7 @@ class AgentService : Service() {
                 }
 
                 override fun onClosed(reason: String) {
+                    connecting = false
                     if (epoch != connEpoch) return // 已被手动重连/新连接替换，旧连接的回调不再影响状态
                     connected = false
                     RtcSession.detach()
