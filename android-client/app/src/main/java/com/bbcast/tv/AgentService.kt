@@ -84,6 +84,7 @@ class AgentService : Service() {
         // 保活（跨 Android 6~17）：部署周期看门狗。
         // 电池优化白名单改在 MainActivity 前台申请，后台 startActivity 会被拦截。
         KeepAlive.scheduleWatchdog(this)
+        BootJobService.schedule(this)
     }
 
     /**
