@@ -91,7 +91,7 @@ object NotifyStore {
                 val builder = AlertDialog.Builder(act)
                     .setTitle(title.ifEmpty { "BB Cast" })
                     .setView(tv)
-                if (allowCopy) builder.setNeutralButton("复制", null)
+                if (allowCopy) builder.setNegativeButton("复制", null)
                 if (allowClose) builder.setPositiveButton("关闭") { d, _ -> d.dismiss() }
                 val dlg = builder
                     .setCancelable(allowClose)
@@ -99,8 +99,8 @@ object NotifyStore {
                     .create()
                 dialogs[id] = dlg
                 dlg.show()
-                // 复制后不关闭弹窗：show 后重设 neutral 按钮监听，覆盖默认 dismiss
-                if (allowCopy) dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+                // 复制按钮紧挨关闭按钮（negative+positive 右侧相邻）；show 后重设监听，复制不关闭
+                if (allowCopy) dlg.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
                     val cm = act.getSystemService(android.content.ClipboardManager::class.java)
                     cm?.setPrimaryClip(android.content.ClipData.newPlainText("BB Cast", body))
                 }
