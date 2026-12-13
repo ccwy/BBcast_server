@@ -96,7 +96,7 @@ function renderSent() {
     resend.onclick = async () => {
       resend.disabled = true;
       try {
-        await postData('/api/notify/send', { title: it.title, body: it.body, popup: it.popup, bar: it.bar, allowCopy: it.allowCopy !== false });
+        await postData('/api/notify/send', { title: it.title, body: it.body, popup: it.popup, bar: it.bar, allowCopy: it.allowCopy !== false, allowClose: it.allowClose !== false });
         $('#notifySendMsg').textContent = t('notify_sent_ok');
         await loadSent();
       } catch (e) { $('#notifySendMsg').textContent = friendlyError(e); resend.disabled = false; }
@@ -198,6 +198,7 @@ $('#notifySend').onclick = async () => {
       popup: $('#notifyPopup').checked,
       bar: $('#notifyBar').checked,
       allowCopy: $('#notifyAllowCopy').checked,
+      allowClose: $('#notifyAllowClose').checked,
     });
     $('#notifySendMsg').textContent = t('notify_sent_ok');
     await loadSent();

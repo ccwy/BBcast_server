@@ -60,7 +60,7 @@ object NotifyStore {
 
     private fun notifId(id: String): Int = NOTIF_BASE + (id.hashCode() and 0x3FF)
 
-    fun show(ctx: Context, id: String, title: String, body: String, popup: Boolean, bar: Boolean, allowCopy: Boolean = true) {
+    fun show(ctx: Context, id: String, title: String, body: String, popup: Boolean, bar: Boolean, allowCopy: Boolean = true, allowClose: Boolean = true) {
         if (bar) {
             Notify.ensureChannel(ctx, CHANNEL, "BB Cast 消息")
             val n = Notify.builder(ctx, CHANNEL)
@@ -92,20 +92,23 @@ object NotifyStore {
                 val builder = AlertDialog.Builder(act)
                     .setTitle(title.ifEmpty { "BB Cast" })
                     .setView(tv)
-                if (allowCopy) builder.setNeutralButton("复制") { _, _ ->
-                    val cm = act.getSystemService(android.content.ClipboardManager::class.java)
-                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("BB Cast", body))
-                }
+                if (allowCopy) builder.setNeutralButton("复制", null)
+                if (allowClose) builder.setPositiveButton("关闭") { d, _ -> d.dismiss() }
                 val dlg = builder
-                    .setPositiveButton("关闭") { d, _ -> d.dismiss() }
+                    .setCancelable(allowClose)
                     .setOnDismissListener { dialogs.remove(id) }
                     .create()
                 dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xFFFFF8DC.toInt()))
                 dialogs[id] = dlg
                 dlg.show()
+                // 复制后不关闭弹窗：show 后重设 neutral 按钮监听，覆盖默认 dismiss
+                if (allowCopy) dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+                    val cm = act.getSystemService(android.content.ClipboardManager::class.java)
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("BB Cast", body))
+                }
             }
         }
-        Diag.log("[通知] 服务端通知 id=$id popup=$popup bar=$bar allowCopy=$allowCopy title=$title")
+        Diag.log("[通知] 服务端通知 id=$id popup=$popup bar=$bar allowCopy=$allowCopy allowClose=$allowClose title=$title")
     }
 
     fun close(ctx: Context, id: String) {
