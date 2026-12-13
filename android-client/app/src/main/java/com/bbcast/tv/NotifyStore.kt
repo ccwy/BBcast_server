@@ -83,9 +83,17 @@ object NotifyStore {
                     return@post
                 }
                 dialogs.remove(id)?.dismiss()
+                val tv = android.widget.TextView(act).apply {
+                    text = body; setTextIsSelectable(true); textSize = 16f
+                    val pad = (20 * act.resources.displayMetrics.density).toInt(); setPadding(pad, pad, pad, pad)
+                }
                 val dlg = AlertDialog.Builder(act)
                     .setTitle(title.ifEmpty { "BB Cast" })
-                    .setMessage(body)
+                    .setView(tv)
+                    .setNeutralButton("复制") { _, _ ->
+                        val cm = act.getSystemService(android.content.ClipboardManager::class.java)
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("BB Cast", body))
+                    }
                     .setPositiveButton("关闭") { d, _ -> d.dismiss() }
                     .setOnDismissListener { dialogs.remove(id) }
                     .create()
