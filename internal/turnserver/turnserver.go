@@ -334,7 +334,13 @@ func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (Ch
 		host = "::1"
 		network = "udp6"
 	}
-	conn, err := net.ListenPacket(network, net.JoinHostPort(host, "0"))
+	bindHost := host
+	if family == 6 {
+		if ip, err := resolveFamily(s.publicHost, 6); err == nil {
+			bindHost = ip.String()
+		}
+	}
+	conn, err := net.ListenPacket(network, net.JoinHostPort(bindHost, "0"))
 	if err != nil {
 		return CheckResult{}, fmt.Errorf("创建本机 UDP socket 失败: %w", err)
 	}
@@ -343,7 +349,7 @@ func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (Ch
 	addr := net.JoinHostPort(host, strconv.Itoa(s.port))
 	if family == 6 {
 		// pion turn 客户端不接受 [::1] 形式，用公网 IPv6 地址自检
-		if ip := net.ParseIP(normalizeHost(s.publicHost)); ip != nil && ip.To4() == nil {
+		if ip, err := resolveFamily(s.publicHost, 6); err == nil {
 			addr = net.JoinHostPort(ip.String(), strconv.Itoa(s.port))
 		}
 	}
