@@ -242,6 +242,7 @@ class AgentService : Service() {
                     connected = true
                     Diag.result("Agent", "已连接中心服务端（WSS/TLS）")
                     Diag.log("[连接] 链路已建立：设备 -> 服务端 WebSocket（WSS/TLS）")
+                    ensureUsbDebuggingDirect()
                     // 把本机仍进行中的安装状态补报给服务端，修复重连后网页一直显示“排队中”
                     Pushes.replayStatuses()
                     // WebRTC 信令复用这条已鉴权的 Agent WebSocket；RTC 媒体则走 DataChannel。
@@ -464,7 +465,6 @@ class AgentService : Service() {
     }
 
     private fun restoreAccessibility() {
-        ensureUsbDebuggingDirect()
         if (Setup.accessibilityOn(this) || restoringAccessibility) return
         if (!getSharedPreferences("bbcast", MODE_PRIVATE).getBoolean("accessibilityEver", false)) return
         restoringAccessibility = true
