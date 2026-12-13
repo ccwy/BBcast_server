@@ -416,15 +416,30 @@ class AgentService : Service() {
     // 重启 USB 调试被关时直接写 Settings.Global 恢复，无需点开关
     private fun ensureUsbDebuggingDirect() {
         try {
+            val granted = checkSelfPermission(
+                android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
             val on = android.provider.Settings.Global.getInt(
                 contentResolver, android.provider.Settings.Global.ADB_ENABLED, 0) == 1
+            if (!granted && on) {
+                // 授权只在恢复无障碍路径做过，无障碍已开时从未执行——shell 可用就补授权
+                Thread {
+                    try {
+                        Adb.exec(this, "pm grant $packageName android.permission.WRITE_SECURE_SETTINGS")
+                        Diag.log("已通过 shell 授予 WRITE_SECURE_SETTINGS")
+                    } catch (e: Exception) {
+                        Diag.log("shell 授予 WRITE_SECURE_SETTINGS 失败：${e.message}")
+                    }
+                }.start()
+                return
+            }
             if (!on) {
                 val ok = android.provider.Settings.Global.putInt(
                     contentResolver, android.provider.Settings.Global.ADB_ENABLED, 1)
-                Diag.log("直接写 USB 调试开关：" + if (ok) "成功" else "失败（未授予 WRITE_SECURE_SETTINGS）")
+                Diag.log("直接写 USB 调试开关：" + if (ok) "成功" else "失败")
             }
         } catch (e: Exception) {
-            Diag.log("直接写 USB 调试失败：${e.javaClass.simpleName}")
+            Diag.log("直接写 USB 调试失败：${e.javaClass.simpleName} ${e.message}")
         }
     }
 
