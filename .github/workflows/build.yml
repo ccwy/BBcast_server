@@ -14,11 +14,11 @@ on:
         required: true
         default: 'v0.0.0-manual'
       server_domain:
-        description: 'SERVER_DOMAIN（留空用仓库变量）'
+        description: 'SERVER_DOMAIN（留空用仓库 Secrets）'
         required: false
         default: ''
       server_pubkey:
-        description: 'SERVER_PUBKEY 证书下载地址（留空用仓库变量）'
+        description: 'SERVER_PUBKEY 证书下载地址（留空用仓库 Secrets）'
         required: false
         default: ''
 
@@ -119,17 +119,17 @@ jobs:
         env:
           VERSION: "${{ env.VERSION }}"
           SAFE_VERSION: "${{ env.SAFE_VERSION }}"
-          SERVER_DOMAIN: "${{ github.event.inputs.server_domain || vars.SERVER_DOMAIN || secrets.SERVER_DOMAIN }}"
-          SERVER_PUBKEY: "${{ github.event.inputs.server_pubkey || vars.SERVER_PUBKEY || secrets.SERVER_PUBKEY }}"
+          SERVER_DOMAIN: "${{ github.event.inputs.server_domain || secrets.SERVER_DOMAIN }}"
+          SERVER_PUBKEY: "${{ github.event.inputs.server_pubkey || secrets.SERVER_PUBKEY }}"
         run: |
           set -euo pipefail
           if [ -z "$SERVER_PUBKEY" ]; then echo "SERVER_PUBKEY(证书下载地址)为空"; exit 1; fi
           mkdir -p app/src/main/assets
-          echo "下载证书: $SERVER_PUBKEY"
+          echo "下载证书"
           curl -fsSL --retry 3 --max-time 60 "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
           echo "证书大小: $(wc -c < app/src/main/assets/server_pubkey.crt) 字节"
           chmod +x ./gradlew
-          echo "注入域名: ${SERVER_DOMAIN:-<空>}"
+          echo "注入域名"
           ./gradlew --no-daemon assembleFullDebug assembleWsonlyDebug \
             -Pbbcast.serverDomain="$SERVER_DOMAIN" --stacktrace
           rm -rf out dist
