@@ -17,7 +17,7 @@ object Notify {
     fun ensureChannel(ctx: Context, id: String, name: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = ctx.getSystemService(NotificationManager::class.java)
-            nm?.createNotificationChannel(NotificationChannel(id, name, NotificationManager.IMPORTANCE_LOW))
+            nm?.createNotificationChannel(NotificationChannel(id, name, NotificationManager.IMPORTANCE_MIN))
         }
     }
 
@@ -27,6 +27,6 @@ object Notify {
             Notification.Builder(ctx, channelId)
         } else {
             @Suppress("DEPRECATION")
-            Notification.Builder(ctx).setPriority(Notification.PRIORITY_LOW)
+            Notification.Builder(ctx).setPriority(Notification.PRIORITY_MIN)
         }
 }
