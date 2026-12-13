@@ -71,7 +71,7 @@
   "live_shot_connecting": "看屏模式：正在截屏…（无障碍/ADB，约1帧/秒）",
   "live_shot_hint": "看屏模式：Android 11 及以上优先用无障碍截屏；无障碍不可用时若 ADB 已授权会回退到 ADB。Android 6–10 用 ADB screencap（需开启 USB 调试并授权 127.0.0.1:5555），约1帧/秒。需要流畅视频请点「开启实时画面」",
   "live_shot_fail": "截屏失败：{0}",
-  "live_virtual_start": "打开虚拟屏",
+  "live_virtual_start": "开启虚拟屏",
   "live_virtual_stop": "关闭虚拟屏",
   "live_virtual_need_android10": "虚拟屏需要 Android 10 及以上",
   "live_virtual_need_adb": "虚拟屏需要先授权 ADB 调试（Android 10 及以上）",
