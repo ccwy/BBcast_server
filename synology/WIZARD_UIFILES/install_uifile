@@ -92,17 +92,6 @@
       },
       {
         "type": "textfield",
-        "desc": "时区（默认 Asia/Shanghai）",
-        "subitems": [
-          {
-            "key": "wizard_tz",
-            "desc": "TZ",
-            "defaultValue": "Asia/Shanghai"
-          }
-        ]
-      },
-      {
-        "type": "textfield",
         "desc": "启用 TURN 中转 true/false（默认 true，需填公网 IP 才真正启用）",
         "subitems": [
           {
