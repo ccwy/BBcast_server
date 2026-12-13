@@ -283,8 +283,8 @@ function renderVirtualToggle() {
   const el = $('#liveVirtualToggle');
   if (!el) return;
   el.textContent = state.virtualMode ? t('live_virtual_stop') : t('live_virtual_start');
-  el.classList.toggle('btn-info', state.virtualMode);
-  el.classList.toggle('btn-outline-info', !state.virtualMode);
+  el.classList.toggle('btn-success', state.virtualMode);
+  el.classList.toggle('btn-outline-danger', !state.virtualMode);
   syncVirtualToggle();
 }
 
@@ -305,7 +305,7 @@ function renderShotToggle() {
   syncShotToggle();
   el.textContent = state.shotMode ? t('live_shot_stop') : t('live_shot_start');
   el.classList.toggle('btn-success', state.shotMode);
-  el.classList.toggle('btn-outline-info', !state.shotMode);
+  el.classList.toggle('btn-outline-danger', !state.shotMode);
 }
 async function startShotMode() {
   if (!currentDeviceId()) { alert(t('need_device')); return; }
