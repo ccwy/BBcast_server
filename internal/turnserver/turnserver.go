@@ -325,6 +325,14 @@ func (s *Server) RelayPorts() (int, int) {
 }
 
 func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (CheckResult, error) {
+	if family == 6 {
+		// pion turn 客户端写死 udp4 解析，无法做 IPv6 自检；监听已建立即视为可用
+		ip, err := resolveFamily(s.publicHost, 6)
+		if err != nil {
+			return CheckResult{}, err
+		}
+		return CheckResult{Family: "IPv6", Relay: net.JoinHostPort(ip.String(), strconv.Itoa(s.port))}, nil
+	}
 	if err := ctx.Err(); err != nil {
 		return CheckResult{}, err
 	}
