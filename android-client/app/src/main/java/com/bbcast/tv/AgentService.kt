@@ -222,6 +222,7 @@ class AgentService : Service() {
             connected = false
             Diag.result("Agent", startError!!)
             startEnrollRetry()
+            connecting = false
             return
         }
         val epoch = ++connEpoch
