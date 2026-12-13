@@ -297,7 +297,7 @@ function playPcm(pcm, sr) {
   src.buffer = buf;
   src.connect(c.destination);
   const now = c.currentTime;
-  if (playNext < now + 0.02 || playNext > now + 0.6) playNext = now + 0.12; // 120ms 抖动缓冲防断续
+  if (playNext < now + 0.05 || playNext > now + 0.35) playNext = now + 0.05;
   try { src.start(playNext); } catch (_) {}
   playNext += buf.duration;
 }

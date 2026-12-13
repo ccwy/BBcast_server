@@ -52,7 +52,7 @@ object DeviceRecorder {
             return "file_create_failed"
         }
         val minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val buf = if (minBuf > 0) minBuf * 4 else 32768
+        val buf = if (minBuf > 0) minBuf * 2 else 16384
         val r = try {
             AudioRecord.Builder()
                 .setAudioSource(MediaRecorder.AudioSource.MIC)
@@ -97,7 +97,7 @@ object DeviceRecorder {
                 out.use { fo ->
                     while (running) {
                         val n = try { r.read(chunk, 0, chunk.size) } catch (_: Exception) { -1 }
-                        if (n > 0) { AudioCapture.applyMicGain(chunk, n); fo.write(chunk, 0, n) }
+                        if (n > 0) fo.write(chunk, 0, n)
                         else if (n < 0) break
                     }
                     fo.flush()
@@ -111,7 +111,7 @@ object DeviceRecorder {
                 isRecording = false
             }
         }
-        Diag.log("[录音] 开始 采集源=麦克风(MIC) 软件增益=4倍 name=$displayName file=${f.name}")
+        Diag.log("[录音] 开始 name=$displayName file=${f.name}")
         return "ok"
     }
 
