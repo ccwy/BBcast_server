@@ -17,14 +17,15 @@ import (
 // - 设备通知栏消息走 relay（notify_list/notify_clear），服务端不存储（中转原则）。
 // - 服务端发送的通知记录只存内存（重启清空），供网页查看已发送并远程关闭。
 type sentNotify struct {
-	ID       string `json:"id"`
-	DeviceID string `json:"deviceId"`
-	Title    string `json:"title"`
-	Body     string `json:"body"`
-	Popup    bool   `json:"popup"`
-	Bar      bool   `json:"bar"`
-	Time     int64  `json:"time"`
-	Closed   bool   `json:"closed"`
+	ID        string `json:"id"`
+	DeviceID  string `json:"deviceId"`
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	Popup     bool   `json:"popup"`
+	Bar       bool   `json:"bar"`
+	AllowCopy bool   `json:"allowCopy"`
+	Time      int64  `json:"time"`
+	Closed    bool   `json:"closed"`
 }
 
 var (
@@ -55,7 +56,9 @@ func (s *Server) handleNotifyClear(w http.ResponseWriter, r *http.Request, sess 
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	var req struct{ Key string `json:"key"` }
+	var req struct {
+		Key string `json:"key"`
+	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
 	s.relayData(w, r, sess, "notify_clear", map[string]any{"key": req.Key}, 15000)
 }
@@ -67,10 +70,11 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 		return
 	}
 	var req struct {
-		Title string `json:"title"`
-		Body  string `json:"body"`
-		Popup *bool  `json:"popup"`
-		Bar   *bool  `json:"bar"`
+		Title     string `json:"title"`
+		Body      string `json:"body"`
+		Popup     *bool  `json:"popup"`
+		Bar       *bool  `json:"bar"`
+		AllowCopy *bool  `json:"allowCopy"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "请求无效")
@@ -82,12 +86,15 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusUnprocessableEntity, "标题和内容不能都为空")
 		return
 	}
-	popup, bar := true, true
+	popup, bar, allowCopy := true, true, true
 	if req.Popup != nil {
 		popup = *req.Popup
 	}
 	if req.Bar != nil {
 		bar = *req.Bar
+	}
+	if req.AllowCopy != nil {
+		allowCopy = *req.AllowCopy
 	}
 	if !popup && !bar {
 		writeErr(w, http.StatusUnprocessableEntity, "弹窗和通知栏至少选一个")
@@ -96,7 +103,7 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 	deviceID, _ := s.currentDeviceID(sess)
 	id := newNotifyID()
 	res, code, reason := s.doRelay(r, sess, "notify_show", map[string]any{
-		"id": id, "title": req.Title, "body": req.Body, "popup": popup, "bar": bar,
+		"id": id, "title": req.Title, "body": req.Body, "popup": popup, "bar": bar, "allowCopy": allowCopy,
 	}, 15000)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
@@ -107,7 +114,7 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 		return
 	}
 	rec := sentNotify{ID: id, DeviceID: deviceID, Title: req.Title, Body: req.Body,
-		Popup: popup, Bar: bar, Time: time.Now().UnixMilli()}
+		Popup: popup, Bar: bar, AllowCopy: allowCopy, Time: time.Now().UnixMilli()}
 	sentMu.Lock()
 	sentNotifyList = append([]sentNotify{rec}, sentNotifyList...)
 	if len(sentNotifyList) > sentNotifyMax {

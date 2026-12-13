@@ -388,7 +388,7 @@ object CommandRouter {
                 "notify_show" -> {
                     // 服务端发送通知：可选弹窗/通知栏，客户端不保存，关闭即消失
                     NotifyStore.show(ctx, args.optString("id"), args.optString("title"),
-                        args.optString("body"), args.optBoolean("popup", true), args.optBoolean("bar", true))
+                        args.optString("body"), args.optBoolean("popup", true), args.optBoolean("bar", true), args.optBoolean("allowCopy", true))
                     true to JSONObject().put("id", args.optString("id"))
                 }
                 "notify_close" -> {

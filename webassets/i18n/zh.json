@@ -543,5 +543,6 @@
   "notify_need_text": "标题和内容不能都为空",
   "notify_listener_on": "通知读取已开启",
   "notify_listener_off": "通知读取未开启（设备上开启）",
-  "notify_resend": "重发"
+  "notify_resend": "重发",
+  "notify_allow_copy": "允许复制"
 }

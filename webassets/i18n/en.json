@@ -543,5 +543,6 @@
   "notify_need_text": "Title and body cannot both be empty",
   "notify_listener_on": "Notification access on",
   "notify_listener_off": "Notification access off (enable on device)",
-  "notify_resend": "Resend"
+  "notify_resend": "Resend",
+  "notify_allow_copy": "Allow copy"
 }

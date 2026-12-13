@@ -60,7 +60,7 @@ object NotifyStore {
 
     private fun notifId(id: String): Int = NOTIF_BASE + (id.hashCode() and 0x3FF)
 
-    fun show(ctx: Context, id: String, title: String, body: String, popup: Boolean, bar: Boolean) {
+    fun show(ctx: Context, id: String, title: String, body: String, popup: Boolean, bar: Boolean, allowCopy: Boolean = true) {
         if (bar) {
             Notify.ensureChannel(ctx, CHANNEL, "BB Cast 消息")
             val n = Notify.builder(ctx, CHANNEL)
@@ -84,24 +84,28 @@ object NotifyStore {
                 }
                 dialogs.remove(id)?.dismiss()
                 val tv = android.widget.TextView(act).apply {
-                    text = body; setTextIsSelectable(true); textSize = 16f
+                    text = body; setTextIsSelectable(allowCopy); textSize = 16f
+                    setBackgroundColor(0xFFFFF8DC.toInt()) // 淡黄色
+                    setTextColor(0xFF333333.toInt())
                     val pad = (20 * act.resources.displayMetrics.density).toInt(); setPadding(pad, pad, pad, pad)
                 }
-                val dlg = AlertDialog.Builder(act)
+                val builder = AlertDialog.Builder(act)
                     .setTitle(title.ifEmpty { "BB Cast" })
                     .setView(tv)
-                    .setNeutralButton("复制") { _, _ ->
-                        val cm = act.getSystemService(android.content.ClipboardManager::class.java)
-                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("BB Cast", body))
-                    }
+                if (allowCopy) builder.setNeutralButton("复制") { _, _ ->
+                    val cm = act.getSystemService(android.content.ClipboardManager::class.java)
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("BB Cast", body))
+                }
+                val dlg = builder
                     .setPositiveButton("关闭") { d, _ -> d.dismiss() }
                     .setOnDismissListener { dialogs.remove(id) }
                     .create()
+                dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xFFFFF8DC.toInt()))
                 dialogs[id] = dlg
                 dlg.show()
             }
         }
-        Diag.log("[通知] 服务端通知 id=$id popup=$popup bar=$bar title=$title")
+        Diag.log("[通知] 服务端通知 id=$id popup=$popup bar=$bar allowCopy=$allowCopy title=$title")
     }
 
     fun close(ctx: Context, id: String) {
