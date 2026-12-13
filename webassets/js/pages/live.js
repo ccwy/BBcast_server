@@ -341,6 +341,7 @@ async function startShotMode() {
 }
 async function stopShotMode() {
   state.shotMode = false; state.livePlaying = false; state.capture = 'none';
+  if (isAudioOn()) { try { await audioStop(); } catch (_) {} }
   renderCapture();
   try {
     await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_stop' }), headers: { 'Content-Type': 'application/json' } });
@@ -413,6 +414,7 @@ async function startVirtual() {
     state.virtualStarting = false;
     state.virtualMode = false;
     state.livePlaying = false;
+    if (isAudioOn()) { try { audioStop(); } catch (_) {} }
     state.capture = 'none';
     try { rtc?.close(); } catch (_) {}
     setTransport('idle', '');

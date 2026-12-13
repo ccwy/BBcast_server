@@ -81,8 +81,17 @@ object VirtualScreen {
 
         Diag.log("[虚拟屏] 启动引擎 ${size.first}x${size.second}@${dpi}dpi ${f}fps port=$port")
         Adb.exec(ctx, startCommand(ctx, size.first, size.second, dpi, f, port))
-
+        // 引擎未监听时重试等待；整轮仍拒绝说明引擎没起来，读引擎日志并重拉一次
         var last: Exception? = null
+        for (round in 0..1) {
+        if (round == 1) {
+            val elog = runCatching { Adb.exec(ctx, "tail -n 20 /data/local/tmp/bbcast_virtual.log 2>/dev/null") }.getOrDefault("")
+            Diag.log("[虚拟屏] 引擎未就绪，日志：" + elog.trim().takeLast(500).ifEmpty { "无" })
+            Diag.log("[虚拟屏] 重新启动引擎")
+            killEngine(ctx)
+            Adb.exec(ctx, startCommand(ctx, size.first, size.second, dpi, f, port))
+        }
+
         // 注意：引擎端口尚未监听时，connect 会立即返回 ECONNREFUSED（而不是等满 700ms），
         // 所以原 14 次 × 250ms 实际只等 ~3.5s；慢设备上 app_process 起引擎常来不及 → 偶发启动失败。
         // 放宽到最多 ~40 次 × 300ms（约 12s+），给引擎绑定端口留足时间。
@@ -128,6 +137,7 @@ object VirtualScreen {
                 out = null
                 Thread.sleep(300)
             }
+        }
         }
         stop()
         killEngine(ctx)
