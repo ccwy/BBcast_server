@@ -36,6 +36,6 @@ cp scripts/* "$WORK/scripts/"; cp conf/* "$WORK/conf/"; cp WIZARD_UIFILES/* "$WO
 cp icons/PACKAGE_ICON.PNG icons/PACKAGE_ICON_256.PNG "$WORK/"
 chmod 755 "$WORK/scripts/"* "$WORK/conf/"* "$WORK/WIZARD_UIFILES/"* "$WORK/INFO"
 case "$ARCH" in x64) ARCH_NAME="x86-64";; arm64) ARCH_NAME="arm64";; esac
-SPK="bbcast_dsm7_${ARCH_NAME}_${VERSION}.spk"
+SPK="bbcast-server_dsm7_${ARCH_NAME}_${VERSION}.spk"
 (cd "$WORK" && tar cpf "$OLDPWD/$SPK" --sort=name --owner=root --group=root package.tgz INFO scripts WIZARD_UIFILES conf PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG)
 echo "Done: synology/$SPK"
