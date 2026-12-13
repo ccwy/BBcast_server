@@ -921,7 +921,7 @@ for (const [id, action, label] of [['liveReboot','reboot','重启'],['liveShutdo
   const b = document.getElementById(id);
   if (b) b.onclick = async () => {
     if (!confirm('确定要' + label + '设备吗？')) return;
-    try { await api('/api/device/power?action=' + action, { method: 'POST' }); }
+    try { await api('/api/device/power?action=' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); }
     catch (e) { alert(label + '失败：' + e.message); }
   };
 }
