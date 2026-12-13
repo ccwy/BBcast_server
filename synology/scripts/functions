@@ -15,7 +15,7 @@ RSYNC="/bin/rsync -avh"
 TAR="/bin/tar"
 
 INST_ETC="/var/packages/${SYNOPKG_PKGNAME}/etc"
-INST_VARIABLES="${INST_ETC}/installer-variables"
+INST_VARIABLES="${SYNOPKG_PKGVAR}/installer-variables"
 
 
 ### Functions library
