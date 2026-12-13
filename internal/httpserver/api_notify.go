@@ -55,7 +55,9 @@ func (s *Server) handleNotifyClear(w http.ResponseWriter, r *http.Request, sess 
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	s.relayData(w, r, sess, "notify_clear", map[string]any{}, 15000)
+	var req struct{ Key string `json:"key"` }
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
+	s.relayData(w, r, sess, "notify_clear", map[string]any{"key": req.Key}, 15000)
 }
 
 // handleNotifySend 发送通知到当前设备：可选弹窗/通知栏，记录到内存已发送列表。

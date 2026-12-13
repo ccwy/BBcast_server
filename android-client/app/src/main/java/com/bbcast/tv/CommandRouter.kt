@@ -381,7 +381,8 @@ object CommandRouter {
                         .put("listenerOn", NotifyStore.listenerOn(ctx))
                 }
                 "notify_clear" -> {
-                    NotifyStore.clear()
+                    val key = args.optString("key")
+                    if (key.isEmpty()) NotifyStore.clear() else NotifyStore.remove(key)
                     true to JSONObject()
                 }
                 "notify_show" -> {

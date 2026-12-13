@@ -42,7 +42,12 @@ function render() {
     copy.className = 'btn btn-sm btn-outline-secondary';
     copy.textContent = t('notify_copy');
     copy.onclick = () => copyText([it.app, it.title, it.body].filter(Boolean).join('\n'), copy);
+    const clr = document.createElement('button');
+    clr.className = 'btn btn-sm btn-outline-danger ms-1';
+    clr.textContent = t('notify_clear');
+    clr.onclick = async () => { await postData('/api/notify/clear', { key: it.key }); loadList(); };
     actTd.appendChild(copy);
+    actTd.appendChild(clr);
     tr.appendChild(actTd);
     tb.appendChild(tr);
   });
