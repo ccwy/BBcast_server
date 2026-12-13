@@ -22,7 +22,6 @@ class BbNotificationListener : NotificationListenerService() {
     }
 
     private fun ingest(sbn: StatusBarNotification) {
-        if (sbn.packageName == packageName) return // 自己的前台/消息通知不回读
         val ex = sbn.notification.extras
         val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val body = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT)
