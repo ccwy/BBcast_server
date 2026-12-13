@@ -10,6 +10,7 @@ mountNav('notify');
 
 let items = [];
 let sent = [];
+const sentSelected = new Set();
 
 async function copyText(text, btn) {
   try {
@@ -47,26 +48,58 @@ function render() {
   });
 }
 
+function syncSentSelection() {
+  const all = $('#notifySentSelectAll');
+  all.checked = sent.length > 0 && sentSelected.size === sent.length;
+  all.indeterminate = sentSelected.size > 0 && sentSelected.size < sent.length;
+  const btn = $('#notifySentBatchDelete');
+  btn.disabled = sentSelected.size === 0;
+  btn.textContent = sentSelected.size ? t('batch_delete_n', sentSelected.size) : t('batch_delete');
+}
+
 function renderSent() {
   const tb = $('#notifySentTbody');
   tb.replaceChildren();
+  // 清掉已不存在的选中项
+  const ids = new Set(sent.map(it => it.id));
+  for (const id of [...sentSelected]) if (!ids.has(id)) sentSelected.delete(id);
   if (!sent.length) {
-    tb.innerHTML = '<tr><td colspan="4" class="text-secondary">' + esc(t('empty')) + '</td></tr>';
+    tb.innerHTML = '<tr><td colspan="6" class="text-secondary">' + esc(t('empty')) + '</td></tr>';
+    syncSentSelection();
     return;
   }
-  sent.forEach(it => {
+  sent.forEach((it, idx) => {
     const tr = document.createElement('tr');
     const mode = [it.popup ? t('notify_popup') : '', it.bar ? t('notify_bar') : ''].filter(Boolean).join(' + ');
     tr.innerHTML =
+      '<td class="small text-secondary">' + (idx + 1) + '</td>' +
       '<td class="small text-secondary text-nowrap">' + esc(fmtDateTime(it.time)) + '</td>' +
       '<td class="text-break"><strong>' + esc(it.title || '') + '</strong>' +
         (it.body ? '<div class="small text-secondary">' + esc(it.body) + '</div>' : '') + '</td>' +
       '<td class="text-nowrap small">' + esc(mode) + (it.closed ? ' · ' + esc(t('notify_closed')) : '') + '</td>';
+    const checkTd = document.createElement('td');
+    const check = document.createElement('input');
+    check.type = 'checkbox'; check.className = 'form-check-input'; check.checked = sentSelected.has(it.id);
+    check.onchange = () => { check.checked ? sentSelected.add(it.id) : sentSelected.delete(it.id); syncSentSelection(); };
+    checkTd.appendChild(check);
+    tr.insertBefore(checkTd, tr.firstChild);
     const actTd = document.createElement('td');
     actTd.className = 'text-end text-nowrap';
+    const resend = document.createElement('button');
+    resend.className = 'btn btn-sm btn-outline-primary me-1';
+    resend.textContent = t('notify_resend');
+    resend.onclick = async () => {
+      resend.disabled = true;
+      try {
+        await postData('/api/notify/send', { title: it.title, body: it.body, popup: it.popup, bar: it.bar });
+        $('#notifySendMsg').textContent = t('notify_sent_ok');
+        await loadSent();
+      } catch (e) { $('#notifySendMsg').textContent = friendlyError(e); resend.disabled = false; }
+    };
+    actTd.appendChild(resend);
     if (!it.closed) {
       const close = document.createElement('button');
-      close.className = 'btn btn-sm btn-outline-danger';
+      close.className = 'btn btn-sm btn-outline-danger me-1';
       close.textContent = t('notify_close_btn');
       close.onclick = async () => {
         close.disabled = true;
@@ -81,9 +114,22 @@ function renderSent() {
       };
       actTd.appendChild(close);
     }
+    const del = document.createElement('button');
+    del.className = 'btn btn-sm btn-outline-danger';
+    del.textContent = t('act_delete');
+    del.onclick = async () => {
+      del.disabled = true;
+      try {
+        await postData('/api/notify/sent/delete', { ids: [it.id] });
+        sentSelected.delete(it.id);
+        await loadSent();
+      } catch (e) { $('#notifySendMsg').textContent = friendlyError(e); del.disabled = false; }
+    };
+    actTd.appendChild(del);
     tr.appendChild(actTd);
     tb.appendChild(tr);
   });
+  syncSentSelection();
 }
 
 async function loadList() {
@@ -109,6 +155,19 @@ async function loadSent() {
   } catch (_) { /* 已发送记录失败不打扰实时列表 */ }
 }
 
+$('#notifySentSelectAll').onchange = e => {
+  sentSelected.clear();
+  if (e.target.checked) sent.forEach(it => sentSelected.add(it.id));
+  renderSent();
+};
+$('#notifySentBatchDelete').onclick = async () => {
+  if (!sentSelected.size || !confirm(t('batch_delete_confirm', sentSelected.size))) return;
+  try {
+    await postData('/api/notify/sent/delete', { ids: [...sentSelected] });
+    sentSelected.clear();
+    await loadSent();
+  } catch (e) { $('#notifySendMsg').textContent = friendlyError(e); }
+};
 $('#notifyRefresh').onclick = loadList;
 $('#notifyCopyAll').onclick = e => copyText(
   items.map(it => [fmtDateTime(it.time), it.app, it.title, it.body].filter(Boolean).join(' ')).join('\n'), e.target);

@@ -419,6 +419,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleNotifySent(w, r, sess)
 	case path == "/api/notify/close":
 		s.handleNotifyClose(w, r, sess)
+	case path == "/api/notify/sent/delete":
+		s.handleNotifySentDelete(w, r, sess)
 	case path == "/api/device/power":
 		s.handleDevicePower(w, r, sess)
 	case strings.HasPrefix(path, "/api/media/file/"):

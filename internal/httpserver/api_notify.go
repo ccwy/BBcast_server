@@ -152,3 +152,35 @@ func (s *Server) handleNotifyClose(w http.ResponseWriter, r *http.Request, sess 
 	}
 	sentMu.Unlock()
 }
+
+// handleNotifySentDelete 删除内存已发送记录（单条/批量，ids 数组）。
+func (s *Server) handleNotifySentDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || len(req.IDs) == 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "缺少通知 ID")
+		return
+	}
+	del := make(map[string]bool, len(req.IDs))
+	for _, id := range req.IDs {
+		del[id] = true
+	}
+	sentMu.Lock()
+	kept := sentNotifyList[:0]
+	removed := 0
+	for _, it := range sentNotifyList {
+		if del[it.ID] {
+			removed++
+			continue
+		}
+		kept = append(kept, it)
+	}
+	sentNotifyList = kept
+	sentMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"removed": removed}})
+}
