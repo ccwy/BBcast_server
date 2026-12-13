@@ -24,7 +24,6 @@ object DevSettings {
         return Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
             putExtra(EXTRA_FRAGMENT_ARG_KEY, key)
             putExtra(EXTRA_SHOW_FRAGMENT_ARGS, args)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
 
@@ -32,10 +31,9 @@ object DevSettings {
     fun open(ctx: Context, key: String): Boolean {
         if (runCatching { ctx.startActivity(intent(key)); true }.getOrDefault(false)) return true
         return runCatching {
-            ctx.startActivity(
-                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
+            val i = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            if (ctx !is android.app.Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(i)
             true
         }.getOrDefault(false)
     }
