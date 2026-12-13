@@ -56,6 +56,39 @@
             "defaultValue": ""
           }
         ]
+      },
+      {
+        "type": "textfield",
+        "desc": "TURN 监听端口 UDP/TCP（默认 3478）",
+        "subitems": [
+          {
+            "key": "wizard_turn_port",
+            "desc": "TURN_PORT",
+            "defaultValue": "3478"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "TURN relay 端口范围最小值（默认 49160）",
+        "subitems": [
+          {
+            "key": "wizard_turn_min_port",
+            "desc": "TURN_MIN_PORT",
+            "defaultValue": "49160"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "TURN relay 端口范围最大值（默认 49200）",
+        "subitems": [
+          {
+            "key": "wizard_turn_max_port",
+            "desc": "TURN_MAX_PORT",
+            "defaultValue": "49200"
+          }
+        ]
       }
     ]
   }
