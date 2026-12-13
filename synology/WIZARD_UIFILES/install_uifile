@@ -89,6 +89,61 @@
             "defaultValue": "49200"
           }
         ]
+      },
+      {
+        "type": "textfield",
+        "desc": "时区（默认 Asia/Shanghai）",
+        "subitems": [
+          {
+            "key": "wizard_tz",
+            "desc": "TZ",
+            "defaultValue": "Asia/Shanghai"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "启用 TURN 中转 true/false（默认 true，需填公网 IP 才真正启用）",
+        "subitems": [
+          {
+            "key": "wizard_turn_enabled",
+            "desc": "TURN_ENABLED",
+            "defaultValue": "true"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "TURN REST 共享密钥（留空每次启动随机，重启后旧凭据失效）",
+        "subitems": [
+          {
+            "key": "wizard_turn_secret",
+            "desc": "TURN_SECRET",
+            "defaultValue": ""
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "TURN realm（默认 bbcast）",
+        "subitems": [
+          {
+            "key": "wizard_turn_realm",
+            "desc": "TURN_REALM",
+            "defaultValue": "bbcast"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "TURN 临时凭据有效期（默认 1h）",
+        "subitems": [
+          {
+            "key": "wizard_turn_cred_ttl",
+            "desc": "TURN_CRED_TTL",
+            "defaultValue": "1h"
+          }
+        ]
       }
     ]
   }
