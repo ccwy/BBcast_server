@@ -283,7 +283,7 @@ function renderVirtualToggle() {
   const el = $('#liveVirtualToggle');
   if (!el) return;
   el.textContent = state.virtualMode ? t('live_virtual_stop') : t('live_virtual_start');
-  el.classList.toggle('btn-success', state.virtualMode);
+  el.classList.toggle('btn-info', state.virtualMode);
   el.classList.toggle('btn-outline-danger', !state.virtualMode);
   syncVirtualToggle();
 }
