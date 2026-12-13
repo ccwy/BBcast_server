@@ -23,6 +23,28 @@
             "defaultValue": ""
           }
         ]
+      },
+      {
+        "type": "textfield",
+        "desc": "日志等级 debug/info/warn/error（默认 info，debug 输出全部含访问日志）",
+        "subitems": [
+          {
+            "key": "wizard_log_level",
+            "desc": "LOG_LEVEL",
+            "defaultValue": "info"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "诊断日志保留/展示条数（默认 500）",
+        "subitems": [
+          {
+            "key": "wizard_diag_log_lines",
+            "desc": "DIAG_LOG_LINES",
+            "defaultValue": "500"
+          }
+        ]
       }
     ]
   }
