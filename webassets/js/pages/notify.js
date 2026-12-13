@@ -2,7 +2,7 @@
 // 发送通知到设备（可选弹窗/通知栏），已发送记录在服务端内存，可远程关闭。
 import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
-import { t } from '../core/i18n.js';
+import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { onDevicesChange, currentDeviceId } from '../core/devices.js';
 
@@ -143,7 +143,9 @@ $('#notifySend').onclick = async () => {
   }
 };
 
+onLangChange(() => { render(); renderSent(); });
 onDevicesChange(() => { loadList(); });
+await initI18n();
 loadList();
 loadSent();
 // 实时显示：页面可见时每 5 秒轮询设备通知栏
