@@ -18,6 +18,8 @@ import java.util.concurrent.ConcurrentLinkedDeque
  * - 设备通知栏消息由 BbNotificationListener 写入 [items]，网页 notify_list 实时读取，notify_clear 清理。
  * - 服务端下发的通知 notify_show：可选弹窗（AlertDialog，MainActivity 在前台时）+ 通知栏 Notification；
  *   客户端不保存，弹窗关闭即消失；notify_close 按 id 关弹窗并撤通知栏。
+ * - 弹窗允许复制/允许关闭是实时设置：保存在客户端 SharedPreferences（默认开），随 state 上报；
+ *   服务端 notify_settings 修改后下发保存，弹窗显示时读本地设置生效（含已显示弹窗下次）。
  */
 object NotifyStore {
     data class Item(val id: String, val pkg: String, val app: String, val title: String, val body: String, val time: Long)
@@ -55,12 +57,29 @@ object NotifyStore {
 
     // ---- 服务端下发通知：弹窗 + 通知栏，按 id 可远程关闭 ----
     private val dialogs = HashMap<String, AlertDialog>()
+    /** 用户关闭弹窗时上报服务端（AgentService 注入 WS 发送）；服务端远程关闭/同 id 替换不重复上报。 */
+    @Volatile var onClosed: ((String) -> Unit)? = null
+    private val suppressClosedReport = HashSet<String>()
     private const val CHANNEL = "bbcast_msg"
     private const val NOTIF_BASE = 0xBB00
 
     private fun notifId(id: String): Int = NOTIF_BASE + (id.hashCode() and 0x3FF)
 
-    fun show(ctx: Context, id: String, title: String, body: String, popup: Boolean, bar: Boolean, allowCopy: Boolean = true, allowClose: Boolean = true) {
+    // ---- 弹窗实时设置：允许复制 / 允许关闭，客户端保存、state 上报 ----
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
+    fun allowCopy(ctx: Context): Boolean = prefs(ctx).getBoolean("notify_allow_copy", true)
+    fun allowClose(ctx: Context): Boolean = prefs(ctx).getBoolean("notify_allow_close", true)
+    fun saveSettings(ctx: Context, allowCopy: Boolean, allowClose: Boolean) {
+        prefs(ctx).edit().putBoolean("notify_allow_copy", allowCopy)
+            .putBoolean("notify_allow_close", allowClose).apply()
+        Diag.log("[通知] 弹窗设置已保存 allowCopy=$allowCopy allowClose=$allowClose")
+    }
+    fun settingsJson(ctx: Context): JSONObject =
+        JSONObject().put("allowCopy", allowCopy(ctx)).put("allowClose", allowClose(ctx))
+
+    fun show(ctx: Context, id: String, title: String, body: String, popup: Boolean, bar: Boolean) {
+        val allowCopy = allowCopy(ctx)
+        val allowClose = allowClose(ctx)
         if (bar) {
             Notify.ensureChannel(ctx, CHANNEL, "BB Cast 消息")
             val n = Notify.builder(ctx, CHANNEL)
@@ -82,7 +101,7 @@ object NotifyStore {
                     Diag.log("[通知] 弹窗无前台界面，仅通知栏 id=$id")
                     return@post
                 }
-                dialogs.remove(id)?.dismiss()
+                dialogs.remove(id)?.let { suppressClosedReport.add(id); it.dismiss() }
                 val tv = android.widget.TextView(act).apply {
                     text = body; setTextIsSelectable(allowCopy); textSize = 16f
                     setTextColor(0xFFFFF8DC.toInt()) // 文字淡黄色
@@ -95,7 +114,15 @@ object NotifyStore {
                 if (allowClose) builder.setPositiveButton("关闭") { d, _ -> d.dismiss() }
                 val dlg = builder
                     .setCancelable(allowClose)
-                    .setOnDismissListener { dialogs.remove(id) }
+                    .setOnDismissListener {
+                        dialogs.remove(id)
+                        if (!suppressClosedReport.remove(id)) {
+                            // 用户点关闭/返回键/点外部：撤通知栏并上报，服务端标记已发送 Closed
+                            act.getSystemService(NotificationManager::class.java)?.cancel(notifId(id))
+                            Diag.log("[通知] 用户关闭弹窗，上报服务端 id=$id")
+                            onClosed?.invoke(id)
+                        }
+                    }
                     .create()
                 dialogs[id] = dlg
                 dlg.show()
@@ -110,7 +137,9 @@ object NotifyStore {
     }
 
     fun close(ctx: Context, id: String) {
-        Handler(Looper.getMainLooper()).post { dialogs.remove(id)?.dismiss() }
+        Handler(Looper.getMainLooper()).post {
+            dialogs.remove(id)?.let { suppressClosedReport.add(id); it.dismiss() }
+        }
         ctx.getSystemService(NotificationManager::class.java)?.cancel(notifId(id))
         Diag.log("[通知] 服务端关闭通知 id=$id")
     }

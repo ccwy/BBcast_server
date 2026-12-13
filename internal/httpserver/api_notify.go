@@ -14,25 +14,109 @@ import (
 )
 
 // 通知管理：
-// - 设备通知栏消息走 relay（notify_list/notify_clear），服务端不存储（中转原则）。
-// - 服务端发送的通知记录只存内存（重启清空），供网页查看已发送并远程关闭。
+//   - 设备通知栏消息走 relay（notify_list/notify_clear），服务端不存储（中转原则）。
+//   - 服务端发送的通知记录只存内存（重启清空），供网页查看已发送并远程关闭。
+//   - 弹窗允许复制/允许关闭是实时设置：默认值保存在客户端并随 state 上报，服务端内存按设备
+//     首次同步上报值；网页修改后存内存并 relay notify_settings 给客户端保存生效。
 type sentNotify struct {
-	ID         string `json:"id"`
-	DeviceID   string `json:"deviceId"`
-	Title      string `json:"title"`
-	Body       string `json:"body"`
-	Popup      bool   `json:"popup"`
-	Bar        bool   `json:"bar"`
-	AllowCopy  bool   `json:"allowCopy"`
-	AllowClose bool   `json:"allowClose"`
-	Time       int64  `json:"time"`
-	Closed     bool   `json:"closed"`
+	ID       string `json:"id"`
+	DeviceID string `json:"deviceId"`
+	Title    string `json:"title"`
+	Body     string `json:"body"`
+	Popup    bool   `json:"popup"`
+	Bar      bool   `json:"bar"`
+	Time     int64  `json:"time"`
+	Closed   bool   `json:"closed"`
 }
 
 var (
 	sentMu         sync.Mutex
 	sentNotifyList []sentNotify
 )
+
+// notifySettings 弹窗实时设置（服务端内存，按设备一份；客户端保存值为初始来源）。
+type notifySettings struct {
+	AllowCopy  bool `json:"allowCopy"`
+	AllowClose bool `json:"allowClose"`
+}
+
+var (
+	notifySettingsMu  sync.Mutex
+	notifySettingsMem = map[string]notifySettings{}
+)
+
+// syncNotifySettingsFromState 客户端 state 上报后同步设置到服务端内存。
+// 只在内存尚无该设备设置时同步（服务端重启后首次）；之后以网页修改为准，
+// 避免修改后、客户端新 state 到达前被旧上报值覆盖回滚。
+func (s *Server) syncNotifySettingsFromState(deviceID string) (notifySettings, bool) {
+	notifySettingsMu.Lock()
+	defer notifySettingsMu.Unlock()
+	if cur, ok := notifySettingsMem[deviceID]; ok {
+		return cur, true
+	}
+	dc, online := s.H.Get(deviceID)
+	if online {
+		var st struct {
+			NotifySettings *notifySettings `json:"notifySettings"`
+		}
+		if json.Unmarshal(dc.State(), &st) == nil && st.NotifySettings != nil {
+			notifySettingsMem[deviceID] = *st.NotifySettings
+			return *st.NotifySettings, true
+		}
+	}
+	return notifySettings{AllowCopy: true, AllowClose: true}, false
+}
+
+// handleNotifySettings GET 读当前设备弹窗设置（内存，首次从客户端上报同步）；
+// POST 修改：存内存并 relay notify_settings 给客户端保存，立即生效。
+func (s *Server) handleNotifySettings(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	deviceID, ok := s.currentDeviceID(sess)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no device")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		cur, synced := s.syncNotifySettingsFromState(deviceID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
+			"allowCopy": cur.AllowCopy, "allowClose": cur.AllowClose, "synced": synced}})
+	case http.MethodPost:
+		var req struct {
+			AllowCopy  *bool `json:"allowCopy"`
+			AllowClose *bool `json:"allowClose"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil ||
+			(req.AllowCopy == nil && req.AllowClose == nil) {
+			writeErr(w, http.StatusUnprocessableEntity, "请求无效")
+			return
+		}
+		cur, _ := s.syncNotifySettingsFromState(deviceID)
+		if req.AllowCopy != nil {
+			cur.AllowCopy = *req.AllowCopy
+		}
+		if req.AllowClose != nil {
+			cur.AllowClose = *req.AllowClose
+		}
+		res, code, reason := s.doRelay(r, sess, "notify_settings", map[string]any{
+			"allowCopy": cur.AllowCopy, "allowClose": cur.AllowClose,
+		}, 15000)
+		if code != http.StatusOK {
+			writeErr(w, code, reason)
+			return
+		}
+		if !res.OK {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": res.Reason})
+			return
+		}
+		notifySettingsMu.Lock()
+		notifySettingsMem[deviceID] = cur
+		notifySettingsMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
+			"allowCopy": cur.AllowCopy, "allowClose": cur.AllowClose, "synced": true}})
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
 
 const sentNotifyMax = 200
 
@@ -71,12 +155,10 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 		return
 	}
 	var req struct {
-		Title      string `json:"title"`
-		Body       string `json:"body"`
-		Popup      *bool  `json:"popup"`
-		Bar        *bool  `json:"bar"`
-		AllowCopy  *bool  `json:"allowCopy"`
-		AllowClose *bool  `json:"allowClose"`
+		Title string `json:"title"`
+		Body  string `json:"body"`
+		Popup *bool  `json:"popup"`
+		Bar   *bool  `json:"bar"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "请求无效")
@@ -88,18 +170,12 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusUnprocessableEntity, "标题和内容不能都为空")
 		return
 	}
-	popup, bar, allowCopy, allowClose := true, true, true, true
+	popup, bar := true, true
 	if req.Popup != nil {
 		popup = *req.Popup
 	}
 	if req.Bar != nil {
 		bar = *req.Bar
-	}
-	if req.AllowCopy != nil {
-		allowCopy = *req.AllowCopy
-	}
-	if req.AllowClose != nil {
-		allowClose = *req.AllowClose
 	}
 	if !popup && !bar {
 		writeErr(w, http.StatusUnprocessableEntity, "弹窗和通知栏至少选一个")
@@ -108,7 +184,7 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 	deviceID, _ := s.currentDeviceID(sess)
 	id := newNotifyID()
 	res, code, reason := s.doRelay(r, sess, "notify_show", map[string]any{
-		"id": id, "title": req.Title, "body": req.Body, "popup": popup, "bar": bar, "allowCopy": allowCopy, "allowClose": allowClose,
+		"id": id, "title": req.Title, "body": req.Body, "popup": popup, "bar": bar,
 	}, 15000)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
@@ -119,7 +195,7 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 		return
 	}
 	rec := sentNotify{ID: id, DeviceID: deviceID, Title: req.Title, Body: req.Body,
-		Popup: popup, Bar: bar, AllowCopy: allowCopy, AllowClose: allowClose, Time: time.Now().UnixMilli()}
+		Popup: popup, Bar: bar, Time: time.Now().UnixMilli()}
 	sentMu.Lock()
 	sentNotifyList = append([]sentNotify{rec}, sentNotifyList...)
 	if len(sentNotifyList) > sentNotifyMax {
@@ -140,6 +216,17 @@ func (s *Server) handleNotifySent(w http.ResponseWriter, r *http.Request, sess *
 	copy(items, sentNotifyList)
 	sentMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"items": items}})
+}
+
+// MarkNotifyClosed 客户端弹窗被用户关闭后标记内存已发送记录 Closed（agent 回调注入）。
+func MarkNotifyClosed(deviceID, id string) {
+	sentMu.Lock()
+	defer sentMu.Unlock()
+	for i := range sentNotifyList {
+		if sentNotifyList[i].ID == id && sentNotifyList[i].DeviceID == deviceID {
+			sentNotifyList[i].Closed = true
+		}
+	}
 }
 
 // handleNotifyClose 远程关闭已发送通知的弹窗并撤通知栏（relay notify_close）。

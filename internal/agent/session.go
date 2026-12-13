@@ -33,6 +33,8 @@ type Server struct {
 	AudioSink AudioSink
 	// DiagLogLines 诊断日志条数，随握手 cfg 下发给客户端（<=0 用默认 500）
 	DiagLogLines int
+	// OnNotifyClosed 客户端弹窗被用户关闭时回调（deviceID, 通知 id），供服务端标记已发送记录。
+	OnNotifyClosed func(deviceID, id string)
 }
 
 var upgrader = websocket.Upgrader{
@@ -282,6 +284,16 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				"accuracy": loc.Accuracy, "provider": loc.Provider, "ts": now.UnixMilli(),
 			}})
 			s.H.FanoutFrame(d.TenantID, d.ID, out)
+		case "notify_closed":
+			var nc struct {
+				ID string `json:"id"`
+			}
+			if len(m.Data) > 0 {
+				json.Unmarshal(m.Data, &nc)
+			}
+			if nc.ID != "" && s.OnNotifyClosed != nil {
+				s.OnNotifyClosed(d.ID, nc.ID)
+			}
 		case "push_status":
 			var ps struct {
 				PushID string `json:"pushId"`

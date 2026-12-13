@@ -206,6 +206,11 @@ class AgentClient(
 
     /** 看屏方案：发送一帧 JPEG（二进制帧，省去 base64 + JSON 包装）。
      *  帧格式：[0]=kind(2=JPEG 截屏), [1]=flags(保留), [2..]=JPEG 裸字节。 */
+    /** 弹窗被用户关闭时上报，服务端据此标记已发送记录 Closed（网页关闭按钮消失）。 */
+    fun sendNotifyClosed(id: String) {
+        ws?.send(JSONObject().put("t", "notify_closed").put("data", JSONObject().put("id", id)).toString())
+    }
+
     fun sendScreenFrameJpeg(frame: ByteArray) {
         val out = ByteArray(frame.size + 2)
         out[0] = 2

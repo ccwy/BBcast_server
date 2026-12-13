@@ -1,5 +1,7 @@
 // 通知页：实时显示设备通知栏消息（轮询 relay，不存储），可清理/复制；
 // 发送通知到设备（可选弹窗/通知栏），已发送记录在服务端内存，可远程关闭。
+// 允许复制/允许关闭是实时设置：默认值在客户端保存并上报，服务端内存同步；
+// 开关切换立即 POST /api/notify/settings 下发客户端保存生效，不随发送提交。
 import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
@@ -96,7 +98,7 @@ function renderSent() {
     resend.onclick = async () => {
       resend.disabled = true;
       try {
-        await postData('/api/notify/send', { title: it.title, body: it.body, popup: it.popup, bar: it.bar, allowCopy: it.allowCopy !== false, allowClose: it.allowClose !== false });
+        await postData('/api/notify/send', { title: it.title, body: it.body, popup: it.popup, bar: it.bar, });
         $('#notifySendMsg').textContent = t('notify_sent_ok');
         await loadSent();
       } catch (e) { $('#notifySendMsg').textContent = friendlyError(e); resend.disabled = false; }
@@ -197,8 +199,6 @@ $('#notifySend').onclick = async () => {
       title, body,
       popup: $('#notifyPopup').checked,
       bar: $('#notifyBar').checked,
-      allowCopy: $('#notifyAllowCopy').checked,
-      allowClose: $('#notifyAllowClose').checked,
     });
     $('#notifySendMsg').textContent = t('notify_sent_ok');
     await loadSent();
@@ -209,10 +209,40 @@ $('#notifySend').onclick = async () => {
   }
 };
 
+async function loadSettings() {
+  if (!currentDeviceId()) return;
+  try {
+    const d = await getData('/api/notify/settings');
+    $('#notifyAllowCopy').checked = d.allowCopy !== false;
+    $('#notifyAllowClose').checked = d.allowClose !== false;
+  } catch (_) { /* 设置读取失败保持默认开，切换时会报错提示 */ }
+}
+async function saveSettings(ev) {
+  const el = ev.target;
+  el.disabled = true;
+  try {
+    const d = await postData('/api/notify/settings', {
+      allowCopy: $('#notifyAllowCopy').checked,
+      allowClose: $('#notifyAllowClose').checked,
+    });
+    $('#notifyAllowCopy').checked = d.allowCopy !== false;
+    $('#notifyAllowClose').checked = d.allowClose !== false;
+    $('#notifySendMsg').textContent = '';
+  } catch (e) {
+    $('#notifySendMsg').textContent = friendlyError(e);
+    await loadSettings(); // 失败回滚到服务端/客户端当前值
+  } finally {
+    el.disabled = false;
+  }
+}
+$('#notifyAllowCopy').onchange = saveSettings;
+$('#notifyAllowClose').onchange = saveSettings;
+
 onLangChange(() => { render(); renderSent(); });
-onDevicesChange(() => { loadList(); });
+onDevicesChange(() => { loadList(); loadSettings(); });
 await initI18n();
+loadSettings();
 loadList();
 loadSent();
 // 实时显示：页面可见时每 5 秒轮询设备通知栏
-setInterval(() => { if (!document.hidden) loadList(); }, 5000);
+setInterval(() => { if (!document.hidden) { loadList(); loadSent(); } }, 5000);

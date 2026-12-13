@@ -3,6 +3,7 @@ package com.bbcast.tv
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
@@ -151,17 +152,17 @@ class MainActivity : Activity() {
         main.post { permissionFromIntent(intent) }
     }
 
-    /** 定位（含后台）直达位置信息权限页选“始终允许”；Android 10 以下弹窗申请定位。 */
-    private fun openLocationPermSettings() {
-        Diag.log("[权限] 打开定位权限设置（选始终允许）")
+    /** 直达单个权限详情页（始终允许申请页）；Android 10 以下能弹窗的直接弹窗申请，失败退应用权限列表/详情。 */
+    private fun openPermDetail(group: String, perm: String, label: String = perm, askPerms: Array<String> = arrayOf(perm)) {
+        Diag.log("[权限] 打开$label 权限设置")
         if (Build.VERSION.SDK_INT < 29) {
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), PERM_REQ)
+            requestPermissions(askPerms, PERM_REQ)
         } else try {
             startActivity(Intent("android.intent.action.MANAGE_APP_PERMISSION").apply {
                 setPackage("com.google.android.permissioncontroller")
                 putExtra("android.intent.extra.PACKAGE_NAME", packageName)
-                putExtra("android.intent.extra.PERMISSION_GROUP_NAME", "android.permission-group.LOCATION")
-                putExtra("android.intent.extra.PERMISSION_NAME", Manifest.permission.ACCESS_FINE_LOCATION)
+                putExtra("android.intent.extra.PERMISSION_GROUP_NAME", group)
+                putExtra("android.intent.extra.PERMISSION_NAME", perm)
             })
         } catch (_: Exception) {
             try {
@@ -172,6 +173,52 @@ class MainActivity : Activity() {
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             }
         }
+    }
+
+    /** 定位（含后台）直达位置信息权限页选“始终允许”。 */
+    private fun openLocationPermSettings() = openPermDetail("android.permission-group.LOCATION",
+        Manifest.permission.ACCESS_FINE_LOCATION, "定位",
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+
+    private fun openCameraPermSettings() = openPermDetail("android.permission-group.CAMERA",
+        Manifest.permission.CAMERA, "相机")
+
+    private fun openMicPermSettings() = openPermDetail("android.permission-group.MICROPHONE",
+        Manifest.permission.RECORD_AUDIO, "麦克风")
+
+    private fun openSmsPermSettings() = openPermDetail("android.permission-group.SMS",
+        Manifest.permission.READ_SMS, "短信",
+        arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS))
+
+    private fun openCallLogPermSettings() = openPermDetail("android.permission-group.CALL_LOG",
+        Manifest.permission.READ_CALL_LOG, "通话记录",
+        arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG))
+
+    private fun openCallPermSettings() = openPermDetail("android.permission-group.PHONE",
+        Manifest.permission.CALL_PHONE, "拨打电话")
+
+    private fun openContactsPermSettings() = openPermDetail("android.permission-group.CONTACTS",
+        Manifest.permission.READ_CONTACTS, "通讯录",
+        arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
+
+    /** 相册：Android 13+ 媒体视觉组；10~12 存储组；9 以下弹窗申请存储。 */
+    private fun openPhotosPermSettings() =
+        if (Build.VERSION.SDK_INT >= 33) openPermDetail("android.permission-group.READ_MEDIA_VISUAL",
+            Manifest.permission.READ_MEDIA_IMAGES, "相册",
+            arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO))
+        else openPermDetail("android.permission-group.STORAGE",
+            Manifest.permission.READ_EXTERNAL_STORAGE, "相册")
+
+    /** 文件存储：Android 11+ 所有文件访问设置；10 存储组详情；9 以下弹窗申请。 */
+    private fun openStoragePermSettings() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            Diag.log("[权限] 打开所有文件访问设置")
+            DeviceOps.openAllFilesSettings(this)
+        } else openPermDetail("android.permission-group.STORAGE",
+            Manifest.permission.READ_EXTERNAL_STORAGE, "文件存储",
+            if (Build.VERSION.SDK_INT <= 28)
+                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
     }
 
     /** 通知读取直达监听详情设置，失败退通知使用权列表。 */
@@ -199,44 +246,29 @@ class MainActivity : Activity() {
     private fun permissionFromIntent(intent: Intent?) {
         val id = intent?.getStringExtra("req_perm") ?: return
         when (id) {
-            "camera" -> ask(arrayOf(Manifest.permission.CAMERA), CAM_REQ)
-            "microphone" -> ask(arrayOf(Manifest.permission.RECORD_AUDIO))
+            "camera" -> openCameraPermSettings()
+            "microphone" -> openMicPermSettings()
             // 网页只显示一个“短信”项；读取和发送都是系统独立运行时权限，一次把缺的补全
-            "sms" -> ask(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS))
-            "sms_send" -> ask(arrayOf(Manifest.permission.SEND_SMS))
-            "call_log" -> ask(arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG))
-            "call" -> ask(arrayOf(Manifest.permission.CALL_PHONE))
-            "contacts" -> ask(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
-            "location" -> ask(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            "sms" -> openSmsPermSettings()
+            "sms_send" -> openSmsPermSettings()
+            "call_log" -> openCallLogPermSettings()
+            "call" -> openCallPermSettings()
+            "contacts" -> openContactsPermSettings()
+            "location" -> openLocationPermSettings()
             "background_location" -> openLocationPermSettings()
             "notify_read" -> openNotifyReadSettings()
             "write_settings" -> openWriteSettings()
-            "photos" -> ask(
-                if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
-                else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-            )
-            "storage" -> {
-                if (Build.VERSION.SDK_INT >= 30) {
-                    Diag.log("[权限] 打开所有文件访问设置")
-                    DeviceOps.openAllFilesSettings(this)
-                } else {
-                    val perms = mutableListOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-                    if (Build.VERSION.SDK_INT <= 28) perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                    ask(perms.toTypedArray())
-                }
-            }
+            "photos" -> openPhotosPermSettings()
+            "storage" -> openStoragePermSettings()
             "install" -> {
                 Diag.log("[权限] 打开安装未知来源设置")
                 startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             }
-            "accessibility" -> {
-                Diag.log("[权限] 打开无障碍设置")
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
+            "accessibility" -> openAccessibilitySettings()
             "screenshot" -> {
                 if (Build.VERSION.SDK_INT >= 30) {
-                    Diag.log("[权限] 截图依赖无障碍，打开无障碍设置")
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    Diag.log("[权限] 截图依赖无障碍")
+                    openAccessibilitySettings()
                 } else {
                     authorizeAdb()
                 }
@@ -244,6 +276,24 @@ class MainActivity : Activity() {
             "screen" -> launchScreenShare()
             "adb" -> authorizeAdb()
             else -> Diag.log("[权限] 未知的网页授权项：$id")
+        }
+    }
+
+    /** 直达本应用无障碍服务详情页（开关页），不是无障碍管理列表；失败退列表页。 */
+    private fun openAccessibilitySettings() {
+        Diag.log("[权限] 打开无障碍服务详情设置")
+        val comp = ComponentName(this, BbAccessibilityService::class.java)
+        val key = comp.flattenToString()
+        try {
+            val args = Bundle().apply { putString(":settings:fragment_args_key", key) }
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                putExtra(":settings:fragment_args_key", key)
+                putExtra(":settings:show_fragment_args", args)
+                putExtra("android.provider.extra.ACCESSIBILITY_SERVICE_COMPONENT_NAME", key)
+            })
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
         }
     }
 
@@ -394,14 +444,6 @@ class MainActivity : Activity() {
         val storageOk = if (Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager()
             else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         val granted = { p: String -> checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED }
-        // Android 9 没有「所有文件访问」页面：申请存储运行时权限；Android 11+ 才跳系统设置授权 MANAGE_EXTERNAL_STORAGE
-        val storagePerms: Array<String> = when {
-            Build.VERSION.SDK_INT >= 30 -> emptyArray()
-            Build.VERSION.SDK_INT <= 28 -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-        val storageAction: (() -> Unit)? =
-            if (Build.VERSION.SDK_INT >= 30) ({ DeviceOps.openAllFilesSettings(this) }) else null
         data class SmallPerm(val label: String, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null, val action: (() -> Unit)? = null)
         val canInstall = packageManager.canRequestPackageInstalls()
         val installAction: () -> Unit = {
@@ -411,8 +453,7 @@ class MainActivity : Activity() {
         val small = mutableListOf<SmallPerm>()
         // 无障碍服务：小开关，点击打开无障碍设置
         small.add(SmallPerm("无障碍服务", emptyArray(), Setup.accessibilityOn(this), action = {
-            Diag.log("[权限] 打开无障碍设置")
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            openAccessibilitySettings()
         }))
         // USB 调试：状态决定点击动作，未开启时跳开发者选项并高亮“USB 调试”项
         run {
@@ -459,8 +500,8 @@ class MainActivity : Activity() {
         small.addAll(listOf(
             // 安装权限和下面的单个小权限放同一组，避免在大权限区单独占一行
             SmallPerm("安装权限", emptyArray(), canInstall, installAction),
-            SmallPerm("相机", arrayOf(Manifest.permission.CAMERA), granted(Manifest.permission.CAMERA)),
-            SmallPerm("麦克风", arrayOf(Manifest.permission.RECORD_AUDIO), granted(Manifest.permission.RECORD_AUDIO)),
+            SmallPerm("相机", emptyArray(), granted(Manifest.permission.CAMERA), action = { openCameraPermSettings() }),
+            SmallPerm("麦克风", emptyArray(), granted(Manifest.permission.RECORD_AUDIO), action = { openMicPermSettings() }),
             // 定位含后台：Android 10+ 始终允许必须跳应用设置选；低版本随定位权限
             SmallPerm("定位", emptyArray(),
                 if (Build.VERSION.SDK_INT >= 29) granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
@@ -469,23 +510,26 @@ class MainActivity : Activity() {
             // 通知读取：跳系统“通知使用权”设置授权 BbNotificationListener
             SmallPerm("修改系统设置", emptyArray(), Settings.System.canWrite(this), action = { openWriteSettings() }),
             SmallPerm("通知读取", emptyArray(), NotifyStore.listenerOn(this), action = { openNotifyReadSettings() }),
-            SmallPerm("短信（读取/发送）", arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS),
-                granted(Manifest.permission.READ_SMS) && granted(Manifest.permission.SEND_SMS)),
+            SmallPerm("短信（读取/发送）", emptyArray(),
+                granted(Manifest.permission.READ_SMS) && granted(Manifest.permission.SEND_SMS),
+                action = { openSmsPermSettings() }),
             // 通话记录：读取与删除(写入)属同一业务，合并为一个开关，避免重复
-            SmallPerm("通话记录", arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG),
-                granted(Manifest.permission.READ_CALL_LOG) && granted(Manifest.permission.WRITE_CALL_LOG)),
-            SmallPerm("拨打电话", arrayOf(Manifest.permission.CALL_PHONE), granted(Manifest.permission.CALL_PHONE)),
-            SmallPerm("通讯录", arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS),
-                granted(Manifest.permission.READ_CONTACTS) && granted(Manifest.permission.WRITE_CONTACTS)),
+            SmallPerm("通话记录", emptyArray(),
+                granted(Manifest.permission.READ_CALL_LOG) && granted(Manifest.permission.WRITE_CALL_LOG),
+                action = { openCallLogPermSettings() }),
+            SmallPerm("拨打电话", emptyArray(), granted(Manifest.permission.CALL_PHONE), action = { openCallPermSettings() }),
+            SmallPerm("通讯录", emptyArray(),
+                granted(Manifest.permission.READ_CONTACTS) && granted(Manifest.permission.WRITE_CONTACTS),
+                action = { openContactsPermSettings() }),
         ))
         // 相册 / 文件存储：安卓9及以下(<=28)本质是同一个存储权限，合并为一项；安卓10+ 起分开各一项
         if (Build.VERSION.SDK_INT <= 28) {
-            small.add(SmallPerm("存储（相册/文件）",
-                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
-                granted(Manifest.permission.READ_EXTERNAL_STORAGE) && granted(Manifest.permission.WRITE_EXTERNAL_STORAGE)))
+            small.add(SmallPerm("存储（相册/文件）", emptyArray(),
+                granted(Manifest.permission.READ_EXTERNAL_STORAGE) && granted(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                action = { openStoragePermSettings() }))
         } else {
-            small.add(SmallPerm("相册", mediaPerms, mediaOk))
-            small.add(SmallPerm("文件存储", storagePerms, storageOk, storageAction))
+            small.add(SmallPerm("相册", emptyArray(), mediaOk, action = { openPhotosPermSettings() }))
+            small.add(SmallPerm("文件存储", emptyArray(), storageOk, action = { openStoragePermSettings() }))
         }
         val grid = GridLayout(this).apply { columnCount = 2 }
         val gap = (6 * resources.displayMetrics.density).toInt()

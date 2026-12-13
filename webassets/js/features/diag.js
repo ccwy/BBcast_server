@@ -161,9 +161,9 @@ function renderDevStatus(m) {
   add(t('dv_storage'), (d.stoUsed || '-') + ' / ' + (d.stoTotal || '-') + ' (' + (d.stoPct || 0) + '%)', pct(d.stoPct));
   add(t('dv_appcpu'), (d.appCpu != null ? d.appCpu : 0) + '%', pct(d.appCpu));
   add(t('dv_appmem'), d.appMem);
+  add(t('dv_appver'), d.appVer);
   add(t('dv_batt'), (d.battPct != null ? (d.battPct + '%') : '—') + (d.charging ? (' · ' + t('dv_charging')) : ''));
   add(t('dv_uptime'), d.uptime);
-  add(t('dv_appver'), d.appVer);
   for (const r of rows) {
     const line = document.createElement('div');
     line.className = 'dev-line';
