@@ -414,14 +414,12 @@ class MainActivity : Activity() {
             SmallPerm("安装权限", emptyArray(), canInstall, installAction),
             SmallPerm("相机", arrayOf(Manifest.permission.CAMERA), granted(Manifest.permission.CAMERA)),
             SmallPerm("麦克风", arrayOf(Manifest.permission.RECORD_AUDIO), granted(Manifest.permission.RECORD_AUDIO)),
-            SmallPerm("定位", arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-                granted(Manifest.permission.ACCESS_FINE_LOCATION) || granted(Manifest.permission.ACCESS_COARSE_LOCATION)),
-            // 后台定位：Android 10+ 不能直接弹窗，必须跳应用设置选“始终允许”；低版本随定位权限
-            SmallPerm("后台定位", emptyArray(),
+            // 定位含后台：Android 10+ 始终允许必须跳应用设置选；低版本随定位权限
+            SmallPerm("定位", emptyArray(),
                 if (Build.VERSION.SDK_INT >= 29) granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
                 else granted(Manifest.permission.ACCESS_FINE_LOCATION),
                 action = {
-                    Diag.log("[权限] 打开应用设置（后台定位选始终允许）")
+                    Diag.log("[权限] 打开应用设置（定位选始终允许）")
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                 }),
             // 通知读取：跳系统“通知使用权”设置授权 BbNotificationListener
