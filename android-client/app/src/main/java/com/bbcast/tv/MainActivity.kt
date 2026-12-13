@@ -151,6 +151,50 @@ class MainActivity : Activity() {
         main.post { permissionFromIntent(intent) }
     }
 
+    /** 定位（含后台）直达位置信息权限页选“始终允许”；Android 10 以下弹窗申请定位。 */
+    private fun openLocationPermSettings() {
+        Diag.log("[权限] 打开定位权限设置（选始终允许）")
+        if (Build.VERSION.SDK_INT < 29) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), PERM_REQ)
+        } else try {
+            startActivity(Intent("android.intent.action.MANAGE_APP_PERMISSION").apply {
+                setPackage("com.google.android.permissioncontroller")
+                putExtra("android.intent.extra.PACKAGE_NAME", packageName)
+                putExtra("android.intent.extra.PERMISSION_GROUP_NAME", "android.permission-group.LOCATION")
+                putExtra("android.intent.extra.PERMISSION_NAME", Manifest.permission.ACCESS_FINE_LOCATION)
+            })
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent("android.intent.action.MANAGE_APP_PERMISSIONS").apply {
+                    putExtra("android.intent.extra.PACKAGE_NAME", packageName)
+                })
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
+        }
+    }
+
+    /** 通知读取直达监听详情设置，失败退通知使用权列表。 */
+    private fun openNotifyReadSettings() {
+        Diag.log("[权限] 打开通知使用权设置")
+        try {
+            startActivity(Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS").apply {
+                putExtra("android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+                    android.content.ComponentName(this@MainActivity, BbNotificationListener::class.java).flattenToString())
+            })
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        }
+    }
+
+    /** 修改系统设置（WRITE_SETTINGS）授权页。 */
+    private fun openWriteSettings() {
+        Diag.log("[权限] 打开修改系统设置授权")
+        try { startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName"))) }
+        catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+    }
+
     /** 网页「客户端权限」点击未授权项时拉起本界面：运行时权限弹系统框，特殊权限打开对应设置页。 */
     private fun permissionFromIntent(intent: Intent?) {
         val id = intent?.getStringExtra("req_perm") ?: return
@@ -164,6 +208,9 @@ class MainActivity : Activity() {
             "call" -> ask(arrayOf(Manifest.permission.CALL_PHONE))
             "contacts" -> ask(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
             "location" -> ask(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            "background_location" -> openLocationPermSettings()
+            "notify_read" -> openNotifyReadSettings()
+            "write_settings" -> openWriteSettings()
             "photos" -> ask(
                 if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
                 else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -418,46 +465,10 @@ class MainActivity : Activity() {
             SmallPerm("定位", emptyArray(),
                 if (Build.VERSION.SDK_INT >= 29) granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
                 else granted(Manifest.permission.ACCESS_FINE_LOCATION),
-                action = {
-                    Diag.log("[权限] 打开定位权限设置（选始终允许）")
-                    if (Build.VERSION.SDK_INT < 29) {
-                        // Android 10 以下无后台定位档位，弹窗申请定位即可
-                        requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 1001)
-                    } else try {
-                        startActivity(Intent("android.intent.action.MANAGE_APP_PERMISSION").apply {
-                            setPackage("com.google.android.permissioncontroller")
-                            putExtra("android.intent.extra.PACKAGE_NAME", packageName)
-                            putExtra("android.intent.extra.PERMISSION_GROUP_NAME", "android.permission-group.LOCATION")
-                            putExtra("android.intent.extra.PERMISSION_NAME", Manifest.permission.ACCESS_FINE_LOCATION)
-                        })
-                    } catch (_: Exception) {
-                        try {
-                            startActivity(Intent("android.intent.action.MANAGE_APP_PERMISSIONS").apply {
-                                putExtra("android.intent.extra.PACKAGE_NAME", packageName)
-                            })
-                        } catch (_: Exception) {
-                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-                        }
-                    }
-                }),
+                action = { openLocationPermSettings() }),
             // 通知读取：跳系统“通知使用权”设置授权 BbNotificationListener
-            SmallPerm("修改系统设置", emptyArray(), Settings.System.canWrite(this), action = {
-                Diag.log("[权限] 打开修改系统设置授权")
-                try { startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName"))) }
-                catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
-            }),
-            SmallPerm("通知读取", emptyArray(), NotifyStore.listenerOn(this), action = {
-                Diag.log("[权限] 打开通知使用权设置")
-                try {
-                    startActivity(Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS").apply {
-                        putExtra("android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
-                            android.content.ComponentName(this@MainActivity, BbNotificationListener::class.java).flattenToString())
-                    })
-                } catch (_: Exception) {
-                    try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-                    catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
-                }
-            }),
+            SmallPerm("修改系统设置", emptyArray(), Settings.System.canWrite(this), action = { openWriteSettings() }),
+            SmallPerm("通知读取", emptyArray(), NotifyStore.listenerOn(this), action = { openNotifyReadSettings() }),
             SmallPerm("短信（读取/发送）", arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS),
                 granted(Manifest.permission.READ_SMS) && granted(Manifest.permission.SEND_SMS)),
             // 通话记录：读取与删除(写入)属同一业务，合并为一个开关，避免重复

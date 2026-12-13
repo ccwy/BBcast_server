@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -13,7 +14,8 @@ import org.json.JSONObject
  * 客户端权限状态与运行时申请。
  * 网页右侧「客户端权限」面板只做【状态展示】，覆盖客户端请求/持有的各项常规权限：
  *   相机 / 麦克风 / 短信读取 / 短信发送 / 通话记录 / 拨打电话 / 通讯录 / 定位 /
- *   相册 / 文件存储 / 安装应用 / 应用列表 / 屏幕录制 / 截图 / 无障碍 / 开机自启。
+ *   相册 / 文件存储 / 安装应用 / 应用列表 / 屏幕录制 / 截图 / 无障碍 / 开机自启 /
+ *   后台定位 / 通知读取 / 修改系统设置。
  * 状态随 state 帧上报（见 StatePublisher），网页按「名称：已授权/未授权」+颜色显示。
  */
 object Perms {
@@ -78,6 +80,12 @@ object Perms {
             Item("call", "拨打电话", granted(ctx, Manifest.permission.CALL_PHONE)),
             Item("contacts", "通讯录", contactsGranted(ctx)),
             Item("location", "定位", locationGranted(ctx)),
+            // 后台定位：Android 10+ 看 ACCESS_BACKGROUND_LOCATION（始终允许）；低版本随定位权限
+            Item("background_location", "后台定位",
+                if (Build.VERSION.SDK_INT >= 29) granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                else locationGranted(ctx)),
+            Item("notify_read", "通知读取", NotifyStore.listenerOn(ctx)),
+            Item("write_settings", "修改系统设置", Settings.System.canWrite(ctx)),
         )
         // 相册 / 文件存储：安卓9及以下(<=28)是同一个存储权限，合并为一项；安卓10+ 分开
         if (Build.VERSION.SDK_INT <= 28) {
@@ -154,7 +162,7 @@ object Perms {
 
     private val REQUESTABLE = setOf(
         "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
-        "location", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb",
+        "location", "background_location", "notify_read", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb",
     )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */
