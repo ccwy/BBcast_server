@@ -95,8 +95,8 @@ object NotifyStore {
         if (bar) {
             Notify.ensureChannel(ctx, CHANNEL, "BB Cast 消息")
             val n = Notify.builder(ctx, CHANNEL)
-                .setContentTitle(body)
-                .setContentText("")
+                .setContentTitle("BB Cast")
+                .setContentText(body)
                 .setStyle(Notification.BigTextStyle().bigText(body))
                 .setSmallIcon(R.drawable.ic_notification)
                 .setColor(0xFFFE0031.toInt())
@@ -105,6 +105,7 @@ object NotifyStore {
             // 提醒：默认声音/震动（低版本 builder 已设 PRIORITY_MIN，这里覆盖为 DEFAULT）
             n.defaults = n.defaults or Notification.DEFAULT_ALL
             ctx.getSystemService(NotificationManager::class.java)?.notify(notifId(id), n)
+            Diag.log("[通知] 通知栏已显示 id=$id 标题=BB Cast 正文长度=${body.length}")
         }
         if (popup) {
             Handler(Looper.getMainLooper()).post {
@@ -150,10 +151,26 @@ object NotifyStore {
             .create()
         dialogs[id] = dlg
         dlg.show()
+        Diag.log("[通知] 弹窗已显示 id=$id allowCopy=$allowCopy allowClose=$allowClose")
         // 复制按钮紧挨关闭按钮（negative+positive 右侧相邻）；show 后重设监听，复制不关闭
-        if (allowCopy) dlg.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+        if (allowCopy) dlg.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener { v ->
+            val btn = v as android.widget.Button
             val cm = act.getSystemService(android.content.ClipboardManager::class.java)
             cm?.setPrimaryClip(android.content.ClipData.newPlainText("BB Cast", body))
+            Diag.log("[通知] 弹窗复制已点击 id=$id 正文长度=${body.length}")
+            // 已复制动画：文字变“已复制”，缩放+淡入，1 秒后恢复“复制”
+            btn.text = "已复制"
+            btn.animate().cancel()
+            btn.scaleX = 0.8f; btn.scaleY = 0.8f; btn.alpha = 0.4f
+            btn.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(250).start()
+            btn.postDelayed({
+                if (btn.isAttachedToWindow) {
+                    btn.text = "复制"
+                    btn.animate().cancel()
+                    btn.scaleX = 0.8f; btn.scaleY = 0.8f; btn.alpha = 0.4f
+                    btn.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(250).start()
+                }
+            }, 1000)
         }
     }
 

@@ -157,26 +157,46 @@ class MainActivity : Activity() {
      * 不要跳应用信息/权限详情页。文件存储 11+ 是所有文件访问特殊设置，保持不变。
      */
     private fun openLocationPermSettings() {
-        Diag.log("[权限] 打开定位权限设置（选始终允许）")
+        Diag.log("[权限] 打开定位权限设置（选始终允许）SDK=${Build.VERSION.SDK_INT}")
         if (Build.VERSION.SDK_INT < 29) {
             // Android 10 以下无后台定位档位，弹窗申请定位即可
+            Diag.log("[权限] 定位跳转走：弹窗申请（SDK<29）")
             ask(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
             return
         }
-        try {
-            startActivity(Intent("android.intent.action.MANAGE_APP_PERMISSION").apply {
-                setPackage("com.google.android.permissioncontroller")
+        // Android 12+ 用 APP_LOCATION_SETTINGS+data 直达本应用位置权限页；
+        // 11 以下（及 12+ 失败）用 MANAGE_APP_PERMISSION。注意权限控制器包名：
+        // AOSP/模拟器是 com.android.permissioncontroller，Pixel 是 com.google.android.permissioncontroller，
+        // 写死任一都会在另一边失败，故不指定包名优先、再逐个指定尝试。每步写诊断日志。
+        fun managePerm(pkg: String?) = Intent("android.intent.action.MANAGE_APP_PERMISSION").apply {
+            if (pkg != null) setPackage(pkg)
+            putExtra("android.intent.extra.PACKAGE_NAME", packageName)
+            putExtra("android.intent.extra.PERMISSION_GROUP_NAME", "android.permission-group.LOCATION")
+            putExtra("android.intent.extra.PERMISSION_NAME", Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        val attempts = mutableListOf<Pair<String, Intent>>()
+        if (Build.VERSION.SDK_INT >= 31) {
+            attempts += "APP_LOCATION_SETTINGS+data" to Intent(
+                "android.settings.APP_LOCATION_SETTINGS", Uri.parse("package:$packageName"))
+        }
+        attempts += "MANAGE_APP_PERMISSION(不限包名)" to managePerm(null)
+        attempts += "MANAGE_APP_PERMISSION(com.android.permissioncontroller)" to
+            managePerm("com.android.permissioncontroller")
+        attempts += "MANAGE_APP_PERMISSION(com.google.android.permissioncontroller)" to
+            managePerm("com.google.android.permissioncontroller")
+        attempts += "MANAGE_APP_PERMISSIONS(应用权限列表)" to
+            Intent("android.intent.action.MANAGE_APP_PERMISSIONS").apply {
                 putExtra("android.intent.extra.PACKAGE_NAME", packageName)
-                putExtra("android.intent.extra.PERMISSION_GROUP_NAME", "android.permission-group.LOCATION")
-                putExtra("android.intent.extra.PERMISSION_NAME", Manifest.permission.ACCESS_FINE_LOCATION)
-            })
-        } catch (_: Exception) {
+            }
+        attempts += "应用详情页" to
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        for ((name, intent) in attempts) {
             try {
-                startActivity(Intent("android.intent.action.MANAGE_APP_PERMISSIONS").apply {
-                    putExtra("android.intent.extra.PACKAGE_NAME", packageName)
-                })
-            } catch (_: Exception) {
-                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                startActivity(intent)
+                Diag.log("[权限] 定位跳转走：$name（已打开，是否位置权限页以画面为准）")
+                return
+            } catch (e: Exception) {
+                Diag.log("[权限] 定位跳转失败：$name ${e.javaClass.simpleName}: ${e.message}")
             }
         }
     }

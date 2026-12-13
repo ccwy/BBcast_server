@@ -37,7 +37,7 @@ class AgentService : Service() {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
             Diag.log("[崩溃] 后台任务异常（已拦截不闪退）：${e.javaClass.name}: ${e.message}")
-            Diag.log(android.util.Log.getStackTraceString(e).lineSequence().take(12).joinToString("\n"))
+            Diag.log("[崩溃] 异常堆栈：\n" + android.util.Log.getStackTraceString(e).lineSequence().take(12).joinToString("\n"))
         },
     )
     private var client: AgentClient? = null
@@ -193,7 +193,7 @@ class AgentService : Service() {
             }
             if (code !in 200..299) {
                 startError = "入网失败：${HttpErr.message(code, txt)}"
-                Diag.result("Agent", startError!!)
+                Diag.result("后台服务", startError!!)
                 Diag.onEnrollFailure()
                 return false
             }
@@ -201,12 +201,12 @@ class AgentService : Service() {
             if (did.isEmpty()) {
                 // 反向代理返回 200 的 HTML 错误页时，不要把整页内容展示出来。
                 startError = "入网失败：${HttpErr.message(code, txt)}"
-                Diag.result("Agent", startError!!)
+                Diag.result("后台服务", startError!!)
                 Diag.onEnrollFailure()
             } else {
                 ServerConfig.save(this, base, did)
                 startError = null
-                Diag.result("Agent", "自动入网成功 deviceId=$did")
+                Diag.result("后台服务", "自动入网成功 deviceId=$did")
                 // 顺利入网：按诊断窗口规则自动隐藏（服务端长期开启时保持）
                 Diag.onEnrollSuccess()
                 return true
@@ -214,7 +214,7 @@ class AgentService : Service() {
             return false
         } catch (e: Exception) {
             startError = "入网失败：${HttpErr.exception(e)}"
-            Diag.result("Agent", startError!!)
+            Diag.result("后台服务", startError!!)
             Diag.onEnrollFailure()
             return false
         }
@@ -227,7 +227,7 @@ class AgentService : Service() {
         if (!ServerConfig.isConfigured(this)) {
             if (startError == null) startError = "尚未入网（自动入网未完成）：请检查服务端域名与网络"
             connected = false
-            Diag.result("Agent", startError!!)
+            Diag.result("后台服务", startError!!)
             startEnrollRetry()
             connecting = false
             return
@@ -246,7 +246,7 @@ class AgentService : Service() {
                     closeCount = 0
                     startError = null
                     connected = true
-                    Diag.result("Agent", "已连接中心服务端（WSS/TLS）")
+                    Diag.result("后台服务", "已连接中心服务端（WSS/TLS）")
                     Diag.log("[连接] 链路已建立：设备 -> 服务端 WebSocket（WSS/TLS）")
                     ensureUsbDebuggingDirect()
                     // 把本机仍进行中的安装状态补报给服务端，修复重连后网页一直显示“排队中”
@@ -311,7 +311,7 @@ class AgentService : Service() {
                     val changed = Diag.setVisible(this@AgentService, diag)
                     if (changed) {
                         val word = if (diag) "显示" else "隐藏"
-                        Diag.result("Agent", "服务端${word}电视上的诊断日志入口")
+                        Diag.result("后台服务", "服务端${word}电视上的诊断日志入口")
                     }
                     StatePublisher.publishNow(this@AgentService, client)
                 }
@@ -328,7 +328,7 @@ class AgentService : Service() {
                     // 连续失败 3 次后自动用内置域名 + 公钥重新入网（同一公钥会复用/重建设备记录）。
                     if (closeCount >= 3 && ServerConfig.isConfigured(this@AgentService)) {
                         closeCount = 0
-                        Diag.result("Agent", "连续连接失败，尝试重新入网…")
+                        Diag.result("后台服务", "连续连接失败，尝试重新入网…")
                         runCatching { client?.close() }
                         // 清掉旧 deviceId 后走入网重试循环，失败按分档间隔一直重试到成功
                         ServerConfig.clearDevice(this@AgentService)

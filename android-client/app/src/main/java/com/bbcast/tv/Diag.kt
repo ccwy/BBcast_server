@@ -167,8 +167,30 @@ object Diag {
         }
     }
 
+    private var lastMsg: String? = null
+    private var lastMsgAt = 0L
+    private var suppressedDup = 0
+
     @Synchronized
     fun log(msg: String) {
+        // 防刷屏：60 秒内与上一条完全相同的日志合并计数，不逐条记录
+        // （每帧发送失败、重复状态等高频同文日志）；出现不同日志时补一条汇总。
+        val nowMs = System.currentTimeMillis()
+        if (msg == lastMsg && nowMs - lastMsgAt < 60_000) {
+            suppressedDup++
+            lastMsgAt = nowMs
+            return
+        }
+        if (suppressedDup > 0) {
+            val dup = suppressedDup; suppressedDup = 0
+            logInternal("[诊断] 上一条相同日志重复 $dup 次已合并（防刷屏）")
+        }
+        lastMsg = msg; lastMsgAt = nowMs
+        logInternal(msg)
+    }
+
+    @Synchronized
+    private fun logInternal(msg: String) {
         // logcat 与内存日志始终记录，不受电视上入口的显示开关影响
         Log.i("BBCast", msg)
         val line = "${time.format(Date())} $msg"

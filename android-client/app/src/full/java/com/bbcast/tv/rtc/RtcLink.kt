@@ -196,7 +196,7 @@ class RtcLink(
     fun handleOffer(sdp: String) {
         if (closed.get()) return
         try {
-            Diag.log("[WebRTC] setRemoteDescription(offer)")
+            Diag.log("[WebRTC] 已设置远端描述 setRemoteDescription(offer)")
             peer.setRemoteDescription(object : SimpleSdp() {
                 override fun onSetSuccess() {
                     try {

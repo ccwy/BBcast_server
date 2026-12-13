@@ -113,7 +113,7 @@ object AudioCapture {
                 last = r
             } else if (hasProj) {
                 // Android 10 的 MediaProjection 只能复制、屏蔽不了外放，明确打日志。
-                Diag.log("AudioCapture auto：虚拟屏下 MediaProjection 内录无法屏蔽物理外放")
+                Diag.log("[音频采集] AudioCapture auto：虚拟屏下 MediaProjection 内录无法屏蔽物理外放")
                 val r = startProjection(ctx, client)
                 if (r == "ok") return "ok"
                 last = r
@@ -123,7 +123,7 @@ object AudioCapture {
                 if (r == "ok") return "ok"
                 last = r
             }
-            Diag.log("AudioCapture auto：内录不可用($last)，不回退麦克风")
+            Diag.log("[音频采集] AudioCapture auto：内录不可用($last)，不回退麦克风")
             return last
         }
 
@@ -136,7 +136,7 @@ object AudioCapture {
         if (hasProj) {
             val r = startProjection(ctx, client)
             if (r == "ok") return "ok"
-            Diag.log("AudioCapture auto：MediaProjection 内录失败($r)")
+            Diag.log("[音频采集] AudioCapture auto：MediaProjection 内录失败($r)")
             last = r
             stop()
         }
@@ -151,7 +151,7 @@ object AudioCapture {
             if (r == "ok") return "ok"
             last = r
         }
-        Diag.log("AudioCapture auto：内录不可用($last)，不回退麦克风")
+        Diag.log("[音频采集] AudioCapture auto：内录不可用($last)，不回退麦克风")
         return last
     }
 
@@ -162,7 +162,7 @@ object AudioCapture {
             val r = startShell(ctx, client, mode)
             if (r == "ok") return "ok"
             last = r
-            Diag.log("AudioCapture $label：shell $mode 内录失败($r)" +
+            Diag.log("[音频采集] AudioCapture $label：shell $mode 内录失败($r)" +
                 if (mode != modes.last()) "，尝试下一模式" else "")
             stop()
         }
@@ -203,7 +203,7 @@ object AudioCapture {
                 .setAudioPlaybackCaptureConfig(builder.build())
                 .build()
         } catch (e: Exception) {
-            Diag.log("AudioCapture[internal] 初始化失败: ${e.javaClass.simpleName}: ${e.message}")
+            Diag.log("[音频采集] AudioCapture[internal] 初始化失败: ${e.javaClass.simpleName}: ${e.message}")
             return if (!hasRecordPerm(ctx)) "no_record_audio" else "record_init_failed"
         }
         return runRecord(ctx, client, record, SR, "internal")
@@ -231,7 +231,7 @@ object AudioCapture {
                 .setBufferSizeInBytes(buf)
                 .build()
         } catch (e: Exception) {
-            Diag.log("AudioCapture[mic] 初始化失败: ${e.javaClass.simpleName}: ${e.message}")
+            Diag.log("[音频采集] AudioCapture[mic] 初始化失败: ${e.javaClass.simpleName}: ${e.message}")
             return if (!hasRecordPerm(ctx)) "no_record_audio" else "record_init_failed"
         }
         return runRecord(ctx, client, record, SR, "mic")
@@ -275,12 +275,12 @@ object AudioCapture {
             running = false; isRunning = false
             try { record.release() } catch (_: Exception) {}
             rec = null
-            Diag.log("AudioCapture[$label] 启动失败: ${e.javaClass.simpleName}: ${e.message}")
+            Diag.log("[音频采集] AudioCapture[$label] 启动失败: ${e.javaClass.simpleName}: ${e.message}")
             return if (!hasRecordPerm(ctx)) "no_record_audio" else "record_start_failed"
         }
         // 启动后必须校验真的进入 RECORDING，否则读数恒为 0 / 静音
         if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-            Diag.log("AudioCapture[$label] 未进入 RECORDING（state=${record.recordingState}）")
+            Diag.log("[音频采集] AudioCapture[$label] 未进入 RECORDING（state=${record.recordingState}）")
             running = false; isRunning = false
             try { record.release() } catch (_: Exception) {}
             rec = null
@@ -314,7 +314,7 @@ object AudioCapture {
             try { record.release() } catch (_: Exception) {}
             running = false; isRunning = false
         }
-        Diag.log("AudioCapture[$label] 开始 sr=$sr")
+        Diag.log("[音频采集] AudioCapture[$label] 开始 sr=$sr")
         return "ok"
     }
 
@@ -325,13 +325,13 @@ object AudioCapture {
         val apk = ctx.applicationInfo.sourceDir.replace("'", "'\\''")
         val uid = ctx.applicationInfo.uid
         val inner = "CLASSPATH='$apk' app_process /system/bin --nice-name=bbcast_audio com.bbcast.tv.virtual.AudioEngine $port '$token' $uid $mode"
-        Diag.log("[AudioCapture][shell/$mode] 启动音频引擎 port=$port")
+        Diag.log("[音频采集][shell/$mode] 启动音频引擎 port=$port")
         try {
             // 先清理旧引擎，再后台拉起（与虚拟屏引擎同套路）
             Adb.exec(ctx, "for p in \$(pidof bbcast_audio 2>/dev/null); do kill \$p 2>/dev/null; done; " +
                 "(setsid sh -c \"$inner\" </dev/null >/data/local/tmp/bbcast_audio.log 2>&1 &); sleep 0.4")
         } catch (e: Exception) {
-            Diag.log("[AudioCapture][shell/$mode] 引擎启动命令失败：${e.message}")
+            Diag.log("[音频采集][shell/$mode] 引擎启动命令失败：${e.message}")
             return "shell_exec_failed"
         }
 
@@ -365,7 +365,7 @@ object AudioCapture {
                             if (!hello.optBoolean("ok", false)) {
                                 val reason = hello.optString("reason", "unknown")
                                 val detail = hello.optString("detail", "")
-                                Diag.log("[AudioCapture][shell/$mode] 引擎采集失败 reason=$reason detail=$detail")
+                                Diag.log("[音频采集][shell/$mode] 引擎采集失败 reason=$reason detail=$detail")
                                 try { s.close() } catch (_: Exception) {}
                                 fetchEngineLog(ctx)
                                 return shellReason(mode, reason)
@@ -374,14 +374,14 @@ object AudioCapture {
                                 .let { if (it in 8000..48000) it else 48000 }
                             val channels = hello.optInt("channels", 1)
                             if (channels != 1) {
-                                Diag.log("[AudioCapture][shell/$mode] 引擎声道数异常 channels=$channels，按单声道处理")
+                                Diag.log("[音频采集][shell/$mode] 引擎声道数异常 channels=$channels，按单声道处理")
                             }
                             s.soTimeout = 0
                             shellSocket = s; shellOut = o
                             running = true; isRunning = true; frames = 0
                             source = "shell-$mode"
                             worker = thread(name = "bbcast-audio-shell") { shellReadLoop(input, client, sr, mode) }
-                            Diag.log("[AudioCapture][shell/$mode] 引擎就绪 sr=$sr port=$port" +
+                            Diag.log("[音频采集][shell/$mode] 引擎就绪 sr=$sr port=$port" +
                                 if (mode == "output" || mode == "playback-mute") "（已屏蔽物理外放）" else "")
                             return "ok"
                         }
@@ -389,14 +389,14 @@ object AudioCapture {
                     }
                 }
             } catch (e: Exception) {
-                Diag.log("[AudioCapture][shell/$mode] 握手失败：${e.javaClass.simpleName}: ${e.message}")
+                Diag.log("[音频采集][shell/$mode] 握手失败：${e.javaClass.simpleName}: ${e.message}")
                 try { s.close() } catch (_: Exception) {}
                 shellSocket = null; shellOut = null
                 fetchEngineLog(ctx)
                 return "shell_handshake_failed"
             }
         }
-        Diag.log("[AudioCapture][shell/$mode] 引擎未监听端口：${lastConnectError?.message}")
+        Diag.log("[音频采集][shell/$mode] 引擎未监听端口：${lastConnectError?.message}")
         fetchEngineLog(ctx)
         return "shell_engine_not_started"
     }
@@ -447,7 +447,7 @@ object AudioCapture {
                 }
             }
         } catch (e: Exception) {
-            if (running) Diag.log("[AudioCapture][shell/$mode] 读取结束：${e.message}")
+            if (running) Diag.log("[音频采集][shell/$mode] 读取结束：${e.message}")
         } finally {
             running = false; isRunning = false
         }
@@ -491,6 +491,6 @@ object AudioCapture {
         val w = worker
         worker = null
         if (w != null && Thread.currentThread() != w) { try { w.join(300) } catch (_: Exception) {} }
-        Diag.log("AudioCapture 停止")
+        Diag.log("[音频采集] AudioCapture 停止")
     }
 }
