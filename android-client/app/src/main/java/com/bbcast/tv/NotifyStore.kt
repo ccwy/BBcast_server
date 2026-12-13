@@ -64,8 +64,8 @@ object NotifyStore {
         if (bar) {
             Notify.ensureChannel(ctx, CHANNEL, "BB Cast 消息")
             val n = Notify.builder(ctx, CHANNEL)
-                .setContentTitle(title.ifEmpty { "BB Cast" })
-                .setContentText(body)
+                .setContentTitle(body)
+                .setContentText("")
                 .setStyle(Notification.BigTextStyle().bigText(body))
                 .setSmallIcon(R.drawable.ic_notification)
                 .setColor(0xFFFE0031.toInt())
