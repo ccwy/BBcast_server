@@ -1,0 +1,10 @@
+if [ -z "${SYNOPKG_PKGNAME}" ] || [ -z "${SYNOPKG_DSM_VERSION_MAJOR}" ]; then
+  echo "Error: Environment variables are not set." 1>&2; exit 1
+fi
+PACKAGE_BASE="/var/packages/${SYNOPKG_PKGNAME}/target"
+SVC_CWD="${SYNOPKG_PKGVAR}"
+LOG_FILE="${SYNOPKG_PKGVAR}/bbcast.log"
+PID_FILE="${SYNOPKG_PKGVAR}/bbcast.pid"
+SERVICE_COMMAND[0]="${PACKAGE_BASE}/bin/bbcast-server -data ${SYNOPKG_PKGVAR} -addr :23676 -webassets ${PACKAGE_BASE}/webassets"
+SVC_BACKGROUND=y
+SVC_WRITE_PID=y
