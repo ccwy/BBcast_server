@@ -237,6 +237,18 @@ object AudioCapture {
         return runRecord(ctx, client, record, SR, "mic")
     }
 
+    /** 麦克风软件增益：UNPROCESSED 原始采集无 AGC 声音小，放大 4 倍软限幅防破音 */
+    private fun applyMicGain(buf: ByteArray, n: Int) {
+        var i = 0
+        while (i + 1 < n) {
+            val v = ((buf[i].toInt() and 0xFF) or ((buf[i + 1].toInt() and 0xFF) shl 8)).toShort().toInt()
+            var g = v * 4
+            if (g > 32767) g = 32767 else if (g < -32768) g = -32768
+            buf[i] = (g and 0xFF).toByte(); buf[i + 1] = ((g shr 8) and 0xFF).toByte()
+            i += 2
+        }
+    }
+
     /** 通用 AudioRecord 读循环（internal / mic 共用）。 */
     private fun runRecord(ctx: Context, client: AgentClient, record: AudioRecord, sr: Int, label: String): String {
         if (record.state != AudioRecord.STATE_INITIALIZED) {
@@ -283,6 +295,7 @@ object AudioCapture {
             while (running) {
                 val n = try { record.read(chunk, 0, chunk.size) } catch (_: Exception) { -1 }
                 if (n > 0) {
+                    if (label == "mic") applyMicGain(chunk, n)
                     safePcm(client, chunk, n, sr)
                     accFrames++
                     var i = 0
