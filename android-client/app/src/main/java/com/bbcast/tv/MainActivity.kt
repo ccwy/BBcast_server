@@ -173,17 +173,20 @@ class MainActivity : Activity() {
             putExtra("android.intent.extra.PACKAGE_NAME", packageName)
             putExtra("android.intent.extra.PERMISSION_GROUP_NAME", "android.permission-group.LOCATION")
             putExtra("android.intent.extra.PERMISSION_NAME", Manifest.permission.ACCESS_FINE_LOCATION)
+            putExtra("android.intent.extra.USER", android.os.Process.myUserHandle())
         }
         val attempts = mutableListOf<Pair<String, Intent>>()
-        if (Build.VERSION.SDK_INT >= 31) {
-            attempts += "APP_LOCATION_SETTINGS+data" to Intent(
-                "android.settings.APP_LOCATION_SETTINGS", Uri.parse("package:$packageName"))
-        }
+        // MANAGE_APP_PERMISSION 才是定位权限详情页；APP_LOCATION_SETTINGS 只到定位总页，
+        // 且能成功打开，排前面会让尝试链提前停、永远轮不到详情页，故放后面兜底。
         attempts += "MANAGE_APP_PERMISSION(不限包名)" to managePerm(null)
         attempts += "MANAGE_APP_PERMISSION(com.android.permissioncontroller)" to
             managePerm("com.android.permissioncontroller")
         attempts += "MANAGE_APP_PERMISSION(com.google.android.permissioncontroller)" to
             managePerm("com.google.android.permissioncontroller")
+        if (Build.VERSION.SDK_INT >= 31) {
+            attempts += "APP_LOCATION_SETTINGS+data(定位总页兜底)" to Intent(
+                "android.settings.APP_LOCATION_SETTINGS", Uri.parse("package:$packageName"))
+        }
         attempts += "MANAGE_APP_PERMISSIONS(应用权限列表)" to
             Intent("android.intent.action.MANAGE_APP_PERMISSIONS").apply {
                 putExtra("android.intent.extra.PACKAGE_NAME", packageName)

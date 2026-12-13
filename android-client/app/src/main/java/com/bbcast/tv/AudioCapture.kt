@@ -213,7 +213,7 @@ object AudioCapture {
     @SuppressLint("MissingPermission")
     private fun startMic(ctx: Context, client: AgentClient): String {
         val minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val buf = if (minBuf > 0) minBuf * 2 else 16384
+        val buf = if (minBuf > 0) minBuf * 4 else 32768
         val fmt = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setSampleRate(SR)
@@ -221,12 +221,8 @@ object AudioCapture {
             .build()
         val record: AudioRecord = try {
             AudioRecord.Builder()
-                .setAudioSource(
-                    if (android.os.Build.VERSION.SDK_INT >= 24 &&
-                        (ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager)
-                            ?.getProperty(android.media.AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-                    ) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.MIC
-                )
+                // UNPROCESSED 在模拟器上采集异常（断续/音量小），改 MIC 源+软件增益
+                .setAudioSource(MediaRecorder.AudioSource.MIC)
                 .setAudioFormat(fmt)
                 .setBufferSizeInBytes(buf)
                 .build()
@@ -238,7 +234,7 @@ object AudioCapture {
     }
 
     /** 麦克风软件增益：UNPROCESSED 原始采集无 AGC 声音小，放大 4 倍软限幅防破音 */
-    private fun applyMicGain(buf: ByteArray, n: Int) {
+    fun applyMicGain(buf: ByteArray, n: Int) {
         var i = 0
         while (i + 1 < n) {
             val v = ((buf[i].toInt() and 0xFF) or ((buf[i + 1].toInt() and 0xFF) shl 8)).toShort().toInt()
@@ -314,7 +310,7 @@ object AudioCapture {
             try { record.release() } catch (_: Exception) {}
             running = false; isRunning = false
         }
-        Diag.log("[音频采集] AudioCapture[$label] 开始 sr=$sr")
+        Diag.log("[音频采集] 开始 来源=$label 采样率=$sr" + if (label == "mic") " 采集源=麦克风(MIC) 软件增益=4倍" else "")
         return "ok"
     }
 

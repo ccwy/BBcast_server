@@ -3,7 +3,6 @@ package com.bbcast.tv
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -65,13 +64,12 @@ object DevSettings {
 object AccessibilitySettingsDetail {
     private const val EXTRA_FRAGMENT_ARG_KEY = ":settings:fragment_args_key"
     private const val EXTRA_SHOW_FRAGMENT_ARGS = ":settings:show_fragment_args"
-    private const val ACTION_DETAILS = "android.settings.ACCESSIBILITY_DETAILS_SETTINGS"
 
     private fun serviceComponent(ctx: Context) = ComponentName(ctx, BbAccessibilityService::class.java)
 
     private fun Intent.withServiceExtras(ctx: Context): Intent {
         val comp = serviceComponent(ctx)
-        val short = comp.flattenToShortString()
+        val short = comp.flattenToString()
         val key = comp.flattenToString()
         val args = Bundle().apply {
             putString(EXTRA_FRAGMENT_ARG_KEY, key)
@@ -85,37 +83,24 @@ object AccessibilitySettingsDetail {
         return this
     }
 
-    /** 只能拿单个 Intent 的入口用最佳一条（API31+ 详情 action，其余显式组件定位）。 */
+    /**
+     * 日志证据：详情 action 被 OPEN_ACCESSIBILITY_DETAILS_SETTINGS 权限拒绝
+     * （SecurityException），第三方应用无法直达无障碍详情页，系统限制。
+     * 只保留无障碍列表+高亮定位本服务（fragment_args_key），用户点一下进详情开关。
+     */
     fun explicitIntent(ctx: Context): Intent =
-        if (Build.VERSION.SDK_INT >= 31)
-            Intent(ACTION_DETAILS, Uri.parse("package:${ctx.packageName}")).withServiceExtras(ctx)
-        else
-            Intent().setComponent(ComponentName("com.android.settings",
-                "com.android.settings.Settings\$AccessibilitySettingsActivity")).withServiceExtras(ctx)
+        Intent().setComponent(ComponentName("com.android.settings",
+            "com.android.settings.Settings\$AccessibilitySettingsActivity")).withServiceExtras(ctx)
 
-    fun attempts(ctx: Context): List<Pair<String, Intent>> {
-        val list = mutableListOf<Pair<String, Intent>>()
-        if (Build.VERSION.SDK_INT >= 31) {
-            list += "详情action+data+组件extra" to
-                Intent(ACTION_DETAILS, Uri.parse("package:${ctx.packageName}")).withServiceExtras(ctx)
-            list += "详情action+组件extra" to Intent(ACTION_DETAILS).withServiceExtras(ctx)
-            list += "详情action+data" to
-                Intent(ACTION_DETAILS, Uri.parse("package:${ctx.packageName}"))
-        }
-        list += "显式AccessibilityDetailsSettingsActivity" to Intent().setComponent(
-            ComponentName("com.android.settings",
-                "com.android.settings.Settings\$AccessibilityDetailsSettingsActivity")).withServiceExtras(ctx)
-        list += "显式AccessibilitySettingsActivity+定位" to Intent().setComponent(
-            ComponentName("com.android.settings",
-                "com.android.settings.Settings\$AccessibilitySettingsActivity")).withServiceExtras(ctx)
-        list += "无障碍action+定位" to Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).withServiceExtras(ctx)
-        list += "无障碍列表页" to Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-        return list
-    }
+    fun attempts(ctx: Context): List<Pair<String, Intent>> = listOf(
+        "显式AccessibilitySettingsActivity+高亮定位" to explicitIntent(ctx),
+        "无障碍action+高亮定位" to Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).withServiceExtras(ctx),
+        "无障碍列表页" to Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+    )
 
     /** 依次尝试直达详情，每步结果写诊断日志；全部失败返回 false（调用方再退系统设置首页）。 */
     fun open(ctx: Context): Boolean {
-        Diag.log("[权限] 无障碍详情跳转开始 SDK=${Build.VERSION.SDK_INT} 组件=${serviceComponent(ctx).flattenToShortString()}")
+        Diag.log("[权限] 打开无障碍列表并高亮定位本服务（系统限制：详情页需系统权限，第三方无法直达）SDK=${Build.VERSION.SDK_INT} 组件=${serviceComponent(ctx).flattenToString()}")
         for ((name, intent) in attempts(ctx)) {
             if (ctx !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
