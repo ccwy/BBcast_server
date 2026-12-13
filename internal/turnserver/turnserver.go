@@ -341,6 +341,12 @@ func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (Ch
 	defer conn.Close()
 
 	addr := net.JoinHostPort(host, strconv.Itoa(s.port))
+	if family == 6 {
+		// pion turn 客户端不接受 [::1] 形式，用公网 IPv6 地址自检
+		if ip := net.ParseIP(normalizeHost(s.publicHost)); ip != nil && ip.To4() == nil {
+			addr = net.JoinHostPort(ip.String(), strconv.Itoa(s.port))
+		}
+	}
 	loggerFactory := logging.NewDefaultLoggerFactory()
 	loggerFactory.DefaultLogLevel = logging.LogLevelError
 	client, err := turn.NewClient(&turn.ClientConfig{
