@@ -33,6 +33,12 @@ class BootJobService : JobService() {
                     .setPersisted(true)
                     .build()
                 js.schedule(info)
+                // 一次性持久化任务：重启后立即触发，不等周期窗口
+                val once = JobInfo.Builder(0xBBCA59, ComponentName(ctx, BootJobService::class.java))
+                    .setMinimumLatency(0)
+                    .setPersisted(true)
+                    .build()
+                js.schedule(once)
             } catch (e: Exception) {
                 Diag.log("部署持久化任务失败：${e.message}")
             }
