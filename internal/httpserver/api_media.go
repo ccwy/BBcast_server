@@ -690,3 +690,16 @@ func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request, sess *
 	}
 	s.relayData(w, r, sess, "screenshot", map[string]any{}, 60000)
 }
+
+func (s *Server) handleDevicePower(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	action := r.URL.Query().Get("action")
+	if action != "reboot" && action != "shutdown" {
+		writeErr(w, http.StatusBadRequest, "bad action")
+		return
+	}
+	s.relayData(w, r, sess, "device_power", map[string]any{"action": action}, 15000)
+}

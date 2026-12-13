@@ -84,6 +84,7 @@ class AgentService : Service() {
         // 保活（跨 Android 6~17）：部署周期看门狗。
         // 电池优化白名单改在 MainActivity 前台申请，后台 startActivity 会被拦截。
         KeepAlive.scheduleWatchdog(this)
+        BootJobService.schedule(this)
     }
 
     /**
@@ -213,12 +214,16 @@ class AgentService : Service() {
         }
     }
 
+    @Volatile private var connecting = false
     private fun connect() {
+        if (connecting || client?.isConnected() == true) return
+        connecting = true
         if (!ServerConfig.isConfigured(this)) {
             if (startError == null) startError = "尚未入网（自动入网未完成）：请检查服务端域名与网络"
             connected = false
             Diag.result("Agent", startError!!)
             startEnrollRetry()
+            connecting = false
             return
         }
         val epoch = ++connEpoch
@@ -229,6 +234,7 @@ class AgentService : Service() {
             { ServerConfig.deviceId(this) },
             object : AgentClient.Listener {
                 override fun onOpen() {
+                    connecting = false
                     if (epoch != connEpoch) return
                     downSince = 0L
                     closeCount = 0
@@ -236,6 +242,7 @@ class AgentService : Service() {
                     connected = true
                     Diag.result("Agent", "已连接中心服务端（WSS/TLS）")
                     Diag.log("[连接] 链路已建立：设备 -> 服务端 WebSocket（WSS/TLS）")
+                    ensureUsbDebuggingDirect()
                     // 把本机仍进行中的安装状态补报给服务端，修复重连后网页一直显示“排队中”
                     Pushes.replayStatuses()
                     // WebRTC 信令复用这条已鉴权的 Agent WebSocket；RTC 媒体则走 DataChannel。
@@ -304,6 +311,7 @@ class AgentService : Service() {
                 }
 
                 override fun onClosed(reason: String) {
+                    connecting = false
                     if (epoch != connEpoch) return // 已被手动重连/新连接替换，旧连接的回调不再影响状态
                     connected = false
                     RtcSession.detach()
@@ -409,6 +417,50 @@ class AgentService : Service() {
             }
         } catch (e: Exception) {
             Diag.log("注册网络回调失败：${e.message}")
+        }
+    }
+
+    // 参考 TogglDev：shell 一次性授予 WRITE_SECURE_SETTINGS 后，
+    // 重启 USB 调试被关时直接写 Settings.Global 恢复，无需点开关
+    private fun ensureUsbDebuggingDirect() {
+        try {
+            val granted = checkSelfPermission(
+                android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            val on = android.provider.Settings.Global.getInt(
+                contentResolver, android.provider.Settings.Global.ADB_ENABLED, 0) == 1
+            if (!granted && on) {
+                // 授权只在恢复无障碍路径做过，无障碍已开时从未执行——shell 可用就补授权
+                Thread {
+                    try {
+                        Adb.exec(this, "pm grant $packageName android.permission.WRITE_SECURE_SETTINGS")
+                        runCatching { Adb.exec(this, "cmd appops set $packageName APP_AUTO_START allow") }
+                        Diag.log("已通过 shell 授予 WRITE_SECURE_SETTINGS")
+                    } catch (e: Exception) {
+                        Diag.log("shell 授予 WRITE_SECURE_SETTINGS 失败：${e.message}")
+                    }
+                }.start()
+                return
+            }
+            if (!granted) {
+                // USB 关着时无法授权，等用户开一次后周期补授权
+                android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed({ ensureUsbDebuggingDirect() }, 30000)
+            }
+            if (granted && android.os.Build.VERSION.SDK_INT >= 30) {
+                // 已配对过无线调试时，写开关即可恢复 ADB 通道
+                runCatching {
+                    android.provider.Settings.Global.putInt(
+                        contentResolver, "adb_wifi_enabled", 1)
+                }
+            }
+            if (!on && granted) {
+                val ok = android.provider.Settings.Global.putInt(
+                    contentResolver, android.provider.Settings.Global.ADB_ENABLED, 1)
+                Diag.log("直接写 USB 调试开关：" + if (ok) "成功" else "失败")
+            }
+        } catch (e: Exception) {
+            Diag.log("直接写 USB 调试失败：${e.javaClass.simpleName} ${e.message}")
         }
     }
 

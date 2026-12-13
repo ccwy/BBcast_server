@@ -191,7 +191,8 @@ function canInput() {
 }
 
 function syncLiveControls() {
-  const hasDevice = !!currentDeviceId();
+  const curDev = getDevices().find(x => x.id === currentDeviceId());
+  const hasDevice = !!curDev && curDev.online !== false;
   const li = $('#liveInfo');
   if (li && !state.livePlaying) {
     const d = getDevices().find(x => x.id === currentDeviceId());
@@ -209,6 +210,10 @@ function syncLiveControls() {
   }
   syncShotToggle();
   syncVirtualToggle();
+  for (const id of ['liveFullscreen','liveShotCapture','liveReboot','liveShutdown']) {
+    const b = $('#' + id);
+    if (b) b.disabled = !hasDevice;
+  }
   // 输入/经典三键/音频选择：三个播放按钮（屏幕/看屏/虚拟屏）任一开启时才可用
   const anyPlaying = state.livePlaying || state.shotMode || state.virtualMode;
   const input = $('#remoteInputToggle');
@@ -283,7 +288,7 @@ function renderVirtualToggle() {
   const el = $('#liveVirtualToggle');
   if (!el) return;
   el.textContent = state.virtualMode ? t('live_virtual_stop') : t('live_virtual_start');
-  el.classList.toggle('btn-info', state.virtualMode);
+  el.classList.toggle('btn-danger', state.virtualMode);
   el.classList.toggle('btn-outline-info', !state.virtualMode);
   syncVirtualToggle();
 }
@@ -304,8 +309,8 @@ function renderShotToggle() {
   if (!el) return;
   syncShotToggle();
   el.textContent = state.shotMode ? t('live_shot_stop') : t('live_shot_start');
-  el.classList.toggle('btn-success', state.shotMode);
-  el.classList.toggle('btn-outline-secondary', !state.shotMode);
+  el.classList.toggle('btn-danger', state.shotMode);
+  el.classList.toggle('btn-outline-success', !state.shotMode);
 }
 async function startShotMode() {
   if (!currentDeviceId()) { alert(t('need_device')); return; }
@@ -916,3 +921,12 @@ ws = createSocket({
   },
   onMessage,
 });
+
+for (const [id, action, label] of [['liveReboot','reboot','重启'],['liveShutdown','shutdown','关机']]) {
+  const b = document.getElementById(id);
+  if (b) b.onclick = async () => {
+    if (!confirm('确定要' + label + '设备吗？')) return;
+    try { await api('/api/device/power?action=' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); }
+    catch (e) { alert(label + '失败：' + e.message); }
+  };
+}

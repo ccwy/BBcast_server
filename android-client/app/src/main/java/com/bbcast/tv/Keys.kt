@@ -441,9 +441,9 @@ object Adb {
         // 设置列表里已有本服务却仍需开启恢复时（如 Crashed services），只写相同值不会触发重绑，先移除再重新写回
         if (Setup.accessibilitySettingOn(ctx)) {
             val withoutMe = if (others.isEmpty()) "null" else others.joinToString(":")
-            return run(ctx, "settings put secure enabled_accessibility_services '$withoutMe' && sleep 1 && settings put secure enabled_accessibility_services '$withMe' && settings put secure accessibility_enabled 1")
+            return run(ctx, "pm grant ${ctx.packageName} android.permission.WRITE_SECURE_SETTINGS; settings put secure enabled_accessibility_services '$withoutMe' && sleep 1 && settings put secure enabled_accessibility_services '$withMe' && settings put secure accessibility_enabled 1")
         }
-        return run(ctx, "settings put secure enabled_accessibility_services '$withMe' && settings put secure accessibility_enabled 1")
+        return run(ctx, "pm grant ${ctx.packageName} android.permission.WRITE_SECURE_SETTINGS; settings put secure enabled_accessibility_services '$withMe' && settings put secure accessibility_enabled 1")
     }
 
     /** 增强模式连接：只握手（读设备特性），不执行命令；没授权时电视上会弹“允许调试吗”，最多等 30 秒 */
