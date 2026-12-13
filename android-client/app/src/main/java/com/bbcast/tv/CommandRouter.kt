@@ -104,6 +104,16 @@ object CommandRouter {
                     }
                     true to meta
                 }
+                "device_power" -> {
+                    val action = args.optString("action")
+                    val cmd = when (action) {
+                        "reboot" -> "reboot"
+                        "shutdown" -> "reboot -p"
+                        else -> throw IllegalArgumentException("unknown action")
+                    }
+                    withContext(Dispatchers.IO) { Adb.exec(ctx, cmd) }
+                    true to JSONObject().put("action", action)
+                }
                 "adb_auth" -> {
                     // 网页“授权 ADB”：主动握手一次，触发电视上的“允许 USB 调试”，成功后状态会随 state 上报
                     val st = withContext(Dispatchers.IO) { Adb.authorize(ctx) }

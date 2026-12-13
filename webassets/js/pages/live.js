@@ -916,3 +916,12 @@ ws = createSocket({
   },
   onMessage,
 });
+
+for (const [id, action, label] of [['liveReboot','reboot','重启'],['liveShutdown','shutdown','关机']]) {
+  const b = document.getElementById(id);
+  if (b) b.onclick = async () => {
+    if (!confirm('确定要' + label + '设备吗？')) return;
+    try { await api('/api/device/power?action=' + action, { method: 'POST' }); }
+    catch (e) { alert(label + '失败：' + e.message); }
+  };
+}
