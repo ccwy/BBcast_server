@@ -18,7 +18,7 @@ CHECKSUM=$(md5sum "$WORK/package.tgz" | cut -d' ' -f1)
 cat > "$WORK/INFO" <<INFO
 package="bbcast"
 version="${VERSION}"
-description="BBcast 中心服务端。访问 https://<NAS-IP>:23676，证书放套件 var/certs/server.crt + server.key"
+description="BBcast 中心服务端：设备入网、实时画面/看屏/虚拟屏、内录音频、文件/相册/通讯录/短信/通话/定位管理，WebRTC+TURN 跨网中转。访问 https://<NAS-IP>:23676，安装向导设置证书目录与 TURN 公网地址，数据保存在套件 var 目录"
 displayname="BBcast"
 maintainer="BBcast"
 maintainer_url="https://github.com/ccwy/BBcast_server"
