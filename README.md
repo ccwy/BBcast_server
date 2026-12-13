@@ -35,6 +35,18 @@ docker compose up -d
 
 IPv6 / host 网络用 `docker-compose.ipv6.yml`。
 
+### 群晖 Synology DSM 7
+
+Release 提供 `.spk` 套件包，DSM 7.0+ 可用：
+
+1. 下载对应架构：x86-64 群晖用 `bbcast-server_dsm7_x86-64_<版本>.spk`，ARM 群晖用 `bbcast-server_dsm7_arm64_<版本>.spk`。
+2. DSM **套件中心 → 手动安装**，选择 spk 文件。
+3. 安装向导填写：证书目录（留空用套件 var/certs）、TURN 公网 IP/域名、日志等级、诊断日志条数、客户端 APK 下载地址、TURN 端口与 relay 范围等，默认值可直接下一步。
+4. 安装完成后套件自动启动，访问 `https://<NAS-IP>:23676`，首次打开创建管理员账号。证书需提前把配对的 `server.crt` + `server.key` 放到向导填写的证书目录（或 var/certs）。
+5. 数据保存在套件 var 目录，卸载时可选择保留或删除数据；升级时向导会带出上次配置。
+
+IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继；路由器/DSM 防火墙需放行 23676、TURN 端口（默认 3478 UDP+TCP）和 relay 端口范围（默认 49160–49200 UDP）。
+
 ### 环境变量
 
 | 变量 | 默认 | 说明 |
@@ -61,6 +73,8 @@ IPv6 / host 网络用 `docker-compose.ipv6.yml`。
 | `BBcast-vX.Y.Z-wsonly.apk` | 设备客户端精简版（仅 WebSocket 传输，体积小），网络简单/低配设备用 |
 | `bbcast-server-latest-linux-amd64.docker.tar.gz` | 服务端镜像（x86 服务器/群晖），`docker load` 导入 |
 | `bbcast-server-latest-linux-arm64.docker.tar.gz` | 服务端镜像（ARM 服务器/群晖），`docker load` 导入 |
+| `bbcast-server_dsm7_x86-64_X.Y.Z.spk` | 群晖 DSM7 套件包（x86-64），套件中心手动安装 |
+| `bbcast-server_dsm7_arm64_X.Y.Z.spk` | 群晖 DSM7 套件包（ARM64），套件中心手动安装 |
 
 使用：服务端导入镜像后 `docker compose up -d`；设备安装 APK 后打开即自动入网，授予需要的权限即可。客户端升级可在网页「设备管理」里推送新版 APK。
 
@@ -98,3 +112,4 @@ Release 里的客户端 APK 内置的是发布者的服务器地址与入网公�
 - `webassets/` 浏览器控制台前端
 - `internal/` 服务端 Go 代码
 - `docker-compose.yml` / `docker-compose.ipv6.yml` 部署配置
+- `synology/` 群晖 DSM7 SPK 打包文件
