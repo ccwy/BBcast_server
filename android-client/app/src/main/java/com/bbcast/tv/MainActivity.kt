@@ -31,6 +31,10 @@ import kotlin.concurrent.thread
  * 本界面显示连接状态与权限（屏幕采集 / 安装 / 无障碍 / 麦克风 / 定位）。
  */
 class MainActivity : Activity() {
+    companion object {
+        /** 前台界面引用：服务端通知弹窗挂在这里；界面销毁时清空 */
+        @Volatile var instance: MainActivity? = null
+    }
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
     private val MP_REQ = 1001
@@ -51,6 +55,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        instance = this
         // 后台拉起界面时 Android 12+ 可能禁止启动前台服务，兜底不让界面闪退
         try {
             startForegroundService(Intent(this, AgentService::class.java))
@@ -220,6 +225,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         Diag.log("[界面] onDestroy")
         super.onDestroy()
     }
@@ -410,6 +416,20 @@ class MainActivity : Activity() {
             SmallPerm("麦克风", arrayOf(Manifest.permission.RECORD_AUDIO), granted(Manifest.permission.RECORD_AUDIO)),
             SmallPerm("定位", arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
                 granted(Manifest.permission.ACCESS_FINE_LOCATION) || granted(Manifest.permission.ACCESS_COARSE_LOCATION)),
+            // 后台定位：Android 10+ 不能直接弹窗，必须跳应用设置选“始终允许”；低版本随定位权限
+            SmallPerm("后台定位", emptyArray(),
+                if (Build.VERSION.SDK_INT >= 29) granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                else granted(Manifest.permission.ACCESS_FINE_LOCATION),
+                action = {
+                    Diag.log("[权限] 打开应用设置（后台定位选始终允许）")
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }),
+            // 通知读取：跳系统“通知使用权”设置授权 BbNotificationListener
+            SmallPerm("通知读取", emptyArray(), NotifyStore.listenerOn(this), action = {
+                Diag.log("[权限] 打开通知使用权设置")
+                try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            }),
             SmallPerm("短信（读取/发送）", arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS),
                 granted(Manifest.permission.READ_SMS) && granted(Manifest.permission.SEND_SMS)),
             // 通话记录：读取与删除(写入)属同一业务，合并为一个开关，避免重复

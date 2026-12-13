@@ -111,6 +111,11 @@ class AgentService : Service() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
+        // 定位采集在 Agent 进程内跑（LocationCapture），锁屏轨迹需要 location FGS 类型保活
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        }
         val attempts: List<Int?> = if (Build.VERSION.SDK_INT >= 29) {
             listOf(fgsType, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, null)
         } else {

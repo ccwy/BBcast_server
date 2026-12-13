@@ -375,6 +375,25 @@ object CommandRouter {
                     val meta = withContext(Dispatchers.IO) { CameraStream.stopRecording(ctx, client, uploadLease) }
                     true to meta
                 }
+                "notify_list" -> {
+                    true to JSONObject()
+                        .put("items", NotifyStore.list(args.optInt("limit", 100)))
+                        .put("listenerOn", NotifyStore.listenerOn(ctx))
+                }
+                "notify_clear" -> {
+                    NotifyStore.clear()
+                    true to JSONObject()
+                }
+                "notify_show" -> {
+                    // 服务端发送通知：可选弹窗/通知栏，客户端不保存，关闭即消失
+                    NotifyStore.show(ctx, args.optString("id"), args.optString("title"),
+                        args.optString("body"), args.optBoolean("popup", true), args.optBoolean("bar", true))
+                    true to JSONObject().put("id", args.optString("id"))
+                }
+                "notify_close" -> {
+                    NotifyStore.close(ctx, args.optString("id"))
+                    true to JSONObject()
+                }
                 "sms_list" -> {
                     val arr = withContext(Dispatchers.IO) { DeviceOps.smsList(ctx, args.optInt("limit", 30)) }
                     true to JSONObject().put("items", arr)
