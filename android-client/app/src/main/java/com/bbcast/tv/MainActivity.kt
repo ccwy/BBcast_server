@@ -441,6 +441,11 @@ class MainActivity : Activity() {
                     }
                 }),
             // 通知读取：跳系统“通知使用权”设置授权 BbNotificationListener
+            SmallPerm("修改系统设置", emptyArray(), Settings.System.canWrite(this), action = {
+                Diag.log("[权限] 打开修改系统设置授权")
+                try { startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName"))) }
+                catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            }),
             SmallPerm("通知读取", emptyArray(), NotifyStore.listenerOn(this), action = {
                 Diag.log("[权限] 打开通知使用权设置")
                 try {
