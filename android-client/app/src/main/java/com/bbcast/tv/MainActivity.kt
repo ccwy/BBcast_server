@@ -36,7 +36,6 @@ class MainActivity : Activity() {
     private val MP_REQ = 1001
     private val CAM_REQ = 1004
     private val PERM_REQ = 1005
-    private lateinit var domainView: TextView
     private lateinit var statusView: TextView
     private lateinit var deviceView: TextView
     private lateinit var permContainer: LinearLayout
@@ -60,6 +59,7 @@ class MainActivity : Activity() {
         }
         val ver = appVersion()
         Diag.logVersionOnce(ver)
+        Diag.logServerOnce(BuildConfig.SERVER_DOMAIN.trim())
         Diag.log("客户端界面启动")
 
         val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
@@ -90,12 +90,6 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(14))
         })
-        domainView = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#2997FF"))
-            gravity = Gravity.CENTER
-        }
-        content.addView(domainView)
         statusView = TextView(this).apply {
             textSize = 19f
             setTextColor(Color.parseColor("#F5F5F7"))
@@ -292,9 +286,6 @@ class MainActivity : Activity() {
 
     private fun render() {
         diagButton.visibility = if (Diag.visible) View.VISIBLE else View.GONE
-        val domain = BuildConfig.SERVER_DOMAIN.trim()
-        domainView.text = if (domain.isEmpty()) "服务端域名：未内置" else "服务端：$domain"
-
         val configured = ServerConfig.isConfigured(this)
         val err = AgentService.startError
         when {

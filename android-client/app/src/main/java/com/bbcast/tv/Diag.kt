@@ -69,6 +69,11 @@ object Diag {
         if (versionLogged.compareAndSet(false, true)) log("客户端版本 $version")
     }
 
+    private val serverLogged = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun logServerOnce(domain: String) {
+        if (serverLogged.compareAndSet(false, true)) log(if (domain.isEmpty()) "服务端域名：未内置" else "服务端：$domain")
+    }
+
     /** 进程崩溃时内存日志会丢失，把崩溃堆栈写进文件，下次启动后仍能导出 */
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
