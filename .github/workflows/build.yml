@@ -131,7 +131,7 @@ jobs:
           chmod +x ./gradlew
           echo "注入域名"
           ./gradlew --no-daemon assembleFullDebug assembleWsonlyDebug \
-            -Pbbcast.serverDomain="$SERVER_DOMAIN" --stacktrace
+            -Pbbcast.serverDomain="$SERVER_DOMAIN" -Pbbcast.version="${VERSION#v}" --stacktrace
           rm -rf out dist
           mkdir -p out dist
           find app/build/outputs/apk -name '*.apk' -exec cp {} out/ \;

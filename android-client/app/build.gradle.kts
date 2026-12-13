@@ -19,8 +19,12 @@ android {
         applicationId = "com.bbcast.tv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 100
-        versionName = "1.0.5"
+        // 版本由打包注入：-Pbbcast.version=1.0.0（工作流取 tag 去 v）；未注入用默认值
+        val appVersion = (providers.gradleProperty("bbcast.version").orNull ?: "1.0.0").trim().removePrefix("v")
+        versionCode = appVersion.split(".").let { p ->
+            (p.getOrNull(0)?.toIntOrNull() ?: 1) * 10000 + (p.getOrNull(1)?.toIntOrNull() ?: 0) * 100 + (p.getOrNull(2)?.toIntOrNull() ?: 0)
+        }
+        versionName = appVersion
         // 客户端升级不再由 APK 自己联网检查：服务端「设备管理 › 升级客户端」把 <data>/client-apk 里的包推下来安装
         // 服务端默认地址与默认公钥（CA 证书 base64）。由 GitHub Actions Secrets 打包时注入：
         //   -Pbbcast.serverDomain="$SERVER_DOMAIN" -Pbbcast.serverPubKey="$SERVER_PUBKEY"
