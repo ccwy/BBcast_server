@@ -40,4 +40,4 @@ function render(){
     cb.appendChild(tr);});
 }
 async function load(){try{data=await getData('/api/serveraddr');render();}catch(e){$('#addrMsg').textContent=friendlyError(e);}}
-await initI18n(); onLangChange(render); await load(); setInterval(load,5000);
+await initI18n(); onLangChange(render); await load(); setInterval(()=>{if(!document.activeElement?.matches('#addrDevices input'))load();},5000);
