@@ -105,7 +105,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Username = strings.TrimSpace(req.Username)
 	if len(req.Username) < 3 || len(req.Username) > 64 || len(req.Password) < auth.MinPasswordLen || len(req.Password) > 256 {
-		writeErr(w, http.StatusUnprocessableEntity, "用户名 3-64 位、密码 8-256 位")
+		writeErr(w, http.StatusUnprocessableEntity, "用户名 3-64 位、密码 1-256 位")
 		return
 	}
 	salt, hash, err := auth.HashPassword(req.Password)
@@ -185,7 +185,7 @@ func (s *Server) handleAccountCredentials(w http.ResponseWriter, r *http.Request
 	pwdHash, salt := u.PwdHash, u.Salt
 	if req.NewPassword != "" {
 		if len(req.NewPassword) < auth.MinPasswordLen || len(req.NewPassword) > 256 {
-			writeErr(w, http.StatusUnprocessableEntity, "新密码 8-256 位")
+			writeErr(w, http.StatusUnprocessableEntity, "新密码 1-256 位")
 			return
 		}
 		var err error

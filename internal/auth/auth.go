@@ -13,7 +13,7 @@ import (
 )
 
 // MinPasswordLen 新密码最少长度（初始化/改密/预置管理员统一）。
-const MinPasswordLen = 8
+const MinPasswordLen = 1
 
 const (
 	iterations = 120000
