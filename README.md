@@ -83,7 +83,7 @@ IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继�
 Release 里的客户端 APK 内置的是发布者的服务器地址与入网公钥，**自用必须用自己的域名和证书重新打包**，否则设备会连到别人的服务器。打包走 GitHub Actions 工作流（`.github/workflows/build.yml`），步骤：
 
 1. Fork 本仓库到自己的 GitHub 账号。
-2. 证书不用准备：打包时工作流用 openssl 生成 10 年自签证书（ECDSA P-256，SAN 含 `SERVER_DOMAIN` 的域名/IP），证书公钥内置进客户端 assets，证书+私钥内嵌服务端（镜像/SPK/二进制），服务端首次启动释放到证书目录。同批打包的客户端与服务端天然配对；每批打包是一张新证书，**客户端与服务端必须同批配套使用**，换批需两边一起更新（已入网设备也可走控制台「证书」页换证过渡）。
+2. 证书不用准备：打包时工作流用 openssl 生成 10 年自签证书（ECDSA P-256，SAN 为 127.0.0.1，不含域名防泄漏），证书公钥内置进客户端 assets，证书+私钥内嵌服务端（镜像/SPK/二进制），服务端首次启动释放到证书目录。同批打包的客户端与服务端天然配对；每批打包是一张新证书，**客户端与服务端必须同批配套使用**，换批需两边一起更新（已入网设备也可走控制台「证书」页换证过渡）。
 3. 在 Fork 仓库 **Settings → Secrets and variables → Actions → Repository secrets**（点 New repository secret）添加一个密钥。注意不要加到同页的 Variables（变量，明文可见），也不要加到 Environment secrets（环境密钥，本工作流不读）：
    - `SERVER_DOMAIN`：你的服务器完整地址带端口号，如 `https://bbcast.example.com:8443`（反向代理对外地址，端口按你的代理配置填；443 是 https 默认端口可省略）。打包时注入客户端，设备打开后连这个地址。
 4. 触发打包：仓库 **Actions → build → Run workflow**，填版本号（如 `v1.0.0`），`server_domain` 留空即用仓库 Secret（也可以临时填覆盖）。或推送 `v*` tag 自动触发。
