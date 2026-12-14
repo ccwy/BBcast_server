@@ -241,12 +241,13 @@ class ScreenCaptureService : Service() {
     @Synchronized
     private fun stopPipelineInternal() {
         if (!pipelineReady) { capturing = false; return }
+        val wasCapturing = capturing
         capturing = false
         try {
             val p = android.os.Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_SUSPEND, 1); encoder?.setParameters(p)
         } catch (_: Exception) {}
         try { virtualDisplay?.setSurface(null) } catch (_: Exception) {}
-        Diag.log("已停止采集（保留授权，等待下次开启）")
+        if (wasCapturing) Diag.log("已停止采集（保留授权，等待下次开启）")
     }
 
     /** 横竖屏切换（含 App 强制横屏）：采集尺寸跟随重建，播放画面随之变横/竖。 */

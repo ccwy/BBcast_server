@@ -542,6 +542,7 @@ object AudioCapture {
 
     @Synchronized
     fun stop() {
+        val wasRunning = running || isRunning
         running = false
         isRunning = false
         val r = rec
@@ -555,6 +556,6 @@ object AudioCapture {
         val w = worker
         worker = null
         if (w != null && Thread.currentThread() != w) { try { w.join(300) } catch (_: Exception) {} }
-        Diag.log("[音频采集] AudioCapture 停止")
+        if (wasRunning) Diag.log("[音频采集] AudioCapture 停止")
     }
 }

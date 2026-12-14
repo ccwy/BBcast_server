@@ -197,6 +197,9 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
 
   // 整条连接失败：销毁后按 1s/2s/3s 退避重建（重新 offer），最多 3 次。
   function fail(reason) {
+    // 主动关闭（点关闭看屏/虚拟屏/实时画面、切策略）后设备端关 DataChannel 的迟到
+    // onclose/onerror/ICE 回调不是失败：不记失败日志、不重试。
+    if (closed || !active) return;
     const wasReady = ready;
     log('失败：' + reason + '，已重试 ' + attempt + '/' + MAX_ATTEMPTS);
     downgrade(reason);

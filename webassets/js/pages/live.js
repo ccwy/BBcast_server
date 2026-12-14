@@ -362,6 +362,9 @@ async function startShotMode() {
 }
 async function stopShotMode() {
   state.shotMode = false; state.livePlaying = false; state.capture = 'none';
+  // 先关浏览器 RTC 再发停止指令：顺序反了设备先关 DataChannel，会误报“控制通道关闭”失败。
+  // 自动回退截屏时 RTC 可能仍在（看屏固定 WS 但协商已启动），此前这里根本没关 RTC。
+  try { rtc?.close(); } catch (_) {}
   if (isAudioOn()) { try { await audioStop(); } catch (_) {} }
   renderCapture();
   try {
@@ -456,6 +459,7 @@ async function stopVirtual() {
   state.capture = 'none';
   if (isAudioOn()) { try { await audioStop(); } catch (_) {} }
   state.virtualStopping = true;
+  try { rtc?.close(); } catch (_) {} // 先关 RTC 再停虚拟屏，避免设备关通道误报失败
   renderCapture();
   renderVirtualToggle();
   try {
@@ -465,7 +469,6 @@ async function stopVirtual() {
   }
   clearTimeout(window.__nh);
   stopBurst();
-  rtc?.close();
   els.canvas.hidden = true;
   els.img.hidden = true;
   els.placeholder.hidden = false;
@@ -532,6 +535,7 @@ async function startLive() {
 async function stopLive() {
   if (state.virtualMode) { return stopVirtual(); }
   state.livePlaying = false; state.capture = 'none';
+  try { rtc?.close(); } catch (_) {} // 先关 RTC 再发 screen_stop，避免设备关通道误报失败
   renderCapture();
   // 关闭实时画面时，麦克风/内置声音一并停止（音频仅在实时画面期间采集）
   if (isAudioOn()) { try { audioStop(); } catch (_) {} }
@@ -543,7 +547,6 @@ async function stopLive() {
   }
   clearTimeout(window.__nh);
   stopBurst();
-  rtc?.close();
   els.canvas.hidden = true;
   els.img.hidden = true;
   els.placeholder.hidden = false;
