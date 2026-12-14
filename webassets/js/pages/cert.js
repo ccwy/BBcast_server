@@ -11,6 +11,10 @@ let busy = false;
 const MAX_UPLOAD_BYTES = 1024 * 1024;
 // 指纹默认折叠隐藏，点展开才显示；展开状态按指纹记住，5 秒轮询重渲染不收起。
 const expandedFps = new Set();
+// 证书导入显隐乐观更新：点击立即变色变字，不等客户端实际上报（最长等一轮状态上报/5 秒轮询才回，显得迟钝）；
+// 实际上报追上后清除，请求失败回滚，30 秒未追上放弃乐观值以实际上报为准。
+const pickOptimistic = new Map(); // id -> {shown, at}
+const pickPending = new Set();
 
 function certName(c) {
   return c?.name || t('cert_name_default');
@@ -71,14 +75,18 @@ function render() {
       '<td class="text-break">' + esc(d.name || d.id) + '</td>' +
       '<td>' + esc(d.online ? t('cert_yes') : t('cert_no')) + '</td>' +
       '<td>' + esc(d.rotated ? t('cert_yes') : t('cert_no')) + '</td>';
-    // 证书选择框显隐：按客户端实际状态渲染（导入后临时隐藏为隐藏态），点击切换并下发 cfg
+    // 证书导入显隐：乐观值优先（点击立即生效），否则按客户端实际状态（导入后临时隐藏为隐藏态）
     const td = document.createElement('td');
-    const shown = d.certPickActual ?? d.certPickShow;
+    const opt = pickOptimistic.get(d.id);
+    if (opt && ((d.certPickActual ?? d.certPickShow) === opt.shown || Date.now() - opt.at > 30000)) {
+      pickOptimistic.delete(d.id);
+    }
+    const shown = pickOptimistic.get(d.id)?.shown ?? d.certPickActual ?? d.certPickShow;
     const b = document.createElement('button');
     b.className = 'btn btn-sm ' + (shown ? 'btn-danger' : 'btn-success');
     b.textContent = t(shown ? 'cert_pick_shown' : 'cert_pick_hidden');
-    b.disabled = busy;
-    b.onclick = () => act('/api/cert/pick', 'cert_pick_ok', { id: d.id, certPick: !shown });
+    b.disabled = busy || pickPending.has(d.id);
+    b.onclick = () => togglePick(d, shown);
     td.appendChild(b);
     tr.appendChild(td);
     tb.appendChild(tr);
@@ -163,6 +171,24 @@ async function run(task, okKey, after) {
     $('#certMsg').textContent = friendlyError(e);
   } finally {
     busy = false;
+    render();
+  }
+}
+
+async function togglePick(d, shown) {
+  if (busy || pickPending.has(d.id)) return;
+  pickPending.add(d.id);
+  pickOptimistic.set(d.id, { shown: !shown, at: Date.now() });
+  render(); // 立即变色变字
+  $('#certMsg').textContent = '';
+  try {
+    status = await postData('/api/cert/pick', { id: d.id, certPick: !shown });
+    $('#certMsg').textContent = t('cert_pick_ok');
+  } catch (e) {
+    pickOptimistic.delete(d.id); // 失败回滚到实际上报状态
+    $('#certMsg').textContent = friendlyError(e);
+  } finally {
+    pickPending.delete(d.id);
     render();
   }
 }

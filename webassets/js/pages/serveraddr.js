@@ -4,6 +4,8 @@ import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 mountNav('serveraddr');
 let data=null; const drafts={};
+// 地址输入框显隐乐观更新：点击立即变色变字，不等客户端实际上报；失败回滚，30 秒未追上以实际上报为准。
+const addrOptimistic=new Map(); const addrPending=new Set();
 function render(){
   const tb=$('#addrDevices'); tb.replaceChildren();
   const devs=data?.devices||[];
@@ -12,11 +14,16 @@ function render(){
     const tr=document.createElement('tr');
     tr.innerHTML='<td class="text-break">'+esc(d.name||d.id)+'</td><td>'+esc(d.online?t('cert_yes'):t('cert_no'))+'</td><td class="text-break">'+esc(d.serverAddr||'-')+'</td>';
     const td1=document.createElement('td');
-    // 按客户端实际显隐渲染：服务端开启后客户端确认保存会临时隐藏，实际隐藏时按钮显示隐藏态，点击再次开启
-    const shown=d.addrInputActual??d.addrInputShow;
+    // 乐观值优先（点击立即生效），否则按客户端实际显隐：确认保存临时隐藏时实际隐藏，点击再次开启
+    const opt=addrOptimistic.get(d.id);
+    if(opt&&((d.addrInputActual??d.addrInputShow)===opt.shown||Date.now()-opt.at>30000))addrOptimistic.delete(d.id);
+    const shown=addrOptimistic.get(d.id)?.shown??d.addrInputActual??d.addrInputShow;
     const b=document.createElement('button'); b.className='btn btn-sm '+(shown?'btn-danger':'btn-success');
-    b.textContent=t(shown?'addr_shown':'addr_hidden');
-    b.onclick=async()=>{try{await postData('/api/serveraddr',{id:d.id,addrInput:!shown});delete drafts[d.id];await load();}catch(e){$('#addrMsg').textContent=friendlyError(e);}};
+    b.textContent=t(shown?'addr_shown':'addr_hidden'); b.disabled=addrPending.has(d.id);
+    b.onclick=async()=>{if(addrPending.has(d.id))return;addrPending.add(d.id);addrOptimistic.set(d.id,{shown:!shown,at:Date.now()});render();
+      try{await postData('/api/serveraddr',{id:d.id,addrInput:!shown});await load();}
+      catch(e){addrOptimistic.delete(d.id);$('#addrMsg').textContent=friendlyError(e);}
+      finally{addrPending.delete(d.id);render();}};
     td1.appendChild(b); tr.appendChild(td1);
     const td2=document.createElement('td'); td2.className='d-flex gap-2';
     const inp=document.createElement('input'); inp.className='form-control form-control-sm'; inp.placeholder='https://example.com:23676'; inp.value=drafts[d.id]??d.serverAddr??''; inp.oninput=()=>{drafts[d.id]=inp.value;};
