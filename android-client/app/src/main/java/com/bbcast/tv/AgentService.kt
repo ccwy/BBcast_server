@@ -182,6 +182,7 @@ class AgentService : Service() {
                 .put("name", TvState.tvName(this))
                 .put("model", Build.MODEL)
                 .put("sdk", Build.VERSION.SDK_INT)
+                .put("certFingerprint", Tls.currentCertFingerprint(this))
             val req = Request.Builder()
                 .url("$base/api/enroll")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))

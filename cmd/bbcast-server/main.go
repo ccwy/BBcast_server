@@ -116,7 +116,7 @@ func main() {
 	h := hub.New()
 	web := webui.New(cfg.WebAssets)
 	web.Version = version.String()
-	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign}
+	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign, CertTransition: p.Transition}
 
 	log.Printf("[RTC] 启动检查：信令=WSS（网页与设备 /agent 复用 %s）；TURN_ENABLED=%v TURN_PUBLIC_IP=%q TURN_PORT=%d relay=%d-%d",
 		cfg.Addr, cfg.TURNEnabled, cfg.TURNPublicIP, cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
@@ -162,6 +162,7 @@ func main() {
 	}
 	agentSrv.AudioSink = rec
 	agentSrv.OnNotifyClosed = httpserver.MarkNotifyClosed
+	agentSrv.OnCertRotated = httpserver.MarkCertRotated
 	agentSrv.DiagLogLines = cfg.DiagLogLines
 	log.Printf("[录音] 服务端录音临时目录=%s，成品保存到媒体库", recording.DefaultDir(cfg.DataDir))
 
@@ -193,9 +194,9 @@ func main() {
 
 	// 同一端口「HTTP + HTTPS 自适应」：反代用 http 回源、或直接 https 访问、或明文 http 访问，都能正常服务，
 	// 从根上避免出现 "Client sent an HTTP request to an HTTPS server"（TLS 监听收到明文）这类协议不匹配问题。
-	tlsCfg := &tls.Config{Certificates: []tls.Certificate{p.TLS}, MinVersion: tls.VersionTLS12}
+	tlsCfg := &tls.Config{GetCertificate: p.GetCertificate, MinVersion: tls.VersionTLS12}
 	log.Printf("启动完成：数据目录=%s 监听=%s 证书=%s 日志等级=%s（请求访问日志仅 debug 输出，用 LOG_LEVEL=debug 打开）",
-		cfg.DataDir, cfg.Addr, p.CertPath, logx.Name(logx.Get()))
+		cfg.DataDir, cfg.Addr, p.CertPath(), logx.Name(logx.Get()))
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- serveDual(accessLog(srv), cfg.Addr, tlsCfg)
@@ -363,8 +364,12 @@ func (r *statusRecorder) Flush() {
 
 // hasCertFiles 报告目录里是否已经有证书（server.crt / server.cer 任一），只用于识别旧布局，不读内容。
 func hasCertFiles(dir string) bool {
-	for _, n := range []string{"server.crt", "server.cer"} {
-		if st, err := os.Stat(filepath.Join(dir, n)); err == nil && !st.IsDir() {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
 			return true
 		}
 	}

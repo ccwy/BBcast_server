@@ -132,11 +132,11 @@ func TestEnsureValidPairOK(t *testing.T) {
 		t.Fatalf("配对正确应当加载成功: %v", err)
 	}
 	sum := sha256.Sum256(cert.Raw)
-	if p.Fingerprint != fingerprint(sum[:]) {
-		t.Fatalf("指纹不匹配: %s != %s", p.Fingerprint, fingerprint(sum[:]))
+	if p.Fingerprint() != fingerprint(sum[:]) {
+		t.Fatalf("指纹不匹配: %s != %s", p.Fingerprint(), fingerprint(sum[:]))
 	}
-	if p.CertPath != certPath {
-		t.Fatalf("证书路径不对: %s", p.CertPath)
+	if p.CertPath() != certPath {
+		t.Fatalf("证书路径不对: %s", p.CertPath())
 	}
 	after, _ := os.ReadFile(certPath)
 	if !bytes.Equal(after, certPEM) {
@@ -189,5 +189,64 @@ func TestSignVerifiableByCert(t *testing.T) {
 	}
 	if !ecdsa.VerifyASN1(pub, digest[:], sig) {
 		t.Fatal("签名无法用证书公钥验证")
+	}
+}
+
+// 内容识别：DER 证书 .cer + DER 私钥 .pem（后缀与内容无关）也能加载。
+func TestEnsureDERContentAnyExtension(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM, _ := mkPair(t, "der")
+	cb, _ := pem.Decode(certPEM)
+	kb, _ := pem.Decode(keyPEM)
+	writeFile(t, dir, "whatever.cer", cb.Bytes)
+	writeFile(t, dir, "private.pem", kb.Bytes)
+	if _, err := Ensure(dir); err != nil {
+		t.Fatalf("DER 内容任意后缀应当加载: %v", err)
+	}
+}
+
+// 生成待更换（10年）不生效，点击 Rotate 后热加载切换，过渡签名可被旧公钥验。
+func TestGenerateAndRotate(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM, oldCert := mkPair(t, "old")
+	writeFile(t, dir, "server.crt", certPEM)
+	writeFile(t, dir, "server.key", keyPEM)
+	p, err := Ensure(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFP := p.Fingerprint()
+	info, err := p.GeneratePending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Fingerprint() != oldFP {
+		t.Fatal("生成待更换不应改变当前证书")
+	}
+	years := time.Until(time.UnixMilli(info.NotAfter)).Hours() / 24 / 365
+	if years < 9.9 || years > 10.1 {
+		t.Fatalf("有效期应约10年，实际 %.2f", years)
+	}
+	newPEM, sig, err := p.Rotate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Fingerprint() == oldFP || p.Fingerprint() != info.Fingerprint {
+		t.Fatal("Rotate 后当前指纹应为新证书")
+	}
+	// 过渡签名：旧公钥验新证书 DER
+	block, _ := pem.Decode([]byte(newPEM))
+	digest := sha256.Sum256(block.Bytes)
+	pub := oldCert.PublicKey.(*ecdsa.PublicKey)
+	if !ecdsa.VerifyASN1(pub, digest[:], sig) {
+		t.Fatal("过渡签名无法用旧公钥验证")
+	}
+	// 重启后仍能加载新当前 + previous 过渡
+	p2, err := Ensure(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := p2.Transition(); !ok {
+		t.Fatal("重启后应保留离线换证过渡证明")
 	}
 }

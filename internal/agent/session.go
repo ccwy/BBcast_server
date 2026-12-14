@@ -35,6 +35,10 @@ type Server struct {
 	DiagLogLines int
 	// OnNotifyClosed 客户端弹窗被用户关闭时回调（deviceID, 通知 id），供服务端标记已发送记录。
 	OnNotifyClosed func(deviceID, id string)
+	// CertTransition 换证过渡证明：旧私钥签的新证书，welcome 携带供离线设备换证。
+	CertTransition func() (certPEM string, sig []byte, ok bool)
+	// OnCertRotated 客户端确认已保存新证书时回调。
+	OnCertRotated func(deviceID, fingerprint string)
 }
 
 var upgrader = websocket.Upgrader{
@@ -145,7 +149,15 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	if serverSig == "" {
 		log.Printf("[设备] deviceId=%s 下发的 welcome 不含签名，客户端将拒绝连接", dev.ID)
 	}
-	d.Send(map[string]string{"t": "welcome", "sign": serverSig})
+	welcome := map[string]any{"t": "welcome", "sign": serverSig}
+	if s.CertTransition != nil {
+		if certPEM, sig, ok := s.CertTransition(); ok {
+			welcome["certRotate"] = map[string]string{
+				"cert": certPEM, "sig": base64.StdEncoding.EncodeToString(sig),
+			}
+		}
+	}
+	d.Send(welcome)
 	// 设备配置（诊断入口开关）随握手同步一次，但只在服务端「显式设置过」时才下发：
 	// 客户端首次安装默认隐藏入口、入网失败时本地显示；服务端没设过就不下发，避免把它重新打开。
 	// 日志始终记录并上报，隐藏的只是电视上的按钮/窗口。
@@ -284,6 +296,17 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				"accuracy": loc.Accuracy, "provider": loc.Provider, "ts": now.UnixMilli(),
 			}})
 			s.H.FanoutFrame(d.TenantID, d.ID, out)
+		case "cert_rotated":
+			var cr struct {
+				Fingerprint string `json:"fingerprint"`
+			}
+			if len(m.Data) > 0 {
+				json.Unmarshal(m.Data, &cr)
+			}
+			log.Printf("[证书] 设备 %s 已保存新证书指纹=%s", d.ID, cr.Fingerprint)
+			if s.OnCertRotated != nil {
+				s.OnCertRotated(d.ID, cr.Fingerprint)
+			}
 		case "notify_closed":
 			var nc struct {
 				ID string `json:"id"`

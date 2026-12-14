@@ -122,6 +122,11 @@ class AgentClient(
                 ws?.send(hello.toString())
             }
             "welcome" -> {
+                // 离线换证：welcome 携带旧私钥签的新证书，先验过渡签名保存，再验 welcome 签名
+                o.optJSONObject("certRotate")?.let { cr ->
+                    Tls.installRotatedCert(ctx, cr.optString("cert"), cr.optString("sig"))
+                        ?.let { sendCertRotated(it) }
+                }
                 val signB64 = o.optString("sign", "")
                 val nonceBytes = Base64.decode(clientNonce, Base64.NO_WRAP)
                 if (!Tls.verifyServerNonce(ctx, nonceBytes, signB64)) {
@@ -135,6 +140,18 @@ class AgentClient(
                 connected = true
                 Diag.log("应用层身份校验通过（服务端私钥签名验证成功）")
                 listener.onOpen()
+            }
+            "cert_rotate" -> {
+                val data = o.optJSONObject("data") ?: JSONObject()
+                val fp = Tls.installRotatedCert(ctx, data.optString("cert"), data.optString("sig"))
+                if (fp != null) {
+                    sendCertRotated(fp)
+                    Diag.log("[证书] 换证完成，断开重连生效")
+                    connected = false
+                    ws?.close(1000, "cert rotated")
+                    ws = null
+                    listener.onClosed("证书已更换，重连中")
+                }
             }
             "ping" -> sendHeartbeat()
             "cfg" -> {
@@ -181,6 +198,11 @@ class AgentClient(
         if (payload.isEmpty()) return
         if (flags and 1 == 0 && payload.size % 2 != 0) return
         listener.onAudioBinary(payload, sr, flags)
+    }
+
+    fun sendCertRotated(fingerprint: String) {
+        ws?.send(JSONObject().put("t", "cert_rotated")
+            .put("data", JSONObject().put("fingerprint", fingerprint)).toString())
     }
 
     fun sendHeartbeat() {

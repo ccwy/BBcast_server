@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<!-- @include partials/nav.html -->
+
+<div class="container-fluid py-3">
+  <section id="tab-cert">
+    <div class="row g-3">
+      <div class="col-lg-6">
+        <strong data-i18n="cert_current">当前证书</strong>
+        <div id="certCurrent" class="mt-2 small"></div>
+        <strong class="d-block mt-3" data-i18n="cert_pending">待更换证书</strong>
+        <div id="certPending" class="mt-2 small"></div>
+        <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+          <button id="certGenerate" class="btn btn-sm btn-primary" data-i18n="cert_generate">生成自签证书（10年）</button>
+          <button id="certRotate" class="btn btn-sm btn-warning" data-i18n="cert_rotate" disabled>更换证书并下发</button>
+          <button id="certPush" class="btn btn-sm btn-outline-secondary" data-i18n="cert_push" disabled>补发给在线设备</button>
+          <button id="certRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+          <span id="certMsg" class="small text-secondary"></span>
+        </div>
+        <p class="small text-secondary mt-2" data-i18n="cert_hint">生成后不生效，点击更换才替换服务端证书并经 WSS 下发在线设备；离线已入网设备上线自动换证，未入网旧客户端需用新证书重新打包。</p>
+      </div>
+      <div class="col-lg-6">
+        <strong data-i18n="cert_devices">设备换证状态</strong>
+        <div class="table-responsive mt-2">
+          <table class="table table-sm table-hover align-middle">
+            <thead><tr>
+              <th data-i18n="cert_device">设备</th>
+              <th style="width:110px" data-i18n="cert_online">在线</th>
+              <th style="width:140px" data-i18n="cert_rotated">已换证</th>
+            </tr></thead>
+            <tbody id="certDevices"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/cert.js"></script>
+</body>
+</html>

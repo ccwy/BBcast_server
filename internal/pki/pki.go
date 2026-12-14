@@ -2,237 +2,413 @@ package pki
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
 	"log"
+	"math/big"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
-// 证书文件名候选：优先 server.crt，兼容 server.cer。
-var certFileNames = []string{"server.crt", "server.cer"}
-
-// 私钥文件名固定为 server.key。
-const keyFileName = "server.key"
-
-// PKI 只使用 data 目录下「既有」的证书与私钥：
-//   - 传输层(TLS)：用这对证书提供 HTTPS / WSS；
-//   - 应用层：用私钥对设备随机数签名，客户端用打包进 APK 的同一张证书的公钥验签。
+// 证书目录布局：
+//   - 根目录：当前证书/私钥（文件名任意，后缀任意，按内容识别 PEM/DER）
+//   - pending/：前端生成的新自签证书，未点击更换前不生效
+//   - previous/：上一次更换前的旧证书/私钥，仅用于给离线已入网客户端签过渡证明
 //
-// 本包**不生成、不覆盖**任何密钥材料：文件缺失、无法解析或证书与私钥不配对时一律返回错误，
-// 由 main 拒绝启动。历史实现会在加载失败时静默重建一套新证书并覆盖原文件，
-// 结果是把所有已分发客户端的内置公钥作废（表现为「服务端身份校验失败」死循环），这里已彻底移除。
-type PKI struct {
-	Cert        *x509.Certificate
-	CertPEM     []byte
-	CertPath    string
-	KeyPath     string
-	Fingerprint string
-	TLS         tls.Certificate
+// 换证信任链：旧私钥对新证书 DER 签名，客户端用已信任的旧公钥验签后才保存新证书。
+// 这样离线设备上线时即使 welcome 已是新私钥签名，也能凭过渡证明完成换证。
+type material struct {
+	cert        *x509.Certificate
+	certPEM     []byte
+	keyPEM      []byte
+	certPath    string
+	keyPath     string
+	fingerprint string
+	tls         tls.Certificate
 	priv        crypto.Signer
 }
 
-// Ensure 加载并校验 data 目录下的证书与私钥（server.crt / server.cer + server.key）。
-// 无论成功还是失败都会打印明确日志，便于在 docker logs 里直接定位问题。
+type PKI struct {
+	mu      sync.RWMutex
+	dir     string
+	cur     *material
+	prev    *material
+	pending *material
+}
+
+// Info 证书摘要，供前端展示。
+type Info struct {
+	Subject     string   `json:"subject"`
+	Issuer      string   `json:"issuer"`
+	Serial      string   `json:"serial"`
+	NotBefore   int64    `json:"notBefore"`
+	NotAfter    int64    `json:"notAfter"`
+	Fingerprint string   `json:"fingerprint"`
+	DNSNames    []string `json:"dnsNames"`
+}
+
+func (m *material) info() *Info {
+	if m == nil {
+		return nil
+	}
+	return &Info{
+		Subject: m.cert.Subject.String(), Issuer: m.cert.Issuer.String(),
+		Serial:    m.cert.SerialNumber.Text(16),
+		NotBefore: m.cert.NotBefore.UnixMilli(), NotAfter: m.cert.NotAfter.UnixMilli(),
+		Fingerprint: m.fingerprint, DNSNames: m.cert.DNSNames,
+	}
+}
+
+// Ensure 加载当前证书，并顺带加载 pending/previous（存在时）。
+// 当前证书缺失/不配对仍拒绝启动，绝不静默生成覆盖。
 func Ensure(dir string) (*PKI, error) {
-	certPath, certPEM, cert, err := loadCert(dir)
+	cur, err := loadMaterial(dir)
 	if err != nil {
 		log.Printf("[证书] 加载失败: %v", err)
 		return nil, err
 	}
-
-	keyPath := filepath.Join(dir, keyFileName)
-	keyPEM, err := os.ReadFile(keyPath)
-	if err != nil {
-		err = fmt.Errorf("缺少私钥 %s（已找到证书 %s）。证书与私钥必须成对放入证书目录（默认 data/certs），"+
-			"服务端不会自动生成；请把 server.key 放到同一目录后重启: %w", keyPath, certPath, err)
-		log.Printf("[证书] 加载失败: %v", err)
-		return nil, err
+	p := &PKI{dir: dir, cur: cur}
+	if m, err := loadMaterial(filepath.Join(dir, "previous")); err == nil {
+		p.prev = m
 	}
-
-	key, err := parsePrivateKey(keyPEM)
-	if err != nil {
-		err = fmt.Errorf("私钥 %s 无法解析（支持未加密的 PKCS#8 / PKCS#1(RSA) / SEC1(EC) PEM）: %w", keyPath, err)
-		log.Printf("[证书] 加载失败: %v", err)
-		return nil, err
-	}
-
-	if err := checkPair(cert, key); err != nil {
-		err = fmt.Errorf("证书 %s 与私钥 %s 不配对: %w", certPath, keyPath, err)
-		log.Printf("[证书] 校验失败: %v", err)
-		return nil, err
-	}
-
-	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		err = fmt.Errorf("证书 %s 与私钥 %s 无法组成 TLS 证书对: %w", certPath, keyPath, err)
-		log.Printf("[证书] 校验失败: %v", err)
-		return nil, err
-	}
-
-	sum := sha256.Sum256(cert.Raw)
-	p := &PKI{
-		Cert:        cert,
-		CertPEM:     certPEM,
-		CertPath:    certPath,
-		KeyPath:     keyPath,
-		Fingerprint: fingerprint(sum[:]),
-		TLS:         tlsCert,
-		priv:        key,
+	if m, err := loadMaterial(filepath.Join(dir, "pending")); err == nil {
+		p.pending = m
 	}
 	p.logLoaded()
 	return p, nil
 }
 
-// Sign 用服务端私钥对 nonce 签名（先 SHA-256，再由私钥签名）。
-// ECDSA 产出 ASN.1(DER) 签名（Java 用 SHA256withECDSA 验），RSA 产出 PKCS#1 v1.5 签名（Java 用 SHA256withRSA 验）。
+func (p *PKI) Fingerprint() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.cur.fingerprint
+}
+
+func (p *PKI) CertPath() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.cur.certPath
+}
+
+// GetCertificate TLS 热加载：每次握手取当前证书，更换后新连接立即生效。
+func (p *PKI) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	c := p.cur.tls
+	return &c, nil
+}
+
+// Sign 当前私钥签名（welcome 身份证明）。
 func (p *PKI) Sign(nonce []byte) ([]byte, error) {
-	if p.priv == nil {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return signData(p.cur.priv, nonce)
+}
+
+func signData(priv crypto.Signer, data []byte) ([]byte, error) {
+	if priv == nil {
 		return nil, fmt.Errorf("服务端私钥不可用")
 	}
-	h := sha256.Sum256(nonce)
-	return p.priv.Sign(rand.Reader, h[:], crypto.SHA256)
+	h := sha256.Sum256(data)
+	return priv.Sign(rand.Reader, h[:], crypto.SHA256)
 }
 
-// logLoaded 打印一份完整、可直接与客户端内置证书对照的身份信息。
-func (p *PKI) logLoaded() {
-	log.Printf("[证书] 已加载 %s 与 %s，证书与私钥配对校验通过", p.CertPath, p.KeyPath)
-	log.Printf("[证书] Subject=%s Issuer=%s", p.Cert.Subject.String(), p.Cert.Issuer.String())
-	log.Printf("[证书] 序列号=%s 生效=%s 到期=%s",
-		p.Cert.SerialNumber.Text(16),
-		p.Cert.NotBefore.Format("2006-01-02 15:04:05 MST"),
-		p.Cert.NotAfter.Format("2006-01-02 15:04:05 MST"))
-	log.Printf("[证书] 密钥类型=%s 签名算法=%s", describePublicKey(p.Cert.PublicKey), p.Cert.SignatureAlgorithm)
-	log.Printf("[证书] SHA-256 指纹: %s", p.Fingerprint)
-	log.Printf("[证书] 客户端 APK 内置的 server_pubkey.crt 必须是这一张，否则设备握手验签会被拒绝")
+// Transition 离线换证过渡证明：旧私钥对当前证书 DER 的签名。
+// 无 previous（从未换证）时 ok=false。
+func (p *PKI) Transition() (certPEM string, sig []byte, ok bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.prev == nil || p.prev.fingerprint == p.cur.fingerprint {
+		return "", nil, false
+	}
+	s, err := signData(p.prev.priv, p.cur.cert.Raw)
+	if err != nil {
+		return "", nil, false
+	}
+	return string(p.cur.certPEM), s, true
+}
 
+// Status 当前/待更换/上一张证书摘要。
+func (p *PKI) Status() (cur, pending, prev *Info) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.cur.info(), p.pending.info(), p.prev.info()
+}
+
+// GeneratePending 生成 10 年自签证书放 pending/，不替换当前证书。
+// 复制当前证书 Subject 与 SAN，保证域名/IP 不变。
+func (p *PKI) GeneratePending() (*Info, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
-	switch {
-	case now.Before(p.Cert.NotBefore):
-		log.Printf("[证书] 警告：证书尚未生效（本机时间 %s），设备会报证书无效；请先校正服务器时间",
-			now.Format("2006-01-02 15:04:05 MST"))
-	case now.After(p.Cert.NotAfter):
-		log.Printf("[证书] 警告：证书已过期（本机时间 %s），设备会报证书无效；请更换证书并重新打包客户端",
-			now.Format("2006-01-02 15:04:05 MST"))
+	tpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               p.cur.cert.Subject,
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.AddDate(10, 0, 0),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		DNSNames:              p.cur.cert.DNSNames,
+		IPAddresses:           p.cur.cert.IPAddresses,
+	}
+	if tpl.Subject.CommonName == "" && len(tpl.DNSNames) == 0 {
+		tpl.Subject = pkix.Name{CommonName: "BB Cast", Organization: []string{"BB Cast"}}
+		tpl.DNSNames = []string{"localhost"}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	pk8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(p.dir, "pending")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk8})
+	if err := os.WriteFile(filepath.Join(dir, "server.crt"), certPEM, 0o644); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.key"), keyPEM, 0o600); err != nil {
+		return nil, err
+	}
+	m, err := loadMaterial(dir)
+	if err != nil {
+		return nil, err
+	}
+	p.pending = m
+	log.Printf("[证书] 已生成待更换自签证书（有效期10年）指纹=%s，未生效", m.fingerprint)
+	return m.info(), nil
+}
+
+// Rotate 把 pending 换成当前证书：旧的存 previous/，新连接 TLS 与 welcome 签名立即用新证书。
+// 返回过渡证明（旧私钥签新证书），供在线客户端下发。
+func (p *PKI) Rotate() (certPEM string, sig []byte, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pending == nil {
+		return "", nil, fmt.Errorf("没有待更换证书，请先生成")
+	}
+	old := p.cur
+	// 旧证书存 previous/
+	prevDir := filepath.Join(p.dir, "previous")
+	if err := os.MkdirAll(prevDir, 0o755); err != nil {
+		return "", nil, err
+	}
+	if err := os.WriteFile(filepath.Join(prevDir, "server.crt"), old.certPEM, 0o644); err != nil {
+		return "", nil, err
+	}
+	if err := os.WriteFile(filepath.Join(prevDir, "server.key"), old.keyPEM, 0o600); err != nil {
+		return "", nil, err
+	}
+	// 新证书写根目录（统一 server.crt/server.key），删旧的异名文件避免残留私钥
+	if err := os.WriteFile(filepath.Join(p.dir, "server.crt"), p.pending.certPEM, 0o644); err != nil {
+		return "", nil, err
+	}
+	if err := os.WriteFile(filepath.Join(p.dir, "server.key"), p.pending.keyPEM, 0o600); err != nil {
+		return "", nil, err
+	}
+	for _, f := range []string{old.certPath, old.keyPath} {
+		base := filepath.Base(f)
+		if base != "server.crt" && base != "server.key" {
+			_ = os.Remove(f)
+		}
+	}
+	// 旧的 server.cer 若存在会与新 server.crt 并存，扫描优先 server.crt，但删掉免混淆
+	if old.certPath != filepath.Join(p.dir, "server.crt") {
+		_ = os.Remove(old.certPath)
+	}
+	s, err := signData(old.priv, p.pending.cert.Raw)
+	if err != nil {
+		return "", nil, err
+	}
+	p.prev = old
+	p.cur = p.pending
+	p.cur.certPath = filepath.Join(p.dir, "server.crt")
+	p.cur.keyPath = filepath.Join(p.dir, "server.key")
+	p.pending = nil
+	_ = os.RemoveAll(filepath.Join(p.dir, "pending"))
+	log.Printf("[证书] 已更换并热加载，新指纹=%s，旧证书保留作离线换证过渡", p.cur.fingerprint)
+	return string(p.cur.certPEM), s, nil
+}
+
+func (p *PKI) logLoaded() {
+	m := p.cur
+	log.Printf("[证书] 已加载 %s 与 %s，配对校验通过，指纹=%s 到期=%s",
+		m.certPath, m.keyPath, m.fingerprint, m.cert.NotAfter.Format("2006-01-02"))
+	if p.prev != nil {
+		log.Printf("[证书] 存在上一张证书，离线已入网设备上线可自动换证")
+	}
+	if p.pending != nil {
+		log.Printf("[证书] 存在待更换证书（未生效），可在证书页点击更换")
 	}
 }
 
-// loadCert 依次尝试 server.crt / server.cer，读取并解析第一张证书。
-func loadCert(dir string) (string, []byte, *x509.Certificate, error) {
-	var tried []string
-	for _, name := range certFileNames {
-		p := filepath.Join(dir, name)
-		tried = append(tried, p)
-		pemBytes, err := os.ReadFile(p)
-		if err != nil {
+// loadMaterial 按内容扫描目录：任意后缀（cer/crt/pem/key/der 等），PEM 或 DER 都识别。
+// 证书与私钥按公钥配对；优先 server.* 文件名。
+func loadMaterial(dir string) (*material, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("证书目录 %s 不可读: %w", dir, err)
+	}
+	type cand struct {
+		path string
+		cert *x509.Certificate
+		key  crypto.Signer
+	}
+	var certs, keys []cand
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Slice(names, func(i, j int) bool {
+		pi := strings.HasPrefix(names[i], "server.")
+		pj := strings.HasPrefix(names[j], "server.")
+		if pi != pj {
+			return pi
+		}
+		return names[i] < names[j]
+	})
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		b, err := os.ReadFile(path)
+		if err != nil || len(b) == 0 || len(b) > 1<<20 {
 			continue
 		}
-		cert, err := parseCert(pemBytes)
-		if err != nil {
-			return "", nil, nil, fmt.Errorf("证书文件 %s 无法解析: %w", p, err)
-		}
-		return p, pemBytes, cert, nil
-	}
-	return "", nil, nil, fmt.Errorf("data 目录下没有证书文件（已尝试 %s）。请把证书放成 %s、"+
-		"私钥放成 %s 后重启，服务端不会自动生成",
-		strings.Join(tried, "、"), filepath.Join(dir, certFileNames[0]), filepath.Join(dir, keyFileName))
-}
-
-func parseCert(pemBytes []byte) (*x509.Certificate, error) {
-	rest := pemBytes
-	for {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			return nil, fmt.Errorf("未找到 CERTIFICATE PEM 块（文件需以 -----BEGIN CERTIFICATE----- 开头）")
-		}
-		if block.Type != "CERTIFICATE" {
+		if c, err := parseCertBytes(b); err == nil {
+			certs = append(certs, cand{path: path, cert: c})
 			continue
 		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, err
+		if k, err := parsePrivateKeyBytes(b); err == nil {
+			keys = append(keys, cand{path: path, key: k})
 		}
-		return cert, nil
 	}
-}
-
-// parsePrivateKey 兼容 PKCS#8 / PKCS#1(RSA) / SEC1(EC) 三种未加密私钥编码。
-// 逐个跳过非私钥块：openssl 生成的 EC 私钥前常带一段 "EC PARAMETERS"，不能因此判定文件非法。
-func parsePrivateKey(pemBytes []byte) (crypto.Signer, error) {
-	var seen []string
-	rest := pemBytes
-	for {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
-		}
-		seen = append(seen, block.Type)
-		if strings.Contains(block.Type, "ENCRYPTED") || x509.IsEncryptedPEMBlock(block) {
-			return nil, fmt.Errorf("私钥被口令加密，请提供未加密的私钥 PEM")
-		}
-		switch block.Type {
-		case "PRIVATE KEY":
-			k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if len(certs) == 0 {
+		return nil, fmt.Errorf("目录 %s 没有可识别的证书（PEM/DER 内容，cer/crt/pem 等后缀均可）", dir)
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("目录 %s 没有可识别的私钥（PEM/DER 内容，key 等后缀均可，未加密）", dir)
+	}
+	for _, c := range certs {
+		for _, k := range keys {
+			if checkPair(c.cert, k.key) != nil {
+				continue
+			}
+			certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.cert.Raw})
+			pk8, err := x509.MarshalPKCS8PrivateKey(k.key)
 			if err != nil {
-				return nil, fmt.Errorf("PKCS#8 私钥解析失败: %w", err)
+				continue
 			}
-			s, ok := k.(crypto.Signer)
-			if !ok {
-				return nil, fmt.Errorf("PKCS#8 私钥类型 %T 不支持签名", k)
+			keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk8})
+			tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
+			if err != nil {
+				continue
 			}
-			return s, nil
-		case "RSA PRIVATE KEY":
-			return x509.ParsePKCS1PrivateKey(block.Bytes)
-		case "EC PRIVATE KEY":
-			return x509.ParseECPrivateKey(block.Bytes)
-		case "EC PARAMETERS", "CERTIFICATE":
-			// 常见的伴随块，跳过
-		default:
-			// 未知块先跳过，文件末尾若仍无结果再报错
+			sum := sha256.Sum256(c.cert.Raw)
+			return &material{
+				cert: c.cert, certPEM: certPEM, keyPEM: keyPEM,
+				certPath: c.path, keyPath: k.path,
+				fingerprint: fingerprint(sum[:]), tls: tlsCert, priv: k.key,
+			}, nil
 		}
 	}
-	if len(seen) == 0 {
-		return nil, fmt.Errorf("未找到 PRIVATE KEY PEM 块（文件需以 -----BEGIN PRIVATE KEY----- 开头）")
-	}
-	return nil, fmt.Errorf("未找到可用的私钥块（文件中的 PEM 块依次为 %s）", strings.Join(seen, "、"))
+	return nil, fmt.Errorf("目录 %s 证书与私钥不配对", dir)
 }
 
-// checkPair 校验证书公钥与私钥是否为一对：比较两者的 PKIX DER 编码。
+// parseCertBytes 按内容识别：PEM（任意伴随块）或 DER。
+func parseCertBytes(b []byte) (*x509.Certificate, error) {
+	if strings.Contains(string(b), "-----BEGIN") {
+		rest := b
+		for {
+			var block *pem.Block
+			block, rest = pem.Decode(rest)
+			if block == nil {
+				break
+			}
+			if block.Type == "CERTIFICATE" {
+				return x509.ParseCertificate(block.Bytes)
+			}
+		}
+		return nil, fmt.Errorf("PEM 中无 CERTIFICATE 块")
+	}
+	return x509.ParseCertificate(b)
+}
+
+// parsePrivateKeyBytes 按内容识别：PEM（PKCS#8/PKCS#1/SEC1）或 DER（同三类）。
+func parsePrivateKeyBytes(b []byte) (crypto.Signer, error) {
+	if strings.Contains(string(b), "-----BEGIN") {
+		rest := b
+		for {
+			var block *pem.Block
+			block, rest = pem.Decode(rest)
+			if block == nil {
+				break
+			}
+			if strings.Contains(block.Type, "ENCRYPTED") || x509.IsEncryptedPEMBlock(block) {
+				return nil, fmt.Errorf("私钥被口令加密，请提供未加密私钥")
+			}
+			if s, err := parseKeyDER(block.Bytes); err == nil {
+				return s, nil
+			}
+		}
+		return nil, fmt.Errorf("PEM 中无可用私钥块")
+	}
+	return parseKeyDER(b)
+}
+
+func parseKeyDER(der []byte) (crypto.Signer, error) {
+	if k, err := x509.ParsePKCS8PrivateKey(der); err == nil {
+		if s, ok := k.(crypto.Signer); ok {
+			return s, nil
+		}
+		return nil, fmt.Errorf("私钥类型 %T 不支持签名", k)
+	}
+	if k, err := x509.ParsePKCS1PrivateKey(der); err == nil {
+		return k, nil
+	}
+	return x509.ParseECPrivateKey(der)
+}
+
 func checkPair(cert *x509.Certificate, key crypto.Signer) error {
 	certDER, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
 	if err != nil {
-		return fmt.Errorf("导出证书公钥失败: %w", err)
+		return err
 	}
 	keyDER, err := x509.MarshalPKIXPublicKey(key.Public())
 	if err != nil {
-		return fmt.Errorf("导出私钥公钥失败: %w", err)
+		return err
 	}
 	if string(certDER) != string(keyDER) {
-		return fmt.Errorf("证书公钥(%s) 与私钥公钥(%s) 不一致",
-			describePublicKey(cert.PublicKey), describePublicKey(key.Public()))
+		return fmt.Errorf("公钥不一致")
 	}
 	return nil
-}
-
-func describePublicKey(pub crypto.PublicKey) string {
-	if pub == nil {
-		return "nil"
-	}
-	der, err := x509.MarshalPKIXPublicKey(pub)
-	if err != nil {
-		return fmt.Sprintf("%T", pub)
-	}
-	sum := sha256.Sum256(der)
-	return fmt.Sprintf("%T/%s", pub, fingerprint(sum[:])[:23])
 }
 
 func fingerprint(b []byte) string {

@@ -274,7 +274,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 			selected = d.ID
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": list, "fingerprint": s.Pki.Fingerprint, "currentDeviceId": selected})
+	writeJSON(w, http.StatusOK, map[string]any{"devices": list, "fingerprint": s.Pki.Fingerprint(), "currentDeviceId": selected})
 }
 
 func (s *Server) handleSelectDevice(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -363,7 +363,7 @@ func (s *Server) handleText(w http.ResponseWriter, r *http.Request, sess *auth.S
 // handleServerInfo 返回设备接入所需的信息（TLS 固定 CA 指纹），供「设备管理/添加设备」展示。
 func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"fingerprint": s.Pki.Fingerprint,
+		"fingerprint": s.Pki.Fingerprint(),
 		"tenantId":    sess.TenantID,
 		"version":     version.String(),
 	})
@@ -1064,6 +1064,10 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		Name   string `json:"name"`
 		Model  string `json:"model"`
 		SDK    int    `json:"sdk"`
+		// CertFingerprint 客户端内置/已保存的服务端证书指纹。
+		// 新设备必须与当前证书一致（换证后旧打包客户端无法入网）；
+		// 已入网设备（公钥已登记）豁免，上线走 welcome 过渡证明换证。
+		CertFingerprint string `json:"certFingerprint"`
 	}
 	// 入网是未登录接口：限制请求体与字段长度，避免伪造请求写爆数据库。
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || req.PubKey == "" {
@@ -1095,6 +1099,10 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 			d.LastSeen = now
 		})
 		writeJSON(w, http.StatusOK, map[string]any{"deviceId": exist.ID, "reused": true})
+		return
+	}
+	if normalizeFingerprint(req.CertFingerprint) != normalizeFingerprint(s.Pki.Fingerprint()) {
+		writeErr(w, http.StatusForbidden, "服务端证书已更换，请安装用新证书打包的客户端")
 		return
 	}
 	// 未登录接口不限制设备总数：按产品要求取消 500 台上限。
@@ -1734,4 +1742,10 @@ func (s *Server) handleAppOpen(w http.ResponseWriter, r *http.Request, sess *aut
 		return
 	}
 	s.relayData(w, r, sess, "app_open", map[string]any{"package": req.Package}, 15000)
+}
+
+// normalizeFingerprint 指纹比较忽略冒号/大小写/空白。
+func normalizeFingerprint(s string) string {
+	r := strings.NewReplacer(":", "", " ", "", "-", "")
+	return strings.ToUpper(r.Replace(strings.TrimSpace(s)))
 }
