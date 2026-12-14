@@ -1,7 +1,11 @@
 package httpserver
 
 import (
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +25,7 @@ type relayUploadProgress struct {
 	artifactID string
 	size       int64
 	served     int64
+	cancelled  bool
 	updated    time.Time
 }
 
@@ -100,9 +105,17 @@ func addRelayServed(artifactID string, n int64) {
 type countingWriter struct {
 	http.ResponseWriter
 	onWrite func(n int64)
+	// cancelled 非空且返回 true 时拒绝继续写：浏览器取消中转上传后，
+	// 切断设备正在进行的 /dl/ 下载流，设备校验失败删临时文件、不留半成品。
+	cancelled func() bool
 }
 
+var errRelayCancelled = errors.New("relay transfer cancelled")
+
 func (c *countingWriter) Write(p []byte) (int, error) {
+	if c.cancelled != nil && c.cancelled() {
+		return 0, errRelayCancelled
+	}
 	n, err := c.ResponseWriter.Write(p)
 	if n > 0 && c.onWrite != nil {
 		c.onWrite(int64(n))
@@ -160,4 +173,102 @@ func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Requ
 	default:
 		writeErr(w, http.StatusUnprocessableEntity, "bad kind")
 	}
+}
+
+// markRelayCancelledByUpload 按 uploadId 标记取消（仅上传者本人），返回制品 ID。
+func markRelayCancelledByUpload(uploadID, owner string) (string, bool) {
+	relayProgressMu.Lock()
+	defer relayProgressMu.Unlock()
+	p, ok := relayProgressByUpload[uploadID]
+	if !ok || p.owner != owner {
+		return "", false
+	}
+	p.cancelled = true
+	p.updated = time.Now()
+	return p.artifactID, true
+}
+
+// markRelayCancelledByArtifact 按制品 ID 标记取消（浏览器断开最后一片请求时）。
+func markRelayCancelledByArtifact(artifactID string) {
+	relayProgressMu.Lock()
+	defer relayProgressMu.Unlock()
+	if uploadID, ok := relayProgressByArt[artifactID]; ok {
+		if p, ok := relayProgressByUpload[uploadID]; ok {
+			p.cancelled = true
+			p.updated = time.Now()
+		}
+	}
+}
+
+func relayCancelled(artifactID string) bool {
+	relayProgressMu.Lock()
+	defer relayProgressMu.Unlock()
+	uploadID, ok := relayProgressByArt[artifactID]
+	if !ok {
+		return false
+	}
+	p, ok := relayProgressByUpload[uploadID]
+	return ok && p.cancelled
+}
+
+// handleFilesTransferCancel 浏览器取消文件管理中转传输，真正停掉并清理临时数据：
+//   - kind=upload&id=<uploadId>：分片阶段删服务端 spool（内存/临时文件）；
+//     已进入服务端→设备段则标记取消切断 /dl/ 流并删中转制品，设备删临时文件；
+//   - kind=fetch：撤销当前设备 files_fetch 租约任务并删已收分片，
+//     设备下一片收到 410 后停止上传。
+//
+// RTC 直传取消走 DataChannel file_cancel，不经这里。
+func (s *Server) handleFilesTransferCancel(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	cancelled := false
+	switch req.Kind {
+	case "upload":
+		uploadID := strings.TrimSpace(req.ID)
+		owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
+		mediaChunkMu.Lock()
+		if up, ok := mediaChunks[uploadID]; ok && up.owner == owner {
+			deleteMediaChunkLocked(uploadID)
+			cancelled = true
+		}
+		mediaChunkMu.Unlock()
+		if artID, ok := markRelayCancelledByUpload(uploadID, owner); ok {
+			cancelled = true
+			if s.St != nil && s.Art != nil {
+				if a, found := s.St.DeleteArtifact(artID); found && !s.St.ArtifactSHAReferenced(a.SHA256, a.ID) {
+					s.Art.Remove(a.SHA256)
+				}
+			}
+		}
+	case "fetch":
+		if deviceID, ok := s.currentDeviceID(sess); ok {
+			if task, found := mediaLeases.LatestTask(deviceID, "files_fetch"); found {
+				if path := mediaLeases.Cancel(task.ID); path != "" {
+					_ = os.Remove(path)
+				}
+				mediaChunkMu.Lock()
+				for id, up := range mediaChunks {
+					if up.taskID == task.ID {
+						deleteMediaChunkLocked(id)
+					}
+				}
+				mediaChunkMu.Unlock()
+				cancelled = true
+			}
+		}
+	default:
+		writeErr(w, http.StatusUnprocessableEntity, "bad kind")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"cancelled": cancelled}})
 }

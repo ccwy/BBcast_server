@@ -304,6 +304,7 @@
   "files_channel_connecting": "通道：RTC 连接中…",
   "files_channel_rtc": "通道：RTC DataChannel{0}",
   "files_channel_relay": "通道：服务端中转",
+  "files_transfer_cancelled": "已取消",
   "files_eta": "剩余 {0}",
   "files_phase_rtc": "RTC 直传",
   "files_phase_browser_server": "浏览器→服务端",

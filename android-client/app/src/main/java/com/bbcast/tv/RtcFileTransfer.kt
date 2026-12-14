@@ -95,7 +95,15 @@ class RtcFileTransfer(private val ctx: Context) {
                     d.acked.set(m.optLong("received", 0))
                 }
             }
-            "file_cancel" -> abortLocked()
+            "file_cancel" -> {
+                // 浏览器主动取消：停下载/删上传临时文件。ID 对不上（过期取消）不误杀新传输。
+                val cid = m.optString("id")
+                val cur = synchronized(lock) { upload?.id ?: download?.id }
+                if (cur != null && (cid.isEmpty() || cid == cur)) {
+                    abortLocked()
+                    Diag.log("[文件] RTC 传输已取消")
+                }
+            }
             else -> Diag.log("[文件] 忽略未知 RTC 文件消息 type=${m.optString("type")}")
         }
     }

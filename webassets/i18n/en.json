@@ -304,6 +304,7 @@
   "files_channel_connecting": "Channel: connecting RTC…",
   "files_channel_rtc": "Channel: RTC DataChannel{0}",
   "files_channel_relay": "Channel: server relay",
+  "files_transfer_cancelled": "Transfer cancelled",
   "files_eta": "ETA {0}",
   "files_phase_rtc": "RTC direct",
   "files_phase_browser_server": "browser→server",

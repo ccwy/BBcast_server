@@ -59,11 +59,12 @@ export async function getData(url, params) {
   return read(await api(url + (s ? '?' + s : '')));
 }
 
-export async function postData(url, body) {
+export async function postData(url, body, signal) {
   return read(await api(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body || {}),
+    signal,
   }));
 }
 

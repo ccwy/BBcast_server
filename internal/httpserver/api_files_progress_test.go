@@ -4,9 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"bbcast/server/internal/auth"
+	"bbcast/server/internal/hub"
+	"bbcast/server/internal/store"
 )
 
 func TestRelayUploadProgress(t *testing.T) {
@@ -91,5 +96,93 @@ func TestLatestTask(t *testing.T) {
 	}
 	if _, ok := st.LatestTask("devX", "files_fetch"); ok {
 		t.Fatal("未知设备不应有任务")
+	}
+}
+
+func TestFilesTransferCancel(t *testing.T) {
+	relayProgressMu.Lock()
+	relayProgressByUpload = map[string]*relayUploadProgress{}
+	relayProgressByArt = map[string]string{}
+	relayProgressMu.Unlock()
+	mediaChunkMu.Lock()
+	mediaChunks = map[string]*mediaUpload{}
+	mediaChunkMu.Unlock()
+
+	s := &Server{}
+	sess := &auth.Session{TenantID: "t", UserID: "u"}
+	cancel := func(sess *auth.Session, body string) bool {
+		req := httptest.NewRequest(http.MethodPost, "/api/files/transfer/cancel", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		s.handleFilesTransferCancel(rec, req, sess)
+		var j struct {
+			Data struct {
+				Cancelled bool `json:"cancelled"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &j); err != nil {
+			t.Fatalf("cancel resp %s err=%v", rec.Body.String(), err)
+		}
+		return j.Data.Cancelled
+	}
+
+	// 分片阶段：删 spool 临时文件；他人不能取消。
+	tmp, err := os.CreateTemp(t.TempDir(), "bbcast-media-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaChunkMu.Lock()
+	mediaChunks["up1"] = &mediaUpload{owner: "browser:t\x00u", spool: &uploadSpool{file: tmp, path: tmp.Name()}}
+	mediaChunkMu.Unlock()
+	if cancel(&auth.Session{TenantID: "t", UserID: "other"}, `{"kind":"upload","id":"up1"}`) {
+		t.Fatal("他人不应能取消上传")
+	}
+	if !cancel(sess, `{"kind":"upload","id":"up1"}`) {
+		t.Fatal("本人取消分片上传应成功")
+	}
+	mediaChunkMu.Lock()
+	_, exists := mediaChunks["up1"]
+	mediaChunkMu.Unlock()
+	if exists {
+		t.Fatal("取消后分片状态应删除")
+	}
+	if _, err := os.Stat(tmp.Name()); !os.IsNotExist(err) {
+		t.Fatal("取消后 spool 临时文件应删除")
+	}
+
+	// 服务端→设备段：标记取消后 /dl/ 写入被切断。
+	recordRelayUpload("up2", "browser:t\x00u", "art2", 1000)
+	if !cancel(sess, `{"kind":"upload","id":"up2"}`) || !relayCancelled("art2") {
+		t.Fatal("取消应标记制品已取消")
+	}
+	rec := httptest.NewRecorder()
+	cw := &countingWriter{ResponseWriter: rec, cancelled: func() bool { return relayCancelled("art2") }}
+	if _, err := cw.Write([]byte("data")); err == nil || rec.Body.Len() != 0 {
+		t.Fatalf("已取消制品不应再写出，err=%v body=%q", err, rec.Body.String())
+	}
+
+	// fetch 段：撤销租约任务并删已收分片，设备下一片被拒。
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateDevice(store.Device{ID: "d1", TenantID: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	s = &Server{St: st, H: hub.New(), Auth: auth.NewManager(time.Hour)}
+	taskID, _, _ := mediaLeases.CreateTask("d1", "files_fetch")
+	mediaChunkMu.Lock()
+	mediaChunks["dev-up"] = &mediaUpload{deviceID: "d1", taskID: taskID, owner: "device:d1", spool: newUploadSpool()}
+	mediaChunkMu.Unlock()
+	if !cancel(sess, `{"kind":"fetch"}`) {
+		t.Fatal("取消 fetch 应成功")
+	}
+	if _, ok := mediaLeases.LatestTask("d1", "files_fetch"); ok {
+		t.Fatal("取消后租约任务应撤销")
+	}
+	mediaChunkMu.Lock()
+	_, exists = mediaChunks["dev-up"]
+	mediaChunkMu.Unlock()
+	if exists {
+		t.Fatal("取消后设备分片应删除")
 	}
 }

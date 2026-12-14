@@ -771,6 +771,11 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 	if ok {
 		// 设备已下载写入完成，立即清理中转临时文件
 		cleanup()
+	} else if r.Context().Err() != nil {
+		// 浏览器取消/断开：标记取消切断设备 /dl/ 下载流并立即清理中转制品，
+		// 设备读不到完整文件、校验失败删临时文件，不留半成品。
+		markRelayCancelledByArtifact(art.ID)
+		cleanup()
 	} else {
 		// 失败/超时设备可能还在下载，延时 10 分钟再清理
 		time.AfterFunc(10*time.Minute, cleanup)

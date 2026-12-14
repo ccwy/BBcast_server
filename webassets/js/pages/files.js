@@ -98,6 +98,32 @@ function deviceError(message) {
   e.device = true;
   return e;
 }
+// 用户主动取消：独立标记，绝不回退中转重传（取消就是真取消）。
+function cancelledError() {
+  const e = new Error('cancelled');
+  e.cancelled = true;
+  return e;
+}
+const isCancelled = (e, signal) => !!((e && e.cancelled) || (signal && signal.aborted));
+function throwIfCancelled(signal) { if (signal && signal.aborted) throw cancelledError(); }
+// 与 abort 竞速：取消时立即抛 cancelledError，不等底层操作自己结束。
+async function raceAbort(promise, signal, onAbort) {
+  if (!signal) return promise;
+  throwIfCancelled(signal);
+  let rejectAbort;
+  const aborted = new Promise((_, r) => { rejectAbort = r; });
+  const handler = () => { try { onAbort && onAbort(); } catch (_) {} rejectAbort(cancelledError()); };
+  signal.addEventListener('abort', handler, { once: true });
+  try { return await Promise.race([promise, aborted]); }
+  finally { signal.removeEventListener('abort', handler); }
+}
+// 通知服务端取消中转并清理临时数据（spool/制品/租约任务）；失败不阻塞本地取消。
+function cancelRelay(kind, id) {
+  fetch('/api/files/transfer/cancel', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind, id: id || '' }), keepalive: true,
+  }).catch(() => {});
+}
 
 // 串行化所有文件传输：设备端同一时间只接受一个，浏览器侧也避免多下载并发抢通道。
 function queueTransfer(fn) {
@@ -120,18 +146,20 @@ function closeRtcSession(session, reason) {
   try { session.ws && session.ws.shutdown(); } catch (_) {}
 }
 
-async function ensureRtc() {
+async function ensureRtc(signal) {
+  throwIfCancelled(signal);
   if (rtcSession && !rtcSession.closed && rtcSession.rtc && rtcSession.rtc.isReady()) return rtcSession;
   if (rtcSession && !rtcSession.closed && rtcSession.readyPromise) {
-    await rtcSession.readyPromise;
+    await raceAbort(rtcSession.readyPromise, signal, () => closeRtcSession(rtcSession, 'cancelled'));
     return rtcSession;
   }
   // wsonly 设备/离线直接走中转，不白等 answer 超时。
   try {
-    const r = await api('/api/state');
+    const r = await api('/api/state', { signal });
     const j = r.ok ? await r.json().catch(() => ({})) : {};
     if (j.caps === 'ws' || j.offline) throw transportError('device ws-only or offline');
   } catch (e) {
+    if (isCancelled(e, signal)) throw cancelledError();
     if (e && e.transport) throw e;
   }
   setChannel('connecting');
@@ -183,9 +211,10 @@ async function ensureRtc() {
     });
   });
   try {
-    await session.readyPromise;
+    await raceAbort(session.readyPromise, signal, () => closeRtcSession(session, 'cancelled'));
   } catch (e) {
     closeRtcSession(session, e && e.message);
+    if (isCancelled(e, signal)) throw cancelledError();
     throw e && e.transport ? e : transportError(e && e.message);
   }
   return session;
@@ -205,16 +234,25 @@ function dispatchFileMessage(session, data) {
 }
 
 // 单个 RTC 传输的公共骨架：注册 active、看门狗、错误分类、清理。
-function rtcTransfer(session, id, setup) {
+function rtcTransfer(session, id, setup, signal) {
   return new Promise((resolve, reject) => {
     let timer = 0;
+    let settled = false;
     const active = {
       id,
       onText: () => {},
       onBinary: () => {},
       reject: e => finish(e),
     };
+    const onAbort = () => {
+      // 通知设备取消：设备停下载/删上传临时文件；同通道保序，取消前的分片先到也一并清掉。
+      try { session.rtc && session.rtc.sendFile(JSON.stringify({ type: 'file_cancel', id })); } catch (_) {}
+      finish(cancelledError());
+    };
     const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
       clearTimeout(timer);
       if (active.cleanup) { try { active.cleanup(); } catch (_) {} }
       if (session.active === active) session.active = null;
@@ -230,12 +268,14 @@ function rtcTransfer(session, id, setup) {
     };
     session.active = active;
     active.touch();
+    if (signal && signal.aborted) { finish(cancelledError()); return; }
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
     try { setup(active); } catch (e) { finish(e); }
   });
 }
 
-async function uploadRtc(file, dir, onProgress) {
-  const session = await ensureRtc();
+async function uploadRtc(file, dir, onProgress, signal) {
+  const session = await ensureRtc(signal);
   const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
   return rtcTransfer(session, id, active => {
     let acked = 0;
@@ -257,7 +297,7 @@ async function uploadRtc(file, dir, onProgress) {
       if (!session.rtc.sendFile(JSON.stringify({
         type: 'file_upload_start', id, dir: dir || '', name: file.name, size: file.size,
       }))) throw transportError('RTC send failed');
-      while (!ready) { await new Promise(r => ackWaiters.push(r)); if (session.closed || session.active !== active) throw transportError('RTC disconnected'); }
+      while (!ready) { await new Promise(r => ackWaiters.push(r)); throwIfCancelled(signal); if (session.closed || session.active !== active) throw transportError('RTC disconnected'); }
       const chunkSize = rtcChunkSize(session);
       while (sent < file.size) {
         // 一次读 1MB 再切分片连发：避免每片一次 Blob arrayBuffer() 的异步开销串行限速。
@@ -265,12 +305,14 @@ async function uploadRtc(file, dir, onProgress) {
         const block = await file.slice(sent, blockEnd).arrayBuffer();
         let off = 0;
         while (off < block.byteLength) {
+          throwIfCancelled(signal);
           while (sent - acked >= RTC_WINDOW) {
             await new Promise(r => ackWaiters.push(r));
+            throwIfCancelled(signal);
             if (session.closed) throw transportError('RTC disconnected');
           }
           if (session.rtc.fileBufferedAmount() > RTC_BUFFERED_MAX) {
-            if (!await session.rtc.waitFileDrain(RTC_BUFFERED_LOW)) throw transportError('RTC drain timeout');
+            if (!await raceAbort(session.rtc.waitFileDrain(RTC_BUFFERED_LOW), signal)) throw transportError('RTC drain timeout');
           }
           const n = Math.min(chunkSize, block.byteLength - off);
           if (!session.rtc.sendFile(new Uint8Array(block, off, n))) throw transportError('RTC send failed');
@@ -282,8 +324,8 @@ async function uploadRtc(file, dir, onProgress) {
       if (!session.rtc.sendFile(JSON.stringify({ type: 'file_upload_finish', id }))) {
         throw transportError('RTC send failed');
       }
-    })().catch(e => active.finish(e && (e.transport || e.device) ? e : transportError(e && e.message)));
-  });
+    })().catch(e => active.finish(e && (e.transport || e.device || e.cancelled) ? e : transportError(e && e.message)));
+  }, signal);
 }
 
 // 下载落盘 sink：优先 OPFS 流式写，避免大文件整份进内存；不支持时退 Blob 分片。
@@ -353,8 +395,8 @@ async function createDownloadSink(id, onWritten) {
   };
 }
 
-async function downloadRtc(it, onProgress) {
-  const session = await ensureRtc();
+async function downloadRtc(it, onProgress, signal) {
+  const session = await ensureRtc(signal);
   const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
   let ackSent = 0;
   const sink = await createDownloadSink(id, written => {
@@ -401,7 +443,7 @@ async function downloadRtc(it, onProgress) {
       }))) {
         throw transportError('RTC send failed');
       }
-    });
+    }, signal);
   } catch (e) {
     await sink.abort();
     throw e;
@@ -548,6 +590,14 @@ function deleteTemp(id) {
 
 async function download(it) {
   return queueTransfer(async () => {
+    const ctl = new AbortController();
+    const cancelBtn = $('#filesCancelTransfer');
+    if (cancelBtn) {
+      cancelBtn.hidden = false;
+      cancelBtn.disabled = false;
+      cancelBtn.onclick = () => { cancelBtn.disabled = true; ctl.abort(); };
+    }
+    try {
     msg(t('loading'));
     const started = performance.now();
     const tracker = createSpeedTracker();
@@ -559,19 +609,28 @@ async function download(it) {
         if (now - lastUi < 200 && received < size) return;
         lastUi = now;
         msg(t('download') + ': ' + (it.name || '') + ' · ' + progressText(received, size, speed, 'rtc'));
-      });
+      }, ctl.signal);
       setChannel('rtc', rtcSession ? rtcSession.path : '');
       const avg = d.size / Math.max(0.001, (performance.now() - started) / 1000);
       msg(t('download') + ': ' + d.name + ' · ' + fmtSize(d.size) + ' · ' + fmtSpeed(avg) + ' · ' + t('files_channel_rtc', ''));
     } catch (e) {
+      if (isCancelled(e, ctl.signal)) { msg(t('files_transfer_cancelled')); return; }
       if (e && e.device) { msg(friendlyError(e)); return; }
       setChannel('relay');
-      await downloadRelay(it);
+      try {
+        await downloadRelay(it, ctl.signal);
+      } catch (e2) {
+        if (isCancelled(e2, ctl.signal)) msg(t('files_transfer_cancelled'));
+        else throw e2;
+      }
+    }
+    } finally {
+      if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.onclick = null; }
     }
   });
 }
 
-async function downloadRelay(it) {
+async function downloadRelay(it, signal) {
   msg(t('loading'));
   const started = performance.now();
   const total = it.size || 0;
@@ -603,22 +662,24 @@ async function downloadRelay(it) {
   let d;
   try {
     // 设备把文件直传服务端媒体库，再按 id 下载：不再受 base64/中继大小限制
-    d = await postData('/api/files/fetch', { path: it.path });
+    d = await postData('/api/files/fetch', { path: it.path }, signal);
     if (!d || !d.id) throw new Error(t('need_perm'));
   } catch (e) {
     polling = false;
     await poller.catch(() => {});
+    if (isCancelled(e, signal)) { cancelRelay('fetch'); throw cancelledError(); }
     msg(friendlyError(e));
     return;
   }
   polling = false;
   await poller.catch(() => {});
+  if (signal && signal.aborted) { deleteTemp(d.id); throw cancelledError(); }
   // 第二段 服务端→浏览器：fetch 流式读计数（原生 <a> 下载页面拿不到进度），OPFS 落盘。
   phase = 'server-browser';
   tracker = createSpeedTracker();
   const sink = await createDownloadSink(Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
   try {
-    const r = await api('/api/media/file/' + encodeURIComponent(d.id) + '?download=1');
+    const r = await api('/api/media/file/' + encodeURIComponent(d.id) + '?download=1', { signal });
     if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
     const legTotal = Number(r.headers.get('Content-Length')) || d.size || total;
     const reader = r.body.getReader();
@@ -642,6 +703,7 @@ async function downloadRelay(it) {
   } catch (e) {
     await sink.abort();
     deleteTemp(d.id);
+    if (isCancelled(e, signal)) throw cancelledError();
     msg(friendlyError(e));
   }
 }
@@ -687,7 +749,7 @@ async function deleteItem(it) {
   }
 }
 
-function postChunkBinary(dir, name, uploadId, chunk, append, finish, onProgress) {
+function postChunkBinary(dir, name, uploadId, chunk, append, finish, onProgress, signal) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const params = new URLSearchParams({
@@ -703,7 +765,15 @@ function postChunkBinary(dir, name, uploadId, chunk, append, finish, onProgress)
       if (xhr.status >= 200 && xhr.status < 300 && j && j.ok !== false) resolve(j.data || {});
       else reject(new Error((j && j.reason) || ('HTTP ' + xhr.status)));
     };
-    xhr.onerror = () => reject(new Error('network error'));
+    const onAbort = () => { try { xhr.abort(); } catch (_) {} };
+    if (signal) {
+      if (signal.aborted) { reject(cancelledError()); return; }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const settle = fn => v => { if (signal) signal.removeEventListener('abort', onAbort); fn(v); };
+    xhr.onload = settle(xhr.onload);
+    xhr.onerror = settle(() => reject(new Error('network error')));
+    xhr.onabort = settle(() => reject(cancelledError()));
     xhr.send(chunk);
   });
 }
@@ -711,15 +781,18 @@ function postChunkBinary(dir, name, uploadId, chunk, append, finish, onProgress)
 // onProgress(displayLoaded, info)：displayLoaded 是进度条口径（中转两段各占一半，
 // 不会第二段从 0 重来让进度条倒退）；info={phase, legLoaded, legTotal, remaining}
 // 是当前段的真实字节口径，速度/ETA 按它算。
-async function uploadOne(file, dir, onProgress) {
-  return queueTransfer(async () => {
+async function uploadOne(file, dir, onProgress, signal) {
+  // raceAbort：排队等其他传输时点取消也立即响应；排到的 fn 会先查 signal 直接放弃。
+  return raceAbort(queueTransfer(async () => {
+    throwIfCancelled(signal);
     try {
       const ch = await uploadRtc(file, dir, sent => onProgress(sent, {
         phase: 'rtc', legLoaded: sent, legTotal: file.size, remaining: file.size - sent,
-      }));
+      }), signal);
       setChannel('rtc', rtcSession ? rtcSession.path : '');
       return ch;
     } catch (e) {
+      if (isCancelled(e, signal)) throw cancelledError();
       if (e && e.device) throw e;
       setChannel('relay');
       onProgress(0, { phase: 'browser-server', legLoaded: 0, legTotal: file.size, remaining: file.size * 2 });
@@ -733,13 +806,13 @@ async function uploadOne(file, dir, onProgress) {
             phase, legLoaded, legTotal: file.size, remaining: file.size - legLoaded,
           });
         }
-      });
+      }, signal);
       return 'relay';
     }
-  });
+  }), signal);
 }
 
-async function uploadOneRelay(file, dir, onLegProgress) {
+async function uploadOneRelay(file, dir, onLegProgress, signal) {
   const uploadId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
   // 第二段 服务端→设备：最后一片请求阻塞到设备下载完成，期间轮询服务端已发字节。
   let devicePhase = false;
@@ -768,11 +841,15 @@ async function uploadOneRelay(file, dir, onLegProgress) {
         if (devicePhase) return;
         const part = total ? Math.min(loaded, total) / total : 1;
         onLegProgress(base + part * chunkLen, 'browser-server');
-      });
+      }, signal);
       offset = end;
       if (!devicePhase) onLegProgress(offset, 'browser-server');
     }
     onLegProgress(file.size, 'server-device');
+  } catch (e) {
+    // 取消：通知服务端删 spool/切断设备下载并清中转制品，不留临时文件。
+    if (isCancelled(e, signal)) cancelRelay('upload', uploadId);
+    throw e;
   } finally {
     polling = false;
     await poller.catch(() => {});
@@ -838,13 +915,15 @@ function showUploadModal() {
   const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
 
   let uploading = false;
+  let uploadCtl = null;
   const doUpload = async () => {
     if (uploading) return;
     const files = input.files ? [...input.files].filter(f => f.size > 0) : [];
     if (!files.length) { msg(t('files_choose')); return; }
     uploading = true;
+    uploadCtl = new AbortController();
     ok.disabled = true;
-    cancel.disabled = true;
+    cancel.disabled = false;
     input.disabled = true;
     prog.hidden = false;
     fileList.replaceChildren();
@@ -892,6 +971,7 @@ function showUploadModal() {
     };
 
     const usedChannels = new Set();
+    const doneFiles = new Set();
     for (const f of files) {
       const st = rows.get(f);
       const fileStarted = performance.now();
@@ -912,31 +992,42 @@ function showUploadModal() {
           let remaining = info.remaining;
           for (const [of, ost] of rows) if (of !== f) remaining += Math.max(0, of.size - ost.loaded);
           refresh(speed, remaining);
-        }));
+        }, uploadCtl.signal));
         st.loaded = f.size;
         st.fill.style.width = '100%';
         st.pct.textContent = '100%';
         const avg = f.size / Math.max(0.001, (performance.now() - fileStarted) / 1000);
         st.detail.textContent = fmtSize(f.size) + ' · ' + fmtSpeed(avg);
+        doneFiles.add(f);
         refresh(0, 0);
       } catch (e) {
-        st.detail.textContent = friendlyError(e);
-        st.detail.className = 'text-danger';
         uploading = false;
+        uploadCtl = null;
         ok.disabled = false;
         cancel.disabled = false;
         input.disabled = false;
+        if (isCancelled(e)) {
+          // 当前与未开始的文件都标已取消；已完成的不动。
+          for (const [of, ost] of rows) {
+            if (!doneFiles.has(of)) { ost.detail.textContent = t('files_transfer_cancelled'); ost.detail.className = 'text-secondary'; }
+          }
+          msg(t('files_transfer_cancelled'));
+        } else {
+          st.detail.textContent = friendlyError(e);
+          st.detail.className = 'text-danger';
+        }
         return;
       }
     }
     uploading = false;
+    uploadCtl = null;
     close();
     await load(cur);
     const chText = [...usedChannels].map(c => c === 'rtc' ? t('files_channel_rtc', '') : t('files_channel_relay')).join(' / ');
     msg(t('files_upload_ok') + (chText ? ' · ' + chText : ''));
   };
 
-  cancel.onclick = () => { if (!uploading) close(); };
+  cancel.onclick = () => { if (uploading && uploadCtl) { cancel.disabled = true; uploadCtl.abort(); } else if (!uploading) close(); };
   ok.onclick = doUpload;
   mask.onclick = e => { if (e.target === mask && !uploading) close(); };
   foot.append(cancel, ok);
