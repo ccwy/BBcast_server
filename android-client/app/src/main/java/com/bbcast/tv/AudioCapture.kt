@@ -60,6 +60,8 @@ object AudioCapture {
 
     // shell 引擎连接
     private var shellSocket: Socket? = null
+    private var appCtx: Context? = null
+    private var logPath: String = ""
     private var shellOut: DataOutputStream? = null
 
     /**
@@ -384,6 +386,9 @@ object AudioCapture {
 
     // ---------------- shell 身份内录（AudioEngine: playback / output / legacy） ----------------
     private fun startShell(ctx: Context, client: AgentClient, mode: String): String {
+        appCtx = ctx.applicationContext
+        logPath = EngineLog.path(ctx, "bbcast_audio.log")
+        EngineLog.cleanupLegacy(ctx, "bbcast_audio.log")
         val port = freePort()
         val token = randomToken()
         val apk = ctx.applicationInfo.sourceDir.replace("'", "'\\''")
@@ -393,7 +398,7 @@ object AudioCapture {
         try {
             // 先清理旧引擎，再后台拉起（与虚拟屏引擎同套路）
             Adb.exec(ctx, "for p in \$(pidof bbcast_audio 2>/dev/null); do kill \$p 2>/dev/null; done; " +
-                "(setsid sh -c \"$inner\" </dev/null >/data/local/tmp/bbcast_audio.log 2>&1 &); sleep 0.4")
+                "(setsid sh -c \"$inner\" </dev/null >'$logPath' 2>&1 &); sleep 0.4")
         } catch (e: Exception) {
             Diag.log("[音频采集][shell/$mode] 引擎启动命令失败：${e.message}")
             return "shell_exec_failed"
@@ -474,10 +479,10 @@ object AudioCapture {
         else -> "shell_${mode}_failed"
     }
 
-    /** 失败时把引擎日志尾部读回来，否则 /data/local/tmp/bbcast_audio.log 写了也没人看。 */
+    /** 失败时把引擎日志尾部读回来，否则引擎日志写了也没人看。 */
     private fun fetchEngineLog(ctx: Context) {
         try {
-            val tail = Adb.exec(ctx, "tail -n 40 /data/local/tmp/bbcast_audio.log 2>/dev/null || true").trim()
+            val tail = Adb.exec(ctx, "tail -n 40 '$logPath' 2>/dev/null || true").trim()
             if (tail.isNotEmpty()) {
                 Diag.log("[音频引擎日志] " + tail.takeLast(4000).replace("\n", "\n[音频引擎日志] "))
             }
@@ -556,6 +561,7 @@ object AudioCapture {
         val w = worker
         worker = null
         if (w != null && Thread.currentThread() != w) { try { w.join(300) } catch (_: Exception) {} }
+        appCtx?.let { EngineLog.removeFallback(it, logPath) }
         if (wasRunning) Diag.log("[音频采集] AudioCapture 停止")
     }
 }

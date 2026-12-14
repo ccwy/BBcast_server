@@ -105,6 +105,33 @@ object Keys {
 }
 
 /** 通道 C：本机 ADB（127.0.0.1:5555），只执行固定命令：input keyevent / tap / swipe / motionevent、恢复无障碍 */
+/**
+ * shell 引擎（虚拟屏/内录）stdout 日志落点：优先应用专属外部缓存
+ * （Android/data/<pkg>/cache，shell 可写、卸载时系统一并删除）；
+ * 无外部存储时才退到 /data/local/tmp，并在停止/读回后删除，避免卸载残留。
+ */
+object EngineLog {
+    fun path(ctx: Context, name: String): String {
+        val dir = ctx.externalCacheDir
+        if (dir != null) {
+            dir.mkdirs()
+            return File(dir, name).absolutePath
+        }
+        return "/data/local/tmp/$name"
+    }
+
+    fun isFallback(path: String): Boolean = path.startsWith("/data/local/tmp/")
+
+    /** 清理旧版本写在 /data/local/tmp 的引擎日志残留。 */
+    fun cleanupLegacy(ctx: Context, name: String) {
+        runCatching { Adb.exec(ctx, "rm -f /data/local/tmp/$name") }
+    }
+
+    fun removeFallback(ctx: Context, path: String) {
+        if (isFallback(path)) runCatching { Adb.exec(ctx, "rm -f '$path'") }
+    }
+}
+
 object Adb {
     enum class Auth { AUTHORIZED, UNAUTHORIZED, DISABLED, PORT_CLOSED, UNKNOWN }
     data class Status(val auth: Auth, val detail: Int)

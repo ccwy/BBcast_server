@@ -16,7 +16,14 @@ PID_FILE="${SYNOPKG_PKGVAR}/bbcast.pid"
 [ -n "${wizard_turn_max_port:-}" ] && export TURN_MAX_PORT="${wizard_turn_max_port}"
 [ -n "${wizard_turn_enabled:-}" ] && export TURN_ENABLED="${wizard_turn_enabled}"
 [ -n "${wizard_turn_secret:-}" ] && export TURN_SECRET="${wizard_turn_secret}"
-CERT_OPT=""; [ -n "${wizard_cert_dir:-}" ] && CERT_OPT="-cert-dir ${wizard_cert_dir}"
+CERT_OPT=""
+if [ -n "${wizard_cert_dir:-}" ]; then
+  case "${wizard_cert_dir}" in
+    *[!A-Za-z0-9_./:@%+=,-]*)
+      echo "Error: wizard_cert_dir contains unsupported characters (spaces/shell metachars): ${wizard_cert_dir}" 1>&2; exit 1 ;;
+  esac
+  CERT_OPT="-cert-dir ${wizard_cert_dir}"
+fi
 SERVICE_COMMAND[0]="${PACKAGE_BASE}/bin/bbcast-server -data ${SYNOPKG_PKGVAR} -addr :23676 -webassets ${PACKAGE_BASE}/webassets ${CERT_OPT}"
 SVC_BACKGROUND=y
 SVC_WRITE_PID=y

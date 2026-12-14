@@ -572,7 +572,7 @@ public final class AudioEngine {
 
     private void log(String msg) {
         Log.i(TAG, msg);
-        // 客户端把引擎 stdout 重定向到 /data/local/tmp/bbcast_audio.log，失败时读回排障。
+        // 客户端把引擎 stdout 重定向到应用专属缓存的 bbcast_audio.log，失败时读回排障。
         System.out.println("[AudioEngine] " + msg);
         System.out.flush();
         synchronized (this) {

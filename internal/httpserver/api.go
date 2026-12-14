@@ -958,7 +958,7 @@ func (s *Server) handlePushChunk(w http.ResponseWriter, r *http.Request, sess *a
 	s.completePushUpload(w, rec, sess, sha, size)
 }
 
-func pushPartPath(id string) string { return os.TempDir() + "/bbcast-push-" + id + ".part" }
+func pushPartPath(id string) string { return relayTmpPath("bbcast-push-" + id + ".part") }
 
 // failPush 把推送记录标记为失败并立即刷新网页，避免异常时长期停留在“排队中”。
 func (s *Server) failPush(rec store.PushRecord, note string) {

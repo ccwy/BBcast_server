@@ -73,7 +73,7 @@ func newUploadSpool() *uploadSpool {
 
 func (sp *uploadSpool) appendChunk(body []byte) error {
 	if sp.file == nil && sp.size+int64(len(body)) > uploadMemThreshold {
-		f, err := os.CreateTemp("", "bbcast-media-*")
+		f, err := os.CreateTemp(relayTmpDir, "bbcast-media-*")
 		if err != nil {
 			return err
 		}

@@ -203,6 +203,11 @@ func main() {
 	agentSrv.OnDeviceOnline = srv.DeliverPendingNotify
 	// 上传任务/租约只存在内存：进程重启后旧任务全部作废，上次留下的临时分片也必须清掉，
 	// 客户端不能用旧 uploadId/offset 续传，只能重新发起命令从头上传。
+	relayTmp := filepath.Join(cfg.DataDir, "tmp")
+	if err := ensureSecureDir(relayTmp); err != nil {
+		log.Fatalf("创建中转临时目录失败（%s）: %v", relayTmp, err)
+	}
+	httpserver.SetRelayTmpDir(relayTmp)
 	if n := httpserver.CleanupOrphanMediaUploads(); n > 0 {
 		log.Printf("[媒体] 已清理上次进程遗留的临时上传文件 %d 个", n)
 	}

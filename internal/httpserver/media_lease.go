@@ -369,14 +369,37 @@ func StartMediaLeaseJanitor() {
 	})
 }
 
+// relayTmpDir 中转临时文件目录（<data>/tmp）：放数据目录内，卸载删数据时一并清掉，
+// 不写系统 /tmp 残留。未设置（测试）时退回 os.TempDir()。
+var relayTmpDir string
+
+// SetRelayTmpDir 由 main 在启动时注入 <data>/tmp 并建好目录（0700）。
+func SetRelayTmpDir(dir string) { relayTmpDir = dir }
+
+func relayTmpPath(name string) string {
+	if relayTmpDir != "" {
+		return filepath.Join(relayTmpDir, name)
+	}
+	return filepath.Join(os.TempDir(), name)
+}
+
 // CleanupOrphanMediaUploads 在服务端启动时删除上一次进程留下的上传临时文件。
 // 纯内存方案下，重启后没有任何任务能认领这些文件，必须全部作废。
+// 同时清旧版本写在系统临时目录的 bbcast-media-*/bbcast-push-*.part 残留。
 func CleanupOrphanMediaUploads() int {
-	files, _ := filepath.Glob(filepath.Join(os.TempDir(), "bbcast-media-*"))
 	n := 0
-	for _, f := range files {
-		if err := os.Remove(f); err == nil {
-			n++
+	dirs := []string{os.TempDir()}
+	if relayTmpDir != "" && relayTmpDir != os.TempDir() {
+		dirs = append([]string{relayTmpDir}, dirs...)
+	}
+	for _, dir := range dirs {
+		for _, pat := range []string{"bbcast-media-*", "bbcast-push-*.part"} {
+			files, _ := filepath.Glob(filepath.Join(dir, pat))
+			for _, f := range files {
+				if err := os.Remove(f); err == nil {
+					n++
+				}
+			}
 		}
 	}
 	return n
