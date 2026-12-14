@@ -318,7 +318,7 @@ func (s *mediaLeaseStore) Cleanup() {
 		_ = os.Remove(p)
 	}
 
-	// 同步清掉过期分片与任务已消失的设备分片（释放内存预算记账）。
+	// 同步清掉过期分片与任务已消失的设备分片（清理临时文件）。
 	// 浏览器上传没有 taskId，靠 30 分钟未更新过期，不能按任务不存在误删。
 	mediaChunkMu.Lock()
 	for id, up := range mediaChunks {

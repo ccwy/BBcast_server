@@ -32,10 +32,6 @@ object DeviceOps {
 
     /** files_read 硬上限：Base64 后经 WS JSON 回传，8MB 文件约 10.7MB 帧，留足服务端 16MB 读上限余量。 */
     private const val MAX_FILE_READ_BYTES = 8L * 1024 * 1024
-    /** files_write_url 下载写入上限。 */
-    private const val MAX_FILE_WRITE_BYTES = 512L * 1024 * 1024
-    /** 相册抓取（gallery_fetch）流式复制上限，沿用原 200MB。 */
-    private const val MAX_GALLERY_FETCH_BYTES = 200L * 1024 * 1024
 
     /** 是否符号链接（lstat 不跟随，API 21+；minSdk 23 可用）。 */
     private fun isSymlink(f: File): Boolean = try {
@@ -499,16 +495,13 @@ object DeviceOps {
         val name = "gallery-" + id + "." + ext
         val tmp = File(ctx.cacheDir, "bbcast-fetch-" + id + "." + ext)
         try {
-            // 流式限长：边复制边计数，超限立即中止（原先整文件复制完才判大小，临时文件可被撑爆）
+            // 流式复制到临时文件再分片上传，总大小不设上限、内存有界
             ctx.contentResolver.openInputStream(uri)?.use { input ->
                 tmp.outputStream().use { out ->
                     val buf = ByteArray(256 * 1024)
-                    var total = 0L
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
-                        total += n
-                        if (total > MAX_GALLERY_FETCH_BYTES) throw IllegalStateException("文件超过 200MB")
                         out.write(buf, 0, n)
                     }
                 }
@@ -689,8 +682,8 @@ object DeviceOps {
     /**
      * 从服务端 HTTP 下载文件并写入设备指定目录（二进制，不再使用 Base64）。
      * 安全约束：url 只允许服务端相对 /dl/<id> 路径（拒绝绝对 URL/其他路径/query，防 SSRF 与
-     * 把设备签名头带到第三方）；文件名取 basename（拒绝目录穿越）；先写同目录临时文件并限
-     * 大小 512MB，sha256 校验通过后原子改名到目标，失败不留半成品、不覆盖原文件。
+     * 把设备签名头带到第三方）；文件名取 basename（拒绝目录穿越）；先流式写同目录临时文件，
+     * 总大小不设上限（流式写入），sha256 校验通过后原子改名到目标，失败不留半成品、不覆盖原文件。
      */
     fun filesWriteUrl(ctx: Context, c: AgentClient, dir: String, name: String, url: String, artifactId: String = "", sha256: String = ""): JSONObject {
         val baseName = name.substringAfterLast('/').substringAfterLast('\\').trim()
@@ -724,9 +717,6 @@ object DeviceOps {
             http.newCall(reqB.build()).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("下载失败：HTTP ${resp.code}")
                 val body = resp.body ?: throw IllegalStateException("下载失败：空响应")
-                if (body.contentLength() > MAX_FILE_WRITE_BYTES) {
-                    throw IllegalStateException("文件过大（上限 512MB）")
-                }
                 val md = java.security.MessageDigest.getInstance("SHA-256")
                 body.byteStream().use { input ->
                     java.io.FileOutputStream(tmpFile).use { output ->
@@ -735,7 +725,6 @@ object DeviceOps {
                             val n = input.read(buf)
                             if (n < 0) break
                             total += n
-                            if (total > MAX_FILE_WRITE_BYTES) throw IllegalStateException("文件过大（上限 512MB）")
                             md.update(buf, 0, n)
                             output.write(buf, 0, n)
                         }

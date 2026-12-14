@@ -892,7 +892,7 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 }
 
 func (s *Server) handlePushUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session, rec store.PushRecord) {
-	sha, size, err := s.Art.Save(http.MaxBytesReader(w, r.Body, maxClientAPKSize))
+	sha, size, err := s.Art.Save(r.Body)
 	if err != nil {
 		s.failPush(rec, "保存安装包失败："+err.Error())
 		writeErr(w, http.StatusInternalServerError, "save failed")
@@ -1718,7 +1718,7 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusUnprocessableEntity, "missing id")
 		return
 	}
-	s.relayData(w, r, sess, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video}, 180000)
+	s.relayData(w, r, sess, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video}, 3600000)
 }
 
 func (s *Server) handleGalleryThumb(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -1797,7 +1797,7 @@ func (s *Server) handleFileFetch(w http.ResponseWriter, r *http.Request, sess *a
 		writeErr(w, http.StatusUnprocessableEntity, "missing path")
 		return
 	}
-	s.relayData(w, r, sess, "files_fetch", map[string]any{"path": req.Path}, 600000)
+	s.relayData(w, r, sess, "files_fetch", map[string]any{"path": req.Path}, 3600000)
 }
 
 // handleFileRename 重命名设备上的文件或目录（仅允许同目录内改名）。

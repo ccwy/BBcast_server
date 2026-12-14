@@ -207,7 +207,18 @@ func (s *Store) importLegacyIndex() {
 }
 
 // Save 把数据写入媒体目录并登记索引。kind 允许 photo/video/file，ext 仅保留字母数字。
+// maxBytes>0 时为大小上限（仅服务端录音等内部用途）；上传路径传 0 表示不设上限。
 func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64) (Item, error) {
+	return s.saveSized(name, kind, source, ext, r, maxBytes, -1)
+}
+
+// SaveSized 同 Save，但已知总大小且不设上限：大预览文件直接流式落 tmp，
+// 不整文件读进内存。size<0 表示未知。
+func (s *Store) SaveSized(name, kind, source, ext string, r io.Reader, size int64) (Item, error) {
+	return s.saveSized(name, kind, source, ext, r, 0, size)
+}
+
+func (s *Store) saveSized(name, kind, source, ext string, r io.Reader, maxBytes, size int64) (Item, error) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if kind != "photo" && kind != "video" && kind != "file" && kind != "audio" {
 		return Item{}, errors.New("kind 无效")
@@ -255,32 +266,36 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 			return Item{}, errors.New("扩展名与 kind 不匹配")
 		}
 	}
-	// 相册/缩略图/文件预览是临时中转：优先内存，超限才落 tmp 临时目录定时清理，
-	// 绝不进 camera 等持久目录。
+	// 相册/缩略图/文件预览是临时中转：优先内存，内存放不下才落 tmp 临时目录
+	// 定时清理，绝不进 camera 等持久目录。内存限额只是分界、不是大小上限：
+	// 已知大文件直接流式落 tmp，未知大小最多在内存累积到限额+1 字节判定。
 	if source == "gallery" || source == "gallery-thumb" || source == "files" {
-		var data []byte
-		var err error
-		if maxBytes > 0 {
-			data, err = io.ReadAll(io.LimitReader(r, maxBytes+1))
-		} else {
-			data, err = io.ReadAll(r)
-		}
-		if err != nil {
-			return Item{}, err
-		}
-		if maxBytes > 0 && int64(len(data)) > maxBytes {
-			return Item{}, ErrTooLarge
-		}
 		item := Item{Name: strings.TrimSpace(name), Kind: kind, Source: source,
 			Ext: ext, CreatedAt: time.Now()}
 		if item.Name == "" {
 			item.Name = "preview." + ext
 		}
-		if saved, ok := s.saveMem(item, data); ok {
-			return saved, nil
+		if size < 0 || size <= memPreviewCap {
+			limit := int64(memPreviewCap) + 1
+			if maxBytes > 0 && maxBytes+1 < limit {
+				limit = maxBytes + 1
+			}
+			data, err := io.ReadAll(io.LimitReader(r, limit))
+			if err != nil {
+				return Item{}, err
+			}
+			if maxBytes > 0 && int64(len(data)) > maxBytes {
+				return Item{}, ErrTooLarge
+			}
+			if int64(len(data)) <= memPreviewCap {
+				if saved, ok := s.saveMem(item, data); ok {
+					return saved, nil
+				}
+			}
+			// 内存放不下：已读部分与剩余流拼接，流式落 tmp，不再整文件进内存。
+			r = io.MultiReader(bytes.NewReader(data), r)
 		}
-		// 内存超限兜底走磁盘临时目录
-		r = bytes.NewReader(data)
+		// 已知大文件：r 原样流式落 tmp（下方 io.Copy）。
 	}
 	id := newID()
 	fileName := id + "." + ext

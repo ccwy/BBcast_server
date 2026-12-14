@@ -13,8 +13,8 @@ import (
 type Store struct {
 	dir string
 
-	// mem 中转文件内存存储：服务端只是中转不是存储，上传/下载中转不落盘。
-	// 总量限额 512MB，超限才走 tmp 目录兜底。
+	// mem 中转文件内存存储：服务端只是中转不是存储，上传/下载中转优先内存。
+	// 内存总量限额 512MB 只是内存分界（不是文件大小上限），超限走 tmp 流式兜底。
 	mu       sync.Mutex
 	mem      map[string][]byte
 	memBytes int64
@@ -33,33 +33,122 @@ func (s *Store) Save(r io.Reader) (sha string, size int64, err error) {
 	return s.save(r, s.dir)
 }
 
-// SaveTemp 中转文件存内存（服务端只是中转），用完由调用方 Remove 清理；超限走 tmp 兜底。
+// SaveTemp 中转文件存内存（服务端只是中转），用完由调用方 Remove 清理。
+// 流式读取：先在内存阈值内累积，超过后转临时文件继续流式写并算摘要，
+// 总大小不限、内存有界；最终能放进内存限额的才留内存，其余留 tmp。
 func (s *Store) SaveTemp(r io.Reader) (sha string, size int64, err error) {
-	data, err := io.ReadAll(r)
-	if err != nil {
+	const memThreshold = 64 << 20
+	var buf bytes.Buffer
+	h := sha256.New()
+	var tmp *os.File
+	var tmpName string
+	cleanup := func() {
+		if tmp != nil {
+			tmp.Close()
+		}
+		if tmpName != "" {
+			os.Remove(tmpName)
+		}
+	}
+	chunk := make([]byte, 256<<10)
+	for {
+		n, rerr := r.Read(chunk)
+		if n > 0 {
+			h.Write(chunk[:n])
+			size += int64(n)
+			if tmp == nil && size > memThreshold {
+				dir := filepath.Join(s.dir, "tmp")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					return "", 0, err
+				}
+				tmp, err = os.CreateTemp(dir, "upload-*")
+				if err != nil {
+					return "", 0, err
+				}
+				tmpName = tmp.Name()
+				if _, err := tmp.Write(buf.Bytes()); err != nil {
+					cleanup()
+					return "", 0, err
+				}
+				buf.Reset()
+			}
+			if tmp != nil {
+				if _, err := tmp.Write(chunk[:n]); err != nil {
+					cleanup()
+					return "", 0, err
+				}
+			} else {
+				buf.Write(chunk[:n])
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			cleanup()
+			return "", 0, rerr
+		}
+	}
+	sha = hex.EncodeToString(h.Sum(nil))
+	if tmp == nil {
+		data := buf.Bytes()
+		s.mu.Lock()
+		if s.memBytes+int64(len(data)) <= memRelayCap {
+			if s.mem == nil {
+				s.mem = map[string][]byte{}
+			}
+			if old, ok := s.mem[sha]; ok {
+				s.memBytes -= int64(len(old))
+			}
+			s.mem[sha] = data
+			s.memBytes += int64(len(data))
+			s.mu.Unlock()
+			return sha, size, nil
+		}
+		s.mu.Unlock()
+		dir := filepath.Join(s.dir, "tmp")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", 0, err
+		}
+		return s.save(bytes.NewReader(data), dir)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
 		return "", 0, err
 	}
-	sum := sha256.Sum256(data)
-	sha = hex.EncodeToString(sum[:])
-	s.mu.Lock()
-	if s.memBytes+int64(len(data)) <= memRelayCap {
-		if s.mem == nil {
-			s.mem = map[string][]byte{}
-		}
-		if old, ok := s.mem[sha]; ok {
-			s.memBytes -= int64(len(old))
-		}
-		s.mem[sha] = data
-		s.memBytes += int64(len(data))
-		s.mu.Unlock()
-		return sha, int64(len(data)), nil
+	tmp = nil
+	dest := filepath.Join(s.dir, "tmp", sha)
+	if err := os.Rename(tmpName, dest); err != nil {
+		os.Remove(tmpName)
+		return "", 0, err
 	}
-	s.mu.Unlock()
+	return sha, size, nil
+}
+
+// AdoptTempFile 接管已流式写好的临时文件作为中转制品：直接改名到 tmp/<sha>，
+// 不整文件读进内存。sha/size 由调用方在写入时同步计算。
+func (s *Store) AdoptTempFile(path, sha string, size int64) (string, int64, error) {
 	dir := filepath.Join(s.dir, "tmp")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", 0, err
 	}
-	return s.save(bytes.NewReader(data), dir)
+	dest := filepath.Join(dir, sha)
+	if filepath.Clean(path) != filepath.Clean(dest) {
+		if err := os.Rename(path, dest); err != nil {
+			// 跨文件系统改名失败时流式复制兜底，仍不整文件进内存。
+			src, e := os.Open(path)
+			if e != nil {
+				return "", 0, err
+			}
+			_, _, e = s.save(src, dir)
+			src.Close()
+			if e != nil {
+				return "", 0, e
+			}
+			os.Remove(path)
+		}
+	}
+	return sha, size, nil
 }
 
 // OpenMem 返回内存中转内容。
