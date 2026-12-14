@@ -1,6 +1,6 @@
 // 证书页：生成自签（pending 不生效）→ 手动更换热加载并 WSS 下发 → 设备确认状态。
 import { $, esc, fmtDateTime } from '../core/dom.js';
-import { getData, postData, friendlyError } from '../core/remote.js';
+import { getData, postData, postFormData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 
@@ -71,6 +71,24 @@ $('#certRotate').onclick = () => {
   if (confirm(t('cert_rotate_confirm'))) act('/api/cert/rotate', 'cert_rotated_ok');
 };
 $('#certPush').onclick = () => act('/api/cert/push', 'cert_pushed_ok');
+$('#certUpload').onclick = async () => {
+  const cert = $('#certUploadCert').files[0];
+  const key = $('#certUploadKey').files[0];
+  if (!cert || !key) { $('#certMsg').textContent = t('cert_upload_need_files'); return; }
+  const fd = new FormData();
+  fd.append('cert', cert);
+  fd.append('key', key);
+  $('#certMsg').textContent = '';
+  try {
+    status = await postFormData('/api/cert/upload', fd);
+    render();
+    $('#certUploadCert').value = '';
+    $('#certUploadKey').value = '';
+    $('#certMsg').textContent = t('cert_uploaded');
+  } catch (e) {
+    $('#certMsg').textContent = friendlyError(e);
+  }
+};
 $('#certRefresh').onclick = load;
 
 await initI18n();

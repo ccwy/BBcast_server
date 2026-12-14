@@ -3,6 +3,8 @@ package httpserver
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"sync"
@@ -141,4 +143,54 @@ func (s *Server) handleCertPush(w http.ResponseWriter, r *http.Request, sess *au
 	out := s.certStatus(sess)
 	out["pushed"] = sent
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": out})
+}
+
+// handleCertUpload 上传用户在其他位置签发的证书+私钥（multipart 字段 cert/key，任意后缀，
+// 按内容识别 PEM/DER、ECC/RSA），校验配对与有效期后存 pending，走手动更换+下发流程。
+func (s *Server) handleCertUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	if err := r.ParseMultipartForm(2 << 20); err != nil {
+		writeErr(w, http.StatusBadRequest, "上传解析失败（证书与私钥合计上限 2MB）: "+err.Error())
+		return
+	}
+	certBytes, err := readUploadFile(r, "cert")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	keyBytes, err := readUploadFile(r, "key")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	info, err := s.Pki.UploadPending(certBytes, keyBytes)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.St.Audit("cert.upload", map[string]any{"tenantId": sess.TenantID, "fingerprint": info.Fingerprint})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": s.certStatus(sess)})
+}
+
+func readUploadFile(r *http.Request, field string) ([]byte, error) {
+	f, _, err := r.FormFile(field)
+	if err != nil {
+		return nil, fmt.Errorf("缺少%s文件", map[string]string{"cert": "证书", "key": "私钥"}[field])
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) == 0 {
+		return nil, fmt.Errorf("上传文件为空")
+	}
+	if len(b) > 1<<20 {
+		return nil, fmt.Errorf("上传文件过大（上限 1MB）")
+	}
+	return b, nil
 }

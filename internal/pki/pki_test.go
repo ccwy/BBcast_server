@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -12,6 +13,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -278,5 +280,134 @@ func TestGenerateAndRotate(t *testing.T) {
 	steps, ok := p2.Transition()
 	if !ok || len(steps) != 2 {
 		t.Fatalf("重启后应保留2环过渡链，ok=%v 环数=%d", ok, len(steps))
+	}
+}
+
+// 上传外部签发证书：RSA 证书 DER + PKCS#1 私钥 DER（内容识别）进 pending 不生效，
+// Rotate 后热切换、过渡签名可验、重启后当前证书保留。
+func TestUploadPendingRSA(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM, oldCert := mkPair(t, "old")
+	writeFile(t, dir, "server.crt", certPEM)
+	writeFile(t, dir, "server.key", keyPEM)
+	p, err := Ensure(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFP := p.Fingerprint()
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{
+		SerialNumber: big.NewInt(42),
+		Subject:      pkix.Name{CommonName: "uploaded.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().AddDate(2, 0, 0),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"uploaded.example.com"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &rsaKey.PublicKey, rsaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 带一张中间证书的链 PEM 上传（叶子在前），pending 应保留全链
+	interPEM, _, _ := mkPair(t, "intermediate")
+	chainPEM := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), interPEM...)
+	info, err := p.UploadPending(chainPEM, x509.MarshalPKCS1PrivateKey(rsaKey))
+	if err != nil {
+		t.Fatalf("RSA 上传应当成功: %v", err)
+	}
+	if p.Fingerprint() != oldFP {
+		t.Fatal("上传后未更换前当前证书不应变化")
+	}
+	sum := sha256.Sum256(der)
+	if info.Fingerprint != fingerprint(sum[:]) {
+		t.Fatal("待更换指纹应为叶子证书指纹")
+	}
+	pendingPEM, err := os.ReadFile(filepath.Join(dir, "pending", "server.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(pendingPEM), "BEGIN CERTIFICATE") != 2 {
+		t.Fatal("pending 应保留证书链")
+	}
+	steps, err := p.Rotate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Fingerprint() != info.Fingerprint || len(steps) != 1 {
+		t.Fatal("Rotate 后应切换到上传证书并给出过渡链")
+	}
+	b1, _ := pem.Decode([]byte(steps[0].CertPEM))
+	d1 := sha256.Sum256(b1.Bytes)
+	if !ecdsa.VerifyASN1(oldCert.PublicKey.(*ecdsa.PublicKey), d1[:], steps[0].Sig) {
+		t.Fatal("过渡签名无法用旧公钥验证")
+	}
+	p2, err := Ensure(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.Fingerprint() != info.Fingerprint {
+		t.Fatal("重启后当前证书应为上传证书")
+	}
+	curPEM, _ := os.ReadFile(filepath.Join(dir, "server.crt"))
+	if strings.Count(string(curPEM), "BEGIN CERTIFICATE") != 2 {
+		t.Fatal("更换后根目录证书应保留全链")
+	}
+}
+
+// 上传校验：不配对、已过期、与当前相同都拒绝，且不覆盖已有 pending。
+func TestUploadPendingRejects(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM, _ := mkPair(t, "cur")
+	writeFile(t, dir, "server.crt", certPEM)
+	writeFile(t, dir, "server.key", keyPEM)
+	p, err := Ensure(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodPEM, goodKeyPEM, _ := mkPair(t, "good")
+	if _, err := p.UploadPending(goodPEM, goodKeyPEM); err != nil {
+		t.Fatal(err)
+	}
+	_, pendingBefore, _ := p.Status()
+
+	_, otherKeyPEM, _ := mkPair(t, "other")
+	if _, err := p.UploadPending(goodPEM, otherKeyPEM); err == nil {
+		t.Fatal("不配对应当拒绝")
+	}
+	if _, err := p.UploadPending(certPEM, keyPEM); err == nil {
+		t.Fatal("与当前证书相同应当拒绝")
+	}
+	if _, err := p.UploadPending([]byte("junk"), goodKeyPEM); err == nil {
+		t.Fatal("无法识别的证书应当拒绝")
+	}
+	// 已过期证书（配对正确）
+	expKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expTpl := &x509.Certificate{
+		SerialNumber: big.NewInt(7),
+		Subject:      pkix.Name{CommonName: "expired"},
+		NotBefore:    time.Now().AddDate(-2, 0, 0),
+		NotAfter:     time.Now().AddDate(-1, 0, 0),
+	}
+	expDER, err := x509.CreateCertificate(rand.Reader, expTpl, expTpl, &expKey.PublicKey, expKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expPK8, _ := x509.MarshalPKCS8PrivateKey(expKey)
+	expCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: expDER})
+	expKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: expPK8})
+	if _, err := p.UploadPending(expCertPEM, expKeyPEM); err == nil {
+		t.Fatal("已过期证书应当拒绝")
+	}
+	_, pendingAfter, _ := p.Status()
+	if pendingAfter == nil || pendingAfter.Fingerprint != pendingBefore.Fingerprint {
+		t.Fatal("校验失败不应覆盖已有待更换证书")
 	}
 }

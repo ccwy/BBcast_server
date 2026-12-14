@@ -26,6 +26,11 @@
           <button id="certRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
           <span id="certMsg" class="small text-secondary"></span>
         </div>
+        <div class="d-flex flex-wrap align-items-end gap-2 mt-3">
+          <label class="small"><span data-i18n="cert_upload_cert">证书文件</span><input id="certUploadCert" type="file" class="form-control form-control-sm mt-1"></label>
+          <label class="small"><span data-i18n="cert_upload_key">私钥文件</span><input id="certUploadKey" type="file" class="form-control form-control-sm mt-1"></label>
+          <button id="certUpload" class="btn btn-sm btn-primary" data-i18n="cert_upload">上传证书私钥</button>
+        </div>
         <p class="small text-secondary mt-2" data-i18n="cert_hint">生成后不生效，点击更换才替换服务端证书并经 WSS 下发在线设备；离线已入网设备上线自动换证，未入网旧客户端需用新证书重新打包。</p>
       </div>
       <div class="col-lg-6">

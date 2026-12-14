@@ -41,3 +41,6 @@ export async function postData(url, body) {
   }));
 }
 
+export async function postFormData(url, formData) {
+  return read(await api(url, { method: 'POST', body: formData }));
+}

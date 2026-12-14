@@ -412,6 +412,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleScreenshot(w, r, sess)
 	case path == "/api/cert":
 		s.handleCertStatus(w, r, sess)
+	case path == "/api/cert/upload":
+		s.handleCertUpload(w, r, sess)
 	case path == "/api/cert/generate":
 		s.handleCertGenerate(w, r, sess)
 	case path == "/api/cert/rotate":

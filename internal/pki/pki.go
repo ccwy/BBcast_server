@@ -24,7 +24,7 @@ import (
 
 // 证书目录布局：
 //   - 根目录：当前证书/私钥（文件名任意，后缀任意，按内容识别 PEM/DER）
-//   - pending/：前端生成的新自签证书，未点击更换前不生效
+//   - pending/：前端生成自签或上传的待更换证书，未点击更换前不生效
 //   - history/NNNNNN/：历次更换前的旧证书/私钥（按更换顺序），仅用于给离线已入网客户端签过渡链
 //
 // 换证信任链：旧私钥对新证书 DER 签名，客户端用已信任的旧公钥验签后才保存新证书。
@@ -218,29 +218,109 @@ func (p *PKI) GeneratePending(years int) (*Info, error) {
 	if err != nil {
 		return nil, err
 	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	m, err := materialFrom(cert, []*x509.Certificate{cert}, key)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.writePendingLocked(m); err != nil {
+		return nil, err
+	}
+	log.Printf("[证书] 已生成待更换自签证书（有效期%d年）指纹=%s，未生效", years, m.fingerprint)
+	return m.info(), nil
+}
+
+// UploadPending 上传用户在其他位置签发的证书+私钥：按内容识别（任意后缀，PEM/DER，
+// ECC/RSA，证书可带链），校验配对与有效期后规范化存 pending/，未点击更换前不生效。
+// 校验全部通过才写文件，失败不覆盖已有待更换证书。
+func (p *PKI) UploadPending(certBytes, keyBytes []byte) (*Info, error) {
+	chain, err := parseCertChainBytes(certBytes)
+	if err != nil {
+		return nil, fmt.Errorf("证书无法识别（须为 PEM/DER 内容，cer/crt/pem 等后缀均可）: %w", err)
+	}
+	key, err := parsePrivateKeyBytes(keyBytes)
+	if err != nil {
+		return nil, fmt.Errorf("私钥无法识别（须为未加密 PEM/DER 内容，key 等后缀均可）: %w", err)
+	}
+	// 叶子证书 = 链中与私钥配对的那张（全链文件通常叶子在前，但不依赖顺序）
+	var leaf *x509.Certificate
+	for _, c := range chain {
+		if checkPair(c, key) == nil {
+			leaf = c
+			break
+		}
+	}
+	if leaf == nil {
+		return nil, fmt.Errorf("证书与私钥不配对")
+	}
+	now := time.Now()
+	if now.Before(leaf.NotBefore) {
+		return nil, fmt.Errorf("证书尚未生效（生效时间 %s）", leaf.NotBefore.Format("2006-01-02 15:04"))
+	}
+	if now.After(leaf.NotAfter) {
+		return nil, fmt.Errorf("证书已过期（到期时间 %s）", leaf.NotAfter.Format("2006-01-02 15:04"))
+	}
+	m, err := materialFrom(leaf, chain, key)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if m.fingerprint == p.cur.fingerprint {
+		return nil, fmt.Errorf("上传的证书与当前证书相同，无需更换")
+	}
+	if err := p.writePendingLocked(m); err != nil {
+		return nil, err
+	}
+	log.Printf("[证书] 已上传待更换证书指纹=%s 到期=%s，未生效", m.fingerprint, leaf.NotAfter.Format("2006-01-02"))
+	return m.info(), nil
+}
+
+// writePendingLocked 把待更换证书规范化写 pending/server.crt|key（证书保留全链，叶子在前）。
+func (p *PKI) writePendingLocked(m *material) error {
+	dir := filepath.Join(p.dir, "pending")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.crt"), m.certPEM, 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.key"), m.keyPEM, 0o600); err != nil {
+		return err
+	}
+	m.certPath = filepath.Join(dir, "server.crt")
+	m.keyPath = filepath.Join(dir, "server.key")
+	p.pending = m
+	return nil
+}
+
+// materialFrom 由叶子证书+全链+私钥组装 material（certPEM 叶子在前、其后中间证书）。
+func materialFrom(leaf *x509.Certificate, chain []*x509.Certificate, key crypto.Signer) (*material, error) {
+	var certPEM []byte
+	certPEM = append(certPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})...)
+	for _, c := range chain {
+		if c == leaf {
+			continue
+		}
+		certPEM = append(certPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
 	pk8, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(p.dir, "pending")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk8})
-	if err := os.WriteFile(filepath.Join(dir, "server.crt"), certPEM, 0o644); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(dir, "server.key"), keyPEM, 0o600); err != nil {
-		return nil, err
-	}
-	m, err := loadMaterial(dir)
+	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		return nil, err
 	}
-	p.pending = m
-	log.Printf("[证书] 已生成待更换自签证书（有效期%d年）指纹=%s，未生效", years, m.fingerprint)
-	return m.info(), nil
+	sum := sha256.Sum256(leaf.Raw)
+	return &material{
+		cert: leaf, certPEM: certPEM, keyPEM: keyPEM,
+		fingerprint: fingerprint(sum[:]), tls: tlsCert, priv: key,
+	}, nil
 }
 
 // Rotate 把 pending 换成当前证书：旧的存入 history/，新连接 TLS 与 welcome 签名立即用新证书。
@@ -314,9 +394,9 @@ func loadMaterial(dir string) (*material, error) {
 		return nil, fmt.Errorf("证书目录 %s 不可读: %w", dir, err)
 	}
 	type cand struct {
-		path string
-		cert *x509.Certificate
-		key  crypto.Signer
+		path  string
+		chain []*x509.Certificate
+		key   crypto.Signer
 	}
 	var certs, keys []cand
 	names := make([]string, 0, len(entries))
@@ -339,8 +419,8 @@ func loadMaterial(dir string) (*material, error) {
 		if err != nil || len(b) == 0 || len(b) > 1<<20 {
 			continue
 		}
-		if c, err := parseCertBytes(b); err == nil {
-			certs = append(certs, cand{path: path, cert: c})
+		if chain, err := parseCertChainBytes(b); err == nil {
+			certs = append(certs, cand{path: path, chain: chain})
 			continue
 		}
 		if k, err := parsePrivateKeyBytes(b); err == nil {
@@ -355,33 +435,26 @@ func loadMaterial(dir string) (*material, error) {
 	}
 	for _, c := range certs {
 		for _, k := range keys {
-			if checkPair(c.cert, k.key) != nil {
-				continue
+			for _, leaf := range c.chain {
+				if checkPair(leaf, k.key) != nil {
+					continue
+				}
+				m, err := materialFrom(leaf, c.chain, k.key)
+				if err != nil {
+					continue
+				}
+				m.certPath, m.keyPath = c.path, k.path
+				return m, nil
 			}
-			certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.cert.Raw})
-			pk8, err := x509.MarshalPKCS8PrivateKey(k.key)
-			if err != nil {
-				continue
-			}
-			keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk8})
-			tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
-			if err != nil {
-				continue
-			}
-			sum := sha256.Sum256(c.cert.Raw)
-			return &material{
-				cert: c.cert, certPEM: certPEM, keyPEM: keyPEM,
-				certPath: c.path, keyPath: k.path,
-				fingerprint: fingerprint(sum[:]), tls: tlsCert, priv: k.key,
-			}, nil
 		}
 	}
 	return nil, fmt.Errorf("目录 %s 证书与私钥不配对", dir)
 }
 
-// parseCertBytes 按内容识别：PEM（任意伴随块）或 DER。
-func parseCertBytes(b []byte) (*x509.Certificate, error) {
+// parseCertChainBytes 按内容识别：PEM（可带中间证书链与任意伴随块）或 DER 单张。
+func parseCertChainBytes(b []byte) ([]*x509.Certificate, error) {
 	if strings.Contains(string(b), "-----BEGIN") {
+		var chain []*x509.Certificate
 		rest := b
 		for {
 			var block *pem.Block
@@ -389,13 +462,25 @@ func parseCertBytes(b []byte) (*x509.Certificate, error) {
 			if block == nil {
 				break
 			}
-			if block.Type == "CERTIFICATE" {
-				return x509.ParseCertificate(block.Bytes)
+			if block.Type != "CERTIFICATE" {
+				continue
 			}
+			c, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return nil, err
+			}
+			chain = append(chain, c)
 		}
-		return nil, fmt.Errorf("PEM 中无 CERTIFICATE 块")
+		if len(chain) == 0 {
+			return nil, fmt.Errorf("PEM 中无 CERTIFICATE 块")
+		}
+		return chain, nil
 	}
-	return x509.ParseCertificate(b)
+	c, err := x509.ParseCertificate(b)
+	if err != nil {
+		return nil, err
+	}
+	return []*x509.Certificate{c}, nil
 }
 
 // parsePrivateKeyBytes 按内容识别：PEM（PKCS#8/PKCS#1/SEC1）或 DER（同三类）。
