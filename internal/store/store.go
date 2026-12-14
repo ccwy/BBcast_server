@@ -397,7 +397,8 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 }
 
 // DeleteDevice 删除设备时同步吊销：保留 devices 行作为墓碑并把 revoked 置 1，
-// 这样同一把公钥再次入网会被 handleEnroll 拒绝；同时清空安装记录和内存定位。
+// 这样同一把公钥再次入网会被 handleEnroll 拒绝；同时清空安装记录、服务器地址
+// 修改记录和内存定位。
 // 删除的不只是列表项，服务端从此不再接受这把设备公钥。
 func (s *Store) DeleteDevice(id string) error {
 	tx, err := s.db.Begin()
@@ -405,6 +406,10 @@ func (s *Store) DeleteDevice(id string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM pushes WHERE device_id=?`, id); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM server_addr_changes WHERE device_id=?`, id); err != nil {
 		tx.Rollback()
 		return err
 	}
