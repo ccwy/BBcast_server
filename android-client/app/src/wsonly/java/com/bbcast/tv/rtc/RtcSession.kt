@@ -29,8 +29,6 @@ object RtcSession {
         ctx: Context,
         c: AgentClient,
         controlHandler: (JSONObject) -> Unit,
-        fileHandler: (text: String?, bytes: ByteArray?) -> Unit,
-        fileResetHandler: () -> Unit,
         keyFrameHandler: () -> Unit,
     ) {
         // no-op：wsonly flavor 无 WebRTC
@@ -53,12 +51,6 @@ object RtcSession {
     fun sendConfig(codec: String, spsPpsBase64: String) {}
 
     fun sendControl(msg: JSONObject) {}
-
-    fun sendFileText(text: String): Boolean = false
-
-    fun sendFileBytes(bytes: ByteArray, length: Int = bytes.size): Boolean = false
-
-    fun fileBufferedAmount(): Long = 0
 
     fun close() {
         ready = false

@@ -41,11 +41,10 @@ class RtcTransport(private val context: Context) {
         signal: (JSONObject) -> Unit,
         authenticate: (String) -> Boolean,
         onControl: (String) -> Unit,
-        onFileMessage: (text: String?, bytes: ByteArray?) -> Unit,
         onReadyChanged: (Boolean) -> Unit,
     ): RtcLink {
         Diag.log("[WebRTC] 创建 PeerConnection，ICE=${iceServers.size}")
-        return RtcLink(factory, iceServers.ifEmpty { DEFAULT_ICE_SERVERS }, signal, authenticate, onControl, onFileMessage, onReadyChanged, teardown)
+        return RtcLink(factory, iceServers.ifEmpty { DEFAULT_ICE_SERVERS }, signal, authenticate, onControl, onReadyChanged, teardown)
     }
 
     /** 一个 ICE 服务器；TURN 才需要 username/credential。 */

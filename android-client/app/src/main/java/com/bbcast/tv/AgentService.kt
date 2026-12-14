@@ -41,7 +41,6 @@ class AgentService : Service() {
         },
     )
     private var client: AgentClient? = null
-    private val rtcFileTransfer by lazy { RtcFileTransfer(applicationContext) }
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
     /** 握手看门狗：connect 后 15 秒未收到 welcome 验签成功即判失败重连，防 connecting 守卫永久卡死 */
@@ -266,11 +265,7 @@ class AgentService : Service() {
                     // WebRTC 信令复用这条已鉴权的 Agent WebSocket；RTC 媒体则走 DataChannel。
                     val c2 = client
                     if (c2 != null) {
-                        RtcSession.attach(
-                            this@AgentService, c2, ::handleRtcControl,
-                            { text, bytes -> rtcFileTransfer.onMessage(text, bytes) },
-                            { rtcFileTransfer.reset() },
-                        ) {
+                        RtcSession.attach(this@AgentService, c2, ::handleRtcControl) {
                             ScreenStreamer.requestKeyFrame()
                         }
                     }

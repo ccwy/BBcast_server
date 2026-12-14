@@ -2,8 +2,6 @@
 import { $, esc, fmtSize, fmtDateTime, fmtSpeed, fmtDuration, createSpeedTracker } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { onDeviceChange } from '../core/devices.js';
-import { createSocket } from '../features/ws.js';
-import { createRtc } from '../features/rtc.js';
 import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
@@ -68,11 +66,10 @@ function guardPerm() {
   return true;
 }
 
-// ---------- 传输速度/进度显示（RTC 与中转两通道共用） ----------
-// phase: rtc / browser-server / server-device / device-server / server-browser。
+// ---------- 传输速度/进度显示（服务端中转） ----------
+// phase: browser-server / server-device / device-server / server-browser。
 // 中转分两段串行，每段单独显示该段已传/总量、实时速度与剩余时间。
 const PHASE_KEYS = {
-  'rtc': 'files_phase_rtc',
   'browser-server': 'files_phase_browser_server',
   'server-device': 'files_phase_server_device',
   'device-server': 'files_phase_device_server',
@@ -96,54 +93,10 @@ function progressText(loaded, total, speed, phase, remaining) {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// ---------- 文件传输通道：下拉可选优先 RTC（默认，失败回退中转）/ WS 中转（直接中转不试 RTC） ----------
-// RTC 会话按需建立（信令复用 /ws），传输间复用；设备切换/页面卸载即关闭，
-// 不常驻占用设备唯一的 RTC 连接。通道状态始终显示在工具栏徽标与上传弹窗里。
-// 分片按协商 maxMessageSize 定（16KB~256KB）：64KB 小分片时每片一次 Blob 读+
-// JS→native 发送+设备落盘，千兆下容易被每片固定开销压到百兆量级。
-// 背压只靠发送缓冲（bufferedAmount）：SCTP 本身有序可靠、自带接收窗口流控，
-// 再叠一层应用 ack 窗口等于双重流控，吞吐被 ack 往返（RTT+对端落盘延迟）卡住，
-// 实测比中转慢数倍。ack 只作进度/看门狗，不再阻塞发送。
-// 低水位贴近上限（6/8MB）：旧实现排空到 2MB 才续发，队列锯齿排空会让 SCTP
-// 发送队列周期性见底、拥塞窗口反复收缩；保持队列常满才能把 cwnd 顶上去。
-const RTC_BUFFERED_MAX = 8 * 1024 * 1024;
-const RTC_BUFFERED_LOW = 6 * 1024 * 1024;
-const RTC_READ_BLOCK = 2 * 1024 * 1024;
-function rtcChunkSize(session) {
-  const max = session.rtc.fileMaxMessageSize ? session.rtc.fileMaxMessageSize() : 0;
-  if (!max) return 64 * 1024;
-  return Math.max(16 * 1024, Math.min(256 * 1024, max));
-}
-let rtcSession = null;
+// 文件上传/下载只走服务端中转（RTC 直传实测比中转慢，已移除）。
 let transferQueue = Promise.resolve();
-let channelState = { kind: 'idle', path: '' };
-let channelMode = 'rtc'; // rtc=优先 RTC 失败回退中转；ws=直接服务端中转，不建 RTC
-const channelModeWs = () => channelMode === 'ws';
 
-function setChannel(kind, path = '') {
-  channelState = { kind, path };
-  const suffix = path === 'lan' ? ' · LAN' : path === 'p2p' ? ' · P2P' : path === 'relay' ? ' · TURN' : '';
-  const text = kind === 'rtc' ? t('files_channel_rtc', suffix)
-    : kind === 'relay' ? t('files_channel_relay')
-    : kind === 'connecting' ? t('files_channel_connecting')
-    : t('files_channel_idle');
-  document.querySelectorAll('.files-channel').forEach(el => {
-    el.textContent = text;
-    el.className = el.className.replace(/text-bg-\w+/, kind === 'rtc' ? 'text-bg-success' : kind === 'relay' ? 'text-bg-warning' : 'text-bg-secondary');
-  });
-}
-
-function transportError(message) {
-  const e = new Error(message || 'RTC unavailable');
-  e.transport = true;
-  return e;
-}
-function deviceError(message) {
-  const e = new Error(message || 'device error');
-  e.device = true;
-  return e;
-}
-// 用户主动取消：独立标记，绝不回退中转重传（取消就是真取消）。
+// 用户主动取消：独立标记，取消就是真取消，不再继续传输。
 function cancelledError() {
   const e = new Error('cancelled');
   e.cancelled = true;
@@ -170,220 +123,15 @@ function cancelRelay(kind, id) {
   }).catch(() => {});
 }
 
-// 串行化所有文件传输：设备端同一时间只接受一个，浏览器侧也避免多下载并发抢通道。
+// 串行化所有文件传输：设备端同一时间只接受一个，浏览器侧也避免多下载并发。
 function queueTransfer(fn) {
   const run = transferQueue.then(fn, fn);
   transferQueue = run.catch(() => {});
   return run;
 }
 
-function closeRtcSession(session, reason) {
-  if (!session || session.closed) return;
-  session.closed = true;
-  if (rtcSession === session) rtcSession = null;
-  if (session.active) {
-    const active = session.active;
-    session.active = null;
-    active.reject(transportError(reason || 'RTC disconnected'));
-  }
-  if (session.readyReject) session.readyReject(transportError(reason || 'RTC disconnected'));
-  try { session.rtc && session.rtc.close(); } catch (_) {}
-  try { session.ws && session.ws.shutdown(); } catch (_) {}
-}
-
-async function ensureRtc(signal) {
-  throwIfCancelled(signal);
-  if (rtcSession && !rtcSession.closed && rtcSession.rtc && rtcSession.rtc.isReady()) return rtcSession;
-  if (rtcSession && !rtcSession.closed && rtcSession.readyPromise) {
-    await raceAbort(rtcSession.readyPromise, signal, () => closeRtcSession(rtcSession, 'cancelled'));
-    return rtcSession;
-  }
-  // wsonly 设备/离线直接走中转，不白等 answer 超时。
-  try {
-    const r = await api('/api/state', { signal });
-    const j = r.ok ? await r.json().catch(() => ({})) : {};
-    if (j.caps === 'ws' || j.offline) throw transportError('device ws-only or offline');
-  } catch (e) {
-    if (isCancelled(e, signal)) throw cancelledError();
-    if (e && e.transport) throw e;
-  }
-  setChannel('connecting');
-  const session = { closed: false, active: null, path: '', ws: null, rtc: null, readyPromise: null, readyReject: null };
-  rtcSession = session;
-  session.readyPromise = new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (!settled) { settled = true; reject(transportError('RTC connect timeout')); }
-    }, 12000);
-    session.readyReject = e => {
-      if (!settled) { settled = true; clearTimeout(timer); reject(e); }
-    };
-    session.ws = createSocket({
-      autoReconnect: false,
-      onOpen() { try { session.rtc.start(); } catch (_) {} },
-      onClose() { closeRtcSession(session, 'signaling closed'); },
-      onMessage(m) {
-        if (m && typeof m === 'object' && typeof m.type === 'string' && m.type.startsWith('rtc_')) {
-          session.rtc && session.rtc.handleSignal(m);
-        }
-      },
-    });
-    session.rtc = createRtc({
-      mode: 'file',
-      maxRetries: 0,
-      connectTimeoutMs: 10000,
-      sendSignal: m => { if (session.ws) session.ws.send(JSON.stringify(m)); },
-      onLog: m => console.debug('[WebRTC]', m),
-      onControl: () => {},
-      onFileMessage: data => dispatchFileMessage(session, data),
-      getIceServers: async () => {
-        const r = await api('/api/rtc/config');
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.json();
-      },
-      onPath: path => {
-        session.path = path;
-        if (!session.closed) setChannel('rtc', path);
-      },
-      onState: (up, reason) => {
-        if (up) {
-          if (!settled) { settled = true; clearTimeout(timer); resolve(session); }
-          setChannel('rtc', session.path);
-        } else {
-          closeRtcSession(session, reason || 'RTC failed');
-        }
-      },
-    });
-  });
-  try {
-    await raceAbort(session.readyPromise, signal, () => closeRtcSession(session, 'cancelled'));
-  } catch (e) {
-    closeRtcSession(session, e && e.message);
-    if (isCancelled(e, signal)) throw cancelledError();
-    throw e && e.transport ? e : transportError(e && e.message);
-  }
-  return session;
-}
-
-function dispatchFileMessage(session, data) {
-  const active = session.active;
-  if (!active) return;
-  if (typeof data === 'string') {
-    let m;
-    try { m = JSON.parse(data); } catch (_) { return; }
-    if (m.id && m.id !== active.id) return;
-    active.onText(m);
-  } else if (data instanceof ArrayBuffer) {
-    active.onBinary(data);
-  }
-}
-
-// 单个 RTC 传输的公共骨架：注册 active、看门狗、错误分类、清理。
-function rtcTransfer(session, id, setup, signal) {
-  return new Promise((resolve, reject) => {
-    let timer = 0;
-    let settled = false;
-    const active = {
-      id,
-      onText: () => {},
-      onBinary: () => {},
-      reject: e => finish(e),
-    };
-    const onAbort = () => {
-      // 通知设备取消：设备停下载/删上传临时文件；同通道保序，取消前的分片先到也一并清掉。
-      try { session.rtc && session.rtc.sendFile(JSON.stringify({ type: 'file_cancel', id })); } catch (_) {}
-      finish(cancelledError());
-    };
-    const finish = (err, value) => {
-      if (settled) return;
-      settled = true;
-      if (signal) signal.removeEventListener('abort', onAbort);
-      clearTimeout(timer);
-      if (active.cleanup) { try { active.cleanup(); } catch (_) {} }
-      if (session.active === active) session.active = null;
-      if (err) reject(err); else resolve(value);
-    };
-    active.finish = finish;
-    active.touch = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        closeRtcSession(session, 'RTC transfer timeout');
-        finish(transportError('RTC transfer timeout'));
-      }, 60000);
-    };
-    session.active = active;
-    active.touch();
-    if (signal && signal.aborted) { finish(cancelledError()); return; }
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    try { setup(active); } catch (e) { finish(e); }
-  });
-}
-
-async function uploadRtc(file, dir, onProgress, signal) {
-  const session = await ensureRtc(signal);
-  const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-  return rtcTransfer(session, id, active => {
-    let sent = 0;
-    let ready = false;
-    const ackWaiters = [];
-    const wake = () => { while (ackWaiters.length) ackWaiters.shift()(); };
-    active.cleanup = wake;
-    let lastUi = 0;
-    active.onText = m => {
-      active.touch();
-      if (m.type === 'file_upload_ready') { ready = true; wake(); }
-      else if (m.type === 'file_upload_ack') { /* 只喂看门狗，不阻塞发送（见 RTC_BUFFERED_MAX 注释） */ }
-      else if (m.type === 'file_upload_done') {
-        if ((m.size || 0) !== file.size) active.finish(transportError('upload size mismatch'));
-        else { onProgress(file.size); active.finish(null, 'rtc'); }
-      } else if (m.type === 'file_error') active.finish(deviceError(m.reason));
-    };
-    (async () => {
-      if (!session.rtc.sendFile(JSON.stringify({
-        type: 'file_upload_start', id, dir: dir || '', name: file.name, size: file.size,
-      }))) throw transportError('RTC send failed');
-      while (!ready) { await new Promise(r => ackWaiters.push(r)); throwIfCancelled(signal); if (session.closed || session.active !== active) throw transportError('RTC disconnected'); }
-      const chunkSize = rtcChunkSize(session);
-      console.debug('[WebRTC] 文件上传分片', chunkSize, '路径', session.path || '?');
-      // 双缓冲预读：发当前块时下一块已在读，Blob arrayBuffer() 的异步延迟不串进发送路径，
-      // 否则每 2MB 停一次等读盘，发送队列见底、SCTP 拥塞窗口反复收缩。
-      let readAt = 0;
-      const readBlock = () => {
-        if (readAt >= file.size) return null;
-        const end = Math.min(readAt + RTC_READ_BLOCK, file.size);
-        const p = file.slice(readAt, end).arrayBuffer();
-        readAt = end;
-        return p;
-      };
-      let nextBlock = readBlock();
-      while (nextBlock) {
-        const block = await nextBlock;
-        nextBlock = readBlock();
-        let off = 0;
-        while (off < block.byteLength) {
-          throwIfCancelled(signal);
-          if (session.rtc.fileBufferedAmount() > RTC_BUFFERED_MAX) {
-            if (!await raceAbort(session.rtc.waitFileDrain(RTC_BUFFERED_LOW), signal)) throw transportError('RTC drain timeout');
-          }
-          const n = Math.min(chunkSize, block.byteLength - off);
-          if (!session.rtc.sendFile(new Uint8Array(block, off, n))) throw transportError('RTC send failed');
-          off += n;
-          sent += n;
-          const now = performance.now();
-          if (now - lastUi >= 200 || sent >= file.size) { lastUi = now; onProgress(sent); }
-        }
-      }
-      if (!session.rtc.sendFile(JSON.stringify({ type: 'file_upload_finish', id }))) {
-        throw transportError('RTC send failed');
-      }
-    })().catch(e => active.finish(e && (e.transport || e.device || e.cancelled) ? e : transportError(e && e.message)));
-  }, signal);
-}
-
 // 下载落盘 sink：优先 OPFS 流式写，避免大文件整份进内存；不支持时退 Blob 分片。
-// 写入按 4MB 批量合并：逐分片 await writable.write() 时每片一次 OPFS 异步写，
-// 写延迟直接串行限速。push() 同步入队不阻塞消息处理，flush 在后台串行执行；
-// pending 上限由调用方按 received-waiting 节流（见 downloadRtc），不会无界涨内存。
+// 写入按 4MB 批量合并，避免逐分片 OPFS 异步写的固定开销串行限速。
 async function createDownloadSink(id) {
   let opfs = null;
   try {
@@ -397,34 +145,29 @@ async function createDownloadSink(id) {
   const parts = [];
   let pending = [];
   let pendingBytes = 0;
-  let queuedBytes = 0; // 已入队未落盘字节，调用方据此防内存无界涨
   let flushing = Promise.resolve();
   let flushError = null;
   const flush = () => {
     if (!pending.length) return flushing;
     const batch = pending;
-    const bytes = pendingBytes;
     pending = [];
     pendingBytes = 0;
     flushing = flushing.then(async () => {
       if (opfs) await opfs.writable.write(new Blob(batch));
       else parts.push(...batch);
-      queuedBytes -= bytes;
     }).catch(e => { flushError = flushError || e; });
     return flushing;
   };
   return {
-    // 同步入队；攒够 4MB 触发后台 flush，返回当前 flush 链（调用方需要节流时再 await）。
+    // 同步入队；攒够 4MB 触发后台 flush，返回当前 flush 链。
     push(data) {
       pending.push(data);
       pendingBytes += data.byteLength;
-      queuedBytes += data.byteLength;
       if (pendingBytes >= 4 * 1024 * 1024) flush();
       return flushing;
     },
-    get queuedBytes() { return queuedBytes; },
     async write(data) {
-      // 中转下载沿用 await 语义：reader 读一块写一块，天然背压。
+      // await 语义：reader 读一块写一块，天然背压。
       this.push(data);
       if (pendingBytes === 0) await flushing;
       if (flushError) throw flushError;
@@ -463,67 +206,6 @@ async function createDownloadSink(id) {
       opfs = null;
     },
   };
-}
-
-async function downloadRtc(it, onProgress, signal) {
-  const session = await ensureRtc(signal);
-  const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-  const sink = await createDownloadSink(id);
-  try {
-    return await rtcTransfer(session, id, active => {
-      let size = -1;
-      let name = it.name || 'file';
-      let received = 0;
-      let ackSent = 0;
-      let lastUi = 0;
-      // 分片同步入队落盘，不再逐片串 Promise 链 await OPFS：旧实现每片排队等
-      // 上一片落盘，ack 又绑在落盘后才发，吞吐被 OPFS 写延迟+RTT 双重卡住。
-      // ack 按已接收字节发（只喂设备看门狗，设备不再按 ack 窗口阻塞发送）。
-      active.onBinary = data => {
-        active.touch();
-        received += data.byteLength;
-        sink.push(data);
-        if (sink.error) { active.finish(transportError('download write failed')); return; }
-        // 落盘远慢于接收时内存队列无界涨：超限明确失败回退中转，不静默吃内存。
-        if (sink.queuedBytes > 128 * 1024 * 1024) { active.finish(transportError('download sink too slow')); return; }
-        if (received - ackSent >= 4 * 1024 * 1024) {
-          ackSent = received;
-          session.rtc.sendFile(JSON.stringify({ type: 'file_download_ack', id, received }));
-        }
-        const now = performance.now();
-        if (now - lastUi >= 200 || received >= size) { lastUi = now; onProgress(received, size); }
-      };
-      active.onText = m => {
-        active.touch();
-        if (m.type === 'file_download_meta') {
-          size = m.size || 0;
-          name = m.name || name;
-          console.debug('[WebRTC] 文件下载分片', rtcChunkSize(session), '路径', session.path || '?');
-          onProgress(0, size);
-        } else if (m.type === 'file_download_done') {
-          (async () => {
-            if (received !== size || (m.size || 0) !== size) {
-              throw transportError('download size mismatch');
-            }
-            session.rtc.sendFile(JSON.stringify({ type: 'file_download_ack', id, received }));
-            await sink.save(name);
-            active.finish(null, { name, size });
-          })().catch(e => active.finish(
-            e && (e.transport || e.device) ? e : transportError(e && e.message)));
-        }
-        else if (m.type === 'file_error') active.finish(deviceError(m.reason));
-      };
-      // chunk 告诉设备按浏览器协商上限发分片（Safari 上限小则自动降档，不发超限消息）。
-      if (!session.rtc.sendFile(JSON.stringify({
-        type: 'file_download_start', id, path: it.path, chunk: rtcChunkSize(session),
-      }))) {
-        throw transportError('RTC send failed');
-      }
-    }, signal);
-  } catch (e) {
-    await sink.abort();
-    throw e;
-  }
 }
 
 function parentOf(p) {
@@ -684,38 +366,10 @@ async function download(it) {
       cancelBtn.onclick = () => { cancelBtn.disabled = true; ctl.abort(); };
     }
     try {
-    msg(t('loading'));
-    const started = performance.now();
-    const tracker = createSpeedTracker();
-    let lastUi = 0;
-    if (channelModeWs()) {
-      setChannel('relay');
-      try { await downloadRelay(it, ctl.signal); }
-      catch (e) { if (isCancelled(e, ctl.signal)) msg(t('files_transfer_cancelled')); else throw e; }
-      return;
-    }
-    try {
-      const d = await downloadRtc(it, (received, size) => {
-        const speed = tracker.sample(received);
-        const now = performance.now();
-        if (now - lastUi < 200 && received < size) return;
-        lastUi = now;
-        msg(t('download') + ': ' + (it.name || '') + ' · ' + progressText(received, size, speed, 'rtc'));
-      }, ctl.signal);
-      setChannel('rtc', rtcSession ? rtcSession.path : '');
-      const avg = d.size / Math.max(0.001, (performance.now() - started) / 1000);
-      msg(t('download') + ': ' + d.name + ' · ' + fmtSize(d.size) + ' · ' + fmtSpeed(avg) + ' · ' + t('files_channel_rtc', ''));
+      await downloadRelay(it, ctl.signal);
     } catch (e) {
-      if (isCancelled(e, ctl.signal)) { msg(t('files_transfer_cancelled')); return; }
-      if (e && e.device) { msg(friendlyError(e)); return; }
-      setChannel('relay');
-      try {
-        await downloadRelay(it, ctl.signal);
-      } catch (e2) {
-        if (isCancelled(e2, ctl.signal)) msg(t('files_transfer_cancelled'));
-        else throw e2;
-      }
-    }
+      if (isCancelled(e, ctl.signal)) msg(t('files_transfer_cancelled'));
+      else throw e;
     } finally {
       if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.onclick = null; }
     }
@@ -790,7 +444,7 @@ async function downloadRelay(it, signal) {
     await sink.save(name);
     const size = legTotal || received;
     const avg = size / Math.max(0.001, (performance.now() - started) / 1000);
-    msg(t('download') + ': ' + name + ' · ' + fmtSize(size) + ' · ' + fmtSpeed(avg) + ' · ' + t('files_channel_relay'));
+    msg(t('download') + ': ' + name + ' · ' + fmtSize(size) + ' · ' + fmtSpeed(avg));
     setTimeout(() => deleteTemp(d.id), 120000);
   } catch (e) {
     await sink.abort();
@@ -802,8 +456,7 @@ async function downloadRelay(it, signal) {
 
 async function preview(it, kind) {
   if (guardPerm()) return;
-  // 预览需服务端临时文件做流式播放/拖动，仍走中转并明确显示通道。
-  setChannel('relay');
+  // 预览需服务端临时文件做流式播放/拖动，走服务端中转。
   msg(t('loading'));
   try {
     const d = await fetchRelayFile(it.path);
@@ -877,8 +530,8 @@ function postChunkBinary(dir, name, uploadId, chunk, append, finish, onProgress,
 // 是当前段的真实字节口径，速度/ETA 按它算。
 async function uploadOne(file, dir, onProgress, signal) {
   // raceAbort：排队等其他传输时点取消也立即响应；排到的 fn 会先查 signal 直接放弃。
-  const relay = async () => {
-    setChannel('relay');
+  return raceAbort(queueTransfer(async () => {
+    throwIfCancelled(signal);
     onProgress(0, { phase: 'browser-server', legLoaded: 0, legTotal: file.size, remaining: file.size * 2 });
     await uploadOneRelay(file, dir, (legLoaded, phase) => {
       if (phase === 'browser-server') {
@@ -891,22 +544,6 @@ async function uploadOne(file, dir, onProgress, signal) {
         });
       }
     }, signal);
-    return 'relay';
-  };
-  return raceAbort(queueTransfer(async () => {
-    throwIfCancelled(signal);
-    if (channelModeWs()) return relay();
-    try {
-      const ch = await uploadRtc(file, dir, sent => onProgress(sent, {
-        phase: 'rtc', legLoaded: sent, legTotal: file.size, remaining: file.size - sent,
-      }), signal);
-      setChannel('rtc', rtcSession ? rtcSession.path : '');
-      return ch;
-    } catch (e) {
-      if (isCancelled(e, signal)) throw cancelledError();
-      if (e && e.device) throw e;
-      return relay();
-    }
   }), signal);
 }
 
@@ -989,10 +626,6 @@ function showUploadModal() {
   const note = document.createElement('div');
   note.className = 'small text-secondary';
   note.textContent = t('files_upload_note');
-  const channel = document.createElement('div');
-  channel.className = 'badge rounded-pill text-bg-secondary files-channel mt-2';
-  channel.textContent = t('files_channel_idle');
-
   const prog = document.createElement('div');
   prog.className = 'mt-3';
   prog.hidden = true;
@@ -1013,8 +646,7 @@ function showUploadModal() {
   fileList.className = 'small';
   prog.append(overall, fileList);
 
-  body.append(dirLabel, input, note, channel, prog);
-  setChannel(channelState.kind, channelState.path);
+  body.append(dirLabel, input, note, prog);
 
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
@@ -1082,13 +714,12 @@ function showUploadModal() {
       overallPct.textContent = text;
     };
 
-    const usedChannels = new Set();
     const doneFiles = new Set();
     for (const f of files) {
       const st = rows.get(f);
       const fileStarted = performance.now();
       try {
-        usedChannels.add(await uploadOne(f, cur, (loaded, info) => {
+        await uploadOne(f, cur, (loaded, info) => {
           st.loaded = loaded;
           if (info.phase !== st.phase) { st.phase = info.phase; st.tracker.reset(); }
           const speed = st.tracker.sample(info.legLoaded);
@@ -1100,11 +731,11 @@ function showUploadModal() {
           st.fill.style.width = p.toFixed(1) + '%';
           st.pct.textContent = p.toFixed(0) + '%';
           st.detail.textContent = progressText(info.legLoaded, info.legTotal, speed, info.phase, info.remaining);
-          // 总剩余：当前文件剩余字节 + 后续文件按两段口径估算（中转两段/RTC 一段未知，取一段下限）。
+          // 总剩余：当前文件剩余字节 + 后续文件按中转两段口径估算。
           let remaining = info.remaining;
           for (const [of, ost] of rows) if (of !== f) remaining += Math.max(0, of.size - ost.loaded);
           refresh(speed, remaining);
-        }, uploadCtl.signal));
+        }, uploadCtl.signal);
         st.loaded = f.size;
         st.fill.style.width = '100%';
         st.pct.textContent = '100%';
@@ -1135,8 +766,7 @@ function showUploadModal() {
     uploadCtl = null;
     close();
     await load(cur);
-    const chText = [...usedChannels].map(c => c === 'rtc' ? t('files_channel_rtc', '') : t('files_channel_relay')).join(' / ');
-    msg(t('files_upload_ok') + (chText ? ' · ' + chText : ''));
+    msg(t('files_upload_ok'));
   };
 
   cancel.onclick = () => { if (uploading && uploadCtl) { cancel.disabled = true; uploadCtl.abort(); } else if (!uploading) close(); };
@@ -1163,14 +793,8 @@ $('#filesBatchDel').onclick = async () => {
   msg(batchResultText(r));
 };
 $('#filesUpload').onclick = showUploadModal;
-$('#filesChannelMode').onchange = e => {
-  channelMode = e.target.value === 'ws' ? 'ws' : 'rtc';
-  if (channelModeWs()) { closeRtcSession(rtcSession, 'channel ws'); setChannel('relay'); }
-  else setChannel('idle');
-};
-onLangChange(() => { permNoticeText = ''; renderCrumb(); render(); setChannel(channelState.kind, channelState.path); renderPermNotice(); });
-onDeviceChange(() => { closeRtcSession(rtcSession, 'device changed'); setChannel(channelModeWs() ? 'relay' : 'idle'); permDenied = false; syncPermButtons(); refreshPermTip(); load(''); });
-window.addEventListener('pagehide', () => closeRtcSession(rtcSession, 'page hide'));
+onLangChange(() => { permNoticeText = ''; renderCrumb(); render(); renderPermNotice(); });
+onDeviceChange(() => { permDenied = false; syncPermButtons(); refreshPermTip(); load(''); });
 await initI18n();
 refreshPermTip();
 setInterval(refreshPermTip, 5000);

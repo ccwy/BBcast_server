@@ -99,11 +99,10 @@ export function selectedCandidatePair(stats) {
     pairs.find(s => s.state === 'succeeded') || null;
 }
 
-export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, onPath, onLog, getIceServers, mode = 'live', onFileMessage, maxRetries = MAX_ATTEMPTS, connectTimeoutMs = 12000 }) {
+export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, onPath, onLog, getIceServers, maxRetries = MAX_ATTEMPTS, connectTimeoutMs = 12000 }) {
   let pc = null;
   let ctl = null;
   let video = null;
-  let file = null;
   let id = 0;
   let token = '';
   let authed = false;
@@ -142,9 +141,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
 
   function maybeReady() {
     if (closed || ready || !authed || !pc) return;
-    if (mode === 'file') {
-      if (!file || file.readyState !== 'open') return;
-    } else if (!video || video.readyState !== 'open') return;
+    if (!video || video.readyState !== 'open') return;
     if (!['connected', 'completed'].includes(pc.iceConnectionState)) return;
     ready = true;
     attempt = 0;
@@ -153,11 +150,9 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     connectTimer = 0;
     clearTimeout(restartTimer);
     restartTimer = 0;
-    if (mode !== 'file') {
-      sendControl({ type: 'video_route', route: 'rtc' });
-      sendControl({ type: 'keyframe' });
-    }
-    log(mode === 'file' ? 'DataChannel 就绪，文件走 RTC' : 'DataChannel 就绪，视频切到 RTC');
+    sendControl({ type: 'video_route', route: 'rtc' });
+    sendControl({ type: 'keyframe' });
+    log('DataChannel 就绪，视频切到 RTC');
     detectPath();
     try { onState(true); } catch (_) {}
   }
@@ -166,7 +161,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
   function downgrade(reason) {
     if (ready) {
       ready = false;
-      if (mode !== 'file') sendControl({ type: 'video_route', route: 'ws' });
+      sendControl({ type: 'video_route', route: 'ws' });
       try { onState(false, reason || ''); } catch (_) {}
     }
   }
@@ -269,39 +264,25 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     pc = new RTCPeerConnection({ iceServers });
     log('创建 PeerConnection，ICE 服务器 ' + iceServers.length + ' 个');
     ctl = pc.createDataChannel('ctl');
-    if (mode === 'file') {
-      // 文件通道有序可靠：控制 JSON 与二进制分片同通道，finish 不会越过数据先到。
-      file = pc.createDataChannel('file', { ordered: true });
-      file.binaryType = 'arraybuffer';
-      file.bufferedAmountLowThreshold = 1024 * 1024;
-      file.onopen = maybeReady;
-      file.onclose = file.onerror = () => { if (!closed) fail('文件通道关闭'); };
-      file.onmessage = e => {
-        if (closed) return;
-        maybeReady();
-        try { onFileMessage && onFileMessage(e.data); } catch (_) {}
-      };
-    } else {
-      video = pc.createDataChannel('video', { ordered: false, maxPacketLifeTime: 220 });
-      const audio = pc.createDataChannel('audio', { ordered: false, maxPacketLifeTime: 80 });
-      audio.binaryType = 'arraybuffer';
-      audio.onmessage = e => {
-        if (closed || !(e.data instanceof ArrayBuffer) || e.data.byteLength <= 9) return;
-        const v = new DataView(e.data);
-        const sampleRate = v.getUint32(0, true);
-        const flags = v.getUint8(8);
-        const payload = new Uint8Array(e.data, 9);
-        try { onAudio && onAudio(payload, sampleRate, flags); } catch (_) {}
-      };
-      video.binaryType = 'arraybuffer';
-      video.onopen = maybeReady;
-      video.onclose = video.onerror = () => { if (!closed) fail('视频通道关闭'); };
-      video.onmessage = e => {
-        if (closed || !(e.data instanceof ArrayBuffer)) return;
-        maybeReady();
-        receiveFrame(e.data);
-      };
-    }
+    video = pc.createDataChannel('video', { ordered: false, maxPacketLifeTime: 220 });
+    const audio = pc.createDataChannel('audio', { ordered: false, maxPacketLifeTime: 80 });
+    audio.binaryType = 'arraybuffer';
+    audio.onmessage = e => {
+      if (closed || !(e.data instanceof ArrayBuffer) || e.data.byteLength <= 9) return;
+      const v = new DataView(e.data);
+      const sampleRate = v.getUint32(0, true);
+      const flags = v.getUint8(8);
+      const payload = new Uint8Array(e.data, 9);
+      try { onAudio && onAudio(payload, sampleRate, flags); } catch (_) {}
+    };
+    video.binaryType = 'arraybuffer';
+    video.onopen = maybeReady;
+    video.onclose = video.onerror = () => { if (!closed) fail('视频通道关闭'); };
+    video.onmessage = e => {
+      if (closed || !(e.data instanceof ArrayBuffer)) return;
+      maybeReady();
+      receiveFrame(e.data);
+    };
 
     ctl.onopen = () => {
       if (!closed) ctl.send(JSON.stringify({ type: 'auth', token }));
@@ -361,7 +342,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
         if (closed || !pc) return;
         offerSent = true;
         log('offer 已发送，等待设备 answer');
-        send({ type: 'rtc_offer', rtcId: id, rtcToken: token, sdp: pc.localDescription.sdp, iceServers, mode });
+        send({ type: 'rtc_offer', rtcId: id, rtcToken: token, sdp: pc.localDescription.sdp, iceServers });
         for (const ice of pendingIce) send({ type: 'rtc_ice', rtcId: id, ...ice });
         pendingIce = [];
         clearTimeout(answerTimer);
@@ -515,9 +496,8 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     restartInFlight = false;
     try { ctl && ctl.close(); } catch (_) {}
     try { video && video.close(); } catch (_) {}
-    try { file && file.close(); } catch (_) {}
     try { pc && pc.close(); } catch (_) {}
-    pc = null; ctl = null; video = null; file = null;
+    pc = null; ctl = null; video = null;
     frames = new Map();
     pendingIce = [];
     lastFrameId = -1;
@@ -531,46 +511,5 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     teardown(true);
   }
 
-  function sendFile(data) {
-    if (!file || file.readyState !== 'open') return false;
-    try { file.send(data); return true; } catch (_) { return false; }
-  }
-  function fileBufferedAmount() { return file ? file.bufferedAmount : 0; }
-  // 协商出的单条消息上限（浏览器与设备取小）：文件分片按它定大小，
-  // 避免 Safari 等上限 64KB 的浏览器发大分片直接抛错、也避免 64KB 小分片压低吞吐。
-  function fileMaxMessageSize() {
-    const n = pc && pc.sctp ? pc.sctp.maxMessageSize : 0;
-    return n > 0 ? n : 0;
-  }
-  // 等发送缓冲降到阈值以下；通道关闭/超时返回 false，调用方据此回退中转。
-  // 用 bufferedamountlow 事件唤醒（旧实现 20ms 轮询，千兆下每轮多等平均 10ms 形成锯齿限速），
-  // 5ms 轮询只作事件不触发时的兜底。
-  function waitFileDrain(threshold, timeoutMs = 60000) {
-    return new Promise(resolve => {
-      if (!file || file.readyState !== 'open') { resolve(false); return; }
-      if (file.bufferedAmount <= threshold) { resolve(true); return; }
-      const ch = file;
-      const started = Date.now();
-      let done = false;
-      const finish = ok => {
-        if (done) return;
-        done = true;
-        ch.removeEventListener('bufferedamountlow', onLow);
-        resolve(ok);
-      };
-      const onLow = () => { if (ch.bufferedAmount <= threshold) finish(true); };
-      try { ch.bufferedAmountLowThreshold = threshold; } catch (_) {}
-      ch.addEventListener('bufferedamountlow', onLow);
-      const tick = () => {
-        if (done) return;
-        if (closed || ch.readyState !== 'open') { finish(false); return; }
-        if (ch.bufferedAmount <= threshold) { finish(true); return; }
-        if (Date.now() - started > timeoutMs) { finish(false); return; }
-        setTimeout(tick, 5);
-      };
-      tick();
-    });
-  }
-
-  return { start, close, handleSignal, sendControl, isReady, handleIce: handleSignal, sendFile, fileBufferedAmount, fileMaxMessageSize, waitFileDrain };
+  return { start, close, handleSignal, sendControl, isReady, handleIce: handleSignal };
 }

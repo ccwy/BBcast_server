@@ -19,7 +19,7 @@ import (
 //   - 中转上传第二段（服务端→设备）：浏览器分片收完登记 uploadId→制品，
 //     设备经 /dl/ 下载时计数已发字节。
 // 前端轮询 GET /api/files/transfer/progress 显示实时速度/进度；
-// RTC 直传与浏览器↔服务端两段前端自己能计量，不走这里。
+// 浏览器↔服务端两段前端自己能计量，不走这里。
 
 type relayUploadProgress struct {
 	owner      string
@@ -318,7 +318,6 @@ func relayCancelled(artifactID string) bool {
 //   - kind=fetch：撤销当前设备 files_fetch 租约任务并删已收分片，
 //     设备下一片收到 410 后停止上传。
 //
-// RTC 直传取消走 DataChannel file_cancel，不经这里。
 func (s *Server) handleFilesTransferCancel(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")

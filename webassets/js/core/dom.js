@@ -64,7 +64,7 @@ export function fmtDuration(sec) {
 }
 
 // 滑动窗口速度计：喂累计字节数，返回窗口内平均字节/秒。
-// 累计值回退（回退通道整文件重传/换阶段）自动重置，不算出负速度或假峰值。
+// 累计值回退（换阶段）自动重置，不算出负速度或假峰值。
 export function createSpeedTracker(windowMs = 3000) {
   let samples = [];
   return {

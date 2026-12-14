@@ -21,8 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 一个浏览器到设备的 WebRTC 连接。浏览器发 offer，并打开三个 DataChannel：
  * - `ctl`：有序可靠，承载鉴权、控制命令、ping/pong；
  * - `video`：无序、maxPacketLifeTime=220ms，承载 H.264 分片；
- * - `audio`：无序、maxPacketLifeTime=80ms，承载 8 字节头 + PCM16LE；RTC 未就绪时音频回退 WS；
- * - `file`：有序可靠，文件上传/下载的控制 JSON 与二进制分片同通道（finish 不越过数据）。
+ * - `audio`：无序、maxPacketLifeTime=80ms，承载 8 字节头 + PCM16LE；RTC 未就绪时音频回退 WS。
  *
  * 信令由现有 TLS WebSocket 中继转发，因此中继本身是可信的；即便如此，`ctl` 第一条消息仍要求
  * 浏览器再次携带本次会话随机生成的 token（[authenticate]），未鉴权前不执行任何控制命令。
@@ -33,7 +32,6 @@ class RtcLink(
     private val signal: (JSONObject) -> Unit,
     private val authenticate: (String) -> Boolean,
     private val onControl: (String) -> Unit,
-    private val onFileMessage: (text: String?, bytes: ByteArray?) -> Unit,
     private val onReadyChanged: (Boolean) -> Unit,
     private val teardown: Executor,
 ) {
@@ -42,7 +40,6 @@ class RtcLink(
     @Volatile private var control: DataChannel? = null
     @Volatile private var video: DataChannel? = null
     @Volatile private var audio: DataChannel? = null
-    @Volatile private var file: DataChannel? = null
     private val channelLock = Any()
     @Volatile private var authed = false
     private val closed = AtomicBoolean(false)
@@ -135,7 +132,6 @@ class RtcLink(
                 "ctl" -> if (control == null) { control = channel; true } else false
                 "video" -> if (video == null) { video = channel; true } else false
                 "audio" -> if (audio == null) { audio = channel; true } else false
-                "file" -> if (file == null) { file = channel; true } else false
                 else -> false
             }
         }
@@ -149,18 +145,6 @@ class RtcLink(
             override fun onStateChange() { refreshReady() }
             override fun onMessage(buffer: DataChannel.Buffer) {
                 val size = buffer.data.remaining()
-                if (channel.label() == "file") {
-                    // 未鉴权前不接受文件消息；分片上限防单帧打满内存。
-                    if (!authed || size <= 0 || size > MAX_FILE_CHUNK_BYTES) {
-                        Log.w(TAG, "file channel message rejected: authed=$authed size=$size")
-                        close()
-                        return
-                    }
-                    val bytes = ByteArray(size).also { buffer.data.get(it) }
-                    if (buffer.binary) onFileMessage(null, bytes)
-                    else onFileMessage(String(bytes, Charsets.UTF_8), null)
-                    return
-                }
                 if (channel.label() != "ctl" || buffer.binary) return
                 if (size <= 0 || size > MAX_CONTROL_BYTES) {
                     Log.w(TAG, "data channel control message rejected: size=$size")
@@ -195,12 +179,10 @@ class RtcLink(
     private fun refreshReady() {
         val controlOpen = channelOpen(control)
         val videoOpen = channelOpen(video)
-        val fileOpen = channelOpen(file)
-        // 实时画面连接带 video，文件连接只带 file；任一数据通道打开即就绪。
-        val now = !closed.get() && authed && iceUp && controlOpen && (videoOpen || fileOpen)
+        val now = !closed.get() && authed && iceUp && controlOpen && videoOpen
         if (lastReady.getAndSet(now) == now) return
         Log.i(TAG, "link ready=$now")
-        Diag.log("[WebRTC] DataChannel 状态 ctl=$controlOpen video=$videoOpen file=$fileOpen ready=$now")
+        Diag.log("[WebRTC] DataChannel 状态 ctl=$controlOpen video=$videoOpen ready=$now")
         awaitingKey = true
         runCatching { onReadyChanged(now) }.onFailure {
             Log.e(TAG, "onReadyChanged failed", it)
@@ -308,38 +290,18 @@ class RtcLink(
         }
     }
 
-    fun sendFileText(text: String): Boolean = sendFileRaw(ByteBuffer.wrap(text.toByteArray(Charsets.UTF_8)), false)
-
-    fun sendFileBytes(bytes: ByteArray, length: Int = bytes.size): Boolean =
-        sendFileRaw(ByteBuffer.wrap(bytes, 0, length), true)
-
-    private fun sendFileRaw(data: ByteBuffer, binary: Boolean): Boolean {
-        // 热路径不查 channel.state()（逐片 native 调用）：ready 已含 file 通道打开，
-        // 通道真关时 send 返回 false/抛错，调用方按断开处理。
-        if (!ready) return false
-        val channel = file ?: return false
-        return runCatching { channel.send(DataChannel.Buffer(data, binary)) }.getOrDefault(false)
-    }
-
-    fun fileBufferedAmount(): Long {
-        val channel = file ?: return 0
-        return runCatching { channel.bufferedAmount() }.getOrDefault(0)
-    }
-
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         teardown.execute {
             val ctl: DataChannel?
             val vid: DataChannel?
             val aud: DataChannel?
-            val fil: DataChannel?
             synchronized(channelLock) {
                 ctl = control; control = null
                 vid = video; video = null
                 aud = audio; audio = null
-                fil = file; file = null
             }
-            for (ch in listOfNotNull(ctl, vid, aud, fil)) {
+            for (ch in listOfNotNull(ctl, vid, aud)) {
                 runCatching { ch.unregisterObserver() }
                 runCatching { ch.close() }
                 runCatching { ch.dispose() }
@@ -365,7 +327,6 @@ class RtcLink(
         private const val TAG = "BBcastRtc"
         private const val MAX_PENDING_ICE = 256
         private const val MAX_CONTROL_BYTES = 512 * 1024
-        private const val MAX_FILE_CHUNK_BYTES = 256 * 1024
         const val MAX_BUFFERED_BYTES = 512 * 1024L
         const val MAX_AUDIO_BUFFERED_BYTES = 32 * 1024L
     }
