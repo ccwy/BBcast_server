@@ -140,13 +140,16 @@ function renderSent() {
 }
 
 async function loadList() {
-  if (!currentDeviceId()) { $('#notifyMsg').textContent = t('need_device'); return; }
+  if (!currentDeviceId()) { $('#notifyMsg').textContent = t('need_device'); $('#notifyPermTip').hidden = true; $('#notifyListener').hidden = true; return; }
   try {
     const d = await getData('/api/notify/list', { limit: 100 });
     items = d.items || [];
     const badge = $('#notifyListener');
-    badge.textContent = d.listenerOn ? t('notify_listener_on') : t('notify_listener_off');
-    badge.className = 'badge ' + (d.listenerOn ? 'text-bg-success' : 'text-bg-warning');
+    badge.textContent = t('notify_listener_on');
+    badge.className = 'badge text-bg-success';
+    badge.hidden = !d.listenerOn;
+    // 未开启：同文件页黄色提示条，不再用黄色徽标
+    $('#notifyPermTip').hidden = !!d.listenerOn;
     $('#notifyMsg').textContent = '';
     render();
   } catch (e) {
