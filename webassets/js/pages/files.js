@@ -56,7 +56,7 @@ function progressText(loaded, total, speed, phase, remaining) {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// ---------- 文件传输通道：优先 RTC DataChannel，失败回退服务端中转 ----------
+// ---------- 文件传输通道：下拉可选优先 RTC（默认，失败回退中转）/ WS 中转（直接中转不试 RTC） ----------
 // RTC 会话按需建立（信令复用 /ws），传输间复用；设备切换/页面卸载即关闭，
 // 不常驻占用设备唯一的 RTC 连接。通道状态始终显示在工具栏徽标与上传弹窗里。
 // 分片按协商 maxMessageSize 定（16KB~256KB）：64KB 小分片时每片一次 Blob 读+
@@ -74,6 +74,8 @@ function rtcChunkSize(session) {
 let rtcSession = null;
 let transferQueue = Promise.resolve();
 let channelState = { kind: 'idle', path: '' };
+let channelMode = 'rtc'; // rtc=优先 RTC 失败回退中转；ws=直接服务端中转，不建 RTC
+const channelModeWs = () => channelMode === 'ws';
 
 function setChannel(kind, path = '') {
   channelState = { kind, path };
@@ -602,6 +604,12 @@ async function download(it) {
     const started = performance.now();
     const tracker = createSpeedTracker();
     let lastUi = 0;
+    if (channelModeWs()) {
+      setChannel('relay');
+      try { await downloadRelay(it, ctl.signal); }
+      catch (e) { if (isCancelled(e, ctl.signal)) msg(t('files_transfer_cancelled')); else throw e; }
+      return;
+    }
     try {
       const d = await downloadRtc(it, (received, size) => {
         const speed = tracker.sample(received);
@@ -783,8 +791,25 @@ function postChunkBinary(dir, name, uploadId, chunk, append, finish, onProgress,
 // 是当前段的真实字节口径，速度/ETA 按它算。
 async function uploadOne(file, dir, onProgress, signal) {
   // raceAbort：排队等其他传输时点取消也立即响应；排到的 fn 会先查 signal 直接放弃。
+  const relay = async () => {
+    setChannel('relay');
+    onProgress(0, { phase: 'browser-server', legLoaded: 0, legTotal: file.size, remaining: file.size * 2 });
+    await uploadOneRelay(file, dir, (legLoaded, phase) => {
+      if (phase === 'browser-server') {
+        onProgress(legLoaded / 2, {
+          phase, legLoaded, legTotal: file.size, remaining: (file.size - legLoaded) + file.size,
+        });
+      } else {
+        onProgress(file.size / 2 + legLoaded / 2, {
+          phase, legLoaded, legTotal: file.size, remaining: file.size - legLoaded,
+        });
+      }
+    }, signal);
+    return 'relay';
+  };
   return raceAbort(queueTransfer(async () => {
     throwIfCancelled(signal);
+    if (channelModeWs()) return relay();
     try {
       const ch = await uploadRtc(file, dir, sent => onProgress(sent, {
         phase: 'rtc', legLoaded: sent, legTotal: file.size, remaining: file.size - sent,
@@ -794,20 +819,7 @@ async function uploadOne(file, dir, onProgress, signal) {
     } catch (e) {
       if (isCancelled(e, signal)) throw cancelledError();
       if (e && e.device) throw e;
-      setChannel('relay');
-      onProgress(0, { phase: 'browser-server', legLoaded: 0, legTotal: file.size, remaining: file.size * 2 });
-      await uploadOneRelay(file, dir, (legLoaded, phase) => {
-        if (phase === 'browser-server') {
-          onProgress(legLoaded / 2, {
-            phase, legLoaded, legTotal: file.size, remaining: (file.size - legLoaded) + file.size,
-          });
-        } else {
-          onProgress(file.size / 2 + legLoaded / 2, {
-            phase, legLoaded, legTotal: file.size, remaining: file.size - legLoaded,
-          });
-        }
-      }, signal);
-      return 'relay';
+      return relay();
     }
   }), signal);
 }
@@ -1050,8 +1062,13 @@ $('#filesBatchDel').onclick = async () => {
   msg(batchResultText(r));
 };
 $('#filesUpload').onclick = showUploadModal;
+$('#filesChannelMode').onchange = e => {
+  channelMode = e.target.value === 'ws' ? 'ws' : 'rtc';
+  if (channelModeWs()) { closeRtcSession(rtcSession, 'channel ws'); setChannel('relay'); }
+  else setChannel('idle');
+};
 onLangChange(() => { renderCrumb(); render(); setChannel(channelState.kind, channelState.path); });
-onDeviceChange(() => { closeRtcSession(rtcSession, 'device changed'); setChannel('idle'); load(''); });
+onDeviceChange(() => { closeRtcSession(rtcSession, 'device changed'); setChannel(channelModeWs() ? 'relay' : 'idle'); load(''); });
 window.addEventListener('pagehide', () => closeRtcSession(rtcSession, 'page hide'));
 await initI18n();
 await load('');
