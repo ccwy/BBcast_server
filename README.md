@@ -17,7 +17,7 @@
 
 ### Docker（推荐）
 
-1. 准备证书：把配对的证书+私钥放进 `./data/certs/`（文件名/后缀任意，cer/crt/pem/key 等均可，按内容识别 PEM/DER）。缺失或不配对拒绝启动。控制台「证书」页可生成 10 年自签证书并更换：生成后不生效，点击更换才热加载并经 WSS 下发在线设备，离线已入网设备上线自动换证，未入网旧客户端需用新证书重新打包。
+1. 证书：打包时工作流自动生成 10 年自签证书并内嵌服务端，首次启动释放到 `./data/certs/`（已有证书不覆盖），无需手动准备。也可以把自己配对的证书+私钥放进 `./data/certs/`（文件名/后缀任意，cer/crt/pem/key 等均可，按内容识别 PEM/DER），不配对拒绝启动。控制台「证书」页可生成/上传新证书并更换：生成后不生效，点击更换才热加载并经 WSS 下发在线设备，离线已入网设备上线自动换证，未入网旧客户端需用新证书重新打包。注意：内嵌私钥随服务端镜像/套件一同分发，拿到服务端包的人可提取私钥冒充服务端，公开发布的包请换证后再正式使用（换证后旧私钥即失效）。
 2. 加载镜像或源码构建：
 
 ```bash
@@ -42,7 +42,7 @@ Release 提供 `.spk` 套件包，DSM 7.0+ 可用：
 1. 下载对应架构：x86-64 群晖用 `bbcast-server_dsm7_x86-64_<版本>.spk`，ARM 群晖用 `bbcast-server_dsm7_arm64_<版本>.spk`。
 2. DSM **套件中心 → 手动安装**，选择 spk 文件。
 3. 安装向导填写：证书目录（留空用套件 var/certs）、TURN 公网 IP/域名、日志等级、诊断日志条数、客户端 APK 下载地址、TURN 端口与 relay 范围等，默认值可直接下一步。
-4. 安装完成后套件自动启动，访问 `https://<NAS-IP>:23676`，首次打开创建管理员账号。证书需提前把配对的 `server.crt` + `server.key` 放到向导填写的证书目录（或 var/certs）。
+4. 安装完成后套件自动启动，访问 `https://<NAS-IP>:23676`，首次打开创建管理员账号。证书由套件内嵌的打包自签证书首次启动自动释放到证书目录（已有证书不覆盖），无需提前准备；也可在向导填写自备证书目录。
 5. 数据保存在套件 var 目录，卸载时可选择保留或删除数据；升级时向导会带出上次配置。
 
 IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继；路由器/DSM 防火墙需放行 23676、TURN 端口（默认 3478 UDP+TCP）和 relay 端口范围（默认 49160–49200 UDP）。
@@ -83,14 +83,13 @@ IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继�
 Release 里的客户端 APK 内置的是发布者的服务器地址与入网公钥，**自用必须用自己的域名和证书重新打包**，否则设备会连到别人的服务器。打包走 GitHub Actions 工作流（`.github/workflows/build.yml`），步骤：
 
 1. Fork 本仓库到自己的 GitHub 账号。
-2. 准备自己的服务端证书：把配对的 `server.crt` + `server.key` 放到服务端 `./data/certs/`（见上「部署」），并把 `server.crt`（公钥证书）放到一个工作流能下载到的 HTTPS 地址（例如自己的服务器静态目录、对象存储直链）。
-3. 在 Fork 仓库 **Settings → Secrets and variables → Actions → Repository secrets**（点 New repository secret）添加两个密钥。注意不要加到同页的 Variables（变量，明文可见），也不要加到 Environment secrets（环境密钥，本工作流不读）：
+2. 证书不用准备：打包时工作流用 openssl 生成 10 年自签证书（ECDSA P-256，SAN 含 `SERVER_DOMAIN` 的域名/IP），证书公钥内置进客户端 assets，证书+私钥内嵌服务端（镜像/SPK/二进制），服务端首次启动释放到证书目录。同批打包的客户端与服务端天然配对；每批打包是一张新证书，**客户端与服务端必须同批配套使用**，换批需两边一起更新（已入网设备也可走控制台「证书」页换证过渡）。
+3. 在 Fork 仓库 **Settings → Secrets and variables → Actions → Repository secrets**（点 New repository secret）添加一个密钥。注意不要加到同页的 Variables（变量，明文可见），也不要加到 Environment secrets（环境密钥，本工作流不读）：
    - `SERVER_DOMAIN`：你的服务器完整地址带端口号，如 `https://bbcast.example.com:8443`（反向代理对外地址，端口按你的代理配置填；443 是 https 默认端口可省略）。打包时注入客户端，设备打开后连这个地址。
-   - `SERVER_PUBKEY`：上一步证书 `server.crt` 的下载地址，如 `https://example.com/server.crt`。打包时工作流下载它并内置为入网公钥，设备用它校验服务端身份。**必须是与服务端 `server.key` 配对的那张证书**，控制台换证后已入网设备自动换证，未入网的新装客户端需用新证书重新打包。
-4. 触发打包：仓库 **Actions → build → Run workflow**，填版本号（如 `v1.0.0`），`server_domain` / `server_pubkey` 留空即用上面两个仓库 Secrets（也可以临时填覆盖）。或推送 `v*` tag 自动触发。
-5. 打包完成在仓库 **Releases** 下载 `BBcast-vX.Y.Z-full.apk`（或 wsonly 精简版）与服务端镜像。设备安装 APK 打开即自动入网，无需填写任何地址。
+4. 触发打包：仓库 **Actions → build → Run workflow**，填版本号（如 `v1.0.0`），`server_domain` 留空即用仓库 Secret（也可以临时填覆盖）。或推送 `v*` tag 自动触发。
+5. 打包完成在仓库 **Releases** 下载 `BBcast-vX.Y.Z-full.apk`（或 wsonly 精简版）与服务端镜像/SPK，配套部署。设备安装 APK 打开即自动入网，无需填写任何地址。
 
-注意：`SERVER_PUBKEY` 为空工作流会直接失败；证书下载地址要能公网访问（工作流在 GitHub 服务器上下载）。
+注意：内嵌私钥随服务端包分发，拿到包的人可提取冒充服务端；公开发布的包正式使用前请在控制台「证书」页换一张新证书（已入网设备自动换证，旧私钥随即失效）。
 
 ## 地图 Key 获取（定位管理）
 
