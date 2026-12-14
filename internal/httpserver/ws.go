@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -31,9 +32,49 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 	b := hub.NewBrowser(sess.TenantID, deviceID, conn)
 	s.H.AddBrowser(b)
 	b.StartWriter()
+	// 观看者（重）连回：取消该设备待执行的采集兜底停止。
+	s.captureBrowserBack(deviceID)
 	defer func() {
 		s.H.RemoveBrowser(b)
 		b.Close()
+		// 最后一个观看者离开且采集仍在跑时，宽限期后兜底停止（见 capture_guard.go）。
+		// 正常切页已有 beacon 停止并清记录，这里不会重复下发。
+		s.captureBrowserGone(sess.TenantID, deviceID)
+	}()
+
+	// 心跳 + 会话失效检查：断网/标签崩溃时 TCP 可能半开、无心跳服务端永远感知不到
+	// 观看者已离开，采集兜底就不会触发；会话过期（24h）也只在 HTTP 请求时被发现，
+	// 只看画面不发请求时 WS 会一直挂着。ping 周期顺带复查会话，失效即断开，
+	// 前端重连握手会被 401 拒绝，采集随后由兜底停止。
+	const (
+		wsPingInterval = 10 * time.Second
+		wsPongWait     = 25 * time.Second
+	)
+	conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	})
+	pingDone := make(chan struct{})
+	defer close(pingDone)
+	go func() {
+		ticker := time.NewTicker(wsPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pingDone:
+				return
+			case <-ticker.C:
+				if s.Auth != nil && s.Auth.Get(sess.Token) == nil {
+					b.Close() // 会话已失效/被撤销，断开观看连接
+					return
+				}
+				// WriteControl 按 gorilla 约定可与写协程并发调用。
+				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
+					b.Close()
+					return
+				}
+			}
+		}
 	}()
 
 	if deviceID != "" {
@@ -49,6 +90,7 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		if err != nil {
 			return
 		}
+		conn.SetReadDeadline(time.Now().Add(wsPongWait))
 		// 浏览器→设备实时对讲：二进制 PCM16 音频帧直接转发给设备（不再经过 Base64 + JSON）。
 		// 其他二进制类型一律丢弃，避免登录会话伪造视频/相机帧占用设备队列。
 		if mt == websocket.BinaryMessage {
@@ -76,7 +118,9 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			if fps, ok := m["fps"]; ok {
 				args["fps"] = fps
 			}
-			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "screen_" + op, "args": args})
+			err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "screen_" + op, "args": args})
+			// 记录采集状态供无观看者兜底停止（fps 等非启停指令在内部忽略）。
+			s.noteCaptureOp(sess.TenantID, deviceID, "screen_"+op, err == nil, true, nil)
 		case "touch":
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "touch", "args": m})
 		case "key":
@@ -87,7 +131,8 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			if src, ok := m["source"]; ok {
 				args["source"] = src
 			}
-			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_" + op, "args": args})
+			err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_" + op, "args": args})
+			s.noteCaptureOp(sess.TenantID, deviceID, "audio_"+op, err == nil, true, nil)
 		case "location":
 			op, _ := m["op"].(string)
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_" + op, "args": map[string]any{}})

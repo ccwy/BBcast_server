@@ -462,6 +462,21 @@ func (h *Hub) RemoveBrowser(b *Browser) {
 	h.mu.Unlock()
 }
 
+// BrowserCount 返回绑定指定设备的浏览器连接数（采集兜底判断是否还有观看者）。
+// DeviceID 为空的连接（握手时租户下无设备）不绑定任何设备，不计入：
+// 它发不出设备指令，也不是某台设备的观看者。
+func (h *Hub) BrowserCount(tenant, deviceID string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	n := 0
+	for b := range h.browsers {
+		if b.TenantID == tenant && b.DeviceID == deviceID {
+			n++
+		}
+	}
+	return n
+}
+
 func (h *Hub) FanoutState(tenant, deviceID string, msg []byte) {
 	h.mu.RLock()
 	targets := make([]*Browser, 0)

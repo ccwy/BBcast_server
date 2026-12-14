@@ -1264,7 +1264,10 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 	if op == "start" {
 		relayTimeout = 30000
 	}
+	deviceID, _ := s.currentDeviceID(sess)
 	res, code, reason := s.doRelay(r, sess, "audio_"+op, args, relayTimeout)
+	// 记录采集状态供无观看者兜底停止（见 capture_guard.go）。
+	s.noteCaptureOp(sess.TenantID, deviceID, "audio_"+op, code == http.StatusOK, res.OK, res.Data)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return
@@ -1320,6 +1323,7 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 	var res hub.Result
 	var code int
 	var reason string
+	targetID := req.DeviceID
 	if req.DeviceID != "" {
 		d, ok := s.St.DeviceByID(req.DeviceID)
 		if !ok || d.TenantID != sess.TenantID || d.Revoked {
@@ -1328,8 +1332,11 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 		}
 		res, code, reason = s.relayTo(r, d.ID, req.Op, req.Args, timeout)
 	} else {
+		targetID, _ = s.currentDeviceID(sess)
 		res, code, reason = s.doRelay(r, sess, req.Op, req.Args, timeout)
 	}
+	// 记录采集状态供无观看者兜底停止（见 capture_guard.go）；非采集指令在内部忽略。
+	s.noteCaptureOp(sess.TenantID, targetID, req.Op, code == http.StatusOK, res.OK, res.Data)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return

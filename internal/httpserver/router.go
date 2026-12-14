@@ -47,6 +47,10 @@ type Server struct {
 	TrackMgr  *TrackManager
 	trackOnce sync.Once
 
+	// captureGuard 记录设备采集状态做无观看者兜底停止；按需初始化，见 capture_guard.go。
+	captureGuard *captureGuard
+	captureOnce  sync.Once
+
 	upgrader websocket.Upgrader
 }
 
