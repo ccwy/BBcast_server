@@ -56,7 +56,7 @@ object RtcSession {
 
     fun sendFileText(text: String): Boolean = false
 
-    fun sendFileBytes(bytes: ByteArray): Boolean = false
+    fun sendFileBytes(bytes: ByteArray, length: Int = bytes.size): Boolean = false
 
     fun fileBufferedAmount(): Long = 0
 

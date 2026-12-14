@@ -346,9 +346,9 @@ object RtcSession {
         return synchronized(lock) { link }?.sendFileText(text) ?: false
     }
 
-    fun sendFileBytes(bytes: ByteArray): Boolean {
+    fun sendFileBytes(bytes: ByteArray, length: Int = bytes.size): Boolean {
         if (!ready) return false
-        return synchronized(lock) { link }?.sendFileBytes(bytes) ?: false
+        return synchronized(lock) { link }?.sendFileBytes(bytes, length) ?: false
     }
 
     fun fileBufferedAmount(): Long = synchronized(lock) { link }?.fileBufferedAmount() ?: 0

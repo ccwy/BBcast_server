@@ -71,7 +71,7 @@ Go 服务端把 `data.type` 提升为 `rtc_answer` / `rtc_ice` / `rtc_state` / `
 - `ctl`：有序可靠；第一条消息 `{"type":"auth","token":"..."}`，设备校验通过回 `auth_ok`；
 - `video`：无序，`maxPacketLifeTime: 220`；
 - `audio`：无序，`maxPacketLifeTime: 80`；8 字节头 `sampleRate u32 LE | sequence u32 LE` + PCM16LE 单声道，RTC 未就绪时自动回退 WSS 二进制 PCM 帧（`[3][flags][sampleRate u32 LE][PCM16LE]`），不再 Base64；
-- `file`：有序可靠，文件管理上传/下载专用（文件连接只建 `ctl`+`file`，不抢视频路由）。控制 JSON 与二进制分片同通道保序，分片按协商 maxMessageSize 定大小（16KB~256KB，上限小的浏览器自动降档），16MB ack 窗口背压、发送缓冲上限 8MB；上传落同目录临时文件、校验大小后原子改名，下载流式发送、浏览器优先 OPFS 落盘。RTC 建链/传输失败自动回退原服务端中转，文件页徽标显示实际通道（RTC LAN/P2P/TURN 或服务端中转）；设备端明确错误（无权限/文件不存在）不回退、直接报错。预览仍走服务端临时文件流式播放。
+- `file`：有序可靠，文件管理上传/下载专用（文件连接只建 `ctl`+`file`，不抢视频路由）。控制 JSON 与二进制分片同通道保序，分片按协商 maxMessageSize 定大小（16KB~256KB，上限小的浏览器自动降档），背压只靠发送缓冲 bufferedAmount（SCTP 自带接收窗口流控，应用 ack 只作进度/看门狗不阻塞发送，旧 ack 窗口双重流控实测比中转慢数倍）；上传落同目录临时文件、校验大小后原子改名，下载流式发送、浏览器优先 OPFS 落盘。RTC 建链/传输失败自动回退原服务端中转，文件页徽标显示实际通道（RTC LAN/P2P/TURN 或服务端中转）；设备端明确错误（无权限/文件不存在）不回退、直接报错。预览仍走服务端临时文件流式播放。
 
 视频帧按 15,000 字节切片，每片 22 字节头：
 

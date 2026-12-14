@@ -310,14 +310,15 @@ class RtcLink(
 
     fun sendFileText(text: String): Boolean = sendFileRaw(ByteBuffer.wrap(text.toByteArray(Charsets.UTF_8)), false)
 
-    fun sendFileBytes(bytes: ByteArray): Boolean = sendFileRaw(ByteBuffer.wrap(bytes), true)
+    fun sendFileBytes(bytes: ByteArray, length: Int = bytes.size): Boolean =
+        sendFileRaw(ByteBuffer.wrap(bytes, 0, length), true)
 
     private fun sendFileRaw(data: ByteBuffer, binary: Boolean): Boolean {
-        synchronized(channelLock) {
-            val channel = file ?: return false
-            if (!ready || !channelOpen(channel)) return false
-            return runCatching { channel.send(DataChannel.Buffer(data, binary)) }.getOrDefault(false)
-        }
+        // 热路径不查 channel.state()（逐片 native 调用）：ready 已含 file 通道打开，
+        // 通道真关时 send 返回 false/抛错，调用方按断开处理。
+        if (!ready) return false
+        val channel = file ?: return false
+        return runCatching { channel.send(DataChannel.Buffer(data, binary)) }.getOrDefault(false)
     }
 
     fun fileBufferedAmount(): Long {
