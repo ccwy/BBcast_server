@@ -81,7 +81,10 @@ func migrate(db *sql.DB) error {
 			revoked    INTEGER NOT NULL DEFAULT 0,
 			diag_off   INTEGER NOT NULL DEFAULT 1,
 			diag_set   INTEGER NOT NULL DEFAULT 0,
-			auto_start INTEGER NOT NULL DEFAULT -1
+			auto_start INTEGER NOT NULL DEFAULT -1,
+			server_addr TEXT NOT NULL DEFAULT '',
+			addr_input_show INTEGER NOT NULL DEFAULT 0,
+			addr_input_set INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_tenant_pubkey ON devices(tenant_id, pub_key)`,
 		`CREATE INDEX IF NOT EXISTS ix_devices_tenant ON devices(tenant_id)`,
@@ -166,6 +169,8 @@ func migrate(db *sql.DB) error {
 			created_at INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE INDEX IF NOT EXISTS ix_audit_created ON audit(created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS server_addr_changes(id INTEGER PRIMARY KEY AUTOINCREMENT,tenant_id TEXT NOT NULL,device_id TEXT NOT NULL,old_addr TEXT NOT NULL DEFAULT '',new_addr TEXT NOT NULL,source TEXT NOT NULL,actor TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE INDEX IF NOT EXISTS ix_addr_changes_tenant ON server_addr_changes(tenant_id,created_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS enroll_codes(
 			code_hash  TEXT PRIMARY KEY,
 			tenant_id  TEXT NOT NULL,
@@ -183,6 +188,9 @@ func migrate(db *sql.DB) error {
 	adds := []struct{ table, column, ddl string }{
 		{"devices", "diag_off", `ALTER TABLE devices ADD COLUMN diag_off INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "diag_set", `ALTER TABLE devices ADD COLUMN diag_set INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "server_addr", `ALTER TABLE devices ADD COLUMN server_addr TEXT NOT NULL DEFAULT ''`},
+		{"devices", "addr_input_show", `ALTER TABLE devices ADD COLUMN addr_input_show INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "addr_input_set", `ALTER TABLE devices ADD COLUMN addr_input_set INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "auto_start", `ALTER TABLE devices ADD COLUMN auto_start INTEGER NOT NULL DEFAULT -1`},
 		{"media", "file_name", `ALTER TABLE media ADD COLUMN file_name TEXT`},
 		{"pushes", "size", `ALTER TABLE pushes ADD COLUMN size INTEGER NOT NULL DEFAULT 0`},

@@ -317,8 +317,19 @@ class AgentService : Service() {
                 }
 
                 // 服务端下发诊断入口开关：只控制设备上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
-                override fun onConfig(diag: Boolean?, diagLogLines: Int) {
+                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, serverAddr: String?) {
                     if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
+                    if (addrInput != null && addrInput != ServerConfig.addrInputVisible(this@AgentService)) {
+                        ServerConfig.setAddrInputVisible(this@AgentService, addrInput)
+                        Diag.log("[地址] 服务端${if(addrInput)"显示" else "隐藏"}客户端地址输入框")
+                    }
+                    if (!serverAddr.isNullOrBlank() && ServerConfig.normalizeUrl(serverAddr) != ServerConfig.baseUrl(this@AgentService)) {
+                        val old=ServerConfig.baseUrl(this@AgentService)
+                        ServerConfig.saveBase(this@AgentService, serverAddr)
+                        ServerConfig.setAddrInputVisible(this@AgentService,false)
+                        Diag.log("[地址] 服务端修改连接地址：$old -> ${ServerConfig.baseUrl(this@AgentService)}，断开重连")
+                        scope.launch{ runCatching{client?.close()}; synchronized(connLock){connEpoch++;connecting=false}; connected=false; if(ServerConfig.isConfigured(this@AgentService)) connect() else startEnrollRetry() }
+                    }
                     if (diag == null) return
                     val changed = Diag.setVisible(this@AgentService, diag)
                     if (changed) {
@@ -539,6 +550,14 @@ class AgentService : Service() {
             KeepAlive.scheduleWatchdog(this)
             stopSelf(startId)
         }
+        if (intent?.action == ACTION_ADDR_CHANGED) {
+            Diag.log("[地址] 服务器地址已变更，重新连接 ${ServerConfig.baseUrl(this)}")
+            reconnect?.cancel(); enrollJob?.cancel(); enrollSince=0L; closeCount=0
+            runCatching{client?.close()}
+            synchronized(connLock){connEpoch++;connecting=false}
+            connected=false
+            if (ServerConfig.isConfigured(this)) connect() else startEnrollRetry()
+        }
         // 被系统杀掉后尽量重启（配合看门狗 + 开机广播，跨版本提高存活率）
         return android.app.Service.START_STICKY
     }
@@ -571,6 +590,8 @@ class AgentService : Service() {
     companion object {
         private const val CHANNEL = "agent"
         private const val ACTION_REFRESH_FGS = "com.bbcast.tv.REFRESH_FGS"
+        const val ACTION_ADDR_CHANGED = "com.bbcast.tv.ADDR_CHANGED"
+        fun addrChanged(ctx:Context){try{ctx.startService(Intent(ctx,AgentService::class.java).setAction(ACTION_ADDR_CHANGED))}catch(_:Exception){}}
 
         /** 权限刚授予后刷新 FGS 类型（相机/麦克风），服务未运行时忽略。 */
         fun refreshForegroundTypes(ctx: Context) {
@@ -596,6 +617,7 @@ object ServerConfig {
     private const val PREF = "agent"
     private const val KEY_BASE = "baseUrl"
     private const val KEY_DEVICE = "deviceId"
+    private const val KEY_ADDR_INPUT = "addrInputVisible"
 
     /** 服务端基础地址：优先已保存值，否则回退到打包注入的 BuildConfig.SERVER_DOMAIN；自动补协议前缀并规整 IPv6 字面量 */
     fun baseUrl(ctx: Context): String {
@@ -657,6 +679,14 @@ object ServerConfig {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().remove(KEY_DEVICE).apply()
     }
 
+    fun hasBuiltIn(): Boolean = BuildConfig.SERVER_DOMAIN.isNotBlank()
+    fun addrInputVisible(ctx: Context): Boolean {
+        val p=ctx.getSharedPreferences(PREF,Context.MODE_PRIVATE)
+        if (p.contains(KEY_ADDR_INPUT)) return p.getBoolean(KEY_ADDR_INPUT,false)
+        return !hasBuiltIn() && baseUrl(ctx).isEmpty()
+    }
+    fun setAddrInputVisible(ctx: Context, v:Boolean){ctx.getSharedPreferences(PREF,Context.MODE_PRIVATE).edit().putBoolean(KEY_ADDR_INPUT,v).apply()}
+    fun saveBase(ctx: Context, baseUrl:String){ctx.getSharedPreferences(PREF,Context.MODE_PRIVATE).edit().putString(KEY_BASE,normalizeUrl(baseUrl)).apply()}
     fun save(ctx: Context, baseUrl: String, deviceId: String) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putString(KEY_BASE, normalizeUrl(baseUrl))

@@ -591,5 +591,22 @@
   "cert_switch_confirm": "Switch to this recorded certificate and push to online devices?\nCurrent fingerprint: {0}\nTarget fingerprint: {1}\nUnenrolled old clients will no longer enroll.",
   "cert_delete_record": "Delete",
   "cert_delete_confirm": "Delete this certificate record? Its certificate and private key files will be removed.\nFingerprint: {0}",
-  "cert_deleted": "Certificate record deleted"
+  "cert_deleted": "Certificate record deleted",
+  "tab_serveraddr": "Server Address",
+  "addr_devices": "Client Server Address",
+  "addr_current": "Current Address",
+  "addr_input": "Address Input",
+  "addr_new": "Change To",
+  "addr_new2": "New Address",
+  "addr_changes": "Change History",
+  "addr_time": "Time",
+  "addr_old": "Old Address",
+  "addr_source": "Source",
+  "addr_shown": "Shown (click to hide)",
+  "addr_hidden": "Hidden (click to show)",
+  "addr_apply": "Apply & Push",
+  "addr_confirm": "Client will disconnect and reconnect to the new address. Continue?",
+  "addr_sent": "Pushed",
+  "addr_src_server": "Server",
+  "addr_src_client": "Client"
 }

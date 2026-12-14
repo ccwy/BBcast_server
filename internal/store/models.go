@@ -31,7 +31,20 @@ type Device struct {
 	DiagSet bool `json:"diagSet"`
 	// AutoStart 开机自启配置：-1 未知（设备从未上报）、0 关闭、1 开启。
 	// 设备上报的 state.dev.autoStart 会落库，服务端重启或设备离线后仍能看到上次配置。
-	AutoStart int `json:"autoStart"`
+	AutoStart     int    `json:"autoStart"`
+	ServerAddr    string `json:"serverAddr"`
+	AddrInputShow bool   `json:"addrInputShow"`
+	AddrInputSet  bool   `json:"addrInputSet"`
+}
+type ServerAddrChange struct {
+	ID        int64     `json:"id"`
+	TenantID  string    `json:"tenantId"`
+	DeviceID  string    `json:"deviceId"`
+	OldAddr   string    `json:"oldAddr"`
+	NewAddr   string    `json:"newAddr"`
+	Source    string    `json:"source"`
+	Actor     string    `json:"actor"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 type EnrollCode struct {

@@ -265,21 +265,23 @@ func scanUser(row *sql.Row) (User, bool) {
 }
 
 // ================= Devices（SQLite）=================
-const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked,diag_off,diag_set,auto_start`
+const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked,diag_off,diag_set,auto_start,server_addr,addr_input_show,addr_input_set`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanDevice(sc rowScanner) (Device, bool) {
 	var d Device
-	var online, revoked, diagOff, diagSet, autoStart int
+	var online, revoked, diagOff, diagSet, autoStart, addrShow, addrSet int
 	var lastSeen, createdAt int64
 	if err := sc.Scan(&d.ID, &d.TenantID, &d.Name, &d.Model, &d.SDK, &d.PubKeyB64,
-		&online, &lastSeen, &createdAt, &revoked, &diagOff, &diagSet, &autoStart); err != nil {
+		&online, &lastSeen, &createdAt, &revoked, &diagOff, &diagSet, &autoStart, &d.ServerAddr, &addrShow, &addrSet); err != nil {
 		return Device{}, false
 	}
 	d.DiagOff = diagOff != 0
 	d.DiagSet = diagSet != 0
 	d.AutoStart = autoStart
+	d.AddrInputShow = addrShow != 0
+	d.AddrInputSet = addrSet != 0
 	d.Online = i2b(online)
 	d.LastSeen = msToTime(lastSeen)
 	d.CreatedAt = msToTime(createdAt)
@@ -310,9 +312,9 @@ func (s *Store) cacheDevice(d Device) {
 
 func (s *Store) CreateDevice(d Device) error {
 	_, err := s.db.Exec(
-		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart)
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet))
 	if err == nil {
 		s.cacheDevice(d)
 	}
@@ -383,9 +385,9 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 	}
 	fn(&d)
 	_, err := s.db.Exec(
-		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=? WHERE id=?`,
+		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=?,server_addr=?,addr_input_show=?,addr_input_set=? WHERE id=?`,
 		d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, id)
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), id)
 	if err == nil {
 		s.cacheDevice(d)
 	}
@@ -723,4 +725,29 @@ func (s *Store) SetSetting(tenant, key, value string) error {
 		s.metaMu.Unlock()
 	}
 	return err
+}
+
+func (s *Store) AddServerAddrChange(c ServerAddrChange) error {
+	_, err := s.db.Exec(`INSERT INTO server_addr_changes(tenant_id,device_id,old_addr,new_addr,source,actor,created_at) VALUES(?,?,?,?,?,?,?)`, c.TenantID, c.DeviceID, c.OldAddr, c.NewAddr, c.Source, c.Actor, timeToMs(c.CreatedAt))
+	return err
+}
+func (s *Store) ServerAddrChanges(tenant string, limit int) []ServerAddrChange {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := s.db.Query(`SELECT id,tenant_id,device_id,old_addr,new_addr,source,actor,created_at FROM server_addr_changes WHERE tenant_id=? ORDER BY created_at DESC,id DESC LIMIT ?`, tenant, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []ServerAddrChange
+	for rows.Next() {
+		var c ServerAddrChange
+		var ca int64
+		if rows.Scan(&c.ID, &c.TenantID, &c.DeviceID, &c.OldAddr, &c.NewAddr, &c.Source, &c.Actor, &ca) == nil {
+			c.CreatedAt = msToTime(ca)
+			out = append(out, c)
+		}
+	}
+	return out
 }

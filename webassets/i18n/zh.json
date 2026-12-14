@@ -591,5 +591,22 @@
   "cert_switch_confirm": "更换为该记录证书并下发在线设备？\n当前指纹：{0}\n目标指纹：{1}\n未入网旧客户端将无法入网。",
   "cert_delete_record": "删除",
   "cert_delete_confirm": "删除该证书记录？证书与私钥文件将一并删除。\n指纹：{0}",
-  "cert_deleted": "已删除证书记录"
+  "cert_deleted": "已删除证书记录",
+  "tab_serveraddr": "服务器地址",
+  "addr_devices": "客户端服务器地址",
+  "addr_current": "当前地址",
+  "addr_input": "地址输入框",
+  "addr_new": "修改为",
+  "addr_new2": "新地址",
+  "addr_changes": "修改记录",
+  "addr_time": "时间",
+  "addr_old": "旧地址",
+  "addr_source": "来源",
+  "addr_shown": "显示中（点击隐藏）",
+  "addr_hidden": "已隐藏（点击显示）",
+  "addr_apply": "修改并下发",
+  "addr_confirm": "修改客户端连接地址后客户端将断开重连，确认？",
+  "addr_sent": "已下发",
+  "addr_src_server": "服务端",
+  "addr_src_client": "客户端"
 }

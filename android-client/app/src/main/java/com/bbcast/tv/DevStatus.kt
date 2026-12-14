@@ -42,6 +42,8 @@ object DevStatus {
         put(o, "appVer", appVersion(ctx))
         // 开机自启开关状态：网页「设备状态」面板据此渲染开关
         put(o, "autoStart", AutoStart.enabled(ctx))
+        put(o, "serverAddr", ServerConfig.baseUrl(ctx))
+        put(o, "addrInput", ServerConfig.addrInputVisible(ctx))
         collect("电池") { battery(ctx, o) }
         put(o, "uptime", uptime())
         collect("网络") { net(ctx, o) }

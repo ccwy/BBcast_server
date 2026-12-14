@@ -89,7 +89,7 @@ Release 里的客户端 APK 内置的是发布者的服务器地址与入网公�
    - `SERVER_DOMAIN`：你的服务器完整地址带端口号，如 `https://bbcast.example.com:8443`（反向代理对外地址，端口按你的代理配置填；443 是 https 默认端口可省略）。打包时注入客户端，设备打开后连这个地址。
    - `SERVER_PUBKEY`：上一步证书 `server.crt` 的下载地址，如 `https://example.com/server.crt`。打包时工作流下载它并内置为入网公钥，设备用它校验服务端身份。**必须是与服务端 `server.key` 配对的那张证书**，控制台换证后已入网设备自动换证，未入网的新装客户端需用新证书重新打包。
 4. 触发打包：仓库 **Actions → build → Run workflow**，填版本号（如 `v1.0.0`），`server_domain` / `server_pubkey` 留空即用上面两个仓库 Secrets（也可以临时填覆盖）。或推送 `v*` tag 自动触发。
-5. 打包完成在仓库 **Releases** 下载 `BBcast-vX.Y.Z-full.apk`（或 wsonly 精简版）与服务端镜像。设备安装 APK 打开即自动入网，无需填写任何地址。
+5. 打包完成在仓库 **Releases** 下载 `BBcast-vX.Y.Z-full.apk`（或 wsonly 精简版）与服务端镜像。设备安装 APK 打开即自动入网，无需填写任何地址。未内置服务端地址（SERVER_DOMAIN 为空）打包的客户端，打开后显示手动输入地址框，确认后隐藏并连接；控制台「服务器地址」页可控制该输入框显示/隐藏、修改客户端连接地址（下发后客户端保存重连），修改记录在该页列表。
 
 注意：`SERVER_PUBKEY` 为空工作流会直接失败；证书下载地址要能公网访问（工作流在 GitHub 服务器上下载）。
 

@@ -188,6 +188,12 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		if dev.DiagSet {
 			data["diag"] = !dev.DiagOff
 		}
+		if dev.AddrInputSet {
+			data["addrInput"] = dev.AddrInputShow
+		}
+		if dev.ServerAddr != "" {
+			data["serverAddr"] = dev.ServerAddr
+		}
 		if err := d.Send(map[string]any{"t": "cfg", "data": data}); err != nil {
 			log.Printf("[设备] deviceId=%s 下发配置失败: %v", dev.ID, err)
 		} else {
@@ -527,10 +533,22 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 	}
 	var payload struct {
 		Dev struct {
-			AutoStart *bool `json:"autoStart"`
+			AutoStart  *bool  `json:"autoStart"`
+			ServerAddr string `json:"serverAddr"`
 		} `json:"dev"`
 	}
-	if err := json.Unmarshal(data, &payload); err != nil || payload.Dev.AutoStart == nil {
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return
+	}
+	if payload.Dev.ServerAddr != "" {
+		if dev, ok := s.St.DeviceByID(deviceID); ok && dev.ServerAddr != payload.Dev.ServerAddr {
+			old := dev.ServerAddr
+			_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) { dv.ServerAddr = payload.Dev.ServerAddr })
+			_ = s.St.AddServerAddrChange(store.ServerAddrChange{TenantID: dev.TenantID, DeviceID: deviceID, OldAddr: old, NewAddr: payload.Dev.ServerAddr, Source: "client", CreatedAt: time.Now()})
+			log.Printf("[地址] deviceId=%s 客户端上报地址变更：%s -> %s", deviceID, old, payload.Dev.ServerAddr)
+		}
+	}
+	if payload.Dev.AutoStart == nil {
 		return
 	}
 	want := 0

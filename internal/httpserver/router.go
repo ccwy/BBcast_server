@@ -90,6 +90,7 @@ var pageRoutes = map[string]string{
 	"/recordings": "recordings.html",
 	"/notify":     "notify.html",
 	"/cert":       "cert.html",
+	"/serveraddr": "serveraddr.html",
 }
 
 // sessionToken 统一读取会话令牌：接口用请求头，页面与 WebSocket 同源于 Cookie。
@@ -428,6 +429,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleCertPush(w, r, sess)
 	case path == "/api/cert/download":
 		s.handleCertDownload(w, r, sess)
+	case path == "/api/serveraddr":
+		s.handleServerAddr(w, r, sess)
 	case path == "/api/notify/list":
 		s.handleNotifyList(w, r, sess)
 	case path == "/api/notify/clear":

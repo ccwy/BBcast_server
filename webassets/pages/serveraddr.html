@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title><link rel="stylesheet" href="/web/lib/bootstrap.min.css"><link rel="stylesheet" href="/web/css/app.css"></head>
+<body><!-- @include partials/nav.html -->
+<div class="container-fluid py-3"><section id="tab-serveraddr">
+<strong data-i18n="addr_devices">客户端服务器地址</strong><span id="addrMsg" class="small text-secondary ms-2"></span>
+<div class="table-responsive mt-2"><table class="table table-sm table-hover align-middle"><thead><tr>
+<th data-i18n="cert_device">设备</th><th style="width:90px" data-i18n="cert_online">在线</th><th data-i18n="addr_current">当前地址</th>
+<th style="width:180px" data-i18n="addr_input">地址输入框</th><th style="width:420px" data-i18n="addr_new">修改为</th></tr></thead>
+<tbody id="addrDevices"></tbody></table></div>
+<strong class="d-block mt-4" data-i18n="addr_changes">修改记录</strong>
+<div class="table-responsive mt-2"><table class="table table-sm table-hover align-middle"><thead><tr>
+<th data-i18n="addr_time">时间</th><th data-i18n="cert_device">设备</th><th data-i18n="addr_old">旧地址</th><th data-i18n="addr_new2">新地址</th><th data-i18n="addr_source">来源</th></tr></thead>
+<tbody id="addrChanges"></tbody></table></div>
+</section></div><script type="module" src="/web/js/pages/serveraddr.js"></script></body></html>
