@@ -39,14 +39,29 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 			ServerAddr    string `json:"serverAddr"`
 			AddrInputShow bool   `json:"addrInputShow"`
 			AddrInputSet  bool   `json:"addrInputSet"`
+			// AddrInputActual 客户端当前实际是否显示（状态上报 dev.addrInput）：
+			// 服务端开启后客户端点确认只临时隐藏，实际为 false 而 AddrInputShow 仍为 true，
+			// 前端按钮按实际状态渲染，点击才能再次开启；离线/未上报为 nil，前端回退 AddrInputShow
+			AddrInputActual *bool `json:"addrInputActual"`
 		}
 		items := []item{}
 		for _, d := range s.St.DevicesByTenant(sess.TenantID) {
 			if d.Revoked {
 				continue
 			}
-			_, online := s.H.Get(d.ID)
-			items = append(items, item{d.ID, d.Name, online, d.ServerAddr, d.AddrInputShow, d.AddrInputSet})
+			dc, online := s.H.Get(d.ID)
+			var actual *bool
+			if online {
+				var st struct {
+					Dev struct {
+						AddrInput *bool `json:"addrInput"`
+					} `json:"dev"`
+				}
+				if json.Unmarshal(dc.State(), &st) == nil {
+					actual = st.Dev.AddrInput
+				}
+			}
+			items = append(items, item{d.ID, d.Name, online, d.ServerAddr, d.AddrInputShow, d.AddrInputSet, actual})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"devices": items, "changes": s.St.ServerAddrChanges(sess.TenantID, 200)}})
 		return
@@ -73,6 +88,9 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 	if req.AddrInput != nil {
 		_ = s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.AddrInputSet = true; dv.AddrInputShow = *req.AddrInput })
 		data["addrInput"] = *req.AddrInput
+		// 地址页显式操作带 force：开启时客户端清掉确认保存后的临时隐藏重新显示；
+		// 握手 cfg 重放不带 force，不顶掉临时隐藏
+		data["addrInputForce"] = true
 		s.St.Audit("device.addr_input", map[string]any{"deviceId": req.ID, "show": *req.AddrInput})
 		log.Printf("[地址] deviceId=%s 服务端%s客户端地址输入框", req.ID, map[bool]string{true: "显示", false: "隐藏"}[*req.AddrInput])
 	}

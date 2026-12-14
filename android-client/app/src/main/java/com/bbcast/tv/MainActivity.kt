@@ -124,16 +124,20 @@ class MainActivity : Activity() {
             }
         }
         content.addView(diagButton)
-        addrInput = EditText(this).apply{hint="服务器地址，如 https://example.com:23676";setTextColor(Color.parseColor("#F5F5F7"));setHintTextColor(Color.parseColor("#8E8E93"));textSize=14f;layoutParams=LinearLayout.LayoutParams(dp(420),LinearLayout.LayoutParams.WRAP_CONTENT)}
+        // 服务器地址：标签 + 一个输入框 + 确认按钮，显隐以服务端下发为准（见 ServerConfig）
+        val addrLabel = TextView(this).apply{text="服务器地址";textSize=14f;setTextColor(Color.parseColor("#8E8E93"));gravity=Gravity.CENTER;setPadding(0,0,0,dp(6))}
+        addrInput = EditText(this).apply{hint="如 https://example.com:23676";setTextColor(Color.parseColor("#F5F5F7"));setHintTextColor(Color.parseColor("#8E8E93"));textSize=14f;layoutParams=LinearLayout.LayoutParams(dp(420),LinearLayout.LayoutParams.WRAP_CONTENT)}
         val addrBtn = Button(this).apply{text="确认";setOnClickListener{
             val v=addrInput.text.toString().trim()
             if(v.isEmpty()){Toast.makeText(this@MainActivity,"请输入服务器地址",Toast.LENGTH_SHORT).show();return@setOnClickListener}
             val old=ServerConfig.baseUrl(this@MainActivity)
-            ServerConfig.saveBase(this@MainActivity,v); ServerConfig.setAddrInputVisible(this@MainActivity,false)
-            Diag.log("[地址] 手动输入服务器地址：$old -> ${ServerConfig.baseUrl(this@MainActivity)}")
+            // 确认保存只临时隐藏，不改服务端显隐状态：服务端再次开启时还能重新显示
+            ServerConfig.saveBase(this@MainActivity,v); ServerConfig.hideAddrInputTemp()
+            Diag.log("[地址] 手动输入服务器地址：$old -> ${ServerConfig.baseUrl(this@MainActivity)}，输入框临时隐藏")
             AgentService.addrChanged(this@MainActivity); render()
         }}
-        addrBox = LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;addView(addrInput);addView(addrBtn);layoutParams=LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,LinearLayout.LayoutParams.WRAP_CONTENT).apply{bottomMargin=dp(14)}}
+        val addrRow = LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;addView(addrInput);addView(addrBtn)}
+        addrBox = LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL;addView(addrLabel);addView(addrRow);layoutParams=LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,LinearLayout.LayoutParams.WRAP_CONTENT).apply{bottomMargin=dp(14)}}
         content.addView(addrBox)
 
         content.addView(TextView(this).apply {

@@ -317,16 +317,24 @@ class AgentService : Service() {
                 }
 
                 // 服务端下发诊断入口开关：只控制设备上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
-                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, serverAddr: String?) {
+                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?) {
                     if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
-                    if (addrInput != null && addrInput != ServerConfig.addrInputVisible(this@AgentService)) {
-                        ServerConfig.setAddrInputVisible(this@AgentService, addrInput)
-                        Diag.log("[地址] 服务端${if(addrInput)"显示" else "隐藏"}客户端地址输入框")
+                    if (addrInput != null) {
+                        val wasVisible = ServerConfig.addrInputVisible(this@AgentService)
+                        // 服务端显式开启（地址页点击，带 force）或状态由隐藏变显示：清本地临时隐藏，重新显示；
+                        // 握手 cfg 重放同一显示状态不带 force，不清临时隐藏，确认保存后的隐藏不被重连顶掉
+                        if (addrInput && (addrInputForce || !ServerConfig.serverAddrInputShow(this@AgentService))) {
+                            ServerConfig.clearAddrInputTempHide()
+                        }
+                        ServerConfig.setServerAddrInputShow(this@AgentService, addrInput)
+                        if (wasVisible != ServerConfig.addrInputVisible(this@AgentService)) {
+                            Diag.log("[地址] 服务端${if(addrInput)"显示" else "隐藏"}客户端地址输入框")
+                        }
                     }
                     if (!serverAddr.isNullOrBlank() && ServerConfig.normalizeUrl(serverAddr) != ServerConfig.baseUrl(this@AgentService)) {
                         val old=ServerConfig.baseUrl(this@AgentService)
                         ServerConfig.saveBase(this@AgentService, serverAddr)
-                        ServerConfig.setAddrInputVisible(this@AgentService,false)
+                        ServerConfig.hideAddrInputTemp()
                         Diag.log("[地址] 服务端修改连接地址：$old -> ${ServerConfig.baseUrl(this@AgentService)}，断开重连")
                         scope.launch{ runCatching{client?.close()}; synchronized(connLock){connEpoch++;connecting=false}; connected=false; if(ServerConfig.isConfigured(this@AgentService)) connect() else startEnrollRetry() }
                     }
@@ -680,14 +688,32 @@ object ServerConfig {
     }
 
     fun hasBuiltIn(): Boolean = BuildConfig.SERVER_DOMAIN.isNotBlank()
+
+    /**
+     * 地址输入框显隐分两层，避免互相覆盖：
+     * - 服务端显隐状态持久化在 KEY_ADDR_INPUT，只由服务端 cfg 下发写入，是最终依据；
+     * - 客户端点「确认」保存后只做进程内临时隐藏（不落盘、不改服务端状态），
+     *   服务端再次显式开启（cfg 带 addrInputForce，或状态由隐藏变显示）时清掉临时隐藏重新显示。
+     * 旧逻辑确认与服务端共用同一开关：确认写 false 后服务端仍记为显示、不会重发 true，输入框再也打不开。
+     */
+    @Volatile private var addrInputTempHidden = false
+    fun hideAddrInputTemp() { addrInputTempHidden = true }
+    fun clearAddrInputTempHide() { addrInputTempHidden = false }
+
+    /** 服务端下发的显隐状态（持久化原值，不含本地临时隐藏） */
+    fun serverAddrInputShow(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_ADDR_INPUT, false)
+
     fun addrInputVisible(ctx: Context): Boolean {
         // 无内置地址且无已保存地址时必须显示，否则无从入网（服务端此时也连不上、无法下发显隐）
         if (!hasBuiltIn() && baseUrl(ctx).isEmpty()) return true
-        val p=ctx.getSharedPreferences(PREF,Context.MODE_PRIVATE)
-        if (p.contains(KEY_ADDR_INPUT)) return p.getBoolean(KEY_ADDR_INPUT,false)
-        return false
+        return serverAddrInputShow(ctx) && !addrInputTempHidden
     }
-    fun setAddrInputVisible(ctx: Context, v:Boolean){ctx.getSharedPreferences(PREF,Context.MODE_PRIVATE).edit().putBoolean(KEY_ADDR_INPUT,v).apply()}
+
+    /** 只供服务端 cfg 下发调用；客户端本地操作不得写这个开关 */
+    fun setServerAddrInputShow(ctx: Context, v: Boolean) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_ADDR_INPUT, v).apply()
+    }
     fun saveBase(ctx: Context, baseUrl:String){ctx.getSharedPreferences(PREF,Context.MODE_PRIVATE).edit().putString(KEY_BASE,normalizeUrl(baseUrl)).apply()}
     fun save(ctx: Context, baseUrl: String, deviceId: String) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
