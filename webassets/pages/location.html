@@ -16,8 +16,8 @@
   <section id="tab-location">
     <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
       <button id="mapSettingsBtn" class="btn btn-sm btn-outline-secondary" data-i18n="loc_settings">设置</button>
-      <button id="locStop" class="btn btn-sm btn-success" data-i18n="loc_start_btn">开始定位</button>
-      <button id="trackBtn" class="btn btn-sm btn-primary" data-i18n="loc_track_start">开始轨迹记录</button>
+      <button id="locStop" disabled class="btn btn-sm btn-success" data-i18n="loc_start_btn">开始定位</button>
+      <button id="trackBtn" disabled class="btn btn-sm btn-primary" data-i18n="loc_track_start">开始轨迹记录</button>
       <span id="locHint" class="small text-danger"></span>
     </div>
     <div class="row g-3">
@@ -28,7 +28,7 @@
             <button id="mapZoomIn" class="map-ctrl-btn" type="button" title="放大" data-i18n-title="loc_zoom_in">＋</button>
             <button id="mapZoomOut" class="map-ctrl-btn" type="button" title="缩小" data-i18n-title="loc_zoom_out">－</button>
           </div>
-          <button id="mapLocateBtn" class="map-locate-btn" type="button" title="定位当前位置" data-i18n-title="loc_locate">◎</button>
+          <button id="mapLocateBtn" disabled class="map-locate-btn" type="button" title="定位当前位置" data-i18n-title="loc_locate">◎</button>
         </div>
       </div>
       <div class="col-lg-4">

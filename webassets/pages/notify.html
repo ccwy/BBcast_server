@@ -21,11 +21,11 @@
           <div class="d-flex gap-3">
             <label class="form-check"><input type="checkbox" id="notifyPopup" class="form-check-input" checked> <span data-i18n="notify_popup">弹窗</span></label>
             <label class="form-check"><input type="checkbox" id="notifyBar" class="form-check-input" checked> <span data-i18n="notify_bar">通知栏</span></label>
-            <label class="form-check"><input type="checkbox" id="notifyAllowCopy" class="form-check-input" checked> <span data-i18n="notify_allow_copy">允许复制</span></label>
-            <label class="form-check"><input type="checkbox" id="notifyAllowClose" class="form-check-input" checked> <span data-i18n="notify_allow_close">允许关闭</span></label>
+            <label class="form-check"><input type="checkbox" id="notifyAllowCopy" disabled class="form-check-input" checked> <span data-i18n="notify_allow_copy">允许复制</span></label>
+            <label class="form-check"><input type="checkbox" id="notifyAllowClose" disabled class="form-check-input" checked> <span data-i18n="notify_allow_close">允许关闭</span></label>
           </div>
           <div class="d-flex align-items-center gap-2">
-            <button id="notifySend" class="btn btn-sm btn-primary" data-i18n="notify_send_btn">发送</button>
+            <button id="notifySend" disabled class="btn btn-sm btn-primary" data-i18n="notify_send_btn">发送</button>
             <span id="notifySendMsg" class="small text-danger"></span>
           </div>
         </div>
@@ -48,8 +48,8 @@
         <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
           <strong data-i18n="notify_live">设备通知栏（实时）</strong>
           <button id="notifyRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
-          <button id="notifyCopyAll" class="btn btn-sm btn-outline-secondary" data-i18n="notify_copy_all">复制全部</button>
-          <button id="notifyClear" class="btn btn-sm btn-outline-danger" data-i18n="notify_clear">清理</button>
+          <button id="notifyCopyAll" disabled class="btn btn-sm btn-outline-secondary" data-i18n="notify_copy_all">复制全部</button>
+          <button id="notifyClear" disabled class="btn btn-sm btn-outline-danger" data-i18n="notify_clear">清理</button>
           <span id="notifyMsg" class="small text-danger"></span>
         </div>
         <div class="table-responsive">

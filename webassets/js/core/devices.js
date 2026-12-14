@@ -23,6 +23,11 @@ export const deviceNoticeKey = () => {
   return devState.loaded ? 'err_no_device' : '';
 };
 export const currentDeviceId = () => devState.currentId;
+// 当前设备是否在线可用：无设备/离线/列表未加载都为 false，操作按钮据此保持禁用。
+export const deviceOnline = () => {
+  const d = devState.list.find(x => x.id === devState.currentId);
+  return !!d && d.online === true;
+};
 export const onDevicesChange = cb => { devicesListeners.push(cb); };
 export const onDeviceChange = cb => { changeListeners.push(cb); };
 

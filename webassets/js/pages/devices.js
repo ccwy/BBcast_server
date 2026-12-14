@@ -35,7 +35,7 @@ function renderTable() {
       ? '<span class="badge text-bg-success">' + t('status_online') + '</span>'
       : '<span class="badge text-bg-secondary">' + t('status_offline') + '</span>';
     const cur = d.id === devState.currentId
-      ? ('<button class="btn btn-sm btn-primary disabled">' + t('act_current') + '</button>')
+      ? ('<button class="btn btn-sm btn-primary" disabled>' + t('act_current') + '</button>')
       : ('<button class="btn btn-sm btn-outline-primary" data-act="use" data-id="' + d.id + '">' + t('act_control') + '</button>');
     // 诊断日志开关：默认开启，关闭后设备端不再记录运行日志（服务端为准，离线也会记住，上线自动同步）
     const diagOn = d.diag !== false;
@@ -62,7 +62,7 @@ function renderTable() {
       '<td class="small text-secondary text-nowrap">' + fmtDateTime(d.lastSeen) + '</td>' +
       '<td>' + diag + '</td>' +
       '<td class="text-nowrap">' + cur +
-        ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + d.id + '">' + t('act_upgrade') + '</button>' +
+        ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + d.id + '"' + (d.online ? '' : ' disabled title="' + esc(t('err_device_offline')) + '"') + '>' + t('act_upgrade') + '</button>' +
         ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + d.id + '">' + t('act_rename') + '</button>' +
         ' <button class="btn btn-sm btn-outline-danger" data-act="delete" data-id="' + d.id + '">' + t('act_delete') + '</button>' +
       '</td>';

@@ -12,7 +12,7 @@ import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, b
 
 mountNav('camera');
 
-const state = { preview: false, recording: false, items: [], gotFrame: false, permDenied: false };
+const state = { preview: false, recording: false, items: [], gotFrame: false, permDenied: false, permKnown: false };
 let camQuery = '';
 const camSelected = new Set();
 const camRows = () => {
@@ -40,14 +40,14 @@ function renderNotice(extra) {
   }
   const el = $('#camMsg');
   if (el) el.textContent = text;
-  const usable = !!(dev && dev.online);
-  // 拍照/录像必须先开启预览；录像中预览保持可见，停止录像按钮可用
+  const usable = !!(dev && dev.online) && state.permKnown && !state.permDenied;
+  // 拍照/录像必须先开启预览；已开启的预览/录像停止按钮保留可用
   const previewBtn = $('#camPreviewBtn');
-  if (previewBtn) previewBtn.disabled = !usable || state.recording;
+  if (previewBtn) previewBtn.disabled = state.recording || (!state.preview && !usable);
   const shot = $('#camShot');
   if (shot) shot.disabled = !usable || !state.preview || state.recording;
   const rec = $('#camRec');
-  if (rec) rec.disabled = !usable || (!state.preview && !state.recording);
+  if (rec) rec.disabled = !state.recording && (!usable || !state.preview);
   const facing = $('#camFacing');
   if (facing) facing.disabled = !usable || state.recording;
 }
@@ -55,7 +55,7 @@ function renderNotice(extra) {
 // 权限类错误与通讯录页同款：工具栏红色小字
 function showCameraError(e) {
   const f = friendlyError(e);
-  if (f === t('camera_perm_tip') || f === t('err_permission')) state.permDenied = true;
+  if (f === t('camera_perm_tip') || f === t('err_permission')) { state.permDenied = true; state.permKnown = true; }
   renderNotice(f);
 }
 
@@ -65,7 +65,7 @@ async function refreshPermTip() {
   permCheckBusy = true;
   try {
     const g = await permGranted('camera');
-    if (g !== null) state.permDenied = !g;
+    if (g !== null) { state.permKnown = true; state.permDenied = !g; }
     renderNotice();
   } finally { permCheckBusy = false; }
 }
@@ -146,7 +146,7 @@ async function togglePreview() {
       // 首次使用会在设备上弹出相机授权，等待时间要覆盖授权 + 相机启动首帧
       await waitFrame(45000);
       state.preview = true;
-      state.permDenied = false;
+      state.permDenied = false; state.permKnown = true;
       msg(t('camera_previewing'));
       renderNotice();
     }
@@ -161,7 +161,7 @@ async function togglePreview() {
     showCameraError(e);
     updateButtons();
   } finally {
-    btn.disabled = false;
+    updateButtons();
   }
 }
 
@@ -194,7 +194,7 @@ setInterval(async () => {
   } catch (e) {
     showCameraError(e);
   } finally {
-    btn.disabled = false;
+    updateButtons();
   }
 }
 
@@ -237,7 +237,7 @@ setInterval(async () => {
   } catch (e) {
     showCameraError(e);
   } finally {
-    btn.disabled = false;
+    updateButtons();
   }
 }
 

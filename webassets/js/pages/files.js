@@ -1,7 +1,7 @@
 // 文件管理页：浏览设备目录、下载/预览文件、上传浏览器文件到当前目录（多文件、分片上传、进度条）
 import { $, esc, fmtSize, fmtDateTime, fmtSpeed, fmtDuration, createSpeedTracker } from '../core/dom.js';
 import { api } from '../core/auth.js';
-import { onDeviceChange } from '../core/devices.js';
+import { onDeviceChange, onDevicesChange, deviceOnline, deviceNoticeKey } from '../core/devices.js';
 import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
@@ -22,18 +22,22 @@ const filesRows = () => {
   let rows = filesQuery ? items.filter(x => (x.name||'').toLowerCase().includes(filesQuery)) : items;
   return rows.slice(0, parseInt(($('#filesLimit')||{}).value || '200', 10));
 };
-function syncFilesBatch() { const rows = filesRows(); syncSelectAll($('#filesSelectAll'), rows.length, rows.filter(x=>filesSelected.has(x.path)).length); syncBatchBtn($('#filesBatchDel'), filesSelected.size); if (permDenied) { const b = $('#filesBatchDel'); if (b) b.disabled = true; } }
+function syncFilesBatch() { const rows = filesRows(); syncSelectAll($('#filesSelectAll'), rows.length, rows.filter(x=>filesSelected.has(x.path)).length); syncBatchBtn($('#filesBatchDel'), filesSelected.size); if (filesBlocked()) { const b = $('#filesBatchDel'); if (b) b.disabled = true; } }
 
 const msg = s => { const el = $('#filesMsg'); if (el) el.textContent = s; };
 
 // 无所有文件访问权限：与通讯录页同款工具栏红色小字提示，上传/下载/预览/重命名/删除/批量删除
 // 一并禁用（刷新保留，设备上开启后点刷新恢复）；权限状态读设备上报，5 秒轮询跟随授权变化。
 let permDenied = false;
+let permKnown = false;
 let permNoticeText = '';
+// 无设备/离线/无权限（或权限状态未上报）：上传等操作按钮一并禁用，刷新保留。
+const filesBlocked = () => !deviceOnline() || !permKnown || permDenied;
 function syncPermButtons() {
-  const up = $('#filesUpload'); if (up) up.disabled = permDenied;
-  const upBtn = $('#filesUp'); if (upBtn) upBtn.disabled = permDenied || !cur || cur === '/';
-  const selAll = $('#filesSelectAll'); if (selAll) selAll.disabled = permDenied;
+  const blocked = filesBlocked();
+  const up = $('#filesUpload'); if (up) up.disabled = blocked;
+  const upBtn = $('#filesUp'); if (upBtn) upBtn.disabled = blocked || !cur || cur === '/';
+  const selAll = $('#filesSelectAll'); if (selAll) selAll.disabled = blocked;
   syncFilesBatch();
 }
 function renderPermNotice() {
@@ -50,19 +54,22 @@ async function refreshPermTip() {
   permCheckBusy = true;
   try {
     const g = await permGranted('storage');
-    if (g !== null && permDenied === g) { // g=true 已授权 / g=false 未授权
+    if (g !== null) {
+      const wasBlocked = filesBlocked();
+      permKnown = true;
       permDenied = !g;
-      render();
-      renderCrumb();
+      if (wasBlocked !== filesBlocked()) { render(); renderCrumb(); }
     }
     syncPermButtons();
     renderPermNotice();
   } finally { permCheckBusy = false; }
 }
 function guardPerm() {
-  if (!permDenied) return false;
-  msg(t('files_perm_tip'));
-  permNoticeText = t('files_perm_tip');
+  if (!filesBlocked()) return false;
+  const notice = deviceNoticeKey();
+  const text = notice ? t(notice) : t('files_perm_tip');
+  msg(text);
+  permNoticeText = text === t('files_perm_tip') ? text : permNoticeText;
   return true;
 }
 
@@ -230,7 +237,7 @@ function renderCrumb() {
     b.type = 'button';
     b.className = 'btn btn-link btn-sm p-0 files-crumb-link' + (last ? ' text-secondary' : '');
     b.textContent = label;
-    b.disabled = last || permDenied;
+    b.disabled = last || filesBlocked();
     if (!last) b.onclick = () => load(path);
     el.appendChild(b);
   };
@@ -257,7 +264,7 @@ function render() {
   rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
     const chkTd = document.createElement('td');
-    chkTd.appendChild(makeCheck(filesSelected.has(it.path), on => { on ? filesSelected.add(it.path) : filesSelected.delete(it.path); syncFilesBatch(); }, permDenied));
+    chkTd.appendChild(makeCheck(filesSelected.has(it.path), on => { on ? filesSelected.add(it.path) : filesSelected.delete(it.path); syncFilesBatch(); }, filesBlocked()));
     tr.appendChild(chkTd);
     const noTd = document.createElement('td');
     noTd.className = 'small text-secondary';
@@ -265,10 +272,10 @@ function render() {
     tr.appendChild(noTd);
     const nameTd = document.createElement('td');
     nameTd.className = it.dir ? 'text-primary' : '';
-    nameTd.style.cursor = it.dir && !permDenied ? 'pointer' : 'default';
+    nameTd.style.cursor = it.dir && !filesBlocked() ? 'pointer' : 'default';
     nameTd.textContent = it.name || '';
     nameTd.title = it.path || '';
-    if (it.dir && !permDenied) nameTd.onclick = () => load(it.path);
+    if (it.dir && !filesBlocked()) nameTd.onclick = () => load(it.path);
 
     const sizeTd = document.createElement('td');
     sizeTd.className = 'small text-secondary';
@@ -288,27 +295,27 @@ function render() {
         const pv = document.createElement('button');
         pv.className = 'btn btn-sm btn-outline-secondary';
         pv.textContent = t('files_preview');
-        pv.disabled = permDenied;
+        pv.disabled = filesBlocked();
         pv.onclick = () => preview(it, kind);
         acts.appendChild(pv);
       }
       const btn = document.createElement('button');
       btn.className = 'btn btn-sm btn-outline-primary';
       btn.textContent = t('download');
-      btn.disabled = permDenied;
+      btn.disabled = filesBlocked();
       btn.onclick = () => download(it);
       acts.appendChild(btn);
     }
     const rn = document.createElement('button');
     rn.className = 'btn btn-sm btn-outline-secondary';
     rn.textContent = t('files_rename');
-    rn.disabled = permDenied;
+    rn.disabled = filesBlocked();
     rn.onclick = () => renameItem(it);
     acts.appendChild(rn);
     const del = document.createElement('button');
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('act_delete');
-    del.disabled = permDenied;
+    del.disabled = filesBlocked();
     del.onclick = () => deleteItem(it);
     acts.appendChild(del);
     actTd.appendChild(acts);
@@ -336,7 +343,7 @@ async function load(path) {
   } catch (e) {
     items = [];
     const f = friendlyError(e);
-    if (f === t('files_perm_tip')) permDenied = true;
+    if (f === t('files_perm_tip')) { permDenied = true; permKnown = true; }
     render();
     // 无权限与通讯录页同款：工具栏红色小字一条，不再黄条+红字重复
     msg(f);
@@ -794,8 +801,17 @@ $('#filesBatchDel').onclick = async () => {
 };
 $('#filesUpload').onclick = showUploadModal;
 onLangChange(() => { permNoticeText = ''; renderCrumb(); render(); renderPermNotice(); });
-onDeviceChange(() => { permDenied = false; syncPermButtons(); refreshPermTip(); load(''); });
+let lastOnline = null;
+onDevicesChange(() => {
+  const online = deviceOnline();
+  if (lastOnline !== null && online !== lastOnline) { render(); renderCrumb(); }
+  lastOnline = online;
+  syncPermButtons();
+  refreshPermTip();
+});
+onDeviceChange(() => { permDenied = false; permKnown = false; syncPermButtons(); refreshPermTip(); load(''); });
 await initI18n();
+syncPermButtons();
 refreshPermTip();
 setInterval(refreshPermTip, 5000);
 await load('');

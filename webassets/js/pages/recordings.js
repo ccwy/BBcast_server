@@ -16,7 +16,7 @@ mountNav('recordings');
 const state = {
   talkOn: false, listenOn: false, deviceRecOn: false, serverRecOn: false,
   ws: null, wsReady: false, audioCtx: null, micStream: null, micNode: null,
-  items: [], deviceId: '', permDenied: false, noticeText: '',
+  items: [], deviceId: '', permDenied: false, permKnown: false, noticeText: '',
 };
 
 // 每个录音行一个波形播放器；列表重绘时销毁，避免残留 audio 元素和定时器。
@@ -89,7 +89,7 @@ async function refreshPermTip() {
   permCheckBusy = true;
   try {
     const g = await permGranted('microphone');
-    if (g !== null) state.permDenied = !g;
+    if (g !== null) { state.permKnown = true; state.permDenied = !g; }
     renderNotice();
   } finally { permCheckBusy = false; }
 }
@@ -97,7 +97,7 @@ async function refreshPermTip() {
 // 权限类错误记下状态，提示常驻到授权为止（与通讯录页一致）。
 function showRecError(e) {
   const f = friendlyError(e);
-  if (f === t('rec_perm_tip')) state.permDenied = true;
+  if (f === t('rec_perm_tip')) { state.permDenied = true; state.permKnown = true; }
   setMsg(f);
   state.noticeText = f === t('rec_perm_tip') ? f : state.noticeText;
 }
@@ -588,7 +588,7 @@ function syncMicButtons() {
     ['#recDevice', state.deviceRecOn], ['#recServer', state.serverRecOn]];
   const anyOn = map.some(([, on]) => on);
   const dev = currentDevice();
-  const usable = !devState.loaded || !!(dev && dev.online);
+  const usable = !!(dev && dev.online) && state.permKnown && !state.permDenied;
   for (const [sel, on] of map) {
     const el = $(sel);
     if (el) el.disabled = (anyOn && !on) || (!usable && !on);
@@ -627,6 +627,7 @@ function bind() {
 
 async function main() {
   bind();
+  syncMicButtons();
   bindEnterSearch($('#recSearch'), v => { recQuery = v.toLowerCase(); renderList(); });
   ['input','change'].forEach(ev => $('#recLimit').addEventListener(ev, renderList));
   $('#recSelectAll').onchange = e => { recRows().forEach(x => e.target.checked ? recSelected.add(x.id) : recSelected.delete(x.id)); renderList(); };

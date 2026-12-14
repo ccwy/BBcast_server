@@ -6,12 +6,22 @@ import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
-import { onDevicesChange, currentDeviceId, devState } from '../core/devices.js';
+import { onDevicesChange, currentDeviceId, devState, deviceOnline } from '../core/devices.js';
 
 mountNav('notify');
 
 let items = [];
 let sent = [];
+// 无设备/离线/未开启通知读取：复制全部/清理保持禁用；发送与设置只需设备在线。
+let listenerState = null;
+let sendBusy = false;
+const notifyUsable = () => deviceOnline() && listenerState === true;
+function syncButtons() {
+  const copyAll = $('#notifyCopyAll'); if (copyAll) copyAll.disabled = !notifyUsable();
+  const clear = $('#notifyClear'); if (clear) clear.disabled = !notifyUsable();
+  const send = $('#notifySend'); if (send) send.disabled = sendBusy || !deviceOnline();
+  for (const id of ['notifyAllowCopy', 'notifyAllowClose']) { const el = $('#' + id); if (el) el.disabled = !deviceOnline(); }
+}
 const sentSelected = new Set();
 
 async function copyText(text, btn) {
@@ -43,10 +53,12 @@ function render() {
     const copy = document.createElement('button');
     copy.className = 'btn btn-sm btn-outline-secondary';
     copy.textContent = t('notify_copy');
+    copy.disabled = !notifyUsable();
     copy.onclick = () => copyText([it.app, it.title, it.body].filter(Boolean).join('\n'), copy);
     const clr = document.createElement('button');
     clr.className = 'btn btn-sm btn-outline-danger ms-1';
     clr.textContent = t('notify_clear');
+    clr.disabled = !notifyUsable();
     clr.onclick = async () => {
       clr.disabled = true;
       try {
@@ -55,7 +67,7 @@ function render() {
         showClearResult(d);
       } catch (e) {
         $('#notifyMsg').textContent = friendlyError(e);
-        clr.disabled = false;
+        clr.disabled = !notifyUsable();
       }
     };
     actTd.appendChild(copy);
@@ -105,19 +117,21 @@ function renderSent() {
     const resend = document.createElement('button');
     resend.className = 'btn btn-sm btn-outline-primary me-1';
     resend.textContent = t('notify_resend');
+    resend.disabled = !deviceOnline();
     resend.onclick = async () => {
       resend.disabled = true;
       try {
         await postData('/api/notify/send', { title: it.title, body: it.body, popup: it.popup, bar: it.bar, });
         $('#notifySendMsg').textContent = t('notify_sent_ok');
         await loadSent();
-      } catch (e) { $('#notifySendMsg').textContent = friendlyError(e); resend.disabled = false; }
+      } catch (e) { $('#notifySendMsg').textContent = friendlyError(e); resend.disabled = !deviceOnline(); }
     };
     actTd.appendChild(resend);
     if (!it.closed) {
       const close = document.createElement('button');
       close.className = 'btn btn-sm btn-outline-danger me-1';
       close.textContent = t('notify_close_btn');
+      close.disabled = !deviceOnline();
       close.onclick = async () => {
         close.disabled = true;
         try {
@@ -126,7 +140,7 @@ function renderSent() {
           renderSent();
         } catch (e) {
           $('#notifySendMsg').textContent = friendlyError(e);
-          close.disabled = false;
+          close.disabled = !deviceOnline();
         }
       };
       actTd.appendChild(close);
@@ -152,15 +166,16 @@ function renderSent() {
 async function loadList() {
   // 无设备 / 设备离线 / 未开启通知读取：与通讯录页同款，工具栏红色小字一条，不再加徽标模板。
   const dev = devState.list.find(d => d.id === devState.currentId);
-  if (!currentDeviceId() || (devState.loaded && !dev)) { items = []; render(); $('#notifyMsg').textContent = t('err_no_device'); return; }
-  if (dev && !dev.online) { items = []; render(); $('#notifyMsg').textContent = t('err_device_offline'); return; }
+  if (!currentDeviceId() || (devState.loaded && !dev)) { listenerState = null; items = []; render(); syncButtons(); $('#notifyMsg').textContent = t('err_no_device'); return; }
+  if (dev && !dev.online) { listenerState = null; items = []; render(); syncButtons(); $('#notifyMsg').textContent = t('err_device_offline'); return; }
   try {
     const d = await getData('/api/notify/list', { limit: 100 });
     items = d.items || [];
+    listenerState = !!d.listenerOn;
     $('#notifyMsg').textContent = d.listenerOn ? '' : t('notify_listener_off');
-    render();
+    render(); syncButtons();
   } catch (e) {
-    items = []; render();
+    items = []; render(); syncButtons();
     $('#notifyMsg').textContent = friendlyError(e);
   }
 }
@@ -210,7 +225,7 @@ $('#notifySend').onclick = async () => {
   const title = $('#notifyTitle').value.trim();
   const body = $('#notifyBody').value.trim();
   if (!title && !body) { $('#notifySendMsg').textContent = t('notify_need_text'); return; }
-  $('#notifySend').disabled = true;
+  sendBusy = true; syncButtons();
   $('#notifySendMsg').textContent = t('loading');
   try {
     await postData('/api/notify/send', {
@@ -223,7 +238,7 @@ $('#notifySend').onclick = async () => {
   } catch (e) {
     $('#notifySendMsg').textContent = friendlyError(e);
   } finally {
-    $('#notifySend').disabled = false;
+    sendBusy = false; syncButtons();
   }
 };
 
@@ -250,15 +265,22 @@ async function saveSettings(ev) {
     $('#notifySendMsg').textContent = friendlyError(e);
     await loadSettings(); // 失败回滚到服务端/客户端当前值
   } finally {
-    el.disabled = false;
+    syncButtons();
   }
 }
 $('#notifyAllowCopy').onchange = saveSettings;
 $('#notifyAllowClose').onchange = saveSettings;
 
 onLangChange(() => { render(); renderSent(); loadList(); });
-onDevicesChange(() => { loadList(); loadSettings(); });
+let lastOnline = null;
+onDevicesChange(() => {
+  const online = deviceOnline();
+  if (lastOnline !== null && online !== lastOnline) renderSent();
+  lastOnline = online;
+  syncButtons(); loadList(); loadSettings();
+});
 await initI18n();
+syncButtons();
 loadSettings();
 loadList();
 loadSent();

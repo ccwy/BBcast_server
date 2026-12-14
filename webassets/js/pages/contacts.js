@@ -1,6 +1,7 @@
 // 通讯录页：读取设备联系人，支持过滤、添加联系人与删除联系人
 import { $, esc } from '../core/dom.js';
-import { getData, postData, friendlyError } from '../core/remote.js';
+import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
+import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
@@ -12,7 +13,30 @@ let items = [];
 let query = '';
 const selected = new Set();
 const keyOf = x => x.id || ((x.name||'') + '|' + (x.number||''));
-function syncBatch(rows) { syncSelectAll($('#contactsSelectAll'), rows.length, rows.filter(x=>selected.has(keyOf(x))).length); syncBatchBtn($('#contactsBatchDel'), selected.size); }
+let permState = null;
+const usable = () => deviceOnline() && permState === true;
+function syncButtons() { const b = $('#contactsAdd'); if (b) b.disabled = !usable(); }
+function syncBatch(rows) { syncSelectAll($('#contactsSelectAll'), rows.length, rows.filter(x=>selected.has(keyOf(x))).length); syncBatchBtn($('#contactsBatchDel'), selected.size); if (!usable()) { $('#contactsSelectAll').disabled = true; $('#contactsBatchDel').disabled = true; } syncButtons(); }
+let permBusy = false;
+async function refreshPerm() {
+  if (permBusy) return; permBusy = true;
+  try {
+    const g = await permGranted('contacts');
+    if (g !== null && g !== permState) { const was = permState; permState = g; render(); if (was === false && g) load(); }
+    else syncButtons();
+  } finally { permBusy = false; }
+}
+let lastDeviceId = currentDeviceId(), lastOnline = null;
+onDevicesChange(() => {
+  const id = currentDeviceId(), online = deviceOnline();
+  const idChanged = id !== lastDeviceId, cameOnline = lastOnline === false && online, onlineChanged = lastOnline !== null && online !== lastOnline;
+  lastDeviceId = id; lastOnline = online;
+  if (idChanged) { permState = null; render(); load(); }
+  else if (cameOnline) load();
+  else if (onlineChanged) render();
+  else syncButtons();
+  refreshPerm();
+});
 
 const msg = s => { const el = $('#contactsMsg'); if (el) el.textContent = s; };
 
@@ -35,7 +59,7 @@ function render() {
   rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
     const chkTd = document.createElement('td');
-    chkTd.appendChild(makeCheck(selected.has(keyOf(it)), on => { on ? selected.add(keyOf(it)) : selected.delete(keyOf(it)); syncBatch(rows); }));
+    chkTd.appendChild(makeCheck(selected.has(keyOf(it)), on => { on ? selected.add(keyOf(it)) : selected.delete(keyOf(it)); syncBatch(rows); }, !usable()));
     tr.appendChild(chkTd);
     const noTd = document.createElement('td');
     noTd.className = 'small text-secondary';
@@ -50,11 +74,13 @@ function render() {
     const edit = document.createElement('button');
     edit.className = 'btn btn-sm btn-outline-secondary me-1';
     edit.textContent = t('contacts_edit');
+    edit.disabled = !usable();
     edit.onclick = () => showContactModal(it);
     tr.lastElementChild.appendChild(edit);
     const del = document.createElement('button');
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('contacts_delete');
+    del.disabled = !usable();
     del.onclick = () => removeContact(it, del);
     tr.lastElementChild.appendChild(del);
     tb.appendChild(tr);
@@ -111,6 +137,7 @@ function showContactModal(existing) {
   const ok = document.createElement('button');
   ok.className = 'btn btn-sm btn-primary';
   ok.textContent = t('contacts_save');
+  ok.disabled = !usable();
   const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
 
   ok.onclick = async () => {
@@ -163,7 +190,8 @@ async function load() {
   } catch (e) {
     items = [];
     render();
-    msg(friendlyError(e));
+    const f = friendlyError(e); if (f === t('contacts_perm_tip')) { permState = false; render(); }
+    msg(f);
   }
 }
 
@@ -189,4 +217,5 @@ $('#contactsAdd').onclick = () => showContactModal(null);
 onLangChange(() => render());
 
 await initI18n();
+syncButtons(); refreshPerm();
 await load();

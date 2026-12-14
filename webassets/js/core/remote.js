@@ -20,7 +20,7 @@ const PERM_TIP_BY_LABEL = {
   '通话记录': 'calls_perm_tip', '通话记录写入': 'calls_perm_tip',
   '相册': 'gallery_perm_tip', '所有文件访问权限': 'files_perm_tip',
   '麦克风': 'rec_perm_tip', '录音': 'rec_perm_tip',
-  '相机': 'camera_perm_tip', '定位': 'loc_perm_tip',
+  '相机': 'camera_perm_tip', '定位': 'loc_perm_tip', '安装应用': 'install_perm_tip',
 };
 export function friendlyError(e) {
   const s = String((e && e.message) || e || '');
@@ -47,6 +47,19 @@ export async function permGranted(id) {
     if (j.offline || !Array.isArray(j.perms)) return null;
     const p = j.perms.find(x => x.id === id);
     return p ? !!p.granted : null;
+  } catch (_) { return null; }
+}
+
+/** 多个权限任一已授予即 true（如相册在低版本安卓合并为 storage）；都未上报返回 null。 */
+export async function permGrantedAny(ids) {
+  try {
+    const r = await api('/api/state');
+    if (!r.ok) return null;
+    const j = await r.json().catch(() => ({}));
+    if (j.offline || !Array.isArray(j.perms)) return null;
+    const found = ids.map(id => j.perms.find(x => x.id === id)).filter(Boolean);
+    if (!found.length) return null;
+    return found.some(p => !!p.granted);
   } catch (_) { return null; }
 }
 

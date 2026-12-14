@@ -1,7 +1,7 @@
 // 定位管理：地图（OSM/高德/百度）+ 服务端轨迹记录 + 地图源设置模态框
 import { $, esc, fmtDateTime } from '../core/dom.js';
 import { api } from '../core/auth.js';
-import { currentDeviceId, onDevicesChange, devState } from '../core/devices.js';
+import { currentDeviceId, onDevicesChange, devState, deviceOnline } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { friendlyError, permGranted } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
@@ -51,9 +51,10 @@ const deviceNotice = () => {
 const DEFAULT_ZOOM = 17;
 
 export function initLocationFeature(deps) {
-  onDevicesChange(() => { const n = deviceNotice(); if (n) setHint(n); else { if (locDeviceNoticeShown) setHint(''); refreshLocPermTip(); } });
+  onDevicesChange(() => { const n = deviceNotice(); if (n) setHint(n); else { if (locDeviceNoticeShown) setHint(''); refreshLocPermTip(); } syncLocButtons(); });
   bindUi();
   syncLocButton();
+  syncLocButtons();
   buildMap();
   loadMapSettings();
   loadLocations();
@@ -73,6 +74,7 @@ export function initLocationFeature(deps) {
 
 // 切换设备时清空上一台设备的标记/轨迹，再加载新设备的位置与轨迹。
 export function resetLocationForDevice() {
+  locPermState = null;
   currentLoc = null;
   follow = false;
   initialFocusPending = true;
@@ -143,6 +145,16 @@ function setHint(text) {
   locDeviceNoticeShown = !!text && (text === t('err_no_device') || text === t('err_device_offline'));
 }
 
+// 操作按钮禁用：无设备/离线/无定位权限（或权限状态未上报）时开启定位、开启轨迹、地图定位保持禁用；
+// 已开启时停止按钮保留可用（轨迹在服务端记录，离线也要能停）。
+let locPermState = null;
+const locUsable = () => deviceOnline() && locPermState === true;
+function syncLocButtons() {
+  const loc = $('#locStop'); if (loc) loc.disabled = !locating && !locUsable();
+  const track = $('#trackBtn'); if (track) track.disabled = !activeTrackId && !locUsable();
+  const locate = $('#mapLocateBtn'); if (locate) locate.disabled = !locUsable();
+}
+
 // 无定位权限与通讯录页同款：进页面即在工具栏红色小字提示，不等点开始才报。
 // 设备轮询会反复触发，用 in-flight 守卫；已授权后自动清掉提示。
 let locPermCheckBusy = false;
@@ -151,6 +163,8 @@ async function refreshLocPermTip() {
   locPermCheckBusy = true;
   try {
     const g = await permGranted('location');
+    if (g !== null) locPermState = g;
+    syncLocButtons();
     const cur = ($('#locHint') || {}).textContent || '';
     if (g === false && (!cur || cur === t('err_no_device') || cur === t('err_device_offline') || locPermTipShown)) setHint(t('loc_perm_tip'));
     else if (g === true && locPermTipShown) setHint('');
@@ -628,6 +642,7 @@ function syncLocButton() {
     btn.textContent = t('loc_start_btn');
     btn.className = 'btn btn-sm btn-success';
   }
+  syncLocButtons();
 }
 
 async function toggleLocation() {
@@ -649,7 +664,10 @@ async function startLocation() {
     // 设备侧明确返回失败（未授权/定位服务未开启/注册失败等）：给出与其它页面一致的可读提示，不误显示“已开始”
     if (j.ok === false) {
       locating = false; pendingLocate = false; clearLocateTimeout(); syncLocButton();
-      setHint(friendlyError(j.reason || '设备侧未能开始定位'));
+      const f = friendlyError(j.reason || '设备侧未能开始定位');
+      if (f === t('loc_perm_tip')) locPermState = false;
+      syncLocButtons();
+      setHint(f);
       return;
     }
     locating = true;
@@ -718,6 +736,7 @@ function syncTrackButton() {
   const active = !!activeTrackId;
   btn.textContent = active ? t('loc_track_stop') : t('loc_track_start');
   btn.className = active ? 'btn btn-sm btn-outline-danger' : 'btn btn-sm btn-primary';
+  syncLocButtons();
 }
 
 function renderTracks() {
@@ -919,7 +938,6 @@ async function toggleTrack() {
     const raw = String(e.message || e);
     setHint(/device offline|设备离线/i.test(raw) ? t('err_device_offline') : t('loc_track_error', friendlyError(raw)));
   } finally {
-    if (btn) btn.disabled = false;
     syncTrackButton();
   }
 }
