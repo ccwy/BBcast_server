@@ -236,10 +236,6 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 		return
 	}
 	deviceID, _ := s.currentDeviceID(sess)
-	if !notifySendAllowed(sess.TenantID+"\x00"+sess.UserID+"\x00"+deviceID, time.Now()) {
-		writeErr(w, http.StatusTooManyRequests, "发送过于频繁，请稍后再试")
-		return
-	}
 	id := newNotifyID()
 	res, code, reason := s.doRelay(r, sess, "notify_show", map[string]any{
 		"id": id, "title": req.Title, "body": req.Body, "popup": popup, "bar": bar,
