@@ -50,7 +50,7 @@ func certOwnerOnly(w http.ResponseWriter, r *http.Request, sess *auth.Session) b
 		writeErr(w, http.StatusForbidden, "owner only")
 		return false
 	}
-	if r.Method == http.MethodPost {
+	if r.Method == http.MethodPost || r.URL.Path == "/api/cert/download" {
 		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
 			writeErr(w, http.StatusForbidden, "cross-site request rejected")
 			return false
@@ -255,4 +255,30 @@ func readUploadFile(r *http.Request, field string) ([]byte, error) {
 		return nil, fmt.Errorf("上传文件过大（上限 1MB）")
 	}
 	return b, nil
+}
+
+// handleCertDownload 下载当前/待更换证书公钥文件（不含私钥），owner-only 同源。
+func (s *Server) handleCertDownload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if !certOwnerOnly(w, r, sess) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	which := r.URL.Query().Get("which")
+	pem, ok := s.Pki.CertPEM(which)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "证书不存在")
+		return
+	}
+	name := "server-current.crt"
+	if which == "pending" {
+		name = "server-pending.crt"
+	}
+	s.St.Audit("cert.download", map[string]any{"tenantId": sess.TenantID, "which": which})
+	w.Header().Set("Content-Type", "application/x-pem-file")
+	w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(pem)
 }

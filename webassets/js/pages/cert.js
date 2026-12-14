@@ -23,6 +23,8 @@ function syncButtons() {
   $('#certUpload').disabled = busy;
   $('#certRotate').disabled = busy || !status?.pending;
   $('#certPush').disabled = busy || !status?.previous;
+  $('#certDownloadCurrent').disabled = busy || !status?.current;
+  $('#certDownloadPending').disabled = busy || !status?.pending;
 }
 
 function render() {
@@ -117,6 +119,8 @@ $('#certUpload').onclick = () => {
     $('#certUploadKey').value = '';
   });
 };
+$('#certDownloadCurrent').onclick = () => { location.href = '/api/cert/download?which=current'; };
+$('#certDownloadPending').onclick = () => { location.href = '/api/cert/download?which=pending'; };
 $('#certRefresh').onclick = load;
 
 await initI18n();

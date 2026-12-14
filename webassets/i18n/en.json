@@ -575,5 +575,7 @@
   "cert_pushed_ok": "Re-pushed",
   "cert_rotate_confirm": "Rotate the server certificate and push to online devices?\nCurrent fingerprint: {0}\nPending fingerprint: {1}\nUnenrolled old clients will no longer enroll.",
   "cert_pending_overwrite_confirm": "A pending certificate already exists (fingerprint: {0}). Continuing will overwrite it. Overwrite?",
-  "cert_upload_too_large": "Certificate/private key file must not exceed 1MB each"
+  "cert_upload_too_large": "Certificate/private key file must not exceed 1MB each",
+  "cert_download_current": "Download current cert",
+  "cert_download_pending": "Download pending cert"
 }

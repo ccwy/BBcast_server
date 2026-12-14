@@ -365,6 +365,25 @@ func (p *PKI) Status() (cur, pending, prev *Info) {
 	return p.cur.info(), p.pending.info(), prev
 }
 
+// CertPEM 返回当前/待更换证书公钥 PEM（不含私钥），供前端下载打包客户端。
+func (p *PKI) CertPEM(which string) ([]byte, bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	var m *material
+	switch which {
+	case "current":
+		m = p.cur
+	case "pending":
+		m = p.pending
+	default:
+		return nil, false
+	}
+	if m == nil || len(m.certPEM) == 0 {
+		return nil, false
+	}
+	return append([]byte(nil), m.certPEM...), true
+}
+
 // GeneratePending 生成指定年限自签证书放 pending/，不替换当前证书。
 // 复制当前证书 Subject 与 SAN，保证域名/IP 不变。
 func (p *PKI) GeneratePending(years int) (*Info, error) {
