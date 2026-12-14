@@ -210,9 +210,16 @@ function syncLiveControls() {
   }
   syncShotToggle();
   syncVirtualToggle();
-  for (const id of ['liveFullscreen','liveShotCapture','liveReboot','liveShutdown']) {
+  for (const id of ['liveFullscreen','liveReboot','liveShutdown']) {
     const b = $('#' + id);
     if (b) b.disabled = !hasDevice;
+  }
+  // 截屏按钮：无采集权限（无 a11y 截屏且 ADB 未授权）时隐藏，避免点了必然失败；
+  // 正在看屏(state.shotMode)时保持可见。
+  const shotCaptureBtn = $('#liveShotCapture');
+  if (shotCaptureBtn) {
+    shotCaptureBtn.disabled = !hasDevice;
+    shotCaptureBtn.classList.toggle('d-none', capturePermMissing() && !state.shotMode);
   }
   // 输入/经典三键/音频选择：三个播放按钮（屏幕/看屏/虚拟屏）任一开启时才可用
   const anyPlaying = state.livePlaying || state.shotMode || state.virtualMode;
@@ -261,7 +268,9 @@ function syncShotToggle() {
   const el = $('#liveShotToggle');
   if (!el) return;
   const ok = shotSupported();
-  el.classList.remove('d-none');
+  // 无采集权限（既无 Android11+ 无障碍截图，也未授权 ADB）时隐藏“看屏模式”按钮；
+  // 正在看屏(state.shotMode)时保持可见，便于停止；sdk=0（状态未上报）时不隐藏，避免误藏。
+  el.classList.toggle('d-none', capturePermMissing() && !state.shotMode);
   el.disabled = (!ok && !state.shotMode) || (state.livePlaying && !state.shotMode);
   el.title = (state.livePlaying && !state.shotMode) ? t('live_shot_only_one') :
     (ok ? t('live_shot_title') : t('live_shot_unsupported'));
@@ -302,6 +311,15 @@ function shotSupported() {
   // Android 11+ 可用无障碍 takeScreenshot；所有版本都可走已授权的 ADB screencap。
   if (state.sdk >= 30 && state.accessibilityOn) return true;
   return permOk('adb') === true;
+}
+
+/**
+ * 是否已知“无采集权限”：既无 Android 11+ 无障碍截图，也未授权 ADB。
+ * sdk=0 表示设备状态帧尚未上报，此时返回 false（不隐藏），避免加载/切换设备瞬间误隐藏。
+ * 用于在没有权限时隐藏“看屏模式”和“截屏”按钮。
+ */
+function capturePermMissing() {
+  return state.sdk > 0 && !shotSupported();
 }
 
 function renderShotToggle() {
