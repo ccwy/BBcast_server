@@ -94,6 +94,8 @@ object BbTheme {
     /** 状态栏/导航栏跟随主题，浅色用深色图标避免白底白字。 */
     fun applyWindow(act: Activity) {
         val light = isLight(act)
+        // 窗口底色跟随主题：切换重建时不闪系统主题的底色
+        act.window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(bg(act)))
         act.window.statusBarColor = bg(act)
         act.window.navigationBarColor = bg(act)
         var flags = act.window.decorView.systemUiVisibility

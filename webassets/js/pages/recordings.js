@@ -200,7 +200,7 @@ function renderList() {
     dl.textContent = t('rec_download');
     dl.onclick = () => downloadItem(it);
     const rn = document.createElement('button');
-    rn.className = 'btn btn-sm btn-outline-light me-1';
+    rn.className = 'btn btn-sm btn-outline-secondary me-1';
     rn.textContent = t('rec_rename');
     rn.onclick = () => renameItem(it);
     const del = document.createElement('button');

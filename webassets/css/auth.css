@@ -73,7 +73,7 @@ button {
   padding: 12px;
   border: 0;
   border-radius: 10px;
-  background: #6366f1;
+  background: #4f46e5;
   color: #fff;
   font-size: 15px;
   font-weight: 600;
@@ -83,7 +83,7 @@ body.setup button {
   margin-top: 24px;
   padding: 13px;
   border-radius: 11px;
-  background: #2997ff;
+  background: #0071e3;
   font-size: 16px;
   transition: opacity .15s;
 }

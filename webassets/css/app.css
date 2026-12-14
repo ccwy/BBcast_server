@@ -7,16 +7,16 @@
   --bb-border:#232329; --bb-border-strong:#3a3a3c; --bb-track:rgba(255,255,255,.12);
   --bb-diag-bg:#0a0a0c; --bb-diag-text:#b8f5c8; --bb-map-bg:#0e0e12;
   --bb-ok:#32d74b; --bb-warn:#ff9f0a; --bb-bad:#ff6b6b; --bb-shadow:rgba(0,0,0,.45);
-  --bb-track-active:#1d2733; --bb-input-bg:#2c2c2e;
+  --bb-track-active:#1d2733; --bb-input-bg:#2c2c2e; --bb-accent-text:#2997ff;
 }
 [data-bs-theme="light"] {
   color-scheme: light;
   --bb-bg:#f5f5f7; --bb-surface:#ffffff; --bb-surface-2:#ffffff; --bb-surface-3:#ececf0;
-  --bb-text:#2c2c2e; --bb-text-strong:#111113; --bb-muted:#636366; --bb-faint:#86868b;
+  --bb-text:#2c2c2e; --bb-text-strong:#111113; --bb-muted:#636366; --bb-faint:#6e6e73;
   --bb-border:#d9d9de; --bb-border-strong:#c7c7cc; --bb-track:rgba(0,0,0,.12);
   --bb-diag-bg:#f2f7f2; --bb-diag-text:#14532d; --bb-map-bg:#e8eef2;
   --bb-ok:#15803d; --bb-warn:#b45309; --bb-bad:#dc2626; --bb-shadow:rgba(0,0,0,.18);
-  --bb-track-active:#dbeafe; --bb-input-bg:#ffffff;
+  --bb-track-active:#dbeafe; --bb-input-bg:#ffffff; --bb-accent-text:#0060df;
 }
 .bb-theme-btn{position:relative;line-height:1}
 .bb-theme-btn[data-mode="auto"]::after{content:"A";position:absolute;right:2px;top:1px;font-size:8px;font-weight:700;opacity:.75}
@@ -256,7 +256,7 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 .live-statusbar { display: flex; flex-direction: column; gap: 6px; padding: 4px 2px 8px; border-bottom: 1px solid var(--bb-border); }
 .lsb-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--bb-text); flex-wrap: wrap; }
 .lsb-k { color: var(--bb-muted); min-width: 64px; }
-.lsb-v { font-weight: 600; color: #2997ff; font-variant-numeric: tabular-nums; }
+.lsb-v { font-weight: 600; color: var(--bb-accent-text); font-variant-numeric: tabular-nums; }
 .lsb-u { color: var(--bb-muted); font-size: 12px; }
 .live-left .live-transport-detail { max-width: 100%; white-space: normal; word-break: break-all; }
 .live-placeholder-mini { color: var(--bb-muted); font-size: 12px; }
@@ -497,3 +497,9 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 [data-bs-theme="dark"] .leaflet-bar a:hover{background:#2c2c2e}
 [data-bs-theme="dark"] .leaflet-control-attribution a{color:#64b5ff}
 [data-bs-theme="light"] .live-placeholder{color:#aeaeb2}
+
+/* Bootstrap 描边黄/青在浅底对比度仅 1.6/2.0，浅色压暗（深色保持原色） */
+[data-bs-theme="light"] .btn-outline-warning{--bs-btn-color:#92400e;--bs-btn-border-color:#b45309;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#b45309;--bs-btn-hover-border-color:#b45309;--bs-btn-active-color:#fff;--bs-btn-active-bg:#92400e;--bs-btn-active-border-color:#92400e;--bs-btn-disabled-color:#92400e;--bs-btn-disabled-border-color:#b45309}
+[data-bs-theme="light"] .btn-outline-info{--bs-btn-color:#0e7490;--bs-btn-border-color:#0e7490;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#0e7490;--bs-btn-hover-border-color:#0e7490;--bs-btn-active-color:#fff;--bs-btn-active-bg:#155e75;--bs-btn-active-border-color:#155e75;--bs-btn-disabled-color:#0e7490;--bs-btn-disabled-border-color:#0e7490}
+/* 主题切换瞬间禁用过渡，避免各元素变色速度不一的闪烁残影 */
+html.bb-theme-switching *,html.bb-theme-switching *::before,html.bb-theme-switching *::after{transition:none!important}

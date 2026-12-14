@@ -31,9 +31,18 @@ function renderButtons() {
 
 export function applyTheme() {
   const mode = themeMode();
-  document.documentElement.dataset.bsTheme = effectiveTheme(mode);
-  document.documentElement.dataset.bbThemeMode = mode;
+  const eff = effectiveTheme(mode);
+  const root = document.documentElement;
+  // 切换瞬间禁过渡：否则带 transition 的元素慢慢变色、其余立即变色，看起来闪烁残影
+  root.classList.add('bb-theme-switching');
+  root.dataset.bsTheme = eff;
+  root.dataset.bbThemeMode = mode;
+  // 浏览器顶栏颜色跟随主题，避免浅色页面配深色顶栏（或反之）
+  let meta = document.querySelector('meta[name="theme-color"]');
+  if (!meta) { meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.appendChild(meta); }
+  meta.content = eff === 'dark' ? '#0d0d0f' : '#f5f5f7';
   renderButtons();
+  requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('bb-theme-switching')));
 }
 
 export function cycleTheme() {

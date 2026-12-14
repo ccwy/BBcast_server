@@ -71,9 +71,8 @@ object Ui {
 
     /** 圆角彩色图标块（设计稿 .sq） */
     fun square(ctx: Context, colors: IntArray, radiusDp: Float): Drawable {
-        // 深灰图标块在浅色下改浅灰渐变；彩色块两种主题共用
-        val cs = if (BbTheme.isLight(ctx) && colors.contentEquals(DARK)) intArrayOf(0xFFD9D9DE.toInt(), 0xFFC7C7CC.toInt()) else colors
-        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, cs).apply { cornerRadius = dp(ctx, radiusDp).toFloat() }
+        // 图标块上是白色图标，深灰块浅色下也保持深底，否则白图标压浅灰底看不见
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply { cornerRadius = dp(ctx, radiusDp).toFloat() }
     }
 
     /** 文字左侧加一个图标或状态点 */
