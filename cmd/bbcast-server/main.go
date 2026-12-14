@@ -116,7 +116,14 @@ func main() {
 	h := hub.New()
 	web := webui.New(cfg.WebAssets)
 	web.Version = version.String()
-	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign, CertTransition: p.Transition}
+	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign, CertTransition: func() ([]agent.CertStep, bool) {
+		steps, ok := p.Transition()
+		out := make([]agent.CertStep, 0, len(steps))
+		for _, st := range steps {
+			out = append(out, agent.CertStep{CertPEM: st.CertPEM, Sig: st.Sig})
+		}
+		return out, ok
+	}}
 
 	log.Printf("[RTC] 启动检查：信令=WSS（网页与设备 /agent 复用 %s）；TURN_ENABLED=%v TURN_PUBLIC_IP=%q TURN_PORT=%d relay=%d-%d",
 		cfg.Addr, cfg.TURNEnabled, cfg.TURNPublicIP, cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)

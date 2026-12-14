@@ -122,10 +122,9 @@ class AgentClient(
                 ws?.send(hello.toString())
             }
             "welcome" -> {
-                // 离线换证：welcome 携带旧私钥签的新证书，先验过渡签名保存，再验 welcome 签名
-                o.optJSONObject("certRotate")?.let { cr ->
-                    Tls.installRotatedCert(ctx, cr.optString("cert"), cr.optString("sig"))
-                        ?.let { sendCertRotated(it) }
+                // 离线换证：welcome 携带过渡链，先逐环验签保存当前证书，再验 welcome 签名
+                o.optJSONArray("certChain")?.let { chain ->
+                    Tls.installCertChain(ctx, chain)?.let { sendCertRotated(it) }
                 }
                 val signB64 = o.optString("sign", "")
                 val nonceBytes = Base64.decode(clientNonce, Base64.NO_WRAP)
@@ -143,7 +142,7 @@ class AgentClient(
             }
             "cert_rotate" -> {
                 val data = o.optJSONObject("data") ?: JSONObject()
-                val fp = Tls.installRotatedCert(ctx, data.optString("cert"), data.optString("sig"))
+                val fp = Tls.installCertChain(ctx, data.optJSONArray("chain"))
                 if (fp != null) {
                     sendCertRotated(fp)
                     Diag.log("[证书] 换证完成，断开重连生效")

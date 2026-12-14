@@ -227,26 +227,56 @@ func TestGenerateAndRotate(t *testing.T) {
 	if years < 9.9 || years > 10.1 {
 		t.Fatalf("有效期应约10年，实际 %.2f", years)
 	}
-	newPEM, sig, err := p.Rotate()
+	steps, err := p.Rotate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if p.Fingerprint() == oldFP || p.Fingerprint() != info.Fingerprint {
 		t.Fatal("Rotate 后当前指纹应为新证书")
 	}
-	// 过渡签名：旧公钥验新证书 DER
-	block, _ := pem.Decode([]byte(newPEM))
+	// 过渡链一环：旧公钥验新证书 DER
+	if len(steps) != 1 {
+		t.Fatalf("首次换证过渡链应为1环，实际 %d", len(steps))
+	}
+	block, _ := pem.Decode([]byte(steps[0].CertPEM))
 	digest := sha256.Sum256(block.Bytes)
 	pub := oldCert.PublicKey.(*ecdsa.PublicKey)
-	if !ecdsa.VerifyASN1(pub, digest[:], sig) {
+	if !ecdsa.VerifyASN1(pub, digest[:], steps[0].Sig) {
 		t.Fatal("过渡签名无法用旧公钥验证")
 	}
-	// 重启后仍能加载新当前 + previous 过渡
+	// 再换一次：离线设备（仍信任最初证书）凭两环链逐环追上
+	if _, err := p.GeneratePending(); err != nil {
+		t.Fatal(err)
+	}
+	steps, err = p.Rotate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 2 {
+		t.Fatalf("二次换证过渡链应为2环，实际 %d", len(steps))
+	}
+	// 第一环由最初证书签，第二环由第一环证书签
+	b1, _ := pem.Decode([]byte(steps[0].CertPEM))
+	d1 := sha256.Sum256(b1.Bytes)
+	if !ecdsa.VerifyASN1(pub, d1[:], steps[0].Sig) {
+		t.Fatal("过渡链第一环无法用最初公钥验证")
+	}
+	c1, err := x509.ParseCertificate(b1.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, _ := pem.Decode([]byte(steps[1].CertPEM))
+	d2 := sha256.Sum256(b2.Bytes)
+	if !ecdsa.VerifyASN1(c1.PublicKey.(*ecdsa.PublicKey), d2[:], steps[1].Sig) {
+		t.Fatal("过渡链第二环无法用第一环公钥验证")
+	}
+	// 重启后过渡链仍完整
 	p2, err := Ensure(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok := p2.Transition(); !ok {
-		t.Fatal("重启后应保留离线换证过渡证明")
+	steps, ok := p2.Transition()
+	if !ok || len(steps) != 2 {
+		t.Fatalf("重启后应保留2环过渡链，ok=%v 环数=%d", ok, len(steps))
 	}
 }

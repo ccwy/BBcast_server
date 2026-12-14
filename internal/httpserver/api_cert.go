@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"bbcast/server/internal/auth"
+	"bbcast/server/internal/pki"
 )
 
 // 证书管理：生成自签（pending 不生效）→ 手动更换（热加载）→ WSS 下发在线设备。
@@ -74,15 +75,19 @@ func (s *Server) handleCertGenerate(w http.ResponseWriter, r *http.Request, sess
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": s.certStatus(sess)})
 }
 
-// pushCertRotate 把新证书（旧私钥过渡签名）经已认证 WSS 下发给在线设备。
-func (s *Server) pushCertRotate(sess *auth.Session, certPEM string, sig []byte) int {
+// pushCertRotate 把过渡链经已认证 WSS 下发给在线设备，客户端逐环验签后保存当前证书。
+func (s *Server) pushCertRotate(sess *auth.Session, steps []pki.Step) int {
+	chain := make([]map[string]string, 0, len(steps))
+	for _, st := range steps {
+		chain = append(chain, map[string]string{
+			"cert": st.CertPEM, "sig": base64.StdEncoding.EncodeToString(st.Sig),
+		})
+	}
 	sent := 0
 	for _, dc := range s.H.TenantDevices(sess.TenantID) {
 		err := dc.Send(map[string]any{
-			"t": "cert_rotate",
-			"data": map[string]string{
-				"cert": certPEM, "sig": base64.StdEncoding.EncodeToString(sig),
-			},
+			"t":    "cert_rotate",
+			"data": map[string]any{"chain": chain},
 		})
 		if err == nil {
 			sent++
@@ -97,13 +102,13 @@ func (s *Server) handleCertRotate(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	certPEM, sig, err := s.Pki.Rotate()
+	steps, err := s.Pki.Rotate()
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	s.St.Audit("cert.rotate", map[string]any{"tenantId": sess.TenantID, "fingerprint": s.Pki.Fingerprint()})
-	sent := s.pushCertRotate(sess, certPEM, sig)
+	sent := s.pushCertRotate(sess, steps)
 	out := s.certStatus(sess)
 	out["pushed"] = sent
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": out})
@@ -115,12 +120,12 @@ func (s *Server) handleCertPush(w http.ResponseWriter, r *http.Request, sess *au
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	certPEM, sig, ok := s.Pki.Transition()
+	steps, ok := s.Pki.Transition()
 	if !ok {
-		writeErr(w, http.StatusBadRequest, "尚未换过证书，无过渡证明可下发")
+		writeErr(w, http.StatusBadRequest, "尚未换过证书，无过渡链可下发")
 		return
 	}
-	sent := s.pushCertRotate(sess, certPEM, sig)
+	sent := s.pushCertRotate(sess, steps)
 	out := s.certStatus(sess)
 	out["pushed"] = sent
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": out})

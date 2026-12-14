@@ -25,7 +25,7 @@ import (
 // 证书目录布局：
 //   - 根目录：当前证书/私钥（文件名任意，后缀任意，按内容识别 PEM/DER）
 //   - pending/：前端生成的新自签证书，未点击更换前不生效
-//   - previous/：上一次更换前的旧证书/私钥，仅用于给离线已入网客户端签过渡证明
+//   - history/NNNNNN/：历次更换前的旧证书/私钥（按更换顺序），仅用于给离线已入网客户端签过渡链
 //
 // 换证信任链：旧私钥对新证书 DER 签名，客户端用已信任的旧公钥验签后才保存新证书。
 // 这样离线设备上线时即使 welcome 已是新私钥签名，也能凭过渡证明完成换证。
@@ -44,8 +44,14 @@ type PKI struct {
 	mu      sync.RWMutex
 	dir     string
 	cur     *material
-	prev    *material
+	history []*material
 	pending *material
+}
+
+// Step 过渡链一环：CertPEM 由上一环证书的私钥签名（第一环由客户端当前信任证书的私钥签）。
+type Step struct {
+	CertPEM string
+	Sig     []byte
 }
 
 // Info 证书摘要，供前端展示。
@@ -80,8 +86,24 @@ func Ensure(dir string) (*PKI, error) {
 		return nil, err
 	}
 	p := &PKI{dir: dir, cur: cur}
-	if m, err := loadMaterial(filepath.Join(dir, "previous")); err == nil {
-		p.prev = m
+	if entries, err := os.ReadDir(filepath.Join(dir, "history")); err == nil {
+		names := []string{}
+		for _, e := range entries {
+			if e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if m, err := loadMaterial(filepath.Join(dir, "history", name)); err == nil {
+				p.history = append(p.history, m)
+			}
+		}
+	}
+	if len(p.history) == 0 {
+		if m, err := loadMaterial(filepath.Join(dir, "previous")); err == nil {
+			p.history = append(p.history, m)
+		}
 	}
 	if m, err := loadMaterial(filepath.Join(dir, "pending")); err == nil {
 		p.pending = m
@@ -125,26 +147,38 @@ func signData(priv crypto.Signer, data []byte) ([]byte, error) {
 	return priv.Sign(rand.Reader, h[:], crypto.SHA256)
 }
 
-// Transition 离线换证过渡证明：旧私钥对当前证书 DER 的签名。
-// 无 previous（从未换证）时 ok=false。
-func (p *PKI) Transition() (certPEM string, sig []byte, ok bool) {
+// Transition 离线换证过渡链：从最早的旧证书逐环签到当前证书。
+// 离线期间连换多次的设备，凭链逐环验签即可追上当前证书；从未换证时 ok=false。
+func (p *PKI) Transition() ([]Step, bool) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if p.prev == nil || p.prev.fingerprint == p.cur.fingerprint {
-		return "", nil, false
+	return p.transitionLocked()
+}
+
+func (p *PKI) transitionLocked() ([]Step, bool) {
+	if len(p.history) == 0 || p.history[len(p.history)-1].fingerprint == p.cur.fingerprint {
+		return nil, false
 	}
-	s, err := signData(p.prev.priv, p.cur.cert.Raw)
-	if err != nil {
-		return "", nil, false
+	certs := append(append([]*material{}, p.history[1:]...), p.cur)
+	steps := make([]Step, 0, len(certs))
+	for i, m := range certs {
+		sig, err := signData(p.history[i].priv, m.cert.Raw)
+		if err != nil {
+			return nil, false
+		}
+		steps = append(steps, Step{CertPEM: string(m.certPEM), Sig: sig})
 	}
-	return string(p.cur.certPEM), s, true
+	return steps, true
 }
 
 // Status 当前/待更换/上一张证书摘要。
 func (p *PKI) Status() (cur, pending, prev *Info) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.cur.info(), p.pending.info(), p.prev.info()
+	if len(p.history) > 0 {
+		prev = p.history[len(p.history)-1].info()
+	}
+	return p.cur.info(), p.pending.info(), prev
 }
 
 // GeneratePending 生成 10 年自签证书放 pending/，不替换当前证书。
@@ -206,32 +240,35 @@ func (p *PKI) GeneratePending() (*Info, error) {
 	return m.info(), nil
 }
 
-// Rotate 把 pending 换成当前证书：旧的存 previous/，新连接 TLS 与 welcome 签名立即用新证书。
-// 返回过渡证明（旧私钥签新证书），供在线客户端下发。
-func (p *PKI) Rotate() (certPEM string, sig []byte, err error) {
+// Rotate 把 pending 换成当前证书：旧的存入 history/，新连接 TLS 与 welcome 签名立即用新证书。
+// 返回完整过渡链，供在线客户端下发（离线设备上线时 welcome 同样携带）。
+func (p *PKI) Rotate() (steps []Step, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.pending == nil {
-		return "", nil, fmt.Errorf("没有待更换证书，请先生成")
+		return nil, fmt.Errorf("没有待更换证书，请先生成")
 	}
 	old := p.cur
-	// 旧证书存 previous/
-	prevDir := filepath.Join(p.dir, "previous")
-	if err := os.MkdirAll(prevDir, 0o755); err != nil {
-		return "", nil, err
-	}
-	if err := os.WriteFile(filepath.Join(prevDir, "server.crt"), old.certPEM, 0o644); err != nil {
-		return "", nil, err
-	}
-	if err := os.WriteFile(filepath.Join(prevDir, "server.key"), old.keyPEM, 0o600); err != nil {
-		return "", nil, err
+	// 历次旧证书按更换顺序存 history/NNNNNN/（含本次的 old），过渡链重启后仍完整
+	chain := append(append([]*material{}, p.history...), old)
+	for i, m := range chain {
+		histDir := filepath.Join(p.dir, "history", fmt.Sprintf("%06d", i+1))
+		if err := os.MkdirAll(histDir, 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(histDir, "server.crt"), m.certPEM, 0o644); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(histDir, "server.key"), m.keyPEM, 0o600); err != nil {
+			return nil, err
+		}
 	}
 	// 新证书写根目录（统一 server.crt/server.key），删旧的异名文件避免残留私钥
 	if err := os.WriteFile(filepath.Join(p.dir, "server.crt"), p.pending.certPEM, 0o644); err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	if err := os.WriteFile(filepath.Join(p.dir, "server.key"), p.pending.keyPEM, 0o600); err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	for _, f := range []string{old.certPath, old.keyPath} {
 		base := filepath.Base(f)
@@ -243,26 +280,23 @@ func (p *PKI) Rotate() (certPEM string, sig []byte, err error) {
 	if old.certPath != filepath.Join(p.dir, "server.crt") {
 		_ = os.Remove(old.certPath)
 	}
-	s, err := signData(old.priv, p.pending.cert.Raw)
-	if err != nil {
-		return "", nil, err
-	}
-	p.prev = old
+	p.history = chain
 	p.cur = p.pending
 	p.cur.certPath = filepath.Join(p.dir, "server.crt")
 	p.cur.keyPath = filepath.Join(p.dir, "server.key")
 	p.pending = nil
 	_ = os.RemoveAll(filepath.Join(p.dir, "pending"))
-	log.Printf("[证书] 已更换并热加载，新指纹=%s，旧证书保留作离线换证过渡", p.cur.fingerprint)
-	return string(p.cur.certPEM), s, nil
+	log.Printf("[证书] 已更换并热加载，新指纹=%s，旧证书保留作离线换证过渡链", p.cur.fingerprint)
+	steps, _ = p.transitionLocked()
+	return steps, nil
 }
 
 func (p *PKI) logLoaded() {
 	m := p.cur
 	log.Printf("[证书] 已加载 %s 与 %s，配对校验通过，指纹=%s 到期=%s",
 		m.certPath, m.keyPath, m.fingerprint, m.cert.NotAfter.Format("2006-01-02"))
-	if p.prev != nil {
-		log.Printf("[证书] 存在上一张证书，离线已入网设备上线可自动换证")
+	if len(p.history) > 0 {
+		log.Printf("[证书] 存在 %d 张历史证书，离线已入网设备上线可凭过渡链自动换证", len(p.history))
 	}
 	if p.pending != nil {
 		log.Printf("[证书] 存在待更换证书（未生效），可在证书页点击更换")

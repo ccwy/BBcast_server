@@ -27,19 +27,29 @@ object Tls {
     fun client(ctx: Context): OkHttpClient = OkHttpClient.Builder().build()
 
     /**
-     * 信任的服务端公钥集合：换证下发保存的新证书 + 打包内置证书。
-     * 双信任保证换证前后（服务端切换瞬间、离线设备上线）都能验签。
+     * 当前唯一信任的服务端证书：已下发保存的新证书优先，否则打包内置证书。
+     * 换证保存后旧内置证书立即失效，不再双信任——旧私钥不能再冒充服务端或下发证书。
+     * 已保存证书损坏时明确失败，不静默退回旧内置证书。
      */
+    fun currentCert(ctx: Context): X509Certificate? {
+        val f = downloadedCertFile(ctx)
+        if (f.exists()) {
+            val cert = loadDownloadedCert(ctx)
+            if (cert == null) Diag.log("[证书] 已保存的新服务端证书损坏，拒绝退回旧内置证书")
+            return cert
+        }
+        return loadAssetCert(ctx) ?: loadBuildConfigCert()
+    }
+
     fun trustedPublicKeys(ctx: Context): List<PublicKey> {
         if (pubLoaded) return cachedPubs
         synchronized(this) {
             if (pubLoaded) return cachedPubs
-            val pubs = mutableListOf<PublicKey>()
-            loadDownloadedCert(ctx)?.let { pubs.add(it.publicKey); cachedCertFp = certFingerprint(it) }
-            (loadPubFromAsset(ctx) ?: loadPubFromBuildConfig())?.let { if (it !in pubs) pubs.add(it) }
-            cachedPubs = pubs
+            val cert = currentCert(ctx)
+            cachedCertFp = cert?.let { certFingerprint(it) } ?: ""
+            cachedPubs = cert?.let { listOf(it.publicKey) } ?: emptyList()
             pubLoaded = true
-            if (pubs.isEmpty()) Diag.log("[证书] 未找到服务端证书（内置或已下发）")
+            if (cachedPubs.isEmpty()) Diag.log("[证书] 未找到可用的服务端证书（内置或已下发）")
             return cachedPubs
         }
     }
@@ -49,9 +59,7 @@ object Tls {
     /** 当前生效证书指纹（已下发优先，否则内置），入网时上报服务端校验。 */
     fun currentCertFingerprint(ctx: Context): String {
         trustedPublicKeys(ctx)
-        if (cachedCertFp.isNotEmpty()) return cachedCertFp
-        val cert = loadAssetCert(ctx) ?: loadBuildConfigCert()
-        return cert?.let { certFingerprint(it) } ?: ""
+        return cachedCertFp
     }
 
     fun certFingerprint(cert: X509Certificate): String =
@@ -77,28 +85,42 @@ object Tls {
     } catch (e: Exception) { null }
 
     /**
-     * 保存服务端下发的新证书：必须能被当前信任的旧公钥验过渡签名（签的是新证书 DER），
-     * 验不过拒绝保存。内容按 PEM/DER/base64 识别，不依赖后缀。
-     * 返回新证书指纹；已是同一张返回指纹但不重复保存/日志。
+     * 应用服务端下发的过渡链：每环证书由上一环私钥签名，从当前信任证书逐环验签前进，
+     * 离线期间连换多次也能追上。已越过的环跳过；接不上的环不保存，最终由 welcome 验签明确失败。
+     * 内容按 PEM/DER/base64 识别，不依赖后缀。返回最终信任证书指纹（无变化也返回，供服务端标记）。
      */
-    fun installRotatedCert(ctx: Context, certText: String, sigBase64: String): String? {
-        val cert = parseCertText(certText) ?: run {
-            Diag.log("[证书] 下发的新证书无法解析，拒绝保存"); return null
+    fun installCertChain(ctx: Context, chain: org.json.JSONArray?): String? {
+        var cur = currentCert(ctx) ?: run {
+            Diag.log("[证书] 无当前信任证书，无法验过渡链，拒绝保存"); return null
         }
-        val fp = certFingerprint(cert)
-        if (fp == currentCertFingerprint(ctx)) return fp
-        val sig = try { Base64.decode(sigBase64, Base64.DEFAULT) } catch (e: Exception) { null }
-        if (sig == null || trustedPublicKeys(ctx).none { verifyWith(it, cert.encoded, sig) }) {
-            Diag.log("[证书] 新证书过渡签名校验失败，拒绝保存")
-            return null
+        if (chain == null || chain.length() == 0) return certFingerprint(cur)
+        var changed = false
+        for (i in 0 until chain.length()) {
+            val step = chain.optJSONObject(i) ?: continue
+            val cert = parseCertText(step.optString("cert")) ?: continue
+            if (certFingerprint(cert) == certFingerprint(cur)) continue
+            val sig = try {
+                Base64.decode(step.optString("sig"), Base64.DEFAULT)
+            } catch (e: Exception) { null } ?: continue
+            if (verifyWith(cur.publicKey, cert.encoded, sig)) {
+                cur = cert
+                changed = true
+            }
         }
+        if (!changed) return certFingerprint(cur)
         return try {
             val pem = "-----BEGIN CERTIFICATE-----\n" +
-                Base64.encodeToString(cert.encoded, Base64.NO_WRAP).chunked(64).joinToString("\n") +
+                Base64.encodeToString(cur.encoded, Base64.NO_WRAP).chunked(64).joinToString("\n") +
                 "\n-----END CERTIFICATE-----\n"
-            downloadedCertFile(ctx).writeText(pem)
+            val tmp = java.io.File(ctx.filesDir, "server-cert.pem.tmp")
+            tmp.writeText(pem)
+            if (!tmp.renameTo(downloadedCertFile(ctx))) {
+                downloadedCertFile(ctx).delete()
+                if (!tmp.renameTo(downloadedCertFile(ctx))) throw java.io.IOException("rename failed")
+            }
             synchronized(this) { pubLoaded = false; cachedPubs = emptyList(); cachedCertFp = "" }
-            Diag.log("[证书] 已保存新服务端证书指纹=$fp")
+            val fp = certFingerprint(cur)
+            Diag.log("[证书] 已保存新服务端证书指纹=$fp（旧证书失效）")
             fp
         } catch (e: Exception) {
             Diag.log("[证书] 保存新证书失败：${e.message}"); null
@@ -127,27 +149,6 @@ object Tls {
         java.security.MessageDigest.getInstance("SHA-256").digest(k.encoded).joinToString(":") { "%02X".format(it) }
     } catch (e: Exception) {
         "?"
-    }
-
-    private fun loadPubFromAsset(ctx: Context): PublicKey? = try {
-        val bytes = ctx.assets.open("server_pubkey.crt").use { it.readBytes() }
-        parseCert(bytes)?.publicKey
-    } catch (e: Exception) {
-        Diag.log("读取 assets/server_pubkey.crt 失败：$e")
-        null
-    }
-
-    /** 兼容：仍支持构建时把 base64/PEM 直接注入 BuildConfig.SERVER_PUBKEY（本地调试用）。 */
-    private fun loadPubFromBuildConfig(): PublicKey? = try {
-        val raw = BuildConfig.SERVER_PUBKEY.trim()
-        when {
-            raw.isEmpty() -> null
-            raw.contains("BEGIN CERTIFICATE") -> parseCert(raw.toByteArray(Charsets.US_ASCII))?.publicKey
-            else -> parseCert(Base64.decode(raw.replace(Regex("\\s+"), ""), Base64.DEFAULT))?.publicKey
-        }
-    } catch (e: Exception) {
-        Diag.log("解析 BuildConfig.SERVER_PUBKEY 失败：${e.javaClass.simpleName} ${e.message ?: ""}")
-        null
     }
 
     private fun parseCert(bytes: ByteArray): X509Certificate? = try {

@@ -24,6 +24,12 @@ type AudioSink interface {
 	WriteAudio(deviceID, tenantID string, pcm []byte, sampleRate int)
 }
 
+// CertStep 过渡链一环：CertPEM 由上一环证书私钥签名。
+type CertStep struct {
+	CertPEM string
+	Sig     []byte
+}
+
 type Server struct {
 	St *store.Store
 	H  *hub.Hub
@@ -35,8 +41,8 @@ type Server struct {
 	DiagLogLines int
 	// OnNotifyClosed 客户端弹窗被用户关闭时回调（deviceID, 通知 id），供服务端标记已发送记录。
 	OnNotifyClosed func(deviceID, id string)
-	// CertTransition 换证过渡证明：旧私钥签的新证书，welcome 携带供离线设备换证。
-	CertTransition func() (certPEM string, sig []byte, ok bool)
+	// CertTransition 换证过渡链，welcome 携带供离线设备逐环验签换证。
+	CertTransition func() ([]CertStep, bool)
 	// OnCertRotated 客户端确认已保存新证书时回调。
 	OnCertRotated func(deviceID, fingerprint string)
 }
@@ -151,10 +157,14 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	}
 	welcome := map[string]any{"t": "welcome", "sign": serverSig}
 	if s.CertTransition != nil {
-		if certPEM, sig, ok := s.CertTransition(); ok {
-			welcome["certRotate"] = map[string]string{
-				"cert": certPEM, "sig": base64.StdEncoding.EncodeToString(sig),
+		if steps, ok := s.CertTransition(); ok {
+			chain := make([]map[string]string, 0, len(steps))
+			for _, st := range steps {
+				chain = append(chain, map[string]string{
+					"cert": st.CertPEM, "sig": base64.StdEncoding.EncodeToString(st.Sig),
+				})
 			}
+			welcome["certChain"] = chain
 		}
 	}
 	d.Send(welcome)
