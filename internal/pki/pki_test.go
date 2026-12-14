@@ -63,6 +63,25 @@ func writeFile(t *testing.T, dir, name string, b []byte) string {
 	return p
 }
 
+// 证书名称：CN 优先，其次 DNS/IP SAN，都没有为空（前端显示默认名）。
+func TestCertName(t *testing.T) {
+	cases := []struct {
+		cert *x509.Certificate
+		want string
+	}{
+		{&x509.Certificate{Subject: pkix.Name{CommonName: "example.com"}, DNSNames: []string{"a.example.com"}}, "example.com"},
+		{&x509.Certificate{DNSNames: []string{"a.example.com"}, IPAddresses: []net.IP{net.ParseIP("10.0.0.1")}}, "a.example.com"},
+		{&x509.Certificate{IPAddresses: []net.IP{net.ParseIP("10.0.0.1")}}, "10.0.0.1"},
+		{&x509.Certificate{}, ""},
+		{nil, ""},
+	}
+	for _, c := range cases {
+		if got := certName(c.cert); got != c.want {
+			t.Fatalf("certName=%q，期望 %q", got, c.want)
+		}
+	}
+}
+
 // 目录里什么都没有时必须报错，且不得生成任何文件（历史实现会静默生成一套新证书）。
 func TestEnsureMissingFilesFails(t *testing.T) {
 	dir := t.TempDir()
@@ -232,6 +251,9 @@ func TestGenerateAndRotate(t *testing.T) {
 		len(p.pending.cert.IPAddresses) != 1 || !p.pending.cert.IPAddresses[0].Equal(net.ParseIP("127.0.0.1")) {
 		t.Fatalf("自签 CN/SAN 应为 127.0.0.1，实际 CN=%q DNS=%v IP=%v",
 			p.pending.cert.Subject.CommonName, p.pending.cert.DNSNames, p.pending.cert.IPAddresses)
+	}
+	if info.Name != "127.0.0.1" {
+		t.Fatalf("证书名称应取 CN 127.0.0.1，实际 %q", info.Name)
 	}
 	years := time.Until(time.UnixMilli(info.NotAfter)).Hours() / 24 / 365
 	if years < 9.9 || years > 10.1 {

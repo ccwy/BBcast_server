@@ -72,8 +72,10 @@ type Step struct {
 	Sig     []byte
 }
 
-// Info 证书摘要，供前端展示。
+// Info 证书摘要，供前端展示。Name 为证书名称（CN 优先，其次 DNS/IP SAN，
+// 都没有时为空、前端显示默认名）；前端默认只显示名称，指纹折叠展开才看。
 type Info struct {
+	Name        string   `json:"name"`
 	Subject     string   `json:"subject"`
 	Issuer      string   `json:"issuer"`
 	Serial      string   `json:"serial"`
@@ -91,6 +93,27 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n])
 }
 
+// certName 证书名称：CN → 首个 DNS SAN → 首个 IP SAN → 空（前端默认名）。
+func certName(c *x509.Certificate) string {
+	if c == nil {
+		return ""
+	}
+	if cn := strings.TrimSpace(c.Subject.CommonName); cn != "" {
+		return truncateRunes(cn, 128)
+	}
+	for _, d := range c.DNSNames {
+		if d = strings.TrimSpace(d); d != "" {
+			return truncateRunes(d, 128)
+		}
+	}
+	for _, ip := range c.IPAddresses {
+		if ip != nil {
+			return ip.String()
+		}
+	}
+	return ""
+}
+
 func (m *material) info() *Info {
 	if m == nil {
 		return nil
@@ -105,6 +128,7 @@ func (m *material) info() *Info {
 		dnsOut[i] = truncateRunes(d, 255)
 	}
 	return &Info{
+		Name:      certName(m.cert),
 		Subject:   truncateRunes(m.cert.Subject.String(), 256),
 		Issuer:    truncateRunes(m.cert.Issuer.String(), 256),
 		Serial:    truncateRunes(m.cert.SerialNumber.Text(16), 128),

@@ -9,13 +9,38 @@ mountNav('cert');
 let status = null;
 let busy = false;
 const MAX_UPLOAD_BYTES = 1024 * 1024;
+// 指纹默认折叠隐藏，点展开才显示；展开状态按指纹记住，5 秒轮询重渲染不收起。
+const expandedFps = new Set();
+
+function certName(c) {
+  return c?.name || t('cert_name_default');
+}
+
+function fpToggleHtml(c) {
+  const fp = c.fingerprint || '';
+  const expanded = expandedFps.has(fp);
+  return '<button type="button" class="btn btn-sm btn-outline-secondary ms-2" data-cert-fp="' +
+    esc(fp) + '">' + esc(t(expanded ? 'cert_fp_collapse' : 'cert_fp_expand')) + '</button>' +
+    (expanded
+      ? '<div class="text-break mt-1">' + esc(t('cert_fingerprint')) + '：' + esc(fp || '-') + '</div>'
+      : '');
+}
 
 function certHtml(c) {
   if (!c) return '<span class="text-secondary">' + esc(t('cert_none')) + '</span>';
-  return '<div class="text-break">' + esc(t('cert_subject')) + '：' + esc(c.subject || '-') + '</div>' +
-    '<div class="text-break">' + esc(t('cert_validity')) + '：' + esc(fmtDateTime(c.notBefore)) + ' ~ ' + esc(fmtDateTime(c.notAfter)) + '</div>' +
-    '<div class="text-break">' + esc(t('cert_fingerprint')) + '：' + esc(c.fingerprint || '-') + '</div>';
+  return '<div class="text-break">' + esc(t('cert_name')) + '：' + esc(certName(c)) + fpToggleHtml(c) + '</div>' +
+    '<div class="text-break">' + esc(t('cert_subject')) + '：' + esc(c.subject || '-') + '</div>' +
+    '<div class="text-break">' + esc(t('cert_validity')) + '：' + esc(fmtDateTime(c.notBefore)) + ' ~ ' + esc(fmtDateTime(c.notAfter)) + '</div>';
 }
+
+// 展开/收起指纹按钮（当前/待更换/记录共用，事件委托防重渲染丢监听）。
+document.addEventListener('click', e => {
+  const b = e.target.closest?.('[data-cert-fp]');
+  if (!b) return;
+  const fp = b.getAttribute('data-cert-fp');
+  if (expandedFps.has(fp)) expandedFps.delete(fp); else expandedFps.add(fp);
+  render();
+});
 
 // 操作进行中禁用生成/上传/更换/补发，防重复提交；更换/补发另受 pending/previous 存在与否约束。
 function syncButtons() {
@@ -73,7 +98,7 @@ function renderRecords() {
     const statusKey = rec.status === 'in_use' ? 'cert_status_in_use'
       : rec.status === 'used' ? 'cert_status_used' : 'cert_status_unused';
     tr.innerHTML =
-      '<td class="text-break">' + esc(rec.fingerprint || '-') + '</td>' +
+      '<td class="text-break">' + esc(certName(rec)) + fpToggleHtml(rec) + '</td>' +
       '<td class="text-break">' + esc(fmtDateTime(rec.notBefore)) + ' ~ ' + esc(fmtDateTime(rec.notAfter)) + '</td>' +
       '<td>' + esc(fmtDateTime(rec.createdAt)) + '</td>' +
       '<td>' + esc(t(statusKey)) + '</td>';
