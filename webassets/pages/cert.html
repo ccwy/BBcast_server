@@ -15,9 +15,9 @@
   <section id="tab-cert">
     <div class="row g-3">
       <div class="col-lg-6">
-        <strong data-i18n="cert_current">当前证书</strong>
+        <strong class="bb-card-title" data-i18n="cert_current">当前证书</strong>
         <div id="certCurrent" class="mt-2 small text-break"></div>
-        <strong class="d-block mt-3" data-i18n="cert_pending">待更换证书</strong>
+        <strong class="bb-card-title d-block mt-3" data-i18n="cert_pending">待更换证书</strong>
         <div id="certPending" class="mt-2 small text-break"></div>
         <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
           <label class="d-flex align-items-center gap-1 small"><span data-i18n="cert_name">证书名称</span><input id="certName" type="text" class="form-control form-control-sm" style="width:160px" maxlength="64" data-i18n-ph="cert_name_ph" placeholder="如 家里服务器"></label>
@@ -38,7 +38,7 @@
         <p class="small text-secondary mt-2" data-i18n="cert_hint">生成后不生效，点击更换才替换服务端证书并经 WSS 下发在线设备；离线已入网设备上线自动换证，未入网旧客户端需用新证书重新打包。</p>
       </div>
       <div class="col-lg-6">
-        <strong data-i18n="cert_devices">设备换证状态</strong>
+        <strong class="bb-card-title" data-i18n="cert_devices">设备换证状态</strong>
         <div class="table-responsive mt-2">
           <table class="table table-sm table-hover align-middle">
             <thead><tr>
@@ -54,7 +54,7 @@
     </div>
     <div class="row g-3 mt-1">
       <div class="col-12">
-        <strong data-i18n="cert_records">证书记录</strong>
+        <strong class="bb-card-title" data-i18n="cert_records">证书记录</strong>
         <div class="table-responsive mt-2">
           <table class="table table-sm table-hover align-middle">
             <thead><tr>

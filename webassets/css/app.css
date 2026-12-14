@@ -263,10 +263,12 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 .live-grid { display: grid; grid-template-columns: 280px minmax(0,1fr) 380px; gap: 12px; align-items: start; }
 .live-grid .live-stage { max-width: min(1280px, 100%); margin: 0 auto; width: var(--live-w, 100%); }
 .live-side { background: var(--bb-surface-2); border: 1px solid var(--bb-border); border-radius: 12px; padding: 10px; max-height: 74vh; overflow: auto; }
-.live-panel-title { font-size: 12px; color: var(--bb-muted); margin: 8px 2px 6px; letter-spacing: .5px; }
+/* 卡片/区块标题统一加大加粗强色，与正文小字拉开辨识度（设备状态/客户端权限/诊断日志及各页同类标题） */
+.live-panel-title, .bb-card-title, .card-title { font-size: 15px; font-weight: 700; color: var(--bb-text-strong); letter-spacing: .3px; }
+.live-panel-title { margin: 8px 2px 6px; }
 .live-collapse { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 0; background: transparent; border: 0; text-align: left; cursor: pointer; }
 .live-collapse:hover { color: var(--bb-text); }
-.live-chevron { font-size: 10px; line-height: 1; transition: transform .15s ease; }
+.live-chevron { font-size: 12px; line-height: 1; transition: transform .15s ease; }
 .live-collapse.collapsed .live-chevron { transform: rotate(-90deg); }
 .live-statusbar { display: flex; flex-direction: column; gap: 6px; padding: 4px 2px 8px; border-bottom: 1px solid var(--bb-border); }
 .lsb-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--bb-text); flex-wrap: wrap; }
@@ -479,7 +481,7 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 .bb-diag-panel{width:min(520px,92vw);background:var(--bb-surface-2);border:1px solid var(--bb-border);border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.55);overflow:hidden}
 .bb-diag-head{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--bb-surface);cursor:grab;touch-action:none;user-select:none}
 .bb-diag-head:active{cursor:grabbing}
-.bb-diag-title{font-size:13px;font-weight:600;color:var(--bb-text-strong)}
+.bb-diag-title{font-size:15px;font-weight:700;color:var(--bb-text-strong)}
 .bb-diag-actions{display:flex;gap:6px}
 .bb-diag-btn{width:28px;height:28px;border-radius:50%;border:1px solid var(--bb-border);background:var(--bb-surface-3);color:var(--bb-text);cursor:pointer;line-height:1}
 .bb-diag-body{height:46vh;overflow:auto;padding:8px 10px;background:var(--bb-diag-bg);border-top:1px solid var(--bb-border);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;font-weight:600;line-height:1.65;color:var(--bb-diag-text);white-space:pre-wrap;word-break:break-all}
@@ -570,6 +572,6 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 html.bb-theme-switching *,html.bb-theme-switching *::before,html.bb-theme-switching *::after{transition:none!important}
 
 /* 浅色次要标签加粗：小字灰字在白底不再发虚（截图反馈） */
-[data-bs-theme="light"] .dev-k,[data-bs-theme="light"] .lsb-k,[data-bs-theme="light"] .lsb-u,[data-bs-theme="light"] .live-panel-title,[data-bs-theme="light"] .bb-track-meta,[data-bs-theme="light"] .text-secondary,[data-bs-theme="light"] .perm-line{font-weight:600}
+[data-bs-theme="light"] .dev-k,[data-bs-theme="light"] .lsb-k,[data-bs-theme="light"] .lsb-u,[data-bs-theme="light"] .bb-track-meta,[data-bs-theme="light"] .text-secondary,[data-bs-theme="light"] .perm-line{font-weight:600}
 [data-bs-theme="light"] .dev-switch-ctl .form-check-input:disabled{opacity:.8}
 [data-bs-theme="light"] .bb-vol:disabled{opacity:.7}

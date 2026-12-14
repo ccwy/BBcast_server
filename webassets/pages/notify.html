@@ -15,7 +15,7 @@
   <section id="tab-notify">
     <div class="row g-3">
       <div class="col-lg-6">
-        <strong data-i18n="notify_send">发送通知到设备</strong>
+        <strong class="bb-card-title" data-i18n="notify_send">发送通知到设备</strong>
         <div class="mt-2 d-grid gap-2">
           <input id="notifyTitle" type="hidden" class="form-control form-control-sm" data-i18n-ph="notify_title_ph" placeholder="标题" value="系统消息">
           <div>
@@ -34,7 +34,7 @@
             <span id="notifySendMsg" class="small text-danger"></span>
           </div>
         </div>
-        <div class="d-flex align-items-center gap-2 mt-3 mb-2"><strong data-i18n="notify_sent">已发送记录</strong><button id="notifySentBatchDelete" class="btn btn-sm btn-outline-danger" data-i18n="batch_delete" disabled>批量删除</button></div>
+        <div class="d-flex align-items-center gap-2 mt-3 mb-2"><strong class="bb-card-title" data-i18n="notify_sent">已发送记录</strong><button id="notifySentBatchDelete" class="btn btn-sm btn-outline-danger" data-i18n="batch_delete" disabled>批量删除</button></div>
         <div class="table-responsive">
           <table class="table table-sm table-hover align-middle">
             <thead><tr>
@@ -52,7 +52,7 @@
       </div>
       <div class="col-lg-6">
         <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
-          <strong data-i18n="notify_live">设备通知栏（实时）</strong>
+          <strong class="bb-card-title" data-i18n="notify_live">设备通知栏（实时）</strong>
           <button id="notifyRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
           <button id="notifyCopyAll" disabled class="btn btn-sm btn-outline-secondary" data-i18n="notify_copy_all">复制全部</button>
           <button id="notifyClear" disabled class="btn btn-sm btn-outline-danger" data-i18n="notify_clear">清理</button>
