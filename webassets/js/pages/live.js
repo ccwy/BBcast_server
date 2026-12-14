@@ -1,7 +1,7 @@
 // 实时画面页：WebSocket 消息路由 + 画面开关/帧率 + 各功能模块装配
 import { $, fmtBitrate } from '../core/dom.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
-import { currentDeviceId, onDeviceChange, onDevicesChange, getDevices, renderStatus } from '../core/devices.js';
+import { currentDeviceId, onDeviceChange, onDevicesChange, getDevices, renderStatus, deviceNoticeKey } from '../core/devices.js';
 import { api, logout } from '../core/auth.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
@@ -196,18 +196,20 @@ function canInput() {
 
 function syncLiveControls() {
   const curDev = getDevices().find(x => x.id === currentDeviceId());
-  const hasDevice = !!curDev && curDev.online !== false;
+  // hasDevice 只表示当前设备在线可用（控件禁用）；提示文案另走 deviceNoticeKey 区分无设备/离线，
+  // 此前离线也并入 hasDevice=false，离线分支永远走不到、误显暂无设备。
+  const hasDevice = !!curDev && curDev.online === true;
   const li = $('#liveInfo');
   if (li && !state.livePlaying) {
-    const d = getDevices().find(x => x.id === currentDeviceId());
-    if (!hasDevice) li.textContent = t('err_no_device');
-    else if (d && !d.online) li.textContent = t('err_device_offline');
+    const notice = deviceNoticeKey();
+    if (notice) li.textContent = t(notice);
+    else if (li.textContent === t('err_no_device') || li.textContent === t('err_device_offline')) li.textContent = '';
   }
   const screen = permOk('screen');
   const mic = permOk('microphone');
   const live = $('#liveToggle');
   if (live) {
-    live.disabled = !hasDevice || state.shotMode || state.virtualMode ||
+    live.disabled = (!hasDevice && !state.livePlaying) || state.shotMode || state.virtualMode ||
       (screen === false && !state.livePlaying);
     live.title = state.shotMode || state.virtualMode ? t('live_shot_only_one') :
       ((screen === false && !state.livePlaying) ? t('live_need_screen') : '');
@@ -278,7 +280,7 @@ function syncShotToggle() {
   // 无采集权限（既无 Android11+ 无障碍截图，也未授权 ADB）时隐藏“看屏模式”按钮；
   // 正在看屏(state.shotMode)时保持可见，便于停止；sdk=0（状态未上报）时不隐藏，避免误藏。
   el.classList.toggle('d-none', capturePermMissing() && !state.shotMode);
-  el.disabled = (!ok && !state.shotMode) || (state.livePlaying && !state.shotMode);
+  el.disabled = (!ok && !state.shotMode) || (state.livePlaying && !state.shotMode) || (deviceNoticeKey() !== '' && !state.shotMode);
   el.title = (state.livePlaying && !state.shotMode) ? t('live_shot_only_one') :
     (ok ? t('live_shot_title') : t('live_shot_unsupported'));
 }
@@ -293,7 +295,7 @@ function syncVirtualToggle() {
   const sdkOk = state.sdk >= 29;
   // 设备系统低于 Android 10 时虚拟屏根本不可用，直接隐藏，而不是只置灰。
   el.classList.toggle('d-none', !currentDeviceId() || !sdkOk);
-  el.disabled = !currentDeviceId() || state.virtualStarting || state.virtualStopping ||
+  el.disabled = !currentDeviceId() || (deviceNoticeKey() !== '' && !state.virtualMode) || state.virtualStarting || state.virtualStopping ||
     (!state.virtualMode && (state.livePlaying || state.shotMode || !virtualSupported()));
   el.title = state.virtualMode ? t('live_virtual_hint') :
     (!sdkOk ? t('live_virtual_need_android10') :
@@ -395,7 +397,8 @@ async function postStopOp(op) {
 }
 
 async function startShotMode() {
-  if (!currentDeviceId()) { $('#liveInfo').textContent = t('err_no_device'); return; }
+  const notice = deviceNoticeKey();
+  if (notice) { $('#liveInfo').textContent = t(notice); return; }
   if (!shotSupported()) { $('#liveInfo').textContent = t('live_shot_unsupported'); return; }
   if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
   if (state.livePlaying && !state.shotMode) { try { await stopLive(); } catch (_) {} }
@@ -442,7 +445,8 @@ async function stopShotMode() {
 
 async function startVirtual() {
   if (state.virtualStopping) return;
-  if (!currentDeviceId()) { $('#liveInfo').textContent = t('err_no_device'); return; }
+  const notice = deviceNoticeKey();
+  if (notice) { $('#liveInfo').textContent = t(notice); return; }
   if (!virtualSupported()) { $('#liveInfo').textContent = t('live_virtual_need_adb'); return; }
   if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
   if (state.livePlaying && !state.virtualMode) { try { await stopLive(); } catch (_) {} }
@@ -546,7 +550,8 @@ async function stopVirtual() {
 }
 
 async function startLive() {
-  if (!currentDeviceId()) { $('#liveInfo').textContent = t('err_no_device'); return; }
+  const notice = deviceNoticeKey();
+  if (notice) { $('#liveInfo').textContent = t(notice); return; }
   if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
   if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
   // 采集权限闸门：设备未授权屏幕采集时直接阻止，避免开了画面却一直黑屏

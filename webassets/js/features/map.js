@@ -886,7 +886,8 @@ function drawTrack(points, fit) {
 }
 
 async function toggleTrack() {
-  if (needDevice()) { setHint(t('err_no_device')); return; }
+  const notice = deviceNotice();
+  if (notice && !activeTrackId) { setHint(notice); return; }
   const active = !!activeTrackId;
   const btn = $('#trackBtn');
   if (btn) btn.disabled = true;

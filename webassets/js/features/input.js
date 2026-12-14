@@ -1,7 +1,7 @@
 // 远程填字：先点按画面里的输入框，再在这里输入并发送到设备当前焦点输入框
 import { $ } from '../core/dom.js';
 import { api } from '../core/auth.js';
-import { currentDeviceId } from '../core/devices.js';
+import { deviceNoticeKey } from '../core/devices.js';
 import { t } from '../core/i18n.js';
 
 export function setupInput() {
@@ -18,7 +18,8 @@ export function setupInput() {
   async function send() {
     const value = text.value;
     if (!value) { hint.textContent = t('remote_empty'); return; }
-    if (!currentDeviceId()) { hint.textContent = t('err_no_device'); return; }
+    const notice = deviceNoticeKey();
+    if (notice) { hint.textContent = t(notice); return; }
     try {
       const r = await api('/api/text', { method: 'POST', body: value });
       const j = await r.json().catch(() => ({}));

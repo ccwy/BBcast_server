@@ -1,7 +1,7 @@
 // 音频：内置 / 麦克风（服务端控制 + WebAudio 播放）
 import { $ } from '../core/dom.js';
 import { api } from '../core/auth.js';
-import { currentDeviceId } from '../core/devices.js';
+import { deviceNoticeKey } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { createAacDecoder } from './aac.js';
 
@@ -85,7 +85,8 @@ export function setupAudio(c) {
   ctx = c;
   const b = $('#audioToggle'), s = $('#audioSource');
   if (b) b.onclick = () => {
-    if (!currentDeviceId()) { setAudioHint(t('err_no_device')); return; }
+    const notice = deviceNoticeKey();
+    if (notice && !audioOn) { setAudioHint(t(notice)); return; }
     if (!audioOn) { ensureAudio(); audioStart(); } else { audioStop(); }
   };
   if (s) s.onchange = () => { if (audioOn) { audioStop(); setTimeout(audioStart, 300); } };

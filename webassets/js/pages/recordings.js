@@ -2,7 +2,7 @@
 import WaveSurfer from '../../lib/wavesurfer.esm.js';
 import { $ } from '../core/dom.js';
 import { api } from '../core/auth.js';
-import { currentDeviceId, onDevicesChange, devState, fetchDevices } from '../core/devices.js';
+import { currentDeviceId, onDevicesChange, devState, fetchDevices, deviceNoticeKey } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
@@ -60,8 +60,9 @@ function fmtTime(v) {
 }
 
 function needDevice() {
-  if (currentDeviceId()) return true;
-  setMsg(t('err_no_device'));
+  const notice = deviceNoticeKey();
+  if (!notice) return true;
+  setMsg(t(notice));
   return false;
 }
 

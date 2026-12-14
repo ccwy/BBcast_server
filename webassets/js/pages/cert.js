@@ -86,7 +86,8 @@ function render() {
     const b = document.createElement('button');
     b.className = 'btn btn-sm ' + (shown ? 'btn-danger' : 'btn-success');
     b.textContent = t(shown ? 'cert_pick_shown' : 'cert_pick_hidden');
-    b.disabled = busy || pickPending.has(d.id);
+    b.disabled = busy || !d.online || pickPending.has(d.id);
+    if (!d.online) b.title = t('err_device_offline');
     b.onclick = () => togglePick(d, shown);
     td.appendChild(b);
     tr.appendChild(td);

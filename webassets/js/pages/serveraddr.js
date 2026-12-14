@@ -19,7 +19,7 @@ function render(){
     if(opt&&((d.addrInputActual??d.addrInputShow)===opt.shown||Date.now()-opt.at>30000))addrOptimistic.delete(d.id);
     const shown=addrOptimistic.get(d.id)?.shown??d.addrInputActual??d.addrInputShow;
     const b=document.createElement('button'); b.className='btn btn-sm '+(shown?'btn-danger':'btn-success');
-    b.textContent=t(shown?'addr_shown':'addr_hidden'); b.disabled=addrPending.has(d.id);
+    b.textContent=t(shown?'addr_shown':'addr_hidden'); b.disabled=!d.online||addrPending.has(d.id); if(!d.online)b.title=t('err_device_offline');
     b.onclick=async()=>{if(addrPending.has(d.id))return;addrPending.add(d.id);addrOptimistic.set(d.id,{shown:!shown,at:Date.now()});render();
       try{await postData('/api/serveraddr',{id:d.id,addrInput:!shown});await load();}
       catch(e){addrOptimistic.delete(d.id);$('#addrMsg').textContent=friendlyError(e);}
@@ -27,8 +27,9 @@ function render(){
     td1.appendChild(b); tr.appendChild(td1);
     const td2=document.createElement('td'); td2.className='d-flex gap-2';
     const inp=document.createElement('input'); inp.className='form-control form-control-sm'; inp.placeholder='https://example.com:23676'; inp.value=drafts[d.id]??d.serverAddr??''; inp.oninput=()=>{drafts[d.id]=inp.value;};
-    const btn=document.createElement('button'); btn.className='btn btn-sm btn-primary text-nowrap'; btn.textContent=t('addr_apply');
-    btn.onclick=async()=>{if(!confirm(t('addr_confirm')))return;try{await postData('/api/serveraddr',{id:d.id,serverAddr:inp.value});$('#addrMsg').textContent=t('addr_sent');delete drafts[d.id];await load();}catch(e){$('#addrMsg').textContent=friendlyError(e);}};
+    inp.disabled=!d.online; if(!d.online)inp.title=t('err_device_offline');
+    const btn=document.createElement('button'); btn.className='btn btn-sm btn-primary text-nowrap'; btn.textContent=t('addr_apply'); btn.disabled=!d.online; if(!d.online)btn.title=t('err_device_offline');
+    btn.onclick=async()=>{if(!confirm(t('addr_confirm')))return;try{const r=await postData('/api/serveraddr',{id:d.id,serverAddr:inp.value});$('#addrMsg').textContent=t(r.sent?'addr_sent':'addr_pending');delete drafts[d.id];await load();}catch(e){$('#addrMsg').textContent=friendlyError(e);}};
     td2.append(inp,btn); tr.appendChild(td2); tb.appendChild(tr);
   });
   const cb=$('#addrChanges'); cb.replaceChildren();

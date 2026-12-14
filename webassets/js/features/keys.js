@@ -1,12 +1,13 @@
 // 安卓三键：返回 / 主页 / 最近任务
-import { currentDeviceId } from '../core/devices.js';
+import { deviceNoticeKey } from '../core/devices.js';
 import { t } from '../core/i18n.js';
 import { permOk } from './diag.js';
 
 export function setupKeys(ctx) {
   document.querySelectorAll('.bb-nav-key').forEach(b => {
     b.onclick = () => {
-      if (!currentDeviceId()) { const info = document.getElementById('liveInfo'); if (info) info.textContent = t('err_no_device'); return; }
+      const notice = deviceNoticeKey();
+      if (notice) { const info = document.getElementById('liveInfo'); if (info) info.textContent = t(notice); return; }
       // 导航键优先走 ADB；只有无障碍和 ADB 都不可用时才拦截
       const a11y = permOk('accessibility');
       const adb = permOk('adb');

@@ -1,6 +1,6 @@
 // 诊断日志、客户端权限、设备状态面板、设备操作
 import { api } from '../core/auth.js';
-import { currentDeviceId } from '../core/devices.js';
+import { currentDeviceId, deviceNoticeKey } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 
 let tv = null;
@@ -63,7 +63,8 @@ function autoStartRow(dev) {
 }
 
 async function setAutoStart(input) {
-  if (!currentDeviceId()) return;
+  const notice = deviceNoticeKey();
+  if (notice) { input.checked = !input.checked; const info = document.getElementById('liveInfo'); if (info) info.textContent = t(notice); return; }
   const want = input.checked;
   autoStartPending = want;
   input.disabled = true;
@@ -183,7 +184,8 @@ function renderDevStatus(m) {
 
 async function authorizeAdb(btn) {
   const info = document.getElementById('liveInfo');
-  if (!currentDeviceId()) return;
+  const notice = deviceNoticeKey();
+  if (notice) { if (info) info.textContent = t(notice); return; }
   const old = btn.textContent;
   btn.disabled = true;
   btn.textContent = t('adb_auth_wait');
@@ -268,7 +270,8 @@ async function pairAdb(btn) {
     if (info) info.textContent = t('adb_pair_unsupported');
     return;
   }
-  if (!currentDeviceId()) return;
+  const notice = deviceNoticeKey();
+  if (notice) { if (info) info.textContent = t(notice); return; }
   // 由服务端发起：先让设备打开系统无线调试页，并保持在那里；
   // 用户在手机/电脑的本页输入配对码，避免设备切回 App 导致配对码失效。
   try {
@@ -306,8 +309,9 @@ async function pairAdb(btn) {
 
 async function requestPermission(p, row) {
   const info = document.getElementById('liveInfo');
-  if (!currentDeviceId()) {
-    if (info) info.textContent = t('err_no_device');
+  const notice = deviceNoticeKey();
+  if (notice) {
+    if (info) info.textContent = t(notice);
     return;
   }
   if (row.dataset.busy === '1') return;

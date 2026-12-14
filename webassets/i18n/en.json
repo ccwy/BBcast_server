@@ -628,6 +628,7 @@
   "addr_apply": "Apply & Push",
   "addr_confirm": "Client will disconnect and reconnect to the new address. Continue?",
   "addr_sent": "Pushed",
+  "addr_pending": "Device did not receive it online; new address saved and will be pushed on its next connection to this server",
   "addr_src_server": "Server",
   "addr_src_client": "Client",
   "contacts_perm_tip": "Contacts permission not granted on the device; enable it on the device and refresh",
