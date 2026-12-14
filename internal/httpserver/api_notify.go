@@ -181,7 +181,7 @@ func (s *Server) handleNotifyList(w http.ResponseWriter, r *http.Request, sess *
 	s.relayData(w, r, sess, "notify_list", map[string]any{"limit": queryLimit(r, 100, 200)}, 15000)
 }
 
-// handleNotifyClear 清理设备端已读取的通知列表（relay notify_clear，不删系统通知栏本身）。
+// handleNotifyClear 清理设备通知栏通知并清已读列表（relay notify_clear，设备端经监听服务取消系统通知）。
 func (s *Server) handleNotifyClear(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")

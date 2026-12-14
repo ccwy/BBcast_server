@@ -50,8 +50,9 @@ function render() {
     clr.onclick = async () => {
       clr.disabled = true;
       try {
-        await postData('/api/notify/clear', { key: it.id });
+        const d = await postData('/api/notify/clear', { key: it.id });
         await loadList();
+        showClearResult(d);
       } catch (e) {
         $('#notifyMsg').textContent = friendlyError(e);
         clr.disabled = false;
@@ -164,6 +165,13 @@ async function loadList() {
   }
 }
 
+// 清理结果：系统保留的不可清通知/监听未连接必须明说，不能只看列表消失就当清理成功。
+function showClearResult(d) {
+  if (!d) return;
+  if (d.systemKept > 0) $('#notifyMsg').textContent = t('notify_clear_kept', d.systemKept);
+  else if (d.listenerConnected === false) $('#notifyMsg').textContent = t('notify_clear_no_listener');
+}
+
 async function loadSent() {
   try {
     const d = await getData('/api/notify/sent');
@@ -191,8 +199,9 @@ $('#notifyCopyAll').onclick = e => copyText(
 $('#notifyClear').onclick = async () => {
   if (!confirm(t('notify_clear_confirm'))) return;
   try {
-    await postData('/api/notify/clear', {});
+    const d = await postData('/api/notify/clear', {});
     await loadList();
+    showClearResult(d);
   } catch (e) {
     $('#notifyMsg').textContent = friendlyError(e);
   }

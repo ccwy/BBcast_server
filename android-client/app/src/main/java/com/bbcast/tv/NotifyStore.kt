@@ -29,10 +29,11 @@ object NotifyStore {
     private val items = ConcurrentLinkedDeque<Item>()
     private val lock = Any()
     /**
-     * 已清理通知的 key（只清已读列表、不删系统通知栏）。
-     * 通知仍在通知栏时，内容更新或监听重连灌入活动通知都会再次回调；
-     * 不记住已清理 key，刚清掉的条目就会在下一次轮询“复活”，看起来清理没反应
-     * （用户在安卓 9 复现）。系统真正移除该通知后解除抑制，
+     * 已清理通知的 key。清理会先经监听服务取消系统通知栏通知
+     * （cancelNotification/cancelAllNotifications，见 clearList）；
+     * 系统保留的不可清通知（持续/前台服务等）仍在通知栏，
+     * 其内容更新或监听重连灌入会再次回调，不记住已清理 key 就会在
+     * 下一次轮询“复活”。系统真正移除该通知后解除抑制，
      * 同 id 的新通知仍可正常显示。
      */
     private val clearedKeys = LinkedHashSet<String>()
@@ -91,43 +92,129 @@ object NotifyStore {
         }
     }
 
-    private fun activeKeys(): Set<String>? = try {
-        listener?.activeNotifications?.map { it.key }?.toSet()
+    private fun activeNotifications() = try {
+        // 未绑定（onListenerConnected 前/断开后）时系统返回 null，取消调用也会被静默忽略，
+        // 必须以此判连接，不能只看 listener 引用是否非空。
+        listener?.activeNotifications?.toList()
     } catch (_: Exception) { null }
 
+    /** 暂缓通知 API 26+ 才有；低版本无此概念返回空。暂缓的不在活动列表里，全部清理靠 cancelAll 一并取消。 */
+    private fun snoozedNotifications() = try {
+        if (Build.VERSION.SDK_INT >= 26) listener?.snoozedNotifications?.toList().orEmpty()
+        else emptyList()
+    } catch (_: Exception) { emptyList() }
+
     /**
-     * 清理已读列表（key 空=全部）。全部清理同时抑制当前活动通知，
-     * 含未进列表（超上限/空内容）的条目，防止其更新后冒出来。
-     * 一条中文诊断日志定位：指令是否到达、清理前后数量、监听是否连接。
+     * 清理通知（key 空=全部）：真正取消设备系统通知栏通知，并清已读列表。
+     * 各 SDK 差异（minSdk 23）：
+     * - cancelNotification(key)/cancelNotifications(keys)/cancelAllNotifications 均 API 21+，
+     *   全部版本统一用 key 版（旧 pkg/tag/id 版 API 21 起已失效，不用）。
+     * - 须 onListenerConnected 后调用，未绑定时系统静默忽略；以 activeNotifications 非空判绑定。
+     *   未绑定但已授权时 API 24+ requestRebind 请求重绑（API 23 无此 API），本次明确回传未连接。
+     * - 持续/不可清（FLAG_ONGOING_EVENT/FLAG_NO_CLEAR）、前台服务、气泡（API 30+）通知
+     *   系统保留（含安卓 13+ 前台服务可滑动关闭也只是 SystemUI 行为，监听取消仍被系统拒绝），
+     *   这类只清列表并抑制复活，数量回传前端明示，不冒充已清理。
+     * - 暂缓通知 API 26+：不在活动列表，全部清理时 cancelAll 一并取消，计数与复查包含暂缓。
+     * - 分组：清摘要连带子通知，清最后一个子通知连带摘要，避免摘要残留/子通知残留列表。
+     * - API 31+ 监听类型过滤：清单不写 default_filter_types 即允许全部类型，不主动收窄。
+     * 系统取消是异步投递的，请求后短轮询活动+暂缓通知确认结果；一条中文诊断日志定位。
+     * 只删本进程内存列表不会动系统通知栏——此前实现正是如此，安卓 9 上表现为清理无效。
      */
-    fun clearList(key: String): JSONObject {
-        val active = activeKeys()
+    fun clearList(ctx: Context, key: String): JSONObject {
+        val svc = listener
+        val activeBefore = activeNotifications()
+        val bound = svc != null && activeBefore != null
+        val snoozedBefore = if (bound) snoozedNotifications() else emptyList()
+        val all = (activeBefore.orEmpty() + snoozedBefore).distinctBy { it.key }
+        // 单条展开分组：摘要->全部子通知；最后一个子通知->摘要
+        val targets = when {
+            key.isEmpty() -> all
+            else -> {
+                val t = all.firstOrNull { it.key == key }
+                when {
+                    t == null -> emptyList()
+                    (t.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0 ->
+                        all.filter { it.groupKey == t.groupKey }
+                    t.isGroup -> {
+                        val siblings = all.filter {
+                            it.groupKey == t.groupKey && it.key != t.key &&
+                                (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
+                        }
+                        if (siblings.isEmpty()) all.filter { it.groupKey == t.groupKey } else listOf(t)
+                    }
+                    else -> listOf(t)
+                }
+            }
+        }
+        fun dismissable(sbn: android.service.notification.StatusBarNotification): Boolean {
+            val f = sbn.notification.flags
+            return sbn.isClearable &&
+                (f and Notification.FLAG_FOREGROUND_SERVICE) == 0 &&
+                (Build.VERSION.SDK_INT < 30 || (f and Notification.FLAG_BUBBLE) == 0)
+        }
+        val dismissKeys = targets.filter(::dismissable).map { it.key }
+        var kept = targets.size - dismissKeys.size
+
         val before: Int
         val cleared: Int
         val remaining: Int
         val suppressed: Int
         synchronized(lock) {
             before = items.size
-            if (key.isEmpty()) {
-                val keys = items.map { it.id }.toSet() + active.orEmpty()
-                rememberCleared(keys)
-                cleared = items.count { it.id in keys }
-                items.removeIf { it.id in keys }
-            } else {
-                rememberCleared(listOf(key))
-                cleared = items.count { it.id == key }
-                items.removeIf { it.id == key }
-            }
+            val keys = if (key.isEmpty()) items.map { it.id }.toSet() + targets.map { it.key }
+                       else targets.map { it.key }.toSet() + key
+            rememberCleared(keys)
+            cleared = items.count { it.id in keys }
+            items.removeIf { it.id in keys }
             remaining = items.size
             suppressed = clearedKeys.size
         }
-        Diag.log("[通知] 清理已读列表：范围=${if (key.isEmpty()) "全部" else "单条"} " +
-            "清理前=$before 清理=$cleared 清理后=$remaining 抑制已清理=$suppressed " +
-            "监听=${if (listener != null) "已连接" else "未连接"} " +
-            "活动通知=${active?.size?.toString() ?: "未知"} SDK=${Build.VERSION.SDK_INT}（不删系统通知栏）")
+
+        var requested = 0
+        var rebindRequested = false
+        if (bound && dismissKeys.isNotEmpty()) {
+            try {
+                if (key.isEmpty()) svc!!.cancelAllNotifications()
+                else svc!!.cancelNotifications(dismissKeys.toTypedArray())
+                requested = dismissKeys.size
+            } catch (_: Exception) { /* 复查活动通知判结果，不靠异常 */ }
+        } else if (!bound && Build.VERSION.SDK_INT >= 24 && listenerOn(ctx)) {
+            // 已授权但未绑定（系统回收/OEM 杀进程后未重绑）：请求重绑，下次清理可用
+            rebindRequested = try {
+                android.service.notification.NotificationListenerService.requestRebind(
+                    ComponentName(ctx, BbNotificationListener::class.java))
+                true
+            } catch (_: Exception) { false }
+        }
+        // 系统取消异步执行：短轮询确认（调用方在 IO 线程），最多约 1 秒
+        var activeAfter = if (bound) activeNotifications() else null
+        var stillThere = 0
+        if (requested > 0) {
+            val deadline = System.currentTimeMillis() + 1000
+            while (true) {
+                val nowKeys = (activeAfter.orEmpty() + snoozedNotifications()).map { it.key }.toSet()
+                stillThere = dismissKeys.count { it in nowKeys }
+                if (stillThere == 0 || System.currentTimeMillis() >= deadline) break
+                try { Thread.sleep(50) } catch (_: InterruptedException) { break }
+                activeAfter = activeNotifications()
+            }
+            kept += stillThere
+        }
+        val dismissed = requested - stillThere
+        Diag.log("[通知] 清理通知栏：范围=${if (key.isEmpty()) "全部" else "单条"} " +
+            "列表清理前=$before 清理=$cleared 清理后=$remaining " +
+            "系统活动=${activeBefore?.size?.toString() ?: "未知"} 暂缓=${snoozedBefore.size} " +
+            "请求取消=$requested 已取消=$dismissed 系统保留=$kept 抑制已清理=$suppressed " +
+            "监听=${if (bound) "已连接" else "未连接"}${if (rebindRequested) " 已请求重绑" else ""} " +
+            "SDK=${Build.VERSION.SDK_INT}")
         return JSONObject()
             .put("cleared", cleared).put("remaining", remaining)
-            .put("suppressed", suppressed).put("listenerConnected", listener != null)
+            .put("suppressed", suppressed).put("listenerConnected", bound)
+            .put("rebindRequested", rebindRequested)
+            .put("systemRequested", requested).put("systemDismissed", dismissed)
+            .put("systemKept", kept)
+            .put("activeBefore", activeBefore?.size ?: -1)
+            .put("activeAfter", activeAfter?.size ?: -1)
     }
 
     /** 通知监听是否已授权（系统“通知使用权”里开启本服务） */

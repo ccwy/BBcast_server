@@ -38,7 +38,17 @@ class BbNotificationListener : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         NotifyStore.clearListener(this)
-        Diag.log("[通知] 通知监听已断开（授权被撤销或系统回收），保留已清理抑制=${NotifyStore.clearedCount()}")
+        // API 24+：断开后唯一可调用的是 requestRebind（官方文档），请求系统重绑；
+        // 未授权时系统会拒绝。API 23 无此回调/API，只能等系统自行重绑。
+        var rebind = false
+        if (android.os.Build.VERSION.SDK_INT >= 24) {
+            rebind = try {
+                requestRebind(android.content.ComponentName(this, BbNotificationListener::class.java))
+                true
+            } catch (_: Exception) { false }
+        }
+        Diag.log("[通知] 通知监听已断开（授权被撤销或系统回收），保留已清理抑制=${NotifyStore.clearedCount()}" +
+            if (rebind) "，已请求重绑" else "")
     }
 
     override fun onDestroy() {
