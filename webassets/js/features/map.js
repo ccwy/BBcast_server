@@ -3,7 +3,7 @@ import { $, esc, fmtDateTime } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { currentDeviceId, onDevicesChange } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
-import { friendlyError } from '../core/remote.js';
+import { friendlyError, permGranted } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
 
@@ -44,13 +44,14 @@ const needDevice = () => !currentDeviceId();
 const DEFAULT_ZOOM = 17;
 
 export function initLocationFeature(deps) {
-  onDevicesChange(() => { if (!currentDeviceId()) setHint(t('need_device'), 'warning'); });
+  onDevicesChange(() => { if (!currentDeviceId()) setHint(t('need_device'), 'warning'); else refreshLocPermTip(); });
   bindUi();
   syncLocButton();
   buildMap();
   loadMapSettings();
   loadLocations();
   loadTracks();
+  refreshLocPermTip();
   // 轨迹采样在服务端，这里只是刷新列表/当前查看的轨迹线。
   pollTimer = setInterval(() => {
     if (document.hidden) return;
@@ -59,7 +60,7 @@ export function initLocationFeature(deps) {
     loadTracks();
     if (viewedTrackId && activeTrackId === viewedTrackId) loadTrackPoints(viewedTrackId, false);
   }, 5000);
-  onLangChange(() => { renderTracks(); syncTrackButton(); syncLocButton(); if (needDevice()) setHint(t('need_device'), 'warning'); });
+  onLangChange(() => { renderTracks(); syncTrackButton(); syncLocButton(); if (needDevice()) setHint(t('need_device'), 'warning'); else if (locPermTipShown) setHint(t('loc_perm_tip'), 'danger'); });
   window.addEventListener('resize', () => resizeMap());
 }
 
@@ -125,12 +126,28 @@ function bindUi() {
 const keyOf = p => (p === 'amap' || p === 'baidu') ? (keyByProvider[p] || '') : '';
 
 // 与录音/相机等页面一致：操作栏后的消息按类型着色，成功绿色、失败红色。
+let locPermTipShown = false;
 function setHint(text, kind = 'secondary') {
   const el = $('#locHint');
   if (!el) return;
   const colors = { danger: 'text-danger', warning: 'text-danger', success: 'text-success', info: 'text-secondary', secondary: 'text-secondary' };
   el.className = 'small ' + (colors[kind] || 'text-secondary');
   el.textContent = text || '';
+  locPermTipShown = !!text && text === t('loc_perm_tip');
+}
+
+// 无定位权限与通讯录页同款：进页面即在工具栏红色小字提示，不等点开始才报。
+// 设备轮询会反复触发，用 in-flight 守卫；已授权后自动清掉提示。
+let locPermCheckBusy = false;
+async function refreshLocPermTip() {
+  if (locPermCheckBusy || locating) return;
+  locPermCheckBusy = true;
+  try {
+    const g = await permGranted('location');
+    const cur = ($('#locHint') || {}).textContent || '';
+    if (g === false && (!cur || cur === t('need_device') || locPermTipShown)) setHint(t('loc_perm_tip'), 'danger');
+    else if (g === true && locPermTipShown) setHint('');
+  } finally { locPermCheckBusy = false; }
 }
 
 async function loadMapSettings() {
@@ -892,7 +909,7 @@ async function toggleTrack() {
     }
   } catch (e) {
     const raw = String(e.message || e);
-    setHint(/device offline|设备离线/i.test(raw) ? t('loc_track_offline') : t('loc_track_error', raw), 'danger');
+    setHint(/device offline|设备离线/i.test(raw) ? t('loc_track_offline') : t('loc_track_error', friendlyError(raw)), 'danger');
   } finally {
     if (btn) btn.disabled = false;
     syncTrackButton();

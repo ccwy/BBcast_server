@@ -142,19 +142,13 @@ async function load(path) {
     filesSelected.clear();
     renderCrumb();
     $('#filesUp').disabled = !cur || cur === '/';
-    $('#filesGrant').hidden = true;
-    $('#filesPermTip').hidden = true;
     render();
     msg('');
   } catch (e) {
     items = [];
     render();
-    const f = friendlyError(e);
-    msg(f);
-    // 设备端可能返回“设备未授予「所有文件访问权限」”等中文原因，统一识别为权限问题并给出授权入口
-    const denied = f === t('err_permission') || /权限|permission|未授予|授权/i.test(f);
-    $('#filesGrant').hidden = !denied;
-    $('#filesPermTip').hidden = !denied;
+    // 无权限与通讯录页同款：工具栏红色小字一条，不再黄条+红字重复
+    msg(friendlyError(e));
     renderCrumb();
   }
 }
@@ -415,14 +409,6 @@ $('#filesBatchDel').onclick = async () => {
   msg(batchResultText(r));
 };
 $('#filesUpload').onclick = showUploadModal;
-$('#filesGrant').onclick = async () => {
-  try {
-    await postData('/api/files/permission', {});
-    msg(t('files_grant_sent'));
-  } catch (e) {
-    msg(friendlyError(e));
-  }
-};
 onLangChange(() => { renderCrumb(); render(); });
 await initI18n();
 await load('');

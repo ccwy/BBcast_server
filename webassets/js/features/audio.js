@@ -36,13 +36,13 @@ function audioReasonText(src, reason) {
   if (reason === 'shell_no_permission' || reason === 'shell_policy_register_failed') return t('audio_err_shell_perm');
   if (reason === 'shell_engine_not_started' || reason === 'shell_handshake_failed' || reason === 'shell_exec_failed' || reason === 'shell_start_failed') return t('audio_err_shell_start', reason);
   if (reason && reason.startsWith('shell_')) return t('audio_err_shell_start', reason);
-  if (reason === 'no_record_audio') return t('audio_err_no_mic_perm');
+  if (reason === 'no_record_audio') return t('rec_perm_tip');
   if (reason === 'sdk_too_low') return t('audio_err_sdk_low');
   if (reason === 'record_init_failed') return t('audio_err_init');
   if (reason === 'record_not_initialized') return t('audio_err_not_ready');
   if (reason === 'record_start_failed') return t('audio_err_start');
-  if (reason === 'device offline') return '设备离线';
-  return reason ? ('开启失败：' + reason) : '开启失败';
+  if (reason === 'device offline') return t('audio_err_offline');
+  return reason ? t('audio_err_start_fail', reason) : t('audio_err_start_fail_plain');
 }
 
 async function audioStart() {
@@ -52,7 +52,7 @@ async function audioStart() {
   try {
     const r = await api('/api/audio/start', { method: 'POST', body: JSON.stringify({ source, aac: source === 'mic' }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) { audioOn = false; setAudioUI(); setAudioHint(j.reason || ('HTTP ' + r.status)); return; }
+    if (!r.ok) { audioOn = false; setAudioUI(); setAudioHint(audioReasonText(source, j.reason || ('HTTP ' + r.status))); return; }
     if (j.started) {
       audioOn = true;
       // 按实际生效来源提示：屏蔽外放模式下设备本机不出声。

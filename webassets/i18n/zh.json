@@ -297,9 +297,7 @@
   "files_uploading": "正在上传…",
   "files_upload_ok": "上传成功",
   "files_upload_note": "不限文件大小（分片上传）；写入共享目录需设备授予“所有文件访问权限”。",
-  "files_grant": "去设备开启权限",
   "files_perm_tip": "设备未授予「所有文件访问权限」，请在设备上开启后刷新",
-  "files_grant_sent": "已让设备打开权限设置页，请开启后返回刷新",
   "files_preview": "预览",
   "gallery_video": "视频",
   "gallery_image": "图片",
@@ -619,5 +617,15 @@
   "addr_confirm": "修改客户端连接地址后客户端将断开重连，确认？",
   "addr_sent": "已下发",
   "addr_src_server": "服务端",
-  "addr_src_client": "客户端"
+  "addr_src_client": "客户端",
+  "contacts_perm_tip": "设备未授予「通讯录」权限，请在设备上开启后刷新",
+  "sms_perm_tip": "设备未授予「短信」权限，请在设备上开启后刷新",
+  "calls_perm_tip": "设备未授予「通话记录」权限，请在设备上开启后刷新",
+  "gallery_perm_tip": "设备未授予「相册」权限，请在设备上开启后刷新",
+  "camera_perm_tip": "设备未授予「相机」权限，请在设备上开启后重试",
+  "loc_perm_tip": "设备未授予「定位」权限，请在设备上开启后重试",
+  "rec_browser_mic_perm": "浏览器未授予麦克风权限，请在浏览器中允许后重试",
+  "audio_err_offline": "设备离线",
+  "audio_err_start_fail": "开启失败：{0}",
+  "audio_err_start_fail_plain": "开启失败"
 }

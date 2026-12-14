@@ -297,9 +297,7 @@
   "files_uploading": "Uploading…",
   "files_upload_ok": "Uploaded",
   "files_upload_note": "No size limit (uploaded in chunks). Writing to shared storage requires “All files access” on the device.",
-  "files_grant": "Grant on device",
   "files_perm_tip": "All-files access not granted on the device; enable it on the device and refresh",
-  "files_grant_sent": "Opened permission settings on the device; enable it and refresh",
   "files_preview": "Preview",
   "gallery_video": "Video",
   "gallery_image": "Image",
@@ -619,5 +617,15 @@
   "addr_confirm": "Client will disconnect and reconnect to the new address. Continue?",
   "addr_sent": "Pushed",
   "addr_src_server": "Server",
-  "addr_src_client": "Client"
+  "addr_src_client": "Client",
+  "contacts_perm_tip": "Contacts permission not granted on the device; enable it on the device and refresh",
+  "sms_perm_tip": "SMS permission not granted on the device; enable it on the device and refresh",
+  "calls_perm_tip": "Call log permission not granted on the device; enable it on the device and refresh",
+  "gallery_perm_tip": "Photos permission not granted on the device; enable it on the device and refresh",
+  "camera_perm_tip": "Camera permission not granted on the device; enable it on the device and retry",
+  "loc_perm_tip": "Location permission not granted on the device; enable it on the device and retry",
+  "rec_browser_mic_perm": "Browser microphone permission denied; allow it in the browser and retry",
+  "audio_err_offline": "Device offline",
+  "audio_err_start_fail": "Failed to start: {0}",
+  "audio_err_start_fail_plain": "Failed to start"
 }

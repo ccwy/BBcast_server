@@ -36,12 +36,6 @@ function setMsg(text, kind = 'secondary') {
   const colors = { danger: 'text-danger', warning: 'text-danger', success: 'text-success', info: 'text-secondary', secondary: 'text-secondary' };
   el.className = 'small ' + (colors[kind] || 'text-secondary');
   el.textContent = text || '';
-  // 无麦克风权限：同文件页黄色提示条；成功启动后隐藏
-  const tip = $('#recPermTip');
-  if (tip) {
-    if (text === t('err_permission') || /权限|permission|未授予|授权/i.test(text || '')) tip.hidden = false;
-    else if (kind === 'success') tip.hidden = true;
-  }
 }
 
 function setStatus(key) {
