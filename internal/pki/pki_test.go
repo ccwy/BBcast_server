@@ -216,7 +216,7 @@ func TestGenerateAndRotate(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldFP := p.Fingerprint()
-	info, err := p.GeneratePending()
+	info, err := p.GeneratePending(10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestGenerateAndRotate(t *testing.T) {
 		t.Fatal("过渡签名无法用旧公钥验证")
 	}
 	// 再换一次：离线设备（仍信任最初证书）凭两环链逐环追上
-	if _, err := p.GeneratePending(); err != nil {
+	if _, err := p.GeneratePending(10); err != nil {
 		t.Fatal(err)
 	}
 	steps, err = p.Rotate()

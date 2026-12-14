@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"log"
 	"net/http"
 	"sync"
@@ -66,12 +67,23 @@ func (s *Server) handleCertGenerate(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	info, err := s.Pki.GeneratePending()
+	var req struct {
+		Years int `json:"years"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if req.Years == 0 {
+		req.Years = 10
+	}
+	if req.Years < 1 || req.Years > 50 {
+		writeErr(w, http.StatusBadRequest, "证书年限须为1-50年")
+		return
+	}
+	info, err := s.Pki.GeneratePending(req.Years)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "生成自签证书失败: "+err.Error())
 		return
 	}
-	s.St.Audit("cert.generate", map[string]any{"tenantId": sess.TenantID, "fingerprint": info.Fingerprint})
+	s.St.Audit("cert.generate", map[string]any{"tenantId": sess.TenantID, "fingerprint": info.Fingerprint, "years": req.Years})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": s.certStatus(sess)})
 }
 

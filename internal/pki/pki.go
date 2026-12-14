@@ -181,9 +181,12 @@ func (p *PKI) Status() (cur, pending, prev *Info) {
 	return p.cur.info(), p.pending.info(), prev
 }
 
-// GeneratePending 生成 10 年自签证书放 pending/，不替换当前证书。
+// GeneratePending 生成指定年限自签证书放 pending/，不替换当前证书。
 // 复制当前证书 Subject 与 SAN，保证域名/IP 不变。
-func (p *PKI) GeneratePending() (*Info, error) {
+func (p *PKI) GeneratePending(years int) (*Info, error) {
+	if years < 1 || years > 50 {
+		return nil, fmt.Errorf("证书年限须为1-50年")
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -199,7 +202,7 @@ func (p *PKI) GeneratePending() (*Info, error) {
 		SerialNumber:          serial,
 		Subject:               p.cur.cert.Subject,
 		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.AddDate(10, 0, 0),
+		NotAfter:              now.AddDate(years, 0, 0),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
@@ -236,7 +239,7 @@ func (p *PKI) GeneratePending() (*Info, error) {
 		return nil, err
 	}
 	p.pending = m
-	log.Printf("[证书] 已生成待更换自签证书（有效期10年）指纹=%s，未生效", m.fingerprint)
+	log.Printf("[证书] 已生成待更换自签证书（有效期%d年）指纹=%s，未生效", years, m.fingerprint)
 	return m.info(), nil
 }
 

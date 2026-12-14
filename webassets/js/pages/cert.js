@@ -47,10 +47,10 @@ async function load() {
   }
 }
 
-async function act(url, okKey) {
+async function act(url, okKey, body = {}) {
   $('#certMsg').textContent = '';
   try {
-    status = await postData(url, {});
+    status = await postData(url, body);
     render();
     $('#certMsg').textContent = t(okKey) +
       (status.pushed !== undefined ? '（' + status.pushed + '）' : '');
@@ -59,7 +59,14 @@ async function act(url, okKey) {
   }
 }
 
-$('#certGenerate').onclick = () => act('/api/cert/generate', 'cert_generated');
+$('#certGenerate').onclick = () => {
+  const years = Number($('#certYears').value);
+  if (!Number.isInteger(years) || years < 1 || years > 50) {
+    $('#certMsg').textContent = t('cert_years_invalid');
+    return;
+  }
+  act('/api/cert/generate', 'cert_generated', { years });
+};
 $('#certRotate').onclick = () => {
   if (confirm(t('cert_rotate_confirm'))) act('/api/cert/rotate', 'cert_rotated_ok');
 };
