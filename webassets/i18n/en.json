@@ -639,5 +639,8 @@
   "loc_perm_tip": "Location permission not granted on the device; enable it on the device and refresh",
   "rec_browser_mic_perm": "Browser microphone permission denied; allow it in the browser and retry",
   "audio_err_start_fail": "Failed to start: {0}",
-  "audio_err_start_fail_plain": "Failed to start"
+  "audio_err_start_fail_plain": "Failed to start",
+  "theme_auto": "Theme: follow device (click for light)",
+  "theme_light": "Theme: light (click for dark)",
+  "theme_dark": "Theme: dark (click to follow device)"
 }

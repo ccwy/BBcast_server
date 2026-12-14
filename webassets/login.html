@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+<script>(()=>{try{const m=localStorage.getItem('bbcast-theme')||'auto';const mode=['auto','light','dark'].includes(m)?m:'auto';const dark=mode==='dark'||(mode==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.bsTheme=dark?'dark':'light';document.documentElement.dataset.bbThemeMode=mode}catch(_){}})()</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title data-i18n="title_login">BB Cast · 登录</title>
@@ -8,6 +9,7 @@
 </head>
 <body>
   <form class="card" id="form">
+    <button id="themeBtn" type="button" class="theme-btn" data-theme-toggle title="跟随设备">🌞</button>
     <button id="langBtn" type="button" class="lang-btn">EN</button>
     <h1 data-i18n="login_title">BB Cast 中心服务</h1>
     <p class="sub" data-i18n="login_sub">登录后可远程控制已接入的设备</p>

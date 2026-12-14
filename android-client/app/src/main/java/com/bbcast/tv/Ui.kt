@@ -54,7 +54,8 @@ object Ui {
      * 按长边比 960、短边比 540 调小 density，整页等比缩小，和设备上看到的一样（竖屏启动的服务比例也一致）。设备（960×540 dp）原样不动。
      * 界面（Activity）和无障碍浮层调用。
      */
-    fun fit(base: Context): Context {
+    fun fit(baseIn: Context): Context {
+        val base = BbTheme.wrap(baseIn)
         val cfg = base.resources.configuration
         val w = maxOf(cfg.screenWidthDp, cfg.screenHeightDp)
         val h = minOf(cfg.screenWidthDp, cfg.screenHeightDp)
@@ -69,8 +70,11 @@ object Ui {
     }
 
     /** 圆角彩色图标块（设计稿 .sq） */
-    fun square(ctx: Context, colors: IntArray, radiusDp: Float): Drawable =
-        GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply { cornerRadius = dp(ctx, radiusDp).toFloat() }
+    fun square(ctx: Context, colors: IntArray, radiusDp: Float): Drawable {
+        // 深灰图标块在浅色下改浅灰渐变；彩色块两种主题共用
+        val cs = if (BbTheme.isLight(ctx) && colors.contentEquals(DARK)) intArrayOf(0xFFD9D9DE.toInt(), 0xFFC7C7CC.toInt()) else colors
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, cs).apply { cornerRadius = dp(ctx, radiusDp).toFloat() }
+    }
 
     /** 文字左侧加一个图标或状态点 */
     fun setLeading(view: TextView, drawable: Drawable, sizeDp: Float) {
@@ -84,7 +88,7 @@ object Ui {
         setColor(color)
     }
 
-    fun icon(ctx: Context, res: Int, color: Int): Drawable = ctx.getDrawable(res)!!.mutate().apply { setTint(color) }
+    fun icon(ctx: Context, res: Int, color: Int): Drawable = ctx.getDrawable(res)!!.mutate().apply { setTint(BbTheme.map(ctx, color)) }
 
     /** 焦点规范：获得焦点的控件放大 4% 并浮到最上层 */
     fun scaleOnFocus(vararg views: View) {
@@ -99,7 +103,7 @@ object Ui {
     fun text(ctx: Context, value: String, size: Float, color: Int, bold: Boolean = false, medium: Boolean = false) = TextView(ctx).apply {
         text = value
         textSize = size
-        setTextColor(color)
+        setTextColor(BbTheme.map(ctx, color))
         if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
         if (medium) typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
     }

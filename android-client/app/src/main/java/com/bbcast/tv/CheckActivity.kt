@@ -31,6 +31,7 @@ class CheckActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BbTheme.applyWindow(this)
         setContentView(R.layout.activity_check)
         summary = findViewById(R.id.summary)
         features = findViewById(R.id.features)
@@ -120,13 +121,13 @@ class CheckActivity : Activity() {
         texts.addView(TextView(this).apply {
             text = feature.name
             textSize = 14f
-            setTextColor(0xFFF5F5F7.toInt())
+            setTextColor(BbTheme.map(this@CheckActivity, 0xFFF5F5F7.toInt()))
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         })
         texts.addView(TextView(this).apply {
             text = feature.note
             textSize = 10.5f
-            setTextColor(if (ok) 0xFF8E8E93.toInt() else 0xFFF5F5F7.toInt())
+            setTextColor(BbTheme.map(this@CheckActivity, if (ok) 0xFF8E8E93.toInt() else 0xFFF5F5F7.toInt()))
             maxLines = 2
             compoundDrawablePadding = Ui.dp(context, 4f)
             val dot = when (feature.state) { Checks.State.OK -> Ui.DOT_OK; Checks.State.WARN -> Ui.DOT_WARN; else -> Ui.DOT_ERROR }
@@ -171,7 +172,7 @@ class CheckActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 cornerRadius = Ui.dp(context, 15f).toFloat()
-                setColor(0x0FFFFFFF)
+                setColor(BbTheme.map(this@CheckActivity, 0x0FFFFFFF))
             }
             setPadding(Ui.dp(context, 13f), Ui.dp(context, 13f), Ui.dp(context, 13f), Ui.dp(context, 10f))
         }
@@ -180,7 +181,7 @@ class CheckActivity : Activity() {
                 text = g.title
                 textSize = 10f
                 letterSpacing = 0.08f
-                setTextColor(0xFF8E8E93.toInt())
+                setTextColor(BbTheme.map(this@CheckActivity, 0xFF8E8E93.toInt()))
                 setPadding(0, if (card.childCount > 0) Ui.dp(context, 10f) else 0, 0, Ui.dp(context, 6f))
             })
             for (item in g.items) card.addView(row(g.title, item))
@@ -215,13 +216,13 @@ class CheckActivity : Activity() {
         row.addView(TextView(this).apply {
             text = item.name
             textSize = 12f
-            setTextColor(0xFFF5F5F7.toInt())
+            setTextColor(BbTheme.map(this@CheckActivity, 0xFFF5F5F7.toInt()))
             maxLines = 1
         })
         val note = TextView(this).apply {
             text = item.note
             textSize = 10f
-            setTextColor(0xFF8E8E93.toInt())
+            setTextColor(BbTheme.map(this@CheckActivity, 0xFF8E8E93.toInt()))
             gravity = Gravity.END
             maxLines = 1
         }

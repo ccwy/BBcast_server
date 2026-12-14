@@ -24,6 +24,11 @@ import android.widget.Toast
  * 本 Activity 只运行在虚拟 display 上，不影响设备当前前台画面。
  */
 class VirtualHomeActivity : Activity() {
+    override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        recreate() // uiMode 在 configChanges 里，系统深浅切换时手动重建跟随
+    }
     private lateinit var grid: GridLayout
     private lateinit var status: TextView
 
@@ -37,18 +42,18 @@ class VirtualHomeActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(28), dp(20), dp(28), dp(16))
-            setBackgroundColor(Color.rgb(12, 16, 24))
+            setBackgroundColor(BbTheme.bg(this@VirtualHomeActivity))
         }
         root.addView(TextView(this).apply {
             text = "BB Cast 虚拟屏"
             textSize = 26f
-            setTextColor(Color.WHITE)
+            setTextColor(BbTheme.text(this@VirtualHomeActivity))
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         status = TextView(this).apply {
             text = "独立的远程桌面，应用只在这里显示"
             textSize = 13f
-            setTextColor(Color.rgb(160, 170, 185))
+            setTextColor(BbTheme.muted(this@VirtualHomeActivity))
             setPadding(0, dp(4), 0, dp(14))
         }
         root.addView(status)
@@ -100,7 +105,7 @@ class VirtualHomeActivity : Activity() {
                 isFocusable = true
                 background = GradientDrawable().apply {
                     cornerRadius = dp(14).toFloat()
-                    setColor(Color.rgb(24, 31, 43))
+                    setColor(BbTheme.surface(this@VirtualHomeActivity))
                 }
                 setOnClickListener { open(info.activityInfo.packageName, info.activityInfo.name) }
             }
@@ -112,7 +117,7 @@ class VirtualHomeActivity : Activity() {
             cell.addView(TextView(this).apply {
                 text = try { info.loadLabel(pm) } catch (_: Exception) { info.activityInfo.packageName }
                 textSize = 12f
-                setTextColor(Color.rgb(225, 230, 240))
+                setTextColor(BbTheme.text(this@VirtualHomeActivity))
                 gravity = Gravity.CENTER
                 maxLines = 2
                 setPadding(0, dp(7), 0, 0)

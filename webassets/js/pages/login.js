@@ -1,5 +1,7 @@
 // 登录页：语言切换 + 登录提交（成功后跳 /）
 import { initI18n, t, toggleLang } from '../core/i18n.js';
+import { mountTheme } from '../core/theme.js';
+mountTheme();
 
 const BOUNCE_KEY = 'bbcast-login-bounce';
 // 会话只存在 HttpOnly Cookie 里（不再写 localStorage）。打开登录页时用 Cookie 探一次 /api/me：

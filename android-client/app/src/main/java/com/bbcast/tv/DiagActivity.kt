@@ -47,12 +47,13 @@ class DiagActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BbTheme.applyWindow(this)
         Diag.log("[诊断] 打开诊断日志窗口")
 
         val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0B0B0D"))
+            setBackgroundColor(BbTheme.parse(this@DiagActivity, "#0B0B0D"))
             setPadding(dp(24), dp(16), dp(24), dp(16))
         }
 
@@ -61,11 +62,11 @@ class DiagActivity : Activity() {
         top.addView(TextView(this).apply {
             text = "诊断日志"
             textSize = 19f
-            setTextColor(Color.parseColor("#F5F5F7"))
+            setTextColor(BbTheme.parse(this@DiagActivity, "#F5F5F7"))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         countView = TextView(this).apply {
             textSize = 12f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(BbTheme.parse(this@DiagActivity, "#8E8E93"))
         }
         top.addView(countView)
         content.addView(top)
@@ -74,7 +75,7 @@ class DiagActivity : Activity() {
         serverView = TextView(this).apply {
             textSize = 13f
             typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#64D2FF"))
+            setTextColor(BbTheme.parse(this@DiagActivity, "#64D2FF"))
             setTextIsSelectable(true)
             setPadding(0, dp(4), 0, 0)
         }
@@ -103,7 +104,7 @@ class DiagActivity : Activity() {
         logView = TextView(this).apply {
             textSize = 11f
             typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#C7C7CC"))
+            setTextColor(BbTheme.parse(this@DiagActivity, "#C7C7CC"))
             setTextIsSelectable(true)
         }
         scroll = ScrollView(this).apply {

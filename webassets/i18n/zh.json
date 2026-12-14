@@ -639,5 +639,8 @@
   "loc_perm_tip": "设备未授予「定位」权限，请在设备上开启后刷新",
   "rec_browser_mic_perm": "浏览器未授予麦克风权限，请在浏览器中允许后重试",
   "audio_err_start_fail": "开启失败：{0}",
-  "audio_err_start_fail_plain": "开启失败"
+  "audio_err_start_fail_plain": "开启失败",
+  "theme_auto": "主题：跟随设备（点击切换浅色）",
+  "theme_light": "主题：浅色（点击切换深色）",
+  "theme_dark": "主题：深色（点击跟随设备）"
 }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 列表行（设计稿 .it）：获得焦点时浅色底 + 放大，不加外圈，与图标按钮一致 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape>
+            <corners android:radius="10dp" />
+            <solid android:color="#29FFFFFF" />
+        </shape>
+    </item>
+    <item><color android:color="#00000000" /></item>
+</selector>

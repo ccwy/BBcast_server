@@ -175,7 +175,7 @@ function renderDevStatus(m) {
     const v = document.createElement('span');
     v.className = 'dev-v';
     v.textContent = r.val;
-    if (r.level != null) v.style.color = (r.level >= 85 ? '#FF6B6B' : (r.level >= 60 ? '#FF9F0A' : '#32D74B'));
+    if (r.level != null) v.style.color = (r.level >= 85 ? 'var(--bb-bad)' : (r.level >= 60 ? 'var(--bb-warn)' : 'var(--bb-ok)'));
     line.appendChild(k);
     line.appendChild(v);
     box.appendChild(line);
@@ -352,7 +352,7 @@ function renderPerms(m) {
   for (const p of perms) {
     const row = document.createElement('div');
     row.className = 'perm-line';
-    row.style.color = p.granted ? '#32D74B' : '#FF6B6B';
+    row.style.color = p.granted ? 'var(--bb-ok)' : 'var(--bb-bad)';
     const name = p.name || PERM_CN[p.id] || p.id;
     const state = p.detail ? p.detail : (p.granted ? t('perm_granted') : t('perm_denied'));
     const label = document.createElement('span');

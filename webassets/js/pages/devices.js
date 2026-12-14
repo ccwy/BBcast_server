@@ -107,7 +107,7 @@ function openUpgradeDialog(deviceName, apks, cur) {
     const overlay = document.createElement('div');
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
     const box = document.createElement('div');
-    box.style.cssText = 'background:#17171c;border:1px solid #2a2a33;border-radius:12px;max-width:460px;width:92%;padding:18px 20px;color:#e8e8ee;box-shadow:0 12px 40px rgba(0,0,0,.5)';
+    box.style.cssText = 'background:var(--bb-surface);border:1px solid var(--bb-border);border-radius:12px;max-width:460px;width:92%;padding:18px 20px;color:var(--bb-text);box-shadow:0 12px 40px var(--bb-shadow)';
     let opts = '';
     // 旧版本在上、最新版本在最下方
     [...apks].sort((x, y) => String(x.name).localeCompare(String(y.name))).forEach(a => {
@@ -118,9 +118,9 @@ function openUpgradeDialog(deviceName, apks, cur) {
     });
     box.innerHTML =
       '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + esc(t('upgrade_dialog_title')) + '</div>' +
-      '<div style="font-size:12px;color:#9aa7b2;margin-bottom:4px">' + esc(deviceName) + '</div>' +
-      '<div style="font-size:12px;color:#9aa7b2;margin-bottom:8px">' + esc(t('upgrade_dialog_choose')) + '</div>' +
-      '<select id="upgradeApkSelect" style="width:100%;padding:8px;border-radius:8px;border:1px solid #333;background:#0f0f13;color:#e8e8ee">' + opts + '</select>' +
+      '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:4px">' + esc(deviceName) + '</div>' +
+      '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:8px">' + esc(t('upgrade_dialog_choose')) + '</div>' +
+      '<select id="upgradeApkSelect" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--bb-border-strong);background:var(--bb-input-bg);color:var(--bb-text)">' + opts + '</select>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">' +
         '<button id="upgradeCancelBtn" class="btn btn-sm btn-outline-secondary" type="button">' + esc(t('upgrade_cancel')) + '</button>' +
         '<button id="upgradeOkBtn" class="btn btn-sm btn-primary" type="button">' + esc(t('upgrade_push_btn')) + '</button>' +

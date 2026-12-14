@@ -60,6 +60,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BbTheme.applyWindow(this)
         instance = this
         // 后台拉起界面时 Android 12+ 可能禁止启动前台服务，兜底不让界面闪退
         try {
@@ -76,40 +77,40 @@ class MainActivity : Activity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.parseColor("#0B0B0D"))
+            setBackgroundColor(BbTheme.parse(this@MainActivity, "#0B0B0D"))
             setPadding(dp(32), dp(28), dp(32), dp(28))
         }
 
         content.addView(TextView(this).apply {
             text = "BB Cast 客户端"
             textSize = 24f
-            setTextColor(Color.parseColor("#F5F5F7"))
+            setTextColor(BbTheme.parse(this@MainActivity, "#F5F5F7"))
             gravity = Gravity.CENTER
         })
         content.addView(TextView(this).apply {
             text = "连接中心服务端 · 实时画面 / 触控 / 音频 / 定位"
             textSize = 13f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"))
             gravity = Gravity.CENTER
             setPadding(0, dp(6), 0, dp(4))
         })
         content.addView(TextView(this).apply {
             text = "客户端版本 $ver"
             textSize = 11f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"))
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(14))
         })
         statusView = TextView(this).apply {
             textSize = 19f
-            setTextColor(Color.parseColor("#F5F5F7"))
+            setTextColor(BbTheme.parse(this@MainActivity, "#F5F5F7"))
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(4))
         }
         content.addView(statusView)
         deviceView = TextView(this).apply {
             textSize = 12f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"))
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(10))
         }
@@ -126,9 +127,19 @@ class MainActivity : Activity() {
             }
         }
         content.addView(diagButton)
+        // 主题切换：🌞/🌛 三态循环 跟随设备 → 浅色 → 深色，点击后重建界面生效
+        content.addView(Button(this).apply {
+            text = BbTheme.buttonText(this@MainActivity)
+            textSize = 13f
+            setOnClickListener { BbTheme.cycle(this@MainActivity); recreate() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(14)
+            }
+        })
         // 服务器地址：标签 + 一个输入框 + 确认按钮，显隐以服务端下发为准（见 ServerConfig）
-        val addrLabel = TextView(this).apply{text="服务器地址";textSize=14f;setTextColor(Color.parseColor("#8E8E93"));gravity=Gravity.CENTER;setPadding(0,0,0,dp(6))}
-        addrInput = EditText(this).apply{hint="如 https://example.com:23676";setTextColor(Color.parseColor("#F5F5F7"));setHintTextColor(Color.parseColor("#8E8E93"));textSize=14f;layoutParams=LinearLayout.LayoutParams(dp(420),LinearLayout.LayoutParams.WRAP_CONTENT)}
+        val addrLabel = TextView(this).apply{text="服务器地址";textSize=14f;setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"));gravity=Gravity.CENTER;setPadding(0,0,0,dp(6))}
+        addrInput = EditText(this).apply{hint="如 https://example.com:23676";setTextColor(BbTheme.parse(this@MainActivity, "#F5F5F7"));setHintTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"));textSize=14f;layoutParams=LinearLayout.LayoutParams(dp(420),LinearLayout.LayoutParams.WRAP_CONTENT)}
         val addrBtn = Button(this).apply{text="确认";setOnClickListener{
             val v=addrInput.text.toString().trim()
             if(v.isEmpty()){Toast.makeText(this@MainActivity,"请输入服务器地址",Toast.LENGTH_SHORT).show();return@setOnClickListener}
@@ -149,7 +160,7 @@ class MainActivity : Activity() {
         content.addView(addrBox)
         // 服务器证书：打包未内置证书时显示选择框本地导入，导入后临时隐藏；
         // 服务端证书页可控制显隐（见 ServerConfig 两层逻辑）
-        val certLabel = TextView(this).apply{text="服务器证书";textSize=14f;setTextColor(Color.parseColor("#8E8E93"));gravity=Gravity.CENTER;setPadding(0,0,0,dp(6))}
+        val certLabel = TextView(this).apply{text="服务器证书";textSize=14f;setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"));gravity=Gravity.CENTER;setPadding(0,0,0,dp(6))}
         val certBtn = Button(this).apply{text="选择证书文件";textSize=13f;setOnClickListener{
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="*/*"}
             try { startActivityForResult(i, CERT_REQ) } catch (e: Exception) {
@@ -163,7 +174,7 @@ class MainActivity : Activity() {
         content.addView(TextView(this).apply {
             text = "权限状态"
             textSize = 14f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"))
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(6))
         })
@@ -176,7 +187,7 @@ class MainActivity : Activity() {
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
-            setBackgroundColor(Color.parseColor("#0B0B0D"))
+            setBackgroundColor(BbTheme.parse(this@MainActivity, "#0B0B0D"))
         }
         scroll.addView(content, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
@@ -480,12 +491,12 @@ class MainActivity : Activity() {
         when {
             AgentService.connected -> {
                 statusView.text = "● 已连接服务端"
-                statusView.setTextColor(Color.parseColor("#32D74B"))
+                statusView.setTextColor(BbTheme.parse(this@MainActivity, "#32D74B"))
                 deviceView.text = "设备ID：${ServerConfig.deviceId(this)}"
             }
             else -> {
                 statusView.text = if (configured) "○ 未连接" else "● 未接入"
-                statusView.setTextColor(Color.parseColor("#FF9F0A"))
+                statusView.setTextColor(BbTheme.parse(this@MainActivity, "#FF9F0A"))
                 deviceView.text = when {
                     err != null -> "原因：$err"
                     !configured -> "正在自动入网…（长时间未连接请检查网络/域名）"
@@ -505,15 +516,15 @@ class MainActivity : Activity() {
         // 屏幕采集（实时画面）
         when {
             ScreenCaptureService.running && ScreenCaptureService.capturing ->
-                permContainer.addView(permButton("● 屏幕采集：正在共享（远端观看中，点击停止）", Color.parseColor("#32D74B")) {
+                permContainer.addView(permButton("● 屏幕采集：正在共享（远端观看中，点击停止）", BbTheme.parse(this@MainActivity, "#32D74B")) {
                     stopService(Intent(this, ScreenCaptureService::class.java)); render()
                 })
             ScreenCaptureService.running ->
-                permContainer.addView(permButton("● 屏幕采集：已授权，等待远端开启“实时画面”（点击停止授权）", Color.parseColor("#FF9F0A")) {
+                permContainer.addView(permButton("● 屏幕采集：已授权，等待远端开启“实时画面”（点击停止授权）", BbTheme.parse(this@MainActivity, "#FF9F0A")) {
                     stopService(Intent(this, ScreenCaptureService::class.java)); render()
                 })
             else ->
-                permContainer.addView(permButton("✗ 屏幕采集：未开启（点击授权屏幕共享）", Color.parseColor("#FF9F0A")) {
+                permContainer.addView(permButton("✗ 屏幕采集：未开启（点击授权屏幕共享）", BbTheme.parse(this@MainActivity, "#FF9F0A")) {
                     launchScreenShare()
                 })
         }
@@ -625,7 +636,7 @@ class MainActivity : Activity() {
                 text = sp.label
                 textSize = 11f
                 isChecked = sp.ok
-                setTextColor(Color.parseColor(if (sp.ok) "#32D74B" else "#FF9F0A"))
+                setTextColor(BbTheme.parse(this@MainActivity, if (sp.ok) "#32D74B" else "#FF9F0A"))
                 setPadding(0, 0, 0, 0)
                 scaleX = 0.82f
                 scaleY = 0.82f
@@ -700,7 +711,7 @@ class MainActivity : Activity() {
     private fun permText(text: String, color: Int): TextView = TextView(this).apply {
         this.text = text
         textSize = 13f
-        setTextColor(color)
+        setTextColor(BbTheme.map(this@MainActivity, color))
         gravity = Gravity.CENTER
         setPadding(0, (resources.displayMetrics.density * 3).toInt(), 0, (resources.displayMetrics.density * 3).toInt())
     }
@@ -708,7 +719,7 @@ class MainActivity : Activity() {
     private fun permButton(text: String, color: Int, onClick: () -> Unit): Button = Button(this).apply {
         this.text = text
         textSize = 12f
-        setTextColor(color)
+        setTextColor(BbTheme.map(this@MainActivity, color))
         setOnClickListener { onClick() }
         val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lp.topMargin = (resources.displayMetrics.density * 4).toInt()

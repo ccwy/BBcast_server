@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bb_text">#FF111113</color>
+    <color name="bb_muted">#FF636366</color>
+    <color name="bb_red">#FFDC2626</color>
+</resources>

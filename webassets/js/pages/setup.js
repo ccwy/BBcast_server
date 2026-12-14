@@ -1,5 +1,7 @@
 // 首次使用页：创建管理员（403/409 跳 /login，成功跳 /login）
 import { initI18n, t, toggleLang } from '../core/i18n.js';
+import { mountTheme } from '../core/theme.js';
+mountTheme();
 
 // 初始化页只会在服务端无账号时出现；会话使用 HttpOnly Cookie，不再涉及 localStorage token。
 

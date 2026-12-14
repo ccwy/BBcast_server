@@ -27,5 +27,8 @@
   "setup_network": "Network error: {0}",
   "setup_tip1": "· This admin has owner rights: console login, enroll codes, remote control and push installs.",
   "setup_tip2": "· Passwords are salted with PBKDF2 and stored only in the server data directory.",
-  "setup_tip3": "· Forgot password? Delete users.json in the data directory and restart to re-initialize (this clears all accounts)."
+  "setup_tip3": "· Forgot password? Delete users.json in the data directory and restart to re-initialize (this clears all accounts).",
+  "theme_auto": "Theme: follow device (click for light)",
+  "theme_light": "Theme: light (click for dark)",
+  "theme_dark": "Theme: dark (click to follow device)"
 }

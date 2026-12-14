@@ -51,6 +51,7 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BbTheme.applyWindow(this)
         setContentView(R.layout.activity_settings)
         devices = findViewById(R.id.devices)
         nav = findViewById(R.id.nav)
@@ -130,6 +131,9 @@ class SettingsActivity : Activity() {
             startActivity(Intent(this, DiagActivity::class.java))
         }
         addNav(null, R.drawable.ic_help, Ui.TEAL, getString(R.string.set_reguide), "") { startActivity(Intent(this, GuideActivity::class.java)) }
+        addNav(null, R.drawable.ic_gauge, Ui.ORANGE, "${BbTheme.icon(this)} 主题", BbTheme.label(this)) {
+            BbTheme.cycle(this); recreate()
+        }
         addNav(Page.ABOUT, R.drawable.ic_info, Ui.GRAY, getString(R.string.set_about), "")
 
         if (page == Page.DEVICES) renderDevices(list)
@@ -163,7 +167,7 @@ class SettingsActivity : Activity() {
             // 当前所在的页用浅底标出（设计稿 .nv.sel），获得焦点时由 bg_item 提亮
             if (target == page) foreground = android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius = Ui.dp(context, 10f).toFloat()
-                setColor(0x14FFFFFF)
+                setColor(BbTheme.map(this@SettingsActivity, 0x14FFFFFF))
             }
             setOnClickListener { if (open != null) open() else if (target != page) show(target!!) }
         }
@@ -197,8 +201,8 @@ class SettingsActivity : Activity() {
             textSize = 17f
             letterSpacing = 0.2f
             gravity = Gravity.CENTER
-            setTextColor(0xFFF5F5F7.toInt())
-            setHintTextColor(0xFF636366.toInt())
+            setTextColor(BbTheme.map(this@SettingsActivity, 0xFFF5F5F7.toInt()))
+            setHintTextColor(BbTheme.map(this@SettingsActivity, 0xFF636366.toInt()))
             setBackgroundResource(R.drawable.bg_card)
             isActivated = true
             setPadding(Ui.dp(context, 10f), Ui.dp(context, 8f), Ui.dp(context, 10f), Ui.dp(context, 8f))
