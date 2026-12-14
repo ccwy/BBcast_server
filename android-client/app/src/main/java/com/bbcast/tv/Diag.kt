@@ -145,25 +145,36 @@ object Diag {
     }
 
     /** 入网失败计数：连续 3 次自动打开诊断窗口。 */
-    fun onEnrollFailure() {
+    fun onEnrollFailure() = onFailure("入网")
+
+    /** 连接失败计数：与入网共用连续失败计数，连续 3 次自动打开诊断窗口。
+     *  此前只有入网失败计数：已入网设备连接/验签一直失败时诊断窗口永不显示。 */
+    fun onConnectFailure() = onFailure("连接")
+
+    private fun onFailure(kind: String) {
         val streak = (prefs?.getInt(KEY_FAIL_STREAK, 0) ?: 0) + 1
         prefs?.edit()?.putInt(KEY_FAIL_STREAK, streak)?.apply()
         if (streak >= 3) {
             prefs?.edit()?.putBoolean(KEY_AUTO_SHOWN, true)?.apply()
-            applyVisible(true, "连续 $streak 次入网失败自动打开")
+            applyVisible(true, "连续 $streak 次${kind}失败自动打开")
         }
     }
 
     /** 入网成功：清失败计数；自动打开的按规则隐藏，服务端长期开启的保持。 */
-    fun onEnrollSuccess() {
+    fun onEnrollSuccess() = onSuccess("入网")
+
+    /** 连接成功：清失败计数；自动打开的按规则隐藏，服务端长期开启的保持。 */
+    fun onConnectSuccess() = onSuccess("连接")
+
+    private fun onSuccess(kind: String) {
         val autoShown = prefs?.getBoolean(KEY_AUTO_SHOWN, false) ?: false
         prefs?.edit()?.putInt(KEY_FAIL_STREAK, 0)?.putBoolean(KEY_AUTO_SHOWN, false)?.apply()
         if (autoShown) {
             // 自动显示周期结束：隐藏并解除服务端长期开启
             prefs?.edit()?.putBoolean(KEY_SERVER_ON, false)?.apply()
-            applyVisible(false, "重新入网成功自动隐藏")
+            applyVisible(false, "重新${kind}成功自动隐藏")
         } else if (!(prefs?.getBoolean(KEY_SERVER_ON, false) ?: false)) {
-            applyVisible(false, "入网成功")
+            applyVisible(false, "${kind}成功")
         }
     }
 

@@ -46,7 +46,7 @@ class AgentClient(
         fun onRtc(data: JSONObject)
         /** 服务端下发的二进制对讲音频：flags bit0=1 为 AAC 裸帧，否则 PCM16LE。 */
         fun onAudioBinary(data: ByteArray, sampleRate: Int, flags: Int)
-        fun onClosed(reason: String)
+        fun onClosed(reason: String, failure: Boolean = true)
     }
 
     @Volatile
@@ -54,6 +54,14 @@ class AgentClient(
 
     @Volatile
     private var connected = false
+
+    /** onClosed 只通知一次：验签失败/换证时手动通知后 ws.close 还会再触发回调，重复通知会让失败计数翻倍。 */
+    private val closedNotified = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun notifyClosed(reason: String, failure: Boolean = true) {
+        connected = false
+        if (closedNotified.compareAndSet(false, true)) listener.onClosed(reason, failure)
+    }
 
     private val privKey: Ed25519PrivateKeyParameters = AgentKey.loadOrCreate(ctx).first
     private val clientNonce: String = randomNonce()
@@ -79,6 +87,12 @@ class AgentClient(
                     handle(text)
                 } catch (e: Exception) {
                     Diag.log("处理服务端帧失败：$e")
+                    // 握手期帧解析失败（challenge/welcome 损坏）不能只记日志：
+                    // socket 还开着、connecting 守卫不重置，会永久卡在“正在连接”。
+                    if (!connected) {
+                        notifyClosed("握手失败：服务端帧无法处理（${e.javaClass.simpleName}）")
+                        try { webSocket.close(4002, "handshake failed") } catch (_: Exception) {}
+                    }
                 }
             }
 
@@ -91,18 +105,16 @@ class AgentClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                connected = false
                 val code = response?.code
                 // 只取错误页/JSON 的关键信息；不要把 NGINX 整页 HTML 写进状态和日志。
                 val body = runCatching { response?.peekBody(4096)?.string().orEmpty() }.getOrDefault("")
                 val reason = if (code != null) HttpErr.message(code, body) else HttpErr.exception(t)
                 try { response?.close() } catch (_: Exception) {}
-                listener.onClosed(reason)
+                notifyClosed(reason)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                connected = false
-                listener.onClosed("连接已关闭（$code）" + if (reason.isBlank()) "" else "：${HttpErr.summarize(reason, 120)}")
+                notifyClosed("连接已关闭（$code）" + if (reason.isBlank()) "" else "：${HttpErr.summarize(reason, 120)}")
             }
         })
     }
@@ -119,7 +131,10 @@ class AgentClient(
                     .put("sig", Base64.encodeToString(sig, Base64.NO_WRAP))
                     .put("nonce", clientNonce)
                     .put("caps", BuildConfig.TRANSPORT)
-                ws?.send(hello.toString())
+                if (ws?.send(hello.toString()) != true) {
+                    notifyClosed("握手失败：hello 发送失败")
+                    ws?.close(4002, "hello send failed"); ws = null
+                }
             }
             "welcome" -> {
                 // 离线换证：welcome 携带过渡链，先逐环验签保存当前证书，再验 welcome 签名。
@@ -131,8 +146,7 @@ class AgentClient(
                 val nonceBytes = Base64.decode(clientNonce, Base64.NO_WRAP)
                 if (!Tls.verifyServerNonce(ctx, nonceBytes, signB64)) {
                     Diag.log("服务端身份校验失败：内置公钥无法验证服务端签名，拒绝连接（疑似中间人或证书已更换）")
-                    connected = false
-                    listener.onClosed("服务端身份校验失败（证书/私钥可能已更换，请安装最新客户端）")
+                    notifyClosed("服务端身份校验失败（证书/私钥可能已更换，请安装最新客户端）")
                     ws?.close(4003, "server auth failed")
                     ws = null
                     return
@@ -156,10 +170,10 @@ class AgentClient(
                         sendCertRotated(fp)
                         if (changed) {
                             Diag.log("[证书] 换证完成，断开重连生效")
-                            connected = false
                             ws?.close(1000, "cert rotated")
                             ws = null
-                            listener.onClosed("证书已更换，重连中")
+                            // 换证主动断开不是失败：不计失败次数、不触发诊断窗口
+                            notifyClosed("证书已更换，重连中", failure = false)
                         } else {
                             // 重放已生效的合法链只确认不断开，防反复断连 DoS
                             Diag.log("[证书] cert_rotate 证书未变化，仅确认不断开")
@@ -368,7 +382,7 @@ class AgentClient(
 
     companion object {
         private fun randomNonce(): String {
-            val b = ByteArray(16)
+            val b = ByteArray(32) // 服务端要求恰好 32 字节（防签名预言机），16 字节会被拒绝签名导致验签必失败
             SecureRandom().nextBytes(b)
             return Base64.encodeToString(b, Base64.NO_WRAP)
         }

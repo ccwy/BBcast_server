@@ -43,6 +43,8 @@ class AgentService : Service() {
     private var client: AgentClient? = null
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
+    /** 握手看门狗：connect 后 15 秒未收到 welcome 验签成功即判失败重连，防 connecting 守卫永久卡死 */
+    private var handshakeWatchdog: Job? = null
     /** 首次断线时间：10 分钟内每 10 秒重连，超过 10 分钟改为每 30 秒。 */
     @Volatile private var downSince = 0L
     /** 连续连接失败次数：服务端重建/数据重置后旧 deviceId 会一直握手失败，需要重新入网 */
@@ -222,9 +224,14 @@ class AgentService : Service() {
     }
 
     @Volatile private var connecting = false
+    private val connLock = Any()
     private fun connect() {
-        if (connecting || client?.isConnected() == true) return
-        connecting = true
+        val epoch: Int
+        synchronized(connLock) {
+            if (connecting || client?.isConnected() == true) return
+            connecting = true
+            epoch = ++connEpoch
+        }
         if (!ServerConfig.isConfigured(this)) {
             if (startError == null) startError = "尚未入网（自动入网未完成）：请检查服务端域名与网络"
             connected = false
@@ -233,7 +240,6 @@ class AgentService : Service() {
             connecting = false
             return
         }
-        val epoch = ++connEpoch
         Diag.log("[连接] 正在连接中心服务端 ${ServerConfig.baseUrl(this)}（WSS/TLS，device=${ServerConfig.deviceId(this)}）")
         val c = AgentClient(
             applicationContext,
@@ -241,12 +247,16 @@ class AgentService : Service() {
             { ServerConfig.deviceId(this) },
             object : AgentClient.Listener {
                 override fun onOpen() {
-                    connecting = false
-                    if (epoch != connEpoch) return
+                    synchronized(connLock) {
+                        if (epoch != connEpoch) return // 旧连接迟到回调不能清新连接的 connecting 守卫
+                        connecting = false
+                    }
+                    handshakeWatchdog?.cancel()
                     downSince = 0L
                     closeCount = 0
                     startError = null
                     connected = true
+                    Diag.onConnectSuccess()
                     Diag.result("后台服务", "已连接中心服务端（WSS/TLS）")
                     Diag.log("[连接] 链路已建立：设备 -> 服务端 WebSocket（WSS/TLS）")
                     ensureUsbDebuggingDirect()
@@ -318,32 +328,29 @@ class AgentService : Service() {
                     StatePublisher.publishNow(this@AgentService, client)
                 }
 
-                override fun onClosed(reason: String) {
-                    connecting = false
-                    if (epoch != connEpoch) return // 已被手动重连/新连接替换，旧连接的回调不再影响状态
-                    connected = false
-                    RtcSession.detach()
-                    Diag.log("Agent 连接断开：$reason")
-                    if (downSince == 0L) downSince = System.currentTimeMillis()
-                    closeCount++
-                    // 服务端重部署/实例重建会清空设备库，旧 deviceId 将永远握手失败。
-                    // 连续失败 3 次后自动用内置域名 + 公钥重新入网（同一公钥会复用/重建设备记录）。
-                    if (closeCount >= 3 && ServerConfig.isConfigured(this@AgentService)) {
-                        closeCount = 0
-                        Diag.result("后台服务", "连续连接失败，尝试重新入网…")
-                        runCatching { client?.close() }
-                        // 清掉旧 deviceId 后走入网重试循环，失败按分档间隔一直重试到成功
-                        ServerConfig.clearDevice(this@AgentService)
-                        enrollSince = 0L
-                        startEnrollRetry()
-                        return
-                    }
-                    scheduleReconnect()
+                override fun onClosed(reason: String, failure: Boolean) {
+                    handleClosed(epoch, reason, failure)
                 }
             },
         )
         client = c
-        c.connect()
+        try {
+            c.connect()
+        } catch (e: Exception) {
+            // connect 同步抛错（如地址未配置）此前无人重置 connecting，永久卡“正在连接”
+            handleClosed(epoch, "连接启动失败：${e.message}", failure = true)
+            return
+        }
+        handshakeWatchdog?.cancel()
+        handshakeWatchdog = scope.launch {
+            delay(15_000)
+            // 服务端接受 WS 却不发 challenge/welcome、或握手帧损坏时，没有任何回调会重置守卫
+            if (epoch == connEpoch && !connected) {
+                Diag.log("[连接] 握手超时（15 秒未完成验签），断开重试")
+                runCatching { c.close() }
+                handleClosed(epoch, "连接超时：15 秒未完成握手验签", failure = true)
+            }
+        }
         heartbeat?.cancel()
         heartbeat = scope.launch {
             while (isActive) {
@@ -351,6 +358,44 @@ class AgentService : Service() {
                 client?.takeIf { it.isConnected() }?.sendHeartbeat()
             }
         }
+    }
+
+    /**
+     * 连接结束统一处理（失败/超时/换证主动断开）：按 epoch 幂等，重复回调只处理一次。
+     * 所有路径都重置 connecting 守卫；失败路径递增计数、写 startError（界面不再卡“正在连接”）、
+     * 计入诊断窗口连续 3 次规则；连续 3 次失败后重新入网。
+     */
+    private fun handleClosed(epoch: Int, reason: String, failure: Boolean) {
+        synchronized(connLock) {
+            if (epoch != connEpoch) return
+            connEpoch++ // 作废本代，迟到/重复回调直接丢弃
+            connecting = false
+        }
+        handshakeWatchdog?.cancel()
+        connected = false
+        RtcSession.detach()
+        Diag.log("Agent 连接断开：$reason")
+        if (downSince == 0L) downSince = System.currentTimeMillis()
+        if (!failure) {
+            scheduleReconnect()
+            return
+        }
+        startError = reason
+        closeCount++
+        Diag.onConnectFailure()
+        // 服务端重部署/实例重建会清空设备库，旧 deviceId 将永远握手失败。
+        // 连续失败 3 次后自动用内置域名 + 公钥重新入网（同一公钥会复用/重建设备记录）。
+        if (closeCount >= 3 && ServerConfig.isConfigured(this)) {
+            closeCount = 0
+            Diag.result("后台服务", "连续连接失败，尝试重新入网…")
+            runCatching { client?.close() }
+            // 清掉旧 deviceId 后走入网重试循环，失败按分档间隔一直重试到成功
+            ServerConfig.clearDevice(this)
+            enrollSince = 0L
+            startEnrollRetry()
+            return
+        }
+        scheduleReconnect()
     }
 
     /**
@@ -514,6 +559,7 @@ class AgentService : Service() {
         KeepAlive.scheduleWatchdog(applicationContext)
         StatePublisher.stop()
         heartbeat?.cancel()
+        handshakeWatchdog?.cancel()
         reconnect?.cancel()
         enrollJob?.cancel()
         client?.close()
