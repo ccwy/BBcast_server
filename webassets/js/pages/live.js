@@ -210,7 +210,7 @@ function syncLiveControls() {
   }
   syncShotToggle();
   syncVirtualToggle();
-  for (const id of ['liveFullscreen','liveReboot','liveShutdown']) {
+  for (const id of ['liveReboot','liveShutdown']) {
     const b = $('#' + id);
     if (b) b.disabled = !hasDevice;
   }
@@ -223,6 +223,9 @@ function syncLiveControls() {
   }
   // 输入/经典三键/音频选择：三个播放按钮（屏幕/看屏/虚拟屏）任一开启时才可用
   const anyPlaying = state.livePlaying || state.shotMode || state.virtualMode;
+  // 全屏按钮：只有画面开启（屏幕/看屏/虚拟屏任一运行）后才可用，未开启时保持禁用
+  const fsBtn = $('#liveFullscreen');
+  if (fsBtn) fsBtn.disabled = !hasDevice || !anyPlaying;
   const input = $('#remoteInputToggle');
   if (input) {
     input.disabled = !hasDevice || !canInput() || !anyPlaying;
