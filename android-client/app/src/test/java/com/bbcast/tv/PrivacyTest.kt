@@ -25,13 +25,13 @@ class PrivacyTest {
 
     @Test
     fun replacesNamesLongestFirst() {
-        assertEquals("已注册 <名称>（10.0.x.x）", Privacy.scrub("已注册 客厅电视 (2)（10.0.2.15）", listOf("客厅电视", "客厅电视 (2)")))
+        assertEquals("已注册 <名称>（10.0.x.x）", Privacy.scrub("已注册 客厅设备 (2)（10.0.2.15）", listOf("客厅设备", "客厅设备 (2)")))
         assertEquals("网页已连接：<名称>，共 1 台", Privacy.scrub("网页已连接：iPhone · Safari，共 1 台", listOf("iPhone · Safari")))
     }
 
     @Test
     fun keepsAppNameWhenTvNameIsPartOfIt() {
-        // 模拟器的电视名叫“BB”
+        // 模拟器的设备名叫“BB”
         assertEquals("BB Cast 已注册 <名称>", Privacy.scrub("BB Cast 已注册 BB", listOf("BB")))
     }
 

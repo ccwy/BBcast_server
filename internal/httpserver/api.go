@@ -1112,7 +1112,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	dev := store.Device{
 		ID: id, TenantID: tenant, Name: name, Model: model, SDK: req.SDK,
 		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
-		// 新设备默认隐藏电视上的诊断入口（客户端首次安装也是隐藏），DiagSet=false 表示服务端没设过、握手不下发
+		// 新设备默认隐藏设备上的诊断入口（客户端首次安装也是隐藏），DiagSet=false 表示服务端没设过、握手不下发
 		DiagOff: true,
 	}
 	if err := s.St.CreateDevice(dev); err != nil {
@@ -1308,7 +1308,7 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 	if req.Args == nil {
 		req.Args = map[string]any{}
 	}
-	// ADB 授权要等用户在电视上点“允许”，无线配对还要等 mDNS 和 SPAKE2+；给网页请求留足时间
+	// ADB 授权要等用户在设备上点“允许”，无线配对还要等 mDNS 和 SPAKE2+；给网页请求留足时间
 	timeout := 20000
 	if req.Op == "adb_auth" || req.Op == "adb_pair" {
 		timeout = 45000

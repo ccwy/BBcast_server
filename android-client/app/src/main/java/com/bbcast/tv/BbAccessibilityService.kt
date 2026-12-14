@@ -107,7 +107,7 @@ class BbAccessibilityService : AccessibilityService() {
     @Volatile private var lastEditable: AccessibilityNodeInfo? = null
 
     /**
-     * 远程填字：把文字写进电视上已打开/已聚焦的输入框。
+     * 远程填字：把文字写进设备上已打开/已聚焦的输入框。
      * 调用前先用坐标穿透点一下目标输入框。
      *
      * 密码框的特殊处理：无障碍读回来只有掩码，没法比对，写入成功就按成功算（见 applyText 里的 isPassword 分支）。

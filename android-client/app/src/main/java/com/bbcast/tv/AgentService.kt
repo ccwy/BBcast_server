@@ -174,7 +174,7 @@ class AgentService : Service() {
         val base = ServerConfig.baseUrl(this)
         if (base.isEmpty()) {
             startError = "未内置服务端域名（SERVER_DOMAIN）"
-            // 入网失败：把诊断入口显示出来，用户可以直接在电视上导出日志排查
+            // 入网失败：把诊断入口显示出来，用户可以直接在设备上导出日志排查
             Diag.onEnrollFailure()
             return false
         }
@@ -316,14 +316,14 @@ class AgentService : Service() {
                     else AudioPlayer.write(data, sampleRate)
                 }
 
-                // 服务端下发诊断入口开关：只控制电视上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
+                // 服务端下发诊断入口开关：只控制设备上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
                 override fun onConfig(diag: Boolean?, diagLogLines: Int) {
                     if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
                     if (diag == null) return
                     val changed = Diag.setVisible(this@AgentService, diag)
                     if (changed) {
                         val word = if (diag) "显示" else "隐藏"
-                        Diag.result("后台服务", "服务端${word}电视上的诊断日志入口")
+                        Diag.result("后台服务", "服务端${word}设备上的诊断日志入口")
                     }
                     StatePublisher.publishNow(this@AgentService, client)
                 }

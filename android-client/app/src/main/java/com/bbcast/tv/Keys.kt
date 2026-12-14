@@ -24,7 +24,7 @@ import java.net.Socket
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** 按键白名单：网页只能发这些按键，任何通道都不接受任意命令。label 用于电视顶部浮标 */
+/** 按键白名单：网页只能发这些按键，任何通道都不接受任意命令。label 用于设备顶部浮标 */
 enum class Key(val code: Int, val ircc: String?, val label: Int) {
     UP(KeyEvent.KEYCODE_DPAD_UP, "Up", R.string.k_up),
     DOWN(KeyEvent.KEYCODE_DPAD_DOWN, "Down", R.string.k_down),
@@ -41,7 +41,7 @@ enum class Key(val code: Int, val ircc: String?, val label: Int) {
     VOL_DOWN(KeyEvent.KEYCODE_VOLUME_DOWN, "VolumeDown", R.string.k_vol_down),
     MUTE(KeyEvent.KEYCODE_VOLUME_MUTE, "Mute", R.string.k_mute),
     SETTINGS(KeyEvent.KEYCODE_SETTINGS, null, R.string.k_settings),
-    // 网页输入面板的“退格”“回车”：作用于电视上获得焦点的输入框（无障碍改文本，增强模式发 ADB 按键）
+    // 网页输入面板的“退格”“回车”：作用于设备上获得焦点的输入框（无障碍改文本，增强模式发 ADB 按键）
     DEL(KeyEvent.KEYCODE_DEL, null, R.string.k_del),
     ENTER(KeyEvent.KEYCODE_ENTER, null, R.string.k_enter),
 }
@@ -49,7 +49,7 @@ enum class Key(val code: Int, val ircc: String?, val label: Int) {
 object Keys {
     /**
      * 网页按键按遥控方式分发。ADB 控制可用时，返回/主页/最近任务、音量/静音和输入面板按键优先走 ADB；
-     * 否则返回/主页走无障碍全局动作，音量/静音/电视设置走系统接口。
+     * 否则返回/主页走无障碍全局动作，音量/静音/设备设置走系统接口。
      * 其余按键：标准模式 Android 13+ 走全局动作、更早的走焦点导航；增强模式走 IP 控制或 ADB。
      * 按键没有生效时抛 KeyFailed。
      */
@@ -227,8 +227,8 @@ object Adb {
      * 前台自动授权：USB 调试已开启且 127.0.0.1:5555 可连时，直接发起一次 ADB 握手，
      * 由系统弹出“允许 USB 调试吗”。不再要求用户先点客户端的“授权 ADB”按钮。
      *
-     * Android 的安全模型无法绕过这一步：首次连接必须由用户在电视上点一次“允许”，
-     * 之后同一台电视会记住密钥，后续开机不再弹。这里只负责把“点按钮”省掉。
+     * Android 的安全模型无法绕过这一步：首次连接必须由用户在设备上点一次“允许”，
+     * 之后同一台设备会记住密钥，后续开机不再弹。这里只负责把“点按钮”省掉。
      * 60 秒冷却 + 仅在 onResume 触发，避免用户拒绝后每秒重弹。
      */
     @Synchronized
@@ -446,7 +446,7 @@ object Adb {
         return run(ctx, "pm grant ${ctx.packageName} android.permission.WRITE_SECURE_SETTINGS; settings put secure enabled_accessibility_services '$withMe' && settings put secure accessibility_enabled 1")
     }
 
-    /** 增强模式连接：只握手（读设备特性），不执行命令；没授权时电视上会弹“允许调试吗”，最多等 30 秒 */
+    /** 增强模式连接：只握手（读设备特性），不执行命令；没授权时设备上会弹“允许调试吗”，最多等 30 秒 */
     @Synchronized
     fun probe(ctx: Context, timeoutMs: Int = 30_000) {
         if (Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) != 1) throw KeyFailed(Msg(R.string.adb_debug_off))
@@ -559,7 +559,7 @@ object Adb {
      * 通过 ADB 设置绝对媒体音量。
      *
      * 优先走音量键（KEYCODE_VOLUME_UP/DOWN）：它和网页音量键走同一条 ADB 通道，
-     * 在模拟器/电视盒子上比 `media volume` 稳，也不受 `media` 命令在 Android 7 及以下缺失的影响。
+     * 在模拟器/设备盒子上比 `media volume` 稳，也不受 `media` 命令在 Android 7 及以下缺失的影响。
      * 只有步数过大或按键无效时，才退回 `media volume`，最后再用本机 AudioManager 兜底。
      */
     fun setVolume(ctx: Context, percent: Int): Int {
@@ -711,7 +711,7 @@ object Adb {
         val priv = File(ctx.filesDir, "adbkey")
         val pub = File(ctx.filesDir, "adbkey.pub")
         if (!priv.exists()) AdbKeyPair.generate(priv, pub)
-        // 读超时 30 秒：首次连接要等用户在电视上点“允许”；拒绝或没人点时报错，不无限等待
+        // 读超时 30 秒：首次连接要等用户在设备上点“允许”；拒绝或没人点时报错，不无限等待
         return try {
             val d = Dadb.create("127.0.0.1", activePort, AdbKeyPair.read(priv, pub), 3000, readTimeoutMs)
             DadbTransport(d).also { transport = it }

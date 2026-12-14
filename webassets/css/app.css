@@ -328,7 +328,7 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 }
 .cam-media-tile .cam-acts{position:absolute;right:6px;bottom:6px;display:flex;gap:4px;z-index:2}
 
-/* 无线调试配对引导：电视系统生成的配对码不能由网页直接弹出，先把四步写在弹窗里 */
+/* 无线调试配对引导：设备系统生成的配对码不能由网页直接弹出，先把四步写在弹窗里 */
 .bb-pair-dialog {
   width: min(540px, calc(100vw - 28px));
   padding: 0;

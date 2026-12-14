@@ -54,7 +54,7 @@ object Net {
 
 /**
  * 把服务端/NGINX 的错误网页压成一句可读提示。
- * 客户端日志和电视状态栏只显示关键信息，绝不把整段 HTML 或整页错误日志塞进去。
+ * 客户端日志和设备状态栏只显示关键信息，绝不把整段 HTML 或整页错误日志塞进去。
  */
 object HttpErr {
     fun message(code: Int, body: String?): String {

@@ -7,7 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 要给用户看的一句话：存文案编号和参数，用到时再按语言生成。
- * 电视界面用电视的系统语言；推给网页时用那个网页的语言。参数也可以是 Msg。
+ * 设备界面用设备的系统语言；推给网页时用那个网页的语言。参数也可以是 Msg。
  */
 class Msg(val id: Int, vararg val args: Any) {
     fun text(ctx: Context): String = ctx.getString(id, *args.map { if (it is Msg) it.text(ctx) else it }.toTypedArray())
@@ -39,7 +39,7 @@ object Lang {
     }
 
     /**
-     * 写进日志、诊断的文字一律简体中文，不随电视语言变：读日志的是开发者，各国用户发来的诊断要能直接看懂。
+     * 写进日志、诊断的文字一律简体中文，不随设备语言变：读日志的是开发者，各国用户发来的诊断要能直接看懂。
      * 界面给用户看的文字不要用它
      */
     fun log(msg: Msg) = msg.text(ctx(App.ctx, "zh-CN"))

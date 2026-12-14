@@ -125,7 +125,7 @@ class SettingsActivity : Activity() {
         addNav(null, R.drawable.ic_pulse, Ui.GREEN, getString(R.string.set_check), packageManager.getPackageInfo(packageName, 0).versionName!!) {
             startActivity(Intent(this, CheckActivity::class.java))
         }
-        // 诊断日志入口：服务端可隐藏电视上的按钮与窗口，日志仍照常上报
+        // 诊断日志入口：服务端可隐藏设备上的按钮与窗口，日志仍照常上报
         if (Diag.visible) addNav(null, R.drawable.ic_link, Ui.BLUE, getString(R.string.diag_logs), "") {
             startActivity(Intent(this, DiagActivity::class.java))
         }

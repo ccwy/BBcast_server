@@ -205,7 +205,7 @@ async function authorizeAdb(btn) {
 }
 
 async function askPairCode() {
-  // 浏览器不能打开电视的系统设置，也不能替系统弹出配对码。把顺序写清楚，避免用户只看到一个“要 6 位码”的输入框。
+  // 浏览器不能打开设备的系统设置，也不能替系统弹出配对码。把顺序写清楚，避免用户只看到一个“要 6 位码”的输入框。
   const fallback = () => (window.prompt(t('adb_pair_prompt')) || '').trim();
   if (typeof HTMLDialogElement === 'undefined' || !document.body) return fallback();
   return new Promise(resolve => {
@@ -269,8 +269,8 @@ async function pairAdb(btn) {
     return;
   }
   if (!currentDeviceId()) return;
-  // 由服务端发起：先让电视打开系统无线调试页，并保持在那里；
-  // 用户在手机/电脑的本页输入配对码，避免电视切回 App 导致配对码失效。
+  // 由服务端发起：先让设备打开系统无线调试页，并保持在那里；
+  // 用户在手机/电脑的本页输入配对码，避免设备切回 App 导致配对码失效。
   try {
     await api('/api/device/op', {
       method: 'POST',

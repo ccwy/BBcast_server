@@ -10,13 +10,13 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 运行日志（最近 200 条）、各项测试的最近结果、上次崩溃，供电视自检页、网页和导出诊断使用。
+ * 运行日志（最近 200 条）、各项测试的最近结果、上次崩溃，供设备自检页、网页和导出诊断使用。
  *
- * 开关：只控制电视上「诊断日志」入口按钮和诊断窗口是否显示。
+ * 开关：只控制设备上「诊断日志」入口按钮和诊断窗口是否显示。
  * 默认策略：首次安装隐藏；入网失败时自动显示（方便用户自己导出日志排查）；
  * 入网成功后回到隐藏；服务端在「设备状态」里显式拨动过开关时以服务端为准。
  * 日志本身不受开关影响——始终记录、始终上报，服务端随时能看（隐藏只是让用户看不见这个入口）。
- * 顺序：对外导出一律「最新在上」，电视上的诊断窗口也是最新的排在最前面。
+ * 顺序：对外导出一律「最新在上」，设备上的诊断窗口也是最新的排在最前面。
  */
 object Diag {
     private const val KEY_UI = "diagUi"
@@ -54,7 +54,7 @@ object Diag {
     /** 落盘日志上限：进程被 native 代码直接杀掉时，内存日志留不下来，只能靠这个文件。 */
     private const val JOURNAL_MAX_BYTES = 128 * 1024L
 
-    /** 电视上是否显示诊断日志入口与窗口：首次安装默认隐藏，入网失败才显示；日志始终记录并上报 */
+    /** 设备上是否显示诊断日志入口与窗口：首次安装默认隐藏，入网失败才显示；日志始终记录并上报 */
     @Volatile
     var visible: Boolean = false
         private set
@@ -134,7 +134,7 @@ object Diag {
         if (on == visible) return false
         visible = on
         prefs?.edit()?.putBoolean(KEY_UI, on)?.apply()
-        log(if (on) "[诊断] 已显示电视上的诊断日志入口（$reason）" else "[诊断] 已隐藏电视上的诊断日志入口（$reason，日志仍照常记录并上报）")
+        log(if (on) "[诊断] 已显示设备上的诊断日志入口（$reason）" else "[诊断] 已隐藏设备上的诊断日志入口（$reason，日志仍照常记录并上报）")
         return true
     }
 
@@ -202,7 +202,7 @@ object Diag {
 
     @Synchronized
     private fun logInternal(msg: String) {
-        // logcat 与内存日志始终记录，不受电视上入口的显示开关影响
+        // logcat 与内存日志始终记录，不受设备上入口的显示开关影响
         Log.i("BBCast", msg)
         val line = "${time.format(Date())} $msg"
         seq++
@@ -239,7 +239,7 @@ object Diag {
     @Synchronized
     fun recent(): List<String> = lines.toList()
 
-    /** 最新在上，导出与电视端展示用 */
+    /** 最新在上，导出与设备端展示用 */
     @Synchronized
     fun recentNewestFirst(): List<String> = lines.reversed()
 

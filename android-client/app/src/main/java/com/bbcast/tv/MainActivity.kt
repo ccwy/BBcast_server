@@ -548,7 +548,7 @@ class MainActivity : Activity() {
     }
 
     private fun authorizeAdb() {
-        Toast.makeText(this, "正在连接 ADB…请在电视上选“始终允许”再点“允许”", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "正在连接 ADB…请在设备上选“始终允许”再点“允许”", Toast.LENGTH_LONG).show()
         val app = this
         thread {
             val msg = try {

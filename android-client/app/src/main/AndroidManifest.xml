@@ -56,7 +56,7 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
-    <!-- 索尼 IP 控制是电视本机的 http 接口 -->
+    <!-- 索尼 IP 控制是设备本机的 http 接口 -->
     <application
         android:name=".App"
         android:label="BB Cast"
@@ -86,7 +86,7 @@
             android:exported="false"
             android:screenOrientation="fullSensor" />
 
-        <!-- 虚拟屏桌面：只在独立 VirtualDisplay 上启动，不需要电视切前台 -->
+        <!-- 虚拟屏桌面：只在独立 VirtualDisplay 上启动，不需要设备切前台 -->
         <activity
             android:name=".VirtualHomeActivity"
             android:exported="true"

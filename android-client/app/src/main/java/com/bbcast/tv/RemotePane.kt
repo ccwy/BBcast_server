@@ -104,7 +104,7 @@ class RemotePane(private val act: Activity, parent: LinearLayout, private val op
         adbPair.visibility = if (adbMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !WirelessAdb.isPaired(act)) View.VISIBLE else View.GONE
     }
 
-    /** 触发一次 ADB 连接：电视上会弹“允许 USB 调试吗”，用户确认后缓存为已授权。 */
+    /** 触发一次 ADB 连接：设备上会弹“允许 USB 调试吗”，用户确认后缓存为已授权。 */
     private fun authorizeAdb() {
         Toast.makeText(act, act.getString(R.string.adb_auth_running), Toast.LENGTH_LONG).show()
         thread {

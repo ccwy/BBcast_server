@@ -9,7 +9,7 @@ object VirtualScreenUi {
     fun show(act: Activity, onDone: () -> Unit = {}) {
         val status = VirtualScreen.status(act)
         val message = buildString {
-            append("虚拟屏会在设备上创建一个独立的显示空间，电视当前画面不受影响。")
+            append("虚拟屏会在设备上创建一个独立的显示空间，设备当前画面不受影响。")
             append("\n\n它需要 ADB 调试权限：网页打开虚拟屏时，客户端会通过本机 ADB 以 shell 身份启动虚拟屏引擎。")
             append("\n\n当前状态：$status")
             if (android.os.Build.VERSION.SDK_INT < 29) {
@@ -36,7 +36,7 @@ object VirtualScreenUi {
     }
 
     private fun authorize(act: Activity, onDone: () -> Unit) {
-        Toast.makeText(act, "正在连接 ADB…请在电视上选“始终允许”再点“允许”", Toast.LENGTH_LONG).show()
+        Toast.makeText(act, "正在连接 ADB…请在设备上选“始终允许”再点“允许”", Toast.LENGTH_LONG).show()
         kotlin.concurrent.thread {
             val msg = try {
                 val st = Adb.authorize(act)

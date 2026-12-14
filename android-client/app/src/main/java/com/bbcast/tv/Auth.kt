@@ -10,11 +10,11 @@ import java.security.SecureRandom
 /**
  * 设备授权：
  * - 二维码网址带配对码（#k=…），扫码的设备用它换取设备令牌，直接可用；
- * - 手动输入地址的设备，在电视上弹窗由用户允许；
+ * - 手动输入地址的设备，在设备上弹窗由用户允许；
  * - 网页的接口和实时连接都要带设备令牌；令牌和配对码不写进日志和诊断。
  */
 object Auth {
-    /** via：qr 扫码，tv 电视上允许 */
+    /** via：qr 扫码，tv 设备上允许 */
     data class Device(val token: String, val name: String, val via: String, val added: Long)
 
     sealed class Approval {
@@ -28,7 +28,7 @@ object Auth {
     private val devices = mutableListOf<Device>()
     private val random = SecureRandom()
 
-    /** 同一时间只在电视上弹一个授权请求 */
+    /** 同一时间只在设备上弹一个授权请求 */
     private var confirming = false
     /** IP → 被拒绝的时间，60 秒内不再弹窗 */
     private val refusedAt = HashMap<String, Long>()
@@ -43,7 +43,7 @@ object Auth {
             for (i in 0 until arr.length()) {
                 val d = arr.getJSONObject(i)
                 // 0.13.0 及以前 via 存的是中文（用户数据迁移）
-                val via = when (val v = d.getString("via")) { "扫码" -> "qr"; "电视允许" -> "tv"; else -> v }
+                val via = when (val v = d.getString("via")) { "扫码" -> "qr"; "设备允许" -> "tv"; else -> v }
                 val name = d.getString("name").also { Privacy.note(it) }
                 devices.add(Device(d.getString("token"), name, via, d.getLong("added")))
             }
@@ -69,7 +69,7 @@ object Auth {
         return add(name, "qr")
     }
 
-    /** 手动输入地址：在电视上弹窗，最多等 60 秒；请求方中途断开连接时弹窗自动关闭并释放锁 */
+    /** 手动输入地址：在设备上弹窗，最多等 60 秒；请求方中途断开连接时弹窗自动关闭并释放锁 */
     suspend fun requestApproval(name: String, ip: String): Approval {
         Privacy.note(name)
         val a11y: BbAccessibilityService

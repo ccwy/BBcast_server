@@ -32,7 +32,7 @@ object ScreenStreamer {
             virtual = false
         }
         if (!ScreenCaptureService.running) {
-            throw IllegalStateException("实时画面需要先在电视/设备上点“开启屏幕共享”完成授权")
+            throw IllegalStateException("实时画面需要先在设备/设备上点“开启屏幕共享”完成授权")
         }
         client = c
         this.fps = fps.coerceIn(5, 60)

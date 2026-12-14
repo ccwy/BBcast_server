@@ -31,8 +31,8 @@ import kotlin.concurrent.thread
  *                 不自动退回麦克风（麦克风不是内录，静默回退只会误导排障）。
  *                 虚拟屏开启时优先屏蔽物理外放（playback-mute / output）。
  *  - "shell"    ：shell(uid 2000) 身份内录（AudioEngine），需 ADB 授权、Android 11+：
- *                   Android 13+ playback（AudioPolicy 回环复制，电视照常外放；App 可 opt-out 静音）
- *                   → output（REMOTE_SUBMIX 整机输出，电视本机静音）
+ *                   Android 13+ playback（AudioPolicy 回环复制，设备照常外放；App 可 opt-out 静音）
+ *                   → output（REMOTE_SUBMIX 整机输出，设备本机静音）
  *                   Android 11–12 output → legacy（OEM 给 shell 额外权限时才可能成的回环复制）
  *  - "shell-mute"：同 shell，但屏蔽物理外放：Android 13+ playback-mute（只回环不渲染），
  *                 Android 11–12 output 本身即静音。
@@ -133,7 +133,7 @@ object AudioCapture {
             return last
         }
 
-        // 普通屏幕：优先保留电视外放的复制型内录，最后才用会让电视静音的整机输出。
+        // 普通屏幕：优先保留设备外放的复制型内录，最后才用会让设备静音的整机输出。
         if (sdk >= 33 && adbOk) {
             val r = tryShellModes(ctx, client, listOf("playback"), "auto")
             if (r == "ok") return "ok"

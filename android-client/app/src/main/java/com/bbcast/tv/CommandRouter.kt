@@ -116,13 +116,13 @@ object CommandRouter {
                     true to JSONObject().put("action", action)
                 }
                 "adb_auth" -> {
-                    // 网页“授权 ADB”：主动握手一次，触发电视上的“允许 USB 调试”，成功后状态会随 state 上报
+                    // 网页“授权 ADB”：主动握手一次，触发设备上的“允许 USB 调试”，成功后状态会随 state 上报
                     val st = withContext(Dispatchers.IO) { Adb.authorize(ctx) }
                     Diag.log("[ADB] 网页请求授权：${st.auth}")
                     true to JSONObject().put("auth", st.auth.name).put("detail", ctx.getString(st.detail))
                 }
                 "adb_pair_prepare" -> {
-                    // 服务端发起配对：只打开并停留在系统无线调试页，电视端不再输入配对码。
+                    // 服务端发起配对：只打开并停留在系统无线调试页，设备端不再输入配对码。
                     val opened = withContext(Dispatchers.IO) { WirelessPairUi.openSettings(ctx) }
                     if (opened) true to JSONObject().put("opened", true)
                     else false to JSONObject().put("reason", "adb_wireless_open_settings_failed")

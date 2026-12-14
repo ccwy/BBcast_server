@@ -14,10 +14,10 @@ import android.widget.Toast
 /**
  * Android 12+ 无线调试配对引导（服务端发起模式）。
  *
- * 系统配对码的有效期绑定在“使用配对码配对设备”的系统页面上：只要电视切回本 App，
- * 这个页面就消失，配对码立即失效。因此电视端不再输入配对码，只负责把系统页面打开并
+ * 系统配对码的有效期绑定在“使用配对码配对设备”的系统页面上：只要设备切回本 App，
+ * 这个页面就消失，配对码立即失效。因此设备端不再输入配对码，只负责把系统页面打开并
  * 保持在前台；配对码由用户在手机/电脑的 BBcast 网页输入，服务端再把 `adb_pair` 转发给
- * 设备后台完成 SPAKE2+。这样电视不需要切页面，配对码不会因为返回 App 而失效。
+ * 设备后台完成 SPAKE2+。这样设备不需要切页面，配对码不会因为返回 App 而失效。
  */
 object WirelessPairUi {
 
@@ -52,7 +52,7 @@ object WirelessPairUi {
             .create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                // 直接打开系统无线调试页，不在电视端输入配对码；用户去手机/电脑网页输入。
+                // 直接打开系统无线调试页，不在设备端输入配对码；用户去手机/电脑网页输入。
                 if (openSettings(act)) {
                     dialog.dismiss()
                 } else {
@@ -65,7 +65,7 @@ object WirelessPairUi {
 
     /**
      * 打开系统的开发者选项/无线调试页面。ADB 已授权时用 shell `am start`，避免后台
-     * Activity 启动限制；未授权时退回普通 startActivity，由用户在电视上点一下确认。
+     * Activity 启动限制；未授权时退回普通 startActivity，由用户在设备上点一下确认。
      */
     fun openSettings(ctx: Context): Boolean {
         val intent = DevSettings.intent(DevSettings.KEY_WIRELESS_DEBUGGING)

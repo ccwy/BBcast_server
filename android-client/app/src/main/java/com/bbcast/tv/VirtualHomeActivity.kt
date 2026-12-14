@@ -21,7 +21,7 @@ import android.widget.Toast
 /**
  * 虚拟屏的桌面。虚拟显示没有系统 Launcher，需要自己画一个：
  * 只列可启动应用，点图标通过 shell 引擎 `am start --display` 打开到虚拟屏。
- * 本 Activity 只运行在虚拟 display 上，不影响电视当前前台画面。
+ * 本 Activity 只运行在虚拟 display 上，不影响设备当前前台画面。
  */
 class VirtualHomeActivity : Activity() {
     private lateinit var grid: GridLayout

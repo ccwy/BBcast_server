@@ -28,7 +28,7 @@ import java.util.UUID
 import kotlin.concurrent.thread
 
 /**
- * 推送 APK：网页先为一批文件请求确认 → 电视弹窗“接收并安装” → 网页逐个上传，边收边写到缓存文件 →
+ * 推送 APK：网页先为一批文件请求确认 → 设备弹窗“接收并安装” → 网页逐个上传，边收边写到缓存文件 →
  * 读出包名和版本 → 交给系统安装（优先 PackageInstaller 会话；定制 ROM 缺失 CONFIRM_INSTALL 时自动回退 ACTION_VIEW） → 记录结果。
  * 记录保存在 files/pushes.json，主界面和网页都显示它。
  */
@@ -124,7 +124,7 @@ object Pushes {
                 Status.valueOf(o.getString("status")), loadNote(o), o.getString("pkg"), o.getLong("version"), o.getInt("session"),
                 silent = o.optBoolean("silent", false))
             when (p.status) {
-                // 进程退出（电视重启、BB Cast 被强行停止）时还没传完，不能一直停在“推送中”
+                // 进程退出（设备重启、BB Cast 被强行停止）时还没传完，不能一直停在“推送中”
                 Status.CONFIRMING, Status.QUEUED, Status.UPLOADING -> fail(p, Msg(R.string.push_interrupted))
                 // 安装 BB Cast 自己时，进程会在安装过程中被结束；重新启动后按已安装的版本和更新时间判断结果
                 Status.WAITING, Status.INSTALLING -> try {
@@ -172,7 +172,7 @@ object Pushes {
         View(p.id, p.name, p.size, p.from, p.time, p.status, note.text(ctx), action)
     }
 
-    /** 为一批文件请求电视确认，最多等 60 秒（倒计时在弹窗里）。files：文件名 → 大小 */
+    /** 为一批文件请求设备确认，最多等 60 秒（倒计时在弹窗里）。files：文件名 → 大小 */
     suspend fun request(files: List<Pair<String, Long>>, device: Auth.Device): Request {
         val total = files.sumOf { it.second }
         // 先写到缓存，再复制进安装会话，最多同时占两份空间
@@ -181,7 +181,7 @@ object Pushes {
         val a11y: BbAccessibilityService
         val batch: List<Push>
         synchronized(this) {
-            // 推送前要在电视上确认，弹不出确认就不接收
+            // 推送前要在设备上确认，弹不出确认就不接收
             a11y = BbAccessibilityService.instance ?: return Request.Refused(Msg(R.string.push_paused_a11y))
             if (confirming) return Request.Refused(Msg(R.string.push_busy))
             confirming = true
@@ -210,7 +210,7 @@ object Pushes {
             batch.forEach { if (accepted) { it.status = Status.QUEUED; it.note = Msg(R.string.push_queued) } else fail(it, Msg(R.string.push_refused)) }
             changed()
         }
-        Diag.log("推送 ${files.size} 个文件（${device.name}）：${if (accepted) "电视已接收" else "电视已拒绝"}")
+        Diag.log("推送 ${files.size} 个文件（${device.name}）：${if (accepted) "设备已接收" else "设备已拒绝"}")
         return if (accepted) Request.Accepted(batch.map { it.id }) else Request.Refused(Msg(R.string.push_refused))
     }
 
@@ -293,7 +293,7 @@ object Pushes {
         return reason
     }
 
-    /** 部分定制 ROM（如小米电视 Android 14）阉割了 PackageInstaller 的 CONFIRM_INSTALL Activity，需回退 ACTION_VIEW */
+    /** 部分定制 ROM（如小米设备 Android 14）阉割了 PackageInstaller 的 CONFIRM_INSTALL Activity，需回退 ACTION_VIEW */
     private fun canConfirmSession(): Boolean =
         !sessionConfirmBroken && app.packageManager.resolveActivity(Intent(ACTION_CONFIRM_INSTALL), 0) != null
 

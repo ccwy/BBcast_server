@@ -178,7 +178,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	d.Send(welcome)
 	// 设备配置（诊断入口开关）随握手同步一次，但只在服务端「显式设置过」时才下发：
 	// 客户端首次安装默认隐藏入口、入网失败时本地显示；服务端没设过就不下发，避免把它重新打开。
-	// 日志始终记录并上报，隐藏的只是电视上的按钮/窗口。
+	// 日志始终记录并上报，隐藏的只是设备上的按钮/窗口。
 	{
 		lines := s.DiagLogLines
 		if lines <= 0 {

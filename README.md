@@ -1,6 +1,6 @@
 # BB Cast
 
-浏览器远程控制 Android 设备（电视/盒子/手机）：一个中心服务端 + 设备端 Agent 主动出站接入，浏览器登录即可远程查看与控制多台设备。
+浏览器远程控制 Android 设备（设备/盒子/手机）：一个中心服务端 + 设备端 Agent 主动出站接入，浏览器登录即可远程查看与控制多台设备。
 
 ## 功能简介
 
@@ -102,7 +102,7 @@ Release 里的客户端 APK 内置的是发布者的服务器地址与入网公�
 
 ## 项目来源与参考
 
-- [bb-cast](https://github.com/imbbbbb/bb-cast)：本项目原始来源。原项目是电视 App 内嵌 HTTP 服务、浏览器在局域网内直连电视的远程控制工具；在此基础上改造为「中心服务端 + 设备 Agent 主动出站接入 + 浏览器登录控制」的集中式架构，设备端能力（无障碍、屏幕采集、相机、定位、安装等）沿用并扩展自原项目。
+- [bb-cast](https://github.com/imbbbbb/bb-cast)：本项目原始来源。原项目是设备 App 内嵌 HTTP 服务、浏览器在局域网内直连设备的远程控制工具；在此基础上改造为「中心服务端 + 设备 Agent 主动出站接入 + 浏览器登录控制」的集中式架构，设备端能力（无障碍、屏幕采集、相机、定位、安装等）沿用并扩展自原项目。
 - [DD-Remote](https://github.com/ybblab/DD-Remote)：虚拟屏远程（独立虚拟屏幕运行应用、锁屏不亮屏、shell 引擎创建虚拟屏并注入输入）的实现思路参考。
 - [scrcpy](https://github.com/Genymobile/scrcpy)：系统内录（AudioPolicy / REMOTE_SUBMIX / AudioPlaybackCapture 方案）与屏幕采集的音频实现思路参考。
 - 实时画面传输使用 WebRTC，失败时回退 WebSocket。

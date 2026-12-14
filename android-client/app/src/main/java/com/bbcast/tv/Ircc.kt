@@ -6,8 +6,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 通道 D：索尼 IP 控制（IRCC）。电视内部访问 http://127.0.0.1 可用（索尼实测）。
- * 按键码从电视自己的 getRemoteControllerInfo 取，不写死。连接异常原样抛出，由 Remote 换成原因。
+ * 通道 D：索尼 IP 控制（IRCC）。设备内部访问 http://127.0.0.1 可用（索尼实测）。
+ * 按键码从设备自己的 getRemoteControllerInfo 取，不写死。连接异常原样抛出，由 Remote 换成原因。
  */
 object Ircc {
     private const val BASE = "http://127.0.0.1"
@@ -20,7 +20,7 @@ object Ircc {
         codes = emptyMap()
     }
 
-    /** 读电视的按键表；成功即表示 IP 控制已打开、密钥正确 */
+    /** 读设备的按键表；成功即表示 IP 控制已打开、密钥正确 */
     @Synchronized
     fun probe(ctx: Context) {
         val psk = psk(ctx)
@@ -28,7 +28,7 @@ object Ircc {
         val body = """{"method":"getRemoteControllerInfo","id":10,"params":[],"version":"1.0"}"""
         val json = JSONObject(post("$BASE/sony/system", psk, "application/json", null, body))
         // 出错时 error 是 [错误码, 说明]，例如 [403, "Forbidden"]
-        if (json.has("error")) throw IllegalStateException("电视返回错误 ${json.getJSONArray("error")}")
+        if (json.has("error")) throw IllegalStateException("设备返回错误 ${json.getJSONArray("error")}")
         val list = json.getJSONArray("result").getJSONArray(1)
         codes = (0 until list.length()).associate {
             val o = list.getJSONObject(it)
