@@ -15,6 +15,7 @@ import (
 
 	"bbcast/server/internal/hub"
 	"bbcast/server/internal/logx"
+	"bbcast/server/internal/pki"
 	"bbcast/server/internal/store"
 )
 
@@ -143,6 +144,11 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		cn, err := base64.StdEncoding.DecodeString(hello.Nonce)
 		if err != nil {
 			log.Printf("[设备] deviceId=%s hello.nonce 不是合法 base64: %v", dev.ID, err)
+			break
+		}
+		// nonce 必须恰好 32 字节：防把任意数据（尤其证书 DER）当 nonce 骗取服务端签名伪造过渡链。
+		if len(cn) != 32 {
+			log.Printf("[设备] deviceId=%s hello.nonce 长度不合法（%d 字节，须32），拒绝签名", dev.ID, len(cn))
 			break
 		}
 		sg, err := s.Sign(cn)
@@ -312,6 +318,11 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			}
 			if len(m.Data) > 0 {
 				json.Unmarshal(m.Data, &cr)
+			}
+			// 指纹格式非法不记录不回调（防日志注入/内存膨胀），且不把原值写进日志。
+			if !pki.ValidFingerprint(cr.Fingerprint) {
+				log.Printf("[证书] 设备 %s 上报的 cert_rotated 指纹格式非法，已忽略", d.ID)
+				continue
 			}
 			log.Printf("[证书] 设备 %s 已保存新证书指纹=%s", d.ID, cr.Fingerprint)
 			if s.OnCertRotated != nil {

@@ -122,9 +122,10 @@ class AgentClient(
                 ws?.send(hello.toString())
             }
             "welcome" -> {
-                // 离线换证：welcome 携带过渡链，先逐环验签保存当前证书，再验 welcome 签名
+                // 离线换证：welcome 携带过渡链，先逐环验签保存当前证书，再验 welcome 签名。
+                // 无论证书是否变化都回 cert_rotated 确认，供服务端标记该设备已追上当前证书。
                 o.optJSONArray("certChain")?.let { chain ->
-                    Tls.installCertChain(ctx, chain)?.let { sendCertRotated(it) }
+                    Tls.installCertChain(ctx, chain)?.let { (fp, _) -> sendCertRotated(fp) }
                 }
                 val signB64 = o.optString("sign", "")
                 val nonceBytes = Base64.decode(clientNonce, Base64.NO_WRAP)
@@ -141,15 +142,29 @@ class AgentClient(
                 listener.onOpen()
             }
             "cert_rotate" -> {
-                val data = o.optJSONObject("data") ?: JSONObject()
-                val fp = Tls.installCertChain(ctx, data.optJSONArray("chain"))
-                if (fp != null) {
-                    sendCertRotated(fp)
-                    Diag.log("[证书] 换证完成，断开重连生效")
-                    connected = false
-                    ws?.close(1000, "cert rotated")
-                    ws = null
-                    listener.onClosed("证书已更换，重连中")
+                // 仅在 welcome 已验签（connected）后处理换证；未连接时下发的链一律忽略，
+                // 防止未认证的连接在握手完成前驱动客户端换证/断连。
+                if (!connected) {
+                    Diag.log("[证书] 未连接（welcome 未验签）时收到 cert_rotate，忽略")
+                } else {
+                    val data = o.optJSONObject("data") ?: JSONObject()
+                    val result = Tls.installCertChain(ctx, data.optJSONArray("chain"))
+                    if (result == null) {
+                        Diag.log("[证书] cert_rotate 过渡链验签/保存失败，保留旧证书，不断开")
+                    } else {
+                        val (fp, changed) = result
+                        sendCertRotated(fp)
+                        if (changed) {
+                            Diag.log("[证书] 换证完成，断开重连生效")
+                            connected = false
+                            ws?.close(1000, "cert rotated")
+                            ws = null
+                            listener.onClosed("证书已更换，重连中")
+                        } else {
+                            // 重放已生效的合法链只确认不断开，防反复断连 DoS
+                            Diag.log("[证书] cert_rotate 证书未变化，仅确认不断开")
+                        }
+                    }
                 }
             }
             "ping" -> sendHeartbeat()

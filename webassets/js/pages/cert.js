@@ -7,20 +7,29 @@ import { mountNav } from '../components/nav.js';
 mountNav('cert');
 
 let status = null;
+let busy = false;
+const MAX_UPLOAD_BYTES = 1024 * 1024;
 
 function certHtml(c) {
   if (!c) return '<span class="text-secondary">' + esc(t('cert_none')) + '</span>';
-  return '<div>' + esc(t('cert_subject')) + '：' + esc(c.subject || '-') + '</div>' +
-    '<div>' + esc(t('cert_validity')) + '：' + esc(fmtDateTime(c.notBefore)) + ' ~ ' + esc(fmtDateTime(c.notAfter)) + '</div>' +
+  return '<div class="text-break">' + esc(t('cert_subject')) + '：' + esc(c.subject || '-') + '</div>' +
+    '<div class="text-break">' + esc(t('cert_validity')) + '：' + esc(fmtDateTime(c.notBefore)) + ' ~ ' + esc(fmtDateTime(c.notAfter)) + '</div>' +
     '<div class="text-break">' + esc(t('cert_fingerprint')) + '：' + esc(c.fingerprint || '-') + '</div>';
 }
 
+// 操作进行中禁用生成/上传/更换/补发，防重复提交；更换/补发另受 pending/previous 存在与否约束。
+function syncButtons() {
+  $('#certGenerate').disabled = busy;
+  $('#certUpload').disabled = busy;
+  $('#certRotate').disabled = busy || !status?.pending;
+  $('#certPush').disabled = busy || !status?.previous;
+}
+
 function render() {
-  if (!status) return;
+  if (!status) { syncButtons(); return; }
   $('#certCurrent').innerHTML = certHtml(status.current);
   $('#certPending').innerHTML = certHtml(status.pending);
-  $('#certRotate').disabled = !status.pending;
-  $('#certPush').disabled = !status.previous;
+  syncButtons();
   const tb = $('#certDevices');
   tb.replaceChildren();
   const devices = status.devices || [];
@@ -31,7 +40,7 @@ function render() {
   devices.forEach(d => {
     const tr = document.createElement('tr');
     tr.innerHTML =
-      '<td>' + esc(d.name || d.id) + '</td>' +
+      '<td class="text-break">' + esc(d.name || d.id) + '</td>' +
       '<td>' + esc(d.online ? t('cert_yes') : t('cert_no')) + '</td>' +
       '<td>' + esc(d.rotated ? t('cert_yes') : t('cert_no')) + '</td>';
     tb.appendChild(tr);
@@ -47,16 +56,33 @@ async function load() {
   }
 }
 
-async function act(url, okKey, body = {}) {
+async function run(task, okKey, after) {
+  if (busy) return;
+  busy = true;
+  syncButtons();
   $('#certMsg').textContent = '';
   try {
-    status = await postData(url, body);
+    status = await task();
     render();
+    if (after) after();
     $('#certMsg').textContent = t(okKey) +
       (status.pushed !== undefined ? '（' + status.pushed + '）' : '');
   } catch (e) {
     $('#certMsg').textContent = friendlyError(e);
+  } finally {
+    busy = false;
+    render();
   }
+}
+
+function act(url, okKey, body = {}) {
+  return run(() => postData(url, body), okKey);
+}
+
+// 已有 pending 时生成/上传会覆盖它，先确认（带将被覆盖的指纹）。
+function confirmOverwritePending() {
+  if (!status?.pending) return true;
+  return confirm(t('cert_pending_overwrite_confirm', status.pending.fingerprint || '-'));
 }
 
 $('#certGenerate').onclick = () => {
@@ -65,29 +91,31 @@ $('#certGenerate').onclick = () => {
     $('#certMsg').textContent = t('cert_years_invalid');
     return;
   }
+  if (!confirmOverwritePending()) return;
   act('/api/cert/generate', 'cert_generated', { years });
 };
 $('#certRotate').onclick = () => {
-  if (confirm(t('cert_rotate_confirm'))) act('/api/cert/rotate', 'cert_rotated_ok');
+  const cur = status?.current?.fingerprint || '-';
+  const pending = status?.pending?.fingerprint || '-';
+  if (confirm(t('cert_rotate_confirm', cur, pending))) act('/api/cert/rotate', 'cert_rotated_ok');
 };
 $('#certPush').onclick = () => act('/api/cert/push', 'cert_pushed_ok');
-$('#certUpload').onclick = async () => {
+$('#certUpload').onclick = () => {
   const cert = $('#certUploadCert').files[0];
   const key = $('#certUploadKey').files[0];
   if (!cert || !key) { $('#certMsg').textContent = t('cert_upload_need_files'); return; }
+  if (cert.size > MAX_UPLOAD_BYTES || key.size > MAX_UPLOAD_BYTES) {
+    $('#certMsg').textContent = t('cert_upload_too_large');
+    return;
+  }
+  if (!confirmOverwritePending()) return;
   const fd = new FormData();
   fd.append('cert', cert);
   fd.append('key', key);
-  $('#certMsg').textContent = '';
-  try {
-    status = await postFormData('/api/cert/upload', fd);
-    render();
+  run(() => postFormData('/api/cert/upload', fd), 'cert_uploaded', () => {
     $('#certUploadCert').value = '';
     $('#certUploadKey').value = '';
-    $('#certMsg').textContent = t('cert_uploaded');
-  } catch (e) {
-    $('#certMsg').textContent = friendlyError(e);
-  }
+  });
 };
 $('#certRefresh').onclick = load;
 

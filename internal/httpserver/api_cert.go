@@ -3,10 +3,13 @@ package httpserver
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,11 +31,39 @@ var (
 	certAcks  = map[string]certAck{}
 )
 
-// MarkCertRotated 客户端确认保存新证书（agent 回调）。
+// MarkCertRotated 客户端确认保存新证书（agent 回调）。指纹格式非法不记录，
+// 防日志注入/内存膨胀。
 func MarkCertRotated(deviceID, fingerprint string) {
+	if !pki.ValidFingerprint(fingerprint) {
+		return
+	}
 	certAckMu.Lock()
 	certAcks[deviceID] = certAck{Fingerprint: fingerprint, Time: time.Now().UnixMilli()}
 	certAckMu.Unlock()
+}
+
+// certOwnerOnly 证书 API 全部 owner-only；POST 另加同源校验防 CSRF：
+// Origin 存在时 host 必须等于 r.Host，Sec-Fetch-Site=cross-site 拒绝；
+// 非浏览器请求无 Origin 放行。
+func certOwnerOnly(w http.ResponseWriter, r *http.Request, sess *auth.Session) bool {
+	if sess == nil || sess.Role != "owner" {
+		writeErr(w, http.StatusForbidden, "owner only")
+		return false
+	}
+	if r.Method == http.MethodPost {
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+			writeErr(w, http.StatusForbidden, "cross-site request rejected")
+			return false
+		}
+		if origin := r.Header.Get("Origin"); origin != "" {
+			u, err := url.Parse(origin)
+			if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+				writeErr(w, http.StatusForbidden, "cross-origin request rejected")
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s *Server) certStatus(sess *auth.Session) map[string]any {
@@ -57,6 +88,9 @@ func (s *Server) certStatus(sess *auth.Session) map[string]any {
 }
 
 func (s *Server) handleCertStatus(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if !certOwnerOnly(w, r, sess) {
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -65,6 +99,9 @@ func (s *Server) handleCertStatus(w http.ResponseWriter, r *http.Request, sess *
 }
 
 func (s *Server) handleCertGenerate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if !certOwnerOnly(w, r, sess) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -72,7 +109,11 @@ func (s *Server) handleCertGenerate(w http.ResponseWriter, r *http.Request, sess
 	var req struct {
 		Years int `json:"years"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "请求体不合法")
+		return
+	}
 	if req.Years == 0 {
 		req.Years = 10
 	}
@@ -112,6 +153,9 @@ func (s *Server) pushCertRotate(sess *auth.Session, steps []pki.Step) int {
 }
 
 func (s *Server) handleCertRotate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if !certOwnerOnly(w, r, sess) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -130,6 +174,9 @@ func (s *Server) handleCertRotate(w http.ResponseWriter, r *http.Request, sess *
 
 // handleCertPush 补发：对在线设备重发当前证书过渡证明（漏收/新上线手动触发）。
 func (s *Server) handleCertPush(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if !certOwnerOnly(w, r, sess) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -140,6 +187,7 @@ func (s *Server) handleCertPush(w http.ResponseWriter, r *http.Request, sess *au
 		return
 	}
 	sent := s.pushCertRotate(sess, steps)
+	s.St.Audit("cert.push", map[string]any{"tenantId": sess.TenantID, "fingerprint": s.Pki.Fingerprint(), "pushed": sent})
 	out := s.certStatus(sess)
 	out["pushed"] = sent
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": out})
@@ -148,6 +196,9 @@ func (s *Server) handleCertPush(w http.ResponseWriter, r *http.Request, sess *au
 // handleCertUpload 上传用户在其他位置签发的证书+私钥（multipart 字段 cert/key，任意后缀，
 // 按内容识别 PEM/DER、ECC/RSA），校验配对与有效期后存 pending，走手动更换+下发流程。
 func (s *Server) handleCertUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if !certOwnerOnly(w, r, sess) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -156,6 +207,17 @@ func (s *Server) handleCertUpload(w http.ResponseWriter, r *http.Request, sess *
 	if err := r.ParseMultipartForm(2 << 20); err != nil {
 		writeErr(w, http.StatusBadRequest, "上传解析失败（证书与私钥合计上限 2MB）: "+err.Error())
 		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+		fileCount := 0
+		for _, files := range r.MultipartForm.File {
+			fileCount += len(files)
+		}
+		if fileCount > 2 {
+			writeErr(w, http.StatusBadRequest, "上传文件过多（仅证书与私钥两个文件）")
+			return
+		}
 	}
 	certBytes, err := readUploadFile(r, "cert")
 	if err != nil {

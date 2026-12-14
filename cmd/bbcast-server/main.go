@@ -369,15 +369,25 @@ func (r *statusRecorder) Flush() {
 	}
 }
 
-// hasCertFiles 报告目录里是否已经有证书（server.crt / server.cer 任一），只用于识别旧布局，不读内容。
+// hasCertFiles 报告目录里是否已经有证书文件，只用于识别旧布局，不读内容。
+// 不能把任意文件都算证书：数据根目录恒有数据库等文件，会误判旧布局把证书目录指到数据根。
 func hasCertFiles(dir string) bool {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false
 	}
 	for _, e := range entries {
-		if !e.IsDir() {
+		if e.IsDir() {
+			continue
+		}
+		name := strings.ToLower(e.Name())
+		if strings.HasPrefix(name, "server.") {
 			return true
+		}
+		for _, ext := range []string{".crt", ".cer", ".pem", ".key", ".der", ".p12", ".pfx"} {
+			if strings.HasSuffix(name, ext) {
+				return true
+			}
 		}
 	}
 	return false
