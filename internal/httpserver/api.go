@@ -21,6 +21,7 @@ import (
 	"bbcast/server/internal/agent"
 	"bbcast/server/internal/apkmeta"
 	"bbcast/server/internal/auth"
+	"bbcast/server/internal/hub"
 	"bbcast/server/internal/store"
 	"bbcast/server/internal/version"
 )
@@ -1298,8 +1299,11 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 		return
 	}
 	var req struct {
-		Op   string         `json:"op"`
-		Args map[string]any `json:"args"`
+		Op string `json:"op"`
+		// DeviceID 可选：指定目标设备。停止类指令在切设备/页面卸载补发时必须带，
+		// 否则按会话当前选中设备转发，会把停止指令误发到刚切换的新设备。
+		DeviceID string         `json:"deviceId"`
+		Args     map[string]any `json:"args"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Op == "" {
 		writeErr(w, http.StatusUnprocessableEntity, "bad request")
@@ -1313,7 +1317,19 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 	if req.Op == "adb_auth" || req.Op == "adb_pair" {
 		timeout = 45000
 	}
-	res, code, reason := s.doRelay(r, sess, req.Op, req.Args, timeout)
+	var res hub.Result
+	var code int
+	var reason string
+	if req.DeviceID != "" {
+		d, ok := s.St.DeviceByID(req.DeviceID)
+		if !ok || d.TenantID != sess.TenantID || d.Revoked {
+			writeErr(w, http.StatusNotFound, "no device")
+			return
+		}
+		res, code, reason = s.relayTo(r, d.ID, req.Op, req.Args, timeout)
+	} else {
+		res, code, reason = s.doRelay(r, sess, req.Op, req.Args, timeout)
+	}
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return

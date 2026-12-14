@@ -64,6 +64,15 @@ async function audioStart() {
   } catch (e) { audioOn = false; setAudioUI(); setAudioHint(t('net_error')); }
 }
 
+/** 只复位本地音频状态不发指令：切设备/卸载补发时停止指令已带目标 deviceId 发出，
+ *  再调 audioStop 会把 /api/audio/stop 发到会话当前（新）设备。 */
+export function resetAudioLocal() {
+  aacDecoder.reset();
+  audioOn = false;
+  setAudioUI();
+  setAudioHint('');
+}
+
 export async function audioStop() {
   aacDecoder.reset();
   try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}

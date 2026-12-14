@@ -2,7 +2,7 @@
 import { $ } from '../core/dom.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
 import { currentDeviceId, onDeviceChange, onDevicesChange, getDevices, renderStatus } from '../core/devices.js';
-import { api } from '../core/auth.js';
+import { api, logout } from '../core/auth.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
 import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo } from '../features/screen.js';
@@ -10,7 +10,7 @@ import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
 import { setupKeys } from '../features/keys.js';
-import { setupAudio, audioStop, isAudioOn, onAudioBinary, onAudioRtc } from '../features/audio.js';
+import { setupAudio, resetAudioLocal, isAudioOn, onAudioBinary, onAudioRtc } from '../features/audio.js';
 import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/volume.js';
 import { applyState, resetDiag, permOk, diagEvent } from '../features/diag.js';
 
@@ -27,6 +27,10 @@ const els = {
 };
 let ws = null;
 let rtc = null;
+// 本页开启采集的目标设备：停止指令必须带它。切设备后服务端会话已指向新设备，
+// 不带 deviceId 的停止指令会发到新设备上（错误指令），旧设备采集还停不掉。
+let playingDeviceId = '';
+let unloadStopSent = false;
 let rtcWasReady = false;
 let lastCaptureLogged = '';
 let transportMode = 'auto';
@@ -333,6 +337,63 @@ function renderShotToggle() {
   el.classList.toggle('btn-danger', state.shotMode);
   el.classList.toggle('btn-outline-success', !state.shotMode);
 }
+/** 当前模式对应的停止指令；没在播放返回 ''。 */
+function stopOpForState() {
+  if (state.virtualMode || state.virtualStarting) return 'screen_virtual_stop';
+  if (state.shotMode) return 'screen_shot_stop';
+  if (state.livePlaying) return 'screen_stop';
+  return '';
+}
+
+/**
+ * 页面卸载/切页/切设备时补发停止指令：普通 fetch 在卸载时会被浏览器取消，
+ * 必须用 sendBeacon（失败退回 fetch keepalive）。指令带 playingDeviceId，
+ * 服务端按该设备转发，不受会话当前选中设备变化影响。
+ * screen_stop 在设备端连带停音频；看屏/虚拟屏的停止不带音频，另发 audio_stop。
+ */
+function beaconStop() {
+  if (unloadStopSent) return;
+  const op = stopOpForState();
+  const audio = isAudioOn();
+  if (!op && !audio) return;
+  unloadStopSent = true;
+  const deviceId = playingDeviceId || currentDeviceId();
+  const send = payload => {
+    const body = JSON.stringify(payload);
+    try {
+      if (navigator.sendBeacon &&
+          navigator.sendBeacon('/api/device/op', new Blob([body], { type: 'application/json' }))) return;
+    } catch (_) {}
+    try {
+      fetch('/api/device/op', {
+        method: 'POST', keepalive: true, credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body,
+      }).catch(() => {});
+    } catch (_) {}
+  };
+  if (op) send({ op, deviceId });
+  if (audio && op !== 'screen_stop') send({ op: 'audio_stop', deviceId });
+  try { rtc?.close(); } catch (_) {}
+}
+
+/** 手动停止走普通请求并带目标设备；HTTP 失败/非 2xx 时退回 WS 通道（WS 绑定连接时的设备）。 */
+async function postStopOp(op) {
+  const deviceId = playingDeviceId || currentDeviceId();
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      body: JSON.stringify({ op, deviceId }),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (r.ok) return;
+    throw new Error('HTTP ' + r.status);
+  } catch (_) {
+    if (op.startsWith('screen_')) {
+      try { sendScreen(op.replace(/^screen_/, '')); } catch (_) {}
+    }
+  }
+}
+
 async function startShotMode() {
   if (!currentDeviceId()) { alert(t('need_device')); return; }
   if (!shotSupported()) { $('#liveInfo').textContent = t('live_shot_unsupported'); return; }
@@ -347,6 +408,7 @@ async function startShotMode() {
     if (j.data && j.data.status) backend = j.data.status;
   } catch (e) { $('#liveInfo').textContent = t('live_shot_fail'); renderShotToggle(); return; }
   state.shotMode = true; state.livePlaying = true; state.liveFrames = 0; state.liveShown = 0;
+  playingDeviceId = currentDeviceId(); unloadStopSent = false;
   state.capture = backend;
   renderCapture();
   setTransport('ws', '看屏模式固定走 WS 中继');
@@ -365,11 +427,10 @@ async function stopShotMode() {
   // 先关浏览器 RTC 再发停止指令：顺序反了设备先关 DataChannel，会误报“控制通道关闭”失败。
   // 自动回退截屏时 RTC 可能仍在（看屏固定 WS 但协商已启动），此前这里根本没关 RTC。
   try { rtc?.close(); } catch (_) {}
-  if (isAudioOn()) { try { await audioStop(); } catch (_) {} }
+  if (isAudioOn()) { resetAudioLocal(); await postStopOp('audio_stop'); }
   renderCapture();
-  try {
-    await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_stop' }), headers: { 'Content-Type': 'application/json' } });
-  } catch (_) {}
+  await postStopOp('screen_shot_stop');
+  playingDeviceId = '';
   els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
   $('#liveInfo').textContent = '';
@@ -386,6 +447,7 @@ async function startVirtual() {
   if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
   if (state.livePlaying && !state.virtualMode) { try { await stopLive(); } catch (_) {} }
   state.virtualMode = true;
+  playingDeviceId = currentDeviceId(); unloadStopSent = false;
   state.virtualStarting = true;
   state.livePlaying = true;
   state.liveFrames = 0;
@@ -431,14 +493,14 @@ async function startVirtual() {
     try {
       api('/api/device/op', {
         method: 'POST',
-        body: JSON.stringify({ op: 'screen_virtual_stop' }),
+        body: JSON.stringify({ op: 'screen_virtual_stop', deviceId: playingDeviceId || currentDeviceId() }),
         headers: { 'Content-Type': 'application/json' },
       });
     } catch (_) {}
     state.virtualStarting = false;
     state.virtualMode = false;
     state.livePlaying = false;
-    if (isAudioOn()) { try { audioStop(); } catch (_) {} }
+    if (isAudioOn()) { resetAudioLocal(); void postStopOp('audio_stop'); }
     state.capture = 'none';
     try { rtc?.close(); } catch (_) {}
     setTransport('idle', '');
@@ -457,15 +519,16 @@ async function stopVirtual() {
   state.virtualMode = false;
   state.livePlaying = false;
   state.capture = 'none';
-  if (isAudioOn()) { try { await audioStop(); } catch (_) {} }
+  if (isAudioOn()) { resetAudioLocal(); await postStopOp('audio_stop'); }
   state.virtualStopping = true;
   try { rtc?.close(); } catch (_) {} // 先关 RTC 再停虚拟屏，避免设备关通道误报失败
   renderCapture();
   renderVirtualToggle();
   try {
-    await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_virtual_stop' }), headers: { 'Content-Type': 'application/json' } });
-  } catch (_) {} finally {
+    await postStopOp('screen_virtual_stop');
+  } finally {
     state.virtualStopping = false;
+    playingDeviceId = '';
   }
   clearTimeout(window.__nh);
   stopBurst();
@@ -489,6 +552,7 @@ async function startLive() {
   // 采集权限闸门：设备未授权屏幕采集时直接阻止，避免开了画面却一直黑屏
   if (permOk('screen') === false) { alert(t('live_need_screen')); return; }
   state.livePlaying = true;
+  playingDeviceId = currentDeviceId(); unloadStopSent = false;
   state.liveFrames = 0;
   state.liveShown = 0;
   state.capture = 'screen';
@@ -538,13 +602,9 @@ async function stopLive() {
   try { rtc?.close(); } catch (_) {} // 先关 RTC 再发 screen_stop，避免设备关通道误报失败
   renderCapture();
   // 关闭实时画面时，麦克风/内置声音一并停止（音频仅在实时画面期间采集）
-  if (isAudioOn()) { try { audioStop(); } catch (_) {} }
-  try {
-    await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_stop' }), headers: { 'Content-Type': 'application/json' } });
-  } catch (_) {
-    // HTTP 不可用时退回 WS 通道
-    try { sendScreen('stop'); } catch (_) {}
-  }
+  if (isAudioOn()) resetAudioLocal(); // screen_stop 设备端连带停音频
+  await postStopOp('screen_stop');
+  playingDeviceId = '';
   clearTimeout(window.__nh);
   stopBurst();
   els.canvas.hidden = true;
@@ -784,6 +844,12 @@ initVolumeUI();
 
 onDevicesChange(() => syncLiveControls());
 onDeviceChange(() => {
+  // 切设备前先给旧设备补发停止指令（带旧 deviceId）：此前只关本地 RTC/WS，
+  // 旧设备采集一直跑；且会话已切到新设备，无目标的停止指令会误发新设备。
+  beaconStop();
+  resetAudioLocal();
+  unloadStopSent = false;
+  playingDeviceId = '';
   resetDiag();
   state.sdk = 0; state.accessibilityOn = false; state.capture = 'none';
   state.virtualMode = false; state.virtualStopping = false; state.shotMode = false; state.livePlaying = false;
@@ -844,6 +910,20 @@ function bindSideHeights() {
 await initI18n();
 syncFsUi();
 mountNav('live');
+// 退出登录会先销毁会话，之后的 pagehide 补发只会 401、设备采集停不掉；
+// 必须在 logout 前等停止指令发完。
+{
+  const lb = document.getElementById('logoutBtn');
+  if (lb) lb.onclick = async () => {
+    const op = stopOpForState();
+    const audio = isAudioOn();
+    if (op) await postStopOp(op);
+    if (audio && op !== 'screen_stop') await postStopOp('audio_stop');
+    unloadStopSent = true;
+    resetAudioLocal();
+    await logout();
+  };
+}
 setupCollapse();
 renderCapture();
 renderShotToggle();
@@ -927,17 +1007,43 @@ rtc = createRtc({
   },
 });
 
+// 切到其它控制台页面/关标签/刷新都是整页卸载：补发停止指令，
+// 否则前端关了客户端还继续采集。pagehide 为主、beforeunload 兜底，beaconStop 内去重。
+// 仅切浏览器标签（visibilitychange hidden）页面没关，不停采集，回来继续看。
+window.addEventListener('pagehide', beaconStop);
+window.addEventListener('beforeunload', beaconStop);
+window.addEventListener('pageshow', e => {
+  // bfcache 恢复：卸载时已停掉设备采集，UI 同步回未播放，避免显示在播但设备已停。
+  if (!e.persisted || !unloadStopSent) return;
+  unloadStopSent = false;
+  playingDeviceId = '';
+  resetAudioLocal();
+  state.livePlaying = false; state.shotMode = false;
+  state.virtualMode = false; state.virtualStarting = false; state.capture = 'none';
+  try { rtc?.close(); } catch (_) {}
+  renderCapture(); renderShotToggle(); renderVirtualToggle();
+  updateLiveToggle(false); setVolumeEnabled(false); setTransport('idle', '');
+  stopFpsTimer();
+  els.canvas.hidden = true; els.img.hidden = true; els.placeholder.hidden = false;
+  els.placeholder.textContent = t('live_placeholder');
+  syncLiveControls();
+});
+
 ws = createSocket({
   onOpen(c) {
     state.online = true;
     renderStatus();
     logServerRtcHealth();
     // 重连后重新拉起设备采集；必须等采集就绪后再协商 RTC，避免设备端 close/start 并发。
-    if (state.livePlaying) {
+    // 看屏/虚拟屏时 livePlaying 也为 true，但不能误发 screen_start 把设备切成屏幕采集：
+    // 看屏设备端循环未停、帧随新 WS 继续到；虚拟屏只需重协商 RTC。
+    if (state.livePlaying && !state.shotMode && !state.virtualMode) {
       void startScreenCapture().then(ok => {
         if (state.livePlaying && ok && rtcWanted()) { try { rtc?.start(); } catch (_) {} }
         else if (state.livePlaying && !rtcWanted()) setTransport('ws', '手动选择 WS 中继');
       });
+    } else if (state.virtualMode && rtcWanted()) {
+      try { rtc?.start(); } catch (_) {}
     }
   },
   onClose() {
