@@ -35,6 +35,9 @@ type Device struct {
 	ServerAddr    string `json:"serverAddr"`
 	AddrInputShow bool   `json:"addrInputShow"`
 	AddrInputSet  bool   `json:"addrInputSet"`
+	// CertPickShow/Set 客户端「证书选择框」显隐（服务端控制，同 AddrInput 两层逻辑）
+	CertPickShow bool `json:"certPickShow"`
+	CertPickSet  bool `json:"certPickSet"`
 }
 type ServerAddrChange struct {
 	ID        int64     `json:"id"`

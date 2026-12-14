@@ -317,7 +317,7 @@ class AgentService : Service() {
                 }
 
                 // 服务端下发诊断入口开关：只控制设备上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
-                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?) {
+                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean) {
                     if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
                     if (addrInput != null) {
                         val wasVisible = ServerConfig.addrInputVisible(this@AgentService)
@@ -331,6 +331,16 @@ class AgentService : Service() {
                             Diag.log("[地址] 服务端${if(addrInput)"显示" else "隐藏"}客户端地址输入框")
                         }
                     }
+                    if (certPick != null) {
+                        val wasVisible = ServerConfig.certPickVisible(this@AgentService)
+                        if (certPick && (certPickForce || !ServerConfig.serverCertPickShow(this@AgentService))) {
+                            ServerConfig.clearCertPickTempHide()
+                        }
+                        ServerConfig.setServerCertPickShow(this@AgentService, certPick)
+                        if (wasVisible != ServerConfig.certPickVisible(this@AgentService)) {
+                            Diag.log("[证书] 服务端${if(certPick)"显示" else "隐藏"}客户端证书选择框")
+                        }
+                    }
                     if (!serverAddr.isNullOrBlank() && ServerConfig.normalizeUrl(serverAddr) != ServerConfig.baseUrl(this@AgentService)) {
                         val old=ServerConfig.baseUrl(this@AgentService)
                         ServerConfig.saveBase(this@AgentService, serverAddr)
@@ -338,7 +348,10 @@ class AgentService : Service() {
                         Diag.log("[地址] 服务端修改连接地址：$old -> ${ServerConfig.baseUrl(this@AgentService)}，断开重连")
                         scope.launch{ runCatching{client?.close()}; synchronized(connLock){connEpoch++;connecting=false}; connected=false; if(ServerConfig.isConfigured(this@AgentService)) connect() else startEnrollRetry() }
                     }
-                    if (diag == null) return
+                    if (diag == null) {
+                        StatePublisher.publishNow(this@AgentService, client)
+                        return
+                    }
                     val changed = Diag.setVisible(this@AgentService, diag)
                     if (changed) {
                         val word = if (diag) "显示" else "隐藏"
@@ -626,6 +639,7 @@ object ServerConfig {
     private const val KEY_BASE = "baseUrl"
     private const val KEY_DEVICE = "deviceId"
     private const val KEY_ADDR_INPUT = "addrInputVisible"
+    private const val KEY_CERT_PICK = "certPickVisible"
 
     /** 服务端基础地址：优先已保存值，否则回退到打包注入的 BuildConfig.SERVER_DOMAIN；自动补协议前缀并规整 IPv6 字面量 */
     fun baseUrl(ctx: Context): String {
@@ -713,6 +727,25 @@ object ServerConfig {
     /** 只供服务端 cfg 下发调用；客户端本地操作不得写这个开关 */
     fun setServerAddrInputShow(ctx: Context, v: Boolean) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_ADDR_INPUT, v).apply()
+    }
+    /**
+     * 证书选择框显隐同地址输入框两层逻辑：服务端状态持久化只由 cfg 写入；
+     * 本地导入成功后只进程内临时隐藏，服务端再次显式开启（certPickForce 或状态
+     * 由隐藏变显示）清临时隐藏重新显示。无任何证书来源（打包未内置且未导入）时
+     * 强制显示，否则无从导入、无法验签入网（服务端此时也连不上、无法下发显隐）。
+     */
+    @Volatile private var certPickTempHidden = false
+    fun hideCertPickTemp() { certPickTempHidden = true }
+    fun clearCertPickTempHide() { certPickTempHidden = false }
+    fun serverCertPickShow(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_CERT_PICK, false)
+    fun certPickVisible(ctx: Context): Boolean {
+        if (!Tls.hasAnyCertSource(ctx)) return true
+        return serverCertPickShow(ctx) && !certPickTempHidden
+    }
+    /** 只供服务端 cfg 下发调用；客户端本地操作不得写这个开关 */
+    fun setServerCertPickShow(ctx: Context, v: Boolean) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_CERT_PICK, v).apply()
     }
     fun saveBase(ctx: Context, baseUrl:String){ctx.getSharedPreferences(PREF,Context.MODE_PRIVATE).edit().putString(KEY_BASE,normalizeUrl(baseUrl)).apply()}
     fun save(ctx: Context, baseUrl: String, deviceId: String) {

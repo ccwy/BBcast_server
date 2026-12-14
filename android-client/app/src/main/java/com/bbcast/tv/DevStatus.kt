@@ -44,6 +44,7 @@ object DevStatus {
         put(o, "autoStart", AutoStart.enabled(ctx))
         put(o, "serverAddr", ServerConfig.baseUrl(ctx))
         put(o, "addrInput", ServerConfig.addrInputVisible(ctx))
+        put(o, "certPick", ServerConfig.certPickVisible(ctx))
         collect("电池") { battery(ctx, o) }
         put(o, "uptime", uptime())
         collect("网络") { net(ctx, o) }

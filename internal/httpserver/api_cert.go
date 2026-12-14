@@ -17,6 +17,7 @@ import (
 
 	"bbcast/server/internal/auth"
 	"bbcast/server/internal/pki"
+	"bbcast/server/internal/store"
 )
 
 // 证书管理：生成自签（pending 不生效）→ 手动更换（热加载）→ WSS 下发在线设备。
@@ -79,9 +80,23 @@ func (s *Server) certStatus(sess *auth.Session) map[string]any {
 		ack, hasAck := certAcks[d.ID]
 		certAckMu.Unlock()
 		rotated := hasAck && cur != nil && ack.Fingerprint == cur.Fingerprint
+		// 证书选择框实际显隐（客户端状态上报 dev.certPick）：导入后临时隐藏时实际为 false
+		// 而服务端状态仍 true，前端按钮按实际渲染，点击才能再次开启；离线/未上报为 nil 回退服务端状态
+		var certPickActual *bool
+		if dc, online := s.H.Get(d.ID); online {
+			var st struct {
+				Dev struct {
+					CertPick *bool `json:"certPick"`
+				} `json:"dev"`
+			}
+			if json.Unmarshal(dc.State(), &st) == nil {
+				certPickActual = st.Dev.CertPick
+			}
+		}
 		devices = append(devices, map[string]any{
 			"id": d.ID, "name": d.Name, "online": s.H.IsOnline(d.ID),
 			"rotated": rotated, "ackTime": ack.Time,
+			"certPickShow": d.CertPickShow, "certPickSet": d.CertPickSet, "certPickActual": certPickActual,
 		})
 	}
 	return map[string]any{
@@ -99,6 +114,42 @@ func (s *Server) handleCertStatus(w http.ResponseWriter, r *http.Request, sess *
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": s.certStatus(sess)})
+}
+
+// handleCertPick 控制客户端「证书选择框」显示/隐藏：落库 + 在线即时下发 cfg（带 force
+// 清客户端导入后的临时隐藏），离线设备上线握手 cfg 同步。owner-only 同源，审计记录。
+func (s *Server) handleCertPick(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if !certOwnerOnly(w, r, sess) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID       string `json:"id"`
+		CertPick *bool  `json:"certPick"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	if json.NewDecoder(r.Body).Decode(&req) != nil || req.ID == "" || req.CertPick == nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	d, ok := s.St.DeviceByID(req.ID)
+	if !ok || d.TenantID != sess.TenantID || d.Revoked {
+		writeErr(w, http.StatusNotFound, "unknown device")
+		return
+	}
+	_ = s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.CertPickSet = true; dv.CertPickShow = *req.CertPick })
+	s.St.Audit("device.cert_pick", map[string]any{"deviceId": req.ID, "show": *req.CertPick})
+	log.Printf("[证书] deviceId=%s 服务端%s客户端证书选择框", req.ID, map[bool]string{true: "显示", false: "隐藏"}[*req.CertPick])
+	sent := false
+	if dc, online := s.H.Get(req.ID); online {
+		sent = dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"certPick": *req.CertPick, "certPickForce": true}}) == nil
+	}
+	out := s.certStatus(sess)
+	out["sent"] = sent
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": out})
 }
 
 func (s *Server) handleCertGenerate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

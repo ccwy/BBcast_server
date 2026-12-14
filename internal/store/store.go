@@ -265,16 +265,16 @@ func scanUser(row *sql.Row) (User, bool) {
 }
 
 // ================= Devices（SQLite）=================
-const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked,diag_off,diag_set,auto_start,server_addr,addr_input_show,addr_input_set`
+const deviceCols = `id,tenant_id,name,model,sdk,pub_key,online,last_seen,created_at,revoked,diag_off,diag_set,auto_start,server_addr,addr_input_show,addr_input_set,cert_pick_show,cert_pick_set`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanDevice(sc rowScanner) (Device, bool) {
 	var d Device
-	var online, revoked, diagOff, diagSet, autoStart, addrShow, addrSet int
+	var online, revoked, diagOff, diagSet, autoStart, addrShow, addrSet, certShow, certSet int
 	var lastSeen, createdAt int64
 	if err := sc.Scan(&d.ID, &d.TenantID, &d.Name, &d.Model, &d.SDK, &d.PubKeyB64,
-		&online, &lastSeen, &createdAt, &revoked, &diagOff, &diagSet, &autoStart, &d.ServerAddr, &addrShow, &addrSet); err != nil {
+		&online, &lastSeen, &createdAt, &revoked, &diagOff, &diagSet, &autoStart, &d.ServerAddr, &addrShow, &addrSet, &certShow, &certSet); err != nil {
 		return Device{}, false
 	}
 	d.DiagOff = diagOff != 0
@@ -282,6 +282,8 @@ func scanDevice(sc rowScanner) (Device, bool) {
 	d.AutoStart = autoStart
 	d.AddrInputShow = addrShow != 0
 	d.AddrInputSet = addrSet != 0
+	d.CertPickShow = certShow != 0
+	d.CertPickSet = certSet != 0
 	d.Online = i2b(online)
 	d.LastSeen = msToTime(lastSeen)
 	d.CreatedAt = msToTime(createdAt)
@@ -312,9 +314,9 @@ func (s *Store) cacheDevice(d Device) {
 
 func (s *Store) CreateDevice(d Device) error {
 	_, err := s.db.Exec(
-		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet))
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet))
 	if err == nil {
 		s.cacheDevice(d)
 	}
@@ -385,9 +387,9 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 	}
 	fn(&d)
 	_, err := s.db.Exec(
-		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=?,server_addr=?,addr_input_show=?,addr_input_set=? WHERE id=?`,
+		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=?,server_addr=?,addr_input_show=?,addr_input_set=?,cert_pick_show=?,cert_pick_set=? WHERE id=?`,
 		d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), id)
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet), id)
 	if err == nil {
 		s.cacheDevice(d)
 	}

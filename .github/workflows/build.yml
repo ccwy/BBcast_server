@@ -18,7 +18,7 @@ on:
         required: false
         default: ''
       server_pubkey:
-        description: 'SERVER_PUBKEY 证书下载地址（留空用仓库 Secrets）'
+        description: 'SERVER_PUBKEY 证书下载地址（留空用仓库 Secrets；Secret 也为空则不内置证书，客户端本地导入）'
         required: false
         default: ''
 
@@ -123,11 +123,15 @@ jobs:
           SERVER_PUBKEY: "${{ github.event.inputs.server_pubkey || secrets.SERVER_PUBKEY }}"
         run: |
           set -euo pipefail
-          if [ -z "$SERVER_PUBKEY" ]; then echo "SERVER_PUBKEY(证书下载地址)为空"; exit 1; fi
           mkdir -p app/src/main/assets
-          echo "下载证书"
-          curl -fsSL --retry 3 --max-time 60 "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
-          echo "证书大小: $(wc -c < app/src/main/assets/server_pubkey.crt) 字节"
+          if [ -z "$SERVER_PUBKEY" ]; then
+            echo "SERVER_PUBKEY 为空：打包不内置证书，客户端首次启动显示证书选择框本地导入"
+            rm -f app/src/main/assets/server_pubkey.crt
+          else
+            echo "下载证书"
+            curl -fsSL --retry 3 --max-time 60 "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
+            echo "证书大小: $(wc -c < app/src/main/assets/server_pubkey.crt) 字节"
+          fi
           chmod +x ./gradlew
           echo "注入域名"
           ./gradlew --no-daemon assembleFullDebug assembleWsonlyDebug \

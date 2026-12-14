@@ -2,13 +2,28 @@ package httpserver
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"bbcast/server/internal/auth"
+	"bbcast/server/internal/hub"
+	"bbcast/server/internal/pki"
+	"bbcast/server/internal/store"
 )
 
 func certReq(method, path, body string, headers map[string]string) *http.Request {
@@ -34,6 +49,7 @@ func TestCertAPI_OwnerOnly(t *testing.T) {
 		{"push", s.handleCertPush, certReq(http.MethodPost, "/api/cert/push", "", nil)},
 		{"upload", s.handleCertUpload, certReq(http.MethodPost, "/api/cert/upload", "", nil)},
 		{"delete-record", s.handleCertDeleteRecord, certReq(http.MethodPost, "/api/cert/record/delete", `{"fingerprint":"x"}`, nil)},
+		{"pick", s.handleCertPick, certReq(http.MethodPost, "/api/cert/pick", `{"id":"d1","certPick":true}`, nil)},
 	}
 	for _, h := range handlers {
 		w := httptest.NewRecorder()
@@ -137,5 +153,83 @@ func TestMarkCertRotated_ValidatesFingerprint(t *testing.T) {
 	certAckMu.Unlock()
 	if !ok || ack.Fingerprint != good {
 		t.Fatal("合法指纹应记录")
+	}
+}
+
+// 证书选择框显隐：POST 落库（certPickSet/Show），状态透出服务端状态与客户端实际显隐
+// （导入后临时隐藏 actual=false、show 仍 true，前端按实际渲染才能再次开启）。
+func TestCertPick_ToggleAndActual(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateDevice(store.Device{ID: "d1", TenantID: "t1", Name: "dev1"}); err != nil {
+		t.Fatal(err)
+	}
+	certDir := t.TempDir()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certDir, "server.crt"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certDir, "server.key"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk8}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := pki.Ensure(certDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st, H: hub.New(), Pki: p}
+	owner := &auth.Session{TenantID: "t1", Role: "owner"}
+	w := httptest.NewRecorder()
+	s.handleCertPick(w, certReq(http.MethodPost, "/api/cert/pick", `{"id":"d1","certPick":true}`, nil), owner)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST 应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+	if d, ok := st.DeviceByID("d1"); !ok || !d.CertPickSet || !d.CertPickShow {
+		t.Fatalf("显隐未落库: %+v", d)
+	}
+	// 跨租户设备 404
+	w = httptest.NewRecorder()
+	s.handleCertPick(w, certReq(http.MethodPost, "/api/cert/pick", `{"id":"d1","certPick":false}`, nil),
+		&auth.Session{TenantID: "t2", Role: "owner"})
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("跨租户应 404，实际 %d", w.Code)
+	}
+	// 客户端导入后临时隐藏：实际 false 透出，服务端 show 仍 true
+	dc := hub.NewDeviceConn("d1", "t1", "127.0.0.1", nil)
+	dc.SetState([]byte(`{"dev":{"certPick":false}}`))
+	s.H.Register(dc) // 不 Unregister：测试连接 conn 为 nil，Unregister 关连接会 panic
+	w = httptest.NewRecorder()
+	s.handleCertStatus(w, certReq(http.MethodGet, "/api/cert", "", nil), owner)
+	var resp struct {
+		Data struct {
+			Devices []struct {
+				CertPickShow   bool  `json:"certPickShow"`
+				CertPickActual *bool `json:"certPickActual"`
+			} `json:"devices"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Data.Devices) != 1 || !resp.Data.Devices[0].CertPickShow ||
+		resp.Data.Devices[0].CertPickActual == nil || *resp.Data.Devices[0].CertPickActual {
+		t.Fatalf("实际显隐未透出: %s", w.Body.String())
 	}
 }

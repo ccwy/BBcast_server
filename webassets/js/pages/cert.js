@@ -37,7 +37,7 @@ function render() {
   tb.replaceChildren();
   const devices = status.devices || [];
   if (!devices.length) {
-    tb.innerHTML = '<tr><td colspan="3" class="text-secondary">' + esc(t('empty')) + '</td></tr>';
+    tb.innerHTML = '<tr><td colspan="4" class="text-secondary">' + esc(t('empty')) + '</td></tr>';
     return;
   }
   devices.forEach(d => {
@@ -46,6 +46,16 @@ function render() {
       '<td class="text-break">' + esc(d.name || d.id) + '</td>' +
       '<td>' + esc(d.online ? t('cert_yes') : t('cert_no')) + '</td>' +
       '<td>' + esc(d.rotated ? t('cert_yes') : t('cert_no')) + '</td>';
+    // 证书选择框显隐：按客户端实际状态渲染（导入后临时隐藏为隐藏态），点击切换并下发 cfg
+    const td = document.createElement('td');
+    const shown = d.certPickActual ?? d.certPickShow;
+    const b = document.createElement('button');
+    b.className = 'btn btn-sm ' + (shown ? 'btn-success' : 'btn-outline-secondary');
+    b.textContent = t(shown ? 'cert_pick_shown' : 'cert_pick_hidden');
+    b.disabled = busy;
+    b.onclick = () => act('/api/cert/pick', 'cert_pick_ok', { id: d.id, certPick: !shown });
+    td.appendChild(b);
+    tr.appendChild(td);
     tb.appendChild(tr);
   });
 }

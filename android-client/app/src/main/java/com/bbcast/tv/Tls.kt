@@ -56,6 +56,9 @@ object Tls {
      * 是否存在任一证书来源（不论内容是否可解析）：已保存文件 / assets 内置证书 / BuildConfig 注入。
      * 只要有来源但解析不出可用证书，验签必须失败，绝不退回 dev 放行——否则损坏已保存证书即可绕过单信任。
      */
+    /** 是否存在任一证书来源（已保存/内置），供证书选择框显隐判断。 */
+    fun hasAnyCertSource(ctx: Context): Boolean = hasCertSource(ctx)
+
     private fun hasCertSource(ctx: Context): Boolean {
         if (downloadedCertFile(ctx).exists()) return true
         if (BuildConfig.SERVER_PUBKEY.isNotBlank()) return true
@@ -254,6 +257,33 @@ object Tls {
             Diag.log("[证书] 保存新证书失败（旧证书保留）：${e.message}")
             false
         }
+    }
+
+    /**
+     * 本地导入证书文件（打包未内置证书时用户选择）：按内容识别 PEM/DER/base64（后缀不限），
+     * 校验有效期与公钥强度后原子保存为当前信任证书（旧信任失效，同换证单信任）。
+     * 成功返回指纹，失败返回 null 且旧信任不变。
+     */
+    fun importCert(ctx: Context, bytes: ByteArray): String? = synchronized(this) {
+        if (bytes.isEmpty() || bytes.size > MAX_SAVED_CERT_LEN) {
+            Diag.log("[证书] 本地导入证书文件为空或超限，拒绝导入")
+            return@synchronized null
+        }
+        val cert = parseCert(bytes)
+            ?: parseCertText(String(bytes, Charsets.US_ASCII))
+            ?: run {
+                Diag.log("[证书] 本地导入证书解析失败（非 PEM/DER 证书内容），拒绝导入")
+                return@synchronized null
+            }
+        if (!isUsableCert(cert)) {
+            Diag.log("[证书] 本地导入证书已过期/未生效或公钥类型/强度不合格，拒绝导入")
+            return@synchronized null
+        }
+        if (!saveCertLocked(ctx, cert)) return@synchronized null
+        refreshCacheLocked(cert)
+        val fp = certFingerprint(cert)
+        Diag.log("[证书] 已本地导入服务端证书指纹=$fp（旧证书失效）")
+        fp
     }
 
     private fun parseCertText(text: String): X509Certificate? {

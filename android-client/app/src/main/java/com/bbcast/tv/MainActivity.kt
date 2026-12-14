@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private val MP_REQ = 1001
     private val CAM_REQ = 1004
     private val PERM_REQ = 1005
+    private val CERT_REQ = 1006
     private lateinit var statusView: TextView
     private lateinit var deviceView: TextView
     private lateinit var permContainer: LinearLayout
@@ -48,6 +49,7 @@ class MainActivity : Activity() {
     private lateinit var diagButton: Button
     private lateinit var addrBox: LinearLayout
     private lateinit var addrInput: EditText
+    private lateinit var certBox: LinearLayout
     private val main = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -139,6 +141,18 @@ class MainActivity : Activity() {
         val addrRow = LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;addView(addrInput);addView(addrBtn)}
         addrBox = LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL;addView(addrLabel);addView(addrRow);layoutParams=LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,LinearLayout.LayoutParams.WRAP_CONTENT).apply{bottomMargin=dp(14)}}
         content.addView(addrBox)
+        // 服务器证书：打包未内置证书时显示选择框本地导入，导入后临时隐藏；
+        // 服务端证书页可控制显隐（见 ServerConfig 两层逻辑）
+        val certLabel = TextView(this).apply{text="服务器证书";textSize=14f;setTextColor(Color.parseColor("#8E8E93"));gravity=Gravity.CENTER;setPadding(0,0,0,dp(6))}
+        val certBtn = Button(this).apply{text="选择证书文件";textSize=13f;setOnClickListener{
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="*/*"}
+            try { startActivityForResult(i, CERT_REQ) } catch (e: Exception) {
+                Diag.log("[证书] 打开证书文件选择失败：${e.javaClass.simpleName}: ${e.message}")
+                Toast.makeText(this@MainActivity,"无法打开文件选择",Toast.LENGTH_SHORT).show()
+            }
+        }}
+        certBox = LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL;addView(certLabel);addView(certBtn);layoutParams=LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,LinearLayout.LayoutParams.WRAP_CONTENT).apply{bottomMargin=dp(14)}}
+        content.addView(certBox)
 
         content.addView(TextView(this).apply {
             text = "权限状态"
@@ -348,6 +362,35 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == CERT_REQ) {
+            val uri = data?.data
+            if (resultCode != Activity.RESULT_OK || uri == null) {
+                Diag.log("[证书] 本地证书选择已取消")
+                return
+            }
+            thread {
+                val bytes = try {
+                    contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                } catch (e: Exception) {
+                    Diag.log("[证书] 读取本地证书文件失败：${e.javaClass.simpleName}: ${e.message}")
+                    null
+                }
+                val fp = bytes?.let { Tls.importCert(this@MainActivity, it) }
+                runOnUiThread {
+                    if (fp != null) {
+                        // 导入成功只临时隐藏，不改服务端显隐状态：服务端再次开启还能重新显示
+                        ServerConfig.hideCertPickTemp()
+                        Diag.log("[证书] 本地导入完成，证书选择框临时隐藏，重新连接")
+                        Toast.makeText(this@MainActivity,"证书已导入",Toast.LENGTH_SHORT).show()
+                        AgentService.addrChanged(this@MainActivity)
+                    } else {
+                        Toast.makeText(this@MainActivity,"证书导入失败，请选择正确的证书文件",Toast.LENGTH_LONG).show()
+                    }
+                    render()
+                }
+            }
+            return
+        }
         if (requestCode == MP_REQ) {
             if (resultCode == Activity.RESULT_OK && data != null) {
                 Diag.log("[权限] 屏幕共享授权成功，启动采集服务")
@@ -385,6 +428,7 @@ class MainActivity : Activity() {
         diagButton.visibility = if (Diag.visible) View.VISIBLE else View.GONE
         addrBox.visibility = if (ServerConfig.addrInputVisible(this)) View.VISIBLE else View.GONE
         if (addrBox.visibility == View.VISIBLE && addrInput.text.isNullOrEmpty()) addrInput.setText(ServerConfig.baseUrl(this))
+        certBox.visibility = if (ServerConfig.certPickVisible(this)) View.VISIBLE else View.GONE
         val configured = ServerConfig.isConfigured(this)
         val err = AgentService.startError
         when {

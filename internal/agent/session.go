@@ -191,6 +191,9 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		if dev.AddrInputSet {
 			data["addrInput"] = dev.AddrInputShow
 		}
+		if dev.CertPickSet {
+			data["certPick"] = dev.CertPickShow
+		}
 		if dev.ServerAddr != "" {
 			data["serverAddr"] = dev.ServerAddr
 		}

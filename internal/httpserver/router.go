@@ -427,6 +427,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleCertDeleteRecord(w, r, sess)
 	case path == "/api/cert/push":
 		s.handleCertPush(w, r, sess)
+	case path == "/api/cert/pick":
+		s.handleCertPick(w, r, sess)
 	case path == "/api/cert/download":
 		s.handleCertDownload(w, r, sess)
 	case path == "/api/serveraddr":

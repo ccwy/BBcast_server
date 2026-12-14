@@ -84,7 +84,9 @@ func migrate(db *sql.DB) error {
 			auto_start INTEGER NOT NULL DEFAULT -1,
 			server_addr TEXT NOT NULL DEFAULT '',
 			addr_input_show INTEGER NOT NULL DEFAULT 0,
-			addr_input_set INTEGER NOT NULL DEFAULT 0
+			addr_input_set INTEGER NOT NULL DEFAULT 0,
+			cert_pick_show INTEGER NOT NULL DEFAULT 0,
+			cert_pick_set INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_tenant_pubkey ON devices(tenant_id, pub_key)`,
 		`CREATE INDEX IF NOT EXISTS ix_devices_tenant ON devices(tenant_id)`,
@@ -191,6 +193,8 @@ func migrate(db *sql.DB) error {
 		{"devices", "server_addr", `ALTER TABLE devices ADD COLUMN server_addr TEXT NOT NULL DEFAULT ''`},
 		{"devices", "addr_input_show", `ALTER TABLE devices ADD COLUMN addr_input_show INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "addr_input_set", `ALTER TABLE devices ADD COLUMN addr_input_set INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "cert_pick_show", `ALTER TABLE devices ADD COLUMN cert_pick_show INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "cert_pick_set", `ALTER TABLE devices ADD COLUMN cert_pick_set INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "auto_start", `ALTER TABLE devices ADD COLUMN auto_start INTEGER NOT NULL DEFAULT -1`},
 		{"media", "file_name", `ALTER TABLE media ADD COLUMN file_name TEXT`},
 		{"pushes", "size", `ALTER TABLE pushes ADD COLUMN size INTEGER NOT NULL DEFAULT 0`},
