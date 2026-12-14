@@ -418,6 +418,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleCertGenerate(w, r, sess)
 	case path == "/api/cert/rotate":
 		s.handleCertRotate(w, r, sess)
+	case path == "/api/cert/record/delete":
+		s.handleCertDeleteRecord(w, r, sess)
 	case path == "/api/cert/push":
 		s.handleCertPush(w, r, sess)
 	case path == "/api/cert/download":

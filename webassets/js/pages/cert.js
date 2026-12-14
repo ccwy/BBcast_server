@@ -75,17 +75,30 @@ function renderRecords() {
     dl.onclick = () => {
       location.href = '/api/cert/download?which=record&fingerprint=' + encodeURIComponent(rec.fingerprint);
     };
-    const sw = document.createElement('button');
-    sw.className = 'btn btn-sm btn-warning';
-    sw.textContent = t('cert_switch_record');
-    sw.disabled = busy || rec.status === 'in_use';
-    sw.onclick = () => {
-      const cur = status?.current?.fingerprint || '-';
-      if (confirm(t('cert_switch_confirm', cur, rec.fingerprint || '-'))) {
-        act('/api/cert/rotate', 'cert_rotated_ok', { fingerprint: rec.fingerprint });
-      }
-    };
-    td.append(dl, sw);
+    td.append(dl);
+    // 使用中的证书不显示更换/删除，只保留下载。
+    if (rec.status !== 'in_use') {
+      const sw = document.createElement('button');
+      sw.className = 'btn btn-sm btn-warning me-1';
+      sw.textContent = t('cert_switch_record');
+      sw.disabled = busy;
+      sw.onclick = () => {
+        const cur = status?.current?.fingerprint || '-';
+        if (confirm(t('cert_switch_confirm', cur, rec.fingerprint || '-'))) {
+          act('/api/cert/rotate', 'cert_rotated_ok', { fingerprint: rec.fingerprint });
+        }
+      };
+      const del = document.createElement('button');
+      del.className = 'btn btn-sm btn-outline-danger';
+      del.textContent = t('cert_delete_record');
+      del.disabled = busy;
+      del.onclick = () => {
+        if (confirm(t('cert_delete_confirm', rec.fingerprint || '-'))) {
+          act('/api/cert/record/delete', 'cert_deleted', { fingerprint: rec.fingerprint });
+        }
+      };
+      td.append(sw, del);
+    }
     tr.appendChild(td);
     tb.appendChild(tr);
   });

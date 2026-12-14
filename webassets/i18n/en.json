@@ -587,5 +587,8 @@
   "cert_status_used": "Used",
   "cert_download_record": "Download",
   "cert_switch_record": "Switch to this cert",
-  "cert_switch_confirm": "Switch to this recorded certificate and push to online devices?\nCurrent fingerprint: {0}\nTarget fingerprint: {1}\nUnenrolled old clients will no longer enroll."
+  "cert_switch_confirm": "Switch to this recorded certificate and push to online devices?\nCurrent fingerprint: {0}\nTarget fingerprint: {1}\nUnenrolled old clients will no longer enroll.",
+  "cert_delete_record": "Delete",
+  "cert_delete_confirm": "Delete this certificate record? Its certificate and private key files will be removed.\nFingerprint: {0}",
+  "cert_deleted": "Certificate record deleted"
 }

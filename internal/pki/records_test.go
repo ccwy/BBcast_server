@@ -88,3 +88,76 @@ func TestCertRecordsLifecycle(t *testing.T) {
 		t.Fatal("更换为正在使用的证书应报错")
 	}
 }
+
+// 删除记录：使用中拒绝；待更换记录删除同时清 pending；已使用历史记录删除后
+// 重启不复活，但 history 过渡链保留。
+func TestDeleteCertRecord(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM, _ := mkPair(t, "old.example.com")
+	writeFile(t, dir, "server.crt", certPEM)
+	writeFile(t, dir, "server.key", keyPEM)
+	p, err := Ensure(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFP := p.Fingerprint()
+	if err := p.DeleteRecord(oldFP); err == nil {
+		t.Fatal("使用中证书不应可删除")
+	}
+	if err := p.DeleteRecord("bad"); err == nil {
+		t.Fatal("非法指纹应拒绝")
+	}
+	info, err := p.GeneratePending(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.DeleteRecord(info.Fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if recordStatus(p, info.Fingerprint) != "" {
+		t.Fatal("删除后记录不应存在")
+	}
+	if _, pending, _ := p.Status(); pending != nil {
+		t.Fatal("删除待更换记录应同时清掉 pending")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "records", recordDirName(info.Fingerprint))); !os.IsNotExist(err) {
+		t.Fatalf("记录目录应删除，stat err=%v", err)
+	}
+	p2, err := Ensure(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recordStatus(p2, info.Fingerprint) != "" {
+		t.Fatal("重启后已删除待更换记录不应复活")
+	}
+	// 换证后旧证书变已使用，删除其记录：重启不复活，过渡链仍在。
+	info2, err := p2.GeneratePending(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p2.Rotate(); err != nil {
+		t.Fatal(err)
+	}
+	if recordStatus(p2, oldFP) != "used" {
+		t.Fatal("旧证书应为已使用")
+	}
+	if err := p2.DeleteRecord(oldFP); err != nil {
+		t.Fatal(err)
+	}
+	p3, err := Ensure(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recordStatus(p3, oldFP) != "" {
+		t.Fatal("重启后已删除历史记录不应复活")
+	}
+	if recordStatus(p3, info2.Fingerprint) != "in_use" {
+		t.Fatal("当前证书记录应保留")
+	}
+	if steps, ok := p3.Transition(); !ok || len(steps) == 0 {
+		t.Fatal("删历史记录不应破坏 history 过渡链")
+	}
+	if err := p3.DeleteRecord(oldFP); err == nil {
+		t.Fatal("重复删除不存在记录应报错")
+	}
+}

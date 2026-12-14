@@ -33,6 +33,7 @@ func TestCertAPI_OwnerOnly(t *testing.T) {
 		{"rotate", s.handleCertRotate, certReq(http.MethodPost, "/api/cert/rotate", "", nil)},
 		{"push", s.handleCertPush, certReq(http.MethodPost, "/api/cert/push", "", nil)},
 		{"upload", s.handleCertUpload, certReq(http.MethodPost, "/api/cert/upload", "", nil)},
+		{"delete-record", s.handleCertDeleteRecord, certReq(http.MethodPost, "/api/cert/record/delete", `{"fingerprint":"x"}`, nil)},
 	}
 	for _, h := range handlers {
 		w := httptest.NewRecorder()

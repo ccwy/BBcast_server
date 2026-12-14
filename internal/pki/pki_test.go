@@ -12,6 +12,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -225,6 +226,12 @@ func TestGenerateAndRotate(t *testing.T) {
 	}
 	if p.Fingerprint() != oldFP {
 		t.Fatal("生成待更换不应改变当前证书")
+	}
+	// 自签不复制旧证书域名：CN/IP SAN 固定 127.0.0.1，无 DNS SAN。
+	if p.pending.cert.Subject.CommonName != "127.0.0.1" || len(p.pending.cert.DNSNames) != 0 ||
+		len(p.pending.cert.IPAddresses) != 1 || !p.pending.cert.IPAddresses[0].Equal(net.ParseIP("127.0.0.1")) {
+		t.Fatalf("自签 CN/SAN 应为 127.0.0.1，实际 CN=%q DNS=%v IP=%v",
+			p.pending.cert.Subject.CommonName, p.pending.cert.DNSNames, p.pending.cert.IPAddresses)
 	}
 	years := time.Until(time.UnixMilli(info.NotAfter)).Hours() / 24 / 365
 	if years < 9.9 || years > 10.1 {

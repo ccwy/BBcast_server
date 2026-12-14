@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -53,12 +54,13 @@ const (
 )
 
 type PKI struct {
-	mu      sync.RWMutex
-	dir     string
-	cur     *material
-	history []*material
-	pending *material
-	records map[string]*recordEntry
+	mu             sync.RWMutex
+	dir            string
+	cur            *material
+	history        []*material
+	pending        *material
+	records        map[string]*recordEntry
+	deletedRecords map[string]bool
 	// 过渡链签名缓存，Rotate 时失效；避免每次 welcome 重签整条链。
 	cachedSteps []Step
 	cacheValid  bool
@@ -368,25 +370,13 @@ func (p *PKI) Status() (cur, pending, prev *Info) {
 }
 
 // GeneratePending 生成指定年限自签证书放 pending/，不替换当前证书。
-// 复制当前证书 Subject 与 SAN，保证域名/IP 不变。
+// 不复制旧证书域名：CN 与 IP SAN 固定 127.0.0.1，避免证书文件泄漏服务端域名。
+// 客户端应用层只用公钥验签、不校验 CN/SAN；但直连服务端自签 TLS 且走系统信任时，
+// 127.0.0.1 SAN 只匹配本机回环地址，公网域名/IP 直连会主机名不匹配（反代公共证书不受影响）。
 func (p *PKI) GeneratePending(years int) (*Info, error) {
 	if years < 1 || years > 50 {
 		return nil, fmt.Errorf("证书年限须为1-50年")
 	}
-	// 先读锁快照 Subject/SAN/IP，密钥生成移出写锁，避免阻塞握手签名/TLS 热加载。
-	p.mu.RLock()
-	subject := p.cur.cert.Subject
-	subject.Country = slices.Clone(subject.Country)
-	subject.Organization = slices.Clone(subject.Organization)
-	subject.OrganizationalUnit = slices.Clone(subject.OrganizationalUnit)
-	subject.Locality = slices.Clone(subject.Locality)
-	subject.Province = slices.Clone(subject.Province)
-	subject.StreetAddress = slices.Clone(subject.StreetAddress)
-	subject.PostalCode = slices.Clone(subject.PostalCode)
-	subject.ExtraNames = slices.Clone(subject.ExtraNames)
-	dnsNames := slices.Clone(p.cur.cert.DNSNames)
-	ipAddrs := slices.Clone(p.cur.cert.IPAddresses)
-	p.mu.RUnlock()
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -402,19 +392,14 @@ func (p *PKI) GeneratePending(years int) (*Info, error) {
 	now := time.Now()
 	tpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               subject,
+		Subject:               pkix.Name{CommonName: "127.0.0.1", Organization: []string{"BB Cast"}},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.AddDate(years, 0, 0),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  true,
-		DNSNames:              dnsNames,
-		IPAddresses:           ipAddrs,
-	}
-	if tpl.Subject.CommonName == "" && len(tpl.DNSNames) == 0 {
-		tpl.Subject = pkix.Name{CommonName: "BB Cast", Organization: []string{"BB Cast"}}
-		tpl.DNSNames = []string{"localhost"}
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
 	if err != nil {

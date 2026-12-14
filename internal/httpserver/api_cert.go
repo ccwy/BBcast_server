@@ -189,6 +189,31 @@ func (s *Server) handleCertRotate(w http.ResponseWriter, r *http.Request, sess *
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": out})
 }
 
+// handleCertDeleteRecord 删除一条证书记录（使用中拒绝，PKI 层校验），owner-only 同源，审计记录。
+func (s *Server) handleCertDeleteRecord(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if !certOwnerOnly(w, r, sess) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Fingerprint string `json:"fingerprint"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体不合法")
+		return
+	}
+	if err := s.Pki.DeleteRecord(req.Fingerprint); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.St.Audit("cert.delete_record", map[string]any{"tenantId": sess.TenantID, "fingerprint": req.Fingerprint})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": s.certStatus(sess)})
+}
+
 // handleCertPush 补发：对在线设备重发当前证书过渡证明（漏收/新上线手动触发）。
 func (s *Server) handleCertPush(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if !certOwnerOnly(w, r, sess) {

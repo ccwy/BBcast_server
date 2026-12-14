@@ -587,5 +587,8 @@
   "cert_status_used": "已使用",
   "cert_download_record": "下载",
   "cert_switch_record": "更换为该证书",
-  "cert_switch_confirm": "更换为该记录证书并下发在线设备？\n当前指纹：{0}\n目标指纹：{1}\n未入网旧客户端将无法入网。"
+  "cert_switch_confirm": "更换为该记录证书并下发在线设备？\n当前指纹：{0}\n目标指纹：{1}\n未入网旧客户端将无法入网。",
+  "cert_delete_record": "删除",
+  "cert_delete_confirm": "删除该证书记录？证书与私钥文件将一并删除。\n指纹：{0}",
+  "cert_deleted": "已删除证书记录"
 }
