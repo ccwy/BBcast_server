@@ -66,6 +66,32 @@ object DeviceOps {
         }
     }
 
+    /**
+     * 上传写入权限：与列表/下载同门槛（所有文件访问），安卓 9 及以下另需写外部存储
+     * （requireAllFiles 只查读，读已授写未授时裸写 Download 会 Permission denied）。
+     * 安卓 10 无所有文件访问开关、targetSdk 35 分区存储下裸写共享目录同样被拒，
+     * 由 openUploadTmp 把 Permission denied 转成同一权限提示，不透传英文路径。
+     */
+    fun requireAllFilesWrite(ctx: Context) {
+        requireAllFiles(ctx)
+        if (Build.VERSION.SDK_INT in 23..28 &&
+            ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
+        }
+    }
+
+    /** 打开上传临时文件：无写权限（未授所有文件访问/分区存储拒绝）转中文权限提示。 */
+    fun openUploadTmp(tmpFile: File): java.io.FileOutputStream =
+        try {
+            java.io.FileOutputStream(tmpFile)
+        } catch (e: Exception) {
+            val m = e.message.orEmpty()
+            if (e is SecurityException || m.contains("Permission denied", true) || m.contains("EACCES", true)) {
+                throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
+            }
+            throw e
+        }
+
     /** 上传目标文件名校验：取 basename，拒绝目录穿越与超长名（中转与 RTC 共用）。 */
     fun safeBaseName(name: String): String {
         val baseName = name.substringAfterLast('/').substringAfterLast('\\').trim()
@@ -736,6 +762,7 @@ object DeviceOps {
             throw IllegalStateException("下载地址与制品 ID 不一致")
         }
         if (!sha256.matches(Regex("[0-9a-fA-F]{64}"))) throw IllegalStateException("缺少有效的 sha256 校验值")
+        requireAllFilesWrite(ctx)
         val targetDir = uploadTargetDir(dir)
         val targetFile = File(targetDir, baseName)
         val tmpFile = File(targetDir, ".bbcast-tmp-" + java.util.UUID.randomUUID().toString())
@@ -754,7 +781,7 @@ object DeviceOps {
                 val body = resp.body ?: throw IllegalStateException("下载失败：空响应")
                 val md = java.security.MessageDigest.getInstance("SHA-256")
                 body.byteStream().use { input ->
-                    java.io.FileOutputStream(tmpFile).use { output ->
+                    openUploadTmp(tmpFile).use { output ->
                         val buf = ByteArray(256 * 1024)
                         while (true) {
                             val n = input.read(buf)

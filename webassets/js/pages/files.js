@@ -4,7 +4,7 @@ import { api } from '../core/auth.js';
 import { onDeviceChange } from '../core/devices.js';
 import { createSocket } from '../features/ws.js';
 import { createRtc } from '../features/rtc.js';
-import { getData, postData, friendlyError } from '../core/remote.js';
+import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia, mediaKind } from '../components/media.js';
@@ -24,9 +24,49 @@ const filesRows = () => {
   let rows = filesQuery ? items.filter(x => (x.name||'').toLowerCase().includes(filesQuery)) : items;
   return rows.slice(0, parseInt(($('#filesLimit')||{}).value || '200', 10));
 };
-function syncFilesBatch() { const rows = filesRows(); syncSelectAll($('#filesSelectAll'), rows.length, rows.filter(x=>filesSelected.has(x.path)).length); syncBatchBtn($('#filesBatchDel'), filesSelected.size); }
+function syncFilesBatch() { const rows = filesRows(); syncSelectAll($('#filesSelectAll'), rows.length, rows.filter(x=>filesSelected.has(x.path)).length); syncBatchBtn($('#filesBatchDel'), filesSelected.size); if (permDenied) { const b = $('#filesBatchDel'); if (b) b.disabled = true; } }
 
 const msg = s => { const el = $('#filesMsg'); if (el) el.textContent = s; };
+
+// 无所有文件访问权限：与通讯录页同款工具栏红色小字提示，上传/下载/预览/重命名/删除/批量删除
+// 一并禁用（刷新保留，设备上开启后点刷新恢复）；权限状态读设备上报，5 秒轮询跟随授权变化。
+let permDenied = false;
+let permNoticeText = '';
+function syncPermButtons() {
+  const up = $('#filesUpload'); if (up) up.disabled = permDenied;
+  const upBtn = $('#filesUp'); if (upBtn) upBtn.disabled = permDenied || !cur || cur === '/';
+  const selAll = $('#filesSelectAll'); if (selAll) selAll.disabled = permDenied;
+  syncFilesBatch();
+}
+function renderPermNotice() {
+  const el = $('#filesMsg');
+  if (!el) return;
+  const tip = permDenied ? t('files_perm_tip') : '';
+  // 只接管空消息或自己上次写的提示，不覆盖传输进度等临时消息
+  if (el.textContent === '' || el.textContent === permNoticeText) msg(tip);
+  permNoticeText = tip;
+}
+let permCheckBusy = false;
+async function refreshPermTip() {
+  if (permCheckBusy) return;
+  permCheckBusy = true;
+  try {
+    const g = await permGranted('storage');
+    if (g !== null && permDenied === g) { // g=true 已授权 / g=false 未授权
+      permDenied = !g;
+      render();
+      renderCrumb();
+    }
+    syncPermButtons();
+    renderPermNotice();
+  } finally { permCheckBusy = false; }
+}
+function guardPerm() {
+  if (!permDenied) return false;
+  msg(t('files_perm_tip'));
+  permNoticeText = t('files_perm_tip');
+  return true;
+}
 
 // ---------- 传输速度/进度显示（RTC 与中转两通道共用） ----------
 // phase: rtc / browser-server / server-device / device-server / server-browser。
@@ -474,7 +514,7 @@ function renderCrumb() {
     b.type = 'button';
     b.className = 'btn btn-link btn-sm p-0 files-crumb-link' + (last ? ' text-secondary' : '');
     b.textContent = label;
-    b.disabled = last;
+    b.disabled = last || permDenied;
     if (!last) b.onclick = () => load(path);
     el.appendChild(b);
   };
@@ -501,7 +541,7 @@ function render() {
   rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
     const chkTd = document.createElement('td');
-    chkTd.appendChild(makeCheck(filesSelected.has(it.path), on => { on ? filesSelected.add(it.path) : filesSelected.delete(it.path); syncFilesBatch(); }));
+    chkTd.appendChild(makeCheck(filesSelected.has(it.path), on => { on ? filesSelected.add(it.path) : filesSelected.delete(it.path); syncFilesBatch(); }, permDenied));
     tr.appendChild(chkTd);
     const noTd = document.createElement('td');
     noTd.className = 'small text-secondary';
@@ -509,10 +549,10 @@ function render() {
     tr.appendChild(noTd);
     const nameTd = document.createElement('td');
     nameTd.className = it.dir ? 'text-primary' : '';
-    nameTd.style.cursor = it.dir ? 'pointer' : 'default';
+    nameTd.style.cursor = it.dir && !permDenied ? 'pointer' : 'default';
     nameTd.textContent = it.name || '';
     nameTd.title = it.path || '';
-    if (it.dir) nameTd.onclick = () => load(it.path);
+    if (it.dir && !permDenied) nameTd.onclick = () => load(it.path);
 
     const sizeTd = document.createElement('td');
     sizeTd.className = 'small text-secondary';
@@ -532,23 +572,27 @@ function render() {
         const pv = document.createElement('button');
         pv.className = 'btn btn-sm btn-outline-secondary';
         pv.textContent = t('files_preview');
+        pv.disabled = permDenied;
         pv.onclick = () => preview(it, kind);
         acts.appendChild(pv);
       }
       const btn = document.createElement('button');
       btn.className = 'btn btn-sm btn-outline-primary';
       btn.textContent = t('download');
+      btn.disabled = permDenied;
       btn.onclick = () => download(it);
       acts.appendChild(btn);
     }
     const rn = document.createElement('button');
     rn.className = 'btn btn-sm btn-outline-secondary';
     rn.textContent = t('files_rename');
+    rn.disabled = permDenied;
     rn.onclick = () => renameItem(it);
     acts.appendChild(rn);
     const del = document.createElement('button');
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('act_delete');
+    del.disabled = permDenied;
     del.onclick = () => deleteItem(it);
     acts.appendChild(del);
     actTd.appendChild(acts);
@@ -569,15 +613,20 @@ async function load(path) {
     items = d.items || [];
     filesSelected.clear();
     renderCrumb();
-    $('#filesUp').disabled = !cur || cur === '/';
     render();
     msg('');
+    syncPermButtons();
+    renderPermNotice();
   } catch (e) {
     items = [];
+    const f = friendlyError(e);
+    if (f === t('files_perm_tip')) permDenied = true;
     render();
     // 无权限与通讯录页同款：工具栏红色小字一条，不再黄条+红字重复
-    msg(friendlyError(e));
+    msg(f);
+    permNoticeText = f === t('files_perm_tip') ? f : permNoticeText;
     renderCrumb();
+    syncPermButtons();
   }
 }
 
@@ -591,6 +640,7 @@ function deleteTemp(id) {
 }
 
 async function download(it) {
+  if (guardPerm()) return;
   return queueTransfer(async () => {
     const ctl = new AbortController();
     const cancelBtn = $('#filesCancelTransfer');
@@ -717,6 +767,7 @@ async function downloadRelay(it, signal) {
 }
 
 async function preview(it, kind) {
+  if (guardPerm()) return;
   // 预览需服务端临时文件做流式播放/拖动，仍走中转并明确显示通道。
   setChannel('relay');
   msg(t('loading'));
@@ -731,6 +782,7 @@ async function preview(it, kind) {
 }
 
 async function renameItem(it) {
+  if (guardPerm()) return;
   const name = prompt(t('files_rename_prompt'), it.name || '');
   if (name === null) return;
   const newName = name.trim();
@@ -746,6 +798,7 @@ async function renameItem(it) {
 }
 
 async function deleteItem(it) {
+  if (guardPerm()) return;
   if (!confirm(t('files_delete_confirm', it.name || ''))) return;
   msg(t('loading'));
   try {
@@ -869,6 +922,7 @@ async function uploadOneRelay(file, dir, onLegProgress, signal) {
 }
 
 function showUploadModal() {
+  if (guardPerm()) return;
   const mask = document.createElement('div');
   mask.className = 'bb-modal-mask';
   const box = document.createElement('div');
@@ -1049,11 +1103,12 @@ function showUploadModal() {
 }
 
 $('#filesUp').onclick = () => load(parentOf(cur));
-$('#filesRefresh').onclick = () => load(cur);
+$('#filesRefresh').onclick = async () => { await refreshPermTip(); load(cur); };
 bindEnterSearch($('#filesSearch'), v => { filesQuery = v.toLowerCase(); render(); });
 ['input','change'].forEach(ev => $('#filesLimit').addEventListener(ev, () => load(cur)));
 $('#filesSelectAll').onchange = e => { filesRows().forEach(x => e.target.checked ? filesSelected.add(x.path) : filesSelected.delete(x.path)); render(); };
 $('#filesBatchDel').onclick = async () => {
+  if (guardPerm()) return;
   const sel = items.filter(x => filesSelected.has(x.path));
   const r = await batchDelete(sel, it => postData('/api/files/delete', { path: it.path }));
   if (!r) return;
@@ -1067,8 +1122,10 @@ $('#filesChannelMode').onchange = e => {
   if (channelModeWs()) { closeRtcSession(rtcSession, 'channel ws'); setChannel('relay'); }
   else setChannel('idle');
 };
-onLangChange(() => { renderCrumb(); render(); setChannel(channelState.kind, channelState.path); });
-onDeviceChange(() => { closeRtcSession(rtcSession, 'device changed'); setChannel(channelModeWs() ? 'relay' : 'idle'); load(''); });
+onLangChange(() => { permNoticeText = ''; renderCrumb(); render(); setChannel(channelState.kind, channelState.path); renderPermNotice(); });
+onDeviceChange(() => { closeRtcSession(rtcSession, 'device changed'); setChannel(channelModeWs() ? 'relay' : 'idle'); permDenied = false; syncPermButtons(); refreshPermTip(); load(''); });
 window.addEventListener('pagehide', () => closeRtcSession(rtcSession, 'page hide'));
 await initI18n();
+refreshPermTip();
+setInterval(refreshPermTip, 5000);
 await load('');

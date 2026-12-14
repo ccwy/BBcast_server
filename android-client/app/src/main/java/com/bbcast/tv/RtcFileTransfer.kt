@@ -116,11 +116,14 @@ class RtcFileTransfer(private val ctx: Context) {
         }
         val size = m.optLong("size", -1)
         if (size < 0) throw IllegalStateException("文件大小无效")
+        // 与下载/列表同门槛：无所有文件访问权限直接明确报错，不裸写临时文件抛 Permission denied，
+        // 也不回退中转（中转同一目录同样写不了）。
+        DeviceOps.requireAllFilesWrite(ctx)
         val baseName = DeviceOps.safeBaseName(m.optString("name"))
         val targetDir = DeviceOps.uploadTargetDir(m.optString("dir"))
         val target = File(targetDir, baseName)
         val tmp = File(targetDir, ".bbcast-tmp-" + UUID.randomUUID().toString())
-        val up = Upload(id, target, tmp, size, FileOutputStream(tmp), MessageDigest.getInstance("SHA-256"))
+        val up = Upload(id, target, tmp, size, DeviceOps.openUploadTmp(tmp), MessageDigest.getInstance("SHA-256"))
         synchronized(lock) { upload = up }
         Diag.log("[文件] RTC 上传开始 $target（$size 字节）")
         if (!send(JSONObject().put("type", "file_upload_ready").put("id", id))) {

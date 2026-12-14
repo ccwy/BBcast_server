@@ -30,7 +30,7 @@ export function friendlyError(e) {
   if (/设备未授予相机权限|未允许使用摄像头/.test(s)) return t('camera_perm_tip');
   if (/^设备(没有|不支持)/.test(s)) return s;
   if (/notallowederror|permission denied by browser/i.test(s)) return t('rec_browser_mic_perm');
-  if (/permission denial|requires android\.permission|securityexception|not granted|未授予|没有.*权限|权限/i.test(s)) return t('err_permission');
+  if (/permission denied|permission denial|requires android\.permission|securityexception|not granted|未授予|没有.*权限|权限/i.test(s)) return t('err_permission');
   if (/device offline|设备离线/i.test(s)) return t('err_device_offline');
   if (/no device|unknown device|device not found|暂无设备/i.test(s)) return t('err_no_device');
   if (/timeout|timed out|超时/i.test(s)) return t('err_device_timeout');

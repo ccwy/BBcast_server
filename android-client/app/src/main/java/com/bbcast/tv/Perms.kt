@@ -24,15 +24,13 @@ object Perms {
     private fun granted(ctx: Context, perm: String): Boolean =
         ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
 
-    /** 文件存储：Android 11+ 看「所有文件访问权」；13+ 看媒体权限；否则看读外部存储 */
-    fun storageGranted(ctx: Context): Boolean {
-        if (Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()) return true
-        if (Build.VERSION.SDK_INT >= 33) {
-            return granted(ctx, Manifest.permission.READ_MEDIA_IMAGES) ||
-                granted(ctx, Manifest.permission.READ_MEDIA_VIDEO) ||
-                granted(ctx, Manifest.permission.READ_MEDIA_AUDIO)
-        }
-        return granted(ctx, Manifest.permission.READ_EXTERNAL_STORAGE)
+    /** 文件存储（文件管理门槛）：Android 11+ 只看「所有文件访问权」（媒体/读权限不算，
+     *  否则前端误判已授权、上传裸写共享目录 Permission denied）；9 及以下读写都要；10 看读。 */
+    fun storageGranted(ctx: Context): Boolean = when {
+        Build.VERSION.SDK_INT >= 30 -> android.os.Environment.isExternalStorageManager()
+        Build.VERSION.SDK_INT <= 28 -> granted(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) &&
+            granted(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        else -> granted(ctx, Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
     /** 定位：精确或大致任一已授权即算已授权 */
