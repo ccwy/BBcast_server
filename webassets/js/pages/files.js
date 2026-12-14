@@ -143,6 +143,7 @@ async function load(path) {
     renderCrumb();
     $('#filesUp').disabled = !cur || cur === '/';
     $('#filesGrant').hidden = true;
+    $('#filesPermTip').hidden = true;
     render();
     msg('');
   } catch (e) {
@@ -153,6 +154,7 @@ async function load(path) {
     // 设备端可能返回“设备未授予「所有文件访问权限」”等中文原因，统一识别为权限问题并给出授权入口
     const denied = f === t('err_permission') || /权限|permission|未授予|授权/i.test(f);
     $('#filesGrant').hidden = !denied;
+    $('#filesPermTip').hidden = !denied;
     renderCrumb();
   }
 }

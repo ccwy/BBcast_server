@@ -298,6 +298,7 @@
   "files_upload_ok": "Uploaded",
   "files_upload_note": "No size limit (uploaded in chunks). Writing to shared storage requires “All files access” on the device.",
   "files_grant": "Grant on device",
+  "files_perm_tip": "All-files access not granted on the device; enable it on the device and refresh",
   "files_grant_sent": "Opened permission settings on the device; enable it and refresh",
   "files_preview": "Preview",
   "gallery_video": "Video",

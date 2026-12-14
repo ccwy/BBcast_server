@@ -298,6 +298,7 @@
   "files_upload_ok": "上传成功",
   "files_upload_note": "不限文件大小（分片上传）；写入共享目录需设备授予“所有文件访问权限”。",
   "files_grant": "去设备开启权限",
+  "files_perm_tip": "设备未授予「所有文件访问权限」，请在设备上开启后刷新",
   "files_grant_sent": "已让设备打开权限设置页，请开启后返回刷新",
   "files_preview": "预览",
   "gallery_video": "视频",

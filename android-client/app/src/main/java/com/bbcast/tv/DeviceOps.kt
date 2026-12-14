@@ -49,6 +49,10 @@ object DeviceOps {
     }
 
     private fun requireAllFiles(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 30 && Build.VERSION.SDK_INT >= 23 &&
+            ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
+        }
         if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
             throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
         }
