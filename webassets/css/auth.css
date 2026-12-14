@@ -91,11 +91,11 @@ body.setup button:hover { opacity: .9; }
 button:disabled { opacity: .72; cursor: default; }
 body.setup button:disabled { opacity: .72; cursor: not-allowed; }
 
-/* 语言切换按钮：固定在卡片右上角，不占文档流 */
+/* 语言切换按钮：固定在卡片右上角主题按钮左侧，不占文档流 */
 .card .lang-btn {
   position: absolute;
   top: 14px;
-  right: 14px;
+  right: 60px;
   width: auto;
   margin: 0;
   padding: 5px 10px;
@@ -131,8 +131,8 @@ body.setup .info { color: var(--bb-muted); }
   padding-top: 14px;
 }
 
-/* 主题按钮在语言按钮左侧 */
-.card .theme-btn{position:absolute;top:14px;right:64px;width:auto;margin:0;padding:5px 10px;font-size:12px;line-height:1.2;border-radius:8px;background:var(--bb-btn-soft);color:var(--bb-text)}
+/* 主题按钮在语言按钮后面（右侧） */
+.card .theme-btn{position:absolute;top:14px;right:14px;width:auto;margin:0;padding:5px 10px;font-size:12px;line-height:1.2;border-radius:8px;background:var(--bb-btn-soft);color:var(--bb-text)}
 .card .theme-btn[data-mode="auto"]::after{content:"A";font-size:8px;font-weight:700;vertical-align:super;opacity:.75}
 
 /* 浅色主按钮与软按钮压深，文字不再发淡 */

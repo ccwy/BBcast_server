@@ -117,18 +117,6 @@ class MainActivity : Activity() {
         }
         content.addView(deviceView)
 
-        // 诊断日志入口：查看运行日志，支持一键复制；显示与否由服务端开关控制（见 render）
-        diagButton = Button(this).apply {
-            text = "诊断日志"
-            textSize = 13f
-            BbTheme.styleButton(this)
-            setOnClickListener { startActivity(Intent(this@MainActivity, DiagActivity::class.java)) }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
-            }
-        }
-        content.addView(diagButton)
         // 服务器地址：标签 + 一个输入框 + 确认按钮，显隐以服务端下发为准（见 ServerConfig）
         val addrLabel = TextView(this).apply{text="服务器地址";textSize=14f;setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"));gravity=Gravity.CENTER;setPadding(0,0,0,dp(6))}
         addrInput = EditText(this).apply{hint="如 https://example.com:23676";setTextColor(BbTheme.text(this@MainActivity));setHintTextColor(BbTheme.muted(this@MainActivity));textSize=14f;setPadding(dp(12),dp(8),dp(12),dp(8));background=android.graphics.drawable.GradientDrawable().apply{cornerRadius=dp(8).toFloat();setColor(BbTheme.surface(this@MainActivity));setStroke(dp(1).coerceAtLeast(1),if(BbTheme.isLight(this@MainActivity))0xFF48484A.toInt() else 0xFF48484A.toInt())};layoutParams=LinearLayout.LayoutParams(dp(420),LinearLayout.LayoutParams.WRAP_CONTENT)}
@@ -205,6 +193,24 @@ class MainActivity : Activity() {
                 topMargin = dp(12); marginEnd = dp(12)
             }
         })
+        // 诊断入口：右侧主题图标正下方的小按钮（与图标同宽对齐），只写「诊断」；
+        // 查看运行日志、支持一键复制，显示与否由服务端开关控制（见 render）
+        diagButton = Button(this).apply {
+            text = "诊断"
+            textSize = 11f
+            contentDescription = "诊断日志"
+            minWidth = 0
+            minHeight = 0
+            minimumWidth = 0
+            minimumHeight = 0
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            BbTheme.styleButton(this)
+            setOnClickListener { startActivity(Intent(this@MainActivity, DiagActivity::class.java)) }
+            layoutParams = FrameLayout.LayoutParams(dp(44), dp(32), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(64); marginEnd = dp(12)
+            }
+        }
+        root.addView(diagButton)
         setContentView(root)
         // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
         if (Build.VERSION.SDK_INT >= 33 &&
