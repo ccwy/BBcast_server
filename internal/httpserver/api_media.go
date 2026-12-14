@@ -760,26 +760,36 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 	}
 	// 登记中转进度：设备经 /dl/ 下载的字节数前端可按 uploadId 轮询（服务端→设备段速度/进度）。
 	recordRelayUpload(uploadID, owner, art.ID, size)
-	ok := s.relayData(w, r, sess, "files_write_url", map[string]any{
-		"dir": dir, "name": name, "url": "/dl/" + art.ID, "artifactId": art.ID, "sha256": sha, "size": size,
-	}, 3600000)
 	cleanup := func() {
 		if a, found := s.St.DeleteArtifact(art.ID); found && !s.St.ArtifactSHAReferenced(a.SHA256, a.ID) {
 			s.Art.Remove(a.SHA256)
 		}
 	}
-	if ok {
-		// 设备已下载写入完成，立即清理中转临时文件
+	deviceID, devOK := s.currentDeviceID(sess)
+	if !devOK || !s.H.IsOnline(deviceID) {
+		finishRelayUpload(uploadID, false, "device offline")
 		cleanup()
-	} else if r.Context().Err() != nil {
-		// 浏览器取消/断开：标记取消切断设备 /dl/ 下载流并立即清理中转制品，
-		// 设备读不到完整文件、校验失败删临时文件，不留半成品。
-		markRelayCancelledByArtifact(art.ID)
-		cleanup()
-	} else {
-		// 失败/超时设备可能还在下载，延时 10 分钟再清理
-		time.AfterFunc(10*time.Minute, cleanup)
+		writeErr(w, http.StatusConflict, "device offline")
+		return
 	}
+	// 异步等设备下载写入完成，最后一片请求立即返回：大文件第二段可达分钟级，
+	// 阻塞请求会被反代 proxy_read_timeout 先断回 504，而文件其实已写入设备。
+	// 前端轮询 progress 的 state 收尾；取消走 transfer/cancel 切断 /dl/ 流。
+	s.relayAsync(deviceID, "files_write_url", map[string]any{
+		"dir": dir, "name": name, "url": "/dl/" + art.ID, "artifactId": art.ID, "sha256": sha, "size": size,
+	}, 3600000, func(ok bool, _ map[string]any, reason string) {
+		finishRelayUpload(uploadID, ok, reason)
+		if ok || relayCancelled(art.ID) {
+			// 设备已写入完成（或已取消）：立即清理中转临时文件
+			cleanup()
+		} else {
+			// 失败/超时设备可能还在下载，延时 10 分钟再清理
+			time.AfterFunc(10*time.Minute, cleanup)
+		}
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
+		"accepted": true, "received": total,
+	}})
 }
 
 func (s *Server) handleSMSSend(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -26,8 +27,25 @@ type relayUploadProgress struct {
 	size       int64
 	served     int64
 	cancelled  bool
-	updated    time.Time
+	// state: active=设备下载写入中，done=成功，error=失败（reason 为原因）。
+	// 最后一片请求只登记任务立即返回、不阻塞等设备下载完整文件：大文件第二段
+	// 可达分钟级，阻塞请求会被反代 proxy_read_timeout 先断回 504，而服务端与
+	// 设备其实继续完成，表现为“100% 报 504 但文件已写入”。前端轮询本状态收尾。
+	state   string
+	reason  string
+	updated time.Time
 }
+
+// relayFetchJob files_fetch 异步任务（设备→服务端段同理不阻塞 HTTP 请求）。
+type relayFetchJob struct {
+	owner   string
+	state   string // active/done/error
+	reason  string
+	data    map[string]any
+	updated time.Time
+}
+
+var relayFetchJobs = map[string]*relayFetchJob{}
 
 var (
 	relayProgressMu       sync.Mutex
@@ -77,9 +95,74 @@ func recordRelayUpload(uploadID, owner, artifactID string, size int64) {
 		delete(relayProgressByArt, old.artifactID)
 	}
 	relayProgressByUpload[uploadID] = &relayUploadProgress{
-		owner: owner, artifactID: artifactID, size: size, updated: now,
+		owner: owner, artifactID: artifactID, size: size, state: "active", updated: now,
 	}
 	relayProgressByArt[artifactID] = uploadID
+}
+
+// finishRelayUpload 记录中转上传最终结果，前端轮询据此收尾（成功/报错）。
+func finishRelayUpload(uploadID string, ok bool, reason string) {
+	relayProgressMu.Lock()
+	defer relayProgressMu.Unlock()
+	if p, found := relayProgressByUpload[uploadID]; found {
+		if ok {
+			p.state = "done"
+			p.served = p.size
+		} else {
+			p.state = "error"
+			p.reason = reason
+		}
+		p.updated = time.Now()
+	}
+}
+
+func startRelayFetchJob(id, owner string) {
+	now := time.Now()
+	relayProgressMu.Lock()
+	defer relayProgressMu.Unlock()
+	for k, j := range relayFetchJobs {
+		if now.Sub(j.updated) > relayProgressTTL {
+			delete(relayFetchJobs, k)
+		}
+	}
+	relayFetchJobs[id] = &relayFetchJob{owner: owner, state: "active", updated: now}
+}
+
+func finishRelayFetchJob(id string, ok bool, data map[string]any, reason string) {
+	relayProgressMu.Lock()
+	defer relayProgressMu.Unlock()
+	if j, found := relayFetchJobs[id]; found {
+		if ok {
+			j.state = "done"
+			j.data = data
+		} else {
+			j.state = "error"
+			j.reason = reason
+		}
+		j.updated = time.Now()
+	}
+}
+
+// relayAsync 后台执行设备指令并回调结果：HTTP 请求立即返回，
+// 完成状态由前端轮询 progress 接口获取，避免长阻塞请求被反代超时断开（504）。
+func (s *Server) relayAsync(deviceID, op string, args map[string]any, timeoutMs int,
+	done func(ok bool, data map[string]any, reason string)) {
+	go func() {
+		r := (&http.Request{}).WithContext(context.Background())
+		res, code, reason := s.relayTo(r, deviceID, op, args, timeoutMs)
+		ok := code == http.StatusOK && res.OK
+		var data map[string]any
+		if len(res.Data) > 0 {
+			_ = json.Unmarshal(res.Data, &data)
+		}
+		if !ok && reason == "" {
+			reason = resultText(res)
+		}
+		if !ok && reason == "" {
+			reason = "device error"
+		}
+		done(ok, data, reason)
+	}()
 }
 
 // addRelayServed 设备经 /dl/ 下载制品时累计已发字节；非文件上传制品（推送安装等）无登记、直接忽略。
@@ -136,19 +219,36 @@ func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Requ
 	}
 	switch r.URL.Query().Get("kind") {
 	case "fetch":
-		deviceID, ok := s.currentDeviceID(sess)
-		if !ok {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"active": false, "received": 0}})
-			return
+		owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
+		fetchID := strings.TrimSpace(r.URL.Query().Get("id"))
+		var jobState, jobReason string
+		var jobData map[string]any
+		jobFound := false
+		if fetchID != "" {
+			relayProgressMu.Lock()
+			if j, found := relayFetchJobs[fetchID]; found && j.owner == owner {
+				jobFound, jobState, jobReason, jobData = true, j.state, j.reason, j.data
+			}
+			relayProgressMu.Unlock()
 		}
-		task, found := mediaLeases.LatestTask(deviceID, "files_fetch")
-		if !found {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"active": false, "received": 0}})
-			return
+		var received int64
+		var started int64
+		active := false
+		if s.Auth != nil && s.St != nil {
+			deviceID, _ := s.currentDeviceID(sess)
+			if task, found := mediaLeases.LatestTask(deviceID, "files_fetch"); found {
+				active, received, started = true, task.Received, task.CreatedAt.UnixMilli()
+			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
-			"active": true, "received": task.Received, "started": task.CreatedAt.UnixMilli(),
-		}})
+		data := map[string]any{"active": active, "received": received, "started": started}
+		if jobFound {
+			data["state"] = jobState
+			data["reason"] = jobReason
+			if jobData != nil {
+				data["result"] = jobData
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data})
 	case "upload":
 		uploadID := strings.TrimSpace(r.URL.Query().Get("id"))
 		owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
@@ -156,8 +256,9 @@ func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Requ
 		expireRelayProgressLocked(time.Now())
 		p, found := relayProgressByUpload[uploadID]
 		var served, size int64
+		var state, reason string
 		if found && p.owner == owner {
-			served, size = p.served, p.size
+			served, size, state, reason = p.served, p.size, p.state, p.reason
 		} else {
 			found = false
 		}
@@ -168,7 +269,7 @@ func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
-			"active": true, "served": served, "size": size,
+			"active": true, "served": served, "size": size, "state": state, "reason": reason,
 		}})
 	default:
 		writeErr(w, http.StatusUnprocessableEntity, "bad kind")

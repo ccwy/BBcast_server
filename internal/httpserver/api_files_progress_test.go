@@ -186,3 +186,50 @@ func TestFilesTransferCancel(t *testing.T) {
 		t.Fatal("取消后设备分片应删除")
 	}
 }
+
+// 异步完成状态：最后一片/fetch 请求立即返回后，前端轮询 state 收尾，
+// 不再阻塞请求等设备完成（反代超时 504 的根因）。
+func TestRelayAsyncState(t *testing.T) {
+	relayProgressMu.Lock()
+	relayProgressByUpload = map[string]*relayUploadProgress{}
+	relayProgressByArt = map[string]string{}
+	relayFetchJobs = map[string]*relayFetchJob{}
+	relayProgressMu.Unlock()
+
+	s := &Server{}
+	sess := &auth.Session{TenantID: "t", UserID: "u"}
+	get := func(url string) map[string]any {
+		req := httptest.NewRequest(http.MethodGet, url, nil)
+		rec := httptest.NewRecorder()
+		s.handleFilesTransferProgress(rec, req, sess)
+		var j struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &j); err != nil {
+			t.Fatalf("progress %s err=%v body=%s", url, err, rec.Body.String())
+		}
+		return j.Data
+	}
+
+	recordRelayUpload("up9", "browser:t\x00u", "art9", 1000)
+	if d := get("/api/files/transfer/progress?kind=upload&id=up9"); d["state"] != "active" {
+		t.Fatalf("upload state=%v want active", d["state"])
+	}
+	finishRelayUpload("up9", true, "")
+	if d := get("/api/files/transfer/progress?kind=upload&id=up9"); d["state"] != "done" || d["served"] != float64(1000) {
+		t.Fatalf("upload done=%v", d)
+	}
+
+	startRelayFetchJob("f9", "browser:t\x00u")
+	finishRelayFetchJob("f9", false, nil, "文件不存在")
+	if d := get("/api/files/transfer/progress?kind=fetch&id=f9"); d["state"] != "error" || d["reason"] != "文件不存在" {
+		t.Fatalf("fetch error=%v", d)
+	}
+	startRelayFetchJob("f10", "browser:t\x00u")
+	finishRelayFetchJob("f10", true, map[string]any{"id": "m1", "size": 5}, "")
+	d := get("/api/files/transfer/progress?kind=fetch&id=f10")
+	res, _ := d["result"].(map[string]any)
+	if d["state"] != "done" || res["id"] != "m1" {
+		t.Fatalf("fetch done=%v", d)
+	}
+}

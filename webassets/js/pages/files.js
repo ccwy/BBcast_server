@@ -100,12 +100,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // RTC 会话按需建立（信令复用 /ws），传输间复用；设备切换/页面卸载即关闭，
 // 不常驻占用设备唯一的 RTC 连接。通道状态始终显示在工具栏徽标与上传弹窗里。
 // 分片按协商 maxMessageSize 定（16KB~256KB）：64KB 小分片时每片一次 Blob 读+
-// JS→native 发送+设备落盘/哈希，千兆下容易被每片固定开销压到百兆量级。
-// ack 窗口 16MB：RTT 100ms 时窗口上限 160MB/s，不再是瓶颈；发送缓冲另设上限防内存膨胀。
-const RTC_WINDOW = 16 * 1024 * 1024;
+// JS→native 发送+设备落盘，千兆下容易被每片固定开销压到百兆量级。
+// 背压只靠发送缓冲（bufferedAmount）：SCTP 本身有序可靠、自带接收窗口流控，
+// 再叠一层应用 ack 窗口等于双重流控，吞吐被 ack 往返（RTT+对端落盘延迟）卡住，
+// 实测比中转慢数倍。ack 只作进度/看门狗，不再阻塞发送。
+// 低水位贴近上限（6/8MB）：旧实现排空到 2MB 才续发，队列锯齿排空会让 SCTP
+// 发送队列周期性见底、拥塞窗口反复收缩；保持队列常满才能把 cwnd 顶上去。
 const RTC_BUFFERED_MAX = 8 * 1024 * 1024;
-const RTC_BUFFERED_LOW = 2 * 1024 * 1024;
-const RTC_READ_BLOCK = 1024 * 1024;
+const RTC_BUFFERED_LOW = 6 * 1024 * 1024;
+const RTC_READ_BLOCK = 2 * 1024 * 1024;
 function rtcChunkSize(session) {
   const max = session.rtc.fileMaxMessageSize ? session.rtc.fileMaxMessageSize() : 0;
   if (!max) return 64 * 1024;
@@ -320,16 +323,16 @@ async function uploadRtc(file, dir, onProgress, signal) {
   const session = await ensureRtc(signal);
   const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
   return rtcTransfer(session, id, active => {
-    let acked = 0;
     let sent = 0;
     let ready = false;
     const ackWaiters = [];
     const wake = () => { while (ackWaiters.length) ackWaiters.shift()(); };
     active.cleanup = wake;
+    let lastUi = 0;
     active.onText = m => {
       active.touch();
       if (m.type === 'file_upload_ready') { ready = true; wake(); }
-      else if (m.type === 'file_upload_ack') { acked = Math.max(acked, m.received || 0); wake(); }
+      else if (m.type === 'file_upload_ack') { /* 只喂看门狗，不阻塞发送（见 RTC_BUFFERED_MAX 注释） */ }
       else if (m.type === 'file_upload_done') {
         if ((m.size || 0) !== file.size) active.finish(transportError('upload size mismatch'));
         else { onProgress(file.size); active.finish(null, 'rtc'); }
@@ -341,18 +344,24 @@ async function uploadRtc(file, dir, onProgress, signal) {
       }))) throw transportError('RTC send failed');
       while (!ready) { await new Promise(r => ackWaiters.push(r)); throwIfCancelled(signal); if (session.closed || session.active !== active) throw transportError('RTC disconnected'); }
       const chunkSize = rtcChunkSize(session);
-      while (sent < file.size) {
-        // 一次读 1MB 再切分片连发：避免每片一次 Blob arrayBuffer() 的异步开销串行限速。
-        const blockEnd = Math.min(sent + RTC_READ_BLOCK, file.size);
-        const block = await file.slice(sent, blockEnd).arrayBuffer();
+      console.debug('[WebRTC] 文件上传分片', chunkSize, '路径', session.path || '?');
+      // 双缓冲预读：发当前块时下一块已在读，Blob arrayBuffer() 的异步延迟不串进发送路径，
+      // 否则每 2MB 停一次等读盘，发送队列见底、SCTP 拥塞窗口反复收缩。
+      let readAt = 0;
+      const readBlock = () => {
+        if (readAt >= file.size) return null;
+        const end = Math.min(readAt + RTC_READ_BLOCK, file.size);
+        const p = file.slice(readAt, end).arrayBuffer();
+        readAt = end;
+        return p;
+      };
+      let nextBlock = readBlock();
+      while (nextBlock) {
+        const block = await nextBlock;
+        nextBlock = readBlock();
         let off = 0;
         while (off < block.byteLength) {
           throwIfCancelled(signal);
-          while (sent - acked >= RTC_WINDOW) {
-            await new Promise(r => ackWaiters.push(r));
-            throwIfCancelled(signal);
-            if (session.closed) throw transportError('RTC disconnected');
-          }
           if (session.rtc.fileBufferedAmount() > RTC_BUFFERED_MAX) {
             if (!await raceAbort(session.rtc.waitFileDrain(RTC_BUFFERED_LOW), signal)) throw transportError('RTC drain timeout');
           }
@@ -360,7 +369,8 @@ async function uploadRtc(file, dir, onProgress, signal) {
           if (!session.rtc.sendFile(new Uint8Array(block, off, n))) throw transportError('RTC send failed');
           off += n;
           sent += n;
-          onProgress(sent);
+          const now = performance.now();
+          if (now - lastUi >= 200 || sent >= file.size) { lastUi = now; onProgress(sent); }
         }
       }
       if (!session.rtc.sendFile(JSON.stringify({ type: 'file_upload_finish', id }))) {
@@ -371,9 +381,10 @@ async function uploadRtc(file, dir, onProgress, signal) {
 }
 
 // 下载落盘 sink：优先 OPFS 流式写，避免大文件整份进内存；不支持时退 Blob 分片。
-// 写入按 1MB 批量合并：逐分片 await writable.write() 时每片一次 OPFS 异步写，
-// 64KB 分片下写延迟直接串行限速。onWritten(writtenBytes) 在批量落盘后回调（ack 背压用）。
-async function createDownloadSink(id, onWritten) {
+// 写入按 4MB 批量合并：逐分片 await writable.write() 时每片一次 OPFS 异步写，
+// 写延迟直接串行限速。push() 同步入队不阻塞消息处理，flush 在后台串行执行；
+// pending 上限由调用方按 received-waiting 节流（见 downloadRtc），不会无界涨内存。
+async function createDownloadSink(id) {
   let opfs = null;
   try {
     if (navigator.storage && navigator.storage.getDirectory) {
@@ -386,26 +397,43 @@ async function createDownloadSink(id, onWritten) {
   const parts = [];
   let pending = [];
   let pendingBytes = 0;
-  let written = 0;
-  const flush = async () => {
-    if (!pending.length) return;
+  let queuedBytes = 0; // 已入队未落盘字节，调用方据此防内存无界涨
+  let flushing = Promise.resolve();
+  let flushError = null;
+  const flush = () => {
+    if (!pending.length) return flushing;
     const batch = pending;
     const bytes = pendingBytes;
     pending = [];
     pendingBytes = 0;
-    if (opfs) await opfs.writable.write(new Blob(batch));
-    else parts.push(...batch);
-    written += bytes;
-    if (onWritten) onWritten(written);
+    flushing = flushing.then(async () => {
+      if (opfs) await opfs.writable.write(new Blob(batch));
+      else parts.push(...batch);
+      queuedBytes -= bytes;
+    }).catch(e => { flushError = flushError || e; });
+    return flushing;
   };
   return {
-    async write(data) {
+    // 同步入队；攒够 4MB 触发后台 flush，返回当前 flush 链（调用方需要节流时再 await）。
+    push(data) {
       pending.push(data);
       pendingBytes += data.byteLength;
-      if (pendingBytes >= 1024 * 1024) await flush();
+      queuedBytes += data.byteLength;
+      if (pendingBytes >= 4 * 1024 * 1024) flush();
+      return flushing;
     },
+    get queuedBytes() { return queuedBytes; },
+    async write(data) {
+      // 中转下载沿用 await 语义：reader 读一块写一块，天然背压。
+      this.push(data);
+      if (pendingBytes === 0) await flushing;
+      if (flushError) throw flushError;
+    },
+    get error() { return flushError; },
     async save(name) {
-      await flush();
+      flush();
+      await flushing;
+      if (flushError) throw flushError;
       let blob;
       if (opfs) {
         await opfs.writable.close();
@@ -440,43 +468,49 @@ async function createDownloadSink(id, onWritten) {
 async function downloadRtc(it, onProgress, signal) {
   const session = await ensureRtc(signal);
   const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-  let ackSent = 0;
-  const sink = await createDownloadSink(id, written => {
-    if (written - ackSent >= 1024 * 1024) {
-      ackSent = written;
-      session.rtc.sendFile(JSON.stringify({ type: 'file_download_ack', id, received: written }));
-    }
-  });
+  const sink = await createDownloadSink(id);
   try {
     return await rtcTransfer(session, id, active => {
       let size = -1;
       let name = it.name || 'file';
       let received = 0;
-      let chain = Promise.resolve();
-      const enqueue = fn => {
-        chain = chain.then(fn).catch(e => active.finish(
-          e && (e.transport || e.device) ? e : transportError(e && e.message)));
-      };
-      active.onBinary = data => enqueue(async () => {
+      let ackSent = 0;
+      let lastUi = 0;
+      // 分片同步入队落盘，不再逐片串 Promise 链 await OPFS：旧实现每片排队等
+      // 上一片落盘，ack 又绑在落盘后才发，吞吐被 OPFS 写延迟+RTT 双重卡住。
+      // ack 按已接收字节发（只喂设备看门狗，设备不再按 ack 窗口阻塞发送）。
+      active.onBinary = data => {
         active.touch();
-        await sink.write(data);
         received += data.byteLength;
-        onProgress(received, size);
-      });
+        sink.push(data);
+        if (sink.error) { active.finish(transportError('download write failed')); return; }
+        // 落盘远慢于接收时内存队列无界涨：超限明确失败回退中转，不静默吃内存。
+        if (sink.queuedBytes > 128 * 1024 * 1024) { active.finish(transportError('download sink too slow')); return; }
+        if (received - ackSent >= 4 * 1024 * 1024) {
+          ackSent = received;
+          session.rtc.sendFile(JSON.stringify({ type: 'file_download_ack', id, received }));
+        }
+        const now = performance.now();
+        if (now - lastUi >= 200 || received >= size) { lastUi = now; onProgress(received, size); }
+      };
       active.onText = m => {
         active.touch();
         if (m.type === 'file_download_meta') {
           size = m.size || 0;
           name = m.name || name;
+          console.debug('[WebRTC] 文件下载分片', rtcChunkSize(session), '路径', session.path || '?');
           onProgress(0, size);
-        } else if (m.type === 'file_download_done') enqueue(async () => {
-          if (received !== size || (m.size || 0) !== size) {
-            throw transportError('download size mismatch');
-          }
-          session.rtc.sendFile(JSON.stringify({ type: 'file_download_ack', id, received }));
-          await sink.save(name);
-          active.finish(null, { name, size });
-        });
+        } else if (m.type === 'file_download_done') {
+          (async () => {
+            if (received !== size || (m.size || 0) !== size) {
+              throw transportError('download size mismatch');
+            }
+            session.rtc.sendFile(JSON.stringify({ type: 'file_download_ack', id, received }));
+            await sink.save(name);
+            active.finish(null, { name, size });
+          })().catch(e => active.finish(
+            e && (e.transport || e.device) ? e : transportError(e && e.message)));
+        }
         else if (m.type === 'file_error') active.finish(deviceError(m.reason));
       };
       // chunk 告诉设备按浏览器协商上限发分片（Safari 上限小则自动降档，不发超限消息）。
@@ -688,6 +722,28 @@ async function download(it) {
   });
 }
 
+// 中转抓取（设备→服务端）：请求只登记任务立即返回，轮询 state 收尾。
+// 旧实现请求阻塞等抓取完成，大文件会被反代超时断回 504（文件其实已到服务端）。
+async function fetchRelayFile(path, signal, onReceived) {
+  const fetchId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  await postData('/api/files/fetch', { path, id: fetchId }, signal);
+  for (;;) {
+    throwIfCancelled(signal);
+    await sleep(500);
+    throwIfCancelled(signal);
+    let d;
+    try {
+      d = await getData('/api/files/transfer/progress', { kind: 'fetch', id: fetchId });
+    } catch (_) { continue; }
+    if (onReceived && d.active) onReceived(d.received || 0);
+    if (d.state === 'done') {
+      if (!d.result || !d.result.id) throw new Error(t('need_perm'));
+      return d.result;
+    }
+    if (d.state === 'error') throw new Error(d.reason || 'device error');
+  }
+}
+
 async function downloadRelay(it, signal) {
   msg(t('loading'));
   const started = performance.now();
@@ -699,38 +755,16 @@ async function downloadRelay(it, signal) {
     msg(t('download') + ': ' + (it.name || '') + ' · ' +
       progressText(loaded, legTotal, speed, phase, (legTotal > loaded ? legTotal - loaded : 0) + (phase === 'device-server' ? total : 0)));
   };
-  // 第一段 设备→服务端：fetch 请求阻塞到抓取完成，期间轮询服务端已接收字节。
-  // 先取基线任务标识，避免把上一次抓取残留任务的进度当成本次的。
-  let baseline = null;
-  try {
-    const d0 = await getData('/api/files/transfer/progress', { kind: 'fetch' });
-    if (d0.active) baseline = d0.started;
-  } catch (_) {}
-  let polling = true;
-  const poller = (async () => {
-    while (polling) {
-      await sleep(500);
-      if (!polling) break;
-      try {
-        const d = await getData('/api/files/transfer/progress', { kind: 'fetch' });
-        if (polling && d.active && d.started !== baseline) show(Math.min(d.received || 0, total || d.received || 0), total);
-      } catch (_) {}
-    }
-  })();
   let d;
   try {
     // 设备把文件直传服务端媒体库，再按 id 下载：不再受 base64/中继大小限制
-    d = await postData('/api/files/fetch', { path: it.path }, signal);
-    if (!d || !d.id) throw new Error(t('need_perm'));
+    d = await fetchRelayFile(it.path, signal,
+      received => show(Math.min(received, total || received), total));
   } catch (e) {
-    polling = false;
-    await poller.catch(() => {});
     if (isCancelled(e, signal)) { cancelRelay('fetch'); throw cancelledError(); }
     msg(friendlyError(e));
     return;
   }
-  polling = false;
-  await poller.catch(() => {});
   if (signal && signal.aborted) { deleteTemp(d.id); throw cancelledError(); }
   // 第二段 服务端→浏览器：fetch 流式读计数（原生 <a> 下载页面拿不到进度），OPFS 落盘。
   phase = 'server-browser';
@@ -772,8 +806,7 @@ async function preview(it, kind) {
   setChannel('relay');
   msg(t('loading'));
   try {
-    const d = await postData('/api/files/fetch', { path: it.path });
-    if (!d || !d.id) throw new Error(t('need_perm'));
+    const d = await fetchRelayFile(it.path);
     openMedia('/api/media/file/' + encodeURIComponent(d.id), kind, d.name || it.name, () => deleteTemp(d.id));
     msg('');
   } catch (e) {
@@ -879,9 +912,12 @@ async function uploadOne(file, dir, onProgress, signal) {
 
 async function uploadOneRelay(file, dir, onLegProgress, signal) {
   const uploadId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
-  // 第二段 服务端→设备：最后一片请求阻塞到设备下载完成，期间轮询服务端已发字节。
+  // 第二段 服务端→设备：最后一片只登记任务立即返回（阻塞等设备下载会被反代
+  // 超时断回 504，文件其实已写入），轮询服务端已发字节与最终 state 收尾。
   let devicePhase = false;
   let polling = true;
+  let finalState = null;
+  let finalReason = '';
   const poller = (async () => {
     while (polling) {
       await sleep(500);
@@ -891,6 +927,10 @@ async function uploadOneRelay(file, dir, onLegProgress, signal) {
         if (polling && d.active) {
           devicePhase = true;
           onLegProgress(Math.min(d.served || 0, file.size), 'server-device');
+          if (d.state === 'done' || d.state === 'error') {
+            finalState = d.state;
+            finalReason = d.reason || '';
+          }
         }
       } catch (_) {}
     }
@@ -910,6 +950,12 @@ async function uploadOneRelay(file, dir, onLegProgress, signal) {
       offset = end;
       if (!devicePhase) onLegProgress(offset, 'browser-server');
     }
+    // 等设备下载写入完成（state=done）才算成功；error 明确报错，不误报成功。
+    while (!finalState) {
+      throwIfCancelled(signal);
+      await sleep(300);
+    }
+    if (finalState === 'error') throw new Error(finalReason || 'device error');
     onLegProgress(file.size, 'server-device');
   } catch (e) {
     // 取消：通知服务端删 spool/切断设备下载并清中转制品，不留临时文件。

@@ -1799,12 +1799,33 @@ func (s *Server) handleFileFetch(w http.ResponseWriter, r *http.Request, sess *a
 	}
 	var req struct {
 		Path string `json:"path"`
+		ID   string `json:"id"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || strings.TrimSpace(req.Path) == "" {
 		writeErr(w, http.StatusUnprocessableEntity, "missing path")
 		return
 	}
-	s.relayData(w, r, sess, "files_fetch", map[string]any{"path": req.Path}, 3600000)
+	// 异步等设备上传完成、请求立即返回：大文件设备→服务端段可达分钟级，
+	// 阻塞请求会被反代超时断回 504。前端按 id 轮询 progress 的 state/result 收尾。
+	fetchID := strings.TrimSpace(req.ID)
+	if fetchID == "" || len(fetchID) > 80 || strings.ContainsAny(fetchID, "/\\") {
+		writeErr(w, http.StatusBadRequest, "bad fetch id")
+		return
+	}
+	deviceID, devOK := s.currentDeviceID(sess)
+	if !devOK || !s.H.IsOnline(deviceID) {
+		writeErr(w, http.StatusConflict, "device offline")
+		return
+	}
+	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
+	startRelayFetchJob(fetchID, owner)
+	s.relayAsync(deviceID, "files_fetch", map[string]any{"path": req.Path}, 3600000,
+		func(ok bool, data map[string]any, reason string) {
+			finishRelayFetchJob(fetchID, ok, data, reason)
+		})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
+		"accepted": true, "id": fetchID,
+	}})
 }
 
 // handleFileRename 重命名设备上的文件或目录（仅允许同目录内改名）。
