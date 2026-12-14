@@ -45,10 +45,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, "用户名或密码过长")
 		return
 	}
-	// 登录限流：按来源 IP 原子预占名额再校验，并发爆破无法靠
-	// “失败尚未记录”绕过上限；成功清零，失败保留计数。
+	// 登录限流双维度原子预占再校验：用户名维度防多 IP 爆破同一账号，
+	// IP 维度防单 IP 扫号；并发无法靠“失败尚未记录”绕过，成功双清零。
+	// 用户名不存在也计数，锁定不泄漏账号是否存在。
 	ipKey := "ip:" + s.remoteIP(r)
-	release, retryAfter, blocked := s.loginLimiter().Reserve(ipKey)
+	userKey := "user:" + strings.ToLower(strings.TrimSpace(req.Username))
+	release, retryAfter, blocked := s.loginLimiter().ReserveMulti(userKey, ipKey)
 	if blocked {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())+1))
 		writeErr(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")

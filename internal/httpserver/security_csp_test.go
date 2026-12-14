@@ -185,3 +185,45 @@ func TestCrossSitePostForbidden(t *testing.T) {
 		t.Fatalf("跨站 POST 应 403，实际 %d", w.Code)
 	}
 }
+
+func TestLoginLimiterDualDimension(t *testing.T) {
+	// 多 IP 爆破同一用户名：用户名维度锁定，换新 IP 也拒绝，
+	// 且被拒时新 IP 维度不计数。
+	l := newRateLimiter(3, time.Minute, time.Minute)
+	for i := 0; i < 3; i++ {
+		release, _, blocked := l.ReserveMulti("user:alice", "ip:1.1.1."+string(rune('1'+i)))
+		if blocked {
+			t.Fatalf("第 %d 次不应被锁", i+1)
+		}
+		release(false)
+	}
+	if _, _, blocked := l.ReserveMulti("user:alice", "ip:9.9.9.9"); !blocked {
+		t.Fatal("换 IP 爆破同一用户名应被用户名维度锁定")
+	}
+	if _, ok := l.m["ip:9.9.9.9"]; ok {
+		t.Fatal("被锁拒绝时 IP 维度不应计数")
+	}
+	// 单 IP 扫多个用户名：IP 维度锁定，换用户名也拒绝。
+	l2 := newRateLimiter(3, time.Minute, time.Minute)
+	for i := 0; i < 3; i++ {
+		release, _, blocked := l2.ReserveMulti("user:u"+string(rune('1'+i)), "ip:2.2.2.2")
+		if blocked {
+			t.Fatalf("第 %d 次不应被锁", i+1)
+		}
+		release(false)
+	}
+	if _, _, blocked := l2.ReserveMulti("user:other", "ip:2.2.2.2"); !blocked {
+		t.Fatal("单 IP 扫号应被 IP 维度锁定")
+	}
+	// 成功双维度清零。
+	l3 := newRateLimiter(2, time.Minute, time.Minute)
+	release, _, _ := l3.ReserveMulti("user:bob", "ip:3.3.3.3")
+	release(true)
+	for i := 0; i < 2; i++ {
+		r, _, blocked := l3.ReserveMulti("user:bob", "ip:3.3.3.3")
+		if blocked {
+			t.Fatal("成功清零后不应提前锁定")
+		}
+		r(false)
+	}
+}

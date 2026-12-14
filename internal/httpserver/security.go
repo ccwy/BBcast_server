@@ -15,7 +15,8 @@ import (
 
 // ===== 失败/尝试限流（防暴力破解与未登录接口滥用）=====
 // 按来源 IP（或账号）统计窗口内尝试次数，超过阈值后临时锁定。
-// 只按 IP 限登录（不按用户名），避免“按用户名锁定”本身变成账号枚举侧信道。
+// 登录双维度：用户名维度防多 IP 分布式爆破同一账号，IP 维度防单 IP 扫号。
+// 用户名不存在也同样计数锁定，锁定响应不构成账号枚举侧信道。
 const (
 	loginMaxFails     = 8
 	loginWindow       = 15 * time.Minute
@@ -73,28 +74,46 @@ func (l *LoginLimiter) gc() {
 // success=false 保留本次计数，达到阈值即锁定。入网限流按尝试总数计，
 // 成功也不清零，调用方传 false。
 func (l *LoginLimiter) Reserve(key string) (release func(success bool), retryAfter time.Duration, blocked bool) {
+	return l.ReserveMulti(key)
+}
+
+// ReserveMulti 多维度原子预占：任一维度被锁定则整体拒绝且所有维度都不计数，
+// 否则所有维度同时计数。登录用它同时占用户名与 IP 两个维度：
+// 换 IP 爆破同一用户名会在用户名维度锁定，单 IP 扫多个用户名会在 IP 维度锁定。
+// success=true 时所有维度清零。
+func (l *LoginLimiter) ReserveMulti(keys ...string) (release func(success bool), retryAfter time.Duration, blocked bool) {
 	now := time.Now()
 	l.mu.Lock()
-	a, ok := l.m[key]
-	if ok && now.Before(a.lockedUntil) {
-		d := a.lockedUntil.Sub(now)
+	for _, key := range keys {
+		if a, ok := l.m[key]; ok && now.Before(a.lockedUntil) {
+			if d := a.lockedUntil.Sub(now); d > retryAfter {
+				retryAfter = d
+			}
+		}
+	}
+	if retryAfter > 0 {
 		l.mu.Unlock()
-		return nil, d, true
+		return nil, retryAfter, true
 	}
-	if !ok || now.Sub(a.windowStart) > l.window {
-		a = &loginAttempt{windowStart: now}
-		l.m[key] = a
-	}
-	a.fails++
-	if a.fails >= l.maxFails {
-		a.lockedUntil = now.Add(l.lockDur)
+	for _, key := range keys {
+		a, ok := l.m[key]
+		if !ok || now.Sub(a.windowStart) > l.window {
+			a = &loginAttempt{windowStart: now}
+			l.m[key] = a
+		}
+		a.fails++
+		if a.fails >= l.maxFails {
+			a.lockedUntil = now.Add(l.lockDur)
+		}
 	}
 	l.mu.Unlock()
 	var once sync.Once
 	return func(success bool) {
 		once.Do(func() {
 			if success {
-				l.Reset(key)
+				for _, key := range keys {
+					l.Reset(key)
+				}
 			}
 		})
 	}, 0, false
