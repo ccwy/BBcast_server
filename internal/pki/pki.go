@@ -58,6 +58,7 @@ type PKI struct {
 	cur     *material
 	history []*material
 	pending *material
+	records map[string]*recordEntry
 	// 过渡链签名缓存，Rotate 时失效；避免每次 welcome 重签整条链。
 	cachedSteps []Step
 	cacheValid  bool
@@ -184,6 +185,7 @@ func Ensure(dir string) (*PKI, error) {
 		chmodKey0600(p.pending.keyPath)
 	}
 	chmodKey0600(cur.keyPath)
+	p.loadRecordsLocked()
 	p.logLoaded()
 	return p, nil
 }
@@ -365,25 +367,6 @@ func (p *PKI) Status() (cur, pending, prev *Info) {
 	return p.cur.info(), p.pending.info(), prev
 }
 
-// CertPEM 返回当前/待更换证书公钥 PEM（不含私钥），供前端下载打包客户端。
-func (p *PKI) CertPEM(which string) ([]byte, bool) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	var m *material
-	switch which {
-	case "current":
-		m = p.cur
-	case "pending":
-		m = p.pending
-	default:
-		return nil, false
-	}
-	if m == nil || len(m.certPEM) == 0 {
-		return nil, false
-	}
-	return append([]byte(nil), m.certPEM...), true
-}
-
 // GeneratePending 生成指定年限自签证书放 pending/，不替换当前证书。
 // 复制当前证书 Subject 与 SAN，保证域名/IP 不变。
 func (p *PKI) GeneratePending(years int) (*Info, error) {
@@ -450,6 +433,7 @@ func (p *PKI) GeneratePending(years int) (*Info, error) {
 	if err := p.writePendingLocked(m); err != nil {
 		return nil, err
 	}
+	p.registerRecordLocked(m, "generated", false, time.Now().UnixMilli())
 	log.Printf("[证书] 已生成待更换自签证书（有效期%d年）指纹=%s，未生效", years, m.fingerprint)
 	return m.info(), nil
 }
@@ -499,6 +483,7 @@ func (p *PKI) UploadPending(certBytes, keyBytes []byte) (*Info, error) {
 	if err := p.writePendingLocked(m); err != nil {
 		return nil, err
 	}
+	p.registerRecordLocked(m, "uploaded", false, time.Now().UnixMilli())
 	log.Printf("[证书] 已上传待更换证书指纹=%s 到期=%s，未生效", m.fingerprint, leaf.NotAfter.Format("2006-01-02"))
 	return m.info(), nil
 }
@@ -592,6 +577,11 @@ func materialFrom(leaf *x509.Certificate, chain []*x509.Certificate, key crypto.
 func (p *PKI) Rotate() (steps []Step, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.rotateLocked()
+}
+
+// rotateLocked 调用方须持有写锁。
+func (p *PKI) rotateLocked() (steps []Step, err error) {
 	if p.pending == nil {
 		return nil, fmt.Errorf("没有待更换证书，请先生成")
 	}
@@ -668,6 +658,8 @@ func (p *PKI) Rotate() (steps []Step, err error) {
 	if err := os.RemoveAll(filepath.Join(p.dir, "pending")); err != nil {
 		log.Printf("[证书] 删除 pending 目录失败（新证书已生效，重启后 pending 可能残留）: %v", err)
 	}
+	p.registerRecordLocked(p.cur, "existing", true, time.Now().UnixMilli())
+	p.markRotatedLocked(old.fingerprint, p.cur.fingerprint)
 	log.Printf("[证书] 已更换并热加载，新指纹=%s，旧证书保留作离线换证过渡链", p.cur.fingerprint)
 	steps, _ = p.transitionLocked()
 	return steps, nil

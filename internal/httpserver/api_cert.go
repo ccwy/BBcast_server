@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"archive/zip"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +86,7 @@ func (s *Server) certStatus(sess *auth.Session) map[string]any {
 	}
 	return map[string]any{
 		"current": cur, "pending": pending, "previous": prev, "devices": devices,
+		"records": s.Pki.Records(),
 	}
 }
 
@@ -160,7 +163,21 @@ func (s *Server) handleCertRotate(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	steps, err := s.Pki.Rotate()
+	var req struct {
+		Fingerprint string `json:"fingerprint"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "请求体不合法")
+		return
+	}
+	var steps []pki.Step
+	var err error
+	if req.Fingerprint != "" {
+		steps, err = s.Pki.RotateToRecord(req.Fingerprint)
+	} else {
+		steps, err = s.Pki.Rotate()
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -257,7 +274,8 @@ func readUploadFile(r *http.Request, field string) ([]byte, error) {
 	return b, nil
 }
 
-// handleCertDownload 下载当前/待更换证书公钥文件（不含私钥），owner-only 同源。
+// handleCertDownload 证书+私钥打包 zip 下载（which=current/pending/record，
+// record 另带 fingerprint），owner-only 同源，审计记录。私钥随包下载，须妥善保管。
 func (s *Server) handleCertDownload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if !certOwnerOnly(w, r, sess) {
 		return
@@ -267,18 +285,39 @@ func (s *Server) handleCertDownload(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	which := r.URL.Query().Get("which")
-	pem, ok := s.Pki.CertPEM(which)
+	fingerprint := r.URL.Query().Get("fingerprint")
+	certPEM, keyPEM, ok := s.Pki.Bundle(which, fingerprint)
 	if !ok {
 		writeErr(w, http.StatusNotFound, "证书不存在")
 		return
 	}
-	name := "server-current.crt"
-	if which == "pending" {
-		name = "server-pending.crt"
+	name := "bbcast-cert-" + which + ".zip"
+	if which == "record" {
+		name = "bbcast-cert-" + strings.ToLower(strings.ReplaceAll(fingerprint, ":", ""))[:12] + ".zip"
 	}
-	s.St.Audit("cert.download", map[string]any{"tenantId": sess.TenantID, "which": which})
-	w.Header().Set("Content-Type", "application/x-pem-file")
+	s.St.Audit("cert.download", map[string]any{"tenantId": sess.TenantID, "which": which, "fingerprint": fingerprint})
+	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Write(pem)
+	zw := zip.NewWriter(w)
+	for _, f := range []struct {
+		name string
+		data []byte
+		mode os.FileMode
+	}{{"server.crt", certPEM, 0o644}, {"server.key", keyPEM, 0o600}} {
+		hdr := &zip.FileHeader{Name: f.name, Method: zip.Deflate}
+		hdr.SetMode(f.mode)
+		fw, err := zw.CreateHeader(hdr)
+		if err != nil {
+			log.Printf("[证书] 打包下载失败: %v", err)
+			return
+		}
+		if _, err := fw.Write(f.data); err != nil {
+			log.Printf("[证书] 打包下载失败: %v", err)
+			return
+		}
+	}
+	if err := zw.Close(); err != nil {
+		log.Printf("[证书] 打包下载失败: %v", err)
+	}
 }

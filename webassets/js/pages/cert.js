@@ -32,6 +32,7 @@ function render() {
   $('#certCurrent').innerHTML = certHtml(status.current);
   $('#certPending').innerHTML = certHtml(status.pending);
   syncButtons();
+  renderRecords();
   const tb = $('#certDevices');
   tb.replaceChildren();
   const devices = status.devices || [];
@@ -45,6 +46,47 @@ function render() {
       '<td class="text-break">' + esc(d.name || d.id) + '</td>' +
       '<td>' + esc(d.online ? t('cert_yes') : t('cert_no')) + '</td>' +
       '<td>' + esc(d.rotated ? t('cert_yes') : t('cert_no')) + '</td>';
+    tb.appendChild(tr);
+  });
+}
+
+function renderRecords() {
+  const tb = $('#certRecords');
+  tb.replaceChildren();
+  const records = status.records || [];
+  if (!records.length) {
+    tb.innerHTML = '<tr><td colspan="5" class="text-secondary">' + esc(t('empty')) + '</td></tr>';
+    return;
+  }
+  records.forEach(rec => {
+    const tr = document.createElement('tr');
+    const statusKey = rec.status === 'in_use' ? 'cert_status_in_use'
+      : rec.status === 'used' ? 'cert_status_used' : 'cert_status_unused';
+    tr.innerHTML =
+      '<td class="text-break">' + esc(rec.fingerprint || '-') + '</td>' +
+      '<td class="text-break">' + esc(fmtDateTime(rec.notBefore)) + ' ~ ' + esc(fmtDateTime(rec.notAfter)) + '</td>' +
+      '<td>' + esc(fmtDateTime(rec.createdAt)) + '</td>' +
+      '<td>' + esc(t(statusKey)) + '</td>';
+    const td = document.createElement('td');
+    const dl = document.createElement('button');
+    dl.className = 'btn btn-sm btn-outline-secondary me-1';
+    dl.textContent = t('cert_download_record');
+    dl.disabled = busy;
+    dl.onclick = () => {
+      location.href = '/api/cert/download?which=record&fingerprint=' + encodeURIComponent(rec.fingerprint);
+    };
+    const sw = document.createElement('button');
+    sw.className = 'btn btn-sm btn-warning';
+    sw.textContent = t('cert_switch_record');
+    sw.disabled = busy || rec.status === 'in_use';
+    sw.onclick = () => {
+      const cur = status?.current?.fingerprint || '-';
+      if (confirm(t('cert_switch_confirm', cur, rec.fingerprint || '-'))) {
+        act('/api/cert/rotate', 'cert_rotated_ok', { fingerprint: rec.fingerprint });
+      }
+    };
+    td.append(dl, sw);
+    tr.appendChild(td);
     tb.appendChild(tr);
   });
 }

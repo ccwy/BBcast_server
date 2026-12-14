@@ -576,6 +576,16 @@
   "cert_rotate_confirm": "更换服务端证书并下发在线设备？\n当前指纹：{0}\n待更换指纹：{1}\n未入网旧客户端将无法入网。",
   "cert_pending_overwrite_confirm": "已有待更换证书（指纹：{0}），继续将覆盖它。确定覆盖？",
   "cert_upload_too_large": "证书/私钥单文件不能超过 1MB",
-  "cert_download_current": "下载当前证书",
-  "cert_download_pending": "下载待更换证书"
+  "cert_download_current": "下载当前证书+私钥",
+  "cert_download_pending": "下载待更换证书+私钥",
+  "cert_records": "证书记录",
+  "cert_created": "生成时间",
+  "cert_status": "状态",
+  "cert_actions": "操作",
+  "cert_status_unused": "未使用",
+  "cert_status_in_use": "使用中",
+  "cert_status_used": "已使用",
+  "cert_download_record": "下载",
+  "cert_switch_record": "更换为该证书",
+  "cert_switch_confirm": "更换为该记录证书并下发在线设备？\n当前指纹：{0}\n目标指纹：{1}\n未入网旧客户端将无法入网。"
 }
