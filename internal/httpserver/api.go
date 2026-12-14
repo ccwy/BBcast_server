@@ -44,7 +44,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 登录限流：按来源 IP 统计失败次数，超过阈值临时锁定，抵御暴力破解。
-	ipKey := "ip:" + remoteIP(r)
+	ipKey := "ip:" + s.remoteIP(r)
 	if s.Login != nil {
 		if d, blocked := s.Login.Blocked(ipKey); blocked {
 			w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
@@ -66,7 +66,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			s.Login.Fail(ipKey)
 		}
 		log.Printf("登录失败：用户 %q 不存在或密码错误", req.Username)
-		s.St.Audit("auth.login_failed", map[string]any{"username": req.Username, "ip": remoteIP(r)})
+		s.St.Audit("auth.login_failed", map[string]any{"username": req.Username, "ip": s.remoteIP(r)})
 		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
@@ -307,11 +307,13 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 	dc, online := s.H.Get(id)
 	var state []byte
 	caps := ""
+	connectionIP := ""
 	if online {
 		state = dc.State()
 		caps = dc.Caps()
+		connectionIP = dc.RemoteIP
 	}
-	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, caps, state)
+	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, caps, connectionIP, state)
 	if s.Cfg != nil && s.Cfg.DiagLogLines > 0 {
 		var m map[string]any
 		if json.Unmarshal(msg, &m) == nil {
@@ -968,7 +970,7 @@ func (s *Server) fanoutDeviceState(deviceID, tenantID string) {
 	if st == nil {
 		return
 	}
-	if msg := agent.BuildBrowserState(s.St, tenantID, deviceID, dc.Caps(), st); msg != nil {
+	if msg := agent.BuildBrowserState(s.St, tenantID, deviceID, dc.Caps(), dc.RemoteIP, st); msg != nil {
 		s.H.FanoutState(tenantID, deviceID, msg)
 	}
 }

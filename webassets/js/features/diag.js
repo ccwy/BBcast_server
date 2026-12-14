@@ -151,6 +151,7 @@ function renderDevStatus(m) {
   add(t('dv_abi'), (d.abi || '') + (d.cores ? (' · ' + d.cores + t('dv_cores')) : ''));
   add(t('dv_screen'), d.screen);
   add(t('dv_net'), dvNet(d.netType));
+  add(t('dv_conn_ip'), d.connIp);
   add(t('dv_carrier'), d.carrier);
   add(t('dv_wifi'), d.wifi);
   add(t('dv_phone'), d.phone);

@@ -130,6 +130,7 @@
   "dv_abi": "架构",
   "dv_screen": "分辨率",
   "dv_net": "网络",
+  "dv_conn_ip": "连接IP",
   "dv_carrier": "运营商",
   "dv_wifi": "WiFi",
   "dv_phone": "手机号",

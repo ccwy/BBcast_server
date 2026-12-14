@@ -20,6 +20,7 @@ import (
 	"bbcast/server/internal/agent"
 	"bbcast/server/internal/artifact"
 	"bbcast/server/internal/auth"
+	"bbcast/server/internal/clientip"
 	"bbcast/server/internal/config"
 	"bbcast/server/internal/httpserver"
 	"bbcast/server/internal/hub"
@@ -36,6 +37,9 @@ import (
 
 func main() {
 	cfg := config.Parse()
+	if err := clientip.Validate(cfg.TrustedProxies); err != nil {
+		log.Fatalf("TRUSTED_PROXIES 配置无效: %v", err)
+	}
 	// 日志等级必须在最前面生效：证书校验那几行也会按等级输出
 	logx.SetLevel(logx.Parse(cfg.LogLevel))
 	log.Printf("BBcast Server %s 启动中（数据目录=%s）", version.String(), cfg.DataDir)
@@ -171,6 +175,7 @@ func main() {
 	agentSrv.OnNotifyClosed = httpserver.MarkNotifyClosed
 	agentSrv.OnCertRotated = httpserver.MarkCertRotated
 	agentSrv.DiagLogLines = cfg.DiagLogLines
+	agentSrv.TrustedProxies = cfg.TrustedProxies
 	log.Printf("[录音] 服务端录音临时目录=%s，成品保存到媒体库", recording.DefaultDir(cfg.DataDir))
 
 	// 传输管道注册器：每个通道可独立启用/禁用
@@ -206,7 +211,7 @@ func main() {
 		cfg.DataDir, cfg.Addr, p.CertPath(), logx.Name(logx.Get()))
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- serveDual(accessLog(srv), cfg.Addr, tlsCfg)
+		errCh <- serveDual(accessLog(srv, cfg.TrustedProxies), cfg.Addr, tlsCfg)
 	}()
 
 	if strings.HasPrefix(cfg.Addr, "0.0.0.0:") {
@@ -303,7 +308,7 @@ func (l *chanListener) Addr() net.Addr { return l.addr }
 // accessLog 为每个请求输出一行日志（来源/方法/路径/状态码/耗时）。静态资源不记录，避免刷屏。
 // 只有 LOG_LEVEL=debug 时才输出：默认 info 下请求日志会很快刷满 docker logs 并占用大量内存。
 // 保留 Hijack/Flush 能力，否则 /agent 的 WebSocket 升级会失败。
-func accessLog(next http.Handler) http.Handler {
+func accessLog(next http.Handler, trustedProxies string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isStatic(r.URL.Path) || !logx.Enabled(logx.Debug) {
 			next.ServeHTTP(w, r)
@@ -313,7 +318,7 @@ func accessLog(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 		logx.Debugf("[请求] %s %s %s -> %d %s",
-			clientIP(r), r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond))
+			clientip.FromRequest(r, trustedProxies), r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond))
 	})
 }
 
@@ -326,22 +331,6 @@ func isStatic(p string) bool {
 		return true
 	}
 	return false
-}
-
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i > 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
-	}
-	if xr := r.Header.Get("X-Real-IP"); xr != "" {
-		return xr
-	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
 }
 
 type statusRecorder struct {

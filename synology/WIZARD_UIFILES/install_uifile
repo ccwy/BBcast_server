@@ -111,6 +111,17 @@
             "defaultValue": ""
           }
         ]
+      },
+      {
+        "type": "textfield",
+        "desc": "可信反向代理 IP/CIDR TRUSTED_PROXIES（逗号分隔，留空只用连接地址；经反代部署才填反代来源地址）",
+        "subitems": [
+          {
+            "key": "wizard_trusted_proxies",
+            "desc": "TRUSTED_PROXIES",
+            "defaultValue": ""
+          }
+        ]
       }
     ]
   }

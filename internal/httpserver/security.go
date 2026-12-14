@@ -1,13 +1,12 @@
 package httpserver
 
 import (
-	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
 	"bbcast/server/internal/auth"
+	"bbcast/server/internal/clientip"
 )
 
 // ===== 登录限流（防暴力破解）=====
@@ -90,21 +89,13 @@ func (l *LoginLimiter) Reset(key string) {
 	l.mu.Unlock()
 }
 
-// remoteIP 取真实来源 IP，优先使用反向代理透传的 X-Forwarded-For / X-Real-IP。
-func remoteIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i > 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
+// remoteIP 取来源 IP：默认只用 RemoteAddr，只有命中配置的可信反代才信任转发头。
+func (s *Server) remoteIP(r *http.Request) string {
+	trusted := ""
+	if s.Cfg != nil {
+		trusted = s.Cfg.TrustedProxies
 	}
-	if xr := r.Header.Get("X-Real-IP"); xr != "" {
-		return xr
-	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
+	return clientip.FromRequest(r, trusted)
 }
 
 // ===== 登录恒定时校验（防用户名枚举时序侧信道）=====

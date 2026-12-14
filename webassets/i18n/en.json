@@ -130,6 +130,7 @@
   "dv_abi": "ABI",
   "dv_screen": "Screen",
   "dv_net": "Network",
+  "dv_conn_ip": "Connection IP",
   "dv_carrier": "Carrier",
   "dv_wifi": "WiFi",
   "dv_phone": "Phone",

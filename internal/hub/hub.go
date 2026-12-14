@@ -54,6 +54,8 @@ type outMsg struct {
 type DeviceConn struct {
 	ID       string
 	TenantID string
+	// RemoteIP 客户端连接服务端时服务端看到的来源 IP（内存态，断开即消失）。
+	RemoteIP string
 	conn     *websocket.Conn
 
 	sendMu sync.Mutex
@@ -87,10 +89,11 @@ func (d *DeviceConn) Caps() string {
 	return d.caps
 }
 
-func NewDeviceConn(id, tenant string, conn *websocket.Conn) *DeviceConn {
+func NewDeviceConn(id, tenant, remoteIP string, conn *websocket.Conn) *DeviceConn {
 	return &DeviceConn{
 		ID:       id,
 		TenantID: tenant,
+		RemoteIP: remoteIP,
 		conn:     conn,
 		send:     make(chan outMsg, 256),
 		pending:  make(map[string]chan Result),

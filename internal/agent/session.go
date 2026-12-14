@@ -6,13 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log"
-	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
 
+	"bbcast/server/internal/clientip"
 	"bbcast/server/internal/hub"
 	"bbcast/server/internal/logx"
 	"bbcast/server/internal/pki"
@@ -46,6 +46,8 @@ type Server struct {
 	CertTransition func() ([]CertStep, bool)
 	// OnCertRotated 客户端确认已保存新证书时回调。
 	OnCertRotated func(deviceID, fingerprint string)
+	// TrustedProxies 可信反向代理 IP/CIDR；只有 RemoteAddr 命中才信任转发头。
+	TrustedProxies string
 }
 
 var upgrader = websocket.Upgrader{
@@ -67,7 +69,7 @@ type frame struct {
 }
 
 func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
-	ip := realIP(r)
+	ip := clientip.FromRequest(r, s.TrustedProxies)
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		logx.Debugf("[设备] %s WebSocket 升级失败: %v", ip, err)
@@ -125,7 +127,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 
 	conn.SetReadDeadline(time.Time{})
 	conn.SetReadLimit(16 << 20)
-	d := hub.NewDeviceConn(dev.ID, dev.TenantID, conn)
+	d := hub.NewDeviceConn(dev.ID, dev.TenantID, ip, conn)
 	// 设备在 hello 里声明的传输能力：full=全通道 / ws=仅 WS；缺省(空)视为 full，兼容未上报的老客户端。
 	d.SetCaps(hello.Caps)
 	s.H.Register(d)
@@ -248,7 +250,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			d.SetState(m.Data)
 			// 设备上报的关键配置（开机自启）落库，服务端重启/设备离线后仍能看到上次配置
 			s.persistDeviceState(d.ID, m.Data)
-			msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), m.Data)
+			msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, m.Data)
 			if msg != nil {
 				s.H.FanoutState(d.TenantID, d.ID, msg)
 			}
@@ -361,7 +363,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				// 推送状态变化后立刻刷新浏览器，避免安装记录一直显示“排队中”直到下一次状态上报
 				if dc, ok := s.H.Get(d.ID); ok {
 					if st := dc.State(); st != nil {
-						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), st); msg != nil {
+						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, st); msg != nil {
 							s.H.FanoutState(d.TenantID, d.ID, msg)
 						}
 					}
@@ -423,7 +425,7 @@ func positiveSize(v any) bool {
 	return false
 }
 
-func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps string, raw []byte) []byte {
+func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connectionIP string, raw []byte) []byte {
 	var m map[string]any
 	if len(raw) > 0 {
 		json.Unmarshal(raw, &m)
@@ -438,6 +440,14 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps string, 
 		caps = "full"
 	}
 	m["caps"] = caps
+	// 连接 IP 由服务端从实际连接注入并覆盖客户端自报值，客户端无法伪造。
+	if dev, ok := m["dev"].(map[string]any); ok {
+		if connectionIP != "" {
+			dev["connIp"] = connectionIP
+		} else {
+			delete(dev, "connIp")
+		}
+	}
 	peers := make([]map[string]string, 0)
 	for _, d := range st.DevicesByTenant(tenantID) {
 		if d.ID == excludeDeviceID || d.Revoked {
@@ -507,23 +517,6 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps string, 
 		return nil
 	}
 	return b
-}
-
-// realIP 取设备真实来源 IP：优先反代头，其次连接地址。
-func realIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i > 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
-	}
-	if xr := r.Header.Get("X-Real-IP"); xr != "" {
-		return xr
-	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
 }
 
 // persistDeviceState 把设备上报的关键配置（开机自启）写进数据库。
