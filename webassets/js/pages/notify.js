@@ -47,7 +47,16 @@ function render() {
     const clr = document.createElement('button');
     clr.className = 'btn btn-sm btn-outline-danger ms-1';
     clr.textContent = t('notify_clear');
-    clr.onclick = async () => { await postData('/api/notify/clear', { key: it.id }); loadList(); };
+    clr.onclick = async () => {
+      clr.disabled = true;
+      try {
+        await postData('/api/notify/clear', { key: it.id });
+        await loadList();
+      } catch (e) {
+        $('#notifyMsg').textContent = friendlyError(e);
+        clr.disabled = false;
+      }
+    };
     actTd.appendChild(copy);
     actTd.appendChild(clr);
     tr.appendChild(actTd);
@@ -184,8 +193,7 @@ $('#notifyClear').onclick = async () => {
   if (!confirm(t('notify_clear_confirm'))) return;
   try {
     await postData('/api/notify/clear', {});
-    items = [];
-    render();
+    await loadList();
   } catch (e) {
     $('#notifyMsg').textContent = friendlyError(e);
   }

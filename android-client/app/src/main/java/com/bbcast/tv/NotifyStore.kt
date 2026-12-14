@@ -25,20 +25,46 @@ object NotifyStore {
     data class Item(val id: String, val pkg: String, val app: String, val title: String, val body: String, val time: Long)
 
     private const val MAX = 200
+    private const val MAX_CLEARED = 500
     private val items = ConcurrentLinkedDeque<Item>()
+    private val lock = Any()
+    /**
+     * 已清理通知的 key（只清已读列表、不删系统通知栏）。
+     * 通知仍在通知栏时，内容更新或监听重连灌入活动通知都会再次回调；
+     * 不记住已清理 key，刚清掉的条目就会在下一次轮询“复活”，看起来清理没反应
+     * （用户在安卓 9 复现）。系统真正移除该通知后解除抑制，
+     * 同 id 的新通知仍可正常显示。
+     */
+    private val clearedKeys = LinkedHashSet<String>()
+    @Volatile private var listener: BbNotificationListener? = null
 
-    fun add(item: Item) {
+    fun setListener(l: BbNotificationListener) { listener = l }
+    fun clearListener(l: BbNotificationListener) { if (listener === l) listener = null }
+    fun clearedCount(): Int = synchronized(lock) { clearedKeys.size }
+    fun size(): Int = synchronized(lock) { items.size }
+
+    /** 返回 true=已加入列表，false=已清理过被抑制 */
+    fun add(item: Item): Boolean = synchronized(lock) {
+        if (item.id in clearedKeys) return@synchronized false
         // 同一通知更新（进度条等）按 id 去重，只留最新
         items.removeIf { it.id == item.id }
         items.addFirst(item)
         while (items.size > MAX) items.pollLast()
+        true
     }
 
-    fun remove(id: String) { items.removeIf { it.id == id } }
+    /** 系统通知栏真正移除：删列表并解除已清理抑制 */
+    fun remove(id: String) {
+        synchronized(lock) {
+            items.removeIf { it.id == id }
+            clearedKeys.remove(id)
+        }
+    }
 
     fun list(limit: Int): JSONArray {
+        val snapshot = synchronized(lock) { items.take(limit.coerceIn(1, MAX)) }
         val arr = JSONArray()
-        for (it in items.take(limit.coerceIn(1, MAX))) {
+        for (it in snapshot) {
             arr.put(JSONObject()
                 .put("id", it.id).put("pkg", it.pkg).put("app", it.app)
                 .put("title", it.title).put("body", it.body).put("time", it.time))
@@ -46,7 +72,63 @@ object NotifyStore {
         return arr
     }
 
-    fun clear() { items.clear() }
+    /**
+     * 监听重连时对账：已清理 key 不在当前活动通知里，说明断开期间已被系统移除，
+     * 解除抑制，避免同 id 新通知被误抑制。返回解除数量。
+     */
+    fun reconcileCleared(activeKeys: Set<String>): Int = synchronized(lock) {
+        val before = clearedKeys.size
+        clearedKeys.retainAll(activeKeys)
+        before - clearedKeys.size
+    }
+
+    private fun rememberCleared(keys: Collection<String>) {
+        // 调用方须持有 lock
+        clearedKeys.addAll(keys)
+        while (clearedKeys.size > MAX_CLEARED) {
+            val it = clearedKeys.iterator()
+            it.next(); it.remove()
+        }
+    }
+
+    private fun activeKeys(): Set<String>? = try {
+        listener?.activeNotifications?.map { it.key }?.toSet()
+    } catch (_: Exception) { null }
+
+    /**
+     * 清理已读列表（key 空=全部）。全部清理同时抑制当前活动通知，
+     * 含未进列表（超上限/空内容）的条目，防止其更新后冒出来。
+     * 一条中文诊断日志定位：指令是否到达、清理前后数量、监听是否连接。
+     */
+    fun clearList(key: String): JSONObject {
+        val active = activeKeys()
+        val before: Int
+        val cleared: Int
+        val remaining: Int
+        val suppressed: Int
+        synchronized(lock) {
+            before = items.size
+            if (key.isEmpty()) {
+                val keys = items.map { it.id }.toSet() + active.orEmpty()
+                rememberCleared(keys)
+                cleared = items.count { it.id in keys }
+                items.removeIf { it.id in keys }
+            } else {
+                rememberCleared(listOf(key))
+                cleared = items.count { it.id == key }
+                items.removeIf { it.id == key }
+            }
+            remaining = items.size
+            suppressed = clearedKeys.size
+        }
+        Diag.log("[通知] 清理已读列表：范围=${if (key.isEmpty()) "全部" else "单条"} " +
+            "清理前=$before 清理=$cleared 清理后=$remaining 抑制已清理=$suppressed " +
+            "监听=${if (listener != null) "已连接" else "未连接"} " +
+            "活动通知=${active?.size?.toString() ?: "未知"} SDK=${Build.VERSION.SDK_INT}（不删系统通知栏）")
+        return JSONObject()
+            .put("cleared", cleared).put("remaining", remaining)
+            .put("suppressed", suppressed).put("listenerConnected", listener != null)
+    }
 
     /** 通知监听是否已授权（系统“通知使用权”里开启本服务） */
     fun listenerOn(ctx: Context): Boolean {

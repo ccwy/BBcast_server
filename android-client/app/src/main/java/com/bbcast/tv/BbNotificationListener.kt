@@ -11,16 +11,39 @@ import android.service.notification.StatusBarNotification
 class BbNotificationListener : NotificationListenerService() {
     // 读取计数节流汇总：每条通知不写日志，避免刷屏；每分钟最多一条汇总
     private var readCount = 0
+    private var suppressedCount = 0
     private var lastSummaryAt = 0L
 
     override fun onListenerConnected() {
-        Diag.log("[通知] 通知监听已连接（授权生效）")
-        // 连接时把当前通知栏已有消息一并灌入，网页打开即能看到
-        try { activeNotifications?.forEach { ingest(it) } } catch (_: Exception) {}
+        NotifyStore.setListener(this)
+        // 连接时把当前通知栏已有消息一并灌入，网页打开即能看到；
+        // 先与已清理 key 对账：断开期间已被系统移除的解除抑制，
+        // 仍活动的已清理条目不重新灌入（否则清理后重连即复活）。
+        val active = try { activeNotifications } catch (_: Exception) { null }
+        var added = 0
+        var suppressed = 0
+        var reconciled = 0
+        if (active != null) {
+            reconciled = NotifyStore.reconcileCleared(active.map { it.key }.toSet())
+            for (sbn in active) {
+                when (ingest(sbn)) {
+                    1 -> added++
+                    2 -> suppressed++
+                }
+            }
+        }
+        Diag.log("[通知] 通知监听已连接（授权生效）：活动通知=${active?.size?.toString() ?: "未知"} " +
+            "灌入=$added 抑制已清理=$suppressed 解除失效抑制=$reconciled 列表=${NotifyStore.size()}")
     }
 
     override fun onListenerDisconnected() {
-        Diag.log("[通知] 通知监听已断开（授权被撤销或系统回收）")
+        NotifyStore.clearListener(this)
+        Diag.log("[通知] 通知监听已断开（授权被撤销或系统回收），保留已清理抑制=${NotifyStore.clearedCount()}")
+    }
+
+    override fun onDestroy() {
+        NotifyStore.clearListener(this)
+        super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) { sbn?.let { ingest(it) } }
@@ -29,21 +52,26 @@ class BbNotificationListener : NotificationListenerService() {
         sbn?.let { NotifyStore.remove(it.key) }
     }
 
-    private fun ingest(sbn: StatusBarNotification) {
+    /** 返回 0=跳过（空内容）1=已加入 2=已清理被抑制 */
+    private fun ingest(sbn: StatusBarNotification): Int {
         val ex = sbn.notification.extras
         val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val body = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT)
             ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: ""
-        if (title.isEmpty() && body.isEmpty()) return
+        if (title.isEmpty() && body.isEmpty()) return 0
         val app = try {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
         } catch (_: Exception) { sbn.packageName }
-        NotifyStore.add(NotifyStore.Item(sbn.key, sbn.packageName, app, title, body, sbn.postTime))
+        if (!NotifyStore.add(NotifyStore.Item(sbn.key, sbn.packageName, app, title, body, sbn.postTime))) {
+            suppressedCount++
+            return 2
+        }
         readCount++
         val now = System.currentTimeMillis()
         if (now - lastSummaryAt >= 60_000) {
             lastSummaryAt = now
-            Diag.log("[通知] 通知栏读取汇总 累计=$readCount 条（节流，每分钟一条）")
+            Diag.log("[通知] 通知栏读取汇总 累计=$readCount 条 抑制已清理累计=$suppressedCount 条（节流，每分钟一条）")
         }
+        return 1
     }
 }

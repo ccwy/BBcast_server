@@ -384,9 +384,8 @@ object CommandRouter {
                         .put("listenerOn", NotifyStore.listenerOn(ctx))
                 }
                 "notify_clear" -> {
-                    val key = args.optString("key")
-                    if (key.isEmpty()) NotifyStore.clear() else NotifyStore.remove(key)
-                    true to JSONObject()
+                    // 清已读列表并抑制已清理 key（活动通知更新/监听重连不复活），日志在 clearList 内
+                    true to NotifyStore.clearList(args.optString("key"))
                 }
                 "notify_show" -> {
                     // 服务端发送通知：可选弹窗/通知栏，客户端不保存，关闭即消失
