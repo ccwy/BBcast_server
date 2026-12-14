@@ -546,6 +546,8 @@
   "notify_closed": "Closed",
   "notify_close_btn": "Close",
   "notify_sent_ok": "Sent",
+  "notify_queued": "Device offline: queued, will push when it comes online",
+  "notify_pending": "Queued",
   "notify_need_text": "Title and body cannot both be empty",
   "notify_listener_off": "Notification access permission not granted on the device; enable it on the device and refresh",
   "notify_resend": "Resend",

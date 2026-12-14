@@ -546,6 +546,8 @@
   "notify_closed": "已关闭",
   "notify_close_btn": "关闭",
   "notify_sent_ok": "已发送",
+  "notify_queued": "设备离线，已存待发，上线后推送",
+  "notify_pending": "待发",
   "notify_need_text": "标题和内容不能都为空",
   "notify_listener_off": "设备未授予「通知读取」权限，请在设备上开启后刷新",
   "notify_resend": "重发",

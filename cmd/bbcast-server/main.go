@@ -199,6 +199,8 @@ func main() {
 		Cfg: cfg, St: st, H: h, Auth: authMgr, Login: httpserver.NewLoginLimiter(), Pki: p, Art: art, Media: mediaStore, Rec: rec, Web: web, Agent: agentSrv, Turn: turnSrv,
 		Transport: transportReg,
 	}
+	// 设备上线推送离线期间的待发通知（内存队列，见 httpserver.DeliverPendingNotify）。
+	agentSrv.OnDeviceOnline = srv.DeliverPendingNotify
 	// 上传任务/租约只存在内存：进程重启后旧任务全部作废，上次留下的临时分片也必须清掉，
 	// 客户端不能用旧 uploadId/offset 续传，只能重新发起命令从头上传。
 	if n := httpserver.CleanupOrphanMediaUploads(); n > 0 {

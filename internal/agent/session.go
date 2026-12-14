@@ -46,6 +46,9 @@ type Server struct {
 	DiagLogLines int
 	// OnNotifyClosed 客户端弹窗被用户关闭时回调（deviceID, 通知 id），供服务端标记已发送记录。
 	OnNotifyClosed func(deviceID, id string)
+	// OnDeviceOnline 设备握手上线后回调（deviceID），供推送离线期间的待发通知等；
+	// 在独立 goroutine 调用，回调内等设备响应不会堵住本会话读循环。
+	OnDeviceOnline func(deviceID string)
 	// CertTransition 换证过渡链，welcome 携带供离线设备逐环验签换证。
 	CertTransition func() ([]CertStep, bool)
 	// OnCertRotated 客户端确认已保存新证书时回调。
@@ -220,6 +223,11 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线（传输=WSS/TLS）", dev.ID, dev.Name, ip)
 	// 设备断线期间可能错过了安装包下发：上线后立即补偿重发，避免安装记录一直停在“排队中”
 	s.replayPendingPushes(d)
+	// 离线期间存的待发通知上线推送；welcome/cfg 已先入队，cmd 排在其后，
+	// 客户端验签通过前丢弃指令的规则不受影响。回调等设备响应，必须异步。
+	if s.OnDeviceOnline != nil {
+		go s.OnDeviceOnline(dev.ID)
+	}
 	go s.pingLoop(d)
 
 	defer func() {
