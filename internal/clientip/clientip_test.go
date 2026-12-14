@@ -71,6 +71,53 @@ func TestFromRequest(t *testing.T) {
 			want:    "10.0.0.2",
 		},
 		{
+			name: "auto trusts docker gateway forwarded for",
+			r:    req("172.17.0.1:1234", map[string]string{"X-Forwarded-For": "203.0.113.9"}),
+			want: "203.0.113.9",
+		},
+		{
+			name: "auto trusts loopback real ip",
+			r:    req("127.0.0.1:1234", map[string]string{"X-Real-IP": "203.0.113.10"}),
+			want: "203.0.113.10",
+		},
+		{
+			name: "auto private proxy shows lan client",
+			r:    req("192.168.1.1:1234", map[string]string{"X-Forwarded-For": "192.168.1.50"}),
+			want: "192.168.1.50",
+		},
+		{
+			name: "auto chain strips docker hop and ignores spoofed left side",
+			r:    req("172.17.0.1:1234", map[string]string{"X-Forwarded-For": "198.51.100.99, 203.0.113.9, 172.17.0.1"}),
+			want: "203.0.113.9",
+		},
+		{
+			name: "auto does not trust cgnat source",
+			r:    req("100.64.0.1:1234", map[string]string{"X-Forwarded-For": "203.0.113.9"}),
+			want: "100.64.0.1",
+		},
+		{
+			name: "auto trusts ipv6 ula proxy",
+			r:    req("[fd00::1]:1234", map[string]string{"X-Forwarded-For": "2001:db8:1::9"}),
+			want: "2001:db8:1::9",
+		},
+		{
+			name:    "explicit config overrides auto trust",
+			r:       req("172.17.0.1:1234", map[string]string{"X-Forwarded-For": "203.0.113.9"}),
+			trusted: "10.0.0.2",
+			want:    "172.17.0.1",
+		},
+		{
+			name:    "none disables auto trust",
+			r:       req("172.17.0.1:1234", map[string]string{"X-Forwarded-For": "203.0.113.9"}),
+			trusted: "none",
+			want:    "172.17.0.1",
+		},
+		{
+			name: "auto private direct without headers shows remote",
+			r:    req("192.168.1.50:1234", nil),
+			want: "192.168.1.50",
+		},
+		{
 			name: "remote without port",
 			r:    req("203.0.113.11", nil),
 			want: "203.0.113.11",
@@ -91,6 +138,9 @@ func TestValidate(t *testing.T) {
 	}
 	if err := Validate("127.0.0.1, 172.16.0.0/12, ::1"); err != nil {
 		t.Fatalf("valid trusted proxies rejected: %v", err)
+	}
+	if err := Validate("none"); err != nil {
+		t.Fatalf("none trusted proxies should be valid: %v", err)
 	}
 	if err := Validate("proxy.example.com"); err == nil {
 		t.Fatal("hostname trusted proxy should be rejected")

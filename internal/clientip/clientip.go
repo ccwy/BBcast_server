@@ -1,8 +1,12 @@
 // Package clientip 从 HTTP 请求中提取客户端来源 IP。
 //
-// 默认只信任 TCP 连接的 RemoteAddr。只有 RemoteAddr 本身命中显式配置的
-// 可信反向代理（IP 或 CIDR，逗号分隔）时，才解析 X-Forwarded-For /
-// X-Real-IP；直连客户端伪造的转发头一律忽略。
+// 未显式配置可信代理时，自动信任来自回环/私网/链路本地地址的连接
+// （典型场景：宿主机反代经 Docker 网桥转发，RemoteAddr 是 172.17.0.1
+// 之类的网关地址），解析其 X-Forwarded-For / X-Real-IP 显示真实客户端
+// IP；公网直连客户端伪造的转发头一律忽略。显式配置 TRUSTED_PROXIES
+// 后只信任配置命中的来源；配置为 none 可关闭自动信任、只用 RemoteAddr。
+// 注意：自动信任下，能从私网直连服务端端口的客户端可伪造转发头，
+// 对来源 IP 敏感的部署应显式配置 TRUSTED_PROXIES 或 none。
 package clientip
 
 import (
@@ -12,15 +16,18 @@ import (
 	"strings"
 )
 
-// Validate 校验可信代理配置。空配置合法，表示不信任任何转发头。
+// Validate 校验可信代理配置。空配置合法，表示自动信任私网/回环来源；
+// none/off 合法，表示不信任任何转发头。
 func Validate(trusted string) error {
-	_, err := parseTrusted(trusted)
+	_, _, _, err := parseTrusted(trusted)
 	return err
 }
 
 // FromRequest 返回客户端来源 IP。
-// trusted 为逗号分隔的可信反向代理 IP/CIDR；配置非法时按不信任转发头处理
-// （启动路径应先用 Validate 显式报错，避免静默失效）。
+// trusted 为逗号分隔的可信反向代理 IP/CIDR：空=自动信任回环/私网/链路
+// 本地来源，none/off=不信任任何转发头，非空=只信任配置命中的来源。
+// 配置非法时按不信任转发头处理（启动路径应先用 Validate 显式报错，
+// 避免静默失效）。
 func FromRequest(r *http.Request, trusted string) string {
 	remoteHost := remoteAddrHost(r.RemoteAddr)
 	remoteIP := parseIP(remoteHost)
@@ -28,8 +35,8 @@ func FromRequest(r *http.Request, trusted string) string {
 		return remoteHost
 	}
 
-	proxies, err := parseTrusted(trusted)
-	if err != nil || !isTrusted(remoteIP, proxies) {
+	proxies, auto, disabled, err := parseTrusted(trusted)
+	if err != nil || disabled || !isTrustedHop(remoteIP, proxies, auto) {
 		return remoteHost
 	}
 
@@ -43,7 +50,7 @@ func FromRequest(r *http.Request, trusted string) string {
 				// 转发链损坏时不猜测，退回实际连接地址。
 				return remoteHost
 			}
-			if i == 0 || !isTrusted(ip, proxies) {
+			if i == 0 || !isTrustedHop(ip, proxies, auto) {
 				return ip.String()
 			}
 		}
@@ -77,26 +84,69 @@ type trustedProxy struct {
 	net *net.IPNet
 }
 
-func parseTrusted(s string) ([]trustedProxy, error) {
-	var out []trustedProxy
+// parseTrusted 解析可信代理配置：空返回 auto=true（自动信任私网/回环），
+// none/off 返回 disabled=true，其余为显式 IP/CIDR 列表。
+func parseTrusted(s string) (out []trustedProxy, auto, disabled bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "":
+		return nil, true, false, nil
+	case "none", "off":
+		return nil, false, true, nil
+	}
 	for _, entry := range strings.FieldsFunc(s, func(r rune) bool {
 		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
 	}) {
 		if strings.Contains(entry, "/") {
 			_, ipNet, err := net.ParseCIDR(entry)
 			if err != nil {
-				return nil, fmt.Errorf("可信代理 %q 不是合法 CIDR: %w", entry, err)
+				return nil, false, false, fmt.Errorf("可信代理 %q 不是合法 CIDR: %w", entry, err)
 			}
 			out = append(out, trustedProxy{net: ipNet})
 			continue
 		}
 		ip := parseIP(entry)
 		if ip == nil {
-			return nil, fmt.Errorf("可信代理 %q 不是合法 IP/CIDR", entry)
+			return nil, false, false, fmt.Errorf("可信代理 %q 不是合法 IP/CIDR", entry)
 		}
 		out = append(out, trustedProxy{ip: ip})
 	}
-	return out, nil
+	return out, false, false, nil
+}
+
+// autoTrustedNets 自动信任的来源范围：回环、RFC1918 私网、链路本地、
+// IPv6 回环/ULA/链路本地。CGNAT 共享地址段（100.64.0.0/10）不在内，
+// 避免运营商 NAT 后直连客户端伪造转发头。
+var autoTrustedNets = func() []*net.IPNet {
+	var nets []*net.IPNet
+	for _, cidr := range []string{
+		"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+		"169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10",
+	} {
+		_, n, err := net.ParseCIDR(cidr)
+		if err != nil {
+			panic(err)
+		}
+		nets = append(nets, n)
+	}
+	return nets
+}()
+
+func isAutoTrusted(ip net.IP) bool {
+	for _, n := range autoTrustedNets {
+		if contains(n, ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// isTrustedHop 判断一跳地址是否可信：自动模式看私网/回环范围，
+// 显式模式只看配置列表。
+func isTrustedHop(ip net.IP, proxies []trustedProxy, auto bool) bool {
+	if auto {
+		return isAutoTrusted(ip)
+	}
+	return isTrusted(ip, proxies)
 }
 
 func isTrusted(ip net.IP, proxies []trustedProxy) bool {

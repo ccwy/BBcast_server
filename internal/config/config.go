@@ -30,7 +30,8 @@ type Config struct {
 	// 下发给客户端统一应用：客户端内存/落盘/本地窗口与服务端网页都遵守。
 	DiagLogLines int
 	// TrustedProxies 可信反向代理 IP/CIDR（逗号分隔，环境变量 TRUSTED_PROXIES）。
-	// 只有连接 RemoteAddr 命中时才信任 X-Forwarded-For/X-Real-IP；空=只用 RemoteAddr。
+	// 空=自动信任回环/私网/链路本地来源（如 Docker 网关）的 X-Forwarded-For/X-Real-IP；
+	// 非空=只信任配置命中的来源；none=不信任转发头、只用 RemoteAddr。
 	TrustedProxies string
 	// LogLevel 日志等级：debug 输出全部（含每个请求的访问日志），info 只输出关键事件，warn/error 更少
 	LogLevel string
@@ -81,7 +82,7 @@ func Parse() *Config {
 	}
 	flag.IntVar(&c.DiagLogLines, "diag-log-lines", envInt("DIAG_LOG_LINES", 500), "诊断日志保留/展示条数（默认 500，环境变量 DIAG_LOG_LINES）")
 	flag.StringVar(&c.LogLevel, "log-level", level, "日志等级：debug（输出全部，含访问日志）/ info / warn / error")
-	flag.StringVar(&c.TrustedProxies, "trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "可信反向代理 IP/CIDR（逗号分隔，环境变量 TRUSTED_PROXIES）；只有 RemoteAddr 命中时才信任 X-Forwarded-For/X-Real-IP，空=只用 RemoteAddr")
+	flag.StringVar(&c.TrustedProxies, "trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "可信反向代理 IP/CIDR（逗号分隔，环境变量 TRUSTED_PROXIES）；空=自动信任回环/私网来源的 X-Forwarded-For/X-Real-IP，非空=只信任配置命中的来源，none=只用 RemoteAddr")
 
 	// TURN：默认启用监听，但只有填了公网 IP 才会真正启动并向浏览器下发 turn: 地址。
 	// 服务器在 NAT/容器后时，必须显式告诉客户端“从公网看我在哪个 IP”，否则 TURN 的 relay 地址不可达。
