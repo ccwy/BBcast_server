@@ -5,13 +5,16 @@ function wsURL() {
   return proto + '//' + location.host + '/ws';
 }
 
-export function createSocket({ onOpen, onClose, onMessage }) {
+export function createSocket({ onOpen, onClose, onMessage, autoReconnect = true }) {
+  let stopped = false;
   const conn = {
     sock: null,
     send(d) { if (conn.sock && conn.sock.readyState === 1) { try { conn.sock.send(d); } catch (_) {} } },
     // 媒体走二进制帧；控制/状态仍然用 send(JSON.stringify(...))
     sendBinary(d) { if (conn.sock && conn.sock.readyState === 1) { try { conn.sock.send(d); } catch (_) {} } },
+    // close 保留旧语义：断开后自动重连（切设备靠重连绑定新设备）；shutdown 才是永久关闭。
     close() { try { conn.sock && conn.sock.close(); } catch (_) {} },
+    shutdown() { stopped = true; try { conn.sock && conn.sock.close(); } catch (_) {} },
     get readyState() { return conn.sock ? conn.sock.readyState : 3; },
   };
   function connect() {
@@ -24,7 +27,7 @@ export function createSocket({ onOpen, onClose, onMessage }) {
       if (typeof m === 'string') { try { m = JSON.parse(m); } catch (_) { return; } }
       try { onMessage && onMessage(m); } catch (_) {}
     };
-    s.onclose = () => { try { onClose && onClose(); } catch (_) {} setTimeout(connect, 1500); };
+    s.onclose = () => { try { onClose && onClose(); } catch (_) {} if (autoReconnect && !stopped) setTimeout(connect, 1500); };
     s.onerror = () => { try { s.close(); } catch (_) {} };
   }
   connect();

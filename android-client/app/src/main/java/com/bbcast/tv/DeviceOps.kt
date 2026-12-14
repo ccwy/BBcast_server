@@ -56,13 +56,54 @@ object DeviceOps {
         if (!mediaGranted(ctx)) throw IllegalStateException("设备未授予「相册」权限")
     }
 
-    private fun requireAllFiles(ctx: Context) {
+    fun requireAllFiles(ctx: Context) {
         if (Build.VERSION.SDK_INT < 30 && Build.VERSION.SDK_INT >= 23 &&
             ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
         }
         if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
             throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
+        }
+    }
+
+    /** 上传目标文件名校验：取 basename，拒绝目录穿越与超长名（中转与 RTC 共用）。 */
+    fun safeBaseName(name: String): String {
+        val baseName = name.substringAfterLast('/').substringAfterLast('\\').trim()
+        if (baseName.isEmpty() || baseName == "." || baseName == ".." || baseName.contains('\u0000') ||
+            baseName.toByteArray(Charsets.UTF_8).size > 255) {
+            throw IllegalStateException("文件名无效")
+        }
+        return baseName
+    }
+
+    /** 上传目标目录：空走 Download，不存在则创建（中转与 RTC 共用）。 */
+    fun uploadTargetDir(dir: String): File {
+        val targetDir = File(if (dir.isBlank()) "/sdcard/Download" else dir).canonicalFile
+        if (!targetDir.exists()) targetDir.mkdirs()
+        if (!targetDir.isDirectory) throw IllegalStateException("目标目录不存在")
+        return targetDir
+    }
+
+    /** 同目录临时文件原子改名到目标；目标是符号链接时替换链接本身、不跟随写穿。 */
+    fun atomicMove(tmpFile: File, targetFile: File) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                java.nio.file.Files.move(
+                    tmpFile.toPath(), targetFile.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(
+                    tmpFile.toPath(), targetFile.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+        } else {
+            if (!tmpFile.renameTo(targetFile)) {
+                if (targetFile.exists() || isSymlink(targetFile)) targetFile.delete()
+                if (!tmpFile.renameTo(targetFile)) throw IllegalStateException("写入失败：无法改名到目标文件")
+            }
         }
     }
 
@@ -686,11 +727,7 @@ object DeviceOps {
      * 总大小不设上限（流式写入），sha256 校验通过后原子改名到目标，失败不留半成品、不覆盖原文件。
      */
     fun filesWriteUrl(ctx: Context, c: AgentClient, dir: String, name: String, url: String, artifactId: String = "", sha256: String = ""): JSONObject {
-        val baseName = name.substringAfterLast('/').substringAfterLast('\\').trim()
-        if (baseName.isEmpty() || baseName == "." || baseName == ".." || baseName.contains('\u0000') ||
-            baseName.toByteArray(Charsets.UTF_8).size > 255) {
-            throw IllegalStateException("文件名无效")
-        }
+        val baseName = safeBaseName(name)
         if (!url.matches(Regex("/dl/[A-Za-z0-9_-]{1,128}"))) {
             Diag.log("[文件] files_write_url 拒绝非服务端 /dl/ 路径：${url.take(100)}")
             throw IllegalStateException("下载地址不合法（只允许服务端 /dl/ 路径）")
@@ -699,9 +736,7 @@ object DeviceOps {
             throw IllegalStateException("下载地址与制品 ID 不一致")
         }
         if (!sha256.matches(Regex("[0-9a-fA-F]{64}"))) throw IllegalStateException("缺少有效的 sha256 校验值")
-        val targetDir = File(if (dir.isBlank()) "/sdcard/Download" else dir).canonicalFile
-        if (!targetDir.exists()) targetDir.mkdirs()
-        if (!targetDir.isDirectory) throw IllegalStateException("目标目录不存在")
+        val targetDir = uploadTargetDir(dir)
         val targetFile = File(targetDir, baseName)
         val tmpFile = File(targetDir, ".bbcast-tmp-" + java.util.UUID.randomUUID().toString())
         try {
@@ -737,26 +772,7 @@ object DeviceOps {
                     throw IllegalStateException("校验失败：sha256 不一致")
                 }
             }
-            // 校验通过后原子改名（同目录）；目标是符号链接时替换链接本身、不跟随写穿
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
-                try {
-                    java.nio.file.Files.move(
-                        tmpFile.toPath(), targetFile.toPath(),
-                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                    )
-                } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-                    java.nio.file.Files.move(
-                        tmpFile.toPath(), targetFile.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                    )
-                }
-            } else {
-                if (!tmpFile.renameTo(targetFile)) {
-                    if (targetFile.exists() || isSymlink(targetFile)) targetFile.delete()
-                    if (!tmpFile.renameTo(targetFile)) throw IllegalStateException("写入失败：无法改名到目标文件")
-                }
-            }
+            atomicMove(tmpFile, targetFile)
             Diag.log("[文件] 已写入 $targetFile（$total 字节）")
             return JSONObject().put("result", "ok").put("path", targetFile.absolutePath).put("size", total)
         } catch (e: Exception) {

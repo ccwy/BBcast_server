@@ -99,10 +99,11 @@ export function selectedCandidatePair(stats) {
     pairs.find(s => s.state === 'succeeded') || null;
 }
 
-export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, onPath, onLog, getIceServers }) {
+export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, onPath, onLog, getIceServers, mode = 'live', onFileMessage, maxRetries = MAX_ATTEMPTS, connectTimeoutMs = 12000 }) {
   let pc = null;
   let ctl = null;
   let video = null;
+  let file = null;
   let id = 0;
   let token = '';
   let authed = false;
@@ -141,7 +142,9 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
 
   function maybeReady() {
     if (closed || ready || !authed || !pc) return;
-    if (!video || video.readyState !== 'open') return;
+    if (mode === 'file') {
+      if (!file || file.readyState !== 'open') return;
+    } else if (!video || video.readyState !== 'open') return;
     if (!['connected', 'completed'].includes(pc.iceConnectionState)) return;
     ready = true;
     attempt = 0;
@@ -150,9 +153,11 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     connectTimer = 0;
     clearTimeout(restartTimer);
     restartTimer = 0;
-    sendControl({ type: 'video_route', route: 'rtc' });
-    sendControl({ type: 'keyframe' });
-    log('DataChannel 就绪，视频切到 RTC');
+    if (mode !== 'file') {
+      sendControl({ type: 'video_route', route: 'rtc' });
+      sendControl({ type: 'keyframe' });
+    }
+    log(mode === 'file' ? 'DataChannel 就绪，文件走 RTC' : 'DataChannel 就绪，视频切到 RTC');
     detectPath();
     try { onState(true); } catch (_) {}
   }
@@ -161,7 +166,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
   function downgrade(reason) {
     if (ready) {
       ready = false;
-      sendControl({ type: 'video_route', route: 'ws' });
+      if (mode !== 'file') sendControl({ type: 'video_route', route: 'ws' });
       try { onState(false, reason || ''); } catch (_) {}
     }
   }
@@ -201,7 +206,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     // onclose/onerror/ICE 回调不是失败：不记失败日志、不重试。
     if (closed || !active) return;
     const wasReady = ready;
-    log('失败：' + reason + '，已重试 ' + attempt + '/' + MAX_ATTEMPTS);
+    log('失败：' + reason + '，已重试 ' + attempt + '/' + maxRetries);
     downgrade(reason);
     clearTimeout(disconnectTimer);
     clearTimeout(restartTimer);
@@ -210,7 +215,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     restartInFlight = false;
     teardown(false);
     if (!active) return;
-    if (attempt >= MAX_ATTEMPTS) {
+    if (attempt >= maxRetries) {
       // 首次连接就一直失败时，downgrade 不会触发 onState；这里补一次最终状态，避免徽标卡在“连接中”。
       if (!wasReady) { try { onState(false, reason); } catch (_) {} }
       return;
@@ -249,7 +254,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     clearTimeout(connectTimer);
     connectTimer = setTimeout(() => {
       if (!closed && !ready) fail('WebRTC 连接超时');
-    }, 12000);
+    }, connectTimeoutMs);
     id = (id + 1) | 0;
     token = randomToken();
     authed = false;
@@ -264,26 +269,39 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     pc = new RTCPeerConnection({ iceServers });
     log('创建 PeerConnection，ICE 服务器 ' + iceServers.length + ' 个');
     ctl = pc.createDataChannel('ctl');
-    video = pc.createDataChannel('video', { ordered: false, maxPacketLifeTime: 220 });
-    const audio = pc.createDataChannel('audio', { ordered: false, maxPacketLifeTime: 80 });
-    audio.binaryType = 'arraybuffer';
-    audio.onmessage = e => {
-      if (closed || !(e.data instanceof ArrayBuffer) || e.data.byteLength <= 9) return;
-      const v = new DataView(e.data);
-      const sampleRate = v.getUint32(0, true);
-      const flags = v.getUint8(8);
-      const payload = new Uint8Array(e.data, 9);
-      try { onAudio && onAudio(payload, sampleRate, flags); } catch (_) {}
-    };
-
-    video.binaryType = 'arraybuffer';
-    video.onopen = maybeReady;
-    video.onclose = video.onerror = () => { if (!closed) fail('视频通道关闭'); };
-    video.onmessage = e => {
-      if (closed || !(e.data instanceof ArrayBuffer)) return;
-      maybeReady();
-      receiveFrame(e.data);
-    };
+    if (mode === 'file') {
+      // 文件通道有序可靠：控制 JSON 与二进制分片同通道，finish 不会越过数据先到。
+      file = pc.createDataChannel('file', { ordered: true });
+      file.binaryType = 'arraybuffer';
+      file.bufferedAmountLowThreshold = 1024 * 1024;
+      file.onopen = maybeReady;
+      file.onclose = file.onerror = () => { if (!closed) fail('文件通道关闭'); };
+      file.onmessage = e => {
+        if (closed) return;
+        maybeReady();
+        try { onFileMessage && onFileMessage(e.data); } catch (_) {}
+      };
+    } else {
+      video = pc.createDataChannel('video', { ordered: false, maxPacketLifeTime: 220 });
+      const audio = pc.createDataChannel('audio', { ordered: false, maxPacketLifeTime: 80 });
+      audio.binaryType = 'arraybuffer';
+      audio.onmessage = e => {
+        if (closed || !(e.data instanceof ArrayBuffer) || e.data.byteLength <= 9) return;
+        const v = new DataView(e.data);
+        const sampleRate = v.getUint32(0, true);
+        const flags = v.getUint8(8);
+        const payload = new Uint8Array(e.data, 9);
+        try { onAudio && onAudio(payload, sampleRate, flags); } catch (_) {}
+      };
+      video.binaryType = 'arraybuffer';
+      video.onopen = maybeReady;
+      video.onclose = video.onerror = () => { if (!closed) fail('视频通道关闭'); };
+      video.onmessage = e => {
+        if (closed || !(e.data instanceof ArrayBuffer)) return;
+        maybeReady();
+        receiveFrame(e.data);
+      };
+    }
 
     ctl.onopen = () => {
       if (!closed) ctl.send(JSON.stringify({ type: 'auth', token }));
@@ -343,7 +361,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
         if (closed || !pc) return;
         offerSent = true;
         log('offer 已发送，等待设备 answer');
-        send({ type: 'rtc_offer', rtcId: id, rtcToken: token, sdp: pc.localDescription.sdp, iceServers });
+        send({ type: 'rtc_offer', rtcId: id, rtcToken: token, sdp: pc.localDescription.sdp, iceServers, mode });
         for (const ice of pendingIce) send({ type: 'rtc_ice', rtcId: id, ...ice });
         pendingIce = [];
         clearTimeout(answerTimer);
@@ -497,8 +515,9 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     restartInFlight = false;
     try { ctl && ctl.close(); } catch (_) {}
     try { video && video.close(); } catch (_) {}
+    try { file && file.close(); } catch (_) {}
     try { pc && pc.close(); } catch (_) {}
-    pc = null; ctl = null; video = null;
+    pc = null; ctl = null; video = null; file = null;
     frames = new Map();
     pendingIce = [];
     lastFrameId = -1;
@@ -512,5 +531,27 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     teardown(true);
   }
 
-  return { start, close, handleSignal, sendControl, isReady, handleIce: handleSignal };
+  function sendFile(data) {
+    if (!file || file.readyState !== 'open') return false;
+    try { file.send(data); return true; } catch (_) { return false; }
+  }
+  function fileBufferedAmount() { return file ? file.bufferedAmount : 0; }
+  // 等发送缓冲降到阈值以下；通道关闭/超时返回 false，调用方据此回退中转。
+  function waitFileDrain(threshold, timeoutMs = 60000) {
+    return new Promise(resolve => {
+      if (!file || file.readyState !== 'open') { resolve(false); return; }
+      if (file.bufferedAmount <= threshold) { resolve(true); return; }
+      const ch = file;
+      const started = Date.now();
+      const tick = () => {
+        if (closed || ch.readyState !== 'open') { resolve(false); return; }
+        if (ch.bufferedAmount <= threshold) { resolve(true); return; }
+        if (Date.now() - started > timeoutMs) { resolve(false); return; }
+        setTimeout(tick, 20);
+      };
+      tick();
+    });
+  }
+
+  return { start, close, handleSignal, sendControl, isReady, handleIce: handleSignal, sendFile, fileBufferedAmount, waitFileDrain };
 }

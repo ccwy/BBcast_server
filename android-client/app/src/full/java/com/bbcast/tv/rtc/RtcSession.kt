@@ -29,7 +29,10 @@ object RtcSession {
     private var link: RtcLink? = null
     private var currentId = -1
     private var expectedToken = ""
+    private var fileMode = false
     private var onControl: ((JSONObject) -> Unit)? = null
+    private var onFileMessage: ((text: String?, bytes: ByteArray?) -> Unit)? = null
+    private var onFileReset: (() -> Unit)? = null
     private var onNeedKeyFrame: (() -> Unit)? = null
     private var lastCodec: String? = null
     private var lastSps: String? = null
@@ -52,11 +55,15 @@ object RtcSession {
         ctx: Context,
         c: AgentClient,
         controlHandler: (JSONObject) -> Unit,
+        fileHandler: (text: String?, bytes: ByteArray?) -> Unit,
+        fileResetHandler: () -> Unit,
         keyFrameHandler: () -> Unit,
     ) {
         synchronized(lock) {
             client = c
             onControl = controlHandler
+            onFileMessage = fileHandler
+            onFileReset = fileResetHandler
             onNeedKeyFrame = keyFrameHandler
             if (transport == null) transport = RtcTransport(ctx.applicationContext)
         }
@@ -67,6 +74,8 @@ object RtcSession {
         synchronized(lock) {
             client = null
             onControl = null
+            onFileMessage = null
+            onFileReset = null
             onNeedKeyFrame = null
         }
     }
@@ -115,6 +124,7 @@ object RtcSession {
                 link = null
                 currentId = id
                 expectedToken = token
+                fileMode = data.optString("mode") == "file"
                 ready = false
                 videoRoute = false
                 val t = transport ?: throw IllegalStateException("RTC 传输未初始化")
@@ -127,6 +137,11 @@ object RtcSession {
                         val obj = runCatching { JSONObject(text) }.getOrNull()
                         if (obj != null) onControl?.invoke(obj)
                     },
+                    onFileMessage = { text, bytes ->
+                        // 只转发当前链路的文件消息，旧链路迟到分片不能写进新传输。
+                        val current = synchronized(lock) { currentId == id }
+                        if (current) onFileMessage?.invoke(text, bytes)
+                    },
                     onReadyChanged = { up ->
                         val current = synchronized(lock) {
                             if (currentId != id) {
@@ -138,11 +153,14 @@ object RtcSession {
                             }
                         }
                         if (current) {
+                            if (!up) onFileReset?.invoke()
                             Diag.log("[WebRTC] 链路${if (up) "就绪" else "断开"} id=$id")
                             sendSignal(id, JSONObject().put("type", "rtc_state").put("ready", up))
-                            // 无论切到 RTC 还是退回 WS，都强制一个 IDR，避免解码器参考链断开后花屏。
-                            sendConfigNow()
-                            onNeedKeyFrame?.invoke()
+                            if (!fileMode) {
+                                // 无论切到 RTC 还是退回 WS，都强制一个 IDR，避免解码器参考链断开后花屏。
+                                sendConfigNow()
+                                onNeedKeyFrame?.invoke()
+                            }
                         }
                     },
                 )
@@ -163,6 +181,7 @@ object RtcSession {
             return
         }
 
+        if (old != null) onFileReset?.invoke()
         runCatching { old?.close() }.onFailure {
             Diag.log("[WebRTC] 关闭旧链路失败：${it.javaClass.simpleName} ${it.message ?: ""}")
         }
@@ -208,6 +227,7 @@ object RtcSession {
                 videoRoute = false
             }
         }
+        if (dead != null) onFileReset?.invoke()
         runCatching { dead?.close() }
         if (id >= 0) {
             runCatching {
@@ -321,6 +341,18 @@ object RtcSession {
         synchronized(lock) { link }?.sendControl(msg.toString())
     }
 
+    fun sendFileText(text: String): Boolean {
+        if (!ready) return false
+        return synchronized(lock) { link }?.sendFileText(text) ?: false
+    }
+
+    fun sendFileBytes(bytes: ByteArray): Boolean {
+        if (!ready) return false
+        return synchronized(lock) { link }?.sendFileBytes(bytes) ?: false
+    }
+
+    fun fileBufferedAmount(): Long = synchronized(lock) { link }?.fileBufferedAmount() ?: 0
+
     fun close() {
         if (signalThread.isAlive) {
             signalHandler.post { closeInternal() }
@@ -338,14 +370,16 @@ object RtcSession {
             link = null
             currentId = -1
             expectedToken = ""
+            // fileMode 在下方日志判断后由下一次 offer 覆盖，不在此清零
             ready = false
             videoRoute = false
             audioSeq.set(0)
         }
+        if (old != null) onFileReset?.invoke()
         runCatching { old?.close() }.onFailure {
             Diag.log("[WebRTC] 关闭链路失败：${it.javaClass.simpleName} ${it.message ?: ""}")
         }
-        if (wasActive) {
+        if (wasActive && !fileMode) {
             Diag.log("[WebRTC] 会话关闭，视频回退 WS")
             onNeedKeyFrame?.invoke()
         }
