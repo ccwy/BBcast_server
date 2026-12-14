@@ -25,6 +25,80 @@ function randomToken() {
   return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 }
 
+function parseIpv4(address) {
+  const parts = String(address || '').trim().split('.');
+  if (parts.length !== 4) return null;
+  const nums = parts.map(p => (/^\d{1,3}$/.test(p) ? Number(p) : NaN));
+  return nums.every(n => Number.isInteger(n) && n >= 0 && n <= 255) ? nums : null;
+}
+
+function ipv6FirstHextet(address) {
+  let a = String(address || '').trim().toLowerCase();
+  if (a.startsWith('[') && a.endsWith(']')) a = a.slice(1, -1);
+  a = a.split('%')[0];
+  if (!a.includes(':')) return null;
+  if (a.startsWith('::')) return 0;
+  const first = a.split(':')[0];
+  return /^[0-9a-f]{1,4}$/.test(first) ? parseInt(first, 16) : null;
+}
+
+// 地址范围只用于区分“局域网直连 / 公网直连”，不把 host 候选一律当成局域网：
+// 公网 IPv6（以及无 NAT 的公网 IPv4）直接配在网卡上时，ICE 类型同样是 host，
+// 三方都在不同公网 IP 下也会出现 host/host，旧逻辑因此误报“局域网”。
+export function candidateAddressScope(candidate) {
+  const raw = String((candidate && (candidate.address || candidate.ip)) || '').trim().toLowerCase();
+  if (!raw) return 'unknown';
+  if (raw.endsWith('.local')) return 'lan'; // 浏览器 mDNS 隐藏的本机局域网地址
+  const mapped = raw.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  const v4 = parseIpv4(mapped ? mapped[1] : raw);
+  if (v4) {
+    const [a, b] = v4;
+    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+        (a === 169 && b === 254) || a === 127) return 'lan';
+    const c = v4[2];
+    if ((a === 100 && b >= 64 && b <= 127) || a === 0 || a >= 224 ||
+        (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+        (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+        (a === 203 && b === 0 && c === 113)) return 'special';
+    return 'global';
+  }
+  const first = ipv6FirstHextet(raw);
+  if (first === null) return 'unknown';
+  if (raw === '::1' || (first >= 0xfc00 && first <= 0xfdff) ||
+      (first >= 0xfe80 && first <= 0xfebf)) return 'lan';
+  if (first >= 0x2000 && first <= 0x3fff && !/^2001:0?db8(?::|$)/.test(raw)) return 'global';
+  return 'special';
+}
+
+export function classifyCandidatePath(local, remote) {
+  const localType = String((local && local.candidateType) || '');
+  const remoteType = String((remote && remote.candidateType) || '');
+  if (localType === 'relay' || remoteType === 'relay') return 'relay';
+  if (localType === 'host' && remoteType === 'host') {
+    const localScope = candidateAddressScope(local);
+    const remoteScope = candidateAddressScope(remote);
+    if (localScope === 'lan' && remoteScope === 'lan') return 'lan';
+    if (localScope === 'global' || remoteScope === 'global') return 'p2p';
+    return 'direct'; // 地址缺失/特殊范围时无法证明是局域网，不误报
+  }
+  if (['host', 'srflx', 'prflx'].includes(localType) &&
+      ['host', 'srflx', 'prflx'].includes(remoteType)) return 'p2p';
+  return 'direct';
+}
+
+// 必须优先 transport.selectedCandidatePairId。旧逻辑按 getStats 迭代顺序取第一个
+// nominated/succeeded pair，selected pair 尚未轮到时会被其它已成功 pair 抢占，
+// 从而把实际公网/中继路径误报成局域网（或反之）。
+export function selectedCandidatePair(stats) {
+  const list = Array.from(stats || []);
+  const transport = list.find(s => s && s.type === 'transport' && s.selectedCandidatePairId);
+  if (transport) return list.find(s => s && s.type === 'candidate-pair' && s.id === transport.selectedCandidatePairId) || null;
+  const pairs = list.filter(s => s && s.type === 'candidate-pair');
+  return pairs.find(s => s.nominated && s.state === 'succeeded') ||
+    pairs.find(s => s.nominated) ||
+    pairs.find(s => s.state === 'succeeded') || null;
+}
+
 export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, onPath, onLog, getIceServers }) {
   let pc = null;
   let ctl = null;
@@ -49,6 +123,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
   let lastFrameId = -1;
   let frames = new Map();
   let iceSeen = new Set();
+  let lastPathKey = '';
 
   function isReady() { return ready && !closed; }
 
@@ -182,6 +257,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     lastFrameId = -1;
     frames = new Map();
     iceSeen = new Set();
+    lastPathKey = '';
     pc = new RTCPeerConnection({ iceServers });
     log('创建 PeerConnection，ICE 服务器 ' + iceServers.length + ' 个');
     ctl = pc.createDataChannel('ctl');
@@ -288,7 +364,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     return true;
   }
 
-  function detectPath() {
+  function detectPath(retry = 0) {
     if (!pc || typeof onPath !== 'function') return;
     // 切换策略/重试时旧连接可能刚好返回 getStats，必须丢弃旧 epoch 的结果，
     // 否则 P2P 模式会被上一条 TURN 连接的“relay”路径标签污染。
@@ -296,24 +372,27 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     const myEpoch = epoch;
     pc.getStats().then(report => {
       if (closed || myPc !== pc || myEpoch !== epoch) return;
-      let pair = null;
-      let selectedId = '';
-      report.forEach(s => {
-        if (s.type === 'transport' && s.selectedCandidatePairId) selectedId = s.selectedCandidatePairId;
-      });
-      report.forEach(s => {
-        if (!pair && s.type === 'candidate-pair' && (s.id === selectedId || s.nominated || s.state === 'succeeded')) pair = s;
-      });
-      if (!pair) return;
-      let localType = '';
-      let remoteType = '';
-      report.forEach(s => {
-        if (pair.localCandidateId && s.id === pair.localCandidateId) localType = s.candidateType || '';
-        if (pair.remoteCandidateId && s.id === pair.remoteCandidateId) remoteType = s.candidateType || '';
-      });
-      let path = 'p2p';
-      if (localType === 'relay' || remoteType === 'relay') path = 'relay';
-      else if (localType === 'host' && remoteType === 'host') path = 'lan';
+      const stats = Array.from(report.values ? report.values() : report);
+      const pair = selectedCandidatePair(stats);
+      const local = pair && stats.find(s => s.id === pair.localCandidateId);
+      const remote = pair && stats.find(s => s.id === pair.remoteCandidateId);
+      const path = pair ? classifyCandidatePath(local, remote) : 'direct';
+      // 刚 connected 时 selected pair / candidate 地址可能还没进 stats；短重试等齐，
+      // 避免拿不完整数据先贴一个错误标签。重试耗尽仍不完整才显示通用“直连”。
+      if ((!pair || !local || !remote || path === 'direct') && retry < 5 &&
+          ['connected', 'completed'].includes(myPc.iceConnectionState)) {
+        setTimeout(() => {
+          if (!closed && myPc === pc && myEpoch === epoch) detectPath(retry + 1);
+        }, 1000);
+        return;
+      }
+      if (!pair || !local || !remote) return;
+      const detail = `${local.candidateType || '?'}/${candidateAddressScope(local)} -> ` +
+        `${remote.candidateType || '?'}/${candidateAddressScope(remote)}`;
+      const key = path + '|' + detail;
+      if (key === lastPathKey) return;
+      lastPathKey = key;
+      log('ICE 选中候选 ' + detail + '，路径=' + path);
       try { onPath(path); } catch (_) {}
     }).catch(() => {});
   }

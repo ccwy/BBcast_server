@@ -31,6 +31,7 @@ class DiagActivity : Activity() {
     private lateinit var scroll: ScrollView
     private lateinit var logView: TextView
     private lateinit var countView: TextView
+    private lateinit var serverView: TextView
     private val main = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -68,6 +69,16 @@ class DiagActivity : Activity() {
         }
         top.addView(countView)
         content.addView(top)
+
+        // 顶部固定显示实际使用的服务器地址（已保存值优先，否则打包注入值），便于先核对连的是哪台服务端
+        serverView = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#64D2FF"))
+            setTextIsSelectable(true)
+            setPadding(0, dp(4), 0, 0)
+        }
+        content.addView(serverView)
 
         // 操作按钮：复制 / 清空 / 返回
         val buttons = LinearLayout(this).apply { setPadding(0, dp(10), 0, dp(10)) }
@@ -130,6 +141,8 @@ class DiagActivity : Activity() {
      */
     private fun refresh() {
         val text = Diag.fullText()
+        val server = ServerConfig.baseUrl(this)
+        serverView.text = "服务器地址：${server.ifBlank { "未内置" }}"
         countView.text = "运行 ${Diag.recent().size} 条 · 指令 ${Diag.keys().size} 条 · 长按选择复制"
         if (text == lastText) return
         val atTop = firstRefresh || scroll.scrollY <= 8

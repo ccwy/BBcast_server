@@ -883,7 +883,8 @@ rtc = createRtc({
   onPath: path => {
     const label = path === 'relay' ? 'WebRTC 中继（TURN）'
       : path === 'lan' ? 'WebRTC 局域网直连'
-      : 'WebRTC 公网 P2P';
+      : path === 'p2p' ? 'WebRTC 公网 P2P'
+      : 'WebRTC 直连';
     diagEvent('[WebRTC] 实际路径：' + label);
     // 路径标签必须写回页面状态：RTC 没有 setTransportPath 方法，
     // 之前这里调用会抛异常，导致顶部一直显示默认的“WebRTC 直连”。
