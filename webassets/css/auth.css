@@ -138,6 +138,7 @@ body.setup .info { color: var(--bb-muted); }
 /* 浅色主按钮压深；灰色软按钮用浅灰底配深灰字，底色过深小字发糊 */
 [data-bs-theme="light"] button{background:#3730a3}
 [data-bs-theme="light"] body.setup button,body.setup[data-bs-theme="light"] button{background:#00458f}
-[data-bs-theme="light"] .card .lang-btn,[data-bs-theme="light"] .card .theme-btn{color:#212529;border:1px solid #868e96;font-weight:700}
+[data-bs-theme="light"] .card .lang-btn,[data-bs-theme="light"] .card .theme-btn{color:#212529;border:1px solid #495057;font-weight:700}
 [data-bs-theme="light"] input::placeholder{color:#3a3a3c;opacity:1}
 [data-bs-theme="light"] .err,[data-bs-theme="light"] .msg{font-weight:600}
+[data-bs-theme="dark"] .card .lang-btn,[data-bs-theme="dark"] .card .theme-btn{border:1px solid #94a3b8}
