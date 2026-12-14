@@ -189,3 +189,72 @@ func TestPendingNotifyCancelDeleteCap(t *testing.T) {
 		t.Fatalf("待发达上限应 422 明确报错，实际 %d %s", w.Code, w.Body.String())
 	}
 }
+
+// 多设备发送：不选择发全部（排除其他租户/已吊销），可单选多选，
+// 离线逐台存待发；指定无效设备整体 404 不发送；重复 ID 去重。
+func TestNotifySendMultiDevice(t *testing.T) {
+	resetSentNotify(t)
+	s, sess := notifyTestServer(t, true) // d1 / t1
+	for _, d := range []store.Device{
+		{ID: "d2", TenantID: "t1", Name: "dev2", PubKeyB64: "pk2"},
+		{ID: "d3", TenantID: "t2", Name: "other", PubKeyB64: "pk3"},
+		{ID: "d4", TenantID: "t1", Name: "revoked", PubKeyB64: "pk4", Revoked: true},
+	} {
+		if err := s.St.CreateDevice(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type respT struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Items       []sentNotify `json:"items"`
+			Sent        int          `json:"sent"`
+			QueuedCount int          `json:"queuedCount"`
+			Failed      int          `json:"failed"`
+		} `json:"data"`
+	}
+	decode := func(w *httptest.ResponseRecorder) respT {
+		var r respT
+		if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// 不选择：全部本租户未吊销设备 d1+d2，两台离线各自待发。
+	w := postNotify(t, s, sess, `{"body":"全部"}`)
+	r := decode(w)
+	if w.Code != http.StatusOK || !r.OK || len(r.Data.Items) != 2 || r.Data.QueuedCount != 2 || r.Data.Failed != 0 {
+		t.Fatalf("发送全部不对: %d %s", w.Code, w.Body.String())
+	}
+	if _, ok := oldestPendingNotify("d1"); !ok {
+		t.Fatal("d1 未存待发")
+	}
+	if _, ok := oldestPendingNotify("d2"); !ok {
+		t.Fatal("d2 未存待发")
+	}
+	if _, ok := oldestPendingNotify("d3"); ok {
+		t.Fatal("其他租户设备不应收到")
+	}
+	// 单选 d2（重复 ID 去重只发一条）。
+	w = postNotify(t, s, sess, `{"body":"单选","deviceIds":["d2","d2"]}`)
+	r = decode(w)
+	if len(r.Data.Items) != 1 || r.Data.Items[0].DeviceID != "d2" {
+		t.Fatalf("单选不对: %s", w.Body.String())
+	}
+	// 指定无效/跨租户设备：整体 404，不新增待发。
+	before := 0
+	sentMu.Lock()
+	before = len(sentNotifyList)
+	sentMu.Unlock()
+	for _, body := range []string{`{"body":"x","deviceIds":["d1","nope"]}`, `{"body":"x","deviceIds":["d3"]}`, `{"body":"x","deviceIds":["d4"]}`} {
+		if w := postNotify(t, s, sess, body); w.Code != http.StatusNotFound {
+			t.Fatalf("无效设备应 404: %s -> %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	sentMu.Lock()
+	after := len(sentNotifyList)
+	sentMu.Unlock()
+	if after != before {
+		t.Fatalf("无效设备请求不应发送任何通知: %d -> %d", before, after)
+	}
+}

@@ -18,7 +18,45 @@ let sent = [];
 let listenerState = null;
 let sendBusy = false;
 const notifyUsable = () => deviceOnline() && listenerState === true;
-const hasDevice = () => devState.list.some(d => d.id === devState.currentId);
+// 发送目标：勾选的设备（可单选多选），不勾选发送全部设备。
+const pickedDevices = new Set();
+const hasDevice = () => devState.list.length > 0;
+const deviceName = id => (devState.list.find(d => d.id === id) || {}).name || id;
+const deviceByIdOnline = id => { const d = devState.list.find(x => x.id === id); return !!d && d.online === true; };
+function renderDevicePick() {
+  const box = $('#notifyDevicePick');
+  if (!box) return;
+  for (const id of [...pickedDevices]) if (!devState.list.some(d => d.id === id)) pickedDevices.delete(id);
+  box.replaceChildren();
+  if (!devState.list.length) {
+    const span = document.createElement('span');
+    span.className = 'small text-secondary';
+    span.textContent = t('err_no_device');
+    box.appendChild(span);
+    return;
+  }
+  for (const d of devState.list) {
+    const label = document.createElement('label');
+    label.className = 'form-check';
+    const check = document.createElement('input');
+    check.type = 'checkbox'; check.className = 'form-check-input';
+    check.checked = pickedDevices.has(d.id);
+    check.disabled = sendBusy;
+    check.onchange = () => { check.checked ? pickedDevices.add(d.id) : pickedDevices.delete(d.id); };
+    const span = document.createElement('span');
+    span.textContent = (d.name || d.id) + (d.online ? '' : ' (' + t('notify_device_offline') + ')');
+    label.append(check, span);
+    box.appendChild(label);
+  }
+}
+// 多设备发送结果文案：全部待发/部分待发/部分失败分别明示，不冒充全成功。
+function sendResultMsg(d) {
+  const sentN = d.sent || 0, queuedN = d.queuedCount || 0, failedN = d.failed || 0;
+  if (failedN > 0) return t('notify_sent_partial', sentN + queuedN, failedN);
+  if (queuedN > 0 && sentN > 0) return t('notify_sent_queued_mixed', sentN, queuedN);
+  if (queuedN > 0) return t('notify_queued');
+  return t('notify_sent_ok');
+}
 function syncButtons() {
   const copyAll = $('#notifyCopyAll'); if (copyAll) copyAll.disabled = !notifyUsable();
   const clear = $('#notifyClear'); if (clear) clear.disabled = !notifyUsable();
@@ -98,7 +136,7 @@ function renderSent() {
   const ids = new Set(sent.map(it => it.id));
   for (const id of [...sentSelected]) if (!ids.has(id)) sentSelected.delete(id);
   if (!sent.length) {
-    tb.innerHTML = '<tr><td colspan="6" class="text-secondary">' + esc(t('empty')) + '</td></tr>';
+    tb.innerHTML = '<tr><td colspan="7" class="text-secondary">' + esc(t('empty')) + '</td></tr>';
     syncSentSelection();
     return;
   }
@@ -108,6 +146,7 @@ function renderSent() {
     tr.innerHTML =
       '<td class="small text-secondary">' + (idx + 1) + '</td>' +
       '<td class="small text-secondary text-nowrap">' + esc(fmtDateTime(it.time)) + '</td>' +
+      '<td class="text-nowrap small">' + esc(deviceName(it.deviceId)) + '</td>' +
       '<td class="text-break"><strong>' + esc(it.title || '') + '</strong>' +
         (it.body ? '<div class="small text-secondary">' + esc(it.body) + '</div>' : '') + '</td>' +
       '<td class="text-nowrap small">' + esc(mode) +
@@ -124,14 +163,14 @@ function renderSent() {
     const resend = document.createElement('button');
     resend.className = 'btn btn-sm btn-outline-primary me-1';
     resend.textContent = t('notify_resend');
-    resend.disabled = !hasDevice();
+    resend.disabled = !devState.list.some(d => d.id === it.deviceId);
     resend.onclick = async () => {
       resend.disabled = true;
       try {
-        const d = await postData('/api/notify/send', { title: it.title, body: it.body, popup: it.popup, bar: it.bar, });
-        $('#notifySendMsg').textContent = t(d.queued ? 'notify_queued' : 'notify_sent_ok');
+        const d = await postData('/api/notify/send', { title: it.title, body: it.body, popup: it.popup, bar: it.bar, deviceIds: [it.deviceId] });
+        $('#notifySendMsg').textContent = sendResultMsg(d);
         await loadSent();
-      } catch (e) { $('#notifySendMsg').textContent = friendlyError(e); resend.disabled = !hasDevice(); }
+      } catch (e) { $('#notifySendMsg').textContent = friendlyError(e); resend.disabled = !devState.list.some(d => d.id === it.deviceId); }
     };
     actTd.appendChild(resend);
     if (!it.closed) {
@@ -139,7 +178,7 @@ function renderSent() {
       close.className = 'btn btn-sm btn-outline-danger me-1';
       close.textContent = t('notify_close_btn');
       // 待发通知关闭即取消队列，离线也可点；已投递的远程关闭需设备在线。
-      close.disabled = !it.pending && !deviceOnline();
+      close.disabled = !it.pending && !deviceByIdOnline(it.deviceId);
       close.onclick = async () => {
         close.disabled = true;
         try {
@@ -149,7 +188,7 @@ function renderSent() {
           renderSent();
         } catch (e) {
           $('#notifySendMsg').textContent = friendlyError(e);
-          close.disabled = !it.pending && !deviceOnline();
+          close.disabled = !it.pending && !deviceByIdOnline(it.deviceId);
         }
       };
       actTd.appendChild(close);
@@ -234,20 +273,21 @@ $('#notifySend').onclick = async () => {
   const title = $('#notifyTitle').value.trim();
   const body = $('#notifyBody').value.trim();
   if (!title && !body) { $('#notifySendMsg').textContent = t('notify_need_text'); return; }
-  sendBusy = true; syncButtons();
+  sendBusy = true; syncButtons(); renderDevicePick();
   $('#notifySendMsg').textContent = t('loading');
   try {
     const d = await postData('/api/notify/send', {
       title, body,
       popup: $('#notifyPopup').checked,
       bar: $('#notifyBar').checked,
+      deviceIds: [...pickedDevices], // 空=发送全部设备
     });
-    $('#notifySendMsg').textContent = t(d.queued ? 'notify_queued' : 'notify_sent_ok');
+    $('#notifySendMsg').textContent = sendResultMsg(d);
     await loadSent();
   } catch (e) {
     $('#notifySendMsg').textContent = friendlyError(e);
   } finally {
-    sendBusy = false; syncButtons();
+    sendBusy = false; syncButtons(); renderDevicePick();
   }
 };
 
@@ -280,7 +320,7 @@ async function saveSettings(ev) {
 $('#notifyAllowCopy').onchange = saveSettings;
 $('#notifyAllowClose').onchange = saveSettings;
 
-onLangChange(() => { render(); renderSent(); loadList(); });
+onLangChange(() => { render(); renderSent(); renderDevicePick(); loadList(); });
 let lastOnline = null;
 let lastHasDevice = null;
 onDevicesChange(() => {
@@ -289,9 +329,11 @@ onDevicesChange(() => {
   if ((lastOnline !== null && online !== lastOnline) || (lastHasDevice !== null && has !== lastHasDevice)) renderSent();
   lastOnline = online;
   lastHasDevice = has;
+  renderDevicePick();
   syncButtons(); loadList(); loadSettings();
 });
 await initI18n();
+renderDevicePick();
 syncButtons();
 loadSettings();
 loadList();
