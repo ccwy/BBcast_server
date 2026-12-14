@@ -1,7 +1,7 @@
 /* 登录 / 首次使用页共用样式（由原两页内联样式合并） */
 /* 主题变量：深色为原配色，浅色逐项对应，避免浅底近白字 */
 :root,[data-bs-theme="dark"]{color-scheme:dark;--bb-bg:#0d0d0f;--bb-bg-setup:radial-gradient(1200px 600px at 50% -10%,#13233a 0%,#0b0b0d 55%);--bb-card:#1e293b;--bb-card-setup:#1c1c1e;--bb-text:#e2e8f0;--bb-text-strong:#f5f5f7;--bb-sub:#94a3b8;--bb-muted:#8e8e93;--bb-label:#cbd5e1;--bb-input-bg:#0f172a;--bb-input-bg-setup:#2c2c2e;--bb-border:#334155;--bb-border-setup:#3a3a3c;--bb-btn-soft:#334155;--bb-err:#fca5a5;--bb-ok:#32d74b;--bb-shadow:rgba(0,0,0,.45);--bb-step:#3a3a3c;--bb-tips:#6e6e73}
-[data-bs-theme="light"]{color-scheme:light;--bb-bg:#eceef1;--bb-bg-setup:radial-gradient(1200px 600px at 50% -10%,#bfdbfe 0%,#eceef1 55%);--bb-card:#ffffff;--bb-card-setup:#ffffff;--bb-text:#1c1c1e;--bb-text-strong:#000000;--bb-sub:#48484a;--bb-muted:#48484a;--bb-label:#1c1c1e;--bb-input-bg:#ffffff;--bb-input-bg-setup:#ffffff;--bb-border:#8e8e93;--bb-border-setup:#8e8e93;--bb-btn-soft:#dde1e7;--bb-err:#b91c1c;--bb-ok:#166534;--bb-shadow:rgba(0,0,0,.22);--bb-step:#b9bcc4;--bb-tips:#48484a}
+[data-bs-theme="light"]{color-scheme:light;--bb-bg:#dfe3e9;--bb-bg-setup:radial-gradient(1200px 600px at 50% -10%,#93c5fd 0%,#dfe3e9 55%);--bb-card:#ffffff;--bb-card-setup:#ffffff;--bb-text:#111113;--bb-text-strong:#000000;--bb-sub:#2c2c2e;--bb-muted:#2c2c2e;--bb-label:#111113;--bb-input-bg:#ffffff;--bb-input-bg-setup:#ffffff;--bb-border:#636366;--bb-border-setup:#636366;--bb-btn-soft:#c3cad4;--bb-err:#991b1b;--bb-ok:#14532d;--bb-shadow:rgba(0,0,0,.3);--bb-step:#8e8e93;--bb-tips:#2c2c2e}
 * { box-sizing: border-box; }
 
 body {
@@ -136,8 +136,8 @@ body.setup .info { color: var(--bb-muted); }
 .card .theme-btn[data-mode="auto"]::after{content:"A";font-size:8px;font-weight:700;vertical-align:super;opacity:.75}
 
 /* 浅色主按钮与软按钮压深，文字不再发淡 */
-[data-bs-theme="light"] button{background:#4338ca}
-[data-bs-theme="light"] body.setup button,body.setup[data-bs-theme="light"] button{background:#0057b8}
-[data-bs-theme="light"] .card .lang-btn,[data-bs-theme="light"] .card .theme-btn{color:#111113;border:1px solid #8e8e93;font-weight:700}
-[data-bs-theme="light"] input::placeholder{color:#59595e;opacity:1}
+[data-bs-theme="light"] button{background:#3730a3}
+[data-bs-theme="light"] body.setup button,body.setup[data-bs-theme="light"] button{background:#00458f}
+[data-bs-theme="light"] .card .lang-btn,[data-bs-theme="light"] .card .theme-btn{color:#000000;border:1px solid #636366;font-weight:700}
+[data-bs-theme="light"] input::placeholder{color:#3a3a3c;opacity:1}
 [data-bs-theme="light"] .err,[data-bs-theme="light"] .msg{font-weight:600}

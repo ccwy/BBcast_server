@@ -40,7 +40,7 @@ export function applyTheme() {
   // 浏览器顶栏颜色跟随主题，避免浅色页面配深色顶栏（或反之）
   let meta = document.querySelector('meta[name="theme-color"]');
   if (!meta) { meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.appendChild(meta); }
-  meta.content = eff === 'dark' ? '#0d0d0f' : '#eceef1';
+  meta.content = eff === 'dark' ? '#0d0d0f' : '#dfe3e9';
   renderButtons();
   requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('bb-theme-switching')));
 }

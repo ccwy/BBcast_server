@@ -554,7 +554,7 @@ function placeMarker(d, focusZoom = false) {
       lmarker = L.marker([p.lat, p.lng], { icon: pin, keyboard: false, zIndexOffset: 1000 }).addTo(lmap).bindPopup(esc(d.name || '当前位置'));
     }
     if (lacc) lacc.setLatLng([p.lat, p.lng]).setRadius(radius);
-    else lacc = L.circle([p.lat, p.lng], { radius, color: '#2997ff', weight: 1, fillColor: '#2997ff', fillOpacity: .08 }).addTo(lmap);
+    else lacc = L.circle([p.lat, p.lng], { radius, color: '#1677d2', weight: 1, fillColor: '#1677d2', fillOpacity: .08 }).addTo(lmap);
     // 跟随定位只平移居中，不强行改缩放：滚轮/加减号调过的比例保持不变。
     // 仅显式点击定位（focusZoom）且当前太远时才拉到默认缩放。
     if (follow) {
@@ -565,7 +565,7 @@ function placeMarker(d, focusZoom = false) {
     if (amapMarker) { amapMarker.setPosition([p.lng, p.lat]); amapMarker.setMap(amap); }
     else amapMarker = new AMap.Marker({ position: [p.lng, p.lat], map: amap, zIndex: 1000 });
     if (amapAcc) { amapAcc.setCenter([p.lng, p.lat]); amapAcc.setRadius(radius); }
-    else amapAcc = new AMap.Circle({ center: [p.lng, p.lat], radius, strokeColor: '#2997ff', strokeWeight: 1, fillColor: '#2997ff', fillOpacity: .08, map: amap });
+    else amapAcc = new AMap.Circle({ center: [p.lng, p.lat], radius, strokeColor: '#1677d2', strokeWeight: 1, fillColor: '#1677d2', fillOpacity: .08, map: amap });
     if (follow) {
       if (focusZoom && amap.getZoom() < zoom) amap.setZoomAndCenter(zoom, [p.lng, p.lat]);
       else amap.setCenter([p.lng, p.lat]);
@@ -575,14 +575,14 @@ function placeMarker(d, focusZoom = false) {
     if (bmapMarker) { bmapMarker.setPosition(pt); if (!bmap.getOverlays().includes(bmapMarker)) bmap.addOverlay(bmapMarker); }
     else {
       // 与高德/OSM 一致的蓝点定位标（默认红色图钉在 WebGL 下常不显示）
-      const svg = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><circle cx="14" cy="14" r="8" fill="#2997ff" stroke="#fff" stroke-width="3"/></svg>');
+      const svg = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><circle cx="14" cy="14" r="8" fill="#1677d2" stroke="#fff" stroke-width="3"/></svg>');
       const icon = new BMapGL.Icon(svg, new BMapGL.Size(28, 28), { anchor: new BMapGL.Size(14, 14) });
       bmapMarker = new BMapGL.Marker(pt, { icon });
       bmap.addOverlay(bmapMarker);
       try { bmapMarker.setZIndex(1000); } catch (_) {}
     }
     if (bmapAcc) { bmapAcc.setCenter(pt); bmapAcc.setRadius(radius); }
-    else { bmapAcc = new BMapGL.Circle(pt, radius, { strokeColor: '#2997ff', strokeWeight: 1, fillColor: '#2997ff', fillOpacity: .08 }); bmap.addOverlay(bmapAcc); }
+    else { bmapAcc = new BMapGL.Circle(pt, radius, { strokeColor: '#1677d2', strokeWeight: 1, fillColor: '#1677d2', fillOpacity: .08 }); bmap.addOverlay(bmapAcc); }
     if (follow) {
       if (focusZoom && bmap.getZoom() < zoom) bmap.centerAndZoom(pt, zoom);
       else bmap.panTo(pt);
@@ -882,23 +882,23 @@ function drawTrack(points, fit) {
   clearTrackLine();
   if (provider === 'osm' && lmap && window.L) {
     const latlngs = coords.map(p => [p.lat, p.lng]);
-    ltrack = L.polyline(latlngs, { color: '#f59e0b', weight: 5, opacity: .9 }).addTo(lmap);
-    ltrackStart = L.circleMarker(latlngs[0], { radius: 6, color: '#22c55e', fillColor: '#22c55e', fillOpacity: 1 }).addTo(lmap);
-    ltrackEnd = L.circleMarker(latlngs[latlngs.length - 1], { radius: 6, color: '#ef4444', fillColor: '#ef4444', fillOpacity: 1 }).addTo(lmap);
+    ltrack = L.polyline(latlngs, { color: '#d97706', weight: 5, opacity: .9 }).addTo(lmap);
+    ltrackStart = L.circleMarker(latlngs[0], { radius: 6, color: '#16a34a', fillColor: '#16a34a', fillOpacity: 1 }).addTo(lmap);
+    ltrackEnd = L.circleMarker(latlngs[latlngs.length - 1], { radius: 6, color: '#dc2626', fillColor: '#dc2626', fillOpacity: 1 }).addTo(lmap);
     if (fit) lmap.fitBounds(ltrack.getBounds(), { padding: [30, 30], maxZoom: 17 });
   } else if (provider === 'amap' && amap && window.AMap) {
     const path = coords.map(p => [p.lng, p.lat]);
-    amapLine = new AMap.Polyline({ path, strokeColor: '#f59e0b', strokeWeight: 5, strokeOpacity: .9, lineJoin: 'round' });
+    amapLine = new AMap.Polyline({ path, strokeColor: '#d97706', strokeWeight: 5, strokeOpacity: .9, lineJoin: 'round' });
     amap.add(amapLine);
-    amapStart = new AMap.CircleMarker({ center: path[0], radius: 7, strokeColor: '#22c55e', fillColor: '#22c55e', fillOpacity: 1, map: amap });
-    amapEnd = new AMap.CircleMarker({ center: path[path.length - 1], radius: 7, strokeColor: '#ef4444', fillColor: '#ef4444', fillOpacity: 1, map: amap });
+    amapStart = new AMap.CircleMarker({ center: path[0], radius: 7, strokeColor: '#16a34a', fillColor: '#16a34a', fillOpacity: 1, map: amap });
+    amapEnd = new AMap.CircleMarker({ center: path[path.length - 1], radius: 7, strokeColor: '#dc2626', fillColor: '#dc2626', fillOpacity: 1, map: amap });
     if (fit) amap.setFitView([amapLine], false, [30, 30, 30, 30], 17);
   } else if (provider === 'baidu' && bmap && window.BMapGL) {
     const pts = coords.map(p => new BMapGL.Point(p.lng, p.lat));
-    bmapLine = new BMapGL.Polyline(pts, { strokeColor: '#f59e0b', strokeWeight: 5, strokeOpacity: .9 });
+    bmapLine = new BMapGL.Polyline(pts, { strokeColor: '#d97706', strokeWeight: 5, strokeOpacity: .9 });
     bmap.addOverlay(bmapLine);
-    bmapStart = new BMapGL.Circle(pts[0], 30, { strokeColor: '#22c55e', fillColor: '#22c55e', fillOpacity: 1 });
-    bmapEnd = new BMapGL.Circle(pts[pts.length - 1], 30, { strokeColor: '#ef4444', fillColor: '#ef4444', fillOpacity: 1 });
+    bmapStart = new BMapGL.Circle(pts[0], 30, { strokeColor: '#16a34a', fillColor: '#16a34a', fillOpacity: 1 });
+    bmapEnd = new BMapGL.Circle(pts[pts.length - 1], 30, { strokeColor: '#dc2626', fillColor: '#dc2626', fillOpacity: 1 });
     bmap.addOverlay(bmapStart); bmap.addOverlay(bmapEnd);
     if (fit) bmap.setViewport(pts, { margins: [30, 30, 30, 30] });
   }

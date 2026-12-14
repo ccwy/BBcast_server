@@ -295,7 +295,7 @@ object NotifyStore {
         popupContents[id] = title to body
         val tv = android.widget.TextView(act).apply {
             text = body; setTextIsSelectable(allowCopy); textSize = 16f
-            setTextColor(if (BbTheme.isLight(act)) 0xFF78350F.toInt() else 0xFFFFF8DC.toInt()) // 深色淡黄字，浅色改深琥珀防反色
+            setTextColor(if (BbTheme.isLight(act)) 0xFF5C270A.toInt() else 0xFFFFF8DC.toInt()) // 深色淡黄字，浅色改深琥珀防反色
             val pad = (20 * act.resources.displayMetrics.density).toInt(); setPadding(pad, pad, pad, pad)
         }
         val builder = AlertDialog.Builder(act)

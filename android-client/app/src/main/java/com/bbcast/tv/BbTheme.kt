@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
-import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -62,14 +61,14 @@ object BbTheme {
     fun buttonText(ctx: Context): String = "${icon(ctx)} ${label(ctx)}"
 
     // 语义色（浅/深各一份，浅色下状态色压暗保证对比度）
-    fun bg(ctx: Context) = if (isLight(ctx)) 0xFFF5F5F7.toInt() else 0xFF0B0B0D.toInt()
+    fun bg(ctx: Context) = if (isLight(ctx)) 0xFFDFE3E9.toInt() else 0xFF0B0B0D.toInt()
     fun surface(ctx: Context) = if (isLight(ctx)) 0xFFFFFFFF.toInt() else 0xFF1C1C1E.toInt()
     fun text(ctx: Context) = if (isLight(ctx)) 0xFF111113.toInt() else 0xFFF5F5F7.toInt()
-    fun muted(ctx: Context) = if (isLight(ctx)) 0xFF48484A.toInt() else 0xFF8E8E93.toInt()
-    fun ok(ctx: Context) = if (isLight(ctx)) 0xFF166534.toInt() else 0xFF32D74B.toInt()
-    fun warn(ctx: Context) = if (isLight(ctx)) 0xFF92400E.toInt() else 0xFFFF9F0A.toInt()
-    fun bad(ctx: Context) = if (isLight(ctx)) 0xFFB91C1C.toInt() else 0xFFFF453A.toInt()
-    fun accentText(ctx: Context) = if (isLight(ctx)) 0xFF0057B8.toInt() else 0xFF64D2FF.toInt()
+    fun muted(ctx: Context) = if (isLight(ctx)) 0xFF2C2C2E.toInt() else 0xFF8E8E93.toInt()
+    fun ok(ctx: Context) = if (isLight(ctx)) 0xFF14532D.toInt() else 0xFF32D74B.toInt()
+    fun warn(ctx: Context) = if (isLight(ctx)) 0xFF78350F.toInt() else 0xFFFF9F0A.toInt()
+    fun bad(ctx: Context) = if (isLight(ctx)) 0xFF991B1B.toInt() else 0xFFFF453A.toInt()
+    fun accentText(ctx: Context) = if (isLight(ctx)) 0xFF00458F.toInt() else 0xFF64D2FF.toInt()
 
     /** 原深色配色 → 浅色对应色；深色原样返回。未知颜色（品牌/状态点等）不动。 */
     fun map(ctx: Context, color: Int): Int {
@@ -77,17 +76,17 @@ object BbTheme {
         return when (color) {
             0xFFF5F5F7.toInt(), 0xFFE8E8EE.toInt() -> 0xFF111113.toInt()
             0xFFC7C7CC.toInt(), 0xFFD1D1D6.toInt() -> 0xFF1C1C1E.toInt()
-            0xFF8E8E93.toInt() -> 0xFF48484A.toInt()
-            0xFF636366.toInt() -> 0xFF48484A.toInt()
-            0xFF48484A.toInt() -> 0xFFAEAEB2.toInt()
-            0xFF0B0B0D.toInt(), 0xFF050507.toInt() -> 0xFFF5F5F7.toInt()
+            0xFF8E8E93.toInt() -> 0xFF2C2C2E.toInt()
+            0xFF636366.toInt() -> 0xFF2C2C2E.toInt()
+            0xFF48484A.toInt() -> 0xFF9AA3B1.toInt()
+            0xFF0B0B0D.toInt(), 0xFF050507.toInt() -> 0xFFDFE3E9.toInt()
             0xFF1C1C1E.toInt(), 0xFF2C2C30.toInt() -> 0xFFFFFFFF.toInt()
-            0xFF3A3A3C.toInt() -> 0xFFC7CCD4.toInt()
-            0xFF32D74B.toInt(), 0xFF30D158.toInt(), 0xFF34C759.toInt() -> 0xFF166534.toInt()
-            0xFFFF9F0A.toInt() -> 0xFF92400E.toInt()
-            0xFFFF453A.toInt(), 0xFFFF6961.toInt(), 0xFFFE0031.toInt() -> 0xFFB91C1C.toInt()
-            0xFF64D2FF.toInt() -> 0xFF0057B8.toInt()
-            0xFF2997FF.toInt() -> 0xFF0057B8.toInt()
+            0xFF3A3A3C.toInt() -> 0xFFAEB6C2.toInt()
+            0xFF32D74B.toInt(), 0xFF30D158.toInt(), 0xFF34C759.toInt() -> 0xFF14532D.toInt()
+            0xFFFF9F0A.toInt() -> 0xFF78350F.toInt()
+            0xFFFF453A.toInt(), 0xFFFF6961.toInt(), 0xFFFE0031.toInt() -> 0xFF991B1B.toInt()
+            0xFF64D2FF.toInt() -> 0xFF00458F.toInt()
+            0xFF2997FF.toInt() -> 0xFF00458F.toInt()
             0x0FFFFFFF -> 0x1F000000
             0x14FFFFFF -> 0x24000000
             0xF02C2C30.toInt() -> 0xF0FFFFFF.toInt()
@@ -95,8 +94,8 @@ object BbTheme {
         }
     }
 
-    fun diagBg(ctx: Context) = if (isLight(ctx)) 0xFFE6F0E6.toInt() else 0xFF0A0A0C.toInt()
-    fun diagText(ctx: Context) = if (isLight(ctx)) 0xFF0A3D1C.toInt() else 0xFFB8F5C8.toInt()
+    fun diagBg(ctx: Context) = if (isLight(ctx)) 0xFFCFE6CF.toInt() else 0xFF0A0A0C.toInt()
+    fun diagText(ctx: Context) = if (isLight(ctx)) 0xFF052E12.toInt() else 0xFFB8F5C8.toInt()
 
     private fun rounded(ctx: Context, fill: Int, stroke: Int): GradientDrawable =
         GradientDrawable().apply {
@@ -112,10 +111,10 @@ object BbTheme {
     fun styleButton(btn: Button, textColor: Int? = null) {
         val ctx = btn.context
         val light = isLight(ctx)
-        val normal = rounded(ctx, if (light) 0xFFDDE1E7.toInt() else 0xFF2C2C2E.toInt(),
-            if (light) 0xFF636366.toInt() else 0xFF48484A.toInt())
-        val pressed = rounded(ctx, if (light) 0xFFB9BFC9.toInt() else 0xFF48484A.toInt(),
-            if (light) 0xFF2C2C2E.toInt() else 0xFF8E8E93.toInt())
+        val normal = rounded(ctx, if (light) 0xFFC3CAD4.toInt() else 0xFF2C2C2E.toInt(),
+            if (light) 0xFF48484A.toInt() else 0xFF48484A.toInt())
+        val pressed = rounded(ctx, if (light) 0xFF9AA3B1.toInt() else 0xFF48484A.toInt(),
+            if (light) 0xFF111113.toInt() else 0xFF8E8E93.toInt())
         btn.background = StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), pressed)
             addState(intArrayOf(android.R.attr.state_focused), pressed)
@@ -126,17 +125,42 @@ object BbTheme {
         btn.stateListAnimator = null
     }
 
-    /** 开关显式着色：开=深绿轨白钮，关=中灰轨白钮，浅色下不再淡到看不见；文字粗体状态色。 */
+    /**
+     * 开关显式着色：系统 Switch 轨道 drawable 自带半透明 alpha，tint 深绿乘 alpha 后
+     * 变浅薄荷色（截图），改自定义不透明轨道/滑块：开=深绿轨白钮，关=深灰轨白钮，
+     * 均带深描边；文字粗体状态色。
+     */
     fun styleSwitch(sw: Switch, okState: Boolean) {
         val ctx = sw.context
-        val states = arrayOf(
-            intArrayOf(android.R.attr.state_checked),
-            intArrayOf(-android.R.attr.state_checked)
-        )
-        sw.thumbTintList = ColorStateList(states, intArrayOf(0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt()))
-        sw.trackTintList = ColorStateList(states, intArrayOf(
-            if (isLight(ctx)) 0xFF166534.toInt() else 0xFF30D158.toInt(),
-            if (isLight(ctx)) 0xFF636366.toInt() else 0xFF48484A.toInt()))
+        val light = isLight(ctx)
+        val d = ctx.resources.displayMetrics.density
+        fun track(fill: Int, stroke: Int) = GradientDrawable().apply {
+            cornerRadius = 999f * d
+            setColor(fill)
+            setStroke((1.5f * d).toInt().coerceAtLeast(1), stroke)
+            setSize((48 * d).toInt(), (28 * d).toInt())
+        }
+        fun thumb(stroke: Int) = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(0xFFFFFFFF.toInt())
+            setStroke((1.5f * d).toInt().coerceAtLeast(1), stroke)
+            setSize((22 * d).toInt(), (22 * d).toInt())
+        }
+        val onFill = if (light) 0xFF14532D.toInt() else 0xFF1F9E48.toInt()
+        val onStroke = if (light) 0xFF0A2E19.toInt() else 0xFF14532D.toInt()
+        val offFill = if (light) 0xFF636366.toInt() else 0xFF48484A.toInt()
+        val offStroke = if (light) 0xFF2C2C2E.toInt() else 0xFF8E8E93.toInt()
+        sw.trackDrawable = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_checked), track(onFill, onStroke))
+            addState(intArrayOf(), track(offFill, offStroke))
+        }
+        sw.thumbDrawable = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_checked), thumb(onStroke))
+            addState(intArrayOf(), thumb(offStroke))
+        }
+        sw.thumbTintList = null
+        sw.trackTintList = null
+        sw.switchMinWidth = (48 * d).toInt()
         sw.setTextColor(if (okState) ok(ctx) else warn(ctx))
         sw.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     }

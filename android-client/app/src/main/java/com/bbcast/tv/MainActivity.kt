@@ -131,7 +131,7 @@ class MainActivity : Activity() {
         content.addView(diagButton)
         // 服务器地址：标签 + 一个输入框 + 确认按钮，显隐以服务端下发为准（见 ServerConfig）
         val addrLabel = TextView(this).apply{text="服务器地址";textSize=14f;setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"));gravity=Gravity.CENTER;setPadding(0,0,0,dp(6))}
-        addrInput = EditText(this).apply{hint="如 https://example.com:23676";setTextColor(BbTheme.text(this@MainActivity));setHintTextColor(BbTheme.muted(this@MainActivity));textSize=14f;setPadding(dp(12),dp(8),dp(12),dp(8));background=android.graphics.drawable.GradientDrawable().apply{cornerRadius=dp(8).toFloat();setColor(BbTheme.surface(this@MainActivity));setStroke(dp(1).coerceAtLeast(1),if(BbTheme.isLight(this@MainActivity))0xFF636366.toInt() else 0xFF48484A.toInt())};layoutParams=LinearLayout.LayoutParams(dp(420),LinearLayout.LayoutParams.WRAP_CONTENT)}
+        addrInput = EditText(this).apply{hint="如 https://example.com:23676";setTextColor(BbTheme.text(this@MainActivity));setHintTextColor(BbTheme.muted(this@MainActivity));textSize=14f;setPadding(dp(12),dp(8),dp(12),dp(8));background=android.graphics.drawable.GradientDrawable().apply{cornerRadius=dp(8).toFloat();setColor(BbTheme.surface(this@MainActivity));setStroke(dp(1).coerceAtLeast(1),if(BbTheme.isLight(this@MainActivity))0xFF48484A.toInt() else 0xFF48484A.toInt())};layoutParams=LinearLayout.LayoutParams(dp(420),LinearLayout.LayoutParams.WRAP_CONTENT)}
         val addrBtn = Button(this).apply{text="确认";BbTheme.styleButton(this);setOnClickListener{
             val v=addrInput.text.toString().trim()
             if(v.isEmpty()){Toast.makeText(this@MainActivity,"请输入服务器地址",Toast.LENGTH_SHORT).show();return@setOnClickListener}
@@ -196,9 +196,9 @@ class MainActivity : Activity() {
             isFocusable = true
             background = android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(if (BbTheme.isLight(this@MainActivity)) 0xFFDDE1E7.toInt() else 0xFF2C2C2E.toInt())
+                setColor(if (BbTheme.isLight(this@MainActivity)) 0xFFC3CAD4.toInt() else 0xFF2C2C2E.toInt())
                 setStroke(dp(1).coerceAtLeast(1),
-                    if (BbTheme.isLight(this@MainActivity)) 0xFF636366.toInt() else 0xFF48484A.toInt())
+                    if (BbTheme.isLight(this@MainActivity)) 0xFF48484A.toInt() else 0xFF48484A.toInt())
             }
             setOnClickListener { BbTheme.cycle(this@MainActivity); recreate() }
             layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply {

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 浅色底 + 蓝/靛柔光 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item><color android:color="#FFF5F5F7" /></item>
+    <item><color android:color="#FFDFE3E9" /></item>
     <item><shape><gradient android:type="radial" android:centerX="0.85" android:centerY="-0.2" android:gradientRadius="600dp" android:startColor="#2E2997FF" android:endColor="#002997FF" /></shape></item>
     <item><shape><gradient android:type="radial" android:centerX="0" android:centerY="1.2" android:gradientRadius="420dp" android:startColor="#1F5E5CE6" android:endColor="#005E5CE6" /></shape></item>
 </layer-list>
