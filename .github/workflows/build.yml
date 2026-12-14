@@ -141,7 +141,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: bundled-cert
-          path: ../bundled-cert
+          path: bundled-cert
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
