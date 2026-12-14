@@ -241,7 +241,7 @@ async function saveSettings(ev) {
 $('#notifyAllowCopy').onchange = saveSettings;
 $('#notifyAllowClose').onchange = saveSettings;
 
-onLangChange(() => { render(); renderSent(); });
+onLangChange(() => { render(); renderSent(); loadList(); });
 onDevicesChange(() => { loadList(); loadSettings(); });
 await initI18n();
 loadSettings();

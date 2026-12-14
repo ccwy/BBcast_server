@@ -9,8 +9,11 @@ function syncLangCookie(l) {
   try { document.cookie = 'bbcast-lang=' + l + '; path=/; max-age=31536000; SameSite=Lax'; } catch (_) {}
 }
 syncLangCookie(lang);
-let scope = 'console';
+// 登录/初始化页走 auth 小语言包，其余控制台页走 console；按路径判定，
+// 模块加载时即可预载对应语言包（见文件末尾顶层等待）。
+let scope = (location.pathname === '/login' || location.pathname === '/setup') ? 'auth' : 'console';
 const dict = {};
+const loadPromises = {};
 const listeners = [];
 
 const fileOf = (l, s) => l + (s === 'auth' ? '-auth' : '');
@@ -26,11 +29,17 @@ export function t(k, ...a) {
   return String(s).replace(/\{(\d+)\}|%[sd]/g, (_, i) => (i !== undefined ? (a[Number(i)] ?? '') : (a[n++] ?? '')));
 }
 
-async function load(l, s) {
+function load(l, s) {
   const key = fileOf(l, s);
-  if (dict[key]) return;
-  try { dict[key] = await (await fetch('/web/i18n/' + key + '.json')).json(); }
-  catch (_) { dict[key] = {}; }
+  if (!loadPromises[key]) {
+    loadPromises[key] = (async () => {
+      try {
+        const opt = AbortSignal.timeout ? { signal: AbortSignal.timeout(5000) } : {};
+        dict[key] = await (await fetch('/web/i18n/' + key + '.json', opt)).json();
+      } catch (_) { dict[key] = {}; }
+    })();
+  }
+  return loadPromises[key];
 }
 
 export function applyI18n() {
@@ -60,3 +69,8 @@ export async function initI18n(s = 'console') {
   await load(lang, scope);
   applyI18n();
 }
+
+// 顶层等待语言包就绪再让页面模块执行：此前 mountNav 立即拉设备列表，
+// 设备接口比语言包先回时 onDevicesChange 回调里的 t('need_device') 等
+// 动态文案会写成原始键，且定位/安装/录音页没有重绘监听，键名一直残留。
+await Promise.all([load('zh', scope), load(lang, scope)]);

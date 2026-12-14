@@ -443,7 +443,6 @@
   "rec_saved": "录音已保存",
   "rec_load_fail": "加载录音列表失败：%s",
   "rec_empty": "还没有录音文件。",
-  "rec_need_device": "请先选择设备",
   "rec_perm_tip": "设备未授予「麦克风」权限，请在设备上开启后重试",
   "rec_busy": "请先停止当前的录音、监听或实时对话",
   "rec_ws_not_ready": "实时通道还没连上，请稍后再试",

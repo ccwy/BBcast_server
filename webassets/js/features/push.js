@@ -64,7 +64,7 @@ export function initPush() {
     $('#upHint').textContent = batchResultText(r);
   };
 
-  onLangChange(renderPushes);
+  onLangChange(() => { renderPushes(); if (!currentDeviceId()) { const h = $('#upHint'); if (h) h.textContent = t('need_device'); } });
 
   // 安装记录打开页面查一次；只有存在进行中的推送时才轮询，全部结束即停。
   refreshPushes();

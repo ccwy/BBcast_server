@@ -59,7 +59,7 @@ export function initLocationFeature(deps) {
     loadTracks();
     if (viewedTrackId && activeTrackId === viewedTrackId) loadTrackPoints(viewedTrackId, false);
   }, 5000);
-  onLangChange(() => { renderTracks(); syncTrackButton(); syncLocButton(); });
+  onLangChange(() => { renderTracks(); syncTrackButton(); syncLocButton(); if (needDevice()) setHint(t('need_device'), 'warning'); });
   window.addEventListener('resize', () => resizeMap());
 }
 

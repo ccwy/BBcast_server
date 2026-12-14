@@ -69,7 +69,7 @@ function fmtTime(v) {
 
 function needDevice() {
   if (currentDeviceId()) return true;
-  setMsg(t('rec_need_device'), 'warning');
+  setMsg(t('need_device'), 'warning');
   return false;
 }
 
@@ -580,12 +580,13 @@ function bind() {
   $('#recServer').onclick = () => state.serverRecOn ? stopServerRec() : startServerRec();
   onDevicesChange(() => {
     const id = currentDeviceId();
-    if (!id) setMsg(t('rec_need_device'), 'warning');
+    if (!id) setMsg(t('need_device'), 'warning');
     if (id === state.deviceId) return;
     state.deviceId = id;
     loadList();
   });
   onLangChange(() => {
+    if (!currentDeviceId()) setMsg(t('need_device'), 'warning');
     renderList();
     setStatus(state.talkOn ? 'rec_status_talk' : state.listenOn ? 'rec_status_listen' : state.deviceRecOn ? 'rec_status_device' : state.serverRecOn ? 'rec_status_server' : 'rec_idle');
   });

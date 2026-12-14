@@ -443,7 +443,6 @@
   "rec_saved": "Recording saved",
   "rec_load_fail": "Failed to load recordings: %s",
   "rec_empty": "No recordings yet.",
-  "rec_need_device": "Select a device first",
   "rec_perm_tip": "Microphone permission not granted on the device; enable it on the device and retry",
   "rec_busy": "Stop the current recording, listening or live talk first",
   "rec_ws_not_ready": "The realtime channel is not connected yet, try again shortly",
