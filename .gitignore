@@ -18,7 +18,3 @@ bbcast-server-*
 /android-client/.gradle/
 /android-client/local.properties
 /android-client/out/
-
-# 打包时生成的自签证书（工作流 cert job 生成，私钥不得提交）
-/internal/pki/bundled/server.crt
-/internal/pki/bundled/server.key

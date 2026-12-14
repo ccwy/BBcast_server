@@ -40,18 +40,12 @@ func main() {
 	logx.SetLevel(logx.Parse(cfg.LogLevel))
 	log.Printf("BBcast Server %s 启动中（数据目录=%s）", version.String(), cfg.DataDir)
 
-	// 证书与私钥从「证书目录」（默认 <data>/certs）读取：server.crt（或 server.cer）+ server.key。
-	// 打包产物内嵌打包时生成的自签证书（与同批客户端 assets 公钥配对）：证书目录与旧布局
-	// 数据根都没有证书时，首次启动释放内嵌证书；已有证书绝不覆盖。源码构建无内嵌证书时
-	// 缺失/不配对仍拒绝启动，绝不静默生成——静默换密钥会让已分发客户端全部作废。
+	// 证书与私钥只从「证书目录」（默认 <data>/certs）读取：server.crt（或 server.cer）+ server.key。
+	// 缺失、无法解析、或两者不配对都会直接拒绝启动，绝不自动生成或覆盖——
+	// 一旦静默换了一套新密钥，所有已分发客户端内置的公钥就全部作废，设备再也入不了网。
 	// 放在最前面，既不产生任何数据文件，也让 docker logs 第一屏就能看到问题。
 	if err := os.MkdirAll(cfg.CertDir, 0o755); err != nil {
 		log.Fatalf("创建证书目录失败（%s）: %v", cfg.CertDir, err)
-	}
-	if !hasCertFiles(cfg.CertDir) && !hasCertFiles(cfg.DataDir) {
-		if _, err := pki.ReleaseBundled(cfg.CertDir); err != nil {
-			log.Fatalf("释放打包内嵌证书失败: %v", err)
-		}
 	}
 	// 兼容旧布局：证书还在数据根目录时直接读旧位置，只打一条迁移提示，不先报一次“加载失败”吓人
 	certDir := cfg.CertDir

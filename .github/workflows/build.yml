@@ -1,13 +1,9 @@
 name: build
 
-# 构建线：
-#   - cert：打包时用 openssl 生成自签证书（10 年），同批产物共用同一张：
-#     证书进客户端 assets（替代旧 SERVER_PUBKEY 下载），证书+私钥内嵌服务端二进制，
-#     服务端首次启动释放到证书目录（已有证书不覆盖）
+# 只保留两条构建线：
 #   - server：服务端 Docker 镜像（amd64 / arm64），每个架构构建完立即发布
 #   - android：客户端 APK，构建完立即发布
-#   - spk：群晖套件
-# 打 tag（v*）或手动触发都会发布到同一个 GitHub Release。
+# 两个 job 互不等待；打 tag（v*）或手动触发都会发布到同一个 GitHub Release。
 on:
   push:
     tags: [ 'v*' ]
@@ -21,6 +17,10 @@ on:
         description: 'SERVER_DOMAIN（留空用仓库 Secrets）'
         required: false
         default: ''
+      server_pubkey:
+        description: 'SERVER_PUBKEY 证书下载地址（留空用仓库 Secrets）'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -30,35 +30,9 @@ env:
   SAFE_VERSION: "${{ github.event.inputs.version || github.ref_name }}"
 
 jobs:
-  # ---------- 打包时生成自签证书（同批客户端/服务端共用） ----------
-  cert:
-    name: generate self-signed cert
-    runs-on: ubuntu-latest
-    steps:
-      - name: Generate cert (openssl, 10 years)
-        run: |
-          set -euo pipefail
-          san="IP:127.0.0.1"
-          mkdir -p cert
-          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-            -keyout cert/server.key -out cert/server.crt -days 3650 \
-            -subj "/CN=127.0.0.1/O=BB Cast" \
-            -addext "subjectAltName=$san" \
-            -addext "basicConstraints=critical,CA:TRUE" \
-            -addext "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign" \
-            -addext "extendedKeyUsage=serverAuth"
-          chmod 600 cert/server.key
-          openssl x509 -in cert/server.crt -noout -subject -dates -fingerprint -sha256
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bundled-cert
-          path: cert/
-          retention-days: 1
-
   # ---------- 服务端：Docker 镜像（每个架构独立构建、独立发布） ----------
   docker:
     name: server docker linux/${{ matrix.arch }}
-    needs: cert
     runs-on: ubuntu-latest
     concurrency:
       group: build-docker-${{ github.ref }}-${{ matrix.arch }}
@@ -69,10 +43,6 @@ jobs:
         arch: [ amd64, arm64 ]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: bundled-cert
-          path: internal/pki/bundled
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
@@ -118,7 +88,6 @@ jobs:
   # ---------- 客户端：Android APK，构建完立即发布 ----------
   android:
     name: client android apk
-    needs: cert
     runs-on: ubuntu-latest
     concurrency:
       group: build-android-${{ github.ref }}
@@ -128,10 +97,6 @@ jobs:
         working-directory: android-client
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: bundled-cert
-          path: bundled-cert
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -155,11 +120,13 @@ jobs:
           VERSION: "${{ env.VERSION }}"
           SAFE_VERSION: "${{ env.SAFE_VERSION }}"
           SERVER_DOMAIN: "${{ github.event.inputs.server_domain || secrets.SERVER_DOMAIN }}"
+          SERVER_PUBKEY: "${{ github.event.inputs.server_pubkey || secrets.SERVER_PUBKEY }}"
         run: |
           set -euo pipefail
+          if [ -z "$SERVER_PUBKEY" ]; then echo "SERVER_PUBKEY(证书下载地址)为空"; exit 1; fi
           mkdir -p app/src/main/assets
-          echo "内置打包时生成的自签证书公钥"
-          cp ../bundled-cert/server.crt app/src/main/assets/server_pubkey.crt
+          echo "下载证书"
+          curl -fsSL --retry 3 --max-time 60 "$SERVER_PUBKEY" -o app/src/main/assets/server_pubkey.crt
           echo "证书大小: $(wc -c < app/src/main/assets/server_pubkey.crt) 字节"
           chmod +x ./gradlew
           echo "注入域名"
@@ -204,7 +171,6 @@ jobs:
   # ---------- 群晖 SPK 套件（DSM 7.0+） ----------
   spk:
     name: synology spk ${{ matrix.arch }}
-    needs: cert
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -214,10 +180,6 @@ jobs:
           - { arch: arm64, spk: arm64 }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: bundled-cert
-          path: internal/pki/bundled
       - uses: actions/setup-go@v5
         with: { go-version: '1.22' }
       - name: Build SPK
