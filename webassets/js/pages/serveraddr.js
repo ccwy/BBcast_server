@@ -3,7 +3,7 @@ import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 mountNav('serveraddr');
-let data=null;
+let data=null; const drafts={};
 function render(){
   const tb=$('#addrDevices'); tb.replaceChildren();
   const devs=data?.devices||[];
@@ -16,12 +16,12 @@ function render(){
     const shown=d.addrInputActual??d.addrInputShow;
     const b=document.createElement('button'); b.className='btn btn-sm '+(shown?'btn-success':'btn-outline-secondary');
     b.textContent=t(shown?'addr_shown':'addr_hidden');
-    b.onclick=async()=>{try{await postData('/api/serveraddr',{id:d.id,addrInput:!shown});await load();}catch(e){$('#addrMsg').textContent=friendlyError(e);}};
+    b.onclick=async()=>{try{await postData('/api/serveraddr',{id:d.id,addrInput:!shown});delete drafts[d.id];await load();}catch(e){$('#addrMsg').textContent=friendlyError(e);}};
     td1.appendChild(b); tr.appendChild(td1);
     const td2=document.createElement('td'); td2.className='d-flex gap-2';
-    const inp=document.createElement('input'); inp.className='form-control form-control-sm'; inp.placeholder='https://example.com:23676'; inp.value=d.serverAddr||'';
+    const inp=document.createElement('input'); inp.className='form-control form-control-sm'; inp.placeholder='https://example.com:23676'; inp.value=drafts[d.id]??d.serverAddr??''; inp.oninput=()=>{drafts[d.id]=inp.value;};
     const btn=document.createElement('button'); btn.className='btn btn-sm btn-primary text-nowrap'; btn.textContent=t('addr_apply');
-    btn.onclick=async()=>{if(!confirm(t('addr_confirm')))return;try{await postData('/api/serveraddr',{id:d.id,serverAddr:inp.value});$('#addrMsg').textContent=t('addr_sent');await load();}catch(e){$('#addrMsg').textContent=friendlyError(e);}};
+    btn.onclick=async()=>{if(!confirm(t('addr_confirm')))return;try{await postData('/api/serveraddr',{id:d.id,serverAddr:inp.value});$('#addrMsg').textContent=t('addr_sent');delete drafts[d.id];await load();}catch(e){$('#addrMsg').textContent=friendlyError(e);}};
     td2.append(inp,btn); tr.appendChild(td2); tb.appendChild(tr);
   });
   const cb=$('#addrChanges'); cb.replaceChildren();
