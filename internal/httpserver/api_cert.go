@@ -161,7 +161,8 @@ func (s *Server) handleCertGenerate(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	var req struct {
-		Years int `json:"years"`
+		Years int    `json:"years"`
+		Name  string `json:"name"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
@@ -175,12 +176,18 @@ func (s *Server) handleCertGenerate(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusBadRequest, "证书年限须为1-50年")
 		return
 	}
-	info, err := s.Pki.GeneratePending(req.Years)
+	info, err := s.Pki.GeneratePending(req.Years, req.Name)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "生成自签证书失败: "+err.Error())
+		code := http.StatusInternalServerError
+		if errors.Is(err, pki.ErrInvalidCertName) {
+			code = http.StatusBadRequest
+		} else if errors.Is(err, pki.ErrDuplicateCertName) {
+			code = http.StatusConflict
+		}
+		writeErr(w, code, "生成自签证书失败: "+err.Error())
 		return
 	}
-	s.St.Audit("cert.generate", map[string]any{"tenantId": sess.TenantID, "fingerprint": info.Fingerprint, "years": req.Years})
+	s.St.Audit("cert.generate", map[string]any{"tenantId": sess.TenantID, "fingerprint": info.Fingerprint, "years": req.Years, "name": info.Name})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": s.certStatus(sess)})
 }
 

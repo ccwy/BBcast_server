@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"os"
@@ -239,21 +240,28 @@ func TestGenerateAndRotate(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldFP := p.Fingerprint()
-	info, err := p.GeneratePending(10)
+	info, err := p.GeneratePending(10, "test-cert")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if p.Fingerprint() != oldFP {
 		t.Fatal("生成待更换不应改变当前证书")
 	}
-	// 自签不复制旧证书域名：CN/IP SAN 固定 127.0.0.1，无 DNS SAN。
-	if p.pending.cert.Subject.CommonName != "127.0.0.1" || len(p.pending.cert.DNSNames) != 0 ||
+	// CN 用手动输入名称；不复制旧证书域名：IP SAN 固定 127.0.0.1，无 DNS SAN。
+	if p.pending.cert.Subject.CommonName != "test-cert" || len(p.pending.cert.DNSNames) != 0 ||
 		len(p.pending.cert.IPAddresses) != 1 || !p.pending.cert.IPAddresses[0].Equal(net.ParseIP("127.0.0.1")) {
-		t.Fatalf("自签 CN/SAN 应为 127.0.0.1，实际 CN=%q DNS=%v IP=%v",
+		t.Fatalf("自签 CN 应为输入名、SAN 应为 127.0.0.1，实际 CN=%q DNS=%v IP=%v",
 			p.pending.cert.Subject.CommonName, p.pending.cert.DNSNames, p.pending.cert.IPAddresses)
 	}
-	if info.Name != "127.0.0.1" {
-		t.Fatalf("证书名称应取 CN 127.0.0.1，实际 %q", info.Name)
+	if info.Name != "test-cert" {
+		t.Fatalf("证书名称应取 CN test-cert，实际 %q", info.Name)
+	}
+	// 同名/空名拒绝，避免记录混淆。
+	if _, err := p.GeneratePending(10, "test-cert"); !errors.Is(err, ErrDuplicateCertName) {
+		t.Fatalf("同名应拒绝，实际 %v", err)
+	}
+	if _, err := p.GeneratePending(10, "  "); !errors.Is(err, ErrInvalidCertName) {
+		t.Fatalf("空名应拒绝，实际 %v", err)
 	}
 	years := time.Until(time.UnixMilli(info.NotAfter)).Hours() / 24 / 365
 	if years < 9.9 || years > 10.1 {
@@ -277,7 +285,7 @@ func TestGenerateAndRotate(t *testing.T) {
 		t.Fatal("过渡签名无法用旧公钥验证")
 	}
 	// 再换一次：离线设备（仍信任最初证书）凭两环链逐环追上
-	if _, err := p.GeneratePending(10); err != nil {
+	if _, err := p.GeneratePending(10, "test-cert-2"); err != nil {
 		t.Fatal(err)
 	}
 	steps, err = p.Rotate()
@@ -478,7 +486,7 @@ func TestDomainIsolation(t *testing.T) {
 		}
 	}
 	// transition 签名不能当 welcome 验
-	if _, err := p.GeneratePending(1); err != nil {
+	if _, err := p.GeneratePending(1, "test-cert"); err != nil {
 		t.Fatal(err)
 	}
 	steps, err := p.Rotate()
@@ -606,7 +614,7 @@ func TestCertFilePermissions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(pendingDir, "server.key"), []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.GeneratePending(1); err != nil {
+	if _, err := p.GeneratePending(1, "test-cert"); err != nil {
 		t.Fatal(err)
 	}
 	assertPerm(pendingDir, 0o700)

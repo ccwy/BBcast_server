@@ -554,6 +554,8 @@
   "cert_none": "无",
   "cert_name": "证书名称",
   "cert_name_default": "BB Cast 证书",
+  "cert_name_ph": "如 家里服务器",
+  "cert_name_invalid": "证书名称须为1-64字且不能与已有证书重名",
   "cert_fp_expand": "展开指纹",
   "cert_fp_collapse": "收起指纹",
   "cert_subject": "主题",

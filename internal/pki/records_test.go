@@ -31,7 +31,7 @@ func TestCertRecordsLifecycle(t *testing.T) {
 	if got := recordStatus(p, oldFP); got != "in_use" {
 		t.Fatalf("初始证书状态应 in_use，实际 %q", got)
 	}
-	info, err := p.GeneratePending(10)
+	info, err := p.GeneratePending(10, "test-cert")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestDeleteCertRecord(t *testing.T) {
 	if err := p.DeleteRecord("bad"); err == nil {
 		t.Fatal("非法指纹应拒绝")
 	}
-	info, err := p.GeneratePending(10)
+	info, err := p.GeneratePending(10, "test-cert")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestDeleteCertRecord(t *testing.T) {
 		t.Fatal("重启后已删除待更换记录不应复活")
 	}
 	// 换证后旧证书变已使用，删除其记录：重启不复活，过渡链仍在。
-	info2, err := p2.GeneratePending(10)
+	info2, err := p2.GeneratePending(10, "test-cert")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -554,6 +554,8 @@
   "cert_none": "None",
   "cert_name": "Certificate name",
   "cert_name_default": "BB Cast certificate",
+  "cert_name_ph": "e.g. Home server",
+  "cert_name_invalid": "Certificate name must be 1-64 characters and unique",
   "cert_fp_expand": "Show fingerprint",
   "cert_fp_collapse": "Hide fingerprint",
   "cert_subject": "Subject",

@@ -204,13 +204,18 @@ function confirmOverwritePending() {
 }
 
 $('#certGenerate').onclick = () => {
+  const name = $('#certName').value.trim();
+  if (!name || [...name].length > 64) {
+    $('#certMsg').textContent = t('cert_name_invalid');
+    return;
+  }
   const years = Number($('#certYears').value);
   if (!Number.isInteger(years) || years < 1 || years > 50) {
     $('#certMsg').textContent = t('cert_years_invalid');
     return;
   }
   if (!confirmOverwritePending()) return;
-  act('/api/cert/generate', 'cert_generated', { years });
+  act('/api/cert/generate', 'cert_generated', { years, name });
 };
 $('#certRotate').onclick = () => {
   const cur = status?.current?.fingerprint || '-';

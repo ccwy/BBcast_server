@@ -393,11 +393,36 @@ func (p *PKI) Status() (cur, pending, prev *Info) {
 	return p.cur.info(), p.pending.info(), prev
 }
 
+// 证书名称校验错误：前端/API 据此返回 400/409 而非 500。
+var (
+	ErrInvalidCertName   = fmt.Errorf("证书名称不合法")
+	ErrDuplicateCertName = fmt.Errorf("证书名称已存在")
+)
+
+// ValidateCertName 校验手动输入的证书名称：去空白后 1-64 字、无控制字符。
+func ValidateCertName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || len([]rune(name)) > 64 {
+		return "", fmt.Errorf("%w：须为1-64字", ErrInvalidCertName)
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("%w：不能含控制字符", ErrInvalidCertName)
+		}
+	}
+	return name, nil
+}
+
 // GeneratePending 生成指定年限自签证书放 pending/，不替换当前证书。
-// 不复制旧证书域名：CN 与 IP SAN 固定 127.0.0.1，避免证书文件泄漏服务端域名。
+// CN 用手动输入的名称区分各张证书（同名拒绝，避免记录混淆）；
+// IP SAN 固定 127.0.0.1、无 DNS SAN，不写服务端域名，避免证书文件泄漏域名。
 // 客户端应用层只用公钥验签、不校验 CN/SAN；但直连服务端自签 TLS 且走系统信任时，
 // 127.0.0.1 SAN 只匹配本机回环地址，公网域名/IP 直连会主机名不匹配（反代公共证书不受影响）。
-func (p *PKI) GeneratePending(years int) (*Info, error) {
+func (p *PKI) GeneratePending(years int, name string) (*Info, error) {
+	name, err := ValidateCertName(name)
+	if err != nil {
+		return nil, err
+	}
 	if years < 1 || years > 50 {
 		return nil, fmt.Errorf("证书年限须为1-50年")
 	}
@@ -416,7 +441,7 @@ func (p *PKI) GeneratePending(years int) (*Info, error) {
 	now := time.Now()
 	tpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "127.0.0.1", Organization: []string{"BB Cast"}},
+		Subject:               pkix.Name{CommonName: name, Organization: []string{"BB Cast"}},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.AddDate(years, 0, 0),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
@@ -439,11 +464,22 @@ func (p *PKI) GeneratePending(years int) (*Info, error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// 同名拒绝：当前/待更换/历史/记录里已有同名证书时不生成，避免名称混淆。
+	for _, e := range p.records {
+		if e.m != nil && certName(e.m.cert) == name {
+			return nil, fmt.Errorf("%w：%s，请换一个名称", ErrDuplicateCertName, name)
+		}
+	}
+	for _, e := range []*material{p.cur, p.pending} {
+		if e != nil && certName(e.cert) == name {
+			return nil, fmt.Errorf("%w：%s，请换一个名称", ErrDuplicateCertName, name)
+		}
+	}
 	if err := p.writePendingLocked(m); err != nil {
 		return nil, err
 	}
 	p.registerRecordLocked(m, "generated", false, time.Now().UnixMilli())
-	log.Printf("[证书] 已生成待更换自签证书（有效期%d年）指纹=%s，未生效", years, m.fingerprint)
+	log.Printf("[证书] 已生成待更换自签证书 %q（有效期%d年）指纹=%s，未生效", name, years, m.fingerprint)
 	return m.info(), nil
 }
 
