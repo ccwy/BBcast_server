@@ -681,9 +681,11 @@ object ServerConfig {
 
     fun hasBuiltIn(): Boolean = BuildConfig.SERVER_DOMAIN.isNotBlank()
     fun addrInputVisible(ctx: Context): Boolean {
+        // 无内置地址且无已保存地址时必须显示，否则无从入网（服务端此时也连不上、无法下发显隐）
+        if (!hasBuiltIn() && baseUrl(ctx).isEmpty()) return true
         val p=ctx.getSharedPreferences(PREF,Context.MODE_PRIVATE)
         if (p.contains(KEY_ADDR_INPUT)) return p.getBoolean(KEY_ADDR_INPUT,false)
-        return !hasBuiltIn() && baseUrl(ctx).isEmpty()
+        return false
     }
     fun setAddrInputVisible(ctx: Context, v:Boolean){ctx.getSharedPreferences(PREF,Context.MODE_PRIVATE).edit().putBoolean(KEY_ADDR_INPUT,v).apply()}
     fun saveBase(ctx: Context, baseUrl:String){ctx.getSharedPreferences(PREF,Context.MODE_PRIVATE).edit().putString(KEY_BASE,normalizeUrl(baseUrl)).apply()}

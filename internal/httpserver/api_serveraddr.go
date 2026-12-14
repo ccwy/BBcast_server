@@ -48,7 +48,7 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 			_, online := s.H.Get(d.ID)
 			items = append(items, item{d.ID, d.Name, online, d.ServerAddr, d.AddrInputShow, d.AddrInputSet})
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"devices": items, "changes": s.St.ServerAddrChanges(sess.TenantID, 200)})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"devices": items, "changes": s.St.ServerAddrChanges(sess.TenantID, 200)}})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -102,5 +102,5 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 	if dc, online := s.H.Get(req.ID); online {
 		sent = dc.Send(map[string]any{"t": "cfg", "data": data}) == nil
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sent": sent})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"sent": sent}})
 }

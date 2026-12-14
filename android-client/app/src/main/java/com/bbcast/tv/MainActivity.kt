@@ -380,6 +380,7 @@ class MainActivity : Activity() {
     private fun render() {
         diagButton.visibility = if (Diag.visible) View.VISIBLE else View.GONE
         addrBox.visibility = if (ServerConfig.addrInputVisible(this)) View.VISIBLE else View.GONE
+        if (addrBox.visibility == View.VISIBLE && addrInput.text.isNullOrEmpty()) addrInput.setText(ServerConfig.baseUrl(this))
         val configured = ServerConfig.isConfigured(this)
         val err = AgentService.startError
         when {
