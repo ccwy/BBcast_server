@@ -15,13 +15,13 @@ import kotlin.math.roundToInt
 /** 设计稿里反复出现的视觉元素：彩色图标块、状态点、焦点放大、二维码。 */
 object Ui {
     // 设计稿 .c-*：图标块的渐变色（上 → 下）
-    val BLUE = intArrayOf(0xFF2997FF.toInt(), 0xFF0060DF.toInt())
-    val GREEN = intArrayOf(0xFF34C759.toInt(), 0xFF1F9E48.toInt())
-    val ORANGE = intArrayOf(0xFFFFB340.toInt(), 0xFFF08A00.toInt())
-    val RED = intArrayOf(0xFFFF6961.toInt(), 0xFFE0302A.toInt())
-    val GRAY = intArrayOf(0xFF8E8E93.toInt(), 0xFF5F5F64.toInt())
-    val INDIGO = intArrayOf(0xFF7D7AFF.toInt(), 0xFF4E4BD6.toInt())
-    val TEAL = intArrayOf(0xFF40C8E0.toInt(), 0xFF1A96B3.toInt())
+    val BLUE = intArrayOf(0xFF1677D2.toInt(), 0xFF0057B8.toInt())
+    val GREEN = intArrayOf(0xFF1F9E48.toInt(), 0xFF166534.toInt())
+    val ORANGE = intArrayOf(0xFFF08A00.toInt(), 0xFFC2410C.toInt())
+    val RED = intArrayOf(0xFFE0302A.toInt(), 0xFFB91C1C.toInt())
+    val GRAY = intArrayOf(0xFF636366.toInt(), 0xFF3A3A3C.toInt())
+    val INDIGO = intArrayOf(0xFF5E5CE6.toInt(), 0xFF4338CA.toInt())
+    val TEAL = intArrayOf(0xFF1A96B3.toInt(), 0xFF0E7490.toInt())
     val DARK = intArrayOf(0xFF3A3A3C.toInt(), 0xFF1C1C1E.toInt())
 
     /** 推送记录的首字母图标：按文件名取色，与网页 app.js 的取法一致（UTF-16 码元之和 % 6） */
@@ -42,10 +42,10 @@ object Ui {
     }
 
     // 设计稿 .dot：状态点颜色
-    const val DOT_OK = 0xFF30D158.toInt()
-    const val DOT_WARN = 0xFFFF9F0A.toInt()
-    const val DOT_ERROR = 0xFFFF453A.toInt()
-    const val DOT_IDLE = 0xFF636366.toInt()
+    const val DOT_OK = 0xFF1F9E48.toInt()
+    const val DOT_WARN = 0xFFD97706.toInt()
+    const val DOT_ERROR = 0xFFDC2626.toInt()
+    const val DOT_IDLE = 0xFF48484A.toInt()
 
     fun dp(ctx: Context, v: Float) = (v * ctx.resources.displayMetrics.density).roundToInt()
 

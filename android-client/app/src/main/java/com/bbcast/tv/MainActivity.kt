@@ -103,6 +103,7 @@ class MainActivity : Activity() {
         })
         statusView = TextView(this).apply {
             textSize = 19f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
             setTextColor(BbTheme.parse(this@MainActivity, "#F5F5F7"))
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(4))
@@ -120,6 +121,7 @@ class MainActivity : Activity() {
         diagButton = Button(this).apply {
             text = "诊断日志"
             textSize = 13f
+            BbTheme.styleButton(this)
             setOnClickListener { startActivity(Intent(this@MainActivity, DiagActivity::class.java)) }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -127,20 +129,10 @@ class MainActivity : Activity() {
             }
         }
         content.addView(diagButton)
-        // 主题切换：🌞/🌛 三态循环 跟随设备 → 浅色 → 深色，点击后重建界面生效
-        content.addView(Button(this).apply {
-            text = BbTheme.buttonText(this@MainActivity)
-            textSize = 13f
-            setOnClickListener { BbTheme.cycle(this@MainActivity); recreate() }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
-            }
-        })
         // 服务器地址：标签 + 一个输入框 + 确认按钮，显隐以服务端下发为准（见 ServerConfig）
         val addrLabel = TextView(this).apply{text="服务器地址";textSize=14f;setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"));gravity=Gravity.CENTER;setPadding(0,0,0,dp(6))}
-        addrInput = EditText(this).apply{hint="如 https://example.com:23676";setTextColor(BbTheme.parse(this@MainActivity, "#F5F5F7"));setHintTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"));textSize=14f;layoutParams=LinearLayout.LayoutParams(dp(420),LinearLayout.LayoutParams.WRAP_CONTENT)}
-        val addrBtn = Button(this).apply{text="确认";setOnClickListener{
+        addrInput = EditText(this).apply{hint="如 https://example.com:23676";setTextColor(BbTheme.text(this@MainActivity));setHintTextColor(BbTheme.muted(this@MainActivity));textSize=14f;setPadding(dp(12),dp(8),dp(12),dp(8));background=android.graphics.drawable.GradientDrawable().apply{cornerRadius=dp(8).toFloat();setColor(BbTheme.surface(this@MainActivity));setStroke(dp(1).coerceAtLeast(1),if(BbTheme.isLight(this@MainActivity))0xFF636366.toInt() else 0xFF48484A.toInt())};layoutParams=LinearLayout.LayoutParams(dp(420),LinearLayout.LayoutParams.WRAP_CONTENT)}
+        val addrBtn = Button(this).apply{text="确认";BbTheme.styleButton(this);setOnClickListener{
             val v=addrInput.text.toString().trim()
             if(v.isEmpty()){Toast.makeText(this@MainActivity,"请输入服务器地址",Toast.LENGTH_SHORT).show();return@setOnClickListener}
             val err=ServerConfig.urlError(v)
@@ -161,7 +153,7 @@ class MainActivity : Activity() {
         // 服务器证书：打包未内置证书时显示选择框本地导入，导入后临时隐藏；
         // 服务端证书页可控制显隐（见 ServerConfig 两层逻辑）
         val certLabel = TextView(this).apply{text="服务器证书";textSize=14f;setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"));gravity=Gravity.CENTER;setPadding(0,0,0,dp(6))}
-        val certBtn = Button(this).apply{text="选择证书文件";textSize=13f;setOnClickListener{
+        val certBtn = Button(this).apply{text="选择证书文件";textSize=13f;BbTheme.styleButton(this);setOnClickListener{
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="*/*"}
             try { startActivityForResult(i, CERT_REQ) } catch (e: Exception) {
                 Diag.log("[证书] 打开证书文件选择失败：${e.javaClass.simpleName}: ${e.message}")
@@ -191,7 +183,29 @@ class MainActivity : Activity() {
         }
         scroll.addView(content, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        setContentView(scroll)
+        // 主题切换：右上角只放 🌞/🌛 图标（无大按钮/文字），三态循环 跟随设备 → 浅色 → 深色
+        val root = FrameLayout(this).apply { setBackgroundColor(BbTheme.bg(this@MainActivity)) }
+        root.addView(scroll, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        root.addView(TextView(this).apply {
+            text = BbTheme.icon(this@MainActivity)
+            textSize = 22f
+            gravity = Gravity.CENTER
+            contentDescription = "主题：${BbTheme.label(this@MainActivity)}，点击切换"
+            isClickable = true
+            isFocusable = true
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(if (BbTheme.isLight(this@MainActivity)) 0xFFDDE1E7.toInt() else 0xFF2C2C2E.toInt())
+                setStroke(dp(1).coerceAtLeast(1),
+                    if (BbTheme.isLight(this@MainActivity)) 0xFF636366.toInt() else 0xFF48484A.toInt())
+            }
+            setOnClickListener { BbTheme.cycle(this@MainActivity); recreate() }
+            layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(12); marginEnd = dp(12)
+            }
+        })
+        setContentView(root)
         // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -634,12 +648,12 @@ class MainActivity : Activity() {
             val cell = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val sw = Switch(this).apply {
                 text = sp.label
-                textSize = 11f
+                textSize = 12.5f
                 isChecked = sp.ok
-                setTextColor(BbTheme.parse(this@MainActivity, if (sp.ok) "#32D74B" else "#FF9F0A"))
+                BbTheme.styleSwitch(this, sp.ok)
                 setPadding(0, 0, 0, 0)
-                scaleX = 0.82f
-                scaleY = 0.82f
+                scaleX = 0.92f
+                scaleY = 0.92f
             }
             sw.setOnCheckedChangeListener { _, checked ->
                 if (sp.action != null) {
@@ -718,8 +732,8 @@ class MainActivity : Activity() {
 
     private fun permButton(text: String, color: Int, onClick: () -> Unit): Button = Button(this).apply {
         this.text = text
-        textSize = 12f
-        setTextColor(BbTheme.map(this@MainActivity, color))
+        textSize = 12.5f
+        BbTheme.styleButton(this, BbTheme.map(this@MainActivity, color))
         setOnClickListener { onClick() }
         val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lp.topMargin = (resources.displayMetrics.density * 4).toInt()

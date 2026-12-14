@@ -248,9 +248,9 @@ async function togglePlay(it, wave, btn) {
       ws = WaveSurfer.create({
         container: wave,
         height: 38,
-        waveColor: '#6c757d',
-        progressColor: '#0e7490',
-        cursorColor: '#0e7490',
+        waveColor: document.documentElement.dataset.bsTheme === 'light' ? '#48484a' : '#8e8e93',
+        progressColor: document.documentElement.dataset.bsTheme === 'light' ? '#155e75' : '#64d2ff',
+        cursorColor: document.documentElement.dataset.bsTheme === 'light' ? '#155e75' : '#64d2ff',
         cursorWidth: 1,
         barWidth: 2,
         barGap: 2,

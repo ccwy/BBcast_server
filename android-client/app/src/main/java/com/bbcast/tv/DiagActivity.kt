@@ -87,6 +87,7 @@ class DiagActivity : Activity() {
             buttons.addView(Button(this).apply {
                 text = label
                 textSize = 13f
+                BbTheme.styleButton(this)
                 setOnClickListener { onClick() }
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(10)
@@ -102,12 +103,15 @@ class DiagActivity : Activity() {
         content.addView(buttons)
 
         logView = TextView(this).apply {
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            setTextColor(BbTheme.parse(this@DiagActivity, "#C7C7CC"))
+            textSize = 12f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setLineSpacing(0f, 1.35f)
+            setTextColor(BbTheme.diagText(this@DiagActivity))
             setTextIsSelectable(true)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
         }
         scroll = ScrollView(this).apply {
+            setBackgroundColor(BbTheme.diagBg(this@DiagActivity))
             addView(logView)
         }
         content.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))

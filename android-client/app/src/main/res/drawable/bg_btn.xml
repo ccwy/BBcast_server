@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 浅色：默认半透明黑底；焦点深底白字；activated 蓝底 -->
+<!-- 浅色：浅灰实底+深描边；焦点深底白字；activated 深蓝底白字 -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true"><shape><corners android:radius="999dp" /><solid android:color="#FF111113" /><stroke android:width="2dp" android:color="#FF111113" /></shape></item>
-    <item android:state_activated="true"><shape><corners android:radius="999dp" /><solid android:color="#FF0A84FF" /></shape></item>
-    <item><shape><corners android:radius="999dp" /><solid android:color="#14000000" /></shape></item>
+    <item android:state_activated="true"><shape><corners android:radius="999dp" /><solid android:color="#FF0057B8" /><stroke android:width="1dp" android:color="#FF00458F" /></shape></item>
+    <item><shape><corners android:radius="999dp" /><solid android:color="#FFDDE1E7" /><stroke android:width="1dp" android:color="#FF636366" /></shape></item>
 </selector>

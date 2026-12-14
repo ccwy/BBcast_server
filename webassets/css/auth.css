@@ -1,7 +1,7 @@
 /* 登录 / 首次使用页共用样式（由原两页内联样式合并） */
 /* 主题变量：深色为原配色，浅色逐项对应，避免浅底近白字 */
 :root,[data-bs-theme="dark"]{color-scheme:dark;--bb-bg:#0d0d0f;--bb-bg-setup:radial-gradient(1200px 600px at 50% -10%,#13233a 0%,#0b0b0d 55%);--bb-card:#1e293b;--bb-card-setup:#1c1c1e;--bb-text:#e2e8f0;--bb-text-strong:#f5f5f7;--bb-sub:#94a3b8;--bb-muted:#8e8e93;--bb-label:#cbd5e1;--bb-input-bg:#0f172a;--bb-input-bg-setup:#2c2c2e;--bb-border:#334155;--bb-border-setup:#3a3a3c;--bb-btn-soft:#334155;--bb-err:#fca5a5;--bb-ok:#32d74b;--bb-shadow:rgba(0,0,0,.45);--bb-step:#3a3a3c;--bb-tips:#6e6e73}
-[data-bs-theme="light"]{color-scheme:light;--bb-bg:#f5f5f7;--bb-bg-setup:radial-gradient(1200px 600px at 50% -10%,#dbeafe 0%,#f5f5f7 55%);--bb-card:#ffffff;--bb-card-setup:#ffffff;--bb-text:#2c2c2e;--bb-text-strong:#111113;--bb-sub:#636366;--bb-muted:#636366;--bb-label:#3a3a3c;--bb-input-bg:#ffffff;--bb-input-bg-setup:#ffffff;--bb-border:#c7c7cc;--bb-border-setup:#c7c7cc;--bb-btn-soft:#ececf0;--bb-err:#dc2626;--bb-ok:#15803d;--bb-shadow:rgba(0,0,0,.16);--bb-step:#d9d9de;--bb-tips:#636366}
+[data-bs-theme="light"]{color-scheme:light;--bb-bg:#eceef1;--bb-bg-setup:radial-gradient(1200px 600px at 50% -10%,#bfdbfe 0%,#eceef1 55%);--bb-card:#ffffff;--bb-card-setup:#ffffff;--bb-text:#1c1c1e;--bb-text-strong:#000000;--bb-sub:#48484a;--bb-muted:#48484a;--bb-label:#1c1c1e;--bb-input-bg:#ffffff;--bb-input-bg-setup:#ffffff;--bb-border:#8e8e93;--bb-border-setup:#8e8e93;--bb-btn-soft:#dde1e7;--bb-err:#b91c1c;--bb-ok:#166534;--bb-shadow:rgba(0,0,0,.22);--bb-step:#b9bcc4;--bb-tips:#48484a}
 * { box-sizing: border-box; }
 
 body {
@@ -88,8 +88,8 @@ body.setup button {
   transition: opacity .15s;
 }
 body.setup button:hover { opacity: .9; }
-button:disabled { opacity: .6; cursor: default; }
-body.setup button:disabled { opacity: .5; cursor: not-allowed; }
+button:disabled { opacity: .72; cursor: default; }
+body.setup button:disabled { opacity: .72; cursor: not-allowed; }
 
 /* 语言切换按钮：固定在卡片右上角，不占文档流 */
 .card .lang-btn {
@@ -134,3 +134,10 @@ body.setup .info { color: var(--bb-muted); }
 /* 主题按钮在语言按钮左侧 */
 .card .theme-btn{position:absolute;top:14px;right:64px;width:auto;margin:0;padding:5px 10px;font-size:12px;line-height:1.2;border-radius:8px;background:var(--bb-btn-soft);color:var(--bb-text)}
 .card .theme-btn[data-mode="auto"]::after{content:"A";font-size:8px;font-weight:700;vertical-align:super;opacity:.75}
+
+/* 浅色主按钮与软按钮压深，文字不再发淡 */
+[data-bs-theme="light"] button{background:#4338ca}
+[data-bs-theme="light"] body.setup button,body.setup[data-bs-theme="light"] button{background:#0057b8}
+[data-bs-theme="light"] .card .lang-btn,[data-bs-theme="light"] .card .theme-btn{color:#111113;border:1px solid #8e8e93;font-weight:700}
+[data-bs-theme="light"] input::placeholder{color:#59595e;opacity:1}
+[data-bs-theme="light"] .err,[data-bs-theme="light"] .msg{font-weight:600}
