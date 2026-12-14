@@ -53,7 +53,7 @@ func certOwnerOnly(w http.ResponseWriter, r *http.Request, sess *auth.Session) b
 		writeErr(w, http.StatusForbidden, "owner only")
 		return false
 	}
-	if r.Method == http.MethodPost || r.URL.Path == "/api/cert/download" {
+	if r.Method == http.MethodPost {
 		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
 			writeErr(w, http.StatusForbidden, "cross-site request rejected")
 			return false
@@ -357,18 +357,36 @@ func readUploadFile(r *http.Request, field string) ([]byte, error) {
 	return b, nil
 }
 
-// handleCertDownload 证书+私钥打包 zip 下载（which=current/pending/record，
+// handleCertDownload 证书+私钥打包 zip 下载（POST JSON which=current/pending/record，
 // record 另带 fingerprint），owner-only 同源，审计记录。私钥随包下载，须妥善保管。
+// 用 POST 而非 GET：GET 可被跨站 <img>/链接触发（CSRF 下载）且指纹进 URL 日志/历史。
 func (s *Server) handleCertDownload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if !certOwnerOnly(w, r, sess) {
 		return
 	}
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	which := r.URL.Query().Get("which")
-	fingerprint := r.URL.Query().Get("fingerprint")
+	var req struct {
+		Which       string `json:"which"`
+		Fingerprint string `json:"fingerprint"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	if json.NewDecoder(r.Body).Decode(&req) != nil {
+		writeErr(w, http.StatusBadRequest, "请求体不合法")
+		return
+	}
+	which := strings.TrimSpace(req.Which)
+	fingerprint := strings.TrimSpace(req.Fingerprint)
+	if which != "current" && which != "pending" && which != "record" {
+		writeErr(w, http.StatusBadRequest, "which 不合法")
+		return
+	}
+	if which == "record" && !pki.ValidFingerprint(fingerprint) {
+		writeErr(w, http.StatusBadRequest, "证书指纹不合法")
+		return
+	}
 	certPEM, keyPEM, ok := s.Pki.Bundle(which, fingerprint)
 	if !ok {
 		writeErr(w, http.StatusNotFound, "证书不存在")

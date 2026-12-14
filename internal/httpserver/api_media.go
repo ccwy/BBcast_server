@@ -28,25 +28,94 @@ const (
 	mediaChunkBytes     = 8 << 20
 	maxChunkUploads     = 64
 	maxMediaUploads     = 3
-	// 浏览器上传按分片转发（前端每片 2MB），单片上限放宽到 64MB，整体文件大小不再限制
-	maxBrowserChunk = 64 << 20
+	// 浏览器上传按分片转发（前端每片 2MB），单片上限 64MB，整体上限 512MB：
+	// 分片在内存中转，无总量上限时登录用户可无限累积把内存打满。
+	maxBrowserChunk       = 64 << 20
+	maxBrowserUploadBytes = int64(512) << 20
+	// 所有进行中上传（设备分片+浏览器分片+设备整文件）的全局内存预算。
+	// 单文件上限 2GB 是落盘上限，不等于可以同时在内存里放多个 2GB。
+	maxMediaMemoryBytes = int64(1) << 30
 )
 
 // mediaUpload 中转分片内存缓冲：服务端只是中转，分片不落持久化目录。
 type mediaUpload struct {
 	deviceID string
 	taskID   string
-	buf      []byte
-	size     int64
-	updated  time.Time
+	// owner 上传所有者绑定：设备为 device:<id>，浏览器为 browser:<tenant>\x00<user>。
+	// uploadId 由客户端生成、可能碰撞或被猜测，只有所有者能续写/完成该上传。
+	owner string
+	// 浏览器上传绑定的目标目录与文件名，中途不得更换。
+	dir     string
+	name    string
+	buf     []byte
+	size    int64
+	updated time.Time
 }
 
 var (
 	mediaChunkMu sync.Mutex
 	mediaChunks  = map[string]*mediaUpload{}
+	// mediaMemoryUsed 当前所有进行中上传占用的内存预算（mediaChunkMu 保护）。
+	mediaMemoryUsed int64
 	// 限制同时写入的整文件上传数量，避免大量并发请求占满磁盘 IO。
 	mediaUploadSlots = make(chan struct{}, maxMediaUploads)
 )
+
+// deleteMediaChunkLocked 删除分片并释放其内存预算记账。调用方须持有 mediaChunkMu。
+func deleteMediaChunkLocked(id string) *mediaUpload {
+	up, ok := mediaChunks[id]
+	if !ok {
+		return nil
+	}
+	delete(mediaChunks, id)
+	mediaMemoryUsed -= up.size
+	if mediaMemoryUsed < 0 {
+		mediaMemoryUsed = 0
+	}
+	return up
+}
+
+// detachMediaChunkLocked 只摘除分片映射、不释放预算：finish 后 buf 仍在内存中
+// 交给 Save/SaveTemp，调用方须在落盘完成后 releaseMediaMemory(up.size)。
+func detachMediaChunkLocked(id string) *mediaUpload {
+	up := mediaChunks[id]
+	delete(mediaChunks, id)
+	return up
+}
+
+func expireMediaChunksLocked(now time.Time) {
+	for id, up := range mediaChunks {
+		if now.Sub(up.updated) > 30*time.Minute {
+			deleteMediaChunkLocked(id)
+		}
+	}
+}
+
+// reserveMediaMemory 为整文件上传预留全局内存预算；不足返回 false（调用方回 429）。
+func reserveMediaMemory(n int64) bool {
+	if n < 0 {
+		n = maxMediaMemoryBytes
+	}
+	mediaChunkMu.Lock()
+	defer mediaChunkMu.Unlock()
+	if mediaMemoryUsed+n > maxMediaMemoryBytes {
+		return false
+	}
+	mediaMemoryUsed += n
+	return true
+}
+
+func releaseMediaMemory(n int64) {
+	if n < 0 {
+		n = maxMediaMemoryBytes
+	}
+	mediaChunkMu.Lock()
+	mediaMemoryUsed -= n
+	if mediaMemoryUsed < 0 {
+		mediaMemoryUsed = 0
+	}
+	mediaChunkMu.Unlock()
+}
 
 var mediaContentTypes = map[string]string{
 	"jpg":  "image/jpeg",
@@ -286,6 +355,12 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusConflict, "task already has chunks")
 		return
 	}
+	q := r.URL.Query()
+	kind, source, ext, metaOK := task.ValidateUploadMeta(q.Get("kind"), q.Get("source"), q.Get("ext"))
+	if !metaOK {
+		writeErr(w, http.StatusForbidden, "upload metadata mismatch")
+		return
+	}
 	pub, err := base64.StdEncoding.DecodeString(dev.PubKeyB64)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
 		writeErr(w, http.StatusUnauthorized, "bad key")
@@ -303,15 +378,26 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusTooManyRequests, "上传任务过多，请稍后重试")
 		return
 	}
+	// 整文件先读进内存再验签落盘，必须占全局内存预算；未知长度按整预算预留（独占），
+	// 实际读到的字节超过预留即 413，不静默截断。
+	reserved := r.ContentLength
+	if reserved < 0 {
+		reserved = maxMediaMemoryBytes
+	}
+	if !reserveMediaMemory(reserved) {
+		writeErr(w, http.StatusTooManyRequests, "服务端上传内存预算不足，请稍后重试")
+		return
+	}
+	defer releaseMediaMemory(reserved)
 
 	h := sha256.New()
-	data, err := io.ReadAll(io.TeeReader(io.LimitReader(r.Body, maxDeviceMediaBytes+1), h))
+	data, err := io.ReadAll(io.TeeReader(io.LimitReader(r.Body, reserved+1), h))
 	n := int64(len(data))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "read body failed")
 		return
 	}
-	if n > maxDeviceMediaBytes {
+	if n > maxDeviceMediaBytes || n > reserved {
 		writeErr(w, http.StatusRequestEntityTooLarge, "文件过大")
 		return
 	}
@@ -322,18 +408,11 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	q := r.URL.Query()
 	name := strings.TrimSpace(q.Get("name"))
 	if len([]rune(name)) > 200 {
 		name = string([]rune(name)[:200])
 	}
-	source := q.Get("source")
-	switch source {
-	case "gallery", "files", "recording-device", "screenshot":
-	default:
-		source = "camera"
-	}
-	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), bytes.NewReader(data), 0)
+	item, err := s.Media.Save(name, kind, source, ext, bytes.NewReader(data), maxDeviceMediaBytes)
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -374,6 +453,11 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	q := r.URL.Query()
+	kind, source, ext, metaOK := task.ValidateUploadMeta(q.Get("kind"), q.Get("source"), q.Get("ext"))
+	if !metaOK {
+		writeErr(w, http.StatusForbidden, "upload metadata mismatch")
+		return
+	}
 	uploadID := strings.TrimSpace(q.Get("upload"))
 	if uploadID == "" || len(uploadID) > 80 || strings.ContainsAny(uploadID, "/\\") {
 		writeErr(w, http.StatusBadRequest, "bad upload id")
@@ -426,12 +510,7 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 
 	now := time.Now()
 	mediaChunkMu.Lock()
-	// 清理超过 30 分钟未完成的临时分片
-	for id, up := range mediaChunks {
-		if now.Sub(up.updated) > 30*time.Minute {
-			delete(mediaChunks, id)
-		}
-	}
+	expireMediaChunksLocked(now)
 	up := mediaChunks[uploadID]
 	if up == nil {
 		// 任务存在但内存分片状态没了，说明状态不一致（典型是服务端重启/被清理），
@@ -452,10 +531,10 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, code, reason)
 			return
 		}
-		up = &mediaUpload{deviceID: deviceID, taskID: task.ID}
+		up = &mediaUpload{deviceID: deviceID, taskID: task.ID, owner: "device:" + deviceID}
 		mediaChunks[uploadID] = up
 	}
-	if up.deviceID != deviceID || up.taskID != task.ID {
+	if up.owner != "device:"+deviceID || up.deviceID != deviceID || up.taskID != task.ID {
 		mediaChunkMu.Unlock()
 		writeErr(w, http.StatusForbidden, "device/task mismatch")
 		return
@@ -472,13 +551,19 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if up.size+int64(len(body)) > maxDeviceMediaBytes {
-		delete(mediaChunks, uploadID)
+		deleteMediaChunkLocked(uploadID)
 		mediaChunkMu.Unlock()
 		writeErr(w, http.StatusRequestEntityTooLarge, "文件过大")
 		return
 	}
+	if mediaMemoryUsed+int64(len(body)) > maxMediaMemoryBytes {
+		mediaChunkMu.Unlock()
+		writeErr(w, http.StatusTooManyRequests, "服务端上传内存预算不足，请稍后重试")
+		return
+	}
 	up.buf = append(up.buf, body...)
 	up.size += int64(len(body))
+	mediaMemoryUsed += int64(len(body))
 	up.updated = now
 	total := up.size
 	mediaChunkMu.Unlock()
@@ -490,22 +575,16 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	}
 
 	mediaChunkMu.Lock()
-	delete(mediaChunks, uploadID)
+	detachMediaChunkLocked(uploadID)
 	data := up.buf
 	mediaChunkMu.Unlock()
+	defer releaseMediaMemory(total)
 
 	name := strings.TrimSpace(q.Get("name"))
 	if len([]rune(name)) > 200 {
 		name = string([]rune(name)[:200])
 	}
-	source := q.Get("source")
-	switch source {
-	case "gallery", "files", "recording-device", "screenshot":
-	default:
-		source = "camera"
-	}
-	// maxBytes 传 0 表示不限制大小
-	item, err := s.Media.Save(name, q.Get("kind"), source, q.Get("ext"), bytes.NewReader(data), 0)
+	item, err := s.Media.Save(name, kind, source, ext, bytes.NewReader(data), maxDeviceMediaBytes)
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -518,9 +597,10 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleFileUpload 浏览器上传文件到设备当前目录（二进制 HTTP，不再使用 Base64）。
-// 支持分片：append=true 表示续写同一个文件；前端按 2MB 分片，因此不再限制单个文件大小。
-// 元数据通过 query params 传递，文件内容走 HTTP 二进制 body。
-// 服务端把分片写入临时文件，全部收完后让设备通过 HTTP 下载完整文件（二进制，无 Base64）。
+// 支持分片：append=true 表示续写同一个文件；前端按 2MB 分片。
+// 总量上限 512MB、单片上限 64MB，超限明确回 413，绝不静默截断后当完整文件下发。
+// uploadId 绑定所有者（租户+用户）与目标目录/文件名，他人不能续写或冒领完成。
+// 服务端把分片放内存中转，全部收完后让设备通过 HTTP 下载完整文件（二进制，无 Base64）。
 func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -529,7 +609,7 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 	q := r.URL.Query()
 	dir := strings.TrimSpace(q.Get("path"))
 	name := strings.TrimSpace(q.Get("name"))
-	if name == "" || strings.ContainsAny(name, "/\\") {
+	if name == "" || len([]rune(name)) > 200 || strings.ContainsAny(name, "/\\") || len(dir) > 1024 {
 		writeErr(w, http.StatusUnprocessableEntity, "文件名无效")
 		return
 	}
@@ -537,24 +617,32 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 	finish := q.Get("finish") == "1" || q.Get("finish") == "true"
 	uploadID := strings.TrimSpace(q.Get("upload"))
 	if uploadID == "" {
-		uploadID = name + "-" + sess.TenantID
+		if appendMode {
+			writeErr(w, http.StatusConflict, "upload not started")
+			return
+		}
+		uploadID = randomHex(16)
 	}
+	if len(uploadID) > 80 || strings.ContainsAny(uploadID, "/\\") {
+		writeErr(w, http.StatusBadRequest, "bad upload id")
+		return
+	}
+	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
 
-	// 读取二进制 body
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBrowserChunk))
+	// 读取二进制 body：多读 1 字节判定超限，超限 413 而不是截断。
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBrowserChunk+1))
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "read body failed")
 		return
 	}
+	if int64(len(body)) > maxBrowserChunk {
+		writeErr(w, http.StatusRequestEntityTooLarge, "分片过大")
+		return
+	}
 
-	// 用临时文件存储分片（复用 mediaChunks 机制）
 	now := time.Now()
 	mediaChunkMu.Lock()
-	for id, up := range mediaChunks {
-		if now.Sub(up.updated) > 30*time.Minute {
-			delete(mediaChunks, id)
-		}
-	}
+	expireMediaChunksLocked(now)
 	up := mediaChunks[uploadID]
 	if up == nil {
 		if appendMode {
@@ -567,25 +655,51 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 			writeErr(w, http.StatusTooManyRequests, "上传任务过多，请稍后重试")
 			return
 		}
-		up = &mediaUpload{deviceID: "", taskID: ""}
+		up = &mediaUpload{owner: owner, dir: dir, name: name}
 		mediaChunks[uploadID] = up
+	} else {
+		if up.owner != owner {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusForbidden, "upload owner mismatch")
+			return
+		}
+		if up.dir != dir || up.name != name {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusConflict, "upload target mismatch")
+			return
+		}
+		if !appendMode && up.size > 0 {
+			mediaChunkMu.Unlock()
+			writeErr(w, http.StatusConflict, "upload already started")
+			return
+		}
+	}
+	if up.size+int64(len(body)) > maxBrowserUploadBytes {
+		deleteMediaChunkLocked(uploadID)
+		mediaChunkMu.Unlock()
+		writeErr(w, http.StatusRequestEntityTooLarge, "文件过大（上限 512MB）")
+		return
+	}
+	if mediaMemoryUsed+int64(len(body)) > maxMediaMemoryBytes {
+		mediaChunkMu.Unlock()
+		writeErr(w, http.StatusTooManyRequests, "服务端上传内存预算不足，请稍后重试")
+		return
 	}
 	up.buf = append(up.buf, body...)
 	up.size += int64(len(body))
+	mediaMemoryUsed += int64(len(body))
 	up.updated = now
 	total := up.size
-	mediaChunkMu.Unlock()
-
 	if !finish {
+		mediaChunkMu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "received": total})
 		return
 	}
-
-	// 所有分片已收完：删除临时记录，让设备通过 HTTP 下载完整文件
-	mediaChunkMu.Lock()
-	delete(mediaChunks, uploadID)
+	detachMediaChunkLocked(uploadID)
 	data := up.buf
 	mediaChunkMu.Unlock()
+	defer releaseMediaMemory(total)
+
 	f := bytes.NewReader(data)
 	// 存为内容寻址制品，让设备用 /dl/<id> + 设备签名(X-BB-Device/X-BB-Sig) 下载。
 	// 复用 APK 推送同一条“设备鉴权下载”链路；原来的 /api/media/file/<id> 只认浏览器会话，设备下载会 401。

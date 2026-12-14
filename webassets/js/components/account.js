@@ -94,7 +94,7 @@ export async function openAccountModal() {
     const fail = (text) => { msg.className = 'small text-danger'; msg.textContent = text; };
     if (!cur) { fail(t('account_err_required')); current.input.focus(); return; }
     if (name.length < 3) { fail(t('account_err_username')); username.input.focus(); return; }
-    if (pwd && pwd.length < 6) { fail(t('account_err_password')); next.input.focus(); return; }
+    if (pwd && pwd.length < 8) { fail(t('account_err_password')); next.input.focus(); return; }
     if (pwd !== pwd2) { fail(t('account_err_mismatch')); confirm.input.focus(); return; }
     save.disabled = true;
     const old = save.textContent;

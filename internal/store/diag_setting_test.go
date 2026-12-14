@@ -37,3 +37,74 @@ func TestDiagExplicitSetPersists(t *testing.T) {
 		t.Fatalf("显式开启后应为 DiagSet=true, DiagOff=false，实际 %+v", got)
 	}
 }
+
+// 已吊销设备不能被 UpdateDevice 复活，身份字段不可改。
+func TestUpdateDeviceCannotReviveRevoked(t *testing.T) {
+	st := newTestStore(t)
+	if err := st.CreateDevice(Device{ID: "dev-1", TenantID: "t1", PubKeyB64: "pk1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteDevice("dev-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateDevice("dev-1", func(d *Device) {
+		d.Revoked = false
+		d.Online = true
+		d.PubKeyB64 = "pk2"
+		d.TenantID = "t2"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.DeviceByID("dev-1")
+	if !got.Revoked || got.Online || got.PubKeyB64 != "pk1" || got.TenantID != "t1" {
+		t.Fatalf("吊销/身份字段被改动: %+v", got)
+	}
+}
+
+// EnrollDevice 原子上限与同公钥复用/吊销拒绝。
+func TestEnrollDeviceLimitAndReuse(t *testing.T) {
+	st := newTestStore(t)
+	for i, pk := range []string{"pk1", "pk2"} {
+		_, created, err := st.EnrollDevice(Device{ID: "dev-" + pk, TenantID: "t1", PubKeyB64: pk}, 2)
+		if err != nil || !created {
+			t.Fatalf("enroll %d: created=%v err=%v", i, created, err)
+		}
+	}
+	if _, _, err := st.EnrollDevice(Device{ID: "dev-3", TenantID: "t1", PubKeyB64: "pk3"}, 2); err != ErrDeviceLimit {
+		t.Fatalf("超上限应 ErrDeviceLimit，实际 %v", err)
+	}
+	out, created, err := st.EnrollDevice(Device{ID: "dev-x", TenantID: "t1", PubKeyB64: "pk1", Name: "新名"}, 2)
+	if err != nil || created || out.ID != "dev-pk1" || out.Name != "新名" {
+		t.Fatalf("同公钥应复用: %+v created=%v err=%v", out, created, err)
+	}
+	if err := st.DeleteDevice("dev-pk1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.EnrollDevice(Device{ID: "dev-y", TenantID: "t1", PubKeyB64: "pk1"}, 2); err != ErrDeviceRevoked {
+		t.Fatalf("已吊销应 ErrDeviceRevoked，实际 %v", err)
+	}
+}
+
+// CreateFirstUser 并发只有一个成功。
+func TestCreateFirstUserAtomic(t *testing.T) {
+	st := newTestStore(t)
+	results := make(chan bool, 8)
+	for i := 0; i < 8; i++ {
+		go func() {
+			created, err := st.CreateFirstUser(User{ID: NewID(), TenantID: "t1", Username: "admin", PwdHash: "h", Salt: "s", Role: "owner"})
+			if err != nil {
+				t.Error(err)
+			}
+			results <- created
+		}()
+	}
+	n := 0
+	for i := 0; i < 8; i++ {
+		if <-results {
+			n++
+		}
+	}
+	if n != 1 || st.UserCount() != 1 {
+		t.Fatalf("应恰好一个建号成功，实际 %d userCount=%d", n, st.UserCount())
+	}
+}

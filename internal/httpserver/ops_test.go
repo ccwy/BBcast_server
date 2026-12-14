@@ -1,12 +1,22 @@
 package httpserver
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"bbcast/server/internal/artifact"
+	"bbcast/server/internal/auth"
+	"bbcast/server/internal/config"
+	"bbcast/server/internal/store"
 )
 
 // 每个页面路由都必须有对应的模板文件，避免新模块漏放模板后在线上 404。
@@ -84,8 +94,7 @@ func TestNewHandlersValidateEarly(t *testing.T) {
 // 否则 localStorage 里还有 token 时会在 / 与 /login 之间反复跳。
 func TestSessionCookieIsPersistent(t *testing.T) {
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "https://example.test/", nil)
-	setSessionCookie(rec, req, "tok-123")
+	setSessionCookie(rec, true, "tok-123")
 	cookies := rec.Result().Cookies()
 	if len(cookies) != 1 {
 		t.Fatalf("应下发 1 个 Cookie，实际 %d", len(cookies))
@@ -100,6 +109,9 @@ func TestSessionCookieIsPersistent(t *testing.T) {
 	if !c.HttpOnly {
 		t.Fatal("页面鉴权 Cookie 必须是 HttpOnly")
 	}
+	if !c.Secure {
+		t.Fatal("HTTPS 下页面鉴权 Cookie 必须是 Secure")
+	}
 }
 
 func TestRTCDeviceType(t *testing.T) {
@@ -113,5 +125,105 @@ func TestRTCDeviceType(t *testing.T) {
 		if got := rtcDeviceType(in); got != want {
 			t.Fatalf("rtcDeviceType(%q)=%q, want %q", in, got, want)
 		}
+	}
+}
+
+// /dl 签名必须带时间戳且 7 天内有效；文件名净化防响应头注入。
+func TestDownloadSignatureExpiry(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	art, err := artifact.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateDevice(store.Device{ID: "dev-1", TenantID: "t1",
+		PubKeyB64: base64.StdEncoding.EncodeToString(pub)}); err != nil {
+		t.Fatal(err)
+	}
+	sha, size, err := art.Save(strings.NewReader("hello-apk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateArtifact(store.Artifact{ID: "art-1", TenantID: "t1", SHA256: sha, Size: size,
+		Name: "evil\"\r\nSet-Cookie: x.apk", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st, Art: art}
+	get := func(ts string, sign bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "https://example.test/dl/art-1", nil)
+		req.Header.Set("X-BB-Device", "dev-1")
+		if ts != "" {
+			req.Header.Set("X-BB-Ts", ts)
+		}
+		if sign {
+			sig := ed25519.Sign(priv, []byte("BBCAST-DL-V1\x00art-1\x00"+ts))
+			req.Header.Set("X-BB-Sig", base64.StdEncoding.EncodeToString(sig))
+		}
+		w := httptest.NewRecorder()
+		s.handleDownload(w, req)
+		return w
+	}
+	now := strconv.FormatInt(time.Now().Unix(), 10)
+	w := get(now, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("有效签名应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+	if cd := w.Header().Get("Content-Disposition"); strings.ContainsAny(cd, "\r\n") || strings.Contains(cd, "Set-Cookie:") && strings.Contains(cd, "\n") {
+		t.Fatalf("Content-Disposition 未净化: %q", cd)
+	}
+	old := strconv.FormatInt(time.Now().Add(-8*24*time.Hour).Unix(), 10)
+	if w := get(old, true); w.Code != http.StatusForbidden {
+		t.Fatalf("过期签名应 403，实际 %d", w.Code)
+	}
+	if w := get("", false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("无时间戳签名应 401，实际 %d", w.Code)
+	}
+	// 旧协议（只签制品 ID）不得通过
+	req := httptest.NewRequest(http.MethodGet, "https://example.test/dl/art-1", nil)
+	req.Header.Set("X-BB-Device", "dev-1")
+	req.Header.Set("X-BB-Ts", now)
+	req.Header.Set("X-BB-Sig", base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte("art-1"))))
+	w = httptest.NewRecorder()
+	s.handleDownload(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("旧签名协议应 403，实际 %d", w.Code)
+	}
+}
+
+// 登录响应不回 token，只下发 HttpOnly Cookie。
+func TestLoginDoesNotReturnToken(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	salt, hash, err := auth.HashPassword("correct-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateUser(store.User{ID: "u1", TenantID: "t1", Username: "admin",
+		PwdHash: hash, Salt: salt, Role: "owner", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st, Auth: auth.NewManager(time.Hour), Cfg: &config.Config{TLS: true}}
+	req := httptest.NewRequest(http.MethodPost, "https://example.test/api/login",
+		strings.NewReader(`{"username":"admin","password":"correct-password"}`))
+	req.RemoteAddr = "203.0.113.9:1234"
+	w := httptest.NewRecorder()
+	s.handleLogin(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("登录应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "token") {
+		t.Fatalf("登录响应不应包含 token: %s", w.Body.String())
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].Value == "" {
+		t.Fatalf("应下发 HttpOnly 会话 Cookie: %+v", cookies)
 	}
 }

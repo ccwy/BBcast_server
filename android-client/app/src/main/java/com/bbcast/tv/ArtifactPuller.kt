@@ -1,7 +1,6 @@
 package com.bbcast.tv
 
 import android.content.Context
-import android.util.Base64
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
@@ -45,10 +44,11 @@ object ArtifactPuller {
                 client.sendPushStatus(pushId, "DOWNLOADING")
             }
             try {
-                val sig = Base64.encodeToString(client.sign(artifactId.toByteArray()), Base64.NO_WRAP)
+                val (ts, sig) = client.dlAuth(artifactId)
                 val req = Request.Builder()
                     .url(baseUrl.trimEnd('/') + url)
                     .header("X-BB-Device", deviceId)
+                    .header("X-BB-Ts", ts)
                     .header("X-BB-Sig", sig)
                     .build()
                 client.httpClient().newCall(req).execute().use { resp ->

@@ -49,7 +49,7 @@ const (
 	welcomeDomain  = "BBCAST-WELCOME-V1\x00"
 	rotateDomain   = "BBCAST-CERT-ROTATE-V1\x00"
 	maxChainCerts  = 10
-	maxHistoryRing = 128
+	maxHistoryRing = 64
 	maxScanFiles   = 128
 )
 
@@ -177,7 +177,7 @@ func Ensure(dir string) (*PKI, error) {
 				}
 			}
 			sort.Strings(names)
-			// 最多保留最近 128 环：更早的设备离线跨度放弃自动换证，防启动内存/链无限膨胀。
+			// 最多保留最近 64 环：更早的设备离线跨度放弃自动换证，防启动内存/链无限膨胀。
 			if len(names) > maxHistoryRing {
 				names = names[len(names)-maxHistoryRing:]
 			}
@@ -426,6 +426,12 @@ func (p *PKI) GeneratePending(years int, name string) (*Info, error) {
 	if years < 1 || years > 50 {
 		return nil, fmt.Errorf("证书年限须为1-50年")
 	}
+	p.mu.RLock()
+	full := len(p.records) >= maxCertRecords
+	p.mu.RUnlock()
+	if full {
+		return nil, fmt.Errorf("证书记录已达上限 %d 条，请先删除旧记录", maxCertRecords)
+	}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -440,14 +446,16 @@ func (p *PKI) GeneratePending(years int, name string) (*Info, error) {
 	}
 	now := time.Now()
 	tpl := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: name, Organization: []string{"BB Cast"}},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.AddDate(years, 0, 0),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: name, Organization: []string{"BB Cast"}},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.AddDate(years, 0, 0),
+		// 叶子证书而非 CA：IsCA=false 且无 CertSign，私钥泄漏也不能签发其他证书冒充信任根。
+		// 过渡链签名是应用层裸签名（不走 X.509 链校验），不依赖 CA 身份。
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-		IsCA:                  true,
+		IsCA:                  false,
 		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
@@ -464,6 +472,9 @@ func (p *PKI) GeneratePending(years int, name string) (*Info, error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if len(p.records) >= maxCertRecords {
+		return nil, fmt.Errorf("证书记录已达上限 %d 条，请先删除旧记录", maxCertRecords)
+	}
 	// 同名拒绝：当前/待更换/历史/记录里已有同名证书时不生成，避免名称混淆。
 	for _, e := range p.records {
 		if e.m != nil && certName(e.m.cert) == name {
@@ -525,6 +536,9 @@ func (p *PKI) UploadPending(certBytes, keyBytes []byte) (*Info, error) {
 	if m.fingerprint == p.cur.fingerprint {
 		return nil, fmt.Errorf("上传的证书与当前证书相同，无需更换")
 	}
+	if _, exists := p.records[m.fingerprint]; !exists && len(p.records) >= maxCertRecords {
+		return nil, fmt.Errorf("证书记录已达上限 %d 条，请先删除旧记录", maxCertRecords)
+	}
 	if err := p.writePendingLocked(m); err != nil {
 		return nil, err
 	}
@@ -543,6 +557,10 @@ func validateUploadLeaf(leaf *x509.Certificate, chain []*x509.Certificate, key c
 	case x509.MD2WithRSA, x509.MD5WithRSA, x509.SHA1WithRSA, x509.DSAWithSHA1, x509.ECDSAWithSHA1:
 		return fmt.Errorf("证书签名算法过弱（%s），请重新签发", leaf.SignatureAlgorithm)
 	}
+	// 拒绝 CA 叶子：服务端证书不该有签发能力，CA 私钥放服务端泄漏面过大。
+	if leaf.IsCA || leaf.KeyUsage&x509.KeyUsageCertSign != 0 {
+		return fmt.Errorf("证书是 CA 证书（IsCA/CertSign），不能用作服务端叶子证书，请签发普通服务端证书")
+	}
 	if len(leaf.ExtKeyUsage) > 0 && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) {
 		return fmt.Errorf("证书 ExtKeyUsage 不含 ServerAuth，不能用作服务端证书")
 	}
@@ -551,8 +569,15 @@ func validateUploadLeaf(leaf *x509.Certificate, chain []*x509.Certificate, key c
 	}
 	switch k := key.(type) {
 	case *rsa.PrivateKey:
-		if k.N.BitLen() < 2048 {
-			return fmt.Errorf("RSA 密钥过弱（%d 位，须 >=2048）", k.N.BitLen())
+		if k.N.BitLen() < 2048 || k.N.BitLen() > 8192 {
+			return fmt.Errorf("RSA 密钥长度不合规（%d 位，须 2048-8192）", k.N.BitLen())
+		}
+		// 公钥指数校验：偶数/过小是无效或弱密钥，过大（>2^31-1）可被用来拖慢验签。
+		if k.E < 3 || k.E%2 == 0 || k.E > 2147483647 {
+			return fmt.Errorf("RSA 公钥指数不合规（%d，须为 3 到 2147483647 的奇数）", k.E)
+		}
+		if err := k.Validate(); err != nil {
+			return fmt.Errorf("RSA 私钥校验失败: %w", err)
 		}
 	case *ecdsa.PrivateKey:
 		switch k.Curve {
@@ -635,7 +660,7 @@ func (p *PKI) rotateLocked() (steps []Step, err error) {
 	}
 	old := p.cur
 	// 历次旧证书按更换顺序存 history/NNNNNN/（含本次的 old），过渡链重启后仍完整；
-	// 最多保留最近 128 环，更早的离线设备放弃自动换证（与 Ensure 加载上限一致）。
+	// 最多保留最近 64 环，更早的离线设备放弃自动换证（与 Ensure 加载上限一致）。
 	chain := append(append([]*material{}, p.history...), old)
 	if len(chain) > maxHistoryRing {
 		chain = chain[len(chain)-maxHistoryRing:]

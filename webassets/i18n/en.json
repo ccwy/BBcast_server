@@ -469,7 +469,7 @@
   "account_saved": "Saved. The new login takes effect next time.",
   "account_err_required": "Enter your current password",
   "account_err_username": "Username must be at least 3 characters",
-  "account_err_password": "New password must be at least 6 characters",
+  "account_err_password": "New password must be at least 8 characters",
   "account_err_mismatch": "New passwords do not match",
   "account_err_generic": "Change failed: {0}",
   "server_version": "Server version",

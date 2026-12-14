@@ -22,7 +22,7 @@ async function submit() {
   const p = $('#p').value, p2 = $('#p2').value;
   setMsg('');
   if (username.length < 3) { setMsg(t('setup_err_user'), 'err'); return; }
-  if (p.length < 6) { setMsg(t('setup_err_pass'), 'err'); return; }
+  if (p.length < 8) { setMsg(t('setup_err_pass'), 'err'); return; }
   if (p !== p2) { setMsg(t('setup_err_match'), 'err'); return; }
 
   btn.disabled = true;
@@ -55,7 +55,7 @@ async function submit() {
         body: JSON.stringify({ username, password: p }),
       });
       const lj = await lr.json().catch(() => ({}));
-      if (lr.ok && lj.token) {
+      if (lr.ok) {
         // 登录响应已下发 HttpOnly Cookie，直接进首页即可。
         location.replace('/');
         return;

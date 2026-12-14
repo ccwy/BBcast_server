@@ -121,6 +121,10 @@ func (s *Server) handleRecordingStart(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 	name := strings.TrimSpace(req.Name)
+	if len([]rune(name)) > 200 {
+		writeErr(w, http.StatusUnprocessableEntity, "名称过长")
+		return
+	}
 	if mode == "device" {
 		if name == "" {
 			name = "设备录音-" + time.Now().Format("20060102-150405")

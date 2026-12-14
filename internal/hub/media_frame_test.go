@@ -106,3 +106,40 @@ func TestFanoutBinaryFrameDispatchesAudioAndCamera(t *testing.T) {
 	default:
 	}
 }
+
+func TestUnregisterIfSameKeepsNewConn(t *testing.T) {
+	h := New()
+	old := &DeviceConn{ID: "d1", closed: make(chan struct{}), send: make(chan outMsg, 1)}
+	// conn 为 nil 时 Close 会 panic，用带缓冲的假连接不可行；直接验证注册表语义：
+	// 新连接替换旧连接后，旧连接的 UnregisterIfSame 不得注销新连接。
+	// 这里手动放入注册表避开 Close 路径。
+	newConn := &DeviceConn{ID: "d1", closed: make(chan struct{}), send: make(chan outMsg, 1)}
+	h.mu.Lock()
+	h.devices["d1"] = newConn
+	h.mu.Unlock()
+	h.UnregisterIfSame("d1", old)
+	if got, ok := h.Get("d1"); !ok || got != newConn {
+		t.Fatal("旧连接清理不得注销新连接")
+	}
+}
+
+func TestAddBrowserEmptyDeviceNotSubscribed(t *testing.T) {
+	h := New()
+	b := &Browser{TenantID: "t1", DeviceID: "", send: make(chan outMsg, 1), closed: make(chan struct{})}
+	h.AddBrowser(b)
+	h.FanoutState("t1", "d1", []byte(`{"x":1}`))
+	select {
+	case msg := <-b.send:
+		t.Fatalf("空设备浏览器不应收到推送: %s", msg.data)
+	default:
+	}
+	// 绑定其它设备的浏览器也不应收到
+	b2 := &Browser{TenantID: "t1", DeviceID: "d2", send: make(chan outMsg, 1), closed: make(chan struct{})}
+	h.AddBrowser(b2)
+	h.FanoutState("t1", "d1", []byte(`{"x":1}`))
+	select {
+	case msg := <-b2.send:
+		t.Fatalf("其它设备浏览器不应收到推送: %s", msg.data)
+	default:
+	}
+}

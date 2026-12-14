@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -48,7 +49,7 @@ func main() {
 	// 缺失、无法解析、或两者不配对都会直接拒绝启动，绝不自动生成或覆盖——
 	// 一旦静默换了一套新密钥，所有已分发客户端内置的公钥就全部作废，设备再也入不了网。
 	// 放在最前面，既不产生任何数据文件，也让 docker logs 第一屏就能看到问题。
-	if err := os.MkdirAll(cfg.CertDir, 0o755); err != nil {
+	if err := ensureSecureDir(cfg.CertDir); err != nil {
 		log.Fatalf("创建证书目录失败（%s）: %v", cfg.CertDir, err)
 	}
 	// 兼容旧布局：证书还在数据根目录时直接读旧位置，只打一条迁移提示，不先报一次“加载失败”吓人
@@ -61,7 +62,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("服务端证书不可用，拒绝启动: %v", err)
 	}
-	if err := os.MkdirAll(cfg.ClientAPKDir, 0o755); err != nil {
+	if err := ensureSecureDir(cfg.ClientAPKDir); err != nil {
 		log.Fatalf("创建客户端升级包目录失败（%s）: %v", cfg.ClientAPKDir, err)
 	}
 	if cfg.ClientAPKURL != "" {
@@ -89,6 +90,9 @@ func main() {
 	// 首次使用：若库中没有账号，且未用 -admin-pass 预置，则进入 /setup 向导，由使用者自行设置管理员账号密码
 	if st.UserCount() == 0 {
 		if cfg.AdminPass != "" {
+			if len(cfg.AdminPass) < auth.MinPasswordLen {
+				log.Fatalf("-admin-pass 至少 %d 位", auth.MinPasswordLen)
+			}
 			salt, hash, err := auth.HashPassword(cfg.AdminPass)
 			if err != nil {
 				log.Fatalf("生成密码失败: %v", err)
@@ -97,7 +101,7 @@ func main() {
 				ID: store.NewID(), TenantID: "tenant-default", Username: cfg.AdminUser,
 				PwdHash: hash, Salt: salt, Role: "owner", CreatedAt: time.Now(),
 			}
-			if err := st.CreateUser(u); err != nil {
+			if _, err := st.CreateFirstUser(u); err != nil {
 				log.Fatalf("创建管理员失败: %v", err)
 			}
 			log.Printf("已按 -admin-pass 初始化默认租户 tenant-default 与管理员 %q", cfg.AdminUser)
@@ -230,8 +234,17 @@ func main() {
 	}
 }
 
+const (
+	// maxConcurrentConns 全局并发连接上限，防连接洪泛耗尽文件描述符/内存。
+	maxConcurrentConns = 1024
+	// peekTimeout 首字节等待上限，防慢速连接长期占位（slowloris）。
+	peekTimeout = 10 * time.Second
+)
+
 // serveDual 在一个监听端口上同时支持「明文 HTTP」与「TLS(HTTPS/WSS)」：
 // 依据连接首字节判断——0x16 为 TLS 握手；否则按明文 HTTP 处理。
+// 明文是否放行由 httpserver 按 cfg.TLS 与来源判定（公网明文 308 跳转 HTTPS，
+// 私网/回环反代回源放行），这里只做协议分流与连接治理。
 func serveDual(handler http.Handler, addr string, tlsCfg *tls.Config) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -240,17 +253,33 @@ func serveDual(handler http.Handler, addr string, tlsCfg *tls.Config) error {
 	log.Printf("统一端口(HTTP + HTTPS 自适应) 监听 %s —— 网页控制台 + 设备 Agent 复用同一端口", addr)
 	plainCh := make(chan net.Conn, 128)
 	tlsCh := make(chan net.Conn, 128)
+	sem := make(chan struct{}, maxConcurrentConns)
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
-				return
+				if errors.Is(err, net.ErrClosed) {
+					return
+				}
+				log.Printf("[连接] Accept 失败（稍后重试）: %v", err)
+				time.Sleep(100 * time.Millisecond)
+				continue
 			}
+			select {
+			case sem <- struct{}{}:
+			default:
+				log.Printf("[连接] %s 被拒绝：并发连接已达上限 %d", c.RemoteAddr(), maxConcurrentConns)
+				c.Close()
+				continue
+			}
+			lc := &limitedConn{Conn: c, release: func() { <-sem }}
 			go func(c net.Conn) {
 				bc := &prefixConn{Conn: c, r: bufio.NewReaderSize(c, 512)}
+				_ = c.SetReadDeadline(time.Now().Add(peekTimeout))
 				first, err := bc.r.Peek(1)
+				_ = c.SetReadDeadline(time.Time{})
 				if err != nil {
-					// 设备连上来立刻断开/被重置：过去这里静默 Close，日志里什么都看不到。
+					// 设备连上来立刻断开/被重置/超时未发数据：记录并关闭，释放连接名额。
 					log.Printf("[连接] %s 未发送任何数据即断开: %v", c.RemoteAddr(), err)
 					c.Close()
 					return
@@ -260,22 +289,51 @@ func serveDual(handler http.Handler, addr string, tlsCfg *tls.Config) error {
 				} else {
 					plainCh <- bc
 				}
-			}(c)
+			}(lc)
 		}
 	}()
 	// 禁用 HTTP/2 ALPN：gorilla/websocket 仅支持 HTTP/1.1。
 	nextProto := make(map[string]func(*http.Server, *tls.Conn, http.Handler))
+	// 不设 ReadTimeout/WriteTimeout：WebSocket 长连接与大文件传输需要长时连接；
+	// 用 ReadHeaderTimeout 防慢速请求头、IdleTimeout 回收空闲 keep-alive、
+	// MaxHeaderBytes 限制请求头体积。
+	newServer := func(prefix string) *http.Server {
+		return &http.Server{
+			Handler: handler, TLSConfig: tlsCfg, TLSNextProto: nextProto,
+			ReadHeaderTimeout: 15 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+			MaxHeaderBytes:    64 << 10,
+			ErrorLog:          log.New(os.Stderr, prefix, log.LstdFlags),
+		}
+	}
+	tlsSrv := newServer("[TLS] ")
+	plainSrv := newServer("[HTTP] ")
 	// 自定义 ErrorLog：TLS 握手失败（证书不被设备接受、协议不匹配、连接被重置）都会打到 docker logs。
-	tlsSrv := &http.Server{
-		Handler: handler, TLSConfig: tlsCfg, TLSNextProto: nextProto,
-		ErrorLog: log.New(os.Stderr, "[TLS] ", log.LstdFlags),
-	}
-	plainSrv := &http.Server{
-		Handler: handler, TLSNextProto: nextProto,
-		ErrorLog: log.New(os.Stderr, "[HTTP] ", log.LstdFlags),
-	}
 	go func() { _ = tlsSrv.Serve(&chanListener{ch: tlsCh, addr: ln.Addr(), done: make(chan struct{})}) }()
 	return plainSrv.Serve(&chanListener{ch: plainCh, addr: ln.Addr(), done: make(chan struct{})})
+}
+
+// limitedConn 关闭时释放全局连接名额（只释放一次）。
+type limitedConn struct {
+	net.Conn
+	release func()
+	once    sync.Once
+}
+
+func (c *limitedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
+}
+
+// ensureSecureDir 创建目录并收紧为 0700（证书/升级包/数据目录含敏感文件）。
+// 已存在目录的 chmod 失败不阻断启动（卷挂载权限特殊时由部署方负责）。
+func ensureSecureDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o700)
+	return nil
 }
 
 // prefixConn 保留已被 Peek 的缓冲，Read 走 buffered reader。

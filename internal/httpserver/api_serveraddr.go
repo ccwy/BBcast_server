@@ -3,8 +3,10 @@ package httpserver
 import (
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,19 +14,61 @@ import (
 	"bbcast/server/internal/store"
 )
 
+// normalizeServerAddr 校验并规范化服务端地址：限长 512、无空白/控制字符、
+// scheme 仅 http/https、无 userinfo/query/fragment、host 为合法域名或 IP、端口 1-65535。
 func normalizeServerAddr(raw string) (string, bool) {
 	t := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), "/"))
-	if t == "" || len(t) > 512 || strings.ContainsAny(t, " \t\r\n") {
+	if t == "" || len(t) > 512 {
 		return "", false
+	}
+	for _, r := range t {
+		if r <= 0x20 || r == 0x7f {
+			return "", false
+		}
 	}
 	if !strings.Contains(t, "://") {
 		t = "https://" + t
 	}
 	u, err := url.Parse(t)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" {
 		return "", false
 	}
+	host := u.Hostname()
+	if host == "" || len(host) > 253 {
+		return "", false
+	}
+	if net.ParseIP(host) == nil {
+		// 域名：标签为字母数字与连字符、不以连字符开头结尾、无空标签。
+		for _, label := range strings.Split(host, ".") {
+			if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+				return "", false
+			}
+			for _, r := range label {
+				if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+					return "", false
+				}
+			}
+		}
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", false
+		}
+	}
 	return strings.TrimSuffix(t, "/"), true
+}
+
+// pruneServerAddrChanges 地址变更记录每租户只保留最近 500 条（store 无删除接口，
+// 经其导出的 DB() 直接清理；设备反复翻地址不能把表写爆）。
+func pruneServerAddrChanges(st *store.Store, tenantID string) {
+	if st == nil || st.DB() == nil {
+		return
+	}
+	_, _ = st.DB().Exec(`DELETE FROM server_addr_changes WHERE tenant_id=? AND id NOT IN
+		(SELECT id FROM server_addr_changes WHERE tenant_id=? ORDER BY created_at DESC, id DESC LIMIT 500)`,
+		tenantID, tenantID)
 }
 
 func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -75,8 +119,23 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 		AddrInput  *bool  `json:"addrInput"`
 		ServerAddr string `json:"serverAddr"`
 	}
-	if json.NewDecoder(r.Body).Decode(&req) != nil || req.ID == "" {
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	if json.NewDecoder(r.Body).Decode(&req) != nil || req.ID == "" || len(req.ID) > 128 || len(req.ServerAddr) > 512 {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	// 先校验全部输入再落库：地址不合法时 addrInput 也不得先行写入造成半更新。
+	addr := ""
+	if strings.TrimSpace(req.ServerAddr) != "" {
+		var valid bool
+		addr, valid = normalizeServerAddr(req.ServerAddr)
+		if !valid {
+			writeErr(w, http.StatusUnprocessableEntity, "invalid server address")
+			return
+		}
+	}
+	if req.AddrInput == nil && addr == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "nothing to update")
 		return
 	}
 	d, ok := s.St.DeviceByID(req.ID)
@@ -85,8 +144,22 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 		return
 	}
 	data := map[string]any{}
+	old := d.ServerAddr
+	_ = s.St.UpdateDevice(req.ID, func(dv *store.Device) {
+		if dv.Revoked {
+			return
+		}
+		if req.AddrInput != nil {
+			dv.AddrInputSet = true
+			dv.AddrInputShow = *req.AddrInput
+		}
+		if addr != "" {
+			dv.ServerAddr = addr
+			dv.AddrInputSet = true
+			dv.AddrInputShow = false
+		}
+	})
 	if req.AddrInput != nil {
-		_ = s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.AddrInputSet = true; dv.AddrInputShow = *req.AddrInput })
 		data["addrInput"] = *req.AddrInput
 		// 地址页显式操作带 force：开启时客户端清掉确认保存后的临时隐藏重新显示；
 		// 握手 cfg 重放不带 force，不顶掉临时隐藏
@@ -94,27 +167,13 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 		s.St.Audit("device.addr_input", map[string]any{"deviceId": req.ID, "show": *req.AddrInput})
 		log.Printf("[地址] deviceId=%s 服务端%s客户端地址输入框", req.ID, map[bool]string{true: "显示", false: "隐藏"}[*req.AddrInput])
 	}
-	if strings.TrimSpace(req.ServerAddr) != "" {
-		addr, valid := normalizeServerAddr(req.ServerAddr)
-		if !valid {
-			writeErr(w, http.StatusUnprocessableEntity, "invalid server address")
-			return
-		}
-		old := d.ServerAddr
-		_ = s.St.UpdateDevice(req.ID, func(dv *store.Device) {
-			dv.ServerAddr = addr
-			dv.AddrInputSet = true
-			dv.AddrInputShow = false
-		})
+	if addr != "" {
 		_ = s.St.AddServerAddrChange(store.ServerAddrChange{TenantID: sess.TenantID, DeviceID: req.ID, OldAddr: old, NewAddr: addr, Source: "server", Actor: sess.UserID, CreatedAt: time.Now()})
+		pruneServerAddrChanges(s.St, sess.TenantID)
 		s.St.Audit("device.server_addr", map[string]any{"deviceId": req.ID, "old": old, "new": addr})
-		log.Printf("[地址] deviceId=%s 服务端修改连接地址：%s -> %s", req.ID, old, addr)
+		log.Printf("[地址] deviceId=%s 服务端修改连接地址：%q -> %q", req.ID, old, addr)
 		data["serverAddr"] = addr
 		data["addrInput"] = false
-	}
-	if len(data) == 0 {
-		writeErr(w, http.StatusUnprocessableEntity, "nothing to update")
-		return
 	}
 	sent := false
 	if dc, online := s.H.Get(req.ID); online {

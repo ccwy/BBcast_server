@@ -7,9 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"sync"
 	"time"
 )
+
+// MinPasswordLen 新密码最少长度（初始化/改密/预置管理员统一）。
+const MinPasswordLen = 8
 
 const (
 	iterations = 120000
@@ -43,6 +47,9 @@ func PBKDF2(password, salt []byte, iter, length int) []byte {
 }
 
 func HashPassword(password string) (saltB64, hashB64 string, err error) {
+	if len(password) < MinPasswordLen {
+		return "", "", errors.New("密码至少 8 位")
+	}
 	salt := make([]byte, 16)
 	if _, err = rand.Read(salt); err != nil {
 		return "", "", err
@@ -52,24 +59,30 @@ func HashPassword(password string) (saltB64, hashB64 string, err error) {
 }
 
 func VerifyPassword(password, saltB64, hashB64 string) bool {
+	// 空盐/空哈希绝不能通过：空哈希时 PBKDF2 输出长度为 0，
+	// hmac.Equal(空,空) 为 true，任意密码都会被判正确。
+	if saltB64 == "" || hashB64 == "" {
+		return false
+	}
 	salt, err := base64.StdEncoding.DecodeString(saltB64)
-	if err != nil {
+	if err != nil || len(salt) == 0 {
 		return false
 	}
 	want, err := base64.StdEncoding.DecodeString(hashB64)
-	if err != nil {
+	if err != nil || len(want) != keyLen {
 		return false
 	}
 	got := PBKDF2([]byte(password), salt, iterations, len(want))
 	return hmac.Equal(got, want)
 }
 
-func RandomToken() string {
+// RandomToken 生成会话令牌。随机源失败必须报错，绝不降级为时间等可预测值。
+func RandomToken() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		return hex.EncodeToString([]byte(time.Now().String()))
+		return "", err
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b), nil
 }
 
 type Session struct {
@@ -94,9 +107,13 @@ func NewManager(ttl time.Duration) *Manager {
 	return &Manager{sessions: make(map[string]*Session), ttl: ttl}
 }
 
-func (m *Manager) Create(userID, tenantID, role string) *Session {
+func (m *Manager) Create(userID, tenantID, role string) (*Session, error) {
+	token, err := RandomToken()
+	if err != nil {
+		return nil, err
+	}
 	s := &Session{
-		Token:     RandomToken(),
+		Token:     token,
 		UserID:    userID,
 		TenantID:  tenantID,
 		Role:      role,
@@ -105,7 +122,7 @@ func (m *Manager) Create(userID, tenantID, role string) *Session {
 	m.mu.Lock()
 	m.sessions[s.Token] = s
 	m.mu.Unlock()
-	return s
+	return s, nil
 }
 
 func (m *Manager) Get(token string) *Session {
@@ -169,14 +186,15 @@ func HashEnrollCode(code string) string {
 
 const codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
-func GenerateEnrollCode() string {
+// GenerateEnrollCode 生成一次性入网码。随机源失败必须报错，绝不降级为固定码。
+func GenerateEnrollCode() (string, error) {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
-		return "BB000000"
+		return "", err
 	}
 	out := make([]byte, len(b))
 	for i, v := range b {
 		out[i] = codeAlphabet[int(v)%len(codeAlphabet)]
 	}
-	return string(out)
+	return string(out), nil
 }

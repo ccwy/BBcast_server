@@ -30,10 +30,13 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		deviceID = ""
 	}
 	b := hub.NewBrowser(sess.TenantID, deviceID, conn)
-	s.H.AddBrowser(b)
+	// 无设备时不订阅推送（hub 亦拒绝空设备订阅），避免收到全部设备消息。
+	if deviceID != "" {
+		s.H.AddBrowser(b)
+		// 观看者（重）连回：取消该设备待执行的采集兜底停止。
+		s.captureBrowserBack(deviceID)
+	}
 	b.StartWriter()
-	// 观看者（重）连回：取消该设备待执行的采集兜底停止。
-	s.captureBrowserBack(deviceID)
 	defer func() {
 		s.H.RemoveBrowser(b)
 		b.Close()
@@ -114,8 +117,11 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		switch m["type"] {
 		case "screen":
 			op, _ := m["op"].(string)
+			if !wsScreenOps[op] {
+				continue
+			}
 			args := map[string]any{}
-			if fps, ok := m["fps"]; ok {
+			if fps, ok := m["fps"].(float64); ok && fps >= 1 && fps <= 60 {
 				args["fps"] = fps
 			}
 			err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "screen_" + op, "args": args})
@@ -127,6 +133,9 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "key", "args": map[string]any{"key": m["key"]}})
 		case "audio":
 			op, _ := m["op"].(string)
+			if op != "start" && op != "stop" {
+				continue
+			}
 			args := map[string]any{}
 			if src, ok := m["source"]; ok {
 				args["source"] = src
@@ -135,6 +144,9 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			s.noteCaptureOp(sess.TenantID, deviceID, "audio_"+op, err == nil, true, nil)
 		case "location":
 			op, _ := m["op"].(string)
+			if op != "start" && op != "stop" {
+				continue
+			}
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_" + op, "args": map[string]any{}})
 		case "talk_stop":
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_play_stop", "args": map[string]any{}})
@@ -158,6 +170,14 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			}
 		}
 	}
+}
+
+// wsScreenOps 浏览器 WS 允许下发的屏幕指令后缀白名单（拼成 screen_<op>），
+// 防止登录会话借前缀拼接调用任意设备 op。
+var wsScreenOps = map[string]bool{
+	"start": true, "stop": true, "fps": true,
+	"virtual_start": true, "virtual_stop": true,
+	"shot_start": true, "shot_stop": true,
 }
 
 // rtcDeviceType 把浏览器侧的 rtc_offer/rtc_answer/rtc_ice/rtc_cancel

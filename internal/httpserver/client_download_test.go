@@ -24,7 +24,7 @@ func TestDownloadClientAPKDirect(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}}
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true} // httptest 回环源，测试放行 SSRF 校验
 	name, size, err := s.downloadClientAPK(context.Background(), srv.URL+"/download")
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func TestResolveClientDownloadMirrorLatest(t *testing.T) {
 	if os.Getenv("BB_TEST_NETWORK") == "" {
 		t.Skip("set BB_TEST_NETWORK=1 to run network test")
 	}
-	target, name, err := resolveClientDownload(context.Background(), "https://gh-proxy.com/https://github.com/termux/termux-app/releases/latest")
+	target, name, err := resolveClientDownload(context.Background(), "https://gh-proxy.com/https://github.com/termux/termux-app/releases/latest", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestDownloadClientAPKProgress(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}}
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true} // httptest 回环源，测试放行 SSRF 校验
 	var lastRead, lastTotal int64
 	name, size, err := s.downloadClientAPKProgress(context.Background(), srv.URL+"/download", func(read, total int64) {
 		lastRead, lastTotal = read, total
@@ -107,9 +107,9 @@ func TestClientDownloadJobRunsInBackground(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}}
-	id := s.startClientDownloadJob(srv.URL + "/download") // 立即返回 id，下载与调用方解耦
-	if id == "" {
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true} // httptest 回环源，测试放行 SSRF 校验
+	id, ok := s.startClientDownloadJob(srv.URL + "/download")                        // 立即返回 id，下载与调用方解耦
+	if !ok || id == "" {
 		t.Fatal("empty job id")
 	}
 
@@ -135,4 +135,29 @@ func TestClientDownloadJobRunsInBackground(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("download job did not finish in time")
+}
+
+func TestValidateDownloadURLBlocksPrivate(t *testing.T) {
+	for _, raw := range []string{
+		"http://127.0.0.1:23676/admin",
+		"http://10.0.0.5/app.apk",
+		"http://192.168.1.1/app.apk",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://[::1]/app.apk",
+		"http://[fe80::1]/app.apk",
+		"http://100.64.0.1/app.apk",
+		"https://user:pass@203.0.113.10/app.apk",
+		"ftp://203.0.113.10/app.apk",
+	} {
+		if err := validateDownloadURL(context.Background(), raw, false); err == nil {
+			t.Errorf("应拒绝 SSRF 地址 %s", raw)
+		}
+	}
+	if err := validateDownloadURL(context.Background(), "https://203.0.113.10/app.apk", false); err == nil {
+		// 203.0.113.0/24 是 TEST-NET-3 保留段，同样拒绝
+		t.Error("保留段地址应拒绝")
+	}
+	if err := validateDownloadURL(context.Background(), "https://8.8.8.8/app.apk", false); err != nil {
+		t.Errorf("公网地址不应拒绝: %v", err)
+	}
 }

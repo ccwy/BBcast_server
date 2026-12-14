@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -46,21 +47,36 @@ type Store struct {
 	metaMu    sync.RWMutex
 	userCount int
 	settings  map[string]string
+
+	// devWriteMu 串行化设备写路径（入网创建/更新/吊销/上下线），
+	// 防止并发读-改-写把已吊销设备“复活”或绕过设备上限。
+	devWriteMu sync.Mutex
 }
 
+// ErrDeviceLimit 设备数达到上限（入网拒绝新建）。
+var ErrDeviceLimit = errors.New("device limit reached")
+
+// ErrDeviceRevoked 该公钥设备已被吊销，禁止重新入网。
+var ErrDeviceRevoked = errors.New("device revoked")
+
+// NewID 生成随机 ID。随机源失败直接 panic：降级为时间等可预测值会让
+// 用户/设备/制品 ID 可被猜测，宁可让进程显式失败也不能静默降级。
 func NewID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return hex.EncodeToString([]byte(time.Now().String()))
+		panic("crypto/rand unavailable: " + err.Error())
 	}
 	return hex.EncodeToString(b[:])
 }
 
 // Load 打开（或创建）<dir>/bbcast.db，初始化内存态，返回 Store。
 func Load(dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// 数据目录含数据库/证书/媒体，权限收紧为 0700；已存在目录一并收紧（best effort，
+	// 卷挂载权限特殊时不因 chmod 失败拒绝启动）。
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	_ = os.Chmod(dir, 0o700)
 	db, err := openDB(dir)
 	if err != nil {
 		return nil, err
@@ -218,6 +234,27 @@ func (s *Store) CreateUser(u User) error {
 	return err
 }
 
+// CreateFirstUser 原子地创建第一个用户：仅当 users 表为空时插入。
+// 单条 INSERT...WHERE NOT EXISTS 在 SQLite 内原子执行，并发 setup 请求
+// 只有一个能成功，其余返回 created=false，杜绝初始化抢占竞态。
+func (s *Store) CreateFirstUser(u User) (created bool, err error) {
+	res, err := s.db.Exec(
+		`INSERT INTO users(id,tenant_id,username,pwd_hash,salt,role,created_at)
+		 SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM users)`,
+		u.ID, u.TenantID, u.Username, u.PwdHash, u.Salt, u.Role, timeToMs(u.CreatedAt))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return false, nil
+	}
+	s.metaMu.Lock()
+	s.userCount = 1
+	s.metaMu.Unlock()
+	return true, nil
+}
+
 // ResetUsers 清空所有用户（应急恢复：BBCAST_RESET_USERS=1）。
 func (s *Store) ResetUsers() error {
 	_, err := s.db.Exec(`DELETE FROM users`)
@@ -313,6 +350,8 @@ func (s *Store) cacheDevice(d Device) {
 }
 
 func (s *Store) CreateDevice(d Device) error {
+	s.devWriteMu.Lock()
+	defer s.devWriteMu.Unlock()
 	_, err := s.db.Exec(
 		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
@@ -354,6 +393,11 @@ func (s *Store) DevicesByTenant(tenant string) []Device {
 }
 
 func (s *Store) SetDeviceOnline(id string, online bool, lastSeen time.Time) error {
+	s.devWriteMu.Lock()
+	defer s.devWriteMu.Unlock()
+	if d, ok := s.DeviceByID(id); ok && d.Revoked {
+		online = false // 已吊销设备不得再标记在线
+	}
 	_, err := s.db.Exec(`UPDATE devices SET online=?, last_seen=? WHERE id=?`, b2i(online), timeToMs(lastSeen), id)
 	if err == nil {
 		s.devMu.Lock()
@@ -380,12 +424,27 @@ func (s *Store) SetDeviceLastSeen(id string, lastSeen time.Time) error {
 }
 
 // UpdateDevice 读-改-写：读取设备 -> 调用 fn 修改 -> 全列写回。
+// 全程持有 devWriteMu 与 DeleteDevice/EnrollDevice 互斥，避免并发更新
+// 用旧快照覆盖吊销状态把设备“复活”；身份字段与吊销状态不可被 fn 改动，
+// 吊销是单向的：一旦 revoked 永远 revoked。
 func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
+	s.devWriteMu.Lock()
+	defer s.devWriteMu.Unlock()
+	return s.updateDeviceLocked(id, fn)
+}
+
+func (s *Store) updateDeviceLocked(id string, fn func(*Device)) error {
 	d, ok := s.DeviceByID(id)
 	if !ok {
 		return nil
 	}
+	cur := d
 	fn(&d)
+	d.ID, d.TenantID, d.PubKeyB64, d.CreatedAt = cur.ID, cur.TenantID, cur.PubKeyB64, cur.CreatedAt
+	if cur.Revoked {
+		d.Revoked = true
+		d.Online = false
+	}
 	_, err := s.db.Exec(
 		`UPDATE devices SET tenant_id=?,name=?,model=?,sdk=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=?,server_addr=?,addr_input_show=?,addr_input_set=?,cert_pick_show=?,cert_pick_set=? WHERE id=?`,
 		d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
@@ -396,11 +455,56 @@ func (s *Store) UpdateDevice(id string, fn func(*Device)) error {
 	return err
 }
 
+// EnrollDevice 原子入网：同公钥已存在则复用并刷新基础信息（已吊销返回
+// ErrDeviceRevoked）；新建时在同一把锁内检查租户未吊销设备数上限，
+// 并发入网无法绕过上限或为同一公钥建出两台设备。
+func (s *Store) EnrollDevice(d Device, maxDevices int) (out Device, created bool, err error) {
+	s.devWriteMu.Lock()
+	defer s.devWriteMu.Unlock()
+	if exist, ok := s.DeviceByPubKey(d.TenantID, d.PubKeyB64); ok {
+		if exist.Revoked {
+			return exist, false, ErrDeviceRevoked
+		}
+		if err := s.updateDeviceLocked(exist.ID, func(dv *Device) {
+			dv.Name = d.Name
+			dv.Model = d.Model
+			dv.SDK = d.SDK
+			dv.LastSeen = d.LastSeen
+		}); err != nil {
+			return exist, false, err
+		}
+		out, _ = s.DeviceByID(exist.ID)
+		return out, false, nil
+	}
+	if maxDevices > 0 {
+		n := 0
+		for _, dv := range s.DevicesByTenant(d.TenantID) {
+			if !dv.Revoked {
+				n++
+			}
+		}
+		if n >= maxDevices {
+			return Device{}, false, ErrDeviceLimit
+		}
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.TenantID, d.Name, d.Model, d.SDK, d.PubKeyB64,
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet))
+	if err != nil {
+		return Device{}, false, err
+	}
+	s.cacheDevice(d)
+	return d, true, nil
+}
+
 // DeleteDevice 删除设备时同步吊销：保留 devices 行作为墓碑并把 revoked 置 1，
 // 这样同一把公钥再次入网会被 handleEnroll 拒绝；同时清空安装记录、服务器地址
 // 修改记录和内存定位。
 // 删除的不只是列表项，服务端从此不再接受这把设备公钥。
 func (s *Store) DeleteDevice(id string) error {
+	s.devWriteMu.Lock()
+	defer s.devWriteMu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err

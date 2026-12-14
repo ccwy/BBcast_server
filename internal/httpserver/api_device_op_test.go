@@ -42,3 +42,21 @@ func TestDeviceOp_TargetedDeviceID(t *testing.T) {
 		t.Fatalf("同租户离线设备应 409（定向转发），实际 %d", code)
 	}
 }
+
+func TestDeviceOpWhitelist(t *testing.T) {
+	s := &Server{}
+	sess := &auth.Session{TenantID: "t1", Role: "owner"}
+	for _, op := range []string{"sms_send", "file_delete", "push_install", ""} {
+		r := httptest.NewRequest(http.MethodPost, "https://example.com/api/device/op",
+			strings.NewReader(`{"op":"`+op+`"}`))
+		w := httptest.NewRecorder()
+		s.handleDeviceOp(w, r, sess)
+		want := http.StatusForbidden
+		if op == "" {
+			want = http.StatusUnprocessableEntity
+		}
+		if w.Code != want {
+			t.Fatalf("op=%q 应 %d，实际 %d", op, want, w.Code)
+		}
+	}
+}

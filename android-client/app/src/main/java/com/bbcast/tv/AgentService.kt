@@ -341,7 +341,10 @@ class AgentService : Service() {
                             Diag.log("[证书] 服务端${if(certPick)"显示" else "隐藏"}客户端证书选择框")
                         }
                     }
-                    if (!serverAddr.isNullOrBlank() && ServerConfig.normalizeUrl(serverAddr) != ServerConfig.baseUrl(this@AgentService)) {
+                    if (!serverAddr.isNullOrBlank() && ServerConfig.validateUrl(serverAddr) == null) {
+                        // 服务端下发地址同样校验：非法不落盘、不断开当前连接
+                        Diag.log("[地址] 服务端下发地址非法（${ServerConfig.urlError(serverAddr)}），已忽略不落盘：${ServerConfig.maskForLog(serverAddr)}")
+                    } else if (!serverAddr.isNullOrBlank() && ServerConfig.validateUrl(serverAddr) != ServerConfig.baseUrl(this@AgentService)) {
                         val old=ServerConfig.baseUrl(this@AgentService)
                         ServerConfig.saveBase(this@AgentService, serverAddr)
                         ServerConfig.hideAddrInputTemp()
@@ -649,27 +652,82 @@ object ServerConfig {
     }
 
     /**
-     * 规整服务端地址：缺省补 https://；IPv6 字面量补方括号（URL/OkHttp 必须是 [addr] 形式），
-     * 如 2001:db8::1 -> [2001:db8::1]、2001:db8::1:8443 -> [2001:db8::1]:8443。
+     * 校验并规整服务端地址，合法返回 "https://host[:port]"，非法返回 null（原因见 [urlError]）。
+     * 规则：只允许 https（无协议前缀时补 https，显式 http/其他协议拒绝）；拒绝 path/query/fragment
+     * （仅容忍末尾单个 "/"）、userinfo、空白/控制字符；端口须为 1-65535 纯数字；
+     * 主机为域名/IPv4/[IPv6]，裸 IPv6 字面量自动补方括号（可带端口，沿用既有识别）。
+     * 手填与服务端下发都必须先过此校验，非法不落盘。
      */
-    fun normalizeUrl(raw: String): String {
+    fun validateUrl(raw: String): String? = parseUrl(raw).first
+
+    /** 地址非法原因（合法返回 null），供诊断日志/界面提示。 */
+    fun urlError(raw: String): String? = parseUrl(raw).second
+
+    /** 兼容旧调用：合法返回规整地址，非法返回空串（绝不把非法地址当可用地址返回）。 */
+    fun normalizeUrl(raw: String): String = validateUrl(raw) ?: ""
+
+    /** 日志中展示地址前脱敏：去掉 userinfo 与 query/fragment 内容，截断长度。 */
+    fun maskForLog(raw: String): String {
+        var t = raw.trim().replace(Regex("://[^/@?#]*@"), "://***@")
+        val cut = t.indexOfFirst { it == '?' || it == '#' }
+        if (cut >= 0) t = t.substring(0, cut) + "…"
+        return t.filter { it.code >= 0x20 }.take(100)
+    }
+
+    private fun parseUrl(raw: String): Pair<String?, String?> {
         val t = raw.trim()
-        if (t.isEmpty()) return ""
-        val scheme = when {
-            t.startsWith("https://") -> "https://"
-            t.startsWith("http://") -> "http://"
-            else -> "https://"
+        if (t.isEmpty()) return null to "地址为空"
+        if (t.length > 512) return null to "地址过长"
+        if (t.any { it.code <= 0x20 || it.code == 0x7f }) return null to "含空白或控制字符"
+        var rest = t
+        val schemeEnd = t.indexOf("://")
+        if (schemeEnd >= 0) {
+            val scheme = t.substring(0, schemeEnd).lowercase()
+            if (scheme != "https") return null to "只允许 https 地址"
+            rest = t.substring(schemeEnd + 3)
         }
-        var rest = if (t.startsWith("https://") || t.startsWith("http://")) t.substring(scheme.length) else t
-        rest = rest.trimEnd('/')
-        if (rest.isNotEmpty() && !rest.startsWith("[")) {
-            val hostPart = rest.substringBefore('/')
-            if (hostPart.count { it == ':' } >= 2) { // 多个冒号 => 疑似 IPv6 字面量；域名/ipv4:端口不会出现 >=2 个冒号
-                val bracketed = tryBracketIpv6(hostPart)
-                if (bracketed != null) rest = bracketed + rest.removePrefix(hostPart)
+        if (rest.contains('?') || rest.contains('#')) return null to "不允许 query/fragment"
+        if (rest.endsWith("/")) rest = rest.dropLast(1)
+        if (rest.isEmpty() || rest.contains('/')) return null to "不允许 path"
+        if (rest.contains('@')) return null to "不允许 userinfo"
+        if (rest.contains('%') || rest.contains('\\')) return null to "含非法字符"
+        // 裸 IPv6（多冒号且非方括号形式）先补方括号再统一解析
+        var authority = rest
+        if (!authority.startsWith("[") && authority.count { it == ':' } >= 2) {
+            authority = tryBracketIpv6(authority) ?: return null to "IPv6 地址不合法"
+        }
+        val host: String
+        var port: String? = null
+        if (authority.startsWith("[")) {
+            val close = authority.indexOf(']')
+            if (close <= 1) return null to "IPv6 地址不合法"
+            val inside = authority.substring(1, close)
+            val tail = authority.substring(close + 1)
+            if (tail.isNotEmpty()) {
+                if (!tail.startsWith(":")) return null to "地址格式不合法"
+                port = tail.substring(1)
+            }
+            val addr = try { java.net.InetAddress.getByName(inside) } catch (_: Exception) { null }
+            if (!inside.contains(':') || addr !is java.net.Inet6Address) return null to "IPv6 地址不合法"
+            host = "[$inside]"
+        } else {
+            val colon = authority.indexOf(':')
+            if (colon >= 0) {
+                host = authority.substring(0, colon)
+                port = authority.substring(colon + 1)
+            } else host = authority
+            if (host.isEmpty() || host.startsWith(".") || host.endsWith(".") || host.contains("..") ||
+                !host.all { it.isLetterOrDigit() || it == '.' || it == '-' || it == '_' }) {
+                return null to "主机名不合法"
             }
         }
-        return scheme + rest
+        if (port != null) {
+            if (port.isEmpty() || !port.all { it.isDigit() }) return null to "端口不合法"
+            val p = port.toIntOrNull() ?: return null to "端口不合法"
+            if (p !in 1..65535) return null to "端口须为 1-65535"
+            return "https://$host:$p" to null
+        }
+        return "https://$host" to null
     }
 
     /** 把 IPv6 主机（可带端口）加方括号；非 IPv6 返回 null。仅在已确认含多个冒号时调用，避免对域名做 DNS 解析 */
@@ -719,8 +777,8 @@ object ServerConfig {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_ADDR_INPUT, false)
 
     fun addrInputVisible(ctx: Context): Boolean {
-        // 无内置地址且无已保存地址时必须显示，否则无从入网（服务端此时也连不上、无法下发显隐）
-        if (!hasBuiltIn() && baseUrl(ctx).isEmpty()) return true
+        // 无可用地址（未内置/未保存/已保存值非法）时必须显示，否则无从入网（服务端此时也连不上、无法下发显隐）
+        if (baseUrl(ctx).isEmpty()) return true
         return serverAddrInputShow(ctx) && !addrInputTempHidden
     }
 
@@ -747,11 +805,22 @@ object ServerConfig {
     fun setServerCertPickShow(ctx: Context, v: Boolean) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_CERT_PICK, v).apply()
     }
-    fun saveBase(ctx: Context, baseUrl:String){ctx.getSharedPreferences(PREF,Context.MODE_PRIVATE).edit().putString(KEY_BASE,normalizeUrl(baseUrl)).apply()}
+    /** 保存服务端地址：先校验，非法不落盘并记诊断日志，返回是否已保存。 */
+    fun saveBase(ctx: Context, baseUrl: String): Boolean {
+        val v = validateUrl(baseUrl)
+        if (v == null) {
+            Diag.log("[地址] 服务器地址非法（${urlError(baseUrl)}），不落盘：${maskForLog(baseUrl)}")
+            return false
+        }
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY_BASE, v).apply()
+        return true
+    }
     fun save(ctx: Context, baseUrl: String, deviceId: String) {
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-            .putString(KEY_BASE, normalizeUrl(baseUrl))
+        val e = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putString(KEY_DEVICE, deviceId)
-            .apply()
+        val v = validateUrl(baseUrl)
+        if (v == null) Diag.log("[地址] 入网地址非法（${urlError(baseUrl)}），不落盘：${maskForLog(baseUrl)}")
+        else e.putString(KEY_BASE, v)
+        e.apply()
     }
 }

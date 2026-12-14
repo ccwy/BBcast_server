@@ -63,9 +63,9 @@ func Parse() *Config {
 	flag.StringVar(&c.Addr, "addr", ":23676",
 		"统一监听地址：网页控制台与设备 Agent 复用同一端口。默认 :23676 为双栈(同时监听 IPv4/IPv6)；仅 IPv4 用 0.0.0.0:23676，仅 IPv6 用 [::]:23676")
 	flag.BoolVar(&c.TLS, "tls", true,
-		"在 -addr 端口启用 TLS（使用 data 目录里的 server.crt/server.key）。关闭则为明文，适合放在反向代理/沙箱预览后面")
+		"启用 TLS（使用证书目录里的 server.crt/server.key）：公网明文 HTTP 308 跳转 HTTPS，私网/回环反代回源明文放行。关闭则明文全部放行，适合放在反向代理/沙箱预览后面")
 	flag.StringVar(&c.AdminUser, "admin-user", "admin", "管理员用户名")
-	flag.StringVar(&c.AdminPass, "admin-pass", "", "管理员密码（空则首次随机生成并打印一次）")
+	flag.StringVar(&c.AdminPass, "admin-pass", "", "预置管理员密码（至少 8 位；空则首次打开 /setup 向导创建）")
 	flag.StringVar(&c.WebAssets, "webassets", "webassets", "web 静态资源目录")
 	flag.StringVar(&c.CertDir, "cert-dir", "", "证书目录（默认 <data>/certs）：只需 server.crt|.cer + server.key")
 	flag.StringVar(&c.ClientAPKDir, "client-apk-dir", "", "客户端升级包目录（默认 <data>/client-apk），放要推给设备的 APK")

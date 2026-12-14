@@ -132,9 +132,15 @@ class MainActivity : Activity() {
         val addrBtn = Button(this).apply{text="确认";setOnClickListener{
             val v=addrInput.text.toString().trim()
             if(v.isEmpty()){Toast.makeText(this@MainActivity,"请输入服务器地址",Toast.LENGTH_SHORT).show();return@setOnClickListener}
+            val err=ServerConfig.urlError(v)
+            if(err!=null){
+                Diag.log("[地址] 手动输入服务器地址非法（$err），不落盘：${ServerConfig.maskForLog(v)}")
+                Toast.makeText(this@MainActivity,"服务器地址不合法：$err",Toast.LENGTH_LONG).show();return@setOnClickListener
+            }
             val old=ServerConfig.baseUrl(this@MainActivity)
             // 确认保存只临时隐藏，不改服务端显隐状态：服务端再次开启时还能重新显示
-            ServerConfig.saveBase(this@MainActivity,v); ServerConfig.hideAddrInputTemp()
+            if(!ServerConfig.saveBase(this@MainActivity,v))return@setOnClickListener
+            ServerConfig.hideAddrInputTemp()
             Diag.log("[地址] 手动输入服务器地址：$old -> ${ServerConfig.baseUrl(this@MainActivity)}，输入框临时隐藏")
             AgentService.addrChanged(this@MainActivity); render()
         }}
@@ -369,24 +375,64 @@ class MainActivity : Activity() {
                 return
             }
             thread {
+                // 流式限长读取（128KB）：先 readBytes 再判大小会被大文件 OOM，必须边读边限
                 val bytes = try {
-                    contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > Tls.MAX_IMPORT_CERT_BYTES) {
+                                Diag.log("[证书] 本地证书文件超过 ${Tls.MAX_IMPORT_CERT_BYTES / 1024}KB，拒绝导入")
+                                return@use null
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
                 } catch (e: Exception) {
                     Diag.log("[证书] 读取本地证书文件失败：${e.javaClass.simpleName}: ${e.message}")
                     null
                 }
-                val fp = bytes?.let { Tls.importCert(this@MainActivity, it) }
-                runOnUiThread {
-                    if (fp != null) {
-                        // 导入成功只临时隐藏，不改服务端显隐状态：服务端再次开启还能重新显示
-                        ServerConfig.hideCertPickTemp()
-                        Diag.log("[证书] 本地导入完成，证书选择框临时隐藏，重新连接")
-                        Toast.makeText(this@MainActivity,"证书已导入",Toast.LENGTH_SHORT).show()
-                        AgentService.addrChanged(this@MainActivity)
-                    } else {
+                // 导入前先解析校验并弹窗展示新指纹，用户确认后才落盘换信任
+                val newFp = bytes?.let { Tls.previewImportCertFingerprint(it) }
+                if (bytes == null || newFp == null) {
+                    runOnUiThread {
                         Toast.makeText(this@MainActivity,"证书导入失败，请选择正确的证书文件",Toast.LENGTH_LONG).show()
+                        render()
                     }
-                    render()
+                    return@thread
+                }
+                val curFp = Tls.currentCertFingerprint(this@MainActivity)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val msg = "新证书指纹（SHA-256）：\n$newFp" +
+                        (if (curFp.isNotEmpty() && curFp != newFp) "\n\n当前信任指纹：\n$curFp\n\n导入后旧证书立即失效，请核对新指纹与服务端一致。" else "\n\n请核对指纹与服务端一致后再导入。")
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("导入服务器证书")
+                        .setMessage(msg)
+                        .setPositiveButton("确认导入") { _, _ ->
+                            thread {
+                                val fp = Tls.importCert(this@MainActivity, bytes)
+                                runOnUiThread {
+                                    if (fp != null) {
+                                        // 导入成功只临时隐藏，不改服务端显隐状态：服务端再次开启还能重新显示
+                                        ServerConfig.hideCertPickTemp()
+                                        Diag.log("[证书] 本地导入完成，证书选择框临时隐藏，重新连接")
+                                        Toast.makeText(this@MainActivity,"证书已导入",Toast.LENGTH_SHORT).show()
+                                        AgentService.addrChanged(this@MainActivity)
+                                    } else {
+                                        Toast.makeText(this@MainActivity,"证书导入失败，请选择正确的证书文件",Toast.LENGTH_LONG).show()
+                                    }
+                                    render()
+                                }
+                            }
+                        }
+                        .setNegativeButton("取消") { _, _ -> Diag.log("[证书] 本地导入已取消（指纹确认弹窗）") }
+                        .show()
                 }
             }
             return

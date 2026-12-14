@@ -34,8 +34,8 @@ func mkPair(t *testing.T, cn string) (certPEM, keyPEM []byte, cert *x509.Certifi
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		BasicConstraintsValid: true,
-		IsCA:                  true,
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		IsCA:                  false,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames:              []string{"localhost"},
 	}
@@ -443,6 +443,28 @@ func TestUploadPendingRejects(t *testing.T) {
 	expKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: expPK8})
 	if _, err := p.UploadPending(expCertPEM, expKeyPEM); err == nil {
 		t.Fatal("已过期证书应当拒绝")
+	}
+	// CA 叶子拒绝：IsCA/CertSign 的证书不能上传作服务端证书
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTpl := &x509.Certificate{
+		SerialNumber: big.NewInt(8), Subject: pkix.Name{CommonName: "ca"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		BasicConstraintsValid: true, IsCA: true,
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTpl, caTpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPK8, _ := x509.MarshalPKCS8PrivateKey(caKey)
+	if _, err := p.UploadPending(
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: caPK8})); err == nil {
+		t.Fatal("CA 证书应当拒绝")
 	}
 	_, pendingAfter, _ := p.Status()
 	if pendingAfter == nil || pendingAfter.Fingerprint != pendingBefore.Fingerprint {

@@ -469,7 +469,7 @@
   "account_saved": "已保存，新账号密码下次登录生效",
   "account_err_required": "请输入当前密码",
   "account_err_username": "用户名至少 3 位",
-  "account_err_password": "新密码至少 6 位",
+  "account_err_password": "新密码至少 8 位",
   "account_err_mismatch": "两次输入的新密码不一致",
   "account_err_generic": "修改失败：{0}",
   "server_version": "服务端版本",

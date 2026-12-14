@@ -3,6 +3,7 @@ import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, postFormData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
+import { api } from '../core/auth.js';
 
 mountNav('cert');
 
@@ -115,9 +116,7 @@ function renderRecords() {
     dl.className = 'btn btn-sm btn-outline-secondary me-1';
     dl.textContent = t('cert_download_record');
     dl.disabled = busy;
-    dl.onclick = () => {
-      location.href = '/api/cert/download?which=record&fingerprint=' + encodeURIComponent(rec.fingerprint);
-    };
+    dl.onclick = () => downloadCert('record', rec.fingerprint);
     td.append(dl);
     // 使用中的证书不显示更换/删除，只保留下载。
     if (rec.status !== 'in_use') {
@@ -145,6 +144,41 @@ function renderRecords() {
     tr.appendChild(td);
     tb.appendChild(tr);
   });
+}
+
+// 证书+私钥下载走 POST（防跨站 GET 触发下载、指纹不进 URL）：fetch 拿 blob 再触发浏览器下载。
+async function downloadCert(which, fingerprint) {
+  if (busy) return;
+  busy = true;
+  syncButtons();
+  $('#certMsg').textContent = '';
+  try {
+    const r = await api('/api/cert/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ which, fingerprint: fingerprint || '' }),
+    });
+    if (!r.ok) {
+      let j = null;
+      try { j = await r.json(); } catch (_) {}
+      throw new Error((j && j.reason) || ('HTTP ' + r.status));
+    }
+    const blob = await r.blob();
+    const cd = r.headers.get('Content-Disposition') || '';
+    const m = cd.match(/filename="([^"]+)"/);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = m ? m[1] : 'bbcast-cert.zip';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) {
+    $('#certMsg').textContent = friendlyError(e);
+  } finally {
+    busy = false;
+    render();
+  }
 }
 
 async function load() {
@@ -240,8 +274,8 @@ $('#certUpload').onclick = () => {
     $('#certUploadKey').value = '';
   });
 };
-$('#certDownloadCurrent').onclick = () => { location.href = '/api/cert/download?which=current'; };
-$('#certDownloadPending').onclick = () => { location.href = '/api/cert/download?which=pending'; };
+$('#certDownloadCurrent').onclick = () => downloadCert('current');
+$('#certDownloadPending').onclick = () => downloadCert('pending');
 $('#certRefresh').onclick = load;
 
 await initI18n();

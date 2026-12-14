@@ -438,6 +438,21 @@ func (h *Hub) Unregister(id string) {
 	h.mu.Unlock()
 }
 
+// UnregisterIfSame 仅当当前注册的连接正是 d 时才注销并关闭，返回是否注销了 d。
+// 设备重连时新连接已替换旧连接，旧连接的延迟清理（defer）不得把新连接踢下线、
+// 也不得把设备标成离线；agent 会话结束时应调用本方法而不是 Unregister，
+// 且仅返回 true 时才 SetDeviceOnline(false)。
+func (h *Hub) UnregisterIfSame(id string, d *DeviceConn) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cur, ok := h.devices[id]; ok && cur == d {
+		delete(h.devices, id)
+		cur.Close()
+		return true
+	}
+	return false
+}
+
 func (h *Hub) Get(id string) (*DeviceConn, bool) {
 	h.mu.RLock()
 	d, ok := h.devices[id]
@@ -451,6 +466,11 @@ func (h *Hub) IsOnline(id string) bool {
 }
 
 func (h *Hub) AddBrowser(b *Browser) {
+	// 未绑定设备的浏览器不订阅任何设备推送：否则它会收到租户下全部设备的
+	// 状态/画面（跨设备信息泄漏），且无法判断消息属于哪台设备。
+	if b.DeviceID == "" {
+		return
+	}
 	h.mu.Lock()
 	h.browsers[b] = struct{}{}
 	h.mu.Unlock()
@@ -477,45 +497,44 @@ func (h *Hub) BrowserCount(tenant, deviceID string) int {
 	return n
 }
 
-func (h *Hub) FanoutState(tenant, deviceID string, msg []byte) {
+// fanoutTargets 取绑定指定设备的浏览器（精确匹配，空设备浏览器不订阅）。
+func (h *Hub) fanoutTargets(tenant, deviceID string) []*Browser {
+	if deviceID == "" {
+		return nil
+	}
 	h.mu.RLock()
+	defer h.mu.RUnlock()
 	targets := make([]*Browser, 0)
 	for b := range h.browsers {
-		if b.TenantID == tenant && (b.DeviceID == "" || b.DeviceID == deviceID) {
+		if b.TenantID == tenant && b.DeviceID == deviceID {
 			targets = append(targets, b)
 		}
 	}
-	h.mu.RUnlock()
-	for _, b := range targets {
-		b.SendRaw(msg)
+	return targets
+}
+
+// FanoutState 非阻塞推送设备状态：某个浏览器队列满时丢弃本次状态（下一次
+// 状态上报会刷新），绝不阻塞设备会话读循环拖住整台设备。
+func (h *Hub) FanoutState(tenant, deviceID string, msg []byte) {
+	for _, b := range h.fanoutTargets(tenant, deviceID) {
+		b.TrySend(msg)
 	}
 }
 
-// FanoutSignaling 发送 WebRTC 信令到指定设备的浏览器。信令不能像视频帧一样静默丢弃，
-// 因此走 SendRaw（队列满时等待），而不是 TrySend。
+// FanoutSignaling 发送 WebRTC 信令到指定设备的浏览器。同样非阻塞：
+// 队列已满的浏览器链路已跟不上，阻塞只会拖住设备会话；信令丢失时
+// 浏览器侧有超时重连/重协商兜底。
 func (h *Hub) FanoutSignaling(tenant, deviceID string, msg []byte) {
-	h.mu.RLock()
-	targets := make([]*Browser, 0)
-	for b := range h.browsers {
-		if b.TenantID == tenant && (b.DeviceID == "" || b.DeviceID == deviceID) {
-			targets = append(targets, b)
-		}
-	}
-	h.mu.RUnlock()
-	for _, b := range targets {
-		b.SendRaw(msg)
+	for _, b := range h.fanoutTargets(tenant, deviceID) {
+		b.TrySend(msg)
 	}
 }
 
 // FanoutFrame 发送实时帧到正在观看指定设备的浏览器（缓冲区满时丢帧，不阻塞）
 func (h *Hub) FanoutFrame(tenant, deviceID string, msg []byte) {
-	h.mu.RLock()
-	for b := range h.browsers {
-		if b.TenantID == tenant && (b.DeviceID == "" || b.DeviceID == deviceID) {
-			b.TrySend(msg)
-		}
+	for _, b := range h.fanoutTargets(tenant, deviceID) {
+		b.TrySend(msg)
 	}
-	h.mu.RUnlock()
 }
 
 // FanoutBinaryFrame 以二进制帧把媒体数据透传给正在观看指定设备的浏览器（零拷贝、不阻塞）。
@@ -529,14 +548,7 @@ func (h *Hub) FanoutBinaryFrame(tenant, deviceID string, raw []byte) {
 	isVideo := f.Kind == MediaKindVideo
 	key := isVideo && f.Flags&1 != 0
 
-	h.mu.RLock()
-	targets := make([]*Browser, 0, len(h.browsers))
-	for b := range h.browsers {
-		if b.TenantID == tenant && (b.DeviceID == "" || b.DeviceID == deviceID) {
-			targets = append(targets, b)
-		}
-	}
-	h.mu.RUnlock()
+	targets := h.fanoutTargets(tenant, deviceID)
 
 	for _, b := range targets {
 		if !isVideo {

@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
@@ -131,12 +132,30 @@ func (s *Store) allItems() []Item {
 var ErrTooLarge = errors.New("文件过大")
 
 // New 绑定数据目录与 SQLite 连接；索引表由 store 的建表逻辑创建。
+// ensureMediaDir 媒体目录一律 0700：里面有相机照片/录音/截屏，不能让同机其他用户读。
+// 已存在的宽松目录也收紧；符号链接目录不 chmod 目标（用户自管外部目录时只建不改权限）。
+func ensureMediaDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(dir); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+		return os.Chmod(dir, 0o700)
+	}
+	return nil
+}
+
 func New(dir string, db *sql.DB) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("media: 缺少 SQLite 连接")
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := ensureMediaDir(dir); err != nil {
 		return nil, err
+	}
+	// 已存在的子目录一并收紧到 0700（旧版本以 0755 创建）。
+	for _, sub := range []string{"recordings", "camera", "screenshots", "tmp"} {
+		if fi, err := os.Lstat(filepath.Join(dir, sub)); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+			_ = os.Chmod(filepath.Join(dir, sub), 0o700)
+		}
 	}
 	s := &Store{dir: dir, db: db}
 	s.importLegacyIndex()
@@ -193,6 +212,12 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 	if kind != "photo" && kind != "video" && kind != "file" && kind != "audio" {
 		return Item{}, errors.New("kind 无效")
 	}
+	source = strings.ToLower(strings.TrimSpace(source))
+	switch source {
+	case "camera", "gallery", "gallery-thumb", "files", "screenshot", "recording-device", "recording-server":
+	default:
+		return Item{}, errors.New("source 无效")
+	}
 	ext = strings.ToLower(strings.Trim(strings.TrimSpace(ext), "."))
 	if ext == "" {
 		switch kind {
@@ -209,10 +234,42 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 	if !isAlnum(ext) || len(ext) > 8 {
 		return Item{}, errors.New("扩展名无效")
 	}
-	if source == "gallery" || source == "files" {
-		data, err := io.ReadAll(r)
+	// kind 与 ext 类别一致性：photo 不能配 html/mp4 等，避免借媒体库存任意类型再以内联方式下发。
+	switch kind {
+	case "photo":
+		switch ext {
+		case "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif", "tif", "tiff":
+		default:
+			return Item{}, errors.New("扩展名与 kind 不匹配")
+		}
+	case "video":
+		switch ext {
+		case "mp4", "webm", "mkv", "mov", "3gp", "m4v", "ts", "avi":
+		default:
+			return Item{}, errors.New("扩展名与 kind 不匹配")
+		}
+	case "audio":
+		switch ext {
+		case "wav", "mp3", "m4a", "aac", "ogg", "opus", "flac", "amr":
+		default:
+			return Item{}, errors.New("扩展名与 kind 不匹配")
+		}
+	}
+	// 相册/缩略图/文件预览是临时中转：优先内存，超限才落 tmp 临时目录定时清理，
+	// 绝不进 camera 等持久目录。
+	if source == "gallery" || source == "gallery-thumb" || source == "files" {
+		var data []byte
+		var err error
+		if maxBytes > 0 {
+			data, err = io.ReadAll(io.LimitReader(r, maxBytes+1))
+		} else {
+			data, err = io.ReadAll(r)
+		}
 		if err != nil {
 			return Item{}, err
+		}
+		if maxBytes > 0 && int64(len(data)) > maxBytes {
+			return Item{}, ErrTooLarge
 		}
 		item := Item{Name: strings.TrimSpace(name), Kind: kind, Source: source,
 			Ext: ext, CreatedAt: time.Now()}
@@ -223,14 +280,14 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 			return saved, nil
 		}
 		// 内存超限兜底走磁盘临时目录
-		r = strings.NewReader(string(data))
+		r = bytes.NewReader(data)
 	}
 	id := newID()
 	fileName := id + "." + ext
 	var full string
 	if kind == "audio" {
 		dir := filepath.Join(s.dir, "recordings")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := ensureMediaDir(dir); err != nil {
 			return Item{}, err
 		}
 		base, path := uniqueFileName(dir, audioFileName(name, ext), "")
@@ -238,7 +295,7 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 	} else if source == "screenshot" {
 		// 截屏单独放在 <data>/media/screenshots/ 子目录（“截屏文件夹”）。
 		dir := filepath.Join(s.dir, "screenshots")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := ensureMediaDir(dir); err != nil {
 			return Item{}, err
 		}
 		base, path := uniqueFileName(dir, audioFileName(name, ext), "")
@@ -246,16 +303,16 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 	} else if source == "camera" {
 		// 相机拍照/录像单独放在 <data>/media/camera/ 子目录，不与媒体根目录混放。
 		dir := filepath.Join(s.dir, "camera")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := ensureMediaDir(dir); err != nil {
 			return Item{}, err
 		}
 		fileName = filepath.ToSlash(filepath.Join("camera", fileName))
 		full = filepath.Join(dir, id+"."+ext)
-	} else if source == "gallery" || source == "files" {
-		// 相册预览与文件管理器下载/预览抓取是临时文件，放在 <data>/media/tmp/，
+	} else if source == "gallery" || source == "gallery-thumb" || source == "files" {
+		// 相册预览/缩略图与文件管理器下载/预览抓取是临时文件，放在 <data>/media/tmp/，
 		// 预览关闭时前端主动删，另有定时清理兜底。
 		dir := filepath.Join(s.dir, "tmp")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := ensureMediaDir(dir); err != nil {
 			return Item{}, err
 		}
 		fileName = filepath.ToSlash(filepath.Join("tmp", fileName))
@@ -263,7 +320,7 @@ func (s *Store) Save(name, kind, source, ext string, r io.Reader, maxBytes int64
 	} else {
 		full = filepath.Join(s.dir, fileName)
 	}
-	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return Item{}, err
 	}
@@ -438,6 +495,8 @@ func (s *Store) Get(id string) (Item, string, bool) {
 		source := ""
 		if strings.HasPrefix(rel, "recordings/") {
 			kind, source = "audio", "recording-server"
+		} else if strings.HasPrefix(rel, "screenshots/") {
+			kind, source = "photo", "screenshot"
 		} else if strings.HasPrefix(rel, "camera/") {
 			source = "camera"
 			if ext == "mp4" || ext == "mov" || ext == "webm" {
@@ -579,7 +638,7 @@ func (s *Store) Rename(id, name string) bool {
 	}
 	// 录音按原始名称落盘；重命名后同步移动文件，避免磁盘名与列表名再次不一致。
 	recDir := filepath.Join(s.dir, "recordings")
-	if err := os.MkdirAll(recDir, 0o755); err != nil {
+	if err := ensureMediaDir(recDir); err != nil {
 		return false
 	}
 	newBase, newPath := uniqueFileName(recDir, audioFileName(name, it.Ext), oldPath)
@@ -615,14 +674,14 @@ func (s *Store) Rename(id, name string) bool {
 // TmpDir 返回媒体临时目录 <data>/media/tmp/（中转分片等临时文件统一放这里，便于定时清理）。
 func (s *Store) TmpDir() string {
 	dir := filepath.Join(s.dir, "tmp")
-	_ = os.MkdirAll(dir, 0o755)
+	_ = ensureMediaDir(dir)
 	return dir
 }
 
 // CleanupGalleryTemp 清理超过 maxAge 的相册/文件预览下载临时文件（索引 + 磁盘 + tmp 目录孤儿文件）。
 func (s *Store) CleanupGalleryTemp(maxAge time.Duration) int {
 	cutoff := time.Now().Add(-maxAge)
-	rows, err := s.db.Query(`SELECT id FROM media WHERE source IN ('gallery','files') AND created_at < ?`, cutoff.UnixMilli())
+	rows, err := s.db.Query(`SELECT id FROM media WHERE source IN ('gallery','gallery-thumb','files') AND created_at < ?`, cutoff.UnixMilli())
 	if err == nil {
 		var ids []string
 		for rows.Next() {

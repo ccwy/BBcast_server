@@ -120,6 +120,52 @@ func (s *Server) handleNotifySettings(w http.ResponseWriter, r *http.Request, se
 
 const sentNotifyMax = 200
 
+// 通知标题/正文限长与发送限频：弹窗直接打到设备屏幕，无限长+无限频可刷屏骚扰并撑爆内存记录。
+const (
+	notifyTitleMaxRunes = 200
+	notifyBodyMaxRunes  = 2000
+	notifySendMaxPerMin = 10
+)
+
+var (
+	notifyRateMu   sync.Mutex
+	notifyRateHits = map[string][]time.Time{}
+)
+
+// notifySendAllowed 按 租户+用户+设备 做 1 分钟滑动窗口限频；超限返回 false。
+func notifySendAllowed(key string, now time.Time) bool {
+	notifyRateMu.Lock()
+	defer notifyRateMu.Unlock()
+	cutoff := now.Add(-time.Minute)
+	hits := notifyRateHits[key][:0]
+	for _, t := range notifyRateHits[key] {
+		if t.After(cutoff) {
+			hits = append(hits, t)
+		}
+	}
+	if len(hits) >= notifySendMaxPerMin {
+		notifyRateHits[key] = hits
+		return false
+	}
+	notifyRateHits[key] = append(hits, now)
+	// 防 map 无界增长：键过多时清掉窗口外无命中的键。
+	if len(notifyRateHits) > 4096 {
+		for k, v := range notifyRateHits {
+			alive := false
+			for _, t := range v {
+				if t.After(cutoff) {
+					alive = true
+					break
+				}
+			}
+			if !alive {
+				delete(notifyRateHits, k)
+			}
+		}
+	}
+	return true
+}
+
 func newNotifyID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
@@ -145,6 +191,10 @@ func (s *Server) handleNotifyClear(w http.ResponseWriter, r *http.Request, sess 
 		Key string `json:"key"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
+	if len(req.Key) > 512 {
+		writeErr(w, http.StatusUnprocessableEntity, "key 过长")
+		return
+	}
 	s.relayData(w, r, sess, "notify_clear", map[string]any{"key": req.Key}, 15000)
 }
 
@@ -170,6 +220,10 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusUnprocessableEntity, "标题和内容不能都为空")
 		return
 	}
+	if len([]rune(req.Title)) > notifyTitleMaxRunes || len([]rune(req.Body)) > notifyBodyMaxRunes {
+		writeErr(w, http.StatusUnprocessableEntity, "标题或内容过长")
+		return
+	}
 	popup, bar := true, true
 	if req.Popup != nil {
 		popup = *req.Popup
@@ -182,6 +236,10 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 		return
 	}
 	deviceID, _ := s.currentDeviceID(sess)
+	if !notifySendAllowed(sess.TenantID+"\x00"+sess.UserID+"\x00"+deviceID, time.Now()) {
+		writeErr(w, http.StatusTooManyRequests, "发送过于频繁，请稍后再试")
+		return
+	}
 	id := newNotifyID()
 	res, code, reason := s.doRelay(r, sess, "notify_show", map[string]any{
 		"id": id, "title": req.Title, "body": req.Body, "popup": popup, "bar": bar,
@@ -238,7 +296,7 @@ func (s *Server) handleNotifyClose(w http.ResponseWriter, r *http.Request, sess 
 	var req struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || strings.TrimSpace(req.ID) == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || strings.TrimSpace(req.ID) == "" || len(req.ID) > 64 {
 		writeErr(w, http.StatusUnprocessableEntity, "缺少通知 ID")
 		return
 	}
@@ -263,9 +321,15 @@ func (s *Server) handleNotifySentDelete(w http.ResponseWriter, r *http.Request, 
 	var req struct {
 		IDs []string `json:"ids"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || len(req.IDs) == 0 {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || len(req.IDs) == 0 || len(req.IDs) > sentNotifyMax {
 		writeErr(w, http.StatusUnprocessableEntity, "缺少通知 ID")
 		return
+	}
+	for _, id := range req.IDs {
+		if len(id) > 64 {
+			writeErr(w, http.StatusUnprocessableEntity, "通知 ID 过长")
+			return
+		}
 	}
 	del := make(map[string]bool, len(req.IDs))
 	for _, id := range req.IDs {

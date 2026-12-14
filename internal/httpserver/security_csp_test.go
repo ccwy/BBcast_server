@@ -1,17 +1,18 @@
 package httpserver
 
 import (
-	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"bbcast/server/internal/config"
 )
 
 func TestSecurityHeadersAllowMapSDKs(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "http://example.test/location", nil)
 	w := httptest.NewRecorder()
-	setSecurityHeaders(w, req)
+	setSecurityHeaders(w, false)
 	csp := w.Header().Get("Content-Security-Policy")
 
 	for _, host := range []string{
@@ -42,10 +43,8 @@ func TestSecurityHeadersAllowMapSDKs(t *testing.T) {
 }
 
 func TestSecurityHeadersUpgradeInsecureOnHTTPS(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "https://example.test/location", nil)
-	req.TLS = &tls.ConnectionState{}
 	w := httptest.NewRecorder()
-	setSecurityHeaders(w, req)
+	setSecurityHeaders(w, true)
 	csp := w.Header().Get("Content-Security-Policy")
 	if !strings.Contains(csp, "upgrade-insecure-requests") {
 		t.Fatalf("HTTPS 响应应包含 upgrade-insecure-requests: %s", csp)
@@ -60,4 +59,129 @@ func cspDirective(csp, name string) string {
 		}
 	}
 	return ""
+}
+
+func TestCheckSameOrigin(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers map[string]string
+		want    bool
+	}{
+		{"no origin non-browser", nil, true},
+		{"same origin", map[string]string{"Origin": "https://example.test"}, true},
+		{"cross origin", map[string]string{"Origin": "https://evil.test"}, false},
+		{"null origin", map[string]string{"Origin": "null"}, false},
+		{"fetch cross-site", map[string]string{"Sec-Fetch-Site": "cross-site"}, false},
+		{"fetch same-site", map[string]string{"Sec-Fetch-Site": "same-site"}, false},
+		{"fetch same-origin", map[string]string{"Sec-Fetch-Site": "same-origin"}, true},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest(http.MethodPost, "https://example.test/api/logout", nil)
+		for k, v := range c.headers {
+			req.Header.Set(k, v)
+		}
+		if got := checkSameOrigin(req); got != c.want {
+			t.Errorf("%s: checkSameOrigin=%v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestIsHTTPSOnlyTrustsTrustedProxy(t *testing.T) {
+	s := &Server{Cfg: &config.Config{TLS: true}}
+	// 公网直连伪造 X-Forwarded-Proto 不得冒充 HTTPS
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+	req.RemoteAddr = "203.0.113.9:1234"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if s.isHTTPS(req) {
+		t.Fatal("公网伪造转发头不应判定为 HTTPS")
+	}
+	if s.plainHTTPAllowed(req) {
+		t.Fatal("公网明文不应放行")
+	}
+	// 私网反代回源 + 转发头 https 放行
+	req.RemoteAddr = "172.17.0.1:1234"
+	if !s.isHTTPS(req) || !s.plainHTTPAllowed(req) {
+		t.Fatal("私网反代回源应判定 HTTPS 并放行")
+	}
+	// 反代明确报告原始明文：应跳转
+	req.Header.Set("X-Forwarded-Proto", "http")
+	if s.plainHTTPAllowed(req) {
+		t.Fatal("反代报告原始明文时不应放行")
+	}
+	// 局域网直连明文放行
+	req.Header.Del("X-Forwarded-Proto")
+	req.RemoteAddr = "192.168.1.50:1234"
+	if !s.plainHTTPAllowed(req) {
+		t.Fatal("私网直连明文应放行")
+	}
+	// TRUSTED_PROXIES=none 时不信任何转发头
+	s2 := &Server{Cfg: &config.Config{TLS: true, TrustedProxies: "none"}}
+	req.RemoteAddr = "172.17.0.1:1234"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if s2.isHTTPS(req) {
+		t.Fatal("none 时不应信任转发头")
+	}
+}
+
+func TestLoginLimiterReserveAtomic(t *testing.T) {
+	l := newRateLimiter(3, time.Minute, time.Minute)
+	for i := 0; i < 3; i++ {
+		release, _, blocked := l.Reserve("k")
+		if blocked {
+			t.Fatalf("第 %d 次预占不应被锁", i+1)
+		}
+		release(false)
+	}
+	if _, _, blocked := l.Reserve("k"); !blocked {
+		t.Fatal("达到上限后应锁定")
+	}
+	// 成功清零
+	l2 := newRateLimiter(3, time.Minute, time.Minute)
+	release, _, _ := l2.Reserve("k")
+	release(true)
+	for i := 0; i < 3; i++ {
+		r, _, blocked := l2.Reserve("k")
+		if blocked {
+			t.Fatal("成功清零后不应提前锁定")
+		}
+		r(false)
+	}
+	// Refund 退回单个名额
+	l3 := newRateLimiter(2, time.Minute, time.Minute)
+	r1, _, _ := l3.Reserve("k")
+	_ = r1
+	l3.Refund("k")
+	for i := 0; i < 2; i++ {
+		r, _, blocked := l3.Reserve("k")
+		if blocked {
+			t.Fatal("Refund 后名额应恢复")
+		}
+		r(false)
+	}
+}
+
+func TestPlainHTTPPublicRedirectsToHTTPS(t *testing.T) {
+	s := &Server{Cfg: &config.Config{TLS: true}}
+	req := httptest.NewRequest(http.MethodGet, "http://example.test:23676/login?x=1", nil)
+	req.RemoteAddr = "203.0.113.9:1234"
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusPermanentRedirect {
+		t.Fatalf("公网明文应 308，实际 %d", w.Code)
+	}
+	if loc := w.Header().Get("Location"); loc != "https://example.test:23676/login?x=1" {
+		t.Fatalf("Location 错误: %s", loc)
+	}
+}
+
+func TestCrossSitePostForbidden(t *testing.T) {
+	s := &Server{Cfg: &config.Config{TLS: true}}
+	req := httptest.NewRequest(http.MethodPost, "https://example.test/api/logout", nil)
+	req.RemoteAddr = "203.0.113.9:1234"
+	req.Header.Set("Origin", "https://evil.test")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("跨站 POST 应 403，实际 %d", w.Code)
+	}
 }

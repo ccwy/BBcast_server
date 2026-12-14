@@ -26,7 +26,8 @@ import org.bouncycastle.crypto.signers.Ed25519Signer
 
 /**
  * 到中心服务端的 WebSocket 客户端。
- * TLS 固定内置 CA；设备用 Ed25519 私钥对 challenge.nonce 签名完成 hello 握手。
+ * TLS 固定内置 CA；设备用 Ed25519 私钥对 "BBCAST-HELLO-V1\0"+信任证书指纹+challenge.nonce
+ * 签名完成 hello 握手（域隔离+绑定信任锚，裸 nonce 签名可被跨上下文冒用）。
  * 帧编解码与 reqId 关联在这里完成，命令业务交给 [Listener]。
  */
 class AgentClient(
@@ -58,6 +59,9 @@ class AgentClient(
     /** onClosed 只通知一次：验签失败/换证时手动通知后 ws.close 还会再触发回调，重复通知会让失败计数翻倍。 */
     private val closedNotified = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    /** 验签前丢帧只记首条日志，防未认证服务端刷帧刷爆诊断日志。 */
+    private val droppedLogged = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun notifyClosed(reason: String, failure: Boolean = true) {
         connected = false
         if (closedNotified.compareAndSet(false, true)) listener.onClosed(reason, failure)
@@ -72,7 +76,8 @@ class AgentClient(
     fun connect() {
         val base = baseUrlProvider().trimEnd('/')
         require(base.isNotEmpty()) { "server base url not configured" }
-        val wsUrl = base.replaceFirst("https", "wss").replaceFirst("http", "ws") + "/agent"
+        require(base.startsWith("https://")) { "server base url must be https" }
+        val wsUrl = "wss://" + base.removePrefix("https://") + "/agent"
         val req = Request.Builder()
             .url(wsUrl)
             .header("X-BB-Device", deviceIdProvider())
@@ -121,15 +126,40 @@ class AgentClient(
 
     private fun handle(text: String) {
         val o = JSONObject(text)
-        when (o.optString("t")) {
+        val type = o.optString("t")
+        // welcome 验签通过前只处理 challenge/welcome：未认证连接下发的
+        // cfg/cmd/artifact/rtc/mouse/cert_rotate/ping 等一律丢弃，不驱动任何本地动作。
+        // 已连接后重复 challenge/welcome 同样丢弃，防重放握手帧驱动换证/重签。
+        if (!connected && type != "challenge" && type != "welcome") {
+            if (droppedLogged.compareAndSet(false, true)) {
+                Diag.log("[连接] welcome 验签前收到 ${type.take(32)} 帧，已丢弃（后续同类帧不再逐条记）")
+            }
+            return
+        }
+        if (connected && (type == "challenge" || type == "welcome")) {
+            Diag.log("[连接] 已连接后收到重复 $type 帧，已丢弃")
+            return
+        }
+        when (type) {
             "challenge" -> {
                 val nonce = Base64.decode(o.getString("nonce"), Base64.DEFAULT)
-                val sig = sign(nonce)
+                if (nonce.size != 32) {
+                    Diag.log("[连接] challenge nonce 长度不合法（${nonce.size} 字节，须32），拒绝签名")
+                    notifyClosed("握手失败：challenge nonce 不合法")
+                    ws?.close(4002, "bad challenge"); ws = null
+                    return
+                }
+                // 签名域隔离并绑定当前信任证书指纹（无证书时为空串，仍被签名覆盖、不可剥离）；
+                // 服务端 session.go 用同一构造验签。
+                val fp = Tls.currentCertFingerprint(ctx)
+                val sig = sign("BBCAST-HELLO-V1\u0000".toByteArray(Charsets.US_ASCII) +
+                    fp.toByteArray(Charsets.US_ASCII) + nonce)
                 val hello = JSONObject()
                     .put("t", "hello")
                     .put("deviceId", deviceIdProvider())
                     .put("sig", Base64.encodeToString(sig, Base64.NO_WRAP))
                     .put("nonce", clientNonce)
+                    .put("certFingerprint", fp)
                     .put("caps", BuildConfig.TRANSPORT)
                 if (ws?.send(hello.toString()) != true) {
                     notifyClosed("握手失败：hello 发送失败")
@@ -156,11 +186,8 @@ class AgentClient(
                 listener.onOpen()
             }
             "cert_rotate" -> {
-                // 仅在 welcome 已验签（connected）后处理换证；未连接时下发的链一律忽略，
-                // 防止未认证的连接在握手完成前驱动客户端换证/断连。
-                if (!connected) {
-                    Diag.log("[证书] 未连接（welcome 未验签）时收到 cert_rotate，忽略")
-                } else {
+                // 顶部统一门控已保证此处 connected（welcome 已验签）。
+                run {
                     val data = o.optJSONObject("data") ?: JSONObject()
                     val result = Tls.installCertChain(ctx, data.optJSONArray("chain"))
                     if (result == null) {
@@ -215,6 +242,7 @@ class AgentClient(
      * 其他类型直接丢弃，避免把未知二进制误当音频播放。
      */
     private fun handleBinary(data: ByteArray) {
+        if (!connected) return // welcome 验签前二进制帧（对讲音频）同样丢弃
         if (data.size < 6 || data[0].toInt() != 3) return
         val sr = (data[2].toInt() and 0xff) or
             ((data[3].toInt() and 0xff) shl 8) or
@@ -345,6 +373,20 @@ class AgentClient(
         signer.init(true, privKey)
         signer.update(bytes, 0, bytes.size)
         return signer.generateSignature()
+    }
+
+    /**
+     * /dl/<id> 拉取鉴权（与服务端 api.go handleDownload 同一构造）：
+     * X-BB-Ts=Unix 秒，X-BB-Sig=base64(ed25519.Sign("BBCAST-DL-V1\0"+制品ID+"\0"+ts))。
+     * 签名覆盖时间戳，捕获的签名过期失效、不能无限重放。返回 ts to sigB64，
+     * 所有 /dl/ 拉取处（ArtifactPuller、DeviceOps.filesWriteUrl）统一走这里。
+     */
+    fun dlAuth(artifactId: String): Pair<String, String> {
+        val ts = (System.currentTimeMillis() / 1000).toString()
+        val sig = sign("BBCAST-DL-V1\u0000".toByteArray(Charsets.US_ASCII) +
+            artifactId.toByteArray(Charsets.UTF_8) + byteArrayOf(0) +
+            ts.toByteArray(Charsets.US_ASCII))
+        return ts to Base64.encodeToString(sig, Base64.NO_WRAP)
     }
 
     fun isConnected(): Boolean = connected

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -44,15 +45,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, "用户名或密码过长")
 		return
 	}
-	// 登录限流：按来源 IP 统计失败次数，超过阈值临时锁定，抵御暴力破解。
+	// 登录限流：按来源 IP 原子预占名额再校验，并发爆破无法靠
+	// “失败尚未记录”绕过上限；成功清零，失败保留计数。
 	ipKey := "ip:" + s.remoteIP(r)
-	if s.Login != nil {
-		if d, blocked := s.Login.Blocked(ipKey); blocked {
-			w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
-			writeErr(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
-			return
-		}
+	release, retryAfter, blocked := s.loginLimiter().Reserve(ipKey)
+	if blocked {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())+1))
+		writeErr(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+		return
 	}
+	loginOK := false
+	defer func() { release(loginOK) }()
 
 	u, ok := s.St.UserByUsername(req.Username)
 	valid := false
@@ -63,21 +66,22 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		auth.VerifyPassword(req.Password, dummySaltB64, dummyHashB64)
 	}
 	if !ok || !valid {
-		if s.Login != nil {
-			s.Login.Fail(ipKey)
-		}
 		log.Printf("登录失败：用户 %q 不存在或密码错误", req.Username)
 		s.St.Audit("auth.login_failed", map[string]any{"username": req.Username, "ip": s.remoteIP(r)})
 		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
-	if s.Login != nil {
-		s.Login.Reset(ipKey)
+	sess, err := s.Auth.Create(u.ID, u.TenantID, u.Role)
+	if err != nil {
+		log.Printf("登录失败：生成会话令牌失败: %v", err)
+		writeErr(w, http.StatusInternalServerError, "登录失败，请重试")
+		return
 	}
-	sess := s.Auth.Create(u.ID, u.TenantID, u.Role)
-	setSessionCookie(w, r, sess.Token)
+	loginOK = true
+	setSessionCookie(w, s.isHTTPS(r), sess.Token)
 	s.St.Audit("auth.login", map[string]any{"username": u.Username, "tenantId": u.TenantID})
-	writeJSON(w, http.StatusOK, map[string]any{"token": sess.Token, "tenantId": sess.TenantID, "role": sess.Role})
+	// 会话令牌只经 HttpOnly Cookie 下发，响应体不再回 token，避免 JS 可读泄漏。
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tenantId": sess.TenantID, "role": sess.Role})
 }
 
 // handleSetup：首次使用向导。仅当库中没有任何用户时可调用，用于创建 owner 管理员账号。
@@ -100,12 +104,8 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
-	if len(req.Username) < 3 || len(req.Username) > 64 || len(req.Password) < 6 || len(req.Password) > 256 {
-		writeErr(w, http.StatusUnprocessableEntity, "用户名 3-64 位、密码 6-256 位")
-		return
-	}
-	if _, ok := s.St.UserByUsername(req.Username); ok {
-		writeErr(w, http.StatusConflict, "用户名已存在")
+	if len(req.Username) < 3 || len(req.Username) > 64 || len(req.Password) < auth.MinPasswordLen || len(req.Password) > 256 {
+		writeErr(w, http.StatusUnprocessableEntity, "用户名 3-64 位、密码 8-256 位")
 		return
 	}
 	salt, hash, err := auth.HashPassword(req.Password)
@@ -117,8 +117,14 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		ID: store.NewID(), TenantID: "tenant-default", Username: req.Username,
 		PwdHash: hash, Salt: salt, Role: "owner", CreatedAt: time.Now(),
 	}
-	if err := s.St.CreateUser(u); err != nil {
+	// 原子建号：并发 setup 只有一个能成功，其余按已初始化拒绝，防抢占竞态。
+	created, err := s.St.CreateFirstUser(u)
+	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建失败")
+		return
+	}
+	if !created {
+		writeErr(w, http.StatusForbidden, "系统已初始化，请直接登录")
 		return
 	}
 	log.Printf("初始化管理员：%q", u.Username)
@@ -138,7 +144,7 @@ func (s *Server) handleAccountCredentials(w http.ResponseWriter, r *http.Request
 		CurrentPassword string `json:"currentPassword"`
 		NewPassword     string `json:"newPassword"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
@@ -147,11 +153,21 @@ func (s *Server) handleAccountCredentials(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusUnauthorized, "账号不存在")
 		return
 	}
+	// 改密限流：持有会话但不知当前密码时，同样原子预占防在线猜测当前密码。
+	release, retryAfter, blocked := s.loginLimiter().Reserve("pwd:" + sess.UserID)
+	if blocked {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())+1))
+		writeErr(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+		return
+	}
+	credOK := false
+	defer func() { release(credOK) }()
 	if len(req.CurrentPassword) > 256 || !auth.VerifyPassword(req.CurrentPassword, u.Salt, u.PwdHash) {
 		s.St.Audit("auth.credentials_change_failed", map[string]any{"username": u.Username, "reason": "current_password"})
 		writeErr(w, http.StatusForbidden, "当前密码不正确")
 		return
 	}
+	credOK = true // 当前密码已验证，后续参数校验失败不再计入限流
 
 	username := strings.TrimSpace(req.Username)
 	if username == "" {
@@ -168,8 +184,8 @@ func (s *Server) handleAccountCredentials(w http.ResponseWriter, r *http.Request
 
 	pwdHash, salt := u.PwdHash, u.Salt
 	if req.NewPassword != "" {
-		if len(req.NewPassword) < 6 || len(req.NewPassword) > 256 {
-			writeErr(w, http.StatusUnprocessableEntity, "新密码 6-256 位")
+		if len(req.NewPassword) < auth.MinPasswordLen || len(req.NewPassword) > 256 {
+			writeErr(w, http.StatusUnprocessableEntity, "新密码 8-256 位")
 			return
 		}
 		var err error
@@ -196,7 +212,7 @@ func (s *Server) handleAccountCredentials(w http.ResponseWriter, r *http.Request
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	// 用请求头里的有效 token 重新下发页面 Cookie：移动端退出浏览器后
 	// 会话 Cookie 可能已丢失，登录页靠这次 /api/me 把 Cookie 补回来，避免反复跳转。
-	setSessionCookie(w, r, sess.Token)
+	setSessionCookie(w, s.isHTTPS(r), sess.Token)
 	name := ""
 	if u, ok := s.St.UserByID(sess.UserID); ok {
 		name = u.Username
@@ -213,6 +229,10 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request, sess *auth
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	s.Auth.Delete(sess.Token)
 	clearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]any{})
@@ -279,15 +299,19 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 }
 
 func (s *Server) handleSelectDevice(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	var req struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
 	d, ok := s.St.DeviceByID(req.ID)
-	if !ok {
+	if !ok || d.Revoked {
 		writeErr(w, http.StatusNotFound, "unknown device")
 		return
 	}
@@ -382,7 +406,7 @@ func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request, sess
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
@@ -548,7 +572,7 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 		Name   string `json:"name"`
 		Silent *bool  `json:"silent"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
@@ -635,7 +659,7 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 		ID string `json:"id"`
 		On bool   `json:"on"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || req.ID == "" {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
@@ -679,7 +703,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, sess *au
 		var req struct {
 			Items map[string]string `json:"items"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Items) == 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || len(req.Items) == 0 {
 			writeErr(w, http.StatusUnprocessableEntity, "bad json")
 			return
 		}
@@ -713,7 +737,7 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 	var req struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || req.ID == "" {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
@@ -736,6 +760,10 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 }
 
 func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	var req struct {
 		Files []struct {
 			Name string `json:"name"`
@@ -743,7 +771,7 @@ func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *
 		} `json:"files"`
 		Silent bool `json:"silent"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Files) == 0 {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || len(req.Files) == 0 || len(req.Files) > 100 {
 		writeErr(w, http.StatusUnprocessableEntity, "no files")
 		return
 	}
@@ -815,6 +843,12 @@ func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *au
 }
 
 func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	// 推送子操作（上传/install/open/cancel/retry/delete/chunk）全部强制 POST，
+	// 防止跨站 GET 触发状态变更。
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/push/"), "/")
 	parts := strings.Split(rest, "/")
 	if rest == "" || len(parts) > 2 {
@@ -858,7 +892,7 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 }
 
 func (s *Server) handlePushUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session, rec store.PushRecord) {
-	sha, size, err := s.Art.Save(r.Body)
+	sha, size, err := s.Art.Save(http.MaxBytesReader(w, r.Body, maxClientAPKSize))
 	if err != nil {
 		s.failPush(rec, "保存安装包失败："+err.Error())
 		writeErr(w, http.StatusInternalServerError, "save failed")
@@ -991,6 +1025,10 @@ func (s *Server) pushAction(w http.ResponseWriter, r *http.Request, rec store.Pu
 }
 
 func (s *Server) handlePushesClear(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	s.doRelay(r, sess, "pushes_clear", map[string]any{}, 8000)
 	if n := s.St.ClearFinishedPushes(sess.TenantID); n > 0 {
 		log.Printf("[推送] 已清除本租户 %d 条已结束/过期记录", n)
@@ -1033,11 +1071,19 @@ func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec sto
 }
 
 func (s *Server) handleEnrollCodes(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	if sess.Role != "owner" {
 		writeErr(w, http.StatusForbidden, "owner only")
 		return
 	}
-	code := auth.GenerateEnrollCode()
+	code, err := auth.GenerateEnrollCode()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "生成入网码失败")
+		return
+	}
 	exp := time.Now().Add(10 * time.Minute)
 	s.St.CreateEnrollCode(store.EnrollCode{
 		CodeHash: auth.HashEnrollCode(code), TenantID: sess.TenantID, ExpiresAt: exp, CreatedAt: time.Now(),
@@ -1057,11 +1103,32 @@ func truncateRunes(s string, n int) string {
 
 // handleEnroll：客户端「直接入网」。安全模型是「服务端控制客户端」，客户端只需信任内置的域名 + 公钥（TLS 固定 CA）。
 // 同一公钥视为同一设备，重复入网复用其 id。
+// maxDevicesPerTenant 单租户未吊销设备上限：入网是未登录接口，
+// 无上限时攻击者可批量伪造公钥写爆数据库/设备列表。
+const maxDevicesPerTenant = 500
+
 func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// 入网限流（按来源 IP 原子预占）：新建设备与非法请求计数，
+	// 已知设备复用/已吊销/证书不符等合法重试退回名额——客户端失败时
+	// 每 5 秒重试，不能把同 NAT 下的其它设备一起锁死。
+	limiter := s.enrollLimiter()
+	ipKey := "enroll:" + s.remoteIP(r)
+	_, retryAfter, blocked := limiter.Reserve(ipKey)
+	if blocked {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())+1))
+		writeErr(w, http.StatusTooManyRequests, "入网尝试过于频繁，请稍后再试")
+		return
+	}
+	counted := true
+	defer func() {
+		if !counted {
+			limiter.Refund(ipKey)
+		}
+	}()
 	var req struct {
 		PubKey string `json:"pubKey"`
 		Name   string `json:"name"`
@@ -1090,6 +1157,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	const tenant = "tenant-default"
 	now := time.Now()
 	if exist, ok := s.St.DeviceByPubKey(tenant, req.PubKey); ok {
+		counted = false // 已知公钥：合法重试不占限流名额
 		// 删除设备时会保留吊销墓碑：同一把公钥不能再靠重新入网“复活”。
 		if exist.Revoked {
 			writeErr(w, http.StatusForbidden, "设备已被吊销，请联系管理员")
@@ -1105,31 +1173,77 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if normalizeFingerprint(req.CertFingerprint) != normalizeFingerprint(s.Pki.Fingerprint()) {
+		counted = false // 旧打包客户端的合法重试，不占名额
 		writeErr(w, http.StatusForbidden, "服务端证书已更换，请安装用新证书打包的客户端")
 		return
 	}
-	// 未登录接口不限制设备总数：按产品要求取消 500 台上限。
-	id := store.NewID()
 	dev := store.Device{
-		ID: id, TenantID: tenant, Name: name, Model: model, SDK: req.SDK,
+		ID: store.NewID(), TenantID: tenant, Name: name, Model: model, SDK: req.SDK,
 		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
 		// 新设备默认隐藏设备上的诊断入口（客户端首次安装也是隐藏），DiagSet=false 表示服务端没设过、握手不下发
 		DiagOff: true,
 	}
-	if err := s.St.CreateDevice(dev); err != nil {
-		writeErr(w, http.StatusInternalServerError, "创建设备失败")
+	// 原子入网：锁内复查同公钥与设备上限，并发请求无法绕过 500 台上限，
+	// 同一公钥并发入网也只建一台（后到者复用）。
+	out, created, err := s.St.EnrollDevice(dev, maxDevicesPerTenant)
+	if err != nil {
+		switch {
+		case err == store.ErrDeviceLimit:
+			writeErr(w, http.StatusForbidden, "设备数量已达上限（500 台），请先删除不用的设备")
+		case err == store.ErrDeviceRevoked:
+			counted = false
+			writeErr(w, http.StatusForbidden, "设备已被吊销，请联系管理员")
+		default:
+			writeErr(w, http.StatusInternalServerError, "创建设备失败")
+		}
 		return
 	}
-	s.St.Audit("device.enroll", map[string]any{"tenantId": tenant, "deviceId": id})
-	writeJSON(w, http.StatusOK, map[string]any{"deviceId": id})
+	if !created {
+		counted = false
+		writeJSON(w, http.StatusOK, map[string]any{"deviceId": out.ID, "reused": true})
+		return
+	}
+	s.St.Audit("device.enroll", map[string]any{"tenantId": tenant, "deviceId": out.ID})
+	writeJSON(w, http.StatusOK, map[string]any{"deviceId": out.ID})
 }
 
+// dlSignatureMaxAge /dl 设备签名有效期：签名覆盖时间戳，捕获的签名
+// 最多 7 天后失效，不能无限重放。客户端协议（须与 Android 同步）：
+//
+//	X-BB-Device: 设备 ID
+//	X-BB-Ts:     Unix 秒（十进制字符串）
+//	X-BB-Sig:    base64(ed25519.Sign(私钥, "BBCAST-DL-V1\x00" + 制品ID + "\x00" + X-BB-Ts))
+const dlSignatureMaxAge = 7 * 24 * time.Hour
+
+// dlSignatureClockSkew 允许设备时钟略快于服务端。
+const dlSignatureClockSkew = 10 * time.Minute
+
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	id := strings.TrimPrefix(r.URL.Path, "/dl/")
+	if id == "" || strings.Contains(id, "/") {
+		writeErr(w, http.StatusNotFound, "unknown artifact")
+		return
+	}
 	deviceID := r.Header.Get("X-BB-Device")
 	sigB64 := r.Header.Get("X-BB-Sig")
-	if deviceID == "" || sigB64 == "" {
+	tsStr := strings.TrimSpace(r.Header.Get("X-BB-Ts"))
+	if deviceID == "" || sigB64 == "" || tsStr == "" {
 		writeErr(w, http.StatusUnauthorized, "device auth required")
+		return
+	}
+	ts, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, "bad timestamp")
+		return
+	}
+	now := time.Now()
+	signedAt := time.Unix(ts, 0)
+	if now.Sub(signedAt) > dlSignatureMaxAge || signedAt.Sub(now) > dlSignatureClockSkew {
+		writeErr(w, http.StatusForbidden, "signature expired")
 		return
 	}
 	dev, ok := s.St.DeviceByID(deviceID)
@@ -1142,8 +1256,9 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "bad key")
 		return
 	}
+	signed := "BBCAST-DL-V1\x00" + id + "\x00" + tsStr
 	sig, err := base64.StdEncoding.DecodeString(sigB64)
-	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), []byte(id), sig) {
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), []byte(signed), sig) {
 		writeErr(w, http.StatusForbidden, "bad signature")
 		return
 	}
@@ -1157,7 +1272,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", "attachment; filename="+art.Name)
+	w.Header().Set("Content-Disposition", contentDispositionAttachment(art.Name))
 	if data, ok := s.Art.OpenMem(art.SHA256); ok {
 		http.ServeContent(w, r, art.Name, art.CreatedAt, bytes.NewReader(data))
 		return
@@ -1169,6 +1284,29 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	http.ServeContent(w, r, art.Name, art.CreatedAt, f)
+}
+
+// contentDispositionAttachment 生成净化后的 Content-Disposition：
+// 文件名来自上传方，须剥离路径、引号与 CR/LF 等控制字符，防响应头注入；
+// 非 ASCII 文件名用 RFC 5987 filename* 编码并给 ASCII 兜底名。
+func contentDispositionAttachment(name string) string {
+	name = strings.ReplaceAll(name, "\\", "/")
+	name = filepath.Base(name)
+	var b strings.Builder
+	for _, c := range name {
+		if c < 0x20 || c == 0x7f || c == '"' {
+			continue
+		}
+		b.WriteRune(c)
+	}
+	name = strings.TrimSpace(b.String())
+	if name == "" || name == "." {
+		name = "download"
+	}
+	if cd := mime.FormatMediaType("attachment", map[string]string{"filename": name}); cd != "" {
+		return cd
+	}
+	return `attachment; filename="download"`
 }
 
 // handleLocations 返回本租户各设备的最新定位（供定位管理页展示）。
@@ -1248,7 +1386,7 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		ForceWs bool   `json:"forceWs"`
 		Aac     bool   `json:"aac"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req)
 	args := map[string]any{}
 	if req.Source != "" {
 		args["source"] = req.Source
@@ -1294,6 +1432,25 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 	writeJSON(w, http.StatusOK, out)
 }
 
+// deviceOpWhitelist 前端 /api/device/op 实际使用的 op 全集
+// （webassets/js/features/{volume,diag}.js、pages/live.js，含 beacon 停止指令）。
+// 新增前端 op 时必须同步登记到这里。
+var deviceOpWhitelist = map[string]bool{
+	"adb_auth":             true,
+	"adb_pair":             true,
+	"adb_pair_prepare":     true,
+	"audio_stop":           true,
+	"boot_autostart":       true,
+	"perm_request":         true,
+	"screen_shot_start":    true,
+	"screen_shot_stop":     true,
+	"screen_start":         true,
+	"screen_stop":          true,
+	"screen_virtual_start": true,
+	"screen_virtual_stop":  true,
+	"volume_set":           true,
+}
+
 // handleDeviceOp 通用设备操作中继：把网页请求的 {op,args} 转发给设备执行并回传结果。
 // 用于「设备操作」面板：拍照 / 短信 / 通话记录 / 通讯录 / 文件列表等。
 func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -1308,8 +1465,14 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 		DeviceID string         `json:"deviceId"`
 		Args     map[string]any `json:"args"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Op == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || req.Op == "" {
 		writeErr(w, http.StatusUnprocessableEntity, "bad request")
+		return
+	}
+	// op 白名单：只允许前端实际使用的指令，禁止借通用中继调用任意设备 op
+	//（如绕过专用接口的权限/参数校验直接下发 sms_send、文件删除等）。
+	if !deviceOpWhitelist[req.Op] {
+		writeErr(w, http.StatusForbidden, "op not allowed")
 		return
 	}
 	if req.Args == nil {

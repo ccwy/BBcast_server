@@ -40,6 +40,8 @@ object Tls {
     private const val MAX_CERT_TEXT_LEN = 64 * 1024
     private const val MAX_SIG_LEN = 1024
     private const val MAX_SAVED_CERT_LEN = 128 * 1024L
+    /** 本地导入证书文件大小上限，读取方须流式限长（防大文件 OOM），与保存上限一致。 */
+    const val MAX_IMPORT_CERT_BYTES = 128 * 1024
 
     @Volatile private var cachedCert: X509Certificate? = null
     @Volatile private var cachedPubs: List<PublicKey> = emptyList()
@@ -260,25 +262,35 @@ object Tls {
     }
 
     /**
-     * 本地导入证书文件（打包未内置证书时用户选择）：按内容识别 PEM/DER/base64（后缀不限），
-     * 校验有效期与公钥强度后原子保存为当前信任证书（旧信任失效，同换证单信任）。
-     * 成功返回指纹，失败返回 null 且旧信任不变。
+     * 解析并校验待导入证书（不保存）：按内容识别 PEM/DER/base64（后缀不限），
+     * 校验有效期与公钥强度；供导入前弹窗展示新指纹、用户确认后再 [importCert]。
      */
-    fun importCert(ctx: Context, bytes: ByteArray): String? = synchronized(this) {
+    private fun parseImportCert(bytes: ByteArray): X509Certificate? {
         if (bytes.isEmpty() || bytes.size > MAX_SAVED_CERT_LEN) {
             Diag.log("[证书] 本地导入证书文件为空或超限，拒绝导入")
-            return@synchronized null
+            return null
         }
         val cert = parseCert(bytes)
             ?: parseCertText(String(bytes, Charsets.US_ASCII))
             ?: run {
                 Diag.log("[证书] 本地导入证书解析失败（非 PEM/DER 证书内容），拒绝导入")
-                return@synchronized null
+                return null
             }
         if (!isUsableCert(cert)) {
             Diag.log("[证书] 本地导入证书已过期/未生效或公钥类型/强度不合格，拒绝导入")
-            return@synchronized null
+            return null
         }
+        return cert
+    }
+
+    /** 待导入证书指纹预览（解析+校验，不落盘不换信任）；不合格返回 null。 */
+    fun previewImportCertFingerprint(bytes: ByteArray): String? =
+        parseImportCert(bytes)?.let { certFingerprint(it) }
+
+    /** 本地导入证书：重新解析校验后原子保存为当前信任证书（旧信任失效）。成功返回指纹，失败返回 null 且旧信任不变。 */
+    fun importCert(ctx: Context, bytes: ByteArray): String? = synchronized(this) {
+        // 确认后重新解析校验再保存，不信任预览阶段的中间结果
+        val cert = parseImportCert(bytes) ?: return@synchronized null
         if (!saveCertLocked(ctx, cert)) return@synchronized null
         refreshCacheLocked(cert)
         val fp = certFingerprint(cert)
@@ -379,7 +391,7 @@ object Tls {
 
     /**
      * 验证服务端对 nonce 的签名（域隔离数据见类注释）。按公钥类型选择算法：EC→SHA256withECDSA，RSA→SHA256withRSA。
-     * - 完全无证书来源：dev 兜底放行并告警（严谨部署必须内置）。
+     * - 完全无证书来源：仅 DEBUG 构建放行并告警，正式包一律拒绝（无信任锚不放行 welcome）。
      * - 有来源但解析不出可用证书（损坏/过期/弱公钥）：必须失败，绝不放行。
      */
     fun verifyServerNonce(ctx: Context, nonce: ByteArray, sigBase64: String): Boolean {
@@ -389,7 +401,11 @@ object Tls {
                 Diag.log("[证书] 证书来源存在但无可用证书，服务端身份校验失败")
                 return false
             }
-            Diag.log("[证书] 警告：无服务端证书，跳过身份校验（仅限开发调试）")
+            if (!BuildConfig.DEBUG) {
+                Diag.log("[证书] 无服务端证书来源，正式包拒绝放行 welcome（请内置或本地导入证书）")
+                return false
+            }
+            Diag.log("[证书] 警告：无服务端证书，DEBUG 构建跳过身份校验（仅限开发调试）")
             return true
         }
         val cert = cachedCert

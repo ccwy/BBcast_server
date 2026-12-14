@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,13 @@ type Server struct {
 	// captureGuard 记录设备采集状态做无观看者兜底停止；按需初始化，见 capture_guard.go。
 	captureGuard *captureGuard
 	captureOnce  sync.Once
+
+	// limiterMu 保护 Login/enrollLim 的懒初始化。
+	limiterMu sync.Mutex
+	enrollLim *LoginLimiter
+
+	// downloadAllowPrivate 仅供测试放行回环下载源（httptest）；生产恒为 false。
+	downloadAllowPrivate bool
 
 	upgrader websocket.Upgrader
 }
@@ -105,19 +113,16 @@ func sessionToken(r *http.Request) string {
 	return ""
 }
 
-func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
-}
-
 // setSessionCookie 下发 HttpOnly 会话 Cookie，仅用于页面导航鉴权；接口仍优先用请求头。
-func setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+// https 必须来自 Server.isHTTPS（只信可信代理转发头），明文请求不下发 Secure Cookie。
+func setSessionCookie(w http.ResponseWriter, https bool, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: token, Path: "/",
 		// 必须是持久 Cookie：移动端浏览器彻底退出后会丢弃会话 Cookie，
 		// 但 localStorage 里的 token 还在，重开页面就会在 / 与 /login 之间反复跳。
 		// 这里与会话默认 24h 对齐；服务端会话失效后，登录页会校验失败并清掉本地 token。
 		MaxAge:   24 * 60 * 60,
-		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r),
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: https,
 	})
 }
 
@@ -126,6 +131,15 @@ func clearSessionCookie(w http.ResponseWriter) {
 		Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
 		HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	})
+}
+
+// validRedirectHost 校验 Host 可安全拼进跳转 Location（防 Host 头注入拆分响应）。
+func validRedirectHost(host string) bool {
+	if host == "" || len(host) > 255 || strings.ContainsAny(host, " \t\r\n/@\\") {
+		return false
+	}
+	u, err := url.Parse("//" + host)
+	return err == nil && u.Host == host && u.User == nil
 }
 
 // pageSession 校验页面访问会话；未登录返回 nil。
@@ -138,7 +152,24 @@ func (s *Server) pageSession(r *http.Request) *auth.Session {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	setSecurityHeaders(w, r)
+	https := s.isHTTPS(r)
+	setSecurityHeaders(w, https)
+	// 启用 TLS 时公网明文 HTTP 一律 308 跳转 HTTPS（保留方法与请求体语义）；
+	// 私网/回环来源视为反向代理回源或局域网直连，放行明文。
+	if r.TLS == nil && !s.plainHTTPAllowed(r) {
+		if !validRedirectHost(r.Host) {
+			writeErr(w, http.StatusBadRequest, "bad host")
+			return
+		}
+		w.Header().Set("Location", "https://"+r.Host+r.URL.RequestURI())
+		w.WriteHeader(http.StatusPermanentRedirect)
+		return
+	}
+	// CSRF：所有非 GET 请求同源校验（无 Origin 的非浏览器客户端放行）。
+	if !checkSameOrigin(r) {
+		writeErr(w, http.StatusForbidden, "cross-site request forbidden")
+		return
+	}
 	path := r.URL.Path
 	pageFile, isPage := pageRoutes[path]
 	if path == "/" {

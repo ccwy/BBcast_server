@@ -18,6 +18,9 @@ import (
 //   - used：曾经使用、已被更换（前端显示「已使用」）
 //
 // 记录可一键更换为该证书（走 Rotate 同一流程：热加载+过渡链下发），也可打包下载证书+私钥。
+// maxCertRecords 证书记录上限：每条记录都持久化一份私钥，无上限生成/上传可把磁盘与内存撑爆。
+const maxCertRecords = 128
+
 type recordMeta struct {
 	CreatedAt  int64  `json:"createdAt"`
 	Source     string `json:"source"` // generated / uploaded / existing
@@ -74,8 +77,8 @@ func (p *PKI) loadRecordsLocked() {
 				}
 			}
 			sort.Strings(names)
-			if len(names) > maxScanFiles {
-				names = names[len(names)-maxScanFiles:]
+			if len(names) > maxCertRecords {
+				names = names[len(names)-maxCertRecords:]
 			}
 			for _, name := range names {
 				dir := filepath.Join(root, name)
@@ -146,6 +149,12 @@ func (p *PKI) registerRecordLocked(m *material, source string, everUsed bool, no
 			e.meta.EverUsed = true
 			p.persistRecordLocked(e)
 		}
+		return
+	}
+	if len(p.records) >= maxCertRecords && m.fingerprint != p.cur.fingerprint {
+		// 上限兜底（生成/上传已在入口拒绝）：启动自动登记的历史记录超限时跳过登记，
+		// history 过渡链本身不受影响；不静默删除用户已有记录。
+		log.Printf("[证书] 证书记录已达上限 %d 条，跳过登记指纹=%s", maxCertRecords, m.fingerprint)
 		return
 	}
 	created := now
@@ -313,6 +322,22 @@ func (p *PKI) DeleteRecord(fingerprint string) error {
 	}
 	if p.deletedRecords == nil {
 		p.deletedRecords = map[string]bool{}
+	}
+	// 墓碑防无界增长：超过 1024 条时只保留仍可能被自动登记复活的
+	// （当前/待更换/history 中）指纹，其余墓碑对应的记录已删且不会再出现。
+	if len(p.deletedRecords) >= 1024 {
+		keep := map[string]bool{p.cur.fingerprint: true, fingerprint: true}
+		if p.pending != nil {
+			keep[p.pending.fingerprint] = true
+		}
+		for _, m := range p.history {
+			keep[m.fingerprint] = true
+		}
+		for fp := range p.deletedRecords {
+			if !keep[fp] {
+				delete(p.deletedRecords, fp)
+			}
+		}
 	}
 	p.deletedRecords[fingerprint] = true
 	if err := p.persistDeletedRecordsLocked(); err != nil {

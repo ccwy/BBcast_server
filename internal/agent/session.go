@@ -6,8 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -57,15 +61,17 @@ var upgrader = websocket.Upgrader{
 }
 
 type frame struct {
-	T        string          `json:"t"`
-	Ts       int64           `json:"ts"`
-	DeviceID string          `json:"deviceId"`
-	Sig      string          `json:"sig"`
-	Nonce    string          `json:"nonce"`
-	Caps     string          `json:"caps"`
-	ReqID    string          `json:"reqId"`
-	OK       *bool           `json:"ok"`
-	Data     json.RawMessage `json:"data"`
+	T        string `json:"t"`
+	Ts       int64  `json:"ts"`
+	DeviceID string `json:"deviceId"`
+	Sig      string `json:"sig"`
+	Nonce    string `json:"nonce"`
+	Caps     string `json:"caps"`
+	// CertFingerprint 客户端当前信任证书指纹（无证书为空），hello 签名覆盖它，见下方验签。
+	CertFingerprint string          `json:"certFingerprint"`
+	ReqID           string          `json:"reqId"`
+	OK              *bool           `json:"ok"`
+	Data            json.RawMessage `json:"data"`
 }
 
 func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +124,15 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sig, err := base64.StdEncoding.DecodeString(hello.Sig)
-	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), nonce, sig) {
+	// hello 签名域隔离并绑定客户端信任证书指纹（与客户端 AgentClient 同一构造）：
+	// "BBCAST-HELLO-V1\x00" + 指纹(冒号分隔大写 hex，无证书为空) + nonce。
+	// 裸 nonce 签名可被跨上下文冒用；指纹被签名覆盖，中间人剥离/替换都会使验签失败。
+	// 指纹非空时须为标准格式；服务端不在此比对当前指纹——离线换证设备信任的仍是旧证书，
+	// 其指纹不在过渡链首环中，强行比对会阻断离线追赶，welcome 过渡链负责把它带到当前证书。
+	fpOK := hello.CertFingerprint == "" || pki.ValidFingerprint(hello.CertFingerprint)
+	signed := append([]byte("BBCAST-HELLO-V1\x00"), hello.CertFingerprint...)
+	signed = append(signed, nonce...)
+	if err != nil || !fpOK || !ed25519.Verify(ed25519.PublicKey(pub), signed, sig) {
 		log.Printf("[设备] %s deviceId=%s challenge 签名校验失败: %v", ip, hello.DeviceID, err)
 		conn.WriteJSON(map[string]string{"t": "error", "reason": "bad signature"})
 		conn.Close()
@@ -209,9 +223,12 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	go s.pingLoop(d)
 
 	defer func() {
-		s.H.Unregister(dev.ID)
-		s.St.SetDeviceOnline(dev.ID, false, time.Now())
-		s.St.Audit("device.offline", map[string]any{"deviceId": dev.ID})
+		// 仅当当前注册的仍是本连接才注销并标离线：设备已重连时新连接已替换
+		// 本连接，旧连接的延迟清理不得把新连接踢下线或误标离线。
+		if s.H.UnregisterIfSame(dev.ID, d) {
+			s.St.SetDeviceOnline(dev.ID, false, time.Now())
+			s.St.Audit("device.offline", map[string]any{"deviceId": dev.ID})
+		}
 	}()
 
 	for {
@@ -346,7 +363,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			if len(m.Data) > 0 {
 				json.Unmarshal(m.Data, &nc)
 			}
-			if nc.ID != "" && s.OnNotifyClosed != nil {
+			if nc.ID != "" && len(nc.ID) <= 64 && s.OnNotifyClosed != nil {
 				s.OnNotifyClosed(d.ID, nc.ID)
 			}
 		case "push_status":
@@ -358,9 +375,23 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			if len(m.Data) > 0 {
 				json.Unmarshal(m.Data, &ps)
 			}
-			if ps.PushID != "" {
-				log.Printf("[推送] 设备回报 status=%s push=%s device=%s reason=%s", ps.Status, ps.PushID, dev.ID, ps.Reason)
+			// push_status 必须校验归属：设备只能回报自己的推送记录，
+			// 不能凭猜测的 pushId 篡改其他设备/租户的安装状态；状态白名单+字段限长防日志/库膨胀。
+			if ps.PushID != "" && len(ps.PushID) <= 128 && validPushStatus(ps.Status) {
+				if r := []rune(ps.Reason); len(r) > 500 {
+					ps.Reason = string(r[:500])
+				}
+				rec, found := s.St.PushByID(ps.PushID)
+				cur, devOK := s.St.DeviceByID(d.ID)
+				if !found || rec.DeviceID != d.ID || rec.TenantID != d.TenantID || !devOK || cur.Revoked {
+					log.Printf("[推送] 设备回报被拒（推送不存在或不属于该设备）status=%q push=%q device=%s", ps.Status, ps.PushID, dev.ID)
+					continue
+				}
+				log.Printf("[推送] 设备回报 status=%q push=%q device=%s reason=%q", ps.Status, ps.PushID, dev.ID, ps.Reason)
 				s.St.UpdatePush(ps.PushID, func(p *store.PushRecord) {
+					if p.DeviceID != d.ID || p.TenantID != d.TenantID {
+						return
+					}
 					p.Status = ps.Status
 					if ps.Reason != "" {
 						p.Note = ps.Reason
@@ -528,10 +559,105 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 	return b
 }
 
-// persistDeviceState 把设备上报的关键配置（开机自启）写进数据库。
+// validPushStatus 设备可回报的推送状态白名单（QUEUED/UPLOADED/PENDING 是服务端状态，设备不得回写）。
+func validPushStatus(status string) bool {
+	switch status {
+	case store.PushConfirm, store.PushDownloading, store.PushDownloaded,
+		store.PushInstalling, store.PushInstalled, store.PushFailed, store.PushCanceled:
+		return true
+	}
+	return false
+}
+
+// validReportedServerAddr 校验设备上报的连接地址格式与长度（与网页端 normalizeServerAddr 同规则）：
+// 限长 512、无空白/控制字符、scheme 仅 http/https、无 userinfo/query/fragment、host 合法、端口 1-65535。
+// 不合法直接忽略，绝不落库（否则可注入任意字符串进地址记录与日志）。
+func validReportedServerAddr(raw string) (string, bool) {
+	t := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), "/"))
+	if t == "" || len(t) > 512 {
+		return "", false
+	}
+	for _, r := range t {
+		if r <= 0x20 || r == 0x7f {
+			return "", false
+		}
+	}
+	if !strings.Contains(t, "://") {
+		t = "https://" + t
+	}
+	u, err := url.Parse(t)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	host := u.Hostname()
+	if host == "" || len(host) > 253 {
+		return "", false
+	}
+	if net.ParseIP(host) == nil {
+		for _, label := range strings.Split(host, ".") {
+			if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+				return "", false
+			}
+			for _, r := range label {
+				if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+					return "", false
+				}
+			}
+		}
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", false
+		}
+	}
+	return strings.TrimSuffix(t, "/"), true
+}
+
+// 地址变更节流：state 每 2s 上报，设备在两个地址间反复横跳不能每帧写库+写变更记录。
+// 被节流的变更不丢：下一次 state 仍与库中不一致时会再尝试。
+var (
+	addrChangeMu   sync.Mutex
+	addrChangeLast = map[string]time.Time{}
+)
+
+func addrChangeAllowed(deviceID string, now time.Time) bool {
+	addrChangeMu.Lock()
+	defer addrChangeMu.Unlock()
+	if last, ok := addrChangeLast[deviceID]; ok && now.Sub(last) < 10*time.Second {
+		return false
+	}
+	addrChangeLast[deviceID] = now
+	if len(addrChangeLast) > 4096 {
+		for id, t := range addrChangeLast {
+			if now.Sub(t) > time.Hour {
+				delete(addrChangeLast, id)
+			}
+		}
+	}
+	return true
+}
+
+// pruneServerAddrChanges 地址变更记录每租户只保留最近 500 条。
+func pruneServerAddrChanges(st *store.Store, tenantID string) {
+	if st == nil || st.DB() == nil {
+		return
+	}
+	_, _ = st.DB().Exec(`DELETE FROM server_addr_changes WHERE tenant_id=? AND id NOT IN
+		(SELECT id FROM server_addr_changes WHERE tenant_id=? ORDER BY created_at DESC, id DESC LIMIT 500)`,
+		tenantID, tenantID)
+}
+
+// persistDeviceState 把设备上报的关键配置（开机自启、连接地址）写进数据库。
 // 只在配置真的变化时写库，设备每 2s 上报一次 state，避免无谓的 UPDATE。
+// 已吊销设备一律不落库：连接建立后被吊销的设备继续上报 state，不能把配置写回、更不能复活。
 func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 	if len(data) == 0 {
+		return
+	}
+	dev, ok := s.St.DeviceByID(deviceID)
+	if !ok || dev.Revoked {
 		return
 	}
 	var payload struct {
@@ -544,11 +670,24 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		return
 	}
 	if payload.Dev.ServerAddr != "" {
-		if dev, ok := s.St.DeviceByID(deviceID); ok && dev.ServerAddr != payload.Dev.ServerAddr {
+		addr, valid := validReportedServerAddr(payload.Dev.ServerAddr)
+		if !valid {
+			log.Printf("[地址] deviceId=%s 上报的连接地址格式不合法，已忽略", deviceID)
+		} else if dev.ServerAddr != addr && addrChangeAllowed(deviceID, time.Now()) {
 			old := dev.ServerAddr
-			_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) { dv.ServerAddr = payload.Dev.ServerAddr })
-			_ = s.St.AddServerAddrChange(store.ServerAddrChange{TenantID: dev.TenantID, DeviceID: deviceID, OldAddr: old, NewAddr: payload.Dev.ServerAddr, Source: "client", CreatedAt: time.Now()})
-			log.Printf("[地址] deviceId=%s 客户端上报地址变更：%s -> %s", deviceID, old, payload.Dev.ServerAddr)
+			applied := false
+			_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+				if dv.Revoked {
+					return
+				}
+				dv.ServerAddr = addr
+				applied = true
+			})
+			if applied {
+				_ = s.St.AddServerAddrChange(store.ServerAddrChange{TenantID: dev.TenantID, DeviceID: deviceID, OldAddr: old, NewAddr: addr, Source: "client", CreatedAt: time.Now()})
+				pruneServerAddrChanges(s.St, dev.TenantID)
+				log.Printf("[地址] deviceId=%s 客户端上报地址变更：%q -> %q", deviceID, old, addr)
+			}
 		}
 	}
 	if payload.Dev.AutoStart == nil {
@@ -558,15 +697,24 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 	if *payload.Dev.AutoStart {
 		want = 1
 	}
-	dev, ok := s.St.DeviceByID(deviceID)
-	if !ok || dev.AutoStart == want {
+	dev, ok = s.St.DeviceByID(deviceID)
+	if !ok || dev.Revoked || dev.AutoStart == want {
 		return
 	}
-	if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) { dv.AutoStart = want }); err != nil {
+	applied := false
+	if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+		if dv.Revoked {
+			return
+		}
+		dv.AutoStart = want
+		applied = true
+	}); err != nil {
 		logx.Debugf("[设备] %s 开机自启配置入库失败: %v", deviceID, err)
 		return
 	}
-	logx.Debugf("[设备] %s 开机自启配置已入库：%v", deviceID, *payload.Dev.AutoStart)
+	if applied {
+		logx.Debugf("[设备] %s 开机自启配置已入库：%v", deviceID, *payload.Dev.AutoStart)
+	}
 }
 
 // browserRtcType 把设备回报的 rtc_answer/answer 统一成浏览器认的 rtc_answer，
