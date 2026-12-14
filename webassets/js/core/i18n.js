@@ -71,6 +71,6 @@ export async function initI18n(s = 'console') {
 }
 
 // 顶层等待语言包就绪再让页面模块执行：此前 mountNav 立即拉设备列表，
-// 设备接口比语言包先回时 onDevicesChange 回调里的 t('need_device') 等
+// 设备接口比语言包先回时 onDevicesChange 回调里的 t('err_no_device') 等
 // 动态文案会写成原始键，且定位/安装/录音页没有重绘监听，键名一直残留。
 await Promise.all([load('zh', scope), load(lang, scope)]);

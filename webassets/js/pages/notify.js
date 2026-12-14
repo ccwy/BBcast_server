@@ -6,7 +6,7 @@ import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
-import { onDevicesChange, currentDeviceId } from '../core/devices.js';
+import { onDevicesChange, currentDeviceId, devState } from '../core/devices.js';
 
 mountNav('notify');
 
@@ -149,18 +149,17 @@ function renderSent() {
 }
 
 async function loadList() {
-  if (!currentDeviceId()) { $('#notifyMsg').textContent = t('need_device'); $('#notifyListener').hidden = true; return; }
+  // 无设备 / 设备离线 / 未开启通知读取：与通讯录页同款，工具栏红色小字一条，不再加徽标模板。
+  const dev = devState.list.find(d => d.id === devState.currentId);
+  if (!currentDeviceId() || (devState.loaded && !dev)) { items = []; render(); $('#notifyMsg').textContent = t('err_no_device'); return; }
+  if (dev && !dev.online) { items = []; render(); $('#notifyMsg').textContent = t('err_device_offline'); return; }
   try {
     const d = await getData('/api/notify/list', { limit: 100 });
     items = d.items || [];
-    const badge = $('#notifyListener');
-    badge.textContent = t('notify_listener_on');
-    badge.className = 'badge text-bg-success';
-    badge.hidden = !d.listenerOn;
-    // 未开启与通讯录页同款：工具栏红色小字一条；已开启只留绿色徽标
     $('#notifyMsg').textContent = d.listenerOn ? '' : t('notify_listener_off');
     render();
   } catch (e) {
+    items = []; render();
     $('#notifyMsg').textContent = friendlyError(e);
   }
 }

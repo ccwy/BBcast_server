@@ -200,7 +200,7 @@ function syncLiveControls() {
   const li = $('#liveInfo');
   if (li && !state.livePlaying) {
     const d = getDevices().find(x => x.id === currentDeviceId());
-    if (!hasDevice) li.textContent = t('need_device');
+    if (!hasDevice) li.textContent = t('err_no_device');
     else if (d && !d.online) li.textContent = t('err_device_offline');
   }
   const screen = permOk('screen');
@@ -395,7 +395,7 @@ async function postStopOp(op) {
 }
 
 async function startShotMode() {
-  if (!currentDeviceId()) { alert(t('need_device')); return; }
+  if (!currentDeviceId()) { $('#liveInfo').textContent = t('err_no_device'); return; }
   if (!shotSupported()) { $('#liveInfo').textContent = t('live_shot_unsupported'); return; }
   if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
   if (state.livePlaying && !state.shotMode) { try { await stopLive(); } catch (_) {} }
@@ -442,8 +442,8 @@ async function stopShotMode() {
 
 async function startVirtual() {
   if (state.virtualStopping) return;
-  if (!currentDeviceId()) { alert(t('need_device')); return; }
-  if (!virtualSupported()) { alert(t('live_virtual_need_adb')); return; }
+  if (!currentDeviceId()) { $('#liveInfo').textContent = t('err_no_device'); return; }
+  if (!virtualSupported()) { $('#liveInfo').textContent = t('live_virtual_need_adb'); return; }
   if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
   if (state.livePlaying && !state.virtualMode) { try { await stopLive(); } catch (_) {} }
   state.virtualMode = true;
@@ -546,11 +546,11 @@ async function stopVirtual() {
 }
 
 async function startLive() {
-  if (!currentDeviceId()) { alert(t('need_device')); return; }
+  if (!currentDeviceId()) { $('#liveInfo').textContent = t('err_no_device'); return; }
   if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
   if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
   // 采集权限闸门：设备未授权屏幕采集时直接阻止，避免开了画面却一直黑屏
-  if (permOk('screen') === false) { alert(t('live_need_screen')); return; }
+  if (permOk('screen') === false) { $('#liveInfo').textContent = t('live_need_screen'); return; }
   state.livePlaying = true;
   playingDeviceId = currentDeviceId(); unloadStopSent = false;
   state.liveFrames = 0;

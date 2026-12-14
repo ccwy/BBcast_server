@@ -28,13 +28,13 @@ const msg = s => { const el = $('#camMsg'); if (el) el.textContent = s; };
 const currentDevice = () => devState.list.find(d => d.id === devState.currentId);
 const facing = () => ($('#camFacing') && $('#camFacing').value === 'front') ? 'front' : 'back';
 
-// 无设备 / 设备离线 / 权限异常：和短信页等页面一样，提示写在操作栏后面的消息位置（不再单独一条 alert 横幅）
+// 无设备 / 设备离线 / 权限异常：与通讯录页一致，提示写在工具栏红色小字消息位置
 function renderNotice(extra) {
   const dev = currentDevice();
   let text = extra || '';
   if (!text) {
-    if (!devState.list.length || !dev) text = t('camera_no_device');
-    else if (!dev.online) text = t('camera_device_offline');
+    if (!devState.list.length || !dev) text = t('err_no_device');
+    else if (!dev.online) text = t('err_device_offline');
     // 无相机权限与通讯录页同款红色小字常驻提示，不被按钮状态刷新清掉
     else if (state.permDenied && !state.preview) text = t('camera_perm_tip');
   }

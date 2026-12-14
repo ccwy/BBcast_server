@@ -30,12 +30,10 @@ function syncRecBatch() { const rows = recRows(); syncSelectAll($('#recSelectAll
 const players = new Map();
 const blobCache = new Map();
 
-function setMsg(text, kind = 'secondary') {
+// 与通讯录页同款：工具栏红色小字一条，只写 textContent 不变色。
+function setMsg(text) {
   const el = $('#recMsg');
-  if (!el) return;
-  const colors = { danger: 'text-danger', warning: 'text-danger', success: 'text-success', info: 'text-secondary', secondary: 'text-secondary' };
-  el.className = 'small ' + (colors[kind] || 'text-secondary');
-  el.textContent = text || '';
+  if (el) el.textContent = text || '';
 }
 
 function setStatus(key) {
@@ -63,11 +61,11 @@ function fmtTime(v) {
 
 function needDevice() {
   if (currentDeviceId()) return true;
-  setMsg(t('need_device'), 'warning');
+  setMsg(t('err_no_device'));
   return false;
 }
 
-// 无设备 / 设备离线 / 无麦克风权限：与相机页一致，进页面直接在工具栏红色小字显示，
+// 无设备 / 设备离线 / 无麦克风权限：与通讯录页一致，进页面直接在工具栏红色小字显示，
 // 不等用户点了录音按钮才报错。操作中的临时消息不被常驻提示覆盖；
 // 条件解除且当前显示的正是常驻提示时自动清除。
 const currentDevice = () => devState.list.find(d => d.id === devState.currentId);
@@ -75,11 +73,11 @@ function renderNotice() {
   const dev = currentDevice();
   const anyOn = state.talkOn || state.listenOn || state.deviceRecOn || state.serverRecOn;
   let text = '';
-  if (devState.loaded && (!devState.list.length || !dev)) text = t('need_device');
+  if (devState.loaded && (!devState.list.length || !dev)) text = t('err_no_device');
   else if (dev && !dev.online) text = t('err_device_offline');
   else if (state.permDenied && !anyOn) text = t('rec_perm_tip');
   const el = $('#recMsg');
-  if (el && (text || el.textContent === state.noticeText)) setMsg(text, 'danger');
+  if (el && (text || el.textContent === state.noticeText)) setMsg(text);
   state.noticeText = text;
   syncMicButtons();
 }
@@ -95,11 +93,11 @@ async function refreshPermTip() {
   } finally { permCheckBusy = false; }
 }
 
-// 权限类错误记下状态，提示常驻到授权为止（与相机页一致）。
+// 权限类错误记下状态，提示常驻到授权为止（与通讯录页一致）。
 function showRecError(e) {
   const f = friendlyError(e);
   if (f === t('rec_perm_tip')) state.permDenied = true;
-  setMsg(f, 'danger');
+  setMsg(f);
   state.noticeText = f === t('rec_perm_tip') ? f : state.noticeText;
 }
 
@@ -222,7 +220,7 @@ async function loadList() {
     state.items = j.items || [];
     renderList();
   } catch (e) {
-    setMsg(t('rec_load_fail', friendlyError(e)), 'danger');
+    setMsg(t('rec_load_fail', friendlyError(e)));
   }
 }
 
@@ -262,7 +260,7 @@ async function togglePlay(it, wave, btn) {
       ws.on('play', () => { btn.textContent = t('rec_pause'); });
       ws.on('pause', () => { btn.textContent = t('rec_play'); });
       ws.on('finish', () => { btn.textContent = t('rec_play'); });
-      ws.on('error', err => setMsg(friendlyError(err), 'danger'));
+      ws.on('error', err => setMsg(friendlyError(err)));
       players.set(it.id, ws);
       await ws.loadBlob(await getBlob(it));
     }
@@ -270,7 +268,7 @@ async function togglePlay(it, wave, btn) {
   } catch (e) {
     try { ws?.destroy(); } catch (_) {}
     players.delete(it.id);
-    setMsg(t('rec_play_fail', friendlyError(e)), 'danger');
+    setMsg(t('rec_play_fail', friendlyError(e)));
   } finally {
     btn.disabled = false;
   }
@@ -288,7 +286,7 @@ async function downloadItem(it) {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   } catch (e) {
-    setMsg(t('rec_download_fail', friendlyError(e)), 'danger');
+    setMsg(t('rec_download_fail', friendlyError(e)));
   }
 }
 
@@ -360,9 +358,9 @@ function onAudioBinary(u8) {
 // ---------- 客户端麦克风监听 ----------
 async function startListen() {
   if (!needDevice()) return;
-  if (!state.wsReady) { setMsg(t('rec_ws_not_ready'), 'warning'); return; }
-  if (state.talkOn || state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
-  setMsg(t('rec_listen_starting'), 'secondary');
+  if (!state.wsReady) { setMsg(t('rec_ws_not_ready')); return; }
+  if (state.talkOn || state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy')); return; }
+  setMsg(t('rec_listen_starting'));
   try {
     const j = await post('/api/audio/start', { source: 'mic', forceWs: true, aac: true });
     if (!j.started) throw new Error(j.reason || t('rec_mic_start_fail'));
@@ -370,7 +368,7 @@ async function startListen() {
     state.listenOn = true;
     setButton($('#recListen'), true, t('rec_listen_stop'));
     setStatus('rec_status_listen');
-    setMsg(t('rec_listen_hint'), 'success');
+    setMsg(t('rec_listen_hint'));
   } catch (e) {
     state.listenOn = false;
     showRecError(e);
@@ -383,7 +381,7 @@ async function stopListen(silent = false) {
   try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}
   setButton($('#recListen'), false, t('rec_listen'));
   setStatus('rec_idle');
-  if (!silent) { setMsg('', 'secondary'); renderNotice(); }
+  if (!silent) { setMsg(''); renderNotice(); }
 }
 
 // ---------- 实时对话 ----------
@@ -449,13 +447,13 @@ async function createTalkEncoder() {
 
 async function startTalk() {
   if (!needDevice()) return;
-  if (!state.wsReady) { setMsg(t('rec_ws_not_ready'), 'warning'); return; }
-  if (state.listenOn || state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  if (!state.wsReady) { setMsg(t('rec_ws_not_ready')); return; }
+  if (state.listenOn || state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy')); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setMsg(t('rec_mic_unsupported'), 'warning');
+    setMsg(t('rec_mic_unsupported'));
     return;
   }
-  setMsg(t('rec_talk_starting'), 'secondary');
+  setMsg(t('rec_talk_starting'));
   try {
     const j = await post('/api/audio/start', { source: 'mic', forceWs: true, aac: true });
     if (!j.started) throw new Error(j.reason || t('rec_mic_start_fail'));
@@ -484,7 +482,7 @@ async function startTalk() {
     state.talkOn = true;
     setButton($('#recTalk'), true, t('rec_talk_stop'));
     setStatus('rec_status_talk');
-    setMsg(t('rec_talk_hint'), 'success');
+    setMsg(t('rec_talk_hint'));
   } catch (e) {
     await stopTalk(true);
     showRecError(e);
@@ -507,34 +505,34 @@ async function stopTalk(silent = false) {
   try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}
   setButton($('#recTalk'), false, t('rec_talk'));
   setStatus('rec_idle');
-  if (!silent) { setMsg('', 'secondary'); renderNotice(); }
+  if (!silent) { setMsg(''); renderNotice(); }
 }
 
 // ---------- 设备端 / 服务端录音 ----------
 async function startDeviceRec() {
   if (!needDevice()) return;
-  if (state.talkOn || state.listenOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  if (state.talkOn || state.listenOn || state.serverRecOn) { setMsg(t('rec_busy')); return; }
   const name = '设备录音-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
-  setMsg(t('rec_device_starting'), 'secondary');
+  setMsg(t('rec_device_starting'));
   try {
     await post('/api/recordings/start', { mode: 'device', name });
     state.deviceRecOn = true;
     setButton($('#recDevice'), true, t('rec_device_stop'));
     setStatus('rec_status_device');
-    setMsg(t('rec_device_hint'), 'info');
+    setMsg(t('rec_device_hint'));
   } catch (e) { showRecError(e); }
 }
 
 async function stopDeviceRec() {
   const btn = $('#recDevice');
   if (btn) btn.disabled = true;
-  setMsg(t('rec_uploading'), 'secondary');
+  setMsg(t('rec_uploading'));
   try {
     const j = await post('/api/recordings/stop', { mode: 'device' });
     state.deviceRecOn = false;
     setButton(btn, false, t('rec_device'));
     setStatus('rec_idle');
-    setMsg(t('rec_saved'), 'success');
+    setMsg(t('rec_saved'));
     await loadList();
     return j;
   } catch (e) {
@@ -549,28 +547,28 @@ async function stopDeviceRec() {
 
 async function startServerRec() {
   if (!needDevice()) return;
-  if (state.talkOn || state.listenOn || state.deviceRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  if (state.talkOn || state.listenOn || state.deviceRecOn) { setMsg(t('rec_busy')); return; }
   const name = '服务端录音-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
-  setMsg(t('rec_server_starting'), 'secondary');
+  setMsg(t('rec_server_starting'));
   try {
     await post('/api/recordings/start', { mode: 'server', name });
     state.serverRecOn = true;
     setButton($('#recServer'), true, t('rec_server_stop'));
     setStatus('rec_status_server');
-    setMsg(t('rec_server_hint'), 'info');
+    setMsg(t('rec_server_hint'));
   } catch (e) { showRecError(e); }
 }
 
 async function stopServerRec() {
   const btn = $('#recServer');
   if (btn) btn.disabled = true;
-  setMsg(t('rec_server_stopping'), 'secondary');
+  setMsg(t('rec_server_stopping'));
   try {
     await post('/api/recordings/stop', { mode: 'server' });
     state.serverRecOn = false;
     setButton(btn, false, t('rec_server'));
     setStatus('rec_idle');
-    setMsg(t('rec_saved'), 'success');
+    setMsg(t('rec_saved'));
     await loadList();
   } catch (e) {
     state.serverRecOn = false;
@@ -638,7 +636,7 @@ async function main() {
     sel.forEach(it => blobCache.delete(it.id));
     recSelected.clear();
     await loadList();
-    setMsg(batchResultText(r), r.fail ? 'danger' : 'success');
+    setMsg(batchResultText(r));
   };
   await initI18n();
   await fetchDevices();

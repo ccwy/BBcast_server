@@ -41,7 +41,7 @@ function audioReasonText(src, reason) {
   if (reason === 'record_init_failed') return t('audio_err_init');
   if (reason === 'record_not_initialized') return t('audio_err_not_ready');
   if (reason === 'record_start_failed') return t('audio_err_start');
-  if (reason === 'device offline') return t('audio_err_offline');
+  if (reason === 'device offline') return t('err_device_offline');
   return reason ? t('audio_err_start_fail', reason) : t('audio_err_start_fail_plain');
 }
 
@@ -85,7 +85,7 @@ export function setupAudio(c) {
   ctx = c;
   const b = $('#audioToggle'), s = $('#audioSource');
   if (b) b.onclick = () => {
-    if (!currentDeviceId()) { alert(t('need_device')); return; }
+    if (!currentDeviceId()) { setAudioHint(t('err_no_device')); return; }
     if (!audioOn) { ensureAudio(); audioStart(); } else { audioStop(); }
   };
   if (s) s.onchange = () => { if (audioOn) { audioStop(); setTimeout(audioStart, 300); } };

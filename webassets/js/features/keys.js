@@ -6,11 +6,11 @@ import { permOk } from './diag.js';
 export function setupKeys(ctx) {
   document.querySelectorAll('.bb-nav-key').forEach(b => {
     b.onclick = () => {
-      if (!currentDeviceId()) { alert(t('need_device')); return; }
+      if (!currentDeviceId()) { const info = document.getElementById('liveInfo'); if (info) info.textContent = t('err_no_device'); return; }
       // 导航键优先走 ADB；只有无障碍和 ADB 都不可用时才拦截
       const a11y = permOk('accessibility');
       const adb = permOk('adb');
-      if (a11y === false && adb !== true) { alert(t('live_need_a11y')); return; }
+      if (a11y === false && adb !== true) { const info = document.getElementById('liveInfo'); if (info) info.textContent = t('live_need_a11y'); return; }
       ctx.send(JSON.stringify({ type: 'key', key: b.dataset.key }));
       b.classList.add('active');
       setTimeout(() => b.classList.remove('active'), 150);

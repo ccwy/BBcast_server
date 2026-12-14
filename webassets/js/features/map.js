@@ -1,7 +1,7 @@
 // 定位管理：地图（OSM/高德/百度）+ 服务端轨迹记录 + 地图源设置模态框
 import { $, esc, fmtDateTime } from '../core/dom.js';
 import { api } from '../core/auth.js';
-import { currentDeviceId, onDevicesChange } from '../core/devices.js';
+import { currentDeviceId, onDevicesChange, devState } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { friendlyError, permGranted } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
@@ -40,11 +40,18 @@ let amap = null, amapMarker = null, amapAcc = null, amapLine = null, amapStart =
 let bmap = null, bmapMarker = null, bmapAcc = null, bmapLine = null, bmapStart = null, bmapEnd = null;
 
 const needDevice = () => !currentDeviceId();
+// 无设备 / 设备离线：与通讯录页同款文案（err_no_device / err_device_offline）。
+const deviceNotice = () => {
+  const dev = devState.list.find(d => d.id === devState.currentId);
+  if (!currentDeviceId() || (devState.loaded && !dev)) return t('err_no_device');
+  if (dev && !dev.online) return t('err_device_offline');
+  return '';
+};
 // 默认定位缩放：17 级时比例尺约 100 米（18 级约 50 米，太近）
 const DEFAULT_ZOOM = 17;
 
 export function initLocationFeature(deps) {
-  onDevicesChange(() => { if (!currentDeviceId()) setHint(t('need_device'), 'warning'); else refreshLocPermTip(); });
+  onDevicesChange(() => { const n = deviceNotice(); if (n) setHint(n); else { if (locDeviceNoticeShown) setHint(''); refreshLocPermTip(); } });
   bindUi();
   syncLocButton();
   buildMap();
@@ -60,7 +67,7 @@ export function initLocationFeature(deps) {
     loadTracks();
     if (viewedTrackId && activeTrackId === viewedTrackId) loadTrackPoints(viewedTrackId, false);
   }, 5000);
-  onLangChange(() => { renderTracks(); syncTrackButton(); syncLocButton(); if (needDevice()) setHint(t('need_device'), 'warning'); else if (locPermTipShown) setHint(t('loc_perm_tip'), 'danger'); });
+  onLangChange(() => { renderTracks(); syncTrackButton(); syncLocButton(); const n = deviceNotice(); if (n) setHint(n); else if (locPermTipShown) setHint(t('loc_perm_tip')); });
   window.addEventListener('resize', () => resizeMap());
 }
 
@@ -104,7 +111,7 @@ function bindUi() {
     if (!r) return;
     trackSelected.clear();
     await loadTracks();
-    setHint(batchResultText(r), r.fail ? 'danger' : 'success');
+    setHint(batchResultText(r));
   };
   const track = $('#trackBtn');
   if (track) track.onclick = toggleTrack;
@@ -125,15 +132,15 @@ function bindUi() {
 
 const keyOf = p => (p === 'amap' || p === 'baidu') ? (keyByProvider[p] || '') : '';
 
-// 与录音/相机等页面一致：操作栏后的消息按类型着色，成功绿色、失败红色。
+// 与通讯录页同款：工具栏红色小字一条，只写 textContent 不变色。
 let locPermTipShown = false;
-function setHint(text, kind = 'secondary') {
+let locDeviceNoticeShown = false;
+function setHint(text) {
   const el = $('#locHint');
   if (!el) return;
-  const colors = { danger: 'text-danger', warning: 'text-danger', success: 'text-success', info: 'text-secondary', secondary: 'text-secondary' };
-  el.className = 'small ' + (colors[kind] || 'text-secondary');
   el.textContent = text || '';
   locPermTipShown = !!text && text === t('loc_perm_tip');
+  locDeviceNoticeShown = !!text && (text === t('err_no_device') || text === t('err_device_offline'));
 }
 
 // 无定位权限与通讯录页同款：进页面即在工具栏红色小字提示，不等点开始才报。
@@ -145,7 +152,7 @@ async function refreshLocPermTip() {
   try {
     const g = await permGranted('location');
     const cur = ($('#locHint') || {}).textContent || '';
-    if (g === false && (!cur || cur === t('need_device') || locPermTipShown)) setHint(t('loc_perm_tip'), 'danger');
+    if (g === false && (!cur || cur === t('err_no_device') || cur === t('err_device_offline') || locPermTipShown)) setHint(t('loc_perm_tip'));
     else if (g === true && locPermTipShown) setHint('');
   } finally { locPermCheckBusy = false; }
 }
@@ -157,7 +164,7 @@ async function loadMapSettings() {
     if (r.ok) st = ((await r.json()).settings) || {};
   } catch (_) {
     // 离线时继续用本地缓存，但必须告诉用户当前看到的不一定是服务端最新设置。
-    setHint(t('loc_settings_load_fail'), 'danger');
+    setHint(t('loc_settings_load_fail'));
   }
   if (st['map.provider']) provider = st['map.provider'];
   keyByProvider.amap = st['map.key.amap'] || '';
@@ -288,7 +295,7 @@ function openSettings() {
       buildMap();
       placeMarker(currentLoc);
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
-      setHint(t('loc_saved'), 'success');
+      setHint(t('loc_saved'));
     } catch (e) {
       msg.textContent = t('loc_save_fail', e.message || e);
     } finally {
@@ -432,7 +439,7 @@ async function loadLocations() {
       }
     }
   } catch (_) {
-    setHint(t('loc_locations_load_fail'), 'danger');
+    setHint(t('loc_locations_load_fail'));
   }
 }
 
@@ -570,12 +577,12 @@ function placeMarker(d, focusZoom = false) {
 }
 
 function focusCurrent() {
-  if (!currentLoc || currentLoc.lat == null) { setHint(t('loc_no_loc'), 'warning'); return; }
+  if (!currentLoc || currentLoc.lat == null) { setHint(t('loc_no_loc')); return; }
   follow = true;
   pendingLocate = false;
   clearLocateTimeout();
   placeMarker(currentLoc, true);
-  setHint(t('loc_located'), 'success');
+  setHint(t('loc_located'));
 }
 
 // 判断一条定位是否足够“新”（默认 8 秒内）：点击定位时据此决定“直接居中”还是“等新帧”，避免用旧坐标。
@@ -592,7 +599,7 @@ function armLocateTimeout() {
   clearLocateTimeout();
   locateTimer = setTimeout(() => {
     locateTimer = null;
-    if (pendingLocate) { pendingLocate = false; setHint(t('loc_no_fix'), 'warning'); }
+    if (pendingLocate) { pendingLocate = false; setHint(t('loc_no_fix')); }
   }, 15000);
 }
 function clearLocateTimeout() {
@@ -601,12 +608,12 @@ function clearLocateTimeout() {
 
 async function locateNow() {
   // ◎ 按钮：每次点击都获取“实时”位置——坐标足够新才直接居中，否则等设备下一帧实时定位再居中（不用旧坐标）。
-  if (needDevice()) { setHint(t('need_device'), 'warning'); return; }
+  const notice = deviceNotice(); if (notice) { setHint(notice); return; }
   follow = true;
   if (locating && isFresh(currentLoc)) { focusCurrent(); return; }
   pendingLocate = true;
   if (!locating) { await startLocation(); return; }
-  setHint(t('loc_starting'), 'secondary'); // 已开启，等待下一帧实时定位
+  setHint(t('loc_starting')); // 已开启，等待下一帧实时定位
   armLocateTimeout();
 }
 
@@ -629,11 +636,11 @@ async function toggleLocation() {
 }
 
 async function startLocation() {
-  if (needDevice()) { setHint(t('need_device'), 'warning'); return; }
+  const notice = deviceNotice(); if (notice) { setHint(notice); return; }
   follow = true;
   // 不在旧坐标上居中：等设备上报的下一帧“实时”定位到达后再居中（见 onLocationFrame）。
   pendingLocate = true;
-  setHint(t('loc_starting'), 'secondary');
+  setHint(t('loc_starting'));
   armLocateTimeout();
   try {
     const r = await api('/api/location/start', { method: 'POST' });
@@ -642,15 +649,15 @@ async function startLocation() {
     // 设备侧明确返回失败（未授权/定位服务未开启/注册失败等）：给出与其它页面一致的可读提示，不误显示“已开始”
     if (j.ok === false) {
       locating = false; pendingLocate = false; clearLocateTimeout(); syncLocButton();
-      setHint(friendlyError(j.reason || '设备侧未能开始定位'), 'danger');
+      setHint(friendlyError(j.reason || '设备侧未能开始定位'));
       return;
     }
     locating = true;
     syncLocButton();
-    setHint(t('loc_started'), 'success');
+    setHint(t('loc_started'));
   } catch (e) {
     pendingLocate = false; clearLocateTimeout();
-    setHint(t('loc_start_fail', friendlyError(e)), 'danger');
+    setHint(t('loc_start_fail', friendlyError(e)));
   }
 }
 
@@ -674,10 +681,10 @@ async function stopLocation() {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     locating = false;
     syncLocButton();
-    setHint(t('loc_stopped'), 'success');
+    setHint(t('loc_stopped'));
     await loadTracks();
   } catch (e) {
-    setHint(t('loc_stop_fail', e.message || e), 'danger');
+    setHint(t('loc_stop_fail', e.message || e));
   }
 }
 
@@ -701,7 +708,7 @@ async function loadTracks() {
       loadTrackPoints(activeTrackId, true);
     }
   } catch (e) {
-    setHint(t('loc_track_load_fail', e.message || e), 'danger');
+    setHint(t('loc_track_load_fail', e.message || e));
   }
 }
 
@@ -775,7 +782,7 @@ function renderTracks() {
         const r = await api('/api/location/tracks/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: tr.id, name: v.trim() }) });
         if (!r.ok) throw new Error('HTTP ' + r.status);
         await loadTracks();
-      } catch (err) { setHint(String(err.message || err), 'danger'); }
+      } catch (err) { setHint(String(err.message || err)); }
     };
     const del = document.createElement('button');
     del.type = 'button';
@@ -790,7 +797,7 @@ function renderTracks() {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         if (viewedTrackId === tr.id) { viewedTrackId = ''; clearTrackLine(); }
         await loadTracks();
-      } catch (err) { setHint(String(err.message || err), 'danger'); }
+      } catch (err) { setHint(String(err.message || err)); }
     };
     foot.append(view, rename, del);
     item.append(top, meta, foot);
@@ -810,11 +817,11 @@ async function viewTrack(id, fit) {
     const d = await r.json();
     const pts = d.points || [];
     trackPoints.set(id, pts);
-    if (!pts.length) { setHint(t('loc_track_empty_points'), 'warning'); clearTrackLine(); return; }
+    if (!pts.length) { setHint(t('loc_track_empty_points')); clearTrackLine(); return; }
     drawTrack(pts, fit);
     setHint('');
   } catch (e) {
-    setHint(t('loc_track_load_fail', e.message || e), 'danger');
+    setHint(t('loc_track_load_fail', e.message || e));
   }
 }
 
@@ -828,7 +835,7 @@ async function loadTrackPoints(id, fit) {
     if (id === viewedTrackId) drawTrack(pts, fit);
   } catch (e) {
     // 轮询失败不反复刷错误；首次加载才提示。
-    if (id === viewedTrackId && !trackPoints.has(id)) setHint(t('loc_track_load_fail', e.message || e), 'danger');
+    if (id === viewedTrackId && !trackPoints.has(id)) setHint(t('loc_track_load_fail', e.message || e));
   }
 }
 
@@ -879,7 +886,7 @@ function drawTrack(points, fit) {
 }
 
 async function toggleTrack() {
-  if (needDevice()) { setHint(t('need_device'), 'warning'); return; }
+  if (needDevice()) { setHint(t('err_no_device')); return; }
   const active = !!activeTrackId;
   const btn = $('#trackBtn');
   if (btn) btn.disabled = true;
@@ -891,14 +898,14 @@ async function toggleTrack() {
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.reason || ('HTTP ' + r.status));
       activeTrackId = '';
-      setHint(t('loc_track_stopped'), 'success');
+      setHint(t('loc_track_stopped'));
       await loadTracks();
       if (j.track && j.track.id) await viewTrack(j.track.id, true);
     } else {
       const r = await api('/api/location/tracks/start', { method: 'POST' });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.reason || ('HTTP ' + r.status));
-      setHint(t('loc_track_started'), 'success');
+      setHint(t('loc_track_started'));
       await loadTracks();
       if (j.track && j.track.id) {
         activeTrackId = j.track.id;
@@ -909,7 +916,7 @@ async function toggleTrack() {
     }
   } catch (e) {
     const raw = String(e.message || e);
-    setHint(/device offline|设备离线/i.test(raw) ? t('loc_track_offline') : t('loc_track_error', friendlyError(raw)), 'danger');
+    setHint(/device offline|设备离线/i.test(raw) ? t('err_device_offline') : t('loc_track_error', friendlyError(raw)));
   } finally {
     if (btn) btn.disabled = false;
     syncTrackButton();

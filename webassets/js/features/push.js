@@ -2,7 +2,7 @@
 import { $, esc, fmtDateTime, fmtSize } from '../core/dom.js';
 import { api, forget } from '../core/auth.js';
 import { postData, friendlyError } from '../core/remote.js';
-import { currentDeviceId, fetchDevices, onDevicesChange } from '../core/devices.js';
+import { currentDeviceId, fetchDevices, onDevicesChange, devState } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
@@ -32,10 +32,21 @@ const STATUS_KEY = {
 };
 const ACTIVE = new Set(['PENDING', 'CONFIRMING', 'QUEUED', 'UPLOADING']);
 
+// 无设备 / 设备离线：与通讯录页同款，操作行红色小字一条，上线自动清除。
+let deviceNoticeShown = '';
+function renderDeviceNotice() {
+  const h = $('#upHint'); if (!h) return;
+  const dev = devState.list.find(d => d.id === devState.currentId);
+  const text = (!currentDeviceId() || (devState.loaded && !dev)) ? t('err_no_device')
+    : (dev && !dev.online) ? t('err_device_offline') : '';
+  if (text) { h.textContent = text; deviceNoticeShown = text; }
+  else if (deviceNoticeShown && h.textContent === deviceNoticeShown) { h.textContent = ''; deviceNoticeShown = ''; }
+}
+
 export function initPush() {
   if (inited) return;
   inited = true;
-  onDevicesChange(() => { if (!currentDeviceId()) { const h = $('#upHint'); if (h) h.textContent = t('need_device'); } });
+  onDevicesChange(renderDeviceNotice);
   const fileInput = $('#fileInput');
   const drop = $('#drop');
 
@@ -64,7 +75,7 @@ export function initPush() {
     $('#upHint').textContent = batchResultText(r);
   };
 
-  onLangChange(() => { renderPushes(); if (!currentDeviceId()) { const h = $('#upHint'); if (h) h.textContent = t('need_device'); } });
+  onLangChange(() => { renderPushes(); deviceNoticeShown = ''; renderDeviceNotice(); });
 
   // 安装记录打开页面查一次；只有存在进行中的推送时才轮询，全部结束即停。
   refreshPushes();
@@ -95,8 +106,10 @@ async function refreshPushes() {
 }
 
 async function addFiles(files) {
-  $('#upHint').textContent = '';
-  if (!currentDeviceId()) { $('#upHint').textContent = t('need_device'); return; }
+  $('#upHint').textContent = ''; deviceNoticeShown = '';
+  const dev = devState.list.find(d => d.id === devState.currentId);
+  if (!currentDeviceId() || (devState.loaded && !dev)) { $('#upHint').textContent = t('err_no_device'); return; }
+  if (dev && !dev.online) { $('#upHint').textContent = t('err_device_offline'); return; }
   const valid = files.filter(f => f.size > 0);
   if (!valid.length) return;
   const r = await api('/api/push', {

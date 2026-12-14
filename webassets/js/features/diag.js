@@ -307,7 +307,7 @@ async function pairAdb(btn) {
 async function requestPermission(p, row) {
   const info = document.getElementById('liveInfo');
   if (!currentDeviceId()) {
-    if (info) info.textContent = t('need_device');
+    if (info) info.textContent = t('err_no_device');
     return;
   }
   if (row.dataset.busy === '1') return;

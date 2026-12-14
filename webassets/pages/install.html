@@ -27,6 +27,7 @@
         <label class="form-check-label" for="pushSilent" data-i18n="install_silent">静默安装</label>
       </div>
       <span class="text-secondary small" data-i18n="install_silent_note">需设备已 root 或具备系统安装权限；不满足时会直接提示失败，不会弹出安装界面。</span>
+      <span id="upHint" class="small text-danger"></span>
     </div>
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3" id="pushHead" hidden>
       <span class="fw-semibold" data-i18n="install_records">安装记录</span>
@@ -51,7 +52,6 @@
         <tbody id="pushTbody"></tbody>
       </table>
     </div>
-    <div class="text-danger small mt-2" id="upHint"></div>
   </section>
 </div>
 

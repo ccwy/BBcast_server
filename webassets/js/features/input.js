@@ -18,7 +18,7 @@ export function setupInput() {
   async function send() {
     const value = text.value;
     if (!value) { hint.textContent = t('remote_empty'); return; }
-    if (!currentDeviceId()) { hint.textContent = t('need_device'); return; }
+    if (!currentDeviceId()) { hint.textContent = t('err_no_device'); return; }
     try {
       const r = await api('/api/text', { method: 'POST', body: value });
       const j = await r.json().catch(() => ({}));
