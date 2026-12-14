@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -616,13 +617,14 @@ func (h *Hub) Request(ctx context.Context, deviceID, op string, args any, timeou
 
 func (h *Hub) TenantDevices(tenant string) []*DeviceConn {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
 	out := make([]*DeviceConn, 0)
 	for _, d := range h.devices {
 		if d.TenantID == tenant {
 			out = append(out, d)
 		}
 	}
+	h.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 

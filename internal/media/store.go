@@ -109,7 +109,7 @@ func (s *Store) allItems() []Item {
 	if s.loaded {
 		return append([]Item(nil), s.items...)
 	}
-	rows, err := s.db.Query(`SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,COALESCE(file_name,''),size,created_at FROM media ORDER BY created_at DESC`)
+	rows, err := s.db.Query(`SELECT id,COALESCE(name,''),COALESCE(kind,''),COALESCE(source,''),ext,COALESCE(file_name,''),size,created_at FROM media ORDER BY created_at DESC, id`)
 	if err != nil {
 		return []Item{}
 	}
@@ -458,7 +458,12 @@ func (s *Store) scanDirect(sub, kind, source string) []Item {
 			Ext: ext, FileName: rel, Size: info.Size(), CreatedAt: info.ModTime(),
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 
@@ -467,7 +472,12 @@ func (s *Store) List(source string) []Item {
 	if source == "camera" {
 		// 相机页已保存媒体同时加载截屏文件夹，合并按时间倒序
 		out := append(s.scanDirect("camera", "", "camera"), s.scanDirect("screenshots", "photo", "screenshot")...)
-		sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+		sort.Slice(out, func(i, j int) bool {
+			if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+				return out[i].CreatedAt.After(out[j].CreatedAt)
+			}
+			return out[i].ID < out[j].ID
+		})
 		return out
 	}
 	out := make([]Item, 0, 16)

@@ -380,15 +380,23 @@ func (s *Store) DeviceByPubKey(tenant, pub string) (Device, bool) {
 	return Device{}, false
 }
 
+// DevicesByTenant 按添加时间（CreatedAt）升序返回，同一时刻按 ID 定序。
+// 内存 map 遍历顺序随机，不排序则设备管理/服务器地址等各列表每次刷新位置都变。
 func (s *Store) DevicesByTenant(tenant string) []Device {
 	s.devMu.RLock()
-	defer s.devMu.RUnlock()
 	out := make([]Device, 0, len(s.devices))
 	for _, d := range s.devices {
 		if d.TenantID == tenant {
 			out = append(out, d)
 		}
 	}
+	s.devMu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 
@@ -787,13 +795,14 @@ func (s *Store) LocationByDevice(deviceID string) (Location, bool) {
 
 func (s *Store) LocationsByTenant(tenantID string) []Location {
 	s.memMu.RLock()
-	defer s.memMu.RUnlock()
 	out := make([]Location, 0)
 	for _, loc := range s.locations {
 		if loc.TenantID == tenantID {
 			out = append(out, loc)
 		}
 	}
+	s.memMu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].DeviceID < out[j].DeviceID })
 	return out
 }
 
