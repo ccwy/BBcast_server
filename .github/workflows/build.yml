@@ -36,23 +36,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Generate cert (openssl, 10 years)
-        env:
-          SERVER_DOMAIN: "${{ github.event.inputs.server_domain || secrets.SERVER_DOMAIN }}"
         run: |
           set -euo pipefail
-          host=$(python3 -c 'import os,urllib.parse; print(urllib.parse.urlparse(os.environ.get("SERVER_DOMAIN","")).hostname or "localhost")')
-          san="DNS:localhost,IP:127.0.0.1"
-          if [ "$host" != "localhost" ]; then
-            if python3 -c 'import ipaddress,sys; ipaddress.ip_address(sys.argv[1])' "$host" 2>/dev/null; then
-              san="$san,IP:$host"
-            else
-              san="$san,DNS:$host"
-            fi
-          fi
+          san="IP:127.0.0.1"
           mkdir -p cert
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
             -keyout cert/server.key -out cert/server.crt -days 3650 \
-            -subj "/CN=$host/O=BB Cast" \
+            -subj "/CN=127.0.0.1/O=BB Cast" \
             -addext "subjectAltName=$san" \
             -addext "basicConstraints=critical,CA:TRUE" \
             -addext "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign" \
