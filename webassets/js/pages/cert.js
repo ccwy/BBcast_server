@@ -75,7 +75,7 @@ function render() {
     const td = document.createElement('td');
     const shown = d.certPickActual ?? d.certPickShow;
     const b = document.createElement('button');
-    b.className = 'btn btn-sm ' + (shown ? 'btn-success' : 'btn-outline-secondary');
+    b.className = 'btn btn-sm ' + (shown ? 'btn-danger' : 'btn-success');
     b.textContent = t(shown ? 'cert_pick_shown' : 'cert_pick_hidden');
     b.disabled = busy;
     b.onclick = () => act('/api/cert/pick', 'cert_pick_ok', { id: d.id, certPick: !shown });

@@ -14,7 +14,7 @@ function render(){
     const td1=document.createElement('td');
     // 按客户端实际显隐渲染：服务端开启后客户端确认保存会临时隐藏，实际隐藏时按钮显示隐藏态，点击再次开启
     const shown=d.addrInputActual??d.addrInputShow;
-    const b=document.createElement('button'); b.className='btn btn-sm '+(shown?'btn-success':'btn-outline-secondary');
+    const b=document.createElement('button'); b.className='btn btn-sm '+(shown?'btn-danger':'btn-success');
     b.textContent=t(shown?'addr_shown':'addr_hidden');
     b.onclick=async()=>{try{await postData('/api/serveraddr',{id:d.id,addrInput:!shown});delete drafts[d.id];await load();}catch(e){$('#addrMsg').textContent=friendlyError(e);}};
     td1.appendChild(b); tr.appendChild(td1);
