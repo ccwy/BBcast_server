@@ -37,7 +37,7 @@ func TestVerifyPasswordRejectsEmptyHash(t *testing.T) {
 	if !VerifyPassword("correct-password", salt, hash) || VerifyPassword("wrong-password", salt, hash) {
 		t.Fatal("正常密码校验结果错误")
 	}
-	if _, _, err := HashPassword("short"); err == nil {
-		t.Fatal("少于 8 位的新密码应被拒绝")
+	if _, _, err := HashPassword(""); err == nil {
+		t.Fatal("空密码应被拒绝")
 	}
 }

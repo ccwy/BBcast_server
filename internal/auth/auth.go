@@ -48,7 +48,7 @@ func PBKDF2(password, salt []byte, iter, length int) []byte {
 
 func HashPassword(password string) (saltB64, hashB64 string, err error) {
 	if len(password) < MinPasswordLen {
-		return "", "", errors.New("密码至少 8 位")
+		return "", "", errors.New("密码不能为空")
 	}
 	salt := make([]byte, 16)
 	if _, err = rand.Read(salt); err != nil {

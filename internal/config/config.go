@@ -65,7 +65,7 @@ func Parse() *Config {
 	flag.BoolVar(&c.TLS, "tls", true,
 		"启用 TLS（使用证书目录里的 server.crt/server.key）：公网明文 HTTP 308 跳转 HTTPS，私网/回环反代回源明文放行。关闭则明文全部放行，适合放在反向代理/沙箱预览后面")
 	flag.StringVar(&c.AdminUser, "admin-user", "admin", "管理员用户名")
-	flag.StringVar(&c.AdminPass, "admin-pass", "", "预置管理员密码（至少 8 位；空则首次打开 /setup 向导创建）")
+	flag.StringVar(&c.AdminPass, "admin-pass", "", "预置管理员密码（空则首次打开 /setup 向导创建）")
 	flag.StringVar(&c.WebAssets, "webassets", "webassets", "web 静态资源目录")
 	flag.StringVar(&c.CertDir, "cert-dir", "", "证书目录（默认 <data>/certs）：只需 server.crt|.cer + server.key")
 	flag.StringVar(&c.ClientAPKDir, "client-apk-dir", "", "客户端升级包目录（默认 <data>/client-apk），放要推给设备的 APK")
