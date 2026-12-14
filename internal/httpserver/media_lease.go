@@ -289,6 +289,25 @@ func (s *mediaLeaseStore) Task(taskID string) (mediaTask, bool) {
 	return *t, true
 }
 
+// LatestTask 返回某设备某动作最新创建的任务快照（文件中转下载进度轮询用）。
+func (s *mediaLeaseStore) LatestTask(deviceID, action string) (mediaTask, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var latest *mediaTask
+	for _, t := range s.tasks {
+		if t.DeviceID != deviceID || t.Action != action {
+			continue
+		}
+		if latest == nil || t.CreatedAt.After(latest.CreatedAt) {
+			latest = t
+		}
+	}
+	if latest == nil {
+		return mediaTask{}, false
+	}
+	return *latest, true
+}
+
 // Cleanup 定期清理过期任务、租约和临时文件。
 // 服务端重启后内存本来就是空的，启动时另有 CleanupOrphanMediaUploads 扫临时目录。
 func (s *mediaLeaseStore) Cleanup() {

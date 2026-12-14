@@ -410,6 +410,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleFileUpload(w, r, sess)
 	case path == "/api/files/fetch":
 		s.handleFileFetch(w, r, sess)
+	case path == "/api/files/transfer/progress":
+		s.handleFilesTransferProgress(w, r, sess)
 	case path == "/api/files/rename":
 		s.handleFileRename(w, r, sess)
 	case path == "/api/files/delete":

@@ -4,6 +4,9 @@ import android.content.Context
 import com.bbcast.tv.rtc.RtcSession
 import org.json.JSONObject
 import java.io.File
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.UUID
@@ -15,7 +18,7 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * 控制 JSON 与二进制分片同走有序可靠的 `file` 通道，finish 不会越过数据先到：
  * - 上传：浏览器发 file_upload_start{id,dir,name,size} -> 设备回 file_upload_ready，
- *   浏览器发二进制分片，设备每落盘 1MB 回 file_upload_ack{received} 做窗口背压，
+ *   浏览器发二进制分片，设备每落盘 1MB 回 file_upload_ack{received} 做 16MB 窗口背压，
  *   浏览器发 file_upload_finish -> 设备校验大小、fsync、原子改名后回 file_upload_done{size,sha256}；
  * - 下载：浏览器发 file_download_start{id,path} -> 设备回 file_download_meta{name,size} 后流式发分片，
  *   浏览器回 file_download_ack{received} 做窗口背压，设备发完回 file_download_done{size,sha256}；
@@ -39,14 +42,16 @@ class RtcFileTransfer(private val ctx: Context) {
         val target: File,
         val tmp: File,
         val size: Long,
-        val out: FileOutputStream,
+        val fos: FileOutputStream,
         val digest: MessageDigest,
     ) {
+        // 缓冲写：逐分片直写 FileOutputStream 每片一次 syscall，大分片+缓冲降低固定开销。
+        val out = BufferedOutputStream(fos, BUFFER_BYTES)
         var received = 0L
         var acked = 0L
     }
 
-    private class Download(val id: String, val file: File) {
+    private class Download(val id: String, val file: File, val chunkBytes: Int) {
         @Volatile var cancelled = false
         val acked = AtomicLong(0)
     }
@@ -135,7 +140,7 @@ class RtcFileTransfer(private val ctx: Context) {
             throw IllegalStateException("上传不完整：${up.received}/${up.size} 字节")
         }
         up.out.flush()
-        up.out.fd.sync()
+        up.fos.fd.sync()
         up.out.close()
         DeviceOps.atomicMove(up.tmp, up.target)
         synchronized(lock) { if (upload === up) upload = null }
@@ -158,7 +163,10 @@ class RtcFileTransfer(private val ctx: Context) {
         if (path.isBlank()) throw IllegalStateException("缺少文件路径")
         val f = File(path)
         if (!f.isFile) throw IllegalStateException("文件不存在")
-        val d = Download(id, f)
+        // 分片按浏览器协商 maxMessageSize 定（16KB~256KB）：超浏览器上限的消息会被丢弃/抛错，
+        // 64KB 小分片则每片固定开销压低吞吐。
+        val chunkBytes = m.optInt("chunk", DEFAULT_CHUNK_BYTES).coerceIn(MIN_CHUNK_BYTES, MAX_CHUNK_BYTES)
+        val d = Download(id, f, chunkBytes)
         synchronized(lock) { download = d }
         Diag.log("[文件] RTC 下载开始 ${f.absolutePath}（${f.length()} 字节）")
         if (!send(
@@ -176,21 +184,28 @@ class RtcFileTransfer(private val ctx: Context) {
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             var sent = 0L
-            d.file.inputStream().use { input ->
-                val buf = ByteArray(CHUNK_BYTES)
+            BufferedInputStream(FileInputStream(d.file), BUFFER_BYTES).use { input ->
                 while (true) {
                     if (d.cancelled) return
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    // 窗口背压：未确认字节与发送缓冲任一超限就等浏览器落盘确认。
+                    // 每片新数组直接发送，免去读缓冲再 copyOf 的二次拷贝。
+                    val buf = ByteArray(d.chunkBytes)
+                    var n = 0
+                    while (n < buf.size) {
+                        val r = input.read(buf, n, buf.size - n)
+                        if (r < 0) break
+                        n += r
+                    }
+                    if (n == 0) break
+                    // 窗口背压：未确认字节超 ack 窗口、或 SCTP 发送缓冲超上限就等浏览器落盘确认。
+                    // ack 窗口 16MB（RTT 100ms 上限 160MB/s），发送缓冲上限 8MB 防内存膨胀。
                     while (!d.cancelled &&
                         (sent - d.acked.get() >= WINDOW_BYTES ||
-                            RtcSession.fileBufferedAmount() >= WINDOW_BYTES)
+                            RtcSession.fileBufferedAmount() >= BUFFERED_MAX_BYTES)
                     ) {
-                        Thread.sleep(10)
+                        Thread.sleep(5)
                     }
                     if (d.cancelled) return
-                    val chunk = if (n == buf.size) buf.copyOf() else buf.copyOf(n)
+                    val chunk = if (n == buf.size) buf else buf.copyOf(n)
                     if (!RtcSession.sendFileBytes(chunk)) throw IllegalStateException("RTC 通道已断开")
                     digest.update(chunk)
                     sent += n
@@ -234,8 +249,12 @@ class RtcFileTransfer(private val ctx: Context) {
     }
 
     companion object {
-        private const val CHUNK_BYTES = 64 * 1024
+        private const val DEFAULT_CHUNK_BYTES = 64 * 1024
+        private const val MIN_CHUNK_BYTES = 16 * 1024
+        private const val MAX_CHUNK_BYTES = 256 * 1024
+        private const val BUFFER_BYTES = 256 * 1024
         private const val ACK_BYTES = 1024 * 1024L
-        private const val WINDOW_BYTES = 8L * 1024 * 1024
+        private const val WINDOW_BYTES = 16L * 1024 * 1024
+        private const val BUFFERED_MAX_BYTES = 8L * 1024 * 1024
     }
 }

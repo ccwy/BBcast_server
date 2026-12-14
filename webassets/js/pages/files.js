@@ -1,5 +1,5 @@
 // 文件管理页：浏览设备目录、下载/预览文件、上传浏览器文件到当前目录（多文件、分片上传、进度条）
-import { $, esc, fmtSize, fmtDateTime } from '../core/dom.js';
+import { $, esc, fmtSize, fmtDateTime, fmtSpeed, fmtDuration, createSpeedTracker } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { onDeviceChange } from '../core/devices.js';
 import { createSocket } from '../features/ws.js';
@@ -28,11 +28,49 @@ function syncFilesBatch() { const rows = filesRows(); syncSelectAll($('#filesSel
 
 const msg = s => { const el = $('#filesMsg'); if (el) el.textContent = s; };
 
+// ---------- 传输速度/进度显示（RTC 与中转两通道共用） ----------
+// phase: rtc / browser-server / server-device / device-server / server-browser。
+// 中转分两段串行，每段单独显示该段已传/总量、实时速度与剩余时间。
+const PHASE_KEYS = {
+  'rtc': 'files_phase_rtc',
+  'browser-server': 'files_phase_browser_server',
+  'server-device': 'files_phase_server_device',
+  'device-server': 'files_phase_device_server',
+  'server-browser': 'files_phase_server_browser',
+};
+function progressText(loaded, total, speed, phase, remaining) {
+  const parts = [];
+  if (phase && PHASE_KEYS[phase]) parts.push(t(PHASE_KEYS[phase]));
+  if (total > 0) {
+    parts.push(fmtSize(loaded) + ' / ' + fmtSize(total));
+    parts.push(Math.min(100, loaded / total * 100).toFixed(0) + '%');
+  } else {
+    parts.push(fmtSize(loaded));
+  }
+  if (speed > 0) {
+    parts.push(fmtSpeed(speed));
+    const rem = remaining != null ? remaining : (total > 0 ? total - loaded : 0);
+    if (rem > 0) parts.push(t('files_eta', fmtDuration(rem / speed)));
+  }
+  return parts.join(' · ');
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
 // ---------- 文件传输通道：优先 RTC DataChannel，失败回退服务端中转 ----------
 // RTC 会话按需建立（信令复用 /ws），传输间复用；设备切换/页面卸载即关闭，
 // 不常驻占用设备唯一的 RTC 连接。通道状态始终显示在工具栏徽标与上传弹窗里。
-const RTC_CHUNK = 64 * 1024;
-const RTC_WINDOW = 8 * 1024 * 1024;
+// 分片按协商 maxMessageSize 定（16KB~256KB）：64KB 小分片时每片一次 Blob 读+
+// JS→native 发送+设备落盘/哈希，千兆下容易被每片固定开销压到百兆量级。
+// ack 窗口 16MB：RTT 100ms 时窗口上限 160MB/s，不再是瓶颈；发送缓冲另设上限防内存膨胀。
+const RTC_WINDOW = 16 * 1024 * 1024;
+const RTC_BUFFERED_MAX = 8 * 1024 * 1024;
+const RTC_BUFFERED_LOW = 2 * 1024 * 1024;
+const RTC_READ_BLOCK = 1024 * 1024;
+function rtcChunkSize(session) {
+  const max = session.rtc.fileMaxMessageSize ? session.rtc.fileMaxMessageSize() : 0;
+  if (!max) return 64 * 1024;
+  return Math.max(16 * 1024, Math.min(256 * 1024, max));
+}
 let rtcSession = null;
 let transferQueue = Promise.resolve();
 let channelState = { kind: 'idle', path: '' };
@@ -220,19 +258,26 @@ async function uploadRtc(file, dir, onProgress) {
         type: 'file_upload_start', id, dir: dir || '', name: file.name, size: file.size,
       }))) throw transportError('RTC send failed');
       while (!ready) { await new Promise(r => ackWaiters.push(r)); if (session.closed || session.active !== active) throw transportError('RTC disconnected'); }
+      const chunkSize = rtcChunkSize(session);
       while (sent < file.size) {
-        while (sent - acked >= RTC_WINDOW) {
-          await new Promise(r => ackWaiters.push(r));
-          if (session.closed) throw transportError('RTC disconnected');
+        // 一次读 1MB 再切分片连发：避免每片一次 Blob arrayBuffer() 的异步开销串行限速。
+        const blockEnd = Math.min(sent + RTC_READ_BLOCK, file.size);
+        const block = await file.slice(sent, blockEnd).arrayBuffer();
+        let off = 0;
+        while (off < block.byteLength) {
+          while (sent - acked >= RTC_WINDOW) {
+            await new Promise(r => ackWaiters.push(r));
+            if (session.closed) throw transportError('RTC disconnected');
+          }
+          if (session.rtc.fileBufferedAmount() > RTC_BUFFERED_MAX) {
+            if (!await session.rtc.waitFileDrain(RTC_BUFFERED_LOW)) throw transportError('RTC drain timeout');
+          }
+          const n = Math.min(chunkSize, block.byteLength - off);
+          if (!session.rtc.sendFile(new Uint8Array(block, off, n))) throw transportError('RTC send failed');
+          off += n;
+          sent += n;
+          onProgress(sent);
         }
-        if (session.rtc.fileBufferedAmount() > 4 * 1024 * 1024) {
-          if (!await session.rtc.waitFileDrain(1024 * 1024)) throw transportError('RTC drain timeout');
-        }
-        const end = Math.min(sent + RTC_CHUNK, file.size);
-        const buf = await file.slice(sent, end).arrayBuffer();
-        if (!session.rtc.sendFile(buf)) throw transportError('RTC send failed');
-        sent = end;
-        onProgress(sent);
       }
       if (!session.rtc.sendFile(JSON.stringify({ type: 'file_upload_finish', id }))) {
         throw transportError('RTC send failed');
@@ -241,10 +286,10 @@ async function uploadRtc(file, dir, onProgress) {
   });
 }
 
-async function downloadRtc(it, onProgress) {
-  const session = await ensureRtc();
-  const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-  // 优先 OPFS 落盘流式写，避免大文件整份进内存；不支持时退 Blob 分片。
+// 下载落盘 sink：优先 OPFS 流式写，避免大文件整份进内存；不支持时退 Blob 分片。
+// 写入按 1MB 批量合并：逐分片 await writable.write() 时每片一次 OPFS 异步写，
+// 64KB 分片下写延迟直接串行限速。onWritten(writtenBytes) 在批量落盘后回调（ack 背压用）。
+async function createDownloadSink(id, onWritten) {
   let opfs = null;
   try {
     if (navigator.storage && navigator.storage.getDirectory) {
@@ -255,18 +300,74 @@ async function downloadRtc(it, onProgress) {
     }
   } catch (_) { opfs = null; }
   const parts = [];
-  const cleanupOpfs = async () => {
-    if (!opfs) return;
-    try { await opfs.writable.abort(); } catch (_) {}
-    try { await opfs.root.removeEntry(opfs.name); } catch (_) {}
-    opfs = null;
+  let pending = [];
+  let pendingBytes = 0;
+  let written = 0;
+  const flush = async () => {
+    if (!pending.length) return;
+    const batch = pending;
+    const bytes = pendingBytes;
+    pending = [];
+    pendingBytes = 0;
+    if (opfs) await opfs.writable.write(new Blob(batch));
+    else parts.push(...batch);
+    written += bytes;
+    if (onWritten) onWritten(written);
   };
+  return {
+    async write(data) {
+      pending.push(data);
+      pendingBytes += data.byteLength;
+      if (pendingBytes >= 1024 * 1024) await flush();
+    },
+    async save(name) {
+      await flush();
+      let blob;
+      if (opfs) {
+        await opfs.writable.close();
+        blob = await opfs.handle.getFile();
+      } else {
+        blob = new Blob(parts);
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+        if (opfs) opfs.root.removeEntry(opfs.name).catch(() => {});
+      }, 120000);
+    },
+    async abort() {
+      pending = [];
+      pendingBytes = 0;
+      parts.length = 0;
+      if (!opfs) return;
+      try { await opfs.writable.abort(); } catch (_) {}
+      try { await opfs.root.removeEntry(opfs.name); } catch (_) {}
+      opfs = null;
+    },
+  };
+}
+
+async function downloadRtc(it, onProgress) {
+  const session = await ensureRtc();
+  const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  let ackSent = 0;
+  const sink = await createDownloadSink(id, written => {
+    if (written - ackSent >= 1024 * 1024) {
+      ackSent = written;
+      session.rtc.sendFile(JSON.stringify({ type: 'file_download_ack', id, received: written }));
+    }
+  });
   try {
     return await rtcTransfer(session, id, active => {
       let size = -1;
       let name = it.name || 'file';
       let received = 0;
-      let ackSent = 0;
       let chain = Promise.resolve();
       const enqueue = fn => {
         chain = chain.then(fn).catch(e => active.finish(
@@ -274,14 +375,9 @@ async function downloadRtc(it, onProgress) {
       };
       active.onBinary = data => enqueue(async () => {
         active.touch();
-        if (opfs) await opfs.writable.write(data);
-        else parts.push(data);
+        await sink.write(data);
         received += data.byteLength;
         onProgress(received, size);
-        if (received - ackSent >= 1024 * 1024) {
-          ackSent = received;
-          session.rtc.sendFile(JSON.stringify({ type: 'file_download_ack', id, received }));
-        }
       });
       active.onText = m => {
         active.touch();
@@ -294,38 +390,23 @@ async function downloadRtc(it, onProgress) {
             throw transportError('download size mismatch');
           }
           session.rtc.sendFile(JSON.stringify({ type: 'file_download_ack', id, received }));
-          let blob;
-          if (opfs) {
-            await opfs.writable.close();
-            blob = await opfs.handle.getFile();
-          } else {
-            blob = new Blob(parts);
-          }
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = name;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          setTimeout(() => {
-            URL.revokeObjectURL(url);
-            if (opfs) opfs.root.removeEntry(opfs.name).catch(() => {});
-          }, 120000);
+          await sink.save(name);
           active.finish(null, { name, size });
         });
         else if (m.type === 'file_error') active.finish(deviceError(m.reason));
       };
-      if (!session.rtc.sendFile(JSON.stringify({ type: 'file_download_start', id, path: it.path }))) {
+      // chunk 告诉设备按浏览器协商上限发分片（Safari 上限小则自动降档，不发超限消息）。
+      if (!session.rtc.sendFile(JSON.stringify({
+        type: 'file_download_start', id, path: it.path, chunk: rtcChunkSize(session),
+      }))) {
         throw transportError('RTC send failed');
       }
     });
   } catch (e) {
-    await cleanupOpfs();
+    await sink.abort();
     throw e;
   }
 }
-
 
 function parentOf(p) {
   if (!p || p === '/') return '';
@@ -468,12 +549,20 @@ function deleteTemp(id) {
 async function download(it) {
   return queueTransfer(async () => {
     msg(t('loading'));
+    const started = performance.now();
+    const tracker = createSpeedTracker();
+    let lastUi = 0;
     try {
       const d = await downloadRtc(it, (received, size) => {
-        if (size > 0) msg(t('download') + ': ' + Math.min(100, received / size * 100).toFixed(0) + '% · ' + t('files_channel_rtc', ''));
+        const speed = tracker.sample(received);
+        const now = performance.now();
+        if (now - lastUi < 200 && received < size) return;
+        lastUi = now;
+        msg(t('download') + ': ' + (it.name || '') + ' · ' + progressText(received, size, speed, 'rtc'));
       });
       setChannel('rtc', rtcSession ? rtcSession.path : '');
-      msg(t('download') + ': ' + d.name + ' · ' + t('files_channel_rtc', ''));
+      const avg = d.size / Math.max(0.001, (performance.now() - started) / 1000);
+      msg(t('download') + ': ' + d.name + ' · ' + fmtSize(d.size) + ' · ' + fmtSpeed(avg) + ' · ' + t('files_channel_rtc', ''));
     } catch (e) {
       if (e && e.device) { msg(friendlyError(e)); return; }
       setChannel('relay');
@@ -484,19 +573,75 @@ async function download(it) {
 
 async function downloadRelay(it) {
   msg(t('loading'));
+  const started = performance.now();
+  const total = it.size || 0;
+  let tracker = createSpeedTracker();
+  let phase = 'device-server';
+  const show = (loaded, legTotal) => {
+    const speed = tracker.sample(loaded);
+    msg(t('download') + ': ' + (it.name || '') + ' · ' +
+      progressText(loaded, legTotal, speed, phase, (legTotal > loaded ? legTotal - loaded : 0) + (phase === 'device-server' ? total : 0)));
+  };
+  // 第一段 设备→服务端：fetch 请求阻塞到抓取完成，期间轮询服务端已接收字节。
+  // 先取基线任务标识，避免把上一次抓取残留任务的进度当成本次的。
+  let baseline = null;
+  try {
+    const d0 = await getData('/api/files/transfer/progress', { kind: 'fetch' });
+    if (d0.active) baseline = d0.started;
+  } catch (_) {}
+  let polling = true;
+  const poller = (async () => {
+    while (polling) {
+      await sleep(500);
+      if (!polling) break;
+      try {
+        const d = await getData('/api/files/transfer/progress', { kind: 'fetch' });
+        if (polling && d.active && d.started !== baseline) show(Math.min(d.received || 0, total || d.received || 0), total);
+      } catch (_) {}
+    }
+  })();
+  let d;
   try {
     // 设备把文件直传服务端媒体库，再按 id 下载：不再受 base64/中继大小限制
-    const d = await postData('/api/files/fetch', { path: it.path });
+    d = await postData('/api/files/fetch', { path: it.path });
     if (!d || !d.id) throw new Error(t('need_perm'));
-    const a = document.createElement('a');
-    a.href = '/api/media/file/' + encodeURIComponent(d.id) + '?download=1';
-    a.download = d.name || it.name || 'file';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    msg(t('download') + ': ' + (d.name || it.name || '') + ' · ' + t('files_channel_relay'));
+  } catch (e) {
+    polling = false;
+    await poller.catch(() => {});
+    msg(friendlyError(e));
+    return;
+  }
+  polling = false;
+  await poller.catch(() => {});
+  // 第二段 服务端→浏览器：fetch 流式读计数（原生 <a> 下载页面拿不到进度），OPFS 落盘。
+  phase = 'server-browser';
+  tracker = createSpeedTracker();
+  const sink = await createDownloadSink(Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
+  try {
+    const r = await api('/api/media/file/' + encodeURIComponent(d.id) + '?download=1');
+    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    const legTotal = Number(r.headers.get('Content-Length')) || d.size || total;
+    const reader = r.body.getReader();
+    let received = 0;
+    let lastUi = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      await sink.write(value);
+      received += value.byteLength;
+      const now = performance.now();
+      if (now - lastUi >= 200 || received >= legTotal) { lastUi = now; show(received, legTotal); }
+      else tracker.sample(received);
+    }
+    const name = d.name || it.name || 'file';
+    await sink.save(name);
+    const size = legTotal || received;
+    const avg = size / Math.max(0.001, (performance.now() - started) / 1000);
+    msg(t('download') + ': ' + name + ' · ' + fmtSize(size) + ' · ' + fmtSpeed(avg) + ' · ' + t('files_channel_relay'));
     setTimeout(() => deleteTemp(d.id), 120000);
   } catch (e) {
+    await sink.abort();
+    deleteTemp(d.id);
     msg(friendlyError(e));
   }
 }
@@ -563,36 +708,74 @@ function postChunkBinary(dir, name, uploadId, chunk, append, finish, onProgress)
   });
 }
 
+// onProgress(displayLoaded, info)：displayLoaded 是进度条口径（中转两段各占一半，
+// 不会第二段从 0 重来让进度条倒退）；info={phase, legLoaded, legTotal, remaining}
+// 是当前段的真实字节口径，速度/ETA 按它算。
 async function uploadOne(file, dir, onProgress) {
   return queueTransfer(async () => {
     try {
-      const ch = await uploadRtc(file, dir, onProgress);
+      const ch = await uploadRtc(file, dir, sent => onProgress(sent, {
+        phase: 'rtc', legLoaded: sent, legTotal: file.size, remaining: file.size - sent,
+      }));
       setChannel('rtc', rtcSession ? rtcSession.path : '');
       return ch;
     } catch (e) {
       if (e && e.device) throw e;
       setChannel('relay');
-      onProgress(0);
-      await uploadOneRelay(file, dir, onProgress);
+      onProgress(0, { phase: 'browser-server', legLoaded: 0, legTotal: file.size, remaining: file.size * 2 });
+      await uploadOneRelay(file, dir, (legLoaded, phase) => {
+        if (phase === 'browser-server') {
+          onProgress(legLoaded / 2, {
+            phase, legLoaded, legTotal: file.size, remaining: (file.size - legLoaded) + file.size,
+          });
+        } else {
+          onProgress(file.size / 2 + legLoaded / 2, {
+            phase, legLoaded, legTotal: file.size, remaining: file.size - legLoaded,
+          });
+        }
+      });
       return 'relay';
     }
   });
 }
 
-async function uploadOneRelay(file, dir, onProgress) {
+async function uploadOneRelay(file, dir, onLegProgress) {
   const uploadId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
-  let offset = 0;
-  while (offset < file.size) {
-    const end = Math.min(offset + CHUNK, file.size);
-    const chunk = file.slice(offset, end);
-    const base = offset;
-    const chunkLen = end - offset;
-    await postChunkBinary(dir, file.name, uploadId, chunk, base > 0, end === file.size, (loaded, total) => {
-      const part = total ? Math.min(loaded, total) / total : 1;
-      onProgress(base + part * chunkLen);
-    });
-    offset = end;
-    onProgress(offset);
+  // 第二段 服务端→设备：最后一片请求阻塞到设备下载完成，期间轮询服务端已发字节。
+  let devicePhase = false;
+  let polling = true;
+  const poller = (async () => {
+    while (polling) {
+      await sleep(500);
+      if (!polling) break;
+      try {
+        const d = await getData('/api/files/transfer/progress', { kind: 'upload', id: uploadId });
+        if (polling && d.active) {
+          devicePhase = true;
+          onLegProgress(Math.min(d.served || 0, file.size), 'server-device');
+        }
+      } catch (_) {}
+    }
+  })();
+  try {
+    let offset = 0;
+    while (offset < file.size) {
+      const end = Math.min(offset + CHUNK, file.size);
+      const chunk = file.slice(offset, end);
+      const base = offset;
+      const chunkLen = end - offset;
+      await postChunkBinary(dir, file.name, uploadId, chunk, base > 0, end === file.size, (loaded, total) => {
+        if (devicePhase) return;
+        const part = total ? Math.min(loaded, total) / total : 1;
+        onLegProgress(base + part * chunkLen, 'browser-server');
+      });
+      offset = end;
+      if (!devicePhase) onLegProgress(offset, 'browser-server');
+    }
+    onLegProgress(file.size, 'server-device');
+  } finally {
+    polling = false;
+    await poller.catch(() => {});
   }
 }
 
@@ -625,7 +808,7 @@ function showUploadModal() {
   prog.className = 'mt-3';
   prog.hidden = true;
   const overall = document.createElement('div');
-  overall.className = 'd-flex align-items-center gap-2 mb-2';
+  overall.className = 'd-flex flex-column gap-1 mb-2';
   const overallBar = document.createElement('div');
   overallBar.className = 'progress flex-grow-1';
   overallBar.style.height = '8px';
@@ -634,7 +817,7 @@ function showUploadModal() {
   overallFill.style.width = '0%';
   overallBar.appendChild(overallFill);
   const overallPct = document.createElement('span');
-  overallPct.className = 'small text-secondary text-nowrap';
+  overallPct.className = 'small text-secondary';
   overallPct.textContent = '0%';
   overall.append(overallBar, overallPct);
   const fileList = document.createElement('div');
@@ -671,51 +854,74 @@ function showUploadModal() {
     const rows = new Map();
     for (const f of files) {
       const row = document.createElement('div');
-      row.className = 'd-flex align-items-center gap-2 mb-1';
+      row.className = 'd-flex flex-column gap-1 mb-2';
+      const head = document.createElement('div');
+      head.className = 'd-flex align-items-center gap-2';
       const nameEl = document.createElement('span');
-      nameEl.className = 'text-truncate';
-      nameEl.style.maxWidth = '45%';
+      nameEl.className = 'text-truncate flex-grow-1';
       nameEl.textContent = f.name;
+      nameEl.title = f.name;
+      const pct = document.createElement('span');
+      pct.className = 'text-secondary text-nowrap';
+      pct.textContent = '0%';
+      head.append(nameEl, pct);
       const bar = document.createElement('div');
-      bar.className = 'progress flex-grow-1';
+      bar.className = 'progress';
       bar.style.height = '6px';
       const fill = document.createElement('div');
       fill.className = 'progress-bar';
       fill.style.width = '0%';
       bar.appendChild(fill);
-      const pct = document.createElement('span');
-      pct.className = 'text-secondary text-nowrap';
-      pct.textContent = '0%';
-      row.append(nameEl, bar, pct);
+      const detail = document.createElement('div');
+      detail.className = 'text-secondary';
+      row.append(head, bar, detail);
       fileList.appendChild(row);
-      rows.set(f, { fill, pct, loaded: 0 });
+      rows.set(f, { fill, pct, detail, loaded: 0, tracker: createSpeedTracker(), phase: '', lastUi: 0 });
     }
-    const refresh = () => {
+    const refresh = (speed, remaining) => {
       let sum = 0;
       for (const st of rows.values()) sum += st.loaded;
       const p = Math.min(100, sum / total * 100);
       overallFill.style.width = p.toFixed(1) + '%';
-      overallPct.textContent = p.toFixed(0) + '%';
+      let text = fmtSize(sum) + ' / ' + fmtSize(total) + ' · ' + p.toFixed(0) + '%';
+      if (speed > 0) {
+        text += ' · ' + fmtSpeed(speed);
+        if (remaining > 0) text += ' · ' + t('files_eta', fmtDuration(remaining / speed));
+      }
+      overallPct.textContent = text;
     };
 
     const usedChannels = new Set();
     for (const f of files) {
       const st = rows.get(f);
+      const fileStarted = performance.now();
       try {
-        usedChannels.add(await uploadOne(f, cur, loaded => {
+        usedChannels.add(await uploadOne(f, cur, (loaded, info) => {
           st.loaded = loaded;
+          if (info.phase !== st.phase) { st.phase = info.phase; st.tracker.reset(); }
+          const speed = st.tracker.sample(info.legLoaded);
+          // 进度回调可达每秒数百次（小分片），DOM 更新节流到 200ms，避免 UI 抢占传输。
+          const now = performance.now();
+          if (now - st.lastUi < 200 && loaded < f.size) return;
+          st.lastUi = now;
           const p = f.size ? Math.min(100, loaded / f.size * 100) : 100;
           st.fill.style.width = p.toFixed(1) + '%';
           st.pct.textContent = p.toFixed(0) + '%';
-          refresh();
+          st.detail.textContent = progressText(info.legLoaded, info.legTotal, speed, info.phase, info.remaining);
+          // 总剩余：当前文件剩余字节 + 后续文件按两段口径估算（中转两段/RTC 一段未知，取一段下限）。
+          let remaining = info.remaining;
+          for (const [of, ost] of rows) if (of !== f) remaining += Math.max(0, of.size - ost.loaded);
+          refresh(speed, remaining);
         }));
         st.loaded = f.size;
         st.fill.style.width = '100%';
         st.pct.textContent = '100%';
-        refresh();
+        const avg = f.size / Math.max(0.001, (performance.now() - fileStarted) / 1000);
+        st.detail.textContent = fmtSize(f.size) + ' · ' + fmtSpeed(avg);
+        refresh(0, 0);
       } catch (e) {
-        st.pct.textContent = friendlyError(e);
-        st.pct.className = 'text-danger text-nowrap';
+        st.detail.textContent = friendlyError(e);
+        st.detail.className = 'text-danger';
         uploading = false;
         ok.disabled = false;
         cancel.disabled = false;

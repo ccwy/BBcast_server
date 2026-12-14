@@ -536,22 +536,41 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     try { file.send(data); return true; } catch (_) { return false; }
   }
   function fileBufferedAmount() { return file ? file.bufferedAmount : 0; }
+  // 协商出的单条消息上限（浏览器与设备取小）：文件分片按它定大小，
+  // 避免 Safari 等上限 64KB 的浏览器发大分片直接抛错、也避免 64KB 小分片压低吞吐。
+  function fileMaxMessageSize() {
+    const n = pc && pc.sctp ? pc.sctp.maxMessageSize : 0;
+    return n > 0 ? n : 0;
+  }
   // 等发送缓冲降到阈值以下；通道关闭/超时返回 false，调用方据此回退中转。
+  // 用 bufferedamountlow 事件唤醒（旧实现 20ms 轮询，千兆下每轮多等平均 10ms 形成锯齿限速），
+  // 5ms 轮询只作事件不触发时的兜底。
   function waitFileDrain(threshold, timeoutMs = 60000) {
     return new Promise(resolve => {
       if (!file || file.readyState !== 'open') { resolve(false); return; }
       if (file.bufferedAmount <= threshold) { resolve(true); return; }
       const ch = file;
       const started = Date.now();
+      let done = false;
+      const finish = ok => {
+        if (done) return;
+        done = true;
+        ch.removeEventListener('bufferedamountlow', onLow);
+        resolve(ok);
+      };
+      const onLow = () => { if (ch.bufferedAmount <= threshold) finish(true); };
+      try { ch.bufferedAmountLowThreshold = threshold; } catch (_) {}
+      ch.addEventListener('bufferedamountlow', onLow);
       const tick = () => {
-        if (closed || ch.readyState !== 'open') { resolve(false); return; }
-        if (ch.bufferedAmount <= threshold) { resolve(true); return; }
-        if (Date.now() - started > timeoutMs) { resolve(false); return; }
-        setTimeout(tick, 20);
+        if (done) return;
+        if (closed || ch.readyState !== 'open') { finish(false); return; }
+        if (ch.bufferedAmount <= threshold) { finish(true); return; }
+        if (Date.now() - started > timeoutMs) { finish(false); return; }
+        setTimeout(tick, 5);
       };
       tick();
     });
   }
 
-  return { start, close, handleSignal, sendControl, isReady, handleIce: handleSignal, sendFile, fileBufferedAmount, waitFileDrain };
+  return { start, close, handleSignal, sendControl, isReady, handleIce: handleSignal, sendFile, fileBufferedAmount, fileMaxMessageSize, waitFileDrain };
 }

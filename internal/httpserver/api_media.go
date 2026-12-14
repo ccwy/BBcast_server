@@ -758,6 +758,8 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusInternalServerError, "登记文件失败")
 		return
 	}
+	// 登记中转进度：设备经 /dl/ 下载的字节数前端可按 uploadId 轮询（服务端→设备段速度/进度）。
+	recordRelayUpload(uploadID, owner, art.ID, size)
 	ok := s.relayData(w, r, sess, "files_write_url", map[string]any{
 		"dir": dir, "name": name, "url": "/dl/" + art.ID, "artifactId": art.ID, "sha256": sha, "size": size,
 	}, 3600000)

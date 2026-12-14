@@ -2,12 +2,12 @@
 import WaveSurfer from '../../lib/wavesurfer.esm.js';
 import { $ } from '../core/dom.js';
 import { api } from '../core/auth.js';
-import { currentDeviceId, onDevicesChange } from '../core/devices.js';
+import { currentDeviceId, onDevicesChange, devState, fetchDevices } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
 import { createAacDecoder } from '../features/aac.js';
-import { friendlyError } from '../core/remote.js';
+import { friendlyError, permGranted } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
 
@@ -16,7 +16,7 @@ mountNav('recordings');
 const state = {
   talkOn: false, listenOn: false, deviceRecOn: false, serverRecOn: false,
   ws: null, wsReady: false, audioCtx: null, micStream: null, micNode: null,
-  items: [], deviceId: '',
+  items: [], deviceId: '', permDenied: false, noticeText: '',
 };
 
 // 每个录音行一个波形播放器；列表重绘时销毁，避免残留 audio 元素和定时器。
@@ -65,6 +65,42 @@ function needDevice() {
   if (currentDeviceId()) return true;
   setMsg(t('need_device'), 'warning');
   return false;
+}
+
+// 无设备 / 设备离线 / 无麦克风权限：与相机页一致，进页面直接在工具栏红色小字显示，
+// 不等用户点了录音按钮才报错。操作中的临时消息不被常驻提示覆盖；
+// 条件解除且当前显示的正是常驻提示时自动清除。
+const currentDevice = () => devState.list.find(d => d.id === devState.currentId);
+function renderNotice() {
+  const dev = currentDevice();
+  const anyOn = state.talkOn || state.listenOn || state.deviceRecOn || state.serverRecOn;
+  let text = '';
+  if (devState.loaded && (!devState.list.length || !dev)) text = t('need_device');
+  else if (dev && !dev.online) text = t('err_device_offline');
+  else if (state.permDenied && !anyOn) text = t('rec_perm_tip');
+  const el = $('#recMsg');
+  if (el && (text || el.textContent === state.noticeText)) setMsg(text, 'danger');
+  state.noticeText = text;
+  syncMicButtons();
+}
+
+let permCheckBusy = false;
+async function refreshPermTip() {
+  if (permCheckBusy) return;
+  permCheckBusy = true;
+  try {
+    const g = await permGranted('microphone');
+    if (g !== null) state.permDenied = !g;
+    renderNotice();
+  } finally { permCheckBusy = false; }
+}
+
+// 权限类错误记下状态，提示常驻到授权为止（与相机页一致）。
+function showRecError(e) {
+  const f = friendlyError(e);
+  if (f === t('rec_perm_tip')) state.permDenied = true;
+  setMsg(f, 'danger');
+  state.noticeText = f === t('rec_perm_tip') ? f : state.noticeText;
 }
 
 async function readJSON(r) {
@@ -264,7 +300,7 @@ async function renameItem(it) {
   try {
     await post('/api/recordings/rename', { id: it.id, name: v });
     await loadList();
-  } catch (e) { setMsg(friendlyError(e), 'danger'); }
+  } catch (e) { showRecError(e); }
 }
 
 async function deleteItem(it) {
@@ -274,7 +310,7 @@ async function deleteItem(it) {
     blobCache.delete(it.id);
     if (state.items.some(x => x.id === it.id)) state.items = state.items.filter(x => x.id !== it.id);
     renderList();
-  } catch (e) { setMsg(friendlyError(e), 'danger'); }
+  } catch (e) { showRecError(e); }
 }
 
 // ---------- 音频播放（实时对话） ----------
@@ -337,7 +373,7 @@ async function startListen() {
     setMsg(t('rec_listen_hint'), 'success');
   } catch (e) {
     state.listenOn = false;
-    setMsg(friendlyError(e), 'danger');
+    showRecError(e);
   }
 }
 
@@ -347,7 +383,7 @@ async function stopListen(silent = false) {
   try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}
   setButton($('#recListen'), false, t('rec_listen'));
   setStatus('rec_idle');
-  if (!silent) setMsg('', 'secondary');
+  if (!silent) { setMsg('', 'secondary'); renderNotice(); }
 }
 
 // ---------- 实时对话 ----------
@@ -451,7 +487,7 @@ async function startTalk() {
     setMsg(t('rec_talk_hint'), 'success');
   } catch (e) {
     await stopTalk(true);
-    setMsg(friendlyError(e), 'danger');
+    showRecError(e);
   }
 }
 
@@ -471,7 +507,7 @@ async function stopTalk(silent = false) {
   try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}
   setButton($('#recTalk'), false, t('rec_talk'));
   setStatus('rec_idle');
-  if (!silent) setMsg('', 'secondary');
+  if (!silent) { setMsg('', 'secondary'); renderNotice(); }
 }
 
 // ---------- 设备端 / 服务端录音 ----------
@@ -486,7 +522,7 @@ async function startDeviceRec() {
     setButton($('#recDevice'), true, t('rec_device_stop'));
     setStatus('rec_status_device');
     setMsg(t('rec_device_hint'), 'info');
-  } catch (e) { setMsg(friendlyError(e), 'danger'); }
+  } catch (e) { showRecError(e); }
 }
 
 async function stopDeviceRec() {
@@ -505,7 +541,7 @@ async function stopDeviceRec() {
     state.deviceRecOn = false;
     setButton(btn, false, t('rec_device'));
     setStatus('rec_idle');
-    setMsg(friendlyError(e), 'danger');
+    showRecError(e);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -522,7 +558,7 @@ async function startServerRec() {
     setButton($('#recServer'), true, t('rec_server_stop'));
     setStatus('rec_status_server');
     setMsg(t('rec_server_hint'), 'info');
-  } catch (e) { setMsg(friendlyError(e), 'danger'); }
+  } catch (e) { showRecError(e); }
 }
 
 async function stopServerRec() {
@@ -540,7 +576,7 @@ async function stopServerRec() {
     state.serverRecOn = false;
     setButton(btn, false, t('rec_server'));
     setStatus('rec_idle');
-    setMsg(friendlyError(e), 'danger');
+    showRecError(e);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -552,9 +588,11 @@ function syncMicButtons() {
   const map = [['#recTalk', state.talkOn], ['#recListen', state.listenOn],
     ['#recDevice', state.deviceRecOn], ['#recServer', state.serverRecOn]];
   const anyOn = map.some(([, on]) => on);
+  const dev = currentDevice();
+  const usable = !devState.loaded || !!(dev && dev.online);
   for (const [sel, on] of map) {
     const el = $(sel);
-    if (el) el.disabled = anyOn && !on;
+    if (el) el.disabled = (anyOn && !on) || (!usable && !on);
   }
 }
 
@@ -573,14 +611,16 @@ function bind() {
   $('#recDevice').onclick = () => state.deviceRecOn ? stopDeviceRec() : startDeviceRec();
   $('#recServer').onclick = () => state.serverRecOn ? stopServerRec() : startServerRec();
   onDevicesChange(() => {
+    renderNotice();
+    refreshPermTip();
     const id = currentDeviceId();
-    if (!id) setMsg(t('need_device'), 'warning');
     if (id === state.deviceId) return;
     state.deviceId = id;
     loadList();
   });
   onLangChange(() => {
-    if (!currentDeviceId()) setMsg(t('need_device'), 'warning');
+    state.noticeText = '';
+    renderNotice();
     renderList();
     setStatus(state.talkOn ? 'rec_status_talk' : state.listenOn ? 'rec_status_listen' : state.deviceRecOn ? 'rec_status_device' : state.serverRecOn ? 'rec_status_server' : 'rec_idle');
   });
@@ -601,6 +641,9 @@ async function main() {
     setMsg(batchResultText(r), r.fail ? 'danger' : 'success');
   };
   await initI18n();
+  await fetchDevices();
+  renderNotice();
+  refreshPermTip();
   await loadList();
   // 录音文件实时自动刷新：文件夹有变动时列表自动更新（5 秒轮询，签名不变不重绘，避免打断播放）
   setInterval(async () => {

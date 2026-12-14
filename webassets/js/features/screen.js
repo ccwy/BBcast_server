@@ -181,8 +181,9 @@ export function onConfig(cfg) {
   }
 }
 
-function noteFrame(source) {
+function noteFrame(source, bytes) {
   ctx.state.liveFrames++;
+  ctx.state.liveBytes = (ctx.state.liveBytes || 0) + (bytes || 0);
   if (source === 'rtc') {
     ctx.setTransport('rtc', (ctx.state.transportPath || 'WebRTC 直连') + ' · 已收 ' + ctx.state.liveFrames + ' 帧');
   } else {
@@ -263,10 +264,10 @@ export function onBinary(u8) {
   if (u8[0] === 1) {
     // RTC 已接管视频后，迟到的 WS 视频帧直接丢弃，避免两路参考链交叉花屏。
     if (ctx.state.transport === 'rtc') return;
-    noteFrame('ws');
+    noteFrame('ws', u8.length);
     decodeH264(u8.subarray(2), (u8[1] & 1) !== 0);
   } else if (u8[0] === 2) {
-    noteFrame('ws');
+    noteFrame('ws', u8.length);
     showJpegBytes(u8.subarray(2));
   }
 }
@@ -274,6 +275,6 @@ export function onBinary(u8) {
 /** RTC DataChannel 重组后的 H.264 负载；与 WS 路径共用同一个 WebCodecs 解码器。 */
 export function onRtcVideo(bytes, key) {
   if (!ctx || !ctx.state.livePlaying || !bytes || !bytes.length) return;
-  noteFrame('rtc');
+  noteFrame('rtc', bytes.length);
   decodeH264(bytes, key);
 }

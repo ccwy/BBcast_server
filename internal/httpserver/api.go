@@ -1275,6 +1275,11 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", contentDispositionAttachment(art.Name))
+	// 文件中转上传的制品计数已发字节，供前端轮询服务端→设备段速度/进度；
+	// 推送安装等未登记制品 addRelayServed 直接忽略。
+	if r.Method == http.MethodGet {
+		w = &countingWriter{ResponseWriter: w, onWrite: func(n int64) { addRelayServed(id, n) }}
+	}
 	if data, ok := s.Art.OpenMem(art.SHA256); ok {
 		http.ServeContent(w, r, art.Name, art.CreatedAt, bytes.NewReader(data))
 		return

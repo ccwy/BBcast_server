@@ -1,5 +1,5 @@
 // 实时画面页：WebSocket 消息路由 + 画面开关/帧率 + 各功能模块装配
-import { $ } from '../core/dom.js';
+import { $, fmtBitrate } from '../core/dom.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
 import { currentDeviceId, onDeviceChange, onDevicesChange, getDevices, renderStatus } from '../core/devices.js';
 import { api, logout } from '../core/auth.js';
@@ -15,7 +15,7 @@ import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/
 import { applyState, resetDiag, permOk, diagEvent } from '../features/diag.js';
 
 const state = {
-  livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, online: false,
+  livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, liveBytes: 0, online: false,
   transport: 'idle', transportDetail: '', deviceTransport: 'none', shotMode: false, virtualMode: false, virtualStarting: false, virtualStopping: false, capture: 'none',
   sdk: 0, accessibilityOn: false,
 };
@@ -756,20 +756,37 @@ $('#fpsGroup').querySelectorAll('button').forEach(b => {
 });
 
 let fpsLast = 0, fpsTimer = null;
+let bytesLast = 0, bytesSamples = [];
 function startFpsTimer() {
   stopFpsTimer();
   fpsLast = state.liveShown;
+  bytesLast = state.liveBytes;
+  bytesSamples = [];
+  let lastAt = performance.now();
   fpsTimer = setInterval(() => {
     const el = document.getElementById('liveFpsNow');
     const diff = state.liveShown - fpsLast;
     fpsLast = state.liveShown;
     if (el) el.textContent = state.livePlaying ? String(Math.max(0, diff)) : '0';
+    // 实时码率：画面字节增量/实际间隔，近 3 秒滑动平均；RTC 与 WS 两通道都计数（screen.js）。
+    const now = performance.now();
+    const dt = Math.max(0.001, (now - lastAt) / 1000);
+    lastAt = now;
+    const rate = state.livePlaying ? Math.max(0, state.liveBytes - bytesLast) / dt : 0;
+    bytesLast = state.liveBytes;
+    bytesSamples.push(rate);
+    if (bytesSamples.length > 3) bytesSamples.shift();
+    const avg = bytesSamples.reduce((n, v) => n + v, 0) / bytesSamples.length;
+    const br = document.getElementById('liveBitrate');
+    if (br) br.textContent = fmtBitrate(state.livePlaying ? avg : 0);
   }, 1000);
 }
 function stopFpsTimer() {
   if (fpsTimer) { clearInterval(fpsTimer); fpsTimer = null; }
   const el = document.getElementById('liveFpsNow');
   if (el) el.textContent = '0';
+  const br = document.getElementById('liveBitrate');
+  if (br) br.textContent = fmtBitrate(0);
 }
 
 // ---------- WebSocket 消息路由 ----------
