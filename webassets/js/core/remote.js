@@ -121,6 +121,7 @@ const REASON_MAP = [
   [/getMediaProjection|无法读取截屏缓冲/, 'err_dev_screen_auth'],
   [/上传媒体失败|申请上传租约失败|服务端上传进度/, 'err_srv_save_failed'],
   [/解析到内网/, 'err_srv_download_invalid'],
+  [/关闭系统应用/, 'err_permission'],
   [/关闭失败|关闭应用需要/, 'err_unknown'],
   [/写入临时文件失败|创建临时文件失败|创建升级包目录失败|读取升级包目录失败/, 'err_srv_save_failed'],
   [/写入失败|写入联系人失败|创建联系人失败/, 'err_srv_save_failed'],

@@ -631,7 +631,8 @@ object DeviceOps {
         return packages
     }
 
-    /** 应用列表：读取已安装应用（含系统应用），返回 {items:[{package,label,version,system,launchable,running}]}。 */
+    /** 应用列表：读取已安装应用（含系统应用），返回 {adb,items:[{package,label,version,system,launchable,running}]}。
+     *  adb=ADB shell 可用，网页据此决定系统应用是否显示“关闭”（系统应用只能走 shell 强停）。 */
     fun appsList(ctx: Context, limit: Int = 200): JSONObject {
         val pm = ctx.packageManager
         val arr = JSONArray()
@@ -663,7 +664,7 @@ object DeviceOps {
             )
             n++
         }
-        return JSONObject().put("items", arr)
+        return JSONObject().put("adb", Adb.isAuthorized(ctx)).put("items", arr)
     }
 
     /** 应用权限：声明权限 + 运行时授权状态。 */
@@ -700,10 +701,14 @@ object DeviceOps {
         return JSONObject().put("result", "ok").put("package", pkg)
     }
 
-    /** 关闭/退出应用：优先 ADB am force-stop；无 ADB 时先回桌面再 kill 后台。 */
+    /** 关闭/退出应用：优先 ADB am force-stop；普通应用无 ADB 时先回桌面再 kill 后台。
+     *  系统应用只能走 shell 强停：无 ADB 或强停失败直接报错，不退到无障碍/kill 后台（对系统应用无效）。 */
     fun appClose(ctx: Context, pkg: String?): JSONObject {
         if (pkg.isNullOrBlank()) throw IllegalStateException("缺少包名")
         if (!pkg.matches(Regex("[A-Za-z0-9_.]+"))) throw IllegalStateException("包名无效")
+        val system = try {
+            (ctx.packageManager.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        } catch (_: Exception) { false }
         var via = "adb"
         var ok = false
         if (Adb.isAuthorized(ctx)) {
@@ -712,7 +717,10 @@ object DeviceOps {
                 ok = true
             } catch (e: Exception) {
                 Diag.log("[应用] ADB 关闭 $pkg 失败：${e.message ?: e.javaClass.simpleName}")
+                if (system) throw IllegalStateException("关闭系统应用失败：${e.message ?: e.javaClass.simpleName}")
             }
+        } else if (system) {
+            throw IllegalStateException("关闭系统应用需要 ADB 权限")
         }
         if (!ok) {
             val a11y = BbAccessibilityService.instance

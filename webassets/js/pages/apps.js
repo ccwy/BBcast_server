@@ -8,6 +8,7 @@ import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.
 mountNav('apps');
 
 let items = [];
+let adbAvailable = false; // 设备上报 ADB shell 可用时，系统应用也显示“关闭”（走 shell 强停）
 let lastDeviceId = currentDeviceId(), lastOnline = null;
 onDevicesChange(() => {
   const id = currentDeviceId(), online = deviceOnline();
@@ -58,7 +59,7 @@ function render() {
       btn.onclick = () => openApp(it, btn);
       acts.appendChild(btn);
     }
-    if (it.running && !it.system) {
+    if (it.running && (!it.system || adbAvailable)) {
       const close = document.createElement('button');
       close.className = 'btn btn-sm btn-outline-warning';
       close.textContent = t('apps_close');
@@ -141,6 +142,7 @@ async function pollUninstalled(pkg) {
     try {
       const d = await getData('/api/apps', { limit: $('#appsLimit').value });
       items = d.items || [];
+      adbAvailable = d.adb === true;
       render();
       if (!items.some(x => x.package === pkg)) { msg(t('apps_uninstalled')); return; }
     } catch (_) {}
@@ -153,10 +155,12 @@ async function load() {
   try {
     const d = await getData('/api/apps', { limit: $('#appsLimit').value });
     items = d.items || [];
+    adbAvailable = d.adb === true;
     render();
     msg('');
   } catch (e) {
     items = [];
+    adbAvailable = false;
     render();
     msg(friendlyError(e));
   }
