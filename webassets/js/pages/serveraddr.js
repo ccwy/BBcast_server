@@ -3,12 +3,14 @@ import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 mountNav('serveraddr');
-let data=null; const drafts={};
+let data=null; const drafts={}; let globalBusy=false;
 // 地址输入框显隐乐观更新：点击立即变色变字，不等客户端实际上报；失败回滚，30 秒未追上以实际上报为准。
 const addrOptimistic=new Map(); const addrPending=new Set();
 function render(){
   const tb=$('#addrDevices'); tb.replaceChildren();
   const devs=data?.devices||[];
+  const gb=$('#addrGlobalBtn'), gi=$('#addrGlobal');
+  if(gb){gb.disabled=globalBusy||!devs.length; if(gi)gi.disabled=globalBusy||!devs.length;}
   if(!devs.length){tb.innerHTML='<tr><td colspan="5" class="text-secondary">'+esc(t('empty'))+'</td></tr>';}
   devs.forEach(d=>{
     const tr=document.createElement('tr');
@@ -41,4 +43,14 @@ function render(){
     cb.appendChild(tr);});
 }
 async function load(){try{data=await getData('/api/serveraddr');render();}catch(e){$('#addrMsg').textContent=friendlyError(e);}}
-await initI18n(); onLangChange(render); await load(); setInterval(()=>{if(!document.activeElement?.matches('#addrDevices input'))load();},5000);
+$('#addrGlobalBtn').onclick=async()=>{
+  const inp=$('#addrGlobal'), addr=inp.value.trim(); if(!addr||globalBusy)return;
+  const devs=data?.devices||[], online=devs.filter(d=>d.online).length;
+  if(!confirm(t('addr_global_confirm',addr,devs.length,online,devs.length-online)))return;
+  globalBusy=true; render();
+  try{const r=await postData('/api/serveraddr',{all:true,serverAddr:addr});
+    $('#addrMsg').textContent=t('addr_global_sent',r.total,r.sent,r.offline); inp.value=''; await load();}
+  catch(e){$('#addrMsg').textContent=friendlyError(e);}
+  finally{globalBusy=false; render();}
+};
+await initI18n(); onLangChange(render); await load(); setInterval(()=>{if(!document.activeElement?.matches('#addrDevices input,#addrGlobal'))load();},5000);

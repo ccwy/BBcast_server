@@ -15,7 +15,8 @@ import (
 )
 
 // normalizeServerAddr 校验并规范化服务端地址：限长 512、无空白/控制字符、
-// scheme 仅 http/https、无 userinfo/query/fragment、host 为合法域名或 IP、端口 1-65535。
+// scheme 仅 https（客户端第一层 TLS 系统信任校验，http/IP 过不了）、
+// 无 userinfo/query/fragment、host 为合法域名（须含点、非 IP）、端口 1-65535。
 func normalizeServerAddr(raw string) (string, bool) {
 	t := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), "/"))
 	if t == "" || len(t) > 512 {
@@ -30,26 +31,28 @@ func normalizeServerAddr(raw string) (string, bool) {
 		t = "https://" + t
 	}
 	u, err := url.Parse(t)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil ||
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
 		u.RawQuery != "" || u.Fragment != "" {
 		return "", false
 	}
 	host := u.Hostname()
-	if host == "" || len(host) > 253 {
+	if host == "" || len(host) > 253 || net.ParseIP(host) != nil || !strings.Contains(host, ".") {
 		return "", false
 	}
-	if net.ParseIP(host) == nil {
-		// 域名：标签为字母数字与连字符、不以连字符开头结尾、无空标签。
-		for _, label := range strings.Split(host, ".") {
-			if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+	// 域名：标签为字母数字与连字符、不以连字符开头结尾、无空标签；末段不得全数字（防 IP 变体）。
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return "", false
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
 				return "", false
 			}
-			for _, r := range label {
-				if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
-					return "", false
-				}
-			}
 		}
+	}
+	if _, err := strconv.Atoi(labels[len(labels)-1]); err == nil {
+		return "", false
 	}
 	if port := u.Port(); port != "" {
 		n, err := strconv.Atoi(port)
@@ -116,11 +119,12 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 	}
 	var req struct {
 		ID         string `json:"id"`
+		All        bool   `json:"all"` // 全局下发：本租户全部未吊销设备
 		AddrInput  *bool  `json:"addrInput"`
 		ServerAddr string `json:"serverAddr"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
-	if json.NewDecoder(r.Body).Decode(&req) != nil || req.ID == "" || len(req.ID) > 128 || len(req.ServerAddr) > 512 {
+	if json.NewDecoder(r.Body).Decode(&req) != nil || (!req.All && req.ID == "") || len(req.ID) > 128 || len(req.ServerAddr) > 512 {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
@@ -136,6 +140,45 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 	}
 	if req.AddrInput == nil && addr == "" {
 		writeErr(w, http.StatusUnprocessableEntity, "nothing to update")
+		return
+	}
+	if req.All {
+		if addr == "" || req.AddrInput != nil {
+			writeErr(w, http.StatusUnprocessableEntity, "nothing to update")
+			return
+		}
+		// 全局下发：逐台落库+修改记录+审计，在线立即推 cfg 重连；
+		// 离线保存新地址，设备下次连接本服务端握手时 cfg 重放下发。
+		total, sent, offline := 0, 0, 0
+		for _, d := range s.St.DevicesByTenant(sess.TenantID) {
+			if d.Revoked {
+				continue
+			}
+			total++
+			old := d.ServerAddr
+			_ = s.St.UpdateDevice(d.ID, func(dv *store.Device) {
+				if dv.Revoked {
+					return
+				}
+				dv.ServerAddr = addr
+				dv.AddrInputSet = true
+				dv.AddrInputShow = false
+			})
+			_ = s.St.AddServerAddrChange(store.ServerAddrChange{TenantID: sess.TenantID, DeviceID: d.ID, OldAddr: old, NewAddr: addr, Source: "server", Actor: sess.UserID, CreatedAt: time.Now()})
+			s.St.Audit("device.server_addr", map[string]any{"deviceId": d.ID, "old": old, "new": addr, "all": true})
+			if dc, online := s.H.Get(d.ID); online {
+				if dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"serverAddr": addr, "addrInput": false}}) == nil {
+					sent++
+				} else {
+					offline++
+				}
+			} else {
+				offline++
+			}
+		}
+		pruneServerAddrChanges(s.St, sess.TenantID)
+		log.Printf("[地址] 全局修改连接地址 -> %q：共 %d 台，在线已下发 %d 台，离线待下次连接下发 %d 台", addr, total, sent, offline)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"total": total, "sent": sent, "offline": offline}})
 		return
 	}
 	d, ok := s.St.DeviceByID(req.ID)

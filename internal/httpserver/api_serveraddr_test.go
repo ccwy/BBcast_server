@@ -87,3 +87,50 @@ func TestServerAddrGet_WrappedWithDevices(t *testing.T) {
 		t.Fatalf("再次开启应 200，实际 %d %s", w.Code, w.Body.String())
 	}
 }
+
+// 全局下发：本租户全部未吊销设备逐台落库+记录，跨租户/吊销不动；地址须 https 域名。
+func TestServerAddrGlobalPush(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, d := range []store.Device{
+		{ID: "d1", TenantID: "t1", Name: "a", ServerAddr: "https://old.example:23676"},
+		{ID: "d2", PubKeyB64: "k2", TenantID: "t1", Name: "b"},
+		{ID: "d3", PubKeyB64: "k3", TenantID: "t2", Name: "c"},
+		{ID: "d4", PubKeyB64: "k4", TenantID: "t1", Name: "d", Revoked: true},
+	} {
+		if err := st.CreateDevice(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{St: st, H: hub.New()}
+	owner := &auth.Session{TenantID: "t1", Role: "owner", UserID: "u1"}
+	post := func(body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		s.handleServerAddr(w, httptest.NewRequest(http.MethodPost, "https://example.com/api/serveraddr", strings.NewReader(body)), owner)
+		return w
+	}
+	// http / IP / 无点域名拒绝
+	for _, bad := range []string{"http://new.example:23676", "https://1.2.3.4:23676", "https://localhost:23676"} {
+		if w := post(`{"all":true,"serverAddr":"` + bad + `"}`); w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s 应拒绝，实际 %d %s", bad, w.Code, w.Body.String())
+		}
+	}
+	w := post(`{"all":true,"serverAddr":"https://new.example:23676"}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"total":2`) || !strings.Contains(w.Body.String(), `"offline":2`) {
+		t.Fatalf("全局下发响应不对: %d %s", w.Code, w.Body.String())
+	}
+	for id, want := range map[string]string{"d1": "https://new.example:23676", "d2": "https://new.example:23676", "d3": "", "d4": ""} {
+		if d, _ := st.DeviceByID(id); d.ServerAddr != want {
+			t.Fatalf("%s 地址=%q 期望 %q", id, d.ServerAddr, want)
+		}
+	}
+	if ch := st.ServerAddrChanges("t1", 10); len(ch) != 2 {
+		t.Fatalf("修改记录应逐台 2 条，实际 %d", len(ch))
+	}
+	if ch := st.ServerAddrChanges("t2", 10); len(ch) != 0 {
+		t.Fatalf("跨租户不应有记录，实际 %d", len(ch))
+	}
+}
