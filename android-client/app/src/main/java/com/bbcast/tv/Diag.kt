@@ -10,8 +10,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 运行日志（最近 200 条）、各项测试的最近结果，供设备自检页、网页和导出诊断使用。
- * 日志只存内存环形缓冲，客户端与服务端都不落盘，进程/服务端重启即消失。
+ * 运行日志（最近 200 条）、各项测试的最近结果、上次崩溃，供设备自检页、网页和导出诊断使用。
  *
  * 开关：只控制设备上「诊断日志」入口按钮和诊断窗口是否显示。
  * 默认策略：首次安装隐藏；入网失败时自动显示（方便用户自己导出日志排查）；
@@ -46,11 +45,14 @@ object Diag {
 
     private val lines = ArrayDeque<String>()
     private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private lateinit var crashFile: File
+    private lateinit var journalFile: File
+    private var journalOut: java.io.BufferedOutputStream? = null
+    private var journalBytes = 0L
     private var prefs: SharedPreferences? = null
 
-    /** 本进程内最近一次崩溃文本（只内存，重启消失） */
-    @Volatile private var crashText: String = ""
-    @Volatile private var crashAt: Long = 0L
+    /** 落盘日志上限：进程被 native 代码直接杀掉时，内存日志留不下来，只能靠这个文件。 */
+    private const val JOURNAL_MAX_BYTES = 128 * 1024L
 
     /** 设备上是否显示诊断日志入口与窗口：首次安装默认隐藏，入网失败才显示；日志始终记录并上报 */
     @Volatile
@@ -72,36 +74,54 @@ object Diag {
         if (serverLogged.compareAndSet(false, true)) log(if (domain.isEmpty()) "服务端域名：未内置" else "服务端：$domain")
     }
 
-    /** 初始化：清掉旧版本落盘的日志/崩溃文件残留；日志只内存，崩溃只记 logcat 与内存。 */
+    /** 进程崩溃时内存日志会丢失，把崩溃堆栈写进文件，下次启动后仍能导出 */
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
         // 没有存过（首次安装）→ 隐藏；老版本存过 diagEnabled 的沿用用户上次选择
         // 默认关闭；仅服务端长期开启或入网失败自动显示时为开（状态持久化，重启保持）
         visible = prefs?.getBoolean(KEY_UI, false) ?: false
         maxLines = prefs?.getInt("diagLogLines", 200)?.takeIf { it > 0 } ?: 200
-        runCatching { File(ctx.filesDir, "diag.log").delete() }
-        runCatching { File(ctx.filesDir, "crash.txt").delete() }
+        crashFile = File(ctx.filesDir, "crash.txt")
+        journalFile = File(ctx.filesDir, "diag.log")
+        runCatching {
+            if (journalFile.length() > JOURNAL_MAX_BYTES) {
+                val tail = journalFile.readLines().takeLast(maxLines)
+                journalFile.writeText(tail.joinToString("\n", postfix = "\n"))
+            }
+            journalFile.appendText("---- ${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())} 进程启动 ----\n")
+        }
         val system = Thread.getDefaultUncaughtExceptionHandler()!!
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
             runCatching {
-                crashText = "${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())} 线程 ${thread.name}\n" +
+                val text = "${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())} 线程 ${thread.name}\n" +
                     "异常：${e.javaClass.name}: ${e.message}\n" +
                     "最近日志（最新在上）：\n${recent().takeLast(50).asReversed().joinToString("\n")}\n\n" +
                     Log.getStackTraceString(e)
-                crashAt = System.currentTimeMillis()
+                crashFile.writeText(text)
+                // 同步追加到落盘日志，native/系统杀进程后也能从 journal 看到
+                if (::journalFile.isInitialized) journalFile.appendText("---- 进程崩溃 ----\n$text\n")
                 Log.e("BBCast", "未捕获异常导致崩溃", e)
             }
             system.uncaughtException(thread, e)
         }
+        // 上次崩溃摘要启动即上报，服务端诊断日志能直接看到闪退原因（完整堆栈在导出诊断里）
+        runCatching {
+            if (crashFile.exists() && System.currentTimeMillis() - crashFile.lastModified() < 3 * 86_400_000L) {
+                val head = crashFile.readLines().take(2).joinToString(" ")
+                val stack = crashFile.readLines().firstOrNull { it.contains("Exception") || it.contains("Error") } ?: ""
+                log("[崩溃] 上次进程崩溃：$head $stack")
+            }
+        }
     }
 
-    fun lastCrash(): String = crashText
+    fun lastCrash(): String = if (crashFile.exists()) crashFile.readText() else ""
 
-    fun lastCrashTime(): Long = crashAt
+    fun lastCrashTime(): Long = crashFile.lastModified()
 
-    /** 内存日志尾部（diag_dump 用）；不落盘，重启即空。 */
-    fun lastJournal(maxChars: Int = 12000): String =
-        recent().joinToString("\n").takeLast(maxChars)
+    /** 跨进程保留的日志尾部；native 崩溃后重启也能看到崩溃前最后几步。 */
+    fun lastJournal(maxChars: Int = 12000): String = runCatching {
+        if (!journalFile.exists()) "" else journalFile.readText().takeLast(maxChars)
+    }.getOrDefault("")
 
     /**
      * 诊断窗口显示规则：
@@ -182,12 +202,32 @@ object Diag {
 
     @Synchronized
     private fun logInternal(msg: String) {
-        // logcat 与内存日志始终记录，不受设备上入口的显示开关影响；不写任何文件
+        // logcat 与内存日志始终记录，不受设备上入口的显示开关影响
         Log.i("BBCast", msg)
         val line = "${time.format(Date())} $msg"
         seq++
         lines.addLast(line)
         while (lines.size > maxLines) lines.removeFirst()
+        // 逐条写常开缓冲流并 flush（不逐条开/关文件、不查 length）：
+        // native 崩溃时 OS 缓冲仍在，日志不丢；减少闪存写入与系统调用。
+        runCatching {
+            if (::journalFile.isInitialized) {
+                if (journalOut == null) {
+                    journalBytes = journalFile.length()
+                    journalOut = java.io.BufferedOutputStream(java.io.FileOutputStream(journalFile, true), 8192)
+                }
+                val bytes = (line + "\n").toByteArray()
+                journalOut?.write(bytes)
+                journalOut?.flush()
+                journalBytes += bytes.size
+                if (journalBytes > JOURNAL_MAX_BYTES) {
+                    journalOut?.close(); journalOut = null
+                    val tail = journalFile.readLines().takeLast(maxLines)
+                    journalFile.writeText(tail.joinToString("\n", postfix = "\n"))
+                    journalBytes = journalFile.length()
+                }
+            }
+        }
     }
 
     fun result(item: String, value: String) {
@@ -221,14 +261,14 @@ object Diag {
     @Synchronized
     fun keysNewestFirst(): List<String> = keyLines.reversed()
 
-    /** 诊断日志窗口的“清空”按钮：清掉运行日志与遥控指令（检测结果保留） */
+    /** 诊断日志窗口的“清空”按钮：清掉运行日志与遥控指令（检测结果与崩溃文件保留） */
     @Synchronized
     fun clear() {
         lines.clear()
         keyLines.clear()
     }
 
-    /** 诊断日志窗口展示与复制用：运行日志 + 遥控指令 + 本进程崩溃，均最新在上 */
+    /** 诊断日志窗口展示与复制用：运行日志 + 遥控指令 + 上次崩溃，均最新在上 */
     fun fullText(): String = buildString {
         appendLine("== 运行日志（最新在上） ==")
         recentNewestFirst().forEach { appendLine(it) }
