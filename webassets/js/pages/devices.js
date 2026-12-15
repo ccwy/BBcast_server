@@ -1,5 +1,5 @@
 // 设备管理页：设备表格、重命名/删除/切换控制、添加设备信息
-import { $, esc, fmtDateTime } from '../core/dom.js';
+import { $, esc, fmtDateTime, fmtSpeed } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
 import { getDevices, devState, fetchDevices, selectDevice, onDevicesChange } from '../core/devices.js';
@@ -450,7 +450,7 @@ function renderClientApkMeta(jj, read, total, pct) {
     : (read > 0 ? apkMB(read) + ' MB' : '');
   if (speed) {
     const sp = Number(jj.speed || 0);
-    speed.textContent = jj.status === 'done' ? '' : (sp > 0 ? apkMB(sp, 2) + ' MB/s' : '—');
+    speed.textContent = jj.status === 'done' ? '' : (sp > 0 ? fmtSpeed(sp) : '—');
     speed.hidden = !speed.textContent;
   }
   if (pctEl) pctEl.textContent = total > 0 ? pct + '%' : '—';

@@ -37,15 +37,22 @@ export function fmtSize(n) {
   return Math.round(n) + 'B';
 }
 
-// 实际速度（字节/秒）：文件上传下载与实时画面帧率旁共用，KB/s 起步自适应，
-// 不用 Mbps 速率。0 显示「0 KB/s」，不足 1KB 显示一位小数。
+// 实际速度（字节/秒）：升级下载、文件上传下载、实时画面共用同一格式，
+// 按大小自动切换 B/KB/MB/GB 每秒，不用 Mbps 速率。
+// 小数位随数值自适应：<10 两位、<100 一位、其余整数；B/s 恒整数。
 export function fmtSpeed(bytesPerSec) {
-  const n = Math.max(0, bytesPerSec || 0);
-  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB/s';
-  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB/s';
-  if (n === 0) return '0 KB/s';
-  const kb = n / 1024;
-  return (kb < 10 ? kb.toFixed(1) : kb.toFixed(0)) + ' KB/s';
+  let n = Number(bytesPerSec);
+  if (!isFinite(n) || n < 0) n = 0;
+  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
+  let u = 0;
+  while (n >= 1024 && u < units.length - 1) { n /= 1024; u++; }
+  let digits = u === 0 ? 0 : n < 10 ? 2 : n < 100 ? 1 : 0;
+  // 舍入后满 1024（如 1023.99 KB/s → 1024 KB/s）进位到下一档，避免显示 1024 KB/s。
+  if (u < units.length - 1 && Number(n.toFixed(digits)) >= 1024) {
+    n /= 1024; u++;
+    digits = n < 10 ? 2 : n < 100 ? 1 : 0;
+  }
+  return n.toFixed(digits) + ' ' + units[u];
 }
 
 // 剩余时间 mm:ss（超过 1 小时 hh:mm:ss）。
