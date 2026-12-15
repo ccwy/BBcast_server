@@ -73,3 +73,28 @@ func TestPersistDeviceStateBrandModelSystemArch(t *testing.T) {
 		t.Fatalf("state 回填不应覆盖设备名称: %q", d.Name)
 	}
 }
+
+// 设备资料（App 版本）随 state 落库；开机自启无待下发时上报值同步为数据库期望值，
+// 之后每次握手按数据库真值下发。实时状态字段（电量等）不落库——devices 表无对应列。
+func TestPersistDeviceStateAppVerAndAutoStartDesired(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateDevice(store.Device{ID: "dev-2", TenantID: "tenant-default", Name: "n", PubKeyB64: "pk", AutoStart: -1}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st}
+	s.persistDeviceState("dev-2", []byte(`{"dev":{"appVer":"1.0.1 (10001)","autoStart":true,"battPct":88}}`))
+	d, _ := st.DeviceByID("dev-2")
+	if d.AppVer != "1.0.1 (10001)" || d.AutoStart != 1 || !d.AutoStartDesired || d.AutoStartPending {
+		t.Fatalf("资料/期望值落库失败: %+v", d)
+	}
+	// 本地改关：无待下发，上报回写数据库期望值
+	s.persistDeviceState("dev-2", []byte(`{"dev":{"autoStart":false}}`))
+	d, _ = st.DeviceByID("dev-2")
+	if d.AutoStart != 0 || d.AutoStartDesired {
+		t.Fatalf("本地改动未回写期望值: %+v", d)
+	}
+}

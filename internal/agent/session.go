@@ -193,26 +193,27 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	d.Send(welcome)
-	// 设备配置（诊断入口开关）随握手同步一次，但只在服务端「显式设置过」时才下发：
-	// 客户端首次安装默认隐藏入口、入网失败时本地显示；服务端没设过就不下发，避免把它重新打开。
-	// 日志始终记录并上报，隐藏的只是设备上的按钮/窗口。
+	// 设备配置随握手从数据库拉取：诊断入口与开机自启以数据库为真值，每次握手都下发。
+	// 诊断入口默认隐藏（DiagOff=true 与客户端首次安装一致）；入网失败时客户端本地显示，
+	// 连上后按数据库值同步。日志始终记录并上报，隐藏的只是设备上的按钮/窗口。
 	{
 		lines := s.DiagLogLines
 		if lines <= 0 {
 			lines = 200
 		}
-		data := map[string]any{"diagLogLines": lines}
-		if dev.DiagSet {
-			data["diag"] = !dev.DiagOff
-		}
+		data := map[string]any{"diagLogLines": lines, "diag": !dev.DiagOff}
 		if dev.AddrInputSet {
 			data["addrInput"] = dev.AddrInputShow
 		}
 		if dev.CertPickSet {
 			data["certPick"] = dev.CertPickShow
 		}
+		// 开机自启：有待下发期望值下发期望值；已确认过（AutoStart>=0）下发数据库真值；
+		// 从未上报且无期望时不下发，保留客户端默认（开），首次 state 上报后落库同步。
 		if dev.AutoStartPending {
 			data["autoStart"] = dev.AutoStartDesired
+		} else if dev.AutoStart >= 0 {
+			data["autoStart"] = dev.AutoStart == 1
 		}
 		if dev.ServerAddr != "" {
 			data["serverAddr"] = dev.ServerAddr
@@ -284,8 +285,9 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			// 实时画面设备状态：只存连接内存（hub.DeviceConn.state）并转发浏览器，不落库；
+			// 仅设备资料（品牌/型号/系统/架构/App版本）与开机自启/连接地址配置落库。
 			d.SetState(m.Data)
-			// 设备上报的关键配置（开机自启）落库，服务端重启/设备离线后仍能看到上次配置
 			s.persistDeviceState(d.ID, m.Data)
 			msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, m.Data)
 			if msg != nil {
@@ -679,19 +681,23 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 			Model      string `json:"model"`
 			OS         string `json:"os"`
 			ABI        string `json:"abi"`
+			AppVer     string `json:"appVer"`
 		} `json:"dev"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return
 	}
-	// 品牌/型号/系统/架构随 state 落库：已入网旧设备不重新入网也能回填，离线列表可显示。
+	// 品牌/型号/系统/架构/App版本是设备资料，随 state 落库：已入网旧设备不重新入网
+	// 也能回填，设备管理页读库、离线可显示。电量/网络/CPU 等实时状态不进这里。
 	{
 		brand := capRunes(strings.TrimSpace(payload.Dev.Brand), 64)
 		model := capRunes(strings.TrimSpace(payload.Dev.Model), 64)
 		system := capRunes(strings.TrimSpace(payload.Dev.OS), 64)
 		arch := capRunes(strings.TrimSpace(payload.Dev.ABI), 64)
+		appVer := capRunes(strings.TrimSpace(payload.Dev.AppVer), 64)
 		if (brand != "" && brand != dev.Brand) || (model != "" && model != dev.Model) ||
-			(system != "" && system != dev.System) || (arch != "" && arch != dev.Arch) {
+			(system != "" && system != dev.System) || (arch != "" && arch != dev.Arch) ||
+			(appVer != "" && appVer != dev.AppVer) {
 			_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) {
 				if dv.Revoked {
 					return
@@ -707,6 +713,9 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 				}
 				if arch != "" {
 					dv.Arch = arch
+				}
+				if appVer != "" {
+					dv.AppVer = appVer
 				}
 			})
 			if nd, ok := s.St.DeviceByID(deviceID); ok {
@@ -746,10 +755,11 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 	if !ok || dev.Revoked {
 		return
 	}
-	// 全局下发的期望值：上报匹配即清除待下发，之后本地改动不再被顶掉；
-	// 上报仍是旧值时保留期望，下次握手继续下发。
+	// 数据库为真值：无待下发时上报值即真值，同步 Desired（本地改动回写数据库）；
+	// 有待下发且上报匹配即清除待下发；上报仍是旧值时保留期望，下次握手继续下发。
 	clearPending := dev.AutoStartPending && dev.AutoStartDesired == *payload.Dev.AutoStart
-	if dev.AutoStart == want && !clearPending {
+	syncDesired := !dev.AutoStartPending && dev.AutoStartDesired != *payload.Dev.AutoStart
+	if dev.AutoStart == want && !clearPending && !syncDesired {
 		return
 	}
 	applied := false
@@ -760,6 +770,9 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		dv.AutoStart = want
 		if clearPending {
 			dv.AutoStartPending = false
+		}
+		if syncDesired {
+			dv.AutoStartDesired = *payload.Dev.AutoStart
 		}
 		applied = true
 	}); err != nil {

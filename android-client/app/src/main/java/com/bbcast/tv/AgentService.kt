@@ -197,6 +197,7 @@ class AgentService : Service() {
                 .put("system", "Android ${Build.VERSION.RELEASE} · SDK ${Build.VERSION.SDK_INT}")
                 .put("arch", Build.SUPPORTED_ABIS.firstOrNull() ?: "")
                 .put("sdk", Build.VERSION.SDK_INT)
+                .put("appVer", DevStatus.appVersion(this))
                 .put("certFingerprint", Tls.currentCertFingerprint(this))
             val req = Request.Builder()
                 .url("$base/api/enroll")

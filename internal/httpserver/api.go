@@ -240,22 +240,6 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, sess *auth
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// appVerFromState 从设备 state 原始 JSON 中取 dev.appVer，避免设备列表为版本再开一条通道。
-func appVerFromState(raw []byte) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var m struct {
-		Dev struct {
-			AppVer string `json:"appVer"`
-		} `json:"dev"`
-	}
-	if json.Unmarshal(raw, &m) != nil {
-		return ""
-	}
-	return m.Dev.AppVer
-}
-
 func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	type item struct {
 		ID       string    `json:"id"`
@@ -274,7 +258,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		// 这样离线单台/全局设置后开关立即反映目标状态。
 		AutoStart        *bool `json:"autoStart"`
 		AutoStartPending bool  `json:"autoStartPending"`
-		// AppVer 客户端版本（来自设备最近一次 state.dev.appVer；离线时为空）
+		// AppVer 客户端版本（设备资料，读数据库；离线显示上次上报版本）
 		AppVer string `json:"appVer"`
 	}
 	list := make([]item, 0)
@@ -282,7 +266,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if d.Revoked {
 			continue
 		}
-		it := item{ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff}
+		it := item{ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, AppVer: d.AppVer, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff}
 		if d.AutoStartPending {
 			on := d.AutoStartDesired
 			it.AutoStart = &on
@@ -294,7 +278,6 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if dc, ok := s.H.Get(d.ID); ok {
 			it.Online = true
 			it.LastSeen = dc.LastSeen()
-			it.AppVer = appVerFromState(dc.State())
 		}
 		list = append(list, it)
 	}
@@ -1304,6 +1287,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		System string `json:"system"`
 		Arch   string `json:"arch"`
 		SDK    int    `json:"sdk"`
+		AppVer string `json:"appVer"`
 		// CertFingerprint 客户端内置/已保存的服务端证书指纹。
 		// 新设备必须与当前证书一致（换证后旧打包客户端无法入网）；
 		// 已入网设备（公钥已登记）豁免，上线走 welcome 过渡证明换证。
@@ -1327,6 +1311,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	brand := truncateRunes(strings.TrimSpace(req.Brand), 64)
 	system := truncateRunes(strings.TrimSpace(req.System), 64)
 	arch := truncateRunes(strings.TrimSpace(req.Arch), 64)
+	appVer := truncateRunes(strings.TrimSpace(req.AppVer), 64)
 	const tenant = "tenant-default"
 	now := time.Now()
 	if exist, ok := s.St.DeviceByPubKey(tenant, req.PubKey); ok {
@@ -1337,12 +1322,18 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.St.UpdateDevice(exist.ID, func(d *store.Device) {
-			d.Name = name
+			// 设备资料以数据库为准：已改过的名称不被重新入网覆盖
+			if d.Name == "" {
+				d.Name = name
+			}
 			d.Brand = brand
 			d.Model = model
 			d.System = system
 			d.Arch = arch
 			d.SDK = req.SDK
+			if appVer != "" {
+				d.AppVer = appVer
+			}
 			d.LastSeen = now
 		})
 		writeJSON(w, http.StatusOK, map[string]any{"deviceId": exist.ID, "reused": true})
@@ -1354,9 +1345,9 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev := store.Device{
-		ID: store.NewID(), TenantID: tenant, Name: name, Brand: brand, Model: model, System: system, Arch: arch, SDK: req.SDK,
+		ID: store.NewID(), TenantID: tenant, Name: name, Brand: brand, Model: model, System: system, Arch: arch, SDK: req.SDK, AppVer: appVer,
 		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
-		// 新设备默认隐藏设备上的诊断入口（客户端首次安装也是隐藏），DiagSet=false 表示服务端没设过、握手不下发
+		// 新设备默认隐藏设备上的诊断入口（客户端首次安装也是隐藏）；诊断/开机自启以数据库为真值，握手下发
 		DiagOff: true,
 	}
 	// 原子入网：锁内复查同公钥与设备上限，并发请求无法绕过 500 台上限，

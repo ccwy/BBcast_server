@@ -328,7 +328,7 @@ object DevStatus {
     }
 
     /** App 版本：versionName (versionCode) */
-    private fun appVersion(ctx: Context): String {
+    fun appVersion(ctx: Context): String {
         return try {
             val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
             val vn = pi.versionName ?: "?"

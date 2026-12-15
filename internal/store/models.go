@@ -13,30 +13,33 @@ type User struct {
 }
 
 type Device struct {
-	ID        string    `json:"id"`
-	TenantID  string    `json:"tenantId"`
-	Name      string    `json:"name"`
-	Brand     string    `json:"brand"`
-	Model     string    `json:"model"`
-	System    string    `json:"system"`
-	Arch      string    `json:"arch"`
-	SDK       int       `json:"sdk"`
+	ID       string `json:"id"`
+	TenantID string `json:"tenantId"`
+	Name     string `json:"name"`
+	Brand    string `json:"brand"`
+	Model    string `json:"model"`
+	System   string `json:"system"`
+	Arch     string `json:"arch"`
+	SDK      int    `json:"sdk"`
+	// AppVer 客户端版本（设备资料：入网/state 上报落库，设备管理页读库，离线也显示上次版本）
+	AppVer    string    `json:"appVer"`
 	PubKeyB64 string    `json:"pubKey"`
 	Online    bool      `json:"online"`
 	LastSeen  time.Time `json:"lastSeen"`
 	CreatedAt time.Time `json:"createdAt"`
 	Revoked   bool      `json:"revoked"`
-	// DiagOff 设备端「诊断日志」入口是否被隐藏（日志本身始终记录并上报）。
-	// 客户端首次安装默认隐藏入口，只有入网失败时才本地显示；服务端不主动下发时会话里保持客户端自己的选择。
+	// DiagOff 设备端「诊断日志」入口是否被隐藏（日志本身始终记录并上报），数据库真值。
+	// 客户端首次安装默认隐藏、入网失败时本地显示；连上后每次握手按此值同步。
 	DiagOff bool `json:"diagOff"`
-	// DiagSet 服务端是否「显式」设置过这个开关。未设置过（false）时握手不下发 cfg，
-	// 避免每次连接都把客户端本地隐藏的入口又打开；用户在「设备状态」里拨动过开关后才变为 true。
+	// DiagSet 服务端是否「显式」设置过这个开关（仅作记录/删除清理用）。
+	// 诊断入口以数据库 DiagOff 为真值：每次握手都下发 cfg，设备从数据库拉取。
 	DiagSet bool `json:"diagSet"`
 	// AutoStart 开机自启配置：-1 未知（设备从未上报）、0 关闭、1 开启。
 	// 设备上报的 state.dev.autoStart 会落库，服务端重启或设备离线后仍能看到上次配置。
 	AutoStart int `json:"autoStart"`
-	// AutoStartDesired/Pending 服务端全局下发的开机自启期望值：离线落库，握手 cfg 下发，
-	// 设备上报匹配后清 Pending；之后设备本地改动不再被旧期望顶掉。
+	// AutoStartDesired/Pending 开机自启期望值（数据库为真值）：网页设置落库，
+	// 在线立即推、离线握手 cfg 下发；设备上报匹配后清 Pending 并同步 Desired，
+	// 设备本地改动经 state 上报回写数据库，不会被旧期望顶掉。
 	AutoStartDesired bool   `json:"autoStartDesired"`
 	AutoStartPending bool   `json:"autoStartPending"`
 	ServerAddr       string `json:"serverAddr"`
