@@ -3,6 +3,7 @@ import { $ } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { deviceNoticeKey } from '../core/devices.js';
 import { t } from '../core/i18n.js';
+import { friendlyError } from '../core/remote.js';
 
 export function setupInput() {
   const panel = $('#inputPanel');
@@ -24,7 +25,7 @@ export function setupInput() {
       const r = await api('/api/text', { method: 'POST', body: value });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) {
-        hint.textContent = t('remote_fail', j.reason || j.result || ('HTTP ' + r.status));
+        hint.textContent = t('remote_fail', friendlyError(j.reason || j.result || ('HTTP ' + r.status)));
         return;
       }
       text.value = '';
@@ -32,7 +33,7 @@ export function setupInput() {
       hint.textContent = t('remote_sent') + via;
       setTimeout(() => { if (hint.textContent.startsWith(t('remote_sent'))) hint.textContent = ''; }, 2500);
     } catch (e) {
-      hint.textContent = t('remote_fail', e.message);
+      hint.textContent = t('remote_fail', friendlyError(e));
     }
   }
 

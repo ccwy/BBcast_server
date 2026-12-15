@@ -30,5 +30,12 @@
   "setup_tip3": "· Forgot password? Delete users.json in the data directory and restart to re-initialize (this clears all accounts).",
   "theme_auto": "Theme: follow device (click for light)",
   "theme_light": "Theme: light (click for dark)",
-  "theme_dark": "Theme: dark (click to follow device)"
+  "theme_dark": "Theme: dark (click to follow device)",
+  "auth_err_too_frequent": "Too many attempts, please try again later",
+  "auth_err_bad_credentials": "Incorrect username or password",
+  "auth_err_login_failed": "Login failed, please retry",
+  "auth_err_initialized": "Already initialized, please sign in",
+  "auth_err_user_pass_len": "Username 3-64 chars, password 1-256 chars",
+  "auth_err_create_failed": "Creation failed",
+  "auth_err_generic": "Operation failed, please retry"
 }

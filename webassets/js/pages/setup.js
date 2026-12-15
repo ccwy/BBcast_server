@@ -1,5 +1,5 @@
 // 首次使用页：创建管理员（403/409 跳 /login，成功跳 /login）
-import { initI18n, t, toggleLang } from '../core/i18n.js';
+import { initI18n, t, toggleLang, authErrorText } from '../core/i18n.js';
 import { mountTheme } from '../core/theme.js';
 mountTheme();
 
@@ -43,7 +43,7 @@ async function submit() {
         setTimeout(() => { location.replace('/login'); }, 700);
         return;
       }
-      setMsg(j.reason || t('setup_fail', r.status), 'err');
+      setMsg(j.reason ? authErrorText(j.reason) : t('setup_fail', r.status), 'err');
       btn.disabled = false;
       return;
     }

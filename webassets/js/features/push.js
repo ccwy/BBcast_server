@@ -148,7 +148,7 @@ async function addFiles(files) {
     headers: { 'Content-Type': 'application/json' },
   });
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) { $('#upHint').textContent = body.reason || ('HTTP ' + r.status); return; }
+  if (!r.ok) { $('#upHint').textContent = friendlyError(body.reason || ('HTTP ' + r.status)); return; }
   (body.ids || []).forEach((id, i) => queue.push({ id, file: valid[i] }));
   pump();
 }
@@ -267,7 +267,7 @@ function renderPushes() {
     rowNo++;
     const statusKey = STATUS_KEY[p.status] || 'st_pending';
     let statusTxt = t(statusKey);
-    if (p.status === 'FAILED' && p.note) statusTxt += '：' + p.note;
+    if (p.status === 'FAILED' && p.note) statusTxt += '：' + friendlyError(p.note);
     const badgeClass = p.status === 'FAILED' ? 'text-bg-danger'
       : p.status === 'INSTALLED' ? 'text-bg-success'
       : p.status === 'WAITING' || p.status === 'QUEUED' ? 'text-bg-warning'

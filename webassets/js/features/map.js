@@ -311,7 +311,7 @@ function openSettings() {
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
       setHint(t('loc_saved'));
     } catch (e) {
-      msg.textContent = t('loc_save_fail', e.message || e);
+      msg.textContent = t('loc_save_fail', friendlyError(e));
     } finally {
       save.disabled = false;
       save.textContent = old;
@@ -702,7 +702,7 @@ async function stopLocation() {
     setHint(t('loc_stopped'));
     await loadTracks();
   } catch (e) {
-    setHint(t('loc_stop_fail', e.message || e));
+    setHint(t('loc_stop_fail', friendlyError(e)));
   }
 }
 
@@ -726,7 +726,7 @@ async function loadTracks() {
       loadTrackPoints(activeTrackId, true);
     }
   } catch (e) {
-    setHint(t('loc_track_load_fail', e.message || e));
+    setHint(t('loc_track_load_fail', friendlyError(e)));
   }
 }
 
@@ -801,7 +801,7 @@ function renderTracks() {
         const r = await api('/api/location/tracks/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: tr.id, name: v.trim() }) });
         if (!r.ok) throw new Error('HTTP ' + r.status);
         await loadTracks();
-      } catch (err) { setHint(String(err.message || err)); }
+      } catch (err) { setHint(friendlyError(err)); }
     };
     const del = document.createElement('button');
     del.type = 'button';
@@ -816,7 +816,7 @@ function renderTracks() {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         if (viewedTrackId === tr.id) { viewedTrackId = ''; clearTrackLine(); }
         await loadTracks();
-      } catch (err) { setHint(String(err.message || err)); }
+      } catch (err) { setHint(friendlyError(err)); }
     };
     foot.append(view, rename, del);
     item.append(top, meta, foot);
@@ -840,7 +840,7 @@ async function viewTrack(id, fit) {
     drawTrack(pts, fit);
     setHint('');
   } catch (e) {
-    setHint(t('loc_track_load_fail', e.message || e));
+    setHint(t('loc_track_load_fail', friendlyError(e)));
   }
 }
 
@@ -854,7 +854,7 @@ async function loadTrackPoints(id, fit) {
     if (id === viewedTrackId) drawTrack(pts, fit);
   } catch (e) {
     // 轮询失败不反复刷错误；首次加载才提示。
-    if (id === viewedTrackId && !trackPoints.has(id)) setHint(t('loc_track_load_fail', e.message || e));
+    if (id === viewedTrackId && !trackPoints.has(id)) setHint(t('loc_track_load_fail', friendlyError(e)));
   }
 }
 

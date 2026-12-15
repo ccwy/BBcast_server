@@ -1,6 +1,7 @@
 // 登录账号密码修改弹窗：由导航栏“账号”按钮打开，所有控制台页面共用。
 import { api } from '../core/auth.js';
 import { t } from '../core/i18n.js';
+import { friendlyError } from '../core/remote.js';
 
 let mask = null;
 
@@ -111,7 +112,7 @@ export async function openAccountModal() {
       msg.textContent = t('account_saved');
       window.setTimeout(closeAccountModal, 900);
     } catch (e) {
-      fail(t('account_err_generic', e.message || e));
+      fail(t('account_err_generic', friendlyError(e)));
     } finally {
       save.disabled = false;
       save.textContent = old;

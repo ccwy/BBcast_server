@@ -3,6 +3,7 @@ import { $, fmtBitrate } from '../core/dom.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
 import { currentDeviceId, onDeviceChange, onDevicesChange, getDevices, renderStatus, deviceNoticeKey } from '../core/devices.js';
 import { api, logout } from '../core/auth.js';
+import { friendlyError } from '../core/remote.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
 import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo } from '../features/screen.js';
@@ -86,7 +87,7 @@ const D = (k, ...a) => ({ k, a });
 const detailText = d => {
   if (!d) return '';
   if (typeof d === 'string') return d;
-  return t(d.k, ...d.a.map(x => (x && typeof x === 'object' && x.k) ? t(x.k, ...(x.a || [])) : x));
+  return t(d.k, ...d.a.map(x => (x && typeof x === 'object' && x.k) ? t(x.k, ...(x.a || [])) : (x && typeof x === 'object' && x.reason) ? friendlyError(x.reason) : x));
 };
 function setTransport(kind, detail) {
   const beforeKind = state.transport;
@@ -411,7 +412,7 @@ async function startShotMode() {
   try {
     const r = await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_start' }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) { $('#liveInfo').textContent = (j.reason || ('HTTP ' + r.status)); renderShotToggle(); return; }
+    if (!r.ok || j.ok === false) { $('#liveInfo').textContent = friendlyError(j.reason || ('HTTP ' + r.status)); renderShotToggle(); return; }
     if (j.data && j.data.status) backend = j.data.status;
   } catch (e) { $('#liveInfo').textContent = t('live_shot_fail'); renderShotToggle(); return; }
   state.shotMode = true; state.livePlaying = true; state.liveFrames = 0; state.liveShown = 0;
@@ -1019,9 +1020,9 @@ rtc = createRtc({
       state.transportPath = '';
       if (reason) {
         if (transportMode === 'rtc' || transportMode === 'p2p') {
-          setTransport('failed', D(transportMode === 'p2p' ? 'xport_detail_p2p_fail' : 'xport_detail_rtc_fail', reason));
+          setTransport('failed', D(transportMode === 'p2p' ? 'xport_detail_p2p_fail' : 'xport_detail_rtc_fail', { reason }));
         } else {
-          setTransport('ws', D('xport_detail_rtc_unavailable_ws', reason));
+          setTransport('ws', D('xport_detail_rtc_unavailable_ws', { reason }));
         }
       } else {
         setTransport('ws', D(transportMode === 'rtc' || transportMode === 'p2p' ? 'xport_detail_rtc_not_ready' : 'xport_ws'));
@@ -1085,6 +1086,6 @@ for (const [id, action, key] of [['liveReboot','reboot','live_reboot'],['liveShu
   if (b) b.onclick = async () => {
     if (!confirm(t('live_power_confirm', t(key)))) return;
     try { await api('/api/device/power?action=' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); }
-    catch (e) { alert(t('live_power_fail', t(key), e.message)); }
+    catch (e) { alert(t('live_power_fail', t(key), friendlyError(e))); }
   };
 }

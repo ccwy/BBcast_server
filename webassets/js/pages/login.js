@@ -1,5 +1,5 @@
 // 登录页：语言切换 + 登录提交（成功后跳 /）
-import { initI18n, t, toggleLang } from '../core/i18n.js';
+import { initI18n, t, toggleLang, authErrorText } from '../core/i18n.js';
 import { mountTheme } from '../core/theme.js';
 mountTheme();
 
@@ -47,7 +47,7 @@ form.addEventListener('submit', async e => {
       }),
     });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(d.reason || t('login_fail'));
+    if (!r.ok) throw new Error(d.reason ? authErrorText(d.reason) : t('login_fail'));
     // 登录成功后服务端已下发 HttpOnly Cookie，无需在本地保存 token。
     sessionStorage.removeItem(BOUNCE_KEY);
     location.replace('/');

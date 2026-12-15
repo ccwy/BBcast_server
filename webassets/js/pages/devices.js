@@ -4,6 +4,7 @@ import { api } from '../core/auth.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
 import { getDevices, devState, fetchDevices, selectDevice, onDevicesChange } from '../core/devices.js';
 import { mountNav } from '../components/nav.js';
+import { friendlyError } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
 
@@ -95,7 +96,7 @@ async function setDiag(input) {
     if (j.sent === false) console.info('设备离线，诊断开关已保存，上线后自动同步');
   } catch (e) {
     input.checked = !want; // 失败回滚
-    alert(e.message || 'failed');
+    alert(friendlyError(e));
   } finally {
     input.disabled = false;
   }
@@ -158,7 +159,7 @@ async function pushClientUpdate(id) {
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
     alert(j.online === false ? t('upgrade_offline') : t('upgrade_pushed', j.name));
   } catch (e) {
-    alert(e.message || 'failed');
+    alert(friendlyError(e));
   }
 }
 
@@ -170,7 +171,7 @@ async function renameDevice(id) {
   if (!nm) return;
   const r = await api('/api/device/rename', { method: 'POST', body: JSON.stringify({ id, name: nm }), headers: { 'Content-Type': 'application/json' } });
   if (r.ok) fetchDevices();
-  else alert((await r.json()).reason || 'failed');
+  else alert(friendlyError((await r.json()).reason || 'failed'));
 }
 
 async function deleteDevice(id) {
@@ -180,7 +181,7 @@ async function deleteDevice(id) {
   if (r.ok) {
     if (id === devState.currentId) devState.currentId = '';
     fetchDevices();
-  } else alert((await r.json()).reason || 'failed');
+  } else alert(friendlyError((await r.json()).reason || 'failed'));
 }
 
 
@@ -311,7 +312,7 @@ function watchClientApkJob(id, btn) {
         if (bar) bar.className = 'progress-bar bg-danger';
         const speed = $('#clientApkSpeed');
         if (speed) speed.textContent = '';
-        if (msg) msg.textContent = t('upgrade_download_fail', e.message || 'failed');
+        if (msg) msg.textContent = t('upgrade_download_fail', friendlyError(e));
         hideCancel();
         reject(e);
       }
@@ -344,7 +345,7 @@ async function downloadClientAPK() {
     const msg = $('#clientApkMsg');
     const bar = $('#clientApkBar');
     if (bar) bar.className = 'progress-bar bg-danger';
-    if (msg) msg.textContent = t('upgrade_download_fail', e.message || 'failed');
+    if (msg) msg.textContent = t('upgrade_download_fail', friendlyError(e));
   } finally {
     btn.disabled = false;
     btn.textContent = old;

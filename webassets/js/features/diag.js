@@ -2,6 +2,7 @@
 import { api } from '../core/auth.js';
 import { currentDeviceId, deviceNoticeKey } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
+import { friendlyError } from '../core/remote.js';
 
 let tv = null;
 const localLines = [];
@@ -235,7 +236,7 @@ async function authorizeAdb(btn) {
     if (!r.ok || j.ok === false) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
     if (info) info.textContent = t('adb_auth_ok');
   } catch (e) {
-    if (info) info.textContent = t('adb_auth_fail') + ': ' + (e.message || e);
+    if (info) info.textContent = t('adb_auth_fail') + ': ' + friendlyError(e);
   } finally {
     btn.disabled = false;
     btn.textContent = old;
@@ -336,7 +337,7 @@ async function pairAdb(btn) {
     if (!r.ok || j.ok === false) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
     if (info) info.textContent = t('adb_pair_ok');
   } catch (e) {
-    if (info) info.textContent = t('adb_pair_fail') + ': ' + (e.message || e);
+    if (info) info.textContent = t('adb_pair_fail') + ': ' + friendlyError(e);
   } finally {
     btn.disabled = false;
     btn.textContent = old;
@@ -366,7 +367,7 @@ async function requestPermission(p, row) {
     }
     if (info) info.textContent = t('perm_request_sent', permName(p));
   } catch (e) {
-    if (info) info.textContent = t('perm_request_fail', e.message || e);
+    if (info) info.textContent = t('perm_request_fail', friendlyError(e));
   } finally {
     delete row.dataset.busy;
     row.style.opacity = '';

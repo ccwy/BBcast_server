@@ -48,6 +48,7 @@ export function applyI18n() {
   document.querySelectorAll('[data-i18n-title]').forEach(el => { el.title = t(el.dataset.i18nTitle); });
   document.querySelectorAll('[data-i18n-ph]').forEach(el => { el.placeholder = t(el.dataset.i18nPh); });
   document.querySelectorAll('[data-i18n-aria]').forEach(el => { el.setAttribute('aria-label', t(el.dataset.i18nAria)); });
+  document.querySelectorAll('[data-i18n-alt]').forEach(el => { el.alt = t(el.dataset.i18nAlt); });
   const b = document.getElementById('langBtn');
   if (b) b.textContent = lang === 'zh' ? 'EN' : '中文';
   for (const cb of listeners) { try { cb(lang); } catch (_) {} }
@@ -58,6 +59,18 @@ export async function setLang(l) {
   localStorage.setItem(KEY, lang);
   syncLangCookie(lang);
   await initI18n(scope);
+}
+
+// 登录/初始化接口回中文 reason，按 auth 语言包翻译，不透传中文
+export function authErrorText(reason) {
+  const s = String(reason || '');
+  if (/尝试过于频繁/.test(s)) return t('auth_err_too_frequent');
+  if (/用户名或密码错误/.test(s)) return t('auth_err_bad_credentials');
+  if (/登录失败/.test(s)) return t('auth_err_login_failed');
+  if (/系统已初始化/.test(s)) return t('auth_err_initialized');
+  if (/用户名 3-64 位|用户名或密码过长/.test(s)) return t('auth_err_user_pass_len');
+  if (/创建失败|生成密码失败/.test(s)) return t('auth_err_create_failed');
+  return s && !/[\u4e00-\u9fff]/.test(s) ? s : t('auth_err_generic');
 }
 
 export const toggleLang = () => setLang(lang === 'zh' ? 'en' : 'zh');
