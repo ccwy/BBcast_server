@@ -32,6 +32,7 @@ type Store struct {
 	memMu     sync.RWMutex
 	artifacts []Artifact
 	locations map[string]Location
+	locating  map[string]locatingState
 
 	// devices 全量内存缓存：设备列表/状态查询每页每轮询都读，走内存；
 	// 只有设备数据变化时才写数据库并同步缓存。
@@ -81,7 +82,7 @@ func Load(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, dir: dir, locations: make(map[string]Location), devices: make(map[string]Device), pushes: make(map[string]PushRecord)}
+	s := &Store{db: db, dir: dir, locations: make(map[string]Location), locating: make(map[string]locatingState), devices: make(map[string]Device), pushes: make(map[string]PushRecord)}
 	// 进程刚启动没有任何活跃 WS 连接：把所有设备标记为离线（在线状态由 hub 实时维护）。
 	_, _ = db.Exec(`UPDATE devices SET online=0`)
 	s.loadDevices()
@@ -553,6 +554,9 @@ func (s *Store) DeleteDevice(id string) error {
 	if s.locations != nil {
 		delete(s.locations, id)
 	}
+	if s.locating != nil {
+		delete(s.locating, id)
+	}
 	s.memMu.Unlock()
 	s.devMu.Lock()
 	if d, ok := s.devices[id]; ok {
@@ -799,6 +803,35 @@ func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
 }
 
 // ================= Locations（内存：设备上报展示，不持久化）=================
+
+// locatingState 设备定位采集开关的权威状态（内存）：由开始/停止指令与定位帧维护，
+// 页面刷新按此回显，不再靠“最近更新时间”推断——停止后 60 秒内刷新曾误显“关闭定位”。
+type locatingState struct {
+	on        bool
+	stoppedAt time.Time
+}
+
+// SetLocating 记录开始/停止定位指令的结果。停止时刻留痕，防在途定位帧把状态复活。
+func (s *Store) SetLocating(deviceID string, on bool) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	if s.locating == nil {
+		s.locating = make(map[string]locatingState)
+	}
+	st := locatingState{on: on}
+	if !on {
+		st.stoppedAt = time.Now()
+	}
+	s.locating[deviceID] = st
+}
+
+// Locating 返回设备定位采集是否开启（未知按未开启）。
+func (s *Store) Locating(deviceID string) bool {
+	s.memMu.RLock()
+	defer s.memMu.RUnlock()
+	return s.locating[deviceID].on
+}
+
 func (s *Store) SetLocation(loc Location) {
 	s.memMu.Lock()
 	defer s.memMu.Unlock()
@@ -806,6 +839,13 @@ func (s *Store) SetLocation(loc Location) {
 		s.locations = make(map[string]Location)
 	}
 	s.locations[loc.DeviceID] = loc
+	// 收到定位帧说明采集在跑（服务端重启后靠此恢复状态）；但停止后 5 秒内的在途帧不复活已关闭状态。
+	if s.locating == nil {
+		s.locating = make(map[string]locatingState)
+	}
+	if st, ok := s.locating[loc.DeviceID]; !ok || st.on || time.Since(st.stoppedAt) > 5*time.Second {
+		s.locating[loc.DeviceID] = locatingState{on: true}
+	}
 }
 
 func (s *Store) LocationByDevice(deviceID string) (Location, bool) {

@@ -1491,13 +1491,14 @@ func (s *Server) handleLocations(w http.ResponseWriter, r *http.Request, sess *a
 		Provider  string    `json:"provider"`
 		UpdatedAt time.Time `json:"updatedAt"`
 		HasLoc    bool      `json:"hasLoc"`
+		Locating  bool      `json:"locating"`
 	}
 	list := make([]item, 0)
 	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
 		if d.Revoked {
 			continue
 		}
-		it := item{DeviceID: d.ID, Name: d.Name, Model: d.Model, Online: s.H.IsOnline(d.ID)}
+		it := item{DeviceID: d.ID, Name: d.Name, Model: d.Model, Online: s.H.IsOnline(d.ID), Locating: s.St.Locating(d.ID)}
 		if loc, ok := s.St.LocationByDevice(d.ID); ok {
 			it.Lat = loc.Lat
 			it.Lng = loc.Lng
@@ -1521,6 +1522,8 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 	// 服务端也不能留下一个永远 RECORDING 的轨迹。
 	if op == "stop" {
 		if id, ok := s.currentDeviceID(sess); ok {
+			// 先落权威关闭状态：刷新页面按此回显，不被停止前的新鲜坐标误判为仍开启。
+			s.St.SetLocating(id, false)
 			if _, err := s.tracks().Stop(sess.TenantID, id, ""); err == nil {
 				log.Printf("[轨迹] 停止定位，已结束设备 %s 的活动轨迹", id)
 			}
@@ -1535,6 +1538,11 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 		}
 		writeErr(w, code, reason)
 		return
+	}
+	if op == "start" {
+		if id, ok := s.currentDeviceID(sess); ok {
+			s.St.SetLocating(id, res.OK)
+		}
 	}
 	// 把设备侧的可读原因（未授权/定位未开启等）透传给前端，便于定位页做权限/失败提示。
 	out := map[string]any{"ok": res.OK}

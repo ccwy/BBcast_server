@@ -147,7 +147,9 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			if op != "start" && op != "stop" {
 				continue
 			}
-			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_" + op, "args": map[string]any{}})
+			if err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_" + op, "args": map[string]any{}}); err == nil || op == "stop" {
+				s.St.SetLocating(deviceID, op == "start")
+			}
 		case "talk_stop":
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_play_stop", "args": map[string]any{}})
 		case "rtc_offer", "rtc_restart", "rtc_ice", "rtc_cancel":

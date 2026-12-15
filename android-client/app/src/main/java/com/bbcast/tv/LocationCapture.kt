@@ -54,6 +54,8 @@ object LocationCapture {
         lm = manager
         val l = object : LocationListener {
             override fun onLocationChanged(location: Location) {
+                // 停止后系统可能仍投递在途回调：已停/已被新监听取代时不再上报，防服务端误判仍开启
+                if (!running || listener !== this) return
                 try {
                     client.sendLocation(
                         location.latitude, location.longitude,

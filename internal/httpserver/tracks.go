@@ -287,7 +287,9 @@ func (m *TrackManager) sendLocationStart(deviceID string) {
 	if !m.s.H.IsOnline(deviceID) {
 		return
 	}
-	m.s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_start", "args": map[string]any{}})
+	if err := m.s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_start", "args": map[string]any{}}); err == nil {
+		m.s.St.SetLocating(deviceID, true)
+	}
 }
 
 func trackName(t store.LocationTrack) string {

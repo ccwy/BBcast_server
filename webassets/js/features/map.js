@@ -440,12 +440,13 @@ async function loadLocations() {
     if (!r.ok) return;
     const d = await r.json();
     const id = currentDeviceId();
-    const found = (d.locations || []).find(x => x.deviceId === id && x.hasLoc);
+    const entry = (d.locations || []).find(x => x.deviceId === id);
+    // 开关状态以服务端权威 locating 为准（停止后坐标仍新鲜，不能靠更新时间推断，否则刷新误显未关闭）
+    if (entry) { locating = !!entry.locating; syncLocButton(); }
+    const found = entry && entry.hasLoc ? entry : null;
     if (found) {
       currentLoc = found;
-      // 位置在 60 秒内更新过说明定位未关闭：打开页面按默认缩放居中到定位位置
-      if (initialFocusPending && isFresh(found, 60000)) {
-        locating = true; syncLocButton();
+      if (initialFocusPending && locating) {
         if (!tryInitialFocus()) placeMarker(currentLoc);
       } else {
         placeMarker(currentLoc);
