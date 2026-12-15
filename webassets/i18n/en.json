@@ -403,6 +403,8 @@
   "upgrade_download": "Download",
   "upgrade_downloading": "Downloading…",
   "upgrade_downloading_hint": "The server is downloading into data/client-apk, please wait…",
+  "upgrade_resolving_hint": "The server is resolving the download address, please wait…",
+  "upgrade_verifying_hint": "Download finished, verifying and saving the package, please wait…",
   "upgrade_download_ok": "Saved %s (%d MB). You can now use “Upgrade client” on a device row.",
   "upgrade_download_fail": "Download failed: %s",
   "upgrade_current": "Current package: %s",

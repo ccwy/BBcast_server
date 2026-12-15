@@ -116,9 +116,11 @@ func TestDownloadClientAPKProgress(t *testing.T) {
 
 	dir := t.TempDir()
 	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true} // httptest 回环源，测试放行 SSRF 校验
-	var lastRead, lastTotal int64
-	name, size, err := s.downloadClientAPKProgress(context.Background(), srv.URL+"/download", func(read, total int64) {
-		lastRead, lastTotal = read, total
+	var stages []string
+	var last clientDownloadProgress
+	name, size, err := s.downloadClientAPKProgress(context.Background(), srv.URL+"/download", func(pr clientDownloadProgress) {
+		last = pr
+		stages = append(stages, pr.Stage)
 	}, func(string) {})
 	if err != nil {
 		t.Fatal(err)
@@ -126,8 +128,11 @@ func TestDownloadClientAPKProgress(t *testing.T) {
 	if name != "BBcast-progress.apk" || size != int64(len(payload)) {
 		t.Fatalf("name=%q size=%d", name, size)
 	}
-	if lastRead != int64(len(payload)) || lastTotal != int64(len(payload)) {
-		t.Fatalf("progress read=%d total=%d", lastRead, lastTotal)
+	if last.Read != int64(len(payload)) || last.Total != int64(len(payload)) || last.Stage != "verifying" {
+		t.Fatalf("progress %+v", last)
+	}
+	if len(stages) == 0 || stages[0] != "resolving" {
+		t.Fatalf("stages=%v, want resolving first", stages)
 	}
 }
 
@@ -444,5 +449,64 @@ func TestDownloadOverwriteSameName(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".download-") {
 			t.Fatalf("临时文件残留: %s", e.Name())
 		}
+	}
+}
+
+// TestDownloadProgressAggregatesAssets 两包顺序下载时进度按合计报：
+// 第一个包下完/校验时不能是 100%（旧逻辑按单包报，卡在 100% 再下第二包）。
+func TestDownloadProgressAggregatesAssets(t *testing.T) {
+	payload := makeTestAPK(t, 16384)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "api.github.com"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"assets":[` +
+				`{"name":"BBcast-full.apk","browser_download_url":"https://github.com/o/r/releases/download/v1/BBcast-full.apk","size":` + strconv.Itoa(len(payload)) + `},` +
+				`{"name":"BBcast-wsonly.apk","browser_download_url":"https://github.com/o/r/releases/download/v1/BBcast-wsonly.apk","size":` + strconv.Itoa(len(payload)) + `}]}`))
+		case strings.HasSuffix(r.URL.Path, ".apk"):
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	var events []clientDownloadProgress
+	raw := srv.URL + "/https://github.com/o/r/releases/latest"
+	name, size, err := s.downloadClientAPKProgress(context.Background(), raw, func(pr clientDownloadProgress) {
+		events = append(events, pr)
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size != int64(2*len(payload)) || !strings.Contains(name, "BBcast-full.apk") {
+		t.Fatalf("name=%q size=%d", name, size)
+	}
+	grand := int64(2 * len(payload))
+	sawVerifyingFirst := false
+	for _, e := range events {
+		if e.Total != 0 && e.Total != grand {
+			t.Fatalf("total not aggregated: %+v", e)
+		}
+		if e.Index == 1 && e.Read >= grand {
+			t.Fatalf("first asset already at 100%%: %+v", e)
+		}
+		if e.Index == 1 && e.Stage == "verifying" {
+			sawVerifyingFirst = true
+			if e.Read != int64(len(payload)) {
+				t.Fatalf("verifying first read=%d want %d", e.Read, len(payload))
+			}
+		}
+	}
+	if !sawVerifyingFirst {
+		t.Fatalf("no verifying stage for first asset: %+v", events)
+	}
+	last := events[len(events)-1]
+	if last.Stage != "verifying" || last.Read != grand || last.Index != 2 || last.Count != 2 {
+		t.Fatalf("last event %+v", last)
 	}
 }

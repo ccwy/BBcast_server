@@ -403,6 +403,8 @@
   "upgrade_download": "下载",
   "upgrade_downloading": "下载中…",
   "upgrade_downloading_hint": "服务端正在下载并保存到 data/client-apk，请稍候…",
+  "upgrade_resolving_hint": "服务端正在解析下载地址，请稍候…",
+  "upgrade_verifying_hint": "下载完成，正在校验并保存安装包，请稍候…",
   "upgrade_download_ok": "已保存 %s（%d MB），现在可以点设备行的“升级客户端”。",
   "upgrade_download_fail": "下载失败：%s",
   "upgrade_current": "当前升级包：%s",

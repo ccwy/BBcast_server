@@ -374,9 +374,26 @@ func (s *Server) downloadClientAPK(ctx context.Context, raw string) (string, int
 	return s.downloadClientAPKProgress(ctx, raw, nil, nil)
 }
 
+// clientDownloadProgress 是一次下载任务的聚合进度：Read/Total 为全部资产
+// 合计（不是当前单个包），Stage 为 resolving|downloading|verifying，
+// Index/Count 为当前第几个包/共几个包。以前按单包报进度，第一个包下完
+// 显示 100% 后还要校验（sha256/ZIP/fsync）再下第二个包，界面长时间卡在
+// 100%「下载中」，校验失败又像 100% 后失败。
+type clientDownloadProgress struct {
+	Read, Total  int64
+	Stage        string
+	Index, Count int
+}
+
 // downloadClientAPKProgress 把一个 URL 解析成“全部 .apk 资产”并逐个下载到 <data>/client-apk，
 // 这样一次下载就能同时拿到 full 与 wsonly 两个包（GitHub Release 里有两个 APK 时不再只下一个）。
-func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, progress func(read, total int64), onName func(string)) (string, int64, error) {
+func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, progress func(clientDownloadProgress), onName func(string)) (string, int64, error) {
+	emit := func(p clientDownloadProgress) {
+		if progress != nil {
+			progress(p)
+		}
+	}
+	emit(clientDownloadProgress{Stage: "resolving"})
 	select {
 	case clientDownloadSem <- struct{}{}:
 		defer func() { <-clientDownloadSem }()
@@ -407,10 +424,42 @@ func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, prog
 		assets = filtered
 	}
 	cleanupStaleDownloadTmp(s.Cfg.ClientAPKDir)
+	// 聚合总大小：全部资产都声明了大小（GitHub API 解析）才有可信分母；
+	// 直链/页面解析大小未知时单包用响应 Content-Length，多包只报已下字节。
+	var grandTotal int64
+	for _, a := range assets {
+		if a.Size <= 0 {
+			grandTotal = 0
+			break
+		}
+		grandTotal += a.Size
+	}
 	var names []string
 	var totalSize int64
-	for _, a := range assets {
-		name, size, e := s.downloadOneAsset(ctx, a, progress, onName)
+	var base int64 // 已完成资产的实际字节数
+	for i, a := range assets {
+		// 进入下一个包立刻报聚合进度，不停留在上一个包的 100%。
+		emit(clientDownloadProgress{Read: base, Total: grandTotal, Stage: "downloading", Index: i + 1, Count: len(assets)})
+		assetProgress := func(read, total int64, stage string) {
+			p := clientDownloadProgress{Stage: stage, Index: i + 1, Count: len(assets)}
+			switch {
+			case grandTotal > 0:
+				cur := read
+				if a.Size > 0 && cur > a.Size {
+					cur = a.Size
+				}
+				if cur < 0 {
+					cur = 0
+				}
+				p.Read, p.Total = base+cur, grandTotal
+			case len(assets) == 1:
+				p.Read, p.Total = read, total
+			default:
+				p.Read = base + read
+			}
+			emit(p)
+		}
+		name, size, e := s.downloadOneAsset(ctx, a, assetProgress, onName)
 		if e != nil {
 			if len(names) > 0 {
 				return strings.Join(names, ", "), totalSize,
@@ -420,6 +469,7 @@ func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, prog
 		}
 		names = append(names, name)
 		totalSize += size
+		base += size
 	}
 	return strings.Join(names, ", "), totalSize, nil
 }
@@ -519,7 +569,12 @@ func httpErrorSnippet(resp *http.Response) string {
 
 // downloadOneAsset 下载单个 APK 直链：流式写临时文件（多线程分段 WriteAt），
 // 总大小不设上限、内存有界；校验通过后改名为最终文件。
-func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, progress func(read, total int64), onName func(string)) (string, int64, error) {
+func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, progress func(read, total int64, stage string), onName func(string)) (string, int64, error) {
+	downloading := func(read, total int64) {
+		if progress != nil {
+			progress(read, total, "downloading")
+		}
+	}
 	target, suggested := asset.URL, asset.Name
 	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 	defer cancel()
@@ -616,11 +671,11 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 		if err := tmp.Truncate(total); err != nil {
 			return fail(fmt.Errorf("创建临时文件失败: %w", err))
 		}
-		if err := downloadRangedToFile(reqCtx, c, finalURL, total, tmp, progress); err != nil {
+		if err := downloadRangedToFile(reqCtx, c, finalURL, total, tmp, downloading); err != nil {
 			if reqCtx.Err() != nil {
 				return fail(err)
 			}
-			n, e := downloadSingleStream(reqCtx, c, target, tmp, progress)
+			n, e := downloadSingleStream(reqCtx, c, target, tmp, downloading)
 			if e != nil {
 				return fail(fmt.Errorf("分段下载失败（%v），单流重试也失败: %w", err, e))
 			}
@@ -630,7 +685,7 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 		}
 	} else {
 		sr := newStallReader(resp.Body, cancel)
-		pw := &clientDownloadProgressWriter{w: tmp, total: total, cb: progress}
+		pw := &clientDownloadProgressWriter{w: tmp, total: total, cb: downloading}
 		n, e := io.Copy(pw, sr)
 		sr.stop()
 		resp.Body.Close()
@@ -641,6 +696,11 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 			return fail(fmt.Errorf("下载失败: %w", e))
 		}
 		size = n
+	}
+	// 字节下完不等于完成：后面还有大小/摘要/ZIP 校验与 fsync 落盘，
+	// NAS 硬盘上可能要几十秒，先明示校验阶段，避免界面卡在下载 100%。
+	if progress != nil {
+		progress(size, total, "verifying")
 	}
 	if size < 1024 {
 		return fail(fmt.Errorf("下载内容过小（%d 字节），不像是 APK", size))
@@ -882,7 +942,10 @@ func (w *clientDownloadProgressWriter) Write(b []byte) (int, error) {
 
 type clientDownloadJob struct {
 	ID      string
-	Status  string // downloading | done | error
+	Status  string // downloading | done | error | canceled
+	Stage   string // resolving | downloading | verifying | done | error | canceled
+	Index   int    // 当前第几个包（从 1 起，未知为 0）
+	Count   int    // 共几个包（未知为 0）
 	Name    string
 	Error   string
 	Read    int64
@@ -926,30 +989,36 @@ func (s *clientDownloadJobStore) create() *clientDownloadJob {
 	if running >= maxClientDownloadJobs {
 		return nil
 	}
-	j := &clientDownloadJob{ID: newClientDownloadJobID(), Status: "downloading", Started: time.Now(), Updated: time.Now()}
+	j := &clientDownloadJob{ID: newClientDownloadJobID(), Status: "downloading", Stage: "resolving", Started: time.Now(), Updated: time.Now()}
 	s.jobs[j.ID] = j
 	return j
 }
 
-func (s *clientDownloadJobStore) progress(id string, read, total int64) {
+func (s *clientDownloadJobStore) progress(id string, p clientDownloadProgress) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j := s.jobs[id]
-	if j == nil {
+	if j == nil || j.Status != "downloading" {
 		return
 	}
 	now := time.Now()
-	if dt := now.Sub(j.Updated).Seconds(); dt >= 0.2 {
-		j.Speed = int64(float64(read-j.Read) / dt)
-		if j.Speed < 0 { // 切换到下一个资产时 read 从 0 重新计
-			j.Speed = 0
+	if p.Stage == "downloading" {
+		if dt := now.Sub(j.Updated).Seconds(); dt >= 0.2 {
+			j.Speed = int64(float64(p.Read-j.Read) / dt)
+			if j.Speed < 0 { // 分段失败退单流重下时 read 会回退
+				j.Speed = 0
+			}
+			j.Updated = now
 		}
+	} else {
+		j.Speed = 0
 		j.Updated = now
 	}
-	j.Read = read
-	if total > 0 {
-		j.Total = total
-	}
+	j.Read = p.Read
+	// Total 以本次聚合值为准直接覆盖：未知大小（0）不能沿用上一个包的
+	// 分母，否则第二个包会拿旧 total 算出假 100%。
+	j.Total = p.Total
+	j.Stage, j.Index, j.Count = p.Stage, p.Index, p.Count
 }
 
 func (s *clientDownloadJobStore) setName(id, name string) {
@@ -965,7 +1034,7 @@ func (s *clientDownloadJobStore) done(id, name string, size int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j := s.jobs[id]; j != nil {
-		j.Status, j.Name, j.Size, j.Read, j.Total, j.Speed = "done", name, size, size, size, 0
+		j.Status, j.Stage, j.Name, j.Size, j.Read, j.Total, j.Speed = "done", "done", name, size, size, size, 0
 		if j.Total < size {
 			j.Total = size
 		}
@@ -977,7 +1046,7 @@ func (s *clientDownloadJobStore) fail(id string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j := s.jobs[id]; j != nil {
-		j.Status, j.Error, j.Speed = "error", err.Error(), 0
+		j.Status, j.Stage, j.Error, j.Speed = "error", "error", err.Error(), 0
 		j.Updated = time.Now()
 	}
 }
@@ -1001,7 +1070,7 @@ func (s *clientDownloadJobStore) cancel(id string) bool {
 	if j.Cancel != nil {
 		j.Cancel()
 	}
-	j.Status, j.Error, j.Speed, j.Updated = "canceled", "已取消", 0, time.Now()
+	j.Status, j.Stage, j.Error, j.Speed, j.Updated = "canceled", "canceled", "已取消", 0, time.Now()
 	return true
 }
 
@@ -1026,8 +1095,8 @@ func (s *Server) startClientDownloadJob(raw string) (string, bool) {
 	clientDownloadJobs.setCancel(job.ID, cancel)
 	go func() {
 		defer cancel()
-		name, size, err := s.downloadClientAPKProgress(ctx, raw, func(read, total int64) {
-			clientDownloadJobs.progress(job.ID, read, total)
+		name, size, err := s.downloadClientAPKProgress(ctx, raw, func(p clientDownloadProgress) {
+			clientDownloadJobs.progress(job.ID, p)
 		}, func(name string) {
 			clientDownloadJobs.setName(job.ID, name)
 		})
@@ -1092,6 +1161,7 @@ func (s *Server) handleClientDownloadStatus(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "id": j.ID, "status": j.Status, "name": j.Name, "error": j.Error,
 		"read": j.Read, "total": j.Total, "size": j.Size, "speed": j.Speed,
+		"stage": j.Stage, "index": j.Index, "count": j.Count,
 	})
 }
 

@@ -341,7 +341,7 @@ function renderClientApkMeta(jj, read, total, pct) {
   const speed = $('#clientApkSpeed');
   const pctEl = $('#clientApkPct');
   if (name) {
-    if (jj.name) { name.textContent = jj.name; name.title = jj.name; }
+    if (jj.name) { const suffix = jj.count > 1 && jj.index > 0 ? ' (' + jj.index + '/' + jj.count + ')' : ''; name.textContent = jj.name + suffix; name.title = jj.name; }
     name.hidden = !name.textContent;
   }
   if (size) size.textContent = total > 0
@@ -396,10 +396,11 @@ function watchClientApkJob(id, btn) {
         if (!rr.ok || !jj.ok) throw new Error(jj.reason || ('HTTP ' + rr.status));
         const read = Number(jj.read || 0);
         const total = Number(jj.total || 0);
-        const pct = total > 0 ? Math.min(100, Math.round(read * 100 / total)) : 0;
+        // 未完成最多显示 99%：字节下完后还有校验/落盘，100% 只在 done 时出现，避免假 100% 卡住。
+        const pct = total > 0 ? Math.min(99, Math.floor(read * 100 / total)) : 0;
         if (bar) bar.style.width = pct + '%';
         renderClientApkMeta(jj, read, total, pct);
-        if (msg) msg.textContent = t('upgrade_downloading_hint');
+        if (msg) msg.textContent = t(jj.stage === 'verifying' ? 'upgrade_verifying_hint' : jj.stage === 'resolving' ? 'upgrade_resolving_hint' : 'upgrade_downloading_hint');
         if (jj.status === 'done') {
           if (bar) { bar.style.width = '100%'; bar.className = 'progress-bar bg-success'; }
           renderClientApkMeta(jj, total || read, total || read, 100);
