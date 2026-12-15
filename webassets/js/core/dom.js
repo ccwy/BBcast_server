@@ -37,21 +37,15 @@ export function fmtSize(n) {
   return Math.round(n) + 'B';
 }
 
-// 传输速度（字节/秒）：文件上传下载用。
+// 实际速度（字节/秒）：文件上传下载与实时画面帧率旁共用，KB/s 起步自适应，
+// 不用 Mbps 速率。0 显示「0 KB/s」，不足 1KB 显示一位小数。
 export function fmtSpeed(bytesPerSec) {
   const n = Math.max(0, bytesPerSec || 0);
-  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + 'GB/s';
-  if (n >= 1048576) return (n / 1048576).toFixed(1) + 'MB/s';
-  if (n >= 1024) return (n / 1024).toFixed(0) + 'KB/s';
-  return Math.round(n) + 'B/s';
-}
-
-// 画面码率（入参字节/秒，显示 bit/s）：实时画面用。
-export function fmtBitrate(bytesPerSec) {
-  const bits = Math.max(0, (bytesPerSec || 0) * 8);
-  if (bits >= 1e6) return (bits / 1e6).toFixed(2) + ' Mbps';
-  if (bits >= 1e3) return (bits / 1e3).toFixed(0) + ' kbps';
-  return Math.round(bits) + ' bps';
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB/s';
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB/s';
+  if (n === 0) return '0 KB/s';
+  const kb = n / 1024;
+  return (kb < 10 ? kb.toFixed(1) : kb.toFixed(0)) + ' KB/s';
 }
 
 // 剩余时间 mm:ss（超过 1 小时 hh:mm:ss）。

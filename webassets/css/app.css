@@ -172,7 +172,21 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
   background: linear-gradient(180deg, rgba(0,0,0,0), rgba(0,0,0,.82) 38%);
   z-index: 6; pointer-events: none;
 }
-.live-fs-dock .btn { pointer-events: auto; }
+/* 浮层按钮两主题都深底白图标/文字：亮色下 btn-outline-light 的浅灰底
+   若不覆盖会变成白底白字一片灰白（截图四块白块），故底色也必须显式给 */
+.live-fs-dock .btn {
+  pointer-events: auto;
+  --bs-btn-color: #fff; --bs-btn-bg: rgba(20,20,22,.88);
+  --bs-btn-border-color: rgba(255,255,255,.55);
+  --bs-btn-hover-color: #fff; --bs-btn-hover-bg: rgba(52,58,64,.95);
+  --bs-btn-hover-border-color: rgba(255,255,255,.8);
+  --bs-btn-active-color: #000; --bs-btn-active-bg: rgba(255,255,255,.92);
+  --bs-btn-active-border-color: #fff;
+  --bs-btn-disabled-color: rgba(255,255,255,.45);
+  --bs-btn-disabled-bg: rgba(20,20,22,.55);
+  --bs-btn-disabled-border-color: rgba(255,255,255,.25);
+  --bs-btn-disabled-opacity: 1;
+}
 .live-stage.is-fs .live-fs-dock { display: flex; }
 .live-fs-keys { display: flex; align-items: center; gap: 10px; }
 .live-fs-keys .btn {
@@ -537,7 +551,8 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 [data-bs-theme="light"] .btn-outline-dark{--bs-btn-color:#212529;--bs-btn-bg:#eef1f4;--bs-btn-border-color:#212529;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#343a40;--bs-btn-hover-border-color:#212529;--bs-btn-active-color:#fff;--bs-btn-active-bg:#212529;--bs-btn-active-border-color:#1a1e21;--bs-btn-disabled-color:#343a40;--bs-btn-disabled-bg:#e9ecef;--bs-btn-disabled-border-color:#495057}
 /* 描边浅色按钮只出现在全屏浮层（压深色画面），保持浅色描边不压深 */
 [data-bs-theme="light"] .btn-outline-light{--bs-btn-color:#212529;--bs-btn-bg:#eef1f4;--bs-btn-border-color:#495057;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#5c636a;--bs-btn-hover-border-color:#565e64;--bs-btn-active-color:#fff;--bs-btn-active-bg:#4f555b;--bs-btn-active-border-color:#454b50;--bs-btn-disabled-color:#343a40;--bs-btn-disabled-bg:#e9ecef;--bs-btn-disabled-border-color:#6c757d}
-[data-bs-theme="light"] .live-fs-dock .btn-outline-light{--bs-btn-color:#f8f9fa;--bs-btn-border-color:rgba(255,255,255,.65);--bs-btn-hover-color:#000;--bs-btn-hover-bg:#f8f9fa;--bs-btn-hover-border-color:#f8f9fa;--bs-btn-active-color:#000;--bs-btn-active-bg:#e2e6ea;--bs-btn-active-border-color:#e2e6ea;--bs-btn-disabled-color:#f8f9fa;--bs-btn-disabled-border-color:rgba(255,255,255,.65)}
+/* 全屏浮层在亮色下同样深底白字（含底色/禁用态，漏底色即白底白字） */
+[data-bs-theme="light"] .live-fs-dock .btn-outline-light{--bs-btn-color:#fff;--bs-btn-bg:rgba(20,20,22,.88);--bs-btn-border-color:rgba(255,255,255,.55);--bs-btn-hover-color:#fff;--bs-btn-hover-bg:rgba(52,58,64,.95);--bs-btn-hover-border-color:rgba(255,255,255,.8);--bs-btn-active-color:#000;--bs-btn-active-bg:rgba(255,255,255,.92);--bs-btn-active-border-color:#fff;--bs-btn-disabled-color:rgba(255,255,255,.45);--bs-btn-disabled-bg:rgba(20,20,22,.55);--bs-btn-disabled-border-color:rgba(255,255,255,.25);--bs-btn-disabled-opacity:1}
 [data-bs-theme="light"] .btn-link{--bs-btn-color:#00458f;--bs-btn-hover-color:#003a78;--bs-btn-active-color:#002e5e;--bs-btn-disabled-color:#6c757d}
 [data-bs-theme="light"] .badge{font-weight:700}
 [data-bs-theme="light"] .text-bg-primary{background-color:#00458f!important;color:#fff!important}

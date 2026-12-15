@@ -1,5 +1,5 @@
 // 实时画面页：WebSocket 消息路由 + 画面开关/帧率 + 各功能模块装配
-import { $, fmtBitrate } from '../core/dom.js';
+import { $, fmtSpeed } from '../core/dom.js';
 import { t, initI18n, onLangChange } from '../core/i18n.js';
 import { currentDeviceId, onDeviceChange, onDevicesChange, getDevices, renderStatus, deviceNoticeKey } from '../core/devices.js';
 import { api, logout } from '../core/auth.js';
@@ -195,8 +195,9 @@ function updateLiveToggle(on) {
 
 /** 按设备上报的权限统一设置实时画面页控件；缺失时直接禁用，而不是点击后才报错。 */
 function canInput() {
-  return permOk('accessibility') === true || permOk('adb') === true ||
-    (permOk('accessibility') === null && permOk('adb') !== false);
+  // 无障碍与 ADB 都没确认可用（含权限尚未上报）时三键/输入直接禁用，
+  // 不放行点击后再报错；授权后状态帧到达 syncLiveControls 自动恢复。
+  return permOk('accessibility') === true || permOk('adb') === true;
 }
 
 function syncLiveControls() {
@@ -243,9 +244,13 @@ function syncLiveControls() {
     input.title = !canInput() ? t('live_need_a11y') : (!anyPlaying ? t('live_need_playing') : '');
     if (input.disabled && !$('#inputPanel').hidden) $('#inputPanel').hidden = true;
   }
+  // 安卓三键（含全屏浮层同款）：无权限/离线/未播放禁用并明示原因，
+  // 授权后恢复且 title 还原为按键名（此前只写不还原，授权后仍挂无权限提示）。
+  const navTitle = { BACK: 'nav_back', HOME: 'nav_home', RECENTS: 'nav_recents' };
   document.querySelectorAll('.bb-nav-key').forEach(b => {
     b.disabled = !hasDevice || !canInput() || !anyPlaying;
-    if (!canInput()) b.title = t('live_need_a11y');
+    b.title = !canInput() ? t('live_need_a11y')
+      : (!anyPlaying ? t('live_need_playing') : t(navTitle[b.dataset.key] || 'nav_back'));
   });
   // 声音来源按系统版本禁用不支持的内录：shell 内录需 Android 11+ 且 ADB 授权；
   // 屏幕共享内录需 Android 10+ 且可屏幕采集；auto 只做内录（不退麦克风），
@@ -778,7 +783,7 @@ function startFpsTimer() {
     const diff = state.liveShown - fpsLast;
     fpsLast = state.liveShown;
     if (el) el.textContent = state.livePlaying ? String(Math.max(0, diff)) : '0';
-    // 实时码率：画面字节增量/实际间隔，近 3 秒滑动平均；RTC 与 WS 两通道都计数（screen.js）。
+    // 实际速度：画面字节增量/实际间隔，近 3 秒滑动平均；RTC 与 WS 两通道都计数（screen.js）。
     const now = performance.now();
     const dt = Math.max(0.001, (now - lastAt) / 1000);
     lastAt = now;
@@ -788,7 +793,7 @@ function startFpsTimer() {
     if (bytesSamples.length > 3) bytesSamples.shift();
     const avg = bytesSamples.reduce((n, v) => n + v, 0) / bytesSamples.length;
     const br = document.getElementById('liveBitrate');
-    if (br) br.textContent = fmtBitrate(state.livePlaying ? avg : 0);
+    if (br) br.textContent = fmtSpeed(state.livePlaying ? avg : 0);
   }, 1000);
 }
 function stopFpsTimer() {
@@ -796,7 +801,7 @@ function stopFpsTimer() {
   const el = document.getElementById('liveFpsNow');
   if (el) el.textContent = '0';
   const br = document.getElementById('liveBitrate');
-  if (br) br.textContent = fmtBitrate(0);
+  if (br) br.textContent = fmtSpeed(0);
 }
 
 // ---------- WebSocket 消息路由 ----------
