@@ -71,6 +71,9 @@ export function createSpeedTracker(windowMs = 3000) {
   return {
     reset() { samples = []; },
     sample(bytes) {
+      // 首字节前的 0 采样不入窗：否则等待首字节的时间会摊薄刚开始的速度，
+      // 已下载量跑得快、速度却显得慢（轮询/停滞定时器都会喂 0）。
+      if (!samples.length && bytes === 0) return 0;
       const now = performance.now();
       const last = samples[samples.length - 1];
       if (last && bytes < last.bytes) samples = [];

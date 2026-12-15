@@ -777,10 +777,19 @@ func (s *Store) CreatePush(p PushRecord) error {
 	return err
 }
 
+// decayPushSpeed 回报停滞（超 1.5 秒无新进度）时读出速度归零：设备下载
+// 卡住不再回报时，前端不冻结显示停滞前的速度。只改读出副本，不动缓存。
+func decayPushSpeed(p *PushRecord) {
+	if p.Speed > 0 && !p.ProgressAt.IsZero() && time.Since(p.ProgressAt) > 1500*time.Millisecond {
+		p.Speed = 0
+	}
+}
+
 func (s *Store) PushByID(id string) (PushRecord, bool) {
 	s.pushMu.RLock()
 	p, ok := s.pushes[id]
 	s.pushMu.RUnlock()
+	decayPushSpeed(&p)
 	return p, ok
 }
 
@@ -797,6 +806,7 @@ func (s *Store) cachedPushes(match func(PushRecord) bool) []PushRecord {
 	out := make([]PushRecord, 0)
 	for _, p := range s.pushes {
 		if match(p) {
+			decayPushSpeed(&p)
 			out = append(out, p)
 		}
 	}
@@ -886,6 +896,7 @@ func (s *Store) SetPushProgress(id string, loaded, speed int64) {
 			speed = 0
 		}
 		p.Loaded, p.Speed = loaded, speed
+		p.ProgressAt = time.Now()
 		s.pushes[id] = p
 	}
 }
@@ -898,6 +909,7 @@ func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
 	fn(&p)
 	if p.Status != PushDownloading {
 		p.Loaded, p.Speed = 0, 0
+		p.ProgressAt = time.Time{}
 	}
 	_, err := s.db.Exec(
 		`UPDATE pushes SET tenant_id=?,device_id=?,artifact_id=?,name=?,size=?,status=?,note=?,silent=?,created_at=? WHERE id=?`,

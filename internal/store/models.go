@@ -111,6 +111,9 @@ type PushRecord struct {
 	// 下载进度（仅内存，设备 DOWNLOADING 时回报，不落库）：已下载字节与实时速度。
 	Loaded int64 `json:"loaded,omitempty"`
 	Speed  int64 `json:"speed,omitempty"`
+	// ProgressAt 最近一次进度回报时间（仅内存）：回报停滞时读出速度归零，
+	// 不冻结在停滞前数值（设备每 500ms 回报，超 1.5 秒无回报即视为停滞）。
+	ProgressAt time.Time `json:"-"`
 }
 
 // Location 设备最近一次上报的定位（内存态，供定位管理页展示）。

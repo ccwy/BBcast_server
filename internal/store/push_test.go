@@ -95,6 +95,18 @@ func TestPushProgressMemoryOnly(t *testing.T) {
 	if p, _ := st.PushByID("push-p"); p.Loaded != 400 || p.Speed != 2048 {
 		t.Fatalf("进度未更新: %+v", p)
 	}
+	// 回报停滞超 1.5 秒：读出速度归零（已下载量保留），不冻结旧速度。
+	st.pushMu.Lock()
+	rec := st.pushes["push-p"]
+	rec.ProgressAt = time.Now().Add(-2 * time.Second)
+	st.pushes["push-p"] = rec
+	st.pushMu.Unlock()
+	if p, _ := st.PushByID("push-p"); p.Loaded != 400 || p.Speed != 0 {
+		t.Fatalf("停滞后速度应归零: %+v", p)
+	}
+	if list := st.PushesByTenant("t1"); len(list) != 1 || list[0].Speed != 0 {
+		t.Fatalf("列表停滞后速度应归零: %+v", list)
+	}
 	st.SetPushProgress("push-p", 99999, -1)
 	if p, _ := st.PushByID("push-p"); p.Loaded != 1000 || p.Speed != 0 {
 		t.Fatalf("进度未截断: %+v", p)

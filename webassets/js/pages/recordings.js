@@ -243,6 +243,11 @@ async function getBlob(it, onProgress) {
   let received = 0;
   let lastUi = 0;
   if (onProgress) onProgress(0, total, 0);
+  // 停滞衰减：同 streamDownload，定时以同一累计值采样让速度落到 0。
+  const stallTimer = onProgress ? setInterval(() => {
+    onProgress(received, total, tracker.sample(received));
+  }, 500) : null;
+  try {
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -255,6 +260,7 @@ async function getBlob(it, onProgress) {
       onProgress(received, total, speed);
     }
   }
+  } finally { if (stallTimer) clearInterval(stallTimer); }
   const blob = new Blob(parts, { type: r.headers.get('Content-Type') || '' });
   if (!blob.size) throw new Error('empty recording');
   blobCache.set(it.id, blob);

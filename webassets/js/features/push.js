@@ -180,8 +180,15 @@ async function pump() {
   if (current || !queue.length) return;
   const { id, file } = queue.shift();
   current = { id };
-  progress[id] = { pct: 0, name: file.name, size: file.size, speed: 0, tracker: createSpeedTracker() };
+  progress[id] = { pct: 0, name: file.name, size: file.size, speed: 0, sent: 0, tracker: createSpeedTracker() };
   renderPushes();
+  // 停滞衰减：XHR 无进度事件时定时以同一累计值采样，速度不冻结。
+  const stallTimer = setInterval(() => {
+    const pr = progress[id];
+    if (!pr) return;
+    pr.speed = pr.tracker.sample(pr.sent);
+    renderPushes();
+  }, 500);
   try {
     let offset = 0;
     while (offset < file.size) {
@@ -192,6 +199,7 @@ async function pump() {
         const part = total ? Math.min(loaded, total) / total : 1;
         const sent = base + part * len;
         progress[id].pct = Math.min(99, Math.floor(sent / file.size * 100));
+        progress[id].sent = sent;
         progress[id].speed = progress[id].tracker.sample(sent);
         renderPushes();
       });
@@ -204,6 +212,7 @@ async function pump() {
     // 上传中断时标记失败，避免记录停留在“排队中”
     api('/api/push/' + id + '/cancel', { method: 'POST' }).catch(() => {});
   } finally {
+    clearInterval(stallTimer);
     delete progress[id];
     current = null;
     renderPushes();

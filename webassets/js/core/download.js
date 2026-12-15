@@ -119,6 +119,12 @@ export async function streamDownload(url, name, onProgress, totalHint) {
     let received = 0;
     let lastUi = 0;
     if (onProgress) onProgress(0, total, 0);
+    // 停滞时 reader.read() 不返回、没有新分片回调：定时以同一累计值采样，
+    // 让滑动窗口速度自然衰减到 0，不冻结在停滞前的数值。
+    const stallTimer = onProgress ? setInterval(() => {
+      onProgress(received, total, tracker.sample(received));
+    }, 500) : null;
+    try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -131,6 +137,7 @@ export async function streamDownload(url, name, onProgress, totalHint) {
         onProgress(received, total, speed);
       }
     }
+    } finally { if (stallTimer) clearInterval(stallTimer); }
     await sink.save(name || 'media');
     const size = total || received;
     const avg = size / Math.max(0.001, (performance.now() - started) / 1000);

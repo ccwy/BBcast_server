@@ -361,6 +361,9 @@ async function downloadRelay(it, signal) {
     const reader = r.body.getReader();
     let received = 0;
     let lastUi = 0;
+    // 停滞衰减：无新分片时定时以同一累计值采样，速度不冻结。
+    const stallTimer = setInterval(() => show(received, legTotal), 500);
+    try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -370,6 +373,7 @@ async function downloadRelay(it, signal) {
       if (now - lastUi >= 200 || received >= legTotal) { lastUi = now; show(received, legTotal); }
       else tracker.sample(received);
     }
+    } finally { clearInterval(stallTimer); }
     const name = d.name || it.name || 'file';
     await sink.save(name);
     const size = legTotal || received;
