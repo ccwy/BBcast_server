@@ -6,7 +6,8 @@ let lang = localStorage.getItem(KEY) || browserLang();
 // 语言同时写入 Cookie：页面导航由服务端读取 Cookie 直接渲染目标语言，
 // 不再出现“先中文、等 JS 加载完再变英文”的闪烁。
 function syncLangCookie(l) {
-  try { document.cookie = 'bbcast-lang=' + l + '; path=/; max-age=31536000; SameSite=Lax'; } catch (_) {}
+  // 会话级 Cookie（无 max-age）：语言偏好本身存 localStorage，每次打开页面重新同步。
+  try { document.cookie = 'bbcast-lang=' + l + '; path=/; SameSite=Lax'; } catch (_) {}
 }
 syncLangCookie(lang);
 // 登录/初始化页走 auth 小语言包，其余控制台页走 console；按路径判定，

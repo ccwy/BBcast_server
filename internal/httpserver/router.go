@@ -113,15 +113,12 @@ func sessionToken(r *http.Request) string {
 	return ""
 }
 
-// setSessionCookie 下发 HttpOnly 会话 Cookie，仅用于页面导航鉴权；接口仍优先用请求头。
+// setSessionCookie 下发 HttpOnly 会话级 Cookie（无 Max-Age/Expires，关浏览器即失效、
+// 即退出登录）；token 只存在该 Cookie 里、前端不写 localStorage，不会跳登录循环。
 // https 必须来自 Server.isHTTPS（只信可信代理转发头），明文请求不下发 Secure Cookie。
 func setSessionCookie(w http.ResponseWriter, https bool, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: token, Path: "/",
-		// 必须是持久 Cookie：移动端浏览器彻底退出后会丢弃会话 Cookie，
-		// 但 localStorage 里的 token 还在，重开页面就会在 / 与 /login 之间反复跳。
-		// 这里与会话默认 24h 对齐；服务端会话失效后，登录页会校验失败并清掉本地 token。
-		MaxAge:   24 * 60 * 60,
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: https,
 	})
 }
@@ -152,6 +149,8 @@ func (s *Server) pageSession(r *http.Request) *auth.Session {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 所有响应 Cookie 强制会话级（见 cookie_session.go）。
+	w = &sessionCookieWriter{ResponseWriter: w}
 	https := s.isHTTPS(r)
 	setSecurityHeaders(w, https)
 	// 启用 TLS 时公网明文 HTTP 一律 308 跳转 HTTPS（保留方法与请求体语义）；
@@ -201,10 +200,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/setup", http.StatusFound)
 			return
 		}
-		// 这里故意不再仅凭 Cookie 跳回首页：页面鉴权 Cookie 可能还在，
-		// 但 localStorage 里的 token 已被浏览器清掉。此时 auth.js 会把页面送回
-		// /login，而 /login 又凭 Cookie 跳回 /，形成无限闪烁。
-		// 是否已登录交给 login.js 用 token + /api/me 判断，服务端只负责渲染登录页。
+		// 这里故意不再仅凭 Cookie 跳回首页：是否已登录交给 login.js 用
+		// Cookie 调 /api/me 判断（带防循环守卫），服务端只负责渲染登录页。
 		if !s.Web.ServeLogin(w, r) {
 			writeErr(w, http.StatusNotFound, "login not found")
 		}

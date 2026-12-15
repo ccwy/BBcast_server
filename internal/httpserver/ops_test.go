@@ -90,9 +90,9 @@ func TestNewHandlersValidateEarly(t *testing.T) {
 	}
 }
 
-// 移动端彻底退出浏览器会丢弃会话 Cookie；页面鉴权 Cookie 必须是持久 Cookie，
-// 否则 localStorage 里还有 token 时会在 / 与 /login 之间反复跳。
-func TestSessionCookieIsPersistent(t *testing.T) {
+// 登录 Cookie 必须是会话级：无 Max-Age/Expires，关浏览器即退出登录。
+// token 只存在该 Cookie 里（前端不写 localStorage），不会跳登录循环。
+func TestSessionCookieIsSessionLevel(t *testing.T) {
 	rec := httptest.NewRecorder()
 	setSessionCookie(rec, true, "tok-123")
 	cookies := rec.Result().Cookies()
@@ -103,8 +103,8 @@ func TestSessionCookieIsPersistent(t *testing.T) {
 	if c.Name != sessionCookie || c.Value != "tok-123" {
 		t.Fatalf("Cookie 名称/值错误：%s=%s", c.Name, c.Value)
 	}
-	if c.MaxAge <= 0 {
-		t.Fatalf("页面鉴权 Cookie 必须是持久 Cookie，MaxAge=%d", c.MaxAge)
+	if c.MaxAge != 0 || !c.Expires.IsZero() {
+		t.Fatalf("登录 Cookie 必须是会话级，MaxAge=%d Expires=%v", c.MaxAge, c.Expires)
 	}
 	if !c.HttpOnly {
 		t.Fatal("页面鉴权 Cookie 必须是 HttpOnly")
