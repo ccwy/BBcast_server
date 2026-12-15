@@ -626,10 +626,28 @@ function showUploadModal() {
   const dirLabel = document.createElement('div');
   dirLabel.className = 'small text-secondary';
   dirLabel.textContent = t('files_upload_to') + ': ' + (cur || '/');
+  // 自定义文件选择：原生 file input 文案不随页面语言，隐藏原生 input，按钮/文件名走 i18n。
   const input = document.createElement('input');
   input.type = 'file';
   input.multiple = true;
-  input.className = 'form-control';
+  input.hidden = true;
+  const pickRow = document.createElement('div');
+  pickRow.className = 'd-flex align-items-center gap-2';
+  const pickBtn = document.createElement('button');
+  pickBtn.type = 'button';
+  pickBtn.className = 'btn btn-sm btn-outline-secondary text-nowrap';
+  pickBtn.textContent = t('file_choose');
+  const pickName = document.createElement('span');
+  pickName.className = 'small text-secondary text-truncate';
+  pickName.textContent = t('file_none');
+  pickBtn.onclick = () => input.click();
+  input.onchange = () => {
+    const n = input.files ? input.files.length : 0;
+    pickName.textContent = !n ? t('file_none')
+      : n === 1 ? input.files[0].name : t('file_selected_n', n);
+    pickName.title = n === 1 ? input.files[0].name : '';
+  };
+  pickRow.append(pickBtn, pickName, input);
   const note = document.createElement('div');
   note.className = 'small text-secondary';
   note.textContent = t('files_upload_note');
@@ -653,7 +671,7 @@ function showUploadModal() {
   fileList.className = 'small';
   prog.append(overall, fileList);
 
-  body.append(dirLabel, input, note, prog);
+  body.append(dirLabel, pickRow, note, prog);
 
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
@@ -676,6 +694,7 @@ function showUploadModal() {
     ok.disabled = true;
     cancel.disabled = false;
     input.disabled = true;
+    pickBtn.disabled = true;
     prog.hidden = false;
     fileList.replaceChildren();
     msg(t('files_uploading'));
@@ -756,6 +775,7 @@ function showUploadModal() {
         ok.disabled = false;
         cancel.disabled = false;
         input.disabled = false;
+        pickBtn.disabled = false;
         if (isCancelled(e)) {
           // 当前与未开始的文件都标已取消；已完成的不动。
           for (const [of, ost] of rows) {

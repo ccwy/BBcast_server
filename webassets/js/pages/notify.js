@@ -23,31 +23,62 @@ const pickedDevices = new Set();
 const hasDevice = () => devState.list.length > 0;
 const deviceName = id => (devState.list.find(d => d.id === id) || {}).name || id;
 const deviceByIdOnline = id => { const d = devState.list.find(x => x.id === id); return !!d && d.online === true; };
+// 多选面板：按钮显示全部/已选N，点击展开可滚动列表；不选=全部语义不变。
+// 轮询（onDevicesChange）只刷新列表内容，不关面板、不丢选择；签名未变时不重建，保住滚动位置与焦点。
+let pickOpen = false;
+let pickSig = '';
+function setPickOpen(open) {
+  pickOpen = open;
+  const panel = $('#notifyDevicePickPanel');
+  const btn = $('#notifyDevicePickBtn');
+  if (panel) panel.hidden = !open;
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
 function renderDevicePick() {
-  const box = $('#notifyDevicePick');
-  if (!box) return;
+  const btn = $('#notifyDevicePickBtn');
+  const list = $('#notifyDevicePickList');
+  if (!btn || !list) return;
   for (const id of [...pickedDevices]) if (!devState.list.some(d => d.id === id)) pickedDevices.delete(id);
-  box.replaceChildren();
-  if (!devState.list.length) {
-    const span = document.createElement('span');
-    span.className = 'small text-secondary';
-    span.textContent = t('err_no_device');
-    box.appendChild(span);
-    return;
-  }
+  const noDev = !devState.list.length;
+  btn.disabled = noDev || sendBusy;
+  btn.textContent = noDev ? t('err_no_device')
+    : (pickedDevices.size ? t('notify_pick_selected', pickedDevices.size) : t('notify_pick_all')) + ' \u25be';
+  if (noDev && pickOpen) setPickOpen(false);
+  const allBtn = $('#notifyDevicePickAll');
+  const clearBtn = $('#notifyDevicePickClear');
+  if (allBtn) allBtn.disabled = sendBusy || noDev || pickedDevices.size === devState.list.length;
+  if (clearBtn) clearBtn.disabled = sendBusy || !pickedDevices.size;
+  const sig = JSON.stringify([sendBusy, t('notify_device_offline'),
+    devState.list.map(d => [d.id, d.name || '', !!d.online])]);
+  if (sig === pickSig) return;
+  pickSig = sig;
+  const scrollTop = list.scrollTop;
+  list.replaceChildren();
   for (const d of devState.list) {
     const label = document.createElement('label');
-    label.className = 'form-check';
+    label.className = 'bb-device-pick-item';
     const check = document.createElement('input');
     check.type = 'checkbox'; check.className = 'form-check-input';
     check.checked = pickedDevices.has(d.id);
     check.disabled = sendBusy;
-    check.onchange = () => { check.checked ? pickedDevices.add(d.id) : pickedDevices.delete(d.id); };
-    const span = document.createElement('span');
-    span.textContent = (d.name || d.id) + (d.online ? '' : ' (' + t('notify_device_offline') + ')');
-    label.append(check, span);
-    box.appendChild(label);
+    check.onchange = () => {
+      check.checked ? pickedDevices.add(d.id) : pickedDevices.delete(d.id);
+      renderDevicePick();
+    };
+    const name = document.createElement('span');
+    name.className = 'bb-device-pick-name';
+    name.textContent = d.name || d.id;
+    name.title = d.name || d.id;
+    label.append(check, name);
+    if (!d.online) {
+      const off = document.createElement('span');
+      off.className = 'bb-device-pick-off';
+      off.textContent = '(' + t('notify_device_offline') + ')';
+      label.appendChild(off);
+    }
+    list.appendChild(label);
   }
+  list.scrollTop = scrollTop;
 }
 // 多设备发送结果文案：全部待发/部分待发/部分失败分别明示，不冒充全成功。
 function sendResultMsg(d) {
@@ -320,6 +351,13 @@ async function saveSettings(ev) {
 $('#notifyAllowCopy').onchange = saveSettings;
 $('#notifyAllowClose').onchange = saveSettings;
 
+$('#notifyDevicePickBtn').onclick = () => setPickOpen(!pickOpen);
+$('#notifyDevicePickAll').onclick = () => { devState.list.forEach(d => pickedDevices.add(d.id)); pickSig = ''; renderDevicePick(); };
+$('#notifyDevicePickClear').onclick = () => { pickedDevices.clear(); pickSig = ''; renderDevicePick(); };
+document.addEventListener('click', e => {
+  if (pickOpen && !e.target.closest?.('#notifyDevicePick')) setPickOpen(false);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && pickOpen) setPickOpen(false); });
 onLangChange(() => { render(); renderSent(); renderDevicePick(); loadList(); });
 let lastOnline = null;
 let lastHasDevice = null;

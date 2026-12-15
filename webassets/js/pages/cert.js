@@ -51,6 +51,8 @@ document.addEventListener('click', e => {
 function syncButtons() {
   $('#certGenerate').disabled = busy;
   $('#certUpload').disabled = busy;
+  $('#certUploadCertBtn').disabled = busy;
+  $('#certUploadKeyBtn').disabled = busy;
   $('#certRotate').disabled = busy || !status?.pending;
   $('#certPush').disabled = busy || !status?.previous;
   $('#certDownloadCurrent').disabled = busy || !status?.current;
@@ -273,13 +275,34 @@ $('#certUpload').onclick = () => {
   run(() => postFormData('/api/cert/upload', fd), 'cert_uploaded', () => {
     $('#certUploadCert').value = '';
     $('#certUploadKey').value = '';
+    syncFileNames();
   });
 };
+// 自定义文件选择：原生 file input 的「选择文件/未选择任何文件」是浏览器控件文案，不随页面语言，
+// 故隐藏原生 input，按钮与文件名显示走 i18n；已选文件名本身不翻译。
+function syncFileName(inputId, nameId) {
+  const f = $('#' + inputId).files[0];
+  const el = $('#' + nameId);
+  el.textContent = f ? f.name : t('file_none');
+  el.title = f ? f.name : '';
+}
+for (const [btnId, inputId, nameId] of [
+  ['certUploadCertBtn', 'certUploadCert', 'certUploadCertName'],
+  ['certUploadKeyBtn', 'certUploadKey', 'certUploadKeyName'],
+]) {
+  $('#' + btnId).onclick = () => $('#' + inputId).click();
+  $('#' + inputId).onchange = () => syncFileName(inputId, nameId);
+}
+function syncFileNames() {
+  syncFileName('certUploadCert', 'certUploadCertName');
+  syncFileName('certUploadKey', 'certUploadKeyName');
+}
 $('#certDownloadCurrent').onclick = () => downloadCert('current');
 $('#certDownloadPending').onclick = () => downloadCert('pending');
 $('#certRefresh').onclick = load;
 
 await initI18n();
-onLangChange(render);
+syncFileNames();
+onLangChange(() => { render(); syncFileNames(); });
 load();
 setInterval(load, 5000);

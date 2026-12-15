@@ -594,3 +594,16 @@ html.bb-theme-switching *,html.bb-theme-switching *::before,html.bb-theme-switch
 [data-bs-theme="dark"] .text-bg-secondary,[data-bs-theme="dark"] .bg-secondary{box-shadow:inset 0 0 0 1px #adb5bd}
 [data-bs-theme="dark"] .text-bg-dark,[data-bs-theme="dark"] .bg-dark{background-color:#343a40!important;color:#fff!important;box-shadow:inset 0 0 0 1px #adb5bd}
 [data-bs-theme="dark"] .bb-diag-btn{border-color:#868e96}
+
+/* 通知页多选设备：按钮+可滚动面板，设备再多也不平铺撑页面；颜色走主题变量，浅/深都可读 */
+.bb-device-pick{position:relative;display:inline-block;max-width:100%}
+.bb-device-pick-panel{position:absolute;left:0;top:calc(100% + 4px);z-index:1000;width:min(320px,90vw);background:var(--bb-surface);border:1px solid var(--bb-border-strong);border-radius:10px;box-shadow:0 8px 24px var(--bb-shadow);padding:8px}
+.bb-device-pick-tools{display:flex;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--bb-border)}
+.bb-device-pick-list{max-height:240px;overflow-y:auto;padding-top:4px}
+.bb-device-pick-item{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:6px;cursor:pointer;color:var(--bb-text)}
+.bb-device-pick-item:hover{background:var(--bb-surface-3)}
+.bb-device-pick-item .form-check-input{flex:0 0 auto;margin:0}
+.bb-device-pick-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bb-device-pick-off{flex:0 0 auto;color:var(--bb-muted);font-size:12px}
+/* 自定义文件选择的文件名显示（原生 file input 文案不随页面语言，已隐藏） */
+.bb-file-name{max-width:200px}
