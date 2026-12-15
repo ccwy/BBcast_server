@@ -67,7 +67,6 @@ IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继�
 | `DIAG_LOG_LINES` | `500` | 诊断日志保留条数（服务端与客户端一致） |
 | `TRUSTED_PROXIES` | 空 | 可信反向代理 IP/CIDR（逗号分隔）；留空自动信任回环/私网来源（如 Docker 网关）的 `X-Forwarded-For`/`X-Real-IP` 显示真实客户端连接 IP，填了只信任配置命中的来源，填 `none` 只用连接地址 |
 | `CLIENT_APK_URL` | GitHub Releases latest | 设备管理页客户端升级的默认下载地址，可留空在网页填 |
-| `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` | 空 | 出站代理（客户端 APK 下载、轨迹反地理编码）；填了优先于群晖 DSM 代理配置，`NO_PROXY` 为绕过名单 |
 | `TURN_ENABLED` | `true` | 是否启用内置 TURN 中转（WebRTC 跨网打洞） |
 | `TURN_PUBLIC_IP` | 空 | 服务器公网 IP 或 DDNS 域名；跨网打洞必填，不填只用 STUN |
 | `TURN_PORT` | `3478` | TURN 端口（UDP+TCP 都要放行） |
@@ -76,7 +75,7 @@ IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继�
 
 数据目录 `./data` 持久化：证书、数据库、录音/相机文件、安装包。
 
-**出站代理（APK 下载跟随群晖代理）**：服务端出站 HTTP 只有客户端 APK 下载与轨迹反地理编码两处。SPK 直接读 DSM 的 `/etc/proxy.conf`（控制面板 → 网络 → 代理），Docker 用 compose 只读挂载同一文件进容器；DSM 里改代理后下一次下载即生效，无需重启套件/容器。本地地址（回环/私网/`*.local`）绕过代理。环境变量 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` 填了则优先于 DSM 配置。非群晖 Docker 删掉 compose 里的 proxy.conf 挂载行即可（源文件不存在时 Docker 会建同名目录，服务端按无配置直连，不影响启动）。代理只用于出站 HTTP 下载，仍保留 SSRF 内网目标校验；TURN/WebRTC 是 UDP，不走 HTTP 代理。
+**出站代理（APK 下载跟随群晖代理）**：服务端出站 HTTP 只有客户端 APK 下载与轨迹反地理编码两处。SPK 直接读 DSM 的 `/etc/proxy.conf`（控制面板 → 网络 → 代理），Docker 用 compose 只读挂载同一文件进容器；DSM 里改代理后下一次下载即生效，无需重启套件/容器。本地地址（回环/私网/`*.local`）绕过代理。不读环境变量代理，只跟随 DSM 配置。非群晖 Docker 删掉 compose 里的 proxy.conf 挂载行即可（源文件不存在时 Docker 会建同名目录，服务端按无配置直连，不影响启动）。代理只用于出站 HTTP 下载，仍保留 SSRF 内网目标校验；TURN/WebRTC 是 UDP，不走 HTTP 代理。
 
 ## 发布文件说明
 

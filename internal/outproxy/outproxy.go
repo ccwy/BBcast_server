@@ -1,10 +1,8 @@
 // Package outproxy 决定服务端出站 HTTP（主要是客户端 APK 下载）走哪个代理。
 //
-// 优先级：
-//  1. 环境变量 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY（+ NO_PROXY 绕过），Docker 通用；
-//  2. 群晖 DSM 代理配置 /etc/proxy.conf（SPK 直接读宿主机文件；Docker 把该文件
-//     只读挂载进容器同一路径即可跟随）。文件按 mtime 缓存、动态重读，
-//     DSM 里改代理后下一次下载即生效，无需重启套件/容器。
+// 只跟随群晖 DSM 代理配置 /etc/proxy.conf（SPK 直接读宿主机文件；Docker 把该
+// 文件只读挂载进容器同一路径即可跟随），不读环境变量代理。文件按 mtime
+// 缓存、动态重读，DSM 里改代理后下一次下载即生效，无需重启套件/容器。
 //
 // DSM proxy.conf 字段格式参考 tailscale net/tshttpproxy 的 Synology 解析
 // （tshttpproxy_synology.go）：key=value 行，proxy_enabled=yes 才启用，
@@ -34,14 +32,26 @@ import (
 // synologyProxyConfPath 是 DSM 代理配置文件路径；测试可覆盖。
 var synologyProxyConfPath = "/etc/proxy.conf"
 
+// SetSynologyProxyConfPathForTest 覆盖 proxy.conf 路径（仅测试用），返回恢复函数。
+func SetSynologyProxyConfPathForTest(path string) func() {
+	old := synologyProxyConfPath
+	synologyProxyConfPath = path
+	synoCache.Lock()
+	synoCache.loaded = false
+	synoCache.Unlock()
+	return func() {
+		synologyProxyConfPath = old
+		synoCache.Lock()
+		synoCache.loaded = false
+		synoCache.Unlock()
+	}
+}
+
 // ProxyForRequest 返回该请求应使用的代理 URL，nil 表示直连。
 // 可直接用作 http.Transport.Proxy。
 func ProxyForRequest(req *http.Request) (*url.URL, error) {
 	if req == nil || req.URL == nil {
 		return nil, nil
-	}
-	if envProxyConfigured() {
-		return envProxyFor(req.URL)
 	}
 	httpP, httpsP := synologyProxies()
 	p := httpP
@@ -77,19 +87,8 @@ func IsProxyEndpoint(addr string) bool {
 	return false
 }
 
-// configuredProxies 返回当前全部代理 URL（环境变量优先，否则 DSM 配置）。
+// configuredProxies 返回当前全部代理 URL（DSM 配置）。
 func configuredProxies() []*url.URL {
-	if envProxyConfigured() {
-		var out []*url.URL
-		for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
-			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-				if u, err := parseProxyURL(v); err == nil && u != nil {
-					out = append(out, u)
-				}
-			}
-		}
-		return out
-	}
 	httpP, httpsP := synologyProxies()
 	var out []*url.URL
 	if httpP != nil {
@@ -107,116 +106,6 @@ func Redacted(u *url.URL) string {
 		return ""
 	}
 	return u.Scheme + "://" + u.Host
-}
-
-// ---- 环境变量代理 ----
-
-func envProxyConfigured() bool {
-	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
-		if strings.TrimSpace(os.Getenv(k)) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-func envProxyFor(target *url.URL) (*url.URL, error) {
-	if noProxyMatch(target) {
-		return nil, nil
-	}
-	var raw string
-	if strings.EqualFold(target.Scheme, "https") {
-		raw = firstEnv("HTTPS_PROXY", "https_proxy")
-	} else {
-		raw = firstEnv("HTTP_PROXY", "http_proxy")
-	}
-	if raw == "" {
-		raw = firstEnv("ALL_PROXY", "all_proxy")
-	}
-	if raw == "" {
-		return nil, nil
-	}
-	return parseProxyURL(raw)
-}
-
-func firstEnv(keys ...string) string {
-	for _, k := range keys {
-		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-// parseProxyURL 解析环境变量里的代理地址，无 scheme 时按 http 处理。
-func parseProxyURL(raw string) (*url.URL, error) {
-	if !strings.Contains(raw, "://") {
-		raw = "http://" + raw
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("代理地址无效: %s", redactRaw(raw))
-	}
-	return u, nil
-}
-
-// redactRaw 去掉代理地址里的认证段，避免错误信息带出密码。
-func redactRaw(raw string) string {
-	if u, err := url.Parse(raw); err == nil && u.Host != "" {
-		return Redacted(u)
-	}
-	return "(无法解析)"
-}
-
-// noProxyMatch 实现 NO_PROXY 常用语义：* 全绕过、域名后缀、.域名、
-// host:port、IP 与 CIDR；localhost/回环恒绕过（与 Go 标准库一致）。
-func noProxyMatch(target *url.URL) bool {
-	host := strings.ToLower(target.Hostname())
-	if host == "localhost" {
-		return true
-	}
-	if ip, err := netip.ParseAddr(host); err == nil && ip.IsLoopback() {
-		return true
-	}
-	raw := firstEnv("NO_PROXY", "no_proxy")
-	if raw == "" {
-		return false
-	}
-	port := target.Port()
-	if port == "" {
-		port = "80"
-		if strings.EqualFold(target.Scheme, "https") {
-			port = "443"
-		}
-	}
-	for _, entry := range strings.Split(raw, ",") {
-		entry = strings.ToLower(strings.TrimSpace(entry))
-		if entry == "" {
-			continue
-		}
-		if entry == "*" {
-			return true
-		}
-		if prefix, err := netip.ParsePrefix(entry); err == nil {
-			if ip, err := netip.ParseAddr(host); err == nil && prefix.Contains(ip.Unmap()) {
-				return true
-			}
-			continue
-		}
-		// host:port 形式（IPv6 带方括号时 SplitHostPort 处理）。
-		entryHost := entry
-		if h, p, err := net.SplitHostPort(entry); err == nil {
-			if p != port {
-				continue
-			}
-			entryHost = h
-		}
-		entryHost = strings.TrimPrefix(entryHost, ".")
-		if host == entryHost || strings.HasSuffix(host, "."+entryHost) {
-			return true
-		}
-	}
-	return false
 }
 
 // isLocalHost 报告目标是否为本地地址（DSM 代理绕过）。

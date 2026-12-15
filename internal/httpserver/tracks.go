@@ -309,7 +309,7 @@ func haversineM(lat1, lng1, lat2, lng2 float64) float64 {
 	return R * 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
 }
 
-// trackHTTP 反地理编码出站，顺带跟随同一出站代理（环境变量/群晖 DSM）。
+// trackHTTP 反地理编码出站，顺带跟随群晖 DSM 出站代理。
 var trackHTTP = &http.Client{
 	Timeout:   5 * time.Second,
 	Transport: &http.Transport{Proxy: outproxy.ProxyForRequest},

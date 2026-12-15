@@ -139,7 +139,7 @@ func validateDownloadHost(ctx context.Context, u *url.URL, allowPrivate bool) er
 func safeDownloadClient(timeout time.Duration, allowPrivate bool) *http.Client {
 	dialer := &net.Dialer{Timeout: 30 * time.Second}
 	transport := &http.Transport{
-		// 跟随出站代理（环境变量优先，其次群晖 DSM /etc/proxy.conf），
+		// 跟随群晖 DSM 出站代理（/etc/proxy.conf），
 		// 但代理不能绕过 SSRF 校验：决定走代理前先校验下载目标为公网，
 		// 重定向目标在 CheckRedirect 复检，拨号时对直连目标再复检。
 		Proxy: func(req *http.Request) (*url.URL, error) {

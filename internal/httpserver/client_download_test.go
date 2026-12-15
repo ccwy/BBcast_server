@@ -14,7 +14,24 @@ import (
 	"time"
 
 	"bbcast/server/internal/config"
+	"bbcast/server/internal/outproxy"
 )
+
+// withSynologyProxy 把群晖代理配置指向 host:port（测试用 proxy.conf）。
+func withSynologyProxy(t *testing.T, hostPort string) {
+	t.Helper()
+	host, port := hostPort, ""
+	if i := strings.LastIndex(hostPort, ":"); i >= 0 {
+		host, port = hostPort[:i], hostPort[i+1:]
+	}
+	path := filepath.Join(t.TempDir(), "proxy.conf")
+	content := "proxy_enabled=yes\nhttp_host=" + host + "\nhttp_port=" + port +
+		"\nhttps_host=" + host + "\nhttps_port=" + port + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(outproxy.SetSynologyProxyConfPathForTest(path))
+}
 
 // makeTestAPK 生成结构合法的 ZIP（APK 形态），大小约 size 字节。
 func makeTestAPK(t *testing.T, size int) []byte {
@@ -190,10 +207,7 @@ func TestSafeDownloadClientViaProxy(t *testing.T) {
 		_, _ = w.Write([]byte("apk-bytes"))
 	}))
 	defer proxy.Close()
-	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
-		t.Setenv(k, "")
-	}
-	t.Setenv("HTTP_PROXY", proxy.URL)
+	withSynologyProxy(t, strings.TrimPrefix(proxy.URL, "http://"))
 
 	// 目标域名不真实解析：请求被代理截获，证明走了代理且代理端点放行拨号。
 	resp, err := safeDownloadClient(5*time.Second, true).Get("http://downloads.example.test/app.apk")
@@ -263,11 +277,7 @@ func TestDownloadRejectsTruncatedAPK(t *testing.T) {
 // 走代理时不做本地 DNS 解析校验（fake-IP/DNS 污染环境不误杀），
 // 但内网 IP 字面量仍拒绝。
 func TestValidateDownloadURLViaProxySkipsLocalDNS(t *testing.T) {
-	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
-		t.Setenv(k, "")
-	}
-	t.Setenv("HTTP_PROXY", "http://127.0.0.1:7890")
-	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+	withSynologyProxy(t, "127.0.0.1:7890")
 	// 该域名本地无法解析，走代理时不应因本地解析失败被拒。
 	if err := validateDownloadURL(context.Background(), "https://downloads.example.invalid/app.apk", false); err != nil {
 		t.Fatalf("走代理不应本地解析目标域名: %v", err)

@@ -76,16 +76,7 @@ func withProxyConf(t *testing.T, content string) {
 	})
 }
 
-func clearProxyEnv(t *testing.T) {
-	t.Helper()
-	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy",
-		"ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
-		t.Setenv(k, "")
-	}
-}
-
 func TestProxyForRequestSynologyAndBypassLocal(t *testing.T) {
-	clearProxyEnv(t)
 	withProxyConf(t, "proxy_enabled=yes\nhttp_host=192.168.1.2\nhttp_port=7890\nhttps_host=192.168.1.3\nhttps_port=7891\n")
 
 	p, err := ProxyForRequest(req("https://github.com/x.apk"))
@@ -109,30 +100,26 @@ func TestProxyForRequestSynologyAndBypassLocal(t *testing.T) {
 	}
 }
 
-func TestEnvProxyPriorityAndNoProxy(t *testing.T) {
-	clearProxyEnv(t)
+// 环境变量代理不生效：只跟随群晖 proxy.conf。
+func TestEnvProxyIgnored(t *testing.T) {
 	withProxyConf(t, "proxy_enabled=yes\nhttp_host=192.168.1.2\nhttp_port=7890\nhttps_host=192.168.1.2\nhttps_port=7890\n")
-	t.Setenv("HTTPS_PROXY", "http://user:secret@10.0.0.9:3128")
-	t.Setenv("NO_PROXY", "example.com,10.0.0.0/8,.internal.test")
+	t.Setenv("HTTP_PROXY", "http://10.0.0.9:3128")
+	t.Setenv("HTTPS_PROXY", "http://10.0.0.9:3128")
+	t.Setenv("ALL_PROXY", "http://10.0.0.9:3128")
+	t.Setenv("NO_PROXY", "github.com")
 
 	p, err := ProxyForRequest(req("https://github.com/x.apk"))
-	if err != nil || p == nil || p.Host != "10.0.0.9:3128" {
-		t.Fatalf("env should win over proxy.conf: %v %v", p, err)
+	if err != nil || p == nil || p.Host != "192.168.1.2:7890" {
+		t.Fatalf("应只跟随 proxy.conf: %v %v", p, err)
 	}
-	for _, bypass := range []string{"https://example.com/x", "https://a.example.com/x",
-		"https://10.1.2.3/x", "https://svc.internal.test/x", "https://localhost/x"} {
-		p, err = ProxyForRequest(req(bypass))
-		if err != nil || p != nil {
-			t.Fatalf("NO_PROXY %s: %v %v", bypass, p, err)
-		}
+	if IsProxyEndpoint("10.0.0.9:3128") {
+		t.Fatal("环境变量代理不应成为代理端点")
 	}
-	if !IsProxyEndpoint("10.0.0.9:3128") || IsProxyEndpoint("192.168.1.2:7890") {
-		t.Fatal("env proxy endpoint mismatch")
-	}
-	// 无 scheme 的环境代理
-	t.Setenv("HTTPS_PROXY", "10.0.0.9:3128")
+
+	// 无 proxy.conf 时即使设了环境变量也直连。
+	withProxyConf(t, "proxy_enabled=no\n")
 	p, err = ProxyForRequest(req("https://github.com/x.apk"))
-	if err != nil || p == nil || p.Scheme != "http" || p.Host != "10.0.0.9:3128" {
-		t.Fatalf("schemeless env proxy: %v %v", p, err)
+	if err != nil || p != nil {
+		t.Fatalf("无群晖代理应直连: %v %v", p, err)
 	}
 }
