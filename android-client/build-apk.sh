@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BB Cast 客户端打包脚本：注入服务端域名 + 服务端证书公钥，并构建单个 universal Debug APK。
+# BB Cast 客户端打包脚本：注入服务端域名 + 服务端证书公钥，并构建单个 universal Release APK。
 # 需要：JDK 17+、Android SDK（platforms;android-36、build-tools）；已无 C/C++ 代码，不需要 NDK/cmake。
 # 设置 ANDROID_HOME / ANDROID_SDK_ROOT 后运行： ./build-apk.sh
 # 可用环境变量覆盖：SERVER_DOMAIN（服务端地址）、SERVER_PUBKEY（证书下载 URL，或直接给 base64/PEM 内容）
@@ -35,8 +35,8 @@ echo "证书: $( [ -n "${PUBKEY:-}" ] || [ -f app/src/main/assets/server_pubkey.
 
 # FLAVOR=full(默认，保留 WebRTC) / wsonly(仅 WS 中继，安装包更小)
 case "${FLAVOR:-full}" in
-  wsonly) GRADLE_TASK="assembleWsonlyDebug" ;;
-  *)      GRADLE_TASK="assembleFullDebug" ;;
+  wsonly) GRADLE_TASK="assembleWsonlyRelease" ;;
+  *)      GRADLE_TASK="assembleFullRelease" ;;
 esac
 echo "构建变体: ${GRADLE_TASK}"
 ./gradlew --no-daemon "${GRADLE_TASK}" "${ARGS[@]}" --stacktrace

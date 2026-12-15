@@ -25,3 +25,8 @@
 # 这些类在 Java 侧没有直接引用，R8 默认会把它们裁掉，导致 native 初始化直接 abort。
 -keep class org.jni_zero.** { *; }
 -keepclassmembers class org.jni_zero.** { *; }
+
+# 无线配对 JNI：libadb.so 按类名/方法名反查 PairingContext 的 external 方法，
+# Release 混淆改名会导致 UnsatisfiedLinkError（此前 Debug 包 debuggable 不混淆才没暴露）
+-keep class moe.shizuku.manager.adb.** { *; }
+-keepclassmembers class moe.shizuku.manager.adb.** { *; }

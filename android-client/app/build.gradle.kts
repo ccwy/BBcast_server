@@ -6,7 +6,7 @@ plugins {
 
 // 签名密钥放在仓库外，侧载升级必须一直用同一把（见 README“签名密钥”）。
 // 用 Gradle 属性 bbcast.keystore 指向 keystore.properties（写在 ~/.gradle/gradle.properties）；
-// 没有设置时 Release 包不签名，别人拿到代码用 assembleDebug 构建
+// 没有设置时 Release 包回退仓库内 ci-debug.keystore 签名（与 CI 一致，可覆盖安装）
 val keystore = providers.gradleProperty("bbcast.keystore").orNull?.let { path ->
     Properties().apply { file(path).inputStream().use { load(it) } }
 }
@@ -74,7 +74,8 @@ android {
 
     // CI 每次 runner 都是干净的，默认 debug key 每次重新生成，导致新包无法覆盖旧包
     // （INSTALL_FAILED_UPDATE_INCOMPATIBLE）。仓库内固定一把仅用于 debug 的签名钥匙，
-    // 让 GitHub Actions 的连续构建可以互相覆盖安装。release 仍只使用仓库外的正式 key。
+    // 让 GitHub Actions 的连续构建可以互相覆盖安装。CI 的 Release 包也用这把钥匙签名，
+    // 与此前 Debug 包同签名，旧包可直接覆盖升级；本地配了正式 key 时优先正式 key。
     val ciDebugKeystore = rootProject.file("ci-debug.keystore")
     if (ciDebugKeystore.exists()) {
         signingConfigs {
@@ -88,8 +89,8 @@ android {
     }
 
     buildTypes {
-        // 当前 CI 出的是 debug 包；debug 也开 R8，才能把 BouncyCastle/WebRTC 里
-        // 没有走到的类真正裁掉，而不是只靠 release 才瘦身。
+        // CI 出 Release 包（debuggable=false，R8 混淆真正生效）；debug 也开 R8 裁剪，
+        // 避免本地调试包与发布包类构成差异过大。
         debug {
             if (ciDebugKeystore.exists()) signingConfig = signingConfigs.getByName("ciDebug")
             isMinifyEnabled = true
@@ -97,7 +98,9 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         release {
+            // 正式 key 优先；CI 无正式 key 时用 ci-debug.keystore，与旧 Debug 包同签名可覆盖安装
             if (keystore != null) signingConfig = signingConfigs.getByName("release")
+            else if (ciDebugKeystore.exists()) signingConfig = signingConfigs.getByName("ciDebug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
