@@ -1431,8 +1431,9 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	dev := store.Device{
 		ID: store.NewID(), TenantID: tenant, Name: name, NameDesired: name, Brand: brand, Model: model, System: system, Arch: arch, SDK: req.SDK, AppVer: appVer,
 		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
-		// 新设备默认隐藏设备上的诊断入口（客户端首次安装也是隐藏）；诊断/开机自启以数据库为真值，握手下发
-		DiagOff: true,
+		// 新设备默认隐藏设备上的诊断入口（客户端首次安装也是隐藏）；诊断/开机自启以数据库为真值，握手下发。
+		// 开机自启必须 -1（未知）：零值 0 是「已确认关闭」，握手会下发 false 把客户端默认开关掉。
+		DiagOff: true, AutoStart: -1, AutoStartDesired: true,
 	}
 	// 原子入网：锁内复查同公钥与设备上限，并发请求无法绕过 500 台上限，
 	// 同一公钥并发入网也只建一台（后到者复用）。

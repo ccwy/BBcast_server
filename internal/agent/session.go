@@ -196,12 +196,17 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	// 设备配置随握手从数据库拉取：设备名称、诊断入口与开机自启以数据库为真值，每次握手都下发。
 	// 诊断入口默认隐藏（DiagOff=true 与客户端首次安装一致）；入网失败时客户端本地显示，
 	// 连上后按数据库值同步。日志始终记录并上报，隐藏的只是设备上的按钮/窗口。
+	// 例外：老库补列的 DiagOff=0 且从未显式设置（DiagSet=false）不是用户选择，
+	// 不下发、保留客户端本地状态，避免把本地隐藏的入口强行打开。
 	{
 		lines := s.DiagLogLines
 		if lines <= 0 {
 			lines = 200
 		}
-		data := map[string]any{"diagLogLines": lines, "diag": !dev.DiagOff}
+		data := map[string]any{"diagLogLines": lines}
+		if dev.DiagSet || dev.DiagOff {
+			data["diag"] = !dev.DiagOff
+		}
 		// 名称期望值优先（离线改名待同步）；无期望值下发数据库名称，旧设备首次上线也同步。
 		if dev.NamePending && dev.NameDesired != "" {
 			data["deviceName"] = dev.NameDesired

@@ -499,6 +499,11 @@ func (s *Store) EnrollDevice(d Device, maxDevices int) (out Device, created bool
 		out, _ = s.DeviceByID(exist.ID)
 		return out, false, nil
 	}
+	// 新设备配置默认值在此兜底，不靠调用方填：开机自启未知（-1，客户端默认开、
+	// 首次 state 上报后落库），期望值开；诊断入口默认隐藏、未显式设置。
+	// 若留零值，AutoStart=0 会被握手当「已确认关闭」下发 false 关掉开机自启。
+	d.AutoStart, d.AutoStartDesired, d.AutoStartPending = -1, true, false
+	d.DiagOff, d.DiagSet = true, false
 	if maxDevices > 0 {
 		n := 0
 		for _, dv := range s.DevicesByTenant(d.TenantID) {

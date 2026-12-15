@@ -108,3 +108,23 @@ func TestCreateFirstUserAtomic(t *testing.T) {
 		t.Fatalf("应恰好一个建号成功，实际 %d userCount=%d", n, st.UserCount())
 	}
 }
+
+// 入网新建设备（调用方零值）开机自启必须是未知 -1 而非关闭 0：
+// 330cae5 后握手按数据库真值下发，0 会下发 false 把客户端默认开的开机自启关掉。
+func TestEnrollNewDeviceAutoStartUnknownNotOff(t *testing.T) {
+	st := newTestStore(t)
+	out, created, err := st.EnrollDevice(Device{ID: "dev-enroll", TenantID: "t1", Name: "n", PubKeyB64: "pk-enroll"}, 500)
+	if err != nil || !created {
+		t.Fatalf("enroll: created=%v err=%v", created, err)
+	}
+	if out.AutoStart != -1 || !out.AutoStartDesired || out.AutoStartPending {
+		t.Fatalf("新设备开机自启应未知/期望开/无待下发，实际 %+v", out)
+	}
+	if !out.DiagOff || out.DiagSet {
+		t.Fatalf("新设备诊断入口应默认隐藏/未设置，实际 %+v", out)
+	}
+	got, _ := st.DeviceByID("dev-enroll")
+	if got.AutoStart != -1 {
+		t.Fatalf("落库 AutoStart 应 -1，实际 %d", got.AutoStart)
+	}
+}
