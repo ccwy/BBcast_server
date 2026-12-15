@@ -5,7 +5,6 @@ import android.app.AlarmManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,8 +23,8 @@ object StatePublisher {
 
     /**
      * 上一次的权限快照（id -> "granted|detailCode"）：系统设置类权限没有统一广播，
-     * 靠每 2s 对比发现是否刚被开启/关闭。快照落盘持久化——在系统设置里改权限
-     * （含暂停闲置应用活动）常被系统杀进程重启，纯内存基线会把这次变化吞掉。
+     * 靠每 2s 对比发现是否刚被开启/关闭。权限状态只在内存里对比、上报服务端内存，
+     * 不落盘；进程重启后重新建基线。
      */
     private val lastPerms = HashMap<String, String>()
     private var permInit = false
@@ -79,14 +78,10 @@ object StatePublisher {
     /** 权限变化写入诊断日志（与网页「客户端权限」面板同一数据源，另含清单外的系统开关） */
     @Synchronized
     private fun logPermChanges(ctx: Context) {
-        val prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
         if (!permInit) {
-            // 恢复上次进程的快照：进程被杀期间改掉的权限，重启后第一次对比就能记上；
-            // 全新安装/旧版本升级无快照时只建基线不刷屏，之后的变化照常记。
-            runCatching {
-                val saved = JSONObject(prefs.getString("permSnapshot", "") ?: "")
-                for (k in saved.keys()) lastPerms[k] = saved.optString(k)
-            }
+            // 清掉旧版本落盘的权限快照残留；之后只用内存基线对比（首次只建基线不记日志）
+            val prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
+            if (prefs.contains("permSnapshot")) prefs.edit().remove("permSnapshot").apply()
             permInit = true
         }
         // id -> (中文名, granted, detailCode)；名称固定中文，诊断日志不随界面语言变
@@ -106,7 +101,6 @@ object StatePublisher {
         if (Build.VERSION.SDK_INT >= 31) now["exact_alarm"] = Triple("精确闹钟",
             runCatching { (ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms() }
                 .getOrDefault(false), "")
-        var changed = false
         for ((id, v) in now) {
             val (name, granted, detail) = v
             val snap = "$granted|$detail"
@@ -119,11 +113,9 @@ object StatePublisher {
                     oldGranted != granted -> if (granted) "已开启" else "已关闭"
                     else -> "状态变化：" + detailLabel(detail) // 档位变化，如精确->大致定位
                 })
-                changed = true
-            } else if (old == null) changed = true // 新项建基线
+            }
             lastPerms[id] = snap
         }
-        if (changed) prefs.edit().putString("permSnapshot", JSONObject(lastPerms as Map<*, *>).toString()).apply()
     }
 
     /** detailCode 的中文说明，供档位变化日志用 */

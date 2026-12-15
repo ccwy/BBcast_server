@@ -157,7 +157,7 @@ object Checks {
                 Item("ADB", if (adbStatus.auth == Adb.Auth.AUTHORIZED) State.OK else State.INFO, s(adbStatus.detail))),
         )
 
-        // 上次崩溃只作信息展示，3 天后自动隐藏；堆栈仍保留在导出诊断里
+        // 本进程崩溃只作信息展示（日志不落盘，重启消失）
         val crash = Diag.lastCrash()
         val crashRecent = crash.isNotEmpty() && System.currentTimeMillis() - Diag.lastCrashTime() < 3 * 86_400_000L
         val others = listOfNotNull(

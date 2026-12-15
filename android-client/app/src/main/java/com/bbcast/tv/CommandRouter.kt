@@ -532,7 +532,7 @@ object CommandRouter {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.appClose(ctx, args.optString("package")) }
                     true to obj
                 }
-                // 崩溃排查：crash.txt 只有 Java 崩溃才有；diag.log 是逐条落盘的，native 崩溃也能看到最后几步。
+                // 崩溃排查：诊断日志只在内存（不落盘），返回本进程崩溃文本与内存日志尾部，重启即空。
                 "diag_dump" -> true to JSONObject()
                     .put("crash", Diag.lastCrash().takeLast(16000))
                     .put("journal", Diag.lastJournal(16000))

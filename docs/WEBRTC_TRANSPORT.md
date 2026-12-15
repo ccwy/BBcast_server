@@ -207,7 +207,7 @@ relay 端口范围固定而不是随机，就是为了让这层端口映射可�
 - `RtcSession` 的创建、应用 offer、close 全部串行到带 Looper 的 `bbcast-rtc-signal` 线程；
 - `RtcSession` / `RtcLink` 对 native 调用和回调统一 `catch Throwable`，失败只回 `rtc_error`，不再把 Agent 进程带崩；
 - 网页 `startLive()` / `startVirtual()` / WS 重连都改成**先等 `screen_start` / `screen_virtual_start` 成功回执，再发 offer**；
-- `Diag.log` 逐条写入 `files/diag.log`，native 崩溃后重启仍能看到崩溃前最后一步；新增设备命令 `diag_dump`（崩溃文件 + 落盘日志）和 `diag_logcat`（本机 logcat）。
+- 诊断日志只存客户端/服务端内存环形缓冲、不落盘，重启消失；设备命令 `diag_dump` 返回本进程崩溃文本 + 内存日志尾部，`diag_logcat` 抓本机 logcat。
 
 验证顺序：
 
