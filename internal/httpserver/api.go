@@ -2230,6 +2230,58 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request, sess *
 	s.relayData(w, r, sess, "files_delete", map[string]any{"path": req.Path}, 30000)
 }
 
+// handleFilePaste 复制/移动粘贴：前端只下发 mode+源路径+目标目录，设备端执行
+// 并逐项回传结果。复制大文件/目录可达分钟级，同 fetch 走异步任务+轮询收尾，
+// 不阻塞 HTTP 请求被反代超时断回 504。
+func (s *Server) handleFilePaste(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID    string   `json:"id"`
+		Mode  string   `json:"mode"`
+		Paths []string `json:"paths"`
+		Dest  string   `json:"dest"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	req.Mode = strings.TrimSpace(req.Mode)
+	req.Dest = strings.TrimSpace(req.Dest)
+	paths := make([]string, 0, len(req.Paths))
+	for _, p := range req.Paths {
+		if p = strings.TrimSpace(p); p != "" {
+			paths = append(paths, p)
+		}
+	}
+	if (req.Mode != "copy" && req.Mode != "move") || req.Dest == "" || len(paths) == 0 || len(paths) > 500 {
+		writeErr(w, http.StatusUnprocessableEntity, "路径或文件名无效")
+		return
+	}
+	jobID := strings.TrimSpace(req.ID)
+	if jobID == "" || len(jobID) > 80 || strings.ContainsAny(jobID, "/\\") {
+		writeErr(w, http.StatusBadRequest, "bad fetch id")
+		return
+	}
+	deviceID, devOK := s.currentDeviceID(sess)
+	if !devOK || !s.H.IsOnline(deviceID) {
+		writeErr(w, http.StatusConflict, "device offline")
+		return
+	}
+	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
+	startRelayFetchJob(jobID, owner)
+	s.relayAsync(deviceID, "files_paste", map[string]any{
+		"mode": req.Mode, "paths": paths, "dest": req.Dest,
+	}, 3600000, func(ok bool, data map[string]any, reason string) {
+		finishRelayFetchJob(jobID, ok, data, reason)
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
+		"accepted": true, "id": jobID,
+	}})
+}
+
 // handleFilePermission 让设备打开系统「所有文件访问权限」设置页。
 func (s *Server) handleFilePermission(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {

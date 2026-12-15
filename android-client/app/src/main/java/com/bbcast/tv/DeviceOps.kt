@@ -983,6 +983,106 @@ object DeviceOps {
         return f.delete()
     }
 
+    /**
+     * 粘贴（复制/移动批量）：前端只下发 mode+源路径+目标目录，设备端逐项执行，
+     * 逐项结果回传（成功 dest / 失败 reason），失败不静默、不中断其余项。
+     * 安全约束同删除：源与目标 canonical 必须在外部存储根之下（源严格在根之下、
+     * 目标可为根）；符号链接不跟随（源是链接或目录内含链接直接报失败，防逃逸）。
+     * 复制同名自动加「 (n)」后缀（同目录粘贴即副本）；移动同名明确失败。
+     * 移动先 renameTo，跨文件系统失败再复制后删源（复制失败清理半成品、源保留）。
+     */
+    fun filesPaste(ctx: Context, mode: String, paths: List<String>, destDir: String?): JSONObject {
+        requireAllFilesWrite(ctx)
+        if (mode != "copy" && mode != "move") throw IllegalStateException("复制/移动模式无效")
+        if (paths.isEmpty()) throw IllegalStateException("缺少文件路径")
+        if (destDir.isNullOrBlank()) throw IllegalStateException("缺少目标目录")
+        val root = Environment.getExternalStorageDirectory().canonicalFile
+        val dest = File(destDir).canonicalFile
+        if (dest != root && !dest.path.startsWith(root.path + "/")) {
+            throw IllegalStateException("不允许粘贴到外部存储之外的路径")
+        }
+        if (!dest.isDirectory) throw IllegalStateException("目标目录不存在")
+        val results = JSONArray()
+        var ok = 0
+        var fail = 0
+        for (p in paths.distinct()) {
+            val name = File(p).name
+            try {
+                val out = pasteOne(mode, p, dest, root)
+                ok++
+                results.put(JSONObject().put("path", p).put("name", name).put("ok", true).put("dest", out.absolutePath))
+            } catch (e: Exception) {
+                fail++
+                results.put(JSONObject().put("path", p).put("name", name).put("ok", false)
+                    .put("reason", e.message ?: e.toString()))
+            }
+        }
+        Diag.log("[文件] ${if (mode == "copy") "复制" else "移动"} ${paths.distinct().size} 项到 ${dest.absolutePath}：成功 $ok，失败 $fail")
+        return JSONObject().put("mode", mode).put("okCount", ok).put("failCount", fail).put("results", results)
+    }
+
+    private fun pasteOne(mode: String, path: String, dest: File, root: File): File {
+        val raw = File(path)
+        if (isSymlink(raw)) throw IllegalStateException("不允许复制/移动符号链接")
+        if (!raw.exists()) throw IllegalStateException("文件不存在")
+        val src = raw.canonicalFile
+        if (src == root || !src.path.startsWith(root.path + "/")) {
+            throw IllegalStateException("不允许复制/移动外部存储之外的路径")
+        }
+        if (src.isDirectory && (dest == src || dest.path.startsWith(src.path + "/"))) {
+            throw IllegalStateException("不能把文件夹粘贴到它自己里面")
+        }
+        if (mode == "move" && src.parentFile?.canonicalFile == dest) {
+            throw IllegalStateException("已在目标目录")
+        }
+        var target = File(dest, src.name)
+        if (target.exists() || isSymlink(target)) {
+            if (mode == "move") throw IllegalStateException("同名文件已存在")
+            target = uniqueCopyTarget(dest, src.name)
+        }
+        if (mode == "move" && src.renameTo(target)) return target
+        // 复制（或跨文件系统移动）：先完整复制，失败清理半成品；移动复制成功后再删源。
+        try {
+            copyTree(src, target)
+        } catch (e: Exception) {
+            deleteTree(target, root)
+            throw IllegalStateException("${if (mode == "copy") "复制" else "移动"}失败：${e.message ?: e}")
+        }
+        if (mode == "move" && !deleteTree(src, root)) {
+            throw IllegalStateException("移动失败：已复制到目标，但删除源文件失败")
+        }
+        return target
+    }
+
+    /** 复制同名目标：name.ext -> name (1).ext -> name (2).ext … */
+    private fun uniqueCopyTarget(dest: File, name: String): File {
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var i = 1
+        while (true) {
+            val f = File(dest, "$base ($i)$ext")
+            if (!f.exists() && !isSymlink(f)) return f
+            i++
+        }
+    }
+
+    /** 递归复制文件/目录；目录内符号链接直接失败（不跟随，防逃逸到外部存储之外）。 */
+    private fun copyTree(src: File, dst: File) {
+        if (isSymlink(src)) throw IllegalStateException("不允许复制/移动符号链接：${src.name}")
+        if (src.isDirectory) {
+            if (!dst.mkdirs() && !dst.isDirectory) throw IllegalStateException("创建目录失败：${dst.name}")
+            src.listFiles()?.forEach { copyTree(it, File(dst, it.name)) }
+                ?: throw IllegalStateException("无法读取目录：${src.name}")
+        } else {
+            src.inputStream().use { input ->
+                dst.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
+            }
+            if (dst.length() != src.length()) throw IllegalStateException("复制不完整：${src.name}")
+        }
+        dst.setLastModified(src.lastModified())
+    }
+
     /** 打开系统「所有文件访问权限」设置页，供文件管理未授权时一键去开启。 */
     fun openAllFilesSettings(ctx: Context): JSONObject {
         if (Build.VERSION.SDK_INT < 30) return JSONObject().put("result", "not_needed")

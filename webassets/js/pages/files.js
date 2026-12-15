@@ -19,11 +19,35 @@ let cur = '';
 let items = [];
 let filesQuery = '';
 const filesSelected = new Set();
+// 剪贴板：{mode:'copy'|'move', paths:[...]}。点复制/移动（顶部批量或操作列单个）
+// 后隐藏复制/移动、显示粘贴+取消；到目标目录点粘贴才下发命令给设备执行。
+let clipboard = null;
+let pasting = false;
 const filesRows = () => {
   let rows = filesQuery ? items.filter(x => (x.name||'').toLowerCase().includes(filesQuery)) : items;
   return rows.slice(0, parseInt(($('#filesLimit')||{}).value || '200', 10));
 };
-function syncFilesBatch() { const rows = filesRows(); syncSelectAll($('#filesSelectAll'), rows.length, rows.filter(x=>filesSelected.has(x.path)).length); syncBatchBtn($('#filesBatchDel'), filesSelected.size); if (filesBlocked()) { const b = $('#filesBatchDel'); if (b) b.disabled = true; } }
+function syncFilesBatch() { const rows = filesRows(); syncSelectAll($('#filesSelectAll'), rows.length, rows.filter(x=>filesSelected.has(x.path)).length); syncBatchBtn($('#filesBatchDel'), filesSelected.size); if (filesBlocked()) { const b = $('#filesBatchDel'); if (b) b.disabled = true; } syncClipboardButtons(); }
+function syncClipboardButtons() {
+  const blocked = filesBlocked();
+  const copy = $('#filesCopy'), move = $('#filesMove'), paste = $('#filesPaste'), cancel = $('#filesPasteCancel');
+  if (copy) {
+    copy.hidden = !!clipboard;
+    copy.disabled = blocked || pasting || filesSelected.size === 0;
+    copy.textContent = filesSelected.size ? t('files_copy') + ' (' + filesSelected.size + ')' : t('files_copy');
+  }
+  if (move) {
+    move.hidden = !!clipboard;
+    move.disabled = blocked || pasting || filesSelected.size === 0;
+    move.textContent = filesSelected.size ? t('files_move') + ' (' + filesSelected.size + ')' : t('files_move');
+  }
+  if (paste) {
+    paste.hidden = !clipboard;
+    paste.disabled = blocked || pasting;
+    if (clipboard) paste.textContent = t('files_paste') + ' (' + clipboard.paths.length + ')';
+  }
+  if (cancel) { cancel.hidden = !clipboard; cancel.disabled = pasting; }
+}
 
 const msg = s => { const el = $('#filesMsg'); if (el) el.textContent = s; };
 
@@ -40,6 +64,7 @@ function syncPermButtons() {
   const upBtn = $('#filesUp'); if (upBtn) upBtn.disabled = blocked || !cur || cur === '/';
   const selAll = $('#filesSelectAll'); if (selAll) selAll.disabled = blocked;
   syncFilesBatch();
+  syncClipboardButtons();
 }
 function renderPermNotice() {
   const el = $('#filesMsg');
@@ -235,6 +260,18 @@ function render() {
     rn.disabled = filesBlocked();
     rn.onclick = () => renameItem(it);
     acts.appendChild(rn);
+    const cp = document.createElement('button');
+    cp.className = 'btn btn-sm btn-outline-secondary';
+    cp.textContent = t('files_copy');
+    cp.disabled = filesBlocked() || pasting;
+    cp.onclick = () => startClipboard('copy', [it]);
+    acts.appendChild(cp);
+    const mv = document.createElement('button');
+    mv.className = 'btn btn-sm btn-outline-secondary';
+    mv.textContent = t('files_move');
+    mv.disabled = filesBlocked() || pasting;
+    mv.onclick = () => startClipboard('move', [it]);
+    acts.appendChild(mv);
     const del = document.createElement('button');
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('act_delete');
@@ -427,6 +464,63 @@ async function deleteItem(it) {
     await load(cur);
   } catch (e) {
     msg(friendlyError(e));
+  }
+}
+
+// 复制/移动只登记剪贴板（不下发命令）：复制/移动按钮隐藏，粘贴+取消出现，
+// 用户浏览到目标目录点粘贴才真正下发，设备端执行并逐项回传结果。
+function startClipboard(mode, sel) {
+  if (guardPerm() || pasting || !sel.length) return;
+  clipboard = { mode, paths: sel.map(x => x.path) };
+  syncClipboardButtons();
+  msg(t(mode === 'copy' ? 'files_clipboard_copy' : 'files_clipboard_move', sel.length));
+}
+
+function cancelClipboard() {
+  if (pasting) return;
+  clipboard = null;
+  syncClipboardButtons();
+  msg('');
+}
+
+async function pasteClipboard() {
+  if (guardPerm() || pasting || !clipboard) return;
+  const { mode, paths } = clipboard;
+  pasting = true;
+  syncClipboardButtons();
+  msg(t('files_pasting'));
+  try {
+    // 异步任务+轮询收尾（同文件抓取）：复制大文件/目录不阻塞请求被反代 504。
+    const jobId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    await postData('/api/files/paste', { id: jobId, mode, paths, dest: cur || '/' });
+    let result = null;
+    for (;;) {
+      await sleep(500);
+      let d;
+      try { d = await getData('/api/files/transfer/progress', { kind: 'paste', id: jobId }); }
+      catch (_) { continue; }
+      if (d.state === 'done') { result = d.result || {}; break; }
+      if (d.state === 'error') throw new Error(d.reason || 'device error');
+    }
+    const results = Array.isArray(result.results) ? result.results : [];
+    const failed = results.filter(x => !x.ok);
+    const okCount = typeof result.okCount === 'number' ? result.okCount : results.length - failed.length;
+    // 失败项留在剪贴板可换目录重试；全部成功清空剪贴板、复制/移动按钮恢复。
+    clipboard = failed.length ? { mode, paths: failed.map(x => x.path) } : null;
+    await load(cur);
+    if (failed.length) {
+      const f = failed[0];
+      msg(t('files_paste_partial', okCount, failed.length,
+        (f.name || f.path || '') + ': ' + friendlyError(new Error(f.reason || ''))));
+    } else {
+      msg(t(mode === 'copy' ? 'files_copied' : 'files_moved', okCount));
+    }
+  } catch (e) {
+    // 整体失败（离线/无权限/目标目录无效）：剪贴板保留，明确报错不静默。
+    msg(friendlyError(e));
+  } finally {
+    pasting = false;
+    syncClipboardButtons();
   }
 }
 
@@ -747,7 +841,11 @@ $('#filesBatchDel').onclick = async () => {
   msg(batchResultText(r));
 };
 $('#filesUpload').onclick = showUploadModal;
-onLangChange(() => { permNoticeText = ''; renderCrumb(); render(); renderPermNotice(); });
+$('#filesCopy').onclick = () => startClipboard('copy', items.filter(x => filesSelected.has(x.path)));
+$('#filesMove').onclick = () => startClipboard('move', items.filter(x => filesSelected.has(x.path)));
+$('#filesPaste').onclick = pasteClipboard;
+$('#filesPasteCancel').onclick = cancelClipboard;
+onLangChange(() => { permNoticeText = ''; renderCrumb(); render(); renderPermNotice(); syncClipboardButtons(); });
 let lastOnline = null;
 onDevicesChange(() => {
   const online = deviceOnline();
@@ -756,7 +854,7 @@ onDevicesChange(() => {
   syncPermButtons();
   refreshPermTip();
 });
-onDeviceChange(() => { permDenied = false; permKnown = false; syncPermButtons(); refreshPermTip(); load(''); });
+onDeviceChange(() => { permDenied = false; permKnown = false; clipboard = null; syncPermButtons(); refreshPermTip(); load(''); });
 await initI18n();
 syncPermButtons();
 refreshPermTip();

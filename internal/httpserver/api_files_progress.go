@@ -211,6 +211,7 @@ func (c *countingWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter 
 
 // handleFilesTransferProgress 前端轮询中转进度：
 //   - kind=fetch：当前设备最新抓取任务已接收字节（设备→服务端，op=files_fetch/gallery_fetch）；
+//   - kind=paste&id=<jobId>：复制/移动粘贴异步任务状态与逐项结果（仅发起者本人可查）；
 //   - kind=upload&id=<uploadId>：设备已下载字节（服务端→设备），仅上传者本人可查。
 func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodGet {
@@ -218,7 +219,8 @@ func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	switch r.URL.Query().Get("kind") {
-	case "fetch":
+	case "fetch", "paste":
+		kind := r.URL.Query().Get("kind")
 		owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
 		fetchID := strings.TrimSpace(r.URL.Query().Get("id"))
 		var jobState, jobReason string
@@ -233,18 +235,19 @@ func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Requ
 		}
 		// op 区分抓取来源：文件管理 files_fetch / 相册下载 gallery_fetch / 设备录音上传 rec_stop，
 		// 已接收字节都读对应租约任务；其余 op 一律拒绝，不串到别的操作。
+		// kind=paste 只查异步任务状态，不读租约。
 		op := strings.TrimSpace(r.URL.Query().Get("op"))
 		if op == "" {
 			op = "files_fetch"
 		}
-		if op != "files_fetch" && op != "gallery_fetch" && op != "rec_stop" {
+		if kind == "fetch" && op != "files_fetch" && op != "gallery_fetch" && op != "rec_stop" {
 			writeErr(w, http.StatusUnprocessableEntity, "bad op")
 			return
 		}
 		var received int64
 		var started int64
 		active := false
-		if s.Auth != nil && s.St != nil {
+		if kind == "fetch" && s.Auth != nil && s.St != nil {
 			deviceID, _ := s.currentDeviceID(sess)
 			if task, found := mediaLeases.LatestTask(deviceID, op); found {
 				active, received, started = true, task.Received, task.CreatedAt.UnixMilli()

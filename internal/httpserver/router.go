@@ -436,6 +436,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleFileRename(w, r, sess)
 	case path == "/api/files/delete":
 		s.handleFileDelete(w, r, sess)
+	case path == "/api/files/paste":
+		s.handleFilePaste(w, r, sess)
 	case path == "/api/files/permission":
 		s.handleFilePermission(w, r, sess)
 	case path == "/api/sms/send":

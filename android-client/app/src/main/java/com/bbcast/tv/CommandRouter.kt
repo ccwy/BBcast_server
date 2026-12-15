@@ -472,6 +472,18 @@ object CommandRouter {
                     }
                     true to obj
                 }
+                "files_paste" -> {
+                    val arr = args.optJSONArray("paths")
+                    val paths = ArrayList<String>()
+                    if (arr != null) for (i in 0 until arr.length()) {
+                        val p = arr.optString(i)
+                        if (p.isNotEmpty()) paths.add(p)
+                    }
+                    val obj = withContext(Dispatchers.IO) {
+                        DeviceOps.filesPaste(ctx, args.optString("mode"), paths, args.optString("dest"))
+                    }
+                    true to obj
+                }
                 "gallery_list" -> {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.galleryList(ctx, args.optInt("limit", 60)) }
                     true to obj
@@ -593,6 +605,7 @@ object CommandRouter {
         "files_write_url" -> " " + args.optString("dir", "/") + "/" + args.optString("name") +
             " append=" + args.optBoolean("append") + " finish=" + args.optBoolean("finish")
         "files_rename" -> " " + args.optString("path") + " -> " + args.optString("name")
+        "files_paste" -> " " + args.optString("mode") + " " + (args.optJSONArray("paths")?.length() ?: 0) + " 项 -> " + args.optString("dest")
         "gallery_list" -> " limit=" + args.optInt("limit")
         "gallery_fetch", "gallery_delete", "gallery_thumb" -> " id=" + args.optLong("id") + " video=" + args.optBoolean("video") + " volume=" + args.optString("volume")
         "contacts_add", "contacts_edit", "contacts_delete" -> " " + args.optString("name") + " " + args.optString("number")
