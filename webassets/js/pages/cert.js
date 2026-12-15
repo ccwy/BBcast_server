@@ -76,7 +76,7 @@ function render() {
   tb.replaceChildren();
   const devices = status.devices || [];
   if (!devices.length) {
-    tb.innerHTML = '<tr><td colspan="4" class="text-secondary">' + esc(t('empty')) + '</td></tr>';
+    tb.innerHTML = '<tr><td colspan="5" class="text-secondary">' + esc(t('empty')) + '</td></tr>';
     return;
   }
   devices.forEach(d => {
@@ -100,6 +100,18 @@ function render() {
     b.onclick = () => togglePick(d, shown);
     td.appendChild(b);
     tr.appendChild(td);
+    // 单台补发：只下发该设备。无过渡链/已是当前证书/离线时禁用并以 title 说明，不静默无反应。
+    const ptd = document.createElement('td');
+    const pb = document.createElement('button');
+    pb.className = 'btn btn-sm btn-outline-secondary';
+    pb.textContent = t('cert_push_one');
+    pb.disabled = busy || !status.previous || d.rotated || !d.online;
+    pb.title = !status.previous ? t('cert_push_no_chain')
+      : d.rotated ? t('cert_push_already')
+      : !d.online ? t('err_device_offline') : '';
+    pb.onclick = () => pushOne(d);
+    ptd.appendChild(pb);
+    tr.appendChild(ptd);
     tb.appendChild(tr);
   });
 }
@@ -200,16 +212,17 @@ async function load() {
   }
 }
 
-async function run(task, okKey, after) {
+async function run(task, okKey, after, msgFn) {
   if (busy) return;
   busy = true;
   syncButtons();
+  render(); // busy 期间每行补发/显隐按钮一并禁用，防重复点击
   $('#certMsg').textContent = '';
   try {
     status = await task();
     render();
     if (after) after();
-    $('#certMsg').textContent = t(okKey) +
+    $('#certMsg').textContent = msgFn ? msgFn(status) : t(okKey) +
       (status.pushed !== undefined
         ? '（' + (status.pushed > 0 ? t('cert_pushed_count', status.pushed) : t('cert_push_no_online')) + '）'
         : '');
@@ -241,6 +254,15 @@ async function togglePick(d, shown) {
 
 function act(url, okKey, body = {}) {
   return run(() => postData(url, body), okKey);
+}
+
+// 单台补发：只下发该设备，结果按后端 pushResult 明示已下发/离线未下发/连接异常未下发。
+function pushOne(d) {
+  const name = d.name || d.id;
+  return run(() => postData('/api/cert/push', { deviceId: d.id }), 'cert_pushed_ok', null, st =>
+    st.pushResult === 'sent' ? t('cert_pushed_one', name)
+      : st.pushResult === 'offline' ? t('cert_push_one_offline', name)
+      : t('cert_push_one_failed', name));
 }
 
 // 已有 pending 时生成/上传会覆盖它，先确认（带将被覆盖的指纹）。

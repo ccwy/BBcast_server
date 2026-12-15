@@ -156,17 +156,9 @@ func TestMarkCertRotated_ValidatesFingerprint(t *testing.T) {
 	}
 }
 
-// 证书选择框显隐：POST 落库（certPickSet/Show），状态透出服务端状态与客户端实际显隐
-// （导入后临时隐藏 actual=false、show 仍 true，前端按实际渲染才能再次开启）。
-func TestCertPick_ToggleAndActual(t *testing.T) {
-	st, err := store.Load(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	if err := st.CreateDevice(store.Device{ID: "d1", TenantID: "t1", Name: "dev1"}); err != nil {
-		t.Fatal(err)
-	}
+// testCertPKI 在临时目录放一张自签当前证书并 Ensure 加载。
+func testCertPKI(t *testing.T) *pki.PKI {
+	t.Helper()
 	certDir := t.TempDir()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -194,6 +186,21 @@ func TestCertPick_ToggleAndActual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return p
+}
+
+// 证书选择框显隐：POST 落库（certPickSet/Show），状态透出服务端状态与客户端实际显隐
+// （导入后临时隐藏 actual=false、show 仍 true，前端按实际渲染才能再次开启）。
+func TestCertPick_ToggleAndActual(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateDevice(store.Device{ID: "d1", TenantID: "t1", Name: "dev1"}); err != nil {
+		t.Fatal(err)
+	}
+	p := testCertPKI(t)
 	s := &Server{St: st, H: hub.New(), Pki: p}
 	owner := &auth.Session{TenantID: "t1", Role: "owner"}
 	w := httptest.NewRecorder()
@@ -231,5 +238,92 @@ func TestCertPick_ToggleAndActual(t *testing.T) {
 	if len(resp.Data.Devices) != 1 || !resp.Data.Devices[0].CertPickShow ||
 		resp.Data.Devices[0].CertPickActual == nil || *resp.Data.Devices[0].CertPickActual {
 		t.Fatalf("实际显隐未透出: %s", w.Body.String())
+	}
+}
+
+// 单台补发：带 deviceId 只下发该一台（另一台在线也不发），跨租户 404，离线明示未下发；
+// 不带 deviceId 仍补发全部在线设备。
+func TestCertPush_SingleDevice(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, d := range []store.Device{
+		{ID: "d1", TenantID: "t1", Name: "dev1", PubKeyB64: "pk1"},
+		{ID: "d2", TenantID: "t1", Name: "dev2", PubKeyB64: "pk2"},
+		{ID: "d3", TenantID: "t1", Name: "dev3-offline", PubKeyB64: "pk3"},
+		{ID: "d4", TenantID: "t2", Name: "other-tenant", PubKeyB64: "pk4"},
+	} {
+		if err := st.CreateDevice(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := testCertPKI(t)
+	if _, err := p.GeneratePending(1, "push-test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Rotate(); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st, H: hub.New(), Pki: p}
+	// d1、d2 在线（不 StartWriter，Send 只入队）；d3 离线
+	s.H.Register(hub.NewDeviceConn("d1", "t1", "127.0.0.1", nil))
+	s.H.Register(hub.NewDeviceConn("d2", "t1", "127.0.0.1", nil))
+	owner := &auth.Session{TenantID: "t1", Role: "owner"}
+
+	push := func(body string, sess *auth.Session) (*httptest.ResponseRecorder, struct {
+		Data struct {
+			Pushed     int    `json:"pushed"`
+			DeviceID   string `json:"deviceId"`
+			PushResult string `json:"pushResult"`
+		} `json:"data"`
+	}) {
+		w := httptest.NewRecorder()
+		s.handleCertPush(w, certReq(http.MethodPost, "/api/cert/push", body, nil), sess)
+		var resp struct {
+			Data struct {
+				Pushed     int    `json:"pushed"`
+				DeviceID   string `json:"deviceId"`
+				PushResult string `json:"pushResult"`
+			} `json:"data"`
+		}
+		if w.Code == http.StatusOK {
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return w, resp
+	}
+
+	// 单台：两台在线也只发 1 台
+	w, resp := push(`{"deviceId":"d1"}`, owner)
+	if w.Code != http.StatusOK || resp.Data.Pushed != 1 || resp.Data.DeviceID != "d1" || resp.Data.PushResult != "sent" {
+		t.Fatalf("单台补发应 pushed=1 sent，实际 %d %s", w.Code, w.Body.String())
+	}
+	// 离线：200 但明示 offline、pushed=0
+	w, resp = push(`{"deviceId":"d3"}`, owner)
+	if w.Code != http.StatusOK || resp.Data.Pushed != 0 || resp.Data.PushResult != "offline" {
+		t.Fatalf("离线单台应 pushed=0 offline，实际 %d %s", w.Code, w.Body.String())
+	}
+	// 跨租户/不存在 404
+	for _, body := range []string{`{"deviceId":"d4"}`, `{"deviceId":"nope"}`} {
+		if w, _ := push(body, owner); w.Code != http.StatusNotFound {
+			t.Fatalf("%s 应 404，实际 %d", body, w.Code)
+		}
+	}
+	// 非法 JSON 400
+	if w, _ := push(`{bad`, owner); w.Code != http.StatusBadRequest {
+		t.Fatalf("非法 JSON 应 400，实际 %d", w.Code)
+	}
+	// 不带 deviceId：全部在线（2 台）
+	w, resp = push(`{}`, owner)
+	if w.Code != http.StatusOK || resp.Data.Pushed != 2 {
+		t.Fatalf("全部补发应 pushed=2，实际 %d %s", w.Code, w.Body.String())
+	}
+	// 空请求体兼容旧调用
+	w, resp = push(``, owner)
+	if w.Code != http.StatusOK || resp.Data.Pushed != 2 {
+		t.Fatalf("空体全部补发应 pushed=2，实际 %d %s", w.Code, w.Body.String())
 	}
 }

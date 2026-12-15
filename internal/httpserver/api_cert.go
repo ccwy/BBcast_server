@@ -191,26 +191,43 @@ func (s *Server) handleCertGenerate(w http.ResponseWriter, r *http.Request, sess
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": s.certStatus(sess)})
 }
 
-// pushCertRotate 把过渡链经已认证 WSS 下发给在线设备，客户端逐环验签后保存当前证书。
-func (s *Server) pushCertRotate(sess *auth.Session, steps []pki.Step) int {
+func certRotateMsg(steps []pki.Step) map[string]any {
 	chain := make([]map[string]string, 0, len(steps))
 	for _, st := range steps {
 		chain = append(chain, map[string]string{
 			"cert": st.CertPEM, "sig": base64.StdEncoding.EncodeToString(st.Sig),
 		})
 	}
+	return map[string]any{"t": "cert_rotate", "data": map[string]any{"chain": chain}}
+}
+
+// pushCertRotate 把过渡链经已认证 WSS 下发给在线设备，客户端逐环验签后保存当前证书。
+func (s *Server) pushCertRotate(sess *auth.Session, steps []pki.Step) int {
+	msg := certRotateMsg(steps)
 	sent := 0
 	for _, dc := range s.H.TenantDevices(sess.TenantID) {
-		err := dc.Send(map[string]any{
-			"t":    "cert_rotate",
-			"data": map[string]any{"chain": chain},
-		})
-		if err == nil {
+		if dc.Send(msg) == nil {
 			sent++
 		}
 	}
 	log.Printf("[证书] 已向 %d 台在线设备下发换证指令（WSS）", sent)
 	return sent
+}
+
+// pushCertRotateOne 只下发给指定一台设备。返回 sent/offline/send_failed 明示结果，
+// 不静默当成功。调用方须已校验设备租户；此处再核连接租户防串发。
+func (s *Server) pushCertRotateOne(sess *auth.Session, deviceID string, steps []pki.Step) string {
+	dc, online := s.H.Get(deviceID)
+	if !online || dc.TenantID != sess.TenantID {
+		log.Printf("[证书] 单台补发未下发：deviceId=%s 离线", deviceID)
+		return "offline"
+	}
+	if dc.Send(certRotateMsg(steps)) != nil {
+		log.Printf("[证书] 单台补发未下发：deviceId=%s 连接异常", deviceID)
+		return "send_failed"
+	}
+	log.Printf("[证书] 已向单台设备下发换证指令（WSS）：deviceId=%s", deviceID)
+	return "sent"
 }
 
 func (s *Server) handleCertRotate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -273,6 +290,8 @@ func (s *Server) handleCertDeleteRecord(w http.ResponseWriter, r *http.Request, 
 }
 
 // handleCertPush 补发：对在线设备重发当前证书过渡证明（漏收/新上线手动触发）。
+// 请求体可选 {"deviceId":"..."}：带 deviceId 只补发该一台（校验租户/吊销，跨租户 404），
+// 不带/为空补发全部在线设备。单台结果以 pushResult 明示 sent/offline/send_failed。
 func (s *Server) handleCertPush(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if !certOwnerOnly(w, r, sess) {
 		return
@@ -281,9 +300,40 @@ func (s *Server) handleCertPush(w http.ResponseWriter, r *http.Request, sess *au
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	var req struct {
+		DeviceID string `json:"deviceId"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "请求体不合法")
+		return
+	}
+	req.DeviceID = strings.TrimSpace(req.DeviceID)
+	if req.DeviceID != "" {
+		d, ok := s.St.DeviceByID(req.DeviceID)
+		if !ok || d.TenantID != sess.TenantID || d.Revoked {
+			writeErr(w, http.StatusNotFound, "unknown device")
+			return
+		}
+	}
 	steps, ok := s.Pki.Transition()
 	if !ok {
 		writeErr(w, http.StatusBadRequest, "尚未换过证书，无过渡链可下发")
+		return
+	}
+	if req.DeviceID != "" {
+		result := s.pushCertRotateOne(sess, req.DeviceID, steps)
+		sent := 0
+		if result == "sent" {
+			sent = 1
+		}
+		s.St.Audit("cert.push", map[string]any{"tenantId": sess.TenantID, "deviceId": req.DeviceID,
+			"fingerprint": s.Pki.Fingerprint(), "pushed": sent, "result": result})
+		out := s.certStatus(sess)
+		out["pushed"] = sent
+		out["deviceId"] = req.DeviceID
+		out["pushResult"] = result
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": out})
 		return
 	}
 	sent := s.pushCertRotate(sess, steps)
