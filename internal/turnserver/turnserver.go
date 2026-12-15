@@ -50,6 +50,14 @@ type publicAddress struct {
 
 // Server 持有 TURN 实例；未启用时为零值，所有方法都可安全调用。
 type Server struct {
+	cfg Config
+
+	// initMu 串行化 EnsureStarted 的重试初始化，防并发请求重复绑定监听。
+	initMu sync.Mutex
+	// stateMu 保护下面这组初始化状态：重试成功时整组替换，
+	// 与并发的 Enabled/ICEConfig/SelfCheck 读取不能竞态。
+	stateMu    sync.RWMutex
+	closed     bool
 	srv        *turn.Server
 	publicHost string
 	port       int
@@ -72,17 +80,23 @@ type Server struct {
 // New 启动 UDP + TCP 的 TURN 监听；IPv4/IPv6 按 TURN_PUBLIC_IP 自动启用。
 // UDP 是 WebRTC 首选；TCP 用于 UDP 被运营商封掉的网络，二者共用同一端口。
 func New(cfg Config) (*Server, error) {
+	return newWithResolveAttempts(cfg, 3)
+}
+
+// newWithResolveAttempts 是 New 的本体；attempts 是 TURN_PUBLIC_IP 解析尝试次数
+// （启动时 3 次短暂退避，运行中重试初始化只试 1 次，失败等下一次请求再试）。
+func newWithResolveAttempts(cfg Config, attempts int) (*Server, error) {
 	if !cfg.Enabled || strings.TrimSpace(cfg.PublicIP) == "" {
-		return &Server{}, nil
+		return &Server{cfg: cfg}, nil
 	}
 	publicHost := strings.TrimSpace(cfg.PublicIP)
 	// Docker 启动瞬间 127.0.0.11 内置 DNS 可能还没就绪；之前这里一次解析失败就
 	// log.Fatalf，容器退出后被 restart 拉起才恢复。这里先短暂重试，仍失败则让
 	// 服务端继续启动（仅 STUN），不要把整个容器打崩。
-	resolved, err := resolvePublicWithRetry(publicHost, 3)
+	resolved, err := resolvePublicWithRetry(publicHost, attempts)
 	if err != nil {
-		log.Printf("[TURN] 解析 TURN_PUBLIC_IP=%q 失败，TURN 暂不启用，服务继续启动（仅 STUN）：%v", publicHost, err)
-		return &Server{initErr: err.Error()}, nil
+		log.Printf("[TURN] 解析 TURN_PUBLIC_IP=%q 失败，TURN 暂不启用（仅 STUN），健康检查/下发 ICE 配置时重试初始化：%v", publicHost, err)
+		return &Server{cfg: cfg, initErr: err.Error()}, nil
 	}
 	if cfg.Port <= 0 || cfg.Port > 65535 {
 		return nil, fmt.Errorf("TURN_PORT 非法: %d", cfg.Port)
@@ -188,6 +202,7 @@ func New(cfg Config) (*Server, error) {
 	log.Printf("TURN 已启动: udp/tcp :%d, 公网 relay %s, relay 端口 %d-%d", cfg.Port, relayDesc, cfg.MinPort, cfg.MaxPort)
 
 	return &Server{
+		cfg:        cfg,
 		srv:        srv,
 		publicHost: resolved.host,
 		port:       cfg.Port,
@@ -231,29 +246,87 @@ func closeClosers(closers []io.Closer) {
 	}
 }
 
-// InitError 返回启动时阻止 TURN 启用的原因（目前主要是 DNS 解析失败）。
+// EnsureStarted 在 TURN 未启用时重试初始化一次：启动时 TURN_PUBLIC_IP 解析失败
+// 不再永久禁用，健康检查/下发 ICE 配置时调用，DNS 恢复后即启用，不用重启服务端。
+// 串行执行防并发重复绑定；不加定时器不加缓存，失败就等下一次请求再试。
+// TURN_ENABLED=false 或 TURN_PUBLIC_IP 为空是用户明确关闭，不重试。
+func (s *Server) EnsureStarted() {
+	if s == nil {
+		return
+	}
+	s.initMu.Lock()
+	defer s.initMu.Unlock()
+	s.stateMu.RLock()
+	retry := !s.closed && s.srv == nil && s.cfg.Enabled && strings.TrimSpace(s.cfg.PublicIP) != ""
+	cfg := s.cfg
+	s.stateMu.RUnlock()
+	if !retry {
+		return
+	}
+	fresh, err := newWithResolveAttempts(cfg, 1)
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.closed {
+		if fresh != nil {
+			_ = fresh.Close()
+		}
+		return
+	}
+	if err != nil {
+		s.initErr = err.Error()
+		return
+	}
+	if !fresh.Enabled() {
+		s.initErr = fresh.InitError()
+		return
+	}
+	s.srv, s.publicHost, s.port = fresh.srv, fresh.publicHost, fresh.port
+	s.secret, s.realm, s.credTTL = fresh.secret, fresh.realm, fresh.credTTL
+	s.families, s.generators = fresh.families, fresh.generators
+	s.minPort, s.maxPort = fresh.minPort, fresh.maxPort
+	s.initErr = ""
+	log.Printf("[TURN] 重试初始化成功，TURN 已启用")
+}
+
+// InitError 返回阻止 TURN 启用的原因（目前主要是 DNS 解析失败）。
 // 非空时 TURN 未运行，但服务端其他功能正常。
 func (s *Server) InitError() string {
 	if s == nil {
 		return ""
 	}
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
 	return s.initErr
 }
 
 // Enabled 表示 TURN 是否真正在运行。
-func (s *Server) Enabled() bool { return s != nil && s.srv != nil }
+func (s *Server) Enabled() bool {
+	if s == nil {
+		return false
+	}
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.srv != nil
+}
 
 // ICEConfig 返回可直接交给 RTCPeerConnection 的 iceServers。
 // 使用 TURN REST 临时凭据：有效期短、可轮换，不把长期密码写进前端。
 func (s *Server) ICEConfig() ([]ICEServer, error) {
-	if !s.Enabled() {
+	if s == nil {
 		return nil, nil
 	}
-	username, password, err := turn.GenerateLongTermCredentials(s.secret, s.credTTL)
+	s.stateMu.RLock()
+	enabled, secret, credTTL := s.srv != nil, s.secret, s.credTTL
+	publicHost, port := s.publicHost, s.port
+	s.stateMu.RUnlock()
+	if !enabled {
+		return nil, nil
+	}
+	username, password, err := turn.GenerateLongTermCredentials(secret, credTTL)
 	if err != nil {
 		return nil, err
 	}
-	host := net.JoinHostPort(s.publicHost, strconv.Itoa(s.port))
+	host := net.JoinHostPort(publicHost, strconv.Itoa(port))
 	return []ICEServer{{
 		URLs: []string{
 			"turn:" + host + "?transport=udp",
@@ -279,10 +352,15 @@ func (s *Server) SelfCheck(ctx context.Context) ([]CheckResult, error) {
 	}
 	s.checkMu.Lock()
 	defer s.checkMu.Unlock()
+	s.stateMu.RLock()
+	families := append([]int(nil), s.families...)
+	generators := append([]*relayGenerator(nil), s.generators...)
+	publicHost, port, realm := s.publicHost, s.port, s.realm
+	s.stateMu.RUnlock()
 	// 自检前强制重解析 TURN_PUBLIC_IP 域名（绕过 relayGenerator 的 1 分钟缓存）：
 	// DDNS 换 IP 后健康检查日志要显示当前 relay 地址，不能停在启动自检的旧 IP。
 	// DNS 失败时 generator 保留旧地址，自检照常进行。
-	for _, g := range s.generators {
+	for _, g := range generators {
 		_, _ = g.currentForce(true)
 	}
 	ice, err := s.ICEConfig()
@@ -295,8 +373,8 @@ func (s *Server) SelfCheck(ctx context.Context) ([]CheckResult, error) {
 
 	var results []CheckResult
 	var errs []error
-	for _, family := range s.families {
-		res, err := s.checkFamily(ctx, family, ice[0])
+	for _, family := range families {
+		res, err := s.checkFamily(ctx, family, ice[0], publicHost, port, realm)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("IPv%d: %w", family, err))
 			continue
@@ -334,17 +412,19 @@ func (s *Server) RelayPorts() (int, int) {
 	if s == nil {
 		return 0, 0
 	}
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
 	return s.minPort, s.maxPort
 }
 
-func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (CheckResult, error) {
+func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer, publicHost string, port int, realm string) (CheckResult, error) {
 	if family == 6 {
 		// pion turn 客户端写死 udp4 解析，无法做 IPv6 自检；监听已建立即视为可用
-		ip, err := resolveFamily(s.publicHost, 6)
+		ip, err := resolveFamily(publicHost, 6)
 		if err != nil {
 			return CheckResult{}, err
 		}
-		return CheckResult{Family: "IPv6", Relay: net.JoinHostPort(ip.String(), strconv.Itoa(s.port))}, nil
+		return CheckResult{Family: "IPv6", Relay: net.JoinHostPort(ip.String(), strconv.Itoa(port))}, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return CheckResult{}, err
@@ -357,7 +437,7 @@ func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (Ch
 	}
 	bindHost := host
 	if family == 6 {
-		if ip, err := resolveFamily(s.publicHost, 6); err == nil {
+		if ip, err := resolveFamily(publicHost, 6); err == nil {
 			bindHost = ip.String()
 		}
 	}
@@ -367,11 +447,11 @@ func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (Ch
 	}
 	defer conn.Close()
 
-	addr := net.JoinHostPort(host, strconv.Itoa(s.port))
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	if family == 6 {
 		// pion turn 客户端不接受 [::1] 形式，用公网 IPv6 地址自检
-		if ip, err := resolveFamily(s.publicHost, 6); err == nil {
-			addr = net.JoinHostPort(ip.String(), strconv.Itoa(s.port))
+		if ip, err := resolveFamily(publicHost, 6); err == nil {
+			addr = net.JoinHostPort(ip.String(), strconv.Itoa(port))
 		}
 	}
 	loggerFactory := logging.NewDefaultLoggerFactory()
@@ -382,7 +462,7 @@ func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (Ch
 		Conn:           conn,
 		Username:       ice.Username,
 		Password:       ice.Credential,
-		Realm:          s.realm,
+		Realm:          realm,
 		RTO:            500 * time.Millisecond,
 		LoggerFactory:  loggerFactory,
 	})
@@ -395,7 +475,7 @@ func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (Ch
 	}
 	relay, err := client.Allocate()
 	if err != nil {
-		return CheckResult{}, fmt.Errorf("申请 relay 失败（检查 UDP/TCP %d 与 relay 端口 %d-%d）: %w", s.port, s.minPort, s.maxPort, err)
+		return CheckResult{}, fmt.Errorf("申请 relay 失败（检查 UDP/TCP %d 与 relay 端口 %d-%d）: %w", port, s.minPort, s.maxPort, err)
 	}
 	defer relay.Close()
 	relayAddr := ""
@@ -410,10 +490,18 @@ func (s *Server) checkFamily(ctx context.Context, family int, ice ICEServer) (Ch
 
 // Close 停止 TURN 并释放 relay 端口。
 func (s *Server) Close() error {
-	if !s.Enabled() {
+	if s == nil {
 		return nil
 	}
-	return s.srv.Close()
+	s.stateMu.Lock()
+	s.closed = true
+	srv := s.srv
+	s.srv = nil
+	s.stateMu.Unlock()
+	if srv == nil {
+		return nil
+	}
+	return srv.Close()
 }
 
 func normalizeHost(raw string) string {
@@ -426,13 +514,16 @@ func normalizeHost(raw string) string {
 
 // resolvePublicWithRetry 在容器刚启动、Docker 内置 DNS 尚未就绪时做短暂退避重试。
 // 每次 resolvePublic 自己带 5s 超时；这里总等待时间可控，避免启动被长时间挂住。
+// resolvePublicFn 可替换，测试用它模拟启动时 DNS 失败、之后恢复。
+var resolvePublicFn = resolvePublic
+
 func resolvePublicWithRetry(raw string, attempts int) (publicAddress, error) {
 	if attempts < 1 {
 		attempts = 1
 	}
 	var last error
 	for i := 0; i < attempts; i++ {
-		addr, err := resolvePublic(raw)
+		addr, err := resolvePublicFn(raw)
 		if err == nil {
 			return addr, nil
 		}

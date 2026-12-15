@@ -25,6 +25,8 @@ func (s *Server) handleRTCConfig(w http.ResponseWriter, r *http.Request, _ *auth
 	}
 	ice := []turnserver.ICEServer{{URLs: defaultSTUNServers}}
 	if s.Turn != nil {
+		// 启动时 DNS 解析失败未启用的 TURN，下发 ICE 配置前重试初始化一次。
+		s.Turn.EnsureStarted()
 		turnICE, err := s.Turn.ICEConfig()
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "turn credentials failed")
@@ -45,6 +47,10 @@ func (s *Server) handleRTCHealth(w http.ResponseWriter, r *http.Request, _ *auth
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
+	}
+	if s.Turn != nil {
+		// 同上：健康检查前重试初始化，DNS 恢复后日志即显示 TURN 启用。
+		s.Turn.EnsureStarted()
 	}
 	turnEnabled := s.Turn != nil && s.Turn.Enabled()
 	status := "stun_only"

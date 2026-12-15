@@ -292,3 +292,66 @@ func TestRelayGeneratorForceRefreshBypassesTTL(t *testing.T) {
 		t.Fatalf("强制刷新应更新地址: %v, %v, calls=%d", cur, err, calls)
 	}
 }
+
+// 启动时 TURN_PUBLIC_IP 解析失败不再永久禁用：EnsureStarted 重试一次，
+// DNS 恢复后启用；并发调用串行，只绑定一次。明确关闭（Enabled=false）不重试。
+func TestEnsureStartedRetriesAfterDNSFailure(t *testing.T) {
+	ln, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("UDP unavailable: %v", err)
+	}
+	port := ln.LocalAddr().(*net.UDPAddr).Port
+	_ = ln.Close()
+
+	orig := resolvePublicFn
+	defer func() { resolvePublicFn = orig }()
+	calls := 0
+	resolvePublicFn = func(raw string) (publicAddress, error) {
+		calls++
+		if calls <= 3 { // New 的 3 次启动尝试全部失败
+			return publicAddress{}, errors.New("dns down")
+		}
+		return publicAddress{host: "127.0.0.1", v4: net.ParseIP("127.0.0.1")}, nil
+	}
+
+	s, err := New(Config{Enabled: true, Port: port, PublicIP: "turn.example.test", Realm: "bbcast-test", Secret: "test-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.Enabled() || s.InitError() == "" {
+		t.Fatalf("启动解析失败应未启用且有 initErr: enabled=%v initErr=%q", s.Enabled(), s.InitError())
+	}
+
+	done := make(chan struct{}, 8)
+	for i := 0; i < 8; i++ {
+		go func() { s.EnsureStarted(); done <- struct{}{} }()
+	}
+	for i := 0; i < 8; i++ {
+		<-done
+	}
+	if !s.Enabled() || s.InitError() != "" {
+		t.Fatalf("重试后应启用且清 initErr: enabled=%v initErr=%q", s.Enabled(), s.InitError())
+	}
+	if calls != 4 {
+		t.Fatalf("并发重试应只解析一次（串行），实际总调用 %d", calls)
+	}
+	ice, err := s.ICEConfig()
+	if err != nil || len(ice) != 1 {
+		t.Fatalf("重试启用后应下发 TURN ICE: %+v, %v", ice, err)
+	}
+	// 已启用再调用不重复初始化。
+	s.EnsureStarted()
+	if calls != 4 {
+		t.Fatalf("已启用不应再解析，实际总调用 %d", calls)
+	}
+
+	off, err := New(Config{Enabled: false, Port: port, PublicIP: "turn.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off.EnsureStarted()
+	if off.Enabled() || calls != 4 {
+		t.Fatalf("明确关闭不应重试: enabled=%v calls=%d", off.Enabled(), calls)
+	}
+}
