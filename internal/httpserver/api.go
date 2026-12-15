@@ -267,8 +267,10 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		// Diag 诊断入口是否显示：默认 false（客户端首次安装隐藏），
 		// 只有服务端在「设备状态」里显式拨开过（DiagSet）才为 true。
 		Diag bool `json:"diag"`
-		// AutoStart 开机自启（null=设备从未上报），来自落库的设备配置
-		AutoStart *bool `json:"autoStart"`
+		// AutoStart 开机自启（null=设备从未上报且无期望值）；有待下发期望值时显示期望值，
+		// 这样离线单台/全局设置后开关立即反映目标状态。
+		AutoStart        *bool `json:"autoStart"`
+		AutoStartPending bool  `json:"autoStartPending"`
 		// AppVer 客户端版本（来自设备最近一次 state.dev.appVer；离线时为空）
 		AppVer string `json:"appVer"`
 	}
@@ -278,7 +280,11 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 			continue
 		}
 		it := item{ID: d.ID, Name: d.Name, Model: d.Model, SDK: d.SDK, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff}
-		if d.AutoStart >= 0 {
+		if d.AutoStartPending {
+			on := d.AutoStartDesired
+			it.AutoStart = &on
+			it.AutoStartPending = true
+		} else if d.AutoStart >= 0 {
 			on := d.AutoStart == 1
 			it.AutoStart = &on
 		}
@@ -770,7 +776,7 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "diag": req.On, "sent": sent})
 }
 
-// handleDeviceGlobal 全局控制全部设备：kind=diag 诊断入口显隐 / autostart 开机自启。
+// handleDeviceGlobal 控制诊断入口显隐 / 开机自启：不带 id 为全局全部设备，带 id 只控制该台。
 // 逐台落库+审计，在线立即推 cfg，离线握手 cfg 同步（autostart 期望值上报匹配后清除）。
 func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
@@ -780,14 +786,24 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 	var req struct {
 		Kind string `json:"kind"`
 		On   *bool  `json:"on"`
+		ID   string `json:"id"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req) != nil || req.On == nil ||
 		(req.Kind != "diag" && req.Kind != "autostart") {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
+	targets := s.St.DevicesByTenant(sess.TenantID)
+	if req.ID != "" {
+		d, ok := s.St.DeviceByID(req.ID)
+		if !ok || d.TenantID != sess.TenantID || d.Revoked {
+			writeErr(w, http.StatusNotFound, "unknown device")
+			return
+		}
+		targets = []store.Device{d}
+	}
 	total, sent, offline := 0, 0, 0
-	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
+	for _, d := range targets {
 		if d.Revoked {
 			continue
 		}
@@ -799,7 +815,7 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 					dv.DiagOff = !*req.On
 				}
 			})
-			s.St.Audit("device.diag", map[string]any{"deviceId": d.ID, "on": *req.On, "all": true})
+			s.St.Audit("device.diag", map[string]any{"deviceId": d.ID, "on": *req.On, "all": req.ID == ""})
 		} else {
 			s.St.UpdateDevice(d.ID, func(dv *store.Device) {
 				if !dv.Revoked {
@@ -807,7 +823,7 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 					dv.AutoStartPending = true
 				}
 			})
-			s.St.Audit("device.autostart", map[string]any{"deviceId": d.ID, "on": *req.On, "all": true})
+			s.St.Audit("device.autostart", map[string]any{"deviceId": d.ID, "on": *req.On, "all": req.ID == ""})
 		}
 		key := req.Kind
 		if key == "autostart" {
@@ -819,7 +835,8 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 			offline++
 		}
 	}
-	log.Printf("[设备] 全局%s%s：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台",
+	log.Printf("[设备] %s%s%s：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台",
+		map[bool]string{true: "全局", false: "单台"}[req.ID == ""],
 		map[string]string{"diag": "诊断入口", "autostart": "开机自启"}[req.Kind],
 		map[bool]string{true: "开启", false: "关闭"}[*req.On], total, sent, offline)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": total, "sent": sent, "offline": offline})

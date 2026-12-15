@@ -65,6 +65,26 @@ func TestGlobalControls_TenantIsolation(t *testing.T) {
 			t.Fatalf("%s 跨租户/吊销不应被改: %+v", id, d)
 		}
 	}
+	// 单台开机自启：只改该台期望值，其他设备不变
+	w = post(s.handleDeviceGlobal, `{"kind":"autostart","on":true,"id":"d1"}`)
+	if !strings.Contains(w.Body.String(), `"total":1`) || !strings.Contains(w.Body.String(), `"offline":1`) {
+		t.Fatalf("单台开机自启计数不对: %s", w.Body.String())
+	}
+	if d, _ := st.DeviceByID("d1"); !d.AutoStartPending || !d.AutoStartDesired {
+		t.Fatalf("d1 单台期望值未落库: %+v", d)
+	}
+	if d, _ := st.DeviceByID("d2"); !d.AutoStartPending || d.AutoStartDesired {
+		t.Fatalf("d2 不应被单台操作影响: %+v", d)
+	}
+	// 单台跨租户/吊销/不存在 404
+	for _, id := range []string{"d3", "d4", "nope"} {
+		w = httptest.NewRecorder()
+		s.handleDeviceGlobal(w, httptest.NewRequest(http.MethodPost, "https://example.com/",
+			strings.NewReader(`{"kind":"autostart","on":true,"id":"`+id+`"}`)), owner)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("单台 %s 应 404，实际 %d", id, w.Code)
+		}
+	}
 	// 非法 kind 拒绝
 	w = httptest.NewRecorder()
 	s.handleDeviceGlobal(w, httptest.NewRequest(http.MethodPost, "https://example.com/",

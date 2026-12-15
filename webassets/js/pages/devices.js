@@ -13,6 +13,8 @@ let devQuery = '';
 const devSelected = new Set();
 // 全局开关乐观更新：点击立即反映到各行，失败回滚，30 秒未追上以实际上报为准。
 let devGlobalBusy = false, diagOpt = null, autoOpt = null;
+// 单台开机自启乐观更新：id -> {on, at}，实际状态追上或 30 秒后清除。
+const autoOptById = new Map(), autoBusyById = new Set();
 const devRows = () => {
   let rows = getDevices();
   if (devQuery) rows = rows.filter(d => (d.name||'').toLowerCase().includes(devQuery) || (d.model||'').toLowerCase().includes(devQuery) || (d.id||'').includes(devQuery));
@@ -32,7 +34,7 @@ function renderTable() {
   tb.replaceChildren();
   if (!devices.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="9" class="text-secondary">' + t('no_devices') + '</td>';
+    tr.innerHTML = '<td colspan="10" class="text-secondary">' + t('no_devices') + '</td>';
     tb.appendChild(tr);
     syncDevBatch();
     return;
@@ -50,11 +52,16 @@ function renderTable() {
     const diag = '<div class="form-check form-switch m-0">' +
       '<input class="form-check-input" type="checkbox" role="switch" data-act="diag" data-id="' + d.id + '"' +
       (diagOn ? ' checked' : '') + ' title="' + esc(t('diag_hint')) + '"></div>';
-    // 开机自启来自数据库（设备上报后落库），离线也能看到上次配置
-    const autoVal = autoOpt ? autoOpt.on : d.autoStart;
-    const auto = autoVal === true ? t('dev_autostart_on') : (autoVal === false ? t('dev_autostart_off') : '');
-    const nameCell = '<td>' + esc(d.name || d.id.slice(0, 8)) +
-      (auto ? '<div class="small text-secondary">' + esc(auto) + '</div>' : '') + '</td>';
+    // 开机自启开关（与诊断入口同款）：服务端回显期望值优先，单台/全局乐观更新立即反映。
+    const singleOpt = autoOptById.get(d.id);
+    if (singleOpt && Date.now() - singleOpt.at > 30000) autoOptById.delete(d.id);
+    const autoOn = singleOpt ? singleOpt.on : (autoOpt ? autoOpt.on : d.autoStart === true);
+    const autoTitle = t('autostart_hint') + (d.autoStartPending && !d.online ? '；' + t('autostart_pending') : '');
+    const auto = '<div class="form-check form-switch m-0">' +
+      '<input class="form-check-input" type="checkbox" role="switch" data-act="autostart" data-id="' + d.id + '"' +
+      (autoOn ? ' checked' : '') + (devGlobalBusy || autoBusyById.has(d.id) ? ' disabled' : '') +
+      ' title="' + esc(autoTitle) + '"></div>';
+    const nameCell = '<td>' + esc(d.name || d.id.slice(0, 8)) + '</td>';
     const chkTd = document.createElement('td');
     chkTd.appendChild(makeCheck(devSelected.has(d.id), on => { on ? devSelected.add(d.id) : devSelected.delete(d.id); syncDevBatch(); }));
     tr.appendChild(chkTd);
@@ -69,6 +76,7 @@ function renderTable() {
       '<td class="small text-secondary">' + esc(d.appVer || '-') + '</td>' +
       '<td>' + status + '</td>' +
       '<td class="small text-secondary text-nowrap">' + fmtDateTime(d.lastSeen) + '</td>' +
+      '<td>' + auto + '</td>' +
       '<td>' + diag + '</td>' +
       '<td class="text-nowrap">' + cur +
         ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + d.id + '"' + (d.online ? '' : ' disabled title="' + esc(t('err_device_offline')) + '"') + '>' + t('act_upgrade') + '</button>' +
@@ -87,6 +95,7 @@ function renderTable() {
       else if (b.dataset.act === 'rename') renameDevice(id);
       else if (b.dataset.act === 'delete') deleteDevice(id);
       else if (b.dataset.act === 'diag') setDiag(b);
+      else if (b.dataset.act === 'autostart') setAutoStart(b);
     };
   });
 }
@@ -107,6 +116,28 @@ async function setDiag(input) {
     alert(friendlyError(e));
   } finally {
     input.disabled = false;
+  }
+}
+
+// 单台开机自启：在线立即下发 cfg，离线服务端保存期望值、下次连接握手生效。
+async function setAutoStart(input) {
+  const id = input.dataset.id;
+  const want = input.checked;
+  autoOptById.set(id, { on: want, at: Date.now() });
+  autoBusyById.add(id);
+  renderTable();
+  try {
+    const r = await api('/api/device/global', { method: 'POST', body: JSON.stringify({ kind: 'autostart', on: want, id }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    $('#devMsg').textContent = j.offline ? t('autostart_pending') : '';
+    fetchDevices();
+  } catch (e) {
+    autoOptById.delete(id); // 失败回滚到实际上报/期望值
+    $('#devMsg').textContent = friendlyError(e);
+  } finally {
+    autoBusyById.delete(id);
+    renderTable();
   }
 }
 
