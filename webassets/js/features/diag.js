@@ -457,7 +457,7 @@ function renderDiag(m) {
   if (!box || document.hidden) return;
   if (m && m.logs) renderDiag.lastLogs = m.logs;
   const logs = renderDiag.lastLogs || [];
-  const maxLines = (m && m.diagLogLines) || 500;
+  const maxLines = (m && m.diagLogLines) || 200;
   const sig = localLines.length + '|' + logs.length + '|' + (logs[logs.length - 1] || '') + '|' + maxLines;
   if (sig === diagSig) return;
   diagSig = sig;

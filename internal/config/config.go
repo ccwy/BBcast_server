@@ -26,7 +26,7 @@ type Config struct {
 	// ClientAPKURL 预置的客户端 APK 下载地址（普通直链或 GitHub Releases latest 页面），
 	// 网页“客户端升级”卡片默认填入这个地址，也可以在页面里临时改。
 	ClientAPKURL string
-	// DiagLogLines 诊断日志保留/展示条数（默认 500，环境变量 DIAG_LOG_LINES），
+	// DiagLogLines 诊断日志保留/展示条数（默认 200，环境变量 DIAG_LOG_LINES），
 	// 下发给客户端统一应用：客户端内存/落盘/本地窗口与服务端网页都遵守。
 	DiagLogLines int
 	// TrustedProxies 可信反向代理 IP/CIDR（逗号分隔，环境变量 TRUSTED_PROXIES）。
@@ -80,7 +80,7 @@ func Parse() *Config {
 	if level == "" {
 		level = "info"
 	}
-	flag.IntVar(&c.DiagLogLines, "diag-log-lines", envInt("DIAG_LOG_LINES", 500), "诊断日志保留/展示条数（默认 500，环境变量 DIAG_LOG_LINES）")
+	flag.IntVar(&c.DiagLogLines, "diag-log-lines", envInt("DIAG_LOG_LINES", 200), "诊断日志保留/展示条数（默认 200，环境变量 DIAG_LOG_LINES）")
 	flag.StringVar(&c.LogLevel, "log-level", level, "日志等级：debug（输出全部，含访问日志）/ info / warn / error")
 	flag.StringVar(&c.TrustedProxies, "trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "可信反向代理 IP/CIDR（逗号分隔，环境变量 TRUSTED_PROXIES）；空=自动信任回环/私网来源的 X-Forwarded-For/X-Real-IP，非空=只信任配置命中的来源，none=只用 RemoteAddr")
 

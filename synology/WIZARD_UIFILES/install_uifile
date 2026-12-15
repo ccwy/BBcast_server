@@ -37,12 +37,12 @@
       },
       {
         "type": "textfield",
-        "desc": "诊断日志保留/展示条数（默认 500）",
+        "desc": "诊断日志保留/展示条数（默认 200）",
         "subitems": [
           {
             "key": "wizard_diag_log_lines",
             "desc": "DIAG_LOG_LINES",
-            "defaultValue": "500"
+            "defaultValue": "200"
           }
         ]
       },

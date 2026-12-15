@@ -42,7 +42,7 @@ type Server struct {
 	Sign func([]byte) ([]byte, error)
 	// AudioSink 可选：设备音频除转发给浏览器外，再交给服务端录音器落盘。
 	AudioSink AudioSink
-	// DiagLogLines 诊断日志条数，随握手 cfg 下发给客户端（<=0 用默认 500）
+	// DiagLogLines 诊断日志条数，随握手 cfg 下发给客户端（<=0 用默认 200）
 	DiagLogLines int
 	// OnNotifyClosed 客户端弹窗被用户关闭时回调（deviceID, 通知 id），供服务端标记已发送记录。
 	OnNotifyClosed func(deviceID, id string)
@@ -199,7 +199,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	{
 		lines := s.DiagLogLines
 		if lines <= 0 {
-			lines = 500
+			lines = 200
 		}
 		data := map[string]any{"diagLogLines": lines}
 		if dev.DiagSet {

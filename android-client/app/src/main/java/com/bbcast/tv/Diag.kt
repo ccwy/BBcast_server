@@ -80,7 +80,7 @@ object Diag {
         // 没有存过（首次安装）→ 隐藏；老版本存过 diagEnabled 的沿用用户上次选择
         // 默认关闭；仅服务端长期开启或入网失败自动显示时为开（状态持久化，重启保持）
         visible = prefs?.getBoolean(KEY_UI, false) ?: false
-        maxLines = prefs?.getInt("diagLogLines", 500)?.takeIf { it > 0 } ?: 500
+        maxLines = prefs?.getInt("diagLogLines", 200)?.takeIf { it > 0 } ?: 200
         crashFile = File(ctx.filesDir, "crash.txt")
         journalFile = File(ctx.filesDir, "diag.log")
         runCatching {
