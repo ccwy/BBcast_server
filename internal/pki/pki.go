@@ -387,7 +387,9 @@ func (p *PKI) transitionLocked() ([]Step, bool) {
 func (p *PKI) Status() (cur, pending, prev *Info) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if len(p.history) > 0 {
+	// prev 与当前同指纹时无过渡链可下发（Transition 返回 false），不报 prev，
+	// 使前端补发按钮禁用状态与后端一致，不出现可点却报错。
+	if len(p.history) > 0 && p.history[len(p.history)-1].fingerprint != p.cur.fingerprint {
 		prev = p.history[len(p.history)-1].info()
 	}
 	return p.cur.info(), p.pending.info(), prev

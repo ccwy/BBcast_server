@@ -10,7 +10,8 @@ mountNav('cert');
 let status = null;
 let busy = false;
 const MAX_UPLOAD_BYTES = 1024 * 1024;
-// 指纹默认折叠隐藏，点展开才显示；展开状态按指纹记住，5 秒轮询重渲染不收起。
+// 指纹默认折叠隐藏，点展开才显示；展开状态按「位置+指纹」记住（同一证书同时出现在
+// 当前/待更换与证书记录时各处独立展开，互不串），5 秒轮询重渲染不收起。
 const expandedFps = new Set();
 // 证书导入显隐乐观更新：点击立即变色变字，不等客户端实际上报（最长等一轮状态上报/5 秒轮询才回，显得迟钝）；
 // 实际上报追上后清除，请求失败回滚，30 秒未追上放弃乐观值以实际上报为准。
@@ -21,19 +22,20 @@ function certName(c) {
   return c?.name || t('cert_name_default');
 }
 
-function fpToggleHtml(c) {
+function fpToggleHtml(c, slot) {
   const fp = c.fingerprint || '';
-  const expanded = expandedFps.has(fp);
+  const key = slot + ':' + fp;
+  const expanded = expandedFps.has(key);
   return '<button type="button" class="btn btn-sm btn-outline-secondary ms-2" data-cert-fp="' +
-    esc(fp) + '">' + esc(t(expanded ? 'cert_fp_collapse' : 'cert_fp_expand')) + '</button>' +
+    esc(key) + '">' + esc(t(expanded ? 'cert_fp_collapse' : 'cert_fp_expand')) + '</button>' +
     (expanded
       ? '<div class="text-break mt-1">' + esc(t('cert_fingerprint')) + '：' + esc(fp || '-') + '</div>'
       : '');
 }
 
-function certHtml(c) {
+function certHtml(c, slot) {
   if (!c) return '<span class="text-secondary">' + esc(t('cert_none')) + '</span>';
-  return '<div class="text-break">' + esc(t('cert_name')) + '：' + esc(certName(c)) + fpToggleHtml(c) + '</div>' +
+  return '<div class="text-break">' + esc(t('cert_name')) + '：' + esc(certName(c)) + fpToggleHtml(c, slot) + '</div>' +
     '<div class="text-break">' + esc(t('cert_subject')) + '：' + esc(c.subject || '-') + '</div>' +
     '<div class="text-break">' + esc(t('cert_validity')) + '：' + esc(fmtDateTime(c.notBefore)) + ' ~ ' + esc(fmtDateTime(c.notAfter)) + '</div>';
 }
@@ -54,15 +56,20 @@ function syncButtons() {
   $('#certUploadCertBtn').disabled = busy;
   $('#certUploadKeyBtn').disabled = busy;
   $('#certRotate').disabled = busy || !status?.pending;
-  $('#certPush').disabled = busy || !status?.previous;
+  // 补发须有过渡链（换过证书）且有在线设备；不可用时禁用并以 title 说明原因，不静默无反应。
+  const onlineCount = (status?.devices || []).filter(d => d.online).length;
+  const pushBtn = $('#certPush');
+  pushBtn.disabled = busy || !status?.previous || onlineCount === 0;
+  pushBtn.title = !status?.previous ? t('cert_push_no_chain')
+    : onlineCount === 0 ? t('cert_push_no_online') : '';
   $('#certDownloadCurrent').disabled = busy || !status?.current;
   $('#certDownloadPending').disabled = busy || !status?.pending;
 }
 
 function render() {
   if (!status) { syncButtons(); return; }
-  $('#certCurrent').innerHTML = certHtml(status.current);
-  $('#certPending').innerHTML = certHtml(status.pending);
+  $('#certCurrent').innerHTML = certHtml(status.current, 'current');
+  $('#certPending').innerHTML = certHtml(status.pending, 'pending');
   syncButtons();
   renderRecords();
   const tb = $('#certDevices');
@@ -110,7 +117,7 @@ function renderRecords() {
     const statusKey = rec.status === 'in_use' ? 'cert_status_in_use'
       : rec.status === 'used' ? 'cert_status_used' : 'cert_status_unused';
     tr.innerHTML =
-      '<td class="text-break">' + esc(certName(rec)) + fpToggleHtml(rec) + '</td>' +
+      '<td class="text-break">' + esc(certName(rec)) + fpToggleHtml(rec, 'record') + '</td>' +
       '<td class="text-break">' + esc(fmtDateTime(rec.notBefore)) + ' ~ ' + esc(fmtDateTime(rec.notAfter)) + '</td>' +
       '<td>' + esc(fmtDateTime(rec.createdAt)) + '</td>' +
       '<td>' + esc(t(statusKey)) + '</td>';
@@ -203,7 +210,9 @@ async function run(task, okKey, after) {
     render();
     if (after) after();
     $('#certMsg').textContent = t(okKey) +
-      (status.pushed !== undefined ? '（' + status.pushed + '）' : '');
+      (status.pushed !== undefined
+        ? '（' + (status.pushed > 0 ? t('cert_pushed_count', status.pushed) : t('cert_push_no_online')) + '）'
+        : '');
   } catch (e) {
     $('#certMsg').textContent = friendlyError(e);
   } finally {
