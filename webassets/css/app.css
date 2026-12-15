@@ -454,7 +454,7 @@ body.glightbox-mobile .glightbox-container.glightbox-clean .gslide-description{p
   margin-top: 6px;
   min-height: 38px;
   border-radius: 6px;
-  background: var(--bb-track);
+  background: rgba(128,128,128,.08);
 }
 
 /* 账号设置弹窗 */
