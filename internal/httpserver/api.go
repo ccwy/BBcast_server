@@ -2044,6 +2044,7 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 	var req struct {
 		ID      int64  `json:"id"`
 		Video   bool   `json:"video"`
+		Volume  string `json:"volume"`
 		FetchID string `json:"fetchId"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.ID == 0 {
@@ -2055,7 +2056,7 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 	// 预览不带 fetchId，保持原阻塞等待。
 	fetchID := strings.TrimSpace(req.FetchID)
 	if fetchID == "" {
-		s.relayData(w, r, sess, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video}, 3600000)
+		s.relayData(w, r, sess, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video, "volume": req.Volume}, 3600000)
 		return
 	}
 	if len(fetchID) > 80 || strings.ContainsAny(fetchID, "/\\") {
@@ -2069,7 +2070,7 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 	}
 	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
 	startRelayFetchJob(fetchID, owner)
-	s.relayAsync(deviceID, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video}, 3600000,
+	s.relayAsync(deviceID, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video, "volume": req.Volume}, 3600000,
 		func(ok bool, data map[string]any, reason string) {
 			finishRelayFetchJob(fetchID, ok, data, reason)
 		})
@@ -2083,8 +2084,9 @@ func (s *Server) handleGalleryThumb(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	id := strings.TrimSpace(r.URL.Query().Get("id"))
-	if id == "" {
+	// id 与 fetch/delete 一致以数字下发（此前字符串下发靠客户端 optLong 隐式解析）
+	id, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("id")), 10, 64)
+	if err != nil || id <= 0 {
 		writeErr(w, http.StatusUnprocessableEntity, "missing id")
 		return
 	}
@@ -2099,7 +2101,7 @@ func (s *Server) handleGalleryThumb(w http.ResponseWriter, r *http.Request, sess
 	if maxPx > 1024 {
 		maxPx = 1024
 	}
-	s.relayData(w, r, sess, "gallery_thumb", map[string]any{"id": id, "video": video, "max": maxPx}, 25000)
+	s.relayData(w, r, sess, "gallery_thumb", map[string]any{"id": id, "video": video, "max": maxPx, "volume": r.URL.Query().Get("volume")}, 25000)
 }
 
 func (s *Server) handleCameraPhoto(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -2117,14 +2119,15 @@ func (s *Server) handleGalleryDelete(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 	var req struct {
-		ID    int64 `json:"id"`
-		Video bool  `json:"video"`
+		ID     int64  `json:"id"`
+		Video  bool   `json:"video"`
+		Volume string `json:"volume"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.ID == 0 {
 		writeErr(w, http.StatusUnprocessableEntity, "missing id")
 		return
 	}
-	s.relayData(w, r, sess, "gallery_delete", map[string]any{"id": req.ID, "video": req.Video}, 30000)
+	s.relayData(w, r, sess, "gallery_delete", map[string]any{"id": req.ID, "video": req.Video, "volume": req.Volume}, 30000)
 }
 
 func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

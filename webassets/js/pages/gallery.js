@@ -5,7 +5,6 @@ import { getData, postData, friendlyError, permGrantedAny } from '../core/remote
 import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
-import { openMedia } from '../components/media.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
 
@@ -132,7 +131,7 @@ async function loadThumbs(list) {
     while (i < list.length) {
       const it = list[i++];
       try {
-        const d = await getData('/api/gallery/thumb', { id: it.id, video: it.type === 'video' ? 1 : '' });
+        const d = await getData('/api/gallery/thumb', { id: it.id, video: it.type === 'video' ? 1 : '', volume: it.volume || '' });
         if (d.id) {
           it.thumbId = d.id;
           it.thumbUrl = '/api/media/file/' + encodeURIComponent(d.id);
@@ -144,21 +143,40 @@ async function loadThumbs(list) {
   await Promise.all([worker(), worker(), worker()]);
 }
 
+// 预览器用开源 GLightbox（MIT，本地 vendoring 不走 CDN）：图片+视频一体。
+// 图片预览抓原文件（PNG 截图等浏览器原生解码），不再依赖设备端缩略图码，
+// 设备端解码失败曾误报“文件不存在”；网格缩略图仍走 thumb。
+function openLightbox(src, kind, name, onClose, onNoPicture) {
+  const lb = window.GLightbox({
+    elements: [{ href: src, type: kind, title: name || '' }],
+    autoplayVideos: true,
+    loop: false,
+  });
+  lb.on('close', () => { if (onClose) onClose(); lb.destroy(); });
+  lb.open();
+  if (kind === 'video' && onNoPicture) {
+    // 有声音没画面 = 浏览器解不了视频轨编码（如 HEVC）：明确提示，不静默黑屏
+    setTimeout(() => {
+      const v = document.querySelector('.gslide video');
+      if (!v) return;
+      const check = () => { if (v.videoWidth === 0) onNoPicture(); };
+      if (v.readyState >= 1) check();
+      else v.addEventListener('loadedmetadata', check, { once: true });
+      v.addEventListener('error', onNoPicture, { once: true, capture: true });
+    }, 300);
+  }
+}
+
 async function preview(it) {
   $('#galMsg').textContent = '';
   try {
-    if (it.type === 'video') {
-      $('#galMsg').textContent = t('gallery_fetching');
-      const d = await postData('/api/gallery/fetch', { id: it.id, video: true });
-      $('#galMsg').textContent = '';
-      if (!d || !d.id) throw new Error(t('need_perm'));
-      openMedia('/api/media/file/' + encodeURIComponent(d.id), 'video', it.name, () => deleteTemp(d.id), () => { $('#galMsg').textContent = t('gallery_play_fail', d.codec || it.mime || ''); });
-      return;
-    }
-    // 大图预览单独抓临时文件，关闭预览即清理，不影响网格缩略图
-    const d = await getData('/api/gallery/thumb', { id: it.id, max: 1024 });
+    $('#galMsg').textContent = t('gallery_fetching');
+    const d = await postData('/api/gallery/fetch', { id: it.id, video: it.type === 'video', volume: it.volume || '' });
+    $('#galMsg').textContent = '';
     if (!d || !d.id) throw new Error(t('need_perm'));
-    openMedia('/api/media/file/' + encodeURIComponent(d.id), 'image', it.name, () => deleteTemp(d.id));
+    openLightbox('/api/media/file/' + encodeURIComponent(d.id), it.type === 'video' ? 'video' : 'image', it.name,
+      () => deleteTemp(d.id),
+      () => { $('#galMsg').textContent = t('gallery_play_fail', d.codec || it.mime || ''); });
   } catch (e) {
     $('#galMsg').textContent = friendlyError(e);
   }
@@ -182,7 +200,7 @@ async function downloadItemNow(it) {
     // 第一段 设备→服务端：异步抓取 + 轮询已接收字节，实时显示速度，
     // 大视频不再阻塞请求被反代超时断回 504。
     const fetchId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-    await postData('/api/gallery/fetch', { id: it.id, video: it.type === 'video', fetchId });
+    await postData('/api/gallery/fetch', { id: it.id, video: it.type === 'video', volume: it.volume || '', fetchId });
     const tracker = createSpeedTracker();
     let d = null;
     for (;;) {
@@ -217,7 +235,7 @@ async function deleteItem(it) {
   if (!confirm(t('gallery_delete_confirm'))) return;
   $('#galMsg').textContent = t('loading');
   try {
-    await postData('/api/gallery/delete', { id: it.id, video: it.type === 'video' });
+    await postData('/api/gallery/delete', { id: it.id, video: it.type === 'video', volume: it.volume || '' });
     items = items.filter(x => x !== it);
     render();
     const photos = items.filter(x => x.type !== 'video').length;
@@ -255,7 +273,7 @@ bindEnterSearch($('#galSearch'), v => { galQuery = v.toLowerCase(); render(); })
 $('#galSelectAll').onchange = e => { galRows().forEach(x => e.target.checked ? galSelected.add(galKey(x)) : galSelected.delete(galKey(x))); render(); };
 $('#galBatchDel').onclick = async () => {
   const sel = items.filter(x => galSelected.has(galKey(x)));
-  const r = await batchDelete(sel, it => postData('/api/gallery/delete', { id: it.id, video: it.type === 'video' }));
+  const r = await batchDelete(sel, it => postData('/api/gallery/delete', { id: it.id, video: it.type === 'video', volume: it.volume || '' }));
   if (!r) return;
   galSelected.clear();
   await load();

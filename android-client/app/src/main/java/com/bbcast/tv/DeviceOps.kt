@@ -429,14 +429,26 @@ object DeviceOps {
             .put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
     }
 
-    /** 相册：按时间倒序合并设备图片与视频，返回 {items:[{id,type,name,date,size,width,height,mime,duration}]}。 */
+    /** 相册条目 URI：列表带回 volume（SD 卡等副卷）时按卷拼，避免只用 external 聚合 URI 定位不到。 */
+    private fun galleryUri(video: Boolean, id: Long, volume: String): android.net.Uri {
+        val base = if (video) {
+            if (Build.VERSION.SDK_INT >= 29 && volume.isNotEmpty()) MediaStore.Video.Media.getContentUri(volume)
+            else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            if (Build.VERSION.SDK_INT >= 29 && volume.isNotEmpty()) MediaStore.Images.Media.getContentUri(volume)
+            else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        return ContentUris.withAppendedId(base, id)
+    }
+
+    /** 相册：按时间倒序合并设备图片与视频，返回 {items:[{id,type,name,date,size,width,height,mime,volume,duration}]}。 */
     fun galleryList(ctx: Context, limit: Int = 60): JSONObject {
         requireMedia(ctx)
         val arr = JSONArray()
         val all = ArrayList<Triple<Long, JSONObject, String>>() // date, item, type
 
         fun scan(uri: android.net.Uri, type: String, withDuration: Boolean) {
-            val cols = arrayOf(
+            val cols = arrayListOf(
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.DISPLAY_NAME,
                 MediaStore.MediaColumns.DATE_ADDED,
@@ -445,8 +457,16 @@ object DeviceOps {
                 MediaStore.MediaColumns.HEIGHT,
                 MediaStore.MediaColumns.MIME_TYPE,
             )
+            // VOLUME_NAME API 29+：副卷（SD 卡）条目后续打开要按卷定位
+            if (Build.VERSION.SDK_INT >= 29) cols.add(MediaStore.MediaColumns.VOLUME_NAME)
+            // 回收站/待定（未写完）条目列表能查到但打开必失败，提前过滤（列分别 API 30/29+）
+            val selection = when {
+                Build.VERSION.SDK_INT >= 30 -> "${MediaStore.MediaColumns.IS_TRASHED}=0 AND ${MediaStore.MediaColumns.IS_PENDING}=0"
+                Build.VERSION.SDK_INT >= 29 -> "${MediaStore.MediaColumns.IS_PENDING}=0"
+                else -> null
+            }
             val order = MediaStore.MediaColumns.DATE_ADDED + " DESC"
-            ctx.contentResolver.query(uri, cols, null, null, order)?.use { c ->
+            ctx.contentResolver.query(uri, cols.toTypedArray(), selection, null, order)?.use { c ->
                 var n = 0
                 while (c.moveToNext() && n < limit) {
                     val id = c.getLong(0)
@@ -461,6 +481,7 @@ object DeviceOps {
                         .put("width", c.getInt(4))
                         .put("height", c.getInt(5))
                         .put("mime", mime)
+                    if (Build.VERSION.SDK_INT >= 29) item.put("volume", c.getString(7) ?: "")
                     if (withDuration) item.put("duration", durationOf(ctx, id))
                     all.add(Triple(dateMs, item, type))
                     n++
@@ -487,13 +508,13 @@ object DeviceOps {
     }
 
     /** 相册缩略图：图片按最长边缩放，视频取首帧；生成 JPEG 后上传到服务端媒体库，返回媒体 ID（不再用 Base64）。 */
-    fun galleryThumbUpload(ctx: Context, c: AgentClient, id: Long, video: Boolean = false, max: Int = 480, lease: MediaUploader.UploadLease?): JSONObject {
+    fun galleryThumbUpload(ctx: Context, c: AgentClient, id: Long, video: Boolean = false, max: Int = 480, lease: MediaUploader.UploadLease?, volume: String = ""): JSONObject {
         requireMedia(ctx)
         val limit = max.coerceIn(120, 1024)
         val raw: Bitmap = if (video) {
-            videoThumb(ctx, id, limit) ?: throw IllegalStateException("无法读取视频缩略图")
+            videoThumb(ctx, id, limit, volume) ?: throw IllegalStateException("无法读取视频缩略图")
         } else {
-            val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+            val uri = galleryUri(false, id, volume)
             // 先走系统缩略图服务（API 29+）：HEIC/AVIF 等 BitmapFactory 解不了的格式、
             // 部分授权场景下系统服务更稳；失败再手动采样解码。
             var bmp: Bitmap? = null
@@ -506,25 +527,43 @@ object DeviceOps {
                 }
             }
             if (bmp == null) {
-                // 先 bounds 探尺寸再采样解码：原图全尺寸解码会被超大图（解压炸弹）OOM
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                val boundsStream = ctx.contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("图片不存在或无权读取 id=$id")
-                boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                    throw IllegalStateException("图片格式无法解码 id=$id mime=${ctx.contentResolver.getType(uri)}")
+                // 先 bounds 探尺寸再采样解码：原图全尺寸解码会被超大图（解压炸弹）OOM。
+                // 打开失败与解码失败分开报：PNG 截图也报“不存在”说明根因不在格式，
+                // 不能再把权限/定位失败与格式问题混成一句。
+                try {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    val boundsStream = ctx.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("图片不存在 id=$id volume=$volume")
+                    boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                        throw IllegalStateException("图片格式无法解码 id=$id mime=${ctx.contentResolver.getType(uri)}")
+                    }
+                    var sample = 1
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= limit ||
+                        (bounds.outWidth / sample).toLong() * (bounds.outHeight / sample) > 16L * 1024 * 1024) {
+                        sample *= 2
+                        if (sample > 1024) break
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val stream = ctx.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("图片不存在 id=$id volume=$volume")
+                    bmp = stream.use { BitmapFactory.decodeStream(it, null, opts) }
+                    if (bmp == null) {
+                        // 流式解码返回空再走文件描述符解码（部分 provider 流不可靠）
+                        bmp = ctx.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                            BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, opts)
+                        }
+                    }
+                    if (bmp == null) {
+                        throw IllegalStateException("图片格式无法解码 id=$id mime=${ctx.contentResolver.getType(uri)} ${bounds.outWidth}x${bounds.outHeight}")
+                    }
+                } catch (e: SecurityException) {
+                    Diag.log("[相册] 图片无权读取 id=$id volume=$volume：${e.message}")
+                    throw IllegalStateException("图片无权读取 id=$id，请确认相册权限已授予全部照片")
+                } catch (e: java.io.FileNotFoundException) {
+                    Diag.log("[相册] 图片打开失败 id=$id volume=$volume：${e.message}")
+                    throw IllegalStateException("图片不存在 id=$id volume=$volume")
                 }
-                var sample = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= limit ||
-                    (bounds.outWidth / sample).toLong() * (bounds.outHeight / sample) > 16L * 1024 * 1024) {
-                    sample *= 2
-                    if (sample > 1024) break
-                }
-                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                val stream = ctx.contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("图片不存在或无权读取 id=$id")
-                bmp = stream.use { BitmapFactory.decodeStream(it, null, opts) }
-                    ?: throw IllegalStateException("图片格式无法解码 id=$id mime=${ctx.contentResolver.getType(uri)}")
             }
             bmp
         }
@@ -546,8 +585,8 @@ object DeviceOps {
         return MediaUploader.upload(c, bytes, name, "photo", "gallery-thumb", "jpg", lease)
     }
 
-    private fun videoThumb(ctx: Context, id: Long, size: Int): Bitmap? {
-        val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+    private fun videoThumb(ctx: Context, id: Long, size: Int, volume: String = ""): Bitmap? {
+        val uri = galleryUri(true, id, volume)
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             try {
                 return ctx.contentResolver.loadThumbnail(uri, android.util.Size(size, size), null)
@@ -613,10 +652,9 @@ object DeviceOps {
 
     /** 相册媒体按需抓取：把原图/原视频直传服务端媒体库，浏览器再用通用播放器播放。
      *  预览与下载都传原文件、不转码；浏览器解不了的编码由前端检测提示。 */
-    fun galleryFetch(ctx: Context, c: AgentClient, id: Long, video: Boolean, lease: MediaUploader.UploadLease?): JSONObject {
+    fun galleryFetch(ctx: Context, c: AgentClient, id: Long, video: Boolean, lease: MediaUploader.UploadLease?, volume: String = ""): JSONObject {
         requireMedia(ctx)
-        val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        val uri = ContentUris.withAppendedId(base, id)
+        val uri = galleryUri(video, id, volume)
         val mime = ctx.contentResolver.getType(uri) ?: if (video) "video/mp4" else "image/jpeg"
         val ext = extForMime(mime, video)
         val name = "gallery-" + id + "." + ext
@@ -632,22 +670,27 @@ object DeviceOps {
                         out.write(buf, 0, n)
                     }
                 }
-            } ?: throw IllegalStateException("文件不存在或无权读取 id=$id")
+            } ?: throw IllegalStateException("文件不存在 id=$id volume=$volume")
             val codec = if (video) videoCodecOf(tmp) else ""
             Diag.log("[相册] 正在上传${if (video) "视频" else "照片"} id=$id（${tmp.length() / 1024}KB${if (codec.isNotEmpty()) " 编码=$codec" else ""}）")
             val res = MediaUploader.uploadFile(c, tmp, name, if (video) "video" else "photo", "gallery", ext, lease)
             if (codec.isNotEmpty()) res.put("codec", codec)
             return res
+        } catch (e: SecurityException) {
+            Diag.log("[相册] 文件无权读取 id=$id volume=$volume：${e.message}")
+            throw IllegalStateException("文件无权读取 id=$id，请确认相册权限已授予全部照片和视频")
+        } catch (e: java.io.FileNotFoundException) {
+            Diag.log("[相册] 文件打开失败 id=$id volume=$volume：${e.message}")
+            throw IllegalStateException("文件不存在 id=$id volume=$volume")
         } finally {
             tmp.delete()
         }
     }
 
     /** 删除相册媒体：直接调用 MediaStore 删除，失败时给出可操作的权限提示。 */
-    fun galleryDelete(ctx: Context, id: Long, video: Boolean): JSONObject {
+    fun galleryDelete(ctx: Context, id: Long, video: Boolean, volume: String = ""): JSONObject {
         requireMedia(ctx)
-        val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        val uri = ContentUris.withAppendedId(base, id)
+        val uri = galleryUri(video, id, volume)
         return try {
             val n = ctx.contentResolver.delete(uri, null, null)
             if (n <= 0) throw IllegalStateException("未删除任何内容（可能已被删除）")
