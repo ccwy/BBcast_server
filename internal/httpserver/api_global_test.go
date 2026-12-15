@@ -115,7 +115,7 @@ func TestGlobalClientUpgrade(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(apkDir, "bbcast-1.0.0-10000.apk"), []byte("fake-apk"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	art, err := artifact.New(t.TempDir())
+	art, err := artifact.New(filepath.Join(t.TempDir(), "artifacts"), filepath.Join(t.TempDir(), "tmp"))
 	if err != nil {
 		t.Fatal(err)
 	}

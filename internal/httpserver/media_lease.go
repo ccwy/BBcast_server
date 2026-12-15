@@ -399,8 +399,22 @@ func StartMediaLeaseJanitor() {
 // 不写系统 /tmp 残留。未设置（测试）时退回 os.TempDir()。
 var relayTmpDir string
 
-// SetRelayTmpDir 由 main 在启动时注入 <data>/tmp 并建好目录（0700）。
+// SetRelayTmpDir 由 main 在启动时注入统一临时目录 <data>/tmp（不预建，首次写入懒创建）。
 func SetRelayTmpDir(dir string) { relayTmpDir = dir }
+
+// ensureRelayTmpDir 懒创建统一临时目录（0700）。
+func ensureRelayTmpDir() error {
+	if relayTmpDir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(relayTmpDir, 0o700); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(relayTmpDir); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+		_ = os.Chmod(relayTmpDir, 0o700)
+	}
+	return nil
+}
 
 func relayTmpPath(name string) string {
 	if relayTmpDir != "" {
@@ -409,22 +423,28 @@ func relayTmpPath(name string) string {
 	return filepath.Join(os.TempDir(), name)
 }
 
-// CleanupOrphanMediaUploads 在服务端启动时删除上一次进程留下的上传临时文件。
-// 纯内存方案下，重启后没有任何任务能认领这些文件，必须全部作废。
+// CleanupOrphanMediaUploads 在服务端启动时清空统一临时目录 <data>/tmp 里的文件：
+// 中转/推送分片/录音临时/预览溢出都是进程内任务，重启后没有任何任务能认领，全部作废。
 // 同时清旧版本写在系统临时目录的 bbcast-media-*/bbcast-push-*.part 残留。
+// 目录本身保留（已存在时），不存在不创建。
 func CleanupOrphanMediaUploads() int {
 	n := 0
-	dirs := []string{os.TempDir()}
 	if relayTmpDir != "" && relayTmpDir != os.TempDir() {
-		dirs = append([]string{relayTmpDir}, dirs...)
+		entries, _ := os.ReadDir(relayTmpDir)
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			if err := os.Remove(filepath.Join(relayTmpDir, e.Name())); err == nil {
+				n++
+			}
+		}
 	}
-	for _, dir := range dirs {
-		for _, pat := range []string{"bbcast-media-*", "bbcast-push-*.part"} {
-			files, _ := filepath.Glob(filepath.Join(dir, pat))
-			for _, f := range files {
-				if err := os.Remove(f); err == nil {
-					n++
-				}
+	for _, pat := range []string{"bbcast-media-*", "bbcast-push-*.part"} {
+		files, _ := filepath.Glob(filepath.Join(os.TempDir(), pat))
+		for _, f := range files {
+			if err := os.Remove(f); err == nil {
+				n++
 			}
 		}
 	}

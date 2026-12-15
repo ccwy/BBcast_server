@@ -92,6 +92,9 @@ type Artifact struct {
 	VerName   string    `json:"verName"`
 	CreatedAt time.Time `json:"createdAt"`
 	CreatedBy string    `json:"createdBy"`
+	// Persisted 本体已落 artifacts/ 且元数据入库（离线排队/跨重启补发）；
+	// 在线推送只在内存/统一临时目录，重启即失效，不入库。
+	Persisted bool `json:"-"`
 }
 
 type PushRecord struct {

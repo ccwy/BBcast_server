@@ -134,7 +134,7 @@ func TestDownloadSignatureExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	art, err := artifact.New(t.TempDir())
+	art, err := artifact.New(filepath.Join(t.TempDir(), "artifacts"), filepath.Join(t.TempDir(), "tmp"))
 	if err != nil {
 		t.Fatal(err)
 	}

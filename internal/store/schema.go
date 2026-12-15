@@ -123,6 +123,19 @@ func migrate(db *sql.DB) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS ix_pushes_tenant ON pushes(tenant_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS ix_pushes_device ON pushes(device_id, created_at)`,
+		// artifacts：仅离线排队/跨重启补发的推送制品元数据（本体落 artifacts/）；
+		// 在线推送制品只在内存，不入库、重启失效。
+		`CREATE TABLE IF NOT EXISTS artifacts(
+			id         TEXT PRIMARY KEY,
+			tenant_id  TEXT NOT NULL,
+			sha256     TEXT NOT NULL,
+			size       INTEGER NOT NULL DEFAULT 0,
+			name       TEXT,
+			pkg        TEXT,
+			ver_name   TEXT,
+			created_at INTEGER NOT NULL DEFAULT 0,
+			created_by TEXT
+		)`,
 		// location_tracks / location_track_points：服务端轨迹记录与采样点。
 		// 轨迹由服务端后台采样，浏览器关闭后继续记录；点保留 WGS-84 原始坐标。
 		`CREATE TABLE IF NOT EXISTS location_tracks(

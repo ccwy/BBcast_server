@@ -57,15 +57,10 @@ type Manager struct {
 	cappedResults map[string]cappedResult
 }
 
+// New 只登记统一临时目录不预建：首次开始录音时懒创建。
 func New(dir string, store *media.Store) (*Manager, error) {
 	if store == nil {
 		return nil, errors.New("recording: 缺少媒体库")
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	if fi, err := os.Lstat(dir); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
-		_ = os.Chmod(dir, 0o700)
 	}
 	return &Manager{media: store, dir: dir, sessions: map[string]*session{}, cappedResults: map[string]cappedResult{}}, nil
 }
@@ -91,6 +86,10 @@ func (m *Manager) Start(tenantID, deviceID, name string) error {
 		name = "录音-" + time.Now().Format("20060102-150405")
 	}
 	delete(m.cappedResults, deviceID)
+	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(m.dir, 0o700)
 	f, err := os.CreateTemp(m.dir, "rec-*.wav")
 	if err != nil {
 		return err
@@ -268,7 +267,7 @@ func wavHeader(dataLen uint32, sampleRate int) []byte {
 	return b
 }
 
-// DefaultDir 返回录音临时目录；正式文件仍由媒体库写入 data/media。
+// DefaultDir 返回录音临时目录（统一临时目录 <data>/tmp）；正式文件仍由媒体库写入 data/media。
 func DefaultDir(dataDir string) string {
-	return filepath.Join(dataDir, "recordings-tmp")
+	return filepath.Join(dataDir, "tmp")
 }

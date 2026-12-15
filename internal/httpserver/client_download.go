@@ -685,7 +685,7 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 		finalURL = resp.Request.URL.String()
 	}
 
-	if err := os.MkdirAll(s.Cfg.ClientAPKDir, 0o755); err != nil {
+	if err := os.MkdirAll(s.Cfg.ClientAPKDir, 0o700); err != nil {
 		resp.Body.Close()
 		return "", 0, fmt.Errorf("创建升级包目录失败: %w", err)
 	}

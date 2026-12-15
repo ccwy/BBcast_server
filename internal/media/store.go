@@ -35,8 +35,11 @@ type Item struct {
 // Store 管理媒体文件与索引：文件本体落在 <data>/media/，索引写 SQLite 的 media 表。
 // 早期版本把索引单独存成 media/index.json，重启后只靠这个 JSON 恢复，现在统一由数据库负责。
 type Store struct {
+	// dir 媒体持久目录 <data>/media，懒创建（首次保存成品时）。
 	dir string
-	db  *sql.DB
+	// tmpDir 统一临时目录 <data>/tmp：预览溢出文件放这里（preview-*），懒创建。
+	tmpDir string
+	db     *sql.DB
 
 	// items 媒体索引内存缓存：列表查询走内存，Save/Delete/Rename/清理时失效重载。
 	mu     sync.Mutex
@@ -144,20 +147,18 @@ func ensureMediaDir(dir string) error {
 	return nil
 }
 
-func New(dir string, db *sql.DB) (*Store, error) {
+// New 只登记目录不预建 media/：首次保存成品时才懒创建；已存在的旧目录收紧 0700。
+func New(dir, tmpDir string, db *sql.DB) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("media: 缺少 SQLite 连接")
 	}
-	if err := ensureMediaDir(dir); err != nil {
-		return nil, err
-	}
-	// 已存在的子目录一并收紧到 0700（旧版本以 0755 创建）。
-	for _, sub := range []string{"recordings", "camera", "screenshots", "tmp"} {
-		if fi, err := os.Lstat(filepath.Join(dir, sub)); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
-			_ = os.Chmod(filepath.Join(dir, sub), 0o700)
+	for _, sub := range []string{"", "recordings", "camera", "screenshots"} {
+		p := filepath.Join(dir, sub)
+		if fi, err := os.Lstat(p); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+			_ = os.Chmod(p, 0o700)
 		}
 	}
-	s := &Store{dir: dir, db: db}
+	s := &Store{dir: dir, tmpDir: tmpDir, db: db}
 	s.importLegacyIndex()
 	// 相册预览临时文件定时清理：启动先清一轮，之后每 10 分钟清超过 1 小时的
 	s.CleanupGalleryTemp(time.Hour)
@@ -324,16 +325,19 @@ func (s *Store) saveSized(name, kind, source, ext string, r io.Reader, maxBytes,
 		fileName = filepath.ToSlash(filepath.Join("camera", fileName))
 		full = filepath.Join(dir, id+"."+ext)
 	} else if source == "gallery" || source == "gallery-thumb" || source == "files" {
-		// 相册预览/缩略图与文件管理器下载/预览抓取是临时文件，放在 <data>/media/tmp/，
-		// 预览关闭时前端主动删，另有定时清理兜底。
-		dir := filepath.Join(s.dir, "tmp")
-		if err := ensureMediaDir(dir); err != nil {
+		// 相册预览/缩略图与文件管理器下载/预览抓取是临时文件，放统一临时目录
+		// <data>/tmp/preview-*，预览关闭时前端主动删，另有定时清理兜底。
+		// file_name 记 tmp/preview-<id>.<ext>，pathFor 据此映射到 tmpDir。
+		if err := ensureMediaDir(s.tmpDir); err != nil {
 			return Item{}, err
 		}
-		fileName = filepath.ToSlash(filepath.Join("tmp", fileName))
-		full = filepath.Join(dir, id+"."+ext)
+		fileName = filepath.ToSlash(filepath.Join("tmp", "preview-"+fileName))
+		full = filepath.Join(s.tmpDir, "preview-"+id+"."+ext)
 	} else {
 		full = filepath.Join(s.dir, fileName)
+	}
+	if err := ensureMediaDir(filepath.Dir(full)); err != nil {
+		return Item{}, err
 	}
 	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -563,6 +567,11 @@ func (s *Store) Get(id string) (Item, string, bool) {
 // pathFor 返回媒体实际路径：优先使用数据库记录的 file_name，旧记录回退到 id.ext。
 func (s *Store) pathFor(it Item) string {
 	if name := strings.TrimSpace(it.FileName); name != "" {
+		// 预览临时文件记 tmp/preview-*，实际在统一临时目录 <data>/tmp。
+		if strings.HasPrefix(name, "tmp/preview-") {
+			base := filepath.Base(filepath.FromSlash(name))
+			return filepath.Join(s.tmpDir, base)
+		}
 		full := filepath.Join(s.dir, filepath.FromSlash(name))
 		if rel, err := filepath.Rel(s.dir, full); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 			return full
@@ -696,11 +705,10 @@ func (s *Store) Rename(id, name string) bool {
 	return n > 0
 }
 
-// TmpDir 返回媒体临时目录 <data>/media/tmp/（中转分片等临时文件统一放这里，便于定时清理）。
+// TmpDir 返回统一临时目录 <data>/tmp（懒创建）。
 func (s *Store) TmpDir() string {
-	dir := filepath.Join(s.dir, "tmp")
-	_ = ensureMediaDir(dir)
-	return dir
+	_ = ensureMediaDir(s.tmpDir)
+	return s.tmpDir
 }
 
 // CleanupGalleryTemp 清理超过 maxAge 的相册/文件预览下载临时文件（索引 + 磁盘 + tmp 目录孤儿文件）。
@@ -723,15 +731,16 @@ func (s *Store) CleanupGalleryTemp(maxAge time.Duration) int {
 			log.Printf("[媒体] 定时清理预览/下载临时文件 %d 个", len(ids))
 		}
 	}
-	// tmp 目录里没有索引的孤儿文件（崩溃/旧版本遗留）同样按年龄清
+	// 统一临时目录里没有索引的 preview-* 孤儿文件（崩溃遗留）同样按年龄清；
+	// 目录与中转/录音/推送共用，只认 preview- 前缀，不误删别人的临时文件。
 	n := 0
-	entries, _ := os.ReadDir(filepath.Join(s.dir, "tmp"))
+	entries, _ := os.ReadDir(s.tmpDir)
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "preview-") {
 			continue
 		}
 		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
-			if os.Remove(filepath.Join(s.dir, "tmp", e.Name())) == nil {
+			if os.Remove(filepath.Join(s.tmpDir, e.Name())) == nil {
 				n++
 			}
 		}

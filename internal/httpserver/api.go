@@ -737,7 +737,21 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusInternalServerError, "打开升级包失败")
 		return
 	}
-	sha, size, err := s.Art.Save(f)
+	// 在线推送内存优先（超阈值走统一临时目录）；有离线目标排队补发才落 artifacts/ 持久化。
+	persist := false
+	for _, dev := range targets {
+		if !s.H.IsOnline(dev.ID) {
+			persist = true
+			break
+		}
+	}
+	var sha string
+	var size int64
+	if persist {
+		sha, size, err = s.Art.Save(f)
+	} else {
+		sha, size, err = s.Art.SaveTemp(f)
+	}
 	f.Close()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存升级包失败")
@@ -751,7 +765,7 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 	pkg, ver := apkmeta.PackageName(path)
 	art := store.Artifact{
 		ID: store.NewID(), TenantID: sess.TenantID, SHA256: sha, Size: size, Name: name,
-		Pkg: pkg, VerName: ver, CreatedAt: time.Now(), CreatedBy: sess.UserID,
+		Pkg: pkg, VerName: ver, CreatedAt: time.Now(), CreatedBy: sess.UserID, Persisted: persist,
 	}
 	if err := s.St.CreateArtifact(art); err != nil {
 		writeErr(w, http.StatusInternalServerError, "登记制品失败")
@@ -1124,13 +1138,22 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 }
 
 func (s *Server) handlePushUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session, rec store.PushRecord) {
-	sha, size, err := s.Art.Save(r.Body)
+	// 设备在线内存优先；离线排队才落 artifacts/ 持久化等上线补发。
+	persist := !s.H.IsOnline(rec.DeviceID)
+	var sha string
+	var size int64
+	var err error
+	if persist {
+		sha, size, err = s.Art.Save(r.Body)
+	} else {
+		sha, size, err = s.Art.SaveTemp(r.Body)
+	}
 	if err != nil {
 		s.failPush(rec, "保存安装包失败："+err.Error())
 		writeErr(w, http.StatusInternalServerError, "save failed")
 		return
 	}
-	s.completePushUpload(w, rec, sess, sha, size)
+	s.completePushUpload(w, rec, sess, sha, size, persist)
 }
 
 // handlePushChunk 分片上传安装包：浏览器按 2MB 分片 POST 原始字节，最后一片 finish=1 时合并校验。
@@ -1143,6 +1166,11 @@ func (s *Server) handlePushChunk(w http.ResponseWriter, r *http.Request, sess *a
 	appendChunk := r.URL.Query().Get("append") == "1"
 	finish := r.URL.Query().Get("finish") == "1"
 	part := pushPartPath(rec.ID)
+	if err := ensureRelayTmpDir(); err != nil {
+		s.failPush(rec, "创建临时目录失败："+err.Error())
+		writeErr(w, http.StatusInternalServerError, "open failed")
+		return
+	}
 	flags := os.O_CREATE | os.O_WRONLY
 	if appendChunk {
 		flags |= os.O_APPEND
@@ -1177,7 +1205,14 @@ func (s *Server) handlePushChunk(w http.ResponseWriter, r *http.Request, sess *a
 		writeErr(w, http.StatusInternalServerError, "open part failed")
 		return
 	}
-	sha, size, err := s.Art.Save(src)
+	persist := !s.H.IsOnline(rec.DeviceID)
+	var sha string
+	var size int64
+	if persist {
+		sha, size, err = s.Art.Save(src)
+	} else {
+		sha, size, err = s.Art.SaveTemp(src)
+	}
 	src.Close()
 	os.Remove(part)
 	if err != nil {
@@ -1185,7 +1220,7 @@ func (s *Server) handlePushChunk(w http.ResponseWriter, r *http.Request, sess *a
 		writeErr(w, http.StatusInternalServerError, "save failed")
 		return
 	}
-	s.completePushUpload(w, rec, sess, sha, size)
+	s.completePushUpload(w, rec, sess, sha, size, persist)
 }
 
 func pushPartPath(id string) string { return relayTmpPath("bbcast-push-" + id + ".part") }
@@ -1200,12 +1235,13 @@ func (s *Server) failPush(rec store.PushRecord, note string) {
 	log.Printf("[推送] 失败 name=%s push=%s：%s", rec.Name, rec.ID, note)
 }
 
-// completePushUpload 安装包落盘后的公共收尾：登记制品、更新状态、下发设备并刷新网页。
-func (s *Server) completePushUpload(w http.ResponseWriter, rec store.PushRecord, sess *auth.Session, sha string, size int64) {
-	pkg, ver := apkmeta.PackageName(s.Art.Path(sha))
+// completePushUpload 安装包保存后的公共收尾：登记制品、更新状态、下发设备并刷新网页。
+// persist=true 表示本体已落 artifacts/（离线排队），元数据同步入库供跨重启补发。
+func (s *Server) completePushUpload(w http.ResponseWriter, rec store.PushRecord, sess *auth.Session, sha string, size int64, persist bool) {
+	pkg, ver := apkmeta.PackageName(s.Art.LocalPath(sha))
 	art := store.Artifact{
 		ID: store.NewID(), TenantID: sess.TenantID, SHA256: sha, Size: size, Name: rec.Name,
-		Pkg: pkg, VerName: ver, CreatedAt: time.Now(), CreatedBy: sess.UserID,
+		Pkg: pkg, VerName: ver, CreatedAt: time.Now(), CreatedBy: sess.UserID, Persisted: persist,
 	}
 	s.St.CreateArtifact(art)
 	s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {

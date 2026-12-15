@@ -20,9 +20,10 @@ import (
 // 存储分层（按需求）：
 //   - SQLite（持久化，<data>/bbcast.db，随 Docker 卷持久）：users 登录用户、devices 设备指纹(公钥)/登录时间/基础信息、
 //     enroll_codes 一次性入网码、settings 控制台配置、pushes 安装记录（按设备，删设备级联删除）。
-//   - 内存（不持久化）：artifacts（制品元数据）、locations（设备上报定位）——
-//     这些是运行期/展示态数据，设备每次上报即可，重启丢失可接受。
-//   - 文件（直接落盘，随卷持久）：制品(APK)本体 artifacts/、媒体文件本体 media/、公私钥证书 certs/。
+//   - 内存（不持久化）：在线推送制品元数据、locations（设备上报定位）——
+//     这些是运行期/展示态数据，重启丢失可接受；离线排队制品元数据入 artifacts 表。
+//   - 文件（直接落盘，随卷持久）：离线排队制品本体 artifacts/（在线推送内存优先、
+//     超阈值走统一临时目录 tmp/）、媒体文件本体 media/、公私钥证书 certs/。
 //     媒体索引与审计流水也都在 SQLite 里（media / audit 表），不再生成 media/index.json、audit.jsonl。
 type Store struct {
 	db  *sql.DB
@@ -87,6 +88,7 @@ func Load(dir string) (*Store, error) {
 	_, _ = db.Exec(`UPDATE devices SET online=0`)
 	s.loadDevices()
 	s.loadPushes()
+	s.loadArtifacts()
 	s.loadMeta()
 	// 老版本把审计写在 data/audit.jsonl，这里一次性导入数据库并删掉旧文件。
 	s.importLegacyAuditLog()
@@ -627,8 +629,33 @@ func (s *Store) MarkEnrollCodeUsed(hash string) error {
 	return err
 }
 
-// ================= Artifacts（内存：APK 本体落盘 artifacts/，元数据运行期）=================
+// ================= Artifacts（在线内存；离线排队本体落 artifacts/ + 元数据入库）=================
+func (s *Store) loadArtifacts() {
+	rows, err := s.db.Query(`SELECT id,tenant_id,sha256,size,COALESCE(name,''),COALESCE(pkg,''),COALESCE(ver_name,''),created_at,COALESCE(created_by,'') FROM artifacts`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a Artifact
+		var ms int64
+		if err := rows.Scan(&a.ID, &a.TenantID, &a.SHA256, &a.Size, &a.Name, &a.Pkg, &a.VerName, &ms, &a.CreatedBy); err != nil {
+			continue
+		}
+		a.CreatedAt = msToTime(ms)
+		a.Persisted = true
+		s.artifacts = append(s.artifacts, a)
+	}
+}
+
 func (s *Store) CreateArtifact(a Artifact) error {
+	if a.Persisted {
+		if _, err := s.db.Exec(
+			`INSERT OR REPLACE INTO artifacts(id,tenant_id,sha256,size,name,pkg,ver_name,created_at,created_by) VALUES(?,?,?,?,?,?,?,?,?)`,
+			a.ID, a.TenantID, a.SHA256, a.Size, a.Name, a.Pkg, a.VerName, timeToMs(a.CreatedAt), a.CreatedBy); err != nil {
+			return err
+		}
+	}
 	s.memMu.Lock()
 	s.artifacts = append(s.artifacts, a)
 	s.memMu.Unlock()
@@ -642,6 +669,9 @@ func (s *Store) DeleteArtifact(id string) (Artifact, bool) {
 	for i, a := range s.artifacts {
 		if a.ID == id {
 			s.artifacts = append(s.artifacts[:i], s.artifacts[i+1:]...)
+			if a.Persisted {
+				_, _ = s.db.Exec(`DELETE FROM artifacts WHERE id=?`, id)
+			}
 			return a, true
 		}
 	}

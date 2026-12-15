@@ -62,9 +62,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("服务端证书不可用，拒绝启动: %v", err)
 	}
-	if err := ensureSecureDir(cfg.ClientAPKDir); err != nil {
-		log.Fatalf("创建客户端升级包目录失败（%s）: %v", cfg.ClientAPKDir, err)
-	}
+	// client-apk 不启动预建：首次下载升级包时懒创建。
 	if cfg.ClientAPKURL != "" {
 		log.Printf("[升级包] 目录=%s 预置下载地址=%s", cfg.ClientAPKDir, cfg.ClientAPKURL)
 	} else {
@@ -110,12 +108,14 @@ func main() {
 		}
 	}
 
-	art, err := artifact.New(filepath.Join(cfg.DataDir, "artifacts"))
+	// 统一临时目录 <data>/tmp：中转/推送分片/录音临时/预览溢出共用，懒创建不预建。
+	relayTmp := filepath.Join(cfg.DataDir, "tmp")
+	art, err := artifact.New(filepath.Join(cfg.DataDir, "artifacts"), relayTmp)
 	if err != nil {
 		log.Fatalf("初始化制品目录失败: %v", err)
 	}
 
-	mediaStore, err := media.New(filepath.Join(cfg.DataDir, "media"), st.DB())
+	mediaStore, err := media.New(filepath.Join(cfg.DataDir, "media"), relayTmp, st.DB())
 	if err != nil {
 		log.Fatalf("初始化媒体目录失败: %v", err)
 	}
@@ -203,14 +203,11 @@ func main() {
 	agentSrv.OnDeviceOnline = srv.DeliverPendingNotify
 	// 上传任务/租约只存在内存：进程重启后旧任务全部作废，上次留下的临时分片也必须清掉，
 	// 客户端不能用旧 uploadId/offset 续传，只能重新发起命令从头上传。
-	relayTmp := filepath.Join(cfg.DataDir, "tmp")
-	if err := ensureSecureDir(relayTmp); err != nil {
-		log.Fatalf("创建中转临时目录失败（%s）: %v", relayTmp, err)
-	}
 	httpserver.SetRelayTmpDir(relayTmp)
 	if n := httpserver.CleanupOrphanMediaUploads(); n > 0 {
-		log.Printf("[媒体] 已清理上次进程遗留的临时上传文件 %d 个", n)
+		log.Printf("[临时] 已清理上次进程遗留的临时文件 %d 个", n)
 	}
+	cleanupLegacyTmpDirs(cfg.DataDir)
 	httpserver.StartMediaLeaseJanitor()
 	// 服务重启后恢复未结束的轨迹采样；轨迹的采样/落库都在服务端，不依赖浏览器。
 	srv.ResumeTracks()
@@ -331,6 +328,22 @@ func (c *limitedConn) Close() error {
 	err := c.Conn.Close()
 	c.once.Do(c.release)
 	return err
+}
+
+// cleanupLegacyTmpDirs 启动清理旧版分散的临时目录残留（已统一到 <data>/tmp）：
+// artifacts/tmp、media/tmp、recordings-tmp 整目录删除，里面的都是进程内临时文件。
+func cleanupLegacyTmpDirs(dataDir string) {
+	for _, rel := range []string{filepath.Join("artifacts", "tmp"), filepath.Join("media", "tmp"), "recordings-tmp"} {
+		p := filepath.Join(dataDir, rel)
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		if err := os.RemoveAll(p); err != nil {
+			log.Printf("[临时] 清理旧临时目录 %s 失败: %v", p, err)
+		} else {
+			log.Printf("[临时] 已清理旧临时目录 %s（已统一到 %s）", p, filepath.Join(dataDir, "tmp"))
+		}
+	}
 }
 
 // ensureSecureDir 创建目录并收紧为 0700（证书/升级包/数据目录含敏感文件）。

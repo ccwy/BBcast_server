@@ -19,7 +19,7 @@ func newTestStore(t *testing.T) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	m, err := New(dir, st.DB())
+	m, err := New(filepath.Join(dir, "media"), filepath.Join(dir, "tmp"), st.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,5 +165,54 @@ func TestCameraSubdirAndGalleryTempCleanup(t *testing.T) {
 	}
 	if _, _, ok := s.Get(cam.ID); !ok {
 		t.Fatal("camera item wrongly cleaned")
+	}
+}
+
+func TestMediaLazyCreateAndPreviewTmpUnified(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mediaDir := filepath.Join(dir, "media")
+	tmpDir := filepath.Join(dir, "tmp")
+	s, err := New(mediaDir, tmpDir, st.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{mediaDir, tmpDir} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Fatalf("New 不应预建 %s", d)
+		}
+	}
+	// 预览超内存限额走统一 tmp/preview-*，不建 media/
+	big := make([]byte, memPreviewCap+1)
+	it, err := s.SaveSized("big.jpg", "photo", "gallery", "jpg", bytes.NewReader(big), int64(len(big)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, full, ok := s.Get(it.ID)
+	if !ok {
+		t.Fatal("预览文件应可取")
+	}
+	if filepath.Dir(full) != tmpDir || !strings.HasPrefix(filepath.Base(full), "preview-") {
+		t.Fatalf("预览溢出落点=%s, want %s/preview-*", full, tmpDir)
+	}
+	if _, err := os.Stat(mediaDir); !os.IsNotExist(err) {
+		t.Fatal("预览溢出不应建 media/")
+	}
+	if !s.Delete(it.ID) {
+		t.Fatal("删除预览应成功")
+	}
+	if _, err := os.Stat(full); !os.IsNotExist(err) {
+		t.Fatal("删除后预览文件应不存在")
+	}
+	// 成品保存才懒建 media/camera
+	if _, err := s.Save("a.jpg", "photo", "camera", "jpg", strings.NewReader("hi"), 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(filepath.Join(mediaDir, "camera")); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("media/camera perm err=%v", err)
 	}
 }

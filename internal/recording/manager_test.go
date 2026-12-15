@@ -18,7 +18,7 @@ func TestManagerWritesWAVAndSavesMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	mstore, err := media.New(filepath.Join(dataDir, "media"), st.DB())
+	mstore, err := media.New(filepath.Join(dataDir, "media"), filepath.Join(dataDir, "tmp"), st.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
