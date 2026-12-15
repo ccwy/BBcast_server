@@ -151,6 +151,13 @@ function openLightbox(src, kind, name, onClose, onNoPicture) {
     elements: [{ href: src, type: kind, title: name || '' }],
     autoplayVideos: true,
     loop: false,
+    // GLightbox 视频默认从 cdn.plyr.io 加载 Plyr，会被 CSP 'self' 拦截；
+    // Plyr 本地 vendoring（webassets/lib/plyr.*），图标与 blank 视频也指本地，不放宽 CSP。
+    plyr: {
+      css: '/web/lib/plyr.css',
+      js: '/web/lib/plyr.js',
+      config: { iconUrl: '/web/lib/plyr.svg', blankVideo: '/web/lib/plyr-blank.mp4' },
+    },
   });
   lb.on('close', () => { if (onClose) onClose(); lb.destroy(); });
   lb.open();

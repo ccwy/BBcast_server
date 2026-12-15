@@ -113,6 +113,7 @@ var contentTypes = map[string]string{
 	".woff":  "font/woff",
 	".woff2": "font/woff2",
 	".ttf":   "font/ttf",
+	".mp4":   "video/mp4",
 }
 
 func (s *Server) Serve(w http.ResponseWriter, r *http.Request, name string) bool {
