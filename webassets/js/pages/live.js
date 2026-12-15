@@ -70,8 +70,7 @@ async function logServerRtcHealth() {
     const turn = h.turn || {};
     if (h.status === 'ok') {
       const relays = (turn.checks || []).map(c => c.family + ' ' + c.relay).join('，');
-      const checked = turn.checkedAt ? ' · 自检 ' + new Date(turn.checkedAt).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-      diagEvent('[服务端] RTC 正常 · 信令=' + h.signaling + ' · TURN ' + (relays || '已就绪') + checked);
+      diagEvent('[服务端] RTC 正常 · 信令=' + h.signaling + ' · TURN ' + (relays || '已就绪'));
     } else if (h.status === 'stun_only') {
       diagEvent('[服务端] RTC 仅 STUN · TURN 未启用' + (turn.publicIp ? '' : '（TURN_PUBLIC_IP 为空）'));
     } else {

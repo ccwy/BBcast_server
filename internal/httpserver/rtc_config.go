@@ -39,9 +39,8 @@ func (s *Server) handleRTCConfig(w http.ResponseWriter, r *http.Request, _ *auth
 	})
 }
 
-// handleRTCHealth 现场重跑一次 TURN 自检再返回（10 秒内复用上次结果防刷）。
-// 此前只返回启动自检快照，DDNS 换 IP 后日志里的 relay IP 永远是启动时的旧地址，
-// 与实际分配（relayGenerator 定期重解析域名）脱节，看起来像没更新。
+// handleRTCHealth 每次请求现场重跑 TURN 自检（自检内强制重解析域名）再返回，
+// 日志每次出现都是当前 relay IP；此前只返回启动自检快照，DDNS 换 IP 后不更新。
 func (s *Server) handleRTCHealth(w http.ResponseWriter, r *http.Request, _ *auth.Session) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -56,11 +55,9 @@ func (s *Server) handleRTCHealth(w http.ResponseWriter, r *http.Request, _ *auth
 	relayMin, relayMax := s.Cfg.TURNMinPort, s.Cfg.TURNMaxPort
 	if s.Turn != nil {
 		if turnEnabled {
-			if _, _, t := s.Turn.LastCheck(); t.IsZero() || time.Since(t) >= 10*time.Second {
-				ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-				_, _ = s.Turn.SelfCheck(ctx)
-				cancel()
-			}
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			_, _ = s.Turn.SelfCheck(ctx)
+			cancel()
 		}
 		if e := s.Turn.InitError(); e != "" {
 			checkErr = "TURN 启动失败: " + e
