@@ -188,37 +188,40 @@ func safeDownloadClient(timeout time.Duration, allowPrivate bool) *http.Client {
 }
 
 // ===== Chrome 浏览器下载请求头 =====
-// APK 文件下载与 Release 页面抓取按真实 Chrome（Windows 版，当前稳定版
-// 159）点击下载链接的导航请求发头：UA 与 sec-ch-ua 品牌/版本一致，
+// APK 文件下载与 Release 页面抓取按真实 Chrome（Android 版 159，
+// Pixel 10）导航请求发头（yu 提供的真实浏览器请求头截图）：UA 与
+// sec-ch-ua 品牌/版本/平台一致，
 // Accept/Accept-Language/Sec-Fetch-* 与浏览器导航一致。GitHub API 请求
 // 不走这套（见 githubReleaseAssetsFromAPI，保留 API 必要头）。
 // 注意：请求头顺序、TLS 指纹（JA3/JA4）与 HTTP/2 参数仍是 Go 的，
 // 无法靠请求头变成真 Chrome；Host/Connection 由 Go 传输层自动发。
 const (
-	chromeUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
-	chromeSecChUA   = `"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"`
+	chromeUserAgent = "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
+	chromeSecChUA   = `"Google Chrome";v="159", "Not(A)Brand";v="8", "Chromium";v="159"`
 )
 
 // setChromeDownloadHeaders 给文件下载/页面导航请求设置 Chrome 请求头。
-// site 为 Sec-Fetch-Site：文件下载多为跨站跳转（cross-site），
-// Release 页面按地址栏/书签打开记 none。
-func setChromeDownloadHeaders(req *http.Request, site string) {
+// Cookie 为站点专属，不复制。
+func setChromeDownloadHeaders(req *http.Request) {
 	h := req.Header
 	h.Set("User-Agent", chromeUserAgent)
-	h.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
-	h.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+	h.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
+	h.Set("Accept-Language", "zh-CN,zh;q=0.9")
 	// 与 Chrome 一致地广告 br/zstd；Go 标准库解不了这两种编码，
 	// 由 chromeEncodingTransport 在服务端真回 br/zstd 时自动改
 	// gzip/deflate 重发一次，gzip/deflate 则在传输层透明解压。
 	h.Set("Accept-Encoding", "gzip, deflate, br, zstd")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Dnt", "1")
+	h.Set("Pragma", "no-cache")
 	h.Set("Upgrade-Insecure-Requests", "1")
 	h.Set("Sec-Fetch-Dest", "document")
 	h.Set("Sec-Fetch-Mode", "navigate")
-	h.Set("Sec-Fetch-Site", site)
+	h.Set("Sec-Fetch-Site", "same-origin")
 	h.Set("Sec-Fetch-User", "?1")
 	h.Set("Sec-CH-UA", chromeSecChUA)
-	h.Set("Sec-CH-UA-Mobile", "?0")
-	h.Set("Sec-CH-UA-Platform", `"Windows"`)
+	h.Set("Sec-CH-UA-Mobile", "?1")
+	h.Set("Sec-CH-UA-Platform", `"Android"`)
 	h.Set("Priority", "u=0, i")
 }
 
@@ -560,7 +563,7 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 		if err != nil {
 			return nil, err
 		}
-		setChromeDownloadHeaders(req, "cross-site")
+		setChromeDownloadHeaders(req)
 		return req, nil
 	}
 	// 初始请求对瞬时错误（网络抖动、429/502/503/504）重试几次，
@@ -729,7 +732,7 @@ func downloadSingleStream(ctx context.Context, c *http.Client, target string, tm
 	if err != nil {
 		return 0, err
 	}
-	setChromeDownloadHeaders(req, "cross-site")
+	setChromeDownloadHeaders(req)
 	resp, err := c.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("下载失败: %w", err)
@@ -843,7 +846,7 @@ func downloadRangeOnce(ctx context.Context, c *http.Client, target string, start
 	if err != nil {
 		return 0, err
 	}
-	setChromeDownloadHeaders(req, "cross-site")
+	setChromeDownloadHeaders(req)
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 	resp, err := c.Do(req)
 	if err != nil {
@@ -1299,7 +1302,7 @@ func githubReleaseAssetsFromHTML(ctx context.Context, page, owner, repo string, 
 	if e != nil {
 		return nil, e
 	}
-	setChromeDownloadHeaders(req, "none")
+	setChromeDownloadHeaders(req)
 	resp, e := safeDownloadClient(60*time.Second, allowPrivate).Do(req)
 	if e != nil {
 		return nil, e

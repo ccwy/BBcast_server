@@ -301,26 +301,31 @@ func TestChromeDownloadHeaders(t *testing.T) {
 		t.Fatalf("gzip 解压落盘不一致: %v", err)
 	}
 	want := map[string]string{
-		"User-Agent":                chromeUserAgent,
-		"Accept-Language":           "zh-CN,zh;q=0.9,en;q=0.8",
+		"User-Agent":                "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36",
+		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+		"Accept-Language":           "zh-CN,zh;q=0.9",
 		"Accept-Encoding":           "gzip, deflate, br, zstd",
+		"Cache-Control":             "no-cache",
+		"Dnt":                       "1",
+		"Pragma":                    "no-cache",
 		"Upgrade-Insecure-Requests": "1",
 		"Sec-Fetch-Dest":            "document",
 		"Sec-Fetch-Mode":            "navigate",
-		"Sec-Fetch-Site":            "cross-site",
+		"Sec-Fetch-Site":            "same-origin",
 		"Sec-Fetch-User":            "?1",
-		"Sec-Ch-Ua":                 chromeSecChUA,
-		"Sec-Ch-Ua-Mobile":          "?0",
-		"Sec-Ch-Ua-Platform":        `"Windows"`,
+		"Sec-Ch-Ua":                 `"Google Chrome";v="159", "Not(A)Brand";v="8", "Chromium";v="159"`,
+		"Sec-Ch-Ua-Mobile":          "?1",
+		"Sec-Ch-Ua-Platform":        `"Android"`,
 		"Priority":                  "u=0, i",
+		"Cookie":                    "",
 	}
 	for k, v := range want {
 		if got.Get(k) != v {
 			t.Errorf("请求头 %s=%q want %q", k, got.Get(k), v)
 		}
 	}
-	if !strings.Contains(got.Get("Accept"), "text/html") || !strings.Contains(chromeUserAgent, "Chrome/159.0.0.0") {
-		t.Errorf("Accept/UA 不像 Chrome: %q %q", got.Get("Accept"), chromeUserAgent)
+	if chromeUserAgent != want["User-Agent"] || chromeSecChUA != want["Sec-Ch-Ua"] {
+		t.Errorf("Chrome 常量与截图不一致: %q %q", chromeUserAgent, chromeSecChUA)
 	}
 }
 
