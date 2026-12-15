@@ -516,6 +516,9 @@
     <string name="perm_screenshot">Screenshot</string>
     <string name="perm_accessibility">Accessibility</string>
     <string name="perm_boot">Start on boot</string>
+    <string name="perm_unused_app">Pause unused app activity</string>
+    <string name="perm_unused_off">Off</string>
+    <string name="perm_unused_on">On</string>
     <string name="perm_sms_read_only">Read only authorized</string>
     <string name="perm_sms_send_only">Send only authorized</string>
 </resources>

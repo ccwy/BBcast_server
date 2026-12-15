@@ -56,6 +56,38 @@ object Perms {
         ((Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility) && Build.VERSION.SDK_INT >= 30) ||
             Adb.isAuthorized(ctx)
 
+    /**
+     * 暂停闲置应用活动（自动回收权限/休眠）是否已关闭：Android 11+ 系统默认开启，
+     * 长期不用会回收通知/定位等权限并停后台；isAutoRevokeWhitelisted=true 表示已豁免（开关关）。
+     * Android 10 及以下平台无此开关（Play 回移植无法用平台 API 检测），按不适用处理不显示该项。
+     */
+    fun unusedAppDisabled(ctx: Context): Boolean =
+        Build.VERSION.SDK_INT < 30 || try { ctx.packageManager.isAutoRevokeWhitelisted } catch (_: Exception) { false }
+
+    @Volatile private var unusedAutoTriedAt = 0L
+
+    /**
+     * 有 ADB 时自动 shell 关闭暂停闲置应用活动；无 ADB 不动（点击走设置页手动关）。
+     * 同步执行 shell，调用方放后台线程；1 小时冷却防重连反复执行，已关闭直接返回。
+     */
+    fun ensureUnusedAppDisabled(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 30 || unusedAppDisabled(ctx)) return
+        val now = System.currentTimeMillis()
+        if (now - unusedAutoTriedAt < 3600_000L) return
+        if (!Adb.isAuthorized(ctx)) return
+        unusedAutoTriedAt = now
+        val pkg = ctx.packageName
+        // appops 两条：包级与 uid 级都设 ignore，覆盖不同 ROM 的判定口径；
+        // Android 12+ 再清一次休眠状态。单条失败不中断，最后以白名单状态复核为准。
+        val cmds = mutableListOf(
+            "cmd appops set $pkg AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore",
+            "cmd appops set --uid $pkg AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore",
+        )
+        if (Build.VERSION.SDK_INT >= 31) cmds += "cmd app_hibernation set-hibernating $pkg false"
+        for (c in cmds) runCatching { Adb.exec(ctx, c) }
+        Diag.log("[权限] 暂停闲置应用活动自动关闭" + if (unusedAppDisabled(ctx)) "成功" else "失败，待手动关闭")
+    }
+
     /** 通讯录：读取与写入都需要（新增/删除联系人才可用） */
     fun contactsGranted(ctx: Context): Boolean =
         granted(ctx, Manifest.permission.READ_CONTACTS) && granted(ctx, Manifest.permission.WRITE_CONTACTS)
@@ -117,6 +149,13 @@ object Perms {
         val adb = Adb.status(ctx)
         items.add(Item("adb", ctx.getString(R.string.adb_perm_name), adb.auth == Adb.Auth.AUTHORIZED, ctx.getString(adb.detail), detailCode = "adb_" + adb.code, nameRes = R.string.adb_perm_name))
         items.add(Item("boot", ctx.getString(R.string.perm_boot), true, nameRes = R.string.perm_boot))
+        // 暂停闲置应用活动：Android 11+ 才有此系统开关；granted=已关闭（不会被回收权限）
+        if (Build.VERSION.SDK_INT >= 30) {
+            val off = unusedAppDisabled(ctx)
+            items.add(Item("unused_app", ctx.getString(R.string.perm_unused_app), off,
+                detail = ctx.getString(if (off) R.string.perm_unused_off else R.string.perm_unused_on),
+                detailCode = if (off) "unused_off" else "unused_on", nameRes = R.string.perm_unused_app))
+        }
         return items
     }
 
@@ -178,7 +217,7 @@ object Perms {
 
     private val REQUESTABLE = setOf(
         "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
-        "location", "background_location", "notify_read", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb",
+        "location", "background_location", "notify_read", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb", "unused_app",
     )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */

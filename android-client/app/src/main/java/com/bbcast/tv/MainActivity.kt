@@ -369,7 +369,27 @@ class MainActivity : Activity() {
             }
             "screen" -> launchScreenShare()
             "adb" -> authorizeAdb()
+            "unused_app" -> openUnusedAppSettings()
             else -> Diag.log("[权限] 未知的网页授权项：$id")
+        }
+    }
+
+    /**
+     * 暂停闲置应用活动：有 ADB 直接 shell 关闭；无 ADB 跳应用权限设置页手动关
+     * （Android 11 在应用权限页、12+ 在应用信息页，AUTO_REVOKE intent 直达，失败退应用详情）。
+     */
+    private fun openUnusedAppSettings() {
+        if (Perms.unusedAppDisabled(this)) { render(); return }
+        if (Adb.isAuthorized(this)) {
+            thread { Perms.ensureUnusedAppDisabled(this); runOnUiThread { if (!isFinishing && !isDestroyed) render() } }
+            return
+        }
+        Diag.log("[权限] 打开暂停闲置应用活动设置")
+        try {
+            startActivity(Intent("android.intent.action.AUTO_REVOKE_PERMISSIONS", Uri.parse("package:$packageName")))
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+            catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
         }
     }
 
@@ -653,6 +673,11 @@ class MainActivity : Activity() {
         small.add(SmallPerm(R.string.perm_battery, emptyArray(),
             KeepAlive.isIgnoringBatteryOptimizations(this),
             action = { KeepAlive.requestIgnoreBatteryOptimizations(this, force = true) }))
+        // 暂停闲置应用活动（Android 11+）：开关亮=已关闭不会被回收；点击有 ADB 自动关、无 ADB 跳设置页
+        if (Build.VERSION.SDK_INT >= 30) {
+            small.add(SmallPerm(R.string.perm_unused_app, emptyArray(),
+                Perms.unusedAppDisabled(this), action = { openUnusedAppSettings() }))
+        }
         small.addAll(listOf(
             // 安装权限和下面的单个小权限放同一组，避免在大权限区单独占一行
             SmallPerm(R.string.perm_install, emptyArray(), canInstall, installAction),
