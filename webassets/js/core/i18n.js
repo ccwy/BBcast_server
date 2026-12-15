@@ -12,18 +12,32 @@ function syncLangCookie(l) {
 syncLangCookie(lang);
 
 // 强制所有可见 Cookie 会话级：反代/浏览器插件插入的持久 Cookie 逐个以
-// 无过期重写覆盖（同名同值、path=/）。页面加载先扫一遍，之后定时扫，
-// 插件中途插入的也能转；重写不触发任何事件、值不变，无循环无刷屏。
+// 无过期重写覆盖（同名同值、path=/）。除 host-only 外，按 hostname 逐级
+// 剥标签对每个父域（至少两段）各发一份 domain=父域，覆盖父域那份持久版
+// （如 _clck 在 .192286.xyz 上，host-only 重写覆盖不了）；IP/localhost 跳过父域。
+// 页面加载先扫一遍，之后定时扫，插件中途插入的也能转；
+// 重写不触发任何事件、值不变，无循环无刷屏。
 // HttpOnly 的 JS 看不到，由服务端中间件回写（见 cookie_session.go）。
+function parentDomains() {
+  const host = location.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host || host === 'localhost' || host.includes(':') || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return [];
+  const labels = host.split('.');
+  const out = [];
+  for (let i = 1; labels.length - i >= 2; i++) out.push(labels.slice(i).join('.'));
+  return out;
+}
 function forceSessionCookies() {
   try {
     const secure = location.protocol === 'https:' ? '; Secure' : '';
+    const domains = ['', ...parentDomains()];
     for (const part of document.cookie.split(';')) {
       const i = part.indexOf('=');
       if (i <= 0) continue;
       const name = part.slice(0, i).trim();
       if (!name) continue;
-      document.cookie = name + '=' + part.slice(i + 1) + '; path=/; SameSite=Lax' + secure;
+      for (const d of domains) {
+        document.cookie = name + '=' + part.slice(i + 1) + '; path=/; SameSite=Lax' + secure + (d ? '; domain=' + d : '');
+      }
     }
   } catch (_) {}
 }

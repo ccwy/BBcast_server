@@ -152,7 +152,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 所有 Cookie 强制会话级（见 cookie_session.go）：响应下发的剥离过期属性，
 	// 请求带来的未知 Cookie（反代/插件插入）回写为会话级。
 	https := s.isHTTPS(r)
-	w = &sessionCookieWriter{ResponseWriter: w, reqCookies: r.Cookies(), https: https}
+	w = &sessionCookieWriter{ResponseWriter: w, reqCookies: r.Cookies(), https: https, host: r.Host}
 	setSecurityHeaders(w, https, r.URL.Path)
 	// 启用 TLS 时公网明文 HTTP 一律 308 跳转 HTTPS（保留方法与请求体语义）；
 	// 私网/回环来源视为反向代理回源或局域网直连，放行明文。
