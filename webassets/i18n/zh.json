@@ -168,7 +168,7 @@
   "install_note": "APK 经服务端中转后推送到设备安装。",
   "install_perm_tip": "设备未授予「安装应用」权限，请在设备上开启后刷新",
   "install_silent": "静默安装",
-  "install_silent_note": "需设备已 root 或具备系统安装权限；不满足时会直接提示失败，不会弹出安装界面。",
+  "install_silent_note": "设备已 root 时自动静默安装；勾选后无 root 也尝试系统安装权限，静默失败回退弹窗安装。",
   "col_name": "名称",
   "col_system": "系统",
   "col_model": "型号",

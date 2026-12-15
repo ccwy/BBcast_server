@@ -54,7 +54,7 @@ object Pushes {
         /** ACTION_VIEW 回退安装启动前该包的 lastUpdateTime（未安装为 -1），用于区分同版本覆盖安装与点击取消 */
         var beforeUpdate: Long = -1,
         var viewShownAt: Long = 0,
-        /** 静默安装：仅 root 或具备系统 INSTALL_PACKAGES 权限时可用，失败不回退到弹窗安装 */
+        /** 静默安装：网页勾选，或设备有 root 时自动；失败回退弹窗并展示原因 */
         var silent: Boolean = false,
     )
 
@@ -305,8 +305,9 @@ object Pushes {
         var installing = list.firstOrNull { it.status == Status.INSTALLING }
         while (installing == null) {
             val next = list.lastOrNull { it.status == Status.WAITING } ?: break
-            if (next.silent) {
-                // 静默安装：后台执行，不再走系统安装确认页
+            if (next.silent || rootMayBeAvailable()) {
+                // 静默安装：网页勾选，或设备有 root 时自动静默（给了 root 还弹窗不合理）；
+                // 后台执行，不再走系统安装确认页。root 实际不可用时 runSilentInstall 回退弹窗并记日志。
                 next.status = Status.INSTALLING
                 next.note = Msg(R.string.push_silent_installing)
                 report(next, "INSTALLING")
@@ -360,7 +361,7 @@ object Pushes {
         changed()
     }
 
-    /** 静默安装：root（su pm install）→ 系统 INSTALL_PACKAGES 权限；都不可用则直接失败，不弹安装页。 */
+    /** 静默安装：root（su 流式喂包 pm install）→ 系统 INSTALL_PACKAGES 权限；都不可用回退弹窗。 */
     private fun runSilentInstall(p: Push) {
         val f = apkFile(p.id)
         try {
@@ -372,7 +373,7 @@ object Pushes {
                     commitNext()
                     return
                 }
-                throw IOException("pm install 未安装目标版本")
+                throw IOException("pm install 未安装目标版本（期望 ${p.version}，实际 ${installedVersion(p.pkg)}）")
             }
             if (app.checkSelfPermission(android.Manifest.permission.INSTALL_PACKAGES) == PackageManager.PERMISSION_GRANTED) {
                 startSilentSession(p)
@@ -391,11 +392,45 @@ object Pushes {
         }
     }
 
+    /** su 二进制是否存在（只查文件不执行，不会触发 root 授权弹窗）；本进程内 root 被拒过就不再自动尝试 */
+    @Volatile private var rootDenied = false
+    @Volatile private var suChecked = false
+    @Volatile private var suPresent = false
+
+    internal fun rootMayBeAvailable(): Boolean {
+        if (rootDenied) return false
+        if (!suChecked) {
+            val paths = listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su", "/data/adb/magisk/magisk") +
+                (System.getenv("PATH")?.split(":")?.map { "$it/su" } ?: emptyList())
+            suPresent = paths.any { File(it).exists() }
+            suChecked = true
+        }
+        return suPresent
+    }
+
     private fun tryRootInstall(f: File): Boolean = try {
-        val proc = ProcessBuilder("su", "-c", "pm install -r '${f.absolutePath}'").redirectErrorStream(true).start()
+        // 不能让 pm 直接读 App 私有缓存路径：系统安装服务对 app_data_file 常无读权限，
+        // root 明明可用也会失败回退弹窗。改为把 APK 经 stdin 流式喂给 su，
+        // 落到 /data/local/tmp 再 pm install，装完删临时文件。
+        val tmp = "/data/local/tmp/bbcast-push-${f.nameWithoutExtension}.apk"
+        val script = "cat > $tmp && chmod 644 $tmp && pm install -r $tmp; rc=\$?; rm -f $tmp; exit \$rc"
+        val proc = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+        val writer = thread {
+            try {
+                proc.outputStream.use { out -> f.inputStream().use { it.copyTo(out) } }
+            } catch (_: Exception) {
+                // su 被拒时 stdin 已关闭，失败原因看输出
+            }
+        }
         val out = proc.inputStream.bufferedReader().readText()
         val ok = proc.waitFor() == 0 && out.contains("Success", ignoreCase = true)
-        Diag.log("[推送] root 静默安装输出：${out.trim().take(200)}")
+        writer.join(2000)
+        Diag.log("[推送] root 静默安装输出：${out.trim().take(500)}")
+        // 只有 su 本身被拒才记 rootDenied；pm 的 Failure[...] 是安装失败，不代表 root 不可用
+        if (!ok && !out.contains("Failure", ignoreCase = true) &&
+            (out.contains("denied", ignoreCase = true) || out.contains("not allowed", ignoreCase = true))) {
+            rootDenied = true
+        }
         ok
     } catch (e: Exception) {
         Diag.log("[推送] root 静默安装不可用：${e.message}")

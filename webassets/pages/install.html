@@ -28,7 +28,7 @@
         <input class="form-check-input" type="checkbox" role="switch" id="pushSilent" disabled>
         <label class="form-check-label" for="pushSilent" data-i18n="install_silent">静默安装</label>
       </div>
-      <span class="text-secondary small" data-i18n="install_silent_note">需设备已 root 或具备系统安装权限；不满足时会直接提示失败，不会弹出安装界面。</span>
+      <span class="text-secondary small" data-i18n="install_silent_note">设备已 root 时自动静默安装；勾选后无 root 也尝试系统安装权限，静默失败回退弹窗安装。</span>
       <span id="upHint" class="small text-danger"></span>
     </div>
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3" id="pushHead" hidden>

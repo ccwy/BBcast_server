@@ -168,7 +168,7 @@
   "install_note": "APK is relayed to the device via the server and installed there.",
   "install_perm_tip": "Install apps permission not granted on the device; enable it on the device and refresh",
   "install_silent": "Silent install",
-  "install_silent_note": "Requires root or system install permission on the device; if unavailable it fails immediately without showing the installer UI.",
+  "install_silent_note": "Rooted devices install silently automatically; when checked, system install permission is also tried without root, falling back to the installer dialog on failure.",
   "col_name": "Name",
   "col_system": "System",
   "col_model": "Model",
