@@ -870,12 +870,35 @@ func (s *Store) DeletePushesByDevice(deviceID string) error {
 	return err
 }
 
+// SetPushProgress 只更新内存下载进度（不落库、不审计）：设备下载安装包时
+// 每 500ms 回报一次，走 DB 会刷写放大。状态离开 DOWNLOADING 时由 UpdatePush 清零。
+func (s *Store) SetPushProgress(id string, loaded, speed int64) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	if p, ok := s.pushes[id]; ok && p.Status == PushDownloading {
+		if loaded < 0 {
+			loaded = 0
+		}
+		if p.Size > 0 && loaded > p.Size {
+			loaded = p.Size
+		}
+		if speed < 0 {
+			speed = 0
+		}
+		p.Loaded, p.Speed = loaded, speed
+		s.pushes[id] = p
+	}
+}
+
 func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
 	p, ok := s.PushByID(id)
 	if !ok {
 		return nil
 	}
 	fn(&p)
+	if p.Status != PushDownloading {
+		p.Loaded, p.Speed = 0, 0
+	}
 	_, err := s.db.Exec(
 		`UPDATE pushes SET tenant_id=?,device_id=?,artifact_id=?,name=?,size=?,status=?,note=?,silent=?,created_at=? WHERE id=?`,
 		p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt), id)

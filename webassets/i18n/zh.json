@@ -466,6 +466,7 @@
   "rec_delete": "删除",
   "rec_rename_prompt": "输入新的录音名称",
   "rec_delete_confirm": "删除录音“%s”？",
+  "rec_upload": "上传录音",
   "rec_uploading": "正在上传录音…",
   "rec_saved": "录音已保存",
   "rec_load_fail": "加载录音列表失败：%s",

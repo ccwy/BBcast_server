@@ -65,6 +65,17 @@ func New(dir string, store *media.Store) (*Manager, error) {
 	return &Manager{media: store, dir: dir, sessions: map[string]*session{}, cappedResults: map[string]cappedResult{}}, nil
 }
 
+// Bytes 当前服务端录音已接收音频字节（前端轮询算实时传输速度）；未在录音返回 false。
+func (m *Manager) Bytes(deviceID string) (int64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[deviceID]
+	if !ok {
+		return 0, false
+	}
+	return s.bytes, true
+}
+
 func (m *Manager) Active(deviceID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

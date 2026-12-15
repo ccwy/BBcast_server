@@ -322,6 +322,13 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "push_status").put("data", data).toString())
     }
 
+    /** 下载进度回报：服务端只更新内存并刷新网页速度/百分比，不落库。 */
+    fun sendPushProgress(pushId: String, loaded: Long, speed: Long) {
+        val data = JSONObject().put("pushId", pushId).put("status", "DOWNLOADING")
+            .put("loaded", loaded).put("speed", speed)
+        ws?.send(JSONObject().put("t", "push_status").put("data", data).toString())
+    }
+
     /** 看屏方案：发送一帧 JPEG（二进制帧，省去 base64 + JSON 包装）。
      *  帧格式：[0]=kind(2=JPEG 截屏), [1]=flags(保留), [2..]=JPEG 裸字节。 */
     /** 弹窗被用户关闭时上报，服务端据此标记已发送记录 Closed（网页关闭按钮消失）。 */

@@ -1,5 +1,5 @@
 // 文件上传：拖拽/选择、队列与进度、安装记录表格，支持重推/取消/删除
-import { $, esc, fmtDateTime, fmtSize } from '../core/dom.js';
+import { $, esc, fmtDateTime, fmtSize, fmtSpeed, createSpeedTracker } from '../core/dom.js';
 import { api, forget } from '../core/auth.js';
 import { postData, friendlyError, permGranted } from '../core/remote.js';
 import { currentDeviceId, fetchDevices, onDevicesChange, devState, deviceOnline } from '../core/devices.js';
@@ -30,7 +30,7 @@ const STATUS_KEY = {
   DOWNLOADED: 'st_downloaded', INSTALLING: 'st_installing', INSTALLED: 'st_installed',
   FAILED: 'st_failed', CANCELED: 'st_canceled',
 };
-const ACTIVE = new Set(['PENDING', 'CONFIRMING', 'QUEUED', 'UPLOADING']);
+const ACTIVE = new Set(['PENDING', 'CONFIRMING', 'QUEUED', 'UPLOADING', 'UPLOADED', 'DOWNLOADING', 'DOWNLOADED', 'WAITING', 'INSTALLING']);
 
 // 无设备 / 设备离线：与通讯录页同款，操作行红色小字一条，上线自动清除。
 let deviceNoticeShown = '';
@@ -180,7 +180,7 @@ async function pump() {
   if (current || !queue.length) return;
   const { id, file } = queue.shift();
   current = { id };
-  progress[id] = { pct: 0, name: file.name, size: file.size };
+  progress[id] = { pct: 0, name: file.name, size: file.size, speed: 0, tracker: createSpeedTracker() };
   renderPushes();
   try {
     let offset = 0;
@@ -190,7 +190,9 @@ async function pump() {
       const len = end - offset;
       await sendChunk(id, file.slice(offset, end), base > 0, end === file.size, (loaded, total) => {
         const part = total ? Math.min(loaded, total) / total : 1;
-        progress[id].pct = Math.min(99, Math.floor((base + part * len) / file.size * 100));
+        const sent = base + part * len;
+        progress[id].pct = Math.min(99, Math.floor(sent / file.size * 100));
+        progress[id].speed = progress[id].tracker.sample(sent);
         renderPushes();
       });
       offset = end;
@@ -257,7 +259,8 @@ function renderPushes() {
       '<td class="small text-secondary text-nowrap">-</td>' +
       '<td><div class="d-flex align-items-center gap-2">' +
         '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar" style="width:' + st.pct + '%"></div></div>' +
-        '<span class="small text-secondary text-nowrap">' + t('uploading', st.pct) + '</span>' +
+        '<span class="small text-secondary text-nowrap">' + t('uploading', st.pct) +
+          (st.speed > 0 ? ' · ' + fmtSpeed(st.speed) : '') + '</span>' +
       '</div></td>' +
       '<td class="text-end text-nowrap"><span class="act-btns"><button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + id + '">' + t('act_cancel') + '</button></span></td>';
     tb.appendChild(tr);
@@ -290,12 +293,23 @@ function renderPushes() {
     noTd.className = 'small text-secondary';
     noTd.textContent = String(rowNo);
     tr.appendChild(noTd);
+    // 客户端下载安装包中：进度条+百分比+实时速度，状态随回报实时更新
+    // （下载中→已下载→安装中→已安装/失败），不再只挂一个静态徽标。
+    let statusCell = '<span class="badge ' + badgeClass + '">' + esc(statusTxt) + '</span>';
+    if (p.status === 'DOWNLOADING') {
+      const loaded = Math.min(p.loaded || 0, p.size || p.loaded || 0);
+      const pct = p.size > 0 ? Math.min(100, Math.floor(loaded / p.size * 100)) : 0;
+      statusCell = '<div class="d-flex align-items-center gap-2">' +
+        '<div class="progress flex-grow-1" style="height:6px;min-width:60px"><div class="progress-bar" style="width:' + pct + '%"></div></div>' +
+        '<span class="small text-secondary text-nowrap">' + esc(statusTxt) + ' ' + pct + '%' +
+          (p.speed > 0 ? ' · ' + fmtSpeed(p.speed) : '') + '</span></div>';
+    }
     const cells = document.createElement('template');
     cells.innerHTML =
       '<td class="cell-ellipsis" title="' + esc(p.name || p.id) + '">' + esc(p.name || p.id) + '</td>' +
       '<td class="small text-secondary text-nowrap">' + (p.size > 0 ? fmtSize(p.size) : '-') + '</td>' +
       '<td class="small text-secondary text-nowrap">' + fmtDateTime(p.time) + '</td>' +
-      '<td class="text-nowrap"><span class="badge ' + badgeClass + '">' + esc(statusTxt) + '</span></td>' +
+      '<td class="text-nowrap">' + statusCell + '</td>' +
       '<td class="text-end text-nowrap"><span class="act-btns">' + actions.join('') + '</span></td>';
     tr.append(...cells.content.childNodes);
     tb.appendChild(tr);

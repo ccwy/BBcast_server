@@ -375,8 +375,39 @@ function playPcm(pcm, sr) {
 }
 const aacDecoder = createAacDecoder(ensureAudio, playBuffer);
 
+// 实时传输速度计数：对讲/监听数浏览器收发帧字节，服务端录音轮询服务端已接收字节。
+const streamBytes = { rx: 0, tx: 0 };
+const streamTrackers = { rx: createSpeedTracker(), tx: createSpeedTracker(), server: createSpeedTracker() };
+function resetStreamSpeed() {
+  streamBytes.rx = 0; streamBytes.tx = 0;
+  streamTrackers.rx.reset(); streamTrackers.tx.reset(); streamTrackers.server.reset();
+}
+async function refreshStreamSpeed() {
+  const el = $('#recStatus');
+  if (!el) return;
+  if (state.serverRecOn) {
+    try {
+      const r = await api('/api/recordings/progress');
+      const d = (await r.json().catch(() => ({}))).data || {};
+      if (d.active) {
+        const received = d.received || 0;
+        el.textContent = t('rec_status_server') + ' · ' + fmtSize(received) +
+          ' · ' + fmtSpeed(streamTrackers.server.sample(received));
+      }
+    } catch (_) {}
+    return;
+  }
+  if (state.talkOn || state.listenOn) {
+    const rx = streamTrackers.rx.sample(streamBytes.rx);
+    let text = t(state.talkOn ? 'rec_status_talk' : 'rec_status_listen') + ' · ↓' + fmtSpeed(rx);
+    if (state.talkOn) text += ' ↑' + fmtSpeed(streamTrackers.tx.sample(streamBytes.tx));
+    el.textContent = text;
+  }
+}
+
 function onAudioBinary(u8) {
   if (!u8 || u8.byteLength < 8 || u8[0] !== 3 || (!state.talkOn && !state.listenOn)) return;
+  streamBytes.rx += u8.byteLength;
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   const sr = dv.getUint32(2, true);
   if (sr < 8000 || sr > 48000) return;
@@ -397,6 +428,7 @@ async function startListen() {
     const j = await post('/api/audio/start', { source: 'mic', forceWs: true, aac: true });
     if (!j.started) throw new Error(j.reason || t('rec_mic_start_fail'));
     ensureAudio();
+    resetStreamSpeed();
     state.listenOn = true;
     setButton($('#recListen'), true, t('rec_listen_stop'));
     setStatus('rec_status_listen');
@@ -453,6 +485,7 @@ async function createTalkEncoder() {
       if (!state.talkOn || !state.wsReady || !state.ws) return;
       const data = new Uint8Array(chunk.byteLength);
       chunk.copyTo(data);
+      streamBytes.tx += data.byteLength + 6;
       state.ws.sendBinary(audioFrame(data, 44100, 1));
     },
     error: () => { state.aacEncoder = null; },
@@ -506,11 +539,13 @@ async function startTalk() {
         state.aacEncoder.encode(e.inputBuffer.getChannelData(0), c.sampleRate);
       } else {
         const pcm = pcm16Bytes(e.inputBuffer.getChannelData(0), c.sampleRate, 44100);
+        streamBytes.tx += pcm.byteLength + 6;
         state.ws.sendBinary(audioFrame(pcm, 44100, 0));
       }
     };
     src.connect(node); node.connect(mute); mute.connect(c.destination);
     state.micNode = { src, node, mute };
+    resetStreamSpeed();
     state.talkOn = true;
     setButton($('#recTalk'), true, t('rec_talk_stop'));
     setStatus('rec_status_talk');
@@ -560,7 +595,25 @@ async function stopDeviceRec() {
   if (btn) btn.disabled = true;
   setMsg(t('rec_uploading'));
   try {
-    const j = await post('/api/recordings/stop', { mode: 'device' });
+    // 异步停止+轮询已接收字节：上传中实时显示自适应速度，大录音不被反代 504。
+    const fetchId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    await post('/api/recordings/stop', { mode: 'device', fetchId });
+    const tracker = createSpeedTracker();
+    let j = null;
+    for (;;) {
+      await new Promise(r => setTimeout(r, 500));
+      let prog;
+      try {
+        const r = await api('/api/files/transfer/progress?kind=fetch&op=rec_stop&id=' + encodeURIComponent(fetchId));
+        prog = (await r.json().catch(() => ({}))).data || {};
+      } catch (_) { continue; }
+      if (prog.active) {
+        const received = prog.received || 0;
+        setMsg(downloadProgressText('', received, 0, tracker.sample(received), 'device-server', 'rec_upload'));
+      }
+      if (prog.state === 'done') { j = prog.result; break; }
+      if (prog.state === 'error') throw new Error(prog.reason || 'device error');
+    }
     state.deviceRecOn = false;
     setButton(btn, false, t('rec_device'));
     setStatus('rec_idle');
@@ -584,6 +637,7 @@ async function startServerRec() {
   setMsg(t('rec_server_starting'));
   try {
     await post('/api/recordings/start', { mode: 'server', name });
+    resetStreamSpeed();
     state.serverRecOn = true;
     setButton($('#recServer'), true, t('rec_server_stop'));
     setStatus('rec_status_server');
@@ -691,6 +745,7 @@ async function main() {
       }
     } catch (_) {}
   }, 5000);
+  setInterval(refreshStreamSpeed, 500);
   state.ws = createSocket({
     onOpen: () => { state.wsReady = true; },
     onClose: () => { state.wsReady = false; if (state.talkOn) stopTalk(true); if (state.listenOn) stopListen(true); },

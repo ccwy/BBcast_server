@@ -466,6 +466,7 @@
   "rec_delete": "Delete",
   "rec_rename_prompt": "Enter a new recording name",
   "rec_delete_confirm": "Delete recording \"%s\"?",
+  "rec_upload": "Upload recording",
   "rec_uploading": "Uploading recording…",
   "rec_saved": "Recording saved",
   "rec_load_fail": "Failed to load recordings: %s",

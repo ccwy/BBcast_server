@@ -395,6 +395,8 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				PushID string `json:"pushId"`
 				Status string `json:"status"`
 				Reason string `json:"reason"`
+				Loaded int64  `json:"loaded"` // DOWNLOADING 进度：已下载字节
+				Speed  int64  `json:"speed"`  // DOWNLOADING 进度：实时速度 B/s
 			}
 			if len(m.Data) > 0 {
 				json.Unmarshal(m.Data, &ps)
@@ -409,6 +411,19 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				cur, devOK := s.St.DeviceByID(d.ID)
 				if !found || rec.DeviceID != d.ID || rec.TenantID != d.TenantID || !devOK || cur.Revoked {
 					log.Printf("[推送] 设备回报被拒（推送不存在或不属于该设备）status=%q push=%q device=%s", ps.Status, ps.PushID, dev.ID)
+					continue
+				}
+				// 下载进度回报（已在 DOWNLOADING 且带字节数）：只更新内存进度并
+				// 刷新浏览器，不落库、不审计、不刷日志；状态变化才走下面全流程。
+				if ps.Status == store.PushDownloading && rec.Status == store.PushDownloading && ps.Loaded > 0 {
+					s.St.SetPushProgress(ps.PushID, ps.Loaded, ps.Speed)
+					if dc, ok := s.H.Get(d.ID); ok {
+						if st := dc.State(); st != nil {
+							if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, st); msg != nil {
+								s.H.FanoutState(d.TenantID, d.ID, msg)
+							}
+						}
+					}
 					continue
 				}
 				log.Printf("[推送] 设备回报 status=%q push=%q device=%s reason=%q", ps.Status, ps.PushID, dev.ID, ps.Reason)
@@ -559,6 +574,8 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 			"action":     "NONE",
 			"size":       size,
 			"artifactId": sp.ArtifactID,
+			"loaded":     sp.Loaded,
+			"speed":      sp.Speed,
 		}
 		// Device may have richer data (action, actual size, install time)
 		if dp, ok := devicePushMap[sp.ID]; ok {

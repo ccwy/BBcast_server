@@ -294,7 +294,12 @@ async function globalUpgrade() {
             const devId = pushByDevice[it.id];
             if (!devId) return;
             const key = PUSH_STATUS_KEY[it.status];
-            setStatus(devId, (key ? t(key) : it.status) + (it.note ? '：' + friendlyError(it.note) : ''));
+            let text = (key ? t(key) : it.status);
+            if (it.status === 'DOWNLOADING' && it.size > 0) {
+              text += ' ' + Math.min(100, Math.floor((it.loaded || 0) / it.size * 100)) + '%' +
+                (it.speed > 0 ? ' · ' + fmtSpeed(it.speed) : '');
+            }
+            setStatus(devId, text + (it.note ? '：' + friendlyError(it.note) : ''));
             if (['INSTALLED', 'FAILED', 'CANCELED'].includes(it.status)) delete pushByDevice[it.id];
           });
         } catch (_) { /* 下一轮再试 */ }

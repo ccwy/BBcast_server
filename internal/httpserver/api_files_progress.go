@@ -231,13 +231,13 @@ func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Requ
 			}
 			relayProgressMu.Unlock()
 		}
-		// op 区分抓取来源：文件管理 files_fetch / 相册下载 gallery_fetch，
+		// op 区分抓取来源：文件管理 files_fetch / 相册下载 gallery_fetch / 设备录音上传 rec_stop，
 		// 已接收字节都读对应租约任务；其余 op 一律拒绝，不串到别的操作。
 		op := strings.TrimSpace(r.URL.Query().Get("op"))
 		if op == "" {
 			op = "files_fetch"
 		}
-		if op != "files_fetch" && op != "gallery_fetch" {
+		if op != "files_fetch" && op != "gallery_fetch" && op != "rec_stop" {
 			writeErr(w, http.StatusUnprocessableEntity, "bad op")
 			return
 		}

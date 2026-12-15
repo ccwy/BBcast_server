@@ -80,3 +80,40 @@ func TestDeleteDeviceRevokesAndRemovesPushes(t *testing.T) {
 		t.Fatal("删除设备时必须把 revoked 置为 true")
 	}
 }
+
+// 下载进度只进内存：DOWNLOADING 时可更新（超 size 截断），状态离开后清零，重启不复活。
+func TestPushProgressMemoryOnly(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Load(dir)
+	if err != nil {
+		t.Fatalf("打开库失败: %v", err)
+	}
+	if err := st.CreatePush(PushRecord{ID: "push-p", TenantID: "t1", DeviceID: "dev-1", Name: "a.apk", Size: 1000, Status: PushDownloading, CreatedAt: time.Now()}); err != nil {
+		t.Fatalf("写安装记录失败: %v", err)
+	}
+	st.SetPushProgress("push-p", 400, 2048)
+	if p, _ := st.PushByID("push-p"); p.Loaded != 400 || p.Speed != 2048 {
+		t.Fatalf("进度未更新: %+v", p)
+	}
+	st.SetPushProgress("push-p", 99999, -1)
+	if p, _ := st.PushByID("push-p"); p.Loaded != 1000 || p.Speed != 0 {
+		t.Fatalf("进度未截断: %+v", p)
+	}
+	if err := st.UpdatePush("push-p", func(p *PushRecord) { p.Status = PushInstalling }); err != nil {
+		t.Fatalf("更新状态失败: %v", err)
+	}
+	if p, _ := st.PushByID("push-p"); p.Loaded != 0 || p.Speed != 0 {
+		t.Fatalf("离开 DOWNLOADING 应清进度: %+v", p)
+	}
+	st.SetPushProgress("push-p", 500, 100)
+	if p, _ := st.PushByID("push-p"); p.Loaded != 0 {
+		t.Fatalf("非 DOWNLOADING 不应接受进度: %+v", p)
+	}
+	st2, err := Load(dir)
+	if err != nil {
+		t.Fatalf("重启后打开失败: %v", err)
+	}
+	if p, _ := st2.PushByID("push-p"); p.Loaded != 0 || p.Speed != 0 || p.Status != PushInstalling {
+		t.Fatalf("重启后进度不应复活: %+v", p)
+	}
+}

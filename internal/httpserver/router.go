@@ -460,6 +460,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleRecordings(w, r, sess, "start")
 	case path == "/api/recordings/stop":
 		s.handleRecordings(w, r, sess, "stop")
+	case path == "/api/recordings/progress":
+		s.handleRecordings(w, r, sess, "progress")
 	case path == "/api/recordings/rename":
 		s.handleRecordings(w, r, sess, "rename")
 	case path == "/api/recordings/delete":

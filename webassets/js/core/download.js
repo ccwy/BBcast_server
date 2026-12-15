@@ -11,8 +11,8 @@ const PHASE_KEYS = {
 };
 
 // 下载进度一行：下载: 文件名 · 阶段 · 已下/总量 · 百分比 · 实时速度 · 剩余时间。
-export function downloadProgressText(name, loaded, total, speed, phase) {
-  const parts = [t('download') + ': ' + (name || '')];
+export function downloadProgressText(name, loaded, total, speed, phase, labelKey) {
+  const parts = [t(labelKey || 'download') + ': ' + (name || '')];
   if (phase && PHASE_KEYS[phase]) parts.push(t(PHASE_KEYS[phase]));
   if (total > 0) {
     parts.push(fmtSize(loaded) + ' / ' + fmtSize(total));

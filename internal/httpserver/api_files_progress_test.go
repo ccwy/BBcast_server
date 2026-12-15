@@ -260,6 +260,14 @@ func TestGalleryFetchProgress(t *testing.T) {
 		t.Fatalf("gallery progress = %+v err=%v body=%s", j, err, rec.Body.String())
 	}
 
+	// 设备录音上传 op=rec_stop 合法（录音页轮询上传速度）
+	req3 := httptest.NewRequest(http.MethodGet, "/api/files/transfer/progress?kind=fetch&op=rec_stop&id=gal1", nil)
+	rec3 := httptest.NewRecorder()
+	s.handleFilesTransferProgress(rec3, req3, sess)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("rec_stop op status = %d body=%s", rec3.Code, rec3.Body.String())
+	}
+
 	// 非法 op 拒绝，不串到别的操作
 	req2 := httptest.NewRequest(http.MethodGet, "/api/files/transfer/progress?kind=fetch&op=camera_photo&id=gal1", nil)
 	rec2 := httptest.NewRecorder()

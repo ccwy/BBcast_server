@@ -108,6 +108,9 @@ type PushRecord struct {
 	Note       string    `json:"note"`
 	Silent     bool      `json:"silent"`
 	CreatedAt  time.Time `json:"createdAt"`
+	// 下载进度（仅内存，设备 DOWNLOADING 时回报，不落库）：已下载字节与实时速度。
+	Loaded int64 `json:"loaded,omitempty"`
+	Speed  int64 `json:"speed,omitempty"`
 }
 
 // Location 设备最近一次上报的定位（内存态，供定位管理页展示）。

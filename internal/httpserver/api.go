@@ -1108,6 +1108,7 @@ func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *au
 		items = append(items, map[string]any{
 			"id": p.ID, "deviceId": p.DeviceID, "name": p.Name, "size": size, "status": status, "note": note,
 			"time": p.CreatedAt.UnixMilli(), "artifactId": p.ArtifactID, "silent": p.Silent,
+			"loaded": p.Loaded, "speed": p.Speed,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})

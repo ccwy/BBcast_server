@@ -95,6 +95,8 @@ func (s *Server) handleRecordings(w http.ResponseWriter, r *http.Request, sess *
 		s.handleRecordingStart(w, r, sess)
 	case "stop":
 		s.handleRecordingStop(w, r, sess)
+	case "progress":
+		s.handleRecordingProgress(w, r, sess)
 	case "rename":
 		s.handleRecordingRename(w, r, sess)
 	case "delete":
@@ -210,7 +212,8 @@ func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 	var req struct {
-		Mode string `json:"mode"`
+		Mode    string `json:"mode"`
+		FetchID string `json:"fetchId"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
 	id, ok := s.currentDeviceID(sess)
@@ -219,6 +222,26 @@ func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 	if req.Mode == "device" {
+		// 带 fetchId 时异步执行：设备录音上传可达分钟级，阻塞请求会被反代
+		// 超时断回 504；前端轮询 progress（op=rec_stop）显示实时速度并收尾。
+		if fetchID := strings.TrimSpace(req.FetchID); fetchID != "" {
+			if len(fetchID) > 80 || strings.ContainsAny(fetchID, "/\\") {
+				writeErr(w, http.StatusBadRequest, "bad fetch id")
+				return
+			}
+			if !s.H.IsOnline(id) {
+				writeErr(w, http.StatusConflict, "device offline")
+				return
+			}
+			owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
+			startRelayFetchJob(fetchID, owner)
+			s.relayAsync(id, "rec_stop", map[string]any{}, 3600000,
+				func(ok bool, data map[string]any, reason string) {
+					finishRelayFetchJob(fetchID, ok, data, reason)
+				})
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "device", "accepted": true, "id": fetchID})
+			return
+		}
 		res, code, reason := s.doRelay(r, sess, "rec_stop", map[string]any{}, 120000)
 		if code != http.StatusOK {
 			writeErr(w, code, reason)
@@ -296,4 +319,19 @@ func (s *Server) handleRecordingDelete(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleRecordingProgress 服务端录音已接收字节，前端轮询算实时传输速度（自适应显示）。
+func (s *Server) handleRecordingProgress(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	id, ok := s.currentDeviceID(sess)
+	if !ok || s.Rec == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"active": false, "received": 0}})
+		return
+	}
+	received, active := s.Rec.Bytes(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"active": active, "received": received}})
 }

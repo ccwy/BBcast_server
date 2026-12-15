@@ -59,11 +59,26 @@ object ArtifactPuller {
                     body.byteStream().use { input ->
                         tmp.outputStream().use { out ->
                             val buf = ByteArray(256 * 1024)
+                            var loaded = 0L
+                            var lastReportAt = System.currentTimeMillis()
+                            var lastReportBytes = 0L
                             while (true) {
                                 val n = input.read(buf)
                                 if (n < 0) break
                                 md.update(buf, 0, n)
                                 out.write(buf, 0, n)
+                                loaded += n
+                                // 每 500ms 回报已下载字节与实时速度，网页状态跟着变。
+                                val now = System.currentTimeMillis()
+                                if (pushId.isNotEmpty() && now - lastReportAt >= 500) {
+                                    val speed = (loaded - lastReportBytes) * 1000 / (now - lastReportAt)
+                                    client.sendPushProgress(pushId, loaded, speed)
+                                    lastReportAt = now
+                                    lastReportBytes = loaded
+                                }
+                            }
+                            if (pushId.isNotEmpty() && loaded > 0) {
+                                client.sendPushProgress(pushId, loaded, 0)
                             }
                         }
                     }
