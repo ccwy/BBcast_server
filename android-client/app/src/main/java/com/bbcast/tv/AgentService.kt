@@ -327,7 +327,7 @@ class AgentService : Service() {
                 }
 
                 // 服务端下发诊断入口开关：只控制设备上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
-                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean) {
+                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?) {
                     if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
                     if (addrInput != null) {
                         val wasVisible = ServerConfig.addrInputVisible(this@AgentService)
@@ -360,6 +360,10 @@ class AgentService : Service() {
                         ServerConfig.hideAddrInputTemp()
                         Diag.log("[地址] 服务端修改连接地址：$old -> ${ServerConfig.baseUrl(this@AgentService)}，断开重连")
                         scope.launch{ runCatching{client?.close()}; synchronized(connLock){connEpoch++;connecting=false}; connected=false; if(ServerConfig.isConfigured(this@AgentService)) connect() else startEnrollRetry() }
+                    }
+                    if (autoStart != null && AutoStart.enabled(this@AgentService) != autoStart) {
+                        AutoStart.set(this@AgentService, autoStart)
+                        Diag.log("[设置] 开机自启 " + if (autoStart) "已开启" else "已关闭")
                     }
                     if (diag == null) {
                         StatePublisher.publishNow(this@AgentService, client)

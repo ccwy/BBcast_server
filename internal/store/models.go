@@ -31,10 +31,14 @@ type Device struct {
 	DiagSet bool `json:"diagSet"`
 	// AutoStart 开机自启配置：-1 未知（设备从未上报）、0 关闭、1 开启。
 	// 设备上报的 state.dev.autoStart 会落库，服务端重启或设备离线后仍能看到上次配置。
-	AutoStart     int    `json:"autoStart"`
-	ServerAddr    string `json:"serverAddr"`
-	AddrInputShow bool   `json:"addrInputShow"`
-	AddrInputSet  bool   `json:"addrInputSet"`
+	AutoStart int `json:"autoStart"`
+	// AutoStartDesired/Pending 服务端全局下发的开机自启期望值：离线落库，握手 cfg 下发，
+	// 设备上报匹配后清 Pending；之后设备本地改动不再被旧期望顶掉。
+	AutoStartDesired bool   `json:"autoStartDesired"`
+	AutoStartPending bool   `json:"autoStartPending"`
+	ServerAddr       string `json:"serverAddr"`
+	AddrInputShow    bool   `json:"addrInputShow"`
+	AddrInputSet     bool   `json:"addrInputSet"`
 	// CertPickShow/Set 客户端「证书选择框」显隐（服务端控制，同 AddrInput 两层逻辑）
 	CertPickShow bool `json:"certPickShow"`
 	CertPickSet  bool `json:"certPickSet"`

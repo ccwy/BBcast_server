@@ -128,11 +128,38 @@ func (s *Server) handleCertPick(w http.ResponseWriter, r *http.Request, sess *au
 	}
 	var req struct {
 		ID       string `json:"id"`
+		All      bool   `json:"all"` // 全局下发：本租户全部未吊销设备
 		CertPick *bool  `json:"certPick"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
-	if json.NewDecoder(r.Body).Decode(&req) != nil || req.ID == "" || req.CertPick == nil {
+	if json.NewDecoder(r.Body).Decode(&req) != nil || (!req.All && req.ID == "") || req.CertPick == nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	if req.All {
+		total, sent, offline := 0, 0, 0
+		for _, d := range s.St.DevicesByTenant(sess.TenantID) {
+			if d.Revoked {
+				continue
+			}
+			total++
+			_ = s.St.UpdateDevice(d.ID, func(dv *store.Device) {
+				if !dv.Revoked {
+					dv.CertPickSet = true
+					dv.CertPickShow = *req.CertPick
+				}
+			})
+			s.St.Audit("device.cert_pick", map[string]any{"deviceId": d.ID, "show": *req.CertPick, "all": true})
+			if dc, online := s.H.Get(d.ID); online && dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"certPick": *req.CertPick, "certPickForce": true}}) == nil {
+				sent++
+			} else {
+				offline++
+			}
+		}
+		log.Printf("[证书] 全局%s客户端证书选择框：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台", map[bool]string{true: "显示", false: "隐藏"}[*req.CertPick], total, sent, offline)
+		out := s.certStatus(sess)
+		out["total"], out["sentCount"], out["offline"] = total, sent, offline
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": out})
 		return
 	}
 	d, ok := s.St.DeviceByID(req.ID)

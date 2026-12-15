@@ -64,6 +64,9 @@ function syncButtons() {
     : onlineCount === 0 ? t('cert_push_no_online') : '';
   $('#certDownloadCurrent').disabled = busy || !status?.current;
   $('#certDownloadPending').disabled = busy || !status?.pending;
+  const noDev = !(status?.devices || []).length;
+  $('#certPickGlobalShow').disabled = busy || noDev;
+  $('#certPickGlobalHide').disabled = busy || noDev;
 }
 
 function render() {
@@ -291,6 +294,15 @@ $('#certRotate').onclick = () => {
   if (confirm(t('cert_rotate_confirm', cur, pending))) act('/api/cert/rotate', 'cert_rotated_ok');
 };
 $('#certPush').onclick = () => act('/api/cert/push', 'cert_pushed_ok');
+async function globalPick(shown) {
+  if (busy) return;
+  (status?.devices || []).forEach(d => pickOptimistic.set(d.id, { shown, at: Date.now() }));
+  render(); // 立即变色变字
+  await run(async () => { try { return await postData('/api/cert/pick', { all: true, certPick: shown }); } catch (e) { pickOptimistic.clear(); throw e; } }, 'cert_pick_ok', null,
+    st => t('global_result', st.total ?? 0, st.sentCount ?? 0, st.offline ?? 0));
+}
+$('#certPickGlobalShow').onclick = () => globalPick(true);
+$('#certPickGlobalHide').onclick = () => globalPick(false);
 $('#certUpload').onclick = () => {
   const cert = $('#certUploadCert').files[0];
   const key = $('#certUploadKey').files[0];

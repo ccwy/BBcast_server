@@ -11,6 +11,8 @@ import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, b
 mountNav('devices');
 let devQuery = '';
 const devSelected = new Set();
+// 全局开关乐观更新：点击立即反映到各行，失败回滚，30 秒未追上以实际上报为准。
+let devGlobalBusy = false, diagOpt = null, autoOpt = null;
 const devRows = () => {
   let rows = getDevices();
   if (devQuery) rows = rows.filter(d => (d.name||'').toLowerCase().includes(devQuery) || (d.model||'').toLowerCase().includes(devQuery) || (d.id||'').includes(devQuery));
@@ -21,6 +23,11 @@ function syncDevBatch() { const rows = devRows(); syncSelectAll($('#devSelectAll
 function renderTable() {
   const tb = $('#devTbody');
   if (!tb) return;
+  if (diagOpt && Date.now() - diagOpt.at > 30000) diagOpt = null;
+  if (autoOpt && Date.now() - autoOpt.at > 30000) autoOpt = null;
+  for (const id of ['devAutoOn', 'devAutoOff', 'devDiagOn', 'devDiagOff', 'devGlobalUpgrade']) {
+    const el = $('#' + id); if (el) el.disabled = devGlobalBusy || !getDevices().length;
+  }
   const devices = devRows();
   tb.replaceChildren();
   if (!devices.length) {
@@ -39,12 +46,13 @@ function renderTable() {
       ? ('<button class="btn btn-sm btn-primary" disabled>' + t('act_current') + '</button>')
       : ('<button class="btn btn-sm btn-outline-primary" data-act="use" data-id="' + d.id + '">' + t('act_control') + '</button>');
     // 诊断日志开关：默认开启，关闭后设备端不再记录运行日志（服务端为准，离线也会记住，上线自动同步）
-    const diagOn = d.diag !== false;
+    const diagOn = diagOpt ? diagOpt.on : d.diag !== false;
     const diag = '<div class="form-check form-switch m-0">' +
       '<input class="form-check-input" type="checkbox" role="switch" data-act="diag" data-id="' + d.id + '"' +
       (diagOn ? ' checked' : '') + ' title="' + esc(t('diag_hint')) + '"></div>';
     // 开机自启来自数据库（设备上报后落库），离线也能看到上次配置
-    const auto = d.autoStart === true ? t('dev_autostart_on') : (d.autoStart === false ? t('dev_autostart_off') : '');
+    const autoVal = autoOpt ? autoOpt.on : d.autoStart;
+    const auto = autoVal === true ? t('dev_autostart_on') : (autoVal === false ? t('dev_autostart_off') : '');
     const nameCell = '<td>' + esc(d.name || d.id.slice(0, 8)) +
       (auto ? '<div class="small text-secondary">' + esc(auto) + '</div>' : '') + '</td>';
     const chkTd = document.createElement('td');
@@ -103,7 +111,7 @@ async function setDiag(input) {
 }
 
 // 自定义“选择客户端版本并推送”弹窗（替代浏览器 confirm），默认选最新包
-function openUpgradeDialog(deviceName, apks, cur) {
+function openUpgradeDialog(deviceName, apks, cur, appVer) {
   return new Promise(resolve => {
     const overlay = document.createElement('div');
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
@@ -119,7 +127,7 @@ function openUpgradeDialog(deviceName, apks, cur) {
     });
     box.innerHTML =
       '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + esc(t('upgrade_dialog_title')) + '</div>' +
-      '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:4px">' + esc(deviceName) + '</div>' +
+      '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:4px">' + esc(deviceName) + ' · ' + esc(t('upgrade_client_version', appVer || '-')) + '</div>' +
       '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:8px">' + esc(t('upgrade_dialog_choose')) + '</div>' +
       '<select id="upgradeApkSelect" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--bb-border-strong);background:var(--bb-input-bg);color:var(--bb-text)">' + opts + '</select>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">' +
@@ -147,7 +155,7 @@ async function pushClientUpdate(id) {
     cur = mj.name || '';
   } catch (_) { /* 没有升级包时下面会提示 */ }
   if (!apks.length) { alert(t('upgrade_unknown_apk')); return; }
-  const picked = await openUpgradeDialog(deviceName, apks, cur);
+  const picked = await openUpgradeDialog(deviceName, apks, cur, d ? d.appVer : '');
   if (!picked) return;
   try {
     const r = await api('/api/client-update', {
@@ -161,6 +169,102 @@ async function pushClientUpdate(id) {
   } catch (e) {
     alert(friendlyError(e));
   }
+}
+
+// 全局升级弹窗：选 APK 一次推全部设备，逐台列名称/客户端版本/在线状态，
+ // 推送后轮询安装记录逐台显示状态/结果，离线明示已排队上线下发。
+const PUSH_STATUS_KEY = {
+  PENDING: 'st_pending', CONFIRMING: 'st_pending', QUEUED: 'st_queued', WAITING: 'st_waiting_install',
+  UPLOADED: 'st_uploaded', UPLOADING: 'st_uploading', DOWNLOADING: 'st_downloading',
+  DOWNLOADED: 'st_downloaded', INSTALLING: 'st_installing', INSTALLED: 'st_installed',
+  FAILED: 'st_failed', CANCELED: 'st_canceled',
+};
+async function globalUpgrade() {
+  const devices = getDevices();
+  if (!devices.length) return;
+  let apks = [], cur = '';
+  try {
+    const meta = await api('/api/client-update');
+    const mj = await meta.json().catch(() => ({}));
+    apks = Array.isArray(mj.apks) ? mj.apks : [];
+    cur = mj.name || '';
+  } catch (_) { /* 没有升级包时下面会提示 */ }
+  if (!apks.length) { alert(t('upgrade_unknown_apk')); return; }
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--bb-surface);border:1px solid var(--bb-border);border-radius:12px;max-width:560px;width:94%;max-height:88vh;overflow:auto;padding:18px 20px;color:var(--bb-text);box-shadow:0 12px 40px var(--bb-shadow)';
+  let opts = '';
+  [...apks].sort((x, y) => String(x.name).localeCompare(String(y.name))).forEach(a => {
+    const sel = (a.name === cur || (!cur && a.latest)) ? ' selected' : '';
+    const tag = a.latest ? (' [' + t('upgrade_latest') + ']') : '';
+    const sizeTxt = a.size > 0 ? (' — ' + (a.size / 1048576).toFixed(1) + ' MB') : '';
+    opts += '<option value="' + esc(a.name) + '"' + sel + '>' + esc(a.name + sizeTxt + tag) + '</option>';
+  });
+  const rows = devices.map(d =>
+    '<tr><td class="text-break">' + esc(d.name || d.id.slice(0, 8)) + '</td>' +
+    '<td class="small text-secondary text-nowrap">' + esc(d.appVer || '-') + '</td>' +
+    '<td class="small text-nowrap" data-up-status="' + esc(d.id) + '">' +
+    esc(d.online ? t('status_online') : t('status_offline')) + '</td></tr>').join('');
+  box.innerHTML =
+    '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + esc(t('upgrade_global')) + '</div>' +
+    '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:8px">' + esc(t('upgrade_global_choose')) + '</div>' +
+    '<select id="globalUpgradeApk" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--bb-border-strong);background:var(--bb-input-bg);color:var(--bb-text)">' + opts + '</select>' +
+    '<div class="table-responsive mt-2"><table class="table table-sm align-middle mb-0"><tbody>' + rows + '</tbody></table></div>' +
+    '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">' +
+      '<button id="globalUpgradeCancel" class="btn btn-sm btn-outline-secondary" type="button">' + esc(t('upgrade_cancel')) + '</button>' +
+      '<button id="globalUpgradeOk" class="btn btn-sm btn-primary" type="button">' + esc(t('upgrade_push_btn')) + '</button>' +
+    '</div>';
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+  let timer = null, closed = false;
+  const close = () => { closed = true; if (timer) clearInterval(timer); overlay.remove(); };
+  box.querySelector('#globalUpgradeCancel').onclick = close;
+  overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+  box.querySelector('#globalUpgradeOk').onclick = async () => {
+    const okBtn = box.querySelector('#globalUpgradeOk');
+    okBtn.disabled = true;
+    const setStatus = (id, text) => {
+      const el = box.querySelector('[data-up-status="' + CSS.escape(id) + '"]');
+      if (el) el.textContent = text;
+    };
+    try {
+      const r = await api('/api/client-update', {
+        method: 'POST',
+        body: JSON.stringify({ all: true, name: box.querySelector('#globalUpgradeApk').value, silent: true }),
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+      const pushByDevice = {};
+      (j.results || []).forEach(x => {
+        if (x.error) setStatus(x.deviceId, friendlyError(x.error));
+        else if (!x.online) setStatus(x.deviceId, t('upgrade_global_offline'));
+        else { pushByDevice[x.pushId] = x.deviceId; setStatus(x.deviceId, t('st_uploaded')); }
+      });
+      $('#devMsg').textContent = t('global_result', j.total, j.sent, j.offline);
+      // 轮询安装记录逐台更新状态，全部终态或关弹窗停。
+      const poll = async () => {
+        if (closed || !Object.keys(pushByDevice).length) { if (timer) clearInterval(timer); return; }
+        try {
+          const rr = await api('/api/pushes');
+          const jj = await rr.json().catch(() => ({}));
+          (jj.items || []).forEach(it => {
+            const devId = pushByDevice[it.id];
+            if (!devId) return;
+            const key = PUSH_STATUS_KEY[it.status];
+            setStatus(devId, (key ? t(key) : it.status) + (it.note ? '：' + friendlyError(it.note) : ''));
+            if (['INSTALLED', 'FAILED', 'CANCELED'].includes(it.status)) delete pushByDevice[it.id];
+          });
+        } catch (_) { /* 下一轮再试 */ }
+      };
+      timer = setInterval(poll, 2000);
+      poll();
+    } catch (e) {
+      okBtn.disabled = false;
+      alert(friendlyError(e));
+    }
+  };
 }
 
 async function renameDevice(id) {
@@ -371,6 +475,31 @@ async function cancelClientDownload() {
 
 $('#clientApkDownload')?.addEventListener('click', downloadClientAPK);
 $('#clientApkCancel')?.addEventListener('click', cancelClientDownload);
+
+async function globalSwitch(kind, on) {
+  if (devGlobalBusy) return;
+  devGlobalBusy = true;
+  if (kind === 'diag') diagOpt = { on, at: Date.now() }; else autoOpt = { on, at: Date.now() };
+  renderTable();
+  try {
+    const r = await api('/api/device/global', { method: 'POST', body: JSON.stringify({ kind, on }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    $('#devMsg').textContent = t('global_result', j.total, j.sent, j.offline);
+    fetchDevices();
+  } catch (e) {
+    if (kind === 'diag') diagOpt = null; else autoOpt = null;
+    $('#devMsg').textContent = friendlyError(e);
+  } finally {
+    devGlobalBusy = false;
+    renderTable();
+  }
+}
+$('#devAutoOn').onclick = () => globalSwitch('autostart', true);
+$('#devAutoOff').onclick = () => globalSwitch('autostart', false);
+$('#devDiagOn').onclick = () => globalSwitch('diag', true);
+$('#devDiagOff').onclick = () => globalSwitch('diag', false);
+$('#devGlobalUpgrade').onclick = globalUpgrade;
 
 onDevicesChange(renderTable);
 bindEnterSearch($('#devSearch'), v => { devQuery = v.toLowerCase(); renderTable(); });

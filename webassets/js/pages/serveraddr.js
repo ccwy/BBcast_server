@@ -11,6 +11,7 @@ function render(){
   const devs=data?.devices||[];
   const gb=$('#addrGlobalBtn'), gi=$('#addrGlobal');
   if(gb){gb.disabled=globalBusy||!devs.length; if(gi)gi.disabled=globalBusy||!devs.length;}
+  for(const id of ['addrGlobalShow','addrGlobalHide']){const el=$('#'+id); if(el)el.disabled=globalBusy||!devs.length;}
   if(!devs.length){tb.innerHTML='<tr><td colspan="5" class="text-secondary">'+esc(t('empty'))+'</td></tr>';}
   devs.forEach(d=>{
     const tr=document.createElement('tr');
@@ -53,4 +54,14 @@ $('#addrGlobalBtn').onclick=async()=>{
   catch(e){$('#addrMsg').textContent=friendlyError(e);}
   finally{globalBusy=false; render();}
 };
+async function globalAddrInput(shown){
+  if(globalBusy)return; globalBusy=true;
+  (data?.devices||[]).forEach(d=>addrOptimistic.set(d.id,{shown,at:Date.now()})); render();
+  try{const r=await postData('/api/serveraddr',{all:true,addrInput:shown});
+    $('#addrMsg').textContent=t('global_result',r.total,r.sent,r.offline); await load();}
+  catch(e){addrOptimistic.clear(); $('#addrMsg').textContent=friendlyError(e);}
+  finally{globalBusy=false; render();}
+}
+$('#addrGlobalShow').onclick=()=>globalAddrInput(true);
+$('#addrGlobalHide').onclick=()=>globalAddrInput(false);
 await initI18n(); onLangChange(render); await load(); setInterval(()=>{if(!document.activeElement?.matches('#addrDevices input,#addrGlobal'))load();},5000);

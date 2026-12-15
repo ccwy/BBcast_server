@@ -571,6 +571,7 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 	}
 	var req struct {
 		ID     string `json:"id"`
+		All    bool   `json:"all"` // 全局升级：本租户全部未吊销设备
 		Name   string `json:"name"`
 		Silent *bool  `json:"silent"`
 	}
@@ -578,24 +579,38 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
-	id := strings.TrimSpace(req.ID)
-	if id == "" {
-		if cur, ok := s.currentDeviceID(sess); ok {
-			id = cur
+	var targets []store.Device
+	if req.All {
+		for _, d := range s.St.DevicesByTenant(sess.TenantID) {
+			if !d.Revoked {
+				targets = append(targets, d)
+			}
 		}
-	}
-	if id == "" {
-		writeErr(w, http.StatusNotFound, "no device")
-		return
-	}
-	dev, ok := s.St.DeviceByID(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, "unknown device")
-		return
-	}
-	if dev.TenantID != sess.TenantID {
-		writeErr(w, http.StatusForbidden, "cross-tenant access")
-		return
+		if len(targets) == 0 {
+			writeErr(w, http.StatusNotFound, "no device")
+			return
+		}
+	} else {
+		id := strings.TrimSpace(req.ID)
+		if id == "" {
+			if cur, ok := s.currentDeviceID(sess); ok {
+				id = cur
+			}
+		}
+		if id == "" {
+			writeErr(w, http.StatusNotFound, "no device")
+			return
+		}
+		dev, ok := s.St.DeviceByID(id)
+		if !ok {
+			writeErr(w, http.StatusNotFound, "unknown device")
+			return
+		}
+		if dev.TenantID != sess.TenantID {
+			writeErr(w, http.StatusForbidden, "cross-tenant access")
+			return
+		}
+		targets = []store.Device{dev}
 	}
 
 	path, name, err := s.pickClientAPKByName(req.Name)
@@ -628,27 +643,48 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusInternalServerError, "登记制品失败")
 		return
 	}
-	pid := store.NewID()
-	if err := s.St.CreatePush(store.PushRecord{
-		ID: pid, TenantID: sess.TenantID, DeviceID: id, ArtifactID: art.ID, Name: name, Size: size,
-		Status: store.PushUploaded, Silent: silent, CreatedAt: time.Now(),
-	}); err != nil {
-		writeErr(w, http.StatusInternalServerError, "创建推送记录失败")
+	// 逐台建推送记录：在线立即下发，离线记录排队、上线补偿下发（replayPendingPushes）。
+	results := make([]map[string]any, 0, len(targets))
+	sent, offline := 0, 0
+	for _, dev := range targets {
+		pid := store.NewID()
+		if err := s.St.CreatePush(store.PushRecord{
+			ID: pid, TenantID: sess.TenantID, DeviceID: dev.ID, ArtifactID: art.ID, Name: name, Size: size,
+			Status: store.PushUploaded, Silent: silent, CreatedAt: time.Now(),
+		}); err != nil {
+			results = append(results, map[string]any{"deviceId": dev.ID, "name": dev.Name, "online": false, "error": "创建推送记录失败"})
+			continue
+		}
+		online := s.H.IsOnline(dev.ID)
+		if online {
+			s.H.SendFrame(dev.ID, map[string]any{
+				"t": "artifact", "artifactId": art.ID, "pushId": pid, "url": "/dl/" + art.ID,
+				"sha256": sha, "size": size, "name": name, "silent": silent,
+			})
+			sent++
+		} else {
+			offline++
+		}
+		s.St.Audit("device.client_upgrade", map[string]any{"deviceId": dev.ID, "name": name, "online": online, "all": req.All})
+		s.fanoutDeviceState(dev.ID, sess.TenantID)
+		log.Printf("[客户端升级] 已推送 %s（%d 字节）到设备 %s，静默=%v 在线=%v", name, size, dev.ID, silent, online)
+		results = append(results, map[string]any{"deviceId": dev.ID, "name": dev.Name, "pushId": pid, "online": online})
+	}
+	if !req.All && len(results) == 1 {
+		r0 := results[0]
+		if r0["error"] != nil {
+			writeErr(w, http.StatusInternalServerError, "创建推送记录失败")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "pushId": r0["pushId"], "name": name, "size": size, "sha256": sha,
+			"version": ver, "package": pkg, "silent": silent, "online": r0["online"],
+		})
 		return
 	}
-
-	online := s.H.IsOnline(id)
-	if online {
-		s.H.SendFrame(id, map[string]any{
-			"t": "artifact", "artifactId": art.ID, "pushId": pid, "url": "/dl/" + art.ID,
-			"sha256": sha, "size": size, "name": name, "silent": silent,
-		})
-	}
-	s.fanoutDeviceState(id, sess.TenantID)
-	log.Printf("[客户端升级] 已推送 %s（%d 字节）到设备 %s，静默=%v 在线=%v", name, size, id, silent, online)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "pushId": pid, "name": name, "size": size, "sha256": sha,
-		"version": ver, "package": pkg, "silent": silent, "online": online,
+		"ok": true, "name": name, "size": size, "sha256": sha, "version": ver, "package": pkg,
+		"silent": silent, "total": len(targets), "sent": sent, "offline": offline, "results": results,
 	})
 }
 
@@ -692,6 +728,61 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 		log.Printf("[设备] %s 当前离线，诊断入口开关已保存：%v（下次上线自动同步）", req.ID, req.On)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "diag": req.On, "sent": sent})
+}
+
+// handleDeviceGlobal 全局控制全部设备：kind=diag 诊断入口显隐 / autostart 开机自启。
+// 逐台落库+审计，在线立即推 cfg，离线握手 cfg 同步（autostart 期望值上报匹配后清除）。
+func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Kind string `json:"kind"`
+		On   *bool  `json:"on"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req) != nil || req.On == nil ||
+		(req.Kind != "diag" && req.Kind != "autostart") {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	total, sent, offline := 0, 0, 0
+	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
+		if d.Revoked {
+			continue
+		}
+		total++
+		if req.Kind == "diag" {
+			s.St.UpdateDevice(d.ID, func(dv *store.Device) {
+				if !dv.Revoked {
+					dv.DiagSet = true
+					dv.DiagOff = !*req.On
+				}
+			})
+			s.St.Audit("device.diag", map[string]any{"deviceId": d.ID, "on": *req.On, "all": true})
+		} else {
+			s.St.UpdateDevice(d.ID, func(dv *store.Device) {
+				if !dv.Revoked {
+					dv.AutoStartDesired = *req.On
+					dv.AutoStartPending = true
+				}
+			})
+			s.St.Audit("device.autostart", map[string]any{"deviceId": d.ID, "on": *req.On, "all": true})
+		}
+		key := req.Kind
+		if key == "autostart" {
+			key = "autoStart"
+		}
+		if dc, online := s.H.Get(d.ID); online && dc.Send(map[string]any{"t": "cfg", "data": map[string]any{key: *req.On}}) == nil {
+			sent++
+		} else {
+			offline++
+		}
+	}
+	log.Printf("[设备] 全局%s%s：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台",
+		map[string]string{"diag": "诊断入口", "autostart": "开机自启"}[req.Kind],
+		map[bool]string{true: "开启", false: "关闭"}[*req.On], total, sent, offline)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": total, "sent": sent, "offline": offline})
 }
 
 // handleSettings 控制台配置读写（定位管理的地图 provider/AK 等），按租户存数据库。
@@ -837,7 +928,7 @@ func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *au
 			}
 		}
 		items = append(items, map[string]any{
-			"id": p.ID, "name": p.Name, "size": size, "status": status, "note": note,
+			"id": p.ID, "deviceId": p.DeviceID, "name": p.Name, "size": size, "status": status, "note": note,
 			"time": p.CreatedAt.UnixMilli(), "artifactId": p.ArtifactID, "silent": p.Silent,
 		})
 	}

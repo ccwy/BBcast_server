@@ -211,6 +211,9 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		if dev.CertPickSet {
 			data["certPick"] = dev.CertPickShow
 		}
+		if dev.AutoStartPending {
+			data["autoStart"] = dev.AutoStartDesired
+		}
 		if dev.ServerAddr != "" {
 			data["serverAddr"] = dev.ServerAddr
 		}
@@ -706,7 +709,13 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		want = 1
 	}
 	dev, ok = s.St.DeviceByID(deviceID)
-	if !ok || dev.Revoked || dev.AutoStart == want {
+	if !ok || dev.Revoked {
+		return
+	}
+	// 全局下发的期望值：上报匹配即清除待下发，之后本地改动不再被顶掉；
+	// 上报仍是旧值时保留期望，下次握手继续下发。
+	clearPending := dev.AutoStartPending && dev.AutoStartDesired == *payload.Dev.AutoStart
+	if dev.AutoStart == want && !clearPending {
 		return
 	}
 	applied := false
@@ -715,6 +724,9 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 			return
 		}
 		dv.AutoStart = want
+		if clearPending {
+			dv.AutoStartPending = false
+		}
 		applied = true
 	}); err != nil {
 		logx.Debugf("[设备] %s 开机自启配置入库失败: %v", deviceID, err)

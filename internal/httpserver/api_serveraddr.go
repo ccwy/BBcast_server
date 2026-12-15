@@ -142,6 +142,31 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusUnprocessableEntity, "nothing to update")
 		return
 	}
+	if req.All && req.AddrInput != nil && addr == "" {
+		// 全局显隐：逐台落库+审计，在线立即推 cfg（带 force 清临时隐藏），离线握手 cfg 同步。
+		total, sent, offline := 0, 0, 0
+		for _, d := range s.St.DevicesByTenant(sess.TenantID) {
+			if d.Revoked {
+				continue
+			}
+			total++
+			_ = s.St.UpdateDevice(d.ID, func(dv *store.Device) {
+				if !dv.Revoked {
+					dv.AddrInputSet = true
+					dv.AddrInputShow = *req.AddrInput
+				}
+			})
+			s.St.Audit("device.addr_input", map[string]any{"deviceId": d.ID, "show": *req.AddrInput, "all": true})
+			if dc, online := s.H.Get(d.ID); online && dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"addrInput": *req.AddrInput, "addrInputForce": true}}) == nil {
+				sent++
+			} else {
+				offline++
+			}
+		}
+		log.Printf("[地址] 全局%s客户端地址输入框：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台", map[bool]string{true: "显示", false: "隐藏"}[*req.AddrInput], total, sent, offline)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"total": total, "sent": sent, "offline": offline}})
+		return
+	}
 	if req.All {
 		if addr == "" || req.AddrInput != nil {
 			writeErr(w, http.StatusUnprocessableEntity, "nothing to update")
