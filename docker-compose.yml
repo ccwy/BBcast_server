@@ -31,18 +31,6 @@ services:
       # - "[::]:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/tcp"
     volumes:
       - ./data:/data             # 持久化（群晖可改为 /volume1/docker/bbcast/data）
-      # 跟随群晖 DSM 代理：只读挂载 DSM 代理配置，客户端 APK 下载（及轨迹反地理编码）
-      # 经 DSM 控制面板里设置的代理出站，改代理后下一次下载即生效、无需重启容器。
-      # create_host_path: false：源文件不存在时不在宿主机建同名目录，容器直接报错拒绝启动；
-      # 非群晖部署删掉/注释下面整段挂载，服务端读不到配置就跳过代理直连。
-      # 注：该选项需 Docker Engine 23+（API 1.42）才真正生效，旧引擎会忽略并仍建目录；
-      # 群晖上 /etc/proxy.conf 本就存在，不受影响。
-      - type: bind
-        source: /etc/proxy.conf
-        target: /etc/proxy.conf
-        read_only: true
-        bind:
-          create_host_path: false
     environment:
       - TZ=Asia/Shanghai
       # 日志等级：info（默认，只输出启动/握手/推送/错误）、debug（再输出每个请求的访问日志和设备操作日志）、warn、error。

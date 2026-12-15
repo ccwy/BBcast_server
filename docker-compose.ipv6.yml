@@ -19,15 +19,6 @@ services:
     network_mode: host
     volumes:
       - ./data:/data
-      # 群晖上跟随 DSM 代理时取消下面整段注释（只读挂载 DSM 代理配置，APK 下载经代理）；
-      # create_host_path: false 使源文件不存在时不建同名目录、容器报错拒绝启动（需 Engine 23+），
-      # 非群晖不要开，服务端读不到配置就跳过代理直连。
-      # - type: bind
-      #   source: /etc/proxy.conf
-      #   target: /etc/proxy.conf
-      #   read_only: true
-      #   bind:
-      #     create_host_path: false
     environment:
       - TZ=Asia/Shanghai
       - LOG_LEVEL=info

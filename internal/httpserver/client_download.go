@@ -30,7 +30,6 @@ import (
 	"time"
 
 	"bbcast/server/internal/auth"
-	"bbcast/server/internal/outproxy"
 )
 
 const (
@@ -109,29 +108,16 @@ func resolvePublicIPs(ctx context.Context, host string, allowPrivate bool) ([]ne
 	return out, nil
 }
 
-// validateDownloadHost 校验下载目标主机。
-//
-// 走出站代理时不在本地解析目标域名：代理的用途正是绕过本地网络/DNS，
-// 本地解析在 DNS 污染、fake-IP（198.18.0.0/15）等环境下会误杀或直接失败，
-// 而域名最终由代理侧解析。此时只拦截 IP 字面量内网地址与本地主机名；
-// 直连时才做完整的解析校验（拨号时还会按 IP 复检防 rebinding）。
+// validateDownloadHost 校验下载目标主机：本地主机名直接拒绝，
+// IP 字面量与域名解析结果都必须为公网地址（拨号时还会按 IP 复检）。
 func validateDownloadHost(ctx context.Context, u *url.URL, allowPrivate bool) error {
 	host := u.Hostname()
 	if allowPrivate {
 		return nil
 	}
-	if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
-		if isBlockedDownloadIP(ip) {
-			return fmt.Errorf("下载地址指向内网/保留地址，已拒绝: %s", host)
-		}
-		return nil
-	}
 	lower := strings.ToLower(host)
 	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") || strings.HasSuffix(lower, ".local") {
 		return fmt.Errorf("下载地址指向本地主机，已拒绝: %s", host)
-	}
-	if proxy, err := outproxy.ProxyForRequest(&http.Request{URL: u}); err == nil && proxy != nil {
-		return nil // 域名由代理侧解析，本地不再解析校验
 	}
 	_, err := resolvePublicIPs(ctx, host, false)
 	return err
@@ -143,26 +129,13 @@ func validateDownloadHost(ctx context.Context, u *url.URL, allowPrivate bool) er
 func safeDownloadClient(timeout time.Duration, allowPrivate bool) *http.Client {
 	dialer := &net.Dialer{Timeout: 30 * time.Second}
 	transport := &http.Transport{
-		// 跟随群晖 DSM 出站代理（/etc/proxy.conf），
-		// 但代理不能绕过 SSRF 校验：决定走代理前先校验下载目标为公网，
-		// 重定向目标在 CheckRedirect 复检，拨号时对直连目标再复检。
-		Proxy: func(req *http.Request) (*url.URL, error) {
-			if err := validateDownloadHost(req.Context(), req.URL, allowPrivate); err != nil {
-				return nil, err
-			}
-			return outproxy.ProxyForRequest(req)
-		},
+		Proxy:                 nil, // 直连，不走任何代理，避免绕过 IP 校验
 		MaxIdleConns:          16,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   30 * time.Second,
 		ResponseHeaderTimeout: 90 * time.Second,
 		ExpectContinueTimeout: time.Second,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			// 走代理时拨的是代理端点（运营者配置，常见于局域网），
-			// 不是下载目标，放行；目标已在 Proxy/CheckRedirect 校验。
-			if outproxy.IsProxyEndpoint(addr) {
-				return dialer.DialContext(ctx, network, addr)
-			}
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
@@ -208,7 +181,7 @@ func safeDownloadClient(timeout time.Duration, allowPrivate bool) *http.Client {
 			if req.URL.User != nil {
 				return fmt.Errorf("重定向地址不得携带凭据")
 			}
-			// 重定向目标逐跳校验（走代理时只查字面量/本地名，见 validateDownloadHost）。
+			// 重定向目标逐跳校验（拨号时还会按 IP 复检）。
 			return validateDownloadHost(req.Context(), req.URL, allowPrivate)
 		},
 	}
@@ -591,7 +564,7 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 		return req, nil
 	}
 	// 初始请求对瞬时错误（网络抖动、429/502/503/504）重试几次，
-	// 避免镜像/代理偶发失败就整单报错要人工重下。
+	// 避免镜像偶发失败就整单报错要人工重下。
 	var resp *http.Response
 	for attempt := 0; ; attempt++ {
 		req, err := newReq()
@@ -1090,7 +1063,7 @@ func (s *Server) startClientDownloadJob(raw string) (string, bool) {
 	if job == nil {
 		return "", false
 	}
-	// 与单包下载超时对齐：慢代理下 full+wsonly 两包顺序下载，30 分钟会误杀。
+	// 与单包下载超时对齐：慢速网络下 full+wsonly 两包顺序下载，30 分钟会误杀。
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	clientDownloadJobs.setCancel(job.ID, cancel)
 	go func() {
@@ -1231,7 +1204,7 @@ func resolveClientDownloadAssets(ctx context.Context, raw string, allowPrivate b
 		page = fmt.Sprintf("https://github.com/%s/%s/releases/tag/%s", owner, repo, url.PathEscape(tag))
 	}
 	// 解析顺序：镜像 API → 直连 API → 镜像页面 → 直连页面。
-	// 镜像未必支持代理 api.github.com、API 未登录易被限流（60 次/小时）、
+	// 镜像未必支持转发 api.github.com、API 未登录易被限流（60 次/小时）、
 	// 直连在受限网络下不通——任一通路成功即可，全部失败才报错并汇总原因。
 	type attempt struct {
 		label string
