@@ -42,9 +42,9 @@ jobs:
       matrix:
         arch: [ amd64, arm64 ]
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
 
       - name: Build & save image
         env:
@@ -96,8 +96,8 @@ jobs:
       run:
         working-directory: android-client
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -113,7 +113,9 @@ jobs:
           "$SDKM" "platform-tools" "platforms;android-36" 2>&1 | tail -25
           echo "sdk.dir=$SDK" > local.properties
 
-      - uses: gradle/actions/setup-gradle@v3
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
       - name: Build APK
         env:
@@ -183,8 +185,8 @@ jobs:
           - { arch: amd64, spk: x64 }
           - { arch: arm64, spk: arm64 }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with: { go-version: '1.22' }
       - name: Build SPK
         run: |
