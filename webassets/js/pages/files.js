@@ -19,7 +19,7 @@ let cur = '';
 let items = [];
 let filesQuery = '';
 const filesSelected = new Set();
-// 剪贴板：{mode:'copy'|'move', paths:[...]}。点复制/移动（顶部批量或操作列单个）
+// 剪贴板：{mode:'copy'|'move', paths:[...]}。点顶部复制/移动
 // 后隐藏复制/移动、显示粘贴+取消；到目标目录点粘贴才下发命令给设备执行。
 let clipboard = null;
 let pasting = false;
@@ -260,18 +260,6 @@ function render() {
     rn.disabled = filesBlocked();
     rn.onclick = () => renameItem(it);
     acts.appendChild(rn);
-    const cp = document.createElement('button');
-    cp.className = 'btn btn-sm btn-outline-secondary';
-    cp.textContent = t('files_copy');
-    cp.disabled = filesBlocked() || pasting;
-    cp.onclick = () => startClipboard('copy', [it]);
-    acts.appendChild(cp);
-    const mv = document.createElement('button');
-    mv.className = 'btn btn-sm btn-outline-secondary';
-    mv.textContent = t('files_move');
-    mv.disabled = filesBlocked() || pasting;
-    mv.onclick = () => startClipboard('move', [it]);
-    acts.appendChild(mv);
     const del = document.createElement('button');
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('act_delete');
