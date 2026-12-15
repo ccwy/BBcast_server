@@ -221,7 +221,7 @@ function openSettings() {
   const title = document.createElement('span');
   title.textContent = t('loc_settings_title');
   const x = document.createElement('button');
-  x.type = 'button'; x.className = 'btn btn-sm btn-outline-secondary py-0'; x.textContent = '×';
+  x.type = 'button'; x.className = 'btn btn-sm btn-outline-secondary py-0'; x.textContent = '×'; x.title = t('loc_close'); x.setAttribute('aria-label', t('loc_close'));
   const close = () => mask.remove();
   x.onclick = close;
   head.append(title, x);
@@ -234,7 +234,7 @@ function openSettings() {
   const select = document.createElement('select');
   select.id = 'mapProvider';
   select.className = 'form-select form-select-sm';
-  for (const [value, label] of [['osm', 'OpenStreetMap（免 Key）'], ['amap', t('loc_amap')], ['baidu', t('loc_baidu')]]) {
+  for (const [value, label] of [['osm', t('loc_osm')], ['amap', t('loc_amap')], ['baidu', t('loc_baidu')]]) {
     const opt = document.createElement('option');
     opt.value = value; opt.textContent = label;
     select.appendChild(opt);
@@ -259,7 +259,7 @@ function openSettings() {
     const p = select.value;
     keyInput.disabled = p === 'osm';
     keyInput.value = p === 'osm' ? '' : keyOf(p);
-    keyInput.placeholder = p === 'osm' ? t('loc_no_key') : (p === 'amap' ? '高德 Web端 Key' : '百度 Web端 AK');
+    keyInput.placeholder = p === 'osm' ? t('loc_no_key') : t(p === 'amap' ? 'loc_amap_key_ph' : 'loc_baidu_key_ph');
     keyTip.textContent = p === 'osm' ? t('loc_osm_tip') : t(p === 'amap' ? 'loc_amap_key_guide' : 'loc_baidu_key_guide');
     const url = p === 'amap' ? 'https://console.amap.com/dev/key/app' : 'https://lbsyun.baidu.com/apiconsole/key';
     if (p !== 'osm') {
@@ -551,7 +551,7 @@ function placeMarker(d, focusZoom = false) {
     if (lmarker) { lmarker.setLatLng([p.lat, p.lng]); if (!lmap.hasLayer(lmarker)) lmarker.addTo(lmap); lmarker.setZIndexOffset(1000); }
     else {
       const pin = L.divIcon({ className: 'bb-loc-pin', html: '<span class="bb-loc-pin-dot"></span>', iconSize: [28, 28], iconAnchor: [14, 14], popupAnchor: [0, -16] });
-      lmarker = L.marker([p.lat, p.lng], { icon: pin, keyboard: false, zIndexOffset: 1000 }).addTo(lmap).bindPopup(esc(d.name || '当前位置'));
+      lmarker = L.marker([p.lat, p.lng], { icon: pin, keyboard: false, zIndexOffset: 1000 }).addTo(lmap).bindPopup(esc(d.name || t('loc_current_pos')));
     }
     if (lacc) lacc.setLatLng([p.lat, p.lng]).setRadius(radius);
     else lacc = L.circle([p.lat, p.lng], { radius, color: '#1677d2', weight: 1, fillColor: '#1677d2', fillOpacity: .08 }).addTo(lmap);
@@ -664,7 +664,7 @@ async function startLocation() {
     // 设备侧明确返回失败（未授权/定位服务未开启/注册失败等）：给出与其它页面一致的可读提示，不误显示“已开始”
     if (j.ok === false) {
       locating = false; pendingLocate = false; clearLocateTimeout(); syncLocButton();
-      const f = friendlyError(j.reason || '设备侧未能开始定位');
+      const f = j.reason ? friendlyError(j.reason) : t('loc_start_fail_plain');
       if (f === t('loc_perm_tip')) locPermState = false;
       syncLocButtons();
       setHint(f);

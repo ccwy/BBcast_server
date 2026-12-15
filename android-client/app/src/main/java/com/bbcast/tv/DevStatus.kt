@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.TrafficStats
+import android.location.LocationManager
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
@@ -28,6 +30,11 @@ import java.util.Locale
  * 由 [StatePublisher] 每 ~2s 调用一次 snapshot()，随 `{t:"state", data:{..., dev:{...}}}` 上报。
  */
 object DevStatus {
+    // WiFi 名称缓存：漫游/重连瞬间系统会短暂返回 <unknown ssid>/null，
+    // 同一 WiFi 还连着时用上次读到的名称，避免网页上名称一闪一闪地消失。
+    private var lastSsid: String? = null
+    private var lastBssid: String? = null
+    private var lastWifiReason: String? = null
     private var lastCpuTotal = 0L
     private var lastCpuIdle = 0L
     private var lastProcTicks = -1L
@@ -46,7 +53,7 @@ object DevStatus {
         put(o, "addrInput", ServerConfig.addrInputVisible(ctx))
         put(o, "certPick", ServerConfig.certPickVisible(ctx))
         collect("电池") { battery(ctx, o) }
-        put(o, "uptime", uptime())
+        put(o, "uptime", uptime()); put(o, "uptimeSec", SystemClock.elapsedRealtime() / 1000)
         collect("网络") { net(ctx, o) }
         collect("CPU") { cpuStats(o) }
         collect("内存") { mem(ctx, o) }
@@ -85,8 +92,9 @@ object DevStatus {
 
     @SuppressLint("MissingPermission", "DEPRECATION")
     private fun net(ctx: Context, o: JSONObject) {
-        // 网络类型
+        // 默认网络类型（activeNetwork 是默认路由，WiFi 无网时可能切到移动网络）
         var type = "none"
+        var wifiCaps: NetworkCapabilities? = null
         try {
             val cm = ctx.getSystemService(ConnectivityManager::class.java)
             val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
@@ -97,6 +105,14 @@ object DevStatus {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "eth"
                 else -> "other"
             }
+            // WiFi 名称不能只看默认网络：WiFi 连着但无互联网/待认证时默认路由会切到移动网络，
+            // 此前按 type==wifi 才读 SSID，名称就间歇消失。遍历全部网络找 WiFi 传输。
+            if (cm != null) {
+                for (n in cm.allNetworks) {
+                    val c = cm.getNetworkCapabilities(n) ?: continue
+                    if (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) { wifiCaps = c; break }
+                }
+            }
         } catch (_: Exception) {}
         put(o, "netType", type)
 
@@ -106,34 +122,31 @@ object DevStatus {
         try { carrier = tm?.networkOperatorName ?: "" } catch (_: Exception) {}
         put(o, "carrier", carrier.ifBlank { "—" })
 
-        // WiFi SSID（需要已授权的定位权限；Android 8.1+ 还需定位开启，否则返回 <unknown ssid>）
-        if (type == "wifi") {
-            val ssid = try {
-                val wm = ctx.applicationContext.getSystemService(WifiManager::class.java)
-                wm?.connectionInfo?.ssid?.removeSurrounding("\"")
-            } catch (_: Exception) { null }
-            put(o, "wifi", ssid?.takeUnless { it.isBlank() || it == "<unknown ssid>" } ?: "—")
-        } else {
-            put(o, "wifi", "—")
-        }
+        collectWifi(ctx, o, wifiCaps)
 
-        // 手机号 / IMEI：需要 READ_PHONE_STATE，且 Android 10+ 普通应用基本拿不到（显示“受限”）
+        // 手机号 / IMEI：需要 READ_PHONE_STATE，且 Android 10+ 普通应用基本拿不到。
+        // 值拿不到时上报状态码，网页按自己的语言显示“受限”，不再把中文写进值里。
         val phoneGranted = try {
             ctx.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         } catch (_: Exception) { false }
         if (phoneGranted) {
-            var num = "—"
-            try { num = tm?.line1Number?.takeUnless { it.isBlank() } ?: "—" } catch (_: Exception) { num = "受限" }
-            put(o, "phone", num)
-            var imei = "—"
+            var num = ""
+            var numState = "empty"
+            try {
+                num = tm?.line1Number?.takeUnless { it.isBlank() } ?: ""
+                if (num.isNotEmpty()) numState = "ok"
+            } catch (_: Exception) { numState = "restricted" }
+            put(o, "phone", num); put(o, "phoneState", numState)
+            var imei = ""
+            var imeiState = "restricted"
             try {
                 val id = if (Build.VERSION.SDK_INT >= 26) tm?.imei else tm?.deviceId
-                imei = if (!id.isNullOrBlank()) id else "受限"
-            } catch (_: Exception) { imei = "受限" }
-            put(o, "imei", imei)
+                if (!id.isNullOrBlank()) { imei = id; imeiState = "ok" }
+            } catch (_: Exception) { imeiState = "restricted" }
+            put(o, "imei", imei); put(o, "imeiState", imeiState)
         } else {
-            put(o, "phone", "受限")
-            put(o, "imei", "受限")
+            put(o, "phone", ""); put(o, "phoneState", "restricted")
+            put(o, "imei", ""); put(o, "imeiState", "restricted")
         }
 
         // 累计流量（设备开机以来，含所有 App；无需权限）
@@ -146,6 +159,97 @@ object DevStatus {
             put(o, "rx", "—"); put(o, "tx", "—")
         }
     }
+
+    /**
+     * WiFi 名称。系统限制：读 SSID 需要精确定位权限已授权且定位开关开启
+     * （Android 8.1+），否则返回 <unknown ssid>；漫游/重连瞬间也会短暂 unknown/null。
+     * 双源读取（API 31+ transportInfo + connectionInfo 兜底），瞬时读不到用缓存，
+     * 真拿不到时上报原因码（no_perm/loc_off/not_wifi/unknown），网页明示原因不留空白。
+     */
+    private fun collectWifi(ctx: Context, o: JSONObject, wifiCaps: NetworkCapabilities?) {
+        if (wifiCaps == null) {
+            lastSsid = null; lastBssid = null
+            putWifi(o, "", "not_wifi")
+            return
+        }
+        var ssid: String? = null
+        var bssid: String? = null
+        // 源一：API 31+ NetworkCapabilities.transportInfo（connectionInfo 已弃用）
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                val info = wifiCaps.transportInfo as? WifiInfo
+                ssid = info?.ssid?.removeSurrounding("\"")
+                bssid = info?.bssid
+            } catch (_: Exception) {}
+        }
+        // 源二：WifiManager.connectionInfo（低版本唯一来源，高版本兜底）
+        if (ssid.isNullOrBlank() || ssid == "<unknown ssid>") {
+            try {
+                val wm = ctx.applicationContext.getSystemService(WifiManager::class.java)
+                val info = wm?.connectionInfo
+                val s2 = info?.ssid?.removeSurrounding("\"")
+                if (!s2.isNullOrBlank() && s2 != "<unknown ssid>") ssid = s2
+                if (bssid.isNullOrBlank()) bssid = info?.bssid
+            } catch (_: Exception) {}
+        }
+        val validBssid = bssid?.takeUnless { it.isBlank() || it == "02:00:00:00:00:00" }
+        if (!ssid.isNullOrBlank() && ssid != "<unknown ssid>") {
+            lastSsid = ssid; lastBssid = validBssid
+            putWifi(o, ssid, "ok")
+            return
+        }
+        // 读不到：先分清是权限/定位开关问题，还是瞬时 unknown
+        val fineGranted = try {
+            ctx.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        } catch (_: Exception) { false }
+        if (!fineGranted) {
+            lastSsid = null; lastBssid = null // 权限已撤销就不再展示旧名称
+            putWifi(o, "", "no_perm")
+            return
+        }
+        if (!locationEnabled(ctx)) {
+            putWifi(o, "", "loc_off")
+            return
+        }
+        // 权限与定位都正常却读不到：漫游/重连瞬时状态，同一 BSSID（或 BSSID 也读不到）时用缓存顶住
+        val cached = lastSsid
+        if (cached != null && (validBssid == null || lastBssid == null || validBssid == lastBssid)) {
+            putWifi(o, cached, "ok")
+        } else {
+            putWifi(o, "", "unknown")
+        }
+    }
+
+    private fun putWifi(o: JSONObject, ssid: String, reason: String) {
+        put(o, "wifi", ssid)
+        put(o, "wifiReason", reason)
+        if (reason != lastWifiReason) {
+            val was = lastWifiReason
+            lastWifiReason = reason
+            // 只在状态变化时记一条，不刷屏；不记 SSID 本身
+            if (was != null) {
+                Diag.log(when (reason) {
+                    "ok" -> "[网络] WiFi名称已恢复显示"
+                    "no_perm" -> "[网络] WiFi名称不可用：未授予精确定位权限"
+                    "loc_off" -> "[网络] WiFi名称不可用：定位开关未开启"
+                    "not_wifi" -> "[网络] 未连接WiFi"
+                    else -> "[网络] WiFi名称暂时读取不到"
+                })
+            }
+        }
+    }
+
+    private fun locationEnabled(ctx: Context): Boolean = try {
+        if (Build.VERSION.SDK_INT >= 28) {
+            ctx.getSystemService(LocationManager::class.java)?.isLocationEnabled ?: true
+        } else {
+            @Suppress("DEPRECATION")
+            android.provider.Settings.Secure.getInt(
+                ctx.contentResolver, android.provider.Settings.Secure.LOCATION_MODE,
+                android.provider.Settings.Secure.LOCATION_MODE_OFF,
+            ) != android.provider.Settings.Secure.LOCATION_MODE_OFF
+        }
+    } catch (_: Exception) { true }
 
     /** 读取设备 CPU 使用率（0-100，全机）与本 App CPU 占比（0-100，占整机 CPU 的百分比） */
     private fun cpuStats(o: JSONObject) {

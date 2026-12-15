@@ -28,7 +28,7 @@ export function setupInput() {
         return;
       }
       text.value = '';
-      const via = j.via === 'adb-clip' ? ' · 剪贴板' : j.via === 'adb' ? ' · ADB' : j.via === 'a11y' ? ' · 无障碍' : '';
+      const via = j.via === 'adb-clip' ? t('remote_via_clipboard') : j.via === 'adb' ? ' · ADB' : j.via === 'a11y' ? t('remote_via_a11y') : '';
       hint.textContent = t('remote_sent') + via;
       setTimeout(() => { if (hint.textContent.startsWith(t('remote_sent'))) hint.textContent = ''; }, 2500);
     } catch (e) {

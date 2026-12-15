@@ -185,9 +185,9 @@ function noteFrame(source, bytes) {
   ctx.state.liveFrames++;
   ctx.state.liveBytes = (ctx.state.liveBytes || 0) + (bytes || 0);
   if (source === 'rtc') {
-    ctx.setTransport('rtc', (ctx.state.transportPath || 'WebRTC 直连') + ' · 已收 ' + ctx.state.liveFrames + ' 帧');
+    ctx.setTransport('rtc', { k: 'xport_detail_frames_rtc', a: [{ k: 'xport_path_' + (ctx.state.transportPath || 'direct') }, ctx.state.liveFrames] });
   } else {
-    ctx.setTransport('ws', 'WS 中继 · 已收 ' + ctx.state.liveFrames + ' 帧');
+    ctx.setTransport('ws', { k: 'xport_detail_frames_ws', a: [ctx.state.liveFrames] });
   }
 }
 
@@ -207,7 +207,7 @@ function decodeH264(bytes, key) {
 export function onResync() {
   vNeedKey = true;
   requestKeyframe();
-  $('#liveInfo').textContent = '画面丢帧，等待关键帧重同步…';
+  $('#liveInfo').textContent = t('live_resync');
 }
 
 // 用 Blob URL 渲染 JPEG，避免把 JPEG 再转成 base64 data URL
@@ -224,7 +224,7 @@ function showJpegBytes(bytes) {
       ctx.img.__bbErrHooked = true;
       ctx.img.addEventListener('error', function () {
         const li = document.getElementById('liveInfo');
-        if (li) li.textContent = '画面解码失败：收到的 JPEG 无效';
+        if (li) li.textContent = t('live_jpeg_invalid');
       });
     }
     if (!ctx.img.__bbRatioHooked) {

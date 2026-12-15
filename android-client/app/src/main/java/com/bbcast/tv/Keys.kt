@@ -134,7 +134,8 @@ object EngineLog {
 
 object Adb {
     enum class Auth { AUTHORIZED, UNAUTHORIZED, DISABLED, PORT_CLOSED, UNKNOWN }
-    data class Status(val auth: Auth, val detail: Int)
+    /** detail 是本机文案资源；code 是给网页的稳定代码，网页按自己的语言显示，不受设备语言影响 */
+    data class Status(val auth: Auth, val detail: Int, val code: String = "unknown")
 
     private var transport: AdbTransport? = null
     private const val PORT_CACHE_MS = 5_000L
@@ -226,7 +227,17 @@ object Adb {
                 else R.string.adb_perm_unauthorized
             Auth.UNKNOWN -> R.string.adb_perm_unknown
         }
-        return Status(auth, detail)
+        val code = when (auth) {
+            Auth.DISABLED -> "disabled"
+            Auth.AUTHORIZED -> "authorized"
+            Auth.PORT_CLOSED -> if (wirelessWaiting) "wireless" else "port_closed"
+            Auth.UNAUTHORIZED ->
+                if (wirelessWaiting) "wireless_pair_required"
+                else if (activePort != 5555) "wireless_pair_hint"
+                else "unauthorized"
+            Auth.UNKNOWN -> "unknown"
+        }
+        return Status(auth, detail, code)
     }
 
     /** 纯状态判定，便于单测；不碰 Android Context、不做 I/O。 */

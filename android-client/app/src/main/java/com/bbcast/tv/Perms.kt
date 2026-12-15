@@ -19,7 +19,12 @@ import org.json.JSONObject
  * 状态随 state 帧上报（见 StatePublisher），网页按「名称：已授权/未授权」+颜色显示。
  */
 object Perms {
-    data class Item(val id: String, val name: String, val granted: Boolean, val detail: String? = null)
+    // name/detail 是设备语言文案（本机用）；nameCode/detailCode 是给网页的稳定代码，
+    // 网页按 id/code 用自己的语言包显示，英文界面不再混入设备上报的中文。
+    data class Item(
+        val id: String, val name: String, val granted: Boolean, val detail: String? = null,
+        val nameCode: String = id, val detailCode: String? = null,
+    )
 
     private fun granted(ctx: Context, perm: String): Boolean =
         ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
@@ -64,7 +69,13 @@ object Perms {
             send -> "仅发送已授权"
             else -> null
         }
-        return Item("sms", "短信", read && send, detail)
+        val code = when {
+            read && send -> null
+            read -> "sms_read_only"
+            send -> "sms_send_only"
+            else -> null
+        }
+        return Item("sms", "短信", read && send, detail, detailCode = code)
     }
 
     fun list(ctx: Context): List<Item> {
@@ -87,7 +98,7 @@ object Perms {
         )
         // 相册 / 文件存储：安卓9及以下(<=28)是同一个存储权限，合并为一项；安卓10+ 分开
         if (Build.VERSION.SDK_INT <= 28) {
-            items.add(Item("storage", "存储（相册/文件）", storageGranted(ctx)))
+            items.add(Item("storage", "存储（相册/文件）", storageGranted(ctx), nameCode = "storage_all"))
         } else {
             items.add(Item("photos", "相册", photoGranted(ctx)))
             items.add(Item("storage", "文件存储", storageGranted(ctx)))
@@ -98,7 +109,7 @@ object Perms {
         items.add(Item("screenshot", "截图", screenshotGranted(ctx)))
         items.add(Item("accessibility", "无障碍", Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility))
         val adb = Adb.status(ctx)
-        items.add(Item("adb", ctx.getString(R.string.adb_perm_name), adb.auth == Adb.Auth.AUTHORIZED, ctx.getString(adb.detail)))
+        items.add(Item("adb", ctx.getString(R.string.adb_perm_name), adb.auth == Adb.Auth.AUTHORIZED, ctx.getString(adb.detail), detailCode = "adb_" + adb.code))
         items.add(Item("boot", "开机自启", true))
         return items
     }
@@ -106,7 +117,8 @@ object Perms {
     fun statusJson(ctx: Context): JSONArray {
         val arr = JSONArray()
         for (it in list(ctx)) {
-            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted).put("detail", it.detail ?: ""))
+            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted)
+                .put("detail", it.detail ?: "").put("nameCode", it.nameCode).put("detailCode", it.detailCode ?: ""))
         }
         return arr
     }

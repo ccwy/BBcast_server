@@ -56,7 +56,7 @@ const ctx = {
   setTransport,
   setTransportPath: detail => {
     state.transportPath = detail || '';
-    if (state.transport === 'rtc') setTransport('rtc', state.transportPath);
+    if (state.transport === 'rtc') setTransport('rtc', D('xport_path_' + (state.transportPath || 'direct')));
   },
 };
 
@@ -81,6 +81,13 @@ async function logServerRtcHealth() {
 }
 
 // ---------- 传输通道状态：WS 中继 / WebRTC 打洞 / TURN 中转 ----------
+// 传输详情存 i18n 键+参数（不是渲染好的中文串），语言切换时 onLangChange 重绘不残留旧语言
+const D = (k, ...a) => ({ k, a });
+const detailText = d => {
+  if (!d) return '';
+  if (typeof d === 'string') return d;
+  return t(d.k, ...d.a.map(x => (x && typeof x === 'object' && x.k) ? t(x.k, ...(x.a || [])) : x));
+};
 function setTransport(kind, detail) {
   const beforeKind = state.transport;
   const beforeDetail = state.transportDetail;
@@ -102,15 +109,12 @@ function setTransport(kind, detail) {
     badge.className = 'badge rounded-pill ' + m[0];
     let label = m[1];
     if (kind === 'rtc' && state.transportPath) {
-      // 顶部徽标显示实际路径，不能无论 P2P/局域网/TURN 都写“WebRTC 直连”。
-      const p = state.transportPath;
-      label = p.includes('中继') ? 'WebRTC 中继'
-        : p.includes('局域网') ? 'WebRTC 局域网'
-        : p.includes('P2P') ? 'WebRTC P2P' : label;
+      // 顶部徽标显示实际路径（relay/lan/p2p/direct 代码），按当前语言渲染
+      label = t('xport_path_' + state.transportPath);
     }
     badge.textContent = label;
   }
-  if (d) d.textContent = detail || '';
+  if (d) d.textContent = detailText(detail);
 }
 
 function rtcWanted() { return transportMode !== 'ws'; }
@@ -143,20 +147,20 @@ function applyTransportMode() {
   // 看屏模式固定走 WS 截屏帧，和实时视频的 RTC 策略无关；这里不要重启 RTC，
   // 否则会在截屏循环运行时重建 PeerConnection，白等一轮协商。
   if (state.shotMode) {
-    setTransport('ws', '看屏模式固定走 WS 中继');
+    setTransport('ws', D('xport_detail_shot_ws'));
     return;
   }
   if (transportMode === 'ws') {
     if (rtc && rtc.isReady()) rtc.sendControl({ type: 'video_route', route: 'ws' });
     try { rtc?.close(); } catch (_) {}
-    setTransport('ws', '手动选择 WS 中继');
+    setTransport('ws', D('xport_detail_manual_ws'));
     try { sendRaw('keyframe'); } catch (_) {}
     return;
   }
   if (!rtc) return;
   rtc.start();
-  setTransport('idle', transportMode === 'p2p' ? '仅 P2P：禁用 TURN，等待直连…'
-    : transportMode === 'rtc' ? '强制 WebRTC 协商中…' : 'WebRTC 协商中…');
+  setTransport('idle', D(transportMode === 'p2p' ? 'xport_detail_p2p_wait_direct'
+    : transportMode === 'rtc' ? 'xport_detail_rtc_negotiating' : 'xport_detail_negotiating'));
 }
 
 // ---------- 采集方式（状态帧上报） ----------
@@ -263,7 +267,7 @@ function syncLiveControls() {
       : v === 'internal' ? internalOk : v === 'mic' ? micOk : autoOk;
     if (!okOf(src.value)) src.value = autoOk ? 'auto' : (micOk ? 'mic' : 'auto');
     src.disabled = !hasDevice || (!autoOk && !micOk) || !(state.livePlaying || state.shotMode || state.virtualMode);
-    src.title = (sdkKnown && state.sdk < 29) ? '该系统版本不支持内录（需 Android 10+），仅可使用麦克风' : t('audio_src_title');
+    src.title = (sdkKnown && state.sdk < 29) ? t('audio_src_no_internal_title') : t('audio_src_title');
   }
   const audio = $('#audioToggle');
   if (audio) {
@@ -414,7 +418,7 @@ async function startShotMode() {
   playingDeviceId = currentDeviceId(); unloadStopSent = false;
   state.capture = backend;
   renderCapture();
-  setTransport('ws', '看屏模式固定走 WS 中继');
+  setTransport('ws', D('xport_detail_shot_ws'));
   els.canvas.hidden = true; els.img.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_shot_connecting');
   $('#liveInfo').textContent = t('live_shot_hint');
@@ -462,9 +466,9 @@ async function startVirtual() {
   rtcWasReady = false;
   window.__waitingFirstFrame = true;
   setTransport(transportMode === 'ws' ? 'ws' : 'idle',
-    transportMode === 'ws' ? '手动选择 WS 中继'
-      : transportMode === 'p2p' ? '仅 P2P：禁用 TURN，等待设备 answer…'
-      : transportMode === 'rtc' ? '强制 WebRTC：等待设备 answer…' : 'WebRTC 协商中…');
+    D(transportMode === 'ws' ? 'xport_detail_manual_ws'
+      : transportMode === 'p2p' ? 'xport_detail_p2p_wait_answer'
+      : transportMode === 'rtc' ? 'xport_detail_rtc_wait_answer' : 'xport_detail_negotiating'));
   els.img.hidden = true;
   els.canvas.hidden = true;
   els.placeholder.hidden = false;
@@ -566,9 +570,9 @@ async function startLive() {
   rtcWasReady = false;
   window.__waitingFirstFrame = true;
   setTransport(transportMode === 'ws' ? 'ws' : 'idle',
-    transportMode === 'ws' ? '手动选择 WS 中继'
-      : transportMode === 'p2p' ? '仅 P2P：禁用 TURN，等待设备 answer…'
-      : transportMode === 'rtc' ? '强制 WebRTC：等待设备 answer…' : 'WebRTC 协商中…');
+    D(transportMode === 'ws' ? 'xport_detail_manual_ws'
+      : transportMode === 'p2p' ? 'xport_detail_p2p_wait_answer'
+      : transportMode === 'rtc' ? 'xport_detail_rtc_wait_answer' : 'xport_detail_negotiating'));
   startFpsTimer();
   els.img.hidden = true;
   // 体验：重开时若之前有画面，先显示上一帧并标“连接中”；否则显示占位“连接中”
@@ -581,7 +585,7 @@ async function startLive() {
     state.livePlaying = false;
     state.capture = 'none';
     renderCapture();
-    setTransport('failed', '屏幕采集启动失败');
+    setTransport('failed', D('xport_detail_capture_start_fail'));
     els.placeholder.hidden = false;
     els.placeholder.textContent = t('live_placeholder');
     $('#liveInfo').textContent = t('live_need_screen');
@@ -993,21 +997,21 @@ rtc = createRtc({
     diagEvent('[WebRTC] 实际路径：' + label);
     // 路径标签必须写回页面状态：RTC 没有 setTransportPath 方法，
     // 之前这里调用会抛异常，导致顶部一直显示默认的“WebRTC 直连”。
-    state.transportPath = label;
+    state.transportPath = path;
     if (transportMode === 'p2p' && path === 'relay') {
       // 仅 P2P 诊断模式不允许把 TURN 中继当成成功：一旦选中 relay 直接判失败，
       // 避免页面显示“P2P 成功”但实际仍走服务器中转。
       diagEvent('[WebRTC] 仅 P2P 模式出现 relay 候选，判定失败');
-      setTransport('failed', 'P2P 打洞失败：实际选中了 TURN 中继');
+      setTransport('failed', D('xport_detail_p2p_relay_fail'));
       try { rtc?.close(); } catch (_) {}
       return;
     }
-    if (state.transport === 'rtc') setTransport('rtc', label);
+    if (state.transport === 'rtc') setTransport('rtc', D('xport_path_' + path));
   },
   onState: (up, reason) => {
     if (up) {
       rtcWasReady = true;
-      setTransport('rtc', 'WebRTC 连接中…');
+      setTransport('rtc', D('xport_detail_rtc_connecting'));
       diagEvent('[WebRTC] DataChannel 已接管视频');
     } else {
       const was = rtcWasReady;
@@ -1015,13 +1019,12 @@ rtc = createRtc({
       state.transportPath = '';
       if (reason) {
         if (transportMode === 'rtc' || transportMode === 'p2p') {
-          setTransport('failed', (transportMode === 'p2p' ? 'P2P 打洞失败：' : 'WebRTC 失败：')
-            + reason + (transportMode === 'p2p' ? '（仅 P2P，未加载 TURN，也未回退 WS）' : '（手动强制，未回退 WS）'));
+          setTransport('failed', D(transportMode === 'p2p' ? 'xport_detail_p2p_fail' : 'xport_detail_rtc_fail', reason));
         } else {
-          setTransport('ws', 'WebRTC 不可用：' + reason + ' · 已回退 WS');
+          setTransport('ws', D('xport_detail_rtc_unavailable_ws', reason));
         }
       } else {
-        setTransport('ws', transportMode === 'rtc' || transportMode === 'p2p' ? 'WebRTC 未就绪' : 'WS 中继');
+        setTransport('ws', D(transportMode === 'rtc' || transportMode === 'p2p' ? 'xport_detail_rtc_not_ready' : 'xport_ws'));
       }
       // 从 RTC 退回 WS 时参考链已断，等一个 WS 关键帧再恢复画面。
       if (was && transportMode !== 'rtc' && transportMode !== 'p2p') onResync();
@@ -1062,7 +1065,7 @@ ws = createSocket({
     if (state.livePlaying && !state.shotMode && !state.virtualMode) {
       void startScreenCapture().then(ok => {
         if (state.livePlaying && ok && rtcWanted()) { try { rtc?.start(); } catch (_) {} }
-        else if (state.livePlaying && !rtcWanted()) setTransport('ws', '手动选择 WS 中继');
+        else if (state.livePlaying && !rtcWanted()) setTransport('ws', D('xport_detail_manual_ws'));
       });
     } else if (state.virtualMode && rtcWanted()) {
       try { rtc?.start(); } catch (_) {}
@@ -1072,16 +1075,16 @@ ws = createSocket({
     state.online = false;
     renderStatus();
     rtc?.close();
-    setTransport('idle', 'WebSocket 已断开');
+    setTransport('idle', D('xport_detail_ws_disconnected'));
   },
   onMessage,
 });
 
-for (const [id, action, label] of [['liveReboot','reboot','重启'],['liveShutdown','shutdown','关机']]) {
+for (const [id, action, key] of [['liveReboot','reboot','live_reboot'],['liveShutdown','shutdown','live_shutdown']]) {
   const b = document.getElementById(id);
   if (b) b.onclick = async () => {
-    if (!confirm('确定要' + label + '设备吗？')) return;
+    if (!confirm(t('live_power_confirm', t(key)))) return;
     try { await api('/api/device/power?action=' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); }
-    catch (e) { alert(label + '失败：' + e.message); }
+    catch (e) { alert(t('live_power_fail', t(key), e.message)); }
   };
 }
