@@ -222,16 +222,21 @@ postuninst ()
 
     if [ "$wizard_delete_data" = "true" ]; then
         echo "Removing files..." | install_log
-        if [ "$(ls -A ${SYNOPKG_PKGHOME})" != "" ]; then
-            find ${SYNOPKG_PKGHOME} -mindepth 1 -delete -print | install_log
-        fi
-
-        if [ "$(ls -A ${SYNOPKG_PKGVAR})" != "" ]; then
-            find ${SYNOPKG_PKGVAR} -mindepth 1 -delete -print | install_log
-        fi
-
-        if [ "$(ls -A /var/packages/${SYNOPKG_PKGNAME}/etc)" != "" ]; then
-            find /var/packages/${SYNOPKG_PKGNAME}/etc -mindepth 1 -delete -print | install_log
+        # 变量为空/为根目录时绝不执行 find（空路径会删当前目录）；路径加引号防空格拆分。
+        for _dir in "${SYNOPKG_PKGHOME}" "${SYNOPKG_PKGVAR}" "/var/packages/${SYNOPKG_PKGNAME}/etc"; do
+            case "${_dir}" in
+                ""|"/") echo "Skip unsafe dir: '${_dir}'" | install_log; continue ;;
+            esac
+            if [ -d "${_dir}" ] && [ -n "$(ls -A "${_dir}" 2>/dev/null)" ]; then
+                find "${_dir}" -mindepth 1 -delete -print | install_log
+            fi
+        done
+        # 向导自定义的套件外证书目录含私钥/证书记录，但属用户指定目录，不自动删除，只提示手动清理。
+        if [ -n "${wizard_cert_dir:-}" ]; then
+            case "${wizard_cert_dir}" in
+                "${SYNOPKG_PKGVAR}"|"${SYNOPKG_PKGVAR}"/*) ;;
+                *) echo "证书目录 ${wizard_cert_dir} 在套件数据目录外，未自动删除，如需彻底清理请手动删除" | install_log ;;
+            esac
         fi
     fi
     exit 0

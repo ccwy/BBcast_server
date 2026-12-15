@@ -1,6 +1,7 @@
 // 短信页：读取设备短信记录，并可发送短信（号码 + 内容）
 import { $, esc, fmtDateTime } from '../core/dom.js';
-import { getData, postData, friendlyError } from '../core/remote.js';
+import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
+import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
@@ -12,7 +13,30 @@ let items = [];
 let query = '';
 const selected = new Set();
 const rowsOf = () => query ? items.filter(x => (x.name||'').toLowerCase().includes(query) || (x.address||'').includes(query) || (x.body||'').toLowerCase().includes(query)) : items;
-function syncBatch() { const rows = rowsOf(); syncSelectAll($('#smsSelectAll'), rows.length, rows.filter(x=>selected.has(x.id)).length); syncBatchBtn($('#smsBatchDel'), selected.size); }
+let permState = null;
+const usable = () => deviceOnline() && permState === true;
+function syncButtons() { const b = $('#smsSendBtn'); if (b) b.disabled = !usable(); }
+function syncBatch() { const rows = rowsOf(); syncSelectAll($('#smsSelectAll'), rows.length, rows.filter(x=>selected.has(x.id)).length); syncBatchBtn($('#smsBatchDel'), selected.size); if (!usable()) { $('#smsSelectAll').disabled = true; $('#smsBatchDel').disabled = true; } syncButtons(); }
+let permBusy = false;
+async function refreshPerm() {
+  if (permBusy) return; permBusy = true;
+  try {
+    const g = await permGranted('sms');
+    if (g !== null && g !== permState) { const was = permState; permState = g; render(); if (was === false && g) load(); }
+    else syncButtons();
+  } finally { permBusy = false; }
+}
+let lastDeviceId = currentDeviceId(), lastOnline = null;
+onDevicesChange(() => {
+  const id = currentDeviceId(), online = deviceOnline();
+  const idChanged = id !== lastDeviceId, cameOnline = lastOnline === false && online, onlineChanged = lastOnline !== null && online !== lastOnline;
+  lastDeviceId = id; lastOnline = online;
+  if (idChanged) { permState = null; render(); load(); }
+  else if (cameOnline) load();
+  else if (onlineChanged) render();
+  else syncBatch();
+  refreshPerm();
+});
 
 function render() {
   const tb = $('#smsTbody');
@@ -29,7 +53,7 @@ function render() {
   rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
     const chkTd = document.createElement('td');
-    chkTd.appendChild(makeCheck(selected.has(it.id), on => { on ? selected.add(it.id) : selected.delete(it.id); syncBatch(); }));
+    chkTd.appendChild(makeCheck(selected.has(it.id), on => { on ? selected.add(it.id) : selected.delete(it.id); syncBatch(); }, !usable()));
     tr.appendChild(chkTd);
     const noTd = document.createElement('td');
     noTd.className = 'small text-secondary';
@@ -52,10 +76,12 @@ function render() {
     const reply = document.createElement('button');
     reply.className = 'btn btn-sm btn-outline-primary';
     reply.textContent = t('sms_reply');
+    reply.disabled = !usable();
     reply.onclick = () => showSendModal(it.address || '');
     const del = document.createElement('button');
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('act_delete');
+    del.disabled = !usable();
     del.onclick = () => deleteItem(it);
     acts.append(view, reply, del);
     actTd.appendChild(acts);
@@ -88,7 +114,8 @@ async function load() {
   } catch (e) {
     items = [];
     render();
-    $('#smsMsg').textContent = friendlyError(e);
+    const f = friendlyError(e); if (f === t('sms_perm_tip')) { permState = false; render(); }
+    $('#smsMsg').textContent = f;
   }
 }
 
@@ -125,6 +152,7 @@ function showSendModal(prefill) {
   const send = document.createElement('button');
   send.className = 'btn btn-sm btn-primary';
   send.textContent = t('sms_send');
+  send.disabled = !usable();
   const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
 
   send.onclick = async () => {
@@ -168,6 +196,7 @@ $('#smsSendBtn').onclick = () => showSendModal('');
 onLangChange(() => render());
 
 await initI18n();
+syncButtons(); refreshPerm();
 await load();
 
 /** 查看短信全文模态框 */
@@ -190,10 +219,12 @@ function showViewModal(it) {
   const reply = document.createElement('button');
   reply.className = 'btn btn-sm btn-outline-primary';
   reply.textContent = t('sms_reply');
+  reply.disabled = !usable();
   reply.onclick = () => { close(); showSendModal(it.address || ''); };
   const del = document.createElement('button');
   del.className = 'btn btn-sm btn-outline-danger';
   del.textContent = t('act_delete');
+  del.disabled = !usable();
   del.onclick = () => { close(); deleteItem(it); };
   const ok = document.createElement('button');
   ok.className = 'btn btn-sm btn-primary';

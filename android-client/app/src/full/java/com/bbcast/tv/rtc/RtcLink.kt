@@ -144,8 +144,8 @@ class RtcLink(
             override fun onBufferedAmountChange(previous: Long) {}
             override fun onStateChange() { refreshReady() }
             override fun onMessage(buffer: DataChannel.Buffer) {
-                if (channel.label() != "ctl" || buffer.binary) return
                 val size = buffer.data.remaining()
+                if (channel.label() != "ctl" || buffer.binary) return
                 if (size <= 0 || size > MAX_CONTROL_BYTES) {
                     Log.w(TAG, "data channel control message rejected: size=$size")
                     close()
@@ -196,7 +196,7 @@ class RtcLink(
     fun handleOffer(sdp: String) {
         if (closed.get()) return
         try {
-            Diag.log("[WebRTC] setRemoteDescription(offer)")
+            Diag.log("[WebRTC] 已设置远端描述 setRemoteDescription(offer)")
             peer.setRemoteDescription(object : SimpleSdp() {
                 override fun onSetSuccess() {
                     try {

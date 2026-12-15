@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,6 +77,8 @@ object ScreenShotMode {
                     errors = 0
                     val small = downscale(jpg, MAX_SIDE)
                     client.sendScreenFrameJpeg(small)
+                } catch (e: CancellationException) {
+                    throw e // 主动关闭的取消不是截屏失败，不能吞掉后记失败/继续循环
                 } catch (e: Exception) {
                     errors++
                     if (errors == 1 || errors % 10 == 0) {
@@ -99,7 +102,12 @@ object ScreenShotMode {
                 val dt = System.currentTimeMillis() - t0
                 delay((INTERVAL_MS - dt).coerceAtLeast(200L))
             }
-            Diag.log("[看屏] 循环退出")
+            // 自行退出（ADB 未授权等）：stop() 未被调用，running 仍为 true，在此清状态并记日志；
+            // 主动关闭时 stop() 已先置 running=false 并记“已关闭”，这里不重复记。
+            if (running) {
+                running = false
+                Diag.log("[看屏] 已停止（${if (source == Source.ADB) "ADB 截屏" else "无障碍截屏"}）")
+            }
         }
         return backend()
     }
@@ -142,8 +150,12 @@ object ScreenShotMode {
     }
 
     fun stop() {
+        val wasRunning = running
         running = false
         job?.cancel(); job = null
+        // 关闭日志同步记在这里：job 取消后循环的退出行不一定执行（delay/capture 抛
+        // CancellationException），此前关闭看屏在诊断日志里没有任何记录。
+        if (wasRunning) Diag.log("[看屏] 已关闭（${if (source == Source.ADB) "ADB 截屏" else "无障碍截屏"}）")
     }
 
     private fun downscale(src: ByteArray, maxSide: Int): ByteArray {

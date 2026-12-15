@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自检页功能块：获得焦点时提亮；activated = 有问题（橙底，同 .stt.o） -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape>
+            <corners android:radius="12dp" />
+            <solid android:color="#29FFFFFF" />
+        </shape>
+    </item>
+    <item android:state_activated="true">
+        <shape>
+            <corners android:radius="12dp" />
+            <solid android:color="#24FF9F0A" />
+            <stroke android:width="1dp" android:color="#73FF9F0A" />
+        </shape>
+    </item>
+    <item>
+        <shape>
+            <corners android:radius="12dp" />
+            <solid android:color="#0FFFFFFF" />
+        </shape>
+    </item>
+</selector>

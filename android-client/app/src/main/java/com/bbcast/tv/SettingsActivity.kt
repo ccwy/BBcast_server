@@ -1,7 +1,6 @@
 package com.bbcast.tv
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.DialogInterface
 import android.graphics.Color
@@ -51,6 +50,14 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        page = intent.getStringExtra("page")?.let { Page.valueOf(it) } ?: Page.REMOTE
+        buildUi()
+    }
+
+    /** 搭设置界面：onCreate 与切换语言/主题原地重建共用（不 recreate，防安卓 9 闪黑屏）。 */
+    private fun buildUi() {
+        if (::devices.isInitialized) devices.removeCallbacks(refresh)
+        BbTheme.applyWindow(this)
         setContentView(R.layout.activity_settings)
         devices = findViewById(R.id.devices)
         nav = findViewById(R.id.nav)
@@ -62,7 +69,7 @@ class SettingsActivity : Activity() {
         regenerate.setBackgroundResource(R.drawable.bg_group)
         regenerate.setOnClickListener { confirmRegenerate() }
         Ui.scaleOnFocus(regenerate)
-        show(intent.getStringExtra("page")?.let { Page.valueOf(it) } ?: Page.REMOTE)
+        show(page)
     }
 
     override fun onResume() {
@@ -125,11 +132,17 @@ class SettingsActivity : Activity() {
         addNav(null, R.drawable.ic_pulse, Ui.GREEN, getString(R.string.set_check), packageManager.getPackageInfo(packageName, 0).versionName!!) {
             startActivity(Intent(this, CheckActivity::class.java))
         }
-        // 诊断日志入口：服务端可隐藏电视上的按钮与窗口，日志仍照常上报
+        // 诊断日志入口：服务端可隐藏设备上的按钮与窗口，日志仍照常上报
         if (Diag.visible) addNav(null, R.drawable.ic_link, Ui.BLUE, getString(R.string.diag_logs), "") {
             startActivity(Intent(this, DiagActivity::class.java))
         }
         addNav(null, R.drawable.ic_help, Ui.TEAL, getString(R.string.set_reguide), "") { startActivity(Intent(this, GuideActivity::class.java)) }
+        addNav(null, R.drawable.ic_gauge, Ui.ORANGE, "${BbTheme.icon(this)}${if (BbTheme.mode(this) == "auto") "ᴬ" else ""} ${getString(R.string.theme_title)}", BbTheme.label(this)) {
+            BbTheme.cycle(this); BbTheme.refresh(this) { buildUi(); refresh.run() }
+        }
+        addNav(null, R.drawable.ic_help, Ui.TEAL, "${Lang.buttonText(this)}${if (Lang.mode(this) == "auto") "ᴬ" else ""} ${getString(R.string.lang_title)}", Lang.label(this)) {
+            Lang.cycle(this); BbTheme.refresh(this) { buildUi(); refresh.run() }
+        }
         addNav(Page.ABOUT, R.drawable.ic_info, Ui.GRAY, getString(R.string.set_about), "")
 
         if (page == Page.DEVICES) renderDevices(list)
@@ -163,7 +176,7 @@ class SettingsActivity : Activity() {
             // 当前所在的页用浅底标出（设计稿 .nv.sel），获得焦点时由 bg_item 提亮
             if (target == page) foreground = android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius = Ui.dp(context, 10f).toFloat()
-                setColor(0x14FFFFFF)
+                setColor(BbTheme.map(this@SettingsActivity, 0x14FFFFFF))
             }
             setOnClickListener { if (open != null) open() else if (target != page) show(target!!) }
         }
@@ -197,8 +210,8 @@ class SettingsActivity : Activity() {
             textSize = 17f
             letterSpacing = 0.2f
             gravity = Gravity.CENTER
-            setTextColor(0xFFF5F5F7.toInt())
-            setHintTextColor(0xFF636366.toInt())
+            setTextColor(BbTheme.map(this@SettingsActivity, 0xFFF5F5F7.toInt()))
+            setHintTextColor(BbTheme.map(this@SettingsActivity, 0xFF636366.toInt()))
             setBackgroundResource(R.drawable.bg_card)
             isActivated = true
             setPadding(Ui.dp(context, 10f), Ui.dp(context, 8f), Ui.dp(context, 10f), Ui.dp(context, 8f))
@@ -321,7 +334,7 @@ class SettingsActivity : Activity() {
 
     /** 危险操作二次确认，默认焦点在“取消”（设计稿注释） */
     private fun confirmRegenerate() {
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val dialog = BbTheme.dialog(this)
             .setTitle(getString(R.string.regen_title))
             .setMessage(getString(R.string.regen_msg))
             .setPositiveButton(getString(R.string.btn_regen)) { _, _ ->
@@ -330,7 +343,7 @@ class SettingsActivity : Activity() {
                 render()
             }
             .setNegativeButton(getString(R.string.btn_cancel), null)
-            .show()
+            .show().also { BbTheme.styleDialog(it) }
         dialog.getButton(DialogInterface.BUTTON_NEGATIVE).requestFocus()
     }
 

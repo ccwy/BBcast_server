@@ -148,6 +148,20 @@ func (m *TrackManager) Stop(tenantID, deviceID, trackID string) (store.LocationT
 	return store.LocationTrack{}, fmt.Errorf("轨迹不存在")
 }
 
+// DropDevice 删除设备时结束其录制中轨迹的采样会话（不等待反向地理编码，
+// 会话自行 finish 落库；DeleteDevice 事务已把 RECORDING 置 FINISHED 兜底）。
+func (m *TrackManager) DropDevice(deviceID string) {
+	m.mu.Lock()
+	sess := m.active[deviceID]
+	if sess != nil {
+		delete(m.active, deviceID)
+	}
+	m.mu.Unlock()
+	if sess != nil {
+		close(sess.stop)
+	}
+}
+
 func (m *TrackManager) attachLocked(t store.LocationTrack) *trackSession {
 	sess := &trackSession{
 		mgr:       m,
@@ -273,7 +287,9 @@ func (m *TrackManager) sendLocationStart(deviceID string) {
 	if !m.s.H.IsOnline(deviceID) {
 		return
 	}
-	m.s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_start", "args": map[string]any{}})
+	if err := m.s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_start", "args": map[string]any{}}); err == nil {
+		m.s.St.SetLocating(deviceID, true)
+	}
 }
 
 func trackName(t store.LocationTrack) string {
@@ -308,7 +324,11 @@ func haversineM(lat1, lng1, lat2, lng2 float64) float64 {
 	return R * 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
 }
 
-var trackHTTP = &http.Client{Timeout: 5 * time.Second}
+// trackHTTP 反地理编码出站，直连不走代理。
+var trackHTTP = &http.Client{
+	Timeout:   5 * time.Second,
+	Transport: &http.Transport{Proxy: nil},
+}
 
 // reverseName 用当前地图源做反向地理编码；失败时退回坐标，不阻塞轨迹结束。
 func (m *TrackManager) reverseName(tenantID string, lat, lng float64) string {

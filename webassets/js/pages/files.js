@@ -1,6 +1,8 @@
 // 文件管理页：浏览设备目录、下载/预览文件、上传浏览器文件到当前目录（多文件、分片上传、进度条）
-import { $, esc, fmtSize, fmtDateTime } from '../core/dom.js';
-import { getData, postData, friendlyError } from '../core/remote.js';
+import { $, esc, fmtSize, fmtDateTime, fmtSpeed, fmtDuration, createSpeedTracker } from '../core/dom.js';
+import { api } from '../core/auth.js';
+import { onDeviceChange, onDevicesChange, deviceOnline, deviceNoticeKey } from '../core/devices.js';
+import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia, mediaKind } from '../components/media.js';
@@ -20,9 +22,198 @@ const filesRows = () => {
   let rows = filesQuery ? items.filter(x => (x.name||'').toLowerCase().includes(filesQuery)) : items;
   return rows.slice(0, parseInt(($('#filesLimit')||{}).value || '200', 10));
 };
-function syncFilesBatch() { const rows = filesRows(); syncSelectAll($('#filesSelectAll'), rows.length, rows.filter(x=>filesSelected.has(x.path)).length); syncBatchBtn($('#filesBatchDel'), filesSelected.size); }
+function syncFilesBatch() { const rows = filesRows(); syncSelectAll($('#filesSelectAll'), rows.length, rows.filter(x=>filesSelected.has(x.path)).length); syncBatchBtn($('#filesBatchDel'), filesSelected.size); if (filesBlocked()) { const b = $('#filesBatchDel'); if (b) b.disabled = true; } }
 
 const msg = s => { const el = $('#filesMsg'); if (el) el.textContent = s; };
+
+// 无所有文件访问权限：与通讯录页同款工具栏红色小字提示，上传/下载/预览/重命名/删除/批量删除
+// 一并禁用（刷新保留，设备上开启后点刷新恢复）；权限状态读设备上报，5 秒轮询跟随授权变化。
+let permDenied = false;
+let permKnown = false;
+let permNoticeText = '';
+// 无设备/离线/无权限（或权限状态未上报）：上传等操作按钮一并禁用，刷新保留。
+const filesBlocked = () => !deviceOnline() || !permKnown || permDenied;
+function syncPermButtons() {
+  const blocked = filesBlocked();
+  const up = $('#filesUpload'); if (up) up.disabled = blocked;
+  const upBtn = $('#filesUp'); if (upBtn) upBtn.disabled = blocked || !cur || cur === '/';
+  const selAll = $('#filesSelectAll'); if (selAll) selAll.disabled = blocked;
+  syncFilesBatch();
+}
+function renderPermNotice() {
+  const el = $('#filesMsg');
+  if (!el) return;
+  const tip = permDenied ? t('files_perm_tip') : '';
+  // 只接管空消息或自己上次写的提示，不覆盖传输进度等临时消息
+  if (el.textContent === '' || el.textContent === permNoticeText) msg(tip);
+  permNoticeText = tip;
+}
+let permCheckBusy = false;
+async function refreshPermTip() {
+  if (permCheckBusy) return;
+  permCheckBusy = true;
+  try {
+    const g = await permGranted('storage');
+    if (g !== null) {
+      const wasBlocked = filesBlocked();
+      permKnown = true;
+      permDenied = !g;
+      if (wasBlocked !== filesBlocked()) { render(); renderCrumb(); }
+    }
+    syncPermButtons();
+    renderPermNotice();
+  } finally { permCheckBusy = false; }
+}
+function guardPerm() {
+  if (!filesBlocked()) return false;
+  const notice = deviceNoticeKey();
+  const text = notice ? t(notice) : t('files_perm_tip');
+  msg(text);
+  permNoticeText = text === t('files_perm_tip') ? text : permNoticeText;
+  return true;
+}
+
+// ---------- 传输速度/进度显示（服务端中转） ----------
+// phase: browser-server / server-device / device-server / server-browser。
+// 中转分两段串行，每段单独显示该段已传/总量、实时速度与剩余时间。
+const PHASE_KEYS = {
+  'browser-server': 'files_phase_browser_server',
+  'server-device': 'files_phase_server_device',
+  'device-server': 'files_phase_device_server',
+  'server-browser': 'files_phase_server_browser',
+};
+function progressText(loaded, total, speed, phase, remaining) {
+  const parts = [];
+  if (phase && PHASE_KEYS[phase]) parts.push(t(PHASE_KEYS[phase]));
+  if (total > 0) {
+    parts.push(fmtSize(loaded) + ' / ' + fmtSize(total));
+    parts.push(Math.min(100, loaded / total * 100).toFixed(0) + '%');
+  } else {
+    parts.push(fmtSize(loaded));
+  }
+  if (speed > 0) {
+    parts.push(fmtSpeed(speed));
+    const rem = remaining != null ? remaining : (total > 0 ? total - loaded : 0);
+    if (rem > 0) parts.push(t('files_eta', fmtDuration(rem / speed)));
+  }
+  return parts.join(' · ');
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// 文件上传/下载只走服务端中转（RTC 直传实测比中转慢，已移除）。
+let transferQueue = Promise.resolve();
+
+// 用户主动取消：独立标记，取消就是真取消，不再继续传输。
+function cancelledError() {
+  const e = new Error('cancelled');
+  e.cancelled = true;
+  return e;
+}
+const isCancelled = (e, signal) => !!((e && e.cancelled) || (signal && signal.aborted));
+function throwIfCancelled(signal) { if (signal && signal.aborted) throw cancelledError(); }
+// 与 abort 竞速：取消时立即抛 cancelledError，不等底层操作自己结束。
+async function raceAbort(promise, signal, onAbort) {
+  if (!signal) return promise;
+  throwIfCancelled(signal);
+  let rejectAbort;
+  const aborted = new Promise((_, r) => { rejectAbort = r; });
+  const handler = () => { try { onAbort && onAbort(); } catch (_) {} rejectAbort(cancelledError()); };
+  signal.addEventListener('abort', handler, { once: true });
+  try { return await Promise.race([promise, aborted]); }
+  finally { signal.removeEventListener('abort', handler); }
+}
+// 通知服务端取消中转并清理临时数据（spool/制品/租约任务）；失败不阻塞本地取消。
+function cancelRelay(kind, id) {
+  fetch('/api/files/transfer/cancel', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind, id: id || '' }), keepalive: true,
+  }).catch(() => {});
+}
+
+// 串行化所有文件传输：设备端同一时间只接受一个，浏览器侧也避免多下载并发。
+function queueTransfer(fn) {
+  const run = transferQueue.then(fn, fn);
+  transferQueue = run.catch(() => {});
+  return run;
+}
+
+// 下载落盘 sink：优先 OPFS 流式写，避免大文件整份进内存；不支持时退 Blob 分片。
+// 写入按 4MB 批量合并，避免逐分片 OPFS 异步写的固定开销串行限速。
+async function createDownloadSink(id) {
+  let opfs = null;
+  try {
+    if (navigator.storage && navigator.storage.getDirectory) {
+      const root = await navigator.storage.getDirectory();
+      const handle = await root.getFileHandle('bbcast-dl-' + id, { create: true });
+      const writable = await handle.createWritable();
+      opfs = { root, handle, writable, name: 'bbcast-dl-' + id };
+    }
+  } catch (_) { opfs = null; }
+  const parts = [];
+  let pending = [];
+  let pendingBytes = 0;
+  let flushing = Promise.resolve();
+  let flushError = null;
+  const flush = () => {
+    if (!pending.length) return flushing;
+    const batch = pending;
+    pending = [];
+    pendingBytes = 0;
+    flushing = flushing.then(async () => {
+      if (opfs) await opfs.writable.write(new Blob(batch));
+      else parts.push(...batch);
+    }).catch(e => { flushError = flushError || e; });
+    return flushing;
+  };
+  return {
+    // 同步入队；攒够 4MB 触发后台 flush，返回当前 flush 链。
+    push(data) {
+      pending.push(data);
+      pendingBytes += data.byteLength;
+      if (pendingBytes >= 4 * 1024 * 1024) flush();
+      return flushing;
+    },
+    async write(data) {
+      // await 语义：reader 读一块写一块，天然背压。
+      this.push(data);
+      if (pendingBytes === 0) await flushing;
+      if (flushError) throw flushError;
+    },
+    get error() { return flushError; },
+    async save(name) {
+      flush();
+      await flushing;
+      if (flushError) throw flushError;
+      let blob;
+      if (opfs) {
+        await opfs.writable.close();
+        blob = await opfs.handle.getFile();
+      } else {
+        blob = new Blob(parts);
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+        if (opfs) opfs.root.removeEntry(opfs.name).catch(() => {});
+      }, 120000);
+    },
+    async abort() {
+      pending = [];
+      pendingBytes = 0;
+      parts.length = 0;
+      if (!opfs) return;
+      try { await opfs.writable.abort(); } catch (_) {}
+      try { await opfs.root.removeEntry(opfs.name); } catch (_) {}
+      opfs = null;
+    },
+  };
+}
 
 function parentOf(p) {
   if (!p || p === '/') return '';
@@ -46,7 +237,7 @@ function renderCrumb() {
     b.type = 'button';
     b.className = 'btn btn-link btn-sm p-0 files-crumb-link' + (last ? ' text-secondary' : '');
     b.textContent = label;
-    b.disabled = last;
+    b.disabled = last || filesBlocked();
     if (!last) b.onclick = () => load(path);
     el.appendChild(b);
   };
@@ -73,7 +264,7 @@ function render() {
   rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
     const chkTd = document.createElement('td');
-    chkTd.appendChild(makeCheck(filesSelected.has(it.path), on => { on ? filesSelected.add(it.path) : filesSelected.delete(it.path); syncFilesBatch(); }));
+    chkTd.appendChild(makeCheck(filesSelected.has(it.path), on => { on ? filesSelected.add(it.path) : filesSelected.delete(it.path); syncFilesBatch(); }, filesBlocked()));
     tr.appendChild(chkTd);
     const noTd = document.createElement('td');
     noTd.className = 'small text-secondary';
@@ -81,10 +272,10 @@ function render() {
     tr.appendChild(noTd);
     const nameTd = document.createElement('td');
     nameTd.className = it.dir ? 'text-primary' : '';
-    nameTd.style.cursor = it.dir ? 'pointer' : 'default';
+    nameTd.style.cursor = it.dir && !filesBlocked() ? 'pointer' : 'default';
     nameTd.textContent = it.name || '';
     nameTd.title = it.path || '';
-    if (it.dir) nameTd.onclick = () => load(it.path);
+    if (it.dir && !filesBlocked()) nameTd.onclick = () => load(it.path);
 
     const sizeTd = document.createElement('td');
     sizeTd.className = 'small text-secondary';
@@ -104,23 +295,27 @@ function render() {
         const pv = document.createElement('button');
         pv.className = 'btn btn-sm btn-outline-secondary';
         pv.textContent = t('files_preview');
+        pv.disabled = filesBlocked();
         pv.onclick = () => preview(it, kind);
         acts.appendChild(pv);
       }
       const btn = document.createElement('button');
       btn.className = 'btn btn-sm btn-outline-primary';
       btn.textContent = t('download');
+      btn.disabled = filesBlocked();
       btn.onclick = () => download(it);
       acts.appendChild(btn);
     }
     const rn = document.createElement('button');
     rn.className = 'btn btn-sm btn-outline-secondary';
     rn.textContent = t('files_rename');
+    rn.disabled = filesBlocked();
     rn.onclick = () => renameItem(it);
     acts.appendChild(rn);
     const del = document.createElement('button');
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('act_delete');
+    del.disabled = filesBlocked();
     del.onclick = () => deleteItem(it);
     acts.appendChild(del);
     actTd.appendChild(acts);
@@ -141,19 +336,20 @@ async function load(path) {
     items = d.items || [];
     filesSelected.clear();
     renderCrumb();
-    $('#filesUp').disabled = !cur || cur === '/';
-    $('#filesGrant').hidden = true;
     render();
     msg('');
+    syncPermButtons();
+    renderPermNotice();
   } catch (e) {
     items = [];
-    render();
     const f = friendlyError(e);
+    if (f === t('files_perm_tip')) { permDenied = true; permKnown = true; }
+    render();
+    // 无权限与通讯录页同款：工具栏红色小字一条，不再黄条+红字重复
     msg(f);
-    // 设备端可能返回“设备未授予「所有文件访问权限」”等中文原因，统一识别为权限问题并给出授权入口
-    const denied = f === t('err_permission') || /权限|permission|未授予|授权/i.test(f);
-    $('#filesGrant').hidden = !denied;
+    permNoticeText = f === t('files_perm_tip') ? f : permNoticeText;
     renderCrumb();
+    syncPermButtons();
   }
 }
 
@@ -167,29 +363,110 @@ function deleteTemp(id) {
 }
 
 async function download(it) {
+  if (guardPerm()) return;
+  return queueTransfer(async () => {
+    const ctl = new AbortController();
+    const cancelBtn = $('#filesCancelTransfer');
+    if (cancelBtn) {
+      cancelBtn.hidden = false;
+      cancelBtn.disabled = false;
+      cancelBtn.onclick = () => { cancelBtn.disabled = true; ctl.abort(); };
+    }
+    try {
+      await downloadRelay(it, ctl.signal);
+    } catch (e) {
+      if (isCancelled(e, ctl.signal)) msg(t('files_transfer_cancelled'));
+      else throw e;
+    } finally {
+      if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.onclick = null; }
+    }
+  });
+}
+
+// 中转抓取（设备→服务端）：请求只登记任务立即返回，轮询 state 收尾。
+// 旧实现请求阻塞等抓取完成，大文件会被反代超时断回 504（文件其实已到服务端）。
+async function fetchRelayFile(path, signal, onReceived) {
+  const fetchId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  await postData('/api/files/fetch', { path, id: fetchId }, signal);
+  for (;;) {
+    throwIfCancelled(signal);
+    await sleep(500);
+    throwIfCancelled(signal);
+    let d;
+    try {
+      d = await getData('/api/files/transfer/progress', { kind: 'fetch', id: fetchId });
+    } catch (_) { continue; }
+    if (onReceived && d.active) onReceived(d.received || 0);
+    if (d.state === 'done') {
+      if (!d.result || !d.result.id) throw new Error(t('need_perm'));
+      return d.result;
+    }
+    if (d.state === 'error') throw new Error(d.reason || 'device error');
+  }
+}
+
+async function downloadRelay(it, signal) {
   msg(t('loading'));
+  const started = performance.now();
+  const total = it.size || 0;
+  let tracker = createSpeedTracker();
+  let phase = 'device-server';
+  const show = (loaded, legTotal) => {
+    const speed = tracker.sample(loaded);
+    msg(t('download') + ': ' + (it.name || '') + ' · ' +
+      progressText(loaded, legTotal, speed, phase, (legTotal > loaded ? legTotal - loaded : 0) + (phase === 'device-server' ? total : 0)));
+  };
+  let d;
   try {
     // 设备把文件直传服务端媒体库，再按 id 下载：不再受 base64/中继大小限制
-    const d = await postData('/api/files/fetch', { path: it.path });
-    if (!d || !d.id) throw new Error(t('need_perm'));
-    const a = document.createElement('a');
-    a.href = '/api/media/file/' + encodeURIComponent(d.id) + '?download=1';
-    a.download = d.name || it.name || 'file';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    msg(t('download') + ': ' + (d.name || it.name || ''));
+    d = await fetchRelayFile(it.path, signal,
+      received => show(Math.min(received, total || received), total));
+  } catch (e) {
+    if (isCancelled(e, signal)) { cancelRelay('fetch'); throw cancelledError(); }
+    msg(friendlyError(e));
+    return;
+  }
+  if (signal && signal.aborted) { deleteTemp(d.id); throw cancelledError(); }
+  // 第二段 服务端→浏览器：fetch 流式读计数（原生 <a> 下载页面拿不到进度），OPFS 落盘。
+  phase = 'server-browser';
+  tracker = createSpeedTracker();
+  const sink = await createDownloadSink(Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
+  try {
+    const r = await api('/api/media/file/' + encodeURIComponent(d.id) + '?download=1', { signal });
+    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    const legTotal = Number(r.headers.get('Content-Length')) || d.size || total;
+    const reader = r.body.getReader();
+    let received = 0;
+    let lastUi = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      await sink.write(value);
+      received += value.byteLength;
+      const now = performance.now();
+      if (now - lastUi >= 200 || received >= legTotal) { lastUi = now; show(received, legTotal); }
+      else tracker.sample(received);
+    }
+    const name = d.name || it.name || 'file';
+    await sink.save(name);
+    const size = legTotal || received;
+    const avg = size / Math.max(0.001, (performance.now() - started) / 1000);
+    msg(t('download') + ': ' + name + ' · ' + fmtSize(size) + ' · ' + fmtSpeed(avg));
     setTimeout(() => deleteTemp(d.id), 120000);
   } catch (e) {
+    await sink.abort();
+    deleteTemp(d.id);
+    if (isCancelled(e, signal)) throw cancelledError();
     msg(friendlyError(e));
   }
 }
 
 async function preview(it, kind) {
+  if (guardPerm()) return;
+  // 预览需服务端临时文件做流式播放/拖动，走服务端中转。
   msg(t('loading'));
   try {
-    const d = await postData('/api/files/fetch', { path: it.path });
-    if (!d || !d.id) throw new Error(t('need_perm'));
+    const d = await fetchRelayFile(it.path);
     openMedia('/api/media/file/' + encodeURIComponent(d.id), kind, d.name || it.name, () => deleteTemp(d.id));
     msg('');
   } catch (e) {
@@ -198,6 +475,7 @@ async function preview(it, kind) {
 }
 
 async function renameItem(it) {
+  if (guardPerm()) return;
   const name = prompt(t('files_rename_prompt'), it.name || '');
   if (name === null) return;
   const newName = name.trim();
@@ -213,6 +491,7 @@ async function renameItem(it) {
 }
 
 async function deleteItem(it) {
+  if (guardPerm()) return;
   if (!confirm(t('files_delete_confirm', it.name || ''))) return;
   msg(t('loading'));
   try {
@@ -224,7 +503,7 @@ async function deleteItem(it) {
   }
 }
 
-function postChunkBinary(dir, name, uploadId, chunk, append, finish, onProgress) {
+function postChunkBinary(dir, name, uploadId, chunk, append, finish, onProgress, signal) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const params = new URLSearchParams({
@@ -240,29 +519,100 @@ function postChunkBinary(dir, name, uploadId, chunk, append, finish, onProgress)
       if (xhr.status >= 200 && xhr.status < 300 && j && j.ok !== false) resolve(j.data || {});
       else reject(new Error((j && j.reason) || ('HTTP ' + xhr.status)));
     };
-    xhr.onerror = () => reject(new Error('network error'));
+    const onAbort = () => { try { xhr.abort(); } catch (_) {} };
+    if (signal) {
+      if (signal.aborted) { reject(cancelledError()); return; }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const settle = fn => v => { if (signal) signal.removeEventListener('abort', onAbort); fn(v); };
+    xhr.onload = settle(xhr.onload);
+    xhr.onerror = settle(() => reject(new Error('network error')));
+    xhr.onabort = settle(() => reject(cancelledError()));
     xhr.send(chunk);
   });
 }
 
-async function uploadOne(file, dir, onProgress) {
+// onProgress(displayLoaded, info)：displayLoaded 是进度条口径（中转两段各占一半，
+// 不会第二段从 0 重来让进度条倒退）；info={phase, legLoaded, legTotal, remaining}
+// 是当前段的真实字节口径，速度/ETA 按它算。
+async function uploadOne(file, dir, onProgress, signal) {
+  // raceAbort：排队等其他传输时点取消也立即响应；排到的 fn 会先查 signal 直接放弃。
+  return raceAbort(queueTransfer(async () => {
+    throwIfCancelled(signal);
+    onProgress(0, { phase: 'browser-server', legLoaded: 0, legTotal: file.size, remaining: file.size * 2 });
+    await uploadOneRelay(file, dir, (legLoaded, phase) => {
+      if (phase === 'browser-server') {
+        onProgress(legLoaded / 2, {
+          phase, legLoaded, legTotal: file.size, remaining: (file.size - legLoaded) + file.size,
+        });
+      } else {
+        onProgress(file.size / 2 + legLoaded / 2, {
+          phase, legLoaded, legTotal: file.size, remaining: file.size - legLoaded,
+        });
+      }
+    }, signal);
+  }), signal);
+}
+
+async function uploadOneRelay(file, dir, onLegProgress, signal) {
   const uploadId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
-  let offset = 0;
-  while (offset < file.size) {
-    const end = Math.min(offset + CHUNK, file.size);
-    const chunk = file.slice(offset, end);
-    const base = offset;
-    const chunkLen = end - offset;
-    await postChunkBinary(dir, file.name, uploadId, chunk, base > 0, end === file.size, (loaded, total) => {
-      const part = total ? Math.min(loaded, total) / total : 1;
-      onProgress(base + part * chunkLen);
-    });
-    offset = end;
-    onProgress(offset);
+  // 第二段 服务端→设备：最后一片只登记任务立即返回（阻塞等设备下载会被反代
+  // 超时断回 504，文件其实已写入），轮询服务端已发字节与最终 state 收尾。
+  let devicePhase = false;
+  let polling = true;
+  let finalState = null;
+  let finalReason = '';
+  const poller = (async () => {
+    while (polling) {
+      await sleep(500);
+      if (!polling) break;
+      try {
+        const d = await getData('/api/files/transfer/progress', { kind: 'upload', id: uploadId });
+        if (polling && d.active) {
+          devicePhase = true;
+          onLegProgress(Math.min(d.served || 0, file.size), 'server-device');
+          if (d.state === 'done' || d.state === 'error') {
+            finalState = d.state;
+            finalReason = d.reason || '';
+          }
+        }
+      } catch (_) {}
+    }
+  })();
+  try {
+    let offset = 0;
+    while (offset < file.size) {
+      const end = Math.min(offset + CHUNK, file.size);
+      const chunk = file.slice(offset, end);
+      const base = offset;
+      const chunkLen = end - offset;
+      await postChunkBinary(dir, file.name, uploadId, chunk, base > 0, end === file.size, (loaded, total) => {
+        if (devicePhase) return;
+        const part = total ? Math.min(loaded, total) / total : 1;
+        onLegProgress(base + part * chunkLen, 'browser-server');
+      }, signal);
+      offset = end;
+      if (!devicePhase) onLegProgress(offset, 'browser-server');
+    }
+    // 等设备下载写入完成（state=done）才算成功；error 明确报错，不误报成功。
+    while (!finalState) {
+      throwIfCancelled(signal);
+      await sleep(300);
+    }
+    if (finalState === 'error') throw new Error(finalReason || 'device error');
+    onLegProgress(file.size, 'server-device');
+  } catch (e) {
+    // 取消：通知服务端删 spool/切断设备下载并清中转制品，不留临时文件。
+    if (isCancelled(e, signal)) cancelRelay('upload', uploadId);
+    throw e;
+  } finally {
+    polling = false;
+    await poller.catch(() => {});
   }
 }
 
 function showUploadModal() {
+  if (guardPerm()) return;
   const mask = document.createElement('div');
   mask.className = 'bb-modal-mask';
   const box = document.createElement('div');
@@ -276,19 +626,36 @@ function showUploadModal() {
   const dirLabel = document.createElement('div');
   dirLabel.className = 'small text-secondary';
   dirLabel.textContent = t('files_upload_to') + ': ' + (cur || '/');
+  // 自定义文件选择：原生 file input 文案不随页面语言，隐藏原生 input，按钮/文件名走 i18n。
   const input = document.createElement('input');
   input.type = 'file';
   input.multiple = true;
-  input.className = 'form-control';
+  input.hidden = true;
+  const pickRow = document.createElement('div');
+  pickRow.className = 'd-flex align-items-center gap-2';
+  const pickBtn = document.createElement('button');
+  pickBtn.type = 'button';
+  pickBtn.className = 'btn btn-sm btn-outline-secondary text-nowrap';
+  pickBtn.textContent = t('file_choose');
+  const pickName = document.createElement('span');
+  pickName.className = 'small text-secondary text-truncate';
+  pickName.textContent = t('file_none');
+  pickBtn.onclick = () => input.click();
+  input.onchange = () => {
+    const n = input.files ? input.files.length : 0;
+    pickName.textContent = !n ? t('file_none')
+      : n === 1 ? input.files[0].name : t('file_selected_n', n);
+    pickName.title = n === 1 ? input.files[0].name : '';
+  };
+  pickRow.append(pickBtn, pickName, input);
   const note = document.createElement('div');
   note.className = 'small text-secondary';
   note.textContent = t('files_upload_note');
-
   const prog = document.createElement('div');
   prog.className = 'mt-3';
   prog.hidden = true;
   const overall = document.createElement('div');
-  overall.className = 'd-flex align-items-center gap-2 mb-2';
+  overall.className = 'd-flex flex-column gap-1 mb-2';
   const overallBar = document.createElement('div');
   overallBar.className = 'progress flex-grow-1';
   overallBar.style.height = '8px';
@@ -297,14 +664,14 @@ function showUploadModal() {
   overallFill.style.width = '0%';
   overallBar.appendChild(overallFill);
   const overallPct = document.createElement('span');
-  overallPct.className = 'small text-secondary text-nowrap';
+  overallPct.className = 'small text-secondary';
   overallPct.textContent = '0%';
   overall.append(overallBar, overallPct);
   const fileList = document.createElement('div');
   fileList.className = 'small';
   prog.append(overall, fileList);
 
-  body.append(dirLabel, input, note, prog);
+  body.append(dirLabel, pickRow, note, prog);
 
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
@@ -317,14 +684,17 @@ function showUploadModal() {
   const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
 
   let uploading = false;
+  let uploadCtl = null;
   const doUpload = async () => {
     if (uploading) return;
     const files = input.files ? [...input.files].filter(f => f.size > 0) : [];
     if (!files.length) { msg(t('files_choose')); return; }
     uploading = true;
+    uploadCtl = new AbortController();
     ok.disabled = true;
-    cancel.disabled = true;
+    cancel.disabled = false;
     input.disabled = true;
+    pickBtn.disabled = true;
     prog.hidden = false;
     fileList.replaceChildren();
     msg(t('files_uploading'));
@@ -333,64 +703,100 @@ function showUploadModal() {
     const rows = new Map();
     for (const f of files) {
       const row = document.createElement('div');
-      row.className = 'd-flex align-items-center gap-2 mb-1';
+      row.className = 'd-flex flex-column gap-1 mb-2';
+      const head = document.createElement('div');
+      head.className = 'd-flex align-items-center gap-2';
       const nameEl = document.createElement('span');
-      nameEl.className = 'text-truncate';
-      nameEl.style.maxWidth = '45%';
+      nameEl.className = 'text-truncate flex-grow-1';
       nameEl.textContent = f.name;
+      nameEl.title = f.name;
+      const pct = document.createElement('span');
+      pct.className = 'text-secondary text-nowrap';
+      pct.textContent = '0%';
+      head.append(nameEl, pct);
       const bar = document.createElement('div');
-      bar.className = 'progress flex-grow-1';
+      bar.className = 'progress';
       bar.style.height = '6px';
       const fill = document.createElement('div');
       fill.className = 'progress-bar';
       fill.style.width = '0%';
       bar.appendChild(fill);
-      const pct = document.createElement('span');
-      pct.className = 'text-secondary text-nowrap';
-      pct.textContent = '0%';
-      row.append(nameEl, bar, pct);
+      const detail = document.createElement('div');
+      detail.className = 'text-secondary';
+      row.append(head, bar, detail);
       fileList.appendChild(row);
-      rows.set(f, { fill, pct, loaded: 0 });
+      rows.set(f, { fill, pct, detail, loaded: 0, tracker: createSpeedTracker(), phase: '', lastUi: 0 });
     }
-    const refresh = () => {
+    const refresh = (speed, remaining) => {
       let sum = 0;
       for (const st of rows.values()) sum += st.loaded;
       const p = Math.min(100, sum / total * 100);
       overallFill.style.width = p.toFixed(1) + '%';
-      overallPct.textContent = p.toFixed(0) + '%';
+      let text = fmtSize(sum) + ' / ' + fmtSize(total) + ' · ' + p.toFixed(0) + '%';
+      if (speed > 0) {
+        text += ' · ' + fmtSpeed(speed);
+        if (remaining > 0) text += ' · ' + t('files_eta', fmtDuration(remaining / speed));
+      }
+      overallPct.textContent = text;
     };
 
+    const doneFiles = new Set();
     for (const f of files) {
       const st = rows.get(f);
+      const fileStarted = performance.now();
       try {
-        await uploadOne(f, cur, loaded => {
+        await uploadOne(f, cur, (loaded, info) => {
           st.loaded = loaded;
+          if (info.phase !== st.phase) { st.phase = info.phase; st.tracker.reset(); }
+          const speed = st.tracker.sample(info.legLoaded);
+          // 进度回调可达每秒数百次（小分片），DOM 更新节流到 200ms，避免 UI 抢占传输。
+          const now = performance.now();
+          if (now - st.lastUi < 200 && loaded < f.size) return;
+          st.lastUi = now;
           const p = f.size ? Math.min(100, loaded / f.size * 100) : 100;
           st.fill.style.width = p.toFixed(1) + '%';
           st.pct.textContent = p.toFixed(0) + '%';
-          refresh();
-        });
+          st.detail.textContent = progressText(info.legLoaded, info.legTotal, speed, info.phase, info.remaining);
+          // 总剩余：当前文件剩余字节 + 后续文件按中转两段口径估算。
+          let remaining = info.remaining;
+          for (const [of, ost] of rows) if (of !== f) remaining += Math.max(0, of.size - ost.loaded);
+          refresh(speed, remaining);
+        }, uploadCtl.signal);
         st.loaded = f.size;
         st.fill.style.width = '100%';
         st.pct.textContent = '100%';
-        refresh();
+        const avg = f.size / Math.max(0.001, (performance.now() - fileStarted) / 1000);
+        st.detail.textContent = fmtSize(f.size) + ' · ' + fmtSpeed(avg);
+        doneFiles.add(f);
+        refresh(0, 0);
       } catch (e) {
-        st.pct.textContent = friendlyError(e);
-        st.pct.className = 'text-danger text-nowrap';
         uploading = false;
+        uploadCtl = null;
         ok.disabled = false;
         cancel.disabled = false;
         input.disabled = false;
+        pickBtn.disabled = false;
+        if (isCancelled(e)) {
+          // 当前与未开始的文件都标已取消；已完成的不动。
+          for (const [of, ost] of rows) {
+            if (!doneFiles.has(of)) { ost.detail.textContent = t('files_transfer_cancelled'); ost.detail.className = 'text-secondary'; }
+          }
+          msg(t('files_transfer_cancelled'));
+        } else {
+          st.detail.textContent = friendlyError(e);
+          st.detail.className = 'text-danger';
+        }
         return;
       }
     }
     uploading = false;
+    uploadCtl = null;
     close();
-    msg(t('files_upload_ok'));
     await load(cur);
+    msg(t('files_upload_ok'));
   };
 
-  cancel.onclick = () => { if (!uploading) close(); };
+  cancel.onclick = () => { if (uploading && uploadCtl) { cancel.disabled = true; uploadCtl.abort(); } else if (!uploading) close(); };
   ok.onclick = doUpload;
   mask.onclick = e => { if (e.target === mask && !uploading) close(); };
   foot.append(cancel, ok);
@@ -400,11 +806,12 @@ function showUploadModal() {
 }
 
 $('#filesUp').onclick = () => load(parentOf(cur));
-$('#filesRefresh').onclick = () => load(cur);
+$('#filesRefresh').onclick = async () => { await refreshPermTip(); load(cur); };
 bindEnterSearch($('#filesSearch'), v => { filesQuery = v.toLowerCase(); render(); });
 ['input','change'].forEach(ev => $('#filesLimit').addEventListener(ev, () => load(cur)));
 $('#filesSelectAll').onchange = e => { filesRows().forEach(x => e.target.checked ? filesSelected.add(x.path) : filesSelected.delete(x.path)); render(); };
 $('#filesBatchDel').onclick = async () => {
+  if (guardPerm()) return;
   const sel = items.filter(x => filesSelected.has(x.path));
   const r = await batchDelete(sel, it => postData('/api/files/delete', { path: it.path }));
   if (!r) return;
@@ -413,14 +820,18 @@ $('#filesBatchDel').onclick = async () => {
   msg(batchResultText(r));
 };
 $('#filesUpload').onclick = showUploadModal;
-$('#filesGrant').onclick = async () => {
-  try {
-    await postData('/api/files/permission', {});
-    msg(t('files_grant_sent'));
-  } catch (e) {
-    msg(friendlyError(e));
-  }
-};
-onLangChange(() => { renderCrumb(); render(); });
+onLangChange(() => { permNoticeText = ''; renderCrumb(); render(); renderPermNotice(); });
+let lastOnline = null;
+onDevicesChange(() => {
+  const online = deviceOnline();
+  if (lastOnline !== null && online !== lastOnline) { render(); renderCrumb(); }
+  lastOnline = online;
+  syncPermButtons();
+  refreshPermTip();
+});
+onDeviceChange(() => { permDenied = false; permKnown = false; syncPermButtons(); refreshPermTip(); load(''); });
 await initI18n();
+syncPermButtons();
+refreshPermTip();
+setInterval(refreshPermTip, 5000);
 await load('');

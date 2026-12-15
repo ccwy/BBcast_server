@@ -2,11 +2,12 @@
 import WaveSurfer from '../../lib/wavesurfer.esm.js';
 import { $ } from '../core/dom.js';
 import { api } from '../core/auth.js';
-import { currentDeviceId, onDevicesChange } from '../core/devices.js';
+import { currentDeviceId, onDevicesChange, devState, fetchDevices, deviceNoticeKey } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
-import { friendlyError } from '../core/remote.js';
+import { createAacDecoder } from '../features/aac.js';
+import { friendlyError, permGranted } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
 
@@ -15,7 +16,7 @@ mountNav('recordings');
 const state = {
   talkOn: false, listenOn: false, deviceRecOn: false, serverRecOn: false,
   ws: null, wsReady: false, audioCtx: null, micStream: null, micNode: null,
-  items: [], deviceId: '',
+  items: [], deviceId: '', permDenied: false, permKnown: false, noticeText: '',
 };
 
 // 每个录音行一个波形播放器；列表重绘时销毁，避免残留 audio 元素和定时器。
@@ -29,12 +30,10 @@ function syncRecBatch() { const rows = recRows(); syncSelectAll($('#recSelectAll
 const players = new Map();
 const blobCache = new Map();
 
-function setMsg(text, kind = 'secondary') {
+// 与通讯录页同款：工具栏红色小字一条，只写 textContent 不变色。
+function setMsg(text) {
   const el = $('#recMsg');
-  if (!el) return;
-  const colors = { danger: 'text-danger', warning: 'text-danger', success: 'text-success', info: 'text-secondary', secondary: 'text-secondary' };
-  el.className = 'small ' + (colors[kind] || 'text-secondary');
-  el.textContent = text || '';
+  if (el) el.textContent = text || '';
 }
 
 function setStatus(key) {
@@ -61,9 +60,46 @@ function fmtTime(v) {
 }
 
 function needDevice() {
-  if (currentDeviceId()) return true;
-  setMsg(t('rec_need_device'), 'warning');
+  const notice = deviceNoticeKey();
+  if (!notice) return true;
+  setMsg(t(notice));
   return false;
+}
+
+// 无设备 / 设备离线 / 无麦克风权限：与通讯录页一致，进页面直接在工具栏红色小字显示，
+// 不等用户点了录音按钮才报错。操作中的临时消息不被常驻提示覆盖；
+// 条件解除且当前显示的正是常驻提示时自动清除。
+const currentDevice = () => devState.list.find(d => d.id === devState.currentId);
+function renderNotice() {
+  const dev = currentDevice();
+  const anyOn = state.talkOn || state.listenOn || state.deviceRecOn || state.serverRecOn;
+  let text = '';
+  if (devState.loaded && (!devState.list.length || !dev)) text = t('err_no_device');
+  else if (dev && !dev.online) text = t('err_device_offline');
+  else if (state.permDenied && !anyOn) text = t('rec_perm_tip');
+  const el = $('#recMsg');
+  if (el && (text || el.textContent === state.noticeText)) setMsg(text);
+  state.noticeText = text;
+  syncMicButtons();
+}
+
+let permCheckBusy = false;
+async function refreshPermTip() {
+  if (permCheckBusy) return;
+  permCheckBusy = true;
+  try {
+    const g = await permGranted('microphone');
+    if (g !== null) { state.permKnown = true; state.permDenied = !g; }
+    renderNotice();
+  } finally { permCheckBusy = false; }
+}
+
+// 权限类错误记下状态，提示常驻到授权为止（与通讯录页一致）。
+function showRecError(e) {
+  const f = friendlyError(e);
+  if (f === t('rec_perm_tip')) { state.permDenied = true; state.permKnown = true; }
+  setMsg(f);
+  state.noticeText = f === t('rec_perm_tip') ? f : state.noticeText;
 }
 
 async function readJSON(r) {
@@ -164,7 +200,7 @@ function renderList() {
     dl.textContent = t('rec_download');
     dl.onclick = () => downloadItem(it);
     const rn = document.createElement('button');
-    rn.className = 'btn btn-sm btn-outline-light me-1';
+    rn.className = 'btn btn-sm btn-outline-secondary me-1';
     rn.textContent = t('rec_rename');
     rn.onclick = () => renameItem(it);
     const del = document.createElement('button');
@@ -185,7 +221,7 @@ async function loadList() {
     state.items = j.items || [];
     renderList();
   } catch (e) {
-    setMsg(t('rec_load_fail', friendlyError(e)), 'danger');
+    setMsg(t('rec_load_fail', friendlyError(e)));
   }
 }
 
@@ -212,9 +248,9 @@ async function togglePlay(it, wave, btn) {
       ws = WaveSurfer.create({
         container: wave,
         height: 38,
-        waveColor: '#6c757d',
-        progressColor: '#0dcaf0',
-        cursorColor: '#0dcaf0',
+        waveColor: document.documentElement.dataset.bsTheme === 'light' ? '#2c2c2e' : '#8e8e93',
+        progressColor: document.documentElement.dataset.bsTheme === 'light' ? '#164e63' : '#64d2ff',
+        cursorColor: document.documentElement.dataset.bsTheme === 'light' ? '#164e63' : '#64d2ff',
         cursorWidth: 1,
         barWidth: 2,
         barGap: 2,
@@ -225,7 +261,7 @@ async function togglePlay(it, wave, btn) {
       ws.on('play', () => { btn.textContent = t('rec_pause'); });
       ws.on('pause', () => { btn.textContent = t('rec_play'); });
       ws.on('finish', () => { btn.textContent = t('rec_play'); });
-      ws.on('error', err => setMsg(friendlyError(err), 'danger'));
+      ws.on('error', err => setMsg(friendlyError(err)));
       players.set(it.id, ws);
       await ws.loadBlob(await getBlob(it));
     }
@@ -233,7 +269,7 @@ async function togglePlay(it, wave, btn) {
   } catch (e) {
     try { ws?.destroy(); } catch (_) {}
     players.delete(it.id);
-    setMsg(t('rec_play_fail', friendlyError(e)), 'danger');
+    setMsg(t('rec_play_fail', friendlyError(e)));
   } finally {
     btn.disabled = false;
   }
@@ -251,7 +287,7 @@ async function downloadItem(it) {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   } catch (e) {
-    setMsg(t('rec_download_fail', friendlyError(e)), 'danger');
+    setMsg(t('rec_download_fail', friendlyError(e)));
   }
 }
 
@@ -263,7 +299,7 @@ async function renameItem(it) {
   try {
     await post('/api/recordings/rename', { id: it.id, name: v });
     await loadList();
-  } catch (e) { setMsg(friendlyError(e), 'danger'); }
+  } catch (e) { showRecError(e); }
 }
 
 async function deleteItem(it) {
@@ -273,7 +309,7 @@ async function deleteItem(it) {
     blobCache.delete(it.id);
     if (state.items.some(x => x.id === it.id)) state.items = state.items.filter(x => x.id !== it.id);
     renderList();
-  } catch (e) { setMsg(friendlyError(e), 'danger'); }
+  } catch (e) { showRecError(e); }
 }
 
 // ---------- 音频播放（实时对话） ----------
@@ -287,20 +323,26 @@ function ensureAudio() {
 }
 
 let playNext = 0;
+function playBuffer(buf) {
+  const c = ensureAudio();
+  if (!c) return;
+  const src = c.createBufferSource();
+  src.buffer = buf;
+  src.connect(c.destination);
+  const now = c.currentTime;
+  if (playNext < now + 0.15 || playNext > now + 0.6) playNext = now + 0.15;
+  try { src.start(playNext); } catch (_) {}
+  playNext += buf.duration;
+}
 function playPcm(pcm, sr) {
   const c = ensureAudio();
   if (!c) return;
   const buf = c.createBuffer(1, pcm.length, sr || 44100);
   const ch = buf.getChannelData(0);
   for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
-  const src = c.createBufferSource();
-  src.buffer = buf;
-  src.connect(c.destination);
-  const now = c.currentTime;
-  if (playNext < now + 0.05 || playNext > now + 0.35) playNext = now + 0.05;
-  try { src.start(playNext); } catch (_) {}
-  playNext += buf.duration;
+  playBuffer(buf);
 }
+const aacDecoder = createAacDecoder(ensureAudio, playBuffer);
 
 function onAudioBinary(u8) {
   if (!u8 || u8.byteLength < 8 || u8[0] !== 3 || (!state.talkOn && !state.listenOn)) return;
@@ -308,36 +350,39 @@ function onAudioBinary(u8) {
   const sr = dv.getUint32(2, true);
   if (sr < 8000 || sr > 48000) return;
   const payload = u8.subarray(6);
-  if (!payload.byteLength || payload.byteLength % 2) return;
+  if (!payload.byteLength) return;
+  if (u8[1] & 1) { aacDecoder.push(payload.slice(), sr); return; }
+  if (payload.byteLength % 2) return;
   playPcm(new Int16Array(payload.slice().buffer, 0, payload.byteLength / 2), sr);
 }
 
 // ---------- 客户端麦克风监听 ----------
 async function startListen() {
   if (!needDevice()) return;
-  if (!state.wsReady) { setMsg(t('rec_ws_not_ready'), 'warning'); return; }
-  if (state.talkOn || state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
-  setMsg(t('rec_listen_starting'), 'secondary');
+  if (!state.wsReady) { setMsg(t('rec_ws_not_ready')); return; }
+  if (state.talkOn || state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy')); return; }
+  setMsg(t('rec_listen_starting'));
   try {
-    const j = await post('/api/audio/start', { source: 'mic', forceWs: true });
+    const j = await post('/api/audio/start', { source: 'mic', forceWs: true, aac: true });
     if (!j.started) throw new Error(j.reason || t('rec_mic_start_fail'));
     ensureAudio();
     state.listenOn = true;
     setButton($('#recListen'), true, t('rec_listen_stop'));
     setStatus('rec_status_listen');
-    setMsg(t('rec_listen_hint'), 'success');
+    setMsg(t('rec_listen_hint'));
   } catch (e) {
     state.listenOn = false;
-    setMsg(friendlyError(e), 'danger');
+    showRecError(e);
   }
 }
 
 async function stopListen(silent = false) {
   state.listenOn = false;
+  aacDecoder.reset();
   try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}
   setButton($('#recListen'), false, t('rec_listen'));
   setStatus('rec_idle');
-  if (!silent) setMsg('', 'secondary');
+  if (!silent) { setMsg(''); renderNotice(); }
 }
 
 // ---------- 实时对话 ----------
@@ -353,27 +398,65 @@ function pcm16Bytes(float32, inRate, outRate = 44100) {
   return new Uint8Array(out.buffer);
 }
 
-/** 对讲音频帧：[0]=3 [1]=0 [2..5]=sampleRate uint32 LE [6..]=PCM16LE */
-function audioFrame(pcm, sr = 44100) {
-  const out = new Uint8Array(6 + pcm.byteLength);
+/** 对讲音频帧：[0]=3 [1]=flags(bit0=AAC) [2..5]=sampleRate uint32 LE [6..]=载荷 */
+function audioFrame(data, sr = 44100, flags = 0) {
+  const out = new Uint8Array(6 + data.byteLength);
   out[0] = 3;
-  out[1] = 0;
+  out[1] = flags;
   new DataView(out.buffer).setUint32(2, sr, true);
-  out.set(pcm, 6);
+  out.set(data, 6);
   return out;
+}
+
+/** 浏览器麦克风 AAC 编码器（WebCodecs）；不支持返回 null，调用方明示回退 PCM。 */
+async function createTalkEncoder() {
+  if (typeof AudioEncoder === 'undefined') return null;
+  const config = { codec: 'mp4a.40.2', sampleRate: 44100, numberOfChannels: 1, bitrate: 64000, aac: { format: 'aac' } };
+  try {
+    const support = await AudioEncoder.isConfigSupported(config);
+    if (!support.supported) return null;
+  } catch (_) { return null; }
+  let timestamp = 0;
+  const encoder = new AudioEncoder({
+    output: chunk => {
+      if (!state.talkOn || !state.wsReady || !state.ws) return;
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      state.ws.sendBinary(audioFrame(data, 44100, 1));
+    },
+    error: () => { state.aacEncoder = null; },
+  });
+  try { encoder.configure(config); } catch (_) { return null; }
+  return {
+    encode(float32, inRate) {
+      // 重采样到 44100 后按 f32-planar 喂编码器
+      const ratio = inRate / 44100;
+      const n = Math.floor(float32.length / ratio);
+      const data = new Float32Array(n);
+      for (let i = 0; i < n; i++) data[i] = float32[Math.floor(i * ratio)] || 0;
+      const audioData = new AudioData({
+        format: 'f32-planar', sampleRate: 44100, numberOfFrames: n,
+        numberOfChannels: 1, timestamp, data,
+      });
+      timestamp += Math.round(n * 1e6 / 44100);
+      try { encoder.encode(audioData); } catch (_) {}
+      audioData.close();
+    },
+    close() { try { encoder.close(); } catch (_) {} },
+  };
 }
 
 async function startTalk() {
   if (!needDevice()) return;
-  if (!state.wsReady) { setMsg(t('rec_ws_not_ready'), 'warning'); return; }
-  if (state.listenOn || state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  if (!state.wsReady) { setMsg(t('rec_ws_not_ready')); return; }
+  if (state.listenOn || state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy')); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setMsg(t('rec_mic_unsupported'), 'warning');
+    setMsg(t('rec_mic_unsupported'));
     return;
   }
-  setMsg(t('rec_talk_starting'), 'secondary');
+  setMsg(t('rec_talk_starting'));
   try {
-    const j = await post('/api/audio/start', { source: 'mic', forceWs: true });
+    const j = await post('/api/audio/start', { source: 'mic', forceWs: true, aac: true });
     if (!j.started) throw new Error(j.reason || t('rec_mic_start_fail'));
     ensureAudio();
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -385,25 +468,32 @@ async function startTalk() {
     const node = c.createScriptProcessor(4096, 1, 1);
     const mute = c.createGain();
     mute.gain.value = 0;
+    state.aacEncoder = await createTalkEncoder();
     node.onaudioprocess = e => {
       if (!state.talkOn || !state.wsReady || !state.ws) return;
-      const pcm = pcm16Bytes(e.inputBuffer.getChannelData(0), c.sampleRate, 44100);
-      state.ws.sendBinary(audioFrame(pcm, 44100));
+      if (state.aacEncoder) {
+        state.aacEncoder.encode(e.inputBuffer.getChannelData(0), c.sampleRate);
+      } else {
+        const pcm = pcm16Bytes(e.inputBuffer.getChannelData(0), c.sampleRate, 44100);
+        state.ws.sendBinary(audioFrame(pcm, 44100, 0));
+      }
     };
     src.connect(node); node.connect(mute); mute.connect(c.destination);
     state.micNode = { src, node, mute };
     state.talkOn = true;
     setButton($('#recTalk'), true, t('rec_talk_stop'));
     setStatus('rec_status_talk');
-    setMsg(t('rec_talk_hint'), 'success');
+    setMsg(t('rec_talk_hint'));
   } catch (e) {
     await stopTalk(true);
-    setMsg(friendlyError(e), 'danger');
+    showRecError(e);
   }
 }
 
 async function stopTalk(silent = false) {
   state.talkOn = false;
+  aacDecoder.reset();
+  if (state.aacEncoder) { try { state.aacEncoder.close(); } catch (_) {} state.aacEncoder = null; }
   if (state.micNode) {
     try { state.micNode.node.disconnect(); state.micNode.src.disconnect(); state.micNode.mute.disconnect(); } catch (_) {}
     state.micNode = null;
@@ -416,41 +506,41 @@ async function stopTalk(silent = false) {
   try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}
   setButton($('#recTalk'), false, t('rec_talk'));
   setStatus('rec_idle');
-  if (!silent) setMsg('', 'secondary');
+  if (!silent) { setMsg(''); renderNotice(); }
 }
 
 // ---------- 设备端 / 服务端录音 ----------
 async function startDeviceRec() {
   if (!needDevice()) return;
-  if (state.talkOn || state.listenOn || state.serverRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  if (state.talkOn || state.listenOn || state.serverRecOn) { setMsg(t('rec_busy')); return; }
   const name = '设备录音-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
-  setMsg(t('rec_device_starting'), 'secondary');
+  setMsg(t('rec_device_starting'));
   try {
     await post('/api/recordings/start', { mode: 'device', name });
     state.deviceRecOn = true;
     setButton($('#recDevice'), true, t('rec_device_stop'));
     setStatus('rec_status_device');
-    setMsg(t('rec_device_hint'), 'info');
-  } catch (e) { setMsg(friendlyError(e), 'danger'); }
+    setMsg(t('rec_device_hint'));
+  } catch (e) { showRecError(e); }
 }
 
 async function stopDeviceRec() {
   const btn = $('#recDevice');
   if (btn) btn.disabled = true;
-  setMsg(t('rec_uploading'), 'secondary');
+  setMsg(t('rec_uploading'));
   try {
     const j = await post('/api/recordings/stop', { mode: 'device' });
     state.deviceRecOn = false;
     setButton(btn, false, t('rec_device'));
     setStatus('rec_idle');
-    setMsg(t('rec_saved'), 'success');
+    setMsg(t('rec_saved'));
     await loadList();
     return j;
   } catch (e) {
     state.deviceRecOn = false;
     setButton(btn, false, t('rec_device'));
     setStatus('rec_idle');
-    setMsg(friendlyError(e), 'danger');
+    showRecError(e);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -458,34 +548,34 @@ async function stopDeviceRec() {
 
 async function startServerRec() {
   if (!needDevice()) return;
-  if (state.talkOn || state.listenOn || state.deviceRecOn) { setMsg(t('rec_busy'), 'warning'); return; }
+  if (state.talkOn || state.listenOn || state.deviceRecOn) { setMsg(t('rec_busy')); return; }
   const name = '服务端录音-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
-  setMsg(t('rec_server_starting'), 'secondary');
+  setMsg(t('rec_server_starting'));
   try {
     await post('/api/recordings/start', { mode: 'server', name });
     state.serverRecOn = true;
     setButton($('#recServer'), true, t('rec_server_stop'));
     setStatus('rec_status_server');
-    setMsg(t('rec_server_hint'), 'info');
-  } catch (e) { setMsg(friendlyError(e), 'danger'); }
+    setMsg(t('rec_server_hint'));
+  } catch (e) { showRecError(e); }
 }
 
 async function stopServerRec() {
   const btn = $('#recServer');
   if (btn) btn.disabled = true;
-  setMsg(t('rec_server_stopping'), 'secondary');
+  setMsg(t('rec_server_stopping'));
   try {
     await post('/api/recordings/stop', { mode: 'server' });
     state.serverRecOn = false;
     setButton(btn, false, t('rec_server'));
     setStatus('rec_idle');
-    setMsg(t('rec_saved'), 'success');
+    setMsg(t('rec_saved'));
     await loadList();
   } catch (e) {
     state.serverRecOn = false;
     setButton(btn, false, t('rec_server'));
     setStatus('rec_idle');
-    setMsg(friendlyError(e), 'danger');
+    showRecError(e);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -497,9 +587,11 @@ function syncMicButtons() {
   const map = [['#recTalk', state.talkOn], ['#recListen', state.listenOn],
     ['#recDevice', state.deviceRecOn], ['#recServer', state.serverRecOn]];
   const anyOn = map.some(([, on]) => on);
+  const dev = currentDevice();
+  const usable = !!(dev && dev.online) && state.permKnown && !state.permDenied;
   for (const [sel, on] of map) {
     const el = $(sel);
-    if (el) el.disabled = anyOn && !on;
+    if (el) el.disabled = (anyOn && !on) || (!usable && !on);
   }
 }
 
@@ -518,13 +610,16 @@ function bind() {
   $('#recDevice').onclick = () => state.deviceRecOn ? stopDeviceRec() : startDeviceRec();
   $('#recServer').onclick = () => state.serverRecOn ? stopServerRec() : startServerRec();
   onDevicesChange(() => {
+    renderNotice();
+    refreshPermTip();
     const id = currentDeviceId();
-    if (!id) setMsg(t('rec_need_device'), 'warning');
     if (id === state.deviceId) return;
     state.deviceId = id;
     loadList();
   });
   onLangChange(() => {
+    state.noticeText = '';
+    renderNotice();
     renderList();
     setStatus(state.talkOn ? 'rec_status_talk' : state.listenOn ? 'rec_status_listen' : state.deviceRecOn ? 'rec_status_device' : state.serverRecOn ? 'rec_status_server' : 'rec_idle');
   });
@@ -532,6 +627,7 @@ function bind() {
 
 async function main() {
   bind();
+  syncMicButtons();
   bindEnterSearch($('#recSearch'), v => { recQuery = v.toLowerCase(); renderList(); });
   ['input','change'].forEach(ev => $('#recLimit').addEventListener(ev, renderList));
   $('#recSelectAll').onchange = e => { recRows().forEach(x => e.target.checked ? recSelected.add(x.id) : recSelected.delete(x.id)); renderList(); };
@@ -542,9 +638,12 @@ async function main() {
     sel.forEach(it => blobCache.delete(it.id));
     recSelected.clear();
     await loadList();
-    setMsg(batchResultText(r), r.fail ? 'danger' : 'success');
+    setMsg(batchResultText(r));
   };
   await initI18n();
+  await fetchDevices();
+  renderNotice();
+  refreshPermTip();
   await loadList();
   // 录音文件实时自动刷新：文件夹有变动时列表自动更新（5 秒轮询，签名不变不重绘，避免打断播放）
   setInterval(async () => {

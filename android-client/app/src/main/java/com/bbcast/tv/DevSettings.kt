@@ -1,7 +1,9 @@
 package com.bbcast.tv
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 
@@ -41,4 +43,74 @@ object DevSettings {
     fun openUsbDebugging(ctx: Context): Boolean = open(ctx, KEY_USB_DEBUGGING)
 
     fun openWirelessDebugging(ctx: Context): Boolean = open(ctx, KEY_WIRELESS_DEBUGGING)
+}
+
+/**
+ * 直达本应用无障碍服务详情页（开关页），不是无障碍管理列表。
+ *
+ * 查证：详情 action `android.settings.ACCESSIBILITY_DETAILS_SETTINGS` 是 Android 12+
+ * （API 31，@SystemApi，Settings 侧由 OPEN_ACCESSIBILITY_DETAILS_SETTINGS 权限保护，
+ * 第三方可能被拒）；AOSP 用法是 EXTRA_COMPONENT_NAME=服务组件 flattenToShortString，
+ * 另有 ROM 认 data=package:包名。逐一尝试并写诊断日志，哪条成功/被拒一目了然：
+ * 1. API31+ 详情 action + data=package:包名 + EXTRA_COMPONENT_NAME（短名）；
+ * 2. API31+ 详情 action + 仅 EXTRA_COMPONENT_NAME（短名）；
+ * 3. API31+ 详情 action + 仅 data=package:包名；
+ * 4. 显式组件 Settings$AccessibilityDetailsSettingsActivity + 同 extras；
+ * 5. 显式组件 Settings$AccessibilitySettingsActivity + fragment_args_key 定位；
+ * 6. ACTION_ACCESSIBILITY_SETTINGS + fragment_args_key；
+ * 7. 普通无障碍列表页。
+ * 注意：startActivity 成功只代表页面打开，是否落到详情页以真机为准，日志记录走了哪条。
+ */
+object AccessibilitySettingsDetail {
+    private const val EXTRA_FRAGMENT_ARG_KEY = ":settings:fragment_args_key"
+    private const val EXTRA_SHOW_FRAGMENT_ARGS = ":settings:show_fragment_args"
+
+    private fun serviceComponent(ctx: Context) = ComponentName(ctx, BbAccessibilityService::class.java)
+
+    private fun Intent.withServiceExtras(ctx: Context): Intent {
+        val comp = serviceComponent(ctx)
+        val short = comp.flattenToString()
+        val key = comp.flattenToString()
+        val args = Bundle().apply {
+            putString(EXTRA_FRAGMENT_ARG_KEY, key)
+            putString("fragment_args_key", key)
+        }
+        putExtra(EXTRA_FRAGMENT_ARG_KEY, key)
+        putExtra(EXTRA_SHOW_FRAGMENT_ARGS, args)
+        // AOSP AccessibilityDetailsSettingsFragment 读 EXTRA_COMPONENT_NAME 字符串并 unflatten
+        putExtra(Intent.EXTRA_COMPONENT_NAME, short)
+        putExtra("android.provider.extra.ACCESSIBILITY_SERVICE_COMPONENT_NAME", short)
+        return this
+    }
+
+    /**
+     * 日志证据：详情 action 被 OPEN_ACCESSIBILITY_DETAILS_SETTINGS 权限拒绝
+     * （SecurityException），第三方应用无法直达无障碍详情页，系统限制。
+     * 只保留无障碍列表+高亮定位本服务（fragment_args_key），用户点一下进详情开关。
+     */
+    fun explicitIntent(ctx: Context): Intent =
+        Intent().setComponent(ComponentName("com.android.settings",
+            "com.android.settings.Settings\$AccessibilitySettingsActivity")).withServiceExtras(ctx)
+
+    fun attempts(ctx: Context): List<Pair<String, Intent>> = listOf(
+        "显式AccessibilitySettingsActivity+高亮定位" to explicitIntent(ctx),
+        "无障碍action+高亮定位" to Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).withServiceExtras(ctx),
+        "无障碍列表页" to Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+    )
+
+    /** 依次尝试直达详情，每步结果写诊断日志；全部失败返回 false（调用方再退系统设置首页）。 */
+    fun open(ctx: Context): Boolean {
+        Diag.log("[权限] 打开无障碍列表并高亮定位本服务（系统限制：详情页需系统权限，第三方无法直达）SDK=${Build.VERSION.SDK_INT} 组件=${serviceComponent(ctx).flattenToString()}")
+        for ((name, intent) in attempts(ctx)) {
+            if (ctx !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                ctx.startActivity(intent)
+                Diag.log("[权限] 无障碍跳转走：$name（已打开，是否详情页以画面为准）")
+                return true
+            } catch (e: Exception) {
+                Diag.log("[权限] 无障碍跳转失败：$name ${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+        return false
+    }
 }

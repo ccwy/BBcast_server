@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"bbcast/server/internal/agent"
 	"bbcast/server/internal/artifact"
 	"bbcast/server/internal/auth"
+	"bbcast/server/internal/clientip"
 	"bbcast/server/internal/config"
 	"bbcast/server/internal/httpserver"
 	"bbcast/server/internal/hub"
@@ -36,6 +38,9 @@ import (
 
 func main() {
 	cfg := config.Parse()
+	if err := clientip.Validate(cfg.TrustedProxies); err != nil {
+		log.Fatalf("TRUSTED_PROXIES 配置无效: %v", err)
+	}
 	// 日志等级必须在最前面生效：证书校验那几行也会按等级输出
 	logx.SetLevel(logx.Parse(cfg.LogLevel))
 	log.Printf("BBcast Server %s 启动中（数据目录=%s）", version.String(), cfg.DataDir)
@@ -44,7 +49,7 @@ func main() {
 	// 缺失、无法解析、或两者不配对都会直接拒绝启动，绝不自动生成或覆盖——
 	// 一旦静默换了一套新密钥，所有已分发客户端内置的公钥就全部作废，设备再也入不了网。
 	// 放在最前面，既不产生任何数据文件，也让 docker logs 第一屏就能看到问题。
-	if err := os.MkdirAll(cfg.CertDir, 0o755); err != nil {
+	if err := ensureSecureDir(cfg.CertDir); err != nil {
 		log.Fatalf("创建证书目录失败（%s）: %v", cfg.CertDir, err)
 	}
 	// 兼容旧布局：证书还在数据根目录时直接读旧位置，只打一条迁移提示，不先报一次“加载失败”吓人
@@ -57,7 +62,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("服务端证书不可用，拒绝启动: %v", err)
 	}
-	if err := os.MkdirAll(cfg.ClientAPKDir, 0o755); err != nil {
+	if err := ensureSecureDir(cfg.ClientAPKDir); err != nil {
 		log.Fatalf("创建客户端升级包目录失败（%s）: %v", cfg.ClientAPKDir, err)
 	}
 	if cfg.ClientAPKURL != "" {
@@ -85,6 +90,9 @@ func main() {
 	// 首次使用：若库中没有账号，且未用 -admin-pass 预置，则进入 /setup 向导，由使用者自行设置管理员账号密码
 	if st.UserCount() == 0 {
 		if cfg.AdminPass != "" {
+			if len(cfg.AdminPass) < auth.MinPasswordLen {
+				log.Fatalf("-admin-pass 至少 %d 位", auth.MinPasswordLen)
+			}
 			salt, hash, err := auth.HashPassword(cfg.AdminPass)
 			if err != nil {
 				log.Fatalf("生成密码失败: %v", err)
@@ -93,7 +101,7 @@ func main() {
 				ID: store.NewID(), TenantID: "tenant-default", Username: cfg.AdminUser,
 				PwdHash: hash, Salt: salt, Role: "owner", CreatedAt: time.Now(),
 			}
-			if err := st.CreateUser(u); err != nil {
+			if _, err := st.CreateFirstUser(u); err != nil {
 				log.Fatalf("创建管理员失败: %v", err)
 			}
 			log.Printf("已按 -admin-pass 初始化默认租户 tenant-default 与管理员 %q", cfg.AdminUser)
@@ -116,7 +124,14 @@ func main() {
 	h := hub.New()
 	web := webui.New(cfg.WebAssets)
 	web.Version = version.String()
-	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign}
+	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign, CertTransition: func() ([]agent.CertStep, bool) {
+		steps, ok := p.Transition()
+		out := make([]agent.CertStep, 0, len(steps))
+		for _, st := range steps {
+			out = append(out, agent.CertStep{CertPEM: st.CertPEM, Sig: st.Sig})
+		}
+		return out, ok
+	}}
 
 	log.Printf("[RTC] 启动检查：信令=WSS（网页与设备 /agent 复用 %s）；TURN_ENABLED=%v TURN_PUBLIC_IP=%q TURN_PORT=%d relay=%d-%d",
 		cfg.Addr, cfg.TURNEnabled, cfg.TURNPublicIP, cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
@@ -161,7 +176,10 @@ func main() {
 		log.Fatalf("录音存储初始化失败: %v", err)
 	}
 	agentSrv.AudioSink = rec
+	agentSrv.OnNotifyClosed = httpserver.MarkNotifyClosed
+	agentSrv.OnCertRotated = httpserver.MarkCertRotated
 	agentSrv.DiagLogLines = cfg.DiagLogLines
+	agentSrv.TrustedProxies = cfg.TrustedProxies
 	log.Printf("[录音] 服务端录音临时目录=%s，成品保存到媒体库", recording.DefaultDir(cfg.DataDir))
 
 	// 传输管道注册器：每个通道可独立启用/禁用
@@ -181,8 +199,15 @@ func main() {
 		Cfg: cfg, St: st, H: h, Auth: authMgr, Login: httpserver.NewLoginLimiter(), Pki: p, Art: art, Media: mediaStore, Rec: rec, Web: web, Agent: agentSrv, Turn: turnSrv,
 		Transport: transportReg,
 	}
+	// 设备上线推送离线期间的待发通知（内存队列，见 httpserver.DeliverPendingNotify）。
+	agentSrv.OnDeviceOnline = srv.DeliverPendingNotify
 	// 上传任务/租约只存在内存：进程重启后旧任务全部作废，上次留下的临时分片也必须清掉，
 	// 客户端不能用旧 uploadId/offset 续传，只能重新发起命令从头上传。
+	relayTmp := filepath.Join(cfg.DataDir, "tmp")
+	if err := ensureSecureDir(relayTmp); err != nil {
+		log.Fatalf("创建中转临时目录失败（%s）: %v", relayTmp, err)
+	}
+	httpserver.SetRelayTmpDir(relayTmp)
 	if n := httpserver.CleanupOrphanMediaUploads(); n > 0 {
 		log.Printf("[媒体] 已清理上次进程遗留的临时上传文件 %d 个", n)
 	}
@@ -192,12 +217,12 @@ func main() {
 
 	// 同一端口「HTTP + HTTPS 自适应」：反代用 http 回源、或直接 https 访问、或明文 http 访问，都能正常服务，
 	// 从根上避免出现 "Client sent an HTTP request to an HTTPS server"（TLS 监听收到明文）这类协议不匹配问题。
-	tlsCfg := &tls.Config{Certificates: []tls.Certificate{p.TLS}, MinVersion: tls.VersionTLS12}
+	tlsCfg := &tls.Config{GetCertificate: p.GetCertificate, MinVersion: tls.VersionTLS12}
 	log.Printf("启动完成：数据目录=%s 监听=%s 证书=%s 日志等级=%s（请求访问日志仅 debug 输出，用 LOG_LEVEL=debug 打开）",
-		cfg.DataDir, cfg.Addr, p.CertPath, logx.Name(logx.Get()))
+		cfg.DataDir, cfg.Addr, p.CertPath(), logx.Name(logx.Get()))
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- serveDual(accessLog(srv), cfg.Addr, tlsCfg)
+		errCh <- serveDual(accessLog(srv, cfg.TrustedProxies), cfg.Addr, tlsCfg)
 	}()
 
 	if strings.HasPrefix(cfg.Addr, "0.0.0.0:") {
@@ -216,8 +241,17 @@ func main() {
 	}
 }
 
+const (
+	// maxConcurrentConns 全局并发连接上限，防连接洪泛耗尽文件描述符/内存。
+	maxConcurrentConns = 1024
+	// peekTimeout 首字节等待上限，防慢速连接长期占位（slowloris）。
+	peekTimeout = 10 * time.Second
+)
+
 // serveDual 在一个监听端口上同时支持「明文 HTTP」与「TLS(HTTPS/WSS)」：
 // 依据连接首字节判断——0x16 为 TLS 握手；否则按明文 HTTP 处理。
+// 明文是否放行由 httpserver 按 cfg.TLS 与来源判定（公网明文 308 跳转 HTTPS，
+// 私网/回环反代回源放行），这里只做协议分流与连接治理。
 func serveDual(handler http.Handler, addr string, tlsCfg *tls.Config) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -226,17 +260,33 @@ func serveDual(handler http.Handler, addr string, tlsCfg *tls.Config) error {
 	log.Printf("统一端口(HTTP + HTTPS 自适应) 监听 %s —— 网页控制台 + 设备 Agent 复用同一端口", addr)
 	plainCh := make(chan net.Conn, 128)
 	tlsCh := make(chan net.Conn, 128)
+	sem := make(chan struct{}, maxConcurrentConns)
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
-				return
+				if errors.Is(err, net.ErrClosed) {
+					return
+				}
+				log.Printf("[连接] Accept 失败（稍后重试）: %v", err)
+				time.Sleep(100 * time.Millisecond)
+				continue
 			}
+			select {
+			case sem <- struct{}{}:
+			default:
+				log.Printf("[连接] %s 被拒绝：并发连接已达上限 %d", c.RemoteAddr(), maxConcurrentConns)
+				c.Close()
+				continue
+			}
+			lc := &limitedConn{Conn: c, release: func() { <-sem }}
 			go func(c net.Conn) {
 				bc := &prefixConn{Conn: c, r: bufio.NewReaderSize(c, 512)}
+				_ = c.SetReadDeadline(time.Now().Add(peekTimeout))
 				first, err := bc.r.Peek(1)
+				_ = c.SetReadDeadline(time.Time{})
 				if err != nil {
-					// 设备连上来立刻断开/被重置：过去这里静默 Close，日志里什么都看不到。
+					// 设备连上来立刻断开/被重置/超时未发数据：记录并关闭，释放连接名额。
 					log.Printf("[连接] %s 未发送任何数据即断开: %v", c.RemoteAddr(), err)
 					c.Close()
 					return
@@ -246,22 +296,51 @@ func serveDual(handler http.Handler, addr string, tlsCfg *tls.Config) error {
 				} else {
 					plainCh <- bc
 				}
-			}(c)
+			}(lc)
 		}
 	}()
 	// 禁用 HTTP/2 ALPN：gorilla/websocket 仅支持 HTTP/1.1。
 	nextProto := make(map[string]func(*http.Server, *tls.Conn, http.Handler))
+	// 不设 ReadTimeout/WriteTimeout：WebSocket 长连接与大文件传输需要长时连接；
+	// 用 ReadHeaderTimeout 防慢速请求头、IdleTimeout 回收空闲 keep-alive、
+	// MaxHeaderBytes 限制请求头体积。
+	newServer := func(prefix string) *http.Server {
+		return &http.Server{
+			Handler: handler, TLSConfig: tlsCfg, TLSNextProto: nextProto,
+			ReadHeaderTimeout: 15 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+			MaxHeaderBytes:    64 << 10,
+			ErrorLog:          log.New(os.Stderr, prefix, log.LstdFlags),
+		}
+	}
+	tlsSrv := newServer("[TLS] ")
+	plainSrv := newServer("[HTTP] ")
 	// 自定义 ErrorLog：TLS 握手失败（证书不被设备接受、协议不匹配、连接被重置）都会打到 docker logs。
-	tlsSrv := &http.Server{
-		Handler: handler, TLSConfig: tlsCfg, TLSNextProto: nextProto,
-		ErrorLog: log.New(os.Stderr, "[TLS] ", log.LstdFlags),
-	}
-	plainSrv := &http.Server{
-		Handler: handler, TLSNextProto: nextProto,
-		ErrorLog: log.New(os.Stderr, "[HTTP] ", log.LstdFlags),
-	}
 	go func() { _ = tlsSrv.Serve(&chanListener{ch: tlsCh, addr: ln.Addr(), done: make(chan struct{})}) }()
 	return plainSrv.Serve(&chanListener{ch: plainCh, addr: ln.Addr(), done: make(chan struct{})})
+}
+
+// limitedConn 关闭时释放全局连接名额（只释放一次）。
+type limitedConn struct {
+	net.Conn
+	release func()
+	once    sync.Once
+}
+
+func (c *limitedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
+}
+
+// ensureSecureDir 创建目录并收紧为 0700（证书/升级包/数据目录含敏感文件）。
+// 已存在目录的 chmod 失败不阻断启动（卷挂载权限特殊时由部署方负责）。
+func ensureSecureDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o700)
+	return nil
 }
 
 // prefixConn 保留已被 Peek 的缓冲，Read 走 buffered reader。
@@ -294,7 +373,7 @@ func (l *chanListener) Addr() net.Addr { return l.addr }
 // accessLog 为每个请求输出一行日志（来源/方法/路径/状态码/耗时）。静态资源不记录，避免刷屏。
 // 只有 LOG_LEVEL=debug 时才输出：默认 info 下请求日志会很快刷满 docker logs 并占用大量内存。
 // 保留 Hijack/Flush 能力，否则 /agent 的 WebSocket 升级会失败。
-func accessLog(next http.Handler) http.Handler {
+func accessLog(next http.Handler, trustedProxies string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isStatic(r.URL.Path) || !logx.Enabled(logx.Debug) {
 			next.ServeHTTP(w, r)
@@ -304,7 +383,7 @@ func accessLog(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 		logx.Debugf("[请求] %s %s %s -> %d %s",
-			clientIP(r), r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond))
+			clientip.FromRequest(r, trustedProxies), r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond))
 	})
 }
 
@@ -317,22 +396,6 @@ func isStatic(p string) bool {
 		return true
 	}
 	return false
-}
-
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i > 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
-	}
-	if xr := r.Header.Get("X-Real-IP"); xr != "" {
-		return xr
-	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
 }
 
 type statusRecorder struct {
@@ -360,11 +423,25 @@ func (r *statusRecorder) Flush() {
 	}
 }
 
-// hasCertFiles 报告目录里是否已经有证书（server.crt / server.cer 任一），只用于识别旧布局，不读内容。
+// hasCertFiles 报告目录里是否已经有证书文件，只用于识别旧布局，不读内容。
+// 不能把任意文件都算证书：数据根目录恒有数据库等文件，会误判旧布局把证书目录指到数据根。
 func hasCertFiles(dir string) bool {
-	for _, n := range []string{"server.crt", "server.cer"} {
-		if st, err := os.Stat(filepath.Join(dir, n)); err == nil && !st.IsDir() {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := strings.ToLower(e.Name())
+		if strings.HasPrefix(name, "server.") {
 			return true
+		}
+		for _, ext := range []string{".crt", ".cer", ".pem", ".key", ".der", ".p12", ".pfx"} {
+			if strings.HasSuffix(name, ext) {
+				return true
+			}
 		}
 	}
 	return false

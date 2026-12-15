@@ -1,6 +1,7 @@
 // 登录账号密码修改弹窗：由导航栏“账号”按钮打开，所有控制台页面共用。
 import { api } from '../core/auth.js';
 import { t } from '../core/i18n.js';
+import { friendlyError } from '../core/remote.js';
 
 let mask = null;
 
@@ -83,7 +84,7 @@ export async function openAccountModal() {
   try {
     const r = await api('/api/me');
     const j = await r.json().catch(() => ({}));
-    if (j.username && !username.input.value) username.input.value = j.username;
+    if (j.loggedIn && j.username && !username.input.value) username.input.value = j.username;
   } catch (_) { /* 只影响预填，提交时服务端仍会校验 */ }
 
   save.onclick = async () => {
@@ -94,7 +95,7 @@ export async function openAccountModal() {
     const fail = (text) => { msg.className = 'small text-danger'; msg.textContent = text; };
     if (!cur) { fail(t('account_err_required')); current.input.focus(); return; }
     if (name.length < 3) { fail(t('account_err_username')); username.input.focus(); return; }
-    if (pwd && pwd.length < 6) { fail(t('account_err_password')); next.input.focus(); return; }
+    if (pwd && pwd.length < 8) { fail(t('account_err_password')); next.input.focus(); return; }
     if (pwd !== pwd2) { fail(t('account_err_mismatch')); confirm.input.focus(); return; }
     save.disabled = true;
     const old = save.textContent;
@@ -111,7 +112,7 @@ export async function openAccountModal() {
       msg.textContent = t('account_saved');
       window.setTimeout(closeAccountModal, 900);
     } catch (e) {
-      fail(t('account_err_generic', e.message || e));
+      fail(t('account_err_generic', friendlyError(e)));
     } finally {
       save.disabled = false;
       save.textContent = old;

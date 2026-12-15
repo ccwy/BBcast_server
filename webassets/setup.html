@@ -1,14 +1,17 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+<script>(()=>{try{const m=localStorage.getItem('bbcast-theme')||'auto';const mode=['auto','light','dark'].includes(m)?m:'auto';const dark=mode==='dark'||(mode==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.bsTheme=dark?'dark':'light';document.documentElement.dataset.bbThemeMode=mode}catch(_){}})()</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="title_setup">首次使用 · BB Cast 服务端</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="stylesheet" href="/web/css/auth.css">
 </head>
 <body class="setup">
   <div class="card">
     <button id="langBtn" type="button" class="lang-btn">EN</button>
+    <button id="themeBtn" type="button" class="theme-btn" data-theme-toggle title="跟随设备">🌞</button>
     <div class="brand"><i>●</i> BB <b>Cast</b> · <span data-i18n="setup_brand">中心服务端</span></div>
     <h1 data-i18n="setup_title">首次使用 · 创建管理员</h1>
     <p class="sub" data-i18n="setup_sub">系统还没有任何账号。请设置管理员的用户名和密码，创建后用它登录控制台。此页面仅在初始化前可用，初始化后自动跳转登录。</p>

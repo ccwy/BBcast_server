@@ -43,7 +43,9 @@ object StatePublisher {
             val j = now.json()
             // 附带客户端权限状态与诊断日志（供网页左侧诊断日志 / 右侧权限面板显示）
             j.put("perms", Perms.statusJson(ctx))
-            // diag 只表示电视上是否显示诊断入口；日志无论开关都照常上报，服务端诊断页始终有内容
+            // 弹窗允许复制/允许关闭实时设置：客户端保存值上报，服务端同步到内存供网页开关显示
+            j.put("notifySettings", NotifyStore.settingsJson(ctx))
+            // diag 只表示设备上是否显示诊断入口；日志无论开关都照常上报，服务端诊断页始终有内容
             j.put("diag", Diag.visible)
             // 日志没变化时不重复上报 500 行（服务端用缓存补齐），降低设备与网页 CPU
             val nowMs = System.currentTimeMillis()
@@ -76,7 +78,7 @@ object StatePublisher {
         for (p in perms) {
             val old = lastPerms[p.id]
             if (old != null && old != p.granted && p.id !in permIgnored) {
-                Diag.log("[权限] ${p.name} " + if (p.granted) "已开启" else "已关闭")
+                Diag.log("[权限] ${if (p.nameRes != 0) Lang.log(Msg(p.nameRes)) else p.name} " + if (p.granted) "已开启" else "已关闭")
             }
             lastPerms[p.id] = p.granted
         }

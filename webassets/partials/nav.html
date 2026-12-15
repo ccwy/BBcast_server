@@ -8,12 +8,13 @@
     <div class="bb-nav-actions" id="navActions">
       <button id="accountBtn" class="btn btn-sm btn-outline-secondary" type="button" data-i18n="account_btn" data-i18n-title="account_title">账号</button>
       <button id="langBtn" class="btn btn-sm btn-outline-secondary" type="button">EN</button>
+      <button id="themeBtn" class="btn btn-sm btn-outline-secondary bb-theme-btn" type="button" data-theme-toggle title="跟随设备">🌞</button>
       <button id="logoutBtn" class="btn btn-sm btn-outline-secondary" type="button" data-i18n="logout">退出</button>
     </div>
     <button id="navMoreBtn" class="btn btn-sm btn-outline-secondary bb-nav-more" type="button" aria-expanded="false" aria-controls="navActions" title="更多" data-i18n-title="more">⋯</button>
   </div>
   <div class="container-fluid">
-    <div class="bb-crumb text-secondary small mb-1" role="navigation" aria-label="面包屑">
+    <div class="bb-crumb text-secondary small mb-1" role="navigation" aria-label="面包屑" data-i18n-aria="aria_breadcrumb">
       <a class="text-secondary" href="/" data-i18n="home">首页</a>
       <span class="bb-crumb-sep" aria-hidden="true">/</span>
       <span class="bb-crumb-current" data-i18n="%CRUMB%" aria-current="page"></span>
@@ -31,6 +32,9 @@
       <li class="nav-item"><a class="nav-link %ACTIVE:files%" href="/files" data-i18n="tab_files">文件管理</a></li>
       <li class="nav-item"><a class="nav-link %ACTIVE:apps%" href="/apps" data-i18n="tab_apps">应用列表</a></li>
       <li class="nav-item"><a class="nav-link %ACTIVE:recordings%" href="/recordings" data-i18n="tab_recordings">录音</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:notify%" href="/notify" data-i18n="tab_notify">通知</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:cert%" href="/cert" data-i18n="tab_cert">证书</a></li>
+      <li class="nav-item"><a class="nav-link %ACTIVE:serveraddr%" href="/serveraddr" data-i18n="tab_serveraddr">服务器地址</a></li>
     </ul>
   </div>
 </nav>

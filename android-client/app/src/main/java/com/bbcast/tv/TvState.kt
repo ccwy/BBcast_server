@@ -7,9 +7,9 @@ import com.bbcast.tv.rtc.RtcSession
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 电视当前状态：主界面显示它，网页通过 WebSocket 收到它。文字按 read 传入的 Context 的语言生成（网页用网页的语言） */
+/** 设备当前状态：主界面显示它，网页通过 WebSocket 收到它。文字按 read 传入的 Context 的语言生成（网页用网页的语言） */
 data class TvState(
-    /** 电视名称（网页顶部、电脑版电视列表） */
+    /** 设备名称（网页顶部、电脑版设备列表） */
     val name: String,
     /** BB Cast 版本号（网页底部） */
     val version: String,
@@ -25,9 +25,9 @@ data class TvState(
     val clients: List<String>,
     /** 推送记录（最新的 20 条），主界面“最近推送”和网页上传页都显示 */
     val pushes: List<Pushes.View>,
-    /** 遥控方式和增强模式的连接状态：电视主界面、网页顶部的“标准 / 增强”和“增强模式未连接” */
+    /** 遥控方式和增强模式的连接状态：设备主界面、网页顶部的“标准 / 增强”和“增强模式未连接” */
     val remote: RemoteStatus,
-    /** 局域网里其他装了 BB Cast 的电视（网页的电视列表，点了跳到那台电视的地址） */
+    /** 局域网里其他装了 BB Cast 的设备（网页的设备列表，点了跳到那台设备的地址） */
     val peers: List<Peer>,
 ) {
     data class Peer(val name: String, val url: String)

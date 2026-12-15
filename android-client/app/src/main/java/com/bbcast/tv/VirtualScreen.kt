@@ -40,6 +40,8 @@ object VirtualScreen {
         private set
 
     private var socket: Socket? = null
+    private var appCtx: Context? = null
+    private var logPath: String = ""
     private var out: DataOutputStream? = null
     private var reader: Thread? = null
     private var token: String = ""
@@ -54,10 +56,10 @@ object VirtualScreen {
         Build.VERSION.SDK_INT >= 29 && Adb.isAuthorized(ctx)
 
     fun status(ctx: Context): String = when {
-        active -> "运行中 ${width}x${height}"
-        Build.VERSION.SDK_INT < 29 -> "需要 Android 10+"
-        !Adb.isAuthorized(ctx) -> "需要 ADB 调试授权"
-        else -> "可用"
+        active -> ctx.getString(R.string.vs_running, "${width}x${height}")
+        Build.VERSION.SDK_INT < 29 -> ctx.getString(R.string.vs_need_android10_short)
+        !Adb.isAuthorized(ctx) -> ctx.getString(R.string.vs_need_adb_auth)
+        else -> ctx.getString(R.string.vs_available)
     }
 
     /** 启动虚拟屏；调用前应已停止屏幕采集/看屏。失败抛异常给网页显示原因。 */
@@ -70,6 +72,9 @@ object VirtualScreen {
         if (!Adb.isAuthorized(ctx)) {
             throw IllegalStateException("虚拟屏需要先在客户端授权 ADB 调试")
         }
+        appCtx = ctx.applicationContext
+        logPath = EngineLog.path(ctx, "bbcast_virtual.log")
+        EngineLog.cleanupLegacy(ctx, "bbcast_virtual.log")
         val spec = screenSpec(ctx)
         val size = spec.first
         val dpi = spec.second
@@ -81,8 +86,17 @@ object VirtualScreen {
 
         Diag.log("[虚拟屏] 启动引擎 ${size.first}x${size.second}@${dpi}dpi ${f}fps port=$port")
         Adb.exec(ctx, startCommand(ctx, size.first, size.second, dpi, f, port))
-
+        // 引擎未监听时重试等待；整轮仍拒绝说明引擎没起来，读引擎日志并重拉一次
         var last: Exception? = null
+        for (round in 0..1) {
+        if (round == 1) {
+            val elog = runCatching { Adb.exec(ctx, "tail -n 20 '$logPath' 2>/dev/null") }.getOrDefault("")
+            Diag.log("[虚拟屏] 引擎未就绪，日志：" + elog.trim().takeLast(500).ifEmpty { "无" })
+            Diag.log("[虚拟屏] 重新启动引擎")
+            killEngine(ctx)
+            Adb.exec(ctx, startCommand(ctx, size.first, size.second, dpi, f, port))
+        }
+
         // 注意：引擎端口尚未监听时，connect 会立即返回 ECONNREFUSED（而不是等满 700ms），
         // 所以原 14 次 × 250ms 实际只等 ~3.5s；慢设备上 app_process 起引擎常来不及 → 偶发启动失败。
         // 放宽到最多 ~40 次 × 300ms（约 12s+），给引擎绑定端口留足时间。
@@ -129,6 +143,7 @@ object VirtualScreen {
                 Thread.sleep(300)
             }
         }
+        }
         stop()
         killEngine(ctx)
         throw IllegalStateException("虚拟屏启动失败：${last?.message ?: "引擎未响应"}")
@@ -153,6 +168,7 @@ object VirtualScreen {
         // 给引擎一点时间执行 shutdown（释放 VirtualDisplay/MediaCodec），
         // 不要立刻 SIGKILL，否则下次启动会遇到编码器资源未释放。
         try { r?.join(800) } catch (_: InterruptedException) {}
+        appCtx?.let { EngineLog.removeFallback(it, logPath) }
         if (wasActive) Diag.log("[虚拟屏] 已关闭")
     }
 
@@ -314,7 +330,7 @@ object VirtualScreen {
             "for p in \$(pidof bbcast_virtual 2>/dev/null); do kill \$p 2>/dev/null; done; " +
             "i=0; while pidof bbcast_virtual >/dev/null 2>&1 && [ \$i -lt 3 ]; do sleep 1; i=\$((i+1)); done; " +
             "for p in \$(pidof bbcast_virtual 2>/dev/null); do kill -9 \$p 2>/dev/null; done; " +
-            "(setsid sh -c \"$inner\" </dev/null >/data/local/tmp/bbcast_virtual.log 2>&1 &); " +
+            "(setsid sh -c \"$inner\" </dev/null >'$logPath' 2>&1 &); " +
             "sleep 0.6"
     }
 }

@@ -1,6 +1,6 @@
 # Android 客户端改造说明 (端口迁移)
 
-本次把电视 App 从「内嵌 Ktor 服务端、浏览器直连电视」改为「纯客户端 Agent，主动出站连接 Go 中心服务端」。
+本次把设备 App 从「内嵌 Ktor 服务端、浏览器直连设备」改为「纯客户端 Agent，主动出站连接 Go 中心服务端」。
 设备能力模块（无障碍 / ADB / 安装 / 截屏等）全部保留，只把原来的 HTTP 路由改成消息处理。
 
 > 本环境无 Android SDK，仅交付源码，不在此编译。以下为改动清单与配置方式。
@@ -89,7 +89,7 @@ cd android-client
 | 状态 `{t:"state",data}` | App→Server | §3.2、§5 |
 | 命令 `{t:"cmd",reqId,op,args}` → 结果 `{t:"res",reqId,ok,data}` | Server→App | §3.2、§4 |
 | 制品 `{t:"artifact",...}` → `GET /dl/{id}`（X-BB-Device + X-BB-Sig） | Server→App | §3.2、§3.3、§6 |
-| `show_prompt` 让电视确认后返回 `{allowed}` | Server→App | §4 |
+| `show_prompt` 让设备确认后返回 `{allowed}` | Server→App | §4 |
 
 ## 8. Phase1 未做（与 IMPLEMENTATION_SPEC §11 一致）
 

@@ -37,6 +37,7 @@ class GuideActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BbTheme.applyWindow(this)
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -140,7 +141,7 @@ class GuideActivity : Activity() {
             segment.tag = color
             segment.background = android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius = Ui.dp(this@GuideActivity, 2f).toFloat()
-                setColor(color)
+                setColor(BbTheme.map(this@GuideActivity, color))
             }
         }
         // 这一步刚设好（比如从系统设置页回来）：自动打勾，焦点移到“继续”

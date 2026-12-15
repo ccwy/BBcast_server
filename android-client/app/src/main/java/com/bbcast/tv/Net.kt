@@ -54,38 +54,45 @@ object Net {
 
 /**
  * 把服务端/NGINX 的错误网页压成一句可读提示。
- * 客户端日志和电视状态栏只显示关键信息，绝不把整段 HTML 或整页错误日志塞进去。
+ * 客户端日志和设备状态栏只显示关键信息，绝不把整段 HTML 或整页错误日志塞进去。
  */
 object HttpErr {
-    fun message(code: Int, body: String?): String {
+    /** 界面显示用：按设备语言生成；String 版固定中文，供诊断日志与网页错误映射 */
+    fun messageMsg(code: Int, body: String?): Msg {
         val base = when (code) {
-            301, 302, 303, 307, 308 -> "连接被重定向"
-            400 -> "请求参数错误"
-            401, 403 -> "认证失败"
-            404 -> "连接地址不存在"
-            408 -> "请求超时"
-            413 -> "请求内容过大"
-            429 -> "请求过于频繁"
-            500 -> "服务端内部错误"
-            502, 503, 504 -> "服务端未启动或网关异常"
-            in 500..599 -> "服务端异常"
-            200 -> "服务端返回异常"
-            else -> "HTTP 状态异常"
+            301, 302, 303, 307, 308 -> R.string.http_redirect
+            400 -> R.string.http_bad_request
+            401, 403 -> R.string.http_auth
+            404 -> R.string.http_not_found
+            408 -> R.string.http_timeout
+            413 -> R.string.http_too_large
+            429 -> R.string.http_too_many
+            500 -> R.string.http_server_error
+            502, 503, 504 -> R.string.http_gateway
+            in 500..599 -> R.string.http_server_abnormal
+            200 -> R.string.http_returned_abnormal
+            else -> R.string.http_status_abnormal
         }
         val reason = jsonReason(body)
-        return if (reason.isBlank()) "$base（HTTP $code）" else "$base：$reason（HTTP $code）"
+        return if (reason.isBlank()) Msg(R.string.http_with_code, Msg(base), code)
+        else Msg(R.string.http_reason_code, Msg(base), reason, code)
     }
 
-    fun exception(t: Throwable): String {
+    fun message(code: Int, body: String?): String = Lang.log(messageMsg(code, body))
+
+    fun exceptionMsg(t: Throwable): Msg {
         val raw = summarize(t.message, 140)
         return when (t) {
-            is UnknownHostException -> "域名解析失败，请检查服务端域名和网络"
-            is ConnectException -> "无法连接服务端（端口未开放或被拒绝）"
-            is SocketTimeoutException -> "连接服务端超时"
-            is SSLException, is CertificateException -> "TLS/证书校验失败，请检查域名和证书"
-            else -> if (raw.isBlank()) t.javaClass.simpleName else "${t.javaClass.simpleName}：$raw"
+            is UnknownHostException -> Msg(R.string.exc_dns)
+            is ConnectException -> Msg(R.string.exc_connect)
+            is SocketTimeoutException -> Msg(R.string.exc_timeout)
+            is SSLException, is CertificateException -> Msg(R.string.exc_tls)
+            else -> if (raw.isBlank()) Msg(R.string.raw, t.javaClass.simpleName)
+            else Msg(R.string.exc_named, t.javaClass.simpleName, raw)
         }
     }
+
+    fun exception(t: Throwable): String = Lang.log(exceptionMsg(t))
 
     private fun jsonReason(body: String?): String {
         if (body.isNullOrBlank() || body.length > 4096) return ""

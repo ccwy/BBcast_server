@@ -26,9 +26,13 @@ type Config struct {
 	// ClientAPKURL 预置的客户端 APK 下载地址（普通直链或 GitHub Releases latest 页面），
 	// 网页“客户端升级”卡片默认填入这个地址，也可以在页面里临时改。
 	ClientAPKURL string
-	// DiagLogLines 诊断日志保留/展示条数（默认 500，环境变量 DIAG_LOG_LINES），
+	// DiagLogLines 诊断日志保留/展示条数（默认 200，环境变量 DIAG_LOG_LINES），
 	// 下发给客户端统一应用：客户端内存/落盘/本地窗口与服务端网页都遵守。
 	DiagLogLines int
+	// TrustedProxies 可信反向代理 IP/CIDR（逗号分隔，环境变量 TRUSTED_PROXIES）。
+	// 空=自动信任回环/私网/链路本地来源（如 Docker 网关）的 X-Forwarded-For/X-Real-IP；
+	// 非空=只信任配置命中的来源；none=不信任转发头、只用 RemoteAddr。
+	TrustedProxies string
 	// LogLevel 日志等级：debug 输出全部（含每个请求的访问日志），info 只输出关键事件，warn/error 更少
 	LogLevel string
 	// TURN 内嵌中转：跨网打洞失败时的兜底。公网地址未配置时不启动，只下发 STUN。
@@ -59,9 +63,9 @@ func Parse() *Config {
 	flag.StringVar(&c.Addr, "addr", ":23676",
 		"统一监听地址：网页控制台与设备 Agent 复用同一端口。默认 :23676 为双栈(同时监听 IPv4/IPv6)；仅 IPv4 用 0.0.0.0:23676，仅 IPv6 用 [::]:23676")
 	flag.BoolVar(&c.TLS, "tls", true,
-		"在 -addr 端口启用 TLS（使用 data 目录里的 server.crt/server.key）。关闭则为明文，适合放在反向代理/沙箱预览后面")
+		"启用 TLS（使用证书目录里的 server.crt/server.key）：公网明文 HTTP 308 跳转 HTTPS，私网/回环反代回源明文放行。关闭则明文全部放行，适合放在反向代理/沙箱预览后面")
 	flag.StringVar(&c.AdminUser, "admin-user", "admin", "管理员用户名")
-	flag.StringVar(&c.AdminPass, "admin-pass", "", "管理员密码（空则首次随机生成并打印一次）")
+	flag.StringVar(&c.AdminPass, "admin-pass", "", "预置管理员密码（空则首次打开 /setup 向导创建）")
 	flag.StringVar(&c.WebAssets, "webassets", "webassets", "web 静态资源目录")
 	flag.StringVar(&c.CertDir, "cert-dir", "", "证书目录（默认 <data>/certs）：只需 server.crt|.cer + server.key")
 	flag.StringVar(&c.ClientAPKDir, "client-apk-dir", "", "客户端升级包目录（默认 <data>/client-apk），放要推给设备的 APK")
@@ -76,8 +80,9 @@ func Parse() *Config {
 	if level == "" {
 		level = "info"
 	}
-	flag.IntVar(&c.DiagLogLines, "diag-log-lines", envInt("DIAG_LOG_LINES", 500), "诊断日志保留/展示条数（默认 500，环境变量 DIAG_LOG_LINES）")
+	flag.IntVar(&c.DiagLogLines, "diag-log-lines", envInt("DIAG_LOG_LINES", 200), "诊断日志保留/展示条数（默认 200，环境变量 DIAG_LOG_LINES）")
 	flag.StringVar(&c.LogLevel, "log-level", level, "日志等级：debug（输出全部，含访问日志）/ info / warn / error")
+	flag.StringVar(&c.TrustedProxies, "trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "可信反向代理 IP/CIDR（逗号分隔，环境变量 TRUSTED_PROXIES）；空=自动信任回环/私网来源的 X-Forwarded-For/X-Real-IP，非空=只信任配置命中的来源，none=只用 RemoteAddr")
 
 	// TURN：默认启用监听，但只有填了公网 IP 才会真正启动并向浏览器下发 turn: 地址。
 	// 服务器在 NAT/容器后时，必须显式告诉客户端“从公网看我在哪个 IP”，否则 TURN 的 relay 地址不可达。

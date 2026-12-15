@@ -21,34 +21,50 @@ import android.widget.Toast
 /**
  * 虚拟屏的桌面。虚拟显示没有系统 Launcher，需要自己画一个：
  * 只列可启动应用，点图标通过 shell 引擎 `am start --display` 打开到虚拟屏。
- * 本 Activity 只运行在虚拟 display 上，不影响电视当前前台画面。
+ * 本 Activity 只运行在虚拟 display 上，不影响设备当前前台画面。
  */
 class VirtualHomeActivity : Activity() {
+    override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // uiMode 在 configChanges 里，系统深浅切换时原地重建跟随（不 recreate，防闪黑屏）
+        BbTheme.refresh(this) { buildUi() }
+    }
     private lateinit var grid: GridLayout
     private lateinit var status: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        buildUi()
+    }
+
+    private fun buildUi() {
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        var flags = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        // 浅色底上状态栏/导航栏要用深色图标，否则透明栏白图标看不见
+        if (BbTheme.isLight(this)) {
+            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (android.os.Build.VERSION.SDK_INT >= 26) flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+        window.decorView.systemUiVisibility = flags
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(BbTheme.bg(this)))
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(28), dp(20), dp(28), dp(16))
-            setBackgroundColor(Color.rgb(12, 16, 24))
+            setBackgroundColor(BbTheme.bg(this@VirtualHomeActivity))
         }
         root.addView(TextView(this).apply {
-            text = "BB Cast 虚拟屏"
+            text = getString(R.string.vhome_title)
             textSize = 26f
-            setTextColor(Color.WHITE)
+            setTextColor(BbTheme.text(this@VirtualHomeActivity))
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         status = TextView(this).apply {
-            text = "独立的远程桌面，应用只在这里显示"
+            text = getString(R.string.vhome_sub)
             textSize = 13f
-            setTextColor(Color.rgb(160, 170, 185))
+            setTextColor(BbTheme.muted(this@VirtualHomeActivity))
             setPadding(0, dp(4), 0, dp(14))
         }
         root.addView(status)
@@ -84,10 +100,10 @@ class VirtualHomeActivity : Activity() {
             .take(40)
             .toList()
         if (apps.isEmpty()) {
-            status.text = "没有可启动的应用"
+            status.text = getString(R.string.vhome_no_apps)
             return
         }
-        status.text = "独立的远程桌面 · ${apps.size} 个应用 · 点图标打开"
+        status.text = getString(R.string.vhome_status, apps.size)
         val cellWDp = ((resources.configuration.screenWidthDp - 56) / grid.columnCount).coerceAtLeast(96)
         val cellW = dp(cellWDp)
         val cellH = dp(108)
@@ -100,7 +116,7 @@ class VirtualHomeActivity : Activity() {
                 isFocusable = true
                 background = GradientDrawable().apply {
                     cornerRadius = dp(14).toFloat()
-                    setColor(Color.rgb(24, 31, 43))
+                    setColor(BbTheme.surface(this@VirtualHomeActivity))
                 }
                 setOnClickListener { open(info.activityInfo.packageName, info.activityInfo.name) }
             }
@@ -112,7 +128,7 @@ class VirtualHomeActivity : Activity() {
             cell.addView(TextView(this).apply {
                 text = try { info.loadLabel(pm) } catch (_: Exception) { info.activityInfo.packageName }
                 textSize = 12f
-                setTextColor(Color.rgb(225, 230, 240))
+                setTextColor(BbTheme.text(this@VirtualHomeActivity))
                 gravity = Gravity.CENTER
                 maxLines = 2
                 setPadding(0, dp(7), 0, 0)
@@ -155,7 +171,7 @@ class VirtualHomeActivity : Activity() {
         }
         // 兜底：通过 shell 引擎启动到虚拟 display。
         if (VirtualScreen.openApp(component)) return
-        Toast.makeText(this, "无法启动 $pkg", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, getString(R.string.vhome_launch_failed, pkg), Toast.LENGTH_SHORT).show()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()

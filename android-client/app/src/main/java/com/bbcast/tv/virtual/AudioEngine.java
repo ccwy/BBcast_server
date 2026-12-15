@@ -4,14 +4,14 @@
 // Shell 身份音频引擎。以 app_process + Android shell(uid 2000) 运行，按模式分层采集系统内录：
 //
 //   playback（Android 13+，首选）：AudioPolicy/AudioMix 回环复制
-//     （ROUTE_FLAG_LOOP_BACK|ROUTE_FLAG_RENDER），电视扬声器照常外放。
+//     （ROUTE_FLAG_LOOP_BACK|ROUTE_FLAG_RENDER），设备扬声器照常外放。
 //   playback-mute（Android 13+）：只回环不渲染（ROUTE_FLAG_LOOP_BACK），
 //     匹配到的播放只进引擎、不出物理扬声器；虚拟屏远程观看时用它屏蔽本机外放。
 //     注意作用域是全系统匹配 usage 的播放，不是只限虚拟屏上的 App。
 //     shell 在 Android 13 才拿到 MODIFY_AUDIO_ROUTING，所以这条路不能往低版本套。
 //     App 可通过 capture policy opt-out，这类 App 会静音（平台限制，无法绕过）。
 //   output（Android 11+）：AudioRecord(REMOTE_SUBMIX) 抓整机输出，覆盖面最全，
-//     但声音被重定向、电视本机静音。Android 11 需前台 workaround，12+ 给 Builder 设置 shell context。
+//     但声音被重定向、设备本机静音。Android 11 需前台 workaround，12+ 给 Builder 设置 shell context。
 //   legacy（Android 6–10 best-effort）：与 playback 相同的 AudioPolicy 回环，
 //     仅当该机型 OEM 给 shell 授予了 MODIFY_AUDIO_ROUTING + CAPTURE_AUDIO_OUTPUT 时才可能成功；
 //     先探测权限、缺了立刻失败回退，不假装支持。
@@ -314,7 +314,7 @@ public final class AudioEngine {
         }
     }
 
-    /** 整机输出捕获（REMOTE_SUBMIX）：覆盖最全，但电视本机静音。 */
+    /** 整机输出捕获（REMOTE_SUBMIX）：覆盖最全，但设备本机静音。 */
     private SetupResult setupOutputCapture() {
         String missing = missingPermission(PERM_CAPTURE_AUDIO_OUTPUT);
         if (missing != null) {
@@ -572,7 +572,7 @@ public final class AudioEngine {
 
     private void log(String msg) {
         Log.i(TAG, msg);
-        // 客户端把引擎 stdout 重定向到 /data/local/tmp/bbcast_audio.log，失败时读回排障。
+        // 客户端把引擎 stdout 重定向到应用专属缓存的 bbcast_audio.log，失败时读回排障。
         System.out.println("[AudioEngine] " + msg);
         System.out.flush();
         synchronized (this) {

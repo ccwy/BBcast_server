@@ -1,11 +1,33 @@
 // 诊断日志、客户端权限、设备状态面板、设备操作
 import { api } from '../core/auth.js';
-import { currentDeviceId } from '../core/devices.js';
+import { currentDeviceId, deviceNoticeKey } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
+import { friendlyError } from '../core/remote.js';
 
 let tv = null;
 const localLines = [];
-const PERM_CN = { camera: '相机', sms: '短信', call_log: '通话记录', contacts: '通讯录', storage: '文件存储', record_audio: '录音', accessibility: '无障碍', adb: 'ADB 调试', screen: '屏幕采集' };
+// 权限名按客户端上报的 id/nameCode 用网页语言包显示，不再用设备上报的中文 name
+// （英文界面曾整列显示中文）；未知 id 回退设备上报名称。
+const permName = p => {
+  const key = 'perm_name_' + (p.nameCode || p.id);
+  const v = t(key);
+  return v === key ? (p.name || p.id) : v;
+};
+// detail 同理按 detailCode 显示；旧客户端只上报中文 detail 时按已知文案映射
+const PERM_DETAIL_CN = {
+  '仅读取已授权': 'perm_detail_sms_read_only', '仅发送已授权': 'perm_detail_sms_send_only',
+  '已授权': 'perm_detail_adb_authorized', '未授权': 'perm_detail_adb_unauthorized',
+  'USB 调试未开启': 'perm_detail_adb_disabled', '5555 端口未监听': 'perm_detail_adb_port_closed',
+};
+const permDetail = p => {
+  if (p.detailCode) {
+    const key = 'perm_detail_' + p.detailCode;
+    const v = t(key);
+    if (v !== key) return v;
+  }
+  if (p.detail && PERM_DETAIL_CN[p.detail]) return t(PERM_DETAIL_CN[p.detail]);
+  return p.detail || '';
+};
 
 export const getTv = () => tv;
 export function resetDiag() { tv = null; }
@@ -63,7 +85,8 @@ function autoStartRow(dev) {
 }
 
 async function setAutoStart(input) {
-  if (!currentDeviceId()) return;
+  const notice = deviceNoticeKey();
+  if (notice) { input.checked = !input.checked; const info = document.getElementById('liveInfo'); if (info) info.textContent = t(notice); return; }
   const want = input.checked;
   autoStartPending = want;
   input.disabled = true;
@@ -129,6 +152,13 @@ async function setDiag(input) {
   }
 }
 
+function fmtUptime(sec) {
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  if (d > 0) return t('dv_uptime_dhm', d, h, m);
+  if (h > 0) return t('dv_uptime_hm', h, m);
+  return t('dv_uptime_m', m);
+}
+
 function renderDevStatus(m) {
   const box = document.getElementById('liveDevStatus');
   if (!box) return;
@@ -151,19 +181,28 @@ function renderDevStatus(m) {
   add(t('dv_abi'), (d.abi || '') + (d.cores ? (' · ' + d.cores + t('dv_cores')) : ''));
   add(t('dv_screen'), d.screen);
   add(t('dv_net'), dvNet(d.netType));
+  add(t('dv_conn_ip'), d.connIp);
   add(t('dv_carrier'), d.carrier);
-  add(t('dv_wifi'), d.wifi);
-  add(t('dv_phone'), d.phone);
-  add(t('dv_imei'), d.imei);
+  // WiFi：有名称显示名称；拿不到按原因码明示（需定位权限/定位未开启/未连接），不留空白。
+  // 旧客户端只上报名称或 '—'，无原因码时原样显示。
+  if (d.wifiReason && d.wifiReason !== 'ok') {
+    const rk = 'dv_wifi_' + d.wifiReason;
+    add(t('dv_wifi'), t(rk) === rk ? t('dv_wifi_unknown') : t(rk));
+  } else {
+    add(t('dv_wifi'), d.wifi || '—');
+  }
+  const restricted = (v, st) => st === 'restricted' || v === '受限' ? t('dv_restricted') : (v || '—');
+  add(t('dv_phone'), restricted(d.phone, d.phoneState));
+  add(t('dv_imei'), restricted(d.imei, d.imeiState));
   if (d.rx || d.tx) add(t('dv_traffic'), '↑' + (d.tx || '-') + '  ↓' + (d.rx || '-'));
   add(t('dv_cpu'), (d.cpu != null ? d.cpu : 0) + '%', pct(d.cpu));
   add(t('dv_mem'), (d.memUsed || '-') + ' / ' + (d.memTotal || '-') + ' (' + (d.memPct || 0) + '%)', pct(d.memPct));
   add(t('dv_storage'), (d.stoUsed || '-') + ' / ' + (d.stoTotal || '-') + ' (' + (d.stoPct || 0) + '%)', pct(d.stoPct));
   add(t('dv_appcpu'), (d.appCpu != null ? d.appCpu : 0) + '%', pct(d.appCpu));
   add(t('dv_appmem'), d.appMem);
-  add(t('dv_batt'), (d.battPct != null ? (d.battPct + '%') : '—') + (d.charging ? (' · ' + t('dv_charging')) : ''));
-  add(t('dv_uptime'), d.uptime);
   add(t('dv_appver'), d.appVer);
+  add(t('dv_batt'), (d.battPct != null ? (d.battPct + '%') : '—') + (d.charging ? (' · ' + t('dv_charging')) : ''));
+  add(t('dv_uptime'), typeof d.uptimeSec === 'number' ? fmtUptime(d.uptimeSec) : d.uptime);
   for (const r of rows) {
     const line = document.createElement('div');
     line.className = 'dev-line';
@@ -173,7 +212,7 @@ function renderDevStatus(m) {
     const v = document.createElement('span');
     v.className = 'dev-v';
     v.textContent = r.val;
-    if (r.level != null) v.style.color = (r.level >= 85 ? '#FF6B6B' : (r.level >= 60 ? '#FF9F0A' : '#32D74B'));
+    if (r.level != null) v.style.color = (r.level >= 85 ? 'var(--bb-bad)' : (r.level >= 60 ? 'var(--bb-warn)' : 'var(--bb-ok)'));
     line.appendChild(k);
     line.appendChild(v);
     box.appendChild(line);
@@ -182,7 +221,8 @@ function renderDevStatus(m) {
 
 async function authorizeAdb(btn) {
   const info = document.getElementById('liveInfo');
-  if (!currentDeviceId()) return;
+  const notice = deviceNoticeKey();
+  if (notice) { if (info) info.textContent = t(notice); return; }
   const old = btn.textContent;
   btn.disabled = true;
   btn.textContent = t('adb_auth_wait');
@@ -196,7 +236,7 @@ async function authorizeAdb(btn) {
     if (!r.ok || j.ok === false) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
     if (info) info.textContent = t('adb_auth_ok');
   } catch (e) {
-    if (info) info.textContent = t('adb_auth_fail') + ': ' + (e.message || e);
+    if (info) info.textContent = t('adb_auth_fail') + ': ' + friendlyError(e);
   } finally {
     btn.disabled = false;
     btn.textContent = old;
@@ -204,7 +244,7 @@ async function authorizeAdb(btn) {
 }
 
 async function askPairCode() {
-  // 浏览器不能打开电视的系统设置，也不能替系统弹出配对码。把顺序写清楚，避免用户只看到一个“要 6 位码”的输入框。
+  // 浏览器不能打开设备的系统设置，也不能替系统弹出配对码。把顺序写清楚，避免用户只看到一个“要 6 位码”的输入框。
   const fallback = () => (window.prompt(t('adb_pair_prompt')) || '').trim();
   if (typeof HTMLDialogElement === 'undefined' || !document.body) return fallback();
   return new Promise(resolve => {
@@ -267,9 +307,10 @@ async function pairAdb(btn) {
     if (info) info.textContent = t('adb_pair_unsupported');
     return;
   }
-  if (!currentDeviceId()) return;
-  // 由服务端发起：先让电视打开系统无线调试页，并保持在那里；
-  // 用户在手机/电脑的本页输入配对码，避免电视切回 App 导致配对码失效。
+  const notice = deviceNoticeKey();
+  if (notice) { if (info) info.textContent = t(notice); return; }
+  // 由服务端发起：先让设备打开系统无线调试页，并保持在那里；
+  // 用户在手机/电脑的本页输入配对码，避免设备切回 App 导致配对码失效。
   try {
     await api('/api/device/op', {
       method: 'POST',
@@ -296,7 +337,7 @@ async function pairAdb(btn) {
     if (!r.ok || j.ok === false) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
     if (info) info.textContent = t('adb_pair_ok');
   } catch (e) {
-    if (info) info.textContent = t('adb_pair_fail') + ': ' + (e.message || e);
+    if (info) info.textContent = t('adb_pair_fail') + ': ' + friendlyError(e);
   } finally {
     btn.disabled = false;
     btn.textContent = old;
@@ -305,8 +346,9 @@ async function pairAdb(btn) {
 
 async function requestPermission(p, row) {
   const info = document.getElementById('liveInfo');
-  if (!currentDeviceId()) {
-    if (info) info.textContent = t('need_device');
+  const notice = deviceNoticeKey();
+  if (notice) {
+    if (info) info.textContent = t(notice);
     return;
   }
   if (row.dataset.busy === '1') return;
@@ -323,9 +365,9 @@ async function requestPermission(p, row) {
     if (!r.ok || j.ok === false) {
       throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
     }
-    if (info) info.textContent = t('perm_request_sent', p.name || PERM_CN[p.id] || p.id);
+    if (info) info.textContent = t('perm_request_sent', permName(p));
   } catch (e) {
-    if (info) info.textContent = t('perm_request_fail', e.message || e);
+    if (info) info.textContent = t('perm_request_fail', friendlyError(e));
   } finally {
     delete row.dataset.busy;
     row.style.opacity = '';
@@ -347,11 +389,12 @@ function renderPerms(m) {
   for (const p of perms) {
     const row = document.createElement('div');
     row.className = 'perm-line';
-    row.style.color = p.granted ? '#32D74B' : '#FF6B6B';
-    const name = p.name || PERM_CN[p.id] || p.id;
-    const state = p.detail ? p.detail : (p.granted ? t('perm_granted') : t('perm_denied'));
+    row.style.color = p.granted ? 'var(--bb-ok)' : 'var(--bb-bad)';
+    const name = permName(p);
+    const detail = permDetail(p);
+    const state = detail ? detail : (p.granted ? t('perm_granted') : t('perm_denied'));
     const label = document.createElement('span');
-    label.textContent = name + '：' + state;
+    label.textContent = name + ': ' + state;
     row.appendChild(label);
     // 未授权项整行可点：由客户端拉起系统授权框/对应设置页；ADB 行仍保留显式按钮
     if (!p.granted) {
@@ -414,7 +457,7 @@ function renderDiag(m) {
   if (!box || document.hidden) return;
   if (m && m.logs) renderDiag.lastLogs = m.logs;
   const logs = renderDiag.lastLogs || [];
-  const maxLines = (m && m.diagLogLines) || 500;
+  const maxLines = (m && m.diagLogLines) || 200;
   const sig = localLines.length + '|' + logs.length + '|' + (logs[logs.length - 1] || '') + '|' + maxLines;
   if (sig === diagSig) return;
   diagSig = sig;

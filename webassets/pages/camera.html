@@ -1,9 +1,11 @@
 <!doctype html>
 <html lang="zh-CN" data-bs-theme="dark">
 <head>
+<script>(()=>{try{const m=localStorage.getItem('bbcast-theme')||'auto';const mode=['auto','light','dark'].includes(m)?m:'auto';const dark=mode==='dark'||(mode==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.bsTheme=dark?'dark':'light';document.documentElement.dataset.bbThemeMode=mode}catch(_){}})()</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="stylesheet" href="/web/lib/bootstrap.min.css">
 <link rel="stylesheet" href="/web/css/app.css">
 </head>
@@ -13,7 +15,7 @@
 <div class="container-fluid py-3">
   <section id="tab-camera">
     <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
-      <button id="camPreviewBtn" class="btn btn-sm btn-outline-primary" data-i18n="camera_preview_on">开启预览</button>
+      <button id="camPreviewBtn" disabled class="btn btn-sm btn-outline-primary" data-i18n="camera_preview_on">开启预览</button>
       <select id="camFacing" class="form-select form-select-sm w-auto" data-i18n-title="camera_facing">
         <option value="back" data-i18n="camera_facing_back">后置摄像头</option>
         <option value="front" data-i18n="camera_facing_front">前置摄像头</option>
@@ -25,11 +27,11 @@
 
     <div class="text-center mb-3">
       <div id="camEmpty" class="alert alert-secondary" data-i18n="camera_empty">点击“开启预览”查看设备相机画面</div>
-      <img id="camPreview" class="cam-preview d-none" alt="camera preview">
+      <img id="camPreview" class="cam-preview d-none" alt="相机预览" data-i18n-alt="alt_camera_preview">
     </div>
 
     <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
-      <span class="fw-semibold" data-i18n="camera_media">已保存的相机媒体</span>
+      <span class="bb-card-title fw-semibold" data-i18n="camera_media">已保存的相机媒体</span>
       <span id="camCount" class="small text-secondary"></span>
       <input id="camSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
       <label class="small text-secondary" data-i18n="limit_label">数量</label><select id="camLimit" class="form-select form-select-sm w-auto"><option value="20">20</option><option value="50" selected>50</option><option value="100">100</option><option value="200">200</option></select>

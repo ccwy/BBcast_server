@@ -84,7 +84,7 @@ internal object WirelessAdb {
         Settings.Global.getInt(ctx.contentResolver, "adb_wifi_enabled", 0) == 1
     }.getOrDefault(false)
 
-    /** 是否有 Wi-Fi 网络。Android 的无线调试只通过 Wi-Fi 提供，纯有线电视不会出现配对码。 */
+    /** 是否有 Wi-Fi 网络。Android 的无线调试只通过 Wi-Fi 提供，纯有线设备不会出现配对码。 */
     fun hasWifi(ctx: Context): Boolean = runCatching {
         val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
         cm.allNetworks.any { n ->

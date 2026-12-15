@@ -44,7 +44,7 @@ object Checks {
         val location = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val serverOk = AgentService.startError == null
 
-        val accessibilityFix = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        val accessibilityFix = AccessibilitySettingsDetail.explicitIntent(ctx)
         val installFix = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$pkg"))
         val remoteFix = SettingsActivity.page(ctx, SettingsActivity.Page.REMOTE)
     }
@@ -63,7 +63,7 @@ object Checks {
         val a11yCrashedNote = if (f.accessibilityCrashed) s(R.string.chk_a11y_crashed) else null
         val push = listOfNotNull(
             if (f.canInstall) null else s(R.string.need_install) to f.installFix,
-            // 推送前要在电视上弹出“是否接收”，靠无障碍浮层
+            // 推送前要在设备上弹出“是否接收”，靠无障碍浮层
             if (f.accessibilityOn) null else (a11yCrashedNote ?: s(R.string.need_a11y_confirm)) to f.accessibilityFix,
         )
         // 远程输入走无障碍节点写文本（ACTION_SET_TEXT），不再要求 BB Cast 是输入法
@@ -249,7 +249,7 @@ object Checks {
             .put("highTextContrast", Settings.Secure.getInt(cr, "high_text_contrast_enabled", 0) == 1)
             .put("launcher", home?.activityInfo?.packageName ?: "")
             .put("settingsPages", pages)
-            // 电视的系统语言（导出时 ctx 被换成了中文，不能用它）；按应用设置的语言另记
+            // 设备的系统语言（导出时 ctx 被换成了中文，不能用它）；按应用设置的语言另记
             .put("locale", android.content.res.Resources.getSystem().configuration.locales.toLanguageTags())
             // 按应用设置语言是安卓 13 才有的
             .put("appLocale", if (Build.VERSION.SDK_INT >= 33) ctx.getSystemService(android.app.LocaleManager::class.java).applicationLocales.toLanguageTags() else "")

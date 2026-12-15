@@ -25,9 +25,10 @@ object CommandRouter {
     private var lastVolumeLogged = -1
 
     suspend fun handle(ctx: Context, client: AgentClient, op: String, args: JSONObject): Pair<Boolean, JSONObject> {
-        // touch/音量/缩略图调用非常频繁，不逐条记录，避免把关键日志挤出缓冲区
-        val quiet = op == "touch" || op == "volume_set" || op == "audio_play"
-        if (!quiet) Diag.log("[指令] $op" + cmdDetail(op, args))
+        // touch/音量/音频播放/只读轮询（如 notify_list 每5秒）调用频繁，不逐条记录，
+        // 避免刷屏把关键日志挤出缓冲区；失败仍在下方记录
+        val quiet = op == "touch" || op == "volume_set" || op == "audio_play" ||
+            op.endsWith("_list") || op == "diag_dump" || op == "notify_settings"
         val started = System.currentTimeMillis()
         val uploadLease = MediaUploader.leaseFrom(args, op)
         val result: Pair<Boolean, JSONObject> = try {
@@ -115,13 +116,13 @@ object CommandRouter {
                     true to JSONObject().put("action", action)
                 }
                 "adb_auth" -> {
-                    // 网页“授权 ADB”：主动握手一次，触发电视上的“允许 USB 调试”，成功后状态会随 state 上报
+                    // 网页“授权 ADB”：主动握手一次，触发设备上的“允许 USB 调试”，成功后状态会随 state 上报
                     val st = withContext(Dispatchers.IO) { Adb.authorize(ctx) }
                     Diag.log("[ADB] 网页请求授权：${st.auth}")
                     true to JSONObject().put("auth", st.auth.name).put("detail", ctx.getString(st.detail))
                 }
                 "adb_pair_prepare" -> {
-                    // 服务端发起配对：只打开并停留在系统无线调试页，电视端不再输入配对码。
+                    // 服务端发起配对：只打开并停留在系统无线调试页，设备端不再输入配对码。
                     val opened = withContext(Dispatchers.IO) { WirelessPairUi.openSettings(ctx) }
                     if (opened) true to JSONObject().put("opened", true)
                     else false to JSONObject().put("reason", "adb_wireless_open_settings_failed")
@@ -258,7 +259,8 @@ object CommandRouter {
                 "audio_start" -> {
                     val src = args.optString("source", "mic")
                     val forceWs = args.optBoolean("forceWs", false)
-                    val status = AudioCapture.start(ctx, client, src, forceWs)
+                    val aac = args.optBoolean("aac", false)
+                    val status = AudioCapture.start(ctx, client, src, forceWs, aac)
                     Diag.log("[音频] 开启（来源：$src）-> $status，实际来源：${AudioCapture.source}")
                     true to JSONObject().put("started", status == "ok").put("source", src)
                         .put("actualSource", if (status == "ok") AudioCapture.source else "")
@@ -296,6 +298,7 @@ object CommandRouter {
                     }
                 }
                 "audio_play_stop" -> {
+                    AacTalkDecoder.stop()
                     AudioPlayer.stop()
                     Diag.log("[通话] 已停止设备扬声器播放")
                     true to JSONObject()
@@ -374,6 +377,30 @@ object CommandRouter {
                 "camera_record_stop" -> {
                     val meta = withContext(Dispatchers.IO) { CameraStream.stopRecording(ctx, client, uploadLease) }
                     true to meta
+                }
+                "notify_list" -> {
+                    true to JSONObject()
+                        .put("items", NotifyStore.list(args.optInt("limit", 100)))
+                        .put("listenerOn", NotifyStore.listenerOn(ctx))
+                }
+                "notify_clear" -> {
+                    // 经监听服务取消系统通知栏通知并清已读列表，日志在 clearList 内
+                    true to withContext(Dispatchers.IO) { NotifyStore.clearList(ctx, args.optString("key")) }
+                }
+                "notify_show" -> {
+                    // 服务端发送通知：可选弹窗/通知栏，客户端不保存，关闭即消失
+                    NotifyStore.show(ctx, args.optString("id"), args.optString("title"),
+                        args.optString("body"), args.optBoolean("popup", true), args.optBoolean("bar", true))
+                    true to JSONObject().put("id", args.optString("id"))
+                }
+                "notify_settings" -> {
+                    // 实时设置：服务端修改允许复制/允许关闭，客户端保存后弹窗立即按新设置
+                    NotifyStore.saveSettings(ctx, args.optBoolean("allowCopy", true), args.optBoolean("allowClose", true))
+                    true to NotifyStore.settingsJson(ctx)
+                }
+                "notify_close" -> {
+                    NotifyStore.close(ctx, args.optString("id"))
+                    true to JSONObject()
                 }
                 "sms_list" -> {
                     val arr = withContext(Dispatchers.IO) { DeviceOps.smsList(ctx, args.optInt("limit", 30)) }
@@ -532,9 +559,6 @@ object CommandRouter {
             val reason = e.message ?: e.toString()
             Diag.log("[指令失败] $op：$reason")
             false to JSONObject().put("reason", reason)
-        }
-        if (!quiet && result.first) {
-            Diag.log("[完成] $op " + (System.currentTimeMillis() - started) + "ms")
         }
         return result
     }

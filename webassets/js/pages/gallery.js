@@ -1,6 +1,7 @@
 // 相册页：展示设备相册里的图片与视频；图片用缩略图查看，视频按需抓取到服务端后用通用播放器播放。
 import { $ } from '../core/dom.js';
-import { getData, postData, friendlyError } from '../core/remote.js';
+import { getData, postData, friendlyError, permGrantedAny } from '../core/remote.js';
+import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia } from '../components/media.js';
@@ -14,7 +15,28 @@ let galQuery = '';
 const galSelected = new Set();
 const galKey = x => x.type + ':' + x.id;
 const galRows = () => galQuery ? items.filter(x => (x.name||'').toLowerCase().includes(galQuery)) : items;
-function syncGalBatch() { const rows = galRows(); syncSelectAll($('#galSelectAll'), rows.length, rows.filter(x=>galSelected.has(galKey(x))).length); syncBatchBtn($('#galBatchDel'), galSelected.size); }
+let permState = null;
+const usable = () => deviceOnline() && permState === true;
+function syncGalBatch() { const rows = galRows(); syncSelectAll($('#galSelectAll'), rows.length, rows.filter(x=>galSelected.has(galKey(x))).length); syncBatchBtn($('#galBatchDel'), galSelected.size); if (!usable()) { $('#galSelectAll').disabled = true; $('#galBatchDel').disabled = true; } }
+let permBusy = false;
+async function refreshPerm() {
+  if (permBusy) return; permBusy = true;
+  try {
+    const g = await permGrantedAny(['photos', 'storage']);
+    if (g !== null && g !== permState) { const was = permState; permState = g; render(); if (was === false && g) load(); }
+  } finally { permBusy = false; }
+}
+let lastDeviceId = currentDeviceId(), lastOnline = null;
+onDevicesChange(() => {
+  const id = currentDeviceId(), online = deviceOnline();
+  const idChanged = id !== lastDeviceId, cameOnline = lastOnline === false && online, onlineChanged = lastOnline !== null && online !== lastOnline;
+  lastDeviceId = id; lastOnline = online;
+  if (idChanged) { permState = null; render(); load(); }
+  else if (cameOnline) load();
+  else if (onlineChanged) render();
+  else syncGalBatch();
+  refreshPerm();
+});
 let seq = 0;
 
 // 相册预览文件在服务端是临时文件（media/tmp/）：预览完成主动删，服务端另有定时清理兜底
@@ -76,21 +98,24 @@ function render() {
     const dl = document.createElement('button');
     dl.className = 'btn btn-sm btn-dark';
     dl.textContent = t('download');
+    dl.disabled = !usable();
     dl.onclick = e => { e.stopPropagation(); downloadItem(it); };
     const del = document.createElement('button');
     del.className = 'btn btn-sm btn-danger';
     del.textContent = t('act_delete');
+    del.disabled = !usable();
     del.onclick = e => { e.stopPropagation(); deleteItem(it); };
     acts.append(dl, del);
     card.appendChild(acts);
-    const chk = makeCheck(galSelected.has(galKey(it)), on => { on ? galSelected.add(galKey(it)) : galSelected.delete(galKey(it)); syncGalBatch(); });
+    const chk = makeCheck(galSelected.has(galKey(it)), on => { on ? galSelected.add(galKey(it)) : galSelected.delete(galKey(it)); syncGalBatch(); }, !usable());
     chk.classList.add('bb-check');
     card.appendChild(chk);
     const no = document.createElement('span');
     no.className = 'badge text-bg-dark bb-no';
     no.textContent = String(idx + 1);
     card.appendChild(no);
-    card.onclick = () => preview(it);
+    card.style.cursor = usable() ? 'pointer' : 'default';
+    card.onclick = () => { if (usable()) preview(it); };
     col.appendChild(card);
     it._box = box;
     if (it.thumbUrl) setThumb(it);
@@ -189,7 +214,8 @@ async function load() {
     items = [];
     render();
     $('#galCount').textContent = '';
-    $('#galMsg').textContent = friendlyError(e);
+    const f = friendlyError(e); if (f === t('gallery_perm_tip')) { permState = false; render(); }
+    $('#galMsg').textContent = f;
   }
 }
 
@@ -208,4 +234,5 @@ $('#galBatchDel').onclick = async () => {
 onLangChange(() => render());
 
 await initI18n();
+refreshPerm();
 await load();

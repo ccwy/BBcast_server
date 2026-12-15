@@ -15,14 +15,14 @@ import kotlin.math.roundToInt
 /** 设计稿里反复出现的视觉元素：彩色图标块、状态点、焦点放大、二维码。 */
 object Ui {
     // 设计稿 .c-*：图标块的渐变色（上 → 下）
-    val BLUE = intArrayOf(0xFF2997FF.toInt(), 0xFF0060DF.toInt())
-    val GREEN = intArrayOf(0xFF34C759.toInt(), 0xFF1F9E48.toInt())
-    val ORANGE = intArrayOf(0xFFFFB340.toInt(), 0xFFF08A00.toInt())
-    val RED = intArrayOf(0xFFFF6961.toInt(), 0xFFE0302A.toInt())
-    val GRAY = intArrayOf(0xFF8E8E93.toInt(), 0xFF5F5F64.toInt())
-    val INDIGO = intArrayOf(0xFF7D7AFF.toInt(), 0xFF4E4BD6.toInt())
-    val TEAL = intArrayOf(0xFF40C8E0.toInt(), 0xFF1A96B3.toInt())
-    val DARK = intArrayOf(0xFF3A3A3C.toInt(), 0xFF1C1C1E.toInt())
+    val BLUE = intArrayOf(0xFF0F5FA8.toInt(), 0xFF00458F.toInt())
+    val GREEN = intArrayOf(0xFF17803A.toInt(), 0xFF14532D.toInt())
+    val ORANGE = intArrayOf(0xFFD97706.toInt(), 0xFF9A3412.toInt())
+    val RED = intArrayOf(0xFFC81E1E.toInt(), 0xFF991B1B.toInt())
+    val GRAY = intArrayOf(0xFF48484A.toInt(), 0xFF2C2C2E.toInt())
+    val INDIGO = intArrayOf(0xFF4F46E5.toInt(), 0xFF3730A3.toInt())
+    val TEAL = intArrayOf(0xFF0E7490.toInt(), 0xFF155E75.toInt())
+    val DARK = intArrayOf(0xFF2C2C2E.toInt(), 0xFF111113.toInt())
 
     /** 推送记录的首字母图标：按文件名取色，与网页 app.js 的取法一致（UTF-16 码元之和 % 6） */
     fun appColors(name: String): IntArray = listOf(BLUE, GREEN, ORANGE, INDIGO, TEAL, RED)[name.sumOf { it.code } % 6]
@@ -42,19 +42,20 @@ object Ui {
     }
 
     // 设计稿 .dot：状态点颜色
-    const val DOT_OK = 0xFF30D158.toInt()
-    const val DOT_WARN = 0xFFFF9F0A.toInt()
-    const val DOT_ERROR = 0xFFFF453A.toInt()
-    const val DOT_IDLE = 0xFF636366.toInt()
+    const val DOT_OK = 0xFF17803A.toInt()
+    const val DOT_WARN = 0xFFB45309.toInt()
+    const val DOT_ERROR = 0xFFB91C1C.toInt()
+    const val DOT_IDLE = 0xFF2C2C2E.toInt()
 
     fun dp(ctx: Context, v: Float) = (v * ctx.resources.displayMetrics.density).roundToInt()
 
     /**
-     * 界面按电视的 960×540 dp 设计。屏幕比这小时（例如 5 寸 720p 触屏设备，约 640×360 dp），
-     * 按长边比 960、短边比 540 调小 density，整页等比缩小，和电视上看到的一样（竖屏启动的服务比例也一致）。电视（960×540 dp）原样不动。
+     * 界面按设备的 960×540 dp 设计。屏幕比这小时（例如 5 寸 720p 触屏设备，约 640×360 dp），
+     * 按长边比 960、短边比 540 调小 density，整页等比缩小，和设备上看到的一样（竖屏启动的服务比例也一致）。设备（960×540 dp）原样不动。
      * 界面（Activity）和无障碍浮层调用。
      */
-    fun fit(base: Context): Context {
+    fun fit(baseIn: Context): Context {
+        val base = BbTheme.wrap(Lang.wrap(baseIn))
         val cfg = base.resources.configuration
         val w = maxOf(cfg.screenWidthDp, cfg.screenHeightDp)
         val h = minOf(cfg.screenWidthDp, cfg.screenHeightDp)
@@ -69,8 +70,10 @@ object Ui {
     }
 
     /** 圆角彩色图标块（设计稿 .sq） */
-    fun square(ctx: Context, colors: IntArray, radiusDp: Float): Drawable =
-        GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply { cornerRadius = dp(ctx, radiusDp).toFloat() }
+    fun square(ctx: Context, colors: IntArray, radiusDp: Float): Drawable {
+        // 图标块上是白色图标，深灰块浅色下也保持深底，否则白图标压浅灰底看不见
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply { cornerRadius = dp(ctx, radiusDp).toFloat() }
+    }
 
     /** 文字左侧加一个图标或状态点 */
     fun setLeading(view: TextView, drawable: Drawable, sizeDp: Float) {
@@ -84,7 +87,7 @@ object Ui {
         setColor(color)
     }
 
-    fun icon(ctx: Context, res: Int, color: Int): Drawable = ctx.getDrawable(res)!!.mutate().apply { setTint(color) }
+    fun icon(ctx: Context, res: Int, color: Int): Drawable = ctx.getDrawable(res)!!.mutate().apply { setTint(BbTheme.map(ctx, color)) }
 
     /** 焦点规范：获得焦点的控件放大 4% 并浮到最上层 */
     fun scaleOnFocus(vararg views: View) {
@@ -99,7 +102,7 @@ object Ui {
     fun text(ctx: Context, value: String, size: Float, color: Int, bold: Boolean = false, medium: Boolean = false) = TextView(ctx).apply {
         text = value
         textSize = size
-        setTextColor(color)
+        setTextColor(BbTheme.map(ctx, color))
         if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
         if (medium) typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
     }

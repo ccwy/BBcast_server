@@ -15,7 +15,19 @@ const devicesListeners = [];
 const changeListeners = [];
 
 export const getDevices = () => devState.list;
+// 当前设备提示键：无设备 err_no_device / 已选设备离线 err_device_offline / 在线或列表未加载 ''。
+// 离线设备仍在列表里，不能并入无设备（实时画面曾因此误显暂无设备）。
+export const deviceNoticeKey = () => {
+  const d = devState.list.find(x => x.id === devState.currentId);
+  if (d) return d.online ? '' : 'err_device_offline';
+  return devState.loaded ? 'err_no_device' : '';
+};
 export const currentDeviceId = () => devState.currentId;
+// 当前设备是否在线可用：无设备/离线/列表未加载都为 false，操作按钮据此保持禁用。
+export const deviceOnline = () => {
+  const d = devState.list.find(x => x.id === devState.currentId);
+  return !!d && d.online === true;
+};
 export const onDevicesChange = cb => { devicesListeners.push(cb); };
 export const onDeviceChange = cb => { changeListeners.push(cb); };
 

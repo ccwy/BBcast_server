@@ -1,8 +1,8 @@
 // 文件上传：拖拽/选择、队列与进度、安装记录表格，支持重推/取消/删除
 import { $, esc, fmtDateTime, fmtSize } from '../core/dom.js';
 import { api, forget } from '../core/auth.js';
-import { postData, friendlyError } from '../core/remote.js';
-import { currentDeviceId, fetchDevices, onDevicesChange } from '../core/devices.js';
+import { postData, friendlyError, permGranted } from '../core/remote.js';
+import { currentDeviceId, fetchDevices, onDevicesChange, devState, deviceOnline } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
@@ -32,20 +32,56 @@ const STATUS_KEY = {
 };
 const ACTIVE = new Set(['PENDING', 'CONFIRMING', 'QUEUED', 'UPLOADING']);
 
+// 无设备 / 设备离线：与通讯录页同款，操作行红色小字一条，上线自动清除。
+let deviceNoticeShown = '';
+// 无设备/离线/无安装权限：选择文件与拖拽上传保持禁用；打开应用只需在线。
+let installPermState = null;
+const installUsable = () => deviceOnline() && installPermState === true;
+function syncChoose() {
+  const b = $('#chooseBtn'); if (b) b.disabled = !installUsable();
+  const drop = $('#drop'); if (drop) { drop.classList.toggle('opacity-50', !installUsable()); drop.setAttribute('aria-disabled', String(!installUsable())); }
+  const silent = $('#pushSilent'); if (silent) silent.disabled = !installUsable();
+}
+let installPermBusy = false;
+async function refreshInstallPerm() {
+  if (installPermBusy) return; installPermBusy = true;
+  try {
+    const g = await permGranted('install');
+    if (g !== null && g !== installPermState) { installPermState = g; renderPushes(); }
+    syncChoose();
+    if (deviceOnline() && installPermState === false) { const h = $('#upHint'); if (h && !h.textContent) h.textContent = t('install_perm_tip'); }
+  } finally { installPermBusy = false; }
+}
+function renderDeviceNotice() {
+  const h = $('#upHint'); if (!h) return;
+  const dev = devState.list.find(d => d.id === devState.currentId);
+  const text = (!currentDeviceId() || (devState.loaded && !dev)) ? t('err_no_device')
+    : (dev && !dev.online) ? t('err_device_offline') : '';
+  if (text) { h.textContent = text; deviceNoticeShown = text; }
+  else if (deviceNoticeShown && h.textContent === deviceNoticeShown) { h.textContent = ''; deviceNoticeShown = ''; }
+}
+
 export function initPush() {
   if (inited) return;
   inited = true;
-  onDevicesChange(() => { if (!currentDeviceId()) { const h = $('#upHint'); if (h) h.textContent = t('need_device'); } });
+  let lastOnline = null, lastDeviceId = currentDeviceId();
+  onDevicesChange(() => {
+    const online = deviceOnline(), id = currentDeviceId();
+    if (id !== lastDeviceId) { installPermState = null; lastDeviceId = id; }
+    if (lastOnline !== null && online !== lastOnline) renderPushes();
+    lastOnline = online;
+    renderDeviceNotice(); syncChoose(); refreshInstallPerm();
+  });
   const fileInput = $('#fileInput');
   const drop = $('#drop');
 
-  $('#chooseBtn').onclick = e => { e.stopPropagation(); fileInput.click(); };
-  drop.onclick = () => fileInput.click();
+  $('#chooseBtn').onclick = e => { e.stopPropagation(); if (installUsable()) fileInput.click(); };
+  drop.onclick = () => { if (installUsable()) fileInput.click(); };
   fileInput.onchange = () => { addFiles([...fileInput.files]); fileInput.value = ''; };
 
   ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('dragover'); }));
   ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('dragover'); }));
-  drop.addEventListener('drop', e => { if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); });
+  drop.addEventListener('drop', e => { if (installUsable() && e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); });
 
   $('#clearPushes').onclick = () => { api('/api/pushes/clear', { method: 'POST' }).then(refreshPushes).catch(() => {}); };
   bindEnterSearch($('#pushSearch'), v => { pushQuery = v.toLowerCase(); renderPushes(); });
@@ -64,7 +100,8 @@ export function initPush() {
     $('#upHint').textContent = batchResultText(r);
   };
 
-  onLangChange(renderPushes);
+  onLangChange(() => { renderPushes(); deviceNoticeShown = ''; renderDeviceNotice(); syncChoose(); });
+  syncChoose(); refreshInstallPerm();
 
   // 安装记录打开页面查一次；只有存在进行中的推送时才轮询，全部结束即停。
   refreshPushes();
@@ -95,8 +132,11 @@ async function refreshPushes() {
 }
 
 async function addFiles(files) {
-  $('#upHint').textContent = '';
-  if (!currentDeviceId()) { $('#upHint').textContent = t('need_device'); return; }
+  $('#upHint').textContent = ''; deviceNoticeShown = '';
+  const dev = devState.list.find(d => d.id === devState.currentId);
+  if (!currentDeviceId() || (devState.loaded && !dev)) { $('#upHint').textContent = t('err_no_device'); return; }
+  if (dev && !dev.online) { $('#upHint').textContent = t('err_device_offline'); return; }
+  if (!installUsable()) { $('#upHint').textContent = t('install_perm_tip'); return; }
   const valid = files.filter(f => f.size > 0);
   if (!valid.length) return;
   const r = await api('/api/push', {
@@ -108,7 +148,7 @@ async function addFiles(files) {
     headers: { 'Content-Type': 'application/json' },
   });
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) { $('#upHint').textContent = body.reason || ('HTTP ' + r.status); return; }
+  if (!r.ok) { $('#upHint').textContent = friendlyError(body.reason || ('HTTP ' + r.status)); return; }
   (body.ids || []).forEach((id, i) => queue.push({ id, file: valid[i] }));
   pump();
 }
@@ -227,7 +267,7 @@ function renderPushes() {
     rowNo++;
     const statusKey = STATUS_KEY[p.status] || 'st_pending';
     let statusTxt = t(statusKey);
-    if (p.status === 'FAILED' && p.note) statusTxt += '：' + p.note;
+    if (p.status === 'FAILED' && p.note) statusTxt += '：' + friendlyError(p.note);
     const badgeClass = p.status === 'FAILED' ? 'text-bg-danger'
       : p.status === 'INSTALLED' ? 'text-bg-success'
       : p.status === 'WAITING' || p.status === 'QUEUED' ? 'text-bg-warning'
@@ -236,10 +276,10 @@ function renderPushes() {
     if (p.status === 'QUEUED' || p.status === 'UPLOADING') {
       actions.push('<button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + p.id + '">' + t('act_cancel') + '</button>');
     }
-    if (p.action === 'OPEN') actions.push('<button class="btn btn-sm btn-primary" data-a="open" data-id="' + p.id + '">' + t('act_open') + '</button>');
-    if (p.action === 'INSTALL') actions.push('<button class="btn btn-sm btn-primary" data-a="install" data-id="' + p.id + '">' + t('act_install') + '</button>');
+    if (p.action === 'OPEN') actions.push('<button class="btn btn-sm btn-primary" data-a="open" data-id="' + p.id + '"' + (deviceOnline() ? '' : ' disabled') + '>' + t('act_open') + '</button>');
+    if (p.action === 'INSTALL') actions.push('<button class="btn btn-sm btn-primary" data-a="install" data-id="' + p.id + '"' + (installUsable() ? '' : ' disabled') + '>' + t('act_install') + '</button>');
     if (p.artifactId && !ACTIVE.has(p.status)) {
-      actions.push('<button class="btn btn-sm btn-outline-primary" data-a="retry" data-id="' + p.id + '">' + t('act_retry') + '</button>');
+      actions.push('<button class="btn btn-sm btn-outline-primary" data-a="retry" data-id="' + p.id + '"' + (installUsable() ? '' : ' disabled') + '>' + t('act_retry') + '</button>');
     }
     actions.push('<button class="btn btn-sm btn-outline-danger" data-a="delete" data-id="' + p.id + '">' + t('act_del_rec') + '</button>');
     const tr = document.createElement('tr');

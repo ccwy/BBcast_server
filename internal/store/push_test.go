@@ -46,7 +46,8 @@ func TestPushPersistsAcrossReload(t *testing.T) {
 	}
 }
 
-// 删设备时同步吊销：设备行保留为墓碑，安装记录清空，同一把公钥不能再次入网。
+// 删设备时同步吊销：设备行保留为墓碑，安装记录与服务器地址修改记录清空，
+// 同一把公钥不能再次入网；其它设备的地址修改记录不受影响。
 func TestDeleteDeviceRevokesAndRemovesPushes(t *testing.T) {
 	st := newTestStore(t)
 	if err := st.CreateDevice(Device{ID: "dev-2", TenantID: "t1", Name: "卧室", PubKeyB64: "pk2"}); err != nil {
@@ -55,11 +56,21 @@ func TestDeleteDeviceRevokesAndRemovesPushes(t *testing.T) {
 	if err := st.CreatePush(PushRecord{ID: "push-2", TenantID: "t1", DeviceID: "dev-2", Name: "b.apk", Status: PushInstalled, CreatedAt: time.Now()}); err != nil {
 		t.Fatalf("写安装记录失败: %v", err)
 	}
+	if err := st.AddServerAddrChange(ServerAddrChange{TenantID: "t1", DeviceID: "dev-2", NewAddr: "https://a.example.com:23676", Source: "server", CreatedAt: time.Now()}); err != nil {
+		t.Fatalf("写地址修改记录失败: %v", err)
+	}
+	if err := st.AddServerAddrChange(ServerAddrChange{TenantID: "t1", DeviceID: "dev-other", NewAddr: "https://b.example.com:23676", Source: "server", CreatedAt: time.Now()}); err != nil {
+		t.Fatalf("写其它设备地址修改记录失败: %v", err)
+	}
 	if err := st.DeleteDevice("dev-2"); err != nil {
 		t.Fatalf("删设备失败: %v", err)
 	}
 	if got := st.PushesByDevice("dev-2"); len(got) != 0 {
 		t.Fatalf("删设备后安装记录应清空，实际还有 %d 条", len(got))
+	}
+	changes := st.ServerAddrChanges("t1", 200)
+	if len(changes) != 1 || changes[0].DeviceID != "dev-other" {
+		t.Fatalf("删设备后只应保留其它设备的地址修改记录，实际 %+v", changes)
 	}
 	d, ok := st.DeviceByPubKey("t1", "pk2")
 	if !ok {

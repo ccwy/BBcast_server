@@ -1,9 +1,11 @@
 <!doctype html>
 <html lang="zh-CN" data-bs-theme="dark">
 <head>
+<script>(()=>{try{const m=localStorage.getItem('bbcast-theme')||'auto';const mode=['auto','light','dark'].includes(m)?m:'auto';const dark=mode==='dark'||(mode==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.bsTheme=dark?'dark':'light';document.documentElement.dataset.bbThemeMode=mode}catch(_){}})()</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="stylesheet" href="/web/lib/bootstrap.min.css">
 <link rel="stylesheet" href="/web/css/app.css">
 </head>
@@ -27,7 +29,7 @@
             </select>
           </div>
           <div class="lsb-row"><span class="lsb-k" data-i18n="capture_label">采集方式</span><span id="liveCapture" class="badge rounded-pill text-bg-secondary" data-i18n="capture_none">未采集</span></div>
-          <div class="lsb-row"><span class="lsb-k" data-i18n="cur_fps">当前帧率</span><span id="liveFpsNow" class="lsb-v">0</span><span class="lsb-u">fps</span></div>
+          <div class="lsb-row"><span class="lsb-k" data-i18n="cur_fps">当前帧率</span><span id="liveFpsNow" class="lsb-v">0</span><span class="lsb-u">fps</span><span class="lsb-u">·</span><span id="liveBitrate" class="lsb-v" data-i18n-title="live_speed" title="实时速度">0 KB/s</span></div>
           <div class="lsb-row"><span class="lsb-k" data-i18n="fps">帧率</span><div class="btn-group btn-group-sm" id="fpsGroup" role="group">
             <button class="btn btn-outline-secondary" data-fps="15">15</button>
             <button class="btn btn-outline-secondary active" data-fps="24">24</button>
@@ -36,7 +38,7 @@
             <button class="btn btn-outline-secondary" data-fps="60">60</button>
           </div></div>
           <div class="lsb-row"><span id="liveTransportDetail" class="live-transport-detail"></span></div>
-          <div class="lsb-row"><span id="liveInfo" class="text-secondary small"></span></div>
+          <div class="lsb-row"><span id="liveInfo" class="small text-danger"></span></div>
           <div class="lsb-row"><span id="livePlaceholder" class="live-placeholder-mini" data-i18n="live_placeholder">点击“开启实时画面”开始</span></div>
         </div>
         <div class="live-panel-title" data-i18n="diag_log">诊断日志</div>
@@ -45,16 +47,16 @@
       <!-- 中：画面 + 底部控制（输入框/操作按钮/说明，均与画面同宽对齐） -->
       <div class="live-center">
         <div class="live-stage" id="liveStage">
-        <img id="liveImg" hidden alt="screen">
+        <img id="liveImg" hidden alt="实时画面" data-i18n-alt="alt_live_screen">
         <canvas id="liveCanvas" hidden></canvas>
         <!-- 全屏时浮在画面底部的安卓三键：不烧进视频帧，避免遮挡设备内容与打乱触控坐标 -->
         <div class="live-fs-dock" id="liveFsDock" data-touch-ignore>
-          <div class="live-fs-keys" id="liveFsKeys" role="group" aria-label="android nav">
+          <div class="live-fs-keys" id="liveFsKeys" role="group" aria-label="android nav" data-i18n-aria="aria_android_nav">
             <button class="btn btn-outline-light bb-nav-key" data-key="BACK" title="返回" data-i18n-title="nav_back">◁</button>
             <button class="btn btn-outline-light bb-nav-key" data-key="HOME" title="主页" data-i18n-title="nav_home">⌂</button>
             <button class="btn btn-outline-light bb-nav-key" data-key="RECENTS" title="最近任务" data-i18n-title="nav_recents">▣</button>
           </div>
-          <button id="liveFsExit" class="btn btn-sm btn-outline-secondary live-fs-exit" data-i18n="live_exit_fs">✕ 退出全屏</button>
+          <button id="liveFsExit" class="btn btn-sm btn-outline-light live-fs-exit" data-i18n="live_exit_fs">✕ 退出全屏</button>
         </div>
       </div>
     <!-- 远程填字：先点按画面里的输入框，再在这里输入并发送 -->
@@ -64,21 +66,21 @@
       <div class="d-flex align-items-center gap-2">
         <button id="remoteTextSend" class="btn btn-sm btn-primary" data-i18n="remote_send">发送</button>
         <button id="remoteTextClose" class="btn btn-sm btn-outline-secondary" data-i18n="remote_close">收起</button>
-        <span id="remoteTextHint" class="text-secondary small"></span>
+        <span id="remoteTextHint" class="small text-danger"></span>
       </div>
     </div>
     <div class="d-flex align-items-center gap-2 flex-wrap justify-content-center live-ctrl-row">
       <button id="liveToggle" class="btn btn-sm btn-primary" data-i18n="live_start">开启实时画面</button>
-      <button id="liveShotToggle" class="btn btn-sm btn-outline-success d-none" data-i18n="live_shot_start" title="无障碍/ADB 截屏看屏（低版本需开启 USB 调试）">看屏模式</button>
-      <button id="liveVirtualToggle" class="btn btn-sm btn-outline-info d-none" data-i18n="live_virtual_start" title="创建独立虚拟屏，需 Android 10+ 与 ADB 调试授权">开启虚拟屏</button>
-      <button id="liveFullscreen" class="btn btn-sm btn-outline-secondary" title="全屏" data-i18n-title="live_fullscreen">⛶ 全屏</button>
-      <button id="liveShotCapture" class="btn btn-sm btn-outline-secondary" title="截屏并保存到媒体库“截屏”文件夹" data-i18n="live_screenshot">截屏</button>
-      <button id="remoteInputToggle" class="btn btn-sm btn-outline-light" data-i18n="remote_input">输入</button>
+      <button id="liveShotToggle" class="btn btn-sm btn-outline-success d-none" data-i18n="live_shot_start" title="无障碍/ADB 截屏看屏（低版本需开启 USB 调试）" data-i18n-title="live_shot_btn_title">看屏模式</button>
+      <button id="liveVirtualToggle" class="btn btn-sm btn-outline-info d-none" data-i18n="live_virtual_start" title="创建独立虚拟屏，需 Android 10+ 与 ADB 调试授权" data-i18n-title="live_virtual_btn_title">开启虚拟屏</button>
+      <button id="liveFullscreen" class="btn btn-sm btn-outline-secondary" title="全屏" data-i18n-title="live_fullscreen" data-i18n="live_fullscreen_btn">⛶ 全屏</button>
+      <button id="liveShotCapture" class="btn btn-sm btn-outline-secondary" title="截屏并保存到媒体库“截屏”文件夹" data-i18n-title="live_screenshot_title" data-i18n="live_screenshot">截屏</button>
+      <button id="remoteInputToggle" class="btn btn-sm btn-outline-secondary" data-i18n="remote_input">输入</button>
       <!-- 安卓三键：返回 / 主页 / 最近任务 -->
-      <div class="btn-group btn-group-sm" id="navBtns" role="group" aria-label="android nav">
-        <button class="btn btn-outline-light bb-nav-key" data-key="BACK" title="返回" data-i18n-title="nav_back">◁</button>
-        <button class="btn btn-outline-light bb-nav-key" data-key="HOME" title="主页" data-i18n-title="nav_home">⌂</button>
-        <button class="btn btn-outline-light bb-nav-key" data-key="RECENTS" title="最近任务" data-i18n-title="nav_recents">▣</button>
+      <div class="btn-group btn-group-sm" id="navBtns" role="group" aria-label="android nav" data-i18n-aria="aria_android_nav">
+        <button class="btn btn-outline-secondary bb-nav-key" data-key="BACK" title="返回" data-i18n-title="nav_back">◁</button>
+        <button class="btn btn-outline-secondary bb-nav-key" data-key="HOME" title="主页" data-i18n-title="nav_home">⌂</button>
+        <button class="btn btn-outline-secondary bb-nav-key" data-key="RECENTS" title="最近任务" data-i18n-title="nav_recents">▣</button>
       </div>
       <!-- 音频：麦克风开关 + 内置/麦克风下拉 -->
       <div class="d-inline-flex align-items-center gap-2 live-audio-group">
@@ -92,12 +94,12 @@
         </select>
         <span class="live-volume-group">
           <span class="text-secondary small" data-i18n="volume">音量</span>
-          <input id="volumeSlider" type="range" min="0" max="100" step="1" value="50" class="bb-vol" title="设备音量" disabled>
+          <input id="volumeSlider" type="range" min="0" max="100" step="1" value="50" class="bb-vol" title="设备音量" data-i18n-title="volume_title" disabled>
           <span id="volumeVal" class="text-secondary small">50</span>
         </span>
-        <button id="liveReboot" class="btn btn-sm btn-outline-warning">重启设备</button>
-        <button id="liveShutdown" class="btn btn-sm btn-outline-danger">关机</button>
-        <span id="audioHint" class="text-warning small ms-1"></span>
+        <button id="liveReboot" class="btn btn-sm btn-outline-warning" data-i18n="live_reboot">重启设备</button>
+        <button id="liveShutdown" class="btn btn-sm btn-outline-danger" data-i18n="live_shutdown">关机</button>
+        <span id="audioHint" class="small text-danger ms-1"></span>
       </div>
     </div>
     <p class="text-secondary small mt-2 mb-0 live-ctrl-row text-center" data-i18n="live_note">在画面上点按/滑动/长按即可远程操作设备（坐标定位穿透）。实时画面通过设备持续截屏实现，帧率越高越流畅但越耗电。</p>

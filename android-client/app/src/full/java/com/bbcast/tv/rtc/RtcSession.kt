@@ -279,16 +279,17 @@ object RtcSession {
 
     /**
      * 音频走 RTC 的 audio DataChannel。包格式：
-     * [0..3] sampleRate LE，[4..7] sequence LE，[8..] PCM16LE 单声道。
-     * 返回 false 表示 RTC 还没就绪，调用方继续走 WS 的 base64 音频。
+     * [0..3] sampleRate LE，[4..7] sequence LE，[8] flags(bit0=AAC)，[9..] 载荷。
+     * 返回 false 表示 RTC 还没就绪，调用方继续走 WS 二进制音频。
      */
-    fun sendAudio(pcm: ByteArray, length: Int, sampleRate: Int): Boolean {
+    fun sendAudio(pcm: ByteArray, length: Int, sampleRate: Int, flags: Int = 0): Boolean {
         val l = synchronized(lock) { link } ?: return false
         if (!ready || length <= 0) return false
-        val packet = ByteBuffer.allocate(8 + length)
+        val packet = ByteBuffer.allocate(9 + length)
             .order(ByteOrder.LITTLE_ENDIAN)
             .putInt(sampleRate)
             .putInt(audioSeq.incrementAndGet())
+            .put(flags.toByte())
             .put(pcm, 0, length)
             .array()
         return l.sendAudio(packet)

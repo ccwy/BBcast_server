@@ -30,6 +30,14 @@ import java.io.File
  */
 object DeviceOps {
 
+    /** files_read 硬上限：Base64 后经 WS JSON 回传，8MB 文件约 10.7MB 帧，留足服务端 16MB 读上限余量。 */
+    private const val MAX_FILE_READ_BYTES = 8L * 1024 * 1024
+
+    /** 是否符号链接（lstat 不跟随，API 21+；minSdk 23 可用）。 */
+    private fun isSymlink(f: File): Boolean = try {
+        android.system.OsConstants.S_ISLNK(android.system.Os.lstat(f.absolutePath).st_mode)
+    } catch (_: Exception) { false }
+
     private fun requirePerm(ctx: Context, perm: String, label: String) {
         if (ctx.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException("设备未授予「$label」权限")
@@ -48,9 +56,80 @@ object DeviceOps {
         if (!mediaGranted(ctx)) throw IllegalStateException("设备未授予「相册」权限")
     }
 
-    private fun requireAllFiles(ctx: Context) {
+    fun requireAllFiles(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 30 && Build.VERSION.SDK_INT >= 23 &&
+            ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
+        }
         if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
             throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
+        }
+    }
+
+    /**
+     * 上传写入权限：与列表/下载同门槛（所有文件访问），安卓 9 及以下另需写外部存储
+     * （requireAllFiles 只查读，读已授写未授时裸写 Download 会 Permission denied）。
+     * 安卓 10 无所有文件访问开关、targetSdk 35 分区存储下裸写共享目录同样被拒，
+     * 由 openUploadTmp 把 Permission denied 转成同一权限提示，不透传英文路径。
+     */
+    fun requireAllFilesWrite(ctx: Context) {
+        requireAllFiles(ctx)
+        if (Build.VERSION.SDK_INT in 23..28 &&
+            ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
+        }
+    }
+
+    /** 打开上传临时文件：无写权限（未授所有文件访问/分区存储拒绝）转中文权限提示。 */
+    fun openUploadTmp(tmpFile: File): java.io.FileOutputStream =
+        try {
+            java.io.FileOutputStream(tmpFile)
+        } catch (e: Exception) {
+            val m = e.message.orEmpty()
+            if (e is SecurityException || m.contains("Permission denied", true) || m.contains("EACCES", true)) {
+                throw IllegalStateException("设备未授予「所有文件访问权限」，请到系统设置中开启后重试")
+            }
+            throw e
+        }
+
+    /** 上传目标文件名校验：取 basename，拒绝目录穿越与超长名（中转与 RTC 共用）。 */
+    fun safeBaseName(name: String): String {
+        val baseName = name.substringAfterLast('/').substringAfterLast('\\').trim()
+        if (baseName.isEmpty() || baseName == "." || baseName == ".." || baseName.contains('\u0000') ||
+            baseName.toByteArray(Charsets.UTF_8).size > 255) {
+            throw IllegalStateException("文件名无效")
+        }
+        return baseName
+    }
+
+    /** 上传目标目录：空走 Download，不存在则创建（中转与 RTC 共用）。 */
+    fun uploadTargetDir(dir: String): File {
+        val targetDir = File(if (dir.isBlank()) "/sdcard/Download" else dir).canonicalFile
+        if (!targetDir.exists()) targetDir.mkdirs()
+        if (!targetDir.isDirectory) throw IllegalStateException("目标目录不存在")
+        return targetDir
+    }
+
+    /** 同目录临时文件原子改名到目标；目标是符号链接时替换链接本身、不跟随写穿。 */
+    fun atomicMove(tmpFile: File, targetFile: File) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                java.nio.file.Files.move(
+                    tmpFile.toPath(), targetFile.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(
+                    tmpFile.toPath(), targetFile.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+        } else {
+            if (!tmpFile.renameTo(targetFile)) {
+                if (targetFile.exists() || isSymlink(targetFile)) targetFile.delete()
+                if (!tmpFile.renameTo(targetFile)) throw IllegalStateException("写入失败：无法改名到目标文件")
+            }
         }
     }
 
@@ -328,11 +407,25 @@ object DeviceOps {
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
         val f = File(path)
         if (!f.isFile) throw IllegalStateException("文件不存在")
-        if (maxBytes > 0 && f.length() > maxBytes) throw IllegalStateException("文件过大")
-        val bytes = f.readBytes()
+        // 调用方上限与硬上限取小；流式限长读取，防文件在 length 检查后变大/特殊文件无界读入内存
+        val limit = if (maxBytes > 0) minOf(maxBytes, MAX_FILE_READ_BYTES) else MAX_FILE_READ_BYTES
+        if (f.length() > limit) throw IllegalStateException("文件过大（上限 ${limit / 1024 / 1024}MB）")
+        val bytes = f.inputStream().use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > limit) throw IllegalStateException("文件过大（上限 ${limit / 1024 / 1024}MB）")
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
         return JSONObject()
             .put("name", f.name)
-            .put("size", f.length())
+            .put("size", bytes.size.toLong())
             .put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
     }
 
@@ -401,8 +494,20 @@ object DeviceOps {
             videoThumb(ctx, id, limit) ?: throw IllegalStateException("无法读取视频缩略图")
         } else {
             val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+            // 先 bounds 探尺寸再采样解码：原图全尺寸解码会被超大图（解压炸弹）OOM
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                ?: throw IllegalStateException("图片不存在或无权读取")
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("图片尺寸不合法")
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= limit ||
+                (bounds.outWidth / sample).toLong() * (bounds.outHeight / sample) > 16L * 1024 * 1024) {
+                sample *= 2
+                if (sample > 1024) break
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
             ctx.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
+                BitmapFactory.decodeStream(stream, null, opts)
             } ?: throw IllegalStateException("图片不存在或无权读取")
         }
         val scale = minOf(1f, limit.toFloat() / maxOf(raw.width, raw.height))
@@ -434,7 +539,11 @@ object DeviceOps {
         val mmr = android.media.MediaMetadataRetriever()
         return try {
             mmr.setDataSource(ctx, uri)
-            mmr.getFrameAtTime(0)
+            if (android.os.Build.VERSION.SDK_INT >= 27) {
+                mmr.getScaledFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, size, size)
+            } else {
+                mmr.getFrameAtTime(0)
+            }
         } catch (_: Exception) {
             null
         } finally {
@@ -448,14 +557,22 @@ object DeviceOps {
         val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val uri = ContentUris.withAppendedId(base, id)
         val mime = ctx.contentResolver.getType(uri) ?: if (video) "video/mp4" else "image/jpeg"
-        val ext = mime.substringAfterLast('/', if (video) "mp4" else "jpg").lowercase()
+        val extRaw = mime.substringAfterLast('/', if (video) "mp4" else "jpg").lowercase()
+        val ext = if (extRaw.matches(Regex("[a-z0-9]{1,10}"))) extRaw else if (video) "mp4" else "jpg"
         val name = "gallery-" + id + "." + ext
         val tmp = File(ctx.cacheDir, "bbcast-fetch-" + id + "." + ext)
         try {
+            // 流式复制到临时文件再分片上传，总大小不设上限、内存有界
             ctx.contentResolver.openInputStream(uri)?.use { input ->
-                tmp.outputStream().use { out -> input.copyTo(out) }
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
             } ?: throw IllegalStateException("文件不存在或无权读取")
-            if (tmp.length() > 200L * 1024 * 1024) throw IllegalStateException("文件超过 200MB")
             Diag.log("[相册] 正在上传${if (video) "视频" else "照片"} id=$id（${tmp.length() / 1024}KB）")
             return MediaUploader.uploadFile(c, tmp, name, if (video) "video" else "photo", "gallery", ext, lease)
         } finally {
@@ -514,7 +631,8 @@ object DeviceOps {
         return packages
     }
 
-    /** 应用列表：读取已安装应用（含系统应用），返回 {items:[{package,label,version,system,launchable,running}]}。 */
+    /** 应用列表：读取已安装应用（含系统应用），返回 {adb,items:[{package,label,version,system,launchable,running}]}。
+     *  adb=ADB shell 可用，网页据此决定系统应用是否显示“关闭”（系统应用只能走 shell 强停）。 */
     fun appsList(ctx: Context, limit: Int = 200): JSONObject {
         val pm = ctx.packageManager
         val arr = JSONArray()
@@ -546,7 +664,7 @@ object DeviceOps {
             )
             n++
         }
-        return JSONObject().put("items", arr)
+        return JSONObject().put("adb", Adb.isAuthorized(ctx)).put("items", arr)
     }
 
     /** 应用权限：声明权限 + 运行时授权状态。 */
@@ -583,10 +701,14 @@ object DeviceOps {
         return JSONObject().put("result", "ok").put("package", pkg)
     }
 
-    /** 关闭/退出应用：优先 ADB am force-stop；无 ADB 时先回桌面再 kill 后台。 */
+    /** 关闭/退出应用：优先 ADB am force-stop；普通应用无 ADB 时先回桌面再 kill 后台。
+     *  系统应用只能走 shell 强停：无 ADB 或强停失败直接报错，不退到无障碍/kill 后台（对系统应用无效）。 */
     fun appClose(ctx: Context, pkg: String?): JSONObject {
         if (pkg.isNullOrBlank()) throw IllegalStateException("缺少包名")
         if (!pkg.matches(Regex("[A-Za-z0-9_.]+"))) throw IllegalStateException("包名无效")
+        val system = try {
+            (ctx.packageManager.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        } catch (_: Exception) { false }
         var via = "adb"
         var ok = false
         if (Adb.isAuthorized(ctx)) {
@@ -595,7 +717,10 @@ object DeviceOps {
                 ok = true
             } catch (e: Exception) {
                 Diag.log("[应用] ADB 关闭 $pkg 失败：${e.message ?: e.javaClass.simpleName}")
+                if (system) throw IllegalStateException("关闭系统应用失败：${e.message ?: e.javaClass.simpleName}")
             }
+        } else if (system) {
+            throw IllegalStateException("关闭系统应用需要 ADB 权限")
         }
         if (!ok) {
             val a11y = BbAccessibilityService.instance
@@ -629,50 +754,64 @@ object DeviceOps {
         return MediaUploader.uploadFile(c, f, f.name, kind, "files", ext, lease)
     }
 
-    /** 从服务端 HTTP 下载文件并写入设备指定目录（二进制，不再使用 Base64）。 */
+    /**
+     * 从服务端 HTTP 下载文件并写入设备指定目录（二进制，不再使用 Base64）。
+     * 安全约束：url 只允许服务端相对 /dl/<id> 路径（拒绝绝对 URL/其他路径/query，防 SSRF 与
+     * 把设备签名头带到第三方）；文件名取 basename（拒绝目录穿越）；先流式写同目录临时文件，
+     * 总大小不设上限（流式写入），sha256 校验通过后原子改名到目标，失败不留半成品、不覆盖原文件。
+     */
     fun filesWriteUrl(ctx: Context, c: AgentClient, dir: String, name: String, url: String, artifactId: String = "", sha256: String = ""): JSONObject {
-        if (name.isBlank()) throw IllegalStateException("文件名无效")
-        val targetDir = if (dir.isBlank()) "/sdcard/Download" else dir
-        val targetFile = java.io.File(targetDir, name)
+        val baseName = safeBaseName(name)
+        if (!url.matches(Regex("/dl/[A-Za-z0-9_-]{1,128}"))) {
+            Diag.log("[文件] files_write_url 拒绝非服务端 /dl/ 路径：${url.take(100)}")
+            throw IllegalStateException("下载地址不合法（只允许服务端 /dl/ 路径）")
+        }
+        if (artifactId.isBlank() || url != "/dl/$artifactId") {
+            throw IllegalStateException("下载地址与制品 ID 不一致")
+        }
+        if (!sha256.matches(Regex("[0-9a-fA-F]{64}"))) throw IllegalStateException("缺少有效的 sha256 校验值")
+        requireAllFilesWrite(ctx)
+        val targetDir = uploadTargetDir(dir)
+        val targetFile = File(targetDir, baseName)
+        val tmpFile = File(targetDir, ".bbcast-tmp-" + java.util.UUID.randomUUID().toString())
         try {
-            val fullUrl = if (url.startsWith("http")) url else c.serverBaseUrl() + url
-            val reqB = okhttp3.Request.Builder().url(fullUrl)
+            val reqB = okhttp3.Request.Builder().url(c.serverBaseUrl() + url)
             // /dl/<id> 需要设备签名鉴权（与 APK 推送同一条链路），否则会 HTTP 401。
-            if (artifactId.isNotBlank()) {
-                val sig = android.util.Base64.encodeToString(c.sign(artifactId.toByteArray()), android.util.Base64.NO_WRAP)
-                reqB.header("X-BB-Device", c.deviceId()).header("X-BB-Sig", sig)
-            }
+            val (ts, sig) = c.dlAuth(artifactId)
+            reqB.header("X-BB-Device", c.deviceId()).header("X-BB-Ts", ts).header("X-BB-Sig", sig)
             val http = c.httpClient().newBuilder()
                 .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
                 .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
                 .build()
+            var total = 0L
             http.newCall(reqB.build()).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("下载失败：HTTP ${resp.code}")
                 val body = resp.body ?: throw IllegalStateException("下载失败：空响应")
-                targetFile.parentFile?.mkdirs()
-                val md = if (sha256.isNotBlank()) java.security.MessageDigest.getInstance("SHA-256") else null
+                val md = java.security.MessageDigest.getInstance("SHA-256")
                 body.byteStream().use { input ->
-                    java.io.FileOutputStream(targetFile).use { output ->
+                    openUploadTmp(tmpFile).use { output ->
                         val buf = ByteArray(256 * 1024)
                         while (true) {
                             val n = input.read(buf)
                             if (n < 0) break
-                            if (md != null) md.update(buf, 0, n)
+                            total += n
+                            md.update(buf, 0, n)
                             output.write(buf, 0, n)
                         }
+                        output.flush()
+                        output.fd.sync()
                     }
                 }
-                if (md != null) {
-                    val got = md.digest().joinToString("") { "%02x".format(it) }
-                    if (!got.equals(sha256, ignoreCase = true)) {
-                        try { targetFile.delete() } catch (_: Exception) {}
-                        throw IllegalStateException("校验失败：sha256 不一致")
-                    }
+                val got = md.digest().joinToString("") { "%02x".format(it) }
+                if (!got.equals(sha256, ignoreCase = true)) {
+                    throw IllegalStateException("校验失败：sha256 不一致")
                 }
             }
-            Diag.log("[文件] 已写入 $targetFile（${targetFile.length()} 字节）")
-            return JSONObject().put("result", "ok").put("path", targetFile.absolutePath).put("size", targetFile.length())
+            atomicMove(tmpFile, targetFile)
+            Diag.log("[文件] 已写入 $targetFile（$total 字节）")
+            return JSONObject().put("result", "ok").put("path", targetFile.absolutePath).put("size", total)
         } catch (e: Exception) {
+            try { tmpFile.delete() } catch (_: Exception) {}
             Diag.log("[文件] 写入失败 $targetFile：${e.message}")
             throw e
         }
@@ -695,18 +834,47 @@ object DeviceOps {
         return JSONObject().put("path", dst.absolutePath).put("name", name)
     }
 
-    /** 删除文件/目录（目录递归删除），拒绝删除存储根目录。 */
+    /**
+     * 删除文件/目录（目录递归删除）。
+     * 安全约束：目标 canonical 路径必须严格位于外部存储根之下（拒绝删除存储根、根的祖先及
+     * 外部存储之外的路径）；路径本身或递归中的符号链接只删链接、不跟随，防符号链接逃逸
+     * 删到外部存储之外的内容。残余 TOCTOU（检查与删除间被换链）需 fd 级删除才能根除，暂接受。
+     */
     fun filesDelete(ctx: Context, path: String?): JSONObject {
         requireAllFiles(ctx)
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
+        val root = Environment.getExternalStorageDirectory().canonicalFile
         val f = File(path)
-        val root = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
-        if (f.absolutePath.trimEnd('/') == root) throw IllegalStateException("不允许删除存储根目录")
-        if (!f.exists()) throw IllegalStateException("文件不存在")
-        val ok = if (f.isDirectory) f.deleteRecursively() else f.delete()
+        if (!f.exists() && !isSymlink(f)) throw IllegalStateException("文件不存在")
+        if (isSymlink(f)) {
+            // 链接本身位于外部存储内才允许删链接；指向外部不跟随删除目标
+            val parent = f.absoluteFile.parentFile?.canonicalFile
+            if (parent == null || !(parent == root || parent.path.startsWith(root.path + "/"))) {
+                throw IllegalStateException("不允许删除外部存储之外的路径")
+            }
+            if (!f.delete()) throw IllegalStateException("删除失败（无权限或文件被占用）")
+            Diag.log("[文件] 已删除符号链接 ${f.absolutePath}（未跟随目标）")
+            return JSONObject().put("deleted", true)
+        }
+        val canon = f.canonicalFile
+        if (canon == root) throw IllegalStateException("不允许删除存储根目录")
+        if (!canon.path.startsWith(root.path + "/")) {
+            throw IllegalStateException("不允许删除外部存储之外的路径")
+        }
+        val ok = deleteTree(canon, root)
         if (!ok) throw IllegalStateException("删除失败（无权限或文件被占用）")
-        Diag.log("[文件] 已删除 ${f.absolutePath}")
+        Diag.log("[文件] 已删除 ${canon.absolutePath}")
         return JSONObject().put("deleted", true)
+    }
+
+    /** 递归删除：符号链接只删链接不递归；每项 canonical 必须仍在外部存储根之下。 */
+    private fun deleteTree(f: File, root: File): Boolean {
+        if (isSymlink(f)) return f.delete()
+        if (!f.canonicalFile.path.startsWith(root.path + "/")) return false
+        if (f.isDirectory) {
+            f.listFiles()?.forEach { if (!deleteTree(it, root)) return false }
+        }
+        return f.delete()
     }
 
     /** 打开系统「所有文件访问权限」设置页，供文件管理未授权时一键去开启。 */

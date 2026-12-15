@@ -26,7 +26,8 @@ import org.bouncycastle.crypto.signers.Ed25519Signer
 
 /**
  * 到中心服务端的 WebSocket 客户端。
- * TLS 固定内置 CA；设备用 Ed25519 私钥对 challenge.nonce 签名完成 hello 握手。
+ * TLS 固定内置 CA；设备用 Ed25519 私钥对 "BBCAST-HELLO-V1\0"+信任证书指纹+challenge.nonce
+ * 签名完成 hello 握手（域隔离+绑定信任锚，裸 nonce 签名可被跨上下文冒用）。
  * 帧编解码与 reqId 关联在这里完成，命令业务交给 [Listener]。
  */
 class AgentClient(
@@ -41,12 +42,12 @@ class AgentClient(
         fun onMouse(op: String, dx: Int, dy: Int)
         fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean)
         /** 服务端下发的设备配置（诊断日志开关等），服务端为准 */
-        fun onConfig(diag: Boolean?, diagLogLines: Int)
+        fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?)
         /** WebRTC 信令（offer/ice/restart/cancel），由 [com.bbcast.tv.rtc.RtcSession] 处理 */
         fun onRtc(data: JSONObject)
-        /** 服务端下发的二进制对讲音频（PCM16LE），直接写设备扬声器，不再走 Base64/JSON。 */
-        fun onAudioBinary(pcm: ByteArray, sampleRate: Int)
-        fun onClosed(reason: String)
+        /** 服务端下发的二进制对讲音频：flags bit0=1 为 AAC 裸帧，否则 PCM16LE。 */
+        fun onAudioBinary(data: ByteArray, sampleRate: Int, flags: Int)
+        fun onClosed(reason: Msg, failure: Boolean = true)
     }
 
     @Volatile
@@ -54,6 +55,17 @@ class AgentClient(
 
     @Volatile
     private var connected = false
+
+    /** onClosed 只通知一次：验签失败/换证时手动通知后 ws.close 还会再触发回调，重复通知会让失败计数翻倍。 */
+    private val closedNotified = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** 验签前丢帧只记首条日志，防未认证服务端刷帧刷爆诊断日志。 */
+    private val droppedLogged = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun notifyClosed(reason: Msg, failure: Boolean = true) {
+        connected = false
+        if (closedNotified.compareAndSet(false, true)) listener.onClosed(reason, failure)
+    }
 
     private val privKey: Ed25519PrivateKeyParameters = AgentKey.loadOrCreate(ctx).first
     private val clientNonce: String = randomNonce()
@@ -64,7 +76,8 @@ class AgentClient(
     fun connect() {
         val base = baseUrlProvider().trimEnd('/')
         require(base.isNotEmpty()) { "server base url not configured" }
-        val wsUrl = base.replaceFirst("https", "wss").replaceFirst("http", "ws") + "/agent"
+        require(base.startsWith("https://")) { "server base url must be https" }
+        val wsUrl = "wss://" + base.removePrefix("https://") + "/agent"
         val req = Request.Builder()
             .url(wsUrl)
             .header("X-BB-Device", deviceIdProvider())
@@ -79,6 +92,12 @@ class AgentClient(
                     handle(text)
                 } catch (e: Exception) {
                     Diag.log("处理服务端帧失败：$e")
+                    // 握手期帧解析失败（challenge/welcome 损坏）不能只记日志：
+                    // socket 还开着、connecting 守卫不重置，会永久卡在“正在连接”。
+                    if (!connected) {
+                        notifyClosed(Msg(R.string.err_handshake_frame, e.javaClass.simpleName))
+                        try { webSocket.close(4002, "handshake failed") } catch (_: Exception) {}
+                    }
                 }
             }
 
@@ -91,43 +110,73 @@ class AgentClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                connected = false
                 val code = response?.code
                 // 只取错误页/JSON 的关键信息；不要把 NGINX 整页 HTML 写进状态和日志。
                 val body = runCatching { response?.peekBody(4096)?.string().orEmpty() }.getOrDefault("")
-                val reason = if (code != null) HttpErr.message(code, body) else HttpErr.exception(t)
+                val reason = if (code != null) HttpErr.messageMsg(code, body) else HttpErr.exceptionMsg(t)
                 try { response?.close() } catch (_: Exception) {}
-                listener.onClosed(reason)
+                notifyClosed(reason)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                connected = false
-                listener.onClosed("连接已关闭（$code）" + if (reason.isBlank()) "" else "：${HttpErr.summarize(reason, 120)}")
+                notifyClosed(if (reason.isBlank()) Msg(R.string.err_ws_closed, code) else Msg(R.string.err_ws_closed_reason, code, HttpErr.summarize(reason, 120)))
             }
         })
     }
 
     private fun handle(text: String) {
         val o = JSONObject(text)
-        when (o.optString("t")) {
+        val type = o.optString("t")
+        // welcome 验签通过前只处理 challenge/welcome：未认证连接下发的
+        // cfg/cmd/artifact/rtc/mouse/cert_rotate/ping 等一律丢弃，不驱动任何本地动作。
+        // 已连接后重复 challenge/welcome 同样丢弃，防重放握手帧驱动换证/重签。
+        if (!connected && type != "challenge" && type != "welcome") {
+            if (droppedLogged.compareAndSet(false, true)) {
+                Diag.log("[连接] welcome 验签前收到 ${type.take(32)} 帧，已丢弃（后续同类帧不再逐条记）")
+            }
+            return
+        }
+        if (connected && (type == "challenge" || type == "welcome")) {
+            Diag.log("[连接] 已连接后收到重复 $type 帧，已丢弃")
+            return
+        }
+        when (type) {
             "challenge" -> {
                 val nonce = Base64.decode(o.getString("nonce"), Base64.DEFAULT)
-                val sig = sign(nonce)
+                if (nonce.size != 32) {
+                    Diag.log("[连接] challenge nonce 长度不合法（${nonce.size} 字节，须32），拒绝签名")
+                    notifyClosed(Msg(R.string.err_bad_nonce))
+                    ws?.close(4002, "bad challenge"); ws = null
+                    return
+                }
+                // 签名域隔离并绑定当前信任证书指纹（无证书时为空串，仍被签名覆盖、不可剥离）；
+                // 服务端 session.go 用同一构造验签。
+                val fp = Tls.currentCertFingerprint(ctx)
+                val sig = sign("BBCAST-HELLO-V1\u0000".toByteArray(Charsets.US_ASCII) +
+                    fp.toByteArray(Charsets.US_ASCII) + nonce)
                 val hello = JSONObject()
                     .put("t", "hello")
                     .put("deviceId", deviceIdProvider())
                     .put("sig", Base64.encodeToString(sig, Base64.NO_WRAP))
                     .put("nonce", clientNonce)
+                    .put("certFingerprint", fp)
                     .put("caps", BuildConfig.TRANSPORT)
-                ws?.send(hello.toString())
+                if (ws?.send(hello.toString()) != true) {
+                    notifyClosed(Msg(R.string.err_hello_failed))
+                    ws?.close(4002, "hello send failed"); ws = null
+                }
             }
             "welcome" -> {
+                // 离线换证：welcome 携带过渡链，先逐环验签保存当前证书，再验 welcome 签名。
+                // 无论证书是否变化都回 cert_rotated 确认，供服务端标记该设备已追上当前证书。
+                o.optJSONArray("certChain")?.let { chain ->
+                    Tls.installCertChain(ctx, chain)?.let { (fp, _) -> sendCertRotated(fp) }
+                }
                 val signB64 = o.optString("sign", "")
                 val nonceBytes = Base64.decode(clientNonce, Base64.NO_WRAP)
                 if (!Tls.verifyServerNonce(ctx, nonceBytes, signB64)) {
                     Diag.log("服务端身份校验失败：内置公钥无法验证服务端签名，拒绝连接（疑似中间人或证书已更换）")
-                    connected = false
-                    listener.onClosed("服务端身份校验失败（证书/私钥可能已更换，请安装最新客户端）")
+                    notifyClosed(Msg(R.string.err_server_auth))
                     ws?.close(4003, "server auth failed")
                     ws = null
                     return
@@ -136,10 +185,33 @@ class AgentClient(
                 Diag.log("应用层身份校验通过（服务端私钥签名验证成功）")
                 listener.onOpen()
             }
+            "cert_rotate" -> {
+                // 顶部统一门控已保证此处 connected（welcome 已验签）。
+                run {
+                    val data = o.optJSONObject("data") ?: JSONObject()
+                    val result = Tls.installCertChain(ctx, data.optJSONArray("chain"))
+                    if (result == null) {
+                        Diag.log("[证书] cert_rotate 过渡链验签/保存失败，保留旧证书，不断开")
+                    } else {
+                        val (fp, changed) = result
+                        sendCertRotated(fp)
+                        if (changed) {
+                            Diag.log("[证书] 换证完成，断开重连生效")
+                            ws?.close(1000, "cert rotated")
+                            ws = null
+                            // 换证主动断开不是失败：不计失败次数、不触发诊断窗口
+                            notifyClosed(Msg(R.string.err_cert_rotated), failure = false)
+                        } else {
+                            // 重放已生效的合法链只确认不断开，防反复断连 DoS
+                            Diag.log("[证书] cert_rotate 证书未变化，仅确认不断开")
+                        }
+                    }
+                }
+            }
             "ping" -> sendHeartbeat()
             "cfg" -> {
                 val data = o.optJSONObject("data") ?: JSONObject()
-                listener.onConfig(if (data.has("diag")) data.optBoolean("diag", true) else null, data.optInt("diagLogLines", 0))
+                listener.onConfig(if (data.has("diag")) data.optBoolean("diag", true) else null, data.optInt("diagLogLines", 0), if(data.has("addrInput")) data.optBoolean("addrInput") else null, data.optBoolean("addrInputForce", false), if(data.has("serverAddr")) data.optString("serverAddr") else null, if(data.has("certPick")) data.optBoolean("certPick") else null, data.optBoolean("certPickForce", false), if(data.has("autoStart")) data.optBoolean("autoStart") else null)
             }
             "rtc" -> listener.onRtc(o.optJSONObject("data") ?: JSONObject())
             "cmd" -> listener.onCommand(
@@ -166,19 +238,27 @@ class AgentClient(
 
     /**
      * 服务端下行二进制帧（目前只有实时对讲音频）：
-     * [0]=3 [1]=flags [2..5]=sampleRate uint32 LE [6..]=PCM16LE。
+     * [0]=3 [1]=flags(bit0=AAC) [2..5]=sampleRate uint32 LE [6..]=载荷。
      * 其他类型直接丢弃，避免把未知二进制误当音频播放。
      */
     private fun handleBinary(data: ByteArray) {
+        if (!connected) return // welcome 验签前二进制帧（对讲音频）同样丢弃
         if (data.size < 6 || data[0].toInt() != 3) return
         val sr = (data[2].toInt() and 0xff) or
             ((data[3].toInt() and 0xff) shl 8) or
             ((data[4].toInt() and 0xff) shl 16) or
             ((data[5].toInt() and 0xff) shl 24)
         if (sr < 8000 || sr > 48000) return
-        val pcm = data.copyOfRange(6, data.size)
-        if (pcm.isEmpty() || pcm.size % 2 != 0) return
-        listener.onAudioBinary(pcm, sr)
+        val flags = data[1].toInt() and 0xff
+        val payload = data.copyOfRange(6, data.size)
+        if (payload.isEmpty()) return
+        if (flags and 1 == 0 && payload.size % 2 != 0) return
+        listener.onAudioBinary(payload, sr, flags)
+    }
+
+    fun sendCertRotated(fingerprint: String) {
+        ws?.send(JSONObject().put("t", "cert_rotated")
+            .put("data", JSONObject().put("fingerprint", fingerprint)).toString())
     }
 
     fun sendHeartbeat() {
@@ -206,6 +286,11 @@ class AgentClient(
 
     /** 看屏方案：发送一帧 JPEG（二进制帧，省去 base64 + JSON 包装）。
      *  帧格式：[0]=kind(2=JPEG 截屏), [1]=flags(保留), [2..]=JPEG 裸字节。 */
+    /** 弹窗被用户关闭时上报，服务端据此标记已发送记录 Closed（网页关闭按钮消失）。 */
+    fun sendNotifyClosed(id: String) {
+        ws?.send(JSONObject().put("t", "notify_closed").put("data", JSONObject().put("id", id)).toString())
+    }
+
     fun sendScreenFrameJpeg(frame: ByteArray) {
         val out = ByteArray(frame.size + 2)
         out[0] = 2
@@ -238,14 +323,14 @@ class AgentClient(
         }
     }
 
-    /** 音频：发送一帧 PCM16 二进制（单声道）。
-     *  帧格式：[0]=kind(3=音频), [1]=flags, [2..5]=sampleRate uint32 LE, [6..]=PCM16LE。
-     *  WSS/RTC 回退都走二进制，不再 Base64。 */
-    fun sendAudio(pcm: ByteArray, sampleRate: Int) {
+    /** 音频：发送一帧音频二进制（单声道）。
+     *  帧格式：[0]=kind(3=音频), [1]=flags(bit0=AAC 裸帧，否则 PCM16LE),
+     *  [2..5]=sampleRate uint32 LE, [6..]=载荷。WSS/RTC 回退都走二进制，不再 Base64。 */
+    fun sendAudio(pcm: ByteArray, sampleRate: Int, flags: Int = 0) {
         if (pcm.isEmpty()) return
         val out = ByteArray(pcm.size + 6)
         out[0] = 3
-        out[1] = 0
+        out[1] = flags.toByte()
         out[2] = (sampleRate and 0xff).toByte()
         out[3] = ((sampleRate ushr 8) and 0xff).toByte()
         out[4] = ((sampleRate ushr 16) and 0xff).toByte()
@@ -290,6 +375,20 @@ class AgentClient(
         return signer.generateSignature()
     }
 
+    /**
+     * /dl/<id> 拉取鉴权（与服务端 api.go handleDownload 同一构造）：
+     * X-BB-Ts=Unix 秒，X-BB-Sig=base64(ed25519.Sign("BBCAST-DL-V1\0"+制品ID+"\0"+ts))。
+     * 签名覆盖时间戳，捕获的签名过期失效、不能无限重放。返回 ts to sigB64，
+     * 所有 /dl/ 拉取处（ArtifactPuller、DeviceOps.filesWriteUrl）统一走这里。
+     */
+    fun dlAuth(artifactId: String): Pair<String, String> {
+        val ts = (System.currentTimeMillis() / 1000).toString()
+        val sig = sign("BBCAST-DL-V1\u0000".toByteArray(Charsets.US_ASCII) +
+            artifactId.toByteArray(Charsets.UTF_8) + byteArrayOf(0) +
+            ts.toByteArray(Charsets.US_ASCII))
+        return ts to Base64.encodeToString(sig, Base64.NO_WRAP)
+    }
+
     fun isConnected(): Boolean = connected
 
     /**
@@ -325,7 +424,7 @@ class AgentClient(
 
     companion object {
         private fun randomNonce(): String {
-            val b = ByteArray(16)
+            val b = ByteArray(32) // 服务端要求恰好 32 字节（防签名预言机），16 字节会被拒绝签名导致验签必失败
             SecureRandom().nextBytes(b)
             return Base64.encodeToString(b, Base64.NO_WRAP)
         }

@@ -107,7 +107,7 @@ class BbAccessibilityService : AccessibilityService() {
     @Volatile private var lastEditable: AccessibilityNodeInfo? = null
 
     /**
-     * 远程填字：把文字写进电视上已打开/已聚焦的输入框。
+     * 远程填字：把文字写进设备上已打开/已聚焦的输入框。
      * 调用前先用坐标穿透点一下目标输入框。
      *
      * 密码框的特殊处理：无障碍读回来只有掩码，没法比对，写入成功就按成功算（见 applyText 里的 isPassword 分支）。
@@ -420,17 +420,17 @@ class BbAccessibilityService : AccessibilityService() {
                     background = android.graphics.drawable.GradientDrawable().apply {
                         cornerRadius = dp(23f).toFloat()
                         // 设计稿是 92% 不透明 + 背景模糊；浮层做不了模糊，用不透明底，否则背后的文字会透出来（97% 时截图仍可见）
-                        setColor(0xFF2C2C30.toInt())
+                        setColor(BbTheme.map(ctx, 0xFF2C2C30.toInt()))
                     }
                     setPadding(dp(25f), dp(29f), dp(25f), dp(23f))
                 }
                 val countdown = TextView(ctx).apply {
                     textSize = 10f
-                    setTextColor(0xFF8E8E93.toInt())
+                    setTextColor(BbTheme.map(ctx, 0xFF8E8E93.toInt()))
                     gravity = Gravity.CENTER
                     background = android.graphics.drawable.GradientDrawable().apply {
                         shape = android.graphics.drawable.GradientDrawable.OVAL
-                        setStroke(dp(2f), 0xFF8E8E93.toInt())
+                        setStroke(dp(2f), BbTheme.map(ctx, 0xFF8E8E93.toInt()))
                     }
                 }
                 val frame = android.widget.FrameLayout(ctx)
@@ -448,14 +448,14 @@ class BbAccessibilityService : AccessibilityService() {
                 modal.addView(TextView(ctx).apply {
                     text = title
                     textSize = 19f
-                    setTextColor(0xFFF5F5F7.toInt())
+                    setTextColor(BbTheme.map(ctx, 0xFFF5F5F7.toInt()))
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                     gravity = Gravity.CENTER
                 }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14f) })
                 modal.addView(TextView(ctx).apply {
                     text = detail
                     textSize = 11f
-                    setTextColor(0xFF8E8E93.toInt())
+                    setTextColor(BbTheme.map(ctx, 0xFF8E8E93.toInt()))
                 }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8f) })
 
                 var done = false
@@ -597,17 +597,17 @@ class BbAccessibilityService : AccessibilityService() {
         val lctx = Lang.ctx(this, Lang.app(this))
         val b = badge ?: TextView(Ui.fit(lctx)).apply {
             textSize = 12f
-            setTextColor(0xFFF5F5F7.toInt())
+            setTextColor(BbTheme.map(context, 0xFFF5F5F7.toInt()))
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             background = android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius = Ui.dp(context, 18f).toFloat()
-                setColor(0xF02C2C30.toInt())
+                setColor(BbTheme.map(context, 0xF02C2C30.toInt()))
             }
             setPadding(Ui.dp(context, 8f), Ui.dp(context, 6f), Ui.dp(context, 14f), Ui.dp(context, 6f))
             compoundDrawablePadding = Ui.dp(context, 7f)
             Ui.setLeading(this, android.graphics.drawable.LayerDrawable(arrayOf(
-                Ui.dot(Color.WHITE),
-                android.graphics.drawable.InsetDrawable(Ui.icon(context, R.drawable.ic_remote, 0xFF1C1C1E.toInt()), Ui.dp(context, 4f)),
+                Ui.dot(BbTheme.surface(context)),
+                android.graphics.drawable.InsetDrawable(Ui.icon(context, R.drawable.ic_remote, BbTheme.text(context)), Ui.dp(context, 4f)),
             )), 20f)
             getSystemService(WindowManager::class.java).addView(this, WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,

@@ -2,7 +2,6 @@ package com.bbcast.tv
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
@@ -16,6 +15,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
@@ -31,16 +31,24 @@ import kotlin.concurrent.thread
  * 本界面显示连接状态与权限（屏幕采集 / 安装 / 无障碍 / 麦克风 / 定位）。
  */
 class MainActivity : Activity() {
+    companion object {
+        /** 前台界面引用：服务端通知弹窗挂在这里；界面销毁时清空 */
+        @Volatile var instance: MainActivity? = null
+    }
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
     private val MP_REQ = 1001
     private val CAM_REQ = 1004
     private val PERM_REQ = 1005
+    private val CERT_REQ = 1006
     private lateinit var statusView: TextView
     private lateinit var deviceView: TextView
     private lateinit var permContainer: LinearLayout
     /** 诊断日志入口按钮：服务端可在「设备状态」里隐藏（日志照常上报） */
     private lateinit var diagButton: Button
+    private lateinit var addrBox: LinearLayout
+    private lateinit var addrInput: EditText
+    private lateinit var certBox: LinearLayout
     private val main = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -51,6 +59,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BbTheme.applyWindow(this)
+        instance = this
         // 后台拉起界面时 Android 12+ 可能禁止启动前台服务，兜底不让界面闪退
         try {
             startForegroundService(Intent(this, AgentService::class.java))
@@ -61,66 +71,100 @@ class MainActivity : Activity() {
         Diag.logVersionOnce(ver)
         Diag.logServerOnce(BuildConfig.SERVER_DOMAIN.trim())
         Diag.log("客户端界面启动")
+        buildUi()
+        // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
+        }
+        main.post { permissionFromIntent(intent) }
+    }
 
+    /** 搭主界面：onCreate 与切换语言/主题原地重建共用（不 recreate，防安卓 9 闪黑屏）。 */
+    private fun buildUi() {
+        val ver = appVersion()
         val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.parseColor("#0B0B0D"))
+            setBackgroundColor(BbTheme.parse(this@MainActivity, "#0B0B0D"))
             setPadding(dp(32), dp(28), dp(32), dp(28))
         }
 
         content.addView(TextView(this).apply {
-            text = "BB Cast 客户端"
+            text = getString(R.string.main_title)
             textSize = 24f
-            setTextColor(Color.parseColor("#F5F5F7"))
+            setTextColor(BbTheme.parse(this@MainActivity, "#F5F5F7"))
             gravity = Gravity.CENTER
         })
         content.addView(TextView(this).apply {
-            text = "连接中心服务端 · 实时画面 / 触控 / 音频 / 定位"
+            text = getString(R.string.main_subtitle)
             textSize = 13f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"))
             gravity = Gravity.CENTER
             setPadding(0, dp(6), 0, dp(4))
         })
         content.addView(TextView(this).apply {
-            text = "客户端版本 $ver"
+            text = getString(R.string.main_version, ver)
             textSize = 11f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"))
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(14))
         })
         statusView = TextView(this).apply {
             textSize = 19f
-            setTextColor(Color.parseColor("#F5F5F7"))
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            setTextColor(BbTheme.parse(this@MainActivity, "#F5F5F7"))
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(4))
         }
         content.addView(statusView)
         deviceView = TextView(this).apply {
             textSize = 12f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"))
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(10))
         }
         content.addView(deviceView)
 
-        // 诊断日志入口：查看运行日志，支持一键复制；显示与否由服务端开关控制（见 render）
-        diagButton = Button(this).apply {
-            text = "诊断日志"
-            textSize = 13f
-            setOnClickListener { startActivity(Intent(this@MainActivity, DiagActivity::class.java)) }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
+        // 服务器地址：标签 + 一个输入框 + 确认按钮，显隐以服务端下发为准（见 ServerConfig）
+        val addrLabel = TextView(this).apply{text=getString(R.string.server_address);textSize=14f;setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"));gravity=Gravity.CENTER;setPadding(0,0,0,dp(6))}
+        addrInput = EditText(this).apply{hint="如 https://example.com:23676";setTextColor(BbTheme.text(this@MainActivity));setHintTextColor(BbTheme.muted(this@MainActivity));textSize=14f;setPadding(dp(12),dp(8),dp(12),dp(8));background=android.graphics.drawable.GradientDrawable().apply{cornerRadius=dp(8).toFloat();setColor(BbTheme.surface(this@MainActivity));setStroke(dp(1).coerceAtLeast(1),if(BbTheme.isLight(this@MainActivity))0xFF48484A.toInt() else 0xFF48484A.toInt())};layoutParams=LinearLayout.LayoutParams(dp(420),LinearLayout.LayoutParams.WRAP_CONTENT)}
+        val addrBtn = Button(this).apply{text=getString(R.string.btn_confirm);BbTheme.styleButton(this);setOnClickListener{
+            val v=addrInput.text.toString().trim()
+            if(v.isEmpty()){Toast.makeText(this@MainActivity,R.string.addr_empty,Toast.LENGTH_SHORT).show();return@setOnClickListener}
+            val err=ServerConfig.urlErrorRes(v)
+            if(err!=null){
+                Diag.log("[地址] 手动输入服务器地址非法（${Lang.log(Msg(err))}），不落盘：${ServerConfig.maskForLog(v)}")
+                Toast.makeText(this@MainActivity,getString(R.string.addr_invalid, getString(err)),Toast.LENGTH_LONG).show();return@setOnClickListener
             }
-        }
-        content.addView(diagButton)
+            val old=ServerConfig.baseUrl(this@MainActivity)
+            // 确认保存只临时隐藏，不改服务端显隐状态：服务端再次开启时还能重新显示
+            if(!ServerConfig.saveBase(this@MainActivity,v))return@setOnClickListener
+            ServerConfig.hideAddrInputTemp()
+            Diag.log("[地址] 手动输入服务器地址：$old -> ${ServerConfig.baseUrl(this@MainActivity)}，输入框临时隐藏")
+            AgentService.addrChanged(this@MainActivity); render()
+        }}
+        val addrRow = LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;addView(addrInput);addView(addrBtn)}
+        addrBox = LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL;addView(addrLabel);addView(addrRow);layoutParams=LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,LinearLayout.LayoutParams.WRAP_CONTENT).apply{bottomMargin=dp(14)}}
+        content.addView(addrBox)
+        // 服务器证书：打包未内置证书时显示选择框本地导入，导入后临时隐藏；
+        // 服务端证书页可控制显隐（见 ServerConfig 两层逻辑）
+        val certLabel = TextView(this).apply{text=getString(R.string.server_cert);textSize=14f;setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"));gravity=Gravity.CENTER;setPadding(0,0,0,dp(6))}
+        val certBtn = Button(this).apply{text=getString(R.string.cert_pick_file);textSize=13f;BbTheme.styleButton(this);setOnClickListener{
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="*/*"}
+            try { startActivityForResult(i, CERT_REQ) } catch (e: Exception) {
+                Diag.log("[证书] 打开证书文件选择失败：${e.javaClass.simpleName}: ${e.message}")
+                Toast.makeText(this@MainActivity,R.string.file_pick_failed,Toast.LENGTH_SHORT).show()
+            }
+        }}
+        certBox = LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL;addView(certLabel);addView(certBtn);layoutParams=LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,LinearLayout.LayoutParams.WRAP_CONTENT).apply{bottomMargin=dp(14)}}
+        content.addView(certBox)
 
         content.addView(TextView(this).apply {
-            text = "权限状态"
+            text = getString(R.string.perm_status)
             textSize = 14f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(BbTheme.parse(this@MainActivity, "#8E8E93"))
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(6))
         })
@@ -133,58 +177,192 @@ class MainActivity : Activity() {
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
-            setBackgroundColor(Color.parseColor("#0B0B0D"))
+            setBackgroundColor(BbTheme.parse(this@MainActivity, "#0B0B0D"))
         }
         scroll.addView(content, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        setContentView(scroll)
-        // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
+        val root = FrameLayout(this).apply { setBackgroundColor(BbTheme.bg(this@MainActivity)) }
+        root.addView(scroll, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // 右上角：语言切换 + 主题切换两个圆钮（语言在左、主题在右，与服务端前端顺序一致）。
+        // 均三态循环：语言 跟随系统 → 中文 → English；主题 跟随设备 → 浅色 → 深色。
+        // 跟随系统/设备（auto）时右上角加小 A 角标（参考前端 .bb-theme-btn[data-mode=auto]::after）。
+        fun circleBtn(label: String, size: Float, desc: String, auto: Boolean, onClick: () -> Unit): FrameLayout {
+            val wrap = FrameLayout(this).apply {
+                isClickable = true
+                isFocusable = true
+                contentDescription = desc
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(if (BbTheme.isLight(this@MainActivity)) 0xFFC3CAD4.toInt() else 0xFF2C2C2E.toInt())
+                    setStroke(dp(1).coerceAtLeast(1), 0xFF48484A.toInt())
+                }
+                setOnClickListener { onClick() }
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            }
+            wrap.addView(TextView(this).apply {
+                text = label
+                textSize = size
+                gravity = Gravity.CENTER
+                setTextColor(BbTheme.text(this@MainActivity))
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            })
+            if (auto) wrap.addView(TextView(this).apply {
+                text = "A"
+                textSize = 9f
+                setTextColor(BbTheme.text(this@MainActivity))
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                alpha = 0.75f
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.END).apply { topMargin = dp(3); marginEnd = dp(6) }
+            })
+            return wrap
         }
-        main.post { permissionFromIntent(intent) }
+        val topBtns = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END).apply { topMargin = dp(12); marginEnd = dp(12) }
+        }
+        topBtns.addView(circleBtn(Lang.buttonText(this), 15f,
+            getString(R.string.lang_desc, Lang.label(this)), Lang.mode(this) == "auto") {
+            Lang.cycle(this@MainActivity); BbTheme.refresh(this@MainActivity) { buildUi(); render() }
+        })
+        topBtns.addView(circleBtn(BbTheme.icon(this), 22f,
+            getString(R.string.theme_desc, BbTheme.label(this)), BbTheme.mode(this) == "auto") {
+            BbTheme.cycle(this@MainActivity); BbTheme.refresh(this@MainActivity) { buildUi(); render() }
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
+        })
+        root.addView(topBtns)
+        // 诊断入口：右侧主题图标正下方的小按钮（与图标同宽对齐），只写「诊断」；
+        // 查看运行日志、支持一键复制，显示与否由服务端开关控制（见 render）
+        diagButton = Button(this).apply {
+            text = getString(R.string.diag_short)
+            textSize = 11f
+            contentDescription = getString(R.string.diag_logs)
+            minWidth = 0
+            minHeight = 0
+            minimumWidth = 0
+            minimumHeight = 0
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            BbTheme.styleButton(this)
+            setOnClickListener { startActivity(Intent(this@MainActivity, DiagActivity::class.java)) }
+            layoutParams = FrameLayout.LayoutParams(dp(44), dp(32), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(64); marginEnd = dp(12)
+            }
+        }
+        root.addView(diagButton)
+        setContentView(root)
+    }
+
+    /**
+     * 只有定位（含后台）有“始终允许”档位，弹窗申请拿不到，必须进权限详情页选；
+     * 相机/麦克风/短信/通话/通讯录/相册等运行时权限没有始终允许档位，直接弹窗申请，
+     * 不要跳应用信息/权限详情页。文件存储 11+ 是所有文件访问特殊设置，保持不变。
+     */
+    private fun openLocationPermSettings() {
+        Diag.log("[权限] 打开定位权限设置（选始终允许）SDK=${Build.VERSION.SDK_INT}")
+        if (Build.VERSION.SDK_INT < 29) {
+            // Android 10 以下无后台定位档位，弹窗申请定位即可
+            Diag.log("[权限] 定位跳转走：弹窗申请（安卓10以下无始终允许档位）")
+            ask(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            return
+        }
+        // 系统限制（真机日志证实，SDK=34）：定位权限详情页 MANAGE_APP_PERMISSION
+        // 需 GRANT_RUNTIME_PERMISSIONS 权限、APP_LOCATION_SETTINGS 无对应 Activity，
+        // 第三方应用无法直达。直接跳应用详情页，用户手动进 权限 > 位置 选“始终允许”。
+        Diag.log("[权限] 定位详情页系统限制第三方无法直达，跳应用详情页，请手动进权限>位置选始终允许")
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            Diag.log("[权限] 定位跳转走：应用详情页（手动进权限>位置选始终允许）")
+        } catch (e: Exception) {
+            Diag.log("[权限] 定位跳转失败：应用详情页 ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun requestCameraPerm() = ask(arrayOf(Manifest.permission.CAMERA))
+
+    private fun requestMicPerm() = ask(arrayOf(Manifest.permission.RECORD_AUDIO))
+
+    private fun requestSmsPerm() = ask(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS))
+
+    private fun requestCallLogPerm() =
+        ask(arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG))
+
+    private fun requestCallPerm() = ask(arrayOf(Manifest.permission.CALL_PHONE))
+
+    private fun requestContactsPerm() =
+        ask(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
+
+    /** 相册：Android 13+ 媒体图片/视频；低版本读外部存储，均直接弹窗。 */
+    private fun requestPhotosPerm() =
+        if (Build.VERSION.SDK_INT >= 33) ask(arrayOf(
+            Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO))
+        else ask(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
+
+    /** 文件存储：Android 11+ 所有文件访问设置；10 及以下弹窗申请存储。 */
+    private fun requestStoragePerm() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            Diag.log("[权限] 打开所有文件访问设置")
+            DeviceOps.openAllFilesSettings(this)
+        } else ask(
+            if (Build.VERSION.SDK_INT <= 28)
+                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
+    }
+
+    /** 通知读取直达监听详情设置，失败退通知使用权列表。 */
+    private fun openNotifyReadSettings() {
+        Diag.log("[权限] 打开通知使用权设置")
+        try {
+            startActivity(Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS").apply {
+                putExtra("android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+                    android.content.ComponentName(this@MainActivity, BbNotificationListener::class.java).flattenToString())
+            })
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        }
+    }
+
+    /** 修改系统设置（WRITE_SETTINGS）授权页。 */
+    private fun openWriteSettings() {
+        Diag.log("[权限] 打开修改系统设置授权")
+        try { startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName"))) }
+        catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
     }
 
     /** 网页「客户端权限」点击未授权项时拉起本界面：运行时权限弹系统框，特殊权限打开对应设置页。 */
     private fun permissionFromIntent(intent: Intent?) {
         val id = intent?.getStringExtra("req_perm") ?: return
         when (id) {
-            "camera" -> ask(arrayOf(Manifest.permission.CAMERA), CAM_REQ)
-            "microphone" -> ask(arrayOf(Manifest.permission.RECORD_AUDIO))
+            "camera" -> requestCameraPerm()
+            "microphone" -> requestMicPerm()
             // 网页只显示一个“短信”项；读取和发送都是系统独立运行时权限，一次把缺的补全
-            "sms" -> ask(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS))
+            "sms" -> requestSmsPerm()
             "sms_send" -> ask(arrayOf(Manifest.permission.SEND_SMS))
-            "call_log" -> ask(arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG))
-            "call" -> ask(arrayOf(Manifest.permission.CALL_PHONE))
-            "contacts" -> ask(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
-            "location" -> ask(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-            "photos" -> ask(
-                if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
-                else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-            )
-            "storage" -> {
-                if (Build.VERSION.SDK_INT >= 30) {
-                    Diag.log("[权限] 打开所有文件访问设置")
-                    DeviceOps.openAllFilesSettings(this)
-                } else {
-                    val perms = mutableListOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-                    if (Build.VERSION.SDK_INT <= 28) perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                    ask(perms.toTypedArray())
-                }
-            }
+            "call_log" -> requestCallLogPerm()
+            "call" -> requestCallPerm()
+            "contacts" -> requestContactsPerm()
+            "location" -> openLocationPermSettings()
+            "background_location" -> openLocationPermSettings()
+            "notify_read" -> openNotifyReadSettings()
+            "write_settings" -> openWriteSettings()
+            "photos" -> requestPhotosPerm()
+            "storage" -> requestStoragePerm()
             "install" -> {
                 Diag.log("[权限] 打开安装未知来源设置")
                 startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             }
-            "accessibility" -> {
-                Diag.log("[权限] 打开无障碍设置")
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
+            "accessibility" -> openAccessibilitySettings()
             "screenshot" -> {
                 if (Build.VERSION.SDK_INT >= 30) {
-                    Diag.log("[权限] 截图依赖无障碍，打开无障碍设置")
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    Diag.log("[权限] 截图依赖无障碍")
+                    openAccessibilitySettings()
                 } else {
                     authorizeAdb()
                 }
@@ -192,6 +370,14 @@ class MainActivity : Activity() {
             "screen" -> launchScreenShare()
             "adb" -> authorizeAdb()
             else -> Diag.log("[权限] 未知的网页授权项：$id")
+        }
+    }
+
+    /** 直达本应用无障碍服务详情页（开关页），不是无障碍管理列表；失败退系统设置首页。 */
+    private fun openAccessibilitySettings() {
+        Diag.log("[权限] 打开无障碍服务详情设置")
+        if (!AccessibilitySettingsDetail.open(this)) {
+            try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {}
         }
     }
 
@@ -220,6 +406,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         Diag.log("[界面] onDestroy")
         super.onDestroy()
     }
@@ -251,6 +438,75 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == CERT_REQ) {
+            val uri = data?.data
+            if (resultCode != Activity.RESULT_OK || uri == null) {
+                Diag.log("[证书] 本地证书选择已取消")
+                return
+            }
+            thread {
+                // 流式限长读取（128KB）：先 readBytes 再判大小会被大文件 OOM，必须边读边限
+                val bytes = try {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > Tls.MAX_IMPORT_CERT_BYTES) {
+                                Diag.log("[证书] 本地证书文件超过 ${Tls.MAX_IMPORT_CERT_BYTES / 1024}KB，拒绝导入")
+                                return@use null
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                } catch (e: Exception) {
+                    Diag.log("[证书] 读取本地证书文件失败：${e.javaClass.simpleName}: ${e.message}")
+                    null
+                }
+                // 导入前先解析校验并弹窗展示新指纹，用户确认后才落盘换信任
+                val newFp = bytes?.let { Tls.previewImportCertFingerprint(it) }
+                if (bytes == null || newFp == null) {
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity,R.string.cert_import_failed,Toast.LENGTH_LONG).show()
+                        render()
+                    }
+                    return@thread
+                }
+                val curFp = Tls.currentCertFingerprint(this@MainActivity)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val msg = getString(R.string.cert_new_fp, newFp) +
+                        (if (curFp.isNotEmpty() && curFp != newFp) getString(R.string.cert_cur_fp, curFp) else getString(R.string.cert_verify_fp))
+                    BbTheme.dialog(this@MainActivity)
+                        .setTitle(R.string.cert_import_title)
+                        .setMessage(msg)
+                        .setPositiveButton(R.string.cert_import_confirm) { _, _ ->
+                            thread {
+                                val fp = Tls.importCert(this@MainActivity, bytes)
+                                runOnUiThread {
+                                    if (fp != null) {
+                                        // 导入成功只临时隐藏，不改服务端显隐状态：服务端再次开启还能重新显示
+                                        ServerConfig.hideCertPickTemp()
+                                        Diag.log("[证书] 本地导入完成，证书选择框临时隐藏，重新连接")
+                                        Toast.makeText(this@MainActivity,R.string.cert_imported,Toast.LENGTH_SHORT).show()
+                                        AgentService.addrChanged(this@MainActivity)
+                                    } else {
+                                        Toast.makeText(this@MainActivity,R.string.cert_import_failed,Toast.LENGTH_LONG).show()
+                                    }
+                                    render()
+                                }
+                            }
+                        }
+                        .setNegativeButton(android.R.string.cancel) { _, _ -> Diag.log("[证书] 本地导入已取消（指纹确认弹窗）") }
+                        .show().also { BbTheme.styleDialog(it) }
+                }
+            }
+            return
+        }
         if (requestCode == MP_REQ) {
             if (resultCode == Activity.RESULT_OK && data != null) {
                 Diag.log("[权限] 屏幕共享授权成功，启动采集服务")
@@ -286,21 +542,24 @@ class MainActivity : Activity() {
 
     private fun render() {
         diagButton.visibility = if (Diag.visible) View.VISIBLE else View.GONE
+        addrBox.visibility = if (ServerConfig.addrInputVisible(this)) View.VISIBLE else View.GONE
+        if (addrBox.visibility == View.VISIBLE && addrInput.text.isNullOrEmpty()) addrInput.setText(ServerConfig.baseUrl(this))
+        certBox.visibility = if (ServerConfig.certPickVisible(this)) View.VISIBLE else View.GONE
         val configured = ServerConfig.isConfigured(this)
         val err = AgentService.startError
         when {
             AgentService.connected -> {
-                statusView.text = "● 已连接服务端"
-                statusView.setTextColor(Color.parseColor("#32D74B"))
-                deviceView.text = "设备ID：${ServerConfig.deviceId(this)}"
+                statusView.text = getString(R.string.status_connected)
+                statusView.setTextColor(BbTheme.parse(this@MainActivity, "#32D74B"))
+                deviceView.text = getString(R.string.device_id, ServerConfig.deviceId(this))
             }
             else -> {
-                statusView.text = if (configured) "○ 未连接" else "● 未接入"
-                statusView.setTextColor(Color.parseColor("#FF9F0A"))
+                statusView.text = getString(if (configured) R.string.status_disconnected else R.string.status_not_enrolled)
+                statusView.setTextColor(BbTheme.parse(this@MainActivity, "#FF9F0A"))
                 deviceView.text = when {
-                    err != null -> "原因：$err"
-                    !configured -> "正在自动入网…（长时间未连接请检查网络/域名）"
-                    else -> "正在连接…（设备ID：${ServerConfig.deviceId(this)}）"
+                    err != null -> getString(R.string.status_reason, err.text(this))
+                    !configured -> getString(R.string.status_enrolling)
+                    else -> getString(R.string.status_connecting, ServerConfig.deviceId(this))
                 }
             }
         }
@@ -316,15 +575,15 @@ class MainActivity : Activity() {
         // 屏幕采集（实时画面）
         when {
             ScreenCaptureService.running && ScreenCaptureService.capturing ->
-                permContainer.addView(permButton("● 屏幕采集：正在共享（远端观看中，点击停止）", Color.parseColor("#32D74B")) {
+                permContainer.addView(permButton(getString(R.string.screen_sharing), BbTheme.parse(this@MainActivity, "#32D74B")) {
                     stopService(Intent(this, ScreenCaptureService::class.java)); render()
                 })
             ScreenCaptureService.running ->
-                permContainer.addView(permButton("● 屏幕采集：已授权，等待远端开启“实时画面”（点击停止授权）", Color.parseColor("#FF9F0A")) {
+                permContainer.addView(permButton(getString(R.string.screen_authorized_wait), BbTheme.parse(this@MainActivity, "#FF9F0A")) {
                     stopService(Intent(this, ScreenCaptureService::class.java)); render()
                 })
             else ->
-                permContainer.addView(permButton("✗ 屏幕采集：未开启（点击授权屏幕共享）", Color.parseColor("#FF9F0A")) {
+                permContainer.addView(permButton(getString(R.string.screen_off), BbTheme.parse(this@MainActivity, "#FF9F0A")) {
                     launchScreenShare()
                 })
         }
@@ -341,15 +600,7 @@ class MainActivity : Activity() {
         val storageOk = if (Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager()
             else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         val granted = { p: String -> checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED }
-        // Android 9 没有「所有文件访问」页面：申请存储运行时权限；Android 11+ 才跳系统设置授权 MANAGE_EXTERNAL_STORAGE
-        val storagePerms: Array<String> = when {
-            Build.VERSION.SDK_INT >= 30 -> emptyArray()
-            Build.VERSION.SDK_INT <= 28 -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-        val storageAction: (() -> Unit)? =
-            if (Build.VERSION.SDK_INT >= 30) ({ DeviceOps.openAllFilesSettings(this) }) else null
-        data class SmallPerm(val label: String, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null, val action: (() -> Unit)? = null)
+        data class SmallPerm(val labelRes: Int, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null, val action: (() -> Unit)? = null)
         val canInstall = packageManager.canRequestPackageInstalls()
         val installAction: () -> Unit = {
             Diag.log("[权限] 打开安装未知来源设置")
@@ -357,21 +608,20 @@ class MainActivity : Activity() {
         }
         val small = mutableListOf<SmallPerm>()
         // 无障碍服务：小开关，点击打开无障碍设置
-        small.add(SmallPerm("无障碍服务", emptyArray(), Setup.accessibilityOn(this), action = {
-            Diag.log("[权限] 打开无障碍设置")
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        small.add(SmallPerm(R.string.perm_accessibility_service, emptyArray(), Setup.accessibilityOn(this), action = {
+            openAccessibilitySettings()
         }))
         // USB 调试：状态决定点击动作，未开启时跳开发者选项并高亮“USB 调试”项
         run {
             val auth = Adb.status(this).auth
             val (label, ok, act) = when (auth) {
-                Adb.Auth.AUTHORIZED -> Triple("USB调试·已授权", true, { DevSettings.openUsbDebugging(this); Unit })
-                Adb.Auth.DISABLED -> Triple("USB调试·未开启", false, {
+                Adb.Auth.AUTHORIZED -> Triple(R.string.usb_authorized, true, { DevSettings.openUsbDebugging(this); Unit })
+                Adb.Auth.DISABLED -> Triple(R.string.usb_off, false, {
                     Diag.log("[权限] 打开开发者选项并定位 USB 调试")
                     DevSettings.openUsbDebugging(this); Unit
                 })
-                Adb.Auth.PORT_CLOSED -> Triple("USB调试·端口未监听", false, { showAdbPortHelp() })
-                else -> Triple("USB调试·未授权", false, { authorizeAdb() })
+                Adb.Auth.PORT_CLOSED -> Triple(R.string.usb_port_closed, false, { showAdbPortHelp() })
+                else -> Triple(R.string.usb_unauthorized, false, { authorizeAdb() })
             }
             small.add(SmallPerm(label, emptyArray(), ok, action = act))
         }
@@ -379,10 +629,10 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val paired = WirelessAdb.isPaired(this)
             val label = when {
-                !WirelessAdb.hasWifi(this) -> "无线调试·无WiFi"
-                !WirelessAdb.isWirelessDebuggingEnabled(this) -> "无线调试·未开启"
-                paired -> "无线调试·已配对"
-                else -> "无线调试·未配对"
+                !WirelessAdb.hasWifi(this) -> R.string.wireless_no_wifi
+                !WirelessAdb.isWirelessDebuggingEnabled(this) -> R.string.wireless_off
+                paired -> R.string.wireless_paired
+                else -> R.string.wireless_unpaired
             }
             small.add(SmallPerm(label, emptyArray(), paired || Adb.isWireless(this),
                 action = { WirelessPairUi.show(this) { render() } }))
@@ -390,9 +640,9 @@ class MainActivity : Activity() {
         // 虚拟屏（Android 10+）：运行中点击关闭，已就绪/未授权点击看说明
         if (Build.VERSION.SDK_INT >= 29) {
             val (label, ok) = when {
-                VirtualScreen.controlActive -> "虚拟屏·运行中" to true
-                Adb.isAuthorized(this) -> "虚拟屏·已就绪" to true
-                else -> "虚拟屏·需ADB" to false
+                VirtualScreen.controlActive -> R.string.virtual_running to true
+                Adb.isAuthorized(this) -> R.string.virtual_ready to true
+                else -> R.string.virtual_need_adb to false
             }
             small.add(SmallPerm(label, emptyArray(), ok, action = {
                 if (VirtualScreen.controlActive) { ScreenStreamer.stop(); render() }
@@ -400,56 +650,65 @@ class MainActivity : Activity() {
             }))
         }
         // 电池优化白名单：保活关键项，未加入时点击申请
-        small.add(SmallPerm("电池优化白名单", emptyArray(),
+        small.add(SmallPerm(R.string.perm_battery, emptyArray(),
             KeepAlive.isIgnoringBatteryOptimizations(this),
             action = { KeepAlive.requestIgnoreBatteryOptimizations(this, force = true) }))
         small.addAll(listOf(
             // 安装权限和下面的单个小权限放同一组，避免在大权限区单独占一行
-            SmallPerm("安装权限", emptyArray(), canInstall, installAction),
-            SmallPerm("相机", arrayOf(Manifest.permission.CAMERA), granted(Manifest.permission.CAMERA)),
-            SmallPerm("麦克风", arrayOf(Manifest.permission.RECORD_AUDIO), granted(Manifest.permission.RECORD_AUDIO)),
-            SmallPerm("定位", arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-                granted(Manifest.permission.ACCESS_FINE_LOCATION) || granted(Manifest.permission.ACCESS_COARSE_LOCATION)),
-            SmallPerm("短信（读取/发送）", arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS),
-                granted(Manifest.permission.READ_SMS) && granted(Manifest.permission.SEND_SMS)),
+            SmallPerm(R.string.perm_install, emptyArray(), canInstall, installAction),
+            SmallPerm(R.string.perm_camera, emptyArray(), granted(Manifest.permission.CAMERA), action = { requestCameraPerm() }),
+            SmallPerm(R.string.perm_mic, emptyArray(), granted(Manifest.permission.RECORD_AUDIO), action = { requestMicPerm() }),
+            // 定位含后台：Android 10+ 始终允许必须跳应用设置选；低版本随定位权限
+            SmallPerm(R.string.perm_location, emptyArray(),
+                if (Build.VERSION.SDK_INT >= 29) granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                else granted(Manifest.permission.ACCESS_FINE_LOCATION),
+                action = { openLocationPermSettings() }),
+            // 通知读取：跳系统“通知使用权”设置授权 BbNotificationListener
+            SmallPerm(R.string.perm_write_settings, emptyArray(), Settings.System.canWrite(this), action = { openWriteSettings() }),
+            SmallPerm(R.string.perm_notify_read, emptyArray(), NotifyStore.listenerOn(this), action = { openNotifyReadSettings() }),
+            SmallPerm(R.string.perm_sms_rw, emptyArray(),
+                granted(Manifest.permission.READ_SMS) && granted(Manifest.permission.SEND_SMS),
+                action = { requestSmsPerm() }),
             // 通话记录：读取与删除(写入)属同一业务，合并为一个开关，避免重复
-            SmallPerm("通话记录", arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG),
-                granted(Manifest.permission.READ_CALL_LOG) && granted(Manifest.permission.WRITE_CALL_LOG)),
-            SmallPerm("拨打电话", arrayOf(Manifest.permission.CALL_PHONE), granted(Manifest.permission.CALL_PHONE)),
-            SmallPerm("通讯录", arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS),
-                granted(Manifest.permission.READ_CONTACTS) && granted(Manifest.permission.WRITE_CONTACTS)),
+            SmallPerm(R.string.perm_call_log, emptyArray(),
+                granted(Manifest.permission.READ_CALL_LOG) && granted(Manifest.permission.WRITE_CALL_LOG),
+                action = { requestCallLogPerm() }),
+            SmallPerm(R.string.perm_call, emptyArray(), granted(Manifest.permission.CALL_PHONE), action = { requestCallPerm() }),
+            SmallPerm(R.string.perm_contacts, emptyArray(),
+                granted(Manifest.permission.READ_CONTACTS) && granted(Manifest.permission.WRITE_CONTACTS),
+                action = { requestContactsPerm() }),
         ))
         // 相册 / 文件存储：安卓9及以下(<=28)本质是同一个存储权限，合并为一项；安卓10+ 起分开各一项
         if (Build.VERSION.SDK_INT <= 28) {
-            small.add(SmallPerm("存储（相册/文件）",
-                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
-                granted(Manifest.permission.READ_EXTERNAL_STORAGE) && granted(Manifest.permission.WRITE_EXTERNAL_STORAGE)))
+            small.add(SmallPerm(R.string.perm_storage_all, emptyArray(),
+                granted(Manifest.permission.READ_EXTERNAL_STORAGE) && granted(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                action = { requestStoragePerm() }))
         } else {
-            small.add(SmallPerm("相册", mediaPerms, mediaOk))
-            small.add(SmallPerm("文件存储", storagePerms, storageOk, storageAction))
+            small.add(SmallPerm(R.string.perm_photos, emptyArray(), mediaOk, action = { requestPhotosPerm() }))
+            small.add(SmallPerm(R.string.perm_storage, emptyArray(), storageOk, action = { requestStoragePerm() }))
         }
         val grid = GridLayout(this).apply { columnCount = 2 }
         val gap = (6 * resources.displayMetrics.density).toInt()
         for (sp in small) {
             val cell = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val sw = Switch(this).apply {
-                text = sp.label
-                textSize = 11f
+                text = getString(sp.labelRes)
+                textSize = 12.5f
                 isChecked = sp.ok
-                setTextColor(Color.parseColor(if (sp.ok) "#32D74B" else "#FF9F0A"))
+                BbTheme.styleSwitch(this, sp.ok)
                 setPadding(0, 0, 0, 0)
-                scaleX = 0.82f
-                scaleY = 0.82f
+                scaleX = 0.92f
+                scaleY = 0.92f
             }
             sw.setOnCheckedChangeListener { _, checked ->
                 if (sp.action != null) {
-                    Diag.log("[权限] ${sp.label}：打开")
+                    Diag.log("[权限] ${Lang.log(Msg(sp.labelRes))}：打开")
                     sp.action.invoke()
                     render()
                     return@setOnCheckedChangeListener
                 }
                 if (checked == sp.ok) return@setOnCheckedChangeListener
-                Diag.log("[权限] ${sp.label}：${if (checked) "申请授权" else "打开应用设置撤销"}")
+                Diag.log("[权限] ${Lang.log(Msg(sp.labelRes))}：${if (checked) "申请授权" else "打开应用设置撤销"}")
                 if (!checked) {
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                 } else if (sp.special != null) {
@@ -469,16 +728,21 @@ class MainActivity : Activity() {
     }
 
     private fun authorizeAdb() {
-        Toast.makeText(this, "正在连接 ADB…请在电视上选“始终允许”再点“允许”", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, R.string.adb_auth_running, Toast.LENGTH_LONG).show()
         val app = this
         thread {
+            var logMsg = ""
             val msg = try {
                 Adb.authorize(app)
-                "ADB 已授权"
+                app.getString(R.string.adb_auth_ok)
+            } catch (e: KeyFailed) {
+                logMsg = e.message ?: ""
+                app.getString(R.string.adb_auth_failed, e.msg.text(app))
             } catch (e: Exception) {
-                "ADB 授权失败：${e.message ?: e.javaClass.simpleName}"
+                logMsg = "ADB 授权失败：${e.message ?: e.javaClass.simpleName}"
+                app.getString(R.string.adb_auth_failed, e.message ?: e.javaClass.simpleName)
             }
-            Diag.log("[权限] $msg")
+            Diag.log("[权限] ${logMsg.ifEmpty { Lang.log(Msg(R.string.adb_auth_ok)) }}")
             app.runOnUiThread {
                 Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
                 render()
@@ -495,31 +759,28 @@ class MainActivity : Activity() {
     }
 
     private fun showAdbPortHelp() {
-        AlertDialog.Builder(this)
-            .setTitle("ADB 5555 端口未监听")
-            .setMessage("USB 调试已开，但本机 5555 没有监听。\n\n" +
-                "TV 盒子：重新打开一次 USB 调试，或重启设备后再点“授权”。\n" +
-                "手机/平板：Android 9 以上默认不监听 5555，需要先用电脑 USB 连接执行一次 adb tcpip 5555。\n" +
-                "模拟器：请确认模拟器的 ADB 调试端口已映射到本机。")
-            .setPositiveButton("打开开发者选项") { _, _ ->
+        BbTheme.dialog(this)
+            .setTitle(R.string.adb_port_title)
+            .setMessage(R.string.adb_port_msg)
+            .setPositiveButton(R.string.btn_open_dev_options) { _, _ ->
                 DevSettings.openUsbDebugging(this)
             }
-            .setNegativeButton("知道了", null)
-            .show()
+            .setNegativeButton(R.string.btn_got_it, null)
+            .show().also { BbTheme.styleDialog(it) }
     }
 
     private fun permText(text: String, color: Int): TextView = TextView(this).apply {
         this.text = text
         textSize = 13f
-        setTextColor(color)
+        setTextColor(BbTheme.map(this@MainActivity, color))
         gravity = Gravity.CENTER
         setPadding(0, (resources.displayMetrics.density * 3).toInt(), 0, (resources.displayMetrics.density * 3).toInt())
     }
 
     private fun permButton(text: String, color: Int, onClick: () -> Unit): Button = Button(this).apply {
         this.text = text
-        textSize = 12f
-        setTextColor(color)
+        textSize = 12.5f
+        BbTheme.styleButton(this, BbTheme.map(this@MainActivity, color))
         setOnClickListener { onClick() }
         val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lp.topMargin = (resources.displayMetrics.density * 4).toInt()

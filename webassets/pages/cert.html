@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<script>(()=>{try{const m=localStorage.getItem('bbcast-theme')||'auto';const mode=['auto','light','dark'].includes(m)?m:'auto';const dark=mode==='dark'||(mode==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.bsTheme=dark?'dark':'light';document.documentElement.dataset.bbThemeMode=mode}catch(_){}})()</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<!-- @include partials/nav.html -->
+
+<div class="container-fluid py-3">
+  <section id="tab-cert">
+    <div class="row g-3">
+      <div class="col-lg-6">
+        <strong class="bb-card-title" data-i18n="cert_current">当前证书</strong>
+        <div id="certCurrent" class="mt-2 small text-break"></div>
+        <strong class="bb-card-title d-block mt-3" data-i18n="cert_pending">待更换证书</strong>
+        <div id="certPending" class="mt-2 small text-break"></div>
+        <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+          <label class="d-flex align-items-center gap-1 small"><span data-i18n="cert_name">证书名称</span><input id="certName" type="text" class="form-control form-control-sm" style="width:160px" maxlength="64" data-i18n-ph="cert_name_ph" placeholder="如 家里服务器"></label>
+          <label class="d-flex align-items-center gap-1 small"><span data-i18n="cert_years">年限</span><input id="certYears" type="number" class="form-control form-control-sm" style="width:80px" value="10" min="1" max="50" step="1"></label>
+          <button id="certGenerate" class="btn btn-sm btn-primary" data-i18n="cert_generate">生成自签证书</button>
+          <button id="certRotate" class="btn btn-sm btn-warning" data-i18n="cert_rotate" disabled>更换证书并下发</button>
+          <button id="certDownloadCurrent" class="btn btn-sm btn-outline-secondary" data-i18n="cert_download_current">下载当前证书</button>
+          <button id="certDownloadPending" class="btn btn-sm btn-outline-secondary" data-i18n="cert_download_pending" disabled>下载待更换证书</button>
+          <button id="certPush" class="btn btn-sm btn-outline-secondary" data-i18n="cert_push" disabled>补发给在线设备</button>
+          <button id="certRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+          <span id="certMsg" class="small text-danger"></span>
+        </div>
+        <div class="d-flex flex-wrap align-items-end gap-2 mt-3">
+          <div class="small"><span data-i18n="cert_upload_cert">证书文件</span>
+            <div class="d-flex align-items-center gap-2 mt-1">
+              <button type="button" id="certUploadCertBtn" class="btn btn-sm btn-outline-secondary text-nowrap" data-i18n="file_choose">选择文件</button>
+              <span id="certUploadCertName" class="small text-secondary text-truncate bb-file-name" data-i18n="file_none">未选择任何文件</span>
+              <input id="certUploadCert" type="file" hidden>
+            </div>
+          </div>
+          <div class="small"><span data-i18n="cert_upload_key">私钥文件</span>
+            <div class="d-flex align-items-center gap-2 mt-1">
+              <button type="button" id="certUploadKeyBtn" class="btn btn-sm btn-outline-secondary text-nowrap" data-i18n="file_choose">选择文件</button>
+              <span id="certUploadKeyName" class="small text-secondary text-truncate bb-file-name" data-i18n="file_none">未选择任何文件</span>
+              <input id="certUploadKey" type="file" hidden>
+            </div>
+          </div>
+          <button id="certUpload" class="btn btn-sm btn-primary" data-i18n="cert_upload">上传证书私钥</button>
+        </div>
+        <p class="small text-secondary mt-2" data-i18n="cert_hint">生成后不生效，点击更换才替换服务端证书并经 WSS 下发在线设备；离线已入网设备上线自动换证，未入网旧客户端需用新证书重新打包。</p>
+      </div>
+      <div class="col-lg-6">
+        <strong class="bb-card-title" data-i18n="cert_devices">设备换证状态</strong>
+        <div class="d-flex gap-2 align-items-center mt-2"><label class="small text-nowrap" data-i18n="cert_pick">证书导入</label><button id="certPickGlobalShow" class="btn btn-sm btn-success text-nowrap" data-i18n="global_show_all">显示全部</button><button id="certPickGlobalHide" class="btn btn-sm btn-danger text-nowrap" data-i18n="global_hide_all">隐藏全部</button></div>
+        <div class="table-responsive mt-2">
+          <table class="table table-sm table-hover align-middle">
+            <thead><tr>
+              <th data-i18n="cert_device">设备</th>
+              <th style="width:110px" data-i18n="cert_online">在线</th>
+              <th style="width:140px" data-i18n="cert_rotated">已换证</th>
+              <th style="width:110px" data-i18n="cert_pick">证书导入</th>
+              <th style="width:90px" data-i18n="cert_push_one">补发</th>
+            </tr></thead>
+            <tbody id="certDevices"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div class="row g-3 mt-1">
+      <div class="col-12">
+        <strong class="bb-card-title" data-i18n="cert_records">证书记录</strong>
+        <div class="table-responsive mt-2">
+          <table class="table table-sm table-hover align-middle">
+            <thead><tr>
+              <th data-i18n="cert_name">证书名称</th>
+              <th data-i18n="cert_validity">有效期</th>
+              <th data-i18n="cert_created">生成时间</th>
+              <th style="width:110px" data-i18n="cert_status">状态</th>
+              <th style="width:320px" data-i18n="cert_actions">操作</th>
+            </tr></thead>
+            <tbody id="certRecords"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/cert.js"></script>
+</body>
+</html>

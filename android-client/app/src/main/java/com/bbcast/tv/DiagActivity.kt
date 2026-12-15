@@ -31,6 +31,7 @@ class DiagActivity : Activity() {
     private lateinit var scroll: ScrollView
     private lateinit var logView: TextView
     private lateinit var countView: TextView
+    private lateinit var serverView: TextView
     private val main = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -46,28 +47,39 @@ class DiagActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BbTheme.applyWindow(this)
         Diag.log("[诊断] 打开诊断日志窗口")
 
         val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0B0B0D"))
+            setBackgroundColor(BbTheme.parse(this@DiagActivity, "#0B0B0D"))
             setPadding(dp(24), dp(16), dp(24), dp(16))
         }
 
         // 顶部：标题 + 条数
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         top.addView(TextView(this).apply {
-            text = "诊断日志"
+            text = getString(R.string.diag_logs)
             textSize = 19f
-            setTextColor(Color.parseColor("#F5F5F7"))
+            setTextColor(BbTheme.parse(this@DiagActivity, "#F5F5F7"))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         countView = TextView(this).apply {
             textSize = 12f
-            setTextColor(Color.parseColor("#8E8E93"))
+            setTextColor(BbTheme.parse(this@DiagActivity, "#8E8E93"))
         }
         top.addView(countView)
         content.addView(top)
+
+        // 顶部固定显示实际使用的服务器地址（已保存值优先，否则打包注入值），便于先核对连的是哪台服务端
+        serverView = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setTextColor(BbTheme.parse(this@DiagActivity, "#64D2FF"))
+            setTextIsSelectable(true)
+            setPadding(0, dp(4), 0, 0)
+        }
+        content.addView(serverView)
 
         // 操作按钮：复制 / 清空 / 返回
         val buttons = LinearLayout(this).apply { setPadding(0, dp(10), 0, dp(10)) }
@@ -75,27 +87,31 @@ class DiagActivity : Activity() {
             buttons.addView(Button(this).apply {
                 text = label
                 textSize = 13f
+                BbTheme.styleButton(this)
                 setOnClickListener { onClick() }
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(10)
             })
         }
-        act("复制全部") { copyAll() }
-        act("清空日志") {
+        act(getString(R.string.diag_copy_all)) { copyAll() }
+        act(getString(R.string.diag_clear)) {
             Diag.clear()
             Diag.log("[诊断] 已清空日志")
             refresh()
         }
-        act("返回") { finish() }
+        act(getString(R.string.btn_back)) { finish() }
         content.addView(buttons)
 
         logView = TextView(this).apply {
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#C7C7CC"))
+            textSize = 12f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setLineSpacing(0f, 1.35f)
+            setTextColor(BbTheme.diagText(this@DiagActivity))
             setTextIsSelectable(true)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
         }
         scroll = ScrollView(this).apply {
+            setBackgroundColor(BbTheme.diagBg(this@DiagActivity))
             addView(logView)
         }
         content.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -130,7 +146,9 @@ class DiagActivity : Activity() {
      */
     private fun refresh() {
         val text = Diag.fullText()
-        countView.text = "运行 ${Diag.recent().size} 条 · 指令 ${Diag.keys().size} 条 · 长按选择复制"
+        val server = ServerConfig.baseUrl(this)
+        serverView.text = getString(R.string.diag_server_addr, server.ifBlank { getString(R.string.diag_not_builtin) })
+        countView.text = getString(R.string.diag_count, Diag.recent().size, Diag.keys().size)
         if (text == lastText) return
         val atTop = firstRefresh || scroll.scrollY <= 8
         firstRefresh = false
@@ -158,14 +176,14 @@ class DiagActivity : Activity() {
         val text = logView.text?.substring(start, end)?.trim().orEmpty()
         if (text.isEmpty()) return
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("BB Cast 诊断日志", text))
-        Toast.makeText(this, "已复制该条日志", Toast.LENGTH_SHORT).show()
+        cm.setPrimaryClip(ClipData.newPlainText(getString(R.string.diag_logs), text))
+        Toast.makeText(this, R.string.diag_copied_line, Toast.LENGTH_SHORT).show()
     }
 
     private fun copyAll() {
         val text = Diag.fullText()
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("BB Cast 诊断日志", text))
-        Toast.makeText(this, "已复制 ${text.length} 字符到剪贴板", Toast.LENGTH_SHORT).show()
+        cm.setPrimaryClip(ClipData.newPlainText(getString(R.string.diag_logs), text))
+        Toast.makeText(this, getString(R.string.diag_copied_chars, text.length), Toast.LENGTH_SHORT).show()
     }
 }

@@ -40,7 +40,7 @@ object Camera1Stream {
     @Volatile private var recorder: MediaRecorder? = null
     @Volatile private var recordCamera: Camera? = null
     @Volatile private var recordFile: File? = null
-    /** 预览回调需要相机有输出目标；部分电视盒子没有 SurfaceView 时完全不回调帧 */
+    /** 预览回调需要相机有输出目标；部分设备盒子没有 SurfaceView 时完全不回调帧 */
     private var previewTexture: SurfaceTexture? = null
     @Volatile private var framesSent = 0L
     @Volatile private var frameErrors = 0L

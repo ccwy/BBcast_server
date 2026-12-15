@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bb_bg">#FF0B0B0D</color>
+    <bool name="bb_light_bars">false</bool>
+    <color name="bb_text">#FFF5F5F7</color>
+    <color name="bb_muted">#FF8E8E93</color>
+    <color name="bb_red">#FFFF453A</color>
+</resources>

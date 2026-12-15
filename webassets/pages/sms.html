@@ -1,9 +1,11 @@
 <!doctype html>
 <html lang="zh-CN" data-bs-theme="dark">
 <head>
+<script>(()=>{try{const m=localStorage.getItem('bbcast-theme')||'auto';const mode=['auto','light','dark'].includes(m)?m:'auto';const dark=mode==='dark'||(mode==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.bsTheme=dark?'dark':'light';document.documentElement.dataset.bbThemeMode=mode}catch(_){}})()</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="stylesheet" href="/web/lib/bootstrap.min.css">
 <link rel="stylesheet" href="/web/css/app.css">
 </head>
@@ -22,7 +24,7 @@
       <input id="smsSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
       <button id="smsBatchDel" class="btn btn-sm btn-outline-danger" disabled data-i18n="batch_delete">批量删除</button>
       <button id="smsRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
-      <button id="smsSendBtn" class="btn btn-sm btn-primary" data-i18n="sms_send">发送短信</button>
+      <button id="smsSendBtn" disabled class="btn btn-sm btn-primary" data-i18n="sms_send">发送短信</button>
       <span id="smsMsg" class="small text-danger"></span>
     </div>
     <div class="table-responsive">

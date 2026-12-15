@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,17 +35,22 @@ var (
 // mediaTask 是一次媒体上传的服务端内存状态。
 // 它不落库；服务端重启后全部丢失，临时文件由启动清理删除。
 type mediaTask struct {
-	ID         string
-	DeviceID   string
-	Action     string
-	UploadID   string
-	TempPath   string
-	Total      int64
-	Received   int64
-	Status     string // pending / uploading
-	CreatedAt  time.Time
-	LastActive time.Time
-	ExpiresAt  time.Time
+	ID       string
+	DeviceID string
+	Action   string
+	UploadID string
+	TempPath string
+	Total    int64
+	Received int64
+	Status   string // pending / uploading
+	// 租约绑定的预期上传元数据：设备只能按服务端下发命令的 kind/source/ext 上传，
+	// 不能拿 gallery_thumb 的租约往 camera/recordings 等持久目录写任意类型文件。
+	ExpectKinds  []string
+	ExpectSource string
+	ExpectExts   []string // 空切片表示不限（仅 files_fetch 未知扩展名时）；含 "" 表示允许无扩展名
+	CreatedAt    time.Time
+	LastActive   time.Time
+	ExpiresAt    time.Time
 }
 
 type mediaLease struct {
@@ -97,10 +104,14 @@ func (s *mediaLeaseStore) CreateTask(deviceID, action string) (taskID, token str
 	now := time.Now()
 	taskID = randomHex(16)
 	token = randomToken()
+	kinds, source, exts := mediaExpectation(action, nil)
 	t := &mediaTask{
 		ID: taskID, DeviceID: deviceID, Action: action,
 		Status: "pending", CreatedAt: now, LastActive: now,
-		ExpiresAt: now.Add(mediaTaskIdleTTL),
+		ExpiresAt:    now.Add(mediaTaskIdleTTL),
+		ExpectKinds:  kinds,
+		ExpectSource: source,
+		ExpectExts:   exts,
 	}
 	l := &mediaLease{
 		TokenHash: hashToken(token), TaskID: taskID,
@@ -134,6 +145,32 @@ func (s *mediaLeaseStore) dropTaskLocked(id string) string {
 		}
 	}
 	return t.TempPath
+}
+
+// DropDevice 删除设备时撤销其全部上传任务与租约并清临时文件：
+// 设备已吊销，不能再拿旧租约往服务端上传。返回清理的任务数。
+func (s *mediaLeaseStore) DropDevice(deviceID string) int {
+	var paths []string
+	s.mu.Lock()
+	n := 0
+	for id, t := range s.tasks {
+		if t.DeviceID == deviceID {
+			if p := s.dropTaskLocked(id); p != "" {
+				paths = append(paths, p)
+			}
+			n++
+		}
+	}
+	for h, l := range s.leases {
+		if l.DeviceID == deviceID {
+			delete(s.leases, h)
+		}
+	}
+	s.mu.Unlock()
+	for _, p := range paths {
+		_ = os.Remove(p)
+	}
+	return n
 }
 
 // Validate 校验租约并顺带续约。它是所有设备上传请求的第一道门禁：
@@ -278,6 +315,25 @@ func (s *mediaLeaseStore) Task(taskID string) (mediaTask, bool) {
 	return *t, true
 }
 
+// LatestTask 返回某设备某动作最新创建的任务快照（文件中转下载进度轮询用）。
+func (s *mediaLeaseStore) LatestTask(deviceID, action string) (mediaTask, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var latest *mediaTask
+	for _, t := range s.tasks {
+		if t.DeviceID != deviceID || t.Action != action {
+			continue
+		}
+		if latest == nil || t.CreatedAt.After(latest.CreatedAt) {
+			latest = t
+		}
+	}
+	if latest == nil {
+		return mediaTask{}, false
+	}
+	return *latest, true
+}
+
 // Cleanup 定期清理过期任务、租约和临时文件。
 // 服务端重启后内存本来就是空的，启动时另有 CleanupOrphanMediaUploads 扫临时目录。
 func (s *mediaLeaseStore) Cleanup() {
@@ -307,11 +363,18 @@ func (s *mediaLeaseStore) Cleanup() {
 		_ = os.Remove(p)
 	}
 
-	// 同步清掉没有任务的 uploadId 映射和临时文件。
+	// 同步清掉过期分片与任务已消失的设备分片（清理临时文件）。
+	// 浏览器上传没有 taskId，靠 30 分钟未更新过期，不能按任务不存在误删。
 	mediaChunkMu.Lock()
 	for id, up := range mediaChunks {
-		if _, ok := s.Task(up.taskID); !ok {
-			delete(mediaChunks, id)
+		if now.Sub(up.updated) > 30*time.Minute {
+			deleteMediaChunkLocked(id)
+			continue
+		}
+		if up.taskID != "" {
+			if _, ok := s.Task(up.taskID); !ok {
+				deleteMediaChunkLocked(id)
+			}
 		}
 	}
 	mediaChunkMu.Unlock()
@@ -332,14 +395,37 @@ func StartMediaLeaseJanitor() {
 	})
 }
 
+// relayTmpDir 中转临时文件目录（<data>/tmp）：放数据目录内，卸载删数据时一并清掉，
+// 不写系统 /tmp 残留。未设置（测试）时退回 os.TempDir()。
+var relayTmpDir string
+
+// SetRelayTmpDir 由 main 在启动时注入 <data>/tmp 并建好目录（0700）。
+func SetRelayTmpDir(dir string) { relayTmpDir = dir }
+
+func relayTmpPath(name string) string {
+	if relayTmpDir != "" {
+		return filepath.Join(relayTmpDir, name)
+	}
+	return filepath.Join(os.TempDir(), name)
+}
+
 // CleanupOrphanMediaUploads 在服务端启动时删除上一次进程留下的上传临时文件。
 // 纯内存方案下，重启后没有任何任务能认领这些文件，必须全部作废。
+// 同时清旧版本写在系统临时目录的 bbcast-media-*/bbcast-push-*.part 残留。
 func CleanupOrphanMediaUploads() int {
-	files, _ := filepath.Glob(filepath.Join(os.TempDir(), "bbcast-media-*"))
 	n := 0
-	for _, f := range files {
-		if err := os.Remove(f); err == nil {
-			n++
+	dirs := []string{os.TempDir()}
+	if relayTmpDir != "" && relayTmpDir != os.TempDir() {
+		dirs = append([]string{relayTmpDir}, dirs...)
+	}
+	for _, dir := range dirs {
+		for _, pat := range []string{"bbcast-media-*", "bbcast-push-*.part"} {
+			files, _ := filepath.Glob(filepath.Join(dir, pat))
+			for _, f := range files {
+				if err := os.Remove(f); err == nil {
+					n++
+				}
+			}
 		}
 	}
 	return n
@@ -376,8 +462,125 @@ func injectMediaLease(deviceID, op string, args any) any {
 		}
 	}
 	taskID, token, expires := mediaLeases.CreateTask(deviceID, op)
+	mediaLeases.RefineExpectation(taskID, op, base)
 	base["_taskId"] = taskID
 	base["_lease"] = token
 	base["_leaseExpires"] = expires.UnixMilli()
 	return base
+}
+
+var (
+	mediaImageExts = []string{"jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif", "tif", "tiff"}
+	mediaVideoExts = []string{"mp4", "webm", "mkv", "mov", "3gp", "m4v", "ts", "avi"}
+)
+
+// mediaExpectation 按下发命令推导预期 kind/source/ext；args 含 video/path 时进一步收紧。
+func mediaExpectation(op string, args map[string]any) (kinds []string, source string, exts []string) {
+	switch op {
+	case "camera_photo":
+		return []string{"photo"}, "camera", []string{"jpg", "jpeg"}
+	case "camera_record_stop":
+		return []string{"video"}, "camera", []string{"mp4"}
+	case "screenshot":
+		return []string{"photo"}, "screenshot", []string{"jpg", "jpeg"}
+	case "gallery_thumb":
+		// 缩略图是临时预览，source 必须是 gallery-thumb（内存/临时目录），不进 camera 持久目录。
+		return []string{"photo"}, "gallery-thumb", []string{"jpg", "jpeg"}
+	case "gallery_fetch":
+		if v, ok := args["video"].(bool); ok {
+			if v {
+				return []string{"video"}, "gallery", mediaVideoExts
+			}
+			return []string{"photo"}, "gallery", mediaImageExts
+		}
+		return []string{"photo", "video"}, "gallery", append(append([]string{}, mediaImageExts...), mediaVideoExts...)
+	case "files_fetch":
+		if p, ok := args["path"].(string); ok && p != "" {
+			ext := strings.ToLower(strings.TrimPrefix(path.Ext(p), "."))
+			if ext == "" {
+				return []string{"file"}, "files", []string{""}
+			}
+			if isMediaExt(ext) {
+				kind := "file"
+				if containsStr(mediaImageExts, ext) {
+					kind = "photo"
+				} else if containsStr(mediaVideoExts, ext) {
+					kind = "video"
+				}
+				return []string{kind}, "files", []string{ext}
+			}
+		}
+		return []string{"photo", "video", "file"}, "files", nil
+	case "rec_stop":
+		return []string{"audio"}, "recording-device", []string{"wav"}
+	}
+	return nil, "", nil
+}
+
+func isMediaExt(ext string) bool {
+	if ext == "" || len(ext) > 8 {
+		return false
+	}
+	for _, c := range ext {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func containsStr(list []string, v string) bool {
+	for _, e := range list {
+		if e == v {
+			return true
+		}
+	}
+	return false
+}
+
+// RefineExpectation 用命令参数（gallery 的 video、files 的 path）收紧任务预期。
+func (s *mediaLeaseStore) RefineExpectation(taskID, op string, args map[string]any) {
+	kinds, source, exts := mediaExpectation(op, args)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t, ok := s.tasks[taskID]; ok {
+		t.ExpectKinds, t.ExpectSource, t.ExpectExts = kinds, source, exts
+	}
+}
+
+// ValidateUploadMeta 校验设备上报的 kind/source/ext 是否与租约预期一致。
+// 返回规范化后的三元组；不一致返回 ok=false，调用方必须在读 body 前拒绝。
+func (t mediaTask) ValidateUploadMeta(kind, source, ext string) (string, string, string, bool) {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	source = strings.ToLower(strings.TrimSpace(source))
+	ext = strings.ToLower(strings.Trim(strings.TrimSpace(ext), "."))
+	kinds, wantSource, exts := t.ExpectKinds, t.ExpectSource, t.ExpectExts
+	if wantSource == "" {
+		kinds, wantSource, exts = mediaExpectation(t.Action, nil)
+	}
+	if wantSource == "" || source != wantSource || !containsStr(kinds, kind) {
+		return "", "", "", false
+	}
+	if exts != nil && !containsStr(exts, ext) {
+		return "", "", "", false
+	}
+	if ext != "" && !isMediaExt(ext) {
+		return "", "", "", false
+	}
+	// kind 与 ext 类别必须一致（files_fetch 未知扩展名时也不能把 photo 配 mp4 之类）。
+	switch kind {
+	case "photo":
+		if ext != "" && !containsStr(mediaImageExts, ext) {
+			return "", "", "", false
+		}
+	case "video":
+		if ext != "" && !containsStr(mediaVideoExts, ext) {
+			return "", "", "", false
+		}
+	case "audio":
+		if ext != "wav" {
+			return "", "", "", false
+		}
+	}
+	return kind, source, ext, true
 }

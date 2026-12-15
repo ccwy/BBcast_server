@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<script>(()=>{try{const m=localStorage.getItem('bbcast-theme')||'auto';const mode=['auto','light','dark'].includes(m)?m:'auto';const dark=mode==='dark'||(mode==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.bsTheme=dark?'dark':'light';document.documentElement.dataset.bbThemeMode=mode}catch(_){}})()</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<!-- @include partials/nav.html -->
+
+<div class="container-fluid py-3">
+  <section id="tab-notify">
+    <div class="row g-3">
+      <div class="col-lg-6">
+        <strong class="bb-card-title" data-i18n="notify_send">发送通知到设备</strong>
+        <div class="mt-2 d-grid gap-2">
+          <input id="notifyTitle" type="hidden" class="form-control form-control-sm" data-i18n-ph="notify_title_ph" placeholder="标题" value="系统消息">
+          <div>
+            <span class="small text-secondary" data-i18n="notify_pick_device">选择设备（不选择发送全部）</span>
+            <div id="notifyDevicePick" class="bb-device-pick mt-1">
+              <button type="button" id="notifyDevicePickBtn" class="btn btn-sm btn-outline-secondary" aria-haspopup="true" aria-expanded="false" disabled></button>
+              <div id="notifyDevicePickPanel" class="bb-device-pick-panel" hidden>
+                <div class="bb-device-pick-tools">
+                  <button type="button" id="notifyDevicePickAll" class="btn btn-sm btn-outline-secondary" data-i18n="select_all">全选</button>
+                  <button type="button" id="notifyDevicePickClear" class="btn btn-sm btn-outline-secondary" data-i18n="notify_pick_clear">清空</button>
+                </div>
+                <div id="notifyDevicePickList" class="bb-device-pick-list"></div>
+              </div>
+            </div>
+          </div>
+          <textarea id="notifyBody" disabled class="form-control form-control-sm" rows="3" data-i18n-ph="notify_body_ph" placeholder="内容"></textarea>
+          <div class="d-flex gap-3">
+            <label class="form-check"><input type="checkbox" id="notifyPopup" disabled class="form-check-input" checked> <span data-i18n="notify_popup">弹窗</span></label>
+            <label class="form-check"><input type="checkbox" id="notifyBar" disabled class="form-check-input" checked> <span data-i18n="notify_bar">通知栏</span></label>
+            <label class="form-check"><input type="checkbox" id="notifyAllowCopy" disabled class="form-check-input" checked> <span data-i18n="notify_allow_copy">允许复制</span></label>
+            <label class="form-check"><input type="checkbox" id="notifyAllowClose" disabled class="form-check-input" checked> <span data-i18n="notify_allow_close">允许关闭</span></label>
+          </div>
+          <div class="d-flex align-items-center gap-2">
+            <button id="notifySend" disabled class="btn btn-sm btn-primary" data-i18n="notify_send_btn">发送</button>
+            <span id="notifySendMsg" class="small text-danger"></span>
+          </div>
+        </div>
+        <div class="d-flex align-items-center gap-2 mt-3 mb-2"><strong class="bb-card-title" data-i18n="notify_sent">已发送记录</strong><button id="notifySentBatchDelete" class="btn btn-sm btn-outline-danger" data-i18n="batch_delete" disabled>批量删除</button></div>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle">
+            <thead><tr>
+              <th style="width:36px"><input type="checkbox" id="notifySentSelectAll" class="form-check-input" data-i18n-title="select_all" title="全选"></th>
+              <th style="width:48px" data-i18n="col_no">序号</th>
+              <th style="width:140px" data-i18n="sms_time">时间</th>
+              <th style="width:120px" data-i18n="notify_device">设备</th>
+              <th data-i18n="notify_content">标题 / 内容</th>
+              <th style="width:110px" data-i18n="notify_mode">方式</th>
+              <th style="width:170px" class="text-end" data-i18n="col_actions">操作</th>
+            </tr></thead>
+            <tbody id="notifySentTbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="col-lg-6">
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+          <strong class="bb-card-title" data-i18n="notify_live">设备通知栏（实时）</strong>
+          <button id="notifyRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+          <button id="notifyCopyAll" disabled class="btn btn-sm btn-outline-secondary" data-i18n="notify_copy_all">复制全部</button>
+          <button id="notifyClear" disabled class="btn btn-sm btn-outline-danger" data-i18n="notify_clear">清理</button>
+          <span id="notifyMsg" class="small text-danger"></span>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle">
+            <thead><tr>
+              <th style="width:56px" data-i18n="col_no">序号</th>
+              <th style="width:140px" data-i18n="sms_time">时间</th>
+              <th style="width:140px" data-i18n="notify_app">应用</th>
+              <th data-i18n="notify_content">标题 / 内容</th>
+              <th style="width:90px" class="text-end" data-i18n="col_actions">操作</th>
+            </tr></thead>
+            <tbody id="notifyTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/notify.js"></script>
+</body>
+</html>

@@ -1,6 +1,7 @@
 // 通话记录页：读取设备通话记录，支持删除单条记录
 import { $, esc, fmtDateTime } from '../core/dom.js';
-import { getData, postData, friendlyError } from '../core/remote.js';
+import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
+import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
@@ -12,7 +13,28 @@ let items = [];
 let query = '';
 const selected = new Set();
 const rowsOf = () => query ? items.filter(x => (x.name||'').toLowerCase().includes(query) || (x.number||'').includes(query)) : items;
-function syncBatch() { const rows = rowsOf(); syncSelectAll($('#callsSelectAll'), rows.length, rows.filter(x=>selected.has(x.id)).length); syncBatchBtn($('#callsBatchDel'), selected.size); }
+let permState = null;
+const usable = () => deviceOnline() && permState === true;
+function syncBatch() { const rows = rowsOf(); syncSelectAll($('#callsSelectAll'), rows.length, rows.filter(x=>selected.has(x.id)).length); syncBatchBtn($('#callsBatchDel'), selected.size); if (!usable()) { $('#callsSelectAll').disabled = true; $('#callsBatchDel').disabled = true; } }
+let permBusy = false;
+async function refreshPerm() {
+  if (permBusy) return; permBusy = true;
+  try {
+    const g = await permGranted('call_log');
+    if (g !== null && g !== permState) { const was = permState; permState = g; render(); if (was === false && g) load(); }
+  } finally { permBusy = false; }
+}
+let lastDeviceId = currentDeviceId(), lastOnline = null;
+onDevicesChange(() => {
+  const id = currentDeviceId(), online = deviceOnline();
+  const idChanged = id !== lastDeviceId, cameOnline = lastOnline === false && online, onlineChanged = lastOnline !== null && online !== lastOnline;
+  lastDeviceId = id; lastOnline = online;
+  if (idChanged) { permState = null; render(); load(); }
+  else if (cameOnline) load();
+  else if (onlineChanged) render();
+  else syncBatch();
+  refreshPerm();
+});
 
 const typeKey = type => {
   if (type === 1) return 'call_in';
@@ -42,7 +64,7 @@ function render() {
   rows.forEach((it, idx) => {
     const tr = document.createElement('tr');
     const chkTd = document.createElement('td');
-    chkTd.appendChild(makeCheck(selected.has(it.id), on => { on ? selected.add(it.id) : selected.delete(it.id); syncBatch(); }));
+    chkTd.appendChild(makeCheck(selected.has(it.id), on => { on ? selected.add(it.id) : selected.delete(it.id); syncBatch(); }, !usable()));
     tr.appendChild(chkTd);
     const noTd = document.createElement('td');
     noTd.className = 'small text-secondary';
@@ -62,6 +84,7 @@ function render() {
     const del = document.createElement('button');
     del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('act_delete');
+    del.disabled = !usable();
     del.onclick = () => deleteItem(it);
     acts.appendChild(del);
     actTd.appendChild(acts);
@@ -94,7 +117,8 @@ async function load() {
   } catch (e) {
     items = [];
     render();
-    $('#callsMsg').textContent = friendlyError(e);
+    const f = friendlyError(e); if (f === t('calls_perm_tip')) { permState = false; render(); }
+    $('#callsMsg').textContent = f;
   }
 }
 
@@ -113,4 +137,5 @@ $('#callsBatchDel').onclick = async () => {
 onLangChange(() => render());
 
 await initI18n();
+refreshPerm();
 await load();

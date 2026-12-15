@@ -1,9 +1,11 @@
 <!doctype html>
 <html lang="zh-CN" data-bs-theme="dark">
 <head>
+<script>(()=>{try{const m=localStorage.getItem('bbcast-theme')||'auto';const mode=['auto','light','dark'].includes(m)?m:'auto';const dark=mode==='dark'||(mode==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.bsTheme=dark?'dark':'light';document.documentElement.dataset.bbThemeMode=mode}catch(_){}})()</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="stylesheet" href="/web/lib/bootstrap.min.css">
 <link rel="stylesheet" href="/web/lib/leaflet/leaflet.css">
 <link rel="stylesheet" href="/web/css/app.css">
@@ -16,25 +18,25 @@
   <section id="tab-location">
     <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
       <button id="mapSettingsBtn" class="btn btn-sm btn-outline-secondary" data-i18n="loc_settings">设置</button>
-      <button id="locStop" class="btn btn-sm btn-success" data-i18n="loc_start_btn">开始定位</button>
-      <button id="trackBtn" class="btn btn-sm btn-primary" data-i18n="loc_track_start">开始轨迹记录</button>
-      <span id="locHint" class="small text-secondary"></span>
+      <button id="locStop" disabled class="btn btn-sm btn-success" data-i18n="loc_start_btn">开始定位</button>
+      <button id="trackBtn" disabled class="btn btn-sm btn-primary" data-i18n="loc_track_start">开始轨迹记录</button>
+      <span id="locHint" class="small text-danger"></span>
     </div>
     <div class="row g-3">
       <div class="col-lg-8">
         <div class="map-wrap">
-          <div id="map" class="map-box">地图加载中…</div>
-          <div class="map-zoom-ctrl" role="group" aria-label="zoom">
+          <div id="map" class="map-box" data-i18n="loc_map_loading">地图加载中…</div>
+          <div class="map-zoom-ctrl" role="group" aria-label="zoom" data-i18n-aria="aria_zoom">
             <button id="mapZoomIn" class="map-ctrl-btn" type="button" title="放大" data-i18n-title="loc_zoom_in">＋</button>
             <button id="mapZoomOut" class="map-ctrl-btn" type="button" title="缩小" data-i18n-title="loc_zoom_out">－</button>
           </div>
-          <button id="mapLocateBtn" class="map-locate-btn" type="button" title="定位当前位置" data-i18n-title="loc_locate">◎</button>
+          <button id="mapLocateBtn" disabled class="map-locate-btn" type="button" title="定位当前位置" data-i18n-title="loc_locate">◎</button>
         </div>
       </div>
       <div class="col-lg-4">
         <div class="card bb-track-card">
           <div class="card-header d-flex align-items-center justify-content-between py-2">
-            <span class="fw-semibold" data-i18n="loc_track_title">轨迹记录</span>
+            <span class="bb-card-title fw-semibold" data-i18n="loc_track_title">轨迹记录</span>
             <span id="trackCount" class="small text-secondary"></span>
           </div>
           <div class="d-flex flex-wrap align-items-center gap-1 p-2 border-bottom">

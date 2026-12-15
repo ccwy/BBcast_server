@@ -1,7 +1,9 @@
 package httpserver
 
 import (
+	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -15,8 +17,26 @@ import (
 	"bbcast/server/internal/config"
 )
 
+// makeTestAPK 生成结构合法的 ZIP（APK 形态），大小约 size 字节。
+func makeTestAPK(t *testing.T, size int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: "classes.dex", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, size/4)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func TestDownloadClientAPKDirect(t *testing.T) {
-	payload := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, 2048)
+	payload := makeTestAPK(t, 8192)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-1.4.9.apk"`)
 		_, _ = w.Write(payload)
@@ -24,7 +44,7 @@ func TestDownloadClientAPKDirect(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}}
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true} // httptest 回环源，测试放行 SSRF 校验
 	name, size, err := s.downloadClientAPK(context.Background(), srv.URL+"/download")
 	if err != nil {
 		t.Fatal(err)
@@ -55,33 +75,35 @@ func TestResolveClientDownloadMirrorLatest(t *testing.T) {
 	if os.Getenv("BB_TEST_NETWORK") == "" {
 		t.Skip("set BB_TEST_NETWORK=1 to run network test")
 	}
-	target, name, err := resolveClientDownload(context.Background(), "https://gh-proxy.com/https://github.com/termux/termux-app/releases/latest")
+	assets, err := resolveClientDownloadAssets(context.Background(), "https://gh-proxy.com/https://github.com/termux/termux-app/releases/latest", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name == "" || len(name) < 4 || name[len(name)-4:] != ".apk" {
-		t.Fatalf("unexpected asset name %q", name)
+	if len(assets) == 0 || !strings.HasSuffix(assets[0].Name, ".apk") {
+		t.Fatalf("unexpected assets %+v", assets)
 	}
-	if !strings.HasPrefix(target, "https://gh-proxy.com/https://github.com/") {
-		t.Fatalf("target did not stay on mirror: %q", target)
+	if !strings.HasPrefix(assets[0].URL, "https://gh-proxy.com/https://github.com/") {
+		t.Fatalf("target did not stay on mirror: %q", assets[0].URL)
 	}
-	t.Logf("resolved %s -> %s", name, target)
+	t.Logf("resolved %s -> %s", assets[0].Name, assets[0].URL)
 }
 
 func TestDownloadClientAPKProgress(t *testing.T) {
-	payload := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, 4096)
+	payload := makeTestAPK(t, 16384)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", "16384")
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-progress.apk"`)
 		_, _ = w.Write(payload)
 	}))
 	defer srv.Close()
 
 	dir := t.TempDir()
-	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}}
-	var lastRead, lastTotal int64
-	name, size, err := s.downloadClientAPKProgress(context.Background(), srv.URL+"/download", func(read, total int64) {
-		lastRead, lastTotal = read, total
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true} // httptest 回环源，测试放行 SSRF 校验
+	var stages []string
+	var last clientDownloadProgress
+	name, size, err := s.downloadClientAPKProgress(context.Background(), srv.URL+"/download", func(pr clientDownloadProgress) {
+		last = pr
+		stages = append(stages, pr.Stage)
 	}, func(string) {})
 	if err != nil {
 		t.Fatal(err)
@@ -89,8 +111,11 @@ func TestDownloadClientAPKProgress(t *testing.T) {
 	if name != "BBcast-progress.apk" || size != int64(len(payload)) {
 		t.Fatalf("name=%q size=%d", name, size)
 	}
-	if lastRead != int64(len(payload)) || lastTotal != int64(len(payload)) {
-		t.Fatalf("progress read=%d total=%d", lastRead, lastTotal)
+	if last.Read != int64(len(payload)) || last.Total != int64(len(payload)) || last.Stage != "verifying" {
+		t.Fatalf("progress %+v", last)
+	}
+	if len(stages) == 0 || stages[0] != "resolving" {
+		t.Fatalf("stages=%v, want resolving first", stages)
 	}
 }
 
@@ -98,7 +123,7 @@ func TestDownloadClientAPKProgress(t *testing.T) {
 // 不依赖发起请求的连接存活——调用方拿到 job id 后即可“离开”，任务仍继续推进直到完成，
 // 之后可随时用 id 通过 status 查询进度。这正是“下载中离开页面，下载继续、回来能看到进度”的服务端保证。
 func TestClientDownloadJobRunsInBackground(t *testing.T) {
-	payload := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, 8192)
+	payload := makeTestAPK(t, 32768)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-bg.apk"`)
@@ -107,9 +132,9 @@ func TestClientDownloadJobRunsInBackground(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}}
-	id := s.startClientDownloadJob(srv.URL + "/download") // 立即返回 id，下载与调用方解耦
-	if id == "" {
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true} // httptest 回环源，测试放行 SSRF 校验
+	id, ok := s.startClientDownloadJob(srv.URL + "/download")                        // 立即返回 id，下载与调用方解耦
+	if !ok || id == "" {
 		t.Fatal("empty job id")
 	}
 
@@ -135,4 +160,323 @@ func TestClientDownloadJobRunsInBackground(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("download job did not finish in time")
+}
+
+func TestValidateDownloadURLBlocksPrivate(t *testing.T) {
+	for _, raw := range []string{
+		"http://127.0.0.1:23676/admin",
+		"http://10.0.0.5/app.apk",
+		"http://192.168.1.1/app.apk",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://[::1]/app.apk",
+		"http://[fe80::1]/app.apk",
+		"http://100.64.0.1/app.apk",
+		"https://user:pass@203.0.113.10/app.apk",
+		"ftp://203.0.113.10/app.apk",
+	} {
+		if err := validateDownloadURL(context.Background(), raw, false); err == nil {
+			t.Errorf("应拒绝 SSRF 地址 %s", raw)
+		}
+	}
+	if err := validateDownloadURL(context.Background(), "https://203.0.113.10/app.apk", false); err == nil {
+		// 203.0.113.0/24 是 TEST-NET-3 保留段，同样拒绝
+		t.Error("保留段地址应拒绝")
+	}
+	if err := validateDownloadURL(context.Background(), "https://8.8.8.8/app.apk", false); err != nil {
+		t.Errorf("公网地址不应拒绝: %v", err)
+	}
+}
+
+// APK 下载直连不走代理：即使环境里设了 HTTP_PROXY 也不经它，
+// 且内网目标仍在发请求前拒绝。
+func TestSafeDownloadClientDirectNoProxy(t *testing.T) {
+	hit := false
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		_, _ = w.Write([]byte("via-proxy"))
+	}))
+	defer proxy.Close()
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	t.Setenv("http_proxy", proxy.URL)
+
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("direct"))
+	}))
+	defer direct.Close()
+	resp, err := safeDownloadClient(5*time.Second, true).Get(direct.URL + "/app.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if hit {
+		t.Fatal("下载不应经环境代理")
+	}
+	if _, err := safeDownloadClient(5*time.Second, false).Get("http://192.168.1.1/app.apk"); err == nil {
+		t.Fatal("内网目标应拒绝")
+	}
+}
+
+// 服务端宣称支持 Range 却对 Range 请求返回 200（镜像常见）时，
+// 分段失败应退回单流重下成功，而不是整单失败。
+func TestDownloadRangedFallbackToSingleStream(t *testing.T) {
+	payload := makeTestAPK(t, 5<<20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-v1.0.28-full.apk"`)
+		_, _ = w.Write(payload) // 不处理 Range，恒 200 全量
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	name, size, err := s.downloadClientAPK(context.Background(), srv.URL+"/app.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "BBcast-v1.0.28-full.apk" || size != int64(len(payload)) {
+		t.Fatalf("name=%q size=%d", name, size)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("saved payload mismatch: %v", err)
+	}
+}
+
+// 截断的 ZIP（只有 PK 头）必须被完整性校验拦下，不落盘成坏包。
+func TestDownloadRejectsTruncatedAPK(t *testing.T) {
+	payload := makeTestAPK(t, 8192)
+	truncated := payload[:len(payload)/2]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-bad.apk"`)
+		_, _ = w.Write(truncated)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	if _, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/app.apk"); err == nil {
+		t.Fatal("截断 APK 应被拒绝")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("坏包不应落盘: %v", entries)
+	}
+}
+
+// 默认升级包选择：同版本 full 优先于后下载的 wsonly，高版本优先。
+func TestAPKLessPrefersFullAndHigherVersion(t *testing.T) {
+	older := time.Now().Add(-time.Hour)
+	newer := time.Now()
+	if !apkLess("BBcast-v1.0.28-full.apk", older, "BBcast-v1.0.28-wsonly.apk", newer) {
+		t.Fatal("同版本 full 应优先于 wsonly")
+	}
+	if !apkLess("BBcast-v1.0.28-wsonly.apk", older, "BBcast-v1.0.27-full.apk", newer) {
+		t.Fatal("高版本应优先")
+	}
+	if !apkLess("custom.apk", newer, "BBcast-v1.0.28-full.apk", older) {
+		t.Fatal("无版本号的新包应按修改时间优先")
+	}
+}
+
+// TestChromeDownloadHeaders 文件下载请求头与真实 Chrome 导航一致，
+// 且服务端回 gzip 时透明解压不影响落盘。
+func TestChromeDownloadHeaders(t *testing.T) {
+	payload := makeTestAPK(t, 8192)
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-chrome.apk"`)
+		w.Header().Set("Content-Encoding", "gzip")
+		gz := gzip.NewWriter(w)
+		_, _ = gz.Write(payload)
+		_ = gz.Close()
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	name, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/BBcast-chrome.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil || !bytes.Equal(saved, payload) {
+		t.Fatalf("gzip 解压落盘不一致: %v", err)
+	}
+	want := map[string]string{
+		"User-Agent":                "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36",
+		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+		"Accept-Language":           "zh-CN,zh;q=0.9",
+		"Accept-Encoding":           "gzip, deflate, br, zstd",
+		"Cache-Control":             "no-cache",
+		"Dnt":                       "1",
+		"Pragma":                    "no-cache",
+		"Upgrade-Insecure-Requests": "1",
+		"Sec-Fetch-Dest":            "document",
+		"Sec-Fetch-Mode":            "navigate",
+		"Sec-Fetch-Site":            "same-origin",
+		"Sec-Fetch-User":            "?1",
+		"Sec-Ch-Ua":                 `"Google Chrome";v="159", "Not(A)Brand";v="8", "Chromium";v="159"`,
+		"Sec-Ch-Ua-Mobile":          "?1",
+		"Sec-Ch-Ua-Platform":        `"Android"`,
+		"Priority":                  "u=0, i",
+		"Cookie":                    "",
+	}
+	for k, v := range want {
+		if got.Get(k) != v {
+			t.Errorf("请求头 %s=%q want %q", k, got.Get(k), v)
+		}
+	}
+	if chromeUserAgent != want["User-Agent"] || chromeSecChUA != want["Sec-Ch-Ua"] {
+		t.Errorf("Chrome 常量与截图不一致: %q %q", chromeUserAgent, chromeSecChUA)
+	}
+}
+
+// TestDownloadBrFallback 服务端回 br（Go 解不了）时改 gzip/deflate 重发成功。
+func TestDownloadBrFallback(t *testing.T) {
+	payload := makeTestAPK(t, 8192)
+	var encodings []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		encodings = append(encodings, r.Header.Get("Accept-Encoding"))
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-br.apk"`)
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "br") {
+			w.Header().Set("Content-Encoding", "br")
+			_, _ = w.Write([]byte("not-really-brotli"))
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	name, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/BBcast-br.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := os.ReadFile(filepath.Join(dir, name))
+	if !bytes.Equal(saved, payload) {
+		t.Fatal("br 回退后落盘不一致")
+	}
+	if len(encodings) != 2 || encodings[1] != "gzip, deflate" {
+		t.Fatalf("Accept-Encoding 序列=%v", encodings)
+	}
+}
+
+// TestGitHubAPIHeadersDistinct API 请求保留 API 头，不模拟浏览器。
+func TestGitHubAPIHeadersDistinct(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		_, _ = w.Write([]byte(`{"assets":[{"name":"BBcast-v1.apk","browser_download_url":"https://example.com/BBcast-v1.apk","size":1}]}`))
+	}))
+	defer srv.Close()
+	assets, err := githubReleaseAssetsFromAPI(context.Background(), srv.URL+"/repos/a/b/releases/latest", true)
+	if err != nil || len(assets) != 1 {
+		t.Fatalf("assets=%v err=%v", assets, err)
+	}
+	if got.Get("Accept") != "application/vnd.github+json" ||
+		got.Get("X-Github-Api-Version") != "2022-11-28" ||
+		got.Get("User-Agent") != "BBcast-server" ||
+		got.Get("Sec-Fetch-Mode") != "" || got.Get("Sec-Ch-Ua") != "" {
+		t.Fatalf("API 请求头不对: %v", got)
+	}
+}
+
+// TestDownloadOverwriteSameName 同名直接覆盖；下载失败不破坏旧文件。
+func TestDownloadOverwriteSameName(t *testing.T) {
+	old := makeTestAPK(t, 4096)
+	payload := makeTestAPK(t, 8192)
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-same.apk"`)
+		if fail {
+			_, _ = w.Write([]byte("not an apk, long enough to pass size check ................................................................................"))
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	final := filepath.Join(dir, "BBcast-same.apk")
+	if err := os.WriteFile(final, old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	if _, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/x.apk"); err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := os.ReadFile(final)
+	if !bytes.Equal(saved, payload) {
+		t.Fatal("同名文件未被新包覆盖")
+	}
+	fail = true
+	if _, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/x.apk"); err == nil {
+		t.Fatal("坏包下载应失败")
+	}
+	saved, _ = os.ReadFile(final)
+	if !bytes.Equal(saved, payload) {
+		t.Fatal("下载失败破坏了已有同名文件")
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".download-") {
+			t.Fatalf("临时文件残留: %s", e.Name())
+		}
+	}
+}
+
+// TestDownloadProgressAggregatesAssets 两包顺序下载时进度按合计报：
+// 第一个包下完/校验时不能是 100%（旧逻辑按单包报，卡在 100% 再下第二包）。
+func TestDownloadProgressAggregatesAssets(t *testing.T) {
+	payload := makeTestAPK(t, 16384)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "api.github.com"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"assets":[` +
+				`{"name":"BBcast-full.apk","browser_download_url":"https://github.com/o/r/releases/download/v1/BBcast-full.apk","size":` + strconv.Itoa(len(payload)) + `},` +
+				`{"name":"BBcast-wsonly.apk","browser_download_url":"https://github.com/o/r/releases/download/v1/BBcast-wsonly.apk","size":` + strconv.Itoa(len(payload)) + `}]}`))
+		case strings.HasSuffix(r.URL.Path, ".apk"):
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	var events []clientDownloadProgress
+	raw := srv.URL + "/https://github.com/o/r/releases/latest"
+	name, size, err := s.downloadClientAPKProgress(context.Background(), raw, func(pr clientDownloadProgress) {
+		events = append(events, pr)
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size != int64(2*len(payload)) || !strings.Contains(name, "BBcast-full.apk") {
+		t.Fatalf("name=%q size=%d", name, size)
+	}
+	grand := int64(2 * len(payload))
+	sawVerifyingFirst := false
+	for _, e := range events {
+		if e.Total != 0 && e.Total != grand {
+			t.Fatalf("total not aggregated: %+v", e)
+		}
+		if e.Index == 1 && e.Read >= grand {
+			t.Fatalf("first asset already at 100%%: %+v", e)
+		}
+		if e.Index == 1 && e.Stage == "verifying" {
+			sawVerifyingFirst = true
+			if e.Read != int64(len(payload)) {
+				t.Fatalf("verifying first read=%d want %d", e.Read, len(payload))
+			}
+		}
+	}
+	if !sawVerifyingFirst {
+		t.Fatalf("no verifying stage for first asset: %+v", events)
+	}
+	last := events[len(events)-1]
+	if last.Stage != "verifying" || last.Read != grand || last.Index != 2 || last.Count != 2 {
+		t.Fatalf("last event %+v", last)
+	}
 }

@@ -32,7 +32,7 @@ object ScreenStreamer {
             virtual = false
         }
         if (!ScreenCaptureService.running) {
-            throw IllegalStateException("实时画面需要先在电视/设备上点“开启屏幕共享”完成授权")
+            throw IllegalStateException("实时画面需要先在设备/设备上点“开启屏幕共享”完成授权")
         }
         client = c
         this.fps = fps.coerceIn(5, 60)
@@ -79,7 +79,9 @@ object ScreenStreamer {
     }
 
     fun stop() {
-        if (streaming) Diag.log("[采集] 停止（${if (virtual) "虚拟屏" else "屏幕共享"}）")
+        // streaming 已被引擎断开等路径清掉时，只要虚拟屏/采集管线还活着，关闭也要有日志
+        if (streaming || VirtualScreen.active || ScreenCaptureService.capturing)
+            Diag.log("[采集] 已关闭（${if (virtual) "虚拟屏" else "屏幕采集"}）")
         streaming = false
         RtcSession.close()
         if (virtual) {

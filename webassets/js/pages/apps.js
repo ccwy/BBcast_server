@@ -3,10 +3,19 @@ import { $, esc } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
+import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
 
 mountNav('apps');
 
 let items = [];
+let adbAvailable = false; // 设备上报 ADB shell 可用时，系统应用也显示“关闭”（走 shell 强停）
+let lastDeviceId = currentDeviceId(), lastOnline = null;
+onDevicesChange(() => {
+  const id = currentDeviceId(), online = deviceOnline();
+  const idChanged = id !== lastDeviceId, cameOnline = lastOnline === false && online, onlineChanged = lastOnline !== null && online !== lastOnline;
+  lastDeviceId = id; lastOnline = online;
+  if (idChanged || cameOnline) load(); else if (onlineChanged) render();
+});
 
 const msg = s => { const el = $('#appsMsg'); if (el) el.textContent = s; };
 
@@ -39,19 +48,22 @@ function render() {
     const perm = document.createElement('button');
     perm.className = 'btn btn-sm btn-outline-secondary';
     perm.textContent = t('apps_permissions');
+    perm.disabled = !deviceOnline();
     perm.onclick = () => showPermissions(it);
     acts.appendChild(perm);
     if (it.launchable) {
       const btn = document.createElement('button');
       btn.className = 'btn btn-sm btn-outline-primary';
       btn.textContent = t('apps_open');
+      btn.disabled = !deviceOnline();
       btn.onclick = () => openApp(it, btn);
       acts.appendChild(btn);
     }
-    if (it.running && !it.system) {
+    if (it.running && (!it.system || adbAvailable)) {
       const close = document.createElement('button');
       close.className = 'btn btn-sm btn-outline-warning';
       close.textContent = t('apps_close');
+      close.disabled = !deviceOnline();
       close.onclick = () => closeApp(it, close);
       acts.appendChild(close);
     }
@@ -59,6 +71,7 @@ function render() {
       const del = document.createElement('button');
       del.className = 'btn btn-sm btn-outline-danger';
       del.textContent = t('apps_uninstall');
+      del.disabled = !deviceOnline();
       del.onclick = () => uninstall(it, del);
       acts.appendChild(del);
     }
@@ -129,6 +142,7 @@ async function pollUninstalled(pkg) {
     try {
       const d = await getData('/api/apps', { limit: $('#appsLimit').value });
       items = d.items || [];
+      adbAvailable = d.adb === true;
       render();
       if (!items.some(x => x.package === pkg)) { msg(t('apps_uninstalled')); return; }
     } catch (_) {}
@@ -141,10 +155,12 @@ async function load() {
   try {
     const d = await getData('/api/apps', { limit: $('#appsLimit').value });
     items = d.items || [];
+    adbAvailable = d.adb === true;
     render();
     msg('');
   } catch (e) {
     items = [];
+    adbAvailable = false;
     render();
     msg(friendlyError(e));
   }

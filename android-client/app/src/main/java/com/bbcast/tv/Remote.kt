@@ -8,14 +8,14 @@ import kotlin.concurrent.thread
 
 /**
  * 遥控方式：标准，或增强（索尼 IP 控制 / 本机 ADB）。
- * 增强模式连不上时不自动退回标准模式：按键直接失败，电视和网页显示原因，提供“重试”或“用标准模式”。
+ * 增强模式连不上时不自动退回标准模式：按键直接失败，设备和网页显示原因，提供“重试”或“用标准模式”。
  */
 object Remote {
     enum class Mode(val label: Int) { STANDARD(R.string.mode_standard), IRCC(R.string.mode_ircc), ADB(R.string.mode_adb) }
 
     private lateinit var app: Context
 
-    /** 增强模式正在连接（ADB 首次连接要等用户在电视上点允许，最多 30 秒） */
+    /** 增强模式正在连接（ADB 首次连接要等用户在设备上点允许，最多 30 秒） */
     @Volatile var connecting = false
         private set
 

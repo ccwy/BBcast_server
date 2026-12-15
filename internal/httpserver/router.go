@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,17 @@ type Server struct {
 	TrackMgr  *TrackManager
 	trackOnce sync.Once
 
+	// captureGuard 记录设备采集状态做无观看者兜底停止；按需初始化，见 capture_guard.go。
+	captureGuard *captureGuard
+	captureOnce  sync.Once
+
+	// limiterMu 保护 Login/enrollLim 的懒初始化。
+	limiterMu sync.Mutex
+	enrollLim *LoginLimiter
+
+	// downloadAllowPrivate 仅供测试放行回环下载源（httptest）；生产恒为 false。
+	downloadAllowPrivate bool
+
 	upgrader websocket.Upgrader
 }
 
@@ -84,6 +96,9 @@ var pageRoutes = map[string]string{
 	"/files":      "files.html",
 	"/apps":       "apps.html",
 	"/recordings": "recordings.html",
+	"/notify":     "notify.html",
+	"/cert":       "cert.html",
+	"/serveraddr": "serveraddr.html",
 }
 
 // sessionToken 统一读取会话令牌：接口用请求头，页面与 WebSocket 同源于 Cookie。
@@ -98,19 +113,13 @@ func sessionToken(r *http.Request) string {
 	return ""
 }
 
-func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
-}
-
-// setSessionCookie 下发 HttpOnly 会话 Cookie，仅用于页面导航鉴权；接口仍优先用请求头。
-func setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+// setSessionCookie 下发 HttpOnly 会话级 Cookie（无 Max-Age/Expires，关浏览器即失效、
+// 即退出登录）；token 只存在该 Cookie 里、前端不写 localStorage，不会跳登录循环。
+// https 必须来自 Server.isHTTPS（只信可信代理转发头），明文请求不下发 Secure Cookie。
+func setSessionCookie(w http.ResponseWriter, https bool, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: token, Path: "/",
-		// 必须是持久 Cookie：移动端浏览器彻底退出后会丢弃会话 Cookie，
-		// 但 localStorage 里的 token 还在，重开页面就会在 / 与 /login 之间反复跳。
-		// 这里与会话默认 24h 对齐；服务端会话失效后，登录页会校验失败并清掉本地 token。
-		MaxAge:   24 * 60 * 60,
-		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r),
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: https,
 	})
 }
 
@@ -119,6 +128,15 @@ func clearSessionCookie(w http.ResponseWriter) {
 		Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
 		HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	})
+}
+
+// validRedirectHost 校验 Host 可安全拼进跳转 Location（防 Host 头注入拆分响应）。
+func validRedirectHost(host string) bool {
+	if host == "" || len(host) > 255 || strings.ContainsAny(host, " \t\r\n/@\\") {
+		return false
+	}
+	u, err := url.Parse("//" + host)
+	return err == nil && u.Host == host && u.User == nil
 }
 
 // pageSession 校验页面访问会话；未登录返回 nil。
@@ -131,7 +149,27 @@ func (s *Server) pageSession(r *http.Request) *auth.Session {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	setSecurityHeaders(w, r)
+	// 所有 Cookie 强制会话级（见 cookie_session.go）：响应下发的剥离过期属性，
+	// 请求带来的未知 Cookie（反代/插件插入）回写为会话级。
+	https := s.isHTTPS(r)
+	w = &sessionCookieWriter{ResponseWriter: w, reqCookies: r.Cookies(), https: https, host: r.Host}
+	setSecurityHeaders(w, https, r.URL.Path)
+	// 启用 TLS 时公网明文 HTTP 一律 308 跳转 HTTPS（保留方法与请求体语义）；
+	// 私网/回环来源视为反向代理回源或局域网直连，放行明文。
+	if r.TLS == nil && !s.plainHTTPAllowed(r) {
+		if !validRedirectHost(r.Host) {
+			writeErr(w, http.StatusBadRequest, "bad host")
+			return
+		}
+		w.Header().Set("Location", "https://"+r.Host+r.URL.RequestURI())
+		w.WriteHeader(http.StatusPermanentRedirect)
+		return
+	}
+	// CSRF：所有非 GET 请求同源校验（无 Origin 的非浏览器客户端放行）。
+	if !checkSameOrigin(r) {
+		writeErr(w, http.StatusForbidden, "cross-site request forbidden")
+		return
+	}
 	path := r.URL.Path
 	pageFile, isPage := pageRoutes[path]
 	if path == "/" {
@@ -163,10 +201,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/setup", http.StatusFound)
 			return
 		}
-		// 这里故意不再仅凭 Cookie 跳回首页：页面鉴权 Cookie 可能还在，
-		// 但 localStorage 里的 token 已被浏览器清掉。此时 auth.js 会把页面送回
-		// /login，而 /login 又凭 Cookie 跳回 /，形成无限闪烁。
-		// 是否已登录交给 login.js 用 token + /api/me 判断，服务端只负责渲染登录页。
+		// 这里故意不再仅凭 Cookie 跳回首页：是否已登录交给 login.js 用
+		// Cookie 调 /api/me 判断（带防循环守卫），服务端只负责渲染登录页。
 		if !s.Web.ServeLogin(w, r) {
 			writeErr(w, http.StatusNotFound, "login not found")
 		}
@@ -178,6 +214,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if !s.Web.ServeSetup(w, r) {
 			writeErr(w, http.StatusNotFound, "setup not found")
+		}
+	case path == "/favicon.ico":
+		// 浏览器标签图标：登录/初始化页未登录也要能取，不做鉴权。
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if !s.Web.Serve(w, r, "favicon.ico") {
+			writeErr(w, http.StatusNotFound, "not found")
 		}
 	case strings.HasPrefix(path, "/web/"):
 		name := strings.TrimPrefix(path, "/web/")
@@ -235,6 +280,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.withAuth(s.handleBrowserWS)(w, r)
+	case path == "/api/me":
+		// 登录页探活：未登录也返回 200 {loggedIn:false}，避免控制台出现 401 红字；
+		// 前端按 loggedIn 判断是否跳首页。已登录走 handleMe 返回原数据 + loggedIn:true。
+		if sess := s.Auth.Get(sessionToken(r)); sess != nil {
+			s.handleMe(w, r, sess)
+		} else {
+			writeJSON(w, http.StatusOK, map[string]any{"loggedIn": false})
+		}
 	case strings.HasPrefix(path, "/api/"):
 		s.withAuth(s.dispatchAPI)(w, r)
 	default:
@@ -256,8 +309,6 @@ func (s *Server) withAuth(h func(http.ResponseWriter, *http.Request, *auth.Sessi
 func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	path := r.URL.Path
 	switch {
-	case path == "/api/me":
-		s.handleMe(w, r, sess)
 	case path == "/api/account/credentials":
 		s.handleAccountCredentials(w, r, sess)
 	case path == "/api/logout":
@@ -318,6 +369,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleClientDownloadCancel(w, r, sess)
 	case path == "/api/device/diag":
 		s.handleDeviceDiag(w, r, sess)
+	case path == "/api/device/global":
+		s.handleDeviceGlobal(w, r, sess)
 	case path == "/api/device/rename":
 		s.handleDeviceRename(w, r, sess)
 	case path == "/api/device/delete":
@@ -372,6 +425,10 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleFileUpload(w, r, sess)
 	case path == "/api/files/fetch":
 		s.handleFileFetch(w, r, sess)
+	case path == "/api/files/transfer/progress":
+		s.handleFilesTransferProgress(w, r, sess)
+	case path == "/api/files/transfer/cancel":
+		s.handleFilesTransferCancel(w, r, sess)
 	case path == "/api/files/rename":
 		s.handleFileRename(w, r, sess)
 	case path == "/api/files/delete":
@@ -408,6 +465,38 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleMediaList(w, r, sess)
 	case path == "/api/screenshot":
 		s.handleScreenshot(w, r, sess)
+	case path == "/api/cert":
+		s.handleCertStatus(w, r, sess)
+	case path == "/api/cert/upload":
+		s.handleCertUpload(w, r, sess)
+	case path == "/api/cert/generate":
+		s.handleCertGenerate(w, r, sess)
+	case path == "/api/cert/rotate":
+		s.handleCertRotate(w, r, sess)
+	case path == "/api/cert/record/delete":
+		s.handleCertDeleteRecord(w, r, sess)
+	case path == "/api/cert/push":
+		s.handleCertPush(w, r, sess)
+	case path == "/api/cert/pick":
+		s.handleCertPick(w, r, sess)
+	case path == "/api/cert/download":
+		s.handleCertDownload(w, r, sess)
+	case path == "/api/serveraddr":
+		s.handleServerAddr(w, r, sess)
+	case path == "/api/notify/list":
+		s.handleNotifyList(w, r, sess)
+	case path == "/api/notify/clear":
+		s.handleNotifyClear(w, r, sess)
+	case path == "/api/notify/send":
+		s.handleNotifySend(w, r, sess)
+	case path == "/api/notify/sent":
+		s.handleNotifySent(w, r, sess)
+	case path == "/api/notify/close":
+		s.handleNotifyClose(w, r, sess)
+	case path == "/api/notify/settings":
+		s.handleNotifySettings(w, r, sess)
+	case path == "/api/notify/sent/delete":
+		s.handleNotifySentDelete(w, r, sess)
 	case path == "/api/device/power":
 		s.handleDevicePower(w, r, sess)
 	case strings.HasPrefix(path, "/api/media/file/"):

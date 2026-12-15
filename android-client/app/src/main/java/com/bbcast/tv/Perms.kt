@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -13,24 +14,28 @@ import org.json.JSONObject
  * 客户端权限状态与运行时申请。
  * 网页右侧「客户端权限」面板只做【状态展示】，覆盖客户端请求/持有的各项常规权限：
  *   相机 / 麦克风 / 短信读取 / 短信发送 / 通话记录 / 拨打电话 / 通讯录 / 定位 /
- *   相册 / 文件存储 / 安装应用 / 应用列表 / 屏幕录制 / 截图 / 无障碍 / 开机自启。
+ *   相册 / 文件存储 / 安装应用 / 应用列表 / 屏幕录制 / 截图 / 无障碍 / 开机自启 /
+ *   后台定位 / 通知读取 / 修改系统设置。
  * 状态随 state 帧上报（见 StatePublisher），网页按「名称：已授权/未授权」+颜色显示。
  */
 object Perms {
-    data class Item(val id: String, val name: String, val granted: Boolean, val detail: String? = null)
+    // name/detail 是设备语言文案（本机用）；nameCode/detailCode 是给网页的稳定代码，
+    // 网页按 id/code 用自己的语言包显示，英文界面不再混入设备上报的中文。
+    data class Item(
+        val id: String, val name: String, val granted: Boolean, val detail: String? = null,
+        val nameCode: String = id, val detailCode: String? = null, val nameRes: Int = 0,
+    )
 
     private fun granted(ctx: Context, perm: String): Boolean =
         ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
 
-    /** 文件存储：Android 11+ 看「所有文件访问权」；13+ 看媒体权限；否则看读外部存储 */
-    fun storageGranted(ctx: Context): Boolean {
-        if (Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()) return true
-        if (Build.VERSION.SDK_INT >= 33) {
-            return granted(ctx, Manifest.permission.READ_MEDIA_IMAGES) ||
-                granted(ctx, Manifest.permission.READ_MEDIA_VIDEO) ||
-                granted(ctx, Manifest.permission.READ_MEDIA_AUDIO)
-        }
-        return granted(ctx, Manifest.permission.READ_EXTERNAL_STORAGE)
+    /** 文件存储（文件管理门槛）：Android 11+ 只看「所有文件访问权」（媒体/读权限不算，
+     *  否则前端误判已授权、上传裸写共享目录 Permission denied）；9 及以下读写都要；10 看读。 */
+    fun storageGranted(ctx: Context): Boolean = when {
+        Build.VERSION.SDK_INT >= 30 -> android.os.Environment.isExternalStorageManager()
+        Build.VERSION.SDK_INT <= 28 -> granted(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) &&
+            granted(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        else -> granted(ctx, Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
     /** 定位：精确或大致任一已授权即算已授权 */
@@ -60,47 +65,60 @@ object Perms {
         val send = granted(ctx, Manifest.permission.SEND_SMS)
         val detail = when {
             read && send -> null
-            read -> "仅读取已授权"
-            send -> "仅发送已授权"
+            read -> ctx.getString(R.string.perm_sms_read_only)
+            send -> ctx.getString(R.string.perm_sms_send_only)
             else -> null
         }
-        return Item("sms", "短信", read && send, detail)
+        val code = when {
+            read && send -> null
+            read -> "sms_read_only"
+            send -> "sms_send_only"
+            else -> null
+        }
+        return Item("sms", ctx.getString(R.string.perm_sms), read && send, detail, detailCode = code, nameRes = R.string.perm_sms)
     }
 
     fun list(ctx: Context): List<Item> {
         val items = mutableListOf(
-            Item("camera", "相机", granted(ctx, Manifest.permission.CAMERA)),
-            Item("microphone", "麦克风", granted(ctx, Manifest.permission.RECORD_AUDIO)),
+            Item("camera", ctx.getString(R.string.perm_camera), granted(ctx, Manifest.permission.CAMERA), nameRes = R.string.perm_camera),
+            Item("microphone", ctx.getString(R.string.perm_mic), granted(ctx, Manifest.permission.RECORD_AUDIO), nameRes = R.string.perm_mic),
             // 读取/发送在系统里是两个运行时权限，但网页只需要一个“短信”入口：
             // 两项都授予才算已授权；只授予其中一项时用 detail 说明缺哪一项。
             smsItem(ctx),
-            Item("call_log", "通话记录", granted(ctx, Manifest.permission.READ_CALL_LOG) && granted(ctx, Manifest.permission.WRITE_CALL_LOG)),
-            Item("call", "拨打电话", granted(ctx, Manifest.permission.CALL_PHONE)),
-            Item("contacts", "通讯录", contactsGranted(ctx)),
-            Item("location", "定位", locationGranted(ctx)),
+            Item("call_log", ctx.getString(R.string.perm_call_log), granted(ctx, Manifest.permission.READ_CALL_LOG) && granted(ctx, Manifest.permission.WRITE_CALL_LOG), nameRes = R.string.perm_call_log),
+            Item("call", ctx.getString(R.string.perm_call), granted(ctx, Manifest.permission.CALL_PHONE), nameRes = R.string.perm_call),
+            Item("contacts", ctx.getString(R.string.perm_contacts), contactsGranted(ctx), nameRes = R.string.perm_contacts),
+            Item("location", ctx.getString(R.string.perm_location), locationGranted(ctx), nameRes = R.string.perm_location),
+            // 后台定位：Android 10+ 看 ACCESS_BACKGROUND_LOCATION（始终允许）；低版本随定位权限
+            Item("background_location", ctx.getString(R.string.perm_background_location),
+                if (Build.VERSION.SDK_INT >= 29) granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                else locationGranted(ctx), nameRes = R.string.perm_background_location),
+            Item("notify_read", ctx.getString(R.string.perm_notify_read), NotifyStore.listenerOn(ctx), nameRes = R.string.perm_notify_read),
+            Item("write_settings", ctx.getString(R.string.perm_write_settings), Settings.System.canWrite(ctx), nameRes = R.string.perm_write_settings),
         )
         // 相册 / 文件存储：安卓9及以下(<=28)是同一个存储权限，合并为一项；安卓10+ 分开
         if (Build.VERSION.SDK_INT <= 28) {
-            items.add(Item("storage", "存储（相册/文件）", storageGranted(ctx)))
+            items.add(Item("storage", ctx.getString(R.string.perm_storage_all), storageGranted(ctx), nameCode = "storage_all", nameRes = R.string.perm_storage_all))
         } else {
-            items.add(Item("photos", "相册", photoGranted(ctx)))
-            items.add(Item("storage", "文件存储", storageGranted(ctx)))
+            items.add(Item("photos", ctx.getString(R.string.perm_photos), photoGranted(ctx), nameRes = R.string.perm_photos))
+            items.add(Item("storage", ctx.getString(R.string.perm_storage), storageGranted(ctx), nameRes = R.string.perm_storage))
         }
-        items.add(Item("install", "安装应用", installGranted(ctx)))
-        items.add(Item("app_list", "应用列表", true))
-        items.add(Item("screen", "屏幕录制", ScreenCaptureService.running))
-        items.add(Item("screenshot", "截图", screenshotGranted(ctx)))
-        items.add(Item("accessibility", "无障碍", Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility))
+        items.add(Item("install", ctx.getString(R.string.perm_install), installGranted(ctx), nameRes = R.string.perm_install))
+        items.add(Item("app_list", ctx.getString(R.string.perm_app_list), true, nameRes = R.string.perm_app_list))
+        items.add(Item("screen", ctx.getString(R.string.perm_screen_record), ScreenCaptureService.running, nameRes = R.string.perm_screen_record))
+        items.add(Item("screenshot", ctx.getString(R.string.perm_screenshot), screenshotGranted(ctx), nameRes = R.string.perm_screenshot))
+        items.add(Item("accessibility", ctx.getString(R.string.perm_accessibility), Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility, nameRes = R.string.perm_accessibility))
         val adb = Adb.status(ctx)
-        items.add(Item("adb", ctx.getString(R.string.adb_perm_name), adb.auth == Adb.Auth.AUTHORIZED, ctx.getString(adb.detail)))
-        items.add(Item("boot", "开机自启", true))
+        items.add(Item("adb", ctx.getString(R.string.adb_perm_name), adb.auth == Adb.Auth.AUTHORIZED, ctx.getString(adb.detail), detailCode = "adb_" + adb.code, nameRes = R.string.adb_perm_name))
+        items.add(Item("boot", ctx.getString(R.string.perm_boot), true, nameRes = R.string.perm_boot))
         return items
     }
 
     fun statusJson(ctx: Context): JSONArray {
         val arr = JSONArray()
         for (it in list(ctx)) {
-            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted).put("detail", it.detail ?: ""))
+            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted)
+                .put("detail", it.detail ?: "").put("nameCode", it.nameCode).put("detailCode", it.detailCode ?: ""))
         }
         return arr
     }
@@ -154,7 +172,7 @@ object Perms {
 
     private val REQUESTABLE = setOf(
         "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
-        "location", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb",
+        "location", "background_location", "notify_read", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb",
     )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */

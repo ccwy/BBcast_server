@@ -10,13 +10,13 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 运行日志（最近 200 条）、各项测试的最近结果、上次崩溃，供电视自检页、网页和导出诊断使用。
+ * 运行日志（最近 200 条）、各项测试的最近结果、上次崩溃，供设备自检页、网页和导出诊断使用。
  *
- * 开关：只控制电视上「诊断日志」入口按钮和诊断窗口是否显示。
+ * 开关：只控制设备上「诊断日志」入口按钮和诊断窗口是否显示。
  * 默认策略：首次安装隐藏；入网失败时自动显示（方便用户自己导出日志排查）；
  * 入网成功后回到隐藏；服务端在「设备状态」里显式拨动过开关时以服务端为准。
  * 日志本身不受开关影响——始终记录、始终上报，服务端随时能看（隐藏只是让用户看不见这个入口）。
- * 顺序：对外导出一律「最新在上」，电视上的诊断窗口也是最新的排在最前面。
+ * 顺序：对外导出一律「最新在上」，设备上的诊断窗口也是最新的排在最前面。
  */
 object Diag {
     private const val KEY_UI = "diagUi"
@@ -54,7 +54,7 @@ object Diag {
     /** 落盘日志上限：进程被 native 代码直接杀掉时，内存日志留不下来，只能靠这个文件。 */
     private const val JOURNAL_MAX_BYTES = 128 * 1024L
 
-    /** 电视上是否显示诊断日志入口与窗口：首次安装默认隐藏，入网失败才显示；日志始终记录并上报 */
+    /** 设备上是否显示诊断日志入口与窗口：首次安装默认隐藏，入网失败才显示；日志始终记录并上报 */
     @Volatile
     var visible: Boolean = false
         private set
@@ -80,7 +80,7 @@ object Diag {
         // 没有存过（首次安装）→ 隐藏；老版本存过 diagEnabled 的沿用用户上次选择
         // 默认关闭；仅服务端长期开启或入网失败自动显示时为开（状态持久化，重启保持）
         visible = prefs?.getBoolean(KEY_UI, false) ?: false
-        maxLines = prefs?.getInt("diagLogLines", 500)?.takeIf { it > 0 } ?: 500
+        maxLines = prefs?.getInt("diagLogLines", 200)?.takeIf { it > 0 } ?: 200
         crashFile = File(ctx.filesDir, "crash.txt")
         journalFile = File(ctx.filesDir, "diag.log")
         runCatching {
@@ -134,7 +134,7 @@ object Diag {
         if (on == visible) return false
         visible = on
         prefs?.edit()?.putBoolean(KEY_UI, on)?.apply()
-        log(if (on) "[诊断] 已显示电视上的诊断日志入口（$reason）" else "[诊断] 已隐藏电视上的诊断日志入口（$reason，日志仍照常记录并上报）")
+        log(if (on) "[诊断] 已显示设备上的诊断日志入口（$reason）" else "[诊断] 已隐藏设备上的诊断日志入口（$reason，日志仍照常记录并上报）")
         return true
     }
 
@@ -145,31 +145,64 @@ object Diag {
     }
 
     /** 入网失败计数：连续 3 次自动打开诊断窗口。 */
-    fun onEnrollFailure() {
+    fun onEnrollFailure() = onFailure("入网")
+
+    /** 连接失败计数：与入网共用连续失败计数，连续 3 次自动打开诊断窗口。
+     *  此前只有入网失败计数：已入网设备连接/验签一直失败时诊断窗口永不显示。 */
+    fun onConnectFailure() = onFailure("连接")
+
+    private fun onFailure(kind: String) {
         val streak = (prefs?.getInt(KEY_FAIL_STREAK, 0) ?: 0) + 1
         prefs?.edit()?.putInt(KEY_FAIL_STREAK, streak)?.apply()
         if (streak >= 3) {
             prefs?.edit()?.putBoolean(KEY_AUTO_SHOWN, true)?.apply()
-            applyVisible(true, "连续 $streak 次入网失败自动打开")
+            applyVisible(true, "连续 $streak 次${kind}失败自动打开")
         }
     }
 
     /** 入网成功：清失败计数；自动打开的按规则隐藏，服务端长期开启的保持。 */
-    fun onEnrollSuccess() {
+    fun onEnrollSuccess() = onSuccess("入网")
+
+    /** 连接成功：清失败计数；自动打开的按规则隐藏，服务端长期开启的保持。 */
+    fun onConnectSuccess() = onSuccess("连接")
+
+    private fun onSuccess(kind: String) {
         val autoShown = prefs?.getBoolean(KEY_AUTO_SHOWN, false) ?: false
         prefs?.edit()?.putInt(KEY_FAIL_STREAK, 0)?.putBoolean(KEY_AUTO_SHOWN, false)?.apply()
         if (autoShown) {
             // 自动显示周期结束：隐藏并解除服务端长期开启
             prefs?.edit()?.putBoolean(KEY_SERVER_ON, false)?.apply()
-            applyVisible(false, "重新入网成功自动隐藏")
+            applyVisible(false, "重新${kind}成功自动隐藏")
         } else if (!(prefs?.getBoolean(KEY_SERVER_ON, false) ?: false)) {
-            applyVisible(false, "入网成功")
+            applyVisible(false, "${kind}成功")
         }
     }
 
+    private var lastMsg: String? = null
+    private var lastMsgAt = 0L
+    private var suppressedDup = 0
+
     @Synchronized
     fun log(msg: String) {
-        // logcat 与内存日志始终记录，不受电视上入口的显示开关影响
+        // 防刷屏：60 秒内与上一条完全相同的日志合并计数，不逐条记录
+        // （每帧发送失败、重复状态等高频同文日志）；出现不同日志时补一条汇总。
+        val nowMs = System.currentTimeMillis()
+        if (msg == lastMsg && nowMs - lastMsgAt < 60_000) {
+            suppressedDup++
+            lastMsgAt = nowMs
+            return
+        }
+        if (suppressedDup > 0) {
+            val dup = suppressedDup; suppressedDup = 0
+            logInternal("[诊断] 上一条相同日志重复 $dup 次已合并（防刷屏）")
+        }
+        lastMsg = msg; lastMsgAt = nowMs
+        logInternal(msg)
+    }
+
+    @Synchronized
+    private fun logInternal(msg: String) {
+        // logcat 与内存日志始终记录，不受设备上入口的显示开关影响
         Log.i("BBCast", msg)
         val line = "${time.format(Date())} $msg"
         seq++
@@ -206,7 +239,7 @@ object Diag {
     @Synchronized
     fun recent(): List<String> = lines.toList()
 
-    /** 最新在上，导出与电视端展示用 */
+    /** 最新在上，导出与设备端展示用 */
     @Synchronized
     fun recentNewestFirst(): List<String> = lines.reversed()
 

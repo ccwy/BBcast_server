@@ -23,7 +23,7 @@ class App : Application() {
     }
 
     companion object {
-        /** 按电视系统语言生成文字（日志、没有界面的代码）；系统语言变了它的资源也跟着变 */
+        /** 按设备系统语言生成文字（日志、没有界面的代码）；系统语言变了它的资源也跟着变 */
         lateinit var ctx: Context
             private set
     }

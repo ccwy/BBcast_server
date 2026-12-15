@@ -1,9 +1,11 @@
 <!doctype html>
 <html lang="zh-CN" data-bs-theme="dark">
 <head>
+<script>(()=>{try{const m=localStorage.getItem('bbcast-theme')||'auto';const mode=['auto','light','dark'].includes(m)?m:'auto';const dark=mode==='dark'||(mode==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.bsTheme=dark?'dark':'light';document.documentElement.dataset.bbThemeMode=mode}catch(_){}})()</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="stylesheet" href="/web/lib/bootstrap.min.css">
 <link rel="stylesheet" href="/web/css/app.css">
 </head>
@@ -17,6 +19,13 @@
       <input id="devSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
       <label class="small text-secondary" data-i18n="limit_label">数量</label><select id="devLimit" class="form-select form-select-sm w-auto"><option value="20">20</option><option value="50" selected>50</option><option value="100">100</option><option value="200">200</option></select>
       <button id="devBatchDel" class="btn btn-sm btn-outline-danger" disabled data-i18n="batch_delete">批量删除</button>
+      <span class="small text-nowrap" data-i18n="dv_autostart">开机自启</span>
+      <button id="devAutoOn" class="btn btn-sm btn-success" data-i18n="global_on_all">全部开启</button>
+      <button id="devAutoOff" class="btn btn-sm btn-danger" data-i18n="global_off_all">全部关闭</button>
+      <span class="small text-nowrap" data-i18n="col_diag">诊断入口</span>
+      <button id="devDiagOn" class="btn btn-sm btn-success" data-i18n="global_on_all">全部开启</button>
+      <button id="devDiagOff" class="btn btn-sm btn-danger" data-i18n="global_off_all">全部关闭</button>
+      <button id="devGlobalUpgrade" class="btn btn-sm btn-primary" data-i18n="upgrade_global">全局升级客户端</button>
       <span id="devMsg" class="small text-danger"></span>
     </div>
     <div class="table-responsive">
@@ -29,6 +38,7 @@
           <th data-i18n="col_appver">客户端版本</th>
           <th data-i18n="col_status">状态</th>
           <th data-i18n="col_lastseen">最后在线</th>
+          <th data-i18n="col_autostart">开机自启</th>
           <th data-i18n="col_diag">诊断入口</th>
           <th data-i18n="col_actions">操作</th>
         </tr></thead>

@@ -1,6 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 尺寸按设计稿换算：电视界面宽 960dp，设计稿 1cqw = 9.6dp -->
+<!-- 尺寸按设计稿换算：设备界面宽 960dp，设计稿 1cqw = 9.6dp -->
 <resources>
+    <!-- 应用主题：窗口底色跟随当前深浅（bb_bg 走 values/values-night，手动模式经
+         attachBaseContext 改写 uiMode 后限定符随之切换）。原 Theme.DeviceDefault
+         是深色主题，windowBackground 为黑，安卓 9 上切换语言/主题 recreate 时
+         新窗口先露主题底色，闪一下黑屏。 -->
+    <style name="AppTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/bb_bg</item>
+        <item name="android:statusBarColor">@color/bb_bg</item>
+        <item name="android:navigationBarColor">@color/bb_bg</item>
+        <item name="android:windowLightStatusBar">@bool/bb_light_bars</item>
+    </style>
+
     <style name="Btn">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
@@ -25,7 +36,7 @@
     </style>
 
     <!-- 图标按钮：获得焦点时只由圆变白、文字变亮、整体放大来表示，整块不加底色和外圈
-         （设计稿是“浅底 + 白圈 + 白圆”三层，用户在电视上看觉得和其他按钮风格不一致、太突兀） -->
+         （设计稿是“浅底 + 白圈 + 白圆”三层，用户在设备上看觉得和其他按钮风格不一致、太突兀） -->
     <style name="IconBtn">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
@@ -69,6 +80,6 @@
         <item name="android:drawablePadding">5dp</item>
         <item name="android:gravity">center_vertical</item>
         <item name="android:textSize">11.5sp</item>
-        <item name="android:textColor">#FF8E8E93</item>
+        <item name="android:textColor">@color/bb_muted</item>
     </style>
 </resources>

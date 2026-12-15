@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 设置页“遥控方式”的选项卡片（设计稿“选择遥控方式”）：activated = 当前选中，蓝框深蓝底；获得焦点时提亮 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_activated="true" android:state_focused="true">
+        <shape>
+            <corners android:radius="17dp" />
+            <solid android:color="#330A84FF" />
+            <stroke android:width="2dp" android:color="#FF2997FF" />
+        </shape>
+    </item>
+    <item android:state_activated="true">
+        <shape>
+            <corners android:radius="17dp" />
+            <solid android:color="#1A0A84FF" />
+            <stroke android:width="2dp" android:color="#FF2997FF" />
+        </shape>
+    </item>
+    <item android:state_focused="true">
+        <shape>
+            <corners android:radius="17dp" />
+            <solid android:color="#29FFFFFF" />
+        </shape>
+    </item>
+    <item>
+        <shape>
+            <corners android:radius="17dp" />
+            <solid android:color="#0FFFFFFF" />
+        </shape>
+    </item>
+</selector>

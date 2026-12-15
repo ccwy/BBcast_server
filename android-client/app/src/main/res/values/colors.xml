@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 窗口底色与 BbTheme.bg 一致：主题 windowBackground 用它，recreate 重建时不闪黑 -->
+    <color name="bb_bg">#FFDFE3E9</color>
+    <bool name="bb_light_bars">true</bool>
+    <color name="bb_text">#FF111113</color>
+    <color name="bb_muted">#FF2C2C2E</color>
+    <color name="bb_red">#FF991B1B</color>
+</resources>

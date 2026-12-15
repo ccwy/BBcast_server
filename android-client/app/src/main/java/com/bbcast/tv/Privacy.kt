@@ -8,13 +8,13 @@ import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * 导出诊断前去掉隐私：诊断文件是给用户贴到公开 issue 里的。
- * 名称（电视名、Wi-Fi 名、已授权/被拒/已移除设备名、局域网里别的电视名）换成 <名称>，IPv4 只留前两段。
+ * 名称（设备名、Wi-Fi 名、已授权/被拒/已移除设备名、局域网里别的设备名）换成 <名称>，IPv4 只留前两段。
  * 令牌、配对码、IP 控制密钥本来就不进诊断。
  */
 object Privacy {
     private val ipv4 = Regex("""(?<![\d.])(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}(?![\d.])""")
 
-    /** 应用名先换成占位，免得电视名恰好是它的一部分（模拟器的电视名就叫“BB”）时把应用名也换掉 */
+    /** 应用名先换成占位，免得设备名恰好是它的一部分（模拟器的设备名就叫“BB”）时把应用名也换掉 */
     private const val APP = "BB Cast"
     private const val APP_HOLD = "\u0000APP\u0000"
 
@@ -29,7 +29,7 @@ object Privacy {
 
     fun scrub(text: String, names: Collection<String>): String {
         var s = text.replace(APP, APP_HOLD)
-        // 长的先换：“客厅电视 (2)”里含“客厅电视”；前后不紧邻包名和路径字符，避免电视名叫“tv”时把 com.bbcast.tv 换掉
+        // 长的先换：“客厅设备 (2)”里含“客厅设备”；前后不紧邻包名和路径字符，避免设备名叫“tv”时把 com.bbcast.tv 换掉
         for (n in names.filter { it.isNotBlank() }.distinct().sortedByDescending { it.length }) {
             s = Regex("(?<![A-Za-z0-9_./])${Regex.escape(n)}(?![A-Za-z0-9_./])").replace(s, "<名称>")
         }

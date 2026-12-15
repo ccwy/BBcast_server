@@ -1,6 +1,6 @@
 // 相机页：设备相机实时预览（WS 帧）、拍照/录像并保存到服务端媒体库、浏览与删除。
 import { $, fmtTime, fmtSize } from '../core/dom.js';
-import { postData, friendlyError } from '../core/remote.js';
+import { postData, friendlyError, permGranted } from '../core/remote.js';
 import { api } from '../core/auth.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
@@ -12,7 +12,7 @@ import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, b
 
 mountNav('camera');
 
-const state = { preview: false, recording: false, items: [], gotFrame: false };
+const state = { preview: false, recording: false, items: [], gotFrame: false, permDenied: false, permKnown: false };
 let camQuery = '';
 const camSelected = new Set();
 const camRows = () => {
@@ -28,33 +28,46 @@ const msg = s => { const el = $('#camMsg'); if (el) el.textContent = s; };
 const currentDevice = () => devState.list.find(d => d.id === devState.currentId);
 const facing = () => ($('#camFacing') && $('#camFacing').value === 'front') ? 'front' : 'back';
 
-// 无设备 / 设备离线 / 权限异常：和短信页等页面一样，提示写在操作栏后面的消息位置（不再单独一条 alert 横幅）
+// 无设备 / 设备离线 / 权限异常：与通讯录页一致，提示写在工具栏红色小字消息位置
 function renderNotice(extra) {
   const dev = currentDevice();
   let text = extra || '';
   if (!text) {
-    if (!devState.list.length || !dev) text = t('camera_no_device');
-    else if (!dev.online) text = t('camera_device_offline');
+    if (!devState.list.length || !dev) text = t('err_no_device');
+    else if (!dev.online) text = t('err_device_offline');
+    // 无相机权限与通讯录页同款红色小字常驻提示，不被按钮状态刷新清掉
+    else if (state.permDenied && !state.preview) text = t('camera_perm_tip');
   }
   const el = $('#camMsg');
   if (el) el.textContent = text;
-  const usable = !!(dev && dev.online);
-  // 拍照/录像必须先开启预览；录像中预览保持可见，停止录像按钮可用
+  const usable = !!(dev && dev.online) && state.permKnown && !state.permDenied;
+  // 拍照/录像必须先开启预览；已开启的预览/录像停止按钮保留可用
   const previewBtn = $('#camPreviewBtn');
-  if (previewBtn) previewBtn.disabled = !usable || state.recording;
+  if (previewBtn) previewBtn.disabled = state.recording || (!state.preview && !usable);
   const shot = $('#camShot');
   if (shot) shot.disabled = !usable || !state.preview || state.recording;
   const rec = $('#camRec');
-  if (rec) rec.disabled = !usable || (!state.preview && !state.recording);
+  if (rec) rec.disabled = !state.recording && (!usable || !state.preview);
   const facing = $('#camFacing');
   if (facing) facing.disabled = !usable || state.recording;
 }
 
-// 权限类错误统一显示在页面顶部提示条
+// 权限类错误与通讯录页同款：工具栏红色小字
 function showCameraError(e) {
   const f = friendlyError(e);
-  msg(f);
-  if (/权限|permission|未授予|授权/i.test(f)) renderNotice(f);
+  if (f === t('camera_perm_tip') || f === t('err_permission')) { state.permDenied = true; state.permKnown = true; }
+  renderNotice(f);
+}
+
+let permCheckBusy = false;
+async function refreshPermTip() {
+  if (permCheckBusy) return;
+  permCheckBusy = true;
+  try {
+    const g = await permGranted('camera');
+    if (g !== null) { state.permKnown = true; state.permDenied = !g; }
+    renderNotice();
+  } finally { permCheckBusy = false; }
 }
 
 function waitFrame(ms) {
@@ -133,6 +146,7 @@ async function togglePreview() {
       // 首次使用会在设备上弹出相机授权，等待时间要覆盖授权 + 相机启动首帧
       await waitFrame(45000);
       state.preview = true;
+      state.permDenied = false; state.permKnown = true;
       msg(t('camera_previewing'));
       renderNotice();
     }
@@ -147,7 +161,7 @@ async function togglePreview() {
     showCameraError(e);
     updateButtons();
   } finally {
-    btn.disabled = false;
+    updateButtons();
   }
 }
 
@@ -180,7 +194,7 @@ setInterval(async () => {
   } catch (e) {
     showCameraError(e);
   } finally {
-    btn.disabled = false;
+    updateButtons();
   }
 }
 
@@ -223,7 +237,7 @@ setInterval(async () => {
   } catch (e) {
     showCameraError(e);
   } finally {
-    btn.disabled = false;
+    updateButtons();
   }
 }
 
@@ -355,13 +369,14 @@ $('#camBatchDel').onclick = async () => {
 };
 $('#camRec').onclick = toggleRecord;
 onLangChange(() => { updateButtons(); renderMedia(); renderNotice(); });
-onDevicesChange(() => renderNotice());
+onDevicesChange(() => { renderNotice(); refreshPermTip(); });
 window.addEventListener('beforeunload', () => { if (state.preview) postData('/api/camera/preview', { on: false }).catch(() => {}); sock.close(); });
 
 await initI18n();
 updateButtons();
 await fetchDevices();
 renderNotice();
+refreshPermTip();
 await loadMedia();
 // 已保存媒体实时自动刷新：文件夹有变动时卡片自动更新（5 秒轮询，签名不变不重绘）
 setInterval(async () => {

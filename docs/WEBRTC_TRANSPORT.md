@@ -70,7 +70,7 @@ Go 服务端把 `data.type` 提升为 `rtc_answer` / `rtc_ice` / `rtc_state` / `
 
 - `ctl`：有序可靠；第一条消息 `{"type":"auth","token":"..."}`，设备校验通过回 `auth_ok`；
 - `video`：无序，`maxPacketLifeTime: 220`；
-- `audio`：无序，`maxPacketLifeTime: 80`；8 字节头 `sampleRate u32 LE | sequence u32 LE` + PCM16LE 单声道，RTC 未就绪时自动回退 WSS 二进制 PCM 帧（`[3][flags][sampleRate u32 LE][PCM16LE]`），不再 Base64。
+- `audio`：无序，`maxPacketLifeTime: 80`；8 字节头 `sampleRate u32 LE | sequence u32 LE` + PCM16LE 单声道，RTC 未就绪时自动回退 WSS 二进制 PCM 帧（`[3][flags][sampleRate u32 LE][PCM16LE]`），不再 Base64；
 
 视频帧按 15,000 字节切片，每片 22 字节头：
 
@@ -170,10 +170,11 @@ relay 端口范围固定而不是随机，就是为了让这层端口映射可�
    - 自动模式：立即发 `video_route: ws`，设备切回 WS 并请求关键帧；浏览器销毁旧连接，按 1s/2s/3s 退避重新 offer，最多 3 次；全部失败后保持 WS 中继，页面不会黑屏。
    - 强制 WebRTC：徽标变红并显示失败原因，**不偷偷回退 WS**，避免误判实际传输路径；用户可切回自动或仅 WS。
    - 仅 WS：不创建 PeerConnection，设备始终走 WS。
-7. 连接成功后用 `getStats` 读取选中的 candidate pair，徽标显示实际路径：
-   - `WebRTC 局域网直连`（host/host）
-   - `WebRTC 公网 P2P`（srflx/prflx）
+7. 连接成功后用 `getStats` 读取 `transport.selectedCandidatePairId` 指向的 candidate pair，徽标显示实际路径：
+   - `WebRTC 局域网直连`（host/host 且双方地址均为私网/链路本地/ULA/mDNS；公网 IPv6/IPv4 直接配在网卡上时也是 host，不能只看类型）
+   - `WebRTC 公网 P2P`（srflx/prflx，或 host/host 但任一地址为公网地址）
    - `WebRTC 中继（TURN）`（relay）
+   - 地址范围无法确认时只显示 `WebRTC 直连`，不误报局域网
 8. 左侧诊断日志会记录浏览器侧 `[连接]`、`[传输]`、`[采集]`、`[WebRTC]` 事件，以及设备侧 `[WebRTC]`、`[采集]`、`[连接]` 日志，便于区分“信令没通”“ICE 没通”“设备没起采集”。
 
 ## 6. 安全

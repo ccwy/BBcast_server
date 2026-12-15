@@ -37,12 +37,14 @@ class AgentService : Service() {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
             Diag.log("[崩溃] 后台任务异常（已拦截不闪退）：${e.javaClass.name}: ${e.message}")
-            Diag.log(android.util.Log.getStackTraceString(e).lineSequence().take(12).joinToString("\n"))
+            Diag.log("[崩溃] 异常堆栈：\n" + android.util.Log.getStackTraceString(e).lineSequence().take(12).joinToString("\n"))
         },
     )
     private var client: AgentClient? = null
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
+    /** 握手看门狗：connect 后 15 秒未收到 welcome 验签成功即判失败重连，防 connecting 守卫永久卡死 */
+    private var handshakeWatchdog: Job? = null
     /** 首次断线时间：10 分钟内每 10 秒重连，超过 10 分钟改为每 30 秒。 */
     @Volatile private var downSince = 0L
     /** 连续连接失败次数：服务端重建/数据重置后旧 deviceId 会一直握手失败，需要重新入网 */
@@ -54,6 +56,16 @@ class AgentService : Service() {
     @Volatile private var connEpoch = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private var lastLocaleTag: String? = null
+
+    /** 系统语言切换：Activity 由系统重建，服务不重建，手动刷新前台通知与渠道名跟随新语言 */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val tag = newConfig.locales[0].toLanguageTag()
+        if (lastLocaleTag != null && lastLocaleTag != tag) startForegroundWithTypes()
+        lastLocaleTag = tag
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -79,6 +91,7 @@ class AgentService : Service() {
         StatePublisher.start(this, { client }, scope)
         // 安装真实结果（成功/失败）回写服务端，避免网页安装记录一直停在“排队中”
         Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) }
+        NotifyStore.onClosed = { id -> client?.sendNotifyClosed(id) }
         registerNetwork()
         restoreAccessibility()
         // 保活（跨 Android 6~17）：部署周期看门狗。
@@ -110,6 +123,11 @@ class AgentService : Service() {
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        // 定位采集在 Agent 进程内跑（LocationCapture），锁屏轨迹需要 location FGS 类型保活
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         }
         val attempts: List<Int?> = if (Build.VERSION.SDK_INT >= 29) {
             listOf(fgsType, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, null)
@@ -165,8 +183,8 @@ class AgentService : Service() {
     private suspend fun autoEnroll(): Boolean {
         val base = ServerConfig.baseUrl(this)
         if (base.isEmpty()) {
-            startError = "未内置服务端域名（SERVER_DOMAIN）"
-            // 入网失败：把诊断入口显示出来，用户可以直接在电视上导出日志排查
+            startError = Msg(R.string.err_no_server_domain)
+            // 入网失败：把诊断入口显示出来，用户可以直接在设备上导出日志排查
             Diag.onEnrollFailure()
             return false
         }
@@ -176,6 +194,7 @@ class AgentService : Service() {
                 .put("name", TvState.tvName(this))
                 .put("model", Build.MODEL)
                 .put("sdk", Build.VERSION.SDK_INT)
+                .put("certFingerprint", Tls.currentCertFingerprint(this))
             val req = Request.Builder()
                 .url("$base/api/enroll")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
@@ -186,47 +205,51 @@ class AgentService : Service() {
                 }
             }
             if (code !in 200..299) {
-                startError = "入网失败：${HttpErr.message(code, txt)}"
-                Diag.result("Agent", startError!!)
+                startError = Msg(R.string.err_enroll_failed, HttpErr.messageMsg(code, txt))
+                Diag.result("后台服务", Lang.log(startError!!))
                 Diag.onEnrollFailure()
                 return false
             }
             val did = try { JSONObject(txt).optString("deviceId", "") } catch (e: Exception) { "" }
             if (did.isEmpty()) {
                 // 反向代理返回 200 的 HTML 错误页时，不要把整页内容展示出来。
-                startError = "入网失败：${HttpErr.message(code, txt)}"
-                Diag.result("Agent", startError!!)
+                startError = Msg(R.string.err_enroll_failed, HttpErr.messageMsg(code, txt))
+                Diag.result("后台服务", Lang.log(startError!!))
                 Diag.onEnrollFailure()
             } else {
                 ServerConfig.save(this, base, did)
                 startError = null
-                Diag.result("Agent", "自动入网成功 deviceId=$did")
+                Diag.result("后台服务", "自动入网成功 deviceId=$did")
                 // 顺利入网：按诊断窗口规则自动隐藏（服务端长期开启时保持）
                 Diag.onEnrollSuccess()
                 return true
             }
             return false
         } catch (e: Exception) {
-            startError = "入网失败：${HttpErr.exception(e)}"
-            Diag.result("Agent", startError!!)
+            startError = Msg(R.string.err_enroll_failed, HttpErr.exceptionMsg(e))
+            Diag.result("后台服务", Lang.log(startError!!))
             Diag.onEnrollFailure()
             return false
         }
     }
 
     @Volatile private var connecting = false
+    private val connLock = Any()
     private fun connect() {
-        if (connecting || client?.isConnected() == true) return
-        connecting = true
+        val epoch: Int
+        synchronized(connLock) {
+            if (connecting || client?.isConnected() == true) return
+            connecting = true
+            epoch = ++connEpoch
+        }
         if (!ServerConfig.isConfigured(this)) {
-            if (startError == null) startError = "尚未入网（自动入网未完成）：请检查服务端域名与网络"
+            if (startError == null) startError = Msg(R.string.err_not_enrolled)
             connected = false
-            Diag.result("Agent", startError!!)
+            Diag.result("后台服务", Lang.log(startError!!))
             startEnrollRetry()
             connecting = false
             return
         }
-        val epoch = ++connEpoch
         Diag.log("[连接] 正在连接中心服务端 ${ServerConfig.baseUrl(this)}（WSS/TLS，device=${ServerConfig.deviceId(this)}）")
         val c = AgentClient(
             applicationContext,
@@ -234,13 +257,17 @@ class AgentService : Service() {
             { ServerConfig.deviceId(this) },
             object : AgentClient.Listener {
                 override fun onOpen() {
-                    connecting = false
-                    if (epoch != connEpoch) return
+                    synchronized(connLock) {
+                        if (epoch != connEpoch) return // 旧连接迟到回调不能清新连接的 connecting 守卫
+                        connecting = false
+                    }
+                    handshakeWatchdog?.cancel()
                     downSince = 0L
                     closeCount = 0
                     startError = null
                     connected = true
-                    Diag.result("Agent", "已连接中心服务端（WSS/TLS）")
+                    Diag.onConnectSuccess()
+                    Diag.result("后台服务", "已连接中心服务端（WSS/TLS）")
                     Diag.log("[连接] 链路已建立：设备 -> 服务端 WebSocket（WSS/TLS）")
                     ensureUsbDebuggingDirect()
                     // 把本机仍进行中的安装状态补报给服务端，修复重连后网页一直显示“排队中”
@@ -293,49 +320,86 @@ class AgentService : Service() {
                     }
                 }
 
-                // 浏览器实时对讲：服务端下发的二进制 PCM16，直接写扬声器，不再 Base64 解码。
-                override fun onAudioBinary(pcm: ByteArray, sampleRate: Int) {
-                    AudioPlayer.write(pcm, sampleRate)
+                // 浏览器实时对讲：AAC 裸帧先解码，PCM 直接写扬声器，不再 Base64 解码。
+                override fun onAudioBinary(data: ByteArray, sampleRate: Int, flags: Int) {
+                    if (flags and 1 != 0) AacTalkDecoder.write(data, sampleRate)
+                    else AudioPlayer.write(data, sampleRate)
                 }
 
-                // 服务端下发诊断入口开关：只控制电视上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
-                override fun onConfig(diag: Boolean?, diagLogLines: Int) {
+                // 服务端下发诊断入口开关：只控制设备上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
+                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?) {
                     if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
-                    if (diag == null) return
+                    if (addrInput != null) {
+                        val wasVisible = ServerConfig.addrInputVisible(this@AgentService)
+                        // 服务端显式开启（地址页点击，带 force）或状态由隐藏变显示：清本地临时隐藏，重新显示；
+                        // 握手 cfg 重放同一显示状态不带 force，不清临时隐藏，确认保存后的隐藏不被重连顶掉
+                        if (addrInput && (addrInputForce || !ServerConfig.serverAddrInputShow(this@AgentService))) {
+                            ServerConfig.clearAddrInputTempHide()
+                        }
+                        ServerConfig.setServerAddrInputShow(this@AgentService, addrInput)
+                        if (wasVisible != ServerConfig.addrInputVisible(this@AgentService)) {
+                            Diag.log("[地址] 服务端${if(addrInput)"显示" else "隐藏"}客户端地址输入框")
+                        }
+                    }
+                    if (certPick != null) {
+                        val wasVisible = ServerConfig.certPickVisible(this@AgentService)
+                        if (certPick && (certPickForce || !ServerConfig.serverCertPickShow(this@AgentService))) {
+                            ServerConfig.clearCertPickTempHide()
+                        }
+                        ServerConfig.setServerCertPickShow(this@AgentService, certPick)
+                        if (wasVisible != ServerConfig.certPickVisible(this@AgentService)) {
+                            Diag.log("[证书] 服务端${if(certPick)"显示" else "隐藏"}客户端证书选择框")
+                        }
+                    }
+                    if (!serverAddr.isNullOrBlank() && ServerConfig.validateUrl(serverAddr) == null) {
+                        // 服务端下发地址同样校验：非法不落盘、不断开当前连接
+                        Diag.log("[地址] 服务端下发地址非法（${ServerConfig.urlError(serverAddr)}），已忽略不落盘：${ServerConfig.maskForLog(serverAddr)}")
+                    } else if (!serverAddr.isNullOrBlank() && ServerConfig.validateUrl(serverAddr) != ServerConfig.baseUrl(this@AgentService)) {
+                        val old=ServerConfig.baseUrl(this@AgentService)
+                        ServerConfig.saveBase(this@AgentService, serverAddr)
+                        ServerConfig.hideAddrInputTemp()
+                        Diag.log("[地址] 服务端修改连接地址：$old -> ${ServerConfig.baseUrl(this@AgentService)}，断开重连")
+                        scope.launch{ runCatching{client?.close()}; synchronized(connLock){connEpoch++;connecting=false}; connected=false; if(ServerConfig.isConfigured(this@AgentService)) connect() else startEnrollRetry() }
+                    }
+                    if (autoStart != null && AutoStart.enabled(this@AgentService) != autoStart) {
+                        AutoStart.set(this@AgentService, autoStart)
+                        Diag.log("[设置] 开机自启 " + if (autoStart) "已开启" else "已关闭")
+                    }
+                    if (diag == null) {
+                        StatePublisher.publishNow(this@AgentService, client)
+                        return
+                    }
                     val changed = Diag.setVisible(this@AgentService, diag)
                     if (changed) {
                         val word = if (diag) "显示" else "隐藏"
-                        Diag.result("Agent", "服务端${word}电视上的诊断日志入口")
+                        Diag.result("后台服务", "服务端${word}设备上的诊断日志入口")
                     }
                     StatePublisher.publishNow(this@AgentService, client)
                 }
 
-                override fun onClosed(reason: String) {
-                    connecting = false
-                    if (epoch != connEpoch) return // 已被手动重连/新连接替换，旧连接的回调不再影响状态
-                    connected = false
-                    RtcSession.detach()
-                    Diag.log("Agent 连接断开：$reason")
-                    if (downSince == 0L) downSince = System.currentTimeMillis()
-                    closeCount++
-                    // 服务端重部署/实例重建会清空设备库，旧 deviceId 将永远握手失败。
-                    // 连续失败 3 次后自动用内置域名 + 公钥重新入网（同一公钥会复用/重建设备记录）。
-                    if (closeCount >= 3 && ServerConfig.isConfigured(this@AgentService)) {
-                        closeCount = 0
-                        Diag.result("Agent", "连续连接失败，尝试重新入网…")
-                        runCatching { client?.close() }
-                        // 清掉旧 deviceId 后走入网重试循环，失败按分档间隔一直重试到成功
-                        ServerConfig.clearDevice(this@AgentService)
-                        enrollSince = 0L
-                        startEnrollRetry()
-                        return
-                    }
-                    scheduleReconnect()
+                override fun onClosed(reason: Msg, failure: Boolean) {
+                    handleClosed(epoch, reason, failure)
                 }
             },
         )
         client = c
-        c.connect()
+        try {
+            c.connect()
+        } catch (e: Exception) {
+            // connect 同步抛错（如地址未配置）此前无人重置 connecting，永久卡“正在连接”
+            handleClosed(epoch, Msg(R.string.err_connect_start, e.message ?: e.javaClass.simpleName), failure = true)
+            return
+        }
+        handshakeWatchdog?.cancel()
+        handshakeWatchdog = scope.launch {
+            delay(15_000)
+            // 服务端接受 WS 却不发 challenge/welcome、或握手帧损坏时，没有任何回调会重置守卫
+            if (epoch == connEpoch && !connected) {
+                Diag.log("[连接] 握手超时（15 秒未完成验签），断开重试")
+                runCatching { c.close() }
+                handleClosed(epoch, Msg(R.string.err_connect_timeout), failure = true)
+            }
+        }
         heartbeat?.cancel()
         heartbeat = scope.launch {
             while (isActive) {
@@ -343,6 +407,44 @@ class AgentService : Service() {
                 client?.takeIf { it.isConnected() }?.sendHeartbeat()
             }
         }
+    }
+
+    /**
+     * 连接结束统一处理（失败/超时/换证主动断开）：按 epoch 幂等，重复回调只处理一次。
+     * 所有路径都重置 connecting 守卫；失败路径递增计数、写 startError（界面不再卡“正在连接”）、
+     * 计入诊断窗口连续 3 次规则；连续 3 次失败后重新入网。
+     */
+    private fun handleClosed(epoch: Int, reason: Msg, failure: Boolean) {
+        synchronized(connLock) {
+            if (epoch != connEpoch) return
+            connEpoch++ // 作废本代，迟到/重复回调直接丢弃
+            connecting = false
+        }
+        handshakeWatchdog?.cancel()
+        connected = false
+        RtcSession.detach()
+        Diag.log("Agent 连接断开：${Lang.log(reason)}")
+        if (downSince == 0L) downSince = System.currentTimeMillis()
+        if (!failure) {
+            scheduleReconnect()
+            return
+        }
+        startError = reason
+        closeCount++
+        Diag.onConnectFailure()
+        // 服务端重部署/实例重建会清空设备库，旧 deviceId 将永远握手失败。
+        // 连续失败 3 次后自动用内置域名 + 公钥重新入网（同一公钥会复用/重建设备记录）。
+        if (closeCount >= 3 && ServerConfig.isConfigured(this)) {
+            closeCount = 0
+            Diag.result("后台服务", "连续连接失败，尝试重新入网…")
+            runCatching { client?.close() }
+            // 清掉旧 deviceId 后走入网重试循环，失败按分档间隔一直重试到成功
+            ServerConfig.clearDevice(this)
+            enrollSince = 0L
+            startEnrollRetry()
+            return
+        }
+        scheduleReconnect()
     }
 
     /**
@@ -447,13 +549,7 @@ class AgentService : Service() {
                 android.os.Handler(android.os.Looper.getMainLooper())
                     .postDelayed({ ensureUsbDebuggingDirect() }, 30000)
             }
-            if (granted && android.os.Build.VERSION.SDK_INT >= 30) {
-                // 已配对过无线调试时，写开关即可恢复 ADB 通道
-                runCatching {
-                    android.provider.Settings.Global.putInt(
-                        contentResolver, "adb_wifi_enabled", 1)
-                }
-            }
+            // 无线调试开关只由用户手动开启，开机/重连不自动打开
             if (!on && granted) {
                 val ok = android.provider.Settings.Global.putInt(
                     contentResolver, android.provider.Settings.Global.ADB_ENABLED, 1)
@@ -486,6 +582,14 @@ class AgentService : Service() {
             KeepAlive.scheduleWatchdog(this)
             stopSelf(startId)
         }
+        if (intent?.action == ACTION_ADDR_CHANGED) {
+            Diag.log("[地址] 服务器地址已变更，重新连接 ${ServerConfig.baseUrl(this)}")
+            reconnect?.cancel(); enrollJob?.cancel(); enrollSince=0L; closeCount=0
+            runCatching{client?.close()}
+            synchronized(connLock){connEpoch++;connecting=false}
+            connected=false
+            if (ServerConfig.isConfigured(this)) connect() else startEnrollRetry()
+        }
         // 被系统杀掉后尽量重启（配合看门狗 + 开机广播，跨版本提高存活率）
         return android.app.Service.START_STICKY
     }
@@ -506,6 +610,7 @@ class AgentService : Service() {
         KeepAlive.scheduleWatchdog(applicationContext)
         StatePublisher.stop()
         heartbeat?.cancel()
+        handshakeWatchdog?.cancel()
         reconnect?.cancel()
         enrollJob?.cancel()
         client?.close()
@@ -517,6 +622,8 @@ class AgentService : Service() {
     companion object {
         private const val CHANNEL = "agent"
         private const val ACTION_REFRESH_FGS = "com.bbcast.tv.REFRESH_FGS"
+        const val ACTION_ADDR_CHANGED = "com.bbcast.tv.ADDR_CHANGED"
+        fun addrChanged(ctx:Context){try{ctx.startService(Intent(ctx,AgentService::class.java).setAction(ACTION_ADDR_CHANGED))}catch(_:Exception){}}
 
         /** 权限刚授予后刷新 FGS 类型（相机/麦克风），服务未运行时忽略。 */
         fun refreshForegroundTypes(ctx: Context) {
@@ -527,7 +634,7 @@ class AgentService : Service() {
         }
 
         /** 连接/启动失败原因，主界面据此显示 */
-        @Volatile var startError: String? = null
+        @Volatile var startError: Msg? = null
 
         /** 是否已连上中心服务端（供主界面显示） */
         @Volatile var connected: Boolean = false
@@ -542,6 +649,8 @@ object ServerConfig {
     private const val PREF = "agent"
     private const val KEY_BASE = "baseUrl"
     private const val KEY_DEVICE = "deviceId"
+    private const val KEY_ADDR_INPUT = "addrInputVisible"
+    private const val KEY_CERT_PICK = "certPickVisible"
 
     /** 服务端基础地址：优先已保存值，否则回退到打包注入的 BuildConfig.SERVER_DOMAIN；自动补协议前缀并规整 IPv6 字面量 */
     fun baseUrl(ctx: Context): String {
@@ -551,27 +660,85 @@ object ServerConfig {
     }
 
     /**
-     * 规整服务端地址：缺省补 https://；IPv6 字面量补方括号（URL/OkHttp 必须是 [addr] 形式），
-     * 如 2001:db8::1 -> [2001:db8::1]、2001:db8::1:8443 -> [2001:db8::1]:8443。
+     * 校验并规整服务端地址，合法返回 "https://host[:port]"，非法返回 null（原因见 [urlError]）。
+     * 规则：只允许 https（无协议前缀时补 https，显式 http/其他协议拒绝）；拒绝 path/query/fragment
+     * （仅容忍末尾单个 "/"）、userinfo、空白/控制字符；端口须为 1-65535 纯数字；
+     * 主机为域名/IPv4/[IPv6]，裸 IPv6 字面量自动补方括号（可带端口，沿用既有识别）。
+     * 手填与服务端下发都必须先过此校验，非法不落盘。
      */
-    fun normalizeUrl(raw: String): String {
+    fun validateUrl(raw: String): String? = parseUrl(raw).first
+
+    /** 地址非法原因资源（合法返回 null），界面按设备语言显示。 */
+    fun urlErrorRes(raw: String): Int? = parseUrl(raw).second
+
+    /** 地址非法原因中文（合法返回 null），供诊断日志。 */
+    fun urlError(raw: String): String? = parseUrl(raw).second?.let { Lang.log(Msg(it)) }
+
+    /** 兼容旧调用：合法返回规整地址，非法返回空串（绝不把非法地址当可用地址返回）。 */
+    fun normalizeUrl(raw: String): String = validateUrl(raw) ?: ""
+
+    /** 日志中展示地址前脱敏：去掉 userinfo 与 query/fragment 内容，截断长度。 */
+    fun maskForLog(raw: String): String {
+        var t = raw.trim().replace(Regex("://[^/@?#]*@"), "://***@")
+        val cut = t.indexOfFirst { it == '?' || it == '#' }
+        if (cut >= 0) t = t.substring(0, cut) + "…"
+        return t.filter { it.code >= 0x20 }.take(100)
+    }
+
+    private fun parseUrl(raw: String): Pair<String?, Int?> {
         val t = raw.trim()
-        if (t.isEmpty()) return ""
-        val scheme = when {
-            t.startsWith("https://") -> "https://"
-            t.startsWith("http://") -> "http://"
-            else -> "https://"
+        if (t.isEmpty()) return null to R.string.url_err_empty
+        if (t.length > 512) return null to R.string.url_err_long
+        if (t.any { it.code <= 0x20 || it.code == 0x7f }) return null to R.string.url_err_space
+        var rest = t
+        val schemeEnd = t.indexOf("://")
+        if (schemeEnd >= 0) {
+            val scheme = t.substring(0, schemeEnd).lowercase()
+            if (scheme != "https") return null to R.string.url_err_https
+            rest = t.substring(schemeEnd + 3)
         }
-        var rest = if (t.startsWith("https://") || t.startsWith("http://")) t.substring(scheme.length) else t
-        rest = rest.trimEnd('/')
-        if (rest.isNotEmpty() && !rest.startsWith("[")) {
-            val hostPart = rest.substringBefore('/')
-            if (hostPart.count { it == ':' } >= 2) { // 多个冒号 => 疑似 IPv6 字面量；域名/ipv4:端口不会出现 >=2 个冒号
-                val bracketed = tryBracketIpv6(hostPart)
-                if (bracketed != null) rest = bracketed + rest.removePrefix(hostPart)
+        if (rest.contains('?') || rest.contains('#')) return null to R.string.url_err_query
+        if (rest.endsWith("/")) rest = rest.dropLast(1)
+        if (rest.isEmpty() || rest.contains('/')) return null to R.string.url_err_path
+        if (rest.contains('@')) return null to R.string.url_err_userinfo
+        if (rest.contains('%') || rest.contains('\\')) return null to R.string.url_err_illegal
+        // 裸 IPv6（多冒号且非方括号形式）先补方括号再统一解析
+        var authority = rest
+        if (!authority.startsWith("[") && authority.count { it == ':' } >= 2) {
+            authority = tryBracketIpv6(authority) ?: return null to R.string.url_err_ipv6
+        }
+        val host: String
+        var port: String? = null
+        if (authority.startsWith("[")) {
+            val close = authority.indexOf(']')
+            if (close <= 1) return null to R.string.url_err_ipv6
+            val inside = authority.substring(1, close)
+            val tail = authority.substring(close + 1)
+            if (tail.isNotEmpty()) {
+                if (!tail.startsWith(":")) return null to R.string.url_err_format
+                port = tail.substring(1)
+            }
+            val addr = try { java.net.InetAddress.getByName(inside) } catch (_: Exception) { null }
+            if (!inside.contains(':') || addr !is java.net.Inet6Address) return null to R.string.url_err_ipv6
+            host = "[$inside]"
+        } else {
+            val colon = authority.indexOf(':')
+            if (colon >= 0) {
+                host = authority.substring(0, colon)
+                port = authority.substring(colon + 1)
+            } else host = authority
+            if (host.isEmpty() || host.startsWith(".") || host.endsWith(".") || host.contains("..") ||
+                !host.all { it.isLetterOrDigit() || it == '.' || it == '-' || it == '_' }) {
+                return null to R.string.url_err_host
             }
         }
-        return scheme + rest
+        if (port != null) {
+            if (port.isEmpty() || !port.all { it.isDigit() }) return null to R.string.url_err_port
+            val p = port.toIntOrNull() ?: return null to R.string.url_err_port
+            if (p !in 1..65535) return null to R.string.url_err_port_range
+            return "https://$host:$p" to null
+        }
+        return "https://$host" to null
     }
 
     /** 把 IPv6 主机（可带端口）加方括号；非 IPv6 返回 null。仅在已确认含多个冒号时调用，避免对域名做 DNS 解析 */
@@ -603,10 +770,68 @@ object ServerConfig {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().remove(KEY_DEVICE).apply()
     }
 
+    fun hasBuiltIn(): Boolean = BuildConfig.SERVER_DOMAIN.isNotBlank()
+
+    /**
+     * 地址输入框显隐分两层，避免互相覆盖：
+     * - 服务端显隐状态持久化在 KEY_ADDR_INPUT，只由服务端 cfg 下发写入，是最终依据；
+     * - 客户端点「确认」保存后只做进程内临时隐藏（不落盘、不改服务端状态），
+     *   服务端再次显式开启（cfg 带 addrInputForce，或状态由隐藏变显示）时清掉临时隐藏重新显示。
+     * 旧逻辑确认与服务端共用同一开关：确认写 false 后服务端仍记为显示、不会重发 true，输入框再也打不开。
+     */
+    @Volatile private var addrInputTempHidden = false
+    fun hideAddrInputTemp() { addrInputTempHidden = true }
+    fun clearAddrInputTempHide() { addrInputTempHidden = false }
+
+    /** 服务端下发的显隐状态（持久化原值，不含本地临时隐藏） */
+    fun serverAddrInputShow(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_ADDR_INPUT, false)
+
+    fun addrInputVisible(ctx: Context): Boolean {
+        // 无可用地址（未内置/未保存/已保存值非法）时必须显示，否则无从入网（服务端此时也连不上、无法下发显隐）
+        if (baseUrl(ctx).isEmpty()) return true
+        return serverAddrInputShow(ctx) && !addrInputTempHidden
+    }
+
+    /** 只供服务端 cfg 下发调用；客户端本地操作不得写这个开关 */
+    fun setServerAddrInputShow(ctx: Context, v: Boolean) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_ADDR_INPUT, v).apply()
+    }
+    /**
+     * 证书选择框显隐同地址输入框两层逻辑：服务端状态持久化只由 cfg 写入；
+     * 本地导入成功后只进程内临时隐藏，服务端再次显式开启（certPickForce 或状态
+     * 由隐藏变显示）清临时隐藏重新显示。无任何证书来源（打包未内置且未导入）时
+     * 强制显示，否则无从导入、无法验签入网（服务端此时也连不上、无法下发显隐）。
+     */
+    @Volatile private var certPickTempHidden = false
+    fun hideCertPickTemp() { certPickTempHidden = true }
+    fun clearCertPickTempHide() { certPickTempHidden = false }
+    fun serverCertPickShow(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_CERT_PICK, false)
+    fun certPickVisible(ctx: Context): Boolean {
+        if (!Tls.hasAnyCertSource(ctx)) return true
+        return serverCertPickShow(ctx) && !certPickTempHidden
+    }
+    /** 只供服务端 cfg 下发调用；客户端本地操作不得写这个开关 */
+    fun setServerCertPickShow(ctx: Context, v: Boolean) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_CERT_PICK, v).apply()
+    }
+    /** 保存服务端地址：先校验，非法不落盘并记诊断日志，返回是否已保存。 */
+    fun saveBase(ctx: Context, baseUrl: String): Boolean {
+        val v = validateUrl(baseUrl)
+        if (v == null) {
+            Diag.log("[地址] 服务器地址非法（${urlError(baseUrl)}），不落盘：${maskForLog(baseUrl)}")
+            return false
+        }
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY_BASE, v).apply()
+        return true
+    }
     fun save(ctx: Context, baseUrl: String, deviceId: String) {
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-            .putString(KEY_BASE, normalizeUrl(baseUrl))
+        val e = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putString(KEY_DEVICE, deviceId)
-            .apply()
+        val v = validateUrl(baseUrl)
+        if (v == null) Diag.log("[地址] 入网地址非法（${urlError(baseUrl)}），不落盘：${maskForLog(baseUrl)}")
+        else e.putString(KEY_BASE, v)
+        e.apply()
     }
 }

@@ -15,7 +15,7 @@
         android:layout_height="29dp"
         android:gravity="center_vertical"
         android:text="@string/set_title"
-        android:textColor="#FFF5F5F7"
+        android:textColor="@color/bb_text"
         android:textSize="14.5sp"
         android:textStyle="bold" />
 
@@ -69,7 +69,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/set_devices"
-                    android:textColor="#FFF5F5F7"
+                    android:textColor="@color/bb_text"
                     android:textSize="19sp"
                     android:textStyle="bold" />
 
@@ -90,7 +90,7 @@
                     android:gravity="center"
                     android:padding="11dp"
                     android:text="@string/btn_regen_qr"
-                    android:textColor="#FFFF453A"
+                    android:textColor="@color/bb_red"
                     android:textSize="13sp"
                     android:textStyle="bold" />
 
@@ -100,7 +100,7 @@
                     android:layout_marginTop="6dp"
                     android:paddingStart="13dp"
                     android:text="@string/set_regen_note"
-                    android:textColor="#FF8E8E93"
+                    android:textColor="@color/bb_muted"
                     android:textSize="11sp" />
             </LinearLayout>
             </FrameLayout>

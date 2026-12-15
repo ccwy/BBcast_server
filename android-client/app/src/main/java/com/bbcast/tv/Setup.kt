@@ -20,9 +20,9 @@ import android.widget.Toast
 import kotlin.concurrent.thread
 
 /**
- * 首次引导的前三步：无障碍、安装应用、定位（远程输入不再依赖电视输入法，走无障碍写文本）。
- * 每步：做什么用、现在的状态、去设置的按钮；这台电视没有对应设置页时，显示电脑上执行的 ADB 命令。
- * 本机调试已打开时，无障碍多一个“用 ADB 一键设置”（有的电视里开关用遥控器拨不动）。
+ * 首次引导的前三步：无障碍、安装应用、定位（远程输入不再依赖设备输入法，走无障碍写文本）。
+ * 每步：做什么用、现在的状态、去设置的按钮；这台设备没有对应设置页时，显示电脑上执行的 ADB 命令。
+ * 本机调试已打开时，无障碍多一个“用 ADB 一键设置”（有的设备里开关用遥控器拨不动）。
  */
 object Setup {
     class Step(
@@ -115,7 +115,7 @@ object Setup {
             R.drawable.ic_access, Ui.TEAL,
             ::accessibilityOn,
             { ctx -> ctx.getString(when { accessibilityOn(ctx) -> R.string.g_on; accessibilityCrashed(ctx) -> R.string.chk_a11y_crashed; else -> R.string.g_not_on }) },
-            R.string.g_open_a11y_settings to { _ -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
+            R.string.g_open_a11y_settings to { ctx -> AccessibilitySettingsDetail.explicitIntent(ctx) },
             listOf(Triple(R.string.g_adb_on, { act -> viaAdb(act, R.string.g_adb_on_what) { Adb.enableAccessibility(it) } }, ::adbOn)),
             "adb shell settings put secure enabled_accessibility_services com.bbcast.tv/.BbAccessibilityService && adb shell settings put secure accessibility_enabled 1",
         ),
@@ -167,12 +167,19 @@ object Setup {
             parent.addView(Ui.text(act, act.getString(step.note), 12f, 0xFFC7C7CC.toInt()), Ui.wrap(act, top = 12f))
             // 不裁子控件：获得焦点的按钮放大 4%，第一个按钮贴着左边，会被裁掉一截
             val buttons = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false }
-            // 设置页在不在由系统决定（部分电视盒子没有），找不到时不放按钮，改为给出 ADB 命令
-            val intent = step.settings?.second?.invoke(act)
-            val settings = if (intent != null && intent.resolveActivity(act.packageManager) != null) {
-                Ui.button(act, act.getString(step.settings.first)) {
+            // 设置页在不在由系统决定（部分设备盒子没有），找不到时不放按钮，改为给出 ADB 命令
+            val rawIntent = step.settings?.second?.invoke(act)
+            val intent = if (rawIntent != null && rawIntent.resolveActivity(act.packageManager) == null &&
+                rawIntent.component?.packageName == "com.android.settings")
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS) else rawIntent
+            val settingsPair = step.settings
+            val settings = if (intent != null && settingsPair != null &&
+                intent.resolveActivity(act.packageManager) != null) {
+                Ui.button(act, act.getString(settingsPair.first)) {
                     Diag.log("[引导] 打开设置：${act.getString(step.title)}")
-                    act.startActivity(intent)
+                    try { act.startActivity(intent) } catch (_: Exception) {
+                        runCatching { act.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    }
                 }.also { buttons.addView(it) }
             } else null
             extras = step.extra.map { (label, run, show) ->

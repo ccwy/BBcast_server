@@ -1,0 +1,242 @@
+package httpserver
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"sync"
+	"time"
+)
+
+// 采集兜底：前端切页/切设备/退出时已补发停止指令（pagehide beacon），但会话过期被
+// 401 踢到登录页时 beacon 无权发送，浏览器崩溃/断网时也发不出来，设备采集会残留。
+// 服务端因此记录每台设备的采集状态（模式 + 音频），当最后一个绑定该设备的浏览器
+// WS 断开、且宽限期内没有新观看者连回时，下发 screen_stop 兜底停止。
+//
+// 观看者判据是「该租户下绑定该设备的浏览器 WS 数」：WS 在握手时绑定会话当前设备，
+// 多个浏览器/标签同时看同一设备时任一在线都不停。其它页面（相机/定位等）的 WS
+// 也算观看者——宁可晚停，不误停别人正在看的采集；等所有标签都关掉后仍会停。
+//
+// 停止指令只发 screen_stop 一条：设备端它连带停看屏、虚拟屏与音频
+// （CommandRouter screen_stop），且未运行时各 stop 均不记日志、无副作用，
+// 因此不需要按模式拼全套停止指令，正常 beacon 已停时也不会重复刷日志
+// （beacon 成功会清掉这里的记录，兜底根本不会触发）。
+
+// captureStopGrace 最后一个观看者断开后等待重连的宽限期。前端 WS 断开后固定
+// 1.5s 重连（webassets/js/features/ws.js），10s 约容 6 次重连尝试，
+// 短暂断网/代理抖动恢复后观看者连回即取消兜底，不误停正在看的采集。
+const captureStopGrace = 10 * time.Second
+
+type captureState struct {
+	tenant string
+	mode   string // screen / shot / virtual，空表示只有音频
+	audio  bool
+	// deferLogged 服务端录音期间推迟兜底只记一次日志，避免每轮宽限期刷屏。
+	deferLogged bool
+}
+
+func (st *captureState) active() bool { return st.mode != "" || st.audio }
+
+func (st *captureState) describe() string {
+	label := map[string]string{"screen": "屏幕采集", "shot": "看屏", "virtual": "虚拟屏"}[st.mode]
+	if st.audio {
+		if label != "" {
+			label += "+音频"
+		} else {
+			label = "音频"
+		}
+	}
+	return label
+}
+
+type captureGuard struct {
+	srv   *Server
+	grace time.Duration
+	// sendStop 下发停止指令；默认走 hub.Request 等设备确认，测试可替换。
+	sendStop func(deviceID string) error
+
+	mu     sync.Mutex
+	states map[string]*captureState
+	timers map[string]*time.Timer
+}
+
+func (s *Server) capture() *captureGuard {
+	s.captureOnce.Do(func() {
+		s.captureGuard = &captureGuard{
+			srv:    s,
+			grace:  captureStopGrace,
+			states: make(map[string]*captureState),
+			timers: make(map[string]*time.Timer),
+		}
+		s.captureGuard.sendStop = func(deviceID string) error {
+			_, err := s.H.Request(context.Background(), deviceID, "screen_stop", map[string]any{}, 5*time.Second)
+			return err
+		}
+	})
+	return s.captureGuard
+}
+
+// noteOp 记录一条已下发的采集指令对设备状态的影响。delivered 表示指令确实送达
+// 设备（中继 HTTP 200 / WS 转发成功）；未送达的停止指令不清记录，留给兜底重试。
+func (s *Server) noteCaptureOp(tenant, deviceID, op string, delivered, ok bool, data json.RawMessage) {
+	if deviceID == "" || !delivered {
+		return
+	}
+	g := s.capture()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	st := g.states[deviceID]
+	ensure := func() *captureState {
+		if st == nil {
+			st = &captureState{tenant: tenant}
+			g.states[deviceID] = st
+		}
+		return st
+	}
+	switch op {
+	case "screen_start", "screen_shot_start", "screen_virtual_start":
+		if !ok {
+			return
+		}
+		mode := map[string]string{
+			"screen_start": "screen", "screen_shot_start": "shot", "screen_virtual_start": "virtual",
+		}[op]
+		// screen_start 采集不可用时设备自动回退看屏，响应 mode=shot。
+		var d struct {
+			Mode string `json:"mode"`
+		}
+		if json.Unmarshal(data, &d) == nil && d.Mode == "shot" {
+			mode = "shot"
+		}
+		ensure().mode = mode
+		g.cancelTimerLocked(deviceID) // 新采集已开启，旧的待停兜底作废
+	case "audio_start":
+		if !ok {
+			return
+		}
+		// 设备端 audio_start 失败时 ok 仍为 true、started=false，不能误记在采。
+		var d struct {
+			Started *bool `json:"started"`
+		}
+		if json.Unmarshal(data, &d) == nil && d.Started != nil && !*d.Started {
+			return
+		}
+		ensure().audio = true
+		g.cancelTimerLocked(deviceID)
+	case "screen_stop":
+		delete(g.states, deviceID)
+		g.cancelTimerLocked(deviceID)
+	case "screen_shot_stop":
+		if st != nil && st.mode == "shot" {
+			st.mode = ""
+		}
+	case "screen_virtual_stop":
+		// 设备端该指令停的是 ScreenStreamer，屏幕采集与虚拟屏都停（音频/看屏不动）。
+		if st != nil && (st.mode == "virtual" || st.mode == "screen") {
+			st.mode = ""
+		}
+	case "audio_stop":
+		if st != nil {
+			st.audio = false
+		}
+	default:
+		return
+	}
+	if st = g.states[deviceID]; st != nil && !st.active() {
+		delete(g.states, deviceID)
+		g.cancelTimerLocked(deviceID)
+	}
+}
+
+// browserGone 浏览器 WS 断开后调用：该设备已无观看者且采集仍在跑时，
+// 宽限期后兜底停止；期间有观看者连回（browserBack）则取消。
+func (s *Server) captureBrowserGone(tenant, deviceID string) {
+	if deviceID == "" {
+		return
+	}
+	g := s.capture()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	st := g.states[deviceID]
+	if st == nil || !st.active() || st.tenant != tenant {
+		return
+	}
+	if s.H.BrowserCount(tenant, deviceID) > 0 {
+		return // 还有其它浏览器/标签在看，不能停
+	}
+	g.armTimerLocked(deviceID)
+}
+
+// browserBack 新浏览器 WS 连上该设备：取消待执行的兜底停止（重连恢复观看）。
+func (s *Server) captureBrowserBack(deviceID string) {
+	if deviceID == "" {
+		return
+	}
+	g := s.capture()
+	g.mu.Lock()
+	g.cancelTimerLocked(deviceID)
+	g.mu.Unlock()
+}
+
+// dropDevice 删除设备时清其采集状态与待执行的兜底停止定时器：
+// 设备已断开吊销，定时器再触发也下发不了停止指令。
+func (s *Server) captureDropDevice(deviceID string) {
+	g := s.capture()
+	g.mu.Lock()
+	delete(g.states, deviceID)
+	g.cancelTimerLocked(deviceID)
+	g.mu.Unlock()
+}
+
+func (g *captureGuard) armTimerLocked(deviceID string) {
+	g.cancelTimerLocked(deviceID)
+	g.timers[deviceID] = time.AfterFunc(g.grace, func() { g.fire(deviceID) })
+}
+
+func (g *captureGuard) cancelTimerLocked(deviceID string) {
+	if t, ok := g.timers[deviceID]; ok {
+		t.Stop()
+		delete(g.timers, deviceID)
+	}
+}
+
+func (g *captureGuard) fire(deviceID string) {
+	g.mu.Lock()
+	delete(g.timers, deviceID)
+	st := g.states[deviceID]
+	if st == nil || !st.active() {
+		g.mu.Unlock()
+		return
+	}
+	if g.srv.H.BrowserCount(st.tenant, deviceID) > 0 {
+		g.mu.Unlock()
+		return // 宽限期内观看者已连回
+	}
+	if g.srv.Rec != nil && g.srv.Rec.Active(deviceID) {
+		// 服务端录音靠同一路音频采集，screen_stop 会连带停掉录音；
+		// 推迟到录音结束后的下一轮再停，期间观看者连回仍可取消。
+		if !st.deferLogged {
+			st.deferLogged = true
+			log.Printf("[采集兜底] 设备 %s 无观看者但服务端录音进行中，推迟停止采集", deviceID)
+		}
+		g.armTimerLocked(deviceID)
+		g.mu.Unlock()
+		return
+	}
+	// 先摘掉记录再下发，避免与新的 start/stop 记录竞态重复下发。
+	delete(g.states, deviceID)
+	desc := st.describe()
+	g.mu.Unlock()
+
+	if err := g.sendStop(deviceID); err != nil {
+		log.Printf("[采集兜底] 设备 %s 无观看者，下发 screen_stop 失败：%v（采集可能仍在运行）", deviceID, err)
+		// 下发失败保留记录，下次观看者断开时再兜底重试，不静默当作已停。
+		g.mu.Lock()
+		if _, exists := g.states[deviceID]; !exists {
+			g.states[deviceID] = st
+		}
+		g.mu.Unlock()
+		return
+	}
+	log.Printf("[采集兜底] 设备 %s 无观看者，已下发 screen_stop 停止%s", deviceID, desc)
+}

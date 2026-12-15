@@ -36,24 +36,26 @@ object LocationCapture {
         stop()
         // 1) 定位权限：未授予时给出与其它页面一致的可读提示（否则 requestLocationUpdates 会抛 SecurityException 且无原因）
         if (!hasLocationPermission(ctx)) {
-            Diag.log("LocationCapture 启动被拒：未授予定位权限")
+            Diag.log("[定位采集] LocationCapture 启动被拒：未授予定位权限")
             throw IllegalStateException("设备未授予「定位」权限，请在设备上允许定位权限后重试")
         }
         val manager = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         if (manager == null) {
-            Diag.log("LocationCapture 不可用：系统没有定位服务")
+            Diag.log("[定位采集] LocationCapture 不可用：系统没有定位服务")
             throw IllegalStateException("设备不支持定位服务")
         }
         // 2) 定位开关：GPS/网络均关闭时提示去系统设置打开（取不到定位的常见原因）
         val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
             .filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
         if (providers.isEmpty()) {
-            Diag.log("LocationCapture 启动失败：定位开关未开启（GPS/网络均不可用）")
+            Diag.log("[定位采集] LocationCapture 启动失败：定位开关未开启（GPS/网络均不可用）")
             throw IllegalStateException("设备定位服务未开启，请在系统设置中开启定位（GPS）后重试")
         }
         lm = manager
         val l = object : LocationListener {
             override fun onLocationChanged(location: Location) {
+                // 停止后系统可能仍投递在途回调：已停/已被新监听取代时不再上报，防服务端误判仍开启
+                if (!running || listener !== this) return
                 try {
                     client.sendLocation(
                         location.latitude, location.longitude,
@@ -82,16 +84,16 @@ object LocationCapture {
                 manager.requestLocationUpdates(prov, 3000L, 0f, l, Looper.getMainLooper())
                 ok = true
             } catch (e: Exception) {
-                Diag.log("LocationCapture $prov 注册失败：${e.message}")
+                Diag.log("[定位采集] LocationCapture $prov 注册失败：${e.message}")
             }
         }
         // 3) 定位源全部注册失败：明确提示，避免网页一直停在“正在请求定位”
         if (!ok) {
             stop()
-            Diag.log("LocationCapture 启动失败：所有定位源注册失败")
+            Diag.log("[定位采集] LocationCapture 启动失败：所有定位源注册失败")
             throw IllegalStateException("设备定位启动失败，请检查定位权限或系统设置")
         }
-        Diag.log("LocationCapture 开始 ok=$ok providers=$providers")
+        Diag.log("[定位采集] LocationCapture 开始 ok=$ok providers=$providers")
         return true
     }
 
@@ -117,6 +119,6 @@ object LocationCapture {
         val l = listener; listener = null
         val manager = lm; lm = null
         try { if (l != null) manager?.removeUpdates(l) } catch (_: Exception) {}
-        Diag.log("LocationCapture 停止")
+        Diag.log("[定位采集] LocationCapture 停止")
     }
 }

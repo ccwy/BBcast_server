@@ -109,7 +109,7 @@ export function mountDiagFloat() {
       const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 48;
       const oldHeight = body.scrollHeight;
       const oldTop = body.scrollTop;
-      body.textContent = logs.slice(-((m && m.diagLogLines) || 500)).join('\n') || t('dev_wait');
+      body.textContent = logs.slice(-((m && m.diagLogLines) || 200)).join('\n') || t('dev_wait');
       if (nearBottom) body.scrollTop = body.scrollHeight;
       else body.scrollTop = Math.max(0, oldTop + (body.scrollHeight - oldHeight));
     } catch (_) { /* 轮询失败下轮再试 */ }

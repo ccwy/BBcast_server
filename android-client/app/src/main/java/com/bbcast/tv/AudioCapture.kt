@@ -8,6 +8,9 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
@@ -28,15 +31,16 @@ import kotlin.concurrent.thread
  *                 不自动退回麦克风（麦克风不是内录，静默回退只会误导排障）。
  *                 虚拟屏开启时优先屏蔽物理外放（playback-mute / output）。
  *  - "shell"    ：shell(uid 2000) 身份内录（AudioEngine），需 ADB 授权、Android 11+：
- *                   Android 13+ playback（AudioPolicy 回环复制，电视照常外放；App 可 opt-out 静音）
- *                   → output（REMOTE_SUBMIX 整机输出，电视本机静音）
+ *                   Android 13+ playback（AudioPolicy 回环复制，设备照常外放；App 可 opt-out 静音）
+ *                   → output（REMOTE_SUBMIX 整机输出，设备本机静音）
  *                   Android 11–12 output → legacy（OEM 给 shell 额外权限时才可能成的回环复制）
  *  - "shell-mute"：同 shell，但屏蔽物理外放：Android 13+ playback-mute（只回环不渲染），
  *                 Android 11–12 output 本身即静音。
  *  - "internal" ：MediaProjection 内录（AudioPlaybackCapture，API 29+，需先开屏幕共享；
  *                 只能抓 usage=media/game/unknown 且未 opt-out 的 App）
  *  - "mic"      ：麦克风（AudioRecord）
- * 统一发送 PCM16 单声道（shell 引擎内下混），采样率随帧上报。start() 返回 "ok" 或失败原因。
+ * 内录统一发送 PCM16 单声道（shell 引擎内下混）；麦克风监听/对讲（aac=true）发送
+ * AAC-LC 裸帧（flags bit0=1，64kbps），带宽约为 PCM 的 1/10，抗抖动。采样率随帧上报。
  * 实际生效来源见 [source]（如 "shell-playback" / "shell-output" / "internal" / "mic"）。
  *
  * 低延迟：每帧读约 21–23ms 小块；热路径只做最轻量的 RMS 统计。
@@ -52,9 +56,12 @@ object AudioCapture {
     @Volatile var frames: Long = 0; private set
     @Volatile var isRunning: Boolean = false; private set
     @Volatile private var forceWs: Boolean = false
+    @Volatile private var encodeAac: Boolean = false
 
     // shell 引擎连接
     private var shellSocket: Socket? = null
+    private var appCtx: Context? = null
+    private var logPath: String = ""
     private var shellOut: DataOutputStream? = null
 
     /**
@@ -67,9 +74,10 @@ object AudioCapture {
      */
     @SuppressLint("MissingPermission")
     @Synchronized
-    fun start(ctx: Context, client: AgentClient, src: String, forceWs: Boolean = false): String {
+    fun start(ctx: Context, client: AgentClient, src: String, forceWs: Boolean = false, aac: Boolean = false): String {
         stop()
         this.forceWs = forceWs
+        this.encodeAac = aac
         val sdk = Build.VERSION.SDK_INT
         val adbOk = try { Adb.isAuthorized(ctx) } catch (_: Exception) { false }
         val hasProj = ScreenCaptureService.currentProjection() != null
@@ -113,7 +121,7 @@ object AudioCapture {
                 last = r
             } else if (hasProj) {
                 // Android 10 的 MediaProjection 只能复制、屏蔽不了外放，明确打日志。
-                Diag.log("AudioCapture auto：虚拟屏下 MediaProjection 内录无法屏蔽物理外放")
+                Diag.log("[音频采集] AudioCapture auto：虚拟屏下 MediaProjection 内录无法屏蔽物理外放")
                 val r = startProjection(ctx, client)
                 if (r == "ok") return "ok"
                 last = r
@@ -123,11 +131,11 @@ object AudioCapture {
                 if (r == "ok") return "ok"
                 last = r
             }
-            Diag.log("AudioCapture auto：内录不可用($last)，不回退麦克风")
+            Diag.log("[音频采集] AudioCapture auto：内录不可用($last)，不回退麦克风")
             return last
         }
 
-        // 普通屏幕：优先保留电视外放的复制型内录，最后才用会让电视静音的整机输出。
+        // 普通屏幕：优先保留设备外放的复制型内录，最后才用会让设备静音的整机输出。
         if (sdk >= 33 && adbOk) {
             val r = tryShellModes(ctx, client, listOf("playback"), "auto")
             if (r == "ok") return "ok"
@@ -136,7 +144,7 @@ object AudioCapture {
         if (hasProj) {
             val r = startProjection(ctx, client)
             if (r == "ok") return "ok"
-            Diag.log("AudioCapture auto：MediaProjection 内录失败($r)")
+            Diag.log("[音频采集] AudioCapture auto：MediaProjection 内录失败($r)")
             last = r
             stop()
         }
@@ -151,7 +159,7 @@ object AudioCapture {
             if (r == "ok") return "ok"
             last = r
         }
-        Diag.log("AudioCapture auto：内录不可用($last)，不回退麦克风")
+        Diag.log("[音频采集] AudioCapture auto：内录不可用($last)，不回退麦克风")
         return last
     }
 
@@ -162,20 +170,40 @@ object AudioCapture {
             val r = startShell(ctx, client, mode)
             if (r == "ok") return "ok"
             last = r
-            Diag.log("AudioCapture $label：shell $mode 内录失败($r)" +
+            Diag.log("[音频采集] AudioCapture $label：shell $mode 内录失败($r)" +
                 if (mode != modes.last()) "，尝试下一模式" else "")
             stop()
         }
         return last
     }
 
-    private fun safePcm(client: AgentClient, pcm: ByteArray, length: Int, sr: Int) {
+    private fun safePcm(client: AgentClient, pcm: ByteArray, length: Int, sr: Int) =
+        safeAudio(client, pcm, length, sr, 0)
+
+    /** flags bit0=1 为 AAC 裸帧，否则 PCM16LE。 */
+    private fun safeAudio(client: AgentClient, data: ByteArray, length: Int, sr: Int, flags: Int) {
         if (length <= 0) return
-        val viaRtc = if (forceWs) false else try { RtcSession.sendAudio(pcm, length, sr) } catch (_: Exception) { false }
+        val viaRtc = if (forceWs) false else try { RtcSession.sendAudio(data, length, sr, flags) } catch (_: Exception) { false }
         if (!viaRtc) {
-            try { client.sendAudio(if (length == pcm.size) pcm else pcm.copyOf(length), sr) } catch (_: Exception) {}
+            try { client.sendAudio(if (length == data.size) data else data.copyOf(length), sr, flags) } catch (_: Exception) {}
         }
         frames++
+    }
+
+    /** 麦克风 AAC-LC 编码器（64kbps 单声道）；初始化失败返回 null，调用方明确报错不静默回退 PCM。 */
+    private fun createAacEncoder(sr: Int): MediaCodec? = try {
+        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sr, 1).apply {
+            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            setInteger(MediaFormat.KEY_BIT_RATE, 64_000)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+        }
+        MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            start()
+        }
+    } catch (e: Exception) {
+        Diag.log("[音频采集] AAC 编码器初始化失败：${e.javaClass.simpleName}: ${e.message}")
+        null
     }
 
     // ---------------- MediaProjection（AudioPlaybackCapture） ----------------
@@ -203,7 +231,7 @@ object AudioCapture {
                 .setAudioPlaybackCaptureConfig(builder.build())
                 .build()
         } catch (e: Exception) {
-            Diag.log("AudioCapture[internal] 初始化失败: ${e.javaClass.simpleName}: ${e.message}")
+            Diag.log("[音频采集] AudioCapture[internal] 初始化失败: ${e.javaClass.simpleName}: ${e.message}")
             return if (!hasRecordPerm(ctx)) "no_record_audio" else "record_init_failed"
         }
         return runRecord(ctx, client, record, SR, "internal")
@@ -231,7 +259,7 @@ object AudioCapture {
                 .setBufferSizeInBytes(buf)
                 .build()
         } catch (e: Exception) {
-            Diag.log("AudioCapture[mic] 初始化失败: ${e.javaClass.simpleName}: ${e.message}")
+            Diag.log("[音频采集] AudioCapture[mic] 初始化失败: ${e.javaClass.simpleName}: ${e.message}")
             return if (!hasRecordPerm(ctx)) "no_record_audio" else "record_init_failed"
         }
         return runRecord(ctx, client, record, SR, "mic")
@@ -263,27 +291,41 @@ object AudioCapture {
             running = false; isRunning = false
             try { record.release() } catch (_: Exception) {}
             rec = null
-            Diag.log("AudioCapture[$label] 启动失败: ${e.javaClass.simpleName}: ${e.message}")
+            Diag.log("[音频采集] AudioCapture[$label] 启动失败: ${e.javaClass.simpleName}: ${e.message}")
             return if (!hasRecordPerm(ctx)) "no_record_audio" else "record_start_failed"
         }
         // 启动后必须校验真的进入 RECORDING，否则读数恒为 0 / 静音
         if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-            Diag.log("AudioCapture[$label] 未进入 RECORDING（state=${record.recordingState}）")
+            Diag.log("[音频采集] AudioCapture[$label] 未进入 RECORDING（state=${record.recordingState}）")
             running = false; isRunning = false
             try { record.release() } catch (_: Exception) {}
             rec = null
             return "record_start_failed"
         }
+        // 只有麦克风监听/对讲走 AAC；内录（internal/shell）保持 PCM 不动。
+        val aacCodec = if (label == "mic" && encodeAac) createAacEncoder(sr) else null
+        if (label == "mic" && encodeAac && aacCodec == null) {
+            try { record.stop() } catch (_: Exception) {}
+            try { record.release() } catch (_: Exception) {}
+            running = false; isRunning = false; rec = null
+            return "aac_encoder_unavailable"
+        }
         source = label
         val readChunk = minOf(TARGET_READ_BYTES, maxOf(1024, record.bufferSizeInFrames * 4))
         worker = thread(name = "bbcast-audio-$label") {
             val chunk = ByteArray(readChunk)
+            var samplesSent = 0L
             var lastLog = System.currentTimeMillis()
             var accSq = 0L; var accN = 0L; var accFrames = 0L
             while (running) {
                 val n = try { record.read(chunk, 0, chunk.size) } catch (_: Exception) { -1 }
                 if (n > 0) {
-                    safePcm(client, chunk, n, sr)
+                    if (aacCodec != null) {
+                        feedAac(aacCodec, client, chunk, n, sr, samplesSent)
+                        samplesSent += n / 2
+                    } else {
+                        safePcm(client, chunk, n, sr)
+                    }
                     accFrames++
                     var i = 0
                     while (i + 1 < n) {
@@ -299,26 +341,66 @@ object AudioCapture {
             }
             try { if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop() } catch (_: Exception) {}
             try { record.release() } catch (_: Exception) {}
+            try { aacCodec?.stop() } catch (_: Exception) {}
+            try { aacCodec?.release() } catch (_: Exception) {}
             running = false; isRunning = false
         }
-        Diag.log("AudioCapture[$label] 开始 sr=$sr")
+        Diag.log("[音频采集] 开始 来源=$label 采样率=$sr" + if (aacCodec != null) " AAC编码" else "")
         return "ok"
+    }
+
+    /** 喂一帧 PCM 给 AAC 编码器并排空输出裸帧发送；编码器满时丢弃本帧保实时（不阻塞采集）。 */
+    private fun feedAac(codec: MediaCodec, client: AgentClient, pcm: ByteArray, n: Int, sr: Int, samplesSent: Long) {
+        try {
+            val idx = codec.dequeueInputBuffer(10_000)
+            if (idx >= 0) {
+                val buf = codec.getInputBuffer(idx)
+                if (buf != null) {
+                    buf.clear()
+                    buf.put(pcm, 0, minOf(n, buf.capacity()))
+                    codec.queueInputBuffer(idx, 0, minOf(n, buf.capacity()),
+                        samplesSent * 1_000_000L / sr, 0)
+                }
+            }
+        } catch (_: Exception) {}
+        val info = MediaCodec.BufferInfo()
+        while (true) {
+            val idx = try { codec.dequeueOutputBuffer(info, 0) } catch (_: Exception) { return }
+            if (idx < 0) return
+            try {
+                val buf = codec.getOutputBuffer(idx)
+                if (buf != null && info.size > 0 &&
+                    (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    buf.position(info.offset)
+                    buf.limit(info.offset + info.size)
+                    val frame = ByteArray(info.size)
+                    buf.get(frame)
+                    safeAudio(client, frame, frame.size, sr, 1)
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { codec.releaseOutputBuffer(idx, false) } catch (_: Exception) {}
+            }
+        }
     }
 
     // ---------------- shell 身份内录（AudioEngine: playback / output / legacy） ----------------
     private fun startShell(ctx: Context, client: AgentClient, mode: String): String {
+        appCtx = ctx.applicationContext
+        logPath = EngineLog.path(ctx, "bbcast_audio.log")
+        EngineLog.cleanupLegacy(ctx, "bbcast_audio.log")
         val port = freePort()
         val token = randomToken()
         val apk = ctx.applicationInfo.sourceDir.replace("'", "'\\''")
         val uid = ctx.applicationInfo.uid
         val inner = "CLASSPATH='$apk' app_process /system/bin --nice-name=bbcast_audio com.bbcast.tv.virtual.AudioEngine $port '$token' $uid $mode"
-        Diag.log("[AudioCapture][shell/$mode] 启动音频引擎 port=$port")
+        Diag.log("[音频采集][shell/$mode] 启动音频引擎 port=$port")
         try {
             // 先清理旧引擎，再后台拉起（与虚拟屏引擎同套路）
             Adb.exec(ctx, "for p in \$(pidof bbcast_audio 2>/dev/null); do kill \$p 2>/dev/null; done; " +
-                "(setsid sh -c \"$inner\" </dev/null >/data/local/tmp/bbcast_audio.log 2>&1 &); sleep 0.4")
+                "(setsid sh -c \"$inner\" </dev/null >'$logPath' 2>&1 &); sleep 0.4")
         } catch (e: Exception) {
-            Diag.log("[AudioCapture][shell/$mode] 引擎启动命令失败：${e.message}")
+            Diag.log("[音频采集][shell/$mode] 引擎启动命令失败：${e.message}")
             return "shell_exec_failed"
         }
 
@@ -352,7 +434,7 @@ object AudioCapture {
                             if (!hello.optBoolean("ok", false)) {
                                 val reason = hello.optString("reason", "unknown")
                                 val detail = hello.optString("detail", "")
-                                Diag.log("[AudioCapture][shell/$mode] 引擎采集失败 reason=$reason detail=$detail")
+                                Diag.log("[音频采集][shell/$mode] 引擎采集失败 reason=$reason detail=$detail")
                                 try { s.close() } catch (_: Exception) {}
                                 fetchEngineLog(ctx)
                                 return shellReason(mode, reason)
@@ -361,14 +443,14 @@ object AudioCapture {
                                 .let { if (it in 8000..48000) it else 48000 }
                             val channels = hello.optInt("channels", 1)
                             if (channels != 1) {
-                                Diag.log("[AudioCapture][shell/$mode] 引擎声道数异常 channels=$channels，按单声道处理")
+                                Diag.log("[音频采集][shell/$mode] 引擎声道数异常 channels=$channels，按单声道处理")
                             }
                             s.soTimeout = 0
                             shellSocket = s; shellOut = o
                             running = true; isRunning = true; frames = 0
                             source = "shell-$mode"
                             worker = thread(name = "bbcast-audio-shell") { shellReadLoop(input, client, sr, mode) }
-                            Diag.log("[AudioCapture][shell/$mode] 引擎就绪 sr=$sr port=$port" +
+                            Diag.log("[音频采集][shell/$mode] 引擎就绪 sr=$sr port=$port" +
                                 if (mode == "output" || mode == "playback-mute") "（已屏蔽物理外放）" else "")
                             return "ok"
                         }
@@ -376,14 +458,14 @@ object AudioCapture {
                     }
                 }
             } catch (e: Exception) {
-                Diag.log("[AudioCapture][shell/$mode] 握手失败：${e.javaClass.simpleName}: ${e.message}")
+                Diag.log("[音频采集][shell/$mode] 握手失败：${e.javaClass.simpleName}: ${e.message}")
                 try { s.close() } catch (_: Exception) {}
                 shellSocket = null; shellOut = null
                 fetchEngineLog(ctx)
                 return "shell_handshake_failed"
             }
         }
-        Diag.log("[AudioCapture][shell/$mode] 引擎未监听端口：${lastConnectError?.message}")
+        Diag.log("[音频采集][shell/$mode] 引擎未监听端口：${lastConnectError?.message}")
         fetchEngineLog(ctx)
         return "shell_engine_not_started"
     }
@@ -397,10 +479,10 @@ object AudioCapture {
         else -> "shell_${mode}_failed"
     }
 
-    /** 失败时把引擎日志尾部读回来，否则 /data/local/tmp/bbcast_audio.log 写了也没人看。 */
+    /** 失败时把引擎日志尾部读回来，否则引擎日志写了也没人看。 */
     private fun fetchEngineLog(ctx: Context) {
         try {
-            val tail = Adb.exec(ctx, "tail -n 40 /data/local/tmp/bbcast_audio.log 2>/dev/null || true").trim()
+            val tail = Adb.exec(ctx, "tail -n 40 '$logPath' 2>/dev/null || true").trim()
             if (tail.isNotEmpty()) {
                 Diag.log("[音频引擎日志] " + tail.takeLast(4000).replace("\n", "\n[音频引擎日志] "))
             }
@@ -434,7 +516,7 @@ object AudioCapture {
                 }
             }
         } catch (e: Exception) {
-            if (running) Diag.log("[AudioCapture][shell/$mode] 读取结束：${e.message}")
+            if (running) Diag.log("[音频采集][shell/$mode] 读取结束：${e.message}")
         } finally {
             running = false; isRunning = false
         }
@@ -465,6 +547,7 @@ object AudioCapture {
 
     @Synchronized
     fun stop() {
+        val wasRunning = running || isRunning
         running = false
         isRunning = false
         val r = rec
@@ -478,6 +561,7 @@ object AudioCapture {
         val w = worker
         worker = null
         if (w != null && Thread.currentThread() != w) { try { w.join(300) } catch (_: Exception) {} }
-        Diag.log("AudioCapture 停止")
+        appCtx?.let { EngineLog.removeFallback(it, logPath) }
+        if (wasRunning) Diag.log("[音频采集] AudioCapture 停止")
     }
 }
