@@ -384,6 +384,16 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 }
 .cam-media-tile .cam-acts{position:absolute;right:6px;bottom:6px;display:flex;gap:4px;z-index:2}
 
+/* 相册 GLightbox 预览尺寸（app.css 在 glightbox.min.css 之前加载，靠更高特异性覆盖）：
+   库默认 .gslide-description{flex:1 0 100%} 在纵向布局把底部文件名区撑成大片空白，
+   改为按内容高；标题单行省略。图片限高留出文件名区，视频去掉 max-width:100vh
+   的限宽（宽屏矮窗时窗口被压小），宽度由 videosWidth:92vw 控制。 */
+.glightbox-container.glightbox-clean .gslide-description{flex:0 0 auto}
+.glightbox-container.glightbox-clean .gdesc-inner{padding:8px 14px}
+.glightbox-container.glightbox-clean .gslide-title{margin:0;font-size:.9em;line-height:1.4;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.glightbox-container .gslide-image img{max-width:92vw;max-height:calc(100dvh - 52px);object-fit:contain}
+.glightbox-container .gslide-video{max-width:92vw}
+
 /* 无线调试配对引导：设备系统生成的配对码不能由网页直接弹出，先把四步写在弹窗里 */
 .bb-pair-dialog {
   width: min(540px, calc(100vw - 28px));

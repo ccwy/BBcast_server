@@ -151,6 +151,9 @@ function openLightbox(src, kind, name, onClose, onNoPicture) {
     elements: [{ href: src, type: kind, title: name || '' }],
     autoplayVideos: true,
     loop: false,
+    // 默认 videosWidth 960px 大屏上窗口偏小；按视口宽放大，高度超限时库的
+    // resize 会按比例收窄。图片高度与底部文件名区在 app.css 里控制。
+    videosWidth: '92vw',
     // GLightbox 视频默认从 cdn.plyr.io 加载 Plyr，会被 CSP 'self' 拦截；
     // Plyr 本地 vendoring（webassets/lib/plyr.*），图标与 blank 视频也指本地，不放宽 CSP。
     plyr: {
