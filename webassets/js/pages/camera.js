@@ -16,7 +16,7 @@ const state = { preview: false, recording: false, items: [], gotFrame: false, pe
 let camQuery = '';
 const camSelected = new Set();
 const camRows = () => {
-  let rows = camQuery ? state.items.filter(x => (x.name||'').toLowerCase().includes(camQuery)) : state.items;
+  let rows = camQuery ? state.items.filter(x => ((x.name||'') + ' ' + (x.deviceName||'')).toLowerCase().includes(camQuery)) : state.items;
   const lim = parseInt(($('#camLimit')||{}).value || '50', 10);
   return rows.slice(0, lim);
 };
@@ -264,7 +264,8 @@ function tile(it, idx) {
   }
   const time = document.createElement('div');
   time.className = 'cam-media-time';
-  time.textContent = fmtTime(it.createdAt ? new Date(it.createdAt).getTime() : 0) + ' · ' + fmtSize(it.size);
+  const devLabel = it.deviceName || (it.deviceId && it.deviceId !== 'unknown' ? it.deviceId.slice(0, 8) : t('media_device_unknown'));
+  time.textContent = devLabel + ' · ' + fmtTime(it.createdAt ? new Date(it.createdAt).getTime() : 0) + ' · ' + fmtSize(it.size);
   box.appendChild(time);
 
   const del = document.createElement('button');

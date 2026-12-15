@@ -176,6 +176,7 @@
   "col_lastseen": "Last seen",
   "col_actions": "Actions",
   "col_device": "Device",
+  "media_device_unknown": "Unknown device",
   "col_location": "Latest location",
   "add_device": "Add device",
   "add_device_hint": "Just install the BBcast client APK on the device: the server address and enrollment public key are built in, it enrolls automatically on launch with nothing to enter. Get the APK from GitHub Releases, or download it to the server in Client Upgrade above and push-install.",

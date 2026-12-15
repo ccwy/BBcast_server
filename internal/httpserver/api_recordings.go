@@ -14,18 +14,20 @@ import (
 )
 
 type recordingView struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Storage   string    `json:"storage"` // 录音统一由服务端保存
-	Origin    string    `json:"origin"`  // device | server
-	Ext       string    `json:"ext"`
-	Size      int64     `json:"size"`
-	Duration  float64   `json:"duration"`
-	CreatedAt time.Time `json:"createdAt"`
-	URL       string    `json:"url"`
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Storage    string    `json:"storage"` // 录音统一由服务端保存
+	Origin     string    `json:"origin"`  // device | server
+	DeviceID   string    `json:"deviceId,omitempty"`
+	DeviceName string    `json:"deviceName,omitempty"`
+	Ext        string    `json:"ext"`
+	Size       int64     `json:"size"`
+	Duration   float64   `json:"duration"`
+	CreatedAt  time.Time `json:"createdAt"`
+	URL        string    `json:"url"`
 }
 
-func (s *Server) viewRecording(it media.Item) recordingView {
+func (s *Server) viewRecording(it media.Item, names map[string]string) recordingView {
 	origin := "server"
 	if it.Source == "recording-device" {
 		origin = "device"
@@ -37,6 +39,7 @@ func (s *Server) viewRecording(it media.Item) recordingView {
 	}
 	return recordingView{
 		ID: it.ID, Name: it.Name, Storage: "server", Origin: origin, Ext: it.Ext,
+		DeviceID: it.DeviceID, DeviceName: names[it.DeviceID],
 		Size: it.Size, Duration: duration, CreatedAt: it.CreatedAt,
 		URL: "/api/media/file/" + it.ID,
 	}
@@ -82,9 +85,10 @@ func (s *Server) handleRecordings(w http.ResponseWriter, r *http.Request, sess *
 			return
 		}
 		items := s.Media.ListKind("audio")
+		names := s.deviceNames(sess)
 		out := make([]recordingView, 0, len(items))
 		for _, it := range items {
-			out = append(out, s.viewRecording(it))
+			out = append(out, s.viewRecording(it, names))
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"items": out})
 	case "start":
@@ -242,7 +246,7 @@ func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, ses
 		writeErr(w, http.StatusConflict, "当前没有服务端录音")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "server", "item": s.viewRecording(item)})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "server", "item": s.viewRecording(item, s.deviceNames(sess))})
 }
 
 func (s *Server) handleRecordingRename(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

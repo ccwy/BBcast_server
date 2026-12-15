@@ -185,7 +185,7 @@ func (m *Manager) saveSession(s *session) (media.Item, error) {
 		os.Remove(s.path)
 		return media.Item{}, err
 	}
-	item, err := m.media.Save(s.name, "audio", "recording-server", "wav", f, maxRecordingBytes+44)
+	item, err := m.media.Save(s.deviceID, s.name, "audio", "recording-server", "wav", f, maxRecordingBytes+44)
 	f.Close()
 	os.Remove(s.path)
 	return item, err

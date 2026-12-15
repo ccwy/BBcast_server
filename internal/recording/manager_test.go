@@ -45,8 +45,8 @@ func TestManagerWritesWAVAndSavesMedia(t *testing.T) {
 	if !ok {
 		t.Fatal("media item missing")
 	}
-	if filepath.Base(filepath.Dir(full)) != "recordings" {
-		t.Fatalf("recording path = %s, want media/recordings", full)
+	if filepath.Base(filepath.Dir(full)) != "recordings" || filepath.Base(filepath.Dir(filepath.Dir(full))) != "dev1" {
+		t.Fatalf("recording path = %s, want media/dev1/recordings", full)
 	}
 	b, err := os.ReadFile(full)
 	if err != nil {

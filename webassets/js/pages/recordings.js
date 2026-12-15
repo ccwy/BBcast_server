@@ -23,7 +23,7 @@ const state = {
 let recQuery = '';
 const recSelected = new Set();
 const recRows = () => {
-  let rows = recQuery ? state.items.filter(x => (x.name||'').toLowerCase().includes(recQuery)) : state.items;
+  let rows = recQuery ? state.items.filter(x => ((x.name||'') + ' ' + (x.deviceName||'')).toLowerCase().includes(recQuery)) : state.items;
   return rows.slice(0, parseInt(($('#recLimit')||{}).value || '50', 10));
 };
 function syncRecBatch() { const rows = recRows(); syncSelectAll($('#recSelectAll'), rows.length, rows.filter(x=>recSelected.has(x.id)).length); syncBatchBtn($('#recBatchDel'), recSelected.size); }
@@ -166,6 +166,10 @@ function renderList() {
     wave.style.height = '38px';
     nameTd.appendChild(wave);
     tr.appendChild(nameTd);
+
+    const deviceTd = document.createElement('td');
+    deviceTd.textContent = it.deviceName || (it.deviceId && it.deviceId !== 'unknown' ? it.deviceId.slice(0, 8) : t('media_device_unknown'));
+    tr.appendChild(deviceTd);
 
     const storageTd = document.createElement('td');
     storageTd.appendChild(badge(t('rec_storage_server'), 'text-bg-success'));

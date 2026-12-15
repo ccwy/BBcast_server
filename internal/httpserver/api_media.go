@@ -219,7 +219,34 @@ func (s *Server) handleMediaList(w http.ResponseWriter, r *http.Request, sess *a
 	}
 	source := strings.TrimSpace(r.URL.Query().Get("source"))
 	items := s.Media.List(source)
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.mediaViews(sess, items)})
+}
+
+// mediaItemView 媒体条目 + 所属设备名（按设备分目录后前端要能区分归属）。
+type mediaItemView struct {
+	media.Item
+	DeviceName string `json:"deviceName,omitempty"`
+}
+
+// deviceNames 当前租户设备 ID→名称；已删设备/旧混放 unknown 查不到，留空由前端标注。
+func (s *Server) deviceNames(sess *auth.Session) map[string]string {
+	names := map[string]string{}
+	if s.St == nil || sess == nil {
+		return names
+	}
+	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
+		names[d.ID] = d.Name
+	}
+	return names
+}
+
+func (s *Server) mediaViews(sess *auth.Session, items []media.Item) []mediaItemView {
+	names := s.deviceNames(sess)
+	out := make([]mediaItemView, 0, len(items))
+	for _, it := range items {
+		out = append(out, mediaItemView{Item: it, DeviceName: names[it.DeviceID]})
+	}
+	return out
 }
 
 // handleMediaFile 以内联方式返回媒体文件，供 <img>/<video> 直接播放（鉴权走会话 Cookie）。
@@ -472,7 +499,7 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, "read upload failed")
 		return
 	}
-	item, err := s.Media.SaveSized(name, kind, source, ext, rc, spool.size)
+	item, err := s.Media.SaveSized(deviceID, name, kind, source, ext, rc, spool.size)
 	rc.Close()
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
@@ -641,7 +668,7 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, "read upload failed")
 		return
 	}
-	item, err := s.Media.SaveSized(name, kind, source, ext, rc, total)
+	item, err := s.Media.SaveSized(deviceID, name, kind, source, ext, rc, total)
 	rc.Close()
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
@@ -874,7 +901,7 @@ func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess
 
 // handleScreenshot 触发“设备端真截屏”：设备自己截屏（无障碍 takeScreenshot / 本机 ADB screencap），
 // 截到的图片由设备走二进制分片上传（MediaUploader → /api/media/device/chunk，source=screenshot）直接存入
-// 媒体库 <data>/media/screenshots/。这里只做指令中继，不再回传/解码 base64。
+// 媒体库 <data>/media/<deviceId>/screenshots/。这里只做指令中继，不再回传/解码 base64。
 func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
