@@ -484,7 +484,7 @@ object CommandRouter {
                 }
                 "gallery_fetch" -> {
                     val obj = withContext(Dispatchers.IO) {
-                        DeviceOps.galleryFetch(ctx, client, args.optLong("id"), args.optBoolean("video", false), uploadLease)
+                        DeviceOps.galleryFetch(ctx, client, args.optLong("id"), args.optBoolean("video", false), uploadLease, args.optBoolean("preview", false))
                     }
                     true to obj
                 }
@@ -594,7 +594,7 @@ object CommandRouter {
             " append=" + args.optBoolean("append") + " finish=" + args.optBoolean("finish")
         "files_rename" -> " " + args.optString("path") + " -> " + args.optString("name")
         "gallery_list" -> " limit=" + args.optInt("limit")
-        "gallery_fetch", "gallery_delete" -> " id=" + args.optLong("id") + " video=" + args.optBoolean("video")
+        "gallery_fetch", "gallery_delete", "gallery_thumb" -> " id=" + args.optLong("id") + " video=" + args.optBoolean("video")
         "contacts_add", "contacts_edit", "contacts_delete" -> " " + args.optString("name") + " " + args.optString("number")
         "sms_send" -> " " + args.optString("number") + " len=" + args.optString("body").length
         "sms_delete", "calls_delete" -> " id=" + args.optLong("id")

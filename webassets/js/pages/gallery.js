@@ -149,10 +149,10 @@ async function preview(it) {
   try {
     if (it.type === 'video') {
       $('#galMsg').textContent = t('gallery_fetching');
-      const d = await postData('/api/gallery/fetch', { id: it.id, video: true });
+      const d = await postData('/api/gallery/fetch', { id: it.id, video: true, preview: true });
       $('#galMsg').textContent = '';
       if (!d || !d.id) throw new Error(t('need_perm'));
-      openMedia('/api/media/file/' + encodeURIComponent(d.id), 'video', it.name, () => deleteTemp(d.id));
+      openMedia('/api/media/file/' + encodeURIComponent(d.id), 'video', it.name, () => deleteTemp(d.id), () => { $('#galMsg').textContent = t('gallery_play_fail', d.codec || it.mime || ''); });
       return;
     }
     // 大图预览单独抓临时文件，关闭预览即清理，不影响网格缩略图

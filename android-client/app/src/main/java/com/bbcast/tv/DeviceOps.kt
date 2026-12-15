@@ -494,21 +494,39 @@ object DeviceOps {
             videoThumb(ctx, id, limit) ?: throw IllegalStateException("无法读取视频缩略图")
         } else {
             val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-            // 先 bounds 探尺寸再采样解码：原图全尺寸解码会被超大图（解压炸弹）OOM
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                ?: throw IllegalStateException("图片不存在或无权读取")
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("图片尺寸不合法")
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= limit ||
-                (bounds.outWidth / sample).toLong() * (bounds.outHeight / sample) > 16L * 1024 * 1024) {
-                sample *= 2
-                if (sample > 1024) break
+            // 先走系统缩略图服务（API 29+）：HEIC/AVIF 等 BitmapFactory 解不了的格式、
+            // 部分授权场景下系统服务更稳；失败再手动采样解码。
+            var bmp: Bitmap? = null
+            if (Build.VERSION.SDK_INT >= 29) {
+                bmp = try {
+                    ctx.contentResolver.loadThumbnail(uri, android.util.Size(limit, limit), null)
+                } catch (e: Exception) {
+                    Diag.log("[相册] 系统缩略图失败 id=$id：${e.message}，改手动解码")
+                    null
+                }
             }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            ctx.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, opts)
-            } ?: throw IllegalStateException("图片不存在或无权读取")
+            if (bmp == null) {
+                // 先 bounds 探尺寸再采样解码：原图全尺寸解码会被超大图（解压炸弹）OOM
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                val boundsStream = ctx.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("图片不存在或无权读取 id=$id")
+                boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    throw IllegalStateException("图片格式无法解码 id=$id mime=${ctx.contentResolver.getType(uri)}")
+                }
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= limit ||
+                    (bounds.outWidth / sample).toLong() * (bounds.outHeight / sample) > 16L * 1024 * 1024) {
+                    sample *= 2
+                    if (sample > 1024) break
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val stream = ctx.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("图片不存在或无权读取 id=$id")
+                bmp = stream.use { BitmapFactory.decodeStream(it, null, opts) }
+                    ?: throw IllegalStateException("图片格式无法解码 id=$id mime=${ctx.contentResolver.getType(uri)}")
+            }
+            bmp
         }
         val scale = minOf(1f, limit.toFloat() / maxOf(raw.width, raw.height))
         val bmp = if (scale < 1f) {
@@ -551,30 +569,90 @@ object DeviceOps {
         }
     }
 
-    /** 相册媒体按需抓取：把原图/原视频直传服务端媒体库，浏览器再用通用播放器播放。 */
-    fun galleryFetch(ctx: Context, c: AgentClient, id: Long, video: Boolean, lease: MediaUploader.UploadLease?): JSONObject {
+    // mime 子类型不能直接当扩展名：quicktime/3gpp/x-matroska 等不在服务端白名单，
+    // 上传会被拒并误报租约失效；统一规范化映射。
+    private fun extForMime(mime: String, video: Boolean): String = when (mime.lowercase()) {
+        "video/mp4" -> "mp4"
+        "video/quicktime" -> "mov"
+        "video/3gpp" -> "3gp"
+        "video/x-matroska" -> "mkv"
+        "video/x-msvideo" -> "avi"
+        "video/webm" -> "webm"
+        "video/mp2t" -> "ts"
+        "image/jpeg" -> "jpg"
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        "image/gif" -> "gif"
+        "image/bmp", "image/x-ms-bmp" -> "bmp"
+        "image/heic" -> "heic"
+        "image/heif" -> "heif"
+        "image/avif" -> "avif"
+        "image/tiff" -> "tiff"
+        else -> {
+            val raw = mime.substringAfterLast('/').lowercase()
+            if (raw.matches(Regex("[a-z0-9]{1,8}"))) raw else if (video) "mp4" else "jpg"
+        }
+    }
+
+    /** 探视频轨编码（video/avc、video/hevc 等），探不到返回空。 */
+    private fun videoCodecOf(file: File): String {
+        val ex = android.media.MediaExtractor()
+        return try {
+            ex.setDataSource(file.absolutePath)
+            for (i in 0 until ex.trackCount) {
+                val m = ex.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                if (m.startsWith("video/")) return m
+            }
+            ""
+        } catch (_: Exception) {
+            ""
+        } finally {
+            ex.release()
+        }
+    }
+
+    /** 相册媒体按需抓取：把原图/原视频直传服务端媒体库，浏览器再用通用播放器播放。
+     *  preview=true 且为视频时走系统兼容转码（API 31+）：声明不支持 HEVC/HDR，
+     *  系统把 HEVC 转成 AVC 再给流，浏览器才有画面；下载（preview=false）保持原文件。 */
+    fun galleryFetch(ctx: Context, c: AgentClient, id: Long, video: Boolean, lease: MediaUploader.UploadLease?, preview: Boolean = false): JSONObject {
         requireMedia(ctx)
         val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val uri = ContentUris.withAppendedId(base, id)
         val mime = ctx.contentResolver.getType(uri) ?: if (video) "video/mp4" else "image/jpeg"
-        val extRaw = mime.substringAfterLast('/', if (video) "mp4" else "jpg").lowercase()
-        val ext = if (extRaw.matches(Regex("[a-z0-9]{1,10}"))) extRaw else if (video) "mp4" else "jpg"
+        val transcode = video && preview && Build.VERSION.SDK_INT >= 31
+        val ext = if (transcode) "mp4" else extForMime(mime, video)
         val name = "gallery-" + id + "." + ext
         val tmp = File(ctx.cacheDir, "bbcast-fetch-" + id + "." + ext)
         try {
             // 流式复制到临时文件再分片上传，总大小不设上限、内存有界
-            ctx.contentResolver.openInputStream(uri)?.use { input ->
+            val input: java.io.InputStream? = if (transcode) {
+                val caps = android.media.ApplicationMediaCapabilities.Builder()
+                    .addUnsupportedVideoMimeType(android.media.MediaFormat.MIMETYPE_VIDEO_HEVC)
+                    .addUnsupportedHdrType(android.media.MediaFeature.HdrType.HDR10)
+                    .addUnsupportedHdrType(android.media.MediaFeature.HdrType.HDR10_PLUS)
+                    .build()
+                val opts = android.os.Bundle().apply {
+                    putParcelable(MediaStore.EXTRA_MEDIA_CAPABILITIES, caps)
+                }
+                ctx.contentResolver.openTypedAssetFileDescriptor(uri, mime, opts)?.createInputStream()
+            } else {
+                ctx.contentResolver.openInputStream(uri)
+            }
+            input?.use { inp ->
                 tmp.outputStream().use { out ->
                     val buf = ByteArray(256 * 1024)
                     while (true) {
-                        val n = input.read(buf)
+                        val n = inp.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n)
                     }
                 }
-            } ?: throw IllegalStateException("文件不存在或无权读取")
-            Diag.log("[相册] 正在上传${if (video) "视频" else "照片"} id=$id（${tmp.length() / 1024}KB）")
-            return MediaUploader.uploadFile(c, tmp, name, if (video) "video" else "photo", "gallery", ext, lease)
+            } ?: throw IllegalStateException("文件不存在或无权读取 id=$id")
+            val codec = if (video) videoCodecOf(tmp) else ""
+            Diag.log("[相册] 正在上传${if (video) "视频" else "照片"} id=$id（${tmp.length() / 1024}KB${if (codec.isNotEmpty()) " 编码=$codec" else ""}${if (transcode) " 兼容转码" else ""}）")
+            val res = MediaUploader.uploadFile(c, tmp, name, if (video) "video" else "photo", "gallery", ext, lease)
+            if (codec.isNotEmpty()) res.put("codec", codec)
+            return res
         } finally {
             tmp.delete()
         }

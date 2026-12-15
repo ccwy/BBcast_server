@@ -13,7 +13,7 @@ export function mediaKind(name) {
   return '';
 }
 
-export function openMedia(src, kind, name, onClose) {
+export function openMedia(src, kind, name, onClose, onNoPicture) {
   closeMedia();
   closeCallback = typeof onClose === 'function' ? onClose : null;
   const mask = document.createElement('div');
@@ -40,6 +40,13 @@ export function openMedia(src, kind, name, onClose) {
     v.controls = true;
     v.autoplay = true;
     v.playsInline = true;
+    // 有声音没画面 = 浏览器解不了视频轨编码（如 HEVC）：明确提示，不静默黑屏
+    v.addEventListener('loadedmetadata', () => {
+      if (v.videoWidth === 0 && typeof onNoPicture === 'function') onNoPicture();
+    });
+    v.addEventListener('error', () => {
+      if (typeof onNoPicture === 'function') onNoPicture();
+    }, true);
     body.appendChild(v);
   } else {
     const img = document.createElement('img');

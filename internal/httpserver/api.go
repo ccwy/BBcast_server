@@ -2044,6 +2044,7 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 	var req struct {
 		ID      int64  `json:"id"`
 		Video   bool   `json:"video"`
+		Preview bool   `json:"preview"`
 		FetchID string `json:"fetchId"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.ID == 0 {
@@ -2055,7 +2056,7 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 	// 预览不带 fetchId，保持原阻塞等待。
 	fetchID := strings.TrimSpace(req.FetchID)
 	if fetchID == "" {
-		s.relayData(w, r, sess, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video}, 3600000)
+		s.relayData(w, r, sess, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video, "preview": req.Preview}, 3600000)
 		return
 	}
 	if len(fetchID) > 80 || strings.ContainsAny(fetchID, "/\\") {
@@ -2069,7 +2070,7 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 	}
 	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
 	startRelayFetchJob(fetchID, owner)
-	s.relayAsync(deviceID, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video}, 3600000,
+	s.relayAsync(deviceID, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video, "preview": req.Preview}, 3600000,
 		func(ok bool, data map[string]any, reason string) {
 			finishRelayFetchJob(fetchID, ok, data, reason)
 		})
@@ -2089,7 +2090,17 @@ func (s *Server) handleGalleryThumb(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	video := r.URL.Query().Get("video") == "1" || r.URL.Query().Get("video") == "true"
-	s.relayData(w, r, sess, "gallery_thumb", map[string]any{"id": id, "video": video, "max": 480}, 25000)
+	maxPx := 480
+	if v, err := strconv.Atoi(r.URL.Query().Get("max")); err == nil && v > 0 {
+		maxPx = v
+	}
+	if maxPx < 120 {
+		maxPx = 120
+	}
+	if maxPx > 1024 {
+		maxPx = 1024
+	}
+	s.relayData(w, r, sess, "gallery_thumb", map[string]any{"id": id, "video": video, "max": maxPx}, 25000)
 }
 
 func (s *Server) handleCameraPhoto(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
