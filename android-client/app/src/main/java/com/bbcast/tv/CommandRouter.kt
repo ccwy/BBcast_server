@@ -484,7 +484,7 @@ object CommandRouter {
                 }
                 "gallery_fetch" -> {
                     val obj = withContext(Dispatchers.IO) {
-                        DeviceOps.galleryFetch(ctx, client, args.optLong("id"), args.optBoolean("video", false), uploadLease, args.optBoolean("preview", false))
+                        DeviceOps.galleryFetch(ctx, client, args.optLong("id"), args.optBoolean("video", false), uploadLease)
                     }
                     true to obj
                 }

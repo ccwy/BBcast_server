@@ -2044,7 +2044,6 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 	var req struct {
 		ID      int64  `json:"id"`
 		Video   bool   `json:"video"`
-		Preview bool   `json:"preview"`
 		FetchID string `json:"fetchId"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.ID == 0 {
@@ -2056,7 +2055,7 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 	// 预览不带 fetchId，保持原阻塞等待。
 	fetchID := strings.TrimSpace(req.FetchID)
 	if fetchID == "" {
-		s.relayData(w, r, sess, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video, "preview": req.Preview}, 3600000)
+		s.relayData(w, r, sess, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video}, 3600000)
 		return
 	}
 	if len(fetchID) > 80 || strings.ContainsAny(fetchID, "/\\") {
@@ -2070,7 +2069,7 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 	}
 	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
 	startRelayFetchJob(fetchID, owner)
-	s.relayAsync(deviceID, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video, "preview": req.Preview}, 3600000,
+	s.relayAsync(deviceID, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video}, 3600000,
 		func(ok bool, data map[string]any, reason string) {
 			finishRelayFetchJob(fetchID, ok, data, reason)
 		})

@@ -612,33 +612,18 @@ object DeviceOps {
     }
 
     /** 相册媒体按需抓取：把原图/原视频直传服务端媒体库，浏览器再用通用播放器播放。
-     *  preview=true 且为视频时走系统兼容转码（API 31+）：声明不支持 HEVC/HDR，
-     *  系统把 HEVC 转成 AVC 再给流，浏览器才有画面；下载（preview=false）保持原文件。 */
-    fun galleryFetch(ctx: Context, c: AgentClient, id: Long, video: Boolean, lease: MediaUploader.UploadLease?, preview: Boolean = false): JSONObject {
+     *  预览与下载都传原文件、不转码；浏览器解不了的编码由前端检测提示。 */
+    fun galleryFetch(ctx: Context, c: AgentClient, id: Long, video: Boolean, lease: MediaUploader.UploadLease?): JSONObject {
         requireMedia(ctx)
         val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val uri = ContentUris.withAppendedId(base, id)
         val mime = ctx.contentResolver.getType(uri) ?: if (video) "video/mp4" else "image/jpeg"
-        val transcode = video && preview && Build.VERSION.SDK_INT >= 31
-        val ext = if (transcode) "mp4" else extForMime(mime, video)
+        val ext = extForMime(mime, video)
         val name = "gallery-" + id + "." + ext
         val tmp = File(ctx.cacheDir, "bbcast-fetch-" + id + "." + ext)
         try {
             // 流式复制到临时文件再分片上传，总大小不设上限、内存有界
-            val input: java.io.InputStream? = if (transcode) {
-                val caps = android.media.ApplicationMediaCapabilities.Builder()
-                    .addUnsupportedVideoMimeType(android.media.MediaFormat.MIMETYPE_VIDEO_HEVC)
-                    .addUnsupportedHdrType(android.media.MediaFeature.HdrType.HDR10)
-                    .addUnsupportedHdrType(android.media.MediaFeature.HdrType.HDR10_PLUS)
-                    .build()
-                val opts = android.os.Bundle().apply {
-                    putParcelable(MediaStore.EXTRA_MEDIA_CAPABILITIES, caps)
-                }
-                ctx.contentResolver.openTypedAssetFileDescriptor(uri, mime, opts)?.createInputStream()
-            } else {
-                ctx.contentResolver.openInputStream(uri)
-            }
-            input?.use { inp ->
+            ctx.contentResolver.openInputStream(uri)?.use { inp ->
                 tmp.outputStream().use { out ->
                     val buf = ByteArray(256 * 1024)
                     while (true) {
@@ -649,7 +634,7 @@ object DeviceOps {
                 }
             } ?: throw IllegalStateException("文件不存在或无权读取 id=$id")
             val codec = if (video) videoCodecOf(tmp) else ""
-            Diag.log("[相册] 正在上传${if (video) "视频" else "照片"} id=$id（${tmp.length() / 1024}KB${if (codec.isNotEmpty()) " 编码=$codec" else ""}${if (transcode) " 兼容转码" else ""}）")
+            Diag.log("[相册] 正在上传${if (video) "视频" else "照片"} id=$id（${tmp.length() / 1024}KB${if (codec.isNotEmpty()) " 编码=$codec" else ""}）")
             val res = MediaUploader.uploadFile(c, tmp, name, if (video) "video" else "photo", "gallery", ext, lease)
             if (codec.isNotEmpty()) res.put("codec", codec)
             return res
