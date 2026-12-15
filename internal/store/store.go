@@ -678,6 +678,43 @@ func (s *Store) DeleteArtifact(id string) (Artifact, bool) {
 	return Artifact{}, false
 }
 
+// PruneUnreferencedArtifacts 删除已无任何推送记录引用的候选制品元数据，返回被删制品
+// （文件本体由调用方在确认 sha 无其他制品引用后清理）。候选须在推送记录删除前收集：
+// 全局升级多台设备共享同一制品、retry 复用同一制品时，仍有引用的一律保留；
+// 文件中转制品不入 pushes 表、永不作为候选，不会被误清。
+func (s *Store) PruneUnreferencedArtifacts(ids []string) []Artifact {
+	seen := map[string]bool{}
+	var out []Artifact
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM pushes WHERE artifact_id=?`, id).Scan(&n); err != nil || n > 0 {
+			continue
+		}
+		if a, ok := s.DeleteArtifact(id); ok {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// PruneOrphanPersistedArtifacts 清理历史孤儿：落库制品只来自离线排队推送/升级，
+// 启动时已无推送记录引用的即为旧版本删设备/删记录后残留的元数据+本体。
+func (s *Store) PruneOrphanPersistedArtifacts() []Artifact {
+	s.memMu.RLock()
+	ids := make([]string, 0, len(s.artifacts))
+	for _, a := range s.artifacts {
+		if a.Persisted {
+			ids = append(ids, a.ID)
+		}
+	}
+	s.memMu.RUnlock()
+	return s.PruneUnreferencedArtifacts(ids)
+}
+
 // ArtifactSHAReferenced 判断同一内容是否还被其他制品引用（内容寻址去重，删文件前先查）。
 func (s *Store) ArtifactSHAReferenced(sha, exceptID string) bool {
 	s.memMu.RLock()

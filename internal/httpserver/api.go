@@ -959,6 +959,29 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, sess *au
 	}
 }
 
+// prunePushArtifacts 清理已无推送记录引用的制品：元数据（含落库）与本体一并删，
+// 同 sha 仍被其他制品引用时只删元数据、保留本体。ids 须在推送记录删除前收集。
+func (s *Server) prunePushArtifacts(ids []string) {
+	if s.St == nil || len(ids) == 0 {
+		return
+	}
+	for _, a := range s.St.PruneUnreferencedArtifacts(ids) {
+		if s.Art != nil && !s.St.ArtifactSHAReferenced(a.SHA256, a.ID) {
+			s.Art.Remove(a.SHA256)
+		}
+	}
+}
+
+func pushArtifactIDs(pushes []store.PushRecord) []string {
+	ids := make([]string, 0, len(pushes))
+	for _, p := range pushes {
+		if p.ArtifactID != "" {
+			ids = append(ids, p.ArtifactID)
+		}
+	}
+	return ids
+}
+
 // handleDeviceDelete 删除设备：在线则断开，并在同一操作里吊销该设备公钥。
 // 设备行保留为墓碑，前端列表通过 revoked 过滤，不再出现。
 // 待发指令随删除一并清理：落库部分（推送排队/期望值/地址）在 DeleteDevice
@@ -985,11 +1008,13 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusForbidden, "cross-tenant access")
 		return
 	}
+	artIDs := pushArtifactIDs(s.St.PushesByDevice(req.ID))
 	s.H.Unregister(req.ID) // 在线则断开
 	if err := s.St.DeleteDevice(req.ID); err != nil {
 		writeErr(w, http.StatusInternalServerError, "删除设备失败")
 		return
 	}
+	s.prunePushArtifacts(artIDs)
 	pendingNotify := dropPendingNotify(req.ID)
 	dropNotifySettings(req.ID)
 	dropCertAck(req.ID)
@@ -1298,7 +1323,9 @@ func (s *Server) handlePushesClear(w http.ResponseWriter, r *http.Request, sess 
 		return
 	}
 	s.doRelay(r, sess, "pushes_clear", map[string]any{}, 8000)
+	artIDs := pushArtifactIDs(s.St.PushesByTenant(sess.TenantID))
 	if n := s.St.ClearFinishedPushes(sess.TenantID); n > 0 {
+		s.prunePushArtifacts(artIDs)
 		log.Printf("[推送] 已清除本租户 %d 条已结束/过期记录", n)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
@@ -1307,6 +1334,7 @@ func (s *Server) handlePushesClear(w http.ResponseWriter, r *http.Request, sess 
 func (s *Server) handlePushDelete(w http.ResponseWriter, r *http.Request, rec store.PushRecord) {
 	s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_delete", "args": map[string]any{"pushId": rec.ID, "artifactId": rec.ArtifactID}})
 	s.St.DeletePush(rec.ID)
+	s.prunePushArtifacts([]string{rec.ArtifactID})
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 

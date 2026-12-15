@@ -115,6 +115,15 @@ func main() {
 		log.Fatalf("初始化制品目录失败: %v", err)
 	}
 
+	// 历史孤儿制品：旧版本删设备/删推送记录只删记录、制品元数据与本体残留至今，
+	// 启动时清掉已无推送引用的落库制品（同 sha 仍被引用则保留本体）。
+	for _, a := range st.PruneOrphanPersistedArtifacts() {
+		if !st.ArtifactSHAReferenced(a.SHA256, a.ID) {
+			art.Remove(a.SHA256)
+		}
+		log.Printf("[制品] 已清理无推送引用的历史残留制品 %s", a.Name)
+	}
+
 	mediaStore, err := media.New(filepath.Join(cfg.DataDir, "media"), relayTmp, st.DB())
 	if err != nil {
 		log.Fatalf("初始化媒体目录失败: %v", err)

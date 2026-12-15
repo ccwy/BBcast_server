@@ -839,7 +839,7 @@ func parseContentRange(v string) (start, end, total int64, ok bool) {
 }
 
 func downloadRangedToFile(ctx context.Context, c *http.Client, target string, total int64, file *os.File, progress func(read, total int64)) error {
-	const workers = 8
+	const workers = 4
 	seg := (total + workers - 1) / workers
 	var readTotal atomic.Int64
 	var wg sync.WaitGroup
