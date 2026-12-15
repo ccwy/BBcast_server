@@ -433,10 +433,58 @@ func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request, sess
 
 // handleDeviceDiag 开关设备端诊断日志。首次安装默认开启，这里只负责「是否关闭」。
 // 设备在线时立刻下发 cfg 帧；离线则记录在库里，下次握手成功（welcome 之后）自动同步。
-// apkVerRe 从文件名里取版本号：bbcast-1.1.4-36.apk → 36；取不到就用修改时间排序。
-var apkVerRe = regexp.MustCompile(`(\d+)\.apk$`)
+// apkVersionRe 从文件名里取版本号：BBcast-v1.0.28-full.apk → 1.0.28。
+var apkVersionRe = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)`)
 
-// pickClientAPK 在 <data>/client-apk 里挑客户端升级包：文件名带 versionCode 的取最大，其次取最新修改的。
+// apkRank 给升级包排序：版本高者优先，同版本 full 优先于 wsonly，最后看修改时间。
+// 不能只按修改时间：一次下载 full+wsonly 两包，wsonly 后下完修改时间更新，
+// 会被误标为“最新包”成为默认升级选择，设备就丢了 WebRTC。
+func apkRank(name string) (ver [3]int64, variant int) {
+	if m := apkVersionRe.FindStringSubmatch(name); m != nil {
+		for i := 0; i < 3; i++ {
+			ver[i], _ = strconv.ParseInt(m[i+1], 10, 64)
+		}
+	}
+	lower := strings.ToLower(name)
+	switch {
+	case strings.Contains(lower, "wsonly"):
+		variant = 0
+	case strings.Contains(lower, "full"):
+		variant = 2
+	default:
+		variant = 1
+	}
+	return ver, variant
+}
+
+// apkLess 报告 a 是否应排在 b 前面（更适合作为默认升级包）。
+func apkLess(aName string, aMod time.Time, bName string, bMod time.Time) bool {
+	aVer, aVar := apkRank(aName)
+	bVer, bVar := apkRank(bName)
+	// 一方文件名无版本号（如手动放的自定义包）时无法比版本，按修改时间。
+	if (aVer == [3]int64{} || bVer == [3]int64{}) && aVer != bVer {
+		if !aMod.Equal(bMod) {
+			return aMod.After(bMod)
+		}
+		return aVar > bVar
+	}
+	if aVer != bVer {
+		for i := 0; i < 3; i++ {
+			if aVer[i] != bVer[i] {
+				return aVer[i] > bVer[i]
+			}
+		}
+	}
+	if aVar != bVar {
+		return aVar > bVar
+	}
+	if !aMod.Equal(bMod) {
+		return aMod.After(bMod)
+	}
+	return aName < bName
+}
+
+// pickClientAPK 在 <data>/client-apk 里挑默认客户端升级包（版本最高、同版本 full 优先）。
 func (s *Server) pickClientAPK() (path, name string, err error) {
 	entries, err := os.ReadDir(s.Cfg.ClientAPKDir)
 	if err != nil {
@@ -444,7 +492,6 @@ func (s *Server) pickClientAPK() (path, name string, err error) {
 	}
 	type cand struct {
 		path, name string
-		code       int64
 		mod        time.Time
 	}
 	var list []cand
@@ -456,22 +503,13 @@ func (s *Server) pickClientAPK() (path, name string, err error) {
 		if ierr != nil {
 			continue
 		}
-		var code int64
-		if m := apkVerRe.FindStringSubmatch(e.Name()); m != nil {
-			code, _ = strconv.ParseInt(m[1], 10, 64)
-		}
-		list = append(list, cand{filepath.Join(s.Cfg.ClientAPKDir, e.Name()), e.Name(), code, info.ModTime()})
+		list = append(list, cand{filepath.Join(s.Cfg.ClientAPKDir, e.Name()), e.Name(), info.ModTime()})
 	}
 	if len(list) == 0 {
-		return "", "", fmt.Errorf("升级包目录 %s 里没有 .apk（文件名建议带 versionCode，如 bbcast-1.1.4-36.apk）", s.Cfg.ClientAPKDir)
+		return "", "", fmt.Errorf("升级包目录 %s 里没有 .apk（可在设备管理页下载客户端升级包）", s.Cfg.ClientAPKDir)
 	}
-	// 网页刚下载的包就是“最新包”：先按修改时间，再按文件名里的 versionCode。
-	// 否则 GitHub Release 资产名不带 versionCode（如 BBcast-1.4.9.apk）时，会被旧的 -46.apk 压住。
 	sort.Slice(list, func(i, j int) bool {
-		if !list[i].mod.Equal(list[j].mod) {
-			return list[i].mod.After(list[j].mod)
-		}
-		return list[i].code > list[j].code
+		return apkLess(list[i].name, list[i].mod, list[j].name, list[j].mod)
 	})
 	return list[0].path, list[0].name, nil
 }
@@ -543,7 +581,9 @@ func (s *Server) listClientAPKsFresh() []map[string]any {
 		}
 		list = append(list, it{e.Name(), info.Size(), info.ModTime()})
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].mod.After(list[j].mod) })
+	sort.Slice(list, func(i, j int) bool {
+		return apkLess(list[i].name, list[i].mod, list[j].name, list[j].mod)
+	})
 	out := make([]map[string]any, 0, len(list))
 	for i, x := range list {
 		out = append(out, map[string]any{"name": x.name, "size": x.size, "latest": i == 0})

@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"net/http"
@@ -15,8 +16,26 @@ import (
 	"bbcast/server/internal/config"
 )
 
+// makeTestAPK 生成结构合法的 ZIP（APK 形态），大小约 size 字节。
+func makeTestAPK(t *testing.T, size int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: "classes.dex", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, size/4)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func TestDownloadClientAPKDirect(t *testing.T) {
-	payload := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, 2048)
+	payload := makeTestAPK(t, 8192)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-1.4.9.apk"`)
 		_, _ = w.Write(payload)
@@ -55,23 +74,23 @@ func TestResolveClientDownloadMirrorLatest(t *testing.T) {
 	if os.Getenv("BB_TEST_NETWORK") == "" {
 		t.Skip("set BB_TEST_NETWORK=1 to run network test")
 	}
-	target, name, err := resolveClientDownload(context.Background(), "https://gh-proxy.com/https://github.com/termux/termux-app/releases/latest", false)
+	assets, err := resolveClientDownloadAssets(context.Background(), "https://gh-proxy.com/https://github.com/termux/termux-app/releases/latest", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name == "" || len(name) < 4 || name[len(name)-4:] != ".apk" {
-		t.Fatalf("unexpected asset name %q", name)
+	if len(assets) == 0 || !strings.HasSuffix(assets[0].Name, ".apk") {
+		t.Fatalf("unexpected assets %+v", assets)
 	}
-	if !strings.HasPrefix(target, "https://gh-proxy.com/https://github.com/") {
-		t.Fatalf("target did not stay on mirror: %q", target)
+	if !strings.HasPrefix(assets[0].URL, "https://gh-proxy.com/https://github.com/") {
+		t.Fatalf("target did not stay on mirror: %q", assets[0].URL)
 	}
-	t.Logf("resolved %s -> %s", name, target)
+	t.Logf("resolved %s -> %s", assets[0].Name, assets[0].URL)
 }
 
 func TestDownloadClientAPKProgress(t *testing.T) {
-	payload := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, 4096)
+	payload := makeTestAPK(t, 16384)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", "16384")
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-progress.apk"`)
 		_, _ = w.Write(payload)
 	}))
@@ -98,7 +117,7 @@ func TestDownloadClientAPKProgress(t *testing.T) {
 // 不依赖发起请求的连接存活——调用方拿到 job id 后即可“离开”，任务仍继续推进直到完成，
 // 之后可随时用 id 通过 status 查询进度。这正是“下载中离开页面，下载继续、回来能看到进度”的服务端保证。
 func TestClientDownloadJobRunsInBackground(t *testing.T) {
-	payload := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04}, 8192)
+	payload := makeTestAPK(t, 32768)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-bg.apk"`)
@@ -193,5 +212,85 @@ func TestSafeDownloadClientViaProxy(t *testing.T) {
 	}
 	if hit != "" {
 		t.Fatalf("内网目标不应到达代理: %q", hit)
+	}
+}
+
+// 服务端宣称支持 Range 却对 Range 请求返回 200（镜像常见）时，
+// 分段失败应退回单流重下成功，而不是整单失败。
+func TestDownloadRangedFallbackToSingleStream(t *testing.T) {
+	payload := makeTestAPK(t, 5<<20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-v1.0.28-full.apk"`)
+		_, _ = w.Write(payload) // 不处理 Range，恒 200 全量
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	name, size, err := s.downloadClientAPK(context.Background(), srv.URL+"/app.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "BBcast-v1.0.28-full.apk" || size != int64(len(payload)) {
+		t.Fatalf("name=%q size=%d", name, size)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("saved payload mismatch: %v", err)
+	}
+}
+
+// 截断的 ZIP（只有 PK 头）必须被完整性校验拦下，不落盘成坏包。
+func TestDownloadRejectsTruncatedAPK(t *testing.T) {
+	payload := makeTestAPK(t, 8192)
+	truncated := payload[:len(payload)/2]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-bad.apk"`)
+		_, _ = w.Write(truncated)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	if _, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/app.apk"); err == nil {
+		t.Fatal("截断 APK 应被拒绝")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("坏包不应落盘: %v", entries)
+	}
+}
+
+// 走代理时不做本地 DNS 解析校验（fake-IP/DNS 污染环境不误杀），
+// 但内网 IP 字面量仍拒绝。
+func TestValidateDownloadURLViaProxySkipsLocalDNS(t *testing.T) {
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:7890")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+	// 该域名本地无法解析，走代理时不应因本地解析失败被拒。
+	if err := validateDownloadURL(context.Background(), "https://downloads.example.invalid/app.apk", false); err != nil {
+		t.Fatalf("走代理不应本地解析目标域名: %v", err)
+	}
+	if err := validateDownloadURL(context.Background(), "http://192.168.1.1/app.apk", false); err == nil {
+		t.Fatal("内网 IP 字面量经代理仍应拒绝")
+	}
+	if err := validateDownloadURL(context.Background(), "http://localhost/app.apk", false); err == nil {
+		t.Fatal("localhost 经代理仍应拒绝")
+	}
+}
+
+// 默认升级包选择：同版本 full 优先于后下载的 wsonly，高版本优先。
+func TestAPKLessPrefersFullAndHigherVersion(t *testing.T) {
+	older := time.Now().Add(-time.Hour)
+	newer := time.Now()
+	if !apkLess("BBcast-v1.0.28-full.apk", older, "BBcast-v1.0.28-wsonly.apk", newer) {
+		t.Fatal("同版本 full 应优先于 wsonly")
+	}
+	if !apkLess("BBcast-v1.0.28-wsonly.apk", older, "BBcast-v1.0.27-full.apk", newer) {
+		t.Fatal("高版本应优先")
+	}
+	if !apkLess("custom.apk", newer, "BBcast-v1.0.28-full.apk", older) {
+		t.Fatal("无版本号的新包应按修改时间优先")
 	}
 }

@@ -326,6 +326,16 @@ func parseSynologyProxyConf(r io.Reader) (*url.URL, *url.URL, error) {
 		}
 		return u
 	}
-	return build(cfg["http_host"], cfg["http_port"]),
-		build(cfg["https_host"], cfg["https_port"]), nil
+	httpP := build(cfg["http_host"], cfg["http_port"])
+	httpsP := build(cfg["https_host"], cfg["https_port"])
+	// DSM 基本代理只填一个地址/端口时可能只写 http_*（或只写 https_*）；
+	// DSM 语义是 HTTPS 默认与 HTTP 相同，缺的一侧用另一侧顶上，
+	// 否则 GitHub 这类 HTTPS 下载会绕过代理直连而失败。
+	if httpsP == nil {
+		httpsP = httpP
+	}
+	if httpP == nil {
+		httpP = httpsP
+	}
+	return httpP, httpsP, nil
 }

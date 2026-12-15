@@ -42,10 +42,11 @@ func TestParseSynologyProxyConf(t *testing.T) {
 		t.Fatalf("disabled: %v %v %v", httpP, httpsP, err)
 	}
 
-	// 只配 http、无认证、无端口
+	// 只配 http、无认证、无端口：https 目标用同一代理（DSM 默认 HTTPS 与 HTTP 相同）
 	httpP, httpsP, err = parseSynologyProxyConf(strings.NewReader(
 		"proxy_enabled=yes\nhttp_host=proxy.local\n"))
-	if err != nil || httpP == nil || httpP.Host != "proxy.local" || httpP.User != nil || httpsP != nil {
+	if err != nil || httpP == nil || httpP.Host != "proxy.local" || httpP.User != nil ||
+		httpsP == nil || httpsP.Host != "proxy.local" {
 		t.Fatalf("http only: %v %v %v", httpP, httpsP, err)
 	}
 

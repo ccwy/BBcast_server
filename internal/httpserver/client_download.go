@@ -1,8 +1,10 @@
 package httpserver
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -102,6 +105,34 @@ func resolvePublicIPs(ctx context.Context, host string, allowPrivate bool) ([]ne
 	return out, nil
 }
 
+// validateDownloadHost 校验下载目标主机。
+//
+// 走出站代理时不在本地解析目标域名：代理的用途正是绕过本地网络/DNS，
+// 本地解析在 DNS 污染、fake-IP（198.18.0.0/15）等环境下会误杀或直接失败，
+// 而域名最终由代理侧解析。此时只拦截 IP 字面量内网地址与本地主机名；
+// 直连时才做完整的解析校验（拨号时还会按 IP 复检防 rebinding）。
+func validateDownloadHost(ctx context.Context, u *url.URL, allowPrivate bool) error {
+	host := u.Hostname()
+	if allowPrivate {
+		return nil
+	}
+	if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		if isBlockedDownloadIP(ip) {
+			return fmt.Errorf("下载地址指向内网/保留地址，已拒绝: %s", host)
+		}
+		return nil
+	}
+	lower := strings.ToLower(host)
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") || strings.HasSuffix(lower, ".local") {
+		return fmt.Errorf("下载地址指向本地主机，已拒绝: %s", host)
+	}
+	if proxy, err := outproxy.ProxyForRequest(&http.Request{URL: u}); err == nil && proxy != nil {
+		return nil // 域名由代理侧解析，本地不再解析校验
+	}
+	_, err := resolvePublicIPs(ctx, host, false)
+	return err
+}
+
 // safeDownloadClient 返回带 SSRF 防护的 HTTP 客户端：拨号时自行解析并
 // 校验 IP 后直连已校验地址（防校验后 DNS 变更的 TOCTOU/rebinding），
 // 每次重定向都重新校验目标 scheme 与主机。
@@ -112,16 +143,15 @@ func safeDownloadClient(timeout time.Duration, allowPrivate bool) *http.Client {
 		// 但代理不能绕过 SSRF 校验：决定走代理前先校验下载目标为公网，
 		// 重定向目标在 CheckRedirect 复检，拨号时对直连目标再复检。
 		Proxy: func(req *http.Request) (*url.URL, error) {
-			if !allowPrivate {
-				if _, err := resolvePublicIPs(req.Context(), req.URL.Hostname(), false); err != nil {
-					return nil, err
-				}
+			if err := validateDownloadHost(req.Context(), req.URL, allowPrivate); err != nil {
+				return nil, err
 			}
 			return outproxy.ProxyForRequest(req)
 		},
 		MaxIdleConns:          16,
 		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
+		TLSHandshakeTimeout:   30 * time.Second,
+		ResponseHeaderTimeout: 90 * time.Second,
 		ExpectContinueTimeout: time.Second,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			// 走代理时拨的是代理端点（运营者配置，常见于局域网），
@@ -139,11 +169,24 @@ func safeDownloadClient(timeout time.Duration, allowPrivate bool) *http.Client {
 			}
 			var lastErr error
 			for _, ip := range ips {
-				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				// 按拨号要求的地址族过滤，避免 tcp4 拨 IPv6 之类必然失败的尝试；
+				// 单个 IP 最多等 10 秒，黑洞地址（常见于无 IPv6 路由）不拖死整个下载。
+				if network == "tcp4" && !ip.Is4() {
+					continue
+				}
+				if network == "tcp6" && !ip.Is6() {
+					continue
+				}
+				dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				conn, err := dialer.DialContext(dctx, network, net.JoinHostPort(ip.String(), port))
+				cancel()
 				if err == nil {
 					return conn, nil
 				}
 				lastErr = err
+			}
+			if lastErr == nil {
+				lastErr = fmt.Errorf("下载域名 %s 无 %s 地址", host, network)
 			}
 			return nil, lastErr
 		},
@@ -161,9 +204,8 @@ func safeDownloadClient(timeout time.Duration, allowPrivate bool) *http.Client {
 			if req.URL.User != nil {
 				return fmt.Errorf("重定向地址不得携带凭据")
 			}
-			// 重定向目标在拨号时还会按 IP 复检；这里先做解析校验给出明确错误。
-			_, err := resolvePublicIPs(req.Context(), req.URL.Hostname(), allowPrivate)
-			return err
+			// 重定向目标逐跳校验（走代理时只查字面量/本地名，见 validateDownloadHost）。
+			return validateDownloadHost(req.Context(), req.URL, allowPrivate)
 		},
 	}
 }
@@ -178,8 +220,7 @@ func validateDownloadURL(ctx context.Context, raw string, allowPrivate bool) err
 	if u.User != nil {
 		return fmt.Errorf("下载地址不得携带凭据")
 	}
-	_, err = resolvePublicIPs(ctx, u.Hostname(), allowPrivate)
-	return err
+	return validateDownloadHost(ctx, u, allowPrivate)
 }
 
 // 支持 /releases、/releases/latest，以及明确指定 latest 标签的 /releases/tag/latest。
@@ -245,14 +286,29 @@ func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, prog
 		return "", 0, fmt.Errorf("没有可下载的 .apk 资产")
 	}
 	if len(assets) > maxClientAssets {
-		return "", 0, fmt.Errorf("APK 资产过多（%d 个），上限 %d 个", len(assets), maxClientAssets)
+		// Release 里资产很多时只留 BBcast 的包，不因无关资产整单失败。
+		var filtered []clientAssetRef
+		for _, a := range assets {
+			if strings.Contains(strings.ToLower(a.Name), "bbcast") {
+				filtered = append(filtered, a)
+			}
+		}
+		if len(filtered) == 0 || len(filtered) > maxClientAssets {
+			return "", 0, fmt.Errorf("APK 资产过多（%d 个），上限 %d 个", len(assets), maxClientAssets)
+		}
+		assets = filtered
 	}
+	cleanupStaleDownloadTmp(s.Cfg.ClientAPKDir)
 	var names []string
 	var totalSize int64
 	for _, a := range assets {
-		name, size, e := s.downloadOneAsset(ctx, a.URL, a.Name, progress, onName)
+		name, size, e := s.downloadOneAsset(ctx, a, progress, onName)
 		if e != nil {
-			return strings.Join(names, ", "), totalSize, e
+			if len(names) > 0 {
+				return strings.Join(names, ", "), totalSize,
+					fmt.Errorf("%w（已成功下载 %s，其余失败，可重试补下）", e, strings.Join(names, ", "))
+			}
+			return "", 0, e
 		}
 		names = append(names, name)
 		totalSize += size
@@ -260,9 +316,103 @@ func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, prog
 	return strings.Join(names, ", "), totalSize, nil
 }
 
+// cleanupStaleDownloadTmp 清掉崩溃/断电遗留的旧下载临时文件（隐藏文件，不进包列表但占磁盘）。
+func cleanupStaleDownloadTmp(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), ".download-") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > time.Hour {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// stallReader 给响应体加停滞看门狗：连续 stallTimeout 无数据就取消请求，
+// 避免连接半死不活把下载挂到总超时（2 小时）才失败。
+type stallReader struct {
+	r      io.Reader
+	cancel context.CancelFunc
+	timer  *time.Timer
+}
+
+const downloadStallTimeout = 120 * time.Second
+
+func newStallReader(r io.Reader, cancel context.CancelFunc) *stallReader {
+	return &stallReader{r: r, cancel: cancel, timer: time.AfterFunc(downloadStallTimeout, cancel)}
+}
+
+func (s *stallReader) Read(p []byte) (int, error) {
+	s.timer.Reset(downloadStallTimeout)
+	n, err := s.r.Read(p)
+	if err != nil {
+		s.timer.Stop()
+	}
+	return n, err
+}
+
+func (s *stallReader) stop() { s.timer.Stop() }
+
+// retryableDownloadStatus 判断 HTTP 状态是否值得重试（限流/网关类瞬时错误）。
+func retryableDownloadStatus(code int) bool {
+	switch code {
+	case http.StatusTooManyRequests, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
+// downloadRetryDelay 计算重试等待：优先 Retry-After（封顶 30 秒），否则指数退避。
+func downloadRetryDelay(resp *http.Response, attempt int) time.Duration {
+	if resp != nil {
+		if v := strings.TrimSpace(resp.Header.Get("Retry-After")); v != "" {
+			if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
+				if secs > 30 {
+					secs = 30
+				}
+				return time.Duration(secs) * time.Second
+			}
+		}
+	}
+	return time.Duration(1<<attempt) * time.Second // 1s, 2s, 4s
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// httpErrorSnippet 读取一小段错误响应体拼进错误信息，方便定位（限流/镜像报错页等）。
+func httpErrorSnippet(resp *http.Response) string {
+	if resp == nil || resp.Body == nil {
+		return ""
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	s := strings.Join(strings.Fields(string(b)), " ")
+	if len(s) > 200 {
+		s = s[:200] + "…"
+	}
+	if s == "" {
+		return ""
+	}
+	return "：" + s
+}
+
 // downloadOneAsset 下载单个 APK 直链：流式写临时文件（多线程分段 WriteAt），
 // 总大小不设上限、内存有界；校验通过后改名为最终文件。
-func (s *Server) downloadOneAsset(ctx context.Context, target, suggested string, progress func(read, total int64), onName func(string)) (string, int64, error) {
+func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, progress func(read, total int64), onName func(string)) (string, int64, error) {
+	target, suggested := asset.URL, asset.Name
 	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 	defer cancel()
 	if err := validateDownloadURL(reqCtx, target, s.downloadAllowPrivate); err != nil {
@@ -278,17 +428,37 @@ func (s *Server) downloadOneAsset(ctx context.Context, target, suggested string,
 		req.Header.Set("Accept", "application/octet-stream, application/vnd.android.package-archive, */*")
 		return req, nil
 	}
-	req, err := newReq()
-	if err != nil {
-		return "", 0, fmt.Errorf("下载地址无效: %w", err)
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return "", 0, fmt.Errorf("下载失败: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		resp.Body.Close()
-		return "", 0, fmt.Errorf("下载失败：HTTP %d", resp.StatusCode)
+	// 初始请求对瞬时错误（网络抖动、429/502/503/504）重试几次，
+	// 避免镜像/代理偶发失败就整单报错要人工重下。
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		req, err := newReq()
+		if err != nil {
+			return "", 0, fmt.Errorf("下载地址无效: %w", err)
+		}
+		resp, err = c.Do(req)
+		if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			break
+		}
+		retryable := err != nil && ctx.Err() == nil && reqCtx.Err() == nil &&
+			!strings.Contains(err.Error(), "已拒绝")
+		var delay time.Duration
+		var failErr error
+		if err != nil {
+			failErr = fmt.Errorf("下载失败: %w", err)
+			delay = downloadRetryDelay(nil, attempt)
+		} else {
+			retryable = retryableDownloadStatus(resp.StatusCode)
+			delay = downloadRetryDelay(resp, attempt)
+			failErr = fmt.Errorf("下载失败：HTTP %d%s", resp.StatusCode, httpErrorSnippet(resp))
+			resp.Body.Close()
+		}
+		if !retryable || attempt >= 2 {
+			return "", 0, failErr
+		}
+		if err := sleepCtx(reqCtx, delay); err != nil {
+			return "", 0, failErr
+		}
 	}
 	name := suggested
 	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
@@ -331,21 +501,36 @@ func (s *Server) downloadOneAsset(ctx context.Context, target, suggested string,
 		return "", 0, err
 	}
 	var size int64
-	// 多线程分段：文件够大且服务端支持 Range 时 8 线程并行流式写临时文件
+	// 多线程分段：文件够大且服务端支持 Range 时 8 线程并行流式写临时文件。
+	// 分段失败不整单失败：镜像/CDN 宣称支持 Range 却实际拒绝、或重定向后的
+	// 签名直链绕过镜像不可达都很常见，此时退回单流从原始地址重下。
 	if acceptRanges && total >= 4<<20 {
 		resp.Body.Close()
 		if err := tmp.Truncate(total); err != nil {
 			return fail(fmt.Errorf("创建临时文件失败: %w", err))
 		}
 		if err := downloadRangedToFile(reqCtx, c, finalURL, total, tmp, progress); err != nil {
-			return fail(err)
+			if reqCtx.Err() != nil {
+				return fail(err)
+			}
+			n, e := downloadSingleStream(reqCtx, c, target, tmp, progress)
+			if e != nil {
+				return fail(fmt.Errorf("分段下载失败（%v），单流重试也失败: %w", err, e))
+			}
+			size = n
+		} else {
+			size = total
 		}
-		size = total
 	} else {
+		sr := newStallReader(resp.Body, cancel)
 		pw := &clientDownloadProgressWriter{w: tmp, total: total, cb: progress}
-		n, e := io.Copy(pw, resp.Body)
+		n, e := io.Copy(pw, sr)
+		sr.stop()
 		resp.Body.Close()
 		if e != nil {
+			if reqCtx.Err() != nil && ctx.Err() == nil {
+				return fail(fmt.Errorf("下载停滞超过 %s 或超时，已中断", downloadStallTimeout))
+			}
 			return fail(fmt.Errorf("下载失败: %w", e))
 		}
 		size = n
@@ -356,6 +541,30 @@ func (s *Server) downloadOneAsset(ctx context.Context, target, suggested string,
 	head := make([]byte, 2)
 	if _, err := tmp.ReadAt(head, 0); err != nil || head[0] != 'P' || head[1] != 'K' {
 		return fail(fmt.Errorf("下载内容不是 APK（ZIP）文件"))
+	}
+	// 完整性：与 Release 资产声明的大小/摘要核对（有则必查），
+	// 并验证 ZIP 中央目录可读，截断/分段错位写坏的包在这里拦下，
+	// 不把坏包留到推送安装时才暴露。
+	if asset.Size > 0 && size != asset.Size {
+		return fail(fmt.Errorf("下载不完整：%d/%d 字节", size, asset.Size))
+	}
+	if want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(asset.Digest)), "sha256:"); want != "" {
+		h := sha256.New()
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			return fail(fmt.Errorf("校验安装包失败: %w", err))
+		}
+		if _, err := io.Copy(h, tmp); err != nil {
+			return fail(fmt.Errorf("校验安装包失败: %w", err))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != want {
+			return fail(fmt.Errorf("安装包校验和不匹配（期望 %s，实际 %s），已丢弃", want, got))
+		}
+	}
+	if _, err := zip.NewReader(tmp, size); err != nil {
+		return fail(fmt.Errorf("下载内容 ZIP 结构损坏（可能下载不完整）: %w", err))
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(fmt.Errorf("保存安装包失败: %w", err))
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmpName)
@@ -370,7 +579,59 @@ func (s *Server) downloadOneAsset(ctx context.Context, target, suggested string,
 	return name, size, nil
 }
 
+// downloadSingleStream 从原始地址单流重下到临时文件（分段下载失败的回退）。
+func downloadSingleStream(ctx context.Context, c *http.Client, target string, tmp *os.File, progress func(read, total int64)) (int64, error) {
+	childCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(childCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("User-Agent", "BBcast-server/client-download")
+	req.Header.Set("Accept", "application/octet-stream, application/vnd.android.package-archive, */*")
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("下载失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("下载失败：HTTP %d%s", resp.StatusCode, httpErrorSnippet(resp))
+	}
+	if err := tmp.Truncate(0); err != nil {
+		return 0, fmt.Errorf("创建临时文件失败: %w", err)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return 0, fmt.Errorf("创建临时文件失败: %w", err)
+	}
+	sr := newStallReader(resp.Body, cancel)
+	defer sr.stop()
+	pw := &clientDownloadProgressWriter{w: tmp, total: resp.ContentLength, cb: progress}
+	n, err := io.Copy(pw, sr)
+	if err != nil {
+		if childCtx.Err() != nil && ctx.Err() == nil {
+			return 0, fmt.Errorf("下载停滞超过 %s，已中断", downloadStallTimeout)
+		}
+		return 0, fmt.Errorf("下载失败: %w", err)
+	}
+	return n, nil
+}
+
 // downloadRangedToFile 8 线程 Range 分段下载，流式 WriteAt 到预分配临时文件。
+// parseContentRange 解析 "bytes start-end/total"，total 可为 *（返回 -1）。
+func parseContentRange(v string) (start, end, total int64, ok bool) {
+	m := regexp.MustCompile(`^bytes (\d+)-(\d+)/(\d+|\*)$`).FindStringSubmatch(strings.TrimSpace(v))
+	if m == nil {
+		return 0, 0, 0, false
+	}
+	start, _ = strconv.ParseInt(m[1], 10, 64)
+	end, _ = strconv.ParseInt(m[2], 10, 64)
+	total = -1
+	if m[3] != "*" {
+		total, _ = strconv.ParseInt(m[3], 10, 64)
+	}
+	return start, end, total, true
+}
+
 func downloadRangedToFile(ctx context.Context, c *http.Client, target string, total int64, file *os.File, progress func(read, total int64)) error {
 	const workers = 8
 	seg := (total + workers - 1) / workers
@@ -389,55 +650,37 @@ func downloadRangedToFile(ctx context.Context, c *http.Client, target string, to
 		wg.Add(1)
 		go func(start, end int64) {
 			defer wg.Done()
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-			if err != nil {
-				errCh <- err
-				return
-			}
-			req.Header.Set("User-Agent", "BBcast-server/client-download")
-			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
-			resp, err := c.Do(req)
-			if err != nil {
-				errCh <- fmt.Errorf("分段下载失败: %w", err)
-				return
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusPartialContent {
-				errCh <- fmt.Errorf("分段下载失败：HTTP %d（服务端不支持 Range）", resp.StatusCode)
-				return
-			}
-			// 流式写临时文件对应区间，内存只占一个小缓冲
-			buf := make([]byte, 256<<10)
+			// 单段失败从已下位置续传重试，避免一个连接抖动废掉整包。
 			var n int64
-			for n < end-start+1 {
-				want := buf
-				if remain := end - start + 1 - n; remain < int64(len(want)) {
-					want = want[:remain]
-				}
-				m, e := resp.Body.Read(want)
-				if m > 0 {
-					if _, we := file.WriteAt(want[:m], start+n); we != nil {
-						errCh <- fmt.Errorf("写入临时文件失败: %w", we)
+			var lastErr error
+			for attempt := 0; attempt < 3 && n < end-start+1; attempt++ {
+				if attempt > 0 {
+					if err := sleepCtx(ctx, downloadRetryDelay(nil, attempt-1)); err != nil {
+						errCh <- err
 						return
 					}
 				}
-				if m > 0 {
-					n += int64(m)
-					done := readTotal.Add(int64(m))
+				m, err := downloadRangeOnce(ctx, c, target, start+n, end, total, file, func(got int64) {
+					done := readTotal.Add(got)
 					if progress != nil {
 						progress(done, total)
 					}
+				})
+				n += m
+				lastErr = err
+				if err == nil {
+					break
 				}
-				if e != nil {
-					if e == io.EOF {
-						break
-					}
-					errCh <- fmt.Errorf("分段下载失败: %w", e)
-					return
+				if ctx.Err() != nil {
+					break
 				}
 			}
 			if n != end-start+1 {
-				errCh <- fmt.Errorf("分段下载不完整：%d/%d", n, end-start+1)
+				if lastErr != nil {
+					errCh <- lastErr
+				} else {
+					errCh <- fmt.Errorf("分段下载不完整：%d/%d", n, end-start+1)
+				}
 			}
 		}(start, end)
 	}
@@ -449,6 +692,66 @@ func downloadRangedToFile(ctx context.Context, c *http.Client, target string, to
 		}
 	}
 	return nil
+}
+
+// downloadRangeOnce 下载一个 Range 区间并 WriteAt 落盘，返回本次已写字节数。
+func downloadRangeOnce(ctx context.Context, c *http.Client, target string, start, end, total int64, file *os.File, onBytes func(int64)) (int64, error) {
+	childCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(childCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("User-Agent", "BBcast-server/client-download")
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("分段下载失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent {
+		return 0, fmt.Errorf("分段下载失败：HTTP %d（服务端不支持 Range）%s", resp.StatusCode, httpErrorSnippet(resp))
+	}
+	// 校验服务端返回的确实是请求的区间，错位内容不能默默写进文件。
+	if cr := resp.Header.Get("Content-Range"); cr != "" {
+		cs, ce, ct, ok := parseContentRange(cr)
+		if !ok || cs != start || ce != end || (ct >= 0 && ct != total) {
+			return 0, fmt.Errorf("分段下载区间不匹配：请求 %d-%d/%d，返回 %s", start, end, total, cr)
+		}
+	}
+	sr := newStallReader(resp.Body, cancel)
+	defer sr.stop()
+	buf := make([]byte, 256<<10)
+	var n int64
+	for n < end-start+1 {
+		want := buf
+		if remain := end - start + 1 - n; remain < int64(len(want)) {
+			want = want[:remain]
+		}
+		m, e := sr.Read(want)
+		if m > 0 {
+			if _, we := file.WriteAt(want[:m], start+n); we != nil {
+				return n, fmt.Errorf("写入临时文件失败: %w", we)
+			}
+			n += int64(m)
+			if onBytes != nil {
+				onBytes(int64(m))
+			}
+		}
+		if e != nil {
+			if e == io.EOF {
+				break
+			}
+			if childCtx.Err() != nil && ctx.Err() == nil {
+				return n, fmt.Errorf("分段下载停滞超过 %s，已中断", downloadStallTimeout)
+			}
+			return n, fmt.Errorf("分段下载失败: %w", e)
+		}
+	}
+	if n != end-start+1 {
+		return n, fmt.Errorf("分段下载不完整：%d/%d", n, end-start+1)
+	}
+	return n, nil
 }
 
 type clientDownloadProgressWriter struct {
@@ -530,6 +833,9 @@ func (s *clientDownloadJobStore) progress(id string, read, total int64) {
 	now := time.Now()
 	if dt := now.Sub(j.Updated).Seconds(); dt >= 0.2 {
 		j.Speed = int64(float64(read-j.Read) / dt)
+		if j.Speed < 0 { // 切换到下一个资产时 read 从 0 重新计
+			j.Speed = 0
+		}
 		j.Updated = now
 	}
 	j.Read = read
@@ -607,7 +913,8 @@ func (s *Server) startClientDownloadJob(raw string) (string, bool) {
 	if job == nil {
 		return "", false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	// 与单包下载超时对齐：慢代理下 full+wsonly 两包顺序下载，30 分钟会误杀。
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	clientDownloadJobs.setCancel(job.ID, cancel)
 	go func() {
 		defer cancel()
@@ -695,10 +1002,12 @@ func (s *Server) handleClientDownloadCancel(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
 }
 
-// clientAssetRef 是一个可下载的 APK 资产（文件名 + 直链）。
+// clientAssetRef 是一个可下载的 APK 资产（文件名 + 直链 + 声明大小/摘要）。
 type clientAssetRef struct {
-	Name string
-	URL  string
+	Name   string
+	URL    string
+	Size   int64  // GitHub API 声明的大小，未知为 0
+	Digest string // GitHub API 声明的 sha256 摘要，未知为空
 }
 
 // resolveClientDownloadAssets 把 URL 解析成“全部 .apk 资产”：GitHub Release 页面/镜像 → 该 release 里所有 .apk；
@@ -738,248 +1047,139 @@ func resolveClientDownloadAssets(ctx context.Context, raw string, allowPrivate b
 		tag, _ = url.PathUnescape(m[3])
 	}
 	api := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", owner, repo)
-	if tag != "" {
-		api = fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/tags/%s", owner, repo, url.PathEscape(tag))
-	}
-	apiURL := api
-	if mirror != "" {
-		apiURL = mirror + api
-	}
-	req, e := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
-	if e == nil {
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", "BBcast-server")
-		// GITHUB_TOKEN 只发给 api.github.com 本身，绝不发给用户填写的镜像域名。
-		if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" && strings.EqualFold(req.URL.Hostname(), "api.github.com") {
-			req.Header.Set("Authorization", "Bearer "+tok)
-		}
-		resp, de := safeDownloadClient(30*time.Second, allowPrivate).Do(req)
-		if de == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var rel struct {
-					Assets []struct {
-						Name string `json:"name"`
-						URL  string `json:"browser_download_url"`
-					} `json:"assets"`
-				}
-				if json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel) == nil {
-					var out []clientAssetRef
-					for _, a := range rel.Assets {
-						if strings.HasSuffix(strings.ToLower(a.Name), ".apk") && a.URL != "" {
-							out = append(out, clientAssetRef{Name: a.Name, URL: viaMirror(a.URL)})
-						}
-					}
-					if len(out) > 0 {
-						return out, nil
-					}
-				}
-			}
-		}
-	}
-	// 退回解析 HTML 里的 .apk 链接（API 限流时）
-	assets, herr := githubReleaseAssetsFromHTML(ctx, owner, repo, tag, allowPrivate)
-	if herr != nil {
-		return nil, fmt.Errorf("解析 GitHub Release APK 失败: %w", herr)
-	}
-	out := make([]clientAssetRef, 0, len(assets))
-	for _, a := range assets {
-		out = append(out, clientAssetRef{Name: a.Name, URL: viaMirror(a.URL)})
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("Release 里没有 .apk 资产")
-	}
-	return out, nil
-}
-
-// githubReleaseAssetsFromHTML 从 release 页面解析出所有 .apk 直链。
-func githubReleaseAssetsFromHTML(ctx context.Context, owner, repo, tag string, allowPrivate bool) ([]clientAssetRef, error) {
 	page := fmt.Sprintf("https://github.com/%s/%s/releases/latest", owner, repo)
 	if tag != "" {
+		api = fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/tags/%s", owner, repo, url.PathEscape(tag))
 		page = fmt.Sprintf("https://github.com/%s/%s/releases/tag/%s", owner, repo, url.PathEscape(tag))
 	}
-	req, e := http.NewRequestWithContext(ctx, http.MethodGet, page, nil)
-	if e != nil {
-		return nil, e
+	// 解析顺序：镜像 API → 直连 API → 镜像页面 → 直连页面。
+	// 镜像未必支持代理 api.github.com、API 未登录易被限流（60 次/小时）、
+	// 直连在受限网络下不通——任一通路成功即可，全部失败才报错并汇总原因。
+	type attempt struct {
+		label string
+		url   string
+		html  bool
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 BBcast-server")
-	resp, e := safeDownloadClient(30*time.Second, allowPrivate).Do(req)
-	if e != nil {
-		return nil, e
+	var attempts []attempt
+	if mirror != "" {
+		attempts = append(attempts, attempt{"镜像 API", mirror + api, false})
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	attempts = append(attempts, attempt{"GitHub API", api, false})
+	if mirror != "" {
+		attempts = append(attempts, attempt{"镜像页面", mirror + page, true})
 	}
-	body, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if e != nil {
-		return nil, e
-	}
-	re := regexp.MustCompile(`href="([^"]*/releases/download/[^"]+?\.apk)"`)
-	var out []clientAssetRef
-	for _, mm := range re.FindAllStringSubmatch(string(body), -1) {
-		link := html.UnescapeString(mm[1])
-		uu, e := url.Parse(link)
-		if e != nil {
-			continue
+	attempts = append(attempts, attempt{"Release 页面", page, true})
+
+	var errs []string
+	for _, at := range attempts {
+		var assets []clientAssetRef
+		var err error
+		if at.html {
+			assets, err = githubReleaseAssetsFromHTML(ctx, at.url, owner, repo, allowPrivate)
+		} else {
+			assets, err = githubReleaseAssetsFromAPI(ctx, at.url, allowPrivate)
 		}
-		abs := resp.Request.URL.ResolveReference(uu).String()
-		out = append(out, clientAssetRef{Name: filepath.Base(uu.Path), URL: abs})
-		if len(out) > maxClientAssets {
-			return nil, fmt.Errorf("APK 资产过多，上限 %d 个", maxClientAssets)
+		if err == nil && len(assets) > 0 {
+			out := make([]clientAssetRef, 0, len(assets))
+			for _, a := range assets {
+				a.URL = viaMirror(a.URL)
+				out = append(out, a)
+			}
+			return out, nil
+		}
+		if err == nil {
+			err = fmt.Errorf("没有 .apk 资产")
+		}
+		errs = append(errs, at.label+"："+err.Error())
+		if ctx.Err() != nil {
+			break
 		}
 	}
-	return out, nil
+	return nil, fmt.Errorf("解析 GitHub Release APK 失败（%s）", strings.Join(errs, "；"))
 }
 
-// resolveClientDownload 把 GitHub release 页面/镜像页面解析成真正的 APK 下载地址。
-// 普通直链原样返回；GitHub API 的 asset 名会作为建议文件名。
-func resolveClientDownload(ctx context.Context, raw string, allowPrivate bool) (target, name string, err error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return "", "", fmt.Errorf("只支持 http/https 下载地址")
-	}
-	// gh-proxy.com/https://github.com/... 这类镜像：取出里面真正的 GitHub 地址再判断，
-	// 同时记下镜像前缀，解析出的资产地址仍走镜像下载，避免又回到直连 GitHub。
-	mirror := ""
-	if !strings.EqualFold(u.Hostname(), "github.com") && !strings.EqualFold(u.Hostname(), "www.github.com") {
-		if inner := embeddedGitHubURL(raw); inner != "" {
-			if iu, e := url.Parse(inner); e == nil && githubReleasePath.MatchString(iu.Path) {
-				if i := strings.Index(raw, inner); i > 0 {
-					mirror = raw[:i]
-				}
-				raw, u = inner, iu
-			}
-		}
-	}
-	viaMirror := func(s string) string {
-		if mirror != "" && strings.HasPrefix(s, "https://github.com/") {
-			return mirror + s
-		}
-		return s
-	}
-	if !strings.EqualFold(u.Hostname(), "github.com") && !strings.EqualFold(u.Hostname(), "www.github.com") {
-		return raw, "", nil // 普通直链/镜像直链
-	}
-	m := githubReleasePath.FindStringSubmatch(u.Path)
-	if m == nil {
-		return raw, "", nil // 已经是 releases/download/... 的直链
-	}
-	owner, repo := m[1], m[2]
-	tag := ""
-	if len(m) > 3 {
-		tag, _ = url.PathUnescape(m[3])
-	}
-	api := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", owner, repo)
-	if tag != "" {
-		api = fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/tags/%s", owner, repo, url.PathEscape(tag))
-	}
-	apiURL := api
-	if mirror != "" {
-		apiURL = mirror + api // gh-proxy 也支持代理 api.github.com，避免共享出口 IP 被限流
-	}
+// githubReleaseAssetsFromAPI 从 GitHub API（直连或镜像）解析 .apk 资产。
+func githubReleaseAssetsFromAPI(ctx context.Context, apiURL string, allowPrivate bool) ([]clientAssetRef, error) {
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if e != nil {
-		return "", "", e
+		return nil, e
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "BBcast-server")
+	// GITHUB_TOKEN 只发给 api.github.com 本身，绝不发给用户填写的镜像域名。
 	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" && strings.EqualFold(req.URL.Hostname(), "api.github.com") {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	resp, e := safeDownloadClient(30*time.Second, allowPrivate).Do(req)
-	if e == nil {
-		defer resp.Body.Close()
-	}
-	if e != nil || resp.StatusCode != http.StatusOK {
-		// GitHub API 未登录时很容易被共享出口 IP 打到 60 次/小时限流。
-		// Release 页面本身是服务端渲染的，退回解析 HTML 里的 .apk 链接，默认地址无需 token 也能用。
-		if u, n, he := githubReleaseFromHTML(ctx, owner, repo, tag, allowPrivate); he == nil {
-			return viaMirror(u), n, nil
-		}
-		if e != nil {
-			return "", "", fmt.Errorf("查询 GitHub 最新 Release 失败: %w", e)
-		}
-		return "", "", fmt.Errorf("查询 GitHub 最新 Release 失败：HTTP %d", resp.StatusCode)
-	}
-	var rel struct {
-		Tag    string `json:"tag_name"`
-		Assets []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-			Size int64  `json:"size"`
-		} `json:"assets"`
-	}
-	if e := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); e != nil {
-		return "", "", fmt.Errorf("解析 GitHub Release 失败: %w", e)
-	}
-	var fallback string
-	for _, a := range rel.Assets {
-		if !strings.HasSuffix(strings.ToLower(a.Name), ".apk") || a.URL == "" {
-			continue
-		}
-		if fallback == "" {
-			fallback = a.URL
-		}
-		if strings.Contains(strings.ToLower(a.Name), "universal") || strings.Contains(strings.ToLower(a.Name), "arm64") {
-			return viaMirror(a.URL), a.Name, nil
-		}
-	}
-	if fallback != "" {
-		for _, a := range rel.Assets {
-			if a.URL == fallback {
-				return viaMirror(a.URL), a.Name, nil
-			}
-		}
-	}
-	return "", "", fmt.Errorf("Release %s 里没有 .apk 资产", rel.Tag)
-}
-
-func githubReleaseFromHTML(ctx context.Context, owner, repo, tag string, allowPrivate bool) (target, name string, err error) {
-	page := fmt.Sprintf("https://github.com/%s/%s/releases/latest", owner, repo)
-	if tag != "" {
-		page = fmt.Sprintf("https://github.com/%s/%s/releases/tag/%s", owner, repo, url.PathEscape(tag))
-	}
-	req, e := http.NewRequestWithContext(ctx, http.MethodGet, page, nil)
+	resp, e := safeDownloadClient(60*time.Second, allowPrivate).Do(req)
 	if e != nil {
-		return "", "", e
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 BBcast-server")
-	resp, e := safeDownloadClient(30*time.Second, allowPrivate).Do(req)
-	if e != nil {
-		return "", "", e
+		return nil, e
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("HTTP %d%s", resp.StatusCode, httpErrorSnippet(resp))
+	}
+	var rel struct {
+		Assets []struct {
+			Name   string `json:"name"`
+			URL    string `json:"browser_download_url"`
+			Size   int64  `json:"size"`
+			Digest string `json:"digest"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
+		return nil, fmt.Errorf("响应不是 GitHub API JSON: %w", err)
+	}
+	var out []clientAssetRef
+	for _, a := range rel.Assets {
+		if strings.HasSuffix(strings.ToLower(a.Name), ".apk") && a.URL != "" {
+			out = append(out, clientAssetRef{Name: a.Name, URL: a.URL, Size: a.Size, Digest: a.Digest})
+		}
+	}
+	return out, nil
+}
+
+// githubReleaseAssetsFromHTML 从 release 页面（直连或镜像）解析出所有 .apk 直链。
+// 链接统一还原成 https://github.com/<owner>/<repo>/releases/download/... 规范形式，
+// 调用方再按需套镜像前缀，避免镜像页面里的相对链接拼错。
+func githubReleaseAssetsFromHTML(ctx context.Context, page, owner, repo string, allowPrivate bool) ([]clientAssetRef, error) {
+	req, e := http.NewRequestWithContext(ctx, http.MethodGet, page, nil)
+	if e != nil {
+		return nil, e
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 BBcast-server")
+	resp, e := safeDownloadClient(60*time.Second, allowPrivate).Do(req)
+	if e != nil {
+		return nil, e
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d%s", resp.StatusCode, httpErrorSnippet(resp))
 	}
 	body, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if e != nil {
-		return "", "", e
+		return nil, e
 	}
 	re := regexp.MustCompile(`href="([^"]*/releases/download/[^"]+?\.apk)"`)
-	matches := re.FindAllStringSubmatch(string(body), -1)
-	var fallback string
-	for _, m := range matches {
-		link := html.UnescapeString(m[1])
-		u, e := url.Parse(link)
-		if e != nil {
+	seen := map[string]bool{}
+	var out []clientAssetRef
+	for _, mm := range re.FindAllStringSubmatch(string(body), -1) {
+		link := html.UnescapeString(mm[1])
+		i := strings.Index(link, "/releases/download/")
+		if i < 0 {
 			continue
 		}
-		abs := resp.Request.URL.ResolveReference(u).String()
-		if fallback == "" {
-			fallback = abs
+		abs := fmt.Sprintf("https://github.com/%s/%s%s", owner, repo, link[i:])
+		if seen[abs] {
+			continue
 		}
-		low := strings.ToLower(link)
-		if strings.Contains(low, "universal") || strings.Contains(low, "arm64") {
-			return abs, filepath.Base(u.Path), nil
+		seen[abs] = true
+		name := abs[strings.LastIndex(abs, "/")+1:]
+		if un, err := url.PathUnescape(name); err == nil {
+			name = un
 		}
+		out = append(out, clientAssetRef{Name: name, URL: abs})
 	}
-	if fallback != "" {
-		u, _ := url.Parse(fallback)
-		return fallback, filepath.Base(u.Path), nil
-	}
-	return "", "", fmt.Errorf("Release 页面里没有 .apk 链接")
+	return out, nil
 }
 
 func embeddedGitHubURL(raw string) string {
