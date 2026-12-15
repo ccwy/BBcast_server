@@ -22,3 +22,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+Local patch: resize() guards elements[index].node === false (programmatic
+elements API) before getAttribute("data-height"); upstream throws there,
+slideAnimateIn never runs and image slides stay opacity:0 on desktop
+when a title/description is present.
