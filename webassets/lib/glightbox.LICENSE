@@ -26,3 +26,7 @@ Local patch: resize() guards elements[index].node === false (programmatic
 elements API) before getAttribute("data-height"); upstream throws there,
 slideAnimateIn never runs and image slides stay opacity:0 on desktop
 when a title/description is present.
+Local patch: resize() reserves 56px vertical margin (o = innerHeight - 56,
+image data-height default "calc(100dvh - 56px)" instead of "100vh");
+upstream sizes media + description to exactly the viewport height, so the
+top sits flush against (or under) the browser chrome with no margin.
