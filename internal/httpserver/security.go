@@ -344,14 +344,15 @@ func init() {
 }
 
 // ===== 安全响应头 =====
-// setSecurityHeaders 为所有响应补充基础安全头。
-// CSP 默认只允许同源脚本；定位页会按用户选择加载高德/百度地图 SDK，
-// 因此对这两家 SDK 的公开资源域名做最小放行，而不是整体放开 https:。
-// 地图瓦片仍由 img-src 的 https: 覆盖，API 请求由 connect-src 的 https: 覆盖。
+// setSecurityHeaders 为所有响应补充基础安全头，CSP 按路径下发：
+// 只有定位管理页（/location）放行高德/百度地图 SDK 域名，其余页面
+// 只允许同源等必要源（核查过：其他页面脚本/样式/图片/接口全同源，
+// 无外部源需求；内联主题脚本需要 script-src 'unsafe-inline'）。
 // 注意：高德 JS API v2.0 内核使用 eval/new Function 与 javascript: URL 实现，
-// 因此 script-src 必须放开 'unsafe-eval'（必需）与 'unsafe-inline'（javascript: URL 需要），
+// 因此定位页 script-src 必须放开 'unsafe-eval'（必需）与 'unsafe-inline'（javascript: URL 需要），
 // 否则报 EvalError 与 "JavaScript URL violates CSP"，并连锁导致 WebGLRender 模块无法构造、地图空白。
-// 这是接入高德 v2.0 的已知安全取舍；OpenStreetMap（默认源）无需此放宽。
+// 这是接入高德 v2.0 的已知安全取舍，仅限定位页；OpenStreetMap（默认源）无需此放宽。
+// 地图瓦片由定位页 img-src 的 https: 覆盖，地图 API 由 connect-src 的 https: 覆盖。
 const (
 	cspMapScript = "https://webapi.amap.com https://*.amap.com " +
 		"https://api.map.baidu.com https://*.map.baidu.com https://map.baidu.com " +
@@ -360,7 +361,7 @@ const (
 		"https://*.map.baidu.com https://*.bdimg.com https://*.bdstatic.com"
 )
 
-func setSecurityHeaders(w http.ResponseWriter, https bool) {
+func setSecurityHeaders(w http.ResponseWriter, https bool, path string) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
@@ -370,15 +371,26 @@ func setSecurityHeaders(w http.ResponseWriter, https bool) {
 		"base-uri 'self'; " +
 		"object-src 'none'; " +
 		"frame-ancestors 'none'; " +
-		"form-action 'self'; " +
-		"script-src 'self' 'unsafe-eval' 'unsafe-inline' blob: " + cspMapScript + "; " +
-		"style-src 'self' 'unsafe-inline' " + cspMapStyle + "; " +
-		"img-src 'self' data: blob: https:; " +
-		"media-src 'self' blob: data:; " +
-		"font-src 'self' data: " + cspMapStyle + "; " +
-		"worker-src 'self' blob: " + cspMapScript + "; " +
-		"frame-src 'self' https://*.amap.com https://*.map.baidu.com https://map.baidu.com; " +
-		"connect-src 'self' ws: wss: https:"
+		"form-action 'self'; "
+	if path == "/location" {
+		csp += "script-src 'self' 'unsafe-eval' 'unsafe-inline' blob: " + cspMapScript + "; " +
+			"style-src 'self' 'unsafe-inline' " + cspMapStyle + "; " +
+			"img-src 'self' data: blob: https:; " +
+			"media-src 'self' blob: data:; " +
+			"font-src 'self' data: " + cspMapStyle + "; " +
+			"worker-src 'self' blob: " + cspMapScript + "; " +
+			"frame-src 'self' https://*.amap.com https://*.map.baidu.com https://map.baidu.com; " +
+			"connect-src 'self' ws: wss: https:"
+	} else {
+		csp += "script-src 'self' 'unsafe-inline' blob:; " +
+			"style-src 'self' 'unsafe-inline'; " +
+			"img-src 'self' data: blob:; " +
+			"media-src 'self' blob: data:; " +
+			"font-src 'self' data:; " +
+			"worker-src 'self' blob:; " +
+			"frame-src 'self'; " +
+			"connect-src 'self' ws: wss:"
+	}
 	// 百度地图 SDK 的校验/反作弊脚本可能按页面协议拼出 http:// 地址；
 	// 在 HTTPS 页面上用 upgrade-insecure-requests 自动升级，避免混合内容被拦截。
 	if https {

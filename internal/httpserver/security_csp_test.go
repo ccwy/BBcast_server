@@ -12,7 +12,7 @@ import (
 
 func TestSecurityHeadersAllowMapSDKs(t *testing.T) {
 	w := httptest.NewRecorder()
-	setSecurityHeaders(w, false)
+	setSecurityHeaders(w, false, "/location")
 	csp := w.Header().Get("Content-Security-Policy")
 
 	for _, host := range []string{
@@ -42,9 +42,25 @@ func TestSecurityHeadersAllowMapSDKs(t *testing.T) {
 	}
 }
 
+func TestSecurityHeadersNoMapDomainsOffLocation(t *testing.T) {
+	for _, path := range []string{"/", "/live", "/devices", "/login", "/api/devices"} {
+		w := httptest.NewRecorder()
+		setSecurityHeaders(w, true, path)
+		csp := w.Header().Get("Content-Security-Policy")
+		for _, host := range []string{"amap.com", "baidu.com", "bdimg.com", "bdstatic.com", "'unsafe-eval'", "img-src 'self' data: blob: https:", "connect-src 'self' ws: wss: https:"} {
+			if strings.Contains(csp, host) {
+				t.Fatalf("%s CSP 不应含地图放行 %s: %s", path, host, csp)
+			}
+		}
+		if !strings.Contains(csp, "script-src 'self' 'unsafe-inline' blob:") {
+			t.Fatalf("%s CSP script-src 应只同源: %s", path, csp)
+		}
+	}
+}
+
 func TestSecurityHeadersUpgradeInsecureOnHTTPS(t *testing.T) {
 	w := httptest.NewRecorder()
-	setSecurityHeaders(w, true)
+	setSecurityHeaders(w, true, "/")
 	csp := w.Header().Get("Content-Security-Policy")
 	if !strings.Contains(csp, "upgrade-insecure-requests") {
 		t.Fatalf("HTTPS 响应应包含 upgrade-insecure-requests: %s", csp)
