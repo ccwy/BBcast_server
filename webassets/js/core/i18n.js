@@ -10,6 +10,25 @@ function syncLangCookie(l) {
   try { document.cookie = 'bbcast-lang=' + l + '; path=/; SameSite=Lax'; } catch (_) {}
 }
 syncLangCookie(lang);
+
+// 强制所有可见 Cookie 会话级：反代/浏览器插件插入的持久 Cookie 逐个以
+// 无过期重写覆盖（同名同值、path=/）。页面加载先扫一遍，之后定时扫，
+// 插件中途插入的也能转；重写不触发任何事件、值不变，无循环无刷屏。
+// HttpOnly 的 JS 看不到，由服务端中间件回写（见 cookie_session.go）。
+function forceSessionCookies() {
+  try {
+    const secure = location.protocol === 'https:' ? '; Secure' : '';
+    for (const part of document.cookie.split(';')) {
+      const i = part.indexOf('=');
+      if (i <= 0) continue;
+      const name = part.slice(0, i).trim();
+      if (!name) continue;
+      document.cookie = name + '=' + part.slice(i + 1) + '; path=/; SameSite=Lax' + secure;
+    }
+  } catch (_) {}
+}
+forceSessionCookies();
+setInterval(forceSessionCookies, 5000);
 // 登录/初始化页走 auth 小语言包，其余控制台页走 console；按路径判定，
 // 模块加载时即可预载对应语言包（见文件末尾顶层等待）。
 let scope = (location.pathname === '/login' || location.pathname === '/setup') ? 'auth' : 'console';

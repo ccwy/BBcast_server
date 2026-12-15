@@ -10,9 +10,19 @@ import (
 	"time"
 )
 
-// 强制所有 Cookie 会话级：剥离 Set-Cookie 响应头里的 Max-Age/Expires，
-// 不管是本服务下发、还是经本服务响应透传的第三方 Cookie，关浏览器即失效。
-// 删除 Cookie（Max-Age<=0 或 Expires 已过期）原样保留，否则退出登录删不掉。
+// 强制所有 Cookie 会话级，关浏览器即失效，分三层尽力覆盖：
+//  1. 剥离本服务响应 Set-Cookie 里的 Max-Age/Expires（本服务下发或透传的都算）；
+//     删除 Cookie（Max-Age<=0 或 Expires 已过期）原样保留，否则退出登录删不掉。
+//  2. 请求带来的每个非本服务 Cookie（反代/浏览器插件插入的，含 HttpOnly 的，
+//     服务端不认也照样处理），在响应里同名同值、Path=/、无过期回写为会话级，
+//     覆盖浏览器里那份持久版；本服务 Cookie 本已会话级，不重复回写。
+//  3. 前端 JS 定时扫描 document.cookie，把可见 Cookie 重写为会话级
+//     （插件在页面打开期间中途插入的也能转，见 webassets/js/core/i18n.js）。
+//
+// 边界：反代若每个响应都重新插入持久 Cookie、且其 Set-Cookie 排在本服务
+// 响应头之后，浏览器以最后一条为准，同响应内本服务的回写会被覆盖——
+// 本服务回写只能在下一请求再覆盖回去，反代每响应都插则永远压不过，
+// 这种只能在反代侧关掉插入；其余情况（插入一次、插件插入）都能覆盖。
 func stripCookiePersistence(v string) string {
 	parts := strings.Split(v, ";")
 	out := make([]string, 0, len(parts))
@@ -50,16 +60,53 @@ func forceSessionCookies(h http.Header) {
 	}
 }
 
-// sessionCookieWriter 在响应头真正写出前统一剥离 Cookie 持久化属性。
+// ownCookies 本服务自己的 Cookie 名，本已会话级，不参与未知 Cookie 回写。
+var ownCookies = map[string]bool{sessionCookie: true, "bbcast-lang": true}
+
+// rewriteUnknownCookies 把请求带来的非本服务 Cookie 回写为会话级（同名同值、
+// Path=/、无 Max-Age/Expires）。请求头看不到原 Cookie 的属性，统一带 HttpOnly
+// 防把原本 HttpOnly 的降级成 JS 可读，Secure 按是否 HTTPS，SameSite=Lax。
+// 响应里已下发同名 Cookie（含删除）时不回写，避免复活刚删的或重复下发。
+func rewriteUnknownCookies(h http.Header, reqCookies []*http.Cookie, https bool) {
+	if len(reqCookies) == 0 {
+		return
+	}
+	set := map[string]bool{}
+	for _, v := range h.Values("Set-Cookie") {
+		if name, _, ok := strings.Cut(v, "="); ok {
+			set[strings.TrimSpace(name)] = true
+		}
+	}
+	seen := map[string]bool{}
+	for _, c := range reqCookies {
+		if c == nil || ownCookies[c.Name] || set[c.Name] || seen[c.Name] {
+			continue
+		}
+		seen[c.Name] = true
+		v := (&http.Cookie{
+			Name: c.Name, Value: c.Value, Path: "/",
+			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: https,
+		}).String()
+		if v != "" { // 名字/值非法时 String() 返回空，跳过不下发
+			h.Add("Set-Cookie", v)
+		}
+	}
+}
+
+// sessionCookieWriter 在响应头真正写出前统一剥离 Cookie 持久化属性，
+// 并把请求带来的未知 Cookie 回写为会话级。
 type sessionCookieWriter struct {
 	http.ResponseWriter
-	wrote bool
+	reqCookies []*http.Cookie
+	https      bool
+	wrote      bool
 }
 
 func (w *sessionCookieWriter) strip() {
 	if !w.wrote {
 		w.wrote = true
 		forceSessionCookies(w.Header())
+		rewriteUnknownCookies(w.Header(), w.reqCookies, w.https)
 	}
 }
 
