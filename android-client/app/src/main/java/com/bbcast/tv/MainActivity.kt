@@ -218,11 +218,11 @@ class MainActivity : Activity() {
         }
         topBtns.addView(circleBtn(Lang.buttonText(this), 15f,
             getString(R.string.lang_desc, Lang.label(this)), Lang.mode(this) == "auto") {
-            Lang.cycle(this@MainActivity); recreate()
+            Lang.cycle(this@MainActivity); BbTheme.recreate(this@MainActivity)
         })
         topBtns.addView(circleBtn(BbTheme.icon(this), 22f,
             getString(R.string.theme_desc, BbTheme.label(this)), BbTheme.mode(this) == "auto") {
-            BbTheme.cycle(this@MainActivity); recreate()
+            BbTheme.cycle(this@MainActivity); BbTheme.recreate(this@MainActivity)
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
         })

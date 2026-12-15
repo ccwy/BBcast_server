@@ -131,10 +131,10 @@ class SettingsActivity : Activity() {
         }
         addNav(null, R.drawable.ic_help, Ui.TEAL, getString(R.string.set_reguide), "") { startActivity(Intent(this, GuideActivity::class.java)) }
         addNav(null, R.drawable.ic_gauge, Ui.ORANGE, "${BbTheme.icon(this)}${if (BbTheme.mode(this) == "auto") "ᴬ" else ""} ${getString(R.string.theme_title)}", BbTheme.label(this)) {
-            BbTheme.cycle(this); recreate()
+            BbTheme.cycle(this); BbTheme.recreate(this)
         }
         addNav(null, R.drawable.ic_help, Ui.TEAL, "${Lang.buttonText(this)}${if (Lang.mode(this) == "auto") "ᴬ" else ""} ${getString(R.string.lang_title)}", Lang.label(this)) {
-            Lang.cycle(this); recreate()
+            Lang.cycle(this); BbTheme.recreate(this)
         }
         addNav(Page.ABOUT, R.drawable.ic_info, Ui.GRAY, getString(R.string.set_about), "")
 

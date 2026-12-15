@@ -27,7 +27,7 @@ class VirtualHomeActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        recreate() // uiMode 在 configChanges 里，系统深浅切换时手动重建跟随
+        BbTheme.recreate(this) // uiMode 在 configChanges 里，系统深浅切换时手动重建跟随
     }
     private lateinit var grid: GridLayout
     private lateinit var status: TextView

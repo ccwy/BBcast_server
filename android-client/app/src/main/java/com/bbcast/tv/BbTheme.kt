@@ -193,6 +193,17 @@ object BbTheme {
         }
     }
 
+    /**
+     * 切换语言/主题重建前先把窗口底色设为当前（切换后）主题底色：
+     * 安卓 9 上 recreate 过渡期会露出窗口底色，原主题底色为黑会闪一下黑屏。
+     */
+    fun recreate(act: Activity) {
+        act.window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(bg(act)))
+        act.window.statusBarColor = bg(act)
+        act.window.navigationBarColor = bg(act)
+        act.recreate()
+    }
+
     /** 状态栏/导航栏跟随主题，浅色用深色图标避免白底白字。 */
     fun applyWindow(act: Activity) {
         val light = isLight(act)
