@@ -422,10 +422,12 @@ func TestDownloadOverwriteSameName(t *testing.T) {
 	}
 }
 
-// TestDownloadProgressAggregatesAssets 两包顺序下载时进度按合计报：
-// 第一个包下完/校验时不能是 100%（旧逻辑按单包报，卡在 100% 再下第二包）。
-func TestDownloadProgressAggregatesAssets(t *testing.T) {
+// TestDownloadProgressPerAsset 两包逐个下载、校验、保存：进度只对应
+// 当前单个包，第二个包开始时进度归零，且第一个包此时已落盘。
+func TestDownloadProgressPerAsset(t *testing.T) {
 	payload := makeTestAPK(t, 16384)
+	dir := t.TempDir()
+	firstSavedBeforeSecond := false
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -435,6 +437,11 @@ func TestDownloadProgressAggregatesAssets(t *testing.T) {
 				`{"name":"BBcast-full.apk","browser_download_url":"https://github.com/o/r/releases/download/v1/BBcast-full.apk","size":` + strconv.Itoa(len(payload)) + `},` +
 				`{"name":"BBcast-wsonly.apk","browser_download_url":"https://github.com/o/r/releases/download/v1/BBcast-wsonly.apk","size":` + strconv.Itoa(len(payload)) + `}]}`))
 		case strings.HasSuffix(r.URL.Path, ".apk"):
+			if strings.HasSuffix(r.URL.Path, "BBcast-wsonly.apk") {
+				if got, err := os.ReadFile(filepath.Join(dir, "BBcast-full.apk")); err == nil && bytes.Equal(got, payload) {
+					firstSavedBeforeSecond = true
+				}
+			}
 			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 			_, _ = w.Write(payload)
 		default:
@@ -443,7 +450,6 @@ func TestDownloadProgressAggregatesAssets(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	dir := t.TempDir()
 	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
 	var events []clientDownloadProgress
 	raw := srv.URL + "/https://github.com/o/r/releases/latest"
@@ -456,14 +462,20 @@ func TestDownloadProgressAggregatesAssets(t *testing.T) {
 	if size != int64(2*len(payload)) || !strings.Contains(name, "BBcast-full.apk") {
 		t.Fatalf("name=%q size=%d", name, size)
 	}
-	grand := int64(2 * len(payload))
+	if !firstSavedBeforeSecond {
+		t.Fatal("first asset was not saved before second download started")
+	}
 	sawVerifyingFirst := false
+	sawSecondStartAtZero := false
 	for _, e := range events {
-		if e.Total != 0 && e.Total != grand {
-			t.Fatalf("total not aggregated: %+v", e)
+		if e.Index > 0 && e.Total != int64(len(payload)) {
+			t.Fatalf("total is not current single asset: %+v", e)
 		}
-		if e.Index == 1 && e.Read >= grand {
-			t.Fatalf("first asset already at 100%%: %+v", e)
+		if e.Index == 1 && e.Name != "BBcast-full.apk" {
+			t.Fatalf("first asset name mismatch: %+v", e)
+		}
+		if e.Index == 2 && e.Name != "BBcast-wsonly.apk" {
+			t.Fatalf("second asset name mismatch: %+v", e)
 		}
 		if e.Index == 1 && e.Stage == "verifying" {
 			sawVerifyingFirst = true
@@ -471,12 +483,21 @@ func TestDownloadProgressAggregatesAssets(t *testing.T) {
 				t.Fatalf("verifying first read=%d want %d", e.Read, len(payload))
 			}
 		}
+		if e.Index == 2 && e.Stage == "downloading" && e.Read == 0 {
+			sawSecondStartAtZero = true
+		}
 	}
-	if !sawVerifyingFirst {
-		t.Fatalf("no verifying stage for first asset: %+v", events)
+	if !sawVerifyingFirst || !sawSecondStartAtZero {
+		t.Fatalf("verifyingFirst=%v secondStartAtZero=%v events=%+v", sawVerifyingFirst, sawSecondStartAtZero, events)
 	}
 	last := events[len(events)-1]
-	if last.Stage != "verifying" || last.Read != grand || last.Index != 2 || last.Count != 2 {
+	if last.Stage != "verifying" || last.Read != int64(len(payload)) || last.Total != int64(len(payload)) || last.Index != 2 || last.Count != 2 {
 		t.Fatalf("last event %+v", last)
+	}
+	for _, file := range []string{"BBcast-full.apk", "BBcast-wsonly.apk"} {
+		got, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("saved %s mismatch: %v", file, err)
+		}
 	}
 }

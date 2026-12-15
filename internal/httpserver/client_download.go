@@ -350,15 +350,15 @@ func (s *Server) downloadClientAPK(ctx context.Context, raw string) (string, int
 	return s.downloadClientAPKProgress(ctx, raw, nil, nil)
 }
 
-// clientDownloadProgress 是一次下载任务的聚合进度：Read/Total 为全部资产
-// 合计（不是当前单个包），Stage 为 resolving|downloading|verifying，
-// Index/Count 为当前第几个包/共几个包。以前按单包报进度，第一个包下完
-// 显示 100% 后还要校验（sha256/ZIP/fsync）再下第二个包，界面长时间卡在
-// 100%「下载中」，校验失败又像 100% 后失败。
+// clientDownloadProgress 是当前单个资产的进度：Read/Total 只对应正在
+// 下载的这个包，Stage 为 resolving|downloading|verifying，Index/Count
+// 为当前第几个包/共几个包。每个包下载、校验并保存后才开始下一个，
+// 下一个包的进度从 0 重新跑。
 type clientDownloadProgress struct {
 	Read, Total  int64
 	Stage        string
 	Index, Count int
+	Name         string // 当前单个包的文件名
 }
 
 // downloadClientAPKProgress 把一个 URL 解析成“全部 .apk 资产”并逐个下载到 <data>/client-apk，
@@ -400,41 +400,26 @@ func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, prog
 		assets = filtered
 	}
 	cleanupStaleDownloadTmp(s.Cfg.ClientAPKDir)
-	// 聚合总大小：全部资产都声明了大小（GitHub API 解析）才有可信分母；
-	// 直链/页面解析大小未知时单包用响应 Content-Length，多包只报已下字节。
-	var grandTotal int64
-	for _, a := range assets {
-		if a.Size <= 0 {
-			grandTotal = 0
-			break
-		}
-		grandTotal += a.Size
-	}
 	var names []string
 	var totalSize int64
-	var base int64 // 已完成资产的实际字节数
 	for i, a := range assets {
-		// 进入下一个包立刻报聚合进度，不停留在上一个包的 100%。
-		emit(clientDownloadProgress{Read: base, Total: grandTotal, Stage: "downloading", Index: i + 1, Count: len(assets)})
+		// 每个包单独跑进度：开始时归零，分母只用当前包的声明大小；
+		// 大小未知时 downloadOneAsset 会用响应 Content-Length 补上。
+		emit(clientDownloadProgress{Total: a.Size, Stage: "downloading", Index: i + 1, Count: len(assets), Name: a.Name})
 		assetProgress := func(read, total int64, stage string) {
-			p := clientDownloadProgress{Stage: stage, Index: i + 1, Count: len(assets)}
-			switch {
-			case grandTotal > 0:
-				cur := read
-				if a.Size > 0 && cur > a.Size {
-					cur = a.Size
-				}
-				if cur < 0 {
-					cur = 0
-				}
-				p.Read, p.Total = base+cur, grandTotal
-			case len(assets) == 1:
-				p.Read, p.Total = read, total
-			default:
-				p.Read = base + read
+			if total <= 0 {
+				total = a.Size
 			}
-			emit(p)
+			if stage == "verifying" && total <= 0 {
+				total = read
+			}
+			if read < 0 {
+				read = 0
+			}
+			emit(clientDownloadProgress{Read: read, Total: total, Stage: stage, Index: i + 1, Count: len(assets), Name: a.Name})
 		}
+		// downloadOneAsset 内部完成下载、完整性校验、fsync 与原子改名保存；
+		// 返回成功后才进入下一个包，前面已保存的包不因后续失败回滚。
 		name, size, e := s.downloadOneAsset(ctx, a, assetProgress, onName)
 		if e != nil {
 			if len(names) > 0 {
@@ -445,7 +430,6 @@ func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, prog
 		}
 		names = append(names, name)
 		totalSize += size
-		base += size
 	}
 	return strings.Join(names, ", "), totalSize, nil
 }
@@ -978,22 +962,26 @@ func (s *clientDownloadJobStore) progress(id string, p clientDownloadProgress) {
 		return
 	}
 	now := time.Now()
-	if p.Stage == "downloading" {
+	if p.Stage == "downloading" && p.Index == j.Index && p.Read >= j.Read {
 		if dt := now.Sub(j.Updated).Seconds(); dt >= 0.2 {
 			j.Speed = int64(float64(p.Read-j.Read) / dt)
-			if j.Speed < 0 { // 分段失败退单流重下时 read 会回退
-				j.Speed = 0
-			}
 			j.Updated = now
 		}
 	} else {
+		// 切换到下一个包（Index 变化、Read 归零）、分段失败退单流重下
+		// 或进入校验阶段时，速度重新起算，不沿用上一个包的速度。
 		j.Speed = 0
 		j.Updated = now
 	}
 	j.Read = p.Read
-	// Total 以本次聚合值为准直接覆盖：未知大小（0）不能沿用上一个包的
-	// 分母，否则第二个包会拿旧 total 算出假 100%。
+	// Total 以当前单个包为准直接覆盖：未知大小（0）不能沿用上一个包的
+	// 分母，否则会拿旧 total 算出假百分比。
 	j.Total = p.Total
+	if p.Name != "" {
+		j.Name = p.Name
+	} else if p.Index != j.Index && p.Index > 0 {
+		j.Name = ""
+	}
 	j.Stage, j.Index, j.Count = p.Stage, p.Index, p.Count
 }
 
@@ -1010,9 +998,13 @@ func (s *clientDownloadJobStore) done(id, name string, size int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j := s.jobs[id]; j != nil {
-		j.Status, j.Stage, j.Name, j.Size, j.Read, j.Total, j.Speed = "done", "done", name, size, size, size, 0
-		if j.Total < size {
-			j.Total = size
+		j.Status, j.Stage, j.Name, j.Size, j.Speed = "done", "done", name, size, 0
+		// Read/Total 保留最后一个包的单文件进度；Size 才是全部包合计，
+		// 前端完成提示用 Size，进度条/文件大小仍对应单个文件。
+		if j.Total <= 0 {
+			j.Read, j.Total = size, size
+		} else if j.Read > j.Total {
+			j.Read = j.Total
 		}
 		j.Updated = time.Now()
 	}

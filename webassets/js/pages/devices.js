@@ -395,7 +395,8 @@ function resetClientApkMeta() {
   if (pct) pct.textContent = '';
 }
 
-// 进度条下方的信息行：文件名 → 已下载/总大小 → 速度 → 百分比
+// 进度条下方的信息行：当前单个文件的文件名 → 已下载/总大小 → 速度 → 百分比。
+// 多个 APK 逐个下载保存，read/total 只对应当前文件，切换文件时从 0 重新跑。
 function renderClientApkMeta(jj, read, total, pct) {
   const meta = $('#clientApkMeta');
   if (!meta) return;
@@ -404,7 +405,14 @@ function renderClientApkMeta(jj, read, total, pct) {
   const speed = $('#clientApkSpeed');
   const pctEl = $('#clientApkPct');
   if (name) {
-    if (jj.name) { const suffix = jj.count > 1 && jj.index > 0 ? ' (' + jj.index + '/' + jj.count + ')' : ''; name.textContent = jj.name + suffix; name.title = jj.name; }
+    if (jj.name) {
+      const suffix = jj.status !== 'done' && jj.count > 1 && jj.index > 0 ? ' (' + jj.index + '/' + jj.count + ')' : '';
+      name.textContent = jj.name + suffix;
+      name.title = jj.name;
+    } else {
+      name.textContent = '';
+      name.title = '';
+    }
     name.hidden = !name.textContent;
   }
   if (size) size.textContent = total > 0
