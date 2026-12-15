@@ -720,6 +720,7 @@
   "perm_name_adb": "ADB 调试",
   "perm_name_boot": "开机自启",
   "perm_name_unused_app": "暂停闲置应用活动",
+  "perm_name_sensitive_notify": "敏感通知读取",
   "perm_detail_location_approx": "仅大致定位",
   "perm_detail_unused_off": "已关闭",
   "perm_detail_unused_on": "开启中",

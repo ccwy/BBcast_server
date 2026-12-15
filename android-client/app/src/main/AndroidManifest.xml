@@ -28,6 +28,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android 15+ 敏感通知（验证码等）读取：signature|role|development，无弹窗，
+         有 ADB 时 appops 自动授予；未声明则授予不生效 -->
+    <uses-permission android:name="android.permission.RECEIVE_SENSITIVE_NOTIFICATIONS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- 状态栏显示 Wi-Fi 名称（安卓 9+ 读取 SSID 需要精确定位）。不加大致定位：加了以后用户可以只给“大致位置”，
          那样读不到 SSID；只申请精确定位在安卓 12/13 设备上均能正常弹窗授权 -->

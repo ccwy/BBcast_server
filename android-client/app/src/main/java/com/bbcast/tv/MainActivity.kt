@@ -371,6 +371,7 @@ class MainActivity : Activity() {
             "screen" -> launchScreenShare()
             "adb" -> authorizeAdb()
             "unused_app" -> openUnusedAppSettings()
+            "sensitive_notify" -> openSensitiveNotifySettings()
             else -> Diag.log("[权限] 未知的网页授权项：$id")
         }
     }
@@ -392,6 +393,28 @@ class MainActivity : Activity() {
             try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
             catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
         }
+    }
+
+    /**
+     * 敏感通知读取（Android 15+）：有 ADB 直接 shell 授予；无 ADB 无系统开关可开，
+     * 弹说明并可跳通知设置关「增强通知」（关后系统不再标敏感，但智能回复一并关）。
+     */
+    private fun openSensitiveNotifySettings() {
+        if (Perms.sensitiveNotifyGranted(this)) { render(); return }
+        if (Adb.isAuthorized(this)) {
+            thread { Perms.ensureSensitiveNotifyGranted(this, force = true); runOnUiThread { if (!isFinishing && !isDestroyed) render() } }
+            return
+        }
+        Diag.log("[权限] 敏感通知读取无 ADB，显示说明")
+        BbTheme.dialog(this)
+            .setTitle(R.string.perm_sensitive_notify)
+            .setMessage(R.string.perm_sensitive_notify_msg)
+            .setPositiveButton(R.string.btn_open_notification_settings) { _, _ ->
+                try { startActivity(Intent("android.settings.NOTIFICATION_SETTINGS")) }
+                catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+            }
+            .setNegativeButton(R.string.btn_got_it, null)
+            .show()
     }
 
     /** 直达本应用无障碍服务详情页（开关页），不是无障碍管理列表；失败退系统设置首页。 */
@@ -678,6 +701,11 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 30) {
             small.add(SmallPerm(R.string.perm_unused_app, emptyArray(),
                 Perms.unusedAppDisabled(this), action = { openUnusedAppSettings() }))
+        }
+        // 敏感通知读取（Android 15+）：点击有 ADB 自动授予、无 ADB 弹说明跳通知设置
+        if (Build.VERSION.SDK_INT >= 35) {
+            small.add(SmallPerm(R.string.perm_sensitive_notify, emptyArray(),
+                Perms.sensitiveNotifyGranted(this), action = { openSensitiveNotifySettings() }))
         }
         small.addAll(listOf(
             // 安装权限和下面的单个小权限放同一组，避免在大权限区单独占一行

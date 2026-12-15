@@ -2,10 +2,12 @@ package com.bbcast.tv
 
 import android.Manifest
 import android.app.Activity
+import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Process
 import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
@@ -88,6 +90,50 @@ object Perms {
         Diag.log("[权限] 暂停闲置应用活动自动关闭" + if (unusedAppDisabled(ctx)) "成功" else "失败，待手动关闭")
     }
 
+    /**
+     * 敏感通知读取（Android 15+）：系统把含验证码等敏感内容的通知标敏感，
+     * 无此权限的通知监听只拿到“内容已隐藏”。权限是 signature|role|development，
+     * 无运行时弹窗/设置开关；ADB 可用 appops 授予。状态以权限或 AppOp 任一放行为准
+     * （appops 授予只改 AppOp、checkSelfPermission 未必变）。
+     */
+    fun sensitiveNotifyGranted(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 35) return true
+        if (granted(ctx, "android.permission.RECEIVE_SENSITIVE_NOTIFICATIONS")) return true
+        return try {
+            val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            ops.unsafeCheckOpNoThrow("android:receive_sensitive_notifications", Process.myUid(), ctx.packageName) ==
+                AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) { false }
+    }
+
+    @Volatile private var sensitiveAutoTriedAt = 0L
+
+    /**
+     * 有 ADB 时自动 shell 授予敏感通知读取；无 ADB 不动（点击走说明弹窗）。
+     * 同步执行 shell，调用方放后台线程；自动路径 1 小时冷却防重连反复执行，
+     * 点击路径 force 跳过冷却。授予后以状态复核为准（部分 ROM 需关权限监控/重启才生效）。
+     */
+    fun ensureSensitiveNotifyGranted(ctx: Context, force: Boolean = false) {
+        if (Build.VERSION.SDK_INT < 35 || sensitiveNotifyGranted(ctx)) return
+        val now = System.currentTimeMillis()
+        if (!force && now - sensitiveAutoTriedAt < 3600_000L) return
+        if (!Adb.isAuthorized(ctx)) return
+        sensitiveAutoTriedAt = now
+        // --user 取本进程所属用户（次用户/工作资料下写死 0 会授错用户）
+        val userId = Process.myUid() / 100000
+        runCatching { Adb.exec(ctx, "cmd appops set --user $userId ${ctx.packageName} RECEIVE_SENSITIVE_NOTIFICATIONS allow") }
+        val ok = sensitiveNotifyGranted(ctx)
+        // 系统信任名单只在监听连接/启用时刷新，授予后须真正重绑才生效；
+        // 已绑定时单独 requestRebind 是空操作（官方定义为 requestUnbind 之后才用），
+        // 故先 requestUnbind，BbNotificationListener.onListenerDisconnected 会自动 requestRebind。
+        // 未绑定时此调用无副作用，之后系统绑定时按新状态判定。
+        if (ok) runCatching {
+            android.service.notification.NotificationListenerService.requestUnbind(
+                android.content.ComponentName(ctx, BbNotificationListener::class.java))
+        }
+        Diag.log("[权限] 敏感通知读取自动授予" + if (ok) "成功" else "失败，待手动处理")
+    }
+
     /** 通讯录：读取与写入都需要（新增/删除联系人才可用） */
     fun contactsGranted(ctx: Context): Boolean =
         granted(ctx, Manifest.permission.READ_CONTACTS) && granted(ctx, Manifest.permission.WRITE_CONTACTS)
@@ -132,6 +178,10 @@ object Perms {
                 if (Build.VERSION.SDK_INT >= 29) granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
                 else locationGranted(ctx), nameRes = R.string.perm_background_location),
             Item("notify_read", ctx.getString(R.string.perm_notify_read), NotifyStore.listenerOn(ctx), nameRes = R.string.perm_notify_read),
+            // 敏感通知读取：Android 15+ 才有此限制；低版本内容本就可读，不显示该项
+            *if (Build.VERSION.SDK_INT >= 35) arrayOf(
+                Item("sensitive_notify", ctx.getString(R.string.perm_sensitive_notify), sensitiveNotifyGranted(ctx), nameRes = R.string.perm_sensitive_notify)
+            ) else emptyArray(),
             Item("write_settings", ctx.getString(R.string.perm_write_settings), Settings.System.canWrite(ctx), nameRes = R.string.perm_write_settings),
         )
         // 相册 / 文件存储：安卓9及以下(<=28)是同一个存储权限，合并为一项；安卓10+ 分开
@@ -217,7 +267,7 @@ object Perms {
 
     private val REQUESTABLE = setOf(
         "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
-        "location", "background_location", "notify_read", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb", "unused_app",
+        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb", "unused_app",
     )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */

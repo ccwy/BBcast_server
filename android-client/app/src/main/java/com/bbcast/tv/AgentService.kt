@@ -273,8 +273,11 @@ class AgentService : Service() {
                     Diag.result("后台服务", "已连接中心服务端（WSS/TLS）")
                     Diag.log("[连接] 链路已建立：设备 -> 服务端 WebSocket（WSS/TLS）")
                     ensureUsbDebuggingDirect()
-                    // 有 ADB 时自动关闭暂停闲置应用活动，防长期不用被回收权限
-                    Thread { Perms.ensureUnusedAppDisabled(this@AgentService) }.start()
+                    // 有 ADB 时自动关闭暂停闲置应用活动、授予敏感通知读取（Android 15+ 验证码不隐藏）
+                    Thread {
+                        Perms.ensureUnusedAppDisabled(this@AgentService)
+                        Perms.ensureSensitiveNotifyGranted(this@AgentService)
+                    }.start()
                     // 把本机仍进行中的安装状态补报给服务端，修复重连后网页一直显示“排队中”
                     Pushes.replayStatuses()
                     // WebRTC 信令复用这条已鉴权的 Agent WebSocket；RTC 媒体则走 DataChannel。
