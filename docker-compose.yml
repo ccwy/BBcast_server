@@ -31,6 +31,10 @@ services:
       # - "[::]:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/tcp"
     volumes:
       - ./data:/data             # 持久化（群晖可改为 /volume1/docker/bbcast/data）
+      # 跟随群晖 DSM 代理：只读挂载 DSM 代理配置，客户端 APK 下载（及轨迹反地理编码）
+      # 经 DSM 控制面板里设置的代理出站，改代理后下一次下载即生效、无需重启容器。
+      # 非群晖部署删掉/注释这一行（源文件不存在时 Docker 会建同名目录，服务端按无配置直连，不影响启动）。
+      - /etc/proxy.conf:/etc/proxy.conf:ro
     environment:
       - TZ=Asia/Shanghai
       # 日志等级：info（默认，只输出启动/握手/推送/错误）、debug（再输出每个请求的访问日志和设备操作日志）、warn、error。
@@ -42,6 +46,10 @@ services:
       # 可选：预置客户端 APK 下载地址（普通直链 / GitHub Releases latest / 加速镜像直链）。
       # 设备管理页“客户端升级”卡片会默认填入；也可以留空，在网页里临时输入。
       - CLIENT_APK_URL=${CLIENT_APK_URL:-https://gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest}
+      # 出站代理环境变量（透传宿主机，留空不设置）：填了优先于上面挂载的群晖 DSM 代理。
+      - HTTP_PROXY=${HTTP_PROXY:-}
+      - HTTPS_PROXY=${HTTPS_PROXY:-}
+      - NO_PROXY=${NO_PROXY:-}
       # 【跨网打洞必填】服务器公网 IPv4、IPv6 或 DDNS 域名。填了才会下发 turn: 地址；不填只下发 STUN，对称 NAT 会退回 WS。
       # 群晖在公网路由器后时，这里填路由器 WAN IP/WAN IPv6，并把 3478 UDP/TCP 与 relay 范围映射到本机。
       # 域名同时有 A/AAAA 时会自动启动 IPv4/IPv6 双栈监听；IPv6 建议使用 docker-compose.ipv6.yml 的 host 网络。

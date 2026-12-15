@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"bbcast/server/internal/auth"
+	"bbcast/server/internal/outproxy"
 	"bbcast/server/internal/store"
 )
 
@@ -308,7 +309,11 @@ func haversineM(lat1, lng1, lat2, lng2 float64) float64 {
 	return R * 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
 }
 
-var trackHTTP = &http.Client{Timeout: 5 * time.Second}
+// trackHTTP 反地理编码出站，顺带跟随同一出站代理（环境变量/群晖 DSM）。
+var trackHTTP = &http.Client{
+	Timeout:   5 * time.Second,
+	Transport: &http.Transport{Proxy: outproxy.ProxyForRequest},
+}
 
 // reverseName 用当前地图源做反向地理编码；失败时退回坐标，不阻塞轨迹结束。
 func (m *TrackManager) reverseName(tenantID string, lat, lng float64) string {

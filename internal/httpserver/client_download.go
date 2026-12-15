@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"bbcast/server/internal/auth"
+	"bbcast/server/internal/outproxy"
 )
 
 const (
@@ -107,12 +108,27 @@ func resolvePublicIPs(ctx context.Context, host string, allowPrivate bool) ([]ne
 func safeDownloadClient(timeout time.Duration, allowPrivate bool) *http.Client {
 	dialer := &net.Dialer{Timeout: 30 * time.Second}
 	transport := &http.Transport{
-		Proxy:                 nil, // 不走环境代理，避免绕过 IP 校验
+		// 跟随出站代理（环境变量优先，其次群晖 DSM /etc/proxy.conf），
+		// 但代理不能绕过 SSRF 校验：决定走代理前先校验下载目标为公网，
+		// 重定向目标在 CheckRedirect 复检，拨号时对直连目标再复检。
+		Proxy: func(req *http.Request) (*url.URL, error) {
+			if !allowPrivate {
+				if _, err := resolvePublicIPs(req.Context(), req.URL.Hostname(), false); err != nil {
+					return nil, err
+				}
+			}
+			return outproxy.ProxyForRequest(req)
+		},
 		MaxIdleConns:          16,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: time.Second,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			// 走代理时拨的是代理端点（运营者配置，常见于局域网），
+			// 不是下载目标，放行；目标已在 Proxy/CheckRedirect 校验。
+			if outproxy.IsProxyEndpoint(addr) {
+				return dialer.DialContext(ctx, network, addr)
+			}
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err

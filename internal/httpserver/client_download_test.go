@@ -161,3 +161,37 @@ func TestValidateDownloadURLBlocksPrivate(t *testing.T) {
 		t.Errorf("公网地址不应拒绝: %v", err)
 	}
 }
+
+// APK 下载经出站代理：代理在回环（局域网代理同理）也要能拨通，
+// 且代理不能绕过 SSRF 目标校验。
+func TestSafeDownloadClientViaProxy(t *testing.T) {
+	hit := ""
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = r.URL.String() // http 目标经代理时是绝对 URI
+		_, _ = w.Write([]byte("apk-bytes"))
+	}))
+	defer proxy.Close()
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("HTTP_PROXY", proxy.URL)
+
+	// 目标域名不真实解析：请求被代理截获，证明走了代理且代理端点放行拨号。
+	resp, err := safeDownloadClient(5*time.Second, true).Get("http://downloads.example.test/app.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if hit != "http://downloads.example.test/app.apk" {
+		t.Fatalf("proxy hit=%q", hit)
+	}
+
+	// SSRF：目标是内网时，即使有代理也在发请求前拒绝，代理不被命中。
+	hit = ""
+	if _, err := safeDownloadClient(5*time.Second, false).Get("http://192.168.1.1/app.apk"); err == nil {
+		t.Fatal("内网目标经代理应拒绝")
+	}
+	if hit != "" {
+		t.Fatalf("内网目标不应到达代理: %q", hit)
+	}
+}
