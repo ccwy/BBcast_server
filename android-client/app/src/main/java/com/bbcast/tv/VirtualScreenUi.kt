@@ -9,42 +9,44 @@ object VirtualScreenUi {
     fun show(act: Activity, onDone: () -> Unit = {}) {
         val status = VirtualScreen.status(act)
         val message = buildString {
-            append("虚拟屏会在设备上创建一个独立的显示空间，设备当前画面不受影响。")
-            append("\n\n它需要 ADB 调试权限：网页打开虚拟屏时，客户端会通过本机 ADB 以 shell 身份启动虚拟屏引擎。")
-            append("\n\n当前状态：$status")
-            if (android.os.Build.VERSION.SDK_INT < 29) {
-                append("\n\n系统版本低于 Android 10，不能使用虚拟屏。")
-            } else if (!Adb.isAuthorized(act)) {
-                append("\n\n请先授权 ADB 调试，再到网页“实时画面”点“打开虚拟屏”。")
-            } else {
-                append("\n\nADB 已授权，可以直接到网页“实时画面”点“打开虚拟屏”。")
-            }
+            append(act.getString(R.string.vs_intro, status))
+            append(act.getString(when {
+                android.os.Build.VERSION.SDK_INT < 29 -> R.string.vs_need_android10
+                !Adb.isAuthorized(act) -> R.string.vs_need_adb
+                else -> R.string.vs_ready
+            }))
         }
         val builder = AlertDialog.Builder(act)
-            .setTitle("虚拟屏")
+            .setTitle(R.string.vs_title)
             .setMessage(message)
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(if (Adb.isAuthorized(act)) "知道了" else "授权 ADB") { _, _ ->
+            .setPositiveButton(if (Adb.isAuthorized(act)) R.string.btn_got_it else R.string.btn_authorize_adb) { _, _ ->
                 if (!Adb.isAuthorized(act)) authorize(act, onDone)
             }
-            .setNeutralButton("开发者选项") { _, _ ->
+            .setNeutralButton(R.string.btn_dev_options) { _, _ ->
                 if (!DevSettings.openUsbDebugging(act)) {
-                    Toast.makeText(act, "无法打开开发者选项", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(act, R.string.dev_options_failed, Toast.LENGTH_SHORT).show()
                 }
             }
         builder.show()
     }
 
     private fun authorize(act: Activity, onDone: () -> Unit) {
-        Toast.makeText(act, "正在连接 ADB…请在设备上选“始终允许”再点“允许”", Toast.LENGTH_LONG).show()
+        Toast.makeText(act, R.string.adb_auth_running, Toast.LENGTH_LONG).show()
         kotlin.concurrent.thread {
+            var logMsg = ""
             val msg = try {
                 val st = Adb.authorize(act)
-                if (st.auth == Adb.Auth.AUTHORIZED) "ADB 已授权，虚拟屏可用" else act.getString(st.detail)
+                if (st.auth == Adb.Auth.AUTHORIZED) act.getString(R.string.vs_authorized)
+                else { logMsg = Lang.log(Msg(st.detail)); act.getString(st.detail) }
+            } catch (e: KeyFailed) {
+                logMsg = e.message ?: ""
+                act.getString(R.string.adb_auth_failed, e.msg.text(act))
             } catch (e: Exception) {
-                "ADB 授权失败：${e.message ?: e.javaClass.simpleName}"
+                logMsg = "ADB 授权失败：${e.message ?: e.javaClass.simpleName}"
+                act.getString(R.string.adb_auth_failed, e.message ?: e.javaClass.simpleName)
             }
-            Diag.result("虚拟屏 ADB 授权", msg)
+            Diag.result("虚拟屏 ADB 授权", logMsg.ifEmpty { Lang.log(Msg(R.string.vs_authorized)) })
             act.runOnUiThread {
                 Toast.makeText(act, msg, Toast.LENGTH_LONG).show()
                 onDone()

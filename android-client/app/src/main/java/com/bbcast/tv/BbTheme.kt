@@ -46,17 +46,17 @@ object BbTheme {
     fun cycle(ctx: Context): String {
         val next = MODES[(MODES.indexOf(mode(ctx)) + 1) % MODES.size]
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, next).apply()
-        Diag.log("[主题] 切换为${label(ctx, next)}")
+        Diag.log("[主题] 切换为${label(Lang.ctx(ctx, "zh-CN"), next)}")
         return next
     }
 
     fun icon(ctx: Context): String = if (isLight(ctx)) "🌞" else "🌛"
 
-    fun label(ctx: Context, m: String = mode(ctx)): String = when (m) {
-        "light" -> "浅色"
-        "dark" -> "深色"
-        else -> "跟随设备"
-    }
+    fun label(ctx: Context, m: String = mode(ctx)): String = ctx.getString(when (m) {
+        "light" -> R.string.theme_light
+        "dark" -> R.string.theme_dark
+        else -> R.string.theme_auto
+    })
 
     fun buttonText(ctx: Context): String = "${icon(ctx)} ${label(ctx)}"
 

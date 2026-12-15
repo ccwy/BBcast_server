@@ -78,7 +78,7 @@ object StatePublisher {
         for (p in perms) {
             val old = lastPerms[p.id]
             if (old != null && old != p.granted && p.id !in permIgnored) {
-                Diag.log("[权限] ${p.name} " + if (p.granted) "已开启" else "已关闭")
+                Diag.log("[权限] ${if (p.nameRes != 0) Lang.log(Msg(p.nameRes)) else p.name} " + if (p.granted) "已开启" else "已关闭")
             }
             lastPerms[p.id] = p.granted
         }

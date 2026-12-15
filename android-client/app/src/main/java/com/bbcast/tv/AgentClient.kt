@@ -47,7 +47,7 @@ class AgentClient(
         fun onRtc(data: JSONObject)
         /** 服务端下发的二进制对讲音频：flags bit0=1 为 AAC 裸帧，否则 PCM16LE。 */
         fun onAudioBinary(data: ByteArray, sampleRate: Int, flags: Int)
-        fun onClosed(reason: String, failure: Boolean = true)
+        fun onClosed(reason: Msg, failure: Boolean = true)
     }
 
     @Volatile
@@ -62,7 +62,7 @@ class AgentClient(
     /** 验签前丢帧只记首条日志，防未认证服务端刷帧刷爆诊断日志。 */
     private val droppedLogged = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private fun notifyClosed(reason: String, failure: Boolean = true) {
+    private fun notifyClosed(reason: Msg, failure: Boolean = true) {
         connected = false
         if (closedNotified.compareAndSet(false, true)) listener.onClosed(reason, failure)
     }
@@ -95,7 +95,7 @@ class AgentClient(
                     // 握手期帧解析失败（challenge/welcome 损坏）不能只记日志：
                     // socket 还开着、connecting 守卫不重置，会永久卡在“正在连接”。
                     if (!connected) {
-                        notifyClosed("握手失败：服务端帧无法处理（${e.javaClass.simpleName}）")
+                        notifyClosed(Msg(R.string.err_handshake_frame, e.javaClass.simpleName))
                         try { webSocket.close(4002, "handshake failed") } catch (_: Exception) {}
                     }
                 }
@@ -113,13 +113,13 @@ class AgentClient(
                 val code = response?.code
                 // 只取错误页/JSON 的关键信息；不要把 NGINX 整页 HTML 写进状态和日志。
                 val body = runCatching { response?.peekBody(4096)?.string().orEmpty() }.getOrDefault("")
-                val reason = if (code != null) HttpErr.message(code, body) else HttpErr.exception(t)
+                val reason = if (code != null) HttpErr.messageMsg(code, body) else HttpErr.exceptionMsg(t)
                 try { response?.close() } catch (_: Exception) {}
                 notifyClosed(reason)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                notifyClosed("连接已关闭（$code）" + if (reason.isBlank()) "" else "：${HttpErr.summarize(reason, 120)}")
+                notifyClosed(if (reason.isBlank()) Msg(R.string.err_ws_closed, code) else Msg(R.string.err_ws_closed_reason, code, HttpErr.summarize(reason, 120)))
             }
         })
     }
@@ -145,7 +145,7 @@ class AgentClient(
                 val nonce = Base64.decode(o.getString("nonce"), Base64.DEFAULT)
                 if (nonce.size != 32) {
                     Diag.log("[连接] challenge nonce 长度不合法（${nonce.size} 字节，须32），拒绝签名")
-                    notifyClosed("握手失败：challenge nonce 不合法")
+                    notifyClosed(Msg(R.string.err_bad_nonce))
                     ws?.close(4002, "bad challenge"); ws = null
                     return
                 }
@@ -162,7 +162,7 @@ class AgentClient(
                     .put("certFingerprint", fp)
                     .put("caps", BuildConfig.TRANSPORT)
                 if (ws?.send(hello.toString()) != true) {
-                    notifyClosed("握手失败：hello 发送失败")
+                    notifyClosed(Msg(R.string.err_hello_failed))
                     ws?.close(4002, "hello send failed"); ws = null
                 }
             }
@@ -176,7 +176,7 @@ class AgentClient(
                 val nonceBytes = Base64.decode(clientNonce, Base64.NO_WRAP)
                 if (!Tls.verifyServerNonce(ctx, nonceBytes, signB64)) {
                     Diag.log("服务端身份校验失败：内置公钥无法验证服务端签名，拒绝连接（疑似中间人或证书已更换）")
-                    notifyClosed("服务端身份校验失败（证书/私钥可能已更换，请安装最新客户端）")
+                    notifyClosed(Msg(R.string.err_server_auth))
                     ws?.close(4003, "server auth failed")
                     ws = null
                     return
@@ -200,7 +200,7 @@ class AgentClient(
                             ws?.close(1000, "cert rotated")
                             ws = null
                             // 换证主动断开不是失败：不计失败次数、不触发诊断窗口
-                            notifyClosed("证书已更换，重连中", failure = false)
+                            notifyClosed(Msg(R.string.err_cert_rotated), failure = false)
                         } else {
                             // 重放已生效的合法链只确认不断开，防反复断连 DoS
                             Diag.log("[证书] cert_rotate 证书未变化，仅确认不断开")

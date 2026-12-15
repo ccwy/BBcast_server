@@ -57,6 +57,16 @@ class AgentService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private var lastLocaleTag: String? = null
+
+    /** 系统语言切换：Activity 由系统重建，服务不重建，手动刷新前台通知与渠道名跟随新语言 */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val tag = newConfig.locales[0].toLanguageTag()
+        if (lastLocaleTag != null && lastLocaleTag != tag) startForegroundWithTypes()
+        lastLocaleTag = tag
+    }
+
     override fun onCreate() {
         super.onCreate()
         // startForegroundService 后必须在约 5 秒内 startForeground，
@@ -173,7 +183,7 @@ class AgentService : Service() {
     private suspend fun autoEnroll(): Boolean {
         val base = ServerConfig.baseUrl(this)
         if (base.isEmpty()) {
-            startError = "未内置服务端域名（SERVER_DOMAIN）"
+            startError = Msg(R.string.err_no_server_domain)
             // 入网失败：把诊断入口显示出来，用户可以直接在设备上导出日志排查
             Diag.onEnrollFailure()
             return false
@@ -195,16 +205,16 @@ class AgentService : Service() {
                 }
             }
             if (code !in 200..299) {
-                startError = "入网失败：${HttpErr.message(code, txt)}"
-                Diag.result("后台服务", startError!!)
+                startError = Msg(R.string.err_enroll_failed, HttpErr.messageMsg(code, txt))
+                Diag.result("后台服务", Lang.log(startError!!))
                 Diag.onEnrollFailure()
                 return false
             }
             val did = try { JSONObject(txt).optString("deviceId", "") } catch (e: Exception) { "" }
             if (did.isEmpty()) {
                 // 反向代理返回 200 的 HTML 错误页时，不要把整页内容展示出来。
-                startError = "入网失败：${HttpErr.message(code, txt)}"
-                Diag.result("后台服务", startError!!)
+                startError = Msg(R.string.err_enroll_failed, HttpErr.messageMsg(code, txt))
+                Diag.result("后台服务", Lang.log(startError!!))
                 Diag.onEnrollFailure()
             } else {
                 ServerConfig.save(this, base, did)
@@ -216,8 +226,8 @@ class AgentService : Service() {
             }
             return false
         } catch (e: Exception) {
-            startError = "入网失败：${HttpErr.exception(e)}"
-            Diag.result("后台服务", startError!!)
+            startError = Msg(R.string.err_enroll_failed, HttpErr.exceptionMsg(e))
+            Diag.result("后台服务", Lang.log(startError!!))
             Diag.onEnrollFailure()
             return false
         }
@@ -233,9 +243,9 @@ class AgentService : Service() {
             epoch = ++connEpoch
         }
         if (!ServerConfig.isConfigured(this)) {
-            if (startError == null) startError = "尚未入网（自动入网未完成）：请检查服务端域名与网络"
+            if (startError == null) startError = Msg(R.string.err_not_enrolled)
             connected = false
-            Diag.result("后台服务", startError!!)
+            Diag.result("后台服务", Lang.log(startError!!))
             startEnrollRetry()
             connecting = false
             return
@@ -363,7 +373,7 @@ class AgentService : Service() {
                     StatePublisher.publishNow(this@AgentService, client)
                 }
 
-                override fun onClosed(reason: String, failure: Boolean) {
+                override fun onClosed(reason: Msg, failure: Boolean) {
                     handleClosed(epoch, reason, failure)
                 }
             },
@@ -373,7 +383,7 @@ class AgentService : Service() {
             c.connect()
         } catch (e: Exception) {
             // connect 同步抛错（如地址未配置）此前无人重置 connecting，永久卡“正在连接”
-            handleClosed(epoch, "连接启动失败：${e.message}", failure = true)
+            handleClosed(epoch, Msg(R.string.err_connect_start, e.message ?: e.javaClass.simpleName), failure = true)
             return
         }
         handshakeWatchdog?.cancel()
@@ -383,7 +393,7 @@ class AgentService : Service() {
             if (epoch == connEpoch && !connected) {
                 Diag.log("[连接] 握手超时（15 秒未完成验签），断开重试")
                 runCatching { c.close() }
-                handleClosed(epoch, "连接超时：15 秒未完成握手验签", failure = true)
+                handleClosed(epoch, Msg(R.string.err_connect_timeout), failure = true)
             }
         }
         heartbeat?.cancel()
@@ -400,7 +410,7 @@ class AgentService : Service() {
      * 所有路径都重置 connecting 守卫；失败路径递增计数、写 startError（界面不再卡“正在连接”）、
      * 计入诊断窗口连续 3 次规则；连续 3 次失败后重新入网。
      */
-    private fun handleClosed(epoch: Int, reason: String, failure: Boolean) {
+    private fun handleClosed(epoch: Int, reason: Msg, failure: Boolean) {
         synchronized(connLock) {
             if (epoch != connEpoch) return
             connEpoch++ // 作废本代，迟到/重复回调直接丢弃
@@ -409,7 +419,7 @@ class AgentService : Service() {
         handshakeWatchdog?.cancel()
         connected = false
         RtcSession.detach()
-        Diag.log("Agent 连接断开：$reason")
+        Diag.log("Agent 连接断开：${Lang.log(reason)}")
         if (downSince == 0L) downSince = System.currentTimeMillis()
         if (!failure) {
             scheduleReconnect()
@@ -626,7 +636,7 @@ class AgentService : Service() {
         }
 
         /** 连接/启动失败原因，主界面据此显示 */
-        @Volatile var startError: String? = null
+        @Volatile var startError: Msg? = null
 
         /** 是否已连上中心服务端（供主界面显示） */
         @Volatile var connected: Boolean = false
@@ -660,8 +670,11 @@ object ServerConfig {
      */
     fun validateUrl(raw: String): String? = parseUrl(raw).first
 
-    /** 地址非法原因（合法返回 null），供诊断日志/界面提示。 */
-    fun urlError(raw: String): String? = parseUrl(raw).second
+    /** 地址非法原因资源（合法返回 null），界面按设备语言显示。 */
+    fun urlErrorRes(raw: String): Int? = parseUrl(raw).second
+
+    /** 地址非法原因中文（合法返回 null），供诊断日志。 */
+    fun urlError(raw: String): String? = parseUrl(raw).second?.let { Lang.log(Msg(it)) }
 
     /** 兼容旧调用：合法返回规整地址，非法返回空串（绝不把非法地址当可用地址返回）。 */
     fun normalizeUrl(raw: String): String = validateUrl(raw) ?: ""
@@ -674,41 +687,41 @@ object ServerConfig {
         return t.filter { it.code >= 0x20 }.take(100)
     }
 
-    private fun parseUrl(raw: String): Pair<String?, String?> {
+    private fun parseUrl(raw: String): Pair<String?, Int?> {
         val t = raw.trim()
-        if (t.isEmpty()) return null to "地址为空"
-        if (t.length > 512) return null to "地址过长"
-        if (t.any { it.code <= 0x20 || it.code == 0x7f }) return null to "含空白或控制字符"
+        if (t.isEmpty()) return null to R.string.url_err_empty
+        if (t.length > 512) return null to R.string.url_err_long
+        if (t.any { it.code <= 0x20 || it.code == 0x7f }) return null to R.string.url_err_space
         var rest = t
         val schemeEnd = t.indexOf("://")
         if (schemeEnd >= 0) {
             val scheme = t.substring(0, schemeEnd).lowercase()
-            if (scheme != "https") return null to "只允许 https 地址"
+            if (scheme != "https") return null to R.string.url_err_https
             rest = t.substring(schemeEnd + 3)
         }
-        if (rest.contains('?') || rest.contains('#')) return null to "不允许 query/fragment"
+        if (rest.contains('?') || rest.contains('#')) return null to R.string.url_err_query
         if (rest.endsWith("/")) rest = rest.dropLast(1)
-        if (rest.isEmpty() || rest.contains('/')) return null to "不允许 path"
-        if (rest.contains('@')) return null to "不允许 userinfo"
-        if (rest.contains('%') || rest.contains('\\')) return null to "含非法字符"
+        if (rest.isEmpty() || rest.contains('/')) return null to R.string.url_err_path
+        if (rest.contains('@')) return null to R.string.url_err_userinfo
+        if (rest.contains('%') || rest.contains('\\')) return null to R.string.url_err_illegal
         // 裸 IPv6（多冒号且非方括号形式）先补方括号再统一解析
         var authority = rest
         if (!authority.startsWith("[") && authority.count { it == ':' } >= 2) {
-            authority = tryBracketIpv6(authority) ?: return null to "IPv6 地址不合法"
+            authority = tryBracketIpv6(authority) ?: return null to R.string.url_err_ipv6
         }
         val host: String
         var port: String? = null
         if (authority.startsWith("[")) {
             val close = authority.indexOf(']')
-            if (close <= 1) return null to "IPv6 地址不合法"
+            if (close <= 1) return null to R.string.url_err_ipv6
             val inside = authority.substring(1, close)
             val tail = authority.substring(close + 1)
             if (tail.isNotEmpty()) {
-                if (!tail.startsWith(":")) return null to "地址格式不合法"
+                if (!tail.startsWith(":")) return null to R.string.url_err_format
                 port = tail.substring(1)
             }
             val addr = try { java.net.InetAddress.getByName(inside) } catch (_: Exception) { null }
-            if (!inside.contains(':') || addr !is java.net.Inet6Address) return null to "IPv6 地址不合法"
+            if (!inside.contains(':') || addr !is java.net.Inet6Address) return null to R.string.url_err_ipv6
             host = "[$inside]"
         } else {
             val colon = authority.indexOf(':')
@@ -718,13 +731,13 @@ object ServerConfig {
             } else host = authority
             if (host.isEmpty() || host.startsWith(".") || host.endsWith(".") || host.contains("..") ||
                 !host.all { it.isLetterOrDigit() || it == '.' || it == '-' || it == '_' }) {
-                return null to "主机名不合法"
+                return null to R.string.url_err_host
             }
         }
         if (port != null) {
-            if (port.isEmpty() || !port.all { it.isDigit() }) return null to "端口不合法"
-            val p = port.toIntOrNull() ?: return null to "端口不合法"
-            if (p !in 1..65535) return null to "端口须为 1-65535"
+            if (port.isEmpty() || !port.all { it.isDigit() }) return null to R.string.url_err_port
+            val p = port.toIntOrNull() ?: return null to R.string.url_err_port
+            if (p !in 1..65535) return null to R.string.url_err_port_range
             return "https://$host:$p" to null
         }
         return "https://$host" to null

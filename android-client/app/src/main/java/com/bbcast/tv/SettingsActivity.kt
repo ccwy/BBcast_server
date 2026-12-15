@@ -131,7 +131,7 @@ class SettingsActivity : Activity() {
             startActivity(Intent(this, DiagActivity::class.java))
         }
         addNav(null, R.drawable.ic_help, Ui.TEAL, getString(R.string.set_reguide), "") { startActivity(Intent(this, GuideActivity::class.java)) }
-        addNav(null, R.drawable.ic_gauge, Ui.ORANGE, "${BbTheme.icon(this)} 主题", BbTheme.label(this)) {
+        addNav(null, R.drawable.ic_gauge, Ui.ORANGE, "${BbTheme.icon(this)} ${getString(R.string.theme_title)}", BbTheme.label(this)) {
             BbTheme.cycle(this); recreate()
         }
         addNav(Page.ABOUT, R.drawable.ic_info, Ui.GRAY, getString(R.string.set_about), "")

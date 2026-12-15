@@ -51,13 +51,13 @@ class VirtualHomeActivity : Activity() {
             setBackgroundColor(BbTheme.bg(this@VirtualHomeActivity))
         }
         root.addView(TextView(this).apply {
-            text = "BB Cast 虚拟屏"
+            text = getString(R.string.vhome_title)
             textSize = 26f
             setTextColor(BbTheme.text(this@VirtualHomeActivity))
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         status = TextView(this).apply {
-            text = "独立的远程桌面，应用只在这里显示"
+            text = getString(R.string.vhome_sub)
             textSize = 13f
             setTextColor(BbTheme.muted(this@VirtualHomeActivity))
             setPadding(0, dp(4), 0, dp(14))
@@ -95,10 +95,10 @@ class VirtualHomeActivity : Activity() {
             .take(40)
             .toList()
         if (apps.isEmpty()) {
-            status.text = "没有可启动的应用"
+            status.text = getString(R.string.vhome_no_apps)
             return
         }
-        status.text = "独立的远程桌面 · ${apps.size} 个应用 · 点图标打开"
+        status.text = getString(R.string.vhome_status, apps.size)
         val cellWDp = ((resources.configuration.screenWidthDp - 56) / grid.columnCount).coerceAtLeast(96)
         val cellW = dp(cellWDp)
         val cellH = dp(108)
@@ -166,7 +166,7 @@ class VirtualHomeActivity : Activity() {
         }
         // 兜底：通过 shell 引擎启动到虚拟 display。
         if (VirtualScreen.openApp(component)) return
-        Toast.makeText(this, "无法启动 $pkg", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, getString(R.string.vhome_launch_failed, pkg), Toast.LENGTH_SHORT).show()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()

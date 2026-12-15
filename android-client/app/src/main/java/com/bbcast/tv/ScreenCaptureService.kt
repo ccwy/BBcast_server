@@ -125,7 +125,7 @@ class ScreenCaptureService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        Notify.ensureChannel(this, CH, "屏幕共享")
+        Notify.ensureChannel(this, CH, getString(R.string.capture_channel))
         startForegroundCompat()
         instance = this
     }
@@ -133,7 +133,7 @@ class ScreenCaptureService : Service() {
     /** Android 14 要求 getMediaProjection 前已是 mediaProjection 类型前台服务；重复调用是安全的。 */
     private fun startForegroundCompat() {
         val n = Notify.builder(this, CH)
-            .setContentTitle("BB Cast 屏幕共享授权")
+            .setContentTitle(getString(R.string.capture_notif_title))
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFFE0031.toInt())
             .build()
@@ -251,8 +251,17 @@ class ScreenCaptureService : Service() {
     }
 
     /** 横竖屏切换（含 App 强制横屏）：采集尺寸跟随重建，播放画面随之变横/竖。 */
+    private var lastLocaleTag: String? = null
+
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        // 系统语言切换：刷新前台通知与渠道名（服务不重建）
+        val tag = newConfig.locales[0].toLanguageTag()
+        if (lastLocaleTag != null && lastLocaleTag != tag) {
+            Notify.ensureChannel(this, CH, getString(R.string.capture_channel))
+            try { startForegroundCompat() } catch (_: Exception) {}
+        }
+        lastLocaleTag = tag
         synchronized(this) {
             if (!pipelineReady || stopped) return
             val dm = resources.displayMetrics

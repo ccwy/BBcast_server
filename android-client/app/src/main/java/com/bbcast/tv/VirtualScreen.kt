@@ -56,10 +56,10 @@ object VirtualScreen {
         Build.VERSION.SDK_INT >= 29 && Adb.isAuthorized(ctx)
 
     fun status(ctx: Context): String = when {
-        active -> "运行中 ${width}x${height}"
-        Build.VERSION.SDK_INT < 29 -> "需要 Android 10+"
-        !Adb.isAuthorized(ctx) -> "需要 ADB 调试授权"
-        else -> "可用"
+        active -> ctx.getString(R.string.vs_running, "${width}x${height}")
+        Build.VERSION.SDK_INT < 29 -> ctx.getString(R.string.vs_need_android10_short)
+        !Adb.isAuthorized(ctx) -> ctx.getString(R.string.vs_need_adb_auth)
+        else -> ctx.getString(R.string.vs_available)
     }
 
     /** 启动虚拟屏；调用前应已停止屏幕采集/看屏。失败抛异常给网页显示原因。 */

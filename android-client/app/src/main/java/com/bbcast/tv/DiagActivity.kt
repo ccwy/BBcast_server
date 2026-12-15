@@ -60,7 +60,7 @@ class DiagActivity : Activity() {
         // 顶部：标题 + 条数
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         top.addView(TextView(this).apply {
-            text = "诊断日志"
+            text = getString(R.string.diag_logs)
             textSize = 19f
             setTextColor(BbTheme.parse(this@DiagActivity, "#F5F5F7"))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -93,13 +93,13 @@ class DiagActivity : Activity() {
                 marginEnd = dp(10)
             })
         }
-        act("复制全部") { copyAll() }
-        act("清空日志") {
+        act(getString(R.string.diag_copy_all)) { copyAll() }
+        act(getString(R.string.diag_clear)) {
             Diag.clear()
             Diag.log("[诊断] 已清空日志")
             refresh()
         }
-        act("返回") { finish() }
+        act(getString(R.string.btn_back)) { finish() }
         content.addView(buttons)
 
         logView = TextView(this).apply {
@@ -147,8 +147,8 @@ class DiagActivity : Activity() {
     private fun refresh() {
         val text = Diag.fullText()
         val server = ServerConfig.baseUrl(this)
-        serverView.text = "服务器地址：${server.ifBlank { "未内置" }}"
-        countView.text = "运行 ${Diag.recent().size} 条 · 指令 ${Diag.keys().size} 条 · 长按选择复制"
+        serverView.text = getString(R.string.diag_server_addr, server.ifBlank { getString(R.string.diag_not_builtin) })
+        countView.text = getString(R.string.diag_count, Diag.recent().size, Diag.keys().size)
         if (text == lastText) return
         val atTop = firstRefresh || scroll.scrollY <= 8
         firstRefresh = false
@@ -176,14 +176,14 @@ class DiagActivity : Activity() {
         val text = logView.text?.substring(start, end)?.trim().orEmpty()
         if (text.isEmpty()) return
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("BB Cast 诊断日志", text))
-        Toast.makeText(this, "已复制该条日志", Toast.LENGTH_SHORT).show()
+        cm.setPrimaryClip(ClipData.newPlainText(getString(R.string.diag_logs), text))
+        Toast.makeText(this, R.string.diag_copied_line, Toast.LENGTH_SHORT).show()
     }
 
     private fun copyAll() {
         val text = Diag.fullText()
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("BB Cast 诊断日志", text))
-        Toast.makeText(this, "已复制 ${text.length} 字符到剪贴板", Toast.LENGTH_SHORT).show()
+        cm.setPrimaryClip(ClipData.newPlainText(getString(R.string.diag_logs), text))
+        Toast.makeText(this, getString(R.string.diag_copied_chars, text.length), Toast.LENGTH_SHORT).show()
     }
 }

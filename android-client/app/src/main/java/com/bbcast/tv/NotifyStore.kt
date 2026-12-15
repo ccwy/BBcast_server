@@ -260,7 +260,7 @@ object NotifyStore {
         val allowCopy = allowCopy(ctx)
         val allowClose = allowClose(ctx)
         if (bar) {
-            Notify.ensureChannel(ctx, CHANNEL, "BB Cast 消息", android.app.NotificationManager.IMPORTANCE_DEFAULT)
+            Notify.ensureChannel(ctx, CHANNEL, ctx.getString(R.string.notify_channel), android.app.NotificationManager.IMPORTANCE_DEFAULT)
             val n = Notify.builder(ctx, CHANNEL)
                 .setContentTitle("BB Cast")
                 .setContentText(body)
@@ -301,8 +301,8 @@ object NotifyStore {
         val builder = AlertDialog.Builder(act)
             .setTitle(title.ifEmpty { "BB Cast" })
             .setView(tv)
-        if (allowCopy) builder.setNegativeButton("复制", null)
-        if (allowClose) builder.setPositiveButton("关闭") { d, _ -> d.dismiss() }
+        if (allowCopy) builder.setNegativeButton(R.string.btn_copy, null)
+        if (allowClose) builder.setPositiveButton(R.string.btn_close) { d, _ -> d.dismiss() }
         val dlg = builder
             .setCancelable(allowClose)
             .setOnDismissListener {
@@ -326,13 +326,13 @@ object NotifyStore {
             cm?.setPrimaryClip(android.content.ClipData.newPlainText("BB Cast", body))
             Diag.log("[通知] 弹窗复制已点击 id=$id 正文长度=${body.length}")
             // 已复制动画：文字变“已复制”，缩放+淡入，1 秒后恢复“复制”
-            btn.text = "已复制"
+            btn.text = act.getString(R.string.copied)
             btn.animate().cancel()
             btn.scaleX = 0.8f; btn.scaleY = 0.8f; btn.alpha = 0.4f
             btn.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(250).start()
             btn.postDelayed({
                 if (btn.isAttachedToWindow) {
-                    btn.text = "复制"
+                    btn.text = act.getString(R.string.btn_copy)
                     btn.animate().cancel()
                     btn.scaleX = 0.8f; btn.scaleY = 0.8f; btn.alpha = 0.4f
                     btn.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(250).start()
