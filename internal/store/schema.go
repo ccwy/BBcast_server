@@ -72,7 +72,10 @@ func migrate(db *sql.DB) error {
 			id         TEXT PRIMARY KEY,
 			tenant_id  TEXT NOT NULL,
 			name       TEXT,
+			brand      TEXT NOT NULL DEFAULT '',
 			model      TEXT,
+			system     TEXT NOT NULL DEFAULT '',
+			arch       TEXT NOT NULL DEFAULT '',
 			sdk        INTEGER,
 			pub_key    TEXT NOT NULL,
 			online     INTEGER NOT NULL DEFAULT 0,
@@ -190,6 +193,9 @@ func migrate(db *sql.DB) error {
 	}
 	// 增量列：老库升级时补列（SQLite 的 ADD COLUMN 不支持 IF NOT EXISTS，先查 PRAGMA）
 	adds := []struct{ table, column, ddl string }{
+		{"devices", "brand", `ALTER TABLE devices ADD COLUMN brand TEXT NOT NULL DEFAULT ''`},
+		{"devices", "system", `ALTER TABLE devices ADD COLUMN system TEXT NOT NULL DEFAULT ''`},
+		{"devices", "arch", `ALTER TABLE devices ADD COLUMN arch TEXT NOT NULL DEFAULT ''`},
 		{"devices", "diag_off", `ALTER TABLE devices ADD COLUMN diag_off INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "diag_set", `ALTER TABLE devices ADD COLUMN diag_set INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "server_addr", `ALTER TABLE devices ADD COLUMN server_addr TEXT NOT NULL DEFAULT ''`},

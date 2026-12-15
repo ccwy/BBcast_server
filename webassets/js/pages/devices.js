@@ -17,7 +17,7 @@ let devGlobalBusy = false, diagOpt = null, autoOpt = null;
 const autoOptById = new Map(), autoBusyById = new Set();
 const devRows = () => {
   let rows = getDevices();
-  if (devQuery) rows = rows.filter(d => (d.name||'').toLowerCase().includes(devQuery) || (d.model||'').toLowerCase().includes(devQuery) || (d.id||'').includes(devQuery));
+  if (devQuery) rows = rows.filter(d => [d.name, d.brand, d.model, d.system, d.arch, d.id].some(v => (v||'').toLowerCase().includes(devQuery)));
   return rows.slice(0, parseInt(($('#devLimit')||{}).value || '50', 10));
 };
 function syncDevBatch() { const rows = devRows(); syncSelectAll($('#devSelectAll'), rows.length, rows.filter(d=>devSelected.has(d.id)).length); syncBatchBtn($('#devBatchDel'), devSelected.size); }
@@ -61,7 +61,15 @@ function renderTable() {
       '<input class="form-check-input" type="checkbox" role="switch" data-act="autostart" data-id="' + d.id + '"' +
       (autoOn ? ' checked' : '') + (devGlobalBusy || autoBusyById.has(d.id) ? ' disabled' : '') +
       ' title="' + esc(autoTitle) + '"></div>';
-    const nameCell = '<td>' + esc(d.name || d.id.slice(0, 8)) + '</td>';
+    // 名称列双层：名称 / 品牌+型号（型号已含品牌时不重复拼）
+    const brandModel = [d.brand, d.model].filter(Boolean).join(' ').trim();
+    const bm = (d.brand && d.model && d.model.toLowerCase().startsWith(d.brand.toLowerCase())) ? d.model : brandModel;
+    const nameCell = '<td><div>' + esc(d.name || d.id.slice(0, 8)) + '</div>' +
+      (bm ? '<div class="small text-secondary">' + esc(bm) + '</div>' : '') + '</td>';
+    // 系统列双层：系统版本 / 系统架构（旧设备未回填时用 SDK 兜底）
+    const sys = d.system || (d.sdk ? 'Android · SDK ' + d.sdk : '-');
+    const systemCell = '<td><div>' + esc(sys) + '</div>' +
+      (d.arch ? '<div class="small text-secondary">' + esc(d.arch) + '</div>' : '') + '</td>';
     const chkTd = document.createElement('td');
     chkTd.appendChild(makeCheck(devSelected.has(d.id), on => { on ? devSelected.add(d.id) : devSelected.delete(d.id); syncDevBatch(); }));
     tr.appendChild(chkTd);
@@ -72,7 +80,7 @@ function renderTable() {
     const cells = document.createElement('template');
     cells.innerHTML =
       nameCell +
-      '<td>' + esc(d.model || '-') + '</td>' +
+      systemCell +
       '<td class="small text-secondary">' + esc(d.appVer || '-') + '</td>' +
       '<td>' + status + '</td>' +
       '<td class="small text-secondary text-nowrap">' + fmtDateTime(d.lastSeen) + '</td>' +

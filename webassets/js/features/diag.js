@@ -176,6 +176,7 @@ function renderDevStatus(m) {
   const rows = [];
   const add = (label, val, level) => { if (val === undefined || val === null || val === '') return; rows.push({ label, val: String(val), level }); };
   const pct = v => (typeof v === 'number' && v >= 0 && v <= 100) ? v : null;
+  add(t('dv_name'), d.name);
   add(t('dv_model'), d.model);
   add(t('dv_os'), d.os);
   add(t('dv_abi'), (d.abi || '') + (d.cores ? (' · ' + d.cores + t('dv_cores')) : ''));

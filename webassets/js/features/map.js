@@ -173,14 +173,17 @@ async function refreshLocPermTip() {
 
 async function loadMapSettings() {
   let st = {};
+  let loaded = false;
   try {
     const r = await api('/api/settings');
-    if (r.ok) st = ((await r.json()).settings) || {};
+    if (r.ok) { st = ((await r.json()).settings) || {}; loaded = true; }
   } catch (_) {
     // 离线时继续用本地缓存，但必须告诉用户当前看到的不一定是服务端最新设置。
     setHint(t('loc_settings_load_fail'));
   }
-  if (st['map.provider']) provider = st['map.provider'];
+  // 服务端为准：新装服务端没保存过选择时默认免 Key 的 OSM，不能被浏览器里
+  // 旧服务端留下的 localStorage（高德）顶掉；已保存的选择照常生效。
+  if (loaded) provider = ['osm', 'amap', 'baidu'].includes(st['map.provider']) ? st['map.provider'] : 'osm';
   keyByProvider.amap = st['map.key.amap'] || '';
   keyByProvider.baidu = st['map.key.baidu'] || '';
   // 服务端为准：数据库清空后同步清浏览器缓存，避免旧 Key 复活

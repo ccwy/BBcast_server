@@ -16,7 +16,10 @@ type Device struct {
 	ID        string    `json:"id"`
 	TenantID  string    `json:"tenantId"`
 	Name      string    `json:"name"`
+	Brand     string    `json:"brand"`
 	Model     string    `json:"model"`
+	System    string    `json:"system"`
+	Arch      string    `json:"arch"`
 	SDK       int       `json:"sdk"`
 	PubKeyB64 string    `json:"pubKey"`
 	Online    bool      `json:"online"`

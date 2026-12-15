@@ -260,7 +260,10 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 	type item struct {
 		ID       string    `json:"id"`
 		Name     string    `json:"name"`
+		Brand    string    `json:"brand"`
 		Model    string    `json:"model"`
+		System   string    `json:"system"`
+		Arch     string    `json:"arch"`
 		SDK      int       `json:"sdk"`
 		Online   bool      `json:"online"`
 		LastSeen time.Time `json:"lastSeen"`
@@ -279,7 +282,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if d.Revoked {
 			continue
 		}
-		it := item{ID: d.ID, Name: d.Name, Model: d.Model, SDK: d.SDK, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff}
+		it := item{ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff}
 		if d.AutoStartPending {
 			on := d.AutoStartDesired
 			it.AutoStart = &on
@@ -1296,7 +1299,10 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PubKey string `json:"pubKey"`
 		Name   string `json:"name"`
+		Brand  string `json:"brand"`
 		Model  string `json:"model"`
+		System string `json:"system"`
+		Arch   string `json:"arch"`
 		SDK    int    `json:"sdk"`
 		// CertFingerprint 客户端内置/已保存的服务端证书指纹。
 		// 新设备必须与当前证书一致（换证后旧打包客户端无法入网）；
@@ -1318,6 +1324,9 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		name = "未命名设备"
 	}
 	model := truncateRunes(strings.TrimSpace(req.Model), 64)
+	brand := truncateRunes(strings.TrimSpace(req.Brand), 64)
+	system := truncateRunes(strings.TrimSpace(req.System), 64)
+	arch := truncateRunes(strings.TrimSpace(req.Arch), 64)
 	const tenant = "tenant-default"
 	now := time.Now()
 	if exist, ok := s.St.DeviceByPubKey(tenant, req.PubKey); ok {
@@ -1329,7 +1338,10 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		}
 		s.St.UpdateDevice(exist.ID, func(d *store.Device) {
 			d.Name = name
+			d.Brand = brand
 			d.Model = model
+			d.System = system
+			d.Arch = arch
 			d.SDK = req.SDK
 			d.LastSeen = now
 		})
@@ -1342,7 +1354,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev := store.Device{
-		ID: store.NewID(), TenantID: tenant, Name: name, Model: model, SDK: req.SDK,
+		ID: store.NewID(), TenantID: tenant, Name: name, Brand: brand, Model: model, System: system, Arch: arch, SDK: req.SDK,
 		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
 		// 新设备默认隐藏设备上的诊断入口（客户端首次安装也是隐藏），DiagSet=false 表示服务端没设过、握手不下发
 		DiagOff: true,

@@ -675,10 +675,44 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		Dev struct {
 			AutoStart  *bool  `json:"autoStart"`
 			ServerAddr string `json:"serverAddr"`
+			Brand      string `json:"brand"`
+			Model      string `json:"model"`
+			OS         string `json:"os"`
+			ABI        string `json:"abi"`
 		} `json:"dev"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return
+	}
+	// 品牌/型号/系统/架构随 state 落库：已入网旧设备不重新入网也能回填，离线列表可显示。
+	{
+		brand := capRunes(strings.TrimSpace(payload.Dev.Brand), 64)
+		model := capRunes(strings.TrimSpace(payload.Dev.Model), 64)
+		system := capRunes(strings.TrimSpace(payload.Dev.OS), 64)
+		arch := capRunes(strings.TrimSpace(payload.Dev.ABI), 64)
+		if (brand != "" && brand != dev.Brand) || (model != "" && model != dev.Model) ||
+			(system != "" && system != dev.System) || (arch != "" && arch != dev.Arch) {
+			_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+				if dv.Revoked {
+					return
+				}
+				if brand != "" {
+					dv.Brand = brand
+				}
+				if model != "" {
+					dv.Model = model
+				}
+				if system != "" {
+					dv.System = system
+				}
+				if arch != "" {
+					dv.Arch = arch
+				}
+			})
+			if nd, ok := s.St.DeviceByID(deviceID); ok {
+				dev = nd
+			}
+		}
 	}
 	if payload.Dev.ServerAddr != "" {
 		addr, valid := validReportedServerAddr(payload.Dev.ServerAddr)
@@ -739,6 +773,14 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 
 // browserRtcType 把设备回报的 rtc_answer/answer 统一成浏览器认的 rtc_answer，
 // 避免把已经带 rtc_ 前缀的类型再加一次。
+func capRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
 func browserRtcType(deviceType string) string {
 	return "rtc_" + strings.TrimPrefix(deviceType, "rtc_")
 }

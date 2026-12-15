@@ -5,6 +5,8 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.location.LocationManager
@@ -35,13 +37,20 @@ object DevStatus {
     private var lastSsid: String? = null
     private var lastBssid: String? = null
     private var lastWifiReason: String? = null
+    // API 31+ 拉取式 getNetworkCapabilities 的 transportInfo 里 SSID/BSSID 被系统脱敏，
+    // 只有带 FLAG_INCLUDE_LOCATION_INFO 注册的 NetworkCallback 回调里才是真值，缓存下来用。
+    @Volatile private var cbSsid: String? = null
+    @Volatile private var cbBssid: String? = null
+    private var wifiCbRegistered = false
     private var lastCpuTotal = 0L
     private var lastCpuIdle = 0L
     private var lastProcTicks = -1L
 
     fun snapshot(ctx: Context): JSONObject {
         val o = JSONObject()
-        put(o, "model", deviceModel())
+        put(o, "name", TvState.tvName(ctx))
+        put(o, "brand", brandName())
+        put(o, "model", Build.MODEL ?: "")
         put(o, "os", "Android ${Build.VERSION.RELEASE} · SDK ${Build.VERSION.SDK_INT}")
         put(o, "abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "—")
         put(o, "cores", Runtime.getRuntime().availableProcessors())
@@ -78,11 +87,10 @@ object DevStatus {
         try { if (value != null) o.put(key, value) } catch (_: Exception) {}
     }
 
-    private fun deviceModel(): String {
-        val m = Build.MANUFACTURER ?: ""
-        val model = Build.MODEL ?: ""
-        val brand = m.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
-        return if (model.startsWith(m, ignoreCase = true)) model else (brand + " " + model).trim()
+    /** 品牌单独上报（网页拼「品牌 型号」）；型号只报 Build.MODEL 本身，不再品牌+型号混在一起。 */
+    private fun brandName(): String {
+        val b = (Build.BRAND ?: "").ifBlank { Build.MANUFACTURER ?: "" }
+        return b.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
     }
 
     private fun screen(ctx: Context): String {
@@ -161,25 +169,31 @@ object DevStatus {
     }
 
     /**
-     * WiFi 名称。系统限制：读 SSID 需要精确定位权限已授权且定位开关开启
+     * WiFi 名称。系统限制：读 SSID 需要「精确」定位权限已授权（仅大致定位不够）且定位开关开启
      * （Android 8.1+），否则返回 <unknown ssid>；漫游/重连瞬间也会短暂 unknown/null。
      * 双源读取（API 31+ transportInfo + connectionInfo 兜底），瞬时读不到用缓存，
      * 真拿不到时上报原因码（no_perm/loc_off/not_wifi/unknown），网页明示原因不留空白。
      */
     private fun collectWifi(ctx: Context, o: JSONObject, wifiCaps: NetworkCapabilities?) {
         if (wifiCaps == null) {
-            lastSsid = null; lastBssid = null
+            lastSsid = null; lastBssid = null; cbSsid = null; cbBssid = null
             putWifi(o, "", "not_wifi")
             return
         }
         var ssid: String? = null
         var bssid: String? = null
-        // 源一：API 31+ NetworkCapabilities.transportInfo（connectionInfo 已弃用）
+        // 源零：API 31+ 带位置信息的 NetworkCallback 缓存（拉取式 transportInfo 已脱敏，读不到真值）
         if (Build.VERSION.SDK_INT >= 31) {
+            ensureWifiCallback(ctx)
+            ssid = cbSsid; bssid = cbBssid
+        }
+        // 源一：API 31+ NetworkCapabilities.transportInfo（connectionInfo 已弃用）
+        if (Build.VERSION.SDK_INT >= 31 && (ssid.isNullOrBlank() || ssid == "<unknown ssid>")) {
             try {
                 val info = wifiCaps.transportInfo as? WifiInfo
-                ssid = info?.ssid?.removeSurrounding("\"")
-                bssid = info?.bssid
+                val s1 = info?.ssid?.removeSurrounding("\"")
+                if (!s1.isNullOrBlank() && s1 != "<unknown ssid>") ssid = s1
+                if (bssid.isNullOrBlank()) bssid = info?.bssid
             } catch (_: Exception) {}
         }
         // 源二：WifiManager.connectionInfo（低版本唯一来源，高版本兜底）
@@ -203,7 +217,7 @@ object DevStatus {
             ctx.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         } catch (_: Exception) { false }
         if (!fineGranted) {
-            lastSsid = null; lastBssid = null // 权限已撤销就不再展示旧名称
+            lastSsid = null; lastBssid = null; cbSsid = null; cbBssid = null // 权限已撤销就不再展示旧名称
             putWifi(o, "", "no_perm")
             return
         }
@@ -218,6 +232,30 @@ object DevStatus {
         } else {
             putWifi(o, "", "unknown")
         }
+    }
+
+    /** 注册一次带位置信息的 WiFi 网络回调，缓存未脱敏的 SSID/BSSID（进程级，不注销）。 */
+    private fun ensureWifiCallback(ctx: Context) {
+        if (wifiCbRegistered || Build.VERSION.SDK_INT < 31) return
+        wifiCbRegistered = true
+        try {
+            val cm = ctx.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val info = caps.transportInfo as? WifiInfo ?: return
+                    val s = info.ssid?.removeSurrounding("\"")
+                    if (!s.isNullOrBlank() && s != "<unknown ssid>") {
+                        cbSsid = s
+                        cbBssid = info.bssid?.takeUnless { it.isBlank() || it == "02:00:00:00:00:00" }
+                    }
+                }
+                override fun onLost(network: Network) { cbSsid = null; cbBssid = null }
+            }
+            cm.registerNetworkCallback(req, cb)
+        } catch (_: Exception) { wifiCbRegistered = false }
     }
 
     private fun putWifi(o: JSONObject, ssid: String, reason: String) {

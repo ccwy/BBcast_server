@@ -38,6 +38,15 @@ func TestMigrateAddsDiagOffColumn(t *testing.T) {
 	if d.DiagOff {
 		t.Fatal("历史设备应默认开启诊断日志（DiagOff=false）")
 	}
+	// brand/system/arch 新列老库补齐后可写可读
+	if err := st.UpdateDevice("dev-old", func(dv *Device) {
+		dv.Brand, dv.System, dv.Arch = "Xiaomi", "Android 15 · SDK 35", "arm64-v8a"
+	}); err != nil {
+		t.Fatalf("更新品牌/系统/架构失败: %v", err)
+	}
+	if got, _ := st.DeviceByID("dev-old"); got.Brand != "Xiaomi" || got.System == "" || got.Arch != "arm64-v8a" {
+		t.Fatalf("品牌/系统/架构未落库: %+v", got)
+	}
 	if err := st.UpdateDevice("dev-old", func(dv *Device) { dv.DiagOff = true }); err != nil {
 		t.Fatalf("更新开关失败: %v", err)
 	}

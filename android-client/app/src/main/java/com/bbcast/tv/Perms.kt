@@ -88,7 +88,13 @@ object Perms {
             Item("call_log", ctx.getString(R.string.perm_call_log), granted(ctx, Manifest.permission.READ_CALL_LOG) && granted(ctx, Manifest.permission.WRITE_CALL_LOG), nameRes = R.string.perm_call_log),
             Item("call", ctx.getString(R.string.perm_call), granted(ctx, Manifest.permission.CALL_PHONE), nameRes = R.string.perm_call),
             Item("contacts", ctx.getString(R.string.perm_contacts), contactsGranted(ctx), nameRes = R.string.perm_contacts),
-            Item("location", ctx.getString(R.string.perm_location), locationGranted(ctx), nameRes = R.string.perm_location),
+            // 仅大致定位时 WiFi 名称等仍读不到，detail 明示，避免网页显示已授权却拿不到名称
+            Item("location", ctx.getString(R.string.perm_location), locationGranted(ctx),
+                detail = if (!granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION) && granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    ctx.getString(R.string.perm_location_approx) else null,
+                detailCode = if (!granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION) && granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    "location_approx" else null,
+                nameRes = R.string.perm_location),
             // 后台定位：Android 10+ 看 ACCESS_BACKGROUND_LOCATION（始终允许）；低版本随定位权限
             Item("background_location", ctx.getString(R.string.perm_background_location),
                 if (Build.VERSION.SDK_INT >= 29) granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION)

@@ -418,6 +418,7 @@
     <string name="perm_camera">相机</string>
     <string name="perm_mic">麦克风</string>
     <string name="perm_location">定位</string>
+    <string name="perm_location_approx">仅大致定位</string>
     <string name="perm_write_settings">修改系统设置</string>
     <string name="perm_notify_read">通知读取</string>
     <string name="perm_sms_rw">短信（读取/发送）</string>
