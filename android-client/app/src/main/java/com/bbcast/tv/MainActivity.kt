@@ -2,7 +2,6 @@ package com.bbcast.tv
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
@@ -171,28 +170,63 @@ class MainActivity : Activity() {
         }
         scroll.addView(content, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        // 主题切换：右上角只放 🌞/🌛 图标（无大按钮/文字），三态循环 跟随设备 → 浅色 → 深色
         val root = FrameLayout(this).apply { setBackgroundColor(BbTheme.bg(this@MainActivity)) }
         root.addView(scroll, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        root.addView(TextView(this).apply {
-            text = BbTheme.icon(this@MainActivity)
-            textSize = 22f
-            gravity = Gravity.CENTER
-            contentDescription = getString(R.string.theme_desc, BbTheme.label(this@MainActivity))
-            isClickable = true
-            isFocusable = true
-            background = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(if (BbTheme.isLight(this@MainActivity)) 0xFFC3CAD4.toInt() else 0xFF2C2C2E.toInt())
-                setStroke(dp(1).coerceAtLeast(1),
-                    if (BbTheme.isLight(this@MainActivity)) 0xFF48484A.toInt() else 0xFF48484A.toInt())
+        // 右上角：语言切换 + 主题切换两个圆钮（语言在左、主题在右，与服务端前端顺序一致）。
+        // 均三态循环：语言 跟随系统 → 中文 → English；主题 跟随设备 → 浅色 → 深色。
+        // 跟随系统/设备（auto）时右上角加小 A 角标（参考前端 .bb-theme-btn[data-mode=auto]::after）。
+        fun circleBtn(label: String, size: Float, desc: String, auto: Boolean, onClick: () -> Unit): FrameLayout {
+            val wrap = FrameLayout(this).apply {
+                isClickable = true
+                isFocusable = true
+                contentDescription = desc
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(if (BbTheme.isLight(this@MainActivity)) 0xFFC3CAD4.toInt() else 0xFF2C2C2E.toInt())
+                    setStroke(dp(1).coerceAtLeast(1), 0xFF48484A.toInt())
+                }
+                setOnClickListener { onClick() }
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
             }
-            setOnClickListener { BbTheme.cycle(this@MainActivity); recreate() }
-            layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply {
-                topMargin = dp(12); marginEnd = dp(12)
-            }
+            wrap.addView(TextView(this).apply {
+                text = label
+                textSize = size
+                gravity = Gravity.CENTER
+                setTextColor(BbTheme.text(this@MainActivity))
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            })
+            if (auto) wrap.addView(TextView(this).apply {
+                text = "A"
+                textSize = 9f
+                setTextColor(BbTheme.text(this@MainActivity))
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                alpha = 0.75f
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.END).apply { topMargin = dp(3); marginEnd = dp(6) }
+            })
+            return wrap
+        }
+        val topBtns = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END).apply { topMargin = dp(12); marginEnd = dp(12) }
+        }
+        topBtns.addView(circleBtn(Lang.buttonText(this), 15f,
+            getString(R.string.lang_desc, Lang.label(this)), Lang.mode(this) == "auto") {
+            Lang.cycle(this@MainActivity); recreate()
         })
+        topBtns.addView(circleBtn(BbTheme.icon(this), 22f,
+            getString(R.string.theme_desc, BbTheme.label(this)), BbTheme.mode(this) == "auto") {
+            BbTheme.cycle(this@MainActivity); recreate()
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
+        })
+        root.addView(topBtns)
         // 诊断入口：右侧主题图标正下方的小按钮（与图标同宽对齐），只写「诊断」；
         // 查看运行日志、支持一键复制，显示与否由服务端开关控制（见 render）
         diagButton = Button(this).apply {
@@ -442,7 +476,7 @@ class MainActivity : Activity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     val msg = getString(R.string.cert_new_fp, newFp) +
                         (if (curFp.isNotEmpty() && curFp != newFp) getString(R.string.cert_cur_fp, curFp) else getString(R.string.cert_verify_fp))
-                    AlertDialog.Builder(this@MainActivity)
+                    BbTheme.dialog(this@MainActivity)
                         .setTitle(R.string.cert_import_title)
                         .setMessage(msg)
                         .setPositiveButton(R.string.cert_import_confirm) { _, _ ->
@@ -463,7 +497,7 @@ class MainActivity : Activity() {
                             }
                         }
                         .setNegativeButton(android.R.string.cancel) { _, _ -> Diag.log("[证书] 本地导入已取消（指纹确认弹窗）") }
-                        .show()
+                        .show().also { BbTheme.styleDialog(it) }
                 }
             }
             return
@@ -720,14 +754,14 @@ class MainActivity : Activity() {
     }
 
     private fun showAdbPortHelp() {
-        AlertDialog.Builder(this)
+        BbTheme.dialog(this)
             .setTitle(R.string.adb_port_title)
             .setMessage(R.string.adb_port_msg)
             .setPositiveButton(R.string.btn_open_dev_options) { _, _ ->
                 DevSettings.openUsbDebugging(this)
             }
             .setNegativeButton(R.string.btn_got_it, null)
-            .show()
+            .show().also { BbTheme.styleDialog(it) }
     }
 
     private fun permText(text: String, color: Int): TextView = TextView(this).apply {

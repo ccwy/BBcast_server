@@ -1,7 +1,6 @@
 package com.bbcast.tv
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.widget.Toast
 
 /** 客户端“虚拟屏”权限说明：虚拟屏由 shell 引擎创建，前提是 ADB 调试已授权。 */
@@ -16,7 +15,7 @@ object VirtualScreenUi {
                 else -> R.string.vs_ready
             }))
         }
-        val builder = AlertDialog.Builder(act)
+        val builder = BbTheme.dialog(act)
             .setTitle(R.string.vs_title)
             .setMessage(message)
             .setNegativeButton(android.R.string.cancel, null)
@@ -28,7 +27,7 @@ object VirtualScreenUi {
                     Toast.makeText(act, R.string.dev_options_failed, Toast.LENGTH_SHORT).show()
                 }
             }
-        builder.show()
+        BbTheme.styleDialog(builder.show())
     }
 
     private fun authorize(act: Activity, onDone: () -> Unit) {

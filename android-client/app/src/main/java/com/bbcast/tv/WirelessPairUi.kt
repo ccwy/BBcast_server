@@ -37,6 +37,7 @@ object WirelessPairUi {
                 "\n\n" + act.getString(R.string.adb_wireless_guide_system_only) + "\n\n" +
                 act.getString(R.string.adb_wireless_guide_steps)
             textSize = 14f
+            setTextColor(BbTheme.text(act))
             setLineSpacing(0f, 1.15f)
             val pad = dp(act, 20)
             setPadding(pad, dp(act, 8), pad, dp(act, 4))
@@ -44,7 +45,7 @@ object WirelessPairUi {
         val scroll = ScrollView(act).apply {
             addView(body, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        val dialog = AlertDialog.Builder(act)
+        val dialog = BbTheme.dialog(act)
             .setTitle(R.string.adb_wireless_pair_title)
             .setView(scroll)
             .setNegativeButton(android.R.string.cancel, null)
@@ -61,6 +62,7 @@ object WirelessPairUi {
             }
         }
         dialog.show()
+        BbTheme.styleDialog(dialog)
     }
 
     /**

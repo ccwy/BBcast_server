@@ -298,7 +298,7 @@ object NotifyStore {
             setTextColor(if (BbTheme.isLight(act)) 0xFF5C270A.toInt() else 0xFFFFF8DC.toInt()) // 深色淡黄字，浅色改深琥珀防反色
             val pad = (20 * act.resources.displayMetrics.density).toInt(); setPadding(pad, pad, pad, pad)
         }
-        val builder = AlertDialog.Builder(act)
+        val builder = BbTheme.dialog(act)
             .setTitle(title.ifEmpty { "BB Cast" })
             .setView(tv)
         if (allowCopy) builder.setNegativeButton(R.string.btn_copy, null)
@@ -318,6 +318,7 @@ object NotifyStore {
             .create()
         dialogs[id] = dlg
         dlg.show()
+        BbTheme.styleDialog(dlg)
         Diag.log("[通知] 弹窗显示 允许复制=$allowCopy 允许关闭=$allowClose")
         // 复制按钮紧挨关闭按钮（negative+positive 右侧相邻）；show 后重设监听，复制不关闭
         if (allowCopy) dlg.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener { v ->

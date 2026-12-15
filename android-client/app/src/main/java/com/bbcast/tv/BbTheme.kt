@@ -1,6 +1,7 @@
 package com.bbcast.tv
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
@@ -166,6 +167,31 @@ object BbTheme {
     }
 
     fun parse(ctx: Context, hex: String): Int = map(ctx, Color.parseColor(hex))
+
+    /**
+     * 弹窗统一入口：系统 DeviceDefault 弹窗主题只跟系统深浅、不跟手动主题，
+     * 手动浅色+系统深色时弹窗仍是深底（或反之）。按当前实际主题选 Light/普通弹窗主题。
+     */
+    fun dialog(ctx: Context): AlertDialog.Builder = AlertDialog.Builder(ctx,
+        if (isLight(ctx)) android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        else android.R.style.Theme_DeviceDefault_Dialog_Alert)
+
+    /** show 后再显式着色兜底（各 OEM 弹窗主题不一致）：底色/标题/正文/按钮按当前主题，保证浅色可读。 */
+    fun styleDialog(dlg: AlertDialog) {
+        val ctx = dlg.context
+        dlg.window?.setBackgroundDrawable(GradientDrawable().apply {
+            cornerRadius = 16f * ctx.resources.displayMetrics.density
+            setColor(surface(ctx))
+        })
+        dlg.findViewById<android.widget.TextView>(android.R.id.title)?.setTextColor(text(ctx))
+        dlg.findViewById<android.widget.TextView>(android.R.id.message)?.setTextColor(text(ctx))
+        for (which in intArrayOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
+            dlg.getButton(which)?.apply {
+                setTextColor(accentText(ctx))
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            }
+        }
+    }
 
     /** 状态栏/导航栏跟随主题，浅色用深色图标避免白底白字。 */
     fun applyWindow(act: Activity) {

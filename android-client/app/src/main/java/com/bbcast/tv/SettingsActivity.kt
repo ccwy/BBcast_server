@@ -1,7 +1,6 @@
 package com.bbcast.tv
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.DialogInterface
 import android.graphics.Color
@@ -131,8 +130,11 @@ class SettingsActivity : Activity() {
             startActivity(Intent(this, DiagActivity::class.java))
         }
         addNav(null, R.drawable.ic_help, Ui.TEAL, getString(R.string.set_reguide), "") { startActivity(Intent(this, GuideActivity::class.java)) }
-        addNav(null, R.drawable.ic_gauge, Ui.ORANGE, "${BbTheme.icon(this)} ${getString(R.string.theme_title)}", BbTheme.label(this)) {
+        addNav(null, R.drawable.ic_gauge, Ui.ORANGE, "${BbTheme.icon(this)}${if (BbTheme.mode(this) == "auto") "ᴬ" else ""} ${getString(R.string.theme_title)}", BbTheme.label(this)) {
             BbTheme.cycle(this); recreate()
+        }
+        addNav(null, R.drawable.ic_help, Ui.TEAL, "${Lang.buttonText(this)}${if (Lang.mode(this) == "auto") "ᴬ" else ""} ${getString(R.string.lang_title)}", Lang.label(this)) {
+            Lang.cycle(this); recreate()
         }
         addNav(Page.ABOUT, R.drawable.ic_info, Ui.GRAY, getString(R.string.set_about), "")
 
@@ -325,7 +327,7 @@ class SettingsActivity : Activity() {
 
     /** 危险操作二次确认，默认焦点在“取消”（设计稿注释） */
     private fun confirmRegenerate() {
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val dialog = BbTheme.dialog(this)
             .setTitle(getString(R.string.regen_title))
             .setMessage(getString(R.string.regen_msg))
             .setPositiveButton(getString(R.string.btn_regen)) { _, _ ->
@@ -334,7 +336,7 @@ class SettingsActivity : Activity() {
                 render()
             }
             .setNegativeButton(getString(R.string.btn_cancel), null)
-            .show()
+            .show().also { BbTheme.styleDialog(it) }
         dialog.getButton(DialogInterface.BUTTON_NEGATIVE).requestFocus()
     }
 

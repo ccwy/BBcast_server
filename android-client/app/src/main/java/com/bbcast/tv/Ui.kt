@@ -55,7 +55,7 @@ object Ui {
      * 界面（Activity）和无障碍浮层调用。
      */
     fun fit(baseIn: Context): Context {
-        val base = BbTheme.wrap(baseIn)
+        val base = BbTheme.wrap(Lang.wrap(baseIn))
         val cfg = base.resources.configuration
         val w = maxOf(cfg.screenWidthDp, cfg.screenHeightDp)
         val h = minOf(cfg.screenWidthDp, cfg.screenHeightDp)
