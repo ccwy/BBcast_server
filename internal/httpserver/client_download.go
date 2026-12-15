@@ -994,6 +994,13 @@ type clientDownloadJob struct {
 	Started time.Time
 	Updated time.Time
 	Cancel  context.CancelFunc
+
+	// 速度采样基线，与显示用的 Read 分开：进度回调远密于采样间隔
+	// （每次 Write 都回调），若共用 Read，采样间隔内的回调会把 Read
+	// 推到最新，下次采样分子只剩最后几毫秒的增量、分母却是整个
+	// 采样间隔，速度被严重低估（已下载量跑得快、速度显示很慢）。
+	speedRead int64
+	speedAt   time.Time
 }
 
 type clientDownloadJobStore struct {
@@ -1041,17 +1048,28 @@ func (s *clientDownloadJobStore) progress(id string, p clientDownloadProgress) {
 		return
 	}
 	now := time.Now()
-	// Read/Total 为各并行文件的聚合；聚合 Read 只增不减（分段失败退
-	// 单流重下时单个文件会归零），按聚合增量算总速度。
-	if p.Stage == "downloading" && p.Read >= j.Read {
-		if dt := now.Sub(j.Updated).Seconds(); dt >= 0.2 {
-			j.Speed = int64(float64(p.Read-j.Read) / dt)
-			j.Updated = now
+	// Read/Total 为各并行文件的聚合，按聚合增量算总速度（全部线程
+	// 合计）。采样基线 speedRead/speedAt 只在采样时推进，间隔内的
+	// 回调只更新显示 Read、不动基线，分子才是整个采样间隔的增量。
+	if p.Stage == "downloading" {
+		switch {
+		case j.speedAt.IsZero() || p.Read < j.speedRead:
+			// 首次采样，或分段失败退单流重下聚合 Read 回退：重建基线。
+			j.speedRead, j.speedAt = p.Read, now
+			if p.Read < j.Read {
+				j.Speed = 0
+			}
+		default:
+			if dt := now.Sub(j.speedAt).Seconds(); dt >= 0.2 {
+				j.Speed = int64(float64(p.Read-j.speedRead) / dt)
+				j.speedRead, j.speedAt = p.Read, now
+			}
 		}
 	} else {
 		j.Speed = 0
-		j.Updated = now
+		j.speedRead, j.speedAt = p.Read, now
 	}
+	j.Updated = now
 	j.Read = p.Read
 	j.Total = p.Total
 	if p.Name != "" {
@@ -1135,6 +1153,13 @@ func (s *clientDownloadJobStore) get(id string) (clientDownloadJob, bool) {
 	}
 	out := *j
 	out.Files = append([]clientDownloadFileProgress(nil), j.Files...)
+	// 停滞时没有新回调刷新 Speed，按基线现算：分子不再增长、分母
+	// 继续变大，速度自然衰减，不会冻结在停滞前的数值。
+	if out.Status == "downloading" && out.Stage == "downloading" && !j.speedAt.IsZero() && out.Read >= j.speedRead {
+		if dt := time.Since(j.speedAt).Seconds(); dt >= 0.2 {
+			out.Speed = int64(float64(out.Read-j.speedRead) / dt)
+		}
+	}
 	return out, true
 }
 

@@ -583,3 +583,53 @@ func TestDownloadParallelPartialFailure(t *testing.T) {
 		t.Fatalf("failed full should not be saved: %v", serr)
 	}
 }
+
+// TestClientDownloadSpeedSamplingBaseline 回归：进度回调远密于 0.2 秒
+// 采样间隔时，速度分子必须是整个采样间隔的增量。旧实现采样间隔内的
+// 回调把显示 Read 推到最新，下次采样只剩最后几毫秒增量除以 0.2 秒，
+// 已下载量跑得快而速度显示很慢。
+func TestClientDownloadSpeedSamplingBaseline(t *testing.T) {
+	store := &clientDownloadJobStore{jobs: make(map[string]*clientDownloadJob)}
+	job := store.create()
+	if job == nil {
+		t.Fatal("create job")
+	}
+	// 基线在 1 秒前、已下 0；首个回调下到 1MB，速度应约 1MB/s。
+	store.mu.Lock()
+	job.speedRead, job.speedAt = 0, time.Now().Add(-time.Second)
+	store.mu.Unlock()
+	store.progress(job.ID, clientDownloadProgress{Stage: "downloading", Read: 1_000_000, Total: 10_000_000})
+	got, ok := store.get(job.ID)
+	if !ok || got.Speed < 900_000 || got.Speed > 1_100_000 {
+		t.Fatalf("first sample speed=%d ok=%v, want ~1e6", got.Speed, ok)
+	}
+	// 采样间隔内密集回调：显示 Read 立即更新，基线不动、速度不塌。
+	for read := int64(1_100_000); read <= 1_900_000; read += 100_000 {
+		store.progress(job.ID, clientDownloadProgress{Stage: "downloading", Read: read, Total: 10_000_000})
+	}
+	got, _ = store.get(job.ID)
+	if got.Read != 1_900_000 {
+		t.Fatalf("display read=%d, want 1900000", got.Read)
+	}
+	if got.Speed < 900_000 {
+		t.Fatalf("speed collapsed during dense callbacks: %d", got.Speed)
+	}
+	// 模拟又过 1 秒、再下 1MB：分子含间隔内全部增量，速度仍约 1MB/s，
+	// 而不是最后一次回调的 100KB 除以整个间隔。
+	store.mu.Lock()
+	job.speedAt = time.Now().Add(-time.Second)
+	store.mu.Unlock()
+	store.progress(job.ID, clientDownloadProgress{Stage: "downloading", Read: 2_000_000, Total: 10_000_000})
+	got, _ = store.get(job.ID)
+	if got.Speed < 900_000 || got.Speed > 1_100_000 {
+		t.Fatalf("second sample speed=%d, want ~1e6", got.Speed)
+	}
+	// 停滞衰减：无新回调时 get 现算，基线越旧速度越低，不冻结。
+	store.mu.Lock()
+	job.speedAt = time.Now().Add(-10 * time.Second)
+	store.mu.Unlock()
+	got, _ = store.get(job.ID)
+	if got.Speed > 10_000 {
+		t.Fatalf("stalled speed should decay, got %d", got.Speed)
+	}
+}
