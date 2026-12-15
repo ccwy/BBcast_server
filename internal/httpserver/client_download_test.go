@@ -3,6 +3,7 @@ package httpserver
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -302,5 +303,146 @@ func TestAPKLessPrefersFullAndHigherVersion(t *testing.T) {
 	}
 	if !apkLess("custom.apk", newer, "BBcast-v1.0.28-full.apk", older) {
 		t.Fatal("无版本号的新包应按修改时间优先")
+	}
+}
+
+// TestChromeDownloadHeaders 文件下载请求头与真实 Chrome 导航一致，
+// 且服务端回 gzip 时透明解压不影响落盘。
+func TestChromeDownloadHeaders(t *testing.T) {
+	payload := makeTestAPK(t, 8192)
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-chrome.apk"`)
+		w.Header().Set("Content-Encoding", "gzip")
+		gz := gzip.NewWriter(w)
+		_, _ = gz.Write(payload)
+		_ = gz.Close()
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	name, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/BBcast-chrome.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil || !bytes.Equal(saved, payload) {
+		t.Fatalf("gzip 解压落盘不一致: %v", err)
+	}
+	want := map[string]string{
+		"User-Agent":                chromeUserAgent,
+		"Accept-Language":           "zh-CN,zh;q=0.9,en;q=0.8",
+		"Accept-Encoding":           "gzip, deflate, br, zstd",
+		"Upgrade-Insecure-Requests": "1",
+		"Sec-Fetch-Dest":            "document",
+		"Sec-Fetch-Mode":            "navigate",
+		"Sec-Fetch-Site":            "cross-site",
+		"Sec-Fetch-User":            "?1",
+		"Sec-Ch-Ua":                 chromeSecChUA,
+		"Sec-Ch-Ua-Mobile":          "?0",
+		"Sec-Ch-Ua-Platform":        `"Windows"`,
+		"Priority":                  "u=0, i",
+	}
+	for k, v := range want {
+		if got.Get(k) != v {
+			t.Errorf("请求头 %s=%q want %q", k, got.Get(k), v)
+		}
+	}
+	if !strings.Contains(got.Get("Accept"), "text/html") || !strings.Contains(chromeUserAgent, "Chrome/159.0.0.0") {
+		t.Errorf("Accept/UA 不像 Chrome: %q %q", got.Get("Accept"), chromeUserAgent)
+	}
+}
+
+// TestDownloadBrFallback 服务端回 br（Go 解不了）时改 gzip/deflate 重发成功。
+func TestDownloadBrFallback(t *testing.T) {
+	payload := makeTestAPK(t, 8192)
+	var encodings []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		encodings = append(encodings, r.Header.Get("Accept-Encoding"))
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-br.apk"`)
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "br") {
+			w.Header().Set("Content-Encoding", "br")
+			_, _ = w.Write([]byte("not-really-brotli"))
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	name, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/BBcast-br.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := os.ReadFile(filepath.Join(dir, name))
+	if !bytes.Equal(saved, payload) {
+		t.Fatal("br 回退后落盘不一致")
+	}
+	if len(encodings) != 2 || encodings[1] != "gzip, deflate" {
+		t.Fatalf("Accept-Encoding 序列=%v", encodings)
+	}
+}
+
+// TestGitHubAPIHeadersDistinct API 请求保留 API 头，不模拟浏览器。
+func TestGitHubAPIHeadersDistinct(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		_, _ = w.Write([]byte(`{"assets":[{"name":"BBcast-v1.apk","browser_download_url":"https://example.com/BBcast-v1.apk","size":1}]}`))
+	}))
+	defer srv.Close()
+	assets, err := githubReleaseAssetsFromAPI(context.Background(), srv.URL+"/repos/a/b/releases/latest", true)
+	if err != nil || len(assets) != 1 {
+		t.Fatalf("assets=%v err=%v", assets, err)
+	}
+	if got.Get("Accept") != "application/vnd.github+json" ||
+		got.Get("X-Github-Api-Version") != "2022-11-28" ||
+		got.Get("User-Agent") != "BBcast-server" ||
+		got.Get("Sec-Fetch-Mode") != "" || got.Get("Sec-Ch-Ua") != "" {
+		t.Fatalf("API 请求头不对: %v", got)
+	}
+}
+
+// TestDownloadOverwriteSameName 同名直接覆盖；下载失败不破坏旧文件。
+func TestDownloadOverwriteSameName(t *testing.T) {
+	old := makeTestAPK(t, 4096)
+	payload := makeTestAPK(t, 8192)
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-same.apk"`)
+		if fail {
+			_, _ = w.Write([]byte("not an apk, long enough to pass size check ................................................................................"))
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	final := filepath.Join(dir, "BBcast-same.apk")
+	if err := os.WriteFile(final, old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	if _, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/x.apk"); err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := os.ReadFile(final)
+	if !bytes.Equal(saved, payload) {
+		t.Fatal("同名文件未被新包覆盖")
+	}
+	fail = true
+	if _, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/x.apk"); err == nil {
+		t.Fatal("坏包下载应失败")
+	}
+	saved, _ = os.ReadFile(final)
+	if !bytes.Equal(saved, payload) {
+		t.Fatal("下载失败破坏了已有同名文件")
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".download-") {
+			t.Fatalf("临时文件残留: %s", e.Name())
+		}
 	}
 }

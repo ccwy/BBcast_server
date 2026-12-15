@@ -2,6 +2,10 @@ package httpserver
 
 import (
 	"archive/zip"
+	"bufio"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -193,7 +197,7 @@ func safeDownloadClient(timeout time.Duration, allowPrivate bool) *http.Client {
 	}
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: transport,
+		Transport: &chromeEncodingTransport{base: transport},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return fmt.Errorf("重定向次数过多")
@@ -208,6 +212,110 @@ func safeDownloadClient(timeout time.Duration, allowPrivate bool) *http.Client {
 			return validateDownloadHost(req.Context(), req.URL, allowPrivate)
 		},
 	}
+}
+
+// ===== Chrome 浏览器下载请求头 =====
+// APK 文件下载与 Release 页面抓取按真实 Chrome（Windows 版，当前稳定版
+// 159）点击下载链接的导航请求发头：UA 与 sec-ch-ua 品牌/版本一致，
+// Accept/Accept-Language/Sec-Fetch-* 与浏览器导航一致。GitHub API 请求
+// 不走这套（见 githubReleaseAssetsFromAPI，保留 API 必要头）。
+// 注意：请求头顺序、TLS 指纹（JA3/JA4）与 HTTP/2 参数仍是 Go 的，
+// 无法靠请求头变成真 Chrome；Host/Connection 由 Go 传输层自动发。
+const (
+	chromeUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+	chromeSecChUA   = `"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"`
+)
+
+// setChromeDownloadHeaders 给文件下载/页面导航请求设置 Chrome 请求头。
+// site 为 Sec-Fetch-Site：文件下载多为跨站跳转（cross-site），
+// Release 页面按地址栏/书签打开记 none。
+func setChromeDownloadHeaders(req *http.Request, site string) {
+	h := req.Header
+	h.Set("User-Agent", chromeUserAgent)
+	h.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
+	h.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+	// 与 Chrome 一致地广告 br/zstd；Go 标准库解不了这两种编码，
+	// 由 chromeEncodingTransport 在服务端真回 br/zstd 时自动改
+	// gzip/deflate 重发一次，gzip/deflate 则在传输层透明解压。
+	h.Set("Accept-Encoding", "gzip, deflate, br, zstd")
+	h.Set("Upgrade-Insecure-Requests", "1")
+	h.Set("Sec-Fetch-Dest", "document")
+	h.Set("Sec-Fetch-Mode", "navigate")
+	h.Set("Sec-Fetch-Site", site)
+	h.Set("Sec-Fetch-User", "?1")
+	h.Set("Sec-CH-UA", chromeSecChUA)
+	h.Set("Sec-CH-UA-Mobile", "?0")
+	h.Set("Sec-CH-UA-Platform", `"Windows"`)
+	h.Set("Priority", "u=0, i")
+}
+
+// chromeEncodingTransport 处理手动设置 Accept-Encoding 后的解压：
+// Go 只在自己加 gzip 头时才自动解压，手动广告编码必须自己解。
+// gzip/deflate 透明解压；br/zstd 标准库无解码器，关掉响应改用
+// gzip, deflate 重发一次（均为无请求体的 GET，可安全重发）。
+type chromeEncodingTransport struct{ base http.RoundTripper }
+
+func (t *chromeEncodingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp == nil || resp.Body == nil {
+		return resp, err
+	}
+	switch strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))) {
+	case "gzip":
+		zr, e := gzip.NewReader(resp.Body)
+		if e != nil {
+			resp.Body.Close()
+			return nil, fmt.Errorf("解压下载响应失败: %w", e)
+		}
+		resp.Body = &multiCloser{Reader: zr, closers: []io.Closer{zr, resp.Body}}
+		resp.Header.Del("Content-Encoding")
+		resp.ContentLength = -1
+		resp.Uncompressed = true
+		return resp, nil
+	case "deflate":
+		br := bufio.NewReader(resp.Body)
+		var zr io.ReadCloser
+		// deflate 可能是 zlib 封装也可能是裸 flate，按头两字节判断。
+		if head, e := br.Peek(2); e == nil && head[0]&0x0f == 8 && (int(head[0])<<8|int(head[1]))%31 == 0 {
+			zr, err = zlib.NewReader(br)
+			if err != nil {
+				resp.Body.Close()
+				return nil, fmt.Errorf("解压下载响应失败: %w", err)
+			}
+		} else {
+			zr = flate.NewReader(br)
+		}
+		resp.Body = &multiCloser{Reader: zr, closers: []io.Closer{zr, resp.Body}}
+		resp.Header.Del("Content-Encoding")
+		resp.ContentLength = -1
+		resp.Uncompressed = true
+		return resp, nil
+	case "br", "zstd":
+		if req.Method != http.MethodGet || req.Body != nil {
+			return resp, nil
+		}
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		retry := req.Clone(req.Context())
+		retry.Header.Set("Accept-Encoding", "gzip, deflate")
+		return t.RoundTrip(retry)
+	}
+	return resp, nil
+}
+
+type multiCloser struct {
+	io.Reader
+	closers []io.Closer
+}
+
+func (m *multiCloser) Close() error {
+	var first error
+	for _, c := range m.closers {
+		if err := c.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // validateDownloadURL 校验下载 URL 形态与目标主机（IP 字面量直接判，
@@ -424,8 +532,7 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", "BBcast-server/client-download")
-		req.Header.Set("Accept", "application/octet-stream, application/vnd.android.package-archive, */*")
+		setChromeDownloadHeaders(req, "cross-site")
 		return req, nil
 	}
 	// 初始请求对瞬时错误（网络抖动、429/502/503/504）重试几次，
@@ -571,6 +678,8 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 		return "", 0, fmt.Errorf("保存安装包失败: %w", err)
 	}
 	final := filepath.Join(s.Cfg.ClientAPKDir, name)
+	// 同名直接覆盖：临时文件与目标同目录，rename 原子替换旧文件；
+	// 下载/校验失败走 fail() 只删临时文件，不破坏已有同名包。
 	if err := os.Rename(tmpName, final); err != nil {
 		os.Remove(tmpName)
 		return "", 0, fmt.Errorf("保存安装包失败: %w", err)
@@ -587,8 +696,7 @@ func downloadSingleStream(ctx context.Context, c *http.Client, target string, tm
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("User-Agent", "BBcast-server/client-download")
-	req.Header.Set("Accept", "application/octet-stream, application/vnd.android.package-archive, */*")
+	setChromeDownloadHeaders(req, "cross-site")
 	resp, err := c.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("下载失败: %w", err)
@@ -702,7 +810,7 @@ func downloadRangeOnce(ctx context.Context, c *http.Client, target string, start
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("User-Agent", "BBcast-server/client-download")
+	setChromeDownloadHeaders(req, "cross-site")
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 	resp, err := c.Do(req)
 	if err != nil {
@@ -1104,7 +1212,9 @@ func githubReleaseAssetsFromAPI(ctx context.Context, apiURL string, allowPrivate
 	if e != nil {
 		return nil, e
 	}
+	// API 请求与文件下载区分：保留 GitHub API 必要头，不模拟浏览器。
 	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "BBcast-server")
 	// GITHUB_TOKEN 只发给 api.github.com 本身，绝不发给用户填写的镜像域名。
 	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" && strings.EqualFold(req.URL.Hostname(), "api.github.com") {
@@ -1146,7 +1256,7 @@ func githubReleaseAssetsFromHTML(ctx context.Context, page, owner, repo string, 
 	if e != nil {
 		return nil, e
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 BBcast-server")
+	setChromeDownloadHeaders(req, "none")
 	resp, e := safeDownloadClient(60*time.Second, allowPrivate).Do(req)
 	if e != nil {
 		return nil, e
