@@ -159,7 +159,11 @@ function openLightbox(src, kind, name, onClose, onNoPicture) {
     plyr: {
       css: '/web/lib/plyr.css',
       js: '/web/lib/plyr.js',
-      config: { iconUrl: '/web/lib/plyr.svg', blankVideo: '/web/lib/plyr-blank.mp4' },
+      // ratio 必须显式 null：GLightbox 默认配置 ratio:'16:9' 会深合并保留，
+      // 竖屏视频被塞进 92vw 的横框里、画面只占中间一小条（移动端尤甚）。
+      // null 时 Plyr 按视频原始宽高比，库 resize 也改按播放器实际尺寸算比例，
+      // 竖屏按视口宽放大、超高再按比例收窄。
+      config: { ratio: null, iconUrl: '/web/lib/plyr.svg', blankVideo: '/web/lib/plyr-blank.mp4' },
     },
   });
   lb.on('close', () => { if (onClose) onClose(); lb.destroy(); });
@@ -169,7 +173,9 @@ function openLightbox(src, kind, name, onClose, onNoPicture) {
     setTimeout(() => {
       const v = document.querySelector('.gslide video');
       if (!v) return;
-      const check = () => { if (v.videoWidth === 0) onNoPicture(); };
+      // 元数据到后原始宽高比才定：重跑库 resize，超高竖屏按高度预算收窄，
+      // 否则打开时按默认尺寸算的宽度会让长竖屏溢出视口上下。
+      const check = () => { lb.resize(); if (v.videoWidth === 0) onNoPicture(); };
       if (v.readyState >= 1) check();
       else v.addEventListener('loadedmetadata', check, { once: true });
       v.addEventListener('error', onNoPicture, { once: true, capture: true });
