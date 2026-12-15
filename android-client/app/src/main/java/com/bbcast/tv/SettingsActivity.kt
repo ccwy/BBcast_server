@@ -50,6 +50,13 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        page = intent.getStringExtra("page")?.let { Page.valueOf(it) } ?: Page.REMOTE
+        buildUi()
+    }
+
+    /** 搭设置界面：onCreate 与切换语言/主题原地重建共用（不 recreate，防安卓 9 闪黑屏）。 */
+    private fun buildUi() {
+        if (::devices.isInitialized) devices.removeCallbacks(refresh)
         BbTheme.applyWindow(this)
         setContentView(R.layout.activity_settings)
         devices = findViewById(R.id.devices)
@@ -62,7 +69,7 @@ class SettingsActivity : Activity() {
         regenerate.setBackgroundResource(R.drawable.bg_group)
         regenerate.setOnClickListener { confirmRegenerate() }
         Ui.scaleOnFocus(regenerate)
-        show(intent.getStringExtra("page")?.let { Page.valueOf(it) } ?: Page.REMOTE)
+        show(page)
     }
 
     override fun onResume() {
@@ -131,10 +138,10 @@ class SettingsActivity : Activity() {
         }
         addNav(null, R.drawable.ic_help, Ui.TEAL, getString(R.string.set_reguide), "") { startActivity(Intent(this, GuideActivity::class.java)) }
         addNav(null, R.drawable.ic_gauge, Ui.ORANGE, "${BbTheme.icon(this)}${if (BbTheme.mode(this) == "auto") "ᴬ" else ""} ${getString(R.string.theme_title)}", BbTheme.label(this)) {
-            BbTheme.cycle(this); BbTheme.recreate(this)
+            BbTheme.cycle(this); BbTheme.refresh(this) { buildUi(); refresh.run() }
         }
         addNav(null, R.drawable.ic_help, Ui.TEAL, "${Lang.buttonText(this)}${if (Lang.mode(this) == "auto") "ᴬ" else ""} ${getString(R.string.lang_title)}", Lang.label(this)) {
-            Lang.cycle(this); BbTheme.recreate(this)
+            Lang.cycle(this); BbTheme.refresh(this) { buildUi(); refresh.run() }
         }
         addNav(Page.ABOUT, R.drawable.ic_info, Ui.GRAY, getString(R.string.set_about), "")
 

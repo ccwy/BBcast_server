@@ -348,7 +348,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			s.St.SetLocation(store.Location{DeviceID: d.ID, TenantID: d.TenantID, Lat: loc.Lat, Lng: loc.Lng, Accuracy: loc.Accuracy, Provider: loc.Provider, UpdatedAt: now})
 			out, _ := json.Marshal(map[string]any{"type": "location", "data": map[string]any{
 				"deviceId": d.ID, "name": dev.Name, "lat": loc.Lat, "lng": loc.Lng,
-				"accuracy": loc.Accuracy, "provider": loc.Provider, "ts": now.UnixMilli(),
+				"accuracy": loc.Accuracy, "provider": loc.Provider, "ts": now.UnixMilli(), "locating": s.St.Locating(d.ID),
 			}})
 			s.H.FanoutFrame(d.TenantID, d.ID, out)
 		case "cert_rotated":

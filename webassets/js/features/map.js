@@ -465,8 +465,10 @@ export function onLocationFrame(data) {
     lat: data.lat, lng: data.lng, accuracy: data.accuracy,
     provider: data.provider, updatedAt: data.ts, hasLoc: true,
   };
-  if (!locating) { locating = true; syncLocButton(); }
-  // 打开页面后收到实时帧 = 定位未关闭：首次按默认缩放居中
+  // 开关状态只认服务端权威 locating（帧里带）：停止后的迟到帧 locating=false，
+  // 不能把按钮翻回“关闭定位”；旧服务端无此字段时保持现状，靠 loadLocations 回显。
+  if (typeof data.locating === 'boolean' && data.locating !== locating) { locating = data.locating; syncLocButton(); }
+  // 打开页面后收到实时帧：首次按默认缩放居中
   if (initialFocusPending && !userAdjustedMap) {
     if (!tryInitialFocus()) placeMarker(currentLoc);
   } else {
@@ -701,6 +703,7 @@ async function stopLocation() {
     locating = false;
     syncLocButton();
     setHint(t('loc_stopped'));
+    await loadLocations();
     await loadTracks();
   } catch (e) {
     setHint(t('loc_stop_fail', friendlyError(e)));

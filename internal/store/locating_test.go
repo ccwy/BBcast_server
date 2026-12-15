@@ -28,6 +28,14 @@ func TestLocatingState(t *testing.T) {
 	if st.Locating("dev-1") {
 		t.Fatal("停止后在途帧不应复活开启状态")
 	}
+	// 迟到帧（停止很久后才到）同样不复活：把停止时刻拨回一分钟前模拟
+	st.memMu.Lock()
+	st.locating["dev-1"] = locatingState{on: false, stoppedAt: time.Now().Add(-time.Minute)}
+	st.memMu.Unlock()
+	st.SetLocation(Location{DeviceID: "dev-1", TenantID: "t1", Lat: 1, Lng: 2, UpdatedAt: time.Now()})
+	if st.Locating("dev-1") {
+		t.Fatal("停止后迟到帧不应复活开启状态")
+	}
 	st.SetLocating("dev-1", true)
 	if !st.Locating("dev-1") {
 		t.Fatal("开始指令后应为开启")

@@ -71,7 +71,18 @@ class MainActivity : Activity() {
         Diag.logVersionOnce(ver)
         Diag.logServerOnce(BuildConfig.SERVER_DOMAIN.trim())
         Diag.log("客户端界面启动")
+        buildUi()
+        // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
+        }
+        main.post { permissionFromIntent(intent) }
+    }
 
+    /** 搭主界面：onCreate 与切换语言/主题原地重建共用（不 recreate，防安卓 9 闪黑屏）。 */
+    private fun buildUi() {
+        val ver = appVersion()
         val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -218,11 +229,11 @@ class MainActivity : Activity() {
         }
         topBtns.addView(circleBtn(Lang.buttonText(this), 15f,
             getString(R.string.lang_desc, Lang.label(this)), Lang.mode(this) == "auto") {
-            Lang.cycle(this@MainActivity); BbTheme.recreate(this@MainActivity)
+            Lang.cycle(this@MainActivity); BbTheme.refresh(this@MainActivity) { buildUi(); render() }
         })
         topBtns.addView(circleBtn(BbTheme.icon(this), 22f,
             getString(R.string.theme_desc, BbTheme.label(this)), BbTheme.mode(this) == "auto") {
-            BbTheme.cycle(this@MainActivity); BbTheme.recreate(this@MainActivity)
+            BbTheme.cycle(this@MainActivity); BbTheme.refresh(this@MainActivity) { buildUi(); render() }
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
         })
@@ -246,12 +257,6 @@ class MainActivity : Activity() {
         }
         root.addView(diagButton)
         setContentView(root)
-        // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
-        }
-        main.post { permissionFromIntent(intent) }
     }
 
     /**

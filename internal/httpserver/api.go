@@ -1522,8 +1522,6 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 	// 服务端也不能留下一个永远 RECORDING 的轨迹。
 	if op == "stop" {
 		if id, ok := s.currentDeviceID(sess); ok {
-			// 先落权威关闭状态：刷新页面按此回显，不被停止前的新鲜坐标误判为仍开启。
-			s.St.SetLocating(id, false)
 			if _, err := s.tracks().Stop(sess.TenantID, id, ""); err == nil {
 				log.Printf("[轨迹] 停止定位，已结束设备 %s 的活动轨迹", id)
 			}
@@ -1533,16 +1531,19 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 	if code != http.StatusOK {
 		// 轨迹已经在上面结束；设备离线时停止指令下发失败不应让网页显示“停止失败”。
 		if op == "stop" && strings.Contains(reason, "offline") {
+			// 设备离线采集必然已停（或上线后由轨迹/指令决定），落权威关闭状态。
+			if id, ok := s.currentDeviceID(sess); ok {
+				s.St.SetLocating(id, false)
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "warning": reason})
 			return
 		}
 		writeErr(w, code, reason)
 		return
 	}
-	if op == "start" {
-		if id, ok := s.currentDeviceID(sess); ok {
-			s.St.SetLocating(id, res.OK)
-		}
+	if id, ok := s.currentDeviceID(sess); ok {
+		// 开始按设备返回结果、停止成功即关闭；刷新页面按此回显，不靠坐标新鲜度推断。
+		s.St.SetLocating(id, op == "start" && res.OK)
 	}
 	// 把设备侧的可读原因（未授权/定位未开启等）透传给前端，便于定位页做权限/失败提示。
 	out := map[string]any{"ok": res.OK}

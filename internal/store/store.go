@@ -811,7 +811,7 @@ type locatingState struct {
 	stoppedAt time.Time
 }
 
-// SetLocating 记录开始/停止定位指令的结果。停止时刻留痕，防在途定位帧把状态复活。
+// SetLocating 记录开始/停止定位指令的结果。显式关闭后定位帧永不复活（见 SetLocation）。
 func (s *Store) SetLocating(deviceID string, on bool) {
 	s.memMu.Lock()
 	defer s.memMu.Unlock()
@@ -839,11 +839,13 @@ func (s *Store) SetLocation(loc Location) {
 		s.locations = make(map[string]Location)
 	}
 	s.locations[loc.DeviceID] = loc
-	// 收到定位帧说明采集在跑（服务端重启后靠此恢复状态）；但停止后 5 秒内的在途帧不复活已关闭状态。
+	// 定位帧只在状态未知时恢复开启（服务端重启后采集仍在跑）；
+	// 已显式关闭后，在途/迟到帧（哪怕几十秒后）永不复活——客户端图标已消失、
+	// 前端刷新却自动变“关闭定位”就是迟到帧复活。重新开启只认开始指令。
 	if s.locating == nil {
 		s.locating = make(map[string]locatingState)
 	}
-	if st, ok := s.locating[loc.DeviceID]; !ok || st.on || time.Since(st.stoppedAt) > 5*time.Second {
+	if _, ok := s.locating[loc.DeviceID]; !ok {
 		s.locating[loc.DeviceID] = locatingState{on: true}
 	}
 }

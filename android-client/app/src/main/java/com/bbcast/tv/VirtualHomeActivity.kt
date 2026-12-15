@@ -27,13 +27,18 @@ class VirtualHomeActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        BbTheme.recreate(this) // uiMode 在 configChanges 里，系统深浅切换时手动重建跟随
+        // uiMode 在 configChanges 里，系统深浅切换时原地重建跟随（不 recreate，防闪黑屏）
+        BbTheme.refresh(this) { buildUi() }
     }
     private lateinit var grid: GridLayout
     private lateinit var status: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        buildUi()
+    }
+
+    private fun buildUi() {
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
         var flags = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION

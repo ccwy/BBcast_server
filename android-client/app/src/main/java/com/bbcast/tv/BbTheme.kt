@@ -194,14 +194,31 @@ object BbTheme {
     }
 
     /**
-     * 切换语言/主题重建前先把窗口底色设为当前（切换后）主题底色：
-     * 安卓 9 上 recreate 过渡期会露出窗口底色，原主题底色为黑会闪一下黑屏。
+     * 切换语言/主题：原地更新 Configuration 后重建界面，不走 Activity.recreate。
+     * 安卓 9 上 recreate 会拆掉旧窗口 Surface、新窗口首帧未画出前露黑底，
+     * 窗口底色改对了仍闪一下黑屏（v1.0.33 实测）；原地重建窗口不拆，无黑闪。
+     * auto 时 locale/uiMode 取系统配置（手动切回 auto 不能沿用手动值）。
      */
-    fun recreate(act: Activity) {
-        act.window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(bg(act)))
-        act.window.statusBarColor = bg(act)
-        act.window.navigationBarColor = bg(act)
-        act.recreate()
+    fun refresh(act: Activity, rebuild: () -> Unit) {
+        val sys = android.content.res.Resources.getSystem().configuration
+        val cfg = Configuration(act.resources.configuration)
+        val locale = when (Lang.mode(act)) {
+            "zh" -> java.util.Locale.forLanguageTag("zh-Hans-CN")
+            "en" -> java.util.Locale.ENGLISH
+            else -> sys.locales[0]
+        }
+        cfg.setLocale(locale)
+        if (Build.VERSION.SDK_INT >= 24) cfg.setLocales(android.os.LocaleList(locale))
+        val night = when (mode(act)) {
+            "dark" -> Configuration.UI_MODE_NIGHT_YES
+            "light" -> Configuration.UI_MODE_NIGHT_NO
+            else -> sys.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        }
+        cfg.uiMode = (cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+        @Suppress("DEPRECATION")
+        act.resources.updateConfiguration(cfg, act.resources.displayMetrics)
+        applyWindow(act)
+        rebuild()
     }
 
     /** 状态栏/导航栏跟随主题，浅色用深色图标避免白底白字。 */
