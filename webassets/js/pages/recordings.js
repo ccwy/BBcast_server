@@ -1,6 +1,7 @@
 // 录音页：设备端录音（停止后自动上传）、服务端录音、实时对话、客户端麦克风监听，以及录音文件管理。
 import WaveSurfer from '../../lib/wavesurfer.esm.js';
-import { $ } from '../core/dom.js';
+import { $, fmtSpeed, createSpeedTracker } from '../core/dom.js';
+import { downloadProgressText } from '../core/download.js';
 import { api } from '../core/auth.js';
 import { currentDeviceId, onDevicesChange, devState, fetchDevices, deviceNoticeKey } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
@@ -229,11 +230,32 @@ async function loadList() {
   }
 }
 
-async function getBlob(it) {
+// 流式拉取录音并计量：onProgress(loaded, total, speed) 供下载显示实时速度；
+// 播放拉取不传回调、静默加载。结果仍进 blobCache 供播放/下载复用。
+async function getBlob(it, onProgress) {
   if (blobCache.has(it.id)) return blobCache.get(it.id);
   const r = await api(it.url);
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  const blob = await r.blob();
+  if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+  const total = Number(r.headers.get('Content-Length')) || it.size || 0;
+  const reader = r.body.getReader();
+  const tracker = createSpeedTracker();
+  const parts = [];
+  let received = 0;
+  let lastUi = 0;
+  if (onProgress) onProgress(0, total, 0);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    received += value.byteLength;
+    const speed = tracker.sample(received);
+    const now = performance.now();
+    if (onProgress && (now - lastUi >= 200 || received >= total)) {
+      lastUi = now;
+      onProgress(received, total, speed);
+    }
+  }
+  const blob = new Blob(parts, { type: r.headers.get('Content-Type') || '' });
   if (!blob.size) throw new Error('empty recording');
   blobCache.set(it.id, blob);
   return blob;
@@ -280,8 +302,13 @@ async function togglePlay(it, wave, btn) {
 }
 
 async function downloadItem(it) {
+  const name = itemFileName(it);
+  const started = performance.now();
   try {
-    const blob = await getBlob(it);
+    const blob = await getBlob(it, (loaded, total, speed) =>
+      setMsg(downloadProgressText(name, loaded, total, speed, 'server-browser')));
+    const avg = blob.size / Math.max(0.001, (performance.now() - started) / 1000);
+    setMsg(t('download') + ': ' + name + ' · ' + fmtSize(blob.size) + ' · ' + fmtSpeed(avg));
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

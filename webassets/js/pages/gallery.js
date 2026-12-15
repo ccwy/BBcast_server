@@ -1,5 +1,6 @@
 // 相册页：展示设备相册里的图片与视频；图片用缩略图查看，视频按需抓取到服务端后用通用播放器播放。
-import { $ } from '../core/dom.js';
+import { $, fmtSize, fmtSpeed, createSpeedTracker } from '../core/dom.js';
+import { streamDownload, downloadProgressText } from '../core/download.js';
 import { getData, postData, friendlyError, permGrantedAny } from '../core/remote.js';
 import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
@@ -163,22 +164,52 @@ async function preview(it) {
   }
 }
 
-async function downloadItem(it) {
-  $('#galMsg').textContent = t('gallery_downloading');
+// 下载串行化：设备→服务端段进度按当前设备最新租约任务读，并行会串进度。
+let galDlQueue = Promise.resolve();
+function downloadItem(it) {
+  const run = galDlQueue.then(() => downloadItemNow(it), () => downloadItemNow(it));
+  galDlQueue = run.catch(() => {});
+  return run;
+}
+
+async function downloadItemNow(it) {
+  const name = it.name || 'media';
+  const total = it.size || 0;
+  const setMsg = text => { $('#galMsg').textContent = text; };
+  setMsg(t('gallery_downloading'));
+  let tempId = '';
   try {
-    const d = await postData('/api/gallery/fetch', { id: it.id, video: it.type === 'video' });
+    // 第一段 设备→服务端：异步抓取 + 轮询已接收字节，实时显示速度，
+    // 大视频不再阻塞请求被反代超时断回 504。
+    const fetchId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    await postData('/api/gallery/fetch', { id: it.id, video: it.type === 'video', fetchId });
+    const tracker = createSpeedTracker();
+    let d = null;
+    for (;;) {
+      await new Promise(r => setTimeout(r, 500));
+      let prog;
+      try {
+        prog = await getData('/api/files/transfer/progress', { kind: 'fetch', op: 'gallery_fetch', id: fetchId });
+      } catch (_) { continue; }
+      if (prog.active) {
+        const received = Math.min(prog.received || 0, total || prog.received || 0);
+        setMsg(downloadProgressText(name, received, total, tracker.sample(received), 'device-server'));
+      }
+      if (prog.state === 'done') { d = prog.result; break; }
+      if (prog.state === 'error') throw new Error(prog.reason || 'device error');
+    }
     if (!d || !d.id) throw new Error(t('need_perm'));
-    const a = document.createElement('a');
-    a.href = '/api/media/file/' + encodeURIComponent(d.id) + '?download=1';
-    a.download = it.name || d.name || 'media';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    $('#galMsg').textContent = '';
-    // 下载用的抓取文件也是临时文件，留足下载时间后清理
-    setTimeout(() => deleteTemp(d.id), 120000);
+    tempId = d.id;
+    // 第二段 服务端→浏览器：流式读计数，实时显示速度，读完即删临时文件。
+    const { size, avg } = await streamDownload(
+      '/api/media/file/' + encodeURIComponent(d.id) + '?download=1', it.name || d.name || 'media',
+      (loaded, legTotal, speed) => setMsg(downloadProgressText(name, loaded, legTotal, speed, 'server-browser')),
+      total);
+    setMsg(t('download') + ': ' + name + ' · ' + fmtSize(size) + ' · ' + fmtSpeed(avg));
   } catch (e) {
-    $('#galMsg').textContent = friendlyError(e);
+    setMsg(friendlyError(e));
+  } finally {
+    if (tempId) deleteTemp(tempId);
   }
 }
 

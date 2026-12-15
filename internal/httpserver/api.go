@@ -2041,14 +2041,40 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	var req struct {
-		ID    int64 `json:"id"`
-		Video bool  `json:"video"`
+		ID      int64  `json:"id"`
+		Video   bool   `json:"video"`
+		FetchID string `json:"fetchId"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.ID == 0 {
 		writeErr(w, http.StatusUnprocessableEntity, "missing id")
 		return
 	}
-	s.relayData(w, r, sess, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video}, 3600000)
+	// 下载带 fetchId 时异步执行、请求立即返回：设备→服务端段大视频可达分钟级，
+	// 阻塞请求会被反代超时断回 504；前端轮询 progress 显示实时速度并收尾。
+	// 预览不带 fetchId，保持原阻塞等待。
+	fetchID := strings.TrimSpace(req.FetchID)
+	if fetchID == "" {
+		s.relayData(w, r, sess, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video}, 3600000)
+		return
+	}
+	if len(fetchID) > 80 || strings.ContainsAny(fetchID, "/\\") {
+		writeErr(w, http.StatusBadRequest, "bad fetch id")
+		return
+	}
+	deviceID, devOK := s.currentDeviceID(sess)
+	if !devOK || !s.H.IsOnline(deviceID) {
+		writeErr(w, http.StatusConflict, "device offline")
+		return
+	}
+	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
+	startRelayFetchJob(fetchID, owner)
+	s.relayAsync(deviceID, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video}, 3600000,
+		func(ok bool, data map[string]any, reason string) {
+			finishRelayFetchJob(fetchID, ok, data, reason)
+		})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
+		"accepted": true, "id": fetchID,
+	}})
 }
 
 func (s *Server) handleGalleryThumb(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

@@ -1,5 +1,6 @@
 // 相机页：设备相机实时预览（WS 帧）、拍照/录像并保存到服务端媒体库、浏览与删除。
-import { $, fmtTime, fmtSize } from '../core/dom.js';
+import { $, fmtTime, fmtSize, fmtSpeed } from '../core/dom.js';
+import { streamDownload, downloadProgressText } from '../core/download.js';
 import { postData, friendlyError, permGranted } from '../core/remote.js';
 import { api } from '../core/auth.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
@@ -268,6 +269,16 @@ function tile(it, idx) {
   time.textContent = devLabel + ' · ' + fmtTime(it.createdAt ? new Date(it.createdAt).getTime() : 0) + ' · ' + fmtSize(it.size);
   box.appendChild(time);
 
+  const acts = document.createElement('div');
+  acts.className = 'cam-acts';
+  const dl = document.createElement('button');
+  dl.className = 'btn btn-sm btn-dark';
+  dl.type = 'button';
+  dl.textContent = t('download');
+  dl.onclick = e => { e.stopPropagation(); downloadMedia(it); };
+  acts.appendChild(dl);
+  box.appendChild(acts);
+
   const del = document.createElement('button');
   del.className = 'btn btn-sm btn-outline-danger cam-del';
   del.type = 'button';
@@ -286,6 +297,20 @@ function tile(it, idx) {
   box.onclick = () => openMedia('/api/media/file/' + encodeURIComponent(it.id), it.kind === 'video' ? 'video' : 'image', it.name);
   col.appendChild(box);
   return col;
+}
+
+// 下载已保存媒体：流式读计数，消息位实时显示已下/总量与自适应速度。
+async function downloadMedia(it) {
+  const name = it.name || 'media';
+  try {
+    const { size, avg } = await streamDownload(
+      '/api/media/file/' + encodeURIComponent(it.id) + '?download=1', name,
+      (loaded, total, speed) => msg(downloadProgressText(name, loaded, total, speed, 'server-browser')),
+      it.size || 0);
+    msg(t('download') + ': ' + name + ' · ' + fmtSize(size) + ' · ' + fmtSpeed(avg));
+  } catch (e) {
+    msg(friendlyError(e));
+  }
 }
 
 async function removeMedia(it) {

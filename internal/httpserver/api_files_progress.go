@@ -210,7 +210,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 func (c *countingWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
 // handleFilesTransferProgress 前端轮询中转进度：
-//   - kind=fetch：当前设备最新 files_fetch 任务已接收字节（设备→服务端）；
+//   - kind=fetch：当前设备最新抓取任务已接收字节（设备→服务端，op=files_fetch/gallery_fetch）；
 //   - kind=upload&id=<uploadId>：设备已下载字节（服务端→设备），仅上传者本人可查。
 func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodGet {
@@ -231,12 +231,22 @@ func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Requ
 			}
 			relayProgressMu.Unlock()
 		}
+		// op 区分抓取来源：文件管理 files_fetch / 相册下载 gallery_fetch，
+		// 已接收字节都读对应租约任务；其余 op 一律拒绝，不串到别的操作。
+		op := strings.TrimSpace(r.URL.Query().Get("op"))
+		if op == "" {
+			op = "files_fetch"
+		}
+		if op != "files_fetch" && op != "gallery_fetch" {
+			writeErr(w, http.StatusUnprocessableEntity, "bad op")
+			return
+		}
 		var received int64
 		var started int64
 		active := false
 		if s.Auth != nil && s.St != nil {
 			deviceID, _ := s.currentDeviceID(sess)
-			if task, found := mediaLeases.LatestTask(deviceID, "files_fetch"); found {
+			if task, found := mediaLeases.LatestTask(deviceID, op); found {
 				active, received, started = true, task.Received, task.CreatedAt.UnixMilli()
 			}
 		}
@@ -317,7 +327,6 @@ func relayCancelled(artifactID string) bool {
 //     已进入服务端→设备段则标记取消切断 /dl/ 流并删中转制品，设备删临时文件；
 //   - kind=fetch：撤销当前设备 files_fetch 租约任务并删已收分片，
 //     设备下一片收到 410 后停止上传。
-//
 func (s *Server) handleFilesTransferCancel(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")

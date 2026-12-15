@@ -233,3 +233,38 @@ func TestRelayAsyncState(t *testing.T) {
 		t.Fatalf("fetch done=%v", d)
 	}
 }
+
+func TestGalleryFetchProgress(t *testing.T) {
+	owner := "browser:t\x00u"
+	startRelayFetchJob("gal1", owner)
+	finishRelayFetchJob("gal1", true, map[string]any{"id": "media-1"}, "")
+	defer func() {
+		relayProgressMu.Lock()
+		delete(relayFetchJobs, "gal1")
+		relayProgressMu.Unlock()
+	}()
+
+	s := &Server{}
+	sess := &auth.Session{TenantID: "t", UserID: "u"}
+	req := httptest.NewRequest(http.MethodGet, "/api/files/transfer/progress?kind=fetch&op=gallery_fetch&id=gal1", nil)
+	rec := httptest.NewRecorder()
+	s.handleFilesTransferProgress(rec, req, sess)
+	var j struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			State  string         `json:"state"`
+			Result map[string]any `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &j); err != nil || !j.OK || j.Data.State != "done" || j.Data.Result["id"] != "media-1" {
+		t.Fatalf("gallery progress = %+v err=%v body=%s", j, err, rec.Body.String())
+	}
+
+	// 非法 op 拒绝，不串到别的操作
+	req2 := httptest.NewRequest(http.MethodGet, "/api/files/transfer/progress?kind=fetch&op=camera_photo&id=gal1", nil)
+	rec2 := httptest.NewRecorder()
+	s.handleFilesTransferProgress(rec2, req2, sess)
+	if rec2.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("bad op status = %d body=%s", rec2.Code, rec2.Body.String())
+	}
+}

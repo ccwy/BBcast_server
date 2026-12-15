@@ -6,6 +6,7 @@ import { getData, postData, friendlyError, permGranted } from '../core/remote.js
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia, mediaKind } from '../components/media.js';
+import { createDownloadSink } from '../core/download.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
 
@@ -135,84 +136,6 @@ function queueTransfer(fn) {
   const run = transferQueue.then(fn, fn);
   transferQueue = run.catch(() => {});
   return run;
-}
-
-// 下载落盘 sink：优先 OPFS 流式写，避免大文件整份进内存；不支持时退 Blob 分片。
-// 写入按 4MB 批量合并，避免逐分片 OPFS 异步写的固定开销串行限速。
-async function createDownloadSink(id) {
-  let opfs = null;
-  try {
-    if (navigator.storage && navigator.storage.getDirectory) {
-      const root = await navigator.storage.getDirectory();
-      const handle = await root.getFileHandle('bbcast-dl-' + id, { create: true });
-      const writable = await handle.createWritable();
-      opfs = { root, handle, writable, name: 'bbcast-dl-' + id };
-    }
-  } catch (_) { opfs = null; }
-  const parts = [];
-  let pending = [];
-  let pendingBytes = 0;
-  let flushing = Promise.resolve();
-  let flushError = null;
-  const flush = () => {
-    if (!pending.length) return flushing;
-    const batch = pending;
-    pending = [];
-    pendingBytes = 0;
-    flushing = flushing.then(async () => {
-      if (opfs) await opfs.writable.write(new Blob(batch));
-      else parts.push(...batch);
-    }).catch(e => { flushError = flushError || e; });
-    return flushing;
-  };
-  return {
-    // 同步入队；攒够 4MB 触发后台 flush，返回当前 flush 链。
-    push(data) {
-      pending.push(data);
-      pendingBytes += data.byteLength;
-      if (pendingBytes >= 4 * 1024 * 1024) flush();
-      return flushing;
-    },
-    async write(data) {
-      // await 语义：reader 读一块写一块，天然背压。
-      this.push(data);
-      if (pendingBytes === 0) await flushing;
-      if (flushError) throw flushError;
-    },
-    get error() { return flushError; },
-    async save(name) {
-      flush();
-      await flushing;
-      if (flushError) throw flushError;
-      let blob;
-      if (opfs) {
-        await opfs.writable.close();
-        blob = await opfs.handle.getFile();
-      } else {
-        blob = new Blob(parts);
-      }
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => {
-        URL.revokeObjectURL(url);
-        if (opfs) opfs.root.removeEntry(opfs.name).catch(() => {});
-      }, 120000);
-    },
-    async abort() {
-      pending = [];
-      pendingBytes = 0;
-      parts.length = 0;
-      if (!opfs) return;
-      try { await opfs.writable.abort(); } catch (_) {}
-      try { await opfs.root.removeEntry(opfs.name); } catch (_) {}
-      opfs = null;
-    },
-  };
 }
 
 function parentOf(p) {
