@@ -453,6 +453,7 @@
     <string name="err_handshake_frame">握手失败：服务端帧无法处理（%1$s）</string>
     <string name="err_ws_closed">连接已关闭（%1$d）</string>
     <string name="err_ws_closed_reason">连接已关闭（%1$d）：%2$s</string>
+    <string name="err_ws_timeout">连接超时：45 秒未收到服务端帧，重连中</string>
     <string name="err_bad_nonce">握手失败：challenge nonce 不合法</string>
     <string name="err_hello_failed">握手失败：hello 发送失败</string>
     <string name="err_server_auth">服务端身份校验失败（证书/私钥可能已更换，请安装最新客户端）</string>

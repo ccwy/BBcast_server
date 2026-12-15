@@ -64,7 +64,41 @@ class AgentClient(
 
     private fun notifyClosed(reason: Msg, failure: Boolean = true) {
         connected = false
+        stopWatchdog()
         if (closedNotified.compareAndSet(false, true)) listener.onClosed(reason, failure)
+    }
+
+    /**
+     * 收帧看门狗：服务端每 15 秒发一帧应用层 ping，正常连接不会超过 45 秒无帧。
+     * DDNS 换 IP 后旧 TCP 半开（无 RST）时发送不报错、也收不到帧，只能靠超时主动
+     * 断开走重连（重连时系统 DNS 重新解析到新 IP），否则要等 TCP 超时拖几分钟。
+     */
+    private val lastFrameAt = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile
+    private var watchdog: java.util.concurrent.ScheduledFuture<*>? = null
+    private val watchdogExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "bbcast-ws-watchdog").apply { isDaemon = true }
+    }
+
+    private fun startWatchdog() {
+        lastFrameAt.set(System.currentTimeMillis())
+        watchdog?.cancel(false)
+        watchdog = watchdogExec.scheduleWithFixedDelay({
+            if (System.currentTimeMillis() - lastFrameAt.get() > FRAME_TIMEOUT_MS) {
+                Diag.log("[连接] 45 秒未收到服务端帧，主动断开重连")
+                val sock = ws
+                ws = null
+                notifyClosed(Msg(R.string.err_ws_timeout))
+                // cancel 立即拆连接（close 要等对方回帧，半开连接等不到）；
+                // 随后的 onFailure 回调被 closedNotified 去重，不重复通知。
+                try { sock?.cancel() } catch (_: Exception) {}
+            }
+        }, WATCHDOG_PERIOD_MS, WATCHDOG_PERIOD_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    private fun stopWatchdog() {
+        watchdog?.cancel(false)
+        watchdog = null
     }
 
     private val privKey: Ed25519PrivateKeyParameters = AgentKey.loadOrCreate(ctx).first
@@ -82,12 +116,15 @@ class AgentClient(
             .url(wsUrl)
             .header("X-BB-Device", deviceIdProvider())
             .build()
+        startWatchdog()
         ws = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                lastFrameAt.set(System.currentTimeMillis())
                 Diag.log("Agent WebSocket 已连接 $wsUrl")
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                lastFrameAt.set(System.currentTimeMillis())
                 try {
                     handle(text)
                 } catch (e: Exception) {
@@ -102,6 +139,7 @@ class AgentClient(
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+                lastFrameAt.set(System.currentTimeMillis())
                 try {
                     handleBinary(bytes.toByteArray())
                 } catch (e: Exception) {
@@ -415,6 +453,7 @@ class AgentClient(
     }
 
     fun close() {
+        stopWatchdog()
         ws?.close(1000, "bye")
         ws = null
         connected = false
@@ -423,6 +462,10 @@ class AgentClient(
     private fun buildHttpClient(ctx: Context): OkHttpClient = Tls.client(ctx)
 
     companion object {
+        /** 收帧超时：服务端 ping 间隔 15 秒，容忍丢两帧，45 秒无任何帧判定半开。 */
+        private const val FRAME_TIMEOUT_MS = 45_000L
+        private const val WATCHDOG_PERIOD_MS = 5_000L
+
         private fun randomNonce(): String {
             val b = ByteArray(32) // 服务端要求恰好 32 字节（防签名预言机），16 字节会被拒绝签名导致验签必失败
             SecureRandom().nextBytes(b)

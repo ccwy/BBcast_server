@@ -453,6 +453,7 @@
     <string name="err_handshake_frame">Handshake failed: server frame could not be processed (%1$s)</string>
     <string name="err_ws_closed">Connection closed (%1$d)</string>
     <string name="err_ws_closed_reason">Connection closed (%1$d): %2$s</string>
+    <string name="err_ws_timeout">Connection timed out: no server frame for 45 seconds, reconnecting</string>
     <string name="err_bad_nonce">Handshake failed: invalid challenge nonce</string>
     <string name="err_hello_failed">Handshake failed: could not send hello</string>
     <string name="err_server_auth">Server identity verification failed (certificate/key may have changed; install the latest client)</string>
