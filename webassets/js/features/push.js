@@ -9,7 +9,10 @@ import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, b
 
 let tv = null;
 const queue = [];      // { id, file }
-const progress = {};   // id -> { pct, name }
+const progress = {};   // id -> { pct, name, size, speed, sent, tracker }
+// 行元素缓存：进度/速度高频变化只局部更新进度条与文本，不整表重建（防闪烁跳动）
+const uploadRowEls = new Map();  // id -> { tr, bar, text, sig }
+const pushRowEls = new Map();    // id -> { tr, bar, text, sig }
 let current = null;    // { id, xhr }
 let inited = false;
 let pushQuery = '';
@@ -187,7 +190,7 @@ async function pump() {
     const pr = progress[id];
     if (!pr) return;
     pr.speed = pr.tracker.sample(pr.sent);
-    renderPushes();
+    updateUploadRow(id);
   }, 500);
   try {
     let offset = 0;
@@ -196,16 +199,25 @@ async function pump() {
       const base = offset;
       const len = end - offset;
       await sendChunk(id, file.slice(offset, end), base > 0, end === file.size, (loaded, total) => {
+        const pr = progress[id];
+        if (!pr) return;
         const part = total ? Math.min(loaded, total) / total : 1;
         const sent = base + part * len;
-        progress[id].pct = Math.min(99, Math.floor(sent / file.size * 100));
-        progress[id].sent = sent;
-        progress[id].speed = progress[id].tracker.sample(sent);
-        renderPushes();
+        pr.pct = Math.min(99, Math.floor(sent / file.size * 100));
+        pr.sent = sent;
+        pr.speed = pr.tracker.sample(sent);
+        updateUploadRow(id);
       });
       offset = end;
-      progress[id].pct = 100;
-      renderPushes();
+      // 分片完成只推进到本片末尾（旧代码无条件写 100，多片文件进度一直 100%）；
+      // 只有最后一片完成才是 100。sent 同步推进，速度采样基线与已传量一致。
+      const pr = progress[id];
+      if (pr) {
+        pr.sent = offset;
+        pr.pct = offset >= file.size ? 100 : Math.min(99, Math.floor(offset / file.size * 100));
+        pr.speed = pr.tracker.sample(offset);
+        updateUploadRow(id);
+      }
     }
   } catch (e) {
     $('#upHint').textContent = t('push_upload_fail') + '：' + ((e && e.message) || '');
@@ -247,35 +259,63 @@ async function pushAction(id, action) {
   }
 }
 
+// 上传进度行局部更新：只改进度条宽度与文本（值没变不碰 DOM），
+// 高频 onprogress/停滞定时器不再整表重建，记录不闪烁跳动。
+function updateUploadRow(id) {
+  const st = progress[id], el = uploadRowEls.get(id);
+  if (!st || !el) return;
+  const w = st.pct + '%';
+  if (el.bar.style.width !== w) el.bar.style.width = w;
+  const txt = t('uploading', st.pct) + (st.speed > 0 ? ' · ' + fmtSpeed(st.speed) : '');
+  if (el.text.textContent !== txt) el.text.textContent = txt;
+}
+
 function renderPushes() {
   const tb = $('#pushTbody');
   if (!tb) return;
   const pushes = (tv && tv.pushes) || [];
   const uploading = Object.keys(progress);
   $('#pushHead').hidden = !pushes.length && !uploading.length;
-  tb.replaceChildren();
+
+  // 行复用：已在正确位置的行不移动、不重建；内容签名变化才重建该行，
+  // 下载中/上传中的百分比与速度只局部更新进度条和文本。
+  const desired = new Set();
+  let idx = 0;
+  const place = tr => {
+    desired.add(tr);
+    if (tb.children[idx] !== tr) tb.insertBefore(tr, tb.children[idx] || null);
+    idx++;
+  };
 
   let rowNo = 0;
   // 本页正在上传（进度行）
   for (const id of uploading) {
     rowNo++;
     const st = progress[id];
-    const tr = document.createElement('tr');
-    tr.innerHTML =
-      '<td></td><td class="small text-secondary">' + rowNo + '</td>' +
-      '<td class="cell-ellipsis" title="' + esc(st.name || id) + '">' + esc(st.name || id) + '</td>' +
-      '<td class="small text-secondary text-nowrap">' + (st.size > 0 ? fmtSize(st.size) : '-') + '</td>' +
-      '<td class="small text-secondary text-nowrap">-</td>' +
-      '<td><div class="d-flex align-items-center gap-2">' +
-        '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar" style="width:' + st.pct + '%"></div></div>' +
-        '<span class="small text-secondary text-nowrap">' + t('uploading', st.pct) +
-          (st.speed > 0 ? ' · ' + fmtSpeed(st.speed) : '') + '</span>' +
-      '</div></td>' +
-      '<td class="text-end text-nowrap"><span class="act-btns"><button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + id + '">' + t('act_cancel') + '</button></span></td>';
-    tb.appendChild(tr);
+    const sig = [rowNo, st.name, st.size, t('act_cancel'), t('uploading', 0)].join('|');
+    let el = uploadRowEls.get(id);
+    if (!el || el.sig !== sig) {
+      const tr = el ? el.tr : document.createElement('tr');
+      tr.innerHTML =
+        '<td></td><td class="small text-secondary">' + rowNo + '</td>' +
+        '<td class="cell-ellipsis" title="' + esc(st.name || id) + '">' + esc(st.name || id) + '</td>' +
+        '<td class="small text-secondary text-nowrap">' + (st.size > 0 ? fmtSize(st.size) : '-') + '</td>' +
+        '<td class="small text-secondary text-nowrap">-</td>' +
+        '<td><div class="d-flex align-items-center gap-2 push-progress">' +
+          '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar"></div></div>' +
+          '<span class="small text-secondary text-nowrap push-progress-text"></span>' +
+        '</div></td>' +
+        '<td class="text-end text-nowrap"><span class="act-btns"><button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + id + '">' + t('act_cancel') + '</button></span></td>';
+      el = { tr, bar: tr.querySelector('.progress-bar'), text: tr.querySelector('.push-progress-text'), sig };
+      uploadRowEls.set(id, el);
+    }
+    place(el.tr);
+    updateUploadRow(id);
   }
+  for (const id of [...uploadRowEls.keys()]) if (!progress[id]) uploadRowEls.delete(id);
 
-  for (const p of pushRows()) {
+  const rows = pushRows();
+  for (const p of rows) {
     rowNo++;
     const statusKey = STATUS_KEY[p.status] || 'st_pending';
     let statusTxt = t(statusKey);
@@ -294,35 +334,47 @@ function renderPushes() {
       actions.push('<button class="btn btn-sm btn-outline-primary" data-a="retry" data-id="' + p.id + '"' + (installUsable() ? '' : ' disabled') + '>' + t('act_retry') + '</button>');
     }
     actions.push('<button class="btn btn-sm btn-outline-danger" data-a="delete" data-id="' + p.id + '">' + t('act_del_rec') + '</button>');
-    const tr = document.createElement('tr');
-    const chkTd = document.createElement('td');
-    chkTd.appendChild(makeCheck(pushSelected.has(p.id), on => { on ? pushSelected.add(p.id) : pushSelected.delete(p.id); syncPushBatch(); }));
-    tr.appendChild(chkTd);
-    const noTd = document.createElement('td');
-    noTd.className = 'small text-secondary';
-    noTd.textContent = String(rowNo);
-    tr.appendChild(noTd);
     // 客户端下载安装包中：进度条+百分比+实时速度，状态随回报实时更新
-    // （下载中→已下载→安装中→已安装/失败），不再只挂一个静态徽标。
+    // （下载中→已下载→安装中→已安装/失败）。百分比/速度不进签名，局部更新。
     let statusCell = '<span class="badge ' + badgeClass + '">' + esc(statusTxt) + '</span>';
     if (p.status === 'DOWNLOADING') {
+      statusCell = '<div class="d-flex align-items-center gap-2 push-progress">' +
+        '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar"></div></div>' +
+        '<span class="small text-secondary text-nowrap push-progress-text"></span></div>';
+    }
+    const sig = JSON.stringify([rowNo, p.name, p.size, p.time, p.status, statusTxt, badgeClass, actions.join(''), pushSelected.has(p.id)]);
+    let el = pushRowEls.get(p.id);
+    if (!el) {
+      el = { tr: document.createElement('tr'), bar: null, text: null, sig: null };
+      pushRowEls.set(p.id, el);
+    }
+    if (el.sig !== sig) {
+      el.tr.innerHTML =
+        '<td data-chk></td>' +
+        '<td class="small text-secondary">' + rowNo + '</td>' +
+        '<td class="cell-ellipsis" title="' + esc(p.name || p.id) + '">' + esc(p.name || p.id) + '</td>' +
+        '<td class="small text-secondary text-nowrap">' + (p.size > 0 ? fmtSize(p.size) : '-') + '</td>' +
+        '<td class="small text-secondary text-nowrap">' + fmtDateTime(p.time) + '</td>' +
+        '<td class="text-nowrap">' + statusCell + '</td>' +
+        '<td class="text-end text-nowrap"><span class="act-btns">' + actions.join('') + '</span></td>';
+      el.tr.querySelector('[data-chk]').appendChild(makeCheck(pushSelected.has(p.id), on => { on ? pushSelected.add(p.id) : pushSelected.delete(p.id); syncPushBatch(); }));
+      el.bar = el.tr.querySelector('.progress-bar');
+      el.text = el.tr.querySelector('.push-progress-text');
+      el.sig = sig;
+    }
+    place(el.tr);
+    if (p.status === 'DOWNLOADING' && el.bar && el.text) {
       const loaded = Math.min(p.loaded || 0, p.size || p.loaded || 0);
       const pct = p.size > 0 ? Math.min(100, Math.floor(loaded / p.size * 100)) : 0;
-      statusCell = '<div class="d-flex align-items-center gap-2">' +
-        '<div class="progress flex-grow-1" style="height:6px;min-width:60px"><div class="progress-bar" style="width:' + pct + '%"></div></div>' +
-        '<span class="small text-secondary text-nowrap">' + esc(statusTxt) + ' ' + pct + '%' +
-          (p.speed > 0 ? ' · ' + fmtSpeed(p.speed) : '') + '</span></div>';
+      const w = pct + '%';
+      if (el.bar.style.width !== w) el.bar.style.width = w;
+      const txt = statusTxt + ' ' + pct + '%' + (p.speed > 0 ? ' · ' + fmtSpeed(p.speed) : '');
+      if (el.text.textContent !== txt) el.text.textContent = txt;
     }
-    const cells = document.createElement('template');
-    cells.innerHTML =
-      '<td class="cell-ellipsis" title="' + esc(p.name || p.id) + '">' + esc(p.name || p.id) + '</td>' +
-      '<td class="small text-secondary text-nowrap">' + (p.size > 0 ? fmtSize(p.size) : '-') + '</td>' +
-      '<td class="small text-secondary text-nowrap">' + fmtDateTime(p.time) + '</td>' +
-      '<td class="text-nowrap">' + statusCell + '</td>' +
-      '<td class="text-end text-nowrap"><span class="act-btns">' + actions.join('') + '</span></td>';
-    tr.append(...cells.content.childNodes);
-    tb.appendChild(tr);
   }
+  const rowIds = new Set(rows.map(p => p.id));
+  for (const id of [...pushRowEls.keys()]) if (!rowIds.has(id)) pushRowEls.delete(id);
+  for (const tr of [...tb.children]) if (!desired.has(tr)) tr.remove();
   syncPushBatch();
 
   tb.querySelectorAll('[data-a]').forEach(b => {

@@ -373,6 +373,10 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 
 /* ===== 表格操作列：按钮并排不换行，长文本省略 ===== */
 .act-btns{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap;vertical-align:middle}
+/* 安装记录进度：容器与文本固定宽，百分比/速度变化不撑动整表；条宽不做过渡动画免与数字脱节 */
+.push-progress{width:304px}
+.push-progress .progress-bar{transition:none}
+.push-progress-text{width:208px;flex:none;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 td.cell-ellipsis{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
 @media (max-width: 576px){
