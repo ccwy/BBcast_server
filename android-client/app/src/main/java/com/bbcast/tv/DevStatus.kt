@@ -337,12 +337,24 @@ object DevStatus {
         } catch (_: Exception) { "?" }
     }
 
-    /** 电量百分比 + 是否充电 */
+    /** 电量百分比 + 是否充电。getIntProperty 在部分机型返回 MIN_VALUE 拿不到，
+     *  兜底读粘性广播 ACTION_BATTERY_CHANGED 的 level/scale（免权限、免注册）。 */
     private fun battery(ctx: Context, o: JSONObject) {
-        val bm = ctx.getSystemService(BatteryManager::class.java) ?: return
-        val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val bm = ctx.getSystemService(BatteryManager::class.java)
+        var pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        var charging = try { bm?.isCharging ?: false } catch (_: Exception) { false }
+        if (pct !in 0..100) {
+            try {
+                val i = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+                val level = i?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                val scale = i?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+                if (level >= 0 && scale > 0) pct = level * 100 / scale
+                val status = i?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+                charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+            } catch (_: Exception) {}
+        }
         if (pct in 0..100) put(o, "battPct", pct)
-        put(o, "charging", bm.isCharging)
+        put(o, "charging", charging)
     }
 
     /** 系统运行时长（自开机，含深睡） */

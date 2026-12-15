@@ -177,7 +177,9 @@ function renderDevStatus(m) {
   const add = (label, val, level) => { if (val === undefined || val === null || val === '') return; rows.push({ label, val: String(val), level }); };
   const pct = v => (typeof v === 'number' && v >= 0 && v <= 100) ? v : null;
   add(t('dv_name'), d.name);
-  add(t('dv_model'), d.model);
+  // 型号显示品牌+型号（型号已含品牌时不重复拼），不是入网型号
+  const brandModel = [d.brand, d.model].filter(Boolean).join(' ').trim();
+  add(t('dv_model'), (d.brand && d.model && String(d.model).toLowerCase().startsWith(String(d.brand).toLowerCase())) ? d.model : brandModel);
   add(t('dv_os'), d.os);
   add(t('dv_abi'), (d.abi || '') + (d.cores ? (' · ' + d.cores + t('dv_cores')) : ''));
   add(t('dv_screen'), d.screen);
