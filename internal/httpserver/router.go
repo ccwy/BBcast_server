@@ -56,6 +56,9 @@ type Server struct {
 	limiterMu sync.Mutex
 	enrollLim *LoginLimiter
 
+	// renameMu 串行化设备改名，避免并发改名互相覆盖期望值/确认结果。
+	renameMu sync.Mutex
+
 	// downloadAllowPrivate 仅供测试放行回环下载源（httptest）；生产恒为 false。
 	downloadAllowPrivate bool
 

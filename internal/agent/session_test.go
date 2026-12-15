@@ -76,6 +76,27 @@ func TestPersistDeviceStateBrandModelSystemArch(t *testing.T) {
 
 // 设备资料（App 版本）随 state 落库；开机自启无待下发时上报值同步为数据库期望值，
 // 之后每次握手按数据库真值下发。实时状态字段（电量等）不落库——devices 表无对应列。
+// 离线改名期望值：state 上报旧名保留 Pending，上报新名才落 Name 并清 Pending。
+func TestPersistDeviceStateNamePendingConfirm(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateDevice(store.Device{ID: "dev-name", TenantID: "tenant-default", Name: "旧名", NameDesired: "新名", NamePending: true, PubKeyB64: "pk", AutoStart: -1}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st}
+	s.persistDeviceState("dev-name", []byte(`{"dev":{"name":"旧名"}}`))
+	if d, _ := st.DeviceByID("dev-name"); d.Name != "旧名" || !d.NamePending {
+		t.Fatalf("上报旧名不应清 Pending: %+v", d)
+	}
+	s.persistDeviceState("dev-name", []byte(`{"dev":{"name":"新名"}}`))
+	if d, _ := st.DeviceByID("dev-name"); d.Name != "新名" || d.NameDesired != "新名" || d.NamePending {
+		t.Fatalf("上报新名应确认生效: %+v", d)
+	}
+}
+
 func TestPersistDeviceStateAppVerAndAutoStartDesired(t *testing.T) {
 	st, err := store.Load(t.TempDir())
 	if err != nil {

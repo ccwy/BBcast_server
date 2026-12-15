@@ -16,6 +16,7 @@ func TestDeleteDeviceClearsPendingCommands(t *testing.T) {
 	pending := func(id, pk string) Device {
 		return Device{
 			ID: id, TenantID: "t1", Name: id, PubKeyB64: pk,
+			NameDesired: "待同步名", NamePending: true,
 			DiagOff: false, DiagSet: true,
 			AutoStart: 0, AutoStartDesired: true, AutoStartPending: true,
 			ServerAddr:    "https://new.example.com:23676",
@@ -50,7 +51,7 @@ func TestDeleteDeviceClearsPendingCommands(t *testing.T) {
 	if !ok || !d.Revoked || d.Online {
 		t.Fatalf("墓碑状态不对: %+v ok=%v", d, ok)
 	}
-	if d.DiagSet || !d.DiagOff || d.AutoStart != -1 || d.AutoStartDesired || d.AutoStartPending ||
+	if d.NameDesired != "" || d.NamePending || d.DiagSet || !d.DiagOff || d.AutoStart != -1 || d.AutoStartDesired || d.AutoStartPending ||
 		d.ServerAddr != "" || d.AddrInputShow || d.AddrInputSet || d.CertPickShow || d.CertPickSet {
 		t.Fatalf("待发期望值未清: %+v", d)
 	}
@@ -71,7 +72,7 @@ func TestDeleteDeviceClearsPendingCommands(t *testing.T) {
 
 	// 其他设备全部保留
 	k, _ := st.DeviceByID("dev-keep")
-	if k.Revoked || !k.DiagSet || !k.AutoStartPending || k.ServerAddr == "" ||
+	if k.Revoked || !k.NamePending || !k.DiagSet || !k.AutoStartPending || k.ServerAddr == "" ||
 		!k.AddrInputSet || !k.CertPickSet {
 		t.Fatalf("其他设备期望值被误清: %+v", k)
 	}
@@ -91,7 +92,7 @@ func TestDeleteDeviceClearsPendingCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	d2, _ := st2.DeviceByID("dev-del")
-	if !d2.Revoked || d2.DiagSet || d2.AutoStartPending || d2.ServerAddr != "" ||
+	if !d2.Revoked || d2.NamePending || d2.DiagSet || d2.AutoStartPending || d2.ServerAddr != "" ||
 		d2.AddrInputSet || d2.CertPickSet {
 		t.Fatalf("重启后待发期望值复活: %+v", d2)
 	}

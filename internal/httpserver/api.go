@@ -258,6 +258,8 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		// 这样离线单台/全局设置后开关立即反映目标状态。
 		AutoStart        *bool `json:"autoStart"`
 		AutoStartPending bool  `json:"autoStartPending"`
+		// NamePending 名称期望值尚未被设备确认（离线待上线同步/在线未确认）。
+		NamePending bool `json:"namePending"`
 		// AppVer 客户端版本（设备资料，读数据库；离线显示上次上报版本）
 		AppVer string `json:"appVer"`
 	}
@@ -266,7 +268,10 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if d.Revoked {
 			continue
 		}
-		it := item{ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, AppVer: d.AppVer, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff}
+		it := item{ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, AppVer: d.AppVer, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff, NamePending: d.NamePending}
+		if d.NamePending && d.NameDesired != "" {
+			it.Name = d.NameDesired
+		}
 		if d.AutoStartPending {
 			on := d.AutoStartDesired
 			it.AutoStart = &on
@@ -390,7 +395,10 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request, sess *
 	})
 }
 
-// handleDeviceRename 重命名设备。
+// handleDeviceRename 重命名设备并同步设备端名称。
+// 先把新名落库为期望值（NamePending）：在线下发 device_rename 等客户端保存确认，
+// 确认后 Name 生效并清 Pending；客户端明确失败则恢复旧期望值并报错，前端退回旧名。
+// 离线/传输未确认保留 Pending，握手 cfg 下发、state 上报同名后清 Pending。
 func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -409,18 +417,92 @@ func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusUnprocessableEntity, "设备名无效（1-64 字符）")
 		return
 	}
+	s.renameMu.Lock()
+	defer s.renameMu.Unlock()
 	d, ok := s.St.DeviceByID(req.ID)
-	if !ok {
+	if !ok || d.TenantID != sess.TenantID || d.Revoked {
 		writeErr(w, http.StatusNotFound, "unknown device")
 		return
 	}
-	if d.TenantID != sess.TenantID {
-		writeErr(w, http.StatusForbidden, "cross-tenant access")
+	oldDesired, oldPending := d.NameDesired, d.NamePending
+	effectiveOld := d.Name
+	if oldPending && oldDesired != "" {
+		effectiveOld = oldDesired
+	}
+	if req.Name == effectiveOld && !oldPending {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": req.Name, "pending": false, "synced": true})
 		return
 	}
-	s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.Name = req.Name })
-	s.St.Audit("device.rename", map[string]any{"deviceId": req.ID, "name": req.Name})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	// 期望值先落库：在线确认失败可恢复旧期望，离线/超时靠握手继续同步，不丢改名。
+	if err := s.St.UpdateDevice(req.ID, func(dv *store.Device) {
+		if !dv.Revoked {
+			dv.NameDesired = req.Name
+			dv.NamePending = true
+		}
+	}); err != nil {
+		log.Printf("[设备] %s 保存名称期望值失败: %v", req.ID, err)
+		writeErr(w, http.StatusInternalServerError, "保存设备名称失败")
+		return
+	}
+	restoreDesired := func() {
+		if err := s.St.UpdateDevice(req.ID, func(dv *store.Device) {
+			if !dv.Revoked {
+				dv.NameDesired = oldDesired
+				dv.NamePending = oldPending
+			}
+		}); err != nil {
+			log.Printf("[设备] %s 改名失败后恢复旧名称期望值失败: %v", req.ID, err)
+		}
+	}
+	if !s.H.IsOnline(req.ID) {
+		s.St.Audit("device.rename", map[string]any{"deviceId": req.ID, "name": req.Name, "pending": true, "offline": true})
+		log.Printf("[设备] %s 当前离线，设备名称已保存为期望值：%q（下次上线同步）", req.ID, req.Name)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": req.Name, "pending": true, "offline": true})
+		return
+	}
+	res, err := s.H.Request(r.Context(), req.ID, "device_rename", map[string]any{"name": req.Name}, 8*time.Second)
+	if err != nil {
+		// 传输未确认（超时/刚断开）：设备可能已保存，保留期望值待握手/state 确认，不误报已退回。
+		s.St.Audit("device.rename", map[string]any{"deviceId": req.ID, "name": req.Name, "pending": true, "offline": false})
+		log.Printf("[设备] %s 改名下发未确认，保留期望值待同步：%q（%v）", req.ID, req.Name, err)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": req.Name, "pending": true, "offline": false})
+		return
+	}
+	var ack struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(res.Data, &ack)
+	if !res.OK || ack.Name != req.Name {
+		restoreDesired()
+		reason := res.Reason
+		if reason == "" {
+			var data map[string]any
+			if json.Unmarshal(res.Data, &data) == nil {
+				reason, _ = data["reason"].(string)
+			}
+		}
+		if reason == "" {
+			reason = "设备未确认新名称"
+		}
+		log.Printf("[设备] %s 设备端改名失败，已恢复旧名称：%s", req.ID, reason)
+		writeErr(w, http.StatusBadGateway, "设备端修改名称失败："+reason)
+		return
+	}
+	if err := s.St.UpdateDevice(req.ID, func(dv *store.Device) {
+		if !dv.Revoked {
+			dv.Name = req.Name
+			dv.NameDesired = req.Name
+			dv.NamePending = false
+		}
+	}); err != nil {
+		// 设备已确认但落库失败：期望值仍 Pending，state 上报同名后会补齐 Name 并清 Pending。
+		log.Printf("[设备] %s 设备已确认改名但落库失败，保留待确认期望值: %v", req.ID, err)
+		s.St.Audit("device.rename", map[string]any{"deviceId": req.ID, "name": req.Name, "pending": true, "offline": false})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": req.Name, "pending": true, "offline": false})
+		return
+	}
+	s.St.Audit("device.rename", map[string]any{"deviceId": req.ID, "name": req.Name, "pending": false, "offline": false})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": req.Name, "pending": false, "synced": true})
 }
 
 // handleDeviceDiag 开关设备端诊断日志。首次安装默认开启，这里只负责「是否关闭」。
@@ -1325,6 +1407,8 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 			// 设备资料以数据库为准：已改过的名称不被重新入网覆盖
 			if d.Name == "" {
 				d.Name = name
+				d.NameDesired = name
+				d.NamePending = false
 			}
 			d.Brand = brand
 			d.Model = model
@@ -1345,7 +1429,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev := store.Device{
-		ID: store.NewID(), TenantID: tenant, Name: name, Brand: brand, Model: model, System: system, Arch: arch, SDK: req.SDK, AppVer: appVer,
+		ID: store.NewID(), TenantID: tenant, Name: name, NameDesired: name, Brand: brand, Model: model, System: system, Arch: arch, SDK: req.SDK, AppVer: appVer,
 		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
 		// 新设备默认隐藏设备上的诊断入口（客户端首次安装也是隐藏）；诊断/开机自启以数据库为真值，握手下发
 		DiagOff: true,

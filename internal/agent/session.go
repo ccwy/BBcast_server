@@ -193,7 +193,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	d.Send(welcome)
-	// 设备配置随握手从数据库拉取：诊断入口与开机自启以数据库为真值，每次握手都下发。
+	// 设备配置随握手从数据库拉取：设备名称、诊断入口与开机自启以数据库为真值，每次握手都下发。
 	// 诊断入口默认隐藏（DiagOff=true 与客户端首次安装一致）；入网失败时客户端本地显示，
 	// 连上后按数据库值同步。日志始终记录并上报，隐藏的只是设备上的按钮/窗口。
 	{
@@ -202,6 +202,12 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			lines = 200
 		}
 		data := map[string]any{"diagLogLines": lines, "diag": !dev.DiagOff}
+		// 名称期望值优先（离线改名待同步）；无期望值下发数据库名称，旧设备首次上线也同步。
+		if dev.NamePending && dev.NameDesired != "" {
+			data["deviceName"] = dev.NameDesired
+		} else if dev.Name != "" {
+			data["deviceName"] = dev.Name
+		}
 		if dev.AddrInputSet {
 			data["addrInput"] = dev.AddrInputShow
 		}
@@ -675,6 +681,7 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 	}
 	var payload struct {
 		Dev struct {
+			Name       string `json:"name"`
 			AutoStart  *bool  `json:"autoStart"`
 			ServerAddr string `json:"serverAddr"`
 			Brand      string `json:"brand"`
@@ -686,6 +693,34 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return
+	}
+	// 名称确认：有待同步期望值且上报同名才落 Name 并清 Pending；上报旧名保留 Pending
+	// 等握手 cfg 同步，不让 state 覆盖数据库改名。无 Pending 时名称以数据库为准。
+	if dev.NamePending {
+		desired := dev.NameDesired
+		if desired == "" {
+			desired = dev.Name
+		}
+		reported := capRunes(strings.TrimSpace(payload.Dev.Name), 64)
+		if desired != "" && reported == desired {
+			_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+				if dv.Revoked || !dv.NamePending {
+					return
+				}
+				curDesired := dv.NameDesired
+				if curDesired == "" {
+					curDesired = dv.Name
+				}
+				if curDesired == desired {
+					dv.Name = desired
+					dv.NameDesired = desired
+					dv.NamePending = false
+				}
+			})
+			if nd, ok := s.St.DeviceByID(deviceID); ok {
+				dev = nd
+			}
+		}
 	}
 	// 品牌/型号/系统/架构/App版本是设备资料，随 state 落库：已入网旧设备不重新入网
 	// 也能回填，设备管理页读库、离线可显示。电量/网络/CPU 等实时状态不进这里。

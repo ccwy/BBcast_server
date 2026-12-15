@@ -38,6 +38,9 @@ func TestMigrateAddsDiagOffColumn(t *testing.T) {
 	if d.DiagOff {
 		t.Fatal("历史设备应默认开启诊断日志（DiagOff=false）")
 	}
+	if !d.NamePending || d.NameDesired != "" {
+		t.Fatalf("历史设备名称应待首次上线同步（Pending=1, Desired 空=Name）: %+v", d)
+	}
 	// brand/system/arch 新列老库补齐后可写可读
 	if err := st.UpdateDevice("dev-old", func(dv *Device) {
 		dv.Brand, dv.System, dv.Arch = "Xiaomi", "Android 15 · SDK 35", "arm64-v8a"

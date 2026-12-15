@@ -303,18 +303,19 @@ func scanUser(row *sql.Row) (User, bool) {
 }
 
 // ================= Devices（SQLite）=================
-const deviceCols = `id,tenant_id,name,brand,model,system,arch,sdk,app_ver,pub_key,online,last_seen,created_at,revoked,diag_off,diag_set,auto_start,auto_start_desired,auto_start_pending,server_addr,addr_input_show,addr_input_set,cert_pick_show,cert_pick_set`
+const deviceCols = `id,tenant_id,name,name_desired,name_pending,brand,model,system,arch,sdk,app_ver,pub_key,online,last_seen,created_at,revoked,diag_off,diag_set,auto_start,auto_start_desired,auto_start_pending,server_addr,addr_input_show,addr_input_set,cert_pick_show,cert_pick_set`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanDevice(sc rowScanner) (Device, bool) {
 	var d Device
-	var online, revoked, diagOff, diagSet, autoStart, autoDesired, autoPending, addrShow, addrSet, certShow, certSet int
+	var online, revoked, namePending, diagOff, diagSet, autoStart, autoDesired, autoPending, addrShow, addrSet, certShow, certSet int
 	var lastSeen, createdAt int64
-	if err := sc.Scan(&d.ID, &d.TenantID, &d.Name, &d.Brand, &d.Model, &d.System, &d.Arch, &d.SDK, &d.AppVer, &d.PubKeyB64,
+	if err := sc.Scan(&d.ID, &d.TenantID, &d.Name, &d.NameDesired, &namePending, &d.Brand, &d.Model, &d.System, &d.Arch, &d.SDK, &d.AppVer, &d.PubKeyB64,
 		&online, &lastSeen, &createdAt, &revoked, &diagOff, &diagSet, &autoStart, &autoDesired, &autoPending, &d.ServerAddr, &addrShow, &addrSet, &certShow, &certSet); err != nil {
 		return Device{}, false
 	}
+	d.NamePending = namePending != 0
 	d.DiagOff = diagOff != 0
 	d.DiagSet = diagSet != 0
 	d.AutoStart = autoStart
@@ -356,8 +357,8 @@ func (s *Store) CreateDevice(d Device) error {
 	s.devWriteMu.Lock()
 	defer s.devWriteMu.Unlock()
 	_, err := s.db.Exec(
-		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		d.ID, d.TenantID, d.Name, d.Brand, d.Model, d.System, d.Arch, d.SDK, d.AppVer, d.PubKeyB64,
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.TenantID, d.Name, d.NameDesired, b2i(d.NamePending), d.Brand, d.Model, d.System, d.Arch, d.SDK, d.AppVer, d.PubKeyB64,
 		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, b2i(d.AutoStartDesired), b2i(d.AutoStartPending), d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet))
 	if err == nil {
 		s.cacheDevice(d)
@@ -457,8 +458,8 @@ func (s *Store) updateDeviceLocked(id string, fn func(*Device)) error {
 		d.Online = false
 	}
 	_, err := s.db.Exec(
-		`UPDATE devices SET tenant_id=?,name=?,brand=?,model=?,system=?,arch=?,sdk=?,app_ver=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=?,auto_start_desired=?,auto_start_pending=?,server_addr=?,addr_input_show=?,addr_input_set=?,cert_pick_show=?,cert_pick_set=? WHERE id=?`,
-		d.TenantID, d.Name, d.Brand, d.Model, d.System, d.Arch, d.SDK, d.AppVer, d.PubKeyB64,
+		`UPDATE devices SET tenant_id=?,name=?,name_desired=?,name_pending=?,brand=?,model=?,system=?,arch=?,sdk=?,app_ver=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=?,auto_start_desired=?,auto_start_pending=?,server_addr=?,addr_input_show=?,addr_input_set=?,cert_pick_show=?,cert_pick_set=? WHERE id=?`,
+		d.TenantID, d.Name, d.NameDesired, b2i(d.NamePending), d.Brand, d.Model, d.System, d.Arch, d.SDK, d.AppVer, d.PubKeyB64,
 		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, b2i(d.AutoStartDesired), b2i(d.AutoStartPending), d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet), id)
 	if err == nil {
 		s.cacheDevice(d)
@@ -480,6 +481,8 @@ func (s *Store) EnrollDevice(d Device, maxDevices int) (out Device, created bool
 			// 设备资料以数据库为准：已改过的名称不被重新入网覆盖，其余资料按上报刷新
 			if dv.Name == "" {
 				dv.Name = d.Name
+				dv.NameDesired = d.Name
+				dv.NamePending = false
 			}
 			dv.Brand = d.Brand
 			dv.Model = d.Model
@@ -508,8 +511,8 @@ func (s *Store) EnrollDevice(d Device, maxDevices int) (out Device, created bool
 		}
 	}
 	_, err = s.db.Exec(
-		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		d.ID, d.TenantID, d.Name, d.Brand, d.Model, d.System, d.Arch, d.SDK, d.AppVer, d.PubKeyB64,
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.TenantID, d.Name, d.NameDesired, b2i(d.NamePending), d.Brand, d.Model, d.System, d.Arch, d.SDK, d.AppVer, d.PubKeyB64,
 		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, b2i(d.AutoStartDesired), b2i(d.AutoStartPending), d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet))
 	if err != nil {
 		return Device{}, false, err
@@ -550,7 +553,7 @@ func (s *Store) DeleteDevice(id string) error {
 	// 期望值/待下发配置全部重置为未设置：诊断入口、开机自启期望、服务器地址、
 	// 地址输入框显隐、证书导入显隐。墓碑只保留身份与吊销标记。
 	if _, err := tx.Exec(`UPDATE devices SET revoked=1, online=0,
-		diag_off=1, diag_set=0, auto_start=-1, auto_start_desired=0, auto_start_pending=0,
+		name_desired='', name_pending=0, diag_off=1, diag_set=0, auto_start=-1, auto_start_desired=0, auto_start_pending=0,
 		server_addr='', addr_input_show=0, addr_input_set=0, cert_pick_show=0, cert_pick_set=0
 		WHERE id=?`, id); err != nil {
 		tx.Rollback()
@@ -571,6 +574,7 @@ func (s *Store) DeleteDevice(id string) error {
 	if d, ok := s.devices[id]; ok {
 		d.Revoked = true
 		d.Online = false
+		d.NameDesired, d.NamePending = "", false
 		d.DiagOff, d.DiagSet = true, false
 		d.AutoStart, d.AutoStartDesired, d.AutoStartPending = -1, false, false
 		d.ServerAddr = ""

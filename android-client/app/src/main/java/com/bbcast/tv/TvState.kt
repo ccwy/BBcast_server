@@ -60,9 +60,41 @@ data class TvState(
         .put("peers", JSONArray(peers.map { JSONObject().put("name", it.name).put("url", it.url) }))
 
     companion object {
-        /** 设备名没设置过时系统返回空，用型号代替 */
-        fun tvName(ctx: Context): String =
-            Settings.Global.getString(ctx.contentResolver, Settings.Global.DEVICE_NAME)?.also { Privacy.note(it) } ?: android.os.Build.MODEL
+        private const val PREF = "bbcast"
+        private const val KEY_DEVICE_NAME = "deviceName"
+
+        /**
+         * 设备名称：服务端数据库为真值，cfg/cmd 下发后保存到 SharedPreferences 并上报确认；
+         * 未同步过时用系统设备名，系统没设置过用型号代替。
+         */
+        fun tvName(ctx: Context): String {
+            val saved = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                .getString(KEY_DEVICE_NAME, null)?.trim().orEmpty()
+            if (saved.isNotEmpty()) return saved.also { Privacy.note(it) }
+            return Settings.Global.getString(ctx.contentResolver, Settings.Global.DEVICE_NAME)
+                ?.trim()?.takeIf { it.isNotEmpty() }?.also { Privacy.note(it) }
+                ?: android.os.Build.MODEL
+        }
+
+        /** 保存服务端下发的设备名称并回读确认；有 WRITE_SECURE_SETTINGS 时同步系统设备名。 */
+        fun setDeviceName(ctx: Context, raw: String): String {
+            val name = raw.trim()
+            require(name.isNotEmpty() && name.length <= 64) { "设备名无效（1-64 字符）" }
+            val prefs = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            check(prefs.edit().putString(KEY_DEVICE_NAME, name).commit()) { "设备名称保存失败" }
+            check(prefs.getString(KEY_DEVICE_NAME, null) == name) { "设备名称保存后回读不一致" }
+            // 系统设备名是加分项：无 shell 授予的 WRITE_SECURE_SETTINGS 时不让整个改名失败，
+            // 客户端保存值已是 BBcast 上报/显示的名称；有权限则一并改系统名。
+            runCatching {
+                if (ctx.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    Settings.Global.putString(ctx.contentResolver, Settings.Global.DEVICE_NAME, name)
+                }
+            }
+            Privacy.note(name)
+            return name
+        }
 
         fun read(ctx: Context): TvState {
             val pkg = ctx.packageName

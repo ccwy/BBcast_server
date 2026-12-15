@@ -16,11 +16,16 @@ type Device struct {
 	ID       string `json:"id"`
 	TenantID string `json:"tenantId"`
 	Name     string `json:"name"`
-	Brand    string `json:"brand"`
-	Model    string `json:"model"`
-	System   string `json:"system"`
-	Arch     string `json:"arch"`
-	SDK      int    `json:"sdk"`
+	// NameDesired/NamePending 设备名称期望值（数据库为真值）：网页改名落库，
+	// 在线等设备保存确认后清 Pending，离线握手 cfg 下发、state 上报同名后清 Pending。
+	// 老库迁移补列时 Pending=1、Desired 为空表示期望值就是 Name，首次上线同步客户端。
+	NameDesired string `json:"nameDesired"`
+	NamePending bool   `json:"namePending"`
+	Brand       string `json:"brand"`
+	Model       string `json:"model"`
+	System      string `json:"system"`
+	Arch        string `json:"arch"`
+	SDK         int    `json:"sdk"`
 	// AppVer 客户端版本（设备资料：入网/state 上报落库，设备管理页读库，离线也显示上次版本）
 	AppVer    string    `json:"appVer"`
 	PubKeyB64 string    `json:"pubKey"`

@@ -322,6 +322,13 @@ object CommandRouter {
                     LocationCapture.stop()
                     true to JSONObject()
                 }
+                "device_rename" -> {
+                    // 网页改名同步设备端：同步落盘并回读后才确认，服务端据此生效/退回旧名。
+                    val name = TvState.setDeviceName(ctx, args.optString("name"))
+                    Diag.log("[设置] 设备名称已修改：$name")
+                    withContext(Dispatchers.Default) { StatePublisher.publishNow(ctx, client) }
+                    true to JSONObject().put("name", name)
+                }
                 "boot_autostart" -> {
                     // 远程开关开机自启：写 SharedPreferences，并立即上报一次状态让网页即时回显
                     val on = AutoStart.set(ctx, args.optBoolean("on", true))

@@ -15,6 +15,7 @@ const devSelected = new Set();
 let devGlobalBusy = false, diagOpt = null, autoOpt = null;
 // 单台开机自启乐观更新：id -> {on, at}，实际状态追上或 30 秒后清除。
 const autoOptById = new Map(), autoBusyById = new Set();
+const renameBusyById = new Set();
 const devRows = () => {
   let rows = getDevices();
   if (devQuery) rows = rows.filter(d => [d.name, d.brand, d.model, d.system, d.arch, d.id].some(v => (v||'').toLowerCase().includes(devQuery)));
@@ -65,7 +66,8 @@ function renderTable() {
     const brandModel = [d.brand, d.model].filter(Boolean).join(' ').trim();
     const bm = (d.brand && d.model && d.model.toLowerCase().startsWith(d.brand.toLowerCase())) ? d.model : brandModel;
     const nameCell = '<td><div>' + esc(d.name || d.id.slice(0, 8)) + '</div>' +
-      (bm ? '<div class="small text-secondary">' + esc(bm) + '</div>' : '') + '</td>';
+      (bm ? '<div class="small text-secondary">' + esc(bm) + '</div>' : '') +
+      (d.namePending ? '<div class="small text-warning">' + esc(t('rename_pending_short')) + '</div>' : '') + '</td>';
     // 系统列双层：系统版本 / 系统架构（旧设备未回填时用 SDK 兜底）
     const sys = d.system || (d.sdk ? 'Android · SDK ' + d.sdk : '-');
     const systemCell = '<td><div>' + esc(sys) + '</div>' +
@@ -88,7 +90,7 @@ function renderTable() {
       '<td>' + diag + '</td>' +
       '<td class="text-nowrap">' + cur +
         ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + d.id + '"' + (d.online ? '' : ' disabled title="' + esc(t('err_device_offline')) + '"') + '>' + t('act_upgrade') + '</button>' +
-        ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + d.id + '">' + t('act_rename') + '</button>' +
+        ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + d.id + '"' + (renameBusyById.has(d.id) ? ' disabled' : '') + '>' + t('act_rename') + '</button>' +
         ' <button class="btn btn-sm btn-outline-danger" data-act="delete" data-id="' + d.id + '">' + t('act_delete') + '</button>' +
       '</td>';
     tr.append(...cells.content.childNodes);
@@ -308,13 +310,35 @@ async function globalUpgrade() {
 
 async function renameDevice(id) {
   const d = getDevices().find(x => x.id === id);
-  const name = prompt(t('rename_prompt'), d ? d.name : '');
+  if (!d || renameBusyById.has(id)) return;
+  const oldName = d.name || '';
+  const oldPending = !!d.namePending;
+  const name = prompt(t('rename_prompt'), oldName);
   if (name == null) return;
   const nm = name.trim();
-  if (!nm) return;
-  const r = await api('/api/device/rename', { method: 'POST', body: JSON.stringify({ id, name: nm }), headers: { 'Content-Type': 'application/json' } });
-  if (r.ok) fetchDevices();
-  else alert(friendlyError((await r.json()).reason || 'failed'));
+  if (!nm || nm === oldName) return;
+  // 乐观更新：立即显示新名+待同步；失败退回旧名并提示，不让页面假装已改。
+  renameBusyById.add(id);
+  d.name = nm;
+  d.namePending = true;
+  renderTable();
+  try {
+    const r = await api('/api/device/rename', { method: 'POST', body: JSON.stringify({ id, name: nm }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    $('#devMsg').textContent = j.pending ? t('rename_pending') : t('rename_synced');
+    await fetchDevices();
+  } catch (e) {
+    d.name = oldName;
+    d.namePending = oldPending;
+    const msg = t('rename_failed_reverted', friendlyError(e));
+    $('#devMsg').textContent = msg;
+    alert(msg);
+    fetchDevices();
+  } finally {
+    renameBusyById.delete(id);
+    renderTable();
+  }
 }
 
 async function deleteDevice(id) {
