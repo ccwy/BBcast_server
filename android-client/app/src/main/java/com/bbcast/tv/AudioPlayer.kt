@@ -70,6 +70,7 @@ object AudioPlayer {
             return null
         }
         track = t
+        Diag.log("[通话] 开始播放设备扬声器 采样率=$sampleRate")
         lastWrite = System.currentTimeMillis()
         if (watchdog == null) {
             watchdog = thread(name = "bbcast-audio-out-watchdog") {

@@ -75,6 +75,7 @@ class MainActivity : Activity() {
         // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            Diag.log("[权限] 申请通知栏权限")
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
         }
         main.post { permissionFromIntent(intent) }

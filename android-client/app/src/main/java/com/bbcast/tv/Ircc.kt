@@ -16,6 +16,7 @@ object Ircc {
     fun psk(ctx: Context): String = prefs(ctx).getString("psk", "")!!
 
     fun setPsk(ctx: Context, value: String) {
+        Diag.log(if (value.isEmpty()) "[IRCC] 已清除 IP 控制密钥" else "[IRCC] 已保存 IP 控制密钥")
         prefs(ctx).edit().putString("psk", value).apply()
         codes = emptyMap()
     }

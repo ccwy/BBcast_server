@@ -151,6 +151,7 @@ class GuideActivity : Activity() {
     }
 
     private fun done() {
+        Diag.log("[引导] 首次引导已完成")
         prefs(this).edit().putBoolean("guided", true).apply()
         finish()
     }

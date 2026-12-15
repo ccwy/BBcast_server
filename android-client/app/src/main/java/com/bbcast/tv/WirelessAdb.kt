@@ -115,6 +115,7 @@ internal object WirelessAdb {
     }
 
     fun forget(ctx: Context) {
+        Diag.log("[ADB] 已清除无线配对记录")
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .remove(KEY_PAIRED).remove(KEY_HOST).remove(KEY_PORT).apply()
     }

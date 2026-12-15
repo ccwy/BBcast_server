@@ -241,6 +241,9 @@ object NotifyStore {
     fun allowCopy(ctx: Context): Boolean = prefs(ctx).getBoolean("notify_allow_copy", true)
     fun allowClose(ctx: Context): Boolean = prefs(ctx).getBoolean("notify_allow_close", true)
     fun saveSettings(ctx: Context, allowCopy: Boolean, allowClose: Boolean) {
+        if (allowCopy(ctx) != allowCopy || allowClose(ctx) != allowClose)
+            Diag.log("[通知] 弹窗设置变更：允许复制=" + (if (allowCopy) "开" else "关") +
+                " 允许关闭=" + (if (allowClose) "开" else "关"))
         prefs(ctx).edit().putBoolean("notify_allow_copy", allowCopy)
             .putBoolean("notify_allow_close", allowClose).apply()
         // 实时生效：已显示弹窗立即按新设置重建（重建抑制关闭上报，不撤通知栏）

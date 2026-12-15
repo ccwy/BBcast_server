@@ -112,6 +112,7 @@ object CommandRouter {
                         "shutdown" -> "svc power shutdown || setprop sys.powerctl shutdown"
                         else -> throw IllegalArgumentException("unknown action")
                     }
+                    Diag.log("[电源] 网页请求${if (action == "reboot") "重启" else "关机"}，执行 shell 指令")
                     withContext(Dispatchers.IO) { Adb.exec(ctx, cmd) }
                     true to JSONObject().put("action", action)
                 }
@@ -124,6 +125,7 @@ object CommandRouter {
                 "adb_pair_prepare" -> {
                     // 服务端发起配对：只打开并停留在系统无线调试页，设备端不再输入配对码。
                     val opened = withContext(Dispatchers.IO) { WirelessPairUi.openSettings(ctx) }
+                    Diag.log("[ADB] 网页请求打开无线调试设置：" + if (opened) "已打开" else "打开失败")
                     if (opened) true to JSONObject().put("opened", true)
                     else false to JSONObject().put("reason", "adb_wireless_open_settings_failed")
                 }
@@ -344,6 +346,7 @@ object CommandRouter {
                         args.optString("detail", ""),
                         args.optString("yes", "允许"),
                     )
+                    Diag.log("[弹窗] 设备端确认弹窗结果：" + if (allowed == true) "已允许" else "未允许")
                     true to JSONObject().put("allowed", allowed == true)
                 }
                 "push_install" -> {

@@ -57,6 +57,7 @@ object KeepAlive {
             i.data = Uri.parse("package:" + ctx.packageName)
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(i)
+            Diag.log("[权限] 打开电池优化白名单申请")
         } catch (e: Exception) {
             try {
                 val i = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)

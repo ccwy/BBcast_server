@@ -94,7 +94,9 @@ object Auth {
 
     @Synchronized
     fun remove(token: String) {
+        val name = devices.firstOrNull { it.token == token }?.name
         devices.removeAll { it.token == token }
+        if (name != null) Diag.log("已移除已授权设备：$name")
         save()
         Clients.disconnect(token)
     }
