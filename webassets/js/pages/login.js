@@ -8,7 +8,8 @@ const BOUNCE_KEY = 'bbcast-login-bounce';
 // 已登录直接进首页，未登录就留在登录页。用 sessionStorage 防止“登录页↔首页”来回闪。
 try {
   const r = await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' });
-  if (r.ok) {
+  const d = r.ok ? await r.json().catch(() => ({})) : {};
+  if (d.loggedIn) {
     const last = Number(sessionStorage.getItem(BOUNCE_KEY) || 0);
     if (last && Date.now() - last < 4000) {
       // 4 秒内又被弹回登录页，说明 Cookie 没建立成功；停止循环，退回手动登录。

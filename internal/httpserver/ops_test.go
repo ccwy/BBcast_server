@@ -227,3 +227,39 @@ func TestLoginDoesNotReturnToken(t *testing.T) {
 		t.Fatalf("应下发 HttpOnly 会话 Cookie: %+v", cookies)
 	}
 }
+
+// /api/me 是登录页探活接口：未登录返回 200 {loggedIn:false}（控制台无 401 红字），
+// 已登录返回原数据 + loggedIn:true；其他 /api/ 仍 401。
+func TestMeUnauthenticatedReturns200(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	s := &Server{St: st, Auth: auth.NewManager(time.Hour)}
+
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://example.com/api/me", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"loggedIn":false`) {
+		t.Errorf("未登录 /api/me 应 200 loggedIn:false，实际 %d %s", rec.Code, rec.Body.String())
+	}
+
+	sess, err := s.Auth.Create("u1", "t1", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://example.com/api/me", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: sess.Token})
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"loggedIn":true`) ||
+		!strings.Contains(rec.Body.String(), `"tenantId":"t1"`) {
+		t.Errorf("已登录 /api/me 应 200 loggedIn:true+原数据，实际 %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://example.com/api/devices", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("其他接口未登录仍应 401，实际 %d", rec.Code)
+	}
+}

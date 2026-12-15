@@ -84,7 +84,7 @@ export async function openAccountModal() {
   try {
     const r = await api('/api/me');
     const j = await r.json().catch(() => ({}));
-    if (j.username && !username.input.value) username.input.value = j.username;
+    if (j.loggedIn && j.username && !username.input.value) username.input.value = j.username;
   } catch (_) { /* 只影响预填，提交时服务端仍会校验 */ }
 
   save.onclick = async () => {

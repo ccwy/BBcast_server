@@ -280,6 +280,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.withAuth(s.handleBrowserWS)(w, r)
+	case path == "/api/me":
+		// 登录页探活：未登录也返回 200 {loggedIn:false}，避免控制台出现 401 红字；
+		// 前端按 loggedIn 判断是否跳首页。已登录走 handleMe 返回原数据 + loggedIn:true。
+		if sess := s.Auth.Get(sessionToken(r)); sess != nil {
+			s.handleMe(w, r, sess)
+		} else {
+			writeJSON(w, http.StatusOK, map[string]any{"loggedIn": false})
+		}
 	case strings.HasPrefix(path, "/api/"):
 		s.withAuth(s.dispatchAPI)(w, r)
 	default:
@@ -301,8 +309,6 @@ func (s *Server) withAuth(h func(http.ResponseWriter, *http.Request, *auth.Sessi
 func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	path := r.URL.Path
 	switch {
-	case path == "/api/me":
-		s.handleMe(w, r, sess)
 	case path == "/api/account/credentials":
 		s.handleAccountCredentials(w, r, sess)
 	case path == "/api/logout":

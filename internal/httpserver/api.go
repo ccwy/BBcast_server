@@ -219,7 +219,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, sess *auth.Ses
 	if u, ok := s.St.UserByID(sess.UserID); ok {
 		name = u.Username
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"username": name, "tenantId": sess.TenantID, "role": sess.Role})
+	writeJSON(w, http.StatusOK, map[string]any{"loggedIn": true, "username": name, "tenantId": sess.TenantID, "role": sess.Role})
 }
 
 func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
