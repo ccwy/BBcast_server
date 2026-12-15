@@ -272,3 +272,23 @@ func TestTURNIpv6ListenerAndRelay(t *testing.T) {
 		t.Fatalf("IPv6 relay 地址错误: %v", addr)
 	}
 }
+
+// DDNS 换 IP 后自检要绕过 1 分钟缓存立即重解析，否则健康日志停在旧 relay IP。
+func TestRelayGeneratorForceRefreshBypassesTTL(t *testing.T) {
+	g := newRelayGenerator("turn.example.test", net.ParseIP("192.0.2.10"), 4, 49160, 49200)
+	calls := 0
+	g.resolve = func(string, int) (net.IP, error) {
+		calls++
+		return net.ParseIP("192.0.2.11"), nil
+	}
+	// TTL 内普通分配不重解析，仍是旧地址。
+	cur, err := g.current()
+	if err != nil || !cur.RelayAddress.Equal(net.ParseIP("192.0.2.10")) || calls != 0 {
+		t.Fatalf("TTL 内不应重解析: %v, %v, calls=%d", cur, err, calls)
+	}
+	// 强制刷新立即拿到新地址。
+	cur, err = g.currentForce(true)
+	if err != nil || !cur.RelayAddress.Equal(net.ParseIP("192.0.2.11")) || calls != 1 {
+		t.Fatalf("强制刷新应更新地址: %v, %v, calls=%d", cur, err, calls)
+	}
+}

@@ -148,11 +148,10 @@ class AgentService : Service() {
         return false
     }
 
-    /** 入网失败重试间隔：前 10 分钟每 5 秒，10–30 分钟每 10 秒，30–60 分钟每 20 秒，60 分钟后每 30 秒。 */
-    private fun enrollRetryDelayMs(elapsedMs: Long): Long = when {
-        elapsedMs < 10 * 60_000L -> 5_000L
-        elapsedMs < 30 * 60_000L -> 10_000L
-        elapsedMs < 60 * 60_000L -> 20_000L
+    /** 断网重连/入网重试统一间隔：前 10 分钟每 10 秒，10–30 分钟每 20 秒，30 分钟后每 30 秒。 */
+    private fun reconnectDelayMs(elapsedMs: Long): Long = when {
+        elapsedMs < 10 * 60_000L -> 10_000L
+        elapsedMs < 30 * 60_000L -> 20_000L
         else -> 30_000L
     }
 
@@ -168,7 +167,7 @@ class AgentService : Service() {
             while (isActive && !ServerConfig.isConfigured(this@AgentService)) {
                 if (autoEnroll()) break
                 val elapsed = System.currentTimeMillis() - enrollSince
-                val wait = enrollRetryDelayMs(elapsed)
+                val wait = reconnectDelayMs(elapsed)
                 Diag.log("入网失败，${wait / 1000} 秒后重试（已失败 ${elapsed / 1000}s）")
                 delay(wait)
             }
@@ -497,13 +496,8 @@ class AgentService : Service() {
     private fun scheduleReconnect() {
         if (reconnect?.isActive == true) return
         reconnect = scope.launch {
-            // 掉线/服务端 IP 变化：前 10 分钟每 10 秒、10~30 分钟每 20 秒、30 分钟后每 30 秒持续重试。
             val downMs = if (downSince == 0L) 0L else System.currentTimeMillis() - downSince
-            val wait = when {
-                downMs < 10 * 60_000L -> 10_000L
-                downMs < 30 * 60_000L -> 20_000L
-                else -> 30_000L
-            }
+            val wait = reconnectDelayMs(downMs)
             Diag.log("${wait}ms 后重连中心服务端（已断开 ${downMs / 1000}s）")
             delay(wait)
             runCatching { client?.close() }

@@ -1,7 +1,9 @@
 package httpserver
 
 import (
+	"context"
 	"net/http"
+	"time"
 
 	"bbcast/server/internal/auth"
 	"bbcast/server/internal/turnserver"
@@ -37,7 +39,9 @@ func (s *Server) handleRTCConfig(w http.ResponseWriter, r *http.Request, _ *auth
 	})
 }
 
-// handleRTCHealth 返回启动时的 TURN 自检结果，便于在网页/Docker 外确认 RTC 中转状态。
+// handleRTCHealth 现场重跑一次 TURN 自检再返回（10 秒内复用上次结果防刷）。
+// 此前只返回启动自检快照，DDNS 换 IP 后日志里的 relay IP 永远是启动时的旧地址，
+// 与实际分配（relayGenerator 定期重解析域名）脱节，看起来像没更新。
 func (s *Server) handleRTCHealth(w http.ResponseWriter, r *http.Request, _ *auth.Session) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -51,6 +55,13 @@ func (s *Server) handleRTCHealth(w http.ResponseWriter, r *http.Request, _ *auth
 	turnPort := s.Cfg.TURNPort
 	relayMin, relayMax := s.Cfg.TURNMinPort, s.Cfg.TURNMaxPort
 	if s.Turn != nil {
+		if turnEnabled {
+			if _, _, t := s.Turn.LastCheck(); t.IsZero() || time.Since(t) >= 10*time.Second {
+				ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+				_, _ = s.Turn.SelfCheck(ctx)
+				cancel()
+			}
+		}
 		if e := s.Turn.InitError(); e != "" {
 			checkErr = "TURN 启动失败: " + e
 		}

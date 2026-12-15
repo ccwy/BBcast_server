@@ -57,10 +57,12 @@ type Server struct {
 	realm      string
 	credTTL    time.Duration
 	families   []int
+	generators []*relayGenerator
 	minPort    int
 	maxPort    int
 	initErr    string
 
+	checkMu      sync.Mutex
 	healthMu     sync.Mutex
 	lastChecks   []CheckResult
 	lastCheckErr string
@@ -126,6 +128,7 @@ func New(cfg Config) (*Server, error) {
 	var listenerConfigs []turn.ListenerConfig
 	var opened []io.Closer
 	var activeFamilies []int
+	var activeGenerators []*relayGenerator
 	var firstErr error
 	for _, family := range families {
 		ip := resolved.v4
@@ -151,6 +154,7 @@ func New(cfg Config) (*Server, error) {
 		listenerConfigs = append(listenerConfigs, listenerCfg)
 		opened = append(opened, packetCfg.PacketConn, listenerCfg.Listener)
 		activeFamilies = append(activeFamilies, family)
+		activeGenerators = append(activeGenerators, relay)
 	}
 	if len(packetConfigs) == 0 {
 		if firstErr != nil {
@@ -191,6 +195,7 @@ func New(cfg Config) (*Server, error) {
 		realm:      cfg.Realm,
 		credTTL:    cfg.CredTTL,
 		families:   activeFamilies,
+		generators: activeGenerators,
 		minPort:    cfg.MinPort,
 		maxPort:    cfg.MaxPort,
 	}, nil
@@ -212,12 +217,12 @@ func openFamily(port, family int, relay *relayGenerator) (turn.PacketConnConfig,
 		return turn.PacketConnConfig{}, turn.ListenerConfig{}, fmt.Errorf("TURN IPv%d TCP 监听失败: %w", family, err)
 	}
 	return turn.PacketConnConfig{
-			PacketConn:            udp,
-			RelayAddressGenerator: relay,
-		}, turn.ListenerConfig{
-			Listener:              tcp,
-			RelayAddressGenerator: relay,
-		}, nil
+		PacketConn:            udp,
+		RelayAddressGenerator: relay,
+	}, turn.ListenerConfig{
+		Listener:              tcp,
+		RelayAddressGenerator: relay,
+	}, nil
 }
 
 func closeClosers(closers []io.Closer) {
@@ -272,6 +277,14 @@ func (s *Server) SelfCheck(ctx context.Context) ([]CheckResult, error) {
 	if !s.Enabled() {
 		return nil, errors.New("TURN 未启用")
 	}
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
+	// 自检前强制重解析 TURN_PUBLIC_IP 域名（绕过 relayGenerator 的 1 分钟缓存）：
+	// DDNS 换 IP 后健康检查日志要显示当前 relay 地址，不能停在启动自检的旧 IP。
+	// DNS 失败时 generator 保留旧地址，自检照常进行。
+	for _, g := range s.generators {
+		_, _ = g.currentForce(true)
+	}
 	ice, err := s.ICEConfig()
 	if err != nil {
 		return nil, fmt.Errorf("生成 TURN 临时凭据失败: %w", err)
@@ -306,7 +319,7 @@ func (s *Server) SelfCheck(ctx context.Context) ([]CheckResult, error) {
 	return results, checkErr
 }
 
-// LastCheck 返回最近一次启动自检的结果快照，供 /api/rtc/health 查询。
+// LastCheck 返回最近一次自检的结果快照（启动时与每次 /api/rtc/health 现检都会更新）。
 func (s *Server) LastCheck() ([]CheckResult, string, time.Time) {
 	if s == nil {
 		return nil, "TURN 未初始化", time.Time{}
@@ -552,9 +565,14 @@ func newRelayGenerator(host string, ip net.IP, family, minPort, maxPort int) *re
 }
 
 func (g *relayGenerator) current() (*turn.RelayAddressGeneratorPortRange, error) {
+	return g.currentForce(false)
+}
+
+// currentForce 同 current；force=true 时绕过 TTL 缓存立即重解析域名（自检用）。
+func (g *relayGenerator) currentForce(force bool) (*turn.RelayAddressGeneratorPortRange, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.generator != nil && time.Since(g.lastAttempt) < g.ttl {
+	if !force && g.generator != nil && time.Since(g.lastAttempt) < g.ttl {
 		if err := g.generator.Validate(); err != nil {
 			return nil, err
 		}
