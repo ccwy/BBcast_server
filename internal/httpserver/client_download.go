@@ -350,19 +350,30 @@ func (s *Server) downloadClientAPK(ctx context.Context, raw string) (string, int
 	return s.downloadClientAPKProgress(ctx, raw, nil, nil)
 }
 
-// clientDownloadProgress 是当前单个资产的进度：Read/Total 只对应正在
-// 下载的这个包，Stage 为 resolving|downloading|verifying，Index/Count
-// 为当前第几个包/共几个包。每个包下载、校验并保存后才开始下一个，
-// 下一个包的进度从 0 重新跑。
-type clientDownloadProgress struct {
-	Read, Total  int64
-	Stage        string
-	Index, Count int
-	Name         string // 当前单个包的文件名
+// clientDownloadFileProgress 是单个资产的进度快照：Stage 为
+// downloading|verifying|done|error，done 表示已校验并保存落盘。
+type clientDownloadFileProgress struct {
+	Name        string
+	Read, Total int64
+	Stage       string
+	Index       int // 第几个包（从 1 起）
+	Error       string
 }
 
-// downloadClientAPKProgress 把一个 URL 解析成“全部 .apk 资产”并逐个下载到 <data>/client-apk，
+// clientDownloadProgress 是多资产并行下载的进度：Read/Total 为各文件
+// 聚合（进度条用），Files 为每个文件的独立进度。多个包同时下载，
+// 哪个先下完就先校验保存哪个，不等全部成功再统一保存。
+type clientDownloadProgress struct {
+	Read, Total  int64
+	Stage        string // resolving|downloading|verifying
+	Index, Count int    // Index 为已保存个数，Count 为共几个包
+	Name         string // 各包文件名（逗号分隔）
+	Files        []clientDownloadFileProgress
+}
+
+// downloadClientAPKProgress 把一个 URL 解析成“全部 .apk 资产”并并行下载到 <data>/client-apk，
 // 这样一次下载就能同时拿到 full 与 wsonly 两个包（GitHub Release 里有两个 APK 时不再只下一个）。
+// 各包同时下载，哪个先完成就先校验保存哪个；某个包失败不回滚已保存的包。
 func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, progress func(clientDownloadProgress), onName func(string)) (string, int64, error) {
 	emit := func(p clientDownloadProgress) {
 		if progress != nil {
@@ -400,36 +411,103 @@ func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, prog
 		assets = filtered
 	}
 	cleanupStaleDownloadTmp(s.Cfg.ClientAPKDir)
+	// 各包并行下载、独立校验保存：进度状态用一把锁保护，emit 也在
+	// 锁内串行化，回调不会被多个 goroutine 并发调用。
+	files := make([]clientDownloadFileProgress, len(assets))
+	for i, a := range assets {
+		files[i] = clientDownloadFileProgress{Name: a.Name, Total: a.Size, Stage: "downloading", Index: i + 1}
+	}
+	var mu sync.Mutex
+	emitSnapshot := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		var read, total int64
+		saved := 0
+		stage := "verifying"
+		names := make([]string, 0, len(files))
+		for _, f := range files {
+			read += f.Read
+			total += f.Total
+			if f.Name != "" {
+				names = append(names, f.Name)
+			}
+			switch f.Stage {
+			case "downloading":
+				stage = "downloading"
+			case "done":
+				saved++
+			}
+		}
+		emit(clientDownloadProgress{
+			Read: read, Total: total, Stage: stage,
+			Index: saved, Count: len(files),
+			Name:  strings.Join(names, ", "),
+			Files: append([]clientDownloadFileProgress(nil), files...),
+		})
+	}
+	emitSnapshot()
+
+	type result struct {
+		name string
+		size int64
+		err  error
+	}
+	results := make([]result, len(assets))
+	var wg sync.WaitGroup
+	for i, a := range assets {
+		wg.Add(1)
+		go func(i int, a clientAssetRef) {
+			defer wg.Done()
+			assetProgress := func(read, total int64, stage string) {
+				if total <= 0 {
+					total = a.Size
+				}
+				if stage == "verifying" && total <= 0 {
+					total = read
+				}
+				if read < 0 {
+					read = 0
+				}
+				mu.Lock()
+				files[i].Read, files[i].Total, files[i].Stage = read, total, stage
+				mu.Unlock()
+				emitSnapshot()
+			}
+			// downloadOneAsset 内部完成下载、完整性校验、fsync 与原子
+			// 改名保存：哪个包先完成就先落盘，不等其他包。
+			name, size, e := s.downloadOneAsset(ctx, a, assetProgress, onName)
+			results[i] = result{name, size, e}
+			mu.Lock()
+			if e != nil {
+				files[i].Stage, files[i].Error = "error", e.Error()
+			} else {
+				files[i].Name, files[i].Read, files[i].Total, files[i].Stage = name, size, size, "done"
+			}
+			mu.Unlock()
+			emitSnapshot()
+		}(i, a)
+	}
+	wg.Wait()
+
 	var names []string
 	var totalSize int64
-	for i, a := range assets {
-		// 每个包单独跑进度：开始时归零，分母只用当前包的声明大小；
-		// 大小未知时 downloadOneAsset 会用响应 Content-Length 补上。
-		emit(clientDownloadProgress{Total: a.Size, Stage: "downloading", Index: i + 1, Count: len(assets), Name: a.Name})
-		assetProgress := func(read, total int64, stage string) {
-			if total <= 0 {
-				total = a.Size
-			}
-			if stage == "verifying" && total <= 0 {
-				total = read
-			}
-			if read < 0 {
-				read = 0
-			}
-			emit(clientDownloadProgress{Read: read, Total: total, Stage: stage, Index: i + 1, Count: len(assets), Name: a.Name})
+	var errs []error
+	for _, r := range results {
+		if r.err != nil {
+			errs = append(errs, r.err)
+			continue
 		}
-		// downloadOneAsset 内部完成下载、完整性校验、fsync 与原子改名保存；
-		// 返回成功后才进入下一个包，前面已保存的包不因后续失败回滚。
-		name, size, e := s.downloadOneAsset(ctx, a, assetProgress, onName)
-		if e != nil {
-			if len(names) > 0 {
-				return strings.Join(names, ", "), totalSize,
-					fmt.Errorf("%w（已成功下载 %s，其余失败，可重试补下）", e, strings.Join(names, ", "))
-			}
-			return "", 0, e
+		names = append(names, r.name)
+		totalSize += r.size
+	}
+	if len(errs) > 0 {
+		joined := errors.Join(errs...)
+		if len(names) > 0 {
+			// 已保存的包不回滚，报错明示哪些已成功、可重试补下其余。
+			return strings.Join(names, ", "), totalSize,
+				fmt.Errorf("%w（已成功下载 %s，其余失败，可重试补下）", joined, strings.Join(names, ", "))
 		}
-		names = append(names, name)
-		totalSize += size
+		return "", 0, joined
 	}
 	return strings.Join(names, ", "), totalSize, nil
 }
@@ -904,9 +982,10 @@ type clientDownloadJob struct {
 	ID      string
 	Status  string // downloading | done | error | canceled
 	Stage   string // resolving | downloading | verifying | done | error | canceled
-	Index   int    // 当前第几个包（从 1 起，未知为 0）
+	Index   int    // 已保存个数（未知为 0）
 	Count   int    // 共几个包（未知为 0）
 	Name    string
+	Files   []clientDownloadFileProgress // 各文件独立进度
 	Error   string
 	Read    int64
 	Total   int64
@@ -962,25 +1041,24 @@ func (s *clientDownloadJobStore) progress(id string, p clientDownloadProgress) {
 		return
 	}
 	now := time.Now()
-	if p.Stage == "downloading" && p.Index == j.Index && p.Read >= j.Read {
+	// Read/Total 为各并行文件的聚合；聚合 Read 只增不减（分段失败退
+	// 单流重下时单个文件会归零），按聚合增量算总速度。
+	if p.Stage == "downloading" && p.Read >= j.Read {
 		if dt := now.Sub(j.Updated).Seconds(); dt >= 0.2 {
 			j.Speed = int64(float64(p.Read-j.Read) / dt)
 			j.Updated = now
 		}
 	} else {
-		// 切换到下一个包（Index 变化、Read 归零）、分段失败退单流重下
-		// 或进入校验阶段时，速度重新起算，不沿用上一个包的速度。
 		j.Speed = 0
 		j.Updated = now
 	}
 	j.Read = p.Read
-	// Total 以当前单个包为准直接覆盖：未知大小（0）不能沿用上一个包的
-	// 分母，否则会拿旧 total 算出假百分比。
 	j.Total = p.Total
 	if p.Name != "" {
 		j.Name = p.Name
-	} else if p.Index != j.Index && p.Index > 0 {
-		j.Name = ""
+	}
+	if len(p.Files) > 0 {
+		j.Files = append([]clientDownloadFileProgress(nil), p.Files...)
 	}
 	j.Stage, j.Index, j.Count = p.Stage, p.Index, p.Count
 }
@@ -999,13 +1077,19 @@ func (s *clientDownloadJobStore) done(id, name string, size int64) {
 	defer s.mu.Unlock()
 	if j := s.jobs[id]; j != nil {
 		j.Status, j.Stage, j.Name, j.Size, j.Speed = "done", "done", name, size, 0
-		// Read/Total 保留最后一个包的单文件进度；Size 才是全部包合计，
-		// 前端完成提示用 Size，进度条/文件大小仍对应单个文件。
+		// Read/Total 为各文件聚合，Size 为全部包合计。
 		if j.Total <= 0 {
 			j.Read, j.Total = size, size
 		} else if j.Read > j.Total {
 			j.Read = j.Total
 		}
+		for i := range j.Files {
+			j.Files[i].Stage = "done"
+			if j.Files[i].Total > 0 {
+				j.Files[i].Read = j.Files[i].Total
+			}
+		}
+		j.Index = j.Count
 		j.Updated = time.Now()
 	}
 }
@@ -1049,7 +1133,9 @@ func (s *clientDownloadJobStore) get(id string) (clientDownloadJob, bool) {
 	if j == nil {
 		return clientDownloadJob{}, false
 	}
-	return *j, true
+	out := *j
+	out.Files = append([]clientDownloadFileProgress(nil), j.Files...)
+	return out, true
 }
 
 // startClientDownloadJob 启动后台下载并立刻返回任务 ID；页面轮询 status 获取进度和速度。
@@ -1058,7 +1144,7 @@ func (s *Server) startClientDownloadJob(raw string) (string, bool) {
 	if job == nil {
 		return "", false
 	}
-	// 与单包下载超时对齐：慢速网络下 full+wsonly 两包顺序下载，30 分钟会误杀。
+	// 与单包下载超时对齐：慢速网络下 full+wsonly 两包并行下载，30 分钟会误杀。
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	clientDownloadJobs.setCancel(job.ID, cancel)
 	go func() {
@@ -1126,10 +1212,17 @@ func (s *Server) handleClientDownloadStatus(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusNotFound, "任务不存在或已过期")
 		return
 	}
+	files := make([]map[string]any, 0, len(j.Files))
+	for _, f := range j.Files {
+		files = append(files, map[string]any{
+			"name": f.Name, "read": f.Read, "total": f.Total,
+			"stage": f.Stage, "index": f.Index, "error": f.Error,
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "id": j.ID, "status": j.Status, "name": j.Name, "error": j.Error,
 		"read": j.Read, "total": j.Total, "size": j.Size, "speed": j.Speed,
-		"stage": j.Stage, "index": j.Index, "count": j.Count,
+		"stage": j.Stage, "index": j.Index, "count": j.Count, "files": files,
 	})
 }
 

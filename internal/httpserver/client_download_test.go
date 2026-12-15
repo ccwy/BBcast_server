@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -422,12 +423,13 @@ func TestDownloadOverwriteSameName(t *testing.T) {
 	}
 }
 
-// TestDownloadProgressPerAsset 两包逐个下载、校验、保存：进度只对应
-// 当前单个包，第二个包开始时进度归零，且第一个包此时已落盘。
-func TestDownloadProgressPerAsset(t *testing.T) {
+// TestDownloadProgressParallelAssets 两包同时下载：先完成的包先校验
+// 保存，不等另一个；进度含各文件独立快照，聚合分母为两包合计。
+func TestDownloadProgressParallelAssets(t *testing.T) {
 	payload := makeTestAPK(t, 16384)
 	dir := t.TempDir()
-	firstSavedBeforeSecond := false
+	releaseFull := make(chan struct{})
+	fullStarted := make(chan struct{}, 1)
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -436,12 +438,15 @@ func TestDownloadProgressPerAsset(t *testing.T) {
 			_, _ = w.Write([]byte(`{"assets":[` +
 				`{"name":"BBcast-full.apk","browser_download_url":"https://github.com/o/r/releases/download/v1/BBcast-full.apk","size":` + strconv.Itoa(len(payload)) + `},` +
 				`{"name":"BBcast-wsonly.apk","browser_download_url":"https://github.com/o/r/releases/download/v1/BBcast-wsonly.apk","size":` + strconv.Itoa(len(payload)) + `}]}`))
-		case strings.HasSuffix(r.URL.Path, ".apk"):
-			if strings.HasSuffix(r.URL.Path, "BBcast-wsonly.apk") {
-				if got, err := os.ReadFile(filepath.Join(dir, "BBcast-full.apk")); err == nil && bytes.Equal(got, payload) {
-					firstSavedBeforeSecond = true
-				}
+		case strings.HasSuffix(r.URL.Path, "BBcast-full.apk"):
+			select {
+			case fullStarted <- struct{}{}:
+			default:
 			}
+			<-releaseFull // full 包故意拖住，验证 wsonly 先完成先保存
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = w.Write(payload)
+		case strings.HasSuffix(r.URL.Path, "BBcast-wsonly.apk"):
 			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 			_, _ = w.Write(payload)
 		default:
@@ -451,53 +456,130 @@ func TestDownloadProgressPerAsset(t *testing.T) {
 	defer srv.Close()
 
 	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	var mu sync.Mutex
 	var events []clientDownloadProgress
-	raw := srv.URL + "/https://github.com/o/r/releases/latest"
-	name, size, err := s.downloadClientAPKProgress(context.Background(), raw, func(pr clientDownloadProgress) {
-		events = append(events, pr)
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
+	type outcome struct {
+		name string
+		size int64
+		err  error
 	}
-	if size != int64(2*len(payload)) || !strings.Contains(name, "BBcast-full.apk") {
-		t.Fatalf("name=%q size=%d", name, size)
+	doneCh := make(chan outcome, 1)
+	go func() {
+		name, size, err := s.downloadClientAPKProgress(context.Background(),
+			srv.URL+"/https://github.com/o/r/releases/latest",
+			func(pr clientDownloadProgress) {
+				mu.Lock()
+				events = append(events, pr)
+				mu.Unlock()
+			}, nil)
+		doneCh <- outcome{name, size, err}
+	}()
+
+	// full 已开始下载（并行而非排队），且 wsonly 在 full 完成前已落盘。
+	select {
+	case <-fullStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("full download did not start")
 	}
-	if !firstSavedBeforeSecond {
-		t.Fatal("first asset was not saved before second download started")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if got, err := os.ReadFile(filepath.Join(dir, "BBcast-wsonly.apk")); err == nil && bytes.Equal(got, payload) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("wsonly was not saved while full still downloading")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	sawVerifyingFirst := false
-	sawSecondStartAtZero := false
-	for _, e := range events {
-		if e.Index > 0 && e.Total != int64(len(payload)) {
-			t.Fatalf("total is not current single asset: %+v", e)
-		}
-		if e.Index == 1 && e.Name != "BBcast-full.apk" {
-			t.Fatalf("first asset name mismatch: %+v", e)
-		}
-		if e.Index == 2 && e.Name != "BBcast-wsonly.apk" {
-			t.Fatalf("second asset name mismatch: %+v", e)
-		}
-		if e.Index == 1 && e.Stage == "verifying" {
-			sawVerifyingFirst = true
-			if e.Read != int64(len(payload)) {
-				t.Fatalf("verifying first read=%d want %d", e.Read, len(payload))
-			}
-		}
-		if e.Index == 2 && e.Stage == "downloading" && e.Read == 0 {
-			sawSecondStartAtZero = true
-		}
+	if _, err := os.Stat(filepath.Join(dir, "BBcast-full.apk")); !os.IsNotExist(err) {
+		t.Fatalf("full saved before its download finished: %v", err)
 	}
-	if !sawVerifyingFirst || !sawSecondStartAtZero {
-		t.Fatalf("verifyingFirst=%v secondStartAtZero=%v events=%+v", sawVerifyingFirst, sawSecondStartAtZero, events)
+	close(releaseFull)
+
+	var out outcome
+	select {
+	case out = <-doneCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("download did not finish")
 	}
-	last := events[len(events)-1]
-	if last.Stage != "verifying" || last.Read != int64(len(payload)) || last.Total != int64(len(payload)) || last.Index != 2 || last.Count != 2 {
-		t.Fatalf("last event %+v", last)
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	if out.size != int64(2*len(payload)) || !strings.Contains(out.name, "BBcast-full.apk") || !strings.Contains(out.name, "BBcast-wsonly.apk") {
+		t.Fatalf("name=%q size=%d", out.name, out.size)
 	}
 	for _, file := range []string{"BBcast-full.apk", "BBcast-wsonly.apk"} {
 		got, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil || !bytes.Equal(got, payload) {
 			t.Fatalf("saved %s mismatch: %v", file, err)
 		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	sawWsonlyDoneFirst := false
+	for _, e := range events {
+		if e.Count != 2 || len(e.Files) != 2 {
+			continue
+		}
+		if e.Total != int64(2*len(payload)) {
+			t.Fatalf("aggregate total is not sum of assets: %+v", e)
+		}
+		if e.Files[0].Name != "BBcast-full.apk" || e.Files[1].Name != "BBcast-wsonly.apk" {
+			t.Fatalf("file order/name mismatch: %+v", e.Files)
+		}
+		if e.Files[1].Stage == "done" && e.Files[0].Stage != "done" {
+			sawWsonlyDoneFirst = true
+			if e.Index != 1 {
+				t.Fatalf("saved count index=%d want 1: %+v", e.Index, e)
+			}
+		}
+	}
+	if !sawWsonlyDoneFirst {
+		t.Fatalf("no snapshot with wsonly done before full: %+v", events)
+	}
+	last := events[len(events)-1]
+	if last.Index != 2 || last.Count != 2 || last.Read != int64(2*len(payload)) ||
+		last.Files[0].Stage != "done" || last.Files[1].Stage != "done" {
+		t.Fatalf("last event %+v", last)
+	}
+}
+
+// TestDownloadParallelPartialFailure 一包失败不回滚另一包已保存文件，
+// 错误明示已成功下载的包。
+func TestDownloadParallelPartialFailure(t *testing.T) {
+	payload := makeTestAPK(t, 16384)
+	dir := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "api.github.com"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"assets":[` +
+				`{"name":"BBcast-full.apk","browser_download_url":"https://github.com/o/r/releases/download/v1/BBcast-full.apk","size":` + strconv.Itoa(len(payload)) + `},` +
+				`{"name":"BBcast-wsonly.apk","browser_download_url":"https://github.com/o/r/releases/download/v1/BBcast-wsonly.apk","size":` + strconv.Itoa(len(payload)) + `}]}`))
+		case strings.HasSuffix(r.URL.Path, "BBcast-wsonly.apk"):
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	name, size, err := s.downloadClientAPKProgress(context.Background(),
+		srv.URL+"/https://github.com/o/r/releases/latest", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "已成功下载 BBcast-wsonly.apk") {
+		t.Fatalf("err=%v", err)
+	}
+	if name != "BBcast-wsonly.apk" || size != int64(len(payload)) {
+		t.Fatalf("name=%q size=%d", name, size)
+	}
+	got, rerr := os.ReadFile(filepath.Join(dir, "BBcast-wsonly.apk"))
+	if rerr != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("saved wsonly rolled back or corrupted: %v", rerr)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, "BBcast-full.apk")); !os.IsNotExist(serr) {
+		t.Fatalf("failed full should not be saved: %v", serr)
 	}
 }

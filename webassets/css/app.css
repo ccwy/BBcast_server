@@ -447,6 +447,11 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 .client-apk-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 6px; font-size: 12px; }
 .client-apk-name { max-width: min(52vw, 460px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--bb-text-strong); }
 .client-apk-meta #clientApkPct { margin-left: auto; font-variant-numeric: tabular-nums; }
+/* 多包并行下载：每个文件一行独立进度（名称、大小、百分比、状态） */
+.client-apk-files { margin-top: 4px; font-size: 12px; }
+.client-apk-file { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 2px 0; }
+.client-apk-file .client-apk-name { font-weight: 400; }
+.client-apk-file-pct { margin-left: auto; font-variant-numeric: tabular-nums; }
 @media (max-width: 575.98px) {
   .client-apk-name { flex: 0 0 100%; max-width: 100%; }
   .client-apk-meta #clientApkPct { margin-left: 0; }

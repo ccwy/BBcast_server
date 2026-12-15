@@ -389,14 +389,47 @@ function resetClientApkMeta() {
   const speed = $('#clientApkSpeed');
   const pct = $('#clientApkPct');
   if (meta) meta.classList.add('d-none');
+  const files = $('#clientApkFiles');
+  if (files) { files.classList.add('d-none'); files.textContent = ''; }
   if (name) { name.textContent = ''; name.title = ''; }
   if (size) size.textContent = '';
   if (speed) speed.textContent = '';
   if (pct) pct.textContent = '';
 }
 
-// 进度条下方的信息行：当前单个文件的文件名 → 已下载/总大小 → 速度 → 百分比。
-// 多个 APK 逐个下载保存，read/total 只对应当前文件，切换文件时从 0 重新跑。
+// 每个并行文件一行：文件名 → 已下载/总大小 → 状态 → 百分比。
+// done 表示该包已校验并保存（不等其他包），error 表示该包失败。
+function renderClientApkFiles(files) {
+  const wrap = $('#clientApkFiles');
+  if (!wrap) return;
+  if (!files.length) { wrap.classList.add('d-none'); wrap.textContent = ''; return; }
+  wrap.textContent = '';
+  for (const f of files) {
+    const row = document.createElement('div');
+    row.className = 'client-apk-file';
+    const nm = document.createElement('span');
+    nm.className = 'client-apk-name';
+    nm.textContent = f.name || '';
+    nm.title = nm.textContent;
+    const sz = document.createElement('span');
+    sz.className = 'text-secondary';
+    const fr = Number(f.read || 0), ft = Number(f.total || 0);
+    sz.textContent = ft > 0 ? apkMB(fr) + ' / ' + apkMB(ft) + ' MB' : (fr > 0 ? apkMB(fr) + ' MB' : '');
+    const st = document.createElement('span');
+    st.className = f.stage === 'done' ? 'text-success' : f.stage === 'error' ? 'text-danger' : 'text-secondary';
+    st.textContent = t('upgrade_file_' + (f.stage || 'downloading'));
+    if (f.error) st.title = f.error;
+    const pc = document.createElement('span');
+    pc.className = 'client-apk-file-pct badge text-bg-secondary';
+    pc.textContent = f.stage === 'done' ? '100%' : ft > 0 ? Math.min(99, Math.floor(fr * 100 / ft)) + '%' : '—';
+    row.append(nm, sz, st, pc);
+    wrap.appendChild(row);
+  }
+  wrap.classList.remove('d-none');
+}
+
+// 进度条下方的信息行：聚合已下载/总大小 → 速度 → 百分比；
+// 多个 APK 并行下载、完成即保存，下方每个文件一行独立进度。
 function renderClientApkMeta(jj, read, total, pct) {
   const meta = $('#clientApkMeta');
   if (!meta) return;
@@ -404,17 +437,14 @@ function renderClientApkMeta(jj, read, total, pct) {
   const size = $('#clientApkSize');
   const speed = $('#clientApkSpeed');
   const pctEl = $('#clientApkPct');
+  const files = Array.isArray(jj.files) ? jj.files : [];
   if (name) {
-    if (jj.name) {
-      const suffix = jj.status !== 'done' && jj.count > 1 && jj.index > 0 ? ' (' + jj.index + '/' + jj.count + ')' : '';
-      name.textContent = jj.name + suffix;
-      name.title = jj.name;
-    } else {
-      name.textContent = '';
-      name.title = '';
-    }
+    // 多文件时文件名在各文件行里显示，聚合行不再重复拼长串。
+    name.textContent = files.length > 1 ? '' : (jj.name || '');
+    name.title = name.textContent;
     name.hidden = !name.textContent;
   }
+  renderClientApkFiles(files);
   if (size) size.textContent = total > 0
     ? apkMB(read) + ' / ' + apkMB(total) + ' MB'
     : (read > 0 ? apkMB(read) + ' MB' : '');
