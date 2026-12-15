@@ -140,7 +140,7 @@ func synologyProxies() (*url.URL, *url.URL) {
 	synoCache.Lock()
 	defer synoCache.Unlock()
 	fi, err := os.Stat(synologyProxyConfPath)
-	if err != nil || fi.IsDir() { // Docker 挂载不存在的源文件会建目录，按无配置处理
+	if err != nil || fi.IsDir() { // 读不到（非群晖未挂载等）跳过代理直连；目录为旧版挂载误建的残留，同样按无配置处理
 		synoCache.loaded, synoCache.httpP, synoCache.httpsP = false, nil, nil
 		return nil, nil
 	}
