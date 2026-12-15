@@ -4,9 +4,9 @@
 <title data-i18n="console_title">BB Cast 控制台</title><link rel="stylesheet" href="/web/lib/bootstrap.min.css"><link rel="stylesheet" href="/web/css/app.css"></head>
 <body><!-- @include partials/nav.html -->
 <div class="container-fluid py-3"><section id="tab-serveraddr">
-<strong class="bb-card-title" data-i18n="addr_devices">客户端服务器地址</strong><span id="addrMsg" class="small text-danger ms-2"></span>
+<strong class="bb-card-title" data-i18n="addr_devices">客户端服务器地址</strong>
 <div class="d-flex gap-2 align-items-center mt-2"><label class="small text-nowrap" for="addrGlobal" data-i18n="addr_global">全局修改</label><input id="addrGlobal" class="form-control form-control-sm" placeholder="https://example.com:23676"><button id="addrGlobalBtn" class="btn btn-sm btn-primary text-nowrap" data-i18n="addr_global_apply">下达全部设备</button></div>
-<div class="d-flex gap-2 align-items-center mt-2"><label class="small text-nowrap" data-i18n="addr_input">地址输入框</label><button id="addrGlobalShow" class="btn btn-sm btn-success text-nowrap" data-i18n="global_show_all">显示全部</button><button id="addrGlobalHide" class="btn btn-sm btn-danger text-nowrap" data-i18n="global_hide_all">隐藏全部</button></div>
+<div class="d-flex gap-2 align-items-center mt-2"><label class="small text-nowrap" data-i18n="addr_input">地址输入框</label><button id="addrGlobalShow" class="btn btn-sm btn-success text-nowrap" data-i18n="global_show_all">显示全部</button><button id="addrGlobalHide" class="btn btn-sm btn-danger text-nowrap" data-i18n="global_hide_all">隐藏全部</button><span id="addrMsg" class="small text-danger"></span></div>
 <div class="table-responsive mt-2"><table class="table table-sm table-hover align-middle" style="table-layout:fixed"><thead><tr>
 <th style="width:180px" data-i18n="cert_device">设备</th><th style="width:70px" data-i18n="cert_online">在线</th><th data-i18n="addr_current">当前地址</th>
 <th style="width:100px" data-i18n="addr_input">地址输入框</th><th data-i18n="addr_new">修改为</th></tr></thead>

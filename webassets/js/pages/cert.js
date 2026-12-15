@@ -215,22 +215,22 @@ async function load() {
   }
 }
 
-async function run(task, okKey, after, msgFn) {
+async function run(task, okKey, after, msgFn, msgSel = '#certMsg') {
   if (busy) return;
   busy = true;
   syncButtons();
   render(); // busy 期间每行补发/显隐按钮一并禁用，防重复点击
-  $('#certMsg').textContent = '';
+  $(msgSel).textContent = '';
   try {
     status = await task();
     render();
     if (after) after();
-    $('#certMsg').textContent = msgFn ? msgFn(status) : t(okKey) +
+    $(msgSel).textContent = msgFn ? msgFn(status) : t(okKey) +
       (status.pushed !== undefined
         ? '（' + (status.pushed > 0 ? t('cert_pushed_count', status.pushed) : t('cert_push_no_online')) + '）'
         : '');
   } catch (e) {
-    $('#certMsg').textContent = friendlyError(e);
+    $(msgSel).textContent = friendlyError(e);
   } finally {
     busy = false;
     render();
@@ -242,13 +242,13 @@ async function togglePick(d, shown) {
   pickPending.add(d.id);
   pickOptimistic.set(d.id, { shown: !shown, at: Date.now() });
   render(); // 立即变色变字
-  $('#certMsg').textContent = '';
+  $('#certPickMsg').textContent = '';
   try {
     status = await postData('/api/cert/pick', { id: d.id, certPick: !shown });
-    $('#certMsg').textContent = t('cert_pick_ok');
+    $('#certPickMsg').textContent = t('cert_pick_ok');
   } catch (e) {
     pickOptimistic.delete(d.id); // 失败回滚到实际上报状态
-    $('#certMsg').textContent = friendlyError(e);
+    $('#certPickMsg').textContent = friendlyError(e);
   } finally {
     pickPending.delete(d.id);
     render();
@@ -299,7 +299,7 @@ async function globalPick(shown) {
   (status?.devices || []).forEach(d => pickOptimistic.set(d.id, { shown, at: Date.now() }));
   render(); // 立即变色变字
   await run(async () => { try { return await postData('/api/cert/pick', { all: true, certPick: shown }); } catch (e) { pickOptimistic.clear(); throw e; } }, 'cert_pick_ok', null,
-    st => t('global_result', st.total ?? 0, st.sentCount ?? 0, st.offline ?? 0));
+    st => t('global_result', st.total ?? 0, st.sentCount ?? 0, st.offline ?? 0), '#certPickMsg');
 }
 $('#certPickGlobalShow').onclick = () => globalPick(true);
 $('#certPickGlobalHide').onclick = () => globalPick(false);
