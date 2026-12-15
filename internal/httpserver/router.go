@@ -215,6 +215,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !s.Web.ServeSetup(w, r) {
 			writeErr(w, http.StatusNotFound, "setup not found")
 		}
+	case path == "/favicon.ico":
+		// 浏览器标签图标：登录/初始化页未登录也要能取，不做鉴权。
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if !s.Web.Serve(w, r, "favicon.ico") {
+			writeErr(w, http.StatusNotFound, "not found")
+		}
 	case strings.HasPrefix(path, "/web/"):
 		name := strings.TrimPrefix(path, "/web/")
 		// 控制台页面模板同样要求登录，避免绕过路由直接打开 pages/*.html。

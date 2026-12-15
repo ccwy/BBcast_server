@@ -97,3 +97,32 @@ func TestLangFromRequest(t *testing.T) {
 		t.Fatalf("cookie should win, got %s", lang)
 	}
 }
+
+// favicon.ico 必须能以图标类型下发，且所有页面 head 都引用它。
+func TestFaviconServedAndLinked(t *testing.T) {
+	s := New("../../webassets")
+	rec := httptest.NewRecorder()
+	if !s.Serve(rec, httptest.NewRequest("GET", "/favicon.ico", nil), "favicon.ico") {
+		t.Fatal("favicon.ico 应可下发")
+	}
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/x-icon" {
+		t.Fatalf("favicon 响应异常：%d %s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if rec.Body.Len() == 0 {
+		t.Fatal("favicon 内容为空")
+	}
+	pages, err := filepath.Glob("../../webassets/pages/*.html")
+	if err != nil || len(pages) == 0 {
+		t.Fatalf("页面清单异常：%v %v", pages, err)
+	}
+	pages = append(pages, "../../webassets/login.html", "../../webassets/setup.html")
+	for _, p := range pages {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), `<link rel="icon" href="/favicon.ico"`) {
+			t.Errorf("%s 未引用 favicon", p)
+		}
+	}
+}
