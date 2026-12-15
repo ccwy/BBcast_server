@@ -178,6 +178,16 @@ func (s *Server) captureBrowserBack(deviceID string) {
 	g.mu.Unlock()
 }
 
+// dropDevice 删除设备时清其采集状态与待执行的兜底停止定时器：
+// 设备已断开吊销，定时器再触发也下发不了停止指令。
+func (s *Server) captureDropDevice(deviceID string) {
+	g := s.capture()
+	g.mu.Lock()
+	delete(g.states, deviceID)
+	g.cancelTimerLocked(deviceID)
+	g.mu.Unlock()
+}
+
 func (g *captureGuard) armTimerLocked(deviceID string) {
 	g.cancelTimerLocked(deviceID)
 	g.timers[deviceID] = time.AfterFunc(g.grace, func() { g.fire(deviceID) })

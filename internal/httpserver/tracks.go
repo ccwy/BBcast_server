@@ -149,6 +149,20 @@ func (m *TrackManager) Stop(tenantID, deviceID, trackID string) (store.LocationT
 	return store.LocationTrack{}, fmt.Errorf("轨迹不存在")
 }
 
+// DropDevice 删除设备时结束其录制中轨迹的采样会话（不等待反向地理编码，
+// 会话自行 finish 落库；DeleteDevice 事务已把 RECORDING 置 FINISHED 兜底）。
+func (m *TrackManager) DropDevice(deviceID string) {
+	m.mu.Lock()
+	sess := m.active[deviceID]
+	if sess != nil {
+		delete(m.active, deviceID)
+	}
+	m.mu.Unlock()
+	if sess != nil {
+		close(sess.stop)
+	}
+}
+
 func (m *TrackManager) attachLocked(t store.LocationTrack) *trackSession {
 	sess := &trackSession{
 		mgr:       m,

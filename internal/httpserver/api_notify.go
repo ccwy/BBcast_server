@@ -224,6 +224,13 @@ func dropPendingNotify(deviceID string) int {
 	return n
 }
 
+// dropNotifySettings 删除设备时清其弹窗设置内存缓存。
+func dropNotifySettings(deviceID string) {
+	notifySettingsMu.Lock()
+	delete(notifySettingsMem, deviceID)
+	notifySettingsMu.Unlock()
+}
+
 var (
 	notifyDeliverMu  sync.Mutex
 	notifyDelivering = map[string]bool{}

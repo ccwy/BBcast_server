@@ -45,6 +45,13 @@ func MarkCertRotated(deviceID, fingerprint string) {
 	certAckMu.Unlock()
 }
 
+// dropCertAck 删除设备时清其换证确认内存状态。
+func dropCertAck(deviceID string) {
+	certAckMu.Lock()
+	delete(certAcks, deviceID)
+	certAckMu.Unlock()
+}
+
 // certOwnerOnly 证书 API 全部 owner-only；POST 另加同源校验防 CSRF：
 // Origin 存在时 host 必须等于 r.Host，Sec-Fetch-Site=cross-site 拒绝；
 // 非浏览器请求无 Origin 放行。

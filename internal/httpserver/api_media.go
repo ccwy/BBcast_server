@@ -167,6 +167,20 @@ func detachMediaChunkLocked(id string) *mediaUpload {
 	return up
 }
 
+// dropMediaChunksForDevice 删除设备时清其未完成分片上传缓冲与临时文件。
+func dropMediaChunksForDevice(deviceID string) int {
+	mediaChunkMu.Lock()
+	defer mediaChunkMu.Unlock()
+	n := 0
+	for id, up := range mediaChunks {
+		if up.deviceID == deviceID {
+			deleteMediaChunkLocked(id)
+			n++
+		}
+	}
+	return n
+}
+
 func expireMediaChunksLocked(now time.Time) {
 	for id, up := range mediaChunks {
 		if now.Sub(up.updated) > 30*time.Minute {

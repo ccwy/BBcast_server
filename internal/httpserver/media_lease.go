@@ -147,6 +147,32 @@ func (s *mediaLeaseStore) dropTaskLocked(id string) string {
 	return t.TempPath
 }
 
+// DropDevice 删除设备时撤销其全部上传任务与租约并清临时文件：
+// 设备已吊销，不能再拿旧租约往服务端上传。返回清理的任务数。
+func (s *mediaLeaseStore) DropDevice(deviceID string) int {
+	var paths []string
+	s.mu.Lock()
+	n := 0
+	for id, t := range s.tasks {
+		if t.DeviceID == deviceID {
+			if p := s.dropTaskLocked(id); p != "" {
+				paths = append(paths, p)
+			}
+			n++
+		}
+	}
+	for h, l := range s.leases {
+		if l.DeviceID == deviceID {
+			delete(s.leases, h)
+		}
+	}
+	s.mu.Unlock()
+	for _, p := range paths {
+		_ = os.Remove(p)
+	}
+	return n
+}
+
 // Validate 校验租约并顺带续约。它是所有设备上传请求的第一道门禁：
 // 校验失败时调用方必须直接拒绝，不能先创建临时文件或读取 body。
 func (s *mediaLeaseStore) Validate(token, deviceID, action string) (mediaTask, error) {

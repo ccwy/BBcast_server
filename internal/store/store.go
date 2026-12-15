@@ -509,8 +509,11 @@ func (s *Store) EnrollDevice(d Device, maxDevices int) (out Device, created bool
 }
 
 // DeleteDevice 删除设备时同步吊销：保留 devices 行作为墓碑并把 revoked 置 1，
-// 这样同一把公钥再次入网会被 handleEnroll 拒绝；同时清空安装记录、服务器地址
-// 修改记录和内存定位。
+// 这样同一把公钥再次入网会被 handleEnroll 拒绝；同时在同一事务内清理该设备
+// 全部待发指令与相关记录——推送/升级排队记录、服务器地址修改记录、地址/证书
+// 显隐与诊断/开机自启期望值、待下发的服务器地址，录制中的轨迹直接结束
+// （历史轨迹保留），并清内存定位与推送缓存。设备离线时这些指令永远下发不了，
+// 不随删除清理就会一直挂在墓碑行上。
 // 删除的不只是列表项，服务端从此不再接受这把设备公钥。
 func (s *Store) DeleteDevice(id string) error {
 	s.devWriteMu.Lock()
@@ -527,7 +530,19 @@ func (s *Store) DeleteDevice(id string) error {
 		tx.Rollback()
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE devices SET revoked=1, online=0 WHERE id=?`, id); err != nil {
+	// 录制中的轨迹随删除结束：设备已吊销不会再上报定位，留 RECORDING 会让
+	// 服务重启后 Resume 继续给已删设备采样。历史轨迹与采样点保留。
+	if _, err := tx.Exec(`UPDATE location_tracks SET status=?, ended_at=? WHERE device_id=? AND status=?`,
+		TrackFinished, timeToMs(time.Now()), id, TrackRecording); err != nil {
+		tx.Rollback()
+		return err
+	}
+	// 期望值/待下发配置全部重置为未设置：诊断入口、开机自启期望、服务器地址、
+	// 地址输入框显隐、证书导入显隐。墓碑只保留身份与吊销标记。
+	if _, err := tx.Exec(`UPDATE devices SET revoked=1, online=0,
+		diag_off=1, diag_set=0, auto_start=-1, auto_start_desired=0, auto_start_pending=0,
+		server_addr='', addr_input_show=0, addr_input_set=0, cert_pick_show=0, cert_pick_set=0
+		WHERE id=?`, id); err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -543,6 +558,11 @@ func (s *Store) DeleteDevice(id string) error {
 	if d, ok := s.devices[id]; ok {
 		d.Revoked = true
 		d.Online = false
+		d.DiagOff, d.DiagSet = true, false
+		d.AutoStart, d.AutoStartDesired, d.AutoStartPending = -1, false, false
+		d.ServerAddr = ""
+		d.AddrInputShow, d.AddrInputSet = false, false
+		d.CertPickShow, d.CertPickSet = false, false
 		s.devices[id] = d
 	}
 	s.devMu.Unlock()

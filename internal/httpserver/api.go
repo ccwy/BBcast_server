@@ -862,6 +862,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, sess *au
 
 // handleDeviceDelete 删除设备：在线则断开，并在同一操作里吊销该设备公钥。
 // 设备行保留为墓碑，前端列表通过 revoked 过滤，不再出现。
+// 待发指令随删除一并清理：落库部分（推送排队/期望值/地址）在 DeleteDevice
+// 事务内，内存部分（通知待发队列/弹窗设置/换证确认/采集守卫/上传租约与
+// 分片/轨迹采样会话）在此同步清，避免离线设备的指令永远挂着下发不了。
 func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -887,6 +890,17 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 	if err := s.St.DeleteDevice(req.ID); err != nil {
 		writeErr(w, http.StatusInternalServerError, "删除设备失败")
 		return
+	}
+	pendingNotify := dropPendingNotify(req.ID)
+	dropNotifySettings(req.ID)
+	dropCertAck(req.ID)
+	s.captureDropDevice(req.ID)
+	leaseTasks := mediaLeases.DropDevice(req.ID)
+	chunks := dropMediaChunksForDevice(req.ID)
+	s.tracks().DropDevice(req.ID)
+	if pendingNotify > 0 || leaseTasks > 0 || chunks > 0 {
+		log.Printf("[设备] 删除设备 %s，清理待发通知 %d 条、上传任务 %d 个、分片缓冲 %d 个",
+			req.ID, pendingNotify, leaseTasks, chunks)
 	}
 	s.St.Audit("device.revoke", map[string]any{"deviceId": req.ID})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revoked": true})
