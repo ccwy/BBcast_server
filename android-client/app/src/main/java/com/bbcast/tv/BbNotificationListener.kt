@@ -9,11 +9,6 @@ import android.service.notification.StatusBarNotification
  * 存入 NotifyStore 内存列表供网页实时查看/清理/复制。不落盘，进程重启清空。
  */
 class BbNotificationListener : NotificationListenerService() {
-    // 读取计数节流汇总：每条通知不写日志，避免刷屏；每分钟最多一条汇总
-    private var readCount = 0
-    private var suppressedCount = 0
-    private var lastSummaryAt = 0L
-
     override fun onListenerConnected() {
         NotifyStore.setListener(this)
         // 敏感通知授予后等这次重绑确认才算生效（Perms 记成功日志）
@@ -75,14 +70,7 @@ class BbNotificationListener : NotificationListenerService() {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
         } catch (_: Exception) { sbn.packageName }
         if (!NotifyStore.add(NotifyStore.Item(sbn.key, sbn.packageName, app, title, body, sbn.postTime))) {
-            suppressedCount++
             return 2
-        }
-        readCount++
-        val now = System.currentTimeMillis()
-        if (now - lastSummaryAt >= 60_000) {
-            lastSummaryAt = now
-            Diag.log("[通知] 通知栏读取汇总 累计=$readCount 条 抑制已清理累计=$suppressedCount 条（节流，每分钟一条）")
         }
         return 1
     }
