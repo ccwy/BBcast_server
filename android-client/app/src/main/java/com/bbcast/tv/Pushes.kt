@@ -657,7 +657,7 @@ object Pushes {
         // 落到 /data/local/tmp 再 pm install，装完删临时文件。
         val tmp = "/data/local/tmp/bbcast-push-${f.nameWithoutExtension}.apk"
         val script = "cat > $tmp && chmod 644 $tmp && pm install -r $tmp; rc=\$?; rm -f $tmp; exit \$rc"
-        val proc = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+        val proc = ProcessBuilder(Root.suCommand(), "-c", script).redirectErrorStream(true).start()
         p.rootProc = proc
         if (p.cancelled) proc.destroy()
         val writer = thread {
@@ -681,9 +681,11 @@ object Pushes {
         p.rootProc = null
         if (ok || out.contains("Failure", ignoreCase = true)) Root.noteGranted(app)
         Diag.log("[推送] root 静默安装输出：${if (finished) out.trim().take(500) else "超时（su 未响应/授权未确认）"}")
-        // pm 的 Failure[...] 是安装失败（su 已通）；其余失败（denied/静默拒绝无输出/超时）
-        // 都是 su 没通，记 denied 不再自动尝试，避免每次安装都弹授权框。取消不记。
-        if (!ok && !p.cancelled && !out.contains("Failure", ignoreCase = true)) {
+        // denied 只认明确拒绝证据（输出含 denied/not allowed）。超时（大包喂包/pm 慢装）、
+        // 磁盘满、脚本错误、静默无输出都不是拒绝，记 denied 会永久关掉自动 root 安装，
+        // 只能手动点 Root 行恢复，代价不对等。取消不记。
+        val denied = listOf("denied", "not allowed").any { out.contains(it, ignoreCase = true) }
+        if (!ok && !p.cancelled && denied) {
             Root.noteDenied(app)
         }
         ok

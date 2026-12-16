@@ -142,6 +142,7 @@ object Adb {
     private const val PREF = "adb_permission"
     private const val KEY_AUTHORIZED = "authorized"
     private const val KEY_PORT = "port"
+    private const val KEY_PORT_VER = "port_ver"
 
     @Volatile private var lastAuthorized = false
     @Volatile private var lastAuthError: String? = null
@@ -192,9 +193,16 @@ object Adb {
         val now = System.currentTimeMillis()
         if (portChecked && now - lastPortAt < PORT_CACHE_MS) return lastPortOk
         lastPortAt = now
-        val saved = prefs(ctx).getInt(KEY_PORT, 5555)
-        // 顺序：经典 5555 先探（通了就不必等 mDNS）；无线连接端口每次开关都随机变，
-        // 现发现的排在保存的旧端口前面，旧端口只作兜底。
+        // 旧版可能把无线配对端口存进 port，与合法连接端口无法区分：无版本标记的
+        // 非 5555 存量一律清掉，下次靠重新发现，不拿配对端口当连接端口打。
+        var saved = prefs(ctx).getInt(KEY_PORT, 5555)
+        if (prefs(ctx).getInt(KEY_PORT_VER, 0) < 2) {
+            if (saved != 5555) saved = 5555
+            prefs(ctx).edit().putInt(KEY_PORT, saved).putInt(KEY_PORT_VER, 2).apply()
+        }
+        // 顺序：经典 5555 先探；无线连接端口每次开关都随机变，现发现的排在保存的
+        // 旧端口前面，旧端口只作兜底。5555 通了也要发现无线（已配对时）：5555
+        // 端口通不等于已授权，授权探测/连接失败时要能交叉回退无线通道。
         val candidates = linkedSetOf<Pair<String, Int>>()
         candidates.add("127.0.0.1" to 5555)
         fun tcpOk(host: String, port: Int): Boolean = try {
@@ -203,8 +211,14 @@ object Adb {
         } catch (_: Exception) {
             false
         }
-        if (!tcpOk("127.0.0.1", 5555) && discoverWireless && WirelessAdb.supported()) {
-            WirelessAdb.discoverConnect(ctx, discoverTimeoutMs)?.let { candidates.add(it.host to it.port) }
+        val usbOk = tcpOk("127.0.0.1", 5555)
+        if (discoverWireless && WirelessAdb.supported() && WirelessAdb.isWirelessDebuggingEnabled(ctx)) {
+            // 5555 已通时发现只为回退备好地址，不必等满超时
+            val timeout = if (usbOk) minOf(discoverTimeoutMs, 3_000L) else discoverTimeoutMs
+            WirelessAdb.discoverConnect(ctx, timeout)?.let {
+                candidates.add(it.host to it.port)
+                if (WirelessAdb.isPaired(ctx)) WirelessAdb.remember(ctx, it.host, it.port)
+            }
         }
         if (saved != 5555) candidates.add(WirelessAdb.savedHost(ctx) to saved)
         if (activePort != 5555) candidates.add(activeHost to activePort)
@@ -213,7 +227,7 @@ object Adb {
             if (!tcpOk(host, port)) continue
             activeHost = host
             activePort = port
-            if (saved != port) prefs(ctx).edit().putInt(KEY_PORT, port).apply()
+            if (saved != port) prefs(ctx).edit().putInt(KEY_PORT, port).putInt(KEY_PORT_VER, 2).apply()
             // 无线端口探通就刷新保存值，下次 connect() 直接用，不必再等发现
             if (port != 5555 && WirelessAdb.isPaired(ctx)) WirelessAdb.remember(ctx, host, port)
             lastPortOk = true
@@ -407,7 +421,9 @@ object Adb {
                 lastAuthError = message
                 portChecked = true
                 lastPortOk = true
-                if (e is WirelessAuthException) WirelessAdb.forget(ctx)
+                // 认证失败不清配对：可能是打错端口/误连其他设备，清掉连接地址重新发现即可，
+                // 配对记录清了就必须重新输配对码，代价不对等。
+                if (e is WirelessAuthException) WirelessAdb.clearEndpoint(ctx)
             }
             e is AdbConnectException && message.contains("Failed to connect") -> {
                 portChecked = true
@@ -783,71 +799,111 @@ object Adb {
     }
 
     /**
-     * 连接 ADB。Android 12+ 且已完成无线配对、端口不是 5555 时走 TLS 无线通道；
-     * 其余情况保持 Dadb 经典通道（USB / adb tcpip 5555）。
+     * 连接 ADB，USB(5555)/无线 TLS 两通道交叉回退：优先通道由 probePort 选出的
+     * activePort 决定（5555 走 Dadb、随机端口走无线），失败后自动试另一条。
+     * 任一通道开关关/端口轮换/未授权都不再单点卡死虚拟屏、内录、shell。
      */
     @Synchronized
     private fun connect(ctx: Context, readTimeoutMs: Int = 30_000): AdbTransport {
-        if (WirelessAdb.supported() && WirelessAdb.isPaired(ctx)) {
-            if (activePort == 5555) {
-                val saved = WirelessAdb.savedPort(ctx)
-                if (saved > 0 && saved != 5555) {
-                    activePort = saved
-                    activeHost = WirelessAdb.savedHost(ctx)
-                } else {
-                    // 没有保存的连接端口（如刚配对完发现失败）：先发现再决定走哪条通道，
-                    // 不能直接掉到 Dadb 5555，无线随机端口上 Dadb 握手必失败。
-                    WirelessAdb.discoverConnect(ctx, 5_000)?.let {
-                        activeHost = it.host
-                        activePort = it.port
-                        WirelessAdb.remember(ctx, it.host, it.port)
+        val paired = WirelessAdb.supported() && WirelessAdb.isPaired(ctx)
+
+        fun tryWireless(host: String, port: Int): AdbTransport {
+            var last: Exception? = null
+            for (h in listOf(host, "127.0.0.1").distinct()) {
+                try {
+                    return WirelessAdb.connect(ctx, h, port).also {
+                        activeHost = h
+                        activePort = port
+                        transport = it
                     }
+                } catch (e: Exception) {
+                    last = e
+                    Diag.log("[ADB] 无线连接 $h:$port 失败：${e.message ?: e.javaClass.simpleName}")
                 }
             }
-            if (activePort != 5555) {
-                fun tryWireless(): AdbTransport {
-                    var last: Exception? = null
-                    for (host in listOf(activeHost, "127.0.0.1").distinct()) {
-                        try {
-                            return WirelessAdb.connect(ctx, host, activePort).also {
-                                activeHost = host
-                                transport = it
-                            }
-                        } catch (e: Exception) {
-                            last = e
-                            Diag.log("[ADB] 无线连接 $host:$activePort 失败：${e.message ?: e.javaClass.simpleName}")
-                        }
-                    }
-                    transport = null
-                    throw last ?: IOException("无线 ADB 连接失败")
-                }
+            transport = null
+            throw last ?: IOException("无线 ADB 连接失败")
+        }
+
+        /** 无线通道整段尝试：已知地址 → 失败重新发现端口再试；认证被拒清地址不清配对。 */
+        fun connectWireless(): AdbTransport {
+            var endpoint: Pair<String, Int>? = when {
+                activePort != 5555 -> activeHost to activePort
+                WirelessAdb.savedPort(ctx) > 0 -> WirelessAdb.savedHost(ctx) to WirelessAdb.savedPort(ctx)
+                else -> WirelessAdb.discoverConnect(ctx, 5_000)?.let { it.host to it.port }
+            }
+            var last: Exception? = null
+            // 最多两轮：第一轮已知/现发现地址，非认证失败再重新发现一轮（端口轮换）
+            for (round in 0..1) {
+                val ep = endpoint ?: break
                 try {
-                    return tryWireless()
+                    return tryWireless(ep.first, ep.second).also {
+                        WirelessAdb.remember(ctx, ep.first, ep.second)
+                    }
                 } catch (e: Exception) {
-                    // 认证被拒是真问题，不重发现；其余多半是无线端口已轮换（开关/重启/换 WiFi），
-                    // 重新发现当前端口再试一次，虚拟屏/内录等 exec 路径不经 authorize 也能自恢复。
-                    if (e is WirelessAuthException) throw e
-                    val endpoint = WirelessAdb.discoverConnect(ctx, 5_000)
-                    if (endpoint == null || (endpoint.host == activeHost && endpoint.port == activePort)) throw e
-                    Diag.log("[ADB] 无线端口已变化，重新发现 ${endpoint.host}:${endpoint.port} 后重试")
-                    activeHost = endpoint.host
-                    activePort = endpoint.port
-                    WirelessAdb.remember(ctx, endpoint.host, endpoint.port)
-                    return tryWireless()
+                    last = e
+                    if (e is WirelessAuthException) {
+                        WirelessAdb.clearEndpoint(ctx)
+                        break
+                    }
+                    if (round == 1) break
+                    val found = WirelessAdb.discoverConnect(ctx, 5_000)
+                    if (found == null || (found.host == ep.first && found.port == ep.second)) break
+                    Diag.log("[ADB] 无线端口已变化，重新发现 ${found.host}:${found.port} 后重试")
+                    endpoint = found.host to found.port
+                }
+            }
+            throw last ?: IOException("未发现无线调试连接端口")
+        }
+
+        fun connectUsb(): AdbTransport {
+            val priv = File(ctx.filesDir, "adbkey")
+            val pub = File(ctx.filesDir, "adbkey.pub")
+            if (!priv.exists()) AdbKeyPair.generate(priv, pub)
+            // 读超时 30 秒：首次连接要等用户在设备上点“允许”；拒绝或没人点时报错，不无限等待
+            return try {
+                val d = Dadb.create("127.0.0.1", 5555, AdbKeyPair.read(priv, pub), 3000, readTimeoutMs)
+                DadbTransport(d).also {
+                    activeHost = "127.0.0.1"
+                    activePort = 5555
+                    transport = it
+                }
+            } catch (e: Exception) {
+                transport = null
+                Diag.log("[ADB] 连接 127.0.0.1:5555 失败：${e.message ?: e.javaClass.simpleName}")
+                throw e
+            }
+        }
+
+        // 两通道都失败时优先抛认证拒绝：授权证据确实失效，状态应变未授权；
+        // 只抛端口不通会把“被拒”误报成“端口未监听”。
+        fun pickError(first: Exception, second: Exception): Exception =
+            if (first is AdbAuthException || first is WirelessAuthException) first else second
+
+        val preferWireless = paired && activePort != 5555
+        if (preferWireless) {
+            try {
+                return connectWireless()
+            } catch (e: Exception) {
+                if (!debugEnabled(ctx)) throw e
+                Diag.log("[ADB] 无线通道失败，回退 USB 5555 通道")
+                try {
+                    return connectUsb()
+                } catch (e2: Exception) {
+                    throw pickError(e, e2)
                 }
             }
         }
-        val priv = File(ctx.filesDir, "adbkey")
-        val pub = File(ctx.filesDir, "adbkey.pub")
-        if (!priv.exists()) AdbKeyPair.generate(priv, pub)
-        // 读超时 30 秒：首次连接要等用户在设备上点“允许”；拒绝或没人点时报错，不无限等待
-        return try {
-            val d = Dadb.create("127.0.0.1", activePort, AdbKeyPair.read(priv, pub), 3000, readTimeoutMs)
-            DadbTransport(d).also { transport = it }
+        try {
+            return connectUsb()
         } catch (e: Exception) {
-            transport = null
-            Diag.log("[ADB] 连接 127.0.0.1:$activePort 失败：${e.message ?: e.javaClass.simpleName}")
-            throw e
+            if (!paired) throw e
+            Diag.log("[ADB] USB 5555 通道失败，回退无线通道")
+            try {
+                return connectWireless()
+            } catch (e2: Exception) {
+                throw pickError(e, e2)
+            }
         }
     }
 }

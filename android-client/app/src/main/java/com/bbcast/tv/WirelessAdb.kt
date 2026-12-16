@@ -75,6 +75,7 @@ internal object WirelessAdb {
     private const val KEY_PAIRED = "wireless_paired"
     private const val KEY_HOST = "wireless_host"
     private const val KEY_PORT = "wireless_port"
+    private const val KEY_ENDPOINT_VER = "wireless_endpoint_ver"
     private const val PAIRING_SERVICE = "_adb-tls-pairing._tcp"
     private const val CONNECT_SERVICE = "_adb-tls-connect._tcp"
 
@@ -100,18 +101,42 @@ internal object WirelessAdb {
             File(ctx.filesDir, "adbkey.pub").isFile
     }
 
-    fun savedHost(ctx: Context): String =
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_HOST, "127.0.0.1") ?: "127.0.0.1"
+    /**
+     * 旧版 pair() 把配对端口误存进连接端口字段，与合法连接端口无法区分。
+     * 无版本标记的存量地址一律清掉（只清地址、保留已配对），下次重新发现连接端口；
+     * remember() 写入的地址带版本标记，不受影响。
+     */
+    private fun migrateLegacyEndpoint(ctx: Context) {
+        val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        if (p.getInt(KEY_ENDPOINT_VER, 0) >= 2) return
+        p.edit().remove(KEY_HOST).remove(KEY_PORT).putInt(KEY_ENDPOINT_VER, 2).apply()
+    }
 
-    fun savedPort(ctx: Context): Int =
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getInt(KEY_PORT, 0)
+    fun savedHost(ctx: Context): String {
+        migrateLegacyEndpoint(ctx)
+        return ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_HOST, "127.0.0.1") ?: "127.0.0.1"
+    }
+
+    fun savedPort(ctx: Context): Int {
+        migrateLegacyEndpoint(ctx)
+        return ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getInt(KEY_PORT, 0)
+    }
 
     fun remember(ctx: Context, host: String, port: Int) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putString(KEY_HOST, host)
             .putInt(KEY_PORT, port)
+            .putInt(KEY_ENDPOINT_VER, 2)
             .putBoolean(KEY_PAIRED, true)
             .apply()
+    }
+
+    /** 只清连接地址、保留配对：端口轮换/认证失败后重新发现，不必重新配对。 */
+    fun clearEndpoint(ctx: Context) {
+        val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        if (!p.contains(KEY_HOST) && !p.contains(KEY_PORT)) return
+        Diag.log("[ADB] 已清除无线连接地址（配对保留），下次重新发现端口")
+        p.edit().remove(KEY_HOST).remove(KEY_PORT).apply()
     }
 
     /** 只记已配对，不写连接地址：配对端口与连接端口是两个随机端口，混存会让后续连接一直打配对端口。 */
@@ -143,10 +168,10 @@ internal object WirelessAdb {
         if (propPort > 0 && tcpConnectable("127.0.0.1", propPort)) {
             return Endpoint("127.0.0.1", propPort)
         }
+        // fail-closed：本机 IP 枚举不到时只认回环，绝不放行局域网其他设备的无线调试，
+        // 误连认证失败会污染自己的授权/配对状态。
         val own = ownIps(ctx)
-        return discover(ctx, CONNECT_SERVICE, timeoutMs) { host ->
-            own.isEmpty() || host in own
-        }
+        return discover(ctx, CONNECT_SERVICE, timeoutMs) { host -> host in own }
     }
 
     /** adbd 启动 TLS 服务时写的端口属性；普通 App 可能被 SELinux 挡住读不到，读不到返回 0 走 mDNS。 */
@@ -162,16 +187,18 @@ internal object WirelessAdb {
     }.getOrDefault(false)
 
     /** 本机各网卡 IP，用于过滤 mDNS 里其他设备的无线调试服务。 */
-    private fun ownIps(ctx: Context): Set<String> = runCatching {
-        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return emptySet()
+    private fun ownIps(ctx: Context): Set<String> {
         val ips = mutableSetOf("127.0.0.1", "::1")
-        for (n in cm.allNetworks) {
-            cm.getLinkProperties(n)?.linkAddresses?.forEach { la ->
-                la.address?.hostAddress?.substringBefore('%')?.let { ips.add(it) }
+        runCatching {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return@runCatching
+            for (n in cm.allNetworks) {
+                cm.getLinkProperties(n)?.linkAddresses?.forEach { la ->
+                    la.address?.hostAddress?.substringBefore('%')?.let { ips.add(it) }
+                }
             }
         }
-        ips
-    }.getOrDefault(emptySet())
+        return ips
+    }
 
     @android.annotation.TargetApi(Build.VERSION_CODES.S)
     private fun discover(

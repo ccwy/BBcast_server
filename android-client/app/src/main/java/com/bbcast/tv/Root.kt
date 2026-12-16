@@ -32,16 +32,35 @@ object Root {
             runCatching { State.valueOf(it) }.getOrNull()
         }
 
+    // Magisk / KernelSU / APatch 的 su 位置；/data/adb 下的可能被 SELinux 挡住看不见，
+    // 看得见时用完整路径执行（PATH 里未必有），看不见仍靠 PATH 里的 su 兜底。
+    private val SU_PATHS = listOf(
+        "/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su",
+        "/debug_ramdisk/su",
+        "/data/adb/ksu/bin/su", "/data/adb/ap/bin/su",
+    )
+
+    // 只作 root 存在证据、不能当 su 执行（magisk 本体不认 -c），不进 suPath
+    private val SU_DETECT_ONLY = listOf("/data/adb/magisk/magisk")
+
+    @Volatile private var suPath: String? = null
+
     /** su 探测带 60 秒缓存：启动后才装 Magisk/刷入 root 也能刷新，不必重启进程 */
     fun suPresent(force: Boolean = false): Boolean {
         val now = System.currentTimeMillis()
         if (force || now - suCheckedAt >= SU_RECHECK_MS) {
-            val paths = listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su", "/data/adb/magisk/magisk") +
-                (System.getenv("PATH")?.split(":")?.map { "$it/su" } ?: emptyList())
-            suPresent = paths.any { File(it).exists() }
+            val paths = SU_PATHS + (System.getenv("PATH")?.split(":")?.map { "$it/su" } ?: emptyList())
+            suPath = paths.firstOrNull { File(it).exists() }
+            suPresent = suPath != null || SU_DETECT_ONLY.any { File(it).exists() }
             suCheckedAt = now
         }
         return suPresent
+    }
+
+    /** 实际执行的 su 命令：探测到的完整路径优先，否则退回 PATH 查找的 "su"。 */
+    fun suCommand(): String {
+        suPresent()
+        return suPath ?: "su"
     }
 
     fun state(ctx: Context): State = when {
@@ -75,7 +94,7 @@ object Root {
         val appCtx = ctx.applicationContext
         thread {
             try {
-                val proc = ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start()
+                val proc = ProcessBuilder(suCommand(), "-c", "id").redirectErrorStream(true).start()
                 val out = StringBuilder()
                 val reader = thread {
                     try { proc.inputStream.bufferedReader().forEachLine { out.append(it) } } catch (_: Exception) {}
@@ -84,15 +103,21 @@ object Root {
                 if (!finished) proc.destroyForcibly()
                 reader.join(2000)
                 val ok = finished && proc.exitValue() == 0 && out.contains("uid=0")
-                if (ok) {
-                    noteGranted(appCtx)
-                    Diag.log("[权限] Root 已授权")
-                } else {
-                    noteDenied(appCtx)
-                    Diag.log("[权限] Root 授权失败：${out.toString().trim().take(200).ifEmpty { "被拒绝或超时" }}")
+                when {
+                    ok -> {
+                        noteGranted(appCtx)
+                        Diag.log("[权限] Root 已授权")
+                    }
+                    // 超时只是用户没来得及点弹窗，不等于拒绝：不记 denied，
+                    // 否则静默安装自动路径被误关。状态保持原样，下次可再请求。
+                    !finished -> Diag.log("[权限] Root 授权超时未确认，未记拒绝")
+                    else -> {
+                        noteDenied(appCtx)
+                        Diag.log("[权限] Root 授权失败：${out.toString().trim().take(200).ifEmpty { "被拒绝" }}")
+                    }
                 }
             } catch (e: Exception) {
-                noteDenied(appCtx)
+                // su 进程起不来（不存在/不可执行）不是用户拒绝，不记 denied
                 Diag.log("[权限] Root 授权失败：${e.message}")
             } finally {
                 requesting.set(false)
