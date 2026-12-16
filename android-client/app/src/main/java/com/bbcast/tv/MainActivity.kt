@@ -616,6 +616,16 @@ class MainActivity : Activity() {
                 }
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
+                    // 授权成功自动返回桌面：开机/服务端拉起授权后不留在客户端页面。
+                    // 延时等采集服务 onStartCommand 在前台执行完（Android 14 mediaProjection
+                    // 前台服务要求），再把任务退到后台；moveTaskToBack 不销毁页面，
+                    // 回桌面后采集授权保留在 ScreenCaptureService。
+                    window.decorView.postDelayed({
+                        if (!isFinishing && !isDestroyed) {
+                            Diag.log("[权限] 屏幕采集授权成功，自动返回桌面")
+                            moveTaskToBack(true)
+                        }
+                    }, 500)
                 } catch (e: Exception) {
                     // Android 14 在后台启动 mediaProjection 前台服务会被拒绝，记录原因而不是直接崩溃
                     Diag.log("[权限] 启动屏幕采集服务失败：${e.javaClass.simpleName}: ${e.message}")
