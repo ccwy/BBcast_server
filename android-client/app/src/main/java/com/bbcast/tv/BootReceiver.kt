@@ -44,22 +44,28 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
         Diag.log("收到 ${intent.action}，启动网页服务")
+        // 开机/覆盖升级后屏幕采集授权随进程消失。任务必须交给 Agent 常驻服务：
+        // BroadcastReceiver 的生命周期在 onReceive 返回后即结束，Handler 延时任务
+        // 可能随进程回收丢失；且开机瞬间无障碍常尚未绑定，按当时状态判断会静默跳过。
+        // 看门狗闹钟也走本接收器（每 15 分钟），不得误当开机反复弹授权
+        val source = when (intent.action) {
+            Intent.ACTION_MY_PACKAGE_REPLACED -> "覆盖升级"
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_LOCKED_BOOT_COMPLETED,
+            "android.intent.action.QUICKBOOT_POWERON", "com.htc.intent.action.QUICKBOOT_POWERON" -> "开机"
+            Intent.ACTION_USER_PRESENT -> "开机解锁"
+            else -> null
+        }
         val svc = Intent(ctx, AgentService::class.java)
+        if (source != null) svc.putExtra(AgentService.EXTRA_SCREEN_CONSENT_SOURCE, source)
+        var started = false
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(svc) else ctx.startService(svc)
+            started = true
         } catch (e: Exception) {
             Diag.log("拉起 Agent 服务失败：${e.javaClass.simpleName} ${e.message}")
         }
+        if (started && source != null) Diag.log("[权限] $source 屏幕采集授权任务已交给 Agent 等待无障碍绑定")
         // 重置周期看门狗，形成「被杀→闹钟→拉起→再布防」的自维持保活循环
         KeepAlive.scheduleWatchdog(ctx)
-        // 开机/覆盖升级后屏幕采集授权随进程消失：无障碍已开启时自动拉起客户端
-        // 请求授权并由无障碍自动确认（安卓 9 直接拉，10+ 悬浮窗/全屏通知）；
-        // 无障碍未开启不弹窗打扰，等服务端触发或手动授权。延迟几秒等系统就绪。
-        if (Setup.accessibilityOn(ctx)) {
-            val appCtx = ctx.applicationContext
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                Perms.requestScreenConsent(appCtx, "开机")
-            }, 5000)
-        }
     }
 }

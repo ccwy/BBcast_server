@@ -382,7 +382,8 @@ object Perms {
 
     private const val SCREEN_CONSENT_CHANNEL = "bbcast-screen-consent"
     private const val SCREEN_CONSENT_NOTIF_ID = 4201
-    @Volatile private var lastScreenConsentAt = 0L
+    // 初值负 60 秒：开机后 elapsedRealtime 还小，首次请求不被冷却误挡
+    @Volatile private var lastScreenConsentAt = -60_000L
 
     /**
      * 无屏幕采集授权时拉起客户端页面请求授权（开机/服务端触发共用）：

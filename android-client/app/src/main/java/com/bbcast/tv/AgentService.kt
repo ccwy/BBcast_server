@@ -41,6 +41,9 @@ class AgentService : Service() {
         },
     )
     private var client: AgentClient? = null
+    private var screenConsentJob: Job? = null
+    // 初值负 5 分钟：开机后 elapsedRealtime 还小，首次排队不被去重误挡
+    @Volatile private var screenConsentScheduledAt = -5 * 60_000L
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
     /** 握手看门狗：connect 后 15 秒未收到 welcome 验签成功即判失败重连，防 connecting 守卫永久卡死 */
@@ -107,6 +110,14 @@ class AgentService : Service() {
         registerNetwork()
         AudioPlayer.setWatchdogEnabled(Watchdogs.enabled(this, Watchdogs.AUDIO))
         restoreAccessibility()
+        // 开机广播可能未送达，Agent 也可能由持久化任务/无障碍绑定拉起（这些路径
+        // 不带开机广播 extra）：开机 20 分钟内进程启动即排屏幕采集授权任务兜底。
+        // 保活/开机自启任一关闭时不自动弹（手动打开客户端不算开机自启）。
+        val sinceBootMs = android.os.SystemClock.elapsedRealtime()
+        if (sinceBootMs <= 20 * 60_000L &&
+            Watchdogs.enabled(this, Watchdogs.KEEP_ALIVE) && AutoStart.enabled(this)) {
+            scheduleScreenConsentAfterBoot("开机", "Agent 启动距开机 ${sinceBootMs / 1000} 秒")
+        }
         // 保活（跨 Android 6~17）：部署周期看门狗+持久化 Job。
         // 电池优化白名单改在 MainActivity 前台申请，后台 startActivity 会被拦截。
         // 手动打开 App 启动 Agent 不受保活开关拦；但开关关时不布防、并撤销旧残留 Job，
@@ -795,6 +806,52 @@ class AgentService : Service() {
         if (!ok || !ok2) Diag.log("[无障碍] 写系统设置失败（putString=$ok putInt=$ok2）")
     }
 
+    /**
+     * 开机/覆盖升级后恢复屏幕采集授权：等无障碍服务真正绑定后再拉起授权页，
+     * 由无障碍自动确认。旧实现开机瞬间查 accessibilityOn（未绑定超 5 秒即判
+     * Crashed）静默跳过，且延时任务挂在 BroadcastReceiver 上可能随进程回收丢失，
+     * 表现为进程在线但日志里没有采集任务。等待全程记日志，超时明说原因。
+     */
+    private fun scheduleScreenConsentAfterBoot(source: String, reason: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (screenConsentJob?.isActive == true) {
+            Diag.log("[权限] $source 屏幕采集授权任务已在等待无障碍绑定，跳过重复触发（$reason）")
+            return
+        }
+        if (now - screenConsentScheduledAt < 5 * 60_000L) {
+            Diag.log("[权限] $source 屏幕采集授权任务 5 分钟内已排过，跳过重复触发（$reason）")
+            return
+        }
+        screenConsentScheduledAt = now
+        Diag.log("[权限] $source 屏幕采集授权任务已排队（$reason；无障碍设置=" +
+            (if (Setup.accessibilitySettingOn(this)) "开" else "关") + "，服务=" +
+            (if (Setup.accessibilityServiceActive(this)) "已绑定" else "未绑定") + "）")
+        screenConsentJob = scope.launch {
+            delay(5000)
+            val deadline = android.os.SystemClock.elapsedRealtime() + 120_000L
+            while (isActive) {
+                if (ScreenCaptureService.running) {
+                    Diag.log("[权限] $source 屏幕采集已授权，无需再请求")
+                    return@launch
+                }
+                if (Setup.accessibilityServiceActive(this@AgentService)) {
+                    Diag.log("[权限] $source 无障碍已绑定，触发屏幕采集授权")
+                    withContext(Dispatchers.Main) {
+                        Perms.requestScreenConsent(applicationContext, source)
+                    }
+                    return@launch
+                }
+                if (android.os.SystemClock.elapsedRealtime() >= deadline) {
+                    Diag.log("[权限] $source 屏幕采集授权未触发：等待 2 分钟无障碍仍未绑定" +
+                        "（设置=" + (if (Setup.accessibilitySettingOn(this@AgentService)) "开" else "关") +
+                        "），需手动开启无障碍或服务端触发")
+                    return@launch
+                }
+                delay(2000)
+            }
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // 每次 startForegroundService 都要求约 5 秒内 startForeground，
         // 服务已在运行时也一样，统一在这里补上（同时刷新权限类型）。
@@ -809,6 +866,9 @@ class AgentService : Service() {
             Diag.log("系统重启拉回 Agent，但保活看门狗已关闭，立即停止")
             stopSelf(startId)
             return android.app.Service.START_NOT_STICKY
+        }
+        intent?.getStringExtra(EXTRA_SCREEN_CONSENT_SOURCE)?.let { source ->
+            scheduleScreenConsentAfterBoot(source, "广播触发")
         }
         if (intent?.action == ACTION_ADDR_CHANGED) {
             Diag.log("[地址] 服务器地址已变更，重新连接 ${ServerConfig.baseUrl(this)}")
@@ -860,6 +920,7 @@ class AgentService : Service() {
         private const val CHANNEL = "agent"
         private const val ACTION_REFRESH_FGS = "com.bbcast.tv.REFRESH_FGS"
         const val ACTION_ADDR_CHANGED = "com.bbcast.tv.ADDR_CHANGED"
+        const val EXTRA_SCREEN_CONSENT_SOURCE = "screen_consent_source"
         fun addrChanged(ctx:Context){try{ctx.startService(Intent(ctx,AgentService::class.java).setAction(ACTION_ADDR_CHANGED))}catch(_:Exception){}}
 
         /** 权限刚授予后刷新 FGS 类型（相机/麦克风），服务未运行时忽略。 */
