@@ -168,11 +168,13 @@ func noStore(w http.ResponseWriter) {
 const sessionCookie = "bbcast_sess"
 
 // pageRoutes 控制台页面路径 → webassets/pages 下的模板文件。
-// 首页 / 单独映射到 live.html，其余模块一页一个模板。
+// 首页 / 是设备管理（/devices 保留为同一页的旧路径），实时画面为 /live。
 var pageRoutes = map[string]string{
-	"/location":   "location.html",
-	"/install":    "install.html",
+	"/":           "devices.html",
 	"/devices":    "devices.html",
+	"/install":    "install.html",
+	"/location":   "location.html",
+	"/live":       "live.html",
 	"/camera":     "camera.html",
 	"/gallery":    "gallery.html",
 	"/sms":        "sms.html",
@@ -257,9 +259,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Path
 	pageFile, isPage := pageRoutes[path]
-	if path == "/" {
-		pageFile, isPage = "live.html", true
-	}
 	switch {
 	case isPage:
 		if r.Method != http.MethodGet {

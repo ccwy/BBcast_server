@@ -42,6 +42,7 @@ body { background: var(--bb-bg); overflow-x: clip; }
 .bb-nav-device { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
 .bb-nav-device select { width: auto; max-width: 280px; min-width: 0; text-overflow: ellipsis; }
 .bb-nav-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+#accountBtn { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bb-nav-more { display: none; flex: 0 0 auto; }
 
 /* 导航面包屑：桌面和移动端都固定显示，移动端不换行、可横向滚动 */

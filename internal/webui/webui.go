@@ -140,7 +140,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, name string) bool
 }
 
 func (s *Server) ServeIndex(w http.ResponseWriter, r *http.Request) bool {
-	return s.Serve(w, r, "pages/live.html")
+	return s.Serve(w, r, "pages/devices.html")
 }
 
 // ServePage 提供 pages/ 目录下的页面（如 location.html、install.html、devices.html）。
