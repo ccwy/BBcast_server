@@ -325,6 +325,10 @@ func validateDownloadURL(ctx context.Context, raw string, allowPrivate bool) err
 // 支持 /releases、/releases/latest，以及明确指定 latest 标签的 /releases/tag/latest。
 var githubReleasePath = regexp.MustCompile(`^/([^/]+)/([^/]+)/releases(?:/latest|/tag/([^/]+))?/?$`)
 
+// 单个资产直链 /releases/download/<tag>/<file>.apk：展开为该 Release
+// 全部 APK（full+wsonly），不因填的是其中一个包的直链就只下一个。
+var githubReleaseDownloadPath = regexp.MustCompile(`^/([^/]+)/([^/]+)/releases/download/([^/]+)/[^/]+\.apk$`)
+
 // handleClientDownload 下载客户端 APK 到 <data>/client-apk。
 // 支持普通直链、GitHub Releases 的 latest 页面，以及 ghproxy 一类加速镜像
 // （镜像地址里嵌了 github.com/.../releases/latest 时，会先解析出真实 APK 资产）。
@@ -1308,7 +1312,7 @@ func resolveClientDownloadAssets(ctx context.Context, raw string, allowPrivate b
 	mirror := ""
 	if !strings.EqualFold(u.Hostname(), "github.com") && !strings.EqualFold(u.Hostname(), "www.github.com") {
 		if inner := embeddedGitHubURL(raw); inner != "" {
-			if iu, e := url.Parse(inner); e == nil && githubReleasePath.MatchString(iu.Path) {
+			if iu, e := url.Parse(inner); e == nil && (githubReleasePath.MatchString(iu.Path) || githubReleaseDownloadPath.MatchString(iu.Path)) {
 				if i := strings.Index(raw, inner); i > 0 {
 					mirror = raw[:i]
 				}
@@ -1327,6 +1331,9 @@ func resolveClientDownloadAssets(ctx context.Context, raw string, allowPrivate b
 	}
 	m := githubReleasePath.FindStringSubmatch(u.Path)
 	if m == nil {
+		m = githubReleaseDownloadPath.FindStringSubmatch(u.Path)
+	}
+	if m == nil {
 		return []clientAssetRef{{Name: "", URL: raw}}, nil
 	}
 	owner, repo := m[1], m[2]
@@ -1340,7 +1347,7 @@ func resolveClientDownloadAssets(ctx context.Context, raw string, allowPrivate b
 		api = fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/tags/%s", owner, repo, url.PathEscape(tag))
 		page = fmt.Sprintf("https://github.com/%s/%s/releases/tag/%s", owner, repo, url.PathEscape(tag))
 	}
-	// 解析顺序：镜像 API → 直连 API → 镜像页面 → 直连页面。
+	// 解析顺序：镜像 API → 镜像页面 → 直连 API → 直连页面。
 	// 镜像未必支持转发 api.github.com、API 未登录易被限流（60 次/小时）、
 	// 直连在受限网络下不通——任一通路成功即可，全部失败才报错并汇总原因。
 	type attempt struct {
@@ -1351,14 +1358,14 @@ func resolveClientDownloadAssets(ctx context.Context, raw string, allowPrivate b
 	var attempts []attempt
 	if mirror != "" {
 		attempts = append(attempts, attempt{"镜像 API", mirror + api, false})
-	}
-	attempts = append(attempts, attempt{"GitHub API", api, false})
-	if mirror != "" {
 		attempts = append(attempts, attempt{"镜像页面", mirror + page, true})
 	}
+	attempts = append(attempts, attempt{"GitHub API", api, false})
 	attempts = append(attempts, attempt{"Release 页面", page, true})
 
 	var errs []string
+	var merged []clientAssetRef
+	seen := map[string]bool{}
 	for _, at := range attempts {
 		var assets []clientAssetRef
 		var err error
@@ -1368,12 +1375,24 @@ func resolveClientDownloadAssets(ctx context.Context, raw string, allowPrivate b
 			assets, err = githubReleaseAssetsFromAPI(ctx, at.url, allowPrivate)
 		}
 		if err == nil && len(assets) > 0 {
-			out := make([]clientAssetRef, 0, len(assets))
 			for _, a := range assets {
 				a.URL = viaMirror(a.URL)
-				out = append(out, a)
+				key := strings.ToLower(a.Name)
+				if key == "" {
+					key = a.URL
+				}
+				if !seen[key] {
+					seen[key] = true
+					merged = append(merged, a)
+				}
 			}
-			return out, nil
+			// Release 通常 full+wsonly 两个包：首个通路只解析出一个时
+			// 不直接接受，继续试其余通路合并，避免镜像/API 返回子集
+			// 就把另一个包排掉。已有两个以上即返回，不做无谓请求。
+			if len(merged) >= 2 {
+				return merged, nil
+			}
+			continue
 		}
 		if err == nil {
 			err = fmt.Errorf("没有 .apk 资产")
@@ -1382,6 +1401,9 @@ func resolveClientDownloadAssets(ctx context.Context, raw string, allowPrivate b
 		if ctx.Err() != nil {
 			break
 		}
+	}
+	if len(merged) > 0 {
+		return merged, nil
 	}
 	return nil, fmt.Errorf("解析 GitHub Release APK 失败（%s）", strings.Join(errs, "；"))
 }
