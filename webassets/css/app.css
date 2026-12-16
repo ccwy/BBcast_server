@@ -374,6 +374,8 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 @media (min-width:768px){.bb-modal-wide{max-width:760px}}
 .bb-modal-wide .bb-modal-body{overflow-x:hidden}
 .bb-modal-wide .bb-modal-body span{min-width:0;overflow-wrap:anywhere}
+/* 已授权/未授权标志固定按钮高度，不随行高拉伸（flex 默认 stretch） */
+.bb-modal-wide .bb-modal-body .badge{align-self:flex-start;flex:none;display:inline-flex;align-items:center;height:31px;padding:0 10px}
 
 /* ===== 表格操作列：按钮并排不换行，长文本省略 ===== */
 .act-btns{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap;vertical-align:middle}
