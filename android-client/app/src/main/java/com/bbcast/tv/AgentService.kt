@@ -586,7 +586,7 @@ class AgentService : Service() {
                 android.content.pm.PackageManager.PERMISSION_GRANTED
             val on = android.provider.Settings.Global.getInt(
                 contentResolver, android.provider.Settings.Global.ADB_ENABLED, 0) == 1
-            if (!granted && on) {
+            if (!granted && (on || Adb.wirelessReady(this))) { // 无线 shell 同样可补授予
                 // 授权只在恢复无障碍路径做过，无障碍已开时从未执行——shell 可用就补授权
                 Thread {
                     try {

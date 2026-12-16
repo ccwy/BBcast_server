@@ -731,6 +731,8 @@
   "perm_detail_sms_read_only": "Read only",
   "perm_detail_sms_send_only": "Send only",
   "perm_detail_adb_authorized": "Authorized",
+  "perm_detail_adb_authorized_usb": "Authorized (USB)",
+  "perm_detail_adb_authorized_wireless": "Authorized (wireless)",
   "perm_detail_adb_unauthorized": "Not authorized",
   "perm_detail_adb_disabled": "USB debugging off",
   "perm_detail_adb_port_closed": "Port 5555 not listening",

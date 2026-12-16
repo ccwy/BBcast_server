@@ -731,6 +731,8 @@
   "perm_detail_sms_read_only": "仅读取已授权",
   "perm_detail_sms_send_only": "仅发送已授权",
   "perm_detail_adb_authorized": "已授权",
+  "perm_detail_adb_authorized_usb": "已授权（USB）",
+  "perm_detail_adb_authorized_wireless": "已授权（无线）",
   "perm_detail_adb_unauthorized": "未授权",
   "perm_detail_adb_disabled": "USB 调试未开启",
   "perm_detail_adb_port_closed": "5555 端口未监听",

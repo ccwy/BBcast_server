@@ -168,6 +168,13 @@ object Adb {
     private fun debugEnabled(ctx: Context): Boolean =
         Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
 
+    /** 无线通道可用：无线调试开启且已配对。USB 调试关不影响无线 TLS 通道走 ADB。 */
+    fun wirelessReady(ctx: Context): Boolean =
+        WirelessAdb.supported() && WirelessAdb.isWirelessDebuggingEnabled(ctx) && WirelessAdb.isPaired(ctx)
+
+    /** 任一 ADB 通道开关开着（USB 或已配对无线），供入口按钮显隐判定。 */
+    fun anyChannelOn(ctx: Context): Boolean = debugEnabled(ctx) || wirelessReady(ctx)
+
     /**
      * 一次性探测端口。5555 是经典 ADB；Android 12+ 再通过 mDNS 找 _adb-tls-connect
      * 的随机端口。只在“授权”“无线配对”“看屏启动”等明确动作时调用，状态查询只读缓存。
@@ -200,15 +207,17 @@ object Adb {
     }
 
     /** 看屏启动时做一次明确探测；已经连着长连接时不再额外建连，避免打断它。 */
-    fun available(ctx: Context): Boolean = debugEnabled(ctx) && (transport != null || probePort(ctx))
+    fun available(ctx: Context): Boolean = anyChannelOn(ctx) && (transport != null || probePort(ctx, discoverWireless = wirelessReady(ctx)))
 
     /**
      * 当前授权状态。这里只读缓存，不建 socket、不改 SharedPreferences。
      * 授权只能由 probe() 或一次真实 ADB 命令的结果明确改变，避免状态查询本身造成抖动。
      */
     fun status(ctx: Context): Status {
+        val wireless = wirelessReady(ctx)
         val auth = classify(
             debug = debugEnabled(ctx),
+            wireless = wireless,
             authorized = readAuthorized(ctx),
             portChecked = portChecked,
             portOk = lastPortOk,
@@ -218,7 +227,8 @@ object Adb {
             WirelessAdb.isWirelessDebuggingEnabled(ctx) && !WirelessAdb.isPaired(ctx)
         val detail = when (auth) {
             Auth.DISABLED -> R.string.adb_perm_disabled
-            Auth.AUTHORIZED -> R.string.adb_perm_authorized
+            Auth.AUTHORIZED -> if (wireless && (activePort != 5555 || !debugEnabled(ctx)))
+                R.string.adb_perm_authorized_wireless else R.string.adb_perm_authorized_usb
             Auth.PORT_CLOSED ->
                 if (wirelessWaiting) R.string.adb_perm_wireless else R.string.adb_perm_port_closed
             Auth.UNAUTHORIZED ->
@@ -229,7 +239,8 @@ object Adb {
         }
         val code = when (auth) {
             Auth.DISABLED -> "disabled"
-            Auth.AUTHORIZED -> "authorized"
+            Auth.AUTHORIZED -> if (wireless && (activePort != 5555 || !debugEnabled(ctx)))
+                "authorized_wireless" else "authorized_usb"
             Auth.PORT_CLOSED -> if (wirelessWaiting) "wireless" else "port_closed"
             Auth.UNAUTHORIZED ->
                 if (wirelessWaiting) "wireless_pair_required"
@@ -243,13 +254,14 @@ object Adb {
     /** 纯状态判定，便于单测；不碰 Android Context、不做 I/O。 */
     internal fun classify(
         debug: Boolean,
+        wireless: Boolean = false,
         authorized: Boolean,
         portChecked: Boolean,
         portOk: Boolean,
         hasAuthError: Boolean,
     ): Auth = when {
-        !debug -> Auth.DISABLED
-        authorized && (!portChecked || portOk) -> Auth.AUTHORIZED
+        !debug && !wireless -> Auth.DISABLED
+        (authorized || wireless) && (!portChecked || portOk) -> Auth.AUTHORIZED
         portChecked && !portOk -> Auth.PORT_CLOSED
         hasAuthError -> Auth.UNAUTHORIZED
         else -> Auth.UNKNOWN
@@ -272,7 +284,7 @@ object Adb {
     @Synchronized
     fun autoAuthorize(ctx: Context) {
         if (transport != null) return
-        if (!debugEnabled(ctx)) return
+        if (!anyChannelOn(ctx)) return
         if (readAuthorized(ctx) && lastPortOk) return
         val now = System.currentTimeMillis()
         if (now - lastAutoAttemptAt < 60_000L) return
@@ -280,7 +292,7 @@ object Adb {
         portChecked = false
         lastPortAt = 0L
         // 有线场景只探 5555 和已保存端口；不在这里触发无线 mDNS，避免和配对流程抢状态。
-        if (!probePort(ctx)) return
+        if (!probePort(ctx, discoverWireless = wirelessReady(ctx))) return
         if (status(ctx).auth == Auth.AUTHORIZED) return
         try {
             probe(ctx, 20_000)
@@ -291,7 +303,7 @@ object Adb {
 
     /** 用户主动点“授权 ADB”：经典 5555 走 Dadb；Android 12+ 未配对时提示走无线配对。 */
     fun authorize(ctx: Context): Status {
-        if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
+        if (!anyChannelOn(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
         portChecked = false
         lastPortAt = 0
         if (!probePort(ctx, discoverWireless = true)) {
@@ -317,7 +329,7 @@ object Adb {
      */
     fun pairWireless(ctx: Context, code: String): Status {
         if (!WirelessAdb.supported()) throw KeyFailed(Msg(R.string.adb_wireless_android12))
-        if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
+        // 配对走无线通道本身，不要求 USB 调试开着
         val ok = WirelessAdb.pair(ctx, code)
         if (!ok) throw KeyFailed(Msg(R.string.adb_wireless_pair_failed))
         val endpoint = WirelessAdb.discoverConnect(ctx, 5_000)
@@ -496,7 +508,7 @@ object Adb {
     /** 增强模式连接：只握手（读设备特性），不执行命令；没授权时设备上会弹“允许调试吗”，最多等 30 秒 */
     @Synchronized
     fun probe(ctx: Context, timeoutMs: Int = 30_000) {
-        if (Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) != 1) throw KeyFailed(Msg(R.string.adb_debug_off))
+        if (!anyChannelOn(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
         transport?.close()
         transport = null
         try {

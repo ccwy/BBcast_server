@@ -26,6 +26,8 @@
     <string name="key_no_system_api">%1$s can\'t use the system API</string>
     <string name="adb_perm_name">ADB debugging</string>
     <string name="adb_perm_authorized">Authorized</string>
+    <string name="adb_perm_authorized_usb">Authorized (USB)</string>
+    <string name="adb_perm_authorized_wireless">Authorized (wireless)</string>
     <string name="adb_perm_unauthorized">Not authorized</string>
     <string name="adb_perm_disabled">USB debugging off</string>
     <string name="adb_perm_port_closed">Port 5555 not listening</string>

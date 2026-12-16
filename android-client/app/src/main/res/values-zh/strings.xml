@@ -26,6 +26,8 @@
     <string name="key_no_system_api">%1$s 不能走系统接口</string>
     <string name="adb_perm_name">ADB 调试</string>
     <string name="adb_perm_authorized">已授权</string>
+    <string name="adb_perm_authorized_usb">已授权（USB）</string>
+    <string name="adb_perm_authorized_wireless">已授权（无线）</string>
     <string name="adb_perm_unauthorized">未授权</string>
     <string name="adb_perm_disabled">USB 调试未开</string>
     <string name="adb_perm_port_closed">5555 端口未监听</string>

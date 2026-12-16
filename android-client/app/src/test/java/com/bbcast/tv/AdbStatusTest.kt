@@ -42,6 +42,18 @@ class AdbStatusTest {
     }
 
     @Test
+    fun wirelessPairedIsAuthorizedWithUsbOff() {
+        assertEquals(
+            Adb.Auth.AUTHORIZED,
+            Adb.classify(debug = false, wireless = true, authorized = false, portChecked = false, portOk = false, hasAuthError = false),
+        )
+        assertEquals(
+            Adb.Auth.DISABLED,
+            Adb.classify(debug = false, wireless = false, authorized = true, portChecked = true, portOk = true, hasAuthError = false),
+        )
+    }
+
+    @Test
     fun usbDebuggingOffDoesNotEraseStoredAuthorization() {
         assertEquals(
             Adb.Auth.DISABLED,
