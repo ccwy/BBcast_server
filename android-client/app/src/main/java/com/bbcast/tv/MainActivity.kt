@@ -344,13 +344,31 @@ class MainActivity : Activity() {
 
     /** 显示在其他应用上层授权页：授予后后台推送安装确认可直接弹出。 */
     private fun openOverlaySettings() {
-        Diag.log("[权限] 打开悬浮窗授权")
+        val uri = Uri.parse("package:$packageName")
+        // Android 11+ 公开 intent 忽略 package URI，系统强制先进应用列表（防恶意应用诱导授权）。
+        // 先试系统内部的本应用页 action（多数 ROM 要求系统权限会抛 SecurityException）；
+        // 不行再走公开 intent，并武装无障碍在列表里自动点进本应用开关页（只导航，不替用户开开关）。
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                startActivity(Intent("android.settings.MANAGE_APP_OVERLAY_PERMISSION", uri))
+                Diag.log("[权限] 打开悬浮窗授权（直达本应用页）")
+                return
+            } catch (_: Exception) {
+                // 落到公开 intent + 无障碍自动进入
+            }
+        }
+        BbAccessibilityService.armOverlaySettingsAutoClick()
+        Diag.log(if (BbAccessibilityService.instance != null)
+            "[权限] 打开悬浮窗授权（列表页，无障碍自动进入本应用页）"
+        else "[权限] 打开悬浮窗授权（列表页，请选择本应用）")
         try {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")))
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, uri))
         } catch (_: Exception) {
             try { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) }
-            catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            catch (_: Exception) {
+                BbAccessibilityService.disarmOverlaySettingsAutoClick()
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
         }
     }
 

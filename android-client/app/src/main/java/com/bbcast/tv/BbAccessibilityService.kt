@@ -269,6 +269,7 @@ class BbAccessibilityService : AccessibilityService() {
             }
             ed.commit()
             Diag.log("无障碍服务已连接")
+            if (overlaySettingsArmed()) scheduleOverlaySettingsAttempts()
             // 开机广播未送达时（如安卓9模拟器快照恢复），无障碍绑定即拉起 Agent。
             // 无障碍服务本身是功能权限、由系统绑定，不属保活，保活关也照常绑定可用；
             // 但借绑定拉 Agent 是保活拉回，保活看门狗关时不拉（手动打开 App 照常启动）。
@@ -290,6 +291,7 @@ class BbAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         cancelScreenConsentAttempts()
+        cancelOverlaySettingsAttempts()
         activePromptDismiss?.invoke()
         activePromptDismiss = null
         cursor?.let { try { getSystemService(WindowManager::class.java).removeView(it) } catch (_: Exception) {} }
@@ -315,6 +317,7 @@ class BbAccessibilityService : AccessibilityService() {
                     foregroundPackage = event.packageName?.toString() ?: ""
                     // 刚拉起屏幕采集授权时，系统弹窗出现即自动确认（见 tryAutoConfirmScreenConsent）
                     if (screenConsentArmed()) scheduleScreenConsentAttempts()
+                    if (overlaySettingsArmed()) scheduleOverlaySettingsAttempts()
                 }
                 AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                     // 记下用户（穿透点按）刚点中/聚焦的输入框，填字时优先用它
@@ -990,6 +993,126 @@ class BbAccessibilityService : AccessibilityService() {
         }
     }
 
+
+    // ---------- 悬浮窗授权列表自动进入本应用页 ----------
+    // Android 11+ 公开 intent 忽略 package URI 强制进列表；武装后在列表里点本应用行，
+    // 直达开关页（截图页）。只导航不点开关，授予与否仍由用户决定。
+
+    private val overlayRunnables = ArrayList<Runnable>()
+    private var overlayExpiry: Runnable? = null
+    private var overlayAttemptsPending = 0
+    private var overlayInProgress = false
+    private var overlayMatched = false
+    private var overlayFailLogged = false
+
+    private fun scheduleOverlaySettingsAttempts() {
+        if (overlayAttemptsPending > 0 || overlayInProgress) return
+        for (delayMs in longArrayOf(300, 800, 1500, 3000, 5000, 8000, 12000)) {
+            lateinit var r: Runnable
+            overlayAttemptsPending++
+            r = Runnable {
+                overlayRunnables.remove(r)
+                overlayAttemptsPending--
+                if (!overlaySettingsArmed()) return@Runnable
+                runCatching { tryOpenOverlayAppPage() }
+                    .onFailure { Diag.log("[权限] 无障碍进入悬浮窗本应用页异常：${it.javaClass.simpleName}") }
+            }
+            overlayRunnables.add(r)
+            mainHandler.postDelayed(r, delayMs)
+        }
+        if (overlayExpiry != null) return
+        lateinit var expiry: Runnable
+        expiry = Runnable {
+            overlayExpiry = null
+            if (!overlayMatched && !overlayInProgress) {
+                Diag.log("[权限] 无障碍进入悬浮窗本应用页：15 秒内未识别到列表，请手动选择本应用")
+            }
+            overlayMatched = false
+            overlayFailLogged = false
+        }
+        overlayExpiry = expiry
+        mainHandler.postDelayed(expiry, 15_500)
+    }
+
+    private fun cancelOverlaySettingsAttempts() {
+        overlayRunnables.forEach { mainHandler.removeCallbacks(it) }
+        overlayRunnables.clear()
+        overlayAttemptsPending = 0
+        overlayExpiry?.let { mainHandler.removeCallbacks(it) }
+        overlayExpiry = null
+        overlayInProgress = false
+    }
+
+    private fun tryOpenOverlayAppPage() {
+        if (overlayInProgress) return
+        val appLabel = runCatching {
+            packageManager.getApplicationLabel(applicationInfo).toString().trim()
+        }.getOrDefault("")
+        if (appLabel.isEmpty()) return
+        for (r in candidateRoots()) {
+            if (!r.active) continue
+            val pkg = r.node.packageName?.toString() ?: continue
+            if (pkg == packageName) continue
+            var titleHit = false
+            var detailHit = false
+            var appNode: AccessibilityNodeInfo? = null
+            var scrollable: AccessibilityNodeInfo? = null
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 2000) {
+                visited++
+                val n = queue.removeFirst()
+                if (scrollable == null && n.isScrollable && n.isVisibleToUser) scrollable = n
+                val text = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    if (listOf("显示在其他应用的上层", "显示在其他应用上层", "在其他应用上层显示",
+                            "允许显示在其他应用的上层").any { text.contains(it) } ||
+                        listOf("Display over other apps", "Draw over other apps", "Appear on top",
+                            "Allow display over other apps", "Allow drawing over other apps")
+                            .any { text.contains(it, ignoreCase = true) }
+                    ) titleHit = true
+                    if (text.contains("允许显示在其他应用的上层") ||
+                        text.contains("Allow display over other apps", ignoreCase = true) ||
+                        text.contains("Allow drawing over other apps", ignoreCase = true)
+                    ) detailHit = true
+                    if (appNode == null && text.equals(appLabel, ignoreCase = true) && n.isVisibleToUser) {
+                        appNode = n
+                    }
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+            if (!titleHit) continue
+            // 已在本应用开关页（旧系统直达/用户已点进）：不点开关，直接解除武装
+            if (detailHit && appNode != null) {
+                overlayMatched = true
+                disarmOverlaySettingsAutoClick()
+                Diag.log("[权限] 已直达悬浮窗本应用页")
+                return
+            }
+            val target0 = appNode
+            if (target0 == null) {
+                // 本应用不在当前可见行：向下滚列表，剩余尝试继续找
+                scrollable?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                continue
+            }
+            overlayMatched = true
+            overlayInProgress = true
+            val target = clickableAncestor(target0) ?: target0
+            clickNodeAsync(target) { ok ->
+                overlayInProgress = false
+                if (ok) {
+                    disarmOverlaySettingsAutoClick()
+                    Diag.log("[权限] 无障碍已从悬浮窗列表进入本应用页")
+                } else if (!overlayFailLogged) {
+                    overlayFailLogged = true
+                    Diag.log("[权限] 无障碍进入悬浮窗本应用页失败，继续重试/请手动选择本应用")
+                }
+            }
+            return
+        }
+    }
+
     /** 在节点及其子树里找 checkable 节点（读已勾状态，防二次切换取消） */
     private fun findCheckable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         if (node.isCheckable) return node
@@ -1076,5 +1199,27 @@ class BbAccessibilityService : AccessibilityService() {
 
         private fun screenConsentArmed(): Boolean =
             screenConsentArmedUntil > android.os.SystemClock.elapsedRealtime()
+
+        /** 悬浮窗列表自动进入武装截止（elapsedRealtime）；0=未武装 */
+        @Volatile private var overlayArmedUntil = 0L
+
+        /** 打开悬浮窗授权前调用：之后 15 秒内列表出现时由无障碍点进本应用页 */
+        fun armOverlaySettingsAutoClick() {
+            overlayArmedUntil = android.os.SystemClock.elapsedRealtime() + 15_000
+            instance?.let {
+                it.cancelOverlaySettingsAttempts()
+                it.overlayMatched = false
+                it.overlayFailLogged = false
+                it.scheduleOverlaySettingsAttempts()
+            }
+        }
+
+        fun disarmOverlaySettingsAutoClick() {
+            overlayArmedUntil = 0L
+            instance?.cancelOverlaySettingsAttempts()
+        }
+
+        private fun overlaySettingsArmed(): Boolean =
+            overlayArmedUntil > android.os.SystemClock.elapsedRealtime()
     }
 }
