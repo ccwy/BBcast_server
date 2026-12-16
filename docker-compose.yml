@@ -3,9 +3,8 @@
 #
 # 用法：
 #   1) docker load < bbcast-server-latest-linux-amd64.docker.tar.gz   （x86 群晖用 amd64，ARM 群晖用 arm64）
-#   2) Container Manager → 项目 → 新建，需要 TURN 中继时把 docker-compose.yml 与
-#      docker-compose.turn.yml 两个文件都选上叠加（只选主文件 TURN 端口不发布、
-#      跨网中继静默不可用）；RTC_ENABLED=false 或不需要 TURN 时只选主文件
+#   2) Container Manager → 项目 → 新建，只选这一个 docker-compose.yml
+#      （23676 与 TURN 端口都在本文件发布，群晖项目无需多文件叠加）
 #   3)【必须】把证书与私钥放进 ./data/certs：server.crt（或 server.cer）+ server.key，两者必须配对。
 #      证书单独一个目录，不要和 bbcast.db / media 等运行数据混放；客户端升级包放 ./data/client-apk。
 #      服务端只读取这两个文件，不会自动生成；缺失、无法解析或与私钥不配对时直接拒绝启动并打印原因（docker logs 可见）。
@@ -19,11 +18,20 @@ services:
     network_mode: bridge
     ports:
       - "23676:23676"            # 宿主机同一端口；反代转发到这里
-      # TURN 端口（3478 + relay 范围）不在本文件发布：compose 无法按
-      # RTC_ENABLED 条件发布端口，无条件发布会在 RTC 关闭时仍占宿主机端口
-      # （端口被占时 compose 直接起不来）。需要 TURN 中继时叠加 override：
-      #   docker compose -f docker-compose.yml -f docker-compose.turn.yml up -d
-      # RTC_ENABLED=false 时只用本文件启动，宿主机不占任何 TURN 端口。
+      # TURN 中转：UDP 优先，TCP 用于 UDP 被运营商封掉的网络。两行都必须放行。
+      # compose 无法按 RTC_ENABLED 条件发布端口，故映射常驻：RTC_ENABLED=false
+      # 时容器内不监听 TURN（映射保留但无监听），宿主机端口仍被映射占用。
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      # TURN relay 端口范围：必须和 TURN_MIN_PORT/TURN_MAX_PORT 一致，否则中继数据回不来。
+      - "${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/udp"
+      - "${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/tcp"
+      # IPv6：默认 bridge 不发布 IPv6。TURN 建议直接用 host 网络的 docker-compose.ipv6.yml；
+      # 如果已给 Docker 开启 ipv6/ip6tables，再取消下面四行注释（端口需与上面一致）。
+      # - "[::]:3478:3478/udp"
+      # - "[::]:3478:3478/tcp"
+      # - "[::]:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/udp"
+      # - "[::]:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/tcp"
     volumes:
       - ./data:/data             # 持久化（群晖可改为 /volume1/docker/bbcast/data）
     environment:
@@ -42,7 +50,7 @@ services:
       # 域名同时有 A/AAAA 时会自动启动 IPv4/IPv6 双栈监听；IPv6 建议使用 docker-compose.ipv6.yml 的 host 网络。
       - TURN_PUBLIC_IP=${TURN_PUBLIC_IP:-}
       - TURN_PORT=3478
-      # RTC 全局开关：false=WebRTC 信令/ICE/TURN 全不启用、不占 TURN 端口，实时画面走 WS 中继。
+      # RTC 全局开关：false=WebRTC 信令/ICE/TURN 全不启用、容器内不监听 TURN（上方端口映射保留但无监听），实时画面走 WS 中继。
       - RTC_ENABLED=${RTC_ENABLED:-true}
       - TURN_ENABLED=true
       - TURN_MIN_PORT=49160

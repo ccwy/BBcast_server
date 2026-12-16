@@ -145,7 +145,7 @@ func main() {
 	log.Printf("[RTC] 启动检查：RTC_ENABLED=%v 信令=WSS（网页与设备 /agent 复用 %s）；TURN_ENABLED=%v TURN_PUBLIC_IP=%q TURN_PORT=%d relay=%d-%d",
 		cfg.RTCEnabled, cfg.Addr, cfg.TURNEnabled, cfg.TURNPublicIP, cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
 	turnSrv, err := turnserver.New(turnserver.Config{
-		// RTC 全局开关关（或 webrtc 管道关）时 TURN 不启动、不占端口。
+		// RTC 全局开关关（或 webrtc 管道关）时 TURN 不启动、容器内不监听（compose 端口映射保留但无监听）。
 		Enabled:  cfg.TURNEnabled && cfg.EffectiveRTC(),
 		Port:     cfg.TURNPort,
 		PublicIP: cfg.TURNPublicIP,
@@ -161,9 +161,9 @@ func main() {
 	defer turnSrv.Close()
 	switch {
 	case !cfg.RTCEnabled:
-		log.Printf("[RTC] 已关闭（RTC_ENABLED=false）：WebRTC 信令/ICE/TURN 全不启用、不占 TURN 端口，实时画面走 WS 中继；改环境变量 RTC_ENABLED=true 并重启恢复")
+		log.Printf("[RTC] 已关闭（RTC_ENABLED=false）：WebRTC 信令/ICE/TURN 全不启用、容器内不监听 TURN（compose 端口映射保留但无监听），实时画面走 WS 中继；改环境变量 RTC_ENABLED=true 并重启恢复")
 	case !cfg.PipelineWebRTC:
-		log.Printf("[RTC] 已关闭（PIPELINE_WEBRTC=false）：WebRTC 信令/ICE/TURN 全不启用、不占 TURN 端口，实时画面走 WS 中继")
+		log.Printf("[RTC] 已关闭（PIPELINE_WEBRTC=false）：WebRTC 信令/ICE/TURN 全不启用、容器内不监听 TURN（compose 端口映射保留但无监听），实时画面走 WS 中继")
 	case !cfg.TURNEnabled:
 		log.Printf("[RTC] TURN 已关闭（TURN_ENABLED=false），只下发 STUN；对称 NAT/运营商网络会回退 WS")
 	case turnSrv.InitError() != "":
@@ -172,10 +172,9 @@ func main() {
 		log.Printf("[RTC] TURN 未启动：TURN_PUBLIC_IP 为空，只下发 STUN；跨对称 NAT/运营商网络会回退 WS。设置 TURN_PUBLIC_IP 并放行 UDP/TCP %d 与 relay 端口 %d-%d 可启用中转", cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
 	default:
 		log.Printf("[RTC] TURN 监听已建立：udp/tcp :%d，公网 relay %s，relay 端口 %d-%d", cfg.TURNPort, cfg.TURNPublicIP, cfg.TURNMinPort, cfg.TURNMaxPort)
-		// compose 拆分后存量部署只跑主文件会静默丢 TURN 端口发布：容器内
-		// 监听正常、公网中继不可用且无报错。服务端无法感知宿主机端口
-		// 是否发布（host 网络/SPK 不受影响），只能启动时明说提醒核对。
-		log.Printf("[RTC] 注意：bridge 部署须叠加 TURN 端口文件启动（docker compose -f docker-compose.yml -f docker-compose.turn.yml up -d）并放行 %d 与 relay %d-%d（UDP+TCP）；只跑主文件时 TURN 端口未发布、跨网中继不可用。host 网络与群晖 SPK 不受此影响", cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
+		// 单 docker-compose.yml 已发布 TURN 端口；服务端无法感知宿主机端口
+		// 是否真正映射/放行（host 网络/SPK 不经 compose 映射），启动时明说提醒核对。
+		log.Printf("[RTC] 注意：bridge 部署用单 docker-compose.yml 启动即发布 TURN 端口，仍须在路由器/防火墙放行 %d 与 relay %d-%d（UDP+TCP），否则跨网中继不可用。host 网络与群晖 SPK 不受此影响", cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		checks, checkErr := turnSrv.SelfCheck(ctx)
 		cancel()
@@ -183,7 +182,7 @@ func main() {
 			log.Printf("[RTC] TURN 自检通过：%s relay=%s", c.Family, c.Relay)
 		}
 		if checkErr != nil {
-			log.Printf("[RTC] TURN 自检失败：%v（信令与 STUN 不受影响，但 TURN 中转可能不可用；bridge 部署先核对是否叠加了 docker-compose.turn.yml 发布端口、路由器/防火墙是否放行）", checkErr)
+			log.Printf("[RTC] TURN 自检失败：%v（信令与 STUN 不受影响，但 TURN 中转可能不可用；bridge 部署先核对单 docker-compose.yml 端口映射、路由器/防火墙是否放行）", checkErr)
 		} else {
 			log.Printf("[RTC] TURN 自检通过：临时凭据认证、UDP relay 分配均正常；公网端口映射/防火墙仍需从外网验证")
 		}

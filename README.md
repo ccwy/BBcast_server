@@ -39,10 +39,8 @@ docker load < bbcast-server-latest-linux-amd64.docker.tar.gz   # 或 arm64
 3. 启动：
 
 ```bash
-# 需要 TURN 中继（跨网打洞）时叠加 TURN 端口文件：
-docker compose -f docker-compose.yml -f docker-compose.turn.yml up -d
-# RTC_ENABLED=false 或不需要 TURN 时只用主文件，不占宿主机 TURN 端口：
-# docker compose up -d
+# 单文件启动（23676 与 TURN 端口都在 docker-compose.yml 发布，群晖 Container Manager 项目只选这一个文件）：
+docker compose up -d
 ```
 
 4. 反向代理把你的域名（HTTPS/WSS）转发到 `http://<服务器IP>:23676`。连接分两层校验：第一层 TLS 系统信任校验证书域名有效性（域名证书过期/无效即无法连接，IP 直连过不了校验，必须用可认证域名，含直连场景）；第二层应用层用内置/导入的服务端证书公钥验签。首次打开网页创建管理员账号。设备端安装客户端 APK 后打开即自动入网（安装包内置服务器地址与入网公钥，无需填写，见下「自用打包客户端」）。
@@ -70,7 +68,7 @@ IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继�
 | `DIAG_LOG_LINES` | `200` | 诊断日志保留条数（服务端与客户端一致） |
 | `TRUSTED_PROXIES` | 空 | 可信反向代理 IP/CIDR（逗号分隔）；留空自动信任回环/私网来源（如 Docker 网关）的 `X-Forwarded-For`/`X-Real-IP` 显示真实客户端连接 IP，填了只信任配置命中的来源，填 `none` 只用连接地址 |
 | `CLIENT_APK_URL` | GitHub Releases latest | 设备管理页客户端升级的默认下载地址，可留空在网页填 |
-| `RTC_ENABLED` | `true` | WebRTC 全局开关；`false` 时信令/ICE/TURN 全不启用，实时画面走 WS 中继（改后重启生效，客户端经握手自动感知）；bridge 部署同时不要叠加 `docker-compose.turn.yml`，宿主机才不占 TURN 端口 |
+| `RTC_ENABLED` | `true` | WebRTC 全局开关；`false` 时信令/ICE/TURN 全不启用，实时画面走 WS 中继（改后重启生效，客户端经握手自动感知）；容器内不监听 TURN，compose 端口映射保留但无监听 |
 | `TURN_ENABLED` | `true` | 是否启用内置 TURN 中转（WebRTC 跨网打洞；仅 `RTC_ENABLED=true` 时生效） |
 | `TURN_PUBLIC_IP` | 空 | 服务器公网 IP 或 DDNS 域名；跨网打洞必填，不填只用 STUN |
 | `TURN_PORT` | `3478` | TURN 端口（UDP+TCP 都要放行） |
@@ -93,7 +91,7 @@ IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继�
 | `bbcast-server_dsm7_x86-64_X.Y.Z.spk` | 群晖 DSM7 套件包（x86-64），套件中心手动安装 |
 | `bbcast-server_dsm7_arm64_X.Y.Z.spk` | 群晖 DSM7 套件包（ARM64），套件中心手动安装 |
 
-使用：服务端导入镜像后按上文启动（需要 TURN 中继叠加 `docker-compose.turn.yml`，只跑主文件 TURN 端口不发布）；设备安装 APK 后打开即自动入网，授予需要的权限即可。客户端升级可在网页「设备管理」里推送新版 APK。
+使用：服务端导入镜像后按上文启动（单 `docker-compose.yml`，含 TURN 端口）；设备安装 APK 后打开即自动入网，授予需要的权限即可。客户端升级可在网页「设备管理」里推送新版 APK。
 
 ## 自用打包客户端（重要）
 
@@ -128,5 +126,5 @@ Release 里的客户端 APK 内置的是发布者的服务器地址与入网公�
 - `android-client/` 设备端 Android Agent
 - `webassets/` 浏览器控制台前端
 - `internal/` 服务端 Go 代码
-- `docker-compose.yml` / `docker-compose.turn.yml`（TURN 端口 override）/ `docker-compose.ipv6.yml` 部署配置
+- `docker-compose.yml`（单文件，含 TURN 端口）/ `docker-compose.ipv6.yml` 部署配置
 - `synology/` 群晖 DSM7 SPK 打包文件
