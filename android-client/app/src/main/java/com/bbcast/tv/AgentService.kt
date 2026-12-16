@@ -289,6 +289,9 @@ class AgentService : Service() {
                     Diag.onConnectSuccess()
                     Diag.result("后台服务", "已连接中心服务端（WSS/TLS）")
                     Diag.log("[连接] 链路已建立：设备 -> 服务端 WebSocket（WSS/TLS）")
+                    // 上线立即上报一帧（含完整诊断日志），不等下一个 2 秒周期；
+                    // 放后台协程，不堵 WS 读线程收 cfg/ping。
+                    scope.launch { StatePublisher.publishNow(this@AgentService, client) }
                     // 自动 ADB 动作（USB 看门狗补授权、暂停闲置/敏感通知自动授予）
                     // 不在 onOpen 跑：等本连接首个 cfg 应用完再跑，防离线期间服务端
                     // 改关看门狗、本地旧值抢先自动走 ADB（见 autoAdbPendingEpoch）。

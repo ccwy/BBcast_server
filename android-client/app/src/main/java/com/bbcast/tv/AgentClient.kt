@@ -329,9 +329,9 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "hb").put("ts", System.currentTimeMillis()).toString())
     }
 
-    fun sendState(state: JSONObject) {
-        ws?.send(JSONObject().put("t", "state").put("data", state).toString())
-    }
+    /** 返回是否真正入队发送：false 时调用方不得把本帧日志记为已上报。 */
+    fun sendState(state: JSONObject): Boolean =
+        ws?.send(JSONObject().put("t", "state").put("data", state).toString()) == true
 
     fun sendResult(reqId: String, ok: Boolean, data: JSONObject) {
         ws?.send(JSONObject().put("t", "res").put("reqId", reqId).put("ok", ok).put("data", data).toString())

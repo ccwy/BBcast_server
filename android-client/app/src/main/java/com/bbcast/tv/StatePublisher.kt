@@ -33,6 +33,10 @@ object StatePublisher {
 
     fun start(ctx: Context, clientProvider: () -> AgentClient?, scope: CoroutineScope) {
         stop()
+        // 服务重启（自升级拉起等）后首帧必须带完整日志：清掉上一轮的已报标记，
+        // 否则 seq 没变就省略 logs，网页只能看到旧连接留下的日志。
+        lastLogSeq = -1L
+        lastLogSentAt = 0L
         job = scope.launch(Dispatchers.Default) {
             while (isActive) {
                 sendOnce(ctx, clientProvider())
@@ -44,9 +48,16 @@ object StatePublisher {
     /** 立即上报一次（设备端开关等改动后调用，让网页无需等下一个 2s 周期） */
     fun publishNow(ctx: Context, client: AgentClient?) = sendOnce(ctx, client)
 
+    // 同步串行：定时上报与 publishNow 并发时，慢的那帧可能后发，
+    // 旧日志覆盖服务端新日志，且已报标记已推进，要等 30 秒兜底才纠正。
+    @Synchronized
     private fun sendOnce(ctx: Context, client: AgentClient?) {
         try {
             logPermChanges(ctx)
+            // 未连接时不组装不上报：此前照常组装并把日志标记为已上报，
+            // 帧实际被丢弃，上线后 seq 没再变化就一直省略 logs，
+            // 诊断日志要等 30 秒兜底才出现（低端安卓 9 握手慢更明显）。
+            if (client?.isConnected() != true) return
             val now = TvState.read(ctx)
             val j = now.json()
             // 附带客户端权限状态与诊断日志（供网页左侧诊断日志 / 右侧权限面板显示）
@@ -57,14 +68,19 @@ object StatePublisher {
             j.put("diag", Diag.visible)
             // 日志没变化时不重复上报 500 行（服务端用缓存补齐），降低设备与网页 CPU
             val nowMs = System.currentTimeMillis()
-            if (Diag.seq != lastLogSeq || nowMs - lastLogSentAt > 30_000) {
+            val logSeq = Diag.seq
+            val withLogs = logSeq != lastLogSeq || nowMs - lastLogSentAt > 30_000
+            if (withLogs) {
                 j.put("logs", org.json.JSONArray(Diag.recent().takeLast(Diag.maxLines)))
-                lastLogSeq = Diag.seq
-                lastLogSentAt = nowMs
             }
             // 设备状态（型号/配置/网络/CPU/内存/存储/开机自启），供网页右侧「设备状态」面板
             try { j.put("dev", DevStatus.snapshot(ctx)) } catch (e: Exception) { Diag.log("设备状态采集出错：$e") }
-            client?.takeIf { it.isConnected() }?.sendState(j)
+            // 真正入队发送成功后才记已上报：发送失败/队列满时下一周期重带日志，
+            // 不能先标记后发送把这一批日志吞掉。
+            if (client.sendState(j) && withLogs) {
+                lastLogSeq = logSeq
+                lastLogSentAt = nowMs
+            }
         } catch (e: Exception) {
             Diag.log("状态上报出错：$e")
         }
