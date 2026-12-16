@@ -854,8 +854,9 @@ class BbAccessibilityService : AccessibilityService() {
     }
 
     // ---------- 屏幕采集授权弹窗自动确认 ----------
-    // 系统弹窗（截图实测文案）：「BB Cast将开始截取您的屏幕上显示的所有内容」
-    // + 复选框「不再显示」+「取消」/「立即开始」；Android 14+ 文案为录制/投射类。
+    // 系统弹窗文案分版本：Android 13 及以下「BB Cast将开始截取您的屏幕上显示的所有内容」
+    // + 复选框「不再显示」+「取消」/「立即开始」；Android 14+「要开始使用BB Cast录制或投放内容吗」
+    // +「取消」/「立即开始」，无不再显示复选框（cbNode 为空直接点开始）。
     // 勾上不再显示后，后续授权不再弹此框（yu 明确要的）。
     // 只在客户端刚拉起采集授权后的短窗口内、系统包的活动窗口、且标题含本应用名时才点，
     // 避免误确认其他应用的采集弹窗。
@@ -932,18 +933,22 @@ class BbAccessibilityService : AccessibilityService() {
                 val text = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
                 if (text.isNotEmpty()) {
                     val capturePhrase = listOf(
-                        "将开始截取", "截取您的屏幕", "开始录制", "录制您的屏幕", "投射", "共享您的屏幕", "共享屏幕",
+                        // 13 及以下截取类；14+ 录制或投放类（繁体一并兼容）
+                        "将开始截取", "截取您的屏幕", "開始截取", "擷取您的螢幕",
+                        "录制或投放", "投放内容", "錄製或投放", "投放內容",
+                        "开始录制", "录制您的屏幕", "投射", "共享您的屏幕", "共享屏幕",
                     ).any { text.contains(it) } || listOf(
-                        "will start capturing", "start recording", "record your screen",
+                        "will start capturing", "recording or casting", "record or cast",
+                        "start recording", "record your screen",
                         "cast your screen", "share your screen", "sharing your screen",
                     ).any { text.contains(it, ignoreCase = true) }
                     if (capturePhrase) capturePhraseHit = true
                     // 整窗必须出现本应用名（可与采集短语分属不同节点），防止替其他应用确认
                     if (appLabel.isNotEmpty() && text.contains(appLabel, ignoreCase = true)) appLabelHit = true
-                    if (text in listOf("不再显示", "不再提醒") ||
+                    if (text in listOf("不再显示", "不再提醒", "不再顯示") ||
                         text.equals("Don't show again", ignoreCase = true)
                     ) checkbox = n
-                    if (text in listOf("立即开始", "开始录制", "开始投射", "开始共享", "开始") ||
+                    if (text in listOf("立即开始", "立即開始", "开始录制", "開始錄製", "开始投射", "开始共享", "开始", "開始") ||
                         listOf("Start now", "Start recording", "Start casting", "Start sharing", "Start")
                             .any { text.equals(it, ignoreCase = true) }
                     ) start = n
