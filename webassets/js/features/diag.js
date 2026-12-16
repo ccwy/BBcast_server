@@ -57,7 +57,7 @@ function dvNet(code) {
   return t('net_none');
 }
 
-// 开机自启开关：请求进行中用本地值覆盖，避免 2s 一次的状态刷新把它闪回旧值
+// 开机自启开关：请求进行中用本地值覆盖，避免状态帧刷新把它闪回旧值
 let autoStartPending = null;
 
 function autoStartRow(dev) {
@@ -442,7 +442,7 @@ export function diagEvent(msg) {
   renderDiag(tv || {});
 }
 
-// 诊断日志展示浏览器侧事件 + 设备上报的运行日志（设备端 Diag 内存环形，随状态每 2s 上报）
+// 诊断日志展示浏览器侧事件 + 设备上报的运行日志（设备端 Diag 内存环形，随状态帧上报，日志变化 2 秒内触发）
 // 渲染限流：500 行文本反复排序+重排会抢占视频解码的 CPU，合并到最多每 800ms 一次。
 let diagRenderAt = 0;
 let diagRenderTimer = null;

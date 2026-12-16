@@ -29,7 +29,7 @@ import java.util.Locale
  *  CPU 使用率 / 内存占用 / 存储占用。
  *
  * 全部字段 best-effort：无权限或机型不支持时给出 "—" 或 "受限"，绝不抛异常影响状态上报。
- * 由 [StatePublisher] 每 ~2s 调用一次 snapshot()，随 `{t:"state", data:{..., dev:{...}}}` 上报。
+ * 由 [StatePublisher] 在状态变化上报/60 秒全局上报时调用一次 snapshot()，随 `{t:"state", data:{..., dev:{...}}}` 上报。
  */
 object DevStatus {
     // WiFi 名称缓存：漫游/重连瞬间系统会短暂返回 <unknown ssid>/null，
@@ -72,7 +72,7 @@ object DevStatus {
         return o
     }
 
-    /** 已失败的采集项：只在「刚开始失败」和「恢复正常」时各记一条日志，避免每 2s 刷屏 */
+    /** 已失败的采集项：只在「刚开始失败」和「恢复正常」时各记一条日志，避免每次采集刷屏 */
     private val failedParts = java.util.Collections.synchronizedSet(HashSet<String>())
 
     private fun collect(name: String, block: () -> Unit) {

@@ -346,9 +346,12 @@ object Perms {
         return items
     }
 
-    fun statusJson(ctx: Context): JSONArray {
+    fun statusJson(ctx: Context): JSONArray = statusJson(list(ctx))
+
+    /** 已查好的清单直接组装：StatePublisher 一轮只查一遍 list，日志/签名/上报共用 */
+    fun statusJson(items: List<Item>): JSONArray {
         val arr = JSONArray()
-        for (it in list(ctx)) {
+        for (it in items) {
             arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted)
                 .put("detail", it.detail ?: "").put("nameCode", it.nameCode).put("detailCode", it.detailCode ?: ""))
         }

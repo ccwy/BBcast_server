@@ -1261,8 +1261,8 @@ func validReportedServerAddr(raw string) (string, bool) {
 	return strings.TrimSuffix(t, "/"), true
 }
 
-// 地址变更节流：state 每 2s 上报，设备在两个地址间反复横跳不能每帧写库+写变更记录。
-// 被节流的变更不丢：下一次 state 仍与库中不一致时会再尝试。
+// 地址变更节流：地址变化会立即触发一帧 state，设备在两个地址间反复横跳不能每帧写库+写变更记录。
+// 被节流的变更不丢：下一次 state（变化触发或 60 秒全局）仍与库中不一致时会再尝试。
 var (
 	addrChangeMu   sync.Mutex
 	addrChangeLast = map[string]time.Time{}
@@ -1296,7 +1296,7 @@ func pruneServerAddrChanges(st *store.Store, tenantID string) {
 }
 
 // persistDeviceState 把设备上报的关键配置（开机自启、连接地址）写进数据库。
-// 只在配置真的变化时写库，设备每 2s 上报一次 state，避免无谓的 UPDATE。
+// 只在配置真的变化时写库，避免全局 state 帧无谓的 UPDATE。
 // 已吊销设备一律不落库：连接建立后被吊销的设备继续上报 state，不能把配置写回、更不能复活。
 func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 	if len(data) == 0 {
@@ -1329,7 +1329,7 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		// 快照预检只为避免每帧写库；判定在锁内按最新期望重读：
 		// 处理期间管理员改名（含改回与上报同名）都以锁内期望为准，
 		// 上报确认最新期望才落 Name 清 Pending，旧上报顶不掉新期望。
-		// 预检窗口内新产生的 Pending 下一帧 state 清除（2s 上报周期）。
+		// 预检窗口内新产生的 Pending 下一帧 state 清除（改名命令本身会立即上报一帧，竞态下最迟 60 秒全局帧）。
 		desired0 := dev.NameDesired
 		if desired0 == "" {
 			desired0 = dev.Name

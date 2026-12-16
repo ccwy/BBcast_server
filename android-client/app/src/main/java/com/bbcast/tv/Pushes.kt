@@ -539,6 +539,18 @@ object Pushes {
         View(p.id, p.name, p.size, p.from, p.time, p.status, note.text(ctx), action, p.held && p.status == Status.WAITING)
     }
 
+    /**
+     * 推送记录变化签名（StatePublisher 2 秒比对用）：只含 id/状态/备注/held，
+     * 不含上传进度（进度有独立 push_status 帧实时报，百分比备注靠状态帧
+     * 变化/60 秒全局刷新）、不查已安装应用的打开动作（PackageManager 查询，
+     * 外部卸载导致的动作变化最迟 60 秒全局帧带出）。
+     */
+    @Synchronized
+    fun signature(): String =
+        list.take(20).joinToString(",") { p ->
+            "${p.id}:${p.status}:${p.note.id}:${p.note.args.contentHashCode()}:${p.held}"
+        }
+
     /** 为一批文件请求设备确认，最多等 60 秒（倒计时在弹窗里）。files：文件名 → 大小 */
     suspend fun request(files: List<Pair<String, Long>>, device: Auth.Device): Request {
         val total = files.sumOf { it.second }
@@ -1372,7 +1384,7 @@ object Pushes {
         report(p, "FAILED", Lang.log(reason))
     }
 
-    /** 保存，并立即推给网页（进度百分比靠 2 秒一次的状态检查推送） */
+    /** 保存（状态变化由 StatePublisher 签名比对在 2 秒内上报，进度百分比靠独立进度帧） */
     private fun changed() {
         save()
         Clients.broadcast()

@@ -42,7 +42,7 @@ async function sendVolume(percent) {
   if (volInFlight) { volQueued = percent; return; }
   volInFlight = true;
   volSendAt = Date.now();
-  // 发出后 1.5s 内忽略设备 2s 周期上报的旧音量，防止滑块被在途旧值弹回
+  // 发出后 1.5s 内忽略设备状态帧带回的旧音量（变化签名 2 秒内上报），防止滑块被在途旧值弹回
   volPendingUntil = Date.now() + 1500;
   try {
     await api('/api/device/op', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'volume_set', args: { percent: percent } }) });
