@@ -7,6 +7,7 @@ import { t, onLangChange } from '../core/i18n.js';
 const LEGACY_POS_KEY = 'bbcast-diag-float-pos';
 const FAB_POS_KEY = 'bbcast-diag-float-fab-pos';
 const PANEL_POS_KEY = 'bbcast-diag-float-panel-pos';
+const EXPANDED_POS_KEY = 'bbcast-diag-float-expanded-pos';
 const OPEN_KEY = 'bbcast-diag-float-open';
 const EXPANDED_KEY = 'bbcast-diag-float-expanded';
 let mounted = false;
@@ -75,8 +76,17 @@ export function mountDiagFloat() {
   // 按钮位置单独记忆：展开面板被钳制移位后，关闭时按钮精确回到原位，不自动位移。
   // 面板位置也单独记忆：切页重建时直接恢复面板左上角，不再拿它当按钮位置做右下角对齐。
   let fabPos = readPos(FAB_POS_KEY) || readPos(LEGACY_POS_KEY);
-  // panelPos 始终是未放大时的位置：放大后被钳制/拖动的位置不写回，还原时精确回到原位。
+  // panelPos 是未放大位置，expandedPos 是放大位置，两者分别记忆：
+  // 放大后拖到哪里，切页重建就恢复到哪里，不再拿未放大位置钳制后靠右贴边；
+  // 还原时仍精确回到未放大位置。
   let panelPos = readPos(PANEL_POS_KEY);
+  let expandedPos = readPos(EXPANDED_POS_KEY);
+  // 小屏放大铺满全屏，位置恒为 0,0，不写回以免覆盖中大屏记住的放大位置。
+  const saveExpandedPos = pos => {
+    if (window.innerWidth <= 640) return;
+    expandedPos = pos;
+    writePos(EXPANDED_POS_KEY, expandedPos);
+  };
   if (fabPos) applyPos(fabPos);
 
   let expanded = false;
@@ -98,8 +108,10 @@ export function mountDiagFloat() {
       writePos(PANEL_POS_KEY, panelPos);
       expanded = true;
       applyExpanded();
-      clamp();
+      if (expandedPos) applyPos(expandedPos);
+      saveExpandedPos(clamp());
     } else {
+      saveExpandedPos(clamp());
       expanded = false;
       applyExpanded();
       if (panelPos) applyPos(panelPos);
@@ -118,7 +130,9 @@ export function mountDiagFloat() {
         writePos(FAB_POS_KEY, fabPos);
         panel.hidden = false;
         fab.hidden = true;
-        if (panelPos) {
+        if (expanded && expandedPos) {
+          applyPos(expandedPos);
+        } else if (panelPos) {
           applyPos(panelPos);
         } else {
           // 首次展开：面板右下角对齐按钮右下角，再钳制进视口。
@@ -127,7 +141,7 @@ export function mountDiagFloat() {
         }
       }
       if (expanded) {
-        clamp();
+        saveExpandedPos(clamp());
       } else {
         panelPos = clamp();
         writePos(PANEL_POS_KEY, panelPos);
@@ -193,8 +207,10 @@ export function mountDiagFloat() {
         if (moved) {
           const pos = clamp();
           if (draggingPanel) {
-            // 放大态拖动只改当前显示位置，不覆盖未放大位置，还原仍回原位。
-            if (!expanded) {
+            // 放大态拖动写入放大位置（切页恢复），不覆盖未放大位置，还原仍回原位。
+            if (expanded) {
+              saveExpandedPos(pos);
+            } else {
               panelPos = pos;
               writePos(PANEL_POS_KEY, panelPos);
             }
@@ -209,6 +225,12 @@ export function mountDiagFloat() {
                 y: panelPos.y + pos.y - rect.top,
               };
               writePos(PANEL_POS_KEY, panelPos);
+            }
+            if (expandedPos) {
+              saveExpandedPos({
+                x: expandedPos.x + pos.x - rect.left,
+                y: expandedPos.y + pos.y - rect.top,
+              });
             }
           }
         } else if (onTap) onTap();
@@ -233,7 +255,9 @@ export function mountDiagFloat() {
     if (panel.hidden) {
       fabPos = pos;
       writePos(FAB_POS_KEY, fabPos);
-    } else if (!expanded) {
+    } else if (expanded) {
+      saveExpandedPos(pos);
+    } else {
       panelPos = pos;
       writePos(PANEL_POS_KEY, panelPos);
     }
