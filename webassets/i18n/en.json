@@ -105,6 +105,7 @@
   "perm_granted": "Granted",
   "perm_denied": "Denied",
   "perm_click_hint": "Click to request this permission",
+  "perm_repair_hint": "Paired; click to pair again",
   "perm_request_wait": "Requesting permission on the device…",
   "perm_request_sent": "Asked the client to request “{0}”. Allow it on the device.",
   "perm_request_fail": "Permission request failed: {0}",

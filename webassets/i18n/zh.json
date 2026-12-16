@@ -105,6 +105,7 @@
   "perm_granted": "已授权",
   "perm_denied": "未授权",
   "perm_click_hint": "点击申请此权限",
+  "perm_repair_hint": "已配对，点击可重新配对",
   "perm_request_wait": "正在请求设备授权…",
   "perm_request_sent": "已请求客户端申请「{0}」，请在设备上允许",
   "perm_request_fail": "请求权限失败：{0}",

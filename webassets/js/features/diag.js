@@ -411,9 +411,11 @@ function renderPerms(m) {
     // 未授权项整行可点：由客户端拉起系统授权框/对应设置页。
     // ADB/无线调试不单独放按钮，整行点击分别主动握手授权/走配对流程
     // （设备开系统配对码页、本页输码），两者都不走 perm_request。
-    if (!p.granted) {
+    // 无线调试已配对也保持可点重新配对：系统侧取消配对无接口可感知，
+    // 本地标记会一直显示已配对，不给重配入口就永远配不了。
+    if (!p.granted || p.id === 'wireless_debug') {
       row.style.cursor = 'pointer';
-      row.title = t('perm_click_hint');
+      row.title = (p.granted && p.id === 'wireless_debug') ? t('perm_repair_hint') : t('perm_click_hint');
       row.addEventListener('click', () => {
         if (p.id === 'virtual_screen' && p.detailCode === 'virtual_need_android10') {
           const info = document.getElementById('liveInfo');
