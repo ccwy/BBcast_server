@@ -120,6 +120,50 @@ class AdbStatusTest {
     }
 
     @Test
+    fun authorizedDetailChannelFollowsActualChannel() {
+        // USB 关、无线已授权：detail 必报无线，即使 activePort 还停在默认 5555、
+        // USB 还留着旧授权证据，也不能报已授权（USB）
+        assertEquals(
+            Adb.Channel.WIRELESS,
+            Adb.authorizedChannel(
+                debug = false, wireless = true,
+                usbAuthorized = true, wirelessAuthorized = true, activePort = 5555,
+            ),
+        )
+        // USB 开且只有 USB 证据：报 USB
+        assertEquals(
+            Adb.Channel.USB,
+            Adb.authorizedChannel(
+                debug = true, wireless = true,
+                usbAuthorized = true, wirelessAuthorized = false, activePort = 40000,
+            ),
+        )
+        // 两通道都有证据：按当前 active 通道报
+        assertEquals(
+            Adb.Channel.WIRELESS,
+            Adb.authorizedChannel(
+                debug = true, wireless = true,
+                usbAuthorized = true, wirelessAuthorized = true, activePort = 40000,
+            ),
+        )
+        assertEquals(
+            Adb.Channel.USB,
+            Adb.authorizedChannel(
+                debug = true, wireless = true,
+                usbAuthorized = true, wirelessAuthorized = true, activePort = 5555,
+            ),
+        )
+        // 无候选（开关关的通道证据不算）：null
+        assertEquals(
+            null,
+            Adb.authorizedChannel(
+                debug = false, wireless = false,
+                usbAuthorized = true, wirelessAuthorized = true, activePort = 5555,
+            ),
+        )
+    }
+
+    @Test
     fun bothSwitchesOffIsDisabledAndKeepsStoredAuthorization() {
         assertEquals(
             Adb.Auth.DISABLED,

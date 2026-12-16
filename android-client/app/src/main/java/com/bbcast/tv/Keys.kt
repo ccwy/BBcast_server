@@ -159,6 +159,10 @@ object Adb {
     @Volatile private var lastStatusPortOk = false
     @Volatile private var lastPortAt = 0L
     @Volatile private var portChecked = false
+    /** USB 通道自己的 5555 端口通否：USB 小开关只认 USB 通道，不能拿无线
+     *  通道的端口/授权证据冒充 USB 已授权（两开关分开）。 */
+    @Volatile private var lastUsbPortChecked = false
+    @Volatile private var lastUsbPortOk = false
     @Volatile private var activePort = 5555
     @Volatile private var activeHost = "127.0.0.1"
 
@@ -342,6 +346,9 @@ object Adb {
             }
         }
         val picked = list.firstOrNull { it.open }
+        val usbCandidate = list.firstOrNull { it.channel == Channel.USB }
+        lastUsbPortChecked = usbCandidate != null
+        lastUsbPortOk = usbCandidate?.open == true
         lastPortOk = picked != null
         lastStatusPortOk = if (order.any { readAuthorized(ctx, it) }) {
             list.any { it.open && readAuthorized(ctx, it.channel) }
@@ -385,9 +392,14 @@ object Adb {
             portChecked = portChecked,
             portOk = lastStatusPortOk,
         )
-        // 已授权文案按真正有证据的通道：无线有证据且（正走无线/USB 关/USB 无证据）报无线
-        val authorizedWireless = wireless && wirelessAuthorized &&
-            (activePort != 5555 || !debug || !usbAuthorized)
+        // 已授权文案按实际授权通道：只认开关开着且有证据的通道，USB 关时
+        // 无线授权只能报已授权（无线），不能报已授权（USB）；两通道都有证据
+        // 时按当前 active 通道报。
+        val authorizedWireless = authorizedChannel(
+            debug = debug, wireless = wireless,
+            usbAuthorized = usbAuthorized, wirelessAuthorized = wirelessAuthorized,
+            activePort = activePort,
+        ) == Channel.WIRELESS
         val wirelessWaiting = wirelessOn && !paired
         // 只有无线通道开着时，端口/未授权文案不能再写 5555/USB 那一套
         val wirelessOnly = wireless && !debug
@@ -448,6 +460,42 @@ object Adb {
         else -> Auth.UNAUTHORIZED
     }
 
+    /**
+     * 已授权 detail 该报哪条通道：候选=开关开着且有真实授权证据的通道；
+     * 只有一个候选就报它（USB 关、无线已授权必报无线），两个候选按
+     * activePort 的当前通道报。无候选返回 null。
+     */
+    internal fun authorizedChannel(
+        debug: Boolean,
+        wireless: Boolean,
+        usbAuthorized: Boolean,
+        wirelessAuthorized: Boolean,
+        activePort: Int,
+    ): Channel? {
+        val usb = debug && usbAuthorized
+        val wifi = wireless && wirelessAuthorized
+        return when {
+            usb && wifi -> if (activePort == 5555) Channel.USB else Channel.WIRELESS
+            wifi -> Channel.WIRELESS
+            usb -> Channel.USB
+            else -> null
+        }
+    }
+
+    /**
+     * USB 通道自己的状态（客户端 USB 调试小开关用）：只看 USB 开关、
+     * USB 授权证据与 5555 端口，无线已授权不能让它显示 USB 已授权。
+     */
+    fun usbAuth(ctx: Context): Auth = classify(
+        debug = debugEnabled(ctx),
+        wirelessOn = false,
+        wirelessPaired = false,
+        usbAuthorized = readAuthorized(ctx, Channel.USB),
+        wirelessAuthorized = false,
+        portChecked = lastUsbPortChecked,
+        portOk = lastUsbPortOk,
+    )
+
     fun isAuthorized(ctx: Context): Boolean = status(ctx).auth == Auth.AUTHORIZED
 
     fun statusText(ctx: Context): String = ctx.getString(status(ctx).detail)
@@ -474,6 +522,7 @@ object Adb {
         if (now - lastAutoAttemptAt < 60_000L) return
         lastAutoAttemptAt = now
         portChecked = false
+        lastUsbPortChecked = false
         lastPortAt = 0L
         // 有线场景只探 5555 和已保存端口；不在这里触发无线 mDNS，避免和配对流程抢状态。
         if (!probePort(ctx, discoverWireless = wirelessReady(ctx))) return
@@ -490,6 +539,7 @@ object Adb {
         val wirelessOn = WirelessAdb.supported() && WirelessAdb.isWirelessDebuggingEnabled(ctx)
         if (!debugEnabled(ctx) && !wirelessOn) throw KeyFailed(Msg(R.string.adb_debug_off))
         portChecked = false
+        lastUsbPortChecked = false
         lastPortAt = 0
         // 明确动作给足发现时间：mDNS 解析本机服务在部分 ROM 上超过 3 秒是常事
         if (!probePort(ctx, discoverWireless = true, discoverTimeoutMs = 8_000)) {
@@ -521,6 +571,23 @@ object Adb {
             }
             throw e
         }
+        return status(ctx)
+    }
+
+    /**
+     * 用户点客户端「USB调试」小开关授权：只验 USB 通道。无线已授权时走
+     * 通用 authorize() 会被无线成功掩盖，USB 仍未授权却报成功。
+     */
+    fun authorizeUsb(ctx: Context): Status {
+        if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
+        portChecked = false
+        lastUsbPortChecked = false
+        lastPortAt = 0
+        probePort(ctx, discoverWireless = false)
+        if (usbAuth(ctx) == Auth.PORT_CLOSED) {
+            throw KeyFailed(Msg(R.string.remote_adb_port_closed))
+        }
+        probe(ctx, 15_000, only = Channel.USB)
         return status(ctx)
     }
 
@@ -600,11 +667,17 @@ object Adb {
                 portChecked = true
                 lastPortOk = true
                 lastStatusPortOk = true
+                lastUsbPortChecked = true
+                lastUsbPortOk = true
             }
             is AdbConnectException -> if (message.contains("Failed to connect")) {
                 portChecked = true
                 lastPortOk = false
                 lastStatusPortOk = false
+                if (activePort == 5555) {
+                    lastUsbPortChecked = true
+                    lastUsbPortOk = false
+                }
             }
             // 命令退出码、shell 流被拒、超时、socket 断开：只断开连接，不碰授权状态
             else -> Unit
@@ -621,6 +694,10 @@ object Adb {
         portChecked = true
         lastPortOk = true
         lastStatusPortOk = true
+        if (channel == Channel.USB) {
+            lastUsbPortChecked = true
+            lastUsbPortOk = true
+        }
         lastPortAt = System.currentTimeMillis()
     }
 

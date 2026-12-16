@@ -675,9 +675,10 @@ class MainActivity : Activity() {
         small.add(SmallPerm(R.string.perm_accessibility_service, emptyArray(), Setup.accessibilityOn(this), action = {
             openAccessibilitySettings()
         }))
-        // USB 调试：状态决定点击动作，未开启时跳开发者选项并高亮“USB 调试”项
+        // USB 调试：只看 USB 通道状态（usbAuth），无线已授权不能让它显示
+        // USB 已授权；未开启时跳开发者选项并高亮“USB 调试”项
         run {
-            val auth = Adb.status(this).auth
+            val auth = Adb.usbAuth(this)
             val (label, ok, act) = when (auth) {
                 Adb.Auth.AUTHORIZED -> Triple(R.string.usb_authorized, true, { DevSettings.openUsbDebugging(this); Unit })
                 Adb.Auth.DISABLED -> Triple(R.string.usb_off, false, {
@@ -685,7 +686,7 @@ class MainActivity : Activity() {
                     DevSettings.openUsbDebugging(this); Unit
                 })
                 Adb.Auth.PORT_CLOSED -> Triple(R.string.usb_port_closed, false, { showAdbPortHelp() })
-                else -> Triple(R.string.usb_unauthorized, false, { authorizeAdb() })
+                else -> Triple(R.string.usb_unauthorized, false, { authorizeAdb(usbOnly = true) })
             }
             small.add(SmallPerm(label, emptyArray(), ok, action = act))
         }
@@ -833,13 +834,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun authorizeAdb() {
+    private fun authorizeAdb(usbOnly: Boolean = false) {
         Toast.makeText(this, R.string.adb_auth_running, Toast.LENGTH_LONG).show()
         val app = this
         thread {
             var logMsg = ""
             val msg = try {
-                Adb.authorize(app)
+                if (usbOnly) Adb.authorizeUsb(app) else Adb.authorize(app)
                 app.getString(R.string.adb_auth_ok)
             } catch (e: KeyFailed) {
                 logMsg = e.message ?: ""
