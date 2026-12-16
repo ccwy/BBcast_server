@@ -146,6 +146,7 @@ const (
 	PushUploaded    = "UPLOADED"
 	PushDownloading = "DOWNLOADING"
 	PushDownloaded  = "DOWNLOADED"
+	PushWaiting     = "WAITING"
 	PushInstalling  = "INSTALLING"
 	PushInstalled   = "INSTALLED"
 	PushFailed      = "FAILED"

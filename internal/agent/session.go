@@ -1204,9 +1204,11 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 }
 
 // validPushStatus 设备可回报的推送状态白名单（QUEUED/UPLOADED/PENDING 是服务端状态，设备不得回写）。
+// WAITING 是设备下载完排队等安装（前面还有 INSTALLING 未确认时停在此态），
+// 漏掉它服务端会静默丢弃回报，网页一直停在 DOWNLOADED「已下载」。
 func validPushStatus(status string) bool {
 	switch status {
-	case store.PushConfirm, store.PushDownloading, store.PushDownloaded,
+	case store.PushConfirm, store.PushDownloading, store.PushDownloaded, store.PushWaiting,
 		store.PushInstalling, store.PushInstalled, store.PushFailed, store.PushCanceled:
 		return true
 	}
