@@ -870,6 +870,14 @@ class BbAccessibilityService : AccessibilityService() {
     // 避免误确认其他应用的采集弹窗。不要求窗口 active/focused：安卓 14 模拟器上
     // 系统弹窗窗口的 active 标记可能为 false（活动窗口仍是客户端页），旧实现因此
     // 整窗跳过、弹窗停在「立即开始」没人点；包名+应用名+采集短语三重命中已足够防误点。
+    // 安卓 14 实测节点树只有 6 个节点、只有 button3「取消」、没有「立即开始」：
+    // 不是文案/子窗口/importantForAccessibility 问题——AOSP 给开始按钮设了
+    // setFilterTouchesWhenObscured(true)，安卓 14 起这类视图自动视为敏感视图
+    // （accessibilityDataSensitive AUTO），对未声明 isAccessibilityTool 的服务
+    // 整节点过滤，flagIncludeNotImportantViews 也放不出来；取消按钮没设所以可见。
+    // 不冒充无障碍工具声明，改走几何手势：短语+应用名双命中确认本应用弹窗后，
+    // 按取消按钮与按钮面板的相对位置推算对侧开始按钮中心 dispatchGesture 点击
+    // （安卓 14/15 手势不被敏感过滤拦截；16+ 拦手势时需另行决策）。
 
     private val screenConsentRunnables = ArrayList<Runnable>()
     private var screenConsentExpiry: Runnable? = null
@@ -877,6 +885,11 @@ class BbAccessibilityService : AccessibilityService() {
     private var screenConsentInProgress = false
     private var screenConsentCheckboxDone = false
     private var screenConsentMatched = false
+    /** 已确认点中开始（节点点击成功，或手势后弹窗消失）；到期日志以此为准 */
+    private var screenConsentConfirmed = false
+    /** 手势已注入、等复查弹窗是否消失；期间不再重复手势，防弹窗已关时点到下层界面 */
+    private var screenConsentGesturePendingVerify = false
+    private var screenConsentGestureLogged = false
     private var screenConsentFailLogged = false
     /** 最近一次扫描的未命中摘要（窗口包名/active/短语/应用名/开始按钮），到期日志带出 */
     private var screenConsentMissSummary = ""
@@ -903,12 +916,19 @@ class BbAccessibilityService : AccessibilityService() {
         lateinit var expiry: Runnable
         expiry = Runnable {
             screenConsentExpiry = null
-            if (!screenConsentMatched && !screenConsentInProgress) {
-                Diag.log("[权限] 无障碍自动确认屏幕采集：20 秒内未识别到本应用授权弹窗，需手动确认" +
+            // 以「已确认点中」为准：认出弹窗但点击一直失败/手势一直落空也要留日志，
+            // 旧实现 matched 后到期静默，事后分不清没触发还是点了没生效
+            if (!screenConsentConfirmed && !screenConsentInProgress) {
+                Diag.log("[权限] 无障碍自动确认屏幕采集：20 秒内" +
+                    (if (screenConsentMatched) "已识别弹窗但未确认点中开始" else "未识别到本应用授权弹窗") +
+                    "，需手动确认" +
                     if (screenConsentMissSummary.isNotEmpty()) "（最近扫描：$screenConsentMissSummary）" else "（未扫到任何窗口）")
             }
             screenConsentCheckboxDone = false
             screenConsentMatched = false
+            screenConsentConfirmed = false
+            screenConsentGesturePendingVerify = false
+            screenConsentGestureLogged = false
             screenConsentFailLogged = false
             screenConsentMissSummary = ""
             screenConsentMissLogged = false
@@ -924,6 +944,7 @@ class BbAccessibilityService : AccessibilityService() {
         screenConsentExpiry?.let { mainHandler.removeCallbacks(it) }
         screenConsentExpiry = null
         screenConsentInProgress = false
+        screenConsentGesturePendingVerify = false
     }
 
     /** 采集弹窗扫描根：活动窗口 + 全部窗口及其子窗口（按钮可能挂子窗口，getWindows 不含子窗口） */
@@ -953,7 +974,7 @@ class BbAccessibilityService : AccessibilityService() {
 
     /** 在系统窗口里找本应用采集授权弹窗：标题含应用名才动手，先勾「不再显示」再点开始。 */
     private fun tryAutoConfirmScreenConsent() {
-        if (screenConsentInProgress) return
+        if (screenConsentInProgress || screenConsentGesturePendingVerify) return
         val appLabel = runCatching {
             packageManager.getApplicationLabel(applicationInfo).toString().trim()
         }.getOrDefault("")
@@ -979,6 +1000,7 @@ class BbAccessibilityService : AccessibilityService() {
             var checkbox: AccessibilityNodeInfo? = null
             var start: AccessibilityNodeInfo? = null
             var cancel: AccessibilityNodeInfo? = null
+            var buttonPanel: AccessibilityNodeInfo? = null
             val nodeSummary = ArrayList<String>()
             val clickableCandidates = ArrayList<AccessibilityNodeInfo>()
             val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -1050,6 +1072,7 @@ class BbAccessibilityService : AccessibilityService() {
                 val vid = runCatching { n.viewIdResourceName }.getOrNull() ?: ""
                 if (vid.endsWith(":id/button1") || vid.endsWith(":id/button_start")) start = n
                 if (vid.endsWith(":id/button2") || vid.endsWith(":id/button_cancel")) cancel = n
+                if (vid.endsWith(":id/buttonPanel")) buttonPanel = n
                 for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
             }
             // 结构兜底：短语+应用名已双命中确认是本应用弹窗，开始按钮仍未认出时，
@@ -1068,6 +1091,28 @@ class BbAccessibilityService : AccessibilityService() {
             // 可点节点 ACTION_CLICK 不依赖可见性，一并算可用
             val startUsable = start != null && (start.isClickable || startVisible ||
                 (startBounds.width() > 0 && startBounds.height() > 0))
+            // 开始节点被敏感过滤时（安卓 14+ 实测只有取消节点），按取消按钮与
+            // 按钮面板几何推算对侧开始按钮中心，手势点击。只在短语+应用名双命中、
+            // 取消按钮与面板同行且取消不占满整行（非竖排堆叠）时才推算，防误点。
+            val gesturePoint: Pair<Int, Int>? = if (start == null && capturePhraseHit && appLabelHit) {
+                val cancelBounds = Rect().also { cancel?.getBoundsInScreen(it) }
+                val panelBounds = Rect().also { (buttonPanel ?: r.node).getBoundsInScreen(it) }
+                if (cancel != null && cancelBounds.width() > 0 && cancelBounds.height() > 0 &&
+                    panelBounds.width() > 0 && cancelBounds.width() < panelBounds.width() * 0.45 &&
+                    cancelBounds.centerY() in panelBounds.top..panelBounds.bottom
+                ) {
+                    val tapY = cancelBounds.centerY()
+                    val tapX = if (cancelBounds.centerX() < panelBounds.centerX()) {
+                        // 取消在左（LTR）：开始在右，右边缘留白与左侧对称，
+                        // 横坐标取面板右缘减左留白再减半个取消宽，落在开始按钮内
+                        panelBounds.right - (cancelBounds.left - panelBounds.left) - cancelBounds.width() / 2
+                    } else {
+                        // 取消在右（RTL）：镜像到左侧
+                        panelBounds.left + (panelBounds.right - cancelBounds.right) + cancelBounds.width() / 2
+                    }
+                    if (tapX in panelBounds.left..panelBounds.right) tapX to tapY else null
+                } else null
+            } else null
             val score = (if (capturePhraseHit) 1 else 0) + (if (appLabelHit) 1 else 0) +
                 (if (start != null) 1 else 0)
             if (score > bestScore) {
@@ -1076,23 +1121,59 @@ class BbAccessibilityService : AccessibilityService() {
                     "应用名=$appLabelHit 开始按钮=${start != null} 按钮可见=$startVisible 节点数=$visited " +
                     "节点=[${nodeSummary.joinToString("; ")}]"
             }
-            val startNode0 = start ?: continue
-            if (!capturePhraseHit || !appLabelHit || !startUsable) continue
+            if (!capturePhraseHit || !appLabelHit) continue
+            if (!startUsable && gesturePoint == null) continue
             screenConsentMatched = true
             screenConsentInProgress = true
-            val startNode = clickableAncestor(startNode0) ?: startNode0
+            val startNode = start?.let { clickableAncestor(it) ?: it }
             val cbNode = checkbox
             val clickStart = {
-                clickNodeAsync(startNode) { ok ->
-                    screenConsentInProgress = false
-                    if (ok) {
-                        disarmScreenConsentAutoClick()
-                        cancelScreenConsentAttempts()
-                        Diag.log("[权限] 无障碍自动确认屏幕采集：已点击开始")
-                    } else if (!screenConsentFailLogged) {
-                        // 不解除武装：剩余尝试继续重试；只记一次失败防刷屏
-                        screenConsentFailLogged = true
-                        Diag.log("[权限] 无障碍自动确认屏幕采集：点击开始失败，继续重试/需手动确认")
+                if (startNode != null) {
+                    clickNodeAsync(startNode) { ok ->
+                        screenConsentInProgress = false
+                        if (ok) {
+                            screenConsentConfirmed = true
+                            disarmScreenConsentAutoClick()
+                            cancelScreenConsentAttempts()
+                            Diag.log("[权限] 无障碍自动确认屏幕采集：已点击开始")
+                        } else if (!screenConsentFailLogged) {
+                            // 不解除武装：剩余尝试继续重试；只记一次失败防刷屏
+                            screenConsentFailLogged = true
+                            Diag.log("[权限] 无障碍自动确认屏幕采集：点击开始失败，继续重试/需手动确认")
+                        }
+                    }
+                } else {
+                    val (tapX, tapY) = gesturePoint!!
+                    if (!screenConsentGestureLogged) {
+                        screenConsentGestureLogged = true
+                        Diag.log("[权限] 无障碍自动确认屏幕采集：开始按钮节点被系统过滤（敏感视图），" +
+                            "按取消按钮位置手势点击开始 ($tapX,$tapY)")
+                    }
+                    clickPointAsync(tapX, tapY) { ok ->
+                        screenConsentInProgress = false
+                        if (!ok) {
+                            if (!screenConsentFailLogged) {
+                                screenConsentFailLogged = true
+                                Diag.log("[权限] 无障碍自动确认屏幕采集：手势点击开始失败，继续重试/需手动确认")
+                            }
+                        } else {
+                            // 手势完成只说明注入成功，不说明点中：1 秒后复查弹窗是否消失，
+                            // 还在则剩余尝试继续手势重试，消失才解除武装记成功
+                            screenConsentGesturePendingVerify = true
+                            val armedUntil = screenConsentArmedUntil
+                            mainHandler.postDelayed({
+                                screenConsentGesturePendingVerify = false
+                                // 武装截止变了说明已进入下一轮，本轮复查作废防误确认
+                                if (screenConsentArmedUntil != armedUntil ||
+                                    !screenConsentArmed() || screenConsentConfirmed) return@postDelayed
+                                if (!screenConsentDialogPresent(appLabel)) {
+                                    screenConsentConfirmed = true
+                                    disarmScreenConsentAutoClick()
+                                    cancelScreenConsentAttempts()
+                                    Diag.log("[权限] 无障碍自动确认屏幕采集：已手势点击开始，弹窗已关闭")
+                                }
+                            }, 1000)
+                        }
                     }
                 }
             }
@@ -1124,6 +1205,41 @@ class BbAccessibilityService : AccessibilityService() {
             screenConsentMissLogged = true
             Diag.log("[权限] 无障碍自动确认屏幕采集暂未命中：$bestSummary，继续重试")
         }
+    }
+
+    /** 本应用采集弹窗是否还在：系统包窗口同时含采集短语与本应用名（手势点后复查用） */
+    private fun screenConsentDialogPresent(appLabel: String): Boolean {
+        if (appLabel.isEmpty()) return false
+        val systemPkgs = setOf(
+            "com.android.systemui", "android",
+            "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+        )
+        for (r in screenConsentRoots()) {
+            if ((r.node.packageName?.toString() ?: continue) !in systemPkgs) continue
+            var phrase = false
+            var label = false
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 2000) {
+                visited++
+                val n = queue.removeFirst()
+                val text = listOfNotNull(n.text, n.contentDescription)
+                    .joinToString(" ") { it.toString() }
+                if (listOf("将开始截取", "截取您的屏幕", "录制或投放", "投放内容",
+                        "開始截取", "擷取您的螢幕", "錄製或投放", "投放內容")
+                        .any { text.contains(it) } ||
+                    listOf("will start capturing", "recording or casting", "record or cast")
+                        .any { text.contains(it, ignoreCase = true) }
+                ) phrase = true
+                if (text.contains(appLabel, ignoreCase = true) ||
+                    text.replace(" ", "").contains(appLabel.replace(" ", ""), ignoreCase = true)
+                ) label = true
+                if (phrase && label) return true
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return false
     }
 
     // ---------- 悬浮窗授权列表自动进入本应用页 ----------
@@ -1290,11 +1406,16 @@ class BbAccessibilityService : AccessibilityService() {
             done(true)
             return
         }
-        if (Build.VERSION.SDK_INT < 24) { done(false); return }
         val rect = Rect()
         node.getBoundsInScreen(rect)
         if (rect.width() <= 0 || rect.height() <= 0) { done(false); return }
-        val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
+        clickPointAsync(rect.centerX(), rect.centerY(), done)
+    }
+
+    /** 手势点击屏幕坐标；回调以完成/取消为准，3 秒无回调按失败（见 clickNodeAsync 注释） */
+    private fun clickPointAsync(x: Int, y: Int, done: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT < 24) { done(false); return }
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val gd = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 50)).build()
         // 手势回调可能永不返回（模拟器/ROM 异常）：3 秒超时按失败回调，
@@ -1336,6 +1457,8 @@ class BbAccessibilityService : AccessibilityService() {
                 it.cancelScreenConsentAttempts()
                 it.screenConsentCheckboxDone = false
                 it.screenConsentMatched = false
+                it.screenConsentConfirmed = false
+                it.screenConsentGestureLogged = false
                 it.screenConsentFailLogged = false
                 it.screenConsentMissSummary = ""
                 it.screenConsentMissLogged = false
