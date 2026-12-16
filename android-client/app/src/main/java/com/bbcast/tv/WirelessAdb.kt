@@ -114,6 +114,13 @@ internal object WirelessAdb {
             .apply()
     }
 
+    /** 只记已配对，不写连接地址：配对端口与连接端口是两个随机端口，混存会让后续连接一直打配对端口。 */
+    fun markPaired(ctx: Context) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_PAIRED, true)
+            .apply()
+    }
+
     fun forget(ctx: Context) {
         Diag.log("[ADB] 已清除无线配对记录")
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
@@ -124,18 +131,55 @@ internal object WirelessAdb {
     fun discoverPairing(ctx: Context, timeoutMs: Long = 8_000): Endpoint? =
         discover(ctx, PAIRING_SERVICE, timeoutMs)
 
+    /**
+     * 发现本机无线调试连接端口。端口每次开关无线调试/重启/换 WiFi 都随机变，保存的旧端口必然过期。
+     * 顺序：adbd 写的 service.adb.tls.port 属性（本机确切端口，先 TCP 验活防残留值）→
+     * mDNS _adb-tls-connect（只认本机 IP，局域网里其他设备的无线调试不能误连，
+     * 误连认证失败还会清掉自己的配对记录）。Settings 里没有现成的端口键，不要再猜。
+     */
     @android.annotation.TargetApi(Build.VERSION_CODES.S)
     fun discoverConnect(ctx: Context, timeoutMs: Long = 3_000): Endpoint? {
-        discover(ctx, CONNECT_SERVICE, timeoutMs)?.let { return it }
-        // mDNS 被系统省电策略挡住时，Android 会把当前无线调试端口写到 Settings.Global
-        val port = runCatching {
-            Settings.Global.getString(ctx.contentResolver, "adb_wifi_port")?.toIntOrNull()
-        }.getOrNull()
-        return if (port != null && port > 0) Endpoint("127.0.0.1", port) else null
+        val propPort = tlsPortProperty()
+        if (propPort > 0 && tcpConnectable("127.0.0.1", propPort)) {
+            return Endpoint("127.0.0.1", propPort)
+        }
+        val own = ownIps(ctx)
+        return discover(ctx, CONNECT_SERVICE, timeoutMs) { host ->
+            own.isEmpty() || host in own
+        }
     }
 
+    /** adbd 启动 TLS 服务时写的端口属性；普通 App 可能被 SELinux 挡住读不到，读不到返回 0 走 mDNS。 */
+    private fun tlsPortProperty(): Int = runCatching {
+        val cls = Class.forName("android.os.SystemProperties")
+        cls.getMethod("getInt", String::class.java, Int::class.javaPrimitiveType)
+            .invoke(null, "service.adb.tls.port", 0) as Int
+    }.getOrDefault(0)
+
+    private fun tcpConnectable(host: String, port: Int): Boolean = runCatching {
+        Socket().use { it.connect(InetSocketAddress(host, port), 800) }
+        true
+    }.getOrDefault(false)
+
+    /** 本机各网卡 IP，用于过滤 mDNS 里其他设备的无线调试服务。 */
+    private fun ownIps(ctx: Context): Set<String> = runCatching {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return emptySet()
+        val ips = mutableSetOf("127.0.0.1", "::1")
+        for (n in cm.allNetworks) {
+            cm.getLinkProperties(n)?.linkAddresses?.forEach { la ->
+                la.address?.hostAddress?.substringBefore('%')?.let { ips.add(it) }
+            }
+        }
+        ips
+    }.getOrDefault(emptySet())
+
     @android.annotation.TargetApi(Build.VERSION_CODES.S)
-    private fun discover(ctx: Context, type: String, timeoutMs: Long): Endpoint? {
+    private fun discover(
+        ctx: Context,
+        type: String,
+        timeoutMs: Long,
+        hostFilter: (String) -> Boolean = { true },
+    ): Endpoint? {
         val nsd = ctx.getSystemService(NsdManager::class.java) ?: return null
         val latch = CountDownLatch(1)
         val result = java.util.concurrent.atomic.AtomicReference<Endpoint?>()
@@ -152,7 +196,8 @@ internal object WirelessAdb {
                         override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {}
                         override fun onServiceResolved(info: NsdServiceInfo?) {
                             if (info == null || info.port <= 0) return
-                            val host = info.host?.hostAddress ?: return
+                            val host = info.host?.hostAddress?.substringBefore('%') ?: return
+                            if (!hostFilter(host)) return
                             if (result.compareAndSet(null, Endpoint(host, info.port))) latch.countDown()
                         }
                     })
@@ -181,7 +226,8 @@ internal object WirelessAdb {
                 WirelessPairingClient(host, endpoint.port, code, key).use { it.pair() }
             }.getOrDefault(false)
             if (ok) {
-                remember(ctx, host, endpoint.port)
+                // endpoint 是配对端口不是连接端口，只记已配对；连接端口由调用方 discoverConnect 后 remember
+                markPaired(ctx)
                 return true
             }
         }

@@ -36,7 +36,7 @@
     <string name="adb_wireless_pair_required">无线调试已开启但未配对。请让设备保持“使用配对码配对设备”的系统页面，在手机/电脑网页输入 6 位码。</string>
     <string name="adb_wireless_android12">无线 ADB 配对需要 Android 12 及以上系统</string>
     <string name="adb_wireless_pair_failed">无线配对失败，请在设备上换一个配对码后重试。</string>
-    <string name="adb_wireless_connect_failed">已配对，但没有发现无线 ADB 连接端口；请保持无线调试开启后重试。</string>
+    <string name="adb_wireless_connect_failed">已配对，但没有发现无线 ADB 连接端口；请在设备上确认已点“允许在此网络使用无线调试”（无线调试页应显示 IP 地址和端口），或关闭再打开无线调试后重试。</string>
     <string name="adb_wireless_entry_btn">无线调试配对</string>
     <string name="adb_wireless_pair_btn">开始配对</string>
     <string name="adb_wireless_pair_title">无线调试配对</string>

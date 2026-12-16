@@ -36,7 +36,7 @@
     <string name="adb_wireless_pair_required">Wireless debugging is on but not paired. Keep the TV on “Pair device with pairing code”, then enter the 6-digit code on the web page on your phone/computer.</string>
     <string name="adb_wireless_android12">Wireless ADB pairing requires Android 12 or newer</string>
     <string name="adb_wireless_pair_failed">Wireless pairing failed. Get a new code on the TV and try again.</string>
-    <string name="adb_wireless_connect_failed">Paired, but the wireless ADB connect port was not found. Keep Wireless debugging on and retry.</string>
+    <string name="adb_wireless_connect_failed">Paired, but the wireless ADB connect port was not found. On the device, make sure you allowed wireless debugging on this Wi-Fi network (the Wireless debugging screen should show an IP address and port), or turn Wireless debugging off and on, then retry.</string>
     <string name="adb_wireless_entry_btn">Pair wireless debugging</string>
     <string name="adb_wireless_pair_btn">Pair</string>
     <string name="adb_wireless_pair_title">Pair wireless ADB</string>
