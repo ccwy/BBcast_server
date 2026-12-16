@@ -805,6 +805,10 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusInternalServerError, "登记制品失败")
 		return
 	}
+	// 同包此前失败设定的落盘时刻取消：新一轮推送等新终态再定释放。
+	if s.Art != nil {
+		s.Art.Retain(sha)
+	}
 	// 逐台建推送记录：在线立即下发，离线记录排队、上线补偿下发（replayPendingPushes）。
 	results := make([]map[string]any, 0, len(targets))
 	sent, offline := 0, 0
@@ -1120,6 +1124,78 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, sess *au
 	}
 }
 
+// pushFailRetain 安装失败后内存制品保留窗口：窗口内重试直接走内存，
+// 过期落 tmp（重试仍可走 tmp 下载，只是不再占常驻内存）。
+const pushFailRetain = 10 * time.Minute
+
+// artifactSpillDecision 同包全部推送记录 -> 内存制品释放动作。
+// 内存条目按 sha 共享（全局升级多台同一制品/同 APK 分别推送多台），
+// 语义：任一记录未终态（还在下载/安装/排队）一律保留，不设落盘时刻；
+// 全部终态后按每台设备最新一条判定（旧失败被同设备重试成功取代，
+// 不再拖住释放）：有设备最新为失败的，保留到最近一次失败+10 分钟；
+// 全部成功/取消（或失败窗口已过）立即落盘。
+// 返回 (立即落盘, 定时落盘时刻)；两者皆零值表示保留。
+func artifactSpillDecision(pushes []store.PushRecord, now time.Time) (bool, time.Time) {
+	latest := map[string]store.PushRecord{}
+	for _, p := range pushes {
+		if !store.PushTerminal(p.Status) {
+			return false, time.Time{}
+		}
+		if cur, ok := latest[p.DeviceID]; !ok || p.CreatedAt.After(cur.CreatedAt) ||
+			(p.CreatedAt.Equal(cur.CreatedAt) && p.UpdatedAt.After(cur.UpdatedAt)) {
+			latest[p.DeviceID] = p
+		}
+	}
+	var spillAt time.Time
+	for _, p := range latest {
+		if p.Status != store.PushFailed {
+			continue
+		}
+		at := p.UpdatedAt
+		if at.IsZero() {
+			at = p.CreatedAt
+		}
+		if t := at.Add(pushFailRetain); t.After(spillAt) {
+			spillAt = t
+		}
+	}
+	if spillAt.IsZero() || !now.Before(spillAt) {
+		return true, time.Time{}
+	}
+	return false, spillAt
+}
+
+// evaluateArtifactSpill 按同包全部推送状态定内存制品释放时机：
+// 安装成功（全部终态且无待重试失败）立即落 tmp；有失败保留 10 分钟
+// 再落；还有设备未终态则取消已设定时、继续保留。
+func (s *Server) evaluateArtifactSpill(sha string) {
+	if s.Art == nil || sha == "" {
+		return
+	}
+	immediate, at := artifactSpillDecision(s.St.PushesByArtifactSHA(sha), time.Now())
+	switch {
+	case immediate:
+		s.Art.SpillNow(sha)
+	case !at.IsZero():
+		s.Art.SpillAt(sha, at)
+		log.Printf("[制品] 安装失败，内存制品保留至 %s 后转临时文件 sha=%s", at.Format("15:04:05"), sha)
+	default:
+		s.Art.Retain(sha)
+	}
+}
+
+// OnPushTerminal 设备回报推送终态（安装成功/失败/取消）后回调
+// （agent.Server.OnPushTerminal，main 接线）：定制品释放时机。
+func (s *Server) OnPushTerminal(pushID string) {
+	rec, ok := s.St.PushByID(pushID)
+	if !ok || rec.ArtifactID == "" {
+		return
+	}
+	if art, ok := s.St.ArtifactByID(rec.ArtifactID); ok {
+		s.evaluateArtifactSpill(art.SHA256)
+	}
+}
+
 // prunePushArtifacts 清理已无推送记录引用的制品：元数据（含落库）与本体一并删，
 // 同 sha 仍被其他制品引用时只删元数据、保留本体。ids 须在推送记录删除前收集。
 func (s *Server) prunePushArtifacts(ids []string) {
@@ -1347,6 +1423,9 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 		os.Remove(pushPartPath(rec.ID))
 		// 取消帧丢失（断线）靠设备上线时 replayPendingPushes 重发补偿；
 		// sent 如实回报前端，不假装已送达。
+		if applied {
+			s.OnPushTerminal(rec.ID)
+		}
 		sent := applied && s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_cancel", "args": map[string]any{"pushId": rec.ID, "artifactId": rec.ArtifactID}}) == nil
 		if applied && !sent {
 			log.Printf("[推送] 取消帧未送达（设备离线/断线）push=%s，上线重发", rec.ID)
@@ -1470,6 +1549,7 @@ func (s *Server) failPush(rec store.PushRecord, note string) {
 		log.Printf("[推送] 记录已是终态，忽略失败标记 push=%s：%s", rec.ID, note)
 		return
 	}
+	s.OnPushTerminal(rec.ID)
 	s.fanoutDeviceState(rec.DeviceID, rec.TenantID)
 	log.Printf("[推送] 失败 name=%s push=%s：%s", rec.Name, rec.ID, note)
 }
@@ -1515,6 +1595,9 @@ func (s *Server) completePushUpload(w http.ResponseWriter, rec store.PushRecord,
 		s.fanoutDeviceState(rec.DeviceID, rec.TenantID)
 		writeJSON(w, http.StatusOK, map[string]any{"status": curStatus, "applied": false})
 		return
+	}
+	if s.Art != nil {
+		s.Art.Retain(sha)
 	}
 	s.H.SendFrame(rec.DeviceID, map[string]any{
 		"t": "artifact", "artifactId": art.ID, "pushId": rec.ID, "url": "/dl/" + art.ID,
@@ -1612,6 +1695,9 @@ func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec sto
 		log.Printf("[推送] 重试创建推送记录失败 name=%s，未下发: %v", rec.Name, err)
 		writeErr(w, http.StatusInternalServerError, "创建推送记录失败")
 		return
+	}
+	if s.Art != nil {
+		s.Art.Retain(art.SHA256)
 	}
 	s.H.SendFrame(rec.DeviceID, map[string]any{
 		"t": "artifact", "artifactId": art.ID, "pushId": pid,

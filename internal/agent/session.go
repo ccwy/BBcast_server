@@ -47,6 +47,10 @@ type Server struct {
 	DiagLogLines int
 	// OnNotifyClosed 客户端弹窗被用户关闭时回调（deviceID, 通知 id），供服务端标记已发送记录。
 	OnNotifyClosed func(deviceID, id string)
+	// OnPushTerminal 设备回报推送终态（INSTALLED/FAILED/CANCELED）且
+	// 已落库后回调（pushID），供 httpserver 定内存制品释放时机：
+	// 成功立即落 tmp、失败保留 10 分钟。回调须快（落盘异步在制品层）。
+	OnPushTerminal func(pushID string)
 	// OnDeviceOnline 设备握手上线后回调（deviceID），供推送离线期间的待发通知等；
 	// 在独立 goroutine 调用，回调内等设备响应不会堵住本会话读循环。
 	OnDeviceOnline func(deviceID string)

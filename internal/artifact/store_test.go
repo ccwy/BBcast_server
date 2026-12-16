@@ -134,8 +134,8 @@ func TestSpillIdleReleasesMemory(t *testing.T) {
 	e.lastUse = e.lastUse.Add(-memIdleTTL - time.Minute)
 	s.mu.Unlock()
 
-	if n := s.spillIdle(time.Now()); n != 1 {
-		t.Fatalf("spillIdle 应落盘 1 个，实际 %d", n)
+	if n := s.spillDue(time.Now()); n != 1 {
+		t.Fatalf("spillDue 应落盘 1 个，实际 %d", n)
 	}
 	if _, ok := s.OpenMem(sha); ok {
 		t.Fatal("落盘后内存条目应已释放")
@@ -160,10 +160,73 @@ func TestSpillIdleReleasesMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := s.spillIdle(time.Now()); n != 0 {
+	if n := s.spillDue(time.Now()); n != 0 {
 		t.Fatalf("新鲜条目不应落盘，实际 %d", n)
 	}
 	if _, ok := s.OpenMem(sha2); !ok {
 		t.Fatal("新鲜条目应仍在内存")
+	}
+}
+
+// 安装成功立即落盘 / 失败定时落盘 / Retain 取消定时。
+func TestSpillNowSpillAtRetain(t *testing.T) {
+	base := t.TempDir()
+	s, err := New(filepath.Join(base, "artifacts"), filepath.Join(base, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, _, err := s.SaveTemp(strings.NewReader("pkg-success"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SpillNow(sha)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, ok := s.OpenMem(sha); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("SpillNow 后内存条目应释放")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if f, err := s.Open(sha); err != nil {
+		t.Fatalf("落盘后 Open 应走 tmp: %v", err)
+	} else {
+		f.Close()
+	}
+
+	sha2, _, err := s.SaveTemp(strings.NewReader("pkg-failed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 失败保留窗口未到：闲置再久也不落（spillAt 优先于闲置兜底）
+	s.SpillAt(sha2, time.Now().Add(10*time.Minute))
+	s.mu.Lock()
+	s.mem[sha2].lastUse = time.Now().Add(-time.Hour)
+	s.mu.Unlock()
+	if n := s.spillDue(time.Now()); n != 0 {
+		t.Fatalf("失败保留窗口内不应落盘，实际 %d", n)
+	}
+	// 窗口到期落盘
+	if n := s.spillDue(time.Now().Add(11 * time.Minute)); n != 1 {
+		t.Fatalf("失败窗口到期应落盘 1 个，实际 %d", n)
+	}
+	if _, ok := s.OpenMem(sha2); ok {
+		t.Fatal("到期落盘后内存应释放")
+	}
+
+	// Retain 取消定时（重试下发）：回到闲置兜底
+	sha3, _, err := s.SaveTemp(strings.NewReader("pkg-retry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SpillAt(sha3, time.Now().Add(time.Minute))
+	s.Retain(sha3)
+	if n := s.spillDue(time.Now().Add(2 * time.Minute)); n != 0 {
+		t.Fatalf("Retain 后不应按原定时落盘，实际 %d", n)
+	}
+	if _, ok := s.OpenMem(sha3); !ok {
+		t.Fatal("Retain 后条目应仍在内存")
 	}
 }

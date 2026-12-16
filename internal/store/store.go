@@ -733,6 +733,24 @@ func (s *Store) ArtifactByID(id string) (Artifact, bool) {
 	return Artifact{}, false
 }
 
+// PushesByArtifactSHA 返回引用同内容（sha）制品的全部推送记录，
+// 跨制品 ID/租户：内存制品按 sha 内容寻址共享，释放时机须看全部引用方
+// （全局升级多台共享同一制品、同一 APK 分别推送多台都是同一内存条目）。
+func (s *Store) PushesByArtifactSHA(sha string) []PushRecord {
+	s.memMu.RLock()
+	ids := map[string]bool{}
+	for _, a := range s.artifacts {
+		if a.SHA256 == sha {
+			ids[a.ID] = true
+		}
+	}
+	s.memMu.RUnlock()
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.cachedPushes(func(p PushRecord) bool { return ids[p.ArtifactID] })
+}
+
 // ================= Pushes（SQLite：安装记录按设备落库，删设备级联删除）=================
 const pushCols = `id,tenant_id,device_id,artifact_id,name,size,status,note,silent,created_at,updated_at`
 

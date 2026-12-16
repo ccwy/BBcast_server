@@ -20,9 +20,11 @@ type Store struct {
 
 	// mem 中转文件内存存储：服务端只是中转不是存储，上传/下载中转优先内存。
 	// 内存总量限额只是内存分界（不是文件大小上限），超限走 tmp 流式兜底。
-	// 内存条目闲置超过 memIdleTTL 后自动落 tmp 文件释放内存（见 janitor）：
-	// 装完/传完的包不再无限期钉住常驻内存，落盘后重试/再下载走 Open 的
-	// tmp 回退照常可用，删推送记录时 Remove 一并清掉。
+	// 内存条目落 tmp 释放内存的时机（见 janitor/SpillNow/SpillAt）：
+	// 推送安装成功立即落盘；安装失败保留到失败后 10 分钟（重试窗口）
+	// 再落盘；其余中转/无终态回报的条目闲置超过 memIdleTTL 落盘兜底，
+	// 不无限期钉住常驻内存。落盘后重试/再下载走 Open 的 tmp 回退照常
+	// 可用，删推送记录时 Remove 一并清掉。
 	mu             sync.Mutex
 	mem            map[string]*memEntry
 	memBytes       int64
@@ -32,6 +34,9 @@ type Store struct {
 type memEntry struct {
 	data    []byte
 	lastUse time.Time
+	// spillAt 非零时按此时刻落盘（安装失败的重试窗口到期），
+	// 不受 lastUse 闲置计时影响；零值走闲置兜底。
+	spillAt time.Time
 }
 
 const (
@@ -39,8 +44,9 @@ const (
 	// 超限走 tmp 流式兜底。常驻回收靠 memIdleTTL 闲置落盘释放，
 	// 不靠调低上限——上限调低只会让大包更早落盘、拖慢中转。
 	memRelayCap = 512 << 20
-	// memIdleTTL 内存条目闲置落盘阈值：下载/安装一般几分钟内完成，
-	// 10 分钟没再被读就转 tmp，内存还给系统。
+	// memIdleTTL 内存条目闲置落盘兜底阈值：无安装终态回报（设备
+	// 失联/文件中转）时 10 分钟没再被读就转 tmp，内存还给系统；
+	// 有终态回报的推送走 SpillNow/SpillAt 的明确时机。
 	memIdleTTL = 10 * time.Minute
 )
 
@@ -213,7 +219,7 @@ func (s *Store) janitor() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for range t.C {
-		s.spillIdle(time.Now())
+		s.spillDue(time.Now())
 		s.mu.Lock()
 		if len(s.mem) == 0 {
 			s.janitorRunning = false
@@ -224,9 +230,9 @@ func (s *Store) janitor() {
 	}
 }
 
-// spillIdle 把闲置超时的内存条目落到 tmp/<sha> 后释放内存：内容不丢，
+// spillDue 把到期内存条目落到 tmp/<sha> 后释放内存：内容不丢，
 // 之后下载/重试走 Open 的 tmp 回退；落盘失败保留内存条目下轮再试。
-func (s *Store) spillIdle(now time.Time) int {
+func (s *Store) spillDue(now time.Time) int {
 	type cand struct {
 		sha string
 		e   *memEntry
@@ -234,32 +240,100 @@ func (s *Store) spillIdle(now time.Time) int {
 	s.mu.Lock()
 	var cands []cand
 	for sha, e := range s.mem {
-		if now.Sub(e.lastUse) > memIdleTTL {
+		if spillDueAt(e, now) {
 			cands = append(cands, cand{sha, e})
 		}
 	}
 	s.mu.Unlock()
 	n := 0
 	for _, c := range cands {
-		if _, _, err := s.save(bytes.NewReader(c.e.data), s.tmpDir); err != nil {
-			log.Printf("[制品] 闲置内存制品落盘失败，保留内存下轮重试 sha=%s: %v", c.sha, err)
-			continue
-		}
-		s.mu.Lock()
-		// 落盘期间可能被重新读过/被同 sha 新内容覆盖：只删仍是
-		// 同一条目且仍闲置超时的，刚被读的留内存（tmp 已有副本，
-		// 下轮闲置再删内存即可，Remove 时两处一并清）。
-		if cur, ok := s.mem[c.sha]; ok && cur == c.e && now.Sub(cur.lastUse) > memIdleTTL {
-			delete(s.mem, c.sha)
-			s.memBytes -= int64(len(c.e.data))
+		if s.spillOne(c.sha, c.e, now) {
 			n++
 		}
-		s.mu.Unlock()
 	}
 	if n > 0 {
-		log.Printf("[制品] %d 个闲置内存制品已转临时文件，释放内存", n)
+		log.Printf("[制品] %d 个内存制品已转临时文件，释放内存", n)
 	}
 	return n
+}
+
+// spillDueAt 条目是否到期落盘：spillAt 已设按其时刻（失败重试窗口），
+// 未设按闲置兜底。调用方须持有 s.mu 或条目未被并发改（spillAt 只在锁内写）。
+func spillDueAt(e *memEntry, now time.Time) bool {
+	if !e.spillAt.IsZero() {
+		return !now.Before(e.spillAt)
+	}
+	return now.Sub(e.lastUse) > memIdleTTL
+}
+
+// spillOne 把一个内存条目落 tmp 后删内存条目。now 非零时落盘前按
+// now 复查到期（期间被读/被 Retain 的不落）；now 零值强制落盘
+// （SpillNow）。落盘期间条目被 Remove 的
+// 删掉刚写的 tmp，不复活孤儿；被同 sha 新内容覆盖的保留 tmp
+// （内容寻址同内容，新条目下轮到期删内存即可）。
+func (s *Store) spillOne(sha string, e *memEntry, now time.Time) bool {
+	if _, _, err := s.save(bytes.NewReader(e.data), s.tmpDir); err != nil {
+		log.Printf("[制品] 内存制品落盘失败，保留内存下轮重试 sha=%s: %v", sha, err)
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.mem[sha]
+	if !ok {
+		_ = os.Remove(filepath.Join(s.tmpDir, sha))
+		return false
+	}
+	if cur != e {
+		return false
+	}
+	if !now.IsZero() && !spillDueAt(cur, now) {
+		return false
+	}
+	delete(s.mem, sha)
+	s.memBytes -= int64(len(e.data))
+	return true
+}
+
+// SpillNow 立即把内存条目落 tmp 释放内存（安装成功）：异步执行，
+// 不堵设备会话读循环；条目不在内存（已落盘/持久化）时无操作。
+func (s *Store) SpillNow(sha string) {
+	s.mu.Lock()
+	e, ok := s.mem[sha]
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	go func() {
+		if s.spillOne(sha, e, time.Time{}) {
+			log.Printf("[制品] 安装成功，内存制品已转临时文件释放内存 sha=%s", sha)
+		}
+	}()
+}
+
+// SpillAt 设定条目落盘时刻（安装失败保留重试窗口，到期 janitor 落盘，
+// 精度约 1 分钟）；时刻已过则立即落盘。条目不在内存时无操作。
+func (s *Store) SpillAt(sha string, at time.Time) {
+	s.mu.Lock()
+	e, ok := s.mem[sha]
+	if ok {
+		e.spillAt = at
+		s.ensureJanitorLocked()
+	}
+	s.mu.Unlock()
+	if ok && !time.Now().Before(at) {
+		s.SpillNow(sha)
+	}
+}
+
+// Retain 取消已设定的落盘时刻（同包新推送/重试下发）：回到闲置兜底，
+// 等新的安装终态再定释放时机。
+func (s *Store) Retain(sha string) {
+	s.mu.Lock()
+	if e, ok := s.mem[sha]; ok {
+		e.spillAt = time.Time{}
+		e.lastUse = time.Now()
+	}
+	s.mu.Unlock()
 }
 
 func (s *Store) save(r io.Reader, dir string) (sha string, size int64, err error) {
