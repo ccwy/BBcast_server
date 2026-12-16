@@ -265,7 +265,13 @@ object Perms {
                     granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION),
                     nameRes = R.string.perm_background_location)
             ) else emptyArray(),
-            Item("notify_read", ctx.getString(R.string.perm_notify_read), NotifyStore.listenerOn(ctx), nameRes = R.string.perm_notify_read),
+            // Android 13+ 侧载应用通知使用权开关会被受限设置置灰，未授权时 detail 明示解锁路径
+            Item("notify_read", ctx.getString(R.string.perm_notify_read), NotifyStore.listenerOn(ctx),
+                detail = if (Build.VERSION.SDK_INT >= 33 && !NotifyStore.listenerOn(ctx))
+                    ctx.getString(R.string.perm_notify_read_restricted_detail) else null,
+                detailCode = if (Build.VERSION.SDK_INT >= 33 && !NotifyStore.listenerOn(ctx))
+                    "notify_restricted" else null,
+                nameRes = R.string.perm_notify_read),
             // 敏感通知读取：Android 15+ 才有此限制；低版本内容本就可读，不显示该项
             *if (Build.VERSION.SDK_INT >= 35) arrayOf(
                 Item("sensitive_notify", ctx.getString(R.string.perm_sensitive_notify), sensitiveNotifyGranted(ctx), nameRes = R.string.perm_sensitive_notify)

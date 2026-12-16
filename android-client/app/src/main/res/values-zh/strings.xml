@@ -539,6 +539,10 @@
     <string name="perm_wireless_no_wifi">无WiFi</string>
     <string name="perm_sensitive_notify">敏感通知读取</string>
     <string name="perm_sensitive_notify_msg">Android 15 起系统会向通知读取隐藏验证码等敏感内容，此项没有系统开关：ADB 已授权时 BB Cast 会自动授予；无 ADB 时可在设置 &gt; 通知里关闭「增强通知」，系统便不再标敏感（智能回复也会一并关闭）。</string>
+    <string name="perm_notify_read_restricted_msg">Android 13+ 侧载应用的通知读取开关可能被受限设置置灰。先打开应用详情，点右上角菜单「允许受限设置」，再回来开启通知读取；开关未置灰可直接打开通知读取。</string>
+    <string name="perm_notify_read_restricted_detail">开关置灰时先到应用详情允许受限设置</string>
+    <string name="btn_open_app_details">打开应用详情</string>
+    <string name="btn_open_notify_access">打开通知读取</string>
     <string name="btn_open_notification_settings">打开通知设置</string>
     <string name="perm_sms_read_only">仅读取已授权</string>
     <string name="perm_sms_send_only">仅发送已授权</string>

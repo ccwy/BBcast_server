@@ -740,6 +740,7 @@
   "perm_detail_virtual_running": "Running",
   "perm_detail_virtual_available": "Available",
   "perm_detail_virtual_need_adb": "Needs ADB authorization (tap to authorize)",
+  "perm_detail_notify_restricted": "If greyed out, allow restricted settings in App info first",
   "perm_detail_location_approx": "Approximate only",
   "perm_detail_unused_off": "Off",
   "perm_detail_unused_on": "On",

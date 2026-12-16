@@ -539,6 +539,10 @@
     <string name="perm_wireless_no_wifi">No Wi-Fi</string>
     <string name="perm_sensitive_notify">Sensitive notifications</string>
     <string name="perm_sensitive_notify_msg">On Android 15+, the system hides verification codes and other sensitive content from notification access. There is no system switch for this: with ADB authorized, BB Cast grants it automatically. Without ADB, turn off “Enhanced notifications” in Settings &gt; Notifications so content is no longer marked sensitive (smart replies are turned off too).</string>
+    <string name="perm_notify_read_restricted_msg">On Android 13+, notification access for sideloaded apps may be greyed out by Restricted setting. Open App info, tap the top-right menu, choose “Allow restricted settings”, then return and turn on notification access. If the switch is not greyed out, open notification access directly.</string>
+    <string name="perm_notify_read_restricted_detail">If greyed out, allow restricted settings in App info first</string>
+    <string name="btn_open_app_details">Open app info</string>
+    <string name="btn_open_notify_access">Open notification access</string>
     <string name="btn_open_notification_settings">Open notification settings</string>
     <string name="perm_sms_read_only">Read only authorized</string>
     <string name="perm_sms_send_only">Send only authorized</string>

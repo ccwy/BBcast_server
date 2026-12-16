@@ -321,8 +321,30 @@ class MainActivity : Activity() {
             else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
     }
 
-    /** 通知读取直达监听详情设置，失败退通知使用权列表。 */
+    /**
+     * 通知读取：Android 13+ 侧载应用开关会被受限设置置灰，未授权时先说明解锁路径，
+     * 可直达应用详情点右上角菜单「允许受限设置」，再回通知使用权开启；已授权/低版本直达。
+     */
     private fun openNotifyReadSettings() {
+        if (Build.VERSION.SDK_INT >= 33 && !NotifyStore.listenerOn(this)) {
+            Diag.log("[权限] 通知读取未授权，提示受限设置解锁路径")
+            BbTheme.dialog(this)
+                .setTitle(R.string.perm_notify_read)
+                .setMessage(R.string.perm_notify_read_restricted_msg)
+                .setPositiveButton(R.string.btn_open_app_details) { _, _ ->
+                    try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+                    catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+                }
+                .setNeutralButton(R.string.btn_open_notify_access) { _, _ -> openNotifyListenerSettings() }
+                .setNegativeButton(R.string.btn_got_it, null)
+                .show()
+            return
+        }
+        openNotifyListenerSettings()
+    }
+
+    /** 通知读取直达监听详情设置，失败退通知使用权列表。 */
+    private fun openNotifyListenerSettings() {
         Diag.log("[权限] 打开通知使用权设置")
         try {
             startActivity(Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS").apply {
