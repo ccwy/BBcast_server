@@ -62,6 +62,11 @@ class AgentService : Service() {
     @Volatile private var connEpoch = 0
     /** 网络恢复回调，onDestroy 注销；重复 registerNetwork 不叠加 */
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    /** 最近一次网络可用时刻（elapsedRealtime）：开机首连常在网络/DNS 就绪前发出，
+     *  onAvailable 在连接尝试进行中触发会被 connecting 守卫吞掉，失败后若再按
+     *  统一分档等满 10 秒、且不会再有新的网络恢复事件来提前。初值负数防开机
+     *  elapsedRealtime 还小时误判为刚恢复。 */
+    @Volatile private var networkAvailableAt = -120_000L
     /**
      * 待首个 cfg 到达后才跑的自动 ADB 动作所属连接代号（-1 无）。
      * 设备离线期间服务端可能已把 USB 看门狗改关，本地仍是旧值：onOpen 立刻
@@ -182,6 +187,20 @@ class AgentService : Service() {
     }
 
     /**
+     * DNS 解析失败是否走 1 秒快速重试：只限网络刚恢复 10 秒内、或开机 90 秒内
+     * （链路已通但 DHCP/DNS 还没就绪的窗口）。窗口外恢复统一分档，域名真写错
+     * 不会长期高频重试。连接与入网两条路径共用。
+     */
+    private fun dnsFastRetry(reason: Msg?): Boolean {
+        // 入网失败把 exceptionMsg 包在 err_enroll_failed 的参数里，递归看嵌套 Msg
+        fun isDns(m: Msg?): Boolean =
+            m != null && (m.id == R.string.exc_dns || m.args.any { it is Msg && isDns(it) })
+        if (!isDns(reason)) return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        return now - networkAvailableAt < 10_000L || now < 90_000L
+    }
+
+    /**
      * 入网重试循环：入网失败后按分档间隔持续重试，直到成功后连接服务端。
      * 此前失败只调一次 connect() 就返回、没有任何重试调度，网络变化最多再触发一次，
      * 表现为“重试两次就停了”。
@@ -193,7 +212,7 @@ class AgentService : Service() {
             while (isActive && !ServerConfig.isConfigured(this@AgentService)) {
                 if (autoEnroll()) break
                 val elapsed = System.currentTimeMillis() - enrollSince
-                val wait = reconnectDelayMs(elapsed)
+                val wait = if (dnsFastRetry(startError)) 1_000L else reconnectDelayMs(elapsed)
                 Diag.log("入网失败，${wait / 1000} 秒后重试（已失败 ${elapsed / 1000}s）")
                 delay(wait)
             }
@@ -501,7 +520,9 @@ class AgentService : Service() {
             return
         }
         startError = reason
-        closeCount++
+        // DNS 失败只说明网络/解析未就绪，与 deviceId 是否失效无关，不计入
+        // 连续 3 次重新入网的计数（快速重试下几秒就能凑满 3 次误清 deviceId）
+        if (reason.id != R.string.exc_dns) closeCount++
         Diag.onConnectFailure()
         // 服务端重部署/实例重建会清空设备库，旧 deviceId 将永远握手失败。
         // 连续失败 3 次后自动用内置域名 + 公钥重新入网（同一公钥会复用/重建设备记录）。
@@ -515,7 +536,7 @@ class AgentService : Service() {
             startEnrollRetry()
             return
         }
-        scheduleReconnect()
+        scheduleReconnect(fast = dnsFastRetry(reason))
     }
 
     /** 挂上 WebRTC 信令入口；服务端 RTC 全局关闭（RtcGate）时不挂，信令帧在 onRtc 处丢弃。 */
@@ -563,12 +584,12 @@ class AgentService : Service() {
         }
     }
 
-    private fun scheduleReconnect() {
+    private fun scheduleReconnect(fast: Boolean = false) {
         if (reconnect?.isActive == true) return
         reconnect = scope.launch {
             val downMs = if (downSince == 0L) 0L else System.currentTimeMillis() - downSince
-            val wait = reconnectDelayMs(downMs)
-            Diag.log("${wait}ms 后重连中心服务端（已断开 ${downMs / 1000}s）")
+            val wait = if (fast) 1_000L else reconnectDelayMs(downMs)
+            Diag.log("${wait}ms 后重连中心服务端（已断开 ${downMs / 1000}s${if (fast) "，网络刚恢复快速重试" else ""}）")
             delay(wait)
             runCatching { client?.close() }
             connect()
@@ -580,6 +601,7 @@ class AgentService : Service() {
         val cm = getSystemService(ConnectivityManager::class.java)
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                networkAvailableAt = android.os.SystemClock.elapsedRealtime()
                 if (client?.isConnected() != true) {
                     Diag.log("网络已恢复，尝试重连服务端")
                     reconnect?.cancel()
