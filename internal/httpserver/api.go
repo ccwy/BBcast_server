@@ -1173,6 +1173,9 @@ func (s *Server) evaluateArtifactSpill(sha string) {
 	if s.Art == nil || sha == "" {
 		return
 	}
+	// 分片上传包本体在 tmp 不在内存表，SpillNow/SpillAt 对它无操作，
+	// 但上传写+设备下载读的页缓存计入容器内存，终态即丢。
+	s.Art.DropPageCache(sha)
 	immediate, at := artifactSpillDecision(s.St.PushesByArtifactSHA(sha), time.Now())
 	switch {
 	case immediate:

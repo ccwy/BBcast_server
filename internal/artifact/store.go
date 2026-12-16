@@ -365,11 +365,16 @@ func (s *Store) spillDue(now time.Time) int {
 	}
 	s.mu.Unlock()
 	n := 0
+	var freed int64
 	for _, c := range cands {
-		if s.spillOne(c.sha, c.e, now) {
+		if f := s.spillOne(c.sha, c.e, now); f > 0 {
 			n++
+			freed += f
 		}
 	}
+	// 按本轮合计判定：三个十几 MB 的失败包单包都够不到旧 32MB
+	// 阈值，合计 40MB 却没人触发归还，堆页一直计入 RSS。
+	releaseHeapIfLarge(freed)
 	if n > 0 {
 		log.Printf("[制品] %d 个内存制品已转临时文件，释放内存", n)
 	}
@@ -390,35 +395,36 @@ func spillDueAt(e *memEntry, now time.Time) bool {
 // （SpillNow）。落盘期间条目被 Remove 的
 // 删掉刚写的 tmp，不复活孤儿；被同 sha 新内容覆盖的保留 tmp
 // （内容寻址同内容，新条目下轮到期删内存即可）。
-func (s *Store) spillOne(sha string, e *memEntry, now time.Time) bool {
+// spillOne 返回释放的内存字节数，未落盘返回 0。
+func (s *Store) spillOne(sha string, e *memEntry, now time.Time) int64 {
 	if _, _, err := s.save(bytes.NewReader(e.data), s.tmpDir); err != nil {
 		log.Printf("[制品] 内存制品落盘失败，保留内存下轮重试 sha=%s: %v", sha, err)
-		return false
+		return 0
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, ok := s.mem[sha]
 	if !ok {
 		_ = os.Remove(filepath.Join(s.tmpDir, sha))
-		return false
+		return 0
 	}
 	if cur != e {
-		return false
+		return 0
 	}
 	if !now.IsZero() && !spillDueAt(cur, now) {
-		return false
+		return 0
 	}
 	delete(s.mem, sha)
 	s.memBytes -= int64(len(e.data))
-	releaseHeapIfLarge(int64(len(e.data)))
-	return true
+	return int64(len(e.data))
 }
 
-// releaseHeapIfLarge 大内存制品释放后主动归还堆：只删表项时 Go 堆页
+// releaseHeapIfLarge 内存制品释放后主动归还堆：只删表项时 Go 堆页
 // 靠后台 scavenger/janitor 最长约 1 分钟才降 RSS，面板上表现为装完
-// 内存还高一截。32MB 以上才值得强制一轮 GC，小条目不打扰。
+// 内存还高一截。8MB 以上值得强制一轮 GC（常见安装包量级），
+// 小条目不打扰；批量落盘按合计调用。
 func releaseHeapIfLarge(n int64) {
-	if n >= 32<<20 {
+	if n >= 8<<20 {
 		go debug.FreeOSMemory()
 	}
 }
@@ -433,7 +439,8 @@ func (s *Store) SpillNow(sha string) {
 		return
 	}
 	go func() {
-		if s.spillOne(sha, e, time.Time{}) {
+		if freed := s.spillOne(sha, e, time.Time{}); freed > 0 {
+			releaseHeapIfLarge(freed)
 			log.Printf("[制品] 安装成功，内存制品已转临时文件释放内存 sha=%s", sha)
 		}
 	}()
@@ -485,6 +492,13 @@ func (s *Store) save(r io.Reader, dir string) (sha string, size int64, err error
 		tmp.Close()
 		return "", 0, err
 	}
+	// 落盘后丢页缓存：写过的页计入容器内存，包已在磁盘上不该
+	// 再占面板内存。Sync 先刷脏页，FADV_DONTNEED 才丢得掉。
+	if err = tmp.Sync(); err != nil {
+		tmp.Close()
+		return "", 0, err
+	}
+	dropPageCache(tmp)
 	if err = tmp.Close(); err != nil {
 		return "", 0, err
 	}
@@ -493,6 +507,18 @@ func (s *Store) save(r io.Reader, dir string) (sha string, size int64, err error
 		return "", 0, err
 	}
 	return sha, size, nil
+}
+
+// DropPageCache 丢弃制品磁盘本体的页缓存（分片上传包本就在 tmp、
+// 设备下载读过一遍，页缓存计入容器内存；终态后丢掉，失败重试
+// 再读走磁盘，不影响可用性）。
+func (s *Store) DropPageCache(sha string) {
+	for _, path := range []string{s.Path(sha), filepath.Join(s.tmpDir, sha)} {
+		if f, err := os.Open(path); err == nil {
+			dropPageCache(f)
+			f.Close()
+		}
+	}
 }
 
 // Remove 删除制品文件（持久目录与统一临时目录都清）。

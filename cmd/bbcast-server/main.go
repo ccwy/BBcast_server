@@ -268,18 +268,20 @@ func main() {
 }
 
 // heapReleaseThreshold 闲置堆未归还 OS 的触发阈值。
-const heapReleaseThreshold = 32 << 20
+const heapReleaseThreshold = 16 << 20
 
 // shouldReleaseHeap 判断是否值得强制归还堆：Go 默认用 MADV_FREE
 // 把闲置页还给内核，页在被回收前仍计入 RSS，docker stats/NAS
 // 面板上表现为「用过之后常驻 100 多 MB 不回落」。只在闲置未归还
-// 超过阈值且闲置多于在用时才 FreeOSMemory（它会强制一轮 GC），
+// 超过阈值才 FreeOSMemory（它会强制一轮 GC）。不要求闲置多于
+// 在用：失败包保留窗口内活制品 40MB 时堆目标翻倍、闲置未归还
+// 约 50MB，闲置≈在用，旧条件永远挡住归还，面板停在 140MB；
 // 不无脑周期调用；归还后未归还量归零，不会每分钟重复触发。
 // 镜像另设 GODEBUG=madvdontneed=1 让后台 scavenger 的归还也
 // 真正降 RSS（见 Dockerfile），此处兜底直跑二进制/SPK 部署。
 func shouldReleaseHeap(ms *runtime.MemStats) bool {
 	unreleased := ms.HeapIdle - ms.HeapReleased
-	return unreleased > heapReleaseThreshold && ms.HeapIdle > ms.HeapInuse
+	return unreleased > heapReleaseThreshold
 }
 
 func startHeapJanitor() {
