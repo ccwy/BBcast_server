@@ -522,6 +522,11 @@
     <string name="perm_unused_app">暂停闲置应用活动</string>
     <string name="perm_unused_off">已关闭</string>
     <string name="perm_unused_on">开启中</string>
+    <string name="perm_wireless_debug">无线调试</string>
+    <string name="perm_wireless_paired">已配对</string>
+    <string name="perm_wireless_unpaired">未配对</string>
+    <string name="perm_wireless_off">未开启</string>
+    <string name="perm_wireless_no_wifi">无WiFi</string>
     <string name="perm_sensitive_notify">敏感通知读取</string>
     <string name="perm_sensitive_notify_msg">Android 15 起系统会向通知读取隐藏验证码等敏感内容，此项没有系统开关：ADB 已授权时 BB Cast 会自动授予；无 ADB 时可在设置 &gt; 通知里关闭「增强通知」，系统便不再标敏感（智能回复也会一并关闭）。</string>
     <string name="btn_open_notification_settings">打开通知设置</string>

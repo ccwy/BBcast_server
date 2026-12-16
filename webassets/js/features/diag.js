@@ -399,12 +399,22 @@ function renderPerms(m) {
     const label = document.createElement('span');
     label.textContent = name + ': ' + state;
     row.appendChild(label);
-    // 未授权项整行可点：由客户端拉起系统授权框/对应设置页；ADB 行仍保留显式按钮
+    // 未授权项整行可点：由客户端拉起系统授权框/对应设置页；ADB/无线调试行保留显式按钮。
+    // 无线调试未配对点击直接走配对流程（设备开系统配对码页、本页输码），不走 perm_request。
+    let pairBtn = null;
+    if (p.id === 'wireless_debug' && !p.granted) {
+      pairBtn = document.createElement('button');
+      pairBtn.type = 'button';
+      pairBtn.className = 'btn btn-sm btn-outline-info ms-2 py-0';
+      pairBtn.textContent = t('adb_pair_btn');
+      pairBtn.addEventListener('click', (e) => { e.stopPropagation(); pairAdb(pairBtn); });
+    }
     if (!p.granted) {
       row.style.cursor = 'pointer';
       row.title = t('perm_click_hint');
-      row.addEventListener('click', () => requestPermission(p, row));
+      row.addEventListener('click', () => pairBtn ? pairAdb(pairBtn) : requestPermission(p, row));
     }
+    if (pairBtn) row.appendChild(pairBtn);
     // ADB 权限必须主动握手才能确认；未授权时直接给一个入口，避免前端按键被拦却无处可点
     if (p.id === 'adb' && !p.granted) {
       const btn = document.createElement('button');
@@ -413,15 +423,6 @@ function renderPerms(m) {
       btn.textContent = t('adb_auth_btn');
       btn.addEventListener('click', (e) => { e.stopPropagation(); authorizeAdb(btn); });
       row.appendChild(btn);
-      // 无线调试配对是 Android 11（SDK 30）才有的系统能力；低版本不显示入口。
-      if (m && Number(m.sdk) >= 30) {
-        const pair = document.createElement('button');
-        pair.type = 'button';
-        pair.className = 'btn btn-sm btn-outline-info ms-1 py-0';
-        pair.textContent = t('adb_pair_btn');
-        pair.addEventListener('click', (e) => { e.stopPropagation(); pairAdb(pair); });
-        row.appendChild(pair);
-      }
     }
     box.appendChild(row);
   }

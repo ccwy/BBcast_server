@@ -371,6 +371,10 @@ class MainActivity : Activity() {
             }
             "screen" -> launchScreenShare()
             "adb" -> authorizeAdb()
+            "wireless_debug" -> {
+                Diag.log("[权限] 打开无线调试配对")
+                WirelessPairUi.show(this) { render() }
+            }
             "unused_app" -> openUnusedAppSettings()
             "sensitive_notify" -> openSensitiveNotifySettings()
             else -> Diag.log("[权限] 未知的网页授权项：$id")

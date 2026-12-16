@@ -522,6 +522,11 @@
     <string name="perm_unused_app">Pause unused app activity</string>
     <string name="perm_unused_off">Off</string>
     <string name="perm_unused_on">On</string>
+    <string name="perm_wireless_debug">Wireless debugging</string>
+    <string name="perm_wireless_paired">Paired</string>
+    <string name="perm_wireless_unpaired">Not paired</string>
+    <string name="perm_wireless_off">Off</string>
+    <string name="perm_wireless_no_wifi">No Wi-Fi</string>
     <string name="perm_sensitive_notify">Sensitive notifications</string>
     <string name="perm_sensitive_notify_msg">On Android 15+, the system hides verification codes and other sensitive content from notification access. There is no system switch for this: with ADB authorized, BB Cast grants it automatically. Without ADB, turn off “Enhanced notifications” in Settings &gt; Notifications so content is no longer marked sensitive (smart replies are turned off too).</string>
     <string name="btn_open_notification_settings">Open notification settings</string>

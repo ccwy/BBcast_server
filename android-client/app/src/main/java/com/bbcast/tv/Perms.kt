@@ -177,6 +177,10 @@ object Perms {
         Diag.log("[权限] 敏感通知读取已授予，等待通知监听按新状态重绑后生效")
     }
 
+    /** 无线调试（Android 12+）：已配对或当前正走无线通道即已授权；未配对点击走配对流程。 */
+    fun wirelessDebugGranted(ctx: Context): Boolean =
+        WirelessAdb.isPaired(ctx) || Adb.isWireless(ctx)
+
     /** 通讯录：读取与写入都需要（新增/删除联系人才可用） */
     fun contactsGranted(ctx: Context): Boolean =
         granted(ctx, Manifest.permission.READ_CONTACTS) && granted(ctx, Manifest.permission.WRITE_CONTACTS)
@@ -241,6 +245,18 @@ object Perms {
         items.add(Item("accessibility", ctx.getString(R.string.perm_accessibility), Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility, nameRes = R.string.perm_accessibility))
         val adb = Adb.status(ctx)
         items.add(Item("adb", ctx.getString(R.string.adb_perm_name), adb.auth == Adb.Auth.AUTHORIZED, ctx.getString(adb.detail), detailCode = "adb_" + adb.code, nameRes = R.string.adb_perm_name))
+        // 无线调试：Android 12+ 才有配对能力；低版本不显示该项
+        if (Build.VERSION.SDK_INT >= 31) {
+            val paired = wirelessDebugGranted(ctx)
+            val (detailRes, detailCode) = when {
+                paired -> R.string.perm_wireless_paired to "wireless_paired"
+                !WirelessAdb.hasWifi(ctx) -> R.string.perm_wireless_no_wifi to "wireless_no_wifi"
+                !WirelessAdb.isWirelessDebuggingEnabled(ctx) -> R.string.perm_wireless_off to "wireless_off"
+                else -> R.string.perm_wireless_unpaired to "wireless_unpaired"
+            }
+            items.add(Item("wireless_debug", ctx.getString(R.string.perm_wireless_debug), paired,
+                detail = ctx.getString(detailRes), detailCode = detailCode, nameRes = R.string.perm_wireless_debug))
+        }
         items.add(Item("boot", ctx.getString(R.string.perm_boot), true, nameRes = R.string.perm_boot))
         // 暂停闲置应用活动：Android 11+ 才有此系统开关；granted=已关闭（不会被回收权限）
         if (Build.VERSION.SDK_INT >= 30) {
@@ -310,7 +326,7 @@ object Perms {
 
     private val REQUESTABLE = setOf(
         "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
-        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb", "unused_app",
+        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "unused_app",
     )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */

@@ -123,6 +123,10 @@ object StatePublisher {
         "location_approx" -> "仅大致定位"
         "sms_read_only" -> "仅可读取短信"
         "sms_send_only" -> "仅可发送短信"
+        "wireless_paired" -> "已配对"
+        "wireless_unpaired" -> "未配对"
+        "wireless_off" -> "无线调试未开启"
+        "wireless_no_wifi" -> "无 WiFi"
         "" -> "完整授权"
         else -> if (code.startsWith("adb_")) "ADB 状态 $code" else code
     }
