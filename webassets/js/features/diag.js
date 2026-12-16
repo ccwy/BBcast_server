@@ -305,7 +305,7 @@ async function askPairCode() {
   });
 }
 
-async function pairAdb(btn) {
+async function pairAdb(row) {
   const info = document.getElementById('liveInfo');
   if (!tv || Number(tv.sdk) < 30) {
     if (info) info.textContent = t('adb_pair_unsupported');
@@ -313,6 +313,9 @@ async function pairAdb(btn) {
   }
   const notice = deviceNoticeKey();
   if (notice) { if (info) info.textContent = t(notice); return; }
+  if (row.dataset.busy === '1') return;
+  row.dataset.busy = '1';
+  row.style.opacity = '0.55';
   // 由服务端发起：先让设备打开系统无线调试页，并保持在那里；
   // 用户在手机/电脑的本页输入配对码，避免设备切回 App 导致配对码失效。
   try {
@@ -322,15 +325,20 @@ async function pairAdb(btn) {
       body: JSON.stringify({ op: 'adb_pair_prepare' }),
     });
   } catch (_) {}
-  const code = await askPairCode();
+  let code;
+  try {
+    code = await askPairCode();
+  } finally {
+    if (code == null) { delete row.dataset.busy; row.style.opacity = ''; }
+  }
   if (code == null) return;
   if (!/^\d{6}$/.test(code)) {
     if (info) info.textContent = t('adb_pair_code_invalid');
+    delete row.dataset.busy;
+    row.style.opacity = '';
     return;
   }
-  const old = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = t('adb_pairing');
+  if (info) info.textContent = t('adb_pairing');
   try {
     const r = await api('/api/device/op', {
       method: 'POST',
@@ -343,8 +351,8 @@ async function pairAdb(btn) {
   } catch (e) {
     if (info) info.textContent = t('adb_pair_fail') + ': ' + friendlyError(e);
   } finally {
-    btn.disabled = false;
-    btn.textContent = old;
+    delete row.dataset.busy;
+    row.style.opacity = '';
   }
 }
 
@@ -401,26 +409,17 @@ function renderPerms(m) {
     label.textContent = name + ': ' + state;
     row.appendChild(label);
     // 未授权项整行可点：由客户端拉起系统授权框/对应设置页。
-    // ADB 不再单独放按钮，整行点击主动握手授权；无线调试未配对点击直接走配对流程
+    // ADB/无线调试不单独放按钮，整行点击分别主动握手授权/走配对流程
     // （设备开系统配对码页、本页输码），两者都不走 perm_request。
-    let pairBtn = null;
-    if (p.id === 'wireless_debug' && !p.granted) {
-      pairBtn = document.createElement('button');
-      pairBtn.type = 'button';
-      pairBtn.className = 'btn btn-sm btn-outline-info ms-2 py-0';
-      pairBtn.textContent = t('adb_pair_btn');
-      pairBtn.addEventListener('click', (e) => { e.stopPropagation(); pairAdb(pairBtn); });
-    }
     if (!p.granted) {
       row.style.cursor = 'pointer';
       row.title = t('perm_click_hint');
       row.addEventListener('click', () => {
         if (p.id === 'adb') authorizeAdb(row);
-        else if (pairBtn) pairAdb(pairBtn);
+        else if (p.id === 'wireless_debug') pairAdb(row);
         else requestPermission(p, row);
       });
     }
-    if (pairBtn) row.appendChild(pairBtn);
     box.appendChild(row);
   }
 }
