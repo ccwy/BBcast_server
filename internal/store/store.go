@@ -305,16 +305,16 @@ func scanUser(row *sql.Row) (User, bool) {
 }
 
 // ================= Devices（SQLite）=================
-const deviceCols = `id,tenant_id,name,name_desired,name_pending,brand,model,system,arch,sdk,app_ver,pub_key,online,last_seen,created_at,revoked,diag_off,diag_set,auto_start,auto_start_desired,auto_start_pending,server_addr,addr_input_show,addr_input_set,cert_pick_show,cert_pick_set`
+const deviceCols = `id,tenant_id,name,name_desired,name_pending,brand,model,system,arch,sdk,app_ver,pub_key,online,last_seen,created_at,revoked,diag_off,diag_set,auto_start,auto_start_desired,auto_start_pending,server_addr,addr_input_show,addr_input_set,cert_pick_show,cert_pick_set,watchdogs,watchdogs_pending`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanDevice(sc rowScanner) (Device, bool) {
 	var d Device
-	var online, revoked, namePending, diagOff, diagSet, autoStart, autoDesired, autoPending, addrShow, addrSet, certShow, certSet int
+	var online, revoked, namePending, diagOff, diagSet, autoStart, autoDesired, autoPending, addrShow, addrSet, certShow, certSet, wdPending int
 	var lastSeen, createdAt int64
 	if err := sc.Scan(&d.ID, &d.TenantID, &d.Name, &d.NameDesired, &namePending, &d.Brand, &d.Model, &d.System, &d.Arch, &d.SDK, &d.AppVer, &d.PubKeyB64,
-		&online, &lastSeen, &createdAt, &revoked, &diagOff, &diagSet, &autoStart, &autoDesired, &autoPending, &d.ServerAddr, &addrShow, &addrSet, &certShow, &certSet); err != nil {
+		&online, &lastSeen, &createdAt, &revoked, &diagOff, &diagSet, &autoStart, &autoDesired, &autoPending, &d.ServerAddr, &addrShow, &addrSet, &certShow, &certSet, &d.Watchdogs, &wdPending); err != nil {
 		return Device{}, false
 	}
 	d.NamePending = namePending != 0
@@ -327,6 +327,7 @@ func scanDevice(sc rowScanner) (Device, bool) {
 	d.AddrInputSet = addrSet != 0
 	d.CertPickShow = certShow != 0
 	d.CertPickSet = certSet != 0
+	d.WatchdogsPending = wdPending != 0
 	d.Online = i2b(online)
 	d.LastSeen = msToTime(lastSeen)
 	d.CreatedAt = msToTime(createdAt)
@@ -359,9 +360,9 @@ func (s *Store) CreateDevice(d Device) error {
 	s.devWriteMu.Lock()
 	defer s.devWriteMu.Unlock()
 	_, err := s.db.Exec(
-		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.TenantID, d.Name, d.NameDesired, b2i(d.NamePending), d.Brand, d.Model, d.System, d.Arch, d.SDK, d.AppVer, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, b2i(d.AutoStartDesired), b2i(d.AutoStartPending), d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet))
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, b2i(d.AutoStartDesired), b2i(d.AutoStartPending), d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet), d.Watchdogs, b2i(d.WatchdogsPending))
 	if err == nil {
 		s.cacheDevice(d)
 	}
@@ -460,9 +461,9 @@ func (s *Store) updateDeviceLocked(id string, fn func(*Device)) error {
 		d.Online = false
 	}
 	_, err := s.db.Exec(
-		`UPDATE devices SET tenant_id=?,name=?,name_desired=?,name_pending=?,brand=?,model=?,system=?,arch=?,sdk=?,app_ver=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=?,auto_start_desired=?,auto_start_pending=?,server_addr=?,addr_input_show=?,addr_input_set=?,cert_pick_show=?,cert_pick_set=? WHERE id=?`,
+		`UPDATE devices SET tenant_id=?,name=?,name_desired=?,name_pending=?,brand=?,model=?,system=?,arch=?,sdk=?,app_ver=?,pub_key=?,online=?,last_seen=?,created_at=?,revoked=?,diag_off=?,diag_set=?,auto_start=?,auto_start_desired=?,auto_start_pending=?,server_addr=?,addr_input_show=?,addr_input_set=?,cert_pick_show=?,cert_pick_set=?,watchdogs=?,watchdogs_pending=? WHERE id=?`,
 		d.TenantID, d.Name, d.NameDesired, b2i(d.NamePending), d.Brand, d.Model, d.System, d.Arch, d.SDK, d.AppVer, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, b2i(d.AutoStartDesired), b2i(d.AutoStartPending), d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet), id)
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, b2i(d.AutoStartDesired), b2i(d.AutoStartPending), d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet), d.Watchdogs, b2i(d.WatchdogsPending), id)
 	if err == nil {
 		s.cacheDevice(d)
 	}
@@ -494,6 +495,10 @@ func (s *Store) EnrollDevice(d Device, maxDevices int) (out Device, created bool
 			if d.AppVer != "" {
 				dv.AppVer = d.AppVer
 			}
+			// 入网上报看门狗：库里从未有过才写入，已有期望值不被上报覆盖
+			if dv.Watchdogs == "" && d.Watchdogs != "" {
+				dv.Watchdogs = d.Watchdogs
+			}
 			dv.LastSeen = d.LastSeen
 		}); err != nil {
 			return exist, false, err
@@ -518,9 +523,9 @@ func (s *Store) EnrollDevice(d Device, maxDevices int) (out Device, created bool
 		}
 	}
 	_, err = s.db.Exec(
-		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.TenantID, d.Name, d.NameDesired, b2i(d.NamePending), d.Brand, d.Model, d.System, d.Arch, d.SDK, d.AppVer, d.PubKeyB64,
-		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, b2i(d.AutoStartDesired), b2i(d.AutoStartPending), d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet))
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, b2i(d.AutoStartDesired), b2i(d.AutoStartPending), d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet), d.Watchdogs, b2i(d.WatchdogsPending))
 	if err != nil {
 		return Device{}, false, err
 	}
@@ -561,7 +566,7 @@ func (s *Store) DeleteDevice(id string) error {
 	// 地址输入框显隐、证书导入显隐。墓碑只保留身份与吊销标记。
 	if _, err := tx.Exec(`UPDATE devices SET revoked=1, online=0,
 		name_desired='', name_pending=0, diag_off=1, diag_set=0, auto_start=-1, auto_start_desired=0, auto_start_pending=0,
-		server_addr='', addr_input_show=0, addr_input_set=0, cert_pick_show=0, cert_pick_set=0
+		server_addr='', addr_input_show=0, addr_input_set=0, cert_pick_show=0, cert_pick_set=0, watchdogs='', watchdogs_pending=0
 		WHERE id=?`, id); err != nil {
 		tx.Rollback()
 		return err
@@ -587,6 +592,7 @@ func (s *Store) DeleteDevice(id string) error {
 		d.ServerAddr = ""
 		d.AddrInputShow, d.AddrInputSet = false, false
 		d.CertPickShow, d.CertPickSet = false, false
+		d.Watchdogs, d.WatchdogsPending = "", false
 		s.devices[id] = d
 	}
 	s.devMu.Unlock()

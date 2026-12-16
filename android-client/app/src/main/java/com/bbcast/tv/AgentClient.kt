@@ -42,7 +42,7 @@ class AgentClient(
         fun onMouse(op: String, dx: Int, dy: Int)
         fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean)
         /** 服务端下发的设备配置（诊断日志开关等），服务端为准 */
-        fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?)
+        fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: org.json.JSONObject?)
         /** WebRTC 信令（offer/ice/restart/cancel），由 [com.bbcast.tv.rtc.RtcSession] 处理 */
         fun onRtc(data: JSONObject)
         /** 服务端下发的二进制对讲音频：flags bit0=1 为 AAC 裸帧，否则 PCM16LE。 */
@@ -80,7 +80,15 @@ class AgentClient(
         Thread(r, "bbcast-ws-watchdog").apply { isDaemon = true }
     }
 
+    /** 看门狗开关变更后刷新收帧看门狗：关则停、开则（连接中）重新布防 */
+    fun refreshFrameWatchdog() {
+        if (Watchdogs.enabled(ctx, Watchdogs.FRAME)) {
+            if (ws != null) startWatchdog()
+        } else stopWatchdog()
+    }
+
     private fun startWatchdog() {
+        if (!Watchdogs.enabled(ctx, Watchdogs.FRAME)) return
         lastFrameAt.set(System.currentTimeMillis())
         watchdog?.cancel(false)
         watchdog = watchdogExec.scheduleWithFixedDelay({
@@ -249,7 +257,7 @@ class AgentClient(
             "ping" -> sendHeartbeat()
             "cfg" -> {
                 val data = o.optJSONObject("data") ?: JSONObject()
-                listener.onConfig(if (data.has("diag")) data.optBoolean("diag", true) else null, data.optInt("diagLogLines", 0), if(data.has("addrInput")) data.optBoolean("addrInput") else null, data.optBoolean("addrInputForce", false), if(data.has("serverAddr")) data.optString("serverAddr") else null, if(data.has("certPick")) data.optBoolean("certPick") else null, data.optBoolean("certPickForce", false), if(data.has("autoStart")) data.optBoolean("autoStart") else null, if(data.has("deviceName")) data.optString("deviceName") else null)
+                listener.onConfig(if (data.has("diag")) data.optBoolean("diag", true) else null, data.optInt("diagLogLines", 0), if(data.has("addrInput")) data.optBoolean("addrInput") else null, data.optBoolean("addrInputForce", false), if(data.has("serverAddr")) data.optString("serverAddr") else null, if(data.has("certPick")) data.optBoolean("certPick") else null, data.optBoolean("certPickForce", false), if(data.has("autoStart")) data.optBoolean("autoStart") else null, if(data.has("deviceName")) data.optString("deviceName") else null, data.optJSONObject("watchdogs"))
             }
             "rtc" -> listener.onRtc(o.optJSONObject("data") ?: JSONObject())
             "cmd" -> listener.onCommand(

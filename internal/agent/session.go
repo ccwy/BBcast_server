@@ -226,6 +226,11 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		} else if dev.AutoStart >= 0 {
 			data["autoStart"] = dev.AutoStart == 1
 		}
+		// 看门狗开关：库里有期望值才下发；空串=从未上报/设置，保留客户端默认全开，
+		// 等入网/state 上报落库后再同步，不用零值把看门狗关掉。
+		if dev.Watchdogs != "" {
+			data["watchdogs"] = store.ParseWatchdogs(dev.Watchdogs)
+		}
 		if dev.ServerAddr != "" {
 			data["serverAddr"] = dev.ServerAddr
 		}
@@ -703,14 +708,15 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 	}
 	var payload struct {
 		Dev struct {
-			Name       string `json:"name"`
-			AutoStart  *bool  `json:"autoStart"`
-			ServerAddr string `json:"serverAddr"`
-			Brand      string `json:"brand"`
-			Model      string `json:"model"`
-			OS         string `json:"os"`
-			ABI        string `json:"abi"`
-			AppVer     string `json:"appVer"`
+			Name       string          `json:"name"`
+			AutoStart  *bool           `json:"autoStart"`
+			ServerAddr string          `json:"serverAddr"`
+			Brand      string          `json:"brand"`
+			Model      string          `json:"model"`
+			OS         string          `json:"os"`
+			ABI        string          `json:"abi"`
+			AppVer     string          `json:"appVer"`
+			Watchdogs  map[string]bool `json:"watchdogs"`
 		} `json:"dev"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
@@ -798,6 +804,33 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 				_ = s.St.AddServerAddrChange(store.ServerAddrChange{TenantID: dev.TenantID, DeviceID: deviceID, OldAddr: old, NewAddr: addr, Source: "client", CreatedAt: time.Now()})
 				pruneServerAddrChanges(s.St, dev.TenantID)
 				log.Printf("[地址] deviceId=%s 客户端上报地址变更：%q -> %q", deviceID, old, addr)
+			}
+		}
+	}
+	// 看门狗开关上报落库：从未有过期望值时上报即真值（入网后首次 state）；
+	// 有待下发且上报匹配清 Pending；无待下发且不一致按客户端本地状态同步；
+	// 有待下发但上报仍是旧值保留期望，下次握手继续下发。
+	if len(payload.Dev.Watchdogs) > 0 {
+		if cur, ok := s.St.DeviceByID(deviceID); ok && !cur.Revoked {
+			reported := store.MergeWatchdogs(store.ParseWatchdogs(cur.Watchdogs), payload.Dev.Watchdogs)
+			enc := store.EncodeWatchdogs(reported)
+			clearPending := cur.WatchdogsPending && store.WatchdogsEqual(store.ParseWatchdogs(cur.Watchdogs), reported)
+			syncDesired := !cur.WatchdogsPending && cur.Watchdogs != enc
+			if cur.Watchdogs == "" || clearPending || syncDesired {
+				_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+					if dv.Revoked {
+						return
+					}
+					// 并发下网页刚改了期望值：不让旧上报顶掉待下发的新期望
+					if dv.WatchdogsPending && dv.Watchdogs != cur.Watchdogs {
+						return
+					}
+					dv.Watchdogs = enc
+					if clearPending {
+						dv.WatchdogsPending = false
+					}
+				})
+				logx.Debugf("[设备] %s 看门狗开关已入库：%s", deviceID, enc)
 			}
 		}
 	}

@@ -139,3 +139,63 @@ func TestGlobalClientUpgrade(t *testing.T) {
 		}
 	}
 }
+
+// 看门狗开关：全局合并落库+Pending，单台只改该台，未知键/跨租户拒绝。
+func TestDeviceWatchdogs_GlobalAndSingle(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, d := range []store.Device{
+		{ID: "w1", PubKeyB64: "pk1", TenantID: "t1", Name: "a"},
+		{ID: "w2", PubKeyB64: "pk2", TenantID: "t1", Name: "b"},
+		{ID: "w3", PubKeyB64: "pk3", TenantID: "t2", Name: "c"},
+	} {
+		if err := st.CreateDevice(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{St: st, H: hub.New(), Pki: testCertPKI(t)}
+	owner := &auth.Session{TenantID: "t1", Role: "owner"}
+	post := func(body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		s.handleDeviceWatchdogs(w, httptest.NewRequest(http.MethodPost, "https://example.com/", strings.NewReader(body)), owner)
+		return w
+	}
+	// 全局关保活：两台落库 Pending，其余键保持默认开，跨租户不动
+	w := post(`{"watchdogs":{"keepAlive":false}}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"total":2`) || !strings.Contains(w.Body.String(), `"offline":2`) {
+		t.Fatalf("全局看门狗计数不对: %d %s", w.Code, w.Body.String())
+	}
+	for _, id := range []string{"w1", "w2"} {
+		d, _ := st.DeviceByID(id)
+		wd := store.ParseWatchdogs(d.Watchdogs)
+		if !d.WatchdogsPending || wd["keepAlive"] || !wd["frame"] || !wd["accessibility"] {
+			t.Fatalf("%s 全局看门狗未正确落库: %+v", id, d)
+		}
+	}
+	if d, _ := st.DeviceByID("w3"); d.Watchdogs != "" || d.WatchdogsPending {
+		t.Fatalf("跨租户不应被改: %+v", d)
+	}
+	// 单台再关收帧：只改 w1，保活保持关（合并而非覆盖）
+	w = post(`{"id":"w1","watchdogs":{"frame":false}}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"total":1`) {
+		t.Fatalf("单台看门狗计数不对: %d %s", w.Code, w.Body.String())
+	}
+	d1, _ := st.DeviceByID("w1")
+	if wd := store.ParseWatchdogs(d1.Watchdogs); wd["keepAlive"] || wd["frame"] || !wd["handshake"] {
+		t.Fatalf("w1 合并结果不对: %s", d1.Watchdogs)
+	}
+	d2, _ := st.DeviceByID("w2")
+	if wd := store.ParseWatchdogs(d2.Watchdogs); wd["keepAlive"] || !wd["frame"] {
+		t.Fatalf("w2 不应被单台操作影响: %s", d2.Watchdogs)
+	}
+	// 未知键拒绝、跨租户单台 404
+	if w := post(`{"watchdogs":{"nope":true}}`); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("未知键应 422，实际 %d", w.Code)
+	}
+	if w := post(`{"id":"w3","watchdogs":{"frame":false}}`); w.Code != http.StatusNotFound {
+		t.Fatalf("跨租户单台应 404，实际 %d", w.Code)
+	}
+}

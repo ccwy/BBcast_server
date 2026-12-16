@@ -93,6 +93,7 @@ class AgentService : Service() {
         Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) }
         NotifyStore.onClosed = { id -> client?.sendNotifyClosed(id) }
         registerNetwork()
+        AudioPlayer.setWatchdogEnabled(Watchdogs.enabled(this, Watchdogs.AUDIO))
         restoreAccessibility()
         // 保活（跨 Android 6~17）：部署周期看门狗。
         // 电池优化白名单改在 MainActivity 前台申请，后台 startActivity 会被拦截。
@@ -197,6 +198,7 @@ class AgentService : Service() {
                 .put("arch", Build.SUPPORTED_ABIS.firstOrNull() ?: "")
                 .put("sdk", Build.VERSION.SDK_INT)
                 .put("appVer", DevStatus.appVersion(this))
+                .put("watchdogs", Watchdogs.all(this))
                 .put("certFingerprint", Tls.currentCertFingerprint(this))
             val req = Request.Builder()
                 .url("$base/api/enroll")
@@ -335,7 +337,7 @@ class AgentService : Service() {
                 }
 
                 // 服务端下发诊断入口开关：只控制设备上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
-                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?) {
+                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: JSONObject?) {
                     if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
                     if (addrInput != null) {
                         val wasVisible = ServerConfig.addrInputVisible(this@AgentService)
@@ -374,6 +376,9 @@ class AgentService : Service() {
                             .onSuccess { Diag.log("[设置] 设备名称已同步：$it") }
                             .onFailure { Diag.log("[设置] 设备名称同步失败：${it.message ?: it.javaClass.simpleName}") }
                     }
+                    if (watchdogs != null && Watchdogs.apply(this@AgentService, watchdogs)) {
+                        client?.refreshFrameWatchdog()
+                    }
                     if (autoStart != null && AutoStart.enabled(this@AgentService) != autoStart) {
                         AutoStart.set(this@AgentService, autoStart)
                         Diag.log("[设置] 开机自启 " + if (autoStart) "已开启" else "已关闭")
@@ -404,7 +409,7 @@ class AgentService : Service() {
             return
         }
         handshakeWatchdog?.cancel()
-        handshakeWatchdog = scope.launch {
+        handshakeWatchdog = if (!Watchdogs.enabled(this, Watchdogs.HANDSHAKE)) null else scope.launch {
             delay(15_000)
             // 服务端接受 WS 却不发 challenge/welcome、或握手帧损坏时，没有任何回调会重置守卫
             if (epoch == connEpoch && !connected) {
@@ -593,6 +598,7 @@ class AgentService : Service() {
     }
 
     private fun a11yWatchdogTick() {
+        if (!Watchdogs.enabled(this, Watchdogs.ACCESSIBILITY)) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (Setup.accessibilityOn(this)) {
             a11yAttempts = 0

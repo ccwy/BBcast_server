@@ -119,3 +119,39 @@ func TestPersistDeviceStateAppVerAndAutoStartDesired(t *testing.T) {
 		t.Fatalf("本地改动未回写期望值: %+v", d)
 	}
 }
+
+// 看门狗开关：首次上报落库；网页改后 Pending，上报旧值不清、上报新值清。
+func TestPersistDeviceStateWatchdogs(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateDevice(store.Device{ID: "dev-wd", TenantID: "tenant-default", Name: "n", PubKeyB64: "pk", AutoStart: -1}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st}
+	allOn := `{"dev":{"watchdogs":{"keepAlive":true,"frame":true,"handshake":true,"audio":true,"accessibility":true}}}`
+	s.persistDeviceState("dev-wd", []byte(allOn))
+	d, _ := st.DeviceByID("dev-wd")
+	if d.Watchdogs == "" || d.WatchdogsPending || !store.WatchdogsEqual(store.ParseWatchdogs(d.Watchdogs), store.DefaultWatchdogs()) {
+		t.Fatalf("首次上报应落库全开: %+v", d)
+	}
+	// 网页关保活：期望值落库+Pending
+	desired := store.DefaultWatchdogs()
+	desired["keepAlive"] = false
+	st.UpdateDevice("dev-wd", func(dv *store.Device) {
+		dv.Watchdogs = store.EncodeWatchdogs(desired)
+		dv.WatchdogsPending = true
+	})
+	s.persistDeviceState("dev-wd", []byte(allOn)) // 设备还没应用，上报旧值
+	d, _ = st.DeviceByID("dev-wd")
+	if !d.WatchdogsPending || store.ParseWatchdogs(d.Watchdogs)["keepAlive"] {
+		t.Fatalf("上报旧值不应清 Pending/覆盖期望: %+v", d)
+	}
+	s.persistDeviceState("dev-wd", []byte(`{"dev":{"watchdogs":{"keepAlive":false,"frame":true,"handshake":true,"audio":true,"accessibility":true}}}`))
+	d, _ = st.DeviceByID("dev-wd")
+	if d.WatchdogsPending || store.ParseWatchdogs(d.Watchdogs)["keepAlive"] {
+		t.Fatalf("上报新值应清 Pending: %+v", d)
+	}
+}

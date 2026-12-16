@@ -94,7 +94,9 @@ func migrate(db *sql.DB) error {
 			addr_input_show INTEGER NOT NULL DEFAULT 0,
 			addr_input_set INTEGER NOT NULL DEFAULT 0,
 			cert_pick_show INTEGER NOT NULL DEFAULT 0,
-			cert_pick_set INTEGER NOT NULL DEFAULT 0
+			cert_pick_set INTEGER NOT NULL DEFAULT 0,
+			watchdogs TEXT NOT NULL DEFAULT '',
+			watchdogs_pending INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_tenant_pubkey ON devices(tenant_id, pub_key)`,
 		`CREATE INDEX IF NOT EXISTS ix_devices_tenant ON devices(tenant_id)`,
@@ -225,6 +227,8 @@ func migrate(db *sql.DB) error {
 		{"devices", "auto_start", `ALTER TABLE devices ADD COLUMN auto_start INTEGER NOT NULL DEFAULT -1`},
 		{"devices", "auto_start_desired", `ALTER TABLE devices ADD COLUMN auto_start_desired INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "auto_start_pending", `ALTER TABLE devices ADD COLUMN auto_start_pending INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "watchdogs", `ALTER TABLE devices ADD COLUMN watchdogs TEXT NOT NULL DEFAULT ''`},
+		{"devices", "watchdogs_pending", `ALTER TABLE devices ADD COLUMN watchdogs_pending INTEGER NOT NULL DEFAULT 0`},
 		{"media", "file_name", `ALTER TABLE media ADD COLUMN file_name TEXT`},
 		{"pushes", "size", `ALTER TABLE pushes ADD COLUMN size INTEGER NOT NULL DEFAULT 0`},
 	}

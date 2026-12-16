@@ -71,6 +71,8 @@ object KeepAlive {
 
     /** 部署周期看门狗（默认 15 分钟一次）。API 23+ 用 setAndAllowWhileIdle，Doze 下仍能有限唤醒。 */
     fun scheduleWatchdog(ctx: Context, intervalMs: Long = 15 * 60 * 1000L) {
+        // 看门狗开关关：不布防并取消已有闹钟（进程被杀后不再被拉回，按用户选择）
+        if (!Watchdogs.enabled(ctx, Watchdogs.KEEP_ALIVE)) { cancelWatchdog(ctx); return }
         try {
             val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val pi = watchdogIntent(ctx)

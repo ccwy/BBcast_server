@@ -28,7 +28,7 @@ function renderTable() {
   if (!tb) return;
   if (diagOpt && Date.now() - diagOpt.at > 30000) diagOpt = null;
   if (autoOpt && Date.now() - autoOpt.at > 30000) autoOpt = null;
-  for (const id of ['devAutoOn', 'devAutoOff', 'devDiagOn', 'devDiagOff', 'devGlobalUpgrade']) {
+  for (const id of ['devAutoOn', 'devAutoOff', 'devDiagOn', 'devDiagOff', 'devGlobalUpgrade', 'devGlobalWatchdogs']) {
     const el = $('#' + id); if (el) el.disabled = devGlobalBusy || !getDevices().length;
   }
   const devices = devRows();
@@ -91,6 +91,7 @@ function renderTable() {
       '<td class="text-nowrap">' + cur +
         ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + d.id + '"' + (d.online ? '' : ' disabled title="' + esc(t('err_device_offline')) + '"') + '>' + t('act_upgrade') + '</button>' +
         ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + d.id + '"' + (renameBusyById.has(d.id) ? ' disabled' : '') + '>' + t('act_rename') + '</button>' +
+        ' <button class="btn btn-sm btn-outline-primary" data-act="watchdogs" data-id="' + d.id + '">' + t('act_watchdogs') + '</button>' +
         ' <button class="btn btn-sm btn-outline-danger" data-act="delete" data-id="' + d.id + '">' + t('act_delete') + '</button>' +
       '</td>';
     tr.append(...cells.content.childNodes);
@@ -106,6 +107,7 @@ function renderTable() {
       else if (b.dataset.act === 'delete') deleteDevice(id);
       else if (b.dataset.act === 'diag') setDiag(b);
       else if (b.dataset.act === 'autostart') setAutoStart(b);
+      else if (b.dataset.act === 'watchdogs') openWatchdogDialog(id);
     };
   });
 }
@@ -308,6 +310,96 @@ async function globalUpgrade() {
       poll();
     } catch (e) {
       okBtn.disabled = false;
+      alert(friendlyError(e));
+    }
+  };
+}
+
+// 看门狗开关弹窗：单台（操作列按钮）与全局（顶部按钮）共用。
+// 全局时各设备不一致的项显示中间态，只下发用户改过的键；
+// 保存即乐观更新本地状态，服务端写库+在线推 cfg，离线握手生效，失败回滚。
+const WD_KEYS = [
+  ['keepAlive', 'wd_keepalive', 'wd_keepalive_hint'],
+  ['frame', 'wd_frame', 'wd_frame_hint'],
+  ['handshake', 'wd_handshake', 'wd_handshake_hint'],
+  ['audio', 'wd_audio', 'wd_audio_hint'],
+  ['accessibility', 'wd_accessibility', 'wd_accessibility_hint'],
+];
+function openWatchdogDialog(id) {
+  const devices = getDevices();
+  const single = id ? devices.find(x => x.id === id) : null;
+  if (id && !single) return;
+  if (!id && !devices.length) return;
+  const targets = single ? [single] : devices;
+  // 初始值：单台取该台；全局全一致取该值，不一致为 null（中间态）
+  const initial = {}, current = {};
+  for (const [k] of WD_KEYS) {
+    const vals = targets.map(d => !d.watchdogs || d.watchdogs[k] !== false);
+    initial[k] = vals.every(v => v === vals[0]) ? vals[0] : null;
+    current[k] = initial[k];
+  }
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--bb-surface);border:1px solid var(--bb-border);border-radius:12px;max-width:480px;width:92%;max-height:88vh;overflow:auto;padding:18px 20px;color:var(--bb-text);box-shadow:0 12px 40px var(--bb-shadow)';
+  const rows = WD_KEYS.map(([k, label, hint]) =>
+    '<div class="d-flex align-items-center gap-2 py-2" style="border-bottom:1px solid var(--bb-border)">' +
+    '<div class="flex-grow-1"><div style="font-size:14px">' + esc(t(label)) + '</div>' +
+    '<div style="font-size:12px;color:var(--bb-muted)">' + esc(t(hint)) + '</div></div>' +
+    '<span class="small" data-wd-state="' + k + '"></span>' +
+    '<div class="form-check form-switch m-0"><input class="form-check-input" type="checkbox" role="switch" data-wd="' + k + '"></div></div>').join('');
+  box.innerHTML =
+    '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + esc(t(single ? 'wd_title' : 'wd_global_title')) + '</div>' +
+    (single ? '<div style="font-size:12px;color:var(--bb-muted)">' + esc(single.name || single.id.slice(0, 8)) + '</div>' : '') +
+    '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:4px">' + esc(t('wd_hint')) + '</div>' + rows +
+    '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">' +
+      '<button id="wdCancel" class="btn btn-sm btn-outline-secondary" type="button">' + esc(t('upgrade_cancel')) + '</button>' +
+      '<button id="wdSave" class="btn btn-sm btn-primary" type="button">' + esc(t('wd_save')) + '</button>' +
+    '</div>';
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+  const paint = () => {
+    for (const [k] of WD_KEYS) {
+      const input = box.querySelector('[data-wd="' + k + '"]');
+      const state = box.querySelector('[data-wd-state="' + k + '"]');
+      input.checked = current[k] === true;
+      input.indeterminate = current[k] === null;
+      state.textContent = current[k] === null ? t('wd_mixed') : t(current[k] ? 'wd_on' : 'wd_off');
+      state.className = 'small ' + (current[k] === null ? 'text-secondary' : current[k] ? 'text-success' : 'text-danger');
+    }
+  };
+  paint();
+  box.querySelectorAll('[data-wd]').forEach(input => {
+    input.onchange = () => { current[input.dataset.wd] = input.checked; paint(); };
+  });
+  const close = () => overlay.remove();
+  box.querySelector('#wdCancel').onclick = close;
+  overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+  box.querySelector('#wdSave').onclick = async () => {
+    const patch = {};
+    for (const [k] of WD_KEYS) if (current[k] !== null && current[k] !== initial[k]) patch[k] = current[k];
+    if (!Object.keys(patch).length) { $('#devMsg').textContent = t('wd_no_change'); close(); return; }
+    const saveBtn = box.querySelector('#wdSave');
+    saveBtn.disabled = true;
+    // 乐观更新：本地先反映新开关，失败回滚到旧值
+    const backup = targets.map(d => ({ d, wd: d.watchdogs ? { ...d.watchdogs } : d.watchdogs }));
+    targets.forEach(d => { d.watchdogs = { ...(d.watchdogs || {}), ...patch }; });
+    try {
+      const r = await api('/api/device/watchdogs', {
+        method: 'POST',
+        body: JSON.stringify(single ? { id: single.id, watchdogs: patch } : { watchdogs: patch }),
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+      $('#devMsg').textContent = single
+        ? (j.offline ? t('wd_pending') : '')
+        : t('global_result', j.total, j.sent, j.offline);
+      close();
+      fetchDevices();
+    } catch (e) {
+      backup.forEach(({ d, wd }) => { d.watchdogs = wd; });
+      saveBtn.disabled = false;
       alert(friendlyError(e));
     }
   };
@@ -607,6 +699,7 @@ $('#devAutoOff').onclick = () => globalSwitch('autostart', false);
 $('#devDiagOn').onclick = () => globalSwitch('diag', true);
 $('#devDiagOff').onclick = () => globalSwitch('diag', false);
 $('#devGlobalUpgrade').onclick = globalUpgrade;
+$('#devGlobalWatchdogs').onclick = () => openWatchdogDialog(null);
 
 onDevicesChange(renderTable);
 bindEnterSearch($('#devSearch'), v => { devQuery = v.toLowerCase(); renderTable(); });

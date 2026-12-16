@@ -14,6 +14,31 @@ object AudioPlayer {
     private var track: AudioTrack? = null
     private var lastWrite = 0L
     private var watchdog: Thread? = null
+    /** 看门狗开关（Watchdogs.apply / Agent 启动时同步）：关则 2 秒无音频不自动释放扬声器 */
+    @Volatile private var watchdogEnabled = true
+
+    @Synchronized
+    fun setWatchdogEnabled(on: Boolean) {
+        watchdogEnabled = on
+        if (on && track != null && watchdog == null) startWatchdogLocked()
+    }
+
+    private fun startWatchdogLocked() {
+        watchdog = thread(name = "bbcast-audio-out-watchdog") {
+            while (true) {
+                Thread.sleep(500)
+                synchronized(this@AudioPlayer) {
+                    if (track == null || !watchdogEnabled) { watchdog = null; return@thread }
+                    if (System.currentTimeMillis() - lastWrite > 2000) {
+                        Diag.log("[通话] 2 秒无音频，自动释放设备扬声器")
+                        closeLocked()
+                        watchdog = null
+                        return@thread
+                    }
+                }
+            }
+        }
+    }
 
     @Synchronized
     fun write(pcm: ByteArray, sr: Int = 44100) {
@@ -72,24 +97,7 @@ object AudioPlayer {
         track = t
         Diag.log("[通话] 开始播放设备扬声器 采样率=$sampleRate")
         lastWrite = System.currentTimeMillis()
-        if (watchdog == null) {
-            watchdog = thread(name = "bbcast-audio-out-watchdog") {
-                while (true) {
-                    Thread.sleep(500)
-                    var idle: Long
-                    synchronized(this@AudioPlayer) {
-                        if (track == null) { watchdog = null; return@thread }
-                        idle = System.currentTimeMillis() - lastWrite
-                        if (idle > 2000) {
-                            Diag.log("[通话] 2 秒无音频，自动释放设备扬声器")
-                            closeLocked()
-                            watchdog = null
-                            return@thread
-                        }
-                    }
-                }
-            }
-        }
+        if (watchdogEnabled && watchdog == null) startWatchdogLocked()
         return t
     }
 

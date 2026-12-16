@@ -374,6 +374,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleDeviceDiag(w, r, sess)
 	case path == "/api/device/global":
 		s.handleDeviceGlobal(w, r, sess)
+	case path == "/api/device/watchdogs":
+		s.handleDeviceWatchdogs(w, r, sess)
 	case path == "/api/device/rename":
 		s.handleDeviceRename(w, r, sess)
 	case path == "/api/device/delete":

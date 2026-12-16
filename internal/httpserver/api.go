@@ -258,6 +258,9 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		// 这样离线单台/全局设置后开关立即反映目标状态。
 		AutoStart        *bool `json:"autoStart"`
 		AutoStartPending bool  `json:"autoStartPending"`
+		// Watchdogs 客户端看门狗开关（期望值，空=默认全开）；Pending=已改待设备确认
+		Watchdogs        map[string]bool `json:"watchdogs"`
+		WatchdogsPending bool            `json:"watchdogsPending"`
 		// NamePending 名称期望值尚未被设备确认（离线待上线同步/在线未确认）。
 		NamePending bool `json:"namePending"`
 		// AppVer 客户端版本（设备资料，读数据库；离线显示上次上报版本）
@@ -268,7 +271,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if d.Revoked {
 			continue
 		}
-		it := item{ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, AppVer: d.AppVer, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff, NamePending: d.NamePending}
+		it := item{Watchdogs: store.ParseWatchdogs(d.Watchdogs), WatchdogsPending: d.WatchdogsPending, ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, AppVer: d.AppVer, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff, NamePending: d.NamePending}
 		if d.NamePending && d.NameDesired != "" {
 			it.Name = d.NameDesired
 		}
@@ -924,6 +927,70 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": total, "sent": sent, "offline": offline})
 }
 
+// handleDeviceWatchdogs 控制客户端看门狗开关：不带 id 为全局全部设备，带 id 只控制该台。
+// watchdogs 可只带要改的键，逐台在现有期望值上合并落库+审计，在线立即推 cfg，
+// 离线握手 cfg 下发，设备上报与期望一致后清 Pending。
+func (s *Server) handleDeviceWatchdogs(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID        string          `json:"id"`
+		Watchdogs map[string]bool `json:"watchdogs"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req) != nil || len(req.Watchdogs) == 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	for k := range req.Watchdogs {
+		known := false
+		for _, kk := range store.WatchdogKeys {
+			if k == kk {
+				known = true
+			}
+		}
+		if !known {
+			writeErr(w, http.StatusUnprocessableEntity, "unknown watchdog")
+			return
+		}
+	}
+	targets := s.St.DevicesByTenant(sess.TenantID)
+	if req.ID != "" {
+		d, ok := s.St.DeviceByID(req.ID)
+		if !ok || d.TenantID != sess.TenantID || d.Revoked {
+			writeErr(w, http.StatusNotFound, "unknown device")
+			return
+		}
+		targets = []store.Device{d}
+	}
+	total, sent, offline := 0, 0, 0
+	for _, d := range targets {
+		if d.Revoked {
+			continue
+		}
+		total++
+		var merged map[string]bool
+		s.St.UpdateDevice(d.ID, func(dv *store.Device) {
+			if dv.Revoked {
+				return
+			}
+			merged = store.MergeWatchdogs(store.ParseWatchdogs(dv.Watchdogs), req.Watchdogs)
+			dv.Watchdogs = store.EncodeWatchdogs(merged)
+			dv.WatchdogsPending = true
+		})
+		s.St.Audit("device.watchdogs", map[string]any{"deviceId": d.ID, "watchdogs": merged, "all": req.ID == ""})
+		if dc, online := s.H.Get(d.ID); online && dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"watchdogs": merged}}) == nil {
+			sent++
+		} else {
+			offline++
+		}
+	}
+	log.Printf("[设备] %s看门狗开关已更新：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台",
+		map[bool]string{true: "全局", false: "单台"}[req.ID == ""], total, sent, offline)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": total, "sent": sent, "offline": offline})
+}
+
 // handleSettings 控制台配置读写（定位管理的地图 provider/AK 等），按租户存数据库。
 // GET  返回 {settings:{key:value}}
 // POST {"items":{"map.provider":"amap","map.key.amap":"xxxx"}} 批量写入；值为空串表示删除该项。
@@ -1439,6 +1506,8 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		// 新设备必须与当前证书一致（换证后旧打包客户端无法入网）；
 		// 已入网设备（公钥已登记）豁免，上线走 welcome 过渡证明换证。
 		CertFingerprint string `json:"certFingerprint"`
+		// Watchdogs 入网上报的看门狗开关（客户端默认全开）；库里已有期望值时不覆盖
+		Watchdogs map[string]bool `json:"watchdogs"`
 	}
 	// 入网是未登录接口：限制请求体与字段长度，避免伪造请求写爆数据库。
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || req.PubKey == "" {
@@ -1483,6 +1552,9 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 			if appVer != "" {
 				d.AppVer = appVer
 			}
+			if d.Watchdogs == "" && len(req.Watchdogs) > 0 {
+				d.Watchdogs = store.EncodeWatchdogs(req.Watchdogs)
+			}
 			d.LastSeen = now
 		})
 		writeJSON(w, http.StatusOK, map[string]any{"deviceId": exist.ID, "reused": true})
@@ -1499,6 +1571,9 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		// 新设备默认隐藏设备上的诊断入口（客户端首次安装也是隐藏）；诊断/开机自启以数据库为真值，握手下发。
 		// 开机自启必须 -1（未知）：零值 0 是「已确认关闭」，握手会下发 false 把客户端默认开关掉。
 		DiagOff: true, AutoStart: -1, AutoStartDesired: true,
+	}
+	if len(req.Watchdogs) > 0 {
+		dev.Watchdogs = store.EncodeWatchdogs(req.Watchdogs)
 	}
 	// 原子入网：锁内复查同公钥与设备上限，并发请求无法绕过 500 台上限，
 	// 同一公钥并发入网也只建一台（后到者复用）。
