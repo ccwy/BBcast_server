@@ -806,7 +806,7 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusInternalServerError, "登记制品失败")
 		return
 	}
-	// 同包此前失败设定的落盘时刻取消：新一轮推送等新终态再定释放。
+	// 新一轮推送内存保留 10 分钟：未点安装超时落 tmp，终态再定释放。
 	if s.Art != nil {
 		s.Art.Retain(sha)
 	}
@@ -1127,21 +1127,44 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, sess *au
 
 // pushFailRetain 安装失败后内存制品保留窗口：窗口内重试直接走内存，
 // 过期落 tmp（重试仍可走 tmp 下载，只是不再占常驻内存）。
-const pushFailRetain = 10 * time.Minute
+// pushWaitRetain 未终态（未点安装/排队/下载中）内存保留超时：从
+// 最近一次状态更新起 10 分钟到期落 tmp 清内存，之后点安装/重试
+// 走 tmp 下载照常。
+const (
+	pushFailRetain = 10 * time.Minute
+	pushWaitRetain = 10 * time.Minute
+)
 
 // artifactSpillDecision 同包全部推送记录 -> 内存制品释放动作。
 // 内存条目按 sha 共享（全局升级多台同一制品/同 APK 分别推送多台），
-// 语义：任一记录未终态（还在下载/安装/排队）一律保留，不设落盘时刻；
-// 全部终态后按每台设备最新一条判定（旧失败被同设备重试成功取代，
-// 不再拖住释放）：有设备最新为失败的，保留到最近一次失败+10 分钟；
-// 全部成功/取消（或失败窗口已过）立即落盘。
-// 返回 (立即落盘, 定时落盘时刻)；两者皆零值表示保留。
+// 语义：任一记录未终态（还在下载/安装/排队/未点安装）保留到其
+// 最近一次状态更新+10 分钟超时落盘，不无限期占内存；全部终态后
+// 按每台设备最新一条判定（旧失败被同设备重试成功取代，不再拖住
+// 释放）：有设备最新为失败的，保留到最近一次失败+10 分钟；
+// 全部成功/取消（或保留窗口已过）立即落盘。
+// 返回 (立即落盘, 定时落盘时刻)。
 func artifactSpillDecision(pushes []store.PushRecord, now time.Time) (bool, time.Time) {
+	var waitUntil time.Time
+	for _, p := range pushes {
+		if store.PushTerminal(p.Status) {
+			continue
+		}
+		at := p.UpdatedAt
+		if at.IsZero() {
+			at = p.CreatedAt
+		}
+		if t := at.Add(pushWaitRetain); t.After(waitUntil) {
+			waitUntil = t
+		}
+	}
+	if !waitUntil.IsZero() {
+		if !now.Before(waitUntil) {
+			return true, time.Time{}
+		}
+		return false, waitUntil
+	}
 	latest := map[string]store.PushRecord{}
 	for _, p := range pushes {
-		if !store.PushTerminal(p.Status) {
-			return false, time.Time{}
-		}
 		if cur, ok := latest[p.DeviceID]; !ok || p.CreatedAt.After(cur.CreatedAt) ||
 			(p.CreatedAt.Equal(cur.CreatedAt) && p.UpdatedAt.After(cur.UpdatedAt)) {
 			latest[p.DeviceID] = p
@@ -1168,7 +1191,7 @@ func artifactSpillDecision(pushes []store.PushRecord, now time.Time) (bool, time
 
 // evaluateArtifactSpill 按同包全部推送状态定内存制品释放时机：
 // 安装成功（全部终态且无待重试失败）立即落 tmp；有失败保留 10 分钟
-// 再落；还有设备未终态则取消已设定时、继续保留。
+// 再落；还有设备未终态（未点安装）保留到状态更新+10 分钟超时落。
 func (s *Server) evaluateArtifactSpill(sha string) {
 	if s.Art == nil || sha == "" {
 		return
@@ -1182,7 +1205,7 @@ func (s *Server) evaluateArtifactSpill(sha string) {
 		s.Art.SpillNow(sha)
 	case !at.IsZero():
 		s.Art.SpillAt(sha, at)
-		log.Printf("[制品] 安装失败，内存制品保留至 %s 后转临时文件 sha=%s", at.Format("15:04:05"), sha)
+		log.Printf("[制品] 内存制品保留至 %s 后转临时文件 sha=%s", at.Format("15:04:05"), sha)
 	default:
 		s.Art.Retain(sha)
 	}

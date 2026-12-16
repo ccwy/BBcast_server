@@ -176,7 +176,7 @@ func TestSpillIdleReleasesMemory(t *testing.T) {
 	}
 }
 
-// 安装成功立即落盘 / 失败定时落盘 / Retain 取消定时。
+// 安装成功立即落盘 / 失败定时落盘 / Retain 保留 10 分钟超时落盘。
 func TestSpillNowSpillAtRetain(t *testing.T) {
 	base := t.TempDir()
 	s, err := New(filepath.Join(base, "artifacts"), filepath.Join(base, "tmp"))
@@ -224,18 +224,34 @@ func TestSpillNowSpillAtRetain(t *testing.T) {
 		t.Fatal("到期落盘后内存应释放")
 	}
 
-	// Retain 取消定时（重试下发）：回到闲置兜底
+	// Retain（下发/重试）：覆盖原定时，保留 10 分钟，未点安装超时落盘；
+	// 期间下载读取刷新 lastUse 不延长到期时刻。
 	sha3, _, err := s.SaveTemp(strings.NewReader("pkg-retry"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.SpillAt(sha3, time.Now().Add(time.Minute))
+	retainAt := time.Now()
 	s.Retain(sha3)
-	if n := s.spillDue(time.Now().Add(2 * time.Minute)); n != 0 {
+	if n := s.spillDue(retainAt.Add(2 * time.Minute)); n != 0 {
 		t.Fatalf("Retain 后不应按原定时落盘，实际 %d", n)
 	}
 	if _, ok := s.OpenMem(sha3); !ok {
 		t.Fatal("Retain 后条目应仍在内存")
+	}
+	s.mu.Lock()
+	s.mem[sha3].lastUse = retainAt.Add(9 * time.Minute)
+	s.mu.Unlock()
+	if n := s.spillDue(retainAt.Add(11 * time.Minute)); n != 1 {
+		t.Fatalf("Retain 10 分钟超时应落盘，实际 %d", n)
+	}
+	if _, ok := s.OpenMem(sha3); ok {
+		t.Fatal("超时落盘后内存应释放")
+	}
+	if f, err := s.Open(sha3); err != nil {
+		t.Fatalf("超时落盘后 Open 应走 tmp: %v", err)
+	} else {
+		f.Close()
 	}
 }
 

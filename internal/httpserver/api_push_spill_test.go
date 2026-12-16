@@ -19,12 +19,18 @@ func TestArtifactSpillDecision(t *testing.T) {
 	}, now); !imm || !at.IsZero() {
 		t.Fatalf("全部成功应立即落 imm=%v at=%v", imm, at)
 	}
-	// 任一未终态：保留（同包多设备，一台失败一台还在装）
+	// 任一未终态（未点安装）：保留到状态更新+10分钟超时落盘
 	if imm, at := artifactSpillDecision([]store.PushRecord{
 		mk("a", store.PushFailed, now.Add(-time.Hour), now),
 		mk("b", store.PushInstalling, now.Add(-time.Hour), now),
-	}, now); imm || !at.IsZero() {
-		t.Fatalf("有未终态应保留 imm=%v at=%v", imm, at)
+	}, now); imm || !at.Equal(now.Add(pushWaitRetain)) {
+		t.Fatalf("有未终态应定时落 imm=%v at=%v want=%v", imm, at, now.Add(pushWaitRetain))
+	}
+	// 未终态超时已过（一直没点安装）：立即落盘清内存
+	if imm, _ := artifactSpillDecision([]store.PushRecord{
+		mk("b", store.PushWaiting, now.Add(-time.Hour), now.Add(-11*time.Minute)),
+	}, now); !imm {
+		t.Fatal("未终态超时应立即落")
 	}
 	// 全部终态、一台失败：保留到失败+10分钟
 	failAt := now.Add(-3 * time.Minute)

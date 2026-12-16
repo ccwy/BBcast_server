@@ -23,8 +23,10 @@ type Store struct {
 	// 内存总量限额只是内存分界（不是文件大小上限），超限走 tmp 流式兜底。
 	// 内存条目落 tmp 释放内存的时机（见 janitor/SpillNow/SpillAt）：
 	// 推送安装成功立即落盘；安装失败保留到失败后 10 分钟（重试窗口）
-	// 再落盘；其余中转/无终态回报的条目闲置超过 memIdleTTL 落盘兜底，
-	// 不无限期钉住常驻内存。落盘后重试/再下载走 Open 的 tmp 回退照常
+	// 再落盘；未点安装（下发后无终态）同样 10 分钟超时落盘（Retain
+	// 设定明确时刻，下载读取不延长）；其余中转条目闲置超过
+	// memIdleTTL 落盘兜底，不无限期钉住常驻内存。落盘后重试/再下载
+	// 走 Open 的 tmp 回退照常
 	// 可用，删推送记录时 Remove 一并清掉。
 	mu             sync.Mutex
 	mem            map[string]*memEntry
@@ -45,9 +47,9 @@ const (
 	// 超限走 tmp 流式兜底。常驻回收靠 memIdleTTL 闲置落盘释放，
 	// 不靠调低上限——上限调低只会让大包更早落盘、拖慢中转。
 	memRelayCap = 512 << 20
-	// memIdleTTL 内存条目闲置落盘兜底阈值：无安装终态回报（设备
-	// 失联/文件中转）时 10 分钟没再被读就转 tmp，内存还给系统；
-	// 有终态回报的推送走 SpillNow/SpillAt 的明确时机。
+	// memIdleTTL 内存条目保留/闲置落盘阈值 10 分钟：推送下发 Retain
+	// 设定明确到期时刻（未点安装超时落 tmp，下载读取不延长）；
+	// 无明确时刻的中转条目 10 分钟没再被读闲置落盘兜底。
 	memIdleTTL = 10 * time.Minute
 )
 
@@ -461,13 +463,16 @@ func (s *Store) SpillAt(sha string, at time.Time) {
 	}
 }
 
-// Retain 取消已设定的落盘时刻（同包新推送/重试下发）：回到闲置兜底，
-// 等新的安装终态再定释放时机。
+// Retain 同包新推送/重试下发时保留内存 10 分钟：设定明确落盘时刻
+// （覆盖此前失败窗口），客户端未点安装、无终态回报也到期转 tmp
+// 释放内存；期间下载读取（OpenMem 刷新 lastUse）不延长。终态回报
+// 后由 SpillNow/SpillAt 重新定释放时机。
 func (s *Store) Retain(sha string) {
 	s.mu.Lock()
 	if e, ok := s.mem[sha]; ok {
-		e.spillAt = time.Time{}
+		e.spillAt = time.Now().Add(memIdleTTL)
 		e.lastUse = time.Now()
+		s.ensureJanitorLocked()
 	}
 	s.mu.Unlock()
 }
