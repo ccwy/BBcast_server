@@ -69,6 +69,14 @@ object Pushes {
          *  超过 HELD_TIMEOUT 仍未同步则放弃安装（见 checkHeldTimeout），
          *  防服务端永久不可达时 WAITING 跨重启永久卡死 */
         var heldSince: Long = 0,
+        /** 安装前已装版本码/版本名与目标版本名：自升级进程被杀后，
+         *  新进程据此打「客户端升级完成 升级前X 升级后Y」日志 */
+        var beforeVersion: Long = -1,
+        var beforeVersionName: String = "",
+        var targetVersionName: String = "",
+        /** 自身升级终态已成功发出过：存量记录被误标已上报时靠它
+         *  在 init 清去重补报一次，发出后置 true 不再重复 */
+        var terminalReplayed: Boolean = false,
     )
 
     /** 网页和主界面看到的一条记录；TvState 靠 data class 的相等判断有没有变化 */
@@ -206,13 +214,22 @@ object Pushes {
             return
         }
         val installer = ctx.packageManager.packageInstaller
+        // 本次 init 中由进行中转终态的记录（典型：自升级进程被杀，
+        // 新进程按版本核对转 INSTALLED）：终态还没上报过服务端，
+        // 不能被下面旧版迁移默认已上报吞掉，否则 replay 被去重挡住，
+        // 安装页永远停在“安装中”。
+        val recoveredTerminal = HashSet<String>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val p = Push(o.getString("id"), o.getString("name"), o.getLong("size"), o.getString("from"), o.getLong("time"),
                 Status.valueOf(o.getString("status")), loadNote(o), o.getString("pkg"), o.getLong("version"), o.getInt("session"),
                 silent = o.optBoolean("silent", false),
                 cancelled = o.optBoolean("cancelled", false) || o.getString("id") in cancelledIds,
-                heldSince = o.optLong("heldSince", 0))
+                heldSince = o.optLong("heldSince", 0),
+                beforeVersion = o.optLong("beforeVersion", -1),
+                beforeVersionName = o.optString("beforeVersionName", ""),
+                targetVersionName = o.optString("targetVersionName", ""),
+                terminalReplayed = o.optBoolean("terminalReplayed", false))
             when {
                 // 已取消/删除（墓碑或记录标记）：未装完的直接取消，不进安装、不等同步
                 p.cancelled && p.status != Status.INSTALLED && p.status != Status.FAILED -> {
@@ -243,14 +260,30 @@ object Pushes {
                 }
                 else -> {}
             }
+            if ((p.status == Status.INSTALLED || p.status == Status.FAILED) &&
+                o.getString("status") != Status.INSTALLED.name &&
+                o.getString("status") != Status.FAILED.name) {
+                recoveredTerminal.add(p.id)
+            }
             list.add(p)
+        }
+        // 存量自愈：自身升级记录已是 INSTALLED 但终态从未成功发出
+        // （旧迁移误标已上报），清去重让上线 replay 补报一次。
+        for (p in list) {
+            if (p.pkg == ctx.packageName && p.status == Status.INSTALLED && !p.terminalReplayed) {
+                recoveredTerminal.add(p.id)
+            }
+        }
+        if (recoveredTerminal.isNotEmpty()) {
+            synchronized(reported) { recoveredTerminal.forEach { reported.remove(it) } }
         }
         if (!reportedPersisted) {
             // 旧版本无已上报落盘：历史终态记录默认已上报过，升级打开
             // 不再把全部安装记录重报一遍、日志时间也不再刷成当前秒。
-            // 本次自升级记录此时是 INSTALLING、稍后才转终态，不受影响。
+            // 本次 init 刚转终态的（自升级恢复）不在此列，见 recoveredTerminal。
             synchronized(reported) {
-                for (p in list) if (p.status == Status.INSTALLED || p.status == Status.FAILED) {
+                for (p in list) if ((p.status == Status.INSTALLED || p.status == Status.FAILED) &&
+                    p.id !in recoveredTerminal) {
                     reported[p.id] = p.status.name
                 }
             }
@@ -475,6 +508,9 @@ object Pushes {
             }
             p.pkg = info.packageName
             p.version = info.longVersionCode
+            p.beforeVersion = installedVersion(p.pkg) ?: -1
+            p.beforeVersionName = installedVersionName(p.pkg) ?: ""
+            p.targetVersionName = info.versionName ?: ""
             p.status = Status.WAITING
             p.note = Msg(R.string.push_waiting_install_queue)
             report(p, "WAITING")
@@ -1102,6 +1138,12 @@ object Pushes {
         null
     }
 
+    private fun installedVersionName(pkg: String): String? = try {
+        app.packageManager.getPackageInfo(pkg, 0).versionName
+    } catch (e: PackageManager.NameNotFoundException) {
+        null
+    }
+
     private fun installedUpdateTime(pkg: String): Long? = try {
         app.packageManager.getPackageInfo(pkg, 0).lastUpdateTime
     } catch (e: PackageManager.NameNotFoundException) {
@@ -1136,6 +1178,7 @@ object Pushes {
             reported[p.id] = status
             while (reported.size > 200) reported.remove(reported.keys.first())
         }
+        if (status == "INSTALLED" && p.pkg == app.packageName) p.terminalReplayed = true
         Diag.log("[推送] ${p.name} -> $status" + if (reason.isNullOrBlank()) "" else "（$reason）")
         synchronized(this) { runCatching { save() } }
     }
@@ -1147,6 +1190,15 @@ object Pushes {
         p.status = Status.INSTALLED
         p.note = NO_NOTE
         apkFile(p.id).delete()
+        if (p.pkg == app.packageName) {
+            val before = p.beforeVersionName.ifEmpty {
+                if (p.beforeVersion >= 0) p.beforeVersion.toString() else "未知"
+            }
+            val after = p.targetVersionName.ifEmpty {
+                installedVersionName(p.pkg) ?: p.version.toString()
+            }
+            Diag.log("[推送] 客户端升级完成，升级前版本 $before，升级后版本 $after")
+        }
         report(p, "INSTALLED")
     }
 
@@ -1187,6 +1239,9 @@ object Pushes {
                 JSONObject().put("id", it.id).put("name", it.name).put("size", it.size).put("from", it.from).put("time", it.time)
                     .put("status", it.status.name).put("noteKey", app.resources.getResourceEntryName(it.note.id))
                     .put("silent", it.silent).put("cancelled", it.cancelled).put("heldSince", it.heldSince)
+                    .put("beforeVersion", it.beforeVersion).put("beforeVersionName", it.beforeVersionName)
+                    .put("targetVersionName", it.targetVersionName)
+                    .put("terminalReplayed", it.terminalReplayed)
                     .put("noteArgs", JSONArray(it.note.args.map { a -> a.toString() })).put("pkg", it.pkg).put("version", it.version).put("session", it.session)
             }))
             .put("cancelled", JSONArray(cancelledIds.toList()))
