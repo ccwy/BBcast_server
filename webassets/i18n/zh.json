@@ -101,6 +101,8 @@
   "cur_fps": "当前帧率",
   "live_speed": "实时速度",
   "diag_log": "诊断日志",
+  "diag_expand": "放大",
+  "diag_restore": "还原",
   "client_perms": "客户端权限",
   "perm_granted": "已授权",
   "perm_denied": "未授权",

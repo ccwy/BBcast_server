@@ -101,6 +101,8 @@
   "cur_fps": "FPS",
   "live_speed": "Speed",
   "diag_log": "Diagnostics",
+  "diag_expand": "Enlarge",
+  "diag_restore": "Restore",
   "client_perms": "Client permissions",
   "perm_granted": "Granted",
   "perm_denied": "Denied",

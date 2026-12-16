@@ -8,6 +8,7 @@ const LEGACY_POS_KEY = 'bbcast-diag-float-pos';
 const FAB_POS_KEY = 'bbcast-diag-float-fab-pos';
 const PANEL_POS_KEY = 'bbcast-diag-float-panel-pos';
 const OPEN_KEY = 'bbcast-diag-float-open';
+const EXPANDED_KEY = 'bbcast-diag-float-expanded';
 let mounted = false;
 let timer = null;
 let lastSig = '';
@@ -27,6 +28,7 @@ export function mountDiagFloat() {
         <span class="bb-diag-title">${t('diag_log')}</span>
         <span class="bb-diag-actions">
           <button type="button" class="bb-diag-btn" data-act="copy">⧉</button>
+          <button type="button" class="bb-diag-btn" data-act="expand">⛶</button>
           <button type="button" class="bb-diag-btn" data-act="collapse">—</button>
         </span>
       </div>
@@ -38,6 +40,7 @@ export function mountDiagFloat() {
   const panel = root.querySelector('.bb-diag-panel');
   const head = root.querySelector('.bb-diag-head');
   const body = root.querySelector('.bb-diag-body');
+  const expandBtn = root.querySelector('[data-act="expand"]');
 
   const readPos = key => {
     try {
@@ -72,8 +75,40 @@ export function mountDiagFloat() {
   // 按钮位置单独记忆：展开面板被钳制移位后，关闭时按钮精确回到原位，不自动位移。
   // 面板位置也单独记忆：切页重建时直接恢复面板左上角，不再拿它当按钮位置做右下角对齐。
   let fabPos = readPos(FAB_POS_KEY) || readPos(LEGACY_POS_KEY);
+  // panelPos 始终是未放大时的位置：放大后被钳制/拖动的位置不写回，还原时精确回到原位。
   let panelPos = readPos(PANEL_POS_KEY);
   if (fabPos) applyPos(fabPos);
+
+  let expanded = false;
+  try { expanded = localStorage.getItem(EXPANDED_KEY) === '1'; } catch (_) {}
+  const applyExpanded = () => {
+    panel.classList.toggle('bb-diag-expanded', expanded);
+    expandBtn.textContent = expanded ? '⤡' : '⛶';
+    const label = t(expanded ? 'diag_restore' : 'diag_expand');
+    expandBtn.title = label;
+    expandBtn.setAttribute('aria-label', label);
+    expandBtn.setAttribute('aria-pressed', expanded ? 'true' : 'false');
+  };
+  const setExpanded = next => {
+    if (next === expanded) return;
+    if (next) {
+      // 放大前记下普通尺寸位置；放大态只钳制进视口，不覆盖它。
+      const r = root.getBoundingClientRect();
+      panelPos = { x: r.left, y: r.top };
+      writePos(PANEL_POS_KEY, panelPos);
+      expanded = true;
+      applyExpanded();
+      clamp();
+    } else {
+      expanded = false;
+      applyExpanded();
+      if (panelPos) applyPos(panelPos);
+      panelPos = clamp();
+      writePos(PANEL_POS_KEY, panelPos);
+    }
+    try { localStorage.setItem(EXPANDED_KEY, expanded ? '1' : '0'); } catch (_) {}
+  };
+  applyExpanded();
 
   const setOpen = open => {
     if (open) {
@@ -91,8 +126,12 @@ export function mountDiagFloat() {
           applyPos({ x: r.right - pr.width, y: r.bottom - pr.height });
         }
       }
-      panelPos = clamp();
-      writePos(PANEL_POS_KEY, panelPos);
+      if (expanded) {
+        clamp();
+      } else {
+        panelPos = clamp();
+        writePos(PANEL_POS_KEY, panelPos);
+      }
     } else {
       panel.hidden = true;
       fab.hidden = false;
@@ -154,8 +193,11 @@ export function mountDiagFloat() {
         if (moved) {
           const pos = clamp();
           if (draggingPanel) {
-            panelPos = pos;
-            writePos(PANEL_POS_KEY, panelPos);
+            // 放大态拖动只改当前显示位置，不覆盖未放大位置，还原仍回原位。
+            if (!expanded) {
+              panelPos = pos;
+              writePos(PANEL_POS_KEY, panelPos);
+            }
           } else {
             fabPos = pos;
             writePos(FAB_POS_KEY, fabPos);
@@ -179,6 +221,7 @@ export function mountDiagFloat() {
   makeDraggable(fab, () => setOpen(true));
   makeDraggable(head, null);
 
+  expandBtn.onclick = () => setExpanded(!expanded);
   root.querySelector('[data-act="collapse"]').onclick = () => setOpen(false);
   root.querySelector('[data-act="copy"]').onclick = async () => {
     try { await navigator.clipboard.writeText(body.textContent); } catch (_) {}
@@ -190,7 +233,7 @@ export function mountDiagFloat() {
     if (panel.hidden) {
       fabPos = pos;
       writePos(FAB_POS_KEY, fabPos);
-    } else {
+    } else if (!expanded) {
       panelPos = pos;
       writePos(PANEL_POS_KEY, panelPos);
     }
@@ -199,6 +242,7 @@ export function mountDiagFloat() {
     root.querySelector('.bb-diag-title').textContent = t('diag_log');
     fab.title = t('diag_log');
     fab.setAttribute('aria-label', t('diag_log'));
+    applyExpanded();
   });
 
   let open = false;

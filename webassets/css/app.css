@@ -527,8 +527,12 @@ body.glightbox-mobile .glightbox-container.glightbox-clean .gslide-description{p
 .bb-diag-fab{width:52px;height:52px;border-radius:50%;border:2px solid #fff;background:linear-gradient(145deg,#ff9500,#ff3b30);color:#fff;display:flex;align-items:center;justify-content:center;cursor:grab;box-shadow:0 6px 22px rgba(255,59,48,.55),0 0 0 4px rgba(255,149,0,.35);touch-action:none;animation:bb-diag-pulse 2.4s ease-in-out infinite}
 @keyframes bb-diag-pulse{0%,100%{box-shadow:0 6px 22px rgba(255,59,48,.55),0 0 0 4px rgba(255,149,0,.35)}50%{box-shadow:0 6px 26px rgba(255,59,48,.75),0 0 0 9px rgba(255,149,0,.12)}}
 .bb-diag-fab:active{cursor:grabbing}
-.bb-diag-panel{width:min(520px,92vw);background:var(--bb-surface-2);border:1px solid var(--bb-border);border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.55);overflow:hidden}
-.bb-diag-head{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--bb-surface);cursor:grab;touch-action:none;user-select:none}
+.bb-diag-panel{display:flex;flex-direction:column;width:min(520px,92vw);background:var(--bb-surface-2);border:1px solid var(--bb-border);border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.55);overflow:hidden}
+.bb-diag-panel[hidden]{display:none}
+/* 放大：中大屏宽高各翻一倍（520px→1040px、46vh 日志区→92vh），不超出视口留 16px 边距 */
+.bb-diag-panel.bb-diag-expanded{width:min(1040px,calc(100vw - 16px));width:min(1040px,calc(100dvw - 16px));height:min(calc(92vh + 90px),calc(100vh - 16px));height:min(calc(92dvh + 90px),calc(100dvh - 16px))}
+.bb-diag-panel.bb-diag-expanded .bb-diag-body{flex:1;height:auto;min-height:0}
+.bb-diag-head{flex:none;display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--bb-surface);cursor:grab;touch-action:none;user-select:none}
 .bb-diag-head:active{cursor:grabbing}
 .bb-diag-title{font-size:15px;font-weight:700;color:var(--bb-text-strong)}
 .bb-diag-actions{display:flex;gap:6px}
@@ -539,6 +543,8 @@ body.glightbox-mobile .glightbox-container.glightbox-clean .gslide-description{p
   .bb-diag-fab{width:40px;height:40px}
   .bb-diag-fab svg{width:19px;height:19px}
   .bb-diag-panel{width:94vw}
+  /* 小屏放大直接铺满视口 */
+  .bb-diag-panel.bb-diag-expanded{width:100vw;width:100dvw;height:100vh;height:100dvh;border-radius:0}
   .bb-diag-body{height:40vh;font-size:11.5px}
   .bb-diag-btn{width:24px;height:24px}
 }
