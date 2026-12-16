@@ -535,4 +535,9 @@
     <string name="btn_open_notification_settings">Open notification settings</string>
     <string name="perm_sms_read_only">Read only authorized</string>
     <string name="perm_sms_send_only">Send only authorized</string>
+    <string name="perm_root">Root</string>
+    <string name="perm_root_granted">Granted</string>
+    <string name="perm_root_no_su">No su (not rooted)</string>
+    <string name="perm_root_denied">Denied (tap to retry)</string>
+    <string name="perm_root_unverified">Not verified (tap to authorize)</string>
 </resources>

@@ -257,6 +257,16 @@ object Perms {
             items.add(Item("wireless_debug", ctx.getString(R.string.perm_wireless_debug), paired,
                 detail = ctx.getString(detailRes), detailCode = detailCode, nameRes = R.string.perm_wireless_debug))
         }
+        // Root：已授权只认 su -c id 真实成功；有 su 未验证/被拒/无 su 用 detail 区分，未授权点击请求授权
+        val rootState = Root.state()
+        val (rootDetail, rootCode) = when (rootState) {
+            Root.State.GRANTED -> R.string.perm_root_granted to "root_granted"
+            Root.State.NO_SU -> R.string.perm_root_no_su to "root_no_su"
+            Root.State.DENIED -> R.string.perm_root_denied to "root_denied"
+            Root.State.UNVERIFIED -> R.string.perm_root_unverified to "root_unverified"
+        }
+        items.add(Item("root", ctx.getString(R.string.perm_root), rootState == Root.State.GRANTED,
+            detail = ctx.getString(rootDetail), detailCode = rootCode, nameRes = R.string.perm_root))
         items.add(Item("boot", ctx.getString(R.string.perm_boot), true, nameRes = R.string.perm_boot))
         // 暂停闲置应用活动：Android 11+ 才有此系统开关；granted=已关闭（不会被回收权限）
         if (Build.VERSION.SDK_INT >= 30) {
@@ -326,7 +336,7 @@ object Perms {
 
     private val REQUESTABLE = setOf(
         "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
-        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "unused_app",
+        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "root", "unused_app",
     )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */

@@ -649,21 +649,7 @@ object Pushes {
         }
     }
 
-    /** su 二进制是否存在（只查文件不执行，不会触发 root 授权弹窗）；本进程内 root 被拒过就不再自动尝试 */
-    @Volatile private var rootDenied = false
-    @Volatile private var suChecked = false
-    @Volatile private var suPresent = false
-
-    internal fun rootMayBeAvailable(): Boolean {
-        if (rootDenied) return false
-        if (!suChecked) {
-            val paths = listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su", "/data/adb/magisk/magisk") +
-                (System.getenv("PATH")?.split(":")?.map { "$it/su" } ?: emptyList())
-            suPresent = paths.any { File(it).exists() }
-            suChecked = true
-        }
-        return suPresent
-    }
+    internal fun rootMayBeAvailable(): Boolean = Root.mayBeAvailable()
 
     private fun tryRootInstall(p: Push, f: File): Boolean = try {
         // 不能让 pm 直接读 App 私有缓存路径：系统安装服务对 app_data_file 常无读权限，
@@ -685,11 +671,12 @@ object Pushes {
         val ok = proc.waitFor() == 0 && out.contains("Success", ignoreCase = true)
         p.rootProc = null
         writer.join(2000)
+        if (ok || out.contains("Failure", ignoreCase = true)) Root.noteGranted()
         Diag.log("[推送] root 静默安装输出：${out.trim().take(500)}")
         // 只有 su 本身被拒才记 rootDenied；pm 的 Failure[...] 是安装失败，不代表 root 不可用
         if (!ok && !out.contains("Failure", ignoreCase = true) &&
             (out.contains("denied", ignoreCase = true) || out.contains("not allowed", ignoreCase = true))) {
-            rootDenied = true
+            Root.noteDenied()
         }
         ok
     } catch (e: Exception) {
