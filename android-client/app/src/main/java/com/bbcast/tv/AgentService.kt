@@ -604,7 +604,65 @@ class AgentService : Service() {
     // 重启 USB 调试被关时直接写 Settings.Global 恢复，无需点开关。
     // 受看门狗开关 usbDebug 控制：关则不写回、不补授权、不周期重试
     // （已排队的 30 秒重试回调进来也会被此门控挡住）；关开关本身不主动关 USB 调试。
+    // ADB 授权闲置 7 天会被系统清理（Android 10+ adb_allowed_connection_time
+    // 默认 604800000ms）；写 0 关闭超时（开发者选项「Disable adb authorization
+    // timeout」同款）。已有 WRITE_SECURE_SETTINGS（shell 授予过）直接写；
+    // root 已授权走 su 写；只有 shell 时在下方补授予线程里写。
+    // 已是 0 不重复写不刷日志；root 失败 1 小时内不重试。
+    @Volatile private var adbAuthTimeoutAttemptAt = -3_600_000L
+
+    private fun disableAdbAuthTimeout(writeSecureGranted: Boolean) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val cur = runCatching {
+            android.provider.Settings.Global.getLong(
+                contentResolver, "adb_allowed_connection_time", -1L)
+        }.getOrDefault(-1L)
+        if (cur == 0L) return
+        if (writeSecureGranted) {
+            val ok = runCatching {
+                android.provider.Settings.Global.putLong(
+                    contentResolver, "adb_allowed_connection_time", 0L)
+            }.getOrDefault(false)
+            Diag.log("[ADB] 关闭授权超时（adb_allowed_connection_time=0）：" +
+                if (ok) "成功，授权不再 7 天清理" else "失败")
+            return
+        }
+        if (!Root.isGranted(this)) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - adbAuthTimeoutAttemptAt < 3_600_000L) return
+        adbAuthTimeoutAttemptAt = now
+        Thread {
+            var done = false
+            for (cmd in Root.suCommands()) {
+                val proc = try {
+                    ProcessBuilder(cmd, "-c",
+                        "settings put global adb_allowed_connection_time 0")
+                        .redirectErrorStream(true).start()
+                } catch (_: Exception) { continue }
+                val reader = Thread {
+                    try { proc.inputStream.readBytes() } catch (_: Exception) {}
+                }.apply { start() }
+                val finished = proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+                if (!finished) proc.destroyForcibly()
+                reader.join(2000)
+                if (finished && proc.exitValue() == 0 &&
+                    android.provider.Settings.Global.getLong(
+                        contentResolver, "adb_allowed_connection_time", -1L) == 0L) {
+                    done = true
+                    break
+                }
+            }
+            Diag.log("[ADB] root 关闭授权超时（adb_allowed_connection_time=0）：" +
+                if (done) "成功，授权不再 7 天清理" else "失败，稍后重试")
+        }.start()
+    }
+
     private fun ensureUsbDebuggingDirect() {
+        // root/已有安全设置写入权限时先关授权超时，不受 USB 看门狗开关影响；
+        // shell 补授予路径仍受看门狗门控（关时不自动 ADB）。
+        disableAdbAuthTimeout(
+            checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED)
         if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG)) {
             usbRetryHandler.removeCallbacks(usbRetry)
             return
@@ -624,6 +682,11 @@ class AgentService : Service() {
                         Adb.exec(this, "pm grant $packageName android.permission.WRITE_SECURE_SETTINGS")
                         runCatching { Adb.exec(this, "cmd appops set $packageName APP_AUTO_START allow") }
                         Diag.log("已通过 shell 授予 WRITE_SECURE_SETTINGS")
+                        // shell 刚通：顺带关 ADB 授权 7 天超时清理
+                        disableAdbAuthTimeout(
+                            checkSelfPermission(
+                                android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                                android.content.pm.PackageManager.PERMISSION_GRANTED)
                     } catch (e: Exception) {
                         Diag.log("shell 授予 WRITE_SECURE_SETTINGS 失败：${e.message}")
                     }
