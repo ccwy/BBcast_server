@@ -396,7 +396,7 @@ class MainActivity : Activity() {
     private fun openUnusedAppSettings() {
         if (Perms.unusedAppDisabled(this)) { render(); return }
         if (Adb.isAuthorized(this)) {
-            thread { Perms.ensureUnusedAppDisabled(this); runOnUiThread { if (!isFinishing && !isDestroyed) render() } }
+            thread { Perms.ensureUnusedAppDisabled(this, force = true); runOnUiThread { if (!isFinishing && !isDestroyed) render() } }
             return
         }
         Diag.log("[权限] 打开暂停闲置应用活动设置")

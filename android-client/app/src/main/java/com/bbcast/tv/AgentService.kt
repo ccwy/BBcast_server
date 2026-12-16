@@ -590,6 +590,8 @@ class AgentService : Service() {
                 // 授权只在恢复无障碍路径做过，无障碍已开时从未执行——shell 可用就补授权
                 Thread {
                     try {
+                        // 线程排队期间看门狗可能刚被前端下发关闭，执行前复核
+                        if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG)) return@Thread
                         Adb.exec(this, "pm grant $packageName android.permission.WRITE_SECURE_SETTINGS")
                         runCatching { Adb.exec(this, "cmd appops set $packageName APP_AUTO_START allow") }
                         Diag.log("已通过 shell 授予 WRITE_SECURE_SETTINGS")

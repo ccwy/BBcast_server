@@ -72,10 +72,13 @@ object Perms {
      * 有 ADB 时自动 shell 关闭暂停闲置应用活动；无 ADB 不动（点击走设置页手动关）。
      * 同步执行 shell，调用方放后台线程；1 小时冷却防重连反复执行，已关闭直接返回。
      */
-    fun ensureUnusedAppDisabled(ctx: Context) {
+    fun ensureUnusedAppDisabled(ctx: Context, force: Boolean = false) {
         if (Build.VERSION.SDK_INT < 30 || unusedAppDisabled(ctx)) return
+        // 连接建立时的自动授予受 USB 调试看门狗门控：关则不自动走 ADB；
+        // 手动点击权限项传 force=true，不受影响。
+        if (!force && !Watchdogs.enabled(ctx, Watchdogs.USB_DEBUG)) return
         val now = System.currentTimeMillis()
-        if (now - unusedAutoTriedAt < 3600_000L) return
+        if (!force && now - unusedAutoTriedAt < 3600_000L) return
         if (!Adb.isAuthorized(ctx)) return
         unusedAutoTriedAt = now
         val pkg = ctx.packageName
@@ -157,6 +160,9 @@ object Perms {
             return
         }
         if (!force && now - sensitiveAutoTriedAt < 3600_000L) return
+        // 同上：自动授予受 USB 调试看门狗门控，手动点击 force 不受影响；
+        // 上面已授予后的监听重绑不走 ADB，不在此门控。
+        if (!force && !Watchdogs.enabled(ctx, Watchdogs.USB_DEBUG)) return
         if (!Adb.isAuthorized(ctx)) return
         sensitiveAutoTriedAt = now
         // --user 取本进程所属用户（次用户/工作资料下写死 0 会授错用户）

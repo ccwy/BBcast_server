@@ -328,6 +328,9 @@ object Adb {
      */
     @Synchronized
     fun autoAuthorize(ctx: Context) {
+        // USB 调试看门狗关=不自动尝试 ADB 授权（前台 onResume 也不弹授权框）；
+        // 手动点「授权 ADB」走 authorize()，不受此门控。
+        if (!Watchdogs.enabled(ctx, Watchdogs.USB_DEBUG)) return
         if (transport != null) return
         if (!anyChannelOn(ctx)) return
         if (readAuthorized(ctx) && lastPortOk) return
