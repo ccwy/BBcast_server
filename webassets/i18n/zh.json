@@ -714,6 +714,7 @@
   "perm_name_storage": "文件存储",
   "perm_name_storage_all": "存储（相册/文件）",
   "perm_name_full_screen_intent": "全屏通知",
+  "perm_name_overlay": "悬浮窗",
   "perm_name_install": "安装应用",
   "perm_name_app_list": "应用列表",
   "perm_name_screen": "屏幕录制",

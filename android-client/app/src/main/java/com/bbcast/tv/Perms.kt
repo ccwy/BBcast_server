@@ -67,6 +67,14 @@ object Perms {
         else -> true
     }
 
+    /**
+     * 显示在其他应用上层（悬浮窗）：授予后后台 startActivity 获 BAL 豁免，
+     * 推送安装确认可直接弹出。全屏通知在设备解锁使用中只出横幅（系统设计，
+     * Android 13+ 必然如此），真正弹出靠此权限；锁屏/息屏全屏通知本就能拉起。
+     */
+    fun overlayGranted(ctx: Context): Boolean =
+        Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx)
+
     /** 截图能力：Android 11+ 依赖无障碍 takeScreenshot；低版本/无障碍不可用时看 ADB 是否已授权。 */
     fun screenshotGranted(ctx: Context): Boolean =
         ((Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility) && Build.VERSION.SDK_INT >= 30) ||
@@ -268,6 +276,11 @@ object Perms {
             items.add(Item("full_screen_intent", ctx.getString(R.string.perm_full_screen_intent),
                 fullScreenIntentGranted(ctx), nameRes = R.string.perm_full_screen_intent))
         }
+        // 悬浮窗：Android 10+ 后台拉起安装确认靠它豁免；低版本直拉不受限不显示
+        if (Build.VERSION.SDK_INT >= 29) {
+            items.add(Item("overlay", ctx.getString(R.string.perm_overlay),
+                overlayGranted(ctx), nameRes = R.string.perm_overlay))
+        }
         items.add(Item("app_list", ctx.getString(R.string.perm_app_list), true, nameRes = R.string.perm_app_list))
         items.add(Item("screen", ctx.getString(R.string.perm_screen_record), ScreenCaptureService.running, nameRes = R.string.perm_screen_record))
         items.add(Item("screenshot", ctx.getString(R.string.perm_screenshot), screenshotGranted(ctx), nameRes = R.string.perm_screenshot))
@@ -374,7 +387,7 @@ object Perms {
 
     private val REQUESTABLE = setOf(
         "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
-        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "full_screen_intent", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "root", "virtual_screen", "unused_app",
+        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "full_screen_intent", "overlay", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "root", "virtual_screen", "unused_app",
     )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */

@@ -714,6 +714,7 @@
   "perm_name_storage": "File storage",
   "perm_name_storage_all": "Storage (photos/files)",
   "perm_name_full_screen_intent": "Full-screen notifications",
+  "perm_name_overlay": "Display over other apps",
   "perm_name_install": "Install apps",
   "perm_name_app_list": "App list",
   "perm_name_screen": "Screen recording",

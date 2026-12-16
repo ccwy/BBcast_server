@@ -31,6 +31,9 @@
     <!-- 后台推送安装确认：Android 10+ 后台 startActivity 会被 BAL 静默拦截，
          用全屏通知拉起桥接页再打开系统安装确认；Android 14+ 为特殊访问权限 -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- 显示在其他应用上层：授予后后台可直接拉起安装确认（BAL 豁免）。
+         全屏通知在设备解锁使用中按系统设计只出横幅，靠它真正弹出 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Android 15+ 敏感通知（验证码等）读取：signature|role|development，无弹窗，
          有 ADB 时 appops 自动授予；未声明则授予不生效 -->
     <uses-permission android:name="android.permission.RECEIVE_SENSITIVE_NOTIFICATIONS" tools:ignore="ProtectedPermissions" />

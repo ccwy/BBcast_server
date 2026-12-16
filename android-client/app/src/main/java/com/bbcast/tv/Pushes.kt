@@ -270,7 +270,10 @@ object Pushes {
     private fun requestInstallUi(p: Push, session: Int, force: Boolean, direct: () -> Unit) {
         val now = SystemClock.elapsedRealtime()
         if (!force && p.installUiShownAt != 0L && now - p.installUiShownAt < INSTALL_UI_REPOP_MS) return
-        val foreground = Build.VERSION.SDK_INT < 29 || App.hasForegroundActivity()
+        // 悬浮窗已授予时后台 startActivity 获 BAL 豁免，可直拉确认页真正弹出；
+        // 只靠全屏通知时设备解锁使用中系统只出横幅（Android 13+ 设计如此）
+        val foreground = Build.VERSION.SDK_INT < 29 || App.hasForegroundActivity() ||
+            Perms.overlayGranted(app)
         val posted = !foreground && runCatching { postInstallNotification(p, session) }
             .onFailure { Diag.log("[推送] 安装确认通知发送失败 ${p.name}：$it") }
             .getOrDefault(false)

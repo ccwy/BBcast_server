@@ -342,6 +342,18 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 显示在其他应用上层授权页：授予后后台推送安装确认可直接弹出。 */
+    private fun openOverlaySettings() {
+        Diag.log("[权限] 打开悬浮窗授权")
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")))
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) }
+            catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        }
+    }
+
     /** 修改系统设置（WRITE_SETTINGS）授权页。 */
     private fun openWriteSettings() {
         Diag.log("[权限] 打开修改系统设置授权")
@@ -372,6 +384,7 @@ class MainActivity : Activity() {
                 startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             }
             "full_screen_intent" -> openFullScreenIntentSettings()
+            "overlay" -> openOverlaySettings()
             "accessibility" -> openAccessibilitySettings()
             "screenshot" -> {
                 if (Build.VERSION.SDK_INT >= 30) {
@@ -745,6 +758,11 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 34) {
             small.add(SmallPerm(R.string.perm_full_screen_intent, emptyArray(),
                 Perms.fullScreenIntentGranted(this), action = { openFullScreenIntentSettings() }))
+        }
+        // 悬浮窗（Android 10+）：授予后后台安装确认直接弹出，不再只是横幅通知
+        if (Build.VERSION.SDK_INT >= 29) {
+            small.add(SmallPerm(R.string.perm_overlay, emptyArray(),
+                Perms.overlayGranted(this), action = { openOverlaySettings() }))
         }
         // 敏感通知读取（Android 15+）：点击有 ADB 自动授予、无 ADB 弹说明跳通知设置
         if (Build.VERSION.SDK_INT >= 35) {

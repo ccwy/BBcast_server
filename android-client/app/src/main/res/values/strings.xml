@@ -424,6 +424,7 @@
     <string name="perm_battery">Battery optimization whitelist</string>
     <string name="perm_install">Install apps</string>
     <string name="perm_full_screen_intent">Full-screen notifications</string>
+    <string name="perm_overlay">Display over other apps</string>
     <string name="perm_camera">Camera</string>
     <string name="perm_mic">Microphone</string>
     <string name="perm_location">Location</string>

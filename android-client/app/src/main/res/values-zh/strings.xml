@@ -424,6 +424,7 @@
     <string name="perm_battery">电池优化白名单</string>
     <string name="perm_install">安装权限</string>
     <string name="perm_full_screen_intent">全屏通知</string>
+    <string name="perm_overlay">悬浮窗</string>
     <string name="perm_camera">相机</string>
     <string name="perm_mic">麦克风</string>
     <string name="perm_location">定位</string>
