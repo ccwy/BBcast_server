@@ -543,6 +543,9 @@
     <string name="perm_notify_read_restricted_detail">开关置灰时先到应用详情允许受限设置</string>
     <string name="btn_open_app_details">打开应用详情</string>
     <string name="btn_open_notify_access">打开通知读取</string>
+    <string name="perm_accessibility_restricted_msg">Android 13+ 侧载应用的无障碍开关可能被受限设置置灰。先打开应用详情，点右上角菜单「允许受限设置」，再回来开启无障碍；开关未置灰可直接打开无障碍。</string>
+    <string name="perm_accessibility_restricted_detail">开关置灰时先到应用详情允许受限设置</string>
+    <string name="btn_open_accessibility">打开无障碍</string>
     <string name="btn_open_notification_settings">打开通知设置</string>
     <string name="perm_sms_read_only">仅读取已授权</string>
     <string name="perm_sms_send_only">仅发送已授权</string>

@@ -305,7 +305,14 @@ object Perms {
         }
         items.add(Item("screen", ctx.getString(R.string.perm_screen_record), ScreenCaptureService.running, nameRes = R.string.perm_screen_record))
         items.add(Item("screenshot", ctx.getString(R.string.perm_screenshot), screenshotGranted(ctx), nameRes = R.string.perm_screenshot))
-        items.add(Item("accessibility", ctx.getString(R.string.perm_accessibility), Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility, nameRes = R.string.perm_accessibility))
+        // Android 13+ 侧载应用无障碍开关会被受限设置置灰，未开启时 detail 明示解锁路径（同通知读取）
+        val a11yOn = Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility
+        items.add(Item("accessibility", ctx.getString(R.string.perm_accessibility), a11yOn,
+            detail = if (Build.VERSION.SDK_INT >= 33 && !a11yOn)
+                ctx.getString(R.string.perm_accessibility_restricted_detail) else null,
+            detailCode = if (Build.VERSION.SDK_INT >= 33 && !a11yOn)
+                "accessibility_restricted" else null,
+            nameRes = R.string.perm_accessibility))
         val adb = Adb.status(ctx)
         items.add(Item("adb", ctx.getString(R.string.adb_perm_name), adb.auth == Adb.Auth.AUTHORIZED, ctx.getString(adb.detail), detailCode = "adb_" + adb.code, nameRes = R.string.adb_perm_name))
         // 无线调试：Android 12+ 才有配对能力；低版本不显示该项

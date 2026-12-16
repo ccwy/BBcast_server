@@ -505,6 +505,26 @@ class MainActivity : Activity() {
      * noteManualOff=true 才是无障碍入口本身，进手动关判定窗；截图等借道入口传 false。
      */
     private fun openAccessibilitySettings(noteManualOff: Boolean = true) {
+        // Android 13+ 侧载应用无障碍开关同通知读取会被受限设置置灰，未开启时先说明解锁路径；
+        // 只在真正打开无障碍设置页时进手动关判定窗，弹说明/去应用详情不进。
+        if (Build.VERSION.SDK_INT >= 33 && !Setup.accessibilityOn(this)) {
+            Diag.log("[权限] 无障碍未开启，提示受限设置解锁路径")
+            BbTheme.dialog(this)
+                .setTitle(R.string.perm_accessibility)
+                .setMessage(R.string.perm_accessibility_restricted_msg)
+                .setPositiveButton(R.string.btn_open_app_details) { _, _ ->
+                    try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+                    catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+                }
+                .setNeutralButton(R.string.btn_open_accessibility) { _, _ -> openAccessibilitySettingsPage(noteManualOff) }
+                .setNegativeButton(R.string.btn_got_it, null)
+                .show()
+            return
+        }
+        openAccessibilitySettingsPage(noteManualOff)
+    }
+
+    private fun openAccessibilitySettingsPage(noteManualOff: Boolean) {
         if (noteManualOff) AgentService.noteA11ySettingsOpened(this)
         Diag.log("[权限] 打开无障碍服务详情设置")
         if (!AccessibilitySettingsDetail.open(this)) {

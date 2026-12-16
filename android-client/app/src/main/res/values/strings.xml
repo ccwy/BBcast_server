@@ -543,6 +543,9 @@
     <string name="perm_notify_read_restricted_detail">If greyed out, allow restricted settings in App info first</string>
     <string name="btn_open_app_details">Open app info</string>
     <string name="btn_open_notify_access">Open notification access</string>
+    <string name="perm_accessibility_restricted_msg">On Android 13+, accessibility for sideloaded apps may be greyed out by Restricted setting. Open App info, tap the top-right menu, choose “Allow restricted settings”, then return and turn on accessibility. If the switch is not greyed out, open accessibility directly.</string>
+    <string name="perm_accessibility_restricted_detail">If greyed out, allow restricted settings in App info first</string>
+    <string name="btn_open_accessibility">Open accessibility</string>
     <string name="btn_open_notification_settings">Open notification settings</string>
     <string name="perm_sms_read_only">Read only authorized</string>
     <string name="perm_sms_send_only">Send only authorized</string>
