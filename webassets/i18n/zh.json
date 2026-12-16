@@ -272,6 +272,7 @@
   "files_dir": "文件夹",
   "files_file": "文件",
   "files_empty": "空目录",
+  "files_truncated": "共 {0} 项，仅显示前 {1} 项，可调大数量",
   "apps_search": "搜索应用名或包名",
   "apps_name": "应用",
   "apps_package": "包名",

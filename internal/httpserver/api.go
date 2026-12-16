@@ -2493,7 +2493,7 @@ func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request, sess *a
 	}
 	s.relayData(w, r, sess, "files_list", map[string]any{
 		"path":  r.URL.Query().Get("path"),
-		"limit": queryLimit(r, 100, 500),
+		"limit": queryLimit(r, 100, 5000),
 	}, 20000)
 }
 

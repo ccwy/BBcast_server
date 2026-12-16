@@ -398,125 +398,133 @@ object DeviceOps {
             path.startsWith("/storage/")
     }
 
-    /** su 执行脚本，stdout 文本返回；失败抛带 stderr 的异常。 */
-    private fun rootExec(ctx: Context, script: String, timeoutSec: Long = 60): String {
+    /** 分区存储对其他应用隐藏的外部目录：普通列/写/删列不全或被拒，root 才完整。 */
+    private fun isRestrictedExternal(path: String): Boolean {
+        val p = "/" + path.trim('/') + "/"
+        return p.contains("/Android/data/") || p.contains("/Android/obb/")
+    }
+
+    /**
+     * su 在全局挂载命名空间执行脚本（Magisk/KernelSU/APatch 的 -M/--mount-master）。
+     * 普通 su 继承 App 的私有挂载命名空间：/data_mirror、/debug_ramdisk、/metadata、
+     * /linkerconfig 等 init 命名空间的挂载点在 App 视图里不存在或为空，
+     * /data/user/0 下其他应用目录也被隐藏，列出的文件比系统文件管理器（全局视图）少。
+     * -M 不被该 su 支持（选项解析报错、脚本未执行）时回退普通 su；脚本已执行后失败
+     * 不回退重跑（mv/rm 等重跑会误报/重复），只换下一个 su 候选（既有口径）。
+     * idempotent=true 的只读/可重写脚本（列目录、读、cat 覆盖写）-M 失败一律可回退普通 su。
+     * input/output 非空时流式喂入/落盘（不整包进内存），返回 stdout 文本。
+     */
+    private fun runRoot(
+        ctx: Context, script: String, timeoutSec: Long, label: String,
+        input: File? = null, output: File? = null, idempotent: Boolean = false,
+    ): String {
         var lastErr = ""
         for (cmd in Root.suCommands()) {
-            val proc = try {
-                ProcessBuilder(cmd, "-c", script).start()
-            } catch (e: Exception) { lastErr = e.message ?: ""; continue }
-            val err = StringBuilder()
-            val errThread = kotlin.concurrent.thread {
-                try { proc.errorStream.bufferedReader().forEachLine { err.append(it).append('\n') } } catch (_: Exception) {}
-            }
-            val out = proc.inputStream.readBytes().toString(Charsets.UTF_8)
-            if (!proc.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)) {
-                proc.destroyForcibly(); throw IllegalStateException("root 执行超时")
-            }
-            errThread.join(1000)
-            if (proc.exitValue() == 0) { Root.noteGranted(ctx); return out }
-            lastErr = err.toString().trim().ifEmpty { out.trim() }
-            if (lastErr.contains("denied", true) || lastErr.contains("not allowed", true)) {
-                Root.noteDenied(ctx); break
+            for (global in listOf(true, false)) {
+                val argv = if (global) listOf(cmd, "-M", "-c", script) else listOf(cmd, "-c", script)
+                val proc = try {
+                    ProcessBuilder(argv).start()
+                } catch (e: Exception) { lastErr = e.message ?: ""; break }
+                val err = StringBuilder()
+                val errThread = kotlin.concurrent.thread {
+                    try { proc.errorStream.bufferedReader().forEachLine { err.append(it).append('\n') } } catch (_: Exception) {}
+                }
+                var out = ""
+                if (input != null) {
+                    try {
+                        proc.outputStream.use { o -> input.inputStream().use { it.copyTo(o, 256 * 1024) } }
+                    } catch (_: Exception) {}
+                }
+                if (output != null) {
+                    output.outputStream().use { o -> proc.inputStream.copyTo(o, 256 * 1024) }
+                } else {
+                    out = proc.inputStream.readBytes().toString(Charsets.UTF_8)
+                }
+                if (!proc.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)) {
+                    proc.destroyForcibly(); throw IllegalStateException("root $label" + "超时")
+                }
+                errThread.join(1000)
+                if (proc.exitValue() == 0) { Root.noteGranted(ctx); return out }
+                lastErr = err.toString().trim().ifEmpty { out.trim() }
+                if (lastErr.contains("denied", true) || lastErr.contains("not allowed", true)) {
+                    Root.noteDenied(ctx)
+                    throw IllegalStateException("root $label" + "失败：${lastErr.take(200)}")
+                }
+                if (!global) break
+                // -M 失败：选项不被支持（脚本未执行）或脚本可重跑时才回退普通 su
+                val unsupported = listOf(
+                    "unknown option", "invalid option", "unrecognized option",
+                    "bad option", "illegal option", "mount-master",
+                ).any { lastErr.contains(it, true) }
+                if (!unsupported && !idempotent) break
             }
         }
-        throw IllegalStateException("root 执行失败：${lastErr.take(200).ifEmpty { "无输出" }}")
+        throw IllegalStateException("root $label" + "失败：${lastErr.take(200).ifEmpty { "无输出" }}")
     }
+
+    /** su 执行脚本，stdout 文本返回；失败抛带 stderr 的异常。 */
+    private fun rootExec(ctx: Context, script: String, timeoutSec: Long = 60): String =
+        runRoot(ctx, script, timeoutSec, "执行")
 
     /** su cat 文件到本地临时文件（流式，不整包进内存）。 */
     private fun rootCatTo(ctx: Context, path: String, dst: File) {
-        var lastErr = ""
-        for (cmd in Root.suCommands()) {
-            val proc = try {
-                ProcessBuilder(cmd, "-c", "cat ${shQuote(path)}").start()
-            } catch (e: Exception) { lastErr = e.message ?: ""; continue }
-            val err = StringBuilder()
-            val errThread = kotlin.concurrent.thread {
-                try { proc.errorStream.bufferedReader().forEachLine { err.append(it).append('\n') } } catch (_: Exception) {}
-            }
-            dst.outputStream().use { out -> proc.inputStream.copyTo(out, 256 * 1024) }
-            if (!proc.waitFor(600, java.util.concurrent.TimeUnit.SECONDS)) {
-                proc.destroyForcibly(); throw IllegalStateException("root 读取超时")
-            }
-            errThread.join(1000)
-            if (proc.exitValue() == 0) { Root.noteGranted(ctx); return }
-            lastErr = err.toString().trim()
-            if (lastErr.contains("denied", true) || lastErr.contains("not allowed", true)) {
-                Root.noteDenied(ctx); break
-            }
-        }
-        throw IllegalStateException("root 读取失败：${lastErr.take(200).ifEmpty { "无输出" }}")
+        runRoot(ctx, "cat ${shQuote(path)}", 600, "读取", output = dst, idempotent = true)
     }
 
     /** su 把本地文件写入目标：cat > 目标原地覆盖，保留原文件权限/SELinux 上下文。 */
     private fun rootWriteFrom(ctx: Context, src: File, target: String) {
         val dir = target.substringBeforeLast('/', "/").ifEmpty { "/" }
-        var lastErr = ""
-        for (cmd in Root.suCommands()) {
-            val proc = try {
-                ProcessBuilder(cmd, "-c",
-                    "mkdir -p ${shQuote(dir)} && cat > ${shQuote(target)}").start()
-            } catch (e: Exception) { lastErr = e.message ?: ""; continue }
-            val err = StringBuilder()
-            val errThread = kotlin.concurrent.thread {
-                try { proc.errorStream.bufferedReader().forEachLine { err.append(it).append('\n') } } catch (_: Exception) {}
-            }
-            try {
-                proc.outputStream.use { out -> src.inputStream().use { it.copyTo(out, 256 * 1024) } }
-            } catch (_: Exception) {}
-            if (!proc.waitFor(600, java.util.concurrent.TimeUnit.SECONDS)) {
-                proc.destroyForcibly(); throw IllegalStateException("root 写入超时")
-            }
-            errThread.join(1000)
-            if (proc.exitValue() == 0) { Root.noteGranted(ctx); return }
-            lastErr = err.toString().trim()
-            if (lastErr.contains("denied", true) || lastErr.contains("not allowed", true)) {
-                Root.noteDenied(ctx); break
-            }
-        }
-        throw IllegalStateException("root 写入失败：${lastErr.take(200).ifEmpty { "无输出" }}")
+        runRoot(ctx, "mkdir -p ${shQuote(dir)} && cat > ${shQuote(target)}", 600, "写入",
+            input = src, idempotent = true)
     }
 
-    /** root 列目录：type\tsize\tmtime秒\tname 逐行，name 放最后容忍空格。 */
+    /**
+     * root 列目录（全局挂载命名空间）：type\tsize\tmtime秒\tname，条目间 NUL 分隔
+     * （文件名可含换行/制表符）。glob 三段覆盖普通+隐藏文件（不含 . 与 ..），
+     * 悬空符号链接靠 [ -L ] 保留，链接到目录 [ -d ] 跟随判定为目录可点进；
+     * stat 一次取大小+修改时间，-- 防 - 开头文件名被当选项。
+     */
     private fun rootList(ctx: Context, path: String, limit: Int): JSONObject {
         val script = "cd ${shQuote(path)} 2>/dev/null || exit 1; " +
             "for f in * .[!.]* ..?*; do [ -e \"\$f\" ] || [ -L \"\$f\" ] || continue; " +
             "if [ -d \"\$f\" ]; then t=d; else t=f; fi; " +
-            "s=\$(stat -c %s \"\$f\" 2>/dev/null || echo 0); " +
-            "m=\$(stat -c %Y \"\$f\" 2>/dev/null || echo 0); " +
-            "printf '%s\\t%s\\t%s\\t%s\\n' \"\$t\" \"\$s\" \"\$m\" \"\$f\"; done"
-        val out = rootExec(ctx, script)
+            "sm=\$(stat -L -c '%s %Y' -- \"\$f\" 2>/dev/null || echo '0 0'); " +
+            "printf '%s\\t%s\\t%s\\0' \"\$t\" \"\$sm\" \"\$f\"; done"
+        val out = runRoot(ctx, script, 60, "执行", idempotent = true)
         val items = ArrayList<JSONObject>()
-        for (line in out.lineSequence()) {
-            if (line.isEmpty()) continue
-            val parts = line.split('\t', limit = 4)
-            if (parts.size < 4) continue
-            val name = parts[3]
+        for (rec in out.split('\u0000')) {
+            if (rec.isEmpty()) continue
+            val parts = rec.split('\t', limit = 3)
+            if (parts.size < 3) continue
+            val sm = parts[1].split(' ')
+            val name = parts[2]
             items.add(JSONObject()
                 .put("name", name)
                 .put("dir", parts[0] == "d")
-                .put("size", if (parts[0] == "d") 0L else parts[1].toLongOrNull() ?: 0L)
+                .put("size", if (parts[0] == "d") 0L else sm.getOrNull(0)?.toLongOrNull() ?: 0L)
                 .put("path", if (path == "/") "/$name" else "${path.trimEnd('/')}/$name")
-                .put("modified", (parts[2].toLongOrNull() ?: 0L) * 1000))
+                .put("modified", (sm.getOrNull(1)?.toLongOrNull() ?: 0L) * 1000))
         }
         items.sortWith(compareByDescending<JSONObject> { it.optBoolean("dir") }
             .thenBy { it.optString("name") })
         val arr = JSONArray()
         items.take(limit).forEach { arr.put(it) }
         return JSONObject().put("path", path).put("items", arr)
+            .put("total", items.size).put("truncated", items.size > limit)
     }
 
-    fun filesList(ctx: Context, path: String?, limit: Int = 100): JSONObject {
+    fun filesList(ctx: Context, path: String?, limitIn: Int = 100): JSONObject {
         requireAllFiles(ctx)
+        val limit = limitIn.coerceIn(1, 5000)
         val root = if (path.isNullOrBlank()) Environment.getExternalStorageDirectory() else File(path)
-        // 系统目录（外部存储之外）普通权限列不全/列不到，已授权 root 走 su 列
-        if (Root.isGranted(ctx) && !path.isNullOrBlank() && !isExternalPath(root.absolutePath)) {
-            return rootList(ctx, root.absolutePath, limit)
-        }
+        // 已授权 root 一律走 su 全局命名空间列：普通列在外部存储也列不全
+        // （Android/data、Android/obb 其他应用目录被分区存储隐藏，/storage 视图被裁剪），
+        // 系统目录更列不到。无 root 保持普通列。
+        if (Root.isGranted(ctx)) return rootList(ctx, root.absolutePath, limit)
         val arr = JSONArray()
         val listed = root.listFiles()
-        if (listed == null && Root.isGranted(ctx)) return rootList(ctx, root.absolutePath, limit)
-        listed?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name })?.take(limit)?.forEach { f ->
+        val sorted = listed?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name })
+        sorted?.take(limit)?.forEach { f ->
             arr.put(
                 JSONObject()
                     .put("name", f.name)
@@ -527,6 +535,7 @@ object DeviceOps {
             )
         }
         return JSONObject().put("path", root.absolutePath).put("items", arr)
+            .put("total", sorted?.size ?: 0).put("truncated", (sorted?.size ?: 0) > limit)
     }
 
     /** 下载文件：读取指定路径，返回 {name,size,base64}。仅保留给小文件/旧前端兼容，新前端走媒体库分片上传。 */
@@ -535,7 +544,7 @@ object DeviceOps {
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
         val f = File(path)
         if ((!f.isFile || !f.canRead()) && Root.isGranted(ctx)) {
-            val size = rootExec(ctx, "stat -c %s ${shQuote(path)}").trim().toLongOrNull()
+            val size = rootExec(ctx, "stat -L -c %s ${shQuote(path)}").trim().toLongOrNull()
                 ?: throw IllegalStateException("文件不存在")
             val lim = if (maxBytes > 0) minOf(maxBytes, MAX_FILE_READ_BYTES) else MAX_FILE_READ_BYTES
             if (size > lim) throw IllegalStateException("文件过大（上限 ${lim / 1024 / 1024}MB）")
@@ -1031,7 +1040,7 @@ object DeviceOps {
         requireAllFilesWrite(ctx)
         val dirPath = if (dir.isBlank()) "/sdcard/Download" else dir
         // 系统目录普通权限写不进：下载到缓存校验后 su 写入目标
-        val useRoot = Root.isGranted(ctx) && !isExternalPath(dirPath)
+        val useRoot = Root.isGranted(ctx) && (!isExternalPath(dirPath) || isRestrictedExternal(dirPath))
         val targetDir = if (useRoot) File(dirPath) else uploadTargetDir(dir)
         val targetFile = File(targetDir, baseName)
         val tmpFile = if (useRoot) File(ctx.cacheDir, "bbcast-root-write-" + java.util.UUID.randomUUID())
@@ -1102,7 +1111,7 @@ object DeviceOps {
         if (dst.exists()) throw IllegalStateException("同名文件已存在")
         if (!src.renameTo(dst)) {
             if (!Root.isGranted(ctx)) throw IllegalStateException("重命名失败（无权限或文件被占用）")
-            rootExec(ctx, "mv ${shQuote(path)} ${shQuote(dst.absolutePath)}")
+            rootExec(ctx, "test ! -e ${shQuote(dst.absolutePath)} && test ! -L ${shQuote(dst.absolutePath)} && mv ${shQuote(path)} ${shQuote(dst.absolutePath)}")
         }
         Diag.log("[文件] 已重命名 ${src.absolutePath} -> $name")
         return JSONObject().put("path", dst.absolutePath).put("name", name)
@@ -1120,8 +1129,10 @@ object DeviceOps {
         val root = Environment.getExternalStorageDirectory().canonicalFile
         val f = File(path)
         // 已授权 root 可删系统文件（仍拒绝删根目录本身）
-        if (Root.isGranted(ctx) && !isExternalPath(f.absolutePath)) {
-            if (f.absolutePath == "/") throw IllegalStateException("不允许删除根目录")
+        if (Root.isGranted(ctx) && (!isExternalPath(f.absolutePath) || isRestrictedExternal(f.absolutePath))) {
+            if (f.absolutePath in listOf("/", "/sdcard", "/storage", "/storage/emulated",
+                    Environment.getExternalStorageDirectory().absolutePath))
+                throw IllegalStateException("不允许删除根目录")
             rootExec(ctx, "rm -rf ${shQuote(path)}")
             Diag.log("[文件] root 已删除 $path")
             return JSONObject().put("deleted", true)
@@ -1185,7 +1196,8 @@ object DeviceOps {
         for (p in paths.distinct()) {
             val name = File(p).name
             try {
-                val out = if (rootOk && (!isExternalPath(p) || !isExternalPath(dest.path))) {
+                val out = if (rootOk && (!isExternalPath(p) || !isExternalPath(dest.path) ||
+                        isRestrictedExternal(p) || isRestrictedExternal(dest.path))) {
                     // 系统文件复制/移动走 su cp/mv，同名规则与普通路径一致
                     val srcName = File(p).name
                     var target = File(dest, srcName)
@@ -1201,7 +1213,7 @@ object DeviceOps {
                                 else "$srcName ($i)"
                             target = File(dest, cand)
                             val e2 = rootExec(ctx,
-                                "if [ -e ${shQuote(target.path)} ]; then echo 1; else echo 0; fi").trim() == "1"
+                                "if [ -e ${shQuote(target.path)} ] || [ -L ${shQuote(target.path)} ]; then echo 1; else echo 0; fi").trim() == "1"
                             if (!e2) break
                             i++
                         }

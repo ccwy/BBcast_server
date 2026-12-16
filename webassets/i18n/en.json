@@ -272,6 +272,7 @@
   "files_dir": "Folder",
   "files_file": "File",
   "files_empty": "Empty folder",
+  "files_truncated": "{0} items total, showing first {1}; increase the limit to see all",
   "apps_search": "Search app or package",
   "apps_name": "App",
   "apps_package": "Package",
