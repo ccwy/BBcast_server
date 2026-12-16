@@ -55,8 +55,14 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_USER_PRESENT -> "开机解锁"
             else -> null
         }
+        // 开机类来源只在开机窗口内带标记：USER_PRESENT 每次解锁都来，
+        // 日常解锁不算开机自启，不自动弹采集授权（也不刷跳过日志）。
+        // 覆盖升级是显式事件，不受窗口限。
+        val consentSource = source?.takeIf {
+            it == "覆盖升级" || android.os.SystemClock.elapsedRealtime() <= 20 * 60_000L
+        }
         val svc = Intent(ctx, AgentService::class.java)
-        if (source != null) svc.putExtra(AgentService.EXTRA_SCREEN_CONSENT_SOURCE, source)
+        if (consentSource != null) svc.putExtra(AgentService.EXTRA_SCREEN_CONSENT_SOURCE, consentSource)
         var started = false
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(svc) else ctx.startService(svc)
@@ -64,7 +70,7 @@ class BootReceiver : BroadcastReceiver() {
         } catch (e: Exception) {
             Diag.log("拉起 Agent 服务失败：${e.javaClass.simpleName} ${e.message}")
         }
-        if (started && source != null) Diag.log("[权限] $source 屏幕采集授权任务已交给 Agent 等待无障碍绑定")
+        if (started && consentSource != null) Diag.log("[权限] $consentSource 屏幕采集授权任务已交给 Agent 等待无障碍绑定")
         // 重置周期看门狗，形成「被杀→闹钟→拉起→再布防」的自维持保活循环
         KeepAlive.scheduleWatchdog(ctx)
     }

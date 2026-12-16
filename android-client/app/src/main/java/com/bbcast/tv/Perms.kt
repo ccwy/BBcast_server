@@ -386,12 +386,15 @@ object Perms {
     @Volatile private var lastScreenConsentAt = -60_000L
 
     /**
-     * 无屏幕采集授权时拉起客户端页面请求授权（开机/服务端触发共用）：
+     * 无屏幕采集授权时拉起客户端页面请求授权（开机/覆盖升级/服务端触发共用）：
      * Android 9 及以下服务可直接拉起 Activity；10+ 有可见窗口或悬浮窗豁免时直拉，
      * 否则发全屏通知拉起（锁屏/息屏直接弹，解锁使用中出横幅点按确认）。
      * 已授权直接返回；60 秒冷却防开机双广播/重复触发连环弹窗。
+     * 无障碍自动确认只限开机自启与应用自身覆盖升级（autoConfirm=true，由
+     * AgentService 的开机/升级任务传入）；服务端触发与手动点击只弹框、
+     * 不武装自动检测，弹窗出现多少次都由用户手动确认。
      */
-    fun requestScreenConsent(ctx: Context, source: String): Boolean {
+    fun requestScreenConsent(ctx: Context, source: String, autoConfirm: Boolean = false): Boolean {
         if (ScreenCaptureService.running) {
             Diag.log("[权限] $source 触发屏幕采集：已授权，无需再请求")
             return true
@@ -405,6 +408,7 @@ object Perms {
         val intent = Intent(ctx, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra("req_perm", "screen")
+            .putExtra("screen_consent_auto", autoConfirm)
         val direct = Build.VERSION.SDK_INT < 29 || App.hasForegroundActivity() || overlayGranted(ctx)
         if (direct) {
             return try {

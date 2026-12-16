@@ -845,10 +845,16 @@ object Pushes {
         // 原 1 分钟窗口，窗口内装完才拉得回来。FGS 拉起失败（ROM 拦
         // 后台 FGS/非导出服务）时兜底拉一次 MainActivity（它启动即
         // 拉 AgentService），只拉一次避免界面反复跳到前台。
+        // 带覆盖升级标记：MY_PACKAGE_REPLACED 广播被拦时，助手拉起的 Agent
+        // 仍能排屏幕采集自动授权任务（自身升级是允许自动确认的来源之一）。
+        // 界面兜底同理带 req_perm+自动标记，直接弹授权并自动确认。
         val helper = "i=0; act=0; while [ \$i -lt 36 ]; do sleep 5; " +
-            "am start-foreground-service --user 0 -n $component >/dev/null 2>&1 || " +
-            "am startservice --user 0 -n $component >/dev/null 2>&1 || " +
-            "{ [ \$act -eq 0 ] && am start --user 0 -n $activity >/dev/null 2>&1; act=1; }; " +
+            "am start-foreground-service --user 0 -n $component " +
+            "--es ${AgentService.EXTRA_SCREEN_CONSENT_SOURCE} 覆盖升级 >/dev/null 2>&1 || " +
+            "am startservice --user 0 -n $component " +
+            "--es ${AgentService.EXTRA_SCREEN_CONSENT_SOURCE} 覆盖升级 >/dev/null 2>&1 || " +
+            "{ [ \$act -eq 0 ] && am start --user 0 -n $activity " +
+            "--es req_perm screen --ez screen_consent_auto true >/dev/null 2>&1; act=1; }; " +
             "i=\$((i+1)); done"
         Diag.log("[推送] root 静默升级自身，已安排升级后自动拉起 Agent")
         return "(setsid sh -c '$helper' >/dev/null 2>&1 </dev/null || " +

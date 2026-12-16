@@ -23,6 +23,12 @@ class BootJobService : JobService() {
         Diag.log("持久化任务触发，拉起 Agent")
         try {
             val svc = Intent(this, AgentService::class.java)
+            // 持久化任务是开机广播未送达时的开机自启兜底：只在开机窗口内且
+            // 开机自启开启时带屏幕采集自动授权标记；周期触发（开机 20 分钟后）
+            // 只保活拉 Agent，不自动弹采集授权（Agent 侧另有窗口校验）。
+            if (android.os.SystemClock.elapsedRealtime() <= 20 * 60_000L && AutoStart.enabled(this)) {
+                svc.putExtra(AgentService.EXTRA_SCREEN_CONSENT_SOURCE, "开机")
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc)
             else startService(svc)
         } catch (e: Exception) {

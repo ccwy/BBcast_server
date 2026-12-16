@@ -44,6 +44,9 @@ class AgentService : Service() {
     private var screenConsentJob: Job? = null
     // 初值负 5 分钟：开机后 elapsedRealtime 还小，首次排队不被去重误挡
     @Volatile private var screenConsentScheduledAt = -5 * 60_000L
+    /** 重复触发跳过日志只记一次：root 自升级助手每 5 秒拉一次 Agent 带同一标记，
+     *  逐次记日志会刷屏；新任务排队时重置。 */
+    private var screenConsentDupLogged = false
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
     /** 握手看门狗：connect 后 15 秒未收到 welcome 验签成功即判失败重连，防 connecting 守卫永久卡死 */
@@ -110,14 +113,10 @@ class AgentService : Service() {
         registerNetwork()
         AudioPlayer.setWatchdogEnabled(Watchdogs.enabled(this, Watchdogs.AUDIO))
         restoreAccessibility()
-        // 开机广播可能未送达，Agent 也可能由持久化任务/无障碍绑定拉起（这些路径
-        // 不带开机广播 extra）：开机 20 分钟内进程启动即排屏幕采集授权任务兜底。
-        // 保活/开机自启任一关闭时不自动弹（手动打开客户端不算开机自启）。
-        val sinceBootMs = android.os.SystemClock.elapsedRealtime()
-        if (sinceBootMs <= 20 * 60_000L &&
-            Watchdogs.enabled(this, Watchdogs.KEEP_ALIVE) && AutoStart.enabled(this)) {
-            scheduleScreenConsentAfterBoot("开机", "Agent 启动距开机 ${sinceBootMs / 1000} 秒")
-        }
+        // 屏幕采集自动授权只认显式来源标记（开机广播/持久化任务/无障碍绑定在
+        // 开机窗口内带 extra、覆盖升级广播/root 自升级助手带 extra，见
+        // onStartCommand）：不在这里按「距开机时长」猜测排任务，否则开机后
+        // 20 分钟内手动打开应用也会被当成开机自启自动弹窗自动确认。
         // 保活（跨 Android 6~17）：部署周期看门狗+持久化 Job。
         // 电池优化白名单改在 MainActivity 前台申请，后台 startActivity 会被拦截。
         // 手动打开 App 启动 Agent 不受保活开关拦；但开关关时不布防、并撤销旧残留 Job，
@@ -877,15 +876,29 @@ class AgentService : Service() {
      */
     private fun scheduleScreenConsentAfterBoot(source: String, reason: String) {
         val now = android.os.SystemClock.elapsedRealtime()
+        // 开机类来源只在开机窗口内成立：解锁广播（USER_PRESENT）每次解锁都来、
+        // 持久化任务周期触发，若不设窗口，日常解锁/周期任务都会自动弹采集授权。
+        // 覆盖升级来源是显式事件（MY_PACKAGE_REPLACED/root 自升级助手），不受窗口限。
+        if (source != "覆盖升级" && now > 20 * 60_000L) {
+            Diag.log("[权限] $source 屏幕采集授权任务距开机已 ${now / 60_000} 分钟，非开机自启，跳过自动触发（$reason）")
+            return
+        }
         if (screenConsentJob?.isActive == true) {
-            Diag.log("[权限] $source 屏幕采集授权任务已在等待无障碍绑定，跳过重复触发（$reason）")
+            if (!screenConsentDupLogged) {
+                screenConsentDupLogged = true
+                Diag.log("[权限] $source 屏幕采集授权任务已在等待无障碍绑定，跳过重复触发（$reason）")
+            }
             return
         }
         if (now - screenConsentScheduledAt < 5 * 60_000L) {
-            Diag.log("[权限] $source 屏幕采集授权任务 5 分钟内已排过，跳过重复触发（$reason）")
+            if (!screenConsentDupLogged) {
+                screenConsentDupLogged = true
+                Diag.log("[权限] $source 屏幕采集授权任务 5 分钟内已排过，跳过重复触发（$reason）")
+            }
             return
         }
         screenConsentScheduledAt = now
+        screenConsentDupLogged = false
         Diag.log("[权限] $source 屏幕采集授权任务已排队（$reason；无障碍设置=" +
             (if (Setup.accessibilitySettingOn(this)) "开" else "关") + "，服务=" +
             (if (Setup.accessibilityServiceActive(this)) "已绑定" else "未绑定") + "）")
@@ -900,7 +913,8 @@ class AgentService : Service() {
                 if (Setup.accessibilityServiceActive(this@AgentService)) {
                     Diag.log("[权限] $source 无障碍已绑定，触发屏幕采集授权")
                     withContext(Dispatchers.Main) {
-                        Perms.requestScreenConsent(applicationContext, source)
+                        // 本任务只由开机自启/覆盖升级排队，是唯一允许无障碍自动确认的入口
+                        Perms.requestScreenConsent(applicationContext, source, autoConfirm = true)
                     }
                     return@launch
                 }

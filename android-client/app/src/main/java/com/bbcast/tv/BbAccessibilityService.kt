@@ -278,6 +278,12 @@ class BbAccessibilityService : AccessibilityService() {
             if (Watchdogs.enabled(this, Watchdogs.KEEP_ALIVE)) {
                 try {
                     val svc = android.content.Intent(this, AgentService::class.java)
+                    // 无障碍绑定拉 Agent 是开机广播未送达时的开机自启兜底：只在
+                    // 开机窗口内且开机自启开启时带屏幕采集自动授权标记；日常
+                    // 手动开关无障碍重新绑定不自动弹采集授权。
+                    if (android.os.SystemClock.elapsedRealtime() <= 20 * 60_000L && AutoStart.enabled(this)) {
+                        svc.putExtra(AgentService.EXTRA_SCREEN_CONSENT_SOURCE, "开机")
+                    }
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O)
                         startForegroundService(svc) else startService(svc)
                 } catch (e: Exception) {
@@ -1246,7 +1252,8 @@ class BbAccessibilityService : AccessibilityService() {
         /** 屏幕采集自动确认武装截止（elapsedRealtime）；0=未武装 */
         @Volatile private var screenConsentArmedUntil = 0L
 
-        /** 客户端拉起屏幕采集授权前调用：之后 20 秒内出现的系统弹窗由无障碍自动确认 */
+        /** 开机自启/覆盖升级拉起屏幕采集授权前调用（唯一允许入口，见 MainActivity）：
+         *  之后 20 秒内出现的系统弹窗由无障碍自动确认。手动/服务端触发不调用。 */
         fun armScreenConsentAutoClick() {
             screenConsentArmedUntil = android.os.SystemClock.elapsedRealtime() + 20_000
             // 弹窗可能已在前台（如重复拉起）：已连接时立即排一次尝试；

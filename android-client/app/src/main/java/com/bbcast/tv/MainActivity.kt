@@ -38,6 +38,9 @@ class MainActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
     private val MP_REQ = 1001
+    /** 本次屏幕采集授权是否由开机自启/覆盖升级自动触发（无障碍自动确认+成功回桌面）；
+     *  手动点击与服务端触发为 false，只弹框手动确认、成功后留在客户端页面。 */
+    private var screenConsentAutoConfirm = false
     private val CAM_REQ = 1004
     private val PERM_REQ = 1005
     private val CERT_REQ = 1006
@@ -413,7 +416,8 @@ class MainActivity : Activity() {
                     authorizeAdb()
                 }
             }
-            "screen" -> launchScreenShare()
+            // 自动确认标记只由开机/覆盖升级任务经 Perms 传入；服务端触发不带标记
+            "screen" -> launchScreenShare(autoConfirm = intent.getBooleanExtra("screen_consent_auto", false))
             "adb" -> authorizeAdb()
             "wireless_debug" -> {
                 Diag.log("[权限] 打开无线调试配对")
@@ -504,17 +508,23 @@ class MainActivity : Activity() {
         permissionFromIntent(intent)
     }
 
-    private fun launchScreenShare() {
+    private fun launchScreenShare(autoConfirm: Boolean = false) {
         if (ScreenCaptureService.running) { render(); return }
-        Diag.log("[权限] 请求屏幕共享授权")
-        // 无障碍已开启时自动勾「不再显示」并点「立即开始」；未开启则照常手动确认
-        BbAccessibilityService.armScreenConsentAutoClick()
+        screenConsentAutoConfirm = autoConfirm
+        Diag.log("[权限] 请求屏幕共享授权" +
+            if (autoConfirm) "（开机/升级自动触发，无障碍自动确认）" else "（手动确认）")
+        // 无障碍自动检测只限开机自启与应用自身覆盖升级：手动打开应用点屏幕采集、
+        // 服务端触发、任何时候出现的弹窗都不武装，并清掉可能残留的旧武装窗口，
+        // 避免手动弹窗被上一轮自动任务顺带点掉。
+        if (autoConfirm) BbAccessibilityService.armScreenConsentAutoClick()
+        else BbAccessibilityService.disarmScreenConsentAutoClick()
         try {
             val mpm = getSystemService(MediaProjectionManager::class.java)
             startActivityForResult(mpm.createScreenCaptureIntent(), MP_REQ)
         } catch (e: Exception) {
             // 拉起失败立即解除武装，不留 20 秒误点窗口
             BbAccessibilityService.disarmScreenConsentAutoClick()
+            screenConsentAutoConfirm = false
             Diag.log("[权限] 拉起屏幕共享授权失败：${e.javaClass.simpleName}: ${e.message}")
         }
     }
@@ -626,6 +636,8 @@ class MainActivity : Activity() {
         }
         if (requestCode == MP_REQ) {
             BbAccessibilityService.disarmScreenConsentAutoClick()
+            val autoConfirm = screenConsentAutoConfirm
+            screenConsentAutoConfirm = false
             if (resultCode == Activity.RESULT_OK && data != null) {
                 Diag.log("[权限] 屏幕共享授权成功，启动采集服务")
                 val i = Intent(this, ScreenCaptureService::class.java).apply {
@@ -634,11 +646,12 @@ class MainActivity : Activity() {
                 }
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
-                    // 授权成功自动返回桌面：开机/服务端拉起授权后不留在客户端页面。
+                    // 授权成功自动返回桌面只限开机/升级自动触发：不留在客户端页面。
+                    // 手动/服务端触发成功后留在页面，用户能看到已授权状态。
                     // 延时等采集服务 onStartCommand 在前台执行完（Android 14 mediaProjection
                     // 前台服务要求），再把任务退到后台；moveTaskToBack 不销毁页面，
                     // 回桌面后采集授权保留在 ScreenCaptureService。
-                    window.decorView.postDelayed({
+                    if (autoConfirm) window.decorView.postDelayed({
                         if (!isFinishing && !isDestroyed) {
                             Diag.log("[权限] 屏幕采集授权成功，自动返回桌面")
                             moveTaskToBack(true)
