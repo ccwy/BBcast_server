@@ -72,8 +72,10 @@ type Server struct {
 	// cfgLocks 每设备 cfg 下发串行锁：握手 cfg 与管理员改开关后的 cfg
 	// 都在锁内「重读 DB 最新期望 + 入队」，队列顺序与期望新旧一致，
 	// 旧快照不会后入队覆盖新值（Pending 卡死竞态根除，见 SendDeviceCfg）。
+	// 引用计数：无持有/等待者即删条目，删掉的设备不永久留一把锁在表里；
+	// 直接删条目会让并发取锁者拿到两把不同的锁，必须等 refs 归零。
 	cfgMu    sync.Mutex
-	cfgLocks map[string]*sync.Mutex
+	cfgLocks map[string]*cfgLockEntry
 
 	// cfgRetries 每设备至多一个待重试 cfg（入队超时后退避重发，见
 	// scheduleCfgRetryLocked）；cfgRetryMu 只护本表，锁序恒为
@@ -135,27 +137,43 @@ func (s *Server) cfgDelays() []time.Duration {
 	return defaultCfgRetryDelays
 }
 
-// cfgLock 取（懒建）某设备的 cfg 下发锁。
-func (s *Server) cfgLock(deviceID string) *sync.Mutex {
+type cfgLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockCfg 取得某设备的 cfg 下发锁并返回释放函数。refs 在 cfgMu
+// 下增减：等待者先登记 refs 再等 mu，释放者 refs 归零才删条目，
+// 保证同一时刻同设备只有一个锁对象在用。
+func (s *Server) lockCfg(deviceID string) (unlock func()) {
 	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
 	if s.cfgLocks == nil {
-		s.cfgLocks = make(map[string]*sync.Mutex)
+		s.cfgLocks = make(map[string]*cfgLockEntry)
 	}
-	m, ok := s.cfgLocks[deviceID]
+	e, ok := s.cfgLocks[deviceID]
 	if !ok {
-		m = &sync.Mutex{}
-		s.cfgLocks[deviceID] = m
+		e = &cfgLockEntry{}
+		s.cfgLocks[deviceID] = e
 	}
-	return m
+	e.refs++
+	s.cfgMu.Unlock()
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		s.cfgMu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(s.cfgLocks, deviceID)
+		}
+		s.cfgMu.Unlock()
+	}
 }
 
 // WithCfgLock 在设备 cfg 锁内执行 fn：改名等「写期望 + 下发指令」需与
 // 握手 cfg 的「读期望 + 入队」互斥时用（fn 内不得等待设备响应）。
 func (s *Server) WithCfgLock(deviceID string, fn func()) {
-	m := s.cfgLock(deviceID)
-	m.Lock()
-	defer m.Unlock()
+	unlock := s.lockCfg(deviceID)
+	defer unlock()
 	fn()
 }
 
@@ -170,9 +188,8 @@ func (s *Server) WithCfgLock(deviceID string, fn func()) {
 // 确认才清除待确认（入队≠送达，超时重发）；离线保留 force 待
 // 重连握手合并下发，不再丢失。
 func (s *Server) SendDeviceCfg(deviceID string, extra map[string]any) bool {
-	m := s.cfgLock(deviceID)
-	m.Lock()
-	defer m.Unlock()
+	unlock := s.lockCfg(deviceID)
+	defer unlock()
 	return s.deliverCfgLocked(deviceID, extra) == cfgSent
 }
 
@@ -382,9 +399,8 @@ func (s *Server) ackCfg(deviceID string, seq int64) {
 	if seq <= 0 {
 		return
 	}
-	m := s.cfgLock(deviceID)
-	m.Lock()
-	defer m.Unlock()
+	unlock := s.lockCfg(deviceID)
+	defer unlock()
 	s.cfgRetryMu.Lock()
 	defer s.cfgRetryMu.Unlock()
 	if st, ok := s.cfgRetries[deviceID]; ok && st.ackSeq > 0 && seq >= st.ackSeq {
@@ -419,9 +435,8 @@ func (s *Server) cancelCfgRetryLocked(deviceID string) {
 // 放弃时 force 丢失为已知残余（期望已落库，靠下次管理员操作或
 // 重连握手同步期望本身；force 只是显式显示类标记）。
 func (s *Server) retryCfg(deviceID string, st *cfgRetry) {
-	m := s.cfgLock(deviceID)
-	m.Lock()
-	defer m.Unlock()
+	unlock := s.lockCfg(deviceID)
+	defer unlock()
 	s.cfgRetryMu.Lock()
 	cur, ok := s.cfgRetries[deviceID]
 	if !ok || cur != st || st.timer != nil {
@@ -509,9 +524,13 @@ func resolveCaps(rtcEnabled bool, hello frame) string {
 	return hello.Caps
 }
 
+// 缓冲 16KB：原 64KB 读+64KB 写每条长连接常驻 128KB，
+// 大帧本就整帧分配/拷贝，缓冲大小只影响 syscall 次数不影响
+// 上限；写缓冲再走共享池，空闲连接不钉住。
 var upgrader = websocket.Upgrader{
-	ReadBufferSize:  1 << 16,
-	WriteBufferSize: 1 << 16,
+	ReadBufferSize:  1 << 14,
+	WriteBufferSize: 1 << 14,
+	WriteBufferPool: hub.WSWriteBufferPool,
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 

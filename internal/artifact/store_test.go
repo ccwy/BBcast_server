@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSaveTempSmallStaysInMemory(t *testing.T) {
@@ -107,5 +109,61 @@ func TestLazyCreateAndPerm0700(t *testing.T) {
 	}
 	if fi, err := os.Stat(tmpDir); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("tmp perm=%v err=%v", fi.Mode().Perm(), err)
+	}
+}
+
+// 闲置内存制品落 tmp 释放内存，内容经 Open 回退仍可读（重试不断）。
+func TestSpillIdleReleasesMemory(t *testing.T) {
+	base := t.TempDir()
+	s, err := New(filepath.Join(base, "artifacts"), filepath.Join(base, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := bytes.Repeat([]byte("a"), 1<<20)
+	sha, _, err := s.SaveTemp(bytes.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 精确切片：cap 不得大于 len（Buffer 翻倍容量不得常驻）
+	s.mu.Lock()
+	e := s.mem[sha]
+	if e == nil || cap(e.data) != len(e.data) {
+		s.mu.Unlock()
+		t.Fatalf("内存条目 cap 应等于 len，实际 %+v", e)
+	}
+	e.lastUse = e.lastUse.Add(-memIdleTTL - time.Minute)
+	s.mu.Unlock()
+
+	if n := s.spillIdle(time.Now()); n != 1 {
+		t.Fatalf("spillIdle 应落盘 1 个，实际 %d", n)
+	}
+	if _, ok := s.OpenMem(sha); ok {
+		t.Fatal("落盘后内存条目应已释放")
+	}
+	s.mu.Lock()
+	left := s.memBytes
+	s.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("memBytes 应归零，实际 %d", left)
+	}
+	f, err := s.Open(sha)
+	if err != nil {
+		t.Fatalf("落盘后 Open 应走 tmp 回退: %v", err)
+	}
+	defer f.Close()
+	got, err := io.ReadAll(f)
+	if err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("落盘内容不一致 err=%v len=%d", err, len(got))
+	}
+	// 未闲置的条目不落盘
+	sha2, _, err := s.SaveTemp(strings.NewReader("fresh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := s.spillIdle(time.Now()); n != 0 {
+		t.Fatalf("新鲜条目不应落盘，实际 %d", n)
+	}
+	if _, ok := s.OpenMem(sha2); !ok {
+		t.Fatal("新鲜条目应仍在内存")
 	}
 }

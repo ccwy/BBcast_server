@@ -119,7 +119,16 @@ func (m *Manager) Create(userID, tenantID, role string) (*Session, error) {
 		Role:      role,
 		ExpiresAt: time.Now().Add(m.ttl),
 	}
+	now := time.Now()
 	m.mu.Lock()
+	// 顺手清过期会话：关浏览器不登出的会话 token 不会再被 Get，
+	// 只靠 Get 懒删会永久留在表里。每次登录扫一遍，表大小
+	// 恒定在 TTL 窗口内的登录数，不另起清理协程。
+	for token, old := range m.sessions {
+		if now.After(old.ExpiresAt) {
+			delete(m.sessions, token)
+		}
+	}
 	m.sessions[s.Token] = s
 	m.mu.Unlock()
 	return s, nil

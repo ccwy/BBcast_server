@@ -42,6 +42,12 @@ services:
       # 日志等级：info（默认，只输出启动/握手/推送/错误）、debug（再输出每个请求的访问日志和设备操作日志）、warn、error。
       # 默认 info 就是为了不让请求日志把 docker logs 刷满、占内存拖慢服务；排查问题时临时改成 debug。
       - LOG_LEVEL=info
+      # 内存归还：Go 默认 MADV_FREE 归还闲置堆，页回收前仍计入 RSS，像常驻不回落；
+      # madvdontneed=1 让归还真正降 RSS。自设 GODEBUG 时保留 madvdontneed=1。
+      - GODEBUG=${GODEBUG:-madvdontneed=1}
+      # 可选：Go 软内存上限（如 384MiB）。默认不设：制品/预览内存已有硬上限，
+      # 设太低会在大文件中转时触发 GC 抖动；容器限内存时可按限额的 ~80% 设。
+      # - GOMEMLIMIT=384MiB
       - DIAG_LOG_LINES=${DIAG_LOG_LINES:-200}
       # 可信反向代理 IP/CIDR（逗号分隔）：留空自动信任私网/回环来源（如 Docker 网关）的 X-Forwarded-For 显示真实连接 IP；填了只信任配置命中的来源，none 只用连接地址。
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}

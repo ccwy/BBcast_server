@@ -29,8 +29,12 @@ func openDB(dir string) (*sql.DB, error) {
 	for _, p := range []string{
 		"PRAGMA synchronous=NORMAL",
 		"PRAGMA busy_timeout=5000",
-		"PRAGMA cache_size=-8000",
-		"PRAGMA mmap_size=67108864",
+		// 页缓存 2MB（SQLite 默认）：原 8MB 暖起来后常驻不还，
+		// 本库表小且热数据另有 Go 内存缓存，8MB 无收益。
+		"PRAGMA cache_size=-2000",
+		// 关 mmap：原 64MB 映射触碰过的库文件页计入 RSS 常驻，
+		// 小库走页缓存足够，还避开 NAS 文件系统 mmap 兼容问题。
+		"PRAGMA mmap_size=0",
 		"PRAGMA wal_autocheckpoint=256",
 		"PRAGMA journal_size_limit=4194304",
 		"PRAGMA foreign_keys=ON",

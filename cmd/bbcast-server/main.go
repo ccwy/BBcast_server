@@ -13,6 +13,8 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -230,6 +232,7 @@ func main() {
 	}
 	cleanupLegacyTmpDirs(cfg.DataDir)
 	httpserver.StartMediaLeaseJanitor()
+	startHeapJanitor()
 	// 服务重启后恢复未结束的轨迹采样；轨迹的采样/落库都在服务端，不依赖浏览器。
 	srv.ResumeTracks()
 
@@ -257,6 +260,36 @@ func main() {
 		log.Printf("收到退出信号，服务停止")
 		_ = turnSrv.Close()
 	}
+}
+
+// heapReleaseThreshold 闲置堆未归还 OS 的触发阈值。
+const heapReleaseThreshold = 32 << 20
+
+// shouldReleaseHeap 判断是否值得强制归还堆：Go 默认用 MADV_FREE
+// 把闲置页还给内核，页在被回收前仍计入 RSS，docker stats/NAS
+// 面板上表现为「用过之后常驻 100 多 MB 不回落」。只在闲置未归还
+// 超过阈值且闲置多于在用时才 FreeOSMemory（它会强制一轮 GC），
+// 不无脑周期调用；归还后未归还量归零，不会每分钟重复触发。
+// 镜像另设 GODEBUG=madvdontneed=1 让后台 scavenger 的归还也
+// 真正降 RSS（见 Dockerfile），此处兜底直跑二进制/SPK 部署。
+func shouldReleaseHeap(ms *runtime.MemStats) bool {
+	unreleased := ms.HeapIdle - ms.HeapReleased
+	return unreleased > heapReleaseThreshold && ms.HeapIdle > ms.HeapInuse
+}
+
+func startHeapJanitor() {
+	go func() {
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for range t.C {
+			var ms runtime.MemStats
+			runtime.ReadMemStats(&ms)
+			if shouldReleaseHeap(&ms) {
+				debug.FreeOSMemory()
+				log.Printf("[内存] 已归还闲置堆约 %d MB 给系统", (ms.HeapIdle-ms.HeapReleased)>>20)
+			}
+		}
+	}()
 }
 
 const (

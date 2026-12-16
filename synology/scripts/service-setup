@@ -17,6 +17,8 @@ PID_FILE="${SYNOPKG_PKGVAR}/bbcast.pid"
 [ -n "${wizard_rtc_enabled:-}" ] && export RTC_ENABLED="${wizard_rtc_enabled}"
 [ -n "${wizard_turn_enabled:-}" ] && export TURN_ENABLED="${wizard_turn_enabled}"
 [ -n "${wizard_turn_secret:-}" ] && export TURN_SECRET="${wizard_turn_secret}"
+# Go 闲置堆归还真正降 RSS（同 Dockerfile/compose 的 GODEBUG 默认）
+export GODEBUG="${GODEBUG:-madvdontneed=1}"
 CERT_OPT=""
 if [ -n "${wizard_cert_dir:-}" ]; then
   case "${wizard_cert_dir}" in

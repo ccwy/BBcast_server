@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 type Store struct {
@@ -17,13 +19,29 @@ type Store struct {
 	tmpDir string
 
 	// mem 中转文件内存存储：服务端只是中转不是存储，上传/下载中转优先内存。
-	// 内存总量限额 512MB 只是内存分界（不是文件大小上限），超限走 tmp 流式兜底。
-	mu       sync.Mutex
-	mem      map[string][]byte
-	memBytes int64
+	// 内存总量限额只是内存分界（不是文件大小上限），超限走 tmp 流式兜底。
+	// 内存条目闲置超过 memIdleTTL 后自动落 tmp 文件释放内存（见 janitor）：
+	// 装完/传完的包不再无限期钉住常驻内存，落盘后重试/再下载走 Open 的
+	// tmp 回退照常可用，删推送记录时 Remove 一并清掉。
+	mu             sync.Mutex
+	mem            map[string]*memEntry
+	memBytes       int64
+	janitorRunning bool
 }
 
-const memRelayCap = 512 << 20
+type memEntry struct {
+	data    []byte
+	lastUse time.Time
+}
+
+const (
+	// memRelayCap 内存中转总量上限：够同时放两三个客户端 APK，
+	// 再多走 tmp 磁盘，不让推送历史把常驻内存顶到几百 MB。
+	memRelayCap = 128 << 20
+	// memIdleTTL 内存条目闲置落盘阈值：下载/安装一般几分钟内完成，
+	// 10 分钟没再被读就转 tmp，内存还给系统。
+	memIdleTTL = 10 * time.Minute
+)
 
 // New 只登记目录不预建：artifacts/tmp 都在首次真正写入时懒创建（0700）。
 func New(dir, tmpDir string) (*Store, error) {
@@ -103,17 +121,22 @@ func (s *Store) SaveTemp(r io.Reader) (sha string, size int64, err error) {
 	}
 	sha = hex.EncodeToString(h.Sum(nil))
 	if tmp == nil {
-		data := buf.Bytes()
+		// 精确拷贝再钉进内存表：bytes.Buffer 翻倍扩容，buf.Bytes() 的
+		// cap 可达 len 两倍，直接存会把多余容量一并常驻。
+		data := make([]byte, buf.Len())
+		copy(data, buf.Bytes())
+		buf.Reset()
 		s.mu.Lock()
 		if s.memBytes+int64(len(data)) <= memRelayCap {
 			if s.mem == nil {
-				s.mem = map[string][]byte{}
+				s.mem = map[string]*memEntry{}
 			}
 			if old, ok := s.mem[sha]; ok {
-				s.memBytes -= int64(len(old))
+				s.memBytes -= int64(len(old.data))
 			}
-			s.mem[sha] = data
+			s.mem[sha] = &memEntry{data: data, lastUse: time.Now()}
 			s.memBytes += int64(len(data))
+			s.ensureJanitorLocked()
 			s.mu.Unlock()
 			return sha, size, nil
 		}
@@ -163,12 +186,79 @@ func (s *Store) AdoptTempFile(path, sha string, size int64) (string, int64, erro
 	return sha, size, nil
 }
 
-// OpenMem 返回内存中转内容。
+// OpenMem 返回内存中转内容，并刷新闲置计时（下载中的包不被落盘回收）。
 func (s *Store) OpenMem(sha string) ([]byte, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	data, ok := s.mem[sha]
-	return data, ok
+	e, ok := s.mem[sha]
+	if !ok {
+		return nil, false
+	}
+	e.lastUse = time.Now()
+	return e.data, true
+}
+
+// ensureJanitorLocked 内存表非空时保证闲置回收协程在跑；表空后协程
+// 自行退出，下次存入再启动，不常驻空转。调用方须持有 s.mu。
+func (s *Store) ensureJanitorLocked() {
+	if s.janitorRunning {
+		return
+	}
+	s.janitorRunning = true
+	go s.janitor()
+}
+
+func (s *Store) janitor() {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for range t.C {
+		s.spillIdle(time.Now())
+		s.mu.Lock()
+		if len(s.mem) == 0 {
+			s.janitorRunning = false
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
+	}
+}
+
+// spillIdle 把闲置超时的内存条目落到 tmp/<sha> 后释放内存：内容不丢，
+// 之后下载/重试走 Open 的 tmp 回退；落盘失败保留内存条目下轮再试。
+func (s *Store) spillIdle(now time.Time) int {
+	type cand struct {
+		sha string
+		e   *memEntry
+	}
+	s.mu.Lock()
+	var cands []cand
+	for sha, e := range s.mem {
+		if now.Sub(e.lastUse) > memIdleTTL {
+			cands = append(cands, cand{sha, e})
+		}
+	}
+	s.mu.Unlock()
+	n := 0
+	for _, c := range cands {
+		if _, _, err := s.save(bytes.NewReader(c.e.data), s.tmpDir); err != nil {
+			log.Printf("[制品] 闲置内存制品落盘失败，保留内存下轮重试 sha=%s: %v", c.sha, err)
+			continue
+		}
+		s.mu.Lock()
+		// 落盘期间可能被重新读过/被同 sha 新内容覆盖：只删仍是
+		// 同一条目且仍闲置超时的，刚被读的留内存（tmp 已有副本，
+		// 下轮闲置再删内存即可，Remove 时两处一并清）。
+		if cur, ok := s.mem[c.sha]; ok && cur == c.e && now.Sub(cur.lastUse) > memIdleTTL {
+			delete(s.mem, c.sha)
+			s.memBytes -= int64(len(c.e.data))
+			n++
+		}
+		s.mu.Unlock()
+	}
+	if n > 0 {
+		log.Printf("[制品] %d 个闲置内存制品已转临时文件，释放内存", n)
+	}
+	return n
 }
 
 func (s *Store) save(r io.Reader, dir string) (sha string, size int64, err error) {
@@ -204,8 +294,8 @@ func (s *Store) save(r io.Reader, dir string) (sha string, size int64, err error
 // Remove 删除制品文件（持久目录与统一临时目录都清）。
 func (s *Store) Remove(sha string) {
 	s.mu.Lock()
-	if data, ok := s.mem[sha]; ok {
-		s.memBytes -= int64(len(data))
+	if e, ok := s.mem[sha]; ok {
+		s.memBytes -= int64(len(e.data))
 		delete(s.mem, sha)
 	}
 	s.mu.Unlock()

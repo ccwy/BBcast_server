@@ -1101,8 +1101,8 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, sess *au
 			return
 		}
 		for k, v := range req.Items {
-			if k == "" || len(k) > 128 || len(v) > 4096 {
-				writeErr(w, http.StatusUnprocessableEntity, "配置项名称或内容过长")
+			if !store.ValidSettingKey(k) || len(v) > 4096 {
+				writeErr(w, http.StatusUnprocessableEntity, "未知配置项或内容过长")
 				return
 			}
 		}
@@ -1184,6 +1184,7 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 	s.H.Unregister(req.ID) // 在线则断开（吊销已落库，重连握手必被拒）
 	s.prunePushArtifacts(artIDs)
 	pendingNotify := dropPendingNotify(req.ID)
+	s.dropDeletedPushes(req.ID)
 	dropNotifySettings(req.ID)
 	dropCertAck(req.ID)
 	s.captureDropDevice(req.ID)

@@ -92,9 +92,18 @@ func (s *Server) noteDeletedPush(deviceID, pushID, artifactID string) {
 	}
 	kept = append(kept, deletedPush{pushID, artifactID, now})
 	if len(kept) > 100 {
-		kept = kept[len(kept)-100:]
+		// 拷贝裁剪：直接切片会保留原 backing array 容量常驻。
+		kept = append([]deletedPush(nil), kept[len(kept)-100:]...)
 	}
 	s.deletedPushes[deviceID] = kept
+}
+
+// dropDeletedPushes 删除设备时清其删除墓碑：设备已吊销，墓碑
+// 永远等不到上线重发，留着只占表。
+func (s *Server) dropDeletedPushes(deviceID string) {
+	s.deletedPushMu.Lock()
+	delete(s.deletedPushes, deviceID)
+	s.deletedPushMu.Unlock()
 }
 
 // ReplayDeletedPushes 设备上线重发删除墓碑（客户端幂等）。由 agent
@@ -102,13 +111,25 @@ func (s *Server) noteDeletedPush(deviceID, pushID, artifactID string) {
 // push_sync_done 标记帧之前全部入队（见 agent.Server.OnReplayPushes）。
 // 只做 SendFrame 入队、不等设备响应，可在 Serve 读循环开始前同步执行。
 func (s *Server) ReplayDeletedPushes(deviceID string) {
+	now := time.Now()
 	s.deletedPushMu.Lock()
-	list := append([]deletedPush(nil), s.deletedPushes[deviceID]...)
+	// 顺手清过期墓碑与空键：只在 noteDeletedPush 时清的话，
+	// 删完推送再不删的设备条目会永久留在表里。
+	kept := s.deletedPushes[deviceID][:0]
+	for _, d := range s.deletedPushes[deviceID] {
+		if now.Sub(d.at) < 24*time.Hour {
+			kept = append(kept, d)
+		}
+	}
+	if len(kept) == 0 {
+		delete(s.deletedPushes, deviceID)
+	} else {
+		s.deletedPushes[deviceID] = kept
+	}
+	list := append([]deletedPush(nil), kept...)
 	s.deletedPushMu.Unlock()
 	for _, d := range list {
-		if time.Since(d.at) < 24*time.Hour {
-			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "push_delete", "args": map[string]any{"pushId": d.pushID, "artifactId": d.artifactID}})
-		}
+		s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "push_delete", "args": map[string]any{"pushId": d.pushID, "artifactId": d.artifactID}})
 	}
 }
 

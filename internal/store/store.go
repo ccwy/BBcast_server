@@ -219,7 +219,9 @@ func (s *Store) loadMeta() {
 	for rows.Next() {
 		var tenant, key string
 		var v sql.NullString
-		if err := rows.Scan(&tenant, &key, &v); err == nil {
+		// 只载入白名单非空项：历史任意键/空值行不进内存缓存
+		// （DB 行保留不动，下次同键写入空值时删）。
+		if err := rows.Scan(&tenant, &key, &v); err == nil && ValidSettingKey(key) && v.String != "" {
 			s.settings[tenant+"|"+key] = v.String
 		}
 	}
@@ -1090,6 +1092,17 @@ func (s *Store) LocationsByTenant(tenantID string) []Location {
 
 // ---------- 控制台配置（settings 表）----------
 
+// settingKeys 允许写入的配置键白名单：全站只有定位地图三项在用。
+// 无白名单时任意键都能写进 DB+内存缓存且永不清理，只增不减。
+var settingKeys = map[string]bool{
+	"map.provider":  true,
+	"map.key.amap":  true,
+	"map.key.baidu": true,
+}
+
+// ValidSettingKey 报告 key 是否在配置键白名单内。
+func ValidSettingKey(key string) bool { return settingKeys[key] }
+
 // GetSetting 读取一个租户维度的配置项。
 func (s *Store) GetSetting(tenant, key string) (string, bool) {
 	s.metaMu.RLock()
@@ -1112,18 +1125,31 @@ func (s *Store) Settings(tenant string) map[string]string {
 	return out
 }
 
-// SetSetting 写入/覆盖一个配置项。
+// SetSetting 写入/覆盖一个配置项；value 为空串表示删除该项
+// （DB 行与内存缓存一并删，不留空值行只增不减）。
 func (s *Store) SetSetting(tenant, key, value string) error {
-	_, err := s.db.Exec(
-		`INSERT INTO settings(tenant_id,key,value,updated_at) VALUES(?,?,?,?)
-		 ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
-		tenant, key, value, timeToMs(time.Now()))
+	if !ValidSettingKey(key) {
+		return errors.New("未知配置项: " + key)
+	}
+	var err error
+	if value == "" {
+		_, err = s.db.Exec(`DELETE FROM settings WHERE tenant_id=? AND key=?`, tenant, key)
+	} else {
+		_, err = s.db.Exec(
+			`INSERT INTO settings(tenant_id,key,value,updated_at) VALUES(?,?,?,?)
+			 ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+			tenant, key, value, timeToMs(time.Now()))
+	}
 	if err == nil {
 		s.metaMu.Lock()
 		if s.settings == nil {
 			s.settings = map[string]string{}
 		}
-		s.settings[tenant+"|"+key] = value
+		if value == "" {
+			delete(s.settings, tenant+"|"+key)
+		} else {
+			s.settings[tenant+"|"+key] = value
+		}
 		s.metaMu.Unlock()
 	}
 	return err

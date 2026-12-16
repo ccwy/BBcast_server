@@ -19,6 +19,13 @@ var (
 	ErrTimeout = errors.New("device timeout")
 )
 
+// WSWriteBufferPool WebSocket 写缓冲共享池：不设池时每条连接
+// 独占一块写缓冲直到断开，长连接多时纯属常驻浪费；设池后缓冲
+// 只在写消息时借用，池中存量由并发写数决定、GC 可回收。
+// 两个升级点（设备 /agent、浏览器 /ws）共用同一池与同一
+// WriteBufferSize（gorilla 要求一池一尺寸）。
+var WSWriteBufferPool = &sync.Pool{}
+
 const (
 	// 每个观察者允许积压的视频帧数（30fps 下约 200ms）。超过即判定“链路跟不上”：
 	// 继续堆积只会把延迟越拖越长，而丢掉其中一帧 delta 又会让后续 delta 全部引用断裂造成整屏花屏。
@@ -280,7 +287,10 @@ type Browser struct {
 func NewBrowser(tenant, device string, conn *websocket.Conn) *Browser {
 	return &Browser{
 		TenantID: tenant, DeviceID: device, conn: conn,
-		send: make(chan outMsg, 512), closed: make(chan struct{}),
+		// 队列 256：视频积压另有 maxQueuedVideo 上限，音频/状态
+		// 满时丢帧刷新即可；512 的 channel backing array 本身
+		// 每浏览器常驻约 24KB，减半无行为差异。
+		send: make(chan outMsg, 256), closed: make(chan struct{}),
 		// 新观察者没有任何参考帧，delta 对它无意义：先等关键帧
 		awaitingKey: true, awaitingSince: time.Now(),
 	}

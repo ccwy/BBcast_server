@@ -65,6 +65,8 @@ IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继�
 |---|---|---|
 | `TZ` | `Asia/Shanghai` | 时区 |
 | `LOG_LEVEL` | `info` | 日志等级：`debug`/`info`/`warn`/`error` |
+| `GODEBUG` | `madvdontneed=1`（镜像/compose/SPK 内置） | Go 闲置堆归还方式：默认 MADV_FREE 的页回收前仍计入 RSS、像常驻不回落，`madvdontneed=1` 让归还真正降 RSS；自设 GODEBUG 时保留这一项 |
+| `GOMEMLIMIT` | 不设 | 可选 Go 软内存上限（如 `384MiB`）；制品/预览内存已有硬上限，设太低大文件中转会 GC 抖动，容器限内存时按限额约 80% 设 |
 | `DIAG_LOG_LINES` | `200` | 诊断日志保留条数（服务端与客户端一致） |
 | `TRUSTED_PROXIES` | 空 | 可信反向代理 IP/CIDR（逗号分隔）；留空自动信任回环/私网来源（如 Docker 网关）的 `X-Forwarded-For`/`X-Real-IP` 显示真实客户端连接 IP，填了只信任配置命中的来源，填 `none` 只用连接地址 |
 | `CLIENT_APK_URL` | GitHub Releases latest | 设备管理页客户端升级的默认下载地址，可留空在网页填 |
