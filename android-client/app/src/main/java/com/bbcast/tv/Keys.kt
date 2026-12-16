@@ -567,11 +567,20 @@ object Adb {
         lastPortAt = 0L
     }
 
-    /** 某通道认证被明确拒绝：只清该通道证据，无线再清坏端点，不污染另一通道。 */
+    /**
+     * 某通道认证被明确拒绝：只清该通道证据，不污染另一通道。
+     * 无线被拒说明系统侧配对已不存在（取消配对/忘记设备后 adbd 不再认本机
+     * 公钥，本地 isPaired 只是标记、无系统接口可查），必须连已配对标记一起
+     * 清掉，否则界面一直显示已配对。端点打错的极端情况若重新发现后连上，
+     * remember() 会把标记写回。
+     */
     private fun recordAuthFailure(ctx: Context, channel: Channel, e: Exception) {
         writeAuthorized(ctx, channel, false)
         lastAuthError = e.message ?: e.javaClass.simpleName
-        if (channel == Channel.WIRELESS) clearWirelessEndpoint(ctx)
+        if (channel == Channel.WIRELESS) {
+            WirelessAdb.forget(ctx)
+            clearWirelessEndpoint(ctx)
+        }
     }
 
     /** 认证被明确拒绝才撤销该通道“已授权”；连接超时、socket 断开、命令失败都不能当成撤销。 */
@@ -998,7 +1007,7 @@ object Adb {
             throw last ?: IOException("无线 ADB 连接失败")
         }
 
-        /** 无线通道整段尝试：已知地址 → 失败清坏端点重新发现再试；认证被拒不清配对。 */
+        /** 无线通道整段尝试：已知地址 → 失败清坏端点重新发现再试；认证被拒清配对标记。 */
         fun connectWireless(): AdbTransport {
             var endpoint: Pair<String, Int>? = when {
                 activePort != 5555 -> activeHost to activePort
@@ -1060,7 +1069,7 @@ object Adb {
                     Channel.WIRELESS -> connectWireless()
                 }
             } catch (e: Exception) {
-                // 认证被拒只清该通道证据（无线在 connectWireless 内已清），
+                // 认证被拒只清该通道证据（无线在 connectWireless 内已清含配对标记），
                 // 另一通道证据保留；成功回退时状态不被先失败的通道污染。
                 if (channel == Channel.USB && e is AdbAuthException) {
                     recordAuthFailure(ctx, Channel.USB, e)

@@ -540,6 +540,10 @@
     <string name="perm_root_no_su">无 su（未 root）</string>
     <string name="perm_root_denied">已拒绝（点击重试）</string>
     <string name="perm_root_unverified">未验证（点击授权）</string>
+    <string name="root_no_su_toast">设备无 Root（未检测到 su）</string>
+    <string name="root_granted_toast">Root 已授权</string>
+    <string name="root_denied_toast">Root 授权被拒绝</string>
+    <string name="root_unverified_toast">Root 授权未确认</string>
     <string name="perm_virtual_screen">虚拟屏</string>
     <string name="perm_virtual_running">运行中</string>
     <string name="perm_virtual_available">可用</string>

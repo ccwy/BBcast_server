@@ -379,10 +379,7 @@ class MainActivity : Activity() {
                 Diag.log("[权限] 虚拟屏需要 ADB 授权，发起授权")
                 authorizeAdb()
             }
-            "root" -> {
-                Diag.log("[权限] 请求 Root 授权")
-                Root.request(this) { runOnUiThread { if (!isFinishing && !isDestroyed) render() } }
-            }
+            "root" -> requestRoot()
             "unused_app" -> openUnusedAppSettings()
             "sensitive_notify" -> openSensitiveNotifySettings()
             else -> Diag.log("[权限] 未知的网页授权项：$id")
@@ -716,9 +713,9 @@ class MainActivity : Activity() {
                 else VirtualScreenUi.show(this) { render() }
             }))
         }
-        // Root：已授权亮；未授权点击请求 su 授权（无 su 点击只记日志说明）
+        // Root：已授权亮；未授权点击请求 su 授权（无 su 明确弹窗提示未 root）
         small.add(SmallPerm(R.string.perm_root, emptyArray(), Root.isGranted(this),
-            action = { Root.request(this) { runOnUiThread { if (!isFinishing && !isDestroyed) render() } } }))
+            action = { requestRoot() }))
         // 电池优化白名单：保活关键项，未加入时点击申请
         small.add(SmallPerm(R.string.perm_battery, emptyArray(),
             KeepAlive.isIgnoringBatteryOptimizations(this),
@@ -805,6 +802,33 @@ class MainActivity : Activity() {
             grid.addView(cell, lp)
         }
         permContainer.addView(grid)
+    }
+
+    /**
+     * 点击 Root 开关：无 su 明确提示设备未 root；有 su 执行 su -c id，
+     * 由 Magisk/KernelSU 等管理器弹出授权申请。结果也给 Toast 反馈，
+     * 不能只记诊断日志让用户以为点击没反应。
+     */
+    private fun requestRoot() {
+        Diag.log("[权限] 请求 Root 授权")
+        if (!Root.suPresent(force = true)) {
+            Toast.makeText(this, R.string.root_no_su_toast, Toast.LENGTH_LONG).show()
+            render()
+            return
+        }
+        Root.request(this) {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val msg = when (Root.state(this)) {
+                    Root.State.GRANTED -> R.string.root_granted_toast
+                    Root.State.DENIED -> R.string.root_denied_toast
+                    Root.State.NO_SU -> R.string.root_no_su_toast
+                    Root.State.UNVERIFIED -> R.string.root_unverified_toast
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                render()
+            }
+        }
     }
 
     private fun authorizeAdb() {

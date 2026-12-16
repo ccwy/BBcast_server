@@ -20,6 +20,7 @@ import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.EOFException
 import java.io.IOException
 import java.math.BigInteger
 import java.net.InetSocketAddress
@@ -42,6 +43,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509ExtendedKeyManager
 import javax.net.ssl.X509TrustManager
@@ -131,7 +133,7 @@ internal object WirelessAdb {
             .apply()
     }
 
-    /** 只清连接地址、保留配对：端口轮换/认证失败后重新发现，不必重新配对。 */
+    /** 只清连接地址、保留配对：端口轮换后重新发现，不必重新配对。认证被拒走 forget()。 */
     fun clearEndpoint(ctx: Context) {
         val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
         if (!p.contains(KEY_HOST) && !p.contains(KEY_PORT)) return
@@ -305,10 +307,23 @@ internal class WirelessAdbConnection(
         val ssl = key.sslContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
         tlsSocket = ssl
         ssl.soTimeout = READ_TIMEOUT_MS
-        ssl.startHandshake()
+        // 已收到 STLS 说明对端确是本机 adbd 无线端口；此后 TLS 握手被拒/握手后
+        // 立即断开，基本就是配对已被取消（系统设置里忘记配对后 adbd 不再认
+        // 本机公钥），归为认证被拒，调用方据此清本地已配对标记。超时不算被拒。
+        try {
+            ssl.startHandshake()
+        } catch (e: SSLException) {
+            throw WirelessAuthException("无线调试拒绝了已配对的 ADB 密钥，请重新配对", e)
+        } catch (e: EOFException) {
+            throw WirelessAuthException("无线调试拒绝了已配对的 ADB 密钥，请重新配对", e)
+        }
         input = DataInputStream(ssl.getInputStream())
         output = DataOutputStream(ssl.getOutputStream())
-        message = readMessage()
+        message = try {
+            readMessage()
+        } catch (e: EOFException) {
+            throw WirelessAuthException("无线调试拒绝了已配对的 ADB 密钥，请重新配对", e)
+        }
         if (message.command == A_AUTH) {
             throw WirelessAuthException("无线调试拒绝了已配对的 ADB 密钥，请重新配对")
         }

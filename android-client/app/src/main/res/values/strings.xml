@@ -540,6 +540,10 @@
     <string name="perm_root_no_su">No su (not rooted)</string>
     <string name="perm_root_denied">Denied (tap to retry)</string>
     <string name="perm_root_unverified">Not verified (tap to authorize)</string>
+    <string name="root_no_su_toast">No root on this device (no su found)</string>
+    <string name="root_granted_toast">Root granted</string>
+    <string name="root_denied_toast">Root authorization denied</string>
+    <string name="root_unverified_toast">Root authorization not confirmed</string>
     <string name="perm_virtual_screen">Virtual screen</string>
     <string name="perm_virtual_running">Running</string>
     <string name="perm_virtual_available">Available</string>
