@@ -80,6 +80,20 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		}
 	}()
 
+	// 先下发 RTC 门控帧：设备离线/无 state 帧时前端也知道 RTC 全局开关，
+	// 传输策略下拉据此禁用 auto/rtc/p2p（此前只靠 state 帧 caps，离线可选）。
+	{
+		caps := ""
+		if deviceID != "" {
+			if dc, online := s.H.Get(deviceID); online {
+				caps = dc.Caps()
+			}
+		}
+		if !s.rtcEnabled() {
+			caps = "ws"
+		}
+		b.Send(map[string]any{"type": "rtc_gate", "rtcEnabled": s.rtcEnabled(), "caps": caps})
+	}
 	if deviceID != "" {
 		if dc, online := s.H.Get(deviceID); online {
 			if state := dc.State(); state != nil {

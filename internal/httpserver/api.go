@@ -341,18 +341,23 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 		connectionIP = dc.RemoteIP
 	}
 	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, caps, connectionIP, state)
-	if s.Cfg != nil && s.Cfg.DiagLogLines > 0 {
+	{
 		var m map[string]any
 		if json.Unmarshal(msg, &m) == nil {
-			m["diagLogLines"] = s.Cfg.DiagLogLines
+			if s.Cfg != nil && s.Cfg.DiagLogLines > 0 {
+				m["diagLogLines"] = s.Cfg.DiagLogLines
+			}
+			// RTC 全局开关随 state 下发前端门控传输策略；离线时 caps 为空
+			// 原会被 BuildBrowserState 补成 full，前端误以为 RTC 可选。
+			m["rtcEnabled"] = s.rtcEnabled()
+			if !s.rtcEnabled() {
+				m["caps"] = "ws"
+			}
+			if !online || state == nil {
+				m["offline"] = true
+			}
 			msg, _ = json.Marshal(m)
 		}
-	}
-	if !online || state == nil {
-		var m map[string]any
-		json.Unmarshal(msg, &m)
-		m["offline"] = true
-		msg, _ = json.Marshal(m)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
