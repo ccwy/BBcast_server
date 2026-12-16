@@ -665,9 +665,30 @@ object Pushes {
      * 老 ROM 的 pm 不认 stdin 形式时回退临时文件，并先 restorecon/chcon 成
      * shell_data_file、chown shell，与 adb push 的文件同口径再 pm install。
      */
+    /**
+     * root 静默升级自身时，pm install 会杀掉本进程，MY_PACKAGE_REPLACED
+     * 广播拉起前台服务又可能被 Android 12+ 后台启动限制拦下，升级完
+     * 客户端不回来。安装前先以 root 脱离进程组起一个延迟拉起助手：
+     * 每 5 秒以 root `am start-foreground-service` 拉 AgentService 共
+     * 1 分钟（已在跑时重复 start 无害），进程被杀/广播被拦都能回来。
+     * 保活看门狗关时不拉（与 BootReceiver 同口径，用户手动打开仍正常）。
+     * 助手 stdin 接 /dev/null，不吞喂给 pm 的 APK 流。
+     */
+    private fun withSelfRestart(p: Push, script: String): String {
+        if (p.pkg != app.packageName) return script
+        if (!Watchdogs.enabled(app, Watchdogs.KEEP_ALIVE)) return script
+        val component = "${app.packageName}/.AgentService"
+        val helper = "i=0; while [ \$i -lt 12 ]; do sleep 5; " +
+            "am start-foreground-service -n $component >/dev/null 2>&1 || " +
+            "am startservice -n $component >/dev/null 2>&1; i=\$((i+1)); done"
+        Diag.log("[推送] root 静默升级自身，已安排升级后自动拉起 Agent")
+        return "(setsid sh -c '$helper' >/dev/null 2>&1 </dev/null || " +
+            "nohup sh -c '$helper' >/dev/null 2>&1 </dev/null) & $script"
+    }
+
     private fun tryRootInstall(p: Push, f: File): String? {
         if (!Root.suPresent()) return "设备未 root（未检测到 su）且无系统安装权限"
-        var result = runRootInstallScript(p, f, "pm install -r -S ${f.length()}")
+        var result = runRootInstallScript(p, f, withSelfRestart(p, "pm install -r -S ${f.length()}"))
         if (result.ok) return null
         val out = result.out
         val stdinUnsupported = result.finished && !p.cancelled && listOf(
@@ -681,7 +702,7 @@ object Pushes {
             val script = "cat > $tmp && chmod 644 $tmp && chown 2000:2000 $tmp; " +
                 "restorecon $tmp 2>/dev/null; chcon u:object_r:shell_data_file:s0 $tmp 2>/dev/null; " +
                 "pm install -r $tmp; rc=\$?; rm -f $tmp; exit \$rc"
-            result = runRootInstallScript(p, f, script)
+            result = runRootInstallScript(p, f, withSelfRestart(p, script))
             if (result.ok) return null
         }
         return result.reason
