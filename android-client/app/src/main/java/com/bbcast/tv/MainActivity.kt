@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.graphics.Color
@@ -521,7 +522,15 @@ class MainActivity : Activity() {
         else BbAccessibilityService.disarmScreenConsentAutoClick()
         try {
             val mpm = getSystemService(MediaProjectionManager::class.java)
-            startActivityForResult(mpm.createScreenCaptureIntent(), MP_REQ)
+            // 安卓 14+ 弹窗可选单应用共享：显式请求默认显示器（整个屏幕），
+            // 否则默认档若落在单应用，授权回桌面后画面只剩 BB Cast 自身。
+            // MediaProjectionConfig 是 API 34 新增，低版本保持原无参调用。
+            val intent = if (Build.VERSION.SDK_INT >= 34) {
+                mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else {
+                mpm.createScreenCaptureIntent()
+            }
+            startActivityForResult(intent, MP_REQ)
         } catch (e: Exception) {
             // 拉起失败立即解除武装，不留 20 秒误点窗口
             BbAccessibilityService.disarmScreenConsentAutoClick()
