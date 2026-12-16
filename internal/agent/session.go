@@ -929,7 +929,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				}
 				log.Printf("[推送] 设备回报 status=%q push=%q device=%s reason=%q", ps.Status, ps.PushID, dev.ID, ps.Reason)
 				applied := false
-				if err := s.St.UpdatePush(ps.PushID, func(p *store.PushRecord) {
+				updateErr := s.St.UpdatePush(ps.PushID, func(p *store.PushRecord) {
 					if p.DeviceID != d.ID || p.TenantID != d.TenantID {
 						return
 					}
@@ -943,14 +943,22 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 						p.Note = ps.Reason
 					}
 					applied = true
-				}); err != nil {
-					log.Printf("[推送] 设备回报状态落库失败 push=%s，未审计: %v", ps.PushID, err)
+				})
+				if updateErr != nil {
+					log.Printf("[推送] 设备回报状态落库失败 push=%s，未审计: %v", ps.PushID, updateErr)
 				} else if !applied {
 					log.Printf("[推送] 设备回报被终态守卫忽略 push=%s status=%q", ps.PushID, ps.Status)
 				} else {
 					s.St.Audit("push.status", map[string]any{
 						"pushId": ps.PushID, "status": ps.Status, "deviceId": dev.ID,
 					})
+				}
+				// 终态已落库后通知定内存制品释放时机（成功立即落 tmp 释放
+				// 内存、失败保留 10 分钟）。此前回调只定义/接线未调用，装完
+				// 内存包只能等闲置 10 分钟兜底，常驻不回落。被终态守卫
+				// 忽略的迟到回报同样触发：记录已是终态，判定幂等。
+				if updateErr == nil && store.PushTerminal(ps.Status) && s.OnPushTerminal != nil {
+					s.OnPushTerminal(ps.PushID)
 				}
 				// 推送状态变化后立刻刷新浏览器，避免安装记录一直显示“排队中”直到下一次状态上报
 				if dc, ok := s.H.Get(d.ID); ok {
