@@ -137,7 +137,8 @@ object Adb {
     /** detail 是本机文案资源；code 是给网页的稳定代码，网页按自己的语言显示，不受设备语言影响 */
     data class Status(val auth: Auth, val detail: Int, val code: String = "unknown")
 
-    private var transport: AdbTransport? = null
+    @Volatile private var transport: AdbTransport? = null
+    @Volatile private var installing = false
     private const val PORT_CACHE_MS = 5_000L
     private const val PREF = "adb_permission"
     private const val KEY_AUTHORIZED = "authorized" // 旧版全局标记，迁移后删除
@@ -871,6 +872,30 @@ object Adb {
         }
     }
 
+    /** 安装前短超时验活：授权证据过期时快速失败回退，不堵队列等授权弹窗。 */
+    @Synchronized
+    internal fun verifyForInstall(ctx: Context) {
+        val t = transport ?: try {
+            connect(ctx, 8_000)
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            throw e
+        }
+        try {
+            t.shell("echo ok")
+            noteSuccess(ctx)
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            throw e
+        }
+    }
+
+    /** 取消安装时关传输打断阻塞读（喂包/安装阶段都可中断）；非安装期不动连接。 */
+    internal fun cancelInstall() {
+        if (!installing) return
+        runCatching { transport?.close() }
+    }
+
     /**
      * ADB 静默安装：shell 流式喂包 `pm install -r -S <size>`，不弹确认框、
      * 不用 root（shell 本身有静默安装能力）。APK 在应用私有缓存 shell 读
@@ -882,19 +907,26 @@ object Adb {
     internal fun installApk(ctx: Context, file: java.io.File, cancelled: () -> Boolean): AdbShellResult {
         transport?.close()
         transport = null
-        val t = try {
-            connect(ctx, 180_000)
-        } catch (e: Exception) {
-            noteFailure(ctx, e)
-            throw e
-        }
-        return try {
-            val r = file.inputStream().use { t.shellStdin("pm install -r -S ${file.length()}", it, cancelled) }
-            noteSuccess(ctx)
-            r
-        } catch (e: Exception) {
-            noteFailure(ctx, e)
-            throw e
+        installing = true
+        try {
+            val t = try {
+                connect(ctx, 180_000)
+            } catch (e: Exception) {
+                noteFailure(ctx, e)
+                throw e
+            }
+            return try {
+                val r = file.inputStream().use { t.shellStdin("pm install -r -S ${file.length()}", it, cancelled) }
+                if (cancelled()) throw IOException("已取消")
+                noteSuccess(ctx)
+                r
+            } catch (e: Exception) {
+                // 取消关传输的异常不记授权失败
+                if (!cancelled()) noteFailure(ctx, e) else { transport = null }
+                throw e
+            }
+        } finally {
+            installing = false
         }
     }
 

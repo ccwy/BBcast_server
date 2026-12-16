@@ -326,6 +326,7 @@ const WD_KEYS = [
   ['accessibility', 'wd_accessibility', 'wd_accessibility_hint'],
   ['usbDebug', 'wd_usbdebug', 'wd_usbdebug_hint'],
   ['screenAuto', 'wd_screenauto', 'wd_screenauto_hint'],
+  ['silentInstall', 'wd_silentinstall', 'wd_silentinstall_hint'],
 ];
 function openWatchdogDialog(id) {
   const devices = getDevices();

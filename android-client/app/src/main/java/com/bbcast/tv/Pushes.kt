@@ -262,19 +262,20 @@ object Pushes {
         return true
     }
 
-    /**
-     * 请求拉起安装确认界面：本应用有可见窗口（或 Android 9 及以下）直拉；
-     * 后台走全屏通知桥接。direct 抛异常由调用方处理（会话确认回退
-     * ACTION_VIEW、桥接页启动失败报失败），节流内重复请求视为已请求。
-     */
     /** 弹窗安装兜底：武装无障碍自动确认，只认本次目标应用的安装器弹窗（见 BbAccessibilityService）。 */
     private fun armInstallAutoClick(p: Push) {
+        if (!Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL)) return
         val label = runCatching {
             val pm = app.packageManager
-            val info = runCatching { pm.getApplicationInfo(p.pkg, 0) }.getOrNull()
-                ?: pm.getPackageArchiveInfo(apkFile(p.id).path, 0)?.applicationInfo
-            info?.let { pm.getApplicationLabel(it).toString().trim() } ?: ""
-        }.getOrDefault("")
+            // 新版改名时弹窗显示归档 label，优先归档；解析不到/只回包名时
+            // 用已安装 label，再不行用推送名兜底，避免 labelHit 永久漏。
+            val archive = pm.getPackageArchiveInfo(apkFile(p.id).path, 0)?.applicationInfo
+            val installed = runCatching { pm.getApplicationInfo(p.pkg, 0) }.getOrNull()
+            listOf(archive, installed).firstNotNullOfOrNull { info ->
+                info?.let { pm.getApplicationLabel(it).toString().trim() }
+                    ?.takeIf { it.isNotEmpty() && it != p.pkg }
+            } ?: p.name.removeSuffix(".apk").trim()
+        }.getOrDefault(p.name.removeSuffix(".apk").trim())
         BbAccessibilityService.armInstallAutoClick(p.pkg, label)
     }
 
@@ -283,6 +284,11 @@ object Pushes {
         armInstallAutoClick(p)
     }
 
+    /**
+     * 请求拉起安装确认界面：本应用有可见窗口（或 Android 9 及以下）直拉；
+     * 后台走全屏通知桥接。direct 抛异常由调用方处理（会话确认回退
+     * ACTION_VIEW、桥接页启动失败报失败），节流内重复请求视为已请求。
+     */
     private fun requestInstallUi(p: Push, session: Int, force: Boolean, direct: () -> Unit) {
         armInstallAutoClick(p)
         val now = SystemClock.elapsedRealtime()
@@ -701,7 +707,7 @@ object Pushes {
             // held 是重启恢复、等服务端同步补偿的 WAITING，不启动；新到的非 held 不受其阻塞
             val next = list.lastOrNull { it.status == Status.WAITING && !it.held } ?: break
             if (next.cancelled) { fail(next, Msg(R.string.push_cancelled)); continue }
-            if (next.silent || rootMayBeAvailable() || (Build.VERSION.SDK_INT >= 24 && Adb.isAuthorized(app))) {
+            if (next.silent || rootMayBeAvailable() || (Build.VERSION.SDK_INT >= 24 && Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL) && Adb.isAuthorized(app))) {
                 // 静默安装：网页勾选，或设备有 root/ADB 已授权时自动静默（有静默能力还弹窗不合理）；
                 // 后台执行，不再走系统安装确认页。静默实际不可用时 runSilentInstall 回退弹窗
                 // 并武装无障碍自动确认兜底。
@@ -793,7 +799,9 @@ object Pushes {
         try {
             if (!f.exists()) throw IOException("安装包不存在")
             val adbReason = tryAdbInstall(p, f)
+            if (p.cancelled) { commitNext(); return }
             val rootReason = if (adbReason == null) null else tryRootInstall(p, f)
+            if (p.cancelled) { commitNext(); return }
             if (adbReason == null || rootReason == null) {
                 // pm install 期间被取消：系统可能已装完（无法撤销），但状态不翻回成功、不回退弹窗
                 if (p.cancelled) {
@@ -875,13 +883,22 @@ object Pushes {
         // 带覆盖升级标记：MY_PACKAGE_REPLACED 广播被拦时，助手拉起的 Agent
         // 仍能排屏幕采集自动授权任务（自身升级是允许自动确认的来源之一）。
         // 界面兜底同理带 req_perm+自动标记，直接弹授权并自动确认。
-        val helper = "i=0; act=0; while [ \$i -lt 36 ]; do sleep 5; " +
+        // 失败阻止采集：助手先只拉 Agent 不带覆盖升级标记；查到目标版本
+        // 真正装上后才带标记触发采集。pm 失败/取消版本不变，永不弹采集框；
+        // 同版本重装无法靠版本区分，靠 MY_PACKAGE_REPLACED 广播触发。
+        val target = p.version
+        val before = p.beforeVersion
+        val helper = "i=0; act=0; sent=0; while [ \$i -lt 36 ]; do sleep 5; " +
+            "cur=\$(dumpsys package ${app.packageName} 2>/dev/null | grep -m1 versionCode= | sed 's/.*versionCode=\\([0-9]*\\).*/\\1/'); " +
+            "if [ \$sent -eq 0 ] && [ \"$target\" != \"$before\" ] && [ \"\$cur\" = \"$target\" ]; then " +
             "am start-foreground-service --user 0 -n $component " +
             "--es ${AgentService.EXTRA_SCREEN_CONSENT_SOURCE} 覆盖升级 >/dev/null 2>&1 || " +
             "am startservice --user 0 -n $component " +
             "--es ${AgentService.EXTRA_SCREEN_CONSENT_SOURCE} 覆盖升级 >/dev/null 2>&1 || " +
             "{ [ \$act -eq 0 ] && am start --user 0 -n $activity " +
-            "--es req_perm screen --ez screen_consent_auto true >/dev/null 2>&1; act=1; }; " +
+            "--es req_perm screen --ez screen_consent_auto true >/dev/null 2>&1; act=1; }; sent=1; " +
+            "else am start-foreground-service --user 0 -n $component >/dev/null 2>&1 || " +
+            "am startservice --user 0 -n $component >/dev/null 2>&1; fi; " +
             "i=\$((i+1)); done"
         Diag.log("[推送] $via 静默升级自身，已安排升级后自动拉起 Agent")
         return helper
@@ -896,8 +913,13 @@ object Pushes {
     private fun tryAdbInstall(p: Push, f: File): String? {
         // pm install -S 流式喂包 Android 7+ 才有；低版本跳过走 root/弹窗无障碍兜底
         if (Build.VERSION.SDK_INT < 24) return "Android 7 以下不支持 ADB 流式静默安装"
+        if (!Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL)) return "ADB/无障碍静默安装看门狗已关闭"
         if (!Adb.isAuthorized(app)) return "ADB 未授权"
         return try {
+            // 授权证据可能已过期（系统侧撤销）：先短超时验活，失败快速回退，
+            // 不让授权弹窗堵安装队列 30/180 秒；验活成功后握手必快。
+            Adb.verifyForInstall(app)
+            if (p.cancelled) return "已取消"
             selfRestartHelper(p, "ADB")?.let { helper ->
                 Adb.exec(app, "(setsid sh -c '$helper' >/dev/null 2>&1 </dev/null || " +
                     "nohup sh -c '$helper' >/dev/null 2>&1 </dev/null) & echo ok")
@@ -1109,6 +1131,8 @@ object Pushes {
             return true
         }
         return try {
+            // 横幅可能晚于 60 秒武装窗才点：桥接拉起确认页前重新武装
+            armInstallAutoClick(p)
             activity.startActivity(confirm)
             p.installUiViaNotification = false
             p.installUiShownAt = SystemClock.elapsedRealtime()
@@ -1271,7 +1295,8 @@ object Pushes {
      *  已打开的系统确认页/pm install 可能已无法撤销，靠 cancelled 标记保证状态不翻转。 */
     private fun stopInstalling(p: Push) {
         p.cancelled = true
-        BbAccessibilityService.disarmInstallAutoClick()
+        BbAccessibilityService.disarmInstallAutoClick(p.pkg)
+        if (p.status == Status.INSTALLING) Adb.cancelInstall()
         cancelInstallNotification(p)
         if (p.session >= 0) {
             confirms.remove(p.session)
@@ -1403,7 +1428,7 @@ object Pushes {
         if (p.cancelled || p.status == Status.FAILED) return
         p.status = Status.INSTALLED
         p.note = NO_NOTE
-        BbAccessibilityService.disarmInstallAutoClick()
+        BbAccessibilityService.disarmInstallAutoClick(p.pkg)
         cancelInstallNotification(p)
         apkFile(p.id).delete()
         if (p.pkg == app.packageName) {
@@ -1422,7 +1447,7 @@ object Pushes {
     private fun fail(p: Push, reason: Msg) {
         if (p.status == Status.INSTALLED) return
         // 只解除本条安装的武装：排队记录失败不能误 disarm 正在安装那条
-        if (p.status == Status.INSTALLING) BbAccessibilityService.disarmInstallAutoClick()
+        if (p.status == Status.INSTALLING) BbAccessibilityService.disarmInstallAutoClick(p.pkg)
         p.status = Status.FAILED
         p.note = reason
         cancelInstallNotification(p)

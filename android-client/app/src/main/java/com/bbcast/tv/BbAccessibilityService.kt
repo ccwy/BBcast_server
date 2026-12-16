@@ -1296,14 +1296,15 @@ class BbAccessibilityService : AccessibilityService() {
 
     private fun scheduleInstallAttempts() {
         if (installAttemptsPending > 0 || installInProgress) return
+        val gen = installGeneration
         for (delayMs in longArrayOf(300, 800, 1500, 3000, 5000, 8000, 12000, 20000, 30000, 45000)) {
             lateinit var r: Runnable
             installAttemptsPending++
             r = Runnable {
                 installRunnables.remove(r)
                 installAttemptsPending--
-                if (!installArmed()) return@Runnable
-                runCatching { tryAutoConfirmInstall() }
+                if (gen != installGeneration || !installArmed()) return@Runnable
+                runCatching { tryAutoConfirmInstall(gen) }
                     .onFailure { Diag.log("[推送] 无障碍自动确认安装异常：${it.javaClass.simpleName}") }
             }
             installRunnables.add(r)
@@ -1312,6 +1313,7 @@ class BbAccessibilityService : AccessibilityService() {
         if (installExpiry != null) return
         lateinit var expiry: Runnable
         expiry = Runnable {
+            if (gen != installGeneration) return@Runnable
             installExpiry = null
             if (!installConfirmed && !installInProgress) {
                 Diag.log("[推送] 无障碍自动确认安装：60 秒内" +
@@ -1337,12 +1339,14 @@ class BbAccessibilityService : AccessibilityService() {
         installInProgress = false
     }
 
-    private fun isInstallerPackage(pkg: String): Boolean =
-        pkg.endsWith(".packageinstaller") || pkg in setOf(
-            "com.android.packageinstaller", "com.google.android.packageinstaller",
-            "com.miui.packageinstaller", "com.samsung.android.packageinstaller",
-            "com.coloros.packageinstaller", "com.oneplus.packageinstaller",
-        )
+    private fun isInstallerPackage(pkg: String): Boolean = pkg in setOf(
+        // 只认已知安装器包名：endsWith 会被任意应用自命名伪造弹窗绕过
+        "com.android.packageinstaller", "com.google.android.packageinstaller",
+        "com.miui.packageinstaller", "com.samsung.android.packageinstaller",
+        "com.coloros.packageinstaller", "com.oneplus.packageinstaller",
+        "com.oppo.packageinstaller", "com.vivo.packageinstaller",
+        "com.huawei.packageinstaller", "com.hihonor.packageinstaller",
+    )
 
     /**
      * 安装确认弹窗文案按安卓版本分档（AOSP PackageInstaller 资源演进）：
@@ -1431,7 +1435,7 @@ class BbAccessibilityService : AccessibilityService() {
     }
 
     /** 在安装器窗口里找目标应用确认弹窗：应用名+短语命中才点确认（更新/安装）。 */
-    private fun tryAutoConfirmInstall() {
+    private fun tryAutoConfirmInstall(gen: Int = installGeneration) {
         if (installInProgress) return
         val targetPkg = installTargetPkg
         val targetLabel = installTargetLabel
@@ -1480,14 +1484,14 @@ class BbAccessibilityService : AccessibilityService() {
                         (targetPkg.isNotEmpty() && text.contains(targetPkg))
                     ) labelHit = true
                     val compact = compactText(text)
-                    if (compact in listOf("取消", "取消安裝") ||
+                    if (compact in listOf("取消", "取消安装", "取消安裝") ||
                         compact.equals("Cancel", ignoreCase = true)
                     ) cancel = n
                     val confirmExact = compact in profile.confirmTexts ||
                         profile.confirmTextsEn.any { compact.equals(it, ignoreCase = true) }
                     val buttonLike = n.isClickable ||
                         (n.className?.toString()?.endsWith("Button") == true)
-                    if (confirmExact && buttonLike) confirm = n
+                    if (confirmExact && buttonLike && confirm == null) confirm = n
                 }
                 val vid = runCatching { n.viewIdResourceName }.getOrNull() ?: ""
                 // AOSP 确认问句 viewId 各版本一致，文案语言未知时作结构兜底
@@ -1498,7 +1502,9 @@ class BbAccessibilityService : AccessibilityService() {
                 // 文案已认出的取消不被 viewId 覆盖成确认
                 if (vid.endsWith(":id/button1") && confirm == null && n !== cancel) {
                     val t = compactText(n.text?.toString() ?: "")
-                    if (t !in listOf("取消") && !t.equals("Cancel", ignoreCase = true)) confirm = n
+                    // 结构兜底只认空文案（敏感过滤）或本档确认文案，任意正按钮不点
+                    if (t.isEmpty() || t in profile.confirmTexts ||
+                        profile.confirmTextsEn.any { t.equals(it, ignoreCase = true) }) confirm = n
                 }
                 if ((vid.endsWith(":id/button2") || vid.endsWith(":id/button3")) && cancel == null) {
                     val t = compactText(n.text?.toString() ?: "")
@@ -1513,7 +1519,7 @@ class BbAccessibilityService : AccessibilityService() {
                 (confirmBounds.width() > 0 && confirmBounds.height() > 0))
             // 确认节点被敏感过滤时按取消按钮几何推算对侧（与采集弹窗同法）
             val gesturePoint: Pair<Int, Int>? =
-                if (confirm == null && phraseHit && labelHit) {
+                if (!confirmUsable && phraseHit && labelHit) {
                     val cancelBounds = Rect().also { cancel?.getBoundsInScreen(it) }
                     val panelBounds = Rect().also { (buttonPanel ?: r.node).getBoundsInScreen(it) }
                     if (cancel != null && cancelBounds.width() > 0 && cancelBounds.height() > 0 &&
@@ -1542,16 +1548,34 @@ class BbAccessibilityService : AccessibilityService() {
             if (!confirmUsable && gesturePoint == null) continue
             installMatched = true
             installInProgress = true
-            val confirmNode = confirm?.let { clickableAncestor(it) ?: it }
-            val done = { ok: Boolean ->
-                installInProgress = false
-                if (ok) {
-                    installConfirmed = true
-                    disarmInstallAutoClick()
-                    Diag.log("[推送] 无障碍自动确认安装：已点击确认 ${targetLabel.ifEmpty { targetPkg }}")
-                } else if (!installFailLogged) {
-                    installFailLogged = true
-                    Diag.log("[推送] 无障碍自动确认安装：点击确认失败，继续重试/需手动确认")
+            val confirmNode = if (confirmUsable) confirm?.let { clickableAncestor(it) ?: it } else null
+            val done: (Boolean) -> Unit = { ok ->
+                if (gen != installGeneration) {
+                    // 旧一轮回调不解除新一轮武装
+                } else if (ok) {
+                    // 点击返回 true 不等于点中：1 秒后复查弹窗消失才算成功，
+                    // 还在则继续重试（几何点空/点中中间步不再误报成功）
+                    mainHandler.postDelayed({
+                        if (gen != installGeneration) return@postDelayed
+                        installInProgress = false
+                        if (!installDialogPresent(targetPkg, targetLabel)) {
+                            installConfirmed = true
+                            disarmInstallAutoClick(targetPkg)
+                            Diag.log("[推送] 无障碍自动确认安装：已点击确认 ${targetLabel.ifEmpty { targetPkg }}")
+                        } else {
+                            if (!installFailLogged) {
+                                installFailLogged = true
+                                Diag.log("[推送] 无障碍自动确认安装：点击后弹窗仍在，继续重试/需手动确认")
+                            }
+                            scheduleInstallAttempts()
+                        }
+                    }, 1000)
+                } else {
+                    installInProgress = false
+                    if (!installFailLogged) {
+                        installFailLogged = true
+                        Diag.log("[推送] 无障碍自动确认安装：点击确认失败，继续重试/需手动确认")
+                    }
                 }
             }
             if (confirmNode != null) {
@@ -1565,6 +1589,33 @@ class BbAccessibilityService : AccessibilityService() {
             return
         }
         if (bestSummary.isNotEmpty()) installMissSummary = bestSummary
+    }
+
+    /** 目标安装弹窗是否还在（点击后复查）：活动安装器窗口含短语+应用名。 */
+    private fun installDialogPresent(targetPkg: String, targetLabel: String): Boolean {
+        val profile = installDialogProfile()
+        for (r in screenConsentRoots()) {
+            val pkg = r.node.packageName?.toString() ?: continue
+            if (!isInstallerPackage(pkg)) continue
+            var phrase = false
+            var label = false
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 2000) {
+                visited++
+                val n = queue.removeFirst()
+                val text = listOfNotNull(n.text, n.contentDescription)
+                    .joinToString(" ") { it.toString() }
+                if (profile.phrases.any { text.contains(it) } ||
+                    profile.phrasesEn.any { text.contains(it, ignoreCase = true) }) phrase = true
+                if ((targetLabel.isNotEmpty() && text.contains(targetLabel, ignoreCase = true)) ||
+                    (targetPkg.isNotEmpty() && text.contains(targetPkg))) label = true
+                if (phrase && label) return true
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return false
     }
 
     // ---------- 悬浮窗授权列表自动进入本应用页 ----------
@@ -1825,27 +1876,47 @@ class BbAccessibilityService : AccessibilityService() {
         @Volatile private var installArmedUntil = 0L
         @Volatile private var installTargetPkg = ""
         @Volatile private var installTargetLabel = ""
+        /** 武装代次：旧一轮排程/点击回调见代次变化直接作废，不误解除新武装 */
+        @Volatile private var installGeneration = 0
+        private val installLock = Any()
 
         /** 拉起安装确认界面前调用（Pushes 唯一入口）：之后 60 秒内出现的
          *  目标应用安装器弹窗由无障碍自动点确认。通知横幅点按可能晚于
-         *  武装窗，桥接页拉起时 Pushes 会重新武装。 */
+         *  武装窗，桥接页拉起时 Pushes 会重新武装。状态变更统一投主线程，
+         *  防静默安装/WS 线程与主线程排程并发写坏计数。 */
         fun armInstallAutoClick(pkg: String, label: String) {
-            installTargetPkg = pkg
-            installTargetLabel = label
-            installArmedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
-            instance?.let {
-                it.cancelInstallAttempts()
-                it.installMatched = false
-                it.installConfirmed = false
-                it.installFailLogged = false
-                it.installMissSummary = ""
-                it.scheduleInstallAttempts()
+            if (instance?.let { !Watchdogs.enabled(it, Watchdogs.SILENT_INSTALL) } == true) return
+            val gen = synchronized(installLock) {
+                installTargetPkg = pkg
+                installTargetLabel = label
+                installArmedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
+                ++installGeneration
+            }
+            instance?.let { svc ->
+                svc.mainHandler.post {
+                    if (gen != installGeneration) return@post
+                    svc.cancelInstallAttempts()
+                    svc.installMatched = false
+                    svc.installConfirmed = false
+                    svc.installFailLogged = false
+                    svc.installMissSummary = ""
+                    svc.scheduleInstallAttempts()
+                }
             }
         }
 
-        fun disarmInstallAutoClick() {
-            installArmedUntil = 0L
-            instance?.cancelInstallAttempts()
+        /** 解除武装；pkg 非空时只解除该目标的武装，排队记录终态不误伤正在安装条。 */
+        fun disarmInstallAutoClick(pkg: String? = null) {
+            val gen = synchronized(installLock) {
+                if (pkg != null && pkg != installTargetPkg) return
+                installArmedUntil = 0L
+                ++installGeneration
+            }
+            instance?.let { svc ->
+                svc.mainHandler.post {
+                    if (gen == installGeneration) svc.cancelInstallAttempts()
+                }
+            }
         }
 
         private fun installArmed(): Boolean =

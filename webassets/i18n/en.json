@@ -918,5 +918,7 @@
   "wd_mixed": "Varies by device",
   "wd_save": "Save",
   "wd_pending": "Device offline; watchdog switches saved and will apply on next connect",
-  "wd_no_change": "No changes"
+  "wd_no_change": "No changes",
+  "wd_silentinstall": "ADB/accessibility silent install watchdog",
+  "wd_silentinstall_hint": "Silent install via authorized ADB without confirmation dialog, accessibility auto-confirms install dialogs. Off: no ADB silent install or accessibility auto-confirm, confirm manually (root silent install unaffected)"
 }
