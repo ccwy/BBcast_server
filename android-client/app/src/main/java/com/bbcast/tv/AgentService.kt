@@ -603,13 +603,22 @@ class AgentService : Service() {
     // 系统杀区分，会被持续恢复；想真关请关无障碍自恢复看门狗或从客户端入口进设置关。
     private var a11yNextAttemptAt = 0L
     private var a11yAttempts = 0
-    private var a11yNoPermLoggedAt = 0L
+    // 初值负一小时：开机后 elapsedRealtime 还小，首次无权限日志不被抑制
+    private var a11yNoPermLoggedAt = -3_600_000L
+    private var a11yTickErrLoggedAt = -600_000L
 
     private fun restoreAccessibility() {
         scope.launch {
             while (isActive) {
                 runCatching { a11yWatchdogTick() }
-                    .onFailure { Diag.log("[无障碍] 自恢复检查失败：${it.javaClass.simpleName}") }
+                    .onFailure {
+                        // 异常每轮都抛时 10 分钟记一条，不每 30 秒刷屏
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - a11yTickErrLoggedAt >= 600_000) {
+                            a11yTickErrLoggedAt = now
+                            Diag.log("[无障碍] 自恢复检查失败：${it.javaClass.simpleName}")
+                        }
+                    }
                 delay(30_000)
             }
         }
@@ -619,7 +628,9 @@ class AgentService : Service() {
         if (!Watchdogs.enabled(this, Watchdogs.ACCESSIBILITY)) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (Setup.accessibilityOn(this)) {
+            // 恢复成功清退避：马上又被关时从快档重试，不等满上一轮退避
             a11yAttempts = 0
+            a11yNextAttemptAt = 0L
             return
         }
         val prefs = getSharedPreferences("bbcast", MODE_PRIVATE)
@@ -662,6 +673,12 @@ class AgentService : Service() {
         restoringAccessibility = true
         Thread {
             try {
+                // 写前复核（恢复线程启动后状态可能已变）：网页关自恢复看门狗、
+                // 用户手动关（判定窗内）都不得再写回对抗。
+                if (!a11yRestoreStillWanted()) {
+                    Diag.log("[无障碍] 自恢复已取消（开关关闭或手动关闭）")
+                    return@Thread
+                }
                 if (granted) writeAccessibilitySetting()
                 else Diag.result("自动恢复无障碍", Adb.enableAccessibility(this))
                 if (Setup.accessibilitySettingOn(this)) Diag.log("[无障碍] 已自动恢复开启")
@@ -674,25 +691,48 @@ class AgentService : Service() {
         }.start()
     }
 
+    /** 恢复线程写前复核：看门狗开、未手动关、判定窗内未手动关才继续写 */
+    private fun a11yRestoreStillWanted(): Boolean {
+        if (!Watchdogs.enabled(this, Watchdogs.ACCESSIBILITY)) return false
+        val prefs = getSharedPreferences("bbcast", MODE_PRIVATE)
+        if (!prefs.getBoolean("accessibilityEver", false)) return false
+        if (prefs.getBoolean("accessibilityUserOff", false)) return false
+        val openedWhileOn = prefs.getLong(A11Y_OPENED_WHILE_ON_AT, 0L)
+        if (openedWhileOn != 0L) {
+            val ageMs = System.currentTimeMillis() - openedWhileOn
+            if (ageMs in 0 until A11Y_MANUAL_OFF_WINDOW_MS && !Setup.accessibilitySettingOn(this)) {
+                prefs.edit().putBoolean("accessibilityUserOff", true)
+                    .remove(A11Y_OPENED_WHILE_ON_AT).commit()
+                Diag.log("[无障碍] 检测到手动关闭，自恢复停用，重新开启后自动恢复")
+                return false
+            }
+        }
+        return true
+    }
+
     /** 直接写系统设置重新启用本无障碍服务，保留其他已启用服务不覆盖 */
     private fun writeAccessibilitySetting() {
         val me = "$packageName/.BbAccessibilityService"
         val full = "$packageName/${BbAccessibilityService::class.java.name}"
-        val others = android.provider.Settings.Secure.getString(
-            contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            ?.takeUnless { it == "null" }?.split(':')
-            ?.filter { it.isNotBlank() && it != me && it != full } ?: emptyList()
-        val withMe = (others + me).joinToString(":")
+        fun othersNow(): List<String> =
+            android.provider.Settings.Secure.getString(
+                contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                ?.takeUnless { it == "null" }?.split(':')
+                ?.filter { it.isNotBlank() && it != me && it != full } ?: emptyList()
         if (Setup.accessibilitySettingOn(this)) {
-            // 设置里已有本服务却未激活（Crashed 隔离）：只写相同值不触发重绑，先移除再写回
+            // 设置里已有本服务但未激活（Crashed 隔离）：只写相同值不触发重绑，先移除再写回。
+            // 移除后睡 1 秒期间其他服务可能启停，写回前重新读现值合并，不用旧快照覆盖。
             android.provider.Settings.Secure.putString(contentResolver,
-                android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, others.joinToString(":"))
+                android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, othersNow().joinToString(":"))
             Thread.sleep(1000)
+            if (!a11yRestoreStillWanted()) return
         }
-        android.provider.Settings.Secure.putString(contentResolver,
-            android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, withMe)
-        android.provider.Settings.Secure.putInt(contentResolver,
+        val ok = android.provider.Settings.Secure.putString(contentResolver,
+            android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            (othersNow() + me).joinToString(":"))
+        val ok2 = android.provider.Settings.Secure.putInt(contentResolver,
             android.provider.Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+        if (!ok || !ok2) Diag.log("[无障碍] 写系统设置失败（putString=$ok putInt=$ok2）")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -787,7 +827,9 @@ class AgentService : Service() {
          */
         fun noteA11ySettingsOpened(ctx: Context) {
             val ed = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE).edit()
-            if (Setup.accessibilityOn(ctx)) {
+            // Crashed 态（设置已勾选但未激活）也算开启态记判定窗：
+            // 此前按关闭态清标记，随后手动关会被看门狗恢复对抗。
+            if (Setup.accessibilitySettingOn(ctx)) {
                 ed.putLong(A11Y_OPENED_WHILE_ON_AT, System.currentTimeMillis())
             } else {
                 ed.remove(A11Y_OPENED_WHILE_ON_AT).putBoolean("accessibilityUserOff", false)

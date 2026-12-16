@@ -31,6 +31,9 @@ object RtcSession {
     private var expectedToken = ""
     private var onControl: ((JSONObject) -> Unit)? = null
     private var onNeedKeyFrame: (() -> Unit)? = null
+    // 信令代次：detach/close 同步递增，排队中的 offer/ice 在执行时比对，
+    // RTC 已关（cfg 关 detach）后排队的 offer 不再建链占 TURN。
+    @Volatile private var epoch = 0
     private var lastCodec: String? = null
     private var lastSps: String? = null
     private val audioSeq = AtomicInteger()
@@ -63,6 +66,7 @@ object RtcSession {
     }
 
     fun detach() {
+        epoch++
         close()
         synchronized(lock) {
             client = null
@@ -73,7 +77,15 @@ object RtcSession {
 
     fun onSignal(data: JSONObject) {
         val copy = runCatching { JSONObject(data.toString()) }.getOrNull() ?: return
-        signalHandler.post { handleSignal(copy) }
+        val ep = epoch
+        signalHandler.post {
+            // 入队后 detach/close 过（RTC 关闭）：排队信令直接丢弃，不建链
+            if (ep != epoch || synchronized(lock) { client } == null) {
+                Diag.log("[WebRTC] 丢弃过期信令 type=${copy.optString("type")}（RTC 已关闭/断开）")
+                return@post
+            }
+            handleSignal(copy)
+        }
     }
 
     private fun handleSignal(data: JSONObject) {
@@ -222,7 +234,9 @@ object RtcSession {
      * 这里只接受 stun:/turn:/turns:，避免把任意 URL 塞进 WebRTC 栈。
      */
     private fun parseIceServers(data: JSONObject): List<RtcTransport.IceServer> {
-        val arr = data.optJSONArray("iceServers") ?: return RtcTransport.DEFAULT_ICE_SERVERS
+        // 无 ICE 配置不回退硬编码公共 STUN：只用 host 候选（局域网直连），
+        // 服务端 RTC 关闭/未下发时不向第三方 STUN 发请求。
+        val arr = data.optJSONArray("iceServers") ?: return emptyList()
         val out = ArrayList<RtcTransport.IceServer>()
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
@@ -241,7 +255,7 @@ object RtcSession {
             val pass = item.optString("credential").takeIf { it.isNotEmpty() }
             out.add(RtcTransport.IceServer(safe, user, pass))
         }
-        return out.ifEmpty { RtcTransport.DEFAULT_ICE_SERVERS }
+        return out
     }
 
     private fun sendSignal(id: Int, msg: JSONObject) {
@@ -322,6 +336,7 @@ object RtcSession {
     }
 
     fun close() {
+        epoch++
         if (signalThread.isAlive) {
             signalHandler.post { closeInternal() }
         } else {

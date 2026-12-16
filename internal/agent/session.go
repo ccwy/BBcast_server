@@ -59,6 +59,59 @@ type Server struct {
 	// 握手 cfg 下发 rtcEnabled=false，caps 强制 ws，设备 rtc 信令直接丢弃。
 	// 零值=启用，与未配置该字段的旧构造一致。
 	RTCDisabled bool
+
+	// cfgLocks 每设备 cfg 下发串行锁：握手 cfg 与管理员改开关后的 cfg
+	// 都在锁内「重读 DB 最新期望 + 入队」，队列顺序与期望新旧一致，
+	// 旧快照不会后入队覆盖新值（Pending 卡死竞态根除，见 SendDeviceCfg）。
+	cfgMu    sync.Mutex
+	cfgLocks map[string]*sync.Mutex
+}
+
+// cfgLock 取（懒建）某设备的 cfg 下发锁。
+func (s *Server) cfgLock(deviceID string) *sync.Mutex {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if s.cfgLocks == nil {
+		s.cfgLocks = make(map[string]*sync.Mutex)
+	}
+	m, ok := s.cfgLocks[deviceID]
+	if !ok {
+		m = &sync.Mutex{}
+		s.cfgLocks[deviceID] = m
+	}
+	return m
+}
+
+// WithCfgLock 在设备 cfg 锁内执行 fn：改名等「写期望 + 下发指令」需与
+// 握手 cfg 的「读期望 + 入队」互斥时用（fn 内不得等待设备响应）。
+func (s *Server) WithCfgLock(deviceID string, fn func()) {
+	m := s.cfgLock(deviceID)
+	m.Lock()
+	defer m.Unlock()
+	fn()
+}
+
+// SendDeviceCfg 在线时下发全量 cfg（锁内重读 DB 最新期望，extra 只带
+// force 类标记合并）。管理员改任一开关都走这里发全量而非增量：
+// 增量帧与握手全量帧交错时旧全量会覆盖新值；全量+锁内重读后，
+// 后入队的帧读到的期望必然不旧于先入队帧，竞态根除。
+// 返回是否已入队（离线/已吊销/发送失败=false，期望已落库靠握手同步）。
+func (s *Server) SendDeviceCfg(deviceID string, extra map[string]any) bool {
+	m := s.cfgLock(deviceID)
+	m.Lock()
+	defer m.Unlock()
+	dc, online := s.H.Get(deviceID)
+	if !online {
+		return false
+	}
+	data, ok := s.handshakeCfg(deviceID)
+	if !ok {
+		return false
+	}
+	for k, v := range extra {
+		data[k] = v
+	}
+	return dc.Send(map[string]any{"t": "cfg", "data": data}) == nil
 }
 
 // rtcEnabled 服务端 WebRTC 是否启用（全局环境变量开关，见 config.EffectiveRTC）。
@@ -178,6 +231,15 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	d.SetCaps(resolveCaps(s.rtcEnabled(), hello))
 	s.H.Register(d)
 	d.StartWriter()
+	// 验签后、Register 前设备被删除/吊销：删除路径的 Unregister 找不到
+	// 本连接（当时还没注册），若继续服务已吊销设备仍可收指令/转发帧。
+	// 注册后立刻复核，吊销则注销关连接；复核之后再删，Unregister 能找到本连接关掉。
+	if cur, ok := s.St.DeviceByID(dev.ID); !ok || cur.Revoked {
+		log.Printf("[设备] deviceId=%s 握手期间已被删除/吊销，关闭连接", dev.ID)
+		s.H.UnregisterIfSame(dev.ID, d)
+		d.Close()
+		return
+	}
 	if err := s.St.SetDeviceOnline(dev.ID, true, time.Now()); err != nil {
 		log.Printf("[设备] deviceId=%s 上线状态落库失败: %v", dev.ID, err)
 	}
@@ -227,14 +289,26 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	// 设备配置随握手下发；下发前重读数据库最新期望（handshakeCfg），
 	// 不能用验签前读的 dev 旧快照：握手窗口内管理员改了开关，设备应用旧值、
 	// 上报与新期望不一致、Pending 不清且服务端不再重发，会一直卡住。
-	if data, ok := s.handshakeCfg(dev.ID); ok {
+	// cfg 在设备 cfg 锁内重读+入队，与管理员改开关的 SendDeviceCfg 串行，
+	// 旧快照不会后入队覆盖管理员新值。锁内发现已吊销则关连接不继续服务。
+	cfgOK := false
+	s.WithCfgLock(dev.ID, func() {
+		data, ok := s.handshakeCfg(dev.ID)
+		if !ok {
+			return
+		}
+		cfgOK = true
 		if err := d.Send(map[string]any{"t": "cfg", "data": data}); err != nil {
 			log.Printf("[设备] deviceId=%s 下发配置失败: %v", dev.ID, err)
 		} else {
 			logx.Debugf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", dev.ID, data["diag"])
 		}
-	} else {
-		log.Printf("[设备] deviceId=%s 握手期间设备已被删除/吊销，跳过配置下发", dev.ID)
+	})
+	if !cfgOK {
+		log.Printf("[设备] deviceId=%s 握手期间设备已被删除/吊销，关闭连接", dev.ID)
+		s.H.UnregisterIfSame(dev.ID, d)
+		d.Close()
+		return
 	}
 	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线（传输=WSS/TLS）", dev.ID, dev.Name, ip)
 	// 设备断线期间可能错过了安装包下发：上线后立即补偿重发，避免安装记录一直停在“排队中”
@@ -434,16 +508,25 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				log.Printf("[推送] 设备回报 status=%q push=%q device=%s reason=%q", ps.Status, ps.PushID, dev.ID, ps.Reason)
+				applied := false
 				if err := s.St.UpdatePush(ps.PushID, func(p *store.PushRecord) {
 					if p.DeviceID != d.ID || p.TenantID != d.TenantID {
+						return
+					}
+					// 终态守卫（锁内判定）：已取消/已安装/已失败不被迟到回报改写，
+					// 如取消帧丢失设备装完回报 INSTALLED，记录仍是 CANCELED。
+					if store.PushTerminal(p.Status) && p.Status != ps.Status {
 						return
 					}
 					p.Status = ps.Status
 					if ps.Reason != "" {
 						p.Note = ps.Reason
 					}
+					applied = true
 				}); err != nil {
 					log.Printf("[推送] 设备回报状态落库失败 push=%s，未审计: %v", ps.PushID, err)
+				} else if !applied {
+					log.Printf("[推送] 设备回报被终态守卫忽略 push=%s status=%q", ps.PushID, ps.Status)
 				} else {
 					s.St.Audit("push.status", map[string]any{
 						"pushId": ps.PushID, "status": ps.Status, "deviceId": dev.ID,
@@ -514,9 +597,15 @@ func (s *Server) handshakeCfg(deviceID string) (map[string]any, bool) {
 	return data, true
 }
 
-// replayPendingPushes 设备上线时补偿下发未完成的安装包（已上传但设备还没开始下载/安装）。
+// replayPendingPushes 设备上线时补偿下发未完成的安装包（已上传但设备还没开始下载/安装），
+// 并重发近期取消指令：取消帧当时丢失（断线）时设备可能还在下载/待安装，
+// 上线重发 push_cancel 让客户端停掉（客户端幂等，已装完则忽略）。
 func (s *Server) replayPendingPushes(d *hub.DeviceConn) {
 	for _, p := range s.St.PushesByDevice(d.ID) {
+		if p.Status == store.PushCanceled && p.ArtifactID != "" && time.Since(p.CreatedAt) < 24*time.Hour {
+			d.Send(map[string]any{"t": "cmd", "op": "push_cancel", "args": map[string]any{"pushId": p.ID, "artifactId": p.ArtifactID}})
+			continue
+		}
 		if p.ArtifactID == "" || (p.Status != store.PushQueued && p.Status != store.PushUploaded) {
 			continue
 		}

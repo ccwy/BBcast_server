@@ -240,6 +240,8 @@ var (
 // 投递失败（又掉线/超时/设备拒绝）保留待发等下次上线，不静默丢弃；
 // 设备已确认但响应丢失时下次上线会重投，可能重复弹窗（至少一次投递）。
 func (s *Server) DeliverPendingNotify(deviceID string) {
+	// 上线先重发推送删除墓碑（删除帧当时丢失的补偿，客户端幂等）
+	s.replayDeletedPushes(deviceID)
 	notifyDeliverMu.Lock()
 	if notifyDelivering[deviceID] {
 		notifyDeliverMu.Unlock()

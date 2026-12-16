@@ -73,9 +73,12 @@ func TestEnrollDeviceLimitAndReuse(t *testing.T) {
 	if _, _, err := st.EnrollDevice(Device{ID: "dev-3", TenantID: "t1", PubKeyB64: "pk3"}, 2); err != ErrDeviceLimit {
 		t.Fatalf("超上限应 ErrDeviceLimit，实际 %v", err)
 	}
-	out, created, err := st.EnrollDevice(Device{ID: "dev-x", TenantID: "t1", PubKeyB64: "pk1", Name: "新名"}, 2)
-	if err != nil || created || out.ID != "dev-pk1" || out.Name != "新名" {
-		t.Fatalf("同公钥应复用: %+v created=%v err=%v", out, created, err)
+	// 复用未验签：不写期望/资料（抢写空看门狗期望+覆盖资料的入口已堵），
+	// 真设备验签后 state 上报补齐。传全关看门狗+伪造资料也不得落库。
+	out, created, err := st.EnrollDevice(Device{ID: "dev-x", TenantID: "t1", PubKeyB64: "pk1", Name: "新名",
+		Brand: "伪造", Watchdogs: `{"keepAlive":false}`}, 2)
+	if err != nil || created || out.ID != "dev-pk1" || out.Name == "新名" || out.Brand == "伪造" || out.Watchdogs != "" {
+		t.Fatalf("同公钥复用不应写期望/资料: %+v created=%v err=%v", out, created, err)
 	}
 	if err := st.DeleteDevice("dev-pk1"); err != nil {
 		t.Fatal(err)

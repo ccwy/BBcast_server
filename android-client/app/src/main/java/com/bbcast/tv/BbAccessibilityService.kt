@@ -259,9 +259,15 @@ class BbAccessibilityService : AccessibilityService() {
             Setup.noteAccessibilityBound()
             // 记下开启过：之后被系统关掉（强行停止）才自动恢复，刚装好还没开过时不动（见 AgentService.restoreAccessibility）
             // 重新绑定成功=已重新开启，清手动关标记与判定窗；commit 防刚绑上进程就被杀回退
-            getSharedPreferences("bbcast", MODE_PRIVATE).edit().putBoolean("accessibilityEver", true)
-                .putBoolean("accessibilityUserOff", false)
-                .remove(AgentService.A11Y_OPENED_WHILE_ON_AT).commit()
+            val ed = getSharedPreferences("bbcast", MODE_PRIVATE).edit()
+                .putBoolean("accessibilityEver", true)
+            // 自恢复写回触发的绑定不清手动关标记/判定窗：恢复期间用户手动关的
+            // 信号不能被这次绑定抹掉；用户自己在设置里开启的绑定才清。
+            if (!AgentService.restoringAccessibility) {
+                ed.putBoolean("accessibilityUserOff", false)
+                    .remove(AgentService.A11Y_OPENED_WHILE_ON_AT)
+            }
+            ed.commit()
             Diag.log("无障碍服务已连接")
             // 开机广播未送达时（如安卓9模拟器快照恢复），无障碍绑定即拉起 Agent。
             // 无障碍服务本身是功能权限、由系统绑定，不属保活，保活关也照常绑定可用；

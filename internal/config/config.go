@@ -2,6 +2,7 @@ package config
 
 import (
 	"flag"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -137,13 +138,20 @@ func envInt(key string, def int) int {
 	return def
 }
 
+// envBool 解析布尔环境变量：去空白、大小写不敏感（False/false /FALSE 都关）。
+// 非空但无法识别（如 disabled、flase）打警告并回落默认值——旧实现静默回落，
+// SPK 向导自由文本填 False 以为关了 RTC，实际 TURN 照监听占端口。
 func envBool(key string, def bool) bool {
-	switch os.Getenv(key) {
-	case "1", "true", "TRUE", "yes", "YES", "on", "ON":
+	raw := os.Getenv(key)
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return def
+	case "1", "true", "yes", "on":
 		return true
-	case "0", "false", "FALSE", "no", "NO", "off", "OFF":
+	case "0", "false", "no", "off":
 		return false
 	}
+	log.Printf("[配置] 环境变量 %s=%q 无法识别为布尔值（可用 true/false），按默认值 %v 处理", key, raw, def)
 	return def
 }
 

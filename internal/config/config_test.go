@@ -24,3 +24,23 @@ func TestEffectiveRTC(t *testing.T) {
 		t.Fatal("nil Config EffectiveRTC 应为 false")
 	}
 }
+
+// envBool：大小写/空白不敏感，无法识别回落默认（并打警告）。
+func TestEnvBool(t *testing.T) {
+	cases := []struct {
+		val  string
+		def  bool
+		want bool
+	}{
+		{"False", true, false}, {" false ", true, false}, {"FALSE", true, false},
+		{"off", true, false}, {"0", true, false}, {"True", false, true},
+		{" on ", false, true}, {"", true, true}, {"", false, false},
+		{"disabled", true, true}, {"flase", false, false},
+	}
+	for _, c := range cases {
+		t.Setenv("BBCAST_TEST_BOOL", c.val)
+		if got := envBool("BBCAST_TEST_BOOL", c.def); got != c.want {
+			t.Fatalf("envBool(%q,%v)=%v want %v", c.val, c.def, got, c.want)
+		}
+	}
+}

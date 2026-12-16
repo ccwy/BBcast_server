@@ -895,6 +895,18 @@ onDeviceChange(() => {
   resetDiag();
   state.sdk = 0; state.accessibilityOn = false; state.capture = 'none';
   state.virtualMode = false; state.virtualStopping = false; state.shotMode = false; state.livePlaying = false;
+  // 切设备重置 caps：旧设备 caps=ws 的强制仅 WS 不带到新设备；新设备 caps
+  // 未知（null）时 getIceServers 先问服务端配置（RTC 关回 503 判 disabled），
+  // state 帧到达后 applyTransportCaps 再按新设备能力门控。
+  deviceCaps = null;
+  transportMode = userTransportMode;
+  {
+    const sel = $('#transportMode');
+    if (sel) {
+      for (const opt of sel.options) opt.disabled = false;
+      sel.value = transportMode;
+    }
+  }
   renderCapture();
   renderVirtualToggle();
   rtc?.close();

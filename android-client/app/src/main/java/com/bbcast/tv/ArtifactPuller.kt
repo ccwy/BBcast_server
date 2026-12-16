@@ -14,6 +14,22 @@ import kotlin.concurrent.thread
  * 安装前检查 REQUEST_INSTALL_PACKAGES 权限，缺少时直接回报 FAILED，不浪费带宽下载。
  */
 object ArtifactPuller {
+    /** 进行中的下载（pushId -> Call），网页取消/删除时断开 */
+    private val activeCalls = java.util.concurrent.ConcurrentHashMap<String, okhttp3.Call>()
+    /** 已取消的 pushId 墓碑：取消帧先于下载开始/重发到达时，后到的 pull 直接放弃 */
+    private val cancelled = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+    /** 网页取消/删除推送：停下载并记墓碑，下载完成也不再进安装 */
+    fun cancel(pushId: String) {
+        if (pushId.isEmpty()) return
+        cancelled.add(pushId)
+        if (cancelled.size > 200) cancelled.clear().also { cancelled.add(pushId) }
+        activeCalls.remove(pushId)?.cancel()
+        Diag.log("[推送] 已取消下载 push=$pushId")
+    }
+
+    fun isCancelled(pushId: String): Boolean = pushId.isNotEmpty() && cancelled.contains(pushId)
+
     fun pull(
         ctx: Context,
         client: AgentClient,
@@ -28,6 +44,10 @@ object ArtifactPuller {
         silent: Boolean = false,
     ) {
         thread {
+            if (isCancelled(pushId)) {
+                Diag.log("[推送] 已被取消，放弃下载 $name push=$pushId")
+                return@thread
+            }
             // 前置检查：安装权限（静默安装走 root/系统权限，不依赖「安装未知来源应用」开关；
             // 设备有 root 时自动静默，同样不要求该开关）
             if (!silent && !Pushes.rootMayBeAvailable() && !ctx.packageManager.canRequestPackageInstalls()) {
@@ -52,7 +72,10 @@ object ArtifactPuller {
                     .header("X-BB-Ts", ts)
                     .header("X-BB-Sig", sig)
                     .build()
-                client.httpClient().newCall(req).execute().use { resp ->
+                val call = client.httpClient().newCall(req)
+                if (pushId.isNotEmpty()) activeCalls[pushId] = call
+                try {
+                call.execute().use { resp ->
                     if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
                     val body = resp.body ?: throw IOException("empty body")
                     val tmp = File.createTempFile("artifact-", ".apk", ctx.cacheDir)
@@ -93,6 +116,11 @@ object ArtifactPuller {
                     if (pushId.isNotEmpty()) {
                         client.sendPushStatus(pushId, "DOWNLOADED")
                     }
+                    if (isCancelled(pushId)) {
+                        tmp.delete()
+                        Diag.log("[推送] 下载后已被取消，不进安装 $name push=$pushId")
+                        return@thread
+                    }
                     // 记录 id 与服务端推送 id 保持一致，安装阶段与真实结果由 Pushes 通过 reporter 回报
                     try {
                         Pushes.acceptDownloaded(pushId.ifEmpty { artifactId }, name.ifEmpty { "update.apk" }, "server", tmp, silent)
@@ -100,7 +128,14 @@ object ArtifactPuller {
                         tmp.delete()
                     }
                 }
+                } finally {
+                    if (pushId.isNotEmpty()) activeCalls.remove(pushId)
+                }
             } catch (e: Exception) {
+                if (isCancelled(pushId)) {
+                    Diag.log("[推送] 下载已取消 $name push=$pushId")
+                    return@thread
+                }
                 Diag.log("制品下载失败：$e")
                 // 阶段 5：失败回报
                 if (pushId.isNotEmpty()) {

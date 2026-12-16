@@ -171,7 +171,7 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 				continue
 			}
 			s.St.Audit("device.addr_input", map[string]any{"deviceId": d.ID, "show": *req.AddrInput, "all": true})
-			if dc, online := s.H.Get(d.ID); online && dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"addrInput": *req.AddrInput, "addrInputForce": true}}) == nil {
+			if s.sendDeviceCfg(d.ID, map[string]any{"addrInputForce": true}) {
 				sent++
 			} else {
 				offline++
@@ -227,12 +227,8 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 				continue
 			}
 			s.St.Audit("device.server_addr", map[string]any{"deviceId": d.ID, "old": old, "new": addr, "all": true})
-			if dc, online := s.H.Get(d.ID); online {
-				if dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"serverAddr": addr, "addrInput": false}}) == nil {
-					sent++
-				} else {
-					offline++
-				}
+			if s.sendDeviceCfg(d.ID, nil) {
+				sent++
 			} else {
 				offline++
 			}
@@ -251,7 +247,7 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusNotFound, "unknown device")
 		return
 	}
-	data := map[string]any{}
+	extra := map[string]any{}
 	old := d.ServerAddr
 	applied := false
 	if err := s.St.UpdateDevice(req.ID, func(dv *store.Device) {
@@ -280,10 +276,9 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 		return
 	}
 	if req.AddrInput != nil {
-		data["addrInput"] = *req.AddrInput
 		// 地址页显式操作带 force：开启时客户端清掉确认保存后的临时隐藏重新显示；
-		// 握手 cfg 重放不带 force，不顶掉临时隐藏
-		data["addrInputForce"] = true
+		// 全量 cfg 重放不带 force，不顶掉临时隐藏（显隐值本身在全量快照里）
+		extra["addrInputForce"] = true
 		s.St.Audit("device.addr_input", map[string]any{"deviceId": req.ID, "show": *req.AddrInput})
 		log.Printf("[地址] deviceId=%s 服务端%s客户端地址输入框", req.ID, map[bool]string{true: "显示", false: "隐藏"}[*req.AddrInput])
 	}
@@ -298,12 +293,7 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 		pruneServerAddrChanges(s.St, sess.TenantID)
 		s.St.Audit("device.server_addr", map[string]any{"deviceId": req.ID, "old": old, "new": addr})
 		log.Printf("[地址] deviceId=%s 服务端修改连接地址：%q -> %q", req.ID, old, addr)
-		data["serverAddr"] = addr
-		data["addrInput"] = false
 	}
-	sent := false
-	if dc, online := s.H.Get(req.ID); online {
-		sent = dc.Send(map[string]any{"t": "cfg", "data": data}) == nil
-	}
+	sent := s.sendDeviceCfg(req.ID, extra)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"sent": sent}})
 }

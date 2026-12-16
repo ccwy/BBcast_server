@@ -129,3 +129,36 @@ func TestPushProgressMemoryOnly(t *testing.T) {
 		t.Fatalf("重启后进度不应复活: %+v", p)
 	}
 }
+
+// UpdatePush 缺失报错、删除后不复活、并发更新串行不整行覆盖。
+func TestUpdatePushMissingAndConcurrent(t *testing.T) {
+	st := newTestStore(t)
+	if err := st.UpdatePush("nope", func(p *PushRecord) { p.Status = PushInstalled }); err != ErrPushNotFound {
+		t.Fatalf("不存在记录应 ErrPushNotFound，实际 %v", err)
+	}
+	if err := st.CreatePush(PushRecord{ID: "push-c", TenantID: "t1", DeviceID: "dev-1", Name: "c.apk", Status: PushDownloading, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	// 并发：取消与回报改 note，串行后两项都保留（旧读-改-写会整行覆盖丢一项）
+	done := make(chan struct{}, 2)
+	go func() { st.UpdatePush("push-c", func(p *PushRecord) { p.Status = PushCanceled }); done <- struct{}{} }()
+	go func() { st.UpdatePush("push-c", func(p *PushRecord) { p.Note = "回报" }); done <- struct{}{} }()
+	<-done
+	<-done
+	got, ok := st.PushByID("push-c")
+	if !ok || got.Status != PushCanceled || got.Note != "回报" {
+		t.Fatalf("并发更新应串行合并: %+v ok=%v", got, ok)
+	}
+	if err := st.DeletePush("push-c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdatePush("push-c", func(p *PushRecord) { p.Status = PushInstalled }); err != ErrPushNotFound {
+		t.Fatalf("已删记录更新应 ErrPushNotFound，实际 %v", err)
+	}
+	if _, ok := st.PushByID("push-c"); ok {
+		t.Fatal("已删记录不应被更新复活进缓存")
+	}
+	if err := st.DeletePush("push-c"); err != ErrPushNotFound {
+		t.Fatalf("重复删除应 ErrPushNotFound，实际 %v", err)
+	}
+}

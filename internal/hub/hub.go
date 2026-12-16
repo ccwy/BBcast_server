@@ -588,21 +588,38 @@ func (h *Hub) SendFrame(deviceID string, v any) error {
 	return d.Send(v)
 }
 
-func (h *Hub) Request(ctx context.Context, deviceID, op string, args any, timeout time.Duration) (Result, error) {
+// RequestAsync 同步入队指令并返回结果通道：调用方可在锁内完成入队、
+// 锁外等响应（如改名与握手 cfg 串行时不持锁等设备确认）。
+func (h *Hub) RequestAsync(deviceID, op string, args any) (chan Result, string, error) {
 	d, ok := h.Get(deviceID)
 	if !ok {
-		return Result{}, ErrOffline
+		return nil, "", ErrOffline
 	}
 	var rb [12]byte
 	rand.Read(rb[:])
 	reqID := hex.EncodeToString(rb[:])
 	ch := d.Expect(reqID)
-	defer d.Forget(reqID)
-
 	frame := map[string]any{"t": "cmd", "reqId": reqID, "op": op, "args": args}
 	if err := d.Send(frame); err != nil {
-		return Result{}, ErrOffline
+		d.Forget(reqID)
+		return nil, "", ErrOffline
 	}
+	return ch, reqID, nil
+}
+
+// ForgetRequest 放弃等待 RequestAsync 的结果（超时/取消后清理 pending）。
+func (h *Hub) ForgetRequest(deviceID, reqID string) {
+	if d, ok := h.Get(deviceID); ok {
+		d.Forget(reqID)
+	}
+}
+
+func (h *Hub) Request(ctx context.Context, deviceID, op string, args any, timeout time.Duration) (Result, error) {
+	ch, reqID, err := h.RequestAsync(deviceID, op, args)
+	if err != nil {
+		return Result{}, err
+	}
+	defer h.ForgetRequest(deviceID, reqID)
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {

@@ -436,14 +436,31 @@ func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request, sess
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": req.Name, "pending": false, "synced": true})
 		return
 	}
-	// 期望值先落库：在线确认失败可恢复旧期望，离线/超时靠握手继续同步，不丢改名。
-	if err := s.St.UpdateDevice(req.ID, func(dv *store.Device) {
-		if !dv.Revoked {
-			dv.NameDesired = req.Name
-			dv.NamePending = true
+	// 期望值先落库+改名指令入队，整段在设备 cfg 锁内与握手 cfg 串行：
+	// 否则握手读到旧名、改名指令先入队、旧名 cfg 后入队会把新名顶回去。
+	// 等设备确认在锁外，不持锁阻塞其他 cfg 下发。
+	var renameCh chan hub.Result
+	var renameReqID string
+	var saveErr error
+	enqueue := func() {
+		saveErr = s.St.UpdateDevice(req.ID, func(dv *store.Device) {
+			if !dv.Revoked {
+				dv.NameDesired = req.Name
+				dv.NamePending = true
+			}
+		})
+		if saveErr != nil || !s.H.IsOnline(req.ID) {
+			return
 		}
-	}); err != nil {
-		log.Printf("[设备] %s 保存名称期望值失败: %v", req.ID, err)
+		renameCh, renameReqID, _ = s.H.RequestAsync(req.ID, "device_rename", map[string]any{"name": req.Name})
+	}
+	if s.Agent != nil {
+		s.Agent.WithCfgLock(req.ID, enqueue)
+	} else {
+		enqueue()
+	}
+	if saveErr != nil {
+		log.Printf("[设备] %s 保存名称期望值失败: %v", req.ID, saveErr)
 		writeErr(w, http.StatusInternalServerError, "保存设备名称失败")
 		return
 	}
@@ -457,13 +474,22 @@ func (s *Server) handleDeviceRename(w http.ResponseWriter, r *http.Request, sess
 			log.Printf("[设备] %s 改名失败后恢复旧名称期望值失败: %v", req.ID, err)
 		}
 	}
-	if !s.H.IsOnline(req.ID) {
+	if renameCh == nil {
 		s.St.Audit("device.rename", map[string]any{"deviceId": req.ID, "name": req.Name, "pending": true, "offline": true})
 		log.Printf("[设备] %s 当前离线，设备名称已保存为期望值：%q（下次上线同步）", req.ID, req.Name)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": req.Name, "pending": true, "offline": true})
 		return
 	}
-	res, err := s.H.Request(r.Context(), req.ID, "device_rename", map[string]any{"name": req.Name}, 8*time.Second)
+	defer s.H.ForgetRequest(req.ID, renameReqID)
+	var res hub.Result
+	var err error
+	select {
+	case res = <-renameCh:
+	case <-time.After(8 * time.Second):
+		err = hub.ErrTimeout
+	case <-r.Context().Done():
+		err = r.Context().Err()
+	}
 	if err != nil {
 		// 传输未确认（超时/刚断开）：设备可能已保存，保留期望值待握手/state 确认，不误报已退回。
 		s.St.Audit("device.rename", map[string]any{"deviceId": req.ID, "name": req.Name, "pending": true, "offline": false})
@@ -864,11 +890,10 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 	s.St.Audit("device.diag", map[string]any{"deviceId": req.ID, "on": req.On})
 
 	sent := false
-	if dc, online := s.H.Get(req.ID); online {
-		err := dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"diag": req.On}})
-		sent = err == nil
-		if err != nil {
-			log.Printf("[设备] %s 下发诊断入口开关失败（设备可能刚断开）: %v", req.ID, err)
+	if s.H.IsOnline(req.ID) {
+		sent = s.sendDeviceCfg(req.ID, nil)
+		if !sent {
+			log.Printf("[设备] %s 下发诊断入口开关失败（设备可能刚断开）", req.ID)
 		} else {
 			log.Printf("[设备] %s 设备端诊断入口已下发：%v", req.ID, req.On)
 		}
@@ -940,11 +965,7 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 			continue
 		}
 		s.St.Audit("device."+req.Kind, map[string]any{"deviceId": d.ID, "on": *req.On, "all": req.ID == ""})
-		key := req.Kind
-		if key == "autostart" {
-			key = "autoStart"
-		}
-		if dc, online := s.H.Get(d.ID); online && dc.Send(map[string]any{"t": "cfg", "data": map[string]any{key: *req.On}}) == nil {
+		if s.sendDeviceCfg(d.ID, nil) {
 			sent++
 		} else {
 			offline++
@@ -1038,7 +1059,7 @@ func (s *Server) handleDeviceWatchdogs(w http.ResponseWriter, r *http.Request, s
 			continue
 		}
 		s.St.Audit("device.watchdogs", map[string]any{"deviceId": d.ID, "watchdogs": merged, "all": req.ID == ""})
-		if dc, online := s.H.Get(d.ID); online && dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"watchdogs": merged}}) == nil {
+		if s.sendDeviceCfg(d.ID, nil) {
 			sent++
 		} else {
 			offline++
@@ -1297,14 +1318,27 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 	case "open":
 		s.pushAction(w, r, rec, "push_open")
 	case "cancel":
-		if err := s.St.UpdatePush(rec.ID, func(p *store.PushRecord) { p.Status = store.PushCanceled }); err != nil {
+		applied := false
+		if err := s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
+			// 终态守卫：已安装/已失败不被取消改写（锁内判定）
+			if store.PushTerminal(p.Status) {
+				return
+			}
+			p.Status = store.PushCanceled
+			applied = true
+		}); err != nil {
 			log.Printf("[推送] 取消推送落库失败 push=%s，未下发取消: %v", rec.ID, err)
 			writeErr(w, http.StatusInternalServerError, "取消推送保存失败")
 			return
 		}
 		os.Remove(pushPartPath(rec.ID))
-		s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_cancel", "args": map[string]any{"artifactId": rec.ArtifactID}})
-		writeJSON(w, http.StatusOK, map[string]any{})
+		// 取消帧丢失（断线）靠设备上线时 replayPendingPushes 重发补偿；
+		// sent 如实回报前端，不假装已送达。
+		sent := applied && s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_cancel", "args": map[string]any{"pushId": rec.ID, "artifactId": rec.ArtifactID}}) == nil
+		if applied && !sent {
+			log.Printf("[推送] 取消帧未送达（设备离线/断线）push=%s，上线重发", rec.ID)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"sent": sent, "applied": applied})
 	case "retry":
 		s.handlePushRetry(w, r, rec)
 	case "delete":
@@ -1505,9 +1539,14 @@ func (s *Server) handlePushDelete(w http.ResponseWriter, r *http.Request, rec st
 		writeErr(w, http.StatusInternalServerError, "删除推送记录失败")
 		return
 	}
-	s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_delete", "args": map[string]any{"pushId": rec.ID, "artifactId": rec.ArtifactID}})
+	// 墓碑先记：删除帧丢失时设备上线重发（记录已删库，无墓碑无从补偿）
+	s.noteDeletedPush(rec.DeviceID, rec.ID, rec.ArtifactID)
+	sent := s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_delete", "args": map[string]any{"pushId": rec.ID, "artifactId": rec.ArtifactID}}) == nil
+	if !sent {
+		log.Printf("[推送] 删除帧未送达（设备离线/断线）push=%s，上线重发", rec.ID)
+	}
 	s.prunePushArtifacts([]string{rec.ArtifactID})
-	writeJSON(w, http.StatusOK, map[string]any{})
+	writeJSON(w, http.StatusOK, map[string]any{"sent": sent})
 }
 
 func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec store.PushRecord) {
@@ -1649,39 +1688,10 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "设备已被吊销，请联系管理员")
 			return
 		}
-		applied := false
-		if err := s.St.UpdateDevice(exist.ID, func(d *store.Device) {
-			if d.Revoked {
-				return
-			}
-			applied = true
-			// 设备资料以数据库为准：已改过的名称不被重新入网覆盖
-			if d.Name == "" {
-				d.Name = name
-				d.NameDesired = name
-				d.NamePending = false
-			}
-			d.Brand = brand
-			d.Model = model
-			d.System = system
-			d.Arch = arch
-			d.SDK = req.SDK
-			if appVer != "" {
-				d.AppVer = appVer
-			}
-			if d.Watchdogs == "" && len(req.Watchdogs) > 0 {
-				d.Watchdogs = store.EncodeWatchdogs(req.Watchdogs)
-			}
-			d.LastSeen = now
-		}); err != nil || !applied {
-			log.Printf("[入网] 已知设备资料更新落库失败 deviceId=%s: err=%v applied=%v", exist.ID, err, applied)
-			if err == nil {
-				writeErr(w, http.StatusForbidden, "设备已被吊销，请联系管理员")
-			} else {
-				writeErr(w, http.StatusInternalServerError, "更新设备资料失败")
-			}
-			return
-		}
+		// 复用路径未验签（只有公钥，无私钥签名证明）：不写任何期望值/设备资料。
+		// 否则知道公钥者可在老设备首次 state 上报前抢写空看门狗期望（全关）
+		// 并覆盖/清空 brand/model/system/arch/sdk/appVer。真设备随后 hello
+		// 验签连接，state 上报（persistDeviceState）会补齐资料与看门狗。
 		writeJSON(w, http.StatusOK, map[string]any{"deviceId": exist.ID, "reused": true})
 		return
 	}

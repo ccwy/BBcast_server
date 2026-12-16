@@ -44,7 +44,8 @@ class RtcTransport(private val context: Context) {
         onReadyChanged: (Boolean) -> Unit,
     ): RtcLink {
         Diag.log("[WebRTC] 创建 PeerConnection，ICE=${iceServers.size}")
-        return RtcLink(factory, iceServers.ifEmpty { DEFAULT_ICE_SERVERS }, signal, authenticate, onControl, onReadyChanged, teardown)
+        // ICE 为空只用 host 候选，不回退硬编码公共 STUN（见 RtcSession.parseIceServers）
+        return RtcLink(factory, iceServers, signal, authenticate, onControl, onReadyChanged, teardown)
     }
 
     /** 一个 ICE 服务器；TURN 才需要 username/credential。 */
@@ -54,13 +55,4 @@ class RtcTransport(private val context: Context) {
         val credential: String? = null,
     )
 
-    companion object {
-        /** 与 DD-Remote 相同的公共 STUN 列表；服务端不可达时的兜底。 */
-        val STUN_URLS = listOf(
-            "stun:stun.chat.bilibili.com:3478",
-            "stun:stun.cloudflare.com:3478",
-            "stun:stun.l.google.com:19302",
-        )
-        val DEFAULT_ICE_SERVERS = listOf(IceServer(STUN_URLS))
-    }
 }

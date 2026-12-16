@@ -59,10 +59,68 @@ type Server struct {
 	// renameMu 串行化设备改名，避免并发改名互相覆盖期望值/确认结果。
 	renameMu sync.Mutex
 
+	// deletedPushes 推送删除墓碑（内存，24h）：删除帧当时丢失（断线）时
+	// 设备上线重发 push_delete，客户端停掉下载/待安装。记录已删库，
+	// 无墓碑则上线无从补偿。重启丢失可接受（帧丢失窗口本就短）。
+	deletedPushMu sync.Mutex
+	deletedPushes map[string][]deletedPush
+
 	// downloadAllowPrivate 仅供测试放行回环下载源（httptest）；生产恒为 false。
 	downloadAllowPrivate bool
 
 	upgrader websocket.Upgrader
+}
+
+type deletedPush struct {
+	pushID, artifactID string
+	at                 time.Time
+}
+
+// noteDeletedPush 记删除墓碑并顺手清过期（每设备上限 100 条防膨胀）。
+func (s *Server) noteDeletedPush(deviceID, pushID, artifactID string) {
+	s.deletedPushMu.Lock()
+	defer s.deletedPushMu.Unlock()
+	if s.deletedPushes == nil {
+		s.deletedPushes = make(map[string][]deletedPush)
+	}
+	now := time.Now()
+	kept := s.deletedPushes[deviceID][:0]
+	for _, d := range s.deletedPushes[deviceID] {
+		if now.Sub(d.at) < 24*time.Hour {
+			kept = append(kept, d)
+		}
+	}
+	kept = append(kept, deletedPush{pushID, artifactID, now})
+	if len(kept) > 100 {
+		kept = kept[len(kept)-100:]
+	}
+	s.deletedPushes[deviceID] = kept
+}
+
+// replayDeletedPushes 设备上线重发删除墓碑（客户端幂等）。
+func (s *Server) replayDeletedPushes(deviceID string) {
+	s.deletedPushMu.Lock()
+	list := append([]deletedPush(nil), s.deletedPushes[deviceID]...)
+	s.deletedPushMu.Unlock()
+	for _, d := range list {
+		if time.Since(d.at) < 24*time.Hour {
+			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "push_delete", "args": map[string]any{"pushId": d.pushID, "artifactId": d.artifactID}})
+		}
+	}
+}
+
+// sendDeviceCfg 在线时下发全量 cfg（agent 锁内重读 DB 最新期望，extra 只带
+// force 标记）：管理员改开关一律走全量，与握手 cfg 串行，旧快照不覆盖新值。
+// Agent 未注入（个别测试构造）时退回增量帧，生产入口恒注入。
+func (s *Server) sendDeviceCfg(deviceID string, extra map[string]any) bool {
+	if s.Agent != nil {
+		return s.Agent.SendDeviceCfg(deviceID, extra)
+	}
+	dc, online := s.H.Get(deviceID)
+	if !online {
+		return false
+	}
+	return dc.Send(map[string]any{"t": "cfg", "data": extra}) == nil
 }
 
 // tracks 返回轨迹管理器（单例）。轨迹采样在服务端进行，与浏览器连接无关。

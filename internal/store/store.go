@@ -44,6 +44,9 @@ type Store struct {
 	// 推送状态变化时写库并同步缓存。
 	pushMu sync.RWMutex
 	pushes map[string]PushRecord
+	// pushWriteMu 串行化推送读-改-写（UpdatePush/DeletePush/CreatePush 等），
+	// 防取消与设备状态回报并发整行覆盖、删除后缓存复活幽灵记录。
+	pushWriteMu sync.Mutex
 
 	// userCount/settings 内存缓存：每页请求都要判断是否已初始化/读配置，走内存。
 	metaMu    sync.RWMutex
@@ -60,6 +63,9 @@ var ErrDeviceLimit = errors.New("device limit reached")
 
 // ErrDeviceRevoked 该公钥设备已被吊销，禁止重新入网。
 var ErrDeviceRevoked = errors.New("device revoked")
+
+// ErrPushNotFound 推送记录不存在（已删除/从未创建）：UpdatePush 不再静默成功。
+var ErrPushNotFound = errors.New("push not found")
 
 // NewID 生成随机 ID。随机源失败直接 panic：降级为时间等可预测值会让
 // 用户/设备/制品 ID 可被猜测，宁可让进程显式失败也不能静默降级。
@@ -480,31 +486,9 @@ func (s *Store) EnrollDevice(d Device, maxDevices int) (out Device, created bool
 		if exist.Revoked {
 			return exist, false, ErrDeviceRevoked
 		}
-		if err := s.updateDeviceLocked(exist.ID, func(dv *Device) {
-			// 设备资料以数据库为准：已改过的名称不被重新入网覆盖，其余资料按上报刷新
-			if dv.Name == "" {
-				dv.Name = d.Name
-				dv.NameDesired = d.Name
-				dv.NamePending = false
-			}
-			dv.Brand = d.Brand
-			dv.Model = d.Model
-			dv.System = d.System
-			dv.Arch = d.Arch
-			dv.SDK = d.SDK
-			if d.AppVer != "" {
-				dv.AppVer = d.AppVer
-			}
-			// 入网上报看门狗：库里从未有过才写入，已有期望值不被上报覆盖
-			if dv.Watchdogs == "" && d.Watchdogs != "" {
-				dv.Watchdogs = d.Watchdogs
-			}
-			dv.LastSeen = d.LastSeen
-		}); err != nil {
-			return exist, false, err
-		}
-		out, _ = s.DeviceByID(exist.ID)
-		return out, false, nil
+		// 复用不刷新资料/期望值：调用方未验签（见 handleEnroll），
+		// 资料与看门狗由真设备验签后的 state 上报补齐。
+		return exist, false, nil
 	}
 	// 新设备配置默认值在此兜底，不靠调用方填：开机自启未知（-1，客户端默认开、
 	// 首次 state 上报后落库），期望值开；诊断入口默认隐藏、未显式设置。
@@ -543,6 +527,9 @@ func (s *Store) EnrollDevice(d Device, maxDevices int) (out Device, created bool
 func (s *Store) DeleteDevice(id string) error {
 	s.devWriteMu.Lock()
 	defer s.devWriteMu.Unlock()
+	// 与 UpdatePush 串行：防删设备清推送缓存后并发回报把记录写回缓存复活
+	s.pushWriteMu.Lock()
+	defer s.pushWriteMu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -772,6 +759,8 @@ func (s *Store) loadPushes() {
 }
 
 func (s *Store) CreatePush(p PushRecord) error {
+	s.pushWriteMu.Lock()
+	defer s.pushWriteMu.Unlock()
 	_, err := s.db.Exec(
 		`INSERT INTO pushes(id,tenant_id,device_id,artifact_id,name,size,status,note,silent,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
 		p.ID, p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt))
@@ -843,6 +832,8 @@ func (s *Store) queryPushes(q string, args ...any) []PushRecord {
 
 // ClearFinishedPushes 清除某租户已结束（成功/失败/取消）以及超时未响应的推送记录。
 func (s *Store) ClearFinishedPushes(tenant string) int {
+	s.pushWriteMu.Lock()
+	defer s.pushWriteMu.Unlock()
 	staleBefore := timeToMs(time.Now().Add(-10 * time.Minute))
 	res, err := s.db.Exec(
 		`DELETE FROM pushes WHERE tenant_id=? AND (status IN (?,?,?) OR (status IN (?,?) AND created_at < ?))`,
@@ -862,8 +853,13 @@ func (s *Store) ClearFinishedPushes(tenant string) int {
 }
 
 func (s *Store) DeletePush(id string) error {
-	_, err := s.db.Exec(`DELETE FROM pushes WHERE id=?`, id)
+	s.pushWriteMu.Lock()
+	defer s.pushWriteMu.Unlock()
+	res, err := s.db.Exec(`DELETE FROM pushes WHERE id=?`, id)
 	if err == nil {
+		if n, _ := res.RowsAffected(); n == 0 {
+			err = ErrPushNotFound
+		}
 		s.pushMu.Lock()
 		delete(s.pushes, id)
 		s.pushMu.Unlock()
@@ -873,6 +869,8 @@ func (s *Store) DeletePush(id string) error {
 
 // DeletePushesByDevice 删除某设备的全部安装记录（删设备时也走级联，这里供单独清理用）。
 func (s *Store) DeletePushesByDevice(deviceID string) error {
+	s.pushWriteMu.Lock()
+	defer s.pushWriteMu.Unlock()
 	_, err := s.db.Exec(`DELETE FROM pushes WHERE device_id=?`, deviceID)
 	if err == nil {
 		s.pushMu.Lock()
@@ -907,25 +905,42 @@ func (s *Store) SetPushProgress(id string, loaded, speed int64) {
 	}
 }
 
+// UpdatePush 锁内读-改-写：全程 pushWriteMu 串行，fn 看到的是最新记录，
+// 并发取消/回报/删除不会整行覆盖或复活已删记录。记录不存在返回
+// ErrPushNotFound（旧实现静默 nil，调用方误判落库成功照常下发）。
 func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
+	s.pushWriteMu.Lock()
+	defer s.pushWriteMu.Unlock()
 	p, ok := s.PushByID(id)
 	if !ok {
-		return nil
+		return ErrPushNotFound
 	}
 	fn(&p)
 	if p.Status != PushDownloading {
 		p.Loaded, p.Speed = 0, 0
 		p.ProgressAt = time.Time{}
 	}
-	_, err := s.db.Exec(
+	res, err := s.db.Exec(
 		`UPDATE pushes SET tenant_id=?,device_id=?,artifact_id=?,name=?,size=?,status=?,note=?,silent=?,created_at=? WHERE id=?`,
 		p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt), id)
-	if err == nil {
-		s.pushMu.Lock()
-		s.pushes[id] = p
-		s.pushMu.Unlock()
+	if err != nil {
+		return err
 	}
-	return err
+	if n, _ := res.RowsAffected(); n == 0 {
+		s.pushMu.Lock()
+		delete(s.pushes, id)
+		s.pushMu.Unlock()
+		return ErrPushNotFound
+	}
+	s.pushMu.Lock()
+	s.pushes[id] = p
+	s.pushMu.Unlock()
+	return nil
+}
+
+// PushTerminal 推送终态：设备回报不得再改写（取消后回报 INSTALLED 不覆盖）。
+func PushTerminal(status string) bool {
+	return status == PushInstalled || status == PushFailed || status == PushCanceled
 }
 
 // ================= Locations（内存：设备上报展示，不持久化）=================

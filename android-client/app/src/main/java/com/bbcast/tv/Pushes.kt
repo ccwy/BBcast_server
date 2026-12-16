@@ -613,6 +613,29 @@ object Pushes {
         }
     }
 
+    /** 服务端取消推送（push_cancel，含上线重发补偿）：未装完的停掉，已安装/已失败不动 */
+    @Synchronized
+    fun cancelServerPush(id: String) {
+        val p = list.firstOrNull { it.id == id } ?: return
+        if (p.status == Status.INSTALLED || p.status == Status.FAILED) return
+        if (p.session >= 0) runCatching { app.packageManager.packageInstaller.abandonSession(p.session) }
+        fail(p, Msg(R.string.push_cancelled))
+        changed()
+        Diag.log("[推送] 服务端取消，已停止 ${p.name} push=$id")
+    }
+
+    /** 服务端删除推送（push_delete，含上线墓碑重发）：停掉并删本地记录，已安装的保留记录 */
+    @Synchronized
+    fun deleteServerPush(id: String) {
+        val p = list.firstOrNull { it.id == id } ?: return
+        if (p.status == Status.INSTALLED) return
+        if (p.session >= 0) runCatching { app.packageManager.packageInstaller.abandonSession(p.session) }
+        apkFile(p.id).delete()
+        list.remove(p)
+        changed()
+        Diag.log("[推送] 服务端删除，已清理 ${p.name} push=$id")
+    }
+
     /** 清除已结束的推送记录；正在确认、传输、安装的保留，安装包本来就不留 */
     @Synchronized
     fun clear() {

@@ -1,0 +1,25 @@
+# BBcast TURN 端口发布（override，叠加在 docker-compose.yml 之上）
+#
+# 用法（RTC 开启且需要 TURN 中继时）：
+#   docker compose -f docker-compose.yml -f docker-compose.turn.yml up -d
+#
+# 为什么单独拆：compose 不能按 RTC_ENABLED 条件发布端口。端口写在主文件里
+# 会在 RTC_ENABLED=false 时仍占宿主机 3478/relay 端口，与「关 RTC 不占端口」
+# 矛盾，端口被其他服务占时 compose 还会直接起不来。不叠加本文件 =
+# 不发布 TURN 端口（P2P 直连仍可用，跨网中继不可用）。
+# 群晖 Container Manager 项目里把两个文件都选上即可叠加。
+services:
+  bbcast:
+    ports:
+      # TURN 中转：UDP 优先，TCP 用于 UDP 被运营商封掉的网络。两行都必须放行。
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      # TURN relay 端口范围：必须和 TURN_MIN_PORT/TURN_MAX_PORT 一致，否则中继数据回不来。
+      - "${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/udp"
+      - "${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/tcp"
+      # IPv6：默认 bridge 不发布 IPv6。TURN 建议直接用 host 网络的 docker-compose.ipv6.yml；
+      # 如果已给 Docker 开启 ipv6/ip6tables，再取消下面四行注释（端口需与上面一致）。
+      # - "[::]:3478:3478/udp"
+      # - "[::]:3478:3478/tcp"
+      # - "[::]:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/udp"
+      # - "[::]:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/tcp"

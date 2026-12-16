@@ -358,6 +358,17 @@ object CommandRouter {
                     val msg = withContext(Dispatchers.IO) { Pushes.open(args.optString("pushId", args.optString("artifactId"))) }
                     true to JSONObject().put("result", msg.text(Lang.ctx(ctx, Lang.app(ctx))))
                 }
+                "push_cancel" -> {
+                    // 网页取消（含上线重发补偿）：停下载+停待安装，幂等
+                    ArtifactPuller.cancel(args.optString("pushId"))
+                    Pushes.cancelServerPush(args.optString("pushId"))
+                    true to JSONObject()
+                }
+                "push_delete" -> {
+                    ArtifactPuller.cancel(args.optString("pushId"))
+                    Pushes.deleteServerPush(args.optString("pushId"))
+                    true to JSONObject()
+                }
                 "pushes_clear" -> {
                     Pushes.clear()
                     true to JSONObject()

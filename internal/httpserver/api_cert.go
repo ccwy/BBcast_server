@@ -172,7 +172,7 @@ func (s *Server) handleCertPick(w http.ResponseWriter, r *http.Request, sess *au
 				continue
 			}
 			s.St.Audit("device.cert_pick", map[string]any{"deviceId": d.ID, "show": *req.CertPick, "all": true})
-			if dc, online := s.H.Get(d.ID); online && dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"certPick": *req.CertPick, "certPickForce": true}}) == nil {
+			if s.sendDeviceCfg(d.ID, map[string]any{"certPickForce": true}) {
 				sent++
 			} else {
 				offline++
@@ -213,10 +213,7 @@ func (s *Server) handleCertPick(w http.ResponseWriter, r *http.Request, sess *au
 	}
 	s.St.Audit("device.cert_pick", map[string]any{"deviceId": req.ID, "show": *req.CertPick})
 	log.Printf("[证书] deviceId=%s 服务端%s客户端证书选择框", req.ID, map[bool]string{true: "显示", false: "隐藏"}[*req.CertPick])
-	sent := false
-	if dc, online := s.H.Get(req.ID); online {
-		sent = dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"certPick": *req.CertPick, "certPickForce": true}}) == nil
-	}
+	sent := s.sendDeviceCfg(req.ID, map[string]any{"certPickForce": true})
 	out := s.certStatus(sess)
 	out["sent"] = sent
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": out})
