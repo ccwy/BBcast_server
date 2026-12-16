@@ -199,3 +199,39 @@ func TestDeviceWatchdogs_GlobalAndSingle(t *testing.T) {
 		t.Fatalf("跨租户单台应 404，实际 %d", w.Code)
 	}
 }
+
+// 落库失败：diag/autostart 全局与单台、单台 diag 接口都返回错误、
+// 不计 sent/offline、不报成功（关 DB 模拟写失败，同看门狗接口）。
+func TestDeviceGlobalPersistFailure(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"g1", "g2"} {
+		if err := st.CreateDevice(store.Device{ID: id, PubKeyB64: "pk" + id, TenantID: "t1", Name: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{St: st, H: hub.New()}
+	owner := &auth.Session{TenantID: "t1", Role: "owner"}
+	st.Close() // 之后 UpdateDevice 写库必失败，设备快照仍在缓存
+
+	for _, tc := range []struct {
+		name string
+		h    func(http.ResponseWriter, *http.Request, *auth.Session)
+		body string
+		want string
+	}{
+		{"单台autostart", s.handleDeviceGlobal, `{"kind":"autostart","on":true,"id":"g1"}`, `"failed":1`},
+		{"全局diag", s.handleDeviceGlobal, `{"kind":"diag","on":true}`, `"failed":2`},
+		{"全局autostart", s.handleDeviceGlobal, `{"kind":"autostart","on":false}`, `"failed":2`},
+		{"单台diag接口", s.handleDeviceDiag, `{"id":"g1","on":true}`, `"ok":false`},
+	} {
+		w := httptest.NewRecorder()
+		tc.h(w, httptest.NewRequest(http.MethodPost, "https://example.com/", strings.NewReader(tc.body)), owner)
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), `"ok":false`) ||
+			!strings.Contains(w.Body.String(), tc.want) || strings.Contains(w.Body.String(), `"sent":1`) {
+			t.Fatalf("%s 落库失败应 500 不报成功，实际 %d %s", tc.name, w.Code, w.Body.String())
+		}
+	}
+}

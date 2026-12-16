@@ -843,7 +843,24 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 	}
 	// 只控制设备端「诊断日志」按钮/窗口的显示；日志照常上报，所以关掉不影响服务端看日志。
 	// DiagSet 记录「用户显式设置过」，之后握手才会下发 cfg；没设过就保留客户端自己的默认（首次安装隐藏）。
-	s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.DiagSet = true; dv.DiagOff = !req.On })
+	applied := false
+	if err := s.St.UpdateDevice(req.ID, func(dv *store.Device) {
+		if dv.Revoked {
+			return
+		}
+		dv.DiagSet = true
+		dv.DiagOff = !req.On
+		applied = true
+	}); err != nil || !applied {
+		// 落库失败/并发吊销：不审计、不下发、不报成功（同看门狗接口）
+		log.Printf("[设备] deviceId=%s 诊断入口开关落库失败，未审计未下发: err=%v applied=%v", req.ID, err, applied)
+		if err == nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "reason": "unknown device"})
+		} else {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "诊断入口开关保存失败"})
+		}
+		return
+	}
 	s.St.Audit("device.diag", map[string]any{"deviceId": req.ID, "on": req.On})
 
 	sent := false
@@ -887,29 +904,42 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 		}
 		targets = []store.Device{d}
 	}
-	total, sent, offline := 0, 0, 0
+	// 逐台落库：失败（落库错误/并发吊销）不审计、不下发、不计 sent。
+	// 全局批量部分失败继续其余设备，最后整体返回错误并带计数，
+	// 已成功的台不回滚（期望值已落库/已下发，前端刷新列表即见真值）；
+	// 全局目标在处理中被吊销的台直接剔除计数，不算失败（同看门狗接口）。
+	total, sent, offline, failed := 0, 0, 0, 0
+	singleGone := false // 单台显式目标在落库前被吊销/删除
 	for _, d := range targets {
 		if d.Revoked {
 			continue
 		}
 		total++
-		if req.Kind == "diag" {
-			s.St.UpdateDevice(d.ID, func(dv *store.Device) {
-				if !dv.Revoked {
-					dv.DiagSet = true
-					dv.DiagOff = !*req.On
-				}
-			})
-			s.St.Audit("device.diag", map[string]any{"deviceId": d.ID, "on": *req.On, "all": req.ID == ""})
-		} else {
-			s.St.UpdateDevice(d.ID, func(dv *store.Device) {
-				if !dv.Revoked {
-					dv.AutoStartDesired = *req.On
-					dv.AutoStartPending = true
-				}
-			})
-			s.St.Audit("device.autostart", map[string]any{"deviceId": d.ID, "on": *req.On, "all": req.ID == ""})
+		applied := false
+		err := s.St.UpdateDevice(d.ID, func(dv *store.Device) {
+			if dv.Revoked {
+				return
+			}
+			if req.Kind == "diag" {
+				dv.DiagSet = true
+				dv.DiagOff = !*req.On
+			} else {
+				dv.AutoStartDesired = *req.On
+				dv.AutoStartPending = true
+			}
+			applied = true
+		})
+		if err != nil || !applied {
+			if err == nil && req.ID == "" {
+				total-- // 全局快照后被吊销/删除：目标已不存在，剔除
+				continue
+			}
+			failed++
+			singleGone = err == nil
+			log.Printf("[设备] deviceId=%s %s开关落库失败，未审计未下发: err=%v applied=%v", d.ID, req.Kind, err, applied)
+			continue
 		}
+		s.St.Audit("device."+req.Kind, map[string]any{"deviceId": d.ID, "on": *req.On, "all": req.ID == ""})
 		key := req.Kind
 		if key == "autostart" {
 			key = "autoStart"
@@ -920,11 +950,21 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 			offline++
 		}
 	}
-	log.Printf("[设备] %s%s%s：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台",
+	log.Printf("[设备] %s%s%s：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台，失败 %d 台",
 		map[bool]string{true: "全局", false: "单台"}[req.ID == ""],
 		map[string]string{"diag": "诊断入口", "autostart": "开机自启"}[req.Kind],
-		map[bool]string{true: "开启", false: "关闭"}[*req.On], total, sent, offline)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": total, "sent": sent, "offline": offline})
+		map[bool]string{true: "开启", false: "关闭"}[*req.On], total, sent, offline, failed)
+	if failed > 0 {
+		// 单台显式目标并发吊销（无落库错误）按设备不存在报 404；
+		// 其余落库失败报 500。计数一并返回，部分成功不假装全成功。
+		status, reason := http.StatusInternalServerError, map[string]string{"diag": "诊断入口开关保存失败", "autostart": "开机自启开关保存失败"}[req.Kind]
+		if singleGone {
+			status, reason = http.StatusNotFound, "unknown device"
+		}
+		writeJSON(w, status, map[string]any{"ok": false, "reason": reason, "total": total, "sent": sent, "offline": offline, "failed": failed})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": total, "sent": sent, "offline": offline, "failed": 0})
 }
 
 // handleDeviceWatchdogs 控制客户端看门狗开关：不带 id 为全局全部设备，带 id 只控制该台。

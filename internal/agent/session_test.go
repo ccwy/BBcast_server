@@ -289,3 +289,44 @@ func TestResolveCaps(t *testing.T) {
 		t.Fatalf("rtcCapable 缺失应为 nil: %+v %v", h, err)
 	}
 }
+
+// 开机自启 Pending：上报旧值不清不覆盖期望；管理员改回与上报同值后上报清；
+// 无 Pending 本地改动回写期望（同看门狗判定）。
+func TestPersistDeviceStateAutoStartPendingConditions(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateDevice(store.Device{ID: "dev-as", TenantID: "tenant-default", Name: "n", PubKeyB64: "pk",
+		AutoStart: 1, AutoStartDesired: false, AutoStartPending: true}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st}
+	// 设备还没应用期望关，上报旧值开：不清 Pending、不覆盖期望
+	s.persistDeviceState("dev-as", []byte(`{"dev":{"autoStart":true}}`))
+	d, _ := st.DeviceByID("dev-as")
+	if !d.AutoStartPending || d.AutoStartDesired || d.AutoStart != 1 {
+		t.Fatalf("上报旧值不应清 Pending/覆盖期望: %+v", d)
+	}
+	// 管理员改回开（与设备当前同值）待确认：上报同值应清 Pending
+	st.UpdateDevice("dev-as", func(dv *store.Device) {
+		dv.AutoStartDesired = true
+		dv.AutoStartPending = true
+	})
+	s.persistDeviceState("dev-as", []byte(`{"dev":{"autoStart":true}}`))
+	d, _ = st.DeviceByID("dev-as")
+	if d.AutoStartPending || !d.AutoStartDesired {
+		t.Fatalf("上报确认最新期望应清 Pending: %+v", d)
+	}
+	// 设备应用期望关后上报关：先设期望关 Pending，再上报关清
+	st.UpdateDevice("dev-as", func(dv *store.Device) {
+		dv.AutoStartDesired = false
+		dv.AutoStartPending = true
+	})
+	s.persistDeviceState("dev-as", []byte(`{"dev":{"autoStart":false}}`))
+	d, _ = st.DeviceByID("dev-as")
+	if d.AutoStartPending || d.AutoStartDesired || d.AutoStart != 0 {
+		t.Fatalf("上报新值应清 Pending: %+v", d)
+	}
+}

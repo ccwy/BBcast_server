@@ -774,13 +774,17 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 	}
 	// 名称确认：有待同步期望值且上报同名才落 Name 并清 Pending；上报旧名保留 Pending
 	// 等握手 cfg 同步，不让 state 覆盖数据库改名。无 Pending 时名称以数据库为准。
-	if dev.NamePending {
-		desired := dev.NameDesired
-		if desired == "" {
-			desired = dev.Name
-		}
+	{
 		reported := capRunes(strings.TrimSpace(payload.Dev.Name), 64)
-		if desired != "" && reported == desired {
+		// 快照预检只为避免每帧写库；判定在锁内按最新期望重读：
+		// 处理期间管理员改名（含改回与上报同名）都以锁内期望为准，
+		// 上报确认最新期望才落 Name 清 Pending，旧上报顶不掉新期望。
+		// 预检窗口内新产生的 Pending 下一帧 state 清除（2s 上报周期）。
+		desired0 := dev.NameDesired
+		if desired0 == "" {
+			desired0 = dev.Name
+		}
+		if dev.NamePending && reported != "" && reported == desired0 {
 			_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) {
 				if dv.Revoked || !dv.NamePending {
 					return
@@ -789,9 +793,9 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 				if curDesired == "" {
 					curDesired = dv.Name
 				}
-				if curDesired == desired {
-					dv.Name = desired
-					dv.NameDesired = desired
+				if curDesired != "" && reported == curDesired {
+					dv.Name = curDesired
+					dv.NameDesired = curDesired
 					dv.NamePending = false
 				}
 			})
@@ -910,11 +914,17 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 	if !ok || dev.Revoked {
 		return
 	}
-	// 数据库为真值：无待下发时上报值即真值，同步 Desired（本地改动回写数据库）；
-	// 有待下发且上报匹配即清除待下发；上报仍是旧值时保留期望，下次握手继续下发。
-	clearPending := dev.AutoStartPending && dev.AutoStartDesired == *payload.Dev.AutoStart
-	syncDesired := !dev.AutoStartPending && dev.AutoStartDesired != *payload.Dev.AutoStart
-	if dev.AutoStart == want && !clearPending && !syncDesired {
+	// 数据库为真值：判定在锁内按最新期望重读，不用处理开始时的快照——
+	// 管理员在处理期间改期望（含改回与上报同值）都以锁内最新为准：
+	// 无待下发时上报值即真值同步 Desired（本地改动回写数据库）；
+	// 有待下发且上报确认最新期望才清 Pending；上报仍是旧值保留
+	// 期望+Pending 等下发/握手，旧上报顶不掉新期望（同看门狗修法）。
+	// 快照预检只为避免每帧写库，预检窗口内新期望下一帧 state 处理。
+	reported := *payload.Dev.AutoStart
+	noop := dev.AutoStart == want &&
+		!(dev.AutoStartPending && dev.AutoStartDesired == reported) &&
+		!(!dev.AutoStartPending && dev.AutoStartDesired != reported)
+	if noop {
 		return
 	}
 	applied := false
@@ -922,14 +932,17 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		if dv.Revoked {
 			return
 		}
+		before := *dv
 		dv.AutoStart = want
-		if clearPending {
-			dv.AutoStartPending = false
+		if dv.AutoStartPending {
+			if dv.AutoStartDesired == reported {
+				dv.AutoStartPending = false
+			}
+			// 上报未确认最新期望：保留 Desired+Pending 不动
+		} else {
+			dv.AutoStartDesired = reported
 		}
-		if syncDesired {
-			dv.AutoStartDesired = *payload.Dev.AutoStart
-		}
-		applied = true
+		applied = *dv != before
 	}); err != nil {
 		logx.Debugf("[设备] %s 开机自启配置入库失败: %v", deviceID, err)
 		return
