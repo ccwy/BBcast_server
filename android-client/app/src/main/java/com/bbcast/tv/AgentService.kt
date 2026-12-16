@@ -309,7 +309,7 @@ class AgentService : Service() {
                     // 拷包超 45 秒会触发收帧看门狗误断连环重连。下载取消
                     // （记墓碑+断 Call，快速）仍立即执行，不等队列。
                     if (op == "push_cancel" || op == "push_delete" || op == "push_sync_done") {
-                        if (op != "push_sync_done") ArtifactPuller.cancel(args.optString("pushId"))
+                        if (op != "push_sync_done") ArtifactPuller.cancel(args.optString("pushId"), deleted = op == "push_delete")
                         Pushes.enqueueServerOp(op, args.optString("pushId"))
                         if (reqId.isNotEmpty()) client?.sendResult(reqId, true, JSONObject())
                         return

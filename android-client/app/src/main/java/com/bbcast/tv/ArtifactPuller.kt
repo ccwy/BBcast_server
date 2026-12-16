@@ -19,13 +19,17 @@ object ArtifactPuller {
     /** 已取消的 pushId 墓碑：取消帧先于下载开始/重发到达时，后到的 pull 直接放弃 */
     private val cancelled = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
 
-    /** 网页取消/删除推送：停下载并记墓碑，下载完成也不再进安装 */
-    fun cancel(pushId: String) {
+    /** 网页取消/删除推送：停下载并记墓碑，下载完成也不再进安装。
+     *  只有真有进行中的下载才记停止下载日志：删已安装/已失败的记录时
+     *  没有下载可取消，无条件记「已取消下载」是误报，删记录日志由
+     *  Pushes.deleteServerPush 记。 */
+    fun cancel(pushId: String, deleted: Boolean = false) {
         if (pushId.isEmpty()) return
         cancelled.add(pushId)
         if (cancelled.size > 200) cancelled.clear().also { cancelled.add(pushId) }
-        activeCalls.remove(pushId)?.cancel()
-        Diag.log("[推送] 已取消下载 push=$pushId")
+        val call = activeCalls.remove(pushId) ?: return
+        call.cancel()
+        Diag.log(if (deleted) "[推送] 删除记录，停止下载 push=$pushId" else "[推送] 已取消下载 push=$pushId")
     }
 
     fun isCancelled(pushId: String): Boolean = pushId.isNotEmpty() && cancelled.contains(pushId)
@@ -45,7 +49,7 @@ object ArtifactPuller {
     ) {
         thread {
             if (isCancelled(pushId)) {
-                Diag.log("[推送] 已被取消，放弃下载 $name push=$pushId")
+                Diag.log("[推送] 已被取消/删除，放弃下载 $name push=$pushId")
                 return@thread
             }
             // 前置检查：安装权限（静默安装走 root/系统权限，不依赖「安装未知来源应用」开关；
@@ -118,7 +122,7 @@ object ArtifactPuller {
                     }
                     if (isCancelled(pushId)) {
                         tmp.delete()
-                        Diag.log("[推送] 下载后已被取消，不进安装 $name push=$pushId")
+                        Diag.log("[推送] 下载后已被取消/删除，不进安装 $name push=$pushId")
                         return@thread
                     }
                     // 记录 id 与服务端推送 id 保持一致，安装阶段与真实结果由 Pushes 通过 reporter 回报
@@ -133,7 +137,7 @@ object ArtifactPuller {
                 }
             } catch (e: Exception) {
                 if (isCancelled(pushId)) {
-                    Diag.log("[推送] 下载已取消 $name push=$pushId")
+                    Diag.log("[推送] 下载已停止（取消/删除） $name push=$pushId")
                     return@thread
                 }
                 Diag.log("制品下载失败：$e")

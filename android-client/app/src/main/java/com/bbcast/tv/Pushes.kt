@@ -1223,18 +1223,21 @@ object Pushes {
         }
     }
 
-    /** 服务端删除推送（push_delete，含上线墓碑重发）：停掉并删本地记录，已安装的保留记录 */
+    /** 服务端删除推送（push_delete，含上线墓碑重发）：删本地记录。
+     *  已安装/已失败只删记录（应用本身不动，也不记取消下载）；
+     *  未装完的先停掉再删。记录已不存在（墓碑重发）不记日志防刷屏。 */
     @Synchronized
     fun deleteServerPush(id: String) {
         noteCancelled(id)
         val p = list.firstOrNull { it.id == id } ?: return
-        if (p.status == Status.INSTALLED) return
-        stopInstalling(p)
+        val terminal = p.status == Status.INSTALLED || p.status == Status.FAILED
+        if (!terminal) stopInstalling(p)
         apkFile(p.id).delete()
         list.remove(p)
         changed()
-        Diag.log("[推送] 服务端删除，已清理 ${p.name} push=$id")
-        commitNext()
+        Diag.log(if (terminal) "[推送] 已删除安装记录 ${p.name} push=$id"
+                 else "[推送] 服务端删除，已停止并清理 ${p.name} push=$id")
+        if (!terminal) commitNext()
     }
 
     /** 清除已结束的推送记录；正在确认、传输、安装的保留，安装包本来就不留 */
