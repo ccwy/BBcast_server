@@ -657,7 +657,20 @@ object Pushes {
         // 落到 /data/local/tmp 再 pm install，装完删临时文件。
         val tmp = "/data/local/tmp/bbcast-push-${f.nameWithoutExtension}.apk"
         val script = "cat > $tmp && chmod 644 $tmp && pm install -r $tmp; rc=\$?; rm -f $tmp; exit \$rc"
-        val proc = ProcessBuilder(Root.suCommand(), "-c", script).redirectErrorStream(true).start()
+        // su 候选逐个启动：残桩/不可执行的 su 起不来时回退下一候选（含 PATH su），
+        // 不能让一个坏路径挡住可用 su。进程一旦起来就不再换候选，避免重复喂包/弹窗。
+        var started: Process? = null
+        var startError: Exception? = null
+        for (cmd in Root.suCommands()) {
+            try {
+                started = ProcessBuilder(cmd, "-c", script).redirectErrorStream(true).start()
+                break
+            } catch (e: Exception) {
+                startError = e
+                Diag.log("[推送] root su 启动失败（$cmd）：${e.message}，尝试下一候选")
+            }
+        }
+        val proc = started ?: throw (startError ?: IOException("su 不可用"))
         p.rootProc = proc
         if (p.cancelled) proc.destroy()
         val writer = thread {
@@ -679,13 +692,15 @@ object Pushes {
         val out = outBuf.toString()
         val ok = finished && proc.exitValue() == 0 && out.contains("Success", ignoreCase = true)
         p.rootProc = null
-        if (ok || out.contains("Failure", ignoreCase = true)) Root.noteGranted(app)
+        // pm Failure 说明 su 已通；但输出同时含 denied/not allowed 时是 pm 层拒绝，
+        // 不能先记 granted 再被下面 denied 覆盖成拒绝、关掉自动 root 安装。
+        val deniedEvidence = listOf("denied", "not allowed").any { out.contains(it, ignoreCase = true) }
+        if (ok || (out.contains("Failure", ignoreCase = true) && !deniedEvidence)) Root.noteGranted(app)
         Diag.log("[推送] root 静默安装输出：${if (finished) out.trim().take(500) else "超时（su 未响应/授权未确认）"}")
         // denied 只认明确拒绝证据（输出含 denied/not allowed）。超时（大包喂包/pm 慢装）、
         // 磁盘满、脚本错误、静默无输出都不是拒绝，记 denied 会永久关掉自动 root 安装，
         // 只能手动点 Root 行恢复，代价不对等。取消不记。
-        val denied = listOf("denied", "not allowed").any { out.contains(it, ignoreCase = true) }
-        if (!ok && !p.cancelled && denied) {
+        if (!ok && !p.cancelled && deniedEvidence) {
             Root.noteDenied(app)
         }
         ok

@@ -56,6 +56,13 @@ class AgentService : Service() {
     @Volatile private var connEpoch = 0
     /** 网络恢复回调，onDestroy 注销；重复 registerNetwork 不叠加 */
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    /**
+     * 待首个 cfg 到达后才跑的自动 ADB 动作所属连接代号（-1 无）。
+     * 设备离线期间服务端可能已把 USB 看门狗改关，本地仍是旧值：onOpen 立刻
+     * 自动授予会抢在 cfg 纠正前走 ADB。等本连接首个 cfg 应用完（看门狗以
+     * 数据库下发值为准）再跑；cfg 一直不来则本连接不自动授予，手动不受影响。
+     */
+    @Volatile private var autoAdbPendingEpoch = -1
     /** USB 调试 30 秒重试：同一 Runnable 去重排队，防每次重连多一条永久重试链 */
     private val usbRetryHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val usbRetry = Runnable { ensureUsbDebuggingDirect() }
@@ -282,12 +289,10 @@ class AgentService : Service() {
                     Diag.onConnectSuccess()
                     Diag.result("后台服务", "已连接中心服务端（WSS/TLS）")
                     Diag.log("[连接] 链路已建立：设备 -> 服务端 WebSocket（WSS/TLS）")
-                    ensureUsbDebuggingDirect()
-                    // 有 ADB 时自动关闭暂停闲置应用活动、授予敏感通知读取（Android 15+ 验证码不隐藏）
-                    Thread {
-                        Perms.ensureUnusedAppDisabled(this@AgentService)
-                        Perms.ensureSensitiveNotifyGranted(this@AgentService)
-                    }.start()
+                    // 自动 ADB 动作（USB 看门狗补授权、暂停闲置/敏感通知自动授予）
+                    // 不在 onOpen 跑：等本连接首个 cfg 应用完再跑，防离线期间服务端
+                    // 改关看门狗、本地旧值抢先自动走 ADB（见 autoAdbPendingEpoch）。
+                    autoAdbPendingEpoch = epoch
                     // 把本机仍进行中的安装状态补报给服务端，修复重连后网页一直显示“排队中”
                     Pushes.replayStatuses()
                     // WebRTC 信令复用这条已鉴权的 Agent WebSocket；RTC 媒体则走 DataChannel。
@@ -399,6 +404,16 @@ class AgentService : Service() {
                         client?.refreshFrameWatchdog()
                         // usbDebug 刚拨开时立即检查一次，不等下次连接；关时门控直接返回
                         ensureUsbDebuggingDirect()
+                    }
+                    // 首个 cfg 已应用（看门狗开关以服务端下发为准）：此时才跑
+                    // onOpen 挂起的自动 ADB 动作，且每连接只跑一次。
+                    if (autoAdbPendingEpoch == epoch) {
+                        autoAdbPendingEpoch = -1
+                        ensureUsbDebuggingDirect()
+                        Thread {
+                            Perms.ensureUnusedAppDisabled(this@AgentService)
+                            Perms.ensureSensitiveNotifyGranted(this@AgentService)
+                        }.start()
                     }
                     if (rtcEnabled != null && RtcGate.apply(this@AgentService, rtcEnabled)) {
                         // 开→挂上信令入口；关→detach 关闭进行中的 RTC 会话，画面回 WS 中继。
