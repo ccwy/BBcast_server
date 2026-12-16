@@ -131,6 +131,10 @@ object StatePublisher {
         "root_no_su" -> "无 su（未 root）"
         "root_denied" -> "Root 已拒绝"
         "root_unverified" -> "Root 未验证"
+        "virtual_running" -> "虚拟屏运行中"
+        "virtual_available" -> "虚拟屏可用"
+        "virtual_need_adb" -> "虚拟屏需要 ADB 授权"
+        "virtual_need_android10" -> "虚拟屏需要 Android 10+"
         "" -> "完整授权"
         else -> if (code.startsWith("adb_")) "ADB 状态 $code" else code
     }

@@ -540,4 +540,9 @@
     <string name="perm_root_no_su">无 su（未 root）</string>
     <string name="perm_root_denied">已拒绝（点击重试）</string>
     <string name="perm_root_unverified">未验证（点击授权）</string>
+    <string name="perm_virtual_screen">虚拟屏</string>
+    <string name="perm_virtual_running">运行中</string>
+    <string name="perm_virtual_available">可用</string>
+    <string name="perm_virtual_need_adb">需要 ADB 授权（点击授权）</string>
+    <string name="perm_virtual_need_android10">需要 Android 10+</string>
 </resources>

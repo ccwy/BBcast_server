@@ -267,6 +267,15 @@ object Perms {
         }
         items.add(Item("root", ctx.getString(R.string.perm_root), rootState == Root.State.GRANTED,
             detail = ctx.getString(rootDetail), detailCode = rootCode, nameRes = R.string.perm_root))
+        // 虚拟屏：无独立系统权限，靠 ADB shell 引擎；已授权=SDK>=29 且 ADB 真授权（与 VirtualScreen.supported 同口径）
+        val (vsDetail, vsCode) = when {
+            VirtualScreen.active -> R.string.perm_virtual_running to "virtual_running"
+            Build.VERSION.SDK_INT < 29 -> R.string.perm_virtual_need_android10 to "virtual_need_android10"
+            !Adb.isAuthorized(ctx) -> R.string.perm_virtual_need_adb to "virtual_need_adb"
+            else -> R.string.perm_virtual_available to "virtual_available"
+        }
+        items.add(Item("virtual_screen", ctx.getString(R.string.perm_virtual_screen), VirtualScreen.supported(ctx),
+            detail = ctx.getString(vsDetail), detailCode = vsCode, nameRes = R.string.perm_virtual_screen))
         items.add(Item("boot", ctx.getString(R.string.perm_boot), true, nameRes = R.string.perm_boot))
         // 暂停闲置应用活动：Android 11+ 才有此系统开关；granted=已关闭（不会被回收权限）
         if (Build.VERSION.SDK_INT >= 30) {
@@ -336,7 +345,7 @@ object Perms {
 
     private val REQUESTABLE = setOf(
         "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
-        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "root", "unused_app",
+        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "root", "virtual_screen", "unused_app",
     )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */

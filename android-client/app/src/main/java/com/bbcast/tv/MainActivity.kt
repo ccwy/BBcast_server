@@ -375,6 +375,10 @@ class MainActivity : Activity() {
                 Diag.log("[权限] 打开无线调试配对")
                 WirelessPairUi.show(this) { render() }
             }
+            "virtual_screen" -> {
+                Diag.log("[权限] 虚拟屏需要 ADB 授权，发起授权")
+                authorizeAdb()
+            }
             "root" -> {
                 Diag.log("[权限] 请求 Root 授权")
                 Root.request(this) { runOnUiThread { if (!isFinishing && !isDestroyed) render() } }
