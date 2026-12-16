@@ -29,7 +29,7 @@
     <string name="adb_perm_authorized_usb">已授权（USB）</string>
     <string name="adb_perm_authorized_wireless">已授权（无线）</string>
     <string name="adb_perm_unauthorized">未授权</string>
-    <string name="adb_perm_disabled">USB 调试未开</string>
+    <string name="adb_perm_disabled">ADB 调试未开启</string>
     <string name="adb_perm_port_closed">5555 端口未监听</string>
     <string name="adb_perm_wireless">无线调试已开启但未配对。请在手机/电脑网页发起配对；设备保持系统配对码页面，不要返回 App。</string>
     <string name="adb_wireless_pair_hint">无线调试使用随机 TLS 端口；请先配对，或用 USB 执行 adb tcpip 5555，或改用无障碍/屏幕采集。</string>
@@ -60,7 +60,8 @@
     <string name="adb_wireless_entry_off">无线调试：未开启（点击按步骤开启）</string>
     <string name="adb_wireless_entry_no_wifi">无线调试：需先连接 Wi-Fi（点击查看步骤）</string>
     <string name="adb_wireless_pair_code_invalid">请输入设备系统页面上的 6 位配对码</string>
-    <string name="adb_perm_unknown">未授权（点击“授权 ADB”）</string>
+    <string name="adb_perm_wireless_port_closed">无线调试端口未监听（当前 WiFi 未授权或无线调试已被系统关闭）</string>
+    <string name="adb_perm_wireless_unverified">已配对但未验证授权（点击授权）</string>
     <string name="adb_need_authorize">ADB 未授权：请在客户端设置 › 遥控方式 › 增强（ADB）中点“授权 ADB”，并在设备上允许调试</string>
     <string name="adb_auth_btn">授权 ADB</string>
     <string name="adb_auth_running">正在连接 ADB…设备上请选“始终允许”再点“允许”</string>

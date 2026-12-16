@@ -133,7 +133,7 @@ object EngineLog {
 }
 
 object Adb {
-    enum class Auth { AUTHORIZED, UNAUTHORIZED, DISABLED, PORT_CLOSED, UNKNOWN }
+    enum class Auth { AUTHORIZED, UNAUTHORIZED, DISABLED, PORT_CLOSED }
     /** detail 是本机文案资源；code 是给网页的稳定代码，网页按自己的语言显示，不受设备语言影响 */
     data class Status(val auth: Auth, val detail: Int, val code: String = "unknown")
 
@@ -153,7 +153,12 @@ object Adb {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-    /** 授权结果持久化：只有明确认证成功/失败才改；USB 调试开关变化不清除。 */
+    /**
+     * 授权结果持久化：只有真实连接/shell 成功（noteSuccess）才写 true，
+     * 只有认证被明确拒绝（noteFailure 的 AdbAuthException/WirelessAuthException）才写 false；
+     * 开关变化、配对标记、端口可连都不写。系统侧撤销授权要等下次连接被拒才感知，
+     * 这是只读状态查询不建连的固有边界。
+     */
     private fun writeAuthorized(ctx: Context, ok: Boolean) {
         lastAuthorized = ok
         prefs(ctx).edit().putBoolean(KEY_AUTHORIZED, ok).apply()
@@ -214,39 +219,51 @@ object Adb {
      * 授权只能由 probe() 或一次真实 ADB 命令的结果明确改变，避免状态查询本身造成抖动。
      */
     fun status(ctx: Context): Status {
-        val wireless = wirelessReady(ctx)
+        val debug = debugEnabled(ctx)
+        val wirelessOn = WirelessAdb.supported() && WirelessAdb.isWirelessDebuggingEnabled(ctx)
+        val paired = WirelessAdb.isPaired(ctx)
+        val wireless = wirelessOn && paired
         val auth = classify(
-            debug = debugEnabled(ctx),
-            wireless = wireless,
+            debug = debug,
+            wirelessOn = wirelessOn,
             authorized = readAuthorized(ctx),
             portChecked = portChecked,
             portOk = lastPortOk,
-            hasAuthError = lastAuthError != null,
         )
-        val wirelessWaiting = WirelessAdb.supported() &&
-            WirelessAdb.isWirelessDebuggingEnabled(ctx) && !WirelessAdb.isPaired(ctx)
+        val wirelessWaiting = wirelessOn && !paired
+        // 只有无线通道开着时，端口/未授权文案不能再写 5555/USB 那一套
+        val wirelessOnly = wireless && !debug
         val detail = when (auth) {
             Auth.DISABLED -> R.string.adb_perm_disabled
-            Auth.AUTHORIZED -> if (wireless && (activePort != 5555 || !debugEnabled(ctx)))
+            Auth.AUTHORIZED -> if (wireless && (activePort != 5555 || !debug))
                 R.string.adb_perm_authorized_wireless else R.string.adb_perm_authorized_usb
-            Auth.PORT_CLOSED ->
-                if (wirelessWaiting) R.string.adb_perm_wireless else R.string.adb_perm_port_closed
-            Auth.UNAUTHORIZED ->
-                if (wirelessWaiting) R.string.adb_wireless_pair_required
-                else if (activePort != 5555) R.string.adb_wireless_pair_hint
-                else R.string.adb_perm_unauthorized
-            Auth.UNKNOWN -> R.string.adb_perm_unknown
+            Auth.PORT_CLOSED -> when {
+                wirelessWaiting -> R.string.adb_perm_wireless
+                wirelessOnly -> R.string.adb_perm_wireless_port_closed
+                else -> R.string.adb_perm_port_closed
+            }
+            Auth.UNAUTHORIZED -> when {
+                wirelessWaiting -> R.string.adb_wireless_pair_required
+                wirelessOnly -> R.string.adb_perm_wireless_unverified
+                activePort != 5555 -> R.string.adb_wireless_pair_hint
+                else -> R.string.adb_perm_unauthorized
+            }
         }
         val code = when (auth) {
             Auth.DISABLED -> "disabled"
-            Auth.AUTHORIZED -> if (wireless && (activePort != 5555 || !debugEnabled(ctx)))
+            Auth.AUTHORIZED -> if (wireless && (activePort != 5555 || !debug))
                 "authorized_wireless" else "authorized_usb"
-            Auth.PORT_CLOSED -> if (wirelessWaiting) "wireless" else "port_closed"
-            Auth.UNAUTHORIZED ->
-                if (wirelessWaiting) "wireless_pair_required"
-                else if (activePort != 5555) "wireless_pair_hint"
-                else "unauthorized"
-            Auth.UNKNOWN -> "unknown"
+            Auth.PORT_CLOSED -> when {
+                wirelessWaiting -> "wireless"
+                wirelessOnly -> "wireless_port_closed"
+                else -> "port_closed"
+            }
+            Auth.UNAUTHORIZED -> when {
+                wirelessWaiting -> "wireless_pair_required"
+                wirelessOnly -> "wireless_unverified"
+                activePort != 5555 -> "wireless_pair_hint"
+                else -> "unauthorized"
+            }
         }
         return Status(auth, detail, code)
     }
@@ -254,17 +271,19 @@ object Adb {
     /** 纯状态判定，便于单测；不碰 Android Context、不做 I/O。 */
     internal fun classify(
         debug: Boolean,
-        wireless: Boolean = false,
+        wirelessOn: Boolean = false,
         authorized: Boolean,
         portChecked: Boolean,
         portOk: Boolean,
-        hasAuthError: Boolean,
     ): Auth = when {
-        !debug && !wireless -> Auth.DISABLED
-        (authorized || wireless) && (!portChecked || portOk) -> Auth.AUTHORIZED
+        // 两通道开关都关才算未开启；只开无线未配对不是 DISABLED，是未授权
+        !debug && !wirelessOn -> Auth.DISABLED
+        // 端口已探明未监听优先于授权缓存：授权过但现在连不上，不能报已授权
         portChecked && !portOk -> Auth.PORT_CLOSED
-        hasAuthError -> Auth.UNAUTHORIZED
-        else -> Auth.UNKNOWN
+        // AUTHORIZED 只认真实授权证据（authorized 仅由成功连接/shell 写入、认证被拒清除）；
+        // 开关开着、无线已配对、端口可连都不等于已授权，USB/无线同口径
+        authorized -> Auth.AUTHORIZED
+        else -> Auth.UNAUTHORIZED
     }
 
     fun isAuthorized(ctx: Context): Boolean = status(ctx).auth == Auth.AUTHORIZED
@@ -474,7 +493,7 @@ object Adb {
             throw e
         }
         return try {
-            t.openShell("sh")
+            t.openShell("sh").also { noteSuccess(ctx) }
         } catch (e: Exception) {
             noteFailure(ctx, e)
             throw e

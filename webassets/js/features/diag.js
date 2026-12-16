@@ -17,7 +17,7 @@ const permName = p => {
 const PERM_DETAIL_CN = {
   '仅读取已授权': 'perm_detail_sms_read_only', '仅发送已授权': 'perm_detail_sms_send_only',
   '已授权': 'perm_detail_adb_authorized', '未授权': 'perm_detail_adb_unauthorized',
-  'USB 调试未开启': 'perm_detail_adb_disabled', '5555 端口未监听': 'perm_detail_adb_port_closed',
+  'ADB 调试未开启': 'perm_detail_adb_disabled', 'USB 调试未开启': 'perm_detail_adb_disabled', '5555 端口未监听': 'perm_detail_adb_port_closed',
 };
 const permDetail = p => {
   if (p.detailCode) {
