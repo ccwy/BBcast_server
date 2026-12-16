@@ -16,6 +16,7 @@ const CHUNK = 2 * 1024 * 1024;
 mountNav('files');
 
 let cur = '';
+let curRoot = ''; // 外部存储根（设备端下发），面包屑/上一级不越过根，根外路径设备端拒绝
 let items = [];
 let filesQuery = '';
 const filesSelected = new Set();
@@ -61,7 +62,7 @@ const filesBlocked = () => !deviceOnline() || !permKnown || permDenied;
 function syncPermButtons() {
   const blocked = filesBlocked();
   const up = $('#filesUpload'); if (up) up.disabled = blocked;
-  const upBtn = $('#filesUp'); if (upBtn) upBtn.disabled = blocked || !cur || cur === '/';
+  const upBtn = $('#filesUp'); if (upBtn) upBtn.disabled = blocked || !cur || cur === '/' || (curRoot && cur === curRoot);
   const selAll = $('#filesSelectAll'); if (selAll) selAll.disabled = blocked;
   syncFilesBatch();
   syncClipboardButtons();
@@ -164,7 +165,7 @@ function queueTransfer(fn) {
 }
 
 function parentOf(p) {
-  if (!p || p === '/') return '';
+  if (!p || p === '/' || (curRoot && p === curRoot)) return curRoot || '';
   return p.replace(/\/+$/, '').replace(/\/[^/]+$/, '') || '/';
 }
 
@@ -173,7 +174,8 @@ function renderCrumb() {
   const el = $('#filesCrumb');
   if (!el) return;
   el.replaceChildren();
-  const parts = (cur || '').split('/').filter(Boolean);
+  const rel = curRoot && cur.startsWith(curRoot) ? cur.slice(curRoot.length) : (cur || '');
+  const parts = rel.split('/').filter(Boolean);
   const add = (label, path, last) => {
     if (label !== t('files_root')) {
       const sep = document.createElement('span');
@@ -189,8 +191,8 @@ function renderCrumb() {
     if (!last) b.onclick = () => load(path);
     el.appendChild(b);
   };
-  add(t('files_root'), '', parts.length === 0);
-  let acc = '';
+  add(t('files_root'), curRoot || '', parts.length === 0);
+  let acc = curRoot || '';
   parts.forEach((p, i) => {
     acc += '/' + p;
     add(p, acc, i === parts.length - 1);
@@ -281,6 +283,7 @@ async function load(path) {
   try {
     const d = await getData('/api/files', { path: path || '', limit: parseInt(($('#filesLimit')||{}).value || '200', 10) });
     cur = d.path || path || '';
+    if (d.root) curRoot = d.root;
     items = d.items || [];
     filesSelected.clear();
     renderCrumb();
