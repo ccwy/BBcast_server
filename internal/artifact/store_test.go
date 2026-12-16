@@ -238,3 +238,62 @@ func TestSpillNowSpillAtRetain(t *testing.T) {
 		t.Fatal("Retain 后条目应仍在内存")
 	}
 }
+
+func TestAdoptLocalFileNoMemory(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "artifacts"), filepath.Join(t.TempDir(), "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := bytes.Repeat([]byte("y"), 1<<20)
+	src := filepath.Join(t.TempDir(), "BBcast-full.apk")
+	if err := os.WriteFile(src, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sha, size, err := s.AdoptLocalFile(src)
+	if err != nil || size != int64(len(content)) {
+		t.Fatalf("AdoptLocalFile sha=%q size=%d err=%v", sha, size, err)
+	}
+	if _, ok := s.OpenMem(sha); ok {
+		t.Fatal("升级包不应进内存表")
+	}
+	if !s.Exists(sha) {
+		t.Fatal("Exists 应认 tmp 硬链接本体")
+	}
+	// 源文件被新下载 rename 替换不影响已链接的旧包；Remove 只删链接不伤源。
+	repl := src + ".new"
+	if err := os.WriteFile(repl, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(repl, src); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.Open(sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(f)
+	f.Close()
+	if !bytes.Equal(got, content) {
+		t.Fatal("硬链接内容应保持旧包")
+	}
+	s.Remove(sha)
+	if _, err := os.Stat(src); err != nil {
+		t.Fatalf("Remove 不应删源文件: %v", err)
+	}
+}
+
+func TestSaveTempSizedHintMismatch(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "artifacts"), filepath.Join(t.TempDir(), "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// hint 小于实际：剩余字节不能被截断。
+	sha, size, err := s.SaveTempSized(strings.NewReader("hello world"), 5)
+	if err != nil || size != 11 {
+		t.Fatalf("SaveTempSized sha=%q size=%d err=%v", sha, size, err)
+	}
+	data, ok := s.OpenMem(sha)
+	if !ok || string(data) != "hello world" {
+		t.Fatalf("OpenMem ok=%v data=%q", ok, data)
+	}
+}

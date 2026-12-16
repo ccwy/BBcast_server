@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -70,11 +71,64 @@ func (s *Store) Save(r io.Reader) (sha string, size int64, err error) {
 	return s.save(r, s.dir)
 }
 
+// memThreshold SaveTemp 内存累积阈值：超过转 tmp 流式写，总大小不限。
+const memThreshold = 64 << 20
+
 // SaveTemp 中转文件存内存（服务端只是中转），用完由调用方 Remove 清理。
-// 流式读取：先在内存阈值内累积，超过后转临时文件继续流式写并算摘要，
-// 总大小不限、内存有界；最终能放进内存限额的才留内存，其余留 tmp。
 func (s *Store) SaveTemp(r io.Reader) (sha string, size int64, err error) {
-	const memThreshold = 64 << 20
+	return s.SaveTempSized(r, readerSizeHint(r))
+}
+
+// readerSizeHint 从 *os.File / bytes.Reader 等已知长度的 reader 取大小，
+// 未知返回 -1。已知大小时精确分配一次读完：旧实现 bytes.Buffer 翻倍
+// 扩容（49MB 包 cap 涨到 64MB）再精确拷贝一份钉内存表，峰值多份拷贝
+// 叠加 Go 堆目标翻倍，RSS 能涨到包大小的 3-4 倍。
+func readerSizeHint(r io.Reader) int64 {
+	if f, ok := r.(*os.File); ok {
+		if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
+			// 从当前偏移算剩余，避免已读一部分时高估。
+			if off, err := f.Seek(0, io.SeekCurrent); err == nil && fi.Size() >= off {
+				return fi.Size() - off
+			}
+			return fi.Size()
+		}
+		return -1
+	}
+	if lr, ok := r.(interface{ Len() int }); ok {
+		return int64(lr.Len())
+	}
+	return -1
+}
+
+// SaveTempSized 同 SaveTemp，sizeHint 为预期大小（HTTP ContentLength，
+// 未知传 -1）：已知且不超阈值时精确分配、单份拷贝进内存表；超阈值
+// 直接流式落 tmp，不先在内存里攒满阈值再转。
+func (s *Store) SaveTempSized(r io.Reader, sizeHint int64) (sha string, size int64, err error) {
+	if sizeHint > memThreshold {
+		return s.save(r, s.tmpDir)
+	}
+	if sizeHint >= 0 {
+		data := make([]byte, sizeHint)
+		n, rerr := io.ReadFull(r, data)
+		if rerr != nil && rerr != io.ErrUnexpectedEOF && rerr != io.EOF {
+			return "", 0, rerr
+		}
+		data = data[:n]
+		// hint 小于实际（ContentLength 不可信/分块续传）：剩余部分
+		// 走通用路径拼回，不静默截断。实际多出的字节同样受阈值管。
+		rest, rerr := io.ReadAll(io.LimitReader(r, memThreshold+1))
+		if rerr != nil {
+			return "", 0, rerr
+		}
+		if len(rest) > 0 {
+			if int64(len(data))+int64(len(rest)) > memThreshold {
+				return s.save(io.MultiReader(bytes.NewReader(data), bytes.NewReader(rest), r), s.tmpDir)
+			}
+			data = append(data, rest...)
+		}
+		sum := sha256.Sum256(data)
+		return s.storeMem(hex.EncodeToString(sum[:]), data)
+	}
 	var buf bytes.Buffer
 	h := sha256.New()
 	var tmp *os.File
@@ -128,31 +182,15 @@ func (s *Store) SaveTemp(r io.Reader) (sha string, size int64, err error) {
 	}
 	sha = hex.EncodeToString(h.Sum(nil))
 	if tmp == nil {
-		// 精确拷贝再钉进内存表：bytes.Buffer 翻倍扩容，buf.Bytes() 的
-		// cap 可达 len 两倍，直接存会把多余容量一并常驻。
-		data := make([]byte, buf.Len())
-		copy(data, buf.Bytes())
-		buf.Reset()
-		s.mu.Lock()
-		if s.memBytes+int64(len(data)) <= memRelayCap {
-			if s.mem == nil {
-				s.mem = map[string]*memEntry{}
-			}
-			if old, ok := s.mem[sha]; ok {
-				s.memBytes -= int64(len(old.data))
-			}
-			s.mem[sha] = &memEntry{data: data, lastUse: time.Now()}
-			s.memBytes += int64(len(data))
-			s.ensureJanitorLocked()
-			s.mu.Unlock()
-			return sha, size, nil
+		// cap 与 len 接近时直接钉 buf 底层数组，省一次整包拷贝；
+		// 翻倍扩容余量大时才精确拷贝，避免多余容量常驻。
+		data := buf.Bytes()
+		if buf.Cap()-buf.Len() > max(1<<20, buf.Len()/8) {
+			exact := make([]byte, buf.Len())
+			copy(exact, data)
+			data = exact
 		}
-		s.mu.Unlock()
-		dir := s.tmpDir
-		if err := ensureDir(dir); err != nil {
-			return "", 0, err
-		}
-		return s.save(bytes.NewReader(data), dir)
+		return s.storeMem(sha, data)
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmpName)
@@ -165,6 +203,87 @@ func (s *Store) SaveTemp(r io.Reader) (sha string, size int64, err error) {
 		return "", 0, err
 	}
 	return sha, size, nil
+}
+
+// storeMem 把已在内存的整包登记进内存表；总量超 memRelayCap 时
+// 流式落 tmp（data 随之可被 GC），不把上限当文件大小上限拒绝。
+func (s *Store) storeMem(sha string, data []byte) (string, int64, error) {
+	size := int64(len(data))
+	s.mu.Lock()
+	if s.memBytes+size <= memRelayCap {
+		if s.mem == nil {
+			s.mem = map[string]*memEntry{}
+		}
+		if old, ok := s.mem[sha]; ok {
+			s.memBytes -= int64(len(old.data))
+		}
+		s.mem[sha] = &memEntry{data: data, lastUse: time.Now()}
+		s.memBytes += size
+		s.ensureJanitorLocked()
+		s.mu.Unlock()
+		return sha, size, nil
+	}
+	s.mu.Unlock()
+	return s.save(bytes.NewReader(data), s.tmpDir)
+}
+
+// AdoptLocalFile 接管磁盘上已有的文件（如 client-apk 升级包）作为中转
+// 制品：流式算 sha 后硬链接到 tmp/<sha>，整包不进内存——升级包本来
+// 就在磁盘上，再读进内存中转只会让 RSS 涨一个包大小且钉住到安装
+// 终态。硬链接与源文件同 inode：源被新下载 rename 替换不影响已链接的
+// 旧包内容，Remove 只删链接不伤源。跨文件系统硬链接失败时流式
+// 复制落 tmp，内存仍有界。落 tmp 后下载走 Open 回退、重新推送照常，
+// 服务端重启后 tmp 还在则包仍可用（比内存制品更耐久）。
+func (s *Store) AdoptLocalFile(path string) (sha string, size int64, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	h := sha256.New()
+	size, err = io.Copy(h, f)
+	f.Close()
+	if err != nil {
+		return "", 0, err
+	}
+	sha = hex.EncodeToString(h.Sum(nil))
+	if err := ensureDir(s.tmpDir); err != nil {
+		return "", 0, err
+	}
+	dest := filepath.Join(s.tmpDir, sha)
+	if filepath.Clean(path) == filepath.Clean(dest) {
+		return sha, size, nil
+	}
+	// 同 sha 已有 tmp 本体（同包重复推送/此前落盘）直接复用。
+	if fi, err := os.Stat(dest); err == nil && fi.Size() == size {
+		return sha, size, nil
+	}
+	_ = os.Remove(dest)
+	if err := os.Link(path, dest); err == nil {
+		return sha, size, nil
+	}
+	src, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer src.Close()
+	return s.save(src, s.tmpDir)
+}
+
+// AdoptTempPath 接管已流式写好的临时文件（分片上传合并文件）：流式算
+// sha 后改名到 tmp/<sha>，不整包读进内存。调用方不再删源路径。
+func (s *Store) AdoptTempPath(path string) (sha string, size int64, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	h := sha256.New()
+	size, err = io.Copy(h, f)
+	f.Close()
+	if err != nil {
+		return "", 0, err
+	}
+	sha = hex.EncodeToString(h.Sum(nil))
+	return s.AdoptTempFile(path, sha, size)
 }
 
 // AdoptTempFile 接管已流式写好的临时文件作为中转制品：直接改名到统一临时目录 <data>/tmp/<sha>，
@@ -291,7 +410,17 @@ func (s *Store) spillOne(sha string, e *memEntry, now time.Time) bool {
 	}
 	delete(s.mem, sha)
 	s.memBytes -= int64(len(e.data))
+	releaseHeapIfLarge(int64(len(e.data)))
 	return true
+}
+
+// releaseHeapIfLarge 大内存制品释放后主动归还堆：只删表项时 Go 堆页
+// 靠后台 scavenger/janitor 最长约 1 分钟才降 RSS，面板上表现为装完
+// 内存还高一截。32MB 以上才值得强制一轮 GC，小条目不打扰。
+func releaseHeapIfLarge(n int64) {
+	if n >= 32<<20 {
+		go debug.FreeOSMemory()
+	}
 }
 
 // SpillNow 立即把内存条目落 tmp 释放内存（安装成功）：异步执行，
@@ -369,11 +498,14 @@ func (s *Store) save(r io.Reader, dir string) (sha string, size int64, err error
 // Remove 删除制品文件（持久目录与统一临时目录都清）。
 func (s *Store) Remove(sha string) {
 	s.mu.Lock()
+	var freed int64
 	if e, ok := s.mem[sha]; ok {
-		s.memBytes -= int64(len(e.data))
+		freed = int64(len(e.data))
+		s.memBytes -= freed
 		delete(s.mem, sha)
 	}
 	s.mu.Unlock()
+	releaseHeapIfLarge(freed)
 	_ = os.Remove(s.Path(sha))
 	_ = os.Remove(filepath.Join(s.tmpDir, sha))
 }

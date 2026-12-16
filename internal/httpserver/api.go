@@ -766,12 +766,9 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "打开升级包失败")
-		return
-	}
-	// 在线推送内存优先（超阈值走统一临时目录）；有离线目标排队补发才落 artifacts/ 持久化。
+	// 有离线目标排队补发才落 artifacts/ 持久化；在线推送升级包本来
+	// 就在 client-apk 磁盘上，硬链接进 tmp 中转即可，整包不进内存
+	// （旧做法 SaveTemp 整包读内存钉到安装终态，49MB 包 RSS 涨几倍）。
 	persist := false
 	for _, dev := range targets {
 		if !s.H.IsOnline(dev.ID) {
@@ -782,11 +779,15 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 	var sha string
 	var size int64
 	if persist {
-		sha, size, err = s.Art.Save(f)
+		var f *os.File
+		f, err = os.Open(path)
+		if err == nil {
+			sha, size, err = s.Art.Save(f)
+			f.Close()
+		}
 	} else {
-		sha, size, err = s.Art.SaveTemp(f)
+		sha, size, err = s.Art.AdoptLocalFile(path)
 	}
-	f.Close()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存升级包失败")
 		return
@@ -1463,7 +1464,7 @@ func (s *Server) handlePushUpload(w http.ResponseWriter, r *http.Request, sess *
 	if persist {
 		sha, size, err = s.Art.Save(r.Body)
 	} else {
-		sha, size, err = s.Art.SaveTemp(r.Body)
+		sha, size, err = s.Art.SaveTempSized(r.Body, r.ContentLength)
 	}
 	if err != nil {
 		s.failPush(rec, "保存安装包失败："+err.Error())
@@ -1516,22 +1517,24 @@ func (s *Server) handlePushChunk(w http.ResponseWriter, r *http.Request, sess *a
 		writeJSON(w, http.StatusOK, map[string]any{"received": n})
 		return
 	}
-	src, err := os.Open(part)
-	if err != nil {
-		s.failPush(rec, "读取临时安装包失败："+err.Error())
-		writeErr(w, http.StatusInternalServerError, "open part failed")
-		return
-	}
 	persist := !s.H.IsOnline(rec.DeviceID)
 	var sha string
 	var size int64
 	if persist {
-		sha, size, err = s.Art.Save(src)
+		var src *os.File
+		src, err = os.Open(part)
+		if err == nil {
+			sha, size, err = s.Art.Save(src)
+			src.Close()
+		}
+		os.Remove(part)
 	} else {
-		sha, size, err = s.Art.SaveTemp(src)
+		// 分片合并文件已在 tmp，改名接管即可，不整包读进内存。
+		sha, size, err = s.Art.AdoptTempPath(part)
+		if err != nil {
+			os.Remove(part)
+		}
 	}
-	src.Close()
-	os.Remove(part)
 	if err != nil {
 		s.failPush(rec, "保存安装包失败："+err.Error())
 		writeErr(w, http.StatusInternalServerError, "save failed")
