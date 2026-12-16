@@ -738,7 +738,6 @@
   "perm_detail_virtual_running": "运行中",
   "perm_detail_virtual_available": "可用",
   "perm_detail_virtual_need_adb": "需要 ADB 授权（点击授权）",
-  "perm_detail_virtual_need_android10": "需要 Android 10+",
   "perm_detail_location_approx": "仅大致定位",
   "perm_detail_unused_off": "已关闭",
   "perm_detail_unused_on": "开启中",

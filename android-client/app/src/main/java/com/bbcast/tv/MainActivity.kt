@@ -711,7 +711,8 @@ class MainActivity : Activity() {
             else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         val granted = { p: String -> checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED }
         data class SmallPerm(val labelRes: Int, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null, val action: (() -> Unit)? = null, val logAction: Boolean = true)
-        val canInstall = packageManager.canRequestPackageInstalls()
+        // canRequestPackageInstalls 是 Android 8+ API，低版本调用会崩；低版本无此开关项
+        val canInstall = Perms.installGranted(this)
         val installAction: () -> Unit = {
             Diag.log("[权限] 打开安装未知来源设置")
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
@@ -789,9 +790,11 @@ class MainActivity : Activity() {
             small.add(SmallPerm(R.string.perm_sensitive_notify, emptyArray(),
                 Perms.sensitiveNotifyGranted(this), action = { openSensitiveNotifySettings() }))
         }
+        // 安装权限（Android 8+ 按应用未知来源开关）和下面的单个小权限放同一组
+        if (Build.VERSION.SDK_INT >= 26) {
+            small.add(SmallPerm(R.string.perm_install, emptyArray(), canInstall, installAction))
+        }
         small.addAll(listOf(
-            // 安装权限和下面的单个小权限放同一组，避免在大权限区单独占一行
-            SmallPerm(R.string.perm_install, emptyArray(), canInstall, installAction),
             SmallPerm(R.string.perm_camera, emptyArray(), granted(Manifest.permission.CAMERA), action = { requestCameraPerm() }),
             SmallPerm(R.string.perm_mic, emptyArray(), granted(Manifest.permission.RECORD_AUDIO), action = { requestMicPerm() }),
             // 定位含后台：Android 10+ 始终允许必须跳应用设置选；低版本随定位权限

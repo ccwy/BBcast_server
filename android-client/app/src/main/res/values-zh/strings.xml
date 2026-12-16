@@ -555,5 +555,4 @@
     <string name="perm_virtual_running">运行中</string>
     <string name="perm_virtual_available">可用</string>
     <string name="perm_virtual_need_adb">需要 ADB 授权（点击授权）</string>
-    <string name="perm_virtual_need_android10">需要 Android 10+</string>
 </resources>

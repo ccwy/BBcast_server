@@ -247,17 +247,24 @@ object Perms {
             Item("call_log", ctx.getString(R.string.perm_call_log), granted(ctx, Manifest.permission.READ_CALL_LOG) && granted(ctx, Manifest.permission.WRITE_CALL_LOG), nameRes = R.string.perm_call_log),
             Item("call", ctx.getString(R.string.perm_call), granted(ctx, Manifest.permission.CALL_PHONE), nameRes = R.string.perm_call),
             Item("contacts", ctx.getString(R.string.perm_contacts), contactsGranted(ctx), nameRes = R.string.perm_contacts),
-            // 仅大致定位时 WiFi 名称等仍读不到，detail 明示，避免网页显示已授权却拿不到名称
-            Item("location", ctx.getString(R.string.perm_location), locationGranted(ctx),
+            // 仅大致定位时 WiFi 名称等仍读不到，detail 明示，避免网页显示已授权却拿不到名称。
+            // 后台定位 Android 12+ 才单独一项（见下）；10/11 并入定位项，
+            // 定位项已授权须含「始终允许」，与客户端定位开关口径一致；9 及以下无后台档位。
+            Item("location", ctx.getString(R.string.perm_location),
+                if (Build.VERSION.SDK_INT in 29..30)
+                    locationGranted(ctx) && granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                else locationGranted(ctx),
                 detail = if (!granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION) && granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION))
                     ctx.getString(R.string.perm_location_approx) else null,
                 detailCode = if (!granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION) && granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION))
                     "location_approx" else null,
                 nameRes = R.string.perm_location),
-            // 后台定位：Android 10+ 看 ACCESS_BACKGROUND_LOCATION（始终允许）；低版本随定位权限
-            Item("background_location", ctx.getString(R.string.perm_background_location),
-                if (Build.VERSION.SDK_INT >= 29) granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-                else locationGranted(ctx), nameRes = R.string.perm_background_location),
+            // 后台定位：Android 12+ 单独上报；低版本并入上面的定位项，不重复显示
+            *if (Build.VERSION.SDK_INT >= 31) arrayOf(
+                Item("background_location", ctx.getString(R.string.perm_background_location),
+                    granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION),
+                    nameRes = R.string.perm_background_location)
+            ) else emptyArray(),
             Item("notify_read", ctx.getString(R.string.perm_notify_read), NotifyStore.listenerOn(ctx), nameRes = R.string.perm_notify_read),
             // 敏感通知读取：Android 15+ 才有此限制；低版本内容本就可读，不显示该项
             *if (Build.VERSION.SDK_INT >= 35) arrayOf(
@@ -272,7 +279,10 @@ object Perms {
             items.add(Item("photos", ctx.getString(R.string.perm_photos), photoGranted(ctx), nameRes = R.string.perm_photos))
             items.add(Item("storage", ctx.getString(R.string.perm_storage), storageGranted(ctx), nameRes = R.string.perm_storage))
         }
-        items.add(Item("install", ctx.getString(R.string.perm_install), installGranted(ctx), nameRes = R.string.perm_install))
+        // 安装应用：Android 8+ 才有按应用的未知来源开关；低版本是全局设置，无此项
+        if (Build.VERSION.SDK_INT >= 26) {
+            items.add(Item("install", ctx.getString(R.string.perm_install), installGranted(ctx), nameRes = R.string.perm_install))
+        }
         // 全屏通知：Android 14+ 才有特殊访问开关；后台推送安装靠它弹出确认页
         if (Build.VERSION.SDK_INT >= 34) {
             items.add(Item("full_screen_intent", ctx.getString(R.string.perm_full_screen_intent),
@@ -283,7 +293,10 @@ object Perms {
             items.add(Item("overlay", ctx.getString(R.string.perm_overlay),
                 overlayGranted(ctx), nameRes = R.string.perm_overlay))
         }
-        items.add(Item("app_list", ctx.getString(R.string.perm_app_list), true, nameRes = R.string.perm_app_list))
+        // 应用列表：Android 11+ 包可见性限制（QUERY_ALL_PACKAGES）才有此项；低版本恒可见不显示
+        if (Build.VERSION.SDK_INT >= 30) {
+            items.add(Item("app_list", ctx.getString(R.string.perm_app_list), true, nameRes = R.string.perm_app_list))
+        }
         items.add(Item("screen", ctx.getString(R.string.perm_screen_record), ScreenCaptureService.running, nameRes = R.string.perm_screen_record))
         items.add(Item("screenshot", ctx.getString(R.string.perm_screenshot), screenshotGranted(ctx), nameRes = R.string.perm_screenshot))
         items.add(Item("accessibility", ctx.getString(R.string.perm_accessibility), Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility, nameRes = R.string.perm_accessibility))
@@ -311,15 +324,17 @@ object Perms {
         }
         items.add(Item("root", ctx.getString(R.string.perm_root), rootState == Root.State.GRANTED,
             detail = ctx.getString(rootDetail), detailCode = rootCode, nameRes = R.string.perm_root))
-        // 虚拟屏：无独立系统权限，靠 ADB shell 引擎；已授权=SDK>=29 且 ADB 真授权（与 VirtualScreen.supported 同口径）
-        val (vsDetail, vsCode) = when {
-            VirtualScreen.active -> R.string.perm_virtual_running to "virtual_running"
-            Build.VERSION.SDK_INT < 29 -> R.string.perm_virtual_need_android10 to "virtual_need_android10"
-            !Adb.isAuthorized(ctx) -> R.string.perm_virtual_need_adb to "virtual_need_adb"
-            else -> R.string.perm_virtual_available to "virtual_available"
+        // 虚拟屏：Android 10+ 才支持，低版本不报此项（安卓 9 显示了也用不了）；
+        // 无独立系统权限，靠 ADB shell 引擎，已授权=ADB 真授权（与 VirtualScreen.supported 同口径）
+        if (Build.VERSION.SDK_INT >= 29) {
+            val (vsDetail, vsCode) = when {
+                VirtualScreen.active -> R.string.perm_virtual_running to "virtual_running"
+                !Adb.isAuthorized(ctx) -> R.string.perm_virtual_need_adb to "virtual_need_adb"
+                else -> R.string.perm_virtual_available to "virtual_available"
+            }
+            items.add(Item("virtual_screen", ctx.getString(R.string.perm_virtual_screen), VirtualScreen.supported(ctx),
+                detail = ctx.getString(vsDetail), detailCode = vsCode, nameRes = R.string.perm_virtual_screen))
         }
-        items.add(Item("virtual_screen", ctx.getString(R.string.perm_virtual_screen), VirtualScreen.supported(ctx),
-            detail = ctx.getString(vsDetail), detailCode = vsCode, nameRes = R.string.perm_virtual_screen))
         items.add(Item("boot", ctx.getString(R.string.perm_boot), true, nameRes = R.string.perm_boot))
         // 暂停闲置应用活动：Android 11+ 才有此系统开关；granted=已关闭（不会被回收权限）
         if (Build.VERSION.SDK_INT >= 30) {
@@ -434,6 +449,17 @@ object Perms {
             Diag.log("[权限] 网页请求了不支持的权限：$id")
             return false
         }
+        // 与 list() 上报门槛一致：本系统版本不存在的权限项不拉起界面，日志明说
+        val minSdk = MIN_SDK[id]
+        if (minSdk != null && Build.VERSION.SDK_INT < minSdk) {
+            Diag.log("[权限] 网页请求权限 $id 本系统（Android SDK ${Build.VERSION.SDK_INT}）不存在，需 SDK $minSdk+，跳过")
+            return false
+        }
+        // 相册项安卓 9 及以下并入存储项，不单独请求
+        if (id == "photos" && Build.VERSION.SDK_INT <= 28) {
+            Diag.log("[权限] 网页请求权限 photos 本系统并入存储项，跳过")
+            return false
+        }
         // 屏幕采集：后台直拉会被 BAL 静默拦截，走专用通路
         if (id == "screen") return requestScreenConsent(ctx, "服务端")
         return try {
@@ -449,6 +475,18 @@ object Perms {
             false
         }
     }
+
+    /** 各权限项的最低系统版本，与 list() 上报门槛一一对应；未列出的全版本适用 */
+    private val MIN_SDK = mapOf(
+        "install" to 26,
+        "overlay" to 29,
+        "virtual_screen" to 29,
+        "unused_app" to 30,
+        "background_location" to 31,
+        "wireless_debug" to 31,
+        "full_screen_intent" to 34,
+        "sensitive_notify" to 35,
+    )
 
     private val REQUESTABLE = setOf(
         "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",

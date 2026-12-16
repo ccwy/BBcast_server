@@ -555,5 +555,4 @@
     <string name="perm_virtual_running">Running</string>
     <string name="perm_virtual_available">Available</string>
     <string name="perm_virtual_need_adb">Needs ADB authorization (tap to authorize)</string>
-    <string name="perm_virtual_need_android10">Needs Android 10+</string>
 </resources>

@@ -417,11 +417,7 @@ function renderPerms(m) {
       row.style.cursor = 'pointer';
       row.title = (p.granted && p.id === 'wireless_debug') ? t('perm_repair_hint') : t('perm_click_hint');
       row.addEventListener('click', () => {
-        if (p.id === 'virtual_screen' && p.detailCode === 'virtual_need_android10') {
-          const info = document.getElementById('liveInfo');
-          if (info) info.textContent = t('live_virtual_need_android10');
-        }
-        else if (p.id === 'adb' || p.id === 'virtual_screen') authorizeAdb(row);
+        if (p.id === 'adb' || p.id === 'virtual_screen') authorizeAdb(row);
         else if (p.id === 'wireless_debug') pairAdb(row);
         else requestPermission(p, row);
       });
