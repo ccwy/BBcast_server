@@ -144,18 +144,32 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 	}
 	if req.All && req.AddrInput != nil && addr == "" {
 		// 全局显隐：逐台落库+审计，在线立即推 cfg（带 force 清临时隐藏），离线握手 cfg 同步。
-		total, sent, offline := 0, 0, 0
+		// 落库失败不审计、不下发、不计 sent/offline；部分失败继续其余台，最后整体 500
+		// 带计数，已成功不回滚；全局快照后被吊销的台剔除计数（同看门狗接口）。
+		total, sent, offline, failed := 0, 0, 0, 0
 		for _, d := range s.St.DevicesByTenant(sess.TenantID) {
 			if d.Revoked {
 				continue
 			}
 			total++
-			_ = s.St.UpdateDevice(d.ID, func(dv *store.Device) {
-				if !dv.Revoked {
-					dv.AddrInputSet = true
-					dv.AddrInputShow = *req.AddrInput
+			applied := false
+			err := s.St.UpdateDevice(d.ID, func(dv *store.Device) {
+				if dv.Revoked {
+					return
 				}
+				dv.AddrInputSet = true
+				dv.AddrInputShow = *req.AddrInput
+				applied = true
 			})
+			if err != nil || !applied {
+				if err == nil {
+					total--
+					continue
+				}
+				failed++
+				log.Printf("[地址] deviceId=%s 地址输入框显隐落库失败，未审计未下发: %v", d.ID, err)
+				continue
+			}
 			s.St.Audit("device.addr_input", map[string]any{"deviceId": d.ID, "show": *req.AddrInput, "all": true})
 			if dc, online := s.H.Get(d.ID); online && dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"addrInput": *req.AddrInput, "addrInputForce": true}}) == nil {
 				sent++
@@ -163,8 +177,12 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 				offline++
 			}
 		}
-		log.Printf("[地址] 全局%s客户端地址输入框：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台", map[bool]string{true: "显示", false: "隐藏"}[*req.AddrInput], total, sent, offline)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"total": total, "sent": sent, "offline": offline}})
+		log.Printf("[地址] 全局%s客户端地址输入框：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台，失败 %d 台", map[bool]string{true: "显示", false: "隐藏"}[*req.AddrInput], total, sent, offline, failed)
+		if failed > 0 {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "地址输入框显隐保存失败", "total": total, "sent": sent, "offline": offline, "failed": failed})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"total": total, "sent": sent, "offline": offline, "failed": 0}})
 		return
 	}
 	if req.All {
@@ -174,22 +192,40 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 		}
 		// 全局下发：逐台落库+修改记录+审计，在线立即推 cfg 重连；
 		// 离线保存新地址，设备下次连接本服务端握手时 cfg 重放下发。
-		total, sent, offline := 0, 0, 0
+		total, sent, offline, failed := 0, 0, 0, 0
 		for _, d := range s.St.DevicesByTenant(sess.TenantID) {
 			if d.Revoked {
 				continue
 			}
 			total++
 			old := d.ServerAddr
-			_ = s.St.UpdateDevice(d.ID, func(dv *store.Device) {
+			applied := false
+			err := s.St.UpdateDevice(d.ID, func(dv *store.Device) {
 				if dv.Revoked {
 					return
 				}
+				old = dv.ServerAddr // 锁内现值作变更记录旧址，不用快照
 				dv.ServerAddr = addr
 				dv.AddrInputSet = true
 				dv.AddrInputShow = false
+				applied = true
 			})
-			_ = s.St.AddServerAddrChange(store.ServerAddrChange{TenantID: sess.TenantID, DeviceID: d.ID, OldAddr: old, NewAddr: addr, Source: "server", Actor: sess.UserID, CreatedAt: time.Now()})
+			if err != nil || !applied {
+				if err == nil {
+					total--
+					continue
+				}
+				failed++
+				log.Printf("[地址] deviceId=%s 全局改址落库失败，未审计未下发: %v", d.ID, err)
+				continue
+			}
+			if err := s.St.AddServerAddrChange(store.ServerAddrChange{TenantID: sess.TenantID, DeviceID: d.ID, OldAddr: old, NewAddr: addr, Source: "server", Actor: sess.UserID, CreatedAt: time.Now()}); err != nil {
+				// 期望值已落库但变更记录失败：不审计、不下发、计失败报 500，
+				// 离线握手仍会按库中新址下发，不假装全成功。
+				failed++
+				log.Printf("[地址] deviceId=%s 全局改址变更记录落库失败，未审计未下发: %v", d.ID, err)
+				continue
+			}
 			s.St.Audit("device.server_addr", map[string]any{"deviceId": d.ID, "old": old, "new": addr, "all": true})
 			if dc, online := s.H.Get(d.ID); online {
 				if dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"serverAddr": addr, "addrInput": false}}) == nil {
@@ -202,8 +238,12 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 			}
 		}
 		pruneServerAddrChanges(s.St, sess.TenantID)
-		log.Printf("[地址] 全局修改连接地址 -> %q：共 %d 台，在线已下发 %d 台，离线待下次连接下发 %d 台", addr, total, sent, offline)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"total": total, "sent": sent, "offline": offline}})
+		log.Printf("[地址] 全局修改连接地址 -> %q：共 %d 台，在线已下发 %d 台，离线待下次连接下发 %d 台，失败 %d 台", addr, total, sent, offline, failed)
+		if failed > 0 {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "全局修改连接地址保存失败", "total": total, "sent": sent, "offline": offline, "failed": failed})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"total": total, "sent": sent, "offline": offline, "failed": 0}})
 		return
 	}
 	d, ok := s.St.DeviceByID(req.ID)
@@ -213,10 +253,12 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 	}
 	data := map[string]any{}
 	old := d.ServerAddr
-	_ = s.St.UpdateDevice(req.ID, func(dv *store.Device) {
+	applied := false
+	if err := s.St.UpdateDevice(req.ID, func(dv *store.Device) {
 		if dv.Revoked {
 			return
 		}
+		old = dv.ServerAddr
 		if req.AddrInput != nil {
 			dv.AddrInputSet = true
 			dv.AddrInputShow = *req.AddrInput
@@ -226,7 +268,17 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 			dv.AddrInputSet = true
 			dv.AddrInputShow = false
 		}
-	})
+		applied = true
+	}); err != nil || !applied {
+		// 落库失败/并发吊销：不审计、不下发、不报成功（同看门狗接口）
+		log.Printf("[地址] deviceId=%s 地址设置落库失败，未审计未下发: err=%v applied=%v", req.ID, err, applied)
+		if err == nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "reason": "unknown device", "failed": 1})
+		} else {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "地址设置保存失败", "failed": 1})
+		}
+		return
+	}
 	if req.AddrInput != nil {
 		data["addrInput"] = *req.AddrInput
 		// 地址页显式操作带 force：开启时客户端清掉确认保存后的临时隐藏重新显示；
@@ -236,7 +288,13 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 		log.Printf("[地址] deviceId=%s 服务端%s客户端地址输入框", req.ID, map[bool]string{true: "显示", false: "隐藏"}[*req.AddrInput])
 	}
 	if addr != "" {
-		_ = s.St.AddServerAddrChange(store.ServerAddrChange{TenantID: sess.TenantID, DeviceID: req.ID, OldAddr: old, NewAddr: addr, Source: "server", Actor: sess.UserID, CreatedAt: time.Now()})
+		if err := s.St.AddServerAddrChange(store.ServerAddrChange{TenantID: sess.TenantID, DeviceID: req.ID, OldAddr: old, NewAddr: addr, Source: "server", Actor: sess.UserID, CreatedAt: time.Now()}); err != nil {
+			// 期望值已落库但变更记录失败：不审计、不下发、报 500 不假装成功，
+			// 握手仍会按库中新址下发。显隐审计在上方已记（该项本身已落库）。
+			log.Printf("[地址] deviceId=%s 改址变更记录落库失败，未审计未下发: %v", req.ID, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "地址变更记录保存失败", "failed": 1})
+			return
+		}
 		pruneServerAddrChanges(s.St, sess.TenantID)
 		s.St.Audit("device.server_addr", map[string]any{"deviceId": req.ID, "old": old, "new": addr})
 		log.Printf("[地址] deviceId=%s 服务端修改连接地址：%q -> %q", req.ID, old, addr)

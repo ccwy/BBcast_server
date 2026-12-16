@@ -178,7 +178,9 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	d.SetCaps(resolveCaps(s.rtcEnabled(), hello))
 	s.H.Register(d)
 	d.StartWriter()
-	s.St.SetDeviceOnline(dev.ID, true, time.Now())
+	if err := s.St.SetDeviceOnline(dev.ID, true, time.Now()); err != nil {
+		log.Printf("[设备] deviceId=%s 上线状态落库失败: %v", dev.ID, err)
+	}
 	s.St.Audit("device.online", map[string]any{"deviceId": dev.ID})
 
 	// 应用层身份校验：用服务端私钥对设备随机数(hello.nonce)签名，随 welcome 下发；设备用内置公钥验签。
@@ -248,7 +250,9 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		// 仅当当前注册的仍是本连接才注销并标离线：设备已重连时新连接已替换
 		// 本连接，旧连接的延迟清理不得把新连接踢下线或误标离线。
 		if s.H.UnregisterIfSame(dev.ID, d) {
-			s.St.SetDeviceOnline(dev.ID, false, time.Now())
+			if err := s.St.SetDeviceOnline(dev.ID, false, time.Now()); err != nil {
+				log.Printf("[设备] deviceId=%s 离线状态落库失败: %v", dev.ID, err)
+			}
 			s.St.Audit("device.offline", map[string]any{"deviceId": dev.ID})
 		}
 	}()
@@ -430,7 +434,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				log.Printf("[推送] 设备回报 status=%q push=%q device=%s reason=%q", ps.Status, ps.PushID, dev.ID, ps.Reason)
-				s.St.UpdatePush(ps.PushID, func(p *store.PushRecord) {
+				if err := s.St.UpdatePush(ps.PushID, func(p *store.PushRecord) {
 					if p.DeviceID != d.ID || p.TenantID != d.TenantID {
 						return
 					}
@@ -438,10 +442,13 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 					if ps.Reason != "" {
 						p.Note = ps.Reason
 					}
-				})
-				s.St.Audit("push.status", map[string]any{
-					"pushId": ps.PushID, "status": ps.Status, "deviceId": dev.ID,
-				})
+				}); err != nil {
+					log.Printf("[推送] 设备回报状态落库失败 push=%s，未审计: %v", ps.PushID, err)
+				} else {
+					s.St.Audit("push.status", map[string]any{
+						"pushId": ps.PushID, "status": ps.Status, "deviceId": dev.ID,
+					})
+				}
 				// 推送状态变化后立刻刷新浏览器，避免安装记录一直显示“排队中”直到下一次状态上报
 				if dc, ok := s.H.Get(d.ID); ok {
 					if st := dc.State(); st != nil {
@@ -517,7 +524,10 @@ func (s *Server) replayPendingPushes(d *hub.DeviceConn) {
 		if !ok {
 			continue
 		}
-		s.St.UpdatePush(p.ID, func(r *store.PushRecord) { r.Status = store.PushUploaded })
+		if err := s.St.UpdatePush(p.ID, func(r *store.PushRecord) { r.Status = store.PushUploaded }); err != nil {
+			log.Printf("[推送] 补偿下发前状态落库失败 name=%s push=%s，未下发: %v", p.Name, p.ID, err)
+			continue
+		}
 		d.Send(map[string]any{
 			"t": "artifact", "artifactId": art.ID, "pushId": p.ID,
 			"url": "/dl/" + art.ID, "sha256": art.SHA256, "size": art.Size, "name": p.Name, "silent": p.Silent,
@@ -785,7 +795,7 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 			desired0 = dev.Name
 		}
 		if dev.NamePending && reported != "" && reported == desired0 {
-			_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+			if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) {
 				if dv.Revoked || !dv.NamePending {
 					return
 				}
@@ -798,7 +808,9 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 					dv.NameDesired = curDesired
 					dv.NamePending = false
 				}
-			})
+			}); err != nil {
+				logx.Debugf("[设备] %s 名称确认落库失败，下一帧重试: %v", deviceID, err)
+			}
 			if nd, ok := s.St.DeviceByID(deviceID); ok {
 				dev = nd
 			}
@@ -815,7 +827,7 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		if (brand != "" && brand != dev.Brand) || (model != "" && model != dev.Model) ||
 			(system != "" && system != dev.System) || (arch != "" && arch != dev.Arch) ||
 			(appVer != "" && appVer != dev.AppVer) {
-			_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+			if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) {
 				if dv.Revoked {
 					return
 				}
@@ -834,7 +846,9 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 				if appVer != "" {
 					dv.AppVer = appVer
 				}
-			})
+			}); err != nil {
+				logx.Debugf("[设备] %s 设备资料落库失败，下一帧重试: %v", deviceID, err)
+			}
 			if nd, ok := s.St.DeviceByID(deviceID); ok {
 				dev = nd
 			}
@@ -847,15 +861,21 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		} else if dev.ServerAddr != addr && addrChangeAllowed(deviceID, time.Now()) {
 			old := dev.ServerAddr
 			applied := false
-			_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+			if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) {
 				if dv.Revoked {
 					return
 				}
+				old = dv.ServerAddr
 				dv.ServerAddr = addr
 				applied = true
-			})
+			}); err != nil {
+				applied = false
+				logx.Debugf("[地址] deviceId=%s 客户端上报地址落库失败，下一帧重试: %v", deviceID, err)
+			}
 			if applied {
-				_ = s.St.AddServerAddrChange(store.ServerAddrChange{TenantID: dev.TenantID, DeviceID: deviceID, OldAddr: old, NewAddr: addr, Source: "client", CreatedAt: time.Now()})
+				if err := s.St.AddServerAddrChange(store.ServerAddrChange{TenantID: dev.TenantID, DeviceID: deviceID, OldAddr: old, NewAddr: addr, Source: "client", CreatedAt: time.Now()}); err != nil {
+					log.Printf("[地址] deviceId=%s 客户端上报地址变更记录落库失败: %v", deviceID, err)
+				}
 				pruneServerAddrChanges(s.St, dev.TenantID)
 				log.Printf("[地址] deviceId=%s 客户端上报地址变更：%q -> %q", deviceID, old, addr)
 			}
@@ -877,7 +897,7 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 				(!cur.WatchdogsPending && store.EncodeWatchdogs(store.MergeWatchdogs(desired0, reported)) == cur.Watchdogs))
 		if ok && !cur.Revoked && !noop {
 			applied := ""
-			_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+			if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) {
 				if dv.Revoked {
 					return
 				}
@@ -897,7 +917,10 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 				dv.Watchdogs = enc
 				dv.WatchdogsPending = false
 				applied = enc
-			})
+			}); err != nil {
+				applied = ""
+				logx.Debugf("[设备] %s 看门狗开关落库失败，下一帧重试: %v", deviceID, err)
+			}
 			if applied != "" {
 				logx.Debugf("[设备] %s 看门狗开关已入库：%s", deviceID, applied)
 			}

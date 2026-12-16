@@ -144,18 +144,33 @@ func (s *Server) handleCertPick(w http.ResponseWriter, r *http.Request, sess *au
 		return
 	}
 	if req.All {
-		total, sent, offline := 0, 0, 0
+		// 逐台落库：失败（落库错误/并发吊销）不审计、不下发、不计 sent/offline。
+		// 全局部分失败继续其余设备，最后整体 500 带计数，已成功不回滚；
+		// 全局快照后被吊销的台剔除计数，不算失败（同看门狗接口）。
+		total, sent, offline, failed := 0, 0, 0, 0
 		for _, d := range s.St.DevicesByTenant(sess.TenantID) {
 			if d.Revoked {
 				continue
 			}
 			total++
-			_ = s.St.UpdateDevice(d.ID, func(dv *store.Device) {
-				if !dv.Revoked {
-					dv.CertPickSet = true
-					dv.CertPickShow = *req.CertPick
+			applied := false
+			err := s.St.UpdateDevice(d.ID, func(dv *store.Device) {
+				if dv.Revoked {
+					return
 				}
+				dv.CertPickSet = true
+				dv.CertPickShow = *req.CertPick
+				applied = true
 			})
+			if err != nil || !applied {
+				if err == nil {
+					total-- // 全局快照后被吊销/删除：目标已不存在，剔除
+					continue
+				}
+				failed++
+				log.Printf("[证书] deviceId=%s 证书选择框显隐落库失败，未审计未下发: %v", d.ID, err)
+				continue
+			}
 			s.St.Audit("device.cert_pick", map[string]any{"deviceId": d.ID, "show": *req.CertPick, "all": true})
 			if dc, online := s.H.Get(d.ID); online && dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"certPick": *req.CertPick, "certPickForce": true}}) == nil {
 				sent++
@@ -163,9 +178,13 @@ func (s *Server) handleCertPick(w http.ResponseWriter, r *http.Request, sess *au
 				offline++
 			}
 		}
-		log.Printf("[证书] 全局%s客户端证书选择框：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台", map[bool]string{true: "显示", false: "隐藏"}[*req.CertPick], total, sent, offline)
+		log.Printf("[证书] 全局%s客户端证书选择框：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台，失败 %d 台", map[bool]string{true: "显示", false: "隐藏"}[*req.CertPick], total, sent, offline, failed)
+		if failed > 0 {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "证书选择框显隐保存失败", "total": total, "sentCount": sent, "offline": offline, "failed": failed})
+			return
+		}
 		out := s.certStatus(sess)
-		out["total"], out["sentCount"], out["offline"] = total, sent, offline
+		out["total"], out["sentCount"], out["offline"], out["failed"] = total, sent, offline, 0
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": out})
 		return
 	}
@@ -174,7 +193,24 @@ func (s *Server) handleCertPick(w http.ResponseWriter, r *http.Request, sess *au
 		writeErr(w, http.StatusNotFound, "unknown device")
 		return
 	}
-	_ = s.St.UpdateDevice(req.ID, func(dv *store.Device) { dv.CertPickSet = true; dv.CertPickShow = *req.CertPick })
+	applied := false
+	if err := s.St.UpdateDevice(req.ID, func(dv *store.Device) {
+		if dv.Revoked {
+			return
+		}
+		dv.CertPickSet = true
+		dv.CertPickShow = *req.CertPick
+		applied = true
+	}); err != nil || !applied {
+		// 落库失败/并发吊销：不审计、不下发、不报成功（同看门狗接口）
+		log.Printf("[证书] deviceId=%s 证书选择框显隐落库失败，未审计未下发: err=%v applied=%v", req.ID, err, applied)
+		if err == nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "reason": "unknown device", "failed": 1})
+		} else {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "reason": "证书选择框显隐保存失败", "failed": 1})
+		}
+		return
+	}
 	s.St.Audit("device.cert_pick", map[string]any{"deviceId": req.ID, "show": *req.CertPick})
 	log.Printf("[证书] deviceId=%s 服务端%s客户端证书选择框", req.ID, map[bool]string{true: "显示", false: "隐藏"}[*req.CertPick])
 	sent := false

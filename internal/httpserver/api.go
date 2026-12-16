@@ -1200,13 +1200,28 @@ func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *
 	}
 	now := time.Now()
 	ids := make([]string, 0, len(req.Files))
+	rollback := func() {
+		for _, pid := range ids {
+			_ = s.St.DeletePush(pid)
+		}
+	}
 	for _, f := range req.Files {
 		pid := store.NewID()
-		s.St.CreatePush(store.PushRecord{ID: pid, TenantID: sess.TenantID, DeviceID: id, Name: f.Name, Size: f.Size, Status: store.PushPending, Silent: req.Silent, CreatedAt: now})
+		if err := s.St.CreatePush(store.PushRecord{ID: pid, TenantID: sess.TenantID, DeviceID: id, Name: f.Name, Size: f.Size, Status: store.PushPending, Silent: req.Silent, CreatedAt: now}); err != nil {
+			rollback()
+			log.Printf("[推送] 创建推送记录失败 name=%s: %v", f.Name, err)
+			writeErr(w, http.StatusInternalServerError, "创建推送记录失败")
+			return
+		}
 		ids = append(ids, pid)
 	}
 	for _, pid := range ids {
-		s.St.UpdatePush(pid, func(p *store.PushRecord) { p.Status = store.PushQueued })
+		if err := s.St.UpdatePush(pid, func(p *store.PushRecord) { p.Status = store.PushQueued }); err != nil {
+			rollback()
+			log.Printf("[推送] 推送记录入队落库失败 push=%s: %v", pid, err)
+			writeErr(w, http.StatusInternalServerError, "创建推送记录失败")
+			return
+		}
 	}
 	// 让网页立刻看到新记录，不依赖设备下一次 state 上报
 	s.fanoutDeviceState(id, sess.TenantID)
@@ -1282,8 +1297,12 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 	case "open":
 		s.pushAction(w, r, rec, "push_open")
 	case "cancel":
+		if err := s.St.UpdatePush(rec.ID, func(p *store.PushRecord) { p.Status = store.PushCanceled }); err != nil {
+			log.Printf("[推送] 取消推送落库失败 push=%s，未下发取消: %v", rec.ID, err)
+			writeErr(w, http.StatusInternalServerError, "取消推送保存失败")
+			return
+		}
 		os.Remove(pushPartPath(rec.ID))
-		s.St.UpdatePush(rec.ID, func(p *store.PushRecord) { p.Status = store.PushCanceled })
 		s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_cancel", "args": map[string]any{"artifactId": rec.ArtifactID}})
 		writeJSON(w, http.StatusOK, map[string]any{})
 	case "retry":
@@ -1388,10 +1407,12 @@ func pushPartPath(id string) string { return relayTmpPath("bbcast-push-" + id + 
 
 // failPush 把推送记录标记为失败并立即刷新网页，避免异常时长期停留在“排队中”。
 func (s *Server) failPush(rec store.PushRecord, note string) {
-	s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
+	if err := s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
 		p.Status = store.PushFailed
 		p.Note = note
-	})
+	}); err != nil {
+		log.Printf("[推送] 标记失败落库失败 push=%s: %v", rec.ID, err)
+	}
 	s.fanoutDeviceState(rec.DeviceID, rec.TenantID)
 	log.Printf("[推送] 失败 name=%s push=%s：%s", rec.Name, rec.ID, note)
 }
@@ -1404,12 +1425,23 @@ func (s *Server) completePushUpload(w http.ResponseWriter, rec store.PushRecord,
 		ID: store.NewID(), TenantID: sess.TenantID, SHA256: sha, Size: size, Name: rec.Name,
 		Pkg: pkg, VerName: ver, CreatedAt: time.Now(), CreatedBy: sess.UserID, Persisted: persist,
 	}
-	s.St.CreateArtifact(art)
-	s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
+	if err := s.St.CreateArtifact(art); err != nil {
+		s.failPush(rec, "登记制品失败："+err.Error())
+		writeErr(w, http.StatusInternalServerError, "登记制品失败")
+		return
+	}
+	if err := s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
 		p.ArtifactID = art.ID
 		p.Size = size
 		p.Status = store.PushUploaded
-	})
+	}); err != nil {
+		// 推送记录未更新：不下发设备（否则记录状态与设备下载脱节），
+		// 清理刚登记的无引用制品，标记失败并报 500 不假装成功。
+		s.prunePushArtifacts([]string{art.ID})
+		s.failPush(rec, "更新推送记录失败："+err.Error())
+		writeErr(w, http.StatusInternalServerError, "更新推送记录失败")
+		return
+	}
 	s.H.SendFrame(rec.DeviceID, map[string]any{
 		"t": "artifact", "artifactId": art.ID, "pushId": rec.ID, "url": "/dl/" + art.ID,
 		"sha256": sha, "size": size, "name": rec.Name, "silent": rec.Silent,
@@ -1468,8 +1500,12 @@ func (s *Server) handlePushesClear(w http.ResponseWriter, r *http.Request, sess 
 }
 
 func (s *Server) handlePushDelete(w http.ResponseWriter, r *http.Request, rec store.PushRecord) {
+	if err := s.St.DeletePush(rec.ID); err != nil {
+		log.Printf("[推送] 删除推送记录失败 push=%s，未下发删除: %v", rec.ID, err)
+		writeErr(w, http.StatusInternalServerError, "删除推送记录失败")
+		return
+	}
 	s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_delete", "args": map[string]any{"pushId": rec.ID, "artifactId": rec.ArtifactID}})
-	s.St.DeletePush(rec.ID)
 	s.prunePushArtifacts([]string{rec.ArtifactID})
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
@@ -1489,11 +1525,15 @@ func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec sto
 		return
 	}
 	pid := store.NewID()
-	s.St.CreatePush(store.PushRecord{
+	if err := s.St.CreatePush(store.PushRecord{
 		ID: pid, TenantID: rec.TenantID, DeviceID: rec.DeviceID,
 		ArtifactID: rec.ArtifactID, Name: rec.Name, Size: art.Size, Silent: rec.Silent,
 		Status: store.PushUploaded, CreatedAt: time.Now(),
-	})
+	}); err != nil {
+		log.Printf("[推送] 重试创建推送记录失败 name=%s，未下发: %v", rec.Name, err)
+		writeErr(w, http.StatusInternalServerError, "创建推送记录失败")
+		return
+	}
 	s.H.SendFrame(rec.DeviceID, map[string]any{
 		"t": "artifact", "artifactId": art.ID, "pushId": pid,
 		"url": "/dl/" + art.ID, "sha256": art.SHA256, "size": art.Size, "name": rec.Name, "silent": rec.Silent,
@@ -1517,9 +1557,13 @@ func (s *Server) handleEnrollCodes(w http.ResponseWriter, r *http.Request, sess 
 		return
 	}
 	exp := time.Now().Add(10 * time.Minute)
-	s.St.CreateEnrollCode(store.EnrollCode{
+	if err := s.St.CreateEnrollCode(store.EnrollCode{
 		CodeHash: auth.HashEnrollCode(code), TenantID: sess.TenantID, ExpiresAt: exp, CreatedAt: time.Now(),
-	})
+	}); err != nil {
+		log.Printf("[入网码] 保存入网码失败，未审计未下发: %v", err)
+		writeErr(w, http.StatusInternalServerError, "保存入网码失败")
+		return
+	}
 	s.St.Audit("enrollcode.create", map[string]any{"tenantId": sess.TenantID})
 	writeJSON(w, http.StatusOK, map[string]any{"code": code, "expiresAt": exp})
 }
@@ -1605,7 +1649,12 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "设备已被吊销，请联系管理员")
 			return
 		}
-		s.St.UpdateDevice(exist.ID, func(d *store.Device) {
+		applied := false
+		if err := s.St.UpdateDevice(exist.ID, func(d *store.Device) {
+			if d.Revoked {
+				return
+			}
+			applied = true
 			// 设备资料以数据库为准：已改过的名称不被重新入网覆盖
 			if d.Name == "" {
 				d.Name = name
@@ -1624,7 +1673,15 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 				d.Watchdogs = store.EncodeWatchdogs(req.Watchdogs)
 			}
 			d.LastSeen = now
-		})
+		}); err != nil || !applied {
+			log.Printf("[入网] 已知设备资料更新落库失败 deviceId=%s: err=%v applied=%v", exist.ID, err, applied)
+			if err == nil {
+				writeErr(w, http.StatusForbidden, "设备已被吊销，请联系管理员")
+			} else {
+				writeErr(w, http.StatusInternalServerError, "更新设备资料失败")
+			}
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"deviceId": exist.ID, "reused": true})
 		return
 	}
