@@ -237,11 +237,14 @@ var (
 )
 
 // DeliverPendingNotify 设备上线后按发送顺序推送离线期间的待发通知（agent 上线回调注入）。
+// 推送删除墓碑重发不在此（见函数内注释，已并入握手同步序列）。
 // 投递失败（又掉线/超时/设备拒绝）保留待发等下次上线，不静默丢弃；
 // 设备已确认但响应丢失时下次上线会重投，可能重复弹窗（至少一次投递）。
 func (s *Server) DeliverPendingNotify(deviceID string) {
-	// 上线先重发推送删除墓碑（删除帧当时丢失的补偿，客户端幂等）
-	s.replayDeletedPushes(deviceID)
+	// 推送删除墓碑不在此重发：已并入 agent 握手同步序列
+	// （OnReplayPushes -> ReplayDeletedPushes，push_sync_done 标记帧
+	// 之前同步入队）。此处是无序 goroutine，标记后迟到的 push_delete
+	// 会破坏客户端「标记后无迟到 delete」的保证。
 	notifyDeliverMu.Lock()
 	if notifyDelivering[deviceID] {
 		notifyDeliverMu.Unlock()

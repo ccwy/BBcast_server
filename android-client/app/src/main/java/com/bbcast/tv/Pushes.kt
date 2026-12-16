@@ -60,8 +60,9 @@ object Pushes {
         @Volatile var cancelled: Boolean = false,
         /** root 静默安装的 su 进程，取消时尽力销毁（pm 子进程可能已脱离，属尽力而为） */
         @Volatile var rootProc: Process? = null,
-        /** 静默安装线程是否仍在跑：取消后线程未结束前不启动下一个，避免双 root 安装并行 */
-        @Volatile var silentRunning: Boolean = false,
+        /** 进程重启恢复的 WAITING：等服务端上线重发取消/删除补偿（push_sync_done）后才放行，
+         *  防离线期间已取消/删除的推送在重连补偿到达前先装完。只在内存，重启重新标记 */
+        var held: Boolean = false,
     )
 
     /** 网页和主界面看到的一条记录；TvState 靠 data class 的相等判断有没有变化 */
@@ -94,13 +95,24 @@ object Pushes {
     /** 同一时间只弹一个接收确认 */
     private var confirming = false
     /** 已取消/删除的 pushId 墓碑：取消帧先于下载完成到达、本地尚无记录时，
-     *  后到的 acceptDownloaded 直接放弃，不进安装（与 ArtifactPuller 墓碑双保险） */
+     *  后到的 acceptDownloaded 直接放弃，不进安装（与 ArtifactPuller 墓碑双保险）。
+     *  随 pushes.json 持久化，进程重启后恢复的 WAITING 命中墓碑直接取消不装 */
     private val cancelledIds = LinkedHashSet<String>()
+
+    /** 正在跑的静默安装线程数（commitNext 启动前 ++，线程 finally -- 后推进队列）。
+     *  与 list 无关：删除/clear 把记录移出 list 也不解除串行门，防双 root 安装并行 */
+    private var silentInstallRunning = 0
 
     private fun noteCancelled(id: String) {
         if (id.isEmpty()) return
-        cancelledIds.add(id)
-        while (cancelledIds.size > 200) cancelledIds.remove(cancelledIds.first())
+        synchronized(this) {
+            cancelledIds.add(id)
+            while (cancelledIds.size > 200) cancelledIds.remove(cancelledIds.first())
+            // init 前调用（墓碑先到）时 file/app 未初始化，只记内存，init 合并后随 save 落盘
+            if (::file.isInitialized && ::app.isInitialized) {
+                runCatching { save() }.onFailure { Diag.log("[推送] 取消墓碑落盘失败：$it") }
+            }
+        }
     }
     /** 运行期发现系统 CONFIRM_INSTALL 无法启动时置 true，后续直接走 ACTION_VIEW 回退 */
     @Volatile private var sessionConfirmBroken = false
@@ -131,18 +143,40 @@ object Pushes {
             dir.listFiles()?.forEach { it.delete() }
             return
         }
-        val arr = JSONArray(file.readText())
+        // 新格式 {"pushes":[...],"cancelled":[...]}；旧格式是裸 JSONArray，无墓碑
+        val text = file.readText()
+        val arr: JSONArray
+        if (text.trimStart().startsWith("{")) {
+            val root = JSONObject(text)
+            arr = root.optJSONArray("pushes") ?: JSONArray()
+            val tomb = root.optJSONArray("cancelled")
+            if (tomb != null) for (i in 0 until tomb.length()) {
+                val id = tomb.optString(i)
+                if (id.isNotEmpty()) cancelledIds.add(id)
+            }
+            while (cancelledIds.size > 200) cancelledIds.remove(cancelledIds.first())
+        } else {
+            arr = JSONArray(text)
+        }
         val installer = ctx.packageManager.packageInstaller
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val p = Push(o.getString("id"), o.getString("name"), o.getLong("size"), o.getString("from"), o.getLong("time"),
                 Status.valueOf(o.getString("status")), loadNote(o), o.getString("pkg"), o.getLong("version"), o.getInt("session"),
-                silent = o.optBoolean("silent", false))
-            when (p.status) {
-                // 进程退出（设备重启、BB Cast 被强行停止）时还没传完，不能一直停在“推送中”
-                Status.CONFIRMING, Status.QUEUED, Status.UPLOADING -> fail(p, Msg(R.string.push_interrupted))
+                silent = o.optBoolean("silent", false),
+                cancelled = o.optBoolean("cancelled", false) || o.getString("id") in cancelledIds)
+            when {
+                // 已取消/删除（墓碑或记录标记）：未装完的直接取消，不进安装、不等同步
+                p.cancelled && p.status != Status.INSTALLED && p.status != Status.FAILED -> {
+                    if (p.session >= 0) runCatching { installer.abandonSession(p.session) }
+                    p.session = -1
+                    fail(p, Msg(R.string.push_cancelled))
+                    Diag.log("[推送] 恢复记录已取消，不安装 ${p.name} push=${p.id}")
+                }
+                p.status == Status.CONFIRMING || p.status == Status.QUEUED || p.status == Status.UPLOADING ->
+                    fail(p, Msg(R.string.push_interrupted))
                 // 安装 BB Cast 自己时，进程会在安装过程中被结束；重新启动后按已安装的版本和更新时间判断结果
-                Status.WAITING, Status.INSTALLING -> try {
+                p.status == Status.WAITING || p.status == Status.INSTALLING -> try {
                     val sessionAlive = p.session >= 0 && installer.getSessionInfo(p.session) != null
                     when {
                         !sessionAlive && p.status == Status.INSTALLING ->
@@ -165,8 +199,31 @@ object Pushes {
         }
         val keep = list.filter { it.status == Status.WAITING }.mapTo(HashSet()) { "${it.id}.apk" }
         dir.listFiles()?.filter { it.name !in keep }?.forEach { it.delete() }
+        // 恢复的 WAITING 先扣住：离线期间服务端取消/删除的补偿要等上线重发，
+        // 收到 push_sync_done 才放行，防 root 静默在补偿到达前装完。
+        // 未配置服务端没有补偿来源，直接放行。
+        val waiting = list.filter { it.status == Status.WAITING }
+        if (waiting.isNotEmpty()) {
+            if (ServerConfig.isConfigured(ctx)) {
+                waiting.forEach { it.held = true }
+                Diag.log("[推送] 恢复 ${waiting.size} 条等待安装，等待服务端同步取消/删除补偿后继续")
+            } else {
+                Diag.log("[推送] 恢复 ${waiting.size} 条等待安装，未配置服务端，直接继续安装")
+            }
+        }
         save()
-        if (list.any { it.status == Status.WAITING }) commitNext()
+        if (waiting.isNotEmpty()) commitNext()
+    }
+
+    /** 服务端上线补偿发完（push_sync_done）：释放 init 扣住的恢复 WAITING 并推进队列 */
+    @Synchronized
+    fun releaseRecovered() {
+        val released = list.count { it.held && it.status == Status.WAITING }
+        list.forEach { it.held = false }
+        if (released > 0) {
+            Diag.log("[推送] 服务端推送同步完成，释放 $released 条恢复的等待安装")
+            commitNext()
+        }
     }
 
     /** 最新的 20 条，附带“能否打开”；备注按 ctx 的语言 */
@@ -322,11 +379,12 @@ object Pushes {
      */
     @Synchronized
     private fun commitNext() {
-        // 被取消的静默线程还没结束：等它收尾时再推进，不并行装下一个
-        if (list.any { it.cancelled && it.silentRunning }) { changed(); return }
+        // 静默安装线程还没结束（哪怕记录已被删除/clear 移出 list）：等它 finally 收尾再推进，不并行双 root
+        if (silentInstallRunning > 0) { changed(); return }
         var installing = list.firstOrNull { it.status == Status.INSTALLING }
         while (installing == null) {
-            val next = list.lastOrNull { it.status == Status.WAITING } ?: break
+            // held 是重启恢复、等服务端同步补偿的 WAITING，不启动；新到的非 held 不受其阻塞
+            val next = list.lastOrNull { it.status == Status.WAITING && !it.held } ?: break
             if (next.cancelled) { fail(next, Msg(R.string.push_cancelled)); continue }
             if (next.silent || rootMayBeAvailable()) {
                 // 静默安装：网页勾选，或设备有 root 时自动静默（给了 root 还弹窗不合理）；
@@ -335,12 +393,24 @@ object Pushes {
                 next.note = Msg(R.string.push_silent_installing)
                 report(next, "INSTALLING")
                 installing = next
-                next.silentRunning = true
-                thread {
-                    try { runSilentInstall(next) } finally {
-                        next.silentRunning = false
-                        commitNext()
+                // 线程启动前先占串行门：runSilentInstall 内部的 commitNext 被门挡住，
+                // 由 finally 减计数后再 commitNext 推进，不丢推进也不并行。
+                // startSilentSession 提交会话后记录仍 INSTALLING，finally 的 commitNext
+                // 见 INSTALLING 不重复启动，等会话回调推进。
+                silentInstallRunning++
+                try {
+                    thread {
+                        try { runSilentInstall(next) } finally {
+                            synchronized(this@Pushes) { silentInstallRunning-- }
+                            commitNext()
+                        }
                     }
+                } catch (e: Exception) {
+                    silentInstallRunning--
+                    installing = null
+                    Diag.log("[推送] 静默安装线程启动失败 ${next.name}：$e")
+                    fail(next, Msg(R.string.push_install_failed, "${e.message}"))
+                    continue
                 }
                 break
             }
@@ -383,7 +453,8 @@ object Pushes {
             }
         }
         // 用户在安装确认页按了主页键：系统不会回传结果，后面的一直排着（模拟器实测）。有新的排上来时把那个确认页再弹出来
-        val hasWaiting = list.any { it.status == Status.WAITING }
+        // held 的恢复 WAITING 还没放行，不算排队中，不触发重弹
+        val hasWaiting = list.any { it.status == Status.WAITING && !it.held }
         if (hasWaiting && installing != null && BbAccessibilityService.instance?.foregroundPackage?.contains("installer", ignoreCase = true) != true) {
             val confirm = confirms[installing.session]
             if (confirm != null) {
@@ -837,12 +908,16 @@ object Pushes {
 
     private fun save() {
         while (list.size > 50) list.removeAt(list.size - 1)
-        file.writeText(JSONArray(list.map {
-            JSONObject().put("id", it.id).put("name", it.name).put("size", it.size).put("from", it.from).put("time", it.time)
-                .put("status", it.status.name).put("noteKey", app.resources.getResourceEntryName(it.note.id))
-                .put("silent", it.silent)
-                .put("noteArgs", JSONArray(it.note.args.map { a -> a.toString() })).put("pkg", it.pkg).put("version", it.version).put("session", it.session)
-        }).toString())
+        // {"pushes":[...],"cancelled":[墓碑]}；init 兼容旧裸 JSONArray 读取
+        file.writeText(JSONObject()
+            .put("pushes", JSONArray(list.map {
+                JSONObject().put("id", it.id).put("name", it.name).put("size", it.size).put("from", it.from).put("time", it.time)
+                    .put("status", it.status.name).put("noteKey", app.resources.getResourceEntryName(it.note.id))
+                    .put("silent", it.silent).put("cancelled", it.cancelled)
+                    .put("noteArgs", JSONArray(it.note.args.map { a -> a.toString() })).put("pkg", it.pkg).put("version", it.version).put("session", it.session)
+            }))
+            .put("cancelled", JSONArray(cancelledIds.toList()))
+            .toString())
     }
 }
 

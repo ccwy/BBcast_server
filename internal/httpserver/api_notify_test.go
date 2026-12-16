@@ -258,3 +258,76 @@ func TestNotifySendMultiDevice(t *testing.T) {
 		t.Fatalf("无效设备请求不应发送任何通知: %d -> %d", before, after)
 	}
 }
+
+// 删除墓碑重发已并入握手同步序列：DeliverPendingNotify（无序
+// goroutine）不得再发 push_delete（标记帧后迟到 delete 破坏客户端
+// 保证）；ReplayDeletedPushes 单独调用仍正常重发墓碑。
+func TestDeliverPendingNotifyNoPushDelete(t *testing.T) {
+	resetSentNotify(t)
+	s, sess := notifyTestServer(t, true)
+	if w := postNotify(t, s, sess, `{"body":"待发一条","popup":true,"bar":false}`); w.Code != http.StatusOK {
+		t.Fatalf("离线发送失败 %d %s", w.Code, w.Body.String())
+	}
+	s.noteDeletedPush("d1", "push-deleted", "art-1")
+
+	connCh := make(chan *websocket.Conn, 1)
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err == nil {
+			connCh <- c
+		}
+	}))
+	defer wsSrv.Close()
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(wsSrv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	dc := hub.NewDeviceConn("d1", "t1", "127.0.0.1", <-connCh)
+	dc.StartWriter()
+	s.H.Register(dc)
+	defer dc.Close()
+
+	ops := make(chan string, 8)
+	go func() {
+		for {
+			var frame struct {
+				ReqID string `json:"reqId"`
+				Op    string `json:"op"`
+			}
+			if err := client.ReadJSON(&frame); err != nil {
+				return
+			}
+			ops <- frame.Op
+			if frame.ReqID != "" {
+				dc.Resolve(frame.ReqID, hub.Result{OK: true})
+			}
+		}
+	}()
+
+	s.DeliverPendingNotify("d1")
+	select {
+	case op := <-ops:
+		if op != "notify_show" {
+			t.Fatalf("DeliverPendingNotify 应只发 notify_show，实际先收到 %s", op)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("待发通知未投递")
+	}
+	// 给无序重发留出暴露窗口：不应再有 push_delete
+	select {
+	case op := <-ops:
+		t.Fatalf("DeliverPendingNotify 不应再发 %s（墓碑已并入握手同步序列）", op)
+	case <-time.After(300 * time.Millisecond):
+	}
+	// 握手同步序列的导出入口仍重发墓碑
+	s.ReplayDeletedPushes("d1")
+	select {
+	case op := <-ops:
+		if op != "push_delete" {
+			t.Fatalf("ReplayDeletedPushes 应发 push_delete，实际 %s", op)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReplayDeletedPushes 未重发墓碑")
+	}
+}

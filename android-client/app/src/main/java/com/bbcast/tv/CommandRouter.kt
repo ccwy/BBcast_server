@@ -369,6 +369,12 @@ object CommandRouter {
                     Pushes.deleteServerPush(args.optString("pushId"))
                     true to JSONObject()
                 }
+                "push_sync_done" -> {
+                    // 上线取消/删除补偿发完，放行重启恢复扣住的 WAITING。
+                    // WS 路径在 AgentService.onCommand 按帧序 inline 处理，这里兜底其他入口
+                    Pushes.releaseRecovered()
+                    true to JSONObject()
+                }
                 "pushes_clear" -> {
                     Pushes.clear()
                     true to JSONObject()

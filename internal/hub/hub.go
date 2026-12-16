@@ -144,7 +144,8 @@ func (d *DeviceConn) SendRaw(b []byte) error {
 // SendTimeout 带超时入队：队列满（设备慢读/假死，写协程卡在 10 秒写截止里）
 // 时最多等 timeout 就返回 ErrTimeout，不无限阻塞调用方。cfg 下发持每设备
 // cfg 锁入队、改名持全局 renameMu 入队，一台慢读设备不能拖住其全部 cfg
-// 与全局操作后续设备。超时丢弃的 cfg 靠 Pending+重连握手同步，不假装送达；
+// 与全局操作后续设备。超时未入队的 cfg 由 agent 退避重试补发
+// （见 agent.deliverCfgLocked），不假装送达；
 // 连接本身由写协程写截止到期后关闭、客户端重连恢复。
 func (d *DeviceConn) SendTimeout(v any, timeout time.Duration) error {
 	b, err := json.Marshal(v)

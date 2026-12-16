@@ -97,8 +97,11 @@ func (s *Server) noteDeletedPush(deviceID, pushID, artifactID string) {
 	s.deletedPushes[deviceID] = kept
 }
 
-// replayDeletedPushes 设备上线重发删除墓碑（客户端幂等）。
-func (s *Server) replayDeletedPushes(deviceID string) {
+// ReplayDeletedPushes 设备上线重发删除墓碑（客户端幂等）。由 agent
+// 握手同步序列经 OnReplayPushes 同步调用：push_cancel 补偿之后、
+// push_sync_done 标记帧之前全部入队（见 agent.Server.OnReplayPushes）。
+// 只做 SendFrame 入队、不等设备响应，可在 Serve 读循环开始前同步执行。
+func (s *Server) ReplayDeletedPushes(deviceID string) {
 	s.deletedPushMu.Lock()
 	list := append([]deletedPush(nil), s.deletedPushes[deviceID]...)
 	s.deletedPushMu.Unlock()

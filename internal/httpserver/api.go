@@ -1138,7 +1138,8 @@ func pushArtifactIDs(pushes []store.PushRecord) []string {
 	return ids
 }
 
-// handleDeviceDelete 删除设备：在线则断开，并在同一操作里吊销该设备公钥。
+// handleDeviceDelete 删除设备：先落库吊销该设备公钥，成功后在线则断开
+// （顺序理由见下方 DeleteDevice 处注释）。
 // 设备行保留为墓碑，前端列表通过 revoked 过滤，不再出现。
 // 待发指令随删除一并清理：落库部分（推送排队/期望值/地址）在 DeleteDevice
 // 事务内，内存部分（通知待发队列/弹窗设置/换证确认/采集守卫/上传租约与
@@ -1165,11 +1166,17 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	artIDs := pushArtifactIDs(s.St.PushesByDevice(req.ID))
-	s.H.Unregister(req.ID) // 在线则断开
+	// 先落库吊销、成功后再断开，顺序不可反：先断开后落库的窗口内
+	// 设备重连握手（尚未吊销）注册成功，随后落库吊销但新连接不被关，
+	// 已吊销设备继续被服务。先吊销后：握手侧 Register 后复核吊销
+	// （agent.Serve）兜住竞态——复核在吊销落库后必见 revoked 关连接，
+	// 复核在落库前通过的连接则由下面的 Unregister 关掉。
+	// 落库失败不关连接、不审计、报 500，设备保持原状可重试删除。
 	if err := s.St.DeleteDevice(req.ID); err != nil {
 		writeErr(w, http.StatusInternalServerError, "删除设备失败")
 		return
 	}
+	s.H.Unregister(req.ID) // 在线则断开（吊销已落库，重连握手必被拒）
 	s.prunePushArtifacts(artIDs)
 	pendingNotify := dropPendingNotify(req.ID)
 	dropNotifySettings(req.ID)

@@ -471,17 +471,26 @@ object Adb {
 
     /** 强行停止或进程异常退出会导致无障碍被关闭或标为 Crashed；已授权 ADB 时自动恢复（保留其他已开启的服务） */
     fun enableAccessibility(ctx: Context): String {
-        val me = "${ctx.packageName}/.BbAccessibilityService"
-        val full = "${ctx.packageName}/${BbAccessibilityService::class.java.name}"
-        val others = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            ?.takeUnless { it == "null" }?.split(':')?.filter { it.isNotBlank() && it != me && it != full } ?: emptyList()
-        val withMe = (others + me).joinToString(":")
-        // 设置列表里已有本服务却仍需开启恢复时（如 Crashed services），只写相同值不会触发重绑，先移除再重新写回
-        if (Setup.accessibilitySettingOn(ctx)) {
-            val withoutMe = if (others.isEmpty()) "null" else others.joinToString(":")
-            return run(ctx, "pm grant ${ctx.packageName} android.permission.WRITE_SECURE_SETTINGS; settings put secure enabled_accessibility_services '$withoutMe' && sleep 1 && settings put secure enabled_accessibility_services '$withMe' && settings put secure accessibility_enabled 1")
+        // 移除自身 sleep 期间 setting 必为关闭：置 restoring 标记让看门狗 tick
+        // 跳过手动关判定，防自恢复被误判手动关（与 AgentService 写设置路径同理）。
+        // 移除/写回在一条 shell 命令内完成，中间无判定，不存在先移除再判定的问题。
+        val prevRestoring = AgentService.restoringAccessibility
+        AgentService.restoringAccessibility = true
+        try {
+            val me = "${ctx.packageName}/.BbAccessibilityService"
+            val full = "${ctx.packageName}/${BbAccessibilityService::class.java.name}"
+            val others = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                ?.takeUnless { it == "null" }?.split(':')?.filter { it.isNotBlank() && it != me && it != full } ?: emptyList()
+            val withMe = (others + me).joinToString(":")
+            // 设置列表里已有本服务却仍需开启恢复时（如 Crashed services），只写相同值不会触发重绑，先移除再重新写回
+            if (Setup.accessibilitySettingOn(ctx)) {
+                val withoutMe = if (others.isEmpty()) "null" else others.joinToString(":")
+                return run(ctx, "pm grant ${ctx.packageName} android.permission.WRITE_SECURE_SETTINGS; settings put secure enabled_accessibility_services '$withoutMe' && sleep 1 && settings put secure enabled_accessibility_services '$withMe' && settings put secure accessibility_enabled 1")
+            }
+            return run(ctx, "pm grant ${ctx.packageName} android.permission.WRITE_SECURE_SETTINGS; settings put secure enabled_accessibility_services '$withMe' && settings put secure accessibility_enabled 1")
+        } finally {
+            AgentService.restoringAccessibility = prevRestoring
         }
-        return run(ctx, "pm grant ${ctx.packageName} android.permission.WRITE_SECURE_SETTINGS; settings put secure enabled_accessibility_services '$withMe' && settings put secure accessibility_enabled 1")
     }
 
     /** 增强模式连接：只握手（读设备特性），不执行命令；没授权时设备上会弹“允许调试吗”，最多等 30 秒 */

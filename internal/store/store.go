@@ -756,9 +756,19 @@ func scanPush(sc interface{ Scan(...any) error }) (PushRecord, error) {
 // 旧实现直接逐条写 s.pushes 不持 pushMu，ClearFinishedPushes 运行时与
 // 进度回报/列表轮询并发构成 concurrent map read/write，可致进程 fatal。
 // 换图时保留存活记录的内存下载进度（不落库字段），不清零正在下载的进度。
-func (s *Store) loadPushes() {
-	fresh := make(map[string]PushRecord)
-	for _, p := range s.queryPushes(`SELECT ` + pushCols + ` FROM pushes`) {
+// 查询失败（query/scan/rows.Err 任一）保留旧缓存不换图并记日志、返回
+// false：旧实现失败返回 nil 当零行，缓存被整体清空且无自愈路径
+// （PushByID/列表/上线补偿全瞎）。查询成功但零行才换空图。
+// 启动时旧缓存为空，失败即空缓存起步，靠后续 ClearFinishedPushes
+// 的重读自愈（见其注释）。
+func (s *Store) loadPushes() bool {
+	rows, err := s.queryPushes(`SELECT ` + pushCols + ` FROM pushes`)
+	if err != nil {
+		log.Printf("[推送] 重读推送缓存失败，保留旧缓存（%d 条）: %v", s.pushCacheLen(), err)
+		return false
+	}
+	fresh := make(map[string]PushRecord, len(rows))
+	for _, p := range rows {
 		fresh[p.ID] = p
 	}
 	s.pushMu.Lock()
@@ -770,6 +780,14 @@ func (s *Store) loadPushes() {
 	}
 	s.pushes = fresh
 	s.pushMu.Unlock()
+	return true
+}
+
+// pushCacheLen 仅供 loadPushes 失败日志报旧缓存条数（锁内取长）。
+func (s *Store) pushCacheLen() int {
+	s.pushMu.RLock()
+	defer s.pushMu.RUnlock()
+	return len(s.pushes)
 }
 
 func (s *Store) CreatePush(p PushRecord) error {
@@ -829,39 +847,76 @@ func (s *Store) cachedPushes(match func(PushRecord) bool) []PushRecord {
 	return out
 }
 
-func (s *Store) queryPushes(q string, args ...any) []PushRecord {
+// queryPushes 查询推送记录，失败返回 error 与「成功但零行」严格区分
+// （调用方 loadPushes 据此保留旧缓存）。单行 scan 失败整批失败：
+// 跳过坏行会让该记录从缓存静默消失（部分丢失且无从察觉），整批
+// 失败保留旧缓存至少不丢已知记录，日志指明原因待修库后重读自愈。
+func (s *Store) queryPushes(q string, args ...any) ([]PushRecord, error) {
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	out := make([]PushRecord, 0)
 	for rows.Next() {
-		if p, err := scanPush(rows); err == nil {
-			out = append(out, p)
+		p, err := scanPush(rows)
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, p)
 	}
-	return out
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ClearFinishedPushes 清除某租户已结束（成功/失败/取消）以及超时未响应的推送记录。
 func (s *Store) ClearFinishedPushes(tenant string) int {
 	s.pushWriteMu.Lock()
 	defer s.pushWriteMu.Unlock()
-	staleBefore := timeToMs(time.Now().Add(-10 * time.Minute))
+	staleAt := time.Now().Add(-10 * time.Minute)
 	res, err := s.db.Exec(
 		`DELETE FROM pushes WHERE tenant_id=? AND (status IN (?,?,?) OR (status IN (?,?) AND created_at < ?))`,
-		tenant, PushInstalled, PushFailed, PushCanceled, PushQueued, PushUploaded, staleBefore)
+		tenant, PushInstalled, PushFailed, PushCanceled, PushQueued, PushUploaded, timeToMs(staleAt))
 	if err != nil {
 		return 0
 	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
 		// loadPushes 锁内原子换图（见其注释）；不再先清空再无锁逐条回填。
-		s.loadPushes()
+		if !s.loadPushes() {
+			// DB 已删但重读失败、旧缓存保留：按与 DELETE 相同谓词从
+			// 旧缓存剔除本租户已结束/超时记录兜底，不留已删记录在
+			// 列表/补偿里复活。残余：缓存状态与 DB 不一致的极端情况
+			// （写路径均 write-through，正常不发生）下个别记录可能
+			// 误剔/漏剔，下次重读成功（下一次清理或重启）即自愈。
+			s.pruneFinishedFromCache(tenant, staleAt)
+		}
 		s.loadMeta()
+	} else {
+		// 无可删也重读一次：启动/此前重读失败留下的旧（或空）缓存
+		// 靠管理员点清理自愈，不必等下次有记录可删或重启。
+		s.loadPushes()
 	}
 	return int(n)
+}
+
+// pruneFinishedFromCache loadPushes 失败兜底：按 ClearFinishedPushes
+// 的 DELETE 谓词从旧缓存剔除该租户已结束/超时未响应记录。
+func (s *Store) pruneFinishedFromCache(tenant string, staleAt time.Time) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	for id, p := range s.pushes {
+		if p.TenantID != tenant {
+			continue
+		}
+		finished := p.Status == PushInstalled || p.Status == PushFailed || p.Status == PushCanceled
+		stale := (p.Status == PushQueued || p.Status == PushUploaded) && p.CreatedAt.Before(staleAt)
+		if finished || stale {
+			delete(s.pushes, id)
+		}
+	}
 }
 
 func (s *Store) DeletePush(id string) error {

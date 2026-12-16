@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"bbcast/server/internal/auth"
 	"bbcast/server/internal/hub"
 	"bbcast/server/internal/store"
@@ -179,5 +181,97 @@ func TestDeviceDeleteClearsPendingCommands(t *testing.T) {
 	}
 	if got := st.PushesByDevice("d-keep"); len(got) != 1 {
 		t.Fatalf("其他设备推送记录被误清: %+v", got)
+	}
+}
+
+// registerFakeDevice 真实 WS 对注册一台在线设备，返回连接与客户端。
+func registerFakeDevice(t *testing.T, s *Server, id string) (*hub.DeviceConn, *websocket.Conn) {
+	t.Helper()
+	connCh := make(chan *websocket.Conn, 1)
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err == nil {
+			connCh <- c
+		}
+	}))
+	t.Cleanup(wsSrv.Close)
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(wsSrv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	dc := hub.NewDeviceConn(id, "t1", "127.0.0.1", <-connCh)
+	dc.StartWriter()
+	s.H.Register(dc)
+	t.Cleanup(dc.Close)
+	return dc, client
+}
+
+// 删除在线设备：先落库吊销再断开——删除成功后设备已吊销且连接被关、
+// 注册表无此设备（重连握手必被吊销拒绝，不存在先断开窗口内重连
+// 注册成功后继续被服务的竞态）。
+func TestDeviceDeleteOnlineRevokesAndDisconnects(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateDevice(store.Device{ID: "d-on", TenantID: "t1", Name: "在线机", PubKeyB64: "pk-on"}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st, H: hub.New()}
+	dc, _ := registerFakeDevice(t, s, "d-on")
+
+	w := httptest.NewRecorder()
+	s.handleDeviceDelete(w, httptest.NewRequest(http.MethodPost, "https://example.com/api/device/delete",
+		strings.NewReader(`{"id":"d-on"}`)), &auth.Session{TenantID: "t1", Role: "owner"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("删除在线设备应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+	if d, _ := st.DeviceByID("d-on"); !d.Revoked {
+		t.Fatal("删除后设备应已吊销落库")
+	}
+	if s.H.IsOnline("d-on") {
+		t.Fatal("删除后连接应已注销")
+	}
+	select {
+	case <-dc.Closed():
+	case <-time.After(2 * time.Second):
+		t.Fatal("删除后设备连接应被关闭")
+	}
+}
+
+// DeleteDevice 落库失败：报 500、不关连接、不吊销，设备保持原状可重试。
+func TestDeviceDeletePersistFailureKeepsConnection(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateDevice(store.Device{ID: "d-fail", TenantID: "t1", Name: "失败机", PubKeyB64: "pk-fail"}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st, H: hub.New()}
+	dc, _ := registerFakeDevice(t, s, "d-fail")
+	// 破坏 DeleteDevice 事务首步（DELETE FROM pushes）
+	if _, err := st.DB().Exec(`DROP TABLE pushes`); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s.handleDeviceDelete(w, httptest.NewRequest(http.MethodPost, "https://example.com/api/device/delete",
+		strings.NewReader(`{"id":"d-fail"}`)), &auth.Session{TenantID: "t1", Role: "owner"})
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("落库失败应 500，实际 %d %s", w.Code, w.Body.String())
+	}
+	if d, _ := st.DeviceByID("d-fail"); d.Revoked {
+		t.Fatal("落库失败不应吊销设备")
+	}
+	if !s.H.IsOnline("d-fail") {
+		t.Fatal("落库失败不应断开连接")
+	}
+	select {
+	case <-dc.Closed():
+		t.Fatal("落库失败连接不应被关闭")
+	default:
 	}
 }

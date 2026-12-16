@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -49,6 +50,14 @@ type Server struct {
 	// OnDeviceOnline 设备握手上线后回调（deviceID），供推送离线期间的待发通知等；
 	// 在独立 goroutine 调用，回调内等设备响应不会堵住本会话读循环。
 	OnDeviceOnline func(deviceID string)
+	// OnReplayPushes 握手同步序列回调（deviceID）：Serve 在
+	// replayPendingPushes（push_cancel/补偿下发）之后、push_sync_done
+	// 标记帧之前同步调用，供 httpserver 重发 push_delete 删除墓碑。
+	// 客户端收到标记帧即释放重启恢复的 WAITING 安装，故墓碑必须在此
+	// 标记前全部入队，不能再走 OnDeviceOnline 的无序 goroutine。
+	// 回调在读循环开始前同步执行：只能入队帧（如 hub.SendFrame），
+	// 不得等设备响应、不得长时间阻塞。
+	OnReplayPushes func(deviceID string)
 	// CertTransition 换证过渡链，welcome 携带供离线设备逐环验签换证。
 	CertTransition func() ([]CertStep, bool)
 	// OnCertRotated 客户端确认已保存新证书时回调。
@@ -65,6 +74,42 @@ type Server struct {
 	// 旧快照不会后入队覆盖新值（Pending 卡死竞态根除，见 SendDeviceCfg）。
 	cfgMu    sync.Mutex
 	cfgLocks map[string]*sync.Mutex
+
+	// cfgRetries 每设备至多一个待重试 cfg（入队超时后退避重发，见
+	// scheduleCfgRetryLocked）；cfgRetryMu 只护本表，锁序恒为
+	// 设备 cfg 锁 -> cfgRetryMu，重试回调不得反序持锁。
+	cfgRetryMu sync.Mutex
+	cfgRetries map[string]*cfgRetry
+	// 以下两项仅供测试注入（零值用生产默认：入队超时 2s、退避 5/15/45s）。
+	cfgEnqueueTimeout time.Duration
+	cfgRetryDelays    []time.Duration
+}
+
+// cfgRetry 一台设备待重试的 cfg：extra 为合并后的 force 类标记
+// （期望值本身不缓存，重试时在 cfg 锁内重读 DB 最新期望）；
+// attempt 为下一次重试在退避表中的下标；timer 为 nil 表示重试
+// 回调已触发、正等 cfg 锁或正在尝试（此时新失败只合并 extra，
+// 回调拿到 cfg 锁后按最新 extra 尝试，不另起定时器）。
+type cfgRetry struct {
+	extra   map[string]any
+	attempt int
+	timer   *time.Timer
+}
+
+var defaultCfgRetryDelays = []time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second}
+
+func (s *Server) cfgTimeout() time.Duration {
+	if s.cfgEnqueueTimeout > 0 {
+		return s.cfgEnqueueTimeout
+	}
+	return 2 * time.Second
+}
+
+func (s *Server) cfgDelays() []time.Duration {
+	if len(s.cfgRetryDelays) > 0 {
+		return s.cfgRetryDelays
+	}
+	return defaultCfgRetryDelays
 }
 
 // cfgLock 取（懒建）某设备的 cfg 下发锁。
@@ -95,30 +140,181 @@ func (s *Server) WithCfgLock(deviceID string, fn func()) {
 // force 类标记合并）。管理员改任一开关都走这里发全量而非增量：
 // 增量帧与握手全量帧交错时旧全量会覆盖新值；全量+锁内重读后，
 // 后入队的帧读到的期望必然不旧于先入队帧，竞态根除。
-// 返回是否已入队（离线/已吊销/发送失败=false，期望已落库靠握手同步）。
+// 返回首次尝试是否已入队：true=已入队；false=离线/已吊销，或入队
+// 超时——超时不静默丢弃，后台按 5/15/45s 退避有限次重试（重读最新
+// 期望+保留 force 标记，见 deliverCfgLocked），调用方仍按未送达
+// 计数/展示，不假装成功。离线不排重试（期望已落库靠握手同步，
+// force 标记不落库、离线期间丢失为已知残余）。
 func (s *Server) SendDeviceCfg(deviceID string, extra map[string]any) bool {
 	m := s.cfgLock(deviceID)
 	m.Lock()
 	defer m.Unlock()
+	return s.deliverCfgLocked(deviceID, extra) == cfgSent
+}
+
+// cfgSendResult 一次 cfg 下发尝试的结果分类（决定重试/停止/关连接）。
+type cfgSendResult int
+
+const (
+	cfgSent    cfgSendResult = iota // 已入队
+	cfgTimeout                      // 入队超时（队列满）：排退避重试
+	cfgOffline                      // 设备离线/连接已关：不排新重试
+	cfgRevoked                      // 设备不存在/已吊销：取消待重试，握手侧关连接
+)
+
+// deliverCfgLocked 在设备 cfg 锁内尝试下发全量 cfg，并维护待重试状态。
+// 调用方必须已持该设备 cfg 锁（SendDeviceCfg/握手/重试回调三路共用）：
+//   - 待重试的 force 标记先合并进本次 extra（本次显式标记覆盖同名键），
+//     本次成功即取消待重试——force 随任一后续成功帧送达，不重复重发；
+//   - 入队超时排/合并退避重试（同设备至多一个，见 scheduleCfgRetryLocked）；
+//   - 已吊销取消待重试；离线保留既有待重试到其触发时再判定
+//     （期间重连握手 cfg 会合并 force 送达，仍离线则触发时停止）。
+//
+// 重试帧同样在 cfg 锁内重读 DB 最新期望，故不会与更新的 cfg 乱序
+// 覆盖：后入队帧的期望必然不旧于先入队帧，force 只是标记不带旧值。
+func (s *Server) deliverCfgLocked(deviceID string, extra map[string]any) cfgSendResult {
+	merged := s.pendingCfgExtra(deviceID)
+	for k, v := range extra {
+		merged[k] = v
+	}
+	res := s.attemptCfgLocked(deviceID, merged)
+	switch res {
+	case cfgSent:
+		s.cancelCfgRetryLocked(deviceID)
+	case cfgTimeout:
+		s.scheduleCfgRetryLocked(deviceID, merged)
+	case cfgRevoked:
+		s.cancelCfgRetryLocked(deviceID)
+	case cfgOffline:
+		// 不排新重试、不取消既有（理由见上）。
+	}
+	return res
+}
+
+// attemptCfgLocked 单次尝试：锁内重读最新期望+合并 extra 后带超时入队。
+// 慢读设备队列满时最多拖住本设备 cfg 锁 cfgTimeout()，全局操作逐台
+// 串行时后续设备不被一台拖死。
+func (s *Server) attemptCfgLocked(deviceID string, extra map[string]any) cfgSendResult {
 	dc, online := s.H.Get(deviceID)
 	if !online {
-		return false
+		if dev, ok := s.St.DeviceByID(deviceID); !ok || dev.Revoked {
+			return cfgRevoked
+		}
+		return cfgOffline
 	}
 	data, ok := s.handshakeCfg(deviceID)
 	if !ok {
-		return false
+		return cfgRevoked
 	}
 	for k, v := range extra {
 		data[k] = v
 	}
-	// 锁内入队带超时：慢读设备队列满时最多拖住本设备 cfg 锁 2 秒，
-	// 全局操作逐台串行时后续设备不被一台拖死；超时期望已落库，
-	// Pending 保留、设备重连握手同步。
-	if err := dc.SendTimeout(map[string]any{"t": "cfg", "data": data}, 2*time.Second); err != nil {
+	if err := dc.SendTimeout(map[string]any{"t": "cfg", "data": data}, s.cfgTimeout()); err != nil {
+		if errors.Is(err, hub.ErrTimeout) {
+			log.Printf("[设备] deviceId=%s 下发 cfg 入队超时（期望已落库）", deviceID)
+			return cfgTimeout
+		}
 		log.Printf("[设备] deviceId=%s 下发 cfg 入队失败（%v），期望已落库待重连同步", deviceID, err)
-		return false
+		return cfgOffline
 	}
-	return true
+	logx.Debugf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", deviceID, data["diag"])
+	return cfgSent
+}
+
+// pendingCfgExtra 取待重试合并的 force 标记副本（无待重试返回空表）。
+// 调用方须持设备 cfg 锁（锁序 cfg 锁 -> cfgRetryMu）。
+func (s *Server) pendingCfgExtra(deviceID string) map[string]any {
+	s.cfgRetryMu.Lock()
+	defer s.cfgRetryMu.Unlock()
+	out := make(map[string]any)
+	if st, ok := s.cfgRetries[deviceID]; ok {
+		for k, v := range st.extra {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// scheduleCfgRetryLocked 入队超时后排退避重试：同设备已有待重试只
+// 合并 extra（新标记覆盖同名键）、保留原退避进度与定时器，不重置
+// 延迟防重试风暴；回调已触发等 cfg 锁时（timer=nil）同样只合并，
+// 回调随后按最新 extra 尝试。调用方须持设备 cfg 锁。
+func (s *Server) scheduleCfgRetryLocked(deviceID string, extra map[string]any) {
+	s.cfgRetryMu.Lock()
+	defer s.cfgRetryMu.Unlock()
+	if s.cfgRetries == nil {
+		s.cfgRetries = make(map[string]*cfgRetry)
+	}
+	if st, ok := s.cfgRetries[deviceID]; ok {
+		for k, v := range extra {
+			st.extra[k] = v
+		}
+		return
+	}
+	st := &cfgRetry{extra: make(map[string]any, len(extra))}
+	for k, v := range extra {
+		st.extra[k] = v
+	}
+	s.cfgRetries[deviceID] = st
+	st.timer = time.AfterFunc(s.cfgDelays()[0], func() { s.retryCfg(deviceID, st) })
+}
+
+// cancelCfgRetryLocked 取消待重试（cfg 已成功入队或设备已吊销）。
+// 定时器已触发正等 cfg 锁时 Stop 返回 false，回调拿到锁后凭状态
+// 对象身份比对发现已被取消、直接退出。调用方须持设备 cfg 锁。
+func (s *Server) cancelCfgRetryLocked(deviceID string) {
+	s.cfgRetryMu.Lock()
+	defer s.cfgRetryMu.Unlock()
+	if st, ok := s.cfgRetries[deviceID]; ok {
+		if st.timer != nil {
+			st.timer.Stop()
+		}
+		delete(s.cfgRetries, deviceID)
+	}
+}
+
+// retryCfg 退避重试回调：拿 cfg 锁后先确认待重试状态仍是自己
+// （期间成功下发/吊销已取消则退出），再按最新合并 extra 重读期望
+// 尝试；仍超时则推进退避，退避表耗尽放弃（期望已落库，靠下次
+// 管理员操作或重连握手同步）；离线/吊销即停，不再排。
+func (s *Server) retryCfg(deviceID string, st *cfgRetry) {
+	m := s.cfgLock(deviceID)
+	m.Lock()
+	defer m.Unlock()
+	s.cfgRetryMu.Lock()
+	cur, ok := s.cfgRetries[deviceID]
+	if !ok || cur != st {
+		s.cfgRetryMu.Unlock()
+		return
+	}
+	st.timer = nil
+	extra := make(map[string]any, len(st.extra))
+	for k, v := range st.extra {
+		extra[k] = v
+	}
+	s.cfgRetryMu.Unlock()
+
+	switch s.attemptCfgLocked(deviceID, extra) {
+	case cfgSent:
+		s.cancelCfgRetryLocked(deviceID)
+		log.Printf("[设备] deviceId=%s cfg 退避重试下发成功", deviceID)
+	case cfgTimeout:
+		s.cfgRetryMu.Lock()
+		if cur, ok := s.cfgRetries[deviceID]; ok && cur == st {
+			st.attempt++
+			if delays := s.cfgDelays(); st.attempt < len(delays) {
+				st.timer = time.AfterFunc(delays[st.attempt], func() { s.retryCfg(deviceID, st) })
+				s.cfgRetryMu.Unlock()
+				return
+			}
+			delete(s.cfgRetries, deviceID)
+		}
+		s.cfgRetryMu.Unlock()
+		log.Printf("[设备] deviceId=%s cfg 退避重试耗尽仍入队超时，放弃重试（期望已落库待下次操作/重连同步）", deviceID)
+	default: // cfgOffline / cfgRevoked
+		s.cancelCfgRetryLocked(deviceID)
+		log.Printf("[设备] deviceId=%s 设备离线/已吊销，停止 cfg 退避重试", deviceID)
+	}
 }
 
 // rtcEnabled 服务端 WebRTC 是否启用（全局环境变量开关，见 config.EffectiveRTC）。
@@ -297,19 +493,14 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	// 不能用验签前读的 dev 旧快照：握手窗口内管理员改了开关，设备应用旧值、
 	// 上报与新期望不一致、Pending 不清且服务端不再重发，会一直卡住。
 	// cfg 在设备 cfg 锁内重读+入队，与管理员改开关的 SendDeviceCfg 串行，
-	// 旧快照不会后入队覆盖管理员新值。锁内发现已吊销则关连接不继续服务。
+	// 旧快照不会后入队覆盖管理员新值。入队超时与 SendDeviceCfg 同走
+	// 退避重试（deliverCfgLocked），连接不断也能补发，不再静默丢弃；
+	// 此前待重试的 force 标记一并合并进握手 cfg 送达。锁内发现已
+	// 吊销则关连接不继续服务；离线（连接已被新连接替换/注销）不关
+	// 本会话的后续流程，读循环随连接关闭自然退出。
 	cfgOK := false
 	s.WithCfgLock(dev.ID, func() {
-		data, ok := s.handshakeCfg(dev.ID)
-		if !ok {
-			return
-		}
-		cfgOK = true
-		if err := d.SendTimeout(map[string]any{"t": "cfg", "data": data}, 2*time.Second); err != nil {
-			log.Printf("[设备] deviceId=%s 下发配置失败: %v", dev.ID, err)
-		} else {
-			logx.Debugf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", dev.ID, data["diag"])
-		}
+		cfgOK = s.deliverCfgLocked(dev.ID, nil) != cfgRevoked
 	})
 	if !cfgOK {
 		log.Printf("[设备] deviceId=%s 握手期间设备已被删除/吊销，关闭连接", dev.ID)
@@ -318,8 +509,19 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线（传输=WSS/TLS）", dev.ID, dev.Name, ip)
+	// 握手推送同步序列（同连接 FIFO 入队，顺序即线序）：先补偿重发
+	// push_cancel/未完成安装包，再同步回调重发 push_delete 删除墓碑，
+	// 全部入队后发 push_sync_done 标记帧——客户端据此释放重启恢复的
+	// WAITING 安装，标记后的迟到 delete 会破坏该保证，故墓碑不得再
+	// 走 OnDeviceOnline 无序 goroutine。无回调时也发标记帧。
 	// 设备断线期间可能错过了安装包下发：上线后立即补偿重发，避免安装记录一直停在“排队中”
 	s.replayPendingPushes(d)
+	if s.OnReplayPushes != nil {
+		s.OnReplayPushes(dev.ID)
+	}
+	if err := d.Send(map[string]any{"t": "cmd", "op": "push_sync_done", "args": map[string]any{}}); err != nil {
+		log.Printf("[设备] deviceId=%s 下发 push_sync_done 失败: %v", dev.ID, err)
+	}
 	// 离线期间存的待发通知上线推送；welcome/cfg 已先入队，cmd 排在其后，
 	// 客户端验签通过前丢弃指令的规则不受影响。回调等设备响应，必须异步。
 	if s.OnDeviceOnline != nil {

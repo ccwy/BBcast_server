@@ -291,6 +291,33 @@ class AgentService : Service() {
                 }
 
                 override fun onCommand(op: String, args: JSONObject, reqId: String) {
+                    // 推送取消/删除/同步完成必须按帧序处理：上线补偿先重发
+                    // push_cancel/push_delete 墓碑、再发 push_sync_done 放行恢复的
+                    // WAITING，launch 协程乱序会让放行跑到取消前面。三个 op 都是
+                    // 快速 synchronized 操作（ArtifactPuller.cancel 只记墓碑+断 Call，
+                    // 不阻塞），在 WS 读线程 inline 执行；异常不许冒泡杀读循环。
+                    if (op == "push_cancel" || op == "push_delete" || op == "push_sync_done") {
+                        try {
+                            when (op) {
+                                "push_cancel" -> {
+                                    ArtifactPuller.cancel(args.optString("pushId"))
+                                    Pushes.cancelServerPush(args.optString("pushId"))
+                                }
+                                "push_delete" -> {
+                                    ArtifactPuller.cancel(args.optString("pushId"))
+                                    Pushes.deleteServerPush(args.optString("pushId"))
+                                }
+                                else -> Pushes.releaseRecovered()
+                            }
+                            if (reqId.isNotEmpty()) client?.sendResult(reqId, true, JSONObject())
+                        } catch (e: Exception) {
+                            Diag.log("[推送] $op 处理失败：${e.javaClass.simpleName} ${e.message}")
+                            if (reqId.isNotEmpty()) {
+                                client?.sendResult(reqId, false, JSONObject().put("reason", e.message ?: op))
+                            }
+                        }
+                        return
+                    }
                     scope.launch {
                         val c2 = client ?: return@launch
                         val (ok, data) = CommandRouter.handle(this@AgentService, c2, op, args)
@@ -633,6 +660,9 @@ class AgentService : Service() {
             a11yNextAttemptAt = 0L
             return
         }
+        // 恢复进行中（含 Crashed 先移除自身 sleep 的窗口）设置里必然是关闭态，
+        // 此时做手动关判定会把自恢复误判成手动关、永久停用：恢复期间整轮跳过
+        if (restoringAccessibility) return
         val prefs = getSharedPreferences("bbcast", MODE_PRIVATE)
         if (!prefs.getBoolean("accessibilityEver", false)) return
         if (prefs.getBoolean("accessibilityUserOff", false)) return
@@ -691,12 +721,18 @@ class AgentService : Service() {
         }.start()
     }
 
-    /** 恢复线程写前复核：看门狗开、未手动关、判定窗内未手动关才继续写 */
-    private fun a11yRestoreStillWanted(): Boolean {
+    /**
+     * 恢复线程复核：看门狗开、未手动关才继续写。
+     * [checkManualWindow]=true 是写前复核，查手动关判定窗；
+     * false 是 Crashed 路径已移除自身后的复核——此时 setting 必然关闭，
+     * 查判定窗会把自恢复误判成手动关并写 userOff 永久停用，只查开关与标记。
+     */
+    private fun a11yRestoreStillWanted(checkManualWindow: Boolean = true): Boolean {
         if (!Watchdogs.enabled(this, Watchdogs.ACCESSIBILITY)) return false
         val prefs = getSharedPreferences("bbcast", MODE_PRIVATE)
         if (!prefs.getBoolean("accessibilityEver", false)) return false
         if (prefs.getBoolean("accessibilityUserOff", false)) return false
+        if (!checkManualWindow) return true
         val openedWhileOn = prefs.getLong(A11Y_OPENED_WHILE_ON_AT, 0L)
         if (openedWhileOn != 0L) {
             val ageMs = System.currentTimeMillis() - openedWhileOn
@@ -725,7 +761,8 @@ class AgentService : Service() {
             android.provider.Settings.Secure.putString(contentResolver,
                 android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, othersNow().joinToString(":"))
             Thread.sleep(1000)
-            if (!a11yRestoreStillWanted()) return
+            // 已移除自身，setting 必为关闭：复核只看开关/userOff，不查判定窗，防自误判手动关
+            if (!a11yRestoreStillWanted(checkManualWindow = false)) return
         }
         val ok = android.provider.Settings.Secure.putString(contentResolver,
             android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,

@@ -202,3 +202,95 @@ func TestClearFinishedPushesConcurrent(t *testing.T) {
 		t.Fatalf("清除后应剩 1 条，实际 %d", len(got))
 	}
 }
+
+// loadPushes 查询失败保留旧缓存不换图；查询成功零行才换空图。
+// 旧实现失败返回 nil 当零行，缓存整体清空且不自愈。
+func TestLoadPushesFailureKeepsCache(t *testing.T) {
+	st := newTestStore(t)
+	if err := st.CreatePush(PushRecord{ID: "push-keep", TenantID: "t1", DeviceID: "dev-1", Name: "a.apk", Status: PushDownloading, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	// 破坏查询（删列）：SELECT pushCols 失败
+	if _, err := st.db.Exec(`ALTER TABLE pushes DROP COLUMN note`); err != nil {
+		t.Skipf("当前 SQLite 不支持 DROP COLUMN: %v", err)
+	}
+	if st.loadPushes() {
+		t.Fatal("查询失败 loadPushes 应返回 false")
+	}
+	if p, ok := st.PushByID("push-keep"); !ok || p.Status != PushDownloading {
+		t.Fatalf("查询失败应保留旧缓存: %+v ok=%v", p, ok)
+	}
+	if got := st.PushesByDevice("dev-1"); len(got) != 1 {
+		t.Fatalf("查询失败后列表应仍有旧记录，实际 %d 条", len(got))
+	}
+}
+
+// 查询成功但零行：换空图（与失败严格区分）。
+func TestLoadPushesZeroRowsClearsCache(t *testing.T) {
+	st := newTestStore(t)
+	if err := st.CreatePush(PushRecord{ID: "push-gone", TenantID: "t1", DeviceID: "dev-1", Name: "a.apk", Status: PushInstalled, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`DELETE FROM pushes`); err != nil {
+		t.Fatal(err)
+	}
+	if !st.loadPushes() {
+		t.Fatal("零行查询成功 loadPushes 应返回 true")
+	}
+	if _, ok := st.PushByID("push-gone"); ok {
+		t.Fatal("零行成功应换空图，旧记录不应残留")
+	}
+}
+
+// 单行 scan 失败整批失败保留旧缓存，不跳过坏行部分丢失。
+func TestLoadPushesScanFailureKeepsCache(t *testing.T) {
+	st := newTestStore(t)
+	if err := st.CreatePush(PushRecord{ID: "push-good", TenantID: "t1", DeviceID: "dev-1", Name: "a.apk", Status: PushQueued, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	// size 写非数字文本：scan 进 int64 失败
+	if _, err := st.db.Exec(`INSERT INTO pushes(id,tenant_id,device_id,artifact_id,name,size,status,note,silent,created_at)
+		VALUES('push-bad','t1','dev-1','','b.apk','not-a-number','QUEUED','',0,?)`, timeToMs(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if st.loadPushes() {
+		t.Fatal("scan 失败 loadPushes 应整批返回 false")
+	}
+	if _, ok := st.PushByID("push-good"); !ok {
+		t.Fatal("scan 失败应保留旧缓存好记录")
+	}
+}
+
+// ClearFinishedPushes：DB 删除成功但重读失败时，按同谓词从旧缓存
+// 兜底剔除已删记录，存活记录保留；不留已删记录复活。
+func TestClearFinishedPushesReloadFailurePrunesCache(t *testing.T) {
+	st := newTestStore(t)
+	now := time.Now()
+	for _, rec := range []PushRecord{
+		{ID: "push-fin", TenantID: "t1", DeviceID: "dev-1", Name: "a.apk", Status: PushInstalled, CreatedAt: now},
+		{ID: "push-stale", TenantID: "t1", DeviceID: "dev-1", Name: "b.apk", Status: PushQueued, CreatedAt: now.Add(-time.Hour)},
+		{ID: "push-live", TenantID: "t1", DeviceID: "dev-1", Name: "c.apk", Status: PushDownloading, CreatedAt: now},
+		{ID: "push-other", TenantID: "t2", DeviceID: "dev-2", Name: "d.apk", Status: PushInstalled, CreatedAt: now},
+	} {
+		if err := st.CreatePush(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 删 note 列：DELETE 谓词不涉及 note 可成功，SELECT pushCols 失败
+	if _, err := st.db.Exec(`ALTER TABLE pushes DROP COLUMN note`); err != nil {
+		t.Skipf("当前 SQLite 不支持 DROP COLUMN: %v", err)
+	}
+	if n := st.ClearFinishedPushes("t1"); n != 2 {
+		t.Fatalf("应清除 2 条（已结束+超时），实际 %d", n)
+	}
+	for _, id := range []string{"push-fin", "push-stale"} {
+		if _, ok := st.PushByID(id); ok {
+			t.Fatalf("重读失败兜底应剔除已删记录 %s", id)
+		}
+	}
+	for _, id := range []string{"push-live", "push-other"} {
+		if _, ok := st.PushByID(id); !ok {
+			t.Fatalf("存活/他租户记录不应被兜底误删 %s", id)
+		}
+	}
+}
