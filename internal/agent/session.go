@@ -1138,7 +1138,9 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 	m["peers"] = peers
 
 	// Merge server-side push records (filtered by device) with device's push list.
-	// Server records are authoritative; device data supplements with action/size/time.
+	// Server records are authoritative; device data supplements with action/size.
+	// time 只认服务端 CreatedAt：设备 time 是下载完成建记录时刻，与服务端
+	// 创建时刻差几秒，WS 状态与 /api/pushes 轮询两源交替会让安装时间秒数跳动。
 	serverPushes := st.PushesByDevice(excludeDeviceID)
 	devicePushMap := make(map[string]map[string]any)
 	if existing, ok := m["pushes"].([]any); ok {
@@ -1181,16 +1183,13 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 			"loaded":            sp.Loaded,
 			"speed":             sp.Speed,
 		}
-		// Device may have richer data (action, actual size, install time)
+		// Device may have richer data (action, actual size)
 		if dp, ok := devicePushMap[sp.ID]; ok {
 			if v, ok := dp["action"]; ok {
 				entry["action"] = v
 			}
 			if v, ok := dp["size"]; ok && positiveSize(v) {
 				entry["size"] = v
-			}
-			if v, ok := dp["time"]; ok {
-				entry["time"] = v
 			}
 		}
 		mergedPushes = append(mergedPushes, entry)
