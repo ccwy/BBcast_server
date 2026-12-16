@@ -17,13 +17,20 @@ import kotlinx.coroutines.launch
  *
  * 按需门控（省电）：状态帧只在有人看时才有消费者。前端打开页面或
  * 服务端调用 /api/state 时，服务端下发 state_watch 租约（见服务端
- * state_watch.go），租约内每 2 秒密集上报全帧；无需求不上报——不查
- * 权限清单、不组装、不发包，服务端内存缓存无人读时不白耗电。
+ * state_watch.go），租约内每 2 秒密集上报；无需求不上报——不组装
+ * 状态帧、不采 DevStatus、不发包，服务端内存缓存无人读时不白耗电。
  * 租约到期未续自动停，服务端下发 on=false 立即停。
  * 例外（服务端调用的回显）：上线首帧、cfg/命令后的 publishNow 照常
  * 立即上报一帧，不受租约门控。连接保活靠独立 15 秒心跳帧。
- * 权限变化日志在密集上报期间逐轮对比记录；无人看期间的变化在下次
- * 打开页面首帧对比时补记（日志时刻为发现时刻）。
+ * 绝大部分状态不落库、前端打开才读实时值，故按租约上报即可；少数
+ * 需落库的关键配置（诊断入口、看门狗、开机自启、设备名、连接地址、
+ * 地址/证书显隐）变化时正常上报一帧全量，不等前端打开，服务端据此
+ * 写库。检测靠 2 秒本地签名对比，未连接时保留待报、连上后补发。
+ * 权限变化日志与上报解耦：无论有无租约、是否连接，每 2 秒只在本机
+ * 对比权限清单并写诊断日志（本地文件），不发网络帧。这样无人看时
+ * 本地开关开后又关回也能逐次留痕，下次有人看时随日志分片带出；
+ * 代价是保留 2 秒一次的本地清单查询（无射频/JSON/DevStatus 开销）。
+ * 2 秒内开后立即关回仍可能漏记，ADB/虚拟屏/无线调试另有 6 秒防抖。
  */
 object StatePublisher {
     private const val CHECK_MS = 2_000L
@@ -43,12 +50,14 @@ object StatePublisher {
 
     private var job: Job? = null
     private var lastLogSeq = -1L
+    /** 已成功上报的落库关键配置签名；null=尚未上报过（连上后先报一帧） */
+    private var lastPersistedSig: String? = null
     /** 上一帧发给的连接：换连接（重连）后服务端无日志缓存，首帧必须带日志 */
     private var lastSentClient: AgentClient? = null
 
     /**
      * 上一次的权限快照（id -> "granted|detailCode"）：系统设置类权限没有统一广播，
-     * 靠密集上报期间每 2 秒对比发现是否刚被开启/关闭。权限状态只在内存里对比、上报服务端内存，
+     * 靠每 2 秒本地对比发现是否刚被开启/关闭（与有无上报需求无关）。权限状态只在内存里对比、上报服务端内存，
      * 不落盘；进程重启后重新建基线。
      */
     private val lastPerms = HashMap<String, String>()
@@ -70,28 +79,96 @@ object StatePublisher {
         // 服务重启（自升级拉起等）后首帧必须带完整日志：清掉上一轮的已报标记，
         // 否则 seq 没变就省略 logs，网页只能看到旧连接留下的日志。
         lastLogSeq = -1L
+        lastPersistedSig = null
         watchUntilMs = 0L
         watchScopes = emptySet()
         lastSentClient = null
         job = scope.launch(Dispatchers.Default) {
             while (isActive) {
-                sendOnce(ctx, clientProvider(), force = false)
+                tick(ctx, clientProvider())
                 delay(CHECK_MS)
             }
         }
     }
 
     /** 立即上报一帧（上线/cfg/命令回显/租约开启首帧，不受租约门控） */
-    fun publishNow(ctx: Context, client: AgentClient?) = sendOnce(ctx, client, force = true)
-
-    // 同步串行：定时上报与 publishNow 并发时，慢的那帧可能后发，
-    // 旧日志覆盖服务端新日志。串行后后到的一帧更新，不会倒退。
     @Synchronized
-    private fun sendOnce(ctx: Context, client: AgentClient?, force: Boolean) {
-        // 无需求不上报：连权限清单都不查，2 秒定时器只做一次租约判断。
-        if (!force && !watchActive()) return
+    fun publishNow(ctx: Context, client: AgentClient?) {
+        if (sendOnce(ctx, client, force = true)) {
+            // 全量帧已带落库关键配置，记签名避免 tick 再重复补发；
+            // 签名计算失败则留空，tick 下一轮会再补发一帧
+            lastPersistedSig = runCatching { persistedSignature(ctx) }.getOrNull()
+        }
+    }
+
+    /**
+     * 需落库的关键配置签名：诊断入口、看门狗、开机自启、设备名、
+     * 连接地址、地址/证书显隐。品牌/型号/系统/架构/App 版本为静态
+     * 设备资料，随上线首帧落库，不进签名。其余实时状态不落库，
+     * 只在前端打开页面下发租约时上报。
+     */
+    private fun persistedSignature(ctx: Context): String = listOf(
+        Diag.visible, AutoStart.enabled(ctx), Watchdogs.all(ctx).toString(),
+        TvState.tvName(ctx), ServerConfig.baseUrl(ctx),
+        ServerConfig.addrInputVisible(ctx), ServerConfig.certPickVisible(ctx),
+    ).joinToString("|")
+
+    /**
+     * 2 秒一轮：先保证本地权限变化不漏记，再决定上报。
+     * 落库关键配置变化（或尚未上报过）且已连接：正常上报一帧全量，
+     * 不受租约门控，服务端据此写库；未连接/发送失败不更新签名，
+     * 下一轮重试。无落库变化时才按租约上报实时分片。
+     * 本轮帧本身带权限（全量/live/perms）时由 sendOnce 查一遍共用；
+     * 否则（无租约/未连接/分片不含权限）只做本地对比写诊断日志，
+     * 不组帧不发包。本地对比放在发帧前，logs 分片本轮即可带出新日志。
+     */
+    @Synchronized
+    private fun tick(ctx: Context, client: AgentClient?) {
+        val connected = client?.isConnected() == true
+        // 签名计算异常不能打死 2 秒轮询：本轮按未变化走，下一轮重试
+        val sig = runCatching { persistedSignature(ctx) }.getOrElse {
+            if (!permCheckFailed) {
+                permCheckFailed = true
+                Diag.log("落库配置签名计算出错：$it")
+            }
+            lastPersistedSig ?: ""
+        }
+        val persistedDirty = sig != lastPersistedSig
+        val reporting = watchActive() && connected
+        val frameHasPerms = connected && (persistedDirty ||
+            (reporting && ("live" in watchScopes || "perms" in watchScopes)))
+        if (!frameHasPerms) checkPermChangesLocal(ctx)
+        when {
+            persistedDirty && connected -> {
+                if (sendOnce(ctx, client, force = true)) lastPersistedSig = sig
+            }
+            reporting -> sendOnce(ctx, client, force = false)
+        }
+    }
+
+    /** 本地权限变化检测失败只记一次，恢复后清标记，避免每 2 秒刷屏 */
+    private var permCheckFailed = false
+
+    private fun checkPermChangesLocal(ctx: Context) {
         try {
-            if (client?.isConnected() != true) return
+            logPermChanges(ctx, Perms.list(ctx))
+            permCheckFailed = false
+        } catch (e: Exception) {
+            if (!permCheckFailed) {
+                permCheckFailed = true
+                Diag.log("本地权限变化检测出错：$e")
+            }
+        }
+    }
+
+    // 调用方须持本对象锁（tick/publishNow 已 @Synchronized）：定时上报与
+    // publishNow 并发时，慢的那帧可能后发，旧日志覆盖服务端新日志。
+    // 串行后后到的一帧更新，不会倒退。
+    /** 返回是否真正入队发送成功（落库签名/日志序号只在成功后推进） */
+    private fun sendOnce(ctx: Context, client: AgentClient?, force: Boolean): Boolean {
+        if (!force && !watchActive()) return false
+        try {
+            if (client?.isConnected() != true) return false
             // 按实际使用页面组帧：force（上线/cfg/命令回显）全量；
             // live 全量；pushes 只推送记录；logs/perms 只对应分片。
             // 不查用不到的清单（权限清单二十多项、DevStatus 读 proc/StatFs）。
@@ -132,9 +209,12 @@ object StatePublisher {
             if (client.sendState(j)) {
                 lastSentClient = client
                 if (withLogs) lastLogSeq = logSeq
+                return true
             }
+            return false
         } catch (e: Exception) {
             Diag.log("状态上报出错：$e")
+            return false
         }
     }
 
