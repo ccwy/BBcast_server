@@ -1,6 +1,8 @@
 package com.bbcast.tv
 
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ContentProvider
@@ -13,6 +15,7 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -36,6 +39,9 @@ import kotlin.concurrent.thread
  */
 object Pushes {
     private const val ACTION_CONFIRM_INSTALL = "android.content.pm.action.CONFIRM_INSTALL"
+    private const val INSTALL_CHANNEL = "bbcast_install_confirm"
+    private const val INSTALL_NOTIF_BASE = 0xC000
+    private const val INSTALL_UI_REPOP_MS = 10_000L
 
     /** WAITING：已收完排队等安装；INSTALLING：已拉起系统安装确认页，等待结果 */
     enum class Status { CONFIRMING, QUEUED, UPLOADING, WAITING, INSTALLING, INSTALLED, FAILED }
@@ -56,6 +62,10 @@ object Pushes {
         /** ACTION_VIEW 回退安装启动前该包的 lastUpdateTime（未安装为 -1），用于区分同版本覆盖安装与点击取消 */
         var beforeUpdate: Long = -1,
         var viewShownAt: Long = 0,
+        /** 最近一次请求拉起安装确认界面的时刻（直拉/全屏通知共用，防队列重弹刷屏） */
+        var installUiShownAt: Long = 0,
+        /** 最近一次安装确认是否经通知拉起（后台 BAL 拦截时直拉静默失败） */
+        var installUiViaNotification: Boolean = false,
         /** 静默安装：网页勾选，或设备有 root 时自动；失败回退弹窗并展示原因 */
         var silent: Boolean = false,
         /** 服务端已取消/删除：安装线程/会话回调见此标记不得再装、不得把状态翻回成功 */
@@ -187,6 +197,95 @@ object Pushes {
     @Volatile internal var bridge: InstallBridgeActivity? = null
 
     private fun apkFile(id: String) = File(dir, "$id.apk")
+
+    private fun installNotifId(p: Push): Int = INSTALL_NOTIF_BASE + (p.id.hashCode() and 0x3FF)
+
+    private fun cancelInstallNotification(p: Push) {
+        if (!::app.isInitialized) return
+        runCatching {
+            app.getSystemService(NotificationManager::class.java)?.cancel(installNotifId(p))
+        }
+    }
+
+    internal fun cancelInstallNotification(id: String) {
+        val p = synchronized(this) { list.firstOrNull { it.id == id } } ?: return
+        cancelInstallNotification(p)
+    }
+
+    private fun installBridgeIntent(p: Push, session: Int): Intent =
+        Intent(app, InstallBridgeActivity::class.java)
+            .putExtra("id", p.id)
+            .putExtra("session", session)
+            .setData(Uri.parse("bbcast://install/${p.id}/$session"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
+    /**
+     * 后台拉起安装确认：Android 10+ 无可见窗口时 startActivity 被 BAL
+     * 静默拦截（不抛异常，日志只会停在“交给系统安装”）。改发高优先级
+     * 全屏通知，由系统拉起桥接页（或用户点横幅），桥接页在前台再打开
+     * 系统确认页/ACTION_VIEW 安装器。通知被关时返回 false，调用方直拉兜底。
+     */
+    @Suppress("DEPRECATION") // setPriority 供 Android 7 及以下无渠道时提优先级
+    private fun postInstallNotification(p: Push, session: Int): Boolean {
+        val nm = app.getSystemService(NotificationManager::class.java) ?: return false
+        Notify.ensureChannel(app, INSTALL_CHANNEL, app.getString(R.string.push_install_channel),
+            NotificationManager.IMPORTANCE_HIGH)
+        if (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) {
+            Diag.log("[推送] 安装确认通知不可用：通知权限未授予 ${p.name}")
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= 26 &&
+            nm.getNotificationChannel(INSTALL_CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            Diag.log("[推送] 安装确认通知不可用：通知渠道已关闭 ${p.name}")
+            return false
+        }
+        val pending = PendingIntent.getActivity(
+            app, installNotifId(p), installBridgeIntent(p, session),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val n = Notify.builder(app, INSTALL_CHANNEL)
+            .setContentTitle(app.getString(R.string.push_install_confirm_title, p.name))
+            .setContentText(app.getString(R.string.push_install_confirm_body))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFFE0031.toInt())
+            .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setPriority(Notification.PRIORITY_HIGH)
+            .setContentIntent(pending)
+            .setFullScreenIntent(pending, true)
+            .setAutoCancel(true)
+            .setOngoing(true)
+            .setDefaults(Notification.DEFAULT_ALL)
+            .build()
+        nm.notify(installNotifId(p), n)
+        Diag.log("[推送] 后台安装确认已发全屏通知 ${p.name}（全屏权限=" +
+            (if (Perms.fullScreenIntentGranted(app)) "已授予" else "未授予，点通知确认") + "）")
+        return true
+    }
+
+    /**
+     * 请求拉起安装确认界面：本应用有可见窗口（或 Android 9 及以下）直拉；
+     * 后台走全屏通知桥接。direct 抛异常由调用方处理（会话确认回退
+     * ACTION_VIEW、桥接页启动失败报失败），节流内重复请求视为已请求。
+     */
+    private fun requestInstallUi(p: Push, session: Int, force: Boolean, direct: () -> Unit) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && p.installUiShownAt != 0L && now - p.installUiShownAt < INSTALL_UI_REPOP_MS) return
+        val foreground = Build.VERSION.SDK_INT < 29 || App.hasForegroundActivity()
+        val posted = !foreground && runCatching { postInstallNotification(p, session) }
+            .onFailure { Diag.log("[推送] 安装确认通知发送失败 ${p.name}：$it") }
+            .getOrDefault(false)
+        if (posted) {
+            p.installUiViaNotification = true
+            p.installUiShownAt = now
+            return
+        }
+        if (!foreground) {
+            Diag.log("[推送] 后台无可见窗口且通知不可用，直拉安装确认（可能被系统拦截）${p.name}")
+        }
+        direct()
+        p.installUiViaNotification = false
+        p.installUiShownAt = now
+    }
 
     @Synchronized
     internal fun displayName(fileName: String): String =
@@ -651,7 +750,8 @@ object Pushes {
         // 用户在安装确认页按了主页键：系统不会回传结果，后面的一直排着（模拟器实测）。有新的排上来时把那个确认页再弹出来
         // held 的恢复 WAITING 还没放行，不算排队中，不触发重弹
         val hasWaiting = list.any { it.status == Status.WAITING && !it.held }
-        if (hasWaiting && installing != null && BbAccessibilityService.instance?.foregroundPackage?.contains("installer", ignoreCase = true) != true) {
+        if (hasWaiting && installing != null && BbAccessibilityService.instance != null &&
+            BbAccessibilityService.instance?.foregroundPackage?.contains("installer", ignoreCase = true) != true) {
             val confirm = confirms[installing.session]
             if (confirm != null) {
                 Diag.log("${installing.name} 的安装确认页已被关掉，重新弹出")
@@ -697,7 +797,7 @@ object Pushes {
             val reason = e.message ?: "未知错误"
             Diag.log("[推送] 静默安装失败 ${p.name}：$reason，回退弹窗安装")
             // 静默不可用时不能直接失败结束，回退到系统安装确认页，并把原因展示给用户
-            if (startViewInstall(p)) {
+            if (startViewInstall(p, force = true)) {
                 p.note = Msg(R.string.push_silent_fallback, reason)
                 report(p, "INSTALLING")
             }
@@ -864,7 +964,7 @@ object Pushes {
     }
 
     @Synchronized
-    private fun startViewInstall(p: Push): Boolean {
+    private fun startViewInstall(p: Push, force: Boolean = false): Boolean {
         if (p.cancelled) return false
         val f = apkFile(p.id)
         if (!f.exists()) {
@@ -877,9 +977,9 @@ object Pushes {
         if (p.viewShownAt == 0L) p.beforeUpdate = installedUpdateTime(p.pkg) ?: -1L
         p.viewShownAt = SystemClock.elapsedRealtime()
         return try {
-            app.startActivity(Intent(app, InstallBridgeActivity::class.java)
-                .putExtra("id", p.id)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            requestInstallUi(p, -1, force) {
+                app.startActivity(installBridgeIntent(p, -1))
+            }
             true
         } catch (e: Exception) {
             Diag.log("启动兼容安装桥接页失败 ${p.name}：$e")
@@ -888,7 +988,7 @@ object Pushes {
         }
     }
 
-    private fun startConfirmActivity(p: Push, intent: Intent): Boolean {
+    private fun startConfirmActivity(p: Push, intent: Intent, force: Boolean = false): Boolean {
         if (p.cancelled) {
             confirms.remove(p.session)
             if (p.session >= 0) runCatching { app.packageManager.packageInstaller.abandonSession(p.session) }
@@ -896,21 +996,27 @@ object Pushes {
             commitNext()
             return false
         }
-        return try {
-        app.startActivity(intent)
+        // 先存确认 Intent：后台走全屏通知时桥接页靠它在前台打开确认页；
+        // APK 也保留到终态，确认页启动失败时还能回退 ACTION_VIEW。
         confirms[p.session] = intent
-        // 会话确认页已成功拉起，后续重弹直接复用该 Intent，不再需要缓存 APK
-        apkFile(p.id).delete()
-        true
-    } catch (e: Exception) {
+        return try {
+            requestInstallUi(p, p.session, force) { app.startActivity(intent) }
+            true
+        } catch (e: Exception) {
+            handleConfirmLaunchFailure(p, e)
+        }
+    }
+
+    /** 系统会话确认页启动抛异常（如定制 ROM 缺 CONFIRM_INSTALL）：放弃会话，回退 ACTION_VIEW。 */
+    private fun handleConfirmLaunchFailure(p: Push, e: Exception): Boolean {
         Diag.log("启动系统会话安装确认失败（${p.name}）：$e")
         confirms.remove(p.session)
         sessionConfirmBroken = true
         if (p.session >= 0) try { app.packageManager.packageInstaller.abandonSession(p.session) } catch (_: Exception) {}
         p.session = -1
-        if (apkFile(p.id).exists()) {
+        return if (apkFile(p.id).exists()) {
             Diag.log("回退传统 ACTION_VIEW 安装入口：${p.name}")
-            val ok = startViewInstall(p)
+            val ok = startViewInstall(p, force = true)
             changed()
             if (!ok) commitNext()
             ok
@@ -921,6 +1027,33 @@ object Pushes {
             false
         }
     }
+
+    /**
+     * 全屏通知拉起的桥接页在前台打开系统会话确认页。
+     * 返回 true 表示桥接页可 finish；回退 ACTION_VIEW 复用桥接页时返回 false。
+     */
+    @Synchronized
+    internal fun onBridgeConfirm(activity: Activity, id: String, session: Int): Boolean {
+        val p = list.firstOrNull { it.id == id }
+        if (p != null) cancelInstallNotification(p)
+        if (p == null || p.cancelled || p.status != Status.INSTALLING || p.session != session) {
+            Diag.log("[推送] 安装确认桥接页已失效 id=$id session=$session")
+            return true
+        }
+        val confirm = confirms[session]
+        if (confirm == null) {
+            Diag.log("[推送] 安装确认 Intent 已失效 ${p.name}")
+            return true
+        }
+        return try {
+            activity.startActivity(confirm)
+            p.installUiViaNotification = false
+            p.installUiShownAt = SystemClock.elapsedRealtime()
+            Diag.log("[推送] 桥接页已拉起系统安装确认 ${p.name}")
+            true
+        } catch (e: Exception) {
+            !handleConfirmLaunchFailure(p, e)
+        }
     }
 
     /** 记录上的“安装”：把被关掉的系统安装确认页再弹出来 */
@@ -929,15 +1062,17 @@ object Pushes {
         val p = list.firstOrNull { it.id == id && it.status == Status.INSTALLING } ?: return Msg(R.string.push_not_waiting)
         val confirm = confirms[p.session]
         if (confirm != null) {
-            return if (startConfirmActivity(p, confirm)) {
+            return if (startConfirmActivity(p, confirm, force = true)) {
                 Diag.log("重新弹出 ${p.name} 的安装确认页")
-                Msg(R.string.push_confirm_shown)
+                if (p.installUiViaNotification) Msg(R.string.push_waiting_confirm)
+                else Msg(R.string.push_confirm_shown)
             } else p.note
         }
         if (p.session < 0 && apkFile(p.id).exists()) {
-            return if (startViewInstall(p)) {
+            return if (startViewInstall(p, force = true)) {
                 Diag.log("重新弹出 ${p.name} 的兼容安装确认页")
-                Msg(R.string.push_confirm_shown)
+                if (p.installUiViaNotification) Msg(R.string.push_waiting_confirm)
+                else Msg(R.string.push_confirm_shown)
             } else {
                 changed()
                 commitNext()
@@ -961,6 +1096,17 @@ object Pushes {
             return
         }
         startConfirmActivity(p, intent)
+    }
+
+    @Synchronized
+    internal fun installUiViaNotification(session: Int): Boolean =
+        list.firstOrNull { it.session == session }?.installUiViaNotification == true
+
+    /** 桥接页 ACTION_VIEW 前复核记录仍在等待安装，防进程重启后点旧通知重复安装 */
+    @Synchronized
+    internal fun canLaunchViewInstall(id: String): Boolean {
+        val p = list.firstOrNull { it.id == id } ?: return false
+        return !p.cancelled && p.status == Status.INSTALLING && p.session < 0 && apkFile(p.id).exists()
     }
 
     /** ACTION_VIEW 兼容模式下，收到系统包安装广播时立即更新成功状态（无需等用户退出“已完成/打开”页） */
@@ -1062,6 +1208,7 @@ object Pushes {
      *  已打开的系统确认页/pm install 可能已无法撤销，靠 cancelled 标记保证状态不翻转。 */
     private fun stopInstalling(p: Push) {
         p.cancelled = true
+        cancelInstallNotification(p)
         if (p.session >= 0) {
             confirms.remove(p.session)
             runCatching { app.packageManager.packageInstaller.abandonSession(p.session) }
@@ -1189,6 +1336,7 @@ object Pushes {
         if (p.cancelled || p.status == Status.FAILED) return
         p.status = Status.INSTALLED
         p.note = NO_NOTE
+        cancelInstallNotification(p)
         apkFile(p.id).delete()
         if (p.pkg == app.packageName) {
             val before = p.beforeVersionName.ifEmpty {
@@ -1207,6 +1355,7 @@ object Pushes {
         if (p.status == Status.INSTALLED) return
         p.status = Status.FAILED
         p.note = reason
+        cancelInstallNotification(p)
         apkFile(p.id).delete()
         report(p, "FAILED", Lang.log(reason))
     }
@@ -1294,9 +1443,15 @@ class InstallReceiver : BroadcastReceiver() {
                 return
             }
             Pushes.confirm(session, confirm)
-            // 安装确认页没弹出来时，记录会一直停在“等待安装确认”；2 秒后看一眼前台，记进日志便于排查
+            // 2 秒后看一眼前台便于排查；后台经全屏通知拉起时前台未知属正常，
+            // 以“已发全屏通知/桥接页已拉起”日志为准，不再只报前台未知。
             Handler(Looper.getMainLooper()).postDelayed({
-                Diag.log("安装确认页：前台 ${BbAccessibilityService.instance?.foregroundPackage ?: "未知（无障碍未开启）"}")
+                val fg = BbAccessibilityService.instance?.foregroundPackage ?: "未知（无障碍未开启）"
+                if (Pushes.installUiViaNotification(session)) {
+                    Diag.log("安装确认页：已发全屏通知等待拉起/点按，前台 $fg")
+                } else {
+                    Diag.log("安装确认页：前台 $fg")
+                }
             }, 2000)
         } catch (e: Exception) {
             Diag.log("InstallReceiver 处理安装回调异常：$e")
@@ -1307,12 +1462,18 @@ class InstallReceiver : BroadcastReceiver() {
 /** 透明无界面桥接页：为缺失 CONFIRM_INSTALL 的定制 ROM 拉起 ACTION_VIEW 安装器并在关闭返回后回收状态 */
 class InstallBridgeActivity : Activity() {
     internal var pushId = ""
+    private var session = -1
     private var launched = false
     private var left = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
         pushId = intent.getStringExtra("id") ?: run { finish(); return }
+        session = intent.getIntExtra("session", -1)
         Pushes.bridge = this
     }
 
@@ -1320,6 +1481,7 @@ class InstallBridgeActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         pushId = intent.getStringExtra("id") ?: run { finish(); return }
+        session = intent.getIntExtra("session", -1)
         launched = false
         left = false
     }
@@ -1328,6 +1490,18 @@ class InstallBridgeActivity : Activity() {
         super.onResume()
         if (!launched) {
             launched = true
+            if (session >= 0) {
+                // 全屏通知拉起的桥接页：本页已在前台，再打开系统会话确认页，
+                // 不受后台 BAL 拦截。回退 ACTION_VIEW 复用本页时不 finish。
+                if (Pushes.onBridgeConfirm(this, pushId, session)) finish()
+                return
+            }
+            Pushes.cancelInstallNotification(pushId)
+            if (!Pushes.canLaunchViewInstall(pushId)) {
+                Diag.log("[推送] 兼容安装桥接页已失效 id=$pushId")
+                finish()
+                return
+            }
             val uri = Uri.Builder().scheme("content").authority("$packageName.apk").appendPath("$pushId.apk").build()
             val view = Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, "application/vnd.android.package-archive")

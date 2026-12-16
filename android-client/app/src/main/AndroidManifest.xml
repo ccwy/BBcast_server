@@ -28,6 +28,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 后台推送安装确认：Android 10+ 后台 startActivity 会被 BAL 静默拦截，
+         用全屏通知拉起桥接页再打开系统安装确认；Android 14+ 为特殊访问权限 -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Android 15+ 敏感通知（验证码等）读取：signature|role|development，无弹窗，
          有 ADB 时 appops 自动授予；未声明则授予不生效 -->
     <uses-permission android:name="android.permission.RECEIVE_SENSITIVE_NOTIFICATIONS" tools:ignore="ProtectedPermissions" />

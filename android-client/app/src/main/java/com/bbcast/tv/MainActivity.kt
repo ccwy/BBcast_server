@@ -330,6 +330,18 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 全屏通知（Android 14+ 特殊访问）授权页：后台推送安装确认靠它弹出。 */
+    private fun openFullScreenIntentSettings() {
+        Diag.log("[权限] 打开全屏通知授权")
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                Uri.parse("package:$packageName")))
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+            catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        }
+    }
+
     /** 修改系统设置（WRITE_SETTINGS）授权页。 */
     private fun openWriteSettings() {
         Diag.log("[权限] 打开修改系统设置授权")
@@ -359,6 +371,7 @@ class MainActivity : Activity() {
                 Diag.log("[权限] 打开安装未知来源设置")
                 startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             }
+            "full_screen_intent" -> openFullScreenIntentSettings()
             "accessibility" -> openAccessibilitySettings()
             "screenshot" -> {
                 if (Build.VERSION.SDK_INT >= 30) {
@@ -727,6 +740,11 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 30) {
             small.add(SmallPerm(R.string.perm_unused_app, emptyArray(),
                 Perms.unusedAppDisabled(this), action = { openUnusedAppSettings() }))
+        }
+        // 全屏通知（Android 14+）：后台推送安装确认的弹出通道，点击跳特殊访问设置
+        if (Build.VERSION.SDK_INT >= 34) {
+            small.add(SmallPerm(R.string.perm_full_screen_intent, emptyArray(),
+                Perms.fullScreenIntentGranted(this), action = { openFullScreenIntentSettings() }))
         }
         // 敏感通知读取（Android 15+）：点击有 ADB 自动授予、无 ADB 弹说明跳通知设置
         if (Build.VERSION.SDK_INT >= 35) {

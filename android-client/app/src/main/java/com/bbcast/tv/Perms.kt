@@ -3,6 +3,7 @@ package com.bbcast.tv
 import android.Manifest
 import android.app.Activity
 import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -52,6 +53,19 @@ object Perms {
     /** 安装应用（未知来源）：API26+ 用 canRequestPackageInstalls；更早恒为 true */
     fun installGranted(ctx: Context): Boolean =
         if (Build.VERSION.SDK_INT >= 26) ctx.packageManager.canRequestPackageInstalls() else true
+
+    /**
+     * 全屏通知（后台弹出安装确认）：Android 14+ 是特殊访问权限，
+     * 侧载默认可能已授予，被系统/用户关闭时只能到设置页打开；
+     * 更低版本声明 USE_FULL_SCREEN_INTENT 后即为普通授予。
+     */
+    fun fullScreenIntentGranted(ctx: Context): Boolean = when {
+        Build.VERSION.SDK_INT >= 34 ->
+            ctx.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
+        Build.VERSION.SDK_INT >= 29 ->
+            granted(ctx, "android.permission.USE_FULL_SCREEN_INTENT")
+        else -> true
+    }
 
     /** 截图能力：Android 11+ 依赖无障碍 takeScreenshot；低版本/无障碍不可用时看 ADB 是否已授权。 */
     fun screenshotGranted(ctx: Context): Boolean =
@@ -249,6 +263,11 @@ object Perms {
             items.add(Item("storage", ctx.getString(R.string.perm_storage), storageGranted(ctx), nameRes = R.string.perm_storage))
         }
         items.add(Item("install", ctx.getString(R.string.perm_install), installGranted(ctx), nameRes = R.string.perm_install))
+        // 全屏通知：Android 14+ 才有特殊访问开关；后台推送安装靠它弹出确认页
+        if (Build.VERSION.SDK_INT >= 34) {
+            items.add(Item("full_screen_intent", ctx.getString(R.string.perm_full_screen_intent),
+                fullScreenIntentGranted(ctx), nameRes = R.string.perm_full_screen_intent))
+        }
         items.add(Item("app_list", ctx.getString(R.string.perm_app_list), true, nameRes = R.string.perm_app_list))
         items.add(Item("screen", ctx.getString(R.string.perm_screen_record), ScreenCaptureService.running, nameRes = R.string.perm_screen_record))
         items.add(Item("screenshot", ctx.getString(R.string.perm_screenshot), screenshotGranted(ctx), nameRes = R.string.perm_screenshot))
@@ -355,7 +374,7 @@ object Perms {
 
     private val REQUESTABLE = setOf(
         "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
-        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "root", "virtual_screen", "unused_app",
+        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "full_screen_intent", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "root", "virtual_screen", "unused_app",
     )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */

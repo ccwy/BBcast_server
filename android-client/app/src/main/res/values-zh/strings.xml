@@ -168,6 +168,9 @@
     <string name="push_not_waiting">这条记录不在等待安装</string>
     <string name="push_confirm_expired">安装确认已失效，请重新推送</string>
     <string name="push_confirm_shown">已在设备上弹出安装确认</string>
+    <string name="push_install_confirm_title">安装 %1$s？</string>
+    <string name="push_install_confirm_body">点按确认安装</string>
+    <string name="push_install_channel">安装确认</string>
     <string name="push_downgrade">版本比已安装的旧</string>
     <string name="push_signature">签名冲突，需先卸载旧版</string>
     <string name="push_cancelled_install">已取消安装</string>
@@ -420,6 +423,7 @@
     <string name="virtual_need_adb">虚拟屏·需ADB</string>
     <string name="perm_battery">电池优化白名单</string>
     <string name="perm_install">安装权限</string>
+    <string name="perm_full_screen_intent">全屏通知</string>
     <string name="perm_camera">相机</string>
     <string name="perm_mic">麦克风</string>
     <string name="perm_location">定位</string>

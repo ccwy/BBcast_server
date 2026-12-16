@@ -168,6 +168,9 @@
     <string name="push_not_waiting">This entry isn\'t waiting to install</string>
     <string name="push_confirm_expired">Install confirmation expired; push again</string>
     <string name="push_confirm_shown">Install confirmation shown on the TV</string>
+    <string name="push_install_confirm_title">Install %1$s?</string>
+    <string name="push_install_confirm_body">Tap to confirm installation</string>
+    <string name="push_install_channel">Install confirmation</string>
     <string name="push_downgrade">Older version than the one installed</string>
     <string name="push_signature">Signature conflict; uninstall the old version first</string>
     <string name="push_cancelled_install">Install cancelled</string>
@@ -420,6 +423,7 @@
     <string name="virtual_need_adb">Virtual screen · Needs ADB</string>
     <string name="perm_battery">Battery optimization whitelist</string>
     <string name="perm_install">Install apps</string>
+    <string name="perm_full_screen_intent">Full-screen notifications</string>
     <string name="perm_camera">Camera</string>
     <string name="perm_mic">Microphone</string>
     <string name="perm_location">Location</string>
