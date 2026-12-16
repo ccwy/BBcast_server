@@ -226,7 +226,7 @@ object Pushes {
      * 系统确认页/ACTION_VIEW 安装器。通知被关时返回 false，调用方直拉兜底。
      */
     @Suppress("DEPRECATION") // setPriority 供 Android 7 及以下无渠道时提优先级
-    private fun postInstallNotification(p: Push, session: Int): Boolean {
+    private fun postInstallNotification(p: Push, session: Int, autoClick: Boolean): Boolean {
         val nm = app.getSystemService(NotificationManager::class.java) ?: return false
         Notify.ensureChannel(app, INSTALL_CHANNEL, app.getString(R.string.push_install_channel),
             NotificationManager.IMPORTANCE_HIGH)
@@ -258,13 +258,15 @@ object Pushes {
             .build()
         nm.notify(installNotifId(p), n)
         Diag.log("[推送] 后台安装确认已发全屏通知 ${p.name}（全屏权限=" +
-            (if (Perms.fullScreenIntentGranted(app)) "已授予" else "未授予，点通知确认") + "）")
+            (if (Perms.fullScreenIntentGranted(app)) "已授予" else "未授予，点通知确认") +
+            "，" + (if (autoClick) "拉起后无障碍自动确认" else "手动确认") + "）")
         return true
     }
 
-    /** 弹窗安装兜底：武装无障碍自动确认，只认本次目标应用的安装器弹窗（见 BbAccessibilityService）。 */
-    private fun armInstallAutoClick(p: Push) {
-        if (!Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL)) return
+    /** 弹窗安装兜底：武装无障碍自动确认，只认本次目标应用的安装器弹窗（见 BbAccessibilityService）。
+     *  返回是否已武装（静默安装看门狗关时不武装，弹窗留手动交互）。 */
+    private fun armInstallAutoClick(p: Push): Boolean {
+        if (!Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL)) return false
         val label = runCatching {
             val pm = app.packageManager
             // 新版改名时弹窗显示归档 label，优先归档；解析不到/只回包名时
@@ -277,6 +279,7 @@ object Pushes {
             } ?: p.name.removeSuffix(".apk").trim()
         }.getOrDefault(p.name.removeSuffix(".apk").trim())
         BbAccessibilityService.armInstallAutoClick(p.pkg, label)
+        return true
     }
 
     internal fun armInstallAutoClickById(id: String) {
@@ -285,19 +288,27 @@ object Pushes {
     }
 
     /**
-     * 请求拉起安装确认界面：本应用有可见窗口（或 Android 9 及以下）直拉；
-     * 后台走全屏通知桥接。direct 抛异常由调用方处理（会话确认回退
-     * ACTION_VIEW、桥接页启动失败报失败），节流内重复请求视为已请求。
+     * 请求拉起安装确认界面：本应用有可见窗口、Android 9 及以下、或悬浮窗
+     * 已授予（后台 startActivity 获 BAL 豁免）时直拉确认页真正弹出；
+     * 无悬浮窗的后台走全屏通知桥接（锁屏/息屏系统直接拉起，解锁使用中
+     * 只出横幅点按，Android 13+ 系统设计如此）。direct 抛异常由调用方
+     * 处理（会话确认回退 ACTION_VIEW、桥接页启动失败报失败），节流内
+     * 重复请求视为已请求。回退顺序：ADB/root 静默失败后先武装无障碍
+     * 自动确认（拉起前武装，弹窗一出现即可识别点击）；无障碍未开启/
+     * 未识别时弹窗不消失，悬浮窗直拉的确认页留给用户手动交互确认。
      */
     private fun requestInstallUi(p: Push, session: Int, force: Boolean, direct: () -> Unit) {
-        armInstallAutoClick(p)
+        val armed = armInstallAutoClick(p)
         val now = SystemClock.elapsedRealtime()
         if (!force && p.installUiShownAt != 0L && now - p.installUiShownAt < INSTALL_UI_REPOP_MS) return
-        // 悬浮窗已授予时后台 startActivity 获 BAL 豁免，可直拉确认页真正弹出；
-        // 只靠全屏通知时设备解锁使用中系统只出横幅（Android 13+ 设计如此）
-        val foreground = Build.VERSION.SDK_INT < 29 || App.hasForegroundActivity() ||
-            Perms.overlayGranted(app)
-        val posted = !foreground && runCatching { postInstallNotification(p, session) }
+        // 无障碍服务已绑定才真能自动点；只武装未绑定时按手动交互记日志，
+        // 服务在武装窗内绑定会补排程（onServiceConnected），仍可自动确认。
+        val autoClick = armed && BbAccessibilityService.instance != null
+        val legacy = Build.VERSION.SDK_INT < 29
+        val foreground = App.hasForegroundActivity()
+        val overlay = !legacy && !foreground && Perms.overlayGranted(app)
+        val directLaunch = legacy || foreground || overlay
+        val posted = !directLaunch && runCatching { postInstallNotification(p, session, autoClick) }
             .onFailure { Diag.log("[推送] 安装确认通知发送失败 ${p.name}：$it") }
             .getOrDefault(false)
         if (posted) {
@@ -305,8 +316,11 @@ object Pushes {
             p.installUiShownAt = now
             return
         }
-        if (!foreground) {
-            Diag.log("[推送] 后台无可见窗口且通知不可用，直拉安装确认（可能被系统拦截）${p.name}")
+        if (!directLaunch) {
+            Diag.log("[推送] 后台无悬浮窗且通知不可用，直拉安装确认（可能被系统拦截）${p.name}")
+        } else if (overlay) {
+            Diag.log("[推送] 悬浮窗豁免后台直拉安装确认 ${p.name}（" +
+                (if (autoClick) "无障碍自动确认" else "手动交互确认") + "）")
         }
         direct()
         p.installUiViaNotification = false
@@ -826,7 +840,7 @@ object Pushes {
         } catch (e: Exception) {
             if (p.cancelled) { commitNext(); return }
             val reason = e.message ?: "未知错误"
-            Diag.log("[推送] 静默安装失败 ${p.name}：$reason，回退弹窗安装")
+            Diag.log("[推送] 静默安装失败 ${p.name}：$reason，回退弹窗安装（无障碍自动确认，再不行悬浮窗交互手动确认）")
             // 静默不可用时不能直接失败结束，回退到系统安装确认页，并把原因展示给用户
             if (startViewInstall(p, force = true)) {
                 p.note = Msg(R.string.push_silent_fallback, reason)
