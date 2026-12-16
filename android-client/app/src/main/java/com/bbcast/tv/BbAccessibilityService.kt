@@ -312,6 +312,8 @@ class BbAccessibilityService : AccessibilityService() {
             when (event.eventType) {
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                     foregroundPackage = event.packageName?.toString() ?: ""
+                    // 刚拉起屏幕采集授权时，系统弹窗出现即自动确认（见 tryAutoConfirmScreenConsent）
+                    if (screenConsentArmed()) scheduleScreenConsentAttempts()
                 }
                 AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                     // 记下用户（穿透点按）刚点中/聚焦的输入框，填字时优先用它
@@ -847,7 +849,118 @@ class BbAccessibilityService : AccessibilityService() {
         return best
     }
 
+    // ---------- 屏幕采集授权弹窗自动确认 ----------
+    // 系统弹窗（截图实测文案）：「BB Cast将开始截取您的屏幕上显示的所有内容」
+    // + 复选框「不再显示」+「取消」/「立即开始」。勾上不再显示后，后续授权不再弹此框。
+    // 只在客户端刚拉起采集授权后的短窗口内、且窗口属系统包时才点，避免误点其他弹窗。
+
+    private var screenConsentAttemptsScheduled = false
+
+    private fun scheduleScreenConsentAttempts() {
+        if (screenConsentAttemptsScheduled) return
+        screenConsentAttemptsScheduled = true
+        // 弹窗节点树出现时机不一：延迟重试几次，成功或超时即停
+        for (delayMs in longArrayOf(300, 800, 1500, 3000, 5000)) {
+            mainHandler.postDelayed({
+                if (!screenConsentArmed()) {
+                    screenConsentAttemptsScheduled = false
+                    return@postDelayed
+                }
+                if (tryAutoConfirmScreenConsent()) screenConsentAttemptsScheduled = false
+            }, delayMs)
+        }
+        mainHandler.postDelayed({ screenConsentAttemptsScheduled = false }, 6000)
+    }
+
+    /** 在系统窗口里找采集授权弹窗：标题命中才动手，先勾「不再显示」再点「立即开始」。 */
+    private fun tryAutoConfirmScreenConsent(): Boolean {
+        for (r in candidateRoots()) {
+            val pkg = r.node.packageName?.toString() ?: continue
+            if (pkg != "com.android.systemui" && pkg != "android") continue
+            var titleHit = false
+            var checkbox: AccessibilityNodeInfo? = null
+            var start: AccessibilityNodeInfo? = null
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 500) {
+                visited++
+                val n = queue.removeFirst()
+                val text = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    if (text.contains("将开始截取") || text.contains("截取您的屏幕") ||
+                        text.contains("will start capturing", ignoreCase = true)
+                    ) titleHit = true
+                    if (text == "不再显示" || text == "不再提醒" ||
+                        text.equals("Don't show again", ignoreCase = true)
+                    ) checkbox = n
+                    if (text == "立即开始" || text.equals("Start now", ignoreCase = true)) start = n
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+            if (!titleHit || start == null) continue
+            // 先解除武装再点击：点击触发的窗口事件不再重复进入，避免复选框被二次切换
+            disarmScreenConsentAutoClick()
+            var checkedNote = "无不再显示选项"
+            val cb = checkbox?.let { clickableAncestor(it) }
+            if (cb != null) {
+                if (cb.isCheckable && cb.isChecked) {
+                    checkedNote = "不再显示已勾选"
+                } else if (clickNode(cb)) {
+                    checkedNote = "已勾选不再显示"
+                } else {
+                    checkedNote = "勾选不再显示失败"
+                }
+            }
+            val startNode = clickableAncestor(start) ?: start
+            val ok = clickNode(startNode)
+            Diag.log("[权限] 无障碍自动确认屏幕采集：$checkedNote，${if (ok) "已点击立即开始" else "点击立即开始失败，需手动确认"}")
+            return ok
+        }
+        return false
+    }
+
+    /** 节点本身不可点时向上找可点父节点（复选框文字常挂在可点行上） */
+    private fun clickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var cur: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (cur != null && depth < 4) {
+            if (cur.isClickable || cur.isCheckable) return cur
+            cur = cur.parent
+            depth++
+        }
+        return null
+    }
+
+    /** 优先无障碍点击，失败再用手势点节点中心 */
+    private fun clickNode(node: AccessibilityNodeInfo): Boolean {
+        if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        if (Build.VERSION.SDK_INT < 24) return false
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.width() <= 0 || rect.height() <= 0) return false
+        val (w, h) = realScreenSize()
+        return remoteTap(rect.centerX().toDouble() / w, rect.centerY().toDouble() / h)
+    }
+
     companion object {
         @Volatile var instance: BbAccessibilityService? = null
+
+        /** 屏幕采集自动确认武装截止（elapsedRealtime）；0=未武装 */
+        @Volatile private var screenConsentArmedUntil = 0L
+
+        /** 客户端拉起屏幕采集授权前调用：之后 20 秒内出现的系统弹窗由无障碍自动确认 */
+        fun armScreenConsentAutoClick() {
+            screenConsentArmedUntil = android.os.SystemClock.elapsedRealtime() + 20_000
+            // 弹窗可能已在前台（如重复拉起）：已连接时立即排一次尝试
+            instance?.scheduleScreenConsentAttempts()
+        }
+
+        fun disarmScreenConsentAutoClick() {
+            screenConsentArmedUntil = 0L
+        }
+
+        private fun screenConsentArmed(): Boolean =
+            screenConsentArmedUntil > android.os.SystemClock.elapsedRealtime()
     }
 }

@@ -488,6 +488,8 @@ class MainActivity : Activity() {
 
     private fun launchScreenShare() {
         Diag.log("[权限] 请求屏幕共享授权")
+        // 无障碍已开启时自动勾「不再显示」并点「立即开始」；未开启则照常手动确认
+        BbAccessibilityService.armScreenConsentAutoClick()
         val mpm = getSystemService(MediaProjectionManager::class.java)
         startActivityForResult(mpm.createScreenCaptureIntent(), MP_REQ)
     }
@@ -598,6 +600,7 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode == MP_REQ) {
+            BbAccessibilityService.disarmScreenConsentAutoClick()
             if (resultCode == Activity.RESULT_OK && data != null) {
                 Diag.log("[权限] 屏幕共享授权成功，启动采集服务")
                 val i = Intent(this, ScreenCaptureService::class.java).apply {
