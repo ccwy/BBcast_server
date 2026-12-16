@@ -127,6 +127,10 @@ object StatePublisher {
         "wireless_unpaired" -> "未配对"
         "wireless_off" -> "无线调试未开启"
         "wireless_no_wifi" -> "无 WiFi"
+        "root_granted" -> "Root 已授权"
+        "root_no_su" -> "无 su（未 root）"
+        "root_denied" -> "Root 已拒绝"
+        "root_unverified" -> "Root 未验证"
         "" -> "完整授权"
         else -> if (code.startsWith("adb_")) "ADB 状态 $code" else code
     }

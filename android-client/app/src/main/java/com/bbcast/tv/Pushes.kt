@@ -649,7 +649,7 @@ object Pushes {
         }
     }
 
-    internal fun rootMayBeAvailable(): Boolean = Root.mayBeAvailable()
+    internal fun rootMayBeAvailable(ctx: Context = app): Boolean = Root.mayBeAvailable(ctx)
 
     private fun tryRootInstall(p: Push, f: File): Boolean = try {
         // 不能让 pm 直接读 App 私有缓存路径：系统安装服务对 app_data_file 常无读权限，
@@ -667,16 +667,24 @@ object Pushes {
                 // su 被拒时 stdin 已关闭，失败原因看输出
             }
         }
-        val out = proc.inputStream.bufferedReader().readText()
-        val ok = proc.waitFor() == 0 && out.contains("Success", ignoreCase = true)
-        p.rootProc = null
+        val outBuf = StringBuilder()
+        val reader = thread {
+            try { proc.inputStream.bufferedReader().forEachLine { outBuf.appendLine(it) } } catch (_: Exception) {}
+        }
+        // su 挂起等授权不能堵死安装队列：180 秒超时强杀（授权弹窗本身通常更早超时）
+        val finished = proc.waitFor(180, java.util.concurrent.TimeUnit.SECONDS)
+        if (!finished) proc.destroyForcibly()
+        reader.join(2000)
         writer.join(2000)
-        if (ok || out.contains("Failure", ignoreCase = true)) Root.noteGranted()
-        Diag.log("[推送] root 静默安装输出：${out.trim().take(500)}")
-        // 只有 su 本身被拒才记 rootDenied；pm 的 Failure[...] 是安装失败，不代表 root 不可用
-        if (!ok && !out.contains("Failure", ignoreCase = true) &&
-            (out.contains("denied", ignoreCase = true) || out.contains("not allowed", ignoreCase = true))) {
-            Root.noteDenied()
+        val out = outBuf.toString()
+        val ok = finished && proc.exitValue() == 0 && out.contains("Success", ignoreCase = true)
+        p.rootProc = null
+        if (ok || out.contains("Failure", ignoreCase = true)) Root.noteGranted(app)
+        Diag.log("[推送] root 静默安装输出：${if (finished) out.trim().take(500) else "超时（su 未响应/授权未确认）"}")
+        // pm 的 Failure[...] 是安装失败（su 已通）；其余失败（denied/静默拒绝无输出/超时）
+        // 都是 su 没通，记 denied 不再自动尝试，避免每次安装都弹授权框。取消不记。
+        if (!ok && !p.cancelled && !out.contains("Failure", ignoreCase = true)) {
+            Root.noteDenied(app)
         }
         ok
     } catch (e: Exception) {

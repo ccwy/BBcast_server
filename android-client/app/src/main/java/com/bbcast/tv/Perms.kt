@@ -258,7 +258,7 @@ object Perms {
                 detail = ctx.getString(detailRes), detailCode = detailCode, nameRes = R.string.perm_wireless_debug))
         }
         // Root：已授权只认 su -c id 真实成功；有 su 未验证/被拒/无 su 用 detail 区分，未授权点击请求授权
-        val rootState = Root.state()
+        val rootState = Root.state(ctx)
         val (rootDetail, rootCode) = when (rootState) {
             Root.State.GRANTED -> R.string.perm_root_granted to "root_granted"
             Root.State.NO_SU -> R.string.perm_root_no_su to "root_no_su"

@@ -377,7 +377,7 @@ class MainActivity : Activity() {
             }
             "root" -> {
                 Diag.log("[权限] 请求 Root 授权")
-                Root.request { runOnUiThread { if (!isFinishing && !isDestroyed) render() } }
+                Root.request(this) { runOnUiThread { if (!isFinishing && !isDestroyed) render() } }
             }
             "unused_app" -> openUnusedAppSettings()
             "sensitive_notify" -> openSensitiveNotifySettings()
@@ -713,11 +713,8 @@ class MainActivity : Activity() {
             }))
         }
         // Root：已授权亮；未授权点击请求 su 授权（无 su 点击只记日志说明）
-        small.add(SmallPerm(R.string.perm_root, emptyArray(), Root.isGranted(),
-            action = { Root.request { runOnUiThread { if (!isFinishing && !isDestroyed) render() } } }))
-        // Root：已授权亮；未授权点击请求 su 授权（无 su 点击只记日志说明）
-        small.add(SmallPerm(R.string.perm_root, emptyArray(), Root.isGranted(),
-            action = { Root.request { runOnUiThread { if (!isFinishing && !isDestroyed) render() } } }))
+        small.add(SmallPerm(R.string.perm_root, emptyArray(), Root.isGranted(this),
+            action = { Root.request(this) { runOnUiThread { if (!isFinishing && !isDestroyed) render() } } }))
         // 电池优化白名单：保活关键项，未加入时点击申请
         small.add(SmallPerm(R.string.perm_battery, emptyArray(),
             KeepAlive.isIgnoringBatteryOptimizations(this),
