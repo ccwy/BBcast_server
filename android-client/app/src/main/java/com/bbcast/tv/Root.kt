@@ -98,7 +98,7 @@ object Root {
         if (!requesting.compareAndSet(false, true)) return
         if (!suPresent(force = true)) {
             requesting.set(false)
-            Diag.log("[权限] Root：未检测到 su，设备未 root")
+            Diag.log("[权限] Root 权限：设备无 Root（未检测到 su）")
             onDone()
             return
         }

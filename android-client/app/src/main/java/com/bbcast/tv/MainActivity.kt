@@ -690,7 +690,7 @@ class MainActivity : Activity() {
         val storageOk = if (Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager()
             else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         val granted = { p: String -> checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED }
-        data class SmallPerm(val labelRes: Int, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null, val action: (() -> Unit)? = null)
+        data class SmallPerm(val labelRes: Int, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null, val action: (() -> Unit)? = null, val logAction: Boolean = true)
         val canInstall = packageManager.canRequestPackageInstalls()
         val installAction: () -> Unit = {
             Diag.log("[权限] 打开安装未知来源设置")
@@ -744,7 +744,7 @@ class MainActivity : Activity() {
         }
         // Root：已授权亮；未授权点击请求 su 授权（无 su 明确弹窗提示未 root）
         small.add(SmallPerm(R.string.perm_root, emptyArray(), Root.isGranted(this),
-            action = { requestRoot() }))
+            action = { requestRoot() }, logAction = false))
         // 电池优化白名单：保活关键项，未加入时点击申请
         small.add(SmallPerm(R.string.perm_battery, emptyArray(),
             KeepAlive.isIgnoringBatteryOptimizations(this),
@@ -818,7 +818,7 @@ class MainActivity : Activity() {
             }
             sw.setOnCheckedChangeListener { _, checked ->
                 if (sp.action != null) {
-                    Diag.log("[权限] ${Lang.log(Msg(sp.labelRes))}：打开")
+                    if (sp.logAction) Diag.log("[权限] ${Lang.log(Msg(sp.labelRes))}：打开")
                     sp.action.invoke()
                     render()
                     return@setOnCheckedChangeListener
@@ -849,12 +849,13 @@ class MainActivity : Activity() {
      * 不能只记诊断日志让用户以为点击没反应。
      */
     private fun requestRoot() {
-        Diag.log("[权限] 请求 Root 授权")
         if (!Root.suPresent(force = true)) {
+            Diag.log("[权限] Root 权限：设备无 Root（未检测到 su）")
             Toast.makeText(this, R.string.root_no_su_toast, Toast.LENGTH_LONG).show()
             render()
             return
         }
+        Diag.log("[权限] 请求 Root 授权")
         Root.request(this) {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
