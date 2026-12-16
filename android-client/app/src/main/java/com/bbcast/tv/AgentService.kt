@@ -102,7 +102,7 @@ class AgentService : Service() {
         }
         StatePublisher.start(this, { client }, scope)
         // 安装真实结果（成功/失败）回写服务端，避免网页安装记录一直停在“排队中”
-        Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) }
+        Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) ?: false }
         NotifyStore.onClosed = { id -> client?.sendNotifyClosed(id) }
         registerNetwork()
         AudioPlayer.setWatchdogEnabled(Watchdogs.enabled(this, Watchdogs.AUDIO))

@@ -245,6 +245,16 @@ object Pushes {
             }
             list.add(p)
         }
+        if (!reportedPersisted) {
+            // 旧版本无已上报落盘：历史终态记录默认已上报过，升级打开
+            // 不再把全部安装记录重报一遍、日志时间也不再刷成当前秒。
+            // 本次自升级记录此时是 INSTALLING、稍后才转终态，不受影响。
+            synchronized(reported) {
+                for (p in list) if (p.status == Status.INSTALLED || p.status == Status.FAILED) {
+                    reported[p.id] = p.status.name
+                }
+            }
+        }
         val keep = list.filter { it.status == Status.WAITING }.mapTo(HashSet()) { "${it.id}.apk" }
         dir.listFiles()?.filter { it.name !in keep }?.forEach { it.delete() }
         // 恢复的 WAITING 先扣住：离线期间服务端取消/删除的补偿要等上线重发，
@@ -296,6 +306,14 @@ object Pushes {
                         if (id.isNotEmpty()) cancelledIds.add(id)
                     }
                     while (cancelledIds.size > 200) cancelledIds.remove(cancelledIds.first())
+                    val rep = root.optJSONObject("reported")
+                    if (rep != null) {
+                        reportedPersisted = true
+                        synchronized(reported) {
+                            rep.keys().forEach { id -> reported[id] = rep.optString(id) }
+                            while (reported.size > 200) reported.remove(reported.keys.first())
+                        }
+                    }
                 } else {
                     arr = JSONArray(text)
                 }
@@ -670,17 +688,29 @@ object Pushes {
      * 广播拉起前台服务又可能被 Android 12+ 后台启动限制拦下，升级完
      * 客户端不回来。安装前先以 root 脱离进程组起一个延迟拉起助手：
      * 每 5 秒以 root `am start-foreground-service` 拉 AgentService 共
-     * 1 分钟（已在跑时重复 start 无害），进程被杀/广播被拦都能回来。
+     * 3 分钟（已在跑时重复 start 无害），进程被杀/广播被拦都能回来。
      * 保活看门狗关时不拉（与 BootReceiver 同口径，用户手动打开仍正常）。
      * 助手 stdin 接 /dev/null，不吞喂给 pm 的 APK 流。
      */
     private fun withSelfRestart(p: Push, script: String): String {
         if (p.pkg != app.packageName) return script
-        if (!Watchdogs.enabled(app, Watchdogs.KEEP_ALIVE)) return script
+        if (!Watchdogs.enabled(app, Watchdogs.KEEP_ALIVE)) {
+            // 保活关=真关的既定语义，但必须明说，否则升级完不回来
+            // 看起来像拉起机制坏了，诊断日志里无从区分。
+            Diag.log("[推送] root 静默升级自身，但保活看门狗已关闭，不安排自动拉起")
+            return script
+        }
         val component = "${app.packageName}/.AgentService"
-        val helper = "i=0; while [ \$i -lt 12 ]; do sleep 5; " +
-            "am start-foreground-service -n $component >/dev/null 2>&1 || " +
-            "am startservice -n $component >/dev/null 2>&1; i=\$((i+1)); done"
+        val activity = "${app.packageName}/.MainActivity"
+        // 每 5 秒拉一次共 3 分钟：49MB 包 pm 安装+进程替换可能超过
+        // 原 1 分钟窗口，窗口内装完才拉得回来。FGS 拉起失败（ROM 拦
+        // 后台 FGS/非导出服务）时兜底拉一次 MainActivity（它启动即
+        // 拉 AgentService），只拉一次避免界面反复跳到前台。
+        val helper = "i=0; act=0; while [ \$i -lt 36 ]; do sleep 5; " +
+            "am start-foreground-service --user 0 -n $component >/dev/null 2>&1 || " +
+            "am startservice --user 0 -n $component >/dev/null 2>&1 || " +
+            "{ [ \$act -eq 0 ] && am start --user 0 -n $activity >/dev/null 2>&1; act=1; }; " +
+            "i=\$((i+1)); done"
         Diag.log("[推送] root 静默升级自身，已安排升级后自动拉起 Agent")
         return "(setsid sh -c '$helper' >/dev/null 2>&1 </dev/null || " +
             "nohup sh -c '$helper' >/dev/null 2>&1 </dev/null) & $script"
@@ -1082,24 +1112,32 @@ object Pushes {
         installedVersion(p.pkg) == p.version && (installedUpdateTime(p.pkg) ?: 0L) >= p.time - 2000
 
     /** 安装结果回报给服务端（push_status），由 AgentService 注入；id 就是服务端推送记录 id。 */
-    @Volatile internal var reporter: ((id: String, status: String, reason: String?) -> Unit)? = null
+    @Volatile internal var reporter: ((id: String, status: String, reason: String?) -> Boolean)? = null
 
-    /** 已上报状态去重表；封顶 200（list 只留 50 条，被挤出的 id 不会再补报，丢弃安全） */
+    /** 已上报状态去重表，落盘 pushes.json：进程重启/升级后 replayStatuses
+     *  不再把历史记录全部重报（旧实现只存内存，打开即全量重报且日志
+     *  时间刷成当前秒）。封顶 200（list 只留 50 条，被挤出的 id 不会再补报）。 */
     private val reported = LinkedHashMap<String, String>()
+    private var reportedPersisted = false
 
     private fun report(p: Push, status: String, reason: String? = null) {
         // reporter 未注入时（init 阶段判定自升级结果）不能记为已报，
         // 否则重连 replayStatuses 被去重挡住，服务端永远停在“安装中”
-        if (reporter == null) return
-        // 重连/升级重启后 replayStatuses 会重复补报终态：同一记录同一状态只记一次
+        val send = reporter ?: return
         synchronized(reported) {
             if (reported[p.id] == status) return
+        }
+        // 发送成功才记已报并写日志：离线时不记，重连 replay 再发；
+        // 旧实现先记后发，帧丢了也永不补报。
+        val sent = try { send(p.id, status, reason) } catch (_: Exception) { false }
+        if (!sent) return
+        synchronized(reported) {
             reported.remove(p.id) // 状态变化刷新顺序，防活跃记录被封顶挤出
             reported[p.id] = status
             while (reported.size > 200) reported.remove(reported.keys.first())
         }
         Diag.log("[推送] ${p.name} -> $status" + if (reason.isNullOrBlank()) "" else "（$reason）")
-        try { reporter?.invoke(p.id, status, reason) } catch (_: Exception) {}
+        synchronized(this) { runCatching { save() } }
     }
 
     @Synchronized
@@ -1152,6 +1190,7 @@ object Pushes {
                     .put("noteArgs", JSONArray(it.note.args.map { a -> a.toString() })).put("pkg", it.pkg).put("version", it.version).put("session", it.session)
             }))
             .put("cancelled", JSONArray(cancelledIds.toList()))
+            .put("reported", JSONObject(synchronized(reported) { LinkedHashMap(reported) }))
             .toString()
         val parent = file.parentFile
         val tmp = File(parent, file.name + ".tmp")

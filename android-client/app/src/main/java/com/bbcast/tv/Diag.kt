@@ -63,6 +63,7 @@ object Diag {
     val results = ConcurrentHashMap<String, String>()
 
     private val versionLogged = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val journalLoaded = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** 客户端版本只上报一次（MainActivity 与 AgentService 启动时都会走到这里，避免连续两条）。 */
     fun logVersionOnce(version: String) {
@@ -87,6 +88,16 @@ object Diag {
             if (journalFile.length() > JOURNAL_MAX_BYTES) {
                 val tail = journalFile.readLines().takeLast(maxLines)
                 journalFile.writeText(tail.joinToString("\n", postfix = "\n"))
+            }
+            // 回载落盘日志尾部进内存环：进程重启/升级后上报的仍是
+            // 日志发生时的原始时间。旧实现只写不读，重启后内存为空，
+            // 历史事件靠各模块重放以当前秒重新生成，时间全错且重复。
+            if (journalLoaded.compareAndSet(false, true) && journalFile.exists()) {
+                synchronized(this) {
+                    journalFile.readLines().filter { it.isNotBlank() }
+                        .takeLast(maxLines).forEach { lines.addLast(it) }
+                    seq = lines.size.toLong()
+                }
             }
             journalFile.appendText("---- ${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())} 进程启动 ----\n")
         }
@@ -266,6 +277,12 @@ object Diag {
     fun clear() {
         lines.clear()
         keyLines.clear()
+        // 落盘日志一并清：只清内存的话重启回载后旧日志又回来。
+        runCatching {
+            journalOut?.close(); journalOut = null
+            if (::journalFile.isInitialized) journalFile.writeText("")
+            journalBytes = 0
+        }
     }
 
     /** 诊断日志窗口展示与复制用：运行日志 + 遥控指令 + 上次崩溃，均最新在上 */

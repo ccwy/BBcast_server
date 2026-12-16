@@ -342,10 +342,12 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "rtc").put("data", data).toString())
     }
 
-    fun sendPushStatus(pushId: String, status: String, reason: String? = null) {
+    /** 返回是否真正入队发送：离线/队列满时 false，调用方不得记为已上报。 */
+    fun sendPushStatus(pushId: String, status: String, reason: String? = null): Boolean {
+        if (!connected) return false
         val data = JSONObject().put("pushId", pushId).put("status", status)
         if (reason != null) data.put("reason", reason)
-        ws?.send(JSONObject().put("t", "push_status").put("data", data).toString())
+        return ws?.send(JSONObject().put("t", "push_status").put("data", data).toString()) ?: false
     }
 
     /** 下载进度回报：服务端只更新内存并刷新网页速度/百分比，不落库。 */
