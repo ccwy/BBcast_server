@@ -61,7 +61,7 @@ type Config struct {
 	PipelineWebRTC    bool // WebRTC 管道（P2P + TURN）
 }
 
-const defaultClientAPKURL = "https://gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest"
+const defaultClientAPKURL = "https://cdn.gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest"
 
 func Parse() *Config {
 	c := &Config{}
@@ -80,7 +80,7 @@ func Parse() *Config {
 		clientAPKURL = defaultClientAPKURL
 	}
 	flag.StringVar(&c.ClientAPKURL, "client-apk-url", clientAPKURL,
-		"预置的客户端 APK 下载地址（默认项目 GitHub Releases latest）；网页客户端升级卡片默认显示")
+		"预置的客户端 APK 下载地址（默认经加速地址2 cdn.gh-proxy.com 的项目 GitHub Releases latest）；网页客户端下载卡片默认显示")
 	// 日志等级：环境变量 LOG_LEVEL 或 -log-level 覆盖，默认 info（不打印每个请求）
 	level := os.Getenv("LOG_LEVEL")
 	if level == "" {

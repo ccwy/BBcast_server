@@ -371,7 +371,7 @@
   "autostart_pending": "Device offline; auto start saved and will apply on next connect",
   "act_upgrade": "Update client",
   "upgrade_title": "Client download",
-  "upgrade_hint": "Downloads the client APK from elsewhere (GitHub Release, an APK direct link, or a mirror) to the server, saved in data/client-apk. After downloading, use “Upgrade client” on a device row to push and install it.",
+  "upgrade_hint": "Downloads the client APK from elsewhere (GitHub Release, an APK direct link, or an accelerated mirror link) to the server, saved in data/client-apk. After downloading, use “Upgrade client” on a device row to push and install it. GitHub acceleration addresses (prepend to the GitHub link): 1 https://github.tbap.top/  2 https://cdn.gh-proxy.com/ (default)  3 https://gh-proxy.com/ — pick whichever works and swap the prefix.",
   "upgrade_confirm": "Push the latest client APK “{1}” to “{0}”?",
   "upgrade_pushed": "Pushed %s, the device is downloading and installing (see Install apps for progress).",
   "upgrade_offline": "Device is offline: the update is queued and will be delivered when it reconnects.",

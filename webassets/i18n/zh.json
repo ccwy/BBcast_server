@@ -371,7 +371,7 @@
   "autostart_pending": "设备离线，开机自启已保存，下次连接生效",
   "act_upgrade": "升级客户端",
   "upgrade_title": "客户端下载",
-  "upgrade_hint": "从其他地方（GitHub Release、APK 直链或镜像直链）下载客户端 APK 到服务端，保存到 data/client-apk。下载完成后可在设备行点「升级客户端」推送安装。",
+  "upgrade_hint": "从其他地方（GitHub Release、APK 直链或加速镜像直链）下载客户端 APK 到服务端，保存到 data/client-apk。下载完成后可在设备行点「升级客户端」推送安装。GitHub 加速地址（拼在 GitHub 链接前）：1 https://github.tbap.top/　2 https://cdn.gh-proxy.com/（默认）　3 https://gh-proxy.com/，用哪个自行替换前缀即可。",
   "upgrade_confirm": "把最新的客户端安装包「{1}」推给「{0}」安装？",
   "upgrade_pushed": "已推送 %s，设备正在下载安装（可在「安装软件」里看进度）。",
   "upgrade_offline": "设备离线：升级包已记录，设备上线后会自动下发。",

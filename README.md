@@ -69,7 +69,7 @@ IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继�
 | `GOMEMLIMIT` | 不设 | 可选 Go 软内存上限（如 `384MiB`）；制品/预览内存已有硬上限，设太低大文件中转会 GC 抖动，容器限内存时按限额约 80% 设 |
 | `DIAG_LOG_LINES` | `200` | 诊断日志保留条数（服务端与客户端一致） |
 | `TRUSTED_PROXIES` | 空 | 可信反向代理 IP/CIDR（逗号分隔）；留空自动信任回环/私网来源（如 Docker 网关）的 `X-Forwarded-For`/`X-Real-IP` 显示真实客户端连接 IP，填了只信任配置命中的来源，填 `none` 只用连接地址 |
-| `CLIENT_APK_URL` | GitHub Releases latest | 设备管理页客户端升级的默认下载地址，可留空在网页填 |
+| `CLIENT_APK_URL` | `https://cdn.gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest` | 设备管理页「客户端下载」的默认下载地址，可留空在网页填。GitHub 加速地址（拼在 GitHub 链接前）：1 https://github.tbap.top/　2 https://cdn.gh-proxy.com/（默认）　3 https://gh-proxy.com/，用哪个自行替换前缀即可。 |
 | `RTC_ENABLED` | `true` | WebRTC 全局开关；`false` 时信令/ICE/TURN 全不启用，实时画面走 WS 中继（改后重启生效，客户端经握手自动感知）；容器内不监听 TURN，compose 端口映射保留但无监听 |
 | `TURN_ENABLED` | `true` | 是否启用内置 TURN 中转（WebRTC 跨网打洞；仅 `RTC_ENABLED=true` 时生效） |
 | `TURN_PUBLIC_IP` | 空 | 服务器公网 IP 或 DDNS 域名；跨网打洞必填，不填只用 STUN |
