@@ -60,9 +60,10 @@ type memItem struct {
 	at   time.Time
 }
 
-// memPreviewCap 内存预览总量上限：够放几张原图/一段短视频，
-// 超限走 tmp 磁盘预览，不让相册浏览把常驻内存顶到几百 MB。
-const memPreviewCap = 64 << 20
+// memPreviewCap 内存预览总量上限：只是内存分界，超限走 tmp 磁盘预览。
+// 常驻回收靠 memPreviewTTL 定时扫除释放，不靠调低上限——
+// 上限调低只会让大图/视频更早落盘、拖慢预览。
+const memPreviewCap = 256 << 20
 
 // memPreviewTTL 内存预览过期时间：到期由定时清理主动释放，
 // 不再只靠下一次预览/读取时懒清理（看完就走会无限期钉住）。

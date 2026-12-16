@@ -227,8 +227,9 @@ object NotifyStore {
     }
 
     // ---- 服务端下发通知：弹窗 + 通知栏，按 id 可远程关闭 ----
-    /** 同时存在的弹窗上限：连发不同 id 无界叠窗会堆满 AlertDialog 并持有 Activity，超限关最早的 */
-    private const val MAX_POPUPS = 20
+    // 不设同时弹窗数量上限：超限关最早弹窗是功能截断（离线待发上线
+    // 只剩最近若干个弹窗），不是内存释放。泄漏靠 onActivityDestroyed
+    // 清理与关闭时移除表项解决。
     private val dialogs = LinkedHashMap<String, AlertDialog>()
     /** 已显示弹窗内容（id -> title/body），设置变更时按新设置重建 */
     private val popupContents = LinkedHashMap<String, Pair<String, String>>()
@@ -236,10 +237,14 @@ object NotifyStore {
     @Volatile var onClosed: ((String) -> Unit)? = null
     private val suppressClosedReport = LinkedHashSet<String>()
 
-    /** 标记关闭不上报；dismiss 回调未触发时集合也不无界增长（超限丢最早） */
+    /**
+     * 标记关闭不上报；正常在 dismiss 回调里移除。
+     * 回调未触发时集合封顶防无界增长：丢最早标记的最坏后果只是
+     * 那次关闭被当用户关闭多上报一次，无功能截断，故保留封顶。
+     */
     private fun suppressReport(id: String) {
         suppressClosedReport.add(id)
-        while (suppressClosedReport.size > MAX_POPUPS * 4) {
+        while (suppressClosedReport.size > 80) {
             val it = suppressClosedReport.iterator()
             it.next(); it.remove()
         }
@@ -323,13 +328,6 @@ object NotifyStore {
     private fun showPopup(act: android.app.Activity, id: String, title: String, body: String) {
         val allowCopy = allowCopy(act)
         val allowClose = allowClose(act)
-        // 上限：超限关最早弹窗（不上报关闭、通知栏保留），防连发不同 id 无界叠窗
-        while (id !in dialogs && dialogs.size >= MAX_POPUPS) {
-            val oldest = dialogs.keys.first()
-            popupContents.remove(oldest)
-            dialogs.remove(oldest)?.let { suppressReport(oldest); it.dismiss() }
-            Diag.log("[通知] 弹窗已达上限 $MAX_POPUPS，关闭最早弹窗 id=$oldest")
-        }
         popupContents[id] = title to body
         val tv = android.widget.TextView(act).apply {
             text = body; setTextIsSelectable(allowCopy); textSize = 16f

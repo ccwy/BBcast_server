@@ -35,9 +35,10 @@ type memEntry struct {
 }
 
 const (
-	// memRelayCap 内存中转总量上限：够同时放两三个客户端 APK，
-	// 再多走 tmp 磁盘，不让推送历史把常驻内存顶到几百 MB。
-	memRelayCap = 128 << 20
+	// memRelayCap 内存中转总量上限：只是内存分界（不是文件大小上限），
+	// 超限走 tmp 流式兜底。常驻回收靠 memIdleTTL 闲置落盘释放，
+	// 不靠调低上限——上限调低只会让大包更早落盘、拖慢中转。
+	memRelayCap = 512 << 20
 	// memIdleTTL 内存条目闲置落盘阈值：下载/安装一般几分钟内完成，
 	// 10 分钟没再被读就转 tmp，内存还给系统。
 	memIdleTTL = 10 * time.Minute
