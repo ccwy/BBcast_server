@@ -55,7 +55,14 @@ type Server struct {
 	OnCertRotated func(deviceID, fingerprint string)
 	// TrustedProxies 可信反向代理 IP/CIDR；只有 RemoteAddr 命中才信任转发头。
 	TrustedProxies string
+	// RTCDisabled WebRTC 全局开关已关闭（环境变量 RTC_ENABLED=false 或 webrtc 管道关）：
+	// 握手 cfg 下发 rtcEnabled=false，caps 强制 ws，设备 rtc 信令直接丢弃。
+	// 零值=启用，与未配置该字段的旧构造一致。
+	RTCDisabled bool
 }
+
+// rtcEnabled 服务端 WebRTC 是否启用（全局环境变量开关，见 config.EffectiveRTC）。
+func (s *Server) rtcEnabled() bool { return !s.RTCDisabled }
 
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1 << 16,
@@ -145,8 +152,14 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadDeadline(time.Time{})
 	conn.SetReadLimit(16 << 20)
 	d := hub.NewDeviceConn(dev.ID, dev.TenantID, ip, conn)
-	// 设备在 hello 里声明的传输能力：full=全通道 / ws=仅 WS；缺省(空)视为 full，兼容未上报的老客户端。
-	d.SetCaps(hello.Caps)
+	// 设备在 hello 里声明的传输能力：full=全通道 / ws=仅 WS；缺省(空)视为 full。
+	// 服务端 RTC 全局关闭时强制 ws：客户端本地还记着上次的开启状态、hello 可能报 full，
+	// 前端传输策略必须立刻按仅 WS 门控，不能等客户端收到 cfg 后重连才生效。
+	if s.rtcEnabled() {
+		d.SetCaps(hello.Caps)
+	} else {
+		d.SetCaps("ws")
+	}
 	s.H.Register(d)
 	d.StartWriter()
 	s.St.SetDeviceOnline(dev.ID, true, time.Now())
@@ -203,7 +216,9 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		if lines <= 0 {
 			lines = 200
 		}
-		data := map[string]any{"diagLogLines": lines}
+		// RTC 全局开关每次握手都下发（含开启态）：服务端改环境变量重启后，
+		// 客户端靠这一项恢复/关闭 RTC，不用清本地状态。
+		data := map[string]any{"diagLogLines": lines, "rtcEnabled": s.rtcEnabled()}
 		if dev.DiagSet || dev.DiagOff {
 			data["diag"] = !dev.DiagOff
 		}
@@ -328,6 +343,10 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			msg := []byte(`{"type":"screen_config","data":` + string(m.Data) + `}`)
 			s.H.FanoutFrame(d.TenantID, d.ID, msg)
 		case "rtc":
+			if !s.rtcEnabled() {
+				// RTC 全局关闭：设备信令不转发（双保险，不只靠客户端自觉停发）。
+				continue
+			}
 			// WebRTC 信令（answer/ice/state/error）：设备 -> 浏览器。
 			// 服务端不解析 SDP，只把 data.type 提升为浏览器消息 type，并原样保留 rtcId 供页面过滤。
 			var payload map[string]any

@@ -350,7 +350,7 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleAudioControl(w, r, sess, "stop")
 	case path == "/api/rtc/config":
 		if !s.pipelineEnabled("webrtc") {
-			writeErr(w, http.StatusServiceUnavailable, "WebRTC 管道已禁用")
+			writeErr(w, http.StatusServiceUnavailable, "RTC 已关闭（服务端环境变量 RTC_ENABLED=false），实时画面走 WS 中继")
 			return
 		}
 		s.handleRTCConfig(w, r, sess)

@@ -153,6 +153,11 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		case "talk_stop":
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_play_stop", "args": map[string]any{}})
 		case "rtc_offer", "rtc_restart", "rtc_ice", "rtc_cancel":
+			if !s.rtcEnabled() {
+				// RTC 全局关闭：浏览器信令不转发给设备（双保险），明确回错让前端走 WS。
+				b.Send(map[string]any{"type": "rtc_error", "rtcId": m["rtcId"], "reason": "rtc disabled"})
+				continue
+			}
 			// WebRTC 信令只做鉴权后的转发，服务端不解析 SDP。
 			// 浏览器消息是 rtc_offer/rtc_answer 这种带前缀的类型；设备端 RtcSession
 			// 只认 offer/restart/ice/cancel。这里必须把 type 转成设备端枚举再放回 data，

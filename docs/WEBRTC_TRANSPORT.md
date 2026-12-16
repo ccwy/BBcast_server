@@ -126,7 +126,8 @@ TURN 关键配置（服务端）：
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `TURN_ENABLED` | `true` | 开关内嵌 TURN |
+| `RTC_ENABLED` | `true` | WebRTC 全局开关；`false` 时信令拒绝、ICE 不下发、TURN 不启动不占端口，实时画面走 WS 中继，客户端经握手 cfg 自动感知 |
+| `TURN_ENABLED` | `true` | 开关内嵌 TURN（仅 `RTC_ENABLED=true` 时生效） |
 | `TURN_PORT` | `3478` | UDP/TCP 共用端口，需要在防火墙/路由器放行 |
 | `TURN_PUBLIC_IP` | 空 | **必填才会启用**；填服务器公网 IPv4、IPv6 或域名。域名同时有 A/AAAA 时会同时启动双栈，`turn:` URL 保留域名 |
 | `TURN_SECRET` | 随机 | TURN REST 共享密钥；多实例部署时固定同一个值 |

@@ -35,6 +35,11 @@ type Config struct {
 	TrustedProxies string
 	// LogLevel 日志等级：debug 输出全部（含每个请求的访问日志），info 只输出关键事件，warn/error 更少
 	LogLevel string
+	// RTCEnabled WebRTC 全局总开关（环境变量 RTC_ENABLED，默认 true）：
+	// RTC 涉及 TURN 端口占用，只能在启动环境变量里确认，不做网页/设备级开关。
+	// 关闭=整个 WebRTC 管线不启用：信令拒绝、ICE 不下发、TURN 不启动不占端口，
+	// 实时画面走 WS 中继；TURNEnabled 只在 RTC 开时管 TURN 中继这一层。
+	RTCEnabled bool
 	// TURN 内嵌中转：跨网打洞失败时的兜底。公网地址未配置时不启动，只下发 STUN。
 	// TURNPublicIP 可填 IPv4、IPv6 或域名；域名同时有 A/AAAA 时会同时启动 IPv4/IPv6 监听，
 	// 并把域名写进下发的 turn: URL。
@@ -88,7 +93,8 @@ func Parse() *Config {
 	// 服务器在 NAT/容器后时，必须显式告诉客户端“从公网看我在哪个 IP”，否则 TURN 的 relay 地址不可达。
 	turnPort := envInt("TURN_PORT", 3478)
 	turnTTL := envDuration("TURN_CRED_TTL", time.Hour)
-	flag.BoolVar(&c.TURNEnabled, "turn", envBool("TURN_ENABLED", true), "启用内嵌 TURN 中转（需要 -turn-public-ip）")
+	flag.BoolVar(&c.RTCEnabled, "rtc", envBool("RTC_ENABLED", true), "启用 WebRTC 全局开关（环境变量 RTC_ENABLED）；关闭则信令/ICE/TURN 全不启用、不占 TURN 端口，实时画面走 WS 中继")
+	flag.BoolVar(&c.TURNEnabled, "turn", envBool("TURN_ENABLED", true), "启用内嵌 TURN 中转（需要 -turn-public-ip；仅 RTC_ENABLED 开时生效）")
 	flag.IntVar(&c.TURNPort, "turn-port", turnPort, "TURN UDP/TCP 监听端口")
 	flag.StringVar(&c.TURNPublicIP, "turn-public-ip", os.Getenv("TURN_PUBLIC_IP"), "TURN 公网 IPv4/IPv6 或域名（必填才会启用；域名按 A/AAAA 双栈解析）")
 	flag.StringVar(&c.TURNRealm, "turn-realm", envString("TURN_REALM", "bbcast"), "TURN realm")
@@ -109,6 +115,12 @@ func Parse() *Config {
 		c.ClientAPKDir = filepath.Join(c.DataDir, "client-apk")
 	}
 	return c
+}
+
+// EffectiveRTC WebRTC 是否真正启用：全局开关 RTC_ENABLED 与 webrtc 管道开关取与。
+// 任一关闭，信令/ICE/TURN 都不启用（TURN 不启动、不占端口）。
+func (c *Config) EffectiveRTC() bool {
+	return c != nil && c.RTCEnabled && c.PipelineWebRTC
 }
 
 func envString(key, def string) string {

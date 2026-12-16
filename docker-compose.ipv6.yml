@@ -31,6 +31,8 @@ services:
       # 例：2001:db8::10 / [2001:db8::10] / turn.example.com
       - TURN_PUBLIC_IP=${TURN_PUBLIC_IP:-}
       - TURN_PORT=3478
+      # RTC 全局开关：false=WebRTC 信令/ICE/TURN 全不启用、不占 TURN 端口，实时画面走 WS 中继。
+      - RTC_ENABLED=${RTC_ENABLED:-true}
       - TURN_ENABLED=true
       - TURN_MIN_PORT=49160
       - TURN_MAX_PORT=49200

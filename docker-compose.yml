@@ -47,6 +47,8 @@ services:
       # 域名同时有 A/AAAA 时会自动启动 IPv4/IPv6 双栈监听；IPv6 建议使用 docker-compose.ipv6.yml 的 host 网络。
       - TURN_PUBLIC_IP=${TURN_PUBLIC_IP:-}
       - TURN_PORT=3478
+      # RTC 全局开关：false=WebRTC 信令/ICE/TURN 全不启用、不占 TURN 端口，实时画面走 WS 中继。
+      - RTC_ENABLED=${RTC_ENABLED:-true}
       - TURN_ENABLED=true
       - TURN_MIN_PORT=49160
       - TURN_MAX_PORT=49200

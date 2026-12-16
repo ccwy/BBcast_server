@@ -35,10 +35,15 @@ let unloadStopSent = false;
 let rtcWasReady = false;
 let lastCaptureLogged = '';
 let transportMode = 'auto';
+// 用户选定的传输策略（持久化）；transportMode 是当前生效值，
+// caps 强制仅 WS（wsonly 设备/服务端 RTC 关闭）时只改生效值、不覆盖用户偏好，
+// 恢复 full 后回到用户选的策略。
+let userTransportMode = 'auto';
 try {
   const savedMode = localStorage.getItem('bbcast.transportMode');
-  if (['auto', 'rtc', 'p2p', 'ws'].includes(savedMode)) transportMode = savedMode;
+  if (['auto', 'rtc', 'p2p', 'ws'].includes(savedMode)) userTransportMode = savedMode;
 } catch (_) {}
+transportMode = userTransportMode;
 
 const ctx = {
   state,
@@ -68,7 +73,9 @@ async function logServerRtcHealth() {
     if (!r.ok) { diagEvent('[服务端] RTC 健康检查 HTTP ' + r.status); return; }
     const h = await r.json();
     const turn = h.turn || {};
-    if (h.status === 'ok') {
+    if (h.status === 'disabled' || h.rtcEnabled === false) {
+      diagEvent('[服务端] RTC 已关闭（环境变量 RTC_ENABLED=false）· 实时画面走 WS 中继');
+    } else if (h.status === 'ok') {
       const relays = (turn.checks || []).map(c => c.family + ' ' + c.relay).join('，');
       diagEvent('[服务端] RTC 正常 · 信令=' + h.signaling + ' · TURN ' + (relays || '已就绪'));
     } else if (h.status === 'stun_only') {
@@ -121,7 +128,8 @@ function setTransport(kind, detail) {
 function rtcWanted() { return transportMode !== 'ws'; }
 
 // 设备传输能力门控：服务端在 state 帧里下发 m.caps（"full"=全通道 / "ws"=仅 WS 中继）。
-// 仅 WS 设备：禁用 auto/rtc/p2p 三个选项并强制 ws；全通道设备 / 老客户端(无 caps)：全部可选，行为不变。
+// 仅 WS（wsonly 设备或服务端 RTC_ENABLED=false）：禁用 auto/rtc/p2p 并强制 ws 生效，
+// 但不覆盖用户持久化偏好；恢复 full 后回到用户选的策略。
 let deviceCaps = null;
 function applyTransportCaps(caps) {
   caps = (caps === 'ws') ? 'ws' : 'full';
@@ -132,11 +140,13 @@ function applyTransportCaps(caps) {
   if (sel) {
     for (const opt of sel.options) opt.disabled = wsOnly && opt.value !== 'ws';
   }
-  if (wsOnly && transportMode !== 'ws') {
-    transportMode = 'ws';
-    if (sel) sel.value = 'ws';
-    try { localStorage.setItem('bbcast.transportMode', 'ws'); } catch (_) {}
+  const effective = wsOnly ? 'ws' : userTransportMode;
+  if (effective !== transportMode) {
+    transportMode = effective;
+    if (sel) sel.value = effective;
     if (state.livePlaying) applyTransportMode();
+  } else if (sel) {
+    sel.value = effective;
   }
 }
 
@@ -970,6 +980,7 @@ if (transportSelect) {
     const next = transportSelect.value;
     if (!['auto', 'rtc', 'p2p', 'ws'].includes(next)) return;
     if (deviceCaps === 'ws' && next !== 'ws') return; // 仅 WS 设备不允许切到其它通道
+    userTransportMode = next;
     transportMode = next;
     try { localStorage.setItem('bbcast.transportMode', next); } catch (_) {}
     applyTransportMode();

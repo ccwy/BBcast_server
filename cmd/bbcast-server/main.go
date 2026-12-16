@@ -142,10 +142,11 @@ func main() {
 		return out, ok
 	}}
 
-	log.Printf("[RTC] 启动检查：信令=WSS（网页与设备 /agent 复用 %s）；TURN_ENABLED=%v TURN_PUBLIC_IP=%q TURN_PORT=%d relay=%d-%d",
-		cfg.Addr, cfg.TURNEnabled, cfg.TURNPublicIP, cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
+	log.Printf("[RTC] 启动检查：RTC_ENABLED=%v 信令=WSS（网页与设备 /agent 复用 %s）；TURN_ENABLED=%v TURN_PUBLIC_IP=%q TURN_PORT=%d relay=%d-%d",
+		cfg.RTCEnabled, cfg.Addr, cfg.TURNEnabled, cfg.TURNPublicIP, cfg.TURNPort, cfg.TURNMinPort, cfg.TURNMaxPort)
 	turnSrv, err := turnserver.New(turnserver.Config{
-		Enabled:  cfg.TURNEnabled,
+		// RTC 全局开关关（或 webrtc 管道关）时 TURN 不启动、不占端口。
+		Enabled:  cfg.TURNEnabled && cfg.EffectiveRTC(),
 		Port:     cfg.TURNPort,
 		PublicIP: cfg.TURNPublicIP,
 		Realm:    cfg.TURNRealm,
@@ -159,6 +160,10 @@ func main() {
 	}
 	defer turnSrv.Close()
 	switch {
+	case !cfg.RTCEnabled:
+		log.Printf("[RTC] 已关闭（RTC_ENABLED=false）：WebRTC 信令/ICE/TURN 全不启用、不占 TURN 端口，实时画面走 WS 中继；改环境变量 RTC_ENABLED=true 并重启恢复")
+	case !cfg.PipelineWebRTC:
+		log.Printf("[RTC] 已关闭（PIPELINE_WEBRTC=false）：WebRTC 信令/ICE/TURN 全不启用、不占 TURN 端口，实时画面走 WS 中继")
 	case !cfg.TURNEnabled:
 		log.Printf("[RTC] TURN 已关闭（TURN_ENABLED=false），只下发 STUN；对称 NAT/运营商网络会回退 WS")
 	case turnSrv.InitError() != "":
@@ -188,6 +193,7 @@ func main() {
 	agentSrv.OnNotifyClosed = httpserver.MarkNotifyClosed
 	agentSrv.OnCertRotated = httpserver.MarkCertRotated
 	agentSrv.DiagLogLines = cfg.DiagLogLines
+	agentSrv.RTCDisabled = !cfg.EffectiveRTC()
 	agentSrv.TrustedProxies = cfg.TrustedProxies
 	log.Printf("[录音] 服务端录音临时目录=%s，成品保存到媒体库", recording.DefaultDir(cfg.DataDir))
 
@@ -196,13 +202,13 @@ func main() {
 	transportReg.Register(transport.Wrap(transport.NewSignalingPipeline(cfg.PipelineSignaling), cfg.PipelineSignaling))
 	transportReg.Register(transport.Wrap(transport.NewMediaPipeline(cfg.PipelineMedia), cfg.PipelineMedia))
 	transportReg.Register(transport.Wrap(transport.NewFilePipeline(cfg.PipelineFile), cfg.PipelineFile))
-	transportReg.Register(transport.Wrap(transport.NewWebRTCPipeline(cfg.PipelineWebRTC), cfg.PipelineWebRTC))
+	transportReg.Register(transport.Wrap(transport.NewWebRTCPipeline(cfg.EffectiveRTC()), cfg.EffectiveRTC()))
 	if err := transportReg.Start(); err != nil {
 		log.Fatalf("传输管道启动失败: %v", err)
 	}
 	defer transportReg.Stop()
-	log.Printf("[传输] 管道状态：signaling=%v media=%v file=%v webrtc=%v",
-		cfg.PipelineSignaling, cfg.PipelineMedia, cfg.PipelineFile, cfg.PipelineWebRTC)
+	log.Printf("[传输] 管道状态：signaling=%v media=%v file=%v webrtc=%v（RTC_ENABLED=%v）",
+		cfg.PipelineSignaling, cfg.PipelineMedia, cfg.PipelineFile, cfg.EffectiveRTC(), cfg.RTCEnabled)
 
 	srv := &httpserver.Server{
 		Cfg: cfg, St: st, H: h, Auth: authMgr, Login: httpserver.NewLoginLimiter(), Pki: p, Art: art, Media: mediaStore, Rec: rec, Web: web, Agent: agentSrv, Turn: turnSrv,

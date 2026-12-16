@@ -283,12 +283,8 @@ class AgentService : Service() {
                     // 把本机仍进行中的安装状态补报给服务端，修复重连后网页一直显示“排队中”
                     Pushes.replayStatuses()
                     // WebRTC 信令复用这条已鉴权的 Agent WebSocket；RTC 媒体则走 DataChannel。
-                    val c2 = client
-                    if (c2 != null) {
-                        RtcSession.attach(this@AgentService, c2, ::handleRtcControl) {
-                            ScreenStreamer.requestKeyFrame()
-                        }
-                    }
+                    // 服务端 RTC 全局关闭时不 attach（本地记着上次下发状态，cfg 到达后还会再纠正）。
+                    attachRtc()
                 }
 
                 override fun onCommand(op: String, args: JSONObject, reqId: String) {
@@ -323,6 +319,8 @@ class AgentService : Service() {
                 }
 
                 override fun onRtc(data: JSONObject) {
+                    // 服务端 RTC 已关闭还收到信令（旧会话残留/异常下发）：直接丢弃不建会话。
+                    if (!RtcGate.enabled(this@AgentService)) return
                     try {
                         RtcSession.onSignal(data)
                     } catch (t: Throwable) {
@@ -337,7 +335,7 @@ class AgentService : Service() {
                 }
 
                 // 服务端下发诊断入口开关：只控制设备上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
-                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: JSONObject?) {
+                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: JSONObject?, rtcEnabled: Boolean?) {
                     if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
                     if (addrInput != null) {
                         val wasVisible = ServerConfig.addrInputVisible(this@AgentService)
@@ -378,6 +376,10 @@ class AgentService : Service() {
                     }
                     if (watchdogs != null && Watchdogs.apply(this@AgentService, watchdogs)) {
                         client?.refreshFrameWatchdog()
+                    }
+                    if (rtcEnabled != null && RtcGate.apply(this@AgentService, rtcEnabled)) {
+                        // 开→挂上信令入口；关→detach 关闭进行中的 RTC 会话，画面回 WS 中继。
+                        if (rtcEnabled) attachRtc() else RtcSession.detach()
                     }
                     if (autoStart != null && AutoStart.enabled(this@AgentService) != autoStart) {
                         AutoStart.set(this@AgentService, autoStart)
@@ -463,6 +465,15 @@ class AgentService : Service() {
             return
         }
         scheduleReconnect()
+    }
+
+    /** 挂上 WebRTC 信令入口；服务端 RTC 全局关闭（RtcGate）时不挂，信令帧在 onRtc 处丢弃。 */
+    private fun attachRtc() {
+        if (!RtcGate.enabled(this)) return
+        val c2 = client ?: return
+        RtcSession.attach(this, c2, ::handleRtcControl) {
+            ScreenStreamer.requestKeyFrame()
+        }
     }
 
     /**

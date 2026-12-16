@@ -92,7 +92,18 @@
       },
       {
         "type": "textfield",
-        "desc": "启用 TURN 中转 true/false（默认 true，需填公网 IP 才真正启用）",
+        "desc": "启用 WebRTC true/false（默认 true；false 时信令/ICE/TURN 全不启用、不占 TURN 端口，实时画面走 WS 中继）",
+        "subitems": [
+          {
+            "key": "wizard_rtc_enabled",
+            "desc": "RTC_ENABLED",
+            "defaultValue": "true"
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "启用 TURN 中转 true/false（默认 true，需填公网 IP 才真正启用；仅 RTC_ENABLED=true 时生效）",
         "subitems": [
           {
             "key": "wizard_turn_enabled",

@@ -249,7 +249,7 @@ func closeClosers(closers []io.Closer) {
 // EnsureStarted 在 TURN 未启用时重试初始化一次：启动时 TURN_PUBLIC_IP 解析失败
 // 不再永久禁用，健康检查/下发 ICE 配置时调用，DNS 恢复后即启用，不用重启服务端。
 // 串行执行防并发重复绑定；不加定时器不加缓存，失败就等下一次请求再试。
-// TURN_ENABLED=false 或 TURN_PUBLIC_IP 为空是用户明确关闭，不重试。
+// TURN_ENABLED=false、RTC_ENABLED=false（main 传入 Enabled=false）或 TURN_PUBLIC_IP 为空是用户明确关闭，不重试。
 func (s *Server) EnsureStarted() {
 	if s == nil {
 		return
