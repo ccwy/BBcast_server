@@ -38,8 +38,10 @@ class BootReceiver : BroadcastReceiver() {
             Diag.log("收到 ${intent.action}，但保活看门狗已关闭，不自动拉起 Agent")
             return
         }
-        // 开机自启受开关控制；应用被覆盖安装后的自恢复不受影响，避免升级后设备掉线
-        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED && !AutoStart.enabled(ctx)) {
+        // 开机自启受开关控制；覆盖安装自恢复与保活看门狗闹钟不受影响——
+        // 看门狗归保活开关管，开机自启关时被杀仍要能拉回，避免设备掉线
+        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED &&
+            intent.action != KeepAlive.ACTION_WATCHDOG && !AutoStart.enabled(ctx)) {
             Diag.log("收到 ${intent.action}，但开机自启已关闭，跳过")
             return
         }
@@ -69,6 +71,9 @@ class BootReceiver : BroadcastReceiver() {
             started = true
         } catch (e: Exception) {
             Diag.log("拉起 Agent 服务失败：${e.javaClass.simpleName} ${e.message}")
+            // 后台启动前台服务被拦（无障碍绑定/持久化任务等非豁免路径）时，
+            // 排精确闹钟再拉：精确闹钟触发本身是豁免情形，60 秒后重试
+            KeepAlive.scheduleRevive(ctx, 60_000L)
         }
         if (started && consentSource != null) Diag.log("[权限] $consentSource 屏幕采集授权任务已交给 Agent 等待无障碍绑定")
         // 重置周期看门狗，形成「被杀→闹钟→拉起→再布防」的自维持保活循环

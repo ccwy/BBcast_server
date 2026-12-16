@@ -28,6 +28,9 @@ import android.provider.Settings
  */
 object KeepAlive {
     private const val ALARM_REQ = 0xBBCA57
+    // 快速拉回闹钟用独立 PendingIntent：与 15 分钟周期看门狗并存，
+    // onDestroy 等后续布防不会把已排的 3 秒拉回覆盖成 15 分钟。
+    private const val REVIVE_REQ = 0xBBCA5A
     const val ACTION_WATCHDOG = "com.bbcast.tv.WATCHDOG"
 
     /** 是否已在电池优化白名单（API 23 以下恒 true） */
@@ -74,37 +77,64 @@ object KeepAlive {
     fun scheduleWatchdog(ctx: Context, intervalMs: Long = 15 * 60 * 1000L) {
         // 看门狗开关关：不布防并取消已有闹钟（进程被杀后不再被拉回，按用户选择）
         if (!Watchdogs.enabled(ctx, Watchdogs.KEEP_ALIVE)) { cancelWatchdog(ctx); return }
-        try {
+        scheduleAlarm(ctx, ALARM_REQ, intervalMs, "部署看门狗")
+    }
+
+    /**
+     * 快速拉回：划任务/服务被销毁/拉起被后台限制拦下时排一个几秒后的闹钟。
+     * 闹钟由系统持有，进程随后被杀也不消失（强行停止除外：系统会清掉全部
+     * 闹钟/Job 并置 stopped 状态，任何手段都唤不醒，只能手动打开）。
+     * 精确闹钟触发还是 Android 12+ 后台启动前台服务的豁免情形，
+     * 经 BootReceiver 拉 Agent 不会被 ForegroundServiceStartNotAllowed 拦。
+     * 返回是否用了精确闹钟（未授予时是非精确闹钟，系统可能延迟触发）。
+     */
+    fun scheduleRevive(ctx: Context, delayMs: Long): Boolean {
+        if (!Watchdogs.enabled(ctx, Watchdogs.KEEP_ALIVE)) { cancelRevive(ctx); return false }
+        return scheduleAlarm(ctx, REVIVE_REQ, delayMs, "部署快速拉回闹钟")
+    }
+
+    private fun scheduleAlarm(ctx: Context, req: Int, delayMs: Long, what: String): Boolean {
+        return try {
             val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val pi = watchdogIntent(ctx)
-            val triggerAt = SystemClock.elapsedRealtime() + intervalMs
+            val pi = watchdogIntent(ctx, req)
+            val triggerAt = SystemClock.elapsedRealtime() + delayMs
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && am.canScheduleExactAlarms()) {
-                // 精确闹钟触发是 Android 12+ 后台启动前台服务的豁免情形之一，
-                // 看门狗拉起 AgentService 不会被 ForegroundServiceStartNotAllowed 拦下。
                 am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                true
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                false
             } else {
                 am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                true
             }
         } catch (e: Exception) {
-            Diag.log("部署看门狗失败：${e.message}")
+            Diag.log("$what 失败：${e.message}")
+            false
         }
     }
 
     fun cancelWatchdog(ctx: Context) {
         try {
             val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            am.cancel(watchdogIntent(ctx))
+            am.cancel(watchdogIntent(ctx, ALARM_REQ))
+            am.cancel(watchdogIntent(ctx, REVIVE_REQ))
         } catch (_: Exception) {}
     }
 
-    private fun watchdogIntent(ctx: Context): PendingIntent {
+    private fun cancelRevive(ctx: Context) {
+        try {
+            val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            am.cancel(watchdogIntent(ctx, REVIVE_REQ))
+        } catch (_: Exception) {}
+    }
+
+    private fun watchdogIntent(ctx: Context, req: Int): PendingIntent {
         val i = Intent(ctx, BootReceiver::class.java).setAction(ACTION_WATCHDOG)
         var flags = PendingIntent.FLAG_UPDATE_CURRENT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             flags = flags or PendingIntent.FLAG_IMMUTABLE
         }
-        return PendingIntent.getBroadcast(ctx, ALARM_REQ, i, flags)
+        return PendingIntent.getBroadcast(ctx, req, i, flags)
     }
 }

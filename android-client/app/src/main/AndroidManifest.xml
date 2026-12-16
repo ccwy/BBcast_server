@@ -38,6 +38,10 @@
          有 ADB 时 appops 自动授予；未声明则授予不生效 -->
     <uses-permission android:name="android.permission.RECEIVE_SENSITIVE_NOTIFICATIONS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Android 13+ SCHEDULE_EXACT_ALARM 新装默认不授予，看门狗只能用非精确闹钟、
+         划任务/被杀后拉回会被系统延迟；USE_EXACT_ALARM 自动授予（侧载发布，
+         不受商店政策限制），保证快速拉回闹钟准时且享后台启动前台服务豁免 -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <!-- 状态栏显示 Wi-Fi 名称（安卓 9+ 读取 SSID 需要精确定位）。不加大致定位：加了以后用户可以只给“大致位置”，
          那样读不到 SSID；只申请精确定位在安卓 12/13 设备上均能正常弹窗授权 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:ignore="CoarseFineLocation" />

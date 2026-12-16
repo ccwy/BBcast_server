@@ -100,6 +100,7 @@ class AgentService : Service() {
             stopSelf()
             return
         }
+        running = true
         val pi = packageManager.getPackageInfo(packageName, 0)
         val vc = if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
         Diag.logVersionOnce("${pi.versionName ?: "?"} ($vc)")
@@ -983,21 +984,31 @@ class AgentService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // 从最近任务清除 App 时重新拉起服务（部分 ROM 会拦截，但仍值得做）；
-        // 保活关则不拉回、不布防（当前服务不主动停，进程被 ROM 杀掉后不再回来）
+        // 从最近任务清除 App：原生系统前台服务本应继续跑，但模拟器/部分 ROM
+        // 划任务即杀进程。此刻进程还活着，先排 3 秒快速拉回闹钟（系统持有，
+        // 进程随后被杀也不消失），再试立即拉起；旧实现只重置 15 分钟周期
+        // 闹钟，表现为关掉后长时间不回来。保活关则不拉回、不布防。
         if (Watchdogs.enabled(applicationContext, Watchdogs.KEEP_ALIVE)) {
+            val exact = KeepAlive.scheduleRevive(applicationContext, 3_000L)
+            Diag.log("任务被移除，3 秒后快速拉回 Agent" +
+                if (exact) "（精确闹钟）" else "（精确闹钟未授予，非精确闹钟可能延迟）")
             try {
                 val svc = Intent(applicationContext, AgentService::class.java)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Diag.log("划任务后立即拉起 Agent 失败：${e.javaClass.simpleName}，等快速拉回闹钟")
+            }
             KeepAlive.scheduleWatchdog(applicationContext)
         }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        running = false
         Diag.log("Agent 服务停止")
-        // 服务被销毁时重新布防看门狗，保证 15 分钟内能被拉回
+        // 服务被销毁时排 30 秒快速拉回（独立闹钟，不覆盖划任务的 3 秒拉回），
+        // 并重新布防 15 分钟周期看门狗；保活关时两者都撤销不拉回
+        KeepAlive.scheduleRevive(applicationContext, 30_000L)
         KeepAlive.scheduleWatchdog(applicationContext)
         StatePublisher.stop()
         heartbeat?.cancel()
@@ -1035,6 +1046,9 @@ class AgentService : Service() {
 
         /** 是否已连上中心服务端（供主界面显示） */
         @Volatile var connected: Boolean = false
+
+        /** Agent 服务是否在运行（无障碍心跳据此判断要不要拉回，进程被杀后随进程归零） */
+        @Volatile var running: Boolean = false
 
         /** 正在恢复无障碍时为 true，主界面这段时间不显示“无障碍已关闭” */
         @Volatile var restoringAccessibility = false

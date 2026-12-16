@@ -252,6 +252,36 @@ class BbAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * 无障碍心跳拉回：无障碍服务由系统绑定、进程优先级高，进程存活但
+     * Agent 服务被单独销毁时每 60 秒检查一次拉回；进程整体被杀时系统
+     * 重新绑定无障碍，onServiceConnected 直接拉 Agent。保活关不拉。
+     */
+    private val agentHeartbeatHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val agentHeartbeat = object : Runnable {
+        override fun run() {
+            try {
+                if (Watchdogs.enabled(this@BbAccessibilityService, Watchdogs.KEEP_ALIVE) &&
+                    !AgentService.running) {
+                    Diag.log("无障碍心跳发现 Agent 未运行，拉起")
+                    val svc = android.content.Intent(
+                        this@BbAccessibilityService, AgentService::class.java)
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O)
+                        startForegroundService(svc) else startService(svc)
+                }
+            } catch (e: Exception) {
+                Diag.log("无障碍心跳拉起 Agent 失败：${e.javaClass.simpleName}，排快速拉回闹钟重试")
+                KeepAlive.scheduleRevive(this@BbAccessibilityService, 3_000L)
+            }
+            agentHeartbeatHandler.postDelayed(this, 60_000L)
+        }
+    }
+
+    private fun startAgentHeartbeat() {
+        agentHeartbeatHandler.removeCallbacks(agentHeartbeat)
+        agentHeartbeatHandler.postDelayed(agentHeartbeat, 60_000L)
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         try {
@@ -287,9 +317,11 @@ class BbAccessibilityService : AccessibilityService() {
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O)
                         startForegroundService(svc) else startService(svc)
                 } catch (e: Exception) {
-                    Diag.log("无障碍拉起 Agent 失败：${e.javaClass.simpleName}")
+                    Diag.log("无障碍拉起 Agent 失败：${e.javaClass.simpleName}，排快速拉回闹钟重试")
+                    KeepAlive.scheduleRevive(this, 3_000L)
                 }
             }
+            startAgentHeartbeat()
         } catch (e: Exception) {
             Diag.log("无障碍服务初始化失败：${e.javaClass.simpleName}: ${e.message}")
         }
@@ -298,6 +330,7 @@ class BbAccessibilityService : AccessibilityService() {
     private var activePromptDismiss: (() -> Unit)? = null
 
     override fun onDestroy() {
+        agentHeartbeatHandler.removeCallbacks(agentHeartbeat)
         cancelScreenConsentAttempts()
         cancelOverlaySettingsAttempts()
         activePromptDismiss?.invoke()

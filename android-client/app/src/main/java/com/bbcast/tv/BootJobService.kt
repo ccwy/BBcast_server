@@ -32,7 +32,10 @@ class BootJobService : JobService() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc)
             else startService(svc)
         } catch (e: Exception) {
-            Diag.log("持久化任务拉起失败：${e.javaClass.simpleName}")
+            Diag.log("持久化任务拉起失败：${e.javaClass.simpleName}，排快速拉回闹钟重试")
+            // Job 触发不是后台启动前台服务的豁免情形，Android 12+ 常被拦；
+            // 精确闹钟触发是豁免，3 秒后经 BootReceiver 再拉
+            KeepAlive.scheduleRevive(this, 3_000L)
         }
         return false
     }
