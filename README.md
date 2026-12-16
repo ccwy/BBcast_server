@@ -93,7 +93,7 @@ IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继�
 | `bbcast-server_dsm7_x86-64_X.Y.Z.spk` | 群晖 DSM7 套件包（x86-64），套件中心手动安装 |
 | `bbcast-server_dsm7_arm64_X.Y.Z.spk` | 群晖 DSM7 套件包（ARM64），套件中心手动安装 |
 
-使用：服务端导入镜像后 `docker compose up -d`；设备安装 APK 后打开即自动入网，授予需要的权限即可。客户端升级可在网页「设备管理」里推送新版 APK。
+使用：服务端导入镜像后按上文启动（需要 TURN 中继叠加 `docker-compose.turn.yml`，只跑主文件 TURN 端口不发布）；设备安装 APK 后打开即自动入网，授予需要的权限即可。客户端升级可在网页「设备管理」里推送新版 APK。
 
 ## 自用打包客户端（重要）
 

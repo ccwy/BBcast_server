@@ -752,10 +752,24 @@ func scanPush(sc interface{ Scan(...any) error }) (PushRecord, error) {
 	return p, nil
 }
 
+// loadPushes 全量重读推送缓存：先在锁外组装新 map，再持 pushMu 原子换图。
+// 旧实现直接逐条写 s.pushes 不持 pushMu，ClearFinishedPushes 运行时与
+// 进度回报/列表轮询并发构成 concurrent map read/write，可致进程 fatal。
+// 换图时保留存活记录的内存下载进度（不落库字段），不清零正在下载的进度。
 func (s *Store) loadPushes() {
+	fresh := make(map[string]PushRecord)
 	for _, p := range s.queryPushes(`SELECT ` + pushCols + ` FROM pushes`) {
-		s.pushes[p.ID] = p
+		fresh[p.ID] = p
 	}
+	s.pushMu.Lock()
+	for id, p := range fresh {
+		if old, ok := s.pushes[id]; ok && p.Status == PushDownloading {
+			p.Loaded, p.Speed, p.ProgressAt = old.Loaded, old.Speed, old.ProgressAt
+			fresh[id] = p
+		}
+	}
+	s.pushes = fresh
+	s.pushMu.Unlock()
 }
 
 func (s *Store) CreatePush(p PushRecord) error {
@@ -843,9 +857,7 @@ func (s *Store) ClearFinishedPushes(tenant string) int {
 	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
-		s.pushMu.Lock()
-		s.pushes = make(map[string]PushRecord)
-		s.pushMu.Unlock()
+		// loadPushes 锁内原子换图（见其注释）；不再先清空再无锁逐条回填。
 		s.loadPushes()
 		s.loadMeta()
 	}

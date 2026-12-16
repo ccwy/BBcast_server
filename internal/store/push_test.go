@@ -162,3 +162,43 @@ func TestUpdatePushMissingAndConcurrent(t *testing.T) {
 		t.Fatalf("重复删除应 ErrPushNotFound，实际 %v", err)
 	}
 }
+
+// ClearFinishedPushes 与进度回报/列表轮询并发不得 concurrent map fatal，
+// 且存活的 DOWNLOADING 记录内存进度不被全量重读清零。
+func TestClearFinishedPushesConcurrent(t *testing.T) {
+	st := newTestStore(t)
+	now := time.Now()
+	for i := 0; i < 20; i++ {
+		id := "push-fin-" + string(rune('a'+i))
+		if err := st.CreatePush(PushRecord{ID: id, TenantID: "t1", DeviceID: "dev-1", Name: "a.apk", Status: PushInstalled, CreatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.CreatePush(PushRecord{ID: "push-live", TenantID: "t1", DeviceID: "dev-1", Name: "b.apk", Size: 1000, Status: PushDownloading, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	st.SetPushProgress("push-live", 400, 2048)
+	done := make(chan struct{}, 3)
+	for k := 0; k < 3; k++ {
+		go func() {
+			for i := 0; i < 200; i++ {
+				st.SetPushProgress("push-live", 400, 2048)
+				_ = st.PushesByTenant("t1")
+				_, _ = st.PushByID("push-live")
+			}
+			done <- struct{}{}
+		}()
+	}
+	if n := st.ClearFinishedPushes("t1"); n != 20 {
+		t.Fatalf("应清除 20 条已结束记录，实际 %d", n)
+	}
+	<-done
+	<-done
+	<-done
+	if p, ok := st.PushByID("push-live"); !ok || p.Loaded != 400 {
+		t.Fatalf("存活记录进度应保留: %+v ok=%v", p, ok)
+	}
+	if got := st.PushesByTenant("t1"); len(got) != 1 {
+		t.Fatalf("清除后应剩 1 条，实际 %d", len(got))
+	}
+}

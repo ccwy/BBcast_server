@@ -1440,12 +1440,22 @@ func (s *Server) handlePushChunk(w http.ResponseWriter, r *http.Request, sess *a
 func pushPartPath(id string) string { return relayTmpPath("bbcast-push-" + id + ".part") }
 
 // failPush 把推送记录标记为失败并立即刷新网页，避免异常时长期停留在“排队中”。
+// 终态守卫：上传期间已被取消/已安装的记录不被迟到的失败标记改写。
 func (s *Server) failPush(rec store.PushRecord, note string) {
+	applied := false
 	if err := s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
+		if store.PushTerminal(p.Status) {
+			return
+		}
 		p.Status = store.PushFailed
 		p.Note = note
+		applied = true
 	}); err != nil {
 		log.Printf("[推送] 标记失败落库失败 push=%s: %v", rec.ID, err)
+		return
+	} else if !applied {
+		log.Printf("[推送] 记录已是终态，忽略失败标记 push=%s：%s", rec.ID, note)
+		return
 	}
 	s.fanoutDeviceState(rec.DeviceID, rec.TenantID)
 	log.Printf("[推送] 失败 name=%s push=%s：%s", rec.Name, rec.ID, note)
@@ -1464,16 +1474,33 @@ func (s *Server) completePushUpload(w http.ResponseWriter, rec store.PushRecord,
 		writeErr(w, http.StatusInternalServerError, "登记制品失败")
 		return
 	}
+	applied := false
+	curStatus := ""
 	if err := s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
+		curStatus = p.Status
+		// 终态守卫：上传期间网页取消（或已安装/已失败）后，收尾不得把
+		// 记录改回 UPLOADED 并下发安装——取消必须赢过迟到的上传完成。
+		if store.PushTerminal(p.Status) {
+			return
+		}
 		p.ArtifactID = art.ID
 		p.Size = size
 		p.Status = store.PushUploaded
+		applied = true
 	}); err != nil {
 		// 推送记录未更新：不下发设备（否则记录状态与设备下载脱节），
 		// 清理刚登记的无引用制品，标记失败并报 500 不假装成功。
 		s.prunePushArtifacts([]string{art.ID})
 		s.failPush(rec, "更新推送记录失败："+err.Error())
 		writeErr(w, http.StatusInternalServerError, "更新推送记录失败")
+		return
+	}
+	if !applied {
+		// 已取消等终态：不下发、清理刚登记的无引用制品，如实回报当前状态。
+		s.prunePushArtifacts([]string{art.ID})
+		log.Printf("[推送] 上传收尾时记录已是终态 %s，不下发 name=%s push=%s", curStatus, rec.Name, rec.ID)
+		s.fanoutDeviceState(rec.DeviceID, rec.TenantID)
+		writeJSON(w, http.StatusOK, map[string]any{"status": curStatus, "applied": false})
 		return
 	}
 	s.H.SendFrame(rec.DeviceID, map[string]any{

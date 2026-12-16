@@ -56,6 +56,12 @@ object Pushes {
         var viewShownAt: Long = 0,
         /** 静默安装：网页勾选，或设备有 root 时自动；失败回退弹窗并展示原因 */
         var silent: Boolean = false,
+        /** 服务端已取消/删除：安装线程/会话回调见此标记不得再装、不得把状态翻回成功 */
+        @Volatile var cancelled: Boolean = false,
+        /** root 静默安装的 su 进程，取消时尽力销毁（pm 子进程可能已脱离，属尽力而为） */
+        @Volatile var rootProc: Process? = null,
+        /** 静默安装线程是否仍在跑：取消后线程未结束前不启动下一个，避免双 root 安装并行 */
+        @Volatile var silentRunning: Boolean = false,
     )
 
     /** 网页和主界面看到的一条记录；TvState 靠 data class 的相等判断有没有变化 */
@@ -87,6 +93,15 @@ object Pushes {
     private val list = ArrayList<Push>()
     /** 同一时间只弹一个接收确认 */
     private var confirming = false
+    /** 已取消/删除的 pushId 墓碑：取消帧先于下载完成到达、本地尚无记录时，
+     *  后到的 acceptDownloaded 直接放弃，不进安装（与 ArtifactPuller 墓碑双保险） */
+    private val cancelledIds = LinkedHashSet<String>()
+
+    private fun noteCancelled(id: String) {
+        if (id.isEmpty()) return
+        cancelledIds.add(id)
+        while (cancelledIds.size > 200) cancelledIds.remove(cancelledIds.first())
+    }
     /** 运行期发现系统 CONFIRM_INSTALL 无法启动时置 true，后续直接走 ACTION_VIEW 回退 */
     @Volatile private var sessionConfirmBroken = false
     @Volatile internal var bridge: InstallBridgeActivity? = null
@@ -237,7 +252,7 @@ object Pushes {
             return finish(p, Msg(R.string.push_not_apk))
         }
         synchronized(this) {
-            if (p.status == Status.FAILED) {
+            if (p.cancelled || p.status == Status.FAILED) {
                 f.delete()
                 return p.note
             }
@@ -259,9 +274,13 @@ object Pushes {
 
     /** 中心化模式：ArtifactPuller 下载并校验完一个制品后调用，建记录并安装 */
     fun acceptDownloaded(id: String, name: String, from: String, src: File, silent: Boolean = false): Msg? {
-        val pushId = id
         val p = Push(id, name, src.length(), from, System.currentTimeMillis(), Status.QUEUED, Msg(R.string.push_queued), token = "", silent = silent)
         synchronized(this) {
+            // 取消帧在下载完成与建记录之间到达：墓碑命中直接放弃，不进安装
+            if (id in cancelledIds) {
+                Diag.log("[推送] 已被取消，下载完成也不进安装 $name push=$id")
+                return Msg(R.string.push_cancelled)
+            }
             list.add(0, p)
             changed()
         }
@@ -301,10 +320,14 @@ object Pushes {
      * 同一时间只让系统确认一个安装：两个会话同时提交时，系统安装确认页只弹出一个，另一个一直等不到结果（模拟器实测）。
      * 上一个有了结果再提交下一个。
      */
+    @Synchronized
     private fun commitNext() {
+        // 被取消的静默线程还没结束：等它收尾时再推进，不并行装下一个
+        if (list.any { it.cancelled && it.silentRunning }) { changed(); return }
         var installing = list.firstOrNull { it.status == Status.INSTALLING }
         while (installing == null) {
             val next = list.lastOrNull { it.status == Status.WAITING } ?: break
+            if (next.cancelled) { fail(next, Msg(R.string.push_cancelled)); continue }
             if (next.silent || rootMayBeAvailable()) {
                 // 静默安装：网页勾选，或设备有 root 时自动静默（给了 root 还弹窗不合理）；
                 // 后台执行，不再走系统安装确认页。root 实际不可用时 runSilentInstall 回退弹窗并记日志。
@@ -312,7 +335,13 @@ object Pushes {
                 next.note = Msg(R.string.push_silent_installing)
                 report(next, "INSTALLING")
                 installing = next
-                thread { runSilentInstall(next) }
+                next.silentRunning = true
+                thread {
+                    try { runSilentInstall(next) } finally {
+                        next.silentRunning = false
+                        commitNext()
+                    }
+                }
                 break
             }
             try {
@@ -325,8 +354,15 @@ object Pushes {
                             setSize(f.length())
                         }
                         val sid = installer.createSession(params)
-                        installer.openSession(sid).use { s -> s.openWrite("base.apk", 0, f.length()).use { out -> f.inputStream().use { it.copyTo(out) } } }
                         next.session = sid
+                        installer.openSession(sid).use { s -> s.openWrite("base.apk", 0, f.length()).use { out -> f.inputStream().use { it.copyTo(out) } } }
+                    }
+                    // 写包期间被取消：会话已 abandon，不得再 commit 拉起确认页
+                    if (next.cancelled) {
+                        runCatching { installer.abandonSession(next.session) }
+                        next.session = -1
+                        fail(next, Msg(R.string.push_cancelled))
+                        continue
                     }
                     val pending = PendingIntent.getBroadcast(app, next.session, Intent(app, InstallReceiver::class.java), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                     installer.openSession(next.session).use { it.commit(pending.intentSender) }
@@ -364,9 +400,16 @@ object Pushes {
     /** 静默安装：root（su 流式喂包 pm install）→ 系统 INSTALL_PACKAGES 权限；都不可用回退弹窗。 */
     private fun runSilentInstall(p: Push) {
         val f = apkFile(p.id)
+        if (p.cancelled) { commitNext(); return }
         try {
             if (!f.exists()) throw IOException("安装包不存在")
-            if (tryRootInstall(f)) {
+            if (tryRootInstall(p, f)) {
+                // pm install 期间被取消：系统可能已装完（无法撤销），但状态不翻回成功、不回退弹窗
+                if (p.cancelled) {
+                    Diag.log("[推送] 静默安装期间已被取消，状态保持已取消 ${p.name}（系统可能已装完，无法撤销）")
+                    commitNext()
+                    return
+                }
                 if (installedVersion(p.pkg) == p.version) {
                     Diag.log("[推送] 静默安装成功 ${p.name}")
                     succeed(p)
@@ -381,6 +424,7 @@ object Pushes {
             }
             throw IOException("设备未 root 且无系统安装权限")
         } catch (e: Exception) {
+            if (p.cancelled) { commitNext(); return }
             val reason = e.message ?: "未知错误"
             Diag.log("[推送] 静默安装失败 ${p.name}：$reason，回退弹窗安装")
             // 静默不可用时不能直接失败结束，回退到系统安装确认页，并把原因展示给用户
@@ -408,13 +452,15 @@ object Pushes {
         return suPresent
     }
 
-    private fun tryRootInstall(f: File): Boolean = try {
+    private fun tryRootInstall(p: Push, f: File): Boolean = try {
         // 不能让 pm 直接读 App 私有缓存路径：系统安装服务对 app_data_file 常无读权限，
         // root 明明可用也会失败回退弹窗。改为把 APK 经 stdin 流式喂给 su，
         // 落到 /data/local/tmp 再 pm install，装完删临时文件。
         val tmp = "/data/local/tmp/bbcast-push-${f.nameWithoutExtension}.apk"
         val script = "cat > $tmp && chmod 644 $tmp && pm install -r $tmp; rc=\$?; rm -f $tmp; exit \$rc"
         val proc = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+        p.rootProc = proc
+        if (p.cancelled) proc.destroy()
         val writer = thread {
             try {
                 proc.outputStream.use { out -> f.inputStream().use { it.copyTo(out) } }
@@ -424,6 +470,7 @@ object Pushes {
         }
         val out = proc.inputStream.bufferedReader().readText()
         val ok = proc.waitFor() == 0 && out.contains("Success", ignoreCase = true)
+        p.rootProc = null
         writer.join(2000)
         Diag.log("[推送] root 静默安装输出：${out.trim().take(500)}")
         // 只有 su 本身被拒才记 rootDenied；pm 的 Failure[...] 是安装失败，不代表 root 不可用
@@ -446,16 +493,24 @@ object Pushes {
             setSize(f.length())
         }
         val sid = installer.createSession(params)
+        p.session = sid
         installer.openSession(sid).use { s ->
             s.openWrite("base.apk", 0, f.length()).use { out -> f.inputStream().use { it.copyTo(out) } }
         }
-        p.session = sid
+        if (p.cancelled) {
+            runCatching { installer.abandonSession(sid) }
+            p.session = -1
+            commitNext()
+            return
+        }
         val pending = PendingIntent.getBroadcast(app, sid, Intent(app, InstallReceiver::class.java), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         installer.openSession(sid).use { it.commit(pending.intentSender) }
         Diag.log("[推送] 已提交系统静默安装 ${p.name}")
     }
 
+    @Synchronized
     private fun startViewInstall(p: Push): Boolean {
+        if (p.cancelled) return false
         val f = apkFile(p.id)
         if (!f.exists()) {
             fail(p, Msg(R.string.push_confirm_expired))
@@ -478,7 +533,15 @@ object Pushes {
         }
     }
 
-    private fun startConfirmActivity(p: Push, intent: Intent): Boolean = try {
+    private fun startConfirmActivity(p: Push, intent: Intent): Boolean {
+        if (p.cancelled) {
+            confirms.remove(p.session)
+            if (p.session >= 0) runCatching { app.packageManager.packageInstaller.abandonSession(p.session) }
+            p.session = -1
+            commitNext()
+            return false
+        }
+        return try {
         app.startActivity(intent)
         confirms[p.session] = intent
         // 会话确认页已成功拉起，后续重弹直接复用该 Intent，不再需要缓存 APK
@@ -502,6 +565,7 @@ object Pushes {
             commitNext()
             false
         }
+    }
     }
 
     /** 记录上的“安装”：把被关掉的系统安装确认页再弹出来 */
@@ -535,8 +599,10 @@ object Pushes {
     fun confirm(session: Int, intent: Intent) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val p = list.firstOrNull { it.session == session }
-        if (p == null) {
+        if (p == null || p.cancelled || p.status == Status.FAILED || p.status == Status.INSTALLED) {
+            // 已取消/已终态：确认页不再拉起，会话放弃并推进队列
             try { app.packageManager.packageInstaller.abandonSession(session) } catch (_: Exception) {}
+            if (p != null) commitNext()
             return
         }
         startConfirmActivity(p, intent)
@@ -582,6 +648,12 @@ object Pushes {
     fun onResult(session: Int, status: Int, message: String?) {
         confirms.remove(session)
         val p = list.firstOrNull { it.session == session } ?: return
+        if (p.cancelled || p.status == Status.FAILED || p.status == Status.INSTALLED) {
+            // 取消后迟到的会话结果（可能已装完）不翻转状态，只推进队列
+            Diag.log("安装结果 ${p.name}：已取消/已终态，忽略迟到回调 status=$status")
+            commitNext()
+            return
+        }
         // 先按原始信息判断：版本更旧时 Android 13 返回的是 STATUS_FAILURE_INVALID（模拟器实测）
         val m = message.orEmpty()
         if (status == PackageInstaller.STATUS_SUCCESS) succeed(p) else fail(p, when {
@@ -608,6 +680,8 @@ object Pushes {
     fun cancel(id: String, token: String) {
         val p = list.firstOrNull { it.id == id && it.token == token } ?: return
         if (p.status == Status.QUEUED || p.status == Status.UPLOADING || p.note == Msg(R.string.push_interrupted)) {
+            p.cancelled = true
+            noteCancelled(id)
             fail(p, Msg(R.string.push_cancelled))
             changed()
         }
@@ -616,24 +690,46 @@ object Pushes {
     /** 服务端取消推送（push_cancel，含上线重发补偿）：未装完的停掉，已安装/已失败不动 */
     @Synchronized
     fun cancelServerPush(id: String) {
+        noteCancelled(id)
         val p = list.firstOrNull { it.id == id } ?: return
-        if (p.status == Status.INSTALLED || p.status == Status.FAILED) return
-        if (p.session >= 0) runCatching { app.packageManager.packageInstaller.abandonSession(p.session) }
+        if (p.status == Status.INSTALLED) return
+        // 自然失败后迟到的取消帧不改写失败原因（已取消的重发除外，幂等）
+        if (p.status == Status.FAILED && !p.cancelled) return
+        stopInstalling(p)
         fail(p, Msg(R.string.push_cancelled))
         changed()
         Diag.log("[推送] 服务端取消，已停止 ${p.name} push=$id")
+        // 取消的正是 INSTALLING 时必须推进 WAITING 队列，否则后续永久停滞
+        commitNext()
+    }
+
+    /** 尽力停掉已进安装阶段的推送：标记取消、放弃会话、关确认桥接页、销毁 root 进程。
+     *  已打开的系统确认页/pm install 可能已无法撤销，靠 cancelled 标记保证状态不翻转。 */
+    private fun stopInstalling(p: Push) {
+        p.cancelled = true
+        if (p.session >= 0) {
+            confirms.remove(p.session)
+            runCatching { app.packageManager.packageInstaller.abandonSession(p.session) }
+        }
+        runCatching { p.rootProc?.destroy() }
+        val b = bridge
+        if (b != null && b.pushId == p.id) {
+            Handler(Looper.getMainLooper()).post { if (bridge === b) { b.finish(); bridge = null } }
+        }
     }
 
     /** 服务端删除推送（push_delete，含上线墓碑重发）：停掉并删本地记录，已安装的保留记录 */
     @Synchronized
     fun deleteServerPush(id: String) {
+        noteCancelled(id)
         val p = list.firstOrNull { it.id == id } ?: return
         if (p.status == Status.INSTALLED) return
-        if (p.session >= 0) runCatching { app.packageManager.packageInstaller.abandonSession(p.session) }
+        stopInstalling(p)
         apkFile(p.id).delete()
         list.remove(p)
         changed()
         Diag.log("[推送] 服务端删除，已清理 ${p.name} push=$id")
+        commitNext()
     }
 
     /** 清除已结束的推送记录；正在确认、传输、安装的保留，安装包本来就不留 */
@@ -714,14 +810,19 @@ object Pushes {
         try { reporter?.invoke(p.id, status, reason) } catch (_: Exception) {}
     }
 
+    @Synchronized
     private fun succeed(p: Push) {
+        // 已取消/已失败不被迟到的成功回调翻转
+        if (p.cancelled || p.status == Status.FAILED) return
         p.status = Status.INSTALLED
         p.note = NO_NOTE
         apkFile(p.id).delete()
         report(p, "INSTALLED")
     }
 
+    @Synchronized
     private fun fail(p: Push, reason: Msg) {
+        if (p.status == Status.INSTALLED) return
         p.status = Status.FAILED
         p.note = reason
         apkFile(p.id).delete()

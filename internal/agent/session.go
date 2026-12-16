@@ -111,7 +111,14 @@ func (s *Server) SendDeviceCfg(deviceID string, extra map[string]any) bool {
 	for k, v := range extra {
 		data[k] = v
 	}
-	return dc.Send(map[string]any{"t": "cfg", "data": data}) == nil
+	// 锁内入队带超时：慢读设备队列满时最多拖住本设备 cfg 锁 2 秒，
+	// 全局操作逐台串行时后续设备不被一台拖死；超时期望已落库，
+	// Pending 保留、设备重连握手同步。
+	if err := dc.SendTimeout(map[string]any{"t": "cfg", "data": data}, 2*time.Second); err != nil {
+		log.Printf("[设备] deviceId=%s 下发 cfg 入队失败（%v），期望已落库待重连同步", deviceID, err)
+		return false
+	}
+	return true
 }
 
 // rtcEnabled 服务端 WebRTC 是否启用（全局环境变量开关，见 config.EffectiveRTC）。
@@ -298,7 +305,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfgOK = true
-		if err := d.Send(map[string]any{"t": "cfg", "data": data}); err != nil {
+		if err := d.SendTimeout(map[string]any{"t": "cfg", "data": data}, 2*time.Second); err != nil {
 			log.Printf("[设备] deviceId=%s 下发配置失败: %v", dev.ID, err)
 		} else {
 			logx.Debugf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", dev.ID, data["diag"])
@@ -613,8 +620,20 @@ func (s *Server) replayPendingPushes(d *hub.DeviceConn) {
 		if !ok {
 			continue
 		}
-		if err := s.St.UpdatePush(p.ID, func(r *store.PushRecord) { r.Status = store.PushUploaded }); err != nil {
+		applied := false
+		if err := s.St.UpdatePush(p.ID, func(r *store.PushRecord) {
+			// 终态守卫（锁内判定）：快照后被取消的记录不得被补偿改回
+			// UPLOADED 并下发；只补偿仍在排队/已上传的。
+			if r.Status != store.PushQueued && r.Status != store.PushUploaded {
+				return
+			}
+			r.Status = store.PushUploaded
+			applied = true
+		}); err != nil {
 			log.Printf("[推送] 补偿下发前状态落库失败 name=%s push=%s，未下发: %v", p.Name, p.ID, err)
+			continue
+		}
+		if !applied {
 			continue
 		}
 		d.Send(map[string]any{

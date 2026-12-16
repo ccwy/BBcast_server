@@ -141,6 +141,28 @@ func (d *DeviceConn) SendRaw(b []byte) error {
 	}
 }
 
+// SendTimeout 带超时入队：队列满（设备慢读/假死，写协程卡在 10 秒写截止里）
+// 时最多等 timeout 就返回 ErrTimeout，不无限阻塞调用方。cfg 下发持每设备
+// cfg 锁入队、改名持全局 renameMu 入队，一台慢读设备不能拖住其全部 cfg
+// 与全局操作后续设备。超时丢弃的 cfg 靠 Pending+重连握手同步，不假装送达；
+// 连接本身由写协程写截止到期后关闭、客户端重连恢复。
+func (d *DeviceConn) SendTimeout(v any, timeout time.Duration) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case d.send <- outMsg{data: b}:
+		return nil
+	case <-d.closed:
+		return ErrOffline
+	case <-timer.C:
+		return ErrTimeout
+	}
+}
+
 // SendBinary 以二进制帧发送（保留与浏览器方向的对称能力；下发控制命令仍为文本）。
 func (d *DeviceConn) SendBinary(b []byte) error {
 	select {
@@ -600,7 +622,9 @@ func (h *Hub) RequestAsync(deviceID, op string, args any) (chan Result, string, 
 	reqID := hex.EncodeToString(rb[:])
 	ch := d.Expect(reqID)
 	frame := map[string]any{"t": "cmd", "reqId": reqID, "op": op, "args": args}
-	if err := d.Send(frame); err != nil {
+	// 入队带超时：改名在 cfg 锁+renameMu 内调本方法，慢读设备队列满时
+	// 不能无限持锁拖住全局改名与该设备 cfg 下发。
+	if err := d.SendTimeout(frame, 3*time.Second); err != nil {
 		d.Forget(reqID)
 		return nil, "", ErrOffline
 	}

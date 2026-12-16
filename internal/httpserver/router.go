@@ -120,7 +120,7 @@ func (s *Server) sendDeviceCfg(deviceID string, extra map[string]any) bool {
 	if !online {
 		return false
 	}
-	return dc.Send(map[string]any{"t": "cfg", "data": extra}) == nil
+	return dc.SendTimeout(map[string]any{"t": "cfg", "data": extra}, 2*time.Second) == nil
 }
 
 // tracks 返回轨迹管理器（单例）。轨迹采样在服务端进行，与浏览器连接无关。
