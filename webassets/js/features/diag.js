@@ -222,13 +222,14 @@ function renderDevStatus(m) {
   }
 }
 
-async function authorizeAdb(btn) {
+async function authorizeAdb(row) {
   const info = document.getElementById('liveInfo');
   const notice = deviceNoticeKey();
   if (notice) { if (info) info.textContent = t(notice); return; }
-  const old = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = t('adb_auth_wait');
+  if (row.dataset.busy === '1') return;
+  row.dataset.busy = '1';
+  row.style.opacity = '0.55';
+  if (info) info.textContent = t('adb_auth_wait');
   try {
     const r = await api('/api/device/op', {
       method: 'POST',
@@ -241,8 +242,8 @@ async function authorizeAdb(btn) {
   } catch (e) {
     if (info) info.textContent = t('adb_auth_fail') + ': ' + friendlyError(e);
   } finally {
-    btn.disabled = false;
-    btn.textContent = old;
+    delete row.dataset.busy;
+    row.style.opacity = '';
   }
 }
 
@@ -399,8 +400,9 @@ function renderPerms(m) {
     const label = document.createElement('span');
     label.textContent = name + ': ' + state;
     row.appendChild(label);
-    // 未授权项整行可点：由客户端拉起系统授权框/对应设置页；ADB/无线调试行保留显式按钮。
-    // 无线调试未配对点击直接走配对流程（设备开系统配对码页、本页输码），不走 perm_request。
+    // 未授权项整行可点：由客户端拉起系统授权框/对应设置页。
+    // ADB 不再单独放按钮，整行点击主动握手授权；无线调试未配对点击直接走配对流程
+    // （设备开系统配对码页、本页输码），两者都不走 perm_request。
     let pairBtn = null;
     if (p.id === 'wireless_debug' && !p.granted) {
       pairBtn = document.createElement('button');
@@ -412,18 +414,13 @@ function renderPerms(m) {
     if (!p.granted) {
       row.style.cursor = 'pointer';
       row.title = t('perm_click_hint');
-      row.addEventListener('click', () => pairBtn ? pairAdb(pairBtn) : requestPermission(p, row));
+      row.addEventListener('click', () => {
+        if (p.id === 'adb') authorizeAdb(row);
+        else if (pairBtn) pairAdb(pairBtn);
+        else requestPermission(p, row);
+      });
     }
     if (pairBtn) row.appendChild(pairBtn);
-    // ADB 权限必须主动握手才能确认；未授权时直接给一个入口，避免前端按键被拦却无处可点
-    if (p.id === 'adb' && !p.granted) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn btn-sm btn-outline-warning ms-2 py-0';
-      btn.textContent = t('adb_auth_btn');
-      btn.addEventListener('click', (e) => { e.stopPropagation(); authorizeAdb(btn); });
-      row.appendChild(btn);
-    }
     box.appendChild(row);
   }
 }
