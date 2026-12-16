@@ -36,28 +36,36 @@ class FrameRecorder(
         private set
 
     fun start() {
-        val vFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar)
-            setInteger(MediaFormat.KEY_BIT_RATE, 2_500_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, 15)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-        }
-        videoCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-            configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            start()
-        }
-        if (withAudio) {
-            val aFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 1).apply {
-                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+        try {
+            val vFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar)
+                setInteger(MediaFormat.KEY_BIT_RATE, 2_500_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 15)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
-            audioCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
-                configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                start()
+            videoCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            videoCodec!!.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            videoCodec!!.start()
+            if (withAudio) {
+                val aFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 1).apply {
+                    setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                    setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
+                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+                }
+                audioCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+                audioCodec!!.configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                audioCodec!!.start()
             }
+            muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        } catch (e: Exception) {
+            // 任一步失败释放已创建的编码器/muxer：调用方拿到异常不会再调 stop()，
+            // 不释放就泄漏硬件编码器实例
+            try { muxer?.release() } catch (_: Exception) {}
+            try { videoCodec?.release() } catch (_: Exception) {}
+            try { audioCodec?.release() } catch (_: Exception) {}
+            muxer = null; videoCodec = null; audioCodec = null
+            throw e
         }
-        muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         running = true
         startPtsUs = SystemClock.elapsedRealtime() * 1000
         thread(name = "bbcast-rec-video") { drainVideo() }

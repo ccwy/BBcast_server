@@ -463,6 +463,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        NotifyStore.onActivityDestroyed(this)
         Diag.log("[界面] onDestroy")
         super.onDestroy()
     }

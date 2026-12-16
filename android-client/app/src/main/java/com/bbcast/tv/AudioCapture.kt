@@ -191,19 +191,24 @@ object AudioCapture {
     }
 
     /** 麦克风 AAC-LC 编码器（64kbps 单声道）；初始化失败返回 null，调用方明确报错不静默回退 PCM。 */
-    private fun createAacEncoder(sr: Int): MediaCodec? = try {
-        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sr, 1).apply {
-            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            setInteger(MediaFormat.KEY_BIT_RATE, 64_000)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+    private fun createAacEncoder(sr: Int): MediaCodec? {
+        var codec: MediaCodec? = null
+        return try {
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sr, 1).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, 64_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+            }
+            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            codec
+        } catch (e: Exception) {
+            // configure/start 失败也要 release 已创建的编码器，否则泄漏实例
+            try { codec?.release() } catch (_: Exception) {}
+            Diag.log("[音频采集] AAC 编码器初始化失败：${e.javaClass.simpleName}: ${e.message}")
+            null
         }
-        MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
-            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            start()
-        }
-    } catch (e: Exception) {
-        Diag.log("[音频采集] AAC 编码器初始化失败：${e.javaClass.simpleName}: ${e.message}")
-        null
     }
 
     // ---------------- MediaProjection（AudioPlaybackCapture） ----------------

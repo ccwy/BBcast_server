@@ -67,12 +67,15 @@ object AacTalkDecoder {
         }
         val v = (2 shl 11) or (idx shl 7) or (1 shl 3)
         format.setByteBuffer("csd-0", ByteBuffer.wrap(byteArrayOf((v shr 8).toByte(), v.toByte())))
+        var created: MediaCodec? = null
         val c = try {
-            MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
-                configure(format, null, null, 0)
-                start()
-            }
+            created = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            created.configure(format, null, null, 0)
+            created.start()
+            created
         } catch (e: Exception) {
+            // configure/start 失败也要 release 已创建的解码器，否则泄漏实例
+            try { created?.release() } catch (_: Exception) {}
             Diag.log("[通话] AAC 解码器初始化失败：${e.message}")
             return null
         }

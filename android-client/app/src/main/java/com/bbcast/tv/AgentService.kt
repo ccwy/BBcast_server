@@ -54,6 +54,11 @@ class AgentService : Service() {
     @Volatile private var enrollSince = 0L
     /** 连接代号：每次 connect() 自增；旧连接的迟到回调按代号丢弃，避免重复重连 */
     @Volatile private var connEpoch = 0
+    /** 网络恢复回调，onDestroy 注销；重复 registerNetwork 不叠加 */
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    /** USB 调试 30 秒重试：同一 Runnable 去重排队，防每次重连多一条永久重试链 */
+    private val usbRetryHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val usbRetry = Runnable { ensureUsbDebuggingDirect() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -543,6 +548,7 @@ class AgentService : Service() {
     }
 
     private fun registerNetwork() {
+        if (networkCallback != null) return
         val cm = getSystemService(ConnectivityManager::class.java)
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
@@ -559,6 +565,7 @@ class AgentService : Service() {
             } else {
                 cm.registerNetworkCallback(android.net.NetworkRequest.Builder().build(), cb)
             }
+            networkCallback = cb
         } catch (e: Exception) {
             Diag.log("注册网络回调失败：${e.message}")
         }
@@ -569,7 +576,10 @@ class AgentService : Service() {
     // 受看门狗开关 usbDebug 控制：关则不写回、不补授权、不周期重试
     // （已排队的 30 秒重试回调进来也会被此门控挡住）；关开关本身不主动关 USB 调试。
     private fun ensureUsbDebuggingDirect() {
-        if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG)) return
+        if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG)) {
+            usbRetryHandler.removeCallbacks(usbRetry)
+            return
+        }
         try {
             val granted = checkSelfPermission(
                 android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
@@ -590,9 +600,11 @@ class AgentService : Service() {
                 return
             }
             if (!granted) {
-                // USB 关着时无法授权，等用户开一次后周期补授权
-                android.os.Handler(android.os.Looper.getMainLooper())
-                    .postDelayed({ ensureUsbDebuggingDirect() }, 30000)
+                // USB 关着时无法授权，等用户开一次后周期补授权。
+                // 同一 Runnable 先撤后排：每次重连都调用本函数，不去重会
+                // 累积多条 30 秒重试链（车机无授权+USB 关时正中）。
+                usbRetryHandler.removeCallbacks(usbRetry)
+                usbRetryHandler.postDelayed(usbRetry, 30000)
             }
             // 无线调试开关只由用户手动开启，开机/重连不自动打开
             if (!on && granted) {
@@ -813,6 +825,11 @@ class AgentService : Service() {
         handshakeWatchdog?.cancel()
         reconnect?.cancel()
         enrollJob?.cancel()
+        usbRetryHandler.removeCallbacks(usbRetry)
+        networkCallback?.let {
+            try { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) } catch (_: Exception) {}
+        }
+        networkCallback = null
         client?.close()
         client = null
         scope.cancel()

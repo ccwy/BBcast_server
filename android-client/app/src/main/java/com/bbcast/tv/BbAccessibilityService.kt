@@ -295,6 +295,11 @@ class BbAccessibilityService : AccessibilityService() {
         cursor = null
         cursorParams = null
         cursorShown = false
+        // 浮标同样要 removeView，只置空会窗口泄漏、浮标残留屏幕
+        badge?.let {
+            it.removeCallbacks(hideBadge)
+            try { getSystemService(WindowManager::class.java).removeView(it) } catch (_: Exception) {}
+        }
         badge = null
         instance = null
         Setup.noteAccessibilityUnbound()

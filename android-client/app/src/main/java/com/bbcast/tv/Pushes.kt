@@ -1008,7 +1008,8 @@ object Pushes {
     /** 安装结果回报给服务端（push_status），由 AgentService 注入；id 就是服务端推送记录 id。 */
     @Volatile internal var reporter: ((id: String, status: String, reason: String?) -> Unit)? = null
 
-    private val reported = HashMap<String, String>()
+    /** 已上报状态去重表；封顶 200（list 只留 50 条，被挤出的 id 不会再补报，丢弃安全） */
+    private val reported = LinkedHashMap<String, String>()
 
     private fun report(p: Push, status: String, reason: String? = null) {
         // reporter 未注入时（init 阶段判定自升级结果）不能记为已报，
@@ -1017,7 +1018,9 @@ object Pushes {
         // 重连/升级重启后 replayStatuses 会重复补报终态：同一记录同一状态只记一次
         synchronized(reported) {
             if (reported[p.id] == status) return
+            reported.remove(p.id) // 状态变化刷新顺序，防活跃记录被封顶挤出
             reported[p.id] = status
+            while (reported.size > 200) reported.remove(reported.keys.first())
         }
         Diag.log("[推送] ${p.name} -> $status" + if (reason.isNullOrBlank()) "" else "（$reason）")
         try { reporter?.invoke(p.id, status, reason) } catch (_: Exception) {}

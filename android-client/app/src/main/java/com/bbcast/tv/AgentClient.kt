@@ -76,9 +76,10 @@ class AgentClient(
     private val lastFrameAt = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile
     private var watchdog: java.util.concurrent.ScheduledFuture<*>? = null
-    private val watchdogExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
-        Thread(r, "bbcast-ws-watchdog").apply { isDaemon = true }
-    }
+    // 线程池懒创建、stop 时 shutdown：每重连新建一个 AgentClient，
+    // 只 cancel future 不关池会让看门狗线程常驻累积（约漏 120 线程/小时）。
+    private val watchdogLock = Any()
+    private var watchdogExec: java.util.concurrent.ScheduledExecutorService? = null
 
     /** 看门狗开关变更后刷新收帧看门狗：关则停、开则（连接中）重新布防 */
     fun refreshFrameWatchdog() {
@@ -90,23 +91,33 @@ class AgentClient(
     private fun startWatchdog() {
         if (!Watchdogs.enabled(ctx, Watchdogs.FRAME)) return
         lastFrameAt.set(System.currentTimeMillis())
-        watchdog?.cancel(false)
-        watchdog = watchdogExec.scheduleWithFixedDelay({
-            if (System.currentTimeMillis() - lastFrameAt.get() > FRAME_TIMEOUT_MS) {
-                Diag.log("[连接] 45 秒未收到服务端帧，主动断开重连")
-                val sock = ws
-                ws = null
-                notifyClosed(Msg(R.string.err_ws_timeout))
-                // cancel 立即拆连接（close 要等对方回帧，半开连接等不到）；
-                // 随后的 onFailure 回调被 closedNotified 去重，不重复通知。
-                try { sock?.cancel() } catch (_: Exception) {}
-            }
-        }, WATCHDOG_PERIOD_MS, WATCHDOG_PERIOD_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        synchronized(watchdogLock) {
+            watchdog?.cancel(false)
+            val exec = watchdogExec ?: java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "bbcast-ws-watchdog").apply { isDaemon = true }
+            }.also { watchdogExec = it }
+            watchdog = exec.scheduleWithFixedDelay({
+                if (System.currentTimeMillis() - lastFrameAt.get() > FRAME_TIMEOUT_MS) {
+                    Diag.log("[连接] 45 秒未收到服务端帧，主动断开重连")
+                    val sock = ws
+                    ws = null
+                    notifyClosed(Msg(R.string.err_ws_timeout))
+                    // cancel 立即拆连接（close 要等对方回帧，半开连接等不到）；
+                    // 随后的 onFailure 回调被 closedNotified 去重，不重复通知。
+                    try { sock?.cancel() } catch (_: Exception) {}
+                }
+            }, WATCHDOG_PERIOD_MS, WATCHDOG_PERIOD_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
     }
 
     private fun stopWatchdog() {
-        watchdog?.cancel(false)
-        watchdog = null
+        synchronized(watchdogLock) {
+            watchdog?.cancel(false)
+            watchdog = null
+            // 关池回收线程；之后再 startWatchdog（如开关重新拨开）会懒重建
+            watchdogExec?.shutdown()
+            watchdogExec = null
+        }
     }
 
     private val privKey: Ed25519PrivateKeyParameters = AgentKey.loadOrCreate(ctx).first

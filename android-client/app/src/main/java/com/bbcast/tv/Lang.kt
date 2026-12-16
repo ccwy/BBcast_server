@@ -108,6 +108,13 @@ object Lang {
             "zh-TW" -> Locale.forLanguageTag("zh-Hant-TW")
             else -> Locale.forLanguageTag(lang)
         }
-        base.createConfigurationContext(Configuration(base.resources.configuration).apply { setLocale(locale) })
+        // 静态缓存只挂 applicationContext：base 可能是 Activity/Service，
+        // 直接 createConfigurationContext 会把已销毁的宿主长期持有泄漏；
+        // uiMode 从 base 抄过来保持深浅资源变体不变
+        val app = base.applicationContext
+        app.createConfigurationContext(Configuration(app.resources.configuration).apply {
+            uiMode = base.resources.configuration.uiMode
+            setLocale(locale)
+        })
     }
 }
