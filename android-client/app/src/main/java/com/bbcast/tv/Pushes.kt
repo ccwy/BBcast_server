@@ -616,7 +616,8 @@ object Pushes {
         if (p.cancelled) { commitNext(); return }
         try {
             if (!f.exists()) throw IOException("安装包不存在")
-            if (tryRootInstall(p, f)) {
+            val rootReason = tryRootInstall(p, f)
+            if (rootReason == null) {
                 // pm install 期间被取消：系统可能已装完（无法撤销），但状态不翻回成功、不回退弹窗
                 if (p.cancelled) {
                     Diag.log("[推送] 静默安装期间已被取消，状态保持已取消 ${p.name}（系统可能已装完，无法撤销）")
@@ -635,7 +636,8 @@ object Pushes {
                 startSilentSession(p)
                 return
             }
-            throw IOException("设备未 root 且无系统安装权限")
+            // root 已尝试但 pm 失败时报真实原因，不能误导成「设备未 root」
+            throw IOException(rootReason)
         } catch (e: Exception) {
             if (p.cancelled) { commitNext(); return }
             val reason = e.message ?: "未知错误"
@@ -651,12 +653,44 @@ object Pushes {
 
     internal fun rootMayBeAvailable(ctx: Context = app): Boolean = Root.mayBeAvailable(ctx)
 
-    private fun tryRootInstall(p: Push, f: File): Boolean = try {
-        // 不能让 pm 直接读 App 私有缓存路径：系统安装服务对 app_data_file 常无读权限，
-        // root 明明可用也会失败回退弹窗。改为把 APK 经 stdin 流式喂给 su，
-        // 落到 /data/local/tmp 再 pm install，装完删临时文件。
-        val tmp = "/data/local/tmp/bbcast-push-${f.nameWithoutExtension}.apk"
-        val script = "cat > $tmp && chmod 644 $tmp && pm install -r $tmp; rc=\$?; rm -f $tmp; exit \$rc"
+    /**
+     * root 静默安装，成功返回 null，失败返回真实原因（供回退文案展示，
+     * 不能把 pm 失败误报成「设备未 root」）。
+     *
+     * 首选 stdin 流式喂 pm（pm install -r -S <size>）：系统安装服务自己建
+     * staging 文件、上下文正确。旧做法 su 落 /data/local/tmp 再 pm install <path>，
+     * 临时文件带 root 域（如 Magisk）SELinux 上下文，安装服务 rename 进
+     * /data/app 后 restorecon 被拒，报 INSTALL_FAILED_MEDIA_UNAVAILABLE:
+     * Failed to restorecon——root 明明已授权也装不上。
+     * 老 ROM 的 pm 不认 stdin 形式时回退临时文件，并先 restorecon/chcon 成
+     * shell_data_file、chown shell，与 adb push 的文件同口径再 pm install。
+     */
+    private fun tryRootInstall(p: Push, f: File): String? {
+        if (!Root.suPresent()) return "设备未 root（未检测到 su）且无系统安装权限"
+        var result = runRootInstallScript(p, f, "pm install -r -S ${f.length()}")
+        if (result.ok) return null
+        val out = result.out
+        val stdinUnsupported = result.finished && !p.cancelled && listOf(
+            "restorecon", "MEDIA_UNAVAILABLE", "unknown option", "must specify",
+            "usage:", "invalid option", "stdin",
+        ).any { out.contains(it, ignoreCase = true) }
+        if (stdinUnsupported) {
+            Diag.log("[推送] root stdin 安装不被接受，回退临时文件方式")
+            val safe = f.nameWithoutExtension.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val tmp = "/data/local/tmp/bbcast-push-$safe.apk"
+            val script = "cat > $tmp && chmod 644 $tmp && chown 2000:2000 $tmp; " +
+                "restorecon $tmp 2>/dev/null; chcon u:object_r:shell_data_file:s0 $tmp 2>/dev/null; " +
+                "pm install -r $tmp; rc=\$?; rm -f $tmp; exit \$rc"
+            result = runRootInstallScript(p, f, script)
+            if (result.ok) return null
+        }
+        return result.reason
+    }
+
+    private class RootInstallResult(val ok: Boolean, val finished: Boolean, val out: String, val reason: String)
+
+    /** 跑一条 su 安装脚本：APK 经 stdin 喂入（pm -S 直读，或 cat 落临时文件）。 */
+    private fun runRootInstallScript(p: Push, f: File, script: String): RootInstallResult = try {
         // su 候选逐个启动：残桩/不可执行的 su 起不来时回退下一候选（含 PATH su），
         // 不能让一个坏路径挡住可用 su。进程一旦起来就不再换候选，避免重复喂包/弹窗。
         var started: Process? = null
@@ -703,10 +737,19 @@ object Pushes {
         if (!ok && !p.cancelled && deniedEvidence) {
             Root.noteDenied(app)
         }
-        ok
+        val reason = when {
+            ok -> ""
+            !finished -> "root 静默安装超时（su 未响应/授权未确认）"
+            deniedEvidence -> "root 授权被拒绝"
+            else -> out.lineSequence().map { it.trim() }
+                .firstOrNull { it.contains("Failure", ignoreCase = true) }
+                ?.let { "root 静默安装失败：$it" }
+                ?: "root 静默安装失败：${out.trim().take(200).ifEmpty { "无输出" }}"
+        }
+        RootInstallResult(ok, finished, out, reason)
     } catch (e: Exception) {
         Diag.log("[推送] root 静默安装不可用：${e.message}")
-        false
+        RootInstallResult(false, true, "", "root 静默安装不可用：${e.message ?: "su 不可用"}")
     }
 
     /** 系统签名/预装应用持有 INSTALL_PACKAGES 时，PackageInstaller 会话不会弹确认页 */
