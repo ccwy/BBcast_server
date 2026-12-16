@@ -98,7 +98,7 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 	if deviceID != "" {
 		if dc, online := s.H.Get(deviceID); online {
 			if state := dc.State(); state != nil {
-				b.SendRaw(agent.BuildBrowserState(s.St, sess.TenantID, deviceID, dc.Caps(), dc.RemoteIP, state))
+				b.SendRaw(agent.BuildBrowserState(s.St, sess.TenantID, deviceID, dc.Caps(), dc.RemoteIP, state, s.artifactAvailable))
 			}
 		}
 	}

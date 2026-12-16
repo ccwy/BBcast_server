@@ -391,6 +391,14 @@ func (s *Store) Open(sha string) (*os.File, error) {
 }
 
 func (s *Store) Exists(sha string) bool {
+	// 内存中转制品同样算存在（只查磁盘会把未落盘的包误判丢失）；
+	// 仅判定不刷新闲置计时，查存在不该把落盘回收无限推迟。
+	s.mu.Lock()
+	_, inMem := s.mem[sha]
+	s.mu.Unlock()
+	if inMem {
+		return true
+	}
 	if _, err := os.Stat(s.Path(sha)); err == nil {
 		return true
 	}

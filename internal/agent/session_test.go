@@ -30,7 +30,7 @@ func TestBuildBrowserStateInjectsConnectionIP(t *testing.T) {
 	defer st.Close()
 	raw := []byte(`{"dev":{"model":"TV","connIp":"192.0.2.99"}}`)
 
-	msg := BuildBrowserState(st, "tenant", "device", "full", "203.0.113.9", raw)
+	msg := BuildBrowserState(st, "tenant", "device", "full", "203.0.113.9", raw, nil)
 	var got struct {
 		Dev struct {
 			ConnIP string `json:"connIp"`
@@ -43,7 +43,7 @@ func TestBuildBrowserStateInjectsConnectionIP(t *testing.T) {
 		t.Fatalf("connIp=%q, want server-observed IP", got.Dev.ConnIP)
 	}
 
-	msg = BuildBrowserState(st, "tenant", "device", "full", "", raw)
+	msg = BuildBrowserState(st, "tenant", "device", "full", "", raw, nil)
 	got.Dev.ConnIP = ""
 	if err := json.Unmarshal(msg, &got); err != nil {
 		t.Fatal(err)

@@ -51,6 +51,10 @@ type Server struct {
 	// 已落库后回调（pushID），供 httpserver 定内存制品释放时机：
 	// 成功立即落 tmp、失败保留 10 分钟。回调须快（落盘异步在制品层）。
 	OnPushTerminal func(pushID string)
+	// ArtifactAvailable 判定推送制品本体是否还在（内存/tmp/持久目录），
+	// 供 BuildBrowserState 下发 artifactAvailable：服务端重启后内存与
+	// tmp 包丢失，网页据此隐藏「重新推送」（点了也下不到包）。
+	ArtifactAvailable func(artifactID string) bool
 	// OnDeviceOnline 设备握手上线后回调（deviceID），供推送离线期间的待发通知等；
 	// 在独立 goroutine 调用，回调内等设备响应不会堵住本会话读循环。
 	OnDeviceOnline func(deviceID string)
@@ -793,7 +797,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			// 仅设备资料（品牌/型号/系统/架构/App版本）与开机自启/连接地址配置落库。
 			d.SetState(m.Data)
 			s.persistDeviceState(d.ID, m.Data)
-			msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, m.Data)
+			msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, m.Data, s.ArtifactAvailable)
 			if msg != nil {
 				s.H.FanoutState(d.TenantID, d.ID, msg)
 			}
@@ -916,7 +920,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 					s.St.SetPushProgress(ps.PushID, ps.Loaded, ps.Speed)
 					if dc, ok := s.H.Get(d.ID); ok {
 						if st := dc.State(); st != nil {
-							if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, st); msg != nil {
+							if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, st, s.ArtifactAvailable); msg != nil {
 								s.H.FanoutState(d.TenantID, d.ID, msg)
 							}
 						}
@@ -951,7 +955,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				// 推送状态变化后立刻刷新浏览器，避免安装记录一直显示“排队中”直到下一次状态上报
 				if dc, ok := s.H.Get(d.ID); ok {
 					if st := dc.State(); st != nil {
-						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, st); msg != nil {
+						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, st, s.ArtifactAvailable); msg != nil {
 							s.H.FanoutState(d.TenantID, d.ID, msg)
 						}
 					}
@@ -1093,7 +1097,7 @@ func positiveSize(v any) bool {
 	return false
 }
 
-func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connectionIP string, raw []byte) []byte {
+func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connectionIP string, raw []byte, artifactAvailable func(string) bool) []byte {
 	var m map[string]any
 	if len(raw) > 0 {
 		json.Unmarshal(raw, &m)
@@ -1163,8 +1167,11 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 			"action":     "NONE",
 			"size":       size,
 			"artifactId": sp.ArtifactID,
-			"loaded":     sp.Loaded,
-			"speed":      sp.Speed,
+			// 制品本体是否还在：重启后内存/tmp 包丢失为 false，
+			// 网页据此不显示「重新推送」。
+			"artifactAvailable": sp.ArtifactID != "" && artifactAvailable != nil && artifactAvailable(sp.ArtifactID),
+			"loaded":            sp.Loaded,
+			"speed":             sp.Speed,
 		}
 		// Device may have richer data (action, actual size, install time)
 		if dp, ok := devicePushMap[sp.ID]; ok {

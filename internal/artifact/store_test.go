@@ -25,6 +25,14 @@ func TestSaveTempSmallStaysInMemory(t *testing.T) {
 	if !ok || string(data) != "hello" {
 		t.Fatalf("OpenMem ok=%v data=%q", ok, data)
 	}
+	// 内存制品未落盘也算存在：网页「重新推送」按钮据此判定，
+	// 只查磁盘会把内存里的包误判丢失、按钮被藏掉。
+	if !s.Exists(sha) {
+		t.Fatal("Exists 应认内存制品")
+	}
+	if s.Exists("0000000000000000000000000000000000000000000000000000000000000000") {
+		t.Fatal("Exists 不应认不存在的 sha")
+	}
 }
 
 func TestAdoptTempFile(t *testing.T) {

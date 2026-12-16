@@ -135,7 +135,10 @@ func main() {
 	h := hub.New()
 	web := webui.New(cfg.WebAssets)
 	web.Version = version.String()
-	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign, CertTransition: func() ([]agent.CertStep, bool) {
+	agentSrv := &agent.Server{St: st, H: h, Sign: p.Sign, ArtifactAvailable: func(artifactID string) bool {
+		artRec, ok := st.ArtifactByID(artifactID)
+		return ok && art.Exists(artRec.SHA256)
+	}, CertTransition: func() ([]agent.CertStep, bool) {
 		steps, ok := p.Transition()
 		out := make([]agent.CertStep, 0, len(steps))
 		for _, st := range steps {

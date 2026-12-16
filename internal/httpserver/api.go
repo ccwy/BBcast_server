@@ -340,7 +340,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 		caps = dc.Caps()
 		connectionIP = dc.RemoteIP
 	}
-	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, caps, connectionIP, state)
+	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, caps, connectionIP, state, s.artifactAvailable)
 	{
 		var m map[string]any
 		if json.Unmarshal(msg, &m) == nil {
@@ -1338,6 +1338,17 @@ func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *
 	writeJSON(w, http.StatusOK, map[string]any{"ids": ids})
 }
 
+// artifactAvailable 判定推送制品本体是否还在（内存/tmp/持久目录任一）。
+// 服务端重启后内存与 tmp 包丢失、只剩推送记录与制品元数据时为 false，
+// 网页据此隐藏「重新推送」——点了也下不到包。元数据本身查不到同样 false。
+func (s *Server) artifactAvailable(artifactID string) bool {
+	if artifactID == "" || s.Art == nil {
+		return false
+	}
+	art, ok := s.St.ArtifactByID(artifactID)
+	return ok && s.Art.Exists(art.SHA256)
+}
+
 // handlePushList 返回当前设备的推送记录。网页轮询它作为 WS 状态之外的兜底，
 // 避免设备不再上报 state 时安装记录永远停在旧状态（如“排队中”）。
 func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -1367,7 +1378,7 @@ func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *au
 		}
 		items = append(items, map[string]any{
 			"id": p.ID, "deviceId": p.DeviceID, "name": p.Name, "size": size, "status": status, "note": note,
-			"time": p.CreatedAt.UnixMilli(), "artifactId": p.ArtifactID, "silent": p.Silent,
+			"time": p.CreatedAt.UnixMilli(), "artifactId": p.ArtifactID, "artifactAvailable": s.artifactAvailable(p.ArtifactID), "silent": p.Silent,
 			"loaded": p.Loaded, "speed": p.Speed,
 		})
 	}
@@ -1623,7 +1634,7 @@ func (s *Server) fanoutDeviceState(deviceID, tenantID string) {
 	if st == nil {
 		return
 	}
-	if msg := agent.BuildBrowserState(s.St, tenantID, deviceID, dc.Caps(), dc.RemoteIP, st); msg != nil {
+	if msg := agent.BuildBrowserState(s.St, tenantID, deviceID, dc.Caps(), dc.RemoteIP, st, s.artifactAvailable); msg != nil {
 		s.H.FanoutState(tenantID, deviceID, msg)
 	}
 }
@@ -1680,6 +1691,12 @@ func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec sto
 	art, ok := s.St.ArtifactByID(rec.ArtifactID)
 	if !ok {
 		writeErr(w, http.StatusNotFound, "artifact not found")
+		return
+	}
+	// 本体已丢（服务端重启后内存/tmp 包没了）：明确报错，不建一条
+	// 注定下载失败的推送记录。网页侧同口径隐藏重新推送按钮。
+	if s.Art == nil || !s.Art.Exists(art.SHA256) {
+		writeErr(w, http.StatusGone, "artifact file gone, please upload again")
 		return
 	}
 	if !s.H.IsOnline(rec.DeviceID) {
