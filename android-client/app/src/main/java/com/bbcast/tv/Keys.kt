@@ -871,6 +871,33 @@ object Adb {
         }
     }
 
+    /**
+     * ADB 静默安装：shell 流式喂包 `pm install -r -S <size>`，不弹确认框、
+     * 不用 root（shell 本身有静默安装能力）。APK 在应用私有缓存 shell 读
+     * 不到路径，必须 stdin 流式。换一条读超时 180 秒的新连接：大包安装
+     * 阶段可能数十秒无输出，旧连接 30 秒读超时会误判失败。调用前须已确认
+     * isAuthorized，未授权直接连接会弹授权框堵住安装队列。
+     */
+    @Synchronized
+    internal fun installApk(ctx: Context, file: java.io.File, cancelled: () -> Boolean): AdbShellResult {
+        transport?.close()
+        transport = null
+        val t = try {
+            connect(ctx, 180_000)
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            throw e
+        }
+        return try {
+            val r = file.inputStream().use { t.shellStdin("pm install -r -S ${file.length()}", it, cancelled) }
+            noteSuccess(ctx)
+            r
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            throw e
+        }
+    }
+
     /** 执行失败时断开，下次重新连接；连接异常原样抛出，由调用方换成原因 */
     @Synchronized
     private fun run(ctx: Context, cmd: String): String {

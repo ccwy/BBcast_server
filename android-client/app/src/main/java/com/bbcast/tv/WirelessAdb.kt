@@ -56,6 +56,9 @@ internal interface AdbTransport : Closeable {
     fun shell(command: String): AdbShellResult
     fun shellBytes(command: String): ByteArray
     fun openShell(command: String): AdbShellSink
+    /** 流式喂 stdin 执行命令（pm install -S 静默安装）：边喂边收输出，
+     *  cancelled 为真时中止并抛 IOException。退出码非 0 不抛，调用方看输出判定。 */
+    fun shellStdin(command: String, input: java.io.InputStream, cancelled: () -> Boolean): AdbShellResult
     fun supportsFeature(feature: String): Boolean
 }
 
@@ -378,6 +381,88 @@ internal class WirelessAdbConnection(
 
     override fun supportsFeature(feature: String): Boolean = true
 
+    /**
+     * 无线通道流式 stdin：shell v2 帧（id 0=stdin 数据，4=关闭 stdin），
+     * ADB 流控要求每个 WRTE 等对端 OKAY 才能发下一个，等待期间顺带收
+     * 输出帧。pm install 阶段可能数十秒无输出，读超时临时放宽到 180 秒。
+     */
+    override fun shellStdin(
+        command: String,
+        input: java.io.InputStream,
+        cancelled: () -> Boolean,
+    ): AdbShellResult = synchronized(writeLock) {
+        connect()
+        socket.soTimeout = INSTALL_TIMEOUT_MS
+        tlsSocket?.soTimeout = INSTALL_TIMEOUT_MS
+        try {
+            val localId = nextLocalId.getAndIncrement()
+            writeMessage(A_OPEN, localId, 0, "shell,v2:$command".toByteArray() + byteArrayOf(0))
+            var remoteId = 0
+            val raw = ByteArrayOutputStream()
+            // 等对端接受（OKAY）；拒绝（CLSE）直接失败
+            while (true) {
+                val m = readMessage()
+                if (m.arg1 != localId) continue
+                if (m.command == A_OKAY) { remoteId = m.arg0; break }
+                if (m.command == A_CLSE) throw IOException("无线 ADB 拒绝打开 shell:$command")
+            }
+            // 发一帧后等 OKAY，期间到达的输出帧收下并回 OKAY；对端 CLSE 返回 false
+            fun sendFrame(id: Int, payload: ByteArray, off: Int, len: Int): Boolean {
+                val frame = ByteBuffer.allocate(5 + len).order(ByteOrder.LITTLE_ENDIAN)
+                    .put(id.toByte()).putInt(len).put(payload, off, len).array()
+                writeMessage(A_WRTE, localId, remoteId, frame)
+                while (true) {
+                    val m = readMessage()
+                    if (m.arg1 != localId) continue
+                    when (m.command) {
+                        A_OKAY -> return true
+                        A_WRTE -> {
+                            raw.write(m.payload)
+                            writeMessage(A_OKAY, localId, remoteId, null)
+                        }
+                        A_CLSE -> return false
+                    }
+                }
+            }
+            val buf = ByteArray(32 * 1024)
+            var peerClosed = false
+            while (!peerClosed) {
+                if (cancelled()) {
+                    runCatching { writeMessage(A_CLSE, localId, remoteId, null) }
+                    throw IOException("已取消")
+                }
+                val n = input.read(buf)
+                if (n < 0) break
+                if (n == 0) continue
+                peerClosed = !sendFrame(0, buf, 0, n)
+            }
+            if (!peerClosed) {
+                // 关闭 stdin 帧，之后只收输出直到对端 CLSE
+                peerClosed = !sendFrame(4, buf, 0, 0)
+                while (!peerClosed) {
+                    val m = readMessage()
+                    if (m.arg1 != localId) continue
+                    when (m.command) {
+                        A_WRTE -> {
+                            raw.write(m.payload)
+                            writeMessage(A_OKAY, localId, remoteId, null)
+                        }
+                        A_CLSE -> peerClosed = true
+                    }
+                }
+            }
+            runCatching { writeMessage(A_CLSE, localId, remoteId, null) }
+            val frames = decodeV2(raw.toByteArray())
+            AdbShellResult(
+                frames.exitCode,
+                String(frames.stdout, Charsets.UTF_8) + String(frames.stderr, Charsets.UTF_8),
+            )
+        } finally {
+            runCatching { socket.soTimeout = READ_TIMEOUT_MS }
+            runCatching { tlsSocket?.soTimeout = READ_TIMEOUT_MS }
+        }
+    }
+
     private fun requestService(destination: String): ByteArray = synchronized(writeLock) {
         connect()
         val localId = nextLocalId.getAndIncrement()
@@ -506,6 +591,7 @@ internal class WirelessAdbConnection(
         const val A_MAXDATA = 1024 * 1024
         const val CONNECT_TIMEOUT_MS = 5_000
         const val READ_TIMEOUT_MS = 10_000
+        const val INSTALL_TIMEOUT_MS = 180_000
 
         fun ByteArray.checksum(): Int {
             var sum = 0
@@ -550,6 +636,56 @@ internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
         return object : AdbShellSink {
             override fun write(text: String) = sh.write(text)
             override fun close() = sh.close()
+        }
+    }
+
+    /** 经典通道流式 stdin：写线程喂 shell v2 stdin 帧（id 0，结束 id 4），主线程收输出。 */
+    override fun shellStdin(
+        command: String,
+        input: java.io.InputStream,
+        cancelled: () -> Boolean,
+    ): AdbShellResult {
+        val sh = dadb.openShell(command)
+        val writeError = java.util.concurrent.atomic.AtomicReference<Exception?>()
+        val writer = kotlin.concurrent.thread {
+            try {
+                val buf = ByteArray(32 * 1024)
+                while (true) {
+                    if (cancelled()) throw IOException("已取消")
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    sh.write(0, buf.copyOf(n))
+                }
+                sh.write(4, ByteArray(0))
+            } catch (e: Exception) {
+                writeError.set(e)
+                runCatching { sh.close() }
+            }
+        }
+        try {
+            val out = ByteArrayOutputStream()
+            val err = ByteArrayOutputStream()
+            var exit = 0
+            while (true) {
+                when (val p = sh.read()) {
+                    is AdbShellPacket.StdOut -> out.write(p.payload)
+                    is AdbShellPacket.StdError -> err.write(p.payload)
+                    is AdbShellPacket.Exit -> {
+                        exit = if (p.payload.isNotEmpty()) p.payload[0].toInt() and 0xff else 0
+                        break
+                    }
+                }
+            }
+            writer.join(2_000)
+            writeError.get()?.let { throw it }
+            return AdbShellResult(
+                exit,
+                String(out.toByteArray(), Charsets.UTF_8) + String(err.toByteArray(), Charsets.UTF_8),
+            )
+        } finally {
+            runCatching { sh.close() }
+            writer.join(2_000)
         }
     }
 
