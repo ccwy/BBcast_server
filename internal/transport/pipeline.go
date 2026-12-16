@@ -34,7 +34,7 @@ type Pipeline interface {
 
 // Registry 管理所有已注册的传输管道。
 type Registry struct {
-	mu       sync.RWMutex
+	mu        sync.RWMutex
 	pipelines map[string]Pipeline
 	started   bool
 }
@@ -141,10 +141,10 @@ type togglePipeline struct {
 	enabled bool
 }
 
-func (t *togglePipeline) Name() string    { return t.inner.Name() }
-func (t *togglePipeline) Enabled() bool   { return t.enabled }
-func (t *togglePipeline) Start() error    { return t.inner.Start() }
-func (t *togglePipeline) Stop() error     { return t.inner.Stop() }
+func (t *togglePipeline) Name() string  { return t.inner.Name() }
+func (t *togglePipeline) Enabled() bool { return t.enabled }
+func (t *togglePipeline) Start() error  { return t.inner.Start() }
+func (t *togglePipeline) Stop() error   { return t.inner.Stop() }
 
 // Wrap 用可切换的 enabled 开关包装一个管道，使其可在运行时启用/禁用。
 func Wrap(p Pipeline, enabled bool) Pipeline {

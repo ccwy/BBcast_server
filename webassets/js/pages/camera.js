@@ -115,6 +115,7 @@ function onCameraFrame(u8) {
 }
 
 const sock = createSocket({
+  page: 'camera',
   onMessage(m) {
     if (m instanceof ArrayBuffer) onCameraFrame(new Uint8Array(m));
   },

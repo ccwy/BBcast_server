@@ -45,6 +45,8 @@ class AgentClient(
         fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: org.json.JSONObject?, rtcEnabled: Boolean?)
         /** WebRTC 信令（offer/ice/restart/cancel），由 [com.bbcast.tv.rtc.RtcSession] 处理 */
         fun onRtc(data: JSONObject)
+        /** 状态上报租约：前端打开页面/服务端调用时 on=true 密集上报，无需求 on=false 停。 */
+        fun onStateWatch(on: Boolean, leaseSec: Int, scopes: Set<String>)
         /** 服务端下发的二进制对讲音频：flags bit0=1 为 AAC 裸帧，否则 PCM16LE。 */
         fun onAudioBinary(data: ByteArray, sampleRate: Int, flags: Int)
         fun onClosed(reason: Msg, failure: Boolean = true)
@@ -276,6 +278,13 @@ class AgentClient(
                 val cfgSeq = data.optLong("cfgSeq", 0)
                 listener.onConfig(if (data.has("diag")) data.optBoolean("diag", true) else null, data.optInt("diagLogLines", 0), if(data.has("addrInput")) data.optBoolean("addrInput") else null, data.optBoolean("addrInputForce", false), if(data.has("serverAddr")) data.optString("serverAddr") else null, if(data.has("certPick")) data.optBoolean("certPick") else null, data.optBoolean("certPickForce", false), if(data.has("autoStart")) data.optBoolean("autoStart") else null, if(data.has("deviceName")) data.optString("deviceName") else null, data.optJSONObject("watchdogs"), if (data.has("rtcEnabled")) data.optBoolean("rtcEnabled") else null)
                 if (cfgSeq > 0) ws?.send(JSONObject().put("t", "cfg_ack").put("data", JSONObject().put("seq", cfgSeq)).toString())
+            }
+            "state_watch" -> {
+                val data = o.optJSONObject("data") ?: JSONObject()
+                val arr = data.optJSONArray("scopes")
+                val scopes = if (arr == null) setOf("live") else
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { v -> v.isNotEmpty() } }.toSet()
+                listener.onStateWatch(data.optBoolean("on", false), data.optInt("leaseSec", 30), scopes)
             }
             "rtc" -> listener.onRtc(o.optJSONObject("data") ?: JSONObject())
             "cmd" -> listener.onCommand(

@@ -8,6 +8,7 @@ import { initLocationFeature, onLocationFrame, resetLocationForDevice } from '..
 mountNav('location');
 
 const sock = createSocket({
+  page: 'location',
   onMessage(m) { if (m && m.type === 'location') onLocationFrame(m.data); },
 });
 

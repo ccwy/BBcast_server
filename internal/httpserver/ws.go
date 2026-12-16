@@ -31,11 +31,24 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		deviceID = ""
 	}
 	b := hub.NewBrowser(sess.TenantID, deviceID, conn)
+	// 页面标识决定状态需求与分发范围：只有 live/install 消费 state 帧。
+	switch r.URL.Query().Get("page") {
+	case "live", "install", "location", "camera", "recordings":
+		b.Page = r.URL.Query().Get("page")
+	}
 	// 无设备时不订阅推送（hub 亦拒绝空设备订阅），避免收到全部设备消息。
 	if deviceID != "" {
 		s.H.AddBrowser(b)
 		// 观看者（重）连回：取消该设备待执行的采集兜底停止。
 		s.captureBrowserBack(deviceID)
+		// 前端页面打开：按页面登记状态需求（见 state_watch.go）；
+		// 定位/相机/录音页不消费 state 帧，不登记、不上报。
+		switch b.Page {
+		case "live":
+			s.demandStateWatch(sess.TenantID, deviceID, stateWatchLease, scopeLive)
+		case "install":
+			s.demandStateWatch(sess.TenantID, deviceID, stateWatchLease, scopePushes)
+		}
 	}
 	b.StartWriter()
 	defer func() {
@@ -44,6 +57,10 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		// 最后一个观看者离开且采集仍在跑时，宽限期后兜底停止（见 capture_guard.go）。
 		// 正常切页已有 beacon 停止并清记录，这里不会重复下发。
 		s.captureBrowserGone(sess.TenantID, deviceID)
+		// 最后一个观看者离开：宽限后停状态上报（API 轮询需求除外）。
+		if b.Page == "live" || b.Page == "install" {
+			s.releaseStateWatch(sess.TenantID, deviceID)
+		}
 	}()
 
 	// 心跳 + 会话失效检查：断网/标签崩溃时 TCP 可能半开、无心跳服务端永远感知不到
@@ -68,6 +85,13 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			case <-pingDone:
 				return
 			case <-ticker.C:
+				// 页面还开着：续状态上报租约（设备重连换连接也在此补发）。
+				switch b.Page {
+				case "live":
+					s.demandStateWatch(sess.TenantID, deviceID, stateWatchLease, scopeLive)
+				case "install":
+					s.demandStateWatch(sess.TenantID, deviceID, stateWatchLease, scopePushes)
+				}
 				if s.Auth != nil && s.Auth.Get(sess.Token) == nil {
 					b.Close() // 会话已失效/被撤销，断开观看连接
 					return
@@ -95,7 +119,7 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		}
 		b.Send(map[string]any{"type": "rtc_gate", "rtcEnabled": s.rtcEnabled(), "caps": caps})
 	}
-	if deviceID != "" {
+	if deviceID != "" && (b.Page == "live" || b.Page == "install" || b.Page == "") {
 		if dc, online := s.H.Get(deviceID); online {
 			if state := dc.State(); state != nil {
 				b.SendRaw(agent.BuildBrowserState(s.St, sess.TenantID, deviceID, dc.Caps(), dc.RemoteIP, state, s.artifactAvailable))

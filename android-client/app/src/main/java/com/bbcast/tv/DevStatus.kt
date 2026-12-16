@@ -29,7 +29,7 @@ import java.util.Locale
  *  CPU 使用率 / 内存占用 / 存储占用。
  *
  * 全部字段 best-effort：无权限或机型不支持时给出 "—" 或 "受限"，绝不抛异常影响状态上报。
- * 由 [StatePublisher] 在状态变化上报/60 秒全局上报时调用一次 snapshot()，随 `{t:"state", data:{..., dev:{...}}}` 上报。
+ * 由 [StatePublisher] 在按需密集上报时调用一次 snapshot()，随 `{t:"state", data:{..., dev:{...}}}` 上报。
  */
 object DevStatus {
     // WiFi 名称缓存：漫游/重连瞬间系统会短暂返回 <unknown ssid>/null，

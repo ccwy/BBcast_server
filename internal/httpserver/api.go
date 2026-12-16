@@ -331,11 +331,30 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 		writeErr(w, http.StatusNotFound, "no device")
 		return
 	}
+	// 前端在读状态（诊断浮窗轮询等）：登记需求让客户端密集上报。
+	// 无人看时客户端不上报，缓存可能是旧的；本次先触发，缓存过旧时
+	// 短等一帧新鲜状态再回，首次打开不显示陈旧日志/权限。
+	// 前端按需声明分片：诊断浮窗 ?scope=logs、权限查询 ?scope=perms；
+	// 未声明默认 logs+perms。页面需要什么才让客户端报什么。
+	switch r.URL.Query().Get("scope") {
+	case scopeLogs:
+		s.demandStateWatch(sess.TenantID, id, stateWatchAPIDemand, scopeLogs)
+	case scopePerms:
+		s.demandStateWatch(sess.TenantID, id, stateWatchAPIDemand, scopePerms)
+	default:
+		s.demandStateWatch(sess.TenantID, id, stateWatchAPIDemand, scopeLogs, scopePerms)
+	}
 	dc, online := s.H.Get(id)
 	var state []byte
 	caps := ""
 	connectionIP := ""
 	if online {
+		if time.Since(dc.StateAt()) > 5*time.Second {
+			deadline := time.Now().Add(1200 * time.Millisecond)
+			for time.Now().Before(deadline) && time.Since(dc.StateAt()) > 5*time.Second {
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
 		state = dc.State()
 		caps = dc.Caps()
 		connectionIP = dc.RemoteIP
@@ -1291,6 +1310,7 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 	dropNotifySettings(req.ID)
 	dropCertAck(req.ID)
 	s.captureDropDevice(req.ID)
+	s.dropStateWatch(req.ID)
 	leaseTasks := mediaLeases.DropDevice(req.ID)
 	chunks := dropMediaChunksForDevice(req.ID)
 	s.tracks().DropDevice(req.ID)

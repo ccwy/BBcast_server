@@ -142,10 +142,18 @@ func (s *Store) Audit(event string, fields map[string]any) {
 		return
 	}
 	now := time.Now()
-	if _, err := s.db.Exec(
+	res, err := s.db.Exec(
 		`INSERT INTO audit(ts,event,tenant_id,fields,created_at) VALUES(?,?,?,?,?)`,
-		now.UTC().Format(time.RFC3339), event, tenant, string(b), timeToMs(now)); err != nil {
+		now.UTC().Format(time.RFC3339), event, tenant, string(b), timeToMs(now))
+	if err != nil {
 		log.Printf("[审计] 写入数据库失败 event=%s: %v", event, err)
+		return
+	}
+	// 审计是流水不是关键数据：只保留最近 5000 条，落库不无界增长。
+	// 每 100 条清理一次，避免每条都跑 DELETE。
+	if id, e := res.LastInsertId(); e == nil && id%100 == 0 {
+		_, _ = s.db.Exec(`DELETE FROM audit WHERE id NOT IN
+			(SELECT id FROM audit ORDER BY id DESC LIMIT 5000)`)
 	}
 }
 

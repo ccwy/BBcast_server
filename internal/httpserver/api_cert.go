@@ -83,6 +83,8 @@ func (s *Server) certStatus(sess *auth.Session) map[string]any {
 		if d.Revoked {
 			continue
 		}
+		// 证书页在读实际显隐：按需让客户端报 dev 分片（无人看不上报）。
+		s.demandStateWatch(sess.TenantID, d.ID, stateWatchAPIDemand, scopeDev)
 		certAckMu.Lock()
 		ack, hasAck := certAcks[d.ID]
 		certAckMu.Unlock()

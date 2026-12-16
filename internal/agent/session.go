@@ -779,27 +779,40 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		case "hb":
 			d.Touch()
 		case "state":
-			// 客户端日志无变化时省略 logs：用上一帧缓存补齐，网页/悬浮窗始终有完整日志
-			if prev := d.State(); prev != nil {
-				var cur, old map[string]any
-				if json.Unmarshal(m.Data, &cur) == nil && json.Unmarshal(prev, &old) == nil {
-					if _, ok := cur["logs"]; !ok {
-						if logs, ok := old["logs"]; ok {
-							cur["logs"] = logs
-							if b, err := json.Marshal(cur); err == nil {
-								m.Data = b
-							}
-						}
+			// 按页面分片上报：pushes/logs/perms 分片帧只带对应字段。
+			// 分片合并进连接内存缓存（不覆盖全量帧的其它字段），
+			// /api/state 与证书/地址实际显隐读到的仍是完整状态；
+			// 状态本身不落库，仅关键配置变化时 persistDeviceState 写库。
+			var cur map[string]any
+			_ = json.Unmarshal(m.Data, &cur)
+			_, full := cur["capture"]
+			merged := m.Data
+			if prev := d.State(); prev != nil && cur != nil {
+				var old map[string]any
+				if json.Unmarshal(prev, &old) == nil {
+					for k, v := range cur {
+						old[k] = v
+					}
+					if b, err := json.Marshal(old); err == nil {
+						merged = b
 					}
 				}
 			}
-			// 实时画面设备状态：只存连接内存（hub.DeviceConn.state）并转发浏览器，不落库；
-			// 仅设备资料（品牌/型号/系统/架构/App版本）与开机自启/连接地址配置落库。
-			d.SetState(m.Data)
+			d.SetState(merged)
 			s.persistDeviceState(d.ID, m.Data)
-			msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, m.Data, s.ArtifactAvailable)
-			if msg != nil {
-				s.H.FanoutState(d.TenantID, d.ID, msg)
+			// 分发按分片给对应页面：全量给 live+install，pushes 分片只给
+			// install；logs/perms/dev 分片只进服务端缓存（/api/state 与
+			// 证书/地址页读），不分发浏览器——live 页有全量帧覆盖，
+			// 分片帧喂给它反而会把 capture 等字段闪成空。
+			if full || cur["pushes"] != nil {
+				msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, m.Data, s.ArtifactAvailable)
+				if msg != nil {
+					if full {
+						s.H.FanoutState(d.TenantID, d.ID, msg)
+					} else {
+						s.H.FanoutStatePages(d.TenantID, d.ID, msg, "install")
+					}
+				}
 			}
 		case "res":
 			okv := true
@@ -1262,7 +1275,7 @@ func validReportedServerAddr(raw string) (string, bool) {
 }
 
 // 地址变更节流：地址变化会立即触发一帧 state，设备在两个地址间反复横跳不能每帧写库+写变更记录。
-// 被节流的变更不丢：下一次 state（变化触发或 60 秒全局）仍与库中不一致时会再尝试。
+// 被节流的变更不丢：下一次 state（按需上报/cfg 回显帧）仍与库中不一致时会再尝试。
 var (
 	addrChangeMu   sync.Mutex
 	addrChangeLast = map[string]time.Time{}
@@ -1329,7 +1342,7 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		// 快照预检只为避免每帧写库；判定在锁内按最新期望重读：
 		// 处理期间管理员改名（含改回与上报同名）都以锁内期望为准，
 		// 上报确认最新期望才落 Name 清 Pending，旧上报顶不掉新期望。
-		// 预检窗口内新产生的 Pending 下一帧 state 清除（改名命令本身会立即上报一帧，竞态下最迟 60 秒全局帧）。
+		// 预检窗口内新产生的 Pending 下一帧 state 清除（改名命令本身会立即上报一帧）。
 		desired0 := dev.NameDesired
 		if desired0 == "" {
 			desired0 = dev.Name

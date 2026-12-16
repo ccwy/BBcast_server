@@ -52,6 +52,10 @@ type Server struct {
 	captureGuard *captureGuard
 	captureOnce  sync.Once
 
+	// stateWatcher 状态上报按需门控租约；按需初始化，见 state_watch.go。
+	stateWatcher   *stateWatcher
+	stateWatchOnce sync.Once
+
 	// limiterMu 保护 Login/enrollLim 的懒初始化。
 	limiterMu sync.Mutex
 	enrollLim *LoginLimiter

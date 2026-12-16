@@ -114,7 +114,7 @@ export function mountDiagFloat() {
 
   async function refresh() {
     try {
-      const r = await api('/api/state');
+      const r = await api('/api/state?scope=logs');
       if (!r.ok) return;
       const m = await r.json();
       const logs = (m && m.logs) || [];

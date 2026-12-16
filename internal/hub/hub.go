@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -74,6 +75,7 @@ type DeviceConn struct {
 
 	stateMu  sync.RWMutex
 	state    []byte
+	stateAt  time.Time // 最近一帧 state 到达时刻（按需上报后判断缓存是否新鲜）
 	lastSeen time.Time
 
 	closed chan struct{}
@@ -211,8 +213,16 @@ func (d *DeviceConn) SetState(b []byte) {
 	copy(cp, b)
 	d.stateMu.Lock()
 	d.state = cp
-	d.lastSeen = time.Now()
+	d.stateAt = time.Now()
+	d.lastSeen = d.stateAt
 	d.stateMu.Unlock()
+}
+
+// StateAt 最近一帧 state 的到达时刻；从未上报为零值。
+func (d *DeviceConn) StateAt() time.Time {
+	d.stateMu.RLock()
+	defer d.stateMu.RUnlock()
+	return d.stateAt
 }
 
 func (d *DeviceConn) State() []byte {
@@ -265,6 +275,10 @@ func (d *DeviceConn) Close() {
 type Browser struct {
 	TenantID string
 	DeviceID string
+	// Page 前端页面（live/install/location/camera/recordings，空=未声明）。
+	// 分发按页面过滤：定位页不收状态/视频帧、相机页只收相机帧等，
+	// 避免无关页面解析大帧占前端内存与带宽。空值保持全收（兼容旧连接）。
+	Page string
 
 	conn *websocket.Conn
 	send chan outMsg
@@ -531,8 +545,32 @@ func (h *Hub) BrowserCount(tenant, deviceID string) int {
 	return n
 }
 
+// BrowserCountPages 只数指定页面的浏览器连接（状态上报需求判断用：
+// 只有 live/install 页消费 state 帧，定位/相机/录音页开着不算需求）。
+func (h *Hub) BrowserCountPages(tenant, deviceID string, pages ...string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	n := 0
+	for b := range h.browsers {
+		if b.TenantID != tenant || b.DeviceID != deviceID {
+			continue
+		}
+		for _, pg := range pages {
+			if b.Page == pg {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // fanoutTargets 取绑定指定设备的浏览器（精确匹配，空设备浏览器不订阅）。
 func (h *Hub) fanoutTargets(tenant, deviceID string) []*Browser {
+	return h.fanoutTargetsPages(tenant, deviceID)
+}
+
+// fanoutTargetsPages 同 fanoutTargets，但只取指定页面（空 Page 全收兼容）。
+func (h *Hub) fanoutTargetsPages(tenant, deviceID string, pages ...string) []*Browser {
 	if deviceID == "" {
 		return nil
 	}
@@ -540,9 +578,21 @@ func (h *Hub) fanoutTargets(tenant, deviceID string) []*Browser {
 	defer h.mu.RUnlock()
 	targets := make([]*Browser, 0)
 	for b := range h.browsers {
-		if b.TenantID == tenant && b.DeviceID == deviceID {
-			targets = append(targets, b)
+		if b.TenantID != tenant || b.DeviceID != deviceID {
+			continue
 		}
+		if len(pages) > 0 && b.Page != "" {
+			ok := false
+			for _, pg := range pages {
+				if b.Page == pg {
+					ok = true
+				}
+			}
+			if !ok {
+				continue
+			}
+		}
+		targets = append(targets, b)
 	}
 	return targets
 }
@@ -550,7 +600,16 @@ func (h *Hub) fanoutTargets(tenant, deviceID string) []*Browser {
 // FanoutState 非阻塞推送设备状态：某个浏览器队列满时丢弃本次状态（下一次
 // 状态上报会刷新），绝不阻塞设备会话读循环拖住整台设备。
 func (h *Hub) FanoutState(tenant, deviceID string, msg []byte) {
-	for _, b := range h.fanoutTargets(tenant, deviceID) {
+	// state 帧只有实时画面/安装页消费，其它页面不收。
+	for _, b := range h.fanoutTargetsPages(tenant, deviceID, "live", "install") {
+		b.TrySend(msg)
+	}
+}
+
+// FanoutStatePages 按页面分发状态帧：pushes 分片只给安装页、
+// logs/perms 分片只给实时画面页（诊断/权限面板），不整帧广播。
+func (h *Hub) FanoutStatePages(tenant, deviceID string, msg []byte, pages ...string) {
+	for _, b := range h.fanoutTargetsPages(tenant, deviceID, pages...) {
 		b.TrySend(msg)
 	}
 }
@@ -559,14 +618,21 @@ func (h *Hub) FanoutState(tenant, deviceID string, msg []byte) {
 // 队列已满的浏览器链路已跟不上，阻塞只会拖住设备会话；信令丢失时
 // 浏览器侧有超时重连/重协商兜底。
 func (h *Hub) FanoutSignaling(tenant, deviceID string, msg []byte) {
-	for _, b := range h.fanoutTargets(tenant, deviceID) {
+	for _, b := range h.fanoutTargetsPages(tenant, deviceID, "live") {
 		b.TrySend(msg)
 	}
 }
 
 // FanoutFrame 发送实时帧到正在观看指定设备的浏览器（缓冲区满时丢帧，不阻塞）
 func (h *Hub) FanoutFrame(tenant, deviceID string, msg []byte) {
-	for _, b := range h.fanoutTargets(tenant, deviceID) {
+	// 按帧类型分页面：location 只给定位页，screen_config 只给实时画面页。
+	pages := []string{"live", "location"}
+	if strings.HasPrefix(string(msg), `{"type":"location"`) {
+		pages = []string{"location"}
+	} else if strings.HasPrefix(string(msg), `{"type":"screen_config"`) {
+		pages = []string{"live"}
+	}
+	for _, b := range h.fanoutTargetsPages(tenant, deviceID, pages...) {
 		b.TrySend(msg)
 	}
 }
@@ -582,7 +648,18 @@ func (h *Hub) FanoutBinaryFrame(tenant, deviceID string, raw []byte) {
 	isVideo := f.Kind == MediaKindVideo
 	key := isVideo && f.Flags&1 != 0
 
-	targets := h.fanoutTargets(tenant, deviceID)
+	// 媒体按页面分发：视频/看屏只给实时画面，相机只给相机页，
+	// 音频给实时画面（监听）与录音页（监听/对讲）。
+	var pages []string
+	switch f.Kind {
+	case MediaKindVideo, MediaKindScreenJPEG:
+		pages = []string{"live"}
+	case MediaKindCamera:
+		pages = []string{"camera"}
+	case MediaKindAudio:
+		pages = []string{"live", "recordings"}
+	}
+	targets := h.fanoutTargetsPages(tenant, deviceID, pages...)
 
 	for _, b := range targets {
 		if !isVideo {

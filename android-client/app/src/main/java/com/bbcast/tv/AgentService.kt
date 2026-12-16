@@ -319,7 +319,7 @@ class AgentService : Service() {
                     Diag.onConnectSuccess()
                     Diag.result("后台服务", "已连接中心服务端（WSS/TLS）")
                     Diag.log("[连接] 链路已建立：设备 -> 服务端 WebSocket（WSS/TLS）")
-                    // 上线立即上报一帧（含完整诊断日志），不等签名比对/全局周期；
+                    // 上线立即上报一帧（含完整诊断日志）；
                     // 放后台协程，不堵 WS 读线程收 cfg/ping。
                     scope.launch { StatePublisher.publishNow(this@AgentService, client) }
                     // 自动 ADB 动作（USB 看门狗补授权、暂停闲置/敏感通知自动授予）
@@ -375,6 +375,12 @@ class AgentService : Service() {
                     Diag.log("[推送] 收到服务端推送安装：$name（${size / 1024}KB，${if (silent) "静默" else "弹窗确认"}）push=$pushId")
                     val c2 = client ?: return
                     ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId, silent)
+                }
+
+                override fun onStateWatch(on: Boolean, leaseSec: Int, scopes: Set<String>) {
+                    // 前端打开/服务端调用才密集上报状态；无需求停（租约到期自动停）。
+                    StatePublisher.setWatch(on, leaseSec, scopes)
+                    if (on) scope.launch { StatePublisher.publishNow(this@AgentService, client) }
                 }
 
                 override fun onRtc(data: JSONObject) {

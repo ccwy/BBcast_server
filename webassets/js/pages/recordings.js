@@ -753,6 +753,7 @@ async function main() {
   }, 5000);
   setInterval(refreshStreamSpeed, 500);
   state.ws = createSocket({
+  page: 'recordings',
     onOpen: () => { state.wsReady = true; },
     onClose: () => { state.wsReady = false; if (state.talkOn) stopTalk(true); if (state.listenOn) stopListen(true); },
     onMessage: m => {

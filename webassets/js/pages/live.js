@@ -1119,6 +1119,7 @@ window.addEventListener('pageshow', e => {
 });
 
 ws = createSocket({
+  page: 'live',
   onOpen(c) {
     state.online = true;
     renderStatus();
