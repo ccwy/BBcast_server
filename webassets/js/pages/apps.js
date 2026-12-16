@@ -186,7 +186,7 @@ async function showPermissions(it) {
   const mask = document.createElement('div');
   mask.className = 'bb-modal-mask';
   const box = document.createElement('div');
-  box.className = 'bb-modal';
+  box.className = 'bb-modal bb-modal-wide';
   const head = document.createElement('div');
   head.className = 'bb-modal-head';
   head.textContent = (it.label || it.package) + ' · ' + t('apps_permissions') + ' (' + items.length + ')';

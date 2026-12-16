@@ -370,6 +370,10 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 .bb-modal-head{padding:12px 16px;border-bottom:1px solid var(--bb-border);color:var(--bb-text-strong);font-weight:600}
 .bb-modal-body{padding:16px;display:flex;flex-direction:column;gap:12px}
 .bb-modal-foot{padding:12px 16px;border-top:1px solid var(--bb-border);display:flex;justify-content:flex-end;gap:8px}
+/* 应用权限弹窗：中大屏幕拉宽，长权限名不横向滚动；行内长名断行兜底 */
+@media (min-width:768px){.bb-modal-wide{max-width:760px}}
+.bb-modal-wide .bb-modal-body{overflow-x:hidden}
+.bb-modal-wide .bb-modal-body span{min-width:0;overflow-wrap:anywhere}
 
 /* ===== 表格操作列：按钮并排不换行，长文本省略 ===== */
 .act-btns{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap;vertical-align:middle}
