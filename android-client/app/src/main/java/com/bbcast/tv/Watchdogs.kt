@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 
 /**
- * 客户端看门狗开关：5 个看门狗逐个可开关，默认全部开启，本地持久化（重启保持），
+ * 客户端看门狗开关：6 个看门狗逐个可开关，默认全部开启，本地持久化（重启保持），
  * 入网/state 上报服务端落库，网页修改经 cfg 下发即时生效（数据库为真值）。
  * 服务端下载停滞看门狗不在内：它在服务端进程、与设备无关，不随设备下发。
  */
@@ -14,8 +14,9 @@ object Watchdogs {
     const val HANDSHAKE = "handshake"       // 握手：15 秒未验签判失败重连
     const val AUDIO = "audio"               // 音频输出：2 秒无音频释放扬声器
     const val ACCESSIBILITY = "accessibility" // 无障碍自恢复：30 秒检查被关写回
+    const val USB_DEBUG = "usbDebug"        // USB 调试自恢复：被关写回 ADB_ENABLED，未授权周期补授权
 
-    val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY)
+    val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY, USB_DEBUG)
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
 

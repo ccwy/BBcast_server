@@ -2,10 +2,10 @@ package store
 
 import "encoding/json"
 
-// WatchdogKeys 客户端 5 个看门狗的开关键（与客户端 Watchdogs.KEYS 一致）。
+// WatchdogKeys 客户端 6 个看门狗的开关键（与客户端 Watchdogs.KEYS 一致）。
 // 服务端下载停滞看门狗不在内：它在服务端进程里、与具体设备无关，
 // 不随设备开关下发，关掉只会让停滞下载挂死，无控制价值。
-var WatchdogKeys = []string{"keepAlive", "frame", "handshake", "audio", "accessibility"}
+var WatchdogKeys = []string{"keepAlive", "frame", "handshake", "audio", "accessibility", "usbDebug"}
 
 // 稀疏语义：库中 JSON 只存「已知」键子集——设备上报过或管理员改过的键。
 // 缺键 = 未设置（客户端本地默认全开，但服务端不物化）：部分键上报不得把

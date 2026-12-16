@@ -392,6 +392,8 @@ class AgentService : Service() {
                     }
                     if (watchdogs != null && Watchdogs.apply(this@AgentService, watchdogs)) {
                         client?.refreshFrameWatchdog()
+                        // usbDebug 刚拨开时立即检查一次，不等下次连接；关时门控直接返回
+                        ensureUsbDebuggingDirect()
                     }
                     if (rtcEnabled != null && RtcGate.apply(this@AgentService, rtcEnabled)) {
                         // 开→挂上信令入口；关→detach 关闭进行中的 RTC 会话，画面回 WS 中继。
@@ -563,8 +565,11 @@ class AgentService : Service() {
     }
 
     // 参考 TogglDev：shell 一次性授予 WRITE_SECURE_SETTINGS 后，
-    // 重启 USB 调试被关时直接写 Settings.Global 恢复，无需点开关
+    // 重启 USB 调试被关时直接写 Settings.Global 恢复，无需点开关。
+    // 受看门狗开关 usbDebug 控制：关则不写回、不补授权、不周期重试
+    // （已排队的 30 秒重试回调进来也会被此门控挡住）；关开关本身不主动关 USB 调试。
     private fun ensureUsbDebuggingDirect() {
+        if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG)) return
         try {
             val granted = checkSelfPermission(
                 android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
