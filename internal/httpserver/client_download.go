@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -1369,10 +1370,15 @@ func resolveClientDownloadAssets(ctx context.Context, raw string, allowPrivate b
 		}
 		if err == nil && len(assets) > 0 {
 			out := make([]clientAssetRef, 0, len(assets))
+			names := make([]string, 0, len(assets))
 			for _, a := range assets {
 				a.URL = viaMirror(a.URL)
 				out = append(out, a)
+				names = append(names, a.Name)
 			}
+			// 只认该通路实际解析出的资产，不跨通路拼凑；日志留痕便于
+			// 核对是解析少了还是下载少了。
+			log.Printf("[客户端下载] %s 解析出 %d 个 APK：%s", at.label, len(out), strings.Join(names, ", "))
 			return out, nil
 		}
 		if err == nil {
@@ -1433,30 +1439,64 @@ func githubReleaseAssetsFromAPI(ctx context.Context, apiURL string, allowPrivate
 // githubReleaseAssetsFromHTML 从 release 页面（直连或镜像）解析出所有 .apk 直链。
 // 链接统一还原成 https://github.com/<owner>/<repo>/releases/download/... 规范形式，
 // 调用方再按需套镜像前缀，避免镜像页面里的相对链接拼错。
+// GitHub 页面本身不含资产链接：资产列表是 expanded_assets 懒加载片段，
+// 浏览器打开页面时再单独请求。只读主页面会解析出 0 个或不全，必须把
+// 页面声明的片段一并抓来解析——这是同一页面的实际内容，不是跨通路拼凑。
 func githubReleaseAssetsFromHTML(ctx context.Context, page, owner, repo string, allowPrivate bool) ([]clientAssetRef, error) {
-	req, e := http.NewRequestWithContext(ctx, http.MethodGet, page, nil)
-	if e != nil {
-		return nil, e
-	}
-	setChromeDownloadHeaders(req)
 	c := safeDownloadClient(60*time.Second, allowPrivate)
 	defer closeDownloadClient(c)
-	resp, e := c.Do(req)
+	fetch := func(u string) ([]byte, *url.URL, error) {
+		req, e := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if e != nil {
+			return nil, nil, e
+		}
+		setChromeDownloadHeaders(req)
+		resp, e := c.Do(req)
+		if e != nil {
+			return nil, nil, e
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, nil, fmt.Errorf("HTTP %d%s", resp.StatusCode, httpErrorSnippet(resp))
+		}
+		body, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		if e != nil {
+			return nil, nil, e
+		}
+		final := req.URL
+		if resp.Request != nil && resp.Request.URL != nil {
+			final = resp.Request.URL
+		}
+		return body, final, nil
+	}
+	body, final, e := fetch(page)
 	if e != nil {
 		return nil, e
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d%s", resp.StatusCode, httpErrorSnippet(resp))
-	}
-	body, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if e != nil {
-		return nil, e
-	}
-	re := regexp.MustCompile(`href="([^"]*/releases/download/[^"]+?\.apk)"`)
 	seen := map[string]bool{}
-	var out []clientAssetRef
-	for _, mm := range re.FindAllStringSubmatch(string(body), -1) {
+	out := parseHTMLAPKLinks(body, owner, repo, seen, nil)
+	if frag := expandedAssetsURL(body, page, final, owner, repo); frag != "" {
+		fb, _, fe := fetch(frag)
+		if fe != nil {
+			if len(out) == 0 {
+				return nil, fmt.Errorf("expanded_assets 片段: %w", fe)
+			}
+		} else {
+			out = parseHTMLAPKLinks(fb, owner, repo, seen, out)
+		}
+	}
+	return out, nil
+}
+
+var (
+	apkHrefRe          = regexp.MustCompile(`href=["']([^"']*/releases/download/[^"']+?\.apk)(?:\?[^"']*)?["']`)
+	expandedAssetsRe   = regexp.MustCompile(`(?:src|href)=["']([^"']*/releases/expanded_assets/[^"']+)["']`)
+	expandedAssetsPath = regexp.MustCompile(`/releases/expanded_assets/([^/?#]+)`)
+)
+
+// parseHTMLAPKLinks 从一段 HTML 里提取 .apk 下载链接并入 out（seen 去重）。
+func parseHTMLAPKLinks(body []byte, owner, repo string, seen map[string]bool, out []clientAssetRef) []clientAssetRef {
+	for _, mm := range apkHrefRe.FindAllStringSubmatch(string(body), -1) {
 		link := html.UnescapeString(mm[1])
 		i := strings.Index(link, "/releases/download/")
 		if i < 0 {
@@ -1473,7 +1513,35 @@ func githubReleaseAssetsFromHTML(ctx context.Context, page, owner, repo string, 
 		}
 		out = append(out, clientAssetRef{Name: name, URL: abs})
 	}
-	return out, nil
+	return out
+}
+
+// expandedAssetsURL 从页面 HTML 找 expanded_assets 片段地址。
+// 镜像页面（page 里嵌了 github.com 地址）时片段也走同一镜像前缀，
+// 否则相对地址按页面最终 URL 解析。
+func expandedAssetsURL(body []byte, page string, final *url.URL, owner, repo string) string {
+	m := expandedAssetsRe.FindStringSubmatch(string(body))
+	if m == nil {
+		return ""
+	}
+	src := html.UnescapeString(m[1])
+	if inner := embeddedGitHubURL(page); inner != "" {
+		if tm := expandedAssetsPath.FindStringSubmatch(src); tm != nil {
+			mirror := page[:strings.Index(page, inner)]
+			return mirror + fmt.Sprintf("https://github.com/%s/%s/releases/expanded_assets/%s", owner, repo, tm[1])
+		}
+	}
+	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
+		return src
+	}
+	if final == nil {
+		return ""
+	}
+	ref, err := url.Parse(src)
+	if err != nil {
+		return ""
+	}
+	return final.ResolveReference(ref).String()
 }
 
 func embeddedGitHubURL(raw string) string {

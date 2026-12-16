@@ -380,6 +380,47 @@ func TestGitHubAPIHeadersDistinct(t *testing.T) {
 	}
 }
 
+// TestGitHubReleaseAssetsFromHTMLExpandedFragment GitHub 页面资产在
+// expanded_assets 懒加载片段里，主页面无下载链接；解析须抓片段，
+// 实际有几个 APK 就解析几个。镜像页面时片段走同一镜像前缀。
+func TestGitHubReleaseAssetsFromHTMLExpandedFragment(t *testing.T) {
+	var fragPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/releases/latest"):
+			_, _ = w.Write([]byte(`<include-fragment src="/o/r/releases/expanded_assets/v1"></include-fragment>`))
+		case strings.Contains(r.URL.Path, "/releases/expanded_assets/v1"):
+			fragPaths = append(fragPaths, r.URL.Path)
+			_, _ = w.Write([]byte(
+				`<a href="/o/r/releases/download/v1/BBcast-v1-full.apk">full</a>` +
+					`<a href='/o/r/releases/download/v1/BBcast-v1-wsonly.apk'>wsonly</a>` +
+					`<a href="/o/r/releases/download/v1/server.tar.gz">tar</a>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	assets, err := githubReleaseAssetsFromHTML(context.Background(), srv.URL+"/o/r/releases/latest", "o", "r", true)
+	if err != nil || len(assets) != 2 {
+		t.Fatalf("assets=%v err=%v", assets, err)
+	}
+	if assets[0].Name != "BBcast-v1-full.apk" || assets[1].Name != "BBcast-v1-wsonly.apk" {
+		t.Fatalf("assets=%v", assets)
+	}
+
+	// 镜像形态：page 里嵌 github.com 地址，片段请求应保留镜像前缀路径。
+	assets, err = githubReleaseAssetsFromHTML(context.Background(),
+		srv.URL+"/https://github.com/o/r/releases/latest", "o", "r", true)
+	if err != nil || len(assets) != 2 {
+		t.Fatalf("mirror assets=%v err=%v", assets, err)
+	}
+	last := fragPaths[len(fragPaths)-1]
+	if last != "/https://github.com/o/r/releases/expanded_assets/v1" {
+		t.Fatalf("镜像片段路径=%q", last)
+	}
+}
+
 // TestDownloadOverwriteSameName 同名直接覆盖；下载失败不破坏旧文件。
 func TestDownloadOverwriteSameName(t *testing.T) {
 	old := makeTestAPK(t, 4096)
