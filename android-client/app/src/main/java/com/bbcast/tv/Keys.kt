@@ -657,8 +657,9 @@ object Adb {
     /** 通过 ADB 强制停止应用（等价于系统“强行停止”，会结束进程和前台界面）。 */
     fun forceStop(ctx: Context, pkg: String): String = run(ctx, "am force-stop ${safePackage(pkg)}")
 
-    /** 当前 ADB 是否走非 5555 的无线调试端口（用于网页显示采集方式）。 */
-    fun isWireless(ctx: Context): Boolean = activePort != 5555 && WirelessAdb.isPaired(ctx)
+    /** 当前 ADB 是否走非 5555 的无线调试端口（用于网页显示采集方式）。开关已关时旧 activePort 不算当前无线通道。 */
+    fun isWireless(ctx: Context): Boolean = activePort != 5555 &&
+        WirelessAdb.isWirelessDebuggingEnabled(ctx) && WirelessAdb.isPaired(ctx)
 
     /** 读取当前前台包名（无障碍不可用时用于应用列表的“运行中”判断）；ADB 未授权返回 null。 */
     fun foregroundPackage(ctx: Context): String? {

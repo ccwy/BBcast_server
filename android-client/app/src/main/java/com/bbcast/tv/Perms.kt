@@ -183,9 +183,13 @@ object Perms {
         Diag.log("[权限] 敏感通知读取已授予，等待通知监听按新状态重绑后生效")
     }
 
-    /** 无线调试（Android 12+）：已配对或当前正走无线通道即已授权；未配对点击走配对流程。 */
+    /**
+     * 无线调试（Android 12+）：开关开着且已配对/正走无线通道才算当前可用。
+     * 已配对记录在开关关闭后仍保留，不能据此把权限行显示成开启/已授权。
+     */
     fun wirelessDebugGranted(ctx: Context): Boolean =
-        WirelessAdb.isPaired(ctx) || Adb.isWireless(ctx)
+        WirelessAdb.supported() && WirelessAdb.isWirelessDebuggingEnabled(ctx) &&
+            (WirelessAdb.isPaired(ctx) || Adb.isWireless(ctx))
 
     /** 通讯录：读取与写入都需要（新增/删除联系人才可用） */
     fun contactsGranted(ctx: Context): Boolean =
@@ -253,14 +257,14 @@ object Perms {
         items.add(Item("adb", ctx.getString(R.string.adb_perm_name), adb.auth == Adb.Auth.AUTHORIZED, ctx.getString(adb.detail), detailCode = "adb_" + adb.code, nameRes = R.string.adb_perm_name))
         // 无线调试：Android 12+ 才有配对能力；低版本不显示该项
         if (Build.VERSION.SDK_INT >= 31) {
-            val paired = wirelessDebugGranted(ctx)
+            val granted = wirelessDebugGranted(ctx)
             val (detailRes, detailCode) = when {
-                paired -> R.string.perm_wireless_paired to "wireless_paired"
-                !WirelessAdb.hasWifi(ctx) -> R.string.perm_wireless_no_wifi to "wireless_no_wifi"
                 !WirelessAdb.isWirelessDebuggingEnabled(ctx) -> R.string.perm_wireless_off to "wireless_off"
+                granted -> R.string.perm_wireless_paired to "wireless_paired"
+                !WirelessAdb.hasWifi(ctx) -> R.string.perm_wireless_no_wifi to "wireless_no_wifi"
                 else -> R.string.perm_wireless_unpaired to "wireless_unpaired"
             }
-            items.add(Item("wireless_debug", ctx.getString(R.string.perm_wireless_debug), paired,
+            items.add(Item("wireless_debug", ctx.getString(R.string.perm_wireless_debug), granted,
                 detail = ctx.getString(detailRes), detailCode = detailCode, nameRes = R.string.perm_wireless_debug))
         }
         // Root：已授权只认 su -c id 真实成功；有 su 未验证/被拒/无 su 用 detail 区分，未授权点击请求授权

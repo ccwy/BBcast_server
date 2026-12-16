@@ -692,13 +692,15 @@ class MainActivity : Activity() {
         // 无线调试（Android 12+）：小开关，点击进配对引导
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val paired = WirelessAdb.isPaired(this)
+            val enabled = WirelessAdb.isWirelessDebuggingEnabled(this)
             val label = when {
+                !enabled -> R.string.wireless_off
                 !WirelessAdb.hasWifi(this) -> R.string.wireless_no_wifi
-                !WirelessAdb.isWirelessDebuggingEnabled(this) -> R.string.wireless_off
                 paired -> R.string.wireless_paired
                 else -> R.string.wireless_unpaired
             }
-            small.add(SmallPerm(label, emptyArray(), paired || Adb.isWireless(this),
+            // 已配对只是授权记录，不代表当前开关开着；开关关时小开关必须显示关闭态。
+            small.add(SmallPerm(label, emptyArray(), enabled && (paired || Adb.isWireless(this)),
                 action = { WirelessPairUi.show(this) { render() } }))
         }
         // 虚拟屏（Android 10+）：运行中点击关闭，已就绪/未授权点击看说明
