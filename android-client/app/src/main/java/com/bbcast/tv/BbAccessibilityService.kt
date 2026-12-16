@@ -1344,12 +1344,99 @@ class BbAccessibilityService : AccessibilityService() {
             "com.coloros.packageinstaller", "com.oneplus.packageinstaller",
         )
 
+    /**
+     * 安装确认弹窗文案按安卓版本分档（AOSP PackageInstaller 资源演进）：
+     * - Android 6–9（SDK 23–28）：长句版，带权限说明
+     *   「是否要安装此应用？它将有权访问：…／是否要安装此现有应用的更新？
+     *   现有数据不会丢失…」，更新按钮多为「安装」（部分 ROM 为「更新」）。
+     * - Android 10–13（SDK 29–33）：简短版「要安装/更新此应用吗？」，
+     *   按钮「安装/更新」。
+     * - Android 14+（SDK 34+）：简短版之外新增更新所有权提醒
+     *   「此应用通常从 X 接收更新／从其他来源更新后，今后可能从任何来源
+     *   收到更新」，按钮「仍要更新 / Update anyway」。
+     * 各档另带 ROM 常见变体（继续安装/仍要安装等风险提示按钮），
+     * 但仍须安装器包 + 目标应用名 + 本档短语三重命中才点击。
+     */
+    private data class InstallDialogProfile(
+        val name: String,
+        val phrases: List<String>,
+        val phrasesEn: List<String>,
+        val confirmTexts: List<String>,
+        val confirmTextsEn: List<String>,
+    )
+
+    private fun installDialogProfile(): InstallDialogProfile {
+        val romConfirm = listOf(
+            "继续安装", "繼續安裝", "仍要安装", "仍要安裝", "仍然安装", "仍然安裝",
+            "确定", "確定",
+        )
+        val romConfirmEn = listOf("Continue", "Installanyway", "OK")
+        return when {
+            Build.VERSION.SDK_INT <= 28 -> InstallDialogProfile(
+                name = "安卓9及以下长句版",
+                phrases = listOf(
+                    "是否要安装此应用", "是否要安装此现有应用的更新",
+                    "是否要安装此内置应用的更新", "现有数据不会丢失",
+                    "它将有权访问", "无需任何特殊访问权限",
+                    "是否要安裝此應用", "是否要安裝此現有應用程式的更新",
+                    "現有資料不會遺失", "它將有權存取", "無需任何特殊存取權限",
+                    // 部分 ROM 在低版本已换简短文案，一并认
+                    "要安装此应用吗", "要更新此应用吗", "要安裝此應用嗎", "要更新此應用嗎",
+                ),
+                phrasesEn = listOf(
+                    "do you want to install this application",
+                    "do you want to install an update to this existing application",
+                    "do you want to install an update to this built-in application",
+                    "your existing data will not be lost",
+                    "it does not require any special access",
+                    "do you want to install this app", "do you want to update this app",
+                ),
+                confirmTexts = listOf("安装", "安裝", "更新") + romConfirm,
+                confirmTextsEn = listOf("Install", "Update") + romConfirmEn,
+            )
+            Build.VERSION.SDK_INT <= 33 -> InstallDialogProfile(
+                name = "安卓10-13简短版",
+                phrases = listOf(
+                    "要更新此应用吗", "要安装此应用吗", "更新此应用", "安装此应用",
+                    "是否安装", "是否更新", "要更新此應用嗎", "要安裝此應用嗎",
+                ),
+                phrasesEn = listOf(
+                    "do you want to install this app", "do you want to update this app",
+                    "install this app", "update this app",
+                ),
+                confirmTexts = listOf("更新", "安装", "安裝", "仍要更新") + romConfirm,
+                confirmTextsEn = listOf("Install", "Update", "Updateanyway") + romConfirmEn,
+            )
+            else -> InstallDialogProfile(
+                name = "安卓14+简短版+所有权提醒",
+                phrases = listOf(
+                    "要更新此应用吗", "要安装此应用吗", "更新此应用", "安装此应用",
+                    "是否安装", "是否更新", "要更新此應用嗎", "要安裝此應用嗎",
+                    // 更新所有权提醒（Android 14+）
+                    "通常从", "接收更新", "从其他来源更新", "任何来源收到更新",
+                    "通常從", "從其他來源更新", "任何來源收到更新",
+                ),
+                phrasesEn = listOf(
+                    "do you want to install this app", "do you want to update this app",
+                    "install this app", "update this app",
+                    // update ownership reminder (Android 14+)
+                    "normally receives updates from", "update this app from",
+                    "receive future updates from any source",
+                    "by updating from a different source",
+                ),
+                confirmTexts = listOf("更新", "安装", "安裝", "仍要更新") + romConfirm,
+                confirmTextsEn = listOf("Install", "Update", "Updateanyway") + romConfirmEn,
+            )
+        }
+    }
+
     /** 在安装器窗口里找目标应用确认弹窗：应用名+短语命中才点确认（更新/安装）。 */
     private fun tryAutoConfirmInstall() {
         if (installInProgress) return
         val targetPkg = installTargetPkg
         val targetLabel = installTargetLabel
         if (targetPkg.isEmpty() && targetLabel.isEmpty()) return
+        val profile = installDialogProfile()
         var bestScore = -1
         var bestSummary = ""
         val seenWindows = HashSet<String>()
@@ -1383,13 +1470,8 @@ class BbAccessibilityService : AccessibilityService() {
                         texts.joinToString("/").take(28))
                 }
                 for (text in texts) {
-                    if (listOf(
-                            "要更新此应用吗", "要安装此应用吗", "更新此应用", "安装此应用",
-                            "是否安装", "是否更新", "要更新此應用嗎", "要安裝此應用嗎",
-                        ).any { text.contains(it) } || listOf(
-                            "do you want to install", "do you want to update",
-                            "install this app", "update this app",
-                        ).any { text.contains(it, ignoreCase = true) }
+                    if (profile.phrases.any { text.contains(it) } ||
+                        profile.phrasesEn.any { text.contains(it, ignoreCase = true) }
                     ) phraseHit = true
                     if ((targetLabel.isNotEmpty() &&
                             (text.contains(targetLabel, ignoreCase = true) ||
@@ -1401,16 +1483,17 @@ class BbAccessibilityService : AccessibilityService() {
                     if (compact in listOf("取消", "取消安裝") ||
                         compact.equals("Cancel", ignoreCase = true)
                     ) cancel = n
-                    val confirmExact = compact in listOf(
-                        "更新", "安装", "安裝", "继续安装", "繼續安裝",
-                        "仍要安装", "仍要安裝", "仍要更新", "确定", "確定",
-                    ) || listOf("Install", "Update", "Continue", "Installanyway", "Updateanyway", "OK")
-                        .any { compact.equals(it, ignoreCase = true) }
+                    val confirmExact = compact in profile.confirmTexts ||
+                        profile.confirmTextsEn.any { compact.equals(it, ignoreCase = true) }
                     val buttonLike = n.isClickable ||
                         (n.className?.toString()?.endsWith("Button") == true)
                     if (confirmExact && buttonLike) confirm = n
                 }
                 val vid = runCatching { n.viewIdResourceName }.getOrNull() ?: ""
+                // AOSP 确认问句 viewId 各版本一致，文案语言未知时作结构兜底
+                if (vid.endsWith(":id/install_confirm_question") ||
+                    vid.endsWith(":id/install_confirm_question_update")
+                ) phraseHit = true
                 // AlertDialog 正按钮 button1、负按钮 button2（部分 ROM 取消挂 button3）；
                 // 文案已认出的取消不被 viewId 覆盖成确认
                 if (vid.endsWith(":id/button1") && confirm == null && n !== cancel) {
@@ -1452,7 +1535,7 @@ class BbAccessibilityService : AccessibilityService() {
                 (if (confirm != null) 1 else 0)
             if (score > bestScore) {
                 bestScore = score
-                bestSummary = "窗口包名=$pkg active=${r.active} 短语=$phraseHit 应用名=$labelHit " +
+                bestSummary = "窗口包名=$pkg active=${r.active} 版本档=${profile.name}(SDK${Build.VERSION.SDK_INT}) 短语=$phraseHit 应用名=$labelHit " +
                     "确认按钮=${confirm != null} 节点数=$visited 节点=[${nodeSummary.joinToString("; ")}]"
             }
             if (!phraseHit || !labelHit) continue
