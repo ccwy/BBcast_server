@@ -28,6 +28,15 @@ object StatePublisher {
      */
     private val lastPerms = HashMap<String, String>()
     private var permInit = false
+    /**
+     * ADB/虚拟屏/无线调试的待确认变化（id -> 快照 to 首次出现时刻）：这几项跟随
+     * adbd 端口探测，开机写回 USB 调试、adbd 重启时端口瞬时不通会让授权状态
+     * 几秒内翻来翻去（虚拟屏 granted 直接跟随 ADB，两项一起抖），逐次记日志
+     * 就是「已开启/已关闭/已开启」刷屏。变化持续 6 秒才记日志，中途 revert
+     * 直接丢弃；只影响诊断日志，状态上报照常实时。
+     */
+    private val pendingPerms = HashMap<String, Pair<String, Long>>()
+    private val permDebounced = setOf("adb", "virtual_screen", "wireless_debug")
     /** 这些项由各自模块记录（采集服务/无障碍服务都有明确日志），这里跳过避免重复 */
     private val permIgnored = setOf("screen", "screenshot", "accessibility", "boot", "app_list")
 
@@ -117,19 +126,32 @@ object StatePublisher {
         if (Build.VERSION.SDK_INT >= 31) now["exact_alarm"] = Triple("精确闹钟",
             runCatching { (ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms() }
                 .getOrDefault(false), "")
+        val nowMs = System.currentTimeMillis()
         for ((id, v) in now) {
             val (name, granted, detail) = v
             val snap = "$granted|$detail"
             val old = lastPerms[id]
-            if (old != null && old != snap) {
-                val oldGranted = old.substringBefore('|').toBoolean()
-                Diag.log("[权限] $name " + when {
-                    // 闲置项 granted=已关闭（豁免），与其它项语义相反，按开关本身写
-                    id == "unused_app" -> if (granted) "已关闭（不再回收权限）" else "已开启（闲置将回收权限）"
-                    oldGranted != granted -> if (granted) "已开启" else "已关闭"
-                    else -> "状态变化：" + detailLabel(detail) // 档位变化，如精确->大致定位
-                })
+            if (old == null || old == snap) {
+                pendingPerms.remove(id)
+                lastPerms[id] = snap
+                continue
             }
+            if (id in permDebounced) {
+                val pending = pendingPerms[id]
+                if (pending == null || pending.first != snap) {
+                    pendingPerms[id] = snap to nowMs
+                    continue
+                }
+                if (nowMs - pending.second < 6_000) continue
+                pendingPerms.remove(id)
+            }
+            val oldGranted = old.substringBefore('|').toBoolean()
+            Diag.log("[权限] $name " + when {
+                // 闲置项 granted=已关闭（豁免），与其它项语义相反，按开关本身写
+                id == "unused_app" -> if (granted) "已关闭（不再回收权限）" else "已开启（闲置将回收权限）"
+                oldGranted != granted -> if (granted) "已开启" else "已关闭"
+                else -> "状态变化：" + detailLabel(detail) // 档位变化，如精确->大致定位
+            })
             lastPerms[id] = snap
         }
     }
