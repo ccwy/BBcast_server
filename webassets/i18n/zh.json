@@ -890,8 +890,6 @@
   "wd_audio_hint": "对讲 2 秒无音频自动释放扬声器；关闭后扬声器一直占用到对讲结束",
   "wd_accessibility": "无障碍自恢复看门狗",
   "wd_accessibility_hint": "每 30 秒检查无障碍被关并自动写回；关闭后被关需手动重新开启",
-  "wd_on": "开启",
-  "wd_off": "关闭",
   "wd_mixed": "各设备不一致",
   "wd_save": "保存",
   "wd_pending": "设备离线，看门狗开关已保存，下次连接生效",

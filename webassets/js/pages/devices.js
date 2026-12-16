@@ -364,8 +364,10 @@ function openWatchdogDialog(id) {
       const state = box.querySelector('[data-wd-state="' + k + '"]');
       input.checked = current[k] === true;
       input.indeterminate = current[k] === null;
-      state.textContent = current[k] === null ? t('wd_mixed') : t(current[k] ? 'wd_on' : 'wd_off');
-      state.className = 'small ' + (current[k] === null ? 'text-secondary' : current[k] ? 'text-success' : 'text-danger');
+      // 开关本身已表明开/关，只在全局不一致（中间态）时保留提示文字
+      state.textContent = current[k] === null ? t('wd_mixed') : '';
+      state.className = 'small text-secondary';
+      state.style.display = current[k] === null ? '' : 'none';
     }
   };
   paint();

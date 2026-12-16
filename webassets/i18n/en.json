@@ -890,8 +890,6 @@
   "wd_audio_hint": "Releases the speaker after 2s without talk audio; off keeps it until talk ends",
   "wd_accessibility": "Accessibility recovery watchdog",
   "wd_accessibility_hint": "Checks every 30s and re-enables accessibility if turned off; off requires manual re-enable",
-  "wd_on": "On",
-  "wd_off": "Off",
   "wd_mixed": "Varies by device",
   "wd_save": "Save",
   "wd_pending": "Device offline; watchdog switches saved and will apply on next connect",
