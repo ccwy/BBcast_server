@@ -13,7 +13,7 @@ import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, b
 
 mountNav('camera');
 
-const state = { preview: false, recording: false, items: [], gotFrame: false, permDenied: false, permKnown: false };
+const state = { preview: false, recording: false, items: [], gotFrame: false, permDenied: false, permKnown: false, noticeText: '' };
 let camQuery = '';
 const camSelected = new Set();
 const camRows = () => {
@@ -40,7 +40,12 @@ function renderNotice(extra) {
     else if (state.permDenied && !state.preview) text = t('camera_perm_tip');
   }
   const el = $('#camMsg');
-  if (el) el.textContent = text;
+  // 常驻提示不覆盖操作临时消息（拍照成功/录像完成/下载进度/报错）：
+  // 与录音页同款，只在有常驻提示、或当前显示的正是上一条常驻提示时才写。
+  // 此前无条件覆盖，shoot() 写完 camera_ok 后 finally 的 updateButtons()->renderNotice()
+  // 立刻把成功消息清掉，表现为瞬间消失。
+  if (el && (extra || text || el.textContent === state.noticeText)) el.textContent = text;
+  if (!extra) state.noticeText = text;
   const usable = !!(dev && dev.online) && state.permKnown && !state.permDenied;
   // 拍照/录像必须先开启预览；已开启的预览/录像停止按钮保留可用
   const previewBtn = $('#camPreviewBtn');
@@ -177,21 +182,6 @@ async function shoot() {
     // 设备拍照后会保留相机并自动恢复预览，这里保持预览状态即可
     msg(t('camera_ok'));
     if (d && d.id) await loadMedia();
-// 已保存媒体实时自动刷新：文件夹有变动时卡片自动更新（5 秒轮询，签名不变不重绘）
-setInterval(async () => {
-  if (document.hidden) return;
-  try {
-    const r = await api('/api/media?source=camera');
-    if (!r.ok) return;
-    const d = await r.json().catch(() => ({}));
-    const items = (d && d.items) || [];
-    const sig = items.map(i => i.id + ':' + (i.size || 0)).join(',');
-    if (sig !== state.items.map(i => i.id + ':' + (i.size || 0)).join(',')) {
-      state.items = items;
-      renderMedia();
-    }
-  } catch (_) {}
-}, 5000);
   } catch (e) {
     showCameraError(e);
   } finally {
@@ -216,21 +206,6 @@ async function toggleRecord() {
       state.recording = false;
       msg(t('camera_record_ok'));
       if (d && d.id) await loadMedia();
-// 已保存媒体实时自动刷新：文件夹有变动时卡片自动更新（5 秒轮询，签名不变不重绘）
-setInterval(async () => {
-  if (document.hidden) return;
-  try {
-    const r = await api('/api/media?source=camera');
-    if (!r.ok) return;
-    const d = await r.json().catch(() => ({}));
-    const items = (d && d.items) || [];
-    const sig = items.map(i => i.id + ':' + (i.size || 0)).join(',');
-    if (sig !== state.items.map(i => i.id + ':' + (i.size || 0)).join(',')) {
-      state.items = items;
-      renderMedia();
-    }
-  } catch (_) {}
-}, 5000);
       // 设备停止录像后自动恢复预览，等一帧确认画面回来
       if (state.preview) waitFrame(15000).catch(() => {});
     }
@@ -318,21 +293,6 @@ async function removeMedia(it) {
   try {
     await postData('/api/media/delete', { id: it.id });
     await loadMedia();
-// 已保存媒体实时自动刷新：文件夹有变动时卡片自动更新（5 秒轮询，签名不变不重绘）
-setInterval(async () => {
-  if (document.hidden) return;
-  try {
-    const r = await api('/api/media?source=camera');
-    if (!r.ok) return;
-    const d = await r.json().catch(() => ({}));
-    const items = (d && d.items) || [];
-    const sig = items.map(i => i.id + ':' + (i.size || 0)).join(',');
-    if (sig !== state.items.map(i => i.id + ':' + (i.size || 0)).join(',')) {
-      state.items = items;
-      renderMedia();
-    }
-  } catch (_) {}
-}, 5000);
   } catch (e) {
     msg(friendlyError(e));
   }
