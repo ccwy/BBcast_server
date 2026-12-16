@@ -39,6 +39,8 @@ object Setup {
         val extra: List<Triple<Int, (Activity) -> Unit, (Context) -> Boolean>>,
         /** 没有设置页时给出的 ADB 命令 */
         val adb: String,
+        /** 设置按钮打开的是无障碍设置：点击进手动关判定窗（其他步的设置页不进） */
+        val a11ySettings: Boolean = false,
     )
 
     /** 系统设置里是否已勾选 BB Cast 无障碍服务（按组件名精确匹配） */
@@ -116,8 +118,10 @@ object Setup {
             ::accessibilityOn,
             { ctx -> ctx.getString(when { accessibilityOn(ctx) -> R.string.g_on; accessibilityCrashed(ctx) -> R.string.chk_a11y_crashed; else -> R.string.g_not_on }) },
             R.string.g_open_a11y_settings to { ctx -> AccessibilitySettingsDetail.explicitIntent(ctx) },
-            listOf(Triple(R.string.g_adb_on, { act -> viaAdb(act, R.string.g_adb_on_what) { Adb.enableAccessibility(it) } }, ::adbOn)),
+            // ADB 一键开启=明确想开启，清手动关标记（绑定成功也会清，这里防绑不上时看门狗仍被标记挡住）
+            listOf(Triple(R.string.g_adb_on, { act -> AgentService.clearA11yUserOff(act); viaAdb(act, R.string.g_adb_on_what) { Adb.enableAccessibility(it) } }, ::adbOn)),
             "adb shell settings put secure enabled_accessibility_services com.bbcast.tv/.BbAccessibilityService && adb shell settings put secure accessibility_enabled 1",
+            a11ySettings = true,
         ),
         Step(
             R.string.g_install_title,
@@ -176,9 +180,12 @@ object Setup {
             val settings = if (intent != null && settingsPair != null &&
                 intent.resolveActivity(act.packageManager) != null) {
                 Ui.button(act, act.getString(settingsPair.first)) {
+                    if (step.a11ySettings) AgentService.noteA11ySettingsOpened(act)
                     Diag.log("[引导] 打开设置：${act.getString(step.title)}")
                     try { act.startActivity(intent) } catch (_: Exception) {
-                        runCatching { act.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                        if (runCatching { act.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }.isFailure) {
+                            AgentService.noteA11ySettingsReturned(act)
+                        }
                     }
                 }.also { buttons.addView(it) }
             } else null

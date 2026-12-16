@@ -46,11 +46,21 @@ object Watchdogs {
             }
         }
         if (changed.isEmpty()) return false
-        ed.apply()
-        // 即时生效：保活闹钟布防/取消、音频输出看门狗启停；
+        // commit 同步落盘：开关刚下发进程就被杀/断电也不能回退旧值（apply 异步写会丢）
+        ed.commit()
+        // 即时生效：保活闹钟+持久化 Job 同步布防/撤销、音频输出看门狗启停；
         // 收帧由 AgentService 通知当前连接刷新，无障碍下一轮检查（≤30 秒）按新开关走，
-        // 握手看门狗下次连接按新开关走。
-        if (enabled(ctx, KEEP_ALIVE)) KeepAlive.scheduleWatchdog(ctx) else KeepAlive.cancelWatchdog(ctx)
+        // 握手看门狗下次连接按新开关走。保活关=真关：闹钟与 Job 都撤销，
+        // BootReceiver/划任务/无障碍绑定也不再拉回（各入口按开关拦截），手动打开 App 不受影响。
+        if (enabled(ctx, KEEP_ALIVE)) {
+            KeepAlive.scheduleWatchdog(ctx)
+            BootJobService.schedule(ctx)
+        } else {
+            KeepAlive.cancelWatchdog(ctx)
+            BootJobService.cancel(ctx)
+        }
+        // 网页把无障碍自恢复由关拨开=明确想恢复，清掉手动关闭标记（握手重放同值不触发）
+        if (changed.contains("$ACCESSIBILITY=开")) AgentService.clearA11yUserOff(ctx)
         AudioPlayer.setWatchdogEnabled(enabled(ctx, AUDIO))
         Diag.log("[设置] 看门狗开关已更新：${changed.joinToString("、")}")
         return true

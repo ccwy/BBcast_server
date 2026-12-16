@@ -258,7 +258,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		// 这样离线单台/全局设置后开关立即反映目标状态。
 		AutoStart        *bool `json:"autoStart"`
 		AutoStartPending bool  `json:"autoStartPending"`
-		// Watchdogs 客户端看门狗开关（期望值，空=默认全开）；Pending=已改待设备确认
+		// Watchdogs 客户端看门狗开关期望值（稀疏子集，缺键=未设置，前端按默认开显示）；Pending=已改待设备确认
 		Watchdogs        map[string]bool `json:"watchdogs"`
 		WatchdogsPending bool            `json:"watchdogsPending"`
 		// NamePending 名称期望值尚未被设备确认（离线待上线同步/在线未确认）。
@@ -964,21 +964,39 @@ func (s *Server) handleDeviceWatchdogs(w http.ResponseWriter, r *http.Request, s
 		}
 		targets = []store.Device{d}
 	}
-	total, sent, offline := 0, 0, 0
+	// 逐台落库：失败（落库错误/并发吊销）不审计、不下发、不计 sent。
+	// 全局批量部分失败继续其余设备，最后整体返回错误并带计数，
+	// 已成功的台不回滚（期望值已落库/已下发，前端刷新列表即见真值）；
+	// 全局目标在处理中被吊销的台直接剔除计数，不算失败。
+	total, sent, offline, failed := 0, 0, 0, 0
+	singleGone := false // 单台显式目标在落库前被吊销/删除
 	for _, d := range targets {
 		if d.Revoked {
 			continue
 		}
 		total++
 		var merged map[string]bool
-		s.St.UpdateDevice(d.ID, func(dv *store.Device) {
+		applied := false
+		err := s.St.UpdateDevice(d.ID, func(dv *store.Device) {
 			if dv.Revoked {
 				return
 			}
+			// 稀疏合并：只改请求键，未上报/未触碰键保持未设置，不物化为开。
 			merged = store.MergeWatchdogs(store.ParseWatchdogs(dv.Watchdogs), req.Watchdogs)
 			dv.Watchdogs = store.EncodeWatchdogs(merged)
 			dv.WatchdogsPending = true
+			applied = true
 		})
+		if err != nil || !applied {
+			if err == nil && req.ID == "" {
+				total-- // 全局快照后被吊销/删除：目标已不存在，剔除
+				continue
+			}
+			failed++
+			singleGone = err == nil
+			log.Printf("[设备] deviceId=%s 看门狗开关落库失败，未审计未下发: err=%v applied=%v", d.ID, err, applied)
+			continue
+		}
 		s.St.Audit("device.watchdogs", map[string]any{"deviceId": d.ID, "watchdogs": merged, "all": req.ID == ""})
 		if dc, online := s.H.Get(d.ID); online && dc.Send(map[string]any{"t": "cfg", "data": map[string]any{"watchdogs": merged}}) == nil {
 			sent++
@@ -986,9 +1004,19 @@ func (s *Server) handleDeviceWatchdogs(w http.ResponseWriter, r *http.Request, s
 			offline++
 		}
 	}
-	log.Printf("[设备] %s看门狗开关已更新：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台",
-		map[bool]string{true: "全局", false: "单台"}[req.ID == ""], total, sent, offline)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": total, "sent": sent, "offline": offline})
+	log.Printf("[设备] %s看门狗开关已更新：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台，失败 %d 台",
+		map[bool]string{true: "全局", false: "单台"}[req.ID == ""], total, sent, offline, failed)
+	if failed > 0 {
+		// 单台显式目标并发吊销（无落库错误）按设备不存在报 404；
+		// 其余落库失败报 500。计数一并返回，部分成功不假装全成功。
+		status, reason := http.StatusInternalServerError, "看门狗开关保存失败"
+		if singleGone {
+			status, reason = http.StatusNotFound, "unknown device"
+		}
+		writeJSON(w, status, map[string]any{"ok": false, "reason": reason, "total": total, "sent": sent, "offline": offline, "failed": failed})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": total, "sent": sent, "offline": offline, "failed": 0})
 }
 
 // handleSettings 控制台配置读写（定位管理的地图 provider/AK 等），按租户存数据库。
@@ -1506,7 +1534,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		// 新设备必须与当前证书一致（换证后旧打包客户端无法入网）；
 		// 已入网设备（公钥已登记）豁免，上线走 welcome 过渡证明换证。
 		CertFingerprint string `json:"certFingerprint"`
-		// Watchdogs 入网上报的看门狗开关（客户端默认全开）；库里已有期望值时不覆盖
+		// Watchdogs 入网上报的看门狗开关（只存上报的已知键子集）；库里已有期望值时不覆盖
 		Watchdogs map[string]bool `json:"watchdogs"`
 	}
 	// 入网是未登录接口：限制请求体与字段长度，避免伪造请求写爆数据库。

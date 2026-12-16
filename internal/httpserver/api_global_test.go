@@ -163,7 +163,7 @@ func TestDeviceWatchdogs_GlobalAndSingle(t *testing.T) {
 		s.handleDeviceWatchdogs(w, httptest.NewRequest(http.MethodPost, "https://example.com/", strings.NewReader(body)), owner)
 		return w
 	}
-	// 全局关保活：两台落库 Pending，其余键保持默认开，跨租户不动
+	// 全局关保活：两台落库 Pending，只存改过的键、其余保持未设置（不物化为开），跨租户不动
 	w := post(`{"watchdogs":{"keepAlive":false}}`)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"total":2`) || !strings.Contains(w.Body.String(), `"offline":2`) {
 		t.Fatalf("全局看门狗计数不对: %d %s", w.Code, w.Body.String())
@@ -171,7 +171,7 @@ func TestDeviceWatchdogs_GlobalAndSingle(t *testing.T) {
 	for _, id := range []string{"w1", "w2"} {
 		d, _ := st.DeviceByID(id)
 		wd := store.ParseWatchdogs(d.Watchdogs)
-		if !d.WatchdogsPending || wd["keepAlive"] || !wd["frame"] || !wd["accessibility"] {
+		if !d.WatchdogsPending || len(wd) != 1 || wd["keepAlive"] {
 			t.Fatalf("%s 全局看门狗未正确落库: %+v", id, d)
 		}
 	}
@@ -184,11 +184,11 @@ func TestDeviceWatchdogs_GlobalAndSingle(t *testing.T) {
 		t.Fatalf("单台看门狗计数不对: %d %s", w.Code, w.Body.String())
 	}
 	d1, _ := st.DeviceByID("w1")
-	if wd := store.ParseWatchdogs(d1.Watchdogs); wd["keepAlive"] || wd["frame"] || !wd["handshake"] {
+	if wd := store.ParseWatchdogs(d1.Watchdogs); len(wd) != 2 || wd["keepAlive"] || wd["frame"] {
 		t.Fatalf("w1 合并结果不对: %s", d1.Watchdogs)
 	}
 	d2, _ := st.DeviceByID("w2")
-	if wd := store.ParseWatchdogs(d2.Watchdogs); wd["keepAlive"] || !wd["frame"] {
+	if wd := store.ParseWatchdogs(d2.Watchdogs); len(wd) != 1 || wd["keepAlive"] {
 		t.Fatalf("w2 不应被单台操作影响: %s", d2.Watchdogs)
 	}
 	// 未知键拒绝、跨租户单台 404

@@ -95,10 +95,13 @@ class AgentService : Service() {
         registerNetwork()
         AudioPlayer.setWatchdogEnabled(Watchdogs.enabled(this, Watchdogs.AUDIO))
         restoreAccessibility()
-        // 保活（跨 Android 6~17）：部署周期看门狗。
+        // 保活（跨 Android 6~17）：部署周期看门狗+持久化 Job。
         // 电池优化白名单改在 MainActivity 前台申请，后台 startActivity 会被拦截。
+        // 手动打开 App 启动 Agent 不受保活开关拦；但开关关时不布防、并撤销旧残留 Job，
+        // 进程再被杀/开机就不再被自动拉回。
         KeepAlive.scheduleWatchdog(this)
-        BootJobService.schedule(this)
+        if (Watchdogs.enabled(this, Watchdogs.KEEP_ALIVE)) BootJobService.schedule(this)
+        else BootJobService.cancel(this)
     }
 
     /**
@@ -588,15 +591,19 @@ class AgentService : Service() {
     // 车机杀后台会把无障碍一并关掉（程序关闭即失效）。Agent 存活期间每 30 秒查一次：
     // 有 WRITE_SECURE_SETTINGS 直接写回系统设置（不依赖 ADB 端口开着）；
     // 没有但 ADB 已授权走 shell 恢复（顺带补授予）；都没有明确记日志，不静默兜底。
-    // 用户意图区分：从未成功开启过不动；从客户端打开无障碍设置时是开启态、3 分钟内变关闭
-    // 判定为用户手动关（进程内标记，车机杀进程后标记丢失、照常恢复）；同一进程 10 分钟内
-    // 恢复 3 次又被关，同样判定手动关闭。手动关标记持久化，用户重新开启（服务绑定）或
-    // 在客户端点无障碍开关（关闭态点击=想开启）时清除。
+    // 用户意图区分：从未成功开启过不动；系统反复关（含恢复后立刻又被关）不判手动、
+    // 持续恢复，只用退避节流（60s→120s→300s 封顶）防写设置刷屏——旧「10 分钟恢复
+    // 3 次=手动关」会把车机系统杀误判成手动、看门狗自废，已去掉。
+    // 手动关只认一个信号：从客户端的无障碍入口（主界面开关/引导/自检/网页权限项，
+    // 截图等非无障碍入口不算）打开设置时是开启态，2 分钟内系统设置里变关闭；
+    // 回到客户端界面时仍开启则清标记（没关就离开，后被系统杀不误判）。
+    // 打开时刻与手动关标记都持久化 commit，进程被杀不丢；用户重新开启（服务绑定）、
+    // 客户端关闭态点无障碍入口/ADB 一键开启、网页把自恢复开关拨开时清除手动关标记。
+    // 残余：绕过客户端、直接在系统设置里关（或打开设置停留超 2 分钟才关）无法与
+    // 系统杀区分，会被持续恢复；想真关请关无障碍自恢复看门狗或从客户端入口进设置关。
     private var a11yNextAttemptAt = 0L
     private var a11yAttempts = 0
     private var a11yNoPermLoggedAt = 0L
-    private val a11yRestoreTimes = ArrayDeque<Long>()
-    private var a11yRestorePending = false
 
     private fun restoreAccessibility() {
         scope.launch {
@@ -613,27 +620,27 @@ class AgentService : Service() {
         val now = android.os.SystemClock.elapsedRealtime()
         if (Setup.accessibilityOn(this)) {
             a11yAttempts = 0
-            // 只统计“恢复成功绑定后又被关”的循环；写了却绑不上走退避，不误判手动关闭
-            if (a11yRestorePending) { a11yRestorePending = false; a11yRestoreTimes.addLast(now) }
             return
         }
         val prefs = getSharedPreferences("bbcast", MODE_PRIVATE)
         if (!prefs.getBoolean("accessibilityEver", false)) return
         if (prefs.getBoolean("accessibilityUserOff", false)) return
-        val openedWhileOn = a11ySettingsOpenedWhileOnAt
-        if (openedWhileOn != 0L && now - openedWhileOn < 180_000 && !Setup.accessibilitySettingOn(this)) {
-            a11ySettingsOpenedWhileOnAt = 0L
-            prefs.edit().putBoolean("accessibilityUserOff", true).apply()
-            Diag.log("[无障碍] 检测到手动关闭，自恢复停用，重新开启后自动恢复")
-            return
+        // 手动关判定：客户端无障碍入口打开设置时开启、2 分钟内系统设置变关闭。
+        // 打开时刻持久化（墙钟），进程在设置页被杀也不丢；过期标记顺手清掉。
+        val openedWhileOn = prefs.getLong(A11Y_OPENED_WHILE_ON_AT, 0L)
+        if (openedWhileOn != 0L) {
+            val ageMs = System.currentTimeMillis() - openedWhileOn
+            if (ageMs in 0 until A11Y_MANUAL_OFF_WINDOW_MS && !Setup.accessibilitySettingOn(this)) {
+                prefs.edit().putBoolean("accessibilityUserOff", true)
+                    .remove(A11Y_OPENED_WHILE_ON_AT).commit()
+                Diag.log("[无障碍] 检测到手动关闭，自恢复停用，重新开启后自动恢复")
+                return
+            }
+            if (ageMs >= A11Y_MANUAL_OFF_WINDOW_MS || ageMs < 0) {
+                prefs.edit().remove(A11Y_OPENED_WHILE_ON_AT).commit()
+            }
         }
         if (restoringAccessibility || now < a11yNextAttemptAt) return
-        a11yRestoreTimes.removeAll { now - it > 600_000 }
-        if (a11yRestoreTimes.size >= 3) {
-            prefs.edit().putBoolean("accessibilityUserOff", true).apply()
-            Diag.log("[无障碍] 短时间内多次恢复又被关闭，按手动关闭处理，自恢复停用")
-            return
-        }
         val granted = checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         if (!granted && !Adb.isAuthorized(this)) {
@@ -645,16 +652,13 @@ class AgentService : Service() {
             return
         }
         a11yAttempts++
-        a11yRestorePending = true
-        // 节流退避：60s→120s→300s→600s，连续 6 次未生效暂停 30 分钟
+        // 节流退避：60s→120s→300s 封顶，系统反复关也持续恢复、不放弃不判手动；
+        // 恢复后绑定成功且被一轮检查看到开启，计数清零重新从快档走
         a11yNextAttemptAt = now + when {
-            a11yAttempts >= 6 -> 1_800_000L
-            a11yAttempts >= 4 -> 600_000L
             a11yAttempts >= 3 -> 300_000L
             a11yAttempts >= 2 -> 120_000L
             else -> 60_000L
         }
-        if (a11yAttempts == 6) Diag.log("[无障碍] 多次自恢复未生效，暂停 30 分钟再试")
         restoringAccessibility = true
         Thread {
             try {
@@ -698,6 +702,14 @@ class AgentService : Service() {
             KeepAlive.scheduleWatchdog(this)
             stopSelf(startId)
         }
+        val keepAlive = Watchdogs.enabled(this, Watchdogs.KEEP_ALIVE)
+        if (intent == null && !keepAlive) {
+            // intent=null 是系统按上次 START_STICKY 把被杀服务拉回；保活已关则立刻停，
+            // 堵住「关开关后无新 start、系统仍按旧 STICKY 拉回一次」的残留
+            Diag.log("系统重启拉回 Agent，但保活看门狗已关闭，立即停止")
+            stopSelf(startId)
+            return android.app.Service.START_NOT_STICKY
+        }
         if (intent?.action == ACTION_ADDR_CHANGED) {
             Diag.log("[地址] 服务器地址已变更，重新连接 ${ServerConfig.baseUrl(this)}")
             reconnect?.cancel(); enrollJob?.cancel(); enrollSince=0L; closeCount=0
@@ -706,17 +718,21 @@ class AgentService : Service() {
             connected=false
             if (ServerConfig.isConfigured(this)) connect() else startEnrollRetry()
         }
-        // 被系统杀掉后尽量重启（配合看门狗 + 开机广播，跨版本提高存活率）
-        return android.app.Service.START_STICKY
+        // 保活开：被系统杀掉后尽量重启（配合看门狗 + 开机广播）；关：不粘性，杀了就停
+        return if (keepAlive) android.app.Service.START_STICKY
+        else android.app.Service.START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // 从最近任务清除 App 时重新拉起服务（部分 ROM 会拦截，但仍值得做）
-        try {
-            val svc = Intent(applicationContext, AgentService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
-        } catch (_: Exception) {}
-        KeepAlive.scheduleWatchdog(applicationContext)
+        // 从最近任务清除 App 时重新拉起服务（部分 ROM 会拦截，但仍值得做）；
+        // 保活关则不拉回、不布防（当前服务不主动停，进程被 ROM 杀掉后不再回来）
+        if (Watchdogs.enabled(applicationContext, Watchdogs.KEEP_ALIVE)) {
+            try {
+                val svc = Intent(applicationContext, AgentService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
+            } catch (_: Exception) {}
+            KeepAlive.scheduleWatchdog(applicationContext)
+        }
         super.onTaskRemoved(rootIntent)
     }
 
@@ -758,19 +774,41 @@ class AgentService : Service() {
         /** 正在恢复无障碍时为 true，主界面这段时间不显示“无障碍已关闭” */
         @Volatile var restoringAccessibility = false
 
-        /** 从客户端打开无障碍设置时为开启态的时刻（elapsedRealtime，进程内标记） */
-        @Volatile var a11ySettingsOpenedWhileOnAt = 0L
+        /** 从客户端无障碍入口打开设置时为开启态的墙钟时刻（持久化，进程被杀不丢） */
+        const val A11Y_OPENED_WHILE_ON_AT = "accessibilityOpenedWhileOnAt"
+        /** 手动关判定窗：打开设置后 2 分钟内变关闭才判手动（原 3 分钟收窄） */
+        const val A11Y_MANUAL_OFF_WINDOW_MS = 120_000L
 
-        /** 客户端点无障碍开关：开启态打开设置可能是去手动关，记时刻供看门狗判定；
-         *  关闭态点击是想开启，清掉手动关标记让自恢复重新生效 */
+        /**
+         * 客户端无障碍入口打开设置前调用（主界面开关/引导/自检/网页权限项）：
+         * 开启态记打开时刻供看门狗判手动关；关闭态点击是想开启，清手动关标记。
+         * 截图等非无障碍入口不得调用——那不是去开关无障碍，进窗会误判。
+         * 标记 commit 同步落盘，设置页里进程被杀也不丢。
+         */
         fun noteA11ySettingsOpened(ctx: Context) {
+            val ed = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE).edit()
             if (Setup.accessibilityOn(ctx)) {
-                a11ySettingsOpenedWhileOnAt = android.os.SystemClock.elapsedRealtime()
+                ed.putLong(A11Y_OPENED_WHILE_ON_AT, System.currentTimeMillis())
             } else {
-                a11ySettingsOpenedWhileOnAt = 0L
-                ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
-                    .edit().putBoolean("accessibilityUserOff", false).apply()
+                ed.remove(A11Y_OPENED_WHILE_ON_AT).putBoolean("accessibilityUserOff", false)
             }
+            ed.commit()
+        }
+
+        /** 回到客户端界面（主界面/引导/自检 onResume）：仍开启说明没关就离开，清判定窗标记 */
+        fun noteA11ySettingsReturned(ctx: Context) {
+            if (!Setup.accessibilityOn(ctx)) return
+            val prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
+            if (prefs.getLong(A11Y_OPENED_WHILE_ON_AT, 0L) != 0L) {
+                prefs.edit().remove(A11Y_OPENED_WHILE_ON_AT).commit()
+            }
+        }
+
+        /** 明确想开启/恢复时清手动关标记（关闭态点入口、ADB 一键开启、网页拨开自恢复开关） */
+        fun clearA11yUserOff(ctx: Context) {
+            ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE).edit()
+                .putBoolean("accessibilityUserOff", false)
+                .remove(A11Y_OPENED_WHILE_ON_AT).commit()
         }
     }
 }

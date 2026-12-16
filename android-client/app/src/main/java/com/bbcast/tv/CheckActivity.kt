@@ -51,6 +51,7 @@ class CheckActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        AgentService.noteA11ySettingsReturned(this)
         refresh.run()
     }
 
@@ -150,6 +151,10 @@ class CheckActivity : Activity() {
     }
 
     private fun openSettings(intent: android.content.Intent) {
+        // 只有无障碍修复入口进手动关判定窗；安装/定位/遥控等其他修复入口不进
+        if (AccessibilitySettingsDetail.isAccessibilityIntent(intent)) {
+            AgentService.noteA11ySettingsOpened(this)
+        }
         Diag.log("[自检] 打开设置：${intent.action}")
         try {
             startActivity(intent)
@@ -160,7 +165,10 @@ class CheckActivity : Activity() {
                 runCatching {
                     startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)); true
                 }.getOrDefault(false)
-            if (!fallbackOk) Toast.makeText(this, getString(R.string.no_settings_page), Toast.LENGTH_LONG).show()
+            if (!fallbackOk) {
+                AgentService.noteA11ySettingsReturned(this)
+                Toast.makeText(this, getString(R.string.no_settings_page), Toast.LENGTH_LONG).show()
+            }
         }
     }
 

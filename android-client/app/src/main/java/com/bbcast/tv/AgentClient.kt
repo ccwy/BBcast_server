@@ -207,6 +207,9 @@ class AgentClient(
                     .put("nonce", clientNonce)
                     .put("certFingerprint", fp)
                     .put("caps", RtcGate.caps(ctx))
+                    // 包本身是否带 RTC（full），与 caps 分开报：服务端 RTC 关时 caps=ws，
+                    // 重新打开后凭 rtcCapable 在同一次连接恢复 full，不必等客户端重连改 caps
+                    .put("rtcCapable", BuildConfig.TRANSPORT == "full")
                 if (ws?.send(hello.toString()) != true) {
                     notifyClosed(Msg(R.string.err_hello_failed))
                     ws?.close(4002, "hello send failed"); ws = null

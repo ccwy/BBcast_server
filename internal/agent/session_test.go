@@ -155,3 +155,137 @@ func TestPersistDeviceStateWatchdogs(t *testing.T) {
 		t.Fatalf("上报新值应清 Pending: %+v", d)
 	}
 }
+
+// 部分键上报不物化：只报一键只存一键，未上报键保持未设置。
+func TestPersistDeviceStateWatchdogsPartialNoMaterialize(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateDevice(store.Device{ID: "dev-wdp", TenantID: "tenant-default", Name: "n", PubKeyB64: "pk", AutoStart: -1}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st}
+	s.persistDeviceState("dev-wdp", []byte(`{"dev":{"watchdogs":{"audio":false}}}`))
+	d, _ := st.DeviceByID("dev-wdp")
+	if wd := store.ParseWatchdogs(d.Watchdogs); len(wd) != 1 || wd["audio"] || d.WatchdogsPending {
+		t.Fatalf("部分键上报物化了未上报键: %s pending=%v", d.Watchdogs, d.WatchdogsPending)
+	}
+	// 再报另一键：合并已知子集，仍不补其余键
+	s.persistDeviceState("dev-wdp", []byte(`{"dev":{"watchdogs":{"frame":true}}}`))
+	d, _ = st.DeviceByID("dev-wdp")
+	if wd := store.ParseWatchdogs(d.Watchdogs); len(wd) != 2 || wd["audio"] || !wd["frame"] {
+		t.Fatalf("部分键合并结果不对: %s", d.Watchdogs)
+	}
+	// 未知键上报不落库
+	s.persistDeviceState("dev-wdp", []byte(`{"dev":{"watchdogs":{"nope":false}}}`))
+	d, _ = st.DeviceByID("dev-wdp")
+	if wd := store.ParseWatchdogs(d.Watchdogs); len(wd) != 2 {
+		t.Fatalf("未知键不应落库: %s", d.Watchdogs)
+	}
+}
+
+// Pending 清除条件：期望键缺报不清；管理员改回与上报同值后上报清；
+// 上报多出期望外键不阻止清除。
+func TestPersistDeviceStateWatchdogsPendingConditions(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateDevice(store.Device{ID: "dev-wdc", TenantID: "tenant-default", Name: "n", PubKeyB64: "pk", AutoStart: -1,
+		Watchdogs: `{"keepAlive":false}`, WatchdogsPending: true}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st}
+	// 期望键未上报（只报其它键）：不清 Pending、不覆盖期望
+	s.persistDeviceState("dev-wdc", []byte(`{"dev":{"watchdogs":{"frame":false}}}`))
+	d, _ := st.DeviceByID("dev-wdc")
+	if !d.WatchdogsPending || d.Watchdogs != `{"keepAlive":false}` {
+		t.Fatalf("缺报期望键不应清 Pending/覆盖期望: %+v", d)
+	}
+	// 管理员改回与设备当前同值（keepAlive=true 待确认）：上报同值应清，
+	// 不能因「处理期间期望变过」被顶掉卡住
+	st.UpdateDevice("dev-wdc", func(dv *store.Device) {
+		dv.Watchdogs = `{"keepAlive":true}`
+		dv.WatchdogsPending = true
+	})
+	s.persistDeviceState("dev-wdc", []byte(`{"dev":{"watchdogs":{"keepAlive":true,"frame":false,"audio":true}}}`))
+	d, _ = st.DeviceByID("dev-wdc")
+	if d.WatchdogsPending {
+		t.Fatalf("上报确认最新期望应清 Pending: %+v", d)
+	}
+	if wd := store.ParseWatchdogs(d.Watchdogs); !wd["keepAlive"] || wd["frame"] || !wd["audio"] || len(wd) != 3 {
+		t.Fatalf("确认后应合并上报已知键: %s", d.Watchdogs)
+	}
+}
+
+// 握手 cfg 下发前重读最新期望：握手窗口内管理员改的开关必须下发新值，
+// 不能用验签前旧快照让设备应用旧值、Pending 卡住。
+func TestHandshakeCfgFreshDesired(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateDevice(store.Device{ID: "dev-hs", TenantID: "tenant-default", Name: "旧名", PubKeyB64: "pk", AutoStart: -1,
+		Watchdogs: `{"keepAlive":true}`}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st}
+	// 模拟握手窗口内管理员改开关+改名（旧快照已读走之后）
+	st.UpdateDevice("dev-hs", func(dv *store.Device) {
+		dv.Watchdogs = `{"keepAlive":false}`
+		dv.WatchdogsPending = true
+		dv.NameDesired = "新名"
+		dv.NamePending = true
+	})
+	data, ok := s.handshakeCfg("dev-hs")
+	if !ok {
+		t.Fatal("设备存在应返回 cfg")
+	}
+	wd, _ := data["watchdogs"].(map[string]bool)
+	if len(wd) != 1 || wd["keepAlive"] {
+		t.Fatalf("握手应下发最新看门狗期望，实际 %v", data["watchdogs"])
+	}
+	if data["deviceName"] != "新名" {
+		t.Fatalf("握手应下发最新名称期望，实际 %v", data["deviceName"])
+	}
+	if _, ok := s.handshakeCfg("nope"); ok {
+		t.Fatal("不存在设备不应返回 cfg")
+	}
+}
+
+// caps 判定：RTC 关强制 ws；RTC 开以 rtcCapable 为准（不信本地旧 caps）；
+// 老客户端无 rtcCapable 沿用 caps。
+func TestResolveCaps(t *testing.T) {
+	tru, fls := true, false
+	cases := []struct {
+		rtcOn bool
+		hello frame
+		want  string
+	}{
+		{false, frame{Caps: "full", RtcCapable: &tru}, "ws"},
+		{false, frame{Caps: "ws"}, "ws"},
+		{true, frame{Caps: "ws", RtcCapable: &tru}, "full"}, // 服务端重开 RTC，一次连接恢复
+		{true, frame{Caps: "full", RtcCapable: &fls}, "ws"},
+		{true, frame{Caps: "full"}, "full"},
+		{true, frame{Caps: "ws"}, "ws"},
+		{true, frame{}, ""},
+	}
+	for _, c := range cases {
+		if got := resolveCaps(c.rtcOn, c.hello); got != c.want {
+			t.Fatalf("resolveCaps(%v, %+v)=%q, want %q", c.rtcOn, c.hello, got, c.want)
+		}
+	}
+	// hello JSON 新字段解析：缺失为 nil，false 明确区分
+	var h frame
+	if err := json.Unmarshal([]byte(`{"t":"hello","caps":"ws","rtcCapable":true}`), &h); err != nil || h.RtcCapable == nil || !*h.RtcCapable {
+		t.Fatalf("rtcCapable=true 解析失败: %+v %v", h, err)
+	}
+	h = frame{}
+	if err := json.Unmarshal([]byte(`{"t":"hello","caps":"ws"}`), &h); err != nil || h.RtcCapable != nil {
+		t.Fatalf("rtcCapable 缺失应为 nil: %+v %v", h, err)
+	}
+}

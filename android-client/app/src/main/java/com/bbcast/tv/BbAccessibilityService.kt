@@ -258,15 +258,22 @@ class BbAccessibilityService : AccessibilityService() {
             instance = this
             Setup.noteAccessibilityBound()
             // 记下开启过：之后被系统关掉（强行停止）才自动恢复，刚装好还没开过时不动（见 AgentService.restoreAccessibility）
-            getSharedPreferences("bbcast", MODE_PRIVATE).edit().putBoolean("accessibilityEver", true).putBoolean("accessibilityUserOff", false).apply()
+            // 重新绑定成功=已重新开启，清手动关标记与判定窗；commit 防刚绑上进程就被杀回退
+            getSharedPreferences("bbcast", MODE_PRIVATE).edit().putBoolean("accessibilityEver", true)
+                .putBoolean("accessibilityUserOff", false)
+                .remove(AgentService.A11Y_OPENED_WHILE_ON_AT).commit()
             Diag.log("无障碍服务已连接")
-            // 开机广播未送达时（如安卓9模拟器快照恢复），无障碍绑定即拉起 Agent
-            try {
-                val svc = android.content.Intent(this, AgentService::class.java)
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O)
-                    startForegroundService(svc) else startService(svc)
-            } catch (e: Exception) {
-                Diag.log("无障碍拉起 Agent 失败：${e.javaClass.simpleName}")
+            // 开机广播未送达时（如安卓9模拟器快照恢复），无障碍绑定即拉起 Agent。
+            // 无障碍服务本身是功能权限、由系统绑定，不属保活，保活关也照常绑定可用；
+            // 但借绑定拉 Agent 是保活拉回，保活看门狗关时不拉（手动打开 App 照常启动）。
+            if (Watchdogs.enabled(this, Watchdogs.KEEP_ALIVE)) {
+                try {
+                    val svc = android.content.Intent(this, AgentService::class.java)
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O)
+                        startForegroundService(svc) else startService(svc)
+                } catch (e: Exception) {
+                    Diag.log("无障碍拉起 Agent 失败：${e.javaClass.simpleName}")
+                }
             }
         } catch (e: Exception) {
             Diag.log("无障碍服务初始化失败：${e.javaClass.simpleName}: ${e.message}")

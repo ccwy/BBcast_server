@@ -53,9 +53,9 @@ type Device struct {
 	// CertPickShow/Set 客户端「证书选择框」显隐（服务端控制，同 AddrInput 两层逻辑）
 	CertPickShow bool `json:"certPickShow"`
 	CertPickSet  bool `json:"certPickSet"`
-	// Watchdogs 客户端看门狗开关期望值 JSON（5 键，见 watchdogs.go），数据库真值。
-	// 空串=从未上报也未设置：客户端默认全开，握手不下发，等入网/state 上报落库；
-	// 切勿用零值全关覆盖（49e56d6 开机自启同类教训）。
+	// Watchdogs 客户端看门狗开关期望值 JSON（稀疏子集，见 watchdogs.go），数据库真值。
+	// 空串=从未上报也未设置，缺键=该键未设置：客户端默认全开但服务端不物化，
+	// 握手只下发已知键；切勿用零值全关或默认全开覆盖未触碰键。
 	Watchdogs string `json:"watchdogs"`
 	// WatchdogsPending 网页改过、设备尚未上报确认；在线立即推 cfg，离线握手下发，
 	// 上报与期望一致后清 Pending。

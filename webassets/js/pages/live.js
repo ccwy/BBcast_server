@@ -994,8 +994,20 @@ rtc = createRtc({
   onVideo: (bytes, key) => onRtcVideo(bytes, key),
   onAudio: (data, sr, flags) => onAudioRtc(data, sr, flags),
   getIceServers: async () => {
+    // caps=ws（wsonly 设备/服务端 RTC 关闭）：本地直接判 disabled，
+    // 不请求 ICE 配置、更不让 rtc.js 回退第三方 STUN 建 PC。
+    if (deviceCaps === 'ws') {
+      const e = new Error('RTC 已关闭（caps=ws）');
+      e.rtcDisabled = true;
+      throw e;
+    }
     const r = await api('/api/rtc/config');
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!r.ok) {
+      const e = new Error('HTTP ' + r.status);
+      e.status = r.status;
+      if (r.status === 503) e.rtcDisabled = true; // 服务端明确 RTC 关闭
+      throw e;
+    }
     const cfg = await r.json();
     if (transportMode === 'p2p' && Array.isArray(cfg.iceServers)) {
       // 仅 P2P 诊断：删掉所有 turn:/turns: URL，只保留 STUN，用来验证能否打洞。

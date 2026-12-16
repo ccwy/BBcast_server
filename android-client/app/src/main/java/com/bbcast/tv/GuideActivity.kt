@@ -75,6 +75,7 @@ class GuideActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        AgentService.noteA11ySettingsReturned(this)
         refresh.run()
     }
 

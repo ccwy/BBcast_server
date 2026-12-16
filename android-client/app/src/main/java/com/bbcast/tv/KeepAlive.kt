@@ -23,7 +23,8 @@ import android.provider.Settings
  * 这里提供三件与版本无关、且都不需要危险权限的手段：
  *  1) 引导加入电池优化白名单（Doze 下大幅降低被杀概率）；
  *  2) 用 setAndAllowWhileIdle 的周期 Alarm 作为「看门狗」，即使进程被杀也能定期拉回；
- *  3) 前台服务 + START_STICKY + onTaskRemoved 兜底（在 AgentService 内处理）。
+ *  3) 前台服务 + START_STICKY + onTaskRemoved 兜底（在 AgentService 内处理，
+ *     保活看门狗关时 STICKY 改 NOT_STICKY、划任务不拉回、闹钟/Job/开机广播全停）。
  */
 object KeepAlive {
     private const val ALARM_REQ = 0xBBCA57

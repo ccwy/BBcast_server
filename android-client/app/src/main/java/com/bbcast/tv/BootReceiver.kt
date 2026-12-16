@@ -16,9 +16,9 @@ object AutoStart {
     fun enabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY, true)
 
-    /** 写入开关并返回写入后的实际值 */
+    /** 写入开关并返回写入后的实际值（commit 同步落盘，刚下发就被杀/断电不回退） */
     fun set(ctx: Context, on: Boolean): Boolean {
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply()
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).commit()
         return on
     }
 }
@@ -31,6 +31,12 @@ class BootReceiver : BroadcastReceiver() {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val um = ctx.getSystemService(Context.USER_SERVICE) as android.os.UserManager
             if (!um.isUserUnlocked) return
+        }
+        // 保活看门狗关=真关：开机/解锁/覆盖安装/看门狗闹钟一律不自动拉回，
+        // 含覆盖安装自恢复（用户手动打开 App 仍正常启动，不走这里）
+        if (!Watchdogs.enabled(ctx, Watchdogs.KEEP_ALIVE)) {
+            Diag.log("收到 ${intent.action}，但保活看门狗已关闭，不自动拉起 Agent")
+            return
         }
         // 开机自启受开关控制；应用被覆盖安装后的自恢复不受影响，避免升级后设备掉线
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED && !AutoStart.enabled(ctx)) {

@@ -363,7 +363,8 @@ class MainActivity : Activity() {
             "screenshot" -> {
                 if (Build.VERSION.SDK_INT >= 30) {
                     Diag.log("[权限] 截图依赖无障碍")
-                    openAccessibilitySettings()
+                    // 截图是非无障碍入口：不进手动关判定窗（去修截图时被系统关不误判手动）
+                    openAccessibilitySettings(noteManualOff = false)
                 } else {
                     authorizeAdb()
                 }
@@ -400,7 +401,8 @@ class MainActivity : Activity() {
      * 弹说明并可跳通知设置关「增强通知」（关后系统不再标敏感，但智能回复一并关）。
      */
     private fun openSensitiveNotifySettings() {
-        if (Perms.sensitiveNotifyGranted(this)) { render(); return }
+        // 已授予但监听还没按新状态重绑（绿但验证码仍隐藏）：点击重试重绑，不直接当完成
+        if (Perms.sensitiveNotifyGranted(this) && !Perms.sensitiveRebindPending()) { render(); return }
         if (Adb.isAuthorized(this)) {
             thread { Perms.ensureSensitiveNotifyGranted(this, force = true); runOnUiThread { if (!isFinishing && !isDestroyed) render() } }
             return
@@ -417,12 +419,17 @@ class MainActivity : Activity() {
             .show()
     }
 
-    /** 直达本应用无障碍服务详情页（开关页），不是无障碍管理列表；失败退系统设置首页。 */
-    private fun openAccessibilitySettings() {
-        AgentService.noteA11ySettingsOpened(this)
+    /**
+     * 直达本应用无障碍服务详情页（开关页），不是无障碍管理列表；失败退系统设置首页。
+     * noteManualOff=true 才是无障碍入口本身，进手动关判定窗；截图等借道入口传 false。
+     */
+    private fun openAccessibilitySettings(noteManualOff: Boolean = true) {
+        if (noteManualOff) AgentService.noteA11ySettingsOpened(this)
         Diag.log("[权限] 打开无障碍服务详情设置")
         if (!AccessibilitySettingsDetail.open(this)) {
-            try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {}
+            // 设置页根本没打开就清判定窗，避免标记残留把随后系统关误判手动
+            try { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            catch (_: Exception) { AgentService.noteA11ySettingsReturned(this) }
         }
     }
 
@@ -458,6 +465,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // 从无障碍设置回来仍开启=没关就离开，清手动关判定窗
+        AgentService.noteA11ySettingsReturned(this)
         Diag.log("[界面] onResume")
         tick.run()
         // 电池优化白名单必须在前台申请：后台服务里 startActivity 会被系统拦截，

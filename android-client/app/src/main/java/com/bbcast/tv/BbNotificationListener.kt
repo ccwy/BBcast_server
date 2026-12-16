@@ -16,6 +16,8 @@ class BbNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         NotifyStore.setListener(this)
+        // 敏感通知授予后等这次重绑确认才算生效（Perms 记成功日志）
+        Perms.noteSensitiveListenerConnected(this)
         // 连接时把当前通知栏已有消息一并灌入，网页打开即能看到；
         // 先与已清理 key 对账：断开期间已被系统移除的解除抑制，
         // 仍活动的已清理条目不重新灌入（否则清理后重连即复活）。

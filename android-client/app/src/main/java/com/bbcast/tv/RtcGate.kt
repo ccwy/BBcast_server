@@ -25,7 +25,8 @@ object RtcGate {
      */
     fun apply(ctx: Context, want: Boolean): Boolean {
         if (enabled(ctx) == want) return false
-        prefs(ctx).edit().putBoolean("rtc_enabled", want).apply()
+        // commit 同步落盘：刚下发就被杀/断电也不能回退，否则下次 hello caps 又报反
+        prefs(ctx).edit().putBoolean("rtc_enabled", want).commit()
         Diag.log(
             if (want) "[设置] 服务端 RTC 已开启，WebRTC 可用"
             else "[设置] 服务端 RTC 已关闭（RTC_ENABLED=false），不发起 WebRTC，实时画面走 WS 中继"

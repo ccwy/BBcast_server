@@ -9,6 +9,10 @@
 //
 // 分片格式与设备端 RtcLink/VideoChunker 严格一致。
 
+// 仅当 ICE 配置获取是普通失败（网络抖动/TURN 凭据 500/空列表）且 RTC
+// 未被服务端明确关闭时才回退硬编码 STUN；服务端明确 disabled
+// （/api/rtc/config 503、rtcEnabled=false、caps=ws）时绝不向第三方
+// STUN 建 PeerConnection 或重试信令，直接走 WS。
 const FALLBACK_ICE = [
   { urls: 'stun:stun.chat.bilibili.com:3478' },
   { urls: 'stun:stun.cloudflare.com:3478' },
@@ -223,25 +227,38 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     }, attempt * 1000);
   }
 
+  // 返回 null = 服务端明确关闭 RTC（disabled），调用方不得建 PC/重试。
   async function loadIce() {
     try {
       const cfg = typeof getIceServers === 'function' ? await getIceServers() : null;
+      if (cfg && (cfg.rtcEnabled === false || cfg.disabled === true)) return null;
       const list = cfg && Array.isArray(cfg.iceServers) ? cfg.iceServers : [];
       if (list.length) return list;
-    } catch (_) {}
+    } catch (e) {
+      // 503 是服务端 /api/rtc/config 对 RTC 关闭的明确信号（见 rtc_config.go）；
+      // getIceServers 也可显式标 rtcDisabled（如 caps=ws 时本地拦截）。
+      if (e && (e.rtcDisabled === true || e.status === 503 || /HTTP 503\b/.test(String(e.message || e)))) return null;
+    }
     return FALLBACK_ICE;
   }
 
   async function boot(ep) {
     teardown(false);
     if (!active || ep !== epoch) return;
+    const iceServers = await loadIce();
+    if (!active || ep !== epoch) return;
+    if (!iceServers) {
+      // RTC 已关闭：不建 PC、不发信令、不重试，直接回 WS。
+      active = false;
+      log('服务端 RTC 已关闭，走 WS 中继');
+      try { onState(false, 'RTC 已关闭'); } catch (_) {}
+      return;
+    }
     if (typeof RTCPeerConnection !== 'function') {
       try { onState(false, '浏览器不支持 WebRTC'); } catch (_) {}
       active = false;
       return;
     }
-    const iceServers = await loadIce();
-    if (!active || ep !== epoch) return;
 
     closed = false;
     // 首次连接整体超时：ICE 长时间停在 checking 时也要给用户明确结果并走重试/降级，

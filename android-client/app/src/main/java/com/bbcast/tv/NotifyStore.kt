@@ -41,6 +41,8 @@ object NotifyStore {
 
     fun setListener(l: BbNotificationListener) { listener = l }
     fun clearListener(l: BbNotificationListener) { if (listener === l) listener = null }
+    /** 监听服务当前是否已绑定连接（区别于 listenerOn 的系统授权状态） */
+    fun listenerBound(): Boolean = listener != null
     fun clearedCount(): Int = synchronized(lock) { clearedKeys.size }
     fun size(): Int = synchronized(lock) { items.size }
 

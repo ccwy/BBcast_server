@@ -109,13 +109,53 @@ object Perms {
     @Volatile private var sensitiveAutoTriedAt = 0L
 
     /**
+     * 本进程内授予成功、但通知监听还没按新状态重新绑定确认。
+     * 系统信任名单只在监听连接/启用时刷新：授予时监听已绑定、requestUnbind 又没生效
+     * （无断开回调），权限显示已授予但验证码仍隐藏。此时不能直接返回了事，
+     * 要在后续连接建立/点击时节流重试 unbind，直到 onListenerConnected 确认。
+     * 只记进程内：进程重启后监听是授予之后的新绑定，信任名单本就按新状态判定。
+     */
+    @Volatile private var sensitiveRebindPendingAt = 0L
+    @Volatile private var sensitiveRebindTriedAt = 0L
+
+    fun sensitiveRebindPending(): Boolean = sensitiveRebindPendingAt != 0L
+
+    /** 通知监听（重新）绑定完成：若正等敏感通知重绑确认，此时才记成功 */
+    fun noteSensitiveListenerConnected(ctx: Context) {
+        if (sensitiveRebindPendingAt == 0L) return
+        sensitiveRebindPendingAt = 0L
+        if (sensitiveNotifyGranted(ctx)) {
+            Diag.log("[权限] 敏感通知读取已生效（通知监听已按新状态重绑）")
+        }
+    }
+
+    private fun requestSensitiveUnbind(ctx: Context) {
+        sensitiveRebindTriedAt = System.currentTimeMillis()
+        runCatching {
+            android.service.notification.NotificationListenerService.requestUnbind(
+                android.content.ComponentName(ctx, BbNotificationListener::class.java))
+        }
+    }
+
+    /**
      * 有 ADB 时自动 shell 授予敏感通知读取；无 ADB 不动（点击走说明弹窗）。
      * 同步执行 shell，调用方放后台线程；自动路径 1 小时冷却防重连反复执行，
      * 点击路径 force 跳过冷却。授予后以状态复核为准（部分 ROM 需关权限监控/重启才生效）。
+     * 已授予但监听未按新状态重绑确认时重试 unbind（60 秒节流，点击 force 不节流），
+     * 重绑完成（onListenerConnected）前不记成功。
      */
     fun ensureSensitiveNotifyGranted(ctx: Context, force: Boolean = false) {
-        if (Build.VERSION.SDK_INT < 35 || sensitiveNotifyGranted(ctx)) return
+        if (Build.VERSION.SDK_INT < 35) return
         val now = System.currentTimeMillis()
+        if (sensitiveNotifyGranted(ctx)) {
+            if (!sensitiveRebindPending()) return
+            // 监听未绑定时 unbind 无意义，等它绑定时自然按新状态判定并确认
+            if (!NotifyStore.listenerBound()) return
+            if (!force && now - sensitiveRebindTriedAt < 60_000L) return
+            Diag.log("[权限] 敏感通知已授予但监听未按新状态重绑，重试重绑")
+            requestSensitiveUnbind(ctx)
+            return
+        }
         if (!force && now - sensitiveAutoTriedAt < 3600_000L) return
         if (!Adb.isAuthorized(ctx)) return
         sensitiveAutoTriedAt = now
@@ -123,15 +163,18 @@ object Perms {
         val userId = Process.myUid() / 100000
         runCatching { Adb.exec(ctx, "cmd appops set --user $userId ${ctx.packageName} RECEIVE_SENSITIVE_NOTIFICATIONS allow") }
         val ok = sensitiveNotifyGranted(ctx)
+        if (!ok) {
+            Diag.log("[权限] 敏感通知读取自动授予失败，待手动处理")
+            return
+        }
         // 系统信任名单只在监听连接/启用时刷新，授予后须真正重绑才生效；
         // 已绑定时单独 requestRebind 是空操作（官方定义为 requestUnbind 之后才用），
         // 故先 requestUnbind，BbNotificationListener.onListenerDisconnected 会自动 requestRebind。
-        // 未绑定时此调用无副作用，之后系统绑定时按新状态判定。
-        if (ok) runCatching {
-            android.service.notification.NotificationListenerService.requestUnbind(
-                android.content.ComponentName(ctx, BbNotificationListener::class.java))
-        }
-        Diag.log("[权限] 敏感通知读取自动授予" + if (ok) "成功" else "失败，待手动处理")
+        // 未绑定时之后系统绑定按新状态判定，onListenerConnected 确认后才记成功；
+        // unbind 没生效（无断开回调）由上面的已授予分支节流重试，不再绿着假成功。
+        sensitiveRebindPendingAt = now
+        if (NotifyStore.listenerBound()) requestSensitiveUnbind(ctx)
+        Diag.log("[权限] 敏感通知读取已授予，等待通知监听按新状态重绑后生效")
     }
 
     /** 通讯录：读取与写入都需要（新增/删除联系人才可用） */

@@ -64,6 +64,26 @@ type Server struct {
 // rtcEnabled 服务端 WebRTC 是否启用（全局环境变量开关，见 config.EffectiveRTC）。
 func (s *Server) rtcEnabled() bool { return !s.RTCDisabled }
 
+// resolveCaps hello 传输能力判定（full=全通道 / ws=仅 WS，空视为 full）：
+//   - 服务端 RTC 全局关闭：强制 ws，客户端本地记着开启态、hello 报 full
+//     也不能让前端误以为 RTC 可用，不等客户端收到 cfg 后重连才生效；
+//   - RTC 开且客户端上报 rtcCapable（静态包能力）：以它为准，不信本地旧
+//     caps——服务端关 RTC 期间客户端把 caps 记成 ws，重启改回
+//     RTC_ENABLED=true 后一次连接即恢复 full，不用等第二轮握手；
+//   - rtcCapable 缺失（老客户端）：沿用 hello.Caps。
+func resolveCaps(rtcEnabled bool, hello frame) string {
+	if !rtcEnabled {
+		return "ws"
+	}
+	if hello.RtcCapable != nil {
+		if *hello.RtcCapable {
+			return "full"
+		}
+		return "ws"
+	}
+	return hello.Caps
+}
+
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1 << 16,
 	WriteBufferSize: 1 << 16,
@@ -77,6 +97,9 @@ type frame struct {
 	Sig      string `json:"sig"`
 	Nonce    string `json:"nonce"`
 	Caps     string `json:"caps"`
+	// RtcCapable 客户端包能力：full 包=true、ws-only 包=false，与服务端 RTC
+	// 开关无关的静态能力。nil=老客户端未上报，沿用 Caps（见 resolveCaps）。
+	RtcCapable *bool `json:"rtcCapable"`
 	// CertFingerprint 客户端当前信任证书指纹（无证书为空），hello 签名覆盖它，见下方验签。
 	CertFingerprint string          `json:"certFingerprint"`
 	ReqID           string          `json:"reqId"`
@@ -152,14 +175,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadDeadline(time.Time{})
 	conn.SetReadLimit(16 << 20)
 	d := hub.NewDeviceConn(dev.ID, dev.TenantID, ip, conn)
-	// 设备在 hello 里声明的传输能力：full=全通道 / ws=仅 WS；缺省(空)视为 full。
-	// 服务端 RTC 全局关闭时强制 ws：客户端本地还记着上次的开启状态、hello 可能报 full，
-	// 前端传输策略必须立刻按仅 WS 门控，不能等客户端收到 cfg 后重连才生效。
-	if s.rtcEnabled() {
-		d.SetCaps(hello.Caps)
-	} else {
-		d.SetCaps("ws")
-	}
+	d.SetCaps(resolveCaps(s.rtcEnabled(), hello))
 	s.H.Register(d)
 	d.StartWriter()
 	s.St.SetDeviceOnline(dev.ID, true, time.Now())
@@ -206,54 +222,17 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	d.Send(welcome)
-	// 设备配置随握手从数据库拉取：设备名称、诊断入口与开机自启以数据库为真值，每次握手都下发。
-	// 诊断入口默认隐藏（DiagOff=true 与客户端首次安装一致）；入网失败时客户端本地显示，
-	// 连上后按数据库值同步。日志始终记录并上报，隐藏的只是设备上的按钮/窗口。
-	// 例外：老库补列的 DiagOff=0 且从未显式设置（DiagSet=false）不是用户选择，
-	// 不下发、保留客户端本地状态，避免把本地隐藏的入口强行打开。
-	{
-		lines := s.DiagLogLines
-		if lines <= 0 {
-			lines = 200
-		}
-		// RTC 全局开关每次握手都下发（含开启态）：服务端改环境变量重启后，
-		// 客户端靠这一项恢复/关闭 RTC，不用清本地状态。
-		data := map[string]any{"diagLogLines": lines, "rtcEnabled": s.rtcEnabled()}
-		if dev.DiagSet || dev.DiagOff {
-			data["diag"] = !dev.DiagOff
-		}
-		// 名称期望值优先（离线改名待同步）；无期望值下发数据库名称，旧设备首次上线也同步。
-		if dev.NamePending && dev.NameDesired != "" {
-			data["deviceName"] = dev.NameDesired
-		} else if dev.Name != "" {
-			data["deviceName"] = dev.Name
-		}
-		if dev.AddrInputSet {
-			data["addrInput"] = dev.AddrInputShow
-		}
-		if dev.CertPickSet {
-			data["certPick"] = dev.CertPickShow
-		}
-		// 开机自启：有待下发期望值下发期望值；已确认过（AutoStart>=0）下发数据库真值；
-		// 从未上报且无期望时不下发，保留客户端默认（开），首次 state 上报后落库同步。
-		if dev.AutoStartPending {
-			data["autoStart"] = dev.AutoStartDesired
-		} else if dev.AutoStart >= 0 {
-			data["autoStart"] = dev.AutoStart == 1
-		}
-		// 看门狗开关：库里有期望值才下发；空串=从未上报/设置，保留客户端默认全开，
-		// 等入网/state 上报落库后再同步，不用零值把看门狗关掉。
-		if dev.Watchdogs != "" {
-			data["watchdogs"] = store.ParseWatchdogs(dev.Watchdogs)
-		}
-		if dev.ServerAddr != "" {
-			data["serverAddr"] = dev.ServerAddr
-		}
+	// 设备配置随握手下发；下发前重读数据库最新期望（handshakeCfg），
+	// 不能用验签前读的 dev 旧快照：握手窗口内管理员改了开关，设备应用旧值、
+	// 上报与新期望不一致、Pending 不清且服务端不再重发，会一直卡住。
+	if data, ok := s.handshakeCfg(dev.ID); ok {
 		if err := d.Send(map[string]any{"t": "cfg", "data": data}); err != nil {
 			log.Printf("[设备] deviceId=%s 下发配置失败: %v", dev.ID, err)
 		} else {
-			logx.Debugf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", dev.ID, !dev.DiagOff)
+			logx.Debugf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", dev.ID, data["diag"])
 		}
+	} else {
+		log.Printf("[设备] deviceId=%s 握手期间设备已被删除/吊销，跳过配置下发", dev.ID)
 	}
 	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线（传输=WSS/TLS）", dev.ID, dev.Name, ip)
 	// 设备断线期间可能错过了安装包下发：上线后立即补偿重发，避免安装记录一直停在“排队中”
@@ -474,6 +453,58 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// handshakeCfg 组装握手 cfg：每次调用都重读数据库最新期望值，
+// 不用握手开始时（验签前）的设备快照。设备不存在/已吊销返回 ok=false。
+// 设备名称、诊断入口、开机自启、看门狗以数据库为真值，每次握手都下发；
+// 诊断入口默认隐藏（DiagOff=true 与客户端首次安装一致），入网失败时客户端
+// 本地显示，连上后按数据库值同步。例外：老库补列的 DiagOff=0 且从未显式
+// 设置（DiagSet=false）不是用户选择，不下发、保留客户端本地状态，
+// 避免把本地隐藏的入口强行打开。
+func (s *Server) handshakeCfg(deviceID string) (map[string]any, bool) {
+	dev, ok := s.St.DeviceByID(deviceID)
+	if !ok || dev.Revoked {
+		return nil, false
+	}
+	lines := s.DiagLogLines
+	if lines <= 0 {
+		lines = 200
+	}
+	// RTC 全局开关每次握手都下发（含开启态）：服务端改环境变量重启后，
+	// 客户端靠这一项恢复/关闭 RTC，不用清本地状态。
+	data := map[string]any{"diagLogLines": lines, "rtcEnabled": s.rtcEnabled()}
+	if dev.DiagSet || dev.DiagOff {
+		data["diag"] = !dev.DiagOff
+	}
+	// 名称期望值优先（离线改名待同步）；无期望值下发数据库名称，旧设备首次上线也同步。
+	if dev.NamePending && dev.NameDesired != "" {
+		data["deviceName"] = dev.NameDesired
+	} else if dev.Name != "" {
+		data["deviceName"] = dev.Name
+	}
+	if dev.AddrInputSet {
+		data["addrInput"] = dev.AddrInputShow
+	}
+	if dev.CertPickSet {
+		data["certPick"] = dev.CertPickShow
+	}
+	// 开机自启：有待下发期望值下发期望值；已确认过（AutoStart>=0）下发数据库真值；
+	// 从未上报且无期望时不下发，保留客户端默认（开），首次 state 上报后落库同步。
+	if dev.AutoStartPending {
+		data["autoStart"] = dev.AutoStartDesired
+	} else if dev.AutoStart >= 0 {
+		data["autoStart"] = dev.AutoStart == 1
+	}
+	// 看门狗开关：只下发库里已知键子集；全部未设置不下发，保留客户端
+	// 本地状态，不用默认全开/零值全关覆盖未触碰键。
+	if wd := store.ParseWatchdogs(dev.Watchdogs); len(wd) > 0 {
+		data["watchdogs"] = wd
+	}
+	if dev.ServerAddr != "" {
+		data["serverAddr"] = dev.ServerAddr
+	}
+	return data, true
 }
 
 // replayPendingPushes 设备上线时补偿下发未完成的安装包（已上传但设备还没开始下载/安装）。
@@ -826,30 +857,45 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 			}
 		}
 	}
-	// 看门狗开关上报落库：从未有过期望值时上报即真值（入网后首次 state）；
-	// 有待下发且上报匹配清 Pending；无待下发且不一致按客户端本地状态同步；
-	// 有待下发但上报仍是旧值保留期望，下次握手继续下发。
-	if len(payload.Dev.Watchdogs) > 0 {
-		if cur, ok := s.St.DeviceByID(deviceID); ok && !cur.Revoked {
-			reported := store.MergeWatchdogs(store.ParseWatchdogs(cur.Watchdogs), payload.Dev.Watchdogs)
-			enc := store.EncodeWatchdogs(reported)
-			clearPending := cur.WatchdogsPending && store.WatchdogsEqual(store.ParseWatchdogs(cur.Watchdogs), reported)
-			syncDesired := !cur.WatchdogsPending && cur.Watchdogs != enc
-			if cur.Watchdogs == "" || clearPending || syncDesired {
-				_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) {
-					if dv.Revoked {
-						return
-					}
-					// 并发下网页刚改了期望值：不让旧上报顶掉待下发的新期望
-					if dv.WatchdogsPending && dv.Watchdogs != cur.Watchdogs {
-						return
-					}
-					dv.Watchdogs = enc
-					if clearPending {
-						dv.WatchdogsPending = false
-					}
-				})
-				logx.Debugf("[设备] %s 看门狗开关已入库：%s", deviceID, enc)
+	// 看门狗开关上报落库：判定全部在 UpdateDevice 锁内按最新期望重读比对，
+	// 不用上报处理开始时的快照——管理员在处理期间改开关（含改回与上报
+	// 同值）都以锁内最新期望为准：上报确认了最新期望就清 Pending，
+	// 没确认就保留期望+Pending 等下发/握手，旧上报顶不掉新期望。
+	// 稀疏语义：只合并上报的已知键，未上报键不物化为默认开。
+	if reported := store.MergeWatchdogs(nil, payload.Dev.Watchdogs); len(reported) > 0 {
+		// 快照预检只为避免每帧 state 都写库（无变化/未确认直接跳过）；
+		// 真正判定仍在下面锁内重读：预检后管理员改期望，锁内以最新为准，
+		// 不会误清新 Pending；改回同值恰落在预检窗口时下一帧 state 清除。
+		cur, ok := s.St.DeviceByID(deviceID)
+		desired0 := store.ParseWatchdogs(cur.Watchdogs)
+		noop := ok && !cur.Revoked &&
+			((cur.WatchdogsPending && !store.WatchdogsConfirmed(desired0, reported)) ||
+				(!cur.WatchdogsPending && store.EncodeWatchdogs(store.MergeWatchdogs(desired0, reported)) == cur.Watchdogs))
+		if ok && !cur.Revoked && !noop {
+			applied := ""
+			_ = s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+				if dv.Revoked {
+					return
+				}
+				desired := store.ParseWatchdogs(dv.Watchdogs)
+				if dv.WatchdogsPending && !store.WatchdogsConfirmed(desired, reported) {
+					// 设备还没应用最新期望（或上报缺期望键无法确认）：保留期望，
+					// 在线 cfg 已推/离线握手继续下发；未触碰键的本地变化等
+					// Pending 清除后的下一帧 state 再同步，不丢。
+					return
+				}
+				// 无待下发：上报键即真值，合并进已知子集；
+				// 有待下发且已确认：清 Pending，上报多出的键一并记为已知。
+				enc := store.EncodeWatchdogs(store.MergeWatchdogs(desired, reported))
+				if enc == dv.Watchdogs && !dv.WatchdogsPending {
+					return
+				}
+				dv.Watchdogs = enc
+				dv.WatchdogsPending = false
+				applied = enc
+			})
+			if applied != "" {
+				logx.Debugf("[设备] %s 看门狗开关已入库：%s", deviceID, applied)
 			}
 		}
 	}

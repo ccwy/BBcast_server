@@ -92,6 +92,11 @@ object AccessibilitySettingsDetail {
         Intent().setComponent(ComponentName("com.android.settings",
             "com.android.settings.Settings\$AccessibilitySettingsActivity")).withServiceExtras(ctx)
 
+    /** 是否打开无障碍设置的 intent（显式组件或列表 action），供手动关判定窗识别入口 */
+    fun isAccessibilityIntent(intent: Intent): Boolean =
+        intent.action == Settings.ACTION_ACCESSIBILITY_SETTINGS ||
+            intent.component?.className == "com.android.settings.Settings\$AccessibilitySettingsActivity"
+
     fun attempts(ctx: Context): List<Pair<String, Intent>> = listOf(
         "显式AccessibilitySettingsActivity+高亮定位" to explicitIntent(ctx),
         "无障碍action+高亮定位" to Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).withServiceExtras(ctx),
