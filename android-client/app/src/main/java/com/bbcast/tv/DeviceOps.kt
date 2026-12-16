@@ -38,23 +38,6 @@ object DeviceOps {
         android.system.OsConstants.S_ISLNK(android.system.Os.lstat(f.absolutePath).st_mode)
     } catch (_: Exception) { false }
 
-    /**
-     * 文件指令统一路径门：canonical 后必须位于外部存储根（或严格在其之下），
-     * 与删除/粘贴同口径。canonical 会解析 .. 与符号链接，指向 App 私有目录
-     * （device-ed25519.priv/adbkey 等）或外部存储之外的链接一律拒绝，防逃逸导出私钥。
-     * 返回 canonical 文件，调用方按它读写，不再用原始路径跟随链接。
-     * 残余 TOCTOU（校验与打开间被换链）需 fd 级打开才能根除，与删除同暂接受。
-     */
-    private fun requireExternal(path: String, allowRoot: Boolean, action: String): File {
-        val root = Environment.getExternalStorageDirectory().canonicalFile
-        val canon = File(path).canonicalFile
-        val inside = canon.path.startsWith(root.path + "/")
-        if (!inside && !(allowRoot && canon == root)) {
-            throw IllegalStateException("不允许${action}外部存储之外的路径")
-        }
-        return canon
-    }
-
     private fun requirePerm(ctx: Context, perm: String, label: String) {
         if (ctx.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException("设备未授予「$label」权限")
@@ -119,14 +102,12 @@ object DeviceOps {
         return baseName
     }
 
-    /** 上传目标目录：空走 Download，不存在则创建（中转与 RTC 共用）。
-     *  必须在外部存储内（可为根），符号链接指向外部/私有目录拒绝，防写穿覆盖私钥等。 */
+    /** 上传目标目录：空走 Download，不存在则创建（中转与 RTC 共用）。 */
     fun uploadTargetDir(dir: String): File {
-        val targetDir = requireExternal(if (dir.isBlank()) "/sdcard/Download" else dir, allowRoot = true, action = "写入")
+        val targetDir = File(if (dir.isBlank()) "/sdcard/Download" else dir).canonicalFile
         if (!targetDir.exists()) targetDir.mkdirs()
         if (!targetDir.isDirectory) throw IllegalStateException("目标目录不存在")
-        // 建目录后再校验一次，防建目录期间路径被换成指向外部的符号链接
-        return requireExternal(targetDir.path, allowRoot = true, action = "写入")
+        return targetDir
     }
 
     /** 同目录临时文件原子改名到目标；目标是符号链接时替换链接本身、不跟随写穿。 */
@@ -405,15 +386,9 @@ object DeviceOps {
 
     fun filesList(ctx: Context, path: String?, limit: Int = 100): JSONObject {
         requireAllFiles(ctx)
-        val root = if (path.isNullOrBlank()) Environment.getExternalStorageDirectory().canonicalFile
-            else requireExternal(path, allowRoot = true, action = "访问")
+        val root = if (path.isNullOrBlank()) Environment.getExternalStorageDirectory() else File(path)
         val arr = JSONArray()
-        // 指向外部存储之外的符号链接条目不下发（连元数据也不暴露，点开也会被拒）
-        val extRoot = Environment.getExternalStorageDirectory().canonicalFile
-        root.listFiles()?.filter { f ->
-            val c = f.canonicalFile
-            c == extRoot || c.path.startsWith(extRoot.path + "/")
-        }?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name })?.take(limit)?.forEach { f ->
+        root.listFiles()?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name })?.take(limit)?.forEach { f ->
             arr.put(
                 JSONObject()
                     .put("name", f.name)
@@ -423,14 +398,14 @@ object DeviceOps {
                     .put("modified", f.lastModified())
             )
         }
-        return JSONObject().put("path", root.absolutePath).put("root", extRoot.path).put("items", arr)
+        return JSONObject().put("path", root.absolutePath).put("items", arr)
     }
 
     /** 下载文件：读取指定路径，返回 {name,size,base64}。仅保留给小文件/旧前端兼容，新前端走媒体库分片上传。 */
     fun fileRead(ctx: Context, path: String?, maxBytes: Long = 0): JSONObject {
         requireAllFiles(ctx)
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
-        val f = requireExternal(path, allowRoot = false, action = "读取")
+        val f = File(path)
         if (!f.isFile) throw IllegalStateException("文件不存在")
         // 调用方上限与硬上限取小；流式限长读取，防文件在 length 检查后变大/特殊文件无界读入内存
         val limit = if (maxBytes > 0) minOf(maxBytes, MAX_FILE_READ_BYTES) else MAX_FILE_READ_BYTES
@@ -873,7 +848,7 @@ object DeviceOps {
     fun filesFetch(ctx: Context, c: AgentClient, path: String?, lease: MediaUploader.UploadLease?): JSONObject {
         requireAllFiles(ctx)
         if (path.isNullOrBlank()) throw IllegalStateException("缺少文件路径")
-        val f = requireExternal(path, allowRoot = false, action = "读取")
+        val f = File(path)
         if (!f.isFile) throw IllegalStateException("文件不存在")
         val ext = f.extension.lowercase()
         val kind = when (ext) {
@@ -956,12 +931,10 @@ object DeviceOps {
         if (name.isEmpty() || name == "." || name == ".." || name.contains('/') || name.contains('\\')) {
             throw IllegalStateException("文件名无效")
         }
-        val raw = File(path)
-        if (isSymlink(raw)) throw IllegalStateException("不允许重命名符号链接")
-        if (!raw.exists()) throw IllegalStateException("文件不存在")
-        val src = requireExternal(path, allowRoot = false, action = "重命名")
+        val src = File(path)
+        if (!src.exists()) throw IllegalStateException("文件不存在")
         val dst = File(src.parentFile ?: throw IllegalStateException("无法重命名根目录"), name)
-        if (dst.exists() || isSymlink(dst)) throw IllegalStateException("同名文件已存在")
+        if (dst.exists()) throw IllegalStateException("同名文件已存在")
         if (!src.renameTo(dst)) throw IllegalStateException("重命名失败（无权限或文件被占用）")
         Diag.log("[文件] 已重命名 ${src.absolutePath} -> $name")
         return JSONObject().put("path", dst.absolutePath).put("name", name)
