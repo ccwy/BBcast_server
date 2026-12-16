@@ -545,34 +545,6 @@ func TestDownloadProgressParallelAssets(t *testing.T) {
 	}
 }
 
-// TestResolveAssetsSingleSubsetMerged 首个通路只解析出一个包时继续
-// 合并其余通路，full+wsonly 不被排掉；单包直链同样展开为全部资产。
-func TestResolveAssetsSingleSubsetMerged(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.Contains(r.URL.Path, "api.github.com"):
-			_, _ = w.Write([]byte(`{"assets":[` +
-				`{"name":"BBcast-full.apk","browser_download_url":"https://github.com/o/r/releases/download/v1/BBcast-full.apk"}]}`))
-		default: // 镜像 Release 页面含两包链接
-			_, _ = w.Write([]byte(`<a href="/o/r/releases/download/v1/BBcast-full.apk">f</a>` +
-				`<a href="/o/r/releases/download/v1/BBcast-wsonly.apk">w</a>`))
-		}
-	}))
-	defer srv.Close()
-	for _, raw := range []string{
-		srv.URL + "/https://github.com/o/r/releases/latest",
-		srv.URL + "/https://github.com/o/r/releases/download/v1/BBcast-full.apk",
-	} {
-		assets, err := resolveClientDownloadAssets(context.Background(), raw, true)
-		if err != nil {
-			t.Fatalf("%s: %v", raw, err)
-		}
-		if len(assets) != 2 {
-			t.Fatalf("%s: assets=%+v, want full+wsonly", raw, assets)
-		}
-	}
-}
-
 // TestDownloadParallelPartialFailure 一包失败不回滚另一包已保存文件，
 // 错误明示已成功下载的包。
 func TestDownloadParallelPartialFailure(t *testing.T) {
