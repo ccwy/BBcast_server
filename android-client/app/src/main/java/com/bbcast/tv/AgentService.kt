@@ -913,7 +913,7 @@ class AgentService : Service() {
                 if (Setup.accessibilityServiceActive(this@AgentService)) {
                     Diag.log("[权限] $source 无障碍已绑定，触发屏幕采集授权")
                     withContext(Dispatchers.Main) {
-                        // 本任务只由开机自启/覆盖升级排队，是唯一允许无障碍自动确认的入口
+                        // 本任务只由开机自启/覆盖升级排队，允许无障碍自动确认（服务端触发同样允许）
                         Perms.requestScreenConsent(applicationContext, source, autoConfirm = true)
                     }
                     return@launch

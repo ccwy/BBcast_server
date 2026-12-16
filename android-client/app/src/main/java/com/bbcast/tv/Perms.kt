@@ -390,9 +390,9 @@ object Perms {
      * Android 9 及以下服务可直接拉起 Activity；10+ 有可见窗口或悬浮窗豁免时直拉，
      * 否则发全屏通知拉起（锁屏/息屏直接弹，解锁使用中出横幅点按确认）。
      * 已授权直接返回；60 秒冷却防开机双广播/重复触发连环弹窗。
-     * 无障碍自动确认只限开机自启与应用自身覆盖升级（autoConfirm=true，由
-     * AgentService 的开机/升级任务传入）；服务端触发与手动点击只弹框、
-     * 不武装自动检测，弹窗出现多少次都由用户手动确认。
+     * 无障碍自动确认限开机自启、应用自身覆盖升级与服务端触发
+     * （autoConfirm=true）；手动打开客户端点屏幕采集只弹框、不武装
+     * 自动检测，由用户手动确认。
      */
     fun requestScreenConsent(ctx: Context, source: String, autoConfirm: Boolean = false): Boolean {
         if (ScreenCaptureService.running) {
@@ -466,7 +466,7 @@ object Perms {
             return false
         }
         // 屏幕采集：后台直拉会被 BAL 静默拦截，走专用通路
-        if (id == "screen") return requestScreenConsent(ctx, "服务端")
+        if (id == "screen") return requestScreenConsent(ctx, "服务端", autoConfirm = true)
         return try {
             ctx.startActivity(
                 Intent(ctx, MainActivity::class.java)

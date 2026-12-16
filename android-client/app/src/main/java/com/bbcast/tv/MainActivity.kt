@@ -38,8 +38,9 @@ class MainActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
     private val MP_REQ = 1001
-    /** 本次屏幕采集授权是否由开机自启/覆盖升级自动触发（无障碍自动确认+成功回桌面）；
-     *  手动点击与服务端触发为 false，只弹框手动确认、成功后留在客户端页面。 */
+    /** 本次屏幕采集授权是否自动触发（开机自启/覆盖升级/服务端触发：
+     *  无障碍自动确认+成功回桌面）；手动点击为 false，只弹框手动确认、
+     *  成功后留在客户端页面。 */
     private var screenConsentAutoConfirm = false
     private val CAM_REQ = 1004
     private val PERM_REQ = 1005
@@ -416,7 +417,7 @@ class MainActivity : Activity() {
                     authorizeAdb()
                 }
             }
-            // 自动确认标记只由开机/覆盖升级任务经 Perms 传入；服务端触发不带标记
+            // 自动确认标记由开机/覆盖升级任务或服务端触发经 Perms 传入；手动点击不带标记
             "screen" -> launchScreenShare(autoConfirm = intent.getBooleanExtra("screen_consent_auto", false))
             "adb" -> authorizeAdb()
             "wireless_debug" -> {
@@ -512,9 +513,9 @@ class MainActivity : Activity() {
         if (ScreenCaptureService.running) { render(); return }
         screenConsentAutoConfirm = autoConfirm
         Diag.log("[权限] 请求屏幕共享授权" +
-            if (autoConfirm) "（开机/升级自动触发，无障碍自动确认）" else "（手动确认）")
-        // 无障碍自动检测只限开机自启与应用自身覆盖升级：手动打开应用点屏幕采集、
-        // 服务端触发、任何时候出现的弹窗都不武装，并清掉可能残留的旧武装窗口，
+            if (autoConfirm) "（自动触发，无障碍自动确认）" else "（手动确认）")
+        // 无障碍自动检测只限开机自启、应用自身覆盖升级与服务端触发：
+        // 手动打开应用点屏幕采集不武装，并清掉可能残留的旧武装窗口，
         // 避免手动弹窗被上一轮自动任务顺带点掉。
         if (autoConfirm) BbAccessibilityService.armScreenConsentAutoClick()
         else BbAccessibilityService.disarmScreenConsentAutoClick()
@@ -646,8 +647,8 @@ class MainActivity : Activity() {
                 }
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
-                    // 授权成功自动返回桌面只限开机/升级自动触发：不留在客户端页面。
-                    // 手动/服务端触发成功后留在页面，用户能看到已授权状态。
+                    // 授权成功自动返回桌面只限自动触发（开机/升级/服务端）：
+                    // 不留在客户端页面。手动触发成功后留在页面看已授权状态。
                     // 延时等采集服务 onStartCommand 在前台执行完（Android 14 mediaProjection
                     // 前台服务要求），再把任务退到后台；moveTaskToBack 不销毁页面，
                     // 回桌面后采集授权保留在 ScreenCaptureService。
