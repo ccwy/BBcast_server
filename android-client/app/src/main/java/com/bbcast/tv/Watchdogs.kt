@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 
 /**
- * 客户端看门狗开关：6 个看门狗逐个可开关，默认全部开启，本地持久化（重启保持），
+ * 客户端看门狗开关：7 个看门狗逐个可开关，默认全部开启，本地持久化（重启保持），
  * 入网/state 上报服务端落库，网页修改经 cfg 下发即时生效（数据库为真值）。
  * 服务端下载停滞看门狗不在内：它在服务端进程、与设备无关，不随设备下发。
  */
@@ -15,8 +15,9 @@ object Watchdogs {
     const val AUDIO = "audio"               // 音频输出：2 秒无音频释放扬声器
     const val ACCESSIBILITY = "accessibility" // 无障碍自恢复：30 秒检查被关写回
     const val USB_DEBUG = "usbDebug"        // USB 调试自恢复：被关写回 ADB_ENABLED，未授权周期补授权
+    const val SCREEN_AUTO = "screenAuto"    // 屏幕采集自动化：开机/覆盖升级自动拉起授权，无障碍自动确认并回桌面
 
-    val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY, USB_DEBUG)
+    val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY, USB_DEBUG, SCREEN_AUTO)
 
     /** 诊断日志中文名（英文键分不清哪个是哪个）；未知键原样。 */
     private fun nameOf(key: String): String = when (key) {
@@ -26,6 +27,7 @@ object Watchdogs {
         AUDIO -> "音频输出"
         ACCESSIBILITY -> "无障碍自恢复"
         USB_DEBUG -> "USB调试"
+        SCREEN_AUTO -> "屏幕采集自动化"
         else -> key
     }
 
@@ -74,6 +76,8 @@ object Watchdogs {
         // 网页把无障碍自恢复由关拨开=明确想恢复，清掉手动关闭标记（握手重放同值不触发）
         if (changed.contains("${nameOf(ACCESSIBILITY)}=开")) AgentService.clearA11yUserOff(ctx)
         AudioPlayer.setWatchdogEnabled(enabled(ctx, AUDIO))
+        // 屏幕采集自动化刚关：立即解除已武装的自动点击，不等当前弹窗走完
+        if (!enabled(ctx, SCREEN_AUTO)) BbAccessibilityService.disarmScreenConsentAutoClick()
         Diag.log("[设置] 看门狗开关已更新：${changed.joinToString("、")}")
         return true
     }

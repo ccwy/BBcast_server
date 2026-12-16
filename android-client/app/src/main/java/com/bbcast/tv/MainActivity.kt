@@ -419,7 +419,7 @@ class MainActivity : Activity() {
                 }
             }
             // 自动确认标记由开机/覆盖升级任务或服务端触发经 Perms 传入；手动点击不带标记
-            "screen" -> launchScreenShare(autoConfirm = intent.getBooleanExtra("screen_consent_auto", false))
+            "screen" -> launchScreenShare(autoConfirmRequested = intent.getBooleanExtra("screen_consent_auto", false))
             "adb" -> authorizeAdb()
             "wireless_debug" -> {
                 Diag.log("[权限] 打开无线调试配对")
@@ -510,8 +510,11 @@ class MainActivity : Activity() {
         permissionFromIntent(intent)
     }
 
-    private fun launchScreenShare(autoConfirm: Boolean = false) {
+    private fun launchScreenShare(autoConfirmRequested: Boolean = false) {
         if (ScreenCaptureService.running) { render(); return }
+        // 看门狗关=不自动确认也不自动回桌面（服务端触发的显式请求仍弹框手动确认）；
+        // 这里做最后一道门控，覆盖排队期间开关被关、旧 Intent 残留等竞态。
+        val autoConfirm = autoConfirmRequested && Watchdogs.enabled(this, Watchdogs.SCREEN_AUTO)
         screenConsentAutoConfirm = autoConfirm
         Diag.log("[权限] 请求屏幕共享授权" +
             if (autoConfirm) "（自动触发，无障碍自动确认）" else "（手动确认）")

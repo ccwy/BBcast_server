@@ -911,6 +911,8 @@
   "wd_accessibility_hint": "Checks every 30s and re-enables accessibility if turned off; off requires manual re-enable",
   "wd_usbdebug": "USB debugging recovery watchdog",
   "wd_usbdebug_hint": "Re-enables USB debugging if the system turns it off; off stops auto-recovery (does not turn off current USB debugging)",
+  "wd_screenauto": "Screen capture automation watchdog",
+  "wd_screenauto_hint": "Auto-requests and confirms screen capture on boot/upgrade and returns home; server triggers auto-confirm. Off: no boot/upgrade auto-request, server triggers need manual confirmation",
   "wd_mixed": "Varies by device",
   "wd_save": "Save",
   "wd_pending": "Device offline; watchdog switches saved and will apply on next connect",

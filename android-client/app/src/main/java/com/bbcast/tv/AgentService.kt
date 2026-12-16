@@ -904,6 +904,10 @@ class AgentService : Service() {
      * 表现为进程在线但日志里没有采集任务。等待全程记日志，超时明说原因。
      */
     private fun scheduleScreenConsentAfterBoot(source: String, reason: String) {
+        if (!Watchdogs.enabled(this, Watchdogs.SCREEN_AUTO)) {
+            Diag.log("[权限] $source 屏幕采集自动化看门狗已关闭，跳过自动触发（$reason）")
+            return
+        }
         val now = android.os.SystemClock.elapsedRealtime()
         // 开机类来源只在开机窗口内成立：解锁广播（USER_PRESENT）每次解锁都来、
         // 持久化任务周期触发，若不设窗口，日常解锁/周期任务都会自动弹采集授权。
@@ -935,6 +939,10 @@ class AgentService : Service() {
             delay(5000)
             val deadline = android.os.SystemClock.elapsedRealtime() + 120_000L
             while (isActive) {
+                if (!Watchdogs.enabled(this@AgentService, Watchdogs.SCREEN_AUTO)) {
+                    Diag.log("[权限] $source 屏幕采集自动化看门狗已关闭，取消等待中的自动触发")
+                    return@launch
+                }
                 if (ScreenCaptureService.running) {
                     Diag.log("[权限] $source 屏幕采集已授权，无需再请求")
                     return@launch

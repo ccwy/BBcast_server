@@ -469,7 +469,8 @@ object Perms {
             return false
         }
         // 屏幕采集：后台直拉会被 BAL 静默拦截，走专用通路
-        if (id == "screen") return requestScreenConsent(ctx, "服务端", autoConfirm = true)
+        if (id == "screen") return requestScreenConsent(ctx, "服务端",
+            autoConfirm = Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO))
         return try {
             ctx.startActivity(
                 Intent(ctx, MainActivity::class.java)
