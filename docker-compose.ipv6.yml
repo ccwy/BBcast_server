@@ -32,7 +32,9 @@ services:
       - TURN_PUBLIC_IP=${TURN_PUBLIC_IP:-}
       - TURN_PORT=3478
       # RTC 全局开关：false=WebRTC 信令/ICE/TURN 全不启用、不占 TURN 端口，实时画面走 WS 中继。
+      # host 网络无端口映射可删，关 RTC/TURN 即释放宿主机端口；开时须放行防火墙 3478 与 relay 范围。
       - RTC_ENABLED=${RTC_ENABLED:-true}
+      # TURN 中继开关：false=只关 TURN 中继（P2P 仍可用），不占 TURN 端口。
       - TURN_ENABLED=true
       - TURN_MIN_PORT=49160
       - TURN_MAX_PORT=49200
