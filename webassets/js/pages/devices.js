@@ -452,7 +452,7 @@ async function deleteDevice(id) {
 }
 
 
-// 客户端升级卡片：预置 CLIENT_APK_URL，下载 GitHub Release latest / 直链 / 镜像直链到 data/client-apk
+// 客户端下载卡片：预置 CLIENT_APK_URL，下载 GitHub Release latest / 直链 / 镜像直链到 data/client-apk
 async function loadClientUpdateMeta() {
   const input = $('#clientApkUrl');
   if (!input) return;
@@ -472,7 +472,7 @@ let clientApkCancelled = false;
 function readApkJobId() { try { return localStorage.getItem(CLIENT_APK_JOB_KEY) || ''; } catch (_) { return ''; } }
 function saveApkJobId(id) { try { if (id) localStorage.setItem(CLIENT_APK_JOB_KEY, id); else localStorage.removeItem(CLIENT_APK_JOB_KEY); } catch (_) {} }
 
-// 轮询服务端后台下载任务，把进度渲染到“客户端升级”卡片。
+// 轮询服务端后台下载任务，把进度渲染到“客户端下载”卡片。
 // 下载在服务端后台 goroutine 里跑，页面只负责显示；jobId 存 localStorage，
 // 所以下载中即使离开/刷新页面，回来也能凭 jobId 继续显示真实进度。
 

@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -184,6 +185,20 @@ func safeDownloadClient(timeout time.Duration, allowPrivate bool) *http.Client {
 			// 重定向目标逐跳校验（拨号时还会按 IP 复检）。
 			return validateDownloadHost(req.Context(), req.URL, allowPrivate)
 		},
+	}
+}
+
+// closeDownloadClient 关闭下载客户端的空闲连接：每个资产新建一个
+// Transport，不关的话空闲连接与 TLS/读写缓冲要等 IdleConnTimeout
+// 才释放，下载完成后内存迟迟不回落。
+func closeDownloadClient(c *http.Client) {
+	if c == nil {
+		return
+	}
+	if t, ok := c.Transport.(*chromeEncodingTransport); ok {
+		if tr, ok := t.base.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
 	}
 }
 
@@ -500,6 +515,11 @@ func (s *Server) downloadClientAPKProgress(ctx context.Context, raw string, prog
 		names = append(names, r.name)
 		totalSize += r.size
 	}
+	if totalSize >= 32<<20 {
+		// 大包下载的堆页（分段缓冲/校验/ZIP 目录）主动归还 OS，
+		// 不等堆 janitor 最长 1 分钟。
+		go debug.FreeOSMemory()
+	}
 	if len(errs) > 0 {
 		joined := errors.Join(errs...)
 		if len(names) > 0 {
@@ -620,6 +640,7 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 		return "", 0, err
 	}
 	c := safeDownloadClient(2*time.Hour, s.downloadAllowPrivate)
+	defer closeDownloadClient(c)
 	newReq := func() (*http.Request, error) {
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 		if err != nil {
@@ -771,6 +792,9 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 	if err := tmp.Sync(); err != nil {
 		return fail(fmt.Errorf("保存安装包失败: %w", err))
 	}
+	// 保存落盘后丢页缓存：下载写过的页留在 page cache 被面板计入
+	// 容器内存，不丢就表现为内存涨约一个文件大小不回落。
+	dropFilePageCache(tmp)
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmpName)
 		return "", 0, fmt.Errorf("保存安装包失败: %w", err)
@@ -1376,7 +1400,9 @@ func githubReleaseAssetsFromAPI(ctx context.Context, apiURL string, allowPrivate
 	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" && strings.EqualFold(req.URL.Hostname(), "api.github.com") {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	resp, e := safeDownloadClient(60*time.Second, allowPrivate).Do(req)
+	c := safeDownloadClient(60*time.Second, allowPrivate)
+	defer closeDownloadClient(c)
+	resp, e := c.Do(req)
 	if e != nil {
 		return nil, e
 	}
@@ -1413,7 +1439,9 @@ func githubReleaseAssetsFromHTML(ctx context.Context, page, owner, repo string, 
 		return nil, e
 	}
 	setChromeDownloadHeaders(req)
-	resp, e := safeDownloadClient(60*time.Second, allowPrivate).Do(req)
+	c := safeDownloadClient(60*time.Second, allowPrivate)
+	defer closeDownloadClient(c)
+	resp, e := c.Do(req)
 	if e != nil {
 		return nil, e
 	}
