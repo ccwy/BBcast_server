@@ -99,7 +99,15 @@ object Diag {
                     seq = lines.size.toLong()
                 }
             }
-            journalFile.appendText("---- ${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())} 进程启动 ----\n")
+            // 启动标记内存+文件各一份（与 logInternal 同口径）：只写文件的话
+            // 本次上报看不到、下次回载才出现；只写内存重启又丢。
+            synchronized(this) {
+                val marker = "---- ${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())} 进程启动 ----"
+                lines.addLast(marker)
+                while (lines.size > maxLines) lines.removeFirst()
+                seq++
+                journalFile.appendText(marker + "\n")
+            }
         }
         val system = Thread.getDefaultUncaughtExceptionHandler()!!
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
@@ -109,15 +117,23 @@ object Diag {
                     "最近日志（最新在上）：\n${recent().takeLast(50).asReversed().joinToString("\n")}\n\n" +
                     Log.getStackTraceString(e)
                 crashFile.writeText(text)
-                // 同步追加到落盘日志，native/系统杀进程后也能从 journal 看到
-                if (::journalFile.isInitialized) journalFile.appendText("---- 进程崩溃 ----\n$text\n")
+                // 落盘日志只追加崩溃标记与堆栈：最近日志逐条已在 journal 里，
+                // 把 text（含最近 50 行）整段抄进去，重启回载会与原文重复一遍。
+                if (::journalFile.isInitialized) journalFile.appendText(
+                    "---- 进程崩溃 ----\n" +
+                        "${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())} 线程 ${thread.name}\n" +
+                        "异常：${e.javaClass.name}: ${e.message}\n" +
+                        Log.getStackTraceString(e) + "\n")
                 Log.e("BBCast", "未捕获异常导致崩溃", e)
             }
             system.uncaughtException(thread, e)
         }
-        // 上次崩溃摘要启动即上报，服务端诊断日志能直接看到闪退原因（完整堆栈在导出诊断里）
+        // 上次崩溃摘要启动即上报，服务端诊断日志能直接看到闪退原因（完整堆栈在导出诊断里）。
+        // 同一份 crash.txt 只报一次：此前 3 天内每次重启都重复报同一条。
         runCatching {
-            if (crashFile.exists() && System.currentTimeMillis() - crashFile.lastModified() < 3 * 86_400_000L) {
+            if (crashFile.exists() && System.currentTimeMillis() - crashFile.lastModified() < 3 * 86_400_000L &&
+                prefs?.getLong("diagCrashReportedAt", 0L) != crashFile.lastModified()) {
+                prefs?.edit()?.putLong("diagCrashReportedAt", crashFile.lastModified())?.apply()
                 val head = crashFile.readLines().take(2).joinToString(" ")
                 val stack = crashFile.readLines().firstOrNull { it.contains("Exception") || it.contains("Error") } ?: ""
                 log("[崩溃] 上次进程崩溃：$head $stack")
