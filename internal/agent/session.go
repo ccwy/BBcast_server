@@ -524,12 +524,12 @@ func resolveCaps(rtcEnabled bool, hello frame) string {
 	return hello.Caps
 }
 
-// 缓冲 16KB：原 64KB 读+64KB 写每条长连接常驻 128KB，
-// 大帧本就整帧分配/拷贝，缓冲大小只影响 syscall 次数不影响
-// 上限；写缓冲再走共享池，空闲连接不钉住。
+// 写缓冲走共享池，空闲连接不钉住（释放机制）；缓冲尺寸
+// 保持 64KB：每连接百 KB 级常驻可忽略，调小只增加大帧
+// syscall 次数，无释放收益。
 var upgrader = websocket.Upgrader{
-	ReadBufferSize:  1 << 14,
-	WriteBufferSize: 1 << 14,
+	ReadBufferSize:  1 << 16,
+	WriteBufferSize: 1 << 16,
 	WriteBufferPool: hub.WSWriteBufferPool,
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }

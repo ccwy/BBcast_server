@@ -18,9 +18,8 @@ import (
 // handleBrowserWS 浏览器实时连接：把实时画面(screen)、坐标穿透(touch)、
 // 安卓导航键(key)、音频采集(audio)、定位采集(location) 的控制转发到设备。
 func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	// 缓冲 16KB + 写缓冲共享池：原 64KB+64KB 每浏览器连接常驻
-	// 128KB，大帧整帧拷贝不受缓冲大小限制（见 agent upgrader）。
-	up := websocket.Upgrader{ReadBufferSize: 1 << 14, WriteBufferSize: 1 << 14, WriteBufferPool: hub.WSWriteBufferPool, CheckOrigin: sameOriginWS}
+	// 写缓冲共享池释放空闲缓冲；尺寸保持 64KB（见 agent upgrader）。
+	up := websocket.Upgrader{ReadBufferSize: 1 << 16, WriteBufferSize: 1 << 16, WriteBufferPool: hub.WSWriteBufferPool, CheckOrigin: sameOriginWS}
 	conn, err := up.Upgrade(w, r, nil)
 	if err != nil {
 		return
