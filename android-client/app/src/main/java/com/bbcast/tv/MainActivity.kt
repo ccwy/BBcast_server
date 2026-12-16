@@ -419,6 +419,7 @@ class MainActivity : Activity() {
 
     /** 直达本应用无障碍服务详情页（开关页），不是无障碍管理列表；失败退系统设置首页。 */
     private fun openAccessibilitySettings() {
+        AgentService.noteA11ySettingsOpened(this)
         Diag.log("[权限] 打开无障碍服务详情设置")
         if (!AccessibilitySettingsDetail.open(this)) {
             try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {}

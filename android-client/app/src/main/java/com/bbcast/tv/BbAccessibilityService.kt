@@ -258,7 +258,7 @@ class BbAccessibilityService : AccessibilityService() {
             instance = this
             Setup.noteAccessibilityBound()
             // 记下开启过：之后被系统关掉（强行停止）才自动恢复，刚装好还没开过时不动（见 AgentService.restoreAccessibility）
-            getSharedPreferences("bbcast", MODE_PRIVATE).edit().putBoolean("accessibilityEver", true).apply()
+            getSharedPreferences("bbcast", MODE_PRIVATE).edit().putBoolean("accessibilityEver", true).putBoolean("accessibilityUserOff", false).apply()
             Diag.log("无障碍服务已连接")
             // 开机广播未送达时（如安卓9模拟器快照恢复），无障碍绑定即拉起 Agent
             try {
