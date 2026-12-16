@@ -926,6 +926,31 @@ class BbAccessibilityService : AccessibilityService() {
         screenConsentInProgress = false
     }
 
+    /** 采集弹窗扫描根：活动窗口 + 全部窗口及其子窗口（按钮可能挂子窗口，getWindows 不含子窗口） */
+    private fun screenConsentRoots(): List<Root> {
+        val roots = ArrayList(candidateRoots())
+        if (Build.VERSION.SDK_INT >= 21) {
+            runCatching {
+                fun addChildren(w: AccessibilityWindowInfo, depth: Int) {
+                    if (depth > 3) return
+                    for (i in 0 until w.childCount) {
+                        val child = w.getChild(i) ?: continue
+                        if (child.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                            child.root?.let { roots.add(Root(it, child.isActive || child.isFocused)) }
+                        }
+                        addChildren(child, depth + 1)
+                    }
+                }
+                windows?.forEach { addChildren(it, 0) }
+            }
+        }
+        return roots
+    }
+
+    /** 去全部空白/零宽字符：中文按钮文案常被插入空格（立 即 开 始），精确等值会漏命中 */
+    private fun compactText(text: String): String =
+        text.replace(Regex("[\\s\\u00A0\\u3000\\u200B-\\u200D\\uFEFF]+"), "")
+
     /** 在系统窗口里找本应用采集授权弹窗：标题含应用名才动手，先勾「不再显示」再点开始。 */
     private fun tryAutoConfirmScreenConsent() {
         if (screenConsentInProgress) return
@@ -942,7 +967,7 @@ class BbAccessibilityService : AccessibilityService() {
         var bestSummary = ""
         val seenWindows = HashSet<String>()
         // 活动窗口优先，但不排除非活动窗口（安卓 14 弹窗 active 标记可能为 false）
-        for (r in candidateRoots().sortedByDescending { it.active }) {
+        for (r in screenConsentRoots().sortedByDescending { it.active }) {
             val pkg = r.node.packageName?.toString() ?: continue
             if (!seenWindows.add("$pkg/${r.node.windowId}")) continue
             if (pkg !in systemPkgs) {
@@ -953,6 +978,9 @@ class BbAccessibilityService : AccessibilityService() {
             var appLabelHit = false
             var checkbox: AccessibilityNodeInfo? = null
             var start: AccessibilityNodeInfo? = null
+            var cancel: AccessibilityNodeInfo? = null
+            val nodeSummary = ArrayList<String>()
+            val clickableCandidates = ArrayList<AccessibilityNodeInfo>()
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(r.node)
             var visited = 0
@@ -961,9 +989,21 @@ class BbAccessibilityService : AccessibilityService() {
                 val n = queue.removeFirst()
                 // text 与 contentDescription 都看：新版弹窗标题/按钮可能只挂其一，
                 // 旧实现 text 非空就忽略 contentDescription 会漏命中
-                val texts = listOfNotNull(n.text, n.contentDescription)
-                    .map { it.toString().replace(Regex("\\s+"), " ").trim() }
+                val texts = listOfNotNull(
+                    n.text, n.contentDescription,
+                    if (Build.VERSION.SDK_INT >= 26) n.hintText else null,
+                    if (Build.VERSION.SDK_INT >= 30) n.stateDescription else null,
+                ).map { it.toString().replace(Regex("\\s+"), " ").trim() }
                     .filter { it.isNotEmpty() }
+                // 节点摘要供未命中诊断：类名|viewId尾|可点|文本，一眼看出按钮挂在哪/文案是什么
+                if (nodeSummary.size < 14) {
+                    val cls = n.className?.toString()?.substringAfterLast('.') ?: "?"
+                    val vid = runCatching { n.viewIdResourceName }.getOrNull()
+                        ?.substringAfterLast('/') ?: "-"
+                    val label = texts.joinToString("/").take(28)
+                    nodeSummary.add("$cls|$vid|${if (n.isClickable) "可点" else "-"}|$label")
+                }
+                if (n.isClickable && !n.isCheckable) clickableCandidates.add(n)
                 for (text in texts) {
                     val capturePhrase = listOf(
                         // 13 及以下截取类；14+ 录制或投放类（繁体一并兼容）
@@ -982,25 +1022,59 @@ class BbAccessibilityService : AccessibilityService() {
                         (text.contains(appLabel, ignoreCase = true) ||
                             text.replace(" ", "").contains(appLabel.replace(" ", ""), ignoreCase = true))
                     ) appLabelHit = true
-                    if (text in listOf("不再显示", "不再提醒", "不再顯示") ||
-                        text.equals("Don't show again", ignoreCase = true)
+                    val compact = compactText(text)
+                    if (compact in listOf("不再显示", "不再提醒", "不再顯示") ||
+                        compact.equals("Don'tshowagain", ignoreCase = true)
                     ) checkbox = n
-                    if (text in listOf("立即开始", "立即開始", "立即开启", "开始录制", "開始錄製", "开始投射", "开始共享", "开始", "開始") ||
-                        listOf("Start now", "Start recording", "Start casting", "Start sharing", "Start")
-                            .any { text.equals(it, ignoreCase = true) }
-                    ) start = n
+                    if (compact in listOf("取消", "取消录制") ||
+                        compact.equals("Cancel", ignoreCase = true)
+                    ) cancel = n
+                    // 精确（紧凑化后）命中任意节点；包含命中只认可点/Button 节点，
+                    // 防标题/警告文案含「开始录制」被误当按钮。安卓 14 实测节点数仅 6、
+                    // 短语+应用名命中而开始按钮未命中，文案形态与等值假设不符，故放宽至此。
+                    val startExact = compact in listOf(
+                        "立即开始", "立即開始", "立即开启", "开始录制", "開始錄製",
+                        "开始投射", "开始共享", "开始", "開始",
+                    ) || listOf("Startnow", "Startrecording", "Startcasting", "Startsharing", "Start")
+                        .any { compact.equals(it, ignoreCase = true) }
+                    val startContains = listOf("立即开始", "立即開始", "立即开启")
+                        .any { compact.contains(it) } ||
+                        listOf("Startnow", "Startrecording", "Startcasting", "Startsharing")
+                            .any { compact.contains(it, ignoreCase = true) }
+                    val buttonLike = n.isClickable ||
+                        (n.className?.toString()?.endsWith("Button") == true)
+                    if (startExact || (startContains && buttonLike)) start = n
                 }
+                // AOSP 弹窗开始按钮固定 android:id/button1（旧版 button_start），
+                // 文案再怎么变 viewId 不变；服务已声明 flagReportViewIds 可读
+                val vid = runCatching { n.viewIdResourceName }.getOrNull() ?: ""
+                if (vid.endsWith(":id/button1") || vid.endsWith(":id/button_start")) start = n
+                if (vid.endsWith(":id/button2") || vid.endsWith(":id/button_cancel")) cancel = n
                 for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+            // 结构兜底：短语+应用名已双命中确认是本应用弹窗，开始按钮仍未认出时，
+            // 可点候选排除取消/复选框/模式下拉（Spinner）后只剩一个即它
+            if (start == null && capturePhraseHit && appLabelHit) {
+                val rest = clickableCandidates.filter { c ->
+                    c !== cancel && c !== checkbox &&
+                        c.className?.toString()?.endsWith("Spinner") != true &&
+                        (runCatching { c.viewIdResourceName }.getOrNull() ?: "")
+                            .let { !it.contains("spinner") && !it.contains("options") }
+                }
+                if (rest.size == 1) start = rest[0]
             }
             val startVisible = start?.isVisibleToUser == true
             val startBounds = Rect().also { start?.getBoundsInScreen(it) }
-            val startUsable = start != null && (startVisible || (startBounds.width() > 0 && startBounds.height() > 0))
+            // 可点节点 ACTION_CLICK 不依赖可见性，一并算可用
+            val startUsable = start != null && (start.isClickable || startVisible ||
+                (startBounds.width() > 0 && startBounds.height() > 0))
             val score = (if (capturePhraseHit) 1 else 0) + (if (appLabelHit) 1 else 0) +
                 (if (start != null) 1 else 0)
             if (score > bestScore) {
                 bestScore = score
                 bestSummary = "窗口包名=$pkg active=${r.active} 采集短语=$capturePhraseHit " +
-                    "应用名=$appLabelHit 开始按钮=${start != null} 按钮可见=$startVisible 节点数=$visited"
+                    "应用名=$appLabelHit 开始按钮=${start != null} 按钮可见=$startVisible 节点数=$visited " +
+                    "节点=[${nodeSummary.joinToString("; ")}]"
             }
             val startNode0 = start ?: continue
             if (!capturePhraseHit || !appLabelHit || !startUsable) continue
