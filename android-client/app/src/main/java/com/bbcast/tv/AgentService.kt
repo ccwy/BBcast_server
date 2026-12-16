@@ -293,29 +293,15 @@ class AgentService : Service() {
                 override fun onCommand(op: String, args: JSONObject, reqId: String) {
                     // 推送取消/删除/同步完成必须按帧序处理：上线补偿先重发
                     // push_cancel/push_delete 墓碑、再发 push_sync_done 放行恢复的
-                    // WAITING，launch 协程乱序会让放行跑到取消前面。三个 op 都是
-                    // 快速 synchronized 操作（ArtifactPuller.cancel 只记墓碑+断 Call，
-                    // 不阻塞），在 WS 读线程 inline 执行；异常不许冒泡杀读循环。
+                    // WAITING，launch 协程乱序会让放行跑到取消前面。改入
+                    // Pushes 单线程有序队列串行处理（帧序不变），但不在 WS
+                    // 读线程执行：commitNext 非静默路径同步整包拷进安装会话，
+                    // 拷包超 45 秒会触发收帧看门狗误断连环重连。下载取消
+                    // （记墓碑+断 Call，快速）仍立即执行，不等队列。
                     if (op == "push_cancel" || op == "push_delete" || op == "push_sync_done") {
-                        try {
-                            when (op) {
-                                "push_cancel" -> {
-                                    ArtifactPuller.cancel(args.optString("pushId"))
-                                    Pushes.cancelServerPush(args.optString("pushId"))
-                                }
-                                "push_delete" -> {
-                                    ArtifactPuller.cancel(args.optString("pushId"))
-                                    Pushes.deleteServerPush(args.optString("pushId"))
-                                }
-                                else -> Pushes.releaseRecovered()
-                            }
-                            if (reqId.isNotEmpty()) client?.sendResult(reqId, true, JSONObject())
-                        } catch (e: Exception) {
-                            Diag.log("[推送] $op 处理失败：${e.javaClass.simpleName} ${e.message}")
-                            if (reqId.isNotEmpty()) {
-                                client?.sendResult(reqId, false, JSONObject().put("reason", e.message ?: op))
-                            }
-                        }
+                        if (op != "push_sync_done") ArtifactPuller.cancel(args.optString("pushId"))
+                        Pushes.enqueueServerOp(op, args.optString("pushId"))
+                        if (reqId.isNotEmpty()) client?.sendResult(reqId, true, JSONObject())
                         return
                     }
                     scope.launch {

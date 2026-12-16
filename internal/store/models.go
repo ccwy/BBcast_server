@@ -115,6 +115,11 @@ type PushRecord struct {
 	Note       string    `json:"note"`
 	Silent     bool      `json:"silent"`
 	CreatedAt  time.Time `json:"createdAt"`
+	// UpdatedAt 最近一次状态变更时刻（落库）：取消重发窗口按取消时刻
+	// （即状态变 CANCELED 的 UpdatedAt）算，不按创建时间——创建超
+	// 24h 才取消的记录，取消帧丢失时上线仍须重发。老行无此列补 0，
+	// 读出为零值时调用方回退 CreatedAt。
+	UpdatedAt time.Time `json:"updatedAt"`
 	// 下载进度（仅内存，设备 DOWNLOADING 时回报，不落库）：已下载字节与实时速度。
 	Loaded int64 `json:"loaded,omitempty"`
 	Speed  int64 `json:"speed,omitempty"`

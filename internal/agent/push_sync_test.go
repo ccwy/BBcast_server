@@ -41,6 +41,20 @@ func TestServePushSyncDoneWithoutCallback(t *testing.T) {
 // 触发 replayPendingPushes 的 push_cancel 重发；withCallback 时
 // OnReplayPushes 模拟 httpserver 墓碑重发（SendFrame 入队）。
 func handshakeFrames(t *testing.T, withCallback bool) []string {
+	// 创建于 48 小时前、刚取消：重发窗口按取消时刻算，仍须重发。
+	return handshakeFramesAt(t, withCallback, time.Now().Add(-48*time.Hour), time.Now())
+}
+
+// 取消已超 24 小时：不再重发 push_cancel（窗口按取消时刻而非创建时间）。
+func TestServePushCancelReplayWindowByCancelTime(t *testing.T) {
+	frames := handshakeFramesAt(t, false, time.Now().Add(-72*time.Hour), time.Now().Add(-48*time.Hour))
+	want := []string{"welcome", "cfg", "cmd:push_sync_done"}
+	if strings.Join(frames, ",") != strings.Join(want, ",") {
+		t.Fatalf("旧取消不应重发:\n实际 %v\n期望 %v", frames, want)
+	}
+}
+
+func handshakeFramesAt(t *testing.T, withCallback bool, createdAt, updatedAt time.Time) []string {
 	t.Helper()
 	st, err := store.Load(t.TempDir())
 	if err != nil {
@@ -59,7 +73,7 @@ func handshakeFrames(t *testing.T, withCallback bool) []string {
 	}
 	if err := st.CreatePush(store.PushRecord{
 		ID: "push-canceled", TenantID: "t1", DeviceID: "dev-sync",
-		ArtifactID: "art-1", Name: "a.apk", Status: store.PushCanceled, CreatedAt: time.Now(),
+		ArtifactID: "art-1", Name: "a.apk", Status: store.PushCanceled, CreatedAt: createdAt, UpdatedAt: updatedAt,
 	}); err != nil {
 		t.Fatal(err)
 	}

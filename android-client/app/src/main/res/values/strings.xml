@@ -173,6 +173,8 @@
     <string name="push_incompatible">Incompatible with this TV</string>
     <string name="push_invalid">Invalid install package</string>
     <string name="push_cancelled">Cancelled</string>
+    <string name="push_held_waiting_sync">Waiting for server sync before install (cancel to abandon)</string>
+    <string name="push_held_timeout">Server sync timed out; install abandoned, push again</string>
     <string name="push_page_closed">Page closed; not uploaded</string>
     <string name="push_no_record">No matching installed record</string>
     <string name="push_open_failed">Open failed: %1$s</string>

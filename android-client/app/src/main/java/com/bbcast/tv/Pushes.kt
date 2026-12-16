@@ -22,9 +22,11 @@ import android.provider.OpenableColumns
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 /**
@@ -63,12 +65,16 @@ object Pushes {
         /** 进程重启恢复的 WAITING：等服务端上线重发取消/删除补偿（push_sync_done）后才放行，
          *  防离线期间已取消/删除的推送在重连补偿到达前先装完。只在内存，重启重新标记 */
         var held: Boolean = false,
+        /** 首次被 held 扣住的时刻（随 pushes.json 持久化，重启不重置）：
+         *  超过 HELD_TIMEOUT 仍未同步则放弃安装（见 checkHeldTimeout），
+         *  防服务端永久不可达时 WAITING 跨重启永久卡死 */
+        var heldSince: Long = 0,
     )
 
     /** 网页和主界面看到的一条记录；TvState 靠 data class 的相等判断有没有变化 */
-    data class View(val id: String, val name: String, val size: Long, val from: String, val time: Long, val status: Status, val note: String, val action: Action) {
+    data class View(val id: String, val name: String, val size: Long, val from: String, val time: Long, val status: Status, val note: String, val action: Action, val held: Boolean = false) {
         fun json(): JSONObject = JSONObject().put("id", id).put("name", name).put("size", size).put("from", from).put("time", time)
-            .put("status", status.name).put("note", note).put("action", action.name)
+            .put("status", status.name).put("note", note).put("action", action.name).put("held", held)
     }
 
     sealed class Request {
@@ -102,6 +108,60 @@ object Pushes {
     /** 正在跑的静默安装线程数（commitNext 启动前 ++，线程 finally -- 后推进队列）。
      *  与 list 无关：删除/clear 把记录移出 list 也不解除串行门，防双 root 安装并行 */
     private var silentInstallRunning = 0
+
+    /** held 超时：首次扣住起 24 小时内未收到服务端同步（push_sync_done）
+     *  即放弃安装并报失败，可重新推送。超时不自动放行安装——那正是
+     *  held 要防的离线已取消推送被装上；放弃是安全出口。手动出口：
+     *  网页安装记录对 held 记录显示提示与取消按钮（服务端取消帧到达
+     *  即停），服务端不可达时靠本超时兜底。 */
+    private const val HELD_TIMEOUT_MS = 24L * 60 * 60 * 1000
+
+    /** 服务端推送帧（push_cancel/push_delete/push_sync_done）有序队列：
+     *  单线程串行处理保持帧序语义（取消/删除补偿先于 sync_done 放行），
+     *  但不在 WS 读线程执行——commitNext 非静默路径同步整包拷进
+     *  PackageInstaller 会话，拷包超 45 秒会触发收帧看门狗误断并连环
+     *  重连，期间取消/cfg/鼠标帧全被堵。读线程只入队即返回。 */
+    private val serverOpExec = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "bbcast-push-frames").apply { isDaemon = true }
+    }
+
+    /** 入队一条服务端推送帧，按到达顺序串行处理；异常不冒泡。 */
+    fun enqueueServerOp(op: String, pushId: String) {
+        serverOpExec.execute {
+            try {
+                batchedSave {
+                    when (op) {
+                        "push_cancel" -> cancelServerPush(pushId)
+                        "push_delete" -> deleteServerPush(pushId)
+                        "push_sync_done" -> releaseRecovered()
+                    }
+                }
+            } catch (e: Exception) {
+                Diag.log("[推送] $op 处理失败：${e.javaClass.simpleName} ${e.message}")
+            }
+        }
+    }
+
+    /** save 批处理深度（只在 synchronized(this) 内增减）：服务端帧处理
+     *  内多次 changed()/墓碑落盘合并为一次原子写+fsync，几十条墓碑
+     *  重发不再逐条整文件写。 */
+    private var saveBatchDepth = 0
+    private var saveDirty = false
+
+    private fun batchedSave(block: () -> Unit) {
+        synchronized(this) { saveBatchDepth++ }
+        try {
+            block()
+        } finally {
+            synchronized(this) {
+                saveBatchDepth--
+                if (saveBatchDepth == 0 && saveDirty) {
+                    saveDirty = false
+                    runCatching { saveLocked() }.onFailure { Diag.log("[推送] 记录落盘失败：$it") }
+                }
+            }
+        }
+    }
 
     private fun noteCancelled(id: String) {
         if (id.isEmpty()) return
@@ -139,24 +199,11 @@ object Pushes {
             addAction(Intent.ACTION_PACKAGE_REPLACED)
             addDataScheme("package")
         })
-        if (!file.exists()) {
+        val arr = loadRecords()
+        if (arr == null) {
+            // 无记录文件（或主/备份均损坏已保留现场）：清缓存包后空起步
             dir.listFiles()?.forEach { it.delete() }
             return
-        }
-        // 新格式 {"pushes":[...],"cancelled":[...]}；旧格式是裸 JSONArray，无墓碑
-        val text = file.readText()
-        val arr: JSONArray
-        if (text.trimStart().startsWith("{")) {
-            val root = JSONObject(text)
-            arr = root.optJSONArray("pushes") ?: JSONArray()
-            val tomb = root.optJSONArray("cancelled")
-            if (tomb != null) for (i in 0 until tomb.length()) {
-                val id = tomb.optString(i)
-                if (id.isNotEmpty()) cancelledIds.add(id)
-            }
-            while (cancelledIds.size > 200) cancelledIds.remove(cancelledIds.first())
-        } else {
-            arr = JSONArray(text)
         }
         val installer = ctx.packageManager.packageInstaller
         for (i in 0 until arr.length()) {
@@ -164,7 +211,8 @@ object Pushes {
             val p = Push(o.getString("id"), o.getString("name"), o.getLong("size"), o.getString("from"), o.getLong("time"),
                 Status.valueOf(o.getString("status")), loadNote(o), o.getString("pkg"), o.getLong("version"), o.getInt("session"),
                 silent = o.optBoolean("silent", false),
-                cancelled = o.optBoolean("cancelled", false) || o.getString("id") in cancelledIds)
+                cancelled = o.optBoolean("cancelled", false) || o.getString("id") in cancelledIds,
+                heldSince = o.optLong("heldSince", 0))
             when {
                 // 已取消/删除（墓碑或记录标记）：未装完的直接取消，不进安装、不等同步
                 p.cancelled && p.status != Status.INSTALLED && p.status != Status.FAILED -> {
@@ -201,25 +249,118 @@ object Pushes {
         dir.listFiles()?.filter { it.name !in keep }?.forEach { it.delete() }
         // 恢复的 WAITING 先扣住：离线期间服务端取消/删除的补偿要等上线重发，
         // 收到 push_sync_done 才放行，防 root 静默在补偿到达前装完。
-        // 未配置服务端没有补偿来源，直接放行。
+        // 判定看 baseUrl 是否配置，不看 deviceId：连续连接失败会清
+        // deviceId 转入网，若据此判未配置直接放行，正是 held 要防的
+        // 离线已取消推送先装。真未配置地址（无内置未保存）没有补偿
+        // 来源，直接放行。
         val waiting = list.filter { it.status == Status.WAITING }
         if (waiting.isNotEmpty()) {
-            if (ServerConfig.isConfigured(ctx)) {
-                waiting.forEach { it.held = true }
+            if (ServerConfig.baseUrl(ctx).isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                waiting.forEach {
+                    it.held = true
+                    if (it.heldSince <= 0) it.heldSince = now
+                }
                 Diag.log("[推送] 恢复 ${waiting.size} 条等待安装，等待服务端同步取消/删除补偿后继续")
             } else {
-                Diag.log("[推送] 恢复 ${waiting.size} 条等待安装，未配置服务端，直接继续安装")
+                waiting.forEach { it.heldSince = 0 }
+                Diag.log("[推送] 恢复 ${waiting.size} 条等待安装，未配置服务端地址，直接继续安装")
             }
         }
         save()
-        if (waiting.isNotEmpty()) commitNext()
+        // 已超时的 held 当场放弃（heldSince 持久化，重启不重置计时）；
+        // 未超时的排定时检查，进程存活期间到期同样放弃。
+        checkHeldTimeout()
+        scheduleHeldTimeoutCheck()
+        if (list.any { it.status == Status.WAITING }) commitNext()
+    }
+
+    /** 读 pushes.json：主文件解析失败回退备份（pushes.json.bak，上一次
+     *  成功保存的版本）；主/备份都坏则把损坏文件改名保留现场、空起步，
+     *  不用近空 list 覆盖损坏文件把墓碑/历史一并抹掉。无文件返回 null。 */
+    private fun loadRecords(): JSONArray? {
+        val bak = File(file.parentFile, file.name + ".bak")
+        for (f in listOf(file, bak)) {
+            if (!f.exists()) continue
+            try {
+                val text = f.readText()
+                if (text.isBlank()) throw IllegalStateException("空文件")
+                // 新格式 {"pushes":[...],"cancelled":[...]}；旧格式是裸 JSONArray，无墓碑
+                val arr: JSONArray
+                if (text.trimStart().startsWith("{")) {
+                    val root = JSONObject(text)
+                    arr = root.optJSONArray("pushes") ?: JSONArray()
+                    val tomb = root.optJSONArray("cancelled")
+                    if (tomb != null) for (i in 0 until tomb.length()) {
+                        val id = tomb.optString(i)
+                        if (id.isNotEmpty()) cancelledIds.add(id)
+                    }
+                    while (cancelledIds.size > 200) cancelledIds.remove(cancelledIds.first())
+                } else {
+                    arr = JSONArray(text)
+                }
+                if (f == bak) {
+                    Diag.log("[推送] pushes.json 损坏，已从备份恢复 ${arr.length()} 条记录")
+                    // 删损坏主文件：init 末尾 save 会把主文件复制成备份，
+                    // 不删会用损坏内容覆盖刚恢复的好备份
+                    if (file.exists()) file.delete()
+                }
+                return arr
+            } catch (e: Exception) {
+                Diag.log("[推送] 读取 ${f.name} 失败：$e")
+            }
+        }
+        if (file.exists() || bak.exists()) {
+            val stamp = System.currentTimeMillis()
+            listOf(file, bak).forEach { f ->
+                if (f.exists()) runCatching { f.renameTo(File(f.parentFile, f.name + ".corrupt-" + stamp)) }
+            }
+            Diag.log("[推送] pushes.json 与备份均损坏，已改名保留现场，记录空起步")
+        }
+        return null
+    }
+
+    private val heldHandler = Handler(Looper.getMainLooper())
+    private val heldTimeoutRunnable = Runnable {
+        checkHeldTimeout()
+        scheduleHeldTimeoutCheck()
+    }
+
+    /** 按最近一条 held 的到期时间排下一次检查（最长 1 小时一查，
+     *  防系统时钟跳变让定时器睡过头；无 held 不排）。 */
+    @Synchronized
+    private fun scheduleHeldTimeoutCheck() {
+        heldHandler.removeCallbacks(heldTimeoutRunnable)
+        val next = list.filter { it.held && it.status == Status.WAITING && it.heldSince > 0 }
+            .minOfOrNull { it.heldSince + HELD_TIMEOUT_MS } ?: return
+        val delay = (next - System.currentTimeMillis()).coerceIn(1000L, 60L * 60 * 1000)
+        heldHandler.postDelayed(heldTimeoutRunnable, delay)
+    }
+
+    /** held 超时放弃：超过 HELD_TIMEOUT 未同步的恢复 WAITING 判失败
+     *  （不自动放行安装），删缓存包并推进队列；上线后状态补报服务端。 */
+    @Synchronized
+    private fun checkHeldTimeout() {
+        val now = System.currentTimeMillis()
+        val expired = list.filter {
+            it.held && it.status == Status.WAITING && it.heldSince > 0 && now - it.heldSince >= HELD_TIMEOUT_MS
+        }
+        if (expired.isEmpty()) return
+        expired.forEach {
+            it.held = false
+            it.heldSince = 0
+            fail(it, Msg(R.string.push_held_timeout))
+            Diag.log("[推送] 等待服务端同步超时，已放弃安装 ${it.name} push=${it.id}，可重新推送")
+        }
+        changed()
+        commitNext()
     }
 
     /** 服务端上线补偿发完（push_sync_done）：释放 init 扣住的恢复 WAITING 并推进队列 */
     @Synchronized
     fun releaseRecovered() {
         val released = list.count { it.held && it.status == Status.WAITING }
-        list.forEach { it.held = false }
+        list.forEach { it.held = false; it.heldSince = 0 }
         if (released > 0) {
             Diag.log("[推送] 服务端推送同步完成，释放 $released 条恢复的等待安装")
             commitNext()
@@ -232,6 +373,7 @@ object Pushes {
         var note = p.note
         var action = Action.NONE
         when (p.status) {
+            Status.WAITING -> if (p.held) note = Msg(R.string.push_held_waiting_sync)
             Status.UPLOADING -> note = Msg(R.string.push_uploading, (p.received * 100 / p.size).toInt())
             Status.INSTALLING -> if (p.session in confirms || (p.session < 0 && apkFile(p.id).exists())) action = Action.INSTALL
             Status.INSTALLED -> when {
@@ -241,7 +383,7 @@ object Pushes {
             }
             else -> {}
         }
-        View(p.id, p.name, p.size, p.from, p.time, p.status, note.text(ctx), action)
+        View(p.id, p.name, p.size, p.from, p.time, p.status, note.text(ctx), action, p.held && p.status == Status.WAITING)
     }
 
     /** 为一批文件请求设备确认，最多等 60 秒（倒计时在弹窗里）。files：文件名 → 大小 */
@@ -906,18 +1048,60 @@ object Pushes {
         Clients.broadcast()
     }
 
+    /** 落盘入口：批处理内只记脏、批末合并写一次（见 batchedSave）；
+     *  其余路径立即写。调用方均已持 synchronized(this) 或单线程。 */
     private fun save() {
+        if (saveBatchDepth > 0) {
+            saveDirty = true
+            return
+        }
+        saveLocked()
+    }
+
+    /** 原子写 pushes.json：先写临时文件并 fsync，再把旧主文件复制为
+     *  备份（.bak）、临时文件 rename 覆盖主文件、fsync 目录。断电/进程
+     *  被杀最多丢最后一次保存，不再截断重写把整文件撕裂；主文件损坏
+     *  时 init 回退备份（见 loadRecords）。 */
+    private fun saveLocked() {
         while (list.size > 50) list.removeAt(list.size - 1)
         // {"pushes":[...],"cancelled":[墓碑]}；init 兼容旧裸 JSONArray 读取
-        file.writeText(JSONObject()
+        val text = JSONObject()
             .put("pushes", JSONArray(list.map {
                 JSONObject().put("id", it.id).put("name", it.name).put("size", it.size).put("from", it.from).put("time", it.time)
                     .put("status", it.status.name).put("noteKey", app.resources.getResourceEntryName(it.note.id))
-                    .put("silent", it.silent).put("cancelled", it.cancelled)
+                    .put("silent", it.silent).put("cancelled", it.cancelled).put("heldSince", it.heldSince)
                     .put("noteArgs", JSONArray(it.note.args.map { a -> a.toString() })).put("pkg", it.pkg).put("version", it.version).put("session", it.session)
             }))
             .put("cancelled", JSONArray(cancelledIds.toList()))
-            .toString())
+            .toString()
+        val parent = file.parentFile
+        val tmp = File(parent, file.name + ".tmp")
+        FileOutputStream(tmp).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            out.flush()
+            out.fd.sync()
+        }
+        if (file.exists()) {
+            val bakTmp = File(parent, file.name + ".bak.tmp")
+            file.inputStream().use { input ->
+                FileOutputStream(bakTmp).use { out ->
+                    input.copyTo(out)
+                    out.flush()
+                    out.fd.sync()
+                }
+            }
+            if (!bakTmp.renameTo(File(parent, file.name + ".bak"))) bakTmp.delete()
+        }
+        if (!tmp.renameTo(file)) {
+            // rename 失败（极少见）：不退回截断重写，保留 tmp 并报错，
+            // 主文件仍是上一版完整内容。
+            throw IOException("pushes.json 原子替换失败")
+        }
+        // fsync 目录让 rename 本身落盘（尽力而为，部分文件系统不支持）
+        runCatching {
+            val fd = android.system.Os.open(parent.absolutePath, android.system.OsConstants.O_RDONLY, 0)
+            try { android.system.Os.fsync(fd) } finally { android.system.Os.close(fd) }
+        }
     }
 }
 

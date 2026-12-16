@@ -125,7 +125,7 @@ async function refreshPushes() {
     const byId = new Map(((tv && tv.pushes) || []).map(p => [p.id, p]));
     const merged = items.map(s => {
       const old = byId.get(s.id) || {};
-      return { ...old, ...s, action: old.action || 'NONE', size: s.size || old.size || 0 };
+      return { ...old, ...s, action: old.action || 'NONE', held: !!old.held, size: s.size || old.size || 0 };
     });
     tv = { ...(tv || {}), pushes: merged };
     renderPushes();
@@ -320,12 +320,15 @@ function renderPushes() {
     const statusKey = STATUS_KEY[p.status] || 'st_pending';
     let statusTxt = t(statusKey);
     if (p.status === 'FAILED' && p.note) statusTxt += '：' + friendlyError(p.note);
+    // held：重启恢复的 WAITING 等服务端同步补偿才安装（防离线已取消
+    // 先装）；24 小时未同步客户端自动放弃，也可点取消手动放弃。
+    if (p.held) statusTxt += '：' + t('st_held_waiting_sync');
     const badgeClass = p.status === 'FAILED' ? 'text-bg-danger'
       : p.status === 'INSTALLED' ? 'text-bg-success'
       : p.status === 'WAITING' || p.status === 'QUEUED' ? 'text-bg-warning'
       : 'text-bg-secondary';
     const actions = [];
-    if (p.status === 'QUEUED' || p.status === 'UPLOADING') {
+    if (p.status === 'QUEUED' || p.status === 'UPLOADING' || p.held) {
       actions.push('<button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + p.id + '">' + t('act_cancel') + '</button>');
     }
     if (p.action === 'OPEN') actions.push('<button class="btn btn-sm btn-primary" data-a="open" data-id="' + p.id + '"' + (deviceOnline() ? '' : ' disabled') + '>' + t('act_open') + '</button>');

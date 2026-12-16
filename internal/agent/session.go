@@ -80,9 +80,15 @@ type Server struct {
 	// 设备 cfg 锁 -> cfgRetryMu，重试回调不得反序持锁。
 	cfgRetryMu sync.Mutex
 	cfgRetries map[string]*cfgRetry
-	// 以下两项仅供测试注入（零值用生产默认：入队超时 2s、退避 5/15/45s）。
+	// cfgSeqs 每设备 cfg 帧序号（force 送达确认用）：cfg 帧带 cfgSeq，
+	// 客户端应用后回 cfg_ack，服务端凭 ack 才清除待确认 force——
+	// 入队成功不等于送达，连接在客户端处理前断开时 force 不丢。
+	cfgSeqs map[string]int64
+	// 以下仅供测试注入（零值用生产默认：入队超时 2s、退避 5/15/45s、
+	// force ack 超时 10s）。
 	cfgEnqueueTimeout time.Duration
 	cfgRetryDelays    []time.Duration
+	cfgAckTimeout     time.Duration
 }
 
 // cfgRetry 一台设备待重试的 cfg：extra 为合并后的 force 类标记
@@ -94,6 +100,16 @@ type cfgRetry struct {
 	extra   map[string]any
 	attempt int
 	timer   *time.Timer
+	// ackSeq >0 表示带 force 的 cfg 已入队、等客户端 cfg_ack 确认
+	// （timer 为 ack 超时）；0 表示尚未入队（退避重试中或离线保留
+	// force 等握手合并）。ackTries 为已发生的 ack 超时重发次数，
+	// 上限与退避表长度相同，耗尽放弃并记日志（防老客户端永不 ack
+	// 时无限重发；force 随放弃丢失为已知残余，期望本身已落库）。
+	ackSeq   int64
+	ackTries int
+	// fired 定时器回调已触发、正等 cfg 锁：与离线保留态（timer=nil
+	// 且未触发）区分，合并新失败时不重复起定时器。
+	fired bool
 }
 
 var defaultCfgRetryDelays = []time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second}
@@ -103,6 +119,13 @@ func (s *Server) cfgTimeout() time.Duration {
 		return s.cfgEnqueueTimeout
 	}
 	return 2 * time.Second
+}
+
+func (s *Server) cfgAckWait() time.Duration {
+	if s.cfgAckTimeout > 0 {
+		return s.cfgAckTimeout
+	}
+	return 10 * time.Second
 }
 
 func (s *Server) cfgDelays() []time.Duration {
@@ -143,8 +166,9 @@ func (s *Server) WithCfgLock(deviceID string, fn func()) {
 // 返回首次尝试是否已入队：true=已入队；false=离线/已吊销，或入队
 // 超时——超时不静默丢弃，后台按 5/15/45s 退避有限次重试（重读最新
 // 期望+保留 force 标记，见 deliverCfgLocked），调用方仍按未送达
-// 计数/展示，不假装成功。离线不排重试（期望已落库靠握手同步，
-// force 标记不落库、离线期间丢失为已知残余）。
+// 计数/展示，不假装成功。带 force 的帧入队后等客户端 cfg_ack
+// 确认才清除待确认（入队≠送达，超时重发）；离线保留 force 待
+// 重连握手合并下发，不再丢失。
 func (s *Server) SendDeviceCfg(deviceID string, extra map[string]any) bool {
 	m := s.cfgLock(deviceID)
 	m.Lock()
@@ -162,67 +186,89 @@ const (
 	cfgRevoked                      // 设备不存在/已吊销：取消待重试，握手侧关连接
 )
 
-// deliverCfgLocked 在设备 cfg 锁内尝试下发全量 cfg，并维护待重试状态。
-// 调用方必须已持该设备 cfg 锁（SendDeviceCfg/握手/重试回调三路共用）：
-//   - 待重试的 force 标记先合并进本次 extra（本次显式标记覆盖同名键），
-//     本次成功即取消待重试——force 随任一后续成功帧送达，不重复重发；
-//   - 入队超时排/合并退避重试（同设备至多一个，见 scheduleCfgRetryLocked）；
-//   - 已吊销取消待重试；离线保留既有待重试到其触发时再判定
-//     （期间重连握手 cfg 会合并 force 送达，仍离线则触发时停止）。
+// deliverCfgLocked 在设备 cfg 锁内尝试下发全量 cfg，并维护待重试/
+// 待确认状态。调用方必须已持该设备 cfg 锁（SendDeviceCfg/握手/
+// 重试回调三路共用）：
+//   - 待重试/待确认的 force 标记先合并进本次 extra（本次显式标记
+//     覆盖同名键）；
+//   - 入队成功但带 force：不清除状态，转入等 cfg_ack 确认
+//     （ackSeq=本帧序号，超时重发）——入队≠送达，连接在客户端
+//     处理前断开时 force 不丢；无 force 的成功帧才直接清除；
+//   - 入队超时排/合并退避重试（同设备至多一个）；
+//   - 离线保留 force 等重连握手合并下发（不排定时器，期望已落库
+//     靠握手同步，force 以此方式不丢）；已吊销取消。
 //
-// 重试帧同样在 cfg 锁内重读 DB 最新期望，故不会与更新的 cfg 乱序
-// 覆盖：后入队帧的期望必然不旧于先入队帧，force 只是标记不带旧值。
+// 重试/重发帧同样在 cfg 锁内重读 DB 最新期望，故不会与更新的 cfg
+// 乱序覆盖：后入队帧的期望必然不旧于先入队帧，force 只是标记。
 func (s *Server) deliverCfgLocked(deviceID string, extra map[string]any) cfgSendResult {
 	merged := s.pendingCfgExtra(deviceID)
 	for k, v := range extra {
 		merged[k] = v
 	}
-	res := s.attemptCfgLocked(deviceID, merged)
+	res, seq := s.attemptCfgLocked(deviceID, merged)
 	switch res {
 	case cfgSent:
-		s.cancelCfgRetryLocked(deviceID)
+		if len(merged) > 0 {
+			s.awaitCfgAckLocked(deviceID, merged, seq)
+		} else {
+			s.cancelCfgRetryLocked(deviceID)
+		}
 	case cfgTimeout:
 		s.scheduleCfgRetryLocked(deviceID, merged)
 	case cfgRevoked:
 		s.cancelCfgRetryLocked(deviceID)
 	case cfgOffline:
-		// 不排新重试、不取消既有（理由见上）。
+		if len(merged) > 0 {
+			s.retainCfgForceLocked(deviceID, merged)
+		} else {
+			s.cancelCfgRetryLocked(deviceID)
+		}
 	}
 	return res
 }
 
-// attemptCfgLocked 单次尝试：锁内重读最新期望+合并 extra 后带超时入队。
-// 慢读设备队列满时最多拖住本设备 cfg 锁 cfgTimeout()，全局操作逐台
-// 串行时后续设备不被一台拖死。
-func (s *Server) attemptCfgLocked(deviceID string, extra map[string]any) cfgSendResult {
+// attemptCfgLocked 单次尝试：锁内重读最新期望+合并 extra 后带超时
+// 入队，返回结果与本帧 cfgSeq（未入队为 0）。慢读设备队列满时最多
+// 拖住本设备 cfg 锁 cfgTimeout()，全局操作逐台串行时后续设备不被
+// 一台拖死。cfgSeq 每设备单调递增，客户端应用 cfg 后回 cfg_ack
+// 带回，服务端据此确认 force 已送达（见 ackCfg）。
+func (s *Server) attemptCfgLocked(deviceID string, extra map[string]any) (cfgSendResult, int64) {
 	dc, online := s.H.Get(deviceID)
 	if !online {
 		if dev, ok := s.St.DeviceByID(deviceID); !ok || dev.Revoked {
-			return cfgRevoked
+			return cfgRevoked, 0
 		}
-		return cfgOffline
+		return cfgOffline, 0
 	}
 	data, ok := s.handshakeCfg(deviceID)
 	if !ok {
-		return cfgRevoked
+		return cfgRevoked, 0
 	}
 	for k, v := range extra {
 		data[k] = v
 	}
+	s.cfgRetryMu.Lock()
+	if s.cfgSeqs == nil {
+		s.cfgSeqs = make(map[string]int64)
+	}
+	s.cfgSeqs[deviceID]++
+	seq := s.cfgSeqs[deviceID]
+	s.cfgRetryMu.Unlock()
+	data["cfgSeq"] = seq
 	if err := dc.SendTimeout(map[string]any{"t": "cfg", "data": data}, s.cfgTimeout()); err != nil {
 		if errors.Is(err, hub.ErrTimeout) {
 			log.Printf("[设备] deviceId=%s 下发 cfg 入队超时（期望已落库）", deviceID)
-			return cfgTimeout
+			return cfgTimeout, 0
 		}
 		log.Printf("[设备] deviceId=%s 下发 cfg 入队失败（%v），期望已落库待重连同步", deviceID, err)
-		return cfgOffline
+		return cfgOffline, 0
 	}
 	logx.Debugf("[设备] deviceId=%s 下发配置：设备端诊断入口=%v", deviceID, data["diag"])
-	return cfgSent
+	return cfgSent, seq
 }
 
-// pendingCfgExtra 取待重试合并的 force 标记副本（无待重试返回空表）。
-// 调用方须持设备 cfg 锁（锁序 cfg 锁 -> cfgRetryMu）。
+// pendingCfgExtra 取待重试/待确认合并的 force 标记副本（无状态返回
+// 空表）。调用方须持设备 cfg 锁（锁序 cfg 锁 -> cfgRetryMu）。
 func (s *Server) pendingCfgExtra(deviceID string) map[string]any {
 	s.cfgRetryMu.Lock()
 	defer s.cfgRetryMu.Unlock()
@@ -235,19 +281,67 @@ func (s *Server) pendingCfgExtra(deviceID string) map[string]any {
 	return out
 }
 
-// scheduleCfgRetryLocked 入队超时后排退避重试：同设备已有待重试只
-// 合并 extra（新标记覆盖同名键）、保留原退避进度与定时器，不重置
-// 延迟防重试风暴；回调已触发等 cfg 锁时（timer=nil）同样只合并，
-// 回调随后按最新 extra 尝试。调用方须持设备 cfg 锁。
-func (s *Server) scheduleCfgRetryLocked(deviceID string, extra map[string]any) {
+// cfgStateLocked 取（懒建）设备 cfg 状态并合并 extra，停掉旧定时器
+// （调用方随后按新状态重设定时器或不设）。调用方须持设备 cfg 锁。
+func (s *Server) cfgStateLocked(deviceID string, extra map[string]any) *cfgRetry {
 	s.cfgRetryMu.Lock()
 	defer s.cfgRetryMu.Unlock()
+	if s.cfgRetries == nil {
+		s.cfgRetries = make(map[string]*cfgRetry)
+	}
+	st, ok := s.cfgRetries[deviceID]
+	if !ok {
+		st = &cfgRetry{extra: make(map[string]any)}
+		s.cfgRetries[deviceID] = st
+	}
+	for k, v := range extra {
+		st.extra[k] = v
+	}
+	if st.timer != nil {
+		st.timer.Stop()
+		st.timer = nil
+	}
+	return st
+}
+
+// armCfgTimerLocked 给状态设定时器（退避或 ack 超时共用）：回调先
+// 标记 fired 并清 timer 再进 retryCfg，retryCfg 据此识别已被更新
+// 定时器取代的迟到回调。调用方须持设备 cfg 锁。
+func (s *Server) armCfgTimerLocked(deviceID string, st *cfgRetry, delay time.Duration) {
+	// st 字段与回调标记同在 cfgRetryMu 下写（回调不持 cfg 锁先标记，
+	// 只靠 cfg 锁串行挡不住数据竞争）。
+	s.cfgRetryMu.Lock()
+	defer s.cfgRetryMu.Unlock()
+	st.fired = false
+	st.timer = time.AfterFunc(delay, func() {
+		s.cfgRetryMu.Lock()
+		st.fired = true
+		st.timer = nil
+		s.cfgRetryMu.Unlock()
+		s.retryCfg(deviceID, st)
+	})
+}
+
+// scheduleCfgRetryLocked 入队超时后排退避重试：同设备已有状态只合并
+// extra、保留原退避进度与定时器，不重置延迟防重试风暴；回调已触发
+// 等 cfg 锁时同样只合并，回调随后按最新 extra 尝试；离线保留态
+// （无定时器未触发）转在线超时则起退避定时器。此前在等 ack 的状态
+// 转入退避：ackSeq 清零、ackTries 不重置（总重发次数有界）。
+// 调用方须持设备 cfg 锁。
+func (s *Server) scheduleCfgRetryLocked(deviceID string, extra map[string]any) {
+	s.cfgRetryMu.Lock()
 	if s.cfgRetries == nil {
 		s.cfgRetries = make(map[string]*cfgRetry)
 	}
 	if st, ok := s.cfgRetries[deviceID]; ok {
 		for k, v := range extra {
 			st.extra[k] = v
+		}
+		st.ackSeq = 0
+		needTimer := st.timer == nil && !st.fired
+		s.cfgRetryMu.Unlock()
+		if needTimer {
+			s.armCfgTimerLocked(deviceID, st, s.cfgDelays()[0])
 		}
 		return
 	}
@@ -256,12 +350,54 @@ func (s *Server) scheduleCfgRetryLocked(deviceID string, extra map[string]any) {
 		st.extra[k] = v
 	}
 	s.cfgRetries[deviceID] = st
-	st.timer = time.AfterFunc(s.cfgDelays()[0], func() { s.retryCfg(deviceID, st) })
+	s.cfgRetryMu.Unlock()
+	s.armCfgTimerLocked(deviceID, st, s.cfgDelays()[0])
 }
 
-// cancelCfgRetryLocked 取消待重试（cfg 已成功入队或设备已吊销）。
-// 定时器已触发正等 cfg 锁时 Stop 返回 false，回调拿到锁后凭状态
-// 对象身份比对发现已被取消、直接退出。调用方须持设备 cfg 锁。
+// awaitCfgAckLocked 带 force 的 cfg 已入队：转入等 cfg_ack 确认，
+// 超时由 retryCfg 重发（次数有界）。调用方须持设备 cfg 锁。
+func (s *Server) awaitCfgAckLocked(deviceID string, extra map[string]any, seq int64) {
+	st := s.cfgStateLocked(deviceID, extra)
+	s.cfgRetryMu.Lock()
+	st.ackSeq = seq
+	s.cfgRetryMu.Unlock()
+	s.armCfgTimerLocked(deviceID, st, s.cfgAckWait())
+}
+
+// retainCfgForceLocked 离线保留 force：不设定时器，重连握手 cfg
+// 合并下发并转入等 ack。调用方须持设备 cfg 锁。
+func (s *Server) retainCfgForceLocked(deviceID string, extra map[string]any) {
+	st := s.cfgStateLocked(deviceID, extra)
+	s.cfgRetryMu.Lock()
+	st.ackSeq = 0
+	st.timer = nil
+	st.fired = false
+	s.cfgRetryMu.Unlock()
+}
+
+// ackCfg 客户端 cfg_ack 确认：seq 覆盖待确认帧即清除 force 状态。
+// 旧 ack（seq 更小，迟到帧）不清除更新的待确认。须在设备 cfg 锁内
+// 与下发串行，防 ack 与新 force 下发交错误清。
+func (s *Server) ackCfg(deviceID string, seq int64) {
+	if seq <= 0 {
+		return
+	}
+	m := s.cfgLock(deviceID)
+	m.Lock()
+	defer m.Unlock()
+	s.cfgRetryMu.Lock()
+	defer s.cfgRetryMu.Unlock()
+	if st, ok := s.cfgRetries[deviceID]; ok && st.ackSeq > 0 && seq >= st.ackSeq {
+		if st.timer != nil {
+			st.timer.Stop()
+		}
+		delete(s.cfgRetries, deviceID)
+	}
+}
+
+// cancelCfgRetryLocked 取消待重试/待确认（无 force 成功下发或设备
+// 已吊销）。定时器已触发正等 cfg 锁时 Stop 返回 false，回调拿到锁
+// 后凭状态对象身份比对发现已被取消、直接退出。调用方须持 cfg 锁。
 func (s *Server) cancelCfgRetryLocked(deviceID string) {
 	s.cfgRetryMu.Lock()
 	defer s.cfgRetryMu.Unlock()
@@ -273,47 +409,80 @@ func (s *Server) cancelCfgRetryLocked(deviceID string) {
 	}
 }
 
-// retryCfg 退避重试回调：拿 cfg 锁后先确认待重试状态仍是自己
-// （期间成功下发/吊销已取消则退出），再按最新合并 extra 重读期望
-// 尝试；仍超时则推进退避，退避表耗尽放弃（期望已落库，靠下次
-// 管理员操作或重连握手同步）；离线/吊销即停，不再排。
+// retryCfg 定时器回调（退避重试或 ack 超时重发共用）：拿 cfg 锁后
+// 先确认状态仍是自己（期间 ack/成功/吊销已取消则退出），再按最新
+// 合并 extra 重读期望尝试：
+//   - 入队成功带 force：继续等 ack（ack 超时次数有界，耗尽放弃）；
+//   - 入队超时：推进退避，退避表耗尽放弃；
+//   - 离线：保留 force 等握手，不再排定时器；吊销：清除。
+//
+// 放弃时 force 丢失为已知残余（期望已落库，靠下次管理员操作或
+// 重连握手同步期望本身；force 只是显式显示类标记）。
 func (s *Server) retryCfg(deviceID string, st *cfgRetry) {
 	m := s.cfgLock(deviceID)
 	m.Lock()
 	defer m.Unlock()
 	s.cfgRetryMu.Lock()
 	cur, ok := s.cfgRetries[deviceID]
-	if !ok || cur != st {
+	if !ok || cur != st || st.timer != nil {
+		// 已取消，或已被更新的定时器取代（迟到回调）：退出。
 		s.cfgRetryMu.Unlock()
 		return
 	}
-	st.timer = nil
+	wasAckWait := st.ackSeq > 0
+	st.fired = false
+	st.ackSeq = 0
 	extra := make(map[string]any, len(st.extra))
 	for k, v := range st.extra {
 		extra[k] = v
 	}
 	s.cfgRetryMu.Unlock()
 
-	switch s.attemptCfgLocked(deviceID, extra) {
+	res, seq := s.attemptCfgLocked(deviceID, extra)
+	switch res {
 	case cfgSent:
-		s.cancelCfgRetryLocked(deviceID)
-		log.Printf("[设备] deviceId=%s cfg 退避重试下发成功", deviceID)
+		if len(extra) == 0 {
+			s.cancelCfgRetryLocked(deviceID)
+			log.Printf("[设备] deviceId=%s cfg 退避重试下发成功", deviceID)
+			return
+		}
+		if wasAckWait {
+			s.cfgRetryMu.Lock()
+			st.ackTries++
+			tries := st.ackTries
+			s.cfgRetryMu.Unlock()
+			if tries > len(s.cfgDelays()) {
+				s.cancelCfgRetryLocked(deviceID)
+				log.Printf("[设备] deviceId=%s cfg force 多次未收到确认，放弃重发（期望已落库）", deviceID)
+				return
+			}
+			log.Printf("[设备] deviceId=%s cfg force 未收到确认，重发（第 %d 次）", deviceID, tries)
+		}
+		s.awaitCfgAckLocked(deviceID, extra, seq)
 	case cfgTimeout:
 		s.cfgRetryMu.Lock()
 		if cur, ok := s.cfgRetries[deviceID]; ok && cur == st {
 			st.attempt++
 			if delays := s.cfgDelays(); st.attempt < len(delays) {
-				st.timer = time.AfterFunc(delays[st.attempt], func() { s.retryCfg(deviceID, st) })
+				delay := delays[st.attempt]
 				s.cfgRetryMu.Unlock()
+				s.armCfgTimerLocked(deviceID, st, delay)
 				return
 			}
 			delete(s.cfgRetries, deviceID)
 		}
 		s.cfgRetryMu.Unlock()
 		log.Printf("[设备] deviceId=%s cfg 退避重试耗尽仍入队超时，放弃重试（期望已落库待下次操作/重连同步）", deviceID)
-	default: // cfgOffline / cfgRevoked
+	case cfgOffline:
+		if len(extra) > 0 {
+			s.retainCfgForceLocked(deviceID, extra)
+			log.Printf("[设备] deviceId=%s 设备离线，cfg force 保留待重连握手下发", deviceID)
+		} else {
+			s.cancelCfgRetryLocked(deviceID)
+		}
+	default: // cfgRevoked
 		s.cancelCfgRetryLocked(deviceID)
-		log.Printf("[设备] deviceId=%s 设备离线/已吊销，停止 cfg 退避重试", deviceID)
+		log.Printf("[设备] deviceId=%s 设备已吊销，停止 cfg 重试", deviceID)
 	}
 }
 
@@ -357,10 +526,12 @@ type frame struct {
 	// 开关无关的静态能力。nil=老客户端未上报，沿用 Caps（见 resolveCaps）。
 	RtcCapable *bool `json:"rtcCapable"`
 	// CertFingerprint 客户端当前信任证书指纹（无证书为空），hello 签名覆盖它，见下方验签。
-	CertFingerprint string          `json:"certFingerprint"`
-	ReqID           string          `json:"reqId"`
-	OK              *bool           `json:"ok"`
-	Data            json.RawMessage `json:"data"`
+	CertFingerprint string `json:"certFingerprint"`
+	ReqID           string `json:"reqId"`
+	// Seq cfg_ack 回带的 cfgSeq（force 送达确认，见 ackCfg）。
+	Seq  int64           `json:"seq"`
+	OK   *bool           `json:"ok"`
+	Data json.RawMessage `json:"data"`
 }
 
 func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
@@ -565,6 +736,19 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		switch m.T {
+		case "cfg_ack":
+			// force 送达确认：客户端应用 cfg 后回带 cfgSeq，服务端凭此
+			// 清除待确认 force；未确认超时重发（见 deliverCfgLocked）。
+			var ack struct {
+				Seq int64 `json:"seq"`
+			}
+			if len(m.Data) > 0 {
+				json.Unmarshal(m.Data, &ack)
+			}
+			if ack.Seq == 0 {
+				ack.Seq = m.Seq
+			}
+			s.ackCfg(d.ID, ack.Seq)
 		case "hb":
 			d.Touch()
 		case "state":
@@ -811,7 +995,14 @@ func (s *Server) handshakeCfg(deviceID string) (map[string]any, bool) {
 // 上线重发 push_cancel 让客户端停掉（客户端幂等，已装完则忽略）。
 func (s *Server) replayPendingPushes(d *hub.DeviceConn) {
 	for _, p := range s.St.PushesByDevice(d.ID) {
-		if p.Status == store.PushCanceled && p.ArtifactID != "" && time.Since(p.CreatedAt) < 24*time.Hour {
+		// 重发窗口按取消时刻（UpdatedAt）算，不按创建时间：创建超 24h
+		// 才取消的记录，取消帧丢失时上线仍须重发，否则 sync_done 放行
+		// 已取消包。老行 UpdatedAt 为零回退 CreatedAt。
+		cancelledAt := p.UpdatedAt
+		if cancelledAt.IsZero() {
+			cancelledAt = p.CreatedAt
+		}
+		if p.Status == store.PushCanceled && p.ArtifactID != "" && time.Since(cancelledAt) < 24*time.Hour {
 			d.Send(map[string]any{"t": "cmd", "op": "push_cancel", "args": map[string]any{"pushId": p.ID, "artifactId": p.ArtifactID}})
 			continue
 		}

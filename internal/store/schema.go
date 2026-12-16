@@ -121,7 +121,8 @@ func migrate(db *sql.DB) error {
 			status      TEXT NOT NULL,
 			note        TEXT,
 			silent      INTEGER NOT NULL DEFAULT 0,
-			created_at  INTEGER NOT NULL DEFAULT 0
+			created_at  INTEGER NOT NULL DEFAULT 0,
+			updated_at  INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE INDEX IF NOT EXISTS ix_pushes_tenant ON pushes(tenant_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS ix_pushes_device ON pushes(device_id, created_at)`,
@@ -231,6 +232,7 @@ func migrate(db *sql.DB) error {
 		{"devices", "watchdogs_pending", `ALTER TABLE devices ADD COLUMN watchdogs_pending INTEGER NOT NULL DEFAULT 0`},
 		{"media", "file_name", `ALTER TABLE media ADD COLUMN file_name TEXT`},
 		{"pushes", "size", `ALTER TABLE pushes ADD COLUMN size INTEGER NOT NULL DEFAULT 0`},
+		{"pushes", "updated_at", `ALTER TABLE pushes ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, a := range adds {
 		has, err := hasColumn(db, a.table, a.column)

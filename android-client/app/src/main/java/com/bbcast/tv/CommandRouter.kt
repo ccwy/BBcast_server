@@ -359,20 +359,21 @@ object CommandRouter {
                     true to JSONObject().put("result", msg.text(Lang.ctx(ctx, Lang.app(ctx))))
                 }
                 "push_cancel" -> {
-                    // 网页取消（含上线重发补偿）：停下载+停待安装，幂等
+                    // 网页取消（含上线重发补偿）：停下载立即执行，停待安装
+                    // 入 Pushes 有序队列与 sync_done 保持帧序，幂等
                     ArtifactPuller.cancel(args.optString("pushId"))
-                    Pushes.cancelServerPush(args.optString("pushId"))
+                    Pushes.enqueueServerOp(op, args.optString("pushId"))
                     true to JSONObject()
                 }
                 "push_delete" -> {
                     ArtifactPuller.cancel(args.optString("pushId"))
-                    Pushes.deleteServerPush(args.optString("pushId"))
+                    Pushes.enqueueServerOp(op, args.optString("pushId"))
                     true to JSONObject()
                 }
                 "push_sync_done" -> {
                     // 上线取消/删除补偿发完，放行重启恢复扣住的 WAITING。
-                    // WS 路径在 AgentService.onCommand 按帧序 inline 处理，这里兜底其他入口
-                    Pushes.releaseRecovered()
+                    // 与取消/删除同入有序队列，放行不跑到补偿前面
+                    Pushes.enqueueServerOp(op, "")
                     true to JSONObject()
                 }
                 "pushes_clear" -> {

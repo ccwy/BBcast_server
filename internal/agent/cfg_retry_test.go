@@ -141,10 +141,20 @@ func TestSendDeviceCfgTimeoutRetryMergesAndRereads(t *testing.T) {
 	if data["deviceName"] != "新名" {
 		t.Fatalf("重试应重读最新期望（新名），实际 %v", data["deviceName"])
 	}
-	waitFor(t, "重试成功后待重试清除", func() bool { return !f.retryPending() })
+	// 入队成功带 force 转入等 ack：未确认前状态保留，ack 后才清除。
+	if !f.retryPending() {
+		t.Fatal("force 入队后应保留待确认状态")
+	}
+	seq, _ := data["cfgSeq"].(float64)
+	if seq <= 0 {
+		t.Fatalf("cfg 应带 cfgSeq: %v", data)
+	}
+	f.srv.ackCfg("dev-cfg", int64(seq))
+	waitFor(t, "ack 后待确认清除", func() bool { return !f.retryPending() })
 }
 
-// 待重试期间一次成功下发合并 force 并取消重试：之后不再补发旧帧。
+// 待重试期间一次成功下发合并 force 并转入等 ack：ack 后清除，
+// 之后不再补发旧帧。
 func TestSendDeviceCfgSuccessCancelsPendingRetry(t *testing.T) {
 	f := newCfgRetryFixture(t, []time.Duration{400 * time.Millisecond})
 	f.fillQueue(t)
@@ -163,8 +173,8 @@ func TestSendDeviceCfgSuccessCancelsPendingRetry(t *testing.T) {
 	if !f.srv.SendDeviceCfg("dev-cfg", nil) {
 		t.Fatal("队列排空后应下发成功")
 	}
-	if f.retryPending() {
-		t.Fatal("成功下发应取消待重试")
+	if !f.retryPending() {
+		t.Fatal("force 入队后应保留待确认（入队≠送达）")
 	}
 	var frame struct {
 		T    string         `json:"t"`
@@ -176,6 +186,11 @@ func TestSendDeviceCfgSuccessCancelsPendingRetry(t *testing.T) {
 	if frame.T != "cfg" || frame.Data["certPickForce"] != true {
 		t.Fatalf("成功帧应合并待重试 force: %+v", frame)
 	}
+	seq, _ := frame.Data["cfgSeq"].(float64)
+	f.srv.ackCfg("dev-cfg", int64(seq))
+	if f.retryPending() {
+		t.Fatal("ack 后待确认应清除")
+	}
 	// 过退避时间后不得再有补发帧
 	time.Sleep(600 * time.Millisecond)
 	f.client.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
@@ -184,16 +199,19 @@ func TestSendDeviceCfgSuccessCancelsPendingRetry(t *testing.T) {
 	}
 }
 
-// 重试触发时设备离线/已吊销即停，不再排。
+// 重试触发时设备离线保留 force 待握手（不排定时器）；已吊销清除。
 func TestCfgRetryStopsWhenOfflineOrRevoked(t *testing.T) {
-	// 离线
+	// 离线：force 保留，不丢
 	f := newCfgRetryFixture(t, []time.Duration{50 * time.Millisecond})
 	f.fillQueue(t)
 	if f.srv.SendDeviceCfg("dev-cfg", map[string]any{"certPickForce": true}) {
 		t.Fatal("队列满应返回 false")
 	}
 	f.srv.H.Unregister("dev-cfg")
-	waitFor(t, "离线后待重试清除", func() bool { return !f.retryPending() })
+	time.Sleep(200 * time.Millisecond)
+	if !f.retryPending() {
+		t.Fatal("离线后 force 应保留待重连握手下发")
+	}
 
 	// 已吊销（连接还在注册表里）
 	f2 := newCfgRetryFixture(t, []time.Duration{50 * time.Millisecond})
@@ -223,14 +241,45 @@ func TestCfgRetryExhausts(t *testing.T) {
 	}
 }
 
-// 离线时 SendDeviceCfg 不排重试（期望靠握手同步）；已吊销同理。
+// 离线时 SendDeviceCfg 返回未送达，但 force 保留待重连握手合并
+// 下发（不再丢失）；无 force 的离线下发不留状态。
 func TestSendDeviceCfgOfflineNoRetry(t *testing.T) {
 	f := newCfgRetryFixture(t, []time.Duration{50 * time.Millisecond})
 	f.srv.H.Unregister("dev-cfg")
-	if f.srv.SendDeviceCfg("dev-cfg", map[string]any{"certPickForce": true}) {
+	if f.srv.SendDeviceCfg("dev-cfg", nil) {
 		t.Fatal("离线应返回 false")
 	}
 	if f.retryPending() {
-		t.Fatal("离线不应排重试")
+		t.Fatal("无 force 离线不应留状态")
+	}
+	if f.srv.SendDeviceCfg("dev-cfg", map[string]any{"certPickForce": true}) {
+		t.Fatal("离线应返回 false")
+	}
+	if !f.retryPending() {
+		t.Fatal("离线 force 应保留待握手")
+	}
+}
+
+// force 入队后未收到 cfg_ack：超时重发（新 cfgSeq、force 保留），
+// ack 最新序号后停止重发；旧序号 ack 不清除更新的待确认。
+func TestCfgForceAckTimeoutResend(t *testing.T) {
+	f := newCfgRetryFixture(t, []time.Duration{50 * time.Millisecond})
+	f.srv.cfgAckTimeout = 80 * time.Millisecond
+	if !f.srv.SendDeviceCfg("dev-cfg", map[string]any{"certPickForce": true}) {
+		t.Fatal("在线应入队成功")
+	}
+	cfgs := f.readCfgFrames(t, 2)
+	seq1, _ := cfgs[0]["cfgSeq"].(float64)
+	seq2, _ := cfgs[1]["cfgSeq"].(float64)
+	if cfgs[1]["certPickForce"] != true || seq2 <= seq1 {
+		t.Fatalf("ack 超时应重发 force 且序号递增: %v -> %v", cfgs[0], cfgs[1])
+	}
+	f.srv.ackCfg("dev-cfg", int64(seq1))
+	if !f.retryPending() {
+		t.Fatal("旧序号 ack 不应清除更新的待确认")
+	}
+	f.srv.ackCfg("dev-cfg", int64(seq2))
+	if f.retryPending() {
+		t.Fatal("ack 最新序号后待确认应清除")
 	}
 }

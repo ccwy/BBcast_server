@@ -203,6 +203,7 @@
   "st_pending": "Pending",
   "st_queued": "Queued",
   "st_waiting_install": "Waiting to install",
+  "st_held_waiting_sync": "Waiting for server sync; cancel to abandon",
   "st_uploaded": "Uploaded",
   "st_uploading": "Uploading",
   "st_downloading": "Downloading",

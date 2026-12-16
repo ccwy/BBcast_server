@@ -203,6 +203,7 @@
   "st_pending": "等待确认",
   "st_queued": "排队中",
   "st_waiting_install": "等待安装",
+  "st_held_waiting_sync": "等待服务端同步后安装，可取消放弃",
   "st_uploaded": "已上传",
   "st_uploading": "上传中",
   "st_downloading": "下载中",

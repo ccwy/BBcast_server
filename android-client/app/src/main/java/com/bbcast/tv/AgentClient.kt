@@ -260,7 +260,11 @@ class AgentClient(
             "ping" -> sendHeartbeat()
             "cfg" -> {
                 val data = o.optJSONObject("data") ?: JSONObject()
+                // force 送达确认：应用后回 cfg_ack 带 cfgSeq，服务端凭此
+                // 清除待确认 force；不回则超时重发（入队≠送达）。
+                val cfgSeq = data.optLong("cfgSeq", 0)
                 listener.onConfig(if (data.has("diag")) data.optBoolean("diag", true) else null, data.optInt("diagLogLines", 0), if(data.has("addrInput")) data.optBoolean("addrInput") else null, data.optBoolean("addrInputForce", false), if(data.has("serverAddr")) data.optString("serverAddr") else null, if(data.has("certPick")) data.optBoolean("certPick") else null, data.optBoolean("certPickForce", false), if(data.has("autoStart")) data.optBoolean("autoStart") else null, if(data.has("deviceName")) data.optString("deviceName") else null, data.optJSONObject("watchdogs"), if (data.has("rtcEnabled")) data.optBoolean("rtcEnabled") else null)
+                if (cfgSeq > 0) ws?.send(JSONObject().put("t", "cfg_ack").put("data", JSONObject().put("seq", cfgSeq)).toString())
             }
             "rtc" -> listener.onRtc(o.optJSONObject("data") ?: JSONObject())
             "cmd" -> listener.onCommand(

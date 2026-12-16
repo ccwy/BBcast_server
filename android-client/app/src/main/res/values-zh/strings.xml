@@ -173,6 +173,8 @@
     <string name="push_incompatible">与这台设备不兼容</string>
     <string name="push_invalid">安装包无效</string>
     <string name="push_cancelled">已取消</string>
+    <string name="push_held_waiting_sync">等待服务端同步后安装（可取消放弃）</string>
+    <string name="push_held_timeout">等待服务端同步超时，已放弃安装，请重新推送</string>
     <string name="push_page_closed">网页已关闭，没有上传</string>
     <string name="push_no_record">没有这条已安装的记录</string>
     <string name="push_open_failed">打开失败：%1$s</string>
