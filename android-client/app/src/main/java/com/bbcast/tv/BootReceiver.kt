@@ -52,5 +52,14 @@ class BootReceiver : BroadcastReceiver() {
         }
         // 重置周期看门狗，形成「被杀→闹钟→拉起→再布防」的自维持保活循环
         KeepAlive.scheduleWatchdog(ctx)
+        // 开机/覆盖升级后屏幕采集授权随进程消失：无障碍已开启时自动拉起客户端
+        // 请求授权并由无障碍自动确认（安卓 9 直接拉，10+ 悬浮窗/全屏通知）；
+        // 无障碍未开启不弹窗打扰，等服务端触发或手动授权。延迟几秒等系统就绪。
+        if (Setup.accessibilityOn(ctx)) {
+            val appCtx = ctx.applicationContext
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                Perms.requestScreenConsent(appCtx, "开机")
+            }, 5000)
+        }
     }
 }

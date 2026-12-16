@@ -170,6 +170,8 @@
     <string name="push_confirm_shown">Install confirmation shown on the TV</string>
     <string name="push_install_confirm_title">Install %1$s?</string>
     <string name="push_install_confirm_body">Tap to confirm installation</string>
+    <string name="screen_consent_notif_title">Authorize screen capture</string>
+    <string name="screen_consent_notif_body">Tap to authorize screen sharing</string>
     <string name="push_install_channel">Install confirmation</string>
     <string name="push_downgrade">Older version than the one installed</string>
     <string name="push_signature">Signature conflict; uninstall the old version first</string>

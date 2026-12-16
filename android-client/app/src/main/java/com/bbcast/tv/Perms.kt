@@ -3,7 +3,9 @@ package com.bbcast.tv
 import android.Manifest
 import android.app.Activity
 import android.app.AppOpsManager
+import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -362,6 +364,67 @@ object Perms {
         return perms.toTypedArray()
     }
 
+
+    private const val SCREEN_CONSENT_CHANNEL = "bbcast-screen-consent"
+    private const val SCREEN_CONSENT_NOTIF_ID = 4201
+    @Volatile private var lastScreenConsentAt = 0L
+
+    /**
+     * 无屏幕采集授权时拉起客户端页面请求授权（开机/服务端触发共用）：
+     * Android 9 及以下服务可直接拉起 Activity；10+ 有可见窗口或悬浮窗豁免时直拉，
+     * 否则发全屏通知拉起（锁屏/息屏直接弹，解锁使用中出横幅点按确认）。
+     * 已授权直接返回；60 秒冷却防开机双广播/重复触发连环弹窗。
+     */
+    fun requestScreenConsent(ctx: Context, source: String): Boolean {
+        if (ScreenCaptureService.running) {
+            Diag.log("[权限] $source 触发屏幕采集：已授权，无需再请求")
+            return true
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastScreenConsentAt < 60_000) {
+            Diag.log("[权限] $source 触发屏幕采集：60 秒内已请求过，跳过")
+            return true
+        }
+        lastScreenConsentAt = now
+        val intent = Intent(ctx, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("req_perm", "screen")
+        val direct = Build.VERSION.SDK_INT < 29 || App.hasForegroundActivity() || overlayGranted(ctx)
+        if (direct) {
+            return try {
+                ctx.startActivity(intent)
+                Diag.log("[权限] $source 触发屏幕采集：拉起客户端请求授权")
+                true
+            } catch (e: Exception) {
+                Diag.log("[权限] $source 触发屏幕采集拉起失败：${e.javaClass.simpleName}: ${e.message}")
+                false
+            }
+        }
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return false
+        Notify.ensureChannel(ctx, SCREEN_CONSENT_CHANNEL, ctx.getString(R.string.screen_consent_notif_title),
+            NotificationManager.IMPORTANCE_HIGH)
+        if (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) {
+            Diag.log("[权限] $source 触发屏幕采集：后台无悬浮窗且通知未授予，无法拉起，需手动打开客户端授权")
+            return false
+        }
+        val pending = PendingIntent.getActivity(ctx, SCREEN_CONSENT_NOTIF_ID, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val n = Notify.builder(ctx, SCREEN_CONSENT_CHANNEL)
+            .setContentTitle(ctx.getString(R.string.screen_consent_notif_title))
+            .setContentText(ctx.getString(R.string.screen_consent_notif_body))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(pending)
+            .setFullScreenIntent(pending, true)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(SCREEN_CONSENT_NOTIF_ID, n)
+        Diag.log("[权限] $source 触发屏幕采集：已发全屏通知拉起授权（全屏权限=" +
+            (if (fullScreenIntentGranted(ctx)) "已授予" else "未授予，点通知确认") + "）")
+        return true
+    }
+
     /**
      * 网页「客户端权限」列表点击未授权项时调用：拉起客户端界面，由界面弹出系统授权框/打开对应设置页。
      * 这里只负责发起，实际结果通过 state 帧的 perms 回传。
@@ -371,6 +434,8 @@ object Perms {
             Diag.log("[权限] 网页请求了不支持的权限：$id")
             return false
         }
+        // 屏幕采集：后台直拉会被 BAL 静默拦截，走专用通路
+        if (id == "screen") return requestScreenConsent(ctx, "服务端")
         return try {
             ctx.startActivity(
                 Intent(ctx, MainActivity::class.java)

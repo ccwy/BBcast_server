@@ -487,11 +487,18 @@ class MainActivity : Activity() {
     }
 
     private fun launchScreenShare() {
+        if (ScreenCaptureService.running) { render(); return }
         Diag.log("[权限] 请求屏幕共享授权")
         // 无障碍已开启时自动勾「不再显示」并点「立即开始」；未开启则照常手动确认
         BbAccessibilityService.armScreenConsentAutoClick()
-        val mpm = getSystemService(MediaProjectionManager::class.java)
-        startActivityForResult(mpm.createScreenCaptureIntent(), MP_REQ)
+        try {
+            val mpm = getSystemService(MediaProjectionManager::class.java)
+            startActivityForResult(mpm.createScreenCaptureIntent(), MP_REQ)
+        } catch (e: Exception) {
+            // 拉起失败立即解除武装，不留 20 秒误点窗口
+            BbAccessibilityService.disarmScreenConsentAutoClick()
+            Diag.log("[权限] 拉起屏幕共享授权失败：${e.javaClass.simpleName}: ${e.message}")
+        }
     }
 
     override fun onDestroy() {
