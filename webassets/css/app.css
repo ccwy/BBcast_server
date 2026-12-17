@@ -665,3 +665,5 @@ html.bb-theme-switching *,html.bb-theme-switching *::before,html.bb-theme-switch
 .bb-device-pick-off{flex:0 0 auto;color:var(--bb-muted);font-size:12px}
 /* 自定义文件选择的文件名显示（原生 file input 文案不随页面语言，已隐藏） */
 .bb-file-name{max-width:200px}
+
+@media (min-width:992px){#installMsgBar{flex-direction:row!important;flex-wrap:nowrap;overflow:hidden}#installMsgBar>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
