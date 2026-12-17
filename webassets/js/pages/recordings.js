@@ -19,15 +19,18 @@ const state = {
   ws: null, wsReady: false, audioCtx: null, micStream: null, micNode: null,
   items: [], deviceId: '', permDenied: false, permKnown: false, noticeText: '',
 };
-// 多浏览器共享：本页实例 ID。监听 start/续租登记观看者租约（服务端 TTL 45 秒）；
-// 任一浏览器主动点停止=真停、全部同步停；切设备/关页/WS 断只本地停，不发
-// stop 误停别人，唯一观看者时靠租约过期兜底。对讲独占，先 POST
-// /api/share/talk 占用（409=他人占用）、期间续租、停止释放。
+// 多浏览器共享：本页实例 ID。监听单向：A 开启后 B 打开页面直接同步
+// 接收同一路麦克风，任一浏览器点结束=真停、全部同步结束。对讲多方：
+// A 开启后 B 打开页面直接加入同一场对讲，A/B/设备互通，任一参与者
+// 点结束全场结束。切设备/关页/WS 断只本地退出，不误停别人。
 const viewerId = ((typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 64);
 let recBusyCount = 0; // 本页操作进行中：share/state 轮询不覆盖本页正在操作的状态
 let recOpSeq = 0; // 本页操作序号：轮询请求发出后本页又操作，丢弃该轮询结果
-let talkOwned = false; // 本页持有对讲占用
-let talkOther = false; // 对讲被另一浏览器占用
+let talkJoined = false; // 本页是当前对讲参与者
+let talkRemoteActive = false; // 服务端有对讲进行中（本页可能尚未加入）
+let talkGen = 0; // 当前对讲代次：续租/结束带 gen，迟到指令不复活/不误停新一场
+let talkJoining = false; // 自动加入对讲进行中，轮询不重复加入
+let talkJoinFailedGen = 0; // 该代次自动加入失败/本地退出后不自动重加入，手动点对讲可重试
 let talkRenewTimer = null;
 let listenJoined = false; // 本页已登记为监听观看者（自己开启或接管加入）
 let listenJoinPromise = null;
@@ -151,11 +154,14 @@ async function post(url, body) {
   }));
 }
 
-// 对讲占用/续租/释放：409=他人占用，错误带 status 供调用方区分提示。
-async function postShareTalk(on, deviceId) {
+// 对讲开启/加入/续租/结束/退出：joinOnly 只加入已在进行的对讲，
+// leaveOnly 只退出本人（关页/切设备），on=false 非 leaveOnly 全场结束。
+// 409=加入/续租的那场已结束，错误带 status 供调用方同步停本地。
+async function postShareTalk(on, deviceId, opts = {}) {
   const r = await api('/api/share/talk', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ viewerId, on, deviceId: deviceId || currentDeviceId() }),
+    body: JSON.stringify({ viewerId, on, deviceId: deviceId || currentDeviceId(),
+      joinOnly: !!opts.joinOnly, leaveOnly: !!opts.leaveOnly, gen: opts.gen || 0 }),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || j.ok === false) {
@@ -410,8 +416,10 @@ function ensureAudio() {
   return state.audioCtx;
 }
 
-let playNext = 0;
-function playBuffer(buf) {
+// 多方对讲混音：每路（设备麦克风 + 每位参与者上行）独立排程时钟，
+// WebAudio 同一时刻多路 BufferSource 自然混音；单路时与原来一致。
+const playNextByLane = new Map();
+function playBuffer(buf, lane = 0) {
   const c = ensureAudio();
   if (!c) return;
   // 接管自动播放可能被浏览器自动播放策略挂起（无用户手势）：丢弃帧等
@@ -421,19 +429,37 @@ function playBuffer(buf) {
   src.buffer = buf;
   src.connect(c.destination);
   const now = c.currentTime;
+  let playNext = playNextByLane.get(lane) || 0;
   if (playNext < now + 0.15 || playNext > now + 0.6) playNext = now + 0.15;
   try { src.start(playNext); } catch (_) {}
-  playNext += buf.duration;
+  playNextByLane.set(lane, playNext + buf.duration);
 }
-function playPcm(pcm, sr) {
+function playPcm(pcm, sr, lane = 0) {
   const c = ensureAudio();
   if (!c) return;
   const buf = c.createBuffer(1, pcm.length, sr || 44100);
   const ch = buf.getChannelData(0);
   for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
-  playBuffer(buf);
+  playBuffer(buf, lane);
 }
-const aacDecoder = createAacDecoder(ensureAudio, playBuffer);
+// 每路一个 AAC 解码器：设备麦克风 lane=0，参与者上行 lane=8+slot
+// （帧 flags bit4=浏览器上行、bits1-3=slot），多路交错不串音。
+const aacDecoders = new Map();
+const aacDecoder = {
+  push(frame, sr, lane = 0) {
+    let dec = aacDecoders.get(lane);
+    if (!dec) {
+      dec = createAacDecoder(ensureAudio, buf => playBuffer(buf, lane));
+      aacDecoders.set(lane, dec);
+    }
+    dec.push(frame, sr);
+  },
+  reset() {
+    for (const dec of aacDecoders.values()) dec.reset();
+    aacDecoders.clear();
+    playNextByLane.clear();
+  },
+};
 
 // 实时传输速度计数：对讲/监听数浏览器收发帧字节，服务端录音轮询服务端已接收字节。
 const streamBytes = { rx: 0, tx: 0 };
@@ -476,9 +502,10 @@ function onAudioBinary(u8) {
   if (sr < 8000 || sr > 48000) return;
   const payload = u8.subarray(6);
   if (!payload.byteLength) return;
-  if (u8[1] & 1) { aacDecoder.push(payload.slice(), sr); return; }
+  const lane = (u8[1] >> 1) & 15; // bit4 上行标记 + bits1-3 slot；设备麦克风为 0
+  if (u8[1] & 1) { aacDecoder.push(payload.slice(), sr, lane); return; }
   if (payload.byteLength % 2) return;
-  playPcm(new Int16Array(payload.slice().buffer, 0, payload.byteLength / 2), sr);
+  playPcm(new Int16Array(payload.slice().buffer, 0, payload.byteLength / 2), sr, lane);
 }
 
 // ---------- 客户端麦克风监听 ----------
@@ -487,7 +514,7 @@ async function startListen() {
   if (!state.wsReady) { setMsg(t('rec_ws_not_ready')); return; }
   // 服务端录音中可新点监听加入同一路麦克风（manual join，不打断录音）；
   // 对讲/设备录音独占麦克风时才冲突。
-  if (state.talkOn || state.deviceRecOn || talkOther) { setMsg(t('rec_busy')); return; }
+  if (state.talkOn || state.deviceRecOn || talkRemoteActive) { setMsg(t('rec_busy')); return; }
   beginOp();
   const gen = recDeviceGen;
   const devId = currentDeviceId();
@@ -611,11 +638,11 @@ async function createTalkEncoder() {
 // 网络瞬时失败不处理，下轮续租再试。
 let talkRenewBusy = false;
 let talkAudioRenewAt = 0; // 对讲音频观看者租约下次续租时刻（TTL 45 秒，15 秒续一次）
-// 另一端真停音频后同步停本页对讲：只本地收尾+停设备扬声器+释放
-// 占用，不再发 audio/stop 误杀随后新开的音频。
+// 任一参与者结束对讲后同步停本页：只本地收尾，不再发 audio/stop
+// 误杀随后新开的音频；设备扬声器由结束者 talk_stop 停。
 function syncStopTalk() {
-  if (!state.talkOn) return;
-  if (state.ws && state.wsReady) { try { state.ws.send(JSON.stringify({ type: 'talk_stop' })); } catch (_) {} }
+  if (!state.talkOn && !talkJoined) return;
+  talkRemoteActive = false;
   void stopTalk(true, true);
 }
 function startTalkRenew(devId) {
@@ -623,30 +650,27 @@ function startTalkRenew(devId) {
   const targetDeviceId = devId || currentDeviceId();
   talkAudioRenewAt = Date.now() + 15000;
   talkRenewTimer = setInterval(async () => {
-    // 对讲音频观看者租约续租（joinOnly 不拉起）：不续租 45 秒后
-    // 观看者过期，录音停/兜底会误判无监听；另一端真停音频时续租
-    // 回 started=false，同步停对讲（A 停 B 必停）。
-    if (state.talkOn && talkOwned && Date.now() >= talkAudioRenewAt) {
+    // 对讲音频观看者租约续租（joinOnly 不拉起）：另一端结束对讲时
+    // 续租回 started=false，同步停本页（任一结束全结束）。
+    if (state.talkOn && talkJoined && Date.now() >= talkAudioRenewAt) {
       talkAudioRenewAt = Date.now() + 15000;
       post('/api/audio/start', { source: 'mic', forceWs: true, aac: true, purpose: 'talk', joinOnly: true, viewerId, deviceId: targetDeviceId })
         .then(j => { if (!j || !j.started) syncStopTalk(); })
         .catch(() => {});
     }
-    if (!talkOwned || talkRenewBusy) return;
+    if (!talkJoined || talkRenewBusy) return;
     talkRenewBusy = true;
+    const gen = talkGen;
     try {
-      await postShareTalk(true, targetDeviceId);
-      // 续租在途时本页已停对讲并释放：这次续租可能后到重新占用，立即撤销；
-      // 若已开始新一轮对讲（talkOwned）则只是延长本页占用，不撤销。
-      // 撤销带原 deviceId，切设备后不误放新设备占用。
-      if (!talkOwned) postShareTalk(false, targetDeviceId).catch(() => {});
-    } catch (e) {
-      if (e && e.status === 409) {
-        talkOwned = false; // 已非本页占用，stopTalk 不再释放他人的占用
-        talkOther = true;
-        setMsg(t('rec_busy'));
-        stopTalk(true);
+      // 参与者租约续租带 gen+joinOnly：那场已被任一参与者结束时
+      // 回 409，同步停本页，迟到续租不复活对讲。
+      await postShareTalk(true, targetDeviceId, { joinOnly: true, gen });
+      if (!talkJoined || talkGen !== gen) {
+        // 续租在途本页已退出：撤销这次续租的参与者登记（只退本人）。
+        postShareTalk(false, targetDeviceId, { leaveOnly: true, gen }).catch(() => {});
       }
+    } catch (e) {
+      if (e && e.status === 409) syncStopTalk();
     } finally { talkRenewBusy = false; }
   }, 3000);
 }
@@ -654,89 +678,115 @@ function stopTalkRenew() {
   if (talkRenewTimer) { clearInterval(talkRenewTimer); talkRenewTimer = null; }
 }
 
-async function startTalk() {
+// 开启或加入对讲：joinGen>0 是轮询发现对讲进行中自动加入（B 打开
+// 页面直接加入，joinOnly 不拉起已结束的对讲）；手动点对讲时已有
+// 对讲也加入同一场。加入后 A/B/设备互通：听设备麦克风（音频帧
+// fanout），浏览器麦克风上行经 WS talk_join 绑定参与者分路播放。
+// 加入已有对讲但浏览器麦克风被拒时只听不说，按钮仍可结束全场；
+// 自己开启时麦克风被拒则整场不成立，收尾停音频。
+async function startTalk(joinGen = 0) {
+  if (state.talkOn || talkJoining) return;
   if (!needDevice()) return;
   if (!state.wsReady) { setMsg(t('rec_ws_not_ready')); return; }
-  if (state.listenOn || state.deviceRecOn || state.serverRecOn || talkOther) { setMsg(t('rec_busy')); return; }
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setMsg(t('rec_mic_unsupported'));
-    return;
-  }
+  if (state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy')); return; }
+  talkJoining = true;
   beginOp();
   const gen = recDeviceGen;
   const devId = currentDeviceId();
+  let joinedExisting = !!joinGen;
+  let startedAudioAlone = false;
   setMsg(t('rec_talk_starting'));
   try {
-    // 对讲独占：先占用再开麦克风，409=另一浏览器正在对讲
-    try {
-      await postShareTalk(true, devId);
-    } catch (e) {
-      if (e && e.status === 409) {
-        if (!recStale(gen)) {
-          talkOther = true;
-          syncMicButtons();
-          setMsg(e.message && !/^HTTP /.test(e.message) ? e.message : t('rec_busy'));
-        }
-        return;
-      }
-      throw e;
-    }
-    if (recStale(gen)) { // 占用在途切设备：释放旧设备占用，不装到新设备
-      try { await postShareTalk(false, devId); } catch (_) {}
+    const lease = await postShareTalk(true, devId, joinGen ? { joinOnly: true, gen: joinGen } : {});
+    if (recStale(gen)) { // 加入在途切设备：只退本人，不装到新设备
+      try { await postShareTalk(false, devId, { leaveOnly: true, gen: lease.gen }); } catch (_) {}
       return;
     }
-    talkOwned = true;
-    startTalkRenew(devId); // 授权弹窗期间也续租，避免占用过期被抢
-    const j = await post('/api/audio/start', { source: 'mic', forceWs: true, aac: true, purpose: 'talk', viewerId, deviceId: devId });
+    talkGen = lease.gen || 0;
+    talkJoined = true;
+    talkRemoteActive = true;
+    joinedExisting = joinedExisting || (lease.participants || 1) > 1;
+    if (state.ws && state.wsReady) {
+      try { state.ws.send(JSON.stringify({ type: 'talk_join', viewerId })); } catch (_) {}
+    }
+    startTalkRenew(devId); // 授权弹窗期间也续租，避免参与者租约过期
+    const j = await post('/api/audio/start', { source: 'mic', forceWs: true, aac: true, purpose: 'talk', joinOnly: joinedExisting, viewerId, deviceId: devId });
     if (!j.started) throw new Error(j.reason || t('rec_mic_start_fail'));
+    startedAudioAlone = !joinedExisting;
     ensureAudio();
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
-    if (recStale(gen)) { // 授权在途切设备：关浏览器麦克风并释放旧占用，不复活对讲
-      try { stream.getTracks().forEach(x => x.stop()); } catch (_) {}
+    // 监听中转入对讲：同一路麦克风，本地清监听态不发 audio/stop。
+    if (state.listenOn) {
+      state.listenOn = false;
+      listenJoined = false; listenEpoch++;
+      setButton($('#recListen'), false, t('rec_listen'));
+    }
+    let stream = null;
+    let micError = null;
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+      } catch (e) { micError = e; }
+    } else {
+      micError = new Error(t('rec_mic_unsupported'));
+    }
+    if (recStale(gen)) { // 授权在途切设备：关浏览器麦克风并只退本人
+      try { stream && stream.getTracks().forEach(x => x.stop()); } catch (_) {}
       await stopTalk(true, true);
       return;
     }
-    state.micStream = stream;
-    const c = ensureAudio();
-    const src = c.createMediaStreamSource(stream);
-    const node = c.createScriptProcessor(4096, 1, 1);
-    const mute = c.createGain();
-    mute.gain.value = 0;
-    state.aacEncoder = await createTalkEncoder();
-    node.onaudioprocess = e => {
-      if (!state.talkOn || !state.wsReady || !state.ws) return;
-      if (state.aacEncoder) {
-        state.aacEncoder.encode(e.inputBuffer.getChannelData(0), c.sampleRate);
-      } else {
-        const pcm = pcm16Bytes(e.inputBuffer.getChannelData(0), c.sampleRate, 44100);
-        streamBytes.tx += pcm.byteLength + 6;
-        state.ws.sendBinary(audioFrame(pcm, 44100, 0));
-      }
-    };
-    src.connect(node); node.connect(mute); mute.connect(c.destination);
-    state.micNode = { src, node, mute };
+    if (!talkJoined) throw new Error(t('rec_busy')); // 授权期间对讲已结束，不复活
+    if (micError && !joinedExisting) throw micError;
+    if (stream) {
+      state.micStream = stream;
+      const c = ensureAudio();
+      const src = c.createMediaStreamSource(stream);
+      const node = c.createScriptProcessor(4096, 1, 1);
+      const mute = c.createGain();
+      mute.gain.value = 0;
+      state.aacEncoder = await createTalkEncoder();
+      node.onaudioprocess = e => {
+        if (!state.talkOn || !state.wsReady || !state.ws) return;
+        if (state.aacEncoder) {
+          state.aacEncoder.encode(e.inputBuffer.getChannelData(0), c.sampleRate);
+        } else {
+          const pcm = pcm16Bytes(e.inputBuffer.getChannelData(0), c.sampleRate, 44100);
+          streamBytes.tx += pcm.byteLength + 6;
+          state.ws.sendBinary(audioFrame(pcm, 44100, 0));
+        }
+      };
+      src.connect(node); node.connect(mute); mute.connect(c.destination);
+      state.micNode = { src, node, mute };
+    }
     if (recStale(gen)) { await stopTalk(true, true); return; }
-    if (!talkOwned) throw new Error(t('rec_busy')); // 授权期间占用已丢失，不复活对讲
     resetStreamSpeed();
     state.talkOn = true;
     setButton($('#recTalk'), true, t('rec_talk_stop'));
     setStatus('rec_status_talk');
-    setMsg(t('rec_talk_hint'));
+    setMsg(micError ? t('rec_perm_tip') : t('rec_talk_hint'));
   } catch (e) {
-    await stopTalk(true, true); // 启动失败只本地收尾+释放对讲占用，不发 audio/stop 真停别人监听
-    if (!recStale(gen)) showRecError(e);
-  } finally { endOp(); }
+    const ended = e && e.status === 409;
+    if (startedAudioAlone) { try { await post('/api/audio/stop', { viewerId, deviceId: devId }); } catch (_) {} }
+    await stopTalk(true, true); // 只退本人，不误停其他参与者
+    if (ended) talkRemoteActive = false;
+    else if (joinGen) talkJoinFailedGen = joinGen; // 自动加入失败不每轮重试，手动可再点
+    if (!recStale(gen) && !ended) showRecError(e);
+  } finally { talkJoining = false; endOp(); }
 }
 
 async function stopTalk(silent = false, localOnly = false) {
   const gen = recDeviceGen;
   const targetDeviceId = shareDeviceId || currentDeviceId();
+  const talkGenAtStop = talkGen;
+  const wasJoined = talkJoined;
   listenStopping = true; // 停对讲期间不发监听续租 start，避免与 audio/stop 交叉
   beginOp();
   try {
     state.talkOn = false;
+    talkJoined = false;
+    talkGen = 0;
+    if (localOnly && talkGenAtStop) talkJoinFailedGen = talkGenAtStop;
     stopTalkRenew();
     aacDecoder.reset();
     if (state.aacEncoder) { try { state.aacEncoder.close(); } catch (_) {} state.aacEncoder = null; }
@@ -748,16 +798,19 @@ async function stopTalk(silent = false, localOnly = false) {
       try { state.micStream.getTracks().forEach(x => x.stop()); } catch (_) {}
       state.micStream = null;
     }
-    // localOnly（切设备/WS 断/启动失败）不发 talk_stop/audio/stop：WS 已绑
-    // 新设备或 stop 是真停，都会误停别人；只释放对讲独占租约（带旧 deviceId）。
-    // WS talk_stop 只在未切设备时发：WS 已绑新设备时发出去会误停新设备对讲。
-    if (!localOnly && !recStale(gen) && state.ws && state.wsReady) state.ws.send(JSON.stringify({ type: 'talk_stop' }));
-    if (!localOnly) { try { await post('/api/audio/stop', { viewerId, deviceId: targetDeviceId }); } catch (_) {} }
-    // 音频停稳后再释放占用，避免他人抢占时与本页停麦克风交叉；
-    // 释放带入口锁定的旧 deviceId，切设备后也不误放新设备占用。
-    if (talkOwned) {
-      talkOwned = false;
-      try { await postShareTalk(false, targetDeviceId); } catch (_) {}
+    if (!localOnly) {
+      // 任一参与者点结束=全场结束：停设备扬声器、真停设备麦克风、
+      // 清整场参与者租约（带 gen，迟到结束不误停新一场）；其他
+      // 浏览器轮询/续租发现已结束同步停。WS talk_stop 只在未切
+      // 设备时发，WS 已绑新设备时发出去会误停新设备扬声器。
+      talkRemoteActive = false;
+      if (!recStale(gen) && state.ws && state.wsReady) state.ws.send(JSON.stringify({ type: 'talk_stop' }));
+      try { await post('/api/audio/stop', { viewerId, deviceId: targetDeviceId }); } catch (_) {}
+      try { await postShareTalk(false, targetDeviceId, { gen: talkGenAtStop }); } catch (_) {}
+    } else if (wasJoined) {
+      // localOnly（切设备/关页/WS 断/同步停）只退本人参与者，
+      // 不停设备麦克风/扬声器，其他参与者继续对讲。
+      try { await postShareTalk(false, targetDeviceId, { leaveOnly: true, gen: talkGenAtStop }); } catch (_) {}
     }
     if (recStale(gen)) return; // 停止在途切设备：旧收尾不覆盖新设备按钮/状态
     setButton($('#recTalk'), false, t('rec_talk'));
@@ -772,7 +825,7 @@ async function stopTalk(silent = false, localOnly = false) {
 // ---------- 设备端 / 服务端录音 ----------
 async function startDeviceRec() {
   if (!needDevice()) return;
-  if (state.talkOn || state.listenOn || state.serverRecOn || talkOther) { setMsg(t('rec_busy')); return; }
+  if (state.talkOn || state.listenOn || state.serverRecOn || talkRemoteActive) { setMsg(t('rec_busy')); return; }
   const name = '设备录音-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
   beginOp();
   const gen = recDeviceGen;
@@ -848,7 +901,7 @@ async function startServerRec() {
   if (!needDevice()) return;
   // 监听中可开服务端录音：服务端把 AAC 切 PCM 后共用同一路麦克风，
   // 监听不中断、录音不空录；对讲/设备录音独占时才冲突。
-  if (state.talkOn || state.deviceRecOn || talkOther) { setMsg(t('rec_busy')); return; }
+  if (state.talkOn || state.deviceRecOn || talkRemoteActive) { setMsg(t('rec_busy')); return; }
   const name = '服务端录音-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
   beginOp();
   const gen = recDeviceGen;
@@ -895,12 +948,13 @@ async function stopServerRec() {
   }
 }
 
-// ---------- 多浏览器共享：接管监听/录音，同步另一端开停与对讲占用 ----------
-// 音频帧已由服务端 fanout 给全部录音页，接管监听只置 listenOn 播放并登记
-// 观看者，不重启设备麦克风；任一端主动停止=真停，audio.active=false 时
-// 本页必须同步停监听/按钮回未开启（leftAudioShare 只挡接管、不挡同步停）。
-// 录音是全局单份：接管后可停，
-// 另一端停后本页同步关并刷新列表。对讲独占：他人占用时四钮禁用。
+// ---------- 多浏览器共享：监听同步接收、对讲多方加入、录音同步 ----------
+// 监听单向：音频帧已由服务端 fanout 给全部录音页，A 开启后 B 打开
+// 页面直接同步接收（置 listenOn 播放并登记观看者，不重启设备麦克风），
+// 任一端点结束=真停，audio.active=false 时全部同步结束。
+// 对讲多方：talk.active 时 B 直接加入同一场（startTalk joinOnly），
+// A/B/设备互通，任一参与者结束 talk.active=false 全部同步结束。
+// 录音是全局单份：接管后可停，另一端停后本页同步关并刷新列表。
 // 本页操作中（recBusyCount>0）或轮询在途时本页又操作（recOpSeq 变化）
 // 都丢弃本轮结果，下轮再同步，避免覆盖本页正在操作的状态。
 function joinListen() {
@@ -955,13 +1009,18 @@ function applyShareState(d, deviceChanged = false) {
   if (audio.active || talk.active || rec.serverActive || rec.deviceActive) {
     state.permKnown = true; state.permDenied = false; // 麦克风已在采集即权限已授予
   }
-  const other = !!talk.active && !state.talkOn && !talkOwned;
-  if (other !== talkOther) {
-    talkOther = other;
-    const idle = !state.listenOn && !state.serverRecOn && !state.deviceRecOn;
-    if (other && idle) setMsg(t('rec_busy'));
-    else if (!other && idle && ($('#recMsg') || {}).textContent === t('rec_busy')) setMsg('');
+  talkRemoteActive = !!talk.active;
+  if (!talk.active) talkJoinFailedGen = 0;
+  // 对讲进行中本页未加入：直接加入同一场（监听中转入对讲，同一路
+  // 麦克风）；录音进行中不加入（服务端也冲突拦截）。自动加入失败
+  // 的代次不每轮重试，手动点对讲按钮可重试加入。
+  if (talk.active && !state.talkOn && !talkJoined && !talkJoining &&
+      talk.gen && talk.gen !== talkJoinFailedGen && state.wsReady &&
+      !state.serverRecOn && !state.deviceRecOn) {
+    void startTalk(talk.gen);
   }
+  // 任一参与者已结束对讲：本页同步结束（不只靠音频停/续租失败）。
+  if (!talk.active && (state.talkOn || talkJoined)) syncStopTalk();
   // 服务端录音接管/同步：进度由 refreshStreamSpeed 轮询 progress 显示，
   // 这里再用 share 的 serverReceived 兜底刷新一次状态行。
   if (rec.serverActive && !state.serverRecOn) {
@@ -1012,9 +1071,9 @@ function applyShareState(d, deviceChanged = false) {
     setButton($('#recListen'), false, t('rec_listen'));
     syncStatus();
   }
-  // 监听接管/同步：对讲占用或录音进行中的 audio.active 是同一路麦克风，
-  // 不再叠加自动监听，避免重复加入打扰对讲/录音会话。
-  if (audio.active && !state.listenOn && !state.talkOn && !talkOther &&
+  // 监听同步接收：对讲/录音进行中的 audio.active 是同一路麦克风，
+  // 不叠加自动监听（对讲走上面加入对讲，录音只同步录音态）。
+  if (audio.active && !state.listenOn && !state.talkOn && !talkRemoteActive &&
       !state.serverRecOn && !state.deviceRecOn && !leftAudioShare) {
     state.listenOn = true;
     ensureAudio();
@@ -1034,7 +1093,7 @@ function applyShareState(d, deviceChanged = false) {
       if (!state.serverRecOn && !state.deviceRecOn) setMsg('');
     }
   }
-  if (audio.active && state.listenOn && !state.talkOn && !talkOther) joinListen(); // 加入失败/WS 后连上时补登记
+  if (audio.active && state.listenOn && !state.talkOn && !talkRemoteActive) joinListen(); // 加入失败/WS 后连上时补登记
   syncMicButtons();
 }
 
@@ -1052,7 +1111,9 @@ async function pollShareState() {
       shareDeviceId = devId;
       leftAudioShare = false;
       listenJoined = false; listenEpoch++;
-      talkOther = false;
+      talkRemoteActive = false;
+      talkGen = 0;
+      talkJoinFailedGen = 0;
     }
     applyShareState(j.data || j, deviceChanged); // 兼容 {ok,data:{...}} 与扁平结构
   } catch (_) {
@@ -1070,15 +1131,18 @@ function syncMicButtons() {
   const usable = !!(dev && dev.online) && state.permKnown && !state.permDenied;
   for (const [sel, on] of map) {
     const el = $(sel);
-    // 对讲被另一浏览器占用：本页无开启项时四钮全禁用（麦克风独占中），
-    // 本页已有开启项（如监听中他人开始对讲）时保留其停止按钮。
-    // 监听与服务端录音可共存（同一路麦克风，服务端切 PCM 录音）：
-    // 监听中可开服务端录音、录音中可新点监听加入，其余仍互斥。
     if (!el) continue;
     if (on) { el.disabled = el.id === 'recDevice' && state.deviceRecStopping; continue; }
+    // 对讲进行中本页未加入（自动加入失败/进行中）：对讲钮可点手动
+    // 加入，其余钮禁用（麦克风已在对讲）；监听中可点对讲转入对讲。
+    // 监听与服务端录音可共存（同一路麦克风，服务端切 PCM 录音）。
+    if (el.id === 'recTalk') {
+      el.disabled = !usable || state.deviceRecOn || state.serverRecOn;
+      continue;
+    }
     const coexist = (el.id === 'recListen' && state.serverRecOn && !state.talkOn && !state.deviceRecOn) ||
       (el.id === 'recServer' && state.listenOn && !state.talkOn && !state.deviceRecOn);
-    el.disabled = ((anyOn && !coexist) || !usable || talkOther);
+    el.disabled = ((anyOn && !coexist) || !usable || talkRemoteActive);
   }
 }
 
@@ -1093,7 +1157,7 @@ function setButton(el, on, label) {
 
 function bind() {
   // 本页操作进行中忽略重复点击（如对讲授权弹窗期间再点开始）
-  $('#recTalk').onclick = () => { if (!recBusyCount) state.talkOn ? stopTalk() : startTalk(); };
+  $('#recTalk').onclick = () => { if (!recBusyCount) { talkJoinFailedGen = 0; state.talkOn ? stopTalk() : startTalk(); } };
   $('#recListen').onclick = () => { if (!recBusyCount) state.listenOn ? stopListen() : startListen(); };
   $('#recDevice').onclick = () => { if (!recBusyCount) state.deviceRecOn ? stopDeviceRec() : startDeviceRec(); };
   $('#recServer').onclick = () => { if (!recBusyCount) state.serverRecOn ? stopServerRec() : startServerRec(); };
@@ -1112,17 +1176,19 @@ function bind() {
     listenStopping = false;
     // 切设备只本地停播放/清状态，不发 audio/stop：stop 是真停，会误停旧
     // 设备上其他浏览器正在听的麦克风/对讲；唯一观看者也靠租约过期兜底。
-    // 对讲独占租约带旧 deviceId 释放（shareDeviceId 轮询同步前仍是旧设备）。
+    // 对讲参与者只退本人带旧 deviceId（shareDeviceId 轮询同步前仍是旧设备）。
     // 新设备监听/录音/对讲占用由 share/state 轮询接管同步；操作计数挡住
     // 轮询在本地清理完成前把新状态同步进来又被清掉。
-    if (state.talkOn || talkOwned) await stopTalk(true, true);
+    if (state.talkOn || talkJoined) await stopTalk(true, true);
     if (state.listenOn || listenJoined) await stopListen(true, true);
     state.deviceRecOn = false;
     state.deviceRecStopping = false;
     state.serverRecOn = false;
     state.permKnown = false; state.permDenied = false;
     leftAudioShare = false;
-    talkOther = false;
+    talkRemoteActive = false;
+    talkGen = 0;
+    talkJoinFailedGen = 0;
     setButton($('#recDevice'), false, t('rec_device'));
     setButton($('#recServer'), false, t('rec_server'));
     setButton($('#recListen'), false, t('rec_listen'));
@@ -1181,7 +1247,7 @@ async function main() {
   setInterval(refreshStreamSpeed, 500);
   state.ws = createSocket({
   page: 'recordings',
-    onOpen: () => { state.wsReady = true; },
+    onOpen: () => { state.wsReady = true; talkJoinFailedGen = 0; void pollShareState(); },
     onClose: () => { state.wsReady = false; if (state.talkOn) stopTalk(true, true); if (state.listenOn) stopListen(true, true); },
     onMessage: m => {
       if (m instanceof ArrayBuffer) { onAudioBinary(new Uint8Array(m)); return; }
@@ -1192,12 +1258,9 @@ async function main() {
     },
   });
   window.addEventListener('beforeunload', () => {
-    if (state.talkOn && state.ws && state.wsReady) {
-      try { state.ws.send(JSON.stringify({ type: 'talk_stop' })); } catch (_) {}
-    }
-    // 关页不发 audio/stop：主动点停止才真停，离开靠观看者租约过期兜底，
-    // 不误停其他浏览器；对讲独占租约释放带当前 deviceId。
-    if (talkOwned) beaconJSON('/api/share/talk', { viewerId, on: false, deviceId: shareDeviceId || currentDeviceId() });
+    // 关页只退出本人：不发 audio/stop/talk_stop，主动点结束才全结束，
+    // 不误停其他浏览器正在听的监听/正在进行的对讲。
+    if (talkJoined) beaconJSON('/api/share/talk', { viewerId, on: false, leaveOnly: true, gen: talkGen, deviceId: shareDeviceId || currentDeviceId() });
   });
 }
 

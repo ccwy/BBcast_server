@@ -379,7 +379,7 @@ func TestMicArbitrationConflicts(t *testing.T) {
 	s.noteCaptureOpViewer("t1", "d1", "audio_stop", true, true, nil, "viewer-a")
 
 	// 对讲占用中开设备/服务端录音：409。
-	if _, conflict := s.talkSet("t1", "d1", "viewer-a", true); conflict {
+	if res := s.talkSet("t1", "d1", "viewer-a", talkReq{On: true}); !res.Active {
 		t.Fatal("对讲占用应成功")
 	}
 	if rec := recStart(`{"mode":"device"}`); rec.Code != http.StatusConflict {
@@ -388,7 +388,7 @@ func TestMicArbitrationConflicts(t *testing.T) {
 	if rec := recStart(`{"mode":"server"}`); rec.Code != http.StatusConflict {
 		t.Fatalf("对讲中服务端录音应 409: %d %s", rec.Code, rec.Body.String())
 	}
-	s.talkSet("t1", "d1", "viewer-a", false)
+	s.talkSet("t1", "d1", "viewer-a", talkReq{})
 
 	// 设备录音中：双开设备录音/服务端录音/麦克风监听/对讲全 409 不转发。
 	if rec := recStart(`{"mode":"device"}`); rec.Code != http.StatusOK || dev.count("rec_start") != 1 {

@@ -137,6 +137,9 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		}
 	}
 
+	// 对讲上行绑定：前端加入对讲后发 talk_join 带 viewerId，本连接
+	// 上行帧才转发并按参与者 slot 分路；未加入/已结束的帧丢弃。
+	talkViewer := ""
 	for {
 		mt, raw, err := conn.ReadMessage()
 		if err != nil {
@@ -153,7 +156,24 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			if !ok || f.Kind != hub.MediaKindAudio {
 				continue
 			}
-			s.H.TrySendBinary(deviceID, raw)
+			// 多人对讲上行分路：只有当前参与者的帧转发，flags bits1-3
+			// 写参与者 slot，设备端分路解码播放不串音；任一端结束
+			// 对讲后迟到帧在此丢弃，不再播到设备扬声器。
+			slot, participant := s.talkSlot(sess.TenantID, deviceID, talkViewer)
+			if !participant {
+				continue
+			}
+			frame := make([]byte, len(raw))
+			copy(frame, raw)
+			frame[1] = (frame[1] & 1) | byte(slot<<1)
+			s.H.TrySendBinary(deviceID, frame)
+			// 多方互通：同一帧内存中转给其他参与者浏览器（不落盘），
+			// flags bit4 标记浏览器上行，与设备麦克风下行分路解码；
+			// 排除发送者防自听。A/B/设备三方都能听到彼此。
+			peer := make([]byte, len(frame))
+			copy(peer, frame)
+			peer[1] |= 1 << 4
+			s.H.FanoutTalkAudio(sess.TenantID, deviceID, peer, b)
 			continue
 		}
 		var m map[string]any
@@ -272,6 +292,11 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			if err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_" + op, "args": map[string]any{}}); err == nil || op == "stop" {
 				s.St.SetLocating(deviceID, op == "start")
 			}
+		case "talk_join":
+			// 绑定本连接为对讲参与者上行通道；是否真参与由 talkSlot
+			// 逐帧校验租约，这里只记 viewerId（超长视为无绑定）。
+			viewer, _ := m["viewerId"].(string)
+			talkViewer = validViewerID(viewer)
 		case "talk_stop":
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_play_stop", "args": map[string]any{}})
 		case "rtc_offer", "rtc_restart", "rtc_ice", "rtc_cancel":

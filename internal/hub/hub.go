@@ -672,6 +672,18 @@ func (h *Hub) FanoutBinaryFrame(tenant, deviceID string, raw []byte) {
 	}
 }
 
+// FanoutTalkAudio 多方对讲内存中转：把一位参与者的上行音频帧转发给
+// 同设备其他录音页浏览器（排除发送者防自听），与下发设备同一帧在
+// 内存里转发、不落盘；各浏览器按帧 flags slot 分路解码混音播放。
+func (h *Hub) FanoutTalkAudio(tenant, deviceID string, raw []byte, exclude *Browser) {
+	for _, b := range h.fanoutTargetsPages(tenant, deviceID, "recordings") {
+		if b == exclude {
+			continue
+		}
+		b.TrySendBinary(raw)
+	}
+}
+
 // SendBinary 把二进制帧下发给设备（浏览器→设备实时对讲）。
 func (h *Hub) SendBinary(deviceID string, raw []byte) error {
 	d, ok := h.Get(deviceID)

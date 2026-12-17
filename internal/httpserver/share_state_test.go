@@ -64,7 +64,9 @@ type shareStateResponse struct {
 		Viewers int  `json:"viewers"`
 	} `json:"audio"`
 	Talk struct {
-		Active bool `json:"active"`
+		Active       bool   `json:"active"`
+		Gen          uint64 `json:"gen"`
+		Participants int    `json:"participants"`
 	} `json:"talk"`
 	Recording struct {
 		ServerActive   bool   `json:"serverActive"`
@@ -97,8 +99,10 @@ func getShareState(t *testing.T, s *Server, sess *auth.Session) shareStateRespon
 	return out
 }
 
-// 对讲互斥：他人占用 409、续租成功、非占用者释放不踢租约、过期后可接管。
-func TestShareTalkMutexLease(t *testing.T) {
+// 对讲共享：A 开启 B 直接加入同一场（同 gen、参与者 2、分路不同），
+// 任一参与者结束全场结束，迟到续租/加入不复活，leaveOnly 只退本人，
+// 全员租约过期整场消失，过期后可开新一场（新 gen）。
+func TestShareTalkSharedLease(t *testing.T) {
 	s, _, sess := shareTestServer(t)
 	now := time.Now()
 	s.share().now = func() time.Time { return now }
@@ -108,45 +112,92 @@ func TestShareTalkMutexLease(t *testing.T) {
 		s.handleShareTalk(rec, httptest.NewRequest(http.MethodPost, "/api/share/talk", strings.NewReader(body)), sess)
 		return rec
 	}
-	if rec := post(`{"viewerId":"viewer-a","on":true}`); rec.Code != http.StatusOK {
-		t.Fatalf("首次占用应成功: %d %s", rec.Code, rec.Body.String())
+	decode := func(rec *httptest.ResponseRecorder) (gen uint64, participants int) {
+		var out struct {
+			Gen          uint64 `json:"gen"`
+			Participants int    `json:"participants"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("talk 响应解码: %v %s", err, rec.Body.String())
+		}
+		return out.Gen, out.Participants
 	}
-	if rec := post(`{"viewerId":"viewer-b","on":true}`); rec.Code != http.StatusConflict {
-		t.Fatalf("他人占用应 409: %d %s", rec.Code, rec.Body.String())
+	// A 开启，B 打开页面 joinOnly 直接加入同一场。
+	rec := post(`{"viewerId":"viewer-a","on":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("A 开启对讲应成功: %d %s", rec.Code, rec.Body.String())
 	}
-	now = now.Add(6 * time.Second)
-	if rec := post(`{"viewerId":"viewer-a","on":true}`); rec.Code != http.StatusOK {
-		t.Fatalf("占用者续租应成功: %d %s", rec.Code, rec.Body.String())
+	genA, n := decode(rec)
+	if genA == 0 || n != 1 {
+		t.Fatalf("A 开启 gen/participants 应为非0/1: gen=%d n=%d", genA, n)
 	}
-	// 续租后又过 6 秒（距首次 12 秒）：租约仍有效，他人仍冲突。
-	now = now.Add(6 * time.Second)
-	if rec := post(`{"viewerId":"viewer-b","on":true}`); rec.Code != http.StatusConflict {
-		t.Fatalf("续租后租约应仍有效: %d %s", rec.Code, rec.Body.String())
+	rec = post(`{"viewerId":"viewer-b","on":true,"joinOnly":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("B 加入对讲应成功: %d %s", rec.Code, rec.Body.String())
 	}
-	// 非占用者释放：冲突且不踢掉租约。
-	if rec := post(`{"viewerId":"viewer-b","on":false}`); rec.Code != http.StatusConflict {
-		t.Fatalf("非占用者释放应 409: %d %s", rec.Code, rec.Body.String())
+	if genB, n := decode(rec); genB != genA || n != 2 {
+		t.Fatalf("B 应加入同一场: genA=%d genB=%d n=%d", genA, genB, n)
+	}
+	// 上行分路不同且都是参与者；非参与者无分路。
+	slotA, okA := s.talkSlot("t1", "d1", "viewer-a")
+	slotB, okB := s.talkSlot("t1", "d1", "viewer-b")
+	if !okA || !okB || slotA == slotB {
+		t.Fatalf("A/B 上行分路应不同: a=%d/%v b=%d/%v", slotA, okA, slotB, okB)
+	}
+	if _, ok := s.talkSlot("t1", "d1", "viewer-c"); ok {
+		t.Fatal("非参与者不应有上行分路")
 	}
 	if st := getShareState(t, s, sess); !st.Talk.Active {
-		t.Fatal("对讲占用中 state.talk.active 应为 true")
+		t.Fatal("对讲中 state.talk.active 应为 true")
 	}
-	// 占用者释放后他人可占用；过期后也可接管。
-	if rec := post(`{"viewerId":"viewer-a","on":false}`); rec.Code != http.StatusOK {
-		t.Fatalf("占用者释放应成功: %d %s", rec.Code, rec.Body.String())
+	// B 关页 leaveOnly 只退本人，A 仍在对讲。
+	if rec := post(`{"viewerId":"viewer-b","on":false,"leaveOnly":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("B leaveOnly 应成功: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := post(`{"viewerId":"viewer-b","on":true}`); rec.Code != http.StatusOK {
-		t.Fatalf("释放后他人占用应成功: %d %s", rec.Code, rec.Body.String())
+	if st := getShareState(t, s, sess); !st.Talk.Active {
+		t.Fatal("B 退出后 A 对讲应仍 active")
 	}
+	// B 重新加入后点结束：全场结束，A 迟到续租 409 不复活。
+	if rec := post(`{"viewerId":"viewer-b","on":true,"joinOnly":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("B 重新加入应成功: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := post(`{"viewerId":"viewer-b","on":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("B 结束对讲应成功: %d %s", rec.Code, rec.Body.String())
+	}
+	if st := getShareState(t, s, sess); st.Talk.Active {
+		t.Fatal("任一参与者结束应全场结束")
+	}
+	if rec := post(`{"viewerId":"viewer-a","on":true,"joinOnly":true,"gen":` + jsonNumber(genA) + `}`); rec.Code != http.StatusConflict {
+		t.Fatalf("已结束对讲迟到续租应 409 不复活: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := post(`{"viewerId":"viewer-c","on":true,"joinOnly":true}`); rec.Code != http.StatusConflict {
+		t.Fatalf("无对讲时 joinOnly 应 409 不拉起: %d %s", rec.Code, rec.Body.String())
+	}
+	// A 开新一场（新 gen）；上一场迟到结束不误停新一场。
+	rec = post(`{"viewerId":"viewer-a","on":true}`)
+	gen2, _ := decode(rec)
+	if rec.Code != http.StatusOK || gen2 == genA {
+		t.Fatalf("新一场应新 gen: code=%d gen=%d old=%d", rec.Code, gen2, genA)
+	}
+	if rec := post(`{"viewerId":"viewer-b","on":false,"gen":` + jsonNumber(genA) + `}`); rec.Code != http.StatusOK {
+		t.Fatalf("迟到结束应回成功但不误停: %d %s", rec.Code, rec.Body.String())
+	}
+	if st := getShareState(t, s, sess); !st.Talk.Active {
+		t.Fatal("上一场迟到结束不应误停新一场")
+	}
+	// 全员租约过期整场消失。
 	now = now.Add(talkLeaseTTL + time.Second)
 	if st := getShareState(t, s, sess); st.Talk.Active {
-		t.Fatal("租约过期后 talk.active 应为 false")
-	}
-	if rec := post(`{"viewerId":"viewer-a","on":true}`); rec.Code != http.StatusOK {
-		t.Fatalf("过期后接管应成功: %d %s", rec.Code, rec.Body.String())
+		t.Fatal("租约全过期后 talk.active 应为 false")
 	}
 	if rec := post(`{"on":true}`); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("缺 viewerId 应 422: %d %s", rec.Code, rec.Body.String())
 	}
+}
+
+func jsonNumber(v uint64) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }
 
 // fakeShareDevice 注册一台假设备：记录收到的 op 并一律回成功。

@@ -6,35 +6,43 @@ import java.nio.ByteBuffer
 
 /**
  * 实时对讲下行：浏览器 AAC-LC 裸帧（WebCodecs 编码）→ MediaCodec 解码 → PCM 写扬声器。
+ * 多方对讲按 slot 分路解码（媒体帧 flags bits1-3）：每位参与者一条
+ * AAC 流一个解码器，多路帧交错到达不串音；解出 PCM 按同 slot 播放。
  * 浏览器不支持 WebCodecs 编码时仍发 PCM，走 [AudioPlayer] 直写，不经这里。
  */
 object AacTalkDecoder {
-    private var codec: MediaCodec? = null
-    private var sampleRate = 0
-    private var ptsUs = 0L
+    private class Lane {
+        var codec: MediaCodec? = null
+        var sampleRate = 0
+        var ptsUs = 0L
+    }
+
+    private val lanes = HashMap<Int, Lane>()
 
     @Synchronized
-    fun write(frame: ByteArray, sr: Int) {
+    fun write(frame: ByteArray, sr: Int, slot: Int = 0) {
         if (frame.isEmpty()) return
-        val c = ensure(sr) ?: return
+        val lane = lanes.getOrPut(slot) { Lane() }
+        val c = ensure(lane, sr, slot) ?: return
         try {
             var idx = c.dequeueInputBuffer(20_000)
-            if (idx < 0) { drain(c); idx = c.dequeueInputBuffer(20_000) }
+            if (idx < 0) { drain(lane, slot); idx = c.dequeueInputBuffer(20_000) }
             if (idx < 0) return
             val buf = c.getInputBuffer(idx) ?: return
             buf.clear()
             buf.put(frame, 0, minOf(frame.size, buf.capacity()))
-            c.queueInputBuffer(idx, 0, minOf(frame.size, buf.capacity()), ptsUs, 0)
-            ptsUs += 1024L * 1_000_000L / sr
+            c.queueInputBuffer(idx, 0, minOf(frame.size, buf.capacity()), lane.ptsUs, 0)
+            lane.ptsUs += 1024L * 1_000_000L / sr
         } catch (e: Exception) {
-            Diag.log("[通话] AAC 解码喂帧失败：${e.message}")
-            stopLocked()
+            Diag.log("[通话] AAC 解码喂帧失败 slot=$slot：${e.message}")
+            stopLaneLocked(lane)
             return
         }
-        drain(c)
+        drain(lane, slot)
     }
 
-    private fun drain(c: MediaCodec) {
+    private fun drain(lane: Lane, slot: Int) {
+        val c = lane.codec ?: return
         val info = MediaCodec.BufferInfo()
         while (true) {
             val idx = try { c.dequeueOutputBuffer(info, 0) } catch (_: Exception) { return }
@@ -46,7 +54,7 @@ object AacTalkDecoder {
                     buf.limit(info.offset + info.size)
                     val pcm = ByteArray(info.size)
                     buf.get(pcm)
-                    AudioPlayer.write(pcm, sampleRate)
+                    AudioPlayer.write(pcm, lane.sampleRate, slot)
                 }
             } catch (_: Exception) {
             } finally {
@@ -55,10 +63,10 @@ object AacTalkDecoder {
         }
     }
 
-    private fun ensure(sr: Int): MediaCodec? {
-        val old = codec
-        if (old != null && sampleRate == sr) return old
-        stopLocked()
+    private fun ensure(lane: Lane, sr: Int, slot: Int): MediaCodec? {
+        val old = lane.codec
+        if (old != null && lane.sampleRate == sr) return old
+        stopLaneLocked(lane)
         val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sr, 1)
         // csd-0 = AudioSpecificConfig：AAC-LC + 采样率索引 + 单声道
         val idx = when (sr) {
@@ -76,24 +84,28 @@ object AacTalkDecoder {
         } catch (e: Exception) {
             // configure/start 失败也要 release 已创建的解码器，否则泄漏实例
             try { created?.release() } catch (_: Exception) {}
-            Diag.log("[通话] AAC 解码器初始化失败：${e.message}")
+            Diag.log("[通话] AAC 解码器初始化失败 slot=$slot：${e.message}")
             return null
         }
-        codec = c
-        sampleRate = sr
-        ptsUs = 0
-        Diag.log("[通话] AAC 解码就绪 采样率=$sr")
+        lane.codec = c
+        lane.sampleRate = sr
+        lane.ptsUs = 0
+        Diag.log("[通话] AAC 解码就绪 slot=$slot 采样率=$sr")
         return c
     }
 
+    /** 任一参与者结束对讲：停全部路解码器。 */
     @Synchronized
-    fun stop() = stopLocked()
+    fun stop() {
+        for (lane in lanes.values) stopLaneLocked(lane)
+        lanes.clear()
+    }
 
-    private fun stopLocked() {
-        val c = codec
-        codec = null
-        sampleRate = 0
-        ptsUs = 0
+    private fun stopLaneLocked(lane: Lane) {
+        val c = lane.codec
+        lane.codec = null
+        lane.sampleRate = 0
+        lane.ptsUs = 0
         try { c?.stop() } catch (_: Exception) {}
         try { c?.release() } catch (_: Exception) {}
     }

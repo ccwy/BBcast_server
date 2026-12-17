@@ -394,9 +394,11 @@ class AgentService : Service() {
                 }
 
                 // 浏览器实时对讲：AAC 裸帧先解码，PCM 直接写扬声器，不再 Base64 解码。
+                // flags bit0=AAC，bits1-3=参与者 slot（多方对讲分路解码播放）。
                 override fun onAudioBinary(data: ByteArray, sampleRate: Int, flags: Int) {
-                    if (flags and 1 != 0) AacTalkDecoder.write(data, sampleRate)
-                    else AudioPlayer.write(data, sampleRate)
+                    val slot = (flags shr 1) and 7
+                    if (flags and 1 != 0) AacTalkDecoder.write(data, sampleRate, slot)
+                    else AudioPlayer.write(data, sampleRate, slot)
                 }
 
                 // 服务端下发诊断入口开关：只控制设备上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次

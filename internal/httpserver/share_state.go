@@ -22,11 +22,13 @@ import (
 //
 //   - GET /api/share/state：当前设备的相机/音频/对讲/录音状态 +
 //     进行中的客户端下载与同租户文件传输任务（带 mine），前端轮询同步 UI；
-//   - POST /api/share/talk：对讲互斥占用租约，一人对讲时另一人明确 409，
-//     占用者周期续租，浏览器崩溃后租约过期自动释放。
+//   - POST /api/share/talk：对讲共享参与者租约，A 开启后 B 打开页面
+//     直接加入同一场对讲（听设备麦克风 + 浏览器麦克风上行分路播放），
+//     任一参与者点结束全场结束；参与者周期续租，崩溃后租约过期自动退出。
 
-// talkLeaseTTL 对讲占用租约时长：前端对讲期间周期 POST on=true 续租
-// （间隔须明显小于 TTL），停止/关页发 on=false 立即释放。
+// talkLeaseTTL 对讲参与者租约时长：前端对讲期间周期 POST on=true 续租
+// （间隔须明显小于 TTL）；点结束发 on=false 全场结束，关页/切设备发
+// on=false+leaveOnly 只退出本人，不误停其他参与者。
 const talkLeaseTTL = 10 * time.Second
 
 // cameraStopRetryDelay 相机观看者已清/全过期但 camera_preview_stop
@@ -56,10 +58,20 @@ type cameraShareState struct {
 	previewGen uint64
 }
 
-type talkLease struct {
-	tenant  string
-	viewer  string
+// talkParticipant 一名对讲参与者：租约过期自动退出；slot 是上行音频
+// 分路号（0-7，写进媒体帧 flags bits1-3），设备端按 slot 分路解码
+// 分路播放，多人同时说话不串音。超过 8 人 slot=-1 只听不说。
+type talkParticipant struct {
 	expires time.Time
+	slot    int
+}
+
+// talkLease 一场对讲：gen 代次区分前后两场，续租/加入/结束带 gen
+// 时与当前场不符即视为迟到指令，不复活已结束的对讲、不误停新一场。
+type talkLease struct {
+	tenant       string
+	gen          uint64
+	participants map[string]*talkParticipant
 }
 
 type deviceRecordingState struct {
@@ -74,6 +86,7 @@ type shareStateStore struct {
 	mu         sync.Mutex
 	cameras    map[string]*cameraShareState
 	talks      map[string]*talkLease
+	talkGenSeq uint64
 	deviceRecs map[string]*deviceRecordingState
 	now        func() time.Time
 	// sendCameraStop 相机观看者全过期时下发 camera_preview_stop；
@@ -443,54 +456,169 @@ func (s *Server) cameraRecordingState(tenant, deviceID string) (preview, recordi
 	return cam.preview, cam.recording, cam.facing
 }
 
-// ---- 对讲互斥租约 ----
+// ---- 对讲共享租约 ----
 
-// talkSet on=true 占用/续租、on=false 释放。返回 (当前是否有人占用, 是否冲突)：
-// 他人占用未过期时占用与释放都冲突——释放不能踢掉别人的租约，
-// 旧占用者租约过期被接管后迟到的 on=false 也不能误释放新占用者。
-func (s *Server) talkSet(tenant, deviceID, viewer string, on bool) (active, conflict bool) {
+// talkReq 一次对讲指令：On 开/续/加入或结束/退出；JoinOnly 只加入
+// 已在进行的对讲（B 打开页面自动加入、参与者续租），绝不拉起新一场；
+// LeaveOnly 只退出本人（关页/切设备），否则 On=false 是任一参与者
+// 点结束、全场结束；Gen 非 0 时须与当前场代次一致，迟到指令作废。
+type talkReq struct {
+	On        bool
+	JoinOnly  bool
+	LeaveOnly bool
+	Gen       uint64
+}
+
+// talkResult 对讲指令结果：Active 当前是否在对讲；Gone 本次加入/续租
+// 的那场已结束（前端同步停本地，不复活）；Gen 当前场代次（已结束为
+// 结束的那场代次）；Participants 当前参与者数。
+type talkResult struct {
+	Active       bool
+	Gone         bool
+	Gen          uint64
+	Participants int
+}
+
+// pruneTalkLocked 清过期参与者，参与者全过期整场删除（调用方持 share 锁）。
+func (st *shareStateStore) pruneTalkLocked(deviceID string, now time.Time) *talkLease {
+	lease := st.talks[deviceID]
+	if lease == nil {
+		return nil
+	}
+	for viewer, part := range lease.participants {
+		if !now.Before(part.expires) {
+			delete(lease.participants, viewer)
+		}
+	}
+	if len(lease.participants) == 0 {
+		delete(st.talks, deviceID)
+		return nil
+	}
+	return lease
+}
+
+// talkSet 处理对讲开/加入/续租/结束/退出，开停以最新指令为准：
+//   - On 且非 JoinOnly：无对讲则开新一场（新 gen），已有对讲则加入
+//     同一场——A 开启后 B 点对讲/打开页面都是加入，不再互斥 409；
+//   - On 且 JoinOnly：只加入/续租当前场，Gen 不符或无对讲回 Gone，
+//     迟到的自动加入/续租不复活已结束的对讲；
+//   - 非 On 且 LeaveOnly：只删本人参与者（关页/切设备不误停他人）；
+//   - 非 On 且非 LeaveOnly：任一参与者点结束，整场删除全结束；
+//     Gen 不符是上一场的迟到结束，不误停新一场。
+func (s *Server) talkSet(tenant, deviceID, viewer string, req talkReq) talkResult {
 	st := s.share()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	now := st.nowTime()
 	lease := st.talks[deviceID]
-	if lease != nil && (lease.tenant != tenant || !now.Before(lease.expires)) {
+	if lease != nil && lease.tenant != tenant {
 		delete(st.talks, deviceID)
 		lease = nil
 	}
-	if on {
-		if lease != nil && lease.viewer != viewer {
-			return true, true
+	lease = st.pruneTalkLocked(deviceID, now)
+	if !req.On {
+		if lease == nil {
+			return talkResult{Gone: true, Gen: req.Gen}
 		}
-		st.talks[deviceID] = &talkLease{tenant: tenant, viewer: viewer, expires: now.Add(talkLeaseTTL)}
-		return true, false
+		if req.Gen != 0 && req.Gen != lease.gen {
+			return talkResult{Active: true, Gen: lease.gen, Participants: len(lease.participants)}
+		}
+		if req.LeaveOnly {
+			delete(lease.participants, viewer)
+			lease = st.pruneTalkLocked(deviceID, now)
+			if lease == nil {
+				return talkResult{Gone: true, Gen: req.Gen}
+			}
+			return talkResult{Active: true, Gen: lease.gen, Participants: len(lease.participants)}
+		}
+		gen := lease.gen
+		delete(st.talks, deviceID)
+		return talkResult{Gone: true, Gen: gen}
 	}
 	if lease == nil {
-		return false, false
+		if req.JoinOnly {
+			return talkResult{Gone: true, Gen: req.Gen}
+		}
+		st.talkGenSeq++
+		lease = &talkLease{tenant: tenant, gen: st.talkGenSeq, participants: make(map[string]*talkParticipant)}
+		st.talks[deviceID] = lease
+	} else if req.Gen != 0 && req.Gen != lease.gen {
+		// 加入/续租的是上一场：那场已结束，不自动串进新一场，
+		// 前端下一轮轮询看到新场再按最新指令加入。
+		return talkResult{Active: true, Gone: true, Gen: lease.gen, Participants: len(lease.participants)}
 	}
-	if lease.viewer != viewer {
-		return true, true
+	part := lease.participants[viewer]
+	if part == nil {
+		used := make(map[int]bool, len(lease.participants))
+		for _, other := range lease.participants {
+			if other.slot >= 0 {
+				used[other.slot] = true
+			}
+		}
+		slot := -1
+		for i := 0; i < 8; i++ {
+			if !used[i] {
+				slot = i
+				break
+			}
+		}
+		part = &talkParticipant{slot: slot}
+		lease.participants[viewer] = part
 	}
-	delete(st.talks, deviceID)
-	return false, false
+	part.expires = now.Add(talkLeaseTTL)
+	return talkResult{Active: true, Gen: lease.gen, Participants: len(lease.participants)}
 }
 
 func (s *Server) talkActive(tenant, deviceID string) bool {
+	active, _, _ := s.talkSnapshot(tenant, deviceID)
+	return active
+}
+
+// talkSnapshot 当前对讲状态（活跃/代次/参与者数），计数前清过期参与者。
+func (s *Server) talkSnapshot(tenant, deviceID string) (active bool, gen uint64, participants int) {
 	if deviceID == "" {
-		return false
+		return false, 0, 0
 	}
 	st := s.share()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	lease := st.talks[deviceID]
+	if lease == nil || lease.tenant != tenant {
+		if lease != nil {
+			delete(st.talks, deviceID)
+		}
+		return false, 0, 0
+	}
+	lease = st.pruneTalkLocked(deviceID, st.nowTime())
 	if lease == nil {
-		return false
+		return false, 0, 0
 	}
-	if lease.tenant != tenant || !st.nowTime().Before(lease.expires) {
-		delete(st.talks, deviceID)
-		return false
+	return true, lease.gen, len(lease.participants)
+}
+
+// talkSlot 校验上行音频发送者是当前对讲参与者并返回其分路号：
+// 非参与者（未加入/已结束/租约过期）返回 ok=false，服务端丢弃帧，
+// 任一端结束对讲后迟到的上行帧不再播到设备扬声器。
+func (s *Server) talkSlot(tenant, deviceID, viewer string) (slot int, ok bool) {
+	if deviceID == "" || viewer == "" {
+		return -1, false
 	}
-	return true
+	st := s.share()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	lease := st.talks[deviceID]
+	if lease == nil || lease.tenant != tenant {
+		return -1, false
+	}
+	lease = st.pruneTalkLocked(deviceID, st.nowTime())
+	if lease == nil {
+		return -1, false
+	}
+	part := lease.participants[viewer]
+	if part == nil || part.slot < 0 {
+		return -1, false
+	}
+	return part.slot, true
 }
 
 // ---- 设备录音状态 ----
@@ -540,7 +668,9 @@ type shareAudioView struct {
 }
 
 type shareTalkView struct {
-	Active bool `json:"active"`
+	Active       bool   `json:"active"`
+	Gen          uint64 `json:"gen"`
+	Participants int    `json:"participants"`
 }
 
 type shareRecordingView struct {
@@ -628,10 +758,13 @@ func (s *Server) handleShareState(w http.ResponseWriter, r *http.Request, sess *
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true,
 		"data": map[string]any{
-			"deviceId":        deviceID,
-			"camera":          camera,
-			"audio":           audio,
-			"talk":            shareTalkView{Active: s.talkActive(sess.TenantID, deviceID)},
+			"deviceId": deviceID,
+			"camera":   camera,
+			"audio":    audio,
+			"talk": func() shareTalkView {
+				active, gen, participants := s.talkSnapshot(sess.TenantID, deviceID)
+				return shareTalkView{Active: active, Gen: gen, Participants: participants}
+			}(),
 			"recording":       recording,
 			"clientDownloads": downloads,
 			"transfers":       listShareTransfers(browserIdentityOf(sess)),
@@ -735,18 +868,22 @@ func (s *Server) targetDeviceID(sess *auth.Session, requested string) (string, b
 	return d.ID, true
 }
 
-// handleShareTalk POST /api/share/talk {viewerId,on,deviceId?}：对讲互斥占用。
-// 占用/续租/释放成功回 {ok,active}；他人占用回 409 明示，不静默抢占。
-// deviceId 带了按目标设备占用/释放，不带按会话当前设备。
+// handleShareTalk POST /api/share/talk {viewerId,on,deviceId?,joinOnly?,leaveOnly?,gen?}：
+// 对讲共享：开启/加入/续租/结束/退出（语义见 talkSet）。加入/续租的
+// 那场已结束回 409+active=false，前端同步停本地、不复活；其余成功回
+// {ok,active,gen,participants}。deviceId 带了按目标设备，不带按会话当前设备。
 func (s *Server) handleShareTalk(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
-		ViewerID string `json:"viewerId"`
-		On       bool   `json:"on"`
-		DeviceID string `json:"deviceId"`
+		ViewerID  string `json:"viewerId"`
+		On        bool   `json:"on"`
+		DeviceID  string `json:"deviceId"`
+		JoinOnly  bool   `json:"joinOnly"`
+		LeaveOnly bool   `json:"leaveOnly"`
+		Gen       uint64 `json:"gen"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
@@ -766,15 +903,19 @@ func (s *Server) handleShareTalk(w http.ResponseWriter, r *http.Request, sess *a
 		writeErr(w, http.StatusConflict, "no device")
 		return
 	}
-	active, conflict := s.talkSet(sess.TenantID, deviceID, viewer, req.On)
-	if conflict {
+	res := s.talkSet(sess.TenantID, deviceID, viewer, talkReq{
+		On: req.On, JoinOnly: req.JoinOnly, LeaveOnly: req.LeaveOnly, Gen: req.Gen,
+	})
+	if req.On && res.Gone {
 		writeJSON(w, http.StatusConflict, map[string]any{
-			"ok": false, "active": true, "reason": "对讲已被其他浏览器占用",
+			"ok": false, "active": res.Active, "gen": res.Gen,
+			"participants": res.Participants, "reason": "对讲已结束",
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "active": active, "leaseMs": talkLeaseTTL.Milliseconds(),
+		"ok": true, "active": res.Active, "gen": res.Gen,
+		"participants": res.Participants, "leaseMs": talkLeaseTTL.Milliseconds(),
 	})
 }
 
