@@ -11,6 +11,7 @@ let files = [];
 let tasks = [];
 const selected = new Set();
 let filesSig = '';
+let pickOpen = false;
 
 const STAGE_KEY = {
   resolving: 'upgrade_resolving_hint', downloading: 'upgrade_file_downloading',
@@ -28,18 +29,58 @@ function syncButtons() {
   if (cancelAll) cancelAll.disabled = !tasks.some(x => x.status === 'downloading');
 }
 
-function render() {
-  const sel = $('#softwareSelect');
-  if (sel) {
-    const names = new Set(files.map(f => f.name));
-    for (const n of [...selected]) if (!names.has(n)) selected.delete(n);
-    const sig = files.map(f => f.name + ':' + f.size).join('|') + '#' + [...selected].join('|');
-    if (sig !== filesSig) { filesSig = sig;
-    sel.innerHTML = files.map(f =>
-      '<option value="' + esc(f.name) + '"' + (selected.has(f.name) ? ' selected' : '') + '>' +
-      esc(f.name) + '（' + fmtSize(f.size) + '）</option>').join('');
-    }
+function setPickOpen(open) {
+  pickOpen = open;
+  const panel = $('#softwarePickPanel');
+  const btn = $('#softwarePickBtn');
+  if (panel) panel.hidden = !open;
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+// 已下载软件勾选面板（同通知页多选设备）：checkbox 列表勾选，
+// 轮询刷新只更新列表、不关面板、不丢勾选；签名未变不重建，保滚动位置。
+function renderPick() {
+  const btn = $('#softwarePickBtn');
+  const list = $('#softwarePickList');
+  if (!btn || !list) return;
+  const names = new Set(files.map(f => f.name));
+  for (const n of [...selected]) if (!names.has(n)) selected.delete(n);
+  btn.disabled = !files.length;
+  btn.textContent = (!files.length ? t('software_pick_empty')
+    : selected.size ? t('software_pick_selected', selected.size) : t('software_pick_none')) + ' \u25be';
+  if (!files.length && pickOpen) setPickOpen(false);
+  const allBtn = $('#softwarePickAll');
+  const clearBtn = $('#softwarePickClear');
+  if (allBtn) allBtn.disabled = !files.length || selected.size === files.length;
+  if (clearBtn) clearBtn.disabled = !selected.size;
+  const sig = files.map(f => f.name + ':' + f.size).join('|');
+  if (sig === filesSig) return;
+  filesSig = sig;
+  const scrollTop = list.scrollTop;
+  list.replaceChildren();
+  for (const f of files) {
+    const label = document.createElement('label');
+    label.className = 'bb-device-pick-item';
+    const check = document.createElement('input');
+    check.type = 'checkbox'; check.className = 'form-check-input';
+    check.checked = selected.has(f.name);
+    check.onchange = () => {
+      check.checked ? selected.add(f.name) : selected.delete(f.name);
+      renderPick();
+      syncButtons();
+    };
+    const name = document.createElement('span');
+    name.className = 'bb-device-pick-name';
+    name.textContent = f.name + '（' + fmtSize(f.size) + '）';
+    name.title = f.name;
+    label.append(check, name);
+    list.appendChild(label);
   }
+  list.scrollTop = scrollTop;
+}
+
+function render() {
+  renderPick();
   const box = $('#softwareTasks');
   if (box) {
     box.innerHTML = tasks.map(x => {
@@ -84,12 +125,16 @@ async function refresh() {
 export function initSoftware() {
   if (inited) return;
   inited = true;
-  const sel = $('#softwareSelect');
-  if (sel) sel.onchange = () => {
-    selected.clear();
-    [...sel.selectedOptions].forEach(o => selected.add(o.value));
-    syncButtons();
-  };
+  const pickBtn = $('#softwarePickBtn');
+  if (pickBtn) pickBtn.onclick = () => setPickOpen(!pickOpen);
+  const pickAll = $('#softwarePickAll');
+  if (pickAll) pickAll.onclick = () => { files.forEach(f => selected.add(f.name)); filesSig = ''; renderPick(); syncButtons(); };
+  const pickClear = $('#softwarePickClear');
+  if (pickClear) pickClear.onclick = () => { selected.clear(); filesSig = ''; renderPick(); syncButtons(); };
+  document.addEventListener('click', e => {
+    if (pickOpen && !e.target.closest?.('#softwarePick')) setPickOpen(false);
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && pickOpen) setPickOpen(false); });
   const dl = $('#softwareDownloadBtn');
   if (dl) dl.onclick = async () => {
     const url = ($('#softwareUrl').value || '').trim();
@@ -134,10 +179,11 @@ export function initSoftware() {
     const body = await r.json().catch(() => ({}));
     if (!r.ok) { hint(friendlyError(body.reason || ('HTTP ' + r.status))); return; }
     selected.clear();
+    filesSig = '';
     hint(t('software_delete_ok', body.deleted || 0));
     refresh();
   };
-  onLangChange(render);
+  onLangChange(() => { filesSig = ''; render(); });
   refresh();
   // 轮询任务进度与目录文件（外部删文件同步）；无任务也低频刷列表。
   setInterval(refresh, 1500);

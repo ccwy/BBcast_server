@@ -932,5 +932,8 @@
   "software_delete": "删除所选",
   "software_url_required": "请填写下载地址",
   "software_install_ok": "已下发 %s 个安装包",
-  "software_delete_ok": "已删除 %s 个文件"
+  "software_delete_ok": "已删除 %s 个文件",
+  "software_pick_none": "未选择软件",
+  "software_pick_selected": "已选 {0} 个软件",
+  "software_pick_empty": "暂无已下载软件"
 }

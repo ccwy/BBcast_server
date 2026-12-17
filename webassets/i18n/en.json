@@ -932,5 +932,8 @@
   "software_delete": "Delete selected",
   "software_url_required": "Enter a download URL",
   "software_install_ok": "Sent %s package(s)",
-  "software_delete_ok": "Deleted %s file(s)"
+  "software_delete_ok": "Deleted %s file(s)",
+  "software_pick_none": "No software selected",
+  "software_pick_selected": "{0} selected",
+  "software_pick_empty": "No downloaded software"
 }

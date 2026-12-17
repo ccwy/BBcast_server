@@ -36,7 +36,16 @@
           </div>
           <div id="softwareTasks" class="mt-2"></div>
           <label class="form-label small mt-2 mb-1" data-i18n="software_downloaded">已下载软件（可多选）</label>
-          <select id="softwareSelect" class="form-select" multiple size="6"></select>
+          <div id="softwarePick" class="bb-device-pick d-block">
+            <button type="button" id="softwarePickBtn" class="btn btn-outline-secondary w-100 text-start" aria-haspopup="true" aria-expanded="false"></button>
+            <div id="softwarePickPanel" class="bb-device-pick-panel" style="width:min(480px,90vw)" hidden>
+              <div class="bb-device-pick-tools">
+                <button type="button" id="softwarePickAll" class="btn btn-sm btn-outline-secondary" data-i18n="select_all">全选</button>
+                <button type="button" id="softwarePickClear" class="btn btn-sm btn-outline-secondary" data-i18n="notify_pick_clear">清空</button>
+              </div>
+              <div id="softwarePickList" class="bb-device-pick-list"></div>
+            </div>
+          </div>
           <div class="d-flex flex-wrap gap-2 mt-2">
             <button class="btn btn-success" id="softwareInstallBtn" disabled data-i18n="software_install">下发安装</button>
             <button class="btn btn-outline-danger" id="softwareDeleteBtn" disabled data-i18n="software_delete">删除所选</button>
