@@ -22,7 +22,14 @@ const pushRows = () => {
   if (pushQuery) rows = rows.filter(p => (p.name||'').toLowerCase().includes(pushQuery));
   return rows.slice(0, parseInt(($('#pushLimit')||{}).value || '50', 10));
 };
-function syncPushBatch() { const rows = pushRows(); syncSelectAll($('#pushSelectAll'), rows.length, rows.filter(p=>pushSelected.has(p.id)).length); syncBatchBtn($('#pushBatchDel'), pushSelected.size); }
+function syncPushBatch() {
+  // 记录已消失（删除/清除/刷新后不存在）的勾选残留清掉，批量删除按实际勾选禁用
+  const ids = new Set(((tv && tv.pushes) || []).map(p => p.id));
+  for (const id of [...pushSelected]) if (!ids.has(id)) pushSelected.delete(id);
+  const rows = pushRows();
+  syncSelectAll($('#pushSelectAll'), rows.length, rows.filter(p=>pushSelected.has(p.id)).length);
+  syncBatchBtn($('#pushBatchDel'), pushSelected.size);
+}
 
 export function applyPushState(m) { tv = m; renderPushes(); }
 export function resetPushes() { tv = null; renderPushes(); }

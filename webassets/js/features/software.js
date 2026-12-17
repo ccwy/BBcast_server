@@ -23,9 +23,20 @@ const STAGE_KEY = {
 };
 
 // 标题后消息栏通知：自动消失、可手动关；kind: success|danger|secondary
+// 防刷屏：同文案+同类型合并计数并重置消失计时，栏内最多 5 条，超限删最旧。
+const notifyLive = new Map(); // kind+'\n'+msg -> { item, text, timer, count }
 function notify(msg, kind = 'secondary') {
   const bar = $('#installMsgBar');
   if (!bar || !msg) return;
+  const key = kind + '\n' + msg;
+  const old = notifyLive.get(key);
+  if (old && old.item.isConnected) {
+    old.count++;
+    old.text.textContent = msg + ' (×' + old.count + ')';
+    clearTimeout(old.timer);
+    old.timer = setTimeout(() => { old.item.remove(); notifyLive.delete(key); }, kind === 'danger' ? 10000 : 6000);
+    return;
+  }
   const item = document.createElement('div');
   item.className = 'd-flex align-items-center gap-2 small text-' + kind;
   const text = document.createElement('span');
@@ -38,10 +49,16 @@ function notify(msg, kind = 'secondary') {
   close.style.fontSize = '10px';
   close.setAttribute('aria-label', t('close'));
   close.title = t('close');
-  const timer = setTimeout(() => item.remove(), kind === 'danger' ? 10000 : 6000);
-  close.onclick = () => { clearTimeout(timer); item.remove(); };
+  const entry = { item, text, count: 1, timer: null };
+  entry.timer = setTimeout(() => { item.remove(); notifyLive.delete(key); }, kind === 'danger' ? 10000 : 6000);
+  close.onclick = () => { clearTimeout(entry.timer); item.remove(); notifyLive.delete(key); };
   item.append(text, close);
   bar.appendChild(item);
+  notifyLive.set(key, entry);
+  while (notifyLive.size > 5) {
+    const [k, v] = notifyLive.entries().next().value;
+    clearTimeout(v.timer); v.item.remove(); notifyLive.delete(k);
+  }
 }
 
 function hint(msg, kind) { if (msg) notify(msg, kind); }
@@ -62,8 +79,12 @@ function notifyFinished(list) {
   tasksLoaded = true;
 }
 
+let downloading = false; // 下载请求提交中防连点重复建任务/刷通知
 function syncButtons() {
   const has = selected.size > 0;
+  const dl = $('#softwareDownloadBtn');
+  const url = $('#softwareUrl');
+  if (dl) dl.disabled = downloading || !(url && url.value.trim());
   const inst = $('#softwareInstallBtn'); if (inst) inst.disabled = !has || !isInstallUsable();
   const del = $('#softwareDeleteBtn'); if (del) del.disabled = !has;
   const cancelAll = $('#softwareCancelAllBtn');
@@ -174,16 +195,25 @@ export function initSoftware() {
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && pickOpen) setPickOpen(false); });
   const dl = $('#softwareDownloadBtn');
   if (dl) dl.onclick = async () => {
+    if (downloading) return;
     const url = ($('#softwareUrl').value || '').trim();
-    if (!url) { hint(t('software_url_required'), 'danger'); return; }
-    const r = await api('/api/software/download', { method: 'POST', body: JSON.stringify({ url }), headers: { 'Content-Type': 'application/json' } });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) { hint(friendlyError(body.reason || ('HTTP ' + r.status)), 'danger'); return; }
-    $('#softwareUrl').value = '';
-    refresh();
+    if (!url) { syncButtons(); return; }
+    downloading = true; syncButtons();
+    try {
+      const r = await api('/api/software/download', { method: 'POST', body: JSON.stringify({ url }), headers: { 'Content-Type': 'application/json' } });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) { hint(friendlyError(body.reason || ('HTTP ' + r.status)), 'danger'); return; }
+      $('#softwareUrl').value = '';
+      refresh();
+    } catch (e) { hint(friendlyError(e), 'danger'); }
+    finally { downloading = false; syncButtons(); }
   };
   const urlInput = $('#softwareUrl');
-  if (urlInput) urlInput.onkeydown = e => { if (e.key === 'Enter') dl.click(); };
+  if (urlInput) {
+    urlInput.addEventListener('input', syncButtons);
+    urlInput.onkeydown = e => { if (e.key === 'Enter' && !dl.disabled) dl.click(); };
+  }
+  syncButtons();
   const cancelAll = $('#softwareCancelAllBtn');
   if (cancelAll) cancelAll.onclick = async () => {
     await api('/api/software/download/cancel', { method: 'POST', body: JSON.stringify({ all: true }), headers: { 'Content-Type': 'application/json' } }).catch(() => {});
