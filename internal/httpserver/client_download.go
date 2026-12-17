@@ -626,6 +626,83 @@ func httpErrorSnippet(resp *http.Response) string {
 	return "：" + s
 }
 
+// downloadSink 下载目标：临时文件（客户端下载）或内存缓冲（软件下载，
+// 分段写内存、全部完成合并校验后一次性落盘，取消/失败不落盘）。
+type downloadSink interface {
+	io.Writer
+	io.WriterAt
+	io.ReaderAt
+	io.ReadSeeker
+	Truncate(size int64) error
+}
+
+type memDownloadSink struct {
+	mu  sync.Mutex
+	buf []byte
+	pos int64
+}
+
+func (m *memDownloadSink) Write(b []byte) (int, error) {
+	n, err := m.WriteAt(b, m.pos)
+	m.pos += int64(n)
+	return n, err
+}
+func (m *memDownloadSink) WriteAt(b []byte, off int64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	end := off + int64(len(b))
+	if end > int64(len(m.buf)) {
+		nb := make([]byte, end)
+		copy(nb, m.buf)
+		m.buf = nb
+	}
+	copy(m.buf[off:], b)
+	return len(b), nil
+}
+func (m *memDownloadSink) ReadAt(b []byte, off int64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if off >= int64(len(m.buf)) {
+		return 0, io.EOF
+	}
+	n := copy(b, m.buf[off:])
+	if n < len(b) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+func (m *memDownloadSink) Read(b []byte) (int, error) {
+	n, err := m.ReadAt(b, m.pos)
+	m.pos += int64(n)
+	return n, err
+}
+func (m *memDownloadSink) Seek(off int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekStart:
+		m.pos = off
+	case io.SeekCurrent:
+		m.pos += off
+	case io.SeekEnd:
+		m.mu.Lock()
+		m.pos = int64(len(m.buf)) + off
+		m.mu.Unlock()
+	}
+	return m.pos, nil
+}
+func (m *memDownloadSink) Truncate(size int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if size < int64(len(m.buf)) {
+		m.buf = m.buf[:size]
+	} else if size > int64(len(m.buf)) {
+		nb := make([]byte, size)
+		copy(nb, m.buf)
+		m.buf = nb
+	}
+	m.pos = 0
+	return nil
+}
+
 // downloadOneAsset 下载单个 APK 直链：流式写临时文件（多线程分段 WriteAt），
 // 总大小不设上限、内存有界；校验通过后改名为最终文件。
 func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, progress func(read, total int64, stage string), onName func(string)) (string, int64, error) {
@@ -634,6 +711,16 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 
 // downloadOneAssetTo 下载单个资产到指定目录，workers 为 Range 分段线程数。
 func (s *Server) downloadOneAssetTo(ctx context.Context, asset clientAssetRef, dir string, workers int, progress func(read, total int64, stage string), onName func(string)) (string, int64, error) {
+	return s.downloadOneAssetSink(ctx, asset, dir, workers, progress, onName, false)
+}
+
+// downloadOneAssetToMemory 软件下载：分段下载到内存缓冲，全部完成合并
+// 校验后一次性写 dir 原始文件；取消/失败不落盘。大文件占内存，不设上限。
+func (s *Server) downloadOneAssetToMemory(ctx context.Context, asset clientAssetRef, dir string, workers int, progress func(read, total int64, stage string), onName func(string)) (string, int64, error) {
+	return s.downloadOneAssetSink(ctx, asset, dir, workers, progress, onName, true)
+}
+
+func (s *Server) downloadOneAssetSink(ctx context.Context, asset clientAssetRef, dir string, workers int, progress func(read, total int64, stage string), onName func(string), memory bool) (string, int64, error) {
 	downloading := func(read, total int64) {
 		if progress != nil {
 			progress(read, total, "downloading")
@@ -712,19 +799,31 @@ func (s *Server) downloadOneAssetTo(ctx context.Context, asset clientAssetRef, d
 		finalURL = resp.Request.URL.String()
 	}
 
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		resp.Body.Close()
-		return "", 0, fmt.Errorf("创建升级包目录失败: %w", err)
+	var tmp downloadSink
+	var tmpFile *os.File
+	var tmpName string
+	if memory {
+		tmp = &memDownloadSink{}
+		if total > 0 {
+			tmp.Truncate(0)
+		}
+	} else {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			resp.Body.Close()
+			return "", 0, fmt.Errorf("创建升级包目录失败: %w", err)
+		}
+		f, err := os.CreateTemp(dir, ".download-*")
+		if err != nil {
+			resp.Body.Close()
+			return "", 0, fmt.Errorf("创建临时文件失败: %w", err)
+		}
+		tmpFile, tmp, tmpName = f, f, f.Name()
 	}
-	tmp, err := os.CreateTemp(dir, ".download-*")
-	if err != nil {
-		resp.Body.Close()
-		return "", 0, fmt.Errorf("创建临时文件失败: %w", err)
-	}
-	tmpName := tmp.Name()
 	fail := func(err error) (string, int64, error) {
-		tmp.Close()
-		os.Remove(tmpName)
+		if tmpFile != nil {
+			tmpFile.Close()
+			os.Remove(tmpName)
+		}
 		return "", 0, err
 	}
 	var size int64
@@ -795,21 +894,38 @@ func (s *Server) downloadOneAssetTo(ctx context.Context, asset clientAssetRef, d
 	if _, err := zip.NewReader(tmp, size); err != nil {
 		return fail(fmt.Errorf("下载内容 ZIP 结构损坏（可能下载不完整）: %w", err))
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
+	final := filepath.Join(dir, name)
+	if memory {
+		// 内存合并完成、校验通过后一次性落盘原始文件
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", 0, fmt.Errorf("创建目录失败: %w", err)
+		}
+		mem := tmp.(*memDownloadSink)
+		mem.mu.Lock()
+		data := mem.buf[:size]
+		err := os.WriteFile(final, data, 0o600)
+		mem.mu.Unlock()
+		if err != nil {
+			os.Remove(final)
+			return "", 0, fmt.Errorf("保存安装包失败: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			os.Remove(final)
+			return "", 0, err
+		}
+		return name, size, nil
+	}
+	if err := tmpFile.Sync(); err != nil {
 		return fail(fmt.Errorf("保存安装包失败: %w", err))
 	}
-	// 保存落盘后丢页缓存：下载写过的页留在 page cache 被面板计入
-	// 容器内存，不丢就表现为内存涨约一个文件大小不回落。
-	dropFilePageCache(tmp)
-	if err := tmp.Close(); err != nil {
+	dropFilePageCache(tmpFile)
+	if err := tmpFile.Close(); err != nil {
 		os.Remove(tmpName)
 		return "", 0, fmt.Errorf("保存安装包失败: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		os.Remove(tmpName)
-		return "", 0, err
-	}
-	final := filepath.Join(dir, name)
 	// 同名直接覆盖：临时文件与目标同目录，rename 原子替换旧文件；
 	// 下载/校验失败走 fail() 只删临时文件，不破坏已有同名包。
 	if err := os.Rename(tmpName, final); err != nil {
@@ -826,7 +942,7 @@ func (s *Server) downloadOneAssetTo(ctx context.Context, asset clientAssetRef, d
 }
 
 // downloadSingleStream 从原始地址单流重下到临时文件（分段下载失败的回退）。
-func downloadSingleStream(ctx context.Context, c *http.Client, target string, tmp *os.File, progress func(read, total int64)) (int64, error) {
+func downloadSingleStream(ctx context.Context, c *http.Client, target string, tmp downloadSink, progress func(read, total int64)) (int64, error) {
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(childCtx, http.MethodGet, target, nil)
@@ -877,7 +993,7 @@ func parseContentRange(v string) (start, end, total int64, ok bool) {
 	return start, end, total, true
 }
 
-func downloadRangedToFile(ctx context.Context, c *http.Client, target string, total int64, file *os.File, workers int, progress func(read, total int64)) error {
+func downloadRangedToFile(ctx context.Context, c *http.Client, target string, total int64, file io.WriterAt, workers int, progress func(read, total int64)) error {
 	if workers < 1 {
 		workers = 1
 	}
@@ -942,7 +1058,7 @@ func downloadRangedToFile(ctx context.Context, c *http.Client, target string, to
 }
 
 // downloadRangeOnce 下载一个 Range 区间并 WriteAt 落盘，返回本次已写字节数。
-func downloadRangeOnce(ctx context.Context, c *http.Client, target string, start, end, total int64, file *os.File, onBytes func(int64)) (int64, error) {
+func downloadRangeOnce(ctx context.Context, c *http.Client, target string, start, end, total int64, file io.WriterAt, onBytes func(int64)) (int64, error) {
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(childCtx, http.MethodGet, target, nil)

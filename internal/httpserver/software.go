@@ -19,7 +19,7 @@ import (
 )
 
 // 安装页服务端下载软件：Go 后端多任务下载（单任务 2 线程分段），
-// 完成立即落持久化目录 <data>/software 原始文件；列表直接读目录，
+// 内存合并完成后落持久化目录 <data>/software 原始文件；列表直接读目录，
 // 外部删/加文件前端下次轮询同步，不维护文件元数据。
 const (
 	softwareWorkers     = 2
@@ -259,7 +259,7 @@ func (s *Server) handleSoftwareDownload(w http.ResponseWriter, r *http.Request, 
 }
 
 // downloadSoftware 解析资产（直链/GitHub Release）逐个下载到 software 目录，
-// 单资产 2 线程分段；完成一个立即落盘一个（downloadOneAssetTo 原子改名）。
+// 单资产 2 线程分段下载到内存，全部完成合并校验后一次性落盘；取消/失败不落盘。
 func (s *Server) downloadSoftware(ctx context.Context, jobID, raw string) (string, error) {
 	assets, err := resolveClientDownloadAssets(ctx, raw, s.downloadAllowPrivate)
 	if err != nil {
@@ -289,7 +289,7 @@ func (s *Server) downloadSoftware(ctx context.Context, jobID, raw string) (strin
 			}
 			softwareJobs.progress(jobID, off+read, t, stage)
 		}
-		name, size, e := s.downloadOneAssetTo(ctx, a, s.softwareDir(), softwareWorkers, progress, func(n string) {
+		name, size, e := s.downloadOneAssetToMemory(ctx, a, s.softwareDir(), softwareWorkers, progress, func(n string) {
 			softwareJobs.setName(jobID, n)
 		})
 		if e != nil {
