@@ -136,7 +136,7 @@ jobs:
           fi
           chmod +x ./gradlew
           echo "注入域名"
-          ./gradlew --no-daemon assembleFullRelease assembleWsonlyRelease \
+          ./gradlew --no-daemon lintFullRelease lintWsonlyRelease assembleFullRelease assembleWsonlyRelease \
             -Pbbcast.serverDomain="$SERVER_DOMAIN" -Pbbcast.version="${VERSION#v}" --stacktrace
           rm -rf out dist
           mkdir -p out dist

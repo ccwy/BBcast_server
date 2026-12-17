@@ -40,7 +40,7 @@ object Checks {
         val pkg: String = ctx.packageName
         val accessibilityCrashed = Setup.accessibilityCrashed(ctx)
         val accessibilityOn = Setup.accessibilityOn(ctx)
-        val canInstall = ctx.packageManager.canRequestPackageInstalls()
+        val canInstall = Perms.installGranted(ctx)
         val location = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val serverOk = AgentService.startError == null
 

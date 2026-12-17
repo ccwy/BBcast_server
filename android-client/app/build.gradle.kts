@@ -118,6 +118,16 @@ android {
         }
     }
 
+    // NewApi fatal：高于 minSdk(23) 的平台 API 未做 SDK 守卫直接让构建失败，
+    // 拦 longVersionCode(API28) 这类低版本真机崩溃在打包前。只查 NewApi，
+    // 不让其他 lint 存量问题挡发布；已有守卫调用 lint 能识别，不需逐个标注。
+    lint {
+        checkOnly += "NewApi"
+        fatal += "NewApi"
+        abortOnError = true
+        checkReleaseBuilds = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
