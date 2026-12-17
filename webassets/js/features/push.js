@@ -32,7 +32,7 @@ function syncPushBatch() {
 }
 
 export function applyPushState(m) { tv = m; renderPushes(); }
-export function resetPushes() { tv = null; renderPushes(); }
+export function resetPushes() { tv = null; pushSelected.clear(); renderPushes(); refreshPushes(); }
 
 const STATUS_KEY = {
   PENDING: 'st_pending', CONFIRMING: 'st_pending', QUEUED: 'st_queued', WAITING: 'st_waiting_install',
@@ -123,9 +123,10 @@ export function initPush() {
 
 async function refreshPushes() {
   if (document.hidden) return;
+  const deviceId = currentDeviceId();
   try {
     const r = await api('/api/pushes');
-    if (!r.ok) return;
+    if (!r.ok || deviceId !== currentDeviceId()) return;
     const d = await r.json();
     const items = (d && d.items) || [];
     const byId = new Map(((tv && tv.pushes) || []).map(p => [p.id, p]));
