@@ -11,7 +11,7 @@ import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
 import { setupKeys } from '../features/keys.js';
-import { setupAudio, resetAudioLocal, isAudioOn, audioOnSince, audioLeftShare, adoptSharedAudio, applySharedAudioSource, onAudioBinary, onAudioRtc } from '../features/audio.js';
+import { setupAudio, resetAudioLocal, isAudioOn, audioOnSince, audioLeftShare, adoptSharedAudio, renewSharedAudio, applySharedAudioSource, onAudioBinary, onAudioRtc } from '../features/audio.js';
 import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/volume.js';
 import { applyState, resetDiag, permOk, diagEvent } from '../features/diag.js';
 
@@ -43,6 +43,8 @@ let captureStartInFlight = false; // 本页启动请求在途：此间 mode 空�
 let lastShareAudio = false; // 上一帧 capture_share 的 audio，用于确认另一端真停音频
 let sharedAudioOn = false;  // 共享音频当前开/关（capture_share），自动接管与停同步以它为准
 let sharedAudioSource = ''; // 共享音频来源（广播 audioSource/actualSource，如后端提供）
+let sharedServerRecording = false; // 服务端录音进行中（广播 serverRecording）：录音独占音频不自动播放
+let sharedAudioViewers = 0; // 音频观看者数（广播 audioViewers）：录音中为 0=只有录音在采、无人监听
 let suppressSharedAudio = false; // 本页刚真停后竞态复活的同一路音频不重接管，audio=false 后清位
 let captureSeq = 0; // 采集代次：启停/接管/切设备递增，停止在途时旧收尾凭此作废
 let rtcWasReady = false;
@@ -889,13 +891,22 @@ function joinShare() {
 // 续租不重启采集、不刷日志。切设备后 playingDeviceId 已清/与当前设备不符，
 // 不给旧设备续租、也不误登记新设备；本页已主动停止（userLeftShare）不续。
 setInterval(() => {
-  if (state.livePlaying && !userLeftShare && playingDeviceId && playingDeviceId === currentDeviceId()) joinShare();
+  if (state.livePlaying && !userLeftShare && playingDeviceId && playingDeviceId === currentDeviceId()) {
+    joinShare();
+    // 音频观看者租约同样 15 秒续租（joinOnly 不拉起）：不续租 45 秒
+    // 后观看者过期，录音停时会误判无监听停麦克风；另一端真停时
+    // 续租回 started=false，本页同步停本地音频（A 停 B 必停）。
+    if (isAudioOn()) void renewSharedAudio(playingDeviceId).then(ok => { if (!ok) syncLiveControls(); });
+  }
 }, 15000);
 // 音频自动接管：另一端开音频（或 B 打开时 A 已开）本页跟随开并同步来源；
 // 另一端停音频在 onCaptureShare 同步关。接管请求在途切设备/共享已停时
 // isCurrent 校验作废旧收尾。失败靠后续 capture_share 广播重试（audio.js
 // 内有重试节流），本页刚真停的同一路不重接管。
 function followSharedAudio() {
+  // 服务端录音独占音频（无人监听）不自动播放录音的麦克风；有人
+  // 监听（audioViewers>0）才跟随，录音中停监听后观看者归零同步停。
+  if (sharedServerRecording && sharedAudioViewers === 0) return;
   if (!sharedAudioOn || !state.livePlaying || userLeftShare || suppressSharedAudio) return;
   if (isAudioOn()) { applySharedAudioSource(sharedAudioSource); return; }
   if (audioLeftShare()) { suppressSharedAudio = true; return; }
@@ -950,6 +961,7 @@ function syncSharedStopped(force = false) {
   lastShareAudio = false;
   if (!state.livePlaying && !state.shotMode && !state.virtualMode) {
     sharedAudioOn = false; sharedAudioSource = ''; suppressSharedAudio = false;
+    sharedServerRecording = false; sharedAudioViewers = 0;
     if (isAudioOn()) resetAudioLocal();
     return;
   }
@@ -959,6 +971,7 @@ function syncSharedStopped(force = false) {
   if (state.virtualStarting || captureStartInFlight) return;
   if (!force && Date.now() - captureStartingAt < 3000) return;
   sharedAudioOn = false; sharedAudioSource = ''; suppressSharedAudio = false;
+  sharedServerRecording = false; sharedAudioViewers = 0;
   captureSeq++; // 同步全停是终态：在途启停的旧收尾不得再覆盖
   state.livePlaying = false; state.shotMode = false; state.virtualMode = false;
   state.capture = 'none'; playingDeviceId = '';
@@ -990,7 +1003,18 @@ function onCaptureShare(m) {
   const audioOffShare = m.audio === false || !!(m.audio && typeof m.audio === 'object' && !m.audio.active);
   const src = m.audioSource || m.actualSource || m.source ||
     (m.audio && typeof m.audio === 'object' ? (m.audio.source || m.audio.actualSource) : '') || '';
-  if (audioOnShare) {
+  sharedServerRecording = m.serverRecording === true;
+  if (typeof m.audioViewers === 'number') sharedAudioViewers = m.audioViewers;
+  // 录音独占音频（serverRecording 且无人监听）：不自动播放；本页
+  // 正在听时观看者归零=另一端录音中停了监听，同步停本地音频，
+  // 录音本身继续。有人新点监听加入后观看者>0，再跟随开启。
+  const recordingOnly = sharedServerRecording && audioOnShare && sharedAudioViewers === 0;
+  if (recordingOnly) {
+    lastShareAudio = false;
+    sharedAudioOn = false;
+    if (src) sharedAudioSource = src;
+    if (isAudioOn()) { resetAudioLocal(); syncLiveControls(); }
+  } else if (audioOnShare) {
     lastShareAudio = true;
     sharedAudioOn = true;
     if (src) sharedAudioSource = src;
@@ -1012,7 +1036,7 @@ function onCaptureShare(m) {
   else syncSharedStopped(true);
   // 已在播放时另一端开音频，或接管后共享音频已开：跟随开启。
   // adoptSharedCapture 内已调用一次，这里覆盖已播放/同模式的广播。
-  if (audioOnShare) followSharedAudio();
+  if (audioOnShare && !recordingOnly) followSharedAudio();
 }
 
 // ---------- WebSocket 消息路由 ----------
@@ -1085,6 +1109,7 @@ onDeviceChange(() => {
   resetAudioLocal();
   lastShareAudio = false;
   sharedAudioOn = false; sharedAudioSource = ''; suppressSharedAudio = false;
+  sharedServerRecording = false; sharedAudioViewers = 0;
   playingDeviceId = '';
   resetDiag();
   sharedLiveBrowsers = 1; userLeftShare = false;

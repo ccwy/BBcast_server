@@ -66,7 +66,8 @@ function renderNotice(extra) {
   const usable = !!(dev && dev.online) && state.permKnown && !state.permDenied;
   // 拍照/录像必须先开启预览；已开启的预览/录像停止按钮保留可用
   const previewBtn = $('#camPreviewBtn');
-  if (previewBtn) previewBtn.disabled = state.recording || (!state.preview && !usable);
+  // 任一停全停：录像中也可停预览（服务端先停录像保存再停预览）
+  if (previewBtn) previewBtn.disabled = !state.preview && !usable;
   const shot = $('#camShot');
   if (shot) shot.disabled = !usable || !state.preview || state.recording;
   const rec = $('#camRec');
@@ -154,7 +155,6 @@ function updateButtons() {
 }
 
 async function togglePreview() {
-  if (state.recording) { msg(t('camera_need_stop_record')); return; }
   if (camBusy) return;
   const gen = camDeviceGen;
   const devId = devState.currentId;
@@ -165,7 +165,7 @@ async function togglePreview() {
   // 等待期间切了设备：这次点击是针对旧设备的开关，不得落到新设备上
   // （尤其旧设备点停止、切后 state.preview 已清，会误变成开启新设备）。
   if (camStale(gen, devId)) return; // previewStopping 已由切设备复位，不动新设备的值
-  if (state.recording || camBusy) { previewStopping = false; return; }
+  if (camBusy) { previewStopping = false; return; }
   camBusy = true; camOpSeq++;
   const btn = $('#camPreviewBtn');
   btn.disabled = true;
@@ -178,18 +178,22 @@ async function togglePreview() {
       // 停止在途切设备：off 已按旧 deviceId 发出，旧收尾不得清新设备
       // 已接管的预览/置 leftPreviewShare 挡接管/藏新设备画面。
       if (camStale(gen, devId)) return;
+      const wasRecording = state.recording;
       state.preview = false;
+      state.recording = false; // 任一停全停：录像已随停预览保存停止
       previewJoined = false; previewEpoch++;
       leftPreviewShare = true; // 本页已真停，不自动重接管；全停同步清位后下一路可接管
       state.gotFrame = false;
       $('#camPreview').classList.add('d-none');
       $('#camEmpty').classList.remove('d-none');
-      msg('');
+      msg(wasRecording ? t('camera_record_ok') : '');
+      if (wasRecording) loadMedia();
     } else {
       msg(t('camera_starting'));
       state.gotFrame = false;
       await postData('/api/camera/preview', { on: true, fps: 4, facing: facing(), viewerId, deviceId: devId });
       if (camStale(gen, devId)) return; // 启动在途切设备：旧预览靠租约过期，不装到新设备
+      state.recording = false; // 最新开启指令已先停录像（录像中重启预览时）
       previewJoined = true; leftPreviewShare = false;
       // 首次使用会在设备上弹出相机授权，等待时间要覆盖授权 + 相机启动首帧
       await waitFrame(45000);

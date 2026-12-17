@@ -210,12 +210,29 @@ func viewerOf(args map[string]any) string {
 	return v
 }
 
-// captureAudioJoin 音频已在采时登记/续租新观看者并返回 true（接管不重启采集）。
-// 服务端录音在采时 audio 同样为 true，监听 join 走这里接管同一路麦克风，
-// 不重发 audio_start 打断录音。设备已离线时 audio 是残留：清理 mode/audio
-// 并广播同步停、返回 false，调用方转发 audio_start 会明确报设备离线，
-// 不恒报已启动。
+// captureAudioJoin 接管/续租专用 join（join-only）：音频已在采才登记
+// 观看者返回 true，未在采返回 false 且绝不拉起采集——开停以最新指令
+// 为准，任一端停后另一端的接管/续租不得复活已停的同一路；用户新点
+// 开启走 captureAudioJoinManual/正常 audio_start，可正常拉起。
 func (s *Server) captureAudioJoin(tenant, deviceID, viewer string) bool {
+	return s.captureAudioJoinMode(tenant, deviceID, viewer, true)
+}
+
+// captureAudioJoinManual 用户新点开启时的 join：音频已在采（含服务端
+// 录音占用）登记观看者接管同一路、不重发 audio_start 打断录音；
+// 未在采返回 false，调用方转发 audio_start 正常拉起。
+func (s *Server) captureAudioJoinManual(tenant, deviceID, viewer string) bool {
+	return s.captureAudioJoinMode(tenant, deviceID, viewer, false)
+}
+
+// captureAudioJoinMode joinOnly=true 为接管/续租：服务端录音进行中时
+// 只允许已登记观看者续租，非成员一律拒绝——录音中任一端停监听会清
+// 全部观看者，另一端迟到的续租/接管若能重新加入，停监听就同步不了
+// 还会把已停的监听复活；录音中想听必须新点开启（manual join）。
+// 非录音时接管/续租可加入已有监听（A 开 B 跟随）。
+// 设备已离线时 audio 是残留：清理 mode/audio 并广播同步停、返回
+// false，manual 调用方转发 audio_start 会明确报设备离线，不恒报已启动。
+func (s *Server) captureAudioJoinMode(tenant, deviceID, viewer string, joinOnly bool) bool {
 	if deviceID == "" || viewer == "" {
 		return false
 	}
@@ -238,6 +255,14 @@ func (s *Server) captureAudioJoin(tenant, deviceID, viewer string) bool {
 		}
 		g.mu.Unlock()
 		return false
+	}
+	st.pruneViewers(now)
+	if joinOnly && st.serverRec {
+		if _, member := st.audioViewers[viewer]; !member {
+			g.refreshLeaseTimerLocked(deviceID)
+			g.mu.Unlock()
+			return false
+		}
 	}
 	st.addViewer(viewer, true, now, g.leaseTTLValue())
 	g.cancelTimerLocked(deviceID)
@@ -288,6 +313,7 @@ func (s *Server) noteServerRecordingStart(tenant, deviceID string, source ...str
 	}
 	st.serverRec = true
 	st.audio = true
+	st.audioAac = false // 录音只写 PCM：拉起/切 PCM 由调用方保证后才进这里
 	st.deferLogged = false
 	g.cancelTimerLocked(deviceID) // 录音在采，旧的无观看者兜底停止作废
 	g.refreshLeaseTimerLocked(deviceID)
@@ -323,6 +349,7 @@ func (s *Server) finishServerRecording(tenant, deviceID string) (keepAudio bool)
 	if !keepAudio {
 		st.audio = false
 		st.audioSource = ""
+		st.audioAac = false
 		st.audioViewers = nil
 	}
 	if !st.active() {
@@ -336,18 +363,19 @@ func (s *Server) finishServerRecording(tenant, deviceID string) (keepAudio bool)
 }
 
 // captureAudioActive 当前音频采集状态（服务端录音启动前判定能否复用
-// 已在采的麦克风而不重发 audio_start 打断监听）。设备离线时清残留
+// 已在采的麦克风而不重发 audio_start 打断监听；aac=true 时复用会
+// 录出空文件，调用方必须先切 PCM）。设备离线时清残留
 // mode/audio 并广播，返回未在采，调用方转发启动会明确报离线。
-func (s *Server) captureAudioActive(tenant, deviceID string) (audio, serverRec bool) {
+func (s *Server) captureAudioActive(tenant, deviceID string) (audio, serverRec, aac bool) {
 	if deviceID == "" {
-		return false, false
+		return false, false, false
 	}
 	g := s.capture()
 	g.mu.Lock()
 	st := g.states[deviceID]
 	if st == nil || st.tenant != tenant {
 		g.mu.Unlock()
-		return false, false
+		return false, false, false
 	}
 	if !g.deviceOnline(deviceID) {
 		changed := g.clearOfflineCaptureLocked(deviceID, st)
@@ -356,13 +384,13 @@ func (s *Server) captureAudioActive(tenant, deviceID string) (audio, serverRec b
 		if changed {
 			s.broadcastCaptureShare(tenant, deviceID)
 		}
-		return false, serverRec
+		return false, serverRec, false
 	}
 	st.pruneViewers(g.nowTime())
 	g.refreshLeaseTimerLocked(deviceID)
-	audio, serverRec = st.audio, st.serverRec
+	audio, serverRec, aac = st.audio, st.serverRec, st.audioAac
 	g.mu.Unlock()
-	return audio, serverRec
+	return audio, serverRec, aac
 }
 
 // serverRecordingActive 服务端录音是否真在占用音频（标记在且录音会话
@@ -396,6 +424,30 @@ func (s *Server) noteAudioListenerStop(tenant, deviceID, viewer string) bool {
 		return false
 	}
 	st.audioViewers = nil
+	g.refreshLeaseTimerLocked(deviceID)
+	g.mu.Unlock()
+	s.broadcastCaptureShare(tenant, deviceID)
+	return true
+}
+
+// screenStopKeepRecording 服务端录音进行中收到 screen_stop 时调用：
+// 设备端 screen_stop 连带停音频会打断录音（录出后半段空文件），调用方
+// 据此改发 screen_virtual_stop+screen_shot_stop 只停画面，音频与监听
+// 观看者保留（录音页监听不受 live 停画面影响，live 页靠 mode 空广播
+// 同步停画面与本地音频）。这里先清画面观看者并广播，mode 由停止指令
+// 送达后的 note 清。录音未进行返回 false，调用方走原 screen_stop 真停。
+func (s *Server) screenStopKeepRecording(tenant, deviceID string) bool {
+	if !s.serverRecordingActive(tenant, deviceID) {
+		return false
+	}
+	g := s.capture()
+	g.mu.Lock()
+	st := g.states[deviceID]
+	if st == nil || st.tenant != tenant || !st.serverRec {
+		g.mu.Unlock()
+		return false
+	}
+	st.viewers = nil
 	g.refreshLeaseTimerLocked(deviceID)
 	g.mu.Unlock()
 	s.broadcastCaptureShare(tenant, deviceID)

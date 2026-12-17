@@ -129,6 +129,9 @@ type relayFetchJob struct {
 	reason       string
 	data         map[string]any
 	cancelled    bool // 粘贴取消标记：设备端无法停，只标记不再收尾覆盖
+	// lastReceived 上次轮询进度时租约已接收字节：received 增长才刷新
+	// updated（真有进度才算活跃，单纯轮询不刷新、不扰动共享列表排序）。
+	lastReceived int64
 	updated      time.Time
 }
 
@@ -148,10 +151,18 @@ const (
 	relayProgressMax = 256
 )
 
-// expireRelayProgressLocked 清理过期条目；超上限时按最旧淘汰。调用方须持有 relayProgressMu。
+// relayTerminal 非 active 即终态（done/error/canceled）：TTL 只删终态。
+// 进行中的传输（fetch/gallery/paste/upload）大文件可超 30 分钟，
+// 按登记/绑定时间误删会让进度查询、取消、完成收尾、共享列表全丢任务；
+// active 只等 finish/取消落终态后才开始计 TTL（终态迁移刷新 updated）。
+func relayTerminal(state string) bool { return state != "active" }
+
+// expireRelayProgressLocked 清理过期终态条目；超上限时按最旧淘汰终态。
+// 全是进行中时宁可暂时超上限也不淘汰 active（并发数本身有界，
+// 删掉会切断取消/进度/收尾）。调用方须持有 relayProgressMu。
 func expireRelayProgressLocked(now time.Time) {
 	for id, p := range relayProgressByUpload {
-		if now.Sub(p.updated) > relayProgressTTL {
+		if relayTerminal(p.state) && now.Sub(p.updated) > relayProgressTTL {
 			delete(relayProgressByUpload, id)
 			delete(relayProgressByArt, p.artifactID)
 		}
@@ -159,6 +170,9 @@ func expireRelayProgressLocked(now time.Time) {
 	for len(relayProgressByUpload) >= relayProgressMax {
 		oldestID, oldest := "", time.Time{}
 		for id, p := range relayProgressByUpload {
+			if !relayTerminal(p.state) {
+				continue
+			}
 			if oldestID == "" || p.updated.Before(oldest) {
 				oldestID, oldest = id, p.updated
 			}
@@ -168,6 +182,16 @@ func expireRelayProgressLocked(now time.Time) {
 		}
 		delete(relayProgressByArt, relayProgressByUpload[oldestID].artifactID)
 		delete(relayProgressByUpload, oldestID)
+	}
+}
+
+// expireRelayFetchJobsLocked 清理过期终态抓取/粘贴任务，口径同
+// expireRelayProgressLocked：active 超 TTL 不删。调用方须持有 relayProgressMu。
+func expireRelayFetchJobsLocked(now time.Time) {
+	for id, j := range relayFetchJobs {
+		if relayTerminal(j.state) && now.Sub(j.updated) > relayProgressTTL {
+			delete(relayFetchJobs, id)
+		}
 	}
 }
 
@@ -242,11 +266,7 @@ func startRelayFetchJobFor(id string, identity browserIdentity, op, deviceID, na
 	gid := currentGoroutineID()
 	relayProgressMu.Lock()
 	defer relayProgressMu.Unlock()
-	for k, j := range relayFetchJobs {
-		if now.Sub(j.updated) > relayProgressTTL {
-			delete(relayFetchJobs, k)
-		}
-	}
+	expireRelayFetchJobsLocked(now)
 	if old, ok := relayFetchJobs[id]; ok &&
 		(old.tenant != identity.tenant || old.sessionHash != identity.sessionHash || old.state == "active") {
 		return false
@@ -465,7 +485,10 @@ func relayUploadDispatchable(artifactID string) bool {
 	return ok && p.artifactID == artifactID && p.state == "active" && !p.cancelled
 }
 
-// addRelayServed 设备经 /dl/ 下载制品时累计已发字节；非文件上传制品（推送安装等）无登记、直接忽略。
+// addRelayServed 设备经 /dl/ 下载制品时累计已发字节并刷新 updated
+// （进度即活跃）；非文件上传制品（推送安装等）无登记、直接忽略。
+// 只计进行中：终态后迟到的在途写入不计数、不刷新 updated，
+// 免得把已完成/已取消记录的 TTL 一直往后推、served 超过 size。
 func addRelayServed(artifactID string, n int64) {
 	if n <= 0 {
 		return
@@ -476,9 +499,22 @@ func addRelayServed(artifactID string, n int64) {
 	if !ok {
 		return
 	}
-	if p, ok := relayProgressByUpload[uploadID]; ok {
+	if p, ok := relayProgressByUpload[uploadID]; ok && p.state == "active" && !p.cancelled {
 		p.served += n
 		p.updated = time.Now()
+	}
+}
+
+// touchRelayFetchProgress 轮询读到租约已接收字节时调用：received
+// 比上次增长才刷新 updated（fetch/gallery/rec_stop 的进度即活跃，
+// 与 upload 的 addRelayServed 同口径）；无增长的单纯轮询不刷新。
+// paste 无租约进度，靠 TTL 只删终态保活，不走这里。
+func touchRelayFetchProgress(id string, received int64) {
+	relayProgressMu.Lock()
+	defer relayProgressMu.Unlock()
+	if j, ok := relayFetchJobs[id]; ok && j.state == "active" && !j.cancelled && received > j.lastReceived {
+		j.lastReceived = received
+		j.updated = time.Now()
 	}
 }
 
@@ -558,6 +594,8 @@ func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Requ
 			// 不退回 LatestTask 猜另一个浏览器的抓取进度。
 			if task, found := mediaLeases.Task(jobTaskID); found {
 				active, received, started = true, task.Received, task.CreatedAt.UnixMilli()
+				// 进度增长刷新 updated：长抓取 updated 不停留在绑定时刻。
+				touchRelayFetchProgress(fetchID, received)
 			}
 		}
 		data := map[string]any{"active": active, "received": received, "started": started, "mine": jobMine}

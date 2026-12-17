@@ -911,6 +911,21 @@ func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, ses
 		writeErr(w, http.StatusNotFound, "no device")
 		return
 	}
+	// 开停以最新指令为准、任一停全停：录像中停预览/切朝向不拦截，
+	// 先停录像保存文件再执行最新预览指令，避免停预览关引擎丢录像；
+	// 同朝向 preview on 是接管/续租，不停录像、放行 join。停录像
+	// 失败时停预览仍全停（cameraLeave 置 stopPending 失败重试），
+	// 切朝向则回报失败、不静默杀录像。
+	if preview, recording, curFacing := s.cameraRecordingState(sess.TenantID, deviceID); recording &&
+		(!req.On || !preview || facing != curFacing) {
+		res, code, reason := s.relayTo(r, deviceID, "camera_record_stop", map[string]any{}, 60000)
+		if code == http.StatusOK && (res.OK || strings.Contains(resultText(res), "当前没有进行中的录像")) {
+			s.noteCameraRecording(sess.TenantID, deviceID, false)
+		} else if req.On {
+			writeRelayData(w, res, code, reason)
+			return
+		}
+	}
 	if req.On {
 		// 已预览同朝向：登记观看者直接接管，不重启设备采集；
 		// 设备已离线时不接管，走下面转发明确报错，不假装预览中。
@@ -936,6 +951,9 @@ func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, ses
 	}
 }
 
+// handleCameraRecord 相机录像启停。请求体 deviceId 带了按目标设备处理
+// （校验属本租户），不带按会话当前设备：启停在途切设备不得误记/
+// 误停刚切换的新设备，共享状态也记目标设备。
 func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -944,9 +962,15 @@ func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess
 	var req struct {
 		Action   string `json:"action"`
 		ViewerID string `json:"viewerId"`
+		DeviceID string `json:"deviceId"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	deviceID, valid := s.targetDeviceID(sess, req.DeviceID)
+	if !valid || deviceID == "" {
+		writeErr(w, http.StatusNotFound, "no device")
 		return
 	}
 	on := req.Action == "start"
@@ -955,9 +979,15 @@ func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess
 		op = "camera_record_start"
 	}
 	// 录像无引用计数（任一浏览器可停），成功后更新共享状态供另一浏览器同步。
-	if s.relayData(w, r, sess, op, map[string]any{}, 60000) {
-		s.noteCameraRecording(sess.TenantID, s.shareDeviceID(sess), on)
+	res, code, reason := s.relayTo(r, deviceID, op, map[string]any{}, 60000)
+	if code == http.StatusOK && res.OK {
+		s.noteCameraRecording(sess.TenantID, deviceID, on)
+	} else if !on && code == http.StatusOK && strings.Contains(resultText(res), "当前没有进行中的录像") {
+		// 设备明确无录像（引擎已关/录像已被带走）：清共享残留，
+		// 不让 recording=true 永久挡住预览；离线/超时不明确则保留。
+		s.noteCameraRecording(sess.TenantID, deviceID, false)
 	}
+	writeRelayData(w, res, code, reason)
 }
 
 // handleScreenshot 触发“设备端真截屏”：设备自己截屏（无障碍 takeScreenshot / 本机 ADB screencap），

@@ -91,7 +91,7 @@ async function audioStart() {
   const source = ($('#audioSource') && $('#audioSource').value) || 'auto';
   setAudioHint('');
   try {
-    const r = await api('/api/audio/start', { method: 'POST', body: JSON.stringify({ source, aac: source === 'mic', viewerId: window.__bbcastViewerId || '' }), headers: { 'Content-Type': 'application/json' } });
+    const r = await api('/api/audio/start', { method: 'POST', body: JSON.stringify({ source, aac: source === 'mic', purpose: 'live', viewerId: window.__bbcastViewerId || '' }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (epoch !== audioEpoch) return; // 在途切设备/已停：旧收尾不覆盖新状态
     if (!r.ok) { audioOn = false; setAudioUI(); setAudioHint(audioReasonText(source, j.reason || ('HTTP ' + r.status))); return; }
@@ -127,7 +127,9 @@ export async function adoptSharedAudio(source, isCurrent) {
     ensureAudio(); // 无手势时可能被自动播放策略挂起，帧先丢弃、首次手势恢复
     const r = await api('/api/audio/start', {
       method: 'POST',
-      body: JSON.stringify({ source: selectValue, aac: selectValue === 'mic', viewerId: window.__bbcastViewerId || '' }),
+      // joinOnly 接管只加入已在采的音频：另一端已停时服务端回
+      // started=false，绝不把已停的同一路复活（新点开启才拉起）。
+      body: JSON.stringify({ source: selectValue, aac: selectValue === 'mic', purpose: 'live', joinOnly: true, viewerId: window.__bbcastViewerId || '' }),
       headers: { 'Content-Type': 'application/json' },
     });
     const j = await r.json().catch(() => ({}));
@@ -142,6 +144,41 @@ export async function adoptSharedAudio(source, isCurrent) {
     if (epoch === audioEpoch) sharedJoinRetryAt = Date.now() + 10000;
     return false;
   } finally { sharedJoinInFlight = false; }
+}
+
+let audioRenewInFlight = false;
+/**
+ * 音频观看者租约续租（live 页每 15 秒调用，服务端 TTL 45 秒）：
+ * joinOnly 只续租已登记的观看者，不拉起采集。另一端已真停（或录音中
+ * 停监听清了全部观看者）时服务端回 started=false，本页同步停本地
+ * 音频——A 停 B 必停，不靠广播单通道。网络瞬时失败不误停，下轮再续。
+ * deviceId 带播放目标设备，防切设备后误续新设备。
+ */
+export async function renewSharedAudio(deviceId) {
+  if (!audioOn || audioRenewInFlight) return audioOn;
+  const epoch = audioEpoch;
+  const source = ($('#audioSource') && $('#audioSource').value) || 'auto';
+  audioRenewInFlight = true;
+  try {
+    const r = await api('/api/audio/start', {
+      method: 'POST',
+      body: JSON.stringify({ source, aac: source === 'mic', purpose: 'live', joinOnly: true, viewerId: window.__bbcastViewerId || '', deviceId: deviceId || '' }),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const j = await r.json().catch(() => ({}));
+    if (epoch !== audioEpoch) return audioOn; // 在途切设备/启停：旧收尾作废
+    if (r.ok && j.started === false) {
+      audioSharedAdopted = false;
+      aacDecoder.reset();
+      audioOn = false; audioOnAt = 0;
+      setAudioUI();
+      setAudioHint('');
+      return false;
+    }
+    return audioOn;
+  } catch (_) {
+    return audioOn;
+  } finally { audioRenewInFlight = false; }
 }
 
 /** 只复位本地音频状态不发指令：切设备/卸载补发时停止指令已带目标 deviceId 发出，

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -815,5 +816,178 @@ func TestTransferRegisterConflict409(t *testing.T) {
 	relayProgressMu.Unlock()
 	if p == nil || p.artifactID != "art-other" || p.state != "active" || p.cancelled {
 		t.Fatalf("原上传任务不应被覆盖/误标终态，实际 %+v", p)
+	}
+}
+
+// TTL 只删终态：fetch/gallery/paste/upload 进行中超 30 分钟不误删
+// （大文件长传输），终态超 TTL 才清、终态未超保留；进度增长刷新
+// updated（upload served / fetch received），无增长轮询与终态迟到
+// 写入不刷新；超上限淘汰也只动终态、全 active 时不淘汰。
+func TestRelayTransferTTLOnlyTerminal(t *testing.T) {
+	resetRelayGlobals(t)
+	s := &Server{}
+	sess := &auth.Session{Token: "token-a", TenantID: "t", UserID: "u"}
+	identity := browserIdentityOf(sess)
+	old := time.Now().Add(-relayProgressTTL - time.Minute)
+	backdateJob := func(id string, at time.Time) {
+		relayProgressMu.Lock()
+		relayFetchJobs[id].updated = at
+		relayProgressMu.Unlock()
+	}
+	backdateUpload := func(id string, at time.Time) {
+		relayProgressMu.Lock()
+		relayProgressByUpload[id].updated = at
+		relayProgressMu.Unlock()
+	}
+	jobUpdated := func(id string) (time.Time, bool) {
+		relayProgressMu.Lock()
+		defer relayProgressMu.Unlock()
+		j, ok := relayFetchJobs[id]
+		if !ok {
+			return time.Time{}, false
+		}
+		return j.updated, true
+	}
+	uploadUpdated := func(id string) (time.Time, bool) {
+		relayProgressMu.Lock()
+		defer relayProgressMu.Unlock()
+		p, ok := relayProgressByUpload[id]
+		if !ok {
+			return time.Time{}, false
+		}
+		return p.updated, true
+	}
+
+	// 进行中四类任务全部回拨超 TTL。
+	for id, op := range map[string]string{
+		"ttl-fetch": "files_fetch", "ttl-gallery": "gallery_fetch",
+		"ttl-paste": "files_paste", "ttl-rec": "rec_stop",
+	} {
+		if !startRelayFetchJobFor(id, identity, op, "d1", id+".bin") {
+			t.Fatalf("登记 %s 应成功", id)
+		}
+		backdateJob(id, old)
+	}
+	if !recordRelayUploadFor("ttl-up", identity, "art-ttl", 1000, "d1", "up.bin") {
+		t.Fatal("登记 ttl-up 应成功")
+	}
+	backdateUpload("ttl-up", old)
+
+	// 终态超 TTL 应清，终态未超 TTL 应保留。
+	startRelayFetchJobFor("ttl-done-old", identity, "files_fetch", "d1", "a.bin")
+	finishRelayFetchJob("ttl-done-old", true, nil, "")
+	backdateJob("ttl-done-old", old)
+	startRelayFetchJobFor("ttl-err-fresh", identity, "files_fetch", "d1", "b.bin")
+	finishRelayFetchJob("ttl-err-fresh", false, nil, "x")
+	recordRelayUploadFor("ttl-up-done-old", identity, "art-ttl-old", 10, "d1", "c.bin")
+	finishRelayUpload("ttl-up-done-old", true, "")
+	backdateUpload("ttl-up-done-old", old)
+	recordRelayUploadFor("ttl-up-cancel-fresh", identity, "art-ttl-cancel", 10, "d1", "d.bin")
+	if _, ok := markRelayCancelledByUpload("ttl-up-cancel-fresh", identity); !ok {
+		t.Fatal("取消 ttl-up-cancel-fresh 应成功")
+	}
+
+	// 触发两处清理入口：新登记 fetch 任务 + 新登记上传，
+	// 再轮询一次进行中 upload（handler 内也跑 expire）。
+	startRelayFetchJobFor("ttl-trigger", identity, "files_fetch", "d1", "t.bin")
+	recordRelayUploadFor("ttl-up-trigger", identity, "art-ttl-trigger", 10, "d1", "t2.bin")
+	rec := httptest.NewRecorder()
+	s.handleFilesTransferProgress(rec, httptest.NewRequest(http.MethodGet,
+		"/api/files/transfer/progress?kind=upload&id=ttl-up", nil), sess)
+	if !strings.Contains(rec.Body.String(), `"state":"active"`) {
+		t.Fatalf("进行中 upload 超 TTL 轮询应仍 active: %s", rec.Body.String())
+	}
+	for _, id := range []string{"ttl-fetch", "ttl-gallery", "ttl-paste", "ttl-rec", "ttl-err-fresh"} {
+		if _, ok := jobUpdated(id); !ok {
+			t.Fatalf("任务 %s 不应被 TTL 删除", id)
+		}
+	}
+	if _, ok := jobUpdated("ttl-done-old"); ok {
+		t.Fatal("终态 fetch 超 TTL 应被清理")
+	}
+	if _, ok := uploadUpdated("ttl-up"); !ok {
+		t.Fatal("进行中 upload 超 TTL 不应被删除")
+	}
+	if _, ok := uploadUpdated("ttl-up-cancel-fresh"); !ok {
+		t.Fatal("终态 upload 未超 TTL 应保留")
+	}
+	if _, ok := uploadUpdated("ttl-up-done-old"); ok {
+		t.Fatal("终态 upload 超 TTL 应被清理")
+	}
+	relayProgressMu.Lock()
+	_, artOldMapped := relayProgressByArt["art-ttl-old"]
+	artMapped := relayProgressByArt["art-ttl"]
+	relayProgressMu.Unlock()
+	if artOldMapped || artMapped != "ttl-up" {
+		t.Fatalf("制品映射应随终态清理、进行中保留: old=%v ttl=%s", artOldMapped, artMapped)
+	}
+
+	// upload 进度刷新 updated；终态后迟到写入不计数不刷新。
+	addRelayServed("art-ttl", 100)
+	if at, _ := uploadUpdated("ttl-up"); !at.After(old) {
+		t.Fatal("addRelayServed 应刷新 updated")
+	}
+	finishRelayUpload("ttl-up", true, "")
+	backdateUpload("ttl-up", old)
+	addRelayServed("art-ttl", 100)
+	relayProgressMu.Lock()
+	served := relayProgressByUpload["ttl-up"].served
+	relayProgressMu.Unlock()
+	if at, _ := uploadUpdated("ttl-up"); !at.Equal(old) || served != 1000 {
+		t.Fatalf("终态迟到写入不应计数/刷新: updated=%v served=%d", at, served)
+	}
+
+	// fetch 进度刷新 updated：received 增长才刷新，无增长轮询不刷新。
+	taskID, _, _ := mediaLeases.CreateTask("d1", "files_fetch")
+	t.Cleanup(func() { mediaLeases.Cancel(taskID) })
+	if !bindRelayFetchTask("ttl-fetch", taskID) {
+		t.Fatal("绑定 ttl-fetch 租约应成功")
+	}
+	pollFetch := func() {
+		rec := httptest.NewRecorder()
+		s.handleFilesTransferProgress(rec, httptest.NewRequest(http.MethodGet,
+			"/api/files/transfer/progress?kind=fetch&id=ttl-fetch", nil), sess)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("fetch 轮询 status=%d body=%s", rec.Code, rec.Body.String())
+		}
+	}
+	backdateJob("ttl-fetch", old)
+	mediaLeases.Progress(taskID, 123)
+	pollFetch()
+	if at, _ := jobUpdated("ttl-fetch"); !at.After(old) {
+		t.Fatal("received 增长应刷新 fetch updated")
+	}
+	backdateJob("ttl-fetch", old)
+	pollFetch() // received 未增长
+	if at, _ := jobUpdated("ttl-fetch"); !at.Equal(old) {
+		t.Fatal("received 无增长的轮询不应刷新 updated")
+	}
+	mediaLeases.Progress(taskID, 456)
+	pollFetch()
+	if at, _ := jobUpdated("ttl-fetch"); !at.After(old) {
+		t.Fatal("received 再增长应再刷新 updated")
+	}
+
+	// 超上限淘汰只动终态：256 个 active + 2 个终态，expire 后
+	// 终态全淘汰、active 一个不少（宁可暂时超上限）。
+	resetRelayGlobals(t)
+	now := time.Now()
+	relayProgressMu.Lock()
+	for i := 0; i < relayProgressMax; i++ {
+		id := "cap-active-" + strconv.Itoa(i)
+		relayProgressByUpload[id] = &relayUploadProgress{state: "active", updated: old}
+	}
+	relayProgressByUpload["cap-done-1"] = &relayUploadProgress{state: "done", updated: now}
+	relayProgressByUpload["cap-done-2"] = &relayUploadProgress{state: "error", updated: now}
+	expireRelayProgressLocked(now)
+	activeLeft, total := 0, len(relayProgressByUpload)
+	for _, p := range relayProgressByUpload {
+		if p.state == "active" {
+			activeLeft++
+		}
+	}
+	relayProgressMu.Unlock()
+	if activeLeft != relayProgressMax || total != relayProgressMax {
+		t.Fatalf("上限淘汰应只删终态: active=%d total=%d want %d", activeLeft, total, relayProgressMax)
 	}
 }

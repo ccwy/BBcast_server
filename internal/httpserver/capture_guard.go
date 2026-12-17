@@ -43,6 +43,10 @@ type captureState struct {
 	// source）：capture_share 广播 audioSource 供后打开浏览器同步
 	// 来源下拉。音频停/离线清残留时清空，未知来源不覆盖已有记录。
 	audioSource string
+	// audioAac 当前音频是否为 AAC 裸帧（麦克风监听/对讲 aac=true）：
+	// 服务端录音只写 PCM 帧、AAC 帧被跳过，监听中开服务端录音必须
+	// 先切 PCM 再录，否则录出空文件（见 api_recordings.go 仲裁）。
+	audioAac bool
 	// viewers/audioViewers 多浏览器共享的观看者租约（前端 live 页实例 ID →
 	// 过期时间，见 capture_share.go viewerLeaseTTL）：只用于计数显示与幽灵
 	// 清理，不阻塞停止——任一浏览器点停止都真停并清全部观看者。
@@ -93,6 +97,32 @@ type captureGuard struct {
 	// capture_share.go refreshLeaseTimerLocked/leaseFire）：不靠前端轮询
 	// share state / capture_join 才 prune 幽灵观看者。
 	leaseTimers map[string]*time.Timer
+	// audioLocks 按设备的麦克风仲裁锁：audio start/stop、screen_stop、
+	// 服务端/设备录音启停在服务端串行执行（relay+记状态同临界区），
+	// 停止与接管/续租/录音启动竞态时按到达顺序定胜负——停止先到，
+	// 后到的 join-only 续租只能看到已停状态、不得复活采集；录音先到，
+	// 后到的 screen_stop 只能停画面、不得连带停麦克风打断录音。
+	audioLocksMu sync.Mutex
+	audioLocks   map[string]*sync.Mutex
+}
+
+// lockAudio 取得该设备的麦克风仲裁锁，返回解锁函数。锁序：
+// audioLock -> guard.mu / share.mu，任何路径不得反序（持 guard/share
+// 锁时不取 audioLock）。
+func (s *Server) lockAudio(deviceID string) func() {
+	g := s.capture()
+	g.audioLocksMu.Lock()
+	if g.audioLocks == nil {
+		g.audioLocks = make(map[string]*sync.Mutex)
+	}
+	m := g.audioLocks[deviceID]
+	if m == nil {
+		m = &sync.Mutex{}
+		g.audioLocks[deviceID] = m
+	}
+	g.audioLocksMu.Unlock()
+	m.Lock()
+	return m.Unlock
 }
 
 func (s *Server) capture() *captureGuard {
@@ -144,7 +174,9 @@ func (s *Server) noteCaptureOpViewer(tenant, deviceID, op string, delivered, ok 
 // noteCaptureOpViewerSource 同 noteCaptureOpViewer，另记录音频来源
 // （audio_start 用：响应 data.actualSource 优先，source 为请求来源兜底，
 // WS 火发无设备响应时靠它）；广播 capture_share 带 audioSource。
-func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivered, ok bool, data json.RawMessage, viewer, source string) {
+// aac 可选：本次 audio_start 是否 AAC 编码（服务端录音仲裁切 PCM 用），
+// 未传时非 mic 来源恒 PCM、mic 来源保留已有记录不猜。
+func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivered, ok bool, data json.RawMessage, viewer, source string, aac ...bool) {
 	if deviceID == "" || !delivered {
 		return
 	}
@@ -201,6 +233,11 @@ func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivere
 		} else if src := validAudioSource(source); src != "" {
 			st.audioSource = src
 		}
+		if len(aac) > 0 {
+			st.audioAac = aac[0] && (st.audioSource == "mic" || st.audioSource == "")
+		} else if st.audioSource != "mic" {
+			st.audioAac = false // 内录恒 PCM
+		}
 		st.addViewer(viewer, true, g.nowTime(), g.leaseTTLValue())
 		g.cancelTimerLocked(deviceID)
 	case "screen_stop":
@@ -211,6 +248,7 @@ func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivere
 			st.mode = ""
 			st.audio = false
 			st.audioSource = ""
+			st.audioAac = false
 			st.viewers = nil
 			st.audioViewers = nil
 		} else {
@@ -230,6 +268,7 @@ func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivere
 		if st != nil {
 			st.audio = false
 			st.audioSource = ""
+			st.audioAac = false
 			st.audioViewers = nil
 			// serverRec 保留：监听停止转发到设备会停麦克风，但录音会话
 			// 本身未停，共享状态不能把录音也报成已停（转发拦截见
@@ -322,6 +361,7 @@ func (g *captureGuard) clearOfflineCaptureLocked(deviceID string, st *captureSta
 	st.mode = ""
 	st.audio = false
 	st.audioSource = ""
+	st.audioAac = false
 	st.viewers = nil
 	st.audioViewers = nil
 	g.cancelTimerLocked(deviceID)
@@ -340,6 +380,12 @@ func (g *captureGuard) cancelTimerLocked(deviceID string) {
 }
 
 func (g *captureGuard) fire(deviceID string) {
+	// 进麦克风仲裁串行：与录音启动竞态时按到达顺序定胜负，录音先
+	// 拉起则下面 Rec.Active 检查推迟停止，兜底 screen_stop 先到则
+	// 录音启动等停止落地后再正常拉起，不互相打断/录空文件。
+	if g.srv != nil {
+		defer g.srv.lockAudio(deviceID)()
+	}
 	g.mu.Lock()
 	delete(g.timers, deviceID)
 	st := g.states[deviceID]

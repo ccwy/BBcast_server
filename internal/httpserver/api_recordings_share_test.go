@@ -57,8 +57,8 @@ func TestServerRecordingSharesAudioWithListener(t *testing.T) {
 	if state := getShareState(t, s, sess); !state.Recording.ServerActive || !state.Audio.Active || state.Audio.Viewers != 1 {
 		t.Fatalf("share state 应含服务端录音与音频，实际 recording=%+v audio=%+v", state.Recording, state.Audio)
 	}
-	// B 录音中监听 join 接管同一路，不重启麦克风。
-	if !s.captureAudioJoin("t1", "d1", "viewer-b") {
+	// B 录音中新点监听 manual join 接管同一路，不重启麦克风。
+	if !s.captureAudioJoinManual("t1", "d1", "viewer-b") {
 		t.Fatal("录音中 B 监听 join 应成功")
 	}
 	if dev.count("audio_start") != 0 {
@@ -100,8 +100,8 @@ func TestServerRecordingSharesAudioWithListener(t *testing.T) {
 	if dev.count("audio_start") != 1 {
 		t.Fatalf("无监听开录音应发一次 audio_start，实际 %d", dev.count("audio_start"))
 	}
-	if !s.captureAudioJoin("t1", "d1", "viewer-c") {
-		t.Fatal("录音中监听 join 应成功")
+	if !s.captureAudioJoinManual("t1", "d1", "viewer-c") {
+		t.Fatal("录音中监听 manual join 应成功")
 	}
 	if rec := stop(); rec.Code != http.StatusOK {
 		t.Fatalf("停单独录音 code=%d body=%s", rec.Code, rec.Body.String())
@@ -216,5 +216,231 @@ func TestAudioListenerStopDuringServerRecording(t *testing.T) {
 		strings.NewReader(`{"mode":"server"}`)), sess)
 	if rec.Code != http.StatusOK || dev.count("audio_stop") != 1 {
 		t.Fatalf("停录音 code=%d body=%s audio_stop=%d", rec.Code, rec.Body.String(), dev.count("audio_stop"))
+	}
+}
+
+// 开停以最新指令为准：任一端停后 join-only 接管/续租不得复活已停
+// 音频（started=false、不转发 audio_start），用户新点开启可正常拉起；
+// 录音中停监听后迟到续租同样不复活，新点监听 manual join 可加入。
+func TestAudioJoinOnlyDoesNotReviveStopped(t *testing.T) {
+	s, st, sess := shareTestServer(t)
+	dev := startFakeShareDevice(t, s)
+	dir := t.TempDir()
+	mediaStore, err := media.New(filepath.Join(dir, "media"), filepath.Join(dir, "tmp"), st.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recMgr, err := recording.New(filepath.Join(dir, "rec"), mediaStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Media = mediaStore
+	s.Rec = recMgr
+	audio := func(op, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.handleAudioControl(rec, httptest.NewRequest(http.MethodPost, "/api/audio/"+op, strings.NewReader(body)), sess, op)
+		return rec
+	}
+
+	if rec := audio("start", `{"source":"mic","aac":true,"purpose":"listen","viewerId":"viewer-a"}`); rec.Code != http.StatusOK || dev.count("audio_start") != 1 {
+		t.Fatalf("新点监听应拉起: code=%d body=%s starts=%d", rec.Code, rec.Body.String(), dev.count("audio_start"))
+	}
+	if rec := audio("stop", `{"viewerId":"viewer-a"}`); rec.Code != http.StatusOK || dev.count("audio_stop") != 1 {
+		t.Fatalf("停监听应真停: code=%d body=%s stops=%d", rec.Code, rec.Body.String(), dev.count("audio_stop"))
+	}
+	// B 迟到的接管/续租 join-only：回 started=false，不复活。
+	rec := audio("start", `{"source":"mic","aac":true,"purpose":"listen","joinOnly":true,"viewerId":"viewer-b"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"started":false`) || dev.count("audio_start") != 1 {
+		t.Fatalf("join-only 不得复活已停音频: code=%d body=%s starts=%d", rec.Code, rec.Body.String(), dev.count("audio_start"))
+	}
+	// B 新点开启是最新指令，可正常拉起。
+	if rec := audio("start", `{"source":"mic","aac":true,"purpose":"listen","viewerId":"viewer-b"}`); rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), `"started":true`) || dev.count("audio_start") != 2 {
+		t.Fatalf("新点开启应拉起: code=%d body=%s starts=%d", rec.Code, rec.Body.String(), dev.count("audio_start"))
+	}
+	audio("stop", `{"viewerId":"viewer-b"}`)
+
+	// 录音中停监听后迟到续租不复活，新点监听可加入同一路。
+	rec = httptest.NewRecorder()
+	s.handleRecordingStart(rec, httptest.NewRequest(http.MethodPost, "/api/recordings/start",
+		strings.NewReader(`{"mode":"server","name":"join-only"}`)), sess)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("开服务端录音 code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	starts := dev.count("audio_start")
+	if rec := audio("start", `{"source":"mic","aac":true,"purpose":"listen","viewerId":"viewer-a"}`); !strings.Contains(rec.Body.String(), `"shared":true`) {
+		t.Fatalf("录音中新点监听应 manual join: %s", rec.Body.String())
+	}
+	audio("stop", `{"viewerId":"viewer-a"}`) // 录音中停监听，只清观看者
+	if sh := captureSnapshot(t, s, "t1", "d1"); !sh.ServerRecording || sh.AudioViewers != 0 {
+		t.Fatalf("停监听后应录音继续、观看者归零: %+v", sh)
+	}
+	rec = audio("start", `{"source":"mic","aac":true,"purpose":"listen","joinOnly":true,"viewerId":"viewer-a"}`)
+	if !strings.Contains(rec.Body.String(), `"started":false`) || dev.count("audio_start") != starts {
+		t.Fatalf("录音中迟到续租不得复活监听: body=%s starts=%d want %d", rec.Body.String(), dev.count("audio_start"), starts)
+	}
+	if rec := audio("start", `{"source":"mic","aac":true,"purpose":"listen","viewerId":"viewer-a"}`); !strings.Contains(rec.Body.String(), `"shared":true`) {
+		t.Fatalf("录音中新点监听应可加入: %s", rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	s.handleRecordingStop(rec, httptest.NewRequest(http.MethodPost, "/api/recordings/stop",
+		strings.NewReader(`{"mode":"server"}`)), sess)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("停服务端录音 code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// 监听 AAC 时开服务端录音必须切 PCM：录音器跳过 AAC 帧，复用 AAC
+// 会录出空文件。切 PCM 重启同一路，监听观看者保留，停录音不杀监听。
+func TestServerRecordingSwitchesAacListenToPcm(t *testing.T) {
+	s, st, sess := shareTestServer(t)
+	dev := startFakeShareDevice(t, s)
+	dir := t.TempDir()
+	mediaStore, err := media.New(filepath.Join(dir, "media"), filepath.Join(dir, "tmp"), st.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recMgr, err := recording.New(filepath.Join(dir, "rec"), mediaStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Media = mediaStore
+	s.Rec = recMgr
+
+	s.noteCaptureOpViewerSource("t1", "d1", "audio_start", true, true,
+		[]byte(`{"started":true,"actualSource":"mic"}`), "viewer-a", "mic", true)
+	rec := httptest.NewRecorder()
+	s.handleRecordingStart(rec, httptest.NewRequest(http.MethodPost, "/api/recordings/start",
+		strings.NewReader(`{"mode":"server","name":"AAC切PCM"}`)), sess)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("AAC 监听中开服务端录音 code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if dev.count("audio_start") != 1 {
+		t.Fatalf("AAC 复用必须切 PCM 重发一次 audio_start，实际 %d", dev.count("audio_start"))
+	}
+	ops, args := dev.frames()
+	for i, op := range ops {
+		if op == "audio_start" && args[i]["aac"] == true {
+			t.Fatalf("切 PCM 的 audio_start 不得带 aac=true: %v", args[i])
+		}
+	}
+	if sh := captureSnapshot(t, s, "t1", "d1"); !sh.Audio || !sh.ServerRecording || sh.AudioViewers != 1 {
+		t.Fatalf("切 PCM 后监听与录音应共存: %+v", sh)
+	}
+	if _, _, aac := s.captureAudioActive("t1", "d1"); aac {
+		t.Fatal("录音中音频编码应已切 PCM")
+	}
+	rec = httptest.NewRecorder()
+	s.handleRecordingStop(rec, httptest.NewRequest(http.MethodPost, "/api/recordings/stop",
+		strings.NewReader(`{"mode":"server"}`)), sess)
+	if rec.Code != http.StatusOK || dev.count("audio_stop") != 0 {
+		t.Fatalf("停录音应保留监听: code=%d body=%s stops=%d", rec.Code, rec.Body.String(), dev.count("audio_stop"))
+	}
+}
+
+// 麦克风服务端仲裁：screen_stop/设备录音/双开服务端录音/对讲互斥
+// 不得打断现有占用或录出空文件，后到者明确 409 且不转发指令。
+func TestMicArbitrationConflicts(t *testing.T) {
+	s, st, sess := shareTestServer(t)
+	dev := startFakeShareDevice(t, s)
+	dir := t.TempDir()
+	mediaStore, err := media.New(filepath.Join(dir, "media"), filepath.Join(dir, "tmp"), st.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recMgr, err := recording.New(filepath.Join(dir, "rec"), mediaStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Media = mediaStore
+	s.Rec = recMgr
+	recStart := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.handleRecordingStart(rec, httptest.NewRequest(http.MethodPost, "/api/recordings/start", strings.NewReader(body)), sess)
+		return rec
+	}
+	recStop := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.handleRecordingStop(rec, httptest.NewRequest(http.MethodPost, "/api/recordings/stop", strings.NewReader(body)), sess)
+		return rec
+	}
+	audioStart := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.handleAudioControl(rec, httptest.NewRequest(http.MethodPost, "/api/audio/start", strings.NewReader(body)), sess, "start")
+		return rec
+	}
+
+	// 监听中开设备录音：409 不转发 rec_start（设备端会停推流打断监听）。
+	s.noteCaptureOpViewerSource("t1", "d1", "audio_start", true, true,
+		[]byte(`{"started":true,"actualSource":"mic"}`), "viewer-a", "mic", true)
+	if rec := recStart(`{"mode":"device"}`); rec.Code != http.StatusConflict || dev.count("rec_start") != 0 {
+		t.Fatalf("监听中设备录音应 409 不转发: code=%d rec_starts=%d", rec.Code, dev.count("rec_start"))
+	}
+	s.noteCaptureOpViewer("t1", "d1", "audio_stop", true, true, nil, "viewer-a")
+
+	// 对讲占用中开设备/服务端录音：409。
+	if _, conflict := s.talkSet("t1", "d1", "viewer-a", true); conflict {
+		t.Fatal("对讲占用应成功")
+	}
+	if rec := recStart(`{"mode":"device"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("对讲中设备录音应 409: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := recStart(`{"mode":"server"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("对讲中服务端录音应 409: %d %s", rec.Code, rec.Body.String())
+	}
+	s.talkSet("t1", "d1", "viewer-a", false)
+
+	// 设备录音中：双开设备录音/服务端录音/麦克风监听/对讲全 409 不转发。
+	if rec := recStart(`{"mode":"device"}`); rec.Code != http.StatusOK || dev.count("rec_start") != 1 {
+		t.Fatalf("开设备录音 code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := recStart(`{"mode":"device"}`); rec.Code != http.StatusConflict || dev.count("rec_start") != 1 {
+		t.Fatalf("双开设备录音应 409 不转发: code=%d rec_starts=%d", rec.Code, dev.count("rec_start"))
+	}
+	if rec := recStart(`{"mode":"server"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("设备录音中服务端录音应 409: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := audioStart(`{"source":"mic","aac":true,"purpose":"listen","viewerId":"viewer-b"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("设备录音中监听应 409: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := audioStart(`{"source":"mic","aac":true,"purpose":"talk","viewerId":"viewer-b"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("设备录音中对讲应 409: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := recStop(`{"mode":"device"}`); rec.Code != http.StatusOK {
+		t.Fatalf("停设备录音 code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 已停后另一端迟到的停止以服务端状态为准：409 不再转发 rec_stop。
+	if rec := recStop(`{"mode":"device"}`); rec.Code != http.StatusConflict || dev.count("rec_stop") != 1 {
+		t.Fatalf("已停后迟到停设备录音应 409 不转发: code=%d rec_stops=%d", rec.Code, dev.count("rec_stop"))
+	}
+
+	// 服务端录音中：双开/设备录音/对讲 409；screen_stop 只停画面。
+	s.noteCaptureOpViewer("t1", "d1", "screen_start", true, true, nil, "viewer-a")
+	if rec := recStart(`{"mode":"server","name":"仲裁"}`); rec.Code != http.StatusOK {
+		t.Fatalf("开服务端录音 code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	starts := dev.count("audio_start")
+	if rec := recStart(`{"mode":"server"}`); rec.Code != http.StatusConflict || dev.count("audio_start") != starts || dev.count("audio_stop") != 0 {
+		t.Fatalf("双开服务端录音应 409 且不碰麦克风: code=%d starts=%d stops=%d", rec.Code, dev.count("audio_start"), dev.count("audio_stop"))
+	}
+	if rec := recStart(`{"mode":"device"}`); rec.Code != http.StatusConflict || dev.count("rec_start") != 1 {
+		t.Fatalf("服务端录音中设备录音应 409 不转发: code=%d rec_starts=%d", rec.Code, dev.count("rec_start"))
+	}
+	if rec := audioStart(`{"source":"mic","aac":true,"purpose":"talk","viewerId":"viewer-b"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("服务端录音中对讲应 409: %d %s", rec.Code, rec.Body.String())
+	}
+	rec := httptest.NewRecorder()
+	s.handleDeviceOp(rec, httptest.NewRequest(http.MethodPost, "/api/device/op",
+		strings.NewReader(`{"op":"screen_stop","args":{"viewerId":"viewer-a"}}`)), sess)
+	if rec.Code != http.StatusOK || dev.count("screen_stop") != 0 ||
+		dev.count("screen_virtual_stop") != 1 || dev.count("screen_shot_stop") != 1 {
+		t.Fatalf("录音中 screen_stop 应转只停画面: code=%d body=%s screen_stop=%d virtual=%d shot=%d",
+			rec.Code, rec.Body.String(), dev.count("screen_stop"), dev.count("screen_virtual_stop"), dev.count("screen_shot_stop"))
+	}
+	if sh := captureSnapshot(t, s, "t1", "d1"); sh.Mode != "" || !sh.Audio || !sh.ServerRecording {
+		t.Fatalf("停画面后录音音频应保留: %+v", sh)
+	}
+	if rec := recStop(`{"mode":"server"}`); rec.Code != http.StatusOK {
+		t.Fatalf("停服务端录音 code=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

@@ -2124,6 +2124,11 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		Aac      bool   `json:"aac"`
 		ViewerID string `json:"viewerId"`
 		DeviceID string `json:"deviceId"`
+		// JoinOnly 接管/续租专用：只加入已在采的音频，绝不拉起采集
+		// （任一端停后迟到的接管/续租不得复活）；用户新点开启不带此标记。
+		JoinOnly bool `json:"joinOnly"`
+		// Purpose talk/listen/live：对讲与录音互斥仲裁用，缺省按普通开启。
+		Purpose string `json:"purpose"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req)
 	args := map[string]any{}
@@ -2151,16 +2156,67 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	viewer := validViewerID(req.ViewerID)
-	// 多浏览器共享接管：音频已在采且带 viewerId 登记观看者，不向设备重发
-	// audio_start（避免重启麦克风打断另一浏览器/录音），直接回已启动
-	// 并带当前来源（与 capture_share 广播 audioSource 同一份记录）。
-	if op == "start" && viewer != "" && s.captureAudioJoin(sess.TenantID, deviceID, viewer) {
-		out := map[string]any{"ok": true, "started": true, "shared": true}
-		if src := s.captureAudioSource(sess.TenantID, deviceID); src != "" {
-			out["actualSource"] = src
+	// 麦克风仲裁串行：启停/接管与录音启停、screen_stop 按到达顺序
+	// 定胜负（开停以最新指令为准），relay 与记状态同临界区完成。
+	defer s.lockAudio(deviceID)()
+	if op == "start" {
+		deviceRec, _ := s.deviceRecordingSnapshot(sess.TenantID, deviceID)
+		// 对讲与服务端/设备录音互斥：对讲加入录音麦克风会把扬声器
+		// 回声录进去、停对讲还会误停录音，明确冲突不静默加入。
+		if req.Purpose == "talk" && (deviceRec || s.serverRecordingActive(sess.TenantID, deviceID)) {
+			writeErr(w, http.StatusConflict, "录音进行中，不能开始对讲")
+			return
 		}
-		writeJSON(w, http.StatusOK, out)
-		return
+		// 设备录音独占麦克风：再开麦克风监听/对讲会抢 AudioRecord
+		// 导致一边静音，明确冲突（内录来源不占麦克风，不拦）。
+		if deviceRec && (req.Source == "mic" || req.Purpose == "talk" || req.Purpose == "listen") {
+			if req.JoinOnly {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": false, "shared": false, "reason": "device_recording"})
+				return
+			}
+			writeErr(w, http.StatusConflict, "设备录音进行中，麦克风被占用")
+			return
+		}
+		// 多浏览器共享接管：音频已在采且带 viewerId 登记观看者，不向
+		// 设备重发 audio_start（避免重启麦克风打断另一浏览器/录音），
+		// 直接回已启动并带当前来源。joinOnly 只加入/续租不拉起；
+		// 新点开启（manual）录音中也可加入同一路麦克风监听。
+		joined := false
+		if viewer != "" {
+			if req.JoinOnly {
+				joined = s.captureAudioJoin(sess.TenantID, deviceID, viewer)
+			} else {
+				joined = s.captureAudioJoinManual(sess.TenantID, deviceID, viewer)
+			}
+		}
+		if joined {
+			out := map[string]any{"ok": true, "started": true, "shared": true}
+			if src := s.captureAudioSource(sess.TenantID, deviceID); src != "" {
+				out["actualSource"] = src
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
+		if req.JoinOnly {
+			// 已停/录音中非成员续租：明确回未启动，前端同步停本地，
+			// 绝不转发 audio_start 复活已停采集。
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": false, "shared": false, "reason": "not_active"})
+			return
+		}
+		if s.serverRecordingActive(sess.TenantID, deviceID) {
+			// 无 viewerId 的开启也不能重发 audio_start 打断录音：
+			// 麦克风来源按共享已启动回，异源明确冲突。
+			if req.Source != "" && req.Source != "mic" {
+				writeErr(w, http.StatusConflict, "服务端录音进行中，不能切换音频来源")
+				return
+			}
+			out := map[string]any{"ok": true, "started": true, "shared": true, "serverRecording": true}
+			if src := s.captureAudioSource(sess.TenantID, deviceID); src != "" {
+				out["actualSource"] = src
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
 	}
 	if op == "stop" {
 		// 服务端录音进行中停监听：只清监听观看者并广播，不向设备转发
@@ -2176,7 +2232,7 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 	res, code, reason := s.relayTo(r, deviceID, "audio_"+op, args, relayTimeout)
 	// 记录采集状态供无观看者兜底停止（见 capture_guard.go）；音频来源
 	// 以响应 actualSource 优先、请求 source 兜底记录进共享广播。
-	s.noteCaptureOpViewerSource(sess.TenantID, deviceID, "audio_"+op, code == http.StatusOK, res.OK, res.Data, viewer, req.Source)
+	s.noteCaptureOpViewerSource(sess.TenantID, deviceID, "audio_"+op, code == http.StatusOK, res.OK, res.Data, viewer, req.Source, req.Aac)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return
@@ -2272,6 +2328,35 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 	leaveTarget := req.DeviceID
 	if leaveTarget == "" {
 		leaveTarget, _ = s.currentDeviceID(sess)
+	}
+	// 停止类指令进麦克风仲裁串行（与 audio 启停/录音启停同锁）：
+	// 停止先到则后到接管/续租不复活，录音先到则 screen_stop 不打断。
+	if (req.Op == "screen_stop" || req.Op == "audio_stop") && leaveTarget != "" {
+		defer s.lockAudio(leaveTarget)()
+	}
+	// 服务端录音进行中 screen_stop 只停画面：设备端 screen_stop 连带
+	// 停音频会把录音后半段录成空文件，改发 virtual/shot stop（都不停
+	// 音频），mode 空广播让全部 live 页同步停，录音与监听继续。
+	// 跨租户目标先校验 404，绝不把转换后的停止发到他人设备。
+	if req.Op == "screen_stop" && leaveTarget != "" {
+		if req.DeviceID != "" {
+			if d, ok := s.St.DeviceByID(req.DeviceID); !ok || d.TenantID != sess.TenantID || d.Revoked {
+				writeErr(w, http.StatusNotFound, "no device")
+				return
+			}
+		}
+		if s.screenStopKeepRecording(sess.TenantID, leaveTarget) {
+			for _, stopOp := range []string{"screen_virtual_stop", "screen_shot_stop"} {
+				res, code, reason := s.relayTo(r, leaveTarget, stopOp, map[string]any{}, 20000)
+				s.noteCaptureOpViewer(sess.TenantID, leaveTarget, stopOp, code == http.StatusOK, res.OK, res.Data, viewer)
+				if code != http.StatusOK {
+					writeErr(w, code, reason)
+					return
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"serverRecording": true}})
+			return
+		}
 	}
 	// beacon audio_stop 与 /api/audio/stop 同语义：服务端录音进行中
 	// 只清监听观看者，不转发 audio_stop 打断录音（跨租户目标

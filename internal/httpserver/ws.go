@@ -174,6 +174,24 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 				args["fps"] = fps
 			}
 			viewer, _ := m["viewerId"].(string)
+			if op == "stop" {
+				// 与 HTTP screen_stop 同仲裁：串行定胜负，服务端录音中
+				// 只停画面（virtual/shot stop 不停音频）不打断录音。
+				unlock := s.lockAudio(deviceID)
+				if s.screenStopKeepRecording(sess.TenantID, deviceID) {
+					for _, stopOp := range []string{"screen_virtual_stop", "screen_shot_stop"} {
+						err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": stopOp, "args": map[string]any{}})
+						s.noteCaptureOpViewer(sess.TenantID, deviceID, stopOp, err == nil, true, nil, viewer)
+					}
+					unlock()
+					continue
+				}
+				s.captureLeave(sess.TenantID, deviceID, "screen_stop", viewer)
+				err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "screen_stop", "args": args})
+				s.noteCaptureOpViewer(sess.TenantID, deviceID, "screen_stop", err == nil, true, nil, viewer)
+				unlock()
+				continue
+			}
 			// 任一浏览器停止都真停：清全部观看者后恒转发（见 capture_share.go）。
 			s.captureLeave(sess.TenantID, deviceID, "screen_"+op, viewer)
 			err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "screen_" + op, "args": args})
@@ -194,24 +212,58 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 				args["source"] = src
 				source = src
 			}
+			aac, _ := m["aac"].(bool)
+			if aac {
+				args["aac"] = true
+			}
+			if forceWs, _ := m["forceWs"].(bool); forceWs {
+				args["forceWs"] = true
+			}
+			joinOnly, _ := m["joinOnly"].(bool)
+			purpose, _ := m["purpose"].(string)
 			viewerRaw, _ := m["viewerId"].(string)
 			viewer := validViewerID(viewerRaw)
-			// 多浏览器共享：音频已在采（含服务端录音占用）时 start 只
-			// 登记观看者接管，不重发 audio_start 重启麦克风打断另一端/
-			// 录音；join 已广播 capture_share（含 audioSource）。
-			if op == "start" && viewer != "" && s.captureAudioJoin(sess.TenantID, deviceID, viewer) {
-				continue
+			// 与 /api/audio/* 同仲裁串行：停止先到后到接管不复活，
+			// 录音先到后到启停不打断（语义见 handleAudioControl）。
+			unlock := s.lockAudio(deviceID)
+			if op == "start" {
+				deviceRec, _ := s.deviceRecordingSnapshot(sess.TenantID, deviceID)
+				if purpose == "talk" && (deviceRec || s.serverRecordingActive(sess.TenantID, deviceID)) {
+					unlock()
+					continue
+				}
+				if deviceRec && (source == "mic" || purpose == "talk" || purpose == "listen") {
+					unlock()
+					continue
+				}
+				// 音频已在采（含服务端录音占用）时 start 只登记观看者
+				// 接管，不重发 audio_start 重启麦克风打断另一端/录音；
+				// joinOnly 接管/续租未加入（已停/录音中非成员）绝不拉起。
+				joined := false
+				if viewer != "" {
+					if joinOnly {
+						joined = s.captureAudioJoin(sess.TenantID, deviceID, viewer)
+					} else {
+						joined = s.captureAudioJoinManual(sess.TenantID, deviceID, viewer)
+					}
+				}
+				if joined || joinOnly || s.serverRecordingActive(sess.TenantID, deviceID) {
+					unlock()
+					continue
+				}
 			}
 			if op == "stop" {
 				// 录音中停监听只清观看者，不转发 audio_stop 打断录音。
 				if s.noteAudioListenerStop(sess.TenantID, deviceID, viewer) {
+					unlock()
 					continue
 				}
 				s.captureLeave(sess.TenantID, deviceID, "audio_stop", viewer)
 			}
 			err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_" + op, "args": args})
 			// WS 火发无设备响应 actualSource，记录请求 source 进广播。
-			s.noteCaptureOpViewerSource(sess.TenantID, deviceID, "audio_"+op, err == nil, true, nil, viewer, source)
+			s.noteCaptureOpViewerSource(sess.TenantID, deviceID, "audio_"+op, err == nil, true, nil, viewer, source, aac)
+			unlock()
 		case "location":
 			op, _ := m["op"].(string)
 			if op != "start" && op != "stop" {

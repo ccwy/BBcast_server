@@ -179,8 +179,12 @@ func TestCaptureShare_ServerRecordingSharedAudio(t *testing.T) {
 	if sh := captureSnapshot(t, s, "t1", "dev-a"); !sh.Audio || !sh.ServerRecording || sh.AudioViewers != 1 {
 		t.Fatalf("录音开始应 audio/serverRecording=true 且保留监听者，实际 %+v", sh)
 	}
-	// 录音中另一浏览器监听 join 成功接管（不重发 audio_start 由调用方保证）。
-	if !s.captureAudioJoin("t1", "dev-a", "viewer-b") {
+	// 录音中另一浏览器新点监听 manual join 成功接管（不重发
+	// audio_start 由调用方保证）；join-only 非成员不得加入/复活。
+	if s.captureAudioJoin("t1", "dev-a", "viewer-b") {
+		t.Fatal("录音中 join-only 非成员不应加入")
+	}
+	if !s.captureAudioJoinManual("t1", "dev-a", "viewer-b") {
 		t.Fatal("录音中监听 join 应接管成功")
 	}
 	// 录音停：仍有监听观看者，audio 保留、只清录音标记。
@@ -203,8 +207,12 @@ func TestCaptureShare_ServerRecordingSharedAudio(t *testing.T) {
 
 	// 录音中停监听：只清观看者，audio/serverRec 保留，调用方据此不转发。
 	s.noteServerRecordingStart("t1", "dev-a")
+	if !s.captureAudioJoinManual("t1", "dev-a", "viewer-a") {
+		t.Fatal("录音中监听 manual join 应成功")
+	}
+	// 已登记观看者 join-only 续租成功。
 	if !s.captureAudioJoin("t1", "dev-a", "viewer-a") {
-		t.Fatal("录音中监听 join 应成功")
+		t.Fatal("录音中已登记观看者续租应成功")
 	}
 	if !s.noteAudioListenerStop("t1", "dev-a", "viewer-a") {
 		t.Fatal("录音中停监听应返回 true 拦截 audio_stop 转发")

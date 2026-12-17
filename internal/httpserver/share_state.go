@@ -46,6 +46,11 @@ type cameraShareState struct {
 	// share state 兜底下发 camera_preview_stop。无 viewerId 的旧前端
 	// 开启不置位，避免刚开启就被误停；主动停止转发失败时置位供重试。
 	leasedViewers bool
+	// stopPending 已收到明确停预览指令（任一停全停、最新指令为准）：
+	// 即使录像中、停预览转发失败，定时器/share state 也重试停预览
+	// 并清录像状态；仅租约过期（无明确指令）时录像中不兜底停。
+	// 新的预览开启/接管/录像开始（最新指令）清位。
+	stopPending bool
 	// previewGen 预览启停代次：过期兜底停止下发期间若有新的启停，
 	// 失败恢复不得覆盖新状态。
 	previewGen uint64
@@ -147,10 +152,14 @@ func (st *shareStateStore) cancelCameraTimerLocked(deviceID string) {
 // 有观看者时在最早租约过期时触发；观看者已清/全过期但预览仍在
 // （主动停止转发失败、下发失败恢复）时按重试间隔触发；未预览或
 // 无 viewerId 旧前端开启（leasedViewers=false）不设定时器、不误停。
+// 录像中且无明确停指令时不设定时器：预览租约过期不得下发
+// camera_preview_stop 杀录像（设备停预览会关相机引擎、录像文件丢失）；
+// 录像停止时 noteCameraRecording 重新按观看者租约设定，观看者已
+// 全过期则随后兜底停。明确停预览（stopPending）录像中也设定时重试。
 func (s *Server) refreshCameraTimerLocked(st *shareStateStore, deviceID string) {
 	st.cancelCameraTimerLocked(deviceID)
 	cam := st.cameras[deviceID]
-	if cam == nil || !cam.preview || !cam.leasedViewers {
+	if cam == nil || !cam.preview || !cam.leasedViewers || (cam.recording && !cam.stopPending) {
 		return
 	}
 	now := st.nowTime()
@@ -240,6 +249,7 @@ func (s *Server) cameraJoin(tenant, deviceID, facing, viewer string) (joined boo
 	}
 	cam.viewers[viewer] = now.Add(st.cameraLeaseTTLValue())
 	cam.leasedViewers = true
+	cam.stopPending = false // 最新 preview on 指令取消未落地的停预览重试
 	s.refreshCameraTimerLocked(st, deviceID)
 	return true, len(cam.viewers)
 }
@@ -264,6 +274,7 @@ func (s *Server) cameraLeave(tenant, deviceID, viewer string) {
 	}
 	cam.viewers = nil
 	cam.leasedViewers = true
+	cam.stopPending = true // 明确停指令：录像中也全停，失败重试不被录像守卫挡
 	// 转发成功后 noteCameraPreview(off) 会取消；转发失败/迟迟未回时
 	// 定时器按重试间隔主动再下发 stop，不靠前端轮询。
 	s.refreshCameraTimerLocked(st, deviceID)
@@ -291,6 +302,7 @@ func (s *Server) noteCameraPreview(tenant, deviceID string, on bool, facing, vie
 		cam.pruneViewers(now)
 		cam.preview = true
 		cam.facing = facing
+		cam.stopPending = false
 		cam.leasedViewers = viewer != ""
 		if viewer != "" {
 			if cam.viewers == nil {
@@ -304,6 +316,10 @@ func (s *Server) noteCameraPreview(tenant, deviceID string, on bool, facing, vie
 	cam.preview = false
 	cam.viewers = nil
 	cam.leasedViewers = false
+	cam.stopPending = false
+	// 任一停全停：预览已在设备端停掉则录像必然已随相机引擎关闭，
+	// 同步清 recording，不留 preview=false+recording=true 永久残留。
+	cam.recording = false
 	s.refreshCameraTimerLocked(st, deviceID)
 }
 
@@ -326,7 +342,11 @@ func (s *Server) cameraShareSnapshot(tenant, deviceID string) shareCameraView {
 		return shareCameraView{}
 	}
 	cam.pruneViewers(st.nowTime())
-	if !cam.preview || !cam.leasedViewers || len(cam.viewers) > 0 {
+	// 录像中仅租约过期不兜底停预览：停预览会关设备相机引擎杀录像，
+	// preview/recording 状态保留供重新打开的浏览器接管并停录像；
+	// 录像停止后 noteCameraRecording 重设定时器再兜底停预览。
+	// 已有明确停指令（stopPending，任一停全停）则录像中也重试停。
+	if !cam.preview || !cam.leasedViewers || len(cam.viewers) > 0 || (cam.recording && !cam.stopPending) {
 		view := shareCameraView{
 			Preview: cam.preview, Recording: cam.recording,
 			Facing: cam.facing, Viewers: len(cam.viewers),
@@ -367,6 +387,13 @@ func (s *Server) cameraShareSnapshot(tenant, deviceID string) shareCameraView {
 		cam.leasedViewers = true
 		log.Printf("[采集共享] 设备 %s 相机观看者为空，下发 camera_preview_stop 失败：%v（将定时重试）", deviceID, err)
 	} else if err == nil && cam.previewGen == gen+1 {
+		// 任一停全停：停预览成功则录像已随相机引擎关闭，清 recording
+		// 与 stopPending，防 preview=false+recording=true 永久残留。
+		if cam.recording && !cam.preview {
+			cam.recording = false
+			log.Printf("[采集共享] 设备 %s 停预览已全停，清理录像状态", deviceID)
+		}
+		cam.stopPending = false
 		log.Printf("[采集共享] 设备 %s 相机观看者为空，已下发 camera_preview_stop 停止预览", deviceID)
 	}
 	cam.pruneViewers(st.nowTime())
@@ -379,6 +406,8 @@ func (s *Server) cameraShareSnapshot(tenant, deviceID string) shareCameraView {
 }
 
 // noteCameraRecording 相机录像 start/stop 已在设备端成功后更新共享状态。
+// 开始录像取消预览租约定时器（租约过期不杀录像）；停止录像按当前
+// 观看者租约重设定时器：观看者已全过期时随后兜底停预览，不残留。
 func (s *Server) noteCameraRecording(tenant, deviceID string, on bool) {
 	if deviceID == "" {
 		return
@@ -392,6 +421,26 @@ func (s *Server) noteCameraRecording(tenant, deviceID string, on bool) {
 		st.cameras[deviceID] = cam
 	}
 	cam.recording = on
+	if on {
+		cam.stopPending = false // 最新录像开始指令取消未落地的停预览重试
+	}
+	s.refreshCameraTimerLocked(st, deviceID)
+}
+
+// cameraRecordingState 读相机预览/录像/朝向共享状态（租户不符按无状态）：
+// handleCameraPreview 录像中先停录像再执行最新预览指令用。
+func (s *Server) cameraRecordingState(tenant, deviceID string) (preview, recording bool, facing string) {
+	if deviceID == "" {
+		return false, false, ""
+	}
+	st := s.share()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cam := st.cameras[deviceID]
+	if cam == nil || cam.tenant != tenant {
+		return false, false, ""
+	}
+	return cam.preview, cam.recording, cam.facing
 }
 
 // ---- 对讲互斥租约 ----
