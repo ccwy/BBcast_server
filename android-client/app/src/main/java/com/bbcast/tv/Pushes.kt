@@ -1297,7 +1297,12 @@ object Pushes {
         val p = list.firstOrNull { it.session == session } ?: return
         if (p.cancelled || p.status == Status.FAILED || p.status == Status.INSTALLED) {
             // 取消后迟到的会话结果（可能已装完）不翻转状态，只推进队列
-            Diag.log("安装结果 ${p.name}：记录已终态（${p.status}），忽略迟到回调 status=$status")
+            Diag.log("安装结果 ${p.name}：" + when {
+                status == PackageInstaller.STATUS_SUCCESS -> "已安装"
+                p.cancelled -> "已取消"
+                p.status == Status.INSTALLED -> "已安装"
+                else -> "已失败"
+            } + "（迟到回调 status=$status）")
             commitNext()
             return
         }
