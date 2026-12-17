@@ -1105,6 +1105,7 @@ class BbAccessibilityService : AccessibilityService() {
                 }
                 // AOSP 弹窗开始按钮固定 android:id/button1（旧版 button_start），
                 // 文案再怎么变 viewId 不变；服务已声明 flagReportViewIds 可读
+                if (n.isClickable) clickables.add(n)
                 val vid = runCatching { n.viewIdResourceName }.getOrNull() ?: ""
                 if (vid.endsWith(":id/button1") || vid.endsWith(":id/button_start")) start = n
                 if (vid.endsWith(":id/button2") || vid.endsWith(":id/button_cancel")) cancel = n
@@ -1454,6 +1455,8 @@ class BbAccessibilityService : AccessibilityService() {
             var cancel: AccessibilityNodeInfo? = null
             var successHit = false
             var doneBtn: AccessibilityNodeInfo? = null
+            var openBtn: AccessibilityNodeInfo? = null
+            val clickables = ArrayList<AccessibilityNodeInfo>()
             var buttonPanel: AccessibilityNodeInfo? = null
             val nodeSummary = ArrayList<String>()
             val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -1491,13 +1494,15 @@ class BbAccessibilityService : AccessibilityService() {
                     ) cancel = n
                     if (compact.contains("安装成功") || compact.contains("安裝成功") ||
                         compact.equals("Appinstalled", true) || compact.equals("Installed", true)) successHit = true
-                    if ((compact in listOf("完成", "Done")) && (n.isClickable || n.className?.toString()?.endsWith("Button") == true)) doneBtn = n
+                    if ((compact in listOf("完成", "完成安裝", "Done") || compact.equals("Done", true)) && (n.isClickable || n.className?.toString()?.endsWith("Button") == true)) doneBtn = n
+                    if ((compact in listOf("打开", "開啟", "开启") || compact.equals("Open", true)) && (n.isClickable || n.className?.toString()?.endsWith("Button") == true)) openBtn = n
                     val confirmExact = compact in profile.confirmTexts ||
                         profile.confirmTextsEn.any { compact.equals(it, ignoreCase = true) }
                     val buttonLike = n.isClickable ||
                         (n.className?.toString()?.endsWith("Button") == true)
                     if (confirmExact && buttonLike && confirm == null) confirm = n
                 }
+                if (n.isClickable) clickables.add(n)
                 val vid = runCatching { n.viewIdResourceName }.getOrNull() ?: ""
                 // AOSP 确认问句 viewId 各版本一致，文案语言未知时作结构兜底
                 if (vid.endsWith(":id/install_confirm_question") ||
@@ -1548,6 +1553,15 @@ class BbAccessibilityService : AccessibilityService() {
                 bestScore = score
                 bestSummary = "窗口包名=$pkg active=${r.active} 版本档=${profile.name}(SDK${Build.VERSION.SDK_INT}) 短语=$phraseHit 应用名=$labelHit " +
                     "确认按钮=${confirm != null} 节点数=$visited 节点=[${nodeSummary.joinToString("; ")}]"
+            }
+            // 完成按钮文案未知/图形按钮：成功页几何兜底，取打开按钮下方
+            // 最靠下的可点节点（完成在打开下方，截图版式），不点打开
+            if (doneBtn == null && successHit && labelHit && openBtn != null) {
+                val ob = Rect().also { openBtn.getBoundsInScreen(it) }
+                doneBtn = clickables.filter { it !== openBtn }.map { n ->
+                    n to Rect().also { n.getBoundsInScreen(it) }
+                }.filter { (_, b) -> b.top >= ob.bottom - 4 && b.width() > 0 && b.height() > 0 }
+                    .maxByOrNull { (_, b) -> b.top }?.first
             }
             if (successHit && labelHit && doneBtn != null) {
                 installInProgress = true
