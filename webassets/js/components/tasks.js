@@ -88,7 +88,7 @@ export async function openTasksModal() {
   box.setAttribute('aria-modal', 'true');
 
   const head = document.createElement('div');
-  head.className = 'bb-modal-head d-flex align-items-center justify-content-between';
+  head.className = 'bb-modal-head d-flex align-items-center gap-2';
   const title = document.createElement('span');
   title.textContent = t('tasks_title');
   const cancelAll = document.createElement('button');
@@ -98,7 +98,7 @@ export async function openTasksModal() {
   cancelAll.hidden = true;
   const x = document.createElement('button');
   x.type = 'button';
-  x.className = 'btn btn-sm btn-outline-secondary py-0';
+  x.className = 'btn btn-sm btn-outline-secondary py-0 ms-auto';
   x.textContent = '×';
   x.onclick = closeTasksModal;
   head.append(title, cancelAll, x);
