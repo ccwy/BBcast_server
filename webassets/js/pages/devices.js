@@ -90,7 +90,7 @@ function renderTable() {
       '<td>' + diag + '</td>' +
       '<td class="text-nowrap">' + cur +
         ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + esc(d.id) + '"' + (d.online ? '' : ' disabled title="' + esc(t('err_device_offline')) + '"') + '>' + t('act_upgrade') + '</button>' +
-        ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + esc(d.id) + '"' + (renameBusyById.has(d.id) ? ' disabled' : '') + '>' + t('act_rename') + '</button>' +
+        ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + esc(d.id) + '"' + (!d.online ? ' disabled title="' + esc(t('err_device_offline')) + '"' : renameBusyById.has(d.id) ? ' disabled' : '') + '>' + t('act_rename') + '</button>' +
         ' <button class="btn btn-sm btn-outline-primary" data-act="watchdogs" data-id="' + esc(d.id) + '">' + t('act_watchdogs') + '</button>' +
         ' <button class="btn btn-sm btn-outline-danger" data-act="delete" data-id="' + esc(d.id) + '">' + t('act_delete') + '</button>' +
       '</td>';
@@ -412,7 +412,7 @@ function openWatchdogDialog(id) {
 
 async function renameDevice(id) {
   const d = getDevices().find(x => x.id === id);
-  if (!d || renameBusyById.has(id)) return;
+  if (!d || !d.online || renameBusyById.has(id)) return;
   const oldName = d.name || '';
   const oldPending = !!d.namePending;
   const name = prompt(t('rename_prompt'), oldName);
