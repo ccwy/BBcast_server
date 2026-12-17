@@ -898,8 +898,9 @@ class AgentService : Service() {
     }
 
     /**
-     * 开机/覆盖升级后恢复屏幕采集授权：等无障碍服务真正绑定后再拉起授权页，
-     * 由无障碍自动确认。旧实现开机瞬间查 accessibilityOn（未绑定超 5 秒即判
+     * 开机/覆盖升级后恢复屏幕采集授权：等任一自动确认通道就绪（ADB 已授权/
+     * 无障碍已绑定/root 已授权）再拉起授权页，确认顺序 ADB>无障碍>root。
+     * 旧实现开机瞬间查 accessibilityOn（未绑定超 5 秒即判
      * Crashed）静默跳过，且延时任务挂在 BroadcastReceiver 上可能随进程回收丢失，
      * 表现为进程在线但日志里没有采集任务。等待全程记日志，超时明说原因。
      */
@@ -919,7 +920,7 @@ class AgentService : Service() {
         if (screenConsentJob?.isActive == true) {
             if (!screenConsentDupLogged) {
                 screenConsentDupLogged = true
-                Diag.log("[权限] $source 屏幕采集授权任务已在等待无障碍绑定，跳过重复触发（$reason）")
+                Diag.log("[权限] $source 屏幕采集授权任务已在等待自动确认通道，跳过重复触发（$reason）")
             }
             return
         }
@@ -947,18 +948,24 @@ class AgentService : Service() {
                     Diag.log("[权限] $source 屏幕采集已授权，无需再请求")
                     return@launch
                 }
-                if (Setup.accessibilityServiceActive(this@AgentService)) {
-                    Diag.log("[权限] $source 无障碍已绑定，触发屏幕采集授权")
+                val channel = when {
+                    Adb.isAuthorized(this@AgentService) -> "ADB 已授权"
+                    Setup.accessibilityServiceActive(this@AgentService) -> "无障碍已绑定"
+                    Root.isGranted(this@AgentService) -> "root 已授权"
+                    else -> null
+                }
+                if (channel != null) {
+                    Diag.log("[权限] $source $channel，触发屏幕采集授权")
                     withContext(Dispatchers.Main) {
-                        // 本任务只由开机自启/覆盖升级排队，允许无障碍自动确认（服务端触发同样允许）
+                        // 本任务只由开机自启/覆盖升级排队，允许自动确认（服务端触发同样允许）
                         Perms.requestScreenConsent(applicationContext, source, autoConfirm = true)
                     }
                     return@launch
                 }
                 if (android.os.SystemClock.elapsedRealtime() >= deadline) {
-                    Diag.log("[权限] $source 屏幕采集授权未触发：等待 2 分钟无障碍仍未绑定" +
-                        "（设置=" + (if (Setup.accessibilitySettingOn(this@AgentService)) "开" else "关") +
-                        "），需手动开启无障碍或服务端触发")
+                    Diag.log("[权限] $source 屏幕采集授权未触发：等待 2 分钟 ADB/无障碍/root 均未就绪" +
+                        "（无障碍设置=" + (if (Setup.accessibilitySettingOn(this@AgentService)) "开" else "关") +
+                        "），需手动授权或服务端触发")
                     return@launch
                 }
                 delay(2000)

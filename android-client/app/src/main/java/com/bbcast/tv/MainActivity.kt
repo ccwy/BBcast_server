@@ -560,12 +560,12 @@ class MainActivity : Activity() {
         val autoConfirm = autoConfirmRequested && Watchdogs.enabled(this, Watchdogs.SCREEN_AUTO)
         screenConsentAutoConfirm = autoConfirm
         Diag.log("[权限] 请求屏幕共享授权" +
-            if (autoConfirm) "（自动触发，无障碍自动确认）" else "（手动确认）")
+            if (autoConfirm) "（自动触发，ADB/无障碍/root 自动确认）" else "（手动确认）")
         // 无障碍自动检测只限开机自启、应用自身覆盖升级与服务端触发：
         // 手动打开应用点屏幕采集不武装，并清掉可能残留的旧武装窗口，
         // 避免手动弹窗被上一轮自动任务顺带点掉。
-        if (autoConfirm) BbAccessibilityService.armScreenConsentAutoClick()
-        else BbAccessibilityService.disarmScreenConsentAutoClick()
+        if (autoConfirm) ScreenConsentAuto.start(this)
+        else ScreenConsentAuto.stop()
         try {
             val mpm = getSystemService(MediaProjectionManager::class.java)
             // 安卓 14+ 弹窗可选单应用共享：显式请求默认显示器（整个屏幕），
@@ -578,8 +578,8 @@ class MainActivity : Activity() {
             }
             startActivityForResult(intent, MP_REQ)
         } catch (e: Exception) {
-            // 拉起失败立即解除武装，不留 20 秒误点窗口
-            BbAccessibilityService.disarmScreenConsentAutoClick()
+            // 拉起失败立即停止自动确认，不留误点窗口
+            ScreenConsentAuto.stop()
             screenConsentAutoConfirm = false
             Diag.log("[权限] 拉起屏幕共享授权失败：${e.javaClass.simpleName}: ${e.message}")
         }
@@ -691,7 +691,7 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode == MP_REQ) {
-            BbAccessibilityService.disarmScreenConsentAutoClick()
+            ScreenConsentAuto.stop()
             val autoConfirm = screenConsentAutoConfirm
             screenConsentAutoConfirm = false
             if (resultCode == Activity.RESULT_OK && data != null) {

@@ -15,7 +15,7 @@ object Watchdogs {
     const val AUDIO = "audio"               // 音频输出：2 秒无音频释放扬声器
     const val ACCESSIBILITY = "accessibility" // 无障碍自恢复：30 秒检查被关写回
     const val USB_DEBUG = "usbDebug"        // USB 调试自恢复：被关写回 ADB_ENABLED，未授权周期补授权
-    const val SCREEN_AUTO = "screenAuto"    // 屏幕采集自动化：开机/覆盖升级自动拉起授权，无障碍自动确认并回桌面
+    const val SCREEN_AUTO = "screenAuto"    // 屏幕采集自动化：开机/覆盖升级/服务端自动拉起授权，ADB/无障碍/root 自动确认并回桌面
     const val SILENT_INSTALL = "silentInstall" // ADB/无障碍静默安装：ADB 静默装包，无障碍自动点安装确认
 
     val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY, USB_DEBUG, SCREEN_AUTO, SILENT_INSTALL)
@@ -79,7 +79,7 @@ object Watchdogs {
         if (changed.contains("${nameOf(ACCESSIBILITY)}=开")) AgentService.clearA11yUserOff(ctx)
         AudioPlayer.setWatchdogEnabled(enabled(ctx, AUDIO))
         // 屏幕采集自动化刚关：立即解除已武装的自动点击，不等当前弹窗走完
-        if (!enabled(ctx, SCREEN_AUTO)) BbAccessibilityService.disarmScreenConsentAutoClick()
+        if (!enabled(ctx, SCREEN_AUTO)) ScreenConsentAuto.stop()
         // 静默安装刚关：立即解除已武装的安装自动点击，当前弹窗改手动确认
         if (!enabled(ctx, SILENT_INSTALL)) BbAccessibilityService.disarmInstallAutoClick()
         Diag.log("[设置] 看门狗开关已更新：${changed.joinToString("、")}")

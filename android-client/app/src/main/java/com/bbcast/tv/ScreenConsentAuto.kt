@@ -1,0 +1,272 @@
+package com.bbcast.tv
+
+import android.content.Context
+import android.os.SystemClock
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+/**
+ * 屏幕采集授权弹窗自动确认编排：ADB 优先，其次无障碍，最后 root。
+ * 与静默安装同口径顺序执行防三路抢点：上一路确认成功（弹窗消失/采集
+ * 已授权）即停，失败/不可用才退下一路，全失败留弹窗手动确认。
+ * 只由 MainActivity 在自动触发（开机/自身升级/服务端）且 screenAuto
+ * 看门狗开时启动；手动触发与看门狗关都 stop() 清残留。
+ * ADB/root 路径：shell uiautomator dump 读节点 bounds 再 input tap，
+ * 不依赖固定坐标（各设备 UI 位置不同）；仍须应用名+采集短语双命中
+ * 才动手，防误确认其他应用弹窗。root 只用已授权 su，不弹授权框
+ * 遮挡弹窗。uiautomator dump 会临时解绑无障碍，故必须顺序执行，
+ * 不能与无障碍武装并行。
+ */
+object ScreenConsentAuto {
+    private val generation = AtomicInteger(0)
+
+    fun start(ctx: Context) {
+        val gen = generation.incrementAndGet()
+        val appCtx = ctx.applicationContext
+        thread(name = "screen-consent-auto") { run(appCtx, gen) }
+    }
+
+    fun stop() {
+        generation.incrementAndGet()
+        BbAccessibilityService.disarmScreenConsentAutoClick()
+    }
+
+    private fun active(ctx: Context, gen: Int): Boolean =
+        generation.get() == gen && Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO)
+
+    private fun done(ctx: Context): Boolean = ScreenCaptureService.running
+
+    private fun run(ctx: Context, gen: Int) {
+        // 1) ADB 优先：真授权才走，未授权连接会弹授权框堵弹窗
+        if (active(ctx, gen) && Adb.isAuthorized(ctx)) {
+            if (shellPhase(ctx, gen, "ADB") { cmd -> Adb.exec(ctx, cmd) }) return
+        }
+        if (!active(ctx, gen) || done(ctx)) return
+        // 2) 无障碍：已绑定才武装，等其确认或武装窗走完
+        if (BbAccessibilityService.instance != null) {
+            Diag.log("[权限] 屏幕采集自动确认：退无障碍自动点击")
+            BbAccessibilityService.armScreenConsentAutoClick()
+            val deadline = SystemClock.elapsedRealtime() + 20_000
+            while (active(ctx, gen) && SystemClock.elapsedRealtime() < deadline) {
+                if (done(ctx) || BbAccessibilityService.screenConsentConfirmedFlag) {
+                    BbAccessibilityService.disarmScreenConsentAutoClick()
+                    return
+                }
+                Thread.sleep(500)
+            }
+            BbAccessibilityService.disarmScreenConsentAutoClick()
+        }
+        if (!active(ctx, gen) || done(ctx)) return
+        // 3) root 最后：只用已授权 su，su input tap
+        if (Root.isGranted(ctx)) {
+            if (shellPhase(ctx, gen, "root") { cmd -> rootExec(cmd) }) return
+        }
+        if (active(ctx, gen) && !done(ctx)) {
+            Diag.log("[权限] 屏幕采集自动确认：ADB/无障碍/root 均未确认，需手动确认")
+        }
+    }
+
+    private data class Node(
+        val text: String, val desc: String, val resId: String,
+        val bounds: IntArray, val checkable: Boolean, val checked: Boolean,
+    )
+
+    private fun parseNodes(xml: String): List<Node> {
+        val out = ArrayList<Node>()
+        val nodeRe = Regex("<node\\b[^>]*>")
+        fun attr(tag: String, name: String): String =
+            Regex("$name=\"([^\"]*)\"").find(tag)?.groupValues?.get(1) ?: ""
+        for (m in nodeRe.findAll(xml)) {
+            val tag = m.value
+            val b = Regex("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]")
+                .find(attr(tag, "bounds")) ?: continue
+            out.add(Node(
+                text = unescape(attr(tag, "text")),
+                desc = unescape(attr(tag, "content-desc")),
+                resId = attr(tag, "resource-id"),
+                bounds = intArrayOf(
+                    b.groupValues[1].toInt(), b.groupValues[2].toInt(),
+                    b.groupValues[3].toInt(), b.groupValues[4].toInt()),
+                checkable = attr(tag, "checkable") == "true",
+                checked = attr(tag, "checked") == "true",
+            ))
+        }
+        return out
+    }
+
+    private fun unescape(s: String): String = s
+        .replace("&quot;", "\"").replace("&apos;", "'")
+        .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+    private fun compact(s: String): String =
+        s.replace(Regex("[\\s\\u00A0\\u3000\\u200B-\\u200D\\uFEFF]+"), "")
+
+    private val CAPTURE_PHRASES = listOf(
+        "将开始截取", "截取您的屏幕", "開始截取", "擷取您的螢幕",
+        "录制或投放", "投放内容", "錄製或投放", "投放內容",
+        "开始录制", "录制您的屏幕", "投射", "共享您的屏幕", "共享屏幕",
+    )
+    private val START_TEXTS = listOf(
+        "立即开始", "立即開始", "立即开启", "开始录制", "開始錄製",
+        "开始投射", "开始共享", "开始", "開始",
+    )
+    private val CHECKBOX_TEXTS = listOf("不再显示", "不再提醒", "不再顯示")
+
+    /** 弹窗判定结果：开始点（可空）、复选框节点（可空）、是否本应用弹窗 */
+    private class Dialog(val start: Pair<Int, Int>?, val checkbox: Node?, val present: Boolean)
+
+    private fun findDialog(nodes: List<Node>, appLabel: String): Dialog {
+        var phrase = false
+        var label = false
+        var start: Node? = null
+        var cancel: Node? = null
+        var panel: Node? = null
+        var checkbox: Node? = null
+        for (n in nodes) {
+            for (t in listOf(n.text, n.desc)) {
+                if (t.isEmpty()) continue
+                if (CAPTURE_PHRASES.any { t.contains(it) } ||
+                    listOf("will start capturing", "recording or casting", "record or cast",
+                        "start recording", "record your screen", "cast your screen",
+                        "share your screen", "sharing your screen")
+                        .any { t.contains(it, ignoreCase = true) }) phrase = true
+                if (appLabel.isNotEmpty() &&
+                    (t.contains(appLabel, ignoreCase = true) ||
+                        t.replace(" ", "").contains(appLabel.replace(" ", ""), ignoreCase = true))
+                ) label = true
+                val c = compact(t)
+                if (c in START_TEXTS ||
+                    listOf("Startnow", "Startrecording", "Startcasting", "Startsharing", "Start")
+                        .any { c.equals(it, ignoreCase = true) }) start = n
+                if (c in listOf("取消", "取消录制") || c.equals("Cancel", ignoreCase = true)) cancel = n
+                if (c in CHECKBOX_TEXTS || c.equals("Don'tshowagain", ignoreCase = true)) checkbox = n
+            }
+            if (n.resId.endsWith(":id/button1") || n.resId.endsWith(":id/button_start")) start = n
+            if (n.resId.endsWith(":id/button2") || n.resId.endsWith(":id/button_cancel")) cancel = n
+            if (n.resId.endsWith(":id/buttonPanel")) panel = n
+            if (n.checkable && checkbox == null && phrase) checkbox = n
+        }
+        if (!phrase || !label) return Dialog(null, null, false)
+        val point = start?.let { center(it) } ?: run {
+            // 开始节点被敏感过滤时按取消与面板几何推算对侧（同无障碍口径）
+            val cb = cancel ?: return@run null
+            val pb = (panel ?: return@run null).bounds
+            val b = cb.bounds
+            val cw = b[2] - b[0]
+            if (cw <= 0 || pb[2] - pb[0] <= 0 || cw >= (pb[2] - pb[0]) * 0.45) return@run null
+            val cy = (b[1] + b[3]) / 2
+            if (cy !in pb[1]..pb[3]) return@run null
+            val cx = if ((b[0] + b[2]) / 2 < (pb[0] + pb[2]) / 2)
+                pb[2] - (b[0] - pb[0]) - cw / 2
+            else pb[0] + (pb[2] - b[2]) + cw / 2
+            if (cx in pb[0]..pb[2]) cx to cy else null
+        }
+        return Dialog(point, checkbox, true)
+    }
+
+    private fun center(n: Node): Pair<Int, Int> =
+        (n.bounds[0] + n.bounds[2]) / 2 to (n.bounds[1] + n.bounds[3]) / 2
+
+    /**
+     * shell 路径（ADB/root 共用）：dump 找弹窗→勾不再显示→tap 开始→
+     * 复查弹窗消失。弹窗未出现等至 20 秒（全屏通知晚点开）；弹窗已
+     * 出现但连续 3 次没点中就退下一路，不无限重试。
+     */
+    private fun shellPhase(
+        ctx: Context, gen: Int, via: String, exec: (String) -> String,
+    ): Boolean {
+        val appLabel = runCatching {
+            ctx.packageManager.getApplicationLabel(ctx.applicationInfo).toString().trim()
+        }.getOrDefault("")
+        val waitDeadline = SystemClock.elapsedRealtime() + 20_000
+        var failAttempts = 0
+        var checkboxDone = false
+        while (active(ctx, gen)) {
+            if (done(ctx)) return true
+            val xml = try {
+                exec("uiautomator dump /data/local/tmp/bbcast_dump.xml >/dev/null 2>&1; " +
+                    "cat /data/local/tmp/bbcast_dump.xml; rm -f /data/local/tmp/bbcast_dump.xml")
+            } catch (e: Exception) {
+                Diag.log("[权限] 屏幕采集自动确认：$via 读取弹窗失败（${e.message?.take(120)}），退下一路")
+                return false
+            }
+            val dialog = findDialog(parseNodes(xml), appLabel)
+            if (!dialog.present) {
+                if (SystemClock.elapsedRealtime() >= waitDeadline) {
+                    Diag.log("[权限] 屏幕采集自动确认：$via 20 秒未见本应用弹窗，退下一路")
+                    return false
+                }
+                Thread.sleep(700)
+                continue
+            }
+            val point = dialog.start
+            if (point == null) {
+                if (++failAttempts >= 3) {
+                    Diag.log("[权限] 屏幕采集自动确认：$via 已见弹窗但未定位开始按钮，退下一路")
+                    return false
+                }
+                Thread.sleep(700)
+                continue
+            }
+            try {
+                val cb = dialog.checkbox
+                if (cb != null && !checkboxDone && !cb.checked) {
+                    val (cx, cy) = center(cb)
+                    exec("input tap $cx $cy")
+                    checkboxDone = true
+                    Thread.sleep(400)
+                }
+                exec("input tap ${point.first} ${point.second}")
+            } catch (e: Exception) {
+                Diag.log("[权限] 屏幕采集自动确认：$via 点击失败（${e.message?.take(120)}），退下一路")
+                return false
+            }
+            Thread.sleep(900)
+            if (done(ctx)) {
+                Diag.log("[权限] 屏幕采集自动确认：$via 已点击开始")
+                return true
+            }
+            // 复查弹窗是否消失（采集服务可能还没起来）
+            val xml2 = runCatching {
+                exec("uiautomator dump /data/local/tmp/bbcast_dump.xml >/dev/null 2>&1; " +
+                    "cat /data/local/tmp/bbcast_dump.xml; rm -f /data/local/tmp/bbcast_dump.xml")
+            }.getOrDefault("")
+            if (!findDialog(parseNodes(xml2), appLabel).present) {
+                Diag.log("[权限] 屏幕采集自动确认：$via 已点击开始，弹窗已关闭")
+                return true
+            }
+            if (++failAttempts >= 3) {
+                Diag.log("[权限] 屏幕采集自动确认：$via 点击后弹窗仍在，退下一路")
+                return false
+            }
+        }
+        return done(ctx)
+    }
+
+    /** su 执行一条命令取 stdout；10 秒超时强杀，失败抛异常 */
+    private fun rootExec(cmd: String): String {
+        var lastErr = ""
+        for (su in Root.suCommands()) {
+            val proc = try {
+                ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start()
+            } catch (e: Exception) {
+                lastErr = e.message ?: ""
+                continue
+            }
+            val out = StringBuilder()
+            val reader = thread {
+                try { proc.inputStream.bufferedReader().forEachLine { out.append(it).append('\n') } }
+                catch (_: Exception) {}
+            }
+            if (!ProcWait.await(proc, 10_000)) {
+                ProcWait.destroyForcibly(proc)
+                throw IllegalStateException("root 执行超时")
+            }
+            reader.join(1000)
+            if (proc.exitValue() == 0) return out.toString()
+            lastErr = out.toString().trim()
+            if (lastErr.contains("denied", true) || lastErr.contains("not allowed", true)) break
+        }
+        throw IllegalStateException(lastErr.take(200).ifEmpty { "su 不可用" })
+    }
+}

@@ -1169,6 +1169,7 @@ class BbAccessibilityService : AccessibilityService() {
                         screenConsentInProgress = false
                         if (ok) {
                             screenConsentConfirmed = true
+                            screenConsentConfirmedFlag = true
                             disarmScreenConsentAutoClick()
                             cancelScreenConsentAttempts()
                             Diag.log("[权限] 无障碍自动确认屏幕采集：已点击开始")
@@ -1204,6 +1205,7 @@ class BbAccessibilityService : AccessibilityService() {
                                     !screenConsentArmed() || screenConsentConfirmed) return@postDelayed
                                 if (!screenConsentDialogPresent(appLabel)) {
                                     screenConsentConfirmed = true
+                                    screenConsentConfirmedFlag = true
                                     disarmScreenConsentAutoClick()
                                     cancelScreenConsentAttempts()
                                     Diag.log("[权限] 无障碍自动确认屏幕采集：已手势点击开始，弹窗已关闭")
@@ -1963,7 +1965,12 @@ class BbAccessibilityService : AccessibilityService() {
 
         /** 开机自启/覆盖升级拉起屏幕采集授权前调用（唯一允许入口，见 MainActivity）：
          *  之后 20 秒内出现的系统弹窗由无障碍自动确认。手动/服务端触发不调用。 */
+        /** 本轮无障碍已确认点中开始（ScreenConsentAuto 编排等结果用） */
+        @Volatile var screenConsentConfirmedFlag = false
+            private set
+
         fun armScreenConsentAutoClick() {
+            screenConsentConfirmedFlag = false
             screenConsentArmedUntil = android.os.SystemClock.elapsedRealtime() + 20_000
             // 弹窗可能已在前台（如重复拉起）：已连接时立即排一次尝试；
             // 先清旧排程/状态，避免上一轮到期日志误报本轮
