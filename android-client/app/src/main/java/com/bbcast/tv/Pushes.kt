@@ -276,7 +276,12 @@ object Pushes {
             val pm = app.packageManager
             // 新版改名时弹窗显示归档 label，优先归档；解析不到/只回包名时
             // 用已安装 label，再不行用推送名兜底，避免 labelHit 永久漏。
-            val archive = pm.getPackageArchiveInfo(apkFile(p.id).path, 0)?.applicationInfo
+            val archive = pm.getPackageArchiveInfo(apkFile(p.id).path, 0)?.applicationInfo?.apply {
+                // 归档 ApplicationInfo 未带资源路径时 getApplicationLabel 解析不到
+                // label 资源、回包名/文件名，弹窗显示的真实应用名永远命中不了
+                sourceDir = apkFile(p.id).path
+                publicSourceDir = apkFile(p.id).path
+            }
             val installed = runCatching { pm.getApplicationInfo(p.pkg, 0) }.getOrNull()
             listOf(archive, installed).firstNotNullOfOrNull { info ->
                 info?.let { pm.getApplicationLabel(it).toString().trim() }
