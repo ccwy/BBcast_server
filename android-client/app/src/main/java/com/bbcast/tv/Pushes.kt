@@ -1220,6 +1220,17 @@ object Pushes {
             if (p != null) commitNext()
             return
         }
+        // 自身免确认回待确认：按顺序先退回 ADB→无障碍→root→弹窗，不直接弹确认页
+        if (p.selfNoActionTried && p.pkg == app.packageName) {
+            Diag.log("[推送] 自身免确认升级需用户确认 ${p.name}，回退 ADB/无障碍/root/弹窗")
+            try { app.packageManager.packageInstaller.abandonSession(session) } catch (_: Exception) {}
+            p.session = -1
+            p.status = Status.WAITING
+            p.silent = true
+            changed()
+            commitNext()
+            return
+        }
         startConfirmActivity(p, intent)
     }
 
