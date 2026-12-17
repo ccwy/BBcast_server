@@ -1452,6 +1452,8 @@ class BbAccessibilityService : AccessibilityService() {
             var labelHit = false
             var confirm: AccessibilityNodeInfo? = null
             var cancel: AccessibilityNodeInfo? = null
+            var successHit = false
+            var doneBtn: AccessibilityNodeInfo? = null
             var buttonPanel: AccessibilityNodeInfo? = null
             val nodeSummary = ArrayList<String>()
             val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -1487,6 +1489,9 @@ class BbAccessibilityService : AccessibilityService() {
                     if (compact in listOf("取消", "取消安装", "取消安裝") ||
                         compact.equals("Cancel", ignoreCase = true)
                     ) cancel = n
+                    if (compact.contains("安装成功") || compact.contains("安裝成功") ||
+                        compact.equals("Appinstalled", true) || compact.equals("Installed", true)) successHit = true
+                    if ((compact in listOf("完成", "Done")) && (n.isClickable || n.className?.toString()?.endsWith("Button") == true)) doneBtn = n
                     val confirmExact = compact in profile.confirmTexts ||
                         profile.confirmTextsEn.any { compact.equals(it, ignoreCase = true) }
                     val buttonLike = n.isClickable ||
@@ -1544,6 +1549,17 @@ class BbAccessibilityService : AccessibilityService() {
                 bestSummary = "窗口包名=$pkg active=${r.active} 版本档=${profile.name}(SDK${Build.VERSION.SDK_INT}) 短语=$phraseHit 应用名=$labelHit " +
                     "确认按钮=${confirm != null} 节点数=$visited 节点=[${nodeSummary.joinToString("; ")}]"
             }
+            if (successHit && labelHit && doneBtn != null) {
+                installInProgress = true
+                clickNodeAsync(clickableAncestor(doneBtn) ?: doneBtn) { ok ->
+                    installInProgress = false
+                    if (ok) {
+                        Diag.log("[推送] 无障碍自动确认安装：已点击完成 ${targetLabel.ifEmpty { targetPkg }}")
+                        disarmInstallAutoClick(targetPkg)
+                    }
+                }
+                return
+            }
             if (!phraseHit || !labelHit) continue
             if (!confirmUsable && gesturePoint == null) continue
             installMatched = true
@@ -1560,7 +1576,9 @@ class BbAccessibilityService : AccessibilityService() {
                         installInProgress = false
                         if (!installDialogPresent(targetPkg, targetLabel)) {
                             installConfirmed = true
-                            disarmInstallAutoClick(targetPkg)
+                            // 确认后保留武装等安装成功页点完成（低版本/OEM 弹完成页）
+                            installArmedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
+                            scheduleInstallAttempts()
                             Diag.log("[推送] 无障碍自动确认安装：已点击确认 ${targetLabel.ifEmpty { targetPkg }}")
                         } else {
                             if (!installFailLogged) {
