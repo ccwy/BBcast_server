@@ -197,6 +197,23 @@ func migrate(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS ix_audit_created ON audit(created_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS server_addr_changes(id INTEGER PRIMARY KEY AUTOINCREMENT,tenant_id TEXT NOT NULL,device_id TEXT NOT NULL,old_addr TEXT NOT NULL DEFAULT '',new_addr TEXT NOT NULL,source TEXT NOT NULL,actor TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL DEFAULT 0)`,
 		`CREATE INDEX IF NOT EXISTS ix_addr_changes_tenant ON server_addr_changes(tenant_id,created_at DESC)`,
+		// sent_notifications：服务端发送的通知记录（已投递+离线待发同表），落库重启不失效；
+		// seq 自增保证同毫秒发送顺序，删设备时在 DeleteDevice 事务内级联删除。
+		`CREATE TABLE IF NOT EXISTS sent_notifications(
+			seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+			id        TEXT NOT NULL UNIQUE,
+			tenant_id TEXT NOT NULL,
+			device_id TEXT NOT NULL,
+			title     TEXT NOT NULL DEFAULT '',
+			body      TEXT NOT NULL DEFAULT '',
+			popup     INTEGER NOT NULL DEFAULT 0,
+			bar       INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL DEFAULT 0,
+			closed    INTEGER NOT NULL DEFAULT 0,
+			pending   INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS ix_sent_notify_tenant ON sent_notifications(tenant_id, seq DESC)`,
+		`CREATE INDEX IF NOT EXISTS ix_sent_notify_device_pending ON sent_notifications(device_id, pending, seq)`,
 		`CREATE TABLE IF NOT EXISTS enroll_codes(
 			code_hash  TEXT PRIMARY KEY,
 			tenant_id  TEXT NOT NULL,

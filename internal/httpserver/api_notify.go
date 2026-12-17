@@ -13,13 +13,14 @@ import (
 	"time"
 
 	"bbcast/server/internal/auth"
+	"bbcast/server/internal/store"
 )
 
 // 通知管理：
 //   - 设备通知栏消息走 relay（notify_list/notify_clear），服务端不存储（中转原则）。
-//   - 服务端发送的通知记录只存内存（重启清空），供网页查看已发送并远程关闭。
-//   - 设备离线时发送的通知存内存待发（Pending），设备上线后由 DeliverPendingNotify 推送；
-//     服务端重启待发随记录一并清空，不落盘。
+//   - 服务端发送的通知记录存 SQLite（已投递+待发同表，重启不失效），供网页查看并远程关闭。
+//   - 设备离线时发送的通知存待发（Pending），设备上线后由 DeliverPendingNotify 推送；
+//     删除设备时记录随 DeleteDevice 事务级联删除。
 //   - 弹窗允许复制/允许关闭是实时设置：默认值保存在客户端并随 state 上报，服务端内存按设备
 //     首次同步上报值；网页修改后存内存并 relay notify_settings 给客户端保存生效。
 type sentNotify struct {
@@ -34,11 +35,6 @@ type sentNotify struct {
 	// Pending 设备离线时存待发：true 表示尚未推送到设备，上线后投递并置 false。
 	Pending bool `json:"pending,omitempty"`
 }
-
-var (
-	sentMu         sync.Mutex
-	sentNotifyList []sentNotify
-)
 
 // notifySettings 弹窗实时设置（服务端内存，按设备一份；客户端保存值为初始来源）。
 type notifySettings struct {
@@ -126,102 +122,34 @@ func (s *Server) handleNotifySettings(w http.ResponseWriter, r *http.Request, se
 
 const sentNotifyMax = 200
 
-// pendingNotifyMaxPerDevice 单设备待发上限：离线期间无限堆积会撑爆内存，超限明确报错不静默丢弃。
+// pendingNotifyMaxPerDevice 单设备待发上限：离线期间无限堆积会撑爆记录，超限明确报错不静默丢弃。
 const pendingNotifyMaxPerDevice = 200
 
-// addSentNotifyLocked 记录置顶并裁剪：待发记录不裁（裁掉即永远投递不了），
-// 只裁最旧的已投递记录，总数可因待发超过 sentNotifyMax（受单设备待发上限约束）。
-func addSentNotifyLocked(rec sentNotify) {
-	sentNotifyList = append([]sentNotify{rec}, sentNotifyList...)
-	kept := sentNotifyList[:0]
-	nonPending := 0
-	for _, it := range sentNotifyList {
-		if !it.Pending {
-			nonPending++
-			if nonPending > sentNotifyMax {
-				continue
-			}
-		}
-		kept = append(kept, it)
-	}
-	sentNotifyList = kept
+func (r sentNotify) toStore(tenantID string) store.NotifyRecord {
+	return store.NotifyRecord{ID: r.ID, TenantID: tenantID, DeviceID: r.DeviceID, Title: r.Title,
+		Body: r.Body, Popup: r.Popup, Bar: r.Bar, Time: r.Time, Closed: r.Closed, Pending: r.Pending}
 }
 
-func addSentNotify(rec sentNotify) {
-	sentMu.Lock()
-	defer sentMu.Unlock()
-	addSentNotifyLocked(rec)
+func sentNotifyFromStore(r store.NotifyRecord) sentNotify {
+	return sentNotify{ID: r.ID, DeviceID: r.DeviceID, Title: r.Title, Body: r.Body,
+		Popup: r.Popup, Bar: r.Bar, Time: r.Time, Closed: r.Closed, Pending: r.Pending}
 }
 
-// queuePendingNotify 离线待发入队；该设备待发已达上限返回 false（调用方明确报错）。
-func queuePendingNotify(rec sentNotify) bool {
-	sentMu.Lock()
-	defer sentMu.Unlock()
-	n := 0
-	for _, it := range sentNotifyList {
-		if it.Pending && it.DeviceID == rec.DeviceID {
-			n++
-		}
-	}
-	if n >= pendingNotifyMaxPerDevice {
-		return false
-	}
-	addSentNotifyLocked(rec)
-	return true
+// addSentNotify 已投递记录落库；裁剪同租户已投递至 sentNotifyMax（待发不裁）。
+func (s *Server) addSentNotify(tenantID string, rec sentNotify) error {
+	_, err := s.St.CreateNotify(rec.toStore(tenantID), sentNotifyMax, pendingNotifyMaxPerDevice)
+	return err
 }
 
-// oldestPendingNotify 取该设备最早一条待发（列表最新在前，故从尾部找），保证按发送顺序投递。
-func oldestPendingNotify(deviceID string) (sentNotify, bool) {
-	sentMu.Lock()
-	defer sentMu.Unlock()
-	for i := len(sentNotifyList) - 1; i >= 0; i-- {
-		if sentNotifyList[i].Pending && sentNotifyList[i].DeviceID == deviceID {
-			return sentNotifyList[i], true
-		}
-	}
-	return sentNotify{}, false
+// queuePendingNotify 离线待发落库；该设备待发已达上限返回 false（调用方明确报错）。
+func (s *Server) queuePendingNotify(tenantID string, rec sentNotify) (bool, error) {
+	return s.St.CreateNotify(rec.toStore(tenantID), sentNotifyMax, pendingNotifyMaxPerDevice)
 }
 
-func markNotifyDelivered(id string) {
-	sentMu.Lock()
-	defer sentMu.Unlock()
-	for i := range sentNotifyList {
-		if sentNotifyList[i].ID == id {
-			sentNotifyList[i].Pending = false
-		}
-	}
-}
-
-// cancelPendingNotify 取消尚未投递的待发通知（标记已关闭，上线不再推送）；
-// 记录不存在或已投递返回 false，调用方走远程关闭 relay。
-func cancelPendingNotify(id string) bool {
-	sentMu.Lock()
-	defer sentMu.Unlock()
-	for i := range sentNotifyList {
-		if sentNotifyList[i].ID == id && sentNotifyList[i].Pending {
-			sentNotifyList[i].Pending = false
-			sentNotifyList[i].Closed = true
-			return true
-		}
-	}
-	return false
-}
-
-// dropPendingNotify 设备已删除/吊销时丢弃其待发记录，避免永远投递不了还占着队列。
-func dropPendingNotify(deviceID string) int {
-	sentMu.Lock()
-	defer sentMu.Unlock()
-	kept := sentNotifyList[:0]
-	n := 0
-	for _, it := range sentNotifyList {
-		if it.Pending && it.DeviceID == deviceID {
-			n++
-			continue
-		}
-		kept = append(kept, it)
-	}
-	sentNotifyList = kept
-	return n
+// oldestPendingNotify 取该设备最早一条待发，保证按发送顺序投递。
+func (s *Server) oldestPendingNotify(deviceID string) (sentNotify, bool) {
+	r, ok := s.St.OldestPendingNotify(deviceID)
+	return sentNotifyFromStore(r), ok
 }
 
 // dropNotifySettings 删除设备时清其弹窗设置内存缓存。
@@ -259,12 +187,12 @@ func (s *Server) DeliverPendingNotify(deviceID string) {
 	}()
 	for {
 		if d, ok := s.St.DeviceByID(deviceID); !ok || d.Revoked {
-			if n := dropPendingNotify(deviceID); n > 0 {
+			if n := s.St.DropPendingNotify(deviceID); n > 0 {
 				log.Printf("[通知] 设备已删除/吊销，丢弃待发通知 %d 条 device=%s", n, deviceID)
 			}
 			return
 		}
-		rec, ok := oldestPendingNotify(deviceID)
+		rec, ok := s.oldestPendingNotify(deviceID)
 		if !ok || !s.H.IsOnline(deviceID) {
 			return
 		}
@@ -275,12 +203,14 @@ func (s *Server) DeliverPendingNotify(deviceID string) {
 			log.Printf("[通知] 待发通知投递失败，保留等下次上线 id=%s device=%s err=%v reason=%s", rec.ID, deviceID, err, res.Reason)
 			return
 		}
-		markNotifyDelivered(rec.ID)
+		if err := s.St.MarkNotifyDelivered(rec.ID); err != nil {
+			log.Printf("[通知] 待发投递成功但清 pending 失败，下次上线可能重投 id=%s err=%v", rec.ID, err)
+		}
 		log.Printf("[通知] 设备上线已推送待发通知 id=%s device=%s", rec.ID, deviceID)
 	}
 }
 
-// 通知标题/正文限长与发送限频：弹窗直接打到设备屏幕，无限长+无限频可刷屏骚扰并撑爆内存记录。
+// 通知标题/正文限长与发送限频：弹窗直接打到设备屏幕，无限长+无限频可刷屏骚扰并撑爆记录。
 const (
 	notifyTitleMaxRunes = 200
 	notifyBodyMaxRunes  = 2000
@@ -368,7 +298,7 @@ type notifySendResult struct {
 	code     int
 }
 
-// handleNotifySend 发送通知到设备：可选弹窗/通知栏，记录到内存已发送列表。
+// handleNotifySend 发送通知到设备：可选弹窗/通知栏，记录落库。
 // deviceIds 不传/为空发送全部（本租户未吊销）设备，可单选多选；
 // 每台独立处理：在线直接投递，离线存待发（queued），上线后 DeliverPendingNotify 推送。
 // 指定的设备不存在/不属于本租户/已吊销整体 404 不发送，不静默跳过。
@@ -448,7 +378,7 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 		wg.Add(1)
 		go func(i int, deviceID string) {
 			defer wg.Done()
-			results[i] = s.sendNotifyToDevice(r, deviceID, req.Title, req.Body, popup, bar)
+			results[i] = s.sendNotifyToDevice(r, sess.TenantID, deviceID, req.Title, req.Body, popup, bar)
 		}(i, deviceID)
 	}
 	wg.Wait()
@@ -490,7 +420,7 @@ func (s *Server) handleNotifySend(w http.ResponseWriter, r *http.Request, sess *
 }
 
 // sendNotifyToDevice 向单台设备发送：在线 relay 投递，离线/刚掉线存待发。
-func (s *Server) sendNotifyToDevice(r *http.Request, deviceID, title, body string, popup, bar bool) notifySendResult {
+func (s *Server) sendNotifyToDevice(r *http.Request, tenantID, deviceID, title, body string, popup, bar bool) notifySendResult {
 	id := newNotifyID()
 	rec := sentNotify{ID: id, DeviceID: deviceID, Title: title, Body: body,
 		Popup: popup, Bar: bar, Time: time.Now().UnixMilli()}
@@ -500,7 +430,10 @@ func (s *Server) sendNotifyToDevice(r *http.Request, deviceID, title, body strin
 		}, 15000)
 		switch {
 		case code == http.StatusOK && res.OK:
-			addSentNotify(rec)
+			if err := s.addSentNotify(tenantID, rec); err != nil {
+				log.Printf("[通知] 已投递但记录落库失败 id=%s device=%s err=%v", id, deviceID, err)
+				return notifySendResult{DeviceID: deviceID, Reason: "通知已发送但记录保存失败", code: http.StatusInternalServerError}
+			}
 			return notifySendResult{DeviceID: deviceID, Item: &rec}
 		case code == http.StatusConflict && reason == "device offline":
 			// 在线判定与 relay 之间刚掉线：与离线发送同等处理，存待发不报错。
@@ -511,47 +444,41 @@ func (s *Server) sendNotifyToDevice(r *http.Request, deviceID, title, body strin
 		}
 	}
 	rec.Pending = true
-	if !queuePendingNotify(rec) {
+	queued, err := s.queuePendingNotify(tenantID, rec)
+	if err != nil {
+		log.Printf("[通知] 待发落库失败 id=%s device=%s err=%v", id, deviceID, err)
+		return notifySendResult{DeviceID: deviceID, Reason: "待发通知保存失败", code: http.StatusInternalServerError}
+	}
+	if !queued {
 		return notifySendResult{DeviceID: deviceID, Reason: "待发通知过多，请等设备上线后再发送", code: http.StatusUnprocessableEntity}
 	}
 	log.Printf("[通知] 设备离线，通知存待发 id=%s device=%s", id, deviceID)
 	return notifySendResult{DeviceID: deviceID, Queued: true, Item: &rec}
 }
 
-// handleNotifySent 已发送记录（内存，最新在前）。
+// handleNotifySent 已发送记录（落库，最新在前，本租户）。
 func (s *Server) handleNotifySent(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	sentMu.Lock()
-	items := make([]sentNotify, len(sentNotifyList))
-	copy(items, sentNotifyList)
-	sentMu.Unlock()
+	rows, err := s.St.NotifyList(sess.TenantID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取通知记录失败")
+		return
+	}
+	items := make([]sentNotify, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, sentNotifyFromStore(row))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"items": items}})
 }
 
-// MarkNotifyClosed 客户端弹窗被用户关闭后标记内存已发送记录 Closed（agent 回调注入）。
-func MarkNotifyClosed(deviceID, id string) {
-	sentMu.Lock()
-	defer sentMu.Unlock()
-	for i := range sentNotifyList {
-		if sentNotifyList[i].ID == id && sentNotifyList[i].DeviceID == deviceID {
-			sentNotifyList[i].Closed = true
-		}
+// MarkNotifyClosed 客户端弹窗被用户关闭后标记落库记录 Closed（agent 回调注入）。
+func (s *Server) MarkNotifyClosed(deviceID, id string) {
+	if err := s.St.MarkNotifyClosedByDevice(deviceID, id); err != nil {
+		log.Printf("[通知] 标记已关闭落库失败 id=%s device=%s err=%v", id, deviceID, err)
 	}
-}
-
-// sentNotifyDevice 查已发送记录所属设备（多设备发送后关闭/重发按记录定位）。
-func sentNotifyDevice(id string) (string, bool) {
-	sentMu.Lock()
-	defer sentMu.Unlock()
-	for _, it := range sentNotifyList {
-		if it.ID == id {
-			return it.DeviceID, true
-		}
-	}
-	return "", false
 }
 
 // handleNotifyClose 远程关闭已发送通知的弹窗并撤通知栏（relay notify_close）。
@@ -568,12 +495,17 @@ func (s *Server) handleNotifyClose(w http.ResponseWriter, r *http.Request, sess 
 		writeErr(w, http.StatusUnprocessableEntity, "缺少通知 ID")
 		return
 	}
-	if cancelPendingNotify(req.ID) {
+	cancelled, err := s.St.CancelPendingNotify(sess.TenantID, req.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "取消待发通知失败")
+		return
+	}
+	if cancelled {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"cancelled": true}})
 		return
 	}
 	// 多设备发送后关闭必须发到记录所属设备，不能发到当前选中设备。
-	deviceID, found := sentNotifyDevice(req.ID)
+	deviceID, found := s.St.NotifyDeviceID(sess.TenantID, req.ID)
 	if !found {
 		writeErr(w, http.StatusNotFound, "通知记录不存在")
 		return
@@ -587,17 +519,13 @@ func (s *Server) handleNotifyClose(w http.ResponseWriter, r *http.Request, sess 
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": res.Reason})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"cancelled": false}})
-	sentMu.Lock()
-	for i := range sentNotifyList {
-		if sentNotifyList[i].ID == req.ID {
-			sentNotifyList[i].Closed = true
-		}
+	if err := s.St.MarkNotifyClosed(req.ID); err != nil {
+		log.Printf("[通知] 远程关闭成功但标记落库失败 id=%s err=%v", req.ID, err)
 	}
-	sentMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"cancelled": false}})
 }
 
-// handleNotifySentDelete 删除内存已发送记录（单条/批量，ids 数组）。
+// handleNotifySentDelete 删除落库已发送记录（单条/批量，ids 数组）。
 // 待发记录即队列本身，删除待发等于取消投递，上线不再推送。
 func (s *Server) handleNotifySentDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
@@ -617,21 +545,10 @@ func (s *Server) handleNotifySentDelete(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	del := make(map[string]bool, len(req.IDs))
-	for _, id := range req.IDs {
-		del[id] = true
+	removed, err := s.St.DeleteNotifyByIDs(sess.TenantID, req.IDs)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "删除通知记录失败")
+		return
 	}
-	sentMu.Lock()
-	kept := sentNotifyList[:0]
-	removed := 0
-	for _, it := range sentNotifyList {
-		if del[it.ID] {
-			removed++
-			continue
-		}
-		kept = append(kept, it)
-	}
-	sentNotifyList = kept
-	sentMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"removed": removed}})
 }

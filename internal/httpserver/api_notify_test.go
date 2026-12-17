@@ -15,18 +15,6 @@ import (
 	"bbcast/server/internal/store"
 )
 
-func resetSentNotify(t *testing.T) {
-	t.Helper()
-	sentMu.Lock()
-	sentNotifyList = nil
-	sentMu.Unlock()
-	t.Cleanup(func() {
-		sentMu.Lock()
-		sentNotifyList = nil
-		sentMu.Unlock()
-	})
-}
-
 func notifyTestServer(t *testing.T, withDevice bool) (*Server, *auth.Session) {
 	t.Helper()
 	st, err := store.Load(t.TempDir())
@@ -52,7 +40,6 @@ func postNotify(t *testing.T, s *Server, sess *auth.Session, body string) *httpt
 
 // 设备离线发送存待发（queued/pending），无设备明确报错不入队。
 func TestNotifySendOfflineQueued(t *testing.T) {
-	resetSentNotify(t)
 	s, sess := notifyTestServer(t, true)
 	w := postNotify(t, s, sess, `{"title":"系统消息","body":"离线消息","popup":true,"bar":true}`)
 	if w.Code != http.StatusOK {
@@ -71,7 +58,7 @@ func TestNotifySendOfflineQueued(t *testing.T) {
 	if !resp.OK || !resp.Data.Queued || !resp.Data.Item.Pending || resp.Data.Item.DeviceID != "d1" {
 		t.Fatalf("离线发送未存待发: %s", w.Body.String())
 	}
-	if rec, ok := oldestPendingNotify("d1"); !ok || rec.ID != resp.Data.Item.ID {
+	if rec, ok := s.oldestPendingNotify("d1"); !ok || rec.ID != resp.Data.Item.ID {
 		t.Fatalf("待发队列里找不到刚存的通知: %+v %v", rec, ok)
 	}
 
@@ -84,7 +71,6 @@ func TestNotifySendOfflineQueued(t *testing.T) {
 
 // 设备上线后按发送顺序推送待发，投递成功清 pending。
 func TestDeliverPendingNotifyOnOnline(t *testing.T) {
-	resetSentNotify(t)
 	s, sess := notifyTestServer(t, true)
 	for _, body := range []string{"第一条", "第二条"} {
 		if w := postNotify(t, s, sess, `{"body":"`+body+`","popup":true,"bar":false}`); w.Code != http.StatusOK {
@@ -141,17 +127,16 @@ func TestDeliverPendingNotifyOnOnline(t *testing.T) {
 			t.Fatalf("待发投递超时，未收到 %s", want)
 		}
 	}
-	if _, ok := oldestPendingNotify("d1"); ok {
+	if _, ok := s.oldestPendingNotify("d1"); ok {
 		t.Fatal("投递成功后 pending 未清")
 	}
 }
 
 // 待发关闭即取消队列、删除记录即取消投递；待发达上限明确报错。
 func TestPendingNotifyCancelDeleteCap(t *testing.T) {
-	resetSentNotify(t)
 	s, sess := notifyTestServer(t, true)
 	postNotify(t, s, sess, `{"body":"取消我"}`)
-	rec, ok := oldestPendingNotify("d1")
+	rec, ok := s.oldestPendingNotify("d1")
 	if !ok {
 		t.Fatal("待发未入队")
 	}
@@ -161,12 +146,12 @@ func TestPendingNotifyCancelDeleteCap(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"cancelled":true`) {
 		t.Fatalf("离线关闭待发应取消队列，实际 %d %s", w.Code, w.Body.String())
 	}
-	if _, ok := oldestPendingNotify("d1"); ok {
+	if _, ok := s.oldestPendingNotify("d1"); ok {
 		t.Fatal("取消后待发仍在队列")
 	}
 
 	postNotify(t, s, sess, `{"body":"删掉我"}`)
-	rec, ok = oldestPendingNotify("d1")
+	rec, ok = s.oldestPendingNotify("d1")
 	if !ok {
 		t.Fatal("待发未入队")
 	}
@@ -176,12 +161,12 @@ func TestPendingNotifyCancelDeleteCap(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("删除待发记录失败 %d %s", w.Code, w.Body.String())
 	}
-	if _, ok := oldestPendingNotify("d1"); ok {
+	if _, ok := s.oldestPendingNotify("d1"); ok {
 		t.Fatal("删除记录后待发仍在队列，上线还会推送")
 	}
 
 	for i := 0; i < pendingNotifyMaxPerDevice; i++ {
-		if !queuePendingNotify(sentNotify{ID: newNotifyID(), DeviceID: "d1", Body: "x", Pending: true}) {
+		if ok, err := s.queuePendingNotify("t1", sentNotify{ID: newNotifyID(), DeviceID: "d1", Body: "x", Pending: true}); err != nil || !ok {
 			t.Fatalf("第 %d 条待发入队失败，未达上限", i+1)
 		}
 	}
@@ -193,7 +178,6 @@ func TestPendingNotifyCancelDeleteCap(t *testing.T) {
 // 多设备发送：不选择发全部（排除其他租户/已吊销），可单选多选，
 // 离线逐台存待发；指定无效设备整体 404 不发送；重复 ID 去重。
 func TestNotifySendMultiDevice(t *testing.T) {
-	resetSentNotify(t)
 	s, sess := notifyTestServer(t, true) // d1 / t1
 	for _, d := range []store.Device{
 		{ID: "d2", TenantID: "t1", Name: "dev2", PubKeyB64: "pk2"},
@@ -226,13 +210,13 @@ func TestNotifySendMultiDevice(t *testing.T) {
 	if w.Code != http.StatusOK || !r.OK || len(r.Data.Items) != 2 || r.Data.QueuedCount != 2 || r.Data.Failed != 0 {
 		t.Fatalf("发送全部不对: %d %s", w.Code, w.Body.String())
 	}
-	if _, ok := oldestPendingNotify("d1"); !ok {
+	if _, ok := s.oldestPendingNotify("d1"); !ok {
 		t.Fatal("d1 未存待发")
 	}
-	if _, ok := oldestPendingNotify("d2"); !ok {
+	if _, ok := s.oldestPendingNotify("d2"); !ok {
 		t.Fatal("d2 未存待发")
 	}
-	if _, ok := oldestPendingNotify("d3"); ok {
+	if _, ok := s.oldestPendingNotify("d3"); ok {
 		t.Fatal("其他租户设备不应收到")
 	}
 	// 单选 d2（重复 ID 去重只发一条）。
@@ -242,18 +226,15 @@ func TestNotifySendMultiDevice(t *testing.T) {
 		t.Fatalf("单选不对: %s", w.Body.String())
 	}
 	// 指定无效/跨租户设备：整体 404，不新增待发。
-	before := 0
-	sentMu.Lock()
-	before = len(sentNotifyList)
-	sentMu.Unlock()
+	beforeRows, _ := s.St.NotifyList("t1")
+	before := len(beforeRows)
 	for _, body := range []string{`{"body":"x","deviceIds":["d1","nope"]}`, `{"body":"x","deviceIds":["d3"]}`, `{"body":"x","deviceIds":["d4"]}`} {
 		if w := postNotify(t, s, sess, body); w.Code != http.StatusNotFound {
 			t.Fatalf("无效设备应 404: %s -> %d %s", body, w.Code, w.Body.String())
 		}
 	}
-	sentMu.Lock()
-	after := len(sentNotifyList)
-	sentMu.Unlock()
+	afterRows, _ := s.St.NotifyList("t1")
+	after := len(afterRows)
 	if after != before {
 		t.Fatalf("无效设备请求不应发送任何通知: %d -> %d", before, after)
 	}
@@ -263,7 +244,6 @@ func TestNotifySendMultiDevice(t *testing.T) {
 // goroutine）不得再发 push_delete（标记帧后迟到 delete 破坏客户端
 // 保证）；ReplayDeletedPushes 单独调用仍正常重发墓碑。
 func TestDeliverPendingNotifyNoPushDelete(t *testing.T) {
-	resetSentNotify(t)
 	s, sess := notifyTestServer(t, true)
 	if w := postNotify(t, s, sess, `{"body":"待发一条","popup":true,"bar":false}`); w.Code != http.StatusOK {
 		t.Fatalf("离线发送失败 %d %s", w.Code, w.Body.String())

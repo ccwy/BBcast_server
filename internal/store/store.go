@@ -548,6 +548,10 @@ func (s *Store) DeleteDevice(id string) error {
 		tx.Rollback()
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM sent_notifications WHERE device_id=?`, id); err != nil {
+		tx.Rollback()
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM server_addr_changes WHERE device_id=?`, id); err != nil {
 		tx.Rollback()
 		return err

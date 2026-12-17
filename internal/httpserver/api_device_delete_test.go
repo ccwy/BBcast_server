@@ -15,9 +15,8 @@ import (
 )
 
 // 删除离线设备：全局类待发指令（通知待发/升级排队/显隐与诊断/开机自启
-// 期望/服务器地址）与内存状态全部清理，其他设备保留；已投递通知历史保留。
+// 期望/服务器地址）与内存状态全部清理，其他设备保留；通知记录（已投递+待发）级联删除。
 func TestDeviceDeleteClearsPendingCommands(t *testing.T) {
-	resetSentNotify(t)
 	st, err := store.Load(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +47,7 @@ func TestDeviceDeleteClearsPendingCommands(t *testing.T) {
 
 	// 内存待发/状态：两台各一份，另给待删设备一条已投递历史
 	for _, id := range []string{"d-del", "d-keep"} {
-		if !queuePendingNotify(sentNotify{ID: "n-" + id, DeviceID: id, Body: "待发", Pending: true}) {
+		if ok, err := s.queuePendingNotify("t1", sentNotify{ID: "n-" + id, DeviceID: id, Body: "待发", Pending: true}); err != nil || !ok {
 			t.Fatal("待发通知入队失败")
 		}
 		notifySettingsMu.Lock()
@@ -66,7 +65,9 @@ func TestDeviceDeleteClearsPendingCommands(t *testing.T) {
 		s.tracks().attachLocked(tr)
 		s.tracks().mu.Unlock()
 	}
-	addSentNotify(sentNotify{ID: "n-history", DeviceID: "d-del", Body: "已投递"})
+	if err := s.addSentNotify("t1", sentNotify{ID: "n-history", DeviceID: "d-del", Body: "已投递"}); err != nil {
+		t.Fatal(err)
+	}
 	g := s.capture()
 	g.mu.Lock()
 	g.grace = time.Hour
@@ -102,19 +103,14 @@ func TestDeviceDeleteClearsPendingCommands(t *testing.T) {
 	}
 
 	// 待删设备：待发全清
-	if _, ok := oldestPendingNotify("d-del"); ok {
+	if _, ok := s.oldestPendingNotify("d-del"); ok {
 		t.Fatal("待发通知未清")
 	}
-	sentMu.Lock()
-	historyKept := false
-	for _, it := range sentNotifyList {
-		if it.ID == "n-history" {
-			historyKept = true
+	rows, _ := st.NotifyList("t1")
+	for _, it := range rows {
+		if it.DeviceID == "d-del" {
+			t.Fatalf("删除设备应级联删除全部通知记录，残留 %+v", it)
 		}
-	}
-	sentMu.Unlock()
-	if !historyKept {
-		t.Fatal("已投递通知历史不应随待发清理误删")
 	}
 	notifySettingsMu.Lock()
 	_, settingsLeft := notifySettingsMem["d-del"]
@@ -171,7 +167,7 @@ func TestDeviceDeleteClearsPendingCommands(t *testing.T) {
 	}
 
 	// 其他设备：待发保留
-	if _, ok := oldestPendingNotify("d-keep"); !ok {
+	if _, ok := s.oldestPendingNotify("d-keep"); !ok {
 		t.Fatal("其他设备待发通知被误清")
 	}
 	k, _ := st.DeviceByID("d-keep")

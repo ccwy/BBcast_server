@@ -1269,7 +1269,7 @@ func pushArtifactIDs(pushes []store.PushRecord) []string {
 // （顺序理由见下方 DeleteDevice 处注释）。
 // 设备行保留为墓碑，前端列表通过 revoked 过滤，不再出现。
 // 待发指令随删除一并清理：落库部分（推送排队/期望值/地址）在 DeleteDevice
-// 事务内，内存部分（通知待发队列/弹窗设置/换证确认/采集守卫/上传租约与
+// 事务内（含通知已发送/待发记录级联删除），内存部分（弹窗设置/换证确认/采集守卫/上传租约与
 // 分片/轨迹采样会话）在此同步清，避免离线设备的指令永远挂着下发不了。
 func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
@@ -1305,7 +1305,6 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 	}
 	s.H.Unregister(req.ID) // 在线则断开（吊销已落库，重连握手必被拒）
 	s.prunePushArtifacts(artIDs)
-	pendingNotify := dropPendingNotify(req.ID)
 	s.dropDeletedPushes(req.ID)
 	dropNotifySettings(req.ID)
 	dropCertAck(req.ID)
@@ -1314,9 +1313,9 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 	leaseTasks := mediaLeases.DropDevice(req.ID)
 	chunks := dropMediaChunksForDevice(req.ID)
 	s.tracks().DropDevice(req.ID)
-	if pendingNotify > 0 || leaseTasks > 0 || chunks > 0 {
-		log.Printf("[设备] 删除设备 %s，清理待发通知 %d 条、上传任务 %d 个、分片缓冲 %d 个",
-			req.ID, pendingNotify, leaseTasks, chunks)
+	if leaseTasks > 0 || chunks > 0 {
+		log.Printf("[设备] 删除设备 %s，清理上传任务 %d 个、分片缓冲 %d 个",
+			req.ID, leaseTasks, chunks)
 	}
 	s.St.Audit("device.revoke", map[string]any{"deviceId": req.ID})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revoked": true})
