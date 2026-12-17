@@ -905,6 +905,7 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 		}
 		dv.DiagSet = true
 		dv.DiagOff = !req.On
+		dv.DiagPending = true
 		applied = true
 	}); err != nil || !applied {
 		// 落库失败/并发吊销：不审计、不下发、不报成功（同看门狗接口）
@@ -977,6 +978,7 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 			if req.Kind == "diag" {
 				dv.DiagSet = true
 				dv.DiagOff = !*req.On
+				dv.DiagPending = true
 			} else {
 				dv.AutoStartDesired = *req.On
 				dv.AutoStartPending = true

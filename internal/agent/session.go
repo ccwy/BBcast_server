@@ -1320,10 +1320,13 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		return
 	}
 	var payload struct {
-		Dev struct {
+		Diag *bool `json:"diag"`
+		Dev  struct {
 			Name       string          `json:"name"`
 			AutoStart  *bool           `json:"autoStart"`
 			ServerAddr string          `json:"serverAddr"`
+			AddrInput  *bool           `json:"addrInput"`
+			CertPick   *bool           `json:"certPick"`
 			Brand      string          `json:"brand"`
 			Model      string          `json:"model"`
 			OS         string          `json:"os"`
@@ -1407,15 +1410,57 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 			}
 		}
 	}
+	// 显隐/诊断期望确认：上报实际值与期望一致才清 Pending（同改名/看门狗口径，
+	// 锁内按最新期望判定，旧上报顶不掉新期望）。期望值本身保留、握手继续下发，
+	// 任务列表只看 Pending，已生效后离线不再误报。
+	if dev.DiagPending || dev.AddrInputPending || dev.CertPickPending {
+		if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+			if dv.Revoked {
+				return
+			}
+			if dv.DiagPending && payload.Diag != nil && *payload.Diag == !dv.DiagOff {
+				dv.DiagPending = false
+			}
+			if dv.AddrInputPending && payload.Dev.AddrInput != nil && *payload.Dev.AddrInput == dv.AddrInputShow {
+				dv.AddrInputPending = false
+			}
+			if dv.CertPickPending && payload.Dev.CertPick != nil && *payload.Dev.CertPick == dv.CertPickShow {
+				dv.CertPickPending = false
+			}
+		}); err != nil {
+			logx.Debugf("[设备] %s 显隐期望确认落库失败，下一帧重试: %v", deviceID, err)
+		}
+		if nd, ok := s.St.DeviceByID(deviceID); ok {
+			dev = nd
+		}
+	}
 	if payload.Dev.ServerAddr != "" {
 		addr, valid := validReportedServerAddr(payload.Dev.ServerAddr)
 		if !valid {
 			log.Printf("[地址] deviceId=%s 上报的连接地址格式不合法，已忽略", deviceID)
+		} else if dev.ServerAddrPending && strings.TrimSuffix(dev.ServerAddr, "/") == strings.TrimSuffix(addr, "/") {
+			// 管理员改址已生效：上报地址与期望一致，清 Pending（期望值保留握手下发）
+			if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+				if dv.Revoked {
+					return
+				}
+				if dv.ServerAddrPending && strings.TrimSuffix(dv.ServerAddr, "/") == strings.TrimSuffix(addr, "/") {
+					dv.ServerAddrPending = false
+				}
+			}); err != nil {
+				logx.Debugf("[地址] deviceId=%s 改址确认落库失败，下一帧重试: %v", deviceID, err)
+			}
+			if nd, ok := s.St.DeviceByID(deviceID); ok {
+				dev = nd
+			}
+		} else if dev.ServerAddrPending {
+			// 改址待生效期间上报的还是旧址：不回写覆盖期望，等握手 cfg 下发后
+			// 设备切到新址（或任务里取消改址）再确认。
 		} else if dev.ServerAddr != addr && addrChangeAllowed(deviceID, time.Now()) {
 			old := dev.ServerAddr
 			applied := false
 			if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) {
-				if dv.Revoked {
+				if dv.Revoked || dv.ServerAddrPending {
 					return
 				}
 				old = dv.ServerAddr

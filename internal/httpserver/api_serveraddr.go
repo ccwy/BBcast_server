@@ -161,6 +161,7 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 				}
 				dv.AddrInputSet = true
 				dv.AddrInputShow = *req.AddrInput
+				dv.AddrInputPending = true
 				applied = true
 			})
 			if err != nil || !applied {
@@ -208,8 +209,10 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 				}
 				old = dv.ServerAddr // 锁内现值作变更记录旧址，不用快照
 				dv.ServerAddr = addr
+				dv.ServerAddrPending = true
 				dv.AddrInputSet = true
 				dv.AddrInputShow = false
+				dv.AddrInputPending = true
 				applied = true
 			})
 			if err != nil || !applied {
@@ -260,11 +263,14 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 		if req.AddrInput != nil {
 			dv.AddrInputSet = true
 			dv.AddrInputShow = *req.AddrInput
+			dv.AddrInputPending = true
 		}
 		if addr != "" {
 			dv.ServerAddr = addr
+			dv.ServerAddrPending = true
 			dv.AddrInputSet = true
 			dv.AddrInputShow = false
+			dv.AddrInputPending = true
 		}
 		applied = true
 	}); err != nil || !applied {

@@ -133,8 +133,10 @@ func (s *Server) collectTasks(sess *auth.Session) []pendingTask {
 			add(pendingTask{Kind: "watchdogs_pending", DeviceID: d.ID})
 		}
 
-		// 显隐/地址期望未生效：在线比实际值（状态上报 dev 分片），
-		// 离线无实际值，期望已设置即待上线同步。
+		// 显隐/地址期望未生效：只认管理员写入的 Pending（上报确认后清）。
+		// 期望值本身长期保留、ServerAddr 还会被客户端上报自动回写，
+		// 拿期望值判任务会让没操作/已生效的离线设备常驻误报。
+		// 在线再比实际值：已匹配（确认帧未落库）不列。
 		var actual struct {
 			Diag *bool `json:"diag"`
 			Dev  struct {
@@ -148,31 +150,30 @@ func (s *Server) collectTasks(sess *auth.Session) []pendingTask {
 			s.demandStateWatch(sess.TenantID, d.ID, stateWatchAPIDemand, scopeDev)
 			hasActual = json.Unmarshal(dc.State(), &actual) == nil
 		}
-		// 诊断入口：仅显式设置过（DiagSet）才算期望，默认隐藏不列；
-		// 在线比全量帧上报的实际显隐，离线待上线握手同步。
-		if d.DiagSet && (!online || (hasActual && actual.Diag != nil && *actual.Diag == d.DiagOff)) {
+		// 诊断入口：同上只认 Pending，默认隐藏/已确认不列。
+		if d.DiagPending && (!online || !hasActual || actual.Diag == nil || *actual.Diag == d.DiagOff) {
 			t := pendingTask{Kind: "diag_entry", DeviceID: d.ID, Desired: boolPtr(!d.DiagOff)}
 			if online {
 				t.Actual = actual.Diag
 			}
 			add(t)
 		}
-		if d.AddrInputSet && (!online || (hasActual && actual.Dev.AddrInput != nil && *actual.Dev.AddrInput != d.AddrInputShow)) {
+		if d.AddrInputPending && (!online || !hasActual || actual.Dev.AddrInput == nil || *actual.Dev.AddrInput != d.AddrInputShow) {
 			t := pendingTask{Kind: "addr_input", DeviceID: d.ID, Desired: boolPtr(d.AddrInputShow)}
 			if online {
 				t.Actual = actual.Dev.AddrInput
 			}
 			add(t)
 		}
-		if d.CertPickSet && (!online || (hasActual && actual.Dev.CertPick != nil && *actual.Dev.CertPick != d.CertPickShow)) {
+		if d.CertPickPending && (!online || !hasActual || actual.Dev.CertPick == nil || *actual.Dev.CertPick != d.CertPickShow) {
 			t := pendingTask{Kind: "cert_pick", DeviceID: d.ID, Desired: boolPtr(d.CertPickShow)}
 			if online {
 				t.Actual = actual.Dev.CertPick
 			}
 			add(t)
 		}
-		if d.ServerAddr != "" && (!online || (hasActual && actual.Dev.ServerAddr != "" &&
-			strings.TrimSuffix(actual.Dev.ServerAddr, "/") != strings.TrimSuffix(d.ServerAddr, "/"))) {
+		if d.ServerAddrPending && d.ServerAddr != "" && (!online || !hasActual || actual.Dev.ServerAddr == "" ||
+			strings.TrimSuffix(actual.Dev.ServerAddr, "/") != strings.TrimSuffix(d.ServerAddr, "/")) {
 			add(pendingTask{Kind: "server_addr", DeviceID: d.ID, Detail: d.ServerAddr})
 		}
 	}
@@ -322,25 +323,27 @@ func (s *Server) cancelTask(sess *auth.Session, t pendingTask) (bool, error) {
 					applied = true
 				}
 			case "diag_entry":
-				if d.DiagSet {
+				if d.DiagPending {
 					// 清显式标记且 DiagOff=false：握手不再下发 diag，
 					// 客户端保持当前显隐（已生效的不回滚）
-					d.DiagSet, d.DiagOff = false, false
+					d.DiagSet, d.DiagOff, d.DiagPending = false, false, false
 					applied = true
 				}
 			case "addr_input":
-				if d.AddrInputSet {
-					d.AddrInputSet = false
+				if d.AddrInputPending {
+					d.AddrInputSet, d.AddrInputPending = false, false
 					applied = true
 				}
 			case "cert_pick":
-				if d.CertPickSet {
-					d.CertPickSet = false
+				if d.CertPickPending {
+					d.CertPickSet, d.CertPickPending = false, false
 					applied = true
 				}
 			case "server_addr":
-				if d.ServerAddr != "" {
-					d.ServerAddr = ""
+				if d.ServerAddrPending {
+					// 清期望地址握手不再下发新址，客户端保持当前地址；
+					// 已确认的 ServerAddr 是实际地址记录，不在此清。
+					d.ServerAddr, d.ServerAddrPending = "", false
 					applied = true
 				}
 			}

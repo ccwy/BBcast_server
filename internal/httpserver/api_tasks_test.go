@@ -40,11 +40,12 @@ func TestHandleTasksAggregates(t *testing.T) {
 		d.AutoStartPending = true
 		d.AutoStartDesired = true
 		d.WatchdogsPending = true
-		d.DiagSet, d.DiagOff = true, false
-		d.AddrInputSet = true
+		d.DiagSet, d.DiagOff, d.DiagPending = true, false, true
+		d.AddrInputSet, d.AddrInputPending = true, true
 		d.AddrInputShow = true
-		d.CertPickSet = true
+		d.CertPickSet, d.CertPickPending = true, true
 		d.ServerAddr = "https://example.com:23676"
+		d.ServerAddrPending = true
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -107,9 +108,11 @@ func TestHandleTasksCancelAll(t *testing.T) {
 		d.NamePending, d.NameDesired = true, "新名"
 		d.AutoStartPending = true
 		d.WatchdogsPending, d.Watchdogs = true, `{"keepAlive":false}`
-		d.DiagSet, d.DiagOff = true, true
+		d.DiagSet, d.DiagOff, d.DiagPending = true, true, true
 		d.AddrInputSet, d.CertPickSet = true, true
+		d.AddrInputPending, d.CertPickPending = true, true
 		d.ServerAddr = "https://example.com:23676"
+		d.ServerAddrPending = true
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -128,5 +131,22 @@ func TestHandleTasksCancelAll(t *testing.T) {
 	}
 	if p, ok := s.St.PushByID("p1"); !ok || p.Status != store.PushCanceled {
 		t.Fatalf("推送应已取消，实际 %+v", p)
+	}
+}
+
+// 误报回归：期望值已生效（Pending 已清）或 ServerAddr 由客户端上报自动回写、
+// 管理员从未操作时，离线设备不进任务列表。
+func TestHandleTasksNoFalsePositiveOffline(t *testing.T) {
+	s, sess := notifyTestServer(t, true)
+	if err := s.St.UpdateDevice("d1", func(d *store.Device) {
+		d.DiagSet, d.DiagOff = true, false
+		d.AddrInputSet, d.AddrInputShow = true, false
+		d.CertPickSet, d.CertPickShow = true, false
+		d.ServerAddr = "https://example.com:23676"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if tasks := s.collectTasks(sess); len(tasks) != 0 {
+		t.Fatalf("已生效期望离线不应进任务，实际 %+v", tasks)
 	}
 }

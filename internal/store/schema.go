@@ -96,7 +96,11 @@ func migrate(db *sql.DB) error {
 			cert_pick_show INTEGER NOT NULL DEFAULT 0,
 			cert_pick_set INTEGER NOT NULL DEFAULT 0,
 			watchdogs TEXT NOT NULL DEFAULT '',
-			watchdogs_pending INTEGER NOT NULL DEFAULT 0
+			watchdogs_pending INTEGER NOT NULL DEFAULT 0,
+			diag_pending INTEGER NOT NULL DEFAULT 0,
+			addr_input_pending INTEGER NOT NULL DEFAULT 0,
+			cert_pick_pending INTEGER NOT NULL DEFAULT 0,
+			server_addr_pending INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_tenant_pubkey ON devices(tenant_id, pub_key)`,
 		`CREATE INDEX IF NOT EXISTS ix_devices_tenant ON devices(tenant_id)`,
@@ -247,6 +251,10 @@ func migrate(db *sql.DB) error {
 		{"devices", "auto_start_pending", `ALTER TABLE devices ADD COLUMN auto_start_pending INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "watchdogs", `ALTER TABLE devices ADD COLUMN watchdogs TEXT NOT NULL DEFAULT ''`},
 		{"devices", "watchdogs_pending", `ALTER TABLE devices ADD COLUMN watchdogs_pending INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "diag_pending", `ALTER TABLE devices ADD COLUMN diag_pending INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "addr_input_pending", `ALTER TABLE devices ADD COLUMN addr_input_pending INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "cert_pick_pending", `ALTER TABLE devices ADD COLUMN cert_pick_pending INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "server_addr_pending", `ALTER TABLE devices ADD COLUMN server_addr_pending INTEGER NOT NULL DEFAULT 0`},
 		{"media", "file_name", `ALTER TABLE media ADD COLUMN file_name TEXT`},
 		{"pushes", "size", `ALTER TABLE pushes ADD COLUMN size INTEGER NOT NULL DEFAULT 0`},
 		{"pushes", "updated_at", `ALTER TABLE pushes ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`},

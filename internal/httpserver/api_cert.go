@@ -162,6 +162,7 @@ func (s *Server) handleCertPick(w http.ResponseWriter, r *http.Request, sess *au
 				}
 				dv.CertPickSet = true
 				dv.CertPickShow = *req.CertPick
+				dv.CertPickPending = true
 				applied = true
 			})
 			if err != nil || !applied {
@@ -202,6 +203,7 @@ func (s *Server) handleCertPick(w http.ResponseWriter, r *http.Request, sess *au
 		}
 		dv.CertPickSet = true
 		dv.CertPickShow = *req.CertPick
+		dv.CertPickPending = true
 		applied = true
 	}); err != nil || !applied {
 		// 落库失败/并发吊销：不审计、不下发、不报成功（同看门狗接口）

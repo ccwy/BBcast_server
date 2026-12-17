@@ -60,6 +60,14 @@ type Device struct {
 	// WatchdogsPending 网页改过、设备尚未上报确认；在线立即推 cfg，离线握手下发，
 	// 上报与期望一致后清 Pending。
 	WatchdogsPending bool `json:"watchdogsPending"`
+	// DiagPending/AddrInputPending/CertPickPending/ServerAddrPending 管理员改过、
+	// 设备尚未上报确认。期望值本身（DiagOff/显隐/ServerAddr）长期保留并在每次
+	// 握手下发，不能拿它判待完成任务：ServerAddr 还会被客户端上报自动回写，
+	// 已生效后离线会误报。老库补列默认 0，存量已生效期望不进任务列表。
+	DiagPending       bool `json:"diagPending"`
+	AddrInputPending  bool `json:"addrInputPending"`
+	CertPickPending   bool `json:"certPickPending"`
+	ServerAddrPending bool `json:"serverAddrPending"`
 }
 type ServerAddrChange struct {
 	ID        int64     `json:"id"`
