@@ -1574,38 +1574,83 @@ class BbAccessibilityService : AccessibilityService() {
                 bestSummary = "窗口包名=$pkg active=${r.active} 版本档=${profile.name}(SDK${Build.VERSION.SDK_INT}) 短语=$phraseHit 应用名=$labelHit " +
                     "确认按钮=${confirm != null} 节点数=$visited 节点=[${nodeSummary.joinToString("; ")}]"
             }
-            // 完成按钮文案未知/图形按钮：成功页几何兜底，取打开按钮下方
-            // 最靠下的可点节点（完成在打开下方，截图版式），不点打开
+            val rtl = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            // 完成按钮文案无法识别/节点不可用：几何兜底。车机完成页「应用安装完成」
+            // 完成在打开同行左侧（RTL 镜像右侧）；其它版式完成在打开下方。
+            // 先找同行/下方可点节点，节点也没有就按打开按钮同行相邻位置手势点击，不点打开
+            var doneGesturePoint: Pair<Int, Int>? = null
+            val doneBounds0 = Rect().also { doneBtn?.getBoundsInScreen(it) }
+            if (doneBtn != null && !doneBtn.isClickable && !doneBtn.isVisibleToUser &&
+                (doneBounds0.width() <= 0 || doneBounds0.height() <= 0)) doneBtn = null
             if (doneBtn == null && successHit && labelHit && openBtn != null) {
                 val ob = Rect().also { openBtn.getBoundsInScreen(it) }
-                doneBtn = clickables.filter { it !== openBtn }.map { n ->
-                    n to Rect().also { n.getBoundsInScreen(it) }
-                }.filter { (_, b) -> b.top >= ob.bottom - 4 && b.width() > 0 && b.height() > 0 }
-                    .maxByOrNull { (_, b) -> b.top }?.first
+                if (ob.width() > 0 && ob.height() > 0) {
+                    val cands = clickables.filter { it !== openBtn }.map { n ->
+                        n to Rect().also { n.getBoundsInScreen(it) }
+                    }.filter { (_, b) -> b.width() > 0 && b.height() > 0 }
+                    doneBtn = cands.filter { (_, b) ->
+                        b.centerY() in ob.top..ob.bottom &&
+                            (if (rtl) b.left >= ob.right - 4 else b.right <= ob.left + 4)
+                    }.minByOrNull { (_, b) -> kotlin.math.abs(b.centerX() - ob.centerX()) }?.first
+                        ?: cands.filter { (_, b) -> b.top >= ob.bottom - 4 }
+                            .maxByOrNull { (_, b) -> b.top }?.first
+                    if (doneBtn == null) {
+                        val rootBounds = Rect().also { r.node.getBoundsInScreen(it) }
+                        val tapX = if (rtl) ob.centerX() + ob.width() else ob.centerX() - ob.width()
+                        if (tapX in rootBounds.left..rootBounds.right) {
+                            doneGesturePoint = tapX to ob.centerY()
+                        }
+                    }
+                }
             }
-            if (deleteApkHit && cancel != null && deleteBtn != null &&
+            // 删除安装包弹窗点「删除」；删除按钮文字节点缺失/不可用时几何兜底：
+            // 删除与取消同行相邻，LTR 在取消右侧、RTL 镜像左侧，按取消按钮
+            // 宽度推算相邻按钮中心手势点击
+            val deleteBounds = Rect().also { deleteBtn?.getBoundsInScreen(it) }
+            val deleteUsable = deleteBtn != null && (deleteBtn.isClickable ||
+                deleteBtn.isVisibleToUser ||
+                (deleteBounds.width() > 0 && deleteBounds.height() > 0))
+            val deleteGesturePoint: Pair<Int, Int>? =
+                if (!deleteUsable && deleteApkHit && cancel != null) {
+                    val cb = Rect().also { cancel.getBoundsInScreen(it) }
+                    val rootBounds = Rect().also { r.node.getBoundsInScreen(it) }
+                    if (cb.width() > 0 && cb.height() > 0) {
+                        val tapX = if (rtl) cb.centerX() - cb.width() else cb.centerX() + cb.width()
+                        if (tapX in rootBounds.left..rootBounds.right &&
+                            tapX !in cb.left..cb.right) tapX to cb.centerY() else null
+                    } else null
+                } else null
+            if (deleteApkHit && cancel != null && (deleteUsable || deleteGesturePoint != null) &&
                 (t.confirmed || (successHit && labelHit))) {
                 t.inProgress = true
-                clickNodeAsync(clickableAncestor(cancel) ?: cancel) { ok ->
+                val onDeleteClicked: (Boolean) -> Unit = deleteClicked@{ ok ->
                     t.inProgress = false
-                    if (!installTargetAlive(gen)) return@clickNodeAsync
+                    if (!installTargetAlive(gen)) return@deleteClicked
                     if (ok) {
-                        // 不删安装包；续武装窗继续等完成页点完成
+                        // 已点删除；续武装窗继续等完成页点完成
                         t.armedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
                         installExpiryRunnables.remove(gen)?.let { mainHandler.removeCallbacks(it) }
-                        Diag.log("[推送] 无障碍自动确认安装：删除安装包弹窗已点取消，继续等完成页 ${targetLabel.ifEmpty { targetPkg }}")
+                        Diag.log("[推送] 无障碍自动确认安装：删除安装包弹窗已点删除，继续等完成页 ${targetLabel.ifEmpty { targetPkg }}")
                     } else if (!t.failLogged) {
                         t.failLogged = true
-                        Diag.log("[推送] 无障碍自动确认安装：删除安装包弹窗点取消失败，继续重试/需手动")
+                        Diag.log("[推送] 无障碍自动确认安装：删除安装包弹窗点删除失败，继续重试/需手动")
                     }
                     scheduleInstallAttempts()
                 }
+                if (deleteUsable) {
+                    clickNodeAsync(clickableAncestor(deleteBtn!!) ?: deleteBtn, onDeleteClicked)
+                } else {
+                    val (tapX, tapY) = deleteGesturePoint!!
+                    Diag.log("[推送] 无障碍自动确认安装：删除按钮文字无法识别，" +
+                        "按取消按钮同行相邻位置手势点击删除 ($tapX,$tapY)")
+                    clickPointAsync(tapX, tapY, onDeleteClicked)
+                }
                 return true
             }
-            if (successHit && labelHit && doneBtn != null) {
+            if (successHit && labelHit && (doneBtn != null || doneGesturePoint != null)) {
                 t.inProgress = true
-                clickNodeAsync(clickableAncestor(doneBtn) ?: doneBtn) { ok ->
-                    if (!ok) { t.inProgress = false; return@clickNodeAsync }
+                val onDoneClicked: (Boolean) -> Unit = doneClicked@{ ok ->
+                    if (!ok) { t.inProgress = false; return@doneClicked }
                     // 点击返回 true 不等于点中：1 秒后复查成功页消失才算完成，
                     // 还停留则继续重试点完成
                     mainHandler.postDelayed({
@@ -1618,6 +1663,14 @@ class BbAccessibilityService : AccessibilityService() {
                             scheduleInstallAttempts()
                         }
                     }, 1000)
+                }
+                if (doneBtn != null) {
+                    clickNodeAsync(clickableAncestor(doneBtn) ?: doneBtn, onDoneClicked)
+                } else {
+                    val (tapX, tapY) = doneGesturePoint!!
+                    Diag.log("[推送] 无障碍自动确认安装：完成按钮文字无法识别，" +
+                        "按打开按钮同行相邻位置手势点击完成 ($tapX,$tapY)")
+                    clickPointAsync(tapX, tapY, onDoneClicked)
                 }
                 return true
             }
