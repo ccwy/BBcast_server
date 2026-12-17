@@ -2,7 +2,9 @@ package httpserver
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 
@@ -15,7 +17,11 @@ import (
 // 只读聚合现有数据，不新增存储；点开任务弹窗时前端拉一次。
 
 type pendingTask struct {
-	Kind       string `json:"kind"`
+	Kind        string `json:"kind"`
+	ID          string `json:"id,omitempty"` // notify/push 记录 ID，取消时定位
+	Cancellable bool   `json:"cancellable"`
+	// NoteKey 已生效无法撤回等明示文案的 i18n 键（不可取消时前端显示）
+	NoteKey    string `json:"noteKey,omitempty"`
 	DeviceID   string `json:"deviceId,omitempty"`
 	DeviceName string `json:"deviceName,omitempty"`
 	Online     bool   `json:"online"`
@@ -34,6 +40,13 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request, sess *auth.
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	tasks := s.collectTasks(sess)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
+		"tasks": tasks, "total": len(tasks),
+	}})
+}
+
+func (s *Server) collectTasks(sess *auth.Session) []pendingTask {
 	devices := s.St.DevicesByTenant(sess.TenantID)
 	byID := map[string]store.Device{}
 	for _, d := range devices {
@@ -51,6 +64,12 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request, sess *auth.
 			t.DeviceName = d.Name
 			t.Online = s.H.IsOnline(d.ID)
 		}
+		if t.Kind != "cert_stale" {
+			t.Cancellable = true
+		} else {
+			// 证书已更换生效，过渡链不可撤回，离线设备上线自动追赶
+			t.NoteKey = "tasks_cancel_cert_stale_note"
+		}
 		tasks = append(tasks, t)
 	}
 
@@ -58,7 +77,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request, sess *auth.
 	if recs, err := s.St.NotifyList(sess.TenantID); err == nil {
 		for _, n := range recs {
 			if n.Pending {
-				add(pendingTask{Kind: "notify", DeviceID: n.DeviceID, Title: n.Title, Detail: n.Body, Time: n.Time})
+				add(pendingTask{Kind: "notify", ID: n.ID, DeviceID: n.DeviceID, Title: n.Title, Detail: n.Body, Time: n.Time})
 			}
 		}
 	}
@@ -69,7 +88,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request, sess *auth.
 		case store.PushInstalled, store.PushFailed, store.PushCanceled:
 			continue
 		}
-		add(pendingTask{Kind: "push", DeviceID: p.DeviceID, Title: p.Name, Status: p.Status,
+		add(pendingTask{Kind: "push", ID: p.ID, DeviceID: p.DeviceID, Title: p.Name, Status: p.Status,
 			Detail: p.Note, Time: p.CreatedAt.UnixMilli()})
 	}
 
@@ -154,7 +173,162 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request, sess *auth.
 		}
 		return tasks[i].Time > tasks[j].Time
 	})
+	return tasks
+}
+
+// 任务取消：通知待发删记录（真取消）；推送未终态置取消并下发 push_cancel；
+// 期望值类清除 pending/期望（上线不再同步；已在设备生效的无法撤回，
+// 下次握手 cfg 不再带该期望）；待更换证书删 pending 记录；
+// cert_stale 已更换生效不可撤回，明示跳过。
+type taskCancelReq struct {
+	All      bool   `json:"all"`
+	Kind     string `json:"kind"`
+	ID       string `json:"id"`
+	DeviceID string `json:"deviceId"`
+}
+
+func (s *Server) handleTasksCancel(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req taskCancelReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	var targets []pendingTask
+	if req.All {
+		targets = s.collectTasks(sess)
+	} else {
+		targets = []pendingTask{{Kind: req.Kind, ID: req.ID, DeviceID: req.DeviceID}}
+	}
+	cancelled, skipped := 0, 0
+	var firstErr error
+	for _, t := range targets {
+		applied, err := s.cancelTask(sess, t)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			skipped++
+			continue
+		}
+		if applied {
+			cancelled++
+		} else {
+			skipped++ // 已终态/已生效不可撤回/不存在
+		}
+	}
+	if firstErr != nil && cancelled == 0 && !req.All {
+		writeErr(w, http.StatusInternalServerError, firstErr.Error())
+		return
+	}
+	if firstErr != nil {
+		log.Printf("[任务] 取消部分失败 cancelled=%d skipped=%d err=%v", cancelled, skipped, firstErr)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
-		"tasks": tasks, "total": len(tasks),
+		"cancelled": cancelled, "skipped": skipped,
 	}})
+}
+
+func (s *Server) cancelTask(sess *auth.Session, t pendingTask) (bool, error) {
+	switch t.Kind {
+	case "notify":
+		// 只删待发记录，已投递的不动
+		recs, err := s.St.NotifyList(sess.TenantID)
+		if err != nil {
+			return false, err
+		}
+		for _, n := range recs {
+			if n.ID == t.ID && n.Pending {
+				_, err := s.St.DeleteNotifyByIDs(sess.TenantID, []string{t.ID})
+				return err == nil, err
+			}
+		}
+		return false, nil
+	case "push":
+		rec, ok := s.St.PushByID(t.ID)
+		if !ok || rec.TenantID != sess.TenantID {
+			return false, nil
+		}
+		applied := false
+		if err := s.St.UpdatePush(rec.ID, func(p *store.PushRecord) {
+			if store.PushTerminal(p.Status) {
+				return
+			}
+			p.Status = store.PushCanceled
+			applied = true
+		}); err != nil {
+			return false, err
+		}
+		if !applied {
+			return false, nil
+		}
+		os.Remove(pushPartPath(rec.ID))
+		s.OnPushTerminal(rec.ID)
+		// 离线取消帧丢失靠上线 replay 重发补偿
+		_ = s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_cancel",
+			"args": map[string]any{"pushId": rec.ID, "artifactId": rec.ArtifactID}})
+		return true, nil
+	case "cert_pending":
+		if s.Pki == nil {
+			return false, nil
+		}
+		_, pending, _ := s.Pki.Status()
+		if pending == nil {
+			return false, nil
+		}
+		// 删记录连带清 pending/，删后不能再点更换生效
+		if err := s.Pki.DeleteRecord(pending.Fingerprint); err != nil {
+			return false, err
+		}
+		return true, nil
+	case "cert_stale":
+		return false, nil // 已更换生效不可撤回
+	case "name_pending", "autostart_pending", "watchdogs_pending",
+		"addr_input", "cert_pick", "server_addr":
+		d, ok := s.St.DeviceByID(t.DeviceID)
+		if !ok || d.TenantID != sess.TenantID || d.Revoked {
+			return false, nil
+		}
+		applied := false
+		err := s.St.UpdateDevice(t.DeviceID, func(d *store.Device) {
+			switch t.Kind {
+			case "name_pending":
+				if d.NamePending {
+					d.NamePending, d.NameDesired = false, ""
+					applied = true
+				}
+			case "autostart_pending":
+				if d.AutoStartPending {
+					d.AutoStartPending = false
+					applied = true
+				}
+			case "watchdogs_pending":
+				if d.WatchdogsPending {
+					// cfg 每次握手都带期望子集，只清 pending 上线仍会下发
+					d.WatchdogsPending, d.Watchdogs = false, ""
+					applied = true
+				}
+			case "addr_input":
+				if d.AddrInputSet {
+					d.AddrInputSet = false
+					applied = true
+				}
+			case "cert_pick":
+				if d.CertPickSet {
+					d.CertPickSet = false
+					applied = true
+				}
+			case "server_addr":
+				if d.ServerAddr != "" {
+					d.ServerAddr = ""
+					applied = true
+				}
+			}
+		})
+		return applied, err
+	}
+	return false, nil
 }

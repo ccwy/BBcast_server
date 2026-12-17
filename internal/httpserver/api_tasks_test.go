@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"bbcast/server/internal/store"
@@ -80,5 +81,50 @@ func TestHandleTasksAggregates(t *testing.T) {
 	}
 	if kinds["notify"].Detail != "待发" || kinds["push"].Status != store.PushWaiting {
 		t.Fatalf("通知/推送详情不对: %+v %+v", kinds["notify"], kinds["push"])
+	}
+}
+
+// 取消全部：通知待发删、推送取消、期望清除；已投递通知不动。
+func TestHandleTasksCancelAll(t *testing.T) {
+	s, sess := notifyTestServer(t, true)
+	if _, err := s.St.CreateNotify(store.NotifyRecord{
+		ID: "n1", TenantID: "t1", DeviceID: "d1", Body: "待发", Pending: true, Time: 1000,
+	}, 200, 200); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.St.CreateNotify(store.NotifyRecord{
+		ID: "n2", TenantID: "t1", DeviceID: "d1", Body: "已投递", Time: 2000,
+	}, 200, 200); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.St.CreatePush(store.PushRecord{
+		ID: "p1", TenantID: "t1", DeviceID: "d1", Name: "a.apk", Status: store.PushWaiting,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.St.UpdateDevice("d1", func(d *store.Device) {
+		d.NamePending, d.NameDesired = true, "新名"
+		d.AutoStartPending = true
+		d.WatchdogsPending, d.Watchdogs = true, `{"keepAlive":false}`
+		d.AddrInputSet, d.CertPickSet = true, true
+		d.ServerAddr = "https://example.com:23676"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s.handleTasksCancel(w, httptest.NewRequest(http.MethodPost,
+		"https://example.com/api/tasks/cancel", strings.NewReader(`{"all":true}`)), sess)
+	if w.Code != http.StatusOK {
+		t.Fatalf("取消全部应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+	if tasks := s.collectTasks(sess); len(tasks) != 0 {
+		t.Fatalf("取消后应无任务，实际 %+v", tasks)
+	}
+	recs, err := s.St.NotifyList("t1")
+	if err != nil || len(recs) != 1 || recs[0].ID != "n2" {
+		t.Fatalf("已投递通知应保留，实际 %+v err=%v", recs, err)
+	}
+	if p, ok := s.St.PushByID("p1"); !ok || p.Status != store.PushCanceled {
+		t.Fatalf("推送应已取消，实际 %+v", p)
 	}
 }

@@ -603,6 +603,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleNotifySentDelete(w, r, sess)
 	case path == "/api/tasks":
 		s.handleTasks(w, r, sess)
+	case path == "/api/tasks/cancel":
+		s.handleTasksCancel(w, r, sess)
 	case path == "/api/device/power":
 		s.handleDevicePower(w, r, sess)
 	case strings.HasPrefix(path, "/api/media/file/"):

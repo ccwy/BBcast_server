@@ -91,12 +91,17 @@ export async function openTasksModal() {
   head.className = 'bb-modal-head d-flex align-items-center justify-content-between';
   const title = document.createElement('span');
   title.textContent = t('tasks_title');
+  const cancelAll = document.createElement('button');
+  cancelAll.type = 'button';
+  cancelAll.className = 'btn btn-sm btn-outline-danger py-0';
+  cancelAll.textContent = t('tasks_cancel_all');
+  cancelAll.hidden = true;
   const x = document.createElement('button');
   x.type = 'button';
   x.className = 'btn btn-sm btn-outline-secondary py-0';
   x.textContent = '×';
   x.onclick = closeTasksModal;
-  head.append(title, x);
+  head.append(title, cancelAll, x);
 
   const body = document.createElement('div');
   body.className = 'bb-modal-body bb-tasks-body';
@@ -123,6 +128,15 @@ export async function openTasksModal() {
   document.addEventListener('keydown', onKey);
   mask.addEventListener('click', e => { if (e.target === mask) closeTasksModal(); });
 
+  const doCancel = async payload => {
+    const r = await api('/api/tasks/cancel', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.reason || ('HTTP ' + r.status));
+    return j.data || {};
+  };
   const load = async () => {
     msg.className = 'small text-secondary';
     msg.textContent = t('tasks_loading');
@@ -134,6 +148,7 @@ export async function openTasksModal() {
       if (!r.ok || j.ok === false) throw new Error(j.reason || ('HTTP ' + r.status));
       const tasks = (j.data && j.data.tasks) || [];
       title.textContent = t('tasks_title') + (tasks.length ? ` (${tasks.length})` : '');
+      cancelAll.hidden = !tasks.some(task => task.cancellable);
       if (!tasks.length) {
         msg.textContent = t('tasks_empty');
         return;
@@ -147,8 +162,32 @@ export async function openTasksModal() {
         badge.className = 'badge ' + (task.online ? 'text-bg-success' : 'text-bg-secondary');
         badge.textContent = t('tasks_kind_' + task.kind) || task.kind;
         const text = document.createElement('span');
+        text.className = 'flex-grow-1';
         text.textContent = taskText(task);
         row.append(badge, text);
+        if (task.cancellable) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-sm btn-outline-danger py-0 flex-shrink-0';
+          btn.textContent = t('tasks_cancel');
+          btn.onclick = async () => {
+            if (!confirm(t('tasks_cancel_confirm'))) return;
+            btn.disabled = true;
+            try {
+              await doCancel({ kind: task.kind, id: task.id || '', deviceId: task.deviceId || '' });
+              load();
+            } catch (e) {
+              btn.disabled = false;
+              alert(t('tasks_cancel_err', friendlyError(e)));
+            }
+          };
+          row.appendChild(btn);
+        } else if (task.noteKey) {
+          const note = document.createElement('span');
+          note.className = 'text-secondary flex-shrink-0';
+          note.textContent = t(task.noteKey);
+          row.appendChild(note);
+        }
         list.appendChild(row);
       }
       body.replaceChildren(list);
@@ -157,6 +196,19 @@ export async function openTasksModal() {
       msg.textContent = t('tasks_err', friendlyError(e));
     } finally {
       refresh.disabled = false;
+    }
+  };
+  cancelAll.onclick = async () => {
+    if (!confirm(t('tasks_cancel_all_confirm'))) return;
+    cancelAll.disabled = true;
+    try {
+      const d = await doCancel({ all: true });
+      alert(t('tasks_cancelled', d.cancelled || 0, d.skipped || 0));
+      load();
+    } catch (e) {
+      alert(t('tasks_cancel_err', friendlyError(e)));
+    } finally {
+      cancelAll.disabled = false;
     }
   };
   refresh.onclick = load;
