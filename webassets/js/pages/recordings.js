@@ -6,7 +6,7 @@ import { api } from '../core/auth.js';
 import { currentDeviceId, onDevicesChange, onDeviceChange, devState, fetchDevices, deviceNoticeKey } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
-import { createSocket } from '../features/ws.js';
+import { createSocket, onWake } from '../features/ws.js';
 import { createAacDecoder } from '../features/aac.js';
 import { friendlyError, permGranted } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
@@ -645,11 +645,12 @@ function syncStopTalk() {
   talkRemoteActive = false;
   void stopTalk(true, true);
 }
+let talkRenewNow = null; // 当前对讲续租函数，冻结回前台立即调用不等 3 秒周期
 function startTalkRenew(devId) {
   stopTalkRenew();
   const targetDeviceId = devId || currentDeviceId();
   talkAudioRenewAt = Date.now() + 15000;
-  talkRenewTimer = setInterval(async () => {
+  const renew = async () => {
     // 对讲音频观看者租约续租（joinOnly 不拉起）：另一端结束对讲时
     // 续租回 started=false，同步停本页（任一结束全结束）。
     if (state.talkOn && talkJoined && Date.now() >= talkAudioRenewAt) {
@@ -672,10 +673,13 @@ function startTalkRenew(devId) {
     } catch (e) {
       if (e && e.status === 409) syncStopTalk();
     } finally { talkRenewBusy = false; }
-  }, 3000);
+  };
+  talkRenewNow = renew;
+  talkRenewTimer = setInterval(() => { void renew(); }, 3000);
 }
 function stopTalkRenew() {
   if (talkRenewTimer) { clearInterval(talkRenewTimer); talkRenewTimer = null; }
+  talkRenewNow = null;
 }
 
 // 开启或加入对讲：joinGen>0 是轮询发现对讲进行中自动加入（B 打开
@@ -1225,6 +1229,16 @@ async function main() {
   refreshPermTip();
   pollShareState();
   setInterval(pollShareState, 2000);
+  // 标签页冻结回前台：立即刷新共享状态并续监听/对讲租约（冻结期间
+  // 租约可能已过期被清，还在进行则 joinOnly 重新登记，已结束则续租
+  // 失败/409 同步停本页，不留残留参与者），恢复被挂起的 AudioContext；
+  // WS 探活重连由 createSocket 统一处理。
+  onWake(() => {
+    void pollShareState();
+    renewListen();
+    if (talkRenewNow) void talkRenewNow();
+    if (state.listenOn || state.talkOn) ensureAudio();
+  });
   // 接管自动播放被自动播放策略挂起时，首次手势恢复 AudioContext
   document.addEventListener('pointerdown', () => { if (state.listenOn || state.talkOn) ensureAudio(); });
   document.addEventListener('keydown', () => { if (state.listenOn || state.talkOn) ensureAudio(); });

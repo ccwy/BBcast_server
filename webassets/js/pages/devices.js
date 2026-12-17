@@ -6,6 +6,7 @@ import { getDevices, devState, fetchDevices, selectDevice, onDevicesChange } fro
 import { mountNav } from '../components/nav.js';
 import { friendlyError } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+import { onWake } from '../features/ws.js';
 
 
 mountNav('devices');
@@ -680,7 +681,10 @@ async function downloadClientAPK() {
 // 进页查 share/state：有进行中的客户端下载（本浏览器或别的浏览器发起）就接管
 // watchClientApkJob 显示进度（任一端可取消），下载按钮禁用到任务结束；
 // 不依赖 localStorage。
+let clientDownloadResumeBusy = false;
 async function resumeClientDownloadIfAny() {
+  if (clientDownloadResumeBusy) return; // 唤醒与进页接管不并发重复跟踪同一任务
+  clientDownloadResumeBusy = true;
   const btn = $('#clientApkDownload');
   const oldText = btn ? btn.textContent : '';
   if (btn) btn.disabled = true; // 查询期间先禁用，避免与进行中任务重复发起
@@ -703,6 +707,7 @@ async function resumeClientDownloadIfAny() {
       // 该任务已终态：再查一次，若还有其他进行中任务继续接管。
     }
   } finally {
+    clientDownloadResumeBusy = false;
     if (btn) { btn.disabled = false; btn.textContent = oldText; }
   }
 }
@@ -767,3 +772,6 @@ renderTable();
 await initI18n();
 await loadClientUpdateMeta();
 await resumeClientDownloadIfAny();
+// 标签页冻结回前台：未在跟踪时立即查 share/state 接管冻结期间
+// 另一浏览器发起的客户端下载；已在跟踪的轮询定时器解冻后自续。
+onWake(() => { if (!clientApkJobId) void resumeClientDownloadIfAny(); });

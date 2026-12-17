@@ -180,6 +180,12 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		if err := json.Unmarshal(raw, &m); err != nil {
 			continue
 		}
+		// 应用层探活：标签页冻结回前台时前端发 ping 验连接是否僵尸
+		// （协议层 ping 浏览器 JS 看不到），无设备绑定也要回 pong。
+		if m["type"] == "ping" {
+			b.Send(map[string]any{"type": "pong"})
+			continue
+		}
 		if deviceID == "" {
 			continue
 		}

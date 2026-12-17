@@ -6,6 +6,7 @@ import { deviceOnline, onDevicesChange, currentDeviceId, devState } from '../cor
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+import { onWake } from '../features/ws.js';
 
 
 mountNav('gallery');
@@ -422,4 +423,5 @@ await initI18n();
 refreshPerm();
 pollShareTransfers();
 setInterval(pollShareTransfers, 2000);
+onWake(() => { void pollShareTransfers(); }); // 冻结回前台立即刷新共享传输，不等轮询
 await load();

@@ -5,7 +5,7 @@ import { currentDeviceId, onDeviceChange, onDevicesChange, getDevices, renderSta
 import { api, logout } from '../core/auth.js';
 import { friendlyError } from '../core/remote.js';
 import { mountNav } from '../components/nav.js';
-import { createSocket } from '../features/ws.js';
+import { createSocket, onWake } from '../features/ws.js';
 import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo } from '../features/screen.js';
 import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
@@ -890,7 +890,7 @@ function joinShare() {
 // 观看者租约续租：播放中每 15 秒 capture_join（服务端 TTL 45 秒），只登记/
 // 续租不重启采集、不刷日志。切设备后 playingDeviceId 已清/与当前设备不符，
 // 不给旧设备续租、也不误登记新设备；本页已主动停止（userLeftShare）不续。
-setInterval(() => {
+function renewShareLeases() {
   if (state.livePlaying && !userLeftShare && playingDeviceId && playingDeviceId === currentDeviceId()) {
     joinShare();
     // 音频观看者租约同样 15 秒续租（joinOnly 不拉起）：不续租 45 秒
@@ -898,7 +898,21 @@ setInterval(() => {
     // 续租回 started=false，本页同步停本地音频（A 停 B 必停）。
     if (isAudioOn()) void renewSharedAudio(playingDeviceId).then(ok => { if (!ok) syncLiveControls(); });
   }
-}, 15000);
+}
+setInterval(renewShareLeases, 15000);
+// 标签页冻结回前台：WS 探活重连由 createSocket 统一处理（重连后
+// 服务端快照同步开停），这里立即续观看者/音频租约（冻结期间租约
+// 可能已过期被清，采集还在跑则重新登记，采集已停则续租失败同步
+// 停本地音频、快照同步停画面，不留残留观看者），并要关键帧恢复
+// 冻结期间断掉的参考链，跟随冻结期间另一端开的音频。
+onWake(() => {
+  renewShareLeases();
+  if (state.livePlaying && !state.shotMode) {
+    burstKeyframes(2000);
+    try { ctx.sendRaw('keyframe'); } catch (_) {}
+  }
+  followSharedAudio();
+});
 // 音频自动接管：另一端开音频（或 B 打开时 A 已开）本页跟随开并同步来源；
 // 另一端停音频在 onCaptureShare 同步关。接管请求在途切设备/共享已停时
 // isCurrent 校验作废旧收尾。失败靠后续 capture_share 广播重试（audio.js

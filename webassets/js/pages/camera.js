@@ -5,7 +5,7 @@ import { postData, friendlyError, permGranted } from '../core/remote.js';
 import { api } from '../core/auth.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
-import { createSocket } from '../features/ws.js';
+import { createSocket, onWake } from '../features/ws.js';
 import { openMedia } from '../components/media.js';
 import { devState, onDevicesChange, onDeviceChange, fetchDevices } from '../core/devices.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
@@ -628,6 +628,11 @@ renderNotice();
 refreshPermTip();
 pollShareState();
 setInterval(pollShareState, 2000);
+// 标签页冻结回前台：立即续预览观看者租约（冻结期间可能已过期被
+// 清，预览还在跑则 joinOnly 重新登记，已停则续租失败清本地登记）
+// 并立即刷新共享状态同步另一端开停/拍照/录像，不等 2 秒轮询；
+// WS 探活重连由 createSocket 统一处理。
+onWake(() => { renewPreview(); void pollShareState(); });
 await loadMedia();
 // 已保存媒体实时自动刷新：文件夹有变动时卡片自动更新（5 秒轮询，签名不变不重绘）
 setInterval(async () => {
