@@ -376,8 +376,8 @@ public final class VirtualEngine {
             cmd[0] = "/system/bin/am";
             System.arraycopy(args, 0, cmd, 1, args.length);
             java.lang.Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-            if (!p.waitFor(8, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
+            if (!com.bbcast.tv.ProcWait.INSTANCE.await(p, 8000L)) {
+                com.bbcast.tv.ProcWait.INSTANCE.destroyForcibly(p);
             } else {
                 java.io.InputStream input = p.getInputStream();
                 byte[] buf = new byte[2048];

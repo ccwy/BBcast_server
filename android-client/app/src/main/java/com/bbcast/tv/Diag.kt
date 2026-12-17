@@ -304,10 +304,10 @@ object Diag {
     /** 诊断日志窗口展示与复制用：运行日志 + 遥控指令 + 上次崩溃，均最新在上 */
     fun fullText(): String = buildString {
         appendLine("== 运行日志（最新在上） ==")
-        recentNewestFirst().forEach { appendLine(it) }
+        for (line in recentNewestFirst()) appendLine(line)
         appendLine()
         appendLine("== 遥控指令（最新在上） ==")
-        keysNewestFirst().forEach { appendLine(it) }
+        for (line in keysNewestFirst()) appendLine(line)
         val crash = lastCrash()
         if (crash.isNotEmpty()) {
             appendLine()

@@ -77,7 +77,7 @@ class CheckActivity : Activity() {
         val focusedTag = currentFocus?.tag
         resourceNotes.clear()
         features.removeAllViews()
-        featureList.forEach { addFeature(it) }
+        for (f in featureList) addFeature(f)
         cards.removeAllViews()
         addCard(listOf(groups[0]))
         addCard(listOf(groups[1]))

@@ -156,6 +156,7 @@ object Perms {
         }
     }
 
+    @android.annotation.TargetApi(34)
     private fun requestSensitiveUnbind(ctx: Context) {
         sensitiveRebindTriedAt = System.currentTimeMillis()
         runCatching {

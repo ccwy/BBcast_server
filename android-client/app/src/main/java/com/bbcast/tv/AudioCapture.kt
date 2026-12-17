@@ -213,6 +213,7 @@ object AudioCapture {
 
     // ---------------- MediaProjection（AudioPlaybackCapture） ----------------
     @SuppressLint("MissingPermission")
+    @android.annotation.TargetApi(29)
     private fun startProjection(ctx: Context, client: AgentClient): String {
         val mp: MediaProjection = ScreenCaptureService.currentProjection() ?: return "no_projection"
         val minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)

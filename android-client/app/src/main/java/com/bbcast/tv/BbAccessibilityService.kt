@@ -171,9 +171,9 @@ class BbAccessibilityService : AccessibilityService() {
         rootInActiveWindow?.let { roots.add(Root(it, true)) }
         if (Build.VERSION.SDK_INT >= 21) {
             try {
-                windows?.forEach { w ->
+                for (w in windows ?: emptyList()) {
                     // 跳过输入法窗口（软键盘本身不是可写入的输入框）
-                    if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@forEach
+                    if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
                     w.root?.let { roots.add(Root(it, w.isActive || w.isFocused)) }
                 }
             } catch (_: Exception) {
@@ -998,7 +998,7 @@ class BbAccessibilityService : AccessibilityService() {
                         addChildren(child, depth + 1)
                     }
                 }
-                windows?.forEach { addChildren(it, 0) }
+                for (w in windows ?: emptyList()) addChildren(w, 0)
             }
         }
         return roots
@@ -1344,7 +1344,7 @@ class BbAccessibilityService : AccessibilityService() {
         installAttemptsPending = 0
         installExpiryRunnables.values.forEach { mainHandler.removeCallbacks(it) }
         installExpiryRunnables.clear()
-        installTargetsSnapshot().forEach { it.inProgress = false }
+        for (t in installTargetsSnapshot()) t.inProgress = false
     }
 
     private fun isInstallerPackage(pkg: String): Boolean = pkg in setOf(

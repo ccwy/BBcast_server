@@ -256,7 +256,7 @@ class ScreenCaptureService : Service() {
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         // 系统语言切换：刷新前台通知与渠道名（服务不重建）
-        val tag = newConfig.locales[0].toLanguageTag()
+        val tag = Lang.systemLocale(newConfig).toLanguageTag()
         if (lastLocaleTag != null && lastLocaleTag != tag) {
             Notify.ensureChannel(this, CH, getString(R.string.capture_channel))
             try { startForegroundCompat() } catch (_: Exception) {}

@@ -50,7 +50,7 @@ object NotifyStore {
     fun add(item: Item): Boolean = synchronized(lock) {
         if (item.id in clearedKeys) return@synchronized false
         // 同一通知更新（进度条等）按 id 去重，只留最新
-        items.removeIf { it.id == item.id }
+        items.removeAll { it.id == item.id }
         items.addFirst(item)
         while (items.size > MAX) items.pollLast()
         true
@@ -59,7 +59,7 @@ object NotifyStore {
     /** 系统通知栏真正移除：删列表并解除已清理抑制 */
     fun remove(id: String) {
         synchronized(lock) {
-            items.removeIf { it.id == id }
+            items.removeAll { it.id == id }
             clearedKeys.remove(id)
         }
     }
@@ -167,7 +167,7 @@ object NotifyStore {
                        else targets.map { it.key }.toSet() + key
             rememberCleared(keys)
             cleared = items.count { it.id in keys }
-            items.removeIf { it.id in keys }
+            items.removeAll { it.id in keys }
             remaining = items.size
             suppressed = clearedKeys.size
         }

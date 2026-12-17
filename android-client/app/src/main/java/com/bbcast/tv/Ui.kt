@@ -32,12 +32,19 @@ object Ui {
 
     /** 记录时间：今天显示“21:02”，昨天显示“昨天”，更早显示“11-17”（与网页 app.js 一致） */
     fun day(ctx: Context, time: Long): String {
-        val today = java.time.LocalDate.now()
-        val t = java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault())
-        return when (t.toLocalDate()) {
-            today -> "%02d:%02d".format(t.hour, t.minute)
-            today.minusDays(1) -> ctx.getString(R.string.yesterday)
-            else -> "%02d-%02d".format(t.monthValue, t.dayOfMonth)
+        // java.time 是 API26，低版本用 Calendar 等价实现
+        val t = java.util.Calendar.getInstance().apply { timeInMillis = time }
+        val today = java.util.Calendar.getInstance()
+        val yesterday = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }
+        fun sameDay(a: java.util.Calendar, b: java.util.Calendar) =
+            a.get(java.util.Calendar.YEAR) == b.get(java.util.Calendar.YEAR) &&
+                a.get(java.util.Calendar.DAY_OF_YEAR) == b.get(java.util.Calendar.DAY_OF_YEAR)
+        return when {
+            sameDay(t, today) -> "%02d:%02d".format(
+                t.get(java.util.Calendar.HOUR_OF_DAY), t.get(java.util.Calendar.MINUTE))
+            sameDay(t, yesterday) -> ctx.getString(R.string.yesterday)
+            else -> "%02d-%02d".format(
+                t.get(java.util.Calendar.MONTH) + 1, t.get(java.util.Calendar.DAY_OF_MONTH))
         }
     }
 

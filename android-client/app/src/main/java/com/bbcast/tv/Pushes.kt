@@ -616,14 +616,14 @@ object Pushes {
             synchronized(this) {
                 confirming = false
                 if (accepted == null) {
-                    batch.forEach { fail(it, Msg(R.string.push_interrupted)) }
+                    for (p in batch) fail(p, Msg(R.string.push_interrupted))
                     changed()
                 }
             }
         }
         if (accepted == null) return Request.Refused(Msg(R.string.push_paused_a11y))
         synchronized(this) {
-            batch.forEach { if (accepted) { it.status = Status.QUEUED; it.note = Msg(R.string.push_queued) } else fail(it, Msg(R.string.push_refused)) }
+            for (p in batch) { if (accepted) { p.status = Status.QUEUED; p.note = Msg(R.string.push_queued) } else fail(p, Msg(R.string.push_refused)) }
             changed()
         }
         Diag.log("推送 ${files.size} 个文件（${device.name}）：${if (accepted) "设备已接收" else "设备已拒绝"}")
@@ -1028,8 +1028,8 @@ object Pushes {
             try { proc.inputStream.bufferedReader().forEachLine { outBuf.appendLine(it) } } catch (_: Exception) {}
         }
         // su 挂起等授权不能堵死安装队列：180 秒超时强杀（授权弹窗本身通常更早超时）
-        val finished = proc.waitFor(180, java.util.concurrent.TimeUnit.SECONDS)
-        if (!finished) proc.destroyForcibly()
+        val finished = ProcWait.await(proc, 180_000)
+        if (!finished) ProcWait.destroyForcibly(proc)
         reader.join(2000)
         writer.join(2000)
         val out = outBuf.toString()

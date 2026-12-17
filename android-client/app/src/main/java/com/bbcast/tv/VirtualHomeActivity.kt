@@ -160,7 +160,7 @@ class VirtualHomeActivity : Activity() {
         }
         // 优先直接启动到当前虚拟 display。VirtualHomeActivity 本身就在这个 display 上，
         // displayId 是确定的；比经控制 socket 再转发 LAUNCH 更可靠。
-        if (intent != null && displayId > 0) {
+        if (intent != null && displayId > 0 && Build.VERSION.SDK_INT >= 26) {
             try {
                 val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
                 startActivity(intent, options.toBundle())

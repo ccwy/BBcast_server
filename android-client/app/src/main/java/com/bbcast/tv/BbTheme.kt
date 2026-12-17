@@ -205,7 +205,7 @@ object BbTheme {
         val locale = when (Lang.mode(act)) {
             "zh" -> java.util.Locale.forLanguageTag("zh-Hans-CN")
             "en" -> java.util.Locale.ENGLISH
-            else -> sys.locales[0]
+            else -> Lang.systemLocale(sys)
         }
         cfg.setLocale(locale)
         if (Build.VERSION.SDK_INT >= 24) cfg.setLocales(android.os.LocaleList(locale))

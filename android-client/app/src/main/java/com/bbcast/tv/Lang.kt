@@ -27,6 +27,11 @@ object Lang {
     private const val KEY = "lang_mode"
     val MODES = listOf("auto", "zh", "en")
 
+    /** 系统首选语言：getLocales 是 API24，API23 用旧 locale 字段 */
+    fun systemLocale(cfg: Configuration): Locale =
+        if (android.os.Build.VERSION.SDK_INT >= 24) cfg.locales[0]
+        else @Suppress("DEPRECATION") cfg.locale
+
     fun mode(ctx: Context): String {
         val m = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY, "auto")
         return if (m in MODES) m!! else "auto"
@@ -35,7 +40,7 @@ object Lang {
     /** 实际显示语言：手动 zh/en 直接用；auto 按系统语言（中文→zh，其余→en） */
     fun effective(ctx: Context): String = when (val m = mode(ctx)) {
         "zh", "en" -> m
-        else -> if (ctx.resources.configuration.locales[0].language == "zh") "zh" else "en"
+        else -> if (systemLocale(ctx.resources.configuration).language == "zh") "zh" else "en"
     }
 
     /** 手动模式改写 locale 后再建上下文，字符串资源随之切换；auto 原样（系统决定）。 */
@@ -85,7 +90,7 @@ object Lang {
         val tag = if (android.os.Build.VERSION.SDK_INT >= 33) {
             ctx.getSystemService(android.app.LocaleManager::class.java).applicationLocales.takeIf { !it.isEmpty }?.get(0)?.toLanguageTag()
         } else null
-        return of(tag ?: ctx.resources.configuration.locales[0].toLanguageTag())
+        return of(tag ?: systemLocale(ctx.resources.configuration).toLanguageTag())
     }
 
     /**

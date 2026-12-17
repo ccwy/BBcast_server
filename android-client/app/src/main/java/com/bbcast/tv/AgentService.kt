@@ -85,7 +85,7 @@ class AgentService : Service() {
     /** 系统语言切换：Activity 由系统重建，服务不重建，手动刷新前台通知与渠道名跟随新语言 */
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        val tag = newConfig.locales[0].toLanguageTag()
+        val tag = Lang.systemLocale(newConfig).toLanguageTag()
         if (lastLocaleTag != null && lastLocaleTag != tag) startForegroundWithTypes()
         lastLocaleTag = tag
     }
@@ -169,7 +169,7 @@ class AgentService : Service() {
         var lastErr: Exception? = null
         for (type in attempts) {
             try {
-                if (type != null) startForeground(1, n, type) else startForeground(1, n)
+                if (type != null && Build.VERSION.SDK_INT >= 29) startForeground(1, n, type) else startForeground(1, n)
                 return true
             } catch (e: Exception) {
                 lastErr = e

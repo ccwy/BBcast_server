@@ -197,8 +197,15 @@ object Checks {
 
     /** 安装包签名证书 SHA-256 的前 8 字节，放在导出诊断里便于核对安装包签名 */
     private fun signature(ctx: Context): String {
-        val cert = ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-            .signingInfo!!.apkContentsSigners[0].toByteArray()
+        // signingInfo 是 API28，低版本走旧 GET_SIGNATURES
+        val cert = if (android.os.Build.VERSION.SDK_INT >= 28) {
+            ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                .signingInfo!!.apkContentsSigners[0].toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNATURES)
+                .signatures!![0].toByteArray()
+        }
         return java.security.MessageDigest.getInstance("SHA-256").digest(cert).take(8).joinToString(":") { "%02X".format(it) }
     }
 
@@ -250,7 +257,7 @@ object Checks {
             .put("launcher", home?.activityInfo?.packageName ?: "")
             .put("settingsPages", pages)
             // 设备的系统语言（导出时 ctx 被换成了中文，不能用它）；按应用设置的语言另记
-            .put("locale", android.content.res.Resources.getSystem().configuration.locales.toLanguageTags())
+            .put("locale", Lang.systemLocale(android.content.res.Resources.getSystem().configuration).toLanguageTag())
             // 按应用设置语言是安卓 13 才有的
             .put("appLocale", if (Build.VERSION.SDK_INT >= 33) ctx.getSystemService(android.app.LocaleManager::class.java).applicationLocales.toLanguageTags() else "")
     }

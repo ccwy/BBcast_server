@@ -82,7 +82,7 @@ final class FocusedTextInput {
             List<AccessibilityWindowInfo> windows = (List<AccessibilityWindowInfo>) ((SparseArray<?>) raw).get(displayId);
             if (windows == null) return null;
             for (AccessibilityWindowInfo window : windows) {
-                if (window.getDisplayId() != displayId || !window.isFocused()
+                if ((Build.VERSION.SDK_INT >= 30 && window.getDisplayId() != displayId) || !window.isFocused()
                         || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
                 AccessibilityNodeInfo root = window.getRoot();
                 if (root == null) continue;

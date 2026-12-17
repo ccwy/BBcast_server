@@ -2,7 +2,6 @@ package com.bbcast.tv
 
 import android.content.Context
 import java.io.File
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -122,8 +121,8 @@ object Root {
                     val reader = thread {
                         try { proc.inputStream.bufferedReader().forEachLine { out.append(it) } } catch (_: Exception) {}
                     }
-                    val finished = proc.waitFor(30, TimeUnit.SECONDS)
-                    if (!finished) proc.destroyForcibly()
+                    val finished = ProcWait.await(proc, 30_000)
+                    if (!finished) ProcWait.destroyForcibly(proc)
                     reader.join(2000)
                     lastOut = out.toString()
                     when {
