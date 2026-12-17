@@ -268,7 +268,10 @@ object Pushes {
     /** 弹窗安装兜底：武装无障碍自动确认，只认本次目标应用的安装器弹窗（见 BbAccessibilityService）。
      *  返回是否已武装（静默安装看门狗关时不武装，弹窗留手动交互）。 */
     private fun armInstallAutoClick(p: Push): Boolean {
-        if (!Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL)) return false
+        if (!Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL)) {
+            Diag.log("[推送] 静默安装看门狗关闭，无障碍不自动确认 ${p.name}")
+            return false
+        }
         val label = runCatching {
             val pm = app.packageManager
             // 新版改名时弹窗显示归档 label，优先归档；解析不到/只回包名时
@@ -281,6 +284,8 @@ object Pushes {
             } ?: p.name.removeSuffix(".apk").trim()
         }.getOrDefault(p.name.removeSuffix(".apk").trim())
         BbAccessibilityService.armInstallAutoClick(p.pkg, label)
+        Diag.log("[推送] 无障碍安装自动确认已武装 ${p.name}（目标=$label，无障碍=" +
+            (if (BbAccessibilityService.instance != null) "已绑定" else "未绑定") + "）")
         return true
     }
 
