@@ -39,11 +39,11 @@ const ACTIVE = new Set(['PENDING', 'CONFIRMING', 'QUEUED', 'UPLOADING', 'UPLOADE
 let deviceNoticeShown = '';
 // 无设备/离线/无安装权限：选择文件与拖拽上传保持禁用；打开应用只需在线。
 let installPermState = null;
-const installUsable = () => deviceOnline() && installPermState === true;
+export const isInstallUsable = () => deviceOnline() && installPermState === true;
 function syncChoose() {
-  const b = $('#chooseBtn'); if (b) b.disabled = !installUsable();
-  const drop = $('#drop'); if (drop) { drop.classList.toggle('opacity-50', !installUsable()); drop.setAttribute('aria-disabled', String(!installUsable())); }
-  const silent = $('#pushSilent'); if (silent) silent.disabled = !installUsable();
+  const b = $('#chooseBtn'); if (b) b.disabled = !isInstallUsable();
+  const drop = $('#drop'); if (drop) { drop.classList.toggle('opacity-50', !isInstallUsable()); drop.setAttribute('aria-disabled', String(!isInstallUsable())); }
+  const silent = $('#pushSilent'); if (silent) silent.disabled = !isInstallUsable();
 }
 let installPermBusy = false;
 async function refreshInstallPerm() {
@@ -78,13 +78,13 @@ export function initPush() {
   const fileInput = $('#fileInput');
   const drop = $('#drop');
 
-  $('#chooseBtn').onclick = e => { e.stopPropagation(); if (installUsable()) fileInput.click(); };
-  drop.onclick = () => { if (installUsable()) fileInput.click(); };
+  $('#chooseBtn').onclick = e => { e.stopPropagation(); if (isInstallUsable()) fileInput.click(); };
+  drop.onclick = () => { if (isInstallUsable()) fileInput.click(); };
   fileInput.onchange = () => { addFiles([...fileInput.files]); fileInput.value = ''; };
 
   ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('dragover'); }));
   ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('dragover'); }));
-  drop.addEventListener('drop', e => { if (installUsable() && e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); });
+  drop.addEventListener('drop', e => { if (isInstallUsable() && e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); });
 
   $('#clearPushes').onclick = () => { api('/api/pushes/clear', { method: 'POST' }).then(refreshPushes).catch(() => {}); };
   bindEnterSearch($('#pushSearch'), v => { pushQuery = v.toLowerCase(); renderPushes(); });
@@ -139,7 +139,7 @@ async function addFiles(files) {
   const dev = devState.list.find(d => d.id === devState.currentId);
   if (!currentDeviceId() || (devState.loaded && !dev)) { $('#upHint').textContent = t('err_no_device'); return; }
   if (dev && !dev.online) { $('#upHint').textContent = t('err_device_offline'); return; }
-  if (!installUsable()) { $('#upHint').textContent = t('install_perm_tip'); return; }
+  if (!isInstallUsable()) { $('#upHint').textContent = t('install_perm_tip'); return; }
   const valid = files.filter(f => f.size > 0);
   if (!valid.length) return;
   const r = await api('/api/push', {
@@ -332,9 +332,9 @@ function renderPushes() {
       actions.push('<button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + esc(p.id) + '">' + t('act_cancel') + '</button>');
     }
     if (p.action === 'OPEN') actions.push('<button class="btn btn-sm btn-primary" data-a="open" data-id="' + esc(p.id) + '"' + (deviceOnline() ? '' : ' disabled') + '>' + t('act_open') + '</button>');
-    if (p.action === 'INSTALL') actions.push('<button class="btn btn-sm btn-primary" data-a="install" data-id="' + esc(p.id) + '"' + (installUsable() ? '' : ' disabled') + '>' + t('act_install') + '</button>');
+    if (p.action === 'INSTALL') actions.push('<button class="btn btn-sm btn-primary" data-a="install" data-id="' + esc(p.id) + '"' + (isInstallUsable() ? '' : ' disabled') + '>' + t('act_install') + '</button>');
     if (p.artifactId && p.artifactAvailable && !ACTIVE.has(p.status)) {
-      actions.push('<button class="btn btn-sm btn-outline-primary" data-a="retry" data-id="' + esc(p.id) + '"' + (installUsable() ? '' : ' disabled') + '>' + t('act_retry') + '</button>');
+      actions.push('<button class="btn btn-sm btn-outline-primary" data-a="retry" data-id="' + esc(p.id) + '"' + (isInstallUsable() ? '' : ' disabled') + '>' + t('act_retry') + '</button>');
     }
     actions.push('<button class="btn btn-sm btn-outline-danger" data-a="delete" data-id="' + esc(p.id) + '">' + t('act_del_rec') + '</button>');
     // 客户端下载安装包中：进度条+百分比+实时速度，状态随回报实时更新

@@ -27,6 +27,8 @@ type Config struct {
 	// ClientAPKURL 预置的客户端 APK 下载地址（普通直链或 GitHub Releases latest 页面），
 	// 网页“客户端升级”卡片默认填入这个地址，也可以在页面里临时改。
 	ClientAPKURL string
+	// SoftwareDir 服务端下载软件目录：安装页下载的 APK 原始文件，默认 <data>/software
+	SoftwareDir string
 	// DiagLogLines 诊断日志保留/展示条数（默认 200，环境变量 DIAG_LOG_LINES），
 	// 下发给客户端统一应用：客户端内存/落盘/本地窗口与服务端网页都遵守。
 	DiagLogLines int
@@ -75,6 +77,7 @@ func Parse() *Config {
 	flag.StringVar(&c.WebAssets, "webassets", "webassets", "web 静态资源目录")
 	flag.StringVar(&c.CertDir, "cert-dir", "", "证书目录（默认 <data>/certs）：只需 server.crt|.cer + server.key")
 	flag.StringVar(&c.ClientAPKDir, "client-apk-dir", "", "客户端升级包目录（默认 <data>/client-apk），放要推给设备的 APK")
+	flag.StringVar(&c.SoftwareDir, "software-dir", "", "服务端下载软件目录（默认 <data>/software），安装页下载的 APK 原始文件")
 	clientAPKURL := strings.TrimSpace(os.Getenv("CLIENT_APK_URL"))
 	if clientAPKURL == "" {
 		clientAPKURL = defaultClientAPKURL
@@ -114,6 +117,9 @@ func Parse() *Config {
 	}
 	if c.ClientAPKDir == "" {
 		c.ClientAPKDir = filepath.Join(c.DataDir, "client-apk")
+	}
+	if c.SoftwareDir == "" {
+		c.SoftwareDir = filepath.Join(c.DataDir, "software")
 	}
 	return c
 }

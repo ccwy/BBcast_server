@@ -1,0 +1,442 @@
+package httpserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"bbcast/server/internal/apkmeta"
+	"bbcast/server/internal/auth"
+	"bbcast/server/internal/store"
+)
+
+// 安装页服务端下载软件：Go 后端多任务下载（单任务 2 线程分段），
+// 完成立即落持久化目录 <data>/software 原始文件；列表直接读目录，
+// 外部删/加文件前端下次轮询同步，不维护文件元数据。
+const (
+	softwareWorkers     = 2
+	maxSoftwareJobs     = 8
+	softwareJobKeepDone = 30 * time.Minute
+)
+
+type softwareJob struct {
+	ID      string
+	URL     string
+	Name    string
+	Status  string // downloading|done|error|canceled
+	Stage   string // resolving|downloading|verifying|done|error|canceled
+	Error   string
+	Read    int64
+	Total   int64
+	Speed   int64
+	Started time.Time
+	Updated time.Time
+	Cancel  context.CancelFunc
+
+	speedRead int64
+	speedAt   time.Time
+}
+
+type softwareJobStore struct {
+	mu   sync.Mutex
+	jobs map[string]*softwareJob
+}
+
+var softwareJobs = &softwareJobStore{jobs: make(map[string]*softwareJob)}
+
+func (s *softwareJobStore) create(url string) *softwareJob {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	running := 0
+	for id, j := range s.jobs {
+		if j.Status != "downloading" && time.Since(j.Updated) > softwareJobKeepDone {
+			delete(s.jobs, id)
+			continue
+		}
+		if j.Status == "downloading" {
+			running++
+		}
+	}
+	if running >= maxSoftwareJobs {
+		return nil
+	}
+	j := &softwareJob{ID: newClientDownloadJobID(), URL: url, Status: "downloading", Stage: "resolving", Started: time.Now(), Updated: time.Now()}
+	s.jobs[j.ID] = j
+	return j
+}
+
+func (s *softwareJobStore) progress(id string, read, total int64, stage string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.jobs[id]
+	if j == nil || j.Status != "downloading" {
+		return
+	}
+	now := time.Now()
+	if stage == "downloading" {
+		switch {
+		case j.speedAt.IsZero() || read < j.speedRead:
+			j.speedRead, j.speedAt = read, now
+			if read < j.Read {
+				j.Speed = 0
+			}
+		default:
+			if dt := now.Sub(j.speedAt).Seconds(); dt >= 0.2 {
+				j.Speed = int64(float64(read-j.speedRead) / dt)
+				j.speedRead, j.speedAt = read, now
+			}
+		}
+	} else {
+		j.Speed = 0
+		j.speedRead, j.speedAt = read, now
+	}
+	j.Read, j.Total, j.Stage, j.Updated = read, total, stage, now
+}
+
+func (s *softwareJobStore) setName(id, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil && name != "" {
+		j.Name, j.Updated = name, time.Now()
+	}
+}
+
+func (s *softwareJobStore) finish(id, status, name string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.jobs[id]
+	if j == nil || j.Status == "canceled" {
+		return
+	}
+	j.Status, j.Stage, j.Speed, j.Updated = status, status, 0, time.Now()
+	if name != "" {
+		j.Name = name
+	}
+	if err != nil {
+		j.Error = err.Error()
+	}
+	if status == "done" && j.Total > 0 {
+		j.Read = j.Total
+	}
+}
+
+func (s *softwareJobStore) setCancel(id string, c context.CancelFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil {
+		j.Cancel = c
+	}
+}
+
+// cancel 取消单个（id 非空）或全部进行中任务，返回取消数。
+func (s *softwareJobStore) cancel(id string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, j := range s.jobs {
+		if j.Status != "downloading" || (id != "" && j.ID != id) {
+			continue
+		}
+		if j.Cancel != nil {
+			j.Cancel()
+		}
+		j.Status, j.Stage, j.Error, j.Speed, j.Updated = "canceled", "canceled", "已取消", 0, time.Now()
+		n++
+	}
+	return n
+}
+
+func (s *softwareJobStore) list() []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]map[string]any, 0, len(s.jobs))
+	for _, j := range s.jobs {
+		speed := j.Speed
+		if j.Status == "downloading" && j.Stage == "downloading" && !j.speedAt.IsZero() && j.Read >= j.speedRead {
+			if dt := time.Since(j.speedAt).Seconds(); dt >= 0.2 {
+				speed = int64(float64(j.Read-j.speedRead) / dt)
+			}
+		}
+		out = append(out, map[string]any{
+			"id": j.ID, "url": j.URL, "name": j.Name, "status": j.Status, "stage": j.Stage,
+			"error": j.Error, "read": j.Read, "total": j.Total, "speed": speed,
+			"started": j.Started.UnixMilli(),
+		})
+	}
+	sort.Slice(out, func(i, k int) bool { return out[i]["started"].(int64) > out[k]["started"].(int64) })
+	return out
+}
+
+func (s *Server) softwareDir() string {
+	if s.Cfg.SoftwareDir != "" {
+		return s.Cfg.SoftwareDir
+	}
+	return filepath.Join(s.Cfg.DataDir, "software")
+}
+
+// listSoftwareFiles 直接读目录原始文件（不缓存）：外部删文件立即反映。
+func (s *Server) listSoftwareFiles() []map[string]any {
+	entries, err := os.ReadDir(s.softwareDir())
+	if err != nil {
+		return []map[string]any{}
+	}
+	type it struct {
+		name string
+		size int64
+		mod  time.Time
+	}
+	var list []it
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		list = append(list, it{e.Name(), info.Size(), info.ModTime()})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].mod.Equal(list[j].mod) {
+			return list[i].mod.After(list[j].mod)
+		}
+		return list[i].name < list[j].name
+	})
+	out := make([]map[string]any, 0, len(list))
+	for _, x := range list {
+		out = append(out, map[string]any{"name": x.name, "size": x.size, "time": x.mod.UnixMilli()})
+	}
+	return out
+}
+
+func (s *Server) handleSoftware(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "files": s.listSoftwareFiles(), "tasks": softwareJobs.list()})
+}
+
+func (s *Server) handleSoftwareDownload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	raw := strings.TrimSpace(req.URL)
+	if raw == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "请填写软件下载地址")
+		return
+	}
+	if err := validateDownloadURL(r.Context(), raw, s.downloadAllowPrivate); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	job := softwareJobs.create(raw)
+	if job == nil {
+		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("下载任务过多（上限 %d 个），请等任务完成或取消", maxSoftwareJobs))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	softwareJobs.setCancel(job.ID, cancel)
+	go func() {
+		defer cancel()
+		name, err := s.downloadSoftware(ctx, job.ID, raw)
+		if err != nil {
+			softwareJobs.finish(job.ID, "error", name, err)
+			return
+		}
+		softwareJobs.finish(job.ID, "done", name, nil)
+		s.St.Audit("software.download", map[string]any{"url": raw, "name": name})
+	}()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": job.ID})
+}
+
+// downloadSoftware 解析资产（直链/GitHub Release）逐个下载到 software 目录，
+// 单资产 2 线程分段；完成一个立即落盘一个（downloadOneAssetTo 原子改名）。
+func (s *Server) downloadSoftware(ctx context.Context, jobID, raw string) (string, error) {
+	assets, err := resolveClientDownloadAssets(ctx, raw, s.downloadAllowPrivate)
+	if err != nil {
+		return "", err
+	}
+	if len(assets) == 0 {
+		return "", fmt.Errorf("没有可下载的 .apk 资产")
+	}
+	if len(assets) > maxClientAssets {
+		return "", fmt.Errorf("APK 资产过多（%d 个），上限 %d 个", len(assets), maxClientAssets)
+	}
+	cleanupStaleDownloadTmp(s.softwareDir())
+	var names []string
+	var baseRead, baseTotal int64
+	for _, a := range assets {
+		baseTotal += a.Size
+	}
+	for _, a := range assets {
+		off := baseRead
+		progress := func(read, total int64, stage string) {
+			t := baseTotal
+			if t <= 0 {
+				t = total
+			}
+			softwareJobs.progress(jobID, off+read, t, stage)
+		}
+		name, size, e := s.downloadOneAssetTo(ctx, a, s.softwareDir(), softwareWorkers, progress, func(n string) {
+			softwareJobs.setName(jobID, n)
+		})
+		if e != nil {
+			if len(names) > 0 {
+				return strings.Join(names, ", "), fmt.Errorf("%w（已保存 %s）", e, strings.Join(names, ", "))
+			}
+			return "", e
+		}
+		names = append(names, name)
+		baseRead += size
+		if baseTotal < baseRead {
+			baseTotal = baseRead
+		}
+		softwareJobs.progress(jobID, baseRead, baseTotal, "downloading")
+	}
+	return strings.Join(names, ", "), nil
+}
+
+func (s *Server) handleSoftwareCancel(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ID  string `json:"id"`
+		All bool   `json:"all"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req)
+	id := strings.TrimSpace(req.ID)
+	if id == "" && !req.All {
+		writeErr(w, http.StatusUnprocessableEntity, "missing id")
+		return
+	}
+	if req.All {
+		id = ""
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "canceled": softwareJobs.cancel(id)})
+}
+
+func softwareNameOK(name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+		return "", false
+	}
+	return name, true
+}
+
+func (s *Server) handleSoftwareDelete(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Names []string `json:"names"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || len(req.Names) == 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "no files")
+		return
+	}
+	deleted, failed := 0, []string{}
+	for _, raw := range req.Names {
+		name, ok := softwareNameOK(raw)
+		if !ok {
+			failed = append(failed, raw)
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.softwareDir(), name)); err != nil {
+			failed = append(failed, name)
+			continue
+		}
+		deleted++
+	}
+	s.St.Audit("software.delete", map[string]any{"deleted": deleted, "failed": failed})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted, "failed": failed, "files": s.listSoftwareFiles()})
+}
+
+// handleSoftwareInstall 把已下载软件（多选）下发当前选中设备安装，复用 push 制品链路。
+func (s *Server) handleSoftwareInstall(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Names  []string `json:"names"`
+		Silent bool     `json:"silent"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || len(req.Names) == 0 || len(req.Names) > 100 {
+		writeErr(w, http.StatusUnprocessableEntity, "no files")
+		return
+	}
+	id, ok := s.currentDeviceID(sess)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no device")
+		return
+	}
+	if !s.H.IsOnline(id) {
+		writeErr(w, http.StatusConflict, "device offline")
+		return
+	}
+	results := make([]map[string]any, 0, len(req.Names))
+	for _, raw := range req.Names {
+		name, ok := softwareNameOK(raw)
+		if !ok || !strings.HasSuffix(strings.ToLower(name), ".apk") {
+			results = append(results, map[string]any{"name": raw, "error": "不是 APK 文件"})
+			continue
+		}
+		path := filepath.Join(s.softwareDir(), name)
+		if info, err := os.Stat(path); err != nil || info.IsDir() {
+			results = append(results, map[string]any{"name": name, "error": "文件不存在"})
+			continue
+		}
+		sha, size, err := s.Art.AdoptLocalFile(path)
+		if err != nil {
+			results = append(results, map[string]any{"name": name, "error": "保存制品失败"})
+			continue
+		}
+		pkg, ver := apkmeta.PackageName(path)
+		art := store.Artifact{
+			ID: store.NewID(), TenantID: sess.TenantID, SHA256: sha, Size: size, Name: name,
+			Pkg: pkg, VerName: ver, CreatedAt: time.Now(), CreatedBy: sess.UserID,
+		}
+		if err := s.St.CreateArtifact(art); err != nil {
+			results = append(results, map[string]any{"name": name, "error": "登记制品失败"})
+			continue
+		}
+		s.Art.Retain(sha)
+		pid := store.NewID()
+		if err := s.St.CreatePush(store.PushRecord{
+			ID: pid, TenantID: sess.TenantID, DeviceID: id, ArtifactID: art.ID, Name: name, Size: size,
+			Status: store.PushUploaded, Silent: req.Silent, CreatedAt: time.Now(),
+		}); err != nil {
+			results = append(results, map[string]any{"name": name, "error": "创建推送记录失败"})
+			continue
+		}
+		s.H.SendFrame(id, map[string]any{
+			"t": "artifact", "artifactId": art.ID, "pushId": pid, "url": "/dl/" + art.ID,
+			"sha256": sha, "size": size, "name": name, "silent": req.Silent,
+		})
+		log.Printf("[软件安装] 已下发 %s（%d 字节）到设备 %s，静默=%v", name, size, id, req.Silent)
+		results = append(results, map[string]any{"name": name, "pushId": pid, "size": size})
+	}
+	s.St.Audit("software.install", map[string]any{"deviceId": id, "count": len(results)})
+	s.fanoutDeviceState(id, sess.TenantID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "results": results})
+}

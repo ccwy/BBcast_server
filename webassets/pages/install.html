@@ -15,11 +15,34 @@
 <div class="container-fluid py-3">
   <!-- 安装软件（APK 经服务端中转给设备推送安装） -->
   <section id="tab-install">
-    <div class="upload-drop" id="drop">
-      <input type="file" id="fileInput" accept=".apk,application/vnd.android.package-archive" multiple hidden>
-      <div class="text-center">
-        <div class="fs-5" data-i18n="install_drop">把安装包拖到这里，或点击选择</div>
-        <button class="btn btn-primary mt-2" id="chooseBtn" disabled data-i18n="choose_file">选择文件</button>
+    <div class="row g-3">
+      <div class="col-12 col-lg-6">
+        <div class="upload-drop h-100 d-flex align-items-center justify-content-center" id="drop">
+          <input type="file" id="fileInput" accept=".apk,application/vnd.android.package-archive" multiple hidden>
+          <div class="text-center">
+            <div class="fs-5" data-i18n="install_drop">把安装包拖到这里，或点击选择（可多选）</div>
+            <button class="btn btn-primary mt-2" id="chooseBtn" disabled data-i18n="choose_file">选择文件</button>
+          </div>
+        </div>
+      </div>
+      <div class="col-12 col-lg-6">
+        <div class="card h-100"><div class="card-body">
+          <div class="bb-card-title fw-semibold" data-i18n="software_title">服务端下载软件</div>
+          <p class="text-secondary small mt-1 mb-2" data-i18n="software_hint">服务端下载 APK 保存到 data/software，可添加多个任务；下载完成后多选下发当前设备安装。</p>
+          <div class="d-flex flex-wrap gap-2">
+            <input id="softwareUrl" class="form-control flex-grow-1" style="min-width:180px" data-i18n-ph="software_url_ph" placeholder="APK 直链 / GitHub Release / 加速镜像直链">
+            <button class="btn btn-primary" id="softwareDownloadBtn" data-i18n="upgrade_download">下载</button>
+            <button class="btn btn-outline-danger" id="softwareCancelAllBtn" data-i18n="software_cancel_all">取消全部</button>
+          </div>
+          <div id="softwareTasks" class="mt-2"></div>
+          <label class="form-label small mt-2 mb-1" data-i18n="software_downloaded">已下载软件（可多选）</label>
+          <select id="softwareSelect" class="form-select" multiple size="6"></select>
+          <div class="d-flex flex-wrap gap-2 mt-2">
+            <button class="btn btn-success" id="softwareInstallBtn" disabled data-i18n="software_install">下发安装</button>
+            <button class="btn btn-outline-danger" id="softwareDeleteBtn" disabled data-i18n="software_delete">删除所选</button>
+            <span id="softwareHint" class="small text-secondary align-self-center"></span>
+          </div>
+        </div></div>
       </div>
     </div>
     <p class="text-secondary small mt-2 mb-0" data-i18n="install_note">APK 经服务端中转后推送到设备安装。</p>

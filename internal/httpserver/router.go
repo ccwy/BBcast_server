@@ -465,6 +465,16 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleDeviceRename(w, r, sess)
 	case path == "/api/device/delete":
 		s.handleDeviceDelete(w, r, sess)
+	case path == "/api/software":
+		s.handleSoftware(w, r, sess)
+	case path == "/api/software/download":
+		s.handleSoftwareDownload(w, r, sess)
+	case path == "/api/software/download/cancel":
+		s.handleSoftwareCancel(w, r, sess)
+	case path == "/api/software/delete":
+		s.handleSoftwareDelete(w, r, sess)
+	case path == "/api/software/install":
+		s.handleSoftwareInstall(w, r, sess)
 	case path == "/api/push":
 		s.handlePushCreate(w, r, sess)
 	case path == "/api/pushes/clear":

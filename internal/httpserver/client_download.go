@@ -629,6 +629,11 @@ func httpErrorSnippet(resp *http.Response) string {
 // downloadOneAsset 下载单个 APK 直链：流式写临时文件（多线程分段 WriteAt），
 // 总大小不设上限、内存有界；校验通过后改名为最终文件。
 func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, progress func(read, total int64, stage string), onName func(string)) (string, int64, error) {
+	return s.downloadOneAssetTo(ctx, asset, s.Cfg.ClientAPKDir, 4, progress, onName)
+}
+
+// downloadOneAssetTo 下载单个资产到指定目录，workers 为 Range 分段线程数。
+func (s *Server) downloadOneAssetTo(ctx context.Context, asset clientAssetRef, dir string, workers int, progress func(read, total int64, stage string), onName func(string)) (string, int64, error) {
 	downloading := func(read, total int64) {
 		if progress != nil {
 			progress(read, total, "downloading")
@@ -707,11 +712,11 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 		finalURL = resp.Request.URL.String()
 	}
 
-	if err := os.MkdirAll(s.Cfg.ClientAPKDir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		resp.Body.Close()
 		return "", 0, fmt.Errorf("创建升级包目录失败: %w", err)
 	}
-	tmp, err := os.CreateTemp(s.Cfg.ClientAPKDir, ".download-*")
+	tmp, err := os.CreateTemp(dir, ".download-*")
 	if err != nil {
 		resp.Body.Close()
 		return "", 0, fmt.Errorf("创建临时文件失败: %w", err)
@@ -731,7 +736,7 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 		if err := tmp.Truncate(total); err != nil {
 			return fail(fmt.Errorf("创建临时文件失败: %w", err))
 		}
-		if err := downloadRangedToFile(reqCtx, c, finalURL, total, tmp, downloading); err != nil {
+		if err := downloadRangedToFile(reqCtx, c, finalURL, total, tmp, workers, downloading); err != nil {
 			if reqCtx.Err() != nil {
 				return fail(err)
 			}
@@ -800,7 +805,7 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 		os.Remove(tmpName)
 		return "", 0, fmt.Errorf("保存安装包失败: %w", err)
 	}
-	final := filepath.Join(s.Cfg.ClientAPKDir, name)
+	final := filepath.Join(dir, name)
 	// 同名直接覆盖：临时文件与目标同目录，rename 原子替换旧文件；
 	// 下载/校验失败走 fail() 只删临时文件，不破坏已有同名包。
 	if err := os.Rename(tmpName, final); err != nil {
@@ -863,9 +868,11 @@ func parseContentRange(v string) (start, end, total int64, ok bool) {
 	return start, end, total, true
 }
 
-func downloadRangedToFile(ctx context.Context, c *http.Client, target string, total int64, file *os.File, progress func(read, total int64)) error {
-	const workers = 4
-	seg := (total + workers - 1) / workers
+func downloadRangedToFile(ctx context.Context, c *http.Client, target string, total int64, file *os.File, workers int, progress func(read, total int64)) error {
+	if workers < 1 {
+		workers = 1
+	}
+	seg := (total + int64(workers) - 1) / int64(workers)
 	var readTotal atomic.Int64
 	var wg sync.WaitGroup
 	errCh := make(chan error, workers)

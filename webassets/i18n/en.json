@@ -922,5 +922,15 @@
   "wd_pending": "Device offline; watchdog switches saved and will apply on next connect",
   "wd_no_change": "No changes",
   "wd_silentinstall": "ADB/accessibility silent install watchdog",
-  "wd_silentinstall_hint": "Silent install via authorized ADB without confirmation dialog, accessibility auto-confirms install dialogs. Off: no ADB silent install or accessibility auto-confirm, confirm manually (root silent install unaffected)"
+  "wd_silentinstall_hint": "Silent install via authorized ADB without confirmation dialog, accessibility auto-confirms install dialogs. Off: no ADB silent install or accessibility auto-confirm, confirm manually (root silent install unaffected)",
+  "software_title": "Server software download",
+  "software_hint": "Server downloads APKs to data/software; multiple tasks supported. Select downloaded files to install on the current device.",
+  "software_url_ph": "APK direct link / GitHub Release / mirror link",
+  "software_cancel_all": "Cancel all",
+  "software_downloaded": "Downloaded software (multi-select)",
+  "software_install": "Install selected",
+  "software_delete": "Delete selected",
+  "software_url_required": "Enter a download URL",
+  "software_install_ok": "Sent %s package(s)",
+  "software_delete_ok": "Deleted %s file(s)"
 }

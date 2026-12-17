@@ -4,9 +4,11 @@ import { onDeviceChange } from '../core/devices.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
 import { initPush, applyPushState, resetPushes } from '../features/push.js';
+import { initSoftware } from '../features/software.js';
 
 mountNav('install');
 initPush();
+initSoftware();
 
 const sock = createSocket({
   page: 'install',
