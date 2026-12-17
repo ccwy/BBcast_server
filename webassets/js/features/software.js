@@ -197,7 +197,7 @@ export function initSoftware() {
     try {
       const r = await api('/api/software/install', {
         method: 'POST',
-        body: JSON.stringify({ names, silent: !!($('#pushSilent') && $('#pushSilent').checked) }),
+        body: JSON.stringify({ names, silent: true }), // 静默由看门狗 silentInstall 控制
         headers: { 'Content-Type': 'application/json' },
       });
       const body = await r.json().catch(() => ({}));

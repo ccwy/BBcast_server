@@ -43,7 +43,6 @@ export const isInstallUsable = () => deviceOnline() && installPermState === true
 function syncChoose() {
   const b = $('#chooseBtn'); if (b) b.disabled = !isInstallUsable();
   const drop = $('#drop'); if (drop) { drop.classList.toggle('opacity-50', !isInstallUsable()); drop.setAttribute('aria-disabled', String(!isInstallUsable())); }
-  const silent = $('#pushSilent'); if (silent) silent.disabled = !isInstallUsable();
 }
 let installPermBusy = false;
 async function refreshInstallPerm() {
@@ -146,7 +145,7 @@ async function addFiles(files) {
     method: 'POST',
     body: JSON.stringify({
       files: valid.map(f => ({ name: f.name, size: f.size })),
-      silent: !!($('#pushSilent') && $('#pushSilent').checked),
+      silent: true, // 静默与否由看门狗 silentInstall 开关控制，前端恒请求静默链
     }),
     headers: { 'Content-Type': 'application/json' },
   });
