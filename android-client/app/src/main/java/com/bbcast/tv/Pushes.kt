@@ -812,9 +812,17 @@ object Pushes {
         if (p.cancelled) { commitNext(); return }
         try {
             if (!f.exists()) throw IOException("安装包不存在")
+            // 顺序：自身免确认升级（12+）→ ADB → 无障碍自动确认弹窗 → root → 手动弹窗
+            if (canSelfUpdateWithoutUserAction(p)) { startSilentSession(p); return }
             val adbReason = tryAdbInstall(p, f)
             if (p.cancelled) { commitNext(); return }
-            val rootReason = if (adbReason == null) null else tryRootInstall(p, f)
+            // 无障碍已绑定时优先弹窗自动确认，不再走 root；未绑定才 root 静默
+            val rootReason = when {
+                adbReason == null -> null
+                BbAccessibilityService.instance != null && Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL) ->
+                    "无障碍自动确认优先于 root"
+                else -> tryRootInstall(p, f)
+            }
             if (p.cancelled) { commitNext(); return }
             if (adbReason == null || rootReason == null) {
                 // pm install 期间被取消：系统可能已装完（无法撤销），但状态不翻回成功、不回退弹窗
@@ -831,8 +839,7 @@ object Pushes {
                 }
                 throw IOException("pm install 未安装目标版本（期望 ${p.version}，实际 ${installedVersion(p.pkg)}）")
             }
-            if (app.checkSelfPermission(android.Manifest.permission.INSTALL_PACKAGES) == PackageManager.PERMISSION_GRANTED ||
-                canSelfUpdateWithoutUserAction(p)) {
+            if (app.checkSelfPermission(android.Manifest.permission.INSTALL_PACKAGES) == PackageManager.PERMISSION_GRANTED) {
                 startSilentSession(p)
                 return
             }
