@@ -30,9 +30,9 @@
           <div class="bb-card-title fw-semibold" data-i18n="software_title">服务端下载软件</div>
           <p class="text-secondary small mt-1 mb-2" data-i18n="software_hint">服务端下载 APK 保存到 data/software，可添加多个任务；下载完成后多选下发当前设备安装。</p>
           <div class="d-flex flex-wrap gap-2">
-            <input id="softwareUrl" class="form-control flex-grow-1" style="min-width:180px" data-i18n-ph="software_url_ph" placeholder="APK 直链 / GitHub Release / 加速镜像直链">
-            <button class="btn btn-primary" id="softwareDownloadBtn" data-i18n="upgrade_download">下载</button>
-            <button class="btn btn-outline-danger" id="softwareCancelAllBtn" data-i18n="software_cancel_all">取消全部</button>
+            <input id="softwareUrl" class="form-control flex-grow-1" style="min-width:0" data-i18n-ph="software_url_ph" placeholder="APK 直链 / GitHub Release / 加速镜像直链">
+            <button class="btn btn-primary" id="softwareDownloadBtn" style="flex-shrink:0;white-space:nowrap" data-i18n="upgrade_download">下载</button>
+            <button class="btn btn-outline-danger" id="softwareCancelAllBtn" style="flex-shrink:0;white-space:nowrap" data-i18n="software_cancel_all">取消全部</button>
           </div>
           <div id="softwareTasks" class="mt-2"></div>
           <label class="form-label small mt-2 mb-1" data-i18n="software_downloaded">已下载软件（可多选）</label>

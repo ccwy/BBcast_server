@@ -94,11 +94,11 @@ function render() {
       }
       if (x.error && x.status === 'error') line += '：' + esc(friendlyError(x.error));
       const cancel = x.status === 'downloading'
-        ? '<button class="btn btn-sm btn-outline-danger" data-cancel="' + esc(x.id) + '">' + t('act_cancel') + '</button>' : '';
+        ? '<button class="btn btn-sm btn-outline-danger flex-shrink-0 text-nowrap" data-cancel="' + esc(x.id) + '">' + t('act_cancel') + '</button>' : '';
       const bar = x.status === 'downloading'
         ? '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar" style="width:' + pct + '%"></div></div>' : '';
       return '<div class="d-flex align-items-center gap-2 mt-1">' + bar +
-        '<span class="small text-secondary text-break">' + line + '</span>' + cancel + '</div>';
+        '<span class="small text-secondary text-break flex-grow-1" style="min-width:0">' + line + '</span>' + cancel + '</div>';
     }).join('');
     box.querySelectorAll('[data-cancel]').forEach(b => {
       b.onclick = async () => {
