@@ -205,7 +205,8 @@ export function mountDiagFloat() {
         handle.removeEventListener('pointerup', up);
         handle.removeEventListener('pointercancel', up);
         if (moved) {
-          const pos = clamp();
+          if (expanded && window.innerWidth <= 640) applyPos({ x: 0, y: 0 });
+    const pos = clamp();
           if (draggingPanel) {
             // 放大态拖动写入放大位置（切页恢复），不覆盖未放大位置，还原仍回原位。
             if (expanded) {
@@ -251,6 +252,7 @@ export function mountDiagFloat() {
   window.addEventListener('resize', () => {
     // 未拖过的按钮仍由 CSS right/bottom 锚定，不把默认位置写死成坐标。
     if (panel.hidden && !fabPos) return;
+    if (expanded && window.innerWidth <= 640) applyPos({ x: 0, y: 0 });
     const pos = clamp();
     if (panel.hidden) {
       fabPos = pos;
