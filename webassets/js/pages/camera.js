@@ -13,7 +13,7 @@ import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, b
 
 mountNav('camera');
 
-const state = { preview: false, recording: false, items: [], gotFrame: false, permDenied: false, permKnown: false, noticeText: '' };
+const state = { preview: false, recording: false, shooting: false, mineShooting: false, mineRecording: false, items: [], gotFrame: false, permDenied: false, permKnown: false, noticeText: '' };
 // 多浏览器共享：本页实例 ID，预览 start/续租登记观看者租约（服务端 TTL 45 秒）；
 // 任一浏览器主动点停止=真停、全部同步停；切设备/关页只本地停，不发 off
 // 误停别人，唯一观看者时靠租约过期/服务端兜底（与 live 页同模型）。
@@ -28,6 +28,8 @@ let previewJoinRetryAt = 0;
 let previewEpoch = 0; // 预览开关代次：接管加入途中状态已变，加入结果作废
 let leftPreviewShare = false; // 本页主动停止/启动失败后不再自动接管同一路预览，全停同步后清位（不挡同步停）
 let shareDeviceId = '';
+let shareGen = 0; // 服务端预览代次：停后重开代次变化，识别新一路重新接管
+let lastPhotoSeq = null; // 服务端成功拍照计数基线：递增=任一端拍照成功，同步提示/刷媒体
 let camDeviceGen = 0; // 设备代次：切设备递增，停止/启动在途的旧收尾凭此作废，不覆盖新设备
 const camStale = (gen, devId) => gen !== camDeviceGen || devId !== devState.currentId;
 let camQuery = '';
@@ -64,16 +66,20 @@ function renderNotice(extra) {
   if (el && (extra || text || el.textContent === state.noticeText)) el.textContent = text;
   if (!extra) state.noticeText = text;
   const usable = !!(dev && dev.online) && state.permKnown && !state.permDenied;
+  // 拍照/录像中其他浏览器按钮禁用（发起页除外），完成/停止后
+  // share state 同步清状态即释放；任一关预览全关在未锁定时成立，
+  // 录像发起页关预览仍全停（服务端先保存录像）。
+  const lockedByOther = (state.shooting && !state.mineShooting) || (state.recording && !state.mineRecording);
   // 拍照/录像必须先开启预览；已开启的预览/录像停止按钮保留可用
   const previewBtn = $('#camPreviewBtn');
   // 任一停全停：录像中也可停预览（服务端先停录像保存再停预览）
-  if (previewBtn) previewBtn.disabled = !state.preview && !usable;
+  if (previewBtn) previewBtn.disabled = lockedByOther || state.shooting || (!state.preview && !usable);
   const shot = $('#camShot');
-  if (shot) shot.disabled = !usable || !state.preview || state.recording;
+  if (shot) shot.disabled = lockedByOther || !usable || !state.preview || state.recording || state.shooting;
   const rec = $('#camRec');
-  if (rec) rec.disabled = !state.recording && (!usable || !state.preview);
+  if (rec) rec.disabled = lockedByOther || (!state.recording && (!usable || !state.preview || state.shooting));
   const facing = $('#camFacing');
-  if (facing) facing.disabled = !usable || state.recording;
+  if (facing) facing.disabled = lockedByOther || state.shooting || !usable || state.recording;
 }
 
 // 权限类错误与通讯录页同款：工具栏红色小字
@@ -115,6 +121,9 @@ function waitFrame(ms) {
 let previewUrl = null;
 function onCameraFrame(u8) {
   if (!u8 || u8.byteLength < 3 || u8[0] !== 4) return;
+  // 帧 fanout 给全部相机页：本页已停/未接管时不显示（另一端重开的
+  // 画面由 share state 同步接管后才显示，按钮与画面状态一致）。
+  if (!state.preview && !previewJoined) return;
   state.gotFrame = true;
   if (frameWaiter) {
     const r = frameWaiter;
@@ -154,8 +163,10 @@ function updateButtons() {
   renderNotice();
 }
 
+const lockedByOther = () => (state.shooting && !state.mineShooting) || (state.recording && !state.mineRecording);
+
 async function togglePreview() {
-  if (camBusy) return;
+  if (camBusy || lockedByOther() || state.shooting) return;
   const gen = camDeviceGen;
   const devId = devState.currentId;
   if (state.preview) previewStopping = true; // 先挡住新续租，再等在途加入/续租落地
@@ -180,7 +191,7 @@ async function togglePreview() {
       if (camStale(gen, devId)) return;
       const wasRecording = state.recording;
       state.preview = false;
-      state.recording = false; // 任一停全停：录像已随停预览保存停止
+      state.recording = false; state.mineRecording = false; // 任一停全停：录像已随停预览保存停止
       previewJoined = false; previewEpoch++;
       leftPreviewShare = true; // 本页已真停，不自动重接管；全停同步清位后下一路可接管
       state.gotFrame = false;
@@ -230,6 +241,7 @@ async function togglePreview() {
 }
 
 async function shoot() {
+  if (lockedByOther()) return;
   if (state.recording) { msg(t('camera_need_stop_record')); return; }
   if (!state.preview) { msg(t('camera_need_preview')); return; }
   if (camBusy) return;
@@ -238,9 +250,10 @@ async function shoot() {
   const devId = devState.currentId;
   const btn = $('#camShot');
   btn.disabled = true;
+  state.shooting = true; state.mineShooting = true;
   msg(t('camera_capturing'));
   try {
-    const d = await postData('/api/camera/photo', { deviceId: devId });
+    const d = await postData('/api/camera/photo', { deviceId: devId, viewerId });
     if (camStale(gen, devId)) { if (d && d.id) loadMedia(); return; }
     // 设备拍照后会保留相机并自动恢复预览，这里保持预览状态即可
     msg(t('camera_ok'));
@@ -248,13 +261,14 @@ async function shoot() {
   } catch (e) {
     if (!camStale(gen, devId)) showCameraError(e);
   } finally {
+    state.shooting = false; state.mineShooting = false;
     camBusy = false;
     updateButtons();
   }
 }
 
 async function toggleRecord() {
-  if (camBusy) return;
+  if (camBusy || lockedByOther() || state.shooting) return;
   camBusy = true; camOpSeq++;
   const gen = camDeviceGen;
   const devId = devState.currentId;
@@ -263,19 +277,19 @@ async function toggleRecord() {
   try {
     if (!state.recording) {
       if (!state.preview) { msg(t('camera_need_preview')); return; }
-      await postData('/api/camera/record', { action: 'start', deviceId: devId });
+      await postData('/api/camera/record', { action: 'start', deviceId: devId, viewerId });
       if (camStale(gen, devId)) return; // 在途切设备：不把旧设备录像态装到新设备
-      state.recording = true;
+      state.recording = true; state.mineRecording = true;
       // 录像期间保持预览状态与画面可见，不隐藏预览图
       msg(t('camera_recording'));
     } else {
       msg(t('loading'));
       state.gotFrame = false;
-      const d = await postData('/api/camera/record', { action: 'stop', deviceId: devId });
+      const d = await postData('/api/camera/record', { action: 'stop', deviceId: devId, viewerId });
       // 停止在途切设备：旧收尾不得清新设备已接管的录像态/覆盖提示；
       // 媒体列表是全局的，仍刷新让新录像出现。
       if (camStale(gen, devId)) { if (d && d.id) loadMedia(); return; }
-      state.recording = false;
+      state.recording = false; state.mineRecording = false;
       msg(t('camera_record_ok'));
       if (d && d.id) await loadMedia();
       if (camStale(gen, devId)) return;
@@ -300,9 +314,11 @@ async function toggleRecord() {
 function joinPreview(facingVal) {
   if (previewJoined || previewJoinPromise || Date.now() < previewJoinRetryAt) return;
   const epoch = previewEpoch;
-  previewJoinPromise = postData('/api/camera/preview', { on: true, fps: 4, facing: facingVal, viewerId, deviceId: shareDeviceId || devState.currentId })
-    .then(() => { if (epoch === previewEpoch && state.preview) previewJoined = true; })
-    .catch(() => { previewJoinRetryAt = Date.now() + 10000; })
+  // joinOnly+gen：只加入当前这一路，另一端已停/已换路时服务端 409，
+  // 迟到接管不复活预览；失败等 share state 轮询同步最新状态再决定。
+  previewJoinPromise = postData('/api/camera/preview', { on: true, joinOnly: true, gen: shareGen, fps: 4, facing: facingVal, viewerId, deviceId: shareDeviceId || devState.currentId })
+    .then(d => { if (d && typeof d.gen === 'number') shareGen = d.gen; if (epoch === previewEpoch && state.preview) previewJoined = true; })
+    .catch(() => { previewJoinRetryAt = Date.now() + 2000; })
     .finally(() => { previewJoinPromise = null; });
 }
 
@@ -314,8 +330,9 @@ function renewPreview() {
   // 否则等帧接近 45 秒时租约先过期被兜底停掉。
   if (!previewJoined || leftPreviewShare || previewStopping || previewRenewPromise) return;
   if (!shareDeviceId || shareDeviceId !== devState.currentId) return;
-  previewRenewPromise = postData('/api/camera/preview', { on: true, fps: 4, facing: facing(), viewerId, deviceId: shareDeviceId })
-    .catch(() => {})
+  previewRenewPromise = postData('/api/camera/preview', { on: true, joinOnly: true, gen: shareGen, fps: 4, facing: facing(), viewerId, deviceId: shareDeviceId })
+    .then(d => { if (d && typeof d.gen === 'number') shareGen = d.gen; })
+    .catch(() => { previewJoined = false; previewJoinRetryAt = 0; }) // 已停/已换路：轮询同步停或接管新一路，不复活
     .finally(() => { previewRenewPromise = null; });
 }
 setInterval(renewPreview, 15000);
@@ -324,13 +341,38 @@ function applyCameraShare(cam, deviceChanged = false) {
   if (!cam) return;
   const preview = !!cam.preview;
   const recording = !!cam.recording;
+  // 代次变化=新一路预览（停后重开/切朝向）：清本页已停标记与旧
+  // 观看者登记，按最新状态重新接管，不被 leftPreviewShare 永久挡住。
+  if (typeof cam.gen === 'number' && cam.gen !== shareGen) {
+    shareGen = cam.gen;
+    leftPreviewShare = false;
+    previewJoined = false; previewEpoch++;
+    previewJoinRetryAt = 0;
+  }
   if (!preview) leftPreviewShare = false;
+  // 拍照状态同步：任一端拍照全部显示拍照中；成功计数递增同步
+  // 成功提示并刷新媒体（首次同步只建基线，不误报历史拍照）。
+  const shooting = !!cam.shooting;
+  const shootingChanged = shooting !== state.shooting;
+  state.shooting = shooting;
+  if (shootingChanged && shooting) msg(t('camera_capturing'));
+  if (typeof cam.photoSeq === 'number') {
+    if (lastPhotoSeq !== null && cam.photoSeq > lastPhotoSeq && !deviceChanged) {
+      msg(t('camera_ok'));
+      loadMedia();
+    }
+    lastPhotoSeq = cam.photoSeq;
+  }
+  if (typeof cam.mineShooting === 'boolean') state.mineShooting = cam.mineShooting;
+  if (typeof cam.mineRecording === 'boolean') state.mineRecording = cam.mineRecording;
+  if (!recording) state.mineRecording = false;
+  if (!shooting) state.mineShooting = false;
   // facing 只在预览/录像进行中同步：未开启时不覆盖用户预选的前/后置
   if ((preview || recording) && (cam.facing === 'front' || cam.facing === 'back')) {
     const sel = $('#camFacing');
     if (sel && sel.value !== cam.facing) sel.value = cam.facing;
   }
-  let changed = false;
+  let changed = shootingChanged; // 拍照完成释放按钮同步重绘
   let recStopped = false;
   if (recording !== state.recording) {
     state.recording = recording;
@@ -374,11 +416,12 @@ async function pollShareState() {
   const seq = camOpSeq;
   const devId = devState.currentId;
   try {
-    const r = await api('/api/share/state');
+    const r = await api('/api/share/state?viewerId=' + encodeURIComponent(viewerId));
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) return;
     const d = j.data || j; // 兼容 {ok,data:{...}} 与扁平 {ok,camera,...} 两种结构
     if (camBusy || seq !== camOpSeq || devId !== devState.currentId) return;
+    if (d && d.deviceId && d.deviceId !== devId) return; // 同会话他标签切设备：旧响应不串状态
     const deviceChanged = devId !== shareDeviceId;
     if (deviceChanged) {
       shareDeviceId = devId;
@@ -500,7 +543,7 @@ async function loadMedia() {
 
 $('#camPreviewBtn').onclick = togglePreview;
 $('#camFacing').onchange = async () => {
-  if (!state.preview || state.recording || camBusy) return;
+  if (!state.preview || state.recording || state.shooting || lockedByOther() || camBusy) return;
   const gen = camDeviceGen;
   const devId = devState.currentId;
   previewStopping = true; // 先挡住新续租，再等在途加入/续租落地
@@ -563,6 +606,8 @@ onDeviceChange(() => {
   }
   state.preview = false;
   state.recording = false;
+  state.shooting = false; state.mineShooting = false; state.mineRecording = false;
+  shareGen = 0; lastPhotoSeq = null;
   state.gotFrame = false;
   state.permKnown = false; state.permDenied = false;
   previewJoined = false; previewEpoch++;

@@ -89,6 +89,8 @@ const REASON_MAP = [
   [/设备没有后置摄像头/, 'err_dev_no_back_camera'],
   [/设备没有可用相机|设备不支持 Camera2|设备不支持录像配置/, 'err_dev_no_camera'],
   [/正在录像/, 'err_dev_camera_busy'],
+  [/正在拍照/, 'camera_capturing'],
+  [/预览已关闭/, 'camera_preview_off'],
   [/请先开启预览/, 'err_dev_camera_no_preview'],
   [/相机|拍照|录像失败|预览暂无|当前没有进行中的录像/, 'err_dev_camera_failed'],
   [/定位服务未开启/, 'err_dev_location_off'],

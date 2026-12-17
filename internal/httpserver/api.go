@@ -2684,12 +2684,32 @@ func (s *Server) handleGalleryThumb(w http.ResponseWriter, r *http.Request, sess
 	s.relayData(w, r, sess, "gallery_thumb", map[string]any{"id": id, "video": video, "max": maxPx, "volume": r.URL.Query().Get("volume")}, 25000)
 }
 
+// handleCameraPhoto 拍照：执行端在设备、状态在服务端共享。请求体
+// deviceId 带了按目标设备（在途切设备不误拍新设备）；拍照中状态进
+// share state，全部相机页同步显示拍照中、成功后同步提示/刷媒体，
+// 多浏览器同时点拍照只下发一次（重复回 409 正在拍照）。
 func (s *Server) handleCameraPhoto(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	s.relayData(w, r, sess, "camera_photo", nil, 60000)
+	var req struct {
+		DeviceID string `json:"deviceId"`
+		ViewerID string `json:"viewerId"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
+	deviceID, valid := s.targetDeviceID(sess, req.DeviceID)
+	if !valid || deviceID == "" {
+		writeErr(w, http.StatusNotFound, "no device")
+		return
+	}
+	if !s.cameraPhotoBegin(sess.TenantID, deviceID, validViewerID(req.ViewerID)) {
+		writeErr(w, http.StatusConflict, "正在拍照")
+		return
+	}
+	res, code, reason := s.relayTo(r, deviceID, "camera_photo", nil, 60000)
+	s.cameraPhotoFinish(sess.TenantID, deviceID, code == http.StatusOK && res.OK)
+	writeRelayData(w, res, code, reason)
 }
 
 // handleGalleryDelete 删除设备相册里的一张照片或一段视频。

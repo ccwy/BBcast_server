@@ -899,6 +899,11 @@ func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, ses
 		Facing   string `json:"facing"`
 		ViewerID string `json:"viewerId"`
 		DeviceID string `json:"deviceId"`
+		// JoinOnly 接管/续租只加入已在跑的预览（B 打开页面同步显示、
+		// 观看者续租）：另一端已停/已换朝向/代次不符回 409，绝不
+		// 拉起新预览、不停录像——开停以最新明确指令为准。
+		JoinOnly bool   `json:"joinOnly"`
+		Gen      uint64 `json:"gen"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
 	facing := "back"
@@ -909,6 +914,25 @@ func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, ses
 	deviceID, valid := s.targetDeviceID(sess, req.DeviceID)
 	if !valid {
 		writeErr(w, http.StatusNotFound, "no device")
+		return
+	}
+	if req.On && req.JoinOnly {
+		preview, recording, curFacing := s.cameraRecordingState(sess.TenantID, deviceID)
+		gen := s.cameraPreviewGen(sess.TenantID, deviceID)
+		if preview && facing == curFacing && (req.Gen == 0 || req.Gen == gen || s.cameraViewerRegistered(sess.TenantID, deviceID, viewer)) &&
+			deviceID != "" && s.H != nil && s.H.IsOnline(deviceID) {
+			if joined, viewers := s.cameraJoin(sess.TenantID, deviceID, facing, viewer); joined {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok": true, "shared": true,
+					"data": map[string]any{"preview": true, "recording": recording, "facing": facing, "viewers": viewers, "gen": gen},
+				})
+				return
+			}
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok": false, "reason": "预览已关闭",
+			"data": map[string]any{"preview": preview, "recording": recording, "facing": curFacing, "gen": gen},
+		})
 		return
 	}
 	// 开停以最新指令为准、任一停全停：录像中停预览/切朝向不拦截，
@@ -974,6 +998,17 @@ func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	on := req.Action == "start"
+	// 已在录像时重复开始（双浏览器同时点/状态同步窗口内再点）直接
+	// 同步成功、不重复下发；停止恒下发，任一浏览器可停、最新指令为准。
+	if on {
+		if _, recording, _ := s.cameraRecordingState(sess.TenantID, deviceID); recording {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "shared": true,
+				"data": map[string]any{"recording": true},
+			})
+			return
+		}
+	}
 	op := "camera_record_stop"
 	if on {
 		op = "camera_record_start"
@@ -981,7 +1016,15 @@ func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess
 	// 录像无引用计数（任一浏览器可停），成功后更新共享状态供另一浏览器同步。
 	res, code, reason := s.relayTo(r, deviceID, op, map[string]any{}, 60000)
 	if code == http.StatusOK && res.OK {
-		s.noteCameraRecording(sess.TenantID, deviceID, on)
+		s.noteCameraRecording(sess.TenantID, deviceID, on, validViewerID(req.ViewerID))
+	} else if on && code == http.StatusOK && strings.Contains(resultText(res), "正在录像") {
+		// 服务端状态滞后但设备已在录像：同步状态并回成功，不报错打架。
+		s.noteCameraRecording(sess.TenantID, deviceID, true, validViewerID(req.ViewerID))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "shared": true,
+			"data": map[string]any{"recording": true},
+		})
+		return
 	} else if !on && code == http.StatusOK && strings.Contains(resultText(res), "当前没有进行中的录像") {
 		// 设备明确无录像（引擎已关/录像已被带走）：清共享残留，
 		// 不让 recording=true 永久挡住预览；离线/超时不明确则保留。

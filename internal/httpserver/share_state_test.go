@@ -54,10 +54,15 @@ func resetRelayGlobals(t *testing.T) {
 type shareStateResponse struct {
 	DeviceID string `json:"deviceId"`
 	Camera   struct {
-		Preview   bool   `json:"preview"`
-		Recording bool   `json:"recording"`
-		Facing    string `json:"facing"`
-		Viewers   int    `json:"viewers"`
+		Preview       bool   `json:"preview"`
+		Recording     bool   `json:"recording"`
+		Facing        string `json:"facing"`
+		Viewers       int    `json:"viewers"`
+		Gen           uint64 `json:"gen"`
+		Shooting      bool   `json:"shooting"`
+		PhotoSeq      uint64 `json:"photoSeq"`
+		MineShooting  bool   `json:"mineShooting"`
+		MineRecording bool   `json:"mineRecording"`
 	} `json:"camera"`
 	Audio struct {
 		Active  bool `json:"active"`
@@ -78,10 +83,14 @@ type shareStateResponse struct {
 	Transfers       []shareTransferView       `json:"transfers"`
 }
 
-func getShareState(t *testing.T, s *Server, sess *auth.Session) shareStateResponse {
+func getShareState(t *testing.T, s *Server, sess *auth.Session, viewers ...string) shareStateResponse {
 	t.Helper()
+	path := "/api/share/state"
+	if len(viewers) > 0 && viewers[0] != "" {
+		path += "?viewerId=" + viewers[0]
+	}
 	rec := httptest.NewRecorder()
-	s.handleShareState(rec, httptest.NewRequest(http.MethodGet, "/api/share/state", nil), sess)
+	s.handleShareState(rec, httptest.NewRequest(http.MethodGet, path, nil), sess)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("share state code=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -318,7 +327,7 @@ func TestShareCameraPreviewSharedStop(t *testing.T) {
 	record := func(action string) {
 		rec := httptest.NewRecorder()
 		s.handleCameraRecord(rec, httptest.NewRequest(http.MethodPost, "/api/camera/record",
-			strings.NewReader(`{"action":"`+action+`","viewerId":"viewer-a"}`)), sess)
+			strings.NewReader(`{"action":"`+action+`","viewerId":"viewer-b"}`)), sess)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("record %s code=%d body=%s", action, rec.Code, rec.Body.String())
 		}
@@ -330,6 +339,93 @@ func TestShareCameraPreviewSharedStop(t *testing.T) {
 	record("stop")
 	if st := getShareState(t, s, sess); st.Camera.Recording {
 		t.Fatal("录像停止后 camera.recording 应为 false")
+	}
+}
+
+// 相机最新指令为准：joinOnly 接管/续租不复活已停预览、代次区分
+// 停后重开的新一路、拍照状态/成功计数共享且重复拍照不重复下发、
+// 录像重复开始幂等同步。
+func TestShareCameraJoinOnlyPhotoRecord(t *testing.T) {
+	s, _, sess := shareTestServer(t)
+	dev := startFakeShareDevice(t, s)
+	post := func(handler func(http.ResponseWriter, *http.Request, *auth.Session), path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)), sess)
+		return rec
+	}
+	preview := func(body string) *httptest.ResponseRecorder {
+		return post(s.handleCameraPreview, "/api/camera/preview", body)
+	}
+	if rec := preview(`{"on":true,"fps":4,"facing":"back","viewerId":"viewer-a"}`); rec.Code != http.StatusOK {
+		t.Fatalf("preview start code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	gen1 := getShareState(t, s, sess).Camera.Gen
+	if gen1 == 0 {
+		t.Fatal("预览开启后 gen 应非 0")
+	}
+	// B 接管同代次 joinOnly 成功且不重复 start。
+	if rec := preview(`{"on":true,"joinOnly":true,"gen":` + jsonNumber(gen1) + `,"facing":"back","viewerId":"viewer-b"}`); rec.Code != http.StatusOK || dev.count("camera_preview_start") != 1 {
+		t.Fatalf("joinOnly 接管应成功不重复 start: code=%d starts=%d body=%s", rec.Code, dev.count("camera_preview_start"), rec.Body.String())
+	}
+	// A 停（最新指令全停）后 B 迟到续租 joinOnly 409、不复活。
+	if rec := preview(`{"on":false,"viewerId":"viewer-a"}`); rec.Code != http.StatusOK {
+		t.Fatalf("preview stop code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := preview(`{"on":true,"joinOnly":true,"gen":` + jsonNumber(gen1) + `,"facing":"back","viewerId":"viewer-b"}`); rec.Code != http.StatusConflict || dev.count("camera_preview_start") != 1 {
+		t.Fatalf("已停后 joinOnly 应 409 不复活: code=%d starts=%d body=%s", rec.Code, dev.count("camera_preview_start"), rec.Body.String())
+	}
+	// B 重新明确开启是新一路：代次变化，A 旧代次续租 409 不串入。
+	if rec := preview(`{"on":true,"fps":4,"facing":"back","viewerId":"viewer-b"}`); rec.Code != http.StatusOK {
+		t.Fatalf("preview restart code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	gen2 := getShareState(t, s, sess).Camera.Gen
+	if gen2 == gen1 {
+		t.Fatalf("停后重开 gen 应变化: %d -> %d", gen1, gen2)
+	}
+	if rec := preview(`{"on":true,"joinOnly":true,"gen":` + jsonNumber(gen1) + `,"facing":"back","viewerId":"viewer-a"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("旧代次 joinOnly 应 409: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 拍照：成功计数递增供其他页同步；拍照中重复拍照 409 不下发。
+	if rec := post(s.handleCameraPhoto, "/api/camera/photo", `{"deviceId":"d1"}`); rec.Code != http.StatusOK || dev.count("camera_photo") != 1 {
+		t.Fatalf("photo code=%d count=%d body=%s", rec.Code, dev.count("camera_photo"), rec.Body.String())
+	}
+	if st := getShareState(t, s, sess); st.Camera.Shooting || st.Camera.PhotoSeq != 1 {
+		t.Fatalf("拍照成功后 shooting=false photoSeq=1: %+v", st.Camera)
+	}
+	if !s.cameraPhotoBegin(sess.TenantID, "d1", "viewer-b") {
+		t.Fatal("cameraPhotoBegin 应成功")
+	}
+	if st := getShareState(t, s, sess, "viewer-a"); !st.Camera.Shooting || st.Camera.MineShooting {
+		t.Fatalf("拍照中其他浏览器应 shooting=true mineShooting=false: %+v", st.Camera)
+	}
+	if st := getShareState(t, s, sess, "viewer-b"); !st.Camera.MineShooting {
+		t.Fatalf("拍照发起页 mineShooting 应为 true: %+v", st.Camera)
+	}
+	if rec := post(s.handleCameraPhoto, "/api/camera/photo", `{"deviceId":"d1"}`); rec.Code != http.StatusConflict || dev.count("camera_photo") != 1 {
+		t.Fatalf("拍照中重复拍照应 409 不下发: code=%d count=%d", rec.Code, dev.count("camera_photo"))
+	}
+	s.cameraPhotoFinish(sess.TenantID, "d1", false)
+	// 录像重复开始幂等：只下发一次 start，任一端停止下发 stop。
+	record := func(action string) *httptest.ResponseRecorder {
+		return post(s.handleCameraRecord, "/api/camera/record", `{"action":"`+action+`","viewerId":"viewer-b"}`)
+	}
+	if rec := record("start"); rec.Code != http.StatusOK {
+		t.Fatalf("record start code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := record("start"); rec.Code != http.StatusOK || dev.count("camera_record_start") != 1 {
+		t.Fatalf("录像重复开始应幂等: code=%d starts=%d body=%s", rec.Code, dev.count("camera_record_start"), rec.Body.String())
+	}
+	if st := getShareState(t, s, sess, "viewer-a"); !st.Camera.Recording || st.Camera.MineRecording {
+		t.Fatalf("录像中其他浏览器应 recording=true mineRecording=false: %+v", st.Camera)
+	}
+	if st := getShareState(t, s, sess, "viewer-b"); !st.Camera.MineRecording {
+		t.Fatalf("录像发起页 mineRecording 应为 true: %+v", st.Camera)
+	}
+	if rec := record("stop"); rec.Code != http.StatusOK || dev.count("camera_record_stop") != 1 {
+		t.Fatalf("record stop code=%d stops=%d body=%s", rec.Code, dev.count("camera_record_stop"), rec.Body.String())
+	}
+	if st := getShareState(t, s, sess, "viewer-a"); st.Camera.Recording || st.Camera.MineRecording {
+		t.Fatalf("录像完成其他浏览器应释放: %+v", st.Camera)
 	}
 }
 

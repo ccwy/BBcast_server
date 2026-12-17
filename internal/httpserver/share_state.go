@@ -54,8 +54,21 @@ type cameraShareState struct {
 	// 新的预览开启/接管/录像开始（最新指令）清位。
 	stopPending bool
 	// previewGen 预览启停代次：过期兜底停止下发期间若有新的启停，
-	// 失败恢复不得覆盖新状态。
+	// 失败恢复不得覆盖新状态。下发给前端区分前后两路预览：A 停后
+	// B 在 A 轮询窗口内重开，A 凭代次变化识别新一路并重新接管，
+	// 接管/续租带代次时与当前不符即迟到指令、不复活已停的预览。
 	previewGen uint64
+	// shooting 拍照进行中（执行端在设备、状态在服务端）：任一浏览器
+	// 点拍照后全部相机页同步显示拍照中，重复拍照不重复下发；
+	// photoSeq 成功拍照计数，前端凭递增同步成功提示并刷新媒体列表。
+	shooting bool
+	photoSeq uint64
+	// shootingOwner/recordingOwner 发起拍照/录像的页面实例：进行中
+	// 其他浏览器按钮禁用（前端按 mineShooting/mineRecording 判定），
+	// 发起页可停录像/关预览；完成/停止后清位全部释放同步。发起页
+	// 关页时其观看者租约过期后归属视为无人，其他页自动释放可停。
+	shootingOwner  string
+	recordingOwner string
 }
 
 // talkParticipant 一名对讲参与者：租约过期自动退出；slot 是上行音频
@@ -333,6 +346,7 @@ func (s *Server) noteCameraPreview(tenant, deviceID string, on bool, facing, vie
 	// 任一停全停：预览已在设备端停掉则录像必然已随相机引擎关闭，
 	// 同步清 recording，不留 preview=false+recording=true 永久残留。
 	cam.recording = false
+	cam.recordingOwner = ""
 	s.refreshCameraTimerLocked(st, deviceID)
 }
 
@@ -343,7 +357,11 @@ func (s *Server) noteCameraPreview(tenant, deviceID string, on bool, facing, vie
 // share 锁（同 capture guard sendStop 先摘记录再下发）；下发失败恢复
 // preview+leasedViewers 并按重试间隔设定时器再试，share state 轮询
 // 也可提前重试。下发期间有新的预览启停时不恢复、不覆盖新状态。
-func (s *Server) cameraShareSnapshot(tenant, deviceID string) shareCameraView {
+func (s *Server) cameraShareSnapshot(tenant, deviceID string, viewers ...string) shareCameraView {
+	viewer := ""
+	if len(viewers) > 0 {
+		viewer = viewers[0]
+	}
 	if deviceID == "" {
 		return shareCameraView{}
 	}
@@ -360,10 +378,7 @@ func (s *Server) cameraShareSnapshot(tenant, deviceID string) shareCameraView {
 	// 录像停止后 noteCameraRecording 重设定时器再兜底停预览。
 	// 已有明确停指令（stopPending，任一停全停）则录像中也重试停。
 	if !cam.preview || !cam.leasedViewers || len(cam.viewers) > 0 || (cam.recording && !cam.stopPending) {
-		view := shareCameraView{
-			Preview: cam.preview, Recording: cam.recording,
-			Facing: cam.facing, Viewers: len(cam.viewers),
-		}
+		view := cam.viewLocked(viewer)
 		// 定时器提前触发但仍有观看者时按最早租约重设；已停/无租约取消。
 		s.refreshCameraTimerLocked(st, deviceID)
 		st.mu.Unlock()
@@ -404,6 +419,7 @@ func (s *Server) cameraShareSnapshot(tenant, deviceID string) shareCameraView {
 		// 与 stopPending，防 preview=false+recording=true 永久残留。
 		if cam.recording && !cam.preview {
 			cam.recording = false
+			cam.recordingOwner = ""
 			log.Printf("[采集共享] 设备 %s 停预览已全停，清理录像状态", deviceID)
 		}
 		cam.stopPending = false
@@ -412,16 +428,113 @@ func (s *Server) cameraShareSnapshot(tenant, deviceID string) shareCameraView {
 	cam.pruneViewers(st.nowTime())
 	// 失败恢复后设定时重试；成功已停取消；下发期间新启停按新状态重设。
 	s.refreshCameraTimerLocked(st, deviceID)
+	return cam.viewLocked(viewer)
+}
+
+// viewLocked 相机共享视图（调用方持 share 锁）。mine* 只回布尔不
+// 下发发起页 viewerId：本页发起或发起页租约已过期（关页无人接管）
+// 时为 true 可操作，其他浏览器进行中按钮禁用、完成后同步释放。
+func (cam *cameraShareState) viewLocked(viewer string) shareCameraView {
+	mine := func(active bool, owner string) bool {
+		if !active {
+			return false
+		}
+		if owner == "" || owner == viewer {
+			return true
+		}
+		_, ownerAlive := cam.viewers[owner]
+		return !ownerAlive
+	}
 	return shareCameraView{
 		Preview: cam.preview, Recording: cam.recording,
 		Facing: cam.facing, Viewers: len(cam.viewers),
+		Gen: cam.previewGen, Shooting: cam.shooting, PhotoSeq: cam.photoSeq,
+		MineShooting:  mine(cam.shooting, cam.shootingOwner),
+		MineRecording: mine(cam.recording, cam.recordingOwner),
 	}
+}
+
+// cameraPhotoBegin 登记拍照开始：已在拍照返回 false，调用方回 409
+// 不重复下发（多浏览器同时点拍照只执行一次，全部同步拍照中）。
+func (s *Server) cameraPhotoBegin(tenant, deviceID, viewer string) bool {
+	if deviceID == "" {
+		return false
+	}
+	st := s.share()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cam := st.cameras[deviceID]
+	if cam == nil || cam.tenant != tenant {
+		cam = &cameraShareState{tenant: tenant}
+		st.cameras[deviceID] = cam
+	}
+	if cam.shooting {
+		return false
+	}
+	cam.shooting = true
+	cam.shootingOwner = viewer
+	return true
+}
+
+// cameraPhotoFinish 拍照结束：清拍照中，成功递增 photoSeq 供其他
+// 相机页同步成功提示/刷新媒体；失败不递增，前端只清拍照中状态。
+func (s *Server) cameraPhotoFinish(tenant, deviceID string, ok bool) {
+	if deviceID == "" {
+		return
+	}
+	st := s.share()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cam := st.cameras[deviceID]
+	if cam == nil || cam.tenant != tenant {
+		return
+	}
+	cam.shooting = false
+	cam.shootingOwner = ""
+	if ok {
+		cam.photoSeq++
+	}
+}
+
+// cameraViewerRegistered 观看者是否已登记在当前预览：自己开启后
+// 前端尚未轮询到新代次时续租带旧 gen，已登记观看者放行续租；
+// 另一端停后重开时旧观看者已被清，不放行、不复活/不串入新一路
+// （串入由 share state 代次同步后重新接管）。
+func (s *Server) cameraViewerRegistered(tenant, deviceID, viewer string) bool {
+	if deviceID == "" || viewer == "" {
+		return false
+	}
+	st := s.share()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cam := st.cameras[deviceID]
+	if cam == nil || cam.tenant != tenant || !cam.preview {
+		return false
+	}
+	_, ok := cam.viewers[viewer]
+	return ok
+}
+
+// cameraPreviewGen 当前预览代次（租户不符/无状态为 0）：joinOnly
+// 接管/续租带代次校验，迟到指令不复活已停/已换的预览。
+func (s *Server) cameraPreviewGen(tenant, deviceID string) uint64 {
+	if deviceID == "" {
+		return 0
+	}
+	st := s.share()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cam := st.cameras[deviceID]
+	if cam == nil || cam.tenant != tenant {
+		return 0
+	}
+	return cam.previewGen
 }
 
 // noteCameraRecording 相机录像 start/stop 已在设备端成功后更新共享状态。
 // 开始录像取消预览租约定时器（租约过期不杀录像）；停止录像按当前
 // 观看者租约重设定时器：观看者已全过期时随后兜底停预览，不残留。
-func (s *Server) noteCameraRecording(tenant, deviceID string, on bool) {
+func (s *Server) noteCameraRecording(tenant, deviceID string, on bool, viewers ...string) {
 	if deviceID == "" {
 		return
 	}
@@ -436,6 +549,11 @@ func (s *Server) noteCameraRecording(tenant, deviceID string, on bool) {
 	cam.recording = on
 	if on {
 		cam.stopPending = false // 最新录像开始指令取消未落地的停预览重试
+		if len(viewers) > 0 && viewers[0] != "" && cam.recordingOwner == "" {
+			cam.recordingOwner = viewers[0]
+		}
+	} else {
+		cam.recordingOwner = ""
 	}
 	s.refreshCameraTimerLocked(st, deviceID)
 }
@@ -656,10 +774,15 @@ func (s *Server) deviceRecordingSnapshot(tenant, deviceID string) (bool, string)
 // ---- 共享状态接口 ----
 
 type shareCameraView struct {
-	Preview   bool   `json:"preview"`
-	Recording bool   `json:"recording"`
-	Facing    string `json:"facing"`
-	Viewers   int    `json:"viewers"`
+	Preview       bool   `json:"preview"`
+	Recording     bool   `json:"recording"`
+	Facing        string `json:"facing"`
+	Viewers       int    `json:"viewers"`
+	Gen           uint64 `json:"gen"`
+	Shooting      bool   `json:"shooting"`
+	PhotoSeq      uint64 `json:"photoSeq"`
+	MineShooting  bool   `json:"mineShooting"`
+	MineRecording bool   `json:"mineRecording"`
 }
 
 type shareAudioView struct {
@@ -727,7 +850,7 @@ func (s *Server) handleShareState(w http.ResponseWriter, r *http.Request, sess *
 
 	// 相机观看者全过期时在此判定清理 preview 并兜底下发 stop（见
 	// cameraShareSnapshot）；采集观看者全过期不直接停设备，只 prune 计数。
-	camera := s.cameraShareSnapshot(sess.TenantID, deviceID)
+	camera := s.cameraShareSnapshot(sess.TenantID, deviceID, validViewerID(r.URL.Query().Get("viewerId")))
 
 	// 音频读 capture 状态（与 live 页 capture_share 同一份记录）。
 	audio := shareAudioView{}
