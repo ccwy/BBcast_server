@@ -87,6 +87,8 @@ object Pushes {
         /** 自身升级终态已成功发出过：存量记录被误标已上报时靠它
          *  在 init 清去重补报一次，发出后置 true 不再重复 */
         var terminalReplayed: Boolean = false,
+        /** 自身免确认会话已试过：失败后回退 ADB/无障碍/root/弹窗，不重复试免确认。只在内存 */
+        var selfNoActionTried: Boolean = false,
     )
 
     /** 网页和主界面看到的一条记录；TvState 靠 data class 的相等判断有没有变化 */
@@ -813,7 +815,10 @@ object Pushes {
         try {
             if (!f.exists()) throw IOException("安装包不存在")
             // 顺序：自身免确认升级（12+）→ ADB → 无障碍自动确认弹窗 → root → 手动弹窗
-            if (canSelfUpdateWithoutUserAction(p)) { startSilentSession(p); return }
+            if (canSelfUpdateWithoutUserAction(p) && !p.selfNoActionTried) {
+                p.selfNoActionTried = true
+                startSilentSession(p); return
+            }
             val adbReason = tryAdbInstall(p, f)
             if (p.cancelled) { commitNext(); return }
             // 无障碍已绑定时优先弹窗自动确认，不再走 root；未绑定才 root 静默
@@ -1275,8 +1280,21 @@ object Pushes {
             commitNext()
             return
         }
-        // 先按原始信息判断：版本更旧时 Android 13 返回的是 STATUS_FAILURE_INVALID（模拟器实测）
         val m = message.orEmpty()
+        // 自身免确认会话失败（非取消/签名/降级等真失败）：不终态，回退 ADB→无障碍→root→弹窗
+        if (status != PackageInstaller.STATUS_SUCCESS && p.selfNoActionTried && p.pkg == app.packageName &&
+            status != PackageInstaller.STATUS_FAILURE_ABORTED &&
+            "DOWNGRADE" !in m && "SIGNATURE" !in m && "UPDATE_INCOMPATIBLE" !in m &&
+            "INSUFFICIENT_STORAGE" !in m && status != PackageInstaller.STATUS_FAILURE_STORAGE) {
+            Diag.log("[推送] 自身免确认升级失败 ${p.name}（$message），回退 ADB/无障碍/root/弹窗")
+            p.session = -1
+            p.status = Status.WAITING
+            p.silent = true
+            changed()
+            commitNext()
+            return
+        }
+        // 先按原始信息判断：版本更旧时 Android 13 返回的是 STATUS_FAILURE_INVALID（模拟器实测）
         if (status == PackageInstaller.STATUS_SUCCESS) succeed(p) else fail(p, when {
             "DOWNGRADE" in m -> Msg(R.string.push_downgrade)
             // BB Cast 重启后放弃了没确认的安装（见 init），不是用户取消的
