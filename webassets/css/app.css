@@ -235,6 +235,8 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
   transition: border-color .15s, background .15s;
 }
 .upload-drop.dragover { border-color: #1677d2; background: rgba(41,151,255,.14); }
+/* 安装页标题后消息栏：常驻提示为空时不占位，通知消息自动消失 */
+#upHint:empty { display: none; }
 
 .push-row { display: flex; align-items: center; gap: 12px; }
 .push-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

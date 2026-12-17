@@ -935,5 +935,9 @@
   "software_delete_ok": "Deleted %s file(s)",
   "software_pick_none": "No software selected",
   "software_pick_selected": "{0} selected",
-  "software_pick_empty": "No downloaded software"
+  "software_pick_empty": "No downloaded software",
+  "software_card_title": "Software download & install",
+  "software_task_done": "{0} downloaded and saved",
+  "software_task_failed": "{0} download failed: {1}",
+  "software_task_canceled": "{0} download canceled"
 }

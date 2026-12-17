@@ -1,5 +1,6 @@
-// 安装页右侧：服务端下载软件任务 + 已下载多选下发/删除。
+// 安装页大卡片右侧：服务端下载软件任务 + 已下载多选下发/删除。
 // 下载在 Go 后端进行，前端只轮询任务进度/速度与目录文件列表。
+// 任务列表只留进行中；已完成/已失败/已取消改走标题后消息栏通知，自动消失可关，不永久留记录。
 import { $, esc, fmtSize, fmtSpeed } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { friendlyError } from '../core/remote.js';
@@ -12,6 +13,8 @@ let tasks = [];
 const selected = new Set();
 let filesSig = '';
 let pickOpen = false;
+let tasksLoaded = false; // 首轮只登记已有终态不通知，旧完成记录不重现
+const taskStatus = new Map(); // id -> 上轮状态，终态跃迁才通知一次
 
 const STAGE_KEY = {
   resolving: 'upgrade_resolving_hint', downloading: 'upgrade_file_downloading',
@@ -19,7 +22,45 @@ const STAGE_KEY = {
   error: 'upgrade_file_error', canceled: 'upgrade_download_canceled',
 };
 
-function hint(msg) { const h = $('#softwareHint'); if (h) h.textContent = msg || ''; }
+// 标题后消息栏通知：自动消失、可手动关；kind: success|danger|secondary
+function notify(msg, kind = 'secondary') {
+  const bar = $('#installMsgBar');
+  if (!bar || !msg) return;
+  const item = document.createElement('div');
+  item.className = 'd-flex align-items-center gap-2 small text-' + kind;
+  const text = document.createElement('span');
+  text.className = 'text-break flex-grow-1';
+  text.style.minWidth = '0';
+  text.textContent = msg;
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'btn-close flex-shrink-0';
+  close.style.fontSize = '10px';
+  close.setAttribute('aria-label', t('close'));
+  close.title = t('close');
+  const timer = setTimeout(() => item.remove(), kind === 'danger' ? 10000 : 6000);
+  close.onclick = () => { clearTimeout(timer); item.remove(); };
+  item.append(text, close);
+  bar.appendChild(item);
+}
+
+function hint(msg, kind) { if (msg) notify(msg, kind); }
+
+// 终态跃迁通知一次；首轮已有终态（旧记录）只登记不通知。
+function notifyFinished(list) {
+  for (const x of list) {
+    const prev = taskStatus.get(x.id);
+    taskStatus.set(x.id, x.status);
+    if (!tasksLoaded || x.status === 'downloading' || prev === x.status) continue;
+    const label = x.name || x.url || x.id;
+    if (x.status === 'done') notify(t('software_task_done', label), 'success');
+    else if (x.status === 'error') notify(t('software_task_failed', label, friendlyError(x.error || '')), 'danger');
+    else if (x.status === 'canceled') notify(t('software_task_canceled', label));
+  }
+  const ids = new Set(list.map(x => x.id));
+  for (const id of [...taskStatus.keys()]) if (!ids.has(id)) taskStatus.delete(id);
+  tasksLoaded = true;
+}
 
 function syncButtons() {
   const has = selected.size > 0;
@@ -83,20 +124,15 @@ function render() {
   renderPick();
   const box = $('#softwareTasks');
   if (box) {
-    box.innerHTML = tasks.map(x => {
+    box.innerHTML = tasks.filter(x => x.status === 'downloading').map(x => {
       const pct = x.total > 0 ? Math.min(100, Math.floor((x.read || 0) / x.total * 100)) : 0;
       const stage = t(STAGE_KEY[x.stage] || 'upgrade_file_downloading');
       const label = x.name || x.url || x.id;
-      let line = esc(label) + ' · ' + esc(stage);
-      if (x.status === 'downloading') {
-        line += ' ' + pct + '%' + (x.speed > 0 ? ' · ' + fmtSpeed(x.speed) : '') +
-          (x.total > 0 ? ' · ' + fmtSize(x.read || 0) + '/' + fmtSize(x.total) : '');
-      }
-      if (x.error && x.status === 'error') line += '：' + esc(friendlyError(x.error));
-      const cancel = x.status === 'downloading'
-        ? '<button class="btn btn-sm btn-outline-danger flex-shrink-0 text-nowrap" data-cancel="' + esc(x.id) + '">' + t('act_cancel') + '</button>' : '';
-      const bar = x.status === 'downloading'
-        ? '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar" style="width:' + pct + '%"></div></div>' : '';
+      const line = esc(label) + ' · ' + esc(stage) + ' ' + pct + '%' +
+        (x.speed > 0 ? ' · ' + fmtSpeed(x.speed) : '') +
+        (x.total > 0 ? ' · ' + fmtSize(x.read || 0) + '/' + fmtSize(x.total) : '');
+      const cancel = '<button class="btn btn-sm btn-outline-danger flex-shrink-0 text-nowrap" data-cancel="' + esc(x.id) + '">' + t('act_cancel') + '</button>';
+      const bar = '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar" style="width:' + pct + '%"></div></div>';
       return '<div class="d-flex align-items-center gap-2 mt-1">' + bar +
         '<span class="small text-secondary text-break flex-grow-1" style="min-width:0">' + line + '</span>' + cancel + '</div>';
     }).join('');
@@ -118,6 +154,7 @@ async function refresh() {
     const d = await r.json();
     files = d.files || [];
     tasks = d.tasks || [];
+    notifyFinished(tasks);
     render();
   } catch (_) {}
 }
@@ -138,11 +175,10 @@ export function initSoftware() {
   const dl = $('#softwareDownloadBtn');
   if (dl) dl.onclick = async () => {
     const url = ($('#softwareUrl').value || '').trim();
-    if (!url) { hint(t('software_url_required')); return; }
-    hint('');
+    if (!url) { hint(t('software_url_required'), 'danger'); return; }
     const r = await api('/api/software/download', { method: 'POST', body: JSON.stringify({ url }), headers: { 'Content-Type': 'application/json' } });
     const body = await r.json().catch(() => ({}));
-    if (!r.ok) { hint(friendlyError(body.reason || ('HTTP ' + r.status))); return; }
+    if (!r.ok) { hint(friendlyError(body.reason || ('HTTP ' + r.status)), 'danger'); return; }
     $('#softwareUrl').value = '';
     refresh();
   };
@@ -165,10 +201,10 @@ export function initSoftware() {
         headers: { 'Content-Type': 'application/json' },
       });
       const body = await r.json().catch(() => ({}));
-      if (!r.ok) { hint(friendlyError(body.reason || ('HTTP ' + r.status))); return; }
+      if (!r.ok) { hint(friendlyError(body.reason || ('HTTP ' + r.status)), 'danger'); return; }
       const ok = (body.results || []).filter(x => x.pushId).length;
       const bad = (body.results || []).filter(x => x.error);
-      hint(t('software_install_ok', ok) + (bad.length ? '；' + bad.map(x => x.name + '：' + x.error).join('；') : ''));
+      hint(t('software_install_ok', ok) + (bad.length ? '；' + bad.map(x => x.name + '：' + x.error).join('；') : ''), bad.length ? 'danger' : 'success');
     } finally { syncButtons(); }
   };
   const del = $('#softwareDeleteBtn');
@@ -177,10 +213,10 @@ export function initSoftware() {
     if (!names.length) return;
     const r = await api('/api/software/delete', { method: 'POST', body: JSON.stringify({ names }), headers: { 'Content-Type': 'application/json' } });
     const body = await r.json().catch(() => ({}));
-    if (!r.ok) { hint(friendlyError(body.reason || ('HTTP ' + r.status))); return; }
+    if (!r.ok) { hint(friendlyError(body.reason || ('HTTP ' + r.status)), 'danger'); return; }
     selected.clear();
     filesSig = '';
-    hint(t('software_delete_ok', body.deleted || 0));
+    hint(t('software_delete_ok', body.deleted || 0), 'success');
     refresh();
   };
   onLangChange(() => { filesSig = ''; render(); });
