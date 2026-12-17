@@ -20,6 +20,14 @@ import kotlin.concurrent.thread
 object ScreenConsentAuto {
     private val generation = AtomicInteger(0)
 
+    // dump 失败打标记：复合命令退出码以 rm 为准会掩盖 uiautomator
+    // 失败（xml 为空误判未见弹窗白等 20 秒），必须显式区分
+    private const val DUMP_FAIL = "__BBCAST_DUMP_FAIL__"
+    private const val DUMP_CMD =
+        "if uiautomator dump /data/local/tmp/bbcast_dump.xml >/dev/null 2>&1; " +
+            "then cat /data/local/tmp/bbcast_dump.xml; else echo $DUMP_FAIL; fi; " +
+            "rm -f /data/local/tmp/bbcast_dump.xml"
+
     fun start(ctx: Context) {
         val gen = generation.incrementAndGet()
         val appCtx = ctx.applicationContext
@@ -37,12 +45,40 @@ object ScreenConsentAuto {
     private fun done(ctx: Context): Boolean = ScreenCaptureService.running
 
     private fun run(ctx: Context, gen: Int) {
-        // 1) ADB 优先：真授权才走，未授权连接会弹授权框堵弹窗
+        // 1) ADB 优先：真授权才走，未授权连接会弹授权框堵弹窗；
+        // 先短超时验活（同静默安装），授权证据过期快速失败退无障碍，
+        // 不堵在最长 30 秒读超时/授权弹窗上占 ADB 全局锁
+        var adbTried = false
         if (active(ctx, gen) && Adb.isAuthorized(ctx)) {
-            if (shellPhase(ctx, gen, "ADB") { cmd -> Adb.exec(ctx, cmd) }) return
+            val alive = try {
+                Adb.verifyForInstall(ctx); true
+            } catch (e: Exception) {
+                Diag.log("[权限] 屏幕采集自动确认：ADB 验活失败（${e.message?.take(120)}），退下一路")
+                false
+            }
+            if (alive) {
+                adbTried = true
+                if (shellPhase(ctx, gen, "ADB") { cmd -> Adb.exec(ctx, cmd) }) return
+            }
         }
         if (!active(ctx, gen) || done(ctx)) return
-        // 2) 无障碍：已绑定才武装，等其确认或武装窗走完
+        // 2) 无障碍：已绑定才武装，等其确认或武装窗走完。ADB 路径的
+        // uiautomator dump 会临时解绑无障碍，退到这里时 instance 可能
+        // 还没重绑：设置里开着就等重绑（最多 6 秒）再判不可用，
+        // 否则会误跳过无障碍路只剩 root
+        if (adbTried && BbAccessibilityService.instance == null &&
+            Setup.accessibilitySettingOn(ctx)) {
+            val rebindDeadline = SystemClock.elapsedRealtime() + 6_000
+            while (active(ctx, gen) && !done(ctx) &&
+                BbAccessibilityService.instance == null &&
+                SystemClock.elapsedRealtime() < rebindDeadline) {
+                Thread.sleep(300)
+            }
+            if (BbAccessibilityService.instance == null && active(ctx, gen) && !done(ctx)) {
+                Diag.log("[权限] 屏幕采集自动确认：无障碍未重绑，跳过无障碍路")
+            }
+        }
+        if (!active(ctx, gen) || done(ctx)) return
         if (BbAccessibilityService.instance != null) {
             Diag.log("[权限] 屏幕采集自动确认：退无障碍自动点击")
             BbAccessibilityService.armScreenConsentAutoClick()
@@ -180,16 +216,28 @@ object ScreenConsentAuto {
         }.getOrDefault("")
         val waitDeadline = SystemClock.elapsedRealtime() + 20_000
         var failAttempts = 0
+        var dumpFails = 0
         var checkboxDone = false
         while (active(ctx, gen)) {
             if (done(ctx)) return true
             val xml = try {
-                exec("uiautomator dump /data/local/tmp/bbcast_dump.xml >/dev/null 2>&1; " +
-                    "cat /data/local/tmp/bbcast_dump.xml; rm -f /data/local/tmp/bbcast_dump.xml")
+                exec(DUMP_CMD)
             } catch (e: Exception) {
                 Diag.log("[权限] 屏幕采集自动确认：$via 读取弹窗失败（${e.message?.take(120)}），退下一路")
                 return false
             }
+            // dump 本身失败（ROM 无 uiautomator/命令不可用）与「弹窗
+            // 还没出现」必须分开：前者等满 20 秒也不会好，连续两次
+            // （容忍一次界面动画期瞬时失败）立即退下一路
+            if (DUMP_FAIL in xml || "<hierarchy" !in xml) {
+                if (++dumpFails >= 2) {
+                    Diag.log("[权限] 屏幕采集自动确认：$via uiautomator dump 失败，退下一路")
+                    return false
+                }
+                Thread.sleep(700)
+                continue
+            }
+            dumpFails = 0
             val dialog = findDialog(parseNodes(xml), appLabel)
             if (!dialog.present) {
                 if (SystemClock.elapsedRealtime() >= waitDeadline) {
@@ -227,11 +275,9 @@ object ScreenConsentAuto {
                 return true
             }
             // 复查弹窗是否消失（采集服务可能还没起来）
-            val xml2 = runCatching {
-                exec("uiautomator dump /data/local/tmp/bbcast_dump.xml >/dev/null 2>&1; " +
-                    "cat /data/local/tmp/bbcast_dump.xml; rm -f /data/local/tmp/bbcast_dump.xml")
-            }.getOrDefault("")
-            if (!findDialog(parseNodes(xml2), appLabel).present) {
+            val xml2 = runCatching { exec(DUMP_CMD) }.getOrDefault("")
+            if (DUMP_FAIL !in xml2 && "<hierarchy" in xml2 &&
+                !findDialog(parseNodes(xml2), appLabel).present) {
                 Diag.log("[权限] 屏幕采集自动确认：$via 已点击开始，弹窗已关闭")
                 return true
             }
