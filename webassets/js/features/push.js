@@ -305,7 +305,7 @@ function renderPushes() {
           '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar"></div></div>' +
           '<span class="small text-secondary text-nowrap push-progress-text"></span>' +
         '</div></td>' +
-        '<td class="text-end text-nowrap"><span class="act-btns"><button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + id + '">' + t('act_cancel') + '</button></span></td>';
+        '<td class="text-end text-nowrap"><span class="act-btns"><button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + esc(id) + '">' + t('act_cancel') + '</button></span></td>';
       el = { tr, bar: tr.querySelector('.progress-bar'), text: tr.querySelector('.push-progress-text'), sig };
       uploadRowEls.set(id, el);
     }
@@ -329,14 +329,14 @@ function renderPushes() {
       : 'text-bg-secondary';
     const actions = [];
     if (p.status === 'QUEUED' || p.status === 'UPLOADING' || p.held) {
-      actions.push('<button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + p.id + '">' + t('act_cancel') + '</button>');
+      actions.push('<button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + esc(p.id) + '">' + t('act_cancel') + '</button>');
     }
-    if (p.action === 'OPEN') actions.push('<button class="btn btn-sm btn-primary" data-a="open" data-id="' + p.id + '"' + (deviceOnline() ? '' : ' disabled') + '>' + t('act_open') + '</button>');
-    if (p.action === 'INSTALL') actions.push('<button class="btn btn-sm btn-primary" data-a="install" data-id="' + p.id + '"' + (installUsable() ? '' : ' disabled') + '>' + t('act_install') + '</button>');
-    if (p.artifactId && !ACTIVE.has(p.status)) {
-      actions.push('<button class="btn btn-sm btn-outline-primary" data-a="retry" data-id="' + p.id + '"' + (installUsable() ? '' : ' disabled') + '>' + t('act_retry') + '</button>');
+    if (p.action === 'OPEN') actions.push('<button class="btn btn-sm btn-primary" data-a="open" data-id="' + esc(p.id) + '"' + (deviceOnline() ? '' : ' disabled') + '>' + t('act_open') + '</button>');
+    if (p.action === 'INSTALL') actions.push('<button class="btn btn-sm btn-primary" data-a="install" data-id="' + esc(p.id) + '"' + (installUsable() ? '' : ' disabled') + '>' + t('act_install') + '</button>');
+    if (p.artifactId && p.artifactAvailable && !ACTIVE.has(p.status)) {
+      actions.push('<button class="btn btn-sm btn-outline-primary" data-a="retry" data-id="' + esc(p.id) + '"' + (installUsable() ? '' : ' disabled') + '>' + t('act_retry') + '</button>');
     }
-    actions.push('<button class="btn btn-sm btn-outline-danger" data-a="delete" data-id="' + p.id + '">' + t('act_del_rec') + '</button>');
+    actions.push('<button class="btn btn-sm btn-outline-danger" data-a="delete" data-id="' + esc(p.id) + '">' + t('act_del_rec') + '</button>');
     // 客户端下载安装包中：进度条+百分比+实时速度，状态随回报实时更新
     // （下载中→已下载→安装中→已安装/失败）。百分比/速度不进签名，局部更新。
     let statusCell = '<span class="badge ' + badgeClass + '">' + esc(statusTxt) + '</span>';

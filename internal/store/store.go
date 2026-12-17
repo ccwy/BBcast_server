@@ -142,10 +142,18 @@ func (s *Store) Audit(event string, fields map[string]any) {
 		return
 	}
 	now := time.Now()
-	if _, err := s.db.Exec(
+	res, err := s.db.Exec(
 		`INSERT INTO audit(ts,event,tenant_id,fields,created_at) VALUES(?,?,?,?,?)`,
-		now.UTC().Format(time.RFC3339), event, tenant, string(b), timeToMs(now)); err != nil {
+		now.UTC().Format(time.RFC3339), event, tenant, string(b), timeToMs(now))
+	if err != nil {
 		log.Printf("[审计] 写入数据库失败 event=%s: %v", event, err)
+		return
+	}
+	// 审计是流水不是关键数据：只保留最近 5000 条，落库不无界增长。
+	// 每 100 条清理一次，避免每条都跑 DELETE。
+	if id, e := res.LastInsertId(); e == nil && id%100 == 0 {
+		_, _ = s.db.Exec(`DELETE FROM audit WHERE id NOT IN
+			(SELECT id FROM audit ORDER BY id DESC LIMIT 5000)`)
 	}
 }
 
@@ -219,7 +227,9 @@ func (s *Store) loadMeta() {
 	for rows.Next() {
 		var tenant, key string
 		var v sql.NullString
-		if err := rows.Scan(&tenant, &key, &v); err == nil {
+		// 只载入白名单非空项：历史任意键/空值行不进内存缓存
+		// （DB 行保留不动，下次同键写入空值时删）。
+		if err := rows.Scan(&tenant, &key, &v); err == nil && ValidSettingKey(key) && v.String != "" {
 			s.settings[tenant+"|"+key] = v.String
 		}
 	}
@@ -731,6 +741,24 @@ func (s *Store) ArtifactByID(id string) (Artifact, bool) {
 	return Artifact{}, false
 }
 
+// PushesByArtifactSHA 返回引用同内容（sha）制品的全部推送记录，
+// 跨制品 ID/租户：内存制品按 sha 内容寻址共享，释放时机须看全部引用方
+// （全局升级多台共享同一制品、同一 APK 分别推送多台都是同一内存条目）。
+func (s *Store) PushesByArtifactSHA(sha string) []PushRecord {
+	s.memMu.RLock()
+	ids := map[string]bool{}
+	for _, a := range s.artifacts {
+		if a.SHA256 == sha {
+			ids[a.ID] = true
+		}
+	}
+	s.memMu.RUnlock()
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.cachedPushes(func(p PushRecord) bool { return ids[p.ArtifactID] })
+}
+
 // ================= Pushes（SQLite：安装记录按设备落库，删设备级联删除）=================
 const pushCols = `id,tenant_id,device_id,artifact_id,name,size,status,note,silent,created_at,updated_at`
 
@@ -1090,6 +1118,17 @@ func (s *Store) LocationsByTenant(tenantID string) []Location {
 
 // ---------- 控制台配置（settings 表）----------
 
+// settingKeys 允许写入的配置键白名单：全站只有定位地图三项在用。
+// 无白名单时任意键都能写进 DB+内存缓存且永不清理，只增不减。
+var settingKeys = map[string]bool{
+	"map.provider":  true,
+	"map.key.amap":  true,
+	"map.key.baidu": true,
+}
+
+// ValidSettingKey 报告 key 是否在配置键白名单内。
+func ValidSettingKey(key string) bool { return settingKeys[key] }
+
 // GetSetting 读取一个租户维度的配置项。
 func (s *Store) GetSetting(tenant, key string) (string, bool) {
 	s.metaMu.RLock()
@@ -1112,18 +1151,31 @@ func (s *Store) Settings(tenant string) map[string]string {
 	return out
 }
 
-// SetSetting 写入/覆盖一个配置项。
+// SetSetting 写入/覆盖一个配置项；value 为空串表示删除该项
+// （DB 行与内存缓存一并删，不留空值行只增不减）。
 func (s *Store) SetSetting(tenant, key, value string) error {
-	_, err := s.db.Exec(
-		`INSERT INTO settings(tenant_id,key,value,updated_at) VALUES(?,?,?,?)
-		 ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
-		tenant, key, value, timeToMs(time.Now()))
+	if !ValidSettingKey(key) {
+		return errors.New("未知配置项: " + key)
+	}
+	var err error
+	if value == "" {
+		_, err = s.db.Exec(`DELETE FROM settings WHERE tenant_id=? AND key=?`, tenant, key)
+	} else {
+		_, err = s.db.Exec(
+			`INSERT INTO settings(tenant_id,key,value,updated_at) VALUES(?,?,?,?)
+			 ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+			tenant, key, value, timeToMs(time.Now()))
+	}
 	if err == nil {
 		s.metaMu.Lock()
 		if s.settings == nil {
 			s.settings = map[string]string{}
 		}
-		s.settings[tenant+"|"+key] = value
+		if value == "" {
+			delete(s.settings, tenant+"|"+key)
+		} else {
+			s.settings[tenant+"|"+key] = value
+		}
 		s.metaMu.Unlock()
 	}
 	return err

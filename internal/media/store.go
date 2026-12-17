@@ -60,18 +60,46 @@ type memItem struct {
 	at   time.Time
 }
 
+// memPreviewCap 内存预览总量上限：只是内存分界，超限走 tmp 磁盘预览。
+// 常驻回收靠 memPreviewTTL 定时扫除释放，不靠调低上限——
+// 上限调低只会让大图/视频更早落盘、拖慢预览。
 const memPreviewCap = 256 << 20
 
-func (s *Store) saveMem(item Item, data []byte) (Item, bool) {
+// memPreviewTTL 内存预览过期时间：到期由定时清理主动释放，
+// 不再只靠下一次预览/读取时懒清理（看完就走会无限期钉住）。
+const memPreviewTTL = 10 * time.Minute
+
+// sweepMemExpired 清掉过期内存预览，返回释放字节数。
+func (s *Store) sweepMemExpired(now time.Time) int64 {
 	s.memMu.Lock()
 	defer s.memMu.Unlock()
-	now := time.Now()
+	var freed int64
 	for id, m := range s.mem {
-		if now.Sub(m.at) > 10*time.Minute {
+		if now.Sub(m.at) > memPreviewTTL {
 			s.memBytes -= int64(len(m.data))
+			freed += int64(len(m.data))
 			delete(s.mem, id)
 		}
 	}
+	return freed
+}
+
+// memFree 返回内存预览当前可用额度（已过期条目先顺手清掉）。
+func (s *Store) memFree() int64 {
+	s.sweepMemExpired(time.Now())
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	if free := int64(memPreviewCap) - s.memBytes; free > 0 {
+		return free
+	}
+	return 0
+}
+
+func (s *Store) saveMem(item Item, data []byte) (Item, bool) {
+	s.sweepMemExpired(time.Now())
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	now := time.Now()
 	if s.memBytes+int64(len(data)) > memPreviewCap {
 		return item, false
 	}
@@ -85,18 +113,21 @@ func (s *Store) saveMem(item Item, data []byte) (Item, bool) {
 	return item, true
 }
 
-// GetMem 返回内存预览文件内容。
+// GetMem 返回内存预览文件内容。读取刷新过期计时：视频分段
+// 请求播放超过 TTL 时不被中途清掉，看完停读后到期自动释放。
 func (s *Store) GetMem(id string) (Item, []byte, bool) {
 	s.memMu.Lock()
 	defer s.memMu.Unlock()
 	m, ok := s.mem[id]
-	if !ok || time.Since(m.at) > 10*time.Minute {
+	if !ok || time.Since(m.at) > memPreviewTTL {
 		if ok {
 			s.memBytes -= int64(len(m.data))
 			delete(s.mem, id)
 		}
 		return Item{}, nil, false
 	}
+	m.at = time.Now()
+	s.mem[id] = m
 	return m.item, m.data, true
 }
 
@@ -177,13 +208,19 @@ func New(dir, tmpDir string, db *sql.DB) (*Store, error) {
 	s := &Store{dir: dir, tmpDir: tmpDir, db: db}
 	s.importLegacyIndex()
 	s.migrateLegacyMixed()
-	// 相册预览临时文件定时清理：启动先清一轮，之后每 10 分钟清超过 1 小时的
+	// 相册预览临时文件定时清理：启动先清一轮，之后每 10 分钟清超过 1 小时的；
+	// 内存预览每分钟扫过期主动释放，不等下一次预览才懒清理。
 	s.CleanupGalleryTemp(time.Hour)
 	go func() {
-		t := time.NewTicker(10 * time.Minute)
+		t := time.NewTicker(time.Minute)
 		defer t.Stop()
+		n := 0
 		for range t.C {
-			s.CleanupGalleryTemp(time.Hour)
+			s.sweepMemExpired(time.Now())
+			n++
+			if n%10 == 0 {
+				s.CleanupGalleryTemp(time.Hour)
+			}
 		}
 	}()
 	return s, nil
@@ -290,18 +327,24 @@ func (s *Store) saveSized(deviceID, name, kind, source, ext string, r io.Reader,
 	}
 	// 相册/缩略图/文件预览是临时中转：优先内存，内存放不下才落 tmp 临时目录
 	// 定时清理，绝不进 camera 等持久目录。内存限额只是分界、不是大小上限：
-	// 已知大文件直接流式落 tmp，未知大小最多在内存累积到限额+1 字节判定。
+	// 按当前可用额度判定——已知大小超过可用额度直接流式落 tmp，
+	// 未知大小最多在内存累积到可用额度+1 字节判定，不先整文件读进来
+	// 再发现放不下。maxBytes 上限判定独立于内存额度（超限仍须报错，
+	// 不能因为走 tmp 就绕过）。
 	if source == "gallery" || source == "gallery-thumb" || source == "files" {
 		item := Item{Name: strings.TrimSpace(name), Kind: kind, Source: source,
 			DeviceID: devSeg, Ext: ext, CreatedAt: time.Now()}
 		if item.Name == "" {
 			item.Name = "preview." + ext
 		}
-		if size < 0 || size <= memPreviewCap {
-			limit := int64(memPreviewCap) + 1
+		free := s.memFree()
+		if size < 0 || size <= free {
+			limit := free + 1
 			if maxBytes > 0 && maxBytes+1 < limit {
 				limit = maxBytes + 1
 			}
+			// maxBytes 大于可用额度时不在内存里判定超限：
+			// 超出部分走 tmp 拼接，落盘拷贝段同样按 maxBytes+1 判定。
 			data, err := io.ReadAll(io.LimitReader(r, limit))
 			if err != nil {
 				return Item{}, err
@@ -309,7 +352,12 @@ func (s *Store) saveSized(deviceID, name, kind, source, ext string, r io.Reader,
 			if maxBytes > 0 && int64(len(data)) > maxBytes {
 				return Item{}, ErrTooLarge
 			}
-			if int64(len(data)) <= memPreviewCap {
+			if int64(len(data)) <= free {
+				// 精确拷贝再钉进内存表：ReadAll 翻倍扩容，
+				// cap 可达 len 两倍，直接存会常驻多余容量。
+				exact := make([]byte, len(data))
+				copy(exact, data)
+				data = exact
 				if saved, ok := s.saveMem(item, data); ok {
 					return saved, nil
 				}
@@ -317,7 +365,8 @@ func (s *Store) saveSized(deviceID, name, kind, source, ext string, r io.Reader,
 			// 内存放不下：已读部分与剩余流拼接，流式落 tmp，不再整文件进内存。
 			r = io.MultiReader(bytes.NewReader(data), r)
 		}
-		// 已知大文件：r 原样流式落 tmp（下方 io.Copy）。
+		// 已知大文件/内存额度不足：r 原样流式落 tmp（下方 io.Copy，
+		// maxBytes 在落盘拷贝时同样判定）。
 	}
 	id := newID()
 	fileName := id + "." + ext

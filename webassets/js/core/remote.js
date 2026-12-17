@@ -184,7 +184,7 @@ export function friendlyError(e) {
 /** 当前设备某权限是否已授予（读设备上报 state.perms）：true/false，未上报/离线返回 null 不误报。 */
 export async function permGranted(id) {
   try {
-    const r = await api('/api/state');
+    const r = await api('/api/state?scope=perms');
     if (!r.ok) return null;
     const j = await r.json().catch(() => ({}));
     if (j.offline || !Array.isArray(j.perms)) return null;
@@ -196,7 +196,7 @@ export async function permGranted(id) {
 /** 多个权限任一已授予即 true（如相册在低版本安卓合并为 storage）；都未上报返回 null。 */
 export async function permGrantedAny(ids) {
   try {
-    const r = await api('/api/state');
+    const r = await api('/api/state?scope=perms');
     if (!r.ok) return null;
     const j = await r.json().catch(() => ({}));
     if (j.offline || !Array.isArray(j.perms)) return null;

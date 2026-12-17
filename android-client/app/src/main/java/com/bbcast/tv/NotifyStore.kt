@@ -227,12 +227,43 @@ object NotifyStore {
     }
 
     // ---- 服务端下发通知：弹窗 + 通知栏，按 id 可远程关闭 ----
-    private val dialogs = HashMap<String, AlertDialog>()
+    // 不设同时弹窗数量上限：超限关最早弹窗是功能截断（离线待发上线
+    // 只剩最近若干个弹窗），不是内存释放。泄漏靠 onActivityDestroyed
+    // 清理与关闭时移除表项解决。
+    private val dialogs = LinkedHashMap<String, AlertDialog>()
     /** 已显示弹窗内容（id -> title/body），设置变更时按新设置重建 */
-    private val popupContents = HashMap<String, Pair<String, String>>()
+    private val popupContents = LinkedHashMap<String, Pair<String, String>>()
     /** 用户关闭弹窗时上报服务端（AgentService 注入 WS 发送）；服务端远程关闭/同 id 替换不重复上报。 */
     @Volatile var onClosed: ((String) -> Unit)? = null
-    private val suppressClosedReport = HashSet<String>()
+    private val suppressClosedReport = LinkedHashSet<String>()
+
+    /**
+     * 标记关闭不上报；正常在 dismiss 回调里移除。
+     * 回调未触发时集合封顶防无界增长：丢最早标记的最坏后果只是
+     * 那次关闭被当用户关闭多上报一次，无功能截断，故保留封顶。
+     */
+    private fun suppressReport(id: String) {
+        suppressClosedReport.add(id)
+        while (suppressClosedReport.size > 80) {
+            val it = suppressClosedReport.iterator()
+            it.next(); it.remove()
+        }
+    }
+
+    /**
+     * 宿主 Activity 销毁：关掉挂在它上面的弹窗并清静态表，
+     * 否则 AlertDialog 持有已销毁 Activity 泄漏、窗口残留。
+     * 不是用户关闭，不上报服务端，通知栏通知保留。
+     */
+    fun onActivityDestroyed(act: android.app.Activity) {
+        val stale = dialogs.entries.filter { it.value.context === act }.map { it.key }
+        if (stale.isEmpty()) return
+        for (id in stale) {
+            popupContents.remove(id)
+            dialogs.remove(id)?.let { suppressReport(id); it.dismiss() }
+        }
+        Diag.log("[通知] 界面销毁，清理弹窗 ${stale.size} 个")
+    }
     private const val CHANNEL = "bbcast_msg_v2" // v2: IMPORTANCE_DEFAULT 带声音（旧渠道 MIN 无声且不可改）
     private const val NOTIF_BASE = 0xBB00
 
@@ -251,9 +282,9 @@ object NotifyStore {
         // 实时生效：已显示弹窗立即按新设置重建（重建抑制关闭上报，不撤通知栏）
         Handler(Looper.getMainLooper()).post {
             val act = MainActivity.instance
-            if (act == null || act.isFinishing || popupContents.isEmpty()) return@post
+            if (act == null || act.isFinishing || act.isDestroyed || popupContents.isEmpty()) return@post
             for ((id, content) in HashMap(popupContents)) {
-                dialogs.remove(id)?.let { suppressClosedReport.add(id); it.dismiss() }
+                dialogs.remove(id)?.let { suppressReport(id); it.dismiss() }
                 showPopup(act, id, content.first, content.second)
             }
         }
@@ -282,11 +313,11 @@ object NotifyStore {
         if (popup) {
             Handler(Looper.getMainLooper()).post {
                 val act = MainActivity.instance
-                if (act == null || act.isFinishing) {
+                if (act == null || act.isFinishing || act.isDestroyed) {
                     Diag.log("[通知] 弹窗无前台界面，仅通知栏 id=$id")
                     return@post
                 }
-                dialogs.remove(id)?.let { suppressClosedReport.add(id); it.dismiss() }
+                dialogs.remove(id)?.let { suppressReport(id); it.dismiss() }
                 showPopup(act, id, title, body)
             }
         }
@@ -350,7 +381,7 @@ object NotifyStore {
     fun close(ctx: Context, id: String) {
         Handler(Looper.getMainLooper()).post {
             popupContents.remove(id)
-            dialogs.remove(id)?.let { suppressClosedReport.add(id); it.dismiss() }
+            dialogs.remove(id)?.let { suppressReport(id); it.dismiss() }
         }
         ctx.getSystemService(NotificationManager::class.java)?.cancel(notifId(id))
         Diag.log("[通知] 服务端关闭通知 id=$id")

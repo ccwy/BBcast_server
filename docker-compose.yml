@@ -3,9 +3,8 @@
 #
 # 用法：
 #   1) docker load < bbcast-server-latest-linux-amd64.docker.tar.gz   （x86 群晖用 amd64，ARM 群晖用 arm64）
-#   2) Container Manager → 项目 → 新建，需要 TURN 中继时把 docker-compose.yml 与
-#      docker-compose.turn.yml 两个文件都选上叠加（只选主文件 TURN 端口不发布、
-#      跨网中继静默不可用）；RTC_ENABLED=false 或不需要 TURN 时只选主文件
+#   2) Container Manager → 项目 → 新建，只选这一个 docker-compose.yml
+#      （23676 与 TURN 端口都在本文件发布，群晖项目无需多文件叠加）
 #   3)【必须】把证书与私钥放进 ./data/certs：server.crt（或 server.cer）+ server.key，两者必须配对。
 #      证书单独一个目录，不要和 bbcast.db / media 等运行数据混放；客户端升级包放 ./data/client-apk。
 #      服务端只读取这两个文件，不会自动生成；缺失、无法解析或与私钥不配对时直接拒绝启动并打印原因（docker logs 可见）。
@@ -19,11 +18,23 @@ services:
     network_mode: bridge
     ports:
       - "23676:23676"            # 宿主机同一端口；反代转发到这里
-      # TURN 端口（3478 + relay 范围）不在本文件发布：compose 无法按
-      # RTC_ENABLED 条件发布端口，无条件发布会在 RTC 关闭时仍占宿主机端口
-      # （端口被占时 compose 直接起不来）。需要 TURN 中继时叠加 override：
-      #   docker compose -f docker-compose.yml -f docker-compose.turn.yml up -d
-      # RTC_ENABLED=false 时只用本文件启动，宿主机不占任何 TURN 端口。
+      # TURN 中转端口（下面 3478 与 relay 范围共 4 行）：
+      # RTC 开且 TURN 开（默认）时必须保留，并放行路由器/防火墙，否则跨网中继不通。
+      # RTC_ENABLED=false 或 TURN_ENABLED=false 时容器内不监听 TURN，
+      # 可删除/注释这 4 行释放宿主机端口；不删也能启动，只是映射占着端口无监听。
+      # 重新开启 RTC/TURN 时须恢复这 4 行。UDP 优先，TCP 用于 UDP 被封的网络。
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      # TURN relay 端口范围：必须和 TURN_MIN_PORT/TURN_MAX_PORT 一致，否则中继数据回不来。
+      - "${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/udp"
+      - "${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/tcp"
+      # IPv6：默认 bridge 不发布 IPv6。TURN 建议直接用 host 网络的 docker-compose.ipv6.yml；
+      # 如果已给 Docker 开启 ipv6/ip6tables，再取消下面四行注释（端口需与上面一致；
+      # RTC/TURN 关时同样不要启用这四行）。
+      # - "[::]:3478:3478/udp"
+      # - "[::]:3478:3478/tcp"
+      # - "[::]:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/udp"
+      # - "[::]:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/tcp"
     volumes:
       - ./data:/data             # 持久化（群晖可改为 /volume1/docker/bbcast/data）
     environment:
@@ -31,19 +42,28 @@ services:
       # 日志等级：info（默认，只输出启动/握手/推送/错误）、debug（再输出每个请求的访问日志和设备操作日志）、warn、error。
       # 默认 info 就是为了不让请求日志把 docker logs 刷满、占内存拖慢服务；排查问题时临时改成 debug。
       - LOG_LEVEL=info
+      # 内存归还：Go 默认 MADV_FREE 归还闲置堆，页回收前仍计入 RSS，像常驻不回落；
+      # madvdontneed=1 让归还真正降 RSS。自设 GODEBUG 时保留 madvdontneed=1。
+      - GODEBUG=${GODEBUG:-madvdontneed=1}
+      # 可选：Go 软内存上限（如 384MiB）。默认不设：制品/预览内存已有硬上限，
+      # 设太低会在大文件中转时触发 GC 抖动；容器限内存时可按限额的 ~80% 设。
+      # - GOMEMLIMIT=384MiB
       - DIAG_LOG_LINES=${DIAG_LOG_LINES:-200}
       # 可信反向代理 IP/CIDR（逗号分隔）：留空自动信任私网/回环来源（如 Docker 网关）的 X-Forwarded-For 显示真实连接 IP；填了只信任配置命中的来源，none 只用连接地址。
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
       # 可选：预置客户端 APK 下载地址（普通直链 / GitHub Releases latest / 加速镜像直链）。
-      # 设备管理页“客户端升级”卡片会默认填入；也可以留空，在网页里临时输入。
-      - CLIENT_APK_URL=${CLIENT_APK_URL:-https://gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest}
+      # GitHub 加速地址（拼在 GitHub 链接前）：1 https://github.tbap.top/　2 https://cdn.gh-proxy.com/（默认）　3 https://gh-proxy.com/，用哪个自行替换前缀即可。
+      # 设备管理页“客户端下载”卡片会默认填入；也可以留空，在网页里临时输入。
+      - CLIENT_APK_URL=${CLIENT_APK_URL:-https://cdn.gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest}
       # 【跨网打洞必填】服务器公网 IPv4、IPv6 或 DDNS 域名。填了才会下发 turn: 地址；不填只下发 STUN，对称 NAT 会退回 WS。
       # 群晖在公网路由器后时，这里填路由器 WAN IP/WAN IPv6，并把 3478 UDP/TCP 与 relay 范围映射到本机。
       # 域名同时有 A/AAAA 时会自动启动 IPv4/IPv6 双栈监听；IPv6 建议使用 docker-compose.ipv6.yml 的 host 网络。
       - TURN_PUBLIC_IP=${TURN_PUBLIC_IP:-}
       - TURN_PORT=3478
-      # RTC 全局开关：false=WebRTC 信令/ICE/TURN 全不启用、不占 TURN 端口，实时画面走 WS 中继。
+      # RTC 全局开关：false=WebRTC 信令/ICE/TURN 全不启用、容器内不监听 TURN，实时画面走 WS 中继；
+      # 此时可删除/注释上方 TURN 4 行端口映射释放宿主机端口，改回 true 须恢复映射并放行。
       - RTC_ENABLED=${RTC_ENABLED:-true}
+      # TURN 中继开关：false=只关 TURN 中继（P2P 仍可用），同理可删除/注释上方 TURN 端口映射。
       - TURN_ENABLED=true
       - TURN_MIN_PORT=49160
       - TURN_MAX_PORT=49200

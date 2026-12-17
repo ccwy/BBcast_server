@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"bbcast/server/internal/store"
 )
@@ -344,5 +345,46 @@ func TestLegacyMixedMediaMigration(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(mediaDir, "unknown", "recordings", "旧录音.wav")); !os.IsNotExist(err) {
 		t.Fatal("migrated file not deleted via legacy id")
+	}
+}
+
+// 内存预览过期由 sweep 主动释放；额度占满后新预览走 tmp 不进内存。
+func TestMemPreviewSweepAndCap(t *testing.T) {
+	s := newTestStore(t)
+	big := bytes.Repeat([]byte("h"), 100000)
+	it, err := s.SaveSized("dev-1", "a.jpg", "photo", "gallery", "jpg", bytes.NewReader(big), int64(len(big)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 精确拷贝：cap 只许 size class 取整余量，不许 ReadAll 翻倍容量
+	if _, data, ok := s.GetMem(it.ID); !ok || cap(data) > len(data)+4096 {
+		t.Fatalf("内存预览应存在且 cap≈len，ok=%v cap=%d len=%d", ok, cap(data), len(data))
+	}
+	// 回拨过期后 sweep 释放
+	s.memMu.Lock()
+	m := s.mem[it.ID]
+	m.at = m.at.Add(-memPreviewTTL - time.Minute)
+	s.mem[it.ID] = m
+	s.memMu.Unlock()
+	if freed := s.sweepMemExpired(time.Now()); freed != int64(len(big)) {
+		t.Fatalf("sweep 应释放 %d 字节，实际 %d", len(big), freed)
+	}
+	if _, _, ok := s.GetMem(it.ID); ok {
+		t.Fatal("过期预览应已释放")
+	}
+	// 额度占满：已知大小超过可用额度直接落 tmp
+	s.memMu.Lock()
+	s.mem["m_fill"] = memItem{data: make([]byte, memPreviewCap), at: time.Now()}
+	s.memBytes = memPreviewCap
+	s.memMu.Unlock()
+	it2, err := s.SaveSized("dev-1", "b.jpg", "photo", "gallery", "jpg", strings.NewReader("world"), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(it2.ID, "m_") {
+		t.Fatal("额度占满时预览不应再进内存")
+	}
+	if _, full, ok := s.Get(it2.ID); !ok || !strings.Contains(full, "preview-") {
+		t.Fatalf("额度占满应落 tmp 预览，full=%s ok=%v", full, ok)
 	}
 }

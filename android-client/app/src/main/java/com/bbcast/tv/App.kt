@@ -1,12 +1,28 @@
 package com.bbcast.tv
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.os.Bundle
 
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
         ctx = this
+        // 已 started 的 Activity 数：推送安装时判断本应用是否有可见窗口。
+        // Android 10+ 后台直接 startActivity 会被 BAL 静默拦截（不抛异常），
+        // 无可见窗口时必须改走全屏通知拉起桥接页，不能靠 startActivity 返回判断。
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) { foregroundActivities++ }
+            override fun onActivityStopped(activity: Activity) {
+                foregroundActivities = (foregroundActivities - 1).coerceAtLeast(0)
+            }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
         Diag.init(this)
         // 各模块初始化互相隔离：单个数据文件损坏不能让整个客户端启动闪退循环
         for ((name, init) in listOf<Pair<String, () -> Unit>>(
@@ -26,5 +42,10 @@ class App : Application() {
         /** 按设备系统语言生成文字（日志、没有界面的代码）；系统语言变了它的资源也跟着变 */
         lateinit var ctx: Context
             private set
+
+        @Volatile var foregroundActivities = 0
+            private set
+
+        fun hasForegroundActivity(): Boolean = foregroundActivities > 0
     }
 }

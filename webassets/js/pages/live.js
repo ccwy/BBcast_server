@@ -67,11 +67,16 @@ const ctx = {
 };
 
 // ---------- 服务端 RTC 自检 ----------
-async function logServerRtcHealth() {
+// health 同时是前端传输策略的服务端门控来源：此前只打日志不门控，
+// 设备离线/未收到 state 帧 caps 时 RTC 已关闭仍能选 auto/rtc/p2p。
+async function logServerRtcHealth(log = true) {
   try {
     const r = await api('/api/rtc/health');
-    if (!r.ok) { diagEvent('[服务端] RTC 健康检查 HTTP ' + r.status); return; }
+    if (!r.ok) { if (log) diagEvent('[服务端] RTC 健康检查 HTTP ' + r.status); return; }
     const h = await r.json();
+    if (typeof h.rtcEnabled === 'boolean') applyServerRtcEnabled(h.rtcEnabled);
+    else if (h.status === 'disabled') applyServerRtcEnabled(false);
+    if (!log) return;
     const turn = h.turn || {};
     if (h.status === 'disabled' || h.rtcEnabled === false) {
       diagEvent('[服务端] RTC 已关闭（环境变量 RTC_ENABLED=false）· 实时画面走 WS 中继');
@@ -84,7 +89,7 @@ async function logServerRtcHealth() {
       diagEvent('[服务端] RTC ' + h.status + ' · ' + (turn.error || 'TURN 未完成自检'));
     }
   } catch (e) {
-    diagEvent('[服务端] RTC 健康检查失败：' + (e && e.message ? e.message : e));
+    if (log) diagEvent('[服务端] RTC 健康检查失败：' + (e && e.message ? e.message : e));
   }
 }
 
@@ -127,27 +132,37 @@ function setTransport(kind, detail) {
 
 function rtcWanted() { return transportMode !== 'ws'; }
 
-// 设备传输能力门控：服务端在 state 帧里下发 m.caps（"full"=全通道 / "ws"=仅 WS 中继）。
-// 仅 WS（wsonly 设备或服务端 RTC_ENABLED=false）：禁用 auto/rtc/p2p 并强制 ws 生效，
-// 但不覆盖用户持久化偏好；恢复 full 后回到用户选的策略。
+// 传输策略门控两个来源，任一判仅 WS 即禁用 auto/rtc/p2p：
+// 1) 服务端 RTC 全局开关（health/WS rtc_gate/state 的 rtcEnabled，离线也有效）；
+// 2) 设备 caps（state 帧 m.caps，wsonly 设备="ws"）。
+// 此前只靠 caps：设备离线/无设备/切设备后 state 帧未到时 caps 未知，
+// RTC 已关闭下拉仍可选择。两来源都未知时先禁用非 ws 选项，等 health/state
+// 任一到达再放行，避免未知窗口选到 RTC。强制 ws 只改生效值、不覆盖用户
+// 持久化偏好；恢复后回到用户选的策略。
 let deviceCaps = null;
-function applyTransportCaps(caps) {
-  caps = (caps === 'ws') ? 'ws' : 'full';
-  if (caps === deviceCaps) return;
-  deviceCaps = caps;
+let serverRtcEnabled = null;
+function transportWsOnly() { return serverRtcEnabled === false || deviceCaps === 'ws'; }
+function transportGateKnown() { return serverRtcEnabled !== null || deviceCaps !== null; }
+function renderTransportGate() {
   const sel = $('#transportMode');
-  const wsOnly = caps === 'ws';
+  const wsOnly = transportWsOnly();
+  const known = transportGateKnown();
   if (sel) {
-    for (const opt of sel.options) opt.disabled = wsOnly && opt.value !== 'ws';
+    for (const opt of sel.options) opt.disabled = opt.value !== 'ws' && (wsOnly || !known);
   }
   const effective = wsOnly ? 'ws' : userTransportMode;
-  if (effective !== transportMode) {
-    transportMode = effective;
-    if (sel) sel.value = effective;
-    if (state.livePlaying) applyTransportMode();
-  } else if (sel) {
-    sel.value = effective;
-  }
+  const changed = effective !== transportMode;
+  transportMode = effective;
+  if (sel) sel.value = effective;
+  if (changed && state.livePlaying) applyTransportMode();
+}
+function applyTransportCaps(caps) {
+  deviceCaps = (caps === 'ws') ? 'ws' : 'full';
+  renderTransportGate();
+}
+function applyServerRtcEnabled(enabled) {
+  serverRtcEnabled = !!enabled;
+  renderTransportGate();
 }
 
 /** 手动切换传输策略：auto=WebRTC 优先失败回退；rtc=只接受 WebRTC；ws=完全关闭 RTC。 */
@@ -831,12 +846,19 @@ function onMessage(m) {
     onBinary(u8);
     return;
   }
+  if (m.type === 'rtc_gate') {
+    // WS 连接建立时服务端先下发门控（离线/无 state 帧也到）：RTC 关立即禁用选项。
+    if (typeof m.rtcEnabled === 'boolean') applyServerRtcEnabled(m.rtcEnabled);
+    if (typeof m.caps === 'string' && m.caps) applyTransportCaps(m.caps);
+    return;
+  }
   if (m.type === 'state') {
     state.sdk = m.sdk || 0;
     state.accessibilityOn = !!m.accessibilityOn;
     if (m.transport && m.transport !== state.deviceTransport) {
       state.deviceTransport = m.transport;
     }
+    if (typeof m.rtcEnabled === 'boolean') applyServerRtcEnabled(m.rtcEnabled);
     if (typeof m.caps === 'string') applyTransportCaps(m.caps);
     state.capture = m.capture || 'none';
     if (state.capture === 'virtual' && !state.virtualMode && !state.virtualStopping) {
@@ -895,18 +917,12 @@ onDeviceChange(() => {
   resetDiag();
   state.sdk = 0; state.accessibilityOn = false; state.capture = 'none';
   state.virtualMode = false; state.virtualStopping = false; state.shotMode = false; state.livePlaying = false;
-  // 切设备重置 caps：旧设备 caps=ws 的强制仅 WS 不带到新设备；新设备 caps
-  // 未知（null）时 getIceServers 先问服务端配置（RTC 关回 503 判 disabled），
-  // state 帧到达后 applyTransportCaps 再按新设备能力门控。
+  // 切设备重置 caps：旧设备 caps=ws 的强制仅 WS 不带到新设备；但服务端
+  // RTC 全局开关不随设备重置——此前这里无条件放开全部选项，RTC 关闭时
+  // 切设备后又能选 rtc。统一走 renderTransportGate：服务端关仍禁用，
+  // 服务端开则恢复用户偏好，新设备 caps 到达后再按设备能力收紧。
   deviceCaps = null;
-  transportMode = userTransportMode;
-  {
-    const sel = $('#transportMode');
-    if (sel) {
-      for (const opt of sel.options) opt.disabled = false;
-      sel.value = transportMode;
-    }
-  }
+  renderTransportGate();
   renderCapture();
   renderVirtualToggle();
   rtc?.close();
@@ -987,17 +1003,24 @@ bindSideHeights();
 
 const transportSelect = $('#transportMode');
 if (transportSelect) {
-  transportSelect.value = transportMode;
+  // 门控未确定（health/state 未到）先禁用非 ws，确定后 renderTransportGate 放行/收紧。
+  renderTransportGate();
   transportSelect.onchange = () => {
     const next = transportSelect.value;
-    if (!['auto', 'rtc', 'p2p', 'ws'].includes(next)) return;
-    if (deviceCaps === 'ws' && next !== 'ws') return; // 仅 WS 设备不允许切到其它通道
+    if (!['auto', 'rtc', 'p2p', 'ws'].includes(next)) { renderTransportGate(); return; }
+    if (next !== 'ws' && (transportWsOnly() || !transportGateKnown())) {
+      renderTransportGate(); // RTC 关闭/门控未知不允许切到 RTC 通道，恢复生效值
+      return;
+    }
     userTransportMode = next;
     transportMode = next;
     try { localStorage.setItem('bbcast.transportMode', next); } catch (_) {}
     applyTransportMode();
   };
 }
+// 页面打开即拉一次服务端 RTC 开关门控（不等 WS onOpen/state 帧，离线也生效）；
+// WS 重连时 onOpen 再查并打日志，服务端改开关重启后自动恢复/禁用。
+void logServerRtcHealth(false);
 
 rtc = createRtc({
   sendSignal: m => { if (ws) ws.send(JSON.stringify(m)); },
@@ -1006,10 +1029,10 @@ rtc = createRtc({
   onVideo: (bytes, key) => onRtcVideo(bytes, key),
   onAudio: (data, sr, flags) => onAudioRtc(data, sr, flags),
   getIceServers: async () => {
-    // caps=ws（wsonly 设备/服务端 RTC 关闭）：本地直接判 disabled，
+    // caps=ws 或服务端 RTC 关闭：本地直接判 disabled，
     // 不请求 ICE 配置、更不让 rtc.js 回退第三方 STUN 建 PC。
-    if (deviceCaps === 'ws') {
-      const e = new Error('RTC 已关闭（caps=ws）');
+    if (transportWsOnly()) {
+      const e = new Error('RTC 已关闭（服务端开关/caps=ws）');
       e.rtcDisabled = true;
       throw e;
     }
@@ -1096,6 +1119,7 @@ window.addEventListener('pageshow', e => {
 });
 
 ws = createSocket({
+  page: 'live',
   onOpen(c) {
     state.online = true;
     renderStatus();

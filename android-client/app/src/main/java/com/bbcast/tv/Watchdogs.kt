@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 
 /**
- * 客户端看门狗开关：5 个看门狗逐个可开关，默认全部开启，本地持久化（重启保持），
+ * 客户端看门狗开关：8 个看门狗逐个可开关，默认全部开启，本地持久化（重启保持），
  * 入网/state 上报服务端落库，网页修改经 cfg 下发即时生效（数据库为真值）。
  * 服务端下载停滞看门狗不在内：它在服务端进程、与设备无关，不随设备下发。
  */
@@ -14,8 +14,24 @@ object Watchdogs {
     const val HANDSHAKE = "handshake"       // 握手：15 秒未验签判失败重连
     const val AUDIO = "audio"               // 音频输出：2 秒无音频释放扬声器
     const val ACCESSIBILITY = "accessibility" // 无障碍自恢复：30 秒检查被关写回
+    const val USB_DEBUG = "usbDebug"        // USB 调试自恢复：被关写回 ADB_ENABLED，未授权周期补授权
+    const val SCREEN_AUTO = "screenAuto"    // 屏幕采集自动化：开机/覆盖升级自动拉起授权，无障碍自动确认并回桌面
+    const val SILENT_INSTALL = "silentInstall" // ADB/无障碍静默安装：ADB 静默装包，无障碍自动点安装确认
 
-    val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY)
+    val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY, USB_DEBUG, SCREEN_AUTO, SILENT_INSTALL)
+
+    /** 诊断日志中文名（英文键分不清哪个是哪个）；未知键原样。 */
+    private fun nameOf(key: String): String = when (key) {
+        KEEP_ALIVE -> "保活"
+        FRAME -> "收帧"
+        HANDSHAKE -> "握手"
+        AUDIO -> "音频输出"
+        ACCESSIBILITY -> "无障碍自恢复"
+        USB_DEBUG -> "USB调试"
+        SCREEN_AUTO -> "屏幕采集自动化"
+        SILENT_INSTALL -> "ADB/无障碍静默安装"
+        else -> key
+    }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
 
@@ -42,7 +58,7 @@ object Watchdogs {
             val want = data.optBoolean(k, true)
             if (p.getBoolean("wd_$k", true) != want) {
                 ed.putBoolean("wd_$k", want)
-                changed.add("$k=${if (want) "开" else "关"}")
+                changed.add("${nameOf(k)}=${if (want) "开" else "关"}")
             }
         }
         if (changed.isEmpty()) return false
@@ -60,8 +76,12 @@ object Watchdogs {
             BootJobService.cancel(ctx)
         }
         // 网页把无障碍自恢复由关拨开=明确想恢复，清掉手动关闭标记（握手重放同值不触发）
-        if (changed.contains("$ACCESSIBILITY=开")) AgentService.clearA11yUserOff(ctx)
+        if (changed.contains("${nameOf(ACCESSIBILITY)}=开")) AgentService.clearA11yUserOff(ctx)
         AudioPlayer.setWatchdogEnabled(enabled(ctx, AUDIO))
+        // 屏幕采集自动化刚关：立即解除已武装的自动点击，不等当前弹窗走完
+        if (!enabled(ctx, SCREEN_AUTO)) BbAccessibilityService.disarmScreenConsentAutoClick()
+        // 静默安装刚关：立即解除已武装的安装自动点击，当前弹窗改手动确认
+        if (!enabled(ctx, SILENT_INSTALL)) BbAccessibilityService.disarmInstallAutoClick()
         Diag.log("[设置] 看门狗开关已更新：${changed.joinToString("、")}")
         return true
     }

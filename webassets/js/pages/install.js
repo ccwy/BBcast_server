@@ -9,6 +9,7 @@ mountNav('install');
 initPush();
 
 const sock = createSocket({
+  page: 'install',
   onMessage(m) { if (m && m.type === 'state') applyPushState(m); },
 });
 

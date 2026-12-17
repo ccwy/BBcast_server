@@ -18,10 +18,13 @@ func NewSignalingPipeline(enabled bool) *SignalingPipeline {
 	return &SignalingPipeline{enabled: enabled}
 }
 
-func (p *SignalingPipeline) Name() string    { return "signaling" }
-func (p *SignalingPipeline) Enabled() bool   { return p.enabled }
-func (p *SignalingPipeline) Start() error    { log.Printf("[传输] 信令管道已就绪（JSON 文本帧）"); return nil }
-func (p *SignalingPipeline) Stop() error     { log.Printf("[传输] 信令管道已停止"); return nil }
+func (p *SignalingPipeline) Name() string  { return "signaling" }
+func (p *SignalingPipeline) Enabled() bool { return p.enabled }
+func (p *SignalingPipeline) Start() error {
+	log.Printf("[传输] 信令管道已就绪（JSON 文本帧）")
+	return nil
+}
+func (p *SignalingPipeline) Stop() error { log.Printf("[传输] 信令管道已停止"); return nil }
 
 // MediaPipeline 管理 WebSocket 二进制媒体帧通道。
 //
@@ -37,10 +40,13 @@ func NewMediaPipeline(enabled bool) *MediaPipeline {
 	return &MediaPipeline{enabled: enabled}
 }
 
-func (p *MediaPipeline) Name() string    { return "media" }
-func (p *MediaPipeline) Enabled() bool   { return p.enabled }
-func (p *MediaPipeline) Start() error    { log.Printf("[传输] 媒体管道已就绪（WSS 二进制帧）"); return nil }
-func (p *MediaPipeline) Stop() error     { log.Printf("[传输] 媒体管道已停止"); return nil }
+func (p *MediaPipeline) Name() string  { return "media" }
+func (p *MediaPipeline) Enabled() bool { return p.enabled }
+func (p *MediaPipeline) Start() error {
+	log.Printf("[传输] 媒体管道已就绪（WSS 二进制帧）")
+	return nil
+}
+func (p *MediaPipeline) Stop() error { log.Printf("[传输] 媒体管道已停止"); return nil }
 
 // FilePipeline 管理 HTTP 二进制文件传输通道。
 //
@@ -56,10 +62,13 @@ func NewFilePipeline(enabled bool) *FilePipeline {
 	return &FilePipeline{enabled: enabled}
 }
 
-func (p *FilePipeline) Name() string    { return "file" }
-func (p *FilePipeline) Enabled() bool   { return p.enabled }
-func (p *FilePipeline) Start() error    { log.Printf("[传输] 文件管道已就绪（HTTP 二进制 body）"); return nil }
-func (p *FilePipeline) Stop() error     { log.Printf("[传输] 文件管道已停止"); return nil }
+func (p *FilePipeline) Name() string  { return "file" }
+func (p *FilePipeline) Enabled() bool { return p.enabled }
+func (p *FilePipeline) Start() error {
+	log.Printf("[传输] 文件管道已就绪（HTTP 二进制 body）")
+	return nil
+}
+func (p *FilePipeline) Stop() error { log.Printf("[传输] 文件管道已停止"); return nil }
 
 // WebRTCPipeline 管理 WebRTC 中继通道。
 //
@@ -75,7 +84,10 @@ func NewWebRTCPipeline(enabled bool) *WebRTCPipeline {
 	return &WebRTCPipeline{enabled: enabled}
 }
 
-func (p *WebRTCPipeline) Name() string    { return "webrtc" }
-func (p *WebRTCPipeline) Enabled() bool   { return p.enabled }
-func (p *WebRTCPipeline) Start() error    { log.Printf("[传输] WebRTC 管道已就绪（P2P + WSS 信令）"); return nil }
-func (p *WebRTCPipeline) Stop() error     { log.Printf("[传输] WebRTC 管道已停止"); return nil }
+func (p *WebRTCPipeline) Name() string  { return "webrtc" }
+func (p *WebRTCPipeline) Enabled() bool { return p.enabled }
+func (p *WebRTCPipeline) Start() error {
+	log.Printf("[传输] WebRTC 管道已就绪（P2P + WSS 信令）")
+	return nil
+}
+func (p *WebRTCPipeline) Stop() error { log.Printf("[传输] WebRTC 管道已停止"); return nil }

@@ -38,18 +38,44 @@ class BootReceiver : BroadcastReceiver() {
             Diag.log("收到 ${intent.action}，但保活看门狗已关闭，不自动拉起 Agent")
             return
         }
-        // 开机自启受开关控制；应用被覆盖安装后的自恢复不受影响，避免升级后设备掉线
-        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED && !AutoStart.enabled(ctx)) {
+        // 开机自启受开关控制；覆盖安装自恢复与保活看门狗闹钟不受影响——
+        // 看门狗归保活开关管，开机自启关时被杀仍要能拉回，避免设备掉线
+        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED &&
+            intent.action != KeepAlive.ACTION_WATCHDOG && !AutoStart.enabled(ctx)) {
             Diag.log("收到 ${intent.action}，但开机自启已关闭，跳过")
             return
         }
         Diag.log("收到 ${intent.action}，启动网页服务")
+        // 开机/覆盖升级后屏幕采集授权随进程消失。任务必须交给 Agent 常驻服务：
+        // BroadcastReceiver 的生命周期在 onReceive 返回后即结束，Handler 延时任务
+        // 可能随进程回收丢失；且开机瞬间无障碍常尚未绑定，按当时状态判断会静默跳过。
+        // 看门狗闹钟也走本接收器（每 15 分钟），不得误当开机反复弹授权
+        val source = when (intent.action) {
+            Intent.ACTION_MY_PACKAGE_REPLACED -> "覆盖升级"
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_LOCKED_BOOT_COMPLETED,
+            "android.intent.action.QUICKBOOT_POWERON", "com.htc.intent.action.QUICKBOOT_POWERON" -> "开机"
+            Intent.ACTION_USER_PRESENT -> "开机解锁"
+            else -> null
+        }
+        // 开机类来源只在开机窗口内带标记：USER_PRESENT 每次解锁都来，
+        // 日常解锁不算开机自启，不自动弹采集授权（也不刷跳过日志）。
+        // 覆盖升级是显式事件，不受窗口限。
+        val consentSource = source?.takeIf {
+            it == "覆盖升级" || android.os.SystemClock.elapsedRealtime() <= 20 * 60_000L
+        }
         val svc = Intent(ctx, AgentService::class.java)
+        if (consentSource != null) svc.putExtra(AgentService.EXTRA_SCREEN_CONSENT_SOURCE, consentSource)
+        var started = false
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(svc) else ctx.startService(svc)
+            started = true
         } catch (e: Exception) {
             Diag.log("拉起 Agent 服务失败：${e.javaClass.simpleName} ${e.message}")
+            // 后台启动前台服务被拦（无障碍绑定/持久化任务等非豁免路径）时，
+            // 排精确闹钟再拉：精确闹钟触发本身是豁免情形，60 秒后重试
+            KeepAlive.scheduleRevive(ctx, 60_000L)
         }
+        if (started && consentSource != null) Diag.log("[权限] $consentSource 屏幕采集授权任务已交给 Agent 等待无障碍绑定")
         // 重置周期看门狗，形成「被杀→闹钟→拉起→再布防」的自维持保活循环
         KeepAlive.scheduleWatchdog(ctx)
     }

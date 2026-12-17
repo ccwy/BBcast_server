@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.graphics.Color
@@ -38,6 +39,10 @@ class MainActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
     private val MP_REQ = 1001
+    /** 本次屏幕采集授权是否自动触发（开机自启/覆盖升级/服务端触发：
+     *  无障碍自动确认+成功回桌面）；手动点击为 false，只弹框手动确认、
+     *  成功后留在客户端页面。 */
+    private var screenConsentAutoConfirm = false
     private val CAM_REQ = 1004
     private val PERM_REQ = 1005
     private val CERT_REQ = 1006
@@ -316,8 +321,30 @@ class MainActivity : Activity() {
             else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
     }
 
-    /** 通知读取直达监听详情设置，失败退通知使用权列表。 */
+    /**
+     * 通知读取：Android 13+ 侧载应用开关会被受限设置置灰，未授权时先说明解锁路径，
+     * 可直达应用详情点右上角菜单「允许受限设置」，再回通知使用权开启；已授权/低版本直达。
+     */
     private fun openNotifyReadSettings() {
+        if (Build.VERSION.SDK_INT >= 33 && !NotifyStore.listenerOn(this)) {
+            Diag.log("[权限] 通知读取未授权，提示受限设置解锁路径")
+            BbTheme.dialog(this)
+                .setTitle(R.string.perm_notify_read)
+                .setMessage(R.string.perm_notify_read_restricted_msg)
+                .setPositiveButton(R.string.btn_open_app_details) { _, _ ->
+                    try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+                    catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+                }
+                .setNeutralButton(R.string.btn_open_notify_access) { _, _ -> openNotifyListenerSettings() }
+                .setNegativeButton(R.string.btn_got_it, null)
+                .show()
+            return
+        }
+        openNotifyListenerSettings()
+    }
+
+    /** 通知读取直达监听详情设置，失败退通知使用权列表。 */
+    private fun openNotifyListenerSettings() {
         Diag.log("[权限] 打开通知使用权设置")
         try {
             startActivity(Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS").apply {
@@ -327,6 +354,48 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
             catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        }
+    }
+
+    /** 全屏通知（Android 14+ 特殊访问）授权页：后台推送安装确认靠它弹出。 */
+    private fun openFullScreenIntentSettings() {
+        Diag.log("[权限] 打开全屏通知授权")
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                Uri.parse("package:$packageName")))
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+            catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        }
+    }
+
+    /** 显示在其他应用上层授权页：授予后后台推送安装确认可直接弹出。 */
+    private fun openOverlaySettings() {
+        val uri = Uri.parse("package:$packageName")
+        // Android 11+ 公开 intent 忽略 package URI，系统强制先进应用列表（防恶意应用诱导授权）。
+        // 先试系统内部的本应用页 action（多数 ROM 要求系统权限会抛 SecurityException）；
+        // 不行再走公开 intent，并武装无障碍在列表里自动点进本应用开关页（只导航，不替用户开开关）。
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                startActivity(Intent("android.settings.MANAGE_APP_OVERLAY_PERMISSION", uri))
+                Diag.log("[权限] 打开悬浮窗授权（直达本应用页）")
+                return
+            } catch (_: Exception) {
+                // 落到公开 intent + 无障碍自动进入
+            }
+        }
+        BbAccessibilityService.armOverlaySettingsAutoClick()
+        Diag.log(if (BbAccessibilityService.instance != null)
+            "[权限] 打开悬浮窗授权（列表页，无障碍自动进入本应用页）"
+        else "[权限] 打开悬浮窗授权（列表页，请选择本应用）")
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, uri))
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) }
+            catch (_: Exception) {
+                BbAccessibilityService.disarmOverlaySettingsAutoClick()
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
         }
     }
 
@@ -359,6 +428,8 @@ class MainActivity : Activity() {
                 Diag.log("[权限] 打开安装未知来源设置")
                 startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             }
+            "full_screen_intent" -> openFullScreenIntentSettings()
+            "overlay" -> openOverlaySettings()
             "accessibility" -> openAccessibilitySettings()
             "screenshot" -> {
                 if (Build.VERSION.SDK_INT >= 30) {
@@ -369,8 +440,18 @@ class MainActivity : Activity() {
                     authorizeAdb()
                 }
             }
-            "screen" -> launchScreenShare()
+            // 自动确认标记由开机/覆盖升级任务或服务端触发经 Perms 传入；手动点击不带标记
+            "screen" -> launchScreenShare(autoConfirmRequested = intent.getBooleanExtra("screen_consent_auto", false))
             "adb" -> authorizeAdb()
+            "wireless_debug" -> {
+                Diag.log("[权限] 打开无线调试配对")
+                WirelessPairUi.show(this) { render() }
+            }
+            "virtual_screen" -> {
+                Diag.log("[权限] 虚拟屏需要 ADB 授权，发起授权")
+                authorizeAdb()
+            }
+            "root" -> requestRoot()
             "unused_app" -> openUnusedAppSettings()
             "sensitive_notify" -> openSensitiveNotifySettings()
             else -> Diag.log("[权限] 未知的网页授权项：$id")
@@ -384,7 +465,7 @@ class MainActivity : Activity() {
     private fun openUnusedAppSettings() {
         if (Perms.unusedAppDisabled(this)) { render(); return }
         if (Adb.isAuthorized(this)) {
-            thread { Perms.ensureUnusedAppDisabled(this); runOnUiThread { if (!isFinishing && !isDestroyed) render() } }
+            thread { Perms.ensureUnusedAppDisabled(this, force = true); runOnUiThread { if (!isFinishing && !isDestroyed) render() } }
             return
         }
         Diag.log("[权限] 打开暂停闲置应用活动设置")
@@ -424,6 +505,26 @@ class MainActivity : Activity() {
      * noteManualOff=true 才是无障碍入口本身，进手动关判定窗；截图等借道入口传 false。
      */
     private fun openAccessibilitySettings(noteManualOff: Boolean = true) {
+        // Android 13+ 侧载应用无障碍开关同通知读取会被受限设置置灰，未开启时先说明解锁路径；
+        // 只在真正打开无障碍设置页时进手动关判定窗，弹说明/去应用详情不进。
+        if (Build.VERSION.SDK_INT >= 33 && !Setup.accessibilityOn(this)) {
+            Diag.log("[权限] 无障碍未开启，提示受限设置解锁路径")
+            BbTheme.dialog(this)
+                .setTitle(R.string.perm_accessibility)
+                .setMessage(R.string.perm_accessibility_restricted_msg)
+                .setPositiveButton(R.string.btn_open_app_details) { _, _ ->
+                    try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+                    catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+                }
+                .setNeutralButton(R.string.btn_open_accessibility) { _, _ -> openAccessibilitySettingsPage(noteManualOff) }
+                .setNegativeButton(R.string.btn_got_it, null)
+                .show()
+            return
+        }
+        openAccessibilitySettingsPage(noteManualOff)
+    }
+
+    private fun openAccessibilitySettingsPage(noteManualOff: Boolean) {
         if (noteManualOff) AgentService.noteA11ySettingsOpened(this)
         Diag.log("[权限] 打开无障碍服务详情设置")
         if (!AccessibilitySettingsDetail.open(this)) {
@@ -451,14 +552,41 @@ class MainActivity : Activity() {
         permissionFromIntent(intent)
     }
 
-    private fun launchScreenShare() {
-        Diag.log("[权限] 请求屏幕共享授权")
-        val mpm = getSystemService(MediaProjectionManager::class.java)
-        startActivityForResult(mpm.createScreenCaptureIntent(), MP_REQ)
+    private fun launchScreenShare(autoConfirmRequested: Boolean = false) {
+        if (ScreenCaptureService.running) { render(); return }
+        // 看门狗关=不自动确认也不自动回桌面（服务端触发的显式请求仍弹框手动确认）；
+        // 这里做最后一道门控，覆盖排队期间开关被关、旧 Intent 残留等竞态。
+        val autoConfirm = autoConfirmRequested && Watchdogs.enabled(this, Watchdogs.SCREEN_AUTO)
+        screenConsentAutoConfirm = autoConfirm
+        Diag.log("[权限] 请求屏幕共享授权" +
+            if (autoConfirm) "（自动触发，无障碍自动确认）" else "（手动确认）")
+        // 无障碍自动检测只限开机自启、应用自身覆盖升级与服务端触发：
+        // 手动打开应用点屏幕采集不武装，并清掉可能残留的旧武装窗口，
+        // 避免手动弹窗被上一轮自动任务顺带点掉。
+        if (autoConfirm) BbAccessibilityService.armScreenConsentAutoClick()
+        else BbAccessibilityService.disarmScreenConsentAutoClick()
+        try {
+            val mpm = getSystemService(MediaProjectionManager::class.java)
+            // 安卓 14+ 弹窗可选单应用共享：显式请求默认显示器（整个屏幕），
+            // 否则默认档若落在单应用，授权回桌面后画面只剩 BB Cast 自身。
+            // MediaProjectionConfig 是 API 34 新增，低版本保持原无参调用。
+            val intent = if (Build.VERSION.SDK_INT >= 34) {
+                mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else {
+                mpm.createScreenCaptureIntent()
+            }
+            startActivityForResult(intent, MP_REQ)
+        } catch (e: Exception) {
+            // 拉起失败立即解除武装，不留 20 秒误点窗口
+            BbAccessibilityService.disarmScreenConsentAutoClick()
+            screenConsentAutoConfirm = false
+            Diag.log("[权限] 拉起屏幕共享授权失败：${e.javaClass.simpleName}: ${e.message}")
+        }
     }
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        NotifyStore.onActivityDestroyed(this)
         Diag.log("[界面] onDestroy")
         super.onDestroy()
     }
@@ -562,6 +690,9 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode == MP_REQ) {
+            BbAccessibilityService.disarmScreenConsentAutoClick()
+            val autoConfirm = screenConsentAutoConfirm
+            screenConsentAutoConfirm = false
             if (resultCode == Activity.RESULT_OK && data != null) {
                 Diag.log("[权限] 屏幕共享授权成功，启动采集服务")
                 val i = Intent(this, ScreenCaptureService::class.java).apply {
@@ -570,6 +701,17 @@ class MainActivity : Activity() {
                 }
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
+                    // 授权成功自动返回桌面只限自动触发（开机/升级/服务端）：
+                    // 不留在客户端页面。手动触发成功后留在页面看已授权状态。
+                    // 延时等采集服务 onStartCommand 在前台执行完（Android 14 mediaProjection
+                    // 前台服务要求），再把任务退到后台；moveTaskToBack 不销毁页面，
+                    // 回桌面后采集授权保留在 ScreenCaptureService。
+                    if (autoConfirm) window.decorView.postDelayed({
+                        if (!isFinishing && !isDestroyed) {
+                            Diag.log("[权限] 屏幕采集授权成功，自动返回桌面")
+                            moveTaskToBack(true)
+                        }
+                    }, 500)
                 } catch (e: Exception) {
                     // Android 14 在后台启动 mediaProjection 前台服务会被拒绝，记录原因而不是直接崩溃
                     Diag.log("[权限] 启动屏幕采集服务失败：${e.javaClass.simpleName}: ${e.message}")
@@ -654,8 +796,9 @@ class MainActivity : Activity() {
         val storageOk = if (Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager()
             else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         val granted = { p: String -> checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED }
-        data class SmallPerm(val labelRes: Int, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null, val action: (() -> Unit)? = null)
-        val canInstall = packageManager.canRequestPackageInstalls()
+        data class SmallPerm(val labelRes: Int, val perms: Array<String>, val ok: Boolean, val special: (() -> Unit)? = null, val action: (() -> Unit)? = null, val logAction: Boolean = true)
+        // canRequestPackageInstalls 是 Android 8+ API，低版本调用会崩；低版本无此开关项
+        val canInstall = Perms.installGranted(this)
         val installAction: () -> Unit = {
             Diag.log("[权限] 打开安装未知来源设置")
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
@@ -665,9 +808,10 @@ class MainActivity : Activity() {
         small.add(SmallPerm(R.string.perm_accessibility_service, emptyArray(), Setup.accessibilityOn(this), action = {
             openAccessibilitySettings()
         }))
-        // USB 调试：状态决定点击动作，未开启时跳开发者选项并高亮“USB 调试”项
+        // USB 调试：只看 USB 通道状态（usbAuth），无线已授权不能让它显示
+        // USB 已授权；未开启时跳开发者选项并高亮“USB 调试”项
         run {
-            val auth = Adb.status(this).auth
+            val auth = Adb.usbAuth(this)
             val (label, ok, act) = when (auth) {
                 Adb.Auth.AUTHORIZED -> Triple(R.string.usb_authorized, true, { DevSettings.openUsbDebugging(this); Unit })
                 Adb.Auth.DISABLED -> Triple(R.string.usb_off, false, {
@@ -675,20 +819,22 @@ class MainActivity : Activity() {
                     DevSettings.openUsbDebugging(this); Unit
                 })
                 Adb.Auth.PORT_CLOSED -> Triple(R.string.usb_port_closed, false, { showAdbPortHelp() })
-                else -> Triple(R.string.usb_unauthorized, false, { authorizeAdb() })
+                else -> Triple(R.string.usb_unauthorized, false, { authorizeAdb(usbOnly = true) })
             }
             small.add(SmallPerm(label, emptyArray(), ok, action = act))
         }
         // 无线调试（Android 12+）：小开关，点击进配对引导
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val paired = WirelessAdb.isPaired(this)
+            val enabled = WirelessAdb.isWirelessDebuggingEnabled(this)
             val label = when {
+                !enabled -> R.string.wireless_off
                 !WirelessAdb.hasWifi(this) -> R.string.wireless_no_wifi
-                !WirelessAdb.isWirelessDebuggingEnabled(this) -> R.string.wireless_off
                 paired -> R.string.wireless_paired
                 else -> R.string.wireless_unpaired
             }
-            small.add(SmallPerm(label, emptyArray(), paired || Adb.isWireless(this),
+            // 已配对只是授权记录，不代表当前开关开着；开关关时小开关必须显示关闭态。
+            small.add(SmallPerm(label, emptyArray(), enabled && (paired || Adb.isWireless(this)),
                 action = { WirelessPairUi.show(this) { render() } }))
         }
         // 虚拟屏（Android 10+）：运行中点击关闭，已就绪/未授权点击看说明
@@ -703,6 +849,9 @@ class MainActivity : Activity() {
                 else VirtualScreenUi.show(this) { render() }
             }))
         }
+        // Root：已授权亮；未授权点击请求 su 授权（无 su 明确弹窗提示未 root）
+        small.add(SmallPerm(R.string.perm_root, emptyArray(), Root.isGranted(this),
+            action = { requestRoot() }, logAction = false))
         // 电池优化白名单：保活关键项，未加入时点击申请
         small.add(SmallPerm(R.string.perm_battery, emptyArray(),
             KeepAlive.isIgnoringBatteryOptimizations(this),
@@ -712,14 +861,26 @@ class MainActivity : Activity() {
             small.add(SmallPerm(R.string.perm_unused_app, emptyArray(),
                 Perms.unusedAppDisabled(this), action = { openUnusedAppSettings() }))
         }
+        // 全屏通知（Android 14+）：后台推送安装确认的弹出通道，点击跳特殊访问设置
+        if (Build.VERSION.SDK_INT >= 34) {
+            small.add(SmallPerm(R.string.perm_full_screen_intent, emptyArray(),
+                Perms.fullScreenIntentGranted(this), action = { openFullScreenIntentSettings() }))
+        }
+        // 悬浮窗（Android 10+）：授予后后台安装确认直接弹出，不再只是横幅通知
+        if (Build.VERSION.SDK_INT >= 29) {
+            small.add(SmallPerm(R.string.perm_overlay, emptyArray(),
+                Perms.overlayGranted(this), action = { openOverlaySettings() }))
+        }
         // 敏感通知读取（Android 15+）：点击有 ADB 自动授予、无 ADB 弹说明跳通知设置
         if (Build.VERSION.SDK_INT >= 35) {
             small.add(SmallPerm(R.string.perm_sensitive_notify, emptyArray(),
                 Perms.sensitiveNotifyGranted(this), action = { openSensitiveNotifySettings() }))
         }
+        // 安装权限（Android 8+ 按应用未知来源开关）和下面的单个小权限放同一组
+        if (Build.VERSION.SDK_INT >= 26) {
+            small.add(SmallPerm(R.string.perm_install, emptyArray(), canInstall, installAction))
+        }
         small.addAll(listOf(
-            // 安装权限和下面的单个小权限放同一组，避免在大权限区单独占一行
-            SmallPerm(R.string.perm_install, emptyArray(), canInstall, installAction),
             SmallPerm(R.string.perm_camera, emptyArray(), granted(Manifest.permission.CAMERA), action = { requestCameraPerm() }),
             SmallPerm(R.string.perm_mic, emptyArray(), granted(Manifest.permission.RECORD_AUDIO), action = { requestMicPerm() }),
             // 定位含后台：Android 10+ 始终允许必须跳应用设置选；低版本随定位权限
@@ -766,7 +927,7 @@ class MainActivity : Activity() {
             }
             sw.setOnCheckedChangeListener { _, checked ->
                 if (sp.action != null) {
-                    Diag.log("[权限] ${Lang.log(Msg(sp.labelRes))}：打开")
+                    if (sp.logAction) Diag.log("[权限] ${Lang.log(Msg(sp.labelRes))}：打开")
                     sp.action.invoke()
                     render()
                     return@setOnCheckedChangeListener
@@ -791,13 +952,41 @@ class MainActivity : Activity() {
         permContainer.addView(grid)
     }
 
-    private fun authorizeAdb() {
+    /**
+     * 点击 Root 开关：无 su 明确提示设备未 root；有 su 执行 su -c id，
+     * 由 Magisk/KernelSU 等管理器弹出授权申请。结果也给 Toast 反馈，
+     * 不能只记诊断日志让用户以为点击没反应。
+     */
+    private fun requestRoot() {
+        if (!Root.suPresent(force = true)) {
+            Diag.log("[权限] Root 权限：设备无 Root（未检测到 su）")
+            Toast.makeText(this, R.string.root_no_su_toast, Toast.LENGTH_LONG).show()
+            render()
+            return
+        }
+        Diag.log("[权限] 请求 Root 授权")
+        Root.request(this) {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val msg = when (Root.state(this)) {
+                    Root.State.GRANTED -> R.string.root_granted_toast
+                    Root.State.DENIED -> R.string.root_denied_toast
+                    Root.State.NO_SU -> R.string.root_no_su_toast
+                    Root.State.UNVERIFIED -> R.string.root_unverified_toast
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                render()
+            }
+        }
+    }
+
+    private fun authorizeAdb(usbOnly: Boolean = false) {
         Toast.makeText(this, R.string.adb_auth_running, Toast.LENGTH_LONG).show()
         val app = this
         thread {
             var logMsg = ""
             val msg = try {
-                Adb.authorize(app)
+                if (usbOnly) Adb.authorizeUsb(app) else Adb.authorize(app)
                 app.getString(R.string.adb_auth_ok)
             } catch (e: KeyFailed) {
                 logMsg = e.message ?: ""

@@ -1,5 +1,5 @@
 // 相册页：展示设备相册里的图片与视频；图片用缩略图查看，视频按需抓取到服务端后用通用播放器播放。
-import { $, fmtSize, fmtSpeed, createSpeedTracker } from '../core/dom.js';
+import { $, esc, fmtSize, fmtSpeed, createSpeedTracker } from '../core/dom.js';
 import { streamDownload, downloadProgressText } from '../core/download.js';
 import { getData, postData, friendlyError, permGrantedAny } from '../core/remote.js';
 import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
@@ -148,7 +148,7 @@ async function loadThumbs(list) {
 // 设备端解码失败曾误报“文件不存在”；网格缩略图仍走 thumb。
 function openLightbox(src, kind, name, onClose, onNoPicture) {
   const lb = window.GLightbox({
-    elements: [{ href: src, type: kind, title: name || '' }],
+    elements: [{ href: src, type: kind, title: esc(name || '') }], // GLightbox 以 innerHTML 渲染 title，设备文件名必须转义
     autoplayVideos: true,
     loop: false,
     // 默认 videosWidth 960px 大屏上窗口偏小；按视口宽放大，高度超限时库的

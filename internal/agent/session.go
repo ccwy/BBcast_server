@@ -47,6 +47,14 @@ type Server struct {
 	DiagLogLines int
 	// OnNotifyClosed 客户端弹窗被用户关闭时回调（deviceID, 通知 id），供服务端标记已发送记录。
 	OnNotifyClosed func(deviceID, id string)
+	// OnPushTerminal 设备回报推送终态（INSTALLED/FAILED/CANCELED）且
+	// 已落库后回调（pushID），供 httpserver 定内存制品释放时机：
+	// 成功立即落 tmp、失败保留 10 分钟。回调须快（落盘异步在制品层）。
+	OnPushTerminal func(pushID string)
+	// ArtifactAvailable 判定推送制品本体是否还在（内存/tmp/持久目录），
+	// 供 BuildBrowserState 下发 artifactAvailable：服务端重启后内存与
+	// tmp 包丢失，网页据此隐藏「重新推送」（点了也下不到包）。
+	ArtifactAvailable func(artifactID string) bool
 	// OnDeviceOnline 设备握手上线后回调（deviceID），供推送离线期间的待发通知等；
 	// 在独立 goroutine 调用，回调内等设备响应不会堵住本会话读循环。
 	OnDeviceOnline func(deviceID string)
@@ -72,8 +80,10 @@ type Server struct {
 	// cfgLocks 每设备 cfg 下发串行锁：握手 cfg 与管理员改开关后的 cfg
 	// 都在锁内「重读 DB 最新期望 + 入队」，队列顺序与期望新旧一致，
 	// 旧快照不会后入队覆盖新值（Pending 卡死竞态根除，见 SendDeviceCfg）。
+	// 引用计数：无持有/等待者即删条目，删掉的设备不永久留一把锁在表里；
+	// 直接删条目会让并发取锁者拿到两把不同的锁，必须等 refs 归零。
 	cfgMu    sync.Mutex
-	cfgLocks map[string]*sync.Mutex
+	cfgLocks map[string]*cfgLockEntry
 
 	// cfgRetries 每设备至多一个待重试 cfg（入队超时后退避重发，见
 	// scheduleCfgRetryLocked）；cfgRetryMu 只护本表，锁序恒为
@@ -135,27 +145,43 @@ func (s *Server) cfgDelays() []time.Duration {
 	return defaultCfgRetryDelays
 }
 
-// cfgLock 取（懒建）某设备的 cfg 下发锁。
-func (s *Server) cfgLock(deviceID string) *sync.Mutex {
+type cfgLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockCfg 取得某设备的 cfg 下发锁并返回释放函数。refs 在 cfgMu
+// 下增减：等待者先登记 refs 再等 mu，释放者 refs 归零才删条目，
+// 保证同一时刻同设备只有一个锁对象在用。
+func (s *Server) lockCfg(deviceID string) (unlock func()) {
 	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
 	if s.cfgLocks == nil {
-		s.cfgLocks = make(map[string]*sync.Mutex)
+		s.cfgLocks = make(map[string]*cfgLockEntry)
 	}
-	m, ok := s.cfgLocks[deviceID]
+	e, ok := s.cfgLocks[deviceID]
 	if !ok {
-		m = &sync.Mutex{}
-		s.cfgLocks[deviceID] = m
+		e = &cfgLockEntry{}
+		s.cfgLocks[deviceID] = e
 	}
-	return m
+	e.refs++
+	s.cfgMu.Unlock()
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		s.cfgMu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(s.cfgLocks, deviceID)
+		}
+		s.cfgMu.Unlock()
+	}
 }
 
 // WithCfgLock 在设备 cfg 锁内执行 fn：改名等「写期望 + 下发指令」需与
 // 握手 cfg 的「读期望 + 入队」互斥时用（fn 内不得等待设备响应）。
 func (s *Server) WithCfgLock(deviceID string, fn func()) {
-	m := s.cfgLock(deviceID)
-	m.Lock()
-	defer m.Unlock()
+	unlock := s.lockCfg(deviceID)
+	defer unlock()
 	fn()
 }
 
@@ -170,9 +196,8 @@ func (s *Server) WithCfgLock(deviceID string, fn func()) {
 // 确认才清除待确认（入队≠送达，超时重发）；离线保留 force 待
 // 重连握手合并下发，不再丢失。
 func (s *Server) SendDeviceCfg(deviceID string, extra map[string]any) bool {
-	m := s.cfgLock(deviceID)
-	m.Lock()
-	defer m.Unlock()
+	unlock := s.lockCfg(deviceID)
+	defer unlock()
 	return s.deliverCfgLocked(deviceID, extra) == cfgSent
 }
 
@@ -382,9 +407,8 @@ func (s *Server) ackCfg(deviceID string, seq int64) {
 	if seq <= 0 {
 		return
 	}
-	m := s.cfgLock(deviceID)
-	m.Lock()
-	defer m.Unlock()
+	unlock := s.lockCfg(deviceID)
+	defer unlock()
 	s.cfgRetryMu.Lock()
 	defer s.cfgRetryMu.Unlock()
 	if st, ok := s.cfgRetries[deviceID]; ok && st.ackSeq > 0 && seq >= st.ackSeq {
@@ -419,9 +443,8 @@ func (s *Server) cancelCfgRetryLocked(deviceID string) {
 // 放弃时 force 丢失为已知残余（期望已落库，靠下次管理员操作或
 // 重连握手同步期望本身；force 只是显式显示类标记）。
 func (s *Server) retryCfg(deviceID string, st *cfgRetry) {
-	m := s.cfgLock(deviceID)
-	m.Lock()
-	defer m.Unlock()
+	unlock := s.lockCfg(deviceID)
+	defer unlock()
 	s.cfgRetryMu.Lock()
 	cur, ok := s.cfgRetries[deviceID]
 	if !ok || cur != st || st.timer != nil {
@@ -509,9 +532,13 @@ func resolveCaps(rtcEnabled bool, hello frame) string {
 	return hello.Caps
 }
 
+// 写缓冲走共享池，空闲连接不钉住（释放机制）；缓冲尺寸
+// 保持 64KB：每连接百 KB 级常驻可忽略，调小只增加大帧
+// syscall 次数，无释放收益。
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1 << 16,
 	WriteBufferSize: 1 << 16,
+	WriteBufferPool: hub.WSWriteBufferPool,
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 
@@ -752,27 +779,40 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		case "hb":
 			d.Touch()
 		case "state":
-			// 客户端日志无变化时省略 logs：用上一帧缓存补齐，网页/悬浮窗始终有完整日志
-			if prev := d.State(); prev != nil {
-				var cur, old map[string]any
-				if json.Unmarshal(m.Data, &cur) == nil && json.Unmarshal(prev, &old) == nil {
-					if _, ok := cur["logs"]; !ok {
-						if logs, ok := old["logs"]; ok {
-							cur["logs"] = logs
-							if b, err := json.Marshal(cur); err == nil {
-								m.Data = b
-							}
-						}
+			// 按页面分片上报：pushes/logs/perms 分片帧只带对应字段。
+			// 分片合并进连接内存缓存（不覆盖全量帧的其它字段），
+			// /api/state 与证书/地址实际显隐读到的仍是完整状态；
+			// 状态本身不落库，仅关键配置变化时 persistDeviceState 写库。
+			var cur map[string]any
+			_ = json.Unmarshal(m.Data, &cur)
+			_, full := cur["capture"]
+			merged := m.Data
+			if prev := d.State(); prev != nil && cur != nil {
+				var old map[string]any
+				if json.Unmarshal(prev, &old) == nil {
+					for k, v := range cur {
+						old[k] = v
+					}
+					if b, err := json.Marshal(old); err == nil {
+						merged = b
 					}
 				}
 			}
-			// 实时画面设备状态：只存连接内存（hub.DeviceConn.state）并转发浏览器，不落库；
-			// 仅设备资料（品牌/型号/系统/架构/App版本）与开机自启/连接地址配置落库。
-			d.SetState(m.Data)
+			d.SetState(merged)
 			s.persistDeviceState(d.ID, m.Data)
-			msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, m.Data)
-			if msg != nil {
-				s.H.FanoutState(d.TenantID, d.ID, msg)
+			// 分发按分片给对应页面：全量给 live+install，pushes 分片只给
+			// install；logs/perms/dev 分片只进服务端缓存（/api/state 与
+			// 证书/地址页读），不分发浏览器——live 页有全量帧覆盖，
+			// 分片帧喂给它反而会把 capture 等字段闪成空。
+			if full || cur["pushes"] != nil {
+				msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, m.Data, s.ArtifactAvailable)
+				if msg != nil {
+					if full {
+						s.H.FanoutState(d.TenantID, d.ID, msg)
+					} else {
+						s.H.FanoutStatePages(d.TenantID, d.ID, msg, "install")
+					}
+				}
 			}
 		case "res":
 			okv := true
@@ -893,7 +933,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 					s.St.SetPushProgress(ps.PushID, ps.Loaded, ps.Speed)
 					if dc, ok := s.H.Get(d.ID); ok {
 						if st := dc.State(); st != nil {
-							if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, st); msg != nil {
+							if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, st, s.ArtifactAvailable); msg != nil {
 								s.H.FanoutState(d.TenantID, d.ID, msg)
 							}
 						}
@@ -902,7 +942,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				}
 				log.Printf("[推送] 设备回报 status=%q push=%q device=%s reason=%q", ps.Status, ps.PushID, dev.ID, ps.Reason)
 				applied := false
-				if err := s.St.UpdatePush(ps.PushID, func(p *store.PushRecord) {
+				updateErr := s.St.UpdatePush(ps.PushID, func(p *store.PushRecord) {
 					if p.DeviceID != d.ID || p.TenantID != d.TenantID {
 						return
 					}
@@ -916,8 +956,9 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 						p.Note = ps.Reason
 					}
 					applied = true
-				}); err != nil {
-					log.Printf("[推送] 设备回报状态落库失败 push=%s，未审计: %v", ps.PushID, err)
+				})
+				if updateErr != nil {
+					log.Printf("[推送] 设备回报状态落库失败 push=%s，未审计: %v", ps.PushID, updateErr)
 				} else if !applied {
 					log.Printf("[推送] 设备回报被终态守卫忽略 push=%s status=%q", ps.PushID, ps.Status)
 				} else {
@@ -925,10 +966,17 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 						"pushId": ps.PushID, "status": ps.Status, "deviceId": dev.ID,
 					})
 				}
+				// 终态已落库后通知定内存制品释放时机（成功立即落 tmp 释放
+				// 内存、失败保留 10 分钟）。此前回调只定义/接线未调用，装完
+				// 内存包只能等闲置 10 分钟兜底，常驻不回落。被终态守卫
+				// 忽略的迟到回报同样触发：记录已是终态，判定幂等。
+				if updateErr == nil && store.PushTerminal(ps.Status) && s.OnPushTerminal != nil {
+					s.OnPushTerminal(ps.PushID)
+				}
 				// 推送状态变化后立刻刷新浏览器，避免安装记录一直显示“排队中”直到下一次状态上报
 				if dc, ok := s.H.Get(d.ID); ok {
 					if st := dc.State(); st != nil {
-						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, st); msg != nil {
+						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, st, s.ArtifactAvailable); msg != nil {
 							s.H.FanoutState(d.TenantID, d.ID, msg)
 						}
 					}
@@ -1070,7 +1118,7 @@ func positiveSize(v any) bool {
 	return false
 }
 
-func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connectionIP string, raw []byte) []byte {
+func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connectionIP string, raw []byte, artifactAvailable func(string) bool) []byte {
 	var m map[string]any
 	if len(raw) > 0 {
 		json.Unmarshal(raw, &m)
@@ -1103,7 +1151,9 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 	m["peers"] = peers
 
 	// Merge server-side push records (filtered by device) with device's push list.
-	// Server records are authoritative; device data supplements with action/size/time.
+	// Server records are authoritative; device data supplements with action/size.
+	// time 只认服务端 CreatedAt：设备 time 是下载完成建记录时刻，与服务端
+	// 创建时刻差几秒，WS 状态与 /api/pushes 轮询两源交替会让安装时间秒数跳动。
 	serverPushes := st.PushesByDevice(excludeDeviceID)
 	devicePushMap := make(map[string]map[string]any)
 	if existing, ok := m["pushes"].([]any); ok {
@@ -1140,19 +1190,19 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 			"action":     "NONE",
 			"size":       size,
 			"artifactId": sp.ArtifactID,
-			"loaded":     sp.Loaded,
-			"speed":      sp.Speed,
+			// 制品本体是否还在：重启后内存/tmp 包丢失为 false，
+			// 网页据此不显示「重新推送」。
+			"artifactAvailable": sp.ArtifactID != "" && artifactAvailable != nil && artifactAvailable(sp.ArtifactID),
+			"loaded":            sp.Loaded,
+			"speed":             sp.Speed,
 		}
-		// Device may have richer data (action, actual size, install time)
+		// Device may have richer data (action, actual size)
 		if dp, ok := devicePushMap[sp.ID]; ok {
 			if v, ok := dp["action"]; ok {
 				entry["action"] = v
 			}
 			if v, ok := dp["size"]; ok && positiveSize(v) {
 				entry["size"] = v
-			}
-			if v, ok := dp["time"]; ok {
-				entry["time"] = v
 			}
 		}
 		mergedPushes = append(mergedPushes, entry)
@@ -1167,9 +1217,11 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 }
 
 // validPushStatus 设备可回报的推送状态白名单（QUEUED/UPLOADED/PENDING 是服务端状态，设备不得回写）。
+// WAITING 是设备下载完排队等安装（前面还有 INSTALLING 未确认时停在此态），
+// 漏掉它服务端会静默丢弃回报，网页一直停在 DOWNLOADED「已下载」。
 func validPushStatus(status string) bool {
 	switch status {
-	case store.PushConfirm, store.PushDownloading, store.PushDownloaded,
+	case store.PushConfirm, store.PushDownloading, store.PushDownloaded, store.PushWaiting,
 		store.PushInstalling, store.PushInstalled, store.PushFailed, store.PushCanceled:
 		return true
 	}
@@ -1222,8 +1274,8 @@ func validReportedServerAddr(raw string) (string, bool) {
 	return strings.TrimSuffix(t, "/"), true
 }
 
-// 地址变更节流：state 每 2s 上报，设备在两个地址间反复横跳不能每帧写库+写变更记录。
-// 被节流的变更不丢：下一次 state 仍与库中不一致时会再尝试。
+// 地址变更节流：地址变化会立即触发一帧 state，设备在两个地址间反复横跳不能每帧写库+写变更记录。
+// 被节流的变更不丢：下一次 state（按需上报/cfg 回显帧）仍与库中不一致时会再尝试。
 var (
 	addrChangeMu   sync.Mutex
 	addrChangeLast = map[string]time.Time{}
@@ -1257,7 +1309,7 @@ func pruneServerAddrChanges(st *store.Store, tenantID string) {
 }
 
 // persistDeviceState 把设备上报的关键配置（开机自启、连接地址）写进数据库。
-// 只在配置真的变化时写库，设备每 2s 上报一次 state，避免无谓的 UPDATE。
+// 只在配置真的变化时写库，避免全局 state 帧无谓的 UPDATE。
 // 已吊销设备一律不落库：连接建立后被吊销的设备继续上报 state，不能把配置写回、更不能复活。
 func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 	if len(data) == 0 {
@@ -1290,7 +1342,7 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 		// 快照预检只为避免每帧写库；判定在锁内按最新期望重读：
 		// 处理期间管理员改名（含改回与上报同名）都以锁内期望为准，
 		// 上报确认最新期望才落 Name 清 Pending，旧上报顶不掉新期望。
-		// 预检窗口内新产生的 Pending 下一帧 state 清除（2s 上报周期）。
+		// 预检窗口内新产生的 Pending 下一帧 state 清除（改名命令本身会立即上报一帧）。
 		desired0 := dev.NameDesired
 		if desired0 == "" {
 			desired0 = dev.Name

@@ -97,7 +97,7 @@ object Setup {
     /** 无障碍服务实际可用 */
     fun accessibilityOn(ctx: Context): Boolean = accessibilitySettingOn(ctx) && !accessibilityCrashed(ctx)
 
-    private fun adbOn(ctx: Context) = Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
+    private fun adbOn(ctx: Context) = Adb.anyChannelOn(ctx) // USB 开或无线已配对都可走 ADB
 
     /** 用本机 ADB 执行，结果用提示条告诉用户；成功与否最终以状态行为准（每秒刷新） */
     private fun viaAdb(act: Activity, whatRes: Int, run: (Context) -> Unit) {

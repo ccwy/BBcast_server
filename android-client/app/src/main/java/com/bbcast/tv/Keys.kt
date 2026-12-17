@@ -133,109 +133,308 @@ object EngineLog {
 }
 
 object Adb {
-    enum class Auth { AUTHORIZED, UNAUTHORIZED, DISABLED, PORT_CLOSED, UNKNOWN }
+    enum class Auth { AUTHORIZED, UNAUTHORIZED, DISABLED, PORT_CLOSED }
     /** detail 是本机文案资源；code 是给网页的稳定代码，网页按自己的语言显示，不受设备语言影响 */
     data class Status(val auth: Auth, val detail: Int, val code: String = "unknown")
 
-    private var transport: AdbTransport? = null
+    @Volatile private var transport: AdbTransport? = null
+    @Volatile private var installing = false
     private const val PORT_CACHE_MS = 5_000L
     private const val PREF = "adb_permission"
-    private const val KEY_AUTHORIZED = "authorized"
+    private const val KEY_AUTHORIZED = "authorized" // 旧版全局标记，迁移后删除
+    private const val KEY_AUTHORIZED_USB = "authorized_usb"
+    private const val KEY_AUTHORIZED_WIRELESS = "authorized_wireless"
     private const val KEY_PORT = "port"
+    private const val KEY_PORT_VER = "port_ver"
 
-    @Volatile private var lastAuthorized = false
+    /** ADB 两条通道：授权证据、开关、回退都按通道分开，一条被拒不污染另一条。 */
+    enum class Channel { USB, WIRELESS }
+
+    private val authLock = Any()
+    @Volatile private var lastAuthorizedUsb: Boolean? = null
+    @Volatile private var lastAuthorizedWireless: Boolean? = null
     @Volatile private var lastAuthError: String? = null
     @Volatile private var lastPortOk = false
+    /** 状态判定用的端口通否：有已授权通道时只认已授权通道的端口，另一条未授权
+     *  通道端口通不能让状态报已授权（实际连接会堵在未授权通道的弹窗等待）。 */
+    @Volatile private var lastStatusPortOk = false
     @Volatile private var lastPortAt = 0L
     @Volatile private var portChecked = false
+    /** USB 通道自己的 5555 端口通否：USB 小开关只认 USB 通道，不能拿无线
+     *  通道的端口/授权证据冒充 USB 已授权（两开关分开）。 */
+    @Volatile private var lastUsbPortChecked = false
+    @Volatile private var lastUsbPortOk = false
     @Volatile private var activePort = 5555
     @Volatile private var activeHost = "127.0.0.1"
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-    /** 授权结果持久化：只有明确认证成功/失败才改；USB 调试开关变化不清除。 */
-    private fun writeAuthorized(ctx: Context, ok: Boolean) {
-        lastAuthorized = ok
-        prefs(ctx).edit().putBoolean(KEY_AUTHORIZED, ok).apply()
+    /**
+     * 授权结果按通道持久化：只有该通道真实连接/shell 成功（noteSuccess）才写 true，
+     * 只有该通道认证被明确拒绝才写 false；开关变化、配对标记、端口可连都不写。
+     * 无线配对被撤销只清无线证据，USB 密钥仍有效时状态不被连带打成未授权，反之亦然。
+     * 系统侧撤销授权要等下次该通道连接被拒才感知，这是只读状态查询不建连的固有边界。
+     */
+    private fun writeAuthorized(ctx: Context, channel: Channel, ok: Boolean) {
+        synchronized(authLock) {
+            migrateLegacyAuthorizedLocked(ctx)
+            when (channel) {
+                Channel.USB -> lastAuthorizedUsb = ok
+                Channel.WIRELESS -> lastAuthorizedWireless = ok
+            }
+            prefs(ctx).edit()
+                .putBoolean(
+                    if (channel == Channel.USB) KEY_AUTHORIZED_USB else KEY_AUTHORIZED_WIRELESS, ok,
+                )
+                .apply()
+        }
     }
 
-    private fun readAuthorized(ctx: Context): Boolean {
-        if (!lastAuthorized) lastAuthorized = prefs(ctx).getBoolean(KEY_AUTHORIZED, false)
-        return lastAuthorized
+    private fun readAuthorized(ctx: Context, channel: Channel): Boolean = synchronized(authLock) {
+        migrateLegacyAuthorizedLocked(ctx)
+        when (channel) {
+            Channel.USB -> lastAuthorizedUsb
+                ?: prefs(ctx).getBoolean(KEY_AUTHORIZED_USB, false).also { lastAuthorizedUsb = it }
+            Channel.WIRELESS -> lastAuthorizedWireless
+                ?: prefs(ctx).getBoolean(KEY_AUTHORIZED_WIRELESS, false).also { lastAuthorizedWireless = it }
+        }
     }
+
+    /**
+     * 旧版只有一个全局 authorized，分不清证据来自哪条通道。迁移时两通道都记上
+     * （旧值 true 至少证明一条通道通过过），随后哪条被拒就只清哪条、哪条成功就
+     * 刷新哪条，证据很快收敛到真实口径；不迁移则升级后已授权设备会误报未授权。
+     * 迁移后删旧键，防止某通道被清后旧值把证据重新种回来。
+     */
+    private fun migrateLegacyAuthorizedLocked(ctx: Context) {
+        val p = prefs(ctx)
+        if (!p.contains(KEY_AUTHORIZED)) return
+        val legacy = p.getBoolean(KEY_AUTHORIZED, false)
+        val ed = p.edit().remove(KEY_AUTHORIZED)
+        if (!p.contains(KEY_AUTHORIZED_USB)) {
+            ed.putBoolean(KEY_AUTHORIZED_USB, legacy)
+            if (lastAuthorizedUsb == null) lastAuthorizedUsb = legacy
+        }
+        if (!p.contains(KEY_AUTHORIZED_WIRELESS)) {
+            ed.putBoolean(KEY_AUTHORIZED_WIRELESS, legacy)
+            if (lastAuthorizedWireless == null) lastAuthorizedWireless = legacy
+        }
+        ed.apply()
+    }
+
+    /** 当前开关开着的通道里是否有真实授权证据（关着的通道证据不算数）。 */
+    private fun readAnyAuthorized(ctx: Context): Boolean =
+        (debugEnabled(ctx) && readAuthorized(ctx, Channel.USB)) ||
+            (wirelessReady(ctx) && readAuthorized(ctx, Channel.WIRELESS))
 
     /** 只读系统开关，不在这里清除授权；USB 调试关掉再打开时，原来的密钥通常仍然有效。 */
     private fun debugEnabled(ctx: Context): Boolean =
         Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
 
+    /** 无线通道可用：无线调试开启且已配对。USB 调试关不影响无线 TLS 通道走 ADB。 */
+    fun wirelessReady(ctx: Context): Boolean =
+        WirelessAdb.supported() && WirelessAdb.isWirelessDebuggingEnabled(ctx) && WirelessAdb.isPaired(ctx)
+
+    /** 任一 ADB 通道开关开着（USB 或已配对无线），供入口按钮显隐判定。 */
+    fun anyChannelOn(ctx: Context): Boolean = debugEnabled(ctx) || wirelessReady(ctx)
+
     /**
-     * 一次性探测端口。5555 是经典 ADB；Android 12+ 再通过 mDNS 找 _adb-tls-connect
-     * 的随机端口。只在“授权”“无线配对”“看屏启动”等明确动作时调用，状态查询只读缓存。
+     * 通道尝试顺序：开关关着的通道不试（5555 还监听也不回退、无线关了不打保存
+     * 端点不做 mDNS）；有真实授权证据的通道优先，避免 USB 未授权时先堵满授权
+     * 弹窗等待才轮到已授权无线；同为未授权时已配对无线在前（认证失败快、
+     * 不弹框），USB 弹窗等待放最后。两通道都已授权时上次成功通道在前少折腾。
      */
-    private fun probePort(ctx: Context, discoverWireless: Boolean = false): Boolean {
-        val now = System.currentTimeMillis()
-        if (portChecked && now - lastPortAt < PORT_CACHE_MS) return lastPortOk
-        lastPortAt = now
-        val candidates = linkedSetOf<Pair<String, Int>>()
-        candidates.add("127.0.0.1" to 5555)
-        val saved = prefs(ctx).getInt(KEY_PORT, 5555)
-        if (saved != 5555) candidates.add(WirelessAdb.savedHost(ctx) to saved)
-        if (activePort != 5555) candidates.add(activeHost to activePort)
-        if (discoverWireless && WirelessAdb.supported()) {
-            WirelessAdb.discoverConnect(ctx)?.let { candidates.add(it.host to it.port) }
+    private fun channelOrder(ctx: Context, only: Channel? = null): List<Channel> {
+        val available = mutableListOf<Channel>()
+        if (debugEnabled(ctx)) available.add(Channel.USB)
+        if (wirelessReady(ctx)) available.add(Channel.WIRELESS)
+        val activeChannel = if (activePort == 5555) Channel.USB else Channel.WIRELESS
+        fun rank(channel: Channel): Int = when {
+            readAuthorized(ctx, channel) && channel == activeChannel -> 0
+            readAuthorized(ctx, channel) -> 1
+            // 同为未授权：已配对无线认证失败快、不弹框，排在 USB 弹窗等待前面，
+            // 不能因 active 默认 5555 就先堵 USB。
+            channel == Channel.WIRELESS -> 2
+            else -> 3
         }
-        lastPortOk = false
-        for ((host, port) in candidates) {
-            try {
-                Socket().use { it.connect(InetSocketAddress(host, port), 800) }
-                activeHost = host
-                activePort = port
-                if (saved != port) prefs(ctx).edit().putInt(KEY_PORT, port).apply()
-                lastPortOk = true
-                break
-            } catch (_: Exception) {}
+        return available
+            .filter { only == null || it == only }
+            .sortedBy { rank(it) }
+    }
+
+    /**
+     * 一次性探测端口。只探开关开着的通道，按 channelOrder 选第一个 TCP 通的；
+     * 已授权通道端口已通时不做无谓 mDNS 发现拖慢。只在“授权”“无线配对”
+     * “看屏启动”等明确动作时调用，状态查询只读缓存。
+     */
+    private fun probePort(
+        ctx: Context,
+        discoverWireless: Boolean = false,
+        discoverTimeoutMs: Long = 3_000,
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        // 缓存的 active 通道开关已被关掉时缓存作废，不能拿关着的通道报端口通
+        val activeChannelOn = if (activePort == 5555) debugEnabled(ctx) else wirelessReady(ctx)
+        if (portChecked && activeChannelOn && now - lastPortAt < PORT_CACHE_MS) return lastPortOk
+        lastPortAt = now
+        // 旧版可能把无线配对端口存进 port，与合法连接端口无法区分：无版本标记的
+        // 非 5555 存量一律清掉，下次靠重新发现，不拿配对端口当连接端口打。
+        var saved = prefs(ctx).getInt(KEY_PORT, 5555)
+        if (prefs(ctx).getInt(KEY_PORT_VER, 0) < 2) {
+            if (saved != 5555) saved = 5555
+            prefs(ctx).edit().putInt(KEY_PORT, saved).putInt(KEY_PORT_VER, 2).apply()
+        }
+        fun tcpOk(host: String, port: Int): Boolean = try {
+            Socket().use { it.connect(InetSocketAddress(host, port), 800) }
+            true
+        } catch (_: Exception) {
+            false
+        }
+        val order = channelOrder(ctx)
+        val wirelessOn = WirelessAdb.supported() && WirelessAdb.isWirelessDebuggingEnabled(ctx)
+        val paired = WirelessAdb.isPaired(ctx)
+        // 已知无线端点：保存值与内存 active（坏端点认证失败时已清，不会再排进来）
+        val knownWireless = linkedSetOf<Pair<String, Int>>()
+        if (WirelessAdb.savedPort(ctx) > 0) {
+            knownWireless.add(WirelessAdb.savedHost(ctx) to WirelessAdb.savedPort(ctx))
+        }
+        if (saved != 5555) knownWireless.add(WirelessAdb.savedHost(ctx) to saved)
+        if (activePort != 5555) knownWireless.add(activeHost to activePort)
+
+        data class Candidate(val channel: Channel, val host: String, val port: Int, val open: Boolean)
+        fun candidates(discovered: Pair<String, Int>?): List<Candidate> {
+            val out = mutableListOf<Candidate>()
+            for (channel in order) {
+                when (channel) {
+                    Channel.USB -> out.add(Candidate(channel, "127.0.0.1", 5555, tcpOk("127.0.0.1", 5555)))
+                    Channel.WIRELESS -> {
+                        // 现发现端口排在保存旧端口前面：随机端口每次开关都变，旧值多半过期
+                        val endpoints = linkedSetOf<Pair<String, Int>>()
+                        discovered?.let { endpoints.add(it) }
+                        endpoints.addAll(knownWireless)
+                        for ((host, port) in endpoints) {
+                            out.add(Candidate(channel, host, port, tcpOk(host, port)))
+                        }
+                    }
+                }
+            }
+            // 无线开但未配对：只在没有可连通道时发现一次，让 authorize 能报“请先配对”
+            // 而不是误报端口未开；不作为可连接通道排进 order。
+            if (discovered != null && Channel.WIRELESS !in order && wirelessOn && !paired) {
+                out.add(
+                    Candidate(
+                        Channel.WIRELESS, discovered.first, discovered.second,
+                        tcpOk(discovered.first, discovered.second),
+                    )
+                )
+            }
+            return out
+        }
+        var list = candidates(null)
+        val authorizedOpen = list.any { it.open && readAuthorized(ctx, it.channel) }
+        val wirelessKnownOpen = list.any { it.open && it.channel == Channel.WIRELESS }
+        val anyOpen = list.any { it.open }
+        val needDiscover = discoverWireless && wirelessOn && !authorizedOpen && when {
+            paired -> Channel.WIRELESS in order && !wirelessKnownOpen
+            else -> !anyOpen
+        }
+        if (needDiscover) {
+            // 已有可连通道时发现只为抢优先，不必等满超时
+            val timeout = if (anyOpen) minOf(discoverTimeoutMs, 3_000L) else discoverTimeoutMs
+            WirelessAdb.discoverConnect(ctx, timeout)?.let { found ->
+                if (paired) WirelessAdb.remember(ctx, found.host, found.port)
+                list = candidates(found.host to found.port)
+            }
+        }
+        val picked = list.firstOrNull { it.open }
+        val usbCandidate = list.firstOrNull { it.channel == Channel.USB }
+        lastUsbPortChecked = usbCandidate != null
+        lastUsbPortOk = usbCandidate?.open == true
+        lastPortOk = picked != null
+        lastStatusPortOk = if (order.any { readAuthorized(ctx, it) }) {
+            list.any { it.open && readAuthorized(ctx, it.channel) }
+        } else {
+            lastPortOk
+        }
+        if (picked != null) {
+            activeHost = picked.host
+            activePort = picked.port
+            if (saved != picked.port) {
+                prefs(ctx).edit().putInt(KEY_PORT, picked.port).putInt(KEY_PORT_VER, 2).apply()
+            }
+            if (picked.channel == Channel.WIRELESS && paired) {
+                WirelessAdb.remember(ctx, picked.host, picked.port)
+            }
         }
         portChecked = true
         return lastPortOk
     }
 
     /** 看屏启动时做一次明确探测；已经连着长连接时不再额外建连，避免打断它。 */
-    fun available(ctx: Context): Boolean = debugEnabled(ctx) && (transport != null || probePort(ctx))
+    fun available(ctx: Context): Boolean = anyChannelOn(ctx) && (transport != null || probePort(ctx, discoverWireless = wirelessReady(ctx)))
 
     /**
      * 当前授权状态。这里只读缓存，不建 socket、不改 SharedPreferences。
      * 授权只能由 probe() 或一次真实 ADB 命令的结果明确改变，避免状态查询本身造成抖动。
      */
     fun status(ctx: Context): Status {
+        val debug = debugEnabled(ctx)
+        val wirelessOn = WirelessAdb.supported() && WirelessAdb.isWirelessDebuggingEnabled(ctx)
+        val paired = WirelessAdb.isPaired(ctx)
+        val wireless = wirelessOn && paired
+        val usbAuthorized = readAuthorized(ctx, Channel.USB)
+        val wirelessAuthorized = readAuthorized(ctx, Channel.WIRELESS)
         val auth = classify(
-            debug = debugEnabled(ctx),
-            authorized = readAuthorized(ctx),
+            debug = debug,
+            wirelessOn = wirelessOn,
+            wirelessPaired = paired,
+            usbAuthorized = usbAuthorized,
+            wirelessAuthorized = wirelessAuthorized,
             portChecked = portChecked,
-            portOk = lastPortOk,
-            hasAuthError = lastAuthError != null,
+            portOk = lastStatusPortOk,
         )
-        val wirelessWaiting = WirelessAdb.supported() &&
-            WirelessAdb.isWirelessDebuggingEnabled(ctx) && !WirelessAdb.isPaired(ctx)
+        // 已授权文案按实际授权通道：只认开关开着且有证据的通道，USB 关时
+        // 无线授权只能报已授权（无线），不能报已授权（USB）；两通道都有证据
+        // 时按当前 active 通道报。
+        val authorizedWireless = authorizedChannel(
+            debug = debug, wireless = wireless,
+            usbAuthorized = usbAuthorized, wirelessAuthorized = wirelessAuthorized,
+            activePort = activePort,
+        ) == Channel.WIRELESS
+        val wirelessWaiting = wirelessOn && !paired
+        // 只有无线通道开着时，端口/未授权文案不能再写 5555/USB 那一套
+        val wirelessOnly = wireless && !debug
         val detail = when (auth) {
             Auth.DISABLED -> R.string.adb_perm_disabled
-            Auth.AUTHORIZED -> R.string.adb_perm_authorized
-            Auth.PORT_CLOSED ->
-                if (wirelessWaiting) R.string.adb_perm_wireless else R.string.adb_perm_port_closed
-            Auth.UNAUTHORIZED ->
-                if (wirelessWaiting) R.string.adb_wireless_pair_required
-                else if (activePort != 5555) R.string.adb_wireless_pair_hint
-                else R.string.adb_perm_unauthorized
-            Auth.UNKNOWN -> R.string.adb_perm_unknown
+            Auth.AUTHORIZED -> if (authorizedWireless)
+                R.string.adb_perm_authorized_wireless else R.string.adb_perm_authorized_usb
+            Auth.PORT_CLOSED -> when {
+                wirelessWaiting -> R.string.adb_perm_wireless
+                wirelessOnly -> R.string.adb_perm_wireless_port_closed
+                else -> R.string.adb_perm_port_closed
+            }
+            Auth.UNAUTHORIZED -> when {
+                wirelessWaiting -> R.string.adb_wireless_pair_required
+                wirelessOnly -> R.string.adb_perm_wireless_unverified
+                activePort != 5555 -> R.string.adb_wireless_pair_hint
+                else -> R.string.adb_perm_unauthorized
+            }
         }
         val code = when (auth) {
             Auth.DISABLED -> "disabled"
-            Auth.AUTHORIZED -> "authorized"
-            Auth.PORT_CLOSED -> if (wirelessWaiting) "wireless" else "port_closed"
-            Auth.UNAUTHORIZED ->
-                if (wirelessWaiting) "wireless_pair_required"
-                else if (activePort != 5555) "wireless_pair_hint"
-                else "unauthorized"
-            Auth.UNKNOWN -> "unknown"
+            Auth.AUTHORIZED -> if (authorizedWireless)
+                "authorized_wireless" else "authorized_usb"
+            Auth.PORT_CLOSED -> when {
+                wirelessWaiting -> "wireless"
+                wirelessOnly -> "wireless_port_closed"
+                else -> "port_closed"
+            }
+            Auth.UNAUTHORIZED -> when {
+                wirelessWaiting -> "wireless_pair_required"
+                wirelessOnly -> "wireless_unverified"
+                activePort != 5555 -> "wireless_pair_hint"
+                else -> "unauthorized"
+            }
         }
         return Status(auth, detail, code)
     }
@@ -243,17 +442,60 @@ object Adb {
     /** 纯状态判定，便于单测；不碰 Android Context、不做 I/O。 */
     internal fun classify(
         debug: Boolean,
-        authorized: Boolean,
+        wirelessOn: Boolean = false,
+        wirelessPaired: Boolean = false,
+        usbAuthorized: Boolean,
+        wirelessAuthorized: Boolean = false,
         portChecked: Boolean,
         portOk: Boolean,
-        hasAuthError: Boolean,
     ): Auth = when {
-        !debug -> Auth.DISABLED
-        authorized && (!portChecked || portOk) -> Auth.AUTHORIZED
+        // 两通道开关都关才算未开启；只开无线未配对不是 DISABLED，是未授权
+        !debug && !wirelessOn -> Auth.DISABLED
+        // 端口已探明未监听优先于授权缓存：授权过但现在连不上，不能报已授权
         portChecked && !portOk -> Auth.PORT_CLOSED
-        hasAuthError -> Auth.UNAUTHORIZED
-        else -> Auth.UNKNOWN
+        // AUTHORIZED 只认开关开着的通道的真实授权证据（成功连接/shell 写入、
+        // 该通道认证被拒清除）；只开开关、无线已配对、端口可连都不等于已授权，
+        // 另一条关着的通道的证据也不算数。
+        (debug && usbAuthorized) || (wirelessOn && wirelessPaired && wirelessAuthorized) ->
+            Auth.AUTHORIZED
+        else -> Auth.UNAUTHORIZED
     }
+
+    /**
+     * 已授权 detail 该报哪条通道：候选=开关开着且有真实授权证据的通道；
+     * 只有一个候选就报它（USB 关、无线已授权必报无线），两个候选按
+     * activePort 的当前通道报。无候选返回 null。
+     */
+    internal fun authorizedChannel(
+        debug: Boolean,
+        wireless: Boolean,
+        usbAuthorized: Boolean,
+        wirelessAuthorized: Boolean,
+        activePort: Int,
+    ): Channel? {
+        val usb = debug && usbAuthorized
+        val wifi = wireless && wirelessAuthorized
+        return when {
+            usb && wifi -> if (activePort == 5555) Channel.USB else Channel.WIRELESS
+            wifi -> Channel.WIRELESS
+            usb -> Channel.USB
+            else -> null
+        }
+    }
+
+    /**
+     * USB 通道自己的状态（客户端 USB 调试小开关用）：只看 USB 开关、
+     * USB 授权证据与 5555 端口，无线已授权不能让它显示 USB 已授权。
+     */
+    fun usbAuth(ctx: Context): Auth = classify(
+        debug = debugEnabled(ctx),
+        wirelessOn = false,
+        wirelessPaired = false,
+        usbAuthorized = readAuthorized(ctx, Channel.USB),
+        wirelessAuthorized = false,
+        portChecked = lastUsbPortChecked,
+        portOk = lastUsbPortOk,
+    )
 
     fun isAuthorized(ctx: Context): Boolean = status(ctx).auth == Auth.AUTHORIZED
 
@@ -271,16 +513,20 @@ object Adb {
      */
     @Synchronized
     fun autoAuthorize(ctx: Context) {
+        // USB 调试看门狗关=不自动尝试 ADB 授权（前台 onResume 也不弹授权框）；
+        // 手动点「授权 ADB」走 authorize()，不受此门控。
+        if (!Watchdogs.enabled(ctx, Watchdogs.USB_DEBUG)) return
         if (transport != null) return
-        if (!debugEnabled(ctx)) return
-        if (readAuthorized(ctx) && lastPortOk) return
+        if (!anyChannelOn(ctx)) return
+        if (readAnyAuthorized(ctx) && lastPortOk) return
         val now = System.currentTimeMillis()
         if (now - lastAutoAttemptAt < 60_000L) return
         lastAutoAttemptAt = now
         portChecked = false
+        lastUsbPortChecked = false
         lastPortAt = 0L
         // 有线场景只探 5555 和已保存端口；不在这里触发无线 mDNS，避免和配对流程抢状态。
-        if (!probePort(ctx)) return
+        if (!probePort(ctx, discoverWireless = wirelessReady(ctx))) return
         if (status(ctx).auth == Auth.AUTHORIZED) return
         try {
             probe(ctx, 20_000)
@@ -291,11 +537,29 @@ object Adb {
 
     /** 用户主动点“授权 ADB”：经典 5555 走 Dadb；Android 12+ 未配对时提示走无线配对。 */
     fun authorize(ctx: Context): Status {
-        if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
+        val wirelessOn = WirelessAdb.supported() && WirelessAdb.isWirelessDebuggingEnabled(ctx)
+        if (!debugEnabled(ctx) && !wirelessOn) throw KeyFailed(Msg(R.string.adb_debug_off))
         portChecked = false
+        lastUsbPortChecked = false
         lastPortAt = 0
-        if (!probePort(ctx, discoverWireless = true)) {
-            throw KeyFailed(Msg(if (Build.VERSION.SDK_INT >= 30) R.string.adb_wireless_pair_hint else R.string.remote_adb_port_closed))
+        // 明确动作给足发现时间：mDNS 解析本机服务在部分 ROM 上超过 3 秒是常事
+        if (!probePort(ctx, discoverWireless = true, discoverTimeoutMs = 8_000)) {
+            Diag.log(
+                "[ADB] 授权探测失败：USB调试=${if (debugEnabled(ctx)) "开" else "关"} " +
+                    "无线调试=${if (WirelessAdb.isWirelessDebuggingEnabled(ctx)) "开" else "关"} " +
+                    "已配对=${if (WirelessAdb.isPaired(ctx)) "是" else "否"}，未发现可连的 ADB 端口"
+            )
+            // 已配对却找不到连接端口，多半是当前 WiFi 还没点“允许在此网络使用无线调试”
+            // （此时 adbd 不启动 TLS 服务、不广播 mDNS），不能再提示“请先配对”误导用户。
+            throw KeyFailed(
+                Msg(
+                    when {
+                        WirelessAdb.isPaired(ctx) -> R.string.adb_wireless_connect_failed
+                        Build.VERSION.SDK_INT >= 30 -> R.string.adb_wireless_pair_hint
+                        else -> R.string.remote_adb_port_closed
+                    }
+                )
+            )
         }
         if (WirelessAdb.supported() && activePort != 5555 && !WirelessAdb.isPaired(ctx)) {
             throw KeyFailed(Msg(R.string.adb_wireless_pair_required))
@@ -312,62 +576,129 @@ object Adb {
     }
 
     /**
+     * 用户点客户端「USB调试」小开关授权：只验 USB 通道。无线已授权时走
+     * 通用 authorize() 会被无线成功掩盖，USB 仍未授权却报成功。
+     */
+    fun authorizeUsb(ctx: Context): Status {
+        if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
+        portChecked = false
+        lastUsbPortChecked = false
+        lastPortAt = 0
+        probePort(ctx, discoverWireless = false)
+        if (usbAuth(ctx) == Auth.PORT_CLOSED) {
+            throw KeyFailed(Msg(R.string.remote_adb_port_closed))
+        }
+        probe(ctx, 15_000, only = Channel.USB)
+        return status(ctx)
+    }
+
+    /**
      * Android 12+ 无线调试配对：调用方先在系统“无线调试 › 使用配对码配对设备”里取 6 位码。
      * 配对成功后自动发现 _adb-tls-connect 端口并握手一次。
      */
     fun pairWireless(ctx: Context, code: String): Status {
         if (!WirelessAdb.supported()) throw KeyFailed(Msg(R.string.adb_wireless_android12))
-        if (!debugEnabled(ctx)) throw KeyFailed(Msg(R.string.adb_debug_off))
+        // 配对走无线通道本身，不要求 USB 调试开着
         val ok = WirelessAdb.pair(ctx, code)
         if (!ok) throw KeyFailed(Msg(R.string.adb_wireless_pair_failed))
-        val endpoint = WirelessAdb.discoverConnect(ctx, 5_000)
+        val endpoint = WirelessAdb.discoverConnect(ctx, 8_000)
         if (endpoint != null) {
             activeHost = endpoint.host
             activePort = endpoint.port
             WirelessAdb.remember(ctx, endpoint.host, endpoint.port)
-        } else {
-            activeHost = WirelessAdb.savedHost(ctx)
-            activePort = WirelessAdb.savedPort(ctx)
         }
+        // 发现不到连接端口时不要拿保存值兜底：旧值可能是配对端口或上次的随机端口，
+        // probePort 会再发现一轮，仍找不到就明确报连接端口未发现（配对本身已成功）。
         portChecked = false
         lastPortAt = 0
-        if (!probePort(ctx, discoverWireless = true)) {
+        if (!probePort(ctx, discoverWireless = true, discoverTimeoutMs = 8_000)) {
             throw KeyFailed(Msg(R.string.adb_wireless_connect_failed))
         }
-        probe(ctx, 15_000)
+        // 配对后只验无线通道：USB 已授权时若走 USB 成功，无线证据仍是未验证，
+        // 状态会误报已授权（USB）掩盖无线其实连不上。
+        probe(ctx, 15_000, only = Channel.WIRELESS)
         return status(ctx)
     }
 
-    /** 认证被明确拒绝才撤销“已授权”；连接超时、socket 断开、命令失败都不能当成撤销。 */
+    /**
+     * 清无线坏端点：持久化地址、内存 active、保存端口一起清，只清持久化的话
+     * 下次 connectWireless 仍优先打内存里的坏端点，清了等于没清。配对保留。
+     */
+    private fun clearWirelessEndpoint(ctx: Context) {
+        WirelessAdb.clearEndpoint(ctx)
+        if (activePort != 5555) {
+            activeHost = "127.0.0.1"
+            activePort = 5555
+        }
+        prefs(ctx).edit().putInt(KEY_PORT, 5555).putInt(KEY_PORT_VER, 2).apply()
+        portChecked = false
+        lastPortAt = 0L
+    }
+
+    /**
+     * 某通道认证被明确拒绝：只清该通道证据，不污染另一通道。
+     * 无线被拒说明系统侧配对已不存在（取消配对/忘记设备后 adbd 不再认本机
+     * 公钥，本地 isPaired 只是标记、无系统接口可查），必须连已配对标记一起
+     * 清掉，否则界面一直显示已配对。端点打错的极端情况若重新发现后连上，
+     * remember() 会把标记写回。
+     */
+    private fun recordAuthFailure(ctx: Context, channel: Channel, e: Exception) {
+        writeAuthorized(ctx, channel, false)
+        lastAuthError = e.message ?: e.javaClass.simpleName
+        if (channel == Channel.WIRELESS) {
+            WirelessAdb.forget(ctx)
+            clearWirelessEndpoint(ctx)
+        }
+    }
+
+    /** 认证被明确拒绝才撤销该通道“已授权”；连接超时、socket 断开、命令失败都不能当成撤销。 */
     private fun noteFailure(ctx: Context, e: Exception) {
         transport?.close()
         transport = null
         val message = e.message ?: e.javaClass.simpleName
-        when {
-            e is AdbAuthException || e is WirelessAuthException -> {
-                writeAuthorized(ctx, false)
-                lastAuthError = message
+        when (e) {
+            is WirelessAuthException -> {
+                recordAuthFailure(ctx, Channel.WIRELESS, e)
                 portChecked = true
                 lastPortOk = true
-                if (e is WirelessAuthException) WirelessAdb.forget(ctx)
+                lastStatusPortOk = true
             }
-            e is AdbConnectException && message.contains("Failed to connect") -> {
+            is AdbAuthException -> {
+                recordAuthFailure(ctx, Channel.USB, e)
+                portChecked = true
+                lastPortOk = true
+                lastStatusPortOk = true
+                lastUsbPortChecked = true
+                lastUsbPortOk = true
+            }
+            is AdbConnectException -> if (message.contains("Failed to connect")) {
                 portChecked = true
                 lastPortOk = false
+                lastStatusPortOk = false
+                if (activePort == 5555) {
+                    lastUsbPortChecked = true
+                    lastUsbPortOk = false
+                }
             }
             // 命令退出码、shell 流被拒、超时、socket 断开：只断开连接，不碰授权状态
             else -> Unit
         }
     }
 
-    /** 一次真实连接/命令成功，说明端口和密钥都有效；写回状态供后续只读查询。 */
+    /** 一次真实连接/命令成功，说明当前通道端口和密钥都有效；只写该通道证据。 */
     private fun noteSuccess(ctx: Context) {
-        if (!readAuthorized(ctx) || lastAuthError != null) {
-            writeAuthorized(ctx, true)
+        val channel = if (activePort == 5555) Channel.USB else Channel.WIRELESS
+        if (!readAuthorized(ctx, channel) || lastAuthError != null) {
+            writeAuthorized(ctx, channel, true)
             lastAuthError = null
         }
         portChecked = true
         lastPortOk = true
+        lastStatusPortOk = true
+        if (channel == Channel.USB) {
+            lastUsbPortChecked = true
+            lastUsbPortOk = true
+        }
         lastPortAt = System.currentTimeMillis()
     }
 
@@ -404,8 +735,9 @@ object Adb {
     /** 通过 ADB 强制停止应用（等价于系统“强行停止”，会结束进程和前台界面）。 */
     fun forceStop(ctx: Context, pkg: String): String = run(ctx, "am force-stop ${safePackage(pkg)}")
 
-    /** 当前 ADB 是否走非 5555 的无线调试端口（用于网页显示采集方式）。 */
-    fun isWireless(ctx: Context): Boolean = activePort != 5555 && WirelessAdb.isPaired(ctx)
+    /** 当前 ADB 是否走非 5555 的无线调试端口（用于网页显示采集方式）。开关已关时旧 activePort 不算当前无线通道。 */
+    fun isWireless(ctx: Context): Boolean = activePort != 5555 &&
+        WirelessAdb.isWirelessDebuggingEnabled(ctx) && WirelessAdb.isPaired(ctx)
 
     /** 读取当前前台包名（无障碍不可用时用于应用列表的“运行中”判断）；ADB 未授权返回 null。 */
     fun foregroundPackage(ctx: Context): String? {
@@ -462,7 +794,7 @@ object Adb {
             throw e
         }
         return try {
-            t.openShell("sh")
+            t.openShell("sh").also { noteSuccess(ctx) }
         } catch (e: Exception) {
             noteFailure(ctx, e)
             throw e
@@ -495,12 +827,12 @@ object Adb {
 
     /** 增强模式连接：只握手（读设备特性），不执行命令；没授权时设备上会弹“允许调试吗”，最多等 30 秒 */
     @Synchronized
-    fun probe(ctx: Context, timeoutMs: Int = 30_000) {
-        if (Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) != 1) throw KeyFailed(Msg(R.string.adb_debug_off))
+    fun probe(ctx: Context, timeoutMs: Int = 30_000, only: Channel? = null) {
+        if (channelOrder(ctx, only).isEmpty()) throw KeyFailed(Msg(R.string.adb_debug_off))
         transport?.close()
         transport = null
         try {
-            connect(ctx, timeoutMs).supportsFeature("shell_v2")
+            connect(ctx, timeoutMs, only).supportsFeature("shell_v2")
             noteSuccess(ctx)
         } catch (e: Exception) {
             noteFailure(ctx, e)
@@ -537,6 +869,64 @@ object Adb {
         } catch (e: Exception) {
             noteFailure(ctx, e)
             throw e
+        }
+    }
+
+    /** 安装前短超时验活：授权证据过期时快速失败回退，不堵队列等授权弹窗。 */
+    @Synchronized
+    internal fun verifyForInstall(ctx: Context) {
+        val t = transport ?: try {
+            connect(ctx, 8_000)
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            throw e
+        }
+        try {
+            t.shell("echo ok")
+            noteSuccess(ctx)
+        } catch (e: Exception) {
+            noteFailure(ctx, e)
+            throw e
+        }
+    }
+
+    /** 取消安装时关传输打断阻塞读（喂包/安装阶段都可中断）；非安装期不动连接。 */
+    internal fun cancelInstall() {
+        if (!installing) return
+        runCatching { transport?.close() }
+    }
+
+    /**
+     * ADB 静默安装：shell 流式喂包 `pm install -r -S <size>`，不弹确认框、
+     * 不用 root（shell 本身有静默安装能力）。APK 在应用私有缓存 shell 读
+     * 不到路径，必须 stdin 流式。换一条读超时 180 秒的新连接：大包安装
+     * 阶段可能数十秒无输出，旧连接 30 秒读超时会误判失败。调用前须已确认
+     * isAuthorized，未授权直接连接会弹授权框堵住安装队列。
+     */
+    @Synchronized
+    internal fun installApk(ctx: Context, file: java.io.File, cancelled: () -> Boolean): AdbShellResult {
+        transport?.close()
+        transport = null
+        installing = true
+        try {
+            val t = try {
+                connect(ctx, 180_000)
+            } catch (e: Exception) {
+                noteFailure(ctx, e)
+                throw e
+            }
+            return try {
+                val r = file.inputStream().use { t.shellStdin("pm install -r -S ${file.length()}", it, cancelled) }
+                if (cancelled()) throw IOException("已取消")
+                noteSuccess(ctx)
+                r
+            } catch (e: Exception) {
+                // 取消关传输的异常不记授权失败
+                if (!cancelled()) noteFailure(ctx, e) else { transport = null }
+                throw e
+            }
+        } finally {
+            installing = false
         }
     }
 
@@ -725,47 +1115,114 @@ object Adb {
     }
 
     /**
-     * 连接 ADB。Android 12+ 且已完成无线配对、端口不是 5555 时走 TLS 无线通道；
-     * 其余情况保持 Dadb 经典通道（USB / adb tcpip 5555）。
+     * 连接 ADB：按 channelOrder 逐通道尝试交叉回退——开关关着的通道不试
+     * （USB 关不打 5555、无线关不打保存端点/不做 mDNS），有授权证据的通道
+     * 优先（USB 未授权的弹窗等待不堵已授权无线），某通道认证被拒只清该
+     * 通道证据后继续试下一条。only 非空时只试该通道（配对后验无线用）。
      */
     @Synchronized
-    private fun connect(ctx: Context, readTimeoutMs: Int = 30_000): AdbTransport {
-        if (WirelessAdb.supported() && WirelessAdb.isPaired(ctx)) {
-            if (activePort == 5555) {
-                val saved = WirelessAdb.savedPort(ctx)
-                if (saved > 0) {
-                    activePort = saved
-                    activeHost = WirelessAdb.savedHost(ctx)
-                }
-            }
-            if (activePort != 5555) {
-                var last: Exception? = null
-                for (host in listOf(activeHost, "127.0.0.1").distinct()) {
-                    try {
-                        return WirelessAdb.connect(ctx, host, activePort).also {
-                            activeHost = host
-                            transport = it
-                        }
-                    } catch (e: Exception) {
-                        last = e
-                        Diag.log("[ADB] 无线连接 $host:$activePort 失败：${e.message ?: e.javaClass.simpleName}")
+    private fun connect(
+        ctx: Context,
+        readTimeoutMs: Int = 30_000,
+        only: Channel? = null,
+    ): AdbTransport {
+        fun tryWireless(host: String, port: Int): AdbTransport {
+            var last: Exception? = null
+            for (h in listOf(host, "127.0.0.1").distinct()) {
+                try {
+                    return WirelessAdb.connect(ctx, h, port).also {
+                        activeHost = h
+                        activePort = port
+                        transport = it
                     }
+                } catch (e: Exception) {
+                    last = e
+                    Diag.log("[ADB] 无线连接 $h:$port 失败：${e.message ?: e.javaClass.simpleName}")
                 }
+            }
+            transport = null
+            throw last ?: IOException("无线 ADB 连接失败")
+        }
+
+        /** 无线通道整段尝试：已知地址 → 失败清坏端点重新发现再试；认证被拒清配对标记。 */
+        fun connectWireless(): AdbTransport {
+            var endpoint: Pair<String, Int>? = when {
+                activePort != 5555 -> activeHost to activePort
+                WirelessAdb.savedPort(ctx) > 0 -> WirelessAdb.savedHost(ctx) to WirelessAdb.savedPort(ctx)
+                else -> WirelessAdb.discoverConnect(ctx, 5_000)?.let { it.host to it.port }
+            }
+            var last: Exception? = null
+            // 最多两轮：第一轮已知/现发现地址，失败后清坏端点（含内存 active）
+            // 重新发现一轮——认证失败也重新发现，坏端点可能只是打错了端口/服务，
+            // 发现到不同端点就重试；发现回同一端点说明真是被拒，不再重复打。
+            for (round in 0..1) {
+                val ep = endpoint ?: break
+                try {
+                    // remember 记实际连上的 host（tryWireless 可能回退 127.0.0.1），
+                    // 记原 LAN host 下次会先打旧地址再回退。
+                    return tryWireless(ep.first, ep.second).also {
+                        WirelessAdb.remember(ctx, activeHost, ep.second)
+                    }
+                } catch (e: Exception) {
+                    last = e
+                    if (e is WirelessAuthException) recordAuthFailure(ctx, Channel.WIRELESS, e)
+                    else clearWirelessEndpoint(ctx)
+                    if (round == 1) break
+                    val found = WirelessAdb.discoverConnect(ctx, 5_000)
+                    if (found == null || (found.host == ep.first && found.port == ep.second)) break
+                    Diag.log("[ADB] 无线端点已变化，重新发现 ${found.host}:${found.port} 后重试")
+                    endpoint = found.host to found.port
+                }
+            }
+            throw last ?: IOException("未发现无线调试连接端口")
+        }
+
+        fun connectUsb(): AdbTransport {
+            val priv = File(ctx.filesDir, "adbkey")
+            val pub = File(ctx.filesDir, "adbkey.pub")
+            if (!priv.exists()) AdbKeyPair.generate(priv, pub)
+            // 读超时 30 秒：首次连接要等用户在设备上点“允许”；拒绝或没人点时报错，不无限等待
+            return try {
+                val d = Dadb.create("127.0.0.1", 5555, AdbKeyPair.read(priv, pub), 3000, readTimeoutMs)
+                DadbTransport(d).also {
+                    activeHost = "127.0.0.1"
+                    activePort = 5555
+                    transport = it
+                }
+            } catch (e: Exception) {
                 transport = null
-                throw last ?: IOException("无线 ADB 连接失败")
+                Diag.log("[ADB] 连接 127.0.0.1:5555 失败：${e.message ?: e.javaClass.simpleName}")
+                throw e
             }
         }
-        val priv = File(ctx.filesDir, "adbkey")
-        val pub = File(ctx.filesDir, "adbkey.pub")
-        if (!priv.exists()) AdbKeyPair.generate(priv, pub)
-        // 读超时 30 秒：首次连接要等用户在设备上点“允许”；拒绝或没人点时报错，不无限等待
-        return try {
-            val d = Dadb.create("127.0.0.1", activePort, AdbKeyPair.read(priv, pub), 3000, readTimeoutMs)
-            DadbTransport(d).also { transport = it }
-        } catch (e: Exception) {
-            transport = null
-            Diag.log("[ADB] 连接 127.0.0.1:$activePort 失败：${e.message ?: e.javaClass.simpleName}")
-            throw e
+
+        val order = channelOrder(ctx, only)
+        if (order.isEmpty()) throw KeyFailed(Msg(R.string.adb_debug_off))
+        val errors = mutableListOf<Exception>()
+        for ((index, channel) in order.withIndex()) {
+            try {
+                return when (channel) {
+                    Channel.USB -> connectUsb()
+                    Channel.WIRELESS -> connectWireless()
+                }
+            } catch (e: Exception) {
+                // 认证被拒只清该通道证据（无线在 connectWireless 内已清含配对标记），
+                // 另一通道证据保留；成功回退时状态不被先失败的通道污染。
+                if (channel == Channel.USB && e is AdbAuthException) {
+                    recordAuthFailure(ctx, Channel.USB, e)
+                }
+                errors.add(e)
+                if (index < order.lastIndex) {
+                    Diag.log(
+                        "[ADB] ${if (channel == Channel.WIRELESS) "无线" else "USB"}通道失败，" +
+                            "回退${if (order[index + 1] == Channel.WIRELESS) "无线" else "USB"}通道"
+                    )
+                }
+            }
         }
+        // 两通道都失败时优先抛认证拒绝：授权证据确实失效，状态应变未授权；
+        // 只抛端口不通会把“被拒”误报成“端口未监听”。
+        throw errors.firstOrNull { it is AdbAuthException || it is WirelessAuthException }
+            ?: errors.lastOrNull() ?: IOException("ADB 连接失败")
     }
 }

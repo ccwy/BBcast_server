@@ -366,7 +366,7 @@ object CommandRouter {
                     true to JSONObject()
                 }
                 "push_delete" -> {
-                    ArtifactPuller.cancel(args.optString("pushId"))
+                    ArtifactPuller.cancel(args.optString("pushId"), deleted = true)
                     Pushes.enqueueServerOp(op, args.optString("pushId"))
                     true to JSONObject()
                 }

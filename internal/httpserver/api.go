@@ -331,28 +331,52 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 		writeErr(w, http.StatusNotFound, "no device")
 		return
 	}
+	// 前端在读状态（诊断浮窗轮询等）：登记需求让客户端密集上报。
+	// 无人看时客户端不上报，缓存可能是旧的；本次先触发，缓存过旧时
+	// 短等一帧新鲜状态再回，首次打开不显示陈旧日志/权限。
+	// 前端按需声明分片：诊断浮窗 ?scope=logs、权限查询 ?scope=perms；
+	// 未声明默认 logs+perms。页面需要什么才让客户端报什么。
+	switch r.URL.Query().Get("scope") {
+	case scopeLogs:
+		s.demandStateWatch(sess.TenantID, id, stateWatchAPIDemand, scopeLogs)
+	case scopePerms:
+		s.demandStateWatch(sess.TenantID, id, stateWatchAPIDemand, scopePerms)
+	default:
+		s.demandStateWatch(sess.TenantID, id, stateWatchAPIDemand, scopeLogs, scopePerms)
+	}
 	dc, online := s.H.Get(id)
 	var state []byte
 	caps := ""
 	connectionIP := ""
 	if online {
+		if time.Since(dc.StateAt()) > 5*time.Second {
+			deadline := time.Now().Add(1200 * time.Millisecond)
+			for time.Now().Before(deadline) && time.Since(dc.StateAt()) > 5*time.Second {
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
 		state = dc.State()
 		caps = dc.Caps()
 		connectionIP = dc.RemoteIP
 	}
-	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, caps, connectionIP, state)
-	if s.Cfg != nil && s.Cfg.DiagLogLines > 0 {
+	msg := agent.BuildBrowserState(s.St, sess.TenantID, id, caps, connectionIP, state, s.artifactAvailable)
+	{
 		var m map[string]any
 		if json.Unmarshal(msg, &m) == nil {
-			m["diagLogLines"] = s.Cfg.DiagLogLines
+			if s.Cfg != nil && s.Cfg.DiagLogLines > 0 {
+				m["diagLogLines"] = s.Cfg.DiagLogLines
+			}
+			// RTC 全局开关随 state 下发前端门控传输策略；离线时 caps 为空
+			// 原会被 BuildBrowserState 补成 full，前端误以为 RTC 可选。
+			m["rtcEnabled"] = s.rtcEnabled()
+			if !s.rtcEnabled() {
+				m["caps"] = "ws"
+			}
+			if !online || state == nil {
+				m["offline"] = true
+			}
 			msg, _ = json.Marshal(m)
 		}
-	}
-	if !online || state == nil {
-		var m map[string]any
-		json.Unmarshal(msg, &m)
-		m["offline"] = true
-		msg, _ = json.Marshal(m)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -761,12 +785,9 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "打开升级包失败")
-		return
-	}
-	// 在线推送内存优先（超阈值走统一临时目录）；有离线目标排队补发才落 artifacts/ 持久化。
+	// 有离线目标排队补发才落 artifacts/ 持久化；在线推送升级包本来
+	// 就在 client-apk 磁盘上，硬链接进 tmp 中转即可，整包不进内存
+	// （旧做法 SaveTemp 整包读内存钉到安装终态，49MB 包 RSS 涨几倍）。
 	persist := false
 	for _, dev := range targets {
 		if !s.H.IsOnline(dev.ID) {
@@ -777,11 +798,15 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 	var sha string
 	var size int64
 	if persist {
-		sha, size, err = s.Art.Save(f)
+		var f *os.File
+		f, err = os.Open(path)
+		if err == nil {
+			sha, size, err = s.Art.Save(f)
+			f.Close()
+		}
 	} else {
-		sha, size, err = s.Art.SaveTemp(f)
+		sha, size, err = s.Art.AdoptLocalFile(path)
 	}
-	f.Close()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存升级包失败")
 		return
@@ -799,6 +824,10 @@ func (s *Server) handleClientUpdate(w http.ResponseWriter, r *http.Request, sess
 	if err := s.St.CreateArtifact(art); err != nil {
 		writeErr(w, http.StatusInternalServerError, "登记制品失败")
 		return
+	}
+	// 新一轮推送内存保留 10 分钟：未点安装超时落 tmp，终态再定释放。
+	if s.Art != nil {
+		s.Art.Retain(sha)
 	}
 	// 逐台建推送记录：在线立即下发，离线记录排队、上线补偿下发（replayPendingPushes）。
 	results := make([]map[string]any, 0, len(targets))
@@ -1096,8 +1125,8 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, sess *au
 			return
 		}
 		for k, v := range req.Items {
-			if k == "" || len(k) > 128 || len(v) > 4096 {
-				writeErr(w, http.StatusUnprocessableEntity, "配置项名称或内容过长")
+			if !store.ValidSettingKey(k) || len(v) > 4096 {
+				writeErr(w, http.StatusUnprocessableEntity, "未知配置项或内容过长")
 				return
 			}
 		}
@@ -1112,6 +1141,104 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, sess *au
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": s.St.Settings(sess.TenantID)})
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+// pushFailRetain 安装失败后内存制品保留窗口：窗口内重试直接走内存，
+// 过期落 tmp（重试仍可走 tmp 下载，只是不再占常驻内存）。
+// pushWaitRetain 未终态（未点安装/排队/下载中）内存保留超时：从
+// 最近一次状态更新起 10 分钟到期落 tmp 清内存，之后点安装/重试
+// 走 tmp 下载照常。
+const (
+	pushFailRetain = 10 * time.Minute
+	pushWaitRetain = 10 * time.Minute
+)
+
+// artifactSpillDecision 同包全部推送记录 -> 内存制品释放动作。
+// 内存条目按 sha 共享（全局升级多台同一制品/同 APK 分别推送多台），
+// 语义：任一记录未终态（还在下载/安装/排队/未点安装）保留到其
+// 最近一次状态更新+10 分钟超时落盘，不无限期占内存；全部终态后
+// 按每台设备最新一条判定（旧失败被同设备重试成功取代，不再拖住
+// 释放）：有设备最新为失败的，保留到最近一次失败+10 分钟；
+// 全部成功/取消（或保留窗口已过）立即落盘。
+// 返回 (立即落盘, 定时落盘时刻)。
+func artifactSpillDecision(pushes []store.PushRecord, now time.Time) (bool, time.Time) {
+	var waitUntil time.Time
+	for _, p := range pushes {
+		if store.PushTerminal(p.Status) {
+			continue
+		}
+		at := p.UpdatedAt
+		if at.IsZero() {
+			at = p.CreatedAt
+		}
+		if t := at.Add(pushWaitRetain); t.After(waitUntil) {
+			waitUntil = t
+		}
+	}
+	if !waitUntil.IsZero() {
+		if !now.Before(waitUntil) {
+			return true, time.Time{}
+		}
+		return false, waitUntil
+	}
+	latest := map[string]store.PushRecord{}
+	for _, p := range pushes {
+		if cur, ok := latest[p.DeviceID]; !ok || p.CreatedAt.After(cur.CreatedAt) ||
+			(p.CreatedAt.Equal(cur.CreatedAt) && p.UpdatedAt.After(cur.UpdatedAt)) {
+			latest[p.DeviceID] = p
+		}
+	}
+	var spillAt time.Time
+	for _, p := range latest {
+		if p.Status != store.PushFailed {
+			continue
+		}
+		at := p.UpdatedAt
+		if at.IsZero() {
+			at = p.CreatedAt
+		}
+		if t := at.Add(pushFailRetain); t.After(spillAt) {
+			spillAt = t
+		}
+	}
+	if spillAt.IsZero() || !now.Before(spillAt) {
+		return true, time.Time{}
+	}
+	return false, spillAt
+}
+
+// evaluateArtifactSpill 按同包全部推送状态定内存制品释放时机：
+// 安装成功（全部终态且无待重试失败）立即落 tmp；有失败保留 10 分钟
+// 再落；还有设备未终态（未点安装）保留到状态更新+10 分钟超时落。
+func (s *Server) evaluateArtifactSpill(sha string) {
+	if s.Art == nil || sha == "" {
+		return
+	}
+	// 分片上传包本体在 tmp 不在内存表，SpillNow/SpillAt 对它无操作，
+	// 但上传写+设备下载读的页缓存计入容器内存，终态即丢。
+	s.Art.DropPageCache(sha)
+	immediate, at := artifactSpillDecision(s.St.PushesByArtifactSHA(sha), time.Now())
+	switch {
+	case immediate:
+		s.Art.SpillNow(sha)
+	case !at.IsZero():
+		s.Art.SpillAt(sha, at)
+		log.Printf("[制品] 内存制品保留至 %s 后转临时文件 sha=%s", at.Format("15:04:05"), sha)
+	default:
+		s.Art.Retain(sha)
+	}
+}
+
+// OnPushTerminal 设备回报推送终态（安装成功/失败/取消）后回调
+// （agent.Server.OnPushTerminal，main 接线）：定制品释放时机。
+func (s *Server) OnPushTerminal(pushID string) {
+	rec, ok := s.St.PushByID(pushID)
+	if !ok || rec.ArtifactID == "" {
+		return
+	}
+	if art, ok := s.St.ArtifactByID(rec.ArtifactID); ok {
+		s.evaluateArtifactSpill(art.SHA256)
 	}
 }
 
@@ -1179,9 +1306,11 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 	s.H.Unregister(req.ID) // 在线则断开（吊销已落库，重连握手必被拒）
 	s.prunePushArtifacts(artIDs)
 	pendingNotify := dropPendingNotify(req.ID)
+	s.dropDeletedPushes(req.ID)
 	dropNotifySettings(req.ID)
 	dropCertAck(req.ID)
 	s.captureDropDevice(req.ID)
+	s.dropStateWatch(req.ID)
 	leaseTasks := mediaLeases.DropDevice(req.ID)
 	chunks := dropMediaChunksForDevice(req.ID)
 	s.tracks().DropDevice(req.ID)
@@ -1256,6 +1385,17 @@ func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *
 	writeJSON(w, http.StatusOK, map[string]any{"ids": ids})
 }
 
+// artifactAvailable 判定推送制品本体是否还在（内存/tmp/持久目录任一）。
+// 服务端重启后内存与 tmp 包丢失、只剩推送记录与制品元数据时为 false，
+// 网页据此隐藏「重新推送」——点了也下不到包。元数据本身查不到同样 false。
+func (s *Server) artifactAvailable(artifactID string) bool {
+	if artifactID == "" || s.Art == nil {
+		return false
+	}
+	art, ok := s.St.ArtifactByID(artifactID)
+	return ok && s.Art.Exists(art.SHA256)
+}
+
 // handlePushList 返回当前设备的推送记录。网页轮询它作为 WS 状态之外的兜底，
 // 避免设备不再上报 state 时安装记录永远停在旧状态（如“排队中”）。
 func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -1285,7 +1425,7 @@ func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *au
 		}
 		items = append(items, map[string]any{
 			"id": p.ID, "deviceId": p.DeviceID, "name": p.Name, "size": size, "status": status, "note": note,
-			"time": p.CreatedAt.UnixMilli(), "artifactId": p.ArtifactID, "silent": p.Silent,
+			"time": p.CreatedAt.UnixMilli(), "artifactId": p.ArtifactID, "artifactAvailable": s.artifactAvailable(p.ArtifactID), "silent": p.Silent,
 			"loaded": p.Loaded, "speed": p.Speed,
 		})
 	}
@@ -1341,6 +1481,9 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 		os.Remove(pushPartPath(rec.ID))
 		// 取消帧丢失（断线）靠设备上线时 replayPendingPushes 重发补偿；
 		// sent 如实回报前端，不假装已送达。
+		if applied {
+			s.OnPushTerminal(rec.ID)
+		}
 		sent := applied && s.H.SendFrame(rec.DeviceID, map[string]any{"t": "cmd", "op": "push_cancel", "args": map[string]any{"pushId": rec.ID, "artifactId": rec.ArtifactID}}) == nil
 		if applied && !sent {
 			log.Printf("[推送] 取消帧未送达（设备离线/断线）push=%s，上线重发", rec.ID)
@@ -1367,7 +1510,7 @@ func (s *Server) handlePushUpload(w http.ResponseWriter, r *http.Request, sess *
 	if persist {
 		sha, size, err = s.Art.Save(r.Body)
 	} else {
-		sha, size, err = s.Art.SaveTemp(r.Body)
+		sha, size, err = s.Art.SaveTempSized(r.Body, r.ContentLength)
 	}
 	if err != nil {
 		s.failPush(rec, "保存安装包失败："+err.Error())
@@ -1420,22 +1563,24 @@ func (s *Server) handlePushChunk(w http.ResponseWriter, r *http.Request, sess *a
 		writeJSON(w, http.StatusOK, map[string]any{"received": n})
 		return
 	}
-	src, err := os.Open(part)
-	if err != nil {
-		s.failPush(rec, "读取临时安装包失败："+err.Error())
-		writeErr(w, http.StatusInternalServerError, "open part failed")
-		return
-	}
 	persist := !s.H.IsOnline(rec.DeviceID)
 	var sha string
 	var size int64
 	if persist {
-		sha, size, err = s.Art.Save(src)
+		var src *os.File
+		src, err = os.Open(part)
+		if err == nil {
+			sha, size, err = s.Art.Save(src)
+			src.Close()
+		}
+		os.Remove(part)
 	} else {
-		sha, size, err = s.Art.SaveTemp(src)
+		// 分片合并文件已在 tmp，改名接管即可，不整包读进内存。
+		sha, size, err = s.Art.AdoptTempPath(part)
+		if err != nil {
+			os.Remove(part)
+		}
 	}
-	src.Close()
-	os.Remove(part)
 	if err != nil {
 		s.failPush(rec, "保存安装包失败："+err.Error())
 		writeErr(w, http.StatusInternalServerError, "save failed")
@@ -1464,6 +1609,7 @@ func (s *Server) failPush(rec store.PushRecord, note string) {
 		log.Printf("[推送] 记录已是终态，忽略失败标记 push=%s：%s", rec.ID, note)
 		return
 	}
+	s.OnPushTerminal(rec.ID)
 	s.fanoutDeviceState(rec.DeviceID, rec.TenantID)
 	log.Printf("[推送] 失败 name=%s push=%s：%s", rec.Name, rec.ID, note)
 }
@@ -1510,6 +1656,9 @@ func (s *Server) completePushUpload(w http.ResponseWriter, rec store.PushRecord,
 		writeJSON(w, http.StatusOK, map[string]any{"status": curStatus, "applied": false})
 		return
 	}
+	if s.Art != nil {
+		s.Art.Retain(sha)
+	}
 	s.H.SendFrame(rec.DeviceID, map[string]any{
 		"t": "artifact", "artifactId": art.ID, "pushId": rec.ID, "url": "/dl/" + art.ID,
 		"sha256": sha, "size": size, "name": rec.Name, "silent": rec.Silent,
@@ -1534,7 +1683,7 @@ func (s *Server) fanoutDeviceState(deviceID, tenantID string) {
 	if st == nil {
 		return
 	}
-	if msg := agent.BuildBrowserState(s.St, tenantID, deviceID, dc.Caps(), dc.RemoteIP, st); msg != nil {
+	if msg := agent.BuildBrowserState(s.St, tenantID, deviceID, dc.Caps(), dc.RemoteIP, st, s.artifactAvailable); msg != nil {
 		s.H.FanoutState(tenantID, deviceID, msg)
 	}
 }
@@ -1593,6 +1742,12 @@ func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec sto
 		writeErr(w, http.StatusNotFound, "artifact not found")
 		return
 	}
+	// 本体已丢（服务端重启后内存/tmp 包没了）：明确报错，不建一条
+	// 注定下载失败的推送记录。网页侧同口径隐藏重新推送按钮。
+	if s.Art == nil || !s.Art.Exists(art.SHA256) {
+		writeErr(w, http.StatusGone, "artifact file gone, please upload again")
+		return
+	}
 	if !s.H.IsOnline(rec.DeviceID) {
 		writeErr(w, http.StatusConflict, "device offline")
 		return
@@ -1606,6 +1761,9 @@ func (s *Server) handlePushRetry(w http.ResponseWriter, r *http.Request, rec sto
 		log.Printf("[推送] 重试创建推送记录失败 name=%s，未下发: %v", rec.Name, err)
 		writeErr(w, http.StatusInternalServerError, "创建推送记录失败")
 		return
+	}
+	if s.Art != nil {
+		s.Art.Retain(art.SHA256)
 	}
 	s.H.SendFrame(rec.DeviceID, map[string]any{
 		"t": "artifact", "artifactId": art.ID, "pushId": pid,
@@ -2381,7 +2539,7 @@ func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request, sess *a
 	}
 	s.relayData(w, r, sess, "files_list", map[string]any{
 		"path":  r.URL.Query().Get("path"),
-		"limit": queryLimit(r, 100, 500),
+		"limit": queryLimit(r, 100, 5000),
 	}, 20000)
 }
 

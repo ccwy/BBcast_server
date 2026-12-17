@@ -48,12 +48,12 @@
       },
       {
         "type": "textfield",
-        "desc": "客户端升级包下载地址 CLIENT_APK_URL（留空用默认）",
+        "desc": "客户端 APK 下载地址 CLIENT_APK_URL（留空用默认加速地址2 cdn.gh-proxy.com；加速地址1 github.tbap.top、3 gh-proxy.com 可自行替换前缀）",
         "subitems": [
           {
             "key": "wizard_client_apk_url",
             "desc": "CLIENT_APK_URL",
-            "defaultValue": "https://gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest"
+            "defaultValue": "https://cdn.gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest"
           }
         ]
       },

@@ -285,7 +285,7 @@ async function load(path) {
     filesSelected.clear();
     renderCrumb();
     render();
-    msg('');
+    msg(d.truncated ? t('files_truncated', d.total, items.length) : '');
     syncPermButtons();
     renderPermNotice();
   } catch (e) {

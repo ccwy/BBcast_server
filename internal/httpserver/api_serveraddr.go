@@ -96,6 +96,8 @@ func (s *Server) handleServerAddr(w http.ResponseWriter, r *http.Request, sess *
 			if d.Revoked {
 				continue
 			}
+			// 地址页在读实际显隐：按需让客户端报 dev 分片。
+			s.demandStateWatch(sess.TenantID, d.ID, stateWatchAPIDemand, scopeDev)
 			dc, online := s.H.Get(d.ID)
 			var actual *bool
 			if online {

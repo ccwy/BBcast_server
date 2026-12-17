@@ -2,6 +2,20 @@
 
 浏览器远程控制 Android 设备（设备/盒子/手机）：一个中心服务端 + 设备端 Agent 主动出站接入，浏览器登录即可远程查看与控制多台设备。
 
+## 支持版本
+
+客户端最低 Android 6（API 23），targetSdk 35。
+
+| Android | 功能差异 |
+|---|---|
+| 6–7 | 基础功能；无安装应用权限项；ADB 静默安装需 7+ |
+| 8–9 | 安装应用权限；后台直拉安装确认 |
+| 10–11 | 虚拟屏、内录、悬浮窗权限；后台定位并入定位 |
+| 12 | 无线调试、后台定位单独项、自身升级免确认 |
+| 13 | 侧载受限设置解锁提示 |
+| 14 | 全屏通知权限、采集强制整个屏幕 |
+| 15 | 敏感通知读取（验证码原文需 ADB 授权） |
+
 ## 功能简介
 
 - 实时画面 / 看屏 / 虚拟屏，穿透触控、遥控三键、远程输入、音量，帧率旁显示实时码率（RTC/WS 两通道）；设备状态显示客户端连接 IP（公网显示公网、局域网显示局域网，经反代/Docker 自动识别转发头）；WebRTC 路径按候选地址范围判定局域网/公网 P2P/TURN 中继，三方不同公网 IP 显示公网 P2P
@@ -39,10 +53,8 @@ docker load < bbcast-server-latest-linux-amd64.docker.tar.gz   # 或 arm64
 3. 启动：
 
 ```bash
-# 需要 TURN 中继（跨网打洞）时叠加 TURN 端口文件：
-docker compose -f docker-compose.yml -f docker-compose.turn.yml up -d
-# RTC_ENABLED=false 或不需要 TURN 时只用主文件，不占宿主机 TURN 端口：
-# docker compose up -d
+# 单文件启动（23676 与 TURN 端口都在 docker-compose.yml 发布，群晖 Container Manager 项目只选这一个文件）：
+docker compose up -d
 ```
 
 4. 反向代理把你的域名（HTTPS/WSS）转发到 `http://<服务器IP>:23676`。连接分两层校验：第一层 TLS 系统信任校验证书域名有效性（域名证书过期/无效即无法连接，IP 直连过不了校验，必须用可认证域名，含直连场景）；第二层应用层用内置/导入的服务端证书公钥验签。首次打开网页创建管理员账号。设备端安装客户端 APK 后打开即自动入网（安装包内置服务器地址与入网公钥，无需填写，见下「自用打包客户端」）。
@@ -67,10 +79,12 @@ IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继�
 |---|---|---|
 | `TZ` | `Asia/Shanghai` | 时区 |
 | `LOG_LEVEL` | `info` | 日志等级：`debug`/`info`/`warn`/`error` |
+| `GODEBUG` | `madvdontneed=1`（镜像/compose/SPK 内置） | Go 闲置堆归还方式：默认 MADV_FREE 的页回收前仍计入 RSS、像常驻不回落，`madvdontneed=1` 让归还真正降 RSS；自设 GODEBUG 时保留这一项 |
+| `GOMEMLIMIT` | 不设 | 可选 Go 软内存上限（如 `384MiB`）；制品/预览内存已有硬上限，设太低大文件中转会 GC 抖动，容器限内存时按限额约 80% 设 |
 | `DIAG_LOG_LINES` | `200` | 诊断日志保留条数（服务端与客户端一致） |
 | `TRUSTED_PROXIES` | 空 | 可信反向代理 IP/CIDR（逗号分隔）；留空自动信任回环/私网来源（如 Docker 网关）的 `X-Forwarded-For`/`X-Real-IP` 显示真实客户端连接 IP，填了只信任配置命中的来源，填 `none` 只用连接地址 |
-| `CLIENT_APK_URL` | GitHub Releases latest | 设备管理页客户端升级的默认下载地址，可留空在网页填 |
-| `RTC_ENABLED` | `true` | WebRTC 全局开关；`false` 时信令/ICE/TURN 全不启用，实时画面走 WS 中继（改后重启生效，客户端经握手自动感知）；bridge 部署同时不要叠加 `docker-compose.turn.yml`，宿主机才不占 TURN 端口 |
+| `CLIENT_APK_URL` | `https://cdn.gh-proxy.com/https://github.com/ccwy/BBcast_server/releases/latest` | 设备管理页「客户端下载」的默认下载地址，可留空在网页填。GitHub 加速地址（拼在 GitHub 链接前）：1 https://github.tbap.top/　2 https://cdn.gh-proxy.com/（默认）　3 https://gh-proxy.com/，用哪个自行替换前缀即可。 |
+| `RTC_ENABLED` | `true` | WebRTC 全局开关；`false` 时信令/ICE/TURN 全不启用，实时画面走 WS 中继（改后重启生效，客户端经握手自动感知）；容器内不监听 TURN，compose 端口映射保留但无监听 |
 | `TURN_ENABLED` | `true` | 是否启用内置 TURN 中转（WebRTC 跨网打洞；仅 `RTC_ENABLED=true` 时生效） |
 | `TURN_PUBLIC_IP` | 空 | 服务器公网 IP 或 DDNS 域名；跨网打洞必填，不填只用 STUN |
 | `TURN_PORT` | `3478` | TURN 端口（UDP+TCP 都要放行） |
@@ -93,7 +107,7 @@ IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继�
 | `bbcast-server_dsm7_x86-64_X.Y.Z.spk` | 群晖 DSM7 套件包（x86-64），套件中心手动安装 |
 | `bbcast-server_dsm7_arm64_X.Y.Z.spk` | 群晖 DSM7 套件包（ARM64），套件中心手动安装 |
 
-使用：服务端导入镜像后按上文启动（需要 TURN 中继叠加 `docker-compose.turn.yml`，只跑主文件 TURN 端口不发布）；设备安装 APK 后打开即自动入网，授予需要的权限即可。客户端升级可在网页「设备管理」里推送新版 APK。
+使用：服务端导入镜像后按上文启动（单 `docker-compose.yml`，含 TURN 端口）；设备安装 APK 后打开即自动入网，授予需要的权限即可。客户端升级可在网页「设备管理」里推送新版 APK。
 
 ## 自用打包客户端（重要）
 
@@ -128,5 +142,5 @@ Release 里的客户端 APK 内置的是发布者的服务器地址与入网公�
 - `android-client/` 设备端 Android Agent
 - `webassets/` 浏览器控制台前端
 - `internal/` 服务端 Go 代码
-- `docker-compose.yml` / `docker-compose.turn.yml`（TURN 端口 override）/ `docker-compose.ipv6.yml` 部署配置
+- `docker-compose.yml`（单文件，含 TURN 端口）/ `docker-compose.ipv6.yml` 部署配置
 - `synology/` 群晖 DSM7 SPK 打包文件

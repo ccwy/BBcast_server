@@ -1,10 +1,15 @@
 // 全局悬浮诊断日志：折叠为圆形按钮，展开为可拖动悬浮窗，每个页面都能看设备日志。
-// 位置与展开状态存 localStorage；展开时每 2 秒轮询 /api/state 取设备上报日志。
+// 按钮与展开面板的位置分别存 localStorage，避免切页时把面板左上角误当按钮位置再次对齐偏移；
+// 展开时每 2 秒轮询 /api/state 取设备上报日志。
 import { api } from '../core/auth.js';
 import { t, onLangChange } from '../core/i18n.js';
 
-const POS_KEY = 'bbcast-diag-float-pos';
+const LEGACY_POS_KEY = 'bbcast-diag-float-pos';
+const FAB_POS_KEY = 'bbcast-diag-float-fab-pos';
+const PANEL_POS_KEY = 'bbcast-diag-float-panel-pos';
+const EXPANDED_POS_KEY = 'bbcast-diag-float-expanded-pos';
 const OPEN_KEY = 'bbcast-diag-float-open';
+const EXPANDED_KEY = 'bbcast-diag-float-expanded';
 let mounted = false;
 let timer = null;
 let lastSig = '';
@@ -24,6 +29,7 @@ export function mountDiagFloat() {
         <span class="bb-diag-title">${t('diag_log')}</span>
         <span class="bb-diag-actions">
           <button type="button" class="bb-diag-btn" data-act="copy">⧉</button>
+          <button type="button" class="bb-diag-btn" data-act="expand">⛶</button>
           <button type="button" class="bb-diag-btn" data-act="collapse">—</button>
         </span>
       </div>
@@ -35,55 +41,118 @@ export function mountDiagFloat() {
   const panel = root.querySelector('.bb-diag-panel');
   const head = root.querySelector('.bb-diag-head');
   const body = root.querySelector('.bb-diag-body');
+  const expandBtn = root.querySelector('[data-act="expand"]');
 
-  const clamp = () => {
-    const r = root.getBoundingClientRect();
-    const x = Math.min(Math.max(0, r.left), Math.max(0, window.innerWidth - r.width));
-    const y = Math.min(Math.max(0, r.top), Math.max(0, window.innerHeight - r.height));
-    root.style.left = x + 'px';
-    root.style.top = y + 'px';
+  const readPos = key => {
+    try {
+      const pos = JSON.parse(localStorage.getItem(key) || 'null');
+      if (pos && isFinite(pos.x) && isFinite(pos.y)) return { x: pos.x, y: pos.y };
+    } catch (_) {}
+    return null;
+  };
+  const writePos = (key, pos) => {
+    try {
+      localStorage.setItem(key, JSON.stringify(pos));
+      // 旧版只有一个位置键，无法区分按钮/面板；迁移为按钮位置后删除，避免以后再误读。
+      if (key === FAB_POS_KEY) localStorage.removeItem(LEGACY_POS_KEY);
+    } catch (_) {}
+  };
+  const applyPos = pos => {
+    root.style.left = pos.x + 'px';
+    root.style.top = pos.y + 'px';
     root.style.right = 'auto';
     root.style.bottom = 'auto';
   };
-  const savePos = () => {
+  const clamp = () => {
     const r = root.getBoundingClientRect();
-    try { localStorage.setItem(POS_KEY, JSON.stringify({ x: r.left, y: r.top })); } catch (_) {}
+    const pos = {
+      x: Math.min(Math.max(0, r.left), Math.max(0, window.innerWidth - r.width)),
+      y: Math.min(Math.max(0, r.top), Math.max(0, window.innerHeight - r.height)),
+    };
+    applyPos(pos);
+    return pos;
   };
-  try {
-    const pos = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
-    if (pos && isFinite(pos.x) && isFinite(pos.y)) {
-      root.style.left = pos.x + 'px';
-      root.style.top = pos.y + 'px';
-      root.style.right = 'auto';
-      root.style.bottom = 'auto';
-    }
-  } catch (_) {}
 
-  // 按钮位置单独记忆：展开面板被钳制移位后，关闭时按钮精确回到原位，不自动位移
-  let fabPos = null;
+  // 按钮位置单独记忆：展开面板被钳制移位后，关闭时按钮精确回到原位，不自动位移。
+  // 面板位置也单独记忆：切页重建时直接恢复面板左上角，不再拿它当按钮位置做右下角对齐。
+  let fabPos = readPos(FAB_POS_KEY) || readPos(LEGACY_POS_KEY);
+  // panelPos 是未放大位置，expandedPos 是放大位置，两者分别记忆：
+  // 放大后拖到哪里，切页重建就恢复到哪里，不再拿未放大位置钳制后靠右贴边；
+  // 还原时仍精确回到未放大位置。
+  let panelPos = readPos(PANEL_POS_KEY);
+  let expandedPos = readPos(EXPANDED_POS_KEY);
+  // 小屏放大铺满全屏，位置恒为 0,0，不写回以免覆盖中大屏记住的放大位置。
+  const saveExpandedPos = pos => {
+    if (window.innerWidth <= 640) return;
+    expandedPos = pos;
+    writePos(EXPANDED_POS_KEY, expandedPos);
+  };
+  if (fabPos) applyPos(fabPos);
+
+  let expanded = false;
+  try { expanded = localStorage.getItem(EXPANDED_KEY) === '1'; } catch (_) {}
+  const applyExpanded = () => {
+    panel.classList.toggle('bb-diag-expanded', expanded);
+    expandBtn.textContent = expanded ? '⤡' : '⛶';
+    const label = t(expanded ? 'diag_restore' : 'diag_expand');
+    expandBtn.title = label;
+    expandBtn.setAttribute('aria-label', label);
+    expandBtn.setAttribute('aria-pressed', expanded ? 'true' : 'false');
+  };
+  const setExpanded = next => {
+    if (next === expanded) return;
+    if (next) {
+      // 放大前记下普通尺寸位置；放大态只钳制进视口，不覆盖它。
+      const r = root.getBoundingClientRect();
+      panelPos = { x: r.left, y: r.top };
+      writePos(PANEL_POS_KEY, panelPos);
+      expanded = true;
+      applyExpanded();
+      if (expandedPos) applyPos(expandedPos);
+      saveExpandedPos(clamp());
+    } else {
+      saveExpandedPos(clamp());
+      expanded = false;
+      applyExpanded();
+      if (panelPos) applyPos(panelPos);
+      panelPos = clamp();
+      writePos(PANEL_POS_KEY, panelPos);
+    }
+    try { localStorage.setItem(EXPANDED_KEY, expanded ? '1' : '0'); } catch (_) {}
+  };
+  applyExpanded();
+
   const setOpen = open => {
     if (open) {
-      const r = root.getBoundingClientRect();
-      fabPos = { x: r.left, y: r.top, right: r.right, bottom: r.bottom };
-      panel.hidden = false;
-      fab.hidden = true;
-      // 面板右下角对齐按钮右下角，再钳制进视口
-      const pr = root.getBoundingClientRect();
-      root.style.left = (fabPos.right - pr.width) + 'px';
-      root.style.top = (fabPos.bottom - pr.height) + 'px';
-      root.style.right = 'auto';
-      root.style.bottom = 'auto';
-      clamp();
+      if (panel.hidden) {
+        const r = root.getBoundingClientRect();
+        fabPos = { x: r.left, y: r.top };
+        writePos(FAB_POS_KEY, fabPos);
+        panel.hidden = false;
+        fab.hidden = true;
+        if (expanded && expandedPos) {
+          applyPos(expandedPos);
+        } else if (panelPos) {
+          applyPos(panelPos);
+        } else {
+          // 首次展开：面板右下角对齐按钮右下角，再钳制进视口。
+          const pr = root.getBoundingClientRect();
+          applyPos({ x: r.right - pr.width, y: r.bottom - pr.height });
+        }
+      }
+      if (expanded) {
+        saveExpandedPos(clamp());
+      } else {
+        panelPos = clamp();
+        writePos(PANEL_POS_KEY, panelPos);
+      }
     } else {
       panel.hidden = true;
       fab.hidden = false;
       if (fabPos) {
-        root.style.left = fabPos.x + 'px';
-        root.style.top = fabPos.y + 'px';
-        root.style.right = 'auto';
-        root.style.bottom = 'auto';
-        clamp();
-        savePos();
+        applyPos(fabPos);
+        fabPos = clamp();
+        writePos(FAB_POS_KEY, fabPos);
       }
     }
     try { localStorage.setItem(OPEN_KEY, open ? '1' : '0'); } catch (_) {}
@@ -98,7 +167,7 @@ export function mountDiagFloat() {
 
   async function refresh() {
     try {
-      const r = await api('/api/state');
+      const r = await api('/api/state?scope=logs');
       if (!r.ok) return;
       const m = await r.json();
       const logs = (m && m.logs) || [];
@@ -121,24 +190,50 @@ export function mountDiagFloat() {
       if (e.target.closest('.bb-diag-btn')) return;
       const startX = e.clientX, startY = e.clientY;
       const rect = root.getBoundingClientRect();
+      const draggingPanel = !panel.hidden;
       let moved = false;
       handle.setPointerCapture(e.pointerId);
       const move = ev => {
         const dx = ev.clientX - startX, dy = ev.clientY - startY;
         if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
         if (!moved) return;
-        root.style.left = (rect.left + dx) + 'px';
-        root.style.top = (rect.top + dy) + 'px';
-        root.style.right = 'auto';
-        root.style.bottom = 'auto';
+        applyPos({ x: rect.left + dx, y: rect.top + dy });
         clamp();
       };
       const up = () => {
         handle.removeEventListener('pointermove', move);
         handle.removeEventListener('pointerup', up);
         handle.removeEventListener('pointercancel', up);
-        if (moved) savePos();
-        else if (onTap) onTap();
+        if (moved) {
+          const pos = clamp();
+          if (draggingPanel) {
+            // 放大态拖动写入放大位置（切页恢复），不覆盖未放大位置，还原仍回原位。
+            if (expanded) {
+              saveExpandedPos(pos);
+            } else {
+              panelPos = pos;
+              writePos(PANEL_POS_KEY, panelPos);
+            }
+          } else {
+            fabPos = pos;
+            writePos(FAB_POS_KEY, fabPos);
+            // 按钮被拖走后，面板保持与按钮的相对位置；下次展开仍在按钮附近，
+            // 同时面板自身保存的位置不会在切页时被重新解释。
+            if (panelPos) {
+              panelPos = {
+                x: panelPos.x + pos.x - rect.left,
+                y: panelPos.y + pos.y - rect.top,
+              };
+              writePos(PANEL_POS_KEY, panelPos);
+            }
+            if (expandedPos) {
+              saveExpandedPos({
+                x: expandedPos.x + pos.x - rect.left,
+                y: expandedPos.y + pos.y - rect.top,
+              });
+            }
+          }
+        } else if (onTap) onTap();
       };
       handle.addEventListener('pointermove', move);
       handle.addEventListener('pointerup', up);
@@ -148,19 +243,33 @@ export function mountDiagFloat() {
   makeDraggable(fab, () => setOpen(true));
   makeDraggable(head, null);
 
+  expandBtn.onclick = () => setExpanded(!expanded);
   root.querySelector('[data-act="collapse"]').onclick = () => setOpen(false);
   root.querySelector('[data-act="copy"]').onclick = async () => {
     try { await navigator.clipboard.writeText(body.textContent); } catch (_) {}
   };
-  window.addEventListener('resize', clamp);
+  window.addEventListener('resize', () => {
+    // 未拖过的按钮仍由 CSS right/bottom 锚定，不把默认位置写死成坐标。
+    if (panel.hidden && !fabPos) return;
+    const pos = clamp();
+    if (panel.hidden) {
+      fabPos = pos;
+      writePos(FAB_POS_KEY, fabPos);
+    } else if (expanded) {
+      saveExpandedPos(pos);
+    } else {
+      panelPos = pos;
+      writePos(PANEL_POS_KEY, panelPos);
+    }
+  });
   onLangChange(() => {
     root.querySelector('.bb-diag-title').textContent = t('diag_log');
     fab.title = t('diag_log');
     fab.setAttribute('aria-label', t('diag_log'));
+    applyExpanded();
   });
 
   let open = false;
   try { open = localStorage.getItem(OPEN_KEY) === '1'; } catch (_) {}
   setOpen(open);
-  clamp();
 }

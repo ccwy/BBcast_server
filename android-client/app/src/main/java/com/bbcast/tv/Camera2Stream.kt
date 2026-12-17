@@ -266,11 +266,17 @@ object Camera2Stream {
 
     private fun openDevice(manager: CameraManager, id: String): CameraDevice {
         val latch = CountDownLatch(1)
-        var opened: CameraDevice? = null
+        val opened = java.util.concurrent.atomic.AtomicReference<CameraDevice?>(null)
         var error: String? = null
+        // 超时后迟到的 onOpened 没人接管：必须当场关闭，否则相机被永久占用
+        val abandoned = AtomicBoolean(false)
         manager.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onOpened(camera: CameraDevice) {
-                opened = camera
+                opened.set(camera)
+                if (abandoned.get()) {
+                    Diag.log("[相机2] 打开超时后迟到回调，关闭相机 id=$id")
+                    try { camera.close() } catch (_: Exception) {}
+                }
                 latch.countDown()
             }
             override fun onDisconnected(camera: CameraDevice) {
@@ -288,27 +294,43 @@ object Camera2Stream {
                 latch.countDown()
             }
         }, handler)
-        if (!latch.await(6, TimeUnit.SECONDS)) throw IllegalStateException("打开相机超时")
-        return opened ?: throw IllegalStateException(error ?: "打开相机失败")
+        if (!latch.await(6, TimeUnit.SECONDS)) {
+            abandoned.set(true)
+            // 与迟到回调竞态：回调已赋值但还没看到 abandoned 时在这里补关
+            opened.get()?.let { try { it.close() } catch (_: Exception) {} }
+            throw IllegalStateException("打开相机超时")
+        }
+        return opened.get() ?: throw IllegalStateException(error ?: "打开相机失败")
     }
 
     private fun createSession(dev: CameraDevice, surfaces: List<Surface>): CameraCaptureSession {
         val latch = CountDownLatch(1)
-        var created: CameraCaptureSession? = null
+        val created = java.util.concurrent.atomic.AtomicReference<CameraCaptureSession?>(null)
         var error: String? = null
+        // 超时后迟到的 onConfigured 没人接管：必须当场关闭会话
+        val abandoned = AtomicBoolean(false)
         @Suppress("DEPRECATION")
         dev.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(s: CameraCaptureSession) {
-                created = s
+                created.set(s)
+                if (abandoned.get()) {
+                    Diag.log("[相机2] 会话创建超时后迟到回调，关闭会话")
+                    try { s.close() } catch (_: Exception) {}
+                }
                 latch.countDown()
             }
             override fun onConfigureFailed(s: CameraCaptureSession) {
+                try { s.close() } catch (_: Exception) {}
                 error = "会话配置失败"
                 latch.countDown()
             }
         }, handler)
-        if (!latch.await(6, TimeUnit.SECONDS)) throw IllegalStateException("创建相机会话超时")
-        return created ?: throw IllegalStateException(error ?: "创建相机会话失败")
+        if (!latch.await(6, TimeUnit.SECONDS)) {
+            abandoned.set(true)
+            created.get()?.let { try { it.close() } catch (_: Exception) {} }
+            throw IllegalStateException("创建相机会话超时")
+        }
+        return created.get() ?: throw IllegalStateException(error ?: "创建相机会话失败")
     }
 
     private fun startRepeating(surfaces: List<Surface>, record: Boolean = false) {

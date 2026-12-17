@@ -17,7 +17,7 @@ const permName = p => {
 const PERM_DETAIL_CN = {
   '仅读取已授权': 'perm_detail_sms_read_only', '仅发送已授权': 'perm_detail_sms_send_only',
   '已授权': 'perm_detail_adb_authorized', '未授权': 'perm_detail_adb_unauthorized',
-  'USB 调试未开启': 'perm_detail_adb_disabled', '5555 端口未监听': 'perm_detail_adb_port_closed',
+  'ADB 调试未开启': 'perm_detail_adb_disabled', 'USB 调试未开启': 'perm_detail_adb_disabled', '5555 端口未监听': 'perm_detail_adb_port_closed',
 };
 const permDetail = p => {
   if (p.detailCode) {
@@ -57,7 +57,7 @@ function dvNet(code) {
   return t('net_none');
 }
 
-// 开机自启开关：请求进行中用本地值覆盖，避免 2s 一次的状态刷新把它闪回旧值
+// 开机自启开关：请求进行中用本地值覆盖，避免状态帧刷新把它闪回旧值
 let autoStartPending = null;
 
 function autoStartRow(dev) {
@@ -222,13 +222,14 @@ function renderDevStatus(m) {
   }
 }
 
-async function authorizeAdb(btn) {
+async function authorizeAdb(row) {
   const info = document.getElementById('liveInfo');
   const notice = deviceNoticeKey();
   if (notice) { if (info) info.textContent = t(notice); return; }
-  const old = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = t('adb_auth_wait');
+  if (row.dataset.busy === '1') return;
+  row.dataset.busy = '1';
+  row.style.opacity = '0.55';
+  if (info) info.textContent = t('adb_auth_wait');
   try {
     const r = await api('/api/device/op', {
       method: 'POST',
@@ -241,8 +242,8 @@ async function authorizeAdb(btn) {
   } catch (e) {
     if (info) info.textContent = t('adb_auth_fail') + ': ' + friendlyError(e);
   } finally {
-    btn.disabled = false;
-    btn.textContent = old;
+    delete row.dataset.busy;
+    row.style.opacity = '';
   }
 }
 
@@ -304,7 +305,7 @@ async function askPairCode() {
   });
 }
 
-async function pairAdb(btn) {
+async function pairAdb(row) {
   const info = document.getElementById('liveInfo');
   if (!tv || Number(tv.sdk) < 30) {
     if (info) info.textContent = t('adb_pair_unsupported');
@@ -312,6 +313,9 @@ async function pairAdb(btn) {
   }
   const notice = deviceNoticeKey();
   if (notice) { if (info) info.textContent = t(notice); return; }
+  if (row.dataset.busy === '1') return;
+  row.dataset.busy = '1';
+  row.style.opacity = '0.55';
   // 由服务端发起：先让设备打开系统无线调试页，并保持在那里；
   // 用户在手机/电脑的本页输入配对码，避免设备切回 App 导致配对码失效。
   try {
@@ -321,15 +325,20 @@ async function pairAdb(btn) {
       body: JSON.stringify({ op: 'adb_pair_prepare' }),
     });
   } catch (_) {}
-  const code = await askPairCode();
+  let code;
+  try {
+    code = await askPairCode();
+  } finally {
+    if (code == null) { delete row.dataset.busy; row.style.opacity = ''; }
+  }
   if (code == null) return;
   if (!/^\d{6}$/.test(code)) {
     if (info) info.textContent = t('adb_pair_code_invalid');
+    delete row.dataset.busy;
+    row.style.opacity = '';
     return;
   }
-  const old = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = t('adb_pairing');
+  if (info) info.textContent = t('adb_pairing');
   try {
     const r = await api('/api/device/op', {
       method: 'POST',
@@ -342,8 +351,8 @@ async function pairAdb(btn) {
   } catch (e) {
     if (info) info.textContent = t('adb_pair_fail') + ': ' + friendlyError(e);
   } finally {
-    btn.disabled = false;
-    btn.textContent = old;
+    delete row.dataset.busy;
+    row.style.opacity = '';
   }
 }
 
@@ -399,29 +408,19 @@ function renderPerms(m) {
     const label = document.createElement('span');
     label.textContent = name + ': ' + state;
     row.appendChild(label);
-    // 未授权项整行可点：由客户端拉起系统授权框/对应设置页；ADB 行仍保留显式按钮
-    if (!p.granted) {
+    // 未授权项整行可点：由客户端拉起系统授权框/对应设置页。
+    // ADB/无线调试不单独放按钮，整行点击分别主动握手授权/走配对流程
+    // （设备开系统配对码页、本页输码），两者都不走 perm_request。
+    // 无线调试已配对也保持可点重新配对：系统侧取消配对无接口可感知，
+    // 本地标记会一直显示已配对，不给重配入口就永远配不了。
+    if (!p.granted || p.id === 'wireless_debug') {
       row.style.cursor = 'pointer';
-      row.title = t('perm_click_hint');
-      row.addEventListener('click', () => requestPermission(p, row));
-    }
-    // ADB 权限必须主动握手才能确认；未授权时直接给一个入口，避免前端按键被拦却无处可点
-    if (p.id === 'adb' && !p.granted) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn btn-sm btn-outline-warning ms-2 py-0';
-      btn.textContent = t('adb_auth_btn');
-      btn.addEventListener('click', (e) => { e.stopPropagation(); authorizeAdb(btn); });
-      row.appendChild(btn);
-      // 无线调试配对是 Android 11（SDK 30）才有的系统能力；低版本不显示入口。
-      if (m && Number(m.sdk) >= 30) {
-        const pair = document.createElement('button');
-        pair.type = 'button';
-        pair.className = 'btn btn-sm btn-outline-info ms-1 py-0';
-        pair.textContent = t('adb_pair_btn');
-        pair.addEventListener('click', (e) => { e.stopPropagation(); pairAdb(pair); });
-        row.appendChild(pair);
-      }
+      row.title = (p.granted && p.id === 'wireless_debug') ? t('perm_repair_hint') : t('perm_click_hint');
+      row.addEventListener('click', () => {
+        if (p.id === 'adb' || p.id === 'virtual_screen') authorizeAdb(row);
+        else if (p.id === 'wireless_debug') pairAdb(row);
+        else requestPermission(p, row);
+      });
     }
     box.appendChild(row);
   }
@@ -443,7 +442,7 @@ export function diagEvent(msg) {
   renderDiag(tv || {});
 }
 
-// 诊断日志展示浏览器侧事件 + 设备上报的运行日志（设备端 Diag 内存环形，随状态每 2s 上报）
+// 诊断日志展示浏览器侧事件 + 设备上报的运行日志（设备端 Diag 内存环形，随状态帧上报，日志变化 2 秒内触发）
 // 渲染限流：500 行文本反复排序+重排会抢占视频解码的 CPU，合并到最多每 800ms 一次。
 let diagRenderAt = 0;
 let diagRenderTimer = null;

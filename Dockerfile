@@ -36,6 +36,10 @@ RUN apk add --no-cache ca-certificates tzdata \
  && addgroup -S bbcast && adduser -S -G bbcast bbcast \
  && mkdir -p /data && chown bbcast:bbcast /data
 WORKDIR /app
+# Go 默认 MADV_FREE 归还闲置堆，页被内核回收前仍计入 RSS，面板上像常驻不回落；
+# madvdontneed=1 让归还真正降 RSS，代价是堆再增长时多几次缺页，中转负载可忽略。
+# compose 里自设 GODEBUG 时须保留 madvdontneed=1，否则覆盖此默认。
+ENV GODEBUG=madvdontneed=1
 COPY --from=build /out/bbcast-server /app/bbcast-server
 COPY webassets /app/webassets
 USER bbcast

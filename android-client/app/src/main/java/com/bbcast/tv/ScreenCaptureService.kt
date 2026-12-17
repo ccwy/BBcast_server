@@ -382,16 +382,26 @@ class ScreenCaptureService : Service() {
             .coerceIn(2_000_000, if (swEncFound) 8_000_000 else 15_000_000)
 
         val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        var surface: android.view.Surface? = null
         try {
-            enc.configure(buildVideoFormat(fps, bitrate, strict = true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            try {
+                enc.configure(buildVideoFormat(fps, bitrate, strict = true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (e: Exception) {
+                // 部分编码器不支持 Profile/CBR/PRIORITY 组合：降级为基础配置，保住推流可用性
+                Diag.log("编码器低延迟配置被拒绝（${e.message}），降级为基础配置")
+                enc.reset()
+                enc.configure(buildVideoFormat(fps, bitrate, strict = false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            }
+            surface = enc.createInputSurface()
+            enc.start()
         } catch (e: Exception) {
-            // 部分编码器不支持 Profile/CBR/PRIORITY 组合：降级为基础配置，保住推流可用性
-            Diag.log("编码器低延迟配置被拒绝（${e.message}），降级为基础配置")
-            enc.reset()
-            enc.configure(buildVideoFormat(fps, bitrate, strict = false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            // 创建后任一步失败都要释放：此时 enc 还没赋给 encoder 字段，
+            // 不 release 就泄漏一个硬件编码器实例（反复重试会耗尽编码器配额）
+            try { surface?.release() } catch (_: Exception) {}
+            try { enc.release() } catch (_: Exception) {}
+            throw e
         }
-        inputSurface = enc.createInputSurface()
-        enc.start()
+        inputSurface = surface
         encoder = enc
         spsPps = null
         codecStr = "avc1.42E01E"

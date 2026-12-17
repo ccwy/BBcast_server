@@ -87,7 +87,12 @@ object Auth {
         } finally {
             synchronized(this) { confirming = false }
         } ?: return Approval.Refused(Msg(R.string.pair_no_a11y))
-        if (!allowed) synchronized(this) { refusedAt[ip] = System.currentTimeMillis() }
+        if (!allowed) synchronized(this) {
+            val now = System.currentTimeMillis()
+            refusedAt[ip] = now
+            // 过期条目顺手清掉，防不同 IP 拒绝记录只增不减
+            refusedAt.entries.removeAll { now - it.value >= 60_000 }
+        }
         Diag.log("授权请求：$name（$ip）${if (allowed) "已允许" else "未允许"}")
         return if (allowed) Approval.Allowed(add(name, "tv")) else Approval.Refused(Msg(R.string.pair_denied))
     }

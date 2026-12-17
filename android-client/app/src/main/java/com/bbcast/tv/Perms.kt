@@ -3,6 +3,9 @@ package com.bbcast.tv
 import android.Manifest
 import android.app.Activity
 import android.app.AppOpsManager
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -53,6 +56,27 @@ object Perms {
     fun installGranted(ctx: Context): Boolean =
         if (Build.VERSION.SDK_INT >= 26) ctx.packageManager.canRequestPackageInstalls() else true
 
+    /**
+     * 全屏通知（后台弹出安装确认）：Android 14+ 是特殊访问权限，
+     * 侧载默认可能已授予，被系统/用户关闭时只能到设置页打开；
+     * 更低版本声明 USE_FULL_SCREEN_INTENT 后即为普通授予。
+     */
+    fun fullScreenIntentGranted(ctx: Context): Boolean = when {
+        Build.VERSION.SDK_INT >= 34 ->
+            ctx.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
+        Build.VERSION.SDK_INT >= 29 ->
+            granted(ctx, "android.permission.USE_FULL_SCREEN_INTENT")
+        else -> true
+    }
+
+    /**
+     * 显示在其他应用上层（悬浮窗）：授予后后台 startActivity 获 BAL 豁免，
+     * 推送安装确认可直接弹出。全屏通知在设备解锁使用中只出横幅（系统设计，
+     * Android 13+ 必然如此），真正弹出靠此权限；锁屏/息屏全屏通知本就能拉起。
+     */
+    fun overlayGranted(ctx: Context): Boolean =
+        Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx)
+
     /** 截图能力：Android 11+ 依赖无障碍 takeScreenshot；低版本/无障碍不可用时看 ADB 是否已授权。 */
     fun screenshotGranted(ctx: Context): Boolean =
         ((Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility) && Build.VERSION.SDK_INT >= 30) ||
@@ -72,10 +96,13 @@ object Perms {
      * 有 ADB 时自动 shell 关闭暂停闲置应用活动；无 ADB 不动（点击走设置页手动关）。
      * 同步执行 shell，调用方放后台线程；1 小时冷却防重连反复执行，已关闭直接返回。
      */
-    fun ensureUnusedAppDisabled(ctx: Context) {
+    fun ensureUnusedAppDisabled(ctx: Context, force: Boolean = false) {
         if (Build.VERSION.SDK_INT < 30 || unusedAppDisabled(ctx)) return
+        // 连接建立时的自动授予受 USB 调试看门狗门控：关则不自动走 ADB；
+        // 手动点击权限项传 force=true，不受影响。
+        if (!force && !Watchdogs.enabled(ctx, Watchdogs.USB_DEBUG)) return
         val now = System.currentTimeMillis()
-        if (now - unusedAutoTriedAt < 3600_000L) return
+        if (!force && now - unusedAutoTriedAt < 3600_000L) return
         if (!Adb.isAuthorized(ctx)) return
         unusedAutoTriedAt = now
         val pkg = ctx.packageName
@@ -157,6 +184,9 @@ object Perms {
             return
         }
         if (!force && now - sensitiveAutoTriedAt < 3600_000L) return
+        // 同上：自动授予受 USB 调试看门狗门控，手动点击 force 不受影响；
+        // 上面已授予后的监听重绑不走 ADB，不在此门控。
+        if (!force && !Watchdogs.enabled(ctx, Watchdogs.USB_DEBUG)) return
         if (!Adb.isAuthorized(ctx)) return
         sensitiveAutoTriedAt = now
         // --user 取本进程所属用户（次用户/工作资料下写死 0 会授错用户）
@@ -176,6 +206,14 @@ object Perms {
         if (NotifyStore.listenerBound()) requestSensitiveUnbind(ctx)
         Diag.log("[权限] 敏感通知读取已授予，等待通知监听按新状态重绑后生效")
     }
+
+    /**
+     * 无线调试（Android 12+）：开关开着且已配对/正走无线通道才算当前可用。
+     * 已配对记录在开关关闭后仍保留，不能据此把权限行显示成开启/已授权。
+     */
+    fun wirelessDebugGranted(ctx: Context): Boolean =
+        WirelessAdb.supported() && WirelessAdb.isWirelessDebuggingEnabled(ctx) &&
+            (WirelessAdb.isPaired(ctx) || Adb.isWireless(ctx))
 
     /** 通讯录：读取与写入都需要（新增/删除联系人才可用） */
     fun contactsGranted(ctx: Context): Boolean =
@@ -209,18 +247,31 @@ object Perms {
             Item("call_log", ctx.getString(R.string.perm_call_log), granted(ctx, Manifest.permission.READ_CALL_LOG) && granted(ctx, Manifest.permission.WRITE_CALL_LOG), nameRes = R.string.perm_call_log),
             Item("call", ctx.getString(R.string.perm_call), granted(ctx, Manifest.permission.CALL_PHONE), nameRes = R.string.perm_call),
             Item("contacts", ctx.getString(R.string.perm_contacts), contactsGranted(ctx), nameRes = R.string.perm_contacts),
-            // 仅大致定位时 WiFi 名称等仍读不到，detail 明示，避免网页显示已授权却拿不到名称
-            Item("location", ctx.getString(R.string.perm_location), locationGranted(ctx),
+            // 仅大致定位时 WiFi 名称等仍读不到，detail 明示，避免网页显示已授权却拿不到名称。
+            // 后台定位 Android 12+ 才单独一项（见下）；10/11 并入定位项，
+            // 定位项已授权须含「始终允许」，与客户端定位开关口径一致；9 及以下无后台档位。
+            Item("location", ctx.getString(R.string.perm_location),
+                if (Build.VERSION.SDK_INT in 29..30)
+                    locationGranted(ctx) && granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                else locationGranted(ctx),
                 detail = if (!granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION) && granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION))
                     ctx.getString(R.string.perm_location_approx) else null,
                 detailCode = if (!granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION) && granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION))
                     "location_approx" else null,
                 nameRes = R.string.perm_location),
-            // 后台定位：Android 10+ 看 ACCESS_BACKGROUND_LOCATION（始终允许）；低版本随定位权限
-            Item("background_location", ctx.getString(R.string.perm_background_location),
-                if (Build.VERSION.SDK_INT >= 29) granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-                else locationGranted(ctx), nameRes = R.string.perm_background_location),
-            Item("notify_read", ctx.getString(R.string.perm_notify_read), NotifyStore.listenerOn(ctx), nameRes = R.string.perm_notify_read),
+            // 后台定位：Android 12+ 单独上报；低版本并入上面的定位项，不重复显示
+            *if (Build.VERSION.SDK_INT >= 31) arrayOf(
+                Item("background_location", ctx.getString(R.string.perm_background_location),
+                    granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION),
+                    nameRes = R.string.perm_background_location)
+            ) else emptyArray(),
+            // Android 13+ 侧载应用通知使用权开关会被受限设置置灰，未授权时 detail 明示解锁路径
+            Item("notify_read", ctx.getString(R.string.perm_notify_read), NotifyStore.listenerOn(ctx),
+                detail = if (Build.VERSION.SDK_INT >= 33 && !NotifyStore.listenerOn(ctx))
+                    ctx.getString(R.string.perm_notify_read_restricted_detail) else null,
+                detailCode = if (Build.VERSION.SDK_INT >= 33 && !NotifyStore.listenerOn(ctx))
+                    "notify_restricted" else null,
+                nameRes = R.string.perm_notify_read),
             // 敏感通知读取：Android 15+ 才有此限制；低版本内容本就可读，不显示该项
             *if (Build.VERSION.SDK_INT >= 35) arrayOf(
                 Item("sensitive_notify", ctx.getString(R.string.perm_sensitive_notify), sensitiveNotifyGranted(ctx), nameRes = R.string.perm_sensitive_notify)
@@ -234,13 +285,69 @@ object Perms {
             items.add(Item("photos", ctx.getString(R.string.perm_photos), photoGranted(ctx), nameRes = R.string.perm_photos))
             items.add(Item("storage", ctx.getString(R.string.perm_storage), storageGranted(ctx), nameRes = R.string.perm_storage))
         }
-        items.add(Item("install", ctx.getString(R.string.perm_install), installGranted(ctx), nameRes = R.string.perm_install))
-        items.add(Item("app_list", ctx.getString(R.string.perm_app_list), true, nameRes = R.string.perm_app_list))
+        // 安装应用：Android 8+ 才有按应用的未知来源开关；低版本是全局设置，无此项
+        if (Build.VERSION.SDK_INT >= 26) {
+            items.add(Item("install", ctx.getString(R.string.perm_install), installGranted(ctx), nameRes = R.string.perm_install))
+        }
+        // 全屏通知：Android 14+ 才有特殊访问开关；后台推送安装靠它弹出确认页
+        if (Build.VERSION.SDK_INT >= 34) {
+            items.add(Item("full_screen_intent", ctx.getString(R.string.perm_full_screen_intent),
+                fullScreenIntentGranted(ctx), nameRes = R.string.perm_full_screen_intent))
+        }
+        // 悬浮窗：Android 10+ 后台拉起安装确认靠它豁免；低版本直拉不受限不显示
+        if (Build.VERSION.SDK_INT >= 29) {
+            items.add(Item("overlay", ctx.getString(R.string.perm_overlay),
+                overlayGranted(ctx), nameRes = R.string.perm_overlay))
+        }
+        // 应用列表：Android 11+ 包可见性限制（QUERY_ALL_PACKAGES）才有此项；低版本恒可见不显示
+        if (Build.VERSION.SDK_INT >= 30) {
+            items.add(Item("app_list", ctx.getString(R.string.perm_app_list), true, nameRes = R.string.perm_app_list))
+        }
         items.add(Item("screen", ctx.getString(R.string.perm_screen_record), ScreenCaptureService.running, nameRes = R.string.perm_screen_record))
         items.add(Item("screenshot", ctx.getString(R.string.perm_screenshot), screenshotGranted(ctx), nameRes = R.string.perm_screenshot))
-        items.add(Item("accessibility", ctx.getString(R.string.perm_accessibility), Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility, nameRes = R.string.perm_accessibility))
+        // Android 13+ 侧载应用无障碍开关会被受限设置置灰，未开启时 detail 明示解锁路径（同通知读取）
+        val a11yOn = Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility
+        items.add(Item("accessibility", ctx.getString(R.string.perm_accessibility), a11yOn,
+            detail = if (Build.VERSION.SDK_INT >= 33 && !a11yOn)
+                ctx.getString(R.string.perm_accessibility_restricted_detail) else null,
+            detailCode = if (Build.VERSION.SDK_INT >= 33 && !a11yOn)
+                "accessibility_restricted" else null,
+            nameRes = R.string.perm_accessibility))
         val adb = Adb.status(ctx)
         items.add(Item("adb", ctx.getString(R.string.adb_perm_name), adb.auth == Adb.Auth.AUTHORIZED, ctx.getString(adb.detail), detailCode = "adb_" + adb.code, nameRes = R.string.adb_perm_name))
+        // 无线调试：Android 12+ 才有配对能力；低版本不显示该项
+        if (Build.VERSION.SDK_INT >= 31) {
+            val granted = wirelessDebugGranted(ctx)
+            val (detailRes, detailCode) = when {
+                !WirelessAdb.isWirelessDebuggingEnabled(ctx) -> R.string.perm_wireless_off to "wireless_off"
+                granted -> R.string.perm_wireless_paired to "wireless_paired"
+                !WirelessAdb.hasWifi(ctx) -> R.string.perm_wireless_no_wifi to "wireless_no_wifi"
+                else -> R.string.perm_wireless_unpaired to "wireless_unpaired"
+            }
+            items.add(Item("wireless_debug", ctx.getString(R.string.perm_wireless_debug), granted,
+                detail = ctx.getString(detailRes), detailCode = detailCode, nameRes = R.string.perm_wireless_debug))
+        }
+        // Root：已授权只认 su -c id 真实成功；有 su 未验证/被拒/无 su 用 detail 区分，未授权点击请求授权
+        val rootState = Root.state(ctx)
+        val (rootDetail, rootCode) = when (rootState) {
+            Root.State.GRANTED -> R.string.perm_root_granted to "root_granted"
+            Root.State.NO_SU -> R.string.perm_root_no_su to "root_no_su"
+            Root.State.DENIED -> R.string.perm_root_denied to "root_denied"
+            Root.State.UNVERIFIED -> R.string.perm_root_unverified to "root_unverified"
+        }
+        items.add(Item("root", ctx.getString(R.string.perm_root), rootState == Root.State.GRANTED,
+            detail = ctx.getString(rootDetail), detailCode = rootCode, nameRes = R.string.perm_root))
+        // 虚拟屏：Android 10+ 才支持，低版本不报此项（安卓 9 显示了也用不了）；
+        // 无独立系统权限，靠 ADB shell 引擎，已授权=ADB 真授权（与 VirtualScreen.supported 同口径）
+        if (Build.VERSION.SDK_INT >= 29) {
+            val (vsDetail, vsCode) = when {
+                VirtualScreen.active -> R.string.perm_virtual_running to "virtual_running"
+                !Adb.isAuthorized(ctx) -> R.string.perm_virtual_need_adb to "virtual_need_adb"
+                else -> R.string.perm_virtual_available to "virtual_available"
+            }
+            items.add(Item("virtual_screen", ctx.getString(R.string.perm_virtual_screen), VirtualScreen.supported(ctx),
+                detail = ctx.getString(vsDetail), detailCode = vsCode, nameRes = R.string.perm_virtual_screen))
+        }
         items.add(Item("boot", ctx.getString(R.string.perm_boot), true, nameRes = R.string.perm_boot))
         // 暂停闲置应用活动：Android 11+ 才有此系统开关；granted=已关闭（不会被回收权限）
         if (Build.VERSION.SDK_INT >= 30) {
@@ -252,9 +359,12 @@ object Perms {
         return items
     }
 
-    fun statusJson(ctx: Context): JSONArray {
+    fun statusJson(ctx: Context): JSONArray = statusJson(list(ctx))
+
+    /** 已查好的清单直接组装：StatePublisher 一轮只查一遍 list，日志/签名/上报共用 */
+    fun statusJson(items: List<Item>): JSONArray {
         val arr = JSONArray()
-        for (it in list(ctx)) {
+        for (it in items) {
             arr.put(JSONObject().put("id", it.id).put("name", it.name).put("granted", it.granted)
                 .put("detail", it.detail ?: "").put("nameCode", it.nameCode).put("detailCode", it.detailCode ?: ""))
         }
@@ -285,6 +395,72 @@ object Perms {
         return perms.toTypedArray()
     }
 
+
+    private const val SCREEN_CONSENT_CHANNEL = "bbcast-screen-consent"
+    private const val SCREEN_CONSENT_NOTIF_ID = 4201
+    // 初值负 60 秒：开机后 elapsedRealtime 还小，首次请求不被冷却误挡
+    @Volatile private var lastScreenConsentAt = -60_000L
+
+    /**
+     * 无屏幕采集授权时拉起客户端页面请求授权（开机/覆盖升级/服务端触发共用）：
+     * Android 9 及以下服务可直接拉起 Activity；10+ 有可见窗口或悬浮窗豁免时直拉，
+     * 否则发全屏通知拉起（锁屏/息屏直接弹，解锁使用中出横幅点按确认）。
+     * 已授权直接返回；60 秒冷却防开机双广播/重复触发连环弹窗。
+     * 无障碍自动确认限开机自启、应用自身覆盖升级与服务端触发
+     * （autoConfirm=true）；手动打开客户端点屏幕采集只弹框、不武装
+     * 自动检测，由用户手动确认。
+     */
+    fun requestScreenConsent(ctx: Context, source: String, autoConfirm: Boolean = false): Boolean {
+        if (ScreenCaptureService.running) {
+            Diag.log("[权限] $source 触发屏幕采集：已授权，无需再请求")
+            return true
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastScreenConsentAt < 60_000) {
+            Diag.log("[权限] $source 触发屏幕采集：60 秒内已请求过，跳过")
+            return true
+        }
+        lastScreenConsentAt = now
+        val intent = Intent(ctx, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("req_perm", "screen")
+            .putExtra("screen_consent_auto", autoConfirm)
+        val direct = Build.VERSION.SDK_INT < 29 || App.hasForegroundActivity() || overlayGranted(ctx)
+        if (direct) {
+            return try {
+                ctx.startActivity(intent)
+                Diag.log("[权限] $source 触发屏幕采集：拉起客户端请求授权")
+                true
+            } catch (e: Exception) {
+                Diag.log("[权限] $source 触发屏幕采集拉起失败：${e.javaClass.simpleName}: ${e.message}")
+                false
+            }
+        }
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return false
+        Notify.ensureChannel(ctx, SCREEN_CONSENT_CHANNEL, ctx.getString(R.string.screen_consent_notif_title),
+            NotificationManager.IMPORTANCE_HIGH)
+        if (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) {
+            Diag.log("[权限] $source 触发屏幕采集：后台无悬浮窗且通知未授予，无法拉起，需手动打开客户端授权")
+            return false
+        }
+        val pending = PendingIntent.getActivity(ctx, SCREEN_CONSENT_NOTIF_ID, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val n = Notify.builder(ctx, SCREEN_CONSENT_CHANNEL)
+            .setContentTitle(ctx.getString(R.string.screen_consent_notif_title))
+            .setContentText(ctx.getString(R.string.screen_consent_notif_body))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(pending)
+            .setFullScreenIntent(pending, true)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(SCREEN_CONSENT_NOTIF_ID, n)
+        Diag.log("[权限] $source 触发屏幕采集：已发全屏通知拉起授权（全屏权限=" +
+            (if (fullScreenIntentGranted(ctx)) "已授予" else "未授予，点通知确认") + "）")
+        return true
+    }
+
     /**
      * 网页「客户端权限」列表点击未授权项时调用：拉起客户端界面，由界面弹出系统授权框/打开对应设置页。
      * 这里只负责发起，实际结果通过 state 帧的 perms 回传。
@@ -294,6 +470,20 @@ object Perms {
             Diag.log("[权限] 网页请求了不支持的权限：$id")
             return false
         }
+        // 与 list() 上报门槛一致：本系统版本不存在的权限项不拉起界面，日志明说
+        val minSdk = MIN_SDK[id]
+        if (minSdk != null && Build.VERSION.SDK_INT < minSdk) {
+            Diag.log("[权限] 网页请求权限 $id 本系统（Android SDK ${Build.VERSION.SDK_INT}）不存在，需 SDK $minSdk+，跳过")
+            return false
+        }
+        // 相册项安卓 9 及以下并入存储项，不单独请求
+        if (id == "photos" && Build.VERSION.SDK_INT <= 28) {
+            Diag.log("[权限] 网页请求权限 photos 本系统并入存储项，跳过")
+            return false
+        }
+        // 屏幕采集：后台直拉会被 BAL 静默拦截，走专用通路
+        if (id == "screen") return requestScreenConsent(ctx, "服务端",
+            autoConfirm = Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO))
         return try {
             ctx.startActivity(
                 Intent(ctx, MainActivity::class.java)
@@ -308,9 +498,21 @@ object Perms {
         }
     }
 
+    /** 各权限项的最低系统版本，与 list() 上报门槛一一对应；未列出的全版本适用 */
+    private val MIN_SDK = mapOf(
+        "install" to 26,
+        "overlay" to 29,
+        "virtual_screen" to 29,
+        "unused_app" to 30,
+        "background_location" to 31,
+        "wireless_debug" to 31,
+        "full_screen_intent" to 34,
+        "sensitive_notify" to 35,
+    )
+
     private val REQUESTABLE = setOf(
         "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
-        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "screen", "screenshot", "accessibility", "adb", "unused_app",
+        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "full_screen_intent", "overlay", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "root", "virtual_screen", "unused_app",
     )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */

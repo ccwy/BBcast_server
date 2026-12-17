@@ -41,3 +41,25 @@ func TestVerifyPasswordRejectsEmptyHash(t *testing.T) {
 		t.Fatal("空密码应被拒绝")
 	}
 }
+
+// 过期会话在下次登录时被清扫，不靠 token 再被 Get 懒删。
+func TestCreateSweepsExpiredSessions(t *testing.T) {
+	m := NewManager(time.Hour)
+	old, err := m.Create("u1", "t1", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.sessions[old.Token].ExpiresAt = time.Now().Add(-time.Minute)
+	m.mu.Unlock()
+	if _, err := m.Create("u1", "t1", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.RLock()
+	_, left := m.sessions[old.Token]
+	n := len(m.sessions)
+	m.mu.RUnlock()
+	if left || n != 1 {
+		t.Fatalf("过期会话应被清扫，left=%v total=%d", left, n)
+	}
+}

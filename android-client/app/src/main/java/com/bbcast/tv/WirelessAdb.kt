@@ -20,6 +20,7 @@ import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.EOFException
 import java.io.IOException
 import java.math.BigInteger
 import java.net.InetSocketAddress
@@ -42,6 +43,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509ExtendedKeyManager
 import javax.net.ssl.X509TrustManager
@@ -54,6 +56,9 @@ internal interface AdbTransport : Closeable {
     fun shell(command: String): AdbShellResult
     fun shellBytes(command: String): ByteArray
     fun openShell(command: String): AdbShellSink
+    /** 流式喂 stdin 执行命令（pm install -S 静默安装）：边喂边收输出，
+     *  cancelled 为真时中止并抛 IOException。退出码非 0 不抛，调用方看输出判定。 */
+    fun shellStdin(command: String, input: java.io.InputStream, cancelled: () -> Boolean): AdbShellResult
     fun supportsFeature(feature: String): Boolean
 }
 
@@ -75,6 +80,7 @@ internal object WirelessAdb {
     private const val KEY_PAIRED = "wireless_paired"
     private const val KEY_HOST = "wireless_host"
     private const val KEY_PORT = "wireless_port"
+    private const val KEY_ENDPOINT_VER = "wireless_endpoint_ver"
     private const val PAIRING_SERVICE = "_adb-tls-pairing._tcp"
     private const val CONNECT_SERVICE = "_adb-tls-connect._tcp"
 
@@ -100,16 +106,47 @@ internal object WirelessAdb {
             File(ctx.filesDir, "adbkey.pub").isFile
     }
 
-    fun savedHost(ctx: Context): String =
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_HOST, "127.0.0.1") ?: "127.0.0.1"
+    /**
+     * 旧版 pair() 把配对端口误存进连接端口字段，与合法连接端口无法区分。
+     * 无版本标记的存量地址一律清掉（只清地址、保留已配对），下次重新发现连接端口；
+     * remember() 写入的地址带版本标记，不受影响。
+     */
+    private fun migrateLegacyEndpoint(ctx: Context) {
+        val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        if (p.getInt(KEY_ENDPOINT_VER, 0) >= 2) return
+        p.edit().remove(KEY_HOST).remove(KEY_PORT).putInt(KEY_ENDPOINT_VER, 2).apply()
+    }
 
-    fun savedPort(ctx: Context): Int =
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getInt(KEY_PORT, 0)
+    fun savedHost(ctx: Context): String {
+        migrateLegacyEndpoint(ctx)
+        return ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_HOST, "127.0.0.1") ?: "127.0.0.1"
+    }
+
+    fun savedPort(ctx: Context): Int {
+        migrateLegacyEndpoint(ctx)
+        return ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getInt(KEY_PORT, 0)
+    }
 
     fun remember(ctx: Context, host: String, port: Int) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putString(KEY_HOST, host)
             .putInt(KEY_PORT, port)
+            .putInt(KEY_ENDPOINT_VER, 2)
+            .putBoolean(KEY_PAIRED, true)
+            .apply()
+    }
+
+    /** 只清连接地址、保留配对：端口轮换后重新发现，不必重新配对。认证被拒走 forget()。 */
+    fun clearEndpoint(ctx: Context) {
+        val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        if (!p.contains(KEY_HOST) && !p.contains(KEY_PORT)) return
+        Diag.log("[ADB] 已清除无线连接地址（配对保留），下次重新发现端口")
+        p.edit().remove(KEY_HOST).remove(KEY_PORT).apply()
+    }
+
+    /** 只记已配对，不写连接地址：配对端口与连接端口是两个随机端口，混存会让后续连接一直打配对端口。 */
+    fun markPaired(ctx: Context) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_PAIRED, true)
             .apply()
     }
@@ -124,18 +161,57 @@ internal object WirelessAdb {
     fun discoverPairing(ctx: Context, timeoutMs: Long = 8_000): Endpoint? =
         discover(ctx, PAIRING_SERVICE, timeoutMs)
 
+    /**
+     * 发现本机无线调试连接端口。端口每次开关无线调试/重启/换 WiFi 都随机变，保存的旧端口必然过期。
+     * 顺序：adbd 写的 service.adb.tls.port 属性（本机确切端口，先 TCP 验活防残留值）→
+     * mDNS _adb-tls-connect（只认本机 IP，局域网里其他设备的无线调试不能误连，
+     * 误连认证失败还会清掉自己的配对记录）。Settings 里没有现成的端口键，不要再猜。
+     */
     @android.annotation.TargetApi(Build.VERSION_CODES.S)
     fun discoverConnect(ctx: Context, timeoutMs: Long = 3_000): Endpoint? {
-        discover(ctx, CONNECT_SERVICE, timeoutMs)?.let { return it }
-        // mDNS 被系统省电策略挡住时，Android 会把当前无线调试端口写到 Settings.Global
-        val port = runCatching {
-            Settings.Global.getString(ctx.contentResolver, "adb_wifi_port")?.toIntOrNull()
-        }.getOrNull()
-        return if (port != null && port > 0) Endpoint("127.0.0.1", port) else null
+        val propPort = tlsPortProperty()
+        if (propPort > 0 && tcpConnectable("127.0.0.1", propPort)) {
+            return Endpoint("127.0.0.1", propPort)
+        }
+        // fail-closed：本机 IP 枚举不到时只认回环，绝不放行局域网其他设备的无线调试，
+        // 误连认证失败会污染自己的授权/配对状态。
+        val own = ownIps(ctx)
+        return discover(ctx, CONNECT_SERVICE, timeoutMs) { host -> host in own }
+    }
+
+    /** adbd 启动 TLS 服务时写的端口属性；普通 App 可能被 SELinux 挡住读不到，读不到返回 0 走 mDNS。 */
+    private fun tlsPortProperty(): Int = runCatching {
+        val cls = Class.forName("android.os.SystemProperties")
+        cls.getMethod("getInt", String::class.java, Int::class.javaPrimitiveType)
+            .invoke(null, "service.adb.tls.port", 0) as Int
+    }.getOrDefault(0)
+
+    private fun tcpConnectable(host: String, port: Int): Boolean = runCatching {
+        Socket().use { it.connect(InetSocketAddress(host, port), 800) }
+        true
+    }.getOrDefault(false)
+
+    /** 本机各网卡 IP，用于过滤 mDNS 里其他设备的无线调试服务。 */
+    private fun ownIps(ctx: Context): Set<String> {
+        val ips = mutableSetOf("127.0.0.1", "::1")
+        runCatching {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return@runCatching
+            for (n in cm.allNetworks) {
+                cm.getLinkProperties(n)?.linkAddresses?.forEach { la ->
+                    la.address?.hostAddress?.substringBefore('%')?.let { ips.add(it) }
+                }
+            }
+        }
+        return ips
     }
 
     @android.annotation.TargetApi(Build.VERSION_CODES.S)
-    private fun discover(ctx: Context, type: String, timeoutMs: Long): Endpoint? {
+    private fun discover(
+        ctx: Context,
+        type: String,
+        timeoutMs: Long,
+        hostFilter: (String) -> Boolean = { true },
+    ): Endpoint? {
         val nsd = ctx.getSystemService(NsdManager::class.java) ?: return null
         val latch = CountDownLatch(1)
         val result = java.util.concurrent.atomic.AtomicReference<Endpoint?>()
@@ -152,7 +228,8 @@ internal object WirelessAdb {
                         override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {}
                         override fun onServiceResolved(info: NsdServiceInfo?) {
                             if (info == null || info.port <= 0) return
-                            val host = info.host?.hostAddress ?: return
+                            val host = info.host?.hostAddress?.substringBefore('%') ?: return
+                            if (!hostFilter(host)) return
                             if (result.compareAndSet(null, Endpoint(host, info.port))) latch.countDown()
                         }
                     })
@@ -181,7 +258,8 @@ internal object WirelessAdb {
                 WirelessPairingClient(host, endpoint.port, code, key).use { it.pair() }
             }.getOrDefault(false)
             if (ok) {
-                remember(ctx, host, endpoint.port)
+                // endpoint 是配对端口不是连接端口，只记已配对；连接端口由调用方 discoverConnect 后 remember
+                markPaired(ctx)
                 return true
             }
         }
@@ -232,10 +310,23 @@ internal class WirelessAdbConnection(
         val ssl = key.sslContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
         tlsSocket = ssl
         ssl.soTimeout = READ_TIMEOUT_MS
-        ssl.startHandshake()
+        // 已收到 STLS 说明对端确是本机 adbd 无线端口；此后 TLS 握手被拒/握手后
+        // 立即断开，基本就是配对已被取消（系统设置里忘记配对后 adbd 不再认
+        // 本机公钥），归为认证被拒，调用方据此清本地已配对标记。超时不算被拒。
+        try {
+            ssl.startHandshake()
+        } catch (e: SSLException) {
+            throw WirelessAuthException("无线调试拒绝了已配对的 ADB 密钥，请重新配对", e)
+        } catch (e: EOFException) {
+            throw WirelessAuthException("无线调试拒绝了已配对的 ADB 密钥，请重新配对", e)
+        }
         input = DataInputStream(ssl.getInputStream())
         output = DataOutputStream(ssl.getOutputStream())
-        message = readMessage()
+        message = try {
+            readMessage()
+        } catch (e: EOFException) {
+            throw WirelessAuthException("无线调试拒绝了已配对的 ADB 密钥，请重新配对", e)
+        }
         if (message.command == A_AUTH) {
             throw WirelessAuthException("无线调试拒绝了已配对的 ADB 密钥，请重新配对")
         }
@@ -289,6 +380,88 @@ internal class WirelessAdbConnection(
     }
 
     override fun supportsFeature(feature: String): Boolean = true
+
+    /**
+     * 无线通道流式 stdin：shell v2 帧（id 0=stdin 数据，4=关闭 stdin），
+     * ADB 流控要求每个 WRTE 等对端 OKAY 才能发下一个，等待期间顺带收
+     * 输出帧。pm install 阶段可能数十秒无输出，读超时临时放宽到 180 秒。
+     */
+    override fun shellStdin(
+        command: String,
+        input: java.io.InputStream,
+        cancelled: () -> Boolean,
+    ): AdbShellResult = synchronized(writeLock) {
+        connect()
+        socket.soTimeout = INSTALL_TIMEOUT_MS
+        tlsSocket?.soTimeout = INSTALL_TIMEOUT_MS
+        try {
+            val localId = nextLocalId.getAndIncrement()
+            writeMessage(A_OPEN, localId, 0, "shell,v2:$command".toByteArray() + byteArrayOf(0))
+            var remoteId = 0
+            val raw = ByteArrayOutputStream()
+            // 等对端接受（OKAY）；拒绝（CLSE）直接失败
+            while (true) {
+                val m = readMessage()
+                if (m.arg1 != localId) continue
+                if (m.command == A_OKAY) { remoteId = m.arg0; break }
+                if (m.command == A_CLSE) throw IOException("无线 ADB 拒绝打开 shell:$command")
+            }
+            // 发一帧后等 OKAY，期间到达的输出帧收下并回 OKAY；对端 CLSE 返回 false
+            fun sendFrame(id: Int, payload: ByteArray, off: Int, len: Int): Boolean {
+                val frame = ByteBuffer.allocate(5 + len).order(ByteOrder.LITTLE_ENDIAN)
+                    .put(id.toByte()).putInt(len).put(payload, off, len).array()
+                writeMessage(A_WRTE, localId, remoteId, frame)
+                while (true) {
+                    val m = readMessage()
+                    if (m.arg1 != localId) continue
+                    when (m.command) {
+                        A_OKAY -> return true
+                        A_WRTE -> {
+                            raw.write(m.payload)
+                            writeMessage(A_OKAY, localId, remoteId, null)
+                        }
+                        A_CLSE -> return false
+                    }
+                }
+            }
+            val buf = ByteArray(32 * 1024)
+            var peerClosed = false
+            while (!peerClosed) {
+                if (cancelled()) {
+                    runCatching { writeMessage(A_CLSE, localId, remoteId, null) }
+                    throw IOException("已取消")
+                }
+                val n = input.read(buf)
+                if (n < 0) break
+                if (n == 0) continue
+                peerClosed = !sendFrame(0, buf, 0, n)
+            }
+            if (!peerClosed) {
+                // 关闭 stdin 帧，之后只收输出直到对端 CLSE
+                peerClosed = !sendFrame(4, buf, 0, 0)
+                while (!peerClosed) {
+                    val m = readMessage()
+                    if (m.arg1 != localId) continue
+                    when (m.command) {
+                        A_WRTE -> {
+                            raw.write(m.payload)
+                            writeMessage(A_OKAY, localId, remoteId, null)
+                        }
+                        A_CLSE -> peerClosed = true
+                    }
+                }
+            }
+            runCatching { writeMessage(A_CLSE, localId, remoteId, null) }
+            val frames = decodeV2(raw.toByteArray())
+            AdbShellResult(
+                frames.exitCode,
+                String(frames.stdout, Charsets.UTF_8) + String(frames.stderr, Charsets.UTF_8),
+            )
+        } finally {
+            runCatching { socket.soTimeout = READ_TIMEOUT_MS }
+            runCatching { tlsSocket?.soTimeout = READ_TIMEOUT_MS }
+        }
+    }
 
     private fun requestService(destination: String): ByteArray = synchronized(writeLock) {
         connect()
@@ -418,6 +591,7 @@ internal class WirelessAdbConnection(
         const val A_MAXDATA = 1024 * 1024
         const val CONNECT_TIMEOUT_MS = 5_000
         const val READ_TIMEOUT_MS = 10_000
+        const val INSTALL_TIMEOUT_MS = 180_000
 
         fun ByteArray.checksum(): Int {
             var sum = 0
@@ -462,6 +636,56 @@ internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
         return object : AdbShellSink {
             override fun write(text: String) = sh.write(text)
             override fun close() = sh.close()
+        }
+    }
+
+    /** 经典通道流式 stdin：写线程喂 shell v2 stdin 帧（id 0，结束 id 4），主线程收输出。 */
+    override fun shellStdin(
+        command: String,
+        input: java.io.InputStream,
+        cancelled: () -> Boolean,
+    ): AdbShellResult {
+        val sh = dadb.openShell(command)
+        val writeError = java.util.concurrent.atomic.AtomicReference<Exception?>()
+        val writer = kotlin.concurrent.thread {
+            try {
+                val buf = ByteArray(32 * 1024)
+                while (true) {
+                    if (cancelled()) throw IOException("已取消")
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    sh.write(0, buf.copyOf(n))
+                }
+                sh.write(4, ByteArray(0))
+            } catch (e: Exception) {
+                writeError.set(e)
+                runCatching { sh.close() }
+            }
+        }
+        try {
+            val out = ByteArrayOutputStream()
+            val err = ByteArrayOutputStream()
+            var exit = 0
+            while (true) {
+                when (val p = sh.read()) {
+                    is AdbShellPacket.StdOut -> out.write(p.payload)
+                    is AdbShellPacket.StdError -> err.write(p.payload)
+                    is AdbShellPacket.Exit -> {
+                        exit = if (p.payload.isNotEmpty()) p.payload[0].toInt() and 0xff else 0
+                        break
+                    }
+                }
+            }
+            writer.join(2_000)
+            writeError.get()?.let { throw it }
+            return AdbShellResult(
+                exit,
+                String(out.toByteArray(), Charsets.UTF_8) + String(err.toByteArray(), Charsets.UTF_8),
+            )
+        } finally {
+            runCatching { sh.close() }
+            writer.join(2_000)
         }
     }
 

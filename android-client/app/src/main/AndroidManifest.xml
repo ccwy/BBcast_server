@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 12+ 自身覆盖升级免用户确认（USER_ACTION_NOT_REQUIRED） -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- 远程卸载：普通应用走系统卸载确认；系统签名/root 设备可静默卸载 -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- 应用列表“关闭”：无 ADB 时先回桌面，再结束目标应用的后台进程 -->
@@ -28,10 +30,20 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 后台推送安装确认：Android 10+ 后台 startActivity 会被 BAL 静默拦截，
+         用全屏通知拉起桥接页再打开系统安装确认；Android 14+ 为特殊访问权限 -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- 显示在其他应用上层：授予后后台可直接拉起安装确认（BAL 豁免）。
+         全屏通知在设备解锁使用中按系统设计只出横幅，靠它真正弹出 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Android 15+ 敏感通知（验证码等）读取：signature|role|development，无弹窗，
          有 ADB 时 appops 自动授予；未声明则授予不生效 -->
     <uses-permission android:name="android.permission.RECEIVE_SENSITIVE_NOTIFICATIONS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Android 13+ SCHEDULE_EXACT_ALARM 新装默认不授予，看门狗只能用非精确闹钟、
+         划任务/被杀后拉回会被系统延迟；USE_EXACT_ALARM 自动授予（侧载发布，
+         不受商店政策限制），保证快速拉回闹钟准时且享后台启动前台服务豁免 -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <!-- 状态栏显示 Wi-Fi 名称（安卓 9+ 读取 SSID 需要精确定位）。不加大致定位：加了以后用户可以只给“大致位置”，
          那样读不到 SSID；只申请精确定位在安卓 12/13 设备上均能正常弹窗授权 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:ignore="CoarseFineLocation" />

@@ -47,11 +47,11 @@ function renderTable() {
       : '<span class="badge text-bg-secondary">' + t('status_offline') + '</span>';
     const cur = d.id === devState.currentId
       ? ('<button class="btn btn-sm btn-primary" disabled>' + t('act_current') + '</button>')
-      : ('<button class="btn btn-sm btn-outline-primary" data-act="use" data-id="' + d.id + '">' + t('act_control') + '</button>');
+      : ('<button class="btn btn-sm btn-outline-primary" data-act="use" data-id="' + esc(d.id) + '">' + t('act_control') + '</button>');
     // 诊断日志开关：默认开启，关闭后设备端不再记录运行日志（服务端为准，离线也会记住，上线自动同步）
     const diagOn = diagOpt ? diagOpt.on : d.diag !== false;
     const diag = '<div class="form-check form-switch m-0">' +
-      '<input class="form-check-input" type="checkbox" role="switch" data-act="diag" data-id="' + d.id + '"' +
+      '<input class="form-check-input" type="checkbox" role="switch" data-act="diag" data-id="' + esc(d.id) + '"' +
       (diagOn ? ' checked' : '') + ' title="' + esc(t('diag_hint')) + '"></div>';
     // 开机自启开关（与诊断入口同款）：服务端回显期望值优先，单台/全局乐观更新立即反映。
     const singleOpt = autoOptById.get(d.id);
@@ -59,7 +59,7 @@ function renderTable() {
     const autoOn = singleOpt ? singleOpt.on : (autoOpt ? autoOpt.on : d.autoStart === true);
     const autoTitle = t('autostart_hint') + (d.autoStartPending && !d.online ? '；' + t('autostart_pending') : '');
     const auto = '<div class="form-check form-switch m-0">' +
-      '<input class="form-check-input" type="checkbox" role="switch" data-act="autostart" data-id="' + d.id + '"' +
+      '<input class="form-check-input" type="checkbox" role="switch" data-act="autostart" data-id="' + esc(d.id) + '"' +
       (autoOn ? ' checked' : '') + (devGlobalBusy || autoBusyById.has(d.id) ? ' disabled' : '') +
       ' title="' + esc(autoTitle) + '"></div>';
     // 名称列双层：名称 / 品牌+型号（型号已含品牌时不重复拼）
@@ -89,10 +89,10 @@ function renderTable() {
       '<td>' + auto + '</td>' +
       '<td>' + diag + '</td>' +
       '<td class="text-nowrap">' + cur +
-        ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + d.id + '"' + (d.online ? '' : ' disabled title="' + esc(t('err_device_offline')) + '"') + '>' + t('act_upgrade') + '</button>' +
-        ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + d.id + '"' + (renameBusyById.has(d.id) ? ' disabled' : '') + '>' + t('act_rename') + '</button>' +
-        ' <button class="btn btn-sm btn-outline-primary" data-act="watchdogs" data-id="' + d.id + '">' + t('act_watchdogs') + '</button>' +
-        ' <button class="btn btn-sm btn-outline-danger" data-act="delete" data-id="' + d.id + '">' + t('act_delete') + '</button>' +
+        ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + esc(d.id) + '"' + (d.online ? '' : ' disabled title="' + esc(t('err_device_offline')) + '"') + '>' + t('act_upgrade') + '</button>' +
+        ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + esc(d.id) + '"' + (renameBusyById.has(d.id) ? ' disabled' : '') + '>' + t('act_rename') + '</button>' +
+        ' <button class="btn btn-sm btn-outline-primary" data-act="watchdogs" data-id="' + esc(d.id) + '">' + t('act_watchdogs') + '</button>' +
+        ' <button class="btn btn-sm btn-outline-danger" data-act="delete" data-id="' + esc(d.id) + '">' + t('act_delete') + '</button>' +
       '</td>';
     tr.append(...cells.content.childNodes);
     tb.appendChild(tr);
@@ -324,6 +324,9 @@ const WD_KEYS = [
   ['handshake', 'wd_handshake', 'wd_handshake_hint'],
   ['audio', 'wd_audio', 'wd_audio_hint'],
   ['accessibility', 'wd_accessibility', 'wd_accessibility_hint'],
+  ['usbDebug', 'wd_usbdebug', 'wd_usbdebug_hint'],
+  ['screenAuto', 'wd_screenauto', 'wd_screenauto_hint'],
+  ['silentInstall', 'wd_silentinstall', 'wd_silentinstall_hint'],
 ];
 function openWatchdogDialog(id) {
   const devices = getDevices();
@@ -364,8 +367,10 @@ function openWatchdogDialog(id) {
       const state = box.querySelector('[data-wd-state="' + k + '"]');
       input.checked = current[k] === true;
       input.indeterminate = current[k] === null;
-      state.textContent = current[k] === null ? t('wd_mixed') : t(current[k] ? 'wd_on' : 'wd_off');
-      state.className = 'small ' + (current[k] === null ? 'text-secondary' : current[k] ? 'text-success' : 'text-danger');
+      // 开关本身已表明开/关，只在全局不一致（中间态）时保留提示文字
+      state.textContent = current[k] === null ? t('wd_mixed') : '';
+      state.className = 'small text-secondary';
+      state.style.display = current[k] === null ? '' : 'none';
     }
   };
   paint();
@@ -449,7 +454,7 @@ async function deleteDevice(id) {
 }
 
 
-// 客户端升级卡片：预置 CLIENT_APK_URL，下载 GitHub Release latest / 直链 / 镜像直链到 data/client-apk
+// 客户端下载卡片：预置 CLIENT_APK_URL，下载 GitHub Release latest / 直链 / 镜像直链到 data/client-apk
 async function loadClientUpdateMeta() {
   const input = $('#clientApkUrl');
   if (!input) return;
@@ -469,7 +474,7 @@ let clientApkCancelled = false;
 function readApkJobId() { try { return localStorage.getItem(CLIENT_APK_JOB_KEY) || ''; } catch (_) { return ''; } }
 function saveApkJobId(id) { try { if (id) localStorage.setItem(CLIENT_APK_JOB_KEY, id); else localStorage.removeItem(CLIENT_APK_JOB_KEY); } catch (_) {} }
 
-// 轮询服务端后台下载任务，把进度渲染到“客户端升级”卡片。
+// 轮询服务端后台下载任务，把进度渲染到“客户端下载”卡片。
 // 下载在服务端后台 goroutine 里跑，页面只负责显示；jobId 存 localStorage，
 // 所以下载中即使离开/刷新页面，回来也能凭 jobId 继续显示真实进度。
 

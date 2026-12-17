@@ -45,6 +45,8 @@ class AgentClient(
         fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: org.json.JSONObject?, rtcEnabled: Boolean?)
         /** WebRTC 信令（offer/ice/restart/cancel），由 [com.bbcast.tv.rtc.RtcSession] 处理 */
         fun onRtc(data: JSONObject)
+        /** 状态上报租约：前端打开页面/服务端调用时 on=true 密集上报，无需求 on=false 停。 */
+        fun onStateWatch(on: Boolean, leaseSec: Int, scopes: Set<String>)
         /** 服务端下发的二进制对讲音频：flags bit0=1 为 AAC 裸帧，否则 PCM16LE。 */
         fun onAudioBinary(data: ByteArray, sampleRate: Int, flags: Int)
         fun onClosed(reason: Msg, failure: Boolean = true)
@@ -76,9 +78,10 @@ class AgentClient(
     private val lastFrameAt = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile
     private var watchdog: java.util.concurrent.ScheduledFuture<*>? = null
-    private val watchdogExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
-        Thread(r, "bbcast-ws-watchdog").apply { isDaemon = true }
-    }
+    // 线程池懒创建、stop 时 shutdown：每重连新建一个 AgentClient，
+    // 只 cancel future 不关池会让看门狗线程常驻累积（约漏 120 线程/小时）。
+    private val watchdogLock = Any()
+    private var watchdogExec: java.util.concurrent.ScheduledExecutorService? = null
 
     /** 看门狗开关变更后刷新收帧看门狗：关则停、开则（连接中）重新布防 */
     fun refreshFrameWatchdog() {
@@ -90,23 +93,33 @@ class AgentClient(
     private fun startWatchdog() {
         if (!Watchdogs.enabled(ctx, Watchdogs.FRAME)) return
         lastFrameAt.set(System.currentTimeMillis())
-        watchdog?.cancel(false)
-        watchdog = watchdogExec.scheduleWithFixedDelay({
-            if (System.currentTimeMillis() - lastFrameAt.get() > FRAME_TIMEOUT_MS) {
-                Diag.log("[连接] 45 秒未收到服务端帧，主动断开重连")
-                val sock = ws
-                ws = null
-                notifyClosed(Msg(R.string.err_ws_timeout))
-                // cancel 立即拆连接（close 要等对方回帧，半开连接等不到）；
-                // 随后的 onFailure 回调被 closedNotified 去重，不重复通知。
-                try { sock?.cancel() } catch (_: Exception) {}
-            }
-        }, WATCHDOG_PERIOD_MS, WATCHDOG_PERIOD_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        synchronized(watchdogLock) {
+            watchdog?.cancel(false)
+            val exec = watchdogExec ?: java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "bbcast-ws-watchdog").apply { isDaemon = true }
+            }.also { watchdogExec = it }
+            watchdog = exec.scheduleWithFixedDelay({
+                if (System.currentTimeMillis() - lastFrameAt.get() > FRAME_TIMEOUT_MS) {
+                    Diag.log("[连接] 45 秒未收到服务端帧，主动断开重连")
+                    val sock = ws
+                    ws = null
+                    notifyClosed(Msg(R.string.err_ws_timeout))
+                    // cancel 立即拆连接（close 要等对方回帧，半开连接等不到）；
+                    // 随后的 onFailure 回调被 closedNotified 去重，不重复通知。
+                    try { sock?.cancel() } catch (_: Exception) {}
+                }
+            }, WATCHDOG_PERIOD_MS, WATCHDOG_PERIOD_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
     }
 
     private fun stopWatchdog() {
-        watchdog?.cancel(false)
-        watchdog = null
+        synchronized(watchdogLock) {
+            watchdog?.cancel(false)
+            watchdog = null
+            // 关池回收线程；之后再 startWatchdog（如开关重新拨开）会懒重建
+            watchdogExec?.shutdown()
+            watchdogExec = null
+        }
     }
 
     private val privKey: Ed25519PrivateKeyParameters = AgentKey.loadOrCreate(ctx).first
@@ -266,6 +279,13 @@ class AgentClient(
                 listener.onConfig(if (data.has("diag")) data.optBoolean("diag", true) else null, data.optInt("diagLogLines", 0), if(data.has("addrInput")) data.optBoolean("addrInput") else null, data.optBoolean("addrInputForce", false), if(data.has("serverAddr")) data.optString("serverAddr") else null, if(data.has("certPick")) data.optBoolean("certPick") else null, data.optBoolean("certPickForce", false), if(data.has("autoStart")) data.optBoolean("autoStart") else null, if(data.has("deviceName")) data.optString("deviceName") else null, data.optJSONObject("watchdogs"), if (data.has("rtcEnabled")) data.optBoolean("rtcEnabled") else null)
                 if (cfgSeq > 0) ws?.send(JSONObject().put("t", "cfg_ack").put("data", JSONObject().put("seq", cfgSeq)).toString())
             }
+            "state_watch" -> {
+                val data = o.optJSONObject("data") ?: JSONObject()
+                val arr = data.optJSONArray("scopes")
+                val scopes = if (arr == null) setOf("live") else
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { v -> v.isNotEmpty() } }.toSet()
+                listener.onStateWatch(data.optBoolean("on", false), data.optInt("leaseSec", 30), scopes)
+            }
             "rtc" -> listener.onRtc(o.optJSONObject("data") ?: JSONObject())
             "cmd" -> listener.onCommand(
                 o.optString("op"),
@@ -318,9 +338,9 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "hb").put("ts", System.currentTimeMillis()).toString())
     }
 
-    fun sendState(state: JSONObject) {
-        ws?.send(JSONObject().put("t", "state").put("data", state).toString())
-    }
+    /** 返回是否真正入队发送：false 时调用方不得把本帧日志记为已上报。 */
+    fun sendState(state: JSONObject): Boolean =
+        ws?.send(JSONObject().put("t", "state").put("data", state).toString()) == true
 
     fun sendResult(reqId: String, ok: Boolean, data: JSONObject) {
         ws?.send(JSONObject().put("t", "res").put("reqId", reqId).put("ok", ok).put("data", data).toString())
@@ -331,10 +351,12 @@ class AgentClient(
         ws?.send(JSONObject().put("t", "rtc").put("data", data).toString())
     }
 
-    fun sendPushStatus(pushId: String, status: String, reason: String? = null) {
+    /** 返回是否真正入队发送：离线/队列满时 false，调用方不得记为已上报。 */
+    fun sendPushStatus(pushId: String, status: String, reason: String? = null): Boolean {
+        if (!connected) return false
         val data = JSONObject().put("pushId", pushId).put("status", status)
         if (reason != null) data.put("reason", reason)
-        ws?.send(JSONObject().put("t", "push_status").put("data", data).toString())
+        return ws?.send(JSONObject().put("t", "push_status").put("data", data).toString()) ?: false
     }
 
     /** 下载进度回报：服务端只更新内存并刷新网页速度/百分比，不落库。 */

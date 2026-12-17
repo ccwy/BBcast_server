@@ -41,6 +41,12 @@ class AgentService : Service() {
         },
     )
     private var client: AgentClient? = null
+    private var screenConsentJob: Job? = null
+    // 初值负 5 分钟：开机后 elapsedRealtime 还小，首次排队不被去重误挡
+    @Volatile private var screenConsentScheduledAt = -5 * 60_000L
+    /** 重复触发跳过日志只记一次：root 自升级助手每 5 秒拉一次 Agent 带同一标记，
+     *  逐次记日志会刷屏；新任务排队时重置。 */
+    private var screenConsentDupLogged = false
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
     /** 握手看门狗：connect 后 15 秒未收到 welcome 验签成功即判失败重连，防 connecting 守卫永久卡死 */
@@ -54,6 +60,23 @@ class AgentService : Service() {
     @Volatile private var enrollSince = 0L
     /** 连接代号：每次 connect() 自增；旧连接的迟到回调按代号丢弃，避免重复重连 */
     @Volatile private var connEpoch = 0
+    /** 网络恢复回调，onDestroy 注销；重复 registerNetwork 不叠加 */
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    /** 最近一次网络可用时刻（elapsedRealtime）：开机首连常在网络/DNS 就绪前发出，
+     *  onAvailable 在连接尝试进行中触发会被 connecting 守卫吞掉，失败后若再按
+     *  统一分档等满 10 秒、且不会再有新的网络恢复事件来提前。初值负数防开机
+     *  elapsedRealtime 还小时误判为刚恢复。 */
+    @Volatile private var networkAvailableAt = -120_000L
+    /**
+     * 待首个 cfg 到达后才跑的自动 ADB 动作所属连接代号（-1 无）。
+     * 设备离线期间服务端可能已把 USB 看门狗改关，本地仍是旧值：onOpen 立刻
+     * 自动授予会抢在 cfg 纠正前走 ADB。等本连接首个 cfg 应用完（看门狗以
+     * 数据库下发值为准）再跑；cfg 一直不来则本连接不自动授予，手动不受影响。
+     */
+    @Volatile private var autoAdbPendingEpoch = -1
+    /** USB 调试 30 秒重试：同一 Runnable 去重排队，防每次重连多一条永久重试链 */
+    private val usbRetryHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val usbRetry = Runnable { ensureUsbDebuggingDirect() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -77,6 +100,7 @@ class AgentService : Service() {
             stopSelf()
             return
         }
+        running = true
         val pi = packageManager.getPackageInfo(packageName, 0)
         val vc = if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
         Diag.logVersionOnce("${pi.versionName ?: "?"} ($vc)")
@@ -90,11 +114,15 @@ class AgentService : Service() {
         }
         StatePublisher.start(this, { client }, scope)
         // 安装真实结果（成功/失败）回写服务端，避免网页安装记录一直停在“排队中”
-        Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) }
+        Pushes.reporter = { id, status, reason -> client?.sendPushStatus(id, status, reason) ?: false }
         NotifyStore.onClosed = { id -> client?.sendNotifyClosed(id) }
         registerNetwork()
         AudioPlayer.setWatchdogEnabled(Watchdogs.enabled(this, Watchdogs.AUDIO))
         restoreAccessibility()
+        // 屏幕采集自动授权只认显式来源标记（开机广播/持久化任务/无障碍绑定在
+        // 开机窗口内带 extra、覆盖升级广播/root 自升级助手带 extra，见
+        // onStartCommand）：不在这里按「距开机时长」猜测排任务，否则开机后
+        // 20 分钟内手动打开应用也会被当成开机自启自动弹窗自动确认。
         // 保活（跨 Android 6~17）：部署周期看门狗+持久化 Job。
         // 电池优化白名单改在 MainActivity 前台申请，后台 startActivity 会被拦截。
         // 手动打开 App 启动 Agent 不受保活开关拦；但开关关时不布防、并撤销旧残留 Job，
@@ -160,6 +188,20 @@ class AgentService : Service() {
     }
 
     /**
+     * DNS 解析失败是否走 1 秒快速重试：只限网络刚恢复 10 秒内、或开机 90 秒内
+     * （链路已通但 DHCP/DNS 还没就绪的窗口）。窗口外恢复统一分档，域名真写错
+     * 不会长期高频重试。连接与入网两条路径共用。
+     */
+    private fun dnsFastRetry(reason: Msg?): Boolean {
+        // 入网失败把 exceptionMsg 包在 err_enroll_failed 的参数里，递归看嵌套 Msg
+        fun isDns(m: Msg?): Boolean =
+            m != null && (m.id == R.string.exc_dns || m.args.any { it is Msg && isDns(it) })
+        if (!isDns(reason)) return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        return now - networkAvailableAt < 10_000L || now < 90_000L
+    }
+
+    /**
      * 入网重试循环：入网失败后按分档间隔持续重试，直到成功后连接服务端。
      * 此前失败只调一次 connect() 就返回、没有任何重试调度，网络变化最多再触发一次，
      * 表现为“重试两次就停了”。
@@ -171,7 +213,7 @@ class AgentService : Service() {
             while (isActive && !ServerConfig.isConfigured(this@AgentService)) {
                 if (autoEnroll()) break
                 val elapsed = System.currentTimeMillis() - enrollSince
-                val wait = reconnectDelayMs(elapsed)
+                val wait = if (dnsFastRetry(startError)) 1_000L else reconnectDelayMs(elapsed)
                 Diag.log("入网失败，${wait / 1000} 秒后重试（已失败 ${elapsed / 1000}s）")
                 delay(wait)
             }
@@ -277,12 +319,13 @@ class AgentService : Service() {
                     Diag.onConnectSuccess()
                     Diag.result("后台服务", "已连接中心服务端（WSS/TLS）")
                     Diag.log("[连接] 链路已建立：设备 -> 服务端 WebSocket（WSS/TLS）")
-                    ensureUsbDebuggingDirect()
-                    // 有 ADB 时自动关闭暂停闲置应用活动、授予敏感通知读取（Android 15+ 验证码不隐藏）
-                    Thread {
-                        Perms.ensureUnusedAppDisabled(this@AgentService)
-                        Perms.ensureSensitiveNotifyGranted(this@AgentService)
-                    }.start()
+                    // 上线立即上报一帧（含完整诊断日志）；
+                    // 放后台协程，不堵 WS 读线程收 cfg/ping。
+                    scope.launch { StatePublisher.publishNow(this@AgentService, client) }
+                    // 自动 ADB 动作（USB 看门狗补授权、暂停闲置/敏感通知自动授予）
+                    // 不在 onOpen 跑：等本连接首个 cfg 应用完再跑，防离线期间服务端
+                    // 改关看门狗、本地旧值抢先自动走 ADB（见 autoAdbPendingEpoch）。
+                    autoAdbPendingEpoch = epoch
                     // 把本机仍进行中的安装状态补报给服务端，修复重连后网页一直显示“排队中”
                     Pushes.replayStatuses()
                     // WebRTC 信令复用这条已鉴权的 Agent WebSocket；RTC 媒体则走 DataChannel。
@@ -299,7 +342,7 @@ class AgentService : Service() {
                     // 拷包超 45 秒会触发收帧看门狗误断连环重连。下载取消
                     // （记墓碑+断 Call，快速）仍立即执行，不等队列。
                     if (op == "push_cancel" || op == "push_delete" || op == "push_sync_done") {
-                        if (op != "push_sync_done") ArtifactPuller.cancel(args.optString("pushId"))
+                        if (op != "push_sync_done") ArtifactPuller.cancel(args.optString("pushId"), deleted = op == "push_delete")
                         Pushes.enqueueServerOp(op, args.optString("pushId"))
                         if (reqId.isNotEmpty()) client?.sendResult(reqId, true, JSONObject())
                         return
@@ -332,6 +375,12 @@ class AgentService : Service() {
                     Diag.log("[推送] 收到服务端推送安装：$name（${size / 1024}KB，${if (silent) "静默" else "弹窗确认"}）push=$pushId")
                     val c2 = client ?: return
                     ArtifactPuller.pull(this@AgentService, c2, ServerConfig.baseUrl(this@AgentService), ServerConfig.deviceId(this@AgentService), artifactId, url, sha256, size, name, pushId, silent)
+                }
+
+                override fun onStateWatch(on: Boolean, leaseSec: Int, scopes: Set<String>) {
+                    // 前端打开/服务端调用才密集上报状态；无需求停（租约到期自动停）。
+                    StatePublisher.setWatch(on, leaseSec, scopes)
+                    if (on) scope.launch { StatePublisher.publishNow(this@AgentService, client) }
                 }
 
                 override fun onRtc(data: JSONObject) {
@@ -392,6 +441,18 @@ class AgentService : Service() {
                     }
                     if (watchdogs != null && Watchdogs.apply(this@AgentService, watchdogs)) {
                         client?.refreshFrameWatchdog()
+                        // usbDebug 刚拨开时立即检查一次，不等下次连接；关时门控直接返回
+                        ensureUsbDebuggingDirect()
+                    }
+                    // 首个 cfg 已应用（看门狗开关以服务端下发为准）：此时才跑
+                    // onOpen 挂起的自动 ADB 动作，且每连接只跑一次。
+                    if (autoAdbPendingEpoch == epoch) {
+                        autoAdbPendingEpoch = -1
+                        ensureUsbDebuggingDirect()
+                        Thread {
+                            Perms.ensureUnusedAppDisabled(this@AgentService)
+                            Perms.ensureSensitiveNotifyGranted(this@AgentService)
+                        }.start()
                     }
                     if (rtcEnabled != null && RtcGate.apply(this@AgentService, rtcEnabled)) {
                         // 开→挂上信令入口；关→detach 关闭进行中的 RTC 会话，画面回 WS 中继。
@@ -466,7 +527,9 @@ class AgentService : Service() {
             return
         }
         startError = reason
-        closeCount++
+        // DNS 失败只说明网络/解析未就绪，与 deviceId 是否失效无关，不计入
+        // 连续 3 次重新入网的计数（快速重试下几秒就能凑满 3 次误清 deviceId）
+        if (reason.id != R.string.exc_dns) closeCount++
         Diag.onConnectFailure()
         // 服务端重部署/实例重建会清空设备库，旧 deviceId 将永远握手失败。
         // 连续失败 3 次后自动用内置域名 + 公钥重新入网（同一公钥会复用/重建设备记录）。
@@ -480,7 +543,7 @@ class AgentService : Service() {
             startEnrollRetry()
             return
         }
-        scheduleReconnect()
+        scheduleReconnect(fast = dnsFastRetry(reason))
     }
 
     /** 挂上 WebRTC 信令入口；服务端 RTC 全局关闭（RtcGate）时不挂，信令帧在 onRtc 处丢弃。 */
@@ -528,12 +591,12 @@ class AgentService : Service() {
         }
     }
 
-    private fun scheduleReconnect() {
+    private fun scheduleReconnect(fast: Boolean = false) {
         if (reconnect?.isActive == true) return
         reconnect = scope.launch {
             val downMs = if (downSince == 0L) 0L else System.currentTimeMillis() - downSince
-            val wait = reconnectDelayMs(downMs)
-            Diag.log("${wait}ms 后重连中心服务端（已断开 ${downMs / 1000}s）")
+            val wait = if (fast) 1_000L else reconnectDelayMs(downMs)
+            Diag.log("${wait}ms 后重连中心服务端（已断开 ${downMs / 1000}s${if (fast) "，网络刚恢复快速重试" else ""}）")
             delay(wait)
             runCatching { client?.close() }
             connect()
@@ -541,9 +604,11 @@ class AgentService : Service() {
     }
 
     private fun registerNetwork() {
+        if (networkCallback != null) return
         val cm = getSystemService(ConnectivityManager::class.java)
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                networkAvailableAt = android.os.SystemClock.elapsedRealtime()
                 if (client?.isConnected() != true) {
                     Diag.log("网络已恢复，尝试重连服务端")
                     reconnect?.cancel()
@@ -557,27 +622,99 @@ class AgentService : Service() {
             } else {
                 cm.registerNetworkCallback(android.net.NetworkRequest.Builder().build(), cb)
             }
+            networkCallback = cb
         } catch (e: Exception) {
             Diag.log("注册网络回调失败：${e.message}")
         }
     }
 
     // 参考 TogglDev：shell 一次性授予 WRITE_SECURE_SETTINGS 后，
-    // 重启 USB 调试被关时直接写 Settings.Global 恢复，无需点开关
+    // 重启 USB 调试被关时直接写 Settings.Global 恢复，无需点开关。
+    // 受看门狗开关 usbDebug 控制：关则不写回、不补授权、不周期重试
+    // （已排队的 30 秒重试回调进来也会被此门控挡住）；关开关本身不主动关 USB 调试。
+    // ADB 授权闲置 7 天会被系统清理（Android 10+ adb_allowed_connection_time
+    // 默认 604800000ms）；写 0 关闭超时（开发者选项「Disable adb authorization
+    // timeout」同款）。已有 WRITE_SECURE_SETTINGS（shell 授予过）直接写；
+    // root 已授权走 su 写；只有 shell 时在下方补授予线程里写。
+    // 已是 0 不重复写不刷日志；root 失败 1 小时内不重试。
+    @Volatile private var adbAuthTimeoutAttemptAt = -3_600_000L
+
+    private fun disableAdbAuthTimeout(writeSecureGranted: Boolean) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val cur = runCatching {
+            android.provider.Settings.Global.getLong(
+                contentResolver, "adb_allowed_connection_time", -1L)
+        }.getOrDefault(-1L)
+        if (cur == 0L) return
+        if (writeSecureGranted) {
+            val ok = runCatching {
+                android.provider.Settings.Global.putLong(
+                    contentResolver, "adb_allowed_connection_time", 0L)
+            }.getOrDefault(false)
+            Diag.log("[ADB] 关闭授权超时（adb_allowed_connection_time=0）：" +
+                if (ok) "成功，授权不再 7 天清理" else "失败")
+            return
+        }
+        if (!Root.isGranted(this)) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - adbAuthTimeoutAttemptAt < 3_600_000L) return
+        adbAuthTimeoutAttemptAt = now
+        Thread {
+            var done = false
+            for (cmd in Root.suCommands()) {
+                val proc = try {
+                    ProcessBuilder(cmd, "-c",
+                        "settings put global adb_allowed_connection_time 0")
+                        .redirectErrorStream(true).start()
+                } catch (_: Exception) { continue }
+                val reader = Thread {
+                    try { proc.inputStream.readBytes() } catch (_: Exception) {}
+                }.apply { start() }
+                val finished = proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+                if (!finished) proc.destroyForcibly()
+                reader.join(2000)
+                if (finished && proc.exitValue() == 0 &&
+                    android.provider.Settings.Global.getLong(
+                        contentResolver, "adb_allowed_connection_time", -1L) == 0L) {
+                    done = true
+                    break
+                }
+            }
+            Diag.log("[ADB] root 关闭授权超时（adb_allowed_connection_time=0）：" +
+                if (done) "成功，授权不再 7 天清理" else "失败，稍后重试")
+        }.start()
+    }
+
     private fun ensureUsbDebuggingDirect() {
+        // root/已有安全设置写入权限时先关授权超时，不受 USB 看门狗开关影响；
+        // shell 补授予路径仍受看门狗门控（关时不自动 ADB）。
+        disableAdbAuthTimeout(
+            checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED)
+        if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG)) {
+            usbRetryHandler.removeCallbacks(usbRetry)
+            return
+        }
         try {
             val granted = checkSelfPermission(
                 android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
                 android.content.pm.PackageManager.PERMISSION_GRANTED
             val on = android.provider.Settings.Global.getInt(
                 contentResolver, android.provider.Settings.Global.ADB_ENABLED, 0) == 1
-            if (!granted && on) {
+            if (!granted && (on || Adb.wirelessReady(this))) { // 无线 shell 同样可补授予
                 // 授权只在恢复无障碍路径做过，无障碍已开时从未执行——shell 可用就补授权
                 Thread {
                     try {
+                        // 线程排队期间看门狗可能刚被前端下发关闭，执行前复核
+                        if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG)) return@Thread
                         Adb.exec(this, "pm grant $packageName android.permission.WRITE_SECURE_SETTINGS")
                         runCatching { Adb.exec(this, "cmd appops set $packageName APP_AUTO_START allow") }
                         Diag.log("已通过 shell 授予 WRITE_SECURE_SETTINGS")
+                        // shell 刚通：顺带关 ADB 授权 7 天超时清理
+                        disableAdbAuthTimeout(
+                            checkSelfPermission(
+                                android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                                android.content.pm.PackageManager.PERMISSION_GRANTED)
                     } catch (e: Exception) {
                         Diag.log("shell 授予 WRITE_SECURE_SETTINGS 失败：${e.message}")
                     }
@@ -585,9 +722,11 @@ class AgentService : Service() {
                 return
             }
             if (!granted) {
-                // USB 关着时无法授权，等用户开一次后周期补授权
-                android.os.Handler(android.os.Looper.getMainLooper())
-                    .postDelayed({ ensureUsbDebuggingDirect() }, 30000)
+                // USB 关着时无法授权，等用户开一次后周期补授权。
+                // 同一 Runnable 先撤后排：每次重连都调用本函数，不去重会
+                // 累积多条 30 秒重试链（车机无授权+USB 关时正中）。
+                usbRetryHandler.removeCallbacks(usbRetry)
+                usbRetryHandler.postDelayed(usbRetry, 30000)
             }
             // 无线调试开关只由用户手动开启，开机/重连不自动打开
             if (!on && granted) {
@@ -758,6 +897,75 @@ class AgentService : Service() {
         if (!ok || !ok2) Diag.log("[无障碍] 写系统设置失败（putString=$ok putInt=$ok2）")
     }
 
+    /**
+     * 开机/覆盖升级后恢复屏幕采集授权：等无障碍服务真正绑定后再拉起授权页，
+     * 由无障碍自动确认。旧实现开机瞬间查 accessibilityOn（未绑定超 5 秒即判
+     * Crashed）静默跳过，且延时任务挂在 BroadcastReceiver 上可能随进程回收丢失，
+     * 表现为进程在线但日志里没有采集任务。等待全程记日志，超时明说原因。
+     */
+    private fun scheduleScreenConsentAfterBoot(source: String, reason: String) {
+        if (!Watchdogs.enabled(this, Watchdogs.SCREEN_AUTO)) {
+            Diag.log("[权限] $source 屏幕采集自动化看门狗已关闭，跳过自动触发（$reason）")
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        // 开机类来源只在开机窗口内成立：解锁广播（USER_PRESENT）每次解锁都来、
+        // 持久化任务周期触发，若不设窗口，日常解锁/周期任务都会自动弹采集授权。
+        // 覆盖升级来源是显式事件（MY_PACKAGE_REPLACED/root 自升级助手），不受窗口限。
+        if (source != "覆盖升级" && now > 20 * 60_000L) {
+            Diag.log("[权限] $source 屏幕采集授权任务距开机已 ${now / 60_000} 分钟，非开机自启，跳过自动触发（$reason）")
+            return
+        }
+        if (screenConsentJob?.isActive == true) {
+            if (!screenConsentDupLogged) {
+                screenConsentDupLogged = true
+                Diag.log("[权限] $source 屏幕采集授权任务已在等待无障碍绑定，跳过重复触发（$reason）")
+            }
+            return
+        }
+        if (now - screenConsentScheduledAt < 5 * 60_000L) {
+            if (!screenConsentDupLogged) {
+                screenConsentDupLogged = true
+                Diag.log("[权限] $source 屏幕采集授权任务 5 分钟内已排过，跳过重复触发（$reason）")
+            }
+            return
+        }
+        screenConsentScheduledAt = now
+        screenConsentDupLogged = false
+        Diag.log("[权限] $source 屏幕采集授权任务已排队（$reason；无障碍设置=" +
+            (if (Setup.accessibilitySettingOn(this)) "开" else "关") + "，服务=" +
+            (if (Setup.accessibilityServiceActive(this)) "已绑定" else "未绑定") + "）")
+        screenConsentJob = scope.launch {
+            delay(5000)
+            val deadline = android.os.SystemClock.elapsedRealtime() + 120_000L
+            while (isActive) {
+                if (!Watchdogs.enabled(this@AgentService, Watchdogs.SCREEN_AUTO)) {
+                    Diag.log("[权限] $source 屏幕采集自动化看门狗已关闭，取消等待中的自动触发")
+                    return@launch
+                }
+                if (ScreenCaptureService.running) {
+                    Diag.log("[权限] $source 屏幕采集已授权，无需再请求")
+                    return@launch
+                }
+                if (Setup.accessibilityServiceActive(this@AgentService)) {
+                    Diag.log("[权限] $source 无障碍已绑定，触发屏幕采集授权")
+                    withContext(Dispatchers.Main) {
+                        // 本任务只由开机自启/覆盖升级排队，允许无障碍自动确认（服务端触发同样允许）
+                        Perms.requestScreenConsent(applicationContext, source, autoConfirm = true)
+                    }
+                    return@launch
+                }
+                if (android.os.SystemClock.elapsedRealtime() >= deadline) {
+                    Diag.log("[权限] $source 屏幕采集授权未触发：等待 2 分钟无障碍仍未绑定" +
+                        "（设置=" + (if (Setup.accessibilitySettingOn(this@AgentService)) "开" else "关") +
+                        "），需手动开启无障碍或服务端触发")
+                    return@launch
+                }
+                delay(2000)
+            }
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // 每次 startForegroundService 都要求约 5 秒内 startForeground，
         // 服务已在运行时也一样，统一在这里补上（同时刷新权限类型）。
@@ -773,6 +981,9 @@ class AgentService : Service() {
             stopSelf(startId)
             return android.app.Service.START_NOT_STICKY
         }
+        intent?.getStringExtra(EXTRA_SCREEN_CONSENT_SOURCE)?.let { source ->
+            scheduleScreenConsentAfterBoot(source, "广播触发")
+        }
         if (intent?.action == ACTION_ADDR_CHANGED) {
             Diag.log("[地址] 服务器地址已变更，重新连接 ${ServerConfig.baseUrl(this)}")
             reconnect?.cancel(); enrollJob?.cancel(); enrollSince=0L; closeCount=0
@@ -787,27 +998,42 @@ class AgentService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // 从最近任务清除 App 时重新拉起服务（部分 ROM 会拦截，但仍值得做）；
-        // 保活关则不拉回、不布防（当前服务不主动停，进程被 ROM 杀掉后不再回来）
+        // 从最近任务清除 App：原生系统前台服务本应继续跑，但模拟器/部分 ROM
+        // 划任务即杀进程。此刻进程还活着，先排 3 秒快速拉回闹钟（系统持有，
+        // 进程随后被杀也不消失），再试立即拉起；旧实现只重置 15 分钟周期
+        // 闹钟，表现为关掉后长时间不回来。保活关则不拉回、不布防。
         if (Watchdogs.enabled(applicationContext, Watchdogs.KEEP_ALIVE)) {
+            val exact = KeepAlive.scheduleRevive(applicationContext, 3_000L)
+            Diag.log("任务被移除，3 秒后快速拉回 Agent" +
+                if (exact) "（精确闹钟）" else "（精确闹钟未授予，非精确闹钟可能延迟）")
             try {
                 val svc = Intent(applicationContext, AgentService::class.java)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Diag.log("划任务后立即拉起 Agent 失败：${e.javaClass.simpleName}，等快速拉回闹钟")
+            }
             KeepAlive.scheduleWatchdog(applicationContext)
         }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        running = false
         Diag.log("Agent 服务停止")
-        // 服务被销毁时重新布防看门狗，保证 15 分钟内能被拉回
+        // 服务被销毁时排 30 秒快速拉回（独立闹钟，不覆盖划任务的 3 秒拉回），
+        // 并重新布防 15 分钟周期看门狗；保活关时两者都撤销不拉回
+        KeepAlive.scheduleRevive(applicationContext, 30_000L)
         KeepAlive.scheduleWatchdog(applicationContext)
         StatePublisher.stop()
         heartbeat?.cancel()
         handshakeWatchdog?.cancel()
         reconnect?.cancel()
         enrollJob?.cancel()
+        usbRetryHandler.removeCallbacks(usbRetry)
+        networkCallback?.let {
+            try { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) } catch (_: Exception) {}
+        }
+        networkCallback = null
         client?.close()
         client = null
         scope.cancel()
@@ -818,6 +1044,7 @@ class AgentService : Service() {
         private const val CHANNEL = "agent"
         private const val ACTION_REFRESH_FGS = "com.bbcast.tv.REFRESH_FGS"
         const val ACTION_ADDR_CHANGED = "com.bbcast.tv.ADDR_CHANGED"
+        const val EXTRA_SCREEN_CONSENT_SOURCE = "screen_consent_source"
         fun addrChanged(ctx:Context){try{ctx.startService(Intent(ctx,AgentService::class.java).setAction(ACTION_ADDR_CHANGED))}catch(_:Exception){}}
 
         /** 权限刚授予后刷新 FGS 类型（相机/麦克风），服务未运行时忽略。 */
@@ -833,6 +1060,9 @@ class AgentService : Service() {
 
         /** 是否已连上中心服务端（供主界面显示） */
         @Volatile var connected: Boolean = false
+
+        /** Agent 服务是否在运行（无障碍心跳据此判断要不要拉回，进程被杀后随进程归零） */
+        @Volatile var running: Boolean = false
 
         /** 正在恢复无障碍时为 true，主界面这段时间不显示“无障碍已关闭” */
         @Volatile var restoringAccessibility = false

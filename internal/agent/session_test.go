@@ -30,7 +30,7 @@ func TestBuildBrowserStateInjectsConnectionIP(t *testing.T) {
 	defer st.Close()
 	raw := []byte(`{"dev":{"model":"TV","connIp":"192.0.2.99"}}`)
 
-	msg := BuildBrowserState(st, "tenant", "device", "full", "203.0.113.9", raw)
+	msg := BuildBrowserState(st, "tenant", "device", "full", "203.0.113.9", raw, nil)
 	var got struct {
 		Dev struct {
 			ConnIP string `json:"connIp"`
@@ -43,7 +43,7 @@ func TestBuildBrowserStateInjectsConnectionIP(t *testing.T) {
 		t.Fatalf("connIp=%q, want server-observed IP", got.Dev.ConnIP)
 	}
 
-	msg = BuildBrowserState(st, "tenant", "device", "full", "", raw)
+	msg = BuildBrowserState(st, "tenant", "device", "full", "", raw, nil)
 	got.Dev.ConnIP = ""
 	if err := json.Unmarshal(msg, &got); err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestPersistDeviceStateWatchdogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{St: st}
-	allOn := `{"dev":{"watchdogs":{"keepAlive":true,"frame":true,"handshake":true,"audio":true,"accessibility":true}}}`
+	allOn := `{"dev":{"watchdogs":{"keepAlive":true,"frame":true,"handshake":true,"audio":true,"accessibility":true,"usbDebug":true,"screenAuto":true,"silentInstall":true}}}`
 	s.persistDeviceState("dev-wd", []byte(allOn))
 	d, _ := st.DeviceByID("dev-wd")
 	if d.Watchdogs == "" || d.WatchdogsPending || !store.WatchdogsEqual(store.ParseWatchdogs(d.Watchdogs), store.DefaultWatchdogs()) {
@@ -149,7 +149,7 @@ func TestPersistDeviceStateWatchdogs(t *testing.T) {
 	if !d.WatchdogsPending || store.ParseWatchdogs(d.Watchdogs)["keepAlive"] {
 		t.Fatalf("上报旧值不应清 Pending/覆盖期望: %+v", d)
 	}
-	s.persistDeviceState("dev-wd", []byte(`{"dev":{"watchdogs":{"keepAlive":false,"frame":true,"handshake":true,"audio":true,"accessibility":true}}}`))
+	s.persistDeviceState("dev-wd", []byte(`{"dev":{"watchdogs":{"keepAlive":false,"frame":true,"handshake":true,"audio":true,"accessibility":true,"usbDebug":true,"screenAuto":true,"silentInstall":true}}}`))
 	d, _ = st.DeviceByID("dev-wd")
 	if d.WatchdogsPending || store.ParseWatchdogs(d.Watchdogs)["keepAlive"] {
 		t.Fatalf("上报新值应清 Pending: %+v", d)

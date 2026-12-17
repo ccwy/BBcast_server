@@ -390,6 +390,12 @@ func StartMediaLeaseJanitor() {
 			defer t.Stop()
 			for range t.C {
 				mediaLeases.Cleanup()
+				// 弃置的分片上传 spool（内存至多 64MB/个）到期主动清：
+				// 原只在下一次分片请求时懒清，看完/传一半就走会
+				// 无限期钉住常驻内存。
+				mediaChunkMu.Lock()
+				expireMediaChunksLocked(time.Now())
+				mediaChunkMu.Unlock()
 			}
 		}()
 	})

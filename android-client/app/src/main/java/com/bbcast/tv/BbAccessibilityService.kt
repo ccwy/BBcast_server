@@ -252,6 +252,36 @@ class BbAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * 无障碍心跳拉回：无障碍服务由系统绑定、进程优先级高，进程存活但
+     * Agent 服务被单独销毁时每 60 秒检查一次拉回；进程整体被杀时系统
+     * 重新绑定无障碍，onServiceConnected 直接拉 Agent。保活关不拉。
+     */
+    private val agentHeartbeatHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val agentHeartbeat = object : Runnable {
+        override fun run() {
+            try {
+                if (Watchdogs.enabled(this@BbAccessibilityService, Watchdogs.KEEP_ALIVE) &&
+                    !AgentService.running) {
+                    Diag.log("无障碍心跳发现 Agent 未运行，拉起")
+                    val svc = android.content.Intent(
+                        this@BbAccessibilityService, AgentService::class.java)
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O)
+                        startForegroundService(svc) else startService(svc)
+                }
+            } catch (e: Exception) {
+                Diag.log("无障碍心跳拉起 Agent 失败：${e.javaClass.simpleName}，排快速拉回闹钟重试")
+                KeepAlive.scheduleRevive(this@BbAccessibilityService, 3_000L)
+            }
+            agentHeartbeatHandler.postDelayed(this, 60_000L)
+        }
+    }
+
+    private fun startAgentHeartbeat() {
+        agentHeartbeatHandler.removeCallbacks(agentHeartbeat)
+        agentHeartbeatHandler.postDelayed(agentHeartbeat, 60_000L)
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         try {
@@ -269,18 +299,30 @@ class BbAccessibilityService : AccessibilityService() {
             }
             ed.commit()
             Diag.log("无障碍服务已连接")
+            if (overlaySettingsArmed()) scheduleOverlaySettingsAttempts()
+            // 武装时服务未绑定则当时没排尝试；绑定后补排，否则弹窗出现也无人扫描
+            if (screenConsentArmed()) scheduleScreenConsentAttempts()
+            if (installArmed()) scheduleInstallAttempts()
             // 开机广播未送达时（如安卓9模拟器快照恢复），无障碍绑定即拉起 Agent。
             // 无障碍服务本身是功能权限、由系统绑定，不属保活，保活关也照常绑定可用；
             // 但借绑定拉 Agent 是保活拉回，保活看门狗关时不拉（手动打开 App 照常启动）。
             if (Watchdogs.enabled(this, Watchdogs.KEEP_ALIVE)) {
                 try {
                     val svc = android.content.Intent(this, AgentService::class.java)
+                    // 无障碍绑定拉 Agent 是开机广播未送达时的开机自启兜底：只在
+                    // 开机窗口内且开机自启开启时带屏幕采集自动授权标记；日常
+                    // 手动开关无障碍重新绑定不自动弹采集授权。
+                    if (android.os.SystemClock.elapsedRealtime() <= 20 * 60_000L && AutoStart.enabled(this)) {
+                        svc.putExtra(AgentService.EXTRA_SCREEN_CONSENT_SOURCE, "开机")
+                    }
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O)
                         startForegroundService(svc) else startService(svc)
                 } catch (e: Exception) {
-                    Diag.log("无障碍拉起 Agent 失败：${e.javaClass.simpleName}")
+                    Diag.log("无障碍拉起 Agent 失败：${e.javaClass.simpleName}，排快速拉回闹钟重试")
+                    KeepAlive.scheduleRevive(this, 3_000L)
                 }
             }
+            startAgentHeartbeat()
         } catch (e: Exception) {
             Diag.log("无障碍服务初始化失败：${e.javaClass.simpleName}: ${e.message}")
         }
@@ -289,12 +331,21 @@ class BbAccessibilityService : AccessibilityService() {
     private var activePromptDismiss: (() -> Unit)? = null
 
     override fun onDestroy() {
+        agentHeartbeatHandler.removeCallbacks(agentHeartbeat)
+        cancelScreenConsentAttempts()
+        cancelInstallAttempts()
+        cancelOverlaySettingsAttempts()
         activePromptDismiss?.invoke()
         activePromptDismiss = null
         cursor?.let { try { getSystemService(WindowManager::class.java).removeView(it) } catch (_: Exception) {} }
         cursor = null
         cursorParams = null
         cursorShown = false
+        // 浮标同样要 removeView，只置空会窗口泄漏、浮标残留屏幕
+        badge?.let {
+            it.removeCallbacks(hideBadge)
+            try { getSystemService(WindowManager::class.java).removeView(it) } catch (_: Exception) {}
+        }
         badge = null
         instance = null
         Setup.noteAccessibilityUnbound()
@@ -307,6 +358,10 @@ class BbAccessibilityService : AccessibilityService() {
             when (event.eventType) {
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                     foregroundPackage = event.packageName?.toString() ?: ""
+                    // 刚拉起屏幕采集授权时，系统弹窗出现即自动确认（见 tryAutoConfirmScreenConsent）
+                    if (screenConsentArmed()) scheduleScreenConsentAttempts()
+                    if (installArmed()) scheduleInstallAttempts()
+                    if (overlaySettingsArmed()) scheduleOverlaySettingsAttempts()
                 }
                 AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                     // 记下用户（穿透点按）刚点中/聚焦的输入框，填字时优先用它
@@ -842,7 +897,1047 @@ class BbAccessibilityService : AccessibilityService() {
         return best
     }
 
+    // ---------- 屏幕采集授权弹窗自动确认 ----------
+    // 系统弹窗文案分版本：Android 13 及以下「BB Cast将开始截取您的屏幕上显示的所有内容」
+    // + 复选框「不再显示」+「取消」/「立即开始」；Android 14+「要开始使用BB Cast录制或投放内容吗」
+    // +「取消」/「立即开始」，无不再显示复选框（cbNode 为空直接点开始）。
+    // 勾上不再显示后，后续授权不再弹此框（yu 明确要的）。
+    // 只在客户端刚拉起采集授权后的短窗口内、系统包窗口、且标题含本应用名时才点，
+    // 避免误确认其他应用的采集弹窗。不要求窗口 active/focused：安卓 14 模拟器上
+    // 系统弹窗窗口的 active 标记可能为 false（活动窗口仍是客户端页），旧实现因此
+    // 整窗跳过、弹窗停在「立即开始」没人点；包名+应用名+采集短语三重命中已足够防误点。
+    // 安卓 14 实测节点树只有 6 个节点、只有 button3「取消」、没有「立即开始」：
+    // 不是文案/子窗口/importantForAccessibility 问题——AOSP 给开始按钮设了
+    // setFilterTouchesWhenObscured(true)，安卓 14 起这类视图自动视为敏感视图
+    // （accessibilityDataSensitive AUTO），对未声明 isAccessibilityTool 的服务
+    // 整节点过滤，flagIncludeNotImportantViews 也放不出来；取消按钮没设所以可见。
+    // 不冒充无障碍工具声明，改走几何手势：短语+应用名双命中确认本应用弹窗后，
+    // 按取消按钮与按钮面板的相对位置推算对侧开始按钮中心 dispatchGesture 点击
+    // （安卓 14/15 手势不被敏感过滤拦截；16+ 拦手势时需另行决策）。
+
+    private val screenConsentRunnables = ArrayList<Runnable>()
+    private var screenConsentExpiry: Runnable? = null
+    private var screenConsentAttemptsPending = 0
+    private var screenConsentInProgress = false
+    private var screenConsentCheckboxDone = false
+    private var screenConsentMatched = false
+    /** 已确认点中开始（节点点击成功，或手势后弹窗消失）；到期日志以此为准 */
+    private var screenConsentConfirmed = false
+    /** 手势已注入、等复查弹窗是否消失；期间不再重复手势，防弹窗已关时点到下层界面 */
+    private var screenConsentGesturePendingVerify = false
+    private var screenConsentGestureLogged = false
+    private var screenConsentFailLogged = false
+    /** 最近一次扫描的未命中摘要（窗口包名/active/短语/应用名/开始按钮），到期日志带出 */
+    private var screenConsentMissSummary = ""
+    private var screenConsentMissLogged = false
+
+    private fun scheduleScreenConsentAttempts() {
+        if (screenConsentAttemptsPending > 0 || screenConsentInProgress) return
+        // 覆盖整个 20 秒武装期：慢设备弹窗晚出现也能命中；窗口事件也会再触发排程
+        for (delayMs in longArrayOf(300, 800, 1500, 3000, 5000, 8000, 12000, 17000)) {
+            lateinit var r: Runnable
+            screenConsentAttemptsPending++
+            r = Runnable {
+                screenConsentRunnables.remove(r)
+                screenConsentAttemptsPending--
+                if (!screenConsentArmed()) return@Runnable
+                runCatching { tryAutoConfirmScreenConsent() }
+                    .onFailure { Diag.log("[权限] 无障碍自动确认屏幕采集异常：${it.javaClass.simpleName}") }
+            }
+            screenConsentRunnables.add(r)
+            mainHandler.postDelayed(r, delayMs)
+        }
+        // 武装到期仍未识别：记一条日志区分「没触发」与「触发了没认出」
+        if (screenConsentExpiry != null) return
+        lateinit var expiry: Runnable
+        expiry = Runnable {
+            screenConsentExpiry = null
+            // 以「已确认点中」为准：认出弹窗但点击一直失败/手势一直落空也要留日志，
+            // 旧实现 matched 后到期静默，事后分不清没触发还是点了没生效
+            if (!screenConsentConfirmed && !screenConsentInProgress) {
+                Diag.log("[权限] 无障碍自动确认屏幕采集：20 秒内" +
+                    (if (screenConsentMatched) "已识别弹窗但未确认点中开始" else "未识别到本应用授权弹窗") +
+                    "，需手动确认" +
+                    if (screenConsentMissSummary.isNotEmpty()) "（最近扫描：$screenConsentMissSummary）" else "（未扫到任何窗口）")
+            }
+            screenConsentCheckboxDone = false
+            screenConsentMatched = false
+            screenConsentConfirmed = false
+            screenConsentGesturePendingVerify = false
+            screenConsentGestureLogged = false
+            screenConsentFailLogged = false
+            screenConsentMissSummary = ""
+            screenConsentMissLogged = false
+        }
+        screenConsentExpiry = expiry
+        mainHandler.postDelayed(expiry, 20_500)
+    }
+
+    private fun cancelScreenConsentAttempts() {
+        screenConsentRunnables.forEach { mainHandler.removeCallbacks(it) }
+        screenConsentRunnables.clear()
+        screenConsentAttemptsPending = 0
+        screenConsentExpiry?.let { mainHandler.removeCallbacks(it) }
+        screenConsentExpiry = null
+        screenConsentInProgress = false
+        screenConsentGesturePendingVerify = false
+    }
+
+    /** 采集弹窗扫描根：活动窗口 + 全部窗口及其子窗口（按钮可能挂子窗口，getWindows 不含子窗口） */
+    private fun screenConsentRoots(): List<Root> {
+        val roots = ArrayList(candidateRoots())
+        if (Build.VERSION.SDK_INT >= 21) {
+            runCatching {
+                fun addChildren(w: AccessibilityWindowInfo, depth: Int) {
+                    if (depth > 3) return
+                    for (i in 0 until w.childCount) {
+                        val child = w.getChild(i) ?: continue
+                        if (child.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                            child.root?.let { roots.add(Root(it, child.isActive || child.isFocused)) }
+                        }
+                        addChildren(child, depth + 1)
+                    }
+                }
+                windows?.forEach { addChildren(it, 0) }
+            }
+        }
+        return roots
+    }
+
+    /** 去全部空白/零宽字符：中文按钮文案常被插入空格（立 即 开 始），精确等值会漏命中 */
+    private fun compactText(text: String): String =
+        text.replace(Regex("[\\s\\u00A0\\u3000\\u200B-\\u200D\\uFEFF]+"), "")
+
+    /** 在系统窗口里找本应用采集授权弹窗：标题含应用名才动手，先勾「不再显示」再点开始。 */
+    private fun tryAutoConfirmScreenConsent() {
+        if (screenConsentInProgress || screenConsentGesturePendingVerify) return
+        val appLabel = runCatching {
+            packageManager.getApplicationLabel(applicationInfo).toString().trim()
+        }.getOrDefault("")
+        // AOSP 弹窗在 SystemUI；个别 ROM/模拟器把权限类弹窗放 PermissionController，一并认。
+        // 仍须同时命中本应用名+采集短语+开始按钮，不会误确认其他应用。
+        val systemPkgs = setOf(
+            "com.android.systemui", "android",
+            "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+        )
+        var bestScore = -1
+        var bestSummary = ""
+        val seenWindows = HashSet<String>()
+        // 活动窗口优先，但不排除非活动窗口（安卓 14 弹窗 active 标记可能为 false）
+        for (r in screenConsentRoots().sortedByDescending { it.active }) {
+            val pkg = r.node.packageName?.toString() ?: continue
+            if (!seenWindows.add("$pkg/${r.node.windowId}")) continue
+            if (pkg !in systemPkgs) {
+                if (bestScore < 0) bestSummary = "窗口包名=$pkg active=${r.active}（非系统包）"
+                continue
+            }
+            var capturePhraseHit = false
+            var appLabelHit = false
+            var checkbox: AccessibilityNodeInfo? = null
+            var start: AccessibilityNodeInfo? = null
+            var cancel: AccessibilityNodeInfo? = null
+            var buttonPanel: AccessibilityNodeInfo? = null
+            val nodeSummary = ArrayList<String>()
+            val clickableCandidates = ArrayList<AccessibilityNodeInfo>()
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 2000) {
+                visited++
+                val n = queue.removeFirst()
+                // text 与 contentDescription 都看：新版弹窗标题/按钮可能只挂其一，
+                // 旧实现 text 非空就忽略 contentDescription 会漏命中
+                val texts = listOfNotNull(
+                    n.text, n.contentDescription,
+                    if (Build.VERSION.SDK_INT >= 26) n.hintText else null,
+                    if (Build.VERSION.SDK_INT >= 30) n.stateDescription else null,
+                ).map { it.toString().replace(Regex("\\s+"), " ").trim() }
+                    .filter { it.isNotEmpty() }
+                // 节点摘要供未命中诊断：类名|viewId尾|可点|文本，一眼看出按钮挂在哪/文案是什么
+                if (nodeSummary.size < 14) {
+                    val cls = n.className?.toString()?.substringAfterLast('.') ?: "?"
+                    val vid = runCatching { n.viewIdResourceName }.getOrNull()
+                        ?.substringAfterLast('/') ?: "-"
+                    val label = texts.joinToString("/").take(28)
+                    nodeSummary.add("$cls|$vid|${if (n.isClickable) "可点" else "-"}|$label")
+                }
+                if (n.isClickable && !n.isCheckable) clickableCandidates.add(n)
+                for (text in texts) {
+                    val capturePhrase = listOf(
+                        // 13 及以下截取类；14+ 录制或投放类（繁体一并兼容）
+                        "将开始截取", "截取您的屏幕", "開始截取", "擷取您的螢幕",
+                        "录制或投放", "投放内容", "錄製或投放", "投放內容",
+                        "开始录制", "录制您的屏幕", "投射", "共享您的屏幕", "共享屏幕",
+                    ).any { text.contains(it) } || listOf(
+                        "will start capturing", "recording or casting", "record or cast",
+                        "start recording", "record your screen",
+                        "cast your screen", "share your screen", "sharing your screen",
+                    ).any { text.contains(it, ignoreCase = true) }
+                    if (capturePhrase) capturePhraseHit = true
+                    // 整窗必须出现本应用名（可与采集短语分属不同节点），防止替其他应用确认；
+                    // 应用名空格可能被系统文案吞掉（BB Cast→BBCast），无空格形一并认
+                    if (appLabel.isNotEmpty() &&
+                        (text.contains(appLabel, ignoreCase = true) ||
+                            text.replace(" ", "").contains(appLabel.replace(" ", ""), ignoreCase = true))
+                    ) appLabelHit = true
+                    val compact = compactText(text)
+                    if (compact in listOf("不再显示", "不再提醒", "不再顯示") ||
+                        compact.equals("Don'tshowagain", ignoreCase = true)
+                    ) checkbox = n
+                    if (compact in listOf("取消", "取消录制") ||
+                        compact.equals("Cancel", ignoreCase = true)
+                    ) cancel = n
+                    // 精确（紧凑化后）命中任意节点；包含命中只认可点/Button 节点，
+                    // 防标题/警告文案含「开始录制」被误当按钮。安卓 14 实测节点数仅 6、
+                    // 短语+应用名命中而开始按钮未命中，文案形态与等值假设不符，故放宽至此。
+                    val startExact = compact in listOf(
+                        "立即开始", "立即開始", "立即开启", "开始录制", "開始錄製",
+                        "开始投射", "开始共享", "开始", "開始",
+                    ) || listOf("Startnow", "Startrecording", "Startcasting", "Startsharing", "Start")
+                        .any { compact.equals(it, ignoreCase = true) }
+                    val startContains = listOf("立即开始", "立即開始", "立即开启")
+                        .any { compact.contains(it) } ||
+                        listOf("Startnow", "Startrecording", "Startcasting", "Startsharing")
+                            .any { compact.contains(it, ignoreCase = true) }
+                    val buttonLike = n.isClickable ||
+                        (n.className?.toString()?.endsWith("Button") == true)
+                    if (startExact || (startContains && buttonLike)) start = n
+                }
+                // AOSP 弹窗开始按钮固定 android:id/button1（旧版 button_start），
+                // 文案再怎么变 viewId 不变；服务已声明 flagReportViewIds 可读
+                val vid = runCatching { n.viewIdResourceName }.getOrNull() ?: ""
+                if (vid.endsWith(":id/button1") || vid.endsWith(":id/button_start")) start = n
+                if (vid.endsWith(":id/button2") || vid.endsWith(":id/button_cancel")) cancel = n
+                if (vid.endsWith(":id/buttonPanel")) buttonPanel = n
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+            // 结构兜底：短语+应用名已双命中确认是本应用弹窗，开始按钮仍未认出时，
+            // 可点候选排除取消/复选框/模式下拉（Spinner）后只剩一个即它
+            if (start == null && capturePhraseHit && appLabelHit) {
+                val rest = clickableCandidates.filter { c ->
+                    c !== cancel && c !== checkbox &&
+                        c.className?.toString()?.endsWith("Spinner") != true &&
+                        (runCatching { c.viewIdResourceName }.getOrNull() ?: "")
+                            .let { !it.contains("spinner") && !it.contains("options") }
+                }
+                if (rest.size == 1) start = rest[0]
+            }
+            val startVisible = start?.isVisibleToUser == true
+            val startBounds = Rect().also { start?.getBoundsInScreen(it) }
+            // 可点节点 ACTION_CLICK 不依赖可见性，一并算可用
+            val startUsable = start != null && (start.isClickable || startVisible ||
+                (startBounds.width() > 0 && startBounds.height() > 0))
+            // 开始节点被敏感过滤时（安卓 14+ 实测只有取消节点），按取消按钮与
+            // 按钮面板几何推算对侧开始按钮中心，手势点击。只在短语+应用名双命中、
+            // 取消按钮与面板同行且取消不占满整行（非竖排堆叠）时才推算，防误点。
+            val gesturePoint: Pair<Int, Int>? = if (start == null && capturePhraseHit && appLabelHit) {
+                val cancelBounds = Rect().also { cancel?.getBoundsInScreen(it) }
+                val panelBounds = Rect().also { (buttonPanel ?: r.node).getBoundsInScreen(it) }
+                if (cancel != null && cancelBounds.width() > 0 && cancelBounds.height() > 0 &&
+                    panelBounds.width() > 0 && cancelBounds.width() < panelBounds.width() * 0.45 &&
+                    cancelBounds.centerY() in panelBounds.top..panelBounds.bottom
+                ) {
+                    val tapY = cancelBounds.centerY()
+                    val tapX = if (cancelBounds.centerX() < panelBounds.centerX()) {
+                        // 取消在左（LTR）：开始在右，右边缘留白与左侧对称，
+                        // 横坐标取面板右缘减左留白再减半个取消宽，落在开始按钮内
+                        panelBounds.right - (cancelBounds.left - panelBounds.left) - cancelBounds.width() / 2
+                    } else {
+                        // 取消在右（RTL）：镜像到左侧
+                        panelBounds.left + (panelBounds.right - cancelBounds.right) + cancelBounds.width() / 2
+                    }
+                    if (tapX in panelBounds.left..panelBounds.right) tapX to tapY else null
+                } else null
+            } else null
+            val score = (if (capturePhraseHit) 1 else 0) + (if (appLabelHit) 1 else 0) +
+                (if (start != null) 1 else 0)
+            if (score > bestScore) {
+                bestScore = score
+                bestSummary = "窗口包名=$pkg active=${r.active} 采集短语=$capturePhraseHit " +
+                    "应用名=$appLabelHit 开始按钮=${start != null} 按钮可见=$startVisible 节点数=$visited " +
+                    "节点=[${nodeSummary.joinToString("; ")}]"
+            }
+            if (!capturePhraseHit || !appLabelHit) continue
+            if (!startUsable && gesturePoint == null) continue
+            screenConsentMatched = true
+            screenConsentInProgress = true
+            val startNode = start?.let { clickableAncestor(it) ?: it }
+            val cbNode = checkbox
+            val clickStart = {
+                if (startNode != null) {
+                    clickNodeAsync(startNode) { ok ->
+                        screenConsentInProgress = false
+                        if (ok) {
+                            screenConsentConfirmed = true
+                            disarmScreenConsentAutoClick()
+                            cancelScreenConsentAttempts()
+                            Diag.log("[权限] 无障碍自动确认屏幕采集：已点击开始")
+                        } else if (!screenConsentFailLogged) {
+                            // 不解除武装：剩余尝试继续重试；只记一次失败防刷屏
+                            screenConsentFailLogged = true
+                            Diag.log("[权限] 无障碍自动确认屏幕采集：点击开始失败，继续重试/需手动确认")
+                        }
+                    }
+                } else {
+                    val (tapX, tapY) = gesturePoint!!
+                    if (!screenConsentGestureLogged) {
+                        screenConsentGestureLogged = true
+                        Diag.log("[权限] 无障碍自动确认屏幕采集：开始按钮节点被系统过滤（敏感视图），" +
+                            "按取消按钮位置手势点击开始 ($tapX,$tapY)")
+                    }
+                    clickPointAsync(tapX, tapY) { ok ->
+                        screenConsentInProgress = false
+                        if (!ok) {
+                            if (!screenConsentFailLogged) {
+                                screenConsentFailLogged = true
+                                Diag.log("[权限] 无障碍自动确认屏幕采集：手势点击开始失败，继续重试/需手动确认")
+                            }
+                        } else {
+                            // 手势完成只说明注入成功，不说明点中：1 秒后复查弹窗是否消失，
+                            // 还在则剩余尝试继续手势重试，消失才解除武装记成功
+                            screenConsentGesturePendingVerify = true
+                            val armedUntil = screenConsentArmedUntil
+                            mainHandler.postDelayed({
+                                screenConsentGesturePendingVerify = false
+                                // 武装截止变了说明已进入下一轮，本轮复查作废防误确认
+                                if (screenConsentArmedUntil != armedUntil ||
+                                    !screenConsentArmed() || screenConsentConfirmed) return@postDelayed
+                                if (!screenConsentDialogPresent(appLabel)) {
+                                    screenConsentConfirmed = true
+                                    disarmScreenConsentAutoClick()
+                                    cancelScreenConsentAttempts()
+                                    Diag.log("[权限] 无障碍自动确认屏幕采集：已手势点击开始，弹窗已关闭")
+                                }
+                            }, 1000)
+                        }
+                    }
+                }
+            }
+            if (cbNode == null || screenConsentCheckboxDone) {
+                clickStart()
+            } else {
+                val cb = clickableAncestor(cbNode)
+                val checkable = cb?.let { findCheckable(it) } ?: findCheckable(cbNode)
+                when {
+                    cb == null -> clickStart()
+                    checkable?.isChecked == true -> {
+                        screenConsentCheckboxDone = true
+                        clickStart()
+                    }
+                    else -> clickNodeAsync(cb) { ok ->
+                        // 手势完成回调后才点开始，避免两手势互相取消/落到弹窗外
+                        if (ok) screenConsentCheckboxDone = true
+                        else Diag.log("[权限] 无障碍自动确认屏幕采集：勾选不再显示失败，继续点开始")
+                        clickStart()
+                    }
+                }
+            }
+            return
+        }
+        // 未命中：留摘要供到期日志；已扫到疑似弹窗（命中两项以上）却被拒时立即记一条，
+        // 否则用户手动点掉后武装解除、到期日志被取消，事后无从区分未命中原因
+        if (bestSummary.isNotEmpty()) screenConsentMissSummary = bestSummary
+        if (bestScore >= 2 && !screenConsentMissLogged) {
+            screenConsentMissLogged = true
+            Diag.log("[权限] 无障碍自动确认屏幕采集暂未命中：$bestSummary，继续重试")
+        }
+    }
+
+    /** 本应用采集弹窗是否还在：系统包窗口同时含采集短语与本应用名（手势点后复查用） */
+    private fun screenConsentDialogPresent(appLabel: String): Boolean {
+        if (appLabel.isEmpty()) return false
+        val systemPkgs = setOf(
+            "com.android.systemui", "android",
+            "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+        )
+        for (r in screenConsentRoots()) {
+            if ((r.node.packageName?.toString() ?: continue) !in systemPkgs) continue
+            var phrase = false
+            var label = false
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 2000) {
+                visited++
+                val n = queue.removeFirst()
+                val text = listOfNotNull(n.text, n.contentDescription)
+                    .joinToString(" ") { it.toString() }
+                if (listOf("将开始截取", "截取您的屏幕", "录制或投放", "投放内容",
+                        "開始截取", "擷取您的螢幕", "錄製或投放", "投放內容")
+                        .any { text.contains(it) } ||
+                    listOf("will start capturing", "recording or casting", "record or cast")
+                        .any { text.contains(it, ignoreCase = true) }
+                ) phrase = true
+                if (text.contains(appLabel, ignoreCase = true) ||
+                    text.replace(" ", "").contains(appLabel.replace(" ", ""), ignoreCase = true)
+                ) label = true
+                if (phrase && label) return true
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return false
+    }
+
+    // ---------- 安装确认弹窗无障碍自动确认（静默不可用时兜底） ----------
+    // 只在自身发起安装、拉起确认界面后的武装窗口内扫描：安装器包 +
+    // 目标应用名 + 安装/更新短语三重命中才点确认按钮，防误确认其他应用
+    // 的安装。确认按钮被敏感视图过滤时（AOSP setFilterTouchesWhenObscured，
+    // 与采集弹窗同理）按取消按钮几何位置手势点击对侧。只点一次确认，
+    // 后续多步弹窗（风险提示等）停住手动点，不常驻扫描。
+
+    private val installRunnables = ArrayList<Runnable>()
+    private var installExpiry: Runnable? = null
+    private var installAttemptsPending = 0
+    private var installInProgress = false
+    private var installMatched = false
+    private var installConfirmed = false
+    private var installFailLogged = false
+    private var installMissSummary = ""
+
+    private fun scheduleInstallAttempts() {
+        if (installAttemptsPending > 0 || installInProgress) return
+        val gen = installGeneration
+        for (delayMs in longArrayOf(300, 800, 1500, 3000, 5000, 8000, 12000, 20000, 30000, 45000)) {
+            lateinit var r: Runnable
+            installAttemptsPending++
+            r = Runnable {
+                installRunnables.remove(r)
+                installAttemptsPending--
+                if (gen != installGeneration || !installArmed()) return@Runnable
+                runCatching { tryAutoConfirmInstall(gen) }
+                    .onFailure { Diag.log("[推送] 无障碍自动确认安装异常：${it.javaClass.simpleName}") }
+            }
+            installRunnables.add(r)
+            mainHandler.postDelayed(r, delayMs)
+        }
+        if (installExpiry != null) return
+        lateinit var expiry: Runnable
+        expiry = Runnable {
+            if (gen != installGeneration) return@Runnable
+            installExpiry = null
+            if (!installConfirmed && !installInProgress) {
+                Diag.log("[推送] 无障碍自动确认安装：60 秒内" +
+                    (if (installMatched) "已识别弹窗但未确认点中" else "未识别到目标应用安装弹窗") +
+                    "，需手动确认" +
+                    if (installMissSummary.isNotEmpty()) "（最近扫描：$installMissSummary）" else "")
+            }
+            installMatched = false
+            installConfirmed = false
+            installFailLogged = false
+            installMissSummary = ""
+        }
+        installExpiry = expiry
+        mainHandler.postDelayed(expiry, 60_500)
+    }
+
+    private fun cancelInstallAttempts() {
+        installRunnables.forEach { mainHandler.removeCallbacks(it) }
+        installRunnables.clear()
+        installAttemptsPending = 0
+        installExpiry?.let { mainHandler.removeCallbacks(it) }
+        installExpiry = null
+        installInProgress = false
+    }
+
+    private fun isInstallerPackage(pkg: String): Boolean = pkg in setOf(
+        // 只认已知安装器包名：endsWith 会被任意应用自命名伪造弹窗绕过
+        "com.android.packageinstaller", "com.google.android.packageinstaller",
+        "com.miui.packageinstaller", "com.samsung.android.packageinstaller",
+        "com.coloros.packageinstaller", "com.oneplus.packageinstaller",
+        "com.oppo.packageinstaller", "com.vivo.packageinstaller",
+        "com.huawei.packageinstaller", "com.hihonor.packageinstaller",
+    )
+
+    /**
+     * 安装确认弹窗文案按安卓版本分档（AOSP PackageInstaller 资源演进）：
+     * - Android 6–9（SDK 23–28）：长句版，带权限说明
+     *   「是否要安装此应用？它将有权访问：…／是否要安装此现有应用的更新？
+     *   现有数据不会丢失…」，更新按钮多为「安装」（部分 ROM 为「更新」）。
+     * - Android 10–13（SDK 29–33）：简短版「要安装/更新此应用吗？」，
+     *   按钮「安装/更新」。
+     * - Android 14+（SDK 34+）：简短版之外新增更新所有权提醒
+     *   「此应用通常从 X 接收更新／从其他来源更新后，今后可能从任何来源
+     *   收到更新」，按钮「仍要更新 / Update anyway」。
+     * 各档另带 ROM 常见变体（继续安装/仍要安装等风险提示按钮），
+     * 但仍须安装器包 + 目标应用名 + 本档短语三重命中才点击。
+     */
+    private data class InstallDialogProfile(
+        val name: String,
+        val phrases: List<String>,
+        val phrasesEn: List<String>,
+        val confirmTexts: List<String>,
+        val confirmTextsEn: List<String>,
+    )
+
+    private fun installDialogProfile(): InstallDialogProfile {
+        val romConfirm = listOf(
+            "继续安装", "繼續安裝", "仍要安装", "仍要安裝", "仍然安装", "仍然安裝",
+            "确定", "確定",
+        )
+        val romConfirmEn = listOf("Continue", "Installanyway", "OK")
+        return when {
+            Build.VERSION.SDK_INT <= 28 -> InstallDialogProfile(
+                name = "安卓9及以下长句版",
+                phrases = listOf(
+                    "是否要安装此应用", "是否要安装此现有应用的更新",
+                    "是否要安装此内置应用的更新", "现有数据不会丢失",
+                    "它将有权访问", "无需任何特殊访问权限",
+                    "是否要安裝此應用", "是否要安裝此現有應用程式的更新",
+                    "現有資料不會遺失", "它將有權存取", "無需任何特殊存取權限",
+                    // 部分 ROM 在低版本已换简短文案，一并认
+                    "要安装此应用吗", "要更新此应用吗", "要安裝此應用嗎", "要更新此應用嗎",
+                ),
+                phrasesEn = listOf(
+                    "do you want to install this application",
+                    "do you want to install an update to this existing application",
+                    "do you want to install an update to this built-in application",
+                    "your existing data will not be lost",
+                    "it does not require any special access",
+                    "do you want to install this app", "do you want to update this app",
+                ),
+                confirmTexts = listOf("安装", "安裝", "更新") + romConfirm,
+                confirmTextsEn = listOf("Install", "Update") + romConfirmEn,
+            )
+            Build.VERSION.SDK_INT <= 33 -> InstallDialogProfile(
+                name = "安卓10-13简短版",
+                phrases = listOf(
+                    "要更新此应用吗", "要安装此应用吗", "更新此应用", "安装此应用",
+                    "是否安装", "是否更新", "要更新此應用嗎", "要安裝此應用嗎",
+                ),
+                phrasesEn = listOf(
+                    "do you want to install this app", "do you want to update this app",
+                    "install this app", "update this app",
+                ),
+                confirmTexts = listOf("更新", "安装", "安裝", "仍要更新") + romConfirm,
+                confirmTextsEn = listOf("Install", "Update", "Updateanyway") + romConfirmEn,
+            )
+            else -> InstallDialogProfile(
+                name = "安卓14+简短版+所有权提醒",
+                phrases = listOf(
+                    "要更新此应用吗", "要安装此应用吗", "更新此应用", "安装此应用",
+                    "是否安装", "是否更新", "要更新此應用嗎", "要安裝此應用嗎",
+                    // 更新所有权提醒（Android 14+）
+                    "通常从", "接收更新", "从其他来源更新", "任何来源收到更新",
+                    "通常從", "從其他來源更新", "任何來源收到更新",
+                ),
+                phrasesEn = listOf(
+                    "do you want to install this app", "do you want to update this app",
+                    "install this app", "update this app",
+                    // update ownership reminder (Android 14+)
+                    "normally receives updates from", "update this app from",
+                    "receive future updates from any source",
+                    "by updating from a different source",
+                ),
+                confirmTexts = listOf("更新", "安装", "安裝", "仍要更新") + romConfirm,
+                confirmTextsEn = listOf("Install", "Update", "Updateanyway") + romConfirmEn,
+            )
+        }
+    }
+
+    /** 在安装器窗口里找目标应用确认弹窗：应用名+短语命中才点确认（更新/安装）。 */
+    private fun tryAutoConfirmInstall(gen: Int = installGeneration) {
+        if (installInProgress) return
+        val targetPkg = installTargetPkg
+        val targetLabel = installTargetLabel
+        if (targetPkg.isEmpty() && targetLabel.isEmpty()) return
+        val profile = installDialogProfile()
+        var bestScore = -1
+        var bestSummary = ""
+        val seenWindows = HashSet<String>()
+        for (r in screenConsentRoots().sortedByDescending { it.active }) {
+            val pkg = r.node.packageName?.toString() ?: continue
+            if (!seenWindows.add("$pkg/${r.node.windowId}")) continue
+            if (!isInstallerPackage(pkg)) continue
+            var phraseHit = false
+            var labelHit = false
+            var confirm: AccessibilityNodeInfo? = null
+            var cancel: AccessibilityNodeInfo? = null
+            var successHit = false
+            var doneBtn: AccessibilityNodeInfo? = null
+            var buttonPanel: AccessibilityNodeInfo? = null
+            val nodeSummary = ArrayList<String>()
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 2000) {
+                visited++
+                val n = queue.removeFirst()
+                val texts = listOfNotNull(
+                    n.text, n.contentDescription,
+                    if (Build.VERSION.SDK_INT >= 26) n.hintText else null,
+                    if (Build.VERSION.SDK_INT >= 30) n.stateDescription else null,
+                ).map { it.toString().replace(Regex("\\s+"), " ").trim() }
+                    .filter { it.isNotEmpty() }
+                if (nodeSummary.size < 14) {
+                    val cls = n.className?.toString()?.substringAfterLast('.') ?: "?"
+                    val vid = runCatching { n.viewIdResourceName }.getOrNull()
+                        ?.substringAfterLast('/') ?: "-"
+                    nodeSummary.add("$cls|$vid|${if (n.isClickable) "可点" else "-"}|" +
+                        texts.joinToString("/").take(28))
+                }
+                for (text in texts) {
+                    if (profile.phrases.any { text.contains(it) } ||
+                        profile.phrasesEn.any { text.contains(it, ignoreCase = true) }
+                    ) phraseHit = true
+                    if ((targetLabel.isNotEmpty() &&
+                            (text.contains(targetLabel, ignoreCase = true) ||
+                                text.replace(" ", "").contains(
+                                    targetLabel.replace(" ", ""), ignoreCase = true))) ||
+                        (targetPkg.isNotEmpty() && text.contains(targetPkg))
+                    ) labelHit = true
+                    val compact = compactText(text)
+                    if (compact in listOf("取消", "取消安装", "取消安裝") ||
+                        compact.equals("Cancel", ignoreCase = true)
+                    ) cancel = n
+                    if (compact.contains("安装成功") || compact.contains("安裝成功") ||
+                        compact.equals("Appinstalled", true) || compact.equals("Installed", true)) successHit = true
+                    if ((compact in listOf("完成", "Done")) && (n.isClickable || n.className?.toString()?.endsWith("Button") == true)) doneBtn = n
+                    val confirmExact = compact in profile.confirmTexts ||
+                        profile.confirmTextsEn.any { compact.equals(it, ignoreCase = true) }
+                    val buttonLike = n.isClickable ||
+                        (n.className?.toString()?.endsWith("Button") == true)
+                    if (confirmExact && buttonLike && confirm == null) confirm = n
+                }
+                val vid = runCatching { n.viewIdResourceName }.getOrNull() ?: ""
+                // AOSP 确认问句 viewId 各版本一致，文案语言未知时作结构兜底
+                if (vid.endsWith(":id/install_confirm_question") ||
+                    vid.endsWith(":id/install_confirm_question_update")
+                ) phraseHit = true
+                // AlertDialog 正按钮 button1、负按钮 button2（部分 ROM 取消挂 button3）；
+                // 文案已认出的取消不被 viewId 覆盖成确认
+                if (vid.endsWith(":id/button1") && confirm == null && n !== cancel) {
+                    val t = compactText(n.text?.toString() ?: "")
+                    // 结构兜底只认空文案（敏感过滤）或本档确认文案，任意正按钮不点
+                    if (t.isEmpty() || t in profile.confirmTexts ||
+                        profile.confirmTextsEn.any { t.equals(it, ignoreCase = true) }) confirm = n
+                }
+                if ((vid.endsWith(":id/button2") || vid.endsWith(":id/button3")) && cancel == null) {
+                    val t = compactText(n.text?.toString() ?: "")
+                    if (t in listOf("取消") || t.equals("Cancel", ignoreCase = true)) cancel = n
+                }
+                if (vid.endsWith(":id/buttonPanel")) buttonPanel = n
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+            val confirmBounds = Rect().also { confirm?.getBoundsInScreen(it) }
+            val confirmUsable = confirm != null && (confirm.isClickable ||
+                confirm.isVisibleToUser ||
+                (confirmBounds.width() > 0 && confirmBounds.height() > 0))
+            // 确认节点被敏感过滤时按取消按钮几何推算对侧（与采集弹窗同法）
+            val gesturePoint: Pair<Int, Int>? =
+                if (!confirmUsable && phraseHit && labelHit) {
+                    val cancelBounds = Rect().also { cancel?.getBoundsInScreen(it) }
+                    val panelBounds = Rect().also { (buttonPanel ?: r.node).getBoundsInScreen(it) }
+                    if (cancel != null && cancelBounds.width() > 0 && cancelBounds.height() > 0 &&
+                        panelBounds.width() > 0 && cancelBounds.width() < panelBounds.width() * 0.45 &&
+                        cancelBounds.centerY() in panelBounds.top..panelBounds.bottom
+                    ) {
+                        val tapY = cancelBounds.centerY()
+                        val tapX = if (cancelBounds.centerX() < panelBounds.centerX()) {
+                            panelBounds.right - (cancelBounds.left - panelBounds.left) -
+                                cancelBounds.width() / 2
+                        } else {
+                            panelBounds.left + (panelBounds.right - cancelBounds.right) +
+                                cancelBounds.width() / 2
+                        }
+                        if (tapX in panelBounds.left..panelBounds.right) tapX to tapY else null
+                    } else null
+                } else null
+            val score = (if (phraseHit) 1 else 0) + (if (labelHit) 1 else 0) +
+                (if (confirm != null) 1 else 0)
+            if (score > bestScore) {
+                bestScore = score
+                bestSummary = "窗口包名=$pkg active=${r.active} 版本档=${profile.name}(SDK${Build.VERSION.SDK_INT}) 短语=$phraseHit 应用名=$labelHit " +
+                    "确认按钮=${confirm != null} 节点数=$visited 节点=[${nodeSummary.joinToString("; ")}]"
+            }
+            if (successHit && labelHit && doneBtn != null) {
+                installInProgress = true
+                clickNodeAsync(clickableAncestor(doneBtn) ?: doneBtn) { ok ->
+                    installInProgress = false
+                    if (ok) {
+                        Diag.log("[推送] 无障碍自动确认安装：已点击完成 ${targetLabel.ifEmpty { targetPkg }}")
+                        disarmInstallAutoClick(targetPkg)
+                    }
+                }
+                return
+            }
+            if (!phraseHit || !labelHit) continue
+            if (!confirmUsable && gesturePoint == null) continue
+            installMatched = true
+            installInProgress = true
+            val confirmNode = if (confirmUsable) confirm?.let { clickableAncestor(it) ?: it } else null
+            val done: (Boolean) -> Unit = { ok ->
+                if (gen != installGeneration) {
+                    // 旧一轮回调不解除新一轮武装
+                } else if (ok) {
+                    // 点击返回 true 不等于点中：1 秒后复查弹窗消失才算成功，
+                    // 还在则继续重试（几何点空/点中中间步不再误报成功）
+                    mainHandler.postDelayed({
+                        if (gen != installGeneration) return@postDelayed
+                        installInProgress = false
+                        if (!installDialogPresent(targetPkg, targetLabel)) {
+                            installConfirmed = true
+                            // 确认后保留武装等安装成功页点完成（低版本/OEM 弹完成页）
+                            installArmedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
+                            scheduleInstallAttempts()
+                            Diag.log("[推送] 无障碍自动确认安装：已点击确认 ${targetLabel.ifEmpty { targetPkg }}")
+                        } else {
+                            if (!installFailLogged) {
+                                installFailLogged = true
+                                Diag.log("[推送] 无障碍自动确认安装：点击后弹窗仍在，继续重试/需手动确认")
+                            }
+                            scheduleInstallAttempts()
+                        }
+                    }, 1000)
+                } else {
+                    installInProgress = false
+                    if (!installFailLogged) {
+                        installFailLogged = true
+                        Diag.log("[推送] 无障碍自动确认安装：点击确认失败，继续重试/需手动确认")
+                    }
+                }
+            }
+            if (confirmNode != null) {
+                clickNodeAsync(confirmNode, done)
+            } else {
+                val (tapX, tapY) = gesturePoint!!
+                Diag.log("[推送] 无障碍自动确认安装：确认按钮节点被系统过滤（敏感视图），" +
+                    "按取消按钮位置手势点击 ($tapX,$tapY)")
+                clickPointAsync(tapX, tapY, done)
+            }
+            return
+        }
+        if (bestSummary.isNotEmpty()) installMissSummary = bestSummary
+    }
+
+    /** 目标安装弹窗是否还在（点击后复查）：活动安装器窗口含短语+应用名。 */
+    private fun installDialogPresent(targetPkg: String, targetLabel: String): Boolean {
+        val profile = installDialogProfile()
+        for (r in screenConsentRoots()) {
+            val pkg = r.node.packageName?.toString() ?: continue
+            if (!isInstallerPackage(pkg)) continue
+            var phrase = false
+            var label = false
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 2000) {
+                visited++
+                val n = queue.removeFirst()
+                val text = listOfNotNull(n.text, n.contentDescription)
+                    .joinToString(" ") { it.toString() }
+                if (profile.phrases.any { text.contains(it) } ||
+                    profile.phrasesEn.any { text.contains(it, ignoreCase = true) }) phrase = true
+                if ((targetLabel.isNotEmpty() && text.contains(targetLabel, ignoreCase = true)) ||
+                    (targetPkg.isNotEmpty() && text.contains(targetPkg))) label = true
+                if (phrase && label) return true
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return false
+    }
+
+    // ---------- 悬浮窗授权列表自动进入本应用页 ----------
+    // Android 11+ 公开 intent 忽略 package URI 强制进列表；武装后在列表里点本应用行，
+    // 直达开关页（截图页）。只导航不点开关，授予与否仍由用户决定。
+
+    private val overlayRunnables = ArrayList<Runnable>()
+    private var overlayExpiry: Runnable? = null
+    private var overlayAttemptsPending = 0
+    private var overlayInProgress = false
+    private var overlayMatched = false
+    private var overlayFailLogged = false
+
+    private fun scheduleOverlaySettingsAttempts() {
+        if (overlayAttemptsPending > 0 || overlayInProgress) return
+        for (delayMs in longArrayOf(300, 800, 1500, 3000, 5000, 8000, 12000)) {
+            lateinit var r: Runnable
+            overlayAttemptsPending++
+            r = Runnable {
+                overlayRunnables.remove(r)
+                overlayAttemptsPending--
+                if (!overlaySettingsArmed()) return@Runnable
+                runCatching { tryOpenOverlayAppPage() }
+                    .onFailure { Diag.log("[权限] 无障碍进入悬浮窗本应用页异常：${it.javaClass.simpleName}") }
+            }
+            overlayRunnables.add(r)
+            mainHandler.postDelayed(r, delayMs)
+        }
+        if (overlayExpiry != null) return
+        lateinit var expiry: Runnable
+        expiry = Runnable {
+            overlayExpiry = null
+            if (!overlayMatched && !overlayInProgress) {
+                Diag.log("[权限] 无障碍进入悬浮窗本应用页：15 秒内未识别到列表，请手动选择本应用")
+            }
+            overlayMatched = false
+            overlayFailLogged = false
+        }
+        overlayExpiry = expiry
+        mainHandler.postDelayed(expiry, 15_500)
+    }
+
+    private fun cancelOverlaySettingsAttempts() {
+        overlayRunnables.forEach { mainHandler.removeCallbacks(it) }
+        overlayRunnables.clear()
+        overlayAttemptsPending = 0
+        overlayExpiry?.let { mainHandler.removeCallbacks(it) }
+        overlayExpiry = null
+        overlayInProgress = false
+    }
+
+    private fun tryOpenOverlayAppPage() {
+        if (overlayInProgress) return
+        val appLabel = runCatching {
+            packageManager.getApplicationLabel(applicationInfo).toString().trim()
+        }.getOrDefault("")
+        if (appLabel.isEmpty()) return
+        for (r in candidateRoots()) {
+            if (!r.active) continue
+            val pkg = r.node.packageName?.toString() ?: continue
+            if (pkg == packageName) continue
+            var titleHit = false
+            var detailHit = false
+            var appNode: AccessibilityNodeInfo? = null
+            var scrollable: AccessibilityNodeInfo? = null
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 2000) {
+                visited++
+                val n = queue.removeFirst()
+                if (scrollable == null && n.isScrollable && n.isVisibleToUser) scrollable = n
+                val text = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    if (listOf("显示在其他应用的上层", "显示在其他应用上层", "在其他应用上层显示",
+                            "允许显示在其他应用的上层").any { text.contains(it) } ||
+                        listOf("Display over other apps", "Draw over other apps", "Appear on top",
+                            "Allow display over other apps", "Allow drawing over other apps")
+                            .any { text.contains(it, ignoreCase = true) }
+                    ) titleHit = true
+                    if (text.contains("允许显示在其他应用的上层") ||
+                        text.contains("Allow display over other apps", ignoreCase = true) ||
+                        text.contains("Allow drawing over other apps", ignoreCase = true)
+                    ) detailHit = true
+                    if (appNode == null && text.equals(appLabel, ignoreCase = true) && n.isVisibleToUser) {
+                        appNode = n
+                    }
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+            if (!titleHit) continue
+            // 已在本应用开关页（旧系统直达/用户已点进）：不点开关，直接解除武装
+            if (detailHit && appNode != null) {
+                overlayMatched = true
+                disarmOverlaySettingsAutoClick()
+                Diag.log("[权限] 已直达悬浮窗本应用页")
+                return
+            }
+            val target0 = appNode
+            if (target0 == null) {
+                // 本应用不在当前可见行：向下滚列表，剩余尝试继续找
+                scrollable?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                continue
+            }
+            overlayMatched = true
+            overlayInProgress = true
+            val target = clickableAncestor(target0) ?: target0
+            clickNodeAsync(target) { ok ->
+                overlayInProgress = false
+                if (ok) {
+                    disarmOverlaySettingsAutoClick()
+                    Diag.log("[权限] 无障碍已从悬浮窗列表进入本应用页")
+                } else if (!overlayFailLogged) {
+                    overlayFailLogged = true
+                    Diag.log("[权限] 无障碍进入悬浮窗本应用页失败，继续重试/请手动选择本应用")
+                }
+            }
+            return
+        }
+    }
+
+    /** 在节点及其子树里找 checkable 节点（读已勾状态，防二次切换取消） */
+    private fun findCheckable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isCheckable) return node
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(node)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 50) {
+            visited++
+            val n = queue.removeFirst()
+            if (n.isCheckable) return n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        }
+        // 文字行本身不可勾时，checkable 可能在父行下
+        return node.parent?.let { p ->
+            for (i in 0 until p.childCount) {
+                p.getChild(i)?.let { if (it.isCheckable) return it }
+            }
+            null
+        }
+    }
+
+    /** 节点本身不可点时向上找可点父节点（复选框文字常挂在可点行上）；拒绝爬到全屏容器 */
+    private fun clickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var cur: AccessibilityNodeInfo? = node
+        var depth = 0
+        val (sw, sh) = realScreenSize()
+        while (cur != null && depth < 4) {
+            if (cur.isClickable || cur.isCheckable) {
+                val rect = Rect()
+                cur.getBoundsInScreen(rect)
+                if (rect.width() > sw * 0.9 && rect.height() > sh * 0.5) return null
+                return cur
+            }
+            cur = cur.parent
+            depth++
+        }
+        return null
+    }
+
+    /** 优先无障碍点击；失败用手势，手势以完成/取消回调为准，不预记成功 */
+    private fun clickNodeAsync(node: AccessibilityNodeInfo, done: (Boolean) -> Unit) {
+        if (runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
+            done(true)
+            return
+        }
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.width() <= 0 || rect.height() <= 0) { done(false); return }
+        clickPointAsync(rect.centerX(), rect.centerY(), done)
+    }
+
+    /** 手势点击屏幕坐标；回调以完成/取消为准，3 秒无回调按失败（见 clickNodeAsync 注释） */
+    private fun clickPointAsync(x: Int, y: Int, done: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT < 24) { done(false); return }
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        val gd = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 50)).build()
+        // 手势回调可能永不返回（模拟器/ROM 异常）：3 秒超时按失败回调，
+        // 否则 inProgress 卡死、后续尝试全被挡且到期日志也不出，表现为弹窗没反应
+        var finished = false
+        lateinit var timeout: Runnable
+        val finish = { ok: Boolean ->
+            if (!finished) {
+                finished = true
+                mainHandler.removeCallbacks(timeout)
+                done(ok)
+            }
+        }
+        timeout = Runnable {
+            Diag.log("[权限] 无障碍手势点击回调超时（3 秒），按失败重试")
+            finish(false)
+        }
+        mainHandler.postDelayed(timeout, 3000)
+        val accepted = dispatchGesture(gd, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) { finish(true) }
+            override fun onCancelled(gestureDescription: GestureDescription?) { finish(false) }
+        }, mainHandler)
+        if (!accepted) finish(false)
+    }
+
     companion object {
         @Volatile var instance: BbAccessibilityService? = null
+
+        /** 屏幕采集自动确认武装截止（elapsedRealtime）；0=未武装 */
+        @Volatile private var screenConsentArmedUntil = 0L
+
+        /** 开机自启/覆盖升级拉起屏幕采集授权前调用（唯一允许入口，见 MainActivity）：
+         *  之后 20 秒内出现的系统弹窗由无障碍自动确认。手动/服务端触发不调用。 */
+        fun armScreenConsentAutoClick() {
+            screenConsentArmedUntil = android.os.SystemClock.elapsedRealtime() + 20_000
+            // 弹窗可能已在前台（如重复拉起）：已连接时立即排一次尝试；
+            // 先清旧排程/状态，避免上一轮到期日志误报本轮
+            instance?.let {
+                it.cancelScreenConsentAttempts()
+                it.screenConsentCheckboxDone = false
+                it.screenConsentMatched = false
+                it.screenConsentConfirmed = false
+                it.screenConsentGestureLogged = false
+                it.screenConsentFailLogged = false
+                it.screenConsentMissSummary = ""
+                it.screenConsentMissLogged = false
+                it.scheduleScreenConsentAttempts()
+            }
+        }
+
+        fun disarmScreenConsentAutoClick() {
+            screenConsentArmedUntil = 0L
+            instance?.cancelScreenConsentAttempts()
+        }
+
+        private fun screenConsentArmed(): Boolean =
+            screenConsentArmedUntil > android.os.SystemClock.elapsedRealtime()
+
+        /** 悬浮窗列表自动进入武装截止（elapsedRealtime）；0=未武装 */
+        @Volatile private var overlayArmedUntil = 0L
+
+        /** 打开悬浮窗授权前调用：之后 15 秒内列表出现时由无障碍点进本应用页 */
+        fun armOverlaySettingsAutoClick() {
+            overlayArmedUntil = android.os.SystemClock.elapsedRealtime() + 15_000
+            instance?.let {
+                it.cancelOverlaySettingsAttempts()
+                it.overlayMatched = false
+                it.overlayFailLogged = false
+                it.scheduleOverlaySettingsAttempts()
+            }
+        }
+
+        fun disarmOverlaySettingsAutoClick() {
+            overlayArmedUntil = 0L
+            instance?.cancelOverlaySettingsAttempts()
+        }
+
+        private fun overlaySettingsArmed(): Boolean =
+            overlayArmedUntil > android.os.SystemClock.elapsedRealtime()
+
+        /** 安装确认自动点击武装截止（elapsedRealtime）；0=未武装 */
+        @Volatile private var installArmedUntil = 0L
+        @Volatile private var installTargetPkg = ""
+        @Volatile private var installTargetLabel = ""
+        /** 武装代次：旧一轮排程/点击回调见代次变化直接作废，不误解除新武装 */
+        @Volatile private var installGeneration = 0
+        private val installLock = Any()
+
+        /** 拉起安装确认界面前调用（Pushes 唯一入口）：之后 60 秒内出现的
+         *  目标应用安装器弹窗由无障碍自动点确认。通知横幅点按可能晚于
+         *  武装窗，桥接页拉起时 Pushes 会重新武装。状态变更统一投主线程，
+         *  防静默安装/WS 线程与主线程排程并发写坏计数。 */
+        fun armInstallAutoClick(pkg: String, label: String) {
+            if (instance?.let { !Watchdogs.enabled(it, Watchdogs.SILENT_INSTALL) } == true) return
+            val gen = synchronized(installLock) {
+                installTargetPkg = pkg
+                installTargetLabel = label
+                installArmedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
+                ++installGeneration
+            }
+            instance?.let { svc ->
+                svc.mainHandler.post {
+                    if (gen != installGeneration) return@post
+                    svc.cancelInstallAttempts()
+                    svc.installMatched = false
+                    svc.installConfirmed = false
+                    svc.installFailLogged = false
+                    svc.installMissSummary = ""
+                    svc.scheduleInstallAttempts()
+                }
+            }
+        }
+
+        /** 解除武装；pkg 非空时只解除该目标的武装，排队记录终态不误伤正在安装条。 */
+        fun disarmInstallAutoClick(pkg: String? = null) {
+            val gen = synchronized(installLock) {
+                if (pkg != null && pkg != installTargetPkg) return
+                installArmedUntil = 0L
+                ++installGeneration
+            }
+            instance?.let { svc ->
+                svc.mainHandler.post {
+                    if (gen == installGeneration) svc.cancelInstallAttempts()
+                }
+            }
+        }
+
+        private fun installArmed(): Boolean =
+            installArmedUntil > android.os.SystemClock.elapsedRealtime()
     }
 }
