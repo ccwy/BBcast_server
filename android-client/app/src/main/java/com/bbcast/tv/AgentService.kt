@@ -670,8 +670,8 @@ class AgentService : Service() {
                 val reader = Thread {
                     try { proc.inputStream.readBytes() } catch (_: Exception) {}
                 }.apply { start() }
-                val finished = proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
-                if (!finished) proc.destroyForcibly()
+                val finished = ProcWait.await(proc, 15_000)
+                if (!finished) ProcWait.destroyForcibly(proc)
                 reader.join(2000)
                 if (finished && proc.exitValue() == 0 &&
                     android.provider.Settings.Global.getLong(

@@ -440,8 +440,8 @@ object DeviceOps {
                 } else {
                     out = proc.inputStream.readBytes().toString(Charsets.UTF_8)
                 }
-                if (!proc.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)) {
-                    proc.destroyForcibly(); throw IllegalStateException("root $label" + "超时")
+                if (!ProcWait.await(proc, timeoutSec * 1000)) {
+                    ProcWait.destroyForcibly(proc); throw IllegalStateException("root $label" + "超时")
                 }
                 errThread.join(1000)
                 if (proc.exitValue() == 0) { Root.noteGranted(ctx); return out }
