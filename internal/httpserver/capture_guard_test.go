@@ -13,6 +13,7 @@ import (
 type stopRecorder struct {
 	mu    sync.Mutex
 	calls []string
+	ops   []string
 	err   error
 }
 
@@ -21,6 +22,25 @@ func (r *stopRecorder) send(deviceID string) error {
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, deviceID)
 	return r.err
+}
+
+func (r *stopRecorder) sendOp(deviceID, op string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ops = append(r.ops, op)
+	return r.err
+}
+
+func (r *stopRecorder) opCount(op string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, o := range r.ops {
+		if o == op {
+			n++
+		}
+	}
+	return n
 }
 
 func (r *stopRecorder) count() int {
@@ -35,6 +55,8 @@ func newCaptureTestServer(grace time.Duration) (*Server, *stopRecorder) {
 	g := s.capture()
 	g.grace = grace
 	g.sendStop = rec.send
+	g.sendLeaseStop = rec.sendOp
+	g.leaseRetryDelay = 30 * time.Millisecond
 	// 采集记录默认视为设备在线（join 在线判定）；离线用例自行改 false。
 	g.online = func(string) bool { return true }
 	return s, rec

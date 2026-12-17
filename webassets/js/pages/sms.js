@@ -5,6 +5,7 @@ import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+import { onWake } from '../features/ws.js';
 
 
 mountNav('sms');
@@ -236,3 +237,4 @@ function showViewModal(it) {
   mask.onclick = e => { if (e.target === mask) close(); };
   document.body.appendChild(mask);
 }
+onWake(() => { void load(); }); // 唤醒强制刷新状态

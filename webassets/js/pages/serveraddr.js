@@ -2,6 +2,7 @@ import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
+import { onWake } from '../features/ws.js';
 mountNav('serveraddr');
 let data=null; const drafts={}; let globalBusy=false;
 // 地址输入框显隐乐观更新：点击立即变色变字，不等客户端实际上报；失败回滚，30 秒未追上以实际上报为准。
@@ -65,3 +66,4 @@ async function globalAddrInput(shown){
 $('#addrGlobalShow').onclick=()=>globalAddrInput(true);
 $('#addrGlobalHide').onclick=()=>globalAddrInput(false);
 await initI18n(); onLangChange(render); await load(); setInterval(()=>{if(!document.activeElement?.matches('#addrDevices input,#addrGlobal'))load();},5000);
+onWake(() => { if (!document.activeElement?.matches('#addrDevices input,#addrGlobal')) void load(); }); // 唤醒强制刷新，正在编辑不覆盖

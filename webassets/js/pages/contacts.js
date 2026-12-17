@@ -5,6 +5,7 @@ import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+import { onWake } from '../features/ws.js';
 
 
 mountNav('contacts');
@@ -219,3 +220,4 @@ onLangChange(() => render());
 await initI18n();
 syncButtons(); refreshPerm();
 await load();
+onWake(() => { void load(); }); // 唤醒强制刷新状态

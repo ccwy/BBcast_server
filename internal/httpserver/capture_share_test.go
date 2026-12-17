@@ -3,7 +3,6 @@ package httpserver
 import (
 	"encoding/json"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,9 +80,9 @@ func TestCaptureShare_PartialStopsClearOwnViewers(t *testing.T) {
 	}
 }
 
-// 观看者租约：join/start 续租延长过期；过期观看者计数前 prune，
-// 全过期只让计数归零、不直接停设备（captureBrowserGone 兜底），
-// 且过期观看者不阻塞他人停止。
+// 观看者租约：join/start 续租延长过期；过期观看者计数前 prune
+// 只清本人，快照本身不下发停止（全过期由租约定时器停，见
+// TestCaptureShare_LeaseTimerPrunesGhost），过期不阻塞他人停止。
 func TestCaptureShare_ViewerLeaseExpiryAndRenew(t *testing.T) {
 	s, rec := newCaptureTestServer(time.Second)
 	now := time.Now()
@@ -121,10 +120,10 @@ func TestCaptureShare_ViewerLeaseExpiryAndRenew(t *testing.T) {
 	}
 	now = now.Add(viewerLeaseTTL) // 全部观看者过期
 	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.Mode != "screen" || !sh.Audio || sh.Viewers != 0 || sh.AudioViewers != 0 {
-		t.Fatalf("全过期应计数归零但不直接停采集，实际 %+v", sh)
+		t.Fatalf("全过期快照应计数归零（定时器负责停），实际 %+v", sh)
 	}
 	if rec.count() != 0 {
-		t.Fatal("观看者全过期不应直接下发 screen_stop（由 captureBrowserGone 兜底）")
+		t.Fatal("快照 prune 不应直接下发 screen_stop")
 	}
 	// 过期不阻塞停止：任一人停止仍清观看者并放行转发（note 后同步停）。
 	s.captureLeave("t1", "dev-a", "screen_stop", "viewer-a")
@@ -232,55 +231,102 @@ func TestCaptureShare_ServerRecordingSharedAudio(t *testing.T) {
 	}
 }
 
-// 幽灵清理定时器：观看者租约过期后不靠轮询/join，定时器主动 prune 并
-// 广播计数；设备随后离线，周期检查清 mode/audio 残留。全过期不直接
-// 下发 screen_stop（既有语义）。
+// 租约定时器：每浏览器独立租期，A 到期只清本人、B 继续直播/监听
+// 不受影响；全部到期才分路停画面+音频。服务端录音占用时监听全
+// 过期不误停麦克风。
 func TestCaptureShare_LeaseTimerPrunesGhost(t *testing.T) {
 	s, rec := newCaptureTestServer(time.Second)
-	var online atomic.Bool
-	online.Store(true)
 	g := s.capture()
-	g.online = func(string) bool { return online.Load() }
-	g.leaseTTL = 30 * time.Millisecond
+	g.leaseTTL = 60 * time.Millisecond
 
 	s.noteCaptureOpViewer("t1", "dev-a", "screen_start", true, true, nil, "viewer-a")
+	s.captureJoin("t1", "dev-a", "viewer-b")
 	s.noteCaptureOpViewer("t1", "dev-a", "audio_start", true, true, []byte(`{"started":true}`), "viewer-a")
-
-	waitState := func(what string, ok func(*captureState) bool) {
-		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			g.mu.Lock()
-			st := g.states["dev-a"]
-			done := st != nil && ok(st)
-			g.mu.Unlock()
-			if done {
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		t.Fatalf("等待租约定时器%s超时", what)
-	}
-	// 不调用 snapshot/join/share 轮询，只看内部状态被定时器 prune。
-	waitState("prune 过期观看者", func(st *captureState) bool {
-		return len(st.viewers) == 0 && len(st.audioViewers) == 0 && st.mode == "screen" && st.audio
-	})
-	if rec.count() != 0 {
-		t.Fatal("观看者全过期不应直接下发 screen_stop")
-	}
-	online.Store(false)
-	// 离线清残留后无其它活动，整条记录删除同样算清理完成。
+	s.captureAudioJoin("t1", "dev-a", "viewer-b")
+	// B 续租，A 不续：A 到期只清 A。
+	time.Sleep(30 * time.Millisecond)
+	s.captureJoin("t1", "dev-a", "viewer-b")
+	s.captureAudioJoin("t1", "dev-a", "viewer-b")
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		g.mu.Lock()
-		st := g.states["dev-a"]
-		cleared := st == nil || (st.mode == "" && !st.audio)
-		g.mu.Unlock()
-		if cleared {
+		sh := captureSnapshot(t, s, "t1", "dev-a")
+		if sh.Viewers == 1 && sh.AudioViewers == 1 {
+			if sh.Mode != "screen" || !sh.Audio {
+				t.Fatalf("A 到期不应影响 B 直播/监听: %+v", sh)
+			}
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("等待租约定时器离线清残留超时")
+			t.Fatalf("等待 A 租约到期只清本人超时: %+v", sh)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if rec.opCount("screen_virtual_stop") != 0 || rec.opCount("audio_stop") != 0 {
+		t.Fatalf("仍有观看者不应下发停止 ops=%v", rec.ops)
+	}
+	// B 也到期：全部过期分路停画面+音频+扬声器。
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		sh := captureSnapshot(t, s, "t1", "dev-a")
+		if sh.Mode == "" && !sh.Audio && rec.opCount("screen_virtual_stop") == 1 && rec.opCount("audio_stop") == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等待全过期停采集超时: %+v ops=%v", sh, rec.ops)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// 服务端录音占用：监听观看者全过期不误停麦克风，录音继续。
+	s.noteCaptureOpViewer("t1", "dev-a", "audio_start", true, true, []byte(`{"started":true}`), "viewer-a")
+	s.noteServerRecordingStart("t1", "dev-a", "mic")
+	time.Sleep(150 * time.Millisecond)
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); !sh.Audio || !sh.ServerRecording || sh.AudioViewers != 0 {
+		t.Fatalf("录音中监听全过期应保留音频: %+v", sh)
+	}
+	if rec.opCount("audio_stop") != 1 {
+		t.Fatalf("录音中不应再下发 audio_stop ops=%v", rec.ops)
+	}
+	s.finishServerRecording("t1", "dev-a")
+}
+
+// 对讲参与者独立租期：A 到期只清本人 B 继续，全到期整场结束停
+// 扬声器+麦克风；仍有监听观看者时只停扬声器保留麦克风。
+func TestTalkLeaseTimerExpiry(t *testing.T) {
+	s, rec := newCaptureTestServer(time.Second)
+	st := s.share()
+	st.talkLeaseTTLValue = 60 * time.Millisecond
+	s.noteCaptureOpViewer("t1", "dev-a", "audio_start", true, true, []byte(`{"started":true}`), "viewer-a")
+	s.captureAudioJoin("t1", "dev-a", "viewer-b")
+	s.talkSet("t1", "dev-a", "viewer-a", talkReq{On: true})
+	res := s.talkSet("t1", "dev-a", "viewer-b", talkReq{On: true})
+	time.Sleep(30 * time.Millisecond)
+	// B 续租，A 到期只清 A。
+	s.talkSet("t1", "dev-a", "viewer-b", talkReq{On: true, JoinOnly: true, Gen: res.Gen})
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		active, _, participants := s.talkSnapshot("t1", "dev-a")
+		if active && participants == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等待 A 对讲租约到期只清本人超时 active=%v participants=%d", active, participants)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if rec.opCount("audio_play_stop") != 0 || rec.opCount("audio_stop") != 0 {
+		t.Fatalf("仍有参与者不应停设备 ops=%v", rec.ops)
+	}
+	// B 也到期：整场结束停扬声器+麦克风（音频观看者同为参与者）。
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		active, _, _ := s.talkSnapshot("t1", "dev-a")
+		sh := captureSnapshot(t, s, "t1", "dev-a")
+		if !active && !sh.Audio && rec.opCount("audio_play_stop") == 1 && rec.opCount("audio_stop") == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等待对讲全过期收尾超时 active=%v sh=%+v ops=%v", active, sh, rec.ops)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

@@ -7,6 +7,7 @@ import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { onDevicesChange, currentDeviceId, devState, deviceOnline } from '../core/devices.js';
+import { onWake } from '../features/ws.js';
 
 mountNav('notify');
 
@@ -390,3 +391,4 @@ loadSent();
 // 实时显示：页面可见时每 5 秒轮询设备通知栏，并同步允许复制/允许关闭开关
 // （别的浏览器改的也要跟上；正在切换的开关不覆盖，见 loadSettings）。
 setInterval(() => { if (!document.hidden) { loadList(); loadSent(); loadSettings(); } }, 5000);
+onWake(() => { loadList(); loadSent(); loadSettings(); }); // 唤醒强制刷新状态

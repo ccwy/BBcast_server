@@ -4,6 +4,7 @@ import { getData, postData, postFormData, friendlyError } from '../core/remote.j
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { api } from '../core/auth.js';
+import { onWake } from '../features/ws.js';
 
 mountNav('cert');
 
@@ -349,3 +350,4 @@ syncFileNames();
 onLangChange(() => { render(); syncFileNames(); });
 load();
 setInterval(load, 5000);
+onWake(() => { void load(); }); // 唤醒强制刷新状态

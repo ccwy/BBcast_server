@@ -423,5 +423,5 @@ await initI18n();
 refreshPerm();
 pollShareTransfers();
 setInterval(pollShareTransfers, 2000);
-onWake(() => { void pollShareTransfers(); }); // 冻结回前台立即刷新共享传输，不等轮询
+onWake(() => { void pollShareTransfers(); void load(); }); // 唤醒强制刷新传输/相册
 await load();

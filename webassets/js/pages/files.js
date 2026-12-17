@@ -983,5 +983,5 @@ refreshPermTip();
 setInterval(refreshPermTip, 5000);
 pollShareTransfers();
 setInterval(pollShareTransfers, 2000);
-onWake(() => { void pollShareTransfers(); }); // 冻结回前台立即刷新共享传输，不等轮询
+onWake(() => { void pollShareTransfers(); void refreshPermTip(); void load(cur); }); // 唤醒强制刷新传输/权限/当前目录
 await load('');

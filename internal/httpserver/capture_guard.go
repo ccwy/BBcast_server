@@ -28,6 +28,14 @@ import (
 // 短暂断网/代理抖动恢复后观看者连回即取消兜底，不误停正在看的采集。
 const captureStopGrace = 10 * time.Second
 
+// captureLeaseRetryDelay 租约全过期停止下发失败后的重试间隔：明显大于
+// 下发超时（5s）与明确停止转发等待（20s），不刷设备也不与在途停止打架。
+const captureLeaseRetryDelay = 30 * time.Second
+
+type leaseStopError struct{ op, reason string }
+
+func (e *leaseStopError) Error() string { return e.op + ": " + e.reason }
+
 type captureState struct {
 	tenant string
 	mode   string // screen / shot / virtual，空表示只有音频
@@ -52,6 +60,15 @@ type captureState struct {
 	// 清理，不阻塞停止——任一浏览器点停止都真停并清全部观看者。
 	viewers      map[string]time.Time
 	audioViewers map[string]time.Time
+	// viewersLeased/audioLeased 本轮画面/音频曾有带 viewerId 的浏览器
+	// 登记租约：每浏览器独立租期自动续约，冻结/被清理无法续约到期
+	// 只清本人；全部到期（或明确停止转发失败观看者已清）才由租约
+	// 定时器停对应采集。无 viewerId 旧前端开启不置位、不误停。
+	viewersLeased bool
+	audioLeased   bool
+	// gen 采集启停代次：租约到期摘记录下发停止期间有新开启时，
+	// 失败恢复不覆盖新一路。
+	gen uint64
 	// deferLogged 服务端录音期间推迟兜底只记一次日志，避免每轮宽限期刷屏。
 	deferLogged bool
 }
@@ -82,6 +99,11 @@ type captureGuard struct {
 	grace time.Duration
 	// sendStop 下发停止指令；默认走 hub.Request 等设备确认，测试可替换。
 	sendStop func(deviceID string) error
+	// sendLeaseStop 租约全过期时下发单项停止（画面/音频/扬声器分开，
+	// 一端到期不连带停另一路）；默认 hub.Request，测试可替换记录 op。
+	sendLeaseStop func(deviceID, op string) error
+	// leaseRetryDelay 租约停止下发失败/明确停止转发未落地时的重试间隔。
+	leaseRetryDelay time.Duration
 	// now 观看者租约时钟；测试可替换推进过期。
 	now func() time.Time
 	// online 设备在线判定；默认查 hub，测试可替换。join 接管前必须查：
@@ -138,6 +160,19 @@ func (s *Server) capture() *captureGuard {
 		s.captureGuard.sendStop = func(deviceID string) error {
 			_, err := s.H.Request(context.Background(), deviceID, "screen_stop", map[string]any{}, 5*time.Second)
 			return err
+		}
+		s.captureGuard.sendLeaseStop = func(deviceID, op string) error {
+			if s.H == nil {
+				return context.DeadlineExceeded
+			}
+			res, err := s.H.Request(context.Background(), deviceID, op, map[string]any{}, 5*time.Second)
+			if err != nil {
+				return err
+			}
+			if !res.OK && res.Reason != "" {
+				return &leaseStopError{op: op, reason: res.Reason}
+			}
+			return nil
 		}
 	})
 	return s.captureGuard
@@ -208,6 +243,7 @@ func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivere
 			mode = "shot"
 		}
 		ensure().mode = mode
+		st.gen++
 		st.addViewer(viewer, false, g.nowTime(), g.leaseTTLValue())
 		g.cancelTimerLocked(deviceID) // 新采集已开启，旧的待停兜底作废
 	case "audio_start":
@@ -224,6 +260,7 @@ func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivere
 			return
 		}
 		ensure().audio = true
+		st.gen++
 		// 实际来源优先于请求来源（auto/shell 会回退到实际生效模式）；
 		// 两者都未知时保留已有记录（录音停失败恢复在采记录等场景）。
 		if src := validAudioSource(d.ActualSource); src != "" {
@@ -251,6 +288,9 @@ func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivere
 			st.audioAac = false
 			st.viewers = nil
 			st.audioViewers = nil
+			st.viewersLeased = false
+			st.audioLeased = false
+			st.gen++
 		} else {
 			delete(g.states, deviceID)
 		}
@@ -258,11 +298,17 @@ func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivere
 	case "screen_shot_stop":
 		if st != nil && st.mode == "shot" {
 			st.mode = ""
+			st.viewers = nil
+			st.viewersLeased = false
+			st.gen++
 		}
 	case "screen_virtual_stop":
 		// 设备端该指令停的是 ScreenStreamer，屏幕采集与虚拟屏都停（音频/看屏不动）。
 		if st != nil && (st.mode == "virtual" || st.mode == "screen") {
 			st.mode = ""
+			st.viewers = nil
+			st.viewersLeased = false
+			st.gen++
 		}
 	case "audio_stop":
 		if st != nil {
@@ -270,6 +316,8 @@ func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivere
 			st.audioSource = ""
 			st.audioAac = false
 			st.audioViewers = nil
+			st.audioLeased = false
+			st.gen++
 			// serverRec 保留：监听停止转发到设备会停麦克风，但录音会话
 			// 本身未停，共享状态不能把录音也报成已停（转发拦截见
 			// noteAudioListenerStop，调用方配合后本分支不会在录音中走到）。
@@ -333,6 +381,13 @@ func (g *captureGuard) armTimerLocked(deviceID string) {
 	g.timers[deviceID] = time.AfterFunc(g.grace, func() { g.fire(deviceID) })
 }
 
+func (g *captureGuard) leaseRetryDelayValue() time.Duration {
+	if g.leaseRetryDelay > 0 {
+		return g.leaseRetryDelay
+	}
+	return captureLeaseRetryDelay
+}
+
 // leaseTTLValue 观看者租约时长（未注入时用默认值）。
 func (g *captureGuard) leaseTTLValue() time.Duration {
 	if g.leaseTTL > 0 {
@@ -364,6 +419,9 @@ func (g *captureGuard) clearOfflineCaptureLocked(deviceID string, st *captureSta
 	st.audioAac = false
 	st.viewers = nil
 	st.audioViewers = nil
+	st.viewersLeased = false
+	st.audioLeased = false
+	st.gen++
 	g.cancelTimerLocked(deviceID)
 	if !st.active() {
 		delete(g.states, deviceID)

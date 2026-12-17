@@ -34,10 +34,10 @@ func pruneViewerLeases(m map[string]time.Time, now time.Time) {
 	}
 }
 
-// pruneViewers 清理采集观看者与音频观看者的过期租约。观看者全过期不直接
-// 停设备（浏览器全关由 captureBrowserGone 宽限兜底），只让计数归零、
-// 不再阻塞任何人的停止。主动清理走租约定时器（leaseFire），这里是
-// join/快照时的同步兜底，不再只靠前端轮询触发。
+// pruneViewers 清理采集观看者与音频观看者的过期租约：每浏览器独立
+// 租期自动续约，冻结/被清理无法续约到期只清本人，不影响其他浏览器；
+// 全部到期由租约定时器（leaseFire）停对应采集。这里是 join/快照时的
+// 同步兜底，不再只靠前端轮询触发。
 func (st *captureState) pruneViewers(now time.Time) {
 	pruneViewerLeases(st.viewers, now)
 	pruneViewerLeases(st.audioViewers, now)
@@ -122,12 +122,14 @@ func (st *captureState) addViewer(viewer string, audio bool, now time.Time, ttl 
 			st.audioViewers = make(map[string]time.Time)
 		}
 		st.audioViewers[viewer] = now.Add(ttl)
+		st.audioLeased = true
 		return
 	}
 	if st.viewers == nil {
 		st.viewers = make(map[string]time.Time)
 	}
 	st.viewers[viewer] = now.Add(ttl)
+	st.viewersLeased = true
 }
 
 // captureJoin 后打开的浏览器接管已有采集时登记观看者，不向设备下发指令；
@@ -351,6 +353,8 @@ func (s *Server) finishServerRecording(tenant, deviceID string) (keepAudio bool)
 		st.audioSource = ""
 		st.audioAac = false
 		st.audioViewers = nil
+		st.audioLeased = false
+		st.gen++
 	}
 	if !st.active() {
 		delete(g.states, deviceID)
@@ -484,8 +488,17 @@ func (g *captureGuard) refreshLeaseTimerLocked(deviceID string) {
 		}
 	}
 	delay := g.leaseTTLValue()
+	// 曾有租约的画面/音频观看者已清（全过期或明确停止转发未落地）：
+	// 按重试间隔触发 leaseFire 停对应采集，不等整周期幽灵检查。
+	// 服务端录音占用音频时不因监听全过期提前触发停麦克风。
+	if (st.mode != "" && st.viewersLeased && len(st.viewers) == 0) ||
+		(st.audio && st.audioLeased && len(st.audioViewers) == 0 && !st.serverRec) {
+		delay = g.leaseRetryDelayValue()
+	}
 	if !earliest.IsZero() {
-		delay = earliest.Sub(now)
+		if d := earliest.Sub(now); d < delay {
+			delay = d
+		}
 		if delay < 0 {
 			delay = 0
 		}
@@ -498,12 +511,34 @@ func (g *captureGuard) refreshLeaseTimerLocked(deviceID string) {
 	g.leaseTimers[deviceID] = time.AfterFunc(delay, func() { g.leaseFire(deviceID) })
 }
 
-// leaseFire 租约定时器触发：主动 prune 过期观看者并广播计数变化，不靠
-// 前端轮询；设备已离线时清 mode/audio 残留广播同步停；服务端录音会话
-// 已结束（上限自动停）时清 serverRec 残留标记。观看者全过期不直接停
-// 设备采集（与既有语义一致，浏览器全关由 captureBrowserGone 兜底），
-// 只清幽灵计数。仍有活动时重设定时器（下一租约过期/周期检查）。
+// leaseFire 租约定时器触发：每浏览器独立租期自动续约，冻结/被清理
+// 无法续约到期只清本人——仍有未过期观看者时只 prune+广播计数，
+// 其他浏览器直播/监听不受影响；画面或音频观看者全部到期（且本轮
+// 曾有租约）才停对应一路，当作标签已关闭。服务端录音/设备录音/
+// 对讲占用音频时不因监听全过期停麦克风（录音对象在后端，一端掉线
+// 不影响录音；对讲参与者另有租约定时器收尾）。设备已离线清残留；
+// 服务端录音会话已结束清 serverRec 残留标记。停止先摘记录再下发，
+// 下发失败恢复并定时重试，新开启不被失败恢复覆盖。
 func (g *captureGuard) leaseFire(deviceID string) {
+	srv := g.srv
+	// 音频启停/录音启停同仲裁串行：与录音启动竞态按到达顺序定胜负。
+	if srv != nil {
+		defer srv.lockAudio(deviceID)()
+	}
+	// 对讲/设备录音占用判定在 guard 锁外（share 锁），audioLock 内
+	// 对讲/录音启停不能交叉，判定结果到下发为止稳定。
+	talkOn, deviceRecOn := false, false
+	g.mu.Lock()
+	tenant0 := ""
+	if st0 := g.states[deviceID]; st0 != nil {
+		tenant0 = st0.tenant
+	}
+	g.mu.Unlock()
+	if srv != nil && tenant0 != "" {
+		talkOn = srv.talkActive(tenant0, deviceID)
+		deviceRecOn, _ = srv.deviceRecordingSnapshot(tenant0, deviceID)
+	}
+
 	g.mu.Lock()
 	delete(g.leaseTimers, deviceID)
 	st := g.states[deviceID]
@@ -517,24 +552,119 @@ func (g *captureGuard) leaseFire(deviceID string) {
 	st.pruneViewers(g.nowTime())
 	if !g.deviceOnline(deviceID) {
 		g.clearOfflineCaptureLocked(deviceID, st)
-	} else if st.serverRec && g.srv != nil && g.srv.Rec != nil && !g.srv.Rec.Active(deviceID) {
+	} else if st.serverRec && srv != nil && srv.Rec != nil && !srv.Rec.Active(deviceID) {
 		// 录音上限自动停/会话已收尾但标记残留：清标记广播，audio 与
-		// 监听观看者保留（麦克风可能仍在采，停不停由监听/兜底决定）。
+		// 监听观看者保留（麦克风可能仍在采，停不停由监听租约决定）。
 		st.serverRec = false
 		if !st.active() {
 			delete(g.states, deviceID)
 			g.cancelTimerLocked(deviceID)
 		}
 	}
+	// 全过期判定（摘记录）：单端到期但仍有观看者时两项均为 false。
+	stopMode := ""
+	if st.mode != "" && st.viewersLeased && len(st.viewers) == 0 && g.deviceOnline(deviceID) {
+		stopMode = st.mode
+		st.mode = ""
+		st.viewersLeased = false
+		st.gen++
+	}
+	stopAudio := false
+	audioSource, audioAac := st.audioSource, st.audioAac
+	if st.audio && st.audioLeased && len(st.audioViewers) == 0 &&
+		!st.serverRec && !talkOn && !deviceRecOn && g.deviceOnline(deviceID) {
+		stopAudio = true
+		st.audio = false
+		st.audioSource = ""
+		st.audioAac = false
+		st.audioLeased = false
+		st.gen++
+	}
+	gen := st.gen
 	changed := st.mode != beforeMode || st.audio != beforeAudio || st.serverRec != beforeRec ||
 		len(st.viewers) != beforeViewers || len(st.audioViewers) != beforeAudioViewers
-	if changed && (beforeMode != "" && st.mode == "" || beforeAudio && !st.audio) {
-		log.Printf("[采集共享] 设备 %s 租约定时器清理幽灵状态 mode=%q->%q audio=%v->%v serverRec=%v->%v",
-			deviceID, beforeMode, st.mode, beforeAudio, st.audio, beforeRec, st.serverRec)
+	if !st.active() {
+		delete(g.states, deviceID)
+		g.cancelTimerLocked(deviceID)
 	}
 	g.refreshLeaseTimerLocked(deviceID)
 	g.mu.Unlock()
-	if changed && g.srv != nil {
-		g.srv.broadcastCaptureShare(tenant, deviceID)
+	if changed && srv != nil {
+		srv.broadcastCaptureShare(tenant, deviceID)
+	}
+	if stopMode == "" && !stopAudio {
+		return
+	}
+	// 分路下发：停画面用 virtual/shot stop 不连带停音频，停音频先停
+	// 扬声器（对讲幽灵）再停麦克风；任一路失败只恢复该路重试。
+	type leaseStop struct {
+		op    string
+		audio bool
+	}
+	var ops []leaseStop
+	if stopMode == "shot" {
+		ops = append(ops, leaseStop{op: "screen_shot_stop"})
+	} else if stopMode != "" {
+		ops = append(ops, leaseStop{op: "screen_virtual_stop"})
+	}
+	if stopAudio {
+		ops = append(ops, leaseStop{op: "audio_play_stop", audio: true},
+			leaseStop{op: "audio_stop", audio: true})
+	}
+	failedMode, failedAudio := false, false
+	for _, o := range ops {
+		var err error
+		if g.sendLeaseStop == nil {
+			err = errLeaseStopUnavailable
+		} else {
+			err = g.sendLeaseStop(deviceID, o.op)
+		}
+		if err == nil {
+			continue
+		}
+		log.Printf("[采集共享] 设备 %s 观看者全过期，下发 %s 失败：%v（将定时重试）", deviceID, o.op, err)
+		if o.op == "audio_play_stop" {
+			continue // 扬声器停失败不恢复麦克风记录，audio_stop 结果为准
+		}
+		if o.audio {
+			failedAudio = true
+		} else {
+			failedMode = true
+		}
+	}
+	if !failedMode && !failedAudio {
+		log.Printf("[采集共享] 设备 %s 观看者租约全过期，已停止 mode=%q audio=%v", deviceID, stopMode, stopAudio)
+		return
+	}
+	g.mu.Lock()
+	st = g.states[deviceID]
+	if st == nil {
+		st = &captureState{tenant: tenant, gen: gen}
+		g.states[deviceID] = st
+	}
+	restored := false
+	if st.gen == gen {
+		if failedMode && st.mode == "" {
+			st.mode = stopMode
+			st.viewersLeased = true
+			restored = true
+		}
+		if failedAudio && !st.audio && !st.serverRec {
+			st.audio = true
+			st.audioSource = audioSource
+			st.audioAac = audioAac
+			st.audioLeased = true
+			restored = true
+		}
+	}
+	if !st.active() {
+		delete(g.states, deviceID)
+	}
+	g.refreshLeaseTimerLocked(deviceID)
+	g.mu.Unlock()
+	if restored && srv != nil {
+		srv.broadcastCaptureShare(tenant, deviceID)
 	}
 }
+
+var errLeaseStopUnavailable = &leaseStopError{op: "lease_stop", reason: "sender unavailable"}

@@ -26,9 +26,11 @@ import (
 //     直接加入同一场对讲（听设备麦克风 + 浏览器麦克风上行分路播放），
 //     任一参与者点结束全场结束；参与者周期续租，崩溃后租约过期自动退出。
 
-// talkLeaseTTL 对讲参与者租约时长：前端对讲期间周期 POST on=true 续租
-// （间隔须明显小于 TTL）；点结束发 on=false 全场结束，关页/切设备发
-// on=false+leaveOnly 只退出本人，不误停其他参与者。
+// talkLeaseTTL 对讲参与者租约时长：每浏览器独立租期，前端对讲期间
+// 每 3 秒 POST on=true 自动续租；冻结/被清理无法续约到期只清本人、
+// 不影响其他参与者，全部到期整场结束并停设备扬声器/麦克风。
+// 点结束发 on=false 全场结束，关页/切设备发 on=false+leaveOnly
+// 只退出本人（最后一人退出同样收尾设备端）。
 const talkLeaseTTL = 10 * time.Second
 
 // cameraStopRetryDelay 相机观看者已清/全过期但 camera_preview_stop
@@ -85,6 +87,9 @@ type talkLease struct {
 	tenant       string
 	gen          uint64
 	participants map[string]*talkParticipant
+	// seen 本场曾参与的全部页面：先到期者音频观看者租约可能还没
+	// 过期，整场收尾按 seen 清，不留幽灵监听计数挡住停麦克风。
+	seen map[string]bool
 }
 
 type deviceRecordingState struct {
@@ -109,6 +114,12 @@ type shareStateStore struct {
 	// 走 cameraShareSnapshot 停预览，不靠前端轮询 share state 触发；
 	// 观看者续租/启停时重设，无租约预览/已停时取消。
 	cameraTimers map[string]*time.Timer
+	// talkTimers 对讲参与者租约过期定时器（按设备一条）：到期主动
+	// 清过期参与者，不靠前端轮询 share state；仍有参与者只清本人，
+	// 全过期整场结束收尾设备扬声器/麦克风。
+	talkTimers map[string]*time.Timer
+	// talkLeaseTTLValue 测试可缩短验证定时器全过期收尾。
+	talkLeaseTTLValue time.Duration
 	// cameraLeaseTTL / cameraRetryDelay 默认 viewerLeaseTTL /
 	// cameraStopRetryDelay，测试可缩短验证定时器主动停与失败重试。
 	cameraLeaseTTL   time.Duration
@@ -123,6 +134,7 @@ func (s *Server) share() *shareStateStore {
 			deviceRecs:   make(map[string]*deviceRecordingState),
 			now:          time.Now,
 			cameraTimers: make(map[string]*time.Timer),
+			talkTimers:   make(map[string]*time.Timer),
 		}
 		s.shareState.sendCameraStop = func(deviceID, facing string) error {
 			if s.H == nil {
@@ -236,6 +248,7 @@ func (s *Server) shareDropDevice(deviceID string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.cancelCameraTimerLocked(deviceID)
+	st.cancelTalkTimerLocked(deviceID)
 	delete(st.cameras, deviceID)
 	delete(st.talks, deviceID)
 	delete(st.deviceRecs, deviceID)
@@ -595,24 +608,200 @@ type talkResult struct {
 	Gone         bool
 	Gen          uint64
 	Participants int
+	// ended 本次指令使整场结束（任一结束/最后一人退出）：调用方在
+	// share 锁外收尾设备扬声器/麦克风；endedViewers 为结束时参与者。
+	ended        bool
+	endedViewers []string
 }
 
-// pruneTalkLocked 清过期参与者，参与者全过期整场删除（调用方持 share 锁）。
-func (st *shareStateStore) pruneTalkLocked(deviceID string, now time.Time) *talkLease {
+// pruneTalkLocked 清过期参与者只清本人，参与者全过期整场删除并
+// 异步收尾设备扬声器/麦克风（调用方持 share 锁；轮询/slot 抢在
+// 定时器前 prune 时也不能留幽灵，新一场代次校验防误停）。
+func (s *Server) pruneTalkLocked(st *shareStateStore, deviceID string, now time.Time) *talkLease {
 	lease := st.talks[deviceID]
 	if lease == nil {
 		return nil
 	}
+	var expired []string
 	for viewer, part := range lease.participants {
 		if !now.Before(part.expires) {
+			expired = append(expired, viewer)
 			delete(lease.participants, viewer)
 		}
 	}
 	if len(lease.participants) == 0 {
+		tenant, gen := lease.tenant, lease.gen
+		viewers := expired
+		if len(lease.seen) > 0 {
+			viewers = viewers[:0]
+			for v := range lease.seen {
+				viewers = append(viewers, v)
+			}
+		}
 		delete(st.talks, deviceID)
+		st.cancelTalkTimerLocked(deviceID)
+		if len(expired) > 0 {
+			go s.endTalkGhost(tenant, deviceID, gen, viewers)
+		}
 		return nil
 	}
+	if len(expired) > 0 {
+		s.refreshTalkTimerLocked(st, deviceID)
+	}
 	return lease
+}
+
+func (st *shareStateStore) talkTTL() time.Duration {
+	if st.talkLeaseTTLValue > 0 {
+		return st.talkLeaseTTLValue
+	}
+	return talkLeaseTTL
+}
+
+func (st *shareStateStore) cancelTalkTimerLocked(deviceID string) {
+	if t, ok := st.talkTimers[deviceID]; ok {
+		t.Stop()
+		delete(st.talkTimers, deviceID)
+	}
+}
+
+// refreshTalkTimerLocked 按最早参与者租约过期重设定时器（调用方持
+// share 锁）：每浏览器独立租期，某端冻结到期只清本人，其他参与者
+// 继续；全部到期整场结束收尾。无参与者取消。
+func (s *Server) refreshTalkTimerLocked(st *shareStateStore, deviceID string) {
+	st.cancelTalkTimerLocked(deviceID)
+	lease := st.talks[deviceID]
+	if lease == nil || len(lease.participants) == 0 {
+		return
+	}
+	now := st.nowTime()
+	var earliest time.Time
+	for _, part := range lease.participants {
+		if earliest.IsZero() || part.expires.Before(earliest) {
+			earliest = part.expires
+		}
+	}
+	delay := earliest.Sub(now)
+	if delay < 0 {
+		delay = 0
+	}
+	delay += 5 * time.Millisecond
+	if st.talkTimers == nil {
+		st.talkTimers = make(map[string]*time.Timer)
+	}
+	st.talkTimers[deviceID] = time.AfterFunc(delay, func() { s.talkTimerFire(deviceID) })
+}
+
+// talkTimerFire 参与者租约到期：清过期本人，仍有参与者只重设定时器
+// 不影响他人对讲；全部到期整场结束，锁外停设备扬声器/麦克风。
+func (s *Server) talkTimerFire(deviceID string) {
+	st := s.share()
+	st.mu.Lock()
+	delete(st.talkTimers, deviceID)
+	lease := st.talks[deviceID]
+	if lease == nil {
+		st.mu.Unlock()
+		return
+	}
+	tenant, gen := lease.tenant, lease.gen
+	now := st.nowTime()
+	var expired []string
+	for viewer, part := range lease.participants {
+		if !now.Before(part.expires) {
+			expired = append(expired, viewer)
+			delete(lease.participants, viewer)
+		}
+	}
+	if len(lease.participants) > 0 {
+		s.refreshTalkTimerLocked(st, deviceID)
+		st.mu.Unlock()
+		return
+	}
+	viewers := expired
+	if len(lease.seen) > 0 {
+		viewers = viewers[:0]
+		for v := range lease.seen {
+			viewers = append(viewers, v)
+		}
+	}
+	delete(st.talks, deviceID)
+	st.mu.Unlock()
+	s.endTalkGhost(tenant, deviceID, gen, viewers)
+}
+
+// endTalkGhost 整场对讲已结束（全过期/最后一人退出/任一结束）后收尾
+// 设备端：停扬声器；麦克风无其他监听观看者且无录音占用才停，有
+// 监听/录音保留同一路采集不影响他人。新一场已开启时不误停。
+func (s *Server) endTalkGhost(tenant, deviceID string, gen uint64, viewers []string) {
+	if deviceID == "" {
+		return
+	}
+	defer s.lockAudio(deviceID)()
+	if active, curGen, _ := s.talkSnapshot(tenant, deviceID); active && curGen != gen {
+		return // 已开新一场，迟到收尾不误停
+	}
+	deviceRecOn, _ := s.deviceRecordingSnapshot(tenant, deviceID)
+	g := s.capture()
+	g.mu.Lock()
+	st := g.states[deviceID]
+	stopAudio := false
+	audioSource, audioAac := "", false
+	if st != nil && st.tenant == tenant {
+		st.pruneViewers(g.nowTime())
+		for _, viewer := range viewers {
+			delete(st.audioViewers, viewer)
+		}
+		if st.audio && len(st.audioViewers) == 0 && !st.serverRec && !deviceRecOn {
+			stopAudio = true
+			audioSource, audioAac = st.audioSource, st.audioAac
+			st.audio = false
+			st.audioSource = ""
+			st.audioAac = false
+			st.audioLeased = false
+			st.gen++
+		}
+		if !st.active() {
+			delete(g.states, deviceID)
+			g.cancelTimerLocked(deviceID)
+		}
+		g.refreshLeaseTimerLocked(deviceID)
+	}
+	g.mu.Unlock()
+	s.broadcastCaptureShare(tenant, deviceID)
+	// 扬声器恒停（对讲上行播放），麦克风按上面判定分路停。
+	ops := []string{"audio_play_stop"}
+	if stopAudio {
+		ops = append(ops, "audio_stop")
+	}
+	for _, op := range ops {
+		var err error
+		if g.sendLeaseStop == nil {
+			err = errLeaseStopUnavailable
+		} else {
+			err = g.sendLeaseStop(deviceID, op)
+		}
+		if err != nil {
+			log.Printf("[采集共享] 设备 %s 对讲结束下发 %s 失败：%v", deviceID, op, err)
+			if op == "audio_stop" {
+				// 恢复在采记录，租约定时器按全过期重试停麦克风。
+				g.mu.Lock()
+				cur := g.states[deviceID]
+				if cur == nil {
+					cur = &captureState{tenant: tenant}
+					g.states[deviceID] = cur
+				}
+				if !cur.audio && !cur.serverRec {
+					cur.audio = true
+					cur.audioSource = audioSource
+					cur.audioAac = audioAac
+					cur.audioLeased = true
+				}
+				g.refreshLeaseTimerLocked(deviceID)
+				g.mu.Unlock()
+				s.broadcastCaptureShare(tenant, deviceID)
+			}
+		}
+	}
 }
 
 // talkSet 处理对讲开/加入/续租/结束/退出，开停以最新指令为准：
@@ -633,32 +822,54 @@ func (s *Server) talkSet(tenant, deviceID, viewer string, req talkReq) talkResul
 		delete(st.talks, deviceID)
 		lease = nil
 	}
-	lease = st.pruneTalkLocked(deviceID, now)
+	lease = s.pruneTalkLocked(st, deviceID, now)
 	if !req.On {
 		if lease == nil {
+			st.cancelTalkTimerLocked(deviceID)
 			return talkResult{Gone: true, Gen: req.Gen}
 		}
 		if req.Gen != 0 && req.Gen != lease.gen {
+			s.refreshTalkTimerLocked(st, deviceID)
 			return talkResult{Active: true, Gen: lease.gen, Participants: len(lease.participants)}
 		}
 		if req.LeaveOnly {
-			delete(lease.participants, viewer)
-			lease = st.pruneTalkLocked(deviceID, now)
-			if lease == nil {
-				return talkResult{Gone: true, Gen: req.Gen}
+			gen := lease.gen
+			viewers := []string{viewer}
+			if len(lease.seen) > 0 {
+				viewers = viewers[:0]
+				for v := range lease.seen {
+					viewers = append(viewers, v)
+				}
 			}
+			delete(lease.participants, viewer)
+			lease = s.pruneTalkLocked(st, deviceID, now)
+			if lease == nil {
+				st.cancelTalkTimerLocked(deviceID)
+				return talkResult{Gone: true, Gen: gen, ended: true, endedViewers: viewers}
+			}
+			s.refreshTalkTimerLocked(st, deviceID)
 			return talkResult{Active: true, Gen: lease.gen, Participants: len(lease.participants)}
 		}
 		gen := lease.gen
+		viewers := make([]string, 0, len(lease.seen))
+		for v := range lease.seen {
+			viewers = append(viewers, v)
+		}
+		if len(viewers) == 0 {
+			for v := range lease.participants {
+				viewers = append(viewers, v)
+			}
+		}
 		delete(st.talks, deviceID)
-		return talkResult{Gone: true, Gen: gen}
+		st.cancelTalkTimerLocked(deviceID)
+		return talkResult{Gone: true, Gen: gen, ended: true, endedViewers: viewers}
 	}
 	if lease == nil {
 		if req.JoinOnly {
 			return talkResult{Gone: true, Gen: req.Gen}
 		}
 		st.talkGenSeq++
-		lease = &talkLease{tenant: tenant, gen: st.talkGenSeq, participants: make(map[string]*talkParticipant)}
+		lease = &talkLease{tenant: tenant, gen: st.talkGenSeq, participants: make(map[string]*talkParticipant), seen: make(map[string]bool)}
 		st.talks[deviceID] = lease
 	} else if req.Gen != 0 && req.Gen != lease.gen {
 		// 加入/续租的是上一场：那场已结束，不自动串进新一场，
@@ -683,7 +894,12 @@ func (s *Server) talkSet(tenant, deviceID, viewer string, req talkReq) talkResul
 		part = &talkParticipant{slot: slot}
 		lease.participants[viewer] = part
 	}
-	part.expires = now.Add(talkLeaseTTL)
+	part.expires = now.Add(st.talkTTL())
+	if lease.seen == nil {
+		lease.seen = make(map[string]bool)
+	}
+	lease.seen[viewer] = true
+	s.refreshTalkTimerLocked(st, deviceID)
 	return talkResult{Active: true, Gen: lease.gen, Participants: len(lease.participants)}
 }
 
@@ -707,7 +923,7 @@ func (s *Server) talkSnapshot(tenant, deviceID string) (active bool, gen uint64,
 		}
 		return false, 0, 0
 	}
-	lease = st.pruneTalkLocked(deviceID, st.nowTime())
+	lease = s.pruneTalkLocked(st, deviceID, st.nowTime())
 	if lease == nil {
 		return false, 0, 0
 	}
@@ -728,7 +944,7 @@ func (s *Server) talkSlot(tenant, deviceID, viewer string) (slot int, ok bool) {
 	if lease == nil || lease.tenant != tenant {
 		return -1, false
 	}
-	lease = st.pruneTalkLocked(deviceID, st.nowTime())
+	lease = s.pruneTalkLocked(st, deviceID, st.nowTime())
 	if lease == nil {
 		return -1, false
 	}
@@ -1029,6 +1245,11 @@ func (s *Server) handleShareTalk(w http.ResponseWriter, r *http.Request, sess *a
 	res := s.talkSet(sess.TenantID, deviceID, viewer, talkReq{
 		On: req.On, JoinOnly: req.JoinOnly, LeaveOnly: req.LeaveOnly, Gen: req.Gen,
 	})
+	if res.ended {
+		// 整场结束后端收尾设备扬声器/麦克风（前端已停时重复停无副作用，
+		// 最后一人关页/退出时靠这里不留幽灵采集）。
+		s.endTalkGhost(sess.TenantID, deviceID, res.Gen, res.endedViewers)
+	}
 	if req.On && res.Gone {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok": false, "active": res.Active, "gen": res.Gen,

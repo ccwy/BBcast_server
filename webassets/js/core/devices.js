@@ -2,6 +2,7 @@
 import { api } from './auth.js';
 import { $ } from './dom.js';
 import { t, onLangChange } from './i18n.js';
+import { onWake } from '../features/ws.js';
 
 // 设备选择同时存服务端会话和 localStorage：
 // - 服务端会话保证切换页面后 /api/state、/ws 仍然指向同一台设备；
@@ -40,6 +41,9 @@ async function syncSelection(id) {
     return true;
   } catch (_) { return false; }
 }
+
+// 唤醒回前台强制刷新设备列表/在线状态，不等轮询周期。
+onWake(() => { void fetchDevices(); });
 
 export async function fetchDevices() {
   if (devState.loading) return;

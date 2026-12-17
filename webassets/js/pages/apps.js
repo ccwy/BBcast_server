@@ -4,6 +4,7 @@ import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
+import { onWake } from '../features/ws.js';
 
 mountNav('apps');
 
@@ -219,3 +220,4 @@ async function showPermissions(it) {
   mask.onclick = e => { if (e.target === mask) close(); };
   document.body.appendChild(mask);
 }
+onWake(() => { void load(); }); // 唤醒强制刷新状态
