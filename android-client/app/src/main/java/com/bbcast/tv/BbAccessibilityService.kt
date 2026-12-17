@@ -1105,7 +1105,6 @@ class BbAccessibilityService : AccessibilityService() {
                 }
                 // AOSP 弹窗开始按钮固定 android:id/button1（旧版 button_start），
                 // 文案再怎么变 viewId 不变；服务已声明 flagReportViewIds 可读
-                if (n.isClickable) clickables.add(n)
                 val vid = runCatching { n.viewIdResourceName }.getOrNull() ?: ""
                 if (vid.endsWith(":id/button1") || vid.endsWith(":id/button_start")) start = n
                 if (vid.endsWith(":id/button2") || vid.endsWith(":id/button_cancel")) cancel = n
