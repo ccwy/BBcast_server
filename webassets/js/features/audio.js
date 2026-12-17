@@ -7,10 +7,22 @@ import { createAacDecoder } from './aac.js';
 
 let ctx = null;
 let audioOn = false, audioCtx = null, audioNext = 0, audioOnAt = 0;
+// 音频操作代次：切设备 resetAudioLocal / 新一轮启停递增。停止或接管请求
+// 在途时切了设备，旧请求收尾不得把新设备已接管的音频状态/UI 覆盖掉。
+let audioEpoch = 0;
+// 本页主动停音频时刻：停是真停（全部浏览器同步停），但接管竞态下另一端
+// 刚发出的 join 可能把音频又拉起来并广播 audio=true；短宽限内本页不自动
+// 重接管自己刚停掉的同一路，宽限后另一端再开则正常跟随。
+let audioLeftAt = 0;
+let sharedJoinInFlight = false;
+let sharedJoinRetryAt = 0;
+let audioSharedAdopted = false; // 本页音频是共享接管的：来源跟随另一端（含 AAC 推断 mic）
 
 export const isAudioOn = () => audioOn;
 // 本页音频开启时刻：live 页据此区分 capture_share 旧广播与另一端真停音频。
 export const audioOnSince = () => audioOnAt;
+// 本页是否刚主动停音频（3 秒宽限内）：live 页据此不重接管竞态复活的同一路。
+export const audioLeftShare = () => audioLeftAt > 0 && Date.now() - audioLeftAt < 3000;
 
 function ensureAudio() {
   if (!audioCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) audioCtx = new AC(); }
@@ -47,28 +59,96 @@ function audioReasonText(src, reason) {
   return reason ? t('audio_err_start_fail', reason) : t('audio_err_start_fail_plain');
 }
 
+// 设备实际来源 -> 下拉值：shell-output/shell-playback-mute 是屏蔽外放的
+// shell 内录，对应 shell-mute；其余 shell-* 对应 shell。已是下拉值原样返回，
+// 认不出返回 ''（不覆盖用户当前选择）。
+export function audioSourceSelectValue(source) {
+  const v = String(source || '').trim();
+  if (['auto', 'shell', 'shell-mute', 'internal', 'mic'].includes(v)) return v;
+  if (v === 'shell-output' || v === 'shell-playback-mute') return 'shell-mute';
+  if (v.startsWith('shell')) return 'shell';
+  return '';
+}
+
+// 跟随另一端音频来源：只改下拉与屏蔽外放提示，不触发 onchange 的重启逻辑。
+export function applySharedAudioSource(source) {
+  const v = audioSourceSelectValue(source);
+  if (v) {
+    const sel = $('#audioSource');
+    if (sel && sel.value !== v) sel.value = v;
+  }
+  if (audioOn && source) {
+    setAudioHint(source === 'shell-output' || source === 'shell-playback-mute' ? t('audio_muted_hint') : '');
+  }
+  return v;
+}
+
 async function audioStart() {
   if (!ctx.state.livePlaying) { audioOn = false; setAudioUI(); setAudioHint(t('audio_need_live')); return; }
+  audioLeftAt = 0; // 本页主动开启：清主动停止宽限
+  audioSharedAdopted = false;
+  const epoch = ++audioEpoch;
   const source = ($('#audioSource') && $('#audioSource').value) || 'auto';
   setAudioHint('');
   try {
     const r = await api('/api/audio/start', { method: 'POST', body: JSON.stringify({ source, aac: source === 'mic', viewerId: window.__bbcastViewerId || '' }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
+    if (epoch !== audioEpoch) return; // 在途切设备/已停：旧收尾不覆盖新状态
     if (!r.ok) { audioOn = false; setAudioUI(); setAudioHint(audioReasonText(source, j.reason || ('HTTP ' + r.status))); return; }
     if (j.started) {
       audioOn = true; audioOnAt = Date.now();
       // 按实际生效来源提示：屏蔽外放模式下设备本机不出声。
+      // 本页主动开启不改下拉（auto 保持 auto，不被实际来源覆盖偏好）。
       if (j.actualSource === 'shell-output' || j.actualSource === 'shell-playback-mute') setAudioHint(t('audio_muted_hint'));
       else setAudioHint('');
     }
     else { audioOn = false; setAudioHint(audioReasonText(source, j.reason || '')); }
     setAudioUI();
-  } catch (e) { audioOn = false; setAudioUI(); setAudioHint(t('net_error')); }
+  } catch (e) { if (epoch === audioEpoch) { audioOn = false; setAudioUI(); setAudioHint(t('net_error')); } }
+}
+
+/**
+ * 多浏览器共享自动接管：另一端已开音频，本页打开/播放中跟随开启。
+ * 走 /api/audio/start 的 viewer join：音频已在采时服务端只登记观看者、
+ * 不重启设备采集；来源以广播携带值/响应 actualSource 为准同步下拉。
+ * isCurrent 由 live 页传入（设备代次+仍在播放+共享仍为开），请求在途
+ * 切设备或另一端已停时旧收尾作废，不把新设备音频误开/覆盖。
+ */
+export async function adoptSharedAudio(source, isCurrent) {
+  if (audioOn) { applySharedAudioSource(source); return true; }
+  if (!ctx || !ctx.state.livePlaying) return false;
+  if (Date.now() - audioLeftAt < 3000) return false; // 本页刚真停，不重接管同一路
+  if (sharedJoinInFlight || Date.now() < sharedJoinRetryAt) return false;
+  const epoch = ++audioEpoch;
+  const selectValue = applySharedAudioSource(source) ||
+    (($('#audioSource') && $('#audioSource').value) || 'auto');
+  sharedJoinInFlight = true;
+  try {
+    ensureAudio(); // 无手势时可能被自动播放策略挂起，帧先丢弃、首次手势恢复
+    const r = await api('/api/audio/start', {
+      method: 'POST',
+      body: JSON.stringify({ source: selectValue, aac: selectValue === 'mic', viewerId: window.__bbcastViewerId || '' }),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const j = await r.json().catch(() => ({}));
+    if (epoch !== audioEpoch || (isCurrent && !isCurrent())) return false;
+    if (!r.ok || !j.started) { sharedJoinRetryAt = Date.now() + 10000; return false; }
+    audioOn = true; audioOnAt = Date.now();
+    audioSharedAdopted = true;
+    applySharedAudioSource(j.actualSource || source);
+    setAudioUI();
+    return true;
+  } catch (_) {
+    if (epoch === audioEpoch) sharedJoinRetryAt = Date.now() + 10000;
+    return false;
+  } finally { sharedJoinInFlight = false; }
 }
 
 /** 只复位本地音频状态不发指令：切设备/卸载补发时停止指令已带目标 deviceId 发出，
  *  再调 audioStop 会把 /api/audio/stop 发到会话当前（新）设备。 */
 export function resetAudioLocal() {
+  audioEpoch++; // 作废在途启停/接管收尾（切设备、同步停、停采集时调用）
+  audioSharedAdopted = false;
   aacDecoder.reset();
   audioOn = false; audioOnAt = 0;
   setAudioUI();
@@ -76,8 +156,16 @@ export function resetAudioLocal() {
 }
 
 export async function audioStop() {
+  const epoch = ++audioEpoch;
+  audioLeftAt = Date.now(); // 主动停=真停全部，短宽限内不被竞态广播重接管
+  audioSharedAdopted = false;
   aacDecoder.reset();
+  audioOn = false; audioOnAt = 0;
+  setAudioUI();
+  setAudioHint('');
   try { await api('/api/audio/stop', { method: 'POST', body: JSON.stringify({ viewerId: window.__bbcastViewerId || '' }), headers: { 'Content-Type': 'application/json' } }); } catch (_) {}
+  // 在途切设备后新设备可能已接管音频：旧停止收尾不再写本地状态/UI。
+  if (epoch !== audioEpoch) return;
   audioOn = false; audioOnAt = 0;
   setAudioUI();
   setAudioHint('');
@@ -92,6 +180,9 @@ export function setupAudio(c) {
     if (!audioOn) { ensureAudio(); audioStart(); } else { audioStop(); }
   };
   if (s) s.onchange = () => { if (audioOn) { audioStop(); setTimeout(audioStart, 300); } };
+  // 自动接管无用户手势时 AudioContext 可能挂起：首次点击/按键恢复播放。
+  document.addEventListener('pointerdown', () => { if (audioOn) ensureAudio(); });
+  document.addEventListener('keydown', () => { if (audioOn) ensureAudio(); });
   setAudioUI();
   onLangChange(setAudioUI);
 }
@@ -99,6 +190,9 @@ export function setupAudio(c) {
 function playBuffer(buf) {
   const c = ensureAudio();
   if (!c) return;
+  // 自动接管被自动播放策略挂起时丢弃帧等首次手势恢复，避免挂起期间
+  // 按冻结的 currentTime 堆积排程、恢复瞬间爆音。
+  if (c.state !== 'running') return;
   const src = c.createBufferSource();
   src.buffer = buf;
   src.connect(c.destination);
@@ -122,7 +216,9 @@ const aacDecoder = createAacDecoder(ensureAudio, playBuffer);
 /** RTC audio DataChannel 载荷：flags bit0=1 为 AAC 裸帧，否则 PCM16LE。 */
 export function onAudioRtc(bytes, sampleRate, flags = 0) {
   if (!audioOn || !bytes || bytes.byteLength < 2) return;
-  if (flags & 1) { aacDecoder.push(bytes, sampleRate); return; }
+  // AAC 裸帧只有麦克风路径产生（内录恒 PCM）：共享接管且广播未带来源时，
+  // 据此把下拉同步到 mic；PCM 不反推（auto/internal/shell 无法区分）。
+  if (flags & 1) { if (audioSharedAdopted) applySharedAudioSource('mic'); aacDecoder.push(bytes, sampleRate); return; }
   const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
   playPcm(pcm, sampleRate);
 }
@@ -135,7 +231,7 @@ export function onAudioBinary(u8) {
   if (sr < 8000 || sr > 48000) return;
   const payload = u8.subarray(6);
   if (!payload.byteLength) return;
-  if (u8[1] & 1) { aacDecoder.push(payload.slice(), sr); return; }
+  if (u8[1] & 1) { if (audioSharedAdopted) applySharedAudioSource('mic'); aacDecoder.push(payload.slice(), sr); return; }
   if (payload.byteLength % 2) return;
   // subarray 的 byteOffset 可能不是 2 的倍数，复制一份再按 Int16 解析，避免对齐异常。
   const pcm = new Int16Array(payload.slice().buffer, 0, payload.byteLength / 2);

@@ -11,7 +11,7 @@ import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
 import { setupKeys } from '../features/keys.js';
-import { setupAudio, resetAudioLocal, isAudioOn, audioOnSince, onAudioBinary, onAudioRtc } from '../features/audio.js';
+import { setupAudio, resetAudioLocal, isAudioOn, audioOnSince, audioLeftShare, adoptSharedAudio, applySharedAudioSource, onAudioBinary, onAudioRtc } from '../features/audio.js';
 import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/volume.js';
 import { applyState, resetDiag, permOk, diagEvent } from '../features/diag.js';
 
@@ -41,6 +41,10 @@ let userLeftShare = false;  // 本页主动停止后不再自动接管同一路�
 let captureStartingAt = 0;  // 本页启动采集时刻，防 state 帧旧值误判已停
 let captureStartInFlight = false; // 本页启动请求在途：此间 mode 空广播可能是启动前的旧快照
 let lastShareAudio = false; // 上一帧 capture_share 的 audio，用于确认另一端真停音频
+let sharedAudioOn = false;  // 共享音频当前开/关（capture_share），自动接管与停同步以它为准
+let sharedAudioSource = ''; // 共享音频来源（广播 audioSource/actualSource，如后端提供）
+let suppressSharedAudio = false; // 本页刚真停后竞态复活的同一路音频不重接管，audio=false 后清位
+let captureSeq = 0; // 采集代次：启停/接管/切设备递增，停止在途时旧收尾凭此作废
 let rtcWasReady = false;
 let lastCaptureLogged = '';
 let transportMode = 'auto';
@@ -141,6 +145,29 @@ function setTransport(kind, detail) {
 
 // 设备 RTC 单会话：多浏览器共享时强制 WS 分发，否则视频只进一个浏览器的 DataChannel。
 function rtcWanted() { return transportMode !== 'ws' && sharedLiveBrowsers <= 1; }
+function sharedWs() { return sharedLiveBrowsers > 1; }
+
+// 立即切 WS 分发：先经 RTC ctl 告诉设备 video_route=ws 再关 PC（顺序反了
+// 设备可能继续把帧发进 DataChannel），随后 WS 请求关键帧恢复参考链。
+// 强制 RTC/仅 P2P 策略下多人共享同样走这里，WS 帧放行见 onMessage。
+function switchToWs(detail) {
+  if (rtc && rtc.isReady()) { try { rtc.sendControl({ type: 'video_route', route: 'ws' }); } catch (_) {} }
+  try { rtc?.close(); } catch (_) {}
+  rtcWasReady = false;
+  setTransport('ws', detail || D('xport_detail_manual_ws'));
+  if (state.livePlaying && !state.shotMode) { try { sendRaw('keyframe'); } catch (_) {} }
+}
+
+// 回到单人：恢复用户选定的传输策略（transportMode 已含 wsOnly 门控的
+// 生效值，用户偏好在 userTransportMode 不被共享覆盖）。ws 策略保持 WS，
+// auto/rtc/p2p 重新协商 RTC，徽标先回协商中而不是停在 WS。
+function restoreUserTransport() {
+  if (!state.livePlaying || state.shotMode) return;
+  if (!rtcWanted()) { switchToWs(); return; }
+  try { rtc?.start(); } catch (_) {}
+  setTransport('idle', D(transportMode === 'p2p' ? 'xport_detail_p2p_wait_direct'
+    : transportMode === 'rtc' ? 'xport_detail_rtc_negotiating' : 'xport_detail_negotiating'));
+}
 
 // 传输策略门控两个来源，任一判仅 WS 即禁用 auto/rtc/p2p：
 // 1) 服务端 RTC 全局开关（health/WS rtc_gate/state 的 rtcEnabled，离线也有效）；
@@ -186,11 +213,8 @@ function applyTransportMode() {
     setTransport('ws', D('xport_detail_shot_ws'));
     return;
   }
-  if (transportMode === 'ws' || sharedLiveBrowsers > 1) {
-    if (rtc && rtc.isReady()) rtc.sendControl({ type: 'video_route', route: 'ws' });
-    try { rtc?.close(); } catch (_) {}
-    setTransport('ws', D('xport_detail_manual_ws'));
-    try { sendRaw('keyframe'); } catch (_) {}
+  if (transportMode === 'ws' || sharedWs()) {
+    switchToWs();
     return;
   }
   if (!rtc) return;
@@ -385,8 +409,10 @@ function renderShotToggle() {
   el.classList.toggle('btn-outline-success', !state.shotMode);
 }
 /** 手动停止走普通请求并带目标设备；HTTP 失败/非 2xx 时退回 WS 通道（WS 绑定连接时的设备）。 */
-async function postStopOp(op) {
-  const deviceId = playingDeviceId || currentDeviceId();
+async function postStopOp(op, targetDeviceId) {
+  // 目标设备由停止入口锁定传入：停止在途切设备后 playingDeviceId 已清、
+  // currentDeviceId 已是新设备，再现算会把停止误发到新设备。
+  const deviceId = targetDeviceId || playingDeviceId || currentDeviceId();
   try {
     const r = await api('/api/device/op', {
       method: 'POST',
@@ -411,6 +437,7 @@ async function startShotMode() {
   if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
   if (state.livePlaying && !state.shotMode) { try { await stopLive(); } catch (_) {} }
   userLeftShare = false; captureStartingAt = Date.now();
+  const seq = ++captureSeq;
   resetScreen();
   let backend = 'a11y';
   const devId = currentDeviceId();
@@ -418,11 +445,11 @@ async function startShotMode() {
   try {
     const r = await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_start', args: { viewerId } }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) { $('#liveInfo').textContent = friendlyError(j.reason || ('HTTP ' + r.status)); renderShotToggle(); return; }
+    if (!r.ok || j.ok === false) { if (seq === captureSeq) { $('#liveInfo').textContent = friendlyError(j.reason || ('HTTP ' + r.status)); renderShotToggle(); } return; }
     if (j.data && j.data.status) backend = j.data.status;
-  } catch (e) { $('#liveInfo').textContent = t('live_shot_fail'); renderShotToggle(); return; }
+  } catch (e) { if (seq === captureSeq) { $('#liveInfo').textContent = t('live_shot_fail'); renderShotToggle(); } return; }
   finally { captureStartInFlight = false; }
-  if (devId !== currentDeviceId()) return; // 启动在途已切设备：旧采集靠租约过期，本地已清不装到新设备
+  if (seq !== captureSeq || devId !== currentDeviceId()) return; // 启动在途已切设备/已停：旧采集靠租约过期，本地已清不装到新设备
   state.shotMode = true; state.livePlaying = true; state.liveFrames = 0; state.liveShown = 0;
   playingDeviceId = devId;
   state.capture = backend;
@@ -437,16 +464,21 @@ async function startShotMode() {
   startFpsTimer();
   renderShotToggle();
   syncLiveControls();
+  followSharedAudio();
 }
 async function stopShotMode() {
+  const seq = ++captureSeq;
+  const targetDeviceId = playingDeviceId || currentDeviceId();
   userLeftShare = true;
   state.shotMode = false; state.livePlaying = false; state.capture = 'none';
   // 先关浏览器 RTC 再发停止指令：顺序反了设备先关 DataChannel，会误报“控制通道关闭”失败。
   // 自动回退截屏时 RTC 可能仍在（看屏固定 WS 但协商已启动），此前这里根本没关 RTC。
   try { rtc?.close(); } catch (_) {}
-  if (isAudioOn()) { resetAudioLocal(); await postStopOp('audio_stop'); }
+  if (isAudioOn()) { resetAudioLocal(); await postStopOp('audio_stop', targetDeviceId); }
+  if (seq !== captureSeq) { await postStopOp('screen_shot_stop', targetDeviceId); return; } // 在途切设备/重开：只停旧设备，不覆盖新状态
   renderCapture();
-  await postStopOp('screen_shot_stop');
+  await postStopOp('screen_shot_stop', targetDeviceId);
+  if (seq !== captureSeq) return;
   playingDeviceId = '';
   els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
@@ -466,6 +498,7 @@ async function startVirtual() {
   if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
   if (state.livePlaying && !state.virtualMode) { try { await stopLive(); } catch (_) {} }
   userLeftShare = false; captureStartingAt = Date.now();
+  const seq = ++captureSeq;
   state.virtualMode = true;
   playingDeviceId = currentDeviceId();
   const devId = playingDeviceId;
@@ -478,8 +511,8 @@ async function startVirtual() {
   resetScreen();
   rtcWasReady = false;
   window.__waitingFirstFrame = true;
-  setTransport(transportMode === 'ws' ? 'ws' : 'idle',
-    D(transportMode === 'ws' ? 'xport_detail_manual_ws'
+  setTransport((transportMode === 'ws' || sharedWs()) ? 'ws' : 'idle',
+    D((transportMode === 'ws' || sharedWs()) ? 'xport_detail_manual_ws'
       : transportMode === 'p2p' ? 'xport_detail_p2p_wait_answer'
       : transportMode === 'rtc' ? 'xport_detail_rtc_wait_answer' : 'xport_detail_negotiating'));
   els.img.hidden = true;
@@ -499,11 +532,13 @@ async function startVirtual() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) throw new Error((j.data && j.data.reason) || j.reason || ('HTTP ' + r.status));
-    if (devId !== currentDeviceId()) { state.virtualStarting = false; return; } // 切设备后旧虚拟屏靠租约过期
+    if (seq !== captureSeq || devId !== currentDeviceId()) { if (seq === captureSeq) state.virtualStarting = false; return; } // 切设备/已停后旧虚拟屏靠租约过期
     if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
+    else if (sharedWs()) switchToWs();
     state.virtualStarting = false;
     startFpsTimer();
     setVolumeEnabled(true);
+    followSharedAudio();
     $('#liveInfo').textContent = t('live_virtual_hint');
     rtcWasReady = false;
     burstKeyframes(2000);
@@ -519,11 +554,11 @@ async function startVirtual() {
         headers: { 'Content-Type': 'application/json' },
       });
     } catch (_) {}
+    if (seq !== captureSeq || devId !== currentDeviceId()) return; // 已切设备/已停：本地状态已清，不把失败提示装到新设备
     state.virtualStarting = false;
-    if (devId !== currentDeviceId()) return; // 已切设备：本地状态已清，不把失败提示装到新设备
     state.virtualMode = false;
     state.livePlaying = false;
-    if (isAudioOn()) { resetAudioLocal(); void postStopOp('audio_stop'); }
+    if (isAudioOn()) { resetAudioLocal(); void postStopOp('audio_stop', devId); }
     state.capture = 'none';
     try { rtc?.close(); } catch (_) {}
     setTransport('idle', '');
@@ -539,21 +574,30 @@ async function startVirtual() {
 }
 
 async function stopVirtual() {
+  const seq = ++captureSeq;
+  const targetDeviceId = playingDeviceId || currentDeviceId();
   userLeftShare = true;
+  state.virtualStarting = false;
   state.virtualMode = false;
   state.livePlaying = false;
   state.capture = 'none';
-  if (isAudioOn()) { resetAudioLocal(); await postStopOp('audio_stop'); }
+  if (isAudioOn()) { resetAudioLocal(); await postStopOp('audio_stop', targetDeviceId); }
+  if (seq !== captureSeq) { await postStopOp('screen_virtual_stop', targetDeviceId); return; } // 在途切设备/重开：只停旧设备
   state.virtualStopping = true;
   try { rtc?.close(); } catch (_) {} // 先关 RTC 再停虚拟屏，避免设备关通道误报失败
   renderCapture();
   renderVirtualToggle();
   try {
-    await postStopOp('screen_virtual_stop');
+    await postStopOp('screen_virtual_stop', targetDeviceId);
   } finally {
-    state.virtualStopping = false;
-    playingDeviceId = '';
+    // 代次已变（切设备/新一轮启停）时 virtualStopping/playingDeviceId
+    // 已归新状态所有，旧收尾不得清掉。
+    if (seq === captureSeq) {
+      state.virtualStopping = false;
+      playingDeviceId = '';
+    }
   }
+  if (seq !== captureSeq) return;
   clearTimeout(window.__nh);
   stopBurst();
   els.canvas.hidden = true;
@@ -578,6 +622,7 @@ async function startLive() {
   userLeftShare = false; captureStartingAt = Date.now();
   // 采集权限闸门：设备未授权屏幕采集时直接阻止，避免开了画面却一直黑屏
   if (permOk('screen') === false) { $('#liveInfo').textContent = t('live_need_screen'); return; }
+  const seq = ++captureSeq;
   state.livePlaying = true;
   playingDeviceId = currentDeviceId();
   state.liveFrames = 0;
@@ -587,8 +632,8 @@ async function startLive() {
   resetScreen();
   rtcWasReady = false;
   window.__waitingFirstFrame = true;
-  setTransport(transportMode === 'ws' ? 'ws' : 'idle',
-    D(transportMode === 'ws' ? 'xport_detail_manual_ws'
+  setTransport((transportMode === 'ws' || sharedWs()) ? 'ws' : 'idle',
+    D((transportMode === 'ws' || sharedWs()) ? 'xport_detail_manual_ws'
       : transportMode === 'p2p' ? 'xport_detail_p2p_wait_answer'
       : transportMode === 'rtc' ? 'xport_detail_rtc_wait_answer' : 'xport_detail_negotiating'));
   startFpsTimer();
@@ -601,7 +646,7 @@ async function startLive() {
   const devId = playingDeviceId;
   captureStartInFlight = true;
   const captureOk = await startScreenCapture().finally(() => { captureStartInFlight = false; });
-  if (devId !== currentDeviceId()) return; // 启动在途已切设备：旧采集靠租约过期，本地已清
+  if (seq !== captureSeq || devId !== currentDeviceId()) return; // 启动在途已切设备/已停：旧采集靠租约过期，本地已清
   if (!captureOk) {
     state.livePlaying = false;
     state.capture = 'none';
@@ -615,7 +660,9 @@ async function startLive() {
     return;
   }
   // 采集已在设备端就绪，再开始 RTC 协商；成功后自动把视频切到 DataChannel。
+  // 多人共享不协商 RTC，立即 WS 分发（强制 RTC/P2P 策略也不丢 WS 帧）。
   if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
+  else if (sharedWs()) switchToWs();
   burstKeyframes(2000);
   clearTimeout(window.__nh);
   window.__nh = setTimeout(() => {
@@ -624,17 +671,21 @@ async function startLive() {
   updateLiveToggle(true);
   setVolumeEnabled(true);
   syncLiveControls();
+  followSharedAudio();
 }
 
 async function stopLive() {
   if (state.virtualMode) { return stopVirtual(); }
+  const seq = ++captureSeq;
+  const targetDeviceId = playingDeviceId || currentDeviceId();
   userLeftShare = true;
   state.livePlaying = false; state.capture = 'none';
   try { rtc?.close(); } catch (_) {} // 先关 RTC 再发 screen_stop，避免设备关通道误报失败
   renderCapture();
   // 关闭实时画面时，麦克风/内置声音一并停止（音频仅在实时画面期间采集）
   if (isAudioOn()) resetAudioLocal(); // screen_stop 设备端连带停音频
-  await postStopOp('screen_stop');
+  await postStopOp('screen_stop', targetDeviceId);
+  if (seq !== captureSeq) return; // 停止在途切设备/重开：旧收尾不覆盖新设备播放态
   playingDeviceId = '';
   clearTimeout(window.__nh);
   stopBurst();
@@ -840,6 +891,20 @@ function joinShare() {
 setInterval(() => {
   if (state.livePlaying && !userLeftShare && playingDeviceId && playingDeviceId === currentDeviceId()) joinShare();
 }, 15000);
+// 音频自动接管：另一端开音频（或 B 打开时 A 已开）本页跟随开并同步来源；
+// 另一端停音频在 onCaptureShare 同步关。接管请求在途切设备/共享已停时
+// isCurrent 校验作废旧收尾。失败靠后续 capture_share 广播重试（audio.js
+// 内有重试节流），本页刚真停的同一路不重接管。
+function followSharedAudio() {
+  if (!sharedAudioOn || !state.livePlaying || userLeftShare || suppressSharedAudio) return;
+  if (isAudioOn()) { applySharedAudioSource(sharedAudioSource); return; }
+  if (audioLeftShare()) { suppressSharedAudio = true; return; }
+  const seq = captureSeq;
+  const devId = currentDeviceId();
+  void adoptSharedAudio(sharedAudioSource, () =>
+    seq === captureSeq && devId === currentDeviceId() && sharedAudioOn && state.livePlaying && !suppressSharedAudio)
+    .then(ok => { if (ok && seq === captureSeq) syncLiveControls(); });
+}
 function adoptSharedCapture(mode) {
   // mode: screen / shot / virtual
   const same = (mode === 'screen' && state.livePlaying && !state.shotMode && !state.virtualMode) ||
@@ -847,6 +912,7 @@ function adoptSharedCapture(mode) {
   if (same) return;
   if (userLeftShare || state.virtualStarting || state.virtualStopping) return;
   if (Date.now() - captureStartingAt < 3000 && state.livePlaying) return; // 本页刚启动，等自己结果
+  captureSeq++; // 接管新一路采集：此前停止/启动的旧收尾作废
   state.shotMode = mode === 'shot';
   state.virtualMode = mode === 'virtual';
   state.livePlaying = true;
@@ -858,13 +924,16 @@ function adoptSharedCapture(mode) {
   els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t(mode === 'shot' ? 'live_shot_connecting' : mode === 'virtual' ? 'live_virtual_connecting' : 'live_connecting');
   $('#liveInfo').textContent = t(mode === 'shot' ? 'live_shot_hint' : mode === 'virtual' ? 'live_virtual_hint' : 'live_connecting');
-  if (mode === 'shot' || sharedLiveBrowsers > 1) {
-    try { rtc?.close(); } catch (_) {}
-    setTransport('ws', D(mode === 'shot' ? 'xport_detail_shot_ws' : 'xport_detail_manual_ws'));
+  if (mode === 'shot') {
+    switchToWs(D('xport_detail_shot_ws'));
+  } else if (sharedWs()) {
+    switchToWs(); // 多人共享立即 WS 分发，强制 RTC/P2P 策略也不例外
   } else if (rtcWanted()) {
     try { rtc?.start(); } catch (_) {}
+    setTransport('idle', D(transportMode === 'p2p' ? 'xport_detail_p2p_wait_direct'
+      : transportMode === 'rtc' ? 'xport_detail_rtc_negotiating' : 'xport_detail_negotiating'));
   } else {
-    setTransport('ws', D('xport_detail_manual_ws'));
+    switchToWs();
   }
   renderCapture(); renderShotToggle(); renderVirtualToggle();
   updateLiveToggle(mode === 'screen');
@@ -874,16 +943,23 @@ function adoptSharedCapture(mode) {
   joinShare();
   burstKeyframes(2000);
   try { sendRaw('keyframe'); } catch (_) {}
+  followSharedAudio(); // B 打开接管画面时 A 已开音频：跟随开启并同步来源
 }
 function syncSharedStopped(force = false) {
   userLeftShare = false; // 全停后清位，下一路采集可重新接管；此标记从不挡同步停
   lastShareAudio = false;
-  if (!state.livePlaying && !state.shotMode && !state.virtualMode) { if (isAudioOn()) resetAudioLocal(); return; }
+  if (!state.livePlaying && !state.shotMode && !state.virtualMode) {
+    sharedAudioOn = false; sharedAudioSource = ''; suppressSharedAudio = false;
+    if (isAudioOn()) resetAudioLocal();
+    return;
+  }
   // 本页启动请求在途时 mode 空可能是启动前旧快照，且启动落地会再广播新模式；
   // 除此之外 capture_share 的 mode 空是真停广播，立即同步，不被启动宽限挡住。
   // state 帧路径（force=false）保留宽限，防设备旧帧误判刚启动的采集已停。
   if (state.virtualStarting || captureStartInFlight) return;
   if (!force && Date.now() - captureStartingAt < 3000) return;
+  sharedAudioOn = false; sharedAudioSource = ''; suppressSharedAudio = false;
+  captureSeq++; // 同步全停是终态：在途启停的旧收尾不得再覆盖
   state.livePlaying = false; state.shotMode = false; state.virtualMode = false;
   state.capture = 'none'; playingDeviceId = '';
   try { rtc?.close(); } catch (_) {}
@@ -899,24 +975,44 @@ function syncSharedStopped(force = false) {
 function onCaptureShare(m) {
   const before = sharedLiveBrowsers;
   sharedLiveBrowsers = Math.max(1, m.liveBrowsers || 1);
-  if (sharedLiveBrowsers > 1 && before <= 1 && state.livePlaying && !state.shotMode) {
-    // 第二个浏览器进来：设备 RTC 单会话，切回 WS 分发两边都有画面。
-    try { rtc?.close(); } catch (_) {}
-    setTransport('ws', D('xport_detail_manual_ws'));
-    try { sendRaw('keyframe'); } catch (_) {}
-  } else if (sharedLiveBrowsers <= 1 && before > 1 && state.livePlaying && !state.shotMode && rtcWanted()) {
-    try { rtc?.start(); } catch (_) {} // 回到单人恢复 RTC
+  if (m.mode && state.livePlaying && !state.shotMode) {
+    if (sharedWs() && (before <= 1 || (rtc && rtc.isReady()) || state.transport === 'rtc')) {
+      // 第二个浏览器进来：设备 RTC 单会话，立即切 WS 分发两边都有画面。
+      // 强制 RTC/仅 P2P 策略同样切，WS 帧在 onMessage 按共享放行不丢。
+      switchToWs();
+    } else if (!sharedWs() && before > 1) {
+      restoreUserTransport(); // 回单人恢复用户策略（auto/rtc/p2p 重协商，ws 保持）
+    }
   }
-  // 音频真停同步：另一端停音频后 audio=false，本页本地音频按钮/播放同步回未开启。
-  // 本页刚开音频时在途的旧广播 audio=false 不能误停：上一帧已确认 audio=true，
-  // 或开启已超过宽限，才认这次 false；被忽略的 false 保留待下轮广播确认。
-  if (m.audio) lastShareAudio = true;
-  else if (m.audio === false && isAudioOn()) {
-    if (lastShareAudio || Date.now() - audioOnSince() > 3000) { lastShareAudio = false; resetAudioLocal(); syncLiveControls(); }
-    else lastShareAudio = true;
-  } else if (m.audio === false) lastShareAudio = false;
+  // 音频开/来源/停同步。来源字段兼容 audioSource/actualSource/source，
+  // 后端未带时接管响应 actualSource 同步（见 audio.js adoptSharedAudio）。
+  const audioOnShare = m.audio === true || !!(m.audio && typeof m.audio === 'object' && m.audio.active);
+  const audioOffShare = m.audio === false || !!(m.audio && typeof m.audio === 'object' && !m.audio.active);
+  const src = m.audioSource || m.actualSource || m.source ||
+    (m.audio && typeof m.audio === 'object' ? (m.audio.source || m.audio.actualSource) : '') || '';
+  if (audioOnShare) {
+    lastShareAudio = true;
+    sharedAudioOn = true;
+    if (src) sharedAudioSource = src;
+    if (isAudioOn()) applySharedAudioSource(sharedAudioSource);
+  } else if (audioOffShare) {
+    // 另一端停音频后 audio=false，本页本地音频按钮/播放同步回未开启。
+    // 本页刚开音频时在途的旧广播 audio=false 不能误停：上一帧已确认
+    // audio=true，或开启已超过宽限，才认这次 false；被忽略的 false
+    // 保留待下轮广播确认，共享音频状态也不清。
+    if (isAudioOn() && !lastShareAudio && Date.now() - audioOnSince() <= 3000) {
+      lastShareAudio = true;
+    } else {
+      lastShareAudio = false;
+      sharedAudioOn = false; sharedAudioSource = ''; suppressSharedAudio = false;
+      if (isAudioOn()) { resetAudioLocal(); syncLiveControls(); }
+    }
+  }
   if (m.mode) adoptSharedCapture(m.mode);
   else syncSharedStopped(true);
+  // 已在播放时另一端开音频，或接管后共享音频已开：跟随开启。
+  // adoptSharedCapture 内已调用一次，这里覆盖已播放/同模式的广播。
+  if (audioOnShare) followSharedAudio();
 }
 
 // ---------- WebSocket 消息路由 ----------
@@ -929,10 +1025,11 @@ function onMessage(m) {
     const u8 = new Uint8Array(m);
     // 音频和视频共用一条 WSS：按帧头 kind 分派，音频不能交给视频解码器。
     if (u8[0] === 3) { onAudioBinary(u8); return; }
-    // 实时视频：强制 RTC / 仅 P2P 时不接受 WS 视频帧，避免“选了 RTC 实际还在走 WS”的假象。
-    // 看屏模式是例外：设备端截屏 JPEG 只走 WS，此时即使策略是 RTC 也必须接收，
-    // 否则页面会一直停在“正在截屏…”的黑屏占位。
-    if (!state.shotMode && (transportMode === 'rtc' || transportMode === 'p2p')) return;
+    // 实时视频：单人强制 RTC / 仅 P2P 时不接受 WS 视频帧，避免“选了 RTC
+    // 实际还在走 WS”的假象。两个例外必须接收：看屏模式设备端截屏 JPEG
+    // 只走 WS；多人共享强制 WS 分发（设备 RTC 单会话），此时丢 WS 帧
+    // 画面会直接黑屏，用户策略回单人后由 restoreUserTransport 恢复。
+    if (!state.shotMode && !sharedWs() && (transportMode === 'rtc' || transportMode === 'p2p')) return;
     onBinary(u8);
     return;
   }
@@ -957,7 +1054,7 @@ function onMessage(m) {
     const shareMode = state.capture === 'virtual' ? 'virtual'
       : state.capture === 'screen' ? 'screen'
       : (state.capture === 'adb' || state.capture === 'wireless_adb' || state.capture === 'a11y') ? 'shot' : '';
-    if (shareMode) adoptSharedCapture(shareMode);
+    if (shareMode) { adoptSharedCapture(shareMode); followSharedAudio(); }
     else if (!state.virtualStarting) syncSharedStopped();
     renderCapture();
     applyState(m);
@@ -982,13 +1079,17 @@ onDevicesChange(() => syncLiveControls());
 onDeviceChange(() => {
   // 切设备只本地停播放/清状态，不发 stop：停止是真停，会误停旧设备上其他
   // 浏览器正在看的采集；本页是唯一观看者也靠租约过期/服务端兜底停。
+  // 代次递增作废旧设备在途启停/接管收尾，旧收尾不得覆盖新设备状态；
+  // 新设备已有采集/音频由 capture_share 快照接管同步（画面+音频）。
+  captureSeq++;
   resetAudioLocal();
   lastShareAudio = false;
+  sharedAudioOn = false; sharedAudioSource = ''; suppressSharedAudio = false;
   playingDeviceId = '';
   resetDiag();
   sharedLiveBrowsers = 1; userLeftShare = false;
   state.sdk = 0; state.accessibilityOn = false; state.capture = 'none';
-  state.virtualMode = false; state.virtualStopping = false; state.shotMode = false; state.livePlaying = false;
+  state.virtualMode = false; state.virtualStarting = false; state.virtualStopping = false; state.shotMode = false; state.livePlaying = false;
   // 切设备重置 caps：旧设备 caps=ws 的强制仅 WS 不带到新设备；但服务端
   // RTC 全局开关不随设备重置——此前这里无条件放开全部选项，RTC 关闭时
   // 切设备后又能选 rtc。统一走 renderTransportGate：服务端关仍禁用，
@@ -1097,6 +1198,12 @@ rtc = createRtc({
   getIceServers: async () => {
     // caps=ws 或服务端 RTC 关闭：本地直接判 disabled，
     // 不请求 ICE 配置、更不让 rtc.js 回退第三方 STUN 建 PC。
+    if (sharedWs()) {
+      // 多人共享强制 WS：协商在途时第二个浏览器进来也不再建 PC。
+      const e = new Error('多人共享走 WS 分发');
+      e.rtcDisabled = true;
+      throw e;
+    }
     if (transportWsOnly()) {
       const e = new Error('RTC 已关闭（服务端开关/caps=ws）');
       e.rtcDisabled = true;
@@ -1120,6 +1227,7 @@ rtc = createRtc({
     return cfg;
   },
   onPath: path => {
+    if (sharedWs()) return; // 多人已切 WS，旧 RTC 路径回调不改徽标/不判失败
     const label = path === 'relay' ? 'WebRTC 中继（TURN）'
       : path === 'lan' ? 'WebRTC 局域网直连'
       : path === 'p2p' ? 'WebRTC 公网 P2P'
@@ -1139,6 +1247,13 @@ rtc = createRtc({
     if (state.transport === 'rtc') setTransport('rtc', D('xport_path_' + path));
   },
   onState: (up, reason) => {
+    if (sharedWs() && state.livePlaying && !state.shotMode) {
+      // 多人共享：RTC 就绪竞态也不接管画面，立即切 WS；RTC 失败也不报
+      // 失败徽标，WS 分发照常播放（强制 RTC/P2P 策略同理）。
+      if (up) switchToWs();
+      else setTransport('ws', D('xport_detail_manual_ws'));
+      return;
+    }
     if (up) {
       rtcWasReady = true;
       setTransport('rtc', D('xport_detail_rtc_connecting'));
@@ -1175,9 +1290,10 @@ ws = createSocket({
     // 重连后重新拉起设备采集；必须等采集就绪后再协商 RTC，避免设备端 close/start 并发。
     // 看屏/虚拟屏时 livePlaying 也为 true，但不能误发 screen_start 把设备切成屏幕采集：
     // 看屏设备端循环未停、帧随新 WS 继续到；虚拟屏只需重协商 RTC。
-    if (state.livePlaying && sharedLiveBrowsers > 1) {
+    if (state.livePlaying && sharedWs()) {
       joinShare(); // 共享中重连只登记观看者，不重启采集打断另一端
-      try { sendRaw('keyframe'); } catch (_) {}
+      if (!state.shotMode) switchToWs(); // 重连后仍多人：保持 WS 分发并要关键帧
+      else setTransport('ws', D('xport_detail_shot_ws'));
     } else if (state.livePlaying && !state.shotMode && !state.virtualMode) {
       void startScreenCapture().then(ok => {
         if (state.livePlaying && ok && rtcWanted()) { try { rtc?.start(); } catch (_) {} }

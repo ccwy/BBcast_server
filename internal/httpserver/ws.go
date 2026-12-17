@@ -189,15 +189,29 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 				continue
 			}
 			args := map[string]any{}
-			if src, ok := m["source"]; ok {
+			source := ""
+			if src, ok := m["source"].(string); ok && src != "" {
 				args["source"] = src
+				source = src
 			}
-			viewer, _ := m["viewerId"].(string)
+			viewerRaw, _ := m["viewerId"].(string)
+			viewer := validViewerID(viewerRaw)
+			// 多浏览器共享：音频已在采（含服务端录音占用）时 start 只
+			// 登记观看者接管，不重发 audio_start 重启麦克风打断另一端/
+			// 录音；join 已广播 capture_share（含 audioSource）。
+			if op == "start" && viewer != "" && s.captureAudioJoin(sess.TenantID, deviceID, viewer) {
+				continue
+			}
 			if op == "stop" {
+				// 录音中停监听只清观看者，不转发 audio_stop 打断录音。
+				if s.noteAudioListenerStop(sess.TenantID, deviceID, viewer) {
+					continue
+				}
 				s.captureLeave(sess.TenantID, deviceID, "audio_stop", viewer)
 			}
 			err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_" + op, "args": args})
-			s.noteCaptureOpViewer(sess.TenantID, deviceID, "audio_"+op, err == nil, true, nil, viewer)
+			// WS 火发无设备响应 actualSource，记录请求 source 进广播。
+			s.noteCaptureOpViewerSource(sess.TenantID, deviceID, "audio_"+op, err == nil, true, nil, viewer, source)
 		case "location":
 			op, _ := m["op"].(string)
 			if op != "start" && op != "stop" {

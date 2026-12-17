@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -174,38 +175,61 @@ func (s *Server) handleRecordingStart(w http.ResponseWriter, r *http.Request, se
 	if name == "" {
 		name = "服务端录音-" + time.Now().Format("20060102-150405")
 	}
-	// 先让设备开始采集麦克风；启动失败就不要留下空录音会话。
 	src := strings.TrimSpace(req.Source)
 	if src != "internal" && src != "mic" {
 		src = "mic"
 	}
-	res, code, reason := s.doRelay(r, sess, "audio_start", map[string]any{"source": src, "forceWs": true, "aac": false}, 10000)
-	if code != http.StatusOK {
-		writeErr(w, code, reason)
+	// 音频已在采（另一浏览器监听/实时画面音频）时复用同一路麦克风，
+	// 不重发 audio_start 重启采集打断监听；内录与现有麦克风来源不同，
+	// 不能静默冒充，明确冲突让用户先停监听再切来源。设备离线时
+	// captureAudioActive 已清残留状态，下面转发会明确报离线。
+	audioActive, _ := s.captureAudioActive(sess.TenantID, id)
+	actualSource := src // 本次拉起时以设备 actualSource 为准记录共享来源
+	if audioActive && src != "mic" {
+		writeErr(w, http.StatusConflict, "音频监听进行中，不能切换内录来源录音")
 		return
 	}
-	var startData map[string]any
-	_ = json.Unmarshal(res.Data, &startData)
-	if !res.OK || startData["started"] == false {
-		reason := ""
-		if v, ok := startData["reason"].(string); ok {
-			reason = v
+	if !audioActive {
+		// 先让设备开始采集麦克风；启动失败就不要留下空录音会话。
+		res, code, reason := s.doRelay(r, sess, "audio_start", map[string]any{"source": src, "forceWs": true, "aac": false}, 10000)
+		if code != http.StatusOK {
+			writeErr(w, code, reason)
+			return
 		}
-		if reason == "" {
-			reason = resultText(res)
+		var startData map[string]any
+		_ = json.Unmarshal(res.Data, &startData)
+		if !res.OK || startData["started"] == false {
+			reason := ""
+			if v, ok := startData["reason"].(string); ok {
+				reason = v
+			}
+			if reason == "" {
+				reason = resultText(res)
+			}
+			if reason == "" {
+				reason = "设备麦克风启动失败"
+			}
+			writeErr(w, http.StatusConflict, reason)
+			return
 		}
-		if reason == "" {
-			reason = "设备麦克风启动失败"
+		if v, ok := startData["actualSource"].(string); ok && v != "" {
+			actualSource = v
 		}
-		writeErr(w, http.StatusConflict, reason)
-		return
 	}
 	if err := s.Rec.Start(sess.TenantID, id, name); err != nil {
-		_, _, _ = s.doRelay(r, sess, "audio_stop", map[string]any{}, 5000)
+		if !audioActive {
+			// 本次刚拉起的麦克风随失败收尾；复用监听的音频不能停。
+			_, _, _ = s.doRelay(r, sess, "audio_stop", map[string]any{}, 5000)
+		}
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": mode, "name": name, "source": src})
+	// 进共享状态并广播 capture_share（audio=true/serverRecording=true、
+	// audioSource=实际来源）：另一浏览器打开录音页看到服务端录音中，
+	// 点监听 join 接管同一路麦克风不重发 audio_start；share state 的
+	// serverActive 仍读 Rec。复用监听音频时保留原 actualSource。
+	s.noteServerRecordingStart(sess.TenantID, id, actualSource)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": mode, "name": name, "source": src, "sharedAudio": audioActive})
 }
 
 func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -236,7 +260,10 @@ func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, ses
 				return
 			}
 			_, recName := s.deviceRecordingSnapshot(sess.TenantID, id)
-			startRelayFetchJobFor(fetchID, browserIdentityOf(sess), "rec_stop", id, recName)
+			if !startRelayFetchJobFor(fetchID, browserIdentityOf(sess), "rec_stop", id, recName) {
+				writeErr(w, http.StatusConflict, "传输任务 ID 冲突")
+				return
+			}
 			s.relayAsync(id, "rec_stop", map[string]any{}, 3600000,
 				func(ok bool, data map[string]any, reason string) {
 					finishRelayFetchJob(fetchID, ok, data, reason)
@@ -266,15 +293,29 @@ func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, ses
 		writeErr(w, http.StatusServiceUnavailable, "recording unavailable")
 		return
 	}
-	// 先让设备停采，避免 Stop 完成后还有音频帧写入已关闭的文件。
-	_, _, _ = s.doRelay(r, sess, "audio_stop", map[string]any{}, 5000)
+	// 先收尾录音会话再决定停不停麦克风：没有录音会话时直接冲突，
+	// 绝不下发 audio_stop 误杀另一浏览器的监听（旧顺序无条件先停采）。
+	// Rec.Stop 后音频帧不再写入录音文件，监听帧继续分发不受影响。
 	item, existed, err := s.Rec.Stop(sess.TenantID, id)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	if !existed {
 		writeErr(w, http.StatusConflict, "当前没有服务端录音")
+		return
+	}
+	// 清 serverRec 标记并广播；仍有监听观看者时保留 audio、不下发
+	// audio_stop，录音停止不杀监听状态。无观看者才停麦克风。
+	keepAudio := s.finishServerRecording(sess.TenantID, id)
+	if !keepAudio {
+		if _, code, reason := s.doRelay(r, sess, "audio_stop", map[string]any{}, 5000); code != http.StatusOK {
+			log.Printf("[录音] 服务端录音停止后下发 audio_stop 失败 device=%s code=%d reason=%s", id, code, reason)
+			if s.H != nil && s.H.IsOnline(id) {
+				// 设备还在线但停止未送达：恢复 audio 在采记录供共享
+				// 状态/兜底停止重试，不静默当作麦克风已停。
+				s.noteCaptureOpViewer(sess.TenantID, id, "audio_start", true, true, []byte(`{"started":true}`), "")
+			}
+		}
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "server", "item": s.viewRecording(item, s.deviceNames(sess))})

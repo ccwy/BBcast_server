@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -27,6 +28,11 @@ import (
 // talkLeaseTTL 对讲占用租约时长：前端对讲期间周期 POST on=true 续租
 // （间隔须明显小于 TTL），停止/关页发 on=false 立即释放。
 const talkLeaseTTL = 10 * time.Second
+
+// cameraStopRetryDelay 相机观看者已清/全过期但 camera_preview_stop
+// 下发失败（或主动停止转发失败）后的定时重试间隔：不靠前端轮询
+// share state 才重试，间隔明显大于下发超时（5s）不刷设备。
+const cameraStopRetryDelay = 15 * time.Second
 
 type cameraShareState struct {
 	tenant    string
@@ -68,15 +74,24 @@ type shareStateStore struct {
 	// sendCameraStop 相机观看者全过期时下发 camera_preview_stop；
 	// 默认走 hub.Request 等设备确认（同 capture guard sendStop），测试可替换。
 	sendCameraStop func(deviceID, facing string) error
+	// cameraTimers 相机观看者租约过期定时器（按设备一条）：到期主动
+	// 走 cameraShareSnapshot 停预览，不靠前端轮询 share state 触发；
+	// 观看者续租/启停时重设，无租约预览/已停时取消。
+	cameraTimers map[string]*time.Timer
+	// cameraLeaseTTL / cameraRetryDelay 默认 viewerLeaseTTL /
+	// cameraStopRetryDelay，测试可缩短验证定时器主动停与失败重试。
+	cameraLeaseTTL   time.Duration
+	cameraRetryDelay time.Duration
 }
 
 func (s *Server) share() *shareStateStore {
 	s.shareOnce.Do(func() {
 		s.shareState = &shareStateStore{
-			cameras:    make(map[string]*cameraShareState),
-			talks:      make(map[string]*talkLease),
-			deviceRecs: make(map[string]*deviceRecordingState),
-			now:        time.Now,
+			cameras:      make(map[string]*cameraShareState),
+			talks:        make(map[string]*talkLease),
+			deviceRecs:   make(map[string]*deviceRecordingState),
+			now:          time.Now,
+			cameraTimers: make(map[string]*time.Timer),
 		}
 		s.shareState.sendCameraStop = func(deviceID, facing string) error {
 			if s.H == nil {
@@ -106,6 +121,91 @@ func (st *shareStateStore) nowTime() time.Time {
 	return time.Now()
 }
 
+func (st *shareStateStore) cameraLeaseTTLValue() time.Duration {
+	if st.cameraLeaseTTL > 0 {
+		return st.cameraLeaseTTL
+	}
+	return viewerLeaseTTL
+}
+
+func (st *shareStateStore) cameraRetryDelayValue() time.Duration {
+	if st.cameraRetryDelay > 0 {
+		return st.cameraRetryDelay
+	}
+	return cameraStopRetryDelay
+}
+
+// cancelCameraTimerLocked 取消设备的相机租约定时器（调用方持 share 锁）。
+func (st *shareStateStore) cancelCameraTimerLocked(deviceID string) {
+	if t, ok := st.cameraTimers[deviceID]; ok {
+		t.Stop()
+		delete(st.cameraTimers, deviceID)
+	}
+}
+
+// refreshCameraTimerLocked 按当前相机状态重设定时器（调用方持 share 锁）：
+// 有观看者时在最早租约过期时触发；观看者已清/全过期但预览仍在
+// （主动停止转发失败、下发失败恢复）时按重试间隔触发；未预览或
+// 无 viewerId 旧前端开启（leasedViewers=false）不设定时器、不误停。
+func (s *Server) refreshCameraTimerLocked(st *shareStateStore, deviceID string) {
+	st.cancelCameraTimerLocked(deviceID)
+	cam := st.cameras[deviceID]
+	if cam == nil || !cam.preview || !cam.leasedViewers {
+		return
+	}
+	now := st.nowTime()
+	cam.pruneViewers(now)
+	delay := st.cameraRetryDelayValue()
+	if len(cam.viewers) > 0 {
+		var earliest time.Time
+		for _, expires := range cam.viewers {
+			if earliest.IsZero() || expires.Before(earliest) {
+				earliest = expires
+			}
+		}
+		delay = earliest.Sub(now)
+		if delay < 0 {
+			delay = 0
+		}
+		// 留一点余量，避免定时器在过期时刻前一瞬触发、prune 不掉又重设。
+		delay += 5 * time.Millisecond
+	}
+	if st.cameraTimers == nil {
+		st.cameraTimers = make(map[string]*time.Timer)
+	}
+	st.cameraTimers[deviceID] = time.AfterFunc(delay, func() { s.cameraTimerFire(deviceID) })
+}
+
+// cameraTimerFire 相机租约定时器触发：主动走 cameraShareSnapshot——
+// 观看者仍有未过期时只重设定时器，全过期/已清时下发
+// camera_preview_stop 真停预览，下发失败恢复并按重试间隔再试。
+// 浏览器全关/崩溃后不靠任何前端轮询 share state 也能停设备相机。
+func (s *Server) cameraTimerFire(deviceID string) {
+	st := s.share()
+	st.mu.Lock()
+	delete(st.cameraTimers, deviceID)
+	cam := st.cameras[deviceID]
+	if cam == nil {
+		st.mu.Unlock()
+		return
+	}
+	tenant := cam.tenant
+	st.mu.Unlock()
+	s.cameraShareSnapshot(tenant, deviceID)
+}
+
+// shareDropDevice 删除设备时清其共享状态与相机定时器：设备已吊销，
+// 定时器再触发也下发不了停止、失败重试会永久空转。
+func (s *Server) shareDropDevice(deviceID string) {
+	st := s.share()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.cancelCameraTimerLocked(deviceID)
+	delete(st.cameras, deviceID)
+	delete(st.talks, deviceID)
+	delete(st.deviceRecs, deviceID)
+}
+
 // ---- 相机预览观看者租约 ----
 
 // pruneViewers 清理相机观看者的过期租约（调用方持 share 锁）。
@@ -116,7 +216,7 @@ func (cam *cameraShareState) pruneViewers(now time.Time) {
 // cameraJoin 已在预览且朝向相同时登记/续租观看者并返回 joined=true，
 // 调用方直接回成功、不重复向设备下发 start（重复 start 会重启采集闪断画面）。
 // 前端观看期间周期以同朝向 preview on 调用即续租。计数前先 prune 过期租约；
-// 观看者全过期但预览尚未被 share state 兜底停时，续租仍可接管不重启。
+// 观看者全过期但预览尚未被定时器/share state 兜底停时，续租仍可接管不重启。
 func (s *Server) cameraJoin(tenant, deviceID, facing, viewer string) (joined bool, viewers int) {
 	if deviceID == "" || viewer == "" {
 		return false, 0
@@ -131,13 +231,16 @@ func (s *Server) cameraJoin(tenant, deviceID, facing, viewer string) (joined boo
 	now := st.nowTime()
 	cam.pruneViewers(now)
 	if !cam.preview || cam.facing != facing {
+		// prune 可能清掉最早租约：按剩余观看者重设定时器。
+		s.refreshCameraTimerLocked(st, deviceID)
 		return false, 0
 	}
 	if cam.viewers == nil {
 		cam.viewers = make(map[string]time.Time)
 	}
-	cam.viewers[viewer] = now.Add(viewerLeaseTTL)
+	cam.viewers[viewer] = now.Add(st.cameraLeaseTTLValue())
 	cam.leasedViewers = true
+	s.refreshCameraTimerLocked(st, deviceID)
 	return true, len(cam.viewers)
 }
 
@@ -145,8 +248,8 @@ func (s *Server) cameraJoin(tenant, deviceID, facing, viewer string) (joined boo
 // 不再按观看者引用计数拦截，调用方恒转发 stop，
 // 另一浏览器靠 share state 轮询同步 preview=false。切设备/pagehide 的
 // beacon stop 与主动停止后端无法区分，统一真停（与 captureLeave 一致）。
-// leasedViewers 置位：stop 转发失败时 preview 保留，share state 判定
-// 观看者为空可重试下发 camera_preview_stop，不留幽灵预览。
+// leasedViewers 置位：stop 转发失败时 preview 保留，定时器/share state
+// 判定观看者为空可重试下发 camera_preview_stop，不留幽灵预览。
 // viewer 参数保留签名兼容调用方，不再决定是否拦截。
 func (s *Server) cameraLeave(tenant, deviceID, viewer string) {
 	if deviceID == "" {
@@ -161,6 +264,9 @@ func (s *Server) cameraLeave(tenant, deviceID, viewer string) {
 	}
 	cam.viewers = nil
 	cam.leasedViewers = true
+	// 转发成功后 noteCameraPreview(off) 会取消；转发失败/迟迟未回时
+	// 定时器按重试间隔主动再下发 stop，不靠前端轮询。
+	s.refreshCameraTimerLocked(st, deviceID)
 }
 
 // noteCameraPreview 预览 start/stop 已在设备端成功后更新共享状态。
@@ -190,21 +296,24 @@ func (s *Server) noteCameraPreview(tenant, deviceID string, on bool, facing, vie
 			if cam.viewers == nil {
 				cam.viewers = make(map[string]time.Time)
 			}
-			cam.viewers[viewer] = now.Add(viewerLeaseTTL)
+			cam.viewers[viewer] = now.Add(st.cameraLeaseTTLValue())
 		}
+		s.refreshCameraTimerLocked(st, deviceID)
 		return
 	}
 	cam.preview = false
 	cam.viewers = nil
 	cam.leasedViewers = false
+	s.refreshCameraTimerLocked(st, deviceID)
 }
 
-// cameraShareSnapshot share state 的相机视图：计数前 prune 过期租约；
-// 观看者全过期（或主动停止转发失败后观看者已清）且 preview 仍在时，
-// 清理 preview 并下发 camera_preview_stop 兜底停，避免浏览器崩溃后
-// 设备相机残留。下发不持 share 锁（同 capture guard sendStop 先摘记录
-// 再下发）；下发失败恢复 preview+leasedViewers，保留可重试，下一次
-// share state 再试。下发期间有新的预览启停时不恢复、不覆盖新状态。
+// cameraShareSnapshot share state 的相机视图（相机租约定时器到期也走
+// 这里主动停）：计数前 prune 过期租约；观看者全过期（或主动停止转发
+// 失败后观看者已清）且 preview 仍在时，清理 preview 并下发
+// camera_preview_stop 兜底停，避免浏览器崩溃后设备相机残留。下发不持
+// share 锁（同 capture guard sendStop 先摘记录再下发）；下发失败恢复
+// preview+leasedViewers 并按重试间隔设定时器再试，share state 轮询
+// 也可提前重试。下发期间有新的预览启停时不恢复、不覆盖新状态。
 func (s *Server) cameraShareSnapshot(tenant, deviceID string) shareCameraView {
 	if deviceID == "" {
 		return shareCameraView{}
@@ -222,16 +331,19 @@ func (s *Server) cameraShareSnapshot(tenant, deviceID string) shareCameraView {
 			Preview: cam.preview, Recording: cam.recording,
 			Facing: cam.facing, Viewers: len(cam.viewers),
 		}
+		// 定时器提前触发但仍有观看者时按最早租约重设；已停/无租约取消。
+		s.refreshCameraTimerLocked(st, deviceID)
 		st.mu.Unlock()
 		return view
 	}
-	// 先摘掉预览记录再下发，避免并发 share state 重复下发。
+	// 先摘掉预览记录再下发，避免并发 share state/定时器重复下发。
 	facing := cam.facing
 	gen := cam.previewGen
 	cam.previewGen++
 	cam.preview = false
 	cam.viewers = nil
 	cam.leasedViewers = false
+	st.cancelCameraTimerLocked(deviceID)
 	send := st.sendCameraStop
 	st.mu.Unlock()
 
@@ -250,11 +362,16 @@ func (s *Server) cameraShareSnapshot(tenant, deviceID string) shareCameraView {
 	}
 	if err != nil && cam.previewGen == gen+1 && !cam.preview {
 		// 下发失败保留可重试：恢复预览标记，观看者仍为空，
-		// 下一次 share state 判定再次下发。
+		// 定时器按重试间隔再下发（share state 轮询也可提前重试）。
 		cam.preview = true
 		cam.leasedViewers = true
+		log.Printf("[采集共享] 设备 %s 相机观看者为空，下发 camera_preview_stop 失败：%v（将定时重试）", deviceID, err)
+	} else if err == nil && cam.previewGen == gen+1 {
+		log.Printf("[采集共享] 设备 %s 相机观看者为空，已下发 camera_preview_stop 停止预览", deviceID)
 	}
 	cam.pruneViewers(st.nowTime())
+	// 失败恢复后设定时重试；成功已停取消；下发期间新启停按新状态重设。
+	s.refreshCameraTimerLocked(st, deviceID)
 	return shareCameraView{
 		Preview: cam.preview, Recording: cam.recording,
 		Facing: cam.facing, Viewers: len(cam.viewers),
@@ -386,7 +503,8 @@ type shareRecordingView struct {
 
 type shareClientDownloadView struct {
 	ID string `json:"id"`
-	// Mine 本会话发起（可取消）；false 只看进度。会话哈希不下发。
+	// Mine 本会话发起；false 为同租户他人发起。客户端下载是服务端
+	// 下载，同租户任一浏览器都可取消，mine 只标发起者。会话哈希不下发。
 	Mine   bool   `json:"mine"`
 	Status string `json:"status"`
 	Stage  string `json:"stage"`
@@ -521,21 +639,16 @@ func listShareTransfers(identity browserIdentity) []shareTransferView {
 	}
 	relayProgressMu.Unlock()
 
-	// 抓取已接收字节读任务绑定的租约（与 transfer/progress 同口径，不串
-	// 同设备同 op 他人的最新任务）；未绑定（刚登记/旧记录）才退回 LatestTask。
+	// 抓取已接收字节只读任务精确绑定的租约（与 transfer/progress
+	// 同口径）；未绑定（刚登记未下发）received 恒 0，不退回
+	// LatestTask 串读同设备同 op 另一个浏览器的抓取进度。
 	// 粘贴是设备内复制、无租约，received 恒 0。锁外读租约避免锁序耦合。
 	for i := range list {
 		v := &list[i].view
-		if v.Kind == "paste" || v.DeviceID == "" || v.Op == "" {
+		if v.Kind == "paste" || v.DeviceID == "" || v.Op == "" || list[i].taskID == "" {
 			continue
 		}
-		task, found := mediaTask{}, false
-		if list[i].taskID != "" {
-			task, found = mediaLeases.Task(list[i].taskID)
-		} else {
-			task, found = mediaLeases.LatestTask(v.DeviceID, v.Op)
-		}
-		if found {
+		if task, found := mediaLeases.Task(list[i].taskID); found {
 			v.Received, v.Served = task.Received, task.Received
 			if task.Total > 0 {
 				v.Size = task.Total

@@ -35,6 +35,8 @@ func newCaptureTestServer(grace time.Duration) (*Server, *stopRecorder) {
 	g := s.capture()
 	g.grace = grace
 	g.sendStop = rec.send
+	// 采集记录默认视为设备在线（join 在线判定）；离线用例自行改 false。
+	g.online = func(string) bool { return true }
 	return s, rec
 }
 

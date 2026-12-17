@@ -2,6 +2,8 @@ package httpserver
 
 import (
 	"encoding/json"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,4 +132,197 @@ func TestCaptureShare_ViewerLeaseExpiryAndRenew(t *testing.T) {
 	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.Mode != "" || sh.Audio {
 		t.Fatalf("过期后停止应真停，实际 %+v", sh)
 	}
+}
+
+// join 查设备在线：设备离线时 mode/audio 是残留，captureJoin 清理后返回
+// 空快照、captureAudioJoin 返回 false（不恒成功）；服务端录音标记保留
+// （会话仍在服务端），录音收尾后才清。
+func TestCaptureShare_JoinOfflineClearsResidual(t *testing.T) {
+	s, _ := newCaptureTestServer(time.Second)
+	online := true
+	s.capture().online = func(string) bool { return online }
+
+	s.noteCaptureOpViewer("t1", "dev-a", "screen_start", true, true, nil, "viewer-a")
+	s.noteCaptureOpViewer("t1", "dev-a", "audio_start", true, true, []byte(`{"started":true}`), "viewer-a")
+	s.noteServerRecordingStart("t1", "dev-a")
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.Mode != "screen" || !sh.Audio || !sh.ServerRecording {
+		t.Fatalf("在线时应 mode/audio/serverRecording 齐全，实际 %+v", sh)
+	}
+
+	online = false
+	sh := s.captureJoin("t1", "dev-a", "viewer-b")
+	if sh.Mode != "" || sh.Audio || sh.Viewers != 0 || sh.AudioViewers != 0 {
+		t.Fatalf("离线 join 应清残留 mode/audio/观看者，实际 %+v", sh)
+	}
+	if !sh.ServerRecording {
+		t.Fatalf("离线清残留应保留服务端录音标记，实际 %+v", sh)
+	}
+	if s.captureAudioJoin("t1", "dev-a", "viewer-b") {
+		t.Fatal("离线时音频 join 不应恒成功")
+	}
+	if keep := s.finishServerRecording("t1", "dev-a"); keep {
+		t.Fatal("无监听观看者时录音收尾不应保留 audio")
+	}
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.ServerRecording || sh.Audio || sh.Mode != "" {
+		t.Fatalf("录音收尾后共享状态应全清，实际 %+v", sh)
+	}
+}
+
+// 服务端录音进共享状态：录音中监听 join 接管不重启、录音停保留监听
+// audio 状态；无监听时录音停清 audio；监听停止在录音中只清观看者。
+func TestCaptureShare_ServerRecordingSharedAudio(t *testing.T) {
+	s, _ := newCaptureTestServer(time.Second)
+
+	// 监听先开，录音加入同一路音频：观看者保留，广播带 serverRecording。
+	s.noteCaptureOpViewer("t1", "dev-a", "audio_start", true, true, []byte(`{"started":true}`), "viewer-a")
+	s.noteServerRecordingStart("t1", "dev-a")
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); !sh.Audio || !sh.ServerRecording || sh.AudioViewers != 1 {
+		t.Fatalf("录音开始应 audio/serverRecording=true 且保留监听者，实际 %+v", sh)
+	}
+	// 录音中另一浏览器监听 join 成功接管（不重发 audio_start 由调用方保证）。
+	if !s.captureAudioJoin("t1", "dev-a", "viewer-b") {
+		t.Fatal("录音中监听 join 应接管成功")
+	}
+	// 录音停：仍有监听观看者，audio 保留、只清录音标记。
+	if keep := s.finishServerRecording("t1", "dev-a"); !keep {
+		t.Fatal("有监听观看者时录音停应保留 audio")
+	}
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); !sh.Audio || sh.ServerRecording || sh.AudioViewers != 2 {
+		t.Fatalf("录音停不应杀监听状态，实际 %+v", sh)
+	}
+	s.noteCaptureOpViewer("t1", "dev-a", "audio_stop", true, true, nil, "viewer-a")
+
+	// 录音单独开、无监听：停录音清 audio。
+	s.noteServerRecordingStart("t1", "dev-a")
+	if keep := s.finishServerRecording("t1", "dev-a"); keep {
+		t.Fatal("无监听观看者时录音停不应保留 audio")
+	}
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.Audio || sh.ServerRecording {
+		t.Fatalf("无监听录音停后 audio/serverRecording 应为 false，实际 %+v", sh)
+	}
+
+	// 录音中停监听：只清观看者，audio/serverRec 保留，调用方据此不转发。
+	s.noteServerRecordingStart("t1", "dev-a")
+	if !s.captureAudioJoin("t1", "dev-a", "viewer-a") {
+		t.Fatal("录音中监听 join 应成功")
+	}
+	if !s.noteAudioListenerStop("t1", "dev-a", "viewer-a") {
+		t.Fatal("录音中停监听应返回 true 拦截 audio_stop 转发")
+	}
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); !sh.Audio || !sh.ServerRecording || sh.AudioViewers != 0 {
+		t.Fatalf("停监听不应打断录音状态，实际 %+v", sh)
+	}
+	// screen_stop 连带停音频但保留录音标记。
+	s.noteCaptureOpViewer("t1", "dev-a", "screen_start", true, true, nil, "viewer-a")
+	s.noteCaptureOpViewer("t1", "dev-a", "screen_stop", true, true, nil, "viewer-a")
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.Mode != "" || sh.Audio || !sh.ServerRecording {
+		t.Fatalf("screen_stop 应清 mode/audio 保留录音标记，实际 %+v", sh)
+	}
+	s.finishServerRecording("t1", "dev-a")
+	if s.noteAudioListenerStop("t1", "dev-a", "viewer-a") {
+		t.Fatal("无录音时停监听应返回 false 走原真停转发")
+	}
+}
+
+// 幽灵清理定时器：观看者租约过期后不靠轮询/join，定时器主动 prune 并
+// 广播计数；设备随后离线，周期检查清 mode/audio 残留。全过期不直接
+// 下发 screen_stop（既有语义）。
+func TestCaptureShare_LeaseTimerPrunesGhost(t *testing.T) {
+	s, rec := newCaptureTestServer(time.Second)
+	var online atomic.Bool
+	online.Store(true)
+	g := s.capture()
+	g.online = func(string) bool { return online.Load() }
+	g.leaseTTL = 30 * time.Millisecond
+
+	s.noteCaptureOpViewer("t1", "dev-a", "screen_start", true, true, nil, "viewer-a")
+	s.noteCaptureOpViewer("t1", "dev-a", "audio_start", true, true, []byte(`{"started":true}`), "viewer-a")
+
+	waitState := func(what string, ok func(*captureState) bool) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			g.mu.Lock()
+			st := g.states["dev-a"]
+			done := st != nil && ok(st)
+			g.mu.Unlock()
+			if done {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("等待租约定时器%s超时", what)
+	}
+	// 不调用 snapshot/join/share 轮询，只看内部状态被定时器 prune。
+	waitState("prune 过期观看者", func(st *captureState) bool {
+		return len(st.viewers) == 0 && len(st.audioViewers) == 0 && st.mode == "screen" && st.audio
+	})
+	if rec.count() != 0 {
+		t.Fatal("观看者全过期不应直接下发 screen_stop")
+	}
+	online.Store(false)
+	// 离线清残留后无其它活动，整条记录删除同样算清理完成。
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		g.mu.Lock()
+		st := g.states["dev-a"]
+		cleared := st == nil || (st.mode == "" && !st.audio)
+		g.mu.Unlock()
+		if cleared {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("等待租约定时器离线清残留超时")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// capture_share 广播带 audioSource：设备 actualSource 优先记录，
+// WS 请求 source 兜底，录音复用监听不覆盖、停监听保留、真停清空。
+func TestCaptureShare_AudioSourceBroadcast(t *testing.T) {
+	s, _ := newCaptureTestServer(time.Second)
+
+	s.noteCaptureOpViewerSource("t1", "dev-a", "audio_start", true, true,
+		[]byte(`{"started":true,"actualSource":"shell-output"}`), "viewer-a", "shell-mute")
+	if raw := string(s.captureShareSnapshot("t1", "dev-a")); !strings.Contains(raw, `"audioSource":"shell-output"`) {
+		t.Fatalf("广播应带 actualSource，实际 %s", raw)
+	}
+	if got := s.captureAudioSource("t1", "dev-a"); got != "shell-output" {
+		t.Fatalf("captureAudioSource 应为 shell-output，实际 %q", got)
+	}
+	// 录音复用监听音频：请求 source=mic 不覆盖已有 actualSource；
+	// 停监听保留来源，录音收尾无监听清 audio 与来源。
+	s.noteServerRecordingStart("t1", "dev-a", "mic")
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.AudioSource != "shell-output" || !sh.ServerRecording {
+		t.Fatalf("录音复用不应覆盖来源，实际 %+v", sh)
+	}
+	if !s.noteAudioListenerStop("t1", "dev-a", "viewer-a") {
+		t.Fatal("录音中停监听应拦截转发")
+	}
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.AudioSource != "shell-output" || !sh.Audio {
+		t.Fatalf("停监听应保留音频与来源，实际 %+v", sh)
+	}
+	if keep := s.finishServerRecording("t1", "dev-a"); keep {
+		t.Fatal("无监听观看者录音收尾不应保留 audio")
+	}
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.Audio || sh.AudioSource != "" {
+		t.Fatalf("录音收尾清 audio 后来源应清空，实际 %+v", sh)
+	}
+
+	// WS 火发无响应：记录请求 source；audio_stop 真停清空。
+	s.noteCaptureOpViewerSource("t1", "dev-a", "audio_start", true, true, nil, "viewer-a", "internal")
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.AudioSource != "internal" {
+		t.Fatalf("请求 source 应进广播，实际 %+v", sh)
+	}
+	s.noteCaptureOpViewer("t1", "dev-a", "audio_stop", true, true, nil, "viewer-a")
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.Audio || sh.AudioSource != "" {
+		t.Fatalf("audio_stop 后来源应清空，实际 %+v", sh)
+	}
+	// 录音单独拉起：记录录音 source。
+	s.noteServerRecordingStart("t1", "dev-a", "mic")
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.AudioSource != "mic" || !sh.ServerRecording {
+		t.Fatalf("录音单独拉起应记录来源 mic，实际 %+v", sh)
+	}
+	s.finishServerRecording("t1", "dev-a")
 }

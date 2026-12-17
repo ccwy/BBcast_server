@@ -679,9 +679,9 @@ func TestClientDownloadSpeedSamplingBaseline(t *testing.T) {
 	}
 }
 
-// 客户端下载共享只看进度：同租户异会话（同用户另一浏览器/不同用户）
-// 可见进度 mine=false、取消 ok=false 且任务继续；只有发起会话可取消；
-// 跨租户不可见（list/status）、不可取消。
+// 客户端下载是服务端下载：同租户异会话（同用户另一浏览器/不同用户）
+// 可见进度 mine=false 且任一端可取消；跨租户不可见（list/status）、不可取消。
+// 取消后状态落 canceled，迟到的 fail/done 不覆盖。
 func TestClientDownloadTenantIsolation(t *testing.T) {
 	cancelled := false
 	now := time.Now()
@@ -747,15 +747,45 @@ func TestClientDownloadTenantIsolation(t *testing.T) {
 		s.handleClientDownloadCancel(rec, httptest.NewRequest(http.MethodPost, "/api/client/download/cancel?id=dl-t1", nil), sess)
 		return strings.Contains(rec.Body.String(), `"ok":true`)
 	}
-	for _, sess := range []*auth.Session{otherTenant, sameUserOtherBrowser, sameTenantOtherUser} {
-		if cancel(sess) || cancelled {
-			t.Fatalf("非发起会话不应能取消: %+v", sess)
-		}
-		if j, _ := clientDownloadJobs.getFor("dl-t1", "t1"); j.Status != "downloading" {
-			t.Fatalf("他人取消失败后任务应继续下载，实际 %s", j.Status)
-		}
+	// 跨租户不能取消，任务继续。
+	if cancel(otherTenant) || cancelled {
+		t.Fatal("跨租户不应能取消")
 	}
-	if !cancel(initiator) || !cancelled {
-		t.Fatal("发起会话应能取消")
+	if j, _ := clientDownloadJobs.getFor("dl-t1", "t1"); j.Status != "downloading" {
+		t.Fatalf("跨租户取消失败后任务应继续下载，实际 %s", j.Status)
+	}
+	// 同用户另一浏览器（异会话）可取消：服务端下载任一端可取消。
+	if !cancel(sameUserOtherBrowser) || !cancelled {
+		t.Fatal("同租户异会话应能取消客户端下载")
+	}
+	if j, _ := clientDownloadJobs.getFor("dl-t1", "t1"); j.Status != "canceled" || j.Stage != "canceled" {
+		t.Fatalf("取消后状态应为 canceled，实际 %+v", j)
+	}
+	// 迟到的 fail/done 不得把 canceled 覆盖回 error/done。
+	clientDownloadJobs.fail("dl-t1", fmt.Errorf("context canceled"))
+	clientDownloadJobs.done("dl-t1", "bbcast.apk", 100)
+	if j, _ := clientDownloadJobs.getFor("dl-t1", "t1"); j.Status != "canceled" {
+		t.Fatalf("迟到完成回调不应覆盖 canceled，实际 %s", j.Status)
+	}
+	// 同租户不同用户也可取消另一任务；发起会话当然可取消自己的。
+	for id, sess := range map[string]*auth.Session{"dl-t1b": sameTenantOtherUser, "dl-t1c": initiator} {
+		cancelled = false
+		clientDownloadJobs.mu.Lock()
+		clientDownloadJobs.jobs[id] = &clientDownloadJob{
+			ID: id, Owner: "t1", SessionHash: browserIdentityOf(initiator).sessionHash,
+			Status: "downloading", Stage: "downloading", Started: now, Updated: now,
+			Cancel: func() { cancelled = true },
+		}
+		clientDownloadJobs.mu.Unlock()
+		t.Cleanup(func() {
+			clientDownloadJobs.mu.Lock()
+			delete(clientDownloadJobs.jobs, id)
+			clientDownloadJobs.mu.Unlock()
+		})
+		rec := httptest.NewRecorder()
+		s.handleClientDownloadCancel(rec, httptest.NewRequest(http.MethodPost, "/api/client/download/cancel?id="+id, nil), sess)
+		if !strings.Contains(rec.Body.String(), `"ok":true`) || !cancelled {
+			t.Fatalf("同租户 %s 应能取消 %s: %s", sess.UserID, id, rec.Body.String())
+		}
 	}
 }

@@ -1311,6 +1311,7 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 	dropNotifySettings(req.ID)
 	dropCertAck(req.ID)
 	s.captureDropDevice(req.ID)
+	s.shareDropDevice(req.ID)
 	s.dropStateWatch(req.ID)
 	leaseTasks := mediaLeases.DropDevice(req.ID)
 	chunks := dropMediaChunksForDevice(req.ID)
@@ -2149,19 +2150,33 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusNotFound, "no device")
 		return
 	}
+	viewer := validViewerID(req.ViewerID)
 	// 多浏览器共享接管：音频已在采且带 viewerId 登记观看者，不向设备重发
-	// audio_start（避免重启麦克风打断另一浏览器/录音），直接回已启动。
-	if op == "start" && req.ViewerID != "" && s.captureAudioJoin(sess.TenantID, deviceID, req.ViewerID) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true, "shared": true})
+	// audio_start（避免重启麦克风打断另一浏览器/录音），直接回已启动
+	// 并带当前来源（与 capture_share 广播 audioSource 同一份记录）。
+	if op == "start" && viewer != "" && s.captureAudioJoin(sess.TenantID, deviceID, viewer) {
+		out := map[string]any{"ok": true, "started": true, "shared": true}
+		if src := s.captureAudioSource(sess.TenantID, deviceID); src != "" {
+			out["actualSource"] = src
+		}
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	// 任一浏览器停音频都真停：清全部音频观看者后恒转发。
 	if op == "stop" {
-		s.captureLeave(sess.TenantID, deviceID, "audio_stop", req.ViewerID)
+		// 服务端录音进行中停监听：只清监听观看者并广播，不向设备转发
+		// audio_stop（会停麦克风打断录音），也不 note audio_stop 清
+		// audio 状态；录音继续，全部浏览器同步监听已停。
+		if s.noteAudioListenerStop(sess.TenantID, deviceID, viewer) {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "serverRecording": true})
+			return
+		}
+		// 任一浏览器停音频都真停：清全部音频观看者后恒转发。
+		s.captureLeave(sess.TenantID, deviceID, "audio_stop", viewer)
 	}
 	res, code, reason := s.relayTo(r, deviceID, "audio_"+op, args, relayTimeout)
-	// 记录采集状态供无观看者兜底停止（见 capture_guard.go）。
-	s.noteCaptureOpViewer(sess.TenantID, deviceID, "audio_"+op, code == http.StatusOK, res.OK, res.Data, req.ViewerID)
+	// 记录采集状态供无观看者兜底停止（见 capture_guard.go）；音频来源
+	// 以响应 actualSource 优先、请求 source 兜底记录进共享广播。
+	s.noteCaptureOpViewerSource(sess.TenantID, deviceID, "audio_"+op, code == http.StatusOK, res.OK, res.Data, viewer, req.Source)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return
@@ -2257,6 +2272,13 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 	leaveTarget := req.DeviceID
 	if leaveTarget == "" {
 		leaveTarget, _ = s.currentDeviceID(sess)
+	}
+	// beacon audio_stop 与 /api/audio/stop 同语义：服务端录音进行中
+	// 只清监听观看者，不转发 audio_stop 打断录音（跨租户目标
+	// noteAudioListenerStop 租户不符返回 false，仍走下面校验 404）。
+	if req.Op == "audio_stop" && s.noteAudioListenerStop(sess.TenantID, leaveTarget, viewer) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"serverRecording": true}})
+		return
 	}
 	s.captureLeave(sess.TenantID, leaveTarget, req.Op, viewer)
 	// ADB 授权要等用户在设备上点“允许”，无线配对还要等 mDNS 和 SPAKE2+；给网页请求留足时间
@@ -2539,7 +2561,10 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 	if len([]rune(name)) > 200 {
 		name = string([]rune(name)[:200])
 	}
-	startRelayFetchJobFor(fetchID, identity, "gallery_fetch", deviceID, name)
+	if !startRelayFetchJobFor(fetchID, identity, "gallery_fetch", deviceID, name) {
+		writeErr(w, http.StatusConflict, "传输任务 ID 冲突")
+		return
+	}
 	s.relayAsync(deviceID, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video, "volume": req.Volume}, 3600000,
 		func(ok bool, data map[string]any, reason string) {
 			finishRelayFetchJob(fetchID, ok, data, reason)
@@ -2650,7 +2675,10 @@ func (s *Server) handleFileFetch(w http.ResponseWriter, r *http.Request, sess *a
 		writeErr(w, http.StatusConflict, "device offline")
 		return
 	}
-	startRelayFetchJobFor(fetchID, browserIdentityOf(sess), "files_fetch", deviceID, filepath.Base(strings.TrimSpace(req.Path)))
+	if !startRelayFetchJobFor(fetchID, browserIdentityOf(sess), "files_fetch", deviceID, filepath.Base(strings.TrimSpace(req.Path))) {
+		writeErr(w, http.StatusConflict, "传输任务 ID 冲突")
+		return
+	}
 	s.relayAsync(deviceID, "files_fetch", map[string]any{"path": req.Path}, 3600000,
 		func(ok bool, data map[string]any, reason string) {
 			finishRelayFetchJob(fetchID, ok, data, reason)
@@ -2743,7 +2771,10 @@ func (s *Server) handleFilePaste(w http.ResponseWriter, r *http.Request, sess *a
 	if len(paths) > 1 {
 		pasteName = fmt.Sprintf("%s 等 %d 项", pasteName, len(paths))
 	}
-	startRelayFetchJobFor(jobID, browserIdentityOf(sess), "files_paste", deviceID, pasteName)
+	if !startRelayFetchJobFor(jobID, browserIdentityOf(sess), "files_paste", deviceID, pasteName) {
+		writeErr(w, http.StatusConflict, "传输任务 ID 冲突")
+		return
+	}
 	s.relayAsync(deviceID, "files_paste", map[string]any{
 		"mode": req.Mode, "paths": paths, "dest": req.Dest,
 	}, 3600000, func(ok bool, data map[string]any, reason string) {

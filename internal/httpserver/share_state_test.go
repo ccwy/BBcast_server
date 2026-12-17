@@ -151,8 +151,15 @@ func TestShareTalkMutexLease(t *testing.T) {
 
 // fakeShareDevice 注册一台假设备：记录收到的 op 并一律回成功。
 type fakeShareDevice struct {
-	mu  sync.Mutex
-	ops []string
+	mu   sync.Mutex
+	ops  []string
+	args []map[string]any // 与 ops 同序的指令参数（核对租约 taskID 绑定用）
+}
+
+func (f *fakeShareDevice) frames() ([]string, []map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ops...), append([]map[string]any(nil), f.args...)
 }
 
 func (f *fakeShareDevice) count(op string) int {
@@ -194,14 +201,16 @@ func startFakeShareDeviceID(t *testing.T, s *Server, deviceID string) *fakeShare
 	go func() {
 		for {
 			var frame struct {
-				ReqID string `json:"reqId"`
-				Op    string `json:"op"`
+				ReqID string         `json:"reqId"`
+				Op    string         `json:"op"`
+				Args  map[string]any `json:"args"`
 			}
 			if err := client.ReadJSON(&frame); err != nil {
 				return
 			}
 			f.mu.Lock()
 			f.ops = append(f.ops, frame.Op)
+			f.args = append(f.args, frame.Args)
 			f.mu.Unlock()
 			dc.Resolve(frame.ReqID, hub.Result{OK: true, Data: json.RawMessage(`{"started":true}`)})
 		}
@@ -362,8 +371,10 @@ func TestShareStateAggregation(t *testing.T) {
 	recordRelayUploadFor("up-share", identity, "art-share", 1000, "d1", "upload.bin")
 	addRelayServed("art-share", 300)
 
-	// gallery 租约已接收字节应反映到 transfers.received。
+	// gallery 租约已接收字节应反映到 transfers.received（精确绑定，
+	// 不靠 LatestTask 猜同设备同 op 最新任务）。
 	taskID, _, _ := mediaLeases.CreateTask("d1", "gallery_fetch")
+	bindRelayFetchTask("job-gallery", taskID)
 	mediaLeases.Progress(taskID, 123)
 	t.Cleanup(func() { mediaLeases.Cancel(taskID) })
 
@@ -593,10 +604,63 @@ func TestShareCameraViewerLeaseRenewAfterExpiry(t *testing.T) {
 	}
 }
 
+// 相机观看者过期定时器主动停预览：不轮询 share state，租约到期后
+// 定时器自己下发 camera_preview_stop；下发失败按重试间隔再试，
+// 成功后不再重复下发。无 viewerId 开启不设定时器、不误停。
+func TestShareCameraViewerLeaseTimerStopsPreview(t *testing.T) {
+	s, _, _ := shareTestServer(t)
+	st := s.share()
+	st.cameraLeaseTTL = 30 * time.Millisecond
+	st.cameraRetryDelay = 30 * time.Millisecond
+	sends := 0
+	var mu sync.Mutex
+	st.sendCameraStop = func(deviceID, facing string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		sends++
+		if sends == 1 {
+			return errors.New("device offline")
+		}
+		return nil
+	}
+	sendCount := func() int { mu.Lock(); defer mu.Unlock(); return sends }
+	previewOn := func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		cam := st.cameras["d1"]
+		return cam != nil && cam.preview
+	}
+
+	s.noteCameraPreview("t1", "d1", true, "back", "viewer-a")
+	// 不调用 getShareState/cameraShareSnapshot：只等定时器主动停+重试。
+	deadline := time.Now().Add(2 * time.Second)
+	for previewOn() || sendCount() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("定时器应主动停预览并失败重试: preview=%v sends=%d", previewOn(), sendCount())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if sendCount() != 2 {
+		t.Fatalf("停成功后不应重复下发，实际 sends=%d", sendCount())
+	}
+
+	// 无 viewerId 旧前端开启：无租约定时器，不误停。
+	s.noteCameraPreview("t1", "d1", true, "back", "")
+	time.Sleep(100 * time.Millisecond)
+	if !previewOn() || sendCount() != 2 {
+		t.Fatalf("无 viewerId 预览不应被定时器停: preview=%v sends=%d", previewOn(), sendCount())
+	}
+	s.noteCameraPreview("t1", "d1", false, "back", "")
+}
+
 // share state 音频计数前 prune 过期租约；采集观看者全过期不直接停设备，
 // audio 仍 active，续租 join 后计数恢复。
 func TestShareAudioViewerLeaseExpiryPruned(t *testing.T) {
 	s, _, sess := shareTestServer(t)
+	// captureAudioJoin 查设备在线：离线残留会被清掉不恒成功，
+	// 本测试验在线续租/prune，必须先注册在线设备。
+	startFakeShareDevice(t, s)
 	now := time.Now()
 	s.capture().now = func() time.Time { return now }
 

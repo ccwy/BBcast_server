@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,6 +32,17 @@ type captureState struct {
 	tenant string
 	mode   string // screen / shot / virtual，空表示只有音频
 	audio  bool
+	// serverRec 服务端录音占用同一路音频采集（见 api_recordings.go）：
+	// 录音开始即置位并令 audio=true 进共享状态/广播，监听 join 直接接管
+	// 不重启麦克风；录音停止只清本标记，有监听观看者时 audio 保留。
+	// 设备离线清 mode/audio 残留时保留本标记（录音会话仍在服务端打开，
+	// 只是麦克风已断），录音真正停止/上限自动停后由 finish/租约定时器清。
+	serverRec bool
+	// audioSource 当前音频来源（设备 actualSource 优先，如 mic/internal/
+	// shell-output；WS 火发无响应时记请求 source，服务端录音记录音
+	// source）：capture_share 广播 audioSource 供后打开浏览器同步
+	// 来源下拉。音频停/离线清残留时清空，未知来源不覆盖已有记录。
+	audioSource string
 	// viewers/audioViewers 多浏览器共享的观看者租约（前端 live 页实例 ID →
 	// 过期时间，见 capture_share.go viewerLeaseTTL）：只用于计数显示与幽灵
 	// 清理，不阻塞停止——任一浏览器点停止都真停并清全部观看者。
@@ -40,7 +52,7 @@ type captureState struct {
 	deferLogged bool
 }
 
-func (st *captureState) active() bool { return st.mode != "" || st.audio }
+func (st *captureState) active() bool { return st.mode != "" || st.audio || st.serverRec }
 
 func (st *captureState) describe() string {
 	label := map[string]string{"screen": "屏幕采集", "shot": "看屏", "virtual": "虚拟屏"}[st.mode]
@@ -49,6 +61,13 @@ func (st *captureState) describe() string {
 			label += "+音频"
 		} else {
 			label = "音频"
+		}
+	}
+	if st.serverRec {
+		if label != "" {
+			label += "+服务端录音"
+		} else {
+			label = "服务端录音"
 		}
 	}
 	return label
@@ -61,20 +80,30 @@ type captureGuard struct {
 	sendStop func(deviceID string) error
 	// now 观看者租约时钟；测试可替换推进过期。
 	now func() time.Time
+	// online 设备在线判定；默认查 hub，测试可替换。join 接管前必须查：
+	// 设备已离线时 mode/audio 是残留记录，不能恒报接管成功。
+	online func(deviceID string) bool
+	// leaseTTL 观看者租约时长；默认 viewerLeaseTTL，测试可缩短验证定时器。
+	leaseTTL time.Duration
 
 	mu     sync.Mutex
 	states map[string]*captureState
 	timers map[string]*time.Timer
+	// leaseTimers 观看者租约过期主动清理定时器（按设备一条，见
+	// capture_share.go refreshLeaseTimerLocked/leaseFire）：不靠前端轮询
+	// share state / capture_join 才 prune 幽灵观看者。
+	leaseTimers map[string]*time.Timer
 }
 
 func (s *Server) capture() *captureGuard {
 	s.captureOnce.Do(func() {
 		s.captureGuard = &captureGuard{
-			srv:    s,
-			grace:  captureStopGrace,
-			now:    time.Now,
-			states: make(map[string]*captureState),
-			timers: make(map[string]*time.Timer),
+			srv:         s,
+			grace:       captureStopGrace,
+			now:         time.Now,
+			states:      make(map[string]*captureState),
+			timers:      make(map[string]*time.Timer),
+			leaseTimers: make(map[string]*time.Timer),
 		}
 		s.captureGuard.sendStop = func(deviceID string) error {
 			_, err := s.H.Request(context.Background(), deviceID, "screen_stop", map[string]any{}, 5*time.Second)
@@ -97,9 +126,25 @@ func (s *Server) noteCaptureOp(tenant, deviceID, op string, delivered, ok bool, 
 	s.noteCaptureOpViewer(tenant, deviceID, op, delivered, ok, data, "")
 }
 
+// validAudioSource 归一化音频来源：超长/空白视为未知（不覆盖已有记录）。
+func validAudioSource(source string) string {
+	source = strings.TrimSpace(source)
+	if len(source) > 64 {
+		return ""
+	}
+	return source
+}
+
 // noteCaptureOpViewer 同 noteCaptureOp，另登记观看者并广播共享状态，
 // 让其他浏览器同步模式/开停（见 capture_share.go）。
 func (s *Server) noteCaptureOpViewer(tenant, deviceID, op string, delivered, ok bool, data json.RawMessage, viewer string) {
+	s.noteCaptureOpViewerSource(tenant, deviceID, op, delivered, ok, data, viewer, "")
+}
+
+// noteCaptureOpViewerSource 同 noteCaptureOpViewer，另记录音频来源
+// （audio_start 用：响应 data.actualSource 优先，source 为请求来源兜底，
+// WS 火发无设备响应时靠它）；广播 capture_share 带 audioSource。
+func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivered, ok bool, data json.RawMessage, viewer, source string) {
 	if deviceID == "" || !delivered {
 		return
 	}
@@ -131,7 +176,7 @@ func (s *Server) noteCaptureOpViewer(tenant, deviceID, op string, delivered, ok 
 			mode = "shot"
 		}
 		ensure().mode = mode
-		st.addViewer(viewer, false, g.nowTime())
+		st.addViewer(viewer, false, g.nowTime(), g.leaseTTLValue())
 		g.cancelTimerLocked(deviceID) // 新采集已开启，旧的待停兜底作废
 	case "audio_start":
 		if !ok {
@@ -139,16 +184,38 @@ func (s *Server) noteCaptureOpViewer(tenant, deviceID, op string, delivered, ok 
 		}
 		// 设备端 audio_start 失败时 ok 仍为 true、started=false，不能误记在采。
 		var d struct {
-			Started *bool `json:"started"`
+			Started      *bool  `json:"started"`
+			ActualSource string `json:"actualSource"`
+			Source       string `json:"source"`
 		}
 		if json.Unmarshal(data, &d) == nil && d.Started != nil && !*d.Started {
 			return
 		}
 		ensure().audio = true
-		st.addViewer(viewer, true, g.nowTime())
+		// 实际来源优先于请求来源（auto/shell 会回退到实际生效模式）；
+		// 两者都未知时保留已有记录（录音停失败恢复在采记录等场景）。
+		if src := validAudioSource(d.ActualSource); src != "" {
+			st.audioSource = src
+		} else if src := validAudioSource(d.Source); src != "" {
+			st.audioSource = src
+		} else if src := validAudioSource(source); src != "" {
+			st.audioSource = src
+		}
+		st.addViewer(viewer, true, g.nowTime(), g.leaseTTLValue())
 		g.cancelTimerLocked(deviceID)
 	case "screen_stop":
-		delete(g.states, deviceID)
+		// 设备端 screen_stop 连带停音频：mode/audio 清空；服务端录音会话
+		// 仍打开时保留 serverRec 标记（共享状态仍显示录音中、录音停止
+		// 接口据此收尾），不能整条记录删掉让录音状态凭空消失。
+		if st != nil && st.serverRec {
+			st.mode = ""
+			st.audio = false
+			st.audioSource = ""
+			st.viewers = nil
+			st.audioViewers = nil
+		} else {
+			delete(g.states, deviceID)
+		}
 		g.cancelTimerLocked(deviceID)
 	case "screen_shot_stop":
 		if st != nil && st.mode == "shot" {
@@ -162,6 +229,11 @@ func (s *Server) noteCaptureOpViewer(tenant, deviceID, op string, delivered, ok 
 	case "audio_stop":
 		if st != nil {
 			st.audio = false
+			st.audioSource = ""
+			st.audioViewers = nil
+			// serverRec 保留：监听停止转发到设备会停麦克风，但录音会话
+			// 本身未停，共享状态不能把录音也报成已停（转发拦截见
+			// noteAudioListenerStop，调用方配合后本分支不会在录音中走到）。
 		}
 	default:
 		return
@@ -170,6 +242,7 @@ func (s *Server) noteCaptureOpViewer(tenant, deviceID, op string, delivered, ok 
 		delete(g.states, deviceID)
 		g.cancelTimerLocked(deviceID)
 	}
+	g.refreshLeaseTimerLocked(deviceID)
 }
 
 // browserGone 浏览器 WS 断开后调用：该设备已无观看者且采集仍在跑时，
@@ -209,12 +282,54 @@ func (s *Server) captureDropDevice(deviceID string) {
 	g.mu.Lock()
 	delete(g.states, deviceID)
 	g.cancelTimerLocked(deviceID)
+	g.cancelLeaseTimerLocked(deviceID)
 	g.mu.Unlock()
 }
 
 func (g *captureGuard) armTimerLocked(deviceID string) {
 	g.cancelTimerLocked(deviceID)
+	if g.timers == nil {
+		g.timers = make(map[string]*time.Timer)
+	}
 	g.timers[deviceID] = time.AfterFunc(g.grace, func() { g.fire(deviceID) })
+}
+
+// leaseTTLValue 观看者租约时长（未注入时用默认值）。
+func (g *captureGuard) leaseTTLValue() time.Duration {
+	if g.leaseTTL > 0 {
+		return g.leaseTTL
+	}
+	return viewerLeaseTTL
+}
+
+// deviceOnline 设备当前是否在线（join 接管/录音复用音频前判定残留状态）。
+func (g *captureGuard) deviceOnline(deviceID string) bool {
+	if g.online != nil {
+		return g.online(deviceID)
+	}
+	return g.srv != nil && g.srv.H != nil && g.srv.H.IsOnline(deviceID)
+}
+
+// clearOfflineCaptureLocked 设备已离线：mode/audio/观看者都是残留记录，
+// 清掉并取消兜底停止定时器（停止指令下发不了，设备重连后也不能误停
+// 新采集）；serverRec 保留（录音会话仍在服务端，见 captureState 注释），
+// 无其它活动时整条记录删除。调用方持 guard 锁，返回是否清掉了残留。
+func (g *captureGuard) clearOfflineCaptureLocked(deviceID string, st *captureState) bool {
+	if st == nil || (!st.active() && len(st.viewers) == 0 && len(st.audioViewers) == 0) {
+		return false
+	}
+	changed := st.mode != "" || st.audio || len(st.viewers) > 0 || len(st.audioViewers) > 0
+	st.mode = ""
+	st.audio = false
+	st.audioSource = ""
+	st.viewers = nil
+	st.audioViewers = nil
+	g.cancelTimerLocked(deviceID)
+	if !st.active() {
+		delete(g.states, deviceID)
+	}
+	g.refreshLeaseTimerLocked(deviceID)
+	return changed
 }
 
 func (g *captureGuard) cancelTimerLocked(deviceID string) {
@@ -249,15 +364,22 @@ func (g *captureGuard) fire(deviceID string) {
 	}
 	// 先摘掉记录再下发，避免与新的 start/stop 记录竞态重复下发。
 	delete(g.states, deviceID)
+	g.cancelLeaseTimerLocked(deviceID)
 	desc := st.describe()
 	g.mu.Unlock()
 
 	if err := g.sendStop(deviceID); err != nil {
 		log.Printf("[采集兜底] 设备 %s 无观看者，下发 screen_stop 失败：%v（采集可能仍在运行）", deviceID, err)
-		// 下发失败保留记录，下次观看者断开时再兜底重试，不静默当作已停。
+		// 下发失败保留记录并在宽限期后自动重试（观看者断开事件可能已
+		// 在下发窗口内发生、不会再来一次），不静默当作已停；期间有
+		// 观看者连回则不重试，设备离线残留由租约定时器清理并取消重试。
 		g.mu.Lock()
 		if _, exists := g.states[deviceID]; !exists {
 			g.states[deviceID] = st
+			g.refreshLeaseTimerLocked(deviceID)
+			if g.srv == nil || g.srv.H == nil || g.srv.H.BrowserCount(st.tenant, deviceID) == 0 {
+				g.armTimerLocked(deviceID)
+			}
 		}
 		g.mu.Unlock()
 		return

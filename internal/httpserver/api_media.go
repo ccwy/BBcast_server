@@ -813,17 +813,28 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 	}
 	art := store.Artifact{ID: store.NewID(), TenantID: sess.TenantID, SHA256: sha, Size: size, Name: name, CreatedAt: time.Now(), CreatedBy: sess.UserID}
 	if err := s.St.CreateArtifact(art); err != nil {
+		// 制品元数据没登记上：清掉刚存的内容文件（同内容被其它制品
+		// 引用时保留），不留无主文件。
+		if !s.St.ArtifactSHAReferenced(sha, art.ID) {
+			s.Art.Remove(sha)
+		}
 		writeErr(w, http.StatusInternalServerError, "登记文件失败")
 		return
 	}
 	deviceID, devOK := s.currentDeviceID(sess)
-	// 登记中转进度：设备经 /dl/ 下载的字节数前端可按 uploadId 轮询（服务端→设备段速度/进度）；
-	// deviceId/name 供共享状态列表让另一个浏览器看到该传输。
-	recordRelayUploadFor(uploadID, identity, art.ID, size, deviceID, name)
 	cleanup := func() {
 		if a, found := s.St.DeleteArtifact(art.ID); found && !s.St.ArtifactSHAReferenced(a.SHA256, a.ID) {
 			s.Art.Remove(a.SHA256)
 		}
+	}
+	// 登记中转进度：设备经 /dl/ 下载的字节数前端可按 uploadId 轮询（服务端→设备段速度/进度）；
+	// deviceId/name 供共享状态列表让另一个浏览器看到该传输。撞 ID
+	// （另一浏览器/同会话进行中同 uploadId）拒绝登记：清掉本次刚建的
+	// 制品回 409，不下发、不 finishRelayUpload 碰原任务状态。
+	if !recordRelayUploadFor(uploadID, identity, art.ID, size, deviceID, name) {
+		cleanup()
+		writeErr(w, http.StatusConflict, "传输任务 ID 冲突")
+		return
 	}
 	if !devOK || !s.H.IsOnline(deviceID) {
 		finishRelayUpload(uploadID, false, "device offline")

@@ -1140,10 +1140,10 @@ func (w *clientDownloadProgressWriter) Write(b []byte) (int, error) {
 
 type clientDownloadJob struct {
 	ID string
-	// Owner 发起者租户：同租户不同用户/浏览器共享可见进度，
-	// 跨租户不可见。SessionHash 为发起会话 sess.Token 的 sha256
-	// （勿存明文、勿下发）：只有发起会话能取消，mine 按它判定；
-	// 旧无会话记录为空、谁都不能取消。
+	// Owner 发起者租户：同租户不同用户/浏览器共享可见进度且任一端
+	// 可取消（客户端下载是服务端下载，不绑发起浏览器），跨租户
+	// 不可见不可取消。SessionHash 为发起会话 sess.Token 的 sha256
+	// （勿存明文、勿下发）：只用于 mine 标发起者，不决定取消权。
 	Owner       string
 	SessionHash string
 	Status      string // downloading | done | error | canceled
@@ -1185,8 +1185,8 @@ func newClientDownloadJobID() string {
 }
 
 // clientDownloadOwner 由会话生成任务 owner：只取 tenant。
-// 客户端下载是租户级共享进度（同租户不同用户/浏览器只看进度），
-// 取消绑发起会话（SessionHash）；跨租户不可见不可取消不可查。
+// 客户端下载是租户级共享任务（同租户不同用户/浏览器看进度且
+// 任一端可取消）；跨租户不可见不可取消不可查。
 func clientDownloadOwner(sess *auth.Session) string {
 	if sess == nil {
 		return ""
@@ -1194,7 +1194,7 @@ func clientDownloadOwner(sess *auth.Session) string {
 	return sess.TenantID
 }
 
-// mine 是否本会话发起（前端 mine 标记与取消权）。
+// mine 是否本会话发起（前端 mine 标记；取消权按同租户，不看 mine）。
 func (j clientDownloadJob) mine(sess *auth.Session) bool {
 	return browserIdentityOf(sess).mine(j.Owner, j.SessionHash)
 }
@@ -1274,7 +1274,8 @@ func (s *clientDownloadJobStore) setName(id, name string) {
 func (s *clientDownloadJobStore) done(id, name string, size int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if j := s.jobs[id]; j != nil {
+	// 只从 downloading 迁移：已取消不被迟到的完成覆盖回 done。
+	if j := s.jobs[id]; j != nil && j.Status == "downloading" {
 		j.Status, j.Stage, j.Name, j.Size, j.Speed = "done", "done", name, size, 0
 		// Read/Total 为各文件聚合，Size 为全部包合计。
 		if j.Total <= 0 {
@@ -1296,7 +1297,9 @@ func (s *clientDownloadJobStore) done(id, name string, size int64) {
 func (s *clientDownloadJobStore) fail(id string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if j := s.jobs[id]; j != nil {
+	// 只从 downloading 迁移：取消后下载 goroutine 返回的 context
+	// 错误不得把 canceled 覆盖回 error。
+	if j := s.jobs[id]; j != nil && j.Status == "downloading" {
 		j.Status, j.Stage, j.Error, j.Speed = "error", "error", err.Error(), 0
 		j.Updated = time.Now()
 	}
@@ -1310,13 +1313,15 @@ func (s *clientDownloadJobStore) setCancel(id string, cancel context.CancelFunc)
 	}
 }
 
-// cancelFor 取消正在进行的下载任务；成功返回 true。仅发起会话可取消：
-// 同租户他人只看进度、取消返回 false 且不触发任务取消；跨租户与不存在同等对待。
+// cancelFor 取消正在进行的下载任务；成功返回 true。同租户任一
+// 浏览器/用户可取消（服务端下载，不绑发起浏览器）；跨租户与
+// 不存在同等对待，返回 false 且不触发任务取消。
 func (s *clientDownloadJobStore) cancelFor(id string, sess *auth.Session) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j := s.jobs[id]
-	if j == nil || j.Status != "downloading" || !j.mine(sess) {
+	if j == nil || j.Status != "downloading" ||
+		sess == nil || sess.TenantID == "" || j.Owner != sess.TenantID {
 		return false
 	}
 	if j.Cancel != nil {
@@ -1373,7 +1378,7 @@ func (s *clientDownloadJobStore) listActiveFor(owner string) []clientDownloadJob
 }
 
 // startClientDownloadJob 启动后台下载并立刻返回任务 ID；页面轮询 status 获取进度和速度。
-// sess 决定任务 owner（租户）与发起会话：同租户共享看进度、仅发起会话可取消，
+// sess 决定任务 owner（租户）与发起会话：同租户共享看进度且任一端可取消，
 // 跨租户不可见不可取消。
 func (s *Server) startClientDownloadJob(raw string, sess *auth.Session) (string, bool) {
 	job := clientDownloadJobs.create(clientDownloadOwner(sess), browserIdentityOf(sess).sessionHash)
@@ -1462,8 +1467,8 @@ func (s *Server) handleClientDownloadStatus(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-// handleClientDownloadCancel 取消正在进行的下载任务：仅发起会话可取消，
-// 同租户他人 ok=false 且任务继续。
+// handleClientDownloadCancel 取消正在进行的下载任务：同租户任一端
+// 可取消，跨租户 ok=false 且任务继续。
 func (s *Server) handleClientDownloadCancel(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
