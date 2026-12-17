@@ -1,7 +1,7 @@
 // 文件管理页：浏览设备目录、下载/预览文件、上传浏览器文件到当前目录（多文件、分片上传、进度条）
 import { $, esc, fmtSize, fmtDateTime, fmtSpeed, fmtDuration, createSpeedTracker } from '../core/dom.js';
 import { api } from '../core/auth.js';
-import { onDeviceChange, onDevicesChange, deviceOnline, deviceNoticeKey } from '../core/devices.js';
+import { onDeviceChange, onDevicesChange, deviceOnline, deviceNoticeKey, devState, currentDeviceId } from '../core/devices.js';
 import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
@@ -163,6 +163,108 @@ function queueTransfer(fn) {
   return run;
 }
 
+// ---------- 多浏览器共享传输状态 ----------
+// 2 秒轮询 /api/share/state：他人（或本用户在别的浏览器/本页之外）发起的进行中
+// 传输在消息区单独节点显示进度+取消，不写 #filesMsg，不干扰本页自身传输 UI；
+// 本页发起的传输登记 id 排除（会话内保留，服务端终态条目滞留也不重复显示），
+// 本页传输进行中（ownTransferBusy/pasting）共享区隐藏，完成后再显示/刷新。
+let ownTransferBusy = 0;
+const ownTransferKeys = new Set();
+let sharePrevKeys = new Set();
+let shareLastActive = [];
+let sharePollBusy = false;
+let shareRefreshPending = false;
+let filesLoading = false;
+const shareCancelling = new Set();
+const shareKey = tr => (tr.kind || '') + ':' + (tr.id || '');
+const SHARE_LABEL_KEYS = {
+  fetch: 'download', upload: 'files_uploading', paste: 'files_paste', gallery: 'gallery_downloading',
+};
+function shareBox() {
+  let box = $('#filesShareTransfers');
+  if (!box) {
+    box = document.createElement('span');
+    box.id = 'filesShareTransfers';
+    box.className = 'small text-secondary d-inline-flex flex-wrap align-items-center gap-2';
+    const anchor = $('#filesMsg');
+    if (anchor) anchor.after(box);
+  }
+  return box;
+}
+function renderShareTransfers(list) {
+  const box = shareBox();
+  if (!box) return;
+  box.replaceChildren();
+  if (!list.length || ownTransferBusy > 0 || pasting) { box.hidden = true; return; }
+  box.hidden = false;
+  for (const tr of list) {
+    const row = document.createElement('span');
+    row.className = 'd-inline-flex align-items-center gap-1';
+    const received = Number(tr.received || 0), served = Number(tr.served || 0), size = Number(tr.size || 0);
+    // upload 看服务端→设备已发字节（还没开始发时退到已收字节）；fetch/gallery 看已接收。
+    let loaded = tr.kind === 'upload' ? (served || received) : Math.max(received, served);
+    if (tr.kind === 'fetch' || tr.kind === 'gallery') loaded = received;
+    let text = t(SHARE_LABEL_KEYS[tr.kind] || 'loading');
+    if (tr.name) text += ': ' + tr.name;
+    if (tr.deviceId && tr.deviceId !== currentDeviceId()) {
+      const dev = devState.list.find(d => d.id === tr.deviceId);
+      text += ' (' + (dev ? (dev.name || dev.id.slice(0, 8)) : tr.deviceId.slice(0, 8)) + ')';
+    }
+    if (size > 0) text += ' · ' + fmtSize(Math.min(loaded, size)) + ' / ' + fmtSize(size) +
+      ' · ' + Math.min(100, Math.floor(loaded * 100 / size)) + '%';
+    else if (loaded > 0) text += ' · ' + fmtSize(loaded);
+    const label = document.createElement('span');
+    label.textContent = text;
+    label.title = text;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm btn-outline-danger py-0';
+    btn.textContent = t('cancel');
+    btn.disabled = shareCancelling.has(shareKey(tr));
+    btn.onclick = async () => {
+      const key = shareKey(tr);
+      if (shareCancelling.has(key)) return;
+      shareCancelling.add(key);
+      btn.disabled = true;
+      try {
+        // gallery 传输 kind=gallery，其余 fetch/upload/paste 原样传。
+        const d = await postData('/api/files/transfer/cancel', { kind: tr.kind, id: tr.id });
+        // paste 设备端无法真正取消时服务端回 note 明示，不能让用户以为已停掉。
+        if (d && d.note) msg(d.note);
+      } catch (e) {
+        msg(friendlyError(e));
+      } finally {
+        shareCancelling.delete(key);
+        pollShareTransfers();
+      }
+    };
+    row.append(label, btn);
+    box.appendChild(row);
+  }
+}
+async function pollShareTransfers() {
+  if (sharePollBusy) return;
+  sharePollBusy = true;
+  try {
+    let data;
+    try { data = await getData('/api/share/state'); } catch (_) { return; }
+    const all = data && Array.isArray(data.transfers) ? data.transfers : [];
+    const active = all.filter(tr => tr && tr.id && tr.kind &&
+      !['done', 'error', 'canceled', 'cancelled', 'failed'].includes(tr.state) &&
+      !ownTransferKeys.has(shareKey(tr)));
+    const keys = new Set(active.map(shareKey));
+    // 上一轮还在、本轮消失 = 已完成（或被取消）：刷新列表。
+    if ([...sharePrevKeys].some(k => !keys.has(k))) shareRefreshPending = true;
+    sharePrevKeys = keys;
+    shareLastActive = active;
+    renderShareTransfers(active);
+    if (shareRefreshPending && !ownTransferBusy && !pasting && !filesLoading) {
+      shareRefreshPending = false;
+      await load(cur, { preserve: true });
+    }
+  } finally { sharePollBusy = false; }
+}
+
 function parentOf(p) {
   if (!p || p === '/') return '';
   return p.replace(/\/+$/, '').replace(/\/[^/]+$/, '') || '/';
@@ -276,16 +378,22 @@ function render() {
   syncFilesBatch();
 }
 
-async function load(path) {
-  msg(t('loading'));
+async function load(path, opts) {
+  // preserve：共享传输完成后的后台刷新，保留当前消息与勾选，不打扰正在看的页面。
+  const preserve = !!(opts && opts.preserve);
+  const prevSelected = preserve ? new Set(filesSelected) : null;
+  if (!preserve) msg(t('loading'));
+  filesLoading = true;
   try {
     const d = await getData('/api/files', { path: path || '', limit: parseInt(($('#filesLimit')||{}).value || '200', 10) });
     cur = d.path || path || '';
     items = d.items || [];
     filesSelected.clear();
+    if (preserve) items.forEach(it => { if (prevSelected.has(it.path)) filesSelected.add(it.path); });
     renderCrumb();
     render();
-    msg(d.truncated ? t('files_truncated', d.total, items.length) : '');
+    if (d.truncated) msg(t('files_truncated', d.total, items.length));
+    else if (!preserve) msg('');
     syncPermButtons();
     renderPermNotice();
   } catch (e) {
@@ -298,7 +406,7 @@ async function load(path) {
     permNoticeText = f === t('files_perm_tip') ? f : permNoticeText;
     renderCrumb();
     syncPermButtons();
-  }
+  } finally { filesLoading = false; }
 }
 
 // 设备文件抓取到服务端的是临时文件（media/tmp/）：下载/预览完成主动删，服务端定时清理兜底
@@ -312,7 +420,9 @@ function deleteTemp(id) {
 
 async function download(it) {
   if (guardPerm()) return;
-  return queueTransfer(async () => {
+  ownTransferBusy++;
+  try {
+    return await queueTransfer(async () => {
     const ctl = new AbortController();
     const cancelBtn = $('#filesCancelTransfer');
     if (cancelBtn) {
@@ -328,13 +438,15 @@ async function download(it) {
     } finally {
       if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.onclick = null; }
     }
-  });
+    });
+  } finally { ownTransferBusy--; pollShareTransfers(); }
 }
 
 // 中转抓取（设备→服务端）：请求只登记任务立即返回，轮询 state 收尾。
 // 旧实现请求阻塞等抓取完成，大文件会被反代超时断回 504（文件其实已到服务端）。
 async function fetchRelayFile(path, signal, onReceived) {
   const fetchId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  ownTransferKeys.add('fetch:' + fetchId);
   await postData('/api/files/fetch', { path, id: fetchId }, signal);
   for (;;) {
     throwIfCancelled(signal);
@@ -416,6 +528,7 @@ async function downloadRelay(it, signal) {
 async function preview(it, kind) {
   if (guardPerm()) return;
   // 预览需服务端临时文件做流式播放/拖动，走服务端中转。
+  ownTransferBusy++;
   msg(t('loading'));
   try {
     const d = await fetchRelayFile(it.path);
@@ -423,7 +536,7 @@ async function preview(it, kind) {
     msg('');
   } catch (e) {
     msg(friendlyError(e));
-  }
+  } finally { ownTransferBusy--; pollShareTransfers(); }
 }
 
 async function renameItem(it) {
@@ -480,6 +593,7 @@ async function pasteClipboard() {
   try {
     // 异步任务+轮询收尾（同文件抓取）：复制大文件/目录不阻塞请求被反代 504。
     const jobId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    ownTransferKeys.add('paste:' + jobId);
     await postData('/api/files/paste', { id: jobId, mode, paths, dest: cur || '/' });
     let result = null;
     for (;;) {
@@ -509,6 +623,7 @@ async function pasteClipboard() {
   } finally {
     pasting = false;
     syncClipboardButtons();
+    pollShareTransfers();
   }
 }
 
@@ -565,6 +680,7 @@ async function uploadOne(file, dir, onProgress, signal) {
 
 async function uploadOneRelay(file, dir, onLegProgress, signal) {
   const uploadId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  ownTransferKeys.add('upload:' + uploadId);
   // 第二段 服务端→设备：最后一片只登记任务立即返回（阻塞等设备下载会被反代
   // 超时断回 504，文件其实已写入），轮询服务端已发字节与最终 state 收尾。
   let devicePhase = false;
@@ -699,6 +815,7 @@ function showUploadModal() {
     const files = input.files ? [...input.files].filter(f => f.size > 0) : [];
     if (!files.length) { msg(t('files_choose')); return; }
     uploading = true;
+    ownTransferBusy++;
     uploadCtl = new AbortController();
     ok.disabled = true;
     cancel.disabled = false;
@@ -780,6 +897,8 @@ function showUploadModal() {
         refresh(0, 0);
       } catch (e) {
         uploading = false;
+        ownTransferBusy--;
+        pollShareTransfers();
         uploadCtl = null;
         ok.disabled = false;
         cancel.disabled = false;
@@ -803,6 +922,8 @@ function showUploadModal() {
     close();
     await load(cur);
     msg(t('files_upload_ok'));
+    ownTransferBusy--;
+    pollShareTransfers();
   };
 
   cancel.onclick = () => { if (uploading && uploadCtl) { cancel.disabled = true; uploadCtl.abort(); } else if (!uploading) close(); };
@@ -833,7 +954,7 @@ $('#filesCopy').onclick = () => startClipboard('copy', items.filter(x => filesSe
 $('#filesMove').onclick = () => startClipboard('move', items.filter(x => filesSelected.has(x.path)));
 $('#filesPaste').onclick = pasteClipboard;
 $('#filesPasteCancel').onclick = cancelClipboard;
-onLangChange(() => { permNoticeText = ''; renderCrumb(); render(); renderPermNotice(); syncClipboardButtons(); });
+onLangChange(() => { permNoticeText = ''; renderCrumb(); render(); renderPermNotice(); syncClipboardButtons(); renderShareTransfers(shareLastActive); });
 let lastOnline = null;
 onDevicesChange(() => {
   const online = deviceOnline();
@@ -847,4 +968,6 @@ await initI18n();
 syncPermButtons();
 refreshPermTip();
 setInterval(refreshPermTip, 5000);
+pollShareTransfers();
+setInterval(pollShareTransfers, 2000);
 await load('');

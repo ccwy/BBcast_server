@@ -24,6 +24,8 @@ import (
 type relayUploadProgress struct {
 	owner      string
 	artifactID string
+	deviceID   string // 目标设备（共享状态列表用）
+	name       string // 文件名（共享状态列表用）
 	size       int64
 	served     int64
 	cancelled  bool
@@ -36,13 +38,18 @@ type relayUploadProgress struct {
 	updated time.Time
 }
 
-// relayFetchJob files_fetch 异步任务（设备→服务端段同理不阻塞 HTTP 请求）。
+// relayFetchJob 设备指令异步任务（设备→服务端段同理不阻塞 HTTP 请求）：
+// files_fetch/gallery_fetch/files_paste/rec_stop 共用一张表，op 区分来源。
 type relayFetchJob struct {
-	owner   string
-	state   string // active/done/error
-	reason  string
-	data    map[string]any
-	updated time.Time
+	owner     string
+	op        string // gallery_fetch / files_fetch / files_paste / rec_stop
+	deviceID  string
+	name      string // 文件名/录音名（共享状态列表用，未知为空）
+	state     string // active/done/error/canceled
+	reason    string
+	data      map[string]any
+	cancelled bool // 粘贴取消标记：设备端无法停，只标记不再收尾覆盖
+	updated   time.Time
 }
 
 var relayFetchJobs = map[string]*relayFetchJob{}
@@ -83,7 +90,7 @@ func expireRelayProgressLocked(now time.Time) {
 
 // recordRelayUpload 浏览器分片收完、制品登记后调用：之后设备下载该制品的字节数
 // 可按 uploadId 查询。owner 与上传绑定一致，只有上传者本人能查。
-func recordRelayUpload(uploadID, owner, artifactID string, size int64) {
+func recordRelayUpload(uploadID, owner, artifactID string, size int64, deviceID, name string) {
 	if uploadID == "" || artifactID == "" {
 		return
 	}
@@ -95,7 +102,8 @@ func recordRelayUpload(uploadID, owner, artifactID string, size int64) {
 		delete(relayProgressByArt, old.artifactID)
 	}
 	relayProgressByUpload[uploadID] = &relayUploadProgress{
-		owner: owner, artifactID: artifactID, size: size, state: "active", updated: now,
+		owner: owner, artifactID: artifactID, deviceID: deviceID, name: name,
+		size: size, state: "active", updated: now,
 	}
 	relayProgressByArt[artifactID] = uploadID
 }
@@ -116,7 +124,7 @@ func finishRelayUpload(uploadID string, ok bool, reason string) {
 	}
 }
 
-func startRelayFetchJob(id, owner string) {
+func startRelayFetchJob(id, owner, op, deviceID, name string) {
 	now := time.Now()
 	relayProgressMu.Lock()
 	defer relayProgressMu.Unlock()
@@ -125,13 +133,16 @@ func startRelayFetchJob(id, owner string) {
 			delete(relayFetchJobs, k)
 		}
 	}
-	relayFetchJobs[id] = &relayFetchJob{owner: owner, state: "active", updated: now}
+	relayFetchJobs[id] = &relayFetchJob{
+		owner: owner, op: op, deviceID: deviceID, name: name,
+		state: "active", updated: now,
+	}
 }
 
 func finishRelayFetchJob(id string, ok bool, data map[string]any, reason string) {
 	relayProgressMu.Lock()
 	defer relayProgressMu.Unlock()
-	if j, found := relayFetchJobs[id]; found {
+	if j, found := relayFetchJobs[id]; found && !j.cancelled {
 		if ok {
 			j.state = "done"
 			j.data = data
@@ -325,11 +336,55 @@ func relayCancelled(artifactID string) bool {
 	return ok && p.cancelled
 }
 
+// cancelRelayFetchLease 撤销某设备某抓取动作的最新租约任务并删已收分片，
+// 设备下一片收到 410 后停止上传。fetch/gallery 共用。
+func (s *Server) cancelRelayFetchLease(deviceID, op string) bool {
+	if deviceID == "" {
+		return false
+	}
+	task, found := mediaLeases.LatestTask(deviceID, op)
+	if !found {
+		return false
+	}
+	if path := mediaLeases.Cancel(task.ID); path != "" {
+		_ = os.Remove(path)
+	}
+	mediaChunkMu.Lock()
+	for id, up := range mediaChunks {
+		if up.taskID == task.ID {
+			deleteMediaChunkLocked(id)
+		}
+	}
+	mediaChunkMu.Unlock()
+	return true
+}
+
+// cancelRelayPasteJob 标记粘贴任务取消（仅发起者本人、进行中）：设备端
+// 复制/移动没有取消指令、无法真正停掉，只标记任务不再出现在共享列表、
+// 完成回调不覆盖取消状态；调用方必须在响应里明示设备端可能继续执行。
+func cancelRelayPasteJob(id, owner string) bool {
+	relayProgressMu.Lock()
+	defer relayProgressMu.Unlock()
+	j, ok := relayFetchJobs[id]
+	if !ok || j.owner != owner || j.op != "files_paste" || j.state != "active" {
+		return false
+	}
+	j.cancelled = true
+	j.state = "canceled"
+	j.reason = "已取消（设备端可能继续执行）"
+	j.updated = time.Now()
+	return true
+}
+
 // handleFilesTransferCancel 浏览器取消文件管理中转传输，真正停掉并清理临时数据：
 //   - kind=upload&id=<uploadId>：分片阶段删服务端 spool（内存/临时文件）；
 //     已进入服务端→设备段则标记取消切断 /dl/ 流并删中转制品，设备删临时文件；
 //   - kind=fetch：撤销当前设备 files_fetch 租约任务并删已收分片，
-//     设备下一片收到 410 后停止上传。
+//     设备下一片收到 410 后停止上传；
+//   - kind=gallery[&id=<fetchId>]：同 fetch，撤销 gallery_fetch 租约；
+//     带 id 时先校验任务归属/op，不误撤他人的抓取；
+//   - kind=paste&id=<jobId>：设备端复制/移动无法取消，只标记任务取消，
+//     响应 deviceStopped=false + note 明示设备端可能继续执行。
 func (s *Server) handleFilesTransferCancel(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -344,6 +399,7 @@ func (s *Server) handleFilesTransferCancel(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	cancelled := false
+	data := map[string]any{}
 	switch req.Kind {
 	case "upload":
 		uploadID := strings.TrimSpace(req.ID)
@@ -362,25 +418,50 @@ func (s *Server) handleFilesTransferCancel(w http.ResponseWriter, r *http.Reques
 				}
 			}
 		}
-	case "fetch":
-		if deviceID, ok := s.currentDeviceID(sess); ok {
-			if task, found := mediaLeases.LatestTask(deviceID, "files_fetch"); found {
-				if path := mediaLeases.Cancel(task.ID); path != "" {
-					_ = os.Remove(path)
-				}
-				mediaChunkMu.Lock()
-				for id, up := range mediaChunks {
-					if up.taskID == task.ID {
-						deleteMediaChunkLocked(id)
-					}
-				}
-				mediaChunkMu.Unlock()
-				cancelled = true
+	case "fetch", "gallery":
+		// 带 id（共享列表取消）时按任务记录的 op/device 撤销对应租约：
+		// kind=fetch 可能是 files_fetch 或 rec_stop，不能误撤另一种；
+		// 先校验任务归属，他人任务不撤。不带 id（本页取消）按当前设备
+		// 最新同类租约撤销，与原 fetch 行为一致。
+		defaultOp := "files_fetch"
+		if req.Kind == "gallery" {
+			defaultOp = "gallery_fetch"
+		}
+		if id := strings.TrimSpace(req.ID); id != "" {
+			owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
+			relayProgressMu.Lock()
+			j, found := relayFetchJobs[id]
+			valid := found && j.owner == owner &&
+				((req.Kind == "gallery" && j.op == "gallery_fetch") ||
+					(req.Kind == "fetch" && (j.op == "files_fetch" || j.op == "rec_stop")))
+			var jobOp, jobDevice string
+			if valid {
+				jobOp, jobDevice = j.op, j.deviceID
 			}
+			relayProgressMu.Unlock()
+			if !valid {
+				break
+			}
+			if jobDevice == "" {
+				jobDevice, _ = s.currentDeviceID(sess)
+			}
+			cancelled = s.cancelRelayFetchLease(jobDevice, jobOp)
+			break
+		}
+		deviceID, _ := s.currentDeviceID(sess)
+		cancelled = s.cancelRelayFetchLease(deviceID, defaultOp)
+	case "paste":
+		owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
+		cancelled = cancelRelayPasteJob(strings.TrimSpace(req.ID), owner)
+		if cancelled {
+			// 明示：只是服务端任务记录取消，设备端复制/移动无法停、可能继续完成。
+			data["deviceStopped"] = false
+			data["note"] = "设备端复制/移动无法取消，已取消任务记录，设备端可能继续执行"
 		}
 	default:
 		writeErr(w, http.StatusUnprocessableEntity, "bad kind")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"cancelled": cancelled}})
+	data["cancelled"] = cancelled
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data})
 }

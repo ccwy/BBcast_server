@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1320,6 +1321,30 @@ func (s *clientDownloadJobStore) get(id string) (clientDownloadJob, bool) {
 		}
 	}
 	return out, true
+}
+
+// listActive 返回全部进行中的下载任务快照（按开始时间排序），
+// 供共享状态接口让另一个浏览器也能看到进度；已结束任务不列。
+func (s *clientDownloadJobStore) listActive() []clientDownloadJob {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]clientDownloadJob, 0, len(s.jobs))
+	for _, j := range s.jobs {
+		if j.Status != "downloading" {
+			continue
+		}
+		cp := *j
+		cp.Files = append([]clientDownloadFileProgress(nil), j.Files...)
+		cp.Cancel = nil
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, k int) bool {
+		if !out[i].Started.Equal(out[k].Started) {
+			return out[i].Started.Before(out[k].Started)
+		}
+		return out[i].ID < out[k].ID
+	})
+	return out
 }
 
 // startClientDownloadJob 启动后台下载并立刻返回任务 ID；页面轮询 status 获取进度和速度。

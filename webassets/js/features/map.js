@@ -61,12 +61,21 @@ export function initLocationFeature(deps) {
   loadTracks();
   refreshLocPermTip();
   // 轨迹采样在服务端，这里只是刷新列表/当前查看的轨迹线。
-  pollTimer = setInterval(() => {
-    if (document.hidden) return;
-    // 只在轨迹记录中才轮询；平时打开页面一次查询即可，不反复查库
-    if (!activeTrackId) return;
-    loadTracks();
-    if (viewedTrackId && activeTrackId === viewedTrackId) loadTrackPoints(viewedTrackId, false);
+  // 无条件 5 秒轮询（页面隐藏跳过）：别的浏览器开始/停止轨迹也要同步
+  // activeTrackId 与开始/停止按钮，不能只在本地记录中才查。
+  let trackPollBusy = false;
+  pollTimer = setInterval(async () => {
+    if (document.hidden || trackPollBusy) return;
+    trackPollBusy = true;
+    try {
+      const viewedBefore = viewedTrackId;
+      const listEl = $('#trackList');
+      const scrollTop = listEl ? listEl.scrollTop : 0;
+      await loadTracks();
+      if (listEl) listEl.scrollTop = scrollTop; // 列表重渲染不跳回顶部
+      // 查看的正是记录中轨迹时刷新轨迹线；loadTracks 刚自动打开的新轨迹已加载过点，不重复查。
+      if (viewedBefore && viewedBefore === activeTrackId) loadTrackPoints(viewedBefore, false);
+    } finally { trackPollBusy = false; }
   }, 5000);
   onLangChange(() => { renderTracks(); syncTrackButton(); syncLocButton(); const n = deviceNotice(); if (n) setHint(n); else if (locPermTipShown) setHint(t('loc_perm_tip')); });
   window.addEventListener('resize', () => resizeMap());

@@ -467,16 +467,15 @@ async function loadClientUpdateMeta() {
   } catch (_) { /* 页面其他功能不受影响 */ }
 }
 
-const CLIENT_APK_JOB_KEY = 'bbcast.clientApkJob';
 let clientApkPoll = null;
 let clientApkCancelled = false;
-
-function readApkJobId() { try { return localStorage.getItem(CLIENT_APK_JOB_KEY) || ''; } catch (_) { return ''; } }
-function saveApkJobId(id) { try { if (id) localStorage.setItem(CLIENT_APK_JOB_KEY, id); else localStorage.removeItem(CLIENT_APK_JOB_KEY); } catch (_) {} }
+// 当前页面正在跟踪的下载任务 id（取消按钮用）；进页接管时由 /api/share/state 给出，
+// 不依赖 localStorage，别的浏览器发起的下载也能接管显示与取消。
+let clientApkJobId = '';
 
 // 轮询服务端后台下载任务，把进度渲染到“客户端下载”卡片。
-// 下载在服务端后台 goroutine 里跑，页面只负责显示；jobId 存 localStorage，
-// 所以下载中即使离开/刷新页面，回来也能凭 jobId 继续显示真实进度。
+// 下载在服务端后台 goroutine 里跑，页面只负责显示；进页先查 /api/share/state，
+// 有进行中的任务就接管轮询，离开/刷新/换浏览器回来都能继续显示真实进度。
 
 function apkMB(bytes, digits) {
   const n = Number(bytes || 0);
@@ -559,22 +558,30 @@ function renderClientApkMeta(jj, read, total, pct) {
   meta.classList.remove('d-none');
 }
 
-function watchClientApkJob(id, btn) {
+function watchClientApkJob(id, btn, initial) {
   const msg = $('#clientApkMsg');
   const bar = $('#clientApkBar');
   const wrap = $('#clientApkProgressWrap');
   const hideCancel = () => { const cb = $('#clientApkCancel'); if (cb) cb.classList.add('d-none'); };
   clientApkCancelled = false;
+  clientApkJobId = id;
   if (clientApkPoll) { clearTimeout(clientApkPoll); clientApkPoll = null; }
   if (wrap) wrap.classList.remove('d-none');
   if (bar) { bar.className = 'progress-bar progress-bar-striped progress-bar-animated'; bar.style.width = '0%'; }
   resetClientApkMeta();
   if (msg) msg.textContent = t('upgrade_downloading_hint');
+  // 接管时 share/state 已带 read/total/name/stage，先渲染一帧，不等首轮 status 轮询。
+  if (initial) {
+    const read0 = Number(initial.read || 0), total0 = Number(initial.total || 0);
+    const pct0 = total0 > 0 ? Math.min(99, Math.floor(read0 * 100 / total0)) : 0;
+    if (bar) bar.style.width = pct0 + '%';
+    renderClientApkMeta(initial, read0, total0, pct0);
+    if (msg) msg.textContent = t(initial.stage === 'verifying' ? 'upgrade_verifying_hint' : initial.stage === 'resolving' ? 'upgrade_resolving_hint' : 'upgrade_downloading_hint');
+  }
   const cancelBtn = $('#clientApkCancel'); if (cancelBtn) cancelBtn.classList.remove('d-none');
   return new Promise((resolve, reject) => {
     const tick = async () => {
       if (clientApkCancelled) {
-        saveApkJobId('');
         if (wrap) wrap.classList.add('d-none');
         if (bar) { bar.style.width = '0%'; bar.className = 'progress-bar'; }
         resetClientApkMeta();
@@ -587,7 +594,6 @@ function watchClientApkJob(id, btn) {
         const rr = await api('/api/client-update/download/status?id=' + encodeURIComponent(id));
         const jj = await rr.json().catch(() => ({}));
         if (rr.status === 404) { // 任务已过期或服务重启，无法再跟踪
-          saveApkJobId('');
           if (wrap) wrap.classList.add('d-none');
           if (bar) { bar.style.width = '0%'; bar.className = 'progress-bar'; }
           resetClientApkMeta();
@@ -608,7 +614,6 @@ function watchClientApkJob(id, btn) {
           if (bar) { bar.style.width = '100%'; bar.className = 'progress-bar bg-success'; }
           renderClientApkMeta(jj, total || read, total || read, 100);
           if (msg) msg.textContent = t('upgrade_download_ok', jj.name, Math.round((jj.size || 0) / 1048576));
-          saveApkJobId('');
           hideCancel();
           resolve(jj);
           return;
@@ -616,7 +621,6 @@ function watchClientApkJob(id, btn) {
         if (jj.status === 'error') throw new Error(jj.error || t('upgrade_download_fail', ''));
         clientApkPoll = setTimeout(tick, 500);
       } catch (e) {
-        saveApkJobId('');
         if (bar) bar.className = 'progress-bar bg-danger';
         const speed = $('#clientApkSpeed');
         if (speed) speed.textContent = '';
@@ -626,7 +630,7 @@ function watchClientApkJob(id, btn) {
       }
     };
     tick();
-  });
+  }).finally(() => { if (clientApkJobId === id) clientApkJobId = ''; });
 }
 
 async function downloadClientAPK() {
@@ -639,7 +643,7 @@ async function downloadClientAPK() {
   const old = btn.textContent;
   btn.textContent = t('upgrade_downloading');
   try {
-    // 服务端后台下载；拿到任务 id 存起来，页面轮询进度，离开页面回来仍可续显示。
+    // 服务端后台下载；页面轮询进度，离开页面回来由 share/state 接管续显示。
     const sr = await api('/api/client-update/download/start', {
       method: 'POST',
       body: JSON.stringify({ url }),
@@ -647,7 +651,6 @@ async function downloadClientAPK() {
     });
     const sj = await sr.json().catch(() => ({}));
     if (!sr.ok || !sj.ok || !sj.id) throw new Error(sj.reason || ('HTTP ' + sr.status));
-    saveApkJobId(sj.id);
     await watchClientApkJob(sj.id, btn);
   } catch (e) {
     const msg = $('#clientApkMsg');
@@ -660,20 +663,39 @@ async function downloadClientAPK() {
   }
 }
 
-// 页面加载时若本地记录了未完成的下载任务，重新挂上进度显示（下载本身在服务端一直在跑）。
+// 进页查 share/state：有进行中的客户端下载（本浏览器或别的浏览器发起）就接管
+// watchClientApkJob 显示进度并可取消，下载按钮禁用到任务结束；不依赖 localStorage。
 async function resumeClientDownloadIfAny() {
-  const id = readApkJobId();
-  if (!id) return;
   const btn = $('#clientApkDownload');
-  if (btn) btn.disabled = true;
-  try { await watchClientApkJob(id, btn); } catch (_) {}
-  finally { if (btn) btn.disabled = false; }
+  const oldText = btn ? btn.textContent : '';
+  if (btn) btn.disabled = true; // 查询期间先禁用，避免与进行中任务重复发起
+  const seen = new Set(); // 本轮已接管过的任务不再重复接管（取消/过期后防死循环）
+  try {
+    for (;;) {
+      let jobs = [];
+      try {
+        const r = await api('/api/share/state');
+        const j = await r.json().catch(() => ({}));
+        if (r.ok && j.ok && j.data && Array.isArray(j.data.clientDownloads)) jobs = j.data.clientDownloads;
+      } catch (_) { break; /* 查询失败不影响页面其他功能 */ }
+      const job = jobs.find(x => x && x.id && !seen.has(x.id) &&
+        !['done', 'error', 'canceled', 'cancelled'].includes(x.status));
+      if (!job) break;
+      seen.add(job.id);
+      if (btn) btn.textContent = t('upgrade_downloading');
+      try { await watchClientApkJob(job.id, btn, job); } catch (_) {}
+      if (clientApkCancelled) break;
+      // 该任务已终态：再查一次，若还有其他进行中任务继续接管。
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = oldText; }
+  }
 }
 
 async function cancelClientDownload() {
   // 置本地标志，让正在轮询的 tick 立即收尾；同时通知服务端停止后台下载
   clientApkCancelled = true;
-  const id = readApkJobId();
+  const id = clientApkJobId;
   if (id) { try { await api('/api/client-update/download/cancel?id=' + encodeURIComponent(id), { method: 'POST' }); } catch (_) {} }
 }
 

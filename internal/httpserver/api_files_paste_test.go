@@ -44,7 +44,7 @@ func TestFilePasteValidation(t *testing.T) {
 // 粘贴异步任务轮询：kind=paste 返回逐项结果，仅发起者本人可查。
 func TestFilePasteProgress(t *testing.T) {
 	owner := "browser:t\x00u"
-	startRelayFetchJob("paste1", owner)
+	startRelayFetchJob("paste1", owner, "files_paste", "d1", "a.txt")
 	finishRelayFetchJob("paste1", true, map[string]any{
 		"mode": "copy", "okCount": float64(1), "failCount": float64(1),
 		"results": []any{

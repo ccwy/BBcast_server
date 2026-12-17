@@ -20,7 +20,7 @@ func TestRelayUploadProgress(t *testing.T) {
 	relayProgressByArt = map[string]string{}
 	relayProgressMu.Unlock()
 
-	recordRelayUpload("up1", "browser:t\x00u", "art1", 1000)
+	recordRelayUpload("up1", "browser:t\x00u", "art1", 1000, "d1", "a.bin")
 	addRelayServed("art1", 400)
 	addRelayServed("art1", 250)
 	addRelayServed("unknown-art", 999) // 未登记制品忽略
@@ -150,7 +150,7 @@ func TestFilesTransferCancel(t *testing.T) {
 	}
 
 	// 服务端→设备段：标记取消后 /dl/ 写入被切断。
-	recordRelayUpload("up2", "browser:t\x00u", "art2", 1000)
+	recordRelayUpload("up2", "browser:t\x00u", "art2", 1000, "d1", "b.bin")
 	if !cancel(sess, `{"kind":"upload","id":"up2"}`) || !relayCancelled("art2") {
 		t.Fatal("取消应标记制品已取消")
 	}
@@ -211,7 +211,7 @@ func TestRelayAsyncState(t *testing.T) {
 		return j.Data
 	}
 
-	recordRelayUpload("up9", "browser:t\x00u", "art9", 1000)
+	recordRelayUpload("up9", "browser:t\x00u", "art9", 1000, "d1", "c.bin")
 	if d := get("/api/files/transfer/progress?kind=upload&id=up9"); d["state"] != "active" {
 		t.Fatalf("upload state=%v want active", d["state"])
 	}
@@ -220,12 +220,12 @@ func TestRelayAsyncState(t *testing.T) {
 		t.Fatalf("upload done=%v", d)
 	}
 
-	startRelayFetchJob("f9", "browser:t\x00u")
+	startRelayFetchJob("f9", "browser:t\x00u", "files_fetch", "d1", "f9.bin")
 	finishRelayFetchJob("f9", false, nil, "文件不存在")
 	if d := get("/api/files/transfer/progress?kind=fetch&id=f9"); d["state"] != "error" || d["reason"] != "文件不存在" {
 		t.Fatalf("fetch error=%v", d)
 	}
-	startRelayFetchJob("f10", "browser:t\x00u")
+	startRelayFetchJob("f10", "browser:t\x00u", "files_fetch", "d1", "f10.bin")
 	finishRelayFetchJob("f10", true, map[string]any{"id": "m1", "size": 5}, "")
 	d := get("/api/files/transfer/progress?kind=fetch&id=f10")
 	res, _ := d["result"].(map[string]any)
@@ -236,7 +236,7 @@ func TestRelayAsyncState(t *testing.T) {
 
 func TestGalleryFetchProgress(t *testing.T) {
 	owner := "browser:t\x00u"
-	startRelayFetchJob("gal1", owner)
+	startRelayFetchJob("gal1", owner, "gallery_fetch", "d1", "gal1.jpg")
 	finishRelayFetchJob("gal1", true, map[string]any{"id": "media-1"}, "")
 	defer func() {
 		relayProgressMu.Lock()

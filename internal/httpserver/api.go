@@ -2138,6 +2138,12 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		relayTimeout = 30000
 	}
 	deviceID, _ := s.currentDeviceID(sess)
+	// 多浏览器共享接管：音频已在采且带 viewerId 登记观看者，不向设备重发
+	// audio_start（避免重启麦克风打断另一浏览器/录音），直接回已启动。
+	if op == "start" && req.ViewerID != "" && s.captureAudioJoin(sess.TenantID, deviceID, req.ViewerID) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true, "shared": true})
+		return
+	}
 	// 多浏览器共享：还有其他音频观看者时一人停音频只是离开，不转发设备。
 	if op == "stop" {
 		if hold, _ := s.captureLeave(sess.TenantID, deviceID, "audio_stop", req.ViewerID); hold {
@@ -2489,6 +2495,7 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 		Video   bool   `json:"video"`
 		Volume  string `json:"volume"`
 		FetchID string `json:"fetchId"`
+		Name    string `json:"name"` // 可选：共享状态列表显示名，服务端无从得知相册文件名
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.ID == 0 {
 		writeErr(w, http.StatusUnprocessableEntity, "missing id")
@@ -2512,7 +2519,11 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
-	startRelayFetchJob(fetchID, owner)
+	name := strings.TrimSpace(req.Name)
+	if len([]rune(name)) > 200 {
+		name = string([]rune(name)[:200])
+	}
+	startRelayFetchJob(fetchID, owner, "gallery_fetch", deviceID, name)
 	s.relayAsync(deviceID, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video, "volume": req.Volume}, 3600000,
 		func(ok bool, data map[string]any, reason string) {
 			finishRelayFetchJob(fetchID, ok, data, reason)
@@ -2624,7 +2635,7 @@ func (s *Server) handleFileFetch(w http.ResponseWriter, r *http.Request, sess *a
 		return
 	}
 	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
-	startRelayFetchJob(fetchID, owner)
+	startRelayFetchJob(fetchID, owner, "files_fetch", deviceID, filepath.Base(strings.TrimSpace(req.Path)))
 	s.relayAsync(deviceID, "files_fetch", map[string]any{"path": req.Path}, 3600000,
 		func(ok bool, data map[string]any, reason string) {
 			finishRelayFetchJob(fetchID, ok, data, reason)
@@ -2714,7 +2725,11 @@ func (s *Server) handleFilePaste(w http.ResponseWriter, r *http.Request, sess *a
 		return
 	}
 	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
-	startRelayFetchJob(jobID, owner)
+	pasteName := filepath.Base(paths[0])
+	if len(paths) > 1 {
+		pasteName = fmt.Sprintf("%s 等 %d 项", pasteName, len(paths))
+	}
+	startRelayFetchJob(jobID, owner, "files_paste", deviceID, pasteName)
 	s.relayAsync(deviceID, "files_paste", map[string]any{
 		"mode": req.Mode, "paths": paths, "dest": req.Dest,
 	}, 3600000, func(ok bool, data map[string]any, reason string) {

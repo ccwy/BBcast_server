@@ -157,6 +157,8 @@ func (s *Server) handleRecordingStart(w http.ResponseWriter, r *http.Request, se
 			writeErr(w, http.StatusConflict, reason)
 			return
 		}
+		// 共享状态：另一个浏览器打开录音页应看到设备录音进行中与名称。
+		s.noteDeviceRecording(sess.TenantID, id, true, name)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": mode, "data": json.RawMessage(res.Data)})
 		return
 	}
@@ -234,10 +236,16 @@ func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, ses
 				return
 			}
 			owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
-			startRelayFetchJob(fetchID, owner)
+			_, recName := s.deviceRecordingSnapshot(sess.TenantID, id)
+			startRelayFetchJob(fetchID, owner, "rec_stop", id, recName)
 			s.relayAsync(id, "rec_stop", map[string]any{}, 3600000,
 				func(ok bool, data map[string]any, reason string) {
 					finishRelayFetchJob(fetchID, ok, data, reason)
+					if ok {
+						// 上传完成才清设备录音状态：期间共享列表靠
+						// deviceActive + rec_stop 传输共同表示收尾中。
+						s.noteDeviceRecording(sess.TenantID, id, false, "")
+					}
 				})
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "device", "accepted": true, "id": fetchID})
 			return
@@ -251,6 +259,7 @@ func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, ses
 			writeErr(w, http.StatusConflict, resultText(res))
 			return
 		}
+		s.noteDeviceRecording(sess.TenantID, id, false, "")
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "device", "data": json.RawMessage(res.Data)})
 		return
 	}

@@ -5,8 +5,10 @@ import { t } from '../core/i18n.js';
 import { friendlyError } from '../core/remote.js';
 
 let mask = null;
+let tasksTimer = null;
 
 function closeTasksModal() {
+  if (tasksTimer) { clearInterval(tasksTimer); tasksTimer = null; }
   if (!mask) return;
   mask.remove();
   mask = null;
@@ -140,11 +142,20 @@ export async function openTasksModal() {
     if (!r.ok || j.ok === false) throw new Error(j.reason || ('HTTP ' + r.status));
     return j.data || {};
   };
-  const load = async () => {
-    msg.className = 'small text-secondary';
-    msg.textContent = t('tasks_loading');
-    body.replaceChildren(msg);
-    refresh.disabled = true;
+  // 弹窗打开期间 5 秒自动刷新（页面隐藏/取消操作中跳过，见下方定时器）；
+  // silent 刷新不闪“读取中”、保留滚动位置，失败保留旧列表不打扰。
+  let cancelBusy = false;
+  let loadBusy = false;
+  const load = async silent => {
+    if (loadBusy) return;
+    loadBusy = true;
+    const scrollTop = body.scrollTop;
+    if (!silent) {
+      msg.className = 'small text-secondary';
+      msg.textContent = t('tasks_loading');
+      body.replaceChildren(msg);
+      refresh.disabled = true;
+    }
     try {
       const r = await api('/api/tasks');
       const j = await r.json().catch(() => ({}));
@@ -153,7 +164,9 @@ export async function openTasksModal() {
       title.textContent = t('tasks_title') + (tasks.length ? ` (${tasks.length})` : '');
       cancelAll.hidden = !tasks.some(task => task.cancellable);
       if (!tasks.length) {
+        msg.className = 'small text-secondary';
         msg.textContent = t('tasks_empty');
+        body.replaceChildren(msg);
         return;
       }
       const list = document.createElement('div');
@@ -174,15 +187,16 @@ export async function openTasksModal() {
           btn.className = 'btn btn-sm btn-outline-danger py-0 flex-shrink-0';
           btn.textContent = t('tasks_cancel');
           btn.onclick = async () => {
-            if (!confirm(t('tasks_cancel_confirm'))) return;
-            btn.disabled = true;
+            cancelBusy = true;
             try {
+              if (!confirm(t('tasks_cancel_confirm'))) return;
+              btn.disabled = true;
               await doCancel({ kind: task.kind, id: task.id || '', deviceId: task.deviceId || '' });
               load();
             } catch (e) {
               btn.disabled = false;
               alert(t('tasks_cancel_err', friendlyError(e)));
-            }
+            } finally { cancelBusy = false; }
           };
           row.appendChild(btn);
         } else if (task.noteKey) {
@@ -194,17 +208,23 @@ export async function openTasksModal() {
         list.appendChild(row);
       }
       body.replaceChildren(list);
+      if (silent) body.scrollTop = scrollTop;
     } catch (e) {
-      msg.className = 'small text-danger';
-      msg.textContent = t('tasks_err', friendlyError(e));
+      if (!silent) {
+        msg.className = 'small text-danger';
+        msg.textContent = t('tasks_err', friendlyError(e));
+        body.replaceChildren(msg);
+      }
     } finally {
+      loadBusy = false;
       refresh.disabled = false;
     }
   };
   cancelAll.onclick = async () => {
-    if (!confirm(t('tasks_cancel_all_confirm'))) return;
-    cancelAll.disabled = true;
+    cancelBusy = true;
     try {
+      if (!confirm(t('tasks_cancel_all_confirm'))) return;
+      cancelAll.disabled = true;
       const d = await doCancel({ all: true });
       alert(t('tasks_cancelled', d.cancelled || 0, d.skipped || 0));
       load();
@@ -212,8 +232,13 @@ export async function openTasksModal() {
       alert(t('tasks_cancel_err', friendlyError(e)));
     } finally {
       cancelAll.disabled = false;
+      cancelBusy = false;
     }
   };
-  refresh.onclick = load;
+  refresh.onclick = () => load();
+  tasksTimer = setInterval(() => {
+    if (document.hidden || cancelBusy) return;
+    load(true);
+  }, 5000);
   load();
 }

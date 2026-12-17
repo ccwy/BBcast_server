@@ -14,6 +14,17 @@ import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, b
 mountNav('camera');
 
 const state = { preview: false, recording: false, items: [], gotFrame: false, permDenied: false, permKnown: false, noticeText: '' };
+// 多浏览器共享：本页实例 ID，预览 start 加入观看者引用计数、stop/关页离开，
+// 最后一个离开服务端才真正停设备相机（与 live 页 capture_share 同模型）。
+const viewerId = ((typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 64);
+let camBusy = false; // 本页操作进行中：share/state 轮询不覆盖本页正在操作的状态
+let camOpSeq = 0; // 本页操作序号：轮询请求发出后本页又操作，丢弃该轮询结果
+let previewJoined = false; // 本页已登记为预览观看者（自己开启或接管加入）
+let previewJoinPromise = null;
+let previewJoinRetryAt = 0;
+let previewEpoch = 0; // 预览开关代次：接管加入途中状态已变，加入结果作废
+let leftPreviewShare = false; // 本页主动关闭（离开）后不再自动接管同一路预览，全停后清位
+let shareDeviceId = '';
 let camQuery = '';
 const camSelected = new Set();
 const camRows = () => {
@@ -135,13 +146,20 @@ function updateButtons() {
 
 async function togglePreview() {
   if (state.recording) { msg(t('camera_need_stop_record')); return; }
+  if (camBusy) return;
+  // 接管加入登记在途时先等它落地再开关，避免加入后到把刚离开的本页又加回去
+  if (previewJoinPromise) { try { await previewJoinPromise; } catch (_) {} }
+  if (state.recording || camBusy) return;
+  camBusy = true; camOpSeq++;
   const btn = $('#camPreviewBtn');
   btn.disabled = true;
   try {
     const on = !state.preview;
     if (!on) {
-      await postData('/api/camera/preview', { on: false, fps: 4 });
+      await postData('/api/camera/preview', { on: false, fps: 4, viewerId });
       state.preview = false;
+      previewJoined = false; previewEpoch++;
+      leftPreviewShare = true; // 只是本页离开，还有观看者时预览继续，不自动重接管
       state.gotFrame = false;
       $('#camPreview').classList.add('d-none');
       $('#camEmpty').classList.remove('d-none');
@@ -149,7 +167,8 @@ async function togglePreview() {
     } else {
       msg(t('camera_starting'));
       state.gotFrame = false;
-      await postData('/api/camera/preview', { on: true, fps: 4, facing: facing() });
+      await postData('/api/camera/preview', { on: true, fps: 4, facing: facing(), viewerId });
+      previewJoined = true; leftPreviewShare = false;
       // 首次使用会在设备上弹出相机授权，等待时间要覆盖授权 + 相机启动首帧
       await waitFrame(45000);
       state.preview = true;
@@ -160,14 +179,17 @@ async function togglePreview() {
     updateButtons();
   } catch (e) {
     if (!state.preview) {
-      // 启动失败或超时：确保设备端相机已释放，避免一直占用
-      postData('/api/camera/preview', { on: false, fps: 4 }).catch(() => {});
+      // 启动失败或超时：本页离开观看者集合（还有其他观看者时不影响其预览）
+      previewJoined = false; previewEpoch++;
+      leftPreviewShare = true; // 本次启动失败不被轮询立刻重接管同一路，用户可手动再开
+      postData('/api/camera/preview', { on: false, fps: 4, viewerId }).catch(() => {});
       $('#camPreview').classList.add('d-none');
       $('#camEmpty').classList.remove('d-none');
     }
     showCameraError(e);
     updateButtons();
   } finally {
+    camBusy = false;
     updateButtons();
   }
 }
@@ -175,6 +197,8 @@ async function togglePreview() {
 async function shoot() {
   if (state.recording) { msg(t('camera_need_stop_record')); return; }
   if (!state.preview) { msg(t('camera_need_preview')); return; }
+  if (camBusy) return;
+  camBusy = true; camOpSeq++;
   const btn = $('#camShot');
   btn.disabled = true;
   msg(t('camera_capturing'));
@@ -186,11 +210,14 @@ async function shoot() {
   } catch (e) {
     showCameraError(e);
   } finally {
+    camBusy = false;
     updateButtons();
   }
 }
 
 async function toggleRecord() {
+  if (camBusy) return;
+  camBusy = true; camOpSeq++;
   const btn = $('#camRec');
   btn.disabled = true;
   try {
@@ -214,8 +241,91 @@ async function toggleRecord() {
   } catch (e) {
     showCameraError(e);
   } finally {
+    camBusy = false;
     updateButtons();
   }
+}
+
+// ---------- 多浏览器共享：接管已开预览/录像，同步另一端开停 ----------
+// 帧已由服务端 fanout 给全部相机页，接管只同步按钮/facing 并登记观看者，
+// 不重启设备相机；另一端关闭只是其离开，预览全停（state.preview=false）
+// 时本页才同步关。本页操作中（camBusy）或轮询在途时本页又操作（camOpSeq
+// 变化）都丢弃本轮结果，下轮再同步，避免覆盖本页正在操作的状态。
+function joinPreview(facingVal) {
+  if (previewJoined || previewJoinPromise || Date.now() < previewJoinRetryAt) return;
+  const epoch = previewEpoch;
+  previewJoinPromise = postData('/api/camera/preview', { on: true, fps: 4, facing: facingVal, viewerId })
+    .then(() => { if (epoch === previewEpoch && state.preview) previewJoined = true; })
+    .catch(() => { previewJoinRetryAt = Date.now() + 10000; })
+    .finally(() => { previewJoinPromise = null; });
+}
+
+function applyCameraShare(cam, deviceChanged = false) {
+  if (!cam) return;
+  const preview = !!cam.preview;
+  const recording = !!cam.recording;
+  if (!preview) leftPreviewShare = false;
+  // facing 只在预览/录像进行中同步：未开启时不覆盖用户预选的前/后置
+  if ((preview || recording) && (cam.facing === 'front' || cam.facing === 'back')) {
+    const sel = $('#camFacing');
+    if (sel && sel.value !== cam.facing) sel.value = cam.facing;
+  }
+  let changed = false;
+  let recStopped = false;
+  if (recording !== state.recording) {
+    state.recording = recording;
+    changed = true;
+    if (!recording) recStopped = true;
+  }
+  if (preview && !state.preview && !leftPreviewShare) {
+    state.preview = true;
+    changed = true;
+    msg(t(recording ? 'camera_recording' : 'camera_previewing'));
+  } else if (!preview && state.preview) {
+    state.preview = false;
+    previewJoined = false; previewEpoch++;
+    state.gotFrame = false;
+    changed = true;
+    $('#camPreview').classList.add('d-none');
+    $('#camEmpty').classList.remove('d-none');
+    if (!recStopped) msg('');
+  }
+  if (preview && state.preview) {
+    // 预览已在跑即相机权限已授予；登记观看者使另一端关闭/关页不中断本页
+    state.permKnown = true; state.permDenied = false;
+    joinPreview((cam.facing === 'front' || cam.facing === 'back') ? cam.facing : facing());
+  }
+  if (recording && changed && state.preview) msg(t('camera_recording'));
+  if (recStopped && !deviceChanged) {
+    msg(t('camera_record_ok'));
+    loadMedia();
+  }
+  if (changed) updateButtons();
+  else renderNotice();
+}
+
+let sharePollBusy = false;
+async function pollShareState() {
+  if (sharePollBusy || camBusy) return;
+  sharePollBusy = true;
+  const seq = camOpSeq;
+  const devId = devState.currentId;
+  try {
+    const r = await api('/api/share/state');
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) return;
+    const d = j.data || j; // 兼容 {ok,data:{...}} 与扁平 {ok,camera,...} 两种结构
+    if (camBusy || seq !== camOpSeq || devId !== devState.currentId) return;
+    const deviceChanged = devId !== shareDeviceId;
+    if (deviceChanged) {
+      shareDeviceId = devId;
+      leftPreviewShare = false;
+      previewJoined = false; previewEpoch++;
+    }
+    applyCameraShare(d && d.camera, deviceChanged);
+  } catch (_) {
+    // 服务端未就绪/离线：静默保留本页状态，下轮再试，不刷错误消息
+  } finally { sharePollBusy = false; }
 }
 
 function tile(it, idx) {
@@ -327,18 +437,25 @@ async function loadMedia() {
 
 $('#camPreviewBtn').onclick = togglePreview;
 $('#camFacing').onchange = async () => {
-  if (!state.preview || state.recording) return;
+  if (!state.preview || state.recording || camBusy) return;
+  if (previewJoinPromise) { try { await previewJoinPromise; } catch (_) {} }
+  if (!state.preview || state.recording || camBusy) return;
+  camBusy = true; camOpSeq++;
   msg(t('camera_starting'));
   state.gotFrame = false;
   try {
-    await postData('/api/camera/preview', { on: true, fps: 4, facing: facing() });
+    await postData('/api/camera/preview', { on: true, fps: 4, facing: facing(), viewerId });
+    previewJoined = true;
     await waitFrame(45000);
     msg(t('camera_previewing'));
   } catch (e) {
     state.preview = false;
+    previewJoined = false; previewEpoch++;
     $('#camPreview').classList.add('d-none');
     $('#camEmpty').classList.remove('d-none');
     showCameraError(e);
+  } finally {
+    camBusy = false;
   }
   updateButtons();
 };
@@ -357,13 +474,24 @@ $('#camBatchDel').onclick = async () => {
 $('#camRec').onclick = toggleRecord;
 onLangChange(() => { updateButtons(); renderMedia(); renderNotice(); });
 onDevicesChange(() => { renderNotice(); refreshPermTip(); });
-window.addEventListener('beforeunload', () => { if (state.preview) postData('/api/camera/preview', { on: false }).catch(() => {}); sock.close(); });
+window.addEventListener('beforeunload', () => {
+  // 关页离开观看者集合（sendBeacon 保证发出）：还有观看者时预览继续，最后一个才停
+  if (state.preview || previewJoined) {
+    try {
+      navigator.sendBeacon('/api/camera/preview', new Blob(
+        [JSON.stringify({ on: false, fps: 4, viewerId })], { type: 'application/json' }));
+    } catch (_) {}
+  }
+  sock.close();
+});
 
 await initI18n();
 updateButtons();
 await fetchDevices();
 renderNotice();
 refreshPermTip();
+pollShareState();
+setInterval(pollShareState, 2000);
 await loadMedia();
 // 已保存媒体实时自动刷新：文件夹有变动时卡片自动更新（5 秒轮询，签名不变不重绘）
 setInterval(async () => {

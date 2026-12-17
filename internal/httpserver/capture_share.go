@@ -153,3 +153,22 @@ func viewerOf(args map[string]any) string {
 	}
 	return v
 }
+
+// captureAudioJoin 音频已在采时登记新观看者并返回 true（接管不重启采集）。
+func (s *Server) captureAudioJoin(tenant, deviceID, viewer string) bool {
+	if deviceID == "" || viewer == "" {
+		return false
+	}
+	g := s.capture()
+	g.mu.Lock()
+	st := g.states[deviceID]
+	if st == nil || st.tenant != tenant || !st.audio {
+		g.mu.Unlock()
+		return false
+	}
+	st.addViewer(viewer, true)
+	g.cancelTimerLocked(deviceID)
+	g.mu.Unlock()
+	s.broadcastCaptureShare(tenant, deviceID)
+	return true
+}

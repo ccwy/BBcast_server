@@ -17,6 +17,9 @@ let sent = [];
 // 允许复制/允许关闭是实时下发客户端的设置，离线无法生效，保持禁用。
 let listenerState = null;
 let sendBusy = false;
+// 允许复制/允许关闭开关：切换保存中不被轮询同步覆盖（见 loadSettings/saveSettings）。
+let settingsBusy = false;
+let settingsSeq = 0;
 const notifyUsable = () => deviceOnline() && listenerState === true;
 // 发送目标：勾选的设备（可单选多选），不勾选发送全部设备。
 const pickedDevices = new Set();
@@ -94,7 +97,7 @@ function syncButtons() {
   const noDev = !hasDevice();
   for (const id of ['notifyBody', 'notifyPopup', 'notifyBar']) { const el = $('#' + id); if (el) el.disabled = noDev; }
   const send = $('#notifySend'); if (send) send.disabled = sendBusy || noDev;
-  for (const id of ['notifyAllowCopy', 'notifyAllowClose']) { const el = $('#' + id); if (el) el.disabled = !deviceOnline(); }
+  for (const id of ['notifyAllowCopy', 'notifyAllowClose']) { const el = $('#' + id); if (el) el.disabled = !deviceOnline() || settingsBusy; }
 }
 const sentSelected = new Set();
 
@@ -322,17 +325,24 @@ $('#notifySend').onclick = async () => {
   }
 };
 
-async function loadSettings() {
-  if (!currentDeviceId()) return;
+async function loadSettings(force) {
+  // 同步别的浏览器改的开关；正在切换保存时不覆盖，切换前发出的旧请求回来也丢弃，
+  // 设备已切换时旧设备的响应同样丢弃。
+  if (!currentDeviceId() || (settingsBusy && !force)) return;
+  const seq = settingsSeq;
+  const devId = currentDeviceId();
   try {
     const d = await getData('/api/notify/settings');
+    if (seq !== settingsSeq || devId !== currentDeviceId()) return;
     $('#notifyAllowCopy').checked = d.allowCopy !== false;
     $('#notifyAllowClose').checked = d.allowClose !== false;
   } catch (_) { /* 设置读取失败保持默认开，切换时会报错提示 */ }
 }
 async function saveSettings(ev) {
-  const el = ev.target;
-  el.disabled = true;
+  if (settingsBusy) return;
+  settingsBusy = true;
+  settingsSeq++; // 让切换前发出的 loadSettings 响应失效
+  syncButtons(); // 两个开关一并禁用，保存中不能再改另一个
   try {
     const d = await postData('/api/notify/settings', {
       allowCopy: $('#notifyAllowCopy').checked,
@@ -343,8 +353,9 @@ async function saveSettings(ev) {
     $('#notifySendMsg').textContent = '';
   } catch (e) {
     $('#notifySendMsg').textContent = friendlyError(e);
-    await loadSettings(); // 失败回滚到服务端/客户端当前值
+    await loadSettings(true); // 失败回滚到服务端/客户端当前值（开关仍禁用中）
   } finally {
+    settingsBusy = false;
     syncButtons();
   }
 }
@@ -376,5 +387,6 @@ syncButtons();
 loadSettings();
 loadList();
 loadSent();
-// 实时显示：页面可见时每 5 秒轮询设备通知栏
-setInterval(() => { if (!document.hidden) { loadList(); loadSent(); } }, 5000);
+// 实时显示：页面可见时每 5 秒轮询设备通知栏，并同步允许复制/允许关闭开关
+// （别的浏览器改的也要跟上；正在切换的开关不覆盖，见 loadSettings）。
+setInterval(() => { if (!document.hidden) { loadList(); loadSent(); loadSettings(); } }, 5000);

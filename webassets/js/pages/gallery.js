@@ -2,7 +2,7 @@
 import { $, esc, fmtSize, fmtSpeed, createSpeedTracker } from '../core/dom.js';
 import { streamDownload, downloadProgressText } from '../core/download.js';
 import { getData, postData, friendlyError, permGrantedAny } from '../core/remote.js';
-import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
+import { deviceOnline, onDevicesChange, currentDeviceId, devState } from '../core/devices.js';
 import { initI18n, t, onLangChange } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
@@ -38,6 +38,97 @@ onDevicesChange(() => {
   refreshPerm();
 });
 let seq = 0;
+
+// ---------- 多浏览器共享抓取状态 ----------
+// 2 秒轮询 /api/share/state：他人（或本用户在别的浏览器）发起的相册抓取
+// （kind=gallery）在消息区单独节点显示进度+取消，不写 #galMsg；
+// 本页发起的抓取登记 id 排除，本页抓取进行中共享区隐藏，完成刷新相册。
+let ownTransferBusy = 0;
+const ownTransferKeys = new Set();
+let sharePrevKeys = new Set();
+let shareLastActive = [];
+let sharePollBusy = false;
+let shareRefreshPending = false;
+let galLoads = 0;
+const shareCancelling = new Set();
+const shareKey = tr => (tr.kind || '') + ':' + (tr.id || '');
+function shareBox() {
+  let box = $('#galShareTransfers');
+  if (!box) {
+    box = document.createElement('span');
+    box.id = 'galShareTransfers';
+    box.className = 'small text-secondary d-inline-flex flex-wrap align-items-center gap-2';
+    const anchor = $('#galMsg');
+    if (anchor) anchor.after(box);
+  }
+  return box;
+}
+function renderShareTransfers(list) {
+  const box = shareBox();
+  if (!box) return;
+  box.replaceChildren();
+  if (!list.length || ownTransferBusy > 0) { box.hidden = true; return; }
+  box.hidden = false;
+  for (const tr of list) {
+    const row = document.createElement('span');
+    row.className = 'd-inline-flex align-items-center gap-1';
+    const received = Number(tr.received || 0), size = Number(tr.size || 0);
+    let text = t('gallery_downloading');
+    if (tr.name) text += ': ' + tr.name;
+    if (tr.deviceId && tr.deviceId !== currentDeviceId()) {
+      const dev = devState.list.find(d => d.id === tr.deviceId);
+      text += ' (' + (dev ? (dev.name || dev.id.slice(0, 8)) : tr.deviceId.slice(0, 8)) + ')';
+    }
+    if (size > 0) text += ' · ' + fmtSize(Math.min(received, size)) + ' / ' + fmtSize(size) +
+      ' · ' + Math.min(100, Math.floor(received * 100 / size)) + '%';
+    else if (received > 0) text += ' · ' + fmtSize(received);
+    const label = document.createElement('span');
+    label.textContent = text;
+    label.title = text;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm btn-outline-danger py-0';
+    btn.textContent = t('cancel');
+    btn.disabled = shareCancelling.has(shareKey(tr));
+    btn.onclick = async () => {
+      const key = shareKey(tr);
+      if (shareCancelling.has(key)) return;
+      shareCancelling.add(key);
+      btn.disabled = true;
+      try {
+        await postData('/api/files/transfer/cancel', { kind: 'gallery', id: tr.id });
+      } catch (e) {
+        $('#galMsg').textContent = friendlyError(e);
+      } finally {
+        shareCancelling.delete(key);
+        pollShareTransfers();
+      }
+    };
+    row.append(label, btn);
+    box.appendChild(row);
+  }
+}
+async function pollShareTransfers() {
+  if (sharePollBusy) return;
+  sharePollBusy = true;
+  try {
+    let data;
+    try { data = await getData('/api/share/state'); } catch (_) { return; }
+    const all = data && Array.isArray(data.transfers) ? data.transfers : [];
+    const active = all.filter(tr => tr && tr.id && tr.kind === 'gallery' &&
+      !['done', 'error', 'canceled', 'cancelled', 'failed'].includes(tr.state) &&
+      !ownTransferKeys.has(shareKey(tr)));
+    const keys = new Set(active.map(shareKey));
+    if ([...sharePrevKeys].some(k => !keys.has(k))) shareRefreshPending = true;
+    sharePrevKeys = keys;
+    shareLastActive = active;
+    renderShareTransfers(active);
+    if (shareRefreshPending && !ownTransferBusy && galLoads === 0) {
+      shareRefreshPending = false;
+      await load({ preserve: true });
+    }
+  } finally { sharePollBusy = false; }
+}
 
 // 相册预览文件在服务端是临时文件（media/tmp/）：预览完成主动删，服务端另有定时清理兜底
 function deleteTemp(id) {
@@ -184,10 +275,24 @@ function openLightbox(src, kind, name, onClose, onNoPicture) {
 }
 
 async function preview(it) {
+  ownTransferBusy++;
   $('#galMsg').textContent = '';
   try {
     $('#galMsg').textContent = t('gallery_fetching');
-    const d = await postData('/api/gallery/fetch', { id: it.id, video: it.type === 'video', volume: it.volume || '' });
+    // 预览同下载走异步抓取+轮询：进共享传输列表，别的浏览器可见进度/可取消，
+    // 完成结果 prog.result 带文件 id。
+    const fetchId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    ownTransferKeys.add('gallery:' + fetchId);
+    await postData('/api/gallery/fetch', { id: it.id, video: it.type === 'video', volume: it.volume || '', fetchId, name: it.name || '' });
+    let d = null;
+    for (;;) {
+      await new Promise(r => setTimeout(r, 500));
+      let prog;
+      try { prog = await getData('/api/files/transfer/progress', { kind: 'fetch', op: 'gallery_fetch', id: fetchId }); }
+      catch (_) { continue; }
+      if (prog.state === 'done') { d = prog.result; break; }
+      if (prog.state === 'error') throw new Error(prog.reason || 'device error');
+    }
     $('#galMsg').textContent = '';
     if (!d || !d.id) throw new Error(t('need_perm'));
     openLightbox('/api/media/file/' + encodeURIComponent(d.id), it.type === 'video' ? 'video' : 'image', it.name,
@@ -195,15 +300,16 @@ async function preview(it) {
       () => { $('#galMsg').textContent = t('gallery_play_fail', d.codec || it.mime || ''); });
   } catch (e) {
     $('#galMsg').textContent = friendlyError(e);
-  }
+  } finally { ownTransferBusy--; pollShareTransfers(); }
 }
 
 // 下载串行化：设备→服务端段进度按当前设备最新租约任务读，并行会串进度。
 let galDlQueue = Promise.resolve();
 function downloadItem(it) {
+  ownTransferBusy++;
   const run = galDlQueue.then(() => downloadItemNow(it), () => downloadItemNow(it));
   galDlQueue = run.catch(() => {});
-  return run;
+  return run.finally(() => { ownTransferBusy--; pollShareTransfers(); });
 }
 
 async function downloadItemNow(it) {
@@ -216,7 +322,9 @@ async function downloadItemNow(it) {
     // 第一段 设备→服务端：异步抓取 + 轮询已接收字节，实时显示速度，
     // 大视频不再阻塞请求被反代超时断回 504。
     const fetchId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-    await postData('/api/gallery/fetch', { id: it.id, video: it.type === 'video', volume: it.volume || '', fetchId });
+    ownTransferKeys.add('gallery:' + fetchId);
+    // name 供共享状态列表在别的浏览器显示文件名（服务端无从得知相册文件名）。
+    await postData('/api/gallery/fetch', { id: it.id, video: it.type === 'video', volume: it.volume || '', fetchId, name: it.name || '' });
     const tracker = createSpeedTracker();
     let d = null;
     for (;;) {
@@ -262,15 +370,22 @@ async function deleteItem(it) {
   }
 }
 
-async function load() {
+async function load(opts) {
+  // preserve：共享抓取完成后的后台刷新，保留当前消息与勾选。
+  // 注意刷新按钮/条数下拉直接把 load 当事件处理器，opts 可能是 Event，只认 preserve 标记。
+  const preserve = !!(opts && opts.preserve);
   cleanupThumbs();
   const my = ++seq;
-  $('#galMsg').textContent = '';
+  if (!preserve) $('#galMsg').textContent = '';
+  galLoads++;
   try {
     const d = await getData('/api/gallery', { limit: $('#galLimit').value });
     if (my !== seq) return;
     items = d.items || [];
-    galSelected.clear();
+    if (preserve) {
+      const keys = new Set(items.map(galKey));
+      for (const k of [...galSelected]) if (!keys.has(k)) galSelected.delete(k);
+    } else galSelected.clear();
     render();
     const photos = items.filter(x => x.type !== 'video').length;
     $('#galCount').textContent = t('gallery_count', items.length) + (items.length ? ' · ' + photos + ' / ' + (items.length - photos) : '');
@@ -281,7 +396,7 @@ async function load() {
     $('#galCount').textContent = '';
     const f = friendlyError(e); if (f === t('gallery_perm_tip')) { permState = false; render(); }
     $('#galMsg').textContent = f;
-  }
+  } finally { galLoads--; }
 }
 
 $('#galRefresh').onclick = load;
@@ -296,8 +411,10 @@ $('#galBatchDel').onclick = async () => {
   $('#galMsg').textContent = batchResultText(r);
 };
 ['input','change'].forEach(ev => $('#galLimit').addEventListener(ev, load));
-onLangChange(() => render());
+onLangChange(() => { render(); renderShareTransfers(shareLastActive); });
 
 await initI18n();
 refreshPerm();
+pollShareTransfers();
+setInterval(pollShareTransfers, 2000);
 await load();

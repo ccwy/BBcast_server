@@ -811,14 +811,15 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusInternalServerError, "登记文件失败")
 		return
 	}
-	// 登记中转进度：设备经 /dl/ 下载的字节数前端可按 uploadId 轮询（服务端→设备段速度/进度）。
-	recordRelayUpload(uploadID, owner, art.ID, size)
+	deviceID, devOK := s.currentDeviceID(sess)
+	// 登记中转进度：设备经 /dl/ 下载的字节数前端可按 uploadId 轮询（服务端→设备段速度/进度）；
+	// deviceId/name 供共享状态列表让另一个浏览器看到该传输。
+	recordRelayUpload(uploadID, owner, art.ID, size, deviceID, name)
 	cleanup := func() {
 		if a, found := s.St.DeleteArtifact(art.ID); found && !s.St.ArtifactSHAReferenced(a.SHA256, a.ID) {
 			s.Art.Remove(a.SHA256)
 		}
 	}
-	deviceID, devOK := s.currentDeviceID(sess)
 	if !devOK || !s.H.IsOnline(deviceID) {
 		finishRelayUpload(uploadID, false, "device offline")
 		cleanup()
@@ -866,27 +867,55 @@ func (s *Server) handleSMSSend(w http.ResponseWriter, r *http.Request, sess *aut
 	s.relayData(w, r, sess, "sms_send", map[string]any{"number": req.Number, "body": req.Body}, 20000)
 }
 
+// handleCameraPreview 相机预览启停，支持 viewerId 引用计数（多浏览器共享）：
+// 已在预览且朝向相同时加入观看者、不重复下发 start；停止时还有其他观看者
+// 只离开、不下发 stop。无 viewerId 的旧前端保持原行为直接转发。
 func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
-		On     bool   `json:"on"`
-		Fps    int    `json:"fps"`
-		Facing string `json:"facing"`
+		On       bool   `json:"on"`
+		Fps      int    `json:"fps"`
+		Facing   string `json:"facing"`
+		ViewerID string `json:"viewerId"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
-	op := "camera_preview_stop"
-	if req.On {
-		op = "camera_preview_start"
-	}
 	facing := "back"
 	if req.Facing == "front" {
 		facing = "front"
 	}
-	// 首次可能需要等待用户在设备上授权相机，超时给足 60 秒
-	s.relayData(w, r, sess, op, map[string]any{"fps": req.Fps, "facing": facing}, 60000)
+	viewer := validViewerID(req.ViewerID)
+	deviceID := s.shareDeviceID(sess)
+	if req.On {
+		// 已预览同朝向：登记观看者直接接管，不重启设备采集；
+		// 设备已离线时不接管，走下面转发明确报错，不假装预览中。
+		if deviceID != "" && s.H.IsOnline(deviceID) {
+			if joined, viewers := s.cameraJoin(sess.TenantID, deviceID, facing, viewer); joined {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok": true, "shared": true,
+					"data": map[string]any{"preview": true, "facing": facing, "viewers": viewers},
+				})
+				return
+			}
+		}
+		// 首次可能需要等待用户在设备上授权相机，超时给足 60 秒
+		if s.relayData(w, r, sess, "camera_preview_start", map[string]any{"fps": req.Fps, "facing": facing}, 60000) {
+			s.noteCameraPreview(sess.TenantID, deviceID, true, facing, viewer)
+		}
+		return
+	}
+	if hold, viewers, curFacing := s.cameraLeave(sess.TenantID, deviceID, viewer); hold {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "shared": true,
+			"data": map[string]any{"preview": true, "facing": curFacing, "viewers": viewers},
+		})
+		return
+	}
+	if s.relayData(w, r, sess, "camera_preview_stop", map[string]any{"fps": req.Fps, "facing": facing}, 60000) {
+		s.noteCameraPreview(sess.TenantID, deviceID, false, facing, viewer)
+	}
 }
 
 func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -895,17 +924,22 @@ func (s *Server) handleCameraRecord(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	var req struct {
-		Action string `json:"action"`
+		Action   string `json:"action"`
+		ViewerID string `json:"viewerId"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
+	on := req.Action == "start"
 	op := "camera_record_stop"
-	if req.Action == "start" {
+	if on {
 		op = "camera_record_start"
 	}
-	s.relayData(w, r, sess, op, map[string]any{}, 60000)
+	// 录像无引用计数（任一浏览器可停），成功后更新共享状态供另一浏览器同步。
+	if s.relayData(w, r, sess, op, map[string]any{}, 60000) {
+		s.noteCameraRecording(sess.TenantID, s.shareDeviceID(sess), on)
+	}
 }
 
 // handleScreenshot 触发“设备端真截屏”：设备自己截屏（无障碍 takeScreenshot / 本机 ADB screencap），

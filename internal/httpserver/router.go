@@ -56,6 +56,10 @@ type Server struct {
 	stateWatcher   *stateWatcher
 	stateWatchOnce sync.Once
 
+	// shareState 多浏览器共享状态（相机/对讲/设备录音）；按需初始化，见 share_state.go。
+	shareState *shareStateStore
+	shareOnce  sync.Once
+
 	// limiterMu 保护 Login/enrollLim 的懒初始化。
 	limiterMu sync.Mutex
 	enrollLim *LoginLimiter
@@ -605,6 +609,10 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleTasks(w, r, sess)
 	case path == "/api/tasks/cancel":
 		s.handleTasksCancel(w, r, sess)
+	case path == "/api/share/state":
+		s.handleShareState(w, r, sess)
+	case path == "/api/share/talk":
+		s.handleShareTalk(w, r, sess)
 	case path == "/api/device/power":
 		s.handleDevicePower(w, r, sess)
 	case strings.HasPrefix(path, "/api/media/file/"):
