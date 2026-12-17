@@ -658,7 +658,7 @@ object Pushes {
                 return p.note
             }
             p.pkg = info.packageName
-            p.version = info.longVersionCode
+            p.version = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
             p.beforeVersion = installedVersion(p.pkg) ?: -1
             p.beforeVersionName = installedVersionName(p.pkg) ?: ""
             p.targetVersionName = info.versionName ?: ""
@@ -669,7 +669,7 @@ object Pushes {
             if (p.status == Status.FAILED) return p.note
         }
         val cur = installedVersion(p.pkg)
-        Diag.log("[推送] 已接收 ${p.name}（${p.pkg} ${info.versionName}，已装版本码 ${cur ?: "无"} -> ${info.longVersionCode}），交给系统安装")
+        Diag.log("[推送] 已接收 ${p.name}（${p.pkg} ${info.versionName}，已装版本码 ${cur ?: "无"} -> ${if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()}），交给系统安装")
         if (p.pkg == app.packageName) {
             Diag.log("[推送] 这是客户端自身升级，安装完成后进程会被系统重启，新版本启动后继续上报")
         }
@@ -1449,7 +1449,7 @@ object Pushes {
         app.packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: app.packageManager.getLaunchIntentForPackage(pkg)
 
     private fun installedVersion(pkg: String): Long? = try {
-        app.packageManager.getPackageInfo(pkg, 0).longVersionCode
+        app.packageManager.getPackageInfo(pkg, 0).let { if (Build.VERSION.SDK_INT >= 28) it.longVersionCode else it.versionCode.toLong() }
     } catch (e: PackageManager.NameNotFoundException) {
         null
     }

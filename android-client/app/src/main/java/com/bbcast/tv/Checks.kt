@@ -260,7 +260,7 @@ object Checks {
         val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
         // 不含 IP 控制密钥
         return JSONObject()
-            .put("version", info.versionName).put("versionCode", info.longVersionCode)
+            .put("version", info.versionName).put("versionCode", if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong())
             .put("remoteMode", Remote.mode().name).put("remoteConnecting", Remote.connecting)
             .put("remoteError", Remote.error?.let { Lang.log(it) } ?: "")
             .put("accessibility", f.accessibilityOn)
