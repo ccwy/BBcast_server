@@ -1634,7 +1634,9 @@ class BbAccessibilityService : AccessibilityService() {
                 val text = listOfNotNull(n.text, n.contentDescription)
                     .joinToString(" ") { it.toString() }
                 if (profile.phrases.any { text.contains(it) } ||
-                    profile.phrasesEn.any { text.contains(it, ignoreCase = true) }) phrase = true
+                    profile.phrasesEn.any { text.contains(it, ignoreCase = true) } ||
+                    text.contains("安装成功") || text.contains("安裝成功") ||
+                    text.contains("App installed", true)) phrase = true
                 if ((targetLabel.isNotEmpty() && text.contains(targetLabel, ignoreCase = true)) ||
                     (targetPkg.isNotEmpty() && text.contains(targetPkg))) label = true
                 if (phrase && label) return true
