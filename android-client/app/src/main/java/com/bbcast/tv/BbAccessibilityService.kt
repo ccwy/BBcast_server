@@ -1286,57 +1286,65 @@ class BbAccessibilityService : AccessibilityService() {
     // 后续多步弹窗（风险提示等）停住手动点，不常驻扫描。
 
     private val installRunnables = ArrayList<Runnable>()
-    private var installExpiry: Runnable? = null
+    private val installExpiryRunnables = HashMap<Int, Runnable>()
     private var installAttemptsPending = 0
-    private var installInProgress = false
-    private var installMatched = false
-    private var installConfirmed = false
-    private var installFailLogged = false
-    private var installMissSummary = ""
 
     private fun scheduleInstallAttempts() {
-        if (installAttemptsPending > 0 || installInProgress) return
-        val gen = installGeneration
+        // 每目标独立到期日志/解除，不因后续目标武装覆盖前一个
+        for (t in installTargetsSnapshot()) {
+            if (installExpiryRunnables.containsKey(t.gen)) continue
+            lateinit var expiry: Runnable
+            expiry = Runnable {
+                installExpiryRunnables.remove(t.gen)
+                if (!installTargetAlive(t.gen)) return@Runnable
+                if (t.inProgress) { // 点击复查中，稍后再判到期
+                    installExpiryRunnables[t.gen] = expiry
+                    mainHandler.postDelayed(expiry, 5_000)
+                    return@Runnable
+                }
+                if (!t.confirmed) {
+                    Diag.log("[推送] 无障碍自动确认安装：60 秒内" +
+                        (if (t.matched) "已识别弹窗但未确认点中" else "未识别到目标应用安装弹窗") +
+                        "，需手动确认 ${t.label.ifEmpty { t.pkg }}" +
+                        if (t.missSummary.isNotEmpty()) "（最近扫描：${t.missSummary}）" else "")
+                }
+                disarmInstallAutoClick(t.pkg, t.gen)
+            }
+            installExpiryRunnables[t.gen] = expiry
+            val delay = (t.armedUntil - android.os.SystemClock.elapsedRealtime() + 500).coerceAtLeast(500)
+            mainHandler.postDelayed(expiry, delay)
+        }
+        if (installAttemptsPending > 0) return
         for (delayMs in longArrayOf(300, 800, 1500, 3000, 5000, 8000, 12000, 20000, 30000, 45000)) {
             lateinit var r: Runnable
             installAttemptsPending++
             r = Runnable {
                 installRunnables.remove(r)
                 installAttemptsPending--
-                if (gen != installGeneration || !installArmed()) return@Runnable
-                runCatching { tryAutoConfirmInstall(gen) }
+                if (!installArmed()) return@Runnable
+                runCatching { tryAutoConfirmInstallAll() }
                     .onFailure { Diag.log("[推送] 无障碍自动确认安装异常：${it.javaClass.simpleName}") }
             }
             installRunnables.add(r)
             mainHandler.postDelayed(r, delayMs)
         }
-        if (installExpiry != null) return
-        lateinit var expiry: Runnable
-        expiry = Runnable {
-            if (gen != installGeneration) return@Runnable
-            installExpiry = null
-            if (!installConfirmed && !installInProgress) {
-                Diag.log("[推送] 无障碍自动确认安装：60 秒内" +
-                    (if (installMatched) "已识别弹窗但未确认点中" else "未识别到目标应用安装弹窗") +
-                    "，需手动确认" +
-                    if (installMissSummary.isNotEmpty()) "（最近扫描：$installMissSummary）" else "")
-            }
-            installMatched = false
-            installConfirmed = false
-            installFailLogged = false
-            installMissSummary = ""
+    }
+
+    /** 逐个目标扫描：任一目标点中即停本轮，其余目标下轮/窗口事件继续。 */
+    private fun tryAutoConfirmInstallAll() {
+        for (t in installTargetsSnapshot()) {
+            if (t.armedUntil <= android.os.SystemClock.elapsedRealtime()) continue
+            if (tryAutoConfirmInstall(t)) return
         }
-        installExpiry = expiry
-        mainHandler.postDelayed(expiry, 60_500)
     }
 
     private fun cancelInstallAttempts() {
         installRunnables.forEach { mainHandler.removeCallbacks(it) }
         installRunnables.clear()
         installAttemptsPending = 0
-        installExpiry?.let { mainHandler.removeCallbacks(it) }
-        installExpiry = null
-        installInProgress = false
+        installExpiryRunnables.values.forEach { mainHandler.removeCallbacks(it) }
+        installExpiryRunnables.clear()
+        installTargetsSnapshot().forEach { it.inProgress = false }
     }
 
     private fun isInstallerPackage(pkg: String): Boolean = pkg in setOf(
@@ -1435,11 +1443,13 @@ class BbAccessibilityService : AccessibilityService() {
     }
 
     /** 在安装器窗口里找目标应用确认弹窗：应用名+短语命中才点确认（更新/安装）。 */
-    private fun tryAutoConfirmInstall(gen: Int = installGeneration) {
-        if (installInProgress) return
-        val targetPkg = installTargetPkg
-        val targetLabel = installTargetLabel
-        if (targetPkg.isEmpty() && targetLabel.isEmpty()) return
+    /** 返回 true 表示本目标已发起点击（本轮扫描停）。 */
+    private fun tryAutoConfirmInstall(t: InstallArm): Boolean {
+        if (t.inProgress) return false
+        val gen = t.gen
+        val targetPkg = t.pkg
+        val targetLabel = t.label
+        if (targetPkg.isEmpty() && targetLabel.isEmpty()) return false
         val profile = installDialogProfile()
         var bestScore = -1
         var bestSummary = ""
@@ -1563,56 +1573,58 @@ class BbAccessibilityService : AccessibilityService() {
                     .maxByOrNull { (_, b) -> b.top }?.first
             }
             if (successHit && labelHit && doneBtn != null) {
-                installInProgress = true
+                t.inProgress = true
                 clickNodeAsync(clickableAncestor(doneBtn) ?: doneBtn) { ok ->
-                    if (!ok) { installInProgress = false; return@clickNodeAsync }
+                    if (!ok) { t.inProgress = false; return@clickNodeAsync }
                     // 点击返回 true 不等于点中：1 秒后复查成功页消失才算完成，
                     // 还停留则继续重试点完成
                     mainHandler.postDelayed({
-                        installInProgress = false
+                        t.inProgress = false
                         if (!installDialogPresent(targetPkg, targetLabel)) {
                             Diag.log("[推送] 无障碍自动确认安装：已点击完成 ${targetLabel.ifEmpty { targetPkg }}")
-                            disarmInstallAutoClick(targetPkg)
+                            disarmInstallAutoClick(targetPkg, gen)
                         } else {
                             Diag.log("[推送] 无障碍自动确认安装：点击完成后仍停留成功页，继续重试")
                             scheduleInstallAttempts()
                         }
                     }, 1000)
                 }
-                return
+                return true
             }
             if (!phraseHit || !labelHit) continue
             if (!confirmUsable && gesturePoint == null) continue
-            installMatched = true
-            installInProgress = true
+            t.matched = true
+            t.inProgress = true
             val confirmNode = if (confirmUsable) confirm?.let { clickableAncestor(it) ?: it } else null
             val done: (Boolean) -> Unit = { ok ->
-                if (gen != installGeneration) {
+                if (!installTargetAlive(gen)) {
                     // 旧一轮回调不解除新一轮武装
                 } else if (ok) {
                     // 点击返回 true 不等于点中：1 秒后复查弹窗消失才算成功，
                     // 还在则继续重试（几何点空/点中中间步不再误报成功）
                     mainHandler.postDelayed({
-                        if (gen != installGeneration) return@postDelayed
-                        installInProgress = false
+                        if (!installTargetAlive(gen)) return@postDelayed
+                        t.inProgress = false
                         if (!installDialogPresent(targetPkg, targetLabel)) {
-                            installConfirmed = true
+                            t.confirmed = true
                             // 确认后保留武装等安装成功页点完成（低版本/OEM 弹完成页）
-                            installArmedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
+                            t.armedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
+                            // 到期计时按新武装窗重排（只本目标）
+                            installExpiryRunnables.remove(gen)?.let { mainHandler.removeCallbacks(it) }
                             scheduleInstallAttempts()
                             Diag.log("[推送] 无障碍自动确认安装：已点击确认 ${targetLabel.ifEmpty { targetPkg }}")
                         } else {
-                            if (!installFailLogged) {
-                                installFailLogged = true
+                            if (!t.failLogged) {
+                                t.failLogged = true
                                 Diag.log("[推送] 无障碍自动确认安装：点击后弹窗仍在，继续重试/需手动确认")
                             }
                             scheduleInstallAttempts()
                         }
                     }, 1000)
                 } else {
-                    installInProgress = false
-                    if (!installFailLogged) {
-                        installFailLogged = true
+                    t.inProgress = false
+                    if (!t.failLogged) {
+                        t.failLogged = true
                         Diag.log("[推送] 无障碍自动确认安装：点击确认失败，继续重试/需手动确认")
                     }
                 }
@@ -1625,9 +1637,10 @@ class BbAccessibilityService : AccessibilityService() {
                     "按取消按钮位置手势点击 ($tapX,$tapY)")
                 clickPointAsync(tapX, tapY, done)
             }
-            return
+            return true
         }
-        if (bestSummary.isNotEmpty()) installMissSummary = bestSummary
+        if (bestSummary.isNotEmpty()) t.missSummary = bestSummary
+        return false
     }
 
     /** 目标安装弹窗是否还在（点击后复查）：活动安装器窗口含短语+应用名。 */
@@ -1913,54 +1926,63 @@ class BbAccessibilityService : AccessibilityService() {
         private fun overlaySettingsArmed(): Boolean =
             overlayArmedUntil > android.os.SystemClock.elapsedRealtime()
 
-        /** 安装确认自动点击武装截止（elapsedRealtime）；0=未武装 */
-        @Volatile private var installArmedUntil = 0L
-        @Volatile private var installTargetPkg = ""
-        @Volatile private var installTargetLabel = ""
-        /** 武装代次：旧一轮排程/点击回调见代次变化直接作废，不误解除新武装 */
-        @Volatile private var installGeneration = 0
+        /** 单个安装目标武装：多软件下发时每目标独立武装窗/状态，
+         *  后续 arm 不覆盖前一个的完成页监听。 */
+        class InstallArm(val pkg: String, val label: String, val gen: Int) {
+            @Volatile var armedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
+            @Volatile var inProgress = false
+            @Volatile var matched = false
+            @Volatile var confirmed = false
+            @Volatile var failLogged = false
+            @Volatile var missSummary = ""
+        }
+
+        private val installTargets = ArrayList<InstallArm>()
+        private var installGeneration = 0
         private val installLock = Any()
 
+        private fun installTargetsSnapshot(): List<InstallArm> =
+            synchronized(installLock) { ArrayList(installTargets) }
+
+        private fun installTargetAlive(gen: Int): Boolean =
+            synchronized(installLock) { installTargets.any { it.gen == gen } }
+
         /** 拉起安装确认界面前调用（Pushes 唯一入口）：之后 60 秒内出现的
-         *  目标应用安装器弹窗由无障碍自动点确认。通知横幅点按可能晚于
-         *  武装窗，桥接页拉起时 Pushes 会重新武装。状态变更统一投主线程，
-         *  防静默安装/WS 线程与主线程排程并发写坏计数。 */
+         *  目标应用安装器弹窗由无障碍自动点确认、成功页点完成。同包重武装
+         *  替换旧目标（桥接晚点），不同包并存。状态变更统一投主线程。 */
         fun armInstallAutoClick(pkg: String, label: String) {
             if (instance?.let { !Watchdogs.enabled(it, Watchdogs.SILENT_INSTALL) } == true) return
-            val gen = synchronized(installLock) {
-                installTargetPkg = pkg
-                installTargetLabel = label
-                installArmedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
-                ++installGeneration
+            val arm = synchronized(installLock) {
+                installTargets.removeAll { it.pkg == pkg }
+                InstallArm(pkg, label, ++installGeneration).also { installTargets.add(it) }
             }
             instance?.let { svc ->
                 svc.mainHandler.post {
-                    if (gen != installGeneration) return@post
-                    svc.cancelInstallAttempts()
-                    svc.installMatched = false
-                    svc.installConfirmed = false
-                    svc.installFailLogged = false
-                    svc.installMissSummary = ""
+                    if (!installTargetAlive(arm.gen)) return@post
                     svc.scheduleInstallAttempts()
+                    runCatching { svc.tryAutoConfirmInstallAll() }
                 }
             }
         }
 
-        /** 解除武装；pkg 非空时只解除该目标的武装，排队记录终态不误伤正在安装条。 */
-        fun disarmInstallAutoClick(pkg: String? = null) {
-            val gen = synchronized(installLock) {
-                if (pkg != null && pkg != installTargetPkg) return
-                installArmedUntil = 0L
-                ++installGeneration
+        /** 解除武装；pkg 非空只移除该目标（gen 非空再限代次），
+         *  pkg 空全清（看门狗关）。其余目标监听不受影响。 */
+        fun disarmInstallAutoClick(pkg: String? = null, gen: Int? = null) {
+            synchronized(installLock) {
+                if (pkg == null) installTargets.clear()
+                else installTargets.removeAll { it.pkg == pkg && (gen == null || it.gen == gen) }
             }
             instance?.let { svc ->
                 svc.mainHandler.post {
-                    if (gen == installGeneration) svc.cancelInstallAttempts()
+                    if (installArmed()) svc.scheduleInstallAttempts()
+                    else svc.cancelInstallAttempts()
                 }
             }
         }
 
-        private fun installArmed(): Boolean =
-            installArmedUntil > android.os.SystemClock.elapsedRealtime()
+        private fun installArmed(): Boolean {
+            val now = android.os.SystemClock.elapsedRealtime()
+            return synchronized(installLock) { installTargets.any { it.armedUntil > now } }
+        }
     }
 }
