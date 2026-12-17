@@ -979,5 +979,7 @@
   "tasks_cancel_all_confirm": "取消全部可取消的待完成任务？已生效不可撤回的会跳过。",
   "tasks_cancelled": "已取消 {0} 条，跳过 {1} 条",
   "tasks_cancel_err": "取消失败：{0}",
-  "tasks_cancel_cert_stale_note": "证书已更换生效，不可撤回"
+  "tasks_cancel_cert_stale_note": "证书已更换生效，不可撤回",
+  "tasks_kind_diag_entry": "诊断",
+  "tasks_diag_entry": "诊断入口待同步为{0}"
 }

@@ -13,7 +13,7 @@ import (
 )
 
 // 待完成任务聚合：通知待发（DB pending）、安装推送未终态、设备期望值未确认
-// （改名/开机自启/看门狗 pending）、证书/地址/显隐期望未生效、待更换证书。
+// （改名/开机自启/看门狗 pending）、诊断入口/证书/地址/显隐期望未生效、待更换证书。
 // 只读聚合现有数据，不新增存储；点开任务弹窗时前端拉一次。
 
 type pendingTask struct {
@@ -136,7 +136,8 @@ func (s *Server) collectTasks(sess *auth.Session) []pendingTask {
 		// 显隐/地址期望未生效：在线比实际值（状态上报 dev 分片），
 		// 离线无实际值，期望已设置即待上线同步。
 		var actual struct {
-			Dev struct {
+			Diag *bool `json:"diag"`
+			Dev  struct {
 				AddrInput  *bool  `json:"addrInput"`
 				CertPick   *bool  `json:"certPick"`
 				ServerAddr string `json:"serverAddr"`
@@ -146,6 +147,15 @@ func (s *Server) collectTasks(sess *auth.Session) []pendingTask {
 		if dc, ok := s.H.Get(d.ID); ok {
 			s.demandStateWatch(sess.TenantID, d.ID, stateWatchAPIDemand, scopeDev)
 			hasActual = json.Unmarshal(dc.State(), &actual) == nil
+		}
+		// 诊断入口：仅显式设置过（DiagSet）才算期望，默认隐藏不列；
+		// 在线比全量帧上报的实际显隐，离线待上线握手同步。
+		if d.DiagSet && (!online || (hasActual && actual.Diag != nil && *actual.Diag == d.DiagOff)) {
+			t := pendingTask{Kind: "diag_entry", DeviceID: d.ID, Desired: boolPtr(!d.DiagOff)}
+			if online {
+				t.Actual = actual.Diag
+			}
+			add(t)
 		}
 		if d.AddrInputSet && (!online || (hasActual && actual.Dev.AddrInput != nil && *actual.Dev.AddrInput != d.AddrInputShow)) {
 			t := pendingTask{Kind: "addr_input", DeviceID: d.ID, Desired: boolPtr(d.AddrInputShow)}
@@ -287,7 +297,7 @@ func (s *Server) cancelTask(sess *auth.Session, t pendingTask) (bool, error) {
 	case "cert_stale":
 		return false, nil // 已更换生效不可撤回
 	case "name_pending", "autostart_pending", "watchdogs_pending",
-		"addr_input", "cert_pick", "server_addr":
+		"diag_entry", "addr_input", "cert_pick", "server_addr":
 		d, ok := s.St.DeviceByID(t.DeviceID)
 		if !ok || d.TenantID != sess.TenantID || d.Revoked {
 			return false, nil
@@ -309,6 +319,13 @@ func (s *Server) cancelTask(sess *auth.Session, t pendingTask) (bool, error) {
 				if d.WatchdogsPending {
 					// cfg 每次握手都带期望子集，只清 pending 上线仍会下发
 					d.WatchdogsPending, d.Watchdogs = false, ""
+					applied = true
+				}
+			case "diag_entry":
+				if d.DiagSet {
+					// 清显式标记且 DiagOff=false：握手不再下发 diag，
+					// 客户端保持当前显隐（已生效的不回滚）
+					d.DiagSet, d.DiagOff = false, false
 					applied = true
 				}
 			case "addr_input":

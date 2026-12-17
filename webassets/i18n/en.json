@@ -979,5 +979,7 @@
   "tasks_cancel_all_confirm": "Cancel all cancellable pending tasks? Already-applied ones will be skipped.",
   "tasks_cancelled": "Cancelled {0}, skipped {1}",
   "tasks_cancel_err": "Cancel failed: {0}",
-  "tasks_cancel_cert_stale_note": "Certificate already rotated, cannot undo"
+  "tasks_cancel_cert_stale_note": "Certificate already rotated, cannot undo",
+  "tasks_kind_diag_entry": "Diag",
+  "tasks_diag_entry": "Diagnostic entry to sync: {0}"
 }

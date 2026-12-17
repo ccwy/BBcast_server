@@ -40,6 +40,7 @@ func TestHandleTasksAggregates(t *testing.T) {
 		d.AutoStartPending = true
 		d.AutoStartDesired = true
 		d.WatchdogsPending = true
+		d.DiagSet, d.DiagOff = true, false
 		d.AddrInputSet = true
 		d.AddrInputShow = true
 		d.CertPickSet = true
@@ -71,13 +72,13 @@ func TestHandleTasksAggregates(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{"notify", "push", "name_pending", "autostart_pending",
-		"watchdogs_pending", "addr_input", "cert_pick", "server_addr"} {
+		"watchdogs_pending", "diag_entry", "addr_input", "cert_pick", "server_addr"} {
 		if _, ok := kinds[kind]; !ok {
 			t.Fatalf("缺任务 kind=%s，实际 %s", kind, w.Body.String())
 		}
 	}
-	if resp.Data.Total != 8 || len(resp.Data.Tasks) != 8 {
-		t.Fatalf("应 8 条（已终态/已投递不进），实际 %s", w.Body.String())
+	if resp.Data.Total != 9 || len(resp.Data.Tasks) != 9 {
+		t.Fatalf("应 9 条（已终态/已投递不进），实际 %s", w.Body.String())
 	}
 	if kinds["notify"].Detail != "待发" || kinds["push"].Status != store.PushWaiting {
 		t.Fatalf("通知/推送详情不对: %+v %+v", kinds["notify"], kinds["push"])
@@ -106,6 +107,7 @@ func TestHandleTasksCancelAll(t *testing.T) {
 		d.NamePending, d.NameDesired = true, "新名"
 		d.AutoStartPending = true
 		d.WatchdogsPending, d.Watchdogs = true, `{"keepAlive":false}`
+		d.DiagSet, d.DiagOff = true, true
 		d.AddrInputSet, d.CertPickSet = true, true
 		d.ServerAddr = "https://example.com:23676"
 	}); err != nil {

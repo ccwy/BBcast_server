@@ -56,6 +56,9 @@ function taskText(task) {
     case 'watchdogs_pending':
       body = t('tasks_watchdogs_pending');
       break;
+    case 'diag_entry':
+      body = t('tasks_diag_entry', showHide(task.desired));
+      break;
     case 'addr_input':
       body = t('tasks_addr_input', showHide(task.desired));
       break;
