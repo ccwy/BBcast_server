@@ -907,7 +907,9 @@ func (s *Server) downloadOneAssetSink(ctx context.Context, asset clientAssetRef,
 		mem.mu.Lock()
 		data := mem.buf[:size]
 		err := os.WriteFile(final, data, 0o600)
+		mem.buf = nil // 落盘后立即清理内存缓冲
 		mem.mu.Unlock()
+		go debug.FreeOSMemory()
 		if err != nil {
 			os.Remove(final)
 			return "", 0, fmt.Errorf("保存安装包失败: %w", err)
