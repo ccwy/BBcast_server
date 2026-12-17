@@ -137,7 +137,7 @@ object NotifyStore {
                     t == null -> emptyList()
                     (t.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0 ->
                         all.filter { it.groupKey == t.groupKey }
-                    t.isGroup -> {
+                    Build.VERSION.SDK_INT >= 24 && t.isGroup -> {
                         val siblings = all.filter {
                             it.groupKey == t.groupKey && it.key != t.key &&
                                 (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
