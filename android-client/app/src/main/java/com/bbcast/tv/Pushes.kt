@@ -721,7 +721,7 @@ object Pushes {
             // held 是重启恢复、等服务端同步补偿的 WAITING，不启动；新到的非 held 不受其阻塞
             val next = list.lastOrNull { it.status == Status.WAITING && !it.held } ?: break
             if (next.cancelled) { fail(next, Msg(R.string.push_cancelled)); continue }
-            if (next.silent || rootMayBeAvailable() || (Build.VERSION.SDK_INT >= 24 && Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL) && Adb.isAuthorized(app))) {
+            if (next.silent || rootMayBeAvailable() || canSelfUpdateWithoutUserAction(next) || (Build.VERSION.SDK_INT >= 24 && Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL) && Adb.isAuthorized(app))) {
                 // 静默安装：网页勾选，或设备有 root/ADB 已授权时自动静默（有静默能力还弹窗不合理）；
                 // 后台执行，不再走系统安装确认页。静默实际不可用时 runSilentInstall 回退弹窗
                 // 并武装无障碍自动确认兜底。
@@ -831,7 +831,8 @@ object Pushes {
                 }
                 throw IOException("pm install 未安装目标版本（期望 ${p.version}，实际 ${installedVersion(p.pkg)}）")
             }
-            if (app.checkSelfPermission(android.Manifest.permission.INSTALL_PACKAGES) == PackageManager.PERMISSION_GRANTED) {
+            if (app.checkSelfPermission(android.Manifest.permission.INSTALL_PACKAGES) == PackageManager.PERMISSION_GRANTED ||
+                canSelfUpdateWithoutUserAction(p)) {
                 startSilentSession(p)
                 return
             }
@@ -1038,13 +1039,24 @@ object Pushes {
         RootInstallResult(false, true, "", "root 静默安装不可用：${e.message ?: "su 不可用"}")
     }
 
-    /** 系统签名/预装应用持有 INSTALL_PACKAGES 时，PackageInstaller 会话不会弹确认页 */
+    /** Android 12+ 自身覆盖升级可请求免用户确认；静默看门狗关时不启用，仍走手动确认。
+     *  系统仍可能因安装来源非自身等条件回 STATUS_PENDING_USER_ACTION，届时现有确认页/
+     *  无障碍自动确认兜底照常工作。 */
+    private fun canSelfUpdateWithoutUserAction(p: Push): Boolean =
+        Build.VERSION.SDK_INT >= 31 && p.pkg == app.packageName &&
+            Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL)
+
+    /** 系统签名/预装应用持有 INSTALL_PACKAGES 时，PackageInstaller 会话不会弹确认页；
+     *  Android 12+ 自身覆盖升级带 USER_ACTION_NOT_REQUIRED 同样免确认。 */
     private fun startSilentSession(p: Push) {
         val f = apkFile(p.id)
         val installer = app.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(p.pkg)
             setSize(f.length())
+            if (canSelfUpdateWithoutUserAction(p)) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
         }
         val sid = installer.createSession(params)
         p.session = sid
@@ -1059,7 +1071,7 @@ object Pushes {
         }
         val pending = PendingIntent.getBroadcast(app, sid, Intent(app, InstallReceiver::class.java), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         installer.openSession(sid).use { it.commit(pending.intentSender) }
-        Diag.log("[推送] 已提交系统静默安装 ${p.name}")
+        Diag.log(if (canSelfUpdateWithoutUserAction(p)) "[推送] 已提交自身免确认升级 ${p.name}（USER_ACTION_NOT_REQUIRED）" else "[推送] 已提交系统静默安装 ${p.name}")
     }
 
     @Synchronized
