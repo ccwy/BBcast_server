@@ -940,5 +940,6 @@
   "software_task_done": "{0} downloaded and saved",
   "software_task_failed": "{0} download failed: {1}",
   "software_task_canceled": "{0} download canceled",
-  "software_local_title": "Local upload install"
+  "software_local_title": "Local upload install",
+  "software_local_hint": "Upload local files to install, multiple selection supported."
 }
