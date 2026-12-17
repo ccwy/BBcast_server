@@ -1552,11 +1552,19 @@ class BbAccessibilityService : AccessibilityService() {
             if (successHit && labelHit && doneBtn != null) {
                 installInProgress = true
                 clickNodeAsync(clickableAncestor(doneBtn) ?: doneBtn) { ok ->
-                    installInProgress = false
-                    if (ok) {
-                        Diag.log("[推送] 无障碍自动确认安装：已点击完成 ${targetLabel.ifEmpty { targetPkg }}")
-                        disarmInstallAutoClick(targetPkg)
-                    }
+                    if (!ok) { installInProgress = false; return@clickNodeAsync }
+                    // 点击返回 true 不等于点中：1 秒后复查成功页消失才算完成，
+                    // 还停留则继续重试点完成
+                    mainHandler.postDelayed({
+                        installInProgress = false
+                        if (!installDialogPresent(targetPkg, targetLabel)) {
+                            Diag.log("[推送] 无障碍自动确认安装：已点击完成 ${targetLabel.ifEmpty { targetPkg }}")
+                            disarmInstallAutoClick(targetPkg)
+                        } else {
+                            Diag.log("[推送] 无障碍自动确认安装：点击完成后仍停留成功页，继续重试")
+                            scheduleInstallAttempts()
+                        }
+                    }, 1000)
                 }
                 return
             }

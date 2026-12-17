@@ -1505,7 +1505,7 @@ object Pushes {
         if (p.cancelled || p.status == Status.FAILED) return
         p.status = Status.INSTALLED
         p.note = NO_NOTE
-        BbAccessibilityService.disarmInstallAutoClick(p.pkg)
+        // 不解除武装：低版本/OEM 安装成功页还要无障碍点完成，到期自动解除
         cancelInstallNotification(p)
         apkFile(p.id).delete()
         if (p.pkg == app.packageName) {
