@@ -1389,6 +1389,10 @@ class BbAccessibilityService : AccessibilityService() {
                 phrases = listOf(
                     "是否要安装此应用", "是否要安装此现有应用的更新",
                     "是否要安装此内置应用的更新", "现有数据不会丢失",
+                    // 车机 Android 8.1 改版文案：「是否要为这一现有应用安装更新？
+                    // 您现有的数据不会丢失，且安装过程无需任何特殊权限。」
+                    "是否要为这一现有应用安装更新", "这一现有应用",
+                    "现有的数据不会丢失", "无需任何特殊权限",
                     "它将有权访问", "无需任何特殊访问权限",
                     "是否要安裝此應用", "是否要安裝此現有應用程式的更新",
                     "現有資料不會遺失", "它將有權存取", "無需任何特殊存取權限",
@@ -1463,6 +1467,8 @@ class BbAccessibilityService : AccessibilityService() {
             var confirm: AccessibilityNodeInfo? = null
             var cancel: AccessibilityNodeInfo? = null
             var successHit = false
+            var deleteApkHit = false
+            var deleteBtn: AccessibilityNodeInfo? = null
             var doneBtn: AccessibilityNodeInfo? = null
             var openBtn: AccessibilityNodeInfo? = null
             val clickables = ArrayList<AccessibilityNodeInfo>()
@@ -1498,10 +1504,15 @@ class BbAccessibilityService : AccessibilityService() {
                         (targetPkg.isNotEmpty() && text.contains(targetPkg))
                     ) labelHit = true
                     val compact = compactText(text)
+                    if (compact.lowercase().contains("是否删除安装apk") ||
+                        compact.contains("是否刪除安裝apk", ignoreCase = true)) deleteApkHit = true
+                    if (compact in listOf("删除", "刪除") &&
+                        (n.isClickable || n.className?.toString()?.endsWith("Button") == true)) deleteBtn = n
                     if (compact in listOf("取消", "取消安装", "取消安裝") ||
                         compact.equals("Cancel", ignoreCase = true)
                     ) cancel = n
                     if (compact.contains("安装成功") || compact.contains("安裝成功") ||
+                        compact.contains("应用安装完成") || compact.contains("應用安裝完成") ||
                         compact.equals("Appinstalled", true) || compact.equals("Installed", true)) successHit = true
                     if ((compact in listOf("完成", "完成安裝", "Done") || compact.equals("Done", true)) && (n.isClickable || n.className?.toString()?.endsWith("Button") == true)) doneBtn = n
                     if ((compact in listOf("打开", "開啟", "开启") || compact.equals("Open", true)) && (n.isClickable || n.className?.toString()?.endsWith("Button") == true)) openBtn = n
@@ -1571,6 +1582,25 @@ class BbAccessibilityService : AccessibilityService() {
                     n to Rect().also { n.getBoundsInScreen(it) }
                 }.filter { (_, b) -> b.top >= ob.bottom - 4 && b.width() > 0 && b.height() > 0 }
                     .maxByOrNull { (_, b) -> b.top }?.first
+            }
+            if (deleteApkHit && cancel != null && deleteBtn != null &&
+                (t.confirmed || (successHit && labelHit))) {
+                t.inProgress = true
+                clickNodeAsync(clickableAncestor(cancel) ?: cancel) { ok ->
+                    t.inProgress = false
+                    if (!installTargetAlive(gen)) return@clickNodeAsync
+                    if (ok) {
+                        // 不删安装包；续武装窗继续等完成页点完成
+                        t.armedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
+                        installExpiryRunnables.remove(gen)?.let { mainHandler.removeCallbacks(it) }
+                        Diag.log("[推送] 无障碍自动确认安装：删除安装包弹窗已点取消，继续等完成页 ${targetLabel.ifEmpty { targetPkg }}")
+                    } else if (!t.failLogged) {
+                        t.failLogged = true
+                        Diag.log("[推送] 无障碍自动确认安装：删除安装包弹窗点取消失败，继续重试/需手动")
+                    }
+                    scheduleInstallAttempts()
+                }
+                return true
             }
             if (successHit && labelHit && doneBtn != null) {
                 t.inProgress = true
@@ -1662,6 +1692,7 @@ class BbAccessibilityService : AccessibilityService() {
                 if (profile.phrases.any { text.contains(it) } ||
                     profile.phrasesEn.any { text.contains(it, ignoreCase = true) } ||
                     text.contains("安装成功") || text.contains("安裝成功") ||
+                    text.contains("应用安装完成") || text.contains("應用安裝完成") ||
                     text.contains("App installed", true)) phrase = true
                 if ((targetLabel.isNotEmpty() && text.contains(targetLabel, ignoreCase = true)) ||
                     (targetPkg.isNotEmpty() && text.contains(targetPkg))) label = true
