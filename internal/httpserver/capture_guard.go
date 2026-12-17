@@ -31,10 +31,11 @@ type captureState struct {
 	tenant string
 	mode   string // screen / shot / virtual，空表示只有音频
 	audio  bool
-	// viewers/audioViewers 多浏览器共享的观看者集合（前端 live 页实例 ID）：
-	// 一人停止只是离开，还有观看者时不向设备下发停止，另一人继续播放。
-	viewers      map[string]struct{}
-	audioViewers map[string]struct{}
+	// viewers/audioViewers 多浏览器共享的观看者租约（前端 live 页实例 ID →
+	// 过期时间，见 capture_share.go viewerLeaseTTL）：只用于计数显示与幽灵
+	// 清理，不阻塞停止——任一浏览器点停止都真停并清全部观看者。
+	viewers      map[string]time.Time
+	audioViewers map[string]time.Time
 	// deferLogged 服务端录音期间推迟兜底只记一次日志，避免每轮宽限期刷屏。
 	deferLogged bool
 }
@@ -58,6 +59,8 @@ type captureGuard struct {
 	grace time.Duration
 	// sendStop 下发停止指令；默认走 hub.Request 等设备确认，测试可替换。
 	sendStop func(deviceID string) error
+	// now 观看者租约时钟；测试可替换推进过期。
+	now func() time.Time
 
 	mu     sync.Mutex
 	states map[string]*captureState
@@ -69,6 +72,7 @@ func (s *Server) capture() *captureGuard {
 		s.captureGuard = &captureGuard{
 			srv:    s,
 			grace:  captureStopGrace,
+			now:    time.Now,
 			states: make(map[string]*captureState),
 			timers: make(map[string]*time.Timer),
 		}
@@ -78,6 +82,13 @@ func (s *Server) capture() *captureGuard {
 		}
 	})
 	return s.captureGuard
+}
+
+func (g *captureGuard) nowTime() time.Time {
+	if g.now != nil {
+		return g.now()
+	}
+	return time.Now()
 }
 
 // noteOp 记录一条已下发的采集指令对设备状态的影响。delivered 表示指令确实送达
@@ -120,7 +131,7 @@ func (s *Server) noteCaptureOpViewer(tenant, deviceID, op string, delivered, ok 
 			mode = "shot"
 		}
 		ensure().mode = mode
-		st.addViewer(viewer, false)
+		st.addViewer(viewer, false, g.nowTime())
 		g.cancelTimerLocked(deviceID) // 新采集已开启，旧的待停兜底作废
 	case "audio_start":
 		if !ok {
@@ -134,7 +145,7 @@ func (s *Server) noteCaptureOpViewer(tenant, deviceID, op string, delivered, ok 
 			return
 		}
 		ensure().audio = true
-		st.addViewer(viewer, true)
+		st.addViewer(viewer, true, g.nowTime())
 		g.cancelTimerLocked(deviceID)
 	case "screen_stop":
 		delete(g.states, deviceID)

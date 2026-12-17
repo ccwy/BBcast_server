@@ -707,7 +707,7 @@ func (s *Server) doRelay(r *http.Request, sess *auth.Session, op string, args an
 }
 
 func (s *Server) relayTo(r *http.Request, deviceID, op string, args any, timeoutMs int) (hub.Result, int, string) {
-	if !s.H.IsOnline(deviceID) {
+	if s.H == nil || !s.H.IsOnline(deviceID) {
 		log.Printf("[中继] op=%s device=%s 失败：设备离线", op, deviceID)
 		return hub.Result{}, http.StatusConflict, "device offline"
 	}

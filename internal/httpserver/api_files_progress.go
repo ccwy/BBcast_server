@@ -2,9 +2,12 @@ package httpserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -12,6 +15,8 @@ import (
 	"time"
 
 	"bbcast/server/internal/auth"
+	"bbcast/server/internal/hub"
+	"bbcast/server/internal/logx"
 )
 
 // 文件中转传输进度（仅内存，服务端是中转不是存储）：
@@ -21,14 +26,68 @@ import (
 // 前端轮询 GET /api/files/transfer/progress 显示实时速度/进度；
 // 浏览器↔服务端两段前端自己能计量，不走这里。
 
+// browserIdentity 发起浏览器身份：owner（tenant+user）保留作上传续写绑定，
+// tenant 决定共享可见范围，sessionHash（sess.Token 的 sha256，勿存明文、
+// 勿下发前端）决定取消权与 mine。同一浏览器多标签共用会话 cookie，
+// mine 同为 true；同用户另一浏览器会话不同，mine=false 只看进度不能取消。
+type browserIdentity struct {
+	tenant      string
+	user        string
+	owner       string
+	sessionHash string
+}
+
+func browserIdentityOf(sess *auth.Session) browserIdentity {
+	if sess == nil {
+		return browserIdentity{}
+	}
+	id := browserIdentity{
+		tenant: sess.TenantID, user: sess.UserID,
+		owner: "browser:" + sess.TenantID + "\x00" + sess.UserID,
+	}
+	if sess.Token != "" {
+		sum := sha256.Sum256([]byte(sess.Token))
+		id.sessionHash = hex.EncodeToString(sum[:])
+	}
+	return id
+}
+
+// identityFromOwner 旧记录只有 owner 字符串时解析 tenant/user，
+// 无会话信息：同租户仍可见进度，但 sessionHash 为空、谁都不能取消
+// （发起浏览器未知，不能让同租户他人冒领取消权）。
+func identityFromOwner(owner string) browserIdentity {
+	id := browserIdentity{owner: owner}
+	rest, ok := strings.CutPrefix(owner, "browser:")
+	if !ok {
+		return id
+	}
+	id.tenant, id.user, _ = strings.Cut(rest, "\x00")
+	return id
+}
+
+// visible 同租户可见进度（跨租户不可见）。
+func (id browserIdentity) visible(tenant string) bool {
+	return id.tenant != "" && tenant != "" && id.tenant == tenant
+}
+
+// mine 是否本会话发起：取消权与前端 mine 标记都按它判定。
+// 记录无 sessionHash（旧记录）或调用方无会话时恒 false。
+func (id browserIdentity) mine(tenant, sessionHash string) bool {
+	return sessionHash != "" && id.sessionHash != "" &&
+		id.sessionHash == sessionHash && id.visible(tenant)
+}
+
 type relayUploadProgress struct {
-	owner      string
-	artifactID string
-	deviceID   string // 目标设备（共享状态列表用）
-	name       string // 文件名（共享状态列表用）
-	size       int64
-	served     int64
-	cancelled  bool
+	owner string
+	// tenant/sessionHash 共享可见与取消绑定（见 browserIdentity）。
+	tenant      string
+	sessionHash string
+	artifactID  string
+	deviceID    string // 目标设备（共享状态列表用）
+	name        string // 文件名（共享状态列表用）
+	size        int64
+	served      int64
+	cancelled   bool
 	// state: active=设备下载写入中，done=成功，error=失败（reason 为原因）。
 	// 最后一片请求只登记任务立即返回、不阻塞等设备下载完整文件：大文件第二段
 	// 可达分钟级，阻塞请求会被反代 proxy_read_timeout 先断回 504，而服务端与
@@ -41,9 +100,18 @@ type relayUploadProgress struct {
 // relayFetchJob 设备指令异步任务（设备→服务端段同理不阻塞 HTTP 请求）：
 // files_fetch/gallery_fetch/files_paste/rec_stop 共用一张表，op 区分来源。
 type relayFetchJob struct {
-	owner     string
-	op        string // gallery_fetch / files_fetch / files_paste / rec_stop
-	deviceID  string
+	owner string
+	// tenant/sessionHash 共享可见与取消绑定（见 browserIdentity）。
+	tenant      string
+	sessionHash string
+	op          string // gallery_fetch / files_fetch / files_paste / rec_stop
+	deviceID    string
+	// taskID 本任务的媒体租约任务 ID（relayAsync 下发前 injectMediaLease
+	// 分配后绑定）：带 id 取消/查进度按它精确撤销/读取，不用同设备
+	// 同 op 的 LatestTask（会误撤/误读另一个浏览器或用户的抓取）。
+	// paste 无租约恒空；刚登记、尚未下发时也为空。
+	taskID    string
+	seq       int64  // 登记序号：relayAsync 按 FIFO 认领待绑定任务
 	name      string // 文件名/录音名（共享状态列表用，未知为空）
 	state     string // active/done/error/canceled
 	reason    string
@@ -53,6 +121,9 @@ type relayFetchJob struct {
 }
 
 var relayFetchJobs = map[string]*relayFetchJob{}
+
+// relayFetchSeq 登记序号计数（relayProgressMu 保护）。
+var relayFetchSeq int64
 
 var (
 	relayProgressMu       sync.Mutex
@@ -88,9 +159,14 @@ func expireRelayProgressLocked(now time.Time) {
 	}
 }
 
-// recordRelayUpload 浏览器分片收完、制品登记后调用：之后设备下载该制品的字节数
-// 可按 uploadId 查询。owner 与上传绑定一致，只有上传者本人能查。
+// recordRelayUpload 旧签名兼容（无会话记录）：同租户可见、不可取消。
 func recordRelayUpload(uploadID, owner, artifactID string, size int64, deviceID, name string) {
+	recordRelayUploadFor(uploadID, identityFromOwner(owner), artifactID, size, deviceID, name)
+}
+
+// recordRelayUploadFor 浏览器分片收完、制品登记后调用：之后设备下载该制品的
+// 字节数可按 uploadId 查询；同租户可见进度，只有发起会话能取消。
+func recordRelayUploadFor(uploadID string, id browserIdentity, artifactID string, size int64, deviceID, name string) {
 	if uploadID == "" || artifactID == "" {
 		return
 	}
@@ -102,7 +178,8 @@ func recordRelayUpload(uploadID, owner, artifactID string, size int64, deviceID,
 		delete(relayProgressByArt, old.artifactID)
 	}
 	relayProgressByUpload[uploadID] = &relayUploadProgress{
-		owner: owner, artifactID: artifactID, deviceID: deviceID, name: name,
+		owner: id.owner, tenant: id.tenant, sessionHash: id.sessionHash,
+		artifactID: artifactID, deviceID: deviceID, name: name,
 		size: size, state: "active", updated: now,
 	}
 	relayProgressByArt[artifactID] = uploadID
@@ -124,7 +201,12 @@ func finishRelayUpload(uploadID string, ok bool, reason string) {
 	}
 }
 
+// startRelayFetchJob 旧签名兼容（无会话记录）：同租户可见、不可取消。
 func startRelayFetchJob(id, owner, op, deviceID, name string) {
+	startRelayFetchJobFor(id, identityFromOwner(owner), op, deviceID, name)
+}
+
+func startRelayFetchJobFor(id string, identity browserIdentity, op, deviceID, name string) {
 	now := time.Now()
 	relayProgressMu.Lock()
 	defer relayProgressMu.Unlock()
@@ -133,10 +215,52 @@ func startRelayFetchJob(id, owner, op, deviceID, name string) {
 			delete(relayFetchJobs, k)
 		}
 	}
+	relayFetchSeq++
 	relayFetchJobs[id] = &relayFetchJob{
-		owner: owner, op: op, deviceID: deviceID, name: name,
-		state: "active", updated: now,
+		owner: identity.owner, tenant: identity.tenant, sessionHash: identity.sessionHash,
+		op: op, deviceID: deviceID, name: name,
+		state: "active", updated: now, seq: relayFetchSeq,
 	}
+}
+
+// relayFetchLeaseOps 会产生设备→服务端媒体上传、带租约的异步 op。
+func relayFetchLeaseOp(op string) bool {
+	return op == "files_fetch" || op == "gallery_fetch" || op == "rec_stop"
+}
+
+// claimRelayFetchJob 认领同设备同 op 最早登记、尚未绑定租约的进行中任务。
+// 调用方（各 handler）都是 startRelayFetchJob 后立刻 relayAsync，
+// 同步认领按登记 FIFO 配对；返回任务 id，无可认领返回空。
+func claimRelayFetchJob(deviceID, op string) string {
+	relayProgressMu.Lock()
+	defer relayProgressMu.Unlock()
+	bestID := ""
+	var bestSeq int64
+	for id, j := range relayFetchJobs {
+		if j.deviceID != deviceID || j.op != op || j.state != "active" || j.cancelled || j.taskID != "" {
+			continue
+		}
+		if bestID == "" || j.seq < bestSeq {
+			bestID, bestSeq = id, j.seq
+		}
+	}
+	return bestID
+}
+
+// bindRelayFetchTask 把租约 taskID 绑定到任务（只绑一次，不覆盖）。
+func bindRelayFetchTask(id, taskID string) bool {
+	if id == "" || taskID == "" {
+		return false
+	}
+	relayProgressMu.Lock()
+	defer relayProgressMu.Unlock()
+	j, ok := relayFetchJobs[id]
+	if !ok || j.taskID != "" {
+		return false
+	}
+	j.taskID = taskID
+	j.updated = time.Now()
+	return true
 }
 
 func finishRelayFetchJob(id string, ok bool, data map[string]any, reason string) {
@@ -156,17 +280,49 @@ func finishRelayFetchJob(id string, ok bool, data map[string]any, reason string)
 
 // relayAsync 后台执行设备指令并回调结果：HTTP 请求立即返回，
 // 完成状态由前端轮询 progress 接口获取，避免长阻塞请求被反代超时断开（504）。
+// 与 relayTo 的区别：租约由这里同步 inject 并把 taskID 绑定到刚登记的
+// relayFetchJob 后再下发，带 id 取消才能按 taskID 精确撤销本任务的
+// 租约（relayTo 内部 inject 的 taskID 调用方拿不到）。
 func (s *Server) relayAsync(deviceID, op string, args map[string]any, timeoutMs int,
 	done func(ok bool, data map[string]any, reason string)) {
+	online := s.H != nil && s.H.IsOnline(deviceID)
+	var sendArgs any = args
+	if online && relayFetchLeaseOp(op) {
+		jobID := claimRelayFetchJob(deviceID, op)
+		sendArgs = injectMediaLease(deviceID, op, args)
+		if m, ok := sendArgs.(map[string]any); ok {
+			if taskID, _ := m["_taskId"].(string); taskID != "" {
+				bindRelayFetchTask(jobID, taskID)
+			}
+		}
+	}
 	go func() {
-		r := (&http.Request{}).WithContext(context.Background())
-		res, code, reason := s.relayTo(r, deviceID, op, args, timeoutMs)
-		ok := code == http.StatusOK && res.OK
+		if !online {
+			log.Printf("[中继] op=%s device=%s 失败：设备离线", op, deviceID)
+			done(false, nil, "device offline")
+			return
+		}
+		start := time.Now()
+		res, err := s.H.Request(context.Background(), deviceID, op, sendArgs, msDuration(timeoutMs))
+		if err != nil {
+			reason := err.Error()
+			if errors.Is(err, hub.ErrTimeout) {
+				reason = "device timeout"
+				log.Printf("[中继] op=%s device=%s 超时 %s", op, deviceID, time.Since(start).Round(time.Millisecond))
+			} else {
+				log.Printf("[中继] op=%s device=%s 失败：%v", op, deviceID, err)
+			}
+			done(false, nil, reason)
+			return
+		}
+		logx.Debugf("[中继] op=%s device=%s ok=%v 耗时=%s", op, deviceID, res.OK, time.Since(start).Round(time.Millisecond))
+		ok := res.OK
 		var data map[string]any
 		if len(res.Data) > 0 {
 			_ = json.Unmarshal(res.Data, &data)
 		}
-		if !ok && reason == "" {
+		reason := ""
+		if !ok {
 			reason = resultText(res)
 		}
 		if !ok && reason == "" {
@@ -220,10 +376,11 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 // Unwrap 让 http.ResponseController 能穿透到原始 ResponseWriter（Flush 等）。
 func (c *countingWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
-// handleFilesTransferProgress 前端轮询中转进度：
-//   - kind=fetch：当前设备最新抓取任务已接收字节（设备→服务端，op=files_fetch/gallery_fetch）；
-//   - kind=paste&id=<jobId>：复制/移动粘贴异步任务状态与逐项结果（仅发起者本人可查）；
-//   - kind=upload&id=<uploadId>：设备已下载字节（服务端→设备），仅上传者本人可查。
+// handleFilesTransferProgress 前端轮询中转进度：同租户可见进度并带 mine，
+// 跨租户不可见；result 逐项结果只给发起会话（共享只看进度）。
+//   - kind=fetch：抓取任务已接收字节（设备→服务端，op=files_fetch/gallery_fetch/rec_stop）；
+//   - kind=paste&id=<jobId>：复制/移动粘贴异步任务状态；
+//   - kind=upload&id=<uploadId>：设备已下载字节（服务端→设备）。
 func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -232,15 +389,19 @@ func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Requ
 	switch r.URL.Query().Get("kind") {
 	case "fetch", "paste":
 		kind := r.URL.Query().Get("kind")
-		owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
+		identity := browserIdentityOf(sess)
 		fetchID := strings.TrimSpace(r.URL.Query().Get("id"))
-		var jobState, jobReason string
+		var jobState, jobReason, jobTaskID string
 		var jobData map[string]any
-		jobFound := false
+		jobFound, jobMine := false, false
 		if fetchID != "" {
 			relayProgressMu.Lock()
-			if j, found := relayFetchJobs[fetchID]; found && j.owner == owner {
-				jobFound, jobState, jobReason, jobData = true, j.state, j.reason, j.data
+			if j, found := relayFetchJobs[fetchID]; found && identity.visible(j.tenant) {
+				jobFound, jobState, jobReason, jobTaskID = true, j.state, j.reason, j.taskID
+				jobMine = identity.mine(j.tenant, j.sessionHash)
+				if jobMine {
+					jobData = j.data
+				}
 			}
 			relayProgressMu.Unlock()
 		}
@@ -258,13 +419,22 @@ func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Requ
 		var received int64
 		var started int64
 		active := false
-		if kind == "fetch" && s.Auth != nil && s.St != nil {
+		if kind == "fetch" && fetchID != "" {
+			// 带 id 只读本任务绑定的租约，不串同设备同 op 的最新任务；
+			// 任务不存在/跨租户/租约已结束则 active=false（state 另报）。
+			if jobFound && jobTaskID != "" {
+				if task, found := mediaLeases.Task(jobTaskID); found {
+					active, received, started = true, task.Received, task.CreatedAt.UnixMilli()
+				}
+			}
+		} else if kind == "fetch" && s.Auth != nil && s.St != nil {
+			// 无 id 旧路径：当前设备最新同类租约。
 			deviceID, _ := s.currentDeviceID(sess)
 			if task, found := mediaLeases.LatestTask(deviceID, op); found {
 				active, received, started = true, task.Received, task.CreatedAt.UnixMilli()
 			}
 		}
-		data := map[string]any{"active": active, "received": received, "started": started}
+		data := map[string]any{"active": active, "received": received, "started": started, "mine": jobMine}
 		if jobFound {
 			data["state"] = jobState
 			data["reason"] = jobReason
@@ -275,37 +445,39 @@ func (s *Server) handleFilesTransferProgress(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data})
 	case "upload":
 		uploadID := strings.TrimSpace(r.URL.Query().Get("id"))
-		owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
+		identity := browserIdentityOf(sess)
 		relayProgressMu.Lock()
 		expireRelayProgressLocked(time.Now())
 		p, found := relayProgressByUpload[uploadID]
 		var served, size int64
 		var state, reason string
-		if found && p.owner == owner {
+		mine := false
+		if found && identity.visible(p.tenant) {
 			served, size, state, reason = p.served, p.size, p.state, p.reason
+			mine = identity.mine(p.tenant, p.sessionHash)
 		} else {
 			found = false
 		}
 		relayProgressMu.Unlock()
 		if !found {
-			// 分片还没收完（未登记）或不是本人上传：前端据此继续显示浏览器→服务端段。
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"active": false, "served": 0}})
+			// 分片还没收完（未登记）或跨租户：前端据此继续显示浏览器→服务端段。
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"active": false, "served": 0, "mine": false}})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
-			"active": true, "served": served, "size": size, "state": state, "reason": reason,
+			"active": true, "served": served, "size": size, "state": state, "reason": reason, "mine": mine,
 		}})
 	default:
 		writeErr(w, http.StatusUnprocessableEntity, "bad kind")
 	}
 }
 
-// markRelayCancelledByUpload 按 uploadId 标记取消（仅上传者本人），返回制品 ID。
-func markRelayCancelledByUpload(uploadID, owner string) (string, bool) {
+// markRelayCancelledByUpload 按 uploadId 标记取消（仅发起会话），返回制品 ID。
+func markRelayCancelledByUpload(uploadID string, identity browserIdentity) (string, bool) {
 	relayProgressMu.Lock()
 	defer relayProgressMu.Unlock()
 	p, ok := relayProgressByUpload[uploadID]
-	if !ok || p.owner != owner {
+	if !ok || !identity.mine(p.tenant, p.sessionHash) {
 		return "", false
 	}
 	p.cancelled = true
@@ -336,22 +508,18 @@ func relayCancelled(artifactID string) bool {
 	return ok && p.cancelled
 }
 
-// cancelRelayFetchLease 撤销某设备某抓取动作的最新租约任务并删已收分片，
-// 设备下一片收到 410 后停止上传。fetch/gallery 共用。
-func (s *Server) cancelRelayFetchLease(deviceID, op string) bool {
-	if deviceID == "" {
+// cancelRelayLeaseTask 撤销指定租约任务并删已收分片，设备下一片
+// 收到 410 后停止上传。任务不存在返回 false。
+func cancelRelayLeaseTask(taskID string) bool {
+	if _, found := mediaLeases.Task(taskID); !found {
 		return false
 	}
-	task, found := mediaLeases.LatestTask(deviceID, op)
-	if !found {
-		return false
-	}
-	if path := mediaLeases.Cancel(task.ID); path != "" {
+	if path := mediaLeases.Cancel(taskID); path != "" {
 		_ = os.Remove(path)
 	}
 	mediaChunkMu.Lock()
 	for id, up := range mediaChunks {
-		if up.taskID == task.ID {
+		if up.taskID == taskID {
 			deleteMediaChunkLocked(id)
 		}
 	}
@@ -359,14 +527,66 @@ func (s *Server) cancelRelayFetchLease(deviceID, op string) bool {
 	return true
 }
 
-// cancelRelayPasteJob 标记粘贴任务取消（仅发起者本人、进行中）：设备端
+// cancelRelayFetchLeaseByTask 按任务绑定的 taskID 精确撤销租约：
+// 先核对租约的设备/op 与任务记录一致，不误撤同设备同 op 的其他抓取。
+// taskID 为空（尚未下发绑定）直接返回 false，绝不退回 LatestTask。
+func (s *Server) cancelRelayFetchLeaseByTask(taskID, deviceID, op string) bool {
+	if taskID == "" {
+		return false
+	}
+	task, found := mediaLeases.Task(taskID)
+	if !found {
+		return false
+	}
+	if deviceID != "" && task.DeviceID != deviceID {
+		return false
+	}
+	if op != "" && task.Action != op {
+		return false
+	}
+	return cancelRelayLeaseTask(taskID)
+}
+
+// cancelRelayFetchLeaseForSession 无 id 取消（发起页自身）：只撤销本会话
+// 在该设备该 op 最新登记任务绑定的租约，不退回 LatestTask——同租户另一
+// 浏览器后发起的抓取不能被本页无 id 取消误撤，他人也不能借无 id 取消
+// 发起者的任务。无本会话任务（或旧无会话记录）返回 false。
+func (s *Server) cancelRelayFetchLeaseForSession(deviceID, op string, identity browserIdentity) bool {
+	if deviceID == "" {
+		return false
+	}
+	relayProgressMu.Lock()
+	var best *relayFetchJob
+	for _, j := range relayFetchJobs {
+		if j.deviceID != deviceID || j.op != op || j.state != "active" || j.cancelled || j.taskID == "" {
+			continue
+		}
+		if !identity.mine(j.tenant, j.sessionHash) {
+			continue
+		}
+		if best == nil || j.seq > best.seq {
+			best = j
+		}
+	}
+	var taskID string
+	if best != nil {
+		taskID = best.taskID
+	}
+	relayProgressMu.Unlock()
+	if taskID == "" {
+		return false
+	}
+	return s.cancelRelayFetchLeaseByTask(taskID, deviceID, op)
+}
+
+// cancelRelayPasteJob 标记粘贴任务取消（仅发起会话、进行中）：设备端
 // 复制/移动没有取消指令、无法真正停掉，只标记任务不再出现在共享列表、
 // 完成回调不覆盖取消状态；调用方必须在响应里明示设备端可能继续执行。
-func cancelRelayPasteJob(id, owner string) bool {
+func cancelRelayPasteJob(id string, identity browserIdentity) bool {
 	relayProgressMu.Lock()
 	defer relayProgressMu.Unlock()
 	j, ok := relayFetchJobs[id]
-	if !ok || j.owner != owner || j.op != "files_paste" || j.state != "active" {
+	if !ok || !identity.mine(j.tenant, j.sessionHash) || j.op != "files_paste" || j.state != "active" {
 		return false
 	}
 	j.cancelled = true
@@ -376,7 +596,8 @@ func cancelRelayPasteJob(id, owner string) bool {
 	return true
 }
 
-// handleFilesTransferCancel 浏览器取消文件管理中转传输，真正停掉并清理临时数据：
+// handleFilesTransferCancel 浏览器取消文件管理中转传输（仅发起会话可取消，
+// 同租户他人 cancelled=false 且不触发任何清理），真正停掉并清理临时数据：
 //   - kind=upload&id=<uploadId>：分片阶段删服务端 spool（内存/临时文件）；
 //     已进入服务端→设备段则标记取消切断 /dl/ 流并删中转制品，设备删临时文件；
 //   - kind=fetch：撤销当前设备 files_fetch 租约任务并删已收分片，
@@ -400,17 +621,17 @@ func (s *Server) handleFilesTransferCancel(w http.ResponseWriter, r *http.Reques
 	}
 	cancelled := false
 	data := map[string]any{}
+	identity := browserIdentityOf(sess)
 	switch req.Kind {
 	case "upload":
 		uploadID := strings.TrimSpace(req.ID)
-		owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
 		mediaChunkMu.Lock()
-		if up, ok := mediaChunks[uploadID]; ok && up.owner == owner {
+		if up, ok := mediaChunks[uploadID]; ok && identity.mine(up.tenant, up.sessionHash) {
 			deleteMediaChunkLocked(uploadID)
 			cancelled = true
 		}
 		mediaChunkMu.Unlock()
-		if artID, ok := markRelayCancelledByUpload(uploadID, owner); ok {
+		if artID, ok := markRelayCancelledByUpload(uploadID, identity); ok {
 			cancelled = true
 			if s.St != nil && s.Art != nil {
 				if a, found := s.St.DeleteArtifact(artID); found && !s.St.ArtifactSHAReferenced(a.SHA256, a.ID) {
@@ -419,40 +640,36 @@ func (s *Server) handleFilesTransferCancel(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	case "fetch", "gallery":
-		// 带 id（共享列表取消）时按任务记录的 op/device 撤销对应租约：
-		// kind=fetch 可能是 files_fetch 或 rec_stop，不能误撤另一种；
-		// 先校验任务归属，他人任务不撤。不带 id（本页取消）按当前设备
-		// 最新同类租约撤销，与原 fetch 行为一致。
+		// 带 id（共享列表取消）时按任务绑定的 taskID 精确撤销租约：
+		// kind=fetch 可能是 files_fetch 或 rec_stop，不能误撤另一种，
+		// 更不能误撤同设备同 op 的另一个抓取（不用 LatestTask）；
+		// 先校验发起会话，他人任务不撤。不带 id（发起页自身取消）只撤销
+		// 本会话在当前设备该 op 的任务，不误撤同租户他人的最新抓取。
 		defaultOp := "files_fetch"
 		if req.Kind == "gallery" {
 			defaultOp = "gallery_fetch"
 		}
 		if id := strings.TrimSpace(req.ID); id != "" {
-			owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
 			relayProgressMu.Lock()
 			j, found := relayFetchJobs[id]
-			valid := found && j.owner == owner &&
+			valid := found && identity.mine(j.tenant, j.sessionHash) &&
 				((req.Kind == "gallery" && j.op == "gallery_fetch") ||
 					(req.Kind == "fetch" && (j.op == "files_fetch" || j.op == "rec_stop")))
-			var jobOp, jobDevice string
+			var jobOp, jobDevice, jobTaskID string
 			if valid {
-				jobOp, jobDevice = j.op, j.deviceID
+				jobOp, jobDevice, jobTaskID = j.op, j.deviceID, j.taskID
 			}
 			relayProgressMu.Unlock()
 			if !valid {
 				break
 			}
-			if jobDevice == "" {
-				jobDevice, _ = s.currentDeviceID(sess)
-			}
-			cancelled = s.cancelRelayFetchLease(jobDevice, jobOp)
+			cancelled = s.cancelRelayFetchLeaseByTask(jobTaskID, jobDevice, jobOp)
 			break
 		}
 		deviceID, _ := s.currentDeviceID(sess)
-		cancelled = s.cancelRelayFetchLease(deviceID, defaultOp)
+		cancelled = s.cancelRelayFetchLeaseForSession(deviceID, defaultOp, identity)
 	case "paste":
-		owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
-		cancelled = cancelRelayPasteJob(strings.TrimSpace(req.ID), owner)
+		cancelled = cancelRelayPasteJob(strings.TrimSpace(req.ID), identity)
 		if cancelled {
 			// 明示：只是服务端任务记录取消，设备端复制/移动无法停、可能继续完成。
 			data["deviceStopped"] = false

@@ -41,10 +41,11 @@ func TestFilePasteValidation(t *testing.T) {
 	}
 }
 
-// 粘贴异步任务轮询：kind=paste 返回逐项结果，仅发起者本人可查。
+// 粘贴异步任务轮询：kind=paste 发起会话返回逐项结果；同租户异会话
+// 只看状态 mine=false、不看逐项结果。
 func TestFilePasteProgress(t *testing.T) {
-	owner := "browser:t\x00u"
-	startRelayFetchJob("paste1", owner, "files_paste", "d1", "a.txt")
+	sess := &auth.Session{Token: "token-a", TenantID: "t", UserID: "u"}
+	startRelayFetchJobFor("paste1", browserIdentityOf(sess), "files_paste", "d1", "a.txt")
 	finishRelayFetchJob("paste1", true, map[string]any{
 		"mode": "copy", "okCount": float64(1), "failCount": float64(1),
 		"results": []any{
@@ -53,7 +54,6 @@ func TestFilePasteProgress(t *testing.T) {
 		},
 	}, "")
 	s := &Server{}
-	sess := &auth.Session{TenantID: "t", UserID: "u"}
 	req := httptest.NewRequest(http.MethodGet, "/api/files/transfer/progress?kind=paste&id=paste1", nil)
 	rec := httptest.NewRecorder()
 	s.handleFilesTransferProgress(rec, req, sess)
@@ -76,10 +76,13 @@ func TestFilePasteProgress(t *testing.T) {
 		len(j.Data.Result.Results) != 2 || j.Data.Result.Results[1].Reason != "同名文件已存在" {
 		t.Fatalf("paste progress = %+v err=%v body=%s", j, err, rec.Body.String())
 	}
-	other := &auth.Session{TenantID: "t", UserID: "other"}
+	other := &auth.Session{Token: "token-b", TenantID: "t", UserID: "u"}
 	rec2 := httptest.NewRecorder()
 	s.handleFilesTransferProgress(rec2, req, other)
 	if strings.Contains(rec2.Body.String(), "同名文件已存在") {
-		t.Fatal("非发起者不应看到粘贴结果")
+		t.Fatal("同租户异会话不应看到粘贴逐项结果")
+	}
+	if !strings.Contains(rec2.Body.String(), `"state":"done"`) || !strings.Contains(rec2.Body.String(), `"mine":false`) {
+		t.Fatalf("同租户异会话应看到状态 mine=false: %s", rec2.Body.String())
 	}
 }

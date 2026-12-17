@@ -41,7 +41,7 @@ let seq = 0;
 
 // ---------- 多浏览器共享抓取状态 ----------
 // 2 秒轮询 /api/share/state：他人（或本用户在别的浏览器）发起的相册抓取
-// （kind=gallery）在消息区单独节点显示进度+取消，不写 #galMsg；
+// （kind=gallery）在消息区单独节点显示进度（mine=false 只看进度不显示取消），不写 #galMsg；
 // 本页发起的抓取登记 id 排除，本页抓取进行中共享区隐藏，完成刷新相册。
 let ownTransferBusy = 0;
 const ownTransferKeys = new Set();
@@ -85,6 +85,9 @@ function renderShareTransfers(list) {
     const label = document.createElement('span');
     label.textContent = text;
     label.title = text;
+    // 共享只看进度：别的浏览器发起的抓取（mine=false）不显示取消按钮，
+    // 取消绑发起浏览器；mine 缺失（旧服务端）按旧逻辑显示。
+    if (tr.mine === false) { row.appendChild(label); box.appendChild(row); continue; }
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn btn-sm btn-outline-danger py-0';
@@ -279,7 +282,7 @@ async function preview(it) {
   $('#galMsg').textContent = '';
   try {
     $('#galMsg').textContent = t('gallery_fetching');
-    // 预览同下载走异步抓取+轮询：进共享传输列表，别的浏览器可见进度/可取消，
+    // 预览同下载走异步抓取+轮询：进共享传输列表，别的浏览器只可见进度不能取消，
     // 完成结果 prog.result 带文件 id。
     const fetchId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
     ownTransferKeys.add('gallery:' + fetchId);
@@ -291,6 +294,7 @@ async function preview(it) {
       try { prog = await getData('/api/files/transfer/progress', { kind: 'fetch', op: 'gallery_fetch', id: fetchId }); }
       catch (_) { continue; }
       if (prog.state === 'done') { d = prog.result; break; }
+      if (prog.state === 'canceled' || prog.state === 'cancelled') { const e = new Error('cancelled'); e.cancelled = true; throw e; }
       if (prog.state === 'error') throw new Error(prog.reason || 'device error');
     }
     $('#galMsg').textContent = '';
@@ -299,7 +303,7 @@ async function preview(it) {
       () => deleteTemp(d.id),
       () => { $('#galMsg').textContent = t('gallery_play_fail', d.codec || it.mime || ''); });
   } catch (e) {
-    $('#galMsg').textContent = friendlyError(e);
+    $('#galMsg').textContent = e && e.cancelled ? t('st_canceled') : friendlyError(e);
   } finally { ownTransferBusy--; pollShareTransfers(); }
 }
 
@@ -338,6 +342,7 @@ async function downloadItemNow(it) {
         setMsg(downloadProgressText(name, received, total, tracker.sample(received), 'device-server'));
       }
       if (prog.state === 'done') { d = prog.result; break; }
+      if (prog.state === 'canceled' || prog.state === 'cancelled') { const e = new Error('cancelled'); e.cancelled = true; throw e; }
       if (prog.state === 'error') throw new Error(prog.reason || 'device error');
     }
     if (!d || !d.id) throw new Error(t('need_perm'));
@@ -349,7 +354,7 @@ async function downloadItemNow(it) {
       total);
     setMsg(t('download') + ': ' + name + ' · ' + fmtSize(size) + ' · ' + fmtSpeed(avg));
   } catch (e) {
-    setMsg(friendlyError(e));
+    setMsg(e && e.cancelled ? t('st_canceled') : friendlyError(e));
   } finally {
     if (tempId) deleteTemp(tempId);
   }

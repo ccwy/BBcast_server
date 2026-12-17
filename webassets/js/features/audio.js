@@ -6,9 +6,11 @@ import { t, onLangChange } from '../core/i18n.js';
 import { createAacDecoder } from './aac.js';
 
 let ctx = null;
-let audioOn = false, audioCtx = null, audioNext = 0;
+let audioOn = false, audioCtx = null, audioNext = 0, audioOnAt = 0;
 
 export const isAudioOn = () => audioOn;
+// 本页音频开启时刻：live 页据此区分 capture_share 旧广播与另一端真停音频。
+export const audioOnSince = () => audioOnAt;
 
 function ensureAudio() {
   if (!audioCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) audioCtx = new AC(); }
@@ -54,7 +56,7 @@ async function audioStart() {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { audioOn = false; setAudioUI(); setAudioHint(audioReasonText(source, j.reason || ('HTTP ' + r.status))); return; }
     if (j.started) {
-      audioOn = true;
+      audioOn = true; audioOnAt = Date.now();
       // 按实际生效来源提示：屏蔽外放模式下设备本机不出声。
       if (j.actualSource === 'shell-output' || j.actualSource === 'shell-playback-mute') setAudioHint(t('audio_muted_hint'));
       else setAudioHint('');
@@ -68,7 +70,7 @@ async function audioStart() {
  *  再调 audioStop 会把 /api/audio/stop 发到会话当前（新）设备。 */
 export function resetAudioLocal() {
   aacDecoder.reset();
-  audioOn = false;
+  audioOn = false; audioOnAt = 0;
   setAudioUI();
   setAudioHint('');
 }
@@ -76,7 +78,7 @@ export function resetAudioLocal() {
 export async function audioStop() {
   aacDecoder.reset();
   try { await api('/api/audio/stop', { method: 'POST', body: JSON.stringify({ viewerId: window.__bbcastViewerId || '' }), headers: { 'Content-Type': 'application/json' } }); } catch (_) {}
-  audioOn = false;
+  audioOn = false; audioOnAt = 0;
   setAudioUI();
   setAudioHint('');
 }

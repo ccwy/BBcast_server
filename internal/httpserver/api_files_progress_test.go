@@ -20,13 +20,14 @@ func TestRelayUploadProgress(t *testing.T) {
 	relayProgressByArt = map[string]string{}
 	relayProgressMu.Unlock()
 
-	recordRelayUpload("up1", "browser:t\x00u", "art1", 1000, "d1", "a.bin")
+	initiator := &auth.Session{Token: "token-a", TenantID: "t", UserID: "u"}
+	recordRelayUploadFor("up1", browserIdentityOf(initiator), "art1", 1000, "d1", "a.bin")
 	addRelayServed("art1", 400)
 	addRelayServed("art1", 250)
 	addRelayServed("unknown-art", 999) // 未登记制品忽略
 
 	s := &Server{}
-	sess := &auth.Session{TenantID: "t", UserID: "u"}
+	sess := initiator
 	req := httptest.NewRequest(http.MethodGet, "/api/files/transfer/progress?kind=upload&id=up1", nil)
 	rec := httptest.NewRecorder()
 	s.handleFilesTransferProgress(rec, req, sess)
@@ -36,24 +37,32 @@ func TestRelayUploadProgress(t *testing.T) {
 			Active bool  `json:"active"`
 			Served int64 `json:"served"`
 			Size   int64 `json:"size"`
+			Mine   bool  `json:"mine"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &j); err != nil || !j.OK || !j.Data.Active || j.Data.Served != 650 || j.Data.Size != 1000 {
+	if err := json.Unmarshal(rec.Body.Bytes(), &j); err != nil || !j.OK || !j.Data.Active || j.Data.Served != 650 || j.Data.Size != 1000 || !j.Data.Mine {
 		t.Fatalf("progress = %+v err=%v body=%s", j, err, rec.Body.String())
 	}
 
-	// 他人不能查
-	other := &auth.Session{TenantID: "t", UserID: "other"}
+	// 同租户异会话（同用户另一浏览器）可见进度 mine=false；跨租户不可见。
+	other := &auth.Session{Token: "token-b", TenantID: "t", UserID: "u"}
 	rec2 := httptest.NewRecorder()
 	s.handleFilesTransferProgress(rec2, req, other)
 	var j2 struct {
 		Data struct {
 			Active bool `json:"active"`
+			Mine   bool `json:"mine"`
 		} `json:"data"`
 	}
 	_ = json.Unmarshal(rec2.Body.Bytes(), &j2)
+	if !j2.Data.Active || j2.Data.Mine {
+		t.Fatalf("同租户异会话应可见进度 mine=false: %s", rec2.Body.String())
+	}
+	recCross := httptest.NewRecorder()
+	s.handleFilesTransferProgress(recCross, req, &auth.Session{Token: "token-a", TenantID: "other-tenant", UserID: "u"})
+	_ = json.Unmarshal(recCross.Body.Bytes(), &j2)
 	if j2.Data.Active {
-		t.Fatal("非上传者不应看到进度")
+		t.Fatal("跨租户不应看到进度")
 	}
 
 	// 未登记（分片未收完）active=false
@@ -109,7 +118,8 @@ func TestFilesTransferCancel(t *testing.T) {
 	mediaChunkMu.Unlock()
 
 	s := &Server{}
-	sess := &auth.Session{TenantID: "t", UserID: "u"}
+	sess := &auth.Session{Token: "token-a", TenantID: "t", UserID: "u"}
+	otherBrowser := &auth.Session{Token: "token-b", TenantID: "t", UserID: "u"}
 	cancel := func(sess *auth.Session, body string) bool {
 		req := httptest.NewRequest(http.MethodPost, "/api/files/transfer/cancel", strings.NewReader(body))
 		rec := httptest.NewRecorder()
@@ -131,10 +141,14 @@ func TestFilesTransferCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	mediaChunkMu.Lock()
-	mediaChunks["up1"] = &mediaUpload{owner: "browser:t\x00u", spool: &uploadSpool{file: tmp, path: tmp.Name()}}
+	idA := browserIdentityOf(sess)
+	mediaChunks["up1"] = &mediaUpload{owner: idA.owner, tenant: idA.tenant, sessionHash: idA.sessionHash, spool: &uploadSpool{file: tmp, path: tmp.Name()}}
 	mediaChunkMu.Unlock()
-	if cancel(&auth.Session{TenantID: "t", UserID: "other"}, `{"kind":"upload","id":"up1"}`) {
-		t.Fatal("他人不应能取消上传")
+	if cancel(otherBrowser, `{"kind":"upload","id":"up1"}`) {
+		t.Fatal("同租户异会话不应能取消上传")
+	}
+	if _, err := os.Stat(tmp.Name()); err != nil {
+		t.Fatal("他人取消失败后 spool 应保留、任务继续")
 	}
 	if !cancel(sess, `{"kind":"upload","id":"up1"}`) {
 		t.Fatal("本人取消分片上传应成功")
@@ -149,8 +163,11 @@ func TestFilesTransferCancel(t *testing.T) {
 		t.Fatal("取消后 spool 临时文件应删除")
 	}
 
-	// 服务端→设备段：标记取消后 /dl/ 写入被切断。
-	recordRelayUpload("up2", "browser:t\x00u", "art2", 1000, "d1", "b.bin")
+	// 服务端→设备段：异会话取消失败不切断，发起会话标记取消后 /dl/ 写入被切断。
+	recordRelayUploadFor("up2", idA, "art2", 1000, "d1", "b.bin")
+	if cancel(otherBrowser, `{"kind":"upload","id":"up2"}`) || relayCancelled("art2") {
+		t.Fatal("同租户异会话不应能取消服务端→设备段上传")
+	}
 	if !cancel(sess, `{"kind":"upload","id":"up2"}`) || !relayCancelled("art2") {
 		t.Fatal("取消应标记制品已取消")
 	}
@@ -170,9 +187,18 @@ func TestFilesTransferCancel(t *testing.T) {
 	}
 	s = &Server{St: st, H: hub.New(), Auth: auth.NewManager(time.Hour)}
 	taskID, _, _ := mediaLeases.CreateTask("d1", "files_fetch")
+	startRelayFetchJobFor("fetch-own", idA, "files_fetch", "d1", "a.bin")
+	bindRelayFetchTask("fetch-own", taskID)
 	mediaChunkMu.Lock()
 	mediaChunks["dev-up"] = &mediaUpload{deviceID: "d1", taskID: taskID, owner: "device:d1", spool: newUploadSpool()}
 	mediaChunkMu.Unlock()
+	// 无 id 取消也绑发起会话：异会话借无 id 不能误撤发起者的最新抓取。
+	if cancel(otherBrowser, `{"kind":"fetch"}`) {
+		t.Fatal("异会话无 id 不应能取消他人 fetch")
+	}
+	if _, ok := mediaLeases.Task(taskID); !ok {
+		t.Fatal("异会话取消失败后租约应保留、任务继续")
+	}
 	if !cancel(sess, `{"kind":"fetch"}`) {
 		t.Fatal("取消 fetch 应成功")
 	}
@@ -197,7 +223,8 @@ func TestRelayAsyncState(t *testing.T) {
 	relayProgressMu.Unlock()
 
 	s := &Server{}
-	sess := &auth.Session{TenantID: "t", UserID: "u"}
+	sess := &auth.Session{Token: "token-a", TenantID: "t", UserID: "u"}
+	identity := browserIdentityOf(sess)
 	get := func(url string) map[string]any {
 		req := httptest.NewRequest(http.MethodGet, url, nil)
 		rec := httptest.NewRecorder()
@@ -211,7 +238,7 @@ func TestRelayAsyncState(t *testing.T) {
 		return j.Data
 	}
 
-	recordRelayUpload("up9", "browser:t\x00u", "art9", 1000, "d1", "c.bin")
+	recordRelayUploadFor("up9", identity, "art9", 1000, "d1", "c.bin")
 	if d := get("/api/files/transfer/progress?kind=upload&id=up9"); d["state"] != "active" {
 		t.Fatalf("upload state=%v want active", d["state"])
 	}
@@ -220,12 +247,12 @@ func TestRelayAsyncState(t *testing.T) {
 		t.Fatalf("upload done=%v", d)
 	}
 
-	startRelayFetchJob("f9", "browser:t\x00u", "files_fetch", "d1", "f9.bin")
+	startRelayFetchJobFor("f9", identity, "files_fetch", "d1", "f9.bin")
 	finishRelayFetchJob("f9", false, nil, "文件不存在")
 	if d := get("/api/files/transfer/progress?kind=fetch&id=f9"); d["state"] != "error" || d["reason"] != "文件不存在" {
 		t.Fatalf("fetch error=%v", d)
 	}
-	startRelayFetchJob("f10", "browser:t\x00u", "files_fetch", "d1", "f10.bin")
+	startRelayFetchJobFor("f10", identity, "files_fetch", "d1", "f10.bin")
 	finishRelayFetchJob("f10", true, map[string]any{"id": "m1", "size": 5}, "")
 	d := get("/api/files/transfer/progress?kind=fetch&id=f10")
 	res, _ := d["result"].(map[string]any)
@@ -235,8 +262,8 @@ func TestRelayAsyncState(t *testing.T) {
 }
 
 func TestGalleryFetchProgress(t *testing.T) {
-	owner := "browser:t\x00u"
-	startRelayFetchJob("gal1", owner, "gallery_fetch", "d1", "gal1.jpg")
+	sess := &auth.Session{Token: "token-a", TenantID: "t", UserID: "u"}
+	startRelayFetchJobFor("gal1", browserIdentityOf(sess), "gallery_fetch", "d1", "gal1.jpg")
 	finishRelayFetchJob("gal1", true, map[string]any{"id": "media-1"}, "")
 	defer func() {
 		relayProgressMu.Lock()
@@ -245,7 +272,6 @@ func TestGalleryFetchProgress(t *testing.T) {
 	}()
 
 	s := &Server{}
-	sess := &auth.Session{TenantID: "t", UserID: "u"}
 	req := httptest.NewRequest(http.MethodGet, "/api/files/transfer/progress?kind=fetch&op=gallery_fetch&id=gal1", nil)
 	rec := httptest.NewRecorder()
 	s.handleFilesTransferProgress(rec, req, sess)
@@ -274,5 +300,142 @@ func TestGalleryFetchProgress(t *testing.T) {
 	s.handleFilesTransferProgress(rec2, req2, sess)
 	if rec2.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("bad op status = %d body=%s", rec2.Code, rec2.Body.String())
+	}
+}
+
+// 带 id 取消按任务绑定的 taskID 精确撤销：同设备同 op 有两个抓取时
+// 取消较旧的那个，不得误撤最新的（LatestTask 的旧行为）；未绑定
+// taskID 的任务取消返回 false 且不退回 LatestTask。
+func TestRelayFetchCancelByTaskIDPrecise(t *testing.T) {
+	relayProgressMu.Lock()
+	relayFetchJobs = map[string]*relayFetchJob{}
+	relayProgressMu.Unlock()
+	mediaChunkMu.Lock()
+	mediaChunks = map[string]*mediaUpload{}
+	mediaChunkMu.Unlock()
+	t.Cleanup(func() {
+		relayProgressMu.Lock()
+		relayFetchJobs = map[string]*relayFetchJob{}
+		relayProgressMu.Unlock()
+		mediaChunkMu.Lock()
+		mediaChunks = map[string]*mediaUpload{}
+		mediaChunkMu.Unlock()
+	})
+
+	s := &Server{}
+	sess := &auth.Session{Token: "token-a", TenantID: "t", UserID: "u"}
+	identity := browserIdentityOf(sess)
+	cancel := func(body string) bool {
+		req := httptest.NewRequest(http.MethodPost, "/api/files/transfer/cancel", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		s.handleFilesTransferCancel(rec, req, sess)
+		var j struct {
+			Data struct {
+				Cancelled bool `json:"cancelled"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &j); err != nil {
+			t.Fatalf("cancel resp %s err=%v", rec.Body.String(), err)
+		}
+		return j.Data.Cancelled
+	}
+
+	// 两个同设备 gallery 抓取：old 先登记先绑定，new 后登记后绑定（最新）。
+	startRelayFetchJobFor("gal-old", identity, "gallery_fetch", "d1", "old.jpg")
+	oldTask, _, _ := mediaLeases.CreateTask("d1", "gallery_fetch")
+	bindRelayFetchTask("gal-old", oldTask)
+	startRelayFetchJobFor("gal-new", identity, "gallery_fetch", "d1", "new.jpg")
+	newTask, _, _ := mediaLeases.CreateTask("d1", "gallery_fetch")
+	bindRelayFetchTask("gal-new", newTask)
+	t.Cleanup(func() { mediaLeases.Cancel(newTask) })
+	mediaChunkMu.Lock()
+	mediaChunks["up-old"] = &mediaUpload{deviceID: "d1", taskID: oldTask, owner: "device:d1", spool: newUploadSpool()}
+	mediaChunks["up-new"] = &mediaUpload{deviceID: "d1", taskID: newTask, owner: "device:d1", spool: newUploadSpool()}
+	mediaChunkMu.Unlock()
+
+	if !cancel(`{"kind":"gallery","id":"gal-old"}`) {
+		t.Fatal("取消 gal-old 应成功")
+	}
+	if _, ok := mediaLeases.Task(oldTask); ok {
+		t.Fatal("gal-old 的租约应撤销")
+	}
+	if _, ok := mediaLeases.Task(newTask); !ok {
+		t.Fatal("gal-new 的租约不应被误撤")
+	}
+	mediaChunkMu.Lock()
+	_, oldChunk := mediaChunks["up-old"]
+	_, newChunk := mediaChunks["up-new"]
+	mediaChunkMu.Unlock()
+	if oldChunk || !newChunk {
+		t.Fatalf("分片清理应只删被取消任务的: old=%v new=%v", oldChunk, newChunk)
+	}
+
+	// 未绑定 taskID（刚登记未下发）：不退回 LatestTask，newTask 保持。
+	startRelayFetchJobFor("gal-unbound", identity, "gallery_fetch", "d1", "unbound.jpg")
+	if cancel(`{"kind":"gallery","id":"gal-unbound"}`) {
+		t.Fatal("未绑定 taskID 的任务取消应返回 false")
+	}
+	if _, ok := mediaLeases.Task(newTask); !ok {
+		t.Fatal("未绑定取消不得误撤最新租约")
+	}
+
+	// fetch（files_fetch）同样精确。
+	startRelayFetchJobFor("fetch-a", identity, "files_fetch", "d1", "a.bin")
+	taskA, _, _ := mediaLeases.CreateTask("d1", "files_fetch")
+	bindRelayFetchTask("fetch-a", taskA)
+	startRelayFetchJobFor("fetch-b", identity, "files_fetch", "d1", "b.bin")
+	taskB, _, _ := mediaLeases.CreateTask("d1", "files_fetch")
+	bindRelayFetchTask("fetch-b", taskB)
+	t.Cleanup(func() { mediaLeases.Cancel(taskB) })
+	if !cancel(`{"kind":"fetch","id":"fetch-a"}`) {
+		t.Fatal("取消 fetch-a 应成功")
+	}
+	if _, ok := mediaLeases.Task(taskA); ok {
+		t.Fatal("fetch-a 租约应撤销")
+	}
+	if _, ok := mediaLeases.Task(taskB); !ok {
+		t.Fatal("fetch-b 租约不应被误撤")
+	}
+}
+
+// relayAsync 下发前按登记 FIFO 认领待绑定任务并绑定 taskID：
+// 先登记的先认领，绑定后不再被认领，其他设备/op 不串。
+func TestClaimRelayFetchJobFIFO(t *testing.T) {
+	relayProgressMu.Lock()
+	relayFetchJobs = map[string]*relayFetchJob{}
+	relayProgressMu.Unlock()
+	t.Cleanup(func() {
+		relayProgressMu.Lock()
+		relayFetchJobs = map[string]*relayFetchJob{}
+		relayProgressMu.Unlock()
+	})
+	owner := "browser:t\x00u"
+	startRelayFetchJob("c1", owner, "gallery_fetch", "d1", "1.jpg")
+	startRelayFetchJob("c2", owner, "gallery_fetch", "d1", "2.jpg")
+	startRelayFetchJob("c3", owner, "files_fetch", "d1", "3.bin")
+	startRelayFetchJob("c4", owner, "gallery_fetch", "d2", "4.jpg")
+
+	if got := claimRelayFetchJob("d1", "gallery_fetch"); got != "c1" {
+		t.Fatalf("首次认领应为 c1，实际 %s", got)
+	}
+	if !bindRelayFetchTask("c1", "task-1") || bindRelayFetchTask("c1", "task-x") {
+		t.Fatal("bind 应只绑一次")
+	}
+	if got := claimRelayFetchJob("d1", "gallery_fetch"); got != "c2" {
+		t.Fatalf("绑定后认领应为 c2，实际 %s", got)
+	}
+	if got := claimRelayFetchJob("d1", "rec_stop"); got != "" {
+		t.Fatalf("无同 op 任务应认领不到，实际 %s", got)
+	}
+	// injectMediaLease 分配的 _taskId 即绑定值（relayAsync 同路径）。
+	args := injectMediaLease("d1", "gallery_fetch", map[string]any{"id": 1})
+	m, _ := args.(map[string]any)
+	taskID, _ := m["_taskId"].(string)
+	if taskID == "" || m["_lease"] == "" {
+		t.Fatalf("inject 应带 _taskId/_lease: %v", m)
+	}
+	t.Cleanup(func() { mediaLeases.Cancel(taskID) })
+	if !bindRelayFetchTask(claimRelayFetchJob("d1", "gallery_fetch"), taskID) {
+		t.Fatal("认领 c2 并绑定 inject 的 taskID 应成功")
 	}
 }

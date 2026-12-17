@@ -235,9 +235,8 @@ func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, ses
 				writeErr(w, http.StatusConflict, "device offline")
 				return
 			}
-			owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
 			_, recName := s.deviceRecordingSnapshot(sess.TenantID, id)
-			startRelayFetchJob(fetchID, owner, "rec_stop", id, recName)
+			startRelayFetchJobFor(fetchID, browserIdentityOf(sess), "rec_stop", id, recName)
 			s.relayAsync(id, "rec_stop", map[string]any{}, 3600000,
 				func(ok bool, data map[string]any, reason string) {
 					finishRelayFetchJob(fetchID, ok, data, reason)

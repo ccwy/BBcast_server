@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"bbcast/server/internal/auth"
 	"bbcast/server/internal/config"
 )
 
@@ -134,14 +137,15 @@ func TestClientDownloadJobRunsInBackground(t *testing.T) {
 
 	dir := t.TempDir()
 	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true} // httptest 回环源，测试放行 SSRF 校验
-	id, ok := s.startClientDownloadJob(srv.URL + "/download")                        // 立即返回 id，下载与调用方解耦
+	sess := &auth.Session{Token: "token-a", TenantID: "t1", UserID: "u1"}
+	id, ok := s.startClientDownloadJob(srv.URL+"/download", sess) // 立即返回 id，下载与调用方解耦
 	if !ok || id == "" {
 		t.Fatal("empty job id")
 	}
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		j, ok := clientDownloadJobs.get(id)
+		j, ok := clientDownloadJobs.getFor(id, clientDownloadOwner(sess))
 		if !ok {
 			t.Fatal("job not found")
 		}
@@ -631,7 +635,7 @@ func TestDownloadParallelPartialFailure(t *testing.T) {
 // 已下载量跑得快而速度显示很慢。
 func TestClientDownloadSpeedSamplingBaseline(t *testing.T) {
 	store := &clientDownloadJobStore{jobs: make(map[string]*clientDownloadJob)}
-	job := store.create()
+	job := store.create("t1", "hash-a")
 	if job == nil {
 		t.Fatal("create job")
 	}
@@ -640,7 +644,7 @@ func TestClientDownloadSpeedSamplingBaseline(t *testing.T) {
 	job.speedRead, job.speedAt = 0, time.Now().Add(-time.Second)
 	store.mu.Unlock()
 	store.progress(job.ID, clientDownloadProgress{Stage: "downloading", Read: 1_000_000, Total: 10_000_000})
-	got, ok := store.get(job.ID)
+	got, ok := store.getFor(job.ID, "t1")
 	if !ok || got.Speed < 900_000 || got.Speed > 1_100_000 {
 		t.Fatalf("first sample speed=%d ok=%v, want ~1e6", got.Speed, ok)
 	}
@@ -648,7 +652,7 @@ func TestClientDownloadSpeedSamplingBaseline(t *testing.T) {
 	for read := int64(1_100_000); read <= 1_900_000; read += 100_000 {
 		store.progress(job.ID, clientDownloadProgress{Stage: "downloading", Read: read, Total: 10_000_000})
 	}
-	got, _ = store.get(job.ID)
+	got, _ = store.getFor(job.ID, "t1")
 	if got.Read != 1_900_000 {
 		t.Fatalf("display read=%d, want 1900000", got.Read)
 	}
@@ -661,7 +665,7 @@ func TestClientDownloadSpeedSamplingBaseline(t *testing.T) {
 	job.speedAt = time.Now().Add(-time.Second)
 	store.mu.Unlock()
 	store.progress(job.ID, clientDownloadProgress{Stage: "downloading", Read: 2_000_000, Total: 10_000_000})
-	got, _ = store.get(job.ID)
+	got, _ = store.getFor(job.ID, "t1")
 	if got.Speed < 900_000 || got.Speed > 1_100_000 {
 		t.Fatalf("second sample speed=%d, want ~1e6", got.Speed)
 	}
@@ -669,8 +673,89 @@ func TestClientDownloadSpeedSamplingBaseline(t *testing.T) {
 	store.mu.Lock()
 	job.speedAt = time.Now().Add(-10 * time.Second)
 	store.mu.Unlock()
-	got, _ = store.get(job.ID)
+	got, _ = store.getFor(job.ID, "t1")
 	if got.Speed > 10_000 {
 		t.Fatalf("stalled speed should decay, got %d", got.Speed)
+	}
+}
+
+// 客户端下载共享只看进度：同租户异会话（同用户另一浏览器/不同用户）
+// 可见进度 mine=false、取消 ok=false 且任务继续；只有发起会话可取消；
+// 跨租户不可见（list/status）、不可取消。
+func TestClientDownloadTenantIsolation(t *testing.T) {
+	cancelled := false
+	now := time.Now()
+	initiator := &auth.Session{Token: "token-a", TenantID: "t1", UserID: "u1"}
+	clientDownloadJobs.mu.Lock()
+	clientDownloadJobs.jobs["dl-t1"] = &clientDownloadJob{
+		ID: "dl-t1", Owner: "t1", SessionHash: browserIdentityOf(initiator).sessionHash,
+		Status: "downloading", Stage: "downloading",
+		Read: 40, Total: 100, Name: "bbcast.apk", Started: now, Updated: now,
+		Cancel: func() { cancelled = true },
+	}
+	clientDownloadJobs.jobs["dl-t2"] = &clientDownloadJob{
+		ID: "dl-t2", Owner: "t2", Status: "downloading", Stage: "downloading",
+		Name: "other.apk", Started: now, Updated: now,
+	}
+	clientDownloadJobs.mu.Unlock()
+	t.Cleanup(func() {
+		clientDownloadJobs.mu.Lock()
+		delete(clientDownloadJobs.jobs, "dl-t1")
+		delete(clientDownloadJobs.jobs, "dl-t2")
+		clientDownloadJobs.mu.Unlock()
+	})
+
+	// 同用户另一浏览器（异会话）与同租户不同用户都只看进度。
+	sameUserOtherBrowser := &auth.Session{Token: "token-b", TenantID: "t1", UserID: "u1"}
+	sameTenantOtherUser := &auth.Session{Token: "token-c", TenantID: "t1", UserID: "u2"}
+	otherTenant := &auth.Session{Token: "token-a", TenantID: "t2", UserID: "u1"}
+
+	if active := clientDownloadJobs.listActiveFor(clientDownloadOwner(sameUserOtherBrowser)); len(active) != 1 || active[0].ID != "dl-t1" {
+		t.Fatalf("同租户 listActiveFor 应只含本租户任务: %+v", active)
+	}
+	if _, ok := clientDownloadJobs.getFor("dl-t1", clientDownloadOwner(otherTenant)); ok {
+		t.Fatal("跨租户不应查到任务")
+	}
+	if _, ok := clientDownloadJobs.getFor("dl-t1", clientDownloadOwner(sameTenantOtherUser)); !ok {
+		t.Fatal("同租户不同用户应能查进度")
+	}
+
+	s := &Server{}
+	status := func(sess *auth.Session) (int, map[string]any) {
+		rec := httptest.NewRecorder()
+		s.handleClientDownloadStatus(rec, httptest.NewRequest(http.MethodGet, "/api/client/download/status?id=dl-t1", nil), sess)
+		var j map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &j)
+		return rec.Code, j
+	}
+	if code, _ := status(otherTenant); code != http.StatusNotFound {
+		t.Fatalf("跨租户 status 应 404，实际 %d", code)
+	}
+	if code, j := status(sameUserOtherBrowser); code != http.StatusOK || j["mine"] != false {
+		t.Fatalf("同租户异会话 status 应 200 mine=false，实际 %d %v", code, j)
+	}
+	if code, j := status(initiator); code != http.StatusOK || j["mine"] != true {
+		t.Fatalf("发起会话 status 应 200 mine=true，实际 %d %v", code, j)
+	}
+	// 会话哈希/明文不得下发。
+	if _, j := status(initiator); strings.Contains(fmt.Sprint(j), browserIdentityOf(initiator).sessionHash) {
+		t.Fatal("status 不得下发会话哈希")
+	}
+
+	cancel := func(sess *auth.Session) bool {
+		rec := httptest.NewRecorder()
+		s.handleClientDownloadCancel(rec, httptest.NewRequest(http.MethodPost, "/api/client/download/cancel?id=dl-t1", nil), sess)
+		return strings.Contains(rec.Body.String(), `"ok":true`)
+	}
+	for _, sess := range []*auth.Session{otherTenant, sameUserOtherBrowser, sameTenantOtherUser} {
+		if cancel(sess) || cancelled {
+			t.Fatalf("非发起会话不应能取消: %+v", sess)
+		}
+		if j, _ := clientDownloadJobs.getFor("dl-t1", "t1"); j.Status != "downloading" {
+			t.Fatalf("他人取消失败后任务应继续下载，实际 %s", j.Status)
+		}
+	}
+	if !cancel(initiator) || !cancelled {
+		t.Fatal("发起会话应能取消")
 	}
 }

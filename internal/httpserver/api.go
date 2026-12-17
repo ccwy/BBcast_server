@@ -2109,7 +2109,9 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handleAudioControl 控制当前设备音频采集的开始/停止（服务端控制），并把设备端 started/失败原因回传网页。
+// handleAudioControl 控制音频采集的开始/停止（服务端控制），并把设备端 started/失败原因回传网页。
+// 请求体 deviceId 带了按目标设备处理（校验属本租户），不带按会话当前设备：
+// 前端续租/stop 带目标 deviceId 防切设备竞态误停/误续新设备。
 func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess *auth.Session, op string) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2120,6 +2122,7 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		ForceWs  bool   `json:"forceWs"`
 		Aac      bool   `json:"aac"`
 		ViewerID string `json:"viewerId"`
+		DeviceID string `json:"deviceId"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req)
 	args := map[string]any{}
@@ -2137,21 +2140,26 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 	if op == "start" {
 		relayTimeout = 30000
 	}
-	deviceID, _ := s.currentDeviceID(sess)
+	deviceID, valid := s.targetDeviceID(sess, req.DeviceID)
+	if !valid {
+		writeErr(w, http.StatusNotFound, "no device")
+		return
+	}
+	if deviceID == "" {
+		writeErr(w, http.StatusNotFound, "no device")
+		return
+	}
 	// 多浏览器共享接管：音频已在采且带 viewerId 登记观看者，不向设备重发
 	// audio_start（避免重启麦克风打断另一浏览器/录音），直接回已启动。
 	if op == "start" && req.ViewerID != "" && s.captureAudioJoin(sess.TenantID, deviceID, req.ViewerID) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true, "shared": true})
 		return
 	}
-	// 多浏览器共享：还有其他音频观看者时一人停音频只是离开，不转发设备。
+	// 任一浏览器停音频都真停：清全部音频观看者后恒转发。
 	if op == "stop" {
-		if hold, _ := s.captureLeave(sess.TenantID, deviceID, "audio_stop", req.ViewerID); hold {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "shared": true})
-			return
-		}
+		s.captureLeave(sess.TenantID, deviceID, "audio_stop", req.ViewerID)
 	}
-	res, code, reason := s.doRelay(r, sess, "audio_"+op, args, relayTimeout)
+	res, code, reason := s.relayTo(r, deviceID, "audio_"+op, args, relayTimeout)
 	// 记录采集状态供无观看者兜底停止（见 capture_guard.go）。
 	s.noteCaptureOpViewer(sess.TenantID, deviceID, "audio_"+op, code == http.StatusOK, res.OK, res.Data, req.ViewerID)
 	if code != http.StatusOK {
@@ -2230,7 +2238,7 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 	viewer := viewerOf(req.Args)
 	delete(req.Args, "viewerId") // 服务端共享计数用，不下发设备
 	// 多浏览器共享：后打开的浏览器接管已有采集只登记观看者，不重启设备采集；
-	// 停止指令还有其他观看者时只离开、不转发（见 capture_share.go）。
+	// 停止指令任一浏览器发起都真停、清全部观看者（见 capture_share.go）。
 	if req.Op == "capture_join" {
 		targetID := req.DeviceID
 		if targetID == "" {
@@ -2250,14 +2258,7 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 	if leaveTarget == "" {
 		leaveTarget, _ = s.currentDeviceID(sess)
 	}
-	if hold, stopAudio := s.captureLeave(sess.TenantID, leaveTarget, req.Op, viewer); hold {
-		if stopAudio {
-			// screen_stop 被拦截不会连带停音频，音频已无观看者时单独停。
-			_, _, _ = s.relayTo(r, leaveTarget, "audio_stop", map[string]any{}, 8000)
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "shared": true})
-		return
-	}
+	s.captureLeave(sess.TenantID, leaveTarget, req.Op, viewer)
 	// ADB 授权要等用户在设备上点“允许”，无线配对还要等 mDNS 和 SPAKE2+；给网页请求留足时间
 	timeout := 20000
 	if req.Op == "adb_auth" || req.Op == "adb_pair" {
@@ -2313,9 +2314,24 @@ func queryLimit(r *http.Request, def, max int) int {
 	return clampLimit(n, def, max)
 }
 
-// relayData 执行一次设备指令，统一按 {ok,data,reason} 返回给页面。
+// relayData 执行一次设备指令（会话当前设备），统一按 {ok,data,reason} 返回给页面。
 func (s *Server) relayData(w http.ResponseWriter, r *http.Request, sess *auth.Session, op string, args map[string]any, timeoutMs int) bool {
 	res, code, reason := s.doRelay(r, sess, op, args, timeoutMs)
+	return writeRelayData(w, res, code, reason)
+}
+
+// relayDataTo 同 relayData 但下发到指定设备（请求体 deviceId 已校验属本租户）：
+// 续租/stop 带目标 deviceId 时防切设备竞态误发到会话当前新设备。
+func (s *Server) relayDataTo(w http.ResponseWriter, r *http.Request, deviceID, op string, args map[string]any, timeoutMs int) bool {
+	if deviceID == "" {
+		writeErr(w, http.StatusNotFound, "no device")
+		return false
+	}
+	res, code, reason := s.relayTo(r, deviceID, op, args, timeoutMs)
+	return writeRelayData(w, res, code, reason)
+}
+
+func writeRelayData(w http.ResponseWriter, res hub.Result, code int, reason string) bool {
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return false
@@ -2518,12 +2534,12 @@ func (s *Server) handleGalleryFetch(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusConflict, "device offline")
 		return
 	}
-	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
+	identity := browserIdentityOf(sess)
 	name := strings.TrimSpace(req.Name)
 	if len([]rune(name)) > 200 {
 		name = string([]rune(name)[:200])
 	}
-	startRelayFetchJob(fetchID, owner, "gallery_fetch", deviceID, name)
+	startRelayFetchJobFor(fetchID, identity, "gallery_fetch", deviceID, name)
 	s.relayAsync(deviceID, "gallery_fetch", map[string]any{"id": req.ID, "video": req.Video, "volume": req.Volume}, 3600000,
 		func(ok bool, data map[string]any, reason string) {
 			finishRelayFetchJob(fetchID, ok, data, reason)
@@ -2634,8 +2650,7 @@ func (s *Server) handleFileFetch(w http.ResponseWriter, r *http.Request, sess *a
 		writeErr(w, http.StatusConflict, "device offline")
 		return
 	}
-	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
-	startRelayFetchJob(fetchID, owner, "files_fetch", deviceID, filepath.Base(strings.TrimSpace(req.Path)))
+	startRelayFetchJobFor(fetchID, browserIdentityOf(sess), "files_fetch", deviceID, filepath.Base(strings.TrimSpace(req.Path)))
 	s.relayAsync(deviceID, "files_fetch", map[string]any{"path": req.Path}, 3600000,
 		func(ok bool, data map[string]any, reason string) {
 			finishRelayFetchJob(fetchID, ok, data, reason)
@@ -2724,12 +2739,11 @@ func (s *Server) handleFilePaste(w http.ResponseWriter, r *http.Request, sess *a
 		writeErr(w, http.StatusConflict, "device offline")
 		return
 	}
-	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
 	pasteName := filepath.Base(paths[0])
 	if len(paths) > 1 {
 		pasteName = fmt.Sprintf("%s 等 %d 项", pasteName, len(paths))
 	}
-	startRelayFetchJob(jobID, owner, "files_paste", deviceID, pasteName)
+	startRelayFetchJobFor(jobID, browserIdentityOf(sess), "files_paste", deviceID, pasteName)
 	s.relayAsync(deviceID, "files_paste", map[string]any{
 		"mode": req.Mode, "paths": paths, "dest": req.Dest,
 	}, 3600000, func(ok bool, data map[string]any, reason string) {

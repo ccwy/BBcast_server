@@ -43,6 +43,10 @@ type mediaUpload struct {
 	// owner 上传所有者绑定：设备为 device:<id>，浏览器为 browser:<tenant>\x00<user>。
 	// uploadId 由客户端生成、可能碰撞或被猜测，只有所有者能续写/完成该上传。
 	owner string
+	// tenant/sessionHash 浏览器上传的共享可见与取消绑定（见 browserIdentity）；
+	// 设备分片为空。旧无会话记录 sessionHash 为空、不可被他人取消。
+	tenant      string
+	sessionHash string
 	// 浏览器上传绑定的目标目录与文件名，中途不得更换。
 	dir     string
 	name    string
@@ -721,7 +725,8 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 		writeErr(w, http.StatusBadRequest, "bad upload id")
 		return
 	}
-	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
+	identity := browserIdentityOf(sess)
+	owner := identity.owner
 
 	// 读取二进制 body：多读 1 字节判定超限，超限 413 而不是截断。
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBrowserChunk+1))
@@ -749,7 +754,7 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 			writeErr(w, http.StatusTooManyRequests, "上传任务过多，请稍后重试")
 			return
 		}
-		up = &mediaUpload{owner: owner, dir: dir, name: name, spool: newUploadSpool()}
+		up = &mediaUpload{owner: owner, tenant: identity.tenant, sessionHash: identity.sessionHash, dir: dir, name: name, spool: newUploadSpool()}
 		mediaChunks[uploadID] = up
 	} else {
 		if up.owner != owner {
@@ -814,7 +819,7 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request, sess *
 	deviceID, devOK := s.currentDeviceID(sess)
 	// 登记中转进度：设备经 /dl/ 下载的字节数前端可按 uploadId 轮询（服务端→设备段速度/进度）；
 	// deviceId/name 供共享状态列表让另一个浏览器看到该传输。
-	recordRelayUpload(uploadID, owner, art.ID, size, deviceID, name)
+	recordRelayUploadFor(uploadID, identity, art.ID, size, deviceID, name)
 	cleanup := func() {
 		if a, found := s.St.DeleteArtifact(art.ID); found && !s.St.ArtifactSHAReferenced(a.SHA256, a.ID) {
 			s.Art.Remove(a.SHA256)
@@ -867,9 +872,11 @@ func (s *Server) handleSMSSend(w http.ResponseWriter, r *http.Request, sess *aut
 	s.relayData(w, r, sess, "sms_send", map[string]any{"number": req.Number, "body": req.Body}, 20000)
 }
 
-// handleCameraPreview 相机预览启停，支持 viewerId 引用计数（多浏览器共享）：
-// 已在预览且朝向相同时加入观看者、不重复下发 start；停止时还有其他观看者
-// 只离开、不下发 stop。无 viewerId 的旧前端保持原行为直接转发。
+// handleCameraPreview 相机预览启停，支持 viewerId 观看者租约（多浏览器共享）：
+// 已在预览且朝向相同时加入/续租观看者、不重复下发 start；任一浏览器停止
+// 都真停并清全部观看者，另一浏览器靠 share state 同步停。
+// 请求体 deviceId 带了按目标设备处理（校验属本租户），不带按会话当前设备：
+// 前端续租/stop 带目标 deviceId 防切设备竞态误停/误续新设备。
 func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -880,6 +887,7 @@ func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, ses
 		Fps      int    `json:"fps"`
 		Facing   string `json:"facing"`
 		ViewerID string `json:"viewerId"`
+		DeviceID string `json:"deviceId"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
 	facing := "back"
@@ -887,11 +895,15 @@ func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, ses
 		facing = "front"
 	}
 	viewer := validViewerID(req.ViewerID)
-	deviceID := s.shareDeviceID(sess)
+	deviceID, valid := s.targetDeviceID(sess, req.DeviceID)
+	if !valid {
+		writeErr(w, http.StatusNotFound, "no device")
+		return
+	}
 	if req.On {
 		// 已预览同朝向：登记观看者直接接管，不重启设备采集；
 		// 设备已离线时不接管，走下面转发明确报错，不假装预览中。
-		if deviceID != "" && s.H.IsOnline(deviceID) {
+		if deviceID != "" && s.H != nil && s.H.IsOnline(deviceID) {
 			if joined, viewers := s.cameraJoin(sess.TenantID, deviceID, facing, viewer); joined {
 				writeJSON(w, http.StatusOK, map[string]any{
 					"ok": true, "shared": true,
@@ -901,19 +913,14 @@ func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, ses
 			}
 		}
 		// 首次可能需要等待用户在设备上授权相机，超时给足 60 秒
-		if s.relayData(w, r, sess, "camera_preview_start", map[string]any{"fps": req.Fps, "facing": facing}, 60000) {
+		if s.relayDataTo(w, r, deviceID, "camera_preview_start", map[string]any{"fps": req.Fps, "facing": facing}, 60000) {
 			s.noteCameraPreview(sess.TenantID, deviceID, true, facing, viewer)
 		}
 		return
 	}
-	if hold, viewers, curFacing := s.cameraLeave(sess.TenantID, deviceID, viewer); hold {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "shared": true,
-			"data": map[string]any{"preview": true, "facing": curFacing, "viewers": viewers},
-		})
-		return
-	}
-	if s.relayData(w, r, sess, "camera_preview_stop", map[string]any{"fps": req.Fps, "facing": facing}, 60000) {
+	// 任一浏览器停预览都真停：清全部观看者后恒转发 stop。
+	s.cameraLeave(sess.TenantID, deviceID, viewer)
+	if s.relayDataTo(w, r, deviceID, "camera_preview_stop", map[string]any{"fps": req.Fps, "facing": facing}, 60000) {
 		s.noteCameraPreview(sess.TenantID, deviceID, false, facing, viewer)
 	}
 }

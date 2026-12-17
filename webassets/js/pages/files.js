@@ -130,9 +130,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 let transferQueue = Promise.resolve();
 
 // 用户主动取消：独立标记，取消就是真取消，不再继续传输。
-function cancelledError() {
+function cancelledError(remote) {
   const e = new Error('cancelled');
   e.cancelled = true;
+  if (remote) e.remoteCancelled = true; // 别的浏览器取消：本地收尾即可，不再发取消指令误伤新任务
   return e;
 }
 const isCancelled = (e, signal) => !!((e && e.cancelled) || (signal && signal.aborted));
@@ -165,7 +166,7 @@ function queueTransfer(fn) {
 
 // ---------- 多浏览器共享传输状态 ----------
 // 2 秒轮询 /api/share/state：他人（或本用户在别的浏览器/本页之外）发起的进行中
-// 传输在消息区单独节点显示进度+取消，不写 #filesMsg，不干扰本页自身传输 UI；
+// 传输在消息区单独节点显示进度（mine=false 只看进度不显示取消），不写 #filesMsg；
 // 本页发起的传输登记 id 排除（会话内保留，服务端终态条目滞留也不重复显示），
 // 本页传输进行中（ownTransferBusy/pasting）共享区隐藏，完成后再显示/刷新。
 let ownTransferBusy = 0;
@@ -216,6 +217,9 @@ function renderShareTransfers(list) {
     const label = document.createElement('span');
     label.textContent = text;
     label.title = text;
+    // 共享只看进度：别的浏览器发起的任务（mine=false）不显示取消按钮，
+    // 取消绑发起浏览器；mine 缺失（旧服务端）按旧逻辑显示。
+    if (tr.mine === false) { row.appendChild(label); box.appendChild(row); continue; }
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn btn-sm btn-outline-danger py-0';
@@ -461,6 +465,7 @@ async function fetchRelayFile(path, signal, onReceived) {
       if (!d.result || !d.result.id) throw new Error(t('need_perm'));
       return d.result;
     }
+    if (d.state === 'canceled' || d.state === 'cancelled') throw cancelledError(true);
     if (d.state === 'error') throw new Error(d.reason || 'device error');
   }
 }
@@ -482,7 +487,7 @@ async function downloadRelay(it, signal) {
     d = await fetchRelayFile(it.path, signal,
       received => show(Math.min(received, total || received), total));
   } catch (e) {
-    if (isCancelled(e, signal)) { cancelRelay('fetch'); throw cancelledError(); }
+    if (isCancelled(e, signal)) { if (!e.remoteCancelled) cancelRelay('fetch'); throw cancelledError(); }
     msg(friendlyError(e));
     return;
   }
@@ -535,7 +540,7 @@ async function preview(it, kind) {
     openMedia('/api/media/file/' + encodeURIComponent(d.id), kind, d.name || it.name, () => deleteTemp(d.id));
     msg('');
   } catch (e) {
-    msg(friendlyError(e));
+    msg(isCancelled(e) ? t('files_transfer_cancelled') : friendlyError(e));
   } finally { ownTransferBusy--; pollShareTransfers(); }
 }
 
@@ -602,6 +607,12 @@ async function pasteClipboard() {
       try { d = await getData('/api/files/transfer/progress', { kind: 'paste', id: jobId }); }
       catch (_) { continue; }
       if (d.state === 'done') { result = d.result || {}; break; }
+      if (d.state === 'canceled' || d.state === 'cancelled') {
+        // 保留服务端 reason（如设备端可能继续执行），不能只报已取消误导用户
+        const e = new Error(d.reason || '');
+        e.cancelled = true;
+        throw e;
+      }
       if (d.state === 'error') throw new Error(d.reason || 'device error');
     }
     const results = Array.isArray(result.results) ? result.results : [];
@@ -618,8 +629,8 @@ async function pasteClipboard() {
       msg(t(mode === 'copy' ? 'files_copied' : 'files_moved', okCount));
     }
   } catch (e) {
-    // 整体失败（离线/无权限/目标目录无效）：剪贴板保留，明确报错不静默。
-    msg(friendlyError(e));
+    // 整体失败/被取消（离线/无权限/目标目录无效/别的浏览器取消）：剪贴板保留可重试，明确报错不静默。
+    msg(isCancelled(e) ? (e.message || t('files_transfer_cancelled')) : friendlyError(e));
   } finally {
     pasting = false;
     syncClipboardButtons();
@@ -696,10 +707,10 @@ async function uploadOneRelay(file, dir, onLegProgress, signal) {
         if (polling && d.active) {
           devicePhase = true;
           onLegProgress(Math.min(d.served || 0, file.size), 'server-device');
-          if (d.state === 'done' || d.state === 'error') {
-            finalState = d.state;
-            finalReason = d.reason || '';
-          }
+        }
+        if (polling && (d.state === 'done' || d.state === 'error' || d.state === 'canceled' || d.state === 'cancelled')) {
+          finalState = d.state;
+          finalReason = d.reason || '';
         }
       } catch (_) {}
     }
@@ -724,6 +735,7 @@ async function uploadOneRelay(file, dir, onLegProgress, signal) {
       throwIfCancelled(signal);
       await sleep(300);
     }
+    if (finalState === 'canceled' || finalState === 'cancelled') throw cancelledError(true);
     if (finalState === 'error') throw new Error(finalReason || 'device error');
     onLegProgress(file.size, 'server-device');
   } catch (e) {

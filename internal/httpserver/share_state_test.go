@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -30,7 +31,7 @@ func shareTestServer(t *testing.T) (*Server, *store.Store, *auth.Session) {
 		t.Fatal(err)
 	}
 	s := &Server{St: st, H: hub.New(), Auth: auth.NewManager(time.Hour)}
-	return s, st, &auth.Session{TenantID: "t1", UserID: "u1", Role: "owner"}
+	return s, st, &auth.Session{Token: "token-a", TenantID: "t1", UserID: "u1", Role: "owner"}
 }
 
 // resetRelayGlobals 传输任务是包级全局表，测试前后清空防互相污染。
@@ -167,6 +168,10 @@ func (f *fakeShareDevice) count(op string) int {
 }
 
 func startFakeShareDevice(t *testing.T, s *Server) *fakeShareDevice {
+	return startFakeShareDeviceID(t, s, "d1")
+}
+
+func startFakeShareDeviceID(t *testing.T, s *Server, deviceID string) *fakeShareDevice {
 	t.Helper()
 	connCh := make(chan *websocket.Conn, 1)
 	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +186,7 @@ func startFakeShareDevice(t *testing.T, s *Server) *fakeShareDevice {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { client.Close() })
-	dc := hub.NewDeviceConn("d1", "t1", "127.0.0.1", <-connCh)
+	dc := hub.NewDeviceConn(deviceID, "t1", "127.0.0.1", <-connCh)
 	dc.StartWriter()
 	s.H.Register(dc)
 	t.Cleanup(dc.Close)
@@ -204,9 +209,9 @@ func startFakeShareDevice(t *testing.T, s *Server) *fakeShareDevice {
 	return f
 }
 
-// 相机预览引用计数：同朝向加入不重复 relay、切换朝向 relay、
-// 还有观看者停止不 relay、最后离开才 relay stop；录像启停更新状态。
-func TestShareCameraPreviewRefcount(t *testing.T) {
+// 相机预览多浏览器共享：同朝向加入不重复 relay、切换朝向 relay、
+// A/B 都在看时任一人停止都 relay stop 真停并清全部观看者；录像启停更新状态。
+func TestShareCameraPreviewSharedStop(t *testing.T) {
 	s, _, sess := shareTestServer(t)
 	dev := startFakeShareDevice(t, s)
 	preview := func(body string) *httptest.ResponseRecorder {
@@ -243,12 +248,8 @@ func TestShareCameraPreviewRefcount(t *testing.T) {
 	}
 
 	rec = preview(`{"on":false,"viewerId":"viewer-a"}`)
-	if !strings.Contains(rec.Body.String(), `"shared":true`) || dev.count("camera_preview_stop") != 0 {
-		t.Fatalf("还有观看者停止不应 relay: %s stops=%d", rec.Body.String(), dev.count("camera_preview_stop"))
-	}
-	preview(`{"on":false,"viewerId":"viewer-b"}`)
-	if dev.count("camera_preview_stop") != 1 {
-		t.Fatalf("最后观看者离开应 relay stop，实际 %d", dev.count("camera_preview_stop"))
+	if strings.Contains(rec.Body.String(), `"shared":true`) || dev.count("camera_preview_stop") != 1 {
+		t.Fatalf("A/B 都在看时 A 停止应 relay stop 真停: %s stops=%d", rec.Body.String(), dev.count("camera_preview_stop"))
 	}
 	if st := getShareState(t, s, sess); st.Camera.Preview || st.Camera.Viewers != 0 || st.Camera.Facing != "front" {
 		t.Fatalf("停止后状态不正确: %+v", st.Camera)
@@ -299,11 +300,12 @@ func TestShareDeviceRecordingState(t *testing.T) {
 }
 
 // 共享状态聚合：音频（capture）、服务端录音（Rec）、客户端下载、
-// 同 owner 传输（fetch/gallery/paste/upload）齐全，他人任务不串。
+// 同租户传输（fetch/gallery/paste/upload）齐全带 mine，跨租户任务不串。
 func TestShareStateAggregation(t *testing.T) {
 	resetRelayGlobals(t)
 	s, st, sess := shareTestServer(t)
-	owner := "browser:t1\x00u1"
+	identity := browserIdentityOf(sess)
+	otherIdentity := browserIdentityOf(&auth.Session{Token: "token-b", TenantID: "t1", UserID: "u1"})
 
 	s.noteCaptureOpViewer("t1", "d1", "audio_start", true, true, []byte(`{"started":true}`), "viewer-a")
 	s.noteDeviceRecording("t1", "d1", true, "设备录音甲")
@@ -325,31 +327,39 @@ func TestShareStateAggregation(t *testing.T) {
 	// 客户端下载：进行中列出、已结束不列。
 	clientDownloadJobs.mu.Lock()
 	clientDownloadJobs.jobs["share-dl-active"] = &clientDownloadJob{
-		ID: "share-dl-active", Status: "downloading", Stage: "downloading",
+		ID: "share-dl-active", Owner: "t1", SessionHash: otherIdentity.sessionHash, Status: "downloading", Stage: "downloading",
 		Read: 40, Total: 100, Name: "bbcast.apk", Started: time.Now(), Updated: time.Now(),
 	}
 	clientDownloadJobs.jobs["share-dl-done"] = &clientDownloadJob{
-		ID: "share-dl-done", Status: "done", Stage: "done", Started: time.Now(), Updated: time.Now(),
+		ID: "share-dl-done", Owner: "t1", Status: "done", Stage: "done", Started: time.Now(), Updated: time.Now(),
+	}
+	// 跨租户进行中任务不应出现在本租户共享状态。
+	clientDownloadJobs.jobs["share-dl-other-tenant"] = &clientDownloadJob{
+		ID: "share-dl-other-tenant", Owner: "t2", Status: "downloading", Stage: "downloading",
+		Name: "secret.apk", Started: time.Now(), Updated: time.Now(),
 	}
 	clientDownloadJobs.mu.Unlock()
 	t.Cleanup(func() {
 		clientDownloadJobs.mu.Lock()
 		delete(clientDownloadJobs.jobs, "share-dl-active")
 		delete(clientDownloadJobs.jobs, "share-dl-done")
+		delete(clientDownloadJobs.jobs, "share-dl-other-tenant")
 		clientDownloadJobs.mu.Unlock()
 	})
-	if active := clientDownloadJobs.listActive(); len(active) != 1 || active[0].ID != "share-dl-active" {
-		t.Fatalf("listActive 应只含进行中任务: %+v", active)
+	if active := clientDownloadJobs.listActiveFor("t1"); len(active) != 1 || active[0].ID != "share-dl-active" {
+		t.Fatalf("listActiveFor 应只含本租户进行中任务: %+v", active)
 	}
 
-	startRelayFetchJob("job-fetch", owner, "files_fetch", "d1", "movie.mp4")
-	startRelayFetchJob("job-gallery", owner, "gallery_fetch", "d1", "IMG_1.jpg")
-	startRelayFetchJob("job-paste", owner, "files_paste", "d1", "a.txt 等 2 项")
-	startRelayFetchJob("job-rec", owner, "rec_stop", "d1", "设备录音甲")
-	startRelayFetchJob("job-other", "browser:t1\x00other", "files_fetch", "d1", "secret.bin")
-	startRelayFetchJob("job-done", owner, "files_fetch", "d1", "done.bin")
+	startRelayFetchJobFor("job-fetch", identity, "files_fetch", "d1", "movie.mp4")
+	startRelayFetchJobFor("job-gallery", identity, "gallery_fetch", "d1", "IMG_1.jpg")
+	startRelayFetchJobFor("job-paste", identity, "files_paste", "d1", "a.txt 等 2 项")
+	startRelayFetchJobFor("job-rec", identity, "rec_stop", "d1", "设备录音甲")
+	// 同租户异会话任务可见 mine=false；跨租户任务不可见。
+	startRelayFetchJobFor("job-other", otherIdentity, "files_fetch", "d1", "other.bin")
+	startRelayFetchJob("job-cross-tenant", "browser:t2\x00u1", "files_fetch", "d1", "secret.bin")
+	startRelayFetchJobFor("job-done", identity, "files_fetch", "d1", "done.bin")
 	finishRelayFetchJob("job-done", true, nil, "")
-	recordRelayUpload("up-share", owner, "art-share", 1000, "d1", "upload.bin")
+	recordRelayUploadFor("up-share", identity, "art-share", 1000, "d1", "upload.bin")
 	addRelayServed("art-share", 300)
 
 	// gallery 租约已接收字节应反映到 transfers.received。
@@ -365,20 +375,26 @@ func TestShareStateAggregation(t *testing.T) {
 		t.Fatalf("recording 不正确: %+v", state.Recording)
 	}
 	if len(state.ClientDownloads) != 1 || state.ClientDownloads[0].Name != "bbcast.apk" ||
-		state.ClientDownloads[0].Read != 40 || state.ClientDownloads[0].Total != 100 {
+		state.ClientDownloads[0].Read != 40 || state.ClientDownloads[0].Total != 100 || state.ClientDownloads[0].Mine {
 		t.Fatalf("clientDownloads 不正确: %+v", state.ClientDownloads)
 	}
 	byID := map[string]shareTransferView{}
 	for _, tr := range state.Transfers {
 		byID[tr.ID] = tr
 	}
-	if len(byID) != 5 {
-		t.Fatalf("transfers 应为同 owner 进行中 5 条，实际 %+v", state.Transfers)
+	if len(byID) != 6 {
+		t.Fatalf("transfers 应为同租户进行中 6 条（跨租户不列），实际 %+v", state.Transfers)
+	}
+	if tr := byID["job-other"]; tr.Mine || tr.Name != "other.bin" {
+		t.Fatalf("同租户异会话 transfer 应可见 mine=false: %+v", tr)
+	}
+	if _, ok := byID["job-cross-tenant"]; ok {
+		t.Fatal("跨租户 transfer 不应列出")
 	}
 	if tr := byID["job-gallery"]; tr.Kind != "gallery" || tr.Op != "gallery_fetch" || tr.Received != 123 || tr.Name != "IMG_1.jpg" || tr.DeviceID != "d1" {
 		t.Fatalf("gallery transfer 不正确: %+v", tr)
 	}
-	if tr := byID["job-fetch"]; tr.Kind != "fetch" || tr.Op != "files_fetch" {
+	if tr := byID["job-fetch"]; tr.Kind != "fetch" || tr.Op != "files_fetch" || !tr.Mine {
 		t.Fatalf("fetch transfer 不正确: %+v", tr)
 	}
 	if tr := byID["job-paste"]; tr.Kind != "paste" || tr.Op != "files_paste" {
@@ -387,7 +403,7 @@ func TestShareStateAggregation(t *testing.T) {
 	if tr := byID["job-rec"]; tr.Kind != "fetch" || tr.Op != "rec_stop" {
 		t.Fatalf("rec_stop transfer 不正确: %+v", tr)
 	}
-	if tr := byID["up-share"]; tr.Kind != "upload" || tr.Served != 300 || tr.Size != 1000 || tr.Name != "upload.bin" || tr.DeviceID != "d1" {
+	if tr := byID["up-share"]; tr.Kind != "upload" || !tr.Mine || tr.Served != 300 || tr.Size != 1000 || tr.Name != "upload.bin" || tr.DeviceID != "d1" {
 		t.Fatalf("upload transfer 不正确: %+v", tr)
 	}
 }
@@ -397,7 +413,7 @@ func TestShareStateAggregation(t *testing.T) {
 func TestShareTransferCancelGalleryAndPaste(t *testing.T) {
 	resetRelayGlobals(t)
 	s, _, sess := shareTestServer(t)
-	owner := "browser:t1\x00u1"
+	identity := browserIdentityOf(sess)
 	cancel := func(sess *auth.Session, body string) (bool, map[string]any) {
 		rec := httptest.NewRecorder()
 		s.handleFilesTransferCancel(rec, httptest.NewRequest(http.MethodPost, "/api/files/transfer/cancel", strings.NewReader(body)), sess)
@@ -411,8 +427,9 @@ func TestShareTransferCancelGalleryAndPaste(t *testing.T) {
 		return cancelled, j.Data
 	}
 
-	startRelayFetchJob("gal-cancel", owner, "gallery_fetch", "d1", "IMG_2.jpg")
+	startRelayFetchJobFor("gal-cancel", identity, "gallery_fetch", "d1", "IMG_2.jpg")
 	taskID, _, _ := mediaLeases.CreateTask("d1", "gallery_fetch")
+	bindRelayFetchTask("gal-cancel", taskID)
 	mediaChunkMu.Lock()
 	mediaChunks["gal-up"] = &mediaUpload{deviceID: "d1", taskID: taskID, owner: "device:d1", spool: newUploadSpool()}
 	mediaChunkMu.Unlock()
@@ -428,18 +445,26 @@ func TestShareTransferCancelGalleryAndPaste(t *testing.T) {
 	if chunkExists {
 		t.Fatal("gallery 取消后设备分片应删除")
 	}
-	// 他人带 id 不能误撤（任务归属校验）。
-	startRelayFetchJob("gal-other", owner, "gallery_fetch", "d1", "IMG_3.jpg")
+	// 同租户异会话带 id 不能误撤（取消绑发起会话），任务继续。
+	startRelayFetchJobFor("gal-other", identity, "gallery_fetch", "d1", "IMG_3.jpg")
 	taskID2, _, _ := mediaLeases.CreateTask("d1", "gallery_fetch")
+	bindRelayFetchTask("gal-other", taskID2)
 	t.Cleanup(func() { mediaLeases.Cancel(taskID2) })
-	other := &auth.Session{TenantID: "t1", UserID: "other"}
+	other := &auth.Session{Token: "token-b", TenantID: "t1", UserID: "u1"}
 	if ok, _ := cancel(other, `{"kind":"gallery","id":"gal-other"}`); ok {
-		t.Fatal("他人不应能取消 gallery 抓取")
+		t.Fatal("同租户异会话不应能取消 gallery 抓取")
+	}
+	if _, found := mediaLeases.Task(taskID2); !found {
+		t.Fatal("异会话取消失败后 gallery 租约应保留、任务继续")
+	}
+	// 发起会话可取消。
+	if ok, _ := cancel(sess, `{"kind":"gallery","id":"gal-other"}`); !ok {
+		t.Fatal("发起会话应能取消 gallery 抓取")
 	}
 
-	startRelayFetchJob("paste-cancel", owner, "files_paste", "d1", "a.txt")
+	startRelayFetchJobFor("paste-cancel", identity, "files_paste", "d1", "a.txt")
 	if ok, _ := cancel(other, `{"kind":"paste","id":"paste-cancel"}`); ok {
-		t.Fatal("他人不应能取消粘贴任务")
+		t.Fatal("同租户异会话不应能取消粘贴任务")
 	}
 	ok, data := cancel(sess, `{"kind":"paste","id":"paste-cancel"}`)
 	if !ok || data["deviceStopped"] != false || data["note"] == nil || data["note"] == "" {
@@ -457,5 +482,268 @@ func TestShareTransferCancelGalleryAndPaste(t *testing.T) {
 		if tr.ID == "paste-cancel" {
 			t.Fatal("已取消粘贴不应出现在共享 transfers")
 		}
+	}
+}
+
+// 相机观看者租约：同朝向 join 续租延长过期；全过期后 share state
+// 清理 preview 并下发 camera_preview_stop（不持锁下发），只下发一次。
+func TestShareCameraViewerLeaseExpiryCleanup(t *testing.T) {
+	s, _, sess := shareTestServer(t)
+	now := time.Now()
+	s.share().now = func() time.Time { return now }
+	sends := 0
+	lockFree := true
+	s.share().sendCameraStop = func(deviceID, facing string) error {
+		sends++
+		if deviceID != "d1" || facing != "back" {
+			t.Errorf("兜底 stop 参数不正确: device=%s facing=%s", deviceID, facing)
+		}
+		if s.share().mu.TryLock() {
+			s.share().mu.Unlock()
+		} else {
+			lockFree = false
+		}
+		return nil
+	}
+
+	s.noteCameraPreview("t1", "d1", true, "back", "viewer-a")
+	if joined, viewers := s.cameraJoin("t1", "d1", "back", "viewer-b"); !joined || viewers != 2 {
+		t.Fatalf("B 加入应 joined viewers=2，实际 joined=%v viewers=%d", joined, viewers)
+	}
+	now = now.Add(40 * time.Second)
+	// B 以同朝向 preview on 续租，A 未续租将在 45 秒过期。
+	if joined, viewers := s.cameraJoin("t1", "d1", "back", "viewer-b"); !joined || viewers != 2 {
+		t.Fatalf("B 续租应 joined viewers=2，实际 joined=%v viewers=%d", joined, viewers)
+	}
+	now = now.Add(40 * time.Second) // A 过期，B 仍有效（85 秒到期）
+	if st := getShareState(t, s, sess); !st.Camera.Preview || st.Camera.Viewers != 1 || sends != 0 {
+		t.Fatalf("A 过期只剩 B 时不应兜底停: %+v sends=%d", st.Camera, sends)
+	}
+	now = now.Add(10 * time.Second) // B 也过期，观看者全过期
+	if st := getShareState(t, s, sess); st.Camera.Preview || st.Camera.Viewers != 0 || st.Camera.Facing != "back" {
+		t.Fatalf("全过期应清理 preview: %+v", st.Camera)
+	}
+	if sends != 1 || !lockFree {
+		t.Fatalf("全过期应锁外下发一次 camera_preview_stop，实际 sends=%d lockFree=%v", sends, lockFree)
+	}
+	if st := getShareState(t, s, sess); st.Camera.Preview || sends != 1 {
+		t.Fatalf("清理后不应重复下发: %+v sends=%d", st.Camera, sends)
+	}
+}
+
+// 相机过期兜底下发失败保留 preview 可重试；无 viewerId 旧前端开启的
+// 预览不走过期兜底；主动停止清观看者后转发失败也可由 share state 重试。
+func TestShareCameraViewerLeaseExpiryStopRetry(t *testing.T) {
+	s, _, sess := shareTestServer(t)
+	now := time.Now()
+	s.share().now = func() time.Time { return now }
+	sends := 0
+	s.share().sendCameraStop = func(deviceID, facing string) error {
+		sends++
+		if sends == 1 {
+			return errors.New("device offline")
+		}
+		return nil
+	}
+
+	s.noteCameraPreview("t1", "d1", true, "front", "viewer-a")
+	now = now.Add(viewerLeaseTTL + time.Second)
+	if st := getShareState(t, s, sess); !st.Camera.Preview || st.Camera.Viewers != 0 || sends != 1 {
+		t.Fatalf("下发失败应保留 preview 可重试: %+v sends=%d", st.Camera, sends)
+	}
+	if st := getShareState(t, s, sess); st.Camera.Preview || sends != 2 {
+		t.Fatalf("重试成功应清理 preview: %+v sends=%d", st.Camera, sends)
+	}
+
+	// 旧前端无 viewerId 开启：无租约观看者，不误停。
+	s.noteCameraPreview("t1", "d1", true, "back", "")
+	now = now.Add(10 * time.Minute)
+	if st := getShareState(t, s, sess); !st.Camera.Preview || sends != 2 {
+		t.Fatalf("无 viewerId 预览不应被过期兜底停: %+v sends=%d", st.Camera, sends)
+	}
+	// 主动停止已清观看者但转发失败（note 未清 preview）：share state 重试停。
+	s.cameraLeave("t1", "d1", "viewer-a")
+	if st := getShareState(t, s, sess); st.Camera.Preview || sends != 3 {
+		t.Fatalf("主动停止转发失败后应可重试停: %+v sends=%d", st.Camera, sends)
+	}
+}
+
+// 相机观看者全过期但 share state 尚未兜底停时，续租 join 仍接管不重启；
+// noteCameraPreview start 登记同样续租。
+func TestShareCameraViewerLeaseRenewAfterExpiry(t *testing.T) {
+	s, _, sess := shareTestServer(t)
+	now := time.Now()
+	s.share().now = func() time.Time { return now }
+	sends := 0
+	s.share().sendCameraStop = func(deviceID, facing string) error { sends++; return nil }
+
+	s.noteCameraPreview("t1", "d1", true, "back", "viewer-a")
+	now = now.Add(viewerLeaseTTL + time.Second)
+	if joined, viewers := s.cameraJoin("t1", "d1", "back", "viewer-a"); !joined || viewers != 1 {
+		t.Fatalf("过期后未兜底停时续租应接管，实际 joined=%v viewers=%d", joined, viewers)
+	}
+	if st := getShareState(t, s, sess); !st.Camera.Preview || st.Camera.Viewers != 1 || sends != 0 {
+		t.Fatalf("续租后不应兜底停: %+v sends=%d", st.Camera, sends)
+	}
+	now = now.Add(40 * time.Second)
+	s.noteCameraPreview("t1", "d1", true, "front", "viewer-a") // 切换朝向 start 续租
+	now = now.Add(40 * time.Second)
+	if st := getShareState(t, s, sess); !st.Camera.Preview || st.Camera.Facing != "front" || st.Camera.Viewers != 1 || sends != 0 {
+		t.Fatalf("note start 续租后不应兜底停: %+v sends=%d", st.Camera, sends)
+	}
+}
+
+// share state 音频计数前 prune 过期租约；采集观看者全过期不直接停设备，
+// audio 仍 active，续租 join 后计数恢复。
+func TestShareAudioViewerLeaseExpiryPruned(t *testing.T) {
+	s, _, sess := shareTestServer(t)
+	now := time.Now()
+	s.capture().now = func() time.Time { return now }
+
+	s.noteCaptureOpViewer("t1", "d1", "audio_start", true, true, []byte(`{"started":true}`), "viewer-a")
+	if !s.captureAudioJoin("t1", "d1", "viewer-b") {
+		t.Fatal("B 应加入音频观看者")
+	}
+	if st := getShareState(t, s, sess); !st.Audio.Active || st.Audio.Viewers != 2 {
+		t.Fatalf("音频观看者应为 2: %+v", st.Audio)
+	}
+	now = now.Add(viewerLeaseTTL + time.Second)
+	if st := getShareState(t, s, sess); !st.Audio.Active || st.Audio.Viewers != 0 {
+		t.Fatalf("全过期应 prune 计数归零但不直接停音频: %+v", st.Audio)
+	}
+	if !s.captureAudioJoin("t1", "d1", "viewer-a") {
+		t.Fatal("音频仍在采时续租 join 应成功")
+	}
+	if st := getShareState(t, s, sess); !st.Audio.Active || st.Audio.Viewers != 1 {
+		t.Fatalf("续租后音频观看者应为 1: %+v", st.Audio)
+	}
+}
+
+// 旧无会话记录：同租户可见进度 mine=false，但谁都不能取消
+// （发起浏览器未知，不能让同租户他人冒领取消权）。
+func TestShareLegacyNoSessionTransferNotCancellable(t *testing.T) {
+	resetRelayGlobals(t)
+	s, _, sess := shareTestServer(t)
+	startRelayFetchJob("legacy-paste", "browser:t1\x00u1", "files_paste", "d1", "a.txt")
+	recordRelayUpload("legacy-up", "browser:t1\x00u1", "art-legacy", 100, "d1", "b.bin")
+
+	state := getShareState(t, s, sess)
+	seen := map[string]bool{}
+	for _, tr := range state.Transfers {
+		seen[tr.ID] = tr.Mine
+	}
+	if mine, ok := seen["legacy-paste"]; !ok || mine {
+		t.Fatalf("旧记录应可见 mine=false: %+v", state.Transfers)
+	}
+	if mine, ok := seen["legacy-up"]; !ok || mine {
+		t.Fatalf("旧上传记录应可见 mine=false: %+v", state.Transfers)
+	}
+	for _, body := range []string{`{"kind":"paste","id":"legacy-paste"}`, `{"kind":"upload","id":"legacy-up"}`} {
+		rec := httptest.NewRecorder()
+		s.handleFilesTransferCancel(rec, httptest.NewRequest(http.MethodPost, "/api/files/transfer/cancel", strings.NewReader(body)), sess)
+		if !strings.Contains(rec.Body.String(), `"cancelled":false`) {
+			t.Fatalf("旧无会话记录 %s 不应可取消: %s", body, rec.Body.String())
+		}
+	}
+	if relayCancelled("art-legacy") {
+		t.Fatal("旧上传记录不应被标记取消")
+	}
+}
+
+// camera preview / audio / share talk honoring 请求体 deviceId：
+// 带目标 deviceId 时按该设备启停/续租/占用（防切设备竞态误停误续
+// 会话当前新设备），不带按会话当前设备，跨租户 deviceId 拒绝。
+func TestMediaHandlersHonorDeviceID(t *testing.T) {
+	s, st, sess := shareTestServer(t)
+	if err := st.CreateDevice(store.Device{ID: "d2", TenantID: "t1", Name: "卧室", PubKeyB64: "pk2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateDevice(store.Device{ID: "d3", TenantID: "t2", Name: "他人", PubKeyB64: "pk3"}); err != nil {
+		t.Fatal(err)
+	}
+	dev1 := startFakeShareDeviceID(t, s, "d1")
+	dev2 := startFakeShareDeviceID(t, s, "d2")
+	// 会话当前设备为 d1（首台在线）；以下带 deviceId=d2 的指令不得落到 d1。
+
+	post := func(handler func(http.ResponseWriter, *http.Request, *auth.Session), url, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler(rec, httptest.NewRequest(http.MethodPost, url, strings.NewReader(body)), sess)
+		return rec
+	}
+
+	// 相机预览：d2 开启、续租 join 不重复 start、d2 停止；d1 全程无指令。
+	if rec := post(s.handleCameraPreview, "/api/camera/preview", `{"on":true,"fps":4,"facing":"back","viewerId":"viewer-a","deviceId":"d2"}`); rec.Code != http.StatusOK {
+		t.Fatalf("d2 preview on: %d %s", rec.Code, rec.Body.String())
+	}
+	if dev2.count("camera_preview_start") != 1 || dev1.count("camera_preview_start") != 0 {
+		t.Fatalf("preview start 应只发 d2: d1=%d d2=%d", dev1.count("camera_preview_start"), dev2.count("camera_preview_start"))
+	}
+	if st := getShareState(t, s, sess); st.DeviceID != "d1" || st.Camera.Preview {
+		t.Fatalf("当前设备 d1 不应显示 d2 的预览: %+v", st.Camera)
+	}
+	rec := post(s.handleCameraPreview, "/api/camera/preview", `{"on":true,"fps":4,"facing":"back","viewerId":"viewer-a","deviceId":"d2"}`)
+	if !strings.Contains(rec.Body.String(), `"shared":true`) || dev2.count("camera_preview_start") != 1 {
+		t.Fatalf("d2 续租应 join 不重复 start: %s starts=%d", rec.Body.String(), dev2.count("camera_preview_start"))
+	}
+	if rec := post(s.handleCameraPreview, "/api/camera/preview", `{"on":false,"viewerId":"viewer-a","deviceId":"d2"}`); rec.Code != http.StatusOK {
+		t.Fatalf("d2 preview off: %d %s", rec.Code, rec.Body.String())
+	}
+	if dev2.count("camera_preview_stop") != 1 || dev1.count("camera_preview_stop") != 0 {
+		t.Fatalf("preview stop 应只发 d2: d1=%d d2=%d", dev1.count("camera_preview_stop"), dev2.count("camera_preview_stop"))
+	}
+	if rec := post(s.handleCameraPreview, "/api/camera/preview", `{"on":true,"viewerId":"viewer-a","deviceId":"d3"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("跨租户 deviceId preview 应 404: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 音频：d2 start、续租 join 不重复 start、d2 stop；d1 无指令。
+	audio := func(op, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.handleAudioControl(rec, httptest.NewRequest(http.MethodPost, "/api/audio/"+op, strings.NewReader(body)), sess, op)
+		return rec
+	}
+	if rec := audio("start", `{"source":"mic","viewerId":"viewer-a","deviceId":"d2"}`); rec.Code != http.StatusOK {
+		t.Fatalf("d2 audio start: %d %s", rec.Code, rec.Body.String())
+	}
+	if dev2.count("audio_start") != 1 || dev1.count("audio_start") != 0 {
+		t.Fatalf("audio start 应只发 d2: d1=%d d2=%d", dev1.count("audio_start"), dev2.count("audio_start"))
+	}
+	if rec := audio("start", `{"source":"mic","viewerId":"viewer-a","deviceId":"d2"}`); !strings.Contains(rec.Body.String(), `"shared":true`) || dev2.count("audio_start") != 1 {
+		t.Fatalf("d2 音频续租应 join 不重复 start: %s starts=%d", rec.Body.String(), dev2.count("audio_start"))
+	}
+	if rec := audio("stop", `{"viewerId":"viewer-a","deviceId":"d2"}`); rec.Code != http.StatusOK {
+		t.Fatalf("d2 audio stop: %d %s", rec.Code, rec.Body.String())
+	}
+	if dev2.count("audio_stop") != 1 || dev1.count("audio_stop") != 0 {
+		t.Fatalf("audio stop 应只发 d2: d1=%d d2=%d", dev1.count("audio_stop"), dev2.count("audio_stop"))
+	}
+	if rec := audio("start", `{"viewerId":"viewer-a","deviceId":"d3"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("跨租户 deviceId audio 应 404: %d %s", rec.Code, rec.Body.String())
+	}
+	// 不带 deviceId 按会话当前设备 d1。
+	if rec := audio("start", `{"source":"mic","viewerId":"viewer-a"}`); rec.Code != http.StatusOK || dev1.count("audio_start") != 1 {
+		t.Fatalf("无 deviceId audio start 应发当前设备 d1: %d %s d1starts=%d", rec.Code, rec.Body.String(), dev1.count("audio_start"))
+	}
+	if rec := audio("stop", `{"viewerId":"viewer-a"}`); rec.Code != http.StatusOK || dev1.count("audio_stop") != 1 {
+		t.Fatalf("无 deviceId audio stop 应发当前设备 d1: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 对讲：d2 占用不挡 d1（当前设备）占用；带 deviceId 释放只释放 d2。
+	if rec := post(s.handleShareTalk, "/api/share/talk", `{"viewerId":"viewer-a","on":true,"deviceId":"d2"}`); rec.Code != http.StatusOK {
+		t.Fatalf("d2 talk on: %d %s", rec.Code, rec.Body.String())
+	}
+	if st := getShareState(t, s, sess); st.Talk.Active {
+		t.Fatal("d2 对讲占用不应显示到当前设备 d1")
+	}
+	if rec := post(s.handleShareTalk, "/api/share/talk", `{"viewerId":"viewer-b","on":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("d1 talk on 应与 d2 互不干扰: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := post(s.handleShareTalk, "/api/share/talk", `{"viewerId":"viewer-a","on":false,"deviceId":"d2"}`); rec.Code != http.StatusOK {
+		t.Fatalf("d2 talk off: %d %s", rec.Code, rec.Body.String())
+	}
+	if st := getShareState(t, s, sess); !st.Talk.Active {
+		t.Fatal("释放 d2 不应误释放 d1 对讲")
+	}
+	if rec := post(s.handleShareTalk, "/api/share/talk", `{"viewerId":"viewer-a","on":true,"deviceId":"d3"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("跨租户 deviceId talk 应 404: %d %s", rec.Code, rec.Body.String())
 	}
 }

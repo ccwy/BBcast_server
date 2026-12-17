@@ -1,7 +1,9 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"sort"
@@ -18,7 +20,7 @@ import (
 // 重启后清零，前端据此重新发起即可。
 //
 //   - GET /api/share/state：当前设备的相机/音频/对讲/录音状态 +
-//     进行中的客户端下载与同 owner 的文件传输任务，前端轮询同步 UI；
+//     进行中的客户端下载与同租户文件传输任务（带 mine），前端轮询同步 UI；
 //   - POST /api/share/talk：对讲互斥占用租约，一人对讲时另一人明确 409，
 //     占用者周期续租，浏览器崩溃后租约过期自动释放。
 
@@ -31,7 +33,16 @@ type cameraShareState struct {
 	preview   bool
 	recording bool
 	facing    string // back / front，未预览过为空；停止后保留上次朝向供 UI 同步
-	viewers   map[string]struct{}
+	// viewers 观看者租约（页面实例 ID → 过期时间，viewerLeaseTTL）：
+	// 只用于计数显示与幽灵清理，不阻塞停止——任一浏览器停预览都真停。
+	viewers map[string]time.Time
+	// leasedViewers 本轮预览曾有带 viewerId 的观看者登记：全过期后
+	// share state 兜底下发 camera_preview_stop。无 viewerId 的旧前端
+	// 开启不置位，避免刚开启就被误停；主动停止转发失败时置位供重试。
+	leasedViewers bool
+	// previewGen 预览启停代次：过期兜底停止下发期间若有新的启停，
+	// 失败恢复不得覆盖新状态。
+	previewGen uint64
 }
 
 type talkLease struct {
@@ -54,6 +65,9 @@ type shareStateStore struct {
 	talks      map[string]*talkLease
 	deviceRecs map[string]*deviceRecordingState
 	now        func() time.Time
+	// sendCameraStop 相机观看者全过期时下发 camera_preview_stop；
+	// 默认走 hub.Request 等设备确认（同 capture guard sendStop），测试可替换。
+	sendCameraStop func(deviceID, facing string) error
 }
 
 func (s *Server) share() *shareStateStore {
@@ -64,14 +78,45 @@ func (s *Server) share() *shareStateStore {
 			deviceRecs: make(map[string]*deviceRecordingState),
 			now:        time.Now,
 		}
+		s.shareState.sendCameraStop = func(deviceID, facing string) error {
+			if s.H == nil {
+				return errors.New("hub unavailable")
+			}
+			res, err := s.H.Request(context.Background(), deviceID, "camera_preview_stop",
+				map[string]any{"facing": facing}, 5*time.Second)
+			if err != nil {
+				return err
+			}
+			if !res.OK {
+				if res.Reason != "" {
+					return errors.New(res.Reason)
+				}
+				return errors.New("camera_preview_stop failed")
+			}
+			return nil
+		}
 	})
 	return s.shareState
 }
 
-// ---- 相机预览观看者引用计数 ----
+func (st *shareStateStore) nowTime() time.Time {
+	if st.now != nil {
+		return st.now()
+	}
+	return time.Now()
+}
 
-// cameraJoin 已在预览且朝向相同时登记观看者并返回 joined=true，
+// ---- 相机预览观看者租约 ----
+
+// pruneViewers 清理相机观看者的过期租约（调用方持 share 锁）。
+func (cam *cameraShareState) pruneViewers(now time.Time) {
+	pruneViewerLeases(cam.viewers, now)
+}
+
+// cameraJoin 已在预览且朝向相同时登记/续租观看者并返回 joined=true，
 // 调用方直接回成功、不重复向设备下发 start（重复 start 会重启采集闪断画面）。
+// 前端观看期间周期以同朝向 preview on 调用即续租。计数前先 prune 过期租约；
+// 观看者全过期但预览尚未被 share state 兜底停时，续租仍可接管不重启。
 func (s *Server) cameraJoin(tenant, deviceID, facing, viewer string) (joined bool, viewers int) {
 	if deviceID == "" || viewer == "" {
 		return false, 0
@@ -80,36 +125,47 @@ func (s *Server) cameraJoin(tenant, deviceID, facing, viewer string) (joined boo
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	cam := st.cameras[deviceID]
-	if cam == nil || cam.tenant != tenant || !cam.preview || cam.facing != facing {
+	if cam == nil || cam.tenant != tenant {
+		return false, 0
+	}
+	now := st.nowTime()
+	cam.pruneViewers(now)
+	if !cam.preview || cam.facing != facing {
 		return false, 0
 	}
 	if cam.viewers == nil {
-		cam.viewers = make(map[string]struct{})
+		cam.viewers = make(map[string]time.Time)
 	}
-	cam.viewers[viewer] = struct{}{}
+	cam.viewers[viewer] = now.Add(viewerLeaseTTL)
+	cam.leasedViewers = true
 	return true, len(cam.viewers)
 }
 
-// cameraLeave 停止预览时移除观看者：还有其他观看者时 hold=true，
-// 调用方不向设备下发 stop（另一浏览器继续看）；最后一个离开才放行。
-// 无 viewerId 的旧前端保持原行为直接转发（与 captureLeave 一致）。
-func (s *Server) cameraLeave(tenant, deviceID, viewer string) (hold bool, viewers int, facing string) {
-	if deviceID == "" || viewer == "" {
-		return false, 0, ""
+// cameraLeave 停止预览时清全部观看者：任一浏览器点停止都真停，
+// 不再按观看者引用计数拦截，调用方恒转发 stop，
+// 另一浏览器靠 share state 轮询同步 preview=false。切设备/pagehide 的
+// beacon stop 与主动停止后端无法区分，统一真停（与 captureLeave 一致）。
+// leasedViewers 置位：stop 转发失败时 preview 保留，share state 判定
+// 观看者为空可重试下发 camera_preview_stop，不留幽灵预览。
+// viewer 参数保留签名兼容调用方，不再决定是否拦截。
+func (s *Server) cameraLeave(tenant, deviceID, viewer string) {
+	if deviceID == "" {
+		return
 	}
 	st := s.share()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	cam := st.cameras[deviceID]
 	if cam == nil || cam.tenant != tenant || !cam.preview {
-		return false, 0, ""
+		return
 	}
-	delete(cam.viewers, viewer)
-	return len(cam.viewers) > 0, len(cam.viewers), cam.facing
+	cam.viewers = nil
+	cam.leasedViewers = true
 }
 
 // noteCameraPreview 预览 start/stop 已在设备端成功后更新共享状态。
-// start 登记观看者（切换朝向时已有观看者保留，画面朝向随之同步）；
+// start 登记/续租观看者（切换朝向时未过期观看者保留，画面朝向随之同步）；
+// 无 viewerId 的旧前端 start 不置 leasedViewers，本轮预览不走过期兜底停。
 // stop 清预览与观看者，朝向保留供另一浏览器 UI 回显。
 func (s *Server) noteCameraPreview(tenant, deviceID string, on bool, facing, viewer string) {
 	if deviceID == "" {
@@ -123,19 +179,86 @@ func (s *Server) noteCameraPreview(tenant, deviceID string, on bool, facing, vie
 		cam = &cameraShareState{tenant: tenant}
 		st.cameras[deviceID] = cam
 	}
+	cam.previewGen++
 	if on {
+		now := st.nowTime()
+		cam.pruneViewers(now)
 		cam.preview = true
 		cam.facing = facing
+		cam.leasedViewers = viewer != ""
 		if viewer != "" {
 			if cam.viewers == nil {
-				cam.viewers = make(map[string]struct{})
+				cam.viewers = make(map[string]time.Time)
 			}
-			cam.viewers[viewer] = struct{}{}
+			cam.viewers[viewer] = now.Add(viewerLeaseTTL)
 		}
 		return
 	}
 	cam.preview = false
 	cam.viewers = nil
+	cam.leasedViewers = false
+}
+
+// cameraShareSnapshot share state 的相机视图：计数前 prune 过期租约；
+// 观看者全过期（或主动停止转发失败后观看者已清）且 preview 仍在时，
+// 清理 preview 并下发 camera_preview_stop 兜底停，避免浏览器崩溃后
+// 设备相机残留。下发不持 share 锁（同 capture guard sendStop 先摘记录
+// 再下发）；下发失败恢复 preview+leasedViewers，保留可重试，下一次
+// share state 再试。下发期间有新的预览启停时不恢复、不覆盖新状态。
+func (s *Server) cameraShareSnapshot(tenant, deviceID string) shareCameraView {
+	if deviceID == "" {
+		return shareCameraView{}
+	}
+	st := s.share()
+	st.mu.Lock()
+	cam := st.cameras[deviceID]
+	if cam == nil || cam.tenant != tenant {
+		st.mu.Unlock()
+		return shareCameraView{}
+	}
+	cam.pruneViewers(st.nowTime())
+	if !cam.preview || !cam.leasedViewers || len(cam.viewers) > 0 {
+		view := shareCameraView{
+			Preview: cam.preview, Recording: cam.recording,
+			Facing: cam.facing, Viewers: len(cam.viewers),
+		}
+		st.mu.Unlock()
+		return view
+	}
+	// 先摘掉预览记录再下发，避免并发 share state 重复下发。
+	facing := cam.facing
+	gen := cam.previewGen
+	cam.previewGen++
+	cam.preview = false
+	cam.viewers = nil
+	cam.leasedViewers = false
+	send := st.sendCameraStop
+	st.mu.Unlock()
+
+	var err error
+	if send == nil {
+		err = errors.New("camera stop sender unavailable")
+	} else {
+		err = send(deviceID, facing)
+	}
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cam = st.cameras[deviceID]
+	if cam == nil || cam.tenant != tenant {
+		return shareCameraView{}
+	}
+	if err != nil && cam.previewGen == gen+1 && !cam.preview {
+		// 下发失败保留可重试：恢复预览标记，观看者仍为空，
+		// 下一次 share state 判定再次下发。
+		cam.preview = true
+		cam.leasedViewers = true
+	}
+	cam.pruneViewers(st.nowTime())
+	return shareCameraView{
+		Preview: cam.preview, Recording: cam.recording,
+		Facing: cam.facing, Viewers: len(cam.viewers),
+	}
 }
 
 // noteCameraRecording 相机录像 start/stop 已在设备端成功后更新共享状态。
@@ -163,7 +286,7 @@ func (s *Server) talkSet(tenant, deviceID, viewer string, on bool) (active, conf
 	st := s.share()
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	now := st.now()
+	now := st.nowTime()
 	lease := st.talks[deviceID]
 	if lease != nil && (lease.tenant != tenant || !now.Before(lease.expires)) {
 		delete(st.talks, deviceID)
@@ -197,7 +320,7 @@ func (s *Server) talkActive(tenant, deviceID string) bool {
 	if lease == nil {
 		return false
 	}
-	if lease.tenant != tenant || !st.now().Before(lease.expires) {
+	if lease.tenant != tenant || !st.nowTime().Before(lease.expires) {
 		delete(st.talks, deviceID)
 		return false
 	}
@@ -262,7 +385,9 @@ type shareRecordingView struct {
 }
 
 type shareClientDownloadView struct {
-	ID     string `json:"id"`
+	ID string `json:"id"`
+	// Mine 本会话发起（可取消）；false 只看进度。会话哈希不下发。
+	Mine   bool   `json:"mine"`
 	Status string `json:"status"`
 	Stage  string `json:"stage"`
 	Read   int64  `json:"read"`
@@ -271,8 +396,10 @@ type shareClientDownloadView struct {
 }
 
 type shareTransferView struct {
-	Kind     string `json:"kind"` // fetch / upload / paste / gallery
-	ID       string `json:"id"`
+	Kind string `json:"kind"` // fetch / upload / paste / gallery
+	ID   string `json:"id"`
+	// Mine 本会话发起（可取消）；false 只看进度。会话哈希不下发。
+	Mine     bool   `json:"mine"`
 	State    string `json:"state"`
 	Op       string `json:"op"`
 	Name     string `json:"name"`
@@ -301,18 +428,9 @@ func (s *Server) handleShareState(w http.ResponseWriter, r *http.Request, sess *
 	}
 	deviceID := s.shareDeviceID(sess)
 
-	camera := shareCameraView{}
-	if deviceID != "" {
-		st := s.share()
-		st.mu.Lock()
-		if cam := st.cameras[deviceID]; cam != nil && cam.tenant == sess.TenantID {
-			camera = shareCameraView{
-				Preview: cam.preview, Recording: cam.recording,
-				Facing: cam.facing, Viewers: len(cam.viewers),
-			}
-		}
-		st.mu.Unlock()
-	}
+	// 相机观看者全过期时在此判定清理 preview 并兜底下发 stop（见
+	// cameraShareSnapshot）；采集观看者全过期不直接停设备，只 prune 计数。
+	camera := s.cameraShareSnapshot(sess.TenantID, deviceID)
 
 	// 音频读 capture 状态（与 live 页 capture_share 同一份记录）。
 	audio := shareAudioView{}
@@ -320,6 +438,7 @@ func (s *Server) handleShareState(w http.ResponseWriter, r *http.Request, sess *
 		g := s.capture()
 		g.mu.Lock()
 		if cs := g.states[deviceID]; cs != nil && cs.tenant == sess.TenantID {
+			cs.pruneViewers(g.nowTime())
 			audio = shareAudioView{Active: cs.audio, Viewers: len(cs.audioViewers)}
 		}
 		g.mu.Unlock()
@@ -332,14 +451,12 @@ func (s *Server) handleShareState(w http.ResponseWriter, r *http.Request, sess *
 	recording.DeviceActive, recording.DeviceName = s.deviceRecordingSnapshot(sess.TenantID, deviceID)
 
 	downloads := make([]shareClientDownloadView, 0)
-	for _, j := range clientDownloadJobs.listActive() {
+	for _, j := range clientDownloadJobs.listActiveFor(clientDownloadOwner(sess)) {
 		downloads = append(downloads, shareClientDownloadView{
-			ID: j.ID, Status: j.Status, Stage: j.Stage,
+			ID: j.ID, Mine: j.mine(sess), Status: j.Status, Stage: j.Stage,
 			Read: j.Read, Total: j.Total, Name: j.Name,
 		})
 	}
-
-	owner := "browser:" + sess.TenantID + "\x00" + sess.UserID
 	// 与其它接口一致的 {ok,data} 信封：前端 getData 直接取 data。
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true,
@@ -350,24 +467,26 @@ func (s *Server) handleShareState(w http.ResponseWriter, r *http.Request, sess *
 			"talk":            shareTalkView{Active: s.talkActive(sess.TenantID, deviceID)},
 			"recording":       recording,
 			"clientDownloads": downloads,
-			"transfers":       listShareTransfers(owner),
+			"transfers":       listShareTransfers(browserIdentityOf(sess)),
 		},
 	})
 }
 
-// listShareTransfers 同 owner 进行中的中转传输：relayFetchJobs（设备→服务端
+// listShareTransfers 同租户进行中的中转传输：relayFetchJobs（设备→服务端
 // 抓取/相册/粘贴/录音上传）+ relayUploadProgress（服务端→设备写入）。
+// 条目带 mine：本会话发起可取消，他人只看进度；跨租户不列。
 // 只列 active：done/error 由发起页自己的轮询收尾，另一浏览器不应看到
 // 滞留 30 分钟 TTL 的历史任务。received/served 两键同值，前端按 kind 取用。
-func listShareTransfers(owner string) []shareTransferView {
+func listShareTransfers(identity browserIdentity) []shareTransferView {
 	type pending struct {
 		view    shareTransferView
+		taskID  string
 		updated time.Time
 	}
 	var list []pending
 	relayProgressMu.Lock()
 	for id, j := range relayFetchJobs {
-		if j.owner != owner || j.state != "active" || j.cancelled {
+		if !identity.visible(j.tenant) || j.state != "active" || j.cancelled {
 			continue
 		}
 		kind := "fetch"
@@ -379,19 +498,21 @@ func listShareTransfers(owner string) []shareTransferView {
 		}
 		list = append(list, pending{
 			view: shareTransferView{
-				Kind: kind, ID: id, State: j.state, Op: j.op,
-				Name: j.name, DeviceID: j.deviceID,
+				Kind: kind, ID: id, Mine: identity.mine(j.tenant, j.sessionHash),
+				State: j.state, Op: j.op, Name: j.name, DeviceID: j.deviceID,
 			},
+			taskID:  j.taskID,
 			updated: j.updated,
 		})
 	}
 	for id, p := range relayProgressByUpload {
-		if p.owner != owner || p.state != "active" || p.cancelled {
+		if !identity.visible(p.tenant) || p.state != "active" || p.cancelled {
 			continue
 		}
 		list = append(list, pending{
 			view: shareTransferView{
-				Kind: "upload", ID: id, State: p.state, Op: "files_write_url",
+				Kind: "upload", ID: id, Mine: identity.mine(p.tenant, p.sessionHash),
+				State: p.state, Op: "files_write_url",
 				Name: p.name, Received: p.served, Served: p.served,
 				Size: p.size, DeviceID: p.deviceID,
 			},
@@ -400,14 +521,21 @@ func listShareTransfers(owner string) []shareTransferView {
 	}
 	relayProgressMu.Unlock()
 
-	// 抓取已接收字节读对应租约任务（与 transfer/progress 同口径）；
+	// 抓取已接收字节读任务绑定的租约（与 transfer/progress 同口径，不串
+	// 同设备同 op 他人的最新任务）；未绑定（刚登记/旧记录）才退回 LatestTask。
 	// 粘贴是设备内复制、无租约，received 恒 0。锁外读租约避免锁序耦合。
 	for i := range list {
 		v := &list[i].view
 		if v.Kind == "paste" || v.DeviceID == "" || v.Op == "" {
 			continue
 		}
-		if task, found := mediaLeases.LatestTask(v.DeviceID, v.Op); found {
+		task, found := mediaTask{}, false
+		if list[i].taskID != "" {
+			task, found = mediaLeases.Task(list[i].taskID)
+		} else {
+			task, found = mediaLeases.LatestTask(v.DeviceID, v.Op)
+		}
+		if found {
 			v.Received, v.Served = task.Received, task.Received
 			if task.Total > 0 {
 				v.Size = task.Total
@@ -427,8 +555,27 @@ func listShareTransfers(owner string) []shareTransferView {
 	return out
 }
 
-// handleShareTalk POST /api/share/talk {viewerId,on}：对讲互斥占用。
+// targetDeviceID 解析请求体 deviceId：带了按该设备处理（须属本租户且
+// 未吊销，否则 ok=false），不带用会话当前设备。前端续租/stop 带目标
+// deviceId 时防切设备竞态误停/误续刚切换的新设备。
+func (s *Server) targetDeviceID(sess *auth.Session, requested string) (string, bool) {
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return s.shareDeviceID(sess), true
+	}
+	if s.St == nil {
+		return "", false
+	}
+	d, ok := s.St.DeviceByID(requested)
+	if !ok || d.TenantID != sess.TenantID || d.Revoked {
+		return "", false
+	}
+	return d.ID, true
+}
+
+// handleShareTalk POST /api/share/talk {viewerId,on,deviceId?}：对讲互斥占用。
 // 占用/续租/释放成功回 {ok,active}；他人占用回 409 明示，不静默抢占。
+// deviceId 带了按目标设备占用/释放，不带按会话当前设备。
 func (s *Server) handleShareTalk(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -437,6 +584,7 @@ func (s *Server) handleShareTalk(w http.ResponseWriter, r *http.Request, sess *a
 	var req struct {
 		ViewerID string `json:"viewerId"`
 		On       bool   `json:"on"`
+		DeviceID string `json:"deviceId"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
@@ -447,7 +595,11 @@ func (s *Server) handleShareTalk(w http.ResponseWriter, r *http.Request, sess *a
 		writeErr(w, http.StatusUnprocessableEntity, "missing viewerId")
 		return
 	}
-	deviceID := s.shareDeviceID(sess)
+	deviceID, valid := s.targetDeviceID(sess, req.DeviceID)
+	if !valid {
+		writeErr(w, http.StatusNotFound, "no device")
+		return
+	}
 	if deviceID == "" {
 		writeErr(w, http.StatusConflict, "no device")
 		return

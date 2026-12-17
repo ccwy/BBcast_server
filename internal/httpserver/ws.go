@@ -174,13 +174,8 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 				args["fps"] = fps
 			}
 			viewer, _ := m["viewerId"].(string)
-			// 多浏览器共享：还有其他观看者时停止只离开、不转发设备。
-			if hold, stopAudio := s.captureLeave(sess.TenantID, deviceID, "screen_"+op, viewer); hold {
-				if stopAudio {
-					s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_stop", "args": map[string]any{}})
-				}
-				continue
-			}
+			// 任一浏览器停止都真停：清全部观看者后恒转发（见 capture_share.go）。
+			s.captureLeave(sess.TenantID, deviceID, "screen_"+op, viewer)
 			err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "screen_" + op, "args": args})
 			// 记录采集状态供无观看者兜底停止（fps 等非启停指令在内部忽略）。
 			s.noteCaptureOpViewer(sess.TenantID, deviceID, "screen_"+op, err == nil, true, nil, viewer)
@@ -199,9 +194,7 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			}
 			viewer, _ := m["viewerId"].(string)
 			if op == "stop" {
-				if hold, _ := s.captureLeave(sess.TenantID, deviceID, "audio_stop", viewer); hold {
-					continue
-				}
+				s.captureLeave(sess.TenantID, deviceID, "audio_stop", viewer)
 			}
 			err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_" + op, "args": args})
 			s.noteCaptureOpViewer(sess.TenantID, deviceID, "audio_"+op, err == nil, true, nil, viewer)
