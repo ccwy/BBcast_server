@@ -91,6 +91,11 @@ export function mountDiagFloat() {
 
   let expanded = false;
   try { expanded = localStorage.getItem(EXPANDED_KEY) === '1'; } catch (_) {}
+  if (expanded && window.innerWidth <= 640 && fabPos && fabPos.x === 0 && fabPos.y === 0) {
+    fabPos = null;
+    root.style.left = root.style.top = root.style.right = root.style.bottom = '';
+    try { localStorage.removeItem(FAB_POS_KEY); } catch (_) {}
+  }
   const applyExpanded = () => {
     panel.classList.toggle('bb-diag-expanded', expanded);
     expandBtn.textContent = expanded ? '⤡' : '⛶';
@@ -205,8 +210,8 @@ export function mountDiagFloat() {
         handle.removeEventListener('pointerup', up);
         handle.removeEventListener('pointercancel', up);
         if (moved) {
-          if (expanded && window.innerWidth <= 640) applyPos({ x: 0, y: 0 });
-    const pos = clamp();
+          if (draggingPanel && expanded && window.innerWidth <= 640) applyPos({ x: 0, y: 0 });
+          const pos = clamp();
           if (draggingPanel) {
             // 放大态拖动写入放大位置（切页恢复），不覆盖未放大位置，还原仍回原位。
             if (expanded) {
@@ -252,7 +257,7 @@ export function mountDiagFloat() {
   window.addEventListener('resize', () => {
     // 未拖过的按钮仍由 CSS right/bottom 锚定，不把默认位置写死成坐标。
     if (panel.hidden && !fabPos) return;
-    if (expanded && window.innerWidth <= 640) applyPos({ x: 0, y: 0 });
+    if (!panel.hidden && expanded && window.innerWidth <= 640) applyPos({ x: 0, y: 0 });
     const pos = clamp();
     if (panel.hidden) {
       fabPos = pos;
