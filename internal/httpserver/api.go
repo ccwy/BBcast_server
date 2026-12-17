@@ -2116,9 +2116,10 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	var req struct {
-		Source  string `json:"source"`
-		ForceWs bool   `json:"forceWs"`
-		Aac     bool   `json:"aac"`
+		Source   string `json:"source"`
+		ForceWs  bool   `json:"forceWs"`
+		Aac      bool   `json:"aac"`
+		ViewerID string `json:"viewerId"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req)
 	args := map[string]any{}
@@ -2137,9 +2138,16 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		relayTimeout = 30000
 	}
 	deviceID, _ := s.currentDeviceID(sess)
+	// 多浏览器共享：还有其他音频观看者时一人停音频只是离开，不转发设备。
+	if op == "stop" {
+		if hold, _ := s.captureLeave(sess.TenantID, deviceID, "audio_stop", req.ViewerID); hold {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "shared": true})
+			return
+		}
+	}
 	res, code, reason := s.doRelay(r, sess, "audio_"+op, args, relayTimeout)
 	// 记录采集状态供无观看者兜底停止（见 capture_guard.go）。
-	s.noteCaptureOp(sess.TenantID, deviceID, "audio_"+op, code == http.StatusOK, res.OK, res.Data)
+	s.noteCaptureOpViewer(sess.TenantID, deviceID, "audio_"+op, code == http.StatusOK, res.OK, res.Data, req.ViewerID)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return
@@ -2175,6 +2183,7 @@ var deviceOpWhitelist = map[string]bool{
 	"adb_pair_prepare":     true,
 	"audio_stop":           true,
 	"boot_autostart":       true,
+	"capture_join":         true,
 	"perm_request":         true,
 	"screen_shot_start":    true,
 	"screen_shot_stop":     true,
@@ -2212,6 +2221,37 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 	if req.Args == nil {
 		req.Args = map[string]any{}
 	}
+	viewer := viewerOf(req.Args)
+	delete(req.Args, "viewerId") // 服务端共享计数用，不下发设备
+	// 多浏览器共享：后打开的浏览器接管已有采集只登记观看者，不重启设备采集；
+	// 停止指令还有其他观看者时只离开、不转发（见 capture_share.go）。
+	if req.Op == "capture_join" {
+		targetID := req.DeviceID
+		if targetID == "" {
+			targetID, _ = s.currentDeviceID(sess)
+		}
+		if targetID != "" {
+			if d, ok := s.St.DeviceByID(targetID); !ok || d.TenantID != sess.TenantID || d.Revoked {
+				writeErr(w, http.StatusNotFound, "no device")
+				return
+			}
+		}
+		sh := s.captureJoin(sess.TenantID, targetID, viewer)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": sh})
+		return
+	}
+	leaveTarget := req.DeviceID
+	if leaveTarget == "" {
+		leaveTarget, _ = s.currentDeviceID(sess)
+	}
+	if hold, stopAudio := s.captureLeave(sess.TenantID, leaveTarget, req.Op, viewer); hold {
+		if stopAudio {
+			// screen_stop 被拦截不会连带停音频，音频已无观看者时单独停。
+			_, _, _ = s.relayTo(r, leaveTarget, "audio_stop", map[string]any{}, 8000)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "shared": true})
+		return
+	}
 	// ADB 授权要等用户在设备上点“允许”，无线配对还要等 mDNS 和 SPAKE2+；给网页请求留足时间
 	timeout := 20000
 	if req.Op == "adb_auth" || req.Op == "adb_pair" {
@@ -2233,7 +2273,7 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 		res, code, reason = s.doRelay(r, sess, req.Op, req.Args, timeout)
 	}
 	// 记录采集状态供无观看者兜底停止（见 capture_guard.go）；非采集指令在内部忽略。
-	s.noteCaptureOp(sess.TenantID, targetID, req.Op, code == http.StatusOK, res.OK, res.Data)
+	s.noteCaptureOpViewer(sess.TenantID, targetID, req.Op, code == http.StatusOK, res.OK, res.Data, viewer)
 	if code != http.StatusOK {
 		writeErr(w, code, reason)
 		return

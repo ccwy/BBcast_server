@@ -758,3 +758,10 @@ func (h *Hub) TenantDevices(tenant string) []*DeviceConn {
 }
 
 func (d *DeviceConn) Closed() <-chan struct{} { return d.closed }
+
+// FanoutLive 把共享采集状态帧发给绑定该设备的实时画面页浏览器（多浏览器共享同步）。
+func (h *Hub) FanoutLive(tenant, deviceID string, msg []byte) {
+	for _, b := range h.fanoutTargetsPages(tenant, deviceID, "live") {
+		b.TrySend(msg)
+	}
+}

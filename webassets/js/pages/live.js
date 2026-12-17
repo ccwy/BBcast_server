@@ -32,6 +32,13 @@ let rtc = null;
 // 不带 deviceId 的停止指令会发到新设备上（错误指令），旧设备采集还停不掉。
 let playingDeviceId = '';
 let unloadStopSent = false;
+// 多浏览器共享：本 live 页实例 ID，启停指令带它做服务端观看者引用计数；
+// 一人关闭只是离开，还有观看者时服务端不向设备下发停止。
+const viewerId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 64);
+window.__bbcastViewerId = viewerId;
+let sharedLiveBrowsers = 1; // 同设备 live 页数（capture_share 广播），>1 强制 WS 分发
+let userLeftShare = false;  // 本页主动停止后不再自动接管同一路采集，直到采集全停
+let captureStartingAt = 0;  // 本页启动采集时刻，防 state 帧旧值误判已停
 let rtcWasReady = false;
 let lastCaptureLogged = '';
 let transportMode = 'auto';
@@ -53,11 +60,11 @@ const ctx = {
   img: els.img,
   placeholder: els.placeholder,
   send: m => { if (ws) ws.send(typeof m === 'string' ? m : JSON.stringify(m)); },
-  sendScreen: op => ctx.send(JSON.stringify({ type: 'screen', op, fps: state.liveFps })),
+  sendScreen: op => ctx.send(JSON.stringify({ type: 'screen', op, fps: state.liveFps, viewerId })),
   sendRaw: op => {
     // RTC 已接管时，关键帧请求走 ctl，避免它落到已经停发的 WS 视频通道。
     if (op === 'keyframe' && rtc && rtc.isReady()) { rtc.sendControl({ type: 'keyframe' }); return; }
-    ctx.send(JSON.stringify({ type: 'screen', op }));
+    ctx.send(JSON.stringify({ type: 'screen', op, viewerId }));
   },
   setTransport,
   setTransportPath: detail => {
@@ -130,7 +137,8 @@ function setTransport(kind, detail) {
   if (d) d.textContent = detailText(detail);
 }
 
-function rtcWanted() { return transportMode !== 'ws'; }
+// 设备 RTC 单会话：多浏览器共享时强制 WS 分发，否则视频只进一个浏览器的 DataChannel。
+function rtcWanted() { return transportMode !== 'ws' && sharedLiveBrowsers <= 1; }
 
 // 传输策略门控两个来源，任一判仅 WS 即禁用 auto/rtc/p2p：
 // 1) 服务端 RTC 全局开关（health/WS rtc_gate/state 的 rtcEnabled，离线也有效）；
@@ -176,7 +184,7 @@ function applyTransportMode() {
     setTransport('ws', D('xport_detail_shot_ws'));
     return;
   }
-  if (transportMode === 'ws') {
+  if (transportMode === 'ws' || sharedLiveBrowsers > 1) {
     if (rtc && rtc.isReady()) rtc.sendControl({ type: 'video_route', route: 'ws' });
     try { rtc?.close(); } catch (_) {}
     setTransport('ws', D('xport_detail_manual_ws'));
@@ -408,8 +416,8 @@ function beaconStop() {
       }).catch(() => {});
     } catch (_) {}
   };
-  if (op) send({ op, deviceId });
-  if (audio && op !== 'screen_stop') send({ op: 'audio_stop', deviceId });
+  if (op) send({ op, deviceId, args: { viewerId } });
+  if (audio && op !== 'screen_stop') send({ op: 'audio_stop', deviceId, args: { viewerId } });
   try { rtc?.close(); } catch (_) {}
 }
 
@@ -419,7 +427,7 @@ async function postStopOp(op) {
   try {
     const r = await api('/api/device/op', {
       method: 'POST',
-      body: JSON.stringify({ op, deviceId }),
+      body: JSON.stringify({ op, deviceId, args: { viewerId } }),
       headers: { 'Content-Type': 'application/json' },
     });
     if (r.ok) return;
@@ -432,15 +440,17 @@ async function postStopOp(op) {
 }
 
 async function startShotMode() {
+  userLeftShare = false; captureStartingAt = Date.now();
   const notice = deviceNoticeKey();
   if (notice) { $('#liveInfo').textContent = t(notice); return; }
   if (!shotSupported()) { $('#liveInfo').textContent = t('live_shot_unsupported'); return; }
   if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
   if (state.livePlaying && !state.shotMode) { try { await stopLive(); } catch (_) {} }
+  userLeftShare = false; captureStartingAt = Date.now();
   resetScreen();
   let backend = 'a11y';
   try {
-    const r = await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_start' }), headers: { 'Content-Type': 'application/json' } });
+    const r = await api('/api/device/op', { method: 'POST', body: JSON.stringify({ op: 'screen_shot_start', args: { viewerId } }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) { $('#liveInfo').textContent = friendlyError(j.reason || ('HTTP ' + r.status)); renderShotToggle(); return; }
     if (j.data && j.data.status) backend = j.data.status;
@@ -461,6 +471,7 @@ async function startShotMode() {
   syncLiveControls();
 }
 async function stopShotMode() {
+  userLeftShare = true;
   state.shotMode = false; state.livePlaying = false; state.capture = 'none';
   // 先关浏览器 RTC 再发停止指令：顺序反了设备先关 DataChannel，会误报“控制通道关闭”失败。
   // 自动回退截屏时 RTC 可能仍在（看屏固定 WS 但协商已启动），此前这里根本没关 RTC。
@@ -479,12 +490,14 @@ async function stopShotMode() {
 }
 
 async function startVirtual() {
+  userLeftShare = false; captureStartingAt = Date.now();
   if (state.virtualStopping) return;
   const notice = deviceNoticeKey();
   if (notice) { $('#liveInfo').textContent = t(notice); return; }
   if (!virtualSupported()) { $('#liveInfo').textContent = t('live_virtual_need_adb'); return; }
   if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
   if (state.livePlaying && !state.virtualMode) { try { await stopLive(); } catch (_) {} }
+  userLeftShare = false; captureStartingAt = Date.now();
   state.virtualMode = true;
   playingDeviceId = currentDeviceId(); unloadStopSent = false;
   state.virtualStarting = true;
@@ -512,7 +525,7 @@ async function startVirtual() {
   try {
     const r = await api('/api/device/op', {
       method: 'POST',
-      body: JSON.stringify({ op: 'screen_virtual_start', args: { fps: state.liveFps } }),
+      body: JSON.stringify({ op: 'screen_virtual_start', args: { fps: state.liveFps, viewerId } }),
       headers: { 'Content-Type': 'application/json' },
     });
     const j = await r.json().catch(() => ({}));
@@ -532,7 +545,7 @@ async function startVirtual() {
     try {
       api('/api/device/op', {
         method: 'POST',
-        body: JSON.stringify({ op: 'screen_virtual_stop', deviceId: playingDeviceId || currentDeviceId() }),
+        body: JSON.stringify({ op: 'screen_virtual_stop', deviceId: playingDeviceId || currentDeviceId(), args: { viewerId } }),
         headers: { 'Content-Type': 'application/json' },
       });
     } catch (_) {}
@@ -555,6 +568,7 @@ async function startVirtual() {
 }
 
 async function stopVirtual() {
+  userLeftShare = true;
   state.virtualMode = false;
   state.livePlaying = false;
   state.capture = 'none';
@@ -585,10 +599,12 @@ async function stopVirtual() {
 }
 
 async function startLive() {
+  userLeftShare = false; captureStartingAt = Date.now();
   const notice = deviceNoticeKey();
   if (notice) { $('#liveInfo').textContent = t(notice); return; }
   if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
   if (state.shotMode) { try { await stopShotMode(); } catch (_) {} }
+  userLeftShare = false; captureStartingAt = Date.now();
   // 采集权限闸门：设备未授权屏幕采集时直接阻止，避免开了画面却一直黑屏
   if (permOk('screen') === false) { $('#liveInfo').textContent = t('live_need_screen'); return; }
   state.livePlaying = true;
@@ -638,6 +654,7 @@ async function startLive() {
 
 async function stopLive() {
   if (state.virtualMode) { return stopVirtual(); }
+  userLeftShare = true;
   state.livePlaying = false; state.capture = 'none';
   try { rtc?.close(); } catch (_) {} // 先关 RTC 再发 screen_stop，避免设备关通道误报失败
   renderCapture();
@@ -672,7 +689,7 @@ async function startScreenCapture() {
     const r = await api('/api/device/op', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ op: 'screen_start', args: { fps: state.liveFps } }),
+      body: JSON.stringify({ op: 'screen_start', args: { fps: state.liveFps, viewerId } }),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) {
@@ -829,6 +846,85 @@ function stopFpsTimer() {
   if (br) br.textContent = fmtSpeed(0);
 }
 
+
+// ---------- 多浏览器共享：接管已有采集 / 同步另一端开停与模式 ----------
+// A 已开启采集时 B 打开实时画面：服务端 capture_share/state 帧告知模式，
+// B 直接进入播放态接管同一路帧（WS 分发），只登记观看者不重启设备采集；
+// 触控/三键/输入走同一设备指令通道，天然可控制。另一端切换模式时本页跟随，
+// 采集全停时本页同步回未播放。本页主动停止后 userLeftShare 置位，不再自动
+// 接管同一路采集（否则关不掉），采集全停后清位。
+function joinShare() {
+  api('/api/device/op', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ op: 'capture_join', deviceId: playingDeviceId || currentDeviceId(), args: { viewerId } }),
+  }).catch(() => {});
+}
+function adoptSharedCapture(mode) {
+  // mode: screen / shot / virtual
+  const same = (mode === 'screen' && state.livePlaying && !state.shotMode && !state.virtualMode) ||
+    (mode === 'shot' && state.shotMode) || (mode === 'virtual' && state.virtualMode);
+  if (same) return;
+  if (userLeftShare || state.virtualStarting || state.virtualStopping) return;
+  if (Date.now() - captureStartingAt < 3000 && state.livePlaying) return; // 本页刚启动，等自己结果
+  state.shotMode = mode === 'shot';
+  state.virtualMode = mode === 'virtual';
+  state.livePlaying = true;
+  state.liveFrames = 0; state.liveShown = 0;
+  playingDeviceId = currentDeviceId(); unloadStopSent = false;
+  state.capture = mode === 'shot' ? (state.capture !== 'none' && state.capture !== 'screen' && state.capture !== 'virtual' ? state.capture : 'a11y') : mode;
+  resetScreen();
+  window.__waitingFirstFrame = true;
+  els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
+  els.placeholder.textContent = t(mode === 'shot' ? 'live_shot_connecting' : mode === 'virtual' ? 'live_virtual_connecting' : 'live_connecting');
+  $('#liveInfo').textContent = t(mode === 'shot' ? 'live_shot_hint' : mode === 'virtual' ? 'live_virtual_hint' : 'live_connecting');
+  if (mode === 'shot' || sharedLiveBrowsers > 1) {
+    try { rtc?.close(); } catch (_) {}
+    setTransport('ws', D(mode === 'shot' ? 'xport_detail_shot_ws' : 'xport_detail_manual_ws'));
+  } else if (rtcWanted()) {
+    try { rtc?.start(); } catch (_) {}
+  } else {
+    setTransport('ws', D('xport_detail_manual_ws'));
+  }
+  renderCapture(); renderShotToggle(); renderVirtualToggle();
+  updateLiveToggle(mode === 'screen');
+  setVolumeEnabled(true);
+  startFpsTimer();
+  syncLiveControls();
+  joinShare();
+  burstKeyframes(2000);
+  try { sendRaw('keyframe'); } catch (_) {}
+}
+function syncSharedStopped() {
+  userLeftShare = false;
+  if (!state.livePlaying && !state.shotMode && !state.virtualMode) return;
+  if (state.virtualStarting || Date.now() - captureStartingAt < 3000) return;
+  state.livePlaying = false; state.shotMode = false; state.virtualMode = false;
+  state.capture = 'none'; playingDeviceId = '';
+  try { rtc?.close(); } catch (_) {}
+  if (isAudioOn()) resetAudioLocal();
+  clearTimeout(window.__nh); stopBurst(); stopFpsTimer();
+  els.canvas.hidden = true; els.img.hidden = true; els.placeholder.hidden = false;
+  els.placeholder.textContent = t('live_placeholder');
+  $('#liveInfo').textContent = '';
+  setVolumeEnabled(false); setTransport('idle', '');
+  renderCapture(); renderShotToggle(); renderVirtualToggle();
+  updateLiveToggle(false); syncLiveControls();
+}
+function onCaptureShare(m) {
+  const before = sharedLiveBrowsers;
+  sharedLiveBrowsers = Math.max(1, m.liveBrowsers || 1);
+  if (sharedLiveBrowsers > 1 && before <= 1 && state.livePlaying && !state.shotMode) {
+    // 第二个浏览器进来：设备 RTC 单会话，切回 WS 分发两边都有画面。
+    try { rtc?.close(); } catch (_) {}
+    setTransport('ws', D('xport_detail_manual_ws'));
+    try { sendRaw('keyframe'); } catch (_) {}
+  } else if (sharedLiveBrowsers <= 1 && before > 1 && state.livePlaying && !state.shotMode && rtcWanted()) {
+    try { rtc?.start(); } catch (_) {} // 回到单人恢复 RTC
+  }
+  if (m.mode) adoptSharedCapture(m.mode);
+  else syncSharedStopped();
+}
+
 // ---------- WebSocket 消息路由 ----------
 function onMessage(m) {
   if (m && typeof m === 'object' && typeof m.type === 'string' && m.type.startsWith('rtc_')) {
@@ -852,6 +948,7 @@ function onMessage(m) {
     if (typeof m.caps === 'string' && m.caps) applyTransportCaps(m.caps);
     return;
   }
+  if (m.type === 'capture_share') { onCaptureShare(m); return; }
   if (m.type === 'state') {
     state.sdk = m.sdk || 0;
     state.accessibilityOn = !!m.accessibilityOn;
@@ -861,32 +958,13 @@ function onMessage(m) {
     if (typeof m.rtcEnabled === 'boolean') applyServerRtcEnabled(m.rtcEnabled);
     if (typeof m.caps === 'string') applyTransportCaps(m.caps);
     state.capture = m.capture || 'none';
-    if (state.capture === 'virtual' && !state.virtualMode && !state.virtualStopping) {
-      state.virtualMode = true;
-      state.livePlaying = true;
-      startFpsTimer();
-      setVolumeEnabled(true);
-      updateLiveToggle(false);
-      renderVirtualToggle();
-    } else if (state.capture !== 'virtual' && state.virtualMode) {
-      // 启动过程中设备状态帧可能还停留在 screen/none（引擎尚未上报 hello），
-      // 这时不能把刚打开的 virtualMode 清掉，否则 UI 会闪回“打开虚拟屏”。
-      if (state.virtualStarting) {
-        renderCapture();
-        applyState(m);
-        setVolumeFromState(m.volume);
-        renderShotToggle();
-        renderVirtualToggle();
-        syncLiveControls();
-        return;
-      }
-      // 另一端已停止虚拟屏/切换成普通采集，本页同步回退，避免按钮停留在“关闭虚拟屏”
-      state.virtualMode = false;
-      state.livePlaying = state.capture === 'screen' || state.capture === 'adb';
-      stopFpsTimer();
-      updateLiveToggle(state.livePlaying);
-      renderVirtualToggle();
-    }
+    // 多浏览器共享同步：另一端开启/切换/停止采集，本页跟随接管或回退。
+    // shot 后端上报为 adb/wireless_adb/a11y。启动宽限内不拿旧帧误判。
+    const shareMode = state.capture === 'virtual' ? 'virtual'
+      : state.capture === 'screen' ? 'screen'
+      : (state.capture === 'adb' || state.capture === 'wireless_adb' || state.capture === 'a11y') ? 'shot' : '';
+    if (shareMode) adoptSharedCapture(shareMode);
+    else if (!state.virtualStarting) syncSharedStopped();
     renderCapture();
     applyState(m);
     setVolumeFromState(m.volume);
@@ -915,6 +993,7 @@ onDeviceChange(() => {
   unloadStopSent = false;
   playingDeviceId = '';
   resetDiag();
+  sharedLiveBrowsers = 1; userLeftShare = false;
   state.sdk = 0; state.accessibilityOn = false; state.capture = 'none';
   state.virtualMode = false; state.virtualStopping = false; state.shotMode = false; state.livePlaying = false;
   // 切设备重置 caps：旧设备 caps=ws 的强制仅 WS 不带到新设备；但服务端
@@ -1104,7 +1183,7 @@ window.addEventListener('beforeunload', beaconStop);
 window.addEventListener('pageshow', e => {
   // bfcache 恢复：卸载时已停掉设备采集，UI 同步回未播放，避免显示在播但设备已停。
   if (!e.persisted || !unloadStopSent) return;
-  unloadStopSent = false;
+  unloadStopSent = false; userLeftShare = false;
   playingDeviceId = '';
   resetAudioLocal();
   state.livePlaying = false; state.shotMode = false;
@@ -1127,7 +1206,10 @@ ws = createSocket({
     // 重连后重新拉起设备采集；必须等采集就绪后再协商 RTC，避免设备端 close/start 并发。
     // 看屏/虚拟屏时 livePlaying 也为 true，但不能误发 screen_start 把设备切成屏幕采集：
     // 看屏设备端循环未停、帧随新 WS 继续到；虚拟屏只需重协商 RTC。
-    if (state.livePlaying && !state.shotMode && !state.virtualMode) {
+    if (state.livePlaying && sharedLiveBrowsers > 1) {
+      joinShare(); // 共享中重连只登记观看者，不重启采集打断另一端
+      try { sendRaw('keyframe'); } catch (_) {}
+    } else if (state.livePlaying && !state.shotMode && !state.virtualMode) {
       void startScreenCapture().then(ok => {
         if (state.livePlaying && ok && rtcWanted()) { try { rtc?.start(); } catch (_) {} }
         else if (state.livePlaying && !rtcWanted()) setTransport('ws', D('xport_detail_manual_ws'));

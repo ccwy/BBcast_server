@@ -54,6 +54,10 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 	defer func() {
 		s.H.RemoveBrowser(b)
 		b.Close()
+		// live 页离开：剩余浏览器更新共享观看者数（回到单人可恢复 RTC）。
+		if b.Page == "live" {
+			s.broadcastCaptureShare(sess.TenantID, deviceID)
+		}
 		// 最后一个观看者离开且采集仍在跑时，宽限期后兜底停止（见 capture_guard.go）。
 		// 正常切页已有 beacon 停止并清记录，这里不会重复下发。
 		s.captureBrowserGone(sess.TenantID, deviceID)
@@ -119,6 +123,12 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		}
 		b.Send(map[string]any{"type": "rtc_gate", "rtcEnabled": s.rtcEnabled(), "caps": caps})
 	}
+	if deviceID != "" && b.Page == "live" {
+		// 多浏览器共享：新打开的 live 页先拿到当前采集模式/观看者数，
+		// 已有采集时直接接管播放；同时通知已有浏览器观看者数变化（多人强制 WS）。
+		b.SendRaw(s.captureShareSnapshot(sess.TenantID, deviceID))
+		s.broadcastCaptureShare(sess.TenantID, deviceID)
+	}
 	if deviceID != "" && (b.Page == "live" || b.Page == "install" || b.Page == "") {
 		if dc, online := s.H.Get(deviceID); online {
 			if state := dc.State(); state != nil {
@@ -163,9 +173,17 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			if fps, ok := m["fps"].(float64); ok && fps >= 1 && fps <= 60 {
 				args["fps"] = fps
 			}
+			viewer, _ := m["viewerId"].(string)
+			// 多浏览器共享：还有其他观看者时停止只离开、不转发设备。
+			if hold, stopAudio := s.captureLeave(sess.TenantID, deviceID, "screen_"+op, viewer); hold {
+				if stopAudio {
+					s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_stop", "args": map[string]any{}})
+				}
+				continue
+			}
 			err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "screen_" + op, "args": args})
 			// 记录采集状态供无观看者兜底停止（fps 等非启停指令在内部忽略）。
-			s.noteCaptureOp(sess.TenantID, deviceID, "screen_"+op, err == nil, true, nil)
+			s.noteCaptureOpViewer(sess.TenantID, deviceID, "screen_"+op, err == nil, true, nil, viewer)
 		case "touch":
 			s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "touch", "args": m})
 		case "key":
@@ -179,8 +197,14 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			if src, ok := m["source"]; ok {
 				args["source"] = src
 			}
+			viewer, _ := m["viewerId"].(string)
+			if op == "stop" {
+				if hold, _ := s.captureLeave(sess.TenantID, deviceID, "audio_stop", viewer); hold {
+					continue
+				}
+			}
 			err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "audio_" + op, "args": args})
-			s.noteCaptureOp(sess.TenantID, deviceID, "audio_"+op, err == nil, true, nil)
+			s.noteCaptureOpViewer(sess.TenantID, deviceID, "audio_"+op, err == nil, true, nil, viewer)
 		case "location":
 			op, _ := m["op"].(string)
 			if op != "start" && op != "stop" {

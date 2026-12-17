@@ -31,6 +31,10 @@ type captureState struct {
 	tenant string
 	mode   string // screen / shot / virtual，空表示只有音频
 	audio  bool
+	// viewers/audioViewers 多浏览器共享的观看者集合（前端 live 页实例 ID）：
+	// 一人停止只是离开，还有观看者时不向设备下发停止，另一人继续播放。
+	viewers      map[string]struct{}
+	audioViewers map[string]struct{}
 	// deferLogged 服务端录音期间推迟兜底只记一次日志，避免每轮宽限期刷屏。
 	deferLogged bool
 }
@@ -79,9 +83,16 @@ func (s *Server) capture() *captureGuard {
 // noteOp 记录一条已下发的采集指令对设备状态的影响。delivered 表示指令确实送达
 // 设备（中继 HTTP 200 / WS 转发成功）；未送达的停止指令不清记录，留给兜底重试。
 func (s *Server) noteCaptureOp(tenant, deviceID, op string, delivered, ok bool, data json.RawMessage) {
+	s.noteCaptureOpViewer(tenant, deviceID, op, delivered, ok, data, "")
+}
+
+// noteCaptureOpViewer 同 noteCaptureOp，另登记观看者并广播共享状态，
+// 让其他浏览器同步模式/开停（见 capture_share.go）。
+func (s *Server) noteCaptureOpViewer(tenant, deviceID, op string, delivered, ok bool, data json.RawMessage, viewer string) {
 	if deviceID == "" || !delivered {
 		return
 	}
+	defer s.broadcastCaptureShare(tenant, deviceID)
 	g := s.capture()
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -109,6 +120,7 @@ func (s *Server) noteCaptureOp(tenant, deviceID, op string, delivered, ok bool, 
 			mode = "shot"
 		}
 		ensure().mode = mode
+		st.addViewer(viewer, false)
 		g.cancelTimerLocked(deviceID) // 新采集已开启，旧的待停兜底作废
 	case "audio_start":
 		if !ok {
@@ -122,6 +134,7 @@ func (s *Server) noteCaptureOp(tenant, deviceID, op string, delivered, ok bool, 
 			return
 		}
 		ensure().audio = true
+		st.addViewer(viewer, true)
 		g.cancelTimerLocked(deviceID)
 	case "screen_stop":
 		delete(g.states, deviceID)

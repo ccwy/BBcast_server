@@ -50,7 +50,7 @@ async function audioStart() {
   const source = ($('#audioSource') && $('#audioSource').value) || 'auto';
   setAudioHint('');
   try {
-    const r = await api('/api/audio/start', { method: 'POST', body: JSON.stringify({ source, aac: source === 'mic' }), headers: { 'Content-Type': 'application/json' } });
+    const r = await api('/api/audio/start', { method: 'POST', body: JSON.stringify({ source, aac: source === 'mic', viewerId: window.__bbcastViewerId || '' }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { audioOn = false; setAudioUI(); setAudioHint(audioReasonText(source, j.reason || ('HTTP ' + r.status))); return; }
     if (j.started) {
@@ -75,7 +75,7 @@ export function resetAudioLocal() {
 
 export async function audioStop() {
   aacDecoder.reset();
-  try { await api('/api/audio/stop', { method: 'POST' }); } catch (_) {}
+  try { await api('/api/audio/stop', { method: 'POST', body: JSON.stringify({ viewerId: window.__bbcastViewerId || '' }), headers: { 'Content-Type': 'application/json' } }); } catch (_) {}
   audioOn = false;
   setAudioUI();
   setAudioHint('');
