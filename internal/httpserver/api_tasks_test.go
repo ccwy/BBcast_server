@@ -1,0 +1,84 @@
+package httpserver
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"bbcast/server/internal/store"
+)
+
+// 任务聚合：通知待发、安装未终态、期望 pending、离线显隐/地址期望都进列表；
+// 已终态推送与已投递通知不进。
+func TestHandleTasksAggregates(t *testing.T) {
+	s, sess := notifyTestServer(t, true)
+	if _, err := s.St.CreateNotify(store.NotifyRecord{
+		ID: "n1", TenantID: "t1", DeviceID: "d1", Title: "标题", Body: "待发", Pending: true, Time: 1000,
+	}, 200, 200); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.St.CreateNotify(store.NotifyRecord{
+		ID: "n2", TenantID: "t1", DeviceID: "d1", Body: "已投递", Time: 2000,
+	}, 200, 200); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.St.CreatePush(store.PushRecord{
+		ID: "p1", TenantID: "t1", DeviceID: "d1", Name: "a.apk", Status: store.PushWaiting,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.St.CreatePush(store.PushRecord{
+		ID: "p2", TenantID: "t1", DeviceID: "d1", Name: "b.apk", Status: store.PushInstalled,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.St.UpdateDevice("d1", func(d *store.Device) {
+		d.NamePending = true
+		d.NameDesired = "新名"
+		d.AutoStartPending = true
+		d.AutoStartDesired = true
+		d.WatchdogsPending = true
+		d.AddrInputSet = true
+		d.AddrInputShow = true
+		d.CertPickSet = true
+		d.ServerAddr = "https://example.com:23676"
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	s.handleTasks(w, httptest.NewRequest(http.MethodGet, "https://example.com/api/tasks", nil), sess)
+	if w.Code != http.StatusOK {
+		t.Fatalf("任务聚合应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Tasks []pendingTask `json:"tasks"`
+			Total int           `json:"total"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]pendingTask{}
+	for _, task := range resp.Data.Tasks {
+		kinds[task.Kind] = task
+		if task.DeviceID == "d1" && (task.DeviceName != "dev1" || task.Online) {
+			t.Fatalf("设备名/在线状态不对: %+v", task)
+		}
+	}
+	for _, kind := range []string{"notify", "push", "name_pending", "autostart_pending",
+		"watchdogs_pending", "addr_input", "cert_pick", "server_addr"} {
+		if _, ok := kinds[kind]; !ok {
+			t.Fatalf("缺任务 kind=%s，实际 %s", kind, w.Body.String())
+		}
+	}
+	if resp.Data.Total != 8 || len(resp.Data.Tasks) != 8 {
+		t.Fatalf("应 8 条（已终态/已投递不进），实际 %s", w.Body.String())
+	}
+	if kinds["notify"].Detail != "待发" || kinds["push"].Status != store.PushWaiting {
+		t.Fatalf("通知/推送详情不对: %+v %+v", kinds["notify"], kinds["push"])
+	}
+}

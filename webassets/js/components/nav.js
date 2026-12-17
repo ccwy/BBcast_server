@@ -3,6 +3,7 @@ import { logout } from '../core/auth.js';
 import { fetchDevices, startDevicePolling, renderDeviceSelect, renderStatus, selectDevice } from '../core/devices.js';
 import { toggleLang } from '../core/i18n.js';
 import { loadAccountButtonUsername, openAccountModal } from './account.js';
+import { openTasksModal } from './tasks.js';
 import { mountTheme } from '../core/theme.js';
 import { mountDiagFloat } from './diagFloat.js';
 
@@ -15,6 +16,8 @@ export function mountNav() {
     accountBtn.onclick = openAccountModal;
     loadAccountButtonUsername();
   }
+  const tasksBtn = document.getElementById('tasksBtn');
+  if (tasksBtn) tasksBtn.onclick = openTasksModal;
   const logoutBtn = document.getElementById('logoutBtn');
   if (logoutBtn) logoutBtn.onclick = logout;
   const deviceSelect = document.getElementById('deviceSelect');

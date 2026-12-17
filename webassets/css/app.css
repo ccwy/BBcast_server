@@ -379,6 +379,11 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 .bb-modal-wide .bb-modal-body span{min-width:0;overflow-wrap:anywhere}
 /* 已授权/未授权标志固定按钮高度，不随行高拉伸（flex 默认 stretch） */
 .bb-modal-wide .bb-modal-body .badge{align-self:flex-start;flex:none;display:inline-flex;align-items:center;height:31px;padding:0 10px}
+/* 待完成任务弹窗：列表限高滚动，行内徽标不拉伸、长文本断行 */
+.bb-tasks-list{display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto}
+.bb-tasks-row{display:flex;align-items:flex-start;gap:8px}
+.bb-tasks-row .badge{flex:none;height:auto;padding:3px 8px}
+.bb-tasks-row span{min-width:0;overflow-wrap:anywhere}
 
 /* ===== 表格操作列：按钮并排不换行，长文本省略 ===== */
 .act-btns{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap;vertical-align:middle}
