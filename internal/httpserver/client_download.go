@@ -805,12 +805,21 @@ func (s *Server) downloadOneAssetTo(ctx context.Context, asset clientAssetRef, d
 		os.Remove(tmpName)
 		return "", 0, fmt.Errorf("保存安装包失败: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		os.Remove(tmpName)
+		return "", 0, err
+	}
 	final := filepath.Join(dir, name)
 	// 同名直接覆盖：临时文件与目标同目录，rename 原子替换旧文件；
 	// 下载/校验失败走 fail() 只删临时文件，不破坏已有同名包。
 	if err := os.Rename(tmpName, final); err != nil {
 		os.Remove(tmpName)
 		return "", 0, fmt.Errorf("保存安装包失败: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		// rename 后、返回前取消：撤掉刚落盘文件，取消不留文件
+		os.Remove(final)
+		return "", 0, err
 	}
 	invalidateAPKListCache()
 	return name, size, nil

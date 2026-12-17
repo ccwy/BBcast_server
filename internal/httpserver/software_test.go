@@ -22,7 +22,7 @@ func TestDownloadSoftwareToDirAndList(t *testing.T) {
 	defer srv.Close()
 	dir := filepath.Join(t.TempDir(), "software")
 	s := &Server{Cfg: &config.Config{SoftwareDir: dir}, downloadAllowPrivate: true}
-	job := softwareJobs.create(srv.URL + "/soft.apk")
+	job, _, _ := softwareJobs.create(srv.URL + "/soft.apk")
 	if job == nil {
 		t.Fatal("create job")
 	}
@@ -50,8 +50,8 @@ func TestDownloadSoftwareToDirAndList(t *testing.T) {
 }
 
 func TestSoftwareCancelAll(t *testing.T) {
-	j1 := softwareJobs.create("https://example.com/a.apk")
-	j2 := softwareJobs.create("https://example.com/b.apk")
+	j1, _, _ := softwareJobs.create("https://example.com/a.apk")
+	j2, _, _ := softwareJobs.create("https://example.com/b.apk")
 	if j1 == nil || j2 == nil {
 		t.Fatal("create")
 	}

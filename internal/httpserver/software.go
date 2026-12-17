@@ -52,7 +52,7 @@ type softwareJobStore struct {
 
 var softwareJobs = &softwareJobStore{jobs: make(map[string]*softwareJob)}
 
-func (s *softwareJobStore) create(url string) *softwareJob {
+func (s *softwareJobStore) create(url string) (*softwareJob, context.Context, context.CancelFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	running := 0
@@ -66,11 +66,13 @@ func (s *softwareJobStore) create(url string) *softwareJob {
 		}
 	}
 	if running >= maxSoftwareJobs {
-		return nil
+		return nil, nil, nil
 	}
-	j := &softwareJob{ID: newClientDownloadJobID(), URL: url, Status: "downloading", Stage: "resolving", Started: time.Now(), Updated: time.Now()}
+	// ctx 与任务同锁创建：取消不可能落在 create 与 setCancel 之间丢取消
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	j := &softwareJob{ID: newClientDownloadJobID(), URL: url, Status: "downloading", Stage: "resolving", Started: time.Now(), Updated: time.Now(), Cancel: cancel}
 	s.jobs[j.ID] = j
-	return j
+	return j, ctx, cancel
 }
 
 func (s *softwareJobStore) progress(id string, read, total int64, stage string) {
@@ -125,14 +127,6 @@ func (s *softwareJobStore) finish(id, status, name string, err error) {
 	}
 	if status == "done" && j.Total > 0 {
 		j.Read = j.Total
-	}
-}
-
-func (s *softwareJobStore) setCancel(id string, c context.CancelFunc) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if j := s.jobs[id]; j != nil {
-		j.Cancel = c
 	}
 }
 
@@ -246,13 +240,11 @@ func (s *Server) handleSoftwareDownload(w http.ResponseWriter, r *http.Request, 
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	job := softwareJobs.create(raw)
+	job, ctx, cancel := softwareJobs.create(raw)
 	if job == nil {
 		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("下载任务过多（上限 %d 个），请等任务完成或取消", maxSoftwareJobs))
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-	softwareJobs.setCancel(job.ID, cancel)
 	go func() {
 		defer cancel()
 		name, err := s.downloadSoftware(ctx, job.ID, raw)
@@ -286,6 +278,9 @@ func (s *Server) downloadSoftware(ctx context.Context, jobID, raw string) (strin
 		baseTotal += a.Size
 	}
 	for _, a := range assets {
+		if err := ctx.Err(); err != nil {
+			return strings.Join(names, ", "), err
+		}
 		off := baseRead
 		progress := func(read, total int64, stage string) {
 			t := baseTotal
