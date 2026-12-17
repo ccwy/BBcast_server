@@ -21,11 +21,19 @@ object ScreenConsentAuto {
     private val generation = AtomicInteger(0)
 
     // dump 失败打标记：复合命令退出码以 rm 为准会掩盖 uiautomator
-    // 失败（xml 为空误判未见弹窗白等 20 秒），必须显式区分
+    // 失败（xml 为空误判未见弹窗白等 20 秒），必须显式区分。
+    // 界面持续变化时 dump 等满 10 秒打印 "ERROR: could not get idle
+    // state." 且退出码仍是 0，只看退出码会 cat 到上一轮残留 XML 的
+    // 旧 bounds 误 tap。故 dump 前先删旧 XML（cat 到的必是本轮新写），
+    // 捕获输出核对 ERROR 文本，命中或本轮无文件一律打失败标记不 cat，
+    // 由上层连续两次失败退无障碍路
     private const val DUMP_FAIL = "__BBCAST_DUMP_FAIL__"
     private const val DUMP_CMD =
-        "if uiautomator dump /data/local/tmp/bbcast_dump.xml >/dev/null 2>&1; " +
-            "then cat /data/local/tmp/bbcast_dump.xml; else echo $DUMP_FAIL; fi; " +
+        "rm -f /data/local/tmp/bbcast_dump.xml; " +
+            "out=\$(uiautomator dump /data/local/tmp/bbcast_dump.xml 2>&1); " +
+            "case \"\$out\" in *ERROR*) echo $DUMP_FAIL;; " +
+            "*) if [ -s /data/local/tmp/bbcast_dump.xml ]; " +
+            "then cat /data/local/tmp/bbcast_dump.xml; else echo $DUMP_FAIL; fi;; esac; " +
             "rm -f /data/local/tmp/bbcast_dump.xml"
 
     fun start(ctx: Context) {
@@ -229,7 +237,8 @@ object ScreenConsentAuto {
             // dump 本身失败（ROM 无 uiautomator/命令不可用）与「弹窗
             // 还没出现」必须分开：前者等满 20 秒也不会好，连续两次
             // （容忍一次界面动画期瞬时失败）立即退下一路
-            if (DUMP_FAIL in xml || "<hierarchy" !in xml) {
+            if (DUMP_FAIL in xml || "could not get idle state" in xml ||
+                "<hierarchy" !in xml) {
                 if (++dumpFails >= 2) {
                     Diag.log("[权限] 屏幕采集自动确认：$via uiautomator dump 失败，退下一路")
                     return false
@@ -276,7 +285,8 @@ object ScreenConsentAuto {
             }
             // 复查弹窗是否消失（采集服务可能还没起来）
             val xml2 = runCatching { exec(DUMP_CMD) }.getOrDefault("")
-            if (DUMP_FAIL !in xml2 && "<hierarchy" in xml2 &&
+            if (DUMP_FAIL !in xml2 && "could not get idle state" !in xml2 &&
+                "<hierarchy" in xml2 &&
                 !findDialog(parseNodes(xml2), appLabel).present) {
                 Diag.log("[权限] 屏幕采集自动确认：$via 已点击开始，弹窗已关闭")
                 return true
