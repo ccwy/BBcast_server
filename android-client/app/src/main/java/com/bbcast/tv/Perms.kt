@@ -399,14 +399,15 @@ object Perms {
 
     private const val SCREEN_CONSENT_CHANNEL = "bbcast-screen-consent"
     private const val SCREEN_CONSENT_NOTIF_ID = 4201
-    // 初值负 60 秒：开机后 elapsedRealtime 还小，首次请求不被冷却误挡
-    @Volatile private var lastScreenConsentAt = -60_000L
+    // 初值负 15 秒：开机后 elapsedRealtime 还小，首次请求不被冷却误挡
+    @Volatile private var lastScreenConsentAt = -15_000L
 
     /**
      * 无屏幕采集授权时拉起客户端页面请求授权（开机/覆盖升级/服务端触发共用）：
      * Android 9 及以下服务可直接拉起 Activity；10+ 有可见窗口或悬浮窗豁免时直拉，
      * 否则发全屏通知拉起（锁屏/息屏直接弹，解锁使用中出横幅点按确认）。
-     * 已授权直接返回；60 秒冷却防开机双广播/重复触发连环弹窗。
+     * 已授权直接返回；15 秒冷却防开机双广播/重复触发连环弹窗，
+     * 服务端触发未生效时 15 秒后即可重试。
      * 无障碍自动确认限开机自启、应用自身覆盖升级与服务端触发
      * （autoConfirm=true）；手动打开客户端点屏幕采集只弹框、不武装
      * 自动检测，由用户手动确认。
@@ -417,8 +418,8 @@ object Perms {
             return true
         }
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastScreenConsentAt < 60_000) {
-            Diag.log("[权限] $source 触发屏幕采集：60 秒内已请求过，跳过")
+        if (now - lastScreenConsentAt < 15_000) {
+            Diag.log("[权限] $source 触发屏幕采集：15 秒内已请求过，跳过")
             return true
         }
         lastScreenConsentAt = now
