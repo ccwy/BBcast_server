@@ -326,14 +326,14 @@ object RtcSession {
 
     /** 无活动释放工厂与编码配置缓存；有链路时不释放。 */
     fun releaseIdle() {
-        val t: RtcTransport?
+        // 释放须在 lock 内完成：newLink 在 lock 内取工厂，若先放锁再 dispose，
+        // 恰好到达的 offer 会拿到正在释放的工厂建链。
         synchronized(lock) {
             if (link != null) return
             lastCodec = null
             lastSps = null
-            t = transport
+            transport?.releaseFactory()
         }
-        t?.releaseFactory()
     }
 
     fun close() {
