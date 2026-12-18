@@ -40,6 +40,14 @@ class AgentService : Service() {
             Diag.log("[崩溃] 异常堆栈：\n" + android.util.Log.getStackTraceString(e).lineSequence().take(12).joinToString("\n"))
         },
     )
+    // 流式触控 down/move/up 必须按帧序执行：scope 多线程 launch 会乱序，
+    // 单线程队列串行处理 touch（WS 与 RTC ctl 两路共用）
+    private val touchScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO.limitedParallelism(1) +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+                Diag.log("[触控] 异常（已拦截）：${e.javaClass.name}: ${e.message}")
+            },
+    )
     private var client: AgentClient? = null
     private var screenConsentJob: Job? = null
     // 初值负 5 分钟：开机后 elapsedRealtime 还小，首次排队不被去重误挡
@@ -360,7 +368,7 @@ class AgentService : Service() {
                         if (reqId.isNotEmpty()) client?.sendResult(reqId, true, JSONObject())
                         return
                     }
-                    scope.launch {
+                    (if (op == "touch") touchScope else scope).launch {
                         val c2 = client ?: return@launch
                         val (ok, data) = CommandRouter.handle(this@AgentService, c2, op, args)
                         c2.sendResult(reqId, ok, data)
@@ -586,7 +594,7 @@ class AgentService : Service() {
                     scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "screen_$op", m) } }
                 }
             }
-            "touch" -> scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "touch", m) } }
+            "touch" -> touchScope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "touch", m) } }
             "key" -> {
                 val args = JSONObject().put("key", m.opt("key"))
                 scope.launch { runCatching { CommandRouter.handle(this@AgentService, c, "key", args) } }

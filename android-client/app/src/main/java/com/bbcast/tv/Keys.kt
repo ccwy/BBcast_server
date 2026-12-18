@@ -1101,6 +1101,14 @@ object Adb {
         return swipe(ctx, x1, y1, x2, y2, ms)
     }
 
+    /** 流式触控（Android 13+ cmd input motionevent）：归一化坐标写长连接 shell，与 Mouse 拖拽同格式。 */
+    fun writeMotionNormalized(ctx: Context, shell: AdbShellSink, action: String, nx: Double, ny: Double) {
+        val (w, h) = displaySize(ctx)
+        val (x, y) = point(nx, ny, w, h)
+        val d = if (VirtualScreen.controlActive) "-d ${VirtualScreen.inputDisplayId} " else ""
+        shell.write("cmd input ${d}motionevent $action $x $y\n")
+    }
+
     /** 滚轮：dy>0 向下滚，与无障碍 remoteScroll 的方向保持一致。 */
     fun scrollNormalized(ctx: Context, nx: Double, ny: Double, dy: Double): String {
         if (dy == 0.0) return ""

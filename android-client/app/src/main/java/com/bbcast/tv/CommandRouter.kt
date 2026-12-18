@@ -173,7 +173,10 @@ object CommandRouter {
                         }
                         else -> Adb.controlActive(ctx)
                     }
-                    val ok = if (adbTouch) {
+                    val ok = if (a == "down" || a == "move" || a == "up" || a == "cancel") {
+                        // 流式触控：长按后拖动；通道能力选择在 TouchStream 内
+                        TouchStream.handle(ctx, a, nx, ny, adbTouch)
+                    } else if (adbTouch) {
                         when (a) {
                             "tap" -> { Adb.tapNormalized(ctx, nx, ny); true }
                             "long" -> { Adb.longPressNormalized(ctx, nx, ny); true }

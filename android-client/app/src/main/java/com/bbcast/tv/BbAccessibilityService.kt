@@ -82,6 +82,81 @@ class BbAccessibilityService : AccessibilityService() {
         return dispatchGesture(gd, null, null)
     }
 
+    // ---- 流式触控（API 26+ continued stroke）：down 后分段续接，手指不抬起，
+    // 长按弹出菜单后继续拖动成立。每段 60ms，段完成回调自时钟续下一段到最新坐标；
+    // up/cancel 置标记，下一段以 willContinue=false 收尾释放（延迟 ≤ 一段）。
+    private val streamHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var streamStroke: GestureDescription.StrokeDescription? = null
+    private var streamX = 0f
+    private var streamY = 0f
+    private var streamLastX = 0f
+    private var streamLastY = 0f
+    private var streamEnding = false
+    private var streamUpdatedAt = 0L
+
+    @Synchronized
+    fun remoteStreamDown(nx: Double, ny: Double): Boolean {
+        if (Build.VERSION.SDK_INT < 26) return false
+        val (w, h) = realScreenSize()
+        streamX = px(nx, w); streamY = px(ny, h)
+        streamLastX = streamX; streamLastY = streamY
+        streamEnding = false
+        streamUpdatedAt = System.currentTimeMillis()
+        val path = Path().apply { moveTo(streamX, streamY) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 60, true)
+        streamStroke = stroke
+        return dispatchGesture(
+            GestureDescription.Builder().addStroke(stroke).build(),
+            streamCallback, streamHandler,
+        )
+    }
+
+    @Synchronized
+    fun remoteStreamMove(nx: Double, ny: Double) {
+        if (streamStroke == null) return
+        val (w, h) = realScreenSize()
+        streamX = px(nx, w); streamY = px(ny, h)
+        streamUpdatedAt = System.currentTimeMillis()
+    }
+
+    @Synchronized
+    fun remoteStreamUp(nx: Double, ny: Double) {
+        if (streamStroke == null) return
+        val (w, h) = realScreenSize()
+        streamX = px(nx, w); streamY = px(ny, h)
+        streamEnding = true
+    }
+
+    private val streamCallback = object : GestureResultCallback() {
+        override fun onCompleted(gestureDescription: GestureDescription?) {
+            if (Build.VERSION.SDK_INT < 26) return
+            synchronized(this@BbAccessibilityService) {
+                val prev = streamStroke ?: return
+                // 浏览器崩溃/断线漏 up：15 秒无更新自释放，防手指粘住
+                val ending = streamEnding || System.currentTimeMillis() - streamUpdatedAt > 15_000
+                val path = Path().apply {
+                    // 续接段从上一段终点连到最新坐标；同点续接即原地按住
+                    moveTo(streamLastX, streamLastY); lineTo(streamX, streamY)
+                }
+                streamLastX = streamX; streamLastY = streamY
+                val next = prev.continueStroke(path, 0, if (ending) 30 else 60, !ending)
+                if (ending) { streamStroke = null; streamEnding = false }
+                else streamStroke = next
+                dispatchGesture(
+                    GestureDescription.Builder().addStroke(next).build(),
+                    if (ending) null else this, streamHandler,
+                )
+            }
+        }
+
+        override fun onCancelled(gestureDescription: GestureDescription?) {
+            synchronized(this@BbAccessibilityService) {
+                streamStroke = null
+                streamEnding = false
+            }
+        }
+    }
+
     /** 滚轮滚动：dy>0 向下滚(内容下移=手指上滑)，dy<0 向上滚 */
     fun remoteScroll(nx: Double, ny: Double, dy: Double): Boolean {
         if (Build.VERSION.SDK_INT < 24 || dy == 0.0) return false

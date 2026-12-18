@@ -1,4 +1,4 @@
-// 画布坐标穿透：点按 / 滑动 / 长按 / 滚轮 + 点击涟漪
+// 画布坐标穿透：down/move/up 流式触控（点按 / 滑动 / 长按后拖动）/ 滚轮 + 点击涟漪
 // 兼容两种渲染：
 //   - 实时画面：canvas(H.264 WebCodecs) 渲染；
 //   - 看屏模式：<img> 渲染 JPEG 截屏。
@@ -61,37 +61,44 @@ export function setupTouch(ctx) {
     setTimeout(() => el.remove(), 430);
   }
 
-  let ptr = null, longTimer = null;
-  const cancelLong = () => { if (longTimer) { clearTimeout(longTimer); longTimer = null; } };
-
+  // 流式触控：按下即下发 down、移动节流下发 move、松手下发 up，
+  // 设备端按真实手指轨迹注入，长按弹出菜单后继续拖动（拖桌面图标）成立；
+  // 旧离散 tap/swipe/long 在长按触发后拖动会被吞。
+  let ptr = null;
   const onStageUi = e => !!(e.target && e.target.closest && e.target.closest('[data-touch-ignore]'));
+  // 播放区禁止鼠标右键菜单（全屏三键浮层除外）；右键按下也不当触控点按
+  stage.addEventListener('contextmenu', e => { if (!onStageUi(e)) e.preventDefault(); });
+  stage.addEventListener('dragstart', e => e.preventDefault());
   stage.addEventListener('pointerdown', e => {
-    if (!ctx.state.livePlaying || onStageUi(e)) return;
+    if (!ctx.state.livePlaying || onStageUi(e) || ptr) return;
+    if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
     e.preventDefault(); ripple(e.clientX, e.clientY);
     const p = norm(e.clientX, e.clientY);
-    ptr = { x0: p.x, y0: p.y, t0: performance.now(), moved: false, longFired: false };
-    cancelLong();
-    longTimer = setTimeout(() => { if (ptr && !ptr.moved) { ptr.longFired = true; sendTouch({ a: 'long', x: ptr.x0, y: ptr.y0 }); } }, 650);
+    ptr = { id: e.pointerId, x: p.x, y: p.y, sentAt: performance.now() };
+    sendTouch({ a: 'down', x: p.x, y: p.y });
     try { stage.setPointerCapture(e.pointerId); } catch (_) {}
   });
   stage.addEventListener('pointermove', e => {
-    if (!ptr) return;
+    if (!ptr || e.pointerId !== ptr.id) return;
     const p = norm(e.clientX, e.clientY);
-    if (Math.abs(p.x - ptr.x0) > 0.02 || Math.abs(p.y - ptr.y0) > 0.02) { ptr.moved = true; cancelLong(); }
+    const now = performance.now();
+    // 节流：16ms 内的小移动合并，up 时带最终坐标不丢落点
+    if (now - ptr.sentAt < 16 && Math.abs(p.x - ptr.x) < 0.01 && Math.abs(p.y - ptr.y) < 0.01) return;
+    ptr.x = p.x; ptr.y = p.y; ptr.sentAt = now;
+    sendTouch({ a: 'move', x: p.x, y: p.y });
   });
-  const end = e => {
-    if (!ptr) return;
-    cancelLong();
+  const end = (a) => e => {
+    if (!ptr || e.pointerId !== ptr.id) return;
     const p = norm(e.clientX, e.clientY);
-    const dt = performance.now() - ptr.t0;
-    if (!ptr.longFired) {
-      if (!ptr.moved && dt < 350) sendTouch({ a: 'tap', x: ptr.x0, y: ptr.y0 });
-      else if (ptr.moved) sendTouch({ a: 'swipe', x: ptr.x0, y: ptr.y0, x2: p.x, y2: p.y, ms: Math.min(600, Math.max(80, dt)) });
-    }
     ptr = null;
+    sendTouch({ a, x: p.x, y: p.y });
   };
-  stage.addEventListener('pointerup', end);
-  stage.addEventListener('pointercancel', () => { cancelLong(); ptr = null; });
+  stage.addEventListener('pointerup', end('up'));
+  stage.addEventListener('pointercancel', end('cancel'));
+  // 按住时切页/关页/失焦：补发 cancel 释放设备端手指，防粘住
+  const release = () => { if (ptr) { const p = ptr; ptr = null; sendTouch({ a: 'cancel', x: p.x, y: p.y }); } };
+  window.addEventListener('pagehide', release);
+  window.addEventListener('blur', release);
   stage.addEventListener('wheel', e => {
     if (!ctx.state.livePlaying || onStageUi(e)) return;
     e.preventDefault();
