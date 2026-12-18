@@ -383,8 +383,10 @@ func TestCaptureShare_AudioSourceBroadcast(t *testing.T) {
 
 // B 切入实时画面第一帧不到：切 WS 不能只靠 A 前端发 video_route
 // （A 冻结/ctl 丢失时帧只进 A 的 DataChannel）。多人+采集在跑时
-// 服务端广播前权威下发 route=ws 一次；续租不重发；回单人清位，
-// 再多人重新下发；单人/看屏不下发。
+// 服务端广播前权威下发 route=ws；节流期内续租不重发，超过节流
+// 周期重申（防 A 的 RTC 随后就绪把路由切回 RTC、首个 IDR 被吞后
+// 无人纠正，B 永久 0fps）；回单人清位，再多人重新下发；单人/看屏
+// 不下发。
 func TestCaptureShare_SharedWsRouteServerForced(t *testing.T) {
 	s, _ := newCaptureTestServer(time.Second)
 	sent := 0
@@ -398,7 +400,7 @@ func TestCaptureShare_SharedWsRouteServerForced(t *testing.T) {
 	if sent != 0 {
 		t.Fatalf("单人不应下发共享 WS 路由，实际 %d", sent)
 	}
-	// B 切入（第二个 live 页）+ 接管续租：只下发一次。
+	// B 切入（第二个 live 页）+ 接管续租：节流期内只下发一次。
 	b2 := hub.NewBrowser("t1", "dev-a", nil)
 	b2.Page = "live"
 	s.H.AddBrowser(b2)
@@ -407,18 +409,27 @@ func TestCaptureShare_SharedWsRouteServerForced(t *testing.T) {
 	if sent != 1 {
 		t.Fatalf("多人应下发一次共享 WS 路由，实际 %d", sent)
 	}
+	// 超过节流周期后续租重申路由+催帧：首发被 A 端 RTC 就绪覆盖/
+	// IDR 被吞时靠周期重申恢复，不永久卡 0fps。
+	base := s.capture().nowTime()
+	s.capture().now = func() time.Time { return base.Add(sharedWsRouteReassert + time.Second) }
+	s.captureJoin("t1", "dev-a", "viewer-b")
+	if sent != 2 {
+		t.Fatalf("超过节流周期应重申共享 WS 路由，实际 %d", sent)
+	}
+	s.capture().now = time.Now
 	// B 离开回单人清位；再切入重新下发。
 	s.H.RemoveBrowser(b2)
 	s.broadcastCaptureShare("t1", "dev-a")
 	s.H.AddBrowser(b2)
 	s.captureJoin("t1", "dev-a", "viewer-b")
-	if sent != 2 {
+	if sent != 3 {
 		t.Fatalf("回单人后再多人应重新下发，实际 %d", sent)
 	}
 	// 停采集清位：再开启多人重新下发。
 	s.noteCaptureOpViewer("t1", "dev-a", "screen_stop", true, true, nil, "viewer-a")
 	s.noteCaptureOpViewer("t1", "dev-a", "screen_start", true, true, nil, "viewer-a")
-	if sent != 3 {
+	if sent != 4 {
 		t.Fatalf("停后重开多人应重新下发，实际 %d", sent)
 	}
 }

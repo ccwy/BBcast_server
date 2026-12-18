@@ -141,14 +141,28 @@ export function requestKeyframe() {
   ctx.sendRaw('keyframe');
 }
 
-// 重开时立即连发关键帧请求，覆盖 durationMs（默认 2s≈2 个 GOP），催促设备尽快出 IDR
+// 重开/切 WS 时立即连发关键帧请求，覆盖 durationMs（默认 2s≈2 个 GOP），
+// 催促设备尽快出 IDR。此后若仍一帧未到（首个 IDR 被 RTC 路由吞掉、
+// 编码器合并催帧、静止画面不产帧），降为每秒一次持续催帧直到有帧
+// 到达：此前连发结束就停，无帧时 decodeH264 的 vNeedKey 催帧也无从
+// 触发，页面永久 0fps 卡“连接中（正在请求关键帧）”，只能靠切换
+// 设备画面产帧恢复。最长持续 2 分钟，设备真死时不无限发。
 export function burstKeyframes(durationMs) {
   stopBurst();
-  const end = Date.now() + (durationMs || 2000);
+  const start = Date.now();
+  const end = start + (durationMs || 2000);
+  const framesAtStart = ctx.state.liveFrames;
+  let tick = 0;
   try { ctx.sendRaw('keyframe'); } catch (_) {}
   burstTimer = setInterval(() => {
-    if (!ctx.state.livePlaying || Date.now() > end) { stopBurst(); return; }
-    try { ctx.sendRaw('keyframe'); } catch (_) {}
+    tick++;
+    if (!ctx.state.livePlaying || Date.now() - start > 120000) { stopBurst(); return; }
+    if (Date.now() <= end) {
+      try { ctx.sendRaw('keyframe'); } catch (_) {}
+      return;
+    }
+    if (ctx.state.liveFrames !== framesAtStart) { stopBurst(); return; }
+    if (tick % 3 === 0) { try { ctx.sendRaw('keyframe'); } catch (_) {} }
   }, 300);
 }
 

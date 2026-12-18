@@ -85,21 +85,30 @@ func (s *Server) shareSnapshotLocked(tenant, deviceID string, st *captureState, 
 	return sh
 }
 
+// sharedWsRouteReassert 多人共享时重申 WS 路由+催关键帧的节流间隔：
+// 广播/续租（每浏览器 15 秒）触发核对，距上次下发超过该间隔就重申。
+// 一次性下发会被随后就绪的 A 端 RTC ctl 切回 RTC 覆盖、或首个 IDR
+// 被编码器合并吞掉，B 端 0fps 永久卡“请求关键帧”；周期重申保证
+// 路由最终停在 WS 且持续有 IDR 被催出。间隔取 3 秒：广播风暴时不
+// 刷设备，卡住时最迟一轮续租内恢复。
+const sharedWsRouteReassert = 3 * time.Second
+
 // ensureSharedWsRoute 多人共享时服务端权威把设备视频路由切到 WS。
 // 此前切 WS 只靠先开的 A 前端经 RTC ctl 发 video_route=ws：A 标签页
 // 被浏览器冻结（JS 暂停、广播不处理）或 ctl 帧在 pc.close 前丢失时，
 // 设备仍把帧只发 A 的 DataChannel，B 切入实时画面卡在“连接中（正在
 // 请求关键帧）”永远等不到第一帧，直到 A 点击页面唤醒或离开（回单人
 // B 重协商 RTC）才恢复。服务端在每次共享广播前核对：live 页>1 且
-// screen/virtual 采集在跑、尚未下发过，就直接下发 route=ws+关键帧
-// （同队列保序）；回单人/停采集/看屏清位，下一轮多人重新下发。
-// 下发失败清位，下一次广播/续租重试，不永久卡住。
+// screen/virtual 采集在跑，就按 sharedWsRouteReassert 节流下发
+// route=ws+关键帧（同队列保序）；回单人/停采集/看屏清零，下一轮
+// 多人立即重新下发。下发失败清零，下一次广播/续租重试，不永久卡住。
 func (s *Server) ensureSharedWsRoute(tenant, deviceID string) {
 	if deviceID == "" || s.H == nil {
 		return
 	}
 	multi := s.H.BrowserCountPages(tenant, deviceID, "live") > 1
 	g := s.capture()
+	now := g.nowTime()
 	g.mu.Lock()
 	st := g.states[deviceID]
 	if st == nil || st.tenant != tenant {
@@ -107,15 +116,15 @@ func (s *Server) ensureSharedWsRoute(tenant, deviceID string) {
 		return
 	}
 	if !multi || (st.mode != "screen" && st.mode != "virtual") {
-		st.sharedWsRoute = false
+		st.sharedWsRouteAt = time.Time{}
 		g.mu.Unlock()
 		return
 	}
-	if st.sharedWsRoute {
+	if !st.sharedWsRouteAt.IsZero() && now.Sub(st.sharedWsRouteAt) < sharedWsRouteReassert {
 		g.mu.Unlock()
 		return
 	}
-	st.sharedWsRoute = true
+	st.sharedWsRouteAt = now
 	send := g.sendSharedWsRoute
 	g.mu.Unlock()
 	if send == nil {
@@ -124,7 +133,7 @@ func (s *Server) ensureSharedWsRoute(tenant, deviceID string) {
 	if err := send(deviceID); err != nil {
 		g.mu.Lock()
 		if cur := g.states[deviceID]; cur == st {
-			st.sharedWsRoute = false
+			st.sharedWsRouteAt = time.Time{}
 		}
 		g.mu.Unlock()
 	}

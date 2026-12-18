@@ -158,7 +158,10 @@ function switchToWs(detail) {
   try { rtc?.close(); } catch (_) {}
   rtcWasReady = false;
   setTransport('ws', detail || D('xport_detail_manual_ws'));
-  if (state.livePlaying && !state.shotMode) { try { sendRaw('keyframe'); } catch (_) {} }
+  // 此前这里误写未定义的 sendRaw（ReferenceError 被 catch 吞掉），
+  // 切 WS 后催帧根本没发出去；且单发一次被吞就永久黑屏。改走
+  // ctx.sendRaw 并连发+无帧持续催帧（见 screen.js burstKeyframes）。
+  if (state.livePlaying && !state.shotMode) burstKeyframes(2000);
 }
 
 // 回到单人：恢复用户选定的传输策略（transportMode 已含 wsOnly 门控的
@@ -968,7 +971,7 @@ function adoptSharedCapture(mode) {
   syncLiveControls();
   joinShare();
   burstKeyframes(2000);
-  try { sendRaw('keyframe'); } catch (_) {}
+  try { ctx.sendRaw('keyframe'); } catch (_) {}
   followSharedAudio(); // B 打开接管画面时 A 已开音频：跟随开启并同步来源
 }
 function syncSharedStopped(force = false) {

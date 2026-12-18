@@ -66,13 +66,15 @@ type captureState struct {
 	// 定时器停对应采集。无 viewerId 旧前端开启不置位、不误停。
 	viewersLeased bool
 	audioLeased   bool
-	// sharedWsRoute 服务端已为多浏览器共享向设备下发视频路由 WS
-	// （screen_video_route）：切 WS 不能只靠先开的 A 前端发 video_route，
-	// A 标签页被冻结/ctl 帧丢失时设备仍把帧只发 A 的 DataChannel，
-	// B 切入永远等不到第一帧、A 点击页面唤醒/离开后才恢复。服务端在
-	// live 页数>1 且采集在跑时权威下发一次（见 ensureSharedWsRoute），
-	// 回单人/停采集清位，下一轮多人重新下发。
-	sharedWsRoute bool
+	// sharedWsRouteAt 服务端最近一次为多浏览器共享向设备下发视频路由
+	// WS（screen_video_route）+关键帧的时刻：切 WS 不能只靠先开的 A
+	// 前端发 video_route，A 标签页被冻结/ctl 帧丢失时设备仍把帧只发
+	// A 的 DataChannel，B 切入永远等不到第一帧。只下发一次也不够：
+	// A 的 RTC 协商恰在下发后就绪、maybeReady 经 ctl 把路由切回 RTC，
+	// 或催出的首个 IDR 被编码器合并，之后无人再纠正，B 永久 0fps 卡
+	// “请求关键帧”。服务端在 live 页数>1 且采集在跑时按节流周期
+	// 重申路由+催帧（见 ensureSharedWsRoute），回单人/停采集清零。
+	sharedWsRouteAt time.Time
 	// gen 采集启停代次：租约到期摘记录下发停止期间有新开启时，
 	// 失败恢复不覆盖新一路。
 	gen uint64

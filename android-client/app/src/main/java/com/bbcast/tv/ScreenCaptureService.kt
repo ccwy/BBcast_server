@@ -66,13 +66,7 @@ class ScreenCaptureService : Service() {
 
         /** 供 CommandRouter/浏览器按需请求关键帧（等价 RustDesk OPTION_REFRESH） */
         fun requestKeyFrame() {
-            instance?.let { s ->
-                try {
-                    val p = android.os.Bundle()
-                    p.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
-                    s.encoder?.setParameters(p)
-                } catch (_: Exception) {}
-            }
+            instance?.onRequestKeyFrame()
         }
 
         /** 运行时调整编码器目标帧率：同档位仅更新码率提示；换档位则热重建编码器（KEY_MAX_FPS_TO_ENCODER 为 configure 时参数，运行时不可改） */
@@ -112,6 +106,38 @@ class ScreenCaptureService : Service() {
     private var curH = 0
     private var curDpi = 0
     private var vdHandler: Handler? = null
+    // 最近一帧编码输出时刻与最近一次静止重建时刻：静止画面部分编码器
+    // 不执行 KEY_REPEAT_PREVIOUS_FRAME_AFTER、不产新帧，
+    // PARAMETER_KEY_REQUEST_SYNC_FRAME 只作用于下一输入帧——RTC 切 WS
+    // 后催帧石沉大海，新浏览器 0fps 卡“请求关键帧”，切换设备画面
+    // 产帧才恢复（仅 WS 版无此问题，帧一直在 WS 分发/缓存）。催帧时
+    // 若已超 1.5 秒无输出，节流重建编码器：新 Surface 触发 VirtualDisplay
+    // 重绘当前帧，首帧即 IDR 经当前路由（WS）发出。
+    @Volatile private var lastFrameAtMs = 0L
+    @Volatile private var lastStaticRebuildAtMs = 0L
+
+    fun onRequestKeyFrame() {
+        try {
+            val p = android.os.Bundle()
+            p.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            encoder?.setParameters(p)
+        } catch (_: Exception) {}
+        val now = System.currentTimeMillis()
+        if (!capturing || !pipelineReady || stopped) return
+        if (now - lastFrameAtMs < 1500 || now - lastStaticRebuildAtMs < 4000) return
+        lastStaticRebuildAtMs = now
+        val h = vdHandler ?: return
+        h.post {
+            synchronized(this) {
+                // 执行时再核对：期间已产帧/已停采集就不重建，避免误伤动态画面。
+                if (!capturing || !pipelineReady || stopped) return@post
+                if (System.currentTimeMillis() - lastFrameAtMs < 1500) return@post
+                Diag.log("[采集] 静止画面催帧无输出，重建编码器强制 IDR")
+                stopEncoderLocked()
+                startEncoderLocked(ScreenStreamer.fps.coerceIn(5, 60), suspendAfter = false)
+            }
+        }
+    }
 
     /** 任意线程调用：把换档请求投递到采集线程串行执行 */
     fun onFpsChanged(fps: Int) {
@@ -403,6 +429,7 @@ class ScreenCaptureService : Service() {
         }
         inputSurface = surface
         encoder = enc
+        lastFrameAtMs = System.currentTimeMillis() // 新编码器宽限期，不立即判静止重建
         spsPps = null
         codecStr = "avc1.42E01E"
         builtFps = fps
@@ -513,6 +540,7 @@ class ScreenCaptureService : Service() {
                         buf.get(bytes)
                         val key = (bi.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                         produced++
+                        lastFrameAtMs = System.currentTimeMillis()
                         if (ScreenStreamer.streaming) {
                             // 编码器输出多少就发多少，绝不在发送端丢帧：
                             // 帧率控制已由 KEY_MAX_FPS_TO_ENCODER + REPEAT_PREVIOUS_FRAME_AFTER 在编码输入端完成，
