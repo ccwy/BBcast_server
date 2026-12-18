@@ -98,8 +98,12 @@ class AgentService : Service() {
         lastLocaleTag = tag
     }
 
+    /** 已成功进入前台：之后不得在后台反复 startForeground（见 startForegroundWithTypes） */
+    @Volatile private var foregroundActive = false
+
     override fun onCreate() {
         super.onCreate()
+        instance = this
         // startForegroundService 后必须在约 5 秒内 startForeground，
         // 否则系统以 ForegroundServiceDidNotStartInTimeException 杀进程：
         // 先进前台，再做其它初始化。
@@ -146,18 +150,31 @@ class AgentService : Service() {
      * 必须重新 startForeground 补上类型，否则相机能“打开”但拿不到画面（偶发失败主因）。
      */
     /**
-     * 返回是否成功进入前台。带类型失败时逐级降级（完整类型 -> specialUse -> 无类型），
-     * 全部失败返回 false，调用方立即 stopSelf 并靠看门狗重试：
-     * 裸奔等待只会被系统以 ForegroundServiceDidNotStartInTimeException 杀掉闪退。
+     * 返回是否成功进入前台。首次进入带类型失败时逐级降级
+     * （完整类型 -> specialUse -> 无类型），全部失败返回 false，调用方立即
+     * stopSelf 并靠看门狗重试：裸奔等待只会被系统以
+     * ForegroundServiceDidNotStartInTimeException 杀掉闪退。
+     *
+     * 已在前台时绝不降级重调：camera/mic/location 是 while-in-use 类型，
+     * Android 14+ 后台重调 startForeground 带这些类型直接 SecurityException，
+     * 降级成 specialUse 又把 camera 类型剥掉；更早版本后台重调也会让系统
+     * 按当前进程状态重算 while-in-use 资格（AOSP mAllowWhileInUsePermissionInFgs），
+     * 原本前台启动时拿到的相机资格被重置，相机能打开但被喂黑帧。
+     * 早期版本只在权限刷新时调、失败保留旧类型，所以能拿到画面；
+     * 每次 onStartCommand 都重调+降级后才黑屏。已前台且类型齐全只刷新
+     * 通知文案；需新增类型时试一次，失败保留旧类型等下次界面可见时再补。
      */
-    private fun startForegroundWithTypes(): Boolean {
+    private fun startForegroundWithTypes(fromVisible: Boolean = false): Boolean {
         Notify.ensureChannel(this, CHANNEL, "BB Cast Agent")
         val n = Notify.builder(this, CHANNEL)
             .setContentTitle(getString(R.string.notif_running))
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFFE0031.toInt())
             .build()
-        var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        // specialUse 类型 Android 14 才有：低版本带这个位系统不认（非 manifest 子集）必抛
+        var fgsType = if (Build.VERSION.SDK_INT >= 34) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else 0
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         }
@@ -169,28 +186,61 @@ class AgentService : Service() {
             checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         }
-        val attempts: List<Int?> = if (Build.VERSION.SDK_INT >= 29) {
-            listOf(fgsType, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, null)
-        } else {
-            listOf(null)
+        if (foregroundActive) {
+            if (!fromVisible && fgsType and activeFgsType == fgsType) {
+                // 类型齐全：只刷通知，不重调 startForeground 重置 while-in-use 资格
+                try {
+                    getSystemService(NotificationManager::class.java)?.notify(1, n)
+                } catch (_: Exception) {}
+                return true
+            }
+            // 有新授予权限要补类型，或界面可见时恢复 while-in-use 资格
+            // （服务后台启动时类型齐全也拿不到相机）：试完整类型，
+            // 失败保留旧类型，绝不降级剥离
+            return try {
+                if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, fgsType) else startForeground(1, n)
+                activeFgsType = fgsType
+                true
+            } catch (e: Exception) {
+                Diag.log("startForeground 补类型 $fgsType 失败（${e.javaClass.simpleName}: ${e.message}），" +
+                    "保留已生效类型 $activeFgsType，下次打开界面时再补")
+                true
+            }
+        }
+        val attempts: List<Int?> = when {
+            Build.VERSION.SDK_INT >= 34 -> listOf(
+                fgsType, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, null)
+            Build.VERSION.SDK_INT >= 29 -> listOf(fgsType, null)
+            else -> listOf(null)
         }
         var lastErr: Exception? = null
         for (type in attempts) {
             try {
                 if (type != null && Build.VERSION.SDK_INT >= 29) startForeground(1, n, type) else startForeground(1, n)
-                activeFgsType = type ?: 0
-                if (type != fgsType) {
-                    Diag.log("startForeground 已降级 type=$type（期望 $fgsType）；" +
+                foregroundActive = true
+                // 无类型调用实际生效的是 manifest 声明类型，不是 0
+                activeFgsType = type ?: manifestFgsType()
+                if (activeFgsType != fgsType) {
+                    Diag.log("startForeground 已降级 type=$type 实际生效 $activeFgsType（期望 $fgsType）；" +
                         "无 camera 类型时后台相机可能被系统喂黑帧")
                 }
                 return true
             } catch (e: Exception) {
                 lastErr = e
-                Diag.log("startForeground type=$type 不可用（${e.javaClass.simpleName}），降级重试")
+                Diag.log("startForeground type=$type 不可用（${e.javaClass.simpleName}: ${e.message}），降级重试")
             }
         }
         Diag.log("startForeground 全部降级仍失败：${lastErr?.javaClass?.simpleName}: ${lastErr?.message}")
         return false
+    }
+
+    /** Manifest 声明的 FGS 类型（specialUse|camera|microphone|location，低版本无 specialUse） */
+    private fun manifestFgsType(): Int {
+        var t = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        if (Build.VERSION.SDK_INT >= 34) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        return t
     }
 
     /** 断网重连/入网重试统一间隔：前 10 分钟每 10 秒，10–30 分钟每 20 秒，30 分钟后每 30 秒。 */
@@ -1053,6 +1103,9 @@ class AgentService : Service() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
+        foregroundActive = false
+        activeFgsType = 0
         running = false
         Diag.log("Agent 服务停止")
         // 服务被销毁时排 30 秒快速拉回（独立闹钟，不覆盖划任务的 3 秒拉回），
@@ -1085,15 +1138,27 @@ class AgentService : Service() {
         /** 实际生效的 FGS 类型位掩码（降级后可能不含 camera），相机黑屏定层用。 */
         @Volatile var activeFgsType: Int = 0
 
+        /** 运行中的实例：刷新类型走同步直调，不经 startService 异步排队 */
+        @Volatile private var instance: AgentService? = null
+
         fun hasCameraFgsType(): Boolean =
             activeFgsType and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA != 0
 
-        /** 权限刚授予后刷新 FGS 类型（相机/麦克风），服务未运行时忽略。 */
-        fun refreshForegroundTypes(ctx: Context) {
+        /**
+         * 权限刚授予后刷新 FGS 类型（相机/麦克风），服务未运行时忽略。
+         * 同步直调实例：相机打开前必须先补上 camera 类型，经 startService
+         * 异步投递会和开相机竞态；后台 startService 还可能被系统拦。
+         * 已前台且类型齐全时内部只刷通知，不重置 while-in-use 资格。
+         */
+        fun refreshForegroundTypes(ctx: Context, fromVisible: Boolean = false) {
+            val svc = instance
+            if (svc != null) {
+                svc.startForegroundWithTypes(fromVisible)
+                return
+            }
             try {
                 ctx.startService(Intent(ctx, AgentService::class.java).setAction(ACTION_REFRESH_FGS))
             } catch (e: Exception) {
-                // 后台 startService 会被系统拦：此前静默吞掉，FGS 类型没补上也无从查
                 Diag.log("[相机] 刷新前台服务类型失败：${e.javaClass.simpleName}: ${e.message}")
             }
         }

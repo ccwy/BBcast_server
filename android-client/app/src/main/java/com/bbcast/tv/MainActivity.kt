@@ -601,6 +601,9 @@ class MainActivity : Activity() {
         super.onResume()
         // 从无障碍设置回来仍开启=没关就离开，清手动关判定窗
         AgentService.noteA11ySettingsReturned(this)
+        // 界面可见是补 FGS 类型/恢复相机 while-in-use 资格的合法时机：
+        // 服务后台启动降级丢了 camera 类型时，打开界面即补回
+        AgentService.refreshForegroundTypes(this, fromVisible = true)
         Diag.log("[界面] onResume")
         tick.run()
         // 电池优化白名单必须在前台申请：后台服务里 startActivity 会被系统拦截，
