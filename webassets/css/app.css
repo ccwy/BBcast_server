@@ -381,13 +381,15 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 .bb-modal-wide .bb-modal-body .badge{align-self:flex-start;flex:none;display:inline-flex;align-items:center;height:31px;padding:0 10px}
 /* 待完成任务弹窗：列表限高滚动，行内徽标不拉伸、长文本断行 */
 .bb-tasks-list{display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto}
-.bb-tasks-row{display:grid;grid-template-columns:64px minmax(0,1fr) 84px 132px auto;align-items:start;gap:8px}
+/* 操作列定宽：标题行与内容行是两个独立 grid，auto 列宽按各自内容算会错位（标题「操作」窄于取消按钮，1fr 吸收差值把后三列整体右推） */
+.bb-tasks-row{display:grid;grid-template-columns:64px minmax(0,1fr) 84px 132px 72px;align-items:start;gap:8px;text-align:left}
 .bb-tasks-row .badge{height:auto;padding:3px 8px;justify-self:start}
-.bb-tasks-row span{min-width:0;overflow-wrap:anywhere}
+.bb-tasks-row span{min-width:0;overflow-wrap:anywhere;text-align:left}
 .bb-tasks-head{font-weight:600;border-bottom:1px solid var(--bb-border);padding-bottom:4px}
+.bb-tasks-head span{justify-self:start;text-align:left}
 .bb-tasks-source{white-space:nowrap}
 .bb-tasks-time{white-space:nowrap;font-variant-numeric:tabular-nums}
-@media (max-width:640px){.bb-tasks-row{grid-template-columns:56px minmax(0,1fr) auto}.bb-tasks-head span:nth-child(3),.bb-tasks-head span:nth-child(4){display:none}.bb-tasks-source,.bb-tasks-time{grid-column:2}}
+@media (max-width:640px){.bb-tasks-row{grid-template-columns:56px minmax(0,1fr) 72px}.bb-tasks-head span:nth-child(3),.bb-tasks-head span:nth-child(4){display:none}.bb-tasks-source,.bb-tasks-time{grid-column:2}}
 
 /* ===== 表格操作列：按钮并排不换行，长文本省略 ===== */
 .act-btns{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap;vertical-align:middle}
