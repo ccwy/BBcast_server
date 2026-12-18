@@ -398,25 +398,6 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 }
 .cam-media-tile .cam-acts{position:absolute;right:6px;bottom:6px;display:flex;gap:4px;z-index:2}
 
-/* 相册 GLightbox 预览尺寸（app.css 在 glightbox.min.css 之前加载，靠更高特异性覆盖）：
-   库默认 .gslide-description{flex:1 0 100%} 在纵向布局把底部文件名区撑成大片空白，
-   改为按内容高；标题单行省略。视频去掉 max-width:100vh 的限宽（宽屏矮窗时窗口
-   被压小），宽度由 videosWidth:92vw 控制。上下各留 28px 边距：库 resize 原按
-   100vh/内高算满（图片 inline max-height=100vh-文件名区、视频高=内高-文件名区），
-   媒体+文件名正好顶满视口、顶部贴边甚至被浏览器栏盖住；已在 vendored 库里
-   预留 56px（见 glightbox.LICENSE），这里的图片限高是无文件名区/移动端兜底，
-   同样留 56px。 */
-.glightbox-container.glightbox-clean .gslide-description{flex:0 0 auto;background:transparent}
-.glightbox-container.glightbox-clean .gdesc-inner{padding:8px 14px;background:transparent}
-.glightbox-container.glightbox-clean .gslide-title{margin:0;font-size:.9em;line-height:1.4;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff}
-.glightbox-container .gslide-image img{max-width:92vw;max-height:calc(100dvh - 56px);object-fit:contain}
-.glightbox-container .gslide-video{max-width:92vw}
-/* 移动端库默认把文件名区 absolute 钉在视口底部（渐变底），媒体居中时上下
-   大片黑、文件名远离画面。改回文档流：媒体+文件名整体居中、文件名贴在
-   画面正下方（标题白字在黑底上，渐变底去掉）。特异性须压过库的
-   .glightbox-mobile .glightbox-container .gslide-description。 */
-body.glightbox-mobile .glightbox-container.glightbox-clean .gslide-description{position:static;flex:0 0 auto;width:100%;max-width:92vw!important;padding:0;max-height:none;overflow:visible;background:transparent}
-
 /* 无线调试配对引导：设备系统生成的配对码不能由网页直接弹出，先把四步写在弹窗里 */
 .bb-pair-dialog {
   width: min(540px, calc(100vw - 28px));

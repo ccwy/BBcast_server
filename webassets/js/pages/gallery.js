@@ -1,5 +1,6 @@
 // 相册页：展示设备相册里的图片与视频；图片用缩略图查看，视频按需抓取到服务端后用通用播放器播放。
-import { $, esc, fmtSize, fmtSpeed, createSpeedTracker } from '../core/dom.js';
+import { $, fmtSize, fmtSpeed, createSpeedTracker } from '../core/dom.js';
+import { openMedia } from '../components/media.js';
 import { streamDownload, downloadProgressText } from '../core/download.js';
 import { getData, postData, friendlyError, permGrantedAny } from '../core/remote.js';
 import { deviceOnline, onDevicesChange, currentDeviceId, devState } from '../core/devices.js';
@@ -255,46 +256,9 @@ async function loadThumbs(list) {
   await Promise.all([worker(), worker(), worker()]);
 }
 
-// 预览器用开源 GLightbox（MIT，本地 vendoring 不走 CDN）：图片+视频一体。
-// 图片预览抓原文件（PNG 截图等浏览器原生解码），不再依赖设备端缩略图码，
-// 设备端解码失败曾误报“文件不存在”；网格缩略图仍走 thumb。
-function openLightbox(src, kind, name, onClose, onNoPicture) {
-  const lb = window.GLightbox({
-    elements: [{ href: src, type: kind, title: esc(name || '') }], // GLightbox 以 innerHTML 渲染 title，设备文件名必须转义
-    autoplayVideos: true,
-    loop: false,
-    // 默认 videosWidth 960px 大屏上窗口偏小；按视口宽放大，高度超限时库的
-    // resize 会按比例收窄。图片高度与底部文件名区在 app.css 里控制。
-    videosWidth: '92vw',
-    // GLightbox 视频默认从 cdn.plyr.io 加载 Plyr，会被 CSP 'self' 拦截；
-    // Plyr 本地 vendoring（webassets/lib/plyr.*），图标与 blank 视频也指本地，不放宽 CSP。
-    plyr: {
-      css: '/web/lib/plyr.css',
-      js: '/web/lib/plyr.js',
-      // ratio 必须显式 null：GLightbox 默认配置 ratio:'16:9' 会深合并保留，
-      // 竖屏视频被塞进 92vw 的横框里、画面只占中间一小条（移动端尤甚）。
-      // null 时 Plyr 按视频原始宽高比，库 resize 也改按播放器实际尺寸算比例，
-      // 竖屏按视口宽放大、超高再按比例收窄。
-      config: { ratio: null, iconUrl: '/web/lib/plyr.svg', blankVideo: '/web/lib/plyr-blank.mp4' },
-    },
-  });
-  lb.on('close', () => { if (onClose) onClose(); lb.destroy(); });
-  lb.open();
-  if (kind === 'video' && onNoPicture) {
-    // 有声音没画面 = 浏览器解不了视频轨编码（如 HEVC）：明确提示，不静默黑屏
-    setTimeout(() => {
-      const v = document.querySelector('.gslide video');
-      if (!v) return;
-      // 元数据到后原始宽高比才定：重跑库 resize，超高竖屏按高度预算收窄，
-      // 否则打开时按默认尺寸算的宽度会让长竖屏溢出视口上下。
-      const check = () => { lb.resize(); if (v.videoWidth === 0) onNoPicture(); };
-      if (v.readyState >= 1) check();
-      else v.addEventListener('loadedmetadata', check, { once: true });
-      v.addEventListener('error', onNoPicture, { once: true, capture: true });
-    }, 300);
-  }
-}
-
+// 预览与文件管理/相机已保存媒体同款通用工具 openMedia（components/media.js）：
+// 图片 <img> / 视频原生 <video controls>。预览抓原文件（PNG 截图等浏览器原生
+// 解码），不再依赖设备端缩略图码；网格缩略图仍走 thumb。
 async function preview(it) {
   ownTransferBusy++;
   $('#galMsg').textContent = '';
@@ -317,7 +281,7 @@ async function preview(it) {
     }
     $('#galMsg').textContent = '';
     if (!d || !d.id) throw new Error(t('need_perm'));
-    openLightbox('/api/media/file/' + encodeURIComponent(d.id), it.type === 'video' ? 'video' : 'image', it.name,
+    openMedia('/api/media/file/' + encodeURIComponent(d.id), it.type === 'video' ? 'video' : 'image', it.name,
       () => deleteTemp(d.id),
       () => { $('#galMsg').textContent = t('gallery_play_fail', d.codec || it.mime || ''); });
   } catch (e) {
