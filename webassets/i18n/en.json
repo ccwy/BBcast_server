@@ -89,7 +89,7 @@
   "live_noframes": "No frames: please enable screen sharing on the device first",
   "live_frames": "{0} frames received",
   "live_frames_dec": "{0} frames / {1} decoded / {2} decode errors",
-  "live_unsupported": "This browser cannot decode H.264 (WebCodecs); please use the latest Chrome or Edge",
+  "live_unsupported": "This browser cannot decode live H.264 (WebCodecs/MSE); please update it (iPhone needs iOS 16.4+)",
   "fps": "FPS",
   "live_need_screen": "Screen capture is not authorized on the device, live view cannot start.\nTap “Screen capture” in the device app to authorize it, then retry.",
   "live_need_a11y": "Accessibility is off and ADB is not authorized, remote control is unavailable.\nEnable “Accessibility” in the device app, or tap “Authorize ADB” under Client permissions.",

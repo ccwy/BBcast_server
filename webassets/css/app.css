@@ -134,7 +134,8 @@ body { background: var(--bb-bg); overflow-x: clip; }
   justify-content: center;
 }
 .live-stage img,
-.live-stage canvas {
+.live-stage canvas,
+.live-stage video {
   /* 关键：按自身宽高比完整缩放进舞台，居中、不裁剪、不拉伸（竖屏缩小居中、横屏铺满） */
   max-width: 100%;
   max-height: 100%;
@@ -149,8 +150,8 @@ body { background: var(--bb-bg); overflow-x: clip; }
   width: 100vw; height: 100vh; max-width: none; max-height: none;
   aspect-ratio: auto !important; border-radius: 0; background: #000;
 }
-.live-stage:fullscreen img, .live-stage:fullscreen canvas,
-.live-stage:-webkit-full-screen img, .live-stage:-webkit-full-screen canvas {
+.live-stage:fullscreen img, .live-stage:fullscreen canvas, .live-stage:fullscreen video,
+.live-stage:-webkit-full-screen img, .live-stage:-webkit-full-screen canvas, .live-stage:-webkit-full-screen video {
   max-width: 100%; max-height: 100%; width: auto; height: auto;
 }
 /* 全屏统一由 JS 加 is-fs：原生全屏或 iOS/受限浏览器退回页面内全屏都走同一套布局 */

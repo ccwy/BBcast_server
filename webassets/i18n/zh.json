@@ -89,7 +89,7 @@
   "live_noframes": "未收到画面：请先在设备上开启屏幕共享授权",
   "live_frames": "已接收 {0} 帧",
   "live_frames_dec": "已接收 {0} 帧 / 解码 {1} / 解码错误 {2}",
-  "live_unsupported": "当前浏览器不支持 H.264 解码（WebCodecs），请改用最新版 Chrome / Edge",
+  "live_unsupported": "当前浏览器不支持 H.264 实时解码（WebCodecs/MSE），请升级浏览器（iPhone 需 iOS 16.4+）",
   "fps": "帧率",
   "live_need_screen": "设备未授权屏幕采集，无法开启实时画面。\n请在设备客户端点击「屏幕采集」完成授权后再试。",
   "live_need_a11y": "设备未开启无障碍，也未授权 ADB，无法远程操作。\n请在设备客户端开启「无障碍」，或在右侧「客户端权限」点“授权 ADB”。",

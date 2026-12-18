@@ -49,6 +49,8 @@
         <div class="live-stage" id="liveStage">
         <img id="liveImg" hidden alt="实时画面" data-i18n-alt="alt_live_screen">
         <canvas id="liveCanvas" hidden></canvas>
+        <!-- MSE 回退表面：无 WebCodecs 时 fMP4 喂 MediaSource 硬解；muted+playsinline 保自动播放 -->
+        <video id="liveVideo" hidden muted playsinline disableRemotePlayback></video>
         <!-- 全屏时浮在画面底部的安卓三键：不烧进视频帧，避免遮挡设备内容与打乱触控坐标 -->
         <div class="live-fs-dock" id="liveFsDock" data-touch-ignore>
           <div class="live-fs-keys" id="liveFsKeys" role="group" aria-label="android nav" data-i18n-aria="aria_android_nav">

@@ -1,10 +1,16 @@
-// 截屏帧解析、WebCodecs H.264 解码、关键帧请求、画面表面切换
+// 截屏帧解析、H.264 解码（WebCodecs 优先，无则 MSE fMP4 回退）、关键帧请求、画面表面切换
 import { $ } from '../core/dom.js';
 import { t } from '../core/i18n.js';
+import { createMsePlayer, mseSupported } from './mse.js';
 
 let ctx = null;
 let paint = null;
 const hasWebCodecs = ('VideoDecoder' in window);
+let mse = null;
+// MSE 只作无 WebCodecs 时的回退：iPhone 无经典 MSE（MMS 17.1+ 高于 WebCodecs 16.4），
+// 降的是 iPadOS 15~16.3 / Firefox Android / 旧桌面浏览器，不是 iPhone。
+export function liveDecodeSupported() { return hasWebCodecs || mseSupported(); }
+export function usingMseDecode() { return !hasWebCodecs; }
 let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0, vDecoded = 0, vErrors = 0, vCodec = null, vNeedKey = true;
 let burstTimer = null;
 
@@ -99,6 +105,29 @@ function bindStageFit() {
 export function initScreen(c) {
   ctx = c;
   paint = ctx.canvas.getContext('2d');
+  if (!hasWebCodecs && ctx.video && !mse) {
+    mse = createMsePlayer({
+      video: ctx.video,
+      getFps: () => ctx.state.liveFps,
+      requestKeyframe: () => requestKeyframe(),
+      onFirstFrame: (w, h) => {
+        if (w && h) setStageRatio(w, h);
+        ctx.state.liveShown++;
+        window.__hadFrame = true;
+        if (window.__waitingFirstFrame) {
+          window.__waitingFirstFrame = false;
+          const li = document.getElementById('liveInfo');
+          if (li) li.textContent = '';
+        }
+        showMseSurface();
+      },
+      onFrame: (decoded, errors) => {
+        if (ctx.state.liveFrames % 20 === 0) $('#liveInfo').textContent = t('live_frames_dec', ctx.state.liveFrames, decoded, errors);
+      },
+      onError: () => { $('#liveInfo').textContent = t('live_resync'); },
+      onUnsupported: () => { $('#liveInfo').textContent = t('live_unsupported'); },
+    });
+  }
   bindStageFit();
   scheduleStageFit();
 }
@@ -106,6 +135,7 @@ export function initScreen(c) {
 export function resetScreen() {
   vConfigured = false; vDecoded = 0; vErrors = 0; vCodec = null; vNeedKey = true;
   try { vdec && vdec.reset(); } catch (_) {}
+  if (mse) mse.reset();
 }
 
 function initDecoder() {
@@ -173,6 +203,14 @@ export function stopBurst() {
 export function showSurface() {
   ctx.canvas.hidden = false;
   ctx.img.hidden = true;
+  if (ctx.video) ctx.video.hidden = true;
+  ctx.placeholder.hidden = true;
+}
+
+function showMseSurface() {
+  if (ctx.video) ctx.video.hidden = false;
+  ctx.canvas.hidden = true;
+  ctx.img.hidden = true;
   ctx.placeholder.hidden = true;
 }
 
@@ -181,7 +219,12 @@ export function onConfig(cfg) {
   // 编码配置里带真实输出宽高：虚拟屏/不同分辨率设备在首帧解码前就能把舞台比例摆正，
   // 避免先按上一块屏幕的比例显示、首帧到达后再跳一下。
   if (cfg.width && cfg.height) setStageRatio(cfg.width, cfg.height);
-  if (!hasWebCodecs) { $('#liveInfo').textContent = t('live_unsupported'); return; }
+  if (!hasWebCodecs) {
+    // MSE 回退：用 config 的 SPS/PPS 建 fMP4 init；建不了明确报不支持，不假装连接中
+    if (!mseSupported(cfg.codec)) { $('#liveInfo').textContent = t('live_unsupported'); return; }
+    if (mse) mse.setConfig(cfg); // SPS/PPS 缺失时等关键帧内嵌再建（feed 内处理）
+    return;
+  }
   // 已用同一编码配置过就跳过（设备每个关键帧都会带 config，避免重复 configure 反复重置解码器）
   if (vConfigured && cfg.codec === vCodec) return;
   initDecoder();
@@ -213,7 +256,7 @@ function noteFrame(source, bytes) {
 
 // 直接把 H.264 Annex-B 字节送进 WebCodecs 解码（二进制路径省去 base64 解码）
 function decodeH264(bytes, key) {
-  if (!hasWebCodecs) return;
+  if (!hasWebCodecs) { if (mse) mse.feed(bytes, key); return; }
   if (!vConfigured || !vdec) { requestKeyframe(); return; }
   // 重同步中：上游丢过帧，delta 引用已断裂 → 跳过，等关键帧再恢复
   if (!key && vNeedKey) { requestKeyframe(); return; }
@@ -237,6 +280,7 @@ function decodeH264(bytes, key) {
 // 服务端缓冲满丢弃视频帧（参考链断裂）→ 进入重同步：跳过 delta，请求并等待下一个关键帧
 export function onResync() {
   vNeedKey = true;
+  if (mse) mse.noteResync();
   requestKeyframe();
   $('#liveInfo').textContent = t('live_resync');
 }
@@ -265,6 +309,7 @@ function showJpegBytes(bytes) {
     ctx.img.src = url;
     ctx.img.hidden = false;
     ctx.canvas.hidden = true;
+    if (ctx.video) ctx.video.hidden = true;
     ctx.placeholder.hidden = true;
   } else if (paint) {
     const im = new Image();

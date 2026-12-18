@@ -6,7 +6,7 @@ import { api, logout } from '../core/auth.js';
 import { friendlyError } from '../core/remote.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket, onWake } from '../features/ws.js';
-import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo } from '../features/screen.js';
+import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo, liveDecodeSupported, usingMseDecode } from '../features/screen.js';
 import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
@@ -24,6 +24,7 @@ const els = {
   stage: $('#liveStage'),
   canvas: $('#liveCanvas'),
   img: $('#liveImg'),
+  video: $('#liveVideo'),
   placeholder: $('#livePlaceholder'),
 };
 let ws = null;
@@ -67,6 +68,7 @@ const ctx = {
   canvas: els.canvas,
   stage: els.stage,
   img: els.img,
+  video: els.video,
   placeholder: els.placeholder,
   send: m => { if (ws) ws.send(typeof m === 'string' ? m : JSON.stringify(m)); },
   sendScreen: op => ctx.send(JSON.stringify({ type: 'screen', op, fps: state.liveFps, viewerId })),
@@ -467,7 +469,7 @@ async function startShotMode() {
   state.capture = backend;
   renderCapture();
   setTransport('ws', D('xport_detail_shot_ws'));
-  els.canvas.hidden = true; els.img.hidden = true; els.placeholder.hidden = false;
+  els.canvas.hidden = true; els.img.hidden = true; els.video.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_shot_connecting');
   $('#liveInfo').textContent = t('live_shot_hint');
   updateLiveToggle(false);
@@ -492,7 +494,7 @@ async function stopShotMode() {
   await postStopOp('screen_shot_stop', targetDeviceId);
   if (seq !== captureSeq) return;
   playingDeviceId = '';
-  els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
+  els.img.hidden = true; els.canvas.hidden = true; els.video.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
   $('#liveInfo').textContent = '';
   setVolumeEnabled(false);
@@ -529,9 +531,10 @@ async function startVirtual() {
       : transportMode === 'rtc' ? 'xport_detail_rtc_wait_answer' : 'xport_detail_negotiating'));
   els.img.hidden = true;
   els.canvas.hidden = true;
+  els.video.hidden = true;
   els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_virtual_connecting');
-  $('#liveInfo').textContent = ('VideoDecoder' in window) ? t('live_virtual_connecting') : t('live_unsupported');
+  $('#liveInfo').textContent = liveDecodeSupported() ? t('live_virtual_connecting') : t('live_unsupported');
   updateLiveToggle(false);
   renderVirtualToggle();
   syncLiveControls();
@@ -614,6 +617,7 @@ async function stopVirtual() {
   stopBurst();
   els.canvas.hidden = true;
   els.img.hidden = true;
+  els.video.hidden = true;
   els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
   $('#liveInfo').textContent = '';
@@ -651,9 +655,9 @@ async function startLive() {
   startFpsTimer();
   els.img.hidden = true;
   // 体验：重开时若之前有画面，先显示上一帧并标“连接中”；否则显示占位“连接中”
-  if (window.__hadFrame) { els.canvas.hidden = false; els.placeholder.hidden = true; }
+  if (window.__hadFrame && !usingMseDecode()) { els.canvas.hidden = false; els.placeholder.hidden = true; }
   else { els.placeholder.hidden = false; els.placeholder.textContent = t('live_connecting'); }
-  $('#liveInfo').textContent = ('VideoDecoder' in window) ? t('live_connecting') : t('live_unsupported');
+  $('#liveInfo').textContent = liveDecodeSupported() ? t('live_connecting') : t('live_unsupported');
   // 先启动采集，拿到设备成功回执后再发 offer；顺序反了会触发设备端 close/start 并发。
   const devId = playingDeviceId;
   captureStartInFlight = true;
@@ -703,6 +707,7 @@ async function stopLive() {
   stopBurst();
   els.canvas.hidden = true;
   els.img.hidden = true;
+  els.video.hidden = true;
   els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
   updateLiveToggle(false);
@@ -956,7 +961,7 @@ function adoptSharedCapture(mode) {
   state.capture = mode === 'shot' ? (state.capture !== 'none' && state.capture !== 'screen' && state.capture !== 'virtual' ? state.capture : 'a11y') : mode;
   resetScreen();
   window.__waitingFirstFrame = true;
-  els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
+  els.img.hidden = true; els.canvas.hidden = true; els.video.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t(mode === 'shot' ? 'live_shot_connecting' : mode === 'virtual' ? 'live_virtual_connecting' : 'live_connecting');
   $('#liveInfo').textContent = t(mode === 'shot' ? 'live_shot_hint' : mode === 'virtual' ? 'live_virtual_hint' : 'live_connecting');
   if (mode === 'shot') {
@@ -1002,7 +1007,7 @@ function syncSharedStopped(force = false) {
   try { rtc?.close(); } catch (_) {}
   if (isAudioOn()) resetAudioLocal();
   clearTimeout(window.__nh); stopBurst(); stopFpsTimer();
-  els.canvas.hidden = true; els.img.hidden = true; els.placeholder.hidden = false;
+  els.canvas.hidden = true; els.img.hidden = true; els.video.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
   $('#liveInfo').textContent = '';
   setVolumeEnabled(false); setTransport('idle', '');
