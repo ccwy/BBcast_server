@@ -33,7 +33,7 @@
   --bs-light:#c3cad4; --bs-light-rgb:195,202,212;
   --bs-dark:#111113; --bs-dark-rgb:17,17,19;
 }
-.bb-theme-btn{position:relative;line-height:1}
+.bb-theme-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;min-width:46px}
 .bb-theme-btn[data-mode="auto"]::after{content:"A";position:absolute;right:2px;top:1px;font-size:8px;font-weight:700;opacity:.75}
 body { background: var(--bb-bg); overflow-x: clip; }
 .navbar-brand { letter-spacing: .2px; }
@@ -41,7 +41,7 @@ body { background: var(--bb-bg); overflow-x: clip; }
 .navbar > .bb-nav-top { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; position: relative; }
 .bb-nav-device { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
 .bb-nav-device select { width: auto; max-width: 280px; min-width: 0; text-overflow: ellipsis; }
-.bb-nav-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.bb-nav-actions { display: flex; align-items: stretch; gap: 6px; flex: 0 0 auto; }
 #accountBtn { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bb-nav-more { display: none; flex: 0 0 auto; }
 
