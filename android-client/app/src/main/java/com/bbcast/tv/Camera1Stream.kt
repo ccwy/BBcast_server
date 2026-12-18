@@ -122,6 +122,12 @@ object Camera1Stream {
                 lastSent = 0L
                 val firstFrame = CountDownLatch(1)
                 var zeroLogged = false
+                // 合成空帧校验（与 Camera2 LEGACY 同签名）：Y 均≈128、全范围、
+                // 内容哈希恒定超 800ms = HAL 没真调用相机，不得假报预览成功。
+                var suspectHash = 0L
+                var suspectSince = 0L
+                var suspectFrames = 0
+                var synthetic = false
                 cam.setPreviewCallbackWithBuffer { data, cam2 ->
                     try {
                         if (data != null) {
@@ -132,8 +138,23 @@ object Camera1Stream {
                                     if (b.toInt() != 0) { nonZero = true; break }
                                 }
                                 if (nonZero) {
-                                    lastFrameAt = nowElapsed
-                                    firstFrame.countDown()
+                                    val (hash, yMean, yMin, yMax) = sampledHashAndStats(data, w, h)
+                                    if (suspectFrames == 0 && yMean in 126..130 && yMin <= 8 && yMax >= 240) {
+                                        suspectHash = hash
+                                        suspectSince = nowElapsed
+                                        suspectFrames = 1
+                                        Diag.log("[相机] 首帧呈合成签名 Y均值=$yMean Y范围=$yMin..$yMax，校验后续帧内容是否变化")
+                                    } else if (suspectFrames > 0 && hash == suspectHash) {
+                                        suspectFrames++
+                                        if (suspectFrames >= 8 && nowElapsed - suspectSince >= 800) {
+                                            synthetic = true
+                                            Diag.log("[相机] 合成空帧确认：$suspectFrames 帧内容哈希不变 Y均值=$yMean")
+                                            firstFrame.countDown()
+                                        }
+                                    } else {
+                                        lastFrameAt = nowElapsed
+                                        firstFrame.countDown()
+                                    }
                                 } else if (!zeroLogged) {
                                     zeroLogged = true
                                     Diag.log("[相机] 首帧数据全为 0（预览格式/目标异常），本轮回调不计为成功")
@@ -181,6 +202,9 @@ object Camera1Stream {
                 // 只启动不校验会出现“日志已开启、页面全黑/绿屏”：必须等到真实（非全 0）首帧才判定成功
                 if (!firstFrame.await(4, TimeUnit.SECONDS)) {
                     throw IllegalStateException("相机已打开但 4 秒内没有有效画面（格式 ${fmtName(fmt)} ${w}x${h}）")
+                }
+                if (synthetic) {
+                    throw IllegalStateException("HAL 返回合成空帧（Y 均值恒 128、内容不变，未真调用相机）")
                 }
                 camera = cam
                 if (tex != null) previewTexture = tex
@@ -572,6 +596,31 @@ object Camera1Stream {
         val targetArea = 640 * 480
         val best = sizes.minByOrNull { kotlin.math.abs(it.width * it.height - targetArea) } ?: sizes[0]
         return Pair(best.width, best.height)
+    }
+
+    /** Y 平面（NV21/YV12 均在帧首 w*h）抽样哈希 + Y 均值/最小/最大，合成空帧校验用。 */
+    private fun sampledHashAndStats(data: ByteArray, w: Int, h: Int): LongArray {
+        var hash = -3750763034362895579L // FNV-1a 64 offset basis
+        var min = 255; var max = 0; var sum = 0L; var n = 0
+        val stepX = maxOf(1, w / 32)
+        val stepY = maxOf(1, h / 24)
+        var row = 0
+        while (row < h) {
+            var col = 0
+            while (col < w) {
+                val idx = row * w + col
+                if (idx < data.size) {
+                    val v = data[idx].toInt() and 0xFF
+                    hash = (hash xor v.toLong()) * 1099511628211L
+                    if (v < min) min = v
+                    if (v > max) max = v
+                    sum += v; n++
+                }
+                col += stepX
+            }
+            row += stepY
+        }
+        return longArrayOf(hash, if (n > 0) sum / n else -1, min.toLong(), max.toLong())
     }
 
     private fun nv21ToJpeg(data: ByteArray, w: Int, h: Int): ByteArray {

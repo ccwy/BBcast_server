@@ -65,6 +65,18 @@ object Camera2Stream {
     // 但时间戳不推进。要求见到两个不同时间戳才算真出帧，超时走
     // Camera1 兜底；时间戳为 0 的 HAL 不做此校验，避免误杀。
     @Volatile private var firstFrameTimestamp = 0L
+    // LEGACY HAL 合成空帧（安卓 9 模拟器实测）：重开后不真调用宿主相机，
+    // 喂时间戳正常推进的合成帧，Y 均值恒 128、Y 范围 0..247、每帧内容
+    // 逐字节相同（JPEG 字节数恒定）。时间戳新鲜度查不出，只能查内容：
+    // LEGACY 且首帧呈合成签名（Y 均≈128 且全范围）时，要求后续帧内容
+    // 哈希出现变化才算真出帧；恒定超过 800ms 判合成帧，抛错由门面
+    // 回退 Camera1 原生路径（LEGACY 本就是 Camera1 HAL 包装层）。
+    @Volatile private var legacyCamera = false
+    @Volatile private var syntheticSuspect = false
+    @Volatile private var syntheticDetected = false
+    @Volatile private var firstFrameHash = 0L
+    @Volatile private var suspectSinceElapsed = 0L
+    @Volatile private var suspectFrames = 0
     private val busy = AtomicBoolean(false)
     // 编码线程每轮预览重建：上一轮 JPEG 编码若卡住，单线程队列会把
     // 后续所有预览帧堵死（HAL 仍在出帧、日志正常，页面却无画面）。
@@ -120,6 +132,12 @@ object Camera2Stream {
         latestFrame = null
         latestFrameW = 0; latestFrameH = 0; latestFrameAt = 0L
         firstFrameTimestamp = 0L
+        legacyCamera = false
+        syntheticSuspect = false
+        syntheticDetected = false
+        firstFrameHash = 0L
+        suspectSinceElapsed = 0L
+        suspectFrames = 0
         busy.set(false)
         if (encoder.isShutdown) encoder = newEncoder()
         this.facing = wantedFacing
@@ -135,6 +153,7 @@ object Camera2Stream {
         val chars = manager.getCameraCharacteristics(id)
         sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
         val level = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
+        legacyCamera = level == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
         val size = pickSize(chars, ImageFormat.YUV_420_888, 640, 480)
         previewW = size.width; previewH = size.height
         framesReceived = 0
@@ -164,6 +183,9 @@ object Camera2Stream {
             startRepeating(listOf(r.surface))
             if (!firstFrame.await(5, TimeUnit.SECONDS)) {
                 throw IllegalStateException("Camera2 已打开但 5 秒内没有有效画面（${previewW}x${previewH}）")
+            }
+            if (syntheticDetected) {
+                throw IllegalStateException("LEGACY HAL 返回合成空帧（Y 均值恒 128、内容不变，未真调用相机）")
             }
             streaming = true
             Diag.log("[相机2] 预览已开启 id=$id ${previewW}x${previewH}@${targetFps}fps level=$level（有效首帧已到达）")
@@ -199,17 +221,43 @@ object Camera2Stream {
                 y.get(probe)
                 for (b in probe) if (b.toInt() != 0) { nonZero = true; break }
                 if (nonZero) {
-                    when {
-                        image.timestamp == 0L -> {
-                            lastFrameAt = nowElapsed
-                            firstFrame.countDown()
+                    // LEGACY 合成空帧内容校验：签名命中后内容哈希必须变化，
+                    // 恒定超 800ms 判合成帧唤醒等待方抛错回退 Camera1。
+                    var contentOk = true
+                    if (legacyCamera) {
+                        val (hash, yMean, yMin, yMax) = sampledHashAndStats(image)
+                        if (suspectFrames == 0) {
+                            syntheticSuspect = yMean in 126..130 && yMin <= 8 && yMax >= 240
+                            if (syntheticSuspect) {
+                                firstFrameHash = hash
+                                suspectSinceElapsed = nowElapsed
+                                Diag.log("[相机2] LEGACY 首帧呈合成签名 Y均值=$yMean Y范围=$yMin..$yMax，校验后续帧内容是否变化")
+                            }
                         }
-                        firstFrameTimestamp == 0L -> firstFrameTimestamp = image.timestamp
-                        image.timestamp != firstFrameTimestamp -> {
-                            lastFrameAt = nowElapsed
-                            firstFrame.countDown()
+                        if (syntheticSuspect) {
+                            suspectFrames++
+                            contentOk = hash != firstFrameHash
+                            if (!contentOk && suspectFrames >= 8 &&
+                                nowElapsed - suspectSinceElapsed >= 800) {
+                                syntheticDetected = true
+                                Diag.log("[相机2] LEGACY 合成空帧确认：$suspectFrames 帧内容哈希不变 Y均值=$yMean")
+                                firstFrame.countDown()
+                            }
                         }
-                        // 时间戳不推进：缓存帧回放，不算有效首帧，继续等真帧
+                    }
+                    if (contentOk && !syntheticDetected) {
+                        when {
+                            image.timestamp == 0L -> {
+                                lastFrameAt = nowElapsed
+                                firstFrame.countDown()
+                            }
+                            firstFrameTimestamp == 0L -> firstFrameTimestamp = image.timestamp
+                            image.timestamp != firstFrameTimestamp -> {
+                                lastFrameAt = nowElapsed
+                                firstFrame.countDown()
+                            }
+                            // 时间戳不推进：缓存帧回放，不算有效首帧，继续等真帧
+                        }
                     }
                 }
             } else {
@@ -218,7 +266,9 @@ object Camera2Stream {
             val now = System.currentTimeMillis()
             // 录像：预览帧直接喂编码器（15fps），录到的就是预览真实画面
             val interval = 1000L / targetFps.coerceIn(1, 10)
-            val wantPreview = now - lastSent >= interval
+            // 合成签名校验未通过前不回传：空帧不得冒充首帧送到前端
+            val wantPreview = now - lastSent >= interval &&
+                !(syntheticSuspect && firstFrame.count > 0L)
             val rec = recorder
             val wantRecord = rec != null && now - lastRecordFrameAt >= 66
             // 录像与预览共用一次 YUV 转换，避免同帧转两遍抢 CPU 影响音频
@@ -265,6 +315,9 @@ object Camera2Stream {
         latestFrame = null
         latestFrameW = 0; latestFrameH = 0; latestFrameAt = 0L
         firstFrameTimestamp = 0L
+        syntheticSuspect = false
+        syntheticDetected = false
+        suspectFrames = 0
         // 等 onClosed 才算真释放：不等就返回，下次打开可能挂到未释放的
         // LEGACY/模拟器 HAL 旧连接上，不真调用相机、只回放旧帧。
         cleanup(waitForClosed = true)
@@ -573,6 +626,33 @@ object Camera2Stream {
         CameraDevice.StateCallback.ERROR_CAMERA_DEVICE -> "DEVICE"
         CameraDevice.StateCallback.ERROR_CAMERA_SERVICE -> "SERVICE"
         else -> "未知"
+    }
+
+    /** Y 平面抽样哈希 + Y 均值/最小/最大：合成空帧签名与内容恒定校验用。 */
+    private fun sampledHashAndStats(image: Image): LongArray {
+        val plane = image.planes[0]
+        val buf = plane.buffer.duplicate()
+        var hash = -3750763034362895579L // FNV-1a 64 offset basis
+        var min = 255; var max = 0; var sum = 0L; var n = 0
+        val stepX = maxOf(1, image.width / 32)
+        val stepY = maxOf(1, image.height / 24)
+        var row = 0
+        while (row < image.height) {
+            var col = 0
+            while (col < image.width) {
+                val idx = row * plane.rowStride + col * plane.pixelStride
+                if (idx in 0 until buf.capacity()) {
+                    val v = buf.get(idx).toInt() and 0xFF
+                    hash = (hash xor v.toLong()) * 1099511628211L
+                    if (v < min) min = v
+                    if (v > max) max = v
+                    sum += v; n++
+                }
+                col += stepX
+            }
+            row += stepY
+        }
+        return longArrayOf(hash, if (n > 0) sum / n else -1, min.toLong(), max.toLong())
     }
 
     /** 抽样统计三平面（步长/像素步长 + Y 最小/最大/均值 + U/V 均值），只供定层日志。 */
