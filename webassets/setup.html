@@ -26,6 +26,7 @@
 
     <button id="go" data-i18n="setup_submit">创建管理员并进入登录</button>
     <div class="msg" id="msg"></div>
+    <noscript><div class="msg err">初始化需要启用 JavaScript，请开启后刷新。JavaScript is required for setup.</div></noscript>
 
     <div class="tips">
       <div data-i18n="setup_tip1">· 该管理员拥有 owner 权限，可登录控制台、生成设备入网码、远程控制与推送安装。</div>
@@ -33,6 +34,15 @@
       <div data-i18n="setup_tip3">· 忘记密码？删除数据目录下的 bbcast.db 后重启即可重新初始化（会清空所有账号）。</div>
     </div>
   </div>
+<script>
+// JS 兜底：模块脚本未接管（过旧浏览器解析失败）时点击明确提示，不静默无响应。
+document.getElementById('go').addEventListener('click', function () {
+  if (window.__bbcastAuthReady) return;
+  var m = document.getElementById('msg');
+  m.className = 'msg err';
+  m.textContent = '初始化需要 JavaScript（当前浏览器未加载脚本，请升级浏览器或开启 JavaScript 后刷新）。JavaScript is required for setup.';
+});
+</script>
 <script type="module" src="/web/js/pages/setup.js"></script>
 </body>
 </html>

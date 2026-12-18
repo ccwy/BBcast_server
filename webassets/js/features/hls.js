@@ -63,6 +63,21 @@ export function createHlsPlayer(opts) {
   let reloadNonce = 0;
   let playRejects = 0;
   let playRejectNotified = false;
+  let errorCount = 0; // 连续 error 计数（退避用，playing 成功清零）
+  let endedCount = 0; // 连续 ended 计数（退避用，playing 成功清零）
+  let playAttemptAt = 0;
+  let playPending = false;
+
+  // 指数退避重载延迟：瞬断快速恢复、持续故障不无限快速重拉。
+  function backoffMs(base, count) {
+    return Math.min(15000, base * Math.pow(2, Math.max(0, count - 1)));
+  }
+  function notePlayingSuccess() {
+    errorCount = 0;
+    endedCount = 0;
+    playRejects = 0;
+    playRejectNotified = false;
+  }
 
   function decodedFrames() {
     try {
@@ -80,7 +95,8 @@ export function createHlsPlayer(opts) {
     currentSrc = '';
     firstFired = false;
     lastTime = -1;
-    try { video.pause(); } catch (_) {}
+    playPending = false;
+    try { video.pause(); video.playbackRate = 1; } catch (_) {}
     try { video.removeAttribute('src'); video.load(); } catch (_) {}
   }
 
@@ -109,15 +125,24 @@ export function createHlsPlayer(opts) {
       try { video.disableRemotePlayback = true; } catch (_) {}
       video.src = src;
     }
-    if (video.paused) {
-      const p = video.play();
-      if (p && p.catch) p.catch(() => {
-        // 自动播放被拒不能永远假装连接中：连续拒绝明确上报。
-        if (++playRejects >= 6 && !playRejectNotified) {
-          playRejectNotified = true;
-          if (opts.onPlayRejected) opts.onPlayRejected();
-        }
-      });
+    if (video.paused && !playPending && Date.now() - playAttemptAt >= 1500) {
+      playAttemptAt = Date.now();
+      const srcAtPlay = currentSrc;
+      let p = null;
+      try { p = video.play(); } catch (_) {}
+      if (p && p.then) {
+        playPending = true;
+        p.then(() => { playPending = false; }, e => {
+          playPending = false;
+          if (currentSrc !== srcAtPlay) return; // 已重载/停止的迟到拒绝不计数
+          if (e && e.name === 'AbortError') return; // load/pause 打断，非 autoplay 拒绝
+          // 自动播放被拒不能永远假装连接中：连续拒绝明确上报。
+          if (++playRejects >= 6 && !playRejectNotified) {
+            playRejectNotified = true;
+            if (opts.onPlayRejected) opts.onPlayRejected();
+          }
+        });
+      }
     }
   }
 
@@ -130,6 +155,7 @@ export function createHlsPlayer(opts) {
     // 表面被隐藏）：轮询里发现已在播就补发首帧，placeholder 不常驻。
     if (!firstFired && currentSrc && !video.paused && video.readyState >= 2 && video.videoWidth > 0) {
       firstFired = true;
+      notePlayingSuccess();
       if (opts.onFirstFrame) opts.onFirstFrame(video.videoWidth, video.videoHeight);
     }
     // 进度监测：播放中 currentTime 长时间不动（分片断粮/播放器
@@ -140,17 +166,20 @@ export function createHlsPlayer(opts) {
       lastTime = video.currentTime;
       lastProgressAt = now;
     } else if (currentSrc && now - lastProgressAt > 15000) {
-      reload(1000);
+      if (opts.onError) opts.onError();
+      if (opts.isActive()) reload(backoffMs(2000, ++errorCount)); // onError 已降级则不再重载
       return;
     }
-    // live-edge 追赶：后台/卡顿后落后 seekable 边缘太久就跳到近边缘，
-    // 不让触控对着几十秒前的旧画面；小幅落后 1.1 倍速追。
+    // live-edge 追赶：HLS 固有延迟 3~5 秒，seekable 边缘含未播
+    // 分片，正常 lag 本就数秒；此前 lag>8 跳到边缘-1 过激，
+    // 易跳过头再缓冲。落后 15 秒以上才跳（留 3 秒缓冲），
+    // 8 秒以上小幅倍速追，不让触控对着几十秒前的旧画面。
     try {
       if (video.seekable && video.seekable.length && !video.paused) {
         const edge = video.seekable.end(video.seekable.length - 1);
         const lag = edge - video.currentTime;
-        if (lag > 8) video.currentTime = Math.max(0, edge - 1);
-        else video.playbackRate = lag > 4 ? 1.1 : 1;
+        if (lag > 15) video.currentTime = Math.max(0, edge - 3);
+        else video.playbackRate = lag > 8 ? 1.1 : 1;
       }
     } catch (_) {}
     const decoded = decodedFrames();
@@ -163,27 +192,48 @@ export function createHlsPlayer(opts) {
 
   if (video) {
     video.addEventListener('playing', () => {
-      if (!currentSrc || firstFired || !video.videoWidth) return;
+      if (!currentSrc) return;
+      notePlayingSuccess(); // 成功播放清 error/ended/play 连续计数
+      if (firstFired || !video.videoWidth) return;
       firstFired = true;
-      playRejects = 0;
       if (opts.onFirstFrame) opts.onFirstFrame(video.videoWidth, video.videoHeight);
     });
-    // ended/waiting/stalled：会话结束或断粮立即重载，不等 15 秒冻屏监测。
-    video.addEventListener('ended', () => { if (currentSrc) reload(500); });
-    video.addEventListener('stalled', () => { if (currentSrc && Date.now() - lastProgressAt > 8000) reload(500); });
+    // ended/stalled/error 分开计数退避重载，不无限快速重拉：
+    // ended=服务端会话结束，error=拉流/解码错误，stalled=断粮。
+    // 停止后（isActive 假）的迟到事件只停不计数、不重载。
+    // 连续失败上报 onError 由上层计通道失败（成功首帧清零），
+    // 凑满阈值降级/终态，不在本层无限重试冒充连接中。
+    video.addEventListener('ended', () => {
+      if (!currentSrc) return;
+      if (!opts.isActive()) { stop(); return; }
+      if (opts.onError) opts.onError();
+      if (opts.isActive()) reload(backoffMs(1000, ++endedCount));
+    });
+    video.addEventListener('stalled', () => {
+      if (!currentSrc || Date.now() - lastProgressAt <= 8000) return;
+      if (!opts.isActive()) { stop(); return; }
+      if (opts.onError) opts.onError();
+      if (opts.isActive()) reload(backoffMs(2000, ++errorCount));
+    });
     video.addEventListener('error', () => {
       if (!currentSrc) return;
+      if (!opts.isActive()) { stop(); return; }
       if (opts.onError) opts.onError();
-      reload(2000);
+      if (opts.isActive()) reload(backoffMs(2000, ++errorCount));
     });
   }
   const timer = setInterval(tick, 500);
   tick();
   return {
     stop,
-    // 重开/接管/模式切换：停掉旧播放并清重试等待，下一轮 tick 以
-    // 新会话重新拉播放列表，首帧回调重新触发显示 video 表面。
-    reset() { stop(); retryAt = 0; reloadNonce++; playRejects = 0; playRejectNotified = false; try { video.playbackRate = 1; } catch (_) {} },
+    // 重开/接管/模式切换：停掉旧播放并清重试等待与连续失败计数，
+    // 下一轮 tick 以新会话重新拉播放列表，首帧回调重新触发显示。
+    reset() {
+      stop(); retryAt = 0; reloadNonce++;
+      errorCount = 0; endedCount = 0;
+      playRejects = 0; playRejectNotified = false; playAttemptAt = 0;
+      try { video.playbackRate = 1; } catch (_) {}
+    },
     get active() { return !!currentSrc; },
     destroy() { clearInterval(timer); stop(); },
   };

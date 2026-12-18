@@ -682,24 +682,57 @@ a.btn.disabled,a.nav-link.disabled,fieldset:disabled a.btn{pointer-events:none}
 /* iOS 14.0-14.4 无 flex gap（14.5 才有）：JS 探测打 no-flex-gap 标记，
    关键 flex 容器用子元素 margin 回退间距，防按钮贴连误触。 */
 html.no-flex-gap .navbar > .bb-nav-top > * + * { margin-left: 10px; }
-html.no-flex-gap .bb-nav-device > * + *, html.no-flex-gap .bb-crumb > * + *,
+html.no-flex-gap .bb-nav-device > * + *,
 html.no-flex-gap .lsb-row > * + *, html.no-flex-gap .perm-item > * + *,
 html.no-flex-gap .dev-line > * + *, html.no-flex-gap .bb-device-pick-item > * + *,
-html.no-flex-gap .bb-track-item-top > * + *, html.no-flex-gap .live-volume-group > * + * { margin-left: 8px; }
+html.no-flex-gap .bb-track-item-top > * + *, html.no-flex-gap .live-volume-group > * + *,
+html.no-flex-gap .live-transport-bar > * + * { margin-left: 8px; }
+html.no-flex-gap .bb-crumb > * + * { margin-left: 5px; }
 html.no-flex-gap .bb-nav-actions > * + *, html.no-flex-gap .live-ops > * + *,
 html.no-flex-gap .bb-diag-actions > * + *, html.no-flex-gap .bb-device-pick-tools > * + * { margin-left: 6px; }
-html.no-flex-gap .push-row > * + *, html.no-flex-gap .bb-media-head > * + *,
 html.no-flex-gap .live-fs-keys > * + * { margin-left: 10px; }
+html.no-flex-gap .push-row > * + *, html.no-flex-gap .bb-media-head > * + *,
+html.no-flex-gap .live-fs-dock > * + *, html.no-flex-gap .client-apk-meta > * + *,
+html.no-flex-gap .client-apk-file > * + * { margin-left: 12px; }
 html.no-flex-gap .bb-modal-foot > * + *, html.no-flex-gap .bb-pair-actions > * + * { margin-left: 8px; }
 html.no-flex-gap .act-btns > * + *, html.no-flex-gap .cam-media-tile .cam-acts > * + * { margin-left: 4px; }
-html.no-flex-gap #inputPanel > * + *, html.no-flex-gap .bb-modal-body > * + *,
-html.no-flex-gap .bb-tasks-list > * + *, html.no-flex-gap .live-statusbar > * + *,
-html.no-flex-gap .bb-account-field > * + *, html.no-flex-gap .map-zoom-ctrl > * + * { margin-top: 8px; }
+html.no-flex-gap .files-crumb > * + * { margin-left: 2px; }
+html.no-flex-gap #inputPanel > * + *,
+html.no-flex-gap .bb-tasks-list > * + *,
+html.no-flex-gap .map-zoom-ctrl > * + * { margin-top: 8px; }
+html.no-flex-gap .bb-modal-body > * + * { margin-top: 12px; }
+html.no-flex-gap .live-statusbar > * + * { margin-top: 6px; }
+html.no-flex-gap .bb-account-field > * + * { margin-top: 4px; }
 html.no-flex-gap .d-flex.gap-1 > * + *, html.no-flex-gap .d-inline-flex.gap-1 > * + * { margin-left: .25rem; }
 html.no-flex-gap .d-flex.gap-2 > * + *, html.no-flex-gap .d-inline-flex.gap-2 > * + * { margin-left: .5rem; }
 html.no-flex-gap .d-flex.gap-3 > * + *, html.no-flex-gap .d-inline-flex.gap-3 > * + * { margin-left: 1rem; }
+html.no-flex-gap .d-flex.gap-4 > * + *, html.no-flex-gap .d-inline-flex.gap-4 > * + * { margin-left: 1.5rem; }
+html.no-flex-gap .d-flex.gap-5 > * + *, html.no-flex-gap .d-inline-flex.gap-5 > * + * { margin-left: 3rem; }
 html.no-flex-gap .flex-column.gap-1 > * + * { margin-top: .25rem; margin-left: 0; }
 html.no-flex-gap .flex-column.gap-2 > * + * { margin-top: .5rem; margin-left: 0; }
 html.no-flex-gap .flex-column.gap-3 > * + * { margin-top: 1rem; margin-left: 0; }
+html.no-flex-gap .flex-column.gap-4 > * + * { margin-top: 1.5rem; margin-left: 0; }
+html.no-flex-gap .flex-column.gap-5 > * + * { margin-top: 3rem; margin-left: 0; }
 .bb-inline-actions{display:flex;gap:8px;justify-content:flex-end}
 html.no-flex-gap .bb-inline-actions > * + * { margin-left: 8px; }
+/* 方向随断点变的容器：窄屏纵列改 margin-top、宽屏横排改 margin-left，
+   不能只按桌面方向给 margin-left（纵列时会横向错位且行间无间距）。 */
+@media (max-width: 820px) {
+  html.no-flex-gap .bb-nav-actions > * + * { margin-left: 0; margin-top: 6px; }
+  html.no-flex-gap .navbar > .bb-nav-top > * + * { margin-left: 6px; }
+}
+@media (min-width: 992px) {
+  /* #installMsgBar 宽屏 flex-direction:row!important，覆盖 flex-column 的 margin-top */
+  html.no-flex-gap #installMsgBar > * + * { margin-top: 0; margin-left: .25rem; }
+}
+@media (max-width: 480px) {
+  html.no-flex-gap .live-fs-dock > * + * { margin-left: 8px; }
+  html.no-flex-gap .live-fs-keys > * + * { margin-left: 6px; }
+}
+@media (max-width: 575.98px) {
+  html.no-flex-gap .map-zoom-ctrl > * + * { margin-top: 6px; }
+}
+/* 换行横排（实时画面控制行 flex-wrap gap-2）：行间也要间距，
+   容器负 margin-top 抵消首行子元素 margin-top。 */
+html.no-flex-gap .live-ctrl-row.d-flex { margin-top: 4px; }
+html.no-flex-gap .live-ctrl-row.d-flex > * { margin-top: .5rem; }

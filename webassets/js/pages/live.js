@@ -89,16 +89,28 @@ const ctx = {
   setTransport,
   // 解码通道降级涉及 HLS 时重连 WS 更新 hls=1 声明（降到 HLS 省
   // 带宽、离开 HLS 恢复 WS 视频帧分发）。
-  onChannelChange: (prev, next) => {
+  onChannelChange: (prev, next, reason) => {
     renderTransportGate();
     if ((prev === 'hls') !== (next === 'hls')) { if (ws) ws.close(); }
-    if (state.livePlaying && !state.shotMode) burstKeyframes(2000);
+    if (next === 'none') { setTransport('idle', ''); return; } // 终态不催帧，停/重开重置通道
+    // reset（停/重开回初始通道）只同步声明，催帧由启停路径自己做
+    if (reason !== 'reset' && state.livePlaying && !state.shotMode) burstKeyframes(2000);
   },
   setTransportPath: detail => {
     state.transportPath = detail || '';
     if (state.transport === 'rtc') setTransport('rtc', D('xport_path_' + (state.transportPath || 'direct')));
   },
 };
+
+// 首帧超时提示：HLS 固有延迟 3~5 秒给 15 秒，其余通道 8 秒；
+// 普通/虚拟/接管统一口径（此前普通固定 8 秒、虚拟才分 HLS）。
+// 仍在等首帧且一帧未到才提示，已出帧不覆盖画面信息。
+function scheduleNoFramesTimer() {
+  clearTimeout(window.__nh);
+  window.__nh = setTimeout(() => {
+    if (state.livePlaying && window.__waitingFirstFrame && state.liveFrames === 0) $('#liveInfo').textContent = t('live_noframes');
+  }, usingHlsDecode() ? 15000 : 8000);
+}
 
 // 统一表面清理：停/切设备/同步全停立即隐藏三表面并释放解码器，
 // 不等停止请求返回，旧设备画面不残留冒充新设备。
@@ -194,10 +206,14 @@ function sharedWs() { return sharedLiveBrowsers > 1; }
 // 设备可能继续把帧发进 DataChannel），随后 WS 请求关键帧恢复参考链。
 // 强制 RTC/仅 P2P 策略下多人共享同样走这里，WS 帧放行见 onMessage。
 function switchToWs(detail) {
+  const wasRtc = !!((rtc && rtc.isReady()) || state.transport === 'rtc');
   if (rtc && rtc.isReady()) { try { rtc.sendControl({ type: 'video_route', route: 'ws' }); } catch (_) {} }
   try { rtc?.close(); } catch (_) {}
   rtcWasReady = false;
   setTransport('ws', detail || D('xport_detail_manual_ws'));
+  // RTC→WS 参考链断裂：noteResync 跳 delta 等关键帧（MSE 重建
+  // 对齐时间轴）。本就 WS 时重复调用不 resync，免无谓重建闪烁。
+  if (wasRtc && state.livePlaying && !state.shotMode) onResync();
   // 此前这里误写未定义的 sendRaw（ReferenceError 被 catch 吞掉），
   // 切 WS 后催帧根本没发出去；且单发一次被吞就永久黑屏。改走
   // ctx.sendRaw 并连发+无帧持续催帧（见 screen.js burstKeyframes）。
@@ -601,9 +617,7 @@ async function startVirtual() {
     $('#liveInfo').textContent = t('live_virtual_hint');
     rtcWasReady = false;
     burstKeyframes(2000);
-    window.__nh = setTimeout(() => {
-      if (state.livePlaying && state.liveFrames === 0) $('#liveInfo').textContent = t('live_noframes');
-    }, usingHlsDecode() ? 15000 : 8000);
+    scheduleNoFramesTimer();
   } catch (e) {
     // HTTP 超时/中断时设备可能已经把引擎拉起来了，best-effort 收尾，避免留下孤儿虚拟屏
     try {
@@ -729,10 +743,7 @@ async function startLive() {
   if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
   else if (sharedWs()) switchToWs();
   burstKeyframes(2000);
-  clearTimeout(window.__nh);
-  window.__nh = setTimeout(() => {
-    if (state.livePlaying && state.liveFrames === 0) $('#liveInfo').textContent = t('live_noframes');
-  }, 8000);
+  scheduleNoFramesTimer();
   updateLiveToggle(true);
   setVolumeEnabled(true);
   syncLiveControls();
@@ -1033,6 +1044,7 @@ function adoptSharedCapture(mode) {
   syncLiveControls();
   joinShare();
   burstKeyframes(2000);
+  scheduleNoFramesTimer();
   try { ctx.sendRaw('keyframe'); } catch (_) {}
   followSharedAudio(); // B 打开接管画面时 A 已开音频：跟随开启并同步来源
 }
@@ -1369,9 +1381,17 @@ rtc = createRtc({
       return;
     }
     if (up) {
+      const wasReady = rtcWasReady;
       rtcWasReady = true;
       setTransport('rtc', D('xport_detail_rtc_connecting'));
       diagEvent('[WebRTC] DataChannel 已接管视频');
+      // WS→RTC 切换参考链可能有缺口：已有画面时 noteResync 跳
+      // delta 等 RTC 关键帧（MSE 重建对齐）；首开无帧不 resync，
+      // 免刚建的 MSE 播放器无谓重建。催帧走 RTC ctl（sendRaw 路由）。
+      if (!wasReady && state.livePlaying && !state.shotMode && state.liveFrames > 0) {
+        onResync();
+        burstKeyframes(2000);
+      }
     } else {
       const was = rtcWasReady;
       rtcWasReady = false;

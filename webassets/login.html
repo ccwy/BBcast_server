@@ -20,7 +20,17 @@
     <input id="password" name="password" type="password" autocomplete="current-password" required>
     <button id="submit" type="submit" data-i18n="login_submit">登录</button>
     <div class="err" id="err"></div>
+    <noscript><div class="err">登录需要启用 JavaScript，请开启后刷新。JavaScript is required to sign in.</div></noscript>
   </form>
+<script>
+// JS 兜底：模块脚本未接管（禁用 JS 时 noscript 已提示；过旧浏览器模块解析失败）
+// 时拦截原生 POST——服务端不验原生表单提交，假装能登录只会误导。
+document.getElementById('form').addEventListener('submit', function (e) {
+  if (window.__bbcastAuthReady) return;
+  e.preventDefault();
+  document.getElementById('err').textContent = '登录需要 JavaScript（当前浏览器未加载脚本，请升级浏览器或开启 JavaScript 后刷新）。JavaScript is required to sign in.';
+});
+</script>
 <script type="module" src="/web/js/pages/login.js"></script>
 </body>
 </html>

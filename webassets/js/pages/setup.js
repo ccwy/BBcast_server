@@ -6,6 +6,9 @@ import { mountTheme } from '../core/theme.js';
 // 登录/初始化先绑定按钮，语言包异步加载，不让点击等语言包。
 (async () => {
 mountTheme();
+// 标记模块已接管：setup.html 内联兜底据此放行按钮，
+// 模块解析失败（过旧浏览器）时点击明确提示需 JS，不静默无响应。
+window.__bbcastAuthReady = true;
 
 // 初始化页只会在服务端无账号时出现；会话使用 HttpOnly Cookie，不再涉及 localStorage token。
 
@@ -27,6 +30,7 @@ function setMsg(text, cls) {
 async function submit() {
   if (btn.disabled) return;
   btn.disabled = true;
+  // initI18n 等待上限 2 秒（见 i18n.js），语言包挂住不拖住提交校验。
   try { await initI18n('auth'); } catch (_) {}
   const username = $('#u').value.trim();
   const p = $('#p').value, p2 = $('#p2').value;

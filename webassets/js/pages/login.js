@@ -6,6 +6,10 @@ import { mountTheme } from '../core/theme.js';
 // 登录先绑定按钮，语言包与登录态探测异步进行，不让点击等它们。
 (async () => {
 mountTheme();
+// 标记模块已接管表单：login.html 内联兜底据此放行提交，
+// 模块解析失败（过旧浏览器）时内联脚本拦截原生 POST 并提示需 JS，
+// 不假装能登录（原生 POST /login 服务端不验密）。
+window.__bbcastAuthReady = true;
 
 const BOUNCE_KEY = 'bbcast-login-bounce';
 const form = document.getElementById('form');

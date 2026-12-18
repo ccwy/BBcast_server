@@ -2,14 +2,23 @@
 const KEY = 'bbcast-lang';
 const browserLang = () => ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en');
 let lang = browserLang();
-try { lang = localStorage.getItem(KEY) || lang; } catch (_) {}
+try {
+  const saved = localStorage.getItem(KEY);
+  if (saved === 'zh' || saved === 'en') lang = saved; // 只接受 zh/en，脏值回退浏览器语言
+} catch (_) {}
 // flex gap iOS 14.5 才有：探测后给 html 打标记，CSS 用 margin 回退间距。
+// 子元素各固定高 10px、gap 1px：支持时总高 21，不支持时 20。
+// （空 div 时支持总高恰为 1，旧判定 scrollHeight<=1 恒真、现代浏览器双倍间距。）
 try {
   const probe = document.createElement('div');
   probe.style.cssText = 'display:flex;flex-direction:column;gap:1px;position:absolute;visibility:hidden';
-  probe.appendChild(document.createElement('div')); probe.appendChild(document.createElement('div'));
+  for (let i = 0; i < 2; i++) {
+    const child = document.createElement('div');
+    child.style.cssText = 'height:10px;flex:none';
+    probe.appendChild(child);
+  }
   document.documentElement.appendChild(probe);
-  if (probe.scrollHeight <= 1) document.documentElement.classList.add('no-flex-gap');
+  if (probe.scrollHeight < 21) document.documentElement.classList.add('no-flex-gap');
   probe.remove();
 } catch (_) {}
 
@@ -102,9 +111,10 @@ function load(l, s) {
 
 export function applyI18n() {
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-  // 当前语言与中文兜底字典都未加载成功：保留服务端渲染文案，
-  // 不把静态文案覆盖成 login_title 这类原始键。
-  if (!dict[fileOf(lang, scope)] && !dict[fileOf('zh', scope)]) {
+  // 当前语言包未加载成功：保留服务端已按当前语言渲染的静态文案，
+  // 不用中文兜底字典覆盖英文静态页，也不刷成 login_title 这类原始键。
+  // （动态文案 t() 仍可回退中文，好过显示原始键。）
+  if (!dict[fileOf(lang, scope)]) {
     const b0 = document.getElementById('langBtn');
     if (b0) b0.textContent = lang === 'zh' ? 'EN' : '中文';
     for (const cb of listeners) { try { cb(lang); } catch (_) {} }
@@ -145,8 +155,12 @@ export const toggleLang = () => setLang(lang === 'zh' ? 'en' : 'zh');
 // 登录页不会顺带下载控制台的模块文案。
 export async function initI18n(s = 'console') {
   scope = s === 'auth' ? 'auth' : 'console';
-  await load('zh', scope);
-  await load(lang, scope);
+  // zh 与当前语言并行加载（串行时每个 5 秒超时叠成 10 秒）；
+  // 等待上限 2 秒：语言包挂住时登录/初始化提交与控制台页末尾的
+  // await initI18n() 不拖住按钮与轮询，迟到后由 then 补 applyI18n。
+  const all = Promise.all([load('zh', scope), load(lang, scope)]);
+  all.then(() => applyI18n());
+  await Promise.race([all, new Promise(res => setTimeout(res, 2000))]);
   applyI18n();
 }
 

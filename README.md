@@ -16,15 +16,15 @@
 | 14 | 全屏通知权限、采集强制整个屏幕 |
 | 15 | 敏感通知读取（验证码原文需 ADB 授权） |
 
-浏览器控制台（登录与各功能页）最低 iOS / iPadOS 14、macOS Safari 14（iOS 14.0–14.4 为 Safari 14.0，间距/AAC 解码已做回退）。实时画面按浏览器版本分流解码：Safari/iOS 16.4+ 且 HTTPS 安全上下文走 WebCodecs 原通道，低于 16.4 或非安全上下文只能走服务端 HLS 封装（fMP4 分片内存中转、不转码，延迟约 3~5 秒，画面与 WS 音频不同步，音频仍走 WS）；非 Safari 且无 WebCodecs 时 MSE fMP4 回退（延迟高于 WebCodecs）：
+浏览器控制台（登录与各功能页）最低 iOS / iPadOS 14、macOS Safari 14（iOS 14.0–14.4 为 Safari 14.0，flex gap 间距、AAC 解码、录音波形解码均已做回退：录音播放自解码 peaks，不依赖 14.5+ 的 `blob.arrayBuffer()`/无前缀 AudioContext，解码失败走原生 `<audio>` 播放）。实时画面按浏览器能力分流解码，顺序为 WebCodecs → MSE → 原生 HLS：有 WebCodecs（需 HTTPS 安全上下文）走原通道；无 WebCodecs 时先 MSE fMP4 回退（浏览器内封装、延迟高于 WebCodecs），MSE 不可用再走服务端 HLS 封装（fMP4 分片内存中转、不转码，延迟约 3~5 秒，画面与 WS 音频不同步，音频仍走 WS）。Safari/iOS 低于 16.4 例外：即使有 MSE（iPad/macOS）也统一走 HLS。非安全上下文无 WebCodecs，按 MSE → HLS 顺序回退（如 iPad/macOS Safari 16.4+ 非安全上下文先 MSE，iPhone 无经典 MSE 则 HLS）：
 
 | 浏览器 | 实时画面最低版本 |
 |---|---|
-| iPhone Safari | 14（14–16.3 走 HLS，16.4+ 走 WebCodecs；iPhone 无经典 MSE，ManagedMediaSource 17.1+ 更高，MSE 降不了 iPhone） |
-| iPadOS Safari | 14（14–16.3 走 HLS，16.4+ 走 WebCodecs） |
-| macOS Safari | 14（14–16.3 走 HLS，16.4+ 走 WebCodecs） |
-| Chrome / Edge | 94 走 WebCodecs；更低版本有 MSE 时走 MSE 回退 |
-| Firefox（桌面） | 130 走 WebCodecs；更低版本有 MSE 时走 MSE 回退 |
+| iPhone Safari | 14（14–16.3 走 HLS，16.4+ 安全上下文走 WebCodecs、非安全上下文走 HLS；iPhone 无经典 MSE，ManagedMediaSource 17.1+ 更高，MSE 降不了 iPhone） |
+| iPadOS Safari | 14（14–16.3 走 HLS，16.4+ 安全上下文走 WebCodecs、非安全上下文先 MSE） |
+| macOS Safari | 14（14–16.3 走 HLS，16.4+ 安全上下文走 WebCodecs、非安全上下文先 MSE） |
+| Chrome / Edge | 80 MSE 回退（控制台 JS 语法下限，MSE 本身更早；需 H.264 MSE 支持），94+ 安全上下文走 WebCodecs |
+| Firefox（桌面） | 74 MSE 回退（控制台 JS 语法下限；需 H.264 MSE 支持），130+ 安全上下文走 WebCodecs |
 | Firefox Android | MSE 回退（无 WebCodecs，H.264 MSE 取决于设备 codec） |
 
 iOS 上的其他浏览器均为 WebKit 内核，同样按 iOS 版本分流（低于 16.4 走 HLS）。HLS/MSE 延迟均高于 WebCodecs，仅在低版本/无 WebCodecs 时启用；高于门槛的浏览器全部功能可用，16.4 以下控制台各功能页照常可用，实时画面只能用 HLS（触控/三键/音频照常，音画延迟差约 3~5 秒）；低于 14 页面 JS 可能无法启动。

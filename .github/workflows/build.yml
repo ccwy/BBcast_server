@@ -41,6 +41,7 @@ jobs:
       - run: bash scripts/check-web-js.sh
   # ---------- 服务端：Docker 镜像（每个架构独立构建、独立发布） ----------
   docker:
+    needs: web-check
     name: server docker linux/${{ matrix.arch }}
     runs-on: ubuntu-latest
     concurrency:
@@ -96,6 +97,7 @@ jobs:
 
   # ---------- 客户端：Android APK，构建完立即发布 ----------
   android:
+    needs: web-check
     name: client android apk
     runs-on: ubuntu-latest
     concurrency:
@@ -185,6 +187,7 @@ jobs:
           exit 1
   # ---------- 群晖 SPK 套件（DSM 7.0+） ----------
   spk:
+    needs: web-check
     name: synology spk ${{ matrix.arch }}
     runs-on: ubuntu-latest
     strategy:

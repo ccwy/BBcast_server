@@ -34,26 +34,48 @@ function adtsFrame(frame, sr) {
 export function createAacDecoder(getCtx, playBuffer) {
   let decoder = null;
   let decoderSr = 0;
+  let fallbackSr = 0; // 当前 decodeAudioData 兜底采样率（0=未走兜底）
+  let failedSr = 0; // AudioDecoder 在此采样率已失败，同采样率不再每帧重试
   let timestamp = 0; // 微秒，按帧时长累加
   let chain = Promise.resolve(); // decodeAudioData 兜底路径串行化
   let chainLen = 0;
   let generation = 0;
 
-  function reset() {
+  // 真正失效在途帧：停/重启、采样率切换、解码器报错切兜底时才调用。
+  // 无 AudioDecoder 的浏览器（iOS 14）每帧 ensureDecoder 若都 reset，
+  // generation 每帧递增会把兜底链里在途 decodeAudioData 全部作废、无声。
+  function invalidate() {
     if (decoder) { try { decoder.close(); } catch (_) {} decoder = null; }
     decoderSr = 0;
     timestamp = 0;
     generation++; // 兜底链里旧帧失效，停/重启后不串音
   }
 
+  function reset() {
+    invalidate();
+    fallbackSr = 0;
+    failedSr = 0; // 重启后允许重新尝试 AudioDecoder
+  }
+
   function ensureDecoder(sr) {
     if (decoder && decoderSr === sr) return decoder;
-    reset();
-    if (typeof AudioDecoder === 'undefined') return null;
+    // 同采样率已在走兜底（无 AudioDecoder 或其已失败）：直接兜底，
+    // 不 reset、不动 generation，在途帧照常出声。
+    if (!decoder && fallbackSr === sr) return null;
+    // 首次使用或采样率真正切换：旧解码器/旧采样率在途帧只失效一次，
+    // 新采样率兜底帧以新 ADTS 头重新入链。
+    if (decoder || fallbackSr) invalidate();
+    fallbackSr = 0;
+    if (failedSr !== sr) failedSr = 0;
+    if (typeof AudioDecoder === 'undefined' || failedSr === sr) {
+      fallbackSr = sr;
+      return null;
+    }
     try {
-      decoder = new AudioDecoder({
+      const dec = new AudioDecoder({
         output: data => {
           try {
+            if (decoder !== dec) return; // 已停/已切换的迟到输出不串音
             const c = getCtx();
             if (!c) return;
             const buf = c.createBuffer(data.numberOfChannels, data.numberOfFrames, data.sampleRate);
@@ -63,18 +85,27 @@ export function createAacDecoder(getCtx, playBuffer) {
             playBuffer(buf);
           } catch (_) {} finally { try { data.close(); } catch (_) {} }
         },
-        error: () => reset(),
+        error: () => {
+          if (decoder !== dec) return; // 旧解码器迟到 error 不误杀新路径
+          invalidate();
+          failedSr = sr;
+          fallbackSr = sr; // 此后同采样率走兜底，不再每帧重建/失效
+        },
       });
-      decoder.configure({
+      dec.configure({
         codec: 'mp4a.40.2',
         sampleRate: sr,
         numberOfChannels: 1,
         description: ascBytes(sr),
       });
+      decoder = dec;
       decoderSr = sr;
       return decoder;
     } catch (_) {
       decoder = null;
+      decoderSr = 0;
+      failedSr = sr;
+      fallbackSr = sr;
       return null;
     }
   }
@@ -93,7 +124,13 @@ export function createAacDecoder(getCtx, playBuffer) {
         }));
         timestamp += Math.round(1024 * 1e6 / rate);
         return;
-      } catch (_) { reset(); }
+      } catch (_) {
+        // 解码器当帧抛错：只失效一次并切兜底，本帧随即以新代次入兜底链；
+        // 后续同采样率帧走 fallbackSr 分支，不再反复重建误杀在途帧。
+        invalidate();
+        failedSr = rate;
+        fallbackSr = rate;
+      }
     }
     // 兜底：ADTS + decodeAudioData，串行解码保序。链长封顶防
     // 解码慢于实时时无限积压延迟/内存，超限丢帧（音频宁丢勿迟）。

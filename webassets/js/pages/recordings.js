@@ -331,6 +331,76 @@ async function getBlob(it, onProgress) {
   return blob;
 }
 
+// iOS 14.0-14.4 兼容：WaveSurfer 内部 loadBlob 用 blob.arrayBuffer()、
+// 无前缀 AudioContext、Promise 版 decodeAudioData（均 14.5+），不能直接用。
+// 先用 FileReader + webkitAudioContext 前缀 + 回调版 decodeAudioData 自己
+// 解出波形 peaks，再 loadBlob(blob, peaks, duration) 让 WaveSurfer 跳过
+// 内部解码；自解码/WaveSurfer 任一失败走原生 <audio> 播放，不依赖波形。
+function blobArrayBuffer(blob) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(fr.error || new Error('FileReader failed'));
+    fr.readAsArrayBuffer(blob);
+  });
+}
+
+async function decodePeaks(blob) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error('AudioContext unsupported');
+  const buf = await blobArrayBuffer(blob);
+  const ctx = new AC();
+  try {
+    const audio = await new Promise((resolve, reject) => {
+      // 回调版 decodeAudioData 全版本可用；现代浏览器同时返回 Promise，
+      // 挂 catch 防回调已处理后 Promise rejection 变未捕获。
+      const p = ctx.decodeAudioData(buf, resolve, reject);
+      if (p && p.catch) p.catch(() => {});
+    });
+    const ch0 = audio.getChannelData(0);
+    const ch1 = audio.numberOfChannels > 1 ? audio.getChannelData(1) : null;
+    const buckets = Math.min(2000, Math.max(100, Math.floor(audio.duration * 50)));
+    const peaks = new Float32Array(buckets);
+    const per = Math.max(1, Math.floor(ch0.length / buckets));
+    for (let i = 0; i < buckets; i++) {
+      let max = 0;
+      const start = i * per;
+      const end = Math.min(ch0.length, start + per);
+      for (let j = start; j < end; j += 16) {
+        const v = Math.max(Math.abs(ch0[j]), ch1 ? Math.abs(ch1[j]) : 0);
+        if (v > max) max = v;
+      }
+      peaks[i] = max;
+    }
+    return { peaks: [peaks], duration: audio.duration };
+  } finally {
+    try { if (ctx.close) { const p = ctx.close(); if (p && p.catch) p.catch(() => {}); } } catch (_) {}
+  }
+}
+
+// 原生 <audio> 兜底播放器：接口与 WaveSurfer 对齐（isPlaying/pause/play/destroy），
+// togglePlay/destroyPlayers 无需分叉。
+function nativePlayer(blob, wave, btn) {
+  wave.textContent = '';
+  const audio = document.createElement('audio');
+  audio.controls = true;
+  audio.preload = 'auto';
+  audio.style.width = '100%';
+  audio.style.height = '38px';
+  const url = URL.createObjectURL(blob);
+  audio.src = url;
+  audio.onplay = () => { btn.textContent = t('rec_pause'); };
+  audio.onpause = () => { btn.textContent = t('rec_play'); };
+  audio.onended = () => { btn.textContent = t('rec_play'); };
+  wave.appendChild(audio);
+  return {
+    isPlaying: () => !audio.paused && !audio.ended,
+    pause: () => audio.pause(),
+    play: () => audio.play(),
+    destroy: () => { try { audio.pause(); } catch (_) {} URL.revokeObjectURL(url); audio.remove(); },
+  };
+}
+
 async function togglePlay(it, wave, btn) {
   let ws = players.get(it.id);
   if (ws && ws.isPlaying()) {
@@ -341,29 +411,38 @@ async function togglePlay(it, wave, btn) {
   btn.disabled = true;
   try {
     if (!ws) {
-      ws = WaveSurfer.create({
-        container: wave,
-        height: 38,
-        waveColor: document.documentElement.dataset.bsTheme === 'light' ? '#111113' : '#f5f5f7',
-        progressColor: document.documentElement.dataset.bsTheme === 'light' ? '#164e63' : '#64d2ff',
-        cursorColor: document.documentElement.dataset.bsTheme === 'light' ? '#164e63' : '#64d2ff',
-        cursorWidth: 1,
-        barWidth: 2,
-        barGap: 2,
-        barRadius: 2,
-        normalize: true,
-        sampleRate: 44100,
-      });
-      ws.on('play', () => { btn.textContent = t('rec_pause'); });
-      ws.on('pause', () => { btn.textContent = t('rec_play'); });
-      ws.on('finish', () => { btn.textContent = t('rec_play'); });
-      ws.on('error', err => setMsg(friendlyError(err)));
-      players.set(it.id, ws);
-      await ws.loadBlob(await getBlob(it));
+      const blob = await getBlob(it);
+      try {
+        const decoded = await decodePeaks(blob);
+        ws = WaveSurfer.create({
+          container: wave,
+          height: 38,
+          waveColor: document.documentElement.dataset.bsTheme === 'light' ? '#111113' : '#f5f5f7',
+          progressColor: document.documentElement.dataset.bsTheme === 'light' ? '#164e63' : '#64d2ff',
+          cursorColor: document.documentElement.dataset.bsTheme === 'light' ? '#164e63' : '#64d2ff',
+          cursorWidth: 1,
+          barWidth: 2,
+          barGap: 2,
+          barRadius: 2,
+          normalize: true,
+          sampleRate: 44100,
+        });
+        ws.on('play', () => { btn.textContent = t('rec_pause'); });
+        ws.on('pause', () => { btn.textContent = t('rec_play'); });
+        ws.on('finish', () => { btn.textContent = t('rec_play'); });
+        ws.on('error', err => setMsg(friendlyError(err)));
+        players.set(it.id, ws);
+        await ws.loadBlob(blob, decoded.peaks, decoded.duration);
+      } catch (_) {
+        // 波形解码/渲染失败不挡播放：销毁半成品，原生 audio 兜底。
+        try { if (ws) ws.destroy(); } catch (_) {}
+        ws = nativePlayer(blob, wave, btn);
+        players.set(it.id, ws);
+      }
     }
     await ws.play();
   } catch (e) {
-    try { ws?.destroy(); } catch (_) {}
+    try { if (ws) ws.destroy(); } catch (_) {}
     players.delete(it.id);
     setMsg(t('rec_play_fail', friendlyError(e)));
   } finally {
