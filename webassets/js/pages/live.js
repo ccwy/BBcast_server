@@ -361,15 +361,21 @@ function syncShotToggle() {
 }
 
 function virtualSupported() {
-  return state.sdk >= 29 && permOk('adb') === true;
+  // 虚拟屏权限口径与客户端权限卡一致：Android 10+ 且 ADB 真授权，
+  // 客户端以 virtual_screen 项上报，granted 即已获取到虚拟屏权限。
+  return permOk('virtual_screen') === true;
 }
 
 function syncVirtualToggle() {
   const el = $('#liveVirtualToggle');
   if (!el) return;
   const sdkOk = state.sdk >= 29;
-  // 设备系统低于 Android 10 时虚拟屏根本不可用，直接隐藏，而不是只置灰。
-  el.classList.toggle('d-none', !currentDeviceId() || !sdkOk);
+  // 未获取到虚拟屏权限（系统低于 Android 10 或 ADB 未授权，virtual_screen
+  // 上报未授予）时直接隐藏开启按钮，而不是只置灰；正在虚拟屏时保持可见
+  // 便于停止。权限尚未上报（permOk=null）时不隐藏，避免加载/切设备误藏，
+  // 状态帧到达后本函数会按上报结果收紧。
+  const permMissing = permOk('virtual_screen') === false;
+  el.classList.toggle('d-none', !currentDeviceId() || !sdkOk || (permMissing && !state.virtualMode));
   el.disabled = !currentDeviceId() || (deviceNoticeKey() !== '' && !state.virtualMode) || state.virtualStarting || state.virtualStopping ||
     (!state.virtualMode && (state.livePlaying || state.shotMode || !virtualSupported()));
   el.title = state.virtualMode ? t('live_virtual_hint') :
