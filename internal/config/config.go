@@ -95,7 +95,7 @@ func Parse() *Config {
 
 	// TURN：默认启用监听，但只有填了公网 IP 才会真正启动并向浏览器下发 turn: 地址。
 	// 服务器在 NAT/容器后时，必须显式告诉客户端“从公网看我在哪个 IP”，否则 TURN 的 relay 地址不可达。
-	turnPort := envInt("TURN_PORT", 3478)
+	turnPort := envInt("TURN_PORT", 49200)
 	turnTTL := envDuration("TURN_CRED_TTL", time.Hour)
 	flag.BoolVar(&c.RTCEnabled, "rtc", envBool("RTC_ENABLED", true), "启用 WebRTC 全局开关（环境变量 RTC_ENABLED）；关闭则信令/ICE/TURN 全不启用、不占 TURN 端口，实时画面走 WS 中继")
 	flag.BoolVar(&c.TURNEnabled, "turn", envBool("TURN_ENABLED", true), "启用内嵌 TURN 中转（需要 -turn-public-ip；仅 RTC_ENABLED 开时生效）")
@@ -105,7 +105,7 @@ func Parse() *Config {
 	flag.StringVar(&c.TURNSecret, "turn-secret", os.Getenv("TURN_SECRET"), "TURN REST 共享密钥（空则随机生成，重启后旧凭据失效）")
 	flag.DurationVar(&c.TURNCredTTL, "turn-cred-ttl", turnTTL, "TURN 临时凭据有效期")
 	flag.IntVar(&c.TURNMinPort, "turn-min-port", envInt("TURN_MIN_PORT", 49160), "TURN relay 最小端口")
-	flag.IntVar(&c.TURNMaxPort, "turn-max-port", envInt("TURN_MAX_PORT", 49200), "TURN relay 最大端口")
+	flag.IntVar(&c.TURNMaxPort, "turn-max-port", envInt("TURN_MAX_PORT", 49199), "TURN relay 最大端口")
 	// 传输管道开关：默认全部启用，可通过命令行参数或环境变量单独关闭
 	flag.BoolVar(&c.PipelineSignaling, "pipeline-signaling", envBool("PIPELINE_SIGNALING", true), "启用信令管道（WSS JSON 控制/信令）")
 	flag.BoolVar(&c.PipelineMedia, "pipeline-media", envBool("PIPELINE_MEDIA", true), "启用媒体管道（WSS 二进制帧）")

@@ -123,7 +123,7 @@ func newWithResolveAttempts(cfg Config, attempts int) (*Server, error) {
 		cfg.MinPort = 49160
 	}
 	if cfg.MaxPort < cfg.MinPort {
-		cfg.MaxPort = cfg.MinPort + 40
+		cfg.MaxPort = cfg.MinPort + 39 // 默认 49160-49199，49200 留给 TURN 监听
 	}
 	if cfg.MaxPort > 65535 {
 		return nil, fmt.Errorf("TURN_MAX_PORT 超出 65535: %d", cfg.MaxPort)

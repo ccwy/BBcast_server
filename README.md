@@ -71,7 +71,7 @@ Release 提供 `.spk` 套件包，DSM 7.0+ 可用：
 4. 安装完成后套件自动启动，访问 `https://<NAS-IP>:23676`，首次打开创建管理员账号。证书需提前把配对的 `server.crt` + `server.key` 放到向导填写的证书目录（或 var/certs）。
 5. 数据保存在套件 var 目录，卸载时可选择保留或删除数据；升级时向导会带出上次配置。
 
-IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继；路由器/DSM 防火墙需放行 23676、TURN 端口（默认 3478 UDP+TCP）和 relay 端口范围（默认 49160–49200 UDP）。
+IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继；路由器/DSM 防火墙需放行 23676、TURN 端口（默认 49200 UDP+TCP）和 relay 端口范围（默认 49160–49199 UDP）。
 
 ### 环境变量
 
@@ -87,8 +87,8 @@ IPv6 公网地址可直接填域名（AAAA 记录），TURN 支持 IPv6 中继�
 | `RTC_ENABLED` | `true` | WebRTC 全局开关；`false` 时信令/ICE/TURN 全不启用，实时画面走 WS 中继（改后重启生效，客户端经握手自动感知）；容器内不监听 TURN，compose 端口映射保留但无监听 |
 | `TURN_ENABLED` | `true` | 是否启用内置 TURN 中转（WebRTC 跨网打洞；仅 `RTC_ENABLED=true` 时生效） |
 | `TURN_PUBLIC_IP` | 空 | 服务器公网 IP 或 DDNS 域名；跨网打洞必填，不填只用 STUN |
-| `TURN_PORT` | `3478` | TURN 端口（UDP+TCP 都要放行） |
-| `TURN_MIN_PORT` / `TURN_MAX_PORT` | `49160` / `49200` | TURN relay 端口范围，需与 compose 端口映射一致 |
+| `TURN_PORT` | `49200` | TURN 端口（UDP+TCP 都要放行） |
+| `TURN_MIN_PORT` / `TURN_MAX_PORT` | `49160` / `49199` | TURN relay 端口范围，需与 compose 端口映射一致 |
 | `TURN_SECRET` | compose 内置 | TURN 密钥，生产建议改掉 |
 
 数据目录 `./data` 持久化：证书、数据库、录音/相机文件、安装包。

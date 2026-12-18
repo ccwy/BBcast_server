@@ -94,7 +94,7 @@ Android：
 服务端：
 
 - `internal/httpserver/rtc_config.go`：`GET /api/rtc/config` 下发 STUN + TURN 临时凭据
-- `internal/turnserver/`：内嵌 pion/turn，UDP/TCP 3478，TURN REST 临时凭据
+- `internal/turnserver/`：内嵌 pion/turn，UDP/TCP 49200，TURN REST 临时凭据
 - `internal/httpserver/ws.go`：浏览器 `rtc_*` -> 设备 `t:"rtc"`
 - `internal/agent/session.go`：设备 `t:"rtc"` -> 浏览器 `rtc_*`
 
@@ -113,7 +113,7 @@ Android：
   "turn": true,
   "iceServers": [
     {"urls": ["stun:stun.chat.bilibili.com:3478", "..."]},
-    {"urls": ["turn:203.0.113.10:3478?transport=udp", "turn:203.0.113.10:3478?transport=tcp"],
+    {"urls": ["turn:203.0.113.10:49200?transport=udp", "turn:203.0.113.10:49200?transport=tcp"],
      "username": "1760000000:...", "credential": "..."}
   ]
 }
@@ -128,16 +128,16 @@ TURN 关键配置（服务端）：
 | --- | --- | --- |
 | `RTC_ENABLED` | `true` | WebRTC 全局开关；`false` 时信令拒绝、ICE 不下发、TURN 不启动不监听（compose 端口映射保留但无监听），实时画面走 WS 中继，客户端经握手 cfg 自动感知 |
 | `TURN_ENABLED` | `true` | 开关内嵌 TURN（仅 `RTC_ENABLED=true` 时生效） |
-| `TURN_PORT` | `3478` | UDP/TCP 共用端口，需要在防火墙/路由器放行 |
+| `TURN_PORT` | `49200` | UDP/TCP 共用端口，需要在防火墙/路由器放行 |
 | `TURN_PUBLIC_IP` | 空 | **必填才会启用**；填服务器公网 IPv4、IPv6 或域名。域名同时有 A/AAAA 时会同时启动双栈，`turn:` URL 保留域名 |
 | `TURN_SECRET` | 随机 | TURN REST 共享密钥；多实例部署时固定同一个值 |
 | `TURN_CRED_TTL` | `1h` | 临时凭据有效期 |
-| `TURN_MIN_PORT` / `TURN_MAX_PORT` | `49160` / `49200` | TURN relay 端口范围，必须与 Docker/路由器映射一致 |
+| `TURN_MIN_PORT` / `TURN_MAX_PORT` | `49160` / `49199` | TURN relay 端口范围，必须与 Docker/路由器映射一致 |
 
 TURN 使用 `turn.GenerateLongTermCredentials` 生成 `timestamp:user` 形式的临时用户名和 HMAC 密码；
 服务端用 `turn.LongTermTURNRESTAuthHandler` 校验，长期密钥不会下发到浏览器。
 
-Docker/防火墙需要同时放行 `3478/udp`、`3478/tcp`，以及 relay 端口范围 `49160-49200/udp`、`49160-49200/tcp`。IPv4 和 IPv6 都要放行；IPv6 地址在 `turn:` URL 里写成 `turn:[2001:db8::10]:3478`。
+Docker/防火墙需要同时放行 `49200/udp`、`49200/tcp`，以及 relay 端口范围 `49160-49199/udp`、`49160-49199/tcp`。IPv4 和 IPv6 都要放行；IPv6 地址在 `turn:` URL 里写成 `turn:[2001:db8::10]:49200`。
 
 bridge 部署 TURN 端口与 23676 同在单 `docker-compose.yml` 发布（`docker compose up -d`，群晖 Container Manager 项目只选这一个文件）；`RTC_ENABLED=false` 时容器内不监听 TURN，端口映射保留但无监听。Docker 默认 bridge 只发布 IPv4。IPv6 推荐 `network_mode: host`（见 `docker-compose.ipv6.yml`）；如果坚持 bridge，需要在 daemon 开启 `ipv6`/`ip6tables`、网络启用 `enable_ipv6`，并把同样的端口以 `[::]` 形式发布，否则域名有 AAAA 也连不上。
 如果服务器在路由器/群晖后面，把路由器 WAN IPv4/IPv6 或 DDNS 域名填到 `TURN_PUBLIC_IP`，并做同样三组端口映射；否则 TURN 返回的 relay 地址不可达。填域名时服务端每 1 分钟重新解析一次，IP 变化后新 allocation 使用新地址；已经建立的 relay 连接会断开，客户端通过 ICE restart/重连恢复。
@@ -150,8 +150,8 @@ relay 端口范围固定而不是随机，就是为了让这层端口映射可�
 服务端启动时固定输出：
 
 ```text
-[RTC] 启动检查：信令=WSS（网页与设备 /agent 复用 :23676）；TURN_ENABLED=true TURN_PUBLIC_IP="..." TURN_PORT=3478 relay=49160-49200
-[RTC] TURN 监听已建立：udp/tcp :3478，公网 relay ...，relay 端口 49160-49200
+[RTC] 启动检查：信令=WSS（网页与设备 /agent 复用 :23676）；TURN_ENABLED=true TURN_PUBLIC_IP="..." TURN_PORT=49200 relay=49160-49199
+[RTC] TURN 监听已建立：udp/tcp :49200，公网 relay ...，relay 端口 49160-49199
 [RTC] TURN 自检通过：IPv4 relay=...
 [RTC] TURN 自检通过：临时凭据认证、UDP relay 分配均正常；公网端口映射/防火墙仍需从外网验证
 ```

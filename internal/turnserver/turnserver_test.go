@@ -14,7 +14,7 @@ import (
 )
 
 func TestICEConfigDisabled(t *testing.T) {
-	s, err := New(Config{Enabled: false, PublicIP: "127.0.0.1", Port: 3478})
+	s, err := New(Config{Enabled: false, PublicIP: "127.0.0.1", Port: 49200})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestResolvePublicIPv4AndIPv6(t *testing.T) {
 }
 
 func TestRelayGeneratorRefreshesDomain(t *testing.T) {
-	g := newRelayGenerator("turn.example.test", net.ParseIP("192.0.2.10"), 4, 49160, 49200)
+	g := newRelayGenerator("turn.example.test", net.ParseIP("192.0.2.10"), 4, 49160, 49199)
 	g.ttl = 0
 	calls := 0
 	g.resolve = func(string, int) (net.IP, error) {
@@ -257,7 +257,7 @@ func TestTURNIpv6ListenerAndRelay(t *testing.T) {
 
 	// Pion 的 turn.Client 目前把 STUN/TURN 地址硬编码成 udp4，不能用来测 IPv6；
 	// 这里直接验证 IPv6 relay 生成器能绑定 udp6 并返回 ::1 的 relay 地址。
-	relay := newRelayGenerator("::1", net.ParseIP("::1"), 6, 49160, 49200)
+	relay := newRelayGenerator("::1", net.ParseIP("::1"), 6, 49160, 49199)
 	gen, err := relay.current()
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +275,7 @@ func TestTURNIpv6ListenerAndRelay(t *testing.T) {
 
 // DDNS 换 IP 后自检要绕过 1 分钟缓存立即重解析，否则健康日志停在旧 relay IP。
 func TestRelayGeneratorForceRefreshBypassesTTL(t *testing.T) {
-	g := newRelayGenerator("turn.example.test", net.ParseIP("192.0.2.10"), 4, 49160, 49200)
+	g := newRelayGenerator("turn.example.test", net.ParseIP("192.0.2.10"), 4, 49160, 49199)
 	calls := 0
 	g.resolve = func(string, int) (net.IP, error) {
 		calls++

@@ -15,7 +15,7 @@ import (
 
 // RTC 全局关闭：ICE 配置不下发（503），健康检查明说 disabled 而非报错/仅 STUN。
 func TestRTCDisabled(t *testing.T) {
-	s := &Server{Cfg: &config.Config{RTCEnabled: false, PipelineWebRTC: true, TURNPort: 3478}}
+	s := &Server{Cfg: &config.Config{RTCEnabled: false, PipelineWebRTC: true, TURNPort: 49200}}
 
 	rec := httptest.NewRecorder()
 	s.handleRTCConfig(rec, httptest.NewRequest(http.MethodGet, "/api/rtc/config", nil), nil)
@@ -43,7 +43,7 @@ func TestRTCDisabled(t *testing.T) {
 
 // RTC 开启但无 TURN：健康检查仍是 stun_only，rtcEnabled=true。
 func TestRTCEnabledStunOnly(t *testing.T) {
-	s := &Server{Cfg: &config.Config{RTCEnabled: true, PipelineWebRTC: true, TURNPort: 3478}}
+	s := &Server{Cfg: &config.Config{RTCEnabled: true, PipelineWebRTC: true, TURNPort: 49200}}
 	rec := httptest.NewRecorder()
 	s.handleRTCHealth(rec, httptest.NewRequest(http.MethodGet, "/api/rtc/health", nil), nil)
 	var h map[string]any
@@ -81,7 +81,7 @@ func TestStateRTCDisabledOffline(t *testing.T) {
 	}
 	s := &Server{
 		St: st, H: hub.New(), Auth: auth.NewManager(time.Hour),
-		Cfg: &config.Config{RTCEnabled: false, PipelineWebRTC: true, TURNPort: 3478},
+		Cfg: &config.Config{RTCEnabled: false, PipelineWebRTC: true, TURNPort: 49200},
 	}
 	rec := httptest.NewRecorder()
 	s.handleState(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil), &auth.Session{TenantID: "t1", Role: "owner"})
