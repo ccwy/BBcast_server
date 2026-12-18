@@ -31,8 +31,10 @@ object CameraStream {
     fun startPreview(ctx: Context, c: AgentClient, fps: Int, facing: String = "back"): Boolean {
         // 权限校验统一在门面做（含拉起客户端授权），两个引擎内部不再重复等待
         Camera1Stream.ensureCameraAllowed(ctx)
-        // 授权可能刚授予：刷新前台服务类型带上 camera，否则 Android 11+ 后台相机被拦
-        AgentService.refreshForegroundTypes(ctx)
+        // 授权可能刚授予：刷新前台服务类型带上 camera，否则 Android 11+ 后台相机被拦。
+        // 显式开相机强制重试一次（后台升级降级后资格可能已恢复），
+        // 日常 onStartCommand 则不反复重试刷报错。
+        AgentService.refreshForegroundTypes(ctx, forceRetry = true)
         if (isRecording()) throw IllegalStateException("正在录像，请先停止录像")
         val now = SystemClock.elapsedRealtime()
         if (now >= camera2BrokenUntil) {
