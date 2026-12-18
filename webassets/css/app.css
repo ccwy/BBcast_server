@@ -659,3 +659,14 @@ html.bb-theme-switching *,html.bb-theme-switching *::before,html.bb-theme-switch
 .bb-file-name{max-width:200px}
 
 @media (min-width:992px){#installMsgBar{flex-direction:row!important;flex-wrap:nowrap;overflow:hidden}#installMsgBar>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+
+/* 禁用按钮悬停：红色禁用图标光标。Bootstrap 对 .btn:disabled 等设 pointer-events:none，
+   光标根本出不来，故恢复 auto（原生 disabled 仍不触发点击）；仅 class 禁用的链接保持
+   none 防误点（项目内无此用法）。SVG 白底红圈斜杠，深浅主题都看得清。 */
+:root{--bb-cursor-disabled:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Ccircle cx='14' cy='14' r='11' fill='white' fill-opacity='0.9' stroke='%23e03131' stroke-width='3'/%3E%3Cline x1='6.2' y1='6.2' x2='21.8' y2='21.8' stroke='%23e03131' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E") 14 14,not-allowed}
+button:disabled,input[type="button"]:disabled,input[type="submit"]:disabled,input[type="reset"]:disabled,
+.btn:disabled,.btn.disabled,fieldset:disabled .btn,.btn-close:disabled,.dropdown-item:disabled,
+.nav-link:disabled,.map-locate-btn:disabled,.form-check-input:disabled,
+.dev-switch-ctl .form-check-input:disabled,.btn-check:disabled+.btn{
+  cursor:var(--bb-cursor-disabled);pointer-events:auto}
+a.btn.disabled,a.nav-link.disabled,fieldset:disabled a.btn{pointer-events:none}
