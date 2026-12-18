@@ -40,12 +40,12 @@ body { background: var(--bb-bg); overflow-x: clip; }
 /* 顶部工具条：桌面一行铺开；手机端设备选择留在首行，账号/语言/退出收进“⋯”菜单 */
 .navbar > .bb-nav-top { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; position: relative; }
 .bb-nav-device { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
-.bb-nav-device select { width: auto; max-width: 280px; min-width: 0; height: 32px; text-overflow: ellipsis; }
-.bb-nav-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
-/* 右上角按钮统一固定尺寸：不随文字长度（账号名/EN/emoji）变化，移动端菜单里也不拉伸变大 */
+.bb-nav-device select { width: auto; max-width: 280px; min-width: 0; height: 26px; padding-top: 2px; padding-bottom: 2px; font-size: 12px; text-overflow: ellipsis; }
+.bb-nav-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+/* 右上角按钮统一固定小尺寸：不随文字长度（账号名/EN/emoji）变化，移动端菜单里也不拉伸变大 */
 .bb-nav-actions .btn {
-  box-sizing: border-box; flex: 0 0 64px; width: 64px; min-width: 64px; height: 32px;
-  padding: 0 6px; font-size: 13px; line-height: 1;
+  box-sizing: border-box; flex: 0 0 52px; width: 52px; min-width: 52px; height: 26px;
+  padding: 0 2px; font-size: 12px; line-height: 1;
   display: inline-flex; align-items: center; justify-content: center;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   -webkit-text-size-adjust: 100%;
@@ -68,13 +68,13 @@ body { background: var(--bb-bg); overflow-x: clip; }
   .bb-nav-device select { width: 100%; max-width: 190px; font-size: 12px; padding-top: .15rem; padding-bottom: .15rem; }
   .bb-nav-actions {
     display: none; position: absolute; right: 0; top: calc(100% + 4px); z-index: 1060;
-    padding: 8px; flex-direction: column; align-items: center; gap: 6px;
+    padding: 6px; flex-direction: column; align-items: center; gap: 4px;
     background: var(--bb-surface); border: 1px solid var(--bb-border); border-radius: 10px;
     box-shadow: 0 8px 24px var(--bb-shadow);
   }
   .bb-nav-actions.show { display: flex; }
-  /* 移动端菜单内保持与大屏相同的 64x32，不拉满变大 */
-  .bb-nav-more { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; width: 40px; min-width: 40px; height: 32px; padding: 0; font-size: 16px; line-height: 1; -webkit-text-size-adjust: 100%; }
+  /* 移动端菜单内保持与大屏相同的 52x26，不拉满变大 */
+  .bb-nav-more { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; width: 32px; min-width: 32px; height: 26px; padding: 0; font-size: 14px; line-height: 1; -webkit-text-size-adjust: 100%; }
   .navbar .bb-crumb { padding: 2px 8px 3px; font-size: 11px; }
   .navbar .nav-tabs { margin-bottom: .45rem !important; }
   .navbar .nav-tabs .nav-link { padding: .32rem .55rem; font-size: 13px; }
