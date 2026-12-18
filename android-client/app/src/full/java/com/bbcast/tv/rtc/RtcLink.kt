@@ -196,7 +196,6 @@ class RtcLink(
     fun handleOffer(sdp: String) {
         if (closed.get()) return
         try {
-            Diag.log("[WebRTC] 已设置远端描述 setRemoteDescription(offer)")
             peer.setRemoteDescription(object : SimpleSdp() {
                 override fun onSetSuccess() {
                     try {
@@ -213,7 +212,6 @@ class RtcLink(
                                     peer.setLocalDescription(object : SimpleSdp() {
                                         override fun onSetSuccess() {
                                             signal(JSONObject().put("type", "rtc_answer").put("sdp", description.description))
-                                            Diag.log("[WebRTC] answer 已发送")
                                         }
                                     }, description)
                                 } catch (t: Throwable) {

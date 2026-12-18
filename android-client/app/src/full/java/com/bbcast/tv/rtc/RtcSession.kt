@@ -80,10 +80,7 @@ object RtcSession {
         val ep = epoch
         signalHandler.post {
             // 入队后 detach/close 过（RTC 关闭）：排队信令直接丢弃，不建链
-            if (ep != epoch || synchronized(lock) { client } == null) {
-                Diag.log("[WebRTC] 丢弃过期信令 type=${copy.optString("type")}（RTC 已关闭/断开）")
-                return@post
-            }
+            if (ep != epoch || synchronized(lock) { client } == null) return@post
             handleSignal(copy)
         }
     }
@@ -101,7 +98,7 @@ object RtcSession {
                     current?.addIce(data)
                 }
                 "cancel" -> closeInternal()
-                else -> Diag.log("[WebRTC] 忽略未知信令 type=${data.optString("type")}")
+                else -> Unit // 未知信令忽略，不记日志
             }
         } catch (t: Throwable) {
             fail(data.optInt("rtcId", -1), "信令处理", t)
@@ -114,10 +111,8 @@ object RtcSession {
         val token = data.optString("rtcToken")
         if (id < 0 || sdp.isEmpty() || token.isEmpty()) {
             Log.w(TAG, "invalid rtc offer id=$id sdp=${sdp.length} token=${token.length}")
-            Diag.log("[WebRTC] 忽略无效 offer id=$id sdp=${sdp.length} token=${token.length}")
             return
         }
-        Diag.log("[WebRTC] 收到 offer id=$id sdp=${sdp.length} token=${token.length}")
 
         var old: RtcLink? = null
         var created: RtcLink? = null
@@ -130,7 +125,6 @@ object RtcSession {
                 ready = false
                 videoRoute = false
                 val t = transport ?: throw IllegalStateException("RTC 传输未初始化")
-                Diag.log("[WebRTC] 初始化 PeerConnectionFactory id=$id")
                 created = t.newLink(
                     iceServers = parseIceServers(data),
                     signal = { msg -> sendSignal(id, msg) },
@@ -159,7 +153,6 @@ object RtcSession {
                     },
                 )
                 link = created
-                Diag.log("[WebRTC] PeerConnection 创建成功 id=$id")
             }
         } catch (t: Throwable) {
             runCatching { created?.close() }
@@ -180,7 +173,6 @@ object RtcSession {
         }
         try {
             created?.handleOffer(sdp)
-            Diag.log("[WebRTC] offer 已交给 PeerConnection id=$id")
         } catch (t: Throwable) {
             fail(id, "应用 offer", t)
         }
@@ -207,9 +199,6 @@ object RtcSession {
         val short = "${t.javaClass.simpleName}: ${t.message ?: ""}"
         Diag.log("[WebRTC] $phase 失败：$short")
         Log.e(TAG, phase, t)
-        runCatching {
-            Diag.log("[WebRTC] 失败堆栈：\n" + Log.getStackTraceString(t).take(4000))
-        }
         val dead: RtcLink?
         synchronized(lock) {
             dead = if (id < 0 || id == currentId) link else null

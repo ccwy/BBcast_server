@@ -31,7 +31,6 @@ object TouchStream {
     private var lastX = 0.0
     private var lastY = 0.0
     private var maxDisp = 0.0
-    private var moveCount = 0
     private var sessionGen = 0
     private var appCtx: Context? = null
     private var pendingMove: Pair<Double, Double>? = null
@@ -76,7 +75,6 @@ object TouchStream {
         }
         downAt = System.currentTimeMillis()
         startX = nx; startY = ny; lastX = nx; lastY = ny; maxDisp = 0.0
-        moveCount = 0
         sessionGen++
         appCtx = ctx.applicationContext
         pendingMove = null
@@ -105,7 +103,6 @@ object TouchStream {
     private fun move(ctx: Context, nx: Double, ny: Double): Boolean {
         val m = mode ?: return false
         lastX = nx; lastY = ny
-        moveCount++
         maxDisp = maxOf(maxDisp, hypot(nx - startX, ny - startY))
         return try {
             when (m) {
@@ -156,21 +153,12 @@ object TouchStream {
         }, delayMs.coerceAtLeast(1), TimeUnit.MILLISECONDS)
     }
 
-    /** 会话结束一行诊断：定层用（moves=0 前端没发 move；moves>0 看 mode 通道）。 */
-    private fun logSessionEnd(m: Mode, action: String) {
-        Diag.log(
-            "[触控] 流式$action mode=$m moves=$moveCount " +
-                "maxDisp=${(maxDisp * 100).toInt()}% dur=${System.currentTimeMillis() - downAt}ms",
-        )
-    }
-
     private fun up(ctx: Context, nx: Double, ny: Double): Boolean {
         val m = mode ?: return false
         mode = null
         sessionGen++
         pendingMove = null
         lastX = nx; lastY = ny
-        logSessionEnd(m, "抬起")
         return try {
             when (m) {
                 Mode.ADB_STREAM -> {
@@ -210,7 +198,6 @@ object TouchStream {
         sessionGen++
         pendingMove = null
         lastX = nx; lastY = ny
-        logSessionEnd(m, "取消")
         return try {
             when (m) {
                 Mode.ADB_STREAM -> {
