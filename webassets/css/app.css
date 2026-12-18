@@ -660,13 +660,17 @@ html.bb-theme-switching *,html.bb-theme-switching *::before,html.bb-theme-switch
 
 @media (min-width:992px){#installMsgBar{flex-direction:row!important;flex-wrap:nowrap;overflow:hidden}#installMsgBar>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 
-/* 禁用按钮悬停：红色禁用图标光标。Bootstrap 对 .btn:disabled 等设 pointer-events:none，
-   光标根本出不来，故恢复 auto（原生 disabled 仍不触发点击）；仅 class 禁用的链接保持
-   none 防误点（项目内无此用法）。SVG 白底红圈斜杠，深浅主题都看得清。 */
-:root{--bb-cursor-disabled:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Ccircle cx='14' cy='14' r='11' fill='white' fill-opacity='0.9' stroke='%23e03131' stroke-width='3'/%3E%3Cline x1='6.2' y1='6.2' x2='21.8' y2='21.8' stroke='%23e03131' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E") 14 14,not-allowed}
-button:disabled,input[type="button"]:disabled,input[type="submit"]:disabled,input[type="reset"]:disabled,
-.btn:disabled,.btn.disabled,fieldset:disabled .btn,.btn-close:disabled,.dropdown-item:disabled,
-.nav-link:disabled,.map-locate-btn:disabled,.form-check-input:disabled,
-.dev-switch-ctl .form-check-input:disabled,.btn-check:disabled+.btn{
+/* 禁用控件悬停：红色禁用图标光标（18px）。Bootstrap 对 .btn:disabled 等设
+   pointer-events:none，光标根本出不来，故恢复 auto（原生 disabled 仍不触发点击）；
+   仅 class 禁用的链接保持 none 防误点（项目内无此用法）。SVG 白底红圈斜杠，
+   深浅主题都看得清。开关点击后请求期间会被临时 disabled，指针还停在上面，
+   禁用光标会闪一下：nav.js 点击时给开关打 bb-switch-busy-cursor，1.5 秒内
+   临时禁用仍显示 pointer；真禁用（离线/无权限等）未点击仍显示禁用光标。 */
+:root{--bb-cursor-disabled:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 28 28'%3E%3Ccircle cx='14' cy='14' r='11' fill='white' fill-opacity='0.9' stroke='%23e03131' stroke-width='3.5'/%3E%3Cline x1='6.2' y1='6.2' x2='21.8' y2='21.8' stroke='%23e03131' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E") 9 9,not-allowed}
+button:disabled,.btn:disabled,.btn.disabled,fieldset:disabled .btn,.btn-close:disabled,
+.dropdown-item:disabled,.nav-link:disabled,.map-locate-btn:disabled,.form-check-input:disabled,
+.dev-switch-ctl .form-check-input:disabled,.btn-check:disabled+.btn,
+select:disabled,textarea:disabled,input:disabled{
   cursor:var(--bb-cursor-disabled);pointer-events:auto}
+html.bb-switch-busy-cursor .form-check-input:disabled{cursor:pointer}
 a.btn.disabled,a.nav-link.disabled,fieldset:disabled a.btn{pointer-events:none}

@@ -2,8 +2,8 @@
 /* 主题变量：深色为原配色，浅色逐项对应，避免浅底近白字 */
 :root,[data-bs-theme="dark"]{color-scheme:dark;--bb-bg:#0d0d0f;--bb-bg-setup:radial-gradient(1200px 600px at 50% -10%,#13233a 0%,#0b0b0d 55%);--bb-card:#1e293b;--bb-card-setup:#1c1c1e;--bb-text:#e2e8f0;--bb-text-strong:#f5f5f7;--bb-sub:#94a3b8;--bb-muted:#8e8e93;--bb-label:#cbd5e1;--bb-input-bg:#0f172a;--bb-input-bg-setup:#2c2c2e;--bb-border:#334155;--bb-border-setup:#3a3a3c;--bb-btn-soft:#334155;--bb-err:#fca5a5;--bb-ok:#32d74b;--bb-shadow:rgba(0,0,0,.45);--bb-step:#3a3a3c;--bb-tips:#6e6e73}
 [data-bs-theme="light"]{color-scheme:light;--bb-bg:#dfe3e9;--bb-bg-setup:radial-gradient(1200px 600px at 50% -10%,#93c5fd 0%,#dfe3e9 55%);--bb-card:#ffffff;--bb-card-setup:#ffffff;--bb-text:#111113;--bb-text-strong:#000000;--bb-sub:#2c2c2e;--bb-muted:#2c2c2e;--bb-label:#111113;--bb-input-bg:#ffffff;--bb-input-bg-setup:#ffffff;--bb-border:#636366;--bb-border-setup:#636366;--bb-btn-soft:#e9ecef;--bb-err:#991b1b;--bb-ok:#14532d;--bb-shadow:rgba(0,0,0,.3);--bb-step:#8e8e93;--bb-tips:#2c2c2e}
-/* 禁用按钮悬停：红色禁用图标光标（同 app.css） */
-:root{--bb-cursor-disabled:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Ccircle cx='14' cy='14' r='11' fill='white' fill-opacity='0.9' stroke='%23e03131' stroke-width='3'/%3E%3Cline x1='6.2' y1='6.2' x2='21.8' y2='21.8' stroke='%23e03131' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E") 14 14,not-allowed}
+/* 禁用控件悬停：红色禁用图标光标 18px（同 app.css） */
+:root{--bb-cursor-disabled:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 28 28'%3E%3Ccircle cx='14' cy='14' r='11' fill='white' fill-opacity='0.9' stroke='%23e03131' stroke-width='3.5'/%3E%3Cline x1='6.2' y1='6.2' x2='21.8' y2='21.8' stroke='%23e03131' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E") 9 9,not-allowed}
 * { box-sizing: border-box; }
 
 body {
@@ -92,6 +92,7 @@ body.setup button {
 body.setup button:hover { opacity: .9; }
 button:disabled { opacity: .72; cursor: var(--bb-cursor-disabled); }
 body.setup button:disabled { opacity: .72; cursor: var(--bb-cursor-disabled); }
+input:disabled, select:disabled, textarea:disabled { cursor: var(--bb-cursor-disabled); }
 
 /* 语言/主题按钮：固定在卡片右上角，不占文档流；两按钮同宽高
    （emoji 字形高与 auto 角标会撑大主题按钮，故定宽高+flex 居中） */

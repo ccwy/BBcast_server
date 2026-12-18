@@ -9,6 +9,20 @@ import { mountDiagFloat } from './diagFloat.js';
 
 export function mountNav() {
   mountTheme();
+  // 开关点击后请求期间临时 disabled，指针还停在上面会闪现禁用光标：
+  // 点击时打标记，1.5 秒内临时禁用仍显示 pointer（app.css）；真禁用未点击不受影响。
+  document.addEventListener('pointerdown', e => {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const el = t.closest('.form-switch .form-check-input, input[role="switch"]') ||
+      t.closest('label')?.querySelector('.form-check-input[role="switch"]');
+    if (!el || el.disabled) return;
+    // 标记打在根元素：部分开关点击后立即重渲染换新节点，标记打在开关本身会丢。
+    const root = document.documentElement;
+    root.classList.add('bb-switch-busy-cursor');
+    clearTimeout(root._bbSwitchCursorTimer);
+    root._bbSwitchCursorTimer = setTimeout(() => root.classList.remove('bb-switch-busy-cursor'), 1500);
+  }, true);
   const langBtn = document.getElementById('langBtn');
   if (langBtn) langBtn.onclick = toggleLang;
   const accountBtn = document.getElementById('accountBtn');
