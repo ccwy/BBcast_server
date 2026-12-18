@@ -31,6 +31,29 @@ type pendingTask struct {
 	Desired    *bool  `json:"desired,omitempty"`
 	Actual     *bool  `json:"actual,omitempty"`
 	Time       int64  `json:"time,omitempty"` // UnixMilli
+	// Source 发起页面标识（notify/install/devices/serveraddr/cert），
+	// 前端拼 tab_<source> 显示页面名。任务种类与发起页面一一对应，
+	// 由 taskSource 按 kind 派生，不另存。
+	Source string `json:"source,omitempty"`
+}
+
+// taskSource 任务种类 → 发起页面：通知页发通知、安装页下发安装、
+// 设备管理页改名/自启/看门狗/诊断入口、服务器地址页显隐与改址、
+// 证书页证书显隐与更换。
+func taskSource(kind string) string {
+	switch kind {
+	case "notify":
+		return "notify"
+	case "push":
+		return "install"
+	case "name_pending", "autostart_pending", "watchdogs_pending", "diag_entry":
+		return "devices"
+	case "addr_input", "server_addr":
+		return "serveraddr"
+	case "cert_pick", "cert_pending", "cert_stale":
+		return "cert"
+	}
+	return ""
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -64,6 +87,7 @@ func (s *Server) collectTasks(sess *auth.Session) []pendingTask {
 			t.DeviceName = d.Name
 			t.Online = s.H.IsOnline(d.ID)
 		}
+		t.Source = taskSource(t.Kind)
 		if t.Kind != "cert_stale" {
 			t.Cancellable = true
 		} else {

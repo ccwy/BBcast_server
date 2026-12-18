@@ -173,7 +173,7 @@ export async function openTasksModal() {
       list.className = 'bb-tasks-list';
       const headRow = document.createElement('div');
       headRow.className = 'bb-tasks-row bb-tasks-head small text-secondary';
-      for (const key of ['tasks_col_kind', 'tasks_col_task', 'tasks_col_time', 'tasks_col_action']) {
+      for (const key of ['tasks_col_kind', 'tasks_col_task', 'tasks_col_source', 'tasks_col_time', 'tasks_col_action']) {
         const c = document.createElement('span');
         c.textContent = t(key);
         headRow.appendChild(c);
@@ -187,11 +187,14 @@ export async function openTasksModal() {
         badge.textContent = t('tasks_kind_' + task.kind) || task.kind;
         const text = document.createElement('span');
         text.textContent = taskText(task);
+        const source = document.createElement('span');
+        source.className = 'bb-tasks-source text-secondary';
+        source.textContent = task.source ? t('tab_' + task.source) : '—';
         const time = document.createElement('span');
         time.className = 'bb-tasks-time text-secondary';
         time.textContent = fmtTime(task.time) || '—';
         if (task.time) time.title = new Date(task.time).toLocaleString();
-        row.append(badge, text, time);
+        row.append(badge, text, source, time);
         if (task.cancellable) {
           const btn = document.createElement('button');
           btn.type = 'button';

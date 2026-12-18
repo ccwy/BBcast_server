@@ -87,6 +87,21 @@ func TestHandleTasksAggregates(t *testing.T) {
 			t.Fatalf("任务 %s 缺时间列时刻: %+v", kind, task)
 		}
 	}
+	wantSource := map[string]string{
+		"notify": "notify", "push": "install",
+		"name_pending": "devices", "autostart_pending": "devices",
+		"watchdogs_pending": "devices", "diag_entry": "devices",
+		"addr_input": "serveraddr", "server_addr": "serveraddr",
+		"cert_pick": "cert",
+	}
+	for kind, want := range wantSource {
+		if kinds[kind].Source != want {
+			t.Fatalf("任务 %s 来源页面应 %s，实际 %+v", kind, want, kinds[kind])
+		}
+	}
+	if taskSource("cert_pending") != "cert" || taskSource("cert_stale") != "cert" {
+		t.Fatal("证书类任务来源页面应 cert")
+	}
 	if kinds["notify"].Detail != "待发" || kinds["push"].Status != store.PushWaiting {
 		t.Fatalf("通知/推送详情不对: %+v %+v", kinds["notify"], kinds["push"])
 	}

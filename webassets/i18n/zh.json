@@ -945,6 +945,7 @@
   "tasks_title": "待完成任务",
   "tasks_col_kind": "类型",
   "tasks_col_task": "任务",
+  "tasks_col_source": "来源页面",
   "tasks_col_time": "时间",
   "tasks_col_action": "操作",
   "tasks_loading": "读取中…",

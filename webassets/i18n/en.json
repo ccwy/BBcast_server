@@ -945,6 +945,7 @@
   "tasks_title": "Pending tasks",
   "tasks_col_kind": "Kind",
   "tasks_col_task": "Task",
+  "tasks_col_source": "Source page",
   "tasks_col_time": "Time",
   "tasks_col_action": "Action",
   "tasks_loading": "Loading…",
