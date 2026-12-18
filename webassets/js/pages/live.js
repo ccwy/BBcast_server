@@ -6,7 +6,7 @@ import { api, logout } from '../core/auth.js';
 import { friendlyError } from '../core/remote.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket, onWake } from '../features/ws.js';
-import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo, liveDecodeSupported, usingMseDecode } from '../features/screen.js';
+import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo, liveDecodeSupported, usingMseDecode, usingHlsDecode } from '../features/screen.js';
 import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
@@ -82,6 +82,9 @@ const ctx = {
     if (op === 'keyframe' && rtc && rtc.isReady()) { rtc.sendControl({ type: 'keyframe' }); return; }
     ctx.send(JSON.stringify({ type: 'screen', op, viewerId }));
   },
+  // HLS 通道（Safari/iOS <16.4）：播放器轮询观看状态与目标设备
+  hlsActive: () => state.livePlaying && !state.shotMode,
+  hlsDeviceId: () => playingDeviceId || currentDeviceId(),
   setTransport,
   setTransportPath: detail => {
     state.transportPath = detail || '';
@@ -125,6 +128,11 @@ const detailText = d => {
   return t(d.k, ...d.a.map(x => (x && typeof x === 'object' && x.k) ? t(x.k, ...(x.a || [])) : (x && typeof x === 'object' && x.reason) ? friendlyError(x.reason) : x));
 };
 function setTransport(kind, detail) {
+  // HLS 通道实际走服务端分片：徽标如实标 HLS，不冒充 WS 中继。
+  if (usingHlsDecode() && kind === 'ws' && !state.shotMode) {
+    kind = 'hls';
+    detail = D('xport_detail_hls');
+  }
   const beforeKind = state.transport;
   const beforeDetail = state.transportDetail;
   state.transport = kind;
@@ -138,6 +146,7 @@ function setTransport(kind, detail) {
     const map = {
       idle: ['text-bg-secondary', t('xport_idle')],
       ws: ['text-bg-primary', t('xport_ws')],
+      hls: ['text-bg-info', t('xport_hls')],
       rtc: ['text-bg-success', t('xport_rtc')],
       failed: ['text-bg-danger', t('xport_failed')],
     };
@@ -154,7 +163,9 @@ function setTransport(kind, detail) {
 }
 
 // 设备 RTC 单会话：多浏览器共享时强制 WS 分发，否则视频只进一个浏览器的 DataChannel。
-function rtcWanted() { return transportMode !== 'ws' && sharedLiveBrowsers <= 1; }
+// HLS 通道不协商 RTC：设备路由必须留在 WS，帧才进服务端封装；
+// 单人协商 RTC 会把路由切走、HLS 断粮。
+function rtcWanted() { return !usingHlsDecode() && transportMode !== 'ws' && sharedLiveBrowsers <= 1; }
 function sharedWs() { return sharedLiveBrowsers > 1; }
 
 // 立即切 WS 分发：先经 RTC ctl 告诉设备 video_route=ws 再关 PC（顺序反了
@@ -199,6 +210,9 @@ function renderTransportGate() {
   const known = transportGateKnown();
   if (sel) {
     for (const opt of sel.options) opt.disabled = opt.value !== 'ws' && (wsOnly || !known);
+    // HLS 通道传输策略无意义（固定服务端分片）：整下拉禁用并说明。
+    sel.disabled = usingHlsDecode();
+    sel.title = usingHlsDecode() ? t('xport_detail_hls') : '';
   }
   const effective = wsOnly ? 'ws' : userTransportMode;
   const changed = effective !== transportMode;
@@ -226,6 +240,7 @@ function applyTransportMode() {
     setTransport('ws', D('xport_detail_shot_ws'));
     return;
   }
+  if (usingHlsDecode()) { switchToWs(); return; } // HLS 固定服务端分片，不协商 RTC
   if (transportMode === 'ws' || sharedWs()) {
     switchToWs();
     return;
@@ -530,7 +545,7 @@ async function startVirtual() {
   resetScreen();
   rtcWasReady = false;
   window.__waitingFirstFrame = true;
-  setTransport((transportMode === 'ws' || sharedWs()) ? 'ws' : 'idle',
+  setTransport((transportMode === 'ws' || sharedWs() || usingHlsDecode()) ? 'ws' : 'idle',
     D((transportMode === 'ws' || sharedWs()) ? 'xport_detail_manual_ws'
       : transportMode === 'p2p' ? 'xport_detail_p2p_wait_answer'
       : transportMode === 'rtc' ? 'xport_detail_rtc_wait_answer' : 'xport_detail_negotiating'));
@@ -653,14 +668,14 @@ async function startLive() {
   resetScreen();
   rtcWasReady = false;
   window.__waitingFirstFrame = true;
-  setTransport((transportMode === 'ws' || sharedWs()) ? 'ws' : 'idle',
+  setTransport((transportMode === 'ws' || sharedWs() || usingHlsDecode()) ? 'ws' : 'idle',
     D((transportMode === 'ws' || sharedWs()) ? 'xport_detail_manual_ws'
       : transportMode === 'p2p' ? 'xport_detail_p2p_wait_answer'
       : transportMode === 'rtc' ? 'xport_detail_rtc_wait_answer' : 'xport_detail_negotiating'));
   startFpsTimer();
   els.img.hidden = true;
   // 体验：重开时若之前有画面，先显示上一帧并标“连接中”；否则显示占位“连接中”
-  if (window.__hadFrame && !usingMseDecode()) { els.canvas.hidden = false; els.placeholder.hidden = true; }
+  if (window.__hadFrame && !usingMseDecode() && !usingHlsDecode()) { els.canvas.hidden = false; els.placeholder.hidden = true; }
   else { els.placeholder.hidden = false; els.placeholder.textContent = t('live_connecting'); }
   $('#liveInfo').textContent = liveDecodeSupported() ? t('live_connecting') : t('live_unsupported');
   // 先启动采集，拿到设备成功回执后再发 offer；顺序反了会触发设备端 close/start 并发。
@@ -1261,6 +1276,11 @@ rtc = createRtc({
   getIceServers: async () => {
     // caps=ws 或服务端 RTC 关闭：本地直接判 disabled，
     // 不请求 ICE 配置、更不让 rtc.js 回退第三方 STUN 建 PC。
+    if (usingHlsDecode()) {
+      const e = new Error('HLS 通道走服务端分片');
+      e.rtcDisabled = true;
+      throw e;
+    }
     if (sharedWs()) {
       // 多人共享强制 WS：协商在途时第二个浏览器进来也不再建 PC。
       const e = new Error('多人共享走 WS 分发');
@@ -1356,6 +1376,8 @@ window.addEventListener('pagehide', () => beaconCaptureLeave());
 
 ws = createSocket({
   page: 'live',
+  // HLS 通道声明 hls=1：服务端不再向本连接分发 WS 视频帧省带宽。
+  query: usingHlsDecode() ? 'hls=1' : '',
   onOpen(c) {
     state.online = true;
     renderStatus();

@@ -36,6 +36,11 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 	case "live", "install", "location", "camera", "recordings":
 		b.Page = r.URL.Query().Get("page")
 	}
+	// 低版本浏览器走 HLS 播放（前端版本分流声明 hls=1）：WS 不再
+	// 分发视频帧给它，免双份带宽；状态/音频/看屏 JPEG 照常。
+	if b.Page == "live" && r.URL.Query().Get("hls") == "1" {
+		b.NoVideo = true
+	}
 	// 无设备时不订阅推送（hub 亦拒绝空设备订阅），避免收到全部设备消息。
 	// live 页延迟到快照补发时原子注册（AddBrowserWithScreenReplay）：
 	// 先注册会让视频帧插队到快照/config 前被前端丢弃，补发旧关键帧

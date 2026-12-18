@@ -1,9 +1,8 @@
 // MSE 回退解码：无 WebCodecs 时把设备 Annex-B H.264 裸帧在浏览器内封装成
 // fMP4（init segment + moof/mdat）喂给 <video> 的 MediaSource 硬解。
-// 适用面（与 WebCodecs 对照）：
-//   - iPadOS 13+ 有经典 MSE（控制台 JS 顶层 await 实际基线 15），15~16.3 靠本路径；
-//   - iPhone 无经典 MSE，ManagedMediaSource 17.1+ 才有、比 WebCodecs 16.4 还高，
-//     本路径降不了 iPhone 版本，iPhone 仍靠 WebCodecs（16.4+）；
+// 适用面（版本分流见 hls.js）：
+//   - Safari/iOS >=16.4 走 WebCodecs，<16.4 只能走服务端 HLS，
+//     本路径不服务 Safari（iPhone 无经典 MSE，MMS 17.1+ 更高）；
 //   - Firefox Android / 旧版桌面浏览器无 WebCodecs 但有 MSE，靠本路径可用。
 // 延迟高于 WebCodecs（攒批 + <video> 缓冲），故只作回退，不替代优先路径。
 

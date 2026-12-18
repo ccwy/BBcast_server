@@ -1,10 +1,10 @@
 // 浏览器 WebSocket：连接、重连、消息分发（文本消息自动 JSON.parse，二进制原样透传）
-function wsURL(page) {
+function wsURL(page, query) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   // 令牌不再放进 URL：WebSocket 握手会带上同源的 HttpOnly 会话 Cookie。
   // page 标识实际使用页面：服务端按页面决定状态上报范围与帧分发，
   // 定位/相机/录音页不消费 state 帧，不触发客户端密集上报。
-  return proto + '//' + location.host + '/ws' + (page ? '?page=' + page : '');
+  return proto + '//' + location.host + '/ws' + (page ? '?page=' + page : '') + (query ? (page ? '&' : '?') + query : '');
 }
 
 // 标签页冻结回前台唤醒：后台标签页会被浏览器冻结（定时器停、WS 可能
@@ -37,7 +37,7 @@ export function onWake(cb) {
   return () => wakeCallbacks.delete(cb);
 }
 
-export function createSocket({ onOpen, onClose, onMessage, autoReconnect = true, page = '' }) {
+export function createSocket({ onOpen, onClose, onMessage, autoReconnect = true, page = '', query = '' }) {
   let stopped = false;
   let reconnectTimer = null;
   let probeTimer = null;
@@ -104,7 +104,7 @@ export function createSocket({ onOpen, onClose, onMessage, autoReconnect = true,
   function connect() {
     if (stopped) return;
     if (conn.sock && conn.sock.readyState <= 1) return;
-    const s = new WebSocket(wsURL(page));
+    const s = new WebSocket(wsURL(page, query));
     conn.sock = s;
     connectingSince = Date.now();
     s.binaryType = 'arraybuffer'; // 二进制媒体帧（视频/音频/相机）以 ArrayBuffer 到达

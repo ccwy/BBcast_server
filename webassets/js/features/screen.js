@@ -1,16 +1,22 @@
-// 截屏帧解析、H.264 解码（WebCodecs 优先，无则 MSE fMP4 回退）、关键帧请求、画面表面切换
+// 截屏帧解析、H.264 解码（按浏览器版本分流：Safari/iOS >=16.4 WebCodecs、
+// <16.4 服务端 HLS、非 Safari 无 WebCodecs 时 MSE 回退，见 hls.js）、关键帧请求、画面表面切换
 import { $ } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { createMsePlayer, mseSupported } from './mse.js';
+import { createHlsPlayer, detectLiveChannel } from './hls.js';
 
 let ctx = null;
 let paint = null;
 const hasWebCodecs = ('VideoDecoder' in window);
 let mse = null;
-// MSE 只作无 WebCodecs 时的回退：iPhone 无经典 MSE（MMS 17.1+ 高于 WebCodecs 16.4），
-// 降的是 iPadOS 15~16.3 / Firefox Android / 旧桌面浏览器，不是 iPhone。
-export function liveDecodeSupported() { return hasWebCodecs || mseSupported(); }
-export function usingMseDecode() { return !hasWebCodecs; }
+let hls = null;
+// 解码通道按浏览器版本分流（hls.js detectLiveChannel）：
+// Safari/iOS >=16.4 WebCodecs 原通道，<16.4 只能 HLS，
+// 非 Safari 无 WebCodecs 时 MSE 回退。
+const liveChannel = detectLiveChannel(hasWebCodecs, mseSupported());
+export function liveDecodeSupported() { return liveChannel !== 'none'; }
+export function usingMseDecode() { return liveChannel === 'mse'; }
+export function usingHlsDecode() { return liveChannel === 'hls'; }
 let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0, vDecoded = 0, vErrors = 0, vCodec = null, vNeedKey = true;
 let burstTimer = null;
 
@@ -106,7 +112,7 @@ function bindStageFit() {
 export function initScreen(c) {
   ctx = c;
   paint = ctx.canvas.getContext('2d');
-  if (!hasWebCodecs && ctx.video && !mse) {
+  if (liveChannel === 'mse' && ctx.video && !mse) {
     mse = createMsePlayer({
       video: ctx.video,
       getFps: () => ctx.state.liveFps,
@@ -127,6 +133,32 @@ export function initScreen(c) {
       },
       onError: () => { $('#liveInfo').textContent = t('live_resync'); },
       onUnsupported: () => { $('#liveInfo').textContent = t('live_unsupported'); },
+    });
+  }
+  if (liveChannel === 'hls' && ctx.video && !hls) {
+    // HLS 播放器轮询观看状态启停（ctx.hlsActive/hlsDeviceId 由
+    // live.js 提供）；帧不经 WS 解码，首帧/帧数由 <video> 回报。
+    hls = createHlsPlayer({
+      video: ctx.video,
+      isActive: () => !!(ctx.hlsActive && ctx.hlsActive()),
+      getDeviceId: () => (ctx.hlsDeviceId ? ctx.hlsDeviceId() : ''),
+      onFirstFrame: (w, h) => {
+        if (w && h) setStageRatio(w, h);
+        ctx.state.liveShown++;
+        window.__hadFrame = true;
+        if (window.__waitingFirstFrame) {
+          window.__waitingFirstFrame = false;
+          const li = document.getElementById('liveInfo');
+          if (li) li.textContent = '';
+        }
+        showMseSurface();
+      },
+      onFrames: delta => {
+        ctx.state.liveFrames += delta;
+        ctx.state.liveShown += delta;
+        if (ctx.state.liveFrames % 20 < delta) $('#liveInfo').textContent = t('live_frames', ctx.state.liveFrames);
+      },
+      onError: () => { $('#liveInfo').textContent = t('live_resync'); },
     });
   }
   bindStageFit();
@@ -220,7 +252,9 @@ export function onConfig(cfg) {
   // 编码配置里带真实输出宽高：虚拟屏/不同分辨率设备在首帧解码前就能把舞台比例摆正，
   // 避免先按上一块屏幕的比例显示、首帧到达后再跳一下。
   if (cfg.width && cfg.height) setStageRatio(cfg.width, cfg.height);
-  if (!hasWebCodecs) {
+  if (liveChannel === 'hls') return; // HLS 由服务端封装，config 不参与解码
+  if (liveChannel === 'none') { $('#liveInfo').textContent = t('live_unsupported'); return; }
+  if (liveChannel === 'mse') {
     // MSE 回退：用 config 的 SPS/PPS 建 fMP4 init；建不了明确报不支持，不假装连接中
     if (!mseSupported(cfg.codec)) { $('#liveInfo').textContent = t('live_unsupported'); return; }
     if (mse) mse.setConfig(cfg); // SPS/PPS 缺失时等关键帧内嵌再建（feed 内处理）
@@ -257,7 +291,8 @@ function noteFrame(source, bytes) {
 
 // 直接把 H.264 Annex-B 字节送进 WebCodecs 解码（二进制路径省去 base64 解码）
 function decodeH264(bytes, key) {
-  if (!hasWebCodecs) { if (mse) mse.feed(bytes, key); return; }
+  if (liveChannel === 'hls') return; // HLS 帧走服务端分片，WS 视频帧不解码
+  if (liveChannel === 'mse') { if (mse) mse.feed(bytes, key); return; }
   if (!vConfigured || !vdec) { requestKeyframe(); return; }
   // 重同步中：上游丢过帧，delta 引用已断裂 → 跳过，等关键帧再恢复
   if (!key && vNeedKey) { requestKeyframe(); return; }
@@ -280,6 +315,7 @@ function decodeH264(bytes, key) {
 
 // 服务端缓冲满丢弃视频帧（参考链断裂）→ 进入重同步：跳过 delta，请求并等待下一个关键帧
 export function onResync() {
+  if (liveChannel === 'hls') return; // HLS 参考链在服务端分片内，与 WS 队列无关
   vNeedKey = true;
   if (mse) mse.noteResync();
   requestKeyframe();
