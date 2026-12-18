@@ -8,11 +8,14 @@ import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, b
 import { onWake } from './ws.js';
 
 
-let provider = localStorage.getItem('bbcast-map-provider') || 'osm';
+const storeGet = k => { try { return localStorage.getItem(k) || ''; } catch (_) { return ''; } };
+const storeSet = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
+const storeDel = k => { try { localStorage.removeItem(k); } catch (_) {} };
+let provider = storeGet('bbcast-map-provider') || 'osm';
 // 高德/百度的 AK 存服务端数据库（/api/settings）；localStorage 只作离线缓存。
 let keyByProvider = {
-  amap: localStorage.getItem('bbcast-map-key-amap') || '',
-  baidu: localStorage.getItem('bbcast-map-key-baidu') || '',
+  amap: storeGet('bbcast-map-key-amap'),
+  baidu: storeGet('bbcast-map-key-baidu'),
 };
 let currentLoc = null;
 let tracks = [];
@@ -205,10 +208,10 @@ async function loadMapSettings() {
   keyByProvider.amap = st['map.key.amap'] || '';
   keyByProvider.baidu = st['map.key.baidu'] || '';
   // 服务端为准：数据库清空后同步清浏览器缓存，避免旧 Key 复活
-  if (!keyByProvider.amap) localStorage.removeItem('bbcast-map-key-amap');
-  if (!keyByProvider.baidu) localStorage.removeItem('bbcast-map-key-baidu');
-  localStorage.removeItem('bbcast-map-key');
-  localStorage.setItem('bbcast-map-provider', provider);
+  if (!keyByProvider.amap) storeDel('bbcast-map-key-amap');
+  if (!keyByProvider.baidu) storeDel('bbcast-map-key-baidu');
+  storeDel('bbcast-map-key');
+  storeSet('bbcast-map-provider', provider);
   buildMap();
   if (!tryInitialFocus()) placeMarker(currentLoc);
   if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
@@ -318,8 +321,8 @@ async function openSettings() {
     }
     if (p === 'amap' || p === 'baidu') keyByProvider[p] = k;
     provider = p;
-    localStorage.setItem('bbcast-map-provider', provider);
-    if (k) localStorage.setItem('bbcast-map-key-' + p, k);
+    storeSet('bbcast-map-provider', provider);
+    if (k) storeSet('bbcast-map-key-' + p, k);
     save.disabled = true;
     const old = save.textContent;
     save.textContent = t('loc_saving');

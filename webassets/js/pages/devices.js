@@ -195,7 +195,7 @@ function openUpgradeDialog(deviceName, apks, cur, appVer) {
       '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:4px">' + esc(deviceName) + ' · ' + esc(t('upgrade_client_version', appVer || '-')) + '</div>' +
       '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:8px">' + esc(t('upgrade_dialog_choose')) + '</div>' +
       '<select id="upgradeApkSelect" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--bb-border-strong);background:var(--bb-input-bg);color:var(--bb-text)">' + opts + '</select>' +
-      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">' +
+      '<div class="bb-inline-actions" style="margin-top:16px">' +
         '<button id="upgradeCancelBtn" class="btn btn-sm btn-outline-secondary" type="button">' + esc(t('upgrade_cancel')) + '</button>' +
         '<button id="upgradeOkBtn" class="btn btn-sm btn-primary" type="button">' + esc(t('upgrade_push_btn')) + '</button>' +
       '</div>';
@@ -276,7 +276,7 @@ async function globalUpgrade() {
     '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:8px">' + esc(t('upgrade_global_choose')) + '</div>' +
     '<select id="globalUpgradeApk" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--bb-border-strong);background:var(--bb-input-bg);color:var(--bb-text)">' + opts + '</select>' +
     '<div class="table-responsive mt-2"><table class="table table-sm align-middle mb-0"><tbody>' + rows + '</tbody></table></div>' +
-    '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">' +
+    '<div class="bb-inline-actions" style="margin-top:16px">' +
       '<button id="globalUpgradeCancel" class="btn btn-sm btn-outline-secondary" type="button">' + esc(t('upgrade_cancel')) + '</button>' +
       '<button id="globalUpgradeOk" class="btn btn-sm btn-primary" type="button">' + esc(t('upgrade_push_btn')) + '</button>' +
     '</div>';
@@ -377,7 +377,7 @@ function openWatchdogDialog(id) {
     '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + esc(t(single ? 'wd_title' : 'wd_global_title')) + '</div>' +
     (single ? '<div style="font-size:12px;color:var(--bb-muted)">' + esc(single.name || single.id.slice(0, 8)) + '</div>' : '') +
     '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:4px">' + esc(t('wd_hint')) + '</div>' + rows +
-    '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">' +
+    '<div class="bb-inline-actions" style="margin-top:16px">' +
       '<button id="wdCancel" class="btn btn-sm btn-outline-secondary" type="button">' + esc(t('upgrade_cancel')) + '</button>' +
       '<button id="wdSave" class="btn btn-sm btn-primary" type="button">' + esc(t('wd_save')) + '</button>' +
     '</div>';

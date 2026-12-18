@@ -45,18 +45,26 @@ export function setupTouch(ctx) {
     return { el: stage, iw: stage.clientWidth || 1, ih: stage.clientHeight || 1 };
   }
 
-  // 把屏幕坐标映射为相对「画面内容区」的 0~1 归一化坐标（与元素大小、黑边、letterbox 无关）
-  function norm(clientX, clientY) {
+  // 内容区快照：按下时定格，拖动中画面尺寸变化坐标不跳变。
+  function contentSnap() {
     const { el, iw, ih } = visibleMedia();
     const rect = el.getBoundingClientRect();
-    if (!rect.width || !rect.height || !iw || !ih) return { x: 0.5, y: 0.5 };
+    if (!rect.width || !rect.height || !iw || !ih) return null;
     const scale = Math.min(rect.width / iw, rect.height / ih);
     const dispW = iw * scale, dispH = ih * scale;
-    const offX = rect.left + (rect.width - dispW) / 2;
-    const offY = rect.top + (rect.height - dispH) / 2;
+    return { offX: rect.left + (rect.width - dispW) / 2, offY: rect.top + (rect.height - dispH) / 2, dispW, dispH };
+  }
+  // 把屏幕坐标映射为相对「画面内容区」的 0~1 归一化坐标；黑边外
+  // 标记 outside，点按/滚轮直接忽略不钳到边缘误触，拖动中钳制。
+  function norm(clientX, clientY, snap) {
+    const s = snap || contentSnap();
+    if (!s) return { x: 0.5, y: 0.5, outside: true };
+    const rx = (clientX - s.offX) / s.dispW;
+    const ry = (clientY - s.offY) / s.dispH;
     return {
-      x: Math.min(1, Math.max(0, (clientX - offX) / dispW)),
-      y: Math.min(1, Math.max(0, (clientY - offY) / dispH)),
+      x: Math.min(1, Math.max(0, rx)),
+      y: Math.min(1, Math.max(0, ry)),
+      outside: rx < 0 || rx > 1 || ry < 0 || ry > 1,
     };
   }
 
@@ -95,12 +103,14 @@ export function setupTouch(ctx) {
   stage.addEventListener('pointerdown', e => {
     if (!ctx.state.livePlaying || onStageUi(e) || ptr) return;
     if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const snap = contentSnap();
+    const p = norm(e.clientX, e.clientY, snap);
+    if (p.outside) return; // 黑边点击不发触控
     e.preventDefault(); ripple(e.clientX, e.clientY);
-    const p = norm(e.clientX, e.clientY);
     // t0 用事件发生时刻而非处理时刻：解码占主线程时 pointerup 处理会迟到，
     // 按处理时刻算时长会把短单击误算成长按
     const cur = {
-      id: e.pointerId, x0: p.x, y0: p.y, x: p.x, y: p.y,
+      id: e.pointerId, x0: p.x, y0: p.y, x: p.x, y: p.y, snap,
       t0: e.timeStamp, sentAt: 0, streamed: false, timer: 0,
     };
     cur.timer = setTimeout(() => startStream(cur), LONG_PRESS_MS);
@@ -109,7 +119,7 @@ export function setupTouch(ctx) {
   });
   stage.addEventListener('pointermove', e => {
     if (!ptr || e.pointerId !== ptr.id) return;
-    const p = norm(e.clientX, e.clientY);
+    const p = norm(e.clientX, e.clientY, ptr.snap);
     ptr.x = p.x; ptr.y = p.y;
     if (!ptr.streamed) {
       if (Math.abs(p.x - ptr.x0) > 0.025 || Math.abs(p.y - ptr.y0) > 0.025) {
@@ -126,7 +136,7 @@ export function setupTouch(ctx) {
   });
   const end = (a) => e => {
     if (!ptr || e.pointerId !== ptr.id) return;
-    const p = norm(e.clientX, e.clientY);
+    const p = norm(e.clientX, e.clientY, ptr.snap);
     const cur = ptr;
     ptr = null;
     clearTimeout(cur.timer);
@@ -157,8 +167,9 @@ export function setupTouch(ctx) {
   window.addEventListener('blur', release);
   stage.addEventListener('wheel', e => {
     if (!ctx.state.livePlaying || onStageUi(e)) return;
-    e.preventDefault();
     const p = norm(e.clientX, e.clientY);
+    if (p.outside) return;
+    e.preventDefault();
     sendTouch({ a: 'scroll', x: p.x, y: p.y, dy: e.deltaY });
   }, { passive: false });
 }

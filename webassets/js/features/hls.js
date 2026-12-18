@@ -60,6 +60,9 @@ export function createHlsPlayer(opts) {
   let lastTime = -1;
   let lastDecoded = 0;
   let firstFired = false;
+  let reloadNonce = 0;
+  let playRejects = 0;
+  let playRejectNotified = false;
 
   function decodedFrames() {
     try {
@@ -83,6 +86,7 @@ export function createHlsPlayer(opts) {
 
   function reload(delayMs) {
     stop();
+    reloadNonce++; // 重载换 URL 防缓存/ended 终态同址循环
     retryAt = Date.now() + (delayMs || 1000);
   }
 
@@ -91,10 +95,12 @@ export function createHlsPlayer(opts) {
     // presence，JS 冻结后 AVPlayer 僵尸轮询不再抢 WS 路由/喂帧。
     const viewer = opts.getViewerId ? opts.getViewerId() : '';
     const src = '/api/live/hls/playlist.m3u8?device=' + encodeURIComponent(deviceId) +
-      (viewer ? '&viewerId=' + encodeURIComponent(viewer) : '');
+      (viewer ? '&viewerId=' + encodeURIComponent(viewer) : '') +
+      (reloadNonce ? '&_r=' + reloadNonce : '');
     if (src !== currentSrc) {
       currentSrc = src;
       firstFired = false;
+      playRejects = 0; playRejectNotified = false;
       lastTime = -1;
       lastDecoded = decodedFrames() || 0;
       lastProgressAt = Date.now();
@@ -105,7 +111,13 @@ export function createHlsPlayer(opts) {
     }
     if (video.paused) {
       const p = video.play();
-      if (p && p.catch) p.catch(() => {});
+      if (p && p.catch) p.catch(() => {
+        // 自动播放被拒不能永远假装连接中：连续拒绝明确上报。
+        if (++playRejects >= 6 && !playRejectNotified) {
+          playRejectNotified = true;
+          if (opts.onPlayRejected) opts.onPlayRejected();
+        }
+      });
     }
   }
 
@@ -131,6 +143,16 @@ export function createHlsPlayer(opts) {
       reload(1000);
       return;
     }
+    // live-edge 追赶：后台/卡顿后落后 seekable 边缘太久就跳到近边缘，
+    // 不让触控对着几十秒前的旧画面；小幅落后 1.1 倍速追。
+    try {
+      if (video.seekable && video.seekable.length && !video.paused) {
+        const edge = video.seekable.end(video.seekable.length - 1);
+        const lag = edge - video.currentTime;
+        if (lag > 8) video.currentTime = Math.max(0, edge - 1);
+        else video.playbackRate = lag > 4 ? 1.1 : 1;
+      }
+    } catch (_) {}
     const decoded = decodedFrames();
     if (decoded !== null && decoded > lastDecoded) {
       const delta = decoded - lastDecoded;
@@ -141,10 +163,14 @@ export function createHlsPlayer(opts) {
 
   if (video) {
     video.addEventListener('playing', () => {
-      if (!currentSrc || firstFired) return;
+      if (!currentSrc || firstFired || !video.videoWidth) return;
       firstFired = true;
+      playRejects = 0;
       if (opts.onFirstFrame) opts.onFirstFrame(video.videoWidth, video.videoHeight);
     });
+    // ended/waiting/stalled：会话结束或断粮立即重载，不等 15 秒冻屏监测。
+    video.addEventListener('ended', () => { if (currentSrc) reload(500); });
+    video.addEventListener('stalled', () => { if (currentSrc && Date.now() - lastProgressAt > 8000) reload(500); });
     video.addEventListener('error', () => {
       if (!currentSrc) return;
       if (opts.onError) opts.onError();
@@ -157,7 +183,7 @@ export function createHlsPlayer(opts) {
     stop,
     // 重开/接管/模式切换：停掉旧播放并清重试等待，下一轮 tick 以
     // 新会话重新拉播放列表，首帧回调重新触发显示 video 表面。
-    reset() { stop(); retryAt = 0; },
+    reset() { stop(); retryAt = 0; reloadNonce++; playRejects = 0; playRejectNotified = false; try { video.playbackRate = 1; } catch (_) {} },
     get active() { return !!currentSrc; },
     destroy() { clearInterval(timer); stop(); },
   };

@@ -30,6 +30,15 @@ env:
   SAFE_VERSION: "${{ github.event.inputs.version || github.ref_name }}"
 
 jobs:
+  web-check:
+    name: web js iOS14 compat check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: bash scripts/check-web-js.sh
   # ---------- 服务端：Docker 镜像（每个架构独立构建、独立发布） ----------
   docker:
     name: server docker linux/${{ matrix.arch }}

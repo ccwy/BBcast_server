@@ -211,6 +211,19 @@ export function createMsePlayer(opts) {
   let flushTimer = null;
   let seq = 1, decodeTime = 0, needKey = true, firstFrameFired = false;
   let generation = 0, errors = 0, decoded = 0;
+  let failTimes = [], lastFailAt = 0, lastFeedAt = 0, lastTimeAt = 0, lastVideoTime = -1, prevFeedAt = 0;
+  // 看门狗：有帧到达但播放时间 3 秒不动且缓冲有数据 = 解码卡死，
+  // fail 重建（静止画面不产帧时不误判：要求近期有帧到达）。
+  const watchdog = setInterval(() => {
+    if (!ms || !sb || !video || video.paused) return;
+    const now = Date.now();
+    if (Math.abs(video.currentTime - lastVideoTime) > 0.01) { lastVideoTime = video.currentTime; lastTimeAt = now; return; }
+    if (lastTimeAt && now - lastTimeAt > 3000 && now - lastFeedAt < 3000 &&
+        video.buffered && video.buffered.length && video.buffered.end(video.buffered.length - 1) > video.currentTime + 0.5) {
+      lastTimeAt = now;
+      fail();
+    }
+  }, 1000);
 
   function teardown() {
     generation++;
@@ -219,7 +232,7 @@ export function createMsePlayer(opts) {
     decodeTime = 0; seq = 1; firstFrameFired = false;
     if (ms) { try { if (ms.readyState === 'open') ms.endOfStream(); } catch (_) {} ms = null; }
     if (video) {
-      try { video.pause(); } catch (_) {}
+      try { video.pause(); video.playbackRate = 1; } catch (_) {}
       try { video.removeAttribute('src'); video.load(); } catch (_) {}
     }
     if (url) { try { URL.revokeObjectURL(url); } catch (_) {} url = null; }
@@ -227,8 +240,14 @@ export function createMsePlayer(opts) {
 
   function fail() {
     errors++;
+    const now = Date.now();
+    lastFailAt = now;
+    failTimes = failTimes.filter(t => now - t < 10000);
+    failTimes.push(now);
     teardown();
     if (opts.onError) opts.onError(errors);
+    // 10 秒内连败 3 次：上报上层降级通道，不无限重建闪烁耗电。
+    if (failTimes.length >= 3 && opts.onRepeatedError) opts.onRepeatedError(errors);
     if (opts.requestKeyframe) opts.requestKeyframe();
   }
 
@@ -240,9 +259,9 @@ export function createMsePlayer(opts) {
       if (item && item.remove) sb.remove(item.remove[0], item.remove[1]);
       else sb.appendBuffer(item);
     } catch (e) {
-      // 配额满：清掉已播缓冲后等关键帧重同步，不假装还在播
-      if (e && e.name === 'QuotaExceededError') { prune(true); needKey = true; pending = []; pendingBytes = 0; if (opts.requestKeyframe) opts.requestKeyframe(); }
-      else fail();
+      // 配额满：已 build 段丢弃会让 decodeTime 留洞、播放卡洞口，
+      // 直接整路 fail 重建（关键帧内嵌 SPS/PPS 自愈），不留洞硬撑。
+      fail();
     }
   }
 
@@ -254,7 +273,7 @@ export function createMsePlayer(opts) {
       if (keepFrom > start + 0.5) {
         const old = queue.find(q => q && q.remove);
         if (old) old.remove = [Math.min(old.remove[0], start), Math.max(old.remove[1], keepFrom)];
-        else if (queue.length < MSE_QUEUE_MAX_SEGMENTS) queue.push({ remove: [start, keepFrom] });
+        else queue.unshift({ remove: [start, keepFrom] }); // remove 插队首，先腾配额再 append
         pump();
       }
     } catch (_) {}
@@ -294,13 +313,15 @@ export function createMsePlayer(opts) {
   }
 
   function build(sps, pps, codec) {
+    // 连败退避：刚 fail 完不立即重建，等下一关键帧（feed 再试）。
+    if (failTimes.length >= 2 && Date.now() - lastFailAt < 1500) return false;
     teardown();
     const gen = generation;
     mime = 'video/mp4; codecs="' + codec + '"';
     if (!mseSupported(codec)) return false;
     const Ctor = mediaSourceCtor();
     ms = new Ctor();
-    configKey = codec + ':' + spsKey(sps);
+    configKey = codec + ':' + spsKey(sps) + ':' + spsKey(pps);
     video.muted = true;
     video.playsInline = true;
     // ManagedMediaSource 前提：禁用远程播放（或提供 AirPlay 替代源），否则不开始流
@@ -331,8 +352,9 @@ export function createMsePlayer(opts) {
     if (opts.onFirstFrame) opts.onFirstFrame(video.videoWidth, video.videoHeight);
   }
   if (video) {
-    video.addEventListener('playing', noteFirstFrame);
-    video.addEventListener('error', () => { if (ms) fail(); });
+    // 事件带 src 代次校验：快速重建时旧 src 迟到事件不误杀新播放器。
+    video.addEventListener('playing', () => { if (url && video.src === url) noteFirstFrame(); });
+    video.addEventListener('error', () => { if (ms && url && video.src === url) fail(); });
   }
 
   return {
@@ -349,18 +371,35 @@ export function createMsePlayer(opts) {
         else if ((nal[0] & 31) === 8 && nal.length >= 1 && nal.length <= 65535) pps = nal;
       }
       if (!sps || !pps) return false; // 无 SPS/PPS 无法建 avcC，等关键帧内嵌再建
-      const key = cfg.codec + ':' + spsKey(sps);
+      // 键含 PPS、codec 统一由 SPS 拼（与 avcC 一致，防 mime/avcC 不一致被拒）
+      const codec = 'avc1.' + [sps[1], sps[2], sps[3]].map(v => v.toString(16).padStart(2, '0')).join('');
+      const key = codec + ':' + spsKey(sps) + ':' + spsKey(pps);
       if (ms && key === configKey) return true;
-      return build(sps, pps, cfg.codec);
+      return build(sps, pps, codec);
     },
     feed(bytes, key) {
       const { sample, sps, pps } = frameToSample(bytes);
+      // 已建播放器但关键帧内嵌 SPS/PPS 变了（config 消息丢失的旋转/
+      // 分辨率变化）：按新配置重建，不等解码报错。
+      if (ms && key && sps && pps) {
+        const codec = 'avc1.' + [sps[1], sps[2], sps[3]].map(v => v.toString(16).padStart(2, '0')).join('');
+        if (codec + ':' + spsKey(sps) + ':' + spsKey(pps) !== configKey) build(sps, pps, codec);
+      }
       if (!ms && sps && pps && key) {
         // config 未到/已失败重建：用关键帧内嵌 SPS/PPS 建，codec 由 SPS 拼
         const codec = 'avc1.' + [sps[1], sps[2], sps[3]].map(v => v.toString(16).padStart(2, '0')).join('');
         if (!build(sps, pps, codec)) { if (opts.onUnsupported) opts.onUnsupported(); return; }
       }
       if (!sample) return;
+      lastFeedAt = Date.now();
+      if (sample.length > MSE_PENDING_MAX_BYTES) {
+        // 单帧超上限：丢弃等关键帧，不入 pending 绕过内存上限；
+        // 关键帧本身超限反复出现则上报不支持/降级。
+        needKey = true;
+        if (key && opts.onUnsupported) opts.onUnsupported();
+        if (opts.requestKeyframe) opts.requestKeyframe();
+        return;
+      }
       if (!key && needKey) { if (opts.requestKeyframe) opts.requestKeyframe(); return; }
       if (key) needKey = false;
       if (pending.length >= MSE_PENDING_MAX_SAMPLES || pendingBytes + sample.length > MSE_PENDING_MAX_BYTES) {
@@ -370,15 +409,27 @@ export function createMsePlayer(opts) {
         if (opts.requestKeyframe) opts.requestKeyframe();
         if (!key) return;
       }
-      const fps = Math.max(1, Math.min(120, opts.getFps ? opts.getFps() : 24));
-      pending.push({ data: sample, duration: Math.round(TIMESCALE / fps), key: !!key });
+      // 时长按实际到达间隔（钳制 5~200ms），不用目标 fps 硬算：
+      // 实际帧率偏离目标时时间轴不跑快/跑慢累积延迟。
+      const nowMs = Date.now();
+      let durMs = 1000 / Math.max(1, Math.min(120, opts.getFps ? opts.getFps() : 24));
+      if (prevFeedAt) durMs = Math.max(5, Math.min(200, nowMs - prevFeedAt));
+      prevFeedAt = nowMs;
+      pending.push({ data: sample, duration: Math.round(TIMESCALE * durMs / 1000), key: !!key });
       pendingBytes += sample.length;
       decoded++;
       if (opts.onFrame) opts.onFrame(decoded, errors);
       scheduleFlush();
       if (video && video.paused) { const p = video.play(); if (p && p.catch) p.catch(() => {}); }
     },
-    noteResync() { needKey = true; pending = []; pendingBytes = 0; if (opts.requestKeyframe) opts.requestKeyframe(); },
+    noteResync() {
+      // 参考链断裂：待 append 的旧段一并丢弃（decodeTime 不回退，
+      // 新关键帧段时间戳继续单调），不让陈旧画面先播完才恢复。
+      needKey = true; pending = []; pendingBytes = 0;
+      queue = queue.filter(q => q && q.remove); queueBytes = 0;
+      prevFeedAt = 0;
+      if (opts.requestKeyframe) opts.requestKeyframe();
+    },
     reset() { teardown(); },
   };
 }

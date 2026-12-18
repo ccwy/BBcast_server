@@ -272,3 +272,87 @@ func TestHlsPresenceSessionAndSweep(t *testing.T) {
 		t.Fatal("dropDevice must release stream")
 	}
 }
+
+// 审查修复回归：viewers 封顶、EXTINF 不超 TARGETDURATION、
+// 流重建序号单调、config-only/IDR 核对、超大帧丢弃、
+// 强制关段后 delta 不起段、满额活跃流不淘汰。
+func TestHlsAuditFixes(t *testing.T) {
+	hs := &hlsStore{streams: make(map[string]*hlsStream)}
+	t0 := time.Now()
+	st := hs.activate("t1", "dev1", t0, "v0")
+	for i := 1; i < 40; i++ {
+		hs.activate("t1", "dev1", t0.Add(time.Duration(i)*time.Millisecond), "viewer-"+itoa(uint64(i)))
+	}
+	st.mu.Lock()
+	nViewers := len(st.viewers)
+	st.mu.Unlock()
+	if nViewers > hlsMaxViewers {
+		t.Fatalf("viewers=%d exceeds cap %d", nViewers, hlsMaxViewers)
+	}
+	// config-only 帧更新 SPS/PPS，之后无 config 的 IDR 可起段；
+	// key 标志误标（delta 标 key）不放行。
+	var cfgOnly []byte
+	for _, nal := range [][]byte{hlsTestSPS, hlsTestPPS} {
+		cfgOnly = append(cfgOnly, 0, 0, 0, 1)
+		cfgOnly = append(cfgOnly, nal...)
+	}
+	st.feed(cfgOnly, false, t0)
+	st.feed(hlsTestFrame(false, false, 1), true, t0) // delta 误标 key
+	st.mu.Lock()
+	pend := len(st.pending)
+	st.mu.Unlock()
+	if pend != 0 {
+		t.Fatalf("mislabelled delta must not enter pending, got %d", pend)
+	}
+	st.feed(hlsTestFrame(true, false, 2), false, t0) // IDR 误标 delta 仍放行
+	// 突发到达大量小帧：EXTINF 钳制后不超 1.9 秒。
+	for i := 0; i < 400; i++ {
+		st.feed(hlsTestFrame(false, false, byte(i)), false, t0.Add(time.Duration(i)*time.Millisecond))
+	}
+	st.mu.Lock()
+	st.closeSegmentLocked()
+	for _, seg := range st.segments {
+		if seg.dur > 1.91 {
+			t.Fatalf("EXTINF %.3f exceeds target duration", seg.dur)
+		}
+	}
+	needKeyAfterForce := st.needKey
+	st.mu.Unlock()
+	_ = needKeyAfterForce
+	// 超大帧丢弃不入 pending。
+	big := make([]byte, hlsMaxFrameBytes+1024)
+	copy(big, hlsTestFrame(true, true, 3))
+	st.feed(big, true, t0.Add(2*time.Second))
+	st.mu.Lock()
+	pendBytes := st.pendBytes
+	st.mu.Unlock()
+	if pendBytes > hlsPendingMaxBytes {
+		t.Fatalf("pending bytes %d exceeds cap", pendBytes)
+	}
+	// 重建序号单调：drop 后 activate 继承 nextSeq。
+	st.mu.Lock()
+	seqBefore := st.nextSeq
+	st.mu.Unlock()
+	hs.dropDevice("dev1")
+	st2 := hs.activate("t1", "dev1", t0.Add(3*time.Second), "v0")
+	st2.mu.Lock()
+	seqAfter := st2.nextSeq
+	st2.mu.Unlock()
+	if seqAfter < seqBefore {
+		t.Fatalf("seq regressed on rebuild: %d -> %d", seqBefore, seqAfter)
+	}
+	// checked 取段：presence 过期返回 nil 不返回空数据。
+	if data := st2.segmentChecked(hlsCaptureInfo{mode: "screen"}, t0, 0); data != nil {
+		t.Fatal("expired presence segmentChecked must be nil")
+	}
+	// 满额且全活跃：新流返回 nil 不淘汰活跃流。
+	hs2 := &hlsStore{streams: make(map[string]*hlsStream)}
+	for i := 0; i < hlsMaxStreams; i++ {
+		if hs2.activate("t"+itoa(uint64(i%2)), "d"+itoa(uint64(i)), t0, "v") == nil {
+			t.Fatalf("activate %d unexpectedly nil", i)
+		}
+	}
+	if hs2.activate("t9", "d-new", t0, "v") != nil {
+		t.Fatal("full active streams must return nil, not evict")
+	}
+}

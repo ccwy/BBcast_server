@@ -35,7 +35,7 @@
 }
 .bb-theme-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;min-width:46px}
 .bb-theme-btn[data-mode="auto"]::after{content:"A";position:absolute;right:2px;top:1px;font-size:8px;font-weight:700;opacity:.75}
-body { background: var(--bb-bg); overflow-x: clip; }
+body { background: var(--bb-bg); overflow-x: hidden; overflow-x: clip; }
 .navbar-brand { letter-spacing: .2px; }
 /* 顶部工具条：桌面一行铺开；手机端设备选择留在首行，账号/语言/退出收进“⋯”菜单 */
 .navbar > .bb-nav-top { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; position: relative; }
@@ -530,7 +530,7 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 /* 放大：中大屏宽高各翻一倍（520px→1040px、46vh 日志区→92vh），不超出视口留 16px 边距 */
 .bb-diag-panel.bb-diag-expanded{width:min(1040px,calc(100vw - 16px));width:min(1040px,calc(100dvw - 16px));height:min(calc(92vh + 90px),calc(100vh - 16px));height:min(calc(92dvh + 90px),calc(100dvh - 16px))}
 .bb-diag-panel.bb-diag-expanded .bb-diag-body{flex:1;height:auto;min-height:0}
-.bb-diag-head{flex:none;display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--bb-surface);cursor:grab;touch-action:none;user-select:none}
+.bb-diag-head{flex:none;display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--bb-surface);cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none}
 .bb-diag-head:active{cursor:grabbing}
 .bb-diag-title{font-size:15px;font-weight:700;color:var(--bb-text-strong)}
 .bb-diag-actions{display:flex;gap:6px}
@@ -678,3 +678,28 @@ select:disabled,textarea:disabled,input:disabled{
   cursor:var(--bb-cursor-disabled);pointer-events:auto}
 html.bb-switch-busy-cursor .form-check-input:disabled{cursor:pointer}
 a.btn.disabled,a.nav-link.disabled,fieldset:disabled a.btn{pointer-events:none}
+
+/* iOS 14.0-14.4 无 flex gap（14.5 才有）：JS 探测打 no-flex-gap 标记，
+   关键 flex 容器用子元素 margin 回退间距，防按钮贴连误触。 */
+html.no-flex-gap .navbar > .bb-nav-top > * + * { margin-left: 10px; }
+html.no-flex-gap .bb-nav-device > * + *, html.no-flex-gap .bb-crumb > * + *,
+html.no-flex-gap .lsb-row > * + *, html.no-flex-gap .perm-item > * + *,
+html.no-flex-gap .dev-line > * + *, html.no-flex-gap .bb-device-pick-item > * + *,
+html.no-flex-gap .bb-track-item-top > * + *, html.no-flex-gap .live-volume-group > * + * { margin-left: 8px; }
+html.no-flex-gap .bb-nav-actions > * + *, html.no-flex-gap .live-ops > * + *,
+html.no-flex-gap .bb-diag-actions > * + *, html.no-flex-gap .bb-device-pick-tools > * + * { margin-left: 6px; }
+html.no-flex-gap .push-row > * + *, html.no-flex-gap .bb-media-head > * + *,
+html.no-flex-gap .live-fs-keys > * + * { margin-left: 10px; }
+html.no-flex-gap .bb-modal-foot > * + *, html.no-flex-gap .bb-pair-actions > * + * { margin-left: 8px; }
+html.no-flex-gap .act-btns > * + *, html.no-flex-gap .cam-media-tile .cam-acts > * + * { margin-left: 4px; }
+html.no-flex-gap #inputPanel > * + *, html.no-flex-gap .bb-modal-body > * + *,
+html.no-flex-gap .bb-tasks-list > * + *, html.no-flex-gap .live-statusbar > * + *,
+html.no-flex-gap .bb-account-field > * + *, html.no-flex-gap .map-zoom-ctrl > * + * { margin-top: 8px; }
+html.no-flex-gap .d-flex.gap-1 > * + *, html.no-flex-gap .d-inline-flex.gap-1 > * + * { margin-left: .25rem; }
+html.no-flex-gap .d-flex.gap-2 > * + *, html.no-flex-gap .d-inline-flex.gap-2 > * + * { margin-left: .5rem; }
+html.no-flex-gap .d-flex.gap-3 > * + *, html.no-flex-gap .d-inline-flex.gap-3 > * + * { margin-left: 1rem; }
+html.no-flex-gap .flex-column.gap-1 > * + * { margin-top: .25rem; margin-left: 0; }
+html.no-flex-gap .flex-column.gap-2 > * + * { margin-top: .5rem; margin-left: 0; }
+html.no-flex-gap .flex-column.gap-3 > * + * { margin-top: 1rem; margin-left: 0; }
+.bb-inline-actions{display:flex;gap:8px;justify-content:flex-end}
+html.no-flex-gap .bb-inline-actions > * + * { margin-left: 8px; }

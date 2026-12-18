@@ -157,9 +157,12 @@ async function raceAbort(promise, signal, onAbort) {
 }
 // 通知服务端取消中转并清理临时数据（spool/制品/租约任务）；失败不阻塞本地取消。
 function cancelRelay(kind, id) {
+  const payload = JSON.stringify({ kind, id: id || '' });
+  // Safari 14 fetch keepalive 不可靠：优先 sendBeacon（pagehide 也能发）。
+  if (navigator.sendBeacon && navigator.sendBeacon('/api/files/transfer/cancel', new Blob([payload], { type: 'application/json' }))) return;
   fetch('/api/files/transfer/cancel', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind, id: id || '' }), keepalive: true,
+    body: payload, keepalive: true,
   }).catch(() => {});
 }
 
@@ -442,9 +445,12 @@ async function load(path, opts) {
 // 设备文件抓取到服务端的是临时文件（media/tmp/）：下载/预览完成主动删，服务端定时清理兜底
 function deleteTemp(id) {
   if (!id) return;
+  const payload = JSON.stringify({ id });
+  // Safari 14 fetch keepalive 不可靠：优先 sendBeacon（pagehide 也能发）。
+  if (navigator.sendBeacon && navigator.sendBeacon('/api/media/delete', new Blob([payload], { type: 'application/json' }))) return;
   fetch('/api/media/delete', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id }), keepalive: true,
+    body: payload, keepalive: true,
   }).catch(() => {});
 }
 

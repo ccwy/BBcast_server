@@ -104,7 +104,7 @@ export function createSocket({ onOpen, onClose, onMessage, autoReconnect = true,
   function connect() {
     if (stopped) return;
     if (conn.sock && conn.sock.readyState <= 1) return;
-    const s = new WebSocket(wsURL(page, query));
+    const s = new WebSocket(wsURL(page, typeof query === 'function' ? query() : query));
     conn.sock = s;
     connectingSince = Date.now();
     s.binaryType = 'arraybuffer'; // 二进制媒体帧（视频/音频/相机）以 ArrayBuffer 到达

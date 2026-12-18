@@ -37,7 +37,7 @@ form.addEventListener('submit', async e => {
       throw new Error(d.reason ? authErrorText(d.reason) : t('login_fail'));
     }
     // 登录成功后服务端已下发 HttpOnly Cookie，无需在本地保存 token。
-    sessionStorage.removeItem(BOUNCE_KEY);
+    try { sessionStorage.removeItem(BOUNCE_KEY); } catch (_) {}
     location.replace('/');
   } catch (ex) {
     err.textContent = ex.message || t('login_fail');
@@ -54,12 +54,13 @@ try {
   const r = await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' });
   const d = r.ok ? await r.json().catch(() => ({})) : {};
   if (d.loggedIn) {
-    const last = Number(sessionStorage.getItem(BOUNCE_KEY) || 0);
+    let last = 0;
+    try { last = Number(sessionStorage.getItem(BOUNCE_KEY) || 0); } catch (_) {}
     if (last && Date.now() - last < 4000) {
       // 4 秒内又被弹回登录页，说明 Cookie 没建立成功；停止循环，退回手动登录。
-      sessionStorage.removeItem(BOUNCE_KEY);
+      try { sessionStorage.removeItem(BOUNCE_KEY); } catch (_) {}
     } else {
-      sessionStorage.setItem(BOUNCE_KEY, String(Date.now()));
+      try { sessionStorage.setItem(BOUNCE_KEY, String(Date.now())); } catch (_) {}
       location.replace('/');
     }
   }

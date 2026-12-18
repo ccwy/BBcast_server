@@ -291,6 +291,14 @@ func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivere
 		if g.captureSeq == nil {
 			g.captureSeq = make(map[string]uint64)
 		}
+		if len(g.captureSeq) > 4096 {
+			// 防设备 ID 轮换无界增长：清掉无采集状态的旧条目
+			for id := range g.captureSeq {
+				if id != deviceID && g.states[id] == nil {
+					delete(g.captureSeq, id)
+				}
+			}
+		}
 		g.captureSeq[deviceID]++
 		st.addViewer(viewer, false, g.nowTime(), g.leaseTTLValue())
 		g.cancelTimerLocked(deviceID) // 新采集已开启，旧的待停兜底作废

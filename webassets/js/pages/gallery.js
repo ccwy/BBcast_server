@@ -160,9 +160,12 @@ async function pollShareTransfers() {
 // 相册预览文件在服务端是临时文件（media/tmp/）：预览完成主动删，服务端另有定时清理兜底
 function deleteTemp(id) {
   if (!id) return;
+  const payload = JSON.stringify({ id });
+  // Safari 14 fetch keepalive 不可靠：优先 sendBeacon（pagehide 也能发）。
+  if (navigator.sendBeacon && navigator.sendBeacon('/api/media/delete', new Blob([payload], { type: 'application/json' }))) return;
   fetch('/api/media/delete', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id }), keepalive: true,
+    body: payload, keepalive: true,
   }).catch(() => {});
 }
 function cleanupThumbs() {

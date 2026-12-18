@@ -109,7 +109,15 @@ const sentSelected = new Set();
 
 async function copyText(text, btn) {
   try {
-    await navigator.clipboard.writeText(text);
+    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+    else {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand && document.execCommand('copy');
+      ta.remove();
+      if (!ok) throw new Error('copy failed');
+    }
     if (btn) { const old = btn.textContent; btn.textContent = t('notify_copied'); setTimeout(() => { btn.textContent = old; }, 1200); }
   } catch (_) {
     $('#notifyMsg').textContent = t('notify_copy_fail');

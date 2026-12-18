@@ -197,7 +197,7 @@ export function mountDiagFloat() {
       const rect = root.getBoundingClientRect();
       const draggingPanel = !panel.hidden;
       let moved = false;
-      handle.setPointerCapture(e.pointerId);
+      try { handle.setPointerCapture(e.pointerId); } catch (_) {}
       const move = ev => {
         const dx = ev.clientX - startX, dy = ev.clientY - startY;
         if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
@@ -252,7 +252,16 @@ export function mountDiagFloat() {
   expandBtn.onclick = () => setExpanded(!expanded);
   root.querySelector('[data-act="collapse"]').onclick = () => setOpen(false);
   root.querySelector('[data-act="copy"]').onclick = async () => {
-    try { await navigator.clipboard.writeText(body.textContent); } catch (_) {}
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(body.textContent);
+      else {
+        const ta = document.createElement('textarea');
+        ta.value = body.textContent; ta.style.cssText = 'position:fixed;opacity:0';
+        document.body.appendChild(ta); ta.select();
+        if (document.execCommand) document.execCommand('copy');
+        ta.remove();
+      }
+    } catch (_) {}
   };
   window.addEventListener('resize', () => {
     // 未拖过的按钮仍由 CSS right/bottom 锚定，不把默认位置写死成坐标。

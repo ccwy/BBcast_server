@@ -36,11 +36,14 @@ export function createAacDecoder(getCtx, playBuffer) {
   let decoderSr = 0;
   let timestamp = 0; // 微秒，按帧时长累加
   let chain = Promise.resolve(); // decodeAudioData 兜底路径串行化
+  let chainLen = 0;
+  let generation = 0;
 
   function reset() {
     if (decoder) { try { decoder.close(); } catch (_) {} decoder = null; }
     decoderSr = 0;
     timestamp = 0;
+    generation++; // 兜底链里旧帧失效，停/重启后不串音
   }
 
   function ensureDecoder(sr) {
@@ -92,14 +95,26 @@ export function createAacDecoder(getCtx, playBuffer) {
         return;
       } catch (_) { reset(); }
     }
-    // 兜底：ADTS + decodeAudioData，串行解码保序。
+    // 兜底：ADTS + decodeAudioData，串行解码保序。链长封顶防
+    // 解码慢于实时时无限积压延迟/内存，超限丢帧（音频宁丢勿迟）。
+    if (chainLen > 50) return;
     const adts = adtsFrame(frame, rate);
+    const gen = generation;
+    chainLen++;
     chain = chain.then(async () => {
+      chainLen--;
+      if (gen !== generation) return;
       const c = getCtx();
       if (!c) return;
       try {
-        const buf = await c.decodeAudioData(adts.buffer.slice(adts.byteOffset, adts.byteOffset + adts.byteLength));
-        playBuffer(buf);
+        const raw = adts.buffer.slice(adts.byteOffset, adts.byteOffset + adts.byteLength);
+        // Promise 形式 decodeAudioData iOS 14.5+/mac Safari 14.1+ 才有，
+        // 更早只支持回调且返回 undefined：统一回调包装兼容两代。
+        const buf = await new Promise((res, rej) => {
+          const p = c.decodeAudioData(raw, res, rej);
+          if (p && p.catch) p.catch(rej);
+        });
+        if (gen === generation && buf) playBuffer(buf);
       } catch (_) {}
     });
   }

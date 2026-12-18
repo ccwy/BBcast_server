@@ -27,7 +27,7 @@ function setMsg(text, cls) {
 async function submit() {
   if (btn.disabled) return;
   btn.disabled = true;
-  await initI18n('auth');
+  try { await initI18n('auth'); } catch (_) {}
   const username = $('#u').value.trim();
   const p = $('#p').value, p2 = $('#p2').value;
   setMsg('');

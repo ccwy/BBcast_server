@@ -87,11 +87,32 @@ const ctx = {
   hlsDeviceId: () => playingDeviceId || currentDeviceId(),
   hlsViewerId: () => viewerId,
   setTransport,
+  // 解码通道降级涉及 HLS 时重连 WS 更新 hls=1 声明（降到 HLS 省
+  // 带宽、离开 HLS 恢复 WS 视频帧分发）。
+  onChannelChange: (prev, next) => {
+    renderTransportGate();
+    if ((prev === 'hls') !== (next === 'hls')) { if (ws) ws.close(); }
+    if (state.livePlaying && !state.shotMode) burstKeyframes(2000);
+  },
   setTransportPath: detail => {
     state.transportPath = detail || '';
     if (state.transport === 'rtc') setTransport('rtc', D('xport_path_' + (state.transportPath || 'direct')));
   },
 };
+
+// 统一表面清理：停/切设备/同步全停立即隐藏三表面并释放解码器，
+// 不等停止请求返回，旧设备画面不残留冒充新设备。
+function teardownSurface() {
+  resetScreen();
+  stopBurst();
+  stopFpsTimer();
+  clearTimeout(window.__nh);
+  window.__hadFrame = false;
+  window.__waitingFirstFrame = false;
+  els.canvas.hidden = true; els.img.hidden = true; els.video.hidden = true;
+  els.placeholder.hidden = false;
+  els.placeholder.textContent = t('live_placeholder');
+}
 
 // ---------- 服务端 RTC 自检 ----------
 // health 同时是前端传输策略的服务端门控来源：此前只打日志不门控，
@@ -506,6 +527,7 @@ async function stopShotMode() {
   const targetDeviceId = playingDeviceId || currentDeviceId();
   userLeftShare = true;
   state.shotMode = false; state.livePlaying = false; state.capture = 'none';
+  teardownSurface();
   // 先关浏览器 RTC 再发停止指令：顺序反了设备先关 DataChannel，会误报“控制通道关闭”失败。
   // 自动回退截屏时 RTC 可能仍在（看屏固定 WS 但协商已启动），此前这里根本没关 RTC。
   try { rtc?.close(); } catch (_) {}
@@ -526,6 +548,7 @@ async function stopShotMode() {
 
 async function startVirtual() {
   userLeftShare = false; captureStartingAt = Date.now();
+  if (!liveDecodeSupported()) { $('#liveInfo').textContent = t('live_unsupported'); return; }
   if (state.virtualStopping) return;
   const notice = deviceNoticeKey();
   if (notice) { $('#liveInfo').textContent = t(notice); return; }
@@ -580,7 +603,7 @@ async function startVirtual() {
     burstKeyframes(2000);
     window.__nh = setTimeout(() => {
       if (state.livePlaying && state.liveFrames === 0) $('#liveInfo').textContent = t('live_noframes');
-    }, 8000);
+    }, usingHlsDecode() ? 15000 : 8000);
   } catch (e) {
     // HTTP 超时/中断时设备可能已经把引擎拉起来了，best-effort 收尾，避免留下孤儿虚拟屏
     try {
@@ -594,6 +617,7 @@ async function startVirtual() {
     state.virtualStarting = false;
     state.virtualMode = false;
     state.livePlaying = false;
+    teardownSurface();
     if (isAudioOn()) { resetAudioLocal(); void postStopOp('audio_stop', devId); }
     state.capture = 'none';
     try { rtc?.close(); } catch (_) {}
@@ -617,6 +641,7 @@ async function stopVirtual() {
   state.virtualMode = false;
   state.livePlaying = false;
   state.capture = 'none';
+  teardownSurface();
   if (isAudioOn()) { resetAudioLocal(); await postStopOp('audio_stop', targetDeviceId); }
   if (seq !== captureSeq) { await postStopOp('screen_virtual_stop', targetDeviceId); return; } // 在途切设备/重开：只停旧设备
   state.virtualStopping = true;
@@ -652,6 +677,7 @@ async function stopVirtual() {
 
 async function startLive() {
   userLeftShare = false; captureStartingAt = Date.now();
+  if (!liveDecodeSupported()) { $('#liveInfo').textContent = t('live_unsupported'); return; }
   const notice = deviceNoticeKey();
   if (notice) { $('#liveInfo').textContent = t(notice); return; }
   if (state.virtualMode) { try { await stopVirtual(); } catch (_) {} }
@@ -675,9 +701,10 @@ async function startLive() {
       : transportMode === 'rtc' ? 'xport_detail_rtc_wait_answer' : 'xport_detail_negotiating'));
   startFpsTimer();
   els.img.hidden = true;
+  els.video.hidden = true;
   // 体验：重开时若之前有画面，先显示上一帧并标“连接中”；否则显示占位“连接中”
   if (window.__hadFrame && !usingMseDecode() && !usingHlsDecode()) { els.canvas.hidden = false; els.placeholder.hidden = true; }
-  else { els.placeholder.hidden = false; els.placeholder.textContent = t('live_connecting'); }
+  else { els.canvas.hidden = true; els.placeholder.hidden = false; els.placeholder.textContent = t('live_connecting'); }
   $('#liveInfo').textContent = liveDecodeSupported() ? t('live_connecting') : t('live_unsupported');
   // 先启动采集，拿到设备成功回执后再发 offer；顺序反了会触发设备端 close/start 并发。
   const devId = playingDeviceId;
@@ -687,6 +714,7 @@ async function startLive() {
   if (!captureOk) {
     state.livePlaying = false;
     state.capture = 'none';
+    teardownSurface();
     renderCapture();
     setTransport('failed', D('xport_detail_capture_start_fail'));
     els.placeholder.hidden = false;
@@ -717,6 +745,7 @@ async function stopLive() {
   const targetDeviceId = playingDeviceId || currentDeviceId();
   userLeftShare = true;
   state.livePlaying = false; state.capture = 'none';
+  teardownSurface();
   try { rtc?.close(); } catch (_) {} // 先关 RTC 再发 screen_stop，避免设备关通道误报失败
   renderCapture();
   // 关闭实时画面时，麦克风/内置声音一并停止（音频仅在实时画面期间采集）
@@ -967,6 +996,7 @@ function followSharedAudio() {
     .then(ok => { if (ok && seq === captureSeq) syncLiveControls(); });
 }
 function adoptSharedCapture(mode) {
+  if (mode !== 'shot' && !liveDecodeSupported()) { $('#liveInfo').textContent = t('live_unsupported'); return; }
   // mode: screen / shot / virtual
   const same = (mode === 'screen' && state.livePlaying && !state.shotMode && !state.virtualMode) ||
     (mode === 'shot' && state.shotMode) || (mode === 'virtual' && state.virtualMode);
@@ -1013,6 +1043,7 @@ function syncSharedStopped(force = false) {
     sharedAudioOn = false; sharedAudioSource = ''; suppressedAudioGen = 0;
     sharedServerRecording = false; sharedAudioViewers = 0;
     if (isAudioOn()) resetAudioLocal();
+    if (!els.video.hidden || !els.canvas.hidden || !els.img.hidden) teardownSurface(); // 未播放也清残留旧画面
     return;
   }
   // 本页启动请求在途时 mode 空可能是启动前旧快照，且启动落地会再广播新模式；
@@ -1027,9 +1058,7 @@ function syncSharedStopped(force = false) {
   state.capture = 'none'; playingDeviceId = '';
   try { rtc?.close(); } catch (_) {}
   if (isAudioOn()) resetAudioLocal();
-  clearTimeout(window.__nh); stopBurst(); stopFpsTimer();
-  els.canvas.hidden = true; els.img.hidden = true; els.video.hidden = true; els.placeholder.hidden = false;
-  els.placeholder.textContent = t('live_placeholder');
+  teardownSurface();
   $('#liveInfo').textContent = '';
   setVolumeEnabled(false); setTransport('idle', '');
   renderCapture(); renderShotToggle(); renderVirtualToggle();
@@ -1160,6 +1189,7 @@ onDeviceChange(() => {
   // 代次递增作废旧设备在途启停/接管收尾，旧收尾不得覆盖新设备状态；
   // 新设备已有采集/音频由 capture_share 快照接管同步（画面+音频）。
   captureSeq++;
+  teardownSurface();
   resetAudioLocal();
   lastShareAudio = false;
   sharedAudioOn = false; sharedAudioSource = ''; suppressedAudioGen = 0;
@@ -1378,7 +1408,7 @@ window.addEventListener('pagehide', () => beaconCaptureLeave());
 ws = createSocket({
   page: 'live',
   // HLS 通道声明 hls=1：服务端不再向本连接分发 WS 视频帧省带宽。
-  query: usingHlsDecode() ? 'hls=1' : '',
+  query: () => usingHlsDecode() ? 'hls=1' : '',
   onOpen(c) {
     state.online = true;
     renderStatus();

@@ -1,7 +1,17 @@
 // 语言包加载器：语言包是 /web/i18n/<lang>.json 纯数据文件，按需 fetch 并缓存。
 const KEY = 'bbcast-lang';
 const browserLang = () => ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en');
-let lang = localStorage.getItem(KEY) || browserLang();
+let lang = browserLang();
+try { lang = localStorage.getItem(KEY) || lang; } catch (_) {}
+// flex gap iOS 14.5 才有：探测后给 html 打标记，CSS 用 margin 回退间距。
+try {
+  const probe = document.createElement('div');
+  probe.style.cssText = 'display:flex;flex-direction:column;gap:1px;position:absolute;visibility:hidden';
+  probe.appendChild(document.createElement('div')); probe.appendChild(document.createElement('div'));
+  document.documentElement.appendChild(probe);
+  if (probe.scrollHeight <= 1) document.documentElement.classList.add('no-flex-gap');
+  probe.remove();
+} catch (_) {}
 
 // 语言同时写入 Cookie：页面导航由服务端读取 Cookie 直接渲染目标语言，
 // 不再出现“先中文、等 JS 加载完再变英文”的闪烁。
@@ -73,8 +83,17 @@ function load(l, s) {
       const timer = ctl ? setTimeout(() => ctl.abort(), 5000) : null;
       try {
         const opt = ctl ? { signal: ctl.signal } : {};
-        dict[key] = await (await fetch('/web/i18n/' + key + '.json', opt)).json();
-      } catch (_) { dict[key] = {}; }
+        const r = await fetch('/web/i18n/' + key + '.json', opt);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const d = await r.json();
+        if (!d || typeof d !== 'object' || !Object.keys(d).length) throw new Error('empty dict');
+        dict[key] = d;
+      } catch (_) {
+        // 失败不永久缓存：清 Promise 允许下次重试；不写空字典，
+        // applyI18n 据此保留服务端已渲染的静态文案，不刷成原始键。
+        delete dict[key];
+        delete loadPromises[key];
+      }
       finally { if (timer) clearTimeout(timer); }
     })();
   }
@@ -83,6 +102,14 @@ function load(l, s) {
 
 export function applyI18n() {
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  // 当前语言与中文兜底字典都未加载成功：保留服务端渲染文案，
+  // 不把静态文案覆盖成 login_title 这类原始键。
+  if (!dict[fileOf(lang, scope)] && !dict[fileOf('zh', scope)]) {
+    const b0 = document.getElementById('langBtn');
+    if (b0) b0.textContent = lang === 'zh' ? 'EN' : '中文';
+    for (const cb of listeners) { try { cb(lang); } catch (_) {} }
+    return;
+  }
   document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll('[data-i18n-title]').forEach(el => { el.title = t(el.dataset.i18nTitle); });
   document.querySelectorAll('[data-i18n-ph]').forEach(el => { el.placeholder = t(el.dataset.i18nPh); });
@@ -95,7 +122,7 @@ export function applyI18n() {
 
 export async function setLang(l) {
   lang = l === 'en' ? 'en' : 'zh';
-  localStorage.setItem(KEY, lang);
+  try { localStorage.setItem(KEY, lang); } catch (_) {}
   syncLangCookie(lang);
   await initI18n(scope);
 }
@@ -127,4 +154,8 @@ export async function initI18n(s = 'console') {
 // mountNav 立即拉设备列表、设备接口比语言包先回时动态文案写成原始键。
 // 不能用顶层 await 等待：iOS 14 / Safari 14 不支持，整个模块会解析失败，
 // 登录页按钮因此无响应。登录/初始化页不等待它，先绑按钮再异步加载文案。
-export const i18nReady = Promise.all([load('zh', scope), load(lang, scope)]);
+// 最多等 2 秒：语言包挂住时控制台不整页无响应，迟到后 initI18n 再补文案。
+export const i18nReady = Promise.race([
+  Promise.all([load('zh', scope), load(lang, scope)]),
+  new Promise(res => setTimeout(res, 2000)),
+]);
