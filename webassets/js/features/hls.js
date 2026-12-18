@@ -87,7 +87,11 @@ export function createHlsPlayer(opts) {
   }
 
   function start(deviceId) {
-    const src = '/api/live/hls/playlist.m3u8?device=' + encodeURIComponent(deviceId);
+    // viewerId 把播放列表请求绑到本页 JS 观看租约：服务端据此判
+    // presence，JS 冻结后 AVPlayer 僵尸轮询不再抢 WS 路由/喂帧。
+    const viewer = opts.getViewerId ? opts.getViewerId() : '';
+    const src = '/api/live/hls/playlist.m3u8?device=' + encodeURIComponent(deviceId) +
+      (viewer ? '&viewerId=' + encodeURIComponent(viewer) : '');
     if (src !== currentSrc) {
       currentSrc = src;
       firstFired = false;
@@ -110,6 +114,12 @@ export function createHlsPlayer(opts) {
     if (!opts.isActive() || !deviceId) { stop(); return; }
     if (Date.now() < retryAt) return;
     start(deviceId);
+    // 同 src 重开/接管时 playing 事件可能不再触发（一直在播、只是
+    // 表面被隐藏）：轮询里发现已在播就补发首帧，placeholder 不常驻。
+    if (!firstFired && currentSrc && !video.paused && video.readyState >= 2 && video.videoWidth > 0) {
+      firstFired = true;
+      if (opts.onFirstFrame) opts.onFirstFrame(video.videoWidth, video.videoHeight);
+    }
     // 进度监测：播放中 currentTime 长时间不动（分片断粮/播放器
     // 卡死）重载播放列表；首帧等待期给足 15 秒（采集启动+HLS
     // 首段约数秒），不误重载打断正常起播。
@@ -145,6 +155,9 @@ export function createHlsPlayer(opts) {
   tick();
   return {
     stop,
+    // 重开/接管/模式切换：停掉旧播放并清重试等待，下一轮 tick 以
+    // 新会话重新拉播放列表，首帧回调重新触发显示 video 表面。
+    reset() { stop(); retryAt = 0; },
     get active() { return !!currentSrc; },
     destroy() { clearInterval(timer); stop(); },
   };

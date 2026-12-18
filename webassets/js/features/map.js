@@ -808,7 +808,7 @@ function renderTracks() {
   if (!box) return;
   const count = $('#trackCount');
   if (count) count.textContent = tracks.length ? String(tracks.length) : '';
-  box.replaceChildren();
+  box.textContent = '';
   const rows = trackRows();
   if (!rows.length) {
     const empty = document.createElement('div');

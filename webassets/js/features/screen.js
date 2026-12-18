@@ -142,6 +142,7 @@ export function initScreen(c) {
       video: ctx.video,
       isActive: () => !!(ctx.hlsActive && ctx.hlsActive()),
       getDeviceId: () => (ctx.hlsDeviceId ? ctx.hlsDeviceId() : ''),
+      getViewerId: () => (ctx.hlsViewerId ? ctx.hlsViewerId() : ''),
       onFirstFrame: (w, h) => {
         if (w && h) setStageRatio(w, h);
         ctx.state.liveShown++;
@@ -169,6 +170,7 @@ export function resetScreen() {
   vConfigured = false; vDecoded = 0; vErrors = 0; vCodec = null; vNeedKey = true;
   try { vdec && vdec.reset(); } catch (_) {}
   if (mse) mse.reset();
+  if (hls) hls.reset();
 }
 
 function initDecoder() {

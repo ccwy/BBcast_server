@@ -85,6 +85,7 @@ const ctx = {
   // HLS 通道（Safari/iOS <16.4）：播放器轮询观看状态与目标设备
   hlsActive: () => state.livePlaying && !state.shotMode,
   hlsDeviceId: () => playingDeviceId || currentDeviceId(),
+  hlsViewerId: () => viewerId,
   setTransport,
   setTransportPath: detail => {
     state.transportPath = detail || '';

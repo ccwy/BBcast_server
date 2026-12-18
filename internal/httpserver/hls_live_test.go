@@ -192,3 +192,83 @@ func TestHlsDumpForProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// 短/超长 SPS/PPS 不得 panic、不得建 epoch/分片（异常设备可达）。
+func TestHlsBadSpsNoPanic(t *testing.T) {
+	for _, sps := range [][]byte{{0x67}, {0x67, 0x42}, {0x67, 0x42, 0xc0}, append([]byte{0x67, 0x42, 0xc0, 0x1f}, make([]byte, 65535)...)} {
+		st := &hlsStream{tenant: "t", device: "d", notify: make(chan struct{}),
+			inits: make(map[uint64][]byte), needKey: true, lastAccess: time.Now()}
+		frame := append([]byte{0, 0, 0, 1}, sps...)
+		frame = append(frame, 0, 0, 0, 1)
+		frame = append(frame, hlsTestPPS...)
+		frame = append(frame, hlsTestFrame(true, false, 1)...)
+		st.feed(frame, true, time.Now())
+		st.mu.Lock()
+		epoch, segs, pend := st.epoch, len(st.segments), len(st.pending)
+		st.mu.Unlock()
+		if epoch != 0 || segs != 0 || pend != 0 {
+			t.Fatalf("bad sps len=%d epoch=%d segs=%d pend=%d", len(sps), epoch, segs, pend)
+		}
+	}
+	if hlsBuildInitSegment([]byte{0x67, 0x42}, hlsTestPPS) != nil {
+		t.Fatal("short sps init must be nil")
+	}
+}
+
+// presence/会话门控：无活 JS 租约不喂帧且旧片失效；停后重开
+// 会话序号变化先失效旧片；闲置 sweep 定时回收；get 不续命。
+func TestHlsPresenceSessionAndSweep(t *testing.T) {
+	hs := &hlsStore{streams: make(map[string]*hlsStream)}
+	t0 := time.Now()
+	st := hs.activate("t1", "dev1", t0, "viewer-a")
+	// 先直喂建一片。
+	st.feed(hlsTestFrame(true, true, 1), true, t0)
+	st.mu.Lock()
+	st.closeSegmentLocked()
+	st.mu.Unlock()
+	if st.segment(0) == nil {
+		t.Fatal("segment missing before gate")
+	}
+	// presence 过期（僵尸轮询）：拒绝且旧片失效。
+	if st.checkCapture(hlsCaptureInfo{mode: "screen", seq: 0}, t0) {
+		t.Fatal("expired presence must reject")
+	}
+	if st.segment(0) != nil {
+		t.Fatal("old segment must be invalidated on presence loss")
+	}
+	// 新会话序号：旧 pending/分片失效后放行。
+	st.feed(hlsTestFrame(true, true, 2), true, t0)
+	if !st.checkCapture(hlsCaptureInfo{mode: "screen", seq: 7, presenceUntil: t0.Add(time.Minute)}, t0) {
+		t.Fatal("live presence must pass")
+	}
+	st.mu.Lock()
+	pend := len(st.pending)
+	st.mu.Unlock()
+	if pend != 0 {
+		t.Fatalf("pending from old session must clear, got %d", pend)
+	}
+	// 未采集：拒绝并失效。
+	if st.checkCapture(hlsCaptureInfo{mode: "", seq: 7, presenceUntil: t0.Add(time.Minute)}, t0) {
+		t.Fatal("inactive capture must reject")
+	}
+	// get 不刷新 lastAccess（不存在分片请求不续命）。
+	before := st.lastAccessTime()
+	_ = hs.get("t1", "dev1", t0.Add(time.Hour))
+	if !st.lastAccessTime().Equal(before) {
+		t.Fatal("get must not refresh lastAccess")
+	}
+	// sweep 定时回收闲置流。
+	hs.sweep(t0.Add(hlsIdleTimeout + time.Second))
+	hs.mu.Lock()
+	_, ok := hs.streams["dev1"]
+	hs.mu.Unlock()
+	if ok {
+		t.Fatal("sweep must drop idle stream")
+	}
+	// dropDevice 立即释放。
+	hs.activate("t1", "dev2", t0, "viewer-a")
+	hs.dropDevice("dev2")
+	if hs.get("t1", "dev2", t0) != nil {
+		t.Fatal("dropDevice must release stream")
+	}
+}

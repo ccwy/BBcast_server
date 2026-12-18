@@ -92,7 +92,7 @@ function render() {
   syncButtons();
   renderRecords();
   const tb = $('#certDevices');
-  tb.replaceChildren();
+  tb.textContent = '';
   const devices = status.devices || [];
   if (!devices.length) {
     tb.innerHTML = '<tr><td colspan="5" class="text-secondary">' + esc(t('empty')) + '</td></tr>';
@@ -140,7 +140,7 @@ function render() {
 
 function renderRecords() {
   const tb = $('#certRecords');
-  tb.replaceChildren();
+  tb.textContent = '';
   const records = status.records || [];
   if (!records.length) {
     tb.innerHTML = '<tr><td colspan="5" class="text-secondary">' + esc(t('empty')) + '</td></tr>';

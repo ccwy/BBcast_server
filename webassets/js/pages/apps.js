@@ -32,7 +32,7 @@ function render() {
   const rows = q
     ? items.filter(x => (x.label || '').toLowerCase().includes(q) || (x.package || '').toLowerCase().includes(q))
     : items;
-  tb.replaceChildren();
+  tb.textContent = '';
   if (!rows.length) {
     const tr = document.createElement('tr');
     tr.innerHTML = '<td colspan="5" class="text-secondary">' + esc(t('apps_empty')) + '</td>';

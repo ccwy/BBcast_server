@@ -32,8 +32,8 @@ const (
 	hlsSegmentTarget   = 1 * time.Second
 	hlsSegmentMax      = 1900 * time.Millisecond
 	hlsWindowSegments  = 6
-	hlsWindowMaxBytes  = 24 << 20
-	hlsPendingMaxBytes = 8 << 20
+	hlsWindowMaxBytes  = 12 << 20
+	hlsPendingMaxBytes = 4 << 20
 	hlsIdleTimeout     = 20 * time.Second
 	hlsMaxStreams      = 16
 	hlsKeyframeEvery   = 900 * time.Millisecond
@@ -77,23 +77,91 @@ type hlsStream struct {
 	lastAccess  time.Time
 	lastKeyReq  time.Time
 	lastRouteAt time.Time
+	// viewers 本流 HLS 观看者（播放列表 viewerId）；presence 不看
+	// AVPlayer 轮询本身，只认这些 viewer 的 JS 观看租约是否还活着。
+	viewers map[string]time.Time
+	// captureSeq 当前分片所属采集会话；停后重开序号变化即失效旧片。
+	captureSeq uint64
 }
 
 type hlsStore struct {
 	mu      sync.Mutex
 	streams map[string]*hlsStream // deviceID -> stream
+	// captureInfo 查采集模式/会话序号/HLS viewer 的 JS 租约到期；
+	// nil 时（单测直喂）不做 presence/会话门控。
+	captureInfo func(tenant, deviceID string, viewers []string) hlsCaptureInfo
+}
+
+// hlsCaptureInfo 一次采集状态核对结果。
+type hlsCaptureInfo struct {
+	mode          string
+	seq           uint64
+	presenceUntil time.Time // HLS viewer JS 观看租约最晚到期，零=无活观看者
 }
 
 // hls 返回 HLS 流存储（单例），首次调用时注册 hub 视频旁路。
 func (s *Server) hls() *hlsStore {
 	s.hlsOnce.Do(func() {
 		s.hlsStore = &hlsStore{streams: make(map[string]*hlsStream)}
+		s.hlsStore.captureInfo = s.hlsCaptureInfo
 		if s.H != nil {
 			s.H.SetVideoTap(s.hlsStore.feed)
 		}
+		// 定时回收闲置流：停采离开后无帧无请求也要释放分片内存，
+		// 不靠下一次 feed/activate 顺手清理。
+		go func() {
+			t := time.NewTicker(5 * time.Second)
+			defer t.Stop()
+			for now := range t.C {
+				s.hlsStore.sweep(now)
+			}
+		}()
 	})
 	return s.hlsStore
 }
+
+// hlsCaptureInfo 核对采集模式/会话序号与 HLS viewer 的 JS 观看
+// 租约：AVPlayer 僵尸轮询（JS 冻结、租约已过期）presenceUntil 为零，
+// 不抢 WS 路由、不喂帧封装。
+func (s *Server) hlsCaptureInfo(tenant, deviceID string, viewers []string) hlsCaptureInfo {
+	g := s.capture()
+	now := g.nowTime()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	info := hlsCaptureInfo{seq: g.captureSeq[deviceID]}
+	st := g.states[deviceID]
+	if st == nil || st.tenant != tenant {
+		return info
+	}
+	st.pruneViewers(now)
+	info.mode = st.mode
+	for _, v := range viewers {
+		if exp, ok := st.viewers[v]; ok && exp.After(info.presenceUntil) {
+			info.presenceUntil = exp
+		}
+	}
+	return info
+}
+
+// sweep 删除闲置超时的流（定时器与测试共用）。
+func (hs *hlsStore) sweep(now time.Time) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	for id, st := range hs.streams {
+		if now.Sub(st.lastAccessTime()) > hlsIdleTimeout {
+			delete(hs.streams, id)
+		}
+	}
+}
+
+// dropDevice 删除设备/吊销时立即释放该设备 HLS 流。
+func (hs *hlsStore) dropDevice(deviceID string) {
+	hs.mu.Lock()
+	delete(hs.streams, deviceID)
+	hs.mu.Unlock()
+}
+
+func (s *Server) hlsDropDevice(deviceID string) { s.hls().dropDevice(deviceID) }
 
 // feed hub 视频旁路入口：只喂已激活（有人请求过播放列表）的流，
 // 其余设备帧直接丢弃不封装。payload 指向设备读缓冲，入段时拷贝。
@@ -111,7 +179,57 @@ func (hs *hlsStore) feed(tenant, deviceID string, payload []byte, key bool) {
 	if st == nil {
 		return
 	}
+	if hs.captureInfo != nil {
+		info := hs.captureInfo(tenant, deviceID, st.viewerIDs())
+		if !st.checkCapture(info, now) {
+			return // 未采集/无活 HLS 观看者：不封装，旧片已失效
+		}
+	}
 	st.feed(payload, key, now)
+}
+
+func (st *hlsStream) viewerIDs() []string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	ids := make([]string, 0, len(st.viewers))
+	for v := range st.viewers {
+		ids = append(ids, v)
+	}
+	return ids
+}
+
+// checkCapture 按采集会话/presence 门控：模式非 screen/virtual 或
+// HLS viewer JS 租约已过期时失效全部旧分片并拒绝；会话序号变化
+// （停后重开/模式接管）先失效旧片再放行新会话帧。
+func (st *hlsStream) checkCapture(info hlsCaptureInfo, now time.Time) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if info.seq != st.captureSeq {
+		st.resetContentLocked()
+		st.captureSeq = info.seq
+	}
+	if info.mode != "screen" && info.mode != "virtual" {
+		st.resetContentLocked()
+		return false
+	}
+	if !info.presenceUntil.After(now) {
+		st.resetContentLocked()
+		return false
+	}
+	return true
+}
+
+// resetContentLocked 失效旧分片/待封装帧（停采、重开、presence
+// 丢失）：seq/tfdt 保持单调，下一片带 discontinuity 衔接。
+func (st *hlsStream) resetContentLocked() {
+	st.segments = nil
+	st.pending = nil
+	st.pendBytes = 0
+	st.pendSince = time.Time{}
+	st.lastFrameAt = time.Time{}
+	st.needKey = true
+	st.discont = true
+	st.pruneInitsLocked()
 }
 
 func (st *hlsStream) lastAccessTime() time.Time {
@@ -121,7 +239,7 @@ func (st *hlsStream) lastAccessTime() time.Time {
 }
 
 // activate 取或建流并刷新访问时间；顺手清闲置流、限总流数。
-func (hs *hlsStore) activate(tenant, deviceID string, now time.Time) *hlsStream {
+func (hs *hlsStore) activate(tenant, deviceID string, now time.Time, viewer ...string) *hlsStream {
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
 	for id, st := range hs.streams {
@@ -132,6 +250,7 @@ func (hs *hlsStore) activate(tenant, deviceID string, now time.Time) *hlsStream 
 	if st := hs.streams[deviceID]; st != nil && st.tenant == tenant {
 		st.mu.Lock()
 		st.lastAccess = now
+		st.noteViewerLocked(viewer, now)
 		st.mu.Unlock()
 		return st
 	}
@@ -149,12 +268,31 @@ func (hs *hlsStore) activate(tenant, deviceID string, now time.Time) *hlsStream 
 	st := &hlsStream{
 		tenant: tenant, device: deviceID,
 		notify: make(chan struct{}), inits: make(map[uint64][]byte),
-		needKey: true, lastAccess: now,
+		needKey: true, lastAccess: now, viewers: make(map[string]time.Time),
 	}
+	st.noteViewerLocked(viewer, now)
 	hs.streams[deviceID] = st
 	return st
 }
 
+func (st *hlsStream) noteViewerLocked(viewer []string, now time.Time) {
+	if len(viewer) == 0 || viewer[0] == "" {
+		return
+	}
+	if st.viewers == nil {
+		st.viewers = make(map[string]time.Time)
+	}
+	st.viewers[viewer[0]] = now
+	// 只留近期播放列表观看者，防 viewerId 轮换无限累积。
+	for v, at := range st.viewers {
+		if now.Sub(at) > hlsIdleTimeout {
+			delete(st.viewers, v)
+		}
+	}
+}
+
+// get 取流不刷新访问时间：请求不存在的 init/segment 不能续命，
+// 命中后由 handler touch。
 func (hs *hlsStore) get(tenant, deviceID string, now time.Time) *hlsStream {
 	hs.mu.Lock()
 	st := hs.streams[deviceID]
@@ -162,10 +300,13 @@ func (hs *hlsStore) get(tenant, deviceID string, now time.Time) *hlsStream {
 	if st == nil || st.tenant != tenant {
 		return nil
 	}
+	return st
+}
+
+func (st *hlsStream) touch(now time.Time) {
 	st.mu.Lock()
 	st.lastAccess = now
 	st.mu.Unlock()
-	return st
 }
 
 // feed 把一帧 Annex-B 入段。切分规则见文件头；换 SPS/PPS（旋转/
@@ -189,6 +330,9 @@ func (st *hlsStream) feed(payload []byte, key bool, now time.Time) {
 			st.discont = true
 			st.pruneInitsLocked()
 		}
+	}
+	if st.epoch == 0 {
+		return // 无有效 SPS/PPS 建 init 前不入段，防 epoch 0 坏 MAP
 	}
 	if st.needKey && !key {
 		return // 无参考帧的 delta 入段只会花屏，等 IDR
@@ -260,9 +404,9 @@ func (st *hlsStream) closeSegmentLocked() {
 	st.pending = nil
 	st.pendBytes = 0
 	st.discont = false
-	// 窗口裁剪：片数与总字节双上限，至少留 3 片保播放连续。
+	// 窗口裁剪：片数与总字节双上限，至少留 2 片保播放连续。
 	for len(st.segments) > hlsWindowSegments ||
-		(len(st.segments) > 3 && st.windowBytesLocked() > hlsWindowMaxBytes) {
+		(len(st.segments) > 2 && st.windowBytesLocked() > hlsWindowMaxBytes) {
 		st.segments = append([]hlsSegment(nil), st.segments[1:]...)
 	}
 	st.pruneInitsLocked()
@@ -371,10 +515,12 @@ func (st *hlsStream) init(epoch uint64) []byte {
 // 帧源是服务端 WS 分发，路由被 RTC 占走就断粮。节流重申同
 // ensureSharedWsRoute 口径；发送走 goroutine 不阻塞播放列表请求
 // （设备发送队列满时 SendFrame 会等，播放列表不能陪等）。
-func (s *Server) hlsAssertRoute(tenant, deviceID string, st *hlsStream, now time.Time) {
-	_, mode := s.captureShareSnapshotMode(tenant, deviceID)
-	if mode != "screen" && mode != "virtual" {
-		return
+// hlsAssertRoute 返回本流当前是否可播（采集在跑且有活 HLS
+// 观看者）；僵尸播放列表轮询返回 false，不抢路由不催帧。
+func (s *Server) hlsAssertRoute(tenant, deviceID string, st *hlsStream, now time.Time) bool {
+	info := s.hlsCaptureInfo(tenant, deviceID, st.viewerIDs())
+	if !st.checkCapture(info, now) {
+		return false
 	}
 	st.mu.Lock()
 	route := now.Sub(st.lastRouteAt) >= hlsRouteEvery
@@ -387,7 +533,7 @@ func (s *Server) hlsAssertRoute(tenant, deviceID string, st *hlsStream, now time
 	}
 	st.mu.Unlock()
 	if !route && !key {
-		return
+		return true
 	}
 	go func() {
 		if route {
@@ -402,6 +548,7 @@ func (s *Server) hlsAssertRoute(tenant, deviceID string, st *hlsStream, now time
 			})
 		}
 	}()
+	return true
 }
 
 func (st *hlsStream) wantKeyframeLocked(now time.Time) bool {
@@ -439,14 +586,18 @@ func (s *Server) handleLiveHLS(w http.ResponseWriter, r *http.Request, sess *aut
 	now := time.Now()
 	switch {
 	case name == "playlist.m3u8":
-		st := s.hls().activate(sess.TenantID, deviceID, now)
-		s.hlsAssertRoute(sess.TenantID, deviceID, st, now)
-		st.maybeClosePending(now)
-		st.waitFirstSegment()
-		// 等首片期间段可能刚关，轮询驱动再关一次到龄段并催帧，
-		// 让下一次轮询拿到更新的播放列表。
-		st.maybeClosePending(time.Now())
-		s.hlsAssertRoute(sess.TenantID, deviceID, st, time.Now())
+		viewer := validViewerID(r.URL.Query().Get("viewerId"))
+		st := s.hls().activate(sess.TenantID, deviceID, now, viewer)
+		if s.hlsAssertRoute(sess.TenantID, deviceID, st, now) {
+			st.maybeClosePending(now)
+			st.waitFirstSegment()
+			// 等首片期间段可能刚关，轮询驱动再关一次到龄段并催帧，
+			// 让下一次轮询拿到更新的播放列表。
+			st.maybeClosePending(time.Now())
+			s.hlsAssertRoute(sess.TenantID, deviceID, st, time.Now())
+		}
+		// 未采集/presence 已过期：旧分片已被 checkCapture 失效，
+		// 返回空播放列表，不先播停采前画面误报首帧。
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(st.playlist(deviceID)))
@@ -457,10 +608,11 @@ func (s *Server) handleLiveHLS(w http.ResponseWriter, r *http.Request, sess *aut
 			return
 		}
 		st := s.hls().get(sess.TenantID, deviceID, now)
-		if st == nil || st.init(epoch) == nil {
+		if st == nil || !st.checkCapture(s.hlsCaptureInfo(sess.TenantID, deviceID, st.viewerIDs()), now) || st.init(epoch) == nil {
 			writeErr(w, http.StatusNotFound, "init gone")
 			return
 		}
+		st.touch(now)
 		w.Header().Set("Content-Type", "video/mp4")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(st.init(epoch))
@@ -471,10 +623,11 @@ func (s *Server) handleLiveHLS(w http.ResponseWriter, r *http.Request, sess *aut
 			return
 		}
 		st := s.hls().get(sess.TenantID, deviceID, now)
-		if st == nil || st.segment(seq) == nil {
+		if st == nil || !st.checkCapture(s.hlsCaptureInfo(sess.TenantID, deviceID, st.viewerIDs()), now) || st.segment(seq) == nil {
 			writeErr(w, http.StatusNotFound, "segment gone")
 			return
 		}
+		st.touch(now)
 		w.Header().Set("Content-Type", "video/iso.segment")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(st.segment(seq))
@@ -519,9 +672,15 @@ func hlsFrameToSample(b []byte) (sample, sps, pps []byte) {
 	for _, nal := range hlsParseNals(b) {
 		switch nal[0] & 31 {
 		case 7:
-			sps = append([]byte(nil), nal...)
+			// SPS 至少含 profile/constraint/level 且长度须进 avcC
+			// u16：短/超长 SPS 不采信，防建 init 越界 panic。
+			if len(nal) >= 4 && len(nal) <= 65535 {
+				sps = append([]byte(nil), nal...)
+			}
 		case 8:
-			pps = append([]byte(nil), nal...)
+			if len(nal) >= 1 && len(nal) <= 65535 {
+				pps = append([]byte(nil), nal...)
+			}
 		case 1, 5:
 			slices = append(slices, nal)
 		}
@@ -720,6 +879,9 @@ var hlsMatrix = func() []byte {
 }()
 
 func hlsBuildInitSegment(sps, pps []byte) []byte {
+	if len(sps) < 4 || len(sps) > 65535 || len(pps) < 1 || len(pps) > 65535 {
+		return nil
+	}
 	width, height := hlsSpsSize(sps)
 	avcC := hlsBox("avcC",
 		[]byte{1, sps[1], sps[2], sps[3], 0xff, 0xe1},

@@ -58,7 +58,7 @@ const dur = s => {
 function render() {
   const tb = $('#callsTbody');
   if (!tb) return;
-  tb.replaceChildren();
+  tb.textContent = '';
   const rows = rowsOf();
   if (!rows.length) {
     const tr = document.createElement('tr');

@@ -62,7 +62,7 @@ function renderDevicePick() {
   if (sig === pickSig) return;
   pickSig = sig;
   const scrollTop = list.scrollTop;
-  list.replaceChildren();
+  list.textContent = '';
   for (const d of devState.list) {
     const label = document.createElement('label');
     label.className = 'bb-device-pick-item';
@@ -118,7 +118,7 @@ async function copyText(text, btn) {
 
 function render() {
   const tb = $('#notifyTbody');
-  tb.replaceChildren();
+  tb.textContent = '';
   if (!items.length) {
     tb.innerHTML = '<tr><td colspan="5" class="text-secondary">' + esc(t('empty')) + '</td></tr>';
     return;
@@ -171,7 +171,7 @@ function syncSentSelection() {
 
 function renderSent() {
   const tb = $('#notifySentTbody');
-  tb.replaceChildren();
+  tb.textContent = '';
   // 清掉已不存在的选中项
   const ids = new Set(sent.map(it => it.id));
   for (const id of [...sentSelected]) if (!ids.has(id)) sentSelected.delete(id);

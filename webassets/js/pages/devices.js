@@ -55,7 +55,7 @@ function renderTable() {
   syncGlobalPair('devAutoOn', 'devAutoOff', getDevices().map(autoOnOf));
   syncGlobalPair('devDiagOn', 'devDiagOff', getDevices().map(diagOnOf));
   const devices = devRows();
-  tb.replaceChildren();
+  tb.textContent = '';
   if (!devices.length) {
     const tr = document.createElement('tr');
     tr.innerHTML = '<td colspan="10" class="text-secondary">' + t('no_devices') + '</td>';

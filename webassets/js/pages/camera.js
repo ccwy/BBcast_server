@@ -566,7 +566,7 @@ async function removeMedia(it) {
 function renderMedia() {
   const grid = $('#camMediaGrid');
   if (!grid) return;
-  grid.replaceChildren();
+  grid.textContent = '';
   const rows = camRows();
   $('#camMediaEmpty').classList.toggle('d-none', rows.length > 0);
   rows.forEach((it, idx) => grid.appendChild(tile(it, idx)));

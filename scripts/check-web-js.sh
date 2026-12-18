@@ -11,6 +11,11 @@ while IFS= read -r -d '' f; do
     echo "JS syntax error: $f" >&2
     fail=1
   fi
+  if grep -n 'replaceChildren' "$f" >/dev/null; then
+    echo "replaceChildren not allowed (iOS 14.0-14.4 no-arg bug): $f" >&2
+    grep -n 'replaceChildren' "$f" >&2 || true
+    fail=1
+  fi
   if grep -n '^await ' "$f" >/dev/null; then
     echo "Top-level await not allowed (iOS 14): $f" >&2
     grep -n '^await ' "$f" >&2 || true

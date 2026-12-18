@@ -119,7 +119,7 @@ function renderPick() {
   if (sig === filesSig) return;
   filesSig = sig;
   const scrollTop = list.scrollTop;
-  list.replaceChildren();
+  list.textContent = '';
   for (const f of files) {
     const label = document.createElement('label');
     label.className = 'bb-device-pick-item';

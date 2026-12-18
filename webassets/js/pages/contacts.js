@@ -54,7 +54,7 @@ function render() {
   const rows = q
     ? items.filter(x => (x.name || '').toLowerCase().includes(q) || numsOf(x).some(n => n.includes(q)))
     : items;
-  tb.replaceChildren();
+  tb.textContent = '';
   if (!rows.length) {
     const tr = document.createElement('tr');
     tr.innerHTML = '<td colspan="5" class="text-secondary">' + esc(t('contacts_empty')) + '</td>';

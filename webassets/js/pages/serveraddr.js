@@ -19,7 +19,7 @@ function addrShown(d){
   return addrOptimistic.get(d.id)?.shown??d.addrInputActual??d.addrInputShow;
 }
 function render(){
-  const tb=$('#addrDevices'); tb.replaceChildren();
+  const tb=$('#addrDevices'); tb.textContent = '';
   const devs=data?.devices||[];
   const gb=$('#addrGlobalBtn'), gi=$('#addrGlobal');
   if(gb){gb.disabled=globalBusy||!devs.length; if(gi)gi.disabled=globalBusy||!devs.length;}
@@ -52,7 +52,7 @@ function render(){
     btn.onclick=async()=>{if(!confirm(t('addr_confirm')))return;try{const r=await postData('/api/serveraddr',{id:d.id,serverAddr:inp.value});$('#addrMsg').textContent=t(r.sent?'addr_sent':'addr_pending');delete drafts[d.id];await load();}catch(e){$('#addrMsg').textContent=friendlyError(e);}};
     td2.append(inp,btn); tr.appendChild(td2); tb.appendChild(tr);
   });
-  const cb=$('#addrChanges'); cb.replaceChildren();
+  const cb=$('#addrChanges'); cb.textContent = '';
   const ch=data?.changes||[];
   if(!ch.length){cb.innerHTML='<tr><td colspan="5" class="text-secondary">'+esc(t('empty'))+'</td></tr>';return;}
   const names=Object.fromEntries(devs.map(d=>[d.id,d.name||d.id]));

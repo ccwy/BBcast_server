@@ -163,7 +163,7 @@ function renderDevStatus(m) {
   const box = document.getElementById('liveDevStatus');
   if (!box) return;
   const d = (m && m.dev) || null;
-  box.replaceChildren();
+  box.textContent = '';
   if (!d) {
     const e = document.createElement('div');
     e.className = 'text-secondary small';
@@ -390,7 +390,7 @@ function renderPerms(m) {
   const box = document.getElementById('livePermList');
   if (!box) return;
   const perms = (m && m.perms) || [];
-  box.replaceChildren();
+  box.textContent = '';
   if (!perms.length) {
     const d = document.createElement('div');
     d.className = 'text-secondary small';

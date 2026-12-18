@@ -203,7 +203,7 @@ function shareBox() {
 function renderShareTransfers(list) {
   const box = shareBox();
   if (!box) return;
-  box.replaceChildren();
+  box.textContent = '';
   if (!list.length || ownTransferBusy > 0 || pasting) { box.hidden = true; return; }
   box.hidden = false;
   for (const tr of list) {
@@ -304,7 +304,7 @@ function parentOf(p) {
 function renderCrumb() {
   const el = $('#filesCrumb');
   if (!el) return;
-  el.replaceChildren();
+  el.textContent = '';
   const parts = (cur || '').split('/').filter(Boolean);
   const add = (label, path, last) => {
     if (label !== t('files_root')) {
@@ -332,7 +332,7 @@ function renderCrumb() {
 function render() {
   const tb = $('#filesTbody');
   if (!tb) return;
-  tb.replaceChildren();
+  tb.textContent = '';
   const rows = filesRows();
   if (!rows.length) {
     const tr = document.createElement('tr');
@@ -860,7 +860,7 @@ function showUploadModal() {
     input.disabled = true;
     pickBtn.disabled = true;
     prog.hidden = false;
-    fileList.replaceChildren();
+    fileList.textContent = '';
     msg(t('files_uploading'));
 
     const total = files.reduce((n, f) => n + f.size, 0) || 1;

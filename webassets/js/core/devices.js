@@ -115,7 +115,7 @@ export async function fetchDevices() {
 export function renderDeviceSelect() {
   const sel = $('#deviceSelect');
   if (!sel) return;
-  sel.replaceChildren();
+  sel.textContent = '';
   if (!devState.list.length) {
     const o = document.createElement('option');
     if (devState.error) {

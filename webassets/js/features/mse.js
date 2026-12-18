@@ -7,6 +7,12 @@
 // 延迟高于 WebCodecs（攒批 + <video> 缓冲），故只作回退，不替代优先路径。
 
 const TIMESCALE = 90000;
+// 待封装/待 append 上限：解码慢、后台标签、autoplay 被拒、
+// SourceBuffer 卡住时不无限累积 JS 堆；超限丢弃并等关键帧重同步。
+const MSE_PENDING_MAX_SAMPLES = 120;
+const MSE_PENDING_MAX_BYTES = 8 << 20;
+const MSE_QUEUE_MAX_SEGMENTS = 32;
+const MSE_QUEUE_MAX_BYTES = 16 << 20;
 
 // ---------- Annex-B 解析 ----------
 export function parseNals(bytes) {
@@ -163,8 +169,10 @@ export function frameToSample(bytes) {
   let sps = null, pps = null;
   for (const nal of parseNals(bytes)) {
     const type = nal[0] & 31;
-    if (type === 7) sps = nal;
-    else if (type === 8) pps = nal;
+    // SPS 至少含 profile/constraint/level 三字节且长度须能进 avcC
+    // 的 u16；异常短/超长 SPS/PPS 不采信，防拼 codec/建 init 崩。
+    if (type === 7 && nal.length >= 4 && nal.length <= 65535) sps = nal;
+    else if (type === 8 && nal.length >= 1 && nal.length <= 65535) pps = nal;
     else if (type === 1 || type === 5) slices.push(nal);
     // AUD/SEI/SPS扩展等不进 sample
   }
@@ -197,7 +205,9 @@ export function createMsePlayer(opts) {
   const video = opts.video;
   let ms = null, sb = null, url = null, mime = '', configKey = '';
   let queue = [];           // 待 append 的 segment（Uint8Array）或 {remove:[a,b]}
+  let queueBytes = 0;
   let pending = [];         // 待封装 sample
+  let pendingBytes = 0;
   let flushTimer = null;
   let seq = 1, decodeTime = 0, needKey = true, firstFrameFired = false;
   let generation = 0, errors = 0, decoded = 0;
@@ -205,7 +215,7 @@ export function createMsePlayer(opts) {
   function teardown() {
     generation++;
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-    queue = []; pending = []; sb = null; configKey = ''; needKey = true;
+    queue = []; queueBytes = 0; pending = []; pendingBytes = 0; sb = null; configKey = ''; needKey = true;
     decodeTime = 0; seq = 1; firstFrameFired = false;
     if (ms) { try { if (ms.readyState === 'open') ms.endOfStream(); } catch (_) {} ms = null; }
     if (video) {
@@ -225,12 +235,13 @@ export function createMsePlayer(opts) {
   function pump() {
     if (!sb || sb.updating || !queue.length) return;
     const item = queue.shift();
+    if (item && !item.remove) queueBytes = Math.max(0, queueBytes - item.length);
     try {
       if (item && item.remove) sb.remove(item.remove[0], item.remove[1]);
       else sb.appendBuffer(item);
     } catch (e) {
       // 配额满：清掉已播缓冲后等关键帧重同步，不假装还在播
-      if (e && e.name === 'QuotaExceededError') { prune(true); needKey = true; pending = []; if (opts.requestKeyframe) opts.requestKeyframe(); }
+      if (e && e.name === 'QuotaExceededError') { prune(true); needKey = true; pending = []; pendingBytes = 0; if (opts.requestKeyframe) opts.requestKeyframe(); }
       else fail();
     }
   }
@@ -240,7 +251,12 @@ export function createMsePlayer(opts) {
     try {
       const start = video.buffered.start(0);
       const keepFrom = Math.max(start, video.currentTime - (force ? 1 : 5));
-      if (keepFrom > start + 0.5) { queue.push({ remove: [start, keepFrom] }); pump(); }
+      if (keepFrom > start + 0.5) {
+        const old = queue.find(q => q && q.remove);
+        if (old) old.remove = [Math.min(old.remove[0], start), Math.max(old.remove[1], keepFrom)];
+        else if (queue.length < MSE_QUEUE_MAX_SEGMENTS) queue.push({ remove: [start, keepFrom] });
+        pump();
+      }
     } catch (_) {}
   }
 
@@ -258,10 +274,17 @@ export function createMsePlayer(opts) {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
     if (!pending.length || !sb) return;
     const samples = pending;
-    pending = [];
+    pending = []; pendingBytes = 0;
     const seg = buildMediaSegment(seq++, decodeTime, samples);
     for (const s of samples) decodeTime += s.duration;
+    if (queue.length >= MSE_QUEUE_MAX_SEGMENTS || queueBytes + seg.length > MSE_QUEUE_MAX_BYTES) {
+      // append 跟不上（后台/解码卡死）：整路重同步，不无限堆 segment；
+      // 下一关键帧经 feed 内嵌 SPS/PPS 重建。
+      fail();
+      return;
+    }
     queue.push(seg);
+    queueBytes += seg.length;
     pump();
   }
 
@@ -291,7 +314,8 @@ export function createMsePlayer(opts) {
         try { sb.mode = 'segments'; } catch (_) {}
         sb.addEventListener('updateend', () => { pump(); chaseLiveEdge(); prune(false); });
         sb.addEventListener('error', () => { if (gen === generation) fail(); });
-        queue.unshift(buildInitSegment(sps, pps));
+        const init = buildInitSegment(sps, pps);
+        queue.unshift(init); queueBytes += init.length;
         pump();
         flush();
       } catch (_) { fail(); }
@@ -321,8 +345,8 @@ export function createMsePlayer(opts) {
       const raw = cfg.spsPps ? b64ToBytes(cfg.spsPps) : null;
       let sps = null, pps = null;
       if (raw) for (const nal of parseNals(raw)) {
-        if ((nal[0] & 31) === 7) sps = nal;
-        else if ((nal[0] & 31) === 8) pps = nal;
+        if ((nal[0] & 31) === 7 && nal.length >= 4 && nal.length <= 65535) sps = nal;
+        else if ((nal[0] & 31) === 8 && nal.length >= 1 && nal.length <= 65535) pps = nal;
       }
       if (!sps || !pps) return false; // 无 SPS/PPS 无法建 avcC，等关键帧内嵌再建
       const key = cfg.codec + ':' + spsKey(sps);
@@ -339,14 +363,22 @@ export function createMsePlayer(opts) {
       if (!sample) return;
       if (!key && needKey) { if (opts.requestKeyframe) opts.requestKeyframe(); return; }
       if (key) needKey = false;
+      if (pending.length >= MSE_PENDING_MAX_SAMPLES || pendingBytes + sample.length > MSE_PENDING_MAX_BYTES) {
+        // SourceBuffer 未就绪/封装跟不上：丢弃积压等下一关键帧，
+        // 不让 pending 在 JS 堆无限增长。
+        pending = []; pendingBytes = 0; needKey = !key;
+        if (opts.requestKeyframe) opts.requestKeyframe();
+        if (!key) return;
+      }
       const fps = Math.max(1, Math.min(120, opts.getFps ? opts.getFps() : 24));
       pending.push({ data: sample, duration: Math.round(TIMESCALE / fps), key: !!key });
+      pendingBytes += sample.length;
       decoded++;
       if (opts.onFrame) opts.onFrame(decoded, errors);
       scheduleFlush();
       if (video && video.paused) { const p = video.play(); if (p && p.catch) p.catch(() => {}); }
     },
-    noteResync() { needKey = true; pending = []; if (opts.requestKeyframe) opts.requestKeyframe(); },
+    noteResync() { needKey = true; pending = []; pendingBytes = 0; if (opts.requestKeyframe) opts.requestKeyframe(); },
     reset() { teardown(); },
   };
 }

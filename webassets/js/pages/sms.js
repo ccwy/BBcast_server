@@ -47,7 +47,7 @@ onDevicesChange(() => {
 function render() {
   const tb = $('#smsTbody');
   if (!tb) return;
-  tb.replaceChildren();
+  tb.textContent = '';
   const rows = rowsOf();
   if (!rows.length) {
     const tr = document.createElement('tr');

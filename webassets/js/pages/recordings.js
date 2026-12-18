@@ -205,7 +205,7 @@ function renderList() {
   const tb = $('#recTbody');
   if (!tb) return;
   destroyPlayers();
-  tb.replaceChildren();
+  tb.textContent = '';
   const rows = recRows();
   $('#recEmpty').classList.toggle('d-none', rows.length > 0);
   rows.forEach((it, idx) => {

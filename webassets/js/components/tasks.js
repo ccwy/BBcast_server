@@ -153,7 +153,7 @@ export async function openTasksModal() {
     if (!silent) {
       msg.className = 'small text-secondary';
       msg.textContent = t('tasks_loading');
-      body.replaceChildren(msg);
+      body.textContent = ''; body.appendChild(msg);
       refresh.disabled = true;
     }
     try {
@@ -166,7 +166,7 @@ export async function openTasksModal() {
       if (!tasks.length) {
         msg.className = 'small text-secondary';
         msg.textContent = t('tasks_empty');
-        body.replaceChildren(msg);
+        body.textContent = ''; body.appendChild(msg);
         return;
       }
       const list = document.createElement('div');
@@ -221,13 +221,13 @@ export async function openTasksModal() {
         }
         list.appendChild(row);
       }
-      body.replaceChildren(list);
+      body.textContent = ''; body.appendChild(list);
       if (silent) body.scrollTop = scrollTop;
     } catch (e) {
       if (!silent) {
         msg.className = 'small text-danger';
         msg.textContent = t('tasks_err', friendlyError(e));
-        body.replaceChildren(msg);
+        body.textContent = ''; body.appendChild(msg);
       }
     } finally {
       loadBusy = false;

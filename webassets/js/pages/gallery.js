@@ -75,7 +75,7 @@ function shareBox() {
 function renderShareTransfers(list) {
   const box = shareBox();
   if (!box) return;
-  box.replaceChildren();
+  box.textContent = '';
   if (!list.length || ownTransferBusy > 0) { box.hidden = true; return; }
   box.hidden = false;
   for (const tr of list) {
@@ -198,7 +198,7 @@ function setThumb(it) {
 function render() {
   const grid = $('#galGrid');
   if (!grid) return;
-  grid.replaceChildren();
+  grid.textContent = '';
   const rows = galRows();
   $('#galEmpty').classList.toggle('d-none', rows.length > 0);
   rows.forEach((it, idx) => {

@@ -134,6 +134,9 @@ type captureGuard struct {
 	// share state / capture_join 才 prune 幽灵观看者。
 	leaseTimers map[string]*time.Timer
 	audioGenSeq map[string]uint64
+	// captureSeq 画面采集会话序号：每次 screen/shot/virtual 成功开启
+	// 递增且跨记录删除保持单调，HLS 据此识别停后重开并失效旧分片。
+	captureSeq map[string]uint64
 	// audioLocks 按设备的麦克风仲裁锁：audio start/stop、screen_stop、
 	// 服务端/设备录音启停在服务端串行执行（relay+记状态同临界区），
 	// 停止与接管/续租/录音启动竞态时按到达顺序定胜负——停止先到，
@@ -172,6 +175,7 @@ func (s *Server) capture() *captureGuard {
 			timers:      make(map[string]*time.Timer),
 			leaseTimers: make(map[string]*time.Timer),
 			audioGenSeq: make(map[string]uint64),
+			captureSeq:  make(map[string]uint64),
 		}
 		s.captureGuard.sendStop = func(deviceID string) error {
 			_, err := s.H.Request(context.Background(), deviceID, "screen_stop", map[string]any{}, 5*time.Second)
@@ -284,6 +288,10 @@ func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivere
 		}
 		ensure().mode = mode
 		st.gen++
+		if g.captureSeq == nil {
+			g.captureSeq = make(map[string]uint64)
+		}
+		g.captureSeq[deviceID]++
 		st.addViewer(viewer, false, g.nowTime(), g.leaseTTLValue())
 		g.cancelTimerLocked(deviceID) // 新采集已开启，旧的待停兜底作废
 	case "audio_start":
