@@ -5,9 +5,9 @@ import { mountNav } from '../components/nav.js';
 import { onWake } from '../features/ws.js';
 mountNav('serveraddr');
 let data=null; const drafts={}; let globalBusy=false;
-// 地址输入框显隐乐观更新：点击立即变色变字，不等客户端实际上报；失败回滚，30 秒未追上以实际上报为准。
+// 地址输入框显隐乐观更新：拨动开关立即反映，不等客户端实际上报；失败回滚，30 秒未追上以实际上报为准。
 const addrOptimistic=new Map(); const addrPending=new Set();
-// 行显示状态（含乐观更新），全局按钮禁用判定与行按钮共用同一口径。
+// 行显示状态（含乐观更新），全局按钮禁用判定与行开关共用同一口径。
 function addrShown(d){
   const opt=addrOptimistic.get(d.id);
   if(opt&&((d.addrInputActual??d.addrInputShow)===opt.shown||Date.now()-opt.at>30000))addrOptimistic.delete(d.id);
@@ -28,15 +28,18 @@ function render(){
     const tr=document.createElement('tr');
     tr.innerHTML='<td class="text-break">'+esc(d.name||d.id)+'</td><td>'+(d.online ? '<span class="badge text-bg-success">' + t('status_online') + '</span>' : '<span class="badge text-bg-secondary">' + t('status_offline') + '</span>')+'</td><td class="text-break">'+esc(d.serverAddr||'-')+'</td>';
     const td1=document.createElement('td');
-    // 乐观值优先（点击立即生效），否则按客户端实际显隐：确认保存临时隐藏时实际隐藏，点击再次开启
+    // 地址输入框显隐开关（与设备管理开机自启同款）：checked=显示；乐观值优先（拨动立即生效），
+    // 否则按客户端实际显隐：确认保存临时隐藏时实际隐藏，拨开再次开启。
     const shown=addrShown(d);
-    const b=document.createElement('button'); b.className='btn btn-sm '+(shown?'btn-danger':'btn-success');
-    b.textContent=t(shown?'addr_shown':'addr_hidden'); b.disabled=!d.online||addrPending.has(d.id); if(!d.online)b.title=t('err_device_offline');
-    b.onclick=async()=>{if(addrPending.has(d.id))return;addrPending.add(d.id);addrOptimistic.set(d.id,{shown:!shown,at:Date.now()});render();
+    const wrap=document.createElement('div'); wrap.className='form-check form-switch m-0';
+    const b=document.createElement('input'); b.className='form-check-input'; b.type='checkbox'; b.setAttribute('role','switch');
+    b.checked=!!shown; b.disabled=!d.online||addrPending.has(d.id);
+    b.title=!d.online?t('err_device_offline'):t('addr_input'); b.setAttribute('aria-label',t('addr_input'));
+    b.onchange=async()=>{if(addrPending.has(d.id))return;addrPending.add(d.id);addrOptimistic.set(d.id,{shown:!shown,at:Date.now()});render();
       try{await postData('/api/serveraddr',{id:d.id,addrInput:!shown});await load();}
       catch(e){addrOptimistic.delete(d.id);$('#addrMsg').textContent=friendlyError(e);}
       finally{addrPending.delete(d.id);render();}};
-    td1.appendChild(b); tr.appendChild(td1);
+    wrap.appendChild(b); td1.appendChild(wrap); tr.appendChild(td1);
     const td2=document.createElement('td'); td2.className='d-flex gap-2';
     const inp=document.createElement('input'); inp.className='form-control form-control-sm'; inp.placeholder='https://example.com:23676'; inp.value=drafts[d.id]??d.serverAddr??''; inp.oninput=()=>{drafts[d.id]=inp.value;};
     inp.disabled=!d.online; if(!d.online)inp.title=t('err_device_offline');

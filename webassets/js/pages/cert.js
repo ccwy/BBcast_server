@@ -14,7 +14,7 @@ const MAX_UPLOAD_BYTES = 1024 * 1024;
 // 指纹默认折叠隐藏，点展开才显示；展开状态按「位置+指纹」记住（同一证书同时出现在
 // 当前/待更换与证书记录时各处独立展开，互不串），5 秒轮询重渲染不收起。
 const expandedFps = new Set();
-// 证书导入显隐乐观更新：点击立即变色变字，不等客户端实际上报（最长等一轮状态上报/5 秒轮询才回，显得迟钝）；
+// 证书导入显隐乐观更新：拨动开关立即反映，不等客户端实际上报（最长等一轮状态上报/5 秒轮询才回，显得迟钝）；
 // 实际上报追上后清除，请求失败回滚，30 秒未追上放弃乐观值以实际上报为准。
 const pickOptimistic = new Map(); // id -> {shown, at}
 const pickPending = new Set();
@@ -50,7 +50,7 @@ document.addEventListener('click', e => {
   render();
 });
 
-// 行显示状态（含乐观更新），全局按钮禁用判定与行按钮共用同一口径。
+// 行显示状态（含乐观更新），全局按钮禁用判定与行开关共用同一口径。
 function pickShown(d) {
   const opt = pickOptimistic.get(d.id);
   if (opt && ((d.certPickActual ?? d.certPickShow) === opt.shown || Date.now() - opt.at > 30000)) {
@@ -99,16 +99,23 @@ function render() {
       '<td class="text-break">' + esc(d.name || d.id) + '</td>' +
       '<td>' + (d.online ? '<span class="badge text-bg-success">' + t('status_online') + '</span>' : '<span class="badge text-bg-secondary">' + t('status_offline') + '</span>') + '</td>' +
       '<td>' + esc(d.rotated ? t('cert_yes') : t('cert_no')) + '</td>';
-    // 证书导入显隐：乐观值优先（点击立即生效），否则按客户端实际状态（导入后临时隐藏为隐藏态）
+    // 证书导入显隐开关（与设备管理开机自启同款）：checked=显示；乐观值优先（拨动立即生效），
+    // 否则按客户端实际状态（导入后临时隐藏为隐藏态）。
     const td = document.createElement('td');
     const shown = pickShown(d);
-    const b = document.createElement('button');
-    b.className = 'btn btn-sm ' + (shown ? 'btn-danger' : 'btn-success');
-    b.textContent = t(shown ? 'cert_pick_shown' : 'cert_pick_hidden');
+    const wrap = document.createElement('div');
+    wrap.className = 'form-check form-switch m-0';
+    const b = document.createElement('input');
+    b.className = 'form-check-input';
+    b.type = 'checkbox';
+    b.setAttribute('role', 'switch');
+    b.checked = !!shown;
     b.disabled = busy || !d.online || pickPending.has(d.id);
-    if (!d.online) b.title = t('err_device_offline');
-    b.onclick = () => togglePick(d, shown);
-    td.appendChild(b);
+    b.title = !d.online ? t('err_device_offline') : t('cert_pick');
+    b.setAttribute('aria-label', t('cert_pick'));
+    b.onchange = () => togglePick(d, shown);
+    wrap.appendChild(b);
+    td.appendChild(wrap);
     tr.appendChild(td);
     // 单台补发：只下发该设备。无过渡链/已是当前证书/离线时禁用并以 title 说明，不静默无反应。
     const ptd = document.createElement('td');
@@ -226,7 +233,7 @@ async function run(task, okKey, after, msgFn) {
   if (busy) return;
   busy = true;
   syncButtons();
-  render(); // busy 期间每行补发/显隐按钮一并禁用，防重复点击
+  render(); // busy 期间每行补发按钮/显隐开关一并禁用，防重复点击
   $('#certMsg').textContent = '';
   try {
     status = await task();
@@ -248,7 +255,7 @@ async function togglePick(d, shown) {
   if (busy || pickPending.has(d.id)) return;
   pickPending.add(d.id);
   pickOptimistic.set(d.id, { shown: !shown, at: Date.now() });
-  render(); // 立即变色变字
+  render(); // 开关立即拨动
   $('#certMsg').textContent = '';
   try {
     status = await postData('/api/cert/pick', { id: d.id, certPick: !shown });
@@ -304,7 +311,7 @@ $('#certPush').onclick = () => act('/api/cert/push', 'cert_pushed_ok');
 async function globalPick(shown) {
   if (busy) return;
   (status?.devices || []).forEach(d => pickOptimistic.set(d.id, { shown, at: Date.now() }));
-  render(); // 立即变色变字
+  render(); // 开关立即拨动
   await run(async () => { try { return await postData('/api/cert/pick', { all: true, certPick: shown }); } catch (e) { pickOptimistic.clear(); throw e; } }, 'cert_pick_ok', null,
     st => t('global_result', st.total ?? 0, st.sentCount ?? 0, st.offline ?? 0));
 }
