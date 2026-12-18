@@ -22,12 +22,24 @@ class RtcTransport(private val context: Context) {
         Thread(task, "bbcast-rtc-close").apply { isDaemon = true }
     }
 
-    private val factory: PeerConnectionFactory by lazy {
+    private var factory: PeerConnectionFactory? = null
+
+    @Synchronized
+    private fun factory(): PeerConnectionFactory {
+        factory?.let { return it }
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
                 .createInitializationOptions(),
         )
-        PeerConnectionFactory.builder().createPeerConnectionFactory()
+        return PeerConnectionFactory.builder().createPeerConnectionFactory().also { factory = it }
+    }
+
+    /** 空闲释放 WebRTC 工厂（native 线程/缓冲），下次建链按需重建。 */
+    @Synchronized
+    fun releaseFactory() {
+        val f = factory ?: return
+        factory = null
+        runCatching { f.dispose() }
     }
 
     fun newLink(
@@ -38,7 +50,7 @@ class RtcTransport(private val context: Context) {
         onReadyChanged: (Boolean) -> Unit,
     ): RtcLink {
         // ICE 为空只用 host 候选，不回退硬编码公共 STUN（见 RtcSession.parseIceServers）
-        return RtcLink(factory, iceServers, signal, authenticate, onControl, onReadyChanged, teardown)
+        return RtcLink(factory(), iceServers, signal, authenticate, onControl, onReadyChanged, teardown)
     }
 
     /** 一个 ICE 服务器；TURN 才需要 username/credential。 */

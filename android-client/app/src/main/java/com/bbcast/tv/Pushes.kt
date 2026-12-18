@@ -344,6 +344,13 @@ object Pushes {
         list.firstOrNull { "${it.id}.apk" == fileName }?.name ?: fileName
 
     @Synchronized
+    fun hasActiveWork(): Boolean = list.any {
+        it.status == Status.CONFIRMING || it.status == Status.QUEUED ||
+            it.status == Status.UPLOADING || it.status == Status.WAITING ||
+            it.status == Status.INSTALLING
+    }
+
+    @Synchronized
     fun init(ctx: Context) {
         app = ctx.applicationContext
         file = File(ctx.filesDir, "pushes.json")

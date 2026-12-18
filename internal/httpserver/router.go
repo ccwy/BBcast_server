@@ -346,6 +346,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleMediaLeaseClaim(w, r)
+	case path == "/api/media/device/recording-status":
+		if !s.pipelineEnabled("file") {
+			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")
+			return
+		}
+		s.handleDeviceRecordingStatus(w, r)
 	case path == "/api/media/device":
 		if !s.pipelineEnabled("file") {
 			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")

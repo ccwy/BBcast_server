@@ -56,4 +56,6 @@ object RtcSession {
         ready = false
         videoRoute = false
     }
+
+    fun releaseIdle() {}
 }

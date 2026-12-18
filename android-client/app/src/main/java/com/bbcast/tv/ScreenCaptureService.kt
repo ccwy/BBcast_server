@@ -81,6 +81,11 @@ class ScreenCaptureService : Service() {
         fun stopPipeline() {
             instance?.stopPipelineInternal()
         }
+
+        /** 长时间无活动释放挂起的编码器与 drain 线程；保留投影与 VirtualDisplay，下次开启重建编码器。 */
+        fun releaseIdleEncoder() {
+            instance?.releaseIdleEncoderInternal()
+        }
     }
 
     private var projection: MediaProjection? = null
@@ -274,6 +279,14 @@ class ScreenCaptureService : Service() {
         } catch (_: Exception) {}
         try { virtualDisplay?.setSurface(null) } catch (_: Exception) {}
         if (wasCapturing) Diag.log("已停止采集（保留授权，等待下次开启）")
+    }
+
+    @Synchronized
+    private fun releaseIdleEncoderInternal() {
+        if (capturing || !pipelineReady || encoder == null) return
+        stopEncoderLocked()
+        spsPps = null
+        Diag.log("[采集] 空闲释放编码器（保留授权）")
     }
 
     /** 横竖屏切换（含 App 强制横屏）：采集尺寸跟随重建，播放画面随之变横/竖。 */

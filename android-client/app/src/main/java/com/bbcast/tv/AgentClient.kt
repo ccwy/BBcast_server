@@ -496,6 +496,32 @@ class AgentClient(
         return null
     }
 
+    /**
+     * 核对一份设备录音是否已在服务端落盘（名称+大小+SHA-256）。
+     * 上传最后一片响应丢失时用它区分「已保存」与「没传完」：
+     * 返回服务端条目 JSON（含 id/name/size/sha256），未找到返回 null，
+     * 网络/服务端错误抛异常（调用方保留本地文件重试，不误删）。
+     */
+    fun recordingUploaded(name: String, size: Long, sha256: String): JSONObject? {
+        val payload = "bbcast-rec-status-v1\n" + deviceId() + "\n" + name + "\n" + size + "\n" + sha256
+        val sig = sign(payload.toByteArray(Charsets.UTF_8))
+        val body = JSONObject().put("name", name).put("size", size).put("sha256", sha256)
+        val req = Request.Builder()
+            .url(serverBaseUrl() + "/api/media/device/recording-status")
+            .header("X-BB-Device", deviceId())
+            .header("X-BB-Sig", Base64.encodeToString(sig, Base64.NO_WRAP))
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val txt = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("核对录音上传状态失败：${HttpErr.message(resp.code, txt)}")
+            }
+            val json = JSONObject(txt)
+            return if (json.optBoolean("found", false)) json else null
+        }
+    }
+
     fun close() {
         stopWatchdog()
         ws?.close(1000, "bye")

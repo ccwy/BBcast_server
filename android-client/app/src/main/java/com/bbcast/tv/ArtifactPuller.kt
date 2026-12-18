@@ -32,6 +32,8 @@ object ArtifactPuller {
         Diag.log(if (deleted) "[推送] 删除记录，停止下载 push=$pushId" else "[推送] 已取消下载 push=$pushId")
     }
 
+    fun hasActive(): Boolean = activeCalls.isNotEmpty()
+
     fun isCancelled(pushId: String): Boolean = pushId.isNotEmpty() && cancelled.contains(pushId)
 
     fun pull(

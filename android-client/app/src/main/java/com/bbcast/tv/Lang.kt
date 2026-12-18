@@ -103,6 +103,9 @@ object Lang {
 
     private val contexts = ConcurrentHashMap<String, Context>()
 
+    /** 空闲释放语言 Context 缓存，下次使用按需重建。 */
+    fun clearCache() { contexts.clear() }
+
     /** 按网页语言取资源用的 Context（资源目录是 values（英文）与 values-zh（中文，覆盖简繁 locale）） */
     fun ctx(base: Context, lang: String): Context = contexts.getOrPut(
         // 缓存键带深浅色：系统切换深浅后浮层不能还拿旧 uiMode 的上下文

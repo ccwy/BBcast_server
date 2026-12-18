@@ -324,6 +324,18 @@ object RtcSession {
         synchronized(lock) { link }?.sendControl(msg.toString())
     }
 
+    /** 无活动释放工厂与编码配置缓存；有链路时不释放。 */
+    fun releaseIdle() {
+        val t: RtcTransport?
+        synchronized(lock) {
+            if (link != null) return
+            lastCodec = null
+            lastSps = null
+            t = transport
+        }
+        t?.releaseFactory()
+    }
+
     fun close() {
         epoch++
         if (signalThread.isAlive) {

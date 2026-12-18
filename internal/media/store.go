@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -888,6 +889,55 @@ func (s *Store) ListKind(kind string) []Item {
 		}
 	}
 	return s.pruneMissing(out)
+}
+
+// FindRecording 按设备+名称+大小+SHA-256 确认一份设备录音是否已落盘。
+// 设备录音上传的最后一片响应可能丢失（服务端已保存、客户端没收到），
+// 客户端凭哈希向服务端核对：找到才删本地文件，找不到才重试上传，
+// 避免重复上传同一份录音或误删未保存的本地文件。名称允许落盘时
+// uniqueFileName 生成的「stem-2.wav」重名后缀。
+func (s *Store) FindRecording(deviceID, name string, size int64, shaHex string) (Item, bool) {
+	if size <= 0 || len(shaHex) != 64 {
+		return Item{}, false
+	}
+	base := audioFileName(name, "wav")
+	stem := strings.TrimSuffix(base, ".wav")
+	for _, it := range s.ListKind("audio") {
+		if it.DeviceID != deviceID || it.Size != size {
+			continue
+		}
+		if it.Name != base {
+			suffix := strings.TrimSuffix(strings.TrimPrefix(it.Name, stem+"-"), ".wav")
+			if suffix == it.Name || suffix == "" {
+				continue
+			}
+			digits := true
+			for _, c := range suffix {
+				if c < '0' || c > '9' {
+					digits = false
+					break
+				}
+			}
+			if !digits {
+				continue
+			}
+		}
+		_, full, ok := s.Get(it.ID)
+		if !ok {
+			continue
+		}
+		f, err := os.Open(full)
+		if err != nil {
+			continue
+		}
+		h := sha256.New()
+		_, copyErr := io.Copy(h, f)
+		f.Close()
+		if copyErr == nil && hex.EncodeToString(h.Sum(nil)) == strings.ToLower(shaHex) {
+			return it, true
+		}
+	}
+	return Item{}, false
 }
 
 // Rename 修改显示名；录音同时把磁盘文件改成同名文件，保证下载名与存储名一致。

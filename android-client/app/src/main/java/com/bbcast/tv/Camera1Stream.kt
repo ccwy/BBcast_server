@@ -252,6 +252,7 @@ object Camera1Stream {
     fun stopPreview() {
         streaming = false
         lastFrameAt = 0L
+        latestFrame = null
         val cam = camera
         camera = null
         if (cam != null) {
@@ -263,6 +264,8 @@ object Camera1Stream {
         try { previewTexture?.release() } catch (_: Exception) {}
         previewTexture = null
     }
+
+    fun clearFrameCache() { latestFrame = null }
 
     /**
      * 开始录像：必须先开启预览（录像期间保持预览帧回传，网页能看到画面）。

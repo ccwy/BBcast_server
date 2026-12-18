@@ -73,17 +73,23 @@ object MediaUploader {
         return postChunkWithRetry(c, l, uploadId, off.toLong(), ByteArray(0), true, true, name, kind, source, ext)
     }
 
-    /** 从磁盘文件分片上传，避免把整段视频读进内存。 */
+    /**
+     * 从磁盘文件分片上传，避免把整段视频读进内存。
+     * uploadId 可由调用方固定（设备录音整轮重试复用同一 ID）：
+     * 服务端已收到的分片以 409 received 回告，客户端跳过已收部分续传，
+     * 不重复追加；任务已完成/失效时抛 UploadTaskExpiredException，
+     * 调用方先向服务端核对是否已落盘再决定删本地还是换新任务重试。
+     */
     fun uploadFile(
         c: AgentClient, file: File, name: String, kind: String, source: String, ext: String,
-        lease: UploadLease?,
+        lease: UploadLease?, uploadId: String = UUID.randomUUID().toString(),
     ): JSONObject {
         val l = requireLease(lease)
-        val uploadId = UUID.randomUUID().toString()
         val total = file.length()
         if (total <= 0) return postChunkWithRetry(c, l, uploadId, 0, ByteArray(0), false, true, name, kind, source, ext)
         var off = 0L
-        file.inputStream().use { input ->
+        var input = file.inputStream()
+        try {
             while (off < total) {
                 val want = minOf(CHUNK.toLong(), total - off).toInt()
                 val buf = ByteArray(want)
@@ -110,10 +116,17 @@ object MediaUploader {
                     if (e.received < off) {
                         throw IllegalStateException("服务端上传进度回退：${e.received} < $off")
                     }
-                    skipFully(input, e.received - off)
+                    // 本片已从 input 读出（流位置在 off+read），不能再按
+                    // received-off 跳过，否则多跳一片、后续字节整体错位。
+                    // 重开文件定位到服务端已接收 offset 再续传。
+                    input.close()
+                    input = file.inputStream()
+                    skipFully(input, e.received)
                     off = e.received
                 }
             }
+        } finally {
+            try { input.close() } catch (_: Exception) {}
         }
         return postChunkWithRetry(c, l, uploadId, off, ByteArray(0), true, true, name, kind, source, ext)
     }

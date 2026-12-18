@@ -292,7 +292,7 @@ object CommandRouter {
                     true to JSONObject().put("started", status == "ok").put("reason", status).put("name", name)
                 }
                 "rec_stop" -> {
-                    val res = withContext(Dispatchers.IO) { DeviceRecorder.stopAndUpload(client, uploadLease) }
+                    val res = withContext(Dispatchers.IO) { DeviceRecorder.stopAndUpload(ctx, client, uploadLease) }
                     val ok = res.optBoolean("ok", false)
                     Diag.log("[录音] 设备端停止上传 -> " + (if (ok) "ok" else res.optString("reason")))
                     ok to res

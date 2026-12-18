@@ -55,6 +55,13 @@ class App : Application() {
                 Diag.log("[启动] $name 初始化失败（已隔离，继续启动）：${e.javaClass.simpleName}: ${e.message}")
             }
         }
+        // 缓存启动清理 + 定期清理 + 空闲内存释放（Pushes 已初始化，
+        // 待安装包由其按 WAITING 记录管理，清理器不碰 push/）。
+        try {
+            ResourceCleaner.start(this)
+        } catch (e: Exception) {
+            Diag.log("[启动] 资源清理器启动失败（已隔离）：${e.javaClass.simpleName}: ${e.message}")
+        }
     }
 
     companion object {

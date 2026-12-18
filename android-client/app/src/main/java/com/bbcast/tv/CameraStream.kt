@@ -67,6 +67,11 @@ object CameraStream {
         engine = Engine.NONE
     }
 
+    fun clearFrameCache() {
+        Camera1Stream.clearFrameCache()
+        Camera2Stream.clearFrameCache()
+    }
+
     @Synchronized
     fun startRecording(ctx: Context): Boolean = when (engine) {
         Engine.CAMERA2 -> Camera2Stream.startRecording(ctx)

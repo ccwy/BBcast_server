@@ -216,6 +216,7 @@ object Camera2Stream {
     fun stopPreview() {
         streaming = false
         lastFrameAt = 0L
+        latestFrame = null
         cleanup()
         Diag.log("[相机2] 预览已关闭")
     }
@@ -229,6 +230,8 @@ object Camera2Stream {
         try { reader?.close() } catch (_: Exception) {}
         reader = null
     }
+
+    fun clearFrameCache() { latestFrame = null }
 
     /**
      * 开始录像：必须先开预览；录像与预览同会话，预览帧不中断。

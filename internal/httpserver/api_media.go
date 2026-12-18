@@ -429,6 +429,65 @@ func (s *Server) handleMediaLeaseClaim(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleDeviceRecordingStatus 设备核对一份设备录音是否已在服务端落盘。
+// 上传最后一片的响应丢失时客户端无法区分「已保存」与「没传完」：
+// 凭名称+大小+SHA-256 查询，找到才删本地文件，找不到才重试上传。
+// 签名覆盖设备、名称、大小与哈希，防冒名探测其他设备录音。
+func (s *Server) handleDeviceRecordingStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	deviceID := strings.TrimSpace(r.Header.Get("X-BB-Device"))
+	sigB64 := strings.TrimSpace(r.Header.Get("X-BB-Sig"))
+	if deviceID == "" || sigB64 == "" {
+		writeErr(w, http.StatusUnauthorized, "device auth required")
+		return
+	}
+	dev, ok := s.St.DeviceByID(deviceID)
+	if !ok || dev.Revoked {
+		writeErr(w, http.StatusUnauthorized, "unknown device")
+		return
+	}
+	var req struct {
+		Name   string `json:"name"`
+		Size   int64  `json:"size"`
+		SHA256 string `json:"sha256"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil ||
+		strings.TrimSpace(req.Name) == "" || req.Size <= 0 || len(req.SHA256) != 64 {
+		writeErr(w, http.StatusUnprocessableEntity, "bad request")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.SHA256 = strings.ToLower(strings.TrimSpace(req.SHA256))
+	pub, err := base64.StdEncoding.DecodeString(dev.PubKeyB64)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		writeErr(w, http.StatusUnauthorized, "bad key")
+		return
+	}
+	payload := "bbcast-rec-status-v1\n" + deviceID + "\n" + req.Name + "\n" +
+		strconv.FormatInt(req.Size, 10) + "\n" + req.SHA256
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(pub), []byte(payload), sig) {
+		writeErr(w, http.StatusForbidden, "bad signature")
+		return
+	}
+	if s.Media == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"found": false})
+		return
+	}
+	item, found := s.Media.FindRecording(deviceID, req.Name, req.Size, req.SHA256)
+	if !found {
+		writeJSON(w, http.StatusOK, map[string]any{"found": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"found": true, "id": item.ID, "name": item.Name, "size": item.Size,
+		"sha256": req.SHA256, "url": "/api/media/file/" + item.ID,
+	})
+}
+
 // mediaUploadSigningPayload 绑定设备、任务、上传 ID、动作、offset、追加/结束标记和 body 摘要。
 // 只签 body 会让中途篡改 offset/finish/upload 成为可能，因此这些元数据必须一起签名。
 func mediaUploadSigningPayload(deviceID, taskID, uploadID, action string, offset int64, appendMode, finish bool, digest []byte) []byte {
@@ -521,7 +580,7 @@ func (s *Server) handleDeviceMediaUpload(w http.ResponseWriter, r *http.Request)
 	mediaLeases.Complete(task.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": item.ID, "name": item.Name, "kind": item.Kind, "size": item.Size,
-		"url": "/api/media/file/" + item.ID,
+		"sha256": spool.shaHex(), "url": "/api/media/file/" + item.ID,
 	})
 }
 
@@ -647,8 +706,11 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !appendMode && up.spool.size != 0 {
+		// 同一 uploadId 重试首片（响应丢失/整轮重试）：回已接收字节，
+		// 客户端跳到该 offset 续传，不重复追加也不整份重传。
+		received := up.spool.size
 		mediaChunkMu.Unlock()
-		writeErr(w, http.StatusConflict, "upload already started")
+		writeJSON(w, http.StatusConflict, map[string]any{"reason": "offset mismatch", "received": received})
 		return
 	}
 	if err := up.spool.appendChunk(body); err != nil {
@@ -690,7 +752,7 @@ func (s *Server) handleDeviceMediaChunk(w http.ResponseWriter, r *http.Request) 
 	mediaLeases.Complete(task.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": item.ID, "name": item.Name, "kind": item.Kind, "size": item.Size,
-		"url": "/api/media/file/" + item.ID,
+		"sha256": up.spool.shaHex(), "url": "/api/media/file/" + item.ID,
 	})
 }
 

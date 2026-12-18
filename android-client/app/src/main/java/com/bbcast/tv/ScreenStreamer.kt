@@ -83,6 +83,9 @@ object ScreenStreamer {
         if (streaming || VirtualScreen.active || ScreenCaptureService.capturing)
             Diag.log("[采集] 已关闭（${if (virtual) "虚拟屏" else "屏幕采集"}）")
         streaming = false
+        client = null
+        cfgCodec = null
+        cfgSps = null
         RtcSession.close()
         if (virtual) {
             virtual = false
