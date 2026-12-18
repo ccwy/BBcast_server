@@ -405,7 +405,8 @@ func TestShareCameraJoinOnlyPhotoRecord(t *testing.T) {
 		t.Fatalf("拍照中重复拍照应 409 不下发: code=%d count=%d", rec.Code, dev.count("camera_photo"))
 	}
 	s.cameraPhotoFinish(sess.TenantID, "d1", false)
-	// 录像重复开始幂等：只下发一次 start，任一端停止下发 stop。
+	// 录像重复开始幂等：只下发一次 start；非发起端（viewer-a）
+	// 停止同样下发 stop，任一端可停、最新指令为准。
 	record := func(action string) *httptest.ResponseRecorder {
 		return post(s.handleCameraRecord, "/api/camera/record", `{"action":"`+action+`","viewerId":"viewer-b"}`)
 	}
@@ -421,8 +422,8 @@ func TestShareCameraJoinOnlyPhotoRecord(t *testing.T) {
 	if st := getShareState(t, s, sess, "viewer-b"); !st.Camera.MineRecording {
 		t.Fatalf("录像发起页 mineRecording 应为 true: %+v", st.Camera)
 	}
-	if rec := record("stop"); rec.Code != http.StatusOK || dev.count("camera_record_stop") != 1 {
-		t.Fatalf("record stop code=%d stops=%d body=%s", rec.Code, dev.count("camera_record_stop"), rec.Body.String())
+	if rec := post(s.handleCameraRecord, "/api/camera/record", `{"action":"stop","viewerId":"viewer-a"}`); rec.Code != http.StatusOK || dev.count("camera_record_stop") != 1 {
+		t.Fatalf("非发起端 record stop code=%d stops=%d body=%s", rec.Code, dev.count("camera_record_stop"), rec.Body.String())
 	}
 	if st := getShareState(t, s, sess, "viewer-a"); st.Camera.Recording || st.Camera.MineRecording {
 		t.Fatalf("录像完成其他浏览器应释放: %+v", st.Camera)

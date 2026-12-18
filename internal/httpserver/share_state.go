@@ -65,10 +65,10 @@ type cameraShareState struct {
 	// photoSeq 成功拍照计数，前端凭递增同步成功提示并刷新媒体列表。
 	shooting bool
 	photoSeq uint64
-	// shootingOwner/recordingOwner 发起拍照/录像的页面实例：进行中
-	// 其他浏览器按钮禁用（前端按 mineShooting/mineRecording 判定），
-	// 发起页可停录像/关预览；完成/停止后清位全部释放同步。发起页
-	// 关页时其观看者租约过期后归属视为无人，其他页自动释放可停。
+	// shootingOwner/recordingOwner 发起拍照/录像的页面实例：拍照中
+	// 其他浏览器按钮禁用、录像中其他浏览器拍照/朝向禁用（前端按
+	// mineShooting/mineRecording 判定），但停止录像/关预览任一端
+	// 可用、最新指令为准；完成/停止后清位全部释放同步。
 	shootingOwner  string
 	recordingOwner string
 }

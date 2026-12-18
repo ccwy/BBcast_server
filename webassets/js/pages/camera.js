@@ -66,18 +66,20 @@ function renderNotice(extra) {
   if (el && (extra || text || el.textContent === state.noticeText)) el.textContent = text;
   if (!extra) state.noticeText = text;
   const usable = !!(dev && dev.online) && state.permKnown && !state.permDenied;
-  // 拍照/录像中其他浏览器按钮禁用（发起页除外），完成/停止后
-  // share state 同步清状态即释放；任一关预览全关在未锁定时成立，
-  // 录像发起页关预览仍全停（服务端先保存录像）。
-  const lockedByOther = (state.shooting && !state.mineShooting) || (state.recording && !state.mineRecording);
+  // 拍照中其他浏览器按钮禁用、完成释放；录像中其他浏览器拍照/朝向
+  // 禁用，但停止录像与关预览任一端可用（最新指令为准，服务端先
+  // 保存录像），停止后 share state 同步清状态即释放。
+  const shootingByOther = state.shooting && !state.mineShooting;
+  const lockedByOther = shootingByOther || (state.recording && !state.mineRecording);
   // 拍照/录像必须先开启预览；已开启的预览/录像停止按钮保留可用
   const previewBtn = $('#camPreviewBtn');
-  // 任一停全停：录像中也可停预览（服务端先停录像保存再停预览）
-  if (previewBtn) previewBtn.disabled = lockedByOther || state.shooting || (!state.preview && !usable);
+  // 任一停全停：录像中任一端也可停预览（服务端先停录像保存再停预览）
+  if (previewBtn) previewBtn.disabled = shootingByOther || state.shooting || (!state.preview && !usable);
   const shot = $('#camShot');
   if (shot) shot.disabled = lockedByOther || !usable || !state.preview || state.recording || state.shooting;
   const rec = $('#camRec');
-  if (rec) rec.disabled = lockedByOther || (!state.recording && (!usable || !state.preview || state.shooting));
+  // 录像中按钮即停止：发起页与其他浏览器都可停，不受 lockedByOther 挡
+  if (rec) rec.disabled = shootingByOther || (!state.recording && (!usable || !state.preview || state.shooting));
   const facing = $('#camFacing');
   if (facing) facing.disabled = lockedByOther || state.shooting || !usable || state.recording;
 }
@@ -164,9 +166,11 @@ function updateButtons() {
 }
 
 const lockedByOther = () => (state.shooting && !state.mineShooting) || (state.recording && !state.mineRecording);
+const shootingByOther = () => state.shooting && !state.mineShooting;
 
 async function togglePreview() {
-  if (camBusy || lockedByOther() || state.shooting) return;
+  // 录像中其他浏览器也可关预览全停（服务端先保存录像），只挡拍照中
+  if (camBusy || shootingByOther() || state.shooting) return;
   const gen = camDeviceGen;
   const devId = devState.currentId;
   if (state.preview) previewStopping = true; // 先挡住新续租，再等在途加入/续租落地
@@ -268,7 +272,9 @@ async function shoot() {
 }
 
 async function toggleRecord() {
-  if (camBusy || lockedByOther() || state.shooting) return;
+  // 录像中任一端可停（A 开录像 B 也能停，停止同步全部）；
+  // 未录像时开始仍受拍照中锁定挡。
+  if (camBusy || state.shooting || (lockedByOther() && !state.recording)) return;
   camBusy = true; camOpSeq++;
   const gen = camDeviceGen;
   const devId = devState.currentId;
