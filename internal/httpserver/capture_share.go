@@ -85,11 +85,57 @@ func (s *Server) shareSnapshotLocked(tenant, deviceID string, st *captureState, 
 	return sh
 }
 
+// ensureSharedWsRoute 多人共享时服务端权威把设备视频路由切到 WS。
+// 此前切 WS 只靠先开的 A 前端经 RTC ctl 发 video_route=ws：A 标签页
+// 被浏览器冻结（JS 暂停、广播不处理）或 ctl 帧在 pc.close 前丢失时，
+// 设备仍把帧只发 A 的 DataChannel，B 切入实时画面卡在“连接中（正在
+// 请求关键帧）”永远等不到第一帧，直到 A 点击页面唤醒或离开（回单人
+// B 重协商 RTC）才恢复。服务端在每次共享广播前核对：live 页>1 且
+// screen/virtual 采集在跑、尚未下发过，就直接下发 route=ws+关键帧
+// （同队列保序）；回单人/停采集/看屏清位，下一轮多人重新下发。
+// 下发失败清位，下一次广播/续租重试，不永久卡住。
+func (s *Server) ensureSharedWsRoute(tenant, deviceID string) {
+	if deviceID == "" || s.H == nil {
+		return
+	}
+	multi := s.H.BrowserCountPages(tenant, deviceID, "live") > 1
+	g := s.capture()
+	g.mu.Lock()
+	st := g.states[deviceID]
+	if st == nil || st.tenant != tenant {
+		g.mu.Unlock()
+		return
+	}
+	if !multi || (st.mode != "screen" && st.mode != "virtual") {
+		st.sharedWsRoute = false
+		g.mu.Unlock()
+		return
+	}
+	if st.sharedWsRoute {
+		g.mu.Unlock()
+		return
+	}
+	st.sharedWsRoute = true
+	send := g.sendSharedWsRoute
+	g.mu.Unlock()
+	if send == nil {
+		return
+	}
+	if err := send(deviceID); err != nil {
+		g.mu.Lock()
+		if cur := g.states[deviceID]; cur == st {
+			st.sharedWsRoute = false
+		}
+		g.mu.Unlock()
+	}
+}
+
 // broadcastCaptureShare 把当前共享状态发给该设备全部 live 页。
 func (s *Server) broadcastCaptureShare(tenant, deviceID string) {
 	if deviceID == "" {
 		return
 	}
+	s.ensureSharedWsRoute(tenant, deviceID)
 	g := s.capture()
 	g.mu.Lock()
 	sh := s.shareSnapshotLocked(tenant, deviceID, g.states[deviceID], g.nowTime())
@@ -197,6 +243,142 @@ func (s *Server) captureLeave(tenant, deviceID, op, viewer string) {
 	// 观看者已清：租约定时器改走无观看者的周期幽灵检查（转发失败时
 	// mode/audio 残留靠它过期清理），并广播计数变化；mode/audio 的
 	// 真停广播仍由转发后的 noteCaptureOpViewer 发。
+	g.refreshLeaseTimerLocked(deviceID)
+	g.mu.Unlock()
+	s.broadcastCaptureShare(tenant, deviceID)
+}
+
+// keepAudioOnLiveLeave 全部离开实时画面时音频是否另有占用须保留：
+// 服务端/设备录音、对讲、录音页（监听/对讲）在开时只停画面不连带
+// 停音频；其余情况画面+音频一并结束（播放释放）。
+func (s *Server) keepAudioOnLiveLeave(tenant, deviceID string, serverRec bool) bool {
+	if serverRec {
+		return true
+	}
+	if s.Rec != nil && s.Rec.Active(deviceID) {
+		return true
+	}
+	if s.H != nil && s.H.BrowserCountPages(tenant, deviceID, "recordings") > 0 {
+		return true
+	}
+	if s.talkActive(tenant, deviceID) {
+		return true
+	}
+	deviceRec, _ := s.deviceRecordingSnapshot(tenant, deviceID)
+	return deviceRec
+}
+
+// captureViewerLeave live 页离开（切页/关页/切设备 pagehide beacon）：
+// 只清本人观看者；仍有其他观看者采集继续（不误停他人），最后一个
+// 观看者离开立即停画面（+无占用时停音频），A 切回不再还在播放、
+// 须手动重新开启。崩溃/冻结无 beacon 时由 WS 断开宽限兜底与租约
+// 过期收尾。调用方持麦克风仲裁锁（与录音启停串行）。
+func (s *Server) captureViewerLeave(tenant, deviceID, viewer string) {
+	if deviceID == "" || viewer == "" {
+		return
+	}
+	g := s.capture()
+	g.mu.Lock()
+	serverRec := false
+	if st0 := g.states[deviceID]; st0 != nil && st0.tenant == tenant {
+		serverRec = st0.serverRec
+	}
+	g.mu.Unlock()
+	keepAudio := s.keepAudioOnLiveLeave(tenant, deviceID, serverRec)
+	g.mu.Lock()
+	st := g.states[deviceID]
+	if st == nil || st.tenant != tenant {
+		g.mu.Unlock()
+		return
+	}
+	st.pruneViewers(g.nowTime())
+	delete(st.viewers, viewer)
+	delete(st.audioViewers, viewer)
+	if len(st.viewers) > 0 || (st.mode == "" && len(st.audioViewers) > 0) {
+		g.refreshLeaseTimerLocked(deviceID)
+		g.mu.Unlock()
+		s.broadcastCaptureShare(tenant, deviceID)
+		return
+	}
+	mode := st.mode
+	stopAudio := st.audio && len(st.audioViewers) == 0 && !keepAudio
+	audioSource, audioAac := st.audioSource, st.audioAac
+	st.mode = ""
+	st.viewers = nil
+	st.viewersLeased = false
+	if stopAudio {
+		st.audio = false
+		st.audioSource = ""
+		st.audioAac = false
+		st.audioViewers = nil
+		st.audioLeased = false
+	}
+	st.gen++
+	gen := st.gen
+	if !st.active() {
+		delete(g.states, deviceID)
+		g.cancelTimerLocked(deviceID)
+	}
+	g.refreshLeaseTimerLocked(deviceID)
+	g.mu.Unlock()
+	s.broadcastCaptureShare(tenant, deviceID)
+	if mode == "" && !stopAudio {
+		return
+	}
+	type leaveStop struct {
+		op    string
+		audio bool
+	}
+	var ops []leaveStop
+	if mode == "shot" {
+		ops = append(ops, leaveStop{op: "screen_shot_stop"})
+	} else if mode != "" {
+		ops = append(ops, leaveStop{op: "screen_virtual_stop"})
+	}
+	if stopAudio {
+		ops = append(ops, leaveStop{op: "audio_play_stop", audio: true},
+			leaveStop{op: "audio_stop", audio: true})
+	}
+	failedMode, failedAudio := false, false
+	for _, o := range ops {
+		if err := g.sendLeaseStop(deviceID, o.op); err != nil {
+			if o.op == "audio_play_stop" {
+				continue
+			}
+			if o.audio {
+				failedAudio = true
+			} else {
+				failedMode = true
+			}
+		}
+	}
+	if !failedMode && !failedAudio {
+		return
+	}
+	// 下发失败恢复记录并 arm 宽限兜底重试，不静默当作已停。
+	g.mu.Lock()
+	st = g.states[deviceID]
+	if st == nil {
+		st = &captureState{tenant: tenant, gen: gen}
+		g.states[deviceID] = st
+	}
+	if st.gen == gen {
+		if failedMode && st.mode == "" {
+			st.mode = mode
+			st.viewersLeased = true
+		}
+		if failedAudio && !st.audio && !st.serverRec {
+			st.audio = true
+			st.audioSource = audioSource
+			st.audioAac = audioAac
+			st.audioLeased = true
+		}
+	}
+	if !st.active() {
+		delete(g.states, deviceID)
+	} else if s.H == nil || s.H.BrowserCountPages(tenant, deviceID, "live") == 0 {
+		g.armTimerLocked(deviceID)
+	}
 	g.refreshLeaseTimerLocked(deviceID)
 	g.mu.Unlock()
 	s.broadcastCaptureShare(tenant, deviceID)

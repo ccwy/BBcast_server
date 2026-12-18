@@ -66,6 +66,13 @@ type captureState struct {
 	// 定时器停对应采集。无 viewerId 旧前端开启不置位、不误停。
 	viewersLeased bool
 	audioLeased   bool
+	// sharedWsRoute 服务端已为多浏览器共享向设备下发视频路由 WS
+	// （screen_video_route）：切 WS 不能只靠先开的 A 前端发 video_route，
+	// A 标签页被冻结/ctl 帧丢失时设备仍把帧只发 A 的 DataChannel，
+	// B 切入永远等不到第一帧、A 点击页面唤醒/离开后才恢复。服务端在
+	// live 页数>1 且采集在跑时权威下发一次（见 ensureSharedWsRoute），
+	// 回单人/停采集清位，下一轮多人重新下发。
+	sharedWsRoute bool
 	// gen 采集启停代次：租约到期摘记录下发停止期间有新开启时，
 	// 失败恢复不覆盖新一路。
 	gen uint64
@@ -105,6 +112,8 @@ type captureGuard struct {
 	// sendLeaseStop 租约全过期时下发单项停止（画面/音频/扬声器分开，
 	// 一端到期不连带停另一路）；默认 hub.Request，测试可替换记录 op。
 	sendLeaseStop func(deviceID, op string) error
+	// sendSharedWsRoute 多人共享时下发视频路由 WS+关键帧；测试可替换记录。
+	sendSharedWsRoute func(deviceID string) error
 	// leaseRetryDelay 租约停止下发失败/明确停止转发未落地时的重试间隔。
 	leaseRetryDelay time.Duration
 	// now 观看者租约时钟；测试可替换推进过期。
@@ -178,6 +187,22 @@ func (s *Server) capture() *captureGuard {
 				return &leaseStopError{op: op, reason: res.Reason}
 			}
 			return nil
+		}
+		s.captureGuard.sendSharedWsRoute = func(deviceID string) error {
+			if s.H == nil {
+				return context.DeadlineExceeded
+			}
+			// 先切路由再催关键帧：两条同走设备 WS 队列保序，IDR 必然
+			// 经 WS 分发给全部 live 页，不会先被 RTC 路由吞给 A 一人。
+			if err := s.H.SendFrame(deviceID, map[string]any{
+				"t": "cmd", "op": "screen_video_route",
+				"args": map[string]any{"route": "ws"},
+			}); err != nil {
+				return err
+			}
+			return s.H.SendFrame(deviceID, map[string]any{
+				"t": "cmd", "op": "screen_keyframe", "args": map[string]any{},
+			})
 		}
 	})
 	return s.captureGuard
@@ -349,8 +374,10 @@ func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivere
 	g.refreshLeaseTimerLocked(deviceID)
 }
 
-// browserGone 浏览器 WS 断开后调用：该设备已无观看者且采集仍在跑时，
-// 宽限期后兜底停止；期间有观看者连回（browserBack）则取消。
+// browserGone live 页 WS 断开后调用：该设备已无 live 页且采集仍在跑时，
+// 宽限期后兜底停止；期间有 live 页连回（browserBack）则取消。只认
+// live 页：全部浏览器切到其它页面后其它页 WS 仍绑定同一设备，此前按
+// 全部页面计数永不停止，A 切回实时画面采集还在播放（播放未释放）。
 func (s *Server) captureBrowserGone(tenant, deviceID string) {
 	if deviceID == "" {
 		return
@@ -362,8 +389,8 @@ func (s *Server) captureBrowserGone(tenant, deviceID string) {
 	if st == nil || !st.active() || st.tenant != tenant {
 		return
 	}
-	if s.H.BrowserCount(tenant, deviceID) > 0 {
-		return // 还有其它浏览器/标签在看，不能停
+	if s.H.BrowserCountPages(tenant, deviceID, "live") > 0 {
+		return // 还有其它 live 页在看，不能停
 	}
 	g.armTimerLocked(deviceID)
 }
@@ -461,6 +488,13 @@ func (g *captureGuard) fire(deviceID string) {
 	if g.srv != nil {
 		defer g.srv.lockAudio(deviceID)()
 	}
+	tenant0, serverRec0 := "", false
+	g.mu.Lock()
+	if st0 := g.states[deviceID]; st0 != nil {
+		tenant0, serverRec0 = st0.tenant, st0.serverRec
+	}
+	g.mu.Unlock()
+	keepAudio := tenant0 != "" && g.srv != nil && g.srv.keepAudioOnLiveLeave(tenant0, deviceID, serverRec0)
 	g.mu.Lock()
 	delete(g.timers, deviceID)
 	st := g.states[deviceID]
@@ -468,19 +502,44 @@ func (g *captureGuard) fire(deviceID string) {
 		g.mu.Unlock()
 		return
 	}
-	if g.srv.H.BrowserCount(st.tenant, deviceID) > 0 {
+	if g.srv.H.BrowserCountPages(st.tenant, deviceID, "live") > 0 {
 		g.mu.Unlock()
-		return // 宽限期内观看者已连回
+		return // 宽限期内 live 页已连回
 	}
-	if g.srv.Rec != nil && g.srv.Rec.Active(deviceID) {
-		// 服务端录音靠同一路音频采集，screen_stop 会连带停掉录音；
-		// 推迟到录音结束后的下一轮再停，期间观看者连回仍可取消。
-		if !st.deferLogged {
-			st.deferLogged = true
-			log.Printf("[采集兜底] 设备 %s 无观看者但服务端录音进行中，推迟停止采集", deviceID)
+	// 音频另有占用（服务端/设备录音、对讲、录音页监听）时只停画面、
+	// 不连带停音频：全部离开实时画面采集画面应结束，但录音/监听不打断。
+	if keepAudio {
+		mode := st.mode
+		if mode == "" {
+			g.mu.Unlock()
+			return
 		}
-		g.armTimerLocked(deviceID)
+		st.mode = ""
+		st.viewers = nil
+		st.viewersLeased = false
+		st.gen++
+		g.refreshLeaseTimerLocked(deviceID)
+		tenant := st.tenant
 		g.mu.Unlock()
+		g.srv.broadcastCaptureShare(tenant, deviceID)
+		op := "screen_virtual_stop"
+		if mode == "shot" {
+			op = "screen_shot_stop"
+		}
+		if err := g.sendLeaseStop(deviceID, op); err != nil {
+			log.Printf("[采集兜底] 设备 %s 无 live 页，下发 %s 失败：%v（将重试）", deviceID, op, err)
+			g.mu.Lock()
+			if cur := g.states[deviceID]; cur == st && st.mode == "" {
+				st.mode = mode
+				st.viewersLeased = true
+				g.refreshLeaseTimerLocked(deviceID)
+				if g.srv.H.BrowserCountPages(tenant, deviceID, "live") == 0 {
+					g.armTimerLocked(deviceID)
+				}
+			}
+			g.mu.Unlock()
+			g.srv.broadcastCaptureShare(tenant, deviceID)
+		}
 		return
 	}
 	// 先摘掉记录再下发，避免与新的 start/stop 记录竞态重复下发。
@@ -498,7 +557,7 @@ func (g *captureGuard) fire(deviceID string) {
 		if _, exists := g.states[deviceID]; !exists {
 			g.states[deviceID] = st
 			g.refreshLeaseTimerLocked(deviceID)
-			if g.srv == nil || g.srv.H == nil || g.srv.H.BrowserCount(st.tenant, deviceID) == 0 {
+			if g.srv == nil || g.srv.H == nil || g.srv.H.BrowserCountPages(st.tenant, deviceID, "live") == 0 {
 				g.armTimerLocked(deviceID)
 			}
 		}

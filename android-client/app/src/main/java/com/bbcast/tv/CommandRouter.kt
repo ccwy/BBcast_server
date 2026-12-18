@@ -1,6 +1,7 @@
 package com.bbcast.tv
 
 import android.content.Context
+import com.bbcast.tv.rtc.RtcSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -82,6 +83,14 @@ object CommandRouter {
                     true to JSONObject().put("fps", fps)
                 }
                 "screen_keyframe" -> {
+                    ScreenStreamer.requestKeyFrame()
+                    true to JSONObject()
+                }
+                "screen_video_route" -> {
+                    // 服务端权威切路由（多浏览器共享强制 WS）：不能只靠先开的
+                    // A 前端经 RTC ctl 发 video_route，A 标签页冻结/ctl 丢失时
+                    // 帧仍只进 A 的 DataChannel，B 永远等不到第一帧。
+                    RtcSession.setVideoRoute(args.optString("route") == "rtc")
                     ScreenStreamer.requestKeyFrame()
                     true to JSONObject()
                 }

@@ -98,7 +98,9 @@ func TestCaptureGuard_OtherWatcherKeepsCapture(t *testing.T) {
 	s.noteCaptureOp("t1", "dev-a", "screen_shot_start", true, true, nil)
 
 	b1 := hub.NewBrowser("t1", "dev-a", nil)
+	b1.Page = "live"
 	b2 := hub.NewBrowser("t1", "dev-a", nil)
+	b2.Page = "live"
 	s.H.AddBrowser(b1)
 	s.H.AddBrowser(b2)
 	s.H.RemoveBrowser(b1)
@@ -125,6 +127,7 @@ func TestCaptureGuard_ReconnectWithinGrace(t *testing.T) {
 
 	// 宽限期内新连接连回（captureBrowserBack 与 WS 握手路径一致）。
 	b2 := hub.NewBrowser("t1", "dev-a", nil)
+	b2.Page = "live"
 	s.H.AddBrowser(b2)
 	s.captureBrowserBack("dev-a")
 

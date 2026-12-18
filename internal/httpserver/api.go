@@ -2296,6 +2296,7 @@ var deviceOpWhitelist = map[string]bool{
 	"audio_stop":           true,
 	"boot_autostart":       true,
 	"capture_join":         true,
+	"capture_leave":        true,
 	"perm_request":         true,
 	"screen_shot_start":    true,
 	"screen_shot_stop":     true,
@@ -2337,7 +2338,7 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 	delete(req.Args, "viewerId") // 服务端共享计数用，不下发设备
 	// 多浏览器共享：后打开的浏览器接管已有采集只登记观看者，不重启设备采集；
 	// 停止指令任一浏览器发起都真停、清全部观看者（见 capture_share.go）。
-	if req.Op == "capture_join" {
+	if req.Op == "capture_join" || req.Op == "capture_leave" {
 		targetID := req.DeviceID
 		if targetID == "" {
 			targetID, _ = s.currentDeviceID(sess)
@@ -2347,6 +2348,16 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 				writeErr(w, http.StatusNotFound, "no device")
 				return
 			}
+		}
+		if req.Op == "capture_leave" {
+			// live 页离开 beacon：最后一个观看者离开立即停采集（播放释放），
+			// 仍有观看者只清本人。进麦克风仲裁与录音启停串行。
+			if targetID != "" {
+				defer s.lockAudio(targetID)()
+				s.captureViewerLeave(sess.TenantID, targetID, viewer)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
 		}
 		sh := s.captureJoin(sess.TenantID, targetID, viewer)
 		// 接管/续租补发编码配置：已连接但 config 被慢链路队列丢弃的

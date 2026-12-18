@@ -380,3 +380,97 @@ func TestCaptureShare_AudioSourceBroadcast(t *testing.T) {
 	}
 	s.finishServerRecording("t1", "dev-a")
 }
+
+// B 切入实时画面第一帧不到：切 WS 不能只靠 A 前端发 video_route
+// （A 冻结/ctl 丢失时帧只进 A 的 DataChannel）。多人+采集在跑时
+// 服务端广播前权威下发 route=ws 一次；续租不重发；回单人清位，
+// 再多人重新下发；单人/看屏不下发。
+func TestCaptureShare_SharedWsRouteServerForced(t *testing.T) {
+	s, _ := newCaptureTestServer(time.Second)
+	sent := 0
+	s.capture().sendSharedWsRoute = func(string) error { sent++; return nil }
+	b1 := hub.NewBrowser("t1", "dev-a", nil)
+	b1.Page = "live"
+	s.H.AddBrowser(b1)
+
+	// 单人开启：不下发，A 可走 RTC。
+	s.noteCaptureOpViewer("t1", "dev-a", "screen_start", true, true, nil, "viewer-a")
+	if sent != 0 {
+		t.Fatalf("单人不应下发共享 WS 路由，实际 %d", sent)
+	}
+	// B 切入（第二个 live 页）+ 接管续租：只下发一次。
+	b2 := hub.NewBrowser("t1", "dev-a", nil)
+	b2.Page = "live"
+	s.H.AddBrowser(b2)
+	s.captureJoin("t1", "dev-a", "viewer-b")
+	s.captureJoin("t1", "dev-a", "viewer-b")
+	if sent != 1 {
+		t.Fatalf("多人应下发一次共享 WS 路由，实际 %d", sent)
+	}
+	// B 离开回单人清位；再切入重新下发。
+	s.H.RemoveBrowser(b2)
+	s.broadcastCaptureShare("t1", "dev-a")
+	s.H.AddBrowser(b2)
+	s.captureJoin("t1", "dev-a", "viewer-b")
+	if sent != 2 {
+		t.Fatalf("回单人后再多人应重新下发，实际 %d", sent)
+	}
+	// 停采集清位：再开启多人重新下发。
+	s.noteCaptureOpViewer("t1", "dev-a", "screen_stop", true, true, nil, "viewer-a")
+	s.noteCaptureOpViewer("t1", "dev-a", "screen_start", true, true, nil, "viewer-a")
+	if sent != 3 {
+		t.Fatalf("停后重开多人应重新下发，实际 %d", sent)
+	}
+}
+
+// 播放释放：A/B 都在看时 A 离开只清本人不停止；最后一个观看者离开
+// 立即停画面+音频，切回不再还在播放。录音页开着时只停画面保音频。
+func TestCaptureShare_ViewerLeaveLastStops(t *testing.T) {
+	s, rec := newCaptureTestServer(time.Second)
+	s.noteCaptureOpViewer("t1", "dev-a", "screen_start", true, true, nil, "viewer-a")
+	s.captureJoin("t1", "dev-a", "viewer-b")
+	s.noteCaptureOpViewer("t1", "dev-a", "audio_start", true, true, []byte(`{"started":true}`), "viewer-a")
+	s.captureAudioJoin("t1", "dev-a", "viewer-b")
+
+	s.captureViewerLeave("t1", "dev-a", "viewer-a")
+	if len(rec.ops) != 0 {
+		t.Fatalf("仍有观看者离开不应停止，实际 ops=%v", rec.ops)
+	}
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.Mode != "screen" || sh.Viewers != 1 {
+		t.Fatalf("A 离开后应剩 B 观看，实际 %+v", sh)
+	}
+	s.captureViewerLeave("t1", "dev-a", "viewer-b")
+	if rec.opCount("screen_virtual_stop") != 1 || rec.opCount("audio_stop") != 1 {
+		t.Fatalf("最后观看者离开应停画面+音频，实际 ops=%v", rec.ops)
+	}
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.Mode != "" || sh.Audio {
+		t.Fatalf("全部离开后采集应结束，实际 %+v", sh)
+	}
+
+	// 录音页开着（监听占用）：离开实时画面只停画面，音频保留。
+	rec.ops = nil
+	rp := hub.NewBrowser("t1", "dev-a", nil)
+	rp.Page = "recordings"
+	s.H.AddBrowser(rp)
+	s.noteCaptureOpViewer("t1", "dev-a", "screen_start", true, true, nil, "viewer-a")
+	s.noteCaptureOpViewer("t1", "dev-a", "audio_start", true, true, []byte(`{"started":true}`), "viewer-a")
+	s.captureViewerLeave("t1", "dev-a", "viewer-a")
+	if rec.opCount("screen_virtual_stop") != 1 || rec.opCount("audio_stop") != 0 {
+		t.Fatalf("录音页占用时应只停画面，实际 ops=%v", rec.ops)
+	}
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.Mode != "" || !sh.Audio {
+		t.Fatalf("只停画面后音频应保留，实际 %+v", sh)
+	}
+}
+
+// 全部切到其它页面：其它页 WS 仍绑定设备也不能算观看者，live 页
+// 全离开宽限后兜底停止（此前按全部页面计数永不停止）。
+func TestCaptureGuard_GoneIgnoresOtherPages(t *testing.T) {
+	s, rec := newCaptureTestServer(30 * time.Millisecond)
+	s.noteCaptureOpViewer("t1", "dev-a", "screen_start", true, true, nil, "viewer-a")
+	other := hub.NewBrowser("t1", "dev-a", nil)
+	other.Page = "camera"
+	s.H.AddBrowser(other)
+	s.captureBrowserGone("t1", "dev-a")
+	waitStops(t, rec, 1)
+}

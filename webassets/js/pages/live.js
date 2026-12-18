@@ -1117,8 +1117,11 @@ initVolumeUI();
 
 onDevicesChange(() => syncLiveControls());
 onDeviceChange(() => {
+  // 切设备先 beacon 离开旧设备：服务端只清本人观看者，仍有其他观看者
+  // 不误停；本页是最后一个观看者则立即停旧设备采集（播放释放）。
+  beaconCaptureLeave(playingDeviceId);
   // 切设备只本地停播放/清状态，不发 stop：停止是真停，会误停旧设备上其他
-  // 浏览器正在看的采集；本页是唯一观看者也靠租约过期/服务端兜底停。
+  // 浏览器正在看的采集。
   // 代次递增作废旧设备在途启停/接管收尾，旧收尾不得覆盖新设备状态；
   // 新设备已有采集/音频由 capture_share 快照接管同步（画面+音频）。
   captureSeq++;
@@ -1318,9 +1321,19 @@ rtc = createRtc({
   },
 });
 
-// 切页/关标签/刷新不发 stop：主动点停止才真停，离开靠观看者租约过期兜底，
-// 不误停其他浏览器。bfcache 恢复时播放态保留，WS 重连 joinShare 续租；
-// 冻结期间采集已被真停的，连接快照 mode 空会同步停（见 onCaptureShare）。
+// 切页/关标签/刷新 beacon 离开：服务端只清本人观看者，仍有其他观看者
+// 采集继续；全部浏览器离开实时画面则立即停采集，切回须手动重新开启，
+// 不再还在播放。崩溃/冻结无 beacon 时靠 WS 断开宽限兜底+租约过期。
+function beaconCaptureLeave(deviceId) {
+  const target = deviceId || playingDeviceId || currentDeviceId();
+  if (!state.livePlaying || !target) return;
+  try {
+    navigator.sendBeacon('/api/device/op', new Blob([JSON.stringify({
+      op: 'capture_leave', deviceId: target, args: { viewerId },
+    })], { type: 'application/json' }));
+  } catch (_) {}
+}
+window.addEventListener('pagehide', () => beaconCaptureLeave());
 
 ws = createSocket({
   page: 'live',

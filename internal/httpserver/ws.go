@@ -39,8 +39,11 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 	// 无设备时不订阅推送（hub 亦拒绝空设备订阅），避免收到全部设备消息。
 	if deviceID != "" {
 		s.H.AddBrowser(b)
-		// 观看者（重）连回：取消该设备待执行的采集兜底停止。
-		s.captureBrowserBack(deviceID)
+		// live 页（重）连回才取消兜底停止：切到其它页面时新页 WS 连上
+		// 不能取消，否则全部离开实时画面采集永不结束、切回还在播放。
+		if b.Page == "live" {
+			s.captureBrowserBack(deviceID)
+		}
 		// 前端页面打开：按页面登记状态需求（见 state_watch.go）；
 		// 定位/相机/录音页不消费 state 帧，不登记、不上报。
 		switch b.Page {
@@ -58,9 +61,12 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		if b.Page == "live" {
 			s.broadcastCaptureShare(sess.TenantID, deviceID)
 		}
-		// 最后一个观看者离开且采集仍在跑时，宽限期后兜底停止（见 capture_guard.go）。
-		// 正常切页已有 beacon 停止并清记录，这里不会重复下发。
-		s.captureBrowserGone(sess.TenantID, deviceID)
+		// 最后一个 live 页离开且采集仍在跑时，宽限期后兜底停止（见
+		// capture_guard.go）。正常切页已有 beacon 立即停止，这里兜底
+		// 崩溃/冻结无 beacon 的情况；其它页关闭不触发（判定只认 live）。
+		if b.Page == "live" {
+			s.captureBrowserGone(sess.TenantID, deviceID)
+		}
 		// 最后一个观看者离开：宽限后停状态上报（API 轮询需求除外）。
 		if b.Page == "live" || b.Page == "install" {
 			s.releaseStateWatch(sess.TenantID, deviceID)
