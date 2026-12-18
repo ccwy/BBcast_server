@@ -83,6 +83,13 @@ type DeviceConn struct {
 
 	capsMu sync.RWMutex
 	caps   string
+
+	// 最近一份 screen_config（codec+SPS/PPS 的浏览器帧）：晚加入/队列满
+	// 丢掉 config 的浏览器靠它补发，否则解码器未 configure、关键帧
+	// 到了也解不出画面（手机慢链路队列满时 config 文本帧被 TrySend
+	// 丢弃、视频关键帧却入队，正是同步开启黑屏的一档）。
+	screenCfgMu sync.RWMutex
+	screenCfg   []byte
 }
 
 // SetCaps / Caps 保存并读取设备连接的传输能力（"full"=全通道，"ws"=仅 WS）。
@@ -97,6 +104,22 @@ func (d *DeviceConn) Caps() string {
 	d.capsMu.RLock()
 	defer d.capsMu.RUnlock()
 	return d.caps
+}
+
+// SetScreenConfig / ScreenConfig 保存并读取最近一份编码配置浏览器帧。
+func (d *DeviceConn) SetScreenConfig(msg []byte) {
+	d.screenCfgMu.Lock()
+	d.screenCfg = append(d.screenCfg[:0], msg...)
+	d.screenCfgMu.Unlock()
+}
+
+func (d *DeviceConn) ScreenConfig() []byte {
+	d.screenCfgMu.RLock()
+	defer d.screenCfgMu.RUnlock()
+	if len(d.screenCfg) == 0 {
+		return nil
+	}
+	return append([]byte(nil), d.screenCfg...)
 }
 
 func NewDeviceConn(id, tenant, remoteIP string, conn *websocket.Conn) *DeviceConn {

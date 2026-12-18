@@ -2328,6 +2328,14 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 			}
 		}
 		sh := s.captureJoin(sess.TenantID, targetID, viewer)
+		// 接管/续租补发编码配置：已连接但 config 被慢链路队列丢弃的
+		// 浏览器解码器未 configure 会黑屏，续租周期内补到即可恢复；
+		// 已 configure 的浏览器同 codec 跳过，不重置解码器。
+		if dc, online := s.H.Get(targetID); online {
+			if cfg := dc.ScreenConfig(); cfg != nil {
+				s.H.FanoutFrame(sess.TenantID, targetID, cfg)
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": sh})
 		return
 	}

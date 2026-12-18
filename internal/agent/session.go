@@ -831,6 +831,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		case "screen_config":
 			// 视频编码配置（codec + SPS/PPS），转发给浏览器用于 WebCodecs configure
 			msg := []byte(`{"type":"screen_config","data":` + string(m.Data) + `}`)
+			d.SetScreenConfig(msg) // 缓存补发：晚加入/丢帧的浏览器连接与接管时重发
 			s.H.FanoutFrame(d.TenantID, d.ID, msg)
 		case "rtc":
 			if !s.rtcEnabled() {

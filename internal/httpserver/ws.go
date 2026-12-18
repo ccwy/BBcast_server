@@ -127,6 +127,14 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		// 多浏览器共享：新打开的 live 页先拿到当前采集模式/观看者数，
 		// 已有采集时直接接管播放；同时通知已有浏览器观看者数变化（多人强制 WS）。
 		b.SendRaw(s.captureShareSnapshot(sess.TenantID, deviceID))
+		// 补发编码配置：快照触发接管 resetScreen 后解码器未 configure，
+		// 只等设备下个关键帧附带 config 在慢链路可能被队列丢弃而黑屏；
+		// 缓存 config 先到，关键帧请求催出的 IDR 即可直接解码。
+		if dc, online := s.H.Get(deviceID); online {
+			if cfg := dc.ScreenConfig(); cfg != nil {
+				b.SendRaw(cfg)
+			}
+		}
 		s.broadcastCaptureShare(sess.TenantID, deviceID)
 	}
 	if deviceID != "" && (b.Page == "live" || b.Page == "install" || b.Page == "") {
@@ -200,6 +208,14 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 				args["fps"] = fps
 			}
 			viewer, _ := m["viewerId"].(string)
+			if op == "keyframe" {
+				// 关键帧请求只转发催 IDR，不进采集启停仲裁/广播。此前
+				// 白名单漏了 keyframe，WS 路径的请求全被静默丢弃：晚加入/
+				// 解码出错/重同步只能等 2 秒 GOP，手机慢链路队列满时
+				// 关键帧再被丢就持续黑屏（电脑快链路不易撞上）。
+				s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "screen_keyframe", "args": args})
+				continue
+			}
 			if op == "stop" {
 				// 与 HTTP screen_stop 同仲裁：串行定胜负，服务端录音中
 				// 只停画面（virtual/shot stop 不停音频）不打断录音。
@@ -336,7 +352,7 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 // wsScreenOps 浏览器 WS 允许下发的屏幕指令后缀白名单（拼成 screen_<op>），
 // 防止登录会话借前缀拼接调用任意设备 op。
 var wsScreenOps = map[string]bool{
-	"start": true, "stop": true, "fps": true,
+	"start": true, "stop": true, "fps": true, "keyframe": true,
 	"virtual_start": true, "virtual_stop": true,
 	"shot_start": true, "shot_stop": true,
 }

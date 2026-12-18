@@ -171,9 +171,15 @@ export function onConfig(cfg) {
   // 已用同一编码配置过就跳过（设备每个关键帧都会带 config，避免重复 configure 反复重置解码器）
   if (vConfigured && cfg.codec === vCodec) return;
   initDecoder();
-  // 同步 configure：避免异步 isConfigSupported 期间到达的首个关键帧被丢弃
-  try { vdec.configure({ codec: cfg.codec, optimizeForLatency: true }); vConfigured = true; vCodec = cfg.codec; }
-  catch (_) { vConfigured = false; vCodec = null; }
+  // 同步 configure：避免异步 isConfigSupported 期间到达的首个关键帧被丢弃。
+  // 手机浏览器对 optimizeForLatency 的支持不一致，带它 configure 抛错时
+  // 退回基础配置再试，不能直接判未配置黑屏等下一轮 config（同 codec
+  // 重发会被上面的跳过逻辑挡住、永远恢复不了）。
+  vConfigured = false;
+  for (const conf of [{ codec: cfg.codec, optimizeForLatency: true }, { codec: cfg.codec }]) {
+    try { vdec.configure(conf); vConfigured = true; vCodec = cfg.codec; break; } catch (_) {}
+  }
+  if (!vConfigured) { vCodec = null; requestKeyframe(); }
   if (window.VideoDecoder && VideoDecoder.isConfigSupported) {
     VideoDecoder.isConfigSupported({ codec: cfg.codec, optimizeForLatency: true }).then(r => {
       if (!r.supported) $('#liveInfo').textContent = t('live_unsupported');
@@ -197,6 +203,17 @@ function decodeH264(bytes, key) {
   if (!vConfigured || !vdec) { requestKeyframe(); return; }
   // 重同步中：上游丢过帧，delta 引用已断裂 → 跳过，等关键帧再恢复
   if (!key && vNeedKey) { requestKeyframe(); return; }
+  // 解码背压：手机解码/绘制跟不上帧率时 decodeQueueSize 无限积压，
+  // 延迟越拉越大直至解码器报错黑屏（电脑解码快不易撞上）。积压超限
+  // 丢 delta 并要关键帧，队列排空后从 IDR 恢复；关键帧到时队列仍
+  // 严重积压则 reset+重 configure 清掉过期帧再解这一帧。
+  const queued = typeof vdec.decodeQueueSize === 'number' ? vdec.decodeQueueSize : 0;
+  if (!key && queued > 10) { vNeedKey = true; requestKeyframe(); return; }
+  if (key && queued > 30 && vCodec) {
+    try { vdec.reset(); vdec.configure({ codec: vCodec, optimizeForLatency: true }); } catch (_) {
+      try { vdec.configure({ codec: vCodec }); } catch (_) { vConfigured = false; }
+    }
+  }
   if (key) vNeedKey = false;
   try { vdec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: (vTs += 1000), data: bytes })); }
   catch (_) { vNeedKey = true; requestKeyframe(); }
