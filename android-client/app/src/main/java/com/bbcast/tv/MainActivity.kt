@@ -266,29 +266,34 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
+    /** 定位：普通运行时权限，直接弹窗申请（精确/大致），不跳设置页。 */
+    private fun requestLocationPerm() =
+        ask(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+
     /**
-     * 只有定位（含后台）有“始终允许”档位，弹窗申请拿不到，必须进权限详情页选；
-     * 相机/麦克风/短信/通话/通讯录/相册等运行时权限没有始终允许档位，直接弹窗申请，
-     * 不要跳应用信息/权限详情页。文件存储 11+ 是所有文件访问特殊设置，保持不变。
+     * 后台定位（始终允许）：弹窗申请拿不到这一档，必须进权限页选；
+     * 先弹说明再跳应用详情（系统限制，SDK=34 真机日志证实：定位权限详情页
+     * MANAGE_APP_PERMISSION 需 GRANT_RUNTIME_PERMISSIONS、APP_LOCATION_SETTINGS
+     * 无对应 Activity，第三方无法直达），用户手动进 权限 > 位置 选“始终允许”。
      */
-    private fun openLocationPermSettings() {
-        Diag.log("[权限] 打开定位权限设置（选始终允许）SDK=${Build.VERSION.SDK_INT}")
+    private fun openBackgroundLocationSettings() {
         if (Build.VERSION.SDK_INT < 29) {
             // Android 10 以下无后台定位档位，弹窗申请定位即可
-            Diag.log("[权限] 定位跳转走：弹窗申请（安卓10以下无始终允许档位）")
-            ask(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            Diag.log("[权限] 后台定位：安卓10以下无始终允许档位，弹窗申请定位")
+            requestLocationPerm()
             return
         }
-        // 系统限制（真机日志证实，SDK=34）：定位权限详情页 MANAGE_APP_PERMISSION
-        // 需 GRANT_RUNTIME_PERMISSIONS 权限、APP_LOCATION_SETTINGS 无对应 Activity，
-        // 第三方应用无法直达。直接跳应用详情页，用户手动进 权限 > 位置 选“始终允许”。
-        Diag.log("[权限] 定位详情页系统限制第三方无法直达，跳应用详情页，请手动进权限>位置选始终允许")
-        try {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-            Diag.log("[权限] 定位跳转走：应用详情页（手动进权限>位置选始终允许）")
-        } catch (e: Exception) {
-            Diag.log("[权限] 定位跳转失败：应用详情页 ${e.javaClass.simpleName}: ${e.message}")
-        }
+        Diag.log("[权限] 后台定位未授权，提示始终允许设置路径 SDK=${Build.VERSION.SDK_INT}")
+        BbTheme.dialog(this)
+            .setTitle(R.string.perm_background_location)
+            .setMessage(R.string.perm_background_location_msg)
+            .setPositiveButton(R.string.btn_open_app_details) { _, _ ->
+                Diag.log("[权限] 后台定位跳转走：应用详情页（手动进权限>位置选始终允许）")
+                try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+                catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+            }
+            .setNegativeButton(R.string.btn_got_it, null)
+            .show()
     }
 
     private fun requestCameraPerm() = ask(arrayOf(Manifest.permission.CAMERA))
@@ -419,8 +424,8 @@ class MainActivity : Activity() {
             "call_log" -> requestCallLogPerm()
             "call" -> requestCallPerm()
             "contacts" -> requestContactsPerm()
-            "location" -> openLocationPermSettings()
-            "background_location" -> openLocationPermSettings()
+            "location" -> requestLocationPerm()
+            "background_location" -> openBackgroundLocationSettings()
             "notify_read" -> openNotifyReadSettings()
             "write_settings" -> openWriteSettings()
             "photos" -> requestPhotosPerm()
@@ -884,11 +889,15 @@ class MainActivity : Activity() {
         small.addAll(listOf(
             SmallPerm(R.string.perm_camera, emptyArray(), granted(Manifest.permission.CAMERA), action = { requestCameraPerm() }),
             SmallPerm(R.string.perm_mic, emptyArray(), granted(Manifest.permission.RECORD_AUDIO), action = { requestMicPerm() }),
-            // 定位含后台：Android 10+ 始终允许必须跳应用设置选；低版本随定位权限
+            // 定位：弹窗申请；后台定位（始终允许）Android 10+ 单独开关，跳权限页选
             SmallPerm(R.string.perm_location, emptyArray(),
-                if (Build.VERSION.SDK_INT >= 29) granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-                else granted(Manifest.permission.ACCESS_FINE_LOCATION),
-                action = { openLocationPermSettings() }),
+                Perms.locationGranted(this),
+                action = { requestLocationPerm() }),
+            *if (Build.VERSION.SDK_INT >= 29) arrayOf(
+                SmallPerm(R.string.perm_background_location, emptyArray(),
+                    granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION),
+                    action = { openBackgroundLocationSettings() })
+            ) else emptyArray(),
             // 通知读取：跳系统“通知使用权”设置授权 BbNotificationListener
             SmallPerm(R.string.perm_write_settings, emptyArray(), Settings.System.canWrite(this), action = { openWriteSettings() }),
             SmallPerm(R.string.perm_notify_read, emptyArray(), NotifyStore.listenerOn(this), action = { openNotifyReadSettings() }),

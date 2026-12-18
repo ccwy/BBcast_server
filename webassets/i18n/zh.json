@@ -741,6 +741,7 @@
   "perm_detail_notify_restricted": "开关置灰时先到应用详情允许受限设置",
   "perm_detail_accessibility_restricted": "开关置灰时先到应用详情允许受限设置",
   "perm_detail_location_approx": "仅大致定位",
+  "perm_detail_background_always": "需在权限页选始终允许",
   "perm_detail_unused_off": "已关闭",
   "perm_detail_unused_on": "开启中",
   "perm_detail_sms_read_only": "仅读取已授权",

@@ -249,21 +249,23 @@ object Perms {
             Item("call", ctx.getString(R.string.perm_call), granted(ctx, Manifest.permission.CALL_PHONE), nameRes = R.string.perm_call),
             Item("contacts", ctx.getString(R.string.perm_contacts), contactsGranted(ctx), nameRes = R.string.perm_contacts),
             // 仅大致定位时 WiFi 名称等仍读不到，detail 明示，避免网页显示已授权却拿不到名称。
-            // 后台定位 Android 12+ 才单独一项（见下）；10/11 并入定位项，
-            // 定位项已授权须含「始终允许」，与客户端定位开关口径一致；9 及以下无后台档位。
+            // 定位与后台定位拆分：定位弹窗申请（精确/大致任一即已授权）；
+            // 后台定位（始终允许）Android 10+ 单独一项（见下），9 及以下无后台档位。
             Item("location", ctx.getString(R.string.perm_location),
-                if (Build.VERSION.SDK_INT in 29..30)
-                    locationGranted(ctx) && granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-                else locationGranted(ctx),
+                locationGranted(ctx),
                 detail = if (!granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION) && granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION))
                     ctx.getString(R.string.perm_location_approx) else null,
                 detailCode = if (!granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION) && granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION))
                     "location_approx" else null,
                 nameRes = R.string.perm_location),
-            // 后台定位：Android 12+ 单独上报；低版本并入上面的定位项，不重复显示
-            *if (Build.VERSION.SDK_INT >= 31) arrayOf(
+            // 后台定位：Android 10+ 单独上报；始终允许弹窗拿不到，点击跳权限页选，detail 明示
+            *if (Build.VERSION.SDK_INT >= 29) arrayOf(
                 Item("background_location", ctx.getString(R.string.perm_background_location),
                     granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION),
+                    detail = if (!granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+                        ctx.getString(R.string.perm_background_location_detail) else null,
+                    detailCode = if (!granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+                        "background_always" else null,
                     nameRes = R.string.perm_background_location)
             ) else emptyArray(),
             // Android 13+ 侧载应用通知使用权开关会被受限设置置灰，未授权时 detail 明示解锁路径
@@ -506,7 +508,7 @@ object Perms {
         "overlay" to 29,
         "virtual_screen" to 29,
         "unused_app" to 30,
-        "background_location" to 31,
+        "background_location" to 29,
         "wireless_debug" to 31,
         "full_screen_intent" to 34,
         "sensitive_notify" to 35,

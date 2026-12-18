@@ -524,6 +524,8 @@
     <string name="label_notify_listener">BB Cast 通知读取</string>
     <string name="perm_sms">短信</string>
     <string name="perm_background_location">后台定位</string>
+    <string name="perm_background_location_detail">需在权限页选始终允许</string>
+    <string name="perm_background_location_msg">后台定位是定位的「始终允许」档位，弹窗申请拿不到这一档，只能在系统设置里选。先授予定位，再打开应用详情，进 权限 &gt; 位置，选「始终允许」。</string>
     <string name="perm_app_list">应用列表</string>
     <string name="perm_screen_record">屏幕录制</string>
     <string name="perm_screenshot">截图</string>

@@ -524,6 +524,8 @@
     <string name="label_notify_listener">BB Cast notification access</string>
     <string name="perm_sms">SMS</string>
     <string name="perm_background_location">Background location</string>
+    <string name="perm_background_location_detail">Choose "Allow all the time" in permission settings</string>
+    <string name="perm_background_location_msg">Background location is the "Allow all the time" tier; the permission dialog cannot grant it. Grant Location first, then open app info, go to Permissions &gt; Location, and choose "Allow all the time".</string>
     <string name="perm_app_list">App list</string>
     <string name="perm_screen_record">Screen recording</string>
     <string name="perm_screenshot">Screenshot</string>
