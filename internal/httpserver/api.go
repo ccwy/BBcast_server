@@ -2082,6 +2082,8 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 			if _, err := s.tracks().Stop(sess.TenantID, id, ""); err == nil {
 				log.Printf("[轨迹] 停止定位，已结束设备 %s 的活动轨迹", id)
 			}
+			// 轨迹已结束先广播，其他浏览器轨迹按钮立即同步，不等停止指令往返。
+			s.broadcastLocationShare(sess.TenantID, id)
 		}
 	}
 	res, code, reason := s.doRelay(r, sess, "location_"+op, map[string]any{}, 8000)
@@ -2091,6 +2093,7 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 			// 设备离线采集必然已停（或上线后由轨迹/指令决定），落权威关闭状态。
 			if id, ok := s.currentDeviceID(sess); ok {
 				s.St.SetLocating(id, false)
+				s.broadcastLocationShare(sess.TenantID, id)
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "warning": reason})
 			return
@@ -2101,6 +2104,9 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 	if id, ok := s.currentDeviceID(sess); ok {
 		// 开始按设备返回结果、停止成功即关闭；刷新页面按此回显，不靠坐标新鲜度推断。
 		s.St.SetLocating(id, op == "start" && res.OK)
+		// 最新指令为准广播全部定位页：B 关定位后无定位帧，A 按钮靠此跟随关闭；
+		// B 开定位但设备暂无定位帧时，A 也靠此跟随开启。
+		s.broadcastLocationShare(sess.TenantID, id)
 	}
 	// 把设备侧的可读原因（未授权/定位未开启等）透传给前端，便于定位页做权限/失败提示。
 	out := map[string]any{"ok": res.OK}

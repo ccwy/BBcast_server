@@ -777,3 +777,10 @@ func (h *Hub) FanoutLive(tenant, deviceID string, msg []byte) {
 		b.TrySend(msg)
 	}
 }
+
+// FanoutLocation 把定位共享状态帧发给绑定该设备的定位页浏览器（多浏览器同步开停）。
+func (h *Hub) FanoutLocation(tenant, deviceID string, msg []byte) {
+	for _, b := range h.fanoutTargetsPages(tenant, deviceID, "location") {
+		b.TrySend(msg)
+	}
+}

@@ -289,6 +289,8 @@ func (m *TrackManager) sendLocationStart(deviceID string) {
 	}
 	if err := m.s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_start", "args": map[string]any{}}); err == nil {
 		m.s.St.SetLocating(deviceID, true)
+		// 轨迹开始/恢复/采样重触发都会拉起定位采集，同步全部定位页按钮。
+		m.s.broadcastLocationShare("", deviceID)
 	}
 }
 
@@ -501,6 +503,7 @@ func (s *Server) handleLocationTrackStart(w http.ResponseWriter, r *http.Request
 		return
 	}
 	log.Printf("[轨迹] 开始 %s（设备 %s）", t.ID, id)
+	s.broadcastLocationShare(sess.TenantID, id)
 	writeJSON(w, http.StatusOK, map[string]any{"track": t})
 }
 
@@ -524,6 +527,8 @@ func (s *Server) handleLocationTrackStop(w http.ResponseWriter, r *http.Request,
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
+	// 停轨迹不等于停定位：广播里 locating 保持权威值，其他端只同步轨迹按钮。
+	s.broadcastLocationShare(sess.TenantID, id)
 	writeJSON(w, http.StatusOK, map[string]any{"track": t})
 }
 

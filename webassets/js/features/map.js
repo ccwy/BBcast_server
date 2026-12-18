@@ -5,6 +5,7 @@ import { currentDeviceId, onDevicesChange, devState, deviceOnline } from '../cor
 import { t, onLangChange } from '../core/i18n.js';
 import { friendlyError, permGranted } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+import { onWake } from './ws.js';
 
 
 let provider = localStorage.getItem('bbcast-map-provider') || 'osm';
@@ -63,20 +64,28 @@ export function initLocationFeature(deps) {
   // 轨迹采样在服务端，这里只是刷新列表/当前查看的轨迹线。
   // 无条件 5 秒轮询（页面隐藏跳过）：别的浏览器开始/停止轨迹也要同步
   // activeTrackId 与开始/停止按钮，不能只在本地记录中才查。
+  // 定位开关同理轮询权威 locating 兜底：另一端关定位后无定位帧，
+  // location_share 广播丢失/WS 断线时靠轮询把按钮校准回“开始定位”。
   let trackPollBusy = false;
-  pollTimer = setInterval(async () => {
-    if (document.hidden || trackPollBusy) return;
+  const pollShare = async () => {
+    if (trackPollBusy) return;
     trackPollBusy = true;
     try {
       const viewedBefore = viewedTrackId;
+      const activeBefore = activeTrackId;
       const listEl = $('#trackList');
       const scrollTop = listEl ? listEl.scrollTop : 0;
-      await loadTracks();
+      await Promise.all([loadTracks(), syncLocating()]);
       if (listEl) listEl.scrollTop = scrollTop; // 列表重渲染不跳回顶部
-      // 查看的正是记录中轨迹时刷新轨迹线；loadTracks 刚自动打开的新轨迹已加载过点，不重复查。
-      if (viewedBefore && viewedBefore === activeTrackId) loadTrackPoints(viewedBefore, false);
+      // 查看的正是记录中轨迹时刷新轨迹线；另一端刚停掉这条轨迹也要补最后一段点；
+      // loadTracks 刚自动打开的新轨迹已加载过点，不重复查。
+      if (viewedBefore && (viewedBefore === activeTrackId || viewedBefore === activeBefore)) loadTrackPoints(viewedBefore, false);
     } finally { trackPollBusy = false; }
-  }, 5000);
+  };
+  pollTimer = setInterval(() => { if (!document.hidden) pollShare(); }, 5000);
+  // 标签页冻结回前台强制刷新共享状态（定位开关/轨迹），不等轮询周期；
+  // Cookie 过期退出登录由 core/auth.js 的 onWake 统一处理。
+  onWake(() => { pollShare(); });
   onLangChange(() => { renderTracks(); syncTrackButton(); syncLocButton(); const n = deviceNotice(); if (n) setHint(n); else if (locPermTipShown) setHint(t('loc_perm_tip')); });
   window.addEventListener('resize', () => resizeMap());
 }
@@ -447,11 +456,13 @@ function loadScript(src, cb) {
 }
 
 async function loadLocations() {
+  const reqId = currentDeviceId();
   try {
     const r = await api('/api/locations');
     if (!r.ok) return;
     const d = await r.json();
-    const id = currentDeviceId();
+    if (reqId !== currentDeviceId()) return; // 切设备后旧响应不覆盖新设备状态
+    const id = reqId;
     const entry = (d.locations || []).find(x => x.deviceId === id);
     // 开关状态以服务端权威 locating 为准（停止后坐标仍新鲜，不能靠更新时间推断，否则刷新误显未关闭）
     if (entry) { locating = !!entry.locating; syncLocButton(); }
@@ -470,6 +481,40 @@ async function loadLocations() {
   }
 }
 
+// 应用服务端权威定位开关（本页指令/定位帧/location_share 广播/轮询共用）：
+// 远程关闭时清掉本页跟随与待定位等待，按钮跟随变回“开始定位”；
+// 远程开启只同步按钮，不抢本页地图视角（跟随仍由本页点击定位决定）。
+function applyLocating(on) {
+  on = !!on;
+  if (on === locating) return;
+  locating = on;
+  if (!on) { follow = false; pendingLocate = false; clearLocateTimeout(); }
+  syncLocButton();
+}
+
+// 多浏览器共享广播：另一浏览器开/关定位、开/停轨迹后服务端下发权威状态，
+// 最新指令为准，本页按钮立即跟随（关定位后无定位帧，只能靠此同步）。
+export function onLocationShare(data) {
+  if (!data || !data.deviceId || data.deviceId !== currentDeviceId()) return;
+  if (typeof data.locating === 'boolean') applyLocating(data.locating);
+  // 轨迹变化重拉列表同步轨迹按钮/记录中标记，不等 5 秒轮询。
+  if (typeof data.trackId === 'string' && data.trackId !== activeTrackId) loadTracks();
+}
+
+// 轮询兜底校准定位开关：只读权威 locating，不动标记/视角/提示。
+async function syncLocating() {
+  const id = currentDeviceId();
+  if (!id) return;
+  try {
+    const r = await api('/api/locations');
+    if (!r.ok || id !== currentDeviceId()) return; // 切设备后旧响应不覆盖新设备
+    const d = await r.json();
+    if (id !== currentDeviceId()) return;
+    const entry = (d.locations || []).find(x => x.deviceId === id);
+    if (entry) applyLocating(!!entry.locating);
+  } catch (_) { /* 轮询失败静默，下轮再校准 */ }
+}
+
 export function onLocationFrame(data) {
   if (!data || !data.deviceId || data.deviceId !== currentDeviceId()) return;
   currentLoc = {
@@ -479,7 +524,7 @@ export function onLocationFrame(data) {
   };
   // 开关状态只认服务端权威 locating（帧里带）：停止后的迟到帧 locating=false，
   // 不能把按钮翻回“关闭定位”；旧服务端无此字段时保持现状，靠 loadLocations 回显。
-  if (typeof data.locating === 'boolean' && data.locating !== locating) { locating = data.locating; syncLocButton(); }
+  if (typeof data.locating === 'boolean') applyLocating(data.locating);
   // 打开页面后收到实时帧：首次按默认缩放居中
   if (initialFocusPending && !userAdjustedMap) {
     if (!tryInitialFocus()) placeMarker(currentLoc);
@@ -731,6 +776,7 @@ async function loadTracks() {
     const r = await api('/api/location/tracks?limit=' + parseInt(($('#trackLimit')||{}).value || '50', 10));
     if (!r.ok) return;
     const d = await r.json();
+    if (id !== currentDeviceId()) return; // 切设备后旧响应不覆盖新设备轨迹
     tracks = d.tracks || [];
     activeTrackId = (tracks.find(x => x.status === 'RECORDING') || {}).id || '';
     renderTracks();

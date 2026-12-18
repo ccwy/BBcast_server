@@ -3,13 +3,18 @@ import { initI18n } from '../core/i18n.js';
 import { onDeviceChange } from '../core/devices.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
-import { initLocationFeature, onLocationFrame, resetLocationForDevice } from '../features/map.js';
+import { initLocationFeature, onLocationFrame, onLocationShare, resetLocationForDevice } from '../features/map.js';
 
 mountNav('location');
 
 const sock = createSocket({
   page: 'location',
-  onMessage(m) { if (m && m.type === 'location') onLocationFrame(m.data); },
+  onMessage(m) {
+    if (!m) return;
+    if (m.type === 'location') onLocationFrame(m.data);
+    // 多浏览器共享：另一端开/关定位、开/停轨迹的权威状态广播，按钮跟随。
+    else if (m.type === 'location_share') onLocationShare(m);
+  },
 });
 
 // 切换设备后重连，让 WS 绑定到新设备，并刷新地图/轨迹
