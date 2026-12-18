@@ -213,6 +213,7 @@
   "st_installed": "Done",
   "st_failed": "Failed",
   "st_canceled": "Canceled",
+  "transfer_done": "Transfer complete: %s",
   "yesterday": "Yesterday",
   "tab_camera": "Camera",
   "tab_gallery": "Gallery",

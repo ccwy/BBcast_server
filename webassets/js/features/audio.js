@@ -14,6 +14,8 @@ let audioEpoch = 0;
 // 刚发出的 join 可能把音频又拉起来并广播 audio=true；短宽限内本页不自动
 // 重接管自己刚停掉的同一路，宽限后另一端再开则正常跟随。
 let audioLeftAt = 0;
+let currentAudioGen = 0;
+let stoppedAudioGen = 0;
 let sharedJoinInFlight = false;
 let sharedJoinRetryAt = 0;
 let audioSharedAdopted = false; // 本页音频是共享接管的：来源跟随另一端（含 AAC 推断 mic）
@@ -22,7 +24,8 @@ export const isAudioOn = () => audioOn;
 // 本页音频开启时刻：live 页据此区分 capture_share 旧广播与另一端真停音频。
 export const audioOnSince = () => audioOnAt;
 // 本页是否刚主动停音频（3 秒宽限内）：live 页据此不重接管竞态复活的同一路。
-export const audioLeftShare = () => audioLeftAt > 0 && Date.now() - audioLeftAt < 3000;
+export const audioLeftShare = (gen) => gen ? gen === stoppedAudioGen : (audioLeftAt > 0 && Date.now() - audioLeftAt < 3000);
+export const noteSharedAudioGen = (gen) => { if (gen) currentAudioGen = gen; };
 
 function ensureAudio() {
   if (!audioCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) audioCtx = new AC(); }
@@ -85,7 +88,7 @@ export function applySharedAudioSource(source) {
 
 async function audioStart() {
   if (!ctx.state.livePlaying) { audioOn = false; setAudioUI(); setAudioHint(t('audio_need_live')); return; }
-  audioLeftAt = 0; // 本页主动开启：清主动停止宽限
+  audioLeftAt = 0; stoppedAudioGen = 0;
   audioSharedAdopted = false;
   const epoch = ++audioEpoch;
   const source = ($('#audioSource') && $('#audioSource').value) || 'auto';
@@ -96,6 +99,7 @@ async function audioStart() {
     if (epoch !== audioEpoch) return; // 在途切设备/已停：旧收尾不覆盖新状态
     if (!r.ok) { audioOn = false; setAudioUI(); setAudioHint(audioReasonText(source, j.reason || ('HTTP ' + r.status))); return; }
     if (j.started) {
+      currentAudioGen = j.audioGen || currentAudioGen;
       audioOn = true; audioOnAt = Date.now();
       // 按实际生效来源提示：屏蔽外放模式下设备本机不出声。
       // 本页主动开启不改下拉（auto 保持 auto，不被实际来源覆盖偏好）。
@@ -114,10 +118,12 @@ async function audioStart() {
  * isCurrent 由 live 页传入（设备代次+仍在播放+共享仍为开），请求在途
  * 切设备或另一端已停时旧收尾作废，不把新设备音频误开/覆盖。
  */
-export async function adoptSharedAudio(source, isCurrent) {
+export async function adoptSharedAudio(source, isCurrent, gen = 0) {
   if (audioOn) { applySharedAudioSource(source); return true; }
   if (!ctx || !ctx.state.livePlaying) return false;
-  if (Date.now() - audioLeftAt < 3000) return false; // 本页刚真停，不重接管同一路
+  if (gen && gen === stoppedAudioGen) return false;
+  if (gen && stoppedAudioGen && gen !== stoppedAudioGen) { stoppedAudioGen = 0; audioLeftAt = 0; sharedJoinRetryAt = 0; }
+  if (!gen && Date.now() - audioLeftAt < 3000) return false;
   if (sharedJoinInFlight || Date.now() < sharedJoinRetryAt) return false;
   const epoch = ++audioEpoch;
   const selectValue = applySharedAudioSource(source) ||
@@ -135,6 +141,7 @@ export async function adoptSharedAudio(source, isCurrent) {
     const j = await r.json().catch(() => ({}));
     if (epoch !== audioEpoch || (isCurrent && !isCurrent())) return false;
     if (!r.ok || !j.started) { sharedJoinRetryAt = Date.now() + 10000; return false; }
+    currentAudioGen = j.audioGen || gen || currentAudioGen;
     audioOn = true; audioOnAt = Date.now();
     audioSharedAdopted = true;
     applySharedAudioSource(j.actualSource || source);
@@ -167,6 +174,7 @@ export async function renewSharedAudio(deviceId) {
     });
     const j = await r.json().catch(() => ({}));
     if (epoch !== audioEpoch) return audioOn; // 在途切设备/启停：旧收尾作废
+    if (j.audioGen) currentAudioGen = j.audioGen;
     if (r.ok && j.started === false) {
       audioSharedAdopted = false;
       aacDecoder.reset();
@@ -194,7 +202,7 @@ export function resetAudioLocal() {
 
 export async function audioStop() {
   const epoch = ++audioEpoch;
-  audioLeftAt = Date.now(); // 主动停=真停全部，短宽限内不被竞态广播重接管
+  audioLeftAt = Date.now(); stoppedAudioGen = currentAudioGen;
   audioSharedAdopted = false;
   aacDecoder.reset();
   audioOn = false; audioOnAt = 0;

@@ -43,8 +43,9 @@ type notifySettings struct {
 }
 
 var (
-	notifySettingsMu  sync.Mutex
-	notifySettingsMem = map[string]notifySettings{}
+	notifySettingsMu   sync.Mutex
+	notifySettingsOpMu sync.Mutex
+	notifySettingsMem  = map[string]notifySettings{}
 )
 
 // syncNotifySettingsFromState 客户端 state 上报后同步设置到服务端内存。
@@ -92,6 +93,8 @@ func (s *Server) handleNotifySettings(w http.ResponseWriter, r *http.Request, se
 			writeErr(w, http.StatusUnprocessableEntity, "请求无效")
 			return
 		}
+		notifySettingsOpMu.Lock()
+		defer notifySettingsOpMu.Unlock()
 		cur, _ := s.syncNotifySettingsFromState(deviceID)
 		if req.AllowCopy != nil {
 			cur.AllowCopy = *req.AllowCopy

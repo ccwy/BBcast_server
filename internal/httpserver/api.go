@@ -1490,6 +1490,7 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 		if applied && !sent {
 			log.Printf("[推送] 取消帧未送达（设备离线/断线）push=%s，上线重发", rec.ID)
 		}
+		s.fanoutDeviceState(rec.DeviceID, rec.TenantID)
 		writeJSON(w, http.StatusOK, map[string]any{"sent": sent, "applied": applied})
 	case "retry":
 		s.handlePushRetry(w, r, rec)
@@ -1504,6 +1505,10 @@ func (s *Server) handlePushSub(w http.ResponseWriter, r *http.Request, sess *aut
 }
 
 func (s *Server) handlePushUpload(w http.ResponseWriter, r *http.Request, sess *auth.Session, rec store.PushRecord) {
+	if !s.pushUploadAllowed(rec) {
+		writeErr(w, http.StatusConflict, "push canceled")
+		return
+	}
 	// 设备在线内存优先；离线排队才落 artifacts/ 持久化等上线补发。
 	persist := !s.H.IsOnline(rec.DeviceID)
 	var sha string
@@ -1522,11 +1527,21 @@ func (s *Server) handlePushUpload(w http.ResponseWriter, r *http.Request, sess *
 	s.completePushUpload(w, rec, sess, sha, size, persist)
 }
 
+func (s *Server) pushUploadAllowed(rec store.PushRecord) bool {
+	cur, ok := s.St.PushByID(rec.ID)
+	return ok && cur.TenantID == rec.TenantID && (cur.Status == store.PushPending || cur.Status == store.PushQueued)
+}
+
 // handlePushChunk 分片上传安装包：浏览器按 2MB 分片 POST 原始字节，最后一片 finish=1 时合并校验。
 // 单请求体积因此远低于网关限制，解决大 APK 上传被网关拒绝、记录永远停在“排队中”的问题。
 func (s *Server) handlePushChunk(w http.ResponseWriter, r *http.Request, sess *auth.Session, rec store.PushRecord) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !s.pushUploadAllowed(rec) {
+		os.Remove(pushPartPath(rec.ID))
+		writeErr(w, http.StatusConflict, "push canceled")
 		return
 	}
 	appendChunk := r.URL.Query().Get("append") == "1"
@@ -1559,6 +1574,11 @@ func (s *Server) handlePushChunk(w http.ResponseWriter, r *http.Request, sess *a
 		}
 		s.failPush(rec, msg)
 		writeErr(w, http.StatusInternalServerError, "write failed")
+		return
+	}
+	if !s.pushUploadAllowed(rec) {
+		os.Remove(part)
+		writeErr(w, http.StatusConflict, "push canceled")
 		return
 	}
 	if !finish {
@@ -1731,6 +1751,7 @@ func (s *Server) handlePushDelete(w http.ResponseWriter, r *http.Request, rec st
 		log.Printf("[推送] 删除帧未送达（设备离线/断线）push=%s，上线重发", rec.ID)
 	}
 	s.prunePushArtifacts([]string{rec.ArtifactID})
+	s.fanoutDeviceState(rec.DeviceID, rec.TenantID)
 	writeJSON(w, http.StatusOK, map[string]any{"sent": sent})
 }
 
@@ -2196,7 +2217,7 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 			}
 		}
 		if joined {
-			out := map[string]any{"ok": true, "started": true, "shared": true}
+			out := map[string]any{"ok": true, "started": true, "shared": true, "audioGen": s.captureAudioGen(sess.TenantID, deviceID)}
 			if src := s.captureAudioSource(sess.TenantID, deviceID); src != "" {
 				out["actualSource"] = src
 			}
@@ -2216,7 +2237,7 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 				writeErr(w, http.StatusConflict, "服务端录音进行中，不能切换音频来源")
 				return
 			}
-			out := map[string]any{"ok": true, "started": true, "shared": true, "serverRecording": true}
+			out := map[string]any{"ok": true, "started": true, "shared": true, "serverRecording": true, "audioGen": s.captureAudioGen(sess.TenantID, deviceID)}
 			if src := s.captureAudioSource(sess.TenantID, deviceID); src != "" {
 				out["actualSource"] = src
 			}
@@ -2243,7 +2264,7 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, code, reason)
 		return
 	}
-	out := map[string]any{"ok": res.OK}
+	out := map[string]any{"ok": res.OK, "audioGen": s.captureAudioGen(sess.TenantID, deviceID)}
 	var m map[string]any
 	if len(res.Data) > 0 {
 		json.Unmarshal(res.Data, &m)
@@ -2722,7 +2743,11 @@ func (s *Server) handleCameraPhoto(w http.ResponseWriter, r *http.Request, sess 
 		return
 	}
 	res, code, reason := s.relayTo(r, deviceID, "camera_photo", nil, 60000)
-	s.cameraPhotoFinish(sess.TenantID, deviceID, code == http.StatusOK && res.OK)
+	photoReason := reason
+	if photoReason == "" {
+		photoReason = resultText(res)
+	}
+	s.cameraPhotoFinish(sess.TenantID, deviceID, code == http.StatusOK && res.OK, photoReason)
 	writeRelayData(w, res, code, reason)
 }
 

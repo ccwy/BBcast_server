@@ -648,11 +648,13 @@ function watchClientApkJob(id, btn, initial) {
   }).finally(() => { if (clientApkJobId === id) clientApkJobId = ''; });
 }
 
+let clientDownloadStarting=false;
 async function downloadClientAPK() {
   const input = $('#clientApkUrl');
   const btn = $('#clientApkDownload');
   if (!input || !btn) return;
   const url = input.value.trim();
+  clientDownloadStarting=true;
   btn.disabled = true;
   resetClientApkMeta();
   const old = btn.textContent;
@@ -673,6 +675,7 @@ async function downloadClientAPK() {
     if (bar) bar.className = 'progress-bar bg-danger';
     if (msg) msg.textContent = t('upgrade_download_fail', friendlyError(e));
   } finally {
+    clientDownloadStarting=false;
     btn.disabled = false;
     btn.textContent = old;
   }
@@ -682,12 +685,12 @@ async function downloadClientAPK() {
 // watchClientApkJob 显示进度（任一端可取消），下载按钮禁用到任务结束；
 // 不依赖 localStorage。
 let clientDownloadResumeBusy = false;
-async function resumeClientDownloadIfAny() {
+async function resumeClientDownloadIfAny(silent=false) {
   if (clientDownloadResumeBusy) return; // 唤醒与进页接管不并发重复跟踪同一任务
   clientDownloadResumeBusy = true;
   const btn = $('#clientApkDownload');
   const oldText = btn ? btn.textContent : '';
-  if (btn) btn.disabled = true; // 查询期间先禁用，避免与进行中任务重复发起
+  if (btn && !silent) btn.disabled = true;
   const seen = new Set(); // 本轮已接管过的任务不再重复接管（取消/过期后防死循环）
   try {
     for (;;) {
@@ -701,6 +704,7 @@ async function resumeClientDownloadIfAny() {
         !['done', 'error', 'canceled', 'cancelled'].includes(x.status));
       if (!job) break;
       seen.add(job.id);
+      if (btn) btn.disabled = true;
       if (btn) btn.textContent = t('upgrade_downloading');
       try { await watchClientApkJob(job.id, btn, job); } catch (_) {}
       if (clientApkCancelled) break;
@@ -775,3 +779,4 @@ await resumeClientDownloadIfAny();
 // 标签页冻结回前台：未在跟踪时立即查 share/state 接管冻结期间
 // 另一浏览器发起的客户端下载；已在跟踪的轮询定时器解冻后自续。
 onWake(() => { if (!clientApkJobId) void resumeClientDownloadIfAny(); });
+setInterval(() => { if (!document.hidden && !clientApkJobId && !clientDownloadStarting && !clientDownloadResumeBusy) void resumeClientDownloadIfAny(true); }, 2000);

@@ -63,8 +63,10 @@ type cameraShareState struct {
 	// shooting 拍照进行中（执行端在设备、状态在服务端）：任一浏览器
 	// 点拍照后全部相机页同步显示拍照中，重复拍照不重复下发；
 	// photoSeq 成功拍照计数，前端凭递增同步成功提示并刷新媒体列表。
-	shooting bool
-	photoSeq uint64
+	shooting     bool
+	photoSeq     uint64
+	photoFailSeq uint64
+	photoError   string
 	// shootingOwner/recordingOwner 发起拍照/录像的页面实例：拍照中
 	// 其他浏览器按钮禁用、录像中其他浏览器拍照/朝向禁用（前端按
 	// mineShooting/mineRecording 判定），但停止录像/关预览任一端
@@ -92,6 +94,12 @@ type talkLease struct {
 	seen map[string]bool
 }
 
+type recordingResult struct {
+	tenant string
+	seq    uint64
+	state  string
+	reason string
+}
 type deviceRecordingState struct {
 	tenant string
 	active bool
@@ -106,6 +114,7 @@ type shareStateStore struct {
 	talks      map[string]*talkLease
 	talkGenSeq uint64
 	deviceRecs map[string]*deviceRecordingState
+	recResults map[string]*recordingResult
 	now        func() time.Time
 	// sendCameraStop 相机观看者全过期时下发 camera_preview_stop；
 	// 默认走 hub.Request 等设备确认（同 capture guard sendStop），测试可替换。
@@ -132,6 +141,7 @@ func (s *Server) share() *shareStateStore {
 			cameras:      make(map[string]*cameraShareState),
 			talks:        make(map[string]*talkLease),
 			deviceRecs:   make(map[string]*deviceRecordingState),
+			recResults:   make(map[string]*recordingResult),
 			now:          time.Now,
 			cameraTimers: make(map[string]*time.Timer),
 			talkTimers:   make(map[string]*time.Timer),
@@ -462,6 +472,7 @@ func (cam *cameraShareState) viewLocked(viewer string) shareCameraView {
 		Preview: cam.preview, Recording: cam.recording,
 		Facing: cam.facing, Viewers: len(cam.viewers),
 		Gen: cam.previewGen, Shooting: cam.shooting, PhotoSeq: cam.photoSeq,
+		PhotoFailSeq: cam.photoFailSeq, PhotoError: cam.photoError,
 		MineShooting:  mine(cam.shooting, cam.shootingOwner),
 		MineRecording: mine(cam.recording, cam.recordingOwner),
 	}
@@ -491,7 +502,7 @@ func (s *Server) cameraPhotoBegin(tenant, deviceID, viewer string) bool {
 
 // cameraPhotoFinish 拍照结束：清拍照中，成功递增 photoSeq 供其他
 // 相机页同步成功提示/刷新媒体；失败不递增，前端只清拍照中状态。
-func (s *Server) cameraPhotoFinish(tenant, deviceID string, ok bool) {
+func (s *Server) cameraPhotoFinish(tenant, deviceID string, ok bool, reason ...string) {
 	if deviceID == "" {
 		return
 	}
@@ -506,6 +517,12 @@ func (s *Server) cameraPhotoFinish(tenant, deviceID string, ok bool) {
 	cam.shootingOwner = ""
 	if ok {
 		cam.photoSeq++
+	} else {
+		cam.photoFailSeq++
+		cam.photoError = ""
+		if len(reason) > 0 {
+			cam.photoError = reason[0]
+		}
 	}
 }
 
@@ -987,6 +1004,35 @@ func (s *Server) deviceRecordingSnapshot(tenant, deviceID string) (bool, string)
 	return true, rec.name
 }
 
+func (s *Server) noteRecordingResult(tenant, deviceID, state, reason string) {
+	if deviceID == "" {
+		return
+	}
+	st := s.share()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.recResults == nil {
+		st.recResults = make(map[string]*recordingResult)
+	}
+	r := st.recResults[deviceID]
+	if r == nil || r.tenant != tenant {
+		r = &recordingResult{tenant: tenant}
+		st.recResults[deviceID] = r
+	}
+	r.seq++
+	r.state = state
+	r.reason = reason
+}
+func (s *Server) recordingResultSnapshot(tenant, deviceID string) (uint64, string, string) {
+	st := s.share()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if r := st.recResults[deviceID]; r != nil && r.tenant == tenant {
+		return r.seq, r.state, r.reason
+	}
+	return 0, "", ""
+}
+
 // ---- 共享状态接口 ----
 
 type shareCameraView struct {
@@ -997,13 +1043,16 @@ type shareCameraView struct {
 	Gen           uint64 `json:"gen"`
 	Shooting      bool   `json:"shooting"`
 	PhotoSeq      uint64 `json:"photoSeq"`
+	PhotoFailSeq  uint64 `json:"photoFailSeq"`
+	PhotoError    string `json:"photoError"`
 	MineShooting  bool   `json:"mineShooting"`
 	MineRecording bool   `json:"mineRecording"`
 }
 
 type shareAudioView struct {
-	Active  bool `json:"active"`
-	Viewers int  `json:"viewers"`
+	Active  bool   `json:"active"`
+	Viewers int    `json:"viewers"`
+	Gen     uint64 `json:"gen"`
 }
 
 type shareTalkView struct {
@@ -1017,6 +1066,9 @@ type shareRecordingView struct {
 	ServerReceived int64  `json:"serverReceived"`
 	DeviceActive   bool   `json:"deviceActive"`
 	DeviceName     string `json:"deviceName"`
+	ResultSeq      uint64 `json:"resultSeq"`
+	ResultState    string `json:"resultState"`
+	ResultReason   string `json:"resultReason"`
 }
 
 type shareClientDownloadView struct {
@@ -1035,14 +1087,16 @@ type shareTransferView struct {
 	Kind string `json:"kind"` // fetch / upload / paste / gallery
 	ID   string `json:"id"`
 	// Mine 本会话发起（可取消）；false 只看进度。会话哈希不下发。
-	Mine     bool   `json:"mine"`
-	State    string `json:"state"`
-	Op       string `json:"op"`
-	Name     string `json:"name"`
-	Received int64  `json:"received"`
-	Served   int64  `json:"served"`
-	Size     int64  `json:"size"`
-	DeviceID string `json:"deviceId"`
+	Mine      bool   `json:"mine"`
+	State     string `json:"state"`
+	Op        string `json:"op"`
+	Name      string `json:"name"`
+	Received  int64  `json:"received"`
+	Served    int64  `json:"served"`
+	Size      int64  `json:"size"`
+	DeviceID  string `json:"deviceId"`
+	Reason    string `json:"reason"`
+	UpdatedAt int64  `json:"updatedAt"`
 }
 
 // shareDeviceID 当前选中设备；依赖未注入（个别测试构造）时返回空，
@@ -1075,7 +1129,7 @@ func (s *Server) handleShareState(w http.ResponseWriter, r *http.Request, sess *
 		g.mu.Lock()
 		if cs := g.states[deviceID]; cs != nil && cs.tenant == sess.TenantID {
 			cs.pruneViewers(g.nowTime())
-			audio = shareAudioView{Active: cs.audio, Viewers: len(cs.audioViewers)}
+			audio = shareAudioView{Active: cs.audio, Viewers: len(cs.audioViewers), Gen: cs.audioGen}
 		}
 		g.mu.Unlock()
 	}
@@ -1085,6 +1139,7 @@ func (s *Server) handleShareState(w http.ResponseWriter, r *http.Request, sess *
 		recording.ServerReceived, recording.ServerActive = s.Rec.Bytes(deviceID)
 	}
 	recording.DeviceActive, recording.DeviceName = s.deviceRecordingSnapshot(sess.TenantID, deviceID)
+	recording.ResultSeq, recording.ResultState, recording.ResultReason = s.recordingResultSnapshot(sess.TenantID, deviceID)
 
 	downloads := make([]shareClientDownloadView, 0)
 	for _, j := range clientDownloadJobs.listActiveFor(clientDownloadOwner(sess)) {
@@ -1125,7 +1180,7 @@ func listShareTransfers(identity browserIdentity) []shareTransferView {
 	var list []pending
 	relayProgressMu.Lock()
 	for id, j := range relayFetchJobs {
-		if !identity.visible(j.tenant) || j.state != "active" || j.cancelled {
+		if !identity.visible(j.tenant) {
 			continue
 		}
 		kind := "fetch"
@@ -1138,22 +1193,32 @@ func listShareTransfers(identity browserIdentity) []shareTransferView {
 		list = append(list, pending{
 			view: shareTransferView{
 				Kind: kind, ID: id, Mine: identity.mine(j.tenant, j.sessionHash),
-				State: j.state, Op: j.op, Name: j.name, DeviceID: j.deviceID,
+				State: func() string {
+					if j.cancelled && j.state == "active" {
+						return "canceled"
+					}
+					return j.state
+				}(), Op: j.op, Name: j.name, DeviceID: j.deviceID, Reason: j.reason, UpdatedAt: j.updated.UnixMilli(),
 			},
 			taskID:  j.taskID,
 			updated: j.updated,
 		})
 	}
 	for id, p := range relayProgressByUpload {
-		if !identity.visible(p.tenant) || p.state != "active" || p.cancelled {
+		if !identity.visible(p.tenant) {
 			continue
 		}
 		list = append(list, pending{
 			view: shareTransferView{
 				Kind: "upload", ID: id, Mine: identity.mine(p.tenant, p.sessionHash),
-				State: p.state, Op: "files_write_url",
+				State: func() string {
+					if p.cancelled && p.state == "active" {
+						return "canceled"
+					}
+					return p.state
+				}(), Op: "files_write_url",
 				Name: p.name, Received: p.served, Served: p.served,
-				Size: p.size, DeviceID: p.deviceID,
+				Size: p.size, DeviceID: p.deviceID, Reason: p.reason, UpdatedAt: p.updated.UnixMilli(),
 			},
 			updated: p.updated,
 		})

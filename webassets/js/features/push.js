@@ -13,7 +13,8 @@ const progress = {};   // id -> { pct, name, size, speed, sent, tracker }
 // 行元素缓存：进度/速度高频变化只局部更新进度条与文本，不整表重建（防闪烁跳动）
 const uploadRowEls = new Map();  // id -> { tr, bar, text, sig }
 const pushRowEls = new Map();    // id -> { tr, bar, text, sig }
-let current = null;    // { id, xhr }
+let current = null;
+const remoteCancelled = new Set();
 let inited = false;
 let pushQuery = '';
 const pushSelected = new Set();
@@ -31,7 +32,23 @@ function syncPushBatch() {
   syncBatchBtn($('#pushBatchDel'), pushSelected.size);
 }
 
-export function applyPushState(m) { tv = m; renderPushes(); }
+export function applyPushState(m) { tv = m; checkRemoteCancel((m && m.pushes) || [], ''); renderPushes(); }
+function checkRemoteCancel(pushes, authoritativeDeviceId) {
+  const byId = new Map(pushes.map(p => [p.id, p]));
+  const drop = (id) => { remoteCancelled.add(id); delete progress[id]; };
+  for (let i = queue.length - 1; i >= 0; i--) {
+    const q = queue[i], rec = byId.get(q.id);
+    if ((rec && rec.status === 'CANCELED') || (!rec && authoritativeDeviceId && q.deviceId === authoritativeDeviceId)) { queue.splice(i,1); drop(q.id); }
+  }
+  if (current) {
+    const rec = byId.get(current.id);
+    if ((rec && rec.status === 'CANCELED') || (!rec && authoritativeDeviceId && current.deviceId === authoritativeDeviceId)) {
+      drop(current.id);
+      if (current.xhr) current.xhr.abort();
+      const h=$('#upHint'); if(h) h.textContent=t('st_canceled');
+    }
+  }
+}
 export function resetPushes() { tv = null; pushSelected.clear(); renderPushes(); refreshPushes(); }
 
 const STATUS_KEY = {
@@ -117,7 +134,7 @@ export function initPush() {
   setInterval(() => {
     const active = ((tv && tv.pushes) || []).some(p =>
       !['INSTALLED', 'FAILED', 'CANCELED'].includes(p.status));
-    if (active) refreshPushes();
+    if (active || current || queue.length) refreshPushes();
   }, 2500);
 }
 
@@ -135,6 +152,7 @@ async function refreshPushes() {
       return { ...old, ...s, action: old.action || 'NONE', held: !!old.held, size: s.size || old.size || 0 };
     });
     tv = { ...(tv || {}), pushes: merged };
+    checkRemoteCancel(merged, deviceId);
     renderPushes();
   } catch (_) {
     // 轮询失败不打断上传/WS 状态
@@ -159,7 +177,7 @@ async function addFiles(files) {
   });
   const body = await r.json().catch(() => ({}));
   if (!r.ok) { $('#upHint').textContent = friendlyError(body.reason || ('HTTP ' + r.status)); return; }
-  (body.ids || []).forEach((id, i) => queue.push({ id, file: valid[i] }));
+  (body.ids || []).forEach((id, i) => queue.push({ id, file: valid[i], deviceId: currentDeviceId() }));
   pump();
 }
 
@@ -169,7 +187,7 @@ const PUSH_CHUNK = 2 * 1024 * 1024;
 function sendChunk(id, blob, append, finish, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    current = { id, xhr };
+    current = { ...(current || {}), id, xhr };
     xhr.open('POST', '/api/push/' + id + '/chunk?append=' + (append ? 1 : 0) +
       '&finish=' + (finish ? 1 : 0));
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
@@ -188,8 +206,8 @@ function sendChunk(id, blob, append, finish, onProgress) {
 
 async function pump() {
   if (current || !queue.length) return;
-  const { id, file } = queue.shift();
-  current = { id };
+  const { id, file, deviceId } = queue.shift();
+  current = { id, deviceId };
   progress[id] = { pct: 0, name: file.name, size: file.size, speed: 0, sent: 0, tracker: createSpeedTracker() };
   renderPushes();
   // 停滞衰减：XHR 无进度事件时定时以同一累计值采样，速度不冻结。
@@ -227,9 +245,13 @@ async function pump() {
       }
     }
   } catch (e) {
-    $('#upHint').textContent = t('push_upload_fail') + '：' + ((e && e.message) || '');
-    // 上传中断时标记失败，避免记录停留在“排队中”
-    api('/api/push/' + id + '/cancel', { method: 'POST' }).catch(() => {});
+    if (remoteCancelled.has(id) || (e && /push canceled|HTTP 409|HTTP 404/.test(e.message || ''))) {
+      remoteCancelled.add(id);
+      $('#upHint').textContent = t('st_canceled');
+    } else {
+      $('#upHint').textContent = t('push_upload_fail') + '：' + ((e && e.message) || '');
+      api('/api/push/' + id + '/cancel', { method: 'POST' }).catch(() => {});
+    }
   } finally {
     clearInterval(stallTimer);
     delete progress[id];

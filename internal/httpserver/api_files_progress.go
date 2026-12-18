@@ -372,6 +372,21 @@ func finishRelayFetchJob(id string, ok bool, data map[string]any, reason string)
 		if ok {
 			j.state = "done"
 			j.data = data
+			if results, isList := data["results"].([]any); isList {
+				failed := 0
+				for _, item := range results {
+					if m, isMap := item.(map[string]any); isMap && m["ok"] != true {
+						failed++
+					}
+				}
+				if failed > 0 {
+					okCount := len(results) - failed
+					if v, isNum := data["okCount"].(float64); isNum {
+						okCount = int(v)
+					}
+					j.reason = "partial_failed:" + strconv.Itoa(okCount) + "/" + strconv.Itoa(failed)
+				}
+			}
 		} else {
 			j.state = "error"
 			j.reason = reason

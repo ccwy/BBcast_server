@@ -213,6 +213,7 @@
   "st_installed": "已完成",
   "st_failed": "失败",
   "st_canceled": "已取消",
+  "transfer_done": "传输完成：%s",
   "yesterday": "昨天",
   "tab_camera": "相机",
   "tab_gallery": "相册",

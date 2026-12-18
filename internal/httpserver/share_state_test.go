@@ -61,12 +61,15 @@ type shareStateResponse struct {
 		Gen           uint64 `json:"gen"`
 		Shooting      bool   `json:"shooting"`
 		PhotoSeq      uint64 `json:"photoSeq"`
+		PhotoFailSeq  uint64 `json:"photoFailSeq"`
+		PhotoError    string `json:"photoError"`
 		MineShooting  bool   `json:"mineShooting"`
 		MineRecording bool   `json:"mineRecording"`
 	} `json:"camera"`
 	Audio struct {
-		Active  bool `json:"active"`
-		Viewers int  `json:"viewers"`
+		Active  bool   `json:"active"`
+		Viewers int    `json:"viewers"`
+		Gen     uint64 `json:"gen"`
 	} `json:"audio"`
 	Talk struct {
 		Active       bool   `json:"active"`
@@ -404,7 +407,10 @@ func TestShareCameraJoinOnlyPhotoRecord(t *testing.T) {
 	if rec := post(s.handleCameraPhoto, "/api/camera/photo", `{"deviceId":"d1"}`); rec.Code != http.StatusConflict || dev.count("camera_photo") != 1 {
 		t.Fatalf("拍照中重复拍照应 409 不下发: code=%d count=%d", rec.Code, dev.count("camera_photo"))
 	}
-	s.cameraPhotoFinish(sess.TenantID, "d1", false)
+	s.cameraPhotoFinish(sess.TenantID, "d1", false, "camera busy")
+	if st := getShareState(t, s, sess); st.Camera.PhotoFailSeq != 1 || st.Camera.PhotoError != "camera busy" {
+		t.Fatalf("拍照失败应递增 photoFailSeq 带原因: %+v", st.Camera)
+	}
 	// 录像重复开始幂等：只下发一次 start；非发起端（viewer-a）
 	// 停止同样下发 stop，任一端可停、最新指令为准。
 	record := func(action string) *httptest.ResponseRecorder {
@@ -541,8 +547,8 @@ func TestShareStateAggregation(t *testing.T) {
 	for _, tr := range state.Transfers {
 		byID[tr.ID] = tr
 	}
-	if len(byID) != 6 {
-		t.Fatalf("transfers 应为同租户进行中 6 条（跨租户不列），实际 %+v", state.Transfers)
+	if len(byID) != 7 || byID["job-done"].State != "done" {
+		t.Fatalf("transfers 应为同租户 7 条含终态（跨租户不列），实际 %+v", state.Transfers)
 	}
 	if tr := byID["job-other"]; tr.Mine || tr.Name != "other.bin" {
 		t.Fatalf("同租户异会话 transfer 应可见 mine=false: %+v", tr)
@@ -637,10 +643,14 @@ func TestShareTransferCancelGalleryAndPaste(t *testing.T) {
 	if jobState != "canceled" {
 		t.Fatalf("paste 取消状态不应被完成回调覆盖，实际 %s", jobState)
 	}
+	foundCanceled := false
 	for _, tr := range getShareState(t, s, sess).Transfers {
-		if tr.ID == "paste-cancel" {
-			t.Fatal("已取消粘贴不应出现在共享 transfers")
+		if tr.ID == "paste-cancel" && tr.State == "canceled" {
+			foundCanceled = true
 		}
+	}
+	if !foundCanceled {
+		t.Fatal("已取消粘贴应以 canceled 终态出现在共享 transfers 供另一端同步消息")
 	}
 }
 

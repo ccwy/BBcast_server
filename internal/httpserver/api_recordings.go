@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -95,6 +96,32 @@ func (s *Server) broadcastRecordingShare(tenant, deviceID string) {
 	if err == nil {
 		s.H.FanoutStatePages(tenant, deviceID, b, "recordings")
 	}
+}
+
+// OnServerRecordingAutoStop 2GB 自动停收尾：与手动停共用判定，
+// 无监听观看者停麦克风，有监听保留；终态记结果两端同步消息。
+func (s *Server) OnServerRecordingAutoStop(tenant, deviceID string, recErr error) {
+	defer s.lockAudio(deviceID)()
+	keepAudio, transitioned := s.finishServerRecording(tenant, deviceID)
+	if !transitioned {
+		return
+	}
+	if recErr != nil {
+		s.noteRecordingResult(tenant, deviceID, "error", recErr.Error())
+	} else {
+		s.noteRecordingResult(tenant, deviceID, "done", "")
+	}
+	if !keepAudio && s.H != nil {
+		if _, err := s.H.Request(context.Background(), deviceID, "audio_stop", map[string]any{}, 5*time.Second); err != nil {
+			log.Printf("[录音] 自动停止后下发 audio_stop 失败 device=%s err=%v", deviceID, err)
+			if s.H.IsOnline(deviceID) {
+				s.noteCaptureOpViewer(tenant, deviceID, "audio_start", true, true, []byte(`{"started":true}`), "")
+			}
+		} else {
+			s.noteCaptureOpViewer(tenant, deviceID, "audio_stop", true, true, nil, "")
+		}
+	}
+	s.broadcastRecordingShare(tenant, deviceID)
 }
 
 // handleRecordings 录音页的列表与操作入口。
@@ -360,6 +387,17 @@ func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, ses
 					if ok || reason == "empty_recording" || data["reason"] == "empty_recording" {
 						s.noteDeviceRecording(sess.TenantID, id, false, "")
 					}
+					if ok {
+						s.noteRecordingResult(sess.TenantID, id, "done", "")
+					} else {
+						r := reason
+						if r == "" {
+							if v, ok2 := data["reason"].(string); ok2 {
+								r = v
+							}
+						}
+						s.noteRecordingResult(sess.TenantID, id, "error", r)
+					}
 					s.broadcastRecordingShare(sess.TenantID, id)
 				})
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "device", "accepted": true, "id": fetchID})
@@ -373,12 +411,14 @@ func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, ses
 		if !res.OK {
 			if resultText(res) == "empty_recording" {
 				s.noteDeviceRecording(sess.TenantID, id, false, "")
-				s.broadcastRecordingShare(sess.TenantID, id)
 			}
+			s.noteRecordingResult(sess.TenantID, id, "error", resultText(res))
+			s.broadcastRecordingShare(sess.TenantID, id)
 			writeErr(w, http.StatusConflict, resultText(res))
 			return
 		}
 		s.noteDeviceRecording(sess.TenantID, id, false, "")
+		s.noteRecordingResult(sess.TenantID, id, "done", "")
 		s.broadcastRecordingShare(sess.TenantID, id)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "device", "data": json.RawMessage(res.Data)})
 		return
@@ -400,7 +440,14 @@ func (s *Server) handleRecordingStop(w http.ResponseWriter, r *http.Request, ses
 	}
 	// 清 serverRec 标记并广播；仍有监听观看者时保留 audio、不下发
 	// audio_stop，录音停止不杀监听状态。无观看者才停麦克风。
-	keepAudio := s.finishServerRecording(sess.TenantID, id)
+	keepAudio, transitioned := s.finishServerRecording(sess.TenantID, id)
+	if transitioned {
+		if err != nil {
+			s.noteRecordingResult(sess.TenantID, id, "error", err.Error())
+		} else {
+			s.noteRecordingResult(sess.TenantID, id, "done", "")
+		}
+	}
 	if !keepAudio {
 		if _, code, reason := s.relayTo(r, id, "audio_stop", map[string]any{}, 5000); code != http.StatusOK {
 			log.Printf("[录音] 服务端录音停止后下发 audio_stop 失败 device=%s code=%d reason=%s", id, code, reason)

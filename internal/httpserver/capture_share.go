@@ -56,6 +56,7 @@ type captureShare struct {
 	// 见 captureState.audioSource）：后打开浏览器据此同步来源下拉，
 	// 音频未在采时恒空串（字段恒在，前端不用猜缺失语义）。
 	AudioSource  string `json:"audioSource"`
+	AudioGen     uint64 `json:"audioGen"`
 	Viewers      int    `json:"viewers"`
 	AudioViewers int    `json:"audioViewers"`
 	LiveBrowsers int    `json:"liveBrowsers"`
@@ -73,6 +74,7 @@ func (s *Server) shareSnapshotLocked(tenant, deviceID string, st *captureState, 
 		st.pruneViewers(now)
 		sh.Mode = st.mode
 		sh.Audio = st.audio
+		sh.AudioGen = st.audioGen
 		sh.ServerRecording = st.serverRec
 		if st.audio {
 			sh.AudioSource = st.audioSource
@@ -289,6 +291,16 @@ func (s *Server) captureAudioSource(tenant, deviceID string) string {
 	return ""
 }
 
+func (s *Server) captureAudioGen(tenant, deviceID string) uint64 {
+	g := s.capture()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if st := g.states[deviceID]; st != nil && st.tenant == tenant {
+		return st.audioGen
+	}
+	return 0
+}
+
 // ---- 服务端录音占用音频 ----
 
 // noteServerRecordingStart 服务端录音已启动：置 serverRec 并令 audio=true
@@ -314,6 +326,9 @@ func (s *Server) noteServerRecordingStart(tenant, deviceID string, source ...str
 		}
 	}
 	st.serverRec = true
+	if !st.audio {
+		st.audioGen = g.nextAudioGenLocked(deviceID)
+	}
 	st.audio = true
 	st.audioAac = false // 录音只写 PCM：拉起/切 PCM 由调用方保证后才进这里
 	st.deferLogged = false
@@ -328,9 +343,9 @@ func (s *Server) noteServerRecordingStart(tenant, deviceID string, source ...str
 // 下发 audio_stop 杀监听），无观看者时清 audio 返回 false（调用方下发
 // audio_stop 停麦克风）。判定与清标记同锁完成，join 竞态不会接管到
 // 即将被停的音频：判定后 audio=false 时新监听走正常 audio_start。
-func (s *Server) finishServerRecording(tenant, deviceID string) (keepAudio bool) {
+func (s *Server) finishServerRecording(tenant, deviceID string) (keepAudio, transitioned bool) {
 	if deviceID == "" {
-		return false
+		return false, false
 	}
 	g := s.capture()
 	g.mu.Lock()
@@ -338,14 +353,14 @@ func (s *Server) finishServerRecording(tenant, deviceID string) (keepAudio bool)
 	if st == nil {
 		g.mu.Unlock()
 		s.broadcastCaptureShare(tenant, deviceID)
-		return false
+		return false, false
 	}
 	if st.tenant != tenant {
-		// 他人租户的采集记录不碰、也不下发 audio_stop 误杀。
 		g.mu.Unlock()
-		return true
+		return true, false
 	}
 	st.pruneViewers(g.nowTime())
+	transitioned = st.serverRec
 	st.serverRec = false
 	keepAudio = st.audio && len(st.audioViewers) > 0
 	if !keepAudio {
@@ -363,7 +378,7 @@ func (s *Server) finishServerRecording(tenant, deviceID string) (keepAudio bool)
 	g.refreshLeaseTimerLocked(deviceID)
 	g.mu.Unlock()
 	s.broadcastCaptureShare(tenant, deviceID)
-	return keepAudio
+	return keepAudio, transitioned
 }
 
 // captureAudioActive 当前音频采集状态（服务端录音启动前判定能否复用

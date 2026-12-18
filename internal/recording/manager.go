@@ -55,6 +55,9 @@ type Manager struct {
 	sessions map[string]*session
 	// cappedResults 已自动停并保存、等用户 Stop 取回结果的录音（按设备一份）。
 	cappedResults map[string]cappedResult
+	// OnAutoStop 2GB 自动停收尾完成回调（锁外调用）：httpserver 据此
+	// 停麦克风/广播/记终态，与手动停同一收尾路径。
+	OnAutoStop func(tenantID, deviceID string, err error)
 }
 
 // New 只登记统一临时目录不预建：首次开始录音时懒创建。
@@ -177,6 +180,9 @@ func (m *Manager) finishCapped(deviceID string, s *session) {
 	m.cappedResults[deviceID] = cappedResult{tenantID: s.tenantID, item: item, err: err}
 	m.mu.Unlock()
 	close(s.done)
+	if m.OnAutoStop != nil {
+		m.OnAutoStop(s.tenantID, deviceID, err)
+	}
 	if err != nil {
 		log.Printf("[录音] 自动停止保存失败 device=%s: %v", deviceID, err)
 	} else {

@@ -38,7 +38,9 @@ let listenRenewPromise = null; // 续租在途：主动停止前先等它落地�
 let listenStopping = false; // 本页停监听/对讲进行中：期间不再发续租 start
 let listenJoinRetryAt = 0;
 let listenEpoch = 0;
-let leftAudioShare = false; // 本页主动停监听后不再自动接管同一路，全停同步后清位（不挡同步停）
+let suppressedAudioGen = 0; // 本页主动停/录音保留的音频代次不自动接管，新代次（最新指令）跟随
+let currentAudioGen = 0;
+let lastRecResultSeq = null;
 let shareDeviceId = '';
 let recDeviceGen = 0; // 设备代次：切设备递增，停止/启动在途的旧收尾凭此作废，不覆盖新设备
 // 只比代次不比 deviceId：切设备处理本身会以新代次调用 stopTalk/stopListen
@@ -526,7 +528,7 @@ async function startListen() {
     ensureAudio();
     resetStreamSpeed();
     state.listenOn = true;
-    listenJoined = true; leftAudioShare = false;
+    listenJoined = true; currentAudioGen = j.audioGen || currentAudioGen; suppressedAudioGen = 0;
     setButton($('#recListen'), true, t('rec_listen_stop'));
     setStatus('rec_status_listen');
     setMsg(t('rec_listen_hint'));
@@ -557,7 +559,7 @@ async function stopListen(silent = false, localOnly = false) {
       listenJoined = false; listenEpoch++;
       // 用户主动停=真停且不自动重接管同一路；WS 断开的静默停不清位，
       // 重连后轮询可重新接管仍在进行的监听。
-      if (!silent) leftAudioShare = true;
+      if (!silent) suppressedAudioGen = currentAudioGen || -1;
       aacDecoder.reset();
     }
     // 已切设备也按入口锁定的旧设备发真停（用户已明确点停），不碰新设备。
@@ -716,6 +718,7 @@ async function startTalk(joinGen = 0) {
     startTalkRenew(devId); // 授权弹窗期间也续租，避免参与者租约过期
     const j = await post('/api/audio/start', { source: 'mic', forceWs: true, aac: true, purpose: 'talk', joinOnly: joinedExisting, viewerId, deviceId: devId });
     if (!j.started) throw new Error(j.reason || t('rec_mic_start_fail'));
+    currentAudioGen = j.audioGen || currentAudioGen;
     startedAudioAlone = !joinedExisting;
     ensureAudio();
     // 监听中转入对讲：同一路麦克风，本地清监听态不发 audio/stop。
@@ -773,9 +776,11 @@ async function startTalk(joinGen = 0) {
     const ended = e && e.status === 409;
     if (startedAudioAlone) { try { await post('/api/audio/stop', { viewerId, deviceId: devId }); } catch (_) {} }
     await stopTalk(true, true); // 只退本人，不误停其他参与者
+    const notActive = joinGen && e && e.message === 'not_active';
     if (ended) talkRemoteActive = false;
-    else if (joinGen) talkJoinFailedGen = joinGen; // 自动加入失败不每轮重试，手动可再点
-    if (!recStale(gen) && !ended) showRecError(e);
+    else if (joinGen && !notActive) talkJoinFailedGen = joinGen;
+    if (notActive && talkJoinFailedGen === joinGen) talkJoinFailedGen = 0; // A 音频未落地，下一轮重试加入
+    if (!recStale(gen) && !ended && !notActive) showRecError(e);
   } finally { talkJoining = false; endOp(); }
 }
 
@@ -885,8 +890,8 @@ async function stopDeviceRec() {
     return j;
   } catch (e) {
     if (!recStale(gen)) {
-      state.deviceRecOn = false;
-      setButton(btn, false, t('rec_device'));
+      state.deviceRecOn = !(e && e.cancelled); // 上传失败后端保留可重试停止
+      setButton(btn, state.deviceRecOn, t(state.deviceRecOn ? 'rec_device_stop' : 'rec_device'));
       syncStatus();
       if (e && e.cancelled) setMsg(t('st_canceled')); else showRecError(e);
     }
@@ -969,7 +974,7 @@ function joinListen() {
   listenJoinPromise = post('/api/audio/start', { source: 'mic', forceWs: true, aac: true, purpose: 'listen', joinOnly: true, viewerId, deviceId: shareDeviceId || currentDeviceId() })
     .then(j => {
       if (!j || !j.started) throw new Error((j && j.reason) || t('rec_mic_start_fail'));
-      if (epoch === listenEpoch && state.listenOn) listenJoined = true;
+      if (epoch === listenEpoch && state.listenOn) { listenJoined = true; currentAudioGen = j.audioGen || currentAudioGen; }
     })
     .catch(() => { listenJoinRetryAt = Date.now() + 10000; })
     .finally(() => { listenJoinPromise = null; });
@@ -980,7 +985,7 @@ function joinListen() {
 // 监听，下轮再续。切设备后 shareDeviceId 与当前设备不符（轮询同步前）不续，
 // 免得 start 到新设备；对讲中不续监听租约（对讲占用另有 3 秒续租）。
 function renewListen() {
-  if (!state.listenOn || !listenJoined || state.talkOn || leftAudioShare || listenStopping || listenRenewPromise) return;
+  if (!state.listenOn || !listenJoined || state.talkOn || suppressedAudioGen || listenStopping || listenRenewPromise) return;
   if (!state.wsReady || !shareDeviceId || shareDeviceId !== currentDeviceId()) return;
   listenRenewPromise = post('/api/audio/start', { source: 'mic', forceWs: true, aac: true, purpose: 'listen', joinOnly: true, viewerId, deviceId: shareDeviceId })
     .then(j => {
@@ -1009,7 +1014,9 @@ function applyShareState(d, deviceChanged = false) {
   state.deviceRecStopping = ((d && d.transfers) || []).some(tr =>
     tr && tr.op === 'rec_stop' && tr.state === 'active' &&
     (!tr.deviceId || tr.deviceId === (shareDeviceId || currentDeviceId())));
-  if (!audio.active) leftAudioShare = false;
+  currentAudioGen = audio.gen || currentAudioGen;
+  if (!audio.active) suppressedAudioGen = 0;
+  else if (suppressedAudioGen > 0 && audio.gen && audio.gen !== suppressedAudioGen) suppressedAudioGen = 0;
   if (audio.active || talk.active || rec.serverActive || rec.deviceActive) {
     state.permKnown = true; state.permDenied = false; // 麦克风已在采集即权限已授予
   }
@@ -1018,7 +1025,7 @@ function applyShareState(d, deviceChanged = false) {
   // 对讲进行中本页未加入：直接加入同一场（监听中转入对讲，同一路
   // 麦克风）；录音进行中不加入（服务端也冲突拦截）。自动加入失败
   // 的代次不每轮重试，手动点对讲按钮可重试加入。
-  if (talk.active && !state.talkOn && !talkJoined && !talkJoining &&
+  if (talk.active && audio.active && !state.talkOn && !talkJoined && !talkJoining &&
       talk.gen && talk.gen !== talkJoinFailedGen && state.wsReady &&
       !state.serverRecOn && !state.deviceRecOn) {
     void startTalk(talk.gen);
@@ -1035,9 +1042,10 @@ function applyShareState(d, deviceChanged = false) {
     setMsg(t('rec_server_hint'));
   } else if (!rec.serverActive && state.serverRecOn) {
     state.serverRecOn = false;
+    if (audio.active && !state.listenOn && audio.gen) suppressedAudioGen = audio.gen; // 录音停保留给监听者的同一路不拉入本页
     setButton($('#recServer'), false, t('rec_server'));
     syncStatus();
-    if (!deviceChanged) { setMsg(t('rec_saved')); loadList(); }
+    if (!deviceChanged) loadList();
   }
   if (state.serverRecOn && typeof rec.serverReceived === 'number') {
     const el = $('#recStatus');
@@ -1062,7 +1070,7 @@ function applyShareState(d, deviceChanged = false) {
     syncStatus();
     // 另一端停止并上传落盘后，本端与停止端同步出现“录音已保存”
     // 消息（与服务端录音另一端停止同口径），不只清掉录音提示。
-    if (!deviceChanged) { setMsg(t('rec_saved')); loadList(); }
+    if (!deviceChanged) loadList();
   }
   // 另一端已点停止、录音上传中：本端同步出现上传消息（停止端
   // 本页操作中轮询被挡，不会覆盖其带速度的上传进度消息）。
@@ -1085,7 +1093,7 @@ function applyShareState(d, deviceChanged = false) {
   // 监听同步接收：对讲/录音进行中的 audio.active 是同一路麦克风，
   // 不叠加自动监听（对讲走上面加入对讲，录音只同步录音态）。
   if (audio.active && !state.listenOn && !state.talkOn && !talkRemoteActive &&
-      !state.serverRecOn && !state.deviceRecOn && !leftAudioShare) {
+      !state.serverRecOn && !state.deviceRecOn && !(suppressedAudioGen && (!audio.gen || audio.gen === suppressedAudioGen || suppressedAudioGen < 0))) {
     state.listenOn = true;
     ensureAudio();
     resetStreamSpeed();
@@ -1104,7 +1112,18 @@ function applyShareState(d, deviceChanged = false) {
       if (!state.serverRecOn && !state.deviceRecOn) setMsg('');
     }
   }
-  if (audio.active && state.listenOn && !state.talkOn && !talkRemoteActive) joinListen(); // 加入失败/WS 后连上时补登记
+  if (audio.active && state.listenOn && !state.talkOn && !talkRemoteActive) joinListen();
+  // 录音终态两端同步：序号递增为准，不靠状态消失推断成功。
+  if (rec.resultSeq) {
+    if (lastRecResultSeq === null) lastRecResultSeq = rec.resultSeq;
+    else if (rec.resultSeq > lastRecResultSeq) {
+      lastRecResultSeq = rec.resultSeq;
+      if (!deviceChanged) {
+        if (rec.resultState === 'done') { setMsg(t('rec_saved')); loadList(); }
+        else if (rec.resultState === 'error') { showRecError(new Error(rec.resultReason || 'error')); loadList(); }
+      }
+    }
+  }
   syncMicButtons();
 }
 
@@ -1120,7 +1139,7 @@ async function pollShareState() {
     const deviceChanged = devId !== shareDeviceId;
     if (deviceChanged) {
       shareDeviceId = devId;
-      leftAudioShare = false;
+      suppressedAudioGen = 0; currentAudioGen = 0; lastRecResultSeq = null;
       listenJoined = false; listenEpoch++;
       talkRemoteActive = false;
       talkGen = 0;
@@ -1196,7 +1215,7 @@ function bind() {
     state.deviceRecStopping = false;
     state.serverRecOn = false;
     state.permKnown = false; state.permDenied = false;
-    leftAudioShare = false;
+    suppressedAudioGen = 0;
     talkRemoteActive = false;
     talkGen = 0;
     talkJoinFailedGen = 0;

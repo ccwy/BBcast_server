@@ -29,7 +29,8 @@ let previewEpoch = 0; // 预览开关代次：接管加入途中状态已变，�
 let leftPreviewShare = false; // 本页主动停止/启动失败后不再自动接管同一路预览，全停同步后清位（不挡同步停）
 let shareDeviceId = '';
 let shareGen = 0; // 服务端预览代次：停后重开代次变化，识别新一路重新接管
-let lastPhotoSeq = null; // 服务端成功拍照计数基线：递增=任一端拍照成功，同步提示/刷媒体
+let lastPhotoSeq = null;
+let lastPhotoFailSeq = null; // 服务端成功拍照计数基线：递增=任一端拍照成功，同步提示/刷媒体
 let camDeviceGen = 0; // 设备代次：切设备递增，停止/启动在途的旧收尾凭此作废，不覆盖新设备
 const camStale = (gen, devId) => gen !== camDeviceGen || devId !== devState.currentId;
 let camQuery = '';
@@ -369,6 +370,12 @@ function applyCameraShare(cam, deviceChanged = false) {
     }
     lastPhotoSeq = cam.photoSeq;
   }
+  if (typeof cam.photoFailSeq === 'number') {
+    if (lastPhotoFailSeq !== null && cam.photoFailSeq > lastPhotoFailSeq && !deviceChanged) {
+      showCameraError(new Error(cam.photoError || 'camera photo failed'));
+    }
+    lastPhotoFailSeq = cam.photoFailSeq;
+  }
   if (typeof cam.mineShooting === 'boolean') state.mineShooting = cam.mineShooting;
   if (typeof cam.mineRecording === 'boolean') state.mineRecording = cam.mineRecording;
   if (!recording) state.mineRecording = false;
@@ -613,7 +620,7 @@ onDeviceChange(() => {
   state.preview = false;
   state.recording = false;
   state.shooting = false; state.mineShooting = false; state.mineRecording = false;
-  shareGen = 0; lastPhotoSeq = null;
+  shareGen = 0; lastPhotoSeq = null; lastPhotoFailSeq = null;
   state.gotFrame = false;
   state.permKnown = false; state.permDenied = false;
   previewJoined = false; previewEpoch++;

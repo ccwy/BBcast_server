@@ -223,6 +223,7 @@ func main() {
 	}
 	// 设备上线推送离线期间的待发通知（落库队列，见 httpserver.DeliverPendingNotify）。
 	agentSrv.OnNotifyClosed = srv.MarkNotifyClosed
+	rec.OnAutoStop = srv.OnServerRecordingAutoStop
 	agentSrv.OnDeviceOnline = srv.DeliverPendingNotify
 	// 握手同步序列内重发推送删除墓碑（push_cancel 之后、push_sync_done
 	// 标记帧之前同步入队，见 agent.Server.OnReplayPushes）。

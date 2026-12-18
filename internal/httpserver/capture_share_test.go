@@ -159,7 +159,7 @@ func TestCaptureShare_JoinOfflineClearsResidual(t *testing.T) {
 	if s.captureAudioJoin("t1", "dev-a", "viewer-b") {
 		t.Fatal("离线时音频 join 不应恒成功")
 	}
-	if keep := s.finishServerRecording("t1", "dev-a"); keep {
+	if keep, _ := s.finishServerRecording("t1", "dev-a"); keep {
 		t.Fatal("无监听观看者时录音收尾不应保留 audio")
 	}
 	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.ServerRecording || sh.Audio || sh.Mode != "" {
@@ -187,7 +187,7 @@ func TestCaptureShare_ServerRecordingSharedAudio(t *testing.T) {
 		t.Fatal("录音中监听 join 应接管成功")
 	}
 	// 录音停：仍有监听观看者，audio 保留、只清录音标记。
-	if keep := s.finishServerRecording("t1", "dev-a"); !keep {
+	if keep, _ := s.finishServerRecording("t1", "dev-a"); !keep {
 		t.Fatal("有监听观看者时录音停应保留 audio")
 	}
 	if sh := captureSnapshot(t, s, "t1", "dev-a"); !sh.Audio || sh.ServerRecording || sh.AudioViewers != 2 {
@@ -197,7 +197,7 @@ func TestCaptureShare_ServerRecordingSharedAudio(t *testing.T) {
 
 	// 录音单独开、无监听：停录音清 audio。
 	s.noteServerRecordingStart("t1", "dev-a")
-	if keep := s.finishServerRecording("t1", "dev-a"); keep {
+	if keep, _ := s.finishServerRecording("t1", "dev-a"); keep {
 		t.Fatal("无监听观看者时录音停不应保留 audio")
 	}
 	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.Audio || sh.ServerRecording {
@@ -357,7 +357,7 @@ func TestCaptureShare_AudioSourceBroadcast(t *testing.T) {
 	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.AudioSource != "shell-output" || !sh.Audio {
 		t.Fatalf("停监听应保留音频与来源，实际 %+v", sh)
 	}
-	if keep := s.finishServerRecording("t1", "dev-a"); keep {
+	if keep, _ := s.finishServerRecording("t1", "dev-a"); keep {
 		t.Fatal("无监听观看者录音收尾不应保留 audio")
 	}
 	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.Audio || sh.AudioSource != "" {

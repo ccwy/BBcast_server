@@ -69,6 +69,9 @@ type captureState struct {
 	// gen 采集启停代次：租约到期摘记录下发停止期间有新开启时，
 	// 失败恢复不覆盖新一路。
 	gen uint64
+	// audioGen 音频会话代次：false→true 分配新代次，同轮复用/保留
+	// 不变。前端凭代次区分迟到广播与另一端新开一轮（最新指令为准）。
+	audioGen uint64
 	// deferLogged 服务端录音期间推迟兜底只记一次日志，避免每轮宽限期刷屏。
 	deferLogged bool
 }
@@ -119,6 +122,7 @@ type captureGuard struct {
 	// capture_share.go refreshLeaseTimerLocked/leaseFire）：不靠前端轮询
 	// share state / capture_join 才 prune 幽灵观看者。
 	leaseTimers map[string]*time.Timer
+	audioGenSeq map[string]uint64
 	// audioLocks 按设备的麦克风仲裁锁：audio start/stop、screen_stop、
 	// 服务端/设备录音启停在服务端串行执行（relay+记状态同临界区），
 	// 停止与接管/续租/录音启动竞态时按到达顺序定胜负——停止先到，
@@ -156,6 +160,7 @@ func (s *Server) capture() *captureGuard {
 			states:      make(map[string]*captureState),
 			timers:      make(map[string]*time.Timer),
 			leaseTimers: make(map[string]*time.Timer),
+			audioGenSeq: make(map[string]uint64),
 		}
 		s.captureGuard.sendStop = func(deviceID string) error {
 			_, err := s.H.Request(context.Background(), deviceID, "screen_stop", map[string]any{}, 5*time.Second)
@@ -178,6 +183,14 @@ func (s *Server) capture() *captureGuard {
 	return s.captureGuard
 }
 
+// nextAudioGenLocked 分配新音频代次（调用方持 g.mu）。
+func (g *captureGuard) nextAudioGenLocked(deviceID string) uint64 {
+	if g.audioGenSeq == nil {
+		g.audioGenSeq = make(map[string]uint64)
+	}
+	g.audioGenSeq[deviceID]++
+	return g.audioGenSeq[deviceID]
+}
 func (g *captureGuard) nowTime() time.Time {
 	if g.now != nil {
 		return g.now()
@@ -259,7 +272,11 @@ func (s *Server) noteCaptureOpViewerSource(tenant, deviceID, op string, delivere
 		if json.Unmarshal(data, &d) == nil && d.Started != nil && !*d.Started {
 			return
 		}
-		ensure().audio = true
+		ensure()
+		if !st.audio {
+			st.audioGen = g.nextAudioGenLocked(deviceID)
+		}
+		st.audio = true
 		st.gen++
 		// 实际来源优先于请求来源（auto/shell 会回退到实际生效模式）；
 		// 两者都未知时保留已有记录（录音停失败恢复在采记录等场景）。

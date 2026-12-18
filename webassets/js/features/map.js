@@ -214,12 +214,8 @@ async function loadMapSettings() {
   if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
 }
 
-async function saveMapSettings() {
-  const items = {
-    'map.provider': provider,
-    'map.key.amap': keyByProvider.amap || '',
-    'map.key.baidu': keyByProvider.baidu || '',
-  };
+async function saveMapSettings(items) {
+  if (!items || !Object.keys(items).length) return;
   const r = await api('/api/settings', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items }),
   });
@@ -227,7 +223,10 @@ async function saveMapSettings() {
   if (!r.ok || j.ok === false) throw new Error(j.reason || ('HTTP ' + r.status));
 }
 
-function openSettings() {
+async function openSettings() {
+  await loadMapSettings(); // 打开前重拉，另一端刚改的不被 stale 快照顶回
+  const snapProvider = provider;
+  const snapKeys = { ...keyByProvider };
   if ($('#mapSettingsModal')) return;
   const mask = document.createElement('div');
   mask.className = 'bb-modal-mask';
@@ -325,7 +324,10 @@ function openSettings() {
     const old = save.textContent;
     save.textContent = t('loc_saving');
     try {
-      await saveMapSettings();
+      const items = {};
+      if (p !== snapProvider) items['map.provider'] = p;
+      if ((p === 'amap' || p === 'baidu') && k && k !== (snapKeys[p] || '')) items['map.key.' + p] = k;
+      await saveMapSettings(items);
       close();
       buildMap();
       placeMarker(currentLoc);

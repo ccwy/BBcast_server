@@ -52,6 +52,8 @@ let sharePollBusy = false;
 let shareRefreshPending = false;
 let galLoads = 0;
 const shareCancelling = new Set();
+const seenTerminal = new Set();
+let terminalBaselineDone = false;
 const shareKey = tr => (tr.kind || '') + ':' + (tr.id || '');
 function shareBox() {
   let box = $('#galShareTransfers');
@@ -119,6 +121,21 @@ async function pollShareTransfers() {
     let data;
     try { data = await getData('/api/share/state'); } catch (_) { return; }
     const all = data && Array.isArray(data.transfers) ? data.transfers : [];
+    for (const tr of all) {
+      if (!tr || !tr.id || !tr.kind === 'gallery' && ownTransferKeys.has(shareKey(tr))) continue;
+      if (!['done','error','canceled','cancelled','failed'].includes(tr.state)) continue;
+      const tk = shareKey(tr)+':'+tr.state+':'+(tr.updatedAt||0);
+      if (seenTerminal.has(tk)) continue;
+      seenTerminal.add(tk);
+      if (!terminalBaselineDone) continue;
+      let text = '';
+      if (tr.state === 'done') text = t('transfer_done', tr.name || tr.id);
+      else if (tr.state === 'canceled' || tr.state === 'cancelled') text = t('st_canceled') + (tr.name ? ': '+tr.name : '');
+      else text = friendlyError(new Error(tr.reason || tr.state));
+      $('#galMsg').textContent = text;
+      shareRefreshPending = true;
+    }
+    terminalBaselineDone = true;
     const active = all.filter(tr => tr && tr.id && tr.kind === 'gallery' &&
       !['done', 'error', 'canceled', 'cancelled', 'failed'].includes(tr.state) &&
       !ownTransferKeys.has(shareKey(tr)));

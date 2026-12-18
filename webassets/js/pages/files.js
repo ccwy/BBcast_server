@@ -178,6 +178,8 @@ let sharePollBusy = false;
 let shareRefreshPending = false;
 let filesLoading = false;
 const shareCancelling = new Set();
+const seenTerminal = new Set();
+let terminalBaselineDone = false;
 const shareKey = tr => (tr.kind || '') + ':' + (tr.id || '');
 const SHARE_LABEL_KEYS = {
   fetch: 'download', upload: 'files_uploading', paste: 'files_paste', gallery: 'gallery_downloading',
@@ -254,6 +256,24 @@ async function pollShareTransfers() {
     let data;
     try { data = await getData('/api/share/state'); } catch (_) { return; }
     const all = data && Array.isArray(data.transfers) ? data.transfers : [];
+    for (const tr of all) {
+      if (!tr || !tr.id || !tr.op !== 'rec_stop' && ownTransferKeys.has(shareKey(tr))) continue;
+      if (!['done','error','canceled','cancelled','failed'].includes(tr.state)) continue;
+      const tk = shareKey(tr)+':'+tr.state+':'+(tr.updatedAt||0);
+      if (seenTerminal.has(tk)) continue;
+      seenTerminal.add(tk);
+      if (!terminalBaselineDone) continue;
+      let text = '';
+      if (tr.state === 'done' && tr.reason && tr.reason.startsWith('partial_failed:')) {
+        const [okN, failN] = tr.reason.slice(15).split('/');
+        text = t('files_paste_partial', okN, failN, tr.name || '');
+      } else if (tr.state === 'done') text = t('transfer_done', tr.name || tr.id);
+      else if (tr.state === 'canceled' || tr.state === 'cancelled') text = t('st_canceled') + (tr.name ? ': '+tr.name : '');
+      else text = friendlyError(new Error(tr.reason || tr.state));
+      msg(text);
+      shareRefreshPending = true;
+    }
+    terminalBaselineDone = true;
     const active = all.filter(tr => tr && tr.id && tr.kind &&
       !['done', 'error', 'canceled', 'cancelled', 'failed'].includes(tr.state) &&
       !ownTransferKeys.has(shareKey(tr)));

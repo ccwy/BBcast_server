@@ -11,7 +11,7 @@ import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
 import { setupKeys } from '../features/keys.js';
-import { setupAudio, resetAudioLocal, isAudioOn, audioOnSince, audioLeftShare, adoptSharedAudio, renewSharedAudio, applySharedAudioSource, onAudioBinary, onAudioRtc } from '../features/audio.js';
+import { setupAudio, resetAudioLocal, isAudioOn, audioOnSince, audioLeftShare, noteSharedAudioGen, adoptSharedAudio, renewSharedAudio, applySharedAudioSource, onAudioBinary, onAudioRtc } from '../features/audio.js';
 import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/volume.js';
 import { applyState, resetDiag, permOk, diagEvent } from '../features/diag.js';
 
@@ -45,7 +45,8 @@ let sharedAudioOn = false;  // 共享音频当前开/关（capture_share），�
 let sharedAudioSource = ''; // 共享音频来源（广播 audioSource/actualSource，如后端提供）
 let sharedServerRecording = false; // 服务端录音进行中（广播 serverRecording）：录音独占音频不自动播放
 let sharedAudioViewers = 0; // 音频观看者数（广播 audioViewers）：录音中为 0=只有录音在采、无人监听
-let suppressSharedAudio = false; // 本页刚真停后竞态复活的同一路音频不重接管，audio=false 后清位
+let suppressedAudioGen = 0;
+let sharedAudioGen = 0;
 let captureSeq = 0; // 采集代次：启停/接管/切设备递增，停止在途时旧收尾凭此作废
 let rtcWasReady = false;
 let lastCaptureLogged = '';
@@ -921,13 +922,13 @@ function followSharedAudio() {
   // 服务端录音独占音频（无人监听）不自动播放录音的麦克风；有人
   // 监听（audioViewers>0）才跟随，录音中停监听后观看者归零同步停。
   if (sharedServerRecording && sharedAudioViewers === 0) return;
-  if (!sharedAudioOn || !state.livePlaying || userLeftShare || suppressSharedAudio) return;
+  if (!sharedAudioOn || !state.livePlaying || userLeftShare || (suppressedAudioGen && sharedAudioGen === suppressedAudioGen)) return;
   if (isAudioOn()) { applySharedAudioSource(sharedAudioSource); return; }
-  if (audioLeftShare()) { suppressSharedAudio = true; return; }
+  if (audioLeftShare(sharedAudioGen)) { suppressedAudioGen = sharedAudioGen; return; }
   const seq = captureSeq;
   const devId = currentDeviceId();
   void adoptSharedAudio(sharedAudioSource, () =>
-    seq === captureSeq && devId === currentDeviceId() && sharedAudioOn && state.livePlaying && !suppressSharedAudio)
+    seq === captureSeq && devId === currentDeviceId() && sharedAudioOn && state.livePlaying && sharedAudioGen !== suppressedAudioGen, sharedAudioGen)
     .then(ok => { if (ok && seq === captureSeq) syncLiveControls(); });
 }
 function adoptSharedCapture(mode) {
@@ -974,7 +975,7 @@ function syncSharedStopped(force = false) {
   userLeftShare = false; // 全停后清位，下一路采集可重新接管；此标记从不挡同步停
   lastShareAudio = false;
   if (!state.livePlaying && !state.shotMode && !state.virtualMode) {
-    sharedAudioOn = false; sharedAudioSource = ''; suppressSharedAudio = false;
+    sharedAudioOn = false; sharedAudioSource = ''; suppressedAudioGen = 0;
     sharedServerRecording = false; sharedAudioViewers = 0;
     if (isAudioOn()) resetAudioLocal();
     return;
@@ -984,7 +985,7 @@ function syncSharedStopped(force = false) {
   // state 帧路径（force=false）保留宽限，防设备旧帧误判刚启动的采集已停。
   if (state.virtualStarting || captureStartInFlight) return;
   if (!force && Date.now() - captureStartingAt < 3000) return;
-  sharedAudioOn = false; sharedAudioSource = ''; suppressSharedAudio = false;
+  sharedAudioOn = false; sharedAudioSource = ''; suppressedAudioGen = 0;
   sharedServerRecording = false; sharedAudioViewers = 0;
   captureSeq++; // 同步全停是终态：在途启停的旧收尾不得再覆盖
   state.livePlaying = false; state.shotMode = false; state.virtualMode = false;
@@ -1017,6 +1018,7 @@ function onCaptureShare(m) {
   const audioOffShare = m.audio === false || !!(m.audio && typeof m.audio === 'object' && !m.audio.active);
   const src = m.audioSource || m.actualSource || m.source ||
     (m.audio && typeof m.audio === 'object' ? (m.audio.source || m.audio.actualSource) : '') || '';
+  if (m.audioGen) { sharedAudioGen = m.audioGen; noteSharedAudioGen(m.audioGen); if (suppressedAudioGen && sharedAudioGen !== suppressedAudioGen) suppressedAudioGen = 0; }
   sharedServerRecording = m.serverRecording === true;
   if (typeof m.audioViewers === 'number') sharedAudioViewers = m.audioViewers;
   // 录音独占音频（serverRecording 且无人监听）：不自动播放；本页
@@ -1042,7 +1044,7 @@ function onCaptureShare(m) {
       lastShareAudio = true;
     } else {
       lastShareAudio = false;
-      sharedAudioOn = false; sharedAudioSource = ''; suppressSharedAudio = false;
+      sharedAudioOn = false; sharedAudioSource = ''; suppressedAudioGen = 0;
       if (isAudioOn()) { resetAudioLocal(); syncLiveControls(); }
     }
   }
@@ -1122,7 +1124,7 @@ onDeviceChange(() => {
   captureSeq++;
   resetAudioLocal();
   lastShareAudio = false;
-  sharedAudioOn = false; sharedAudioSource = ''; suppressSharedAudio = false;
+  sharedAudioOn = false; sharedAudioSource = ''; suppressedAudioGen = 0;
   sharedServerRecording = false; sharedAudioViewers = 0;
   playingDeviceId = '';
   resetDiag();

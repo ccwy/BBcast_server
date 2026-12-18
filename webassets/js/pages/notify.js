@@ -345,10 +345,8 @@ async function saveSettings(ev) {
   settingsSeq++; // 让切换前发出的 loadSettings 响应失效
   syncButtons(); // 两个开关一并禁用，保存中不能再改另一个
   try {
-    const d = await postData('/api/notify/settings', {
-      allowCopy: $('#notifyAllowCopy').checked,
-      allowClose: $('#notifyAllowClose').checked,
-    });
+    const field = ev && ev.target && ev.target.id === 'notifyAllowClose' ? 'allowClose' : 'allowCopy';
+    const d = await postData('/api/notify/settings', { [field]: ev.target.checked });
     $('#notifyAllowCopy').checked = d.allowCopy !== false;
     $('#notifyAllowClose').checked = d.allowClose !== false;
     $('#notifySendMsg').textContent = '';
