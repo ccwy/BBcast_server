@@ -131,6 +131,17 @@ function clearPreviewImage() {
   const empty = $('#camEmpty');
   if (empty) empty.classList.remove('d-none');
 }
+// 清本页预览缓存（停/启动失败/同步停/切设备）：观看者登记、代次、
+// 旧图与等帧状态一并清，不留残留让下次开启误判已接管/已出帧；
+// shareGen 清零后下轮轮询按后端真实代次重新同步。leftPreviewShare
+// 由调用方按语义设置（主动停/失败后防自动重接管，同步停后不挡）。
+function clearCameraLocalCache() {
+  previewJoined = false; previewEpoch++;
+  previewJoinRetryAt = 0;
+  shareGen = 0;
+  state.gotFrame = false;
+  clearPreviewImage();
+}
 function onCameraFrame(u8) {
   if (!u8 || u8.byteLength < 3 || u8[0] !== 4) return;
   // 帧 fanout 给全部相机页：本页已停/未接管时不显示（另一端重开的
@@ -206,10 +217,8 @@ async function togglePreview() {
       const wasRecording = state.recording;
       state.preview = false;
       state.recording = false; state.mineRecording = false; // 任一停全停：录像已随停预览保存停止
-      previewJoined = false; previewEpoch++;
+      clearCameraLocalCache();
       leftPreviewShare = true; // 本页已真停，不自动重接管；全停同步清位后下一路可接管
-      state.gotFrame = false;
-      clearPreviewImage();
       msg(wasRecording ? t('camera_record_ok') : '');
       if (wasRecording) loadMedia();
     } else {
@@ -219,7 +228,8 @@ async function togglePreview() {
       // 先登记观看者再发开启：设备首帧在指令返回前就回传，未登记时
       // onCameraFrame 会把首帧丢弃；若后续帧迟迟不来就一直等帧超时。
       previewJoined = true; leftPreviewShare = false;
-      await postData('/api/camera/preview', { on: true, fps: 4, facing: facing(), viewerId, deviceId: devId });
+      const started = await postData('/api/camera/preview', { on: true, fps: 4, facing: facing(), viewerId, deviceId: devId });
+      if (started && typeof started.gen === 'number') shareGen = started.gen;
       if (camStale(gen, devId)) return; // 启动在途切设备：旧预览靠租约过期，不装到新设备
       state.recording = false; // 最新开启指令已先停录像（录像中重启预览时）
       previewJoined = true; leftPreviewShare = false;
@@ -241,12 +251,13 @@ async function togglePreview() {
   } catch (e) {
     if (camStale(gen, devId)) return; // 旧设备失败/超时不覆盖新设备状态与提示
     if (!state.preview) {
-      // 启动失败或超时只清本地：发 off 是真停，会误停其他浏览器正在看的预览；
-      // 本页租约靠过期清理。leftPreviewShare 防轮询立刻重接管，用户可手动再开。
-      previewJoined = false; previewEpoch++;
+      // 启动失败或等帧超时：清本地缓存并 leaveOnly 退本页观看者，
+      // 不发 off 真停误停其他浏览器；本页是最后一个观看者时后端
+      // 立即清 preview 缓存，下次点开启真下发 start 触发设备，
+      // 不再 join 幽灵缓存等刷新页面才恢复。
+      clearCameraLocalCache();
       leftPreviewShare = true;
-      $('#camPreview').classList.add('d-none');
-      $('#camEmpty').classList.remove('d-none');
+      try { await postData('/api/camera/preview', { on: false, leaveOnly: true, viewerId, deviceId: devId }); } catch (_) {}
     }
     showCameraError(e);
     updateButtons();
@@ -254,6 +265,7 @@ async function togglePreview() {
     if (!camStale(gen, devId)) previewStopping = false;
     camBusy = false;
     updateButtons(); // 按当前（可能是新设备已接管的）状态重绘，不写旧状态
+    setTimeout(() => { void pollShareState(); }, 0); // 操作后立即按后端真实状态清残留缓存
   }
 }
 
@@ -411,12 +423,10 @@ function applyCameraShare(cam, deviceChanged = false) {
   } else if (!preview && (state.preview || previewJoined)) {
     const wasPreview = state.preview;
     state.preview = false;
-    previewJoined = false; previewEpoch++;
-    state.gotFrame = false;
+    clearCameraLocalCache(); // 同步停清旧图/登记缓存，旧帧不冒充下一路
+    if (typeof cam.gen === 'number') shareGen = cam.gen;
     if (wasPreview) {
       changed = true;
-      $('#camPreview').classList.add('d-none');
-      $('#camEmpty').classList.remove('d-none');
       if (!recStopped) msg('');
     }
   }
@@ -579,9 +589,11 @@ $('#camFacing').onchange = async () => {
   camBusy = true; camOpSeq++;
   msg(t('camera_starting'));
   state.gotFrame = false;
+  clearPreviewImage();
   previewStopping = true; // 切朝向期间不发续租 on，避免与朝向重启交叉
   try {
-    await postData('/api/camera/preview', { on: true, fps: 4, facing: facing(), viewerId, deviceId: devId });
+    const started = await postData('/api/camera/preview', { on: true, fps: 4, facing: facing(), viewerId, deviceId: devId });
+    if (started && typeof started.gen === 'number') shareGen = started.gen;
     if (camStale(gen, devId)) return;
     previewJoined = true;
     await waitFrame(45000);
@@ -589,9 +601,9 @@ $('#camFacing').onchange = async () => {
   } catch (e) {
     if (camStale(gen, devId)) return; // 旧设备切朝向失败不关新设备已接管预览
     state.preview = false;
-    previewJoined = false; previewEpoch++;
-    $('#camPreview').classList.add('d-none');
-    $('#camEmpty').classList.remove('d-none');
+    clearCameraLocalCache();
+    leftPreviewShare = true;
+    try { await postData('/api/camera/preview', { on: false, leaveOnly: true, viewerId, deviceId: devId }); } catch (_) {}
     showCameraError(e);
   } finally {
     if (!camStale(gen, devId)) previewStopping = false;
@@ -635,10 +647,8 @@ onDeviceChange(() => {
   shareGen = 0; lastPhotoSeq = null; lastPhotoFailSeq = null;
   state.gotFrame = false;
   state.permKnown = false; state.permDenied = false;
-  previewJoined = false; previewEpoch++;
+  clearCameraLocalCache();
   leftPreviewShare = false;
-  $('#camPreview').classList.add('d-none');
-  $('#camEmpty').classList.remove('d-none');
   updateButtons();
 });
 window.addEventListener('beforeunload', () => {

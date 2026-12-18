@@ -275,7 +275,14 @@ func (cam *cameraShareState) pruneViewers(now time.Time) {
 // 调用方直接回成功、不重复向设备下发 start（重复 start 会重启采集闪断画面）。
 // 前端观看期间周期以同朝向 preview on 调用即续租。计数前先 prune 过期租约；
 // 观看者全过期但预览尚未被定时器/share state 兜底停时，续租仍可接管不重启。
-func (s *Server) cameraJoin(tenant, deviceID, facing, viewer string) (joined bool, viewers int) {
+// explicit 是用户明确点开启（非 joinOnly 接管/续租）：停指令未落地
+// （stopPending，观看者已被 cameraLeave 清空）或观看者全过期只剩
+// preview 缓存时不许 join 幽灵预览——join 成功却不下发 start，设备
+// 相机不会被触发、前端只能等帧超时，刷新页面靠停/开两步才恢复。
+// 拒绝 join 让调用方真下发 camera_preview_start 重新触发设备；
+// joinOnly 在 stopPending 时同样拒绝，迟到续租不复活正在停的预览。
+// 录像中不拒绝：显式开启同朝向是接管，重启采集会杀录像。
+func (s *Server) cameraJoin(tenant, deviceID, facing, viewer string, explicit bool) (joined bool, viewers int) {
 	if deviceID == "" || viewer == "" {
 		return false, 0
 	}
@@ -288,7 +295,8 @@ func (s *Server) cameraJoin(tenant, deviceID, facing, viewer string) (joined boo
 	}
 	now := st.nowTime()
 	cam.pruneViewers(now)
-	if !cam.preview || cam.facing != facing {
+	if !cam.preview || cam.facing != facing || cam.stopPending ||
+		(explicit && cam.leasedViewers && len(cam.viewers) == 0 && !cam.recording) {
 		// prune 可能清掉最早租约：按剩余观看者重设定时器。
 		s.refreshCameraTimerLocked(st, deviceID)
 		return false, 0
@@ -327,6 +335,28 @@ func (s *Server) cameraLeave(tenant, deviceID, viewer string) {
 	// 转发成功后 noteCameraPreview(off) 会取消；转发失败/迟迟未回时
 	// 定时器按重试间隔主动再下发 stop，不靠前端轮询。
 	s.refreshCameraTimerLocked(st, deviceID)
+}
+
+// cameraLeaveOnly 只清本页观看者租约，不真停预览：前端开启等帧
+// 超时/启动失败时清自己的缓存登记，其他浏览器在看不受影响；
+// 本页是最后一个观看者时返回 true，调用方立即走 cameraShareSnapshot
+// 下发 stop 清掉 preview 缓存，不等租约过期/定时重试——否则幽灵
+// preview 残留，下次点开启只 join 缓存、不触发设备相机。
+func (s *Server) cameraLeaveOnly(tenant, deviceID, viewer string) bool {
+	if deviceID == "" || viewer == "" {
+		return false
+	}
+	st := s.share()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cam := st.cameras[deviceID]
+	if cam == nil || cam.tenant != tenant || !cam.preview {
+		return false
+	}
+	delete(cam.viewers, viewer)
+	cam.pruneViewers(st.nowTime())
+	s.refreshCameraTimerLocked(st, deviceID)
+	return cam.leasedViewers && len(cam.viewers) == 0 && (!cam.recording || cam.stopPending)
 }
 
 // noteCameraPreview 预览 start/stop 已在设备端成功后更新共享状态。

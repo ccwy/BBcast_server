@@ -654,6 +654,44 @@ func TestShareTransferCancelGalleryAndPaste(t *testing.T) {
 	}
 }
 
+// 相机缓存清理：停指令未落地（stopPending+观看者已清）时显式开启
+// 不得 join 幽灵 preview 缓存，必须真下发 start 重新触发设备；
+// joinOnly 迟到续租 409 不复活；leaveOnly 退最后一个观看者立即
+// 兜底停清缓存，下次开启真下发（不等刷新页面/租约过期）。
+func TestShareCameraExplicitStartAfterStopPendingAndLeaveOnly(t *testing.T) {
+	s, _, sess := shareTestServer(t)
+	dev := startFakeShareDevice(t, s)
+	preview := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.handleCameraPreview(rec, httptest.NewRequest(http.MethodPost, "/api/camera/preview", strings.NewReader(body)), sess)
+		return rec
+	}
+	if rec := preview(`{"on":true,"fps":4,"facing":"back","viewerId":"viewer-a"}`); rec.Code != http.StatusOK || dev.count("camera_preview_start") != 1 {
+		t.Fatalf("首次开启应下发 start: code=%d starts=%d body=%s", rec.Code, dev.count("camera_preview_start"), rec.Body.String())
+	}
+	// 模拟停指令已收到但转发未落地：观看者已清、preview 缓存残留。
+	s.cameraLeave("t1", "d1", "viewer-a")
+	if rec := preview(`{"on":true,"joinOnly":true,"facing":"back","viewerId":"viewer-a"}`); rec.Code != http.StatusConflict || dev.count("camera_preview_start") != 1 {
+		t.Fatalf("停未落地 joinOnly 应 409 不复活: code=%d starts=%d body=%s", rec.Code, dev.count("camera_preview_start"), rec.Body.String())
+	}
+	if rec := preview(`{"on":true,"fps":4,"facing":"back","viewerId":"viewer-a"}`); rec.Code != http.StatusOK || dev.count("camera_preview_start") != 2 {
+		t.Fatalf("停未落地显式开启应真下发 start 不 join 缓存: code=%d starts=%d body=%s", rec.Code, dev.count("camera_preview_start"), rec.Body.String())
+	}
+	if st := getShareState(t, s, sess); !st.Camera.Preview || st.Camera.Viewers != 1 {
+		t.Fatalf("重开后状态不正确: %+v", st.Camera)
+	}
+	// leaveOnly 退最后一个观看者：立即下发 stop 清 preview 缓存。
+	if rec := preview(`{"on":false,"leaveOnly":true,"viewerId":"viewer-a"}`); rec.Code != http.StatusOK || dev.count("camera_preview_stop") != 1 {
+		t.Fatalf("leaveOnly 应兜底停一次: code=%d stops=%d body=%s", rec.Code, dev.count("camera_preview_stop"), rec.Body.String())
+	}
+	if st := getShareState(t, s, sess); st.Camera.Preview || st.Camera.Viewers != 0 {
+		t.Fatalf("leaveOnly 后缓存应清: %+v", st.Camera)
+	}
+	if rec := preview(`{"on":true,"fps":4,"facing":"back","viewerId":"viewer-a"}`); rec.Code != http.StatusOK || dev.count("camera_preview_start") != 3 {
+		t.Fatalf("leaveOnly 后开启应真下发 start: code=%d starts=%d body=%s", rec.Code, dev.count("camera_preview_start"), rec.Body.String())
+	}
+}
+
 // 相机观看者租约：同朝向 join 续租延长过期；全过期后 share state
 // 清理 preview 并下发 camera_preview_stop（不持锁下发），只下发一次。
 func TestShareCameraViewerLeaseExpiryCleanup(t *testing.T) {
@@ -676,12 +714,12 @@ func TestShareCameraViewerLeaseExpiryCleanup(t *testing.T) {
 	}
 
 	s.noteCameraPreview("t1", "d1", true, "back", "viewer-a")
-	if joined, viewers := s.cameraJoin("t1", "d1", "back", "viewer-b"); !joined || viewers != 2 {
+	if joined, viewers := s.cameraJoin("t1", "d1", "back", "viewer-b", false); !joined || viewers != 2 {
 		t.Fatalf("B 加入应 joined viewers=2，实际 joined=%v viewers=%d", joined, viewers)
 	}
 	now = now.Add(40 * time.Second)
 	// B 以同朝向 preview on 续租，A 未续租将在 45 秒过期。
-	if joined, viewers := s.cameraJoin("t1", "d1", "back", "viewer-b"); !joined || viewers != 2 {
+	if joined, viewers := s.cameraJoin("t1", "d1", "back", "viewer-b", false); !joined || viewers != 2 {
 		t.Fatalf("B 续租应 joined viewers=2，实际 joined=%v viewers=%d", joined, viewers)
 	}
 	now = now.Add(40 * time.Second) // A 过期，B 仍有效（85 秒到期）
@@ -748,7 +786,7 @@ func TestShareCameraViewerLeaseRenewAfterExpiry(t *testing.T) {
 
 	s.noteCameraPreview("t1", "d1", true, "back", "viewer-a")
 	now = now.Add(viewerLeaseTTL + time.Second)
-	if joined, viewers := s.cameraJoin("t1", "d1", "back", "viewer-a"); !joined || viewers != 1 {
+	if joined, viewers := s.cameraJoin("t1", "d1", "back", "viewer-a", false); !joined || viewers != 1 {
 		t.Fatalf("过期后未兜底停时续租应接管，实际 joined=%v viewers=%d", joined, viewers)
 	}
 	if st := getShareState(t, s, sess); !st.Camera.Preview || st.Camera.Viewers != 1 || sends != 0 {

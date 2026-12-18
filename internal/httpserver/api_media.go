@@ -966,6 +966,10 @@ func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, ses
 		// 拉起新预览、不停录像——开停以最新明确指令为准。
 		JoinOnly bool   `json:"joinOnly"`
 		Gen      uint64 `json:"gen"`
+		// LeaveOnly 只退出本人观看者（开启等帧超时/启动失败清缓存）：
+		// 不真停其他浏览器在看的预览；最后一个观看者退出时立即
+		// 兜底停并清 preview 缓存，下次开启真下发 start 触发设备。
+		LeaveOnly bool `json:"leaveOnly"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
 	facing := "back"
@@ -978,12 +982,25 @@ func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, ses
 		writeErr(w, http.StatusNotFound, "no device")
 		return
 	}
+	if !req.On && req.LeaveOnly {
+		if s.cameraLeaveOnly(sess.TenantID, deviceID, viewer) {
+			// 最后一个观看者退出：同步兜底停清缓存，响应返回前
+			// preview 已清，下次开启不会 join 幽灵缓存。
+			s.cameraShareSnapshot(sess.TenantID, deviceID)
+		}
+		preview, recording, curFacing := s.cameraRecordingState(sess.TenantID, deviceID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":   true,
+			"data": map[string]any{"preview": preview, "recording": recording, "facing": curFacing, "gen": s.cameraPreviewGen(sess.TenantID, deviceID)},
+		})
+		return
+	}
 	if req.On && req.JoinOnly {
 		preview, recording, curFacing := s.cameraRecordingState(sess.TenantID, deviceID)
 		gen := s.cameraPreviewGen(sess.TenantID, deviceID)
 		if preview && facing == curFacing && (req.Gen == 0 || req.Gen == gen || s.cameraViewerRegistered(sess.TenantID, deviceID, viewer)) &&
 			deviceID != "" && s.H != nil && s.H.IsOnline(deviceID) {
-			if joined, viewers := s.cameraJoin(sess.TenantID, deviceID, facing, viewer); joined {
+			if joined, viewers := s.cameraJoin(sess.TenantID, deviceID, facing, viewer, false); joined {
 				writeJSON(w, http.StatusOK, map[string]any{
 					"ok": true, "shared": true,
 					"data": map[string]any{"preview": true, "recording": recording, "facing": facing, "viewers": viewers, "gen": gen},
@@ -1016,10 +1033,10 @@ func (s *Server) handleCameraPreview(w http.ResponseWriter, r *http.Request, ses
 		// 已预览同朝向：登记观看者直接接管，不重启设备采集；
 		// 设备已离线时不接管，走下面转发明确报错，不假装预览中。
 		if deviceID != "" && s.H != nil && s.H.IsOnline(deviceID) {
-			if joined, viewers := s.cameraJoin(sess.TenantID, deviceID, facing, viewer); joined {
+			if joined, viewers := s.cameraJoin(sess.TenantID, deviceID, facing, viewer, true); joined {
 				writeJSON(w, http.StatusOK, map[string]any{
 					"ok": true, "shared": true,
-					"data": map[string]any{"preview": true, "facing": facing, "viewers": viewers},
+					"data": map[string]any{"preview": true, "facing": facing, "viewers": viewers, "gen": s.cameraPreviewGen(sess.TenantID, deviceID)},
 				})
 				return
 			}
