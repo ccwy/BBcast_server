@@ -178,6 +178,11 @@ class AgentService : Service() {
         for (type in attempts) {
             try {
                 if (type != null && Build.VERSION.SDK_INT >= 29) startForeground(1, n, type) else startForeground(1, n)
+                activeFgsType = type ?: 0
+                if (type != fgsType) {
+                    Diag.log("startForeground 已降级 type=$type（期望 $fgsType）；" +
+                        "无 camera 类型时后台相机可能被系统喂黑帧")
+                }
                 return true
             } catch (e: Exception) {
                 lastErr = e
@@ -1077,11 +1082,19 @@ class AgentService : Service() {
         const val EXTRA_SCREEN_CONSENT_SOURCE = "screen_consent_source"
         fun addrChanged(ctx:Context){try{ctx.startService(Intent(ctx,AgentService::class.java).setAction(ACTION_ADDR_CHANGED))}catch(_:Exception){}}
 
+        /** 实际生效的 FGS 类型位掩码（降级后可能不含 camera），相机黑屏定层用。 */
+        @Volatile var activeFgsType: Int = 0
+
+        fun hasCameraFgsType(): Boolean =
+            activeFgsType and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA != 0
+
         /** 权限刚授予后刷新 FGS 类型（相机/麦克风），服务未运行时忽略。 */
         fun refreshForegroundTypes(ctx: Context) {
             try {
                 ctx.startService(Intent(ctx, AgentService::class.java).setAction(ACTION_REFRESH_FGS))
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                // 后台 startService 会被系统拦：此前静默吞掉，FGS 类型没补上也无从查
+                Diag.log("[相机] 刷新前台服务类型失败：${e.javaClass.simpleName}: ${e.message}")
             }
         }
 

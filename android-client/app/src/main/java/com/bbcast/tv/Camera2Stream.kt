@@ -10,7 +10,10 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.media.Image
 import android.media.ImageReader
 import android.media.MediaRecorder
@@ -50,6 +53,13 @@ object Camera2Stream {
     @Volatile private var lastSent = 0L
     @Volatile private var lastFrameAt = 0L
     @Volatile private var framesSent = 0L
+    // 黑屏定层诊断计数：只记首帧与约 2 秒后一帧，不周期刷屏
+    @Volatile private var framesReceived = 0L
+    @Volatile private var previewStartedAt = 0L
+    @Volatile private var lateFrameLogged = false
+    @Volatile private var firstCaptureLogged = false
+    @Volatile private var lateCaptureLogged = false
+    @Volatile private var captureFailures = 0
     private val busy = AtomicBoolean(false)
     private val encoder = Executors.newSingleThreadExecutor { r -> Thread(r, "bbcast-cam2-jpeg").apply { isDaemon = true } }
     private var thread: HandlerThread? = null
@@ -96,6 +106,20 @@ object Camera2Stream {
         val level = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
         val size = pickSize(chars, ImageFormat.YUV_420_888, 640, 480)
         previewW = size.width; previewH = size.height
+        framesReceived = 0
+        previewStartedAt = SystemClock.elapsedRealtime()
+        lateFrameLogged = false
+        firstCaptureLogged = false
+        lateCaptureLogged = false
+        captureFailures = 0
+        // 定层诊断一行：硬件级别/format35/实际 FGS 类型。
+        // LEGACY 分不到 format35 缓冲会走 onError/无帧；FGS 无 camera 类型时
+        // 后台相机可能被系统静默喂黑帧（Y≈16、U/V≈128），与传输/播放层无关。
+        Diag.log("[相机2] 打开 id=$id 朝向=$wantedFacing SDK=${Build.VERSION.SDK_INT}" +
+            " 硬件级别=${levelName(level)}($level) format=${ImageFormat.YUV_420_888}(YUV_420_888)" +
+            " ${previewW}x${previewH} 传感器方向=$sensorOrientation" +
+            " 相机权限=${ctx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED}" +
+            " FGS类型=${AgentService.activeFgsType} 含相机=${AgentService.hasCameraFgsType()}")
 
         ensureThread()
         val firstFrame = CountDownLatch(1)
@@ -126,6 +150,14 @@ object Camera2Stream {
         try {
             image = rd.acquireLatestImage() ?: return
             val nowElapsed = SystemClock.elapsedRealtime()
+            framesReceived++
+            // 首帧 + 约 2 秒后一帧的像素统计：Y 均值≈16 且 U/V≈128 是系统喂的
+            // 黑帧（采集层），Y 正常而页面黑才是传输/播放层。只记日志不判黑兜底。
+            if (framesReceived == 1L || (!lateFrameLogged && nowElapsed - previewStartedAt >= 2000)) {
+                if (framesReceived > 1L) lateFrameLogged = true
+                Diag.log("[相机2] 帧统计 第${framesReceived}帧 ${image.width}x${image.height}" +
+                    " format=${image.format} ${planeStats(image)}")
+            }
             if (firstFrame.count > 0L) {
                 // 首帧有效性：Y 平面不能全 0
                 val y = image.planes[0].buffer.duplicate()
@@ -165,7 +197,7 @@ object Camera2Stream {
                         val jpeg = nv21ToJpeg(nv21, w, h)
                         c2?.sendCameraFrame(jpeg)
                         framesSent++
-                        if (framesSent == 1L) Diag.log("[相机2] 已回传 $framesSent 帧")
+                        if (framesSent == 1L) Diag.log("[相机2] 已回传 $framesSent 帧 JPEG=${jpeg.size}字节")
                     } catch (e: Exception) {
                         Diag.log("[相机2] 帧编码失败：${e.message}")
                     } finally {
@@ -287,7 +319,7 @@ object Camera2Stream {
                 latch.countDown()
             }
             override fun onError(camera: CameraDevice, code: Int) {
-                Diag.log("[相机2] 相机错误 id=$id code=$code")
+                Diag.log("[相机2] 相机错误 id=$id code=$code(${errorName(code)}) 已收帧=$framesReceived")
                 if (device === camera) { streaming = false; cleanup() }
                 try { camera.close() } catch (_: Exception) {}
                 error = "相机错误 code=$code"
@@ -340,7 +372,33 @@ object Camera2Stream {
         for (surface in surfaces) builder.addTarget(surface)
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-        s.setRepeatingRequest(builder.build(), null, handler)
+        // 带 CaptureCallback：此前传 null，捕获失败/AE 状态全不可见，黑屏无法定层。
+        // 只记首个与约 2 秒后一个结果，失败记前 3 次，不刷屏。
+        s.setRepeatingRequest(builder.build(), object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(
+                session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult
+            ) {
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val late = !lateCaptureLogged && nowElapsed - previewStartedAt >= 2000
+                if (firstCaptureLogged && !late) return
+                if (late) lateCaptureLogged = true else firstCaptureLogged = true
+                Diag.log("[相机2] 捕获结果 frame=${result.frameNumber}" +
+                    " AE状态=${result.get(CaptureResult.CONTROL_AE_STATE)}" +
+                    " AF状态=${result.get(CaptureResult.CONTROL_AF_STATE)}" +
+                    " 曝光ns=${result.get(CaptureResult.SENSOR_EXPOSURE_TIME)}" +
+                    " ISO=${result.get(CaptureResult.SENSOR_SENSITIVITY)} 已收帧=$framesReceived")
+            }
+
+            override fun onCaptureFailed(
+                session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure
+            ) {
+                captureFailures++
+                if (captureFailures <= 3) {
+                    Diag.log("[相机2] 捕获失败 reason=${failure.reason}" +
+                        " frame=${failure.frameNumber} 已收帧=$framesReceived")
+                }
+            }
+        }, handler)
     }
 
     /** 按朝向选相机：优先非 LEGACY、非辅助（深度/红外等无 YUV 输出的直接排除）。 */
@@ -414,6 +472,55 @@ object Camera2Stream {
     @Suppress("DEPRECATION")
     private fun newRecorder(ctx: Context): MediaRecorder =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(ctx) else MediaRecorder()
+
+    private fun levelName(level: Int?): String = when (level) {
+        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
+        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "FULL"
+        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "LEGACY"
+        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> "LEVEL_3"
+        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL -> "EXTERNAL"
+        else -> "未知"
+    }
+
+    private fun errorName(code: Int): String = when (code) {
+        CameraDevice.StateCallback.ERROR_CAMERA_IN_USE -> "IN_USE"
+        CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE -> "MAX_CAMERAS_IN_USE"
+        CameraDevice.StateCallback.ERROR_CAMERA_DISABLED -> "DISABLED"
+        CameraDevice.StateCallback.ERROR_CAMERA_DEVICE -> "DEVICE"
+        CameraDevice.StateCallback.ERROR_CAMERA_SERVICE -> "SERVICE"
+        else -> "未知"
+    }
+
+    /** 抽样统计三平面（步长/像素步长 + Y 最小/最大/均值 + U/V 均值），只供定层日志。 */
+    private fun planeStats(image: Image): String {
+        fun sample(plane: Image.Plane, cols: Int, rows: Int): Triple<Int, Int, Int> {
+            val buf = plane.buffer.duplicate()
+            var min = 255; var max = 0; var sum = 0L; var n = 0
+            val stepX = maxOf(1, cols / 32); val stepY = maxOf(1, rows / 24)
+            var row = 0
+            while (row < rows) {
+                var col = 0
+                while (col < cols) {
+                    val idx = row * plane.rowStride + col * plane.pixelStride
+                    if (idx in 0 until buf.capacity()) {
+                        val v = buf.get(idx).toInt() and 0xFF
+                        if (v < min) min = v
+                        if (v > max) max = v
+                        sum += v; n++
+                    }
+                    col += stepX
+                }
+                row += stepY
+            }
+            return Triple(min, max, if (n > 0) (sum / n).toInt() else -1)
+        }
+        val planes = image.planes
+        val strides = planes.joinToString("/") { "${it.rowStride},${it.pixelStride}" }
+        val y = sample(planes[0], image.width, image.height)
+        val u = if (planes.size > 1) sample(planes[1], image.width / 2, image.height / 2).third else -1
+        val v = if (planes.size > 2) sample(planes[2], image.width / 2, image.height / 2).third else -1
+        return "平面步长=$strides Y最小=${y.first} Y最大=${y.second} Y均值=${y.third} U均值=$u V均值=$v"
+    }
 
     private fun describe(e: Throwable): String {
         val msg = e.message?.trim().orEmpty()
