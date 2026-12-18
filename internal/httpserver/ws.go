@@ -37,8 +37,13 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		b.Page = r.URL.Query().Get("page")
 	}
 	// 无设备时不订阅推送（hub 亦拒绝空设备订阅），避免收到全部设备消息。
+	// live 页延迟到快照补发时原子注册（AddBrowserWithScreenReplay）：
+	// 先注册会让视频帧插队到快照/config 前被前端丢弃，补发旧关键帧
+	// 又可能覆盖已入队新帧；其它页照常立即注册。
 	if deviceID != "" {
-		s.H.AddBrowser(b)
+		if b.Page != "live" {
+			s.H.AddBrowser(b)
+		}
 		// live 页（重）连回才取消兜底停止：切到其它页面时新页 WS 连上
 		// 不能取消，否则全部离开实时画面采集永不结束、切回还在播放。
 		if b.Page == "live" {
@@ -130,17 +135,13 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 		b.Send(map[string]any{"type": "rtc_gate", "rtcEnabled": s.rtcEnabled(), "caps": caps})
 	}
 	if deviceID != "" && b.Page == "live" {
-		// 多浏览器共享：新打开的 live 页先拿到当前采集模式/观看者数，
-		// 已有采集时直接接管播放；同时通知已有浏览器观看者数变化（多人强制 WS）。
-		b.SendRaw(s.captureShareSnapshot(sess.TenantID, deviceID))
-		// 补发编码配置：快照触发接管 resetScreen 后解码器未 configure，
-		// 只等设备下个关键帧附带 config 在慢链路可能被队列丢弃而黑屏；
-		// 缓存 config 先到，关键帧请求催出的 IDR 即可直接解码。
-		if dc, online := s.H.Get(deviceID); online {
-			if cfg := dc.ScreenConfig(); cfg != nil {
-				b.SendRaw(cfg)
-			}
-		}
+		// 多浏览器共享：新打开的 live 页原子注册并按快照->config->
+		// 缓存关键帧补发首帧，已有采集时直接接管播放不等下一 GOP；
+		// 同时通知已有浏览器观看者数变化（多人强制 WS）。
+		s.H.AddBrowserWithScreenReplay(b, func() ([]byte, bool) {
+			snap, mode := s.captureShareSnapshotMode(sess.TenantID, deviceID)
+			return snap, mode == "screen" || mode == "virtual"
+		})
 		s.broadcastCaptureShare(sess.TenantID, deviceID)
 	}
 	if deviceID != "" && (b.Page == "live" || b.Page == "install" || b.Page == "") {

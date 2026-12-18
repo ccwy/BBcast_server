@@ -347,6 +347,19 @@ class AgentService : Service() {
                         if (reqId.isNotEmpty()) client?.sendResult(reqId, true, JSONObject())
                         return
                     }
+                    // RTC 切 WS 时序：route 与 keyframe 必须按帧序执行。
+                    // scope 是多线程 Default，两条 launch 并发时 keyframe
+                    // 可能先催出 IDR 被 RTC 路由吞掉，route 后再催又被
+                    // 编码器合并/忽略，新浏览器首帧等到下一 GOP。两项都
+                    // 是非阻塞小操作，读线程内同步执行保序。
+                    if (op == "screen_video_route" || op == "screen_keyframe") {
+                        if (op == "screen_video_route") {
+                            RtcSession.setVideoRoute(args.optString("route") == "rtc")
+                        }
+                        ScreenStreamer.requestKeyFrame()
+                        if (reqId.isNotEmpty()) client?.sendResult(reqId, true, JSONObject())
+                        return
+                    }
                     scope.launch {
                         val c2 = client ?: return@launch
                         val (ok, data) = CommandRouter.handle(this@AgentService, c2, op, args)

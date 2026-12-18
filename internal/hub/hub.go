@@ -34,6 +34,11 @@ const (
 	maxQueuedVideo = 6
 	// 重同步最长等待关键帧的时间。超时视为状态卡死，恢复放行 delta，避免永久黑屏。
 	videoResyncMaxWait = 3 * time.Second
+	// 最近关键帧缓存供新浏览器立即补发首帧：GOP 最长约 2 秒，5 秒外
+	// 的帧多半已停采/换源，宁可等新 IDR 也不补发过期画面。单帧上限
+	// 与图片帧一致，异常超大关键帧不缓存、仍走请求关键帧路径。
+	screenReplayMaxAge     = 5 * time.Second
+	maxScreenKeyFrameCache = 8 << 20
 	// 二进制媒体帧头见 media_frame.go：byte0 媒体类型，byte1 flags(bit0=关键帧)，
 	// 其后为负载。非视频帧不进入视频重同步队列，直接透传。
 )
@@ -84,12 +89,18 @@ type DeviceConn struct {
 	capsMu sync.RWMutex
 	caps   string
 
-	// 最近一份 screen_config（codec+SPS/PPS 的浏览器帧）：晚加入/队列满
-	// 丢掉 config 的浏览器靠它补发，否则解码器未 configure、关键帧
-	// 到了也解不出画面（手机慢链路队列满时 config 文本帧被 TrySend
-	// 丢弃、视频关键帧却入队，正是同步开启黑屏的一档）。
-	screenCfgMu sync.RWMutex
-	screenCfg   []byte
+	// 最近一份 screen_config（codec+SPS/PPS 的浏览器帧）与最近关键帧：
+	// 新浏览器进入时按快照->config->关键帧立即补发首帧，不等下一 GOP
+	// 的 IDR（此前只补 config，新连接 awaitingKey 把 delta 全丢，画面
+	// 黑到第二帧/下一关键帧才出）。screenKeyCfg 是该关键帧到达时的
+	// config 配对，之后 config 变化不拿新配置解旧帧。
+	// screenMu 同时串行视频分发与新连接注册补发：补发与注册原子完成，
+	// 否则新帧/delta 可能插到补发帧前，参考链交叉花屏。
+	screenMu     sync.Mutex
+	screenCfg    []byte
+	screenKey    []byte
+	screenKeyCfg []byte
+	screenKeyAt  time.Time
 }
 
 // SetCaps / Caps 保存并读取设备连接的传输能力（"full"=全通道，"ws"=仅 WS）。
@@ -108,18 +119,52 @@ func (d *DeviceConn) Caps() string {
 
 // SetScreenConfig / ScreenConfig 保存并读取最近一份编码配置浏览器帧。
 func (d *DeviceConn) SetScreenConfig(msg []byte) {
-	d.screenCfgMu.Lock()
+	d.screenMu.Lock()
 	d.screenCfg = append(d.screenCfg[:0], msg...)
-	d.screenCfgMu.Unlock()
+	d.screenMu.Unlock()
 }
 
-func (d *DeviceConn) ScreenConfig() []byte {
-	d.screenCfgMu.RLock()
-	defer d.screenCfgMu.RUnlock()
+func (d *DeviceConn) screenConfigLocked() []byte {
 	if len(d.screenCfg) == 0 {
 		return nil
 	}
 	return append([]byte(nil), d.screenCfg...)
+}
+
+func (d *DeviceConn) ScreenConfig() []byte {
+	d.screenMu.Lock()
+	defer d.screenMu.Unlock()
+	return d.screenConfigLocked()
+}
+
+// cacheScreenKeyFrameLocked 缓存最近关键帧及到达时的 config 配对。
+// raw 来自设备 WS 读缓冲，后续读会复用，必须复制；超上限不缓存。
+// 调用方持 screenMu（与视频分发/新连接补发串行）。
+func (d *DeviceConn) cacheScreenKeyFrameLocked(raw []byte, now time.Time) {
+	if len(raw) == 0 || len(raw) > maxScreenKeyFrameCache {
+		return
+	}
+	d.screenKey = append(d.screenKey[:0], raw...)
+	d.screenKeyCfg = append(d.screenKeyCfg[:0], d.screenCfg...)
+	d.screenKeyAt = now
+}
+
+// screenReplayLocked 取可补发的 config+关键帧配对；过期即清缓存释放
+// 内存并返回 false，调用方退回只补 config+请求新关键帧。
+// 调用方持 screenMu。
+func (d *DeviceConn) screenReplayLocked(now time.Time) (cfg, key []byte, ok bool) {
+	if len(d.screenKey) == 0 || d.screenKeyAt.IsZero() || now.Sub(d.screenKeyAt) > screenReplayMaxAge {
+		d.screenKey, d.screenKeyCfg, d.screenKeyAt = nil, nil, time.Time{}
+		return nil, nil, false
+	}
+	cfg = d.screenKeyCfg
+	if len(cfg) == 0 {
+		cfg = d.screenCfg // 关键帧先于 config 到达时用当前配置兜底
+	}
+	if len(cfg) == 0 {
+		return nil, nil, false
+	}
+	return append([]byte(nil), cfg...), append([]byte(nil), d.screenKey...), true
 }
 
 func NewDeviceConn(id, tenant, remoteIP string, conn *websocket.Conn) *DeviceConn {
@@ -433,6 +478,29 @@ func (b *Browser) OfferVideo(packet []byte, key bool) VideoOffer {
 	}
 }
 
+// OfferReplayKeyFrame 把缓存关键帧作为新连接首帧入队。补发帧之后的
+// delta 引用的是补发帧与当前帧之间已错过的中间帧，参考链不完整：
+// 入队后保持 awaitingKey，后续 delta 继续丢弃，直到设备新 IDR 到达
+// 才恢复——先出首帧画面，不拿断链 delta 花屏。epoch 自增作废队列里
+// 尚未发出的旧 delta。
+func (b *Browser) OfferReplayKeyFrame(packet []byte) VideoOffer {
+	b.vmu.Lock()
+	defer b.vmu.Unlock()
+	b.epoch++
+	b.awaitingKey = true
+	b.awaitingSince = time.Now()
+	select {
+	case b.send <- outMsg{bin: true, data: packet, video: true, key: true, epoch: b.epoch}:
+		b.queuedVideo++
+		return VideoQueued
+	case <-b.closed:
+		return VideoDropped
+	default:
+		b.resyncPending.Store(true)
+		return VideoResync
+	}
+}
+
 func (b *Browser) Send(v any) error {
 	bb, err := json.Marshal(v)
 	if err != nil {
@@ -545,6 +613,51 @@ func (h *Hub) AddBrowser(b *Browser) {
 	h.mu.Lock()
 	h.browsers[b] = struct{}{}
 	h.mu.Unlock()
+}
+
+// AddBrowserWithScreenReplay 注册新 live 浏览器并立即补发首帧：
+// 持设备 screenMu 完成注册->快照->config->缓存关键帧入队，与视频
+// 分发（FanoutBinaryFrame 同锁）串行，期间到达的新帧只能排在补发
+// 之后，不会插队到快照/config 前被前端因未进入播放态丢弃，也不会
+// 出现补发旧帧覆盖已入队新帧的参考链交叉。snapshot 回调在锁内
+// 调用（组装共享状态，含注册后的 liveBrowsers 计数），返回快照帧
+// 与是否补发关键帧（仅 screen/virtual 采集在跑时 true；shot/未采集
+// 只补 config）。无缓存/缓存过期时只补 config，前端请求新关键帧兜底。
+// 锁序 screenMu -> hub.mu / 采集状态锁，视频分发同序，不得反序。
+func (h *Hub) AddBrowserWithScreenReplay(b *Browser, snapshot func() ([]byte, bool)) {
+	if b.DeviceID == "" {
+		return
+	}
+	d, online := h.Get(b.DeviceID)
+	if !online || d.TenantID != b.TenantID {
+		h.AddBrowser(b)
+		if snapshot != nil {
+			if msg, _ := snapshot(); msg != nil {
+				b.SendRaw(msg)
+			}
+		}
+		return
+	}
+	d.screenMu.Lock()
+	defer d.screenMu.Unlock()
+	h.AddBrowser(b)
+	if snapshot == nil {
+		return
+	}
+	msg, replay := snapshot()
+	if msg != nil {
+		b.SendRaw(msg)
+	}
+	if replay {
+		if cfg, key, ok := d.screenReplayLocked(time.Now()); ok {
+			b.SendRaw(cfg)
+			b.OfferReplayKeyFrame(key)
+			return
+		}
+	}
+	if cfg := d.screenConfigLocked(); cfg != nil {
+		b.SendRaw(cfg)
+	}
 }
 
 func (h *Hub) RemoveBrowser(b *Browser) {
@@ -663,6 +776,8 @@ func (h *Hub) FanoutFrame(tenant, deviceID string, msg []byte) {
 // FanoutBinaryFrame 以二进制帧把媒体数据透传给正在观看指定设备的浏览器（零拷贝、不阻塞）。
 // 视频帧走重同步状态机：积压超限时不是丢掉一帧了事，而是进入 awaitingKey 只放行关键帧，
 // 并通过 resyncPending 让浏览器跳过 delta 等待 IDR —— 全程不会出现参考链断裂的花屏。
+// 视频分发持设备 screenMu 与新连接补发串行，关键帧同时缓存供新浏览器
+// 立即补发首帧（见 AddBrowserWithScreenReplay）。
 func (h *Hub) FanoutBinaryFrame(tenant, deviceID string, raw []byte) {
 	f, ok := ParseMediaFrame(raw)
 	if !ok {
@@ -670,6 +785,15 @@ func (h *Hub) FanoutBinaryFrame(tenant, deviceID string, raw []byte) {
 	}
 	isVideo := f.Kind == MediaKindVideo
 	key := isVideo && f.Flags&1 != 0
+	if isVideo {
+		if d, online := h.Get(deviceID); online && d.TenantID == tenant {
+			d.screenMu.Lock()
+			defer d.screenMu.Unlock()
+			if key {
+				d.cacheScreenKeyFrameLocked(raw, time.Now())
+			}
+		}
+	}
 
 	// 媒体按页面分发：视频/看屏只给实时画面，相机只给相机页，
 	// 音频给实时画面（监听）与录音页（监听/对讲）。

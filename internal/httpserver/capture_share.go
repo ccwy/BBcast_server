@@ -147,12 +147,21 @@ func (s *Server) broadcastCaptureShare(tenant, deviceID string) {
 
 // captureShareSnapshot 供新连上的 live 页 WS 直接下发一份当前状态。
 func (s *Server) captureShareSnapshot(tenant, deviceID string) []byte {
+	b, _ := s.captureShareSnapshotMode(tenant, deviceID)
+	return b
+}
+
+// captureShareSnapshotMode 同 captureShareSnapshot，另返回当前采集模式：
+// 新连接补发缓存关键帧只限 screen/virtual（H.264），shot/未采集不补
+// 旧视频帧。调用方可能持 hub 设备 screenMu（补发原子注册），锁序
+// screenMu -> guard.mu，视频分发同序，不得反序。
+func (s *Server) captureShareSnapshotMode(tenant, deviceID string) ([]byte, string) {
 	g := s.capture()
 	g.mu.Lock()
 	sh := s.shareSnapshotLocked(tenant, deviceID, g.states[deviceID], g.nowTime())
 	g.mu.Unlock()
 	b, _ := json.Marshal(sh)
-	return b
+	return b, sh.Mode
 }
 
 // addViewer 登记/续租观看者（noteCaptureOp 的 viewer 版入口调用）：
