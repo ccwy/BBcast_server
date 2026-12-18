@@ -6,8 +6,9 @@ import kotlin.math.hypot
 
 /**
  * 实时画面穿透流式触控会话：浏览器 down/move/up 按真实轨迹注入，
- * 长按弹出菜单后继续拖动（拖桌面图标）成立。短点按由前端分类为离散 tap，
- * 不进这里（continued stroke / motionevent 短按不可靠）。
+ * 长按弹出菜单后继续拖动（拖桌面图标）成立。短点按（500ms 内松手）由前端
+ * 分类为离散 tap，不进这里（continued stroke / motionevent 短按不可靠，
+ * 且注入时延会把单击拉过系统长按线）；down 到达即长按或滑动意图。
  * 通道按能力选（down 时定死，move/up 不换）：
  * - ADB 且 Android 13+：cmd input motionevent DOWN/MOVE/UP 实时流；
  * - 无障碍且 Android 8+：continued stroke 分段续接（ADB 低版本不能流式时优先它）；
@@ -24,13 +25,15 @@ object TouchStream {
     private var startY = 0.0
     private var lastX = 0.0
     private var lastY = 0.0
+    private var maxDisp = 0.0
 
     @Synchronized
     fun handle(ctx: Context, a: String, nx: Double, ny: Double, adbTouch: Boolean): Boolean {
         return when (a) {
             "down" -> down(ctx, nx, ny, adbTouch)
             "move" -> move(ctx, nx, ny)
-            "up", "cancel" -> up(ctx, nx, ny)
+            "up" -> up(ctx, nx, ny)
+            "cancel" -> cancel(ctx, nx, ny)
             else -> false
         }
     }
@@ -42,10 +45,10 @@ object TouchStream {
     }
 
     private fun down(ctx: Context, nx: Double, ny: Double, adbTouch: Boolean): Boolean {
-        // 上一会话未收尾（浏览器崩溃/断线漏 up）：先释放再开新会话，防手指粘住；
-        // 释放失败也不能挡新会话（旧 shell 已在 up 内清理），清状态继续。
+        // 上一会话未收尾（浏览器崩溃/断线漏 up）：先取消释放再开新会话，防手指
+        // 粘住；取消不合成点击/长按。释放失败也不能挡新会话，清状态继续。
         if (mode != null) {
-            try { up(ctx, lastX, lastY) } catch (_: Exception) { mode = null }
+            try { cancel(ctx, lastX, lastY) } catch (_: Exception) { mode = null }
         }
         val a11y = BbAccessibilityService.instance
         val m = when {
@@ -58,7 +61,7 @@ object TouchStream {
             else -> throw KeyFailed(Msg(R.string.a11y_off))
         }
         downAt = System.currentTimeMillis()
-        startX = nx; startY = ny; lastX = nx; lastY = ny
+        startX = nx; startY = ny; lastX = nx; lastY = ny; maxDisp = 0.0
         val ok = try {
             when (m) {
                 Mode.ADB_STREAM -> {
@@ -83,6 +86,7 @@ object TouchStream {
     private fun move(ctx: Context, nx: Double, ny: Double): Boolean {
         val m = mode ?: return false
         lastX = nx; lastY = ny
+        maxDisp = maxOf(maxDisp, hypot(nx - startX, ny - startY))
         return try {
             when (m) {
                 Mode.ADB_STREAM -> {
@@ -114,18 +118,43 @@ object TouchStream {
                 Mode.A11Y_STREAM -> BbAccessibilityService.instance?.remoteStreamUp(nx, ny) ?: false
                 Mode.ADB_BUFFER, Mode.A11Y_BUFFER -> {
                     val ms = (System.currentTimeMillis() - downAt).coerceIn(50, 10_000).toInt()
-                    val moved = hypot(nx - startX, ny - startY) > 0.01
+                    // 滑出再滑回原点也算滑动，不能按终点位移误判长按
+                    val moved = maxDisp > 0.01 || hypot(nx - startX, ny - startY) > 0.01
                     if (m == Mode.ADB_BUFFER) {
+                        // 前端 down 只在按住满 500ms（长按）或移动超阈值后下发：
+                        // 静止 up 即长按意图，合成完整长按时长，不再按 down 后
+                        // 的毫秒数判（阈值抬到 500 后那样要按满 1000ms 才长按）
                         if (moved) Adb.swipeNormalized(ctx, startX, startY, nx, ny, ms)
-                        else Adb.swipeNormalized(ctx, startX, startY, startX, startY, ms)
+                        else Adb.swipeNormalized(ctx, startX, startY, startX, startY, maxOf(ms, 650))
                         true
                     } else {
                         val a11y = BbAccessibilityService.instance ?: return false
                         if (moved) a11y.remoteSwipe(startX, startY, nx, ny, ms.coerceAtMost(1200))
-                        else if (ms >= 500) a11y.remoteLongPress(startX, startY)
-                        else a11y.remoteTap(startX, startY)
+                        else a11y.remoteLongPress(startX, startY)
                     }
                 }
+            }
+        } catch (e: Exception) {
+            resetShell()
+            throw e
+        }
+    }
+
+    /** 取消只释放手指，不合成点击/长按/滑动（切页/失焦/旧会话清理）。 */
+    private fun cancel(ctx: Context, nx: Double, ny: Double): Boolean {
+        val m = mode ?: return false
+        mode = null
+        lastX = nx; lastY = ny
+        return try {
+            when (m) {
+                Mode.ADB_STREAM -> {
+                    val s = shell ?: return false
+                    Adb.writeMotionNormalized(ctx, s, "CANCEL", nx, ny)
+                    true
+                }
+                // 无障碍 continued stroke 无取消注入，收尾段释放即抬起
+                Mode.A11Y_STREAM -> BbAccessibilityService.instance?.remoteStreamUp(nx, ny) ?: false
+                Mode.ADB_BUFFER, Mode.A11Y_BUFFER -> true // 未注入，无需释放
             }
         } catch (e: Exception) {
             resetShell()

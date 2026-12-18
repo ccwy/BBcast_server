@@ -62,33 +62,40 @@ export function setupTouch(ctx) {
   }
 
   // 先分类再注入：短点按在松手时发离散 tap（设备端原有可靠路径）；
-  // 移动超阈值（滑动）或按住超 300ms（长按）才开始 down/move/up 流式触控，
+  // 移动超阈值（滑动）或按住超 500ms（长按）才开始 down/move/up 流式触控，
   // 设备端按真实手指轨迹注入，长按弹出菜单后继续拖动（拖桌面图标）成立。
-  // 若短点按也走流式 down/up，无障碍 continued stroke / ADB motionevent
-  // 两条通道都可能把短按丢掉，表现为实时画面无法点击。
+  // 阈值必须对齐 Android 长按超时（500ms）：此前 300ms 就注入 down，
+  // 普通单击（按住 300~500ms）也进流式，down/up 两条注入命令的执行时延
+  // 把设备端实际按住时长拉过长按线，单击被当成长按（弹菜单、不点击）。
+  // 500ms 内松手一律离散 tap，设备端从未收到 down，不可能误判长按。
+  const LONG_PRESS_MS = 500;
   let ptr = null;
   const onStageUi = e => !!(e.target && e.target.closest && e.target.closest('[data-touch-ignore]'));
   // 播放区禁止鼠标右键菜单（全屏三键浮层除外）；右键按下也不当触控点按
   stage.addEventListener('contextmenu', e => { if (!onStageUi(e)) e.preventDefault(); });
   stage.addEventListener('dragstart', e => e.preventDefault());
-  const startStream = () => {
-    if (!ptr || ptr.streamed) return;
-    ptr.streamed = true;
-    ptr.sentAt = performance.now();
-    ptr.sentX = ptr.x; ptr.sentY = ptr.y;
-    sendTouch({ a: 'down', x: ptr.x0, y: ptr.y0 });
-    if (ptr.x !== ptr.x0 || ptr.y !== ptr.y0) sendTouch({ a: 'move', x: ptr.x, y: ptr.y });
+  const startStream = (cur) => {
+    // 只认本次按下的会话：旧定时器不得把新一次点击提前拖进流式
+    if (!cur || ptr !== cur || cur.streamed) return;
+    cur.streamed = true;
+    cur.sentAt = performance.now();
+    cur.sentX = cur.x; cur.sentY = cur.y;
+    sendTouch({ a: 'down', x: cur.x0, y: cur.y0 });
+    if (cur.x !== cur.x0 || cur.y !== cur.y0) sendTouch({ a: 'move', x: cur.x, y: cur.y });
   };
   stage.addEventListener('pointerdown', e => {
     if (!ctx.state.livePlaying || onStageUi(e) || ptr) return;
     if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
     e.preventDefault(); ripple(e.clientX, e.clientY);
     const p = norm(e.clientX, e.clientY);
-    ptr = {
+    // t0 用事件发生时刻而非处理时刻：解码占主线程时 pointerup 处理会迟到，
+    // 按处理时刻算时长会把短单击误算成长按
+    const cur = {
       id: e.pointerId, x0: p.x, y0: p.y, x: p.x, y: p.y,
-      t0: performance.now(), sentAt: 0, streamed: false,
-      timer: setTimeout(startStream, 300),
+      t0: e.timeStamp, sentAt: 0, streamed: false, timer: 0,
     };
+    cur.timer = setTimeout(() => startStream(cur), LONG_PRESS_MS);
+    ptr = cur;
     try { stage.setPointerCapture(e.pointerId); } catch (_) {}
   });
   stage.addEventListener('pointermove', e => {
@@ -98,7 +105,7 @@ export function setupTouch(ctx) {
     if (!ptr.streamed) {
       if (Math.abs(p.x - ptr.x0) > 0.025 || Math.abs(p.y - ptr.y0) > 0.025) {
         clearTimeout(ptr.timer);
-        startStream();
+        startStream(ptr);
       }
       return;
     }
@@ -117,7 +124,7 @@ export function setupTouch(ctx) {
     if (cur.streamed) {
       sendTouch({ a, x: p.x, y: p.y });
     } else if (a === 'up') {
-      const dt = performance.now() - cur.t0;
+      const dt = e.timeStamp - cur.t0;
       if (Math.abs(p.x - cur.x0) > 0.025 || Math.abs(p.y - cur.y0) > 0.025) {
         // 极快滑动没等到 pointermove 就松手：离散 swipe 不丢这次滑动
         sendTouch({ a: 'swipe', x: cur.x0, y: cur.y0, x2: p.x, y2: p.y, ms: Math.min(600, Math.max(80, dt)) });
