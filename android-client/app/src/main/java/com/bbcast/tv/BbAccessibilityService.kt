@@ -82,9 +82,12 @@ class BbAccessibilityService : AccessibilityService() {
         return dispatchGesture(gd, null, null)
     }
 
-    // ---- 流式触控（API 26+ continued stroke）：down 后分段续接，手指不抬起，
-    // 长按弹出菜单后继续拖动成立。每段 60ms，段完成回调自时钟续下一段到最新坐标；
-    // up/cancel 置标记，下一段以 willContinue=false 收尾释放（延迟 ≤ 一段）。
+    // ---- 流式触控（API 26+ continued stroke）：down 后手指不抬起，长按弹出
+    // 菜单后继续拖动成立。事件驱动分段：move 到达才下发续接段（16ms），
+    // 段在途时只记最新坐标、完成回调再链下一段（合并中间点）。
+    // 不能用自时钟静止段保活：dispatchGesture 会取消在途手势，静止段反复
+    // 下发会把 move 段的注入取消掉，表现为长按出菜单但拖不动图标；
+    // willContinue 段完成回调后手指仍按下，静止等待不需要任何保活段。
     private val streamHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var streamStroke: GestureDescription.StrokeDescription? = null
     private var streamGen = 0
@@ -93,6 +96,8 @@ class BbAccessibilityService : AccessibilityService() {
     private var streamLastX = 0f
     private var streamLastY = 0f
     private var streamEnding = false
+    private var streamFinal = false
+    private var streamInFlight = false
     private var streamUpdatedAt = 0L
 
     @Synchronized
@@ -102,13 +107,15 @@ class BbAccessibilityService : AccessibilityService() {
         streamX = px(nx, w); streamY = px(ny, h)
         streamLastX = streamX; streamLastY = streamY
         streamEnding = false
+        streamFinal = false
         streamUpdatedAt = System.currentTimeMillis()
         // 新会话代次递增：上一会话未收尾段的回调凭代次作废，
         // 不续接/不取消新会话的手势。
         val gen = ++streamGen
         val path = Path().apply { moveTo(streamX, streamY) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 60, true)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 10, true)
         streamStroke = stroke
+        streamInFlight = true
         val accepted = dispatchGesture(
             GestureDescription.Builder().addStroke(stroke).build(),
             streamCallback(gen), streamHandler,
@@ -116,27 +123,79 @@ class BbAccessibilityService : AccessibilityService() {
         if (!accepted) {
             // 系统没接手势就不留会话状态，否则 up 永远等不到回调收尾
             streamStroke = null
+            streamInFlight = false
             Diag.log("[触控] 无障碍流式按下被系统拒绝")
+            return false
         }
-        return accepted
+        scheduleStreamIdleCheck(gen)
+        return true
     }
 
     @Synchronized
     fun remoteStreamMove(nx: Double, ny: Double): Boolean {
-        if (streamStroke == null) return false
+        if (streamStroke == null || streamEnding || streamFinal) return false
         val (w, h) = realScreenSize()
         streamX = px(nx, w); streamY = px(ny, h)
         streamUpdatedAt = System.currentTimeMillis()
+        if (!streamInFlight) dispatchStreamNextLocked()
         return true
     }
 
     @Synchronized
     fun remoteStreamUp(nx: Double, ny: Double): Boolean {
         if (streamStroke == null) return false
+        if (streamFinal) return true
         val (w, h) = realScreenSize()
         streamX = px(nx, w); streamY = px(ny, h)
         streamEnding = true
+        streamUpdatedAt = System.currentTimeMillis()
+        if (!streamInFlight) dispatchStreamNextLocked()
         return true
+    }
+
+    /** 下发下一段：收尾段 willContinue=false 抬指；move 段连到最新坐标。调用方须持锁且无段在途。 */
+    private fun dispatchStreamNextLocked() {
+        if (Build.VERSION.SDK_INT < 26) return
+        val prev = streamStroke ?: return
+        if (!streamEnding && streamX == streamLastX && streamY == streamLastY) return
+        val ending = streamEnding
+        val path = Path().apply {
+            // 续接段起点必须与上一段终点一致
+            moveTo(streamLastX, streamLastY); lineTo(streamX, streamY)
+        }
+        streamLastX = streamX; streamLastY = streamY
+        val next = prev.continueStroke(path, 0, 16, !ending)
+        streamStroke = next
+        streamFinal = ending
+        streamEnding = false
+        streamInFlight = true
+        val accepted = dispatchGesture(
+            GestureDescription.Builder().addStroke(next).build(),
+            streamCallback(streamGen), streamHandler,
+        )
+        if (!accepted) {
+            streamStroke = null
+            streamFinal = false
+            streamInFlight = false
+            Diag.log("[触控] 无障碍流式续接被系统拒绝，手指已释放")
+        }
+    }
+
+    /** 浏览器崩溃/断线漏 up：15 秒无更新自释放，防手指粘住（无保活段，靠定时检查）。 */
+    private fun scheduleStreamIdleCheck(gen: Int) {
+        streamHandler.postDelayed({
+            synchronized(this@BbAccessibilityService) {
+                if (gen != streamGen || streamStroke == null || streamEnding || streamFinal) return@synchronized
+                val idle = System.currentTimeMillis() - streamUpdatedAt
+                if (idle >= 15_000) {
+                    streamEnding = true
+                    Diag.log("[触控] 无障碍流式 15 秒无更新，自释放手指")
+                    if (!streamInFlight) dispatchStreamNextLocked()
+                } else {
+                    scheduleStreamIdleCheck(gen)
+                }
+            }
+        }, 15_000)
     }
 
     private fun streamCallback(gen: Int) = object : GestureResultCallback() {
@@ -144,26 +203,15 @@ class BbAccessibilityService : AccessibilityService() {
             if (Build.VERSION.SDK_INT < 26) return
             synchronized(this@BbAccessibilityService) {
                 if (gen != streamGen) return
-                val prev = streamStroke ?: return
-                // 浏览器崩溃/断线漏 up：15 秒无更新自释放，防手指粘住
-                val ending = streamEnding || System.currentTimeMillis() - streamUpdatedAt > 15_000
-                val path = Path().apply {
-                    // 续接段从上一段终点连到最新坐标；同点续接即原地按住
-                    moveTo(streamLastX, streamLastY); lineTo(streamX, streamY)
-                }
-                streamLastX = streamX; streamLastY = streamY
-                val next = prev.continueStroke(path, 0, if (ending) 30 else 60, !ending)
-                if (ending) { streamStroke = null; streamEnding = false }
-                else streamStroke = next
-                val accepted = dispatchGesture(
-                    GestureDescription.Builder().addStroke(next).build(),
-                    if (ending) null else this, streamHandler,
-                )
-                if (!accepted) {
+                streamInFlight = false
+                if (streamFinal) {
                     streamStroke = null
-                    streamEnding = false
-                    Diag.log("[触控] 无障碍流式续接被系统拒绝，手指已释放")
+                    streamFinal = false
+                    return
                 }
+                // 段在途期间积压的最新坐标/收尾请求在此链下一段；
+                // 无新坐标则静止等待，手指保持按下（长按菜单靠系统计时）
+                dispatchStreamNextLocked()
             }
         }
 
@@ -172,6 +220,8 @@ class BbAccessibilityService : AccessibilityService() {
                 if (gen != streamGen) return
                 streamStroke = null
                 streamEnding = false
+                streamFinal = false
+                streamInFlight = false
                 Diag.log("[触控] 无障碍流式手势被系统取消")
             }
         }

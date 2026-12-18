@@ -2,6 +2,8 @@ package com.bbcast.tv
 
 import android.content.Context
 import android.os.Build
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.hypot
 
 /**
@@ -14,6 +16,9 @@ import kotlin.math.hypot
  * - 无障碍且 Android 8+：continued stroke 分段续接（ADB 低版本不能流式时优先它）；
  * - 其余（ADB 低版本 / 无障碍 7.x）：缓冲轨迹，up 时合成 swipe（长按拖动为近似）。
  * 虚拟屏恒走 ADB。调用方须串行下发（AgentService touchScope 单线程），保 down/move/up 序。
+ * ADB_STREAM 的 MOVE 合并限速 33ms：每条 cmd input 都要在 shell 里起进程，
+ * 前端 16ms 一帧逐条写会让 stale MOVE 在 shell 管道里排队，图标跟不上手、
+ * 松手后才一串补执行。只保留最新坐标定时刷出，UP/CANCEL 带终点 supersede 待刷 MOVE。
  */
 object TouchStream {
     private enum class Mode { ADB_STREAM, A11Y_STREAM, ADB_BUFFER, A11Y_BUFFER }
@@ -26,6 +31,15 @@ object TouchStream {
     private var lastX = 0.0
     private var lastY = 0.0
     private var maxDisp = 0.0
+    private var moveCount = 0
+    private var sessionGen = 0
+    private var appCtx: Context? = null
+    private var pendingMove: Pair<Double, Double>? = null
+    private var lastMoveWriteAt = 0L
+    private var moveFlushScheduled = false
+    private val moveScheduler = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "bbcast-touch-move").apply { isDaemon = true }
+    }
 
     @Synchronized
     fun handle(ctx: Context, a: String, nx: Double, ny: Double, adbTouch: Boolean): Boolean {
@@ -62,6 +76,11 @@ object TouchStream {
         }
         downAt = System.currentTimeMillis()
         startX = nx; startY = ny; lastX = nx; lastY = ny; maxDisp = 0.0
+        moveCount = 0
+        sessionGen++
+        appCtx = ctx.applicationContext
+        pendingMove = null
+        lastMoveWriteAt = 0L
         val ok = try {
             when (m) {
                 Mode.ADB_STREAM -> {
@@ -86,12 +105,22 @@ object TouchStream {
     private fun move(ctx: Context, nx: Double, ny: Double): Boolean {
         val m = mode ?: return false
         lastX = nx; lastY = ny
+        moveCount++
         maxDisp = maxOf(maxDisp, hypot(nx - startX, ny - startY))
         return try {
             when (m) {
                 Mode.ADB_STREAM -> {
                     val s = shell ?: return false
-                    Adb.writeMotionNormalized(ctx, s, "MOVE", nx, ny)
+                    val now = System.currentTimeMillis()
+                    if (now - lastMoveWriteAt >= 33) {
+                        pendingMove = null
+                        lastMoveWriteAt = now
+                        Adb.writeMotionNormalized(ctx, s, "MOVE", nx, ny)
+                    } else {
+                        // 限速窗口内只留最新坐标，到点刷出；不逐条排队进 shell
+                        pendingMove = nx to ny
+                        scheduleMoveFlush(sessionGen, 33 - (now - lastMoveWriteAt))
+                    }
                     true
                 }
                 Mode.A11Y_STREAM -> BbAccessibilityService.instance?.remoteStreamMove(nx, ny) ?: false
@@ -104,10 +133,44 @@ object TouchStream {
         }
     }
 
+    private fun scheduleMoveFlush(gen: Int, delayMs: Long) {
+        if (moveFlushScheduled) return
+        moveFlushScheduled = true
+        moveScheduler.schedule({
+            synchronized(this@TouchStream) {
+                moveFlushScheduled = false
+                if (gen != sessionGen || mode != Mode.ADB_STREAM) return@synchronized
+                val pending = pendingMove ?: return@synchronized
+                pendingMove = null
+                val s = shell ?: return@synchronized
+                val c = appCtx ?: return@synchronized
+                try {
+                    lastMoveWriteAt = System.currentTimeMillis()
+                    Adb.writeMotionNormalized(c, s, "MOVE", pending.first, pending.second)
+                } catch (e: Exception) {
+                    resetShell()
+                    mode = null
+                    Diag.log("[触控] ADB 流式 MOVE 写入失败，手指已释放：${e.message}")
+                }
+            }
+        }, delayMs.coerceAtLeast(1), TimeUnit.MILLISECONDS)
+    }
+
+    /** 会话结束一行诊断：定层用（moves=0 前端没发 move；moves>0 看 mode 通道）。 */
+    private fun logSessionEnd(m: Mode, action: String) {
+        Diag.log(
+            "[触控] 流式$action mode=$m moves=$moveCount " +
+                "maxDisp=${(maxDisp * 100).toInt()}% dur=${System.currentTimeMillis() - downAt}ms",
+        )
+    }
+
     private fun up(ctx: Context, nx: Double, ny: Double): Boolean {
         val m = mode ?: return false
         mode = null
+        sessionGen++
+        pendingMove = null
         lastX = nx; lastY = ny
+        logSessionEnd(m, "抬起")
         return try {
             when (m) {
                 Mode.ADB_STREAM -> {
@@ -144,7 +207,10 @@ object TouchStream {
     private fun cancel(ctx: Context, nx: Double, ny: Double): Boolean {
         val m = mode ?: return false
         mode = null
+        sessionGen++
+        pendingMove = null
         lastX = nx; lastY = ny
+        logSessionEnd(m, "取消")
         return try {
             when (m) {
                 Mode.ADB_STREAM -> {
