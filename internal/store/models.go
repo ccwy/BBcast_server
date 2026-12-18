@@ -68,6 +68,10 @@ type Device struct {
 	AddrInputPending  bool `json:"addrInputPending"`
 	CertPickPending   bool `json:"certPickPending"`
 	ServerAddrPending bool `json:"serverAddrPending"`
+	// PendingTimes 各待确认期望的产生时刻 JSON（kind->UnixMilli，kind 同任务弹窗）：
+	// 任务弹窗时间列用。UpdateDevice 按 pending 标志/期望值变化自动打点、确认后清除，
+	// 调用方不要手工维护；老库/存量 pending 无时刻时为空，弹窗显示 —。
+	PendingTimes string `json:"pendingTimes"`
 }
 type ServerAddrChange struct {
 	ID        int64     `json:"id"`

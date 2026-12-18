@@ -100,7 +100,8 @@ func migrate(db *sql.DB) error {
 			diag_pending INTEGER NOT NULL DEFAULT 0,
 			addr_input_pending INTEGER NOT NULL DEFAULT 0,
 			cert_pick_pending INTEGER NOT NULL DEFAULT 0,
-			server_addr_pending INTEGER NOT NULL DEFAULT 0
+			server_addr_pending INTEGER NOT NULL DEFAULT 0,
+			pending_times TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_tenant_pubkey ON devices(tenant_id, pub_key)`,
 		`CREATE INDEX IF NOT EXISTS ix_devices_tenant ON devices(tenant_id)`,
@@ -255,6 +256,7 @@ func migrate(db *sql.DB) error {
 		{"devices", "addr_input_pending", `ALTER TABLE devices ADD COLUMN addr_input_pending INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "cert_pick_pending", `ALTER TABLE devices ADD COLUMN cert_pick_pending INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "server_addr_pending", `ALTER TABLE devices ADD COLUMN server_addr_pending INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "pending_times", `ALTER TABLE devices ADD COLUMN pending_times TEXT NOT NULL DEFAULT ''`},
 		{"media", "file_name", `ALTER TABLE media ADD COLUMN file_name TEXT`},
 		{"pushes", "size", `ALTER TABLE pushes ADD COLUMN size INTEGER NOT NULL DEFAULT 0`},
 		{"pushes", "updated_at", `ALTER TABLE pushes ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`},

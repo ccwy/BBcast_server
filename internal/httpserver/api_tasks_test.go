@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"bbcast/server/internal/store"
 )
@@ -25,7 +26,7 @@ func TestHandleTasksAggregates(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.St.CreatePush(store.PushRecord{
-		ID: "p1", TenantID: "t1", DeviceID: "d1", Name: "a.apk", Status: store.PushWaiting,
+		ID: "p1", TenantID: "t1", DeviceID: "d1", Name: "a.apk", Status: store.PushWaiting, CreatedAt: time.UnixMilli(3000),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +81,11 @@ func TestHandleTasksAggregates(t *testing.T) {
 	}
 	if resp.Data.Total != 9 || len(resp.Data.Tasks) != 9 {
 		t.Fatalf("应 9 条（已终态/已投递不进），实际 %s", w.Body.String())
+	}
+	for kind, task := range kinds {
+		if task.Time <= 0 {
+			t.Fatalf("任务 %s 缺时间列时刻: %+v", kind, task)
+		}
 	}
 	if kinds["notify"].Detail != "待发" || kinds["push"].Status != store.PushWaiting {
 		t.Fatalf("通知/推送详情不对: %+v %+v", kinds["notify"], kinds["push"])

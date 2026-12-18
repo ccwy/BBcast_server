@@ -79,7 +79,7 @@ function taskText(task) {
     default:
       body = task.kind;
   }
-  return [head, body, fmtTime(task.time)].filter(Boolean).join(' — ');
+  return [head, body].filter(Boolean).join(' — ');
 }
 
 export async function openTasksModal() {
@@ -171,6 +171,14 @@ export async function openTasksModal() {
       }
       const list = document.createElement('div');
       list.className = 'bb-tasks-list';
+      const headRow = document.createElement('div');
+      headRow.className = 'bb-tasks-row bb-tasks-head small text-secondary';
+      for (const key of ['tasks_col_kind', 'tasks_col_task', 'tasks_col_time', 'tasks_col_action']) {
+        const c = document.createElement('span');
+        c.textContent = t(key);
+        headRow.appendChild(c);
+      }
+      list.appendChild(headRow);
       for (const task of tasks) {
         const row = document.createElement('div');
         row.className = 'bb-tasks-row small';
@@ -178,9 +186,12 @@ export async function openTasksModal() {
         badge.className = 'badge ' + (task.online ? 'text-bg-success' : 'text-bg-secondary');
         badge.textContent = t('tasks_kind_' + task.kind) || task.kind;
         const text = document.createElement('span');
-        text.className = 'flex-grow-1';
         text.textContent = taskText(task);
-        row.append(badge, text);
+        const time = document.createElement('span');
+        time.className = 'bb-tasks-time text-secondary';
+        time.textContent = fmtTime(task.time) || '—';
+        if (task.time) time.title = new Date(task.time).toLocaleString();
+        row.append(badge, text, time);
         if (task.cancellable) {
           const btn = document.createElement('button');
           btn.type = 'button';
@@ -199,10 +210,10 @@ export async function openTasksModal() {
             } finally { cancelBusy = false; }
           };
           row.appendChild(btn);
-        } else if (task.noteKey) {
+        } else {
           const note = document.createElement('span');
-          note.className = 'text-secondary flex-shrink-0';
-          note.textContent = t(task.noteKey);
+          note.className = 'text-secondary';
+          note.textContent = task.noteKey ? t(task.noteKey) : '';
           row.appendChild(note);
         }
         list.appendChild(row);

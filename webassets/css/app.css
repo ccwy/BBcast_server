@@ -381,9 +381,12 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 .bb-modal-wide .bb-modal-body .badge{align-self:flex-start;flex:none;display:inline-flex;align-items:center;height:31px;padding:0 10px}
 /* 待完成任务弹窗：列表限高滚动，行内徽标不拉伸、长文本断行 */
 .bb-tasks-list{display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto}
-.bb-tasks-row{display:flex;align-items:flex-start;gap:8px}
-.bb-tasks-row .badge{flex:none;height:auto;padding:3px 8px}
+.bb-tasks-row{display:grid;grid-template-columns:64px minmax(0,1fr) 132px auto;align-items:start;gap:8px}
+.bb-tasks-row .badge{height:auto;padding:3px 8px;justify-self:start}
 .bb-tasks-row span{min-width:0;overflow-wrap:anywhere}
+.bb-tasks-head{font-weight:600;border-bottom:1px solid var(--bb-border);padding-bottom:4px}
+.bb-tasks-time{white-space:nowrap;font-variant-numeric:tabular-nums}
+@media (max-width:640px){.bb-tasks-row{grid-template-columns:56px minmax(0,1fr) auto}.bb-tasks-head span:nth-child(3){display:none}.bb-tasks-time{grid-column:2}}
 
 /* ===== 表格操作列：按钮并排不换行，长文本省略 ===== */
 .act-btns{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap;vertical-align:middle}

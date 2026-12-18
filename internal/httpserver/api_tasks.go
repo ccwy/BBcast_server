@@ -88,15 +88,26 @@ func (s *Server) collectTasks(sess *auth.Session) []pendingTask {
 		case store.PushInstalled, store.PushFailed, store.PushCanceled:
 			continue
 		}
+		var pushTime int64
+		if !p.CreatedAt.IsZero() {
+			pushTime = p.CreatedAt.UnixMilli()
+		}
 		add(pendingTask{Kind: "push", ID: p.ID, DeviceID: p.DeviceID, Title: p.Name, Status: p.Status,
-			Detail: p.Note, Time: p.CreatedAt.UnixMilli()})
+			Detail: p.Note, Time: pushTime})
 	}
 
 	// 待更换证书（已生成/上传未点更换）
 	if s.Pki != nil {
 		cur, pending, _ := s.Pki.Status()
 		if pending != nil {
-			add(pendingTask{Kind: "cert_pending", Title: pending.Name, Detail: pending.Fingerprint})
+			var pendingTime int64
+			for _, rec := range s.Pki.Records() {
+				if rec.Fingerprint == pending.Fingerprint {
+					pendingTime = rec.CreatedAt
+					break
+				}
+			}
+			add(pendingTask{Kind: "cert_pending", Title: pending.Name, Detail: pending.Fingerprint, Time: pendingTime})
 		}
 		// 已知未换到当前证书的设备（ack 指纹与当前不一致）
 		if cur != nil {
@@ -124,13 +135,13 @@ func (s *Server) collectTasks(sess *auth.Session) []pendingTask {
 			if desired == "" {
 				desired = d.Name
 			}
-			add(pendingTask{Kind: "name_pending", DeviceID: d.ID, Detail: desired})
+			add(pendingTask{Kind: "name_pending", DeviceID: d.ID, Detail: desired, Time: d.PendingTime("name_pending")})
 		}
 		if d.AutoStartPending {
-			add(pendingTask{Kind: "autostart_pending", DeviceID: d.ID, Desired: boolPtr(d.AutoStartDesired)})
+			add(pendingTask{Kind: "autostart_pending", DeviceID: d.ID, Desired: boolPtr(d.AutoStartDesired), Time: d.PendingTime("autostart_pending")})
 		}
 		if d.WatchdogsPending {
-			add(pendingTask{Kind: "watchdogs_pending", DeviceID: d.ID})
+			add(pendingTask{Kind: "watchdogs_pending", DeviceID: d.ID, Time: d.PendingTime("watchdogs_pending")})
 		}
 
 		// 显隐/地址期望未生效：只认管理员写入的 Pending（上报确认后清）。
@@ -152,21 +163,21 @@ func (s *Server) collectTasks(sess *auth.Session) []pendingTask {
 		}
 		// 诊断入口：同上只认 Pending，默认隐藏/已确认不列。
 		if d.DiagPending && (!online || !hasActual || actual.Diag == nil || *actual.Diag == d.DiagOff) {
-			t := pendingTask{Kind: "diag_entry", DeviceID: d.ID, Desired: boolPtr(!d.DiagOff)}
+			t := pendingTask{Kind: "diag_entry", DeviceID: d.ID, Desired: boolPtr(!d.DiagOff), Time: d.PendingTime("diag_entry")}
 			if online {
 				t.Actual = actual.Diag
 			}
 			add(t)
 		}
 		if d.AddrInputPending && (!online || !hasActual || actual.Dev.AddrInput == nil || *actual.Dev.AddrInput != d.AddrInputShow) {
-			t := pendingTask{Kind: "addr_input", DeviceID: d.ID, Desired: boolPtr(d.AddrInputShow)}
+			t := pendingTask{Kind: "addr_input", DeviceID: d.ID, Desired: boolPtr(d.AddrInputShow), Time: d.PendingTime("addr_input")}
 			if online {
 				t.Actual = actual.Dev.AddrInput
 			}
 			add(t)
 		}
 		if d.CertPickPending && (!online || !hasActual || actual.Dev.CertPick == nil || *actual.Dev.CertPick != d.CertPickShow) {
-			t := pendingTask{Kind: "cert_pick", DeviceID: d.ID, Desired: boolPtr(d.CertPickShow)}
+			t := pendingTask{Kind: "cert_pick", DeviceID: d.ID, Desired: boolPtr(d.CertPickShow), Time: d.PendingTime("cert_pick")}
 			if online {
 				t.Actual = actual.Dev.CertPick
 			}
@@ -174,7 +185,7 @@ func (s *Server) collectTasks(sess *auth.Session) []pendingTask {
 		}
 		if d.ServerAddrPending && d.ServerAddr != "" && (!online || !hasActual || actual.Dev.ServerAddr == "" ||
 			strings.TrimSuffix(actual.Dev.ServerAddr, "/") != strings.TrimSuffix(d.ServerAddr, "/")) {
-			add(pendingTask{Kind: "server_addr", DeviceID: d.ID, Detail: d.ServerAddr})
+			add(pendingTask{Kind: "server_addr", DeviceID: d.ID, Detail: d.ServerAddr, Time: d.PendingTime("server_addr")})
 		}
 	}
 
