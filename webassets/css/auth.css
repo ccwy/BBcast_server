@@ -91,22 +91,17 @@ body.setup button:hover { opacity: .9; }
 button:disabled { opacity: .72; cursor: default; }
 body.setup button:disabled { opacity: .72; cursor: not-allowed; }
 
-/* 语言切换按钮：固定在卡片右上角主题按钮左侧，不占文档流 */
-.card .lang-btn {
-  position: absolute;
-  top: 14px;
-  right: 60px;
-  width: auto;
-  margin: 0;
-  padding: 5px 10px;
-  font-size: 12px;
-  font-weight: 600;
-  border-radius: 8px;
-  background: var(--bb-btn-soft);
-  color: var(--bb-text);
+/* 语言/主题按钮：固定在卡片右上角，不占文档流；两按钮同宽高
+   （emoji 字形高与 auto 角标会撑大主题按钮，故定宽高+flex 居中） */
+.card .lang-btn,.card .theme-btn{
+  position:absolute;top:14px;width:46px;height:28px;margin:0;padding:0;
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:12px;line-height:1;font-weight:600;border-radius:8px;
+  background:var(--bb-btn-soft);color:var(--bb-text);
 }
+.card .lang-btn { right: 66px; }
 body.setup .card .lang-btn { background: var(--bb-btn-soft); color: var(--bb-text-strong); border: 1px solid var(--bb-border-setup); }
-.card .lang-btn:hover { opacity: .9; }
+.card .lang-btn:hover,.card .theme-btn:hover { opacity: .9; }
 
 .err { margin-top: 14px; color: var(--bb-err); font-size: 13px; min-height: 18px; }
 .msg { margin-top: 14px; font-size: 13px; min-height: 18px; line-height: 1.5; }
@@ -131,9 +126,9 @@ body.setup .info { color: var(--bb-muted); }
   padding-top: 14px;
 }
 
-/* 主题按钮在语言按钮后面（右侧） */
-.card .theme-btn{position:absolute;top:14px;right:14px;width:auto;margin:0;padding:5px 10px;font-size:12px;line-height:1.2;border-radius:8px;background:var(--bb-btn-soft);color:var(--bb-text)}
-.card .theme-btn[data-mode="auto"]::after{content:"A";font-size:8px;font-weight:700;vertical-align:super;opacity:.75}
+/* 主题按钮在语言按钮右侧；auto 角标绝对定位不撑宽按钮 */
+.card .theme-btn{right:14px}
+.card .theme-btn[data-mode="auto"]::after{content:"A";position:absolute;right:2px;top:1px;font-size:8px;font-weight:700;opacity:.75}
 
 /* 浅色主按钮压深；灰色软按钮用浅灰底配深灰字，底色过深小字发糊 */
 [data-bs-theme="light"] button{background:#3730a3}
