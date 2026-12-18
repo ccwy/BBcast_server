@@ -2,7 +2,9 @@ package com.bbcast.tv
 
 import android.app.Activity
 import android.app.Application
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Bundle
 
 class App : Application() {
@@ -24,6 +26,23 @@ class App : Application() {
             override fun onActivityDestroyed(activity: Activity) {}
         })
         Diag.init(this)
+        // 桌面图标自恢复：MainActivity 组件若被禁用（状态跨覆盖升级保留），
+        // 服务照常跑但桌面图标消失；启动时发现就重新启用（不杀进程）。
+        try {
+            val cn = ComponentName(this, MainActivity::class.java)
+            val state = packageManager.getComponentEnabledSetting(cn)
+            if (state != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT &&
+                state != PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            ) {
+                packageManager.setComponentEnabledSetting(
+                    cn, PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+                Diag.log("[启动] MainActivity 组件曾被禁用（state=$state），已重新启用恢复桌面图标")
+            }
+        } catch (e: Exception) {
+            Diag.log("[启动] 桌面图标自恢复失败：${e.javaClass.simpleName}: ${e.message}")
+        }
         // 各模块初始化互相隔离：单个数据文件损坏不能让整个客户端启动闪退循环
         for ((name, init) in listOf<Pair<String, () -> Unit>>(
             "Auth" to { Auth.init(this) },
