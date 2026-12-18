@@ -1,9 +1,14 @@
 // 定位管理页：地图 + 定位表格 + WS location 消息
-import { initI18n } from '../core/i18n.js';
+import { initI18n, i18nReady } from '../core/i18n.js';
 import { onDeviceChange } from '../core/devices.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket } from '../features/ws.js';
 import { initLocationFeature, onLocationFrame, onLocationShare, resetLocationForDevice } from '../features/map.js';
+
+// iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
+// 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
+(async () => {
+  await i18nReady;
 
 mountNav('location');
 
@@ -22,4 +27,5 @@ onDeviceChange(() => { sock.close(); resetLocationForDevice(); });
 
 initLocationFeature({ send: obj => sock.send(JSON.stringify(obj)) });
 
-await initI18n();
+  await initI18n();
+})();

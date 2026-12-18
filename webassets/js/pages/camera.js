@@ -3,12 +3,17 @@ import { $, fmtTime, fmtSize, fmtSpeed } from '../core/dom.js';
 import { streamDownload, downloadProgressText } from '../core/download.js';
 import { postData, friendlyError, permGranted } from '../core/remote.js';
 import { api } from '../core/auth.js';
-import { initI18n, t, onLangChange } from '../core/i18n.js';
+import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket, onWake } from '../features/ws.js';
 import { openMedia } from '../components/media.js';
 import { devState, onDevicesChange, onDeviceChange, fetchDevices } from '../core/devices.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
+// iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
+// 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
+(async () => {
+  await i18nReady;
 
 
 mountNav('camera');
@@ -664,9 +669,9 @@ window.addEventListener('beforeunload', () => {
   sock.close();
 });
 
-await initI18n();
+  await initI18n();
 updateButtons();
-await fetchDevices();
+  await fetchDevices();
 renderNotice();
 refreshPermTip();
 pollShareState();
@@ -676,7 +681,7 @@ setInterval(pollShareState, 2000);
 // 并立即刷新共享状态同步另一端开停/拍照/录像，不等 2 秒轮询；
 // WS 探活重连由 createSocket 统一处理。
 onWake(() => { renewPreview(); void pollShareState(); });
-await loadMedia();
+  await loadMedia();
 // 已保存媒体实时自动刷新：文件夹有变动时卡片自动更新（5 秒轮询，签名不变不重绘）
 setInterval(async () => {
   if (document.hidden) return;
@@ -692,3 +697,4 @@ setInterval(async () => {
     }
   } catch (_) {}
 }, 5000);
+})();

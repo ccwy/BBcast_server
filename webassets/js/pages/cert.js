@@ -1,10 +1,15 @@
 // 证书页：生成自签（pending 不生效）→ 手动更换热加载并 WSS 下发 → 设备确认状态。
 import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, postFormData, friendlyError } from '../core/remote.js';
-import { initI18n, t, onLangChange } from '../core/i18n.js';
+import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { api } from '../core/auth.js';
 import { onWake } from '../features/ws.js';
+
+// iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
+// 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
+(async () => {
+  await i18nReady;
 
 mountNav('cert');
 
@@ -358,9 +363,10 @@ $('#certDownloadCurrent').onclick = () => downloadCert('current');
 $('#certDownloadPending').onclick = () => downloadCert('pending');
 $('#certRefresh').onclick = load;
 
-await initI18n();
+  await initI18n();
 syncFileNames();
 onLangChange(() => { render(); syncFileNames(); });
 load();
 setInterval(load, 5000);
 onWake(() => { void load(); }); // 唤醒强制刷新状态
+})();

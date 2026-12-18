@@ -4,10 +4,15 @@
 // 开关切换立即 POST /api/notify/settings 下发客户端保存生效，不随发送提交。
 import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
-import { initI18n, t, onLangChange } from '../core/i18n.js';
+import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { onDevicesChange, currentDeviceId, devState, deviceOnline } from '../core/devices.js';
 import { onWake } from '../features/ws.js';
+
+// iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
+// 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
+(async () => {
+  await i18nReady;
 
 mountNav('notify');
 
@@ -380,7 +385,7 @@ onDevicesChange(() => {
   renderDevicePick();
   syncButtons(); loadList(); loadSettings();
 });
-await initI18n();
+  await initI18n();
 renderDevicePick();
 syncButtons();
 loadSettings();
@@ -390,3 +395,4 @@ loadSent();
 // （别的浏览器改的也要跟上；正在切换的开关不覆盖，见 loadSettings）。
 setInterval(() => { if (!document.hidden) { loadList(); loadSent(); loadSettings(); } }, 5000);
 onWake(() => { loadList(); loadSent(); loadSettings(); }); // 唤醒强制刷新状态
+})();

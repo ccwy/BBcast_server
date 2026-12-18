@@ -1,10 +1,15 @@
 // 应用列表页：查看设备已安装应用并远程启动
 import { $, esc } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
-import { initI18n, t, onLangChange } from '../core/i18n.js';
+import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
 import { onWake } from '../features/ws.js';
+
+// iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
+// 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
+(async () => {
+  await i18nReady;
 
 mountNav('apps');
 
@@ -172,8 +177,8 @@ $('#appsRefresh').onclick = load;
 ['input','change'].forEach(ev => $('#appsLimit').addEventListener(ev, load));
 onLangChange(() => render());
 
-await initI18n();
-await load();
+  await initI18n();
+  await load();
 
 /** 应用权限弹窗：声明权限 + 是否已授权 */
 async function showPermissions(it) {
@@ -221,3 +226,4 @@ async function showPermissions(it) {
   document.body.appendChild(mask);
 }
 onWake(() => { void load(); }); // 唤醒强制刷新状态
+})();

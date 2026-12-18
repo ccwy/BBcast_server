@@ -1,6 +1,10 @@
 // 首次使用页：创建管理员（403/409 跳 /login，成功跳 /login）
 import { initI18n, t, toggleLang, authErrorText } from '../core/i18n.js';
 import { mountTheme } from '../core/theme.js';
+
+// iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
+// 登录/初始化先绑定按钮，语言包异步加载，不让点击等语言包。
+(async () => {
 mountTheme();
 
 // 初始化页只会在服务端无账号时出现；会话使用 HttpOnly Cookie，不再涉及 localStorage token。
@@ -12,7 +16,8 @@ const btn = $('#go');
 const langBtn = document.getElementById('langBtn');
 if (langBtn) langBtn.onclick = () => toggleLang();
 
-await initI18n('auth');
+// 静态文案服务端已按语言渲染；语言包异步加载，提交时再等它补动态文案。
+void initI18n('auth');
 
 function setMsg(text, cls) {
   msg.className = 'msg ' + (cls || '');
@@ -20,14 +25,16 @@ function setMsg(text, cls) {
 }
 
 async function submit() {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  await initI18n('auth');
   const username = $('#u').value.trim();
   const p = $('#p').value, p2 = $('#p2').value;
   setMsg('');
-  if (username.length < 3) { setMsg(t('setup_err_user'), 'err'); return; }
-  if (p.length < 8) { setMsg(t('setup_err_pass'), 'err'); return; }
-  if (p !== p2) { setMsg(t('setup_err_match'), 'err'); return; }
+  if (username.length < 3) { setMsg(t('setup_err_user'), 'err'); btn.disabled = false; return; }
+  if (p.length < 8) { setMsg(t('setup_err_pass'), 'err'); btn.disabled = false; return; }
+  if (p !== p2) { setMsg(t('setup_err_match'), 'err'); btn.disabled = false; return; }
 
-  btn.disabled = true;
   setMsg(t('setup_creating'), 'info');
   try {
     const r = await fetch('/api/setup', {
@@ -73,3 +80,4 @@ async function submit() {
 btn.onclick = submit;
 document.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
 $('#u').focus();
+})();

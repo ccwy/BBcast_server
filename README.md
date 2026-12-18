@@ -16,18 +16,18 @@
 | 14 | 全屏通知权限、采集强制整个屏幕 |
 | 15 | 敏感通知读取（验证码原文需 ADB 授权） |
 
-浏览器控制台最低版本（实时画面 H.264 解码 WebCodecs 优先、无 WebCodecs 时 MSE fMP4 回退，且须通过 HTTPS 访问）：
+浏览器控制台（登录与各功能页）最低 iOS / iPadOS / macOS Safari 14。实时画面 H.264 解码要求更高（WebCodecs 优先、无 WebCodecs 时 MSE fMP4 回退，且须通过 HTTPS 访问）：
 
-| 浏览器 | 最低版本 |
+| 浏览器 | 实时画面最低版本 |
 |---|---|
-| iPhone Safari | 16.4（WebCodecs；iPhone 无经典 MSE，ManagedMediaSource 17.1+ 更高，MSE 降不了 iPhone） |
-| iPadOS Safari | 15（MSE 回退；16.4+ 走 WebCodecs） |
-| macOS Safari | 15（MSE 回退；16.4+ 走 WebCodecs） |
+| iPhone Safari | 16.4（WebCodecs；iPhone 无经典 MSE，ManagedMediaSource 17.1+ 更高，MSE 降不了 iPhone；14–16.3 可登录用控制台、实时画面不可用） |
+| iPadOS Safari | 14（MSE 回退；16.4+ 走 WebCodecs） |
+| macOS Safari | 14（MSE 回退；16.4+ 走 WebCodecs） |
 | Chrome / Edge | 94 |
 | Firefox（桌面） | 130 |
 | Firefox Android | MSE 回退可用（无 WebCodecs，延迟高于 WebCodecs 路径） |
 
-低于上述版本时控制台可能无法登录或实时画面无法播放。iOS 上的其他浏览器均为 WebKit 内核，同样受 iOS Safari 版本限制。MSE 回退延迟高于 WebCodecs，仅在无 WebCodecs 时启用。
+iOS 上的其他浏览器均为 WebKit 内核，同样受 iOS Safari 版本限制。MSE 回退延迟高于 WebCodecs，仅在无 WebCodecs 时启用。
 
 ## 功能简介
 

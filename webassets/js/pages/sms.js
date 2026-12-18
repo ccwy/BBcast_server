@@ -2,10 +2,15 @@
 import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
 import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
-import { initI18n, t, onLangChange } from '../core/i18n.js';
+import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 import { onWake } from '../features/ws.js';
+
+// iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
+// 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
+(async () => {
+  await i18nReady;
 
 
 mountNav('sms');
@@ -196,9 +201,9 @@ $('#smsBatchDel').onclick = async () => {
 $('#smsSendBtn').onclick = () => showSendModal('');
 onLangChange(() => render());
 
-await initI18n();
+  await initI18n();
 syncButtons(); refreshPerm();
-await load();
+  await load();
 
 /** 查看短信全文模态框 */
 function showViewModal(it) {
@@ -238,3 +243,4 @@ function showViewModal(it) {
   document.body.appendChild(mask);
 }
 onWake(() => { void load(); }); // 唤醒强制刷新状态
+})();

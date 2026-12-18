@@ -1,8 +1,13 @@
 import { $, esc, fmtDateTime } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
-import { initI18n, t, onLangChange } from '../core/i18n.js';
+import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { onWake } from '../features/ws.js';
+
+// iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
+// 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
+(async () => {
+  await i18nReady;
 mountNav('serveraddr');
 let data=null; const drafts={}; let globalBusy=false;
 // 地址输入框显隐乐观更新：拨动开关立即反映，不等客户端实际上报；失败回滚，30 秒未追上以实际上报为准。
@@ -76,5 +81,6 @@ async function globalAddrInput(shown){
 }
 $('#addrGlobalShow').onclick=()=>globalAddrInput(true);
 $('#addrGlobalHide').onclick=()=>globalAddrInput(false);
-await initI18n(); onLangChange(render); await load(); setInterval(()=>{if(!document.activeElement?.matches('#addrDevices input,#addrGlobal'))load();},5000);
+  await initI18n(); onLangChange(render); await load(); setInterval(()=>{if(!document.activeElement?.matches('#addrDevices input,#addrGlobal'))load();},5000);
 onWake(() => { if (!document.activeElement?.matches('#addrDevices input,#addrGlobal')) void load(); }); // 唤醒强制刷新，正在编辑不覆盖
+})();

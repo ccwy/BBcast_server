@@ -3,12 +3,17 @@ import { $, esc, fmtSize, fmtDateTime, fmtSpeed, fmtDuration, createSpeedTracker
 import { api } from '../core/auth.js';
 import { onDeviceChange, onDevicesChange, deviceOnline, deviceNoticeKey, devState, currentDeviceId } from '../core/devices.js';
 import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
-import { initI18n, t, onLangChange } from '../core/i18n.js';
+import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia, mediaKind } from '../components/media.js';
 import { createDownloadSink } from '../core/download.js';
 import { onWake } from '../features/ws.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
+// iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
+// 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
+(async () => {
+  await i18nReady;
 
 
 // 分片上传：每片 2MB，整体文件大小不设上限；服务端逐片转发给设备追加写入
@@ -997,11 +1002,12 @@ onDevicesChange(() => {
   refreshPermTip();
 });
 onDeviceChange(() => { permDenied = false; permKnown = false; clipboard = null; syncPermButtons(); refreshPermTip(); load(''); });
-await initI18n();
+  await initI18n();
 syncPermButtons();
 refreshPermTip();
 setInterval(refreshPermTip, 5000);
 pollShareTransfers();
 setInterval(pollShareTransfers, 2000);
 onWake(() => { void pollShareTransfers(); void refreshPermTip(); void load(cur); }); // 唤醒强制刷新传输/权限/当前目录
-await load('');
+  await load('');
+})();

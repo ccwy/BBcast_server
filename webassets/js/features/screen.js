@@ -75,6 +75,7 @@ function measureStage() {
   if (availW > 0) {
     const w = Math.max(1, Math.min(availW, availH * stageRatio));
     stage.style.setProperty('--live-w', Math.floor(w) + 'px');
+    stage.style.setProperty('--live-h', Math.floor(w / stageRatio) + 'px');
   }
   stage.style.setProperty('--live-ratio', String(stageRatio));
 }

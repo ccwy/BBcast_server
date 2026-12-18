@@ -1,7 +1,7 @@
 // 设备列表状态、轮询、切换、顶部状态与设备下拉
 import { api } from './auth.js';
 import { $ } from './dom.js';
-import { t, onLangChange } from './i18n.js';
+import { t, onLangChange, i18nReady } from './i18n.js';
 import { onWake } from '../features/ws.js';
 
 // 设备选择同时存服务端会话和 localStorage：
@@ -49,6 +49,8 @@ export async function fetchDevices() {
   if (devState.loading) return;
   devState.loading = true;
   try {
+    // 模块在语言包就绪前就已注册唤醒回调；等文案就绪再渲染，避免原始键残留。
+    await i18nReady;
     const r = await api('/api/devices');
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const data = await r.json();

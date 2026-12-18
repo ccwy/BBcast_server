@@ -1,12 +1,17 @@
 // 设备管理页：设备表格、重命名/删除/切换控制、添加设备信息
 import { $, esc, fmtDateTime, fmtSpeed } from '../core/dom.js';
 import { api } from '../core/auth.js';
-import { t, initI18n, onLangChange } from '../core/i18n.js';
+import { t, initI18n, onLangChange, i18nReady } from '../core/i18n.js';
 import { getDevices, devState, fetchDevices, selectDevice, onDevicesChange } from '../core/devices.js';
 import { mountNav } from '../components/nav.js';
 import { friendlyError } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 import { onWake } from '../features/ws.js';
+
+// iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
+// 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
+(async () => {
+  await i18nReady;
 
 
 mountNav('devices');
@@ -174,7 +179,7 @@ async function setAutoStart(input) {
 function openUpgradeDialog(deviceName, apks, cur, appVer) {
   return new Promise(resolve => {
     const overlay = document.createElement('div');
-    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
+    overlay.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
     const box = document.createElement('div');
     box.style.cssText = 'background:var(--bb-surface);border:1px solid var(--bb-border);border-radius:12px;max-width:460px;width:92%;padding:18px 20px;color:var(--bb-text);box-shadow:0 12px 40px var(--bb-shadow)';
     let opts = '';
@@ -251,7 +256,7 @@ async function globalUpgrade() {
   } catch (_) { /* 没有升级包时下面会提示 */ }
   if (!apks.length) { alert(t('upgrade_unknown_apk')); return; }
   const overlay = document.createElement('div');
-  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
+  overlay.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
   const box = document.createElement('div');
   box.style.cssText = 'background:var(--bb-surface);border:1px solid var(--bb-border);border-radius:12px;max-width:560px;width:94%;max-height:88vh;overflow:auto;padding:18px 20px;color:var(--bb-text);box-shadow:0 12px 40px var(--bb-shadow)';
   let opts = '';
@@ -359,7 +364,7 @@ function openWatchdogDialog(id) {
     current[k] = initial[k];
   }
   const overlay = document.createElement('div');
-  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
+  overlay.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
   const box = document.createElement('div');
   box.style.cssText = 'background:var(--bb-surface);border:1px solid var(--bb-border);border-radius:12px;max-width:480px;width:92%;max-height:88vh;overflow:auto;padding:18px 20px;color:var(--bb-text);box-shadow:0 12px 40px var(--bb-shadow)';
   const rows = WD_KEYS.map(([k, label, hint]) =>
@@ -789,10 +794,11 @@ $('#devBatchDel').onclick = async () => {
 onLangChange(renderTable);
 renderTable();
 
-await initI18n();
-await loadClientUpdateMeta();
-await resumeClientDownloadIfAny();
+  await initI18n();
+  await loadClientUpdateMeta();
+  await resumeClientDownloadIfAny();
 // 标签页冻结回前台：未在跟踪时立即查 share/state 接管冻结期间
 // 另一浏览器发起的客户端下载；已在跟踪的轮询定时器解冻后自续。
 onWake(() => { if (!clientApkJobId) void resumeClientDownloadIfAny(); });
 setInterval(() => { if (!document.hidden && !clientApkJobId && !clientDownloadStarting && !clientDownloadResumeBusy) void resumeClientDownloadIfAny(true); }, 2000);
+})();

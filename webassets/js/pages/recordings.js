@@ -4,12 +4,17 @@ import { $, fmtSpeed, createSpeedTracker } from '../core/dom.js';
 import { downloadProgressText } from '../core/download.js';
 import { api } from '../core/auth.js';
 import { currentDeviceId, onDevicesChange, onDeviceChange, devState, fetchDevices, deviceNoticeKey } from '../core/devices.js';
-import { initI18n, t, onLangChange } from '../core/i18n.js';
+import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket, onWake } from '../features/ws.js';
 import { createAacDecoder } from '../features/aac.js';
 import { friendlyError, permGranted } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+
+// iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
+// 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
+(async () => {
+  await i18nReady;
 
 
 mountNav('recordings');
@@ -1305,3 +1310,4 @@ async function main() {
 }
 
 main();
+})();

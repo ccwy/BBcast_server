@@ -67,10 +67,15 @@ function load(l, s) {
   const key = fileOf(l, s);
   if (!loadPromises[key]) {
     loadPromises[key] = (async () => {
+      // AbortSignal.timeout 是 Safari 16+；iOS 14 用 AbortController 手动超时，
+      // 语言包请求挂住时页面也不能一直等（尤其登录按钮）。
+      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), 5000) : null;
       try {
-        const opt = AbortSignal.timeout ? { signal: AbortSignal.timeout(5000) } : {};
+        const opt = ctl ? { signal: ctl.signal } : {};
         dict[key] = await (await fetch('/web/i18n/' + key + '.json', opt)).json();
       } catch (_) { dict[key] = {}; }
+      finally { if (timer) clearTimeout(timer); }
     })();
   }
   return loadPromises[key];
@@ -118,7 +123,8 @@ export async function initI18n(s = 'console') {
   applyI18n();
 }
 
-// 顶层等待语言包就绪再让页面模块执行：此前 mountNav 立即拉设备列表，
-// 设备接口比语言包先回时 onDevicesChange 回调里的 t('err_no_device') 等
-// 动态文案会写成原始键，且定位/安装/录音页没有重绘监听，键名一直残留。
-await Promise.all([load('zh', scope), load(lang, scope)]);
+// 语言包就绪 Promise：页面主体在 async 函数里先 await 它再执行，避免
+// mountNav 立即拉设备列表、设备接口比语言包先回时动态文案写成原始键。
+// 不能用顶层 await 等待：iOS 14 / Safari 14 不支持，整个模块会解析失败，
+// 登录页按钮因此无响应。登录/初始化页不等待它，先绑按钮再异步加载文案。
+export const i18nReady = Promise.all([load('zh', scope), load(lang, scope)]);

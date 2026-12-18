@@ -1,6 +1,6 @@
 // 实时画面页：WebSocket 消息路由 + 画面开关/帧率 + 各功能模块装配
 import { $, fmtSpeed } from '../core/dom.js';
-import { t, initI18n, onLangChange } from '../core/i18n.js';
+import { t, initI18n, onLangChange, i18nReady } from '../core/i18n.js';
 import { currentDeviceId, onDeviceChange, onDevicesChange, getDevices, renderStatus, deviceNoticeKey } from '../core/devices.js';
 import { api, logout } from '../core/auth.js';
 import { friendlyError } from '../core/remote.js';
@@ -14,6 +14,11 @@ import { setupKeys } from '../features/keys.js';
 import { setupAudio, resetAudioLocal, isAudioOn, audioOnSince, audioLeftShare, noteSharedAudioGen, adoptSharedAudio, renewSharedAudio, applySharedAudioSource, onAudioBinary, onAudioRtc } from '../features/audio.js';
 import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/volume.js';
 import { applyState, resetDiag, permOk, diagEvent } from '../features/diag.js';
+
+// iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
+// 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
+(async () => {
+  await i18nReady;
 
 const state = {
   livePlaying: false, liveFps: 24, liveFrames: 0, liveShown: 0, liveBytes: 0, online: false,
@@ -35,7 +40,7 @@ let playingDeviceId = '';
 // 多浏览器共享：本 live 页实例 ID，启停/续租带它登记观看者租约（服务端 TTL 45 秒）；
 // 任一浏览器主动点停止=真停、全部浏览器同步停；切设备/关页只是本地停，不发
 // stop 误停别人，唯一观看者时靠租约过期/服务端兜底停采集。
-const viewerId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 64);
+const viewerId = ((typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 64);
 window.__bbcastViewerId = viewerId;
 let sharedLiveBrowsers = 1; // 同设备 live 页数（capture_share 广播），>1 强制 WS 分发
 let userLeftShare = false;  // 本页主动停止后不再自动接管同一路采集，直到全停广播清位（不挡同步停）
@@ -1208,7 +1213,7 @@ function bindSideHeights() {
   syncSideHeights();
 }
 
-await initI18n();
+  await initI18n();
 syncFsUi();
 mountNav('live');
 // 退出登录不是主动点停止：不发 stop 真停其他浏览器的采集，靠租约过期兜底。
@@ -1388,3 +1393,4 @@ for (const [id, action, key] of [['liveReboot','reboot','live_reboot'],['liveShu
     catch (e) { alert(t('live_power_fail', t(key), friendlyError(e))); }
   };
 }
+})();
