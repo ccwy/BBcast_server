@@ -619,7 +619,6 @@
   "cert_hint": "生成/上传后不生效，点击更换才替换服务端证书并经 WSS 下发在线设备；离线已入网设备上线自动换证，未入网旧客户端需用新证书重新打包。证书/私钥任意后缀（cer/crt/pem/key/der），按内容识别。",
   "cert_devices": "设备换证状态",
   "cert_device": "设备",
-  "cert_online": "在线",
   "cert_rotated": "已换证",
   "cert_pick": "证书导入",
   "cert_pick_shown": "隐藏",

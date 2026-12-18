@@ -87,7 +87,7 @@ function render() {
     const tr = document.createElement('tr');
     tr.innerHTML =
       '<td class="text-break">' + esc(d.name || d.id) + '</td>' +
-      '<td>' + esc(d.online ? t('cert_yes') : t('cert_no')) + '</td>' +
+      '<td>' + (d.online ? '<span class="badge text-bg-success">' + t('status_online') + '</span>' : '<span class="badge text-bg-secondary">' + t('status_offline') + '</span>') + '</td>' +
       '<td>' + esc(d.rotated ? t('cert_yes') : t('cert_no')) + '</td>';
     // 证书导入显隐：乐观值优先（点击立即生效），否则按客户端实际状态（导入后临时隐藏为隐藏态）
     const td = document.createElement('td');

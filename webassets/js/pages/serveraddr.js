@@ -16,7 +16,7 @@ function render(){
   if(!devs.length){tb.innerHTML='<tr><td colspan="5" class="text-secondary">'+esc(t('empty'))+'</td></tr>';}
   devs.forEach(d=>{
     const tr=document.createElement('tr');
-    tr.innerHTML='<td class="text-break">'+esc(d.name||d.id)+'</td><td>'+esc(d.online?t('cert_yes'):t('cert_no'))+'</td><td class="text-break">'+esc(d.serverAddr||'-')+'</td>';
+    tr.innerHTML='<td class="text-break">'+esc(d.name||d.id)+'</td><td>'+(d.online ? '<span class="badge text-bg-success">' + t('status_online') + '</span>' : '<span class="badge text-bg-secondary">' + t('status_offline') + '</span>')+'</td><td class="text-break">'+esc(d.serverAddr||'-')+'</td>';
     const td1=document.createElement('td');
     // 乐观值优先（点击立即生效），否则按客户端实际显隐：确认保存临时隐藏时实际隐藏，点击再次开启
     const opt=addrOptimistic.get(d.id);

@@ -619,7 +619,6 @@
   "cert_hint": "Generation/upload does not take effect. Rotate replaces the server certificate and pushes it over WSS; enrolled offline devices rotate on next connect, unenrolled old clients need repackaging with the new certificate. Any file extension (cer/crt/pem/key/der) works; content is detected.",
   "cert_devices": "Device rotation status",
   "cert_device": "Device",
-  "cert_online": "Online",
   "cert_rotated": "Rotated",
   "cert_pick": "Cert Picker",
   "cert_pick_shown": "Hide",
