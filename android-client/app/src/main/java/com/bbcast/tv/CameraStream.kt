@@ -1,7 +1,6 @@
 package com.bbcast.tv
 
 import android.content.Context
-import android.os.SystemClock
 
 /**
  * 相机门面：优先 Camera2（Android 6+ 原生适配多摄/外接摄像头/新隐私模型），
@@ -12,8 +11,6 @@ object CameraStream {
     private enum class Engine { NONE, CAMERA2, CAMERA1 }
 
     @Volatile private var engine = Engine.NONE
-    /** Camera2 失败后 10 分钟内直接走 Camera1，避免每次预览都先等 Camera2 超时 */
-    @Volatile private var camera2BrokenUntil = 0L
 
     fun isStreaming(): Boolean = when (engine) {
         Engine.CAMERA2 -> Camera2Stream.isStreaming()
@@ -36,20 +33,25 @@ object CameraStream {
         // 日常 onStartCommand 则不反复重试刷报错。
         AgentService.refreshForegroundTypes(ctx, forceRetry = true)
         if (isRecording()) throw IllegalStateException("正在录像，请先停止录像")
-        val now = SystemClock.elapsedRealtime()
-        if (now >= camera2BrokenUntil) {
-            try {
-                if (engine == Engine.CAMERA1) Camera1Stream.stopPreview()
-                val ok = Camera2Stream.startPreview(ctx, c, fps, facing)
-                engine = Engine.CAMERA2
-                return ok
-            } catch (e: Exception) {
-                Diag.log("[相机] Camera2 失败，回退 Camera1 兜底：${e.message}")
-                camera2BrokenUntil = SystemClock.elapsedRealtime() + 10 * 60_000L
-                try { Camera2Stream.stopPreview() } catch (_: Exception) {}
+        // 已在预览中不切引擎（切朝向由当前引擎内部处理），避免无谓重开相机
+        if (isStreaming()) {
+            return when (engine) {
+                Engine.CAMERA2 -> Camera2Stream.startPreview(ctx, c, fps, facing)
+                Engine.CAMERA1 -> Camera1Stream.startPreview(ctx, c, fps, facing)
+                Engine.NONE -> false
             }
-        } else {
-            Diag.log("[相机] Camera2 近期失败过，直接用 Camera1 兜底")
+        }
+        // 每次新开预览都优先 Camera2：旧逻辑一次失败锁 Camera1 十分钟，
+        // 合成判定误杀/宿主弹窗未点等偶发失败会把后续预览全拖进
+        // Camera1 慢路径且录像后更易无帧。Camera1 只做本次兜底。
+        try {
+            if (engine == Engine.CAMERA1) Camera1Stream.stopPreview()
+            val ok = Camera2Stream.startPreview(ctx, c, fps, facing)
+            engine = Engine.CAMERA2
+            return ok
+        } catch (e: Exception) {
+            Diag.log("[相机] Camera2 失败，回退 Camera1 兜底：${e.message}")
+            try { Camera2Stream.stopPreview() } catch (_: Exception) {}
         }
         val ok = Camera1Stream.startPreview(ctx, c, fps, facing)
         engine = Engine.CAMERA1

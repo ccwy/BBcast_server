@@ -19,6 +19,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 相机预览与录像（Camera1 兜底实现：Camera2 打开失败的老设备/LEGACY HAL 使用）。
@@ -42,6 +43,8 @@ object Camera1Stream {
     @Volatile private var recordFile: File? = null
     /** 预览回调需要相机有输出目标；部分设备盒子没有 SurfaceView 时完全不回调帧 */
     private var previewTexture: SurfaceTexture? = null
+    /** MediaRecorder 预览 Surface 包装，录像结束必须释放，不能只释放底层纹理 */
+    private var recordSurface: android.view.Surface? = null
     @Volatile private var framesSent = 0L
     @Volatile private var frameErrors = 0L
     @Volatile private var cameraId = -1
@@ -104,26 +107,28 @@ object Camera1Stream {
                 val w = actual.previewSize?.width ?: size.first
                 val h = actual.previewSize?.height ?: size.second
                 val fmt = actual.previewFormat
-                // 优先挂 dummy SurfaceTexture 出帧（这是多数设备/模拟器能真正出帧的路径）；失败再回退无预览目标
-                if (attempt == 1) {
-                    try {
-                        tex = SurfaceTexture(0)
-                        tex.setDefaultBufferSize(w, h)
-                        cam.setPreviewTexture(tex)
-                    } catch (e: Exception) {
-                        Diag.log("[相机] 设置预览纹理失败（继续尝试回调）：${e.message}")
-                    }
+                // 每轮都必须挂 dummy SurfaceTexture：Camera1 无预览目标时预览根本不启动、
+                // 回调永不来（旧逻辑第二轮故意不挂，录像后第一轮慢出帧时第二轮必失败）。
+                // 新纹理挂上后立即释放旧纹理，避免录像遗留纹理与新纹理同名冲突。
+                tex = SurfaceTexture(0)
+                tex.setDefaultBufferSize(w, h)
+                cam.setPreviewTexture(tex)
+                if (previewTexture !== tex) {
+                    try { previewTexture?.release() } catch (_: Exception) {}
+                    previewTexture = tex
                 }
                 val bits = try { ImageFormat.getBitsPerPixel(fmt) } catch (_: Exception) { 12 }
-                val buffer = ByteArray(w * h * bits / 8)
-                cam.addCallbackBuffer(buffer)
+                // 多备回调缓冲：单缓冲时 HAL/编码稍有抖动就丢帧，首帧校验也更容易饿死
+                repeat(3) { cam.addCallbackBuffer(ByteArray(w * h * bits / 8)) }
                 framesSent = 0
                 frameErrors = 0
                 lastSent = 0L
                 val firstFrame = CountDownLatch(1)
+                val callbackFrames = AtomicInteger(0)
+                val zeroFrames = AtomicInteger(0)
                 var zeroLogged = false
-                // 合成空帧校验（与 Camera2 LEGACY 同签名）：Y 均≈128、全范围、
-                // 内容哈希恒定超 800ms = HAL 没真调用相机，不得假报预览成功。
+                // 合成空帧校验（与 Camera2 同口径防误杀）：Y 均 127..129、全范围、
+                // 全帧哈希逐字节恒定满 2.5 秒才判合成，静态真帧不得误杀。
                 var suspectHash = 0L
                 var suspectSince = 0L
                 var suspectFrames = 0
@@ -131,6 +136,7 @@ object Camera1Stream {
                 cam.setPreviewCallbackWithBuffer { data, cam2 ->
                     try {
                         if (data != null) {
+                            callbackFrames.incrementAndGet()
                             val nowElapsed = SystemClock.elapsedRealtime()
                             if (firstFrame.count > 0L) {
                                 var nonZero = false
@@ -138,26 +144,29 @@ object Camera1Stream {
                                     if (b.toInt() != 0) { nonZero = true; break }
                                 }
                                 if (nonZero) {
-                                    val (hash, yMean, yMin, yMax) = sampledHashAndStats(data, w, h)
-                                    if (suspectFrames == 0 && yMean in 126..130 && yMin <= 8 && yMax >= 240) {
+                                    val (hash, yMean, yMin, yMax) = fullHashAndStats(data, w, h)
+                                    if (suspectFrames == 0 && yMean in 127..129 && yMin <= 8 && yMax >= 240) {
                                         suspectHash = hash
                                         suspectSince = nowElapsed
                                         suspectFrames = 1
                                         Diag.log("[相机] 首帧呈合成签名 Y均值=$yMean Y范围=$yMin..$yMax，校验后续帧内容是否变化")
                                     } else if (suspectFrames > 0 && hash == suspectHash) {
                                         suspectFrames++
-                                        if (suspectFrames >= 8 && nowElapsed - suspectSince >= 800) {
+                                        if (suspectFrames >= 30 && nowElapsed - suspectSince >= 2500) {
                                             synthetic = true
-                                            Diag.log("[相机] 合成空帧确认：$suspectFrames 帧内容哈希不变 Y均值=$yMean")
+                                            Diag.log("[相机] 合成空帧确认：$suspectFrames 帧全帧哈希不变 Y均值=$yMean")
                                             firstFrame.countDown()
                                         }
                                     } else {
                                         lastFrameAt = nowElapsed
                                         firstFrame.countDown()
                                     }
-                                } else if (!zeroLogged) {
-                                    zeroLogged = true
-                                    Diag.log("[相机] 首帧数据全为 0（预览格式/目标异常），本轮回调不计为成功")
+                                } else {
+                                    zeroFrames.incrementAndGet()
+                                    if (!zeroLogged) {
+                                        zeroLogged = true
+                                        Diag.log("[相机] 首帧数据全为 0（预览格式/目标异常），本轮回调不计为成功")
+                                    }
                                 }
                             } else {
                                 lastFrameAt = nowElapsed
@@ -199,15 +208,19 @@ object Camera1Stream {
                     try { cam2.addCallbackBuffer(data) } catch (_: Exception) {}
                 }
                 cam.startPreview()
-                // 只启动不校验会出现“日志已开启、页面全黑/绿屏”：必须等到真实（非全 0）首帧才判定成功
-                if (!firstFrame.await(4, TimeUnit.SECONDS)) {
-                    throw IllegalStateException("相机已打开但 4 秒内没有有效画面（格式 ${fmtName(fmt)} ${w}x${h}）")
+                // 只启动不校验会出现“日志已开启、页面全黑/绿屏”：必须等到真实（非全 0）首帧才判定成功。
+                // 等 8 秒：模拟器重开相机要等宿主弹窗点允许、录像后 HAL 重初始化也慢，
+                // 旧 4 秒常在用户点完允许/首帧到达前就释放相机判失败。
+                if (!firstFrame.await(8, TimeUnit.SECONDS)) {
+                    throw IllegalStateException(
+                        "相机已打开但 8 秒内没有有效画面（格式 ${fmtName(fmt)} ${w}x${h}，" +
+                            "回调帧=${callbackFrames.get()} 全0帧=${zeroFrames.get()} 合成嫌疑帧=$suspectFrames）"
+                    )
                 }
                 if (synthetic) {
                     throw IllegalStateException("HAL 返回合成空帧（Y 均值恒 128、内容不变，未真调用相机）")
                 }
                 camera = cam
-                if (tex != null) previewTexture = tex
                 client = c
                 streaming = true
                 targetFps = wantedFps
@@ -221,6 +234,7 @@ object Camera1Stream {
                 try { cam.release() } catch (_: Exception) {}
                 if (camera === cam) camera = null
                 try { tex?.release() } catch (_: Exception) {}
+                if (previewTexture === tex) previewTexture = null
                 if (attempt < 2) SystemClock.sleep(800)
             }
         }
@@ -285,11 +299,21 @@ object Camera1Stream {
             try { cam.release() } catch (_: Exception) {}
             Diag.log("[相机] 预览已关闭")
         }
-        try { previewTexture?.release() } catch (_: Exception) {}
-        previewTexture = null
+        releaseRecordSurface()
+        releasePreviewTexture()
     }
 
     fun clearFrameCache() { latestFrame = null }
+
+    private fun releaseRecordSurface() {
+        try { recordSurface?.release() } catch (_: Exception) {}
+        recordSurface = null
+    }
+
+    private fun releasePreviewTexture() {
+        try { previewTexture?.release() } catch (_: Exception) {}
+        previewTexture = null
+    }
 
     /**
      * 开始录像：必须先开启预览（录像期间保持预览帧回传，网页能看到画面）。
@@ -344,7 +368,11 @@ object Camera1Stream {
                     try { cam.lock() } catch (_: Exception) {}
                     try { cam.release() } catch (_: Exception) {}
                     if (camera === cam) camera = null
+                    releaseRecordSurface()
+                    releasePreviewTexture()
                     streaming = false
+                    lastFrameAt = 0L
+                    latestFrame = null
                     SystemClock.sleep(350)
                 }
             }
@@ -358,9 +386,15 @@ object Camera1Stream {
     ) {
         cam.unlock()
         rec.setCamera(cam)
-        // 给录像器一个预览目标（复用预览纹理），部分机型没有预览目标 prepare 会失败
+        // 给录像器一个预览目标（复用预览纹理），部分机型没有预览目标 prepare 会失败。
+        // Surface 包装必须留存并在录像结束释放，遗留包装会占住纹理生产者端，
+        // 录像后重开预览时 HAL 拿不到新帧。
         try {
-            previewTexture?.let { rec.setPreviewDisplay(android.view.Surface(it)) }
+            previewTexture?.let {
+                val surface = android.view.Surface(it)
+                recordSurface = surface
+                rec.setPreviewDisplay(surface)
+            }
         } catch (_: Exception) {
         }
         if (useAudio) rec.setAudioSource(MediaRecorder.AudioSource.MIC)
@@ -389,40 +423,51 @@ object Camera1Stream {
         recorder = null
         recordCamera = null
         recordFile = null
+        val wasStreaming = streaming
         var stopOk = true
         try { rec.stop() } catch (e: Exception) { stopOk = false } finally {
             try { rec.reset() } catch (_: Exception) {}
             try { rec.release() } catch (_: Exception) {}
         }
+        releaseRecordSurface()
+        // 不释放相机：lock 收回后复用同一实例恢复预览。旧逻辑 release 后重开，
+        // 模拟器每次重开都要重新向宿主申请摄像头、HAL 重初始化慢且常无回调帧，
+        // 录像后恢复预览因此必失败；复用失败时 startPreview 第二轮仍会释放重开。
         if (cam != null) {
             try { cam.lock() } catch (_: Exception) {}
-            try { cam.release() } catch (_: Exception) {}
-            if (camera === cam) camera = null
-            SystemClock.sleep(350) // 释放后稍等，给相机 HAL 释放时间，避免紧接着重开失败
+            try { cam.setPreviewCallbackWithBuffer(null) } catch (_: Exception) {}
+            try { cam.stopPreview() } catch (_: Exception) {}
+            camera = cam
         }
-        if (file == null || !file.isFile || file.length() <= 0) {
-            throw IllegalStateException("录像失败：没有生成视频文件")
-        }
-        if (!stopOk) {
-            file.delete()
-            throw IllegalStateException("录像时间过短或录制异常")
-        }
+        streaming = false
+        lastFrameAt = 0L
+        latestFrame = null
         try {
+            if (file == null || !file.isFile || file.length() <= 0) {
+                throw IllegalStateException("录像失败：没有生成视频文件")
+            }
+            if (!stopOk) {
+                throw IllegalStateException("录像时间过短或录制异常")
+            }
             val meta = MediaUploader.uploadFile(c, file, file.name, "video", "camera", "mp4", lease)
             Diag.log("[相机] 录像已上传 ${file.length() / 1024}KB")
-            // 录像前是预览状态：停止后自动恢复预览，网页画面不中断
-            if (streaming && client != null) {
-                streaming = false
+            return meta
+        } finally {
+            file?.delete()
+            // 录像前是预览状态：停止后自动恢复预览，网页画面不中断。
+            // 上传失败也恢复，不能让预览僵死在 streaming=false 又占着相机。
+            if (wasStreaming && client != null) {
                 try {
                     startPreview(ctx, client!!, targetFps, facing)
                     Diag.log("[相机] 录像后已恢复预览")
                 } catch (e: Exception) {
                     Diag.log("[相机] 录像后恢复预览失败：${describe(e)}")
                 }
+            } else if (cam != null && camera === cam) {
+                try { cam.release() } catch (_: Exception) {}
+                camera = null
+                releasePreviewTexture()
             }
-            return meta
-        } finally {
-            file.delete()
         }
     }
 
@@ -467,7 +512,13 @@ object Camera1Stream {
                 tex = SurfaceTexture(0)
                 tex.setDefaultBufferSize(size.first, size.second)
                 cam.setPreviewTexture(tex)
+                if (previewTexture !== tex) {
+                    try { previewTexture?.release() } catch (_: Exception) {}
+                    previewTexture = tex
+                }
             } catch (_: Exception) {
+                try { tex?.release() } catch (_: Exception) {}
+                tex = previewTexture
             }
             cam.startPreview()
             val latch = CountDownLatch(1)
@@ -598,27 +649,25 @@ object Camera1Stream {
         return Pair(best.width, best.height)
     }
 
-    /** Y 平面（NV21/YV12 均在帧首 w*h）抽样哈希 + Y 均值/最小/最大，合成空帧校验用。 */
-    private fun sampledHashAndStats(data: ByteArray, w: Int, h: Int): LongArray {
+    /**
+     * Y 平面（NV21/YV12 均在帧首 w*h）全帧哈希 + 抽样均值/最小/最大。
+     * 全帧哈希防静态真帧抽样点全同被误杀，口径与 Camera2 一致。
+     */
+    private fun fullHashAndStats(data: ByteArray, w: Int, h: Int): LongArray {
         var hash = -3750763034362895579L // FNV-1a 64 offset basis
         var min = 255; var max = 0; var sum = 0L; var n = 0
         val stepX = maxOf(1, w / 32)
         val stepY = maxOf(1, h / 24)
-        var row = 0
-        while (row < h) {
-            var col = 0
-            while (col < w) {
-                val idx = row * w + col
-                if (idx < data.size) {
-                    val v = data[idx].toInt() and 0xFF
-                    hash = (hash xor v.toLong()) * 1099511628211L
-                    if (v < min) min = v
-                    if (v > max) max = v
-                    sum += v; n++
-                }
-                col += stepX
+        val ySize = minOf(w * h, data.size)
+        for (idx in 0 until ySize) {
+            val v = data[idx].toInt() and 0xFF
+            hash = (hash xor v.toLong()) * 1099511628211L
+            val row = idx / w; val col = idx % w
+            if (row % stepY == 0 && col % stepX == 0) {
+                if (v < min) min = v
+                if (v > max) max = v
+                sum += v; n++
             }
-            row += stepY
         }
         return longArrayOf(hash, if (n > 0) sum / n else -1, min.toLong(), max.toLong())
     }

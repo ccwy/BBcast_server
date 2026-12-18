@@ -67,10 +67,12 @@ object Camera2Stream {
     @Volatile private var firstFrameTimestamp = 0L
     // LEGACY HAL 合成空帧（安卓 9 模拟器实测）：重开后不真调用宿主相机，
     // 喂时间戳正常推进的合成帧，Y 均值恒 128、Y 范围 0..247、每帧内容
-    // 逐字节相同（JPEG 字节数恒定）。时间戳新鲜度查不出，只能查内容：
-    // LEGACY 且首帧呈合成签名（Y 均≈128 且全范围）时，要求后续帧内容
-    // 哈希出现变化才算真出帧；恒定超过 800ms 判合成帧，抛错由门面
-    // 回退 Camera1 原生路径（LEGACY 本就是 Camera1 HAL 包装层）。
+    // 逐字节相同（JPEG 字节数恒定）。时间戳新鲜度查不出，只能查内容。
+    // 但判定必须防误杀真帧（实测 Y 均=130 的真实静态画面被旧签名
+    // 126..130+抽样哈希恒定 800ms 误判）：签名收紧到 Y 均 127..129，
+    // 哈希改全帧 Y 平面（静态真帧抽样点可全同、全帧噪声必不同），
+    // 且全帧逐字节恒定满 2.5 秒才判合成——宿主弹窗点允许后相机
+    // 预热期重复帧也给足时间转成真帧。优先保 Camera2，不轻易回退。
     @Volatile private var legacyCamera = false
     @Volatile private var syntheticSuspect = false
     @Volatile private var syntheticDetected = false
@@ -181,8 +183,9 @@ object Camera2Stream {
             device = openDevice(manager, id)
             session = createSession(device!!, listOf(r.surface))
             startRepeating(listOf(r.surface))
-            if (!firstFrame.await(5, TimeUnit.SECONDS)) {
-                throw IllegalStateException("Camera2 已打开但 5 秒内没有有效画面（${previewW}x${previewH}）")
+            // 等 8 秒：模拟器要等宿主弹窗点允许 + 相机预热，合成校验窗口 2.5 秒也在内
+            if (!firstFrame.await(8, TimeUnit.SECONDS)) {
+                throw IllegalStateException("Camera2 已打开但 8 秒内没有有效画面（${previewW}x${previewH}）")
             }
             if (syntheticDetected) {
                 throw IllegalStateException("LEGACY HAL 返回合成空帧（Y 均值恒 128、内容不变，未真调用相机）")
@@ -221,13 +224,13 @@ object Camera2Stream {
                 y.get(probe)
                 for (b in probe) if (b.toInt() != 0) { nonZero = true; break }
                 if (nonZero) {
-                    // LEGACY 合成空帧内容校验：签名命中后内容哈希必须变化，
-                    // 恒定超 800ms 判合成帧唤醒等待方抛错回退 Camera1。
+                    // LEGACY 合成空帧内容校验：签名命中后全帧哈希必须变化，
+                    // 逐字节恒定满 2.5 秒才判合成帧，避免误杀静态真帧/预热重复帧。
                     var contentOk = true
                     if (legacyCamera) {
-                        val (hash, yMean, yMin, yMax) = sampledHashAndStats(image)
+                        val (hash, yMean, yMin, yMax) = fullHashAndStats(image)
                         if (suspectFrames == 0) {
-                            syntheticSuspect = yMean in 126..130 && yMin <= 8 && yMax >= 240
+                            syntheticSuspect = yMean in 127..129 && yMin <= 8 && yMax >= 240
                             if (syntheticSuspect) {
                                 firstFrameHash = hash
                                 suspectSinceElapsed = nowElapsed
@@ -237,10 +240,10 @@ object Camera2Stream {
                         if (syntheticSuspect) {
                             suspectFrames++
                             contentOk = hash != firstFrameHash
-                            if (!contentOk && suspectFrames >= 8 &&
-                                nowElapsed - suspectSinceElapsed >= 800) {
+                            if (!contentOk && suspectFrames >= 30 &&
+                                nowElapsed - suspectSinceElapsed >= 2500) {
                                 syntheticDetected = true
-                                Diag.log("[相机2] LEGACY 合成空帧确认：$suspectFrames 帧内容哈希不变 Y均值=$yMean")
+                                Diag.log("[相机2] LEGACY 合成空帧确认：$suspectFrames 帧全帧哈希不变 Y均值=$yMean")
                                 firstFrame.countDown()
                             }
                         }
@@ -628,8 +631,13 @@ object Camera2Stream {
         else -> "未知"
     }
 
-    /** Y 平面抽样哈希 + Y 均值/最小/最大：合成空帧签名与内容恒定校验用。 */
-    private fun sampledHashAndStats(image: Image): LongArray {
+    /**
+     * Y 平面全帧哈希 + 抽样 Y 均值/最小/最大：合成空帧校验用。
+     * 哈希必须全帧：静态真实画面 32x24 抽样点可逐帧全同（已误杀），
+     * 全帧含传感器噪声，逐字节恒定才真是 HAL 合成/回放帧。
+     * 只在 LEGACY 首帧校验期调用，成本可接受。
+     */
+    private fun fullHashAndStats(image: Image): LongArray {
         val plane = image.planes[0]
         val buf = plane.buffer.duplicate()
         var hash = -3750763034362895579L // FNV-1a 64 offset basis
@@ -644,13 +652,15 @@ object Camera2Stream {
                 if (idx in 0 until buf.capacity()) {
                     val v = buf.get(idx).toInt() and 0xFF
                     hash = (hash xor v.toLong()) * 1099511628211L
-                    if (v < min) min = v
-                    if (v > max) max = v
-                    sum += v; n++
+                    if (row % stepY == 0 && col % stepX == 0) {
+                        if (v < min) min = v
+                        if (v > max) max = v
+                        sum += v; n++
+                    }
                 }
-                col += stepX
+                col++
             }
-            row += stepY
+            row++
         }
         return longArrayOf(hash, if (n > 0) sum / n else -1, min.toLong(), max.toLong())
     }
