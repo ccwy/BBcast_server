@@ -23,15 +23,32 @@ const devRows = () => {
   return rows.slice(0, parseInt(($('#devLimit')||{}).value || '50', 10));
 };
 function syncDevBatch() { const rows = devRows(); syncSelectAll($('#devSelectAll'), rows.length, rows.filter(d=>devSelected.has(d.id)).length); syncBatchBtn($('#devBatchDel'), devSelected.size); }
+// 行显示状态（含乐观更新），全局按钮禁用判定与行开关共用同一口径。
+const diagOnOf = d => diagOpt ? diagOpt.on : d.diag !== false;
+const autoOnOf = d => {
+  const singleOpt = autoOptById.get(d.id);
+  if (singleOpt && Date.now() - singleOpt.at > 30000) autoOptById.delete(d.id);
+  const opt = autoOptById.get(d.id);
+  return opt ? opt.on : (autoOpt ? autoOpt.on : d.autoStart === true);
+};
+// 全局全部按钮：全部设备同状态时禁用同向按钮（全开禁用全部开启、全关禁用全部关闭），
+// 状态不一致时两边都可用；按全部设备判定，不受搜索/数量筛选影响。
+function syncGlobalPair(onId, offId, states) {
+  const on = $('#' + onId), off = $('#' + offId);
+  if (on) on.disabled = devGlobalBusy || !states.length || states.every(Boolean);
+  if (off) off.disabled = devGlobalBusy || !states.length || states.every(s => !s);
+}
 
 function renderTable() {
   const tb = $('#devTbody');
   if (!tb) return;
   if (diagOpt && Date.now() - diagOpt.at > 30000) diagOpt = null;
   if (autoOpt && Date.now() - autoOpt.at > 30000) autoOpt = null;
-  for (const id of ['devAutoOn', 'devAutoOff', 'devDiagOn', 'devDiagOff', 'devGlobalUpgrade', 'devGlobalWatchdogs']) {
+  for (const id of ['devGlobalUpgrade', 'devGlobalWatchdogs']) {
     const el = $('#' + id); if (el) el.disabled = devGlobalBusy || !getDevices().length;
   }
+  syncGlobalPair('devAutoOn', 'devAutoOff', getDevices().map(autoOnOf));
+  syncGlobalPair('devDiagOn', 'devDiagOff', getDevices().map(diagOnOf));
   const devices = devRows();
   tb.replaceChildren();
   if (!devices.length) {
@@ -50,14 +67,12 @@ function renderTable() {
       ? ('<button class="btn btn-sm btn-primary" disabled>' + t('act_current') + '</button>')
       : ('<button class="btn btn-sm btn-outline-primary" data-act="use" data-id="' + esc(d.id) + '">' + t('act_control') + '</button>');
     // 诊断日志开关：默认开启，关闭后设备端不再记录运行日志（服务端为准，离线也会记住，上线自动同步）
-    const diagOn = diagOpt ? diagOpt.on : d.diag !== false;
+    const diagOn = diagOnOf(d);
     const diag = '<div class="form-check form-switch m-0">' +
       '<input class="form-check-input" type="checkbox" role="switch" data-act="diag" data-id="' + esc(d.id) + '"' +
       (diagOn ? ' checked' : '') + ' title="' + esc(t('diag_hint')) + '"></div>';
     // 开机自启开关（与诊断入口同款）：服务端回显期望值优先，单台/全局乐观更新立即反映。
-    const singleOpt = autoOptById.get(d.id);
-    if (singleOpt && Date.now() - singleOpt.at > 30000) autoOptById.delete(d.id);
-    const autoOn = singleOpt ? singleOpt.on : (autoOpt ? autoOpt.on : d.autoStart === true);
+    const autoOn = autoOnOf(d);
     const autoTitle = t('autostart_hint') + (d.autoStartPending && !d.online ? '；' + t('autostart_pending') : '');
     const auto = '<div class="form-check form-switch m-0">' +
       '<input class="form-check-input" type="checkbox" role="switch" data-act="autostart" data-id="' + esc(d.id) + '"' +
@@ -124,6 +139,7 @@ async function setDiag(input) {
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
     input.checked = j.diag !== false;
     if (j.sent === false) console.info('设备离线，诊断开关已保存，上线后自动同步');
+    fetchDevices(); // 刷新后全局全部按钮按最新状态同步禁用
   } catch (e) {
     input.checked = !want; // 失败回滚
     alert(friendlyError(e));

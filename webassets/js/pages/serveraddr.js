@@ -7,21 +7,29 @@ mountNav('serveraddr');
 let data=null; const drafts={}; let globalBusy=false;
 // 地址输入框显隐乐观更新：点击立即变色变字，不等客户端实际上报；失败回滚，30 秒未追上以实际上报为准。
 const addrOptimistic=new Map(); const addrPending=new Set();
+// 行显示状态（含乐观更新），全局按钮禁用判定与行按钮共用同一口径。
+function addrShown(d){
+  const opt=addrOptimistic.get(d.id);
+  if(opt&&((d.addrInputActual??d.addrInputShow)===opt.shown||Date.now()-opt.at>30000))addrOptimistic.delete(d.id);
+  return addrOptimistic.get(d.id)?.shown??d.addrInputActual??d.addrInputShow;
+}
 function render(){
   const tb=$('#addrDevices'); tb.replaceChildren();
   const devs=data?.devices||[];
   const gb=$('#addrGlobalBtn'), gi=$('#addrGlobal');
   if(gb){gb.disabled=globalBusy||!devs.length; if(gi)gi.disabled=globalBusy||!devs.length;}
-  for(const id of ['addrGlobalShow','addrGlobalHide']){const el=$('#'+id); if(el)el.disabled=globalBusy||!devs.length;}
+  // 全局全部按钮：全部同状态禁用同向（全显示禁用显示全部、全隐藏禁用隐藏全部），不一致都可用。
+  const addrStates=devs.map(addrShown);
+  const gs=$('#addrGlobalShow'), gh=$('#addrGlobalHide');
+  if(gs)gs.disabled=globalBusy||!addrStates.length||addrStates.every(Boolean);
+  if(gh)gh.disabled=globalBusy||!addrStates.length||addrStates.every(s=>!s);
   if(!devs.length){tb.innerHTML='<tr><td colspan="5" class="text-secondary">'+esc(t('empty'))+'</td></tr>';}
   devs.forEach(d=>{
     const tr=document.createElement('tr');
     tr.innerHTML='<td class="text-break">'+esc(d.name||d.id)+'</td><td>'+(d.online ? '<span class="badge text-bg-success">' + t('status_online') + '</span>' : '<span class="badge text-bg-secondary">' + t('status_offline') + '</span>')+'</td><td class="text-break">'+esc(d.serverAddr||'-')+'</td>';
     const td1=document.createElement('td');
     // 乐观值优先（点击立即生效），否则按客户端实际显隐：确认保存临时隐藏时实际隐藏，点击再次开启
-    const opt=addrOptimistic.get(d.id);
-    if(opt&&((d.addrInputActual??d.addrInputShow)===opt.shown||Date.now()-opt.at>30000))addrOptimistic.delete(d.id);
-    const shown=addrOptimistic.get(d.id)?.shown??d.addrInputActual??d.addrInputShow;
+    const shown=addrShown(d);
     const b=document.createElement('button'); b.className='btn btn-sm '+(shown?'btn-danger':'btn-success');
     b.textContent=t(shown?'addr_shown':'addr_hidden'); b.disabled=!d.online||addrPending.has(d.id); if(!d.online)b.title=t('err_device_offline');
     b.onclick=async()=>{if(addrPending.has(d.id))return;addrPending.add(d.id);addrOptimistic.set(d.id,{shown:!shown,at:Date.now()});render();

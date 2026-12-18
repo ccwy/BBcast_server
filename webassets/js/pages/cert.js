@@ -50,6 +50,15 @@ document.addEventListener('click', e => {
   render();
 });
 
+// 行显示状态（含乐观更新），全局按钮禁用判定与行按钮共用同一口径。
+function pickShown(d) {
+  const opt = pickOptimistic.get(d.id);
+  if (opt && ((d.certPickActual ?? d.certPickShow) === opt.shown || Date.now() - opt.at > 30000)) {
+    pickOptimistic.delete(d.id);
+  }
+  return pickOptimistic.get(d.id)?.shown ?? d.certPickActual ?? d.certPickShow;
+}
+
 // 操作进行中禁用生成/上传/更换/补发，防重复提交；更换/补发另受 pending/previous 存在与否约束。
 function syncButtons() {
   $('#certGenerate').disabled = busy;
@@ -65,9 +74,10 @@ function syncButtons() {
     : onlineCount === 0 ? t('cert_push_no_online') : '';
   $('#certDownloadCurrent').disabled = busy || !status?.current;
   $('#certDownloadPending').disabled = busy || !status?.pending;
-  const noDev = !(status?.devices || []).length;
-  $('#certPickGlobalShow').disabled = busy || noDev;
-  $('#certPickGlobalHide').disabled = busy || noDev;
+  // 全局全部按钮：全部同状态禁用同向（全显示禁用显示全部、全隐藏禁用隐藏全部），不一致都可用。
+  const pickStates = (status?.devices || []).map(pickShown);
+  $('#certPickGlobalShow').disabled = busy || !pickStates.length || pickStates.every(Boolean);
+  $('#certPickGlobalHide').disabled = busy || !pickStates.length || pickStates.every(s => !s);
 }
 
 function render() {
@@ -91,11 +101,7 @@ function render() {
       '<td>' + esc(d.rotated ? t('cert_yes') : t('cert_no')) + '</td>';
     // 证书导入显隐：乐观值优先（点击立即生效），否则按客户端实际状态（导入后临时隐藏为隐藏态）
     const td = document.createElement('td');
-    const opt = pickOptimistic.get(d.id);
-    if (opt && ((d.certPickActual ?? d.certPickShow) === opt.shown || Date.now() - opt.at > 30000)) {
-      pickOptimistic.delete(d.id);
-    }
-    const shown = pickOptimistic.get(d.id)?.shown ?? d.certPickActual ?? d.certPickShow;
+    const shown = pickShown(d);
     const b = document.createElement('button');
     b.className = 'btn btn-sm ' + (shown ? 'btn-danger' : 'btn-success');
     b.textContent = t(shown ? 'cert_pick_shown' : 'cert_pick_hidden');
