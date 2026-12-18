@@ -245,7 +245,7 @@ object Mouse {
         if (shell != null) {
             val cleanup = {
                 try {
-                    if (needUp) shell.write("cmd input motionevent UP $ux $uy\n")
+                    if (needUp) shell.write(Adb.motionCommand("UP", ux, uy))
                     shell.close()
                 } catch (_: Exception) {}
             }
@@ -270,8 +270,7 @@ object Mouse {
     private fun writeDrag(ctx: Context, action: String, px: Int, py: Int) {
         try {
             val s = dragShell ?: Adb.openShell(ctx).also { dragShell = it }
-            val d = if (VirtualScreen.controlActive) "-d ${VirtualScreen.inputDisplayId} " else ""
-            s.write("cmd input ${d}motionevent $action $px $py\n")
+            s.write(Adb.motionCommand(action, px, py))
         } catch (e: Exception) {
             holdingAdb = false
             try { dragShell?.close() } catch (_: Exception) {}

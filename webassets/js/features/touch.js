@@ -1,4 +1,4 @@
-// 画布坐标穿透：down/move/up 流式触控（点按 / 滑动 / 长按后拖动）/ 滚轮 + 点击涟漪
+// 画布坐标穿透：短点按走离散 tap、滑动/长按后拖动走 down/move/up 流式触控 / 滚轮 + 点击涟漪
 // 兼容两种渲染：
 //   - 实时画面：canvas(H.264 WebCodecs) 渲染；
 //   - 看屏模式：<img> 渲染 JPEG 截屏。
@@ -61,42 +61,82 @@ export function setupTouch(ctx) {
     setTimeout(() => el.remove(), 430);
   }
 
-  // 流式触控：按下即下发 down、移动节流下发 move、松手下发 up，
-  // 设备端按真实手指轨迹注入，长按弹出菜单后继续拖动（拖桌面图标）成立；
-  // 旧离散 tap/swipe/long 在长按触发后拖动会被吞。
+  // 先分类再注入：短点按在松手时发离散 tap（设备端原有可靠路径）；
+  // 移动超阈值（滑动）或按住超 300ms（长按）才开始 down/move/up 流式触控，
+  // 设备端按真实手指轨迹注入，长按弹出菜单后继续拖动（拖桌面图标）成立。
+  // 若短点按也走流式 down/up，无障碍 continued stroke / ADB motionevent
+  // 两条通道都可能把短按丢掉，表现为实时画面无法点击。
   let ptr = null;
   const onStageUi = e => !!(e.target && e.target.closest && e.target.closest('[data-touch-ignore]'));
   // 播放区禁止鼠标右键菜单（全屏三键浮层除外）；右键按下也不当触控点按
   stage.addEventListener('contextmenu', e => { if (!onStageUi(e)) e.preventDefault(); });
   stage.addEventListener('dragstart', e => e.preventDefault());
+  const startStream = () => {
+    if (!ptr || ptr.streamed) return;
+    ptr.streamed = true;
+    ptr.sentAt = performance.now();
+    ptr.sentX = ptr.x; ptr.sentY = ptr.y;
+    sendTouch({ a: 'down', x: ptr.x0, y: ptr.y0 });
+    if (ptr.x !== ptr.x0 || ptr.y !== ptr.y0) sendTouch({ a: 'move', x: ptr.x, y: ptr.y });
+  };
   stage.addEventListener('pointerdown', e => {
     if (!ctx.state.livePlaying || onStageUi(e) || ptr) return;
     if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
     e.preventDefault(); ripple(e.clientX, e.clientY);
     const p = norm(e.clientX, e.clientY);
-    ptr = { id: e.pointerId, x: p.x, y: p.y, sentAt: performance.now() };
-    sendTouch({ a: 'down', x: p.x, y: p.y });
+    ptr = {
+      id: e.pointerId, x0: p.x, y0: p.y, x: p.x, y: p.y,
+      t0: performance.now(), sentAt: 0, streamed: false,
+      timer: setTimeout(startStream, 300),
+    };
     try { stage.setPointerCapture(e.pointerId); } catch (_) {}
   });
   stage.addEventListener('pointermove', e => {
     if (!ptr || e.pointerId !== ptr.id) return;
     const p = norm(e.clientX, e.clientY);
+    ptr.x = p.x; ptr.y = p.y;
+    if (!ptr.streamed) {
+      if (Math.abs(p.x - ptr.x0) > 0.025 || Math.abs(p.y - ptr.y0) > 0.025) {
+        clearTimeout(ptr.timer);
+        startStream();
+      }
+      return;
+    }
     const now = performance.now();
     // 节流：16ms 内的小移动合并，up 时带最终坐标不丢落点
-    if (now - ptr.sentAt < 16 && Math.abs(p.x - ptr.x) < 0.01 && Math.abs(p.y - ptr.y) < 0.01) return;
-    ptr.x = p.x; ptr.y = p.y; ptr.sentAt = now;
+    if (now - ptr.sentAt < 16 && Math.abs(p.x - ptr.sentX) < 0.01 && Math.abs(p.y - ptr.sentY) < 0.01) return;
+    ptr.sentX = p.x; ptr.sentY = p.y; ptr.sentAt = now;
     sendTouch({ a: 'move', x: p.x, y: p.y });
   });
   const end = (a) => e => {
     if (!ptr || e.pointerId !== ptr.id) return;
     const p = norm(e.clientX, e.clientY);
+    const cur = ptr;
     ptr = null;
-    sendTouch({ a, x: p.x, y: p.y });
+    clearTimeout(cur.timer);
+    if (cur.streamed) {
+      sendTouch({ a, x: p.x, y: p.y });
+    } else if (a === 'up') {
+      const dt = performance.now() - cur.t0;
+      if (Math.abs(p.x - cur.x0) > 0.025 || Math.abs(p.y - cur.y0) > 0.025) {
+        // 极快滑动没等到 pointermove 就松手：离散 swipe 不丢这次滑动
+        sendTouch({ a: 'swipe', x: cur.x0, y: cur.y0, x2: p.x, y2: p.y, ms: Math.min(600, Math.max(80, dt)) });
+      } else {
+        sendTouch({ a: 'tap', x: cur.x0, y: cur.y0 });
+      }
+    }
+    // 未开始流式就 cancel：设备端从未按下，无需补发
   };
   stage.addEventListener('pointerup', end('up'));
   stage.addEventListener('pointercancel', end('cancel'));
-  // 按住时切页/关页/失焦：补发 cancel 释放设备端手指，防粘住
-  const release = () => { if (ptr) { const p = ptr; ptr = null; sendTouch({ a: 'cancel', x: p.x, y: p.y }); } };
+  // 按住时切页/关页/失焦：已流式才补发 cancel 释放设备端手指，防粘住
+  const release = () => {
+    if (!ptr) return;
+    const cur = ptr;
+    ptr = null;
+    clearTimeout(cur.timer);
+    if (cur.streamed) sendTouch({ a: 'cancel', x: cur.x, y: cur.y });
+  };
   window.addEventListener('pagehide', release);
   window.addEventListener('blur', release);
   stage.addEventListener('wheel', e => {

@@ -87,6 +87,7 @@ class BbAccessibilityService : AccessibilityService() {
     // up/cancel 置标记，下一段以 willContinue=false 收尾释放（延迟 ≤ 一段）。
     private val streamHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var streamStroke: GestureDescription.StrokeDescription? = null
+    private var streamGen = 0
     private var streamX = 0f
     private var streamY = 0f
     private var streamLastX = 0f
@@ -102,35 +103,47 @@ class BbAccessibilityService : AccessibilityService() {
         streamLastX = streamX; streamLastY = streamY
         streamEnding = false
         streamUpdatedAt = System.currentTimeMillis()
+        // 新会话代次递增：上一会话未收尾段的回调凭代次作废，
+        // 不续接/不取消新会话的手势。
+        val gen = ++streamGen
         val path = Path().apply { moveTo(streamX, streamY) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 60, true)
         streamStroke = stroke
-        return dispatchGesture(
+        val accepted = dispatchGesture(
             GestureDescription.Builder().addStroke(stroke).build(),
-            streamCallback, streamHandler,
+            streamCallback(gen), streamHandler,
         )
+        if (!accepted) {
+            // 系统没接手势就不留会话状态，否则 up 永远等不到回调收尾
+            streamStroke = null
+            Diag.log("[触控] 无障碍流式按下被系统拒绝")
+        }
+        return accepted
     }
 
     @Synchronized
-    fun remoteStreamMove(nx: Double, ny: Double) {
-        if (streamStroke == null) return
+    fun remoteStreamMove(nx: Double, ny: Double): Boolean {
+        if (streamStroke == null) return false
         val (w, h) = realScreenSize()
         streamX = px(nx, w); streamY = px(ny, h)
         streamUpdatedAt = System.currentTimeMillis()
+        return true
     }
 
     @Synchronized
-    fun remoteStreamUp(nx: Double, ny: Double) {
-        if (streamStroke == null) return
+    fun remoteStreamUp(nx: Double, ny: Double): Boolean {
+        if (streamStroke == null) return false
         val (w, h) = realScreenSize()
         streamX = px(nx, w); streamY = px(ny, h)
         streamEnding = true
+        return true
     }
 
-    private val streamCallback = object : GestureResultCallback() {
+    private fun streamCallback(gen: Int) = object : GestureResultCallback() {
         override fun onCompleted(gestureDescription: GestureDescription?) {
             if (Build.VERSION.SDK_INT < 26) return
             synchronized(this@BbAccessibilityService) {
+                if (gen != streamGen) return
                 val prev = streamStroke ?: return
                 // 浏览器崩溃/断线漏 up：15 秒无更新自释放，防手指粘住
                 val ending = streamEnding || System.currentTimeMillis() - streamUpdatedAt > 15_000
@@ -142,17 +155,24 @@ class BbAccessibilityService : AccessibilityService() {
                 val next = prev.continueStroke(path, 0, if (ending) 30 else 60, !ending)
                 if (ending) { streamStroke = null; streamEnding = false }
                 else streamStroke = next
-                dispatchGesture(
+                val accepted = dispatchGesture(
                     GestureDescription.Builder().addStroke(next).build(),
                     if (ending) null else this, streamHandler,
                 )
+                if (!accepted) {
+                    streamStroke = null
+                    streamEnding = false
+                    Diag.log("[触控] 无障碍流式续接被系统拒绝，手指已释放")
+                }
             }
         }
 
         override fun onCancelled(gestureDescription: GestureDescription?) {
             synchronized(this@BbAccessibilityService) {
+                if (gen != streamGen) return
                 streamStroke = null
                 streamEnding = false
+                Diag.log("[触控] 无障碍流式手势被系统取消")
             }
         }
     }
