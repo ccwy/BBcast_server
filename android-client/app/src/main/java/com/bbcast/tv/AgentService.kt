@@ -163,6 +163,16 @@ class AgentService : Service() {
      * 早期版本只在权限刷新时调、失败保留旧类型，所以能拿到画面；
      * 每次 onStartCommand 都重调+降级后才黑屏。已前台且类型齐全只刷新
      * 通知文案；需新增类型时试一次，失败保留旧类型等下次界面可见时再补。
+     *
+     * 版本分档（FGS 类型各版本才逐步引入，不能一刀切）：
+     * - Android 9 及以下（SDK<=28）：没有 FGS 类型概念，后台相机靠 FGS
+     *   本身放行。恢复旧行为每次都真调 startForeground 重新确立前台状态
+     *   （打开相机前的 refresh 尤其关键）；套用新逻辑「已前台只刷通知」
+     *   后安卓 9 相机拿不到画面（4edaa20 实测回归）。
+     * - Android 10（SDK 29）：只有 location 等首批类型，camera/microphone
+     *   类型 Android 11（SDK 30）才有，带无效位必抛，故 29 只带 location。
+     * - Android 11+（SDK>=30）：camera/microphone 类型生效，走不重调逻辑；
+     *   specialUse Android 14（SDK 34）才有，34 以下不带。
      */
     private fun startForegroundWithTypes(fromVisible: Boolean = false): Boolean {
         Notify.ensureChannel(this, CHANNEL, "BB Cast Agent")
@@ -171,14 +181,26 @@ class AgentService : Service() {
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFFE0031.toInt())
             .build()
-        // specialUse 类型 Android 14 才有：低版本带这个位系统不认（非 manifest 子集）必抛
+        if (Build.VERSION.SDK_INT < 29) {
+            return try {
+                startForeground(1, n)
+                foregroundActive = true
+                activeFgsType = 0 // 无类型系统，0 不是降级
+                true
+            } catch (e: Exception) {
+                Diag.log("startForeground 失败：${e.javaClass.simpleName}: ${e.message}")
+                false
+            }
+        }
         var fgsType = if (Build.VERSION.SDK_INT >= 34) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else 0
-        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT >= 30 &&
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT >= 30 &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
         // 定位采集在 Agent 进程内跑（LocationCapture），锁屏轨迹需要 location FGS 类型保活
@@ -198,7 +220,7 @@ class AgentService : Service() {
             // （服务后台启动时类型齐全也拿不到相机）：试完整类型，
             // 失败保留旧类型，绝不降级剥离
             return try {
-                if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, fgsType) else startForeground(1, n)
+                startForeground(1, n, fgsType) // 此处 SDK>=29
                 activeFgsType = fgsType
                 true
             } catch (e: Exception) {
@@ -207,16 +229,15 @@ class AgentService : Service() {
                 true
             }
         }
-        val attempts: List<Int?> = when {
-            Build.VERSION.SDK_INT >= 34 -> listOf(
-                fgsType, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, null)
-            Build.VERSION.SDK_INT >= 29 -> listOf(fgsType, null)
-            else -> listOf(null)
+        val attempts: List<Int?> = if (Build.VERSION.SDK_INT >= 34) {
+            listOf(fgsType, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, null)
+        } else {
+            listOf(fgsType, null) // SDK 29-33
         }
         var lastErr: Exception? = null
         for (type in attempts) {
             try {
-                if (type != null && Build.VERSION.SDK_INT >= 29) startForeground(1, n, type) else startForeground(1, n)
+                if (type != null) startForeground(1, n, type) else startForeground(1, n)
                 foregroundActive = true
                 // 无类型调用实际生效的是 manifest 声明类型，不是 0
                 activeFgsType = type ?: manifestFgsType()
@@ -234,11 +255,13 @@ class AgentService : Service() {
         return false
     }
 
-    /** Manifest 声明的 FGS 类型（specialUse|camera|microphone|location，低版本无 specialUse） */
+    /** Manifest 声明类型在本版本实际生效的位（camera/microphone 30+、specialUse 34+） */
     private fun manifestFgsType(): Int {
-        var t = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        var t = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        if (Build.VERSION.SDK_INT >= 30) {
+            t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
         if (Build.VERSION.SDK_INT >= 34) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         return t
     }
@@ -1142,7 +1165,9 @@ class AgentService : Service() {
         @Volatile private var instance: AgentService? = null
 
         fun hasCameraFgsType(): Boolean =
-            activeFgsType and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA != 0
+            // Android 10 及以下无 camera FGS 类型（30 才引入），后台相机靠 FGS 本身放行
+            if (Build.VERSION.SDK_INT < 30) running
+            else activeFgsType and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA != 0
 
         /**
          * 权限刚授予后刷新 FGS 类型（相机/麦克风），服务未运行时忽略。
