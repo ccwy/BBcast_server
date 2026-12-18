@@ -482,13 +482,21 @@ function tile(it, idx) {
     img.alt = it.name || '';
     box.appendChild(img);
   } else {
+    // 视频缩略图：<video preload=metadata> + #t=0.1 让浏览器取首帧
+    // 渲染（服务端 ServeContent 支持 Range，只拉元数据与首帧附近
+    // 数据，不整文件下载）；解不了的编码首帧为空，仍有徽标+▶ 兜底。
+    const v = document.createElement('video');
+    v.preload = 'metadata';
+    v.muted = true;
+    v.playsInline = true;
+    v.src = '/api/media/file/' + encodeURIComponent(it.id) + '#t=0.1';
     const badge = document.createElement('span');
     badge.className = 'badge text-bg-dark cam-badge';
     badge.textContent = t('gallery_video');
     const play = document.createElement('span');
-    play.className = 'display-6';
+    play.className = 'display-6 cam-play';
     play.textContent = '▶';
-    box.append(badge, play);
+    box.append(v, badge, play);
   }
   const time = document.createElement('div');
   time.className = 'cam-media-time';
