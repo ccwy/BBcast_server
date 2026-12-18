@@ -1060,7 +1060,14 @@ function applyShareState(d, deviceChanged = false) {
     state.deviceRecOn = false;
     setButton($('#recDevice'), false, t('rec_device'));
     syncStatus();
-    if (!deviceChanged) { setMsg(''); loadList(); } // 上传落盘后 5 秒列表轮询还会再刷新
+    // 另一端停止并上传落盘后，本端与停止端同步出现“录音已保存”
+    // 消息（与服务端录音另一端停止同口径），不只清掉录音提示。
+    if (!deviceChanged) { setMsg(t('rec_saved')); loadList(); }
+  }
+  // 另一端已点停止、录音上传中：本端同步出现上传消息（停止端
+  // 本页操作中轮询被挡，不会覆盖其带速度的上传进度消息）。
+  if (rec.deviceActive && state.deviceRecOn && state.deviceRecStopping) {
+    setMsg(t('rec_uploading'));
   }
   // 对讲中音频被另一端真停：同步停对讲（续租 started=false 也会停，
   // 轮询先到先停，不留只有上行没有下行的半截对讲）。
