@@ -122,6 +122,15 @@ function waitFrame(ms) {
 // 相机预览帧经现有浏览器 WS 通道下发（设备 -> 服务端 -> 本页）。
 // 帧格式：[0]=4 [1]=flags [2..]=JPEG；浏览器直接用 Blob URL 显示，不再经过 Base64。
 let previewUrl = null;
+// 清旧预览图：停/重开时撤销上一轮 Blob 并摘 src，旧缓存帧不得
+// 冒充新一轮画面，gotFrame 只认新一轮到达的帧。
+function clearPreviewImage() {
+  if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
+  const img = $('#camPreview');
+  if (img) { img.removeAttribute('src'); img.classList.add('d-none'); }
+  const empty = $('#camEmpty');
+  if (empty) empty.classList.remove('d-none');
+}
 function onCameraFrame(u8) {
   if (!u8 || u8.byteLength < 3 || u8[0] !== 4) return;
   // 帧 fanout 给全部相机页：本页已停/未接管时不显示（另一端重开的
@@ -200,13 +209,16 @@ async function togglePreview() {
       previewJoined = false; previewEpoch++;
       leftPreviewShare = true; // 本页已真停，不自动重接管；全停同步清位后下一路可接管
       state.gotFrame = false;
-      $('#camPreview').classList.add('d-none');
-      $('#camEmpty').classList.remove('d-none');
+      clearPreviewImage();
       msg(wasRecording ? t('camera_record_ok') : '');
       if (wasRecording) loadMedia();
     } else {
       msg(t('camera_starting'));
       state.gotFrame = false;
+      clearPreviewImage();
+      // 先登记观看者再发开启：设备首帧在指令返回前就回传，未登记时
+      // onCameraFrame 会把首帧丢弃；若后续帧迟迟不来就一直等帧超时。
+      previewJoined = true; leftPreviewShare = false;
       await postData('/api/camera/preview', { on: true, fps: 4, facing: facing(), viewerId, deviceId: devId });
       if (camStale(gen, devId)) return; // 启动在途切设备：旧预览靠租约过期，不装到新设备
       state.recording = false; // 最新开启指令已先停录像（录像中重启预览时）

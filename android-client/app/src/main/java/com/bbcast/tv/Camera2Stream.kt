@@ -26,6 +26,7 @@ import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -60,8 +61,25 @@ object Camera2Stream {
     @Volatile private var firstCaptureLogged = false
     @Volatile private var lateCaptureLogged = false
     @Volatile private var captureFailures = 0
+    // 首帧新鲜度：HAL 未真释放时重开可能回放同一缓存缓冲，Y 统计正常
+    // 但时间戳不推进。要求见到两个不同时间戳才算真出帧，超时走
+    // Camera1 兜底；时间戳为 0 的 HAL 不做此校验，避免误杀。
+    @Volatile private var firstFrameTimestamp = 0L
     private val busy = AtomicBoolean(false)
-    private val encoder = Executors.newSingleThreadExecutor { r -> Thread(r, "bbcast-cam2-jpeg").apply { isDaemon = true } }
+    // 编码线程每轮预览重建：上一轮 JPEG 编码若卡住，单线程队列会把
+    // 后续所有预览帧堵死（HAL 仍在出帧、日志正常，页面却无画面）。
+    @Volatile private var encoder: ExecutorService = newEncoder()
+    // 预览代次：停/重开递增，旧会话迟到的 ImageReader 回调与编码任务
+    // 凭代次作废，不得把旧帧当新一轮首帧回传、也不得清新一轮 busy。
+    @Volatile private var generation = 0L
+    // CameraDevice.close() 是异步的：onClosed 到达才算完全关闭、相机
+    // 才可重新打开（官方文档）。不等 onClosed 就重开，LEGACY/模拟器
+    // HAL 可能仍挂着旧连接：不再真调用宿主相机（模拟器不再弹窗），
+    // 只回放旧帧，日志帧统计正常但画面不更新/打不开。
+    @Volatile private var deviceClosedLatch: CountDownLatch? = null
+
+    private fun newEncoder(): ExecutorService =
+        Executors.newSingleThreadExecutor { r -> Thread(r, "bbcast-cam2-jpeg").apply { isDaemon = true } }
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
 
@@ -91,6 +109,19 @@ object Camera2Stream {
             return true
         }
         if (streaming || device != null) stopPreview()
+        // 上一轮断开/错误路径异步关闭未等 onClosed：打开前先等它落地，
+        // 保证这次 openCamera 是真重新打开而不是挂到未释放的旧连接。
+        awaitDeviceClosed()
+        generation++
+        val gen = generation
+        framesSent = 0
+        lastSent = 0L
+        lastFrameAt = 0L
+        latestFrame = null
+        latestFrameW = 0; latestFrameH = 0; latestFrameAt = 0L
+        firstFrameTimestamp = 0L
+        busy.set(false)
+        if (encoder.isShutdown) encoder = newEncoder()
         this.facing = wantedFacing
         targetFps = fps.coerceIn(1, 10)
         client = c
@@ -126,7 +157,7 @@ object Camera2Stream {
         try {
             val r = ImageReader.newInstance(previewW, previewH, ImageFormat.YUV_420_888, 3)
             reader = r
-            r.setOnImageAvailableListener({ rd -> onImage(rd, firstFrame) }, handler)
+            r.setOnImageAvailableListener({ rd -> onImage(rd, firstFrame, gen) }, handler)
 
             device = openDevice(manager, id)
             session = createSession(device!!, listOf(r.surface))
@@ -135,20 +166,22 @@ object Camera2Stream {
                 throw IllegalStateException("Camera2 已打开但 5 秒内没有有效画面（${previewW}x${previewH}）")
             }
             streaming = true
-            framesSent = 0
             Diag.log("[相机2] 预览已开启 id=$id ${previewW}x${previewH}@${targetFps}fps level=$level（有效首帧已到达）")
             return true
         } catch (e: Exception) {
             Diag.log("[相机2] 启动预览失败：${describe(e)}")
-            cleanup()
+            generation++
+            cleanup(waitForClosed = true)
+            try { encoder.shutdownNow() } catch (_: Exception) {}
             throw IllegalStateException("Camera2 启动预览失败：${describe(e)}")
         }
     }
 
-    private fun onImage(rd: ImageReader, firstFrame: CountDownLatch) {
+    private fun onImage(rd: ImageReader, firstFrame: CountDownLatch, gen: Long) {
         var image: Image? = null
         try {
             image = rd.acquireLatestImage() ?: return
+            if (gen != generation) return // 旧会话迟到帧：只排空关闭，不回传
             val nowElapsed = SystemClock.elapsedRealtime()
             framesReceived++
             // 首帧 + 约 2 秒后一帧的像素统计：Y 均值≈16 且 U/V≈128 是系统喂的
@@ -156,7 +189,7 @@ object Camera2Stream {
             if (framesReceived == 1L || (!lateFrameLogged && nowElapsed - previewStartedAt >= 2000)) {
                 if (framesReceived > 1L) lateFrameLogged = true
                 Diag.log("[相机2] 帧统计 第${framesReceived}帧 ${image.width}x${image.height}" +
-                    " format=${image.format} ${planeStats(image)}")
+                    " format=${image.format} 时间戳=${image.timestamp} ${planeStats(image)}")
             }
             if (firstFrame.count > 0L) {
                 // 首帧有效性：Y 平面不能全 0
@@ -166,8 +199,18 @@ object Camera2Stream {
                 y.get(probe)
                 for (b in probe) if (b.toInt() != 0) { nonZero = true; break }
                 if (nonZero) {
-                    lastFrameAt = nowElapsed
-                    firstFrame.countDown()
+                    when {
+                        image.timestamp == 0L -> {
+                            lastFrameAt = nowElapsed
+                            firstFrame.countDown()
+                        }
+                        firstFrameTimestamp == 0L -> firstFrameTimestamp = image.timestamp
+                        image.timestamp != firstFrameTimestamp -> {
+                            lastFrameAt = nowElapsed
+                            firstFrame.countDown()
+                        }
+                        // 时间戳不推进：缓存帧回放，不算有效首帧，继续等真帧
+                    }
                 }
             } else {
                 lastFrameAt = nowElapsed
@@ -195,18 +238,20 @@ object Camera2Stream {
                 encoder.execute {
                     try {
                         val jpeg = nv21ToJpeg(nv21, w, h)
-                        c2?.sendCameraFrame(jpeg)
-                        framesSent++
-                        if (framesSent == 1L) Diag.log("[相机2] 已回传 $framesSent 帧 JPEG=${jpeg.size}字节")
+                        if (gen == generation) {
+                            c2?.sendCameraFrame(jpeg)
+                            framesSent++
+                            if (framesSent == 1L) Diag.log("[相机2] 已回传 $framesSent 帧 JPEG=${jpeg.size}字节")
+                        }
                     } catch (e: Exception) {
-                        Diag.log("[相机2] 帧编码失败：${e.message}")
+                        if (gen == generation) Diag.log("[相机2] 帧编码失败：${e.message}")
                     } finally {
-                        busy.set(false)
+                        if (gen == generation) busy.set(false)
                     }
                 }
             }
         } catch (_: Exception) {
-            busy.set(false)
+            if (gen == generation) busy.set(false)
         } finally {
             try { image?.close() } catch (_: Exception) {}
         }
@@ -214,21 +259,51 @@ object Camera2Stream {
 
     @Synchronized
     fun stopPreview() {
+        generation++
         streaming = false
         lastFrameAt = 0L
         latestFrame = null
-        cleanup()
+        latestFrameW = 0; latestFrameH = 0; latestFrameAt = 0L
+        firstFrameTimestamp = 0L
+        // 等 onClosed 才算真释放：不等就返回，下次打开可能挂到未释放的
+        // LEGACY/模拟器 HAL 旧连接上，不真调用相机、只回放旧帧。
+        cleanup(waitForClosed = true)
+        try { encoder.shutdownNow() } catch (_: Exception) {}
         Diag.log("[相机2] 预览已关闭")
     }
 
-    private fun cleanup() {
-        try { session?.stopRepeating() } catch (_: Exception) {}
-        try { session?.close() } catch (_: Exception) {}
-        session = null
-        try { device?.close() } catch (_: Exception) {}
-        device = null
-        try { reader?.close() } catch (_: Exception) {}
-        reader = null
+    private fun cleanup(waitForClosed: Boolean = false) {
+        val s = session; session = null
+        val d = device; device = null
+        val r = reader; reader = null
+        try { s?.stopRepeating() } catch (_: Exception) {}
+        try { s?.abortCaptures() } catch (_: Exception) {}
+        try { s?.close() } catch (_: Exception) {}
+        // 先摘监听关 reader 断开输出面，再关 device：输出面还挂着时
+        // LEGACY 包装层关闭可能等缓冲回收迟迟不完成、onClosed 不到。
+        try { r?.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+        try { r?.close() } catch (_: Exception) {}
+        try { d?.close() } catch (_: Exception) {}
+        if (waitForClosed) awaitDeviceClosed()
+    }
+
+    /** 等上一台 CameraDevice 的 onClosed（最多 3 秒），超时记日志放行。 */
+    private fun awaitDeviceClosed() {
+        val latch = deviceClosedLatch ?: return
+        if (latch.count == 0L) {
+            deviceClosedLatch = null
+            return
+        }
+        val ok = try {
+            latch.await(3, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        Diag.log("[相机2] 相机关闭${if (ok) "已完成(onClosed)" else "等待 onClosed 超时，HAL 可能未完全释放"}")
+        // 超时保留 latch：onClosed 迟到仍可计数，下次打开前再等它落地，
+        // 不把未释放的旧连接当已释放直接重开。
+        if (ok) deviceClosedLatch = null
     }
 
     fun clearFrameCache() { latestFrame = null }
@@ -305,7 +380,13 @@ object Camera2Stream {
         var error: String? = null
         // 超时后迟到的 onOpened 没人接管：必须当场关闭，否则相机被永久占用
         val abandoned = AtomicBoolean(false)
+        val closedLatch = CountDownLatch(1)
+        deviceClosedLatch = closedLatch
         manager.openCamera(id, object : CameraDevice.StateCallback() {
+            override fun onClosed(camera: CameraDevice) {
+                Diag.log("[相机2] 相机已关闭(onClosed) id=$id")
+                closedLatch.countDown()
+            }
             override fun onOpened(camera: CameraDevice) {
                 opened.set(camera)
                 if (abandoned.get()) {
