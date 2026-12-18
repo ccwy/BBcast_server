@@ -33,16 +33,23 @@
   --bs-light:#c3cad4; --bs-light-rgb:195,202,212;
   --bs-dark:#111113; --bs-dark-rgb:17,17,19;
 }
-.bb-theme-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;min-width:46px}
+.bb-theme-btn{position:relative}
 .bb-theme-btn[data-mode="auto"]::after{content:"A";position:absolute;right:2px;top:1px;font-size:8px;font-weight:700;opacity:.75}
 body { background: var(--bb-bg); overflow-x: clip; }
 .navbar-brand { letter-spacing: .2px; }
 /* 顶部工具条：桌面一行铺开；手机端设备选择留在首行，账号/语言/退出收进“⋯”菜单 */
 .navbar > .bb-nav-top { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; position: relative; }
 .bb-nav-device { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
-.bb-nav-device select { width: auto; max-width: 280px; min-width: 0; text-overflow: ellipsis; }
-.bb-nav-actions { display: flex; align-items: stretch; gap: 6px; flex: 0 0 auto; }
-#accountBtn { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bb-nav-device select { width: auto; max-width: 280px; min-width: 0; height: 32px; text-overflow: ellipsis; }
+.bb-nav-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+/* 右上角按钮统一固定尺寸：不随文字长度（账号名/EN/emoji）变化，移动端菜单里也不拉伸变大 */
+.bb-nav-actions .btn {
+  box-sizing: border-box; flex: 0 0 64px; width: 64px; min-width: 64px; height: 32px;
+  padding: 0 6px; font-size: 13px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  -webkit-text-size-adjust: 100%;
+}
 .bb-nav-more { display: none; flex: 0 0 auto; }
 
 /* 导航面包屑：桌面和移动端都固定显示，移动端不换行、可横向滚动 */
@@ -61,13 +68,13 @@ body { background: var(--bb-bg); overflow-x: clip; }
   .bb-nav-device select { width: 100%; max-width: 190px; font-size: 12px; padding-top: .15rem; padding-bottom: .15rem; }
   .bb-nav-actions {
     display: none; position: absolute; right: 0; top: calc(100% + 4px); z-index: 1060;
-    min-width: 150px; padding: 8px; flex-direction: column; align-items: stretch; gap: 6px;
+    padding: 8px; flex-direction: column; align-items: center; gap: 6px;
     background: var(--bb-surface); border: 1px solid var(--bb-border); border-radius: 10px;
     box-shadow: 0 8px 24px var(--bb-shadow);
   }
   .bb-nav-actions.show { display: flex; }
-  .bb-nav-actions .btn { width: 100%; text-align: left; }
-  .bb-nav-more { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; font-size: 16px; line-height: 1; }
+  /* 移动端菜单内保持与大屏相同的 64x32，不拉满变大 */
+  .bb-nav-more { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; width: 40px; min-width: 40px; height: 32px; padding: 0; font-size: 16px; line-height: 1; -webkit-text-size-adjust: 100%; }
   .navbar .bb-crumb { padding: 2px 8px 3px; font-size: 11px; }
   .navbar .nav-tabs { margin-bottom: .45rem !important; }
   .navbar .nav-tabs .nav-link { padding: .32rem .55rem; font-size: 13px; }
