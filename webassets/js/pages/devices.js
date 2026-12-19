@@ -589,7 +589,7 @@ function openDeviceIdDialog(id, opener) {
   const d = getDevices().find(x => x.id === id);
   if (!d) return;
   const mask = document.createElement('div');
-  mask.className = 'bb-modal-mask';
+  mask.className = 'bb-modal-mask bb-modal-mask-center';
   const box = document.createElement('div');
   box.className = 'bb-modal';
   box.setAttribute('role', 'dialog');

@@ -410,6 +410,9 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 
 /* ===== 通用表单模态框（文件上传 / 发送短信） ===== */
 .bb-modal-mask{position:fixed;top:0;right:0;bottom:0;left:0;inset:0;background:rgba(0,0,0,.65);z-index:2100;display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 16px}
+/* 设备ID弹窗与设备管理页其他弹窗一致垂直居中（其余 bb-modal 保持顶部定位） */
+.bb-modal-mask.bb-modal-mask-center{align-items:center;padding:16px}
+.bb-modal-mask.bb-modal-mask-center .bb-modal{max-height:calc(100vh - 32px);overflow-y:auto}
 .bb-modal{width:100%;max-width:460px;background:var(--bb-surface);border:1px solid var(--bb-border);color:var(--bb-text);border-radius:12px;overflow:hidden}
 .bb-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid var(--bb-border);color:var(--bb-text-strong);font-weight:600}
 .bb-modal-title{min-width:0;overflow-wrap:anywhere}
