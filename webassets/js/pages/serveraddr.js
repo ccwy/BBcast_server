@@ -45,12 +45,16 @@ function render(){
       catch(e){addrOptimistic.delete(d.id);$('#addrMsg').textContent=friendlyError(e);}
       finally{addrPending.delete(d.id);render();}};
     wrap.appendChild(b); td1.appendChild(wrap); tr.appendChild(td1);
-    const td2=document.createElement('td'); td2.className='d-flex gap-2';
+    // flex 放 td 内 div：td 本身 display:flex 在 iOS 14 老 WebKit 会破坏 table-cell 列宽计算。
+    const td2=document.createElement('td');
+    const row=document.createElement('div'); row.className='d-flex gap-2';
     const inp=document.createElement('input'); inp.className='form-control form-control-sm'; inp.placeholder='https://example.com:23676'; inp.value=drafts[d.id]??d.serverAddr??''; inp.oninput=()=>{drafts[d.id]=inp.value;};
+    inp.style.minWidth='0'; // flex 子项默认 min-width:auto，长地址会把按钮顶出列外
     inp.disabled=!d.online; if(!d.online)inp.title=t('err_device_offline');
     const btn=document.createElement('button'); btn.className='btn btn-sm btn-primary text-nowrap'; btn.textContent=t('addr_apply'); btn.disabled=!d.online; if(!d.online)btn.title=t('err_device_offline');
+    btn.style.flex='none';
     btn.onclick=async()=>{if(!confirm(t('addr_confirm')))return;try{const r=await postData('/api/serveraddr',{id:d.id,serverAddr:inp.value});$('#addrMsg').textContent=t(r.sent?'addr_sent':'addr_pending');delete drafts[d.id];await load();}catch(e){$('#addrMsg').textContent=friendlyError(e);}};
-    td2.append(inp,btn); tr.appendChild(td2); tb.appendChild(tr);
+    row.append(inp,btn); td2.appendChild(row); tr.appendChild(td2); tb.appendChild(tr);
   });
   const cb=$('#addrChanges'); cb.textContent = '';
   const ch=data?.changes||[];

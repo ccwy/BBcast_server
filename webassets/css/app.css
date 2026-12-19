@@ -555,12 +555,18 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 
 /* 表格小屏幕不换行：列保持单行，超出横向滚动（短信正文等 text-break 除外） */
 .table-responsive { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.table-responsive .table { width: max-content; min-width: 100%; }
+.table-responsive .table { width: -webkit-max-content; width: max-content; min-width: 100%; }
 .table-responsive .table th,
 .table-responsive .table td { white-space: nowrap !important; }
 .table-responsive .table td .btn { white-space: nowrap !important; }
+/* text-break 必须带 !important 才能压过上面的 td nowrap，否则长 URL/正文单行溢出压住邻列 */
 .table-responsive .table td.text-break,
-.table-responsive .table td .text-break { white-space: normal; word-break: break-word; }
+.table-responsive .table td .text-break { white-space: normal !important; word-break: break-word; overflow-wrap: break-word; }
+/* 服务器地址两表：设备表 table-layout:fixed + width:max-content 时 iOS 14 老 WebKit
+   把 auto 列（当前地址/修改为）压到近 0，长 URL 与按钮溢出互相重叠。给确定
+   min-width：小屏横向滚动（与其余表格一致），宽屏 width:100% 铺满，auto 列均分。 */
+.table-responsive .table.bb-addr-table { width: 100%; min-width: 960px; }
+.table-responsive .table.bb-addr-changes { width: 100%; min-width: 900px; }
 
 /* Leaflet 自带控件默认白底：深色下压暗，浅色保持默认 */
 [data-bs-theme="dark"] .leaflet-bar a,[data-bs-theme="dark"] .leaflet-control-attribution{background:#1c1c1e;color:#d6d6db;border-color:#3a3a3c}

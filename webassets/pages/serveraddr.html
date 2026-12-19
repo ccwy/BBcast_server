@@ -7,12 +7,12 @@
 <strong class="bb-card-title" data-i18n="addr_devices">客户端服务器地址</strong><span id="addrMsg" class="small text-danger ms-2"></span>
 <div class="d-flex gap-2 align-items-center mt-2"><label class="small text-nowrap" for="addrGlobal" data-i18n="addr_global">全局修改</label><input id="addrGlobal" class="form-control form-control-sm" placeholder="https://example.com:23676"><button id="addrGlobalBtn" class="btn btn-sm btn-primary text-nowrap" data-i18n="addr_global_apply">下达全部设备</button></div>
 <div class="d-flex gap-2 align-items-center mt-2"><label class="small text-nowrap" data-i18n="addr_input">地址输入框</label><button id="addrGlobalShow" class="btn btn-sm btn-success text-nowrap" data-i18n="global_show_all" disabled>显示全部</button><button id="addrGlobalHide" class="btn btn-sm btn-danger text-nowrap" data-i18n="global_hide_all" disabled>隐藏全部</button></div>
-<div class="table-responsive mt-2"><table class="table table-sm table-hover align-middle" style="table-layout:fixed"><thead><tr>
+<div class="table-responsive mt-2"><table class="table table-sm table-hover align-middle bb-addr-table" style="table-layout:fixed"><thead><tr>
 <th style="width:180px" data-i18n="cert_device">设备</th><th style="width:90px" data-i18n="col_status">状态</th><th data-i18n="addr_current">当前地址</th>
 <th style="width:100px" data-i18n="addr_input">地址输入框</th><th data-i18n="addr_new">修改为</th></tr></thead>
 <tbody id="addrDevices"></tbody></table></div>
 <strong class="bb-card-title d-block mt-4" data-i18n="addr_changes">修改记录</strong>
-<div class="table-responsive mt-2"><table class="table table-sm table-hover align-middle"><thead><tr>
-<th data-i18n="addr_time">时间</th><th data-i18n="cert_device">设备</th><th data-i18n="addr_old">旧地址</th><th data-i18n="addr_new2">新地址</th><th data-i18n="addr_source">来源</th></tr></thead>
+<div class="table-responsive mt-2"><table class="table table-sm table-hover align-middle bb-addr-changes"><thead><tr>
+<th style="width:160px" data-i18n="addr_time">时间</th><th style="width:160px" data-i18n="cert_device">设备</th><th data-i18n="addr_old">旧地址</th><th data-i18n="addr_new2">新地址</th><th style="width:90px" data-i18n="addr_source">来源</th></tr></thead>
 <tbody id="addrChanges"></tbody></table></div>
 </section></div><script type="module" src="/web/js/pages/serveraddr.js"></script></body></html>
