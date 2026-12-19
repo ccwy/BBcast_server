@@ -638,7 +638,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	if cur, ok := s.St.DeviceByID(dev.ID); !ok || cur.Revoked {
 		log.Printf("[设备] deviceId=%s 握手期间已被删除/吊销，关闭连接", dev.ID)
 		s.H.UnregisterIfSame(dev.ID, d)
-		d.Close()
+		d.CloseWithReason("握手期间设备已被删除/吊销")
 		return
 	}
 	if err := s.St.SetDeviceOnline(dev.ID, true, time.Now()); err != nil {
@@ -703,7 +703,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	if !cfgOK {
 		log.Printf("[设备] deviceId=%s 握手期间设备已被删除/吊销，关闭连接", dev.ID)
 		s.H.UnregisterIfSame(dev.ID, d)
-		d.Close()
+		d.CloseWithReason("握手期间设备已被删除/吊销")
 		return
 	}
 	log.Printf("[设备] deviceId=%s（%s）来自 %s 握手成功，已上线（传输=WSS/TLS）", dev.ID, dev.Name, ip)
@@ -741,7 +741,14 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 	for {
 		mt, raw, err := conn.ReadMessage()
 		if err != nil {
-			log.Printf("[设备] deviceId=%s 连接断开：%v", dev.ID, err)
+			// 服务端先关连接（写超时/心跳超时/新连接替换等）时读错误
+			// 只是被关醒的通用错误，优先报关闭发起方先落的原因，
+			// 不把写超时误报成读失败。
+			if reason := d.CloseReason(); reason != "" {
+				log.Printf("[设备] deviceId=%s 连接断开：%s", dev.ID, reason)
+			} else {
+				log.Printf("[设备] deviceId=%s 连接断开：%v", dev.ID, err)
+			}
 			return
 		}
 		// 设备实时媒体帧：二进制直接分发，不再走 base64 + JSON。
@@ -1093,7 +1100,7 @@ func (s *Server) pingLoop(d *hub.DeviceConn) {
 		select {
 		case <-ticker.C:
 			if time.Since(d.LastSeen()) > 30*time.Second {
-				d.Close()
+				d.CloseWithReason("心跳超时（30秒无消息）")
 				return
 			}
 			d.Send(map[string]any{"t": "ping", "ts": time.Now().UnixMilli()})

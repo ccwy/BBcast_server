@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -46,6 +48,39 @@ const (
 // resyncNotice 告诉浏览器上游已丢帧、参考链断裂：跳过 delta，只等关键帧恢复。
 var resyncNotice = []byte(`{"type":"screen_resync"}`)
 
+// closeReason 记录连接由谁、为何先被关闭。写协程写超时先关 socket 时，
+// 读协程醒来只拿到通用读错误（use of closed network connection），诊断
+// 日志会把写超时误报成读失败；故关闭发起方须先落原因再关连接，读侧
+// 日志优先报该原因。首个原因胜出，后续关闭不覆盖。
+type closeReason struct {
+	mu     sync.Mutex
+	reason string
+}
+
+func (c *closeReason) set(r string) {
+	c.mu.Lock()
+	if c.reason == "" {
+		c.reason = r
+	}
+	c.mu.Unlock()
+}
+
+func (c *closeReason) get() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reason
+}
+
+// writeFailReason 把写错误格式化为关闭原因，写截止到期单列写超时，
+// 与对端断开/链路错误区分，慢读定位直接看日志即可定层。
+func writeFailReason(err error) string {
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return fmt.Sprintf("写超时（对端慢读/链路跟不上）: %v", err)
+	}
+	return fmt.Sprintf("写失败: %v", err)
+}
+
 type Result struct {
 	OK     bool
 	Data   json.RawMessage
@@ -85,6 +120,7 @@ type DeviceConn struct {
 
 	closed chan struct{}
 	once   sync.Once
+	why    closeReason
 
 	capsMu sync.RWMutex
 	caps   string
@@ -191,7 +227,7 @@ func (d *DeviceConn) StartWriter() {
 					mt = websocket.BinaryMessage
 				}
 				if err := d.conn.WriteMessage(mt, msg.data); err != nil {
-					d.Close()
+					d.CloseWithWriteError(err)
 					return
 				}
 			case <-d.closed:
@@ -336,9 +372,26 @@ func (d *DeviceConn) Resolve(reqID string, r Result) {
 func (d *DeviceConn) Close() {
 	d.once.Do(func() {
 		close(d.closed)
-		d.conn.Close()
+		if d.conn != nil {
+			d.conn.Close()
+		}
 	})
 }
+
+// CloseWithReason 先落关闭原因再关连接：读协程被关醒后凭 CloseReason
+// 报真实原因，不把写超时/心跳超时/被替换误报成读失败。
+func (d *DeviceConn) CloseWithReason(reason string) {
+	d.why.set(reason)
+	d.Close()
+}
+
+// CloseWithWriteError 写失败关连接，原因按写超时/写失败格式化。
+func (d *DeviceConn) CloseWithWriteError(err error) {
+	d.CloseWithReason(writeFailReason(err))
+}
+
+// CloseReason 返回先落的关闭原因；对端主动断开等无发起方原因时为空。
+func (d *DeviceConn) CloseReason() string { return d.why.get() }
 
 type Browser struct {
 	TenantID string
@@ -364,6 +417,7 @@ type Browser struct {
 
 	closed chan struct{}
 	once   sync.Once
+	why    closeReason
 }
 
 func NewBrowser(tenant, device string, conn *websocket.Conn) *Browser {
@@ -384,7 +438,7 @@ func (b *Browser) StartWriter() {
 			// 重同步通知优先于积压数据发出：队列满时 TrySend 会失败，但浏览器必须知道要等关键帧
 			if b.resyncPending.CompareAndSwap(true, false) {
 				if err := b.writeMsg(outMsg{data: resyncNotice}); err != nil {
-					b.Close()
+					b.CloseWithWriteError(err)
 					return
 				}
 			}
@@ -394,7 +448,7 @@ func (b *Browser) StartWriter() {
 					continue // 已被更新的关键帧取代：丢弃，不再占用带宽
 				}
 				if err := b.writeMsg(msg); err != nil {
-					b.Close()
+					b.CloseWithWriteError(err)
 					return
 				}
 			case <-b.closed:
@@ -521,9 +575,25 @@ func (b *Browser) SendRaw(msg []byte) error {
 func (b *Browser) Close() {
 	b.once.Do(func() {
 		close(b.closed)
-		b.conn.Close()
+		if b.conn != nil {
+			b.conn.Close()
+		}
 	})
 }
+
+// CloseWithReason 先落关闭原因再关连接（同 DeviceConn.CloseWithReason）。
+func (b *Browser) CloseWithReason(reason string) {
+	b.why.set(reason)
+	b.Close()
+}
+
+// CloseWithWriteError 写失败关连接，原因按写超时/写失败格式化。
+func (b *Browser) CloseWithWriteError(err error) {
+	b.CloseWithReason(writeFailReason(err))
+}
+
+// CloseReason 返回先落的关闭原因；浏览器主动断开时为空。
+func (b *Browser) CloseReason() string { return b.why.get() }
 
 // TrySend 尝试发送消息，如果缓冲区满则丢弃（用于实时帧，不阻塞）
 func (b *Browser) TrySend(msg []byte) bool {
@@ -562,7 +632,7 @@ func New() *Hub {
 func (h *Hub) Register(d *DeviceConn) {
 	h.mu.Lock()
 	if old, ok := h.devices[d.ID]; ok {
-		old.Close()
+		old.CloseWithReason("设备新连接替换旧连接")
 	}
 	h.devices[d.ID] = d
 	h.mu.Unlock()
@@ -572,7 +642,7 @@ func (h *Hub) Unregister(id string) {
 	h.mu.Lock()
 	if d, ok := h.devices[id]; ok {
 		delete(h.devices, id)
-		d.Close()
+		d.CloseWithReason("服务端注销连接（设备删除/吊销）")
 	}
 	h.mu.Unlock()
 }

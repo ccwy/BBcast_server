@@ -108,12 +108,12 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 					s.demandStateWatch(sess.TenantID, deviceID, stateWatchLease, scopePushes)
 				}
 				if s.Auth != nil && s.Auth.Get(sess.Token) == nil {
-					b.Close() // 会话已失效/被撤销，断开观看连接
+					b.CloseWithReason("会话已失效/被撤销") // 断开观看连接
 					return
 				}
 				// WriteControl 按 gorilla 约定可与写协程并发调用。
 				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
-					b.Close()
+					b.CloseWithWriteError(err)
 					return
 				}
 			}
@@ -158,6 +158,12 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 	for {
 		mt, raw, err := conn.ReadMessage()
 		if err != nil {
+			// 服务端先关连接（写超时/ping 写失败/会话失效）时读错误
+			// 只是被关醒的通用错误，报关闭发起方先落的原因定层；
+			// 浏览器主动关页/切页无原因，不记日志防刷屏。
+			if reason := b.CloseReason(); reason != "" {
+				logx.Infof("[浏览器] deviceId=%s page=%s 连接断开：%s", deviceID, b.Page, reason)
+			}
 			return
 		}
 		conn.SetReadDeadline(time.Now().Add(wsPongWait))
