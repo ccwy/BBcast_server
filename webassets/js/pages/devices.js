@@ -53,6 +53,22 @@ function syncGlobalPair(onId, offId, states) {
   if (off) off.disabled = devGlobalBusy || !states.length || states.every(s => !s);
 }
 
+// 消息通知统一带指令来源：全局带操作名+台数，单台带设备名+操作名，
+// 离线排队/失败同样带来源，不再只有「已下达」看不出是哪条指令。
+const devNameOf = id => { const d = getDevices().find(x => x.id === id); return d ? (d.name || d.id.slice(0, 8)) : id; };
+const setDevMsg = text => { $('#devMsg').textContent = text; };
+const globalMsg = (source, j) => (j.offline > 0)
+  ? t('dev_msg_global_offline', source, j.total, j.sent, j.offline)
+  : t('dev_msg_global_sent', source, j.total);
+const singleMsg = (source, offline) => offline
+  ? t('dev_msg_single_pending', source)
+  : t('dev_msg_single_sent', source);
+const failMsg = (source, e) => t('dev_msg_failed', source, friendlyError(e));
+// 全局开关来源名：全部开机自启开启/全部诊断入口关闭/全部计算器开启…
+const globalSwitchSource = (kind, on) => t('dev_src_all_' + kind + (on ? '_on' : '_off'));
+// 单台开关来源名：「设备名」开机自启开启…
+const singleSwitchSource = (kind, id, on) => t('dev_src_single_' + kind + (on ? '_on' : '_off'), devNameOf(id));
+
 function renderTable() {
   const tb = $('#devTbody');
   if (!tb) return;
@@ -168,11 +184,11 @@ async function setDiag(input) {
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
     input.checked = j.diag !== false;
-    if (j.sent === false) console.info('设备离线，诊断开关已保存，上线后自动同步');
+    setDevMsg(singleMsg(singleSwitchSource('diag', id, want), j.sent === false));
     fetchDevices(); // 刷新后全局全部按钮按最新状态同步禁用
   } catch (e) {
     input.checked = !want; // 失败回滚
-    alert(friendlyError(e));
+    setDevMsg(failMsg(singleSwitchSource('diag', id, want), e));
   } finally {
     input.disabled = false;
   }
@@ -189,11 +205,11 @@ async function setAutoStart(input) {
     const r = await api('/api/device/global', { method: 'POST', body: JSON.stringify({ kind: 'autostart', on: want, id }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
-    $('#devMsg').textContent = j.offline ? t('autostart_pending') : '';
+    setDevMsg(singleMsg(singleSwitchSource('autostart', id, want), j.offline));
     fetchDevices();
   } catch (e) {
     autoOptById.delete(id); // 失败回滚到实际上报/期望值
-    $('#devMsg').textContent = friendlyError(e);
+    setDevMsg(failMsg(singleSwitchSource('autostart', id, want), e));
   } finally {
     autoBusyById.delete(id);
     renderTable();
@@ -211,11 +227,11 @@ async function setCalcStart(input) {
     const r = await api('/api/device/global', { method: 'POST', body: JSON.stringify({ kind: 'calc', on: want, id }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
-    $('#devMsg').textContent = j.offline ? t('calc_pending') : '';
+    setDevMsg(singleMsg(singleSwitchSource('calc', id, want), j.offline));
     fetchDevices();
   } catch (e) {
     calcOptById.delete(id); // 失败回滚到实际上报/期望值
-    $('#devMsg').textContent = friendlyError(e);
+    setDevMsg(failMsg(singleSwitchSource('calc', id, want), e));
   } finally {
     calcBusyById.delete(id);
     renderTable();
@@ -240,10 +256,10 @@ async function openDeviceCalcPassword(id) {
     const r = await api('/api/device/global', { method: 'POST', body: JSON.stringify({ kind: 'calcPassword', password, id }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
-    $('#devMsg').textContent = j.offline ? t('calc_password_pending') : '';
+    setDevMsg(singleMsg(t('dev_src_single_calc_password', devNameOf(id)), j.offline));
     fetchDevices();
   } catch (e) {
-    $('#devMsg').textContent = friendlyError(e);
+    setDevMsg(failMsg(t('dev_src_single_calc_password', devNameOf(id)), e));
     fetchDevices(); // 失败以服务端真值回显
   } finally {
     calcPwdBusyById.delete(id);
@@ -303,10 +319,10 @@ async function globalCalcPassword() {
     const r = await api('/api/device/global', { method: 'POST', body: JSON.stringify({ kind: 'calcPassword', password }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
-    $('#devMsg').textContent = t('global_result', j.total, j.sent, j.offline);
+    setDevMsg(globalMsg(t('calc_password_global'), j));
     fetchDevices();
   } catch (e) {
-    $('#devMsg').textContent = friendlyError(e);
+    setDevMsg(failMsg(t('calc_password_global'), e));
     fetchDevices();
   } finally {
     devGlobalBusy = false;
@@ -359,7 +375,7 @@ async function pushClientUpdate(id) {
     apks = Array.isArray(mj.apks) ? mj.apks : [];
     cur = mj.name || '';
   } catch (_) { /* 没有升级包时下面会提示 */ }
-  if (!apks.length) { alert(t('upgrade_unknown_apk')); return; }
+  if (!apks.length) { setDevMsg(t('dev_msg_source_prefix', t('dev_src_single_upgrade', deviceName), t('upgrade_unknown_apk'))); return; }
   const picked = await openUpgradeDialog(deviceName, apks, cur, d ? d.appVer : '');
   if (!picked) return;
   try {
@@ -370,9 +386,9 @@ async function pushClientUpdate(id) {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
-    alert(j.online === false ? t('upgrade_offline') : t('upgrade_pushed', j.name));
+    setDevMsg(t('dev_msg_source_prefix', t('dev_src_single_upgrade', deviceName), j.online === false ? t('upgrade_offline') : t('upgrade_pushed', j.name)));
   } catch (e) {
-    alert(friendlyError(e));
+    setDevMsg(failMsg(t('dev_src_single_upgrade', deviceName), e));
   }
 }
 
@@ -394,7 +410,7 @@ async function globalUpgrade() {
     apks = Array.isArray(mj.apks) ? mj.apks : [];
     cur = mj.name || '';
   } catch (_) { /* 没有升级包时下面会提示 */ }
-  if (!apks.length) { alert(t('upgrade_unknown_apk')); return; }
+  if (!apks.length) { setDevMsg(t('dev_msg_source_prefix', t('upgrade_global'), t('upgrade_unknown_apk'))); return; }
   const overlay = document.createElement('div');
   overlay.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
   const box = document.createElement('div');
@@ -451,7 +467,7 @@ async function globalUpgrade() {
           setStatus(x.deviceId, x.online ? t('st_uploaded') : t('upgrade_global_offline'));
         }
       });
-      $('#devMsg').textContent = t('global_result', j.total, j.sent, j.offline);
+      setDevMsg(globalMsg(t('upgrade_global'), j));
       // 轮询安装记录逐台更新状态，全部终态或关弹窗停。
       const poll = async () => {
         if (closed || !Object.keys(pushByDevice).length) { if (timer) clearInterval(timer); return; }
@@ -482,7 +498,7 @@ async function globalUpgrade() {
       poll();
     } catch (e) {
       okBtn.disabled = false;
-      alert(friendlyError(e));
+      setDevMsg(failMsg(t('upgrade_global'), e));
     }
   };
 }
@@ -556,7 +572,7 @@ function openWatchdogDialog(id) {
   box.querySelector('#wdSave').onclick = async () => {
     const patch = {};
     for (const [k] of WD_KEYS) if (current[k] !== null && current[k] !== initial[k]) patch[k] = current[k];
-    if (!Object.keys(patch).length) { $('#devMsg').textContent = t('wd_no_change'); close(); return; }
+    if (!Object.keys(patch).length) { setDevMsg(t('dev_msg_source_prefix', single ? t('dev_src_single_watchdogs', devNameOf(single.id)) : t('global_watchdogs_btn'), t('wd_no_change'))); close(); return; }
     const saveBtn = box.querySelector('#wdSave');
     saveBtn.disabled = true;
     // 乐观更新：本地先反映新开关，失败回滚到旧值
@@ -570,15 +586,15 @@ function openWatchdogDialog(id) {
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
-      $('#devMsg').textContent = single
-        ? (j.offline ? t('wd_pending') : '')
-        : t('global_result', j.total, j.sent, j.offline);
+      setDevMsg(single
+        ? singleMsg(t('dev_src_single_watchdogs', devNameOf(single.id)), j.offline)
+        : globalMsg(t('global_watchdogs_btn'), j));
       close();
       fetchDevices();
     } catch (e) {
       backup.forEach(({ d, wd }) => { d.watchdogs = wd; });
       saveBtn.disabled = false;
-      alert(friendlyError(e));
+      setDevMsg(failMsg(single ? t('dev_src_single_watchdogs', devNameOf(single.id)) : t('global_watchdogs_btn'), e));
     }
   };
 }
@@ -670,13 +686,13 @@ async function renameDevice(id) {
     const r = await api('/api/device/rename', { method: 'POST', body: JSON.stringify({ id, name: nm }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
-    $('#devMsg').textContent = j.pending ? t('rename_pending') : t('rename_synced');
+    setDevMsg(t('dev_msg_source_prefix', t('dev_src_single_rename', oldName || id, nm), j.pending ? t('rename_pending') : t('rename_synced')));
     await fetchDevices();
   } catch (e) {
     d.name = oldName;
     d.namePending = oldPending;
-    const msg = t('rename_failed_reverted', friendlyError(e));
-    $('#devMsg').textContent = msg;
+    const msg = t('dev_msg_source_prefix', t('dev_src_single_rename', oldName || id, nm), t('rename_failed_reverted', friendlyError(e)));
+    setDevMsg(msg);
     alert(msg);
     fetchDevices();
   } finally {
@@ -691,8 +707,9 @@ async function deleteDevice(id) {
   const r = await api('/api/device/delete', { method: 'POST', body: JSON.stringify({ id }), headers: { 'Content-Type': 'application/json' } });
   if (r.ok) {
     if (id === devState.currentId) devState.currentId = '';
+    setDevMsg(t('dev_msg_single_deleted', d ? (d.name || d.id.slice(0, 8)) : id));
     fetchDevices();
-  } else alert(friendlyError((await r.json()).reason || 'failed'));
+  } else setDevMsg(failMsg(t('dev_src_single_delete', d ? (d.name || d.id.slice(0, 8)) : id), (await r.json()).reason || 'failed'));
 }
 
 
@@ -980,13 +997,13 @@ async function globalSwitch(kind, on) {
     const r = await api('/api/device/global', { method: 'POST', body: JSON.stringify({ kind, on }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
-    $('#devMsg').textContent = t('global_result', j.total, j.sent, j.offline);
+    setDevMsg(globalMsg(globalSwitchSource(kind, on), j));
     fetchDevices();
   } catch (e) {
     if (kind === 'diag') diagOpt = null;
     else if (kind === 'calc') calcOpt = null;
     else autoOpt = null;
-    $('#devMsg').textContent = friendlyError(e);
+    setDevMsg(failMsg(globalSwitchSource(kind, on), e));
   } finally {
     devGlobalBusy = false;
     renderTable();
@@ -1016,7 +1033,7 @@ $('#devBatchDel').onclick = async () => {
   if (!r) return;
   devSelected.clear();
   fetchDevices();
-  $('#devMsg').textContent = batchResultText(r);
+  setDevMsg(t('dev_msg_source_prefix', t('batch_delete'), batchResultText(r)));
 };
 onLangChange(renderTable);
 renderTable();
