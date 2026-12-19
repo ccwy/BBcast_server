@@ -31,6 +31,41 @@ const els = {
   img: $('#liveImg'),
   placeholder: $('#livePlaceholder'),
 };
+// 播放区空状态：未播放浅色渐变底+居中图标文案，不留纯黑屏；
+let placeholderMode = 'idle'; // idle|screen|shot|virtual|unsupported
+function renderStagePlaceholder() {
+  const title = $('#livePlaceholderTitle');
+  const hint = $('#livePlaceholderHint');
+  if (!title || !hint) return;
+  const notice = !state.livePlaying ? deviceNoticeKey() : '';
+  if (notice === 'err_no_device') {
+    title.textContent = t('live_placeholder_no_device_title');
+    hint.textContent = t('live_placeholder_no_device_hint');
+  } else if (notice === 'err_device_offline') {
+    title.textContent = t('live_placeholder_offline_title');
+    hint.textContent = t('live_placeholder_offline_hint');
+  } else if (placeholderMode === 'shot' || placeholderMode === 'virtual' || placeholderMode === 'screen') {
+    title.textContent = t(placeholderMode === 'shot' ? 'live_shot_connecting'
+      : placeholderMode === 'virtual' ? 'live_virtual_connecting' : 'live_connecting');
+    hint.textContent = t('live_placeholder_connecting_hint');
+  } else if (placeholderMode === 'unsupported') {
+    title.textContent = t('live_unsupported');
+    hint.textContent = t('live_placeholder_hint');
+  } else {
+    title.textContent = t('live_placeholder_title');
+    hint.textContent = t('live_placeholder_hint');
+  }
+  els.stage.classList.toggle('is-idle', !els.placeholder.hidden);
+}
+function showStagePlaceholder(mode) {
+  placeholderMode = mode || 'idle';
+  els.placeholder.hidden = false;
+  renderStagePlaceholder();
+}
+function hideStagePlaceholder() {
+  els.placeholder.hidden = true;
+  els.stage.classList.remove('is-idle');
+}
 let ws = null;
 let rtc = null;
 // 本页开启采集的目标设备：停止指令必须带它。切设备后服务端会话已指向新设备，
@@ -73,6 +108,8 @@ const ctx = {
   stage: els.stage,
   img: els.img,
   placeholder: els.placeholder,
+  showStagePlaceholder,
+  hideStagePlaceholder,
   send: m => { if (ws) ws.send(typeof m === 'string' ? m : JSON.stringify(m)); },
   sendScreen: op => ctx.send(JSON.stringify({ type: 'screen', op, fps: state.liveFps, viewerId })),
   sendRaw: op => {
@@ -106,8 +143,7 @@ function teardownSurface() {
   window.__hadFrame = false;
   window.__waitingFirstFrame = false;
   els.canvas.hidden = true; els.img.hidden = true;
-  els.placeholder.hidden = false;
-  els.placeholder.textContent = t('live_placeholder');
+  showStagePlaceholder('idle');
 }
 
 // ---------- 服务端 RTC 自检 ----------
@@ -312,6 +348,7 @@ function navPermState(key) {
 }
 
 function syncLiveControls() {
+  renderStagePlaceholder();
   const curDev = getDevices().find(x => x.id === currentDeviceId());
   // hasDevice 只表示当前设备在线可用（控件禁用）；提示文案另走 deviceNoticeKey 区分无设备/离线，
   // 此前离线也并入 hasDevice=false，离线分支永远走不到、误显暂无设备。
@@ -569,8 +606,7 @@ async function startShotMode() {
   state.capture = backend;
   renderCapture();
   setTransport('ws', D('xport_detail_shot_ws'));
-  els.canvas.hidden = true; els.img.hidden = true; els.placeholder.hidden = false;
-  els.placeholder.textContent = t('live_shot_connecting');
+  els.canvas.hidden = true; els.img.hidden = true; showStagePlaceholder('shot');
   $('#liveInfo').textContent = t('live_shot_hint');
   updateLiveToggle(false);
   // 看屏模式同样走设备音量；此前只有“开启实时画面”才启用滑块，导致 ADB/截屏模式下音量不可调
@@ -595,8 +631,7 @@ async function stopShotMode() {
   await postStopOp('screen_shot_stop', targetDeviceId);
   if (seq !== captureSeq) return;
   playingDeviceId = '';
-  els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
-  els.placeholder.textContent = t('live_placeholder');
+  els.img.hidden = true; els.canvas.hidden = true; showStagePlaceholder('idle');
   $('#liveInfo').textContent = '';
   setVolumeEnabled(false);
   stopFpsTimer();
@@ -633,8 +668,7 @@ async function startVirtual() {
       : transportMode === 'rtc' ? 'xport_detail_rtc_wait_answer' : 'xport_detail_negotiating'));
   els.img.hidden = true;
   els.canvas.hidden = true;
-  els.placeholder.hidden = false;
-  els.placeholder.textContent = t('live_virtual_connecting');
+  showStagePlaceholder('virtual');
   $('#liveInfo').textContent = liveDecodeSupported() ? t('live_virtual_connecting') : t('live_unsupported');
   updateLiveToggle(false);
   renderVirtualToggle();
@@ -683,8 +717,7 @@ async function startVirtual() {
     updateLiveToggle(false);
     syncLiveControls();
     $('#liveInfo').textContent = (e && e.message) ? e.message : t('live_virtual_fail');
-    els.placeholder.hidden = false;
-    els.placeholder.textContent = t('live_placeholder');
+    showStagePlaceholder('idle');
   }
 }
 
@@ -718,8 +751,7 @@ async function stopVirtual() {
   stopBurst();
   els.canvas.hidden = true;
   els.img.hidden = true;
-  els.placeholder.hidden = false;
-  els.placeholder.textContent = t('live_placeholder');
+  showStagePlaceholder('idle');
   $('#liveInfo').textContent = '';
   setVolumeEnabled(false);
   setTransport('idle', '');
@@ -756,8 +788,8 @@ async function startLive() {
   startFpsTimer();
   els.img.hidden = true;
   // 体验：重开时若之前有画面，先显示上一帧并标“连接中”；否则显示占位“连接中”
-  if (window.__hadFrame) { els.canvas.hidden = false; els.placeholder.hidden = true; }
-  else { els.canvas.hidden = true; els.placeholder.hidden = false; els.placeholder.textContent = t('live_connecting'); }
+  if (window.__hadFrame) { els.canvas.hidden = false; hideStagePlaceholder(); }
+  else { els.canvas.hidden = true; showStagePlaceholder('screen'); }
   $('#liveInfo').textContent = liveDecodeSupported() ? t('live_connecting') : t('live_unsupported');
   // 先启动采集，拿到设备成功回执后再发 offer；顺序反了会触发设备端 close/start 并发。
   const devId = playingDeviceId;
@@ -770,8 +802,7 @@ async function startLive() {
     teardownSurface();
     renderCapture();
     setTransport('failed', D('xport_detail_capture_start_fail'));
-    els.placeholder.hidden = false;
-    els.placeholder.textContent = t('live_placeholder');
+    showStagePlaceholder('idle');
     $('#liveInfo').textContent = t('live_need_screen');
     updateLiveToggle(false);
     syncLiveControls();
@@ -807,8 +838,7 @@ async function stopLive() {
   stopBurst();
   els.canvas.hidden = true;
   els.img.hidden = true;
-  els.placeholder.hidden = false;
-  els.placeholder.textContent = t('live_placeholder');
+  showStagePlaceholder('idle');
   updateLiveToggle(false);
   setVolumeEnabled(false);
   $('#liveInfo').textContent = '';
@@ -1065,8 +1095,8 @@ function adoptSharedCapture(mode) {
   state.capture = mode === 'shot' ? (state.capture !== 'none' && state.capture !== 'screen' && state.capture !== 'virtual' ? state.capture : 'a11y') : mode;
   resetScreen();
   window.__waitingFirstFrame = true;
-  els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
-  els.placeholder.textContent = t(mode === 'shot' ? 'live_shot_connecting' : mode === 'virtual' ? 'live_virtual_connecting' : 'live_connecting');
+  els.img.hidden = true; els.canvas.hidden = true;
+  showStagePlaceholder(mode);
   $('#liveInfo').textContent = t(mode === 'shot' ? 'live_shot_hint' : mode === 'virtual' ? 'live_virtual_hint' : 'live_connecting');
   if (mode === 'shot') {
     switchToWs(D('xport_detail_shot_ws'));
@@ -1274,7 +1304,7 @@ onLangChange(() => {
   renderVirtualToggle();
   syncLiveControls();
   syncFsUi();
-  if (!state.livePlaying) els.placeholder.textContent = t('live_placeholder');
+  renderStagePlaceholder();
 });
 
 function setupCollapse() {

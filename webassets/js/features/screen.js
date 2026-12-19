@@ -15,8 +15,7 @@ function setLiveInfo(key) {
 function hideSurfaces(placeholderKey) {
   if (!ctx) return;
   ctx.canvas.hidden = true; ctx.img.hidden = true;
-  ctx.placeholder.hidden = false;
-  if (placeholderKey) ctx.placeholder.textContent = t(placeholderKey);
+  ctx.showStagePlaceholder(placeholderKey === 'live_unsupported' ? 'unsupported' : 'idle');
 }
 function failDecode() {
   if (decodeFailed) return;
@@ -210,7 +209,7 @@ export function stopBurst() {
 export function showSurface() {
   ctx.canvas.hidden = false;
   ctx.img.hidden = true;
-  ctx.placeholder.hidden = true;
+  ctx.hideStagePlaceholder();
 }
 
 export function onConfig(cfg) {
@@ -310,7 +309,7 @@ function showJpegBytes(bytes) {
     ctx.img.src = url;
     ctx.img.hidden = false;
     ctx.canvas.hidden = true;
-    ctx.placeholder.hidden = true;
+    ctx.hideStagePlaceholder();
   } else if (paint) {
     const im = new Image();
     im.onload = function () {
@@ -320,7 +319,7 @@ function showJpegBytes(bytes) {
       }
       paint.drawImage(im, 0, 0);
       ctx.canvas.hidden = false;
-      ctx.placeholder.hidden = true;
+      ctx.hideStagePlaceholder();
     };
     im.src = url;
   }
