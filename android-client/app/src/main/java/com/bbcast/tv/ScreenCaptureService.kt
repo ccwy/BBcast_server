@@ -165,6 +165,7 @@ class ScreenCaptureService : Service() {
     private fun startForegroundCompat() {
         val n = Notify.builder(this, CH)
             .setContentTitle(getString(R.string.capture_notif_title))
+            .setContentIntent(Notify.openAppIntent(this, NOTIF_ID))
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFFE0031.toInt())
             .build()

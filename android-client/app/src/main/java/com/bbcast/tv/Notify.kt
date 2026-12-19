@@ -3,7 +3,9 @@ package com.bbcast.tv
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 
 /**
@@ -19,6 +21,18 @@ object Notify {
             val nm = ctx.getSystemService(NotificationManager::class.java)
             nm?.createNotificationChannel(NotificationChannel(id, name, importance))
         }
+    }
+
+    /**
+     * 通知点击打开客户端页面。没设 contentIntent 的通知点下去毫无反应
+     * （车机通知栏点常驻通知无法跳转即此因）；singleTop + CLEAR_TOP
+     * 把已有界面带到前台，不叠新实例。
+     */
+    fun openAppIntent(ctx: Context, requestCode: Int): PendingIntent {
+        val intent = Intent(ctx, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        return PendingIntent.getActivity(ctx, requestCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     /** 按版本返回合适的 Notification.Builder */

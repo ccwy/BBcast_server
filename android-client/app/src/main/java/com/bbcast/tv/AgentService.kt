@@ -190,6 +190,7 @@ class AgentService : Service() {
         Notify.ensureChannel(this, CHANNEL, "BB Cast Agent")
         val n = Notify.builder(this, CHANNEL)
             .setContentTitle(getString(R.string.notif_running))
+            .setContentIntent(Notify.openAppIntent(this, 1))
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFFE0031.toInt())
             .build()

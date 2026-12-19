@@ -299,6 +299,7 @@ object NotifyStore {
             Notify.ensureChannel(ctx, CHANNEL, ctx.getString(R.string.notify_channel), android.app.NotificationManager.IMPORTANCE_DEFAULT)
             val n = Notify.builder(ctx, CHANNEL)
                 .setContentTitle("BB Cast")
+                .setContentIntent(Notify.openAppIntent(ctx, notifId(id)))
                 .setContentText(body)
                 .setStyle(Notification.BigTextStyle().bigText(body))
                 .setSmallIcon(R.drawable.ic_notification)
