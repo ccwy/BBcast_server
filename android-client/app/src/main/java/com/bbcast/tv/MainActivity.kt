@@ -43,6 +43,11 @@ class MainActivity : Activity() {
      *  无障碍自动确认+成功回桌面）；手动点击为 false，只弹框手动确认、
      *  成功后留在客户端页面。 */
     private var screenConsentAutoConfirm = false
+    /** 服务端权限流程代次（Perms 登记）：0=本机触发不受连接断开影响；
+     *  断开作废代次后旧弹窗回调按代次丢弃，不继续旧流程。 */
+    private var dispatchFlowGen = 0
+    private var pendingAskGen = 0
+    private var screenFlowGen = 0
     private val CAM_REQ = 1004
     private val PERM_REQ = 1005
     private val CERT_REQ = 1006
@@ -84,7 +89,9 @@ class MainActivity : Activity() {
             Diag.log("[权限] 申请通知栏权限")
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
         }
-        main.post { permissionFromIntent(intent) }
+        // 只处理全新创建时带入的权限请求：界面重建（旋转/进程恢复）时
+        // 系统仍保留原 Intent，照单执行会让已结束/已取消的旧流程复活重弹。
+        if (savedInstanceState == null) main.post { permissionFromIntent(intent) }
     }
 
     /** 搭主界面：onCreate 与切换语言/主题原地重建共用（不 recreate，防安卓 9 闪黑屏）。 */
@@ -415,6 +422,28 @@ class MainActivity : Activity() {
     /** 网页「客户端权限」点击未授权项时拉起本界面：运行时权限弹系统框，特殊权限打开对应设置页。 */
     private fun permissionFromIntent(intent: Intent?) {
         val id = intent?.getStringExtra("req_perm") ?: return
+        val gen = intent.getIntExtra("perm_flow_gen", 0)
+        val screenAuto = intent.getBooleanExtra("screen_consent_auto", false)
+        // 消费掉请求标记：同一 Intent 不重复执行
+        intent.removeExtra("req_perm")
+        intent.removeExtra("perm_flow_gen")
+        intent.removeExtra("screen_consent_auto")
+        // 服务端流程已因断开作废（代次对不上）：旧请求直接丢弃，
+        // 重连后由服务端按当前缺失重新发起
+        if (gen != 0 && gen != Perms.flowGeneration()) {
+            Diag.log("[权限] 旧服务端权限请求已取消，丢弃：$id")
+            return
+        }
+        // 按当前状态复查：期间已授权（或旧请求残留）不重复弹/不跳设置页；
+        // 运行时权限 ask() 还会按当前缺失名单过滤
+        if (Perms.isGranted(this, id) == true) {
+            Diag.log("[权限] $id 当前已授权，跳过申请")
+            if (gen != 0) Perms.clearServerFlow(gen)
+            render()
+            return
+        }
+        dispatchFlowGen = gen
+        try {
         when (id) {
             "camera" -> requestCameraPerm()
             "microphone" -> requestMicPerm()
@@ -445,7 +474,7 @@ class MainActivity : Activity() {
                 openAccessibilitySettings(noteManualOff = false)
             }
             // 自动确认标记由开机/覆盖升级任务或服务端触发经 Perms 传入；手动点击不带标记
-            "screen" -> launchScreenShare(autoConfirmRequested = intent.getBooleanExtra("screen_consent_auto", false))
+            "screen" -> launchScreenShare(autoConfirmRequested = screenAuto)
             "adb" -> authorizeAdb()
             "wireless_debug" -> {
                 Diag.log("[权限] 打开无线调试配对")
@@ -459,6 +488,9 @@ class MainActivity : Activity() {
             "unused_app" -> openUnusedAppSettings()
             "sensitive_notify" -> openSensitiveNotifySettings()
             else -> Diag.log("[权限] 未知的网页授权项：$id")
+        }
+        } finally {
+            dispatchFlowGen = 0
         }
     }
 
@@ -540,12 +572,15 @@ class MainActivity : Activity() {
 
     /** 只申请还没授予的运行时权限，避免系统对已授权项不弹框却一直等待 */
     private fun ask(perms: Array<String>, reqCode: Int = PERM_REQ) {
+        // 缺失名单每次按当前状态现算，不复用旧请求的名单
         val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) {
             Diag.log("[权限] 目标权限已授权，无需再次申请")
+            if (dispatchFlowGen != 0) Perms.clearServerFlow(dispatchFlowGen)
             render()
             return
         }
+        pendingAskGen = dispatchFlowGen
         Diag.log("[权限] 网页请求系统授权：" + missing.joinToString("、") { permLabel(it) })
         requestPermissions(missing.toTypedArray(), reqCode)
     }
@@ -562,6 +597,7 @@ class MainActivity : Activity() {
         // 这里做最后一道门控，覆盖排队期间开关被关、旧 Intent 残留等竞态。
         val autoConfirm = autoConfirmRequested && Watchdogs.enabled(this, Watchdogs.SCREEN_AUTO)
         screenConsentAutoConfirm = autoConfirm
+        screenFlowGen = dispatchFlowGen
         Diag.log("[权限] 请求屏幕共享授权" +
             if (autoConfirm) "（自动触发，ADB/无障碍/root 自动确认）" else "（手动确认）")
         // 无障碍自动检测只限开机自启、应用自身覆盖升级与服务端触发：
@@ -703,6 +739,16 @@ class MainActivity : Activity() {
             ScreenConsentAuto.stop()
             val autoConfirm = screenConsentAutoConfirm
             screenConsentAutoConfirm = false
+            val gen = screenFlowGen
+            screenFlowGen = 0
+            if (gen != 0 && gen != Perms.flowGeneration()) {
+                // 弹窗未答时连接已断开、旧流程已取消：迟到结果不启动采集，
+                // 重连后由服务端按当前状态重新发起
+                Diag.log("[权限] 屏幕共享授权旧流程已取消，丢弃迟到结果")
+                render()
+                return
+            }
+            if (gen != 0) Perms.clearServerFlow(gen)
             if (resultCode == Activity.RESULT_OK && data != null) {
                 Diag.log("[权限] 屏幕共享授权成功，启动采集服务")
                 val i = Intent(this, ScreenCaptureService::class.java).apply {
@@ -734,6 +780,16 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val gen = pendingAskGen
+        pendingAskGen = 0
+        if (gen != 0 && gen != Perms.flowGeneration()) {
+            // 弹窗未答时连接已断开、旧流程已取消：旧回调只刷新当前状态，
+            // 不按旧缺失名单继续任何后续申请
+            Diag.log("[权限] 旧服务端权限申请已取消，丢弃迟到回调")
+            render()
+            return
+        }
+        if (gen != 0) Perms.clearServerFlow(gen)
         Diag.log("[权限] 结果回调 req=$requestCode ${permissions.joinToString()} -> ${grantResults.joinToString()}")
         if (requestCode == CAM_REQ || requestCode == PERM_REQ || requestCode == 2001) {
             for (i in permissions.indices) {

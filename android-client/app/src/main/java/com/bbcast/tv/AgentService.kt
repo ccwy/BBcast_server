@@ -487,6 +487,13 @@ class AgentService : Service() {
                         return
                     }
                     (if (op == "touch") touchScope else scope).launch {
+                        // 权限申请绑定本连接代次：排队期间连接已断开/已换代的
+                        // 旧指令不执行，防断开后旧流程在新连接上复活弹屏；
+                        // 重连后由服务端按当前缺失重新发起
+                        if ((op == "perm_request" || op == "adb_auth" || op == "adb_pair_prepare") && epoch != connEpoch) {
+                            Diag.log("[权限] 连接已断开，丢弃排队的旧权限申请")
+                            return@launch
+                        }
                         val c2 = client ?: return@launch
                         val (ok, data) = CommandRouter.handle(this@AgentService, c2, op, args)
                         c2.sendResult(reqId, ok, data)
@@ -573,7 +580,7 @@ class AgentService : Service() {
                         ServerConfig.saveBase(this@AgentService, serverAddr)
                         ServerConfig.hideAddrInputTemp()
                         Diag.log("[地址] 服务端修改连接地址：$old -> ${ServerConfig.baseUrl(this@AgentService)}，断开重连")
-                        scope.launch{ runCatching{client?.close()}; synchronized(connLock){connEpoch++;connecting=false}; connected=false; if(ServerConfig.isConfigured(this@AgentService)) connect() else startEnrollRetry() }
+                        scope.launch{ runCatching{client?.close()}; synchronized(connLock){connEpoch++;connecting=false}; connected=false; Perms.cancelServerFlowOnDisconnect(this@AgentService); if(ServerConfig.isConfigured(this@AgentService)) connect() else startEnrollRetry() }
                     }
                     if (!deviceName.isNullOrBlank() && TvState.tvName(this@AgentService) != deviceName.trim()) {
                         runCatching { TvState.setDeviceName(this@AgentService, deviceName) }
@@ -660,6 +667,9 @@ class AgentService : Service() {
         }
         handshakeWatchdog?.cancel()
         connected = false
+        // 权限弹窗未答时断开：取消服务端在途申请（自动确认/通知/旧回调），
+        // 重连后按当前缺失重新申请，不复用旧流程
+        Perms.cancelServerFlowOnDisconnect(this)
         RtcSession.detach()
         Diag.log("Agent 连接断开：${Lang.log(reason)}")
         if (downSince == 0L) downSince = System.currentTimeMillis()
@@ -1184,6 +1194,7 @@ class AgentService : Service() {
             runCatching{client?.close()}
             synchronized(connLock){connEpoch++;connecting=false}
             connected=false
+            Perms.cancelServerFlowOnDisconnect(this)
             if (ServerConfig.isConfigured(this)) connect() else startEnrollRetry()
         }
         // 保活开：被系统杀掉后尽量重启（配合看门狗 + 开机广播）；关：不粘性，杀了就停

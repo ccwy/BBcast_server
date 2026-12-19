@@ -402,6 +402,82 @@ object Perms {
     }
 
 
+    // 服务端触发的权限申请在途登记：弹窗未答时连接断开必须取消旧流程，
+    // 不能断开后自动确认继续点、通知残留、旧回调继续生效，或重连后拿
+    // 旧缺失名单/15 秒冷却挡住新申请。每次服务端请求递增代次并经
+    // Intent 传给界面，回调按代次核对；断开递增代次作废旧流程。
+    // 本机手动/开机/覆盖升级触发不登记，不受连接断开影响。
+    @Volatile private var flowGeneration = 0
+    @Volatile private var serverFlowId: String? = null
+    @Volatile private var serverFlowAt = 0L
+
+    fun flowGeneration(): Int = flowGeneration
+
+    private fun beginServerFlow(id: String): Int {
+        serverFlowId = id
+        serverFlowAt = android.os.SystemClock.elapsedRealtime()
+        return ++flowGeneration
+    }
+
+    /** 本轮服务端流程已出结果（运行时回调/屏幕授权结果）：清登记，之后的断开不再误取消新流程 */
+    fun clearServerFlow(gen: Int) {
+        if (gen == flowGeneration) serverFlowId = null
+    }
+
+    /**
+     * 连接断开取消服务端在途权限流程：作废代次（旧回调丢弃）、停屏幕
+     * 授权自动确认、撤全屏通知、清冷却（重连后按当前缺失重新申请不被
+     * 旧请求挡）、解除悬浮窗自动进入武装。系统运行时权限弹窗本身无法
+     * 程序关闭，用户答复只改变系统授权状态，不再驱动任何后续流程。
+     * 登记超过 10 分钟视为早已结束，不误停后来本机触发的自动确认。
+     */
+    fun cancelServerFlowOnDisconnect(ctx: Context) {
+        val id = serverFlowId ?: return
+        serverFlowId = null
+        flowGeneration++
+        if (android.os.SystemClock.elapsedRealtime() - serverFlowAt > 600_000L) return
+        Diag.log("[权限] 连接断开，取消未完成的服务端权限申请：$id")
+        if (id == "screen") {
+            ScreenConsentAuto.stop()
+            lastScreenConsentAt = -15_000L
+            runCatching {
+                ctx.getSystemService(NotificationManager::class.java)?.cancel(SCREEN_CONSENT_NOTIF_ID)
+            }
+        }
+        if (id == "overlay") BbAccessibilityService.disarmOverlaySettingsAutoClick()
+    }
+
+    /**
+     * 当前是否已授权（与 list() 同口径的轻量版）：true=已授权无需再弹；
+     * false=仍缺失；null=无明确已授权态（ADB/无线重配/root/虚拟屏/截图），
+     * 请求照常发起。申请前按当前状态复查，旧请求/旧名单不直接复用。
+     */
+    fun isGranted(ctx: Context, id: String): Boolean? = when (id) {
+        "camera" -> granted(ctx, Manifest.permission.CAMERA)
+        "microphone" -> granted(ctx, Manifest.permission.RECORD_AUDIO)
+        "sms" -> granted(ctx, Manifest.permission.READ_SMS) && granted(ctx, Manifest.permission.SEND_SMS)
+        "sms_send" -> granted(ctx, Manifest.permission.SEND_SMS)
+        "call_log" -> granted(ctx, Manifest.permission.READ_CALL_LOG) && granted(ctx, Manifest.permission.WRITE_CALL_LOG)
+        "call" -> granted(ctx, Manifest.permission.CALL_PHONE)
+        "contacts" -> contactsGranted(ctx)
+        "location" -> locationGranted(ctx)
+        "background_location" -> Build.VERSION.SDK_INT < 29 ||
+            granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        "notify_read" -> NotifyStore.listenerOn(ctx)
+        "sensitive_notify" -> sensitiveNotifyGranted(ctx) && !sensitiveRebindPending()
+        "write_settings" -> Settings.System.canWrite(ctx)
+        "photos" -> photoGranted(ctx)
+        "storage" -> storageGranted(ctx)
+        "install" -> installGranted(ctx)
+        "full_screen_intent" -> fullScreenIntentGranted(ctx)
+        "overlay" -> overlayGranted(ctx)
+        "screen" -> ScreenCaptureService.running
+        "screenshot" -> screenshotGranted(ctx)
+        "accessibility" -> Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility
+        "unused_app" -> unusedAppDisabled(ctx)
+        else -> null
+    }
+
     private const val SCREEN_CONSENT_CHANNEL = "bbcast-screen-consent"
     private const val SCREEN_CONSENT_NOTIF_ID = 4201
     // 初值负 15 秒：开机后 elapsedRealtime 还小，首次请求不被冷却误挡
@@ -417,14 +493,17 @@ object Perms {
      * （autoConfirm=true）；手动打开客户端点屏幕采集只弹框、不武装
      * 自动检测，由用户手动确认。
      */
-    fun requestScreenConsent(ctx: Context, source: String, autoConfirm: Boolean = false): Boolean {
+    fun requestScreenConsent(ctx: Context, source: String, autoConfirm: Boolean = false, flowGen: Int = 0): Boolean {
         if (ScreenCaptureService.running) {
             Diag.log("[权限] $source 触发屏幕采集：已授权，无需再请求")
+            if (flowGen != 0) clearServerFlow(flowGen)
             return true
         }
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastScreenConsentAt < 15_000) {
             Diag.log("[权限] $source 触发屏幕采集：15 秒内已请求过，跳过")
+            // 本轮没真正发起（在途的是先前流程）：清登记，断开不误停先前流程
+            if (flowGen != 0) clearServerFlow(flowGen)
             return true
         }
         lastScreenConsentAt = now
@@ -432,6 +511,7 @@ object Perms {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra("req_perm", "screen")
             .putExtra("screen_consent_auto", autoConfirm)
+            .putExtra("perm_flow_gen", flowGen)
         val direct = Build.VERSION.SDK_INT < 29 || App.hasForegroundActivity() || overlayGranted(ctx)
         if (direct) {
             return try {
@@ -443,11 +523,15 @@ object Perms {
                 false
             }
         }
-        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return false
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: run {
+            if (flowGen != 0) clearServerFlow(flowGen)
+            return false
+        }
         Notify.ensureChannel(ctx, SCREEN_CONSENT_CHANNEL, ctx.getString(R.string.screen_consent_notif_title),
             NotificationManager.IMPORTANCE_HIGH)
         if (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) {
             Diag.log("[权限] $source 触发屏幕采集：后台无悬浮窗且通知未授予，无法拉起，需手动打开客户端授权")
+            if (flowGen != 0) clearServerFlow(flowGen)
             return false
         }
         val pending = PendingIntent.getActivity(ctx, SCREEN_CONSENT_NOTIF_ID, intent,
@@ -488,19 +572,27 @@ object Perms {
             Diag.log("[权限] 网页请求权限 photos 本系统并入存储项，跳过")
             return false
         }
+        // 按当前缺失复查：网页状态可能已过期或旧请求残留，已授权不重复弹
+        if (isGranted(ctx, id) == true) {
+            Diag.log("[权限] 网页请求授权 $id：当前已授权，跳过")
+            return true
+        }
+        val gen = beginServerFlow(id)
         // 屏幕采集：后台直拉会被 BAL 静默拦截，走专用通路
         if (id == "screen") return requestScreenConsent(ctx, "服务端",
-            autoConfirm = Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO))
+            autoConfirm = Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO), flowGen = gen)
         return try {
             ctx.startActivity(
                 Intent(ctx, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     .putExtra("req_perm", id)
+                    .putExtra("perm_flow_gen", gen)
             )
             Diag.log("[权限] 网页请求授权：$id")
             true
         } catch (e: Exception) {
             Diag.log("[权限] 拉起授权界面失败（$id）：${e.javaClass.simpleName}: ${e.message}")
+            clearServerFlow(gen)
             false
         }
     }
