@@ -30,9 +30,9 @@ object DeviceRecorder {
         stopLocal()
         // 实时推流和本地录音不能同时占用麦克风；开始本地录音前先停掉推流。
         try { AudioCapture.stop() } catch (_: Exception) {}
-        // 实测选源：车机等设备 MIC 能进 RECORDING 却恒静音，逐源探测非零才采用；
+        // 实测选源：VOICE_COMMUNICATION 系统处理优先，静音逐源回退探测非零才采用；
         // 全源静音明确报 mic_silent，不生成一份无声 WAV 假装录上。
-        val (opened, reason) = MicCapture.open(ctx, "录音", preferUnprocessed = false)
+        val (opened, reason) = MicCapture.open(ctx, "录音")
         if (opened == null) return reason
         val r = opened.record
         sampleRate = opened.sampleRate

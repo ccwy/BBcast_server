@@ -378,7 +378,7 @@ object Camera2Stream {
         val hasMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val file = File(ctx.cacheDir, "bbcast-" + System.currentTimeMillis() + ".mp4")
         // 预览帧编码录像：不走 MediaRecorder 双流（模拟器/HAL 会给录像面喂绿幕空帧）
-        val rec = FrameRecorder(file, previewW, previewH, hasMic)
+        val rec = FrameRecorder(ctx.applicationContext, file, previewW, previewH, hasMic)
         rec.start()
         recorder = rec
         recordFile = file

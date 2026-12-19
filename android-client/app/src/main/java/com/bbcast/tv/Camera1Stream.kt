@@ -329,8 +329,19 @@ object Camera1Stream {
         var lastStage = "读取录像配置"
         val hasMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         for (profile in profileList) {
-            val audioOptions = if (hasMic) listOf(true, false) else listOf(false)
-            for (useAudio in audioOptions) {
+            // 麦克风直接由系统处理：VOICE_COMMUNICATION 首选（系统降噪/回声
+            // 消除/增益），配置/启动失败依次回退 MIC → UNPROCESSED →
+            // VOICE_RECOGNITION，最后纯视频。MediaRecorder 拿不到 PCM，
+            // 静音无法在此实测回退（与 MicCapture 路径不同）。
+            val audioOptions: List<Int?> = if (hasMic) buildList {
+                add(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                add(MediaRecorder.AudioSource.MIC)
+                if (Build.VERSION.SDK_INT >= 24) add(MediaRecorder.AudioSource.UNPROCESSED)
+                add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                add(null)
+            } else listOf(null)
+            for (audioSource in audioOptions) {
+                val useAudio = audioSource != null
                 val cam = try {
                     camera ?: openCamera(facing).also { camera = it }
                 } catch (e: Exception) {
@@ -351,16 +362,16 @@ object Camera1Stream {
                     val file = File(ctx.cacheDir, "bbcast-" + System.currentTimeMillis() + ".mp4")
                     rec = newRecorder(ctx)
                     stage = if (useAudio) "配置录像器" else "配置纯视频录像"
-                    setupRecorder(rec, cam, profile, file, useAudio)
+                    setupRecorder(rec, cam, profile, file, audioSource)
                     recorder = rec
                     recordCamera = cam
                     recordFile = file
-                    Diag.log("[相机] 开始录像 ${profile.videoFrameWidth}x${profile.videoFrameHeight} audio=$useAudio -> ${file.name}")
+                    Diag.log("[相机] 开始录像 ${profile.videoFrameWidth}x${profile.videoFrameHeight} 麦克风音源=${audioSourceName(audioSource)} -> ${file.name}")
                     return true
                 } catch (e: Exception) {
                     lastError = e
                     lastStage = stage
-                    Diag.log("[相机] 录像尝试 ${profile.videoFrameWidth}x${profile.videoFrameHeight} audio=$useAudio 失败（$stage）：${describe(e)}")
+                    Diag.log("[相机] 录像尝试 ${profile.videoFrameWidth}x${profile.videoFrameHeight} 麦克风音源=${audioSourceName(audioSource)} 失败（$stage）：${describe(e)}")
                     try { rec?.reset() } catch (_: Exception) {}
                     try { rec?.release() } catch (_: Exception) {}
                     try { cam.lock() } catch (_: Exception) {}
@@ -378,9 +389,17 @@ object Camera1Stream {
         throw IllegalStateException("开始录像失败（$lastStage）：${describe(lastError ?: Exception())}")
     }
 
+    private fun audioSourceName(source: Int?): String = when (source) {
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION（系统降噪/回声消除/增益）"
+        MediaRecorder.AudioSource.MIC -> "MIC"
+        MediaRecorder.AudioSource.UNPROCESSED -> "UNPROCESSED"
+        MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
+        else -> "无"
+    }
+
     @Suppress("DEPRECATION")
     private fun setupRecorder(
-        rec: MediaRecorder, cam: Camera, profile: CamcorderProfile, file: File, useAudio: Boolean,
+        rec: MediaRecorder, cam: Camera, profile: CamcorderProfile, file: File, audioSource: Int?,
     ) {
         cam.unlock()
         rec.setCamera(cam)
@@ -395,10 +414,10 @@ object Camera1Stream {
             }
         } catch (_: Exception) {
         }
-        if (useAudio) rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+        if (audioSource != null) rec.setAudioSource(audioSource)
         rec.setVideoSource(MediaRecorder.VideoSource.CAMERA)
         rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-        if (useAudio) {
+        if (audioSource != null) {
             rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             rec.setAudioEncodingBitRate(96_000)
             rec.setAudioSamplingRate(44_100)

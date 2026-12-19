@@ -1,12 +1,11 @@
 package com.bbcast.tv
 
-import android.media.AudioFormat
+import android.content.Context
 import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import android.media.MediaRecorder
 import android.os.SystemClock
 import java.io.File
 import java.nio.ByteBuffer
@@ -18,11 +17,16 @@ import kotlin.concurrent.thread
  * 预览帧编码保证录到的就是预览看到的真实画面，且录像期间预览不中断。
  */
 class FrameRecorder(
+    private val ctx: Context,
     private val file: File,
     private val width: Int,
     private val height: Int,
-    private val withAudio: Boolean,
+    withAudio: Boolean,
 ) {
+    // 麦克风打开失败（全源静音等）时降为纯视频，不让 muxer 等不到音轨整段作废
+    private var withAudio = withAudio
+    private var micRecord: AudioRecord? = null
+    private var micSampleRate = 44100
     @Volatile private var running = false
     private var videoCodec: MediaCodec? = null
     private var audioCodec: MediaCodec? = null
@@ -36,6 +40,19 @@ class FrameRecorder(
         private set
 
     fun start() {
+        if (withAudio) {
+            // 麦克风直接由系统处理：VOICE_COMMUNICATION 首选、静音逐源回退
+            // （MicCapture 实测选源并记诊断日志采用音源）；先打开拿到实际
+            // 采样率再配 AAC 编码器，避免采样率不一致变速变调。
+            val (opened, reason) = MicCapture.open(ctx, "相机录像")
+            if (opened == null) {
+                Diag.log("[相机录像] 麦克风不可用（$reason），纯视频录像")
+                withAudio = false
+            } else {
+                micRecord = opened.record
+                micSampleRate = opened.sampleRate
+            }
+        }
         try {
             val vFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar)
@@ -47,7 +64,7 @@ class FrameRecorder(
             videoCodec!!.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             videoCodec!!.start()
             if (withAudio) {
-                val aFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 1).apply {
+                val aFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, micSampleRate, 1).apply {
                     setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                     setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
@@ -64,6 +81,9 @@ class FrameRecorder(
             try { videoCodec?.release() } catch (_: Exception) {}
             try { audioCodec?.release() } catch (_: Exception) {}
             muxer = null; videoCodec = null; audioCodec = null
+            try { micRecord?.stop() } catch (_: Exception) {}
+            try { micRecord?.release() } catch (_: Exception) {}
+            micRecord = null
             throw e
         }
         running = true
@@ -113,11 +133,9 @@ class FrameRecorder(
     private fun recordAudio() {
         // 音频线程最高优先级 + 大缓冲 + 独立排空线程，避免读/编码互相阻塞丢帧导致断断续续
         try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) } catch (_: Exception) {}
-        val minBuf = AudioRecord.getMinBufferSize(44100, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val rec = try {
-            AudioRecord(MediaRecorder.AudioSource.MIC, 44100, AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf * 4, 65536))
-        } catch (_: Exception) { null }
+        // start() 已用 MicCapture 打开（VOICE_COMMUNICATION 系统处理优先、
+        // 静音回退）并进入 RECORDING，这里直接读。
+        val rec = micRecord
         if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
             try { rec?.release() } catch (_: Exception) {}
             drainAudio()
@@ -127,7 +145,6 @@ class FrameRecorder(
         val pcm = ByteArray(2048)
         var samplesSent = 0L // 采样计数算 PTS，连续无抖动，不用墙钟
         try {
-            rec.startRecording()
             while (running) {
                 val n = rec.read(pcm, 0, pcm.size)
                 if (n <= 0) continue
@@ -141,7 +158,7 @@ class FrameRecorder(
                 val buf = codec.getInputBuffer(idx)
                 if (buf != null) {
                     buf.clear(); buf.put(pcm, 0, n)
-                    val pts = samplesSent * 1_000_000L / 44100L
+                    val pts = samplesSent * 1_000_000L / micSampleRate
                     try { codec.queueInputBuffer(idx, 0, n, pts, 0) } catch (_: Exception) {}
                     samplesSent += n / 2
                 }
@@ -155,7 +172,7 @@ class FrameRecorder(
                 if (codec != null) {
                     val idx = codec.dequeueInputBuffer(100_000)
                     if (idx >= 0) codec.queueInputBuffer(idx, 0, 0,
-                        samplesSent * 1_000_000L / 44100L,
+                        samplesSent * 1_000_000L / micSampleRate,
                         MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                 }
             } catch (_: Exception) {}

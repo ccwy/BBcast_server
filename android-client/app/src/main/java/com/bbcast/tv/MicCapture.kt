@@ -32,11 +32,12 @@ object MicCapture {
     /**
      * 打开麦克风并已进入 RECORDING。成功返回 Opened，失败返回原因码：
      * no_record_audio / mic_silent / record_init_failed / record_not_initialized / record_start_failed。
-     * preferUnprocessed=true 时保持实时监听原有顺序（UNPROCESSED 优先，避开系统 AGC 泵动）；
-     * 设备录音原用 MIC，保持 MIC 优先。两者都在静音时依次换源。
+     * 麦克风直接由系统处理：VOICE_COMMUNICATION 为首选源（系统降噪/回声
+     * 消除/增益），不禁用 NoiseSuppressor/AEC/AGC；该源静音/初始化失败时
+     * 依次回退 MIC → UNPROCESSED → VOICE_RECOGNITION，实测非零才采用。
      */
     @SuppressLint("MissingPermission")
-    fun open(ctx: Context, logTag: String, preferUnprocessed: Boolean): Pair<Opened?, String> {
+    fun open(ctx: Context, logTag: String): Pair<Opened?, String> {
         if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Diag.log("[$logTag] 麦克风权限未授予")
             return null to "no_record_audio"
@@ -45,11 +46,10 @@ object MicCapture {
         val unprocessedOk = Build.VERSION.SDK_INT >= 24 &&
             am?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
         val sources = mutableListOf<Pair<Int, String>>()
-        if (preferUnprocessed && unprocessedOk) sources += MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED"
-        sources += MediaRecorder.AudioSource.MIC to "MIC"
         sources += MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION"
+        sources += MediaRecorder.AudioSource.MIC to "MIC"
+        if (unprocessedOk) sources += MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED"
         sources += MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION"
-        if (!preferUnprocessed && unprocessedOk) sources += MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED"
 
         var lastReason = "record_init_failed"
         var sawSilent = false
@@ -71,7 +71,8 @@ object MicCapture {
                                 .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
                                 .build()
                         )
-                        .setBufferSizeInBytes(minBuf * 2)
+                        // 大缓冲防读/编码线程偶发阻塞时溢出丢样断音（容量不增加延迟）
+                        .setBufferSizeInBytes(maxOf(minBuf * 4, 65536))
                         .build()
                 } catch (e: Exception) {
                     Diag.log("[$logTag] 麦克风 $name/${sr}Hz 初始化失败：${e.javaClass.simpleName}: ${e.message}")
@@ -98,7 +99,8 @@ object MicCapture {
                 }
                 val maxAbs = probe(record)
                 if (maxAbs > 0) {
-                    Diag.log("[$logTag] 麦克风采用 $name/${sr}Hz（探测峰值 $maxAbs）")
+                    val sys = if (name == "VOICE_COMMUNICATION") "系统降噪/回声消除/增益，" else ""
+                    Diag.log("[$logTag] 麦克风采用 $name/${sr}Hz（${sys}探测峰值 $maxAbs）")
                     return Opened(record, name, sr, maxAbs) to "ok"
                 }
                 // 能录但全零：该源在本机被静音/未接通，换源而不是换采样率。

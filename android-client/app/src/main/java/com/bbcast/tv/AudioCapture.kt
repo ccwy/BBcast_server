@@ -246,8 +246,8 @@ object AudioCapture {
     // ---------------- 麦克风 ----------------
     @SuppressLint("MissingPermission")
     private fun startMic(ctx: Context, client: AgentClient): String {
-        // 实测选源：车机等设备某音源能进 RECORDING 却恒静音，逐源探测非零才采用。
-        val (opened, reason) = MicCapture.open(ctx, "音频采集", preferUnprocessed = true)
+        // 系统处理优先选源：VOICE_COMMUNICATION 首选，静音逐源回退探测非零才采用。
+        val (opened, reason) = MicCapture.open(ctx, "音频采集")
         if (opened == null) return reason
         return runRecord(ctx, client, opened.record, opened.sampleRate, "mic", alreadyStarted = true)
     }
@@ -258,16 +258,8 @@ object AudioCapture {
             try { record.release() } catch (_: Exception) {}
             return "record_not_initialized"
         }
-        // 关系统 AGC/降噪/回声消除：自动增益会让音量忽大忽小（泵动）
-        try {
-            val sid = record.audioSessionId
-            if (android.media.audiofx.AutomaticGainControl.isAvailable())
-                android.media.audiofx.AutomaticGainControl.create(sid)?.apply { enabled = false; release() }
-            if (android.media.audiofx.NoiseSuppressor.isAvailable())
-                android.media.audiofx.NoiseSuppressor.create(sid)?.apply { enabled = false; release() }
-            if (android.media.audiofx.AcousticEchoCanceler.isAvailable())
-                android.media.audiofx.AcousticEchoCanceler.create(sid)?.apply { enabled = false; release() }
-        } catch (_: Exception) {}
+        // 麦克风直接由系统处理（VOICE_COMMUNICATION 首选源，见 MicCapture）：
+        // 不禁用系统降噪/回声消除/增益。
         rec = record
         running = true
         isRunning = true
