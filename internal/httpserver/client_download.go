@@ -793,8 +793,15 @@ func (s *Server) downloadOneAssetSink(ctx context.Context, asset clientAssetRef,
 		onName(name)
 	}
 
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return "", 0, fmt.Errorf("下载失败：HTTP %d（未请求 Range 却返回非完整响应）", resp.StatusCode)
+	}
 	total := resp.ContentLength
 	acceptRanges := strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes")
+	// 首响应版本校验头是分段下载的版本基线：同大小文件在下载中途被
+	// 替换时，只看 Content-Range/总大小发现不了，各段会拼成混合包。
+	validators := downloadValidatorsFromHeader(resp.Header)
 	finalURL := target
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL.String()
@@ -836,7 +843,7 @@ func (s *Server) downloadOneAssetSink(ctx context.Context, asset clientAssetRef,
 		if err := tmp.Truncate(total); err != nil {
 			return fail(fmt.Errorf("创建临时文件失败: %w", err))
 		}
-		if err := downloadRangedToFile(reqCtx, c, finalURL, total, tmp, workers, downloading); err != nil {
+		if err := downloadRangedToFile(reqCtx, c, finalURL, total, tmp, workers, validators, downloading); err != nil {
 			if reqCtx.Err() != nil {
 				return fail(err)
 			}
@@ -958,7 +965,8 @@ func downloadSingleStream(ctx context.Context, c *http.Client, target string, tm
 		return 0, fmt.Errorf("下载失败: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode != http.StatusOK {
+		// 单流整包重下必须拿到完整响应；206 是某一段内容，不能当整包落盘。
 		return 0, fmt.Errorf("下载失败：HTTP %d%s", resp.StatusCode, httpErrorSnippet(resp))
 	}
 	if err := tmp.Truncate(0); err != nil {
@@ -996,12 +1004,96 @@ func parseContentRange(v string) (start, end, total int64, ok bool) {
 	return start, end, total, true
 }
 
-func downloadRangedToFile(ctx context.Context, c *http.Client, target string, total int64, file io.WriterAt, workers int, progress func(read, total int64)) error {
+// downloadValidators 远程文件版本校验头。ETag 可为弱校验（W/ 前缀），
+// Last-Modified 为 HTTP 日期；两者都保存并逐段核对。
+type downloadValidators struct {
+	etag         string
+	lastModified string
+}
+
+func downloadValidatorsFromHeader(h http.Header) downloadValidators {
+	return downloadValidators{
+		etag:         strings.TrimSpace(h.Get("ETag")),
+		lastModified: strings.TrimSpace(h.Get("Last-Modified")),
+	}
+}
+
+// ifRange 返回可用于 If-Range 的校验值：强 ETag 优先，其次合法的
+// Last-Modified 日期。弱 ETag 按 RFC 不能用于 If-Range，只做逐段
+// 一致性核对；格式不合法的校验头同样不发送，避免服务端忽略 Range。
+func (v downloadValidators) ifRange() string {
+	if len(v.etag) >= 2 && v.etag[0] == '"' && v.etag[len(v.etag)-1] == '"' {
+		return v.etag
+	}
+	if v.lastModified != "" {
+		if _, err := http.ParseTime(v.lastModified); err == nil {
+			return v.lastModified
+		}
+	}
+	return ""
+}
+
+var (
+	// errDownloadVersionChanged 分段期间远程文件已更换：不能继续拼
+	// 旧段与新段，整段下载作废，由调用方单流整包重下当前版本。
+	errDownloadVersionChanged = errors.New("远程文件版本已变化")
+	// errDownloadRangeNotHonored 服务端对 Range 返回完整响应（200）：
+	// 可能是 If-Range 不匹配（文件已更换），也可能根本不支持 Range；
+	// 同样作废分段结果，单流整包重下。
+	errDownloadRangeNotHonored = errors.New("服务端未按 Range 返回分段")
+)
+
+func isFatalRangedError(err error) bool {
+	return errors.Is(err, errDownloadVersionChanged) || errors.Is(err, errDownloadRangeNotHonored)
+}
+
+// downloadValidatorTracker 逐段核对版本校验头。基线来自首响应；
+// 首响应缺某项时，以首个带该项的分段响应为基线，后续分段（含单段
+// 重试）必须一致，缺失或变化都判版本已变化。首响应与全部分段都
+// 无校验头时无从核对，只能靠大小/ZIP/摘要校验兜底。
+type downloadValidatorTracker struct {
+	mu       sync.Mutex
+	expected downloadValidators
+}
+
+// ifRange 返回当前基线可用的 If-Range 值：首响应无校验头时，
+// 分段响应学到的基线供后续单段重试使用。
+func (t *downloadValidatorTracker) ifRange() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.expected.ifRange()
+}
+
+func (t *downloadValidatorTracker) check(h http.Header) error {
+	got := downloadValidatorsFromHeader(h)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.expected.etag != "" && got.etag != t.expected.etag {
+		return fmt.Errorf("%w：ETag 由 %s 变为 %s", errDownloadVersionChanged, t.expected.etag, got.etag)
+	}
+	if t.expected.etag == "" {
+		t.expected.etag = got.etag
+	}
+	if t.expected.lastModified != "" && got.lastModified != t.expected.lastModified {
+		return fmt.Errorf("%w：Last-Modified 由 %s 变为 %s", errDownloadVersionChanged, t.expected.lastModified, got.lastModified)
+	}
+	if t.expected.lastModified == "" {
+		t.expected.lastModified = got.lastModified
+	}
+	return nil
+}
+
+func downloadRangedToFile(ctx context.Context, c *http.Client, target string, total int64, file io.WriterAt, workers int, validators downloadValidators, progress func(read, total int64)) error {
 	if workers < 1 {
 		workers = 1
 	}
 	seg := (total + int64(workers) - 1) / int64(workers)
 	var readTotal atomic.Int64
+	tracker := &downloadValidatorTracker{expected: validators}
+	// 任一段确认版本变化/Range 未生效即取消其余分段：结果已作废，
+	// 继续下载只会把新旧段混写进临时文件（单流重下前会截断，但没必要）。
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var wg sync.WaitGroup
 	errCh := make(chan error, workers)
 	for i := 0; i < workers; i++ {
@@ -1026,7 +1118,7 @@ func downloadRangedToFile(ctx context.Context, c *http.Client, target string, to
 						return
 					}
 				}
-				m, err := downloadRangeOnce(ctx, c, target, start+n, end, total, file, func(got int64) {
+				m, err := downloadRangeOnce(ctx, c, target, start+n, end, total, file, tracker, func(got int64) {
 					done := readTotal.Add(got)
 					if progress != nil {
 						progress(done, total)
@@ -1035,6 +1127,12 @@ func downloadRangedToFile(ctx context.Context, c *http.Client, target string, to
 				n += m
 				lastErr = err
 				if err == nil {
+					break
+				}
+				if isFatalRangedError(err) {
+					// 版本已变/Range 未生效：重试同一段只会再拿到新版本
+					// 内容与旧段拼接，立即停并取消其余分段。
+					cancel()
 					break
 				}
 				if ctx.Err() != nil {
@@ -1052,16 +1150,26 @@ func downloadRangedToFile(ctx context.Context, c *http.Client, target string, to
 	}
 	wg.Wait()
 	close(errCh)
+	var firstErr error
 	for e := range errCh {
-		if e != nil {
-			return e
+		if e == nil {
+			continue
+		}
+		if isFatalRangedError(e) {
+			return e // 版本变化原因优先于被取消的其余分段错误
+		}
+		if firstErr == nil {
+			firstErr = e
 		}
 	}
-	return nil
+	return firstErr
 }
 
 // downloadRangeOnce 下载一个 Range 区间并 WriteAt 落盘，返回本次已写字节数。
-func downloadRangeOnce(ctx context.Context, c *http.Client, target string, start, end, total int64, file io.WriterAt, onBytes func(int64)) (int64, error) {
+// 每段（含单段续传重试）都带 If-Range 并核对响应校验头：文件同大小
+// 更换时服务端应回 200 或新校验头，两者都作废整段下载走单流整包，
+// 绝不把新版本段拼进旧版本文件。
+func downloadRangeOnce(ctx context.Context, c *http.Client, target string, start, end, total int64, file io.WriterAt, tracker *downloadValidatorTracker, onBytes func(int64)) (int64, error) {
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(childCtx, http.MethodGet, target, nil)
@@ -1070,20 +1178,29 @@ func downloadRangeOnce(ctx context.Context, c *http.Client, target string, start
 	}
 	setChromeDownloadHeaders(req)
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	if ifRange := tracker.ifRange(); ifRange != "" {
+		req.Header.Set("If-Range", ifRange)
+	}
 	resp, err := c.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("分段下载失败: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return 0, fmt.Errorf("%w：HTTP 200（If-Range 不匹配或服务端不支持 Range）", errDownloadRangeNotHonored)
+	}
 	if resp.StatusCode != http.StatusPartialContent {
-		return 0, fmt.Errorf("分段下载失败：HTTP %d（服务端不支持 Range）%s", resp.StatusCode, httpErrorSnippet(resp))
+		return 0, fmt.Errorf("分段下载失败：HTTP %d%s", resp.StatusCode, httpErrorSnippet(resp))
+	}
+	if err := tracker.check(resp.Header); err != nil {
+		return 0, err
 	}
 	// 校验服务端返回的确实是请求的区间，错位内容不能默默写进文件。
-	if cr := resp.Header.Get("Content-Range"); cr != "" {
-		cs, ce, ct, ok := parseContentRange(cr)
-		if !ok || cs != start || ce != end || (ct >= 0 && ct != total) {
-			return 0, fmt.Errorf("分段下载区间不匹配：请求 %d-%d/%d，返回 %s", start, end, total, cr)
-		}
+	// Content-Range 缺失/不符同样作废分段走单流，不猜区间。
+	cr := resp.Header.Get("Content-Range")
+	cs, ce, ct, ok := parseContentRange(cr)
+	if !ok || cs != start || ce != end || (ct >= 0 && ct != total) {
+		return 0, fmt.Errorf("%w：分段区间不匹配，请求 %d-%d/%d，返回 %q", errDownloadRangeNotHonored, start, end, total, cr)
 	}
 	sr := newStallReader(resp.Body, cancel)
 	defer sr.stop()

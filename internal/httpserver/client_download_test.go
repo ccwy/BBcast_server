@@ -39,6 +39,43 @@ func makeTestAPK(t *testing.T, size int) []byte {
 	return buf.Bytes()
 }
 
+// makeTestAPKVariant 生成同大小、内容不同的合法 ZIP，模拟远程文件
+// 同大小更换（只看总大小/Content-Range 发现不了的拼包场景）。
+func makeTestAPKVariant(t *testing.T, size int, fill byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: "classes.dex", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(bytes.Repeat([]byte{fill}, size)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// serveTestRange 按 Range 头回 206 分段；无 Range 返回 false。
+func serveTestRange(w http.ResponseWriter, r *http.Request, payload []byte) bool {
+	rng := r.Header.Get("Range")
+	if rng == "" {
+		return false
+	}
+	var start, end int64
+	if _, err := fmt.Sscanf(rng, "bytes=%d-%d", &start, &end); err != nil {
+		http.Error(w, "bad range", http.StatusBadRequest)
+		return true
+	}
+	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+	w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+	w.WriteHeader(http.StatusPartialContent)
+	_, _ = w.Write(payload[start : end+1])
+	return true
+}
+
 func TestDownloadClientAPKDirect(t *testing.T) {
 	payload := makeTestAPK(t, 8192)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -244,6 +281,184 @@ func TestDownloadRangedFallbackToSingleStream(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("saved payload mismatch: %v", err)
+	}
+}
+
+// 分段期间远程文件同大小更换：首响应 ETag=v1，分段带 If-Range，
+// 服务端发现不匹配回 200 新版本。分段结果必须作废、单流整包重下
+// 新版本，落盘不能是 v1/v2 拼接的混合包。
+func TestDownloadRangedVersionChangedIfRange(t *testing.T) {
+	v1 := makeTestAPKVariant(t, 5<<20, 'A')
+	v2 := makeTestAPKVariant(t, 5<<20, 'B')
+	if len(v1) != len(v2) {
+		t.Fatalf("variant sizes differ: %d vs %d", len(v1), len(v2))
+	}
+	var mu sync.Mutex
+	fullReqs := 0
+	var ifRanges []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-ver.apk"`)
+		if r.Header.Get("Range") == "" {
+			mu.Lock()
+			fullReqs++
+			n := fullReqs
+			mu.Unlock()
+			if n == 1 {
+				w.Header().Set("ETag", `"v1"`)
+				w.Header().Set("Content-Length", strconv.Itoa(len(v1)))
+				_, _ = w.Write(v1)
+			} else {
+				w.Header().Set("ETag", `"v2"`)
+				w.Header().Set("Content-Length", strconv.Itoa(len(v2)))
+				_, _ = w.Write(v2)
+			}
+			return
+		}
+		mu.Lock()
+		ifRanges = append(ifRanges, r.Header.Get("If-Range"))
+		mu.Unlock()
+		var start, end int64
+		_, _ = fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end)
+		if start == 0 {
+			w.Header().Set("ETag", `"v1"`)
+			serveTestRange(w, r, v1)
+			return
+		}
+		// 文件已换成 v2：If-Range "v1" 不匹配，按 RFC 回 200 全量新版本。
+		w.Header().Set("ETag", `"v2"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(v2)))
+		_, _ = w.Write(v2)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	name, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/app.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil || !bytes.Equal(got, v2) {
+		t.Fatalf("落盘应为整包新版本 v2，实际混合/旧版: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if fullReqs != 2 {
+		t.Fatalf("fullReqs=%d want 2（首响应+单流整包重下）", fullReqs)
+	}
+	if len(ifRanges) == 0 {
+		t.Fatal("分段请求未带 If-Range")
+	}
+	for _, v := range ifRanges {
+		if v != `"v1"` {
+			t.Fatalf("If-Range=%q want %q", v, `"v1"`)
+		}
+	}
+}
+
+// 首响应无校验头时，以分段响应校验头为基线逐段核对：各段 ETag
+// 不一致（同大小更换/节点版本不一致）即作废分段，单流整包重下。
+func TestDownloadRangedNoInitialValidatorInconsistentSegments(t *testing.T) {
+	v1 := makeTestAPKVariant(t, 5<<20, 'A')
+	v2 := makeTestAPKVariant(t, 5<<20, 'B')
+	var mu sync.Mutex
+	fullReqs := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-ver2.apk"`)
+		if r.Header.Get("Range") == "" {
+			mu.Lock()
+			fullReqs++
+			n := fullReqs
+			mu.Unlock()
+			if n == 1 {
+				// 首响应不带 ETag/Last-Modified。
+				w.Header().Set("Content-Length", strconv.Itoa(len(v1)))
+				_, _ = w.Write(v1)
+			} else {
+				w.Header().Set("ETag", `"v2"`)
+				w.Header().Set("Content-Length", strconv.Itoa(len(v2)))
+				_, _ = w.Write(v2)
+			}
+			return
+		}
+		var start, end int64
+		_, _ = fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end)
+		if start == 0 {
+			w.Header().Set("ETag", `"v1"`)
+			serveTestRange(w, r, v1)
+		} else {
+			w.Header().Set("ETag", `"v2"`)
+			serveTestRange(w, r, v2)
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	name, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/app.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil || !bytes.Equal(got, v2) {
+		t.Fatalf("落盘应为整包新版本 v2，实际混合/旧版: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if fullReqs != 2 {
+		t.Fatalf("fullReqs=%d want 2（首响应+单流整包重下）", fullReqs)
+	}
+}
+
+// 弱 ETag 不能用于 If-Range：有 Last-Modified 时改用日期做
+// If-Range，弱 ETag 仍逐段核对一致，分段正常完成不回退单流。
+func TestDownloadRangedWeakETagUsesLastModifiedIfRange(t *testing.T) {
+	payload := makeTestAPKVariant(t, 5<<20, 'C')
+	const lastModified = "Wed, 21 Oct 2015 07:28:00 GMT"
+	var mu sync.Mutex
+	fullReqs := 0
+	var ifRanges []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `W/"v1"`)
+		w.Header().Set("Last-Modified", lastModified)
+		w.Header().Set("Content-Disposition", `attachment; filename="BBcast-weak.apk"`)
+		if r.Header.Get("Range") == "" {
+			mu.Lock()
+			fullReqs++
+			mu.Unlock()
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = w.Write(payload)
+			return
+		}
+		mu.Lock()
+		ifRanges = append(ifRanges, r.Header.Get("If-Range"))
+		mu.Unlock()
+		serveTestRange(w, r, payload)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{ClientAPKDir: dir}, downloadAllowPrivate: true}
+	name, _, err := s.downloadClientAPK(context.Background(), srv.URL+"/app.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("saved payload mismatch: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if fullReqs != 1 {
+		t.Fatalf("fullReqs=%d want 1（分段成功不回退单流）", fullReqs)
+	}
+	if len(ifRanges) == 0 {
+		t.Fatal("分段请求未带 If-Range")
+	}
+	for _, v := range ifRanges {
+		if v != lastModified {
+			t.Fatalf("If-Range=%q want Last-Modified %q", v, lastModified)
+		}
 	}
 }
 
