@@ -202,8 +202,7 @@ object CalcRouter {
         unlocked = false
         returnLandingPending = true
         // 切后台保留落点计算器页时引擎旧待算状态一并清掉：
-        // 下次桌面/通知/最近任务打开是全新计算，纯输密码按
-        // 等号必回主页，不被残留算式吞成第二操作数出结果
+        // 下次桌面/通知/最近任务打开是全新计算
         resetCalculatorEngine()
         backgroundSwitchPage(act)
     }

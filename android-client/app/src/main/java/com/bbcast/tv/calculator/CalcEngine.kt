@@ -79,12 +79,16 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
     }
 
     /**
-     * 当前是否恰为纯输入的 [value]：正在输入、无待算运算符、未刚
-     * 算完。计算器密码验证用——算式结果恰等于密码、历史回填等
-     * 都不算输入密码，按等号照常计算不返回主页。
+     * 当前显示值是否等于密码 [value]。用户规则：任何时候只要密码
+     * 正确按等号就能回主页——不受旧待算状态、表达式残留、刚算完、
+     * 历史回填、入口路径限制，正常计算结果恰等于密码也按密码处理。
+     * 数值比较，尾零/小数点写法不影响判定。
      */
-    fun isExactEntry(value: String): Boolean =
-        !error && entering && !justEvaluated && pending == null && entry == value
+    fun matchesPassword(value: String): Boolean {
+        val pwd = value.toBigDecimalOrNull() ?: return false
+        val cur = entry.toBigDecimalOrNull() ?: return false
+        return cur.compareTo(pwd) == 0
+    }
 
     fun equals() {
         if (error) return

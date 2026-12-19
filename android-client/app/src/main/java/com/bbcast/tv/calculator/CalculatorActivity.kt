@@ -70,10 +70,9 @@ class CalculatorActivity : PermHostActivity() {
 
     /**
      * 重置计算引擎到初始 0：切后台保留本页时旧待算状态（累加值/
-     * 待算运算符/半截输入）不能残留到下次打开——否则桌面点开后
-     * 纯输密码会被当成残留算式的第二操作数（如密码-密码=0），
-     * 等号不回主页还记一条历史。落点/切回入口统一先重置，
-     * 本次前台内正常计算不受影响。
+     * 待算运算符/半截输入）不残留到下次打开，落点/切回入口统一
+     * 先重置为全新计算；密码判定本身不受状态限制（显示值等于
+     * 密码按等号即回主页）。
      */
     fun resetEngine() {
         engine.clear()
@@ -481,12 +480,12 @@ class CalculatorActivity : PermHostActivity() {
     }
 
     /**
-     * 等号：当前纯输入恰为计算器密码时验证通过回主页（不记历史、
-     * 不弹密码框）；其余照常计算，输错密码当普通数字、不提示。
-     * 通过后置前台解锁会话，切后台失效。
+     * 等号：当前显示值等于计算器密码即验证通过回主页（不记历史、
+     * 不弹密码框），任何状态/入口都一样；其余照常计算，输错密码
+     * 当普通数字、不提示。通过后置前台解锁会话，切后台失效。
      */
     private fun onEquals() {
-        if (engine.isExactEntry(ServerConfig.calcPassword(this))) {
+        if (engine.matchesPassword(ServerConfig.calcPassword(this))) {
             // 清落点残留标记，必须真进主页不被顶回
             CalcRouter.unlockToHome()
             Diag.log("[计算器] 密码验证通过，返回主页")
