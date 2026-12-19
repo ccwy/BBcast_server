@@ -599,7 +599,7 @@ function openWatchdogDialog(id) {
   };
 }
 
-// 点击设备名称弹设备 ID：名称 + 完整 ID + 复制；复用 bb-modal 结构，
+// 点击设备名称弹设备 ID：名称 + 完整 ID + 入网时间 + 复制；复用 bb-modal 结构，
 // 右上角 ×/底部关闭/Esc/点遮罩同走 close，关后焦点回名称按钮。
 function openDeviceIdDialog(id, opener) {
   const d = getDevices().find(x => x.id === id);
@@ -640,9 +640,19 @@ function openDeviceIdDialog(id, opener) {
   idVal.className = 'bb-device-id-value';
   idVal.textContent = d.id;
   idRow.append(idLabel, idVal);
+  const enrolledRow = document.createElement('div');
+  const enrolledLabel = document.createElement('div');
+  enrolledLabel.className = 'small text-secondary';
+  enrolledLabel.textContent = t('dv_enrolled_at');
+  const enrolledVal = document.createElement('div');
+  // 入网时间本地时区完整日期时间；老数据零值显示 -，不显示公元 1 年。
+  const enrolledAt = d.createdAt ? new Date(d.createdAt) : null;
+  enrolledVal.textContent = enrolledAt && !isNaN(enrolledAt.getTime()) && enrolledAt.getFullYear() >= 2000
+    ? fmtDateTime(d.createdAt) : '-';
+  enrolledRow.append(enrolledLabel, enrolledVal);
   const msg = document.createElement('div');
   msg.className = 'small';
-  body.append(nameRow, idRow, msg);
+  body.append(nameRow, idRow, enrolledRow, msg);
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
   const copyBtn = document.createElement('button');

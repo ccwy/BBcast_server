@@ -145,6 +145,7 @@
   "dv_cores": "核",
   "dv_name": "名称",
   "dv_device_id": "设备 ID",
+  "dv_enrolled_at": "入网时间",
   "device_id_view_hint": "查看设备 ID",
   "copy_text": "复制",
   "copied_text": "已复制",

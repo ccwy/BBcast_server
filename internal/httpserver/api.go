@@ -291,6 +291,8 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		SDK      int       `json:"sdk"`
 		Online   bool      `json:"online"`
 		LastSeen time.Time `json:"lastSeen"`
+		// CreatedAt 入网注册时间（devices.created_at），设备 ID 弹窗显示。
+		CreatedAt time.Time `json:"createdAt"`
 		// Diag 诊断入口是否显示：默认 false（客户端首次安装隐藏），
 		// 只有服务端在「设备状态」里显式拨开过（DiagSet）才为 true。
 		Diag bool `json:"diag"`
@@ -320,7 +322,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if d.Revoked {
 			continue
 		}
-		it := item{CalcStart: d.CalcStart != 0, CalcStartPending: d.CalcStartPending, CalcPassword: d.EffectiveCalcPassword(), CalcPasswordPending: d.CalcPasswordPending, Watchdogs: store.ParseWatchdogs(d.Watchdogs), WatchdogsPending: d.WatchdogsPending, ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, AppVer: d.AppVer, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff, NamePending: d.NamePending}
+		it := item{CalcStart: d.CalcStart != 0, CalcStartPending: d.CalcStartPending, CalcPassword: d.EffectiveCalcPassword(), CalcPasswordPending: d.CalcPasswordPending, Watchdogs: store.ParseWatchdogs(d.Watchdogs), WatchdogsPending: d.WatchdogsPending, ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, AppVer: d.AppVer, LastSeen: d.LastSeen, CreatedAt: d.CreatedAt, Diag: d.DiagSet && !d.DiagOff, NamePending: d.NamePending}
 		if d.NamePending && d.NameDesired != "" {
 			it.Name = d.NameDesired
 		}
