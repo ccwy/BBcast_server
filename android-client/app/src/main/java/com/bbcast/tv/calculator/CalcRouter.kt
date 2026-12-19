@@ -33,6 +33,48 @@ object CalcRouter {
     @Volatile private var resumedRef: WeakReference<Activity>? = null
     @Volatile private var calcRef: WeakReference<CalculatorActivity>? = null
 
+    /**
+     * 前台解锁会话：计算器里输入密码按等号返回主页后置位，仅本次
+     * 前台有效——前台内主页与计算器手动互跳不再要密码；切后台
+     * （全部 Activity stopped）清除，下次打开继续按开关最新值
+     * 落点。清除延迟 700ms 执行，旋转重建/页间切换的瞬时
+     * stopped 不误清；进程被杀标记自然消失。
+     */
+    @Volatile private var unlocked = false
+    private var clearUnlockRunnable: Runnable? = null
+
+    fun isUnlocked(): Boolean = unlocked
+
+    fun markUnlocked() {
+        clearUnlockRunnable?.let { main.removeCallbacks(it) }
+        clearUnlockRunnable = null
+        unlocked = true
+    }
+
+    fun clearUnlocked() {
+        clearUnlockRunnable?.let { main.removeCallbacks(it) }
+        clearUnlockRunnable = null
+        unlocked = false
+    }
+
+    /** App 有 Activity started：取消待清除的解锁（旋转/切页瞬时后台） */
+    fun onAppForegrounded() {
+        clearUnlockRunnable?.let { main.removeCallbacks(it) }
+        clearUnlockRunnable = null
+    }
+
+    /** App 全部 Activity stopped（切后台/锁屏/进系统设置）：延迟清除解锁 */
+    fun onAppBackgrounded() {
+        if (!unlocked) return
+        clearUnlockRunnable?.let { main.removeCallbacks(it) }
+        val r = Runnable {
+            clearUnlockRunnable = null
+            if (!App.hasForegroundActivity()) unlocked = false
+        }
+        clearUnlockRunnable = r
+        main.postDelayed(r, 700)
+    }
+
     fun isResumed(act: Activity): Boolean = resumedRef?.get() === act
 
     /** App 生命周期回调统一登记（覆盖全部本应用页） */
@@ -66,6 +108,9 @@ object CalcRouter {
      * pending 保存最新值，下次打开客户端按最新值落点。
      */
     fun applySwitch(ctx: Context, on: Boolean) {
+        // 服务端明确开启=重新锁定（即使前台已解锁也切计算器、返回
+        // 重新要密码）；明确关闭回主页=已解锁，前台内互跳免密。
+        if (on) clearUnlocked() else markUnlocked()
         main.post {
             val act = resumedRef?.get()
             when {

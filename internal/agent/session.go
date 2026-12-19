@@ -1048,6 +1048,11 @@ func (s *Server) handshakeCfg(deviceID string) (map[string]any, bool) {
 	if dev.CalcStartDesired >= 0 {
 		data["calcStart"] = dev.CalcStartDesired == 1
 	}
+	// 计算器密码默认 123456789：期望为空（NULL）不下发，客户端本地
+	// 默认密码；只有网页明确设置过才下发期望值。
+	if dev.CalcPasswordDesired != "" {
+		data["calcPassword"] = dev.CalcPasswordDesired
+	}
 	return data, true
 }
 
@@ -1335,18 +1340,19 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 	var payload struct {
 		Diag *bool `json:"diag"`
 		Dev  struct {
-			Name       string          `json:"name"`
-			AutoStart  *bool           `json:"autoStart"`
-			ServerAddr string          `json:"serverAddr"`
-			AddrInput  *bool           `json:"addrInput"`
-			CertPick   *bool           `json:"certPick"`
-			CalcStart  *bool           `json:"calcStart"`
-			Brand      string          `json:"brand"`
-			Model      string          `json:"model"`
-			OS         string          `json:"os"`
-			ABI        string          `json:"abi"`
-			AppVer     string          `json:"appVer"`
-			Watchdogs  map[string]bool `json:"watchdogs"`
+			Name         string          `json:"name"`
+			AutoStart    *bool           `json:"autoStart"`
+			ServerAddr   string          `json:"serverAddr"`
+			AddrInput    *bool           `json:"addrInput"`
+			CertPick     *bool           `json:"certPick"`
+			CalcStart    *bool           `json:"calcStart"`
+			CalcPassword *string         `json:"calcPassword"`
+			Brand        string          `json:"brand"`
+			Model        string          `json:"model"`
+			OS           string          `json:"os"`
+			ABI          string          `json:"abi"`
+			AppVer       string          `json:"appVer"`
+			Watchdogs    map[string]bool `json:"watchdogs"`
 		} `json:"dev"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
@@ -1558,6 +1564,26 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 				}
 			}); err != nil {
 				logx.Debugf("[设备] %s 计算器开关入库失败，下一帧重试: %v", deviceID, err)
+			}
+		}
+	}
+	// 计算器密码上报确认：实际值落库（供前端回显），上报与期望一致清
+	// Pending；期望为空（默认密码）不因上报物化，保持 NULL。
+	// 日志不记录密码明文。非法上报（非数字）忽略，不落库。
+	if payload.Dev.CalcPassword != nil && store.ValidCalcPassword(*payload.Dev.CalcPassword) {
+		reported := *payload.Dev.CalcPassword
+		if nd, ok := s.St.DeviceByID(deviceID); ok && !nd.Revoked &&
+			(nd.CalcPassword != reported || (nd.CalcPasswordPending && nd.CalcPasswordDesired == reported)) {
+			if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+				if dv.Revoked {
+					return
+				}
+				dv.CalcPassword = reported
+				if dv.CalcPasswordPending && dv.CalcPasswordDesired == reported {
+					dv.CalcPasswordPending = false
+				}
+			}); err != nil {
+				logx.Debugf("[设备] %s 计算器密码入库失败，下一帧重试: %v", deviceID, err)
 			}
 		}
 	}

@@ -104,6 +104,39 @@ func TestGlobalControls_TenantIsolation(t *testing.T) {
 			t.Fatalf("%s 跨租户/吊销计算器不应被改: %+v", id, d)
 		}
 	}
+	// 计算器密码全局修改 + 单台修改：期望值落库、离线待确认，跨租户/吊销不动
+	post(s.handleDeviceGlobal, `{"kind":"calcPassword","password":"246810"}`)
+	for _, id := range []string{"d1", "d2"} {
+		if d, _ := st.DeviceByID(id); !d.CalcPasswordPending || d.CalcPasswordDesired != "246810" {
+			t.Fatalf("%s 计算器密码全局修改未落库: %+v", id, d)
+		}
+	}
+	post(s.handleDeviceGlobal, `{"kind":"calcPassword","password":"13579","id":"d1"}`)
+	if d, _ := st.DeviceByID("d1"); !d.CalcPasswordPending || d.CalcPasswordDesired != "13579" {
+		t.Fatalf("d1 计算器密码单台修改未落库: %+v", d)
+	}
+	if d, _ := st.DeviceByID("d2"); d.CalcPasswordDesired != "246810" {
+		t.Fatalf("d2 不应被单台密码操作影响: %+v", d)
+	}
+	for _, id := range []string{"d3", "d4"} {
+		if d, _ := st.DeviceByID(id); d.CalcPasswordPending || d.CalcPasswordDesired != "" {
+			t.Fatalf("%s 跨租户/吊销密码不应被改: %+v", id, d)
+		}
+	}
+	// 非法密码拒绝：非数字/前导零/超长/空
+	for _, body := range []string{
+		`{"kind":"calcPassword","password":"12a45"}`,
+		`{"kind":"calcPassword","password":"012345"}`,
+		`{"kind":"calcPassword","password":"1234567890123456"}`,
+		`{"kind":"calcPassword","password":""}`,
+	} {
+		w = httptest.NewRecorder()
+		s.handleDeviceGlobal(w, httptest.NewRequest(http.MethodPost, "https://example.com/",
+			strings.NewReader(body)), owner)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("非法密码 %s 应 422，实际 %d", body, w.Code)
+		}
+	}
 	// 非法 kind 拒绝
 	w = httptest.NewRecorder()
 	s.handleDeviceGlobal(w, httptest.NewRequest(http.MethodPost, "https://example.com/",

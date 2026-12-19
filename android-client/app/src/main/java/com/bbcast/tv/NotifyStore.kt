@@ -17,8 +17,9 @@ import java.util.concurrent.ConcurrentLinkedDeque
  * 通知中心（内存，不落盘）：
  * - 设备通知栏消息由 BbNotificationListener 写入 [items]，网页 notify_list 实时读取，notify_clear 清理。
  * - 服务端下发的通知 notify_show：可选弹窗（AlertDialog）+ 通知栏 Notification；
- *   MainActivity 不在前台时弹窗先入待弹队列，点击通知栏进入客户端（onResume）时补弹，
- *   不丢弃；弹窗关闭即消失，notify_close 按 id 关弹窗并撤通知栏。
+ *   主页/计算器页不在前台时弹窗先入待弹队列，进入客户端（onResume）时补弹，
+ *   不丢弃；计算器页前台时弹窗照常挂在计算器页之上，关闭后停计算器；
+ *   弹窗关闭即消失，notify_close 按 id 关弹窗并撤通知栏。
  * - 弹窗允许复制/允许关闭是实时设置：保存在客户端 SharedPreferences（默认开），随 state 上报；
  *   服务端 notify_settings 修改后下发保存，已显示弹窗立即按新设置重建（抑制关闭上报）。
  */
@@ -235,13 +236,13 @@ object NotifyStore {
     /** 已显示弹窗内容（id -> title/body），设置变更时按新设置重建 */
     private val popupContents = LinkedHashMap<String, Pair<String, String>>()
     /**
-     * 待弹弹窗（id -> title/body）：通知到达时 MainActivity 不在前台，
+     * 待弹弹窗（id -> title/body）：通知到达时主页/计算器页不在前台，
      * 或宿主界面销毁时弹窗未被用户关闭，先存这里，进入客户端
      * （onResume）时补弹。只存内存，进程被杀后靠通知栏通知本身，
      * 不再补弹（与弹窗不落盘口径一致）。
      */
     private val pendingPopups = LinkedHashMap<String, Pair<String, String>>()
-    /** 当前前台 MainActivity（onResume/onPause 维护，主线程读写） */
+    /** 当前前台主页/计算器页（onResume/onPause 维护，主线程读写） */
     private var foregroundActivity: android.app.Activity? = null
     /** 用户关闭弹窗时上报服务端（AgentService 注入 WS 发送）；服务端远程关闭/同 id 替换不重复上报。 */
     @Volatile var onClosed: ((String) -> Unit)? = null
@@ -260,9 +261,20 @@ object NotifyStore {
         }
     }
 
-    /** MainActivity 进入前台：补弹待弹弹窗（点通知栏进入客户端即走这里） */
+    /**
+     * 主页/计算器页进入前台：补弹待弹弹窗（点通知栏进入客户端即走
+     * 这里），并把挂在另一页上的已显示弹窗迁移到当前页——主页补弹
+     * 后按开关路由到计算器、或计算器密码回主页时，弹窗都跟到
+     * 落点页之上，不被下层页挡住。迁移抑制关闭上报、不撤通知栏。
+     */
     fun onActivityResumed(act: android.app.Activity) {
         foregroundActivity = act
+        val migrate = popupContents.filter { (id, _) -> dialogs[id]?.context !== act }
+        for ((id, content) in migrate) {
+            dialogs.remove(id)?.let { suppressReport(id); it.dismiss() }
+            showPopup(act, id, content.first, content.second)
+        }
+        if (migrate.isNotEmpty()) Diag.log("[通知] 弹窗迁移到当前页 ${migrate.size} 个")
         if (pendingPopups.isEmpty()) return
         val pending = LinkedHashMap(pendingPopups)
         pendingPopups.clear()
@@ -310,7 +322,8 @@ object NotifyStore {
             .putBoolean("notify_allow_close", allowClose).apply()
         // 实时生效：已显示弹窗立即按新设置重建（重建抑制关闭上报，不撤通知栏）
         Handler(Looper.getMainLooper()).post {
-            val act = MainActivity.instance
+            // 按当前前台页重建（主页或计算器页），不固定挂主页被计算器挡住
+            val act = foregroundActivity
             if (act == null || act.isFinishing || act.isDestroyed || popupContents.isEmpty()) return@post
             for ((id, content) in HashMap(popupContents)) {
                 dialogs.remove(id)?.let { suppressReport(id); it.dismiss() }

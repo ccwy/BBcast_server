@@ -78,6 +78,14 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
         expression = "${format(accumulator!!)} ${op.symbol}"
     }
 
+    /**
+     * 当前是否恰为纯输入的 [value]：正在输入、无待算运算符、未刚
+     * 算完。计算器密码验证用——算式结果恰等于密码、历史回填等
+     * 都不算输入密码，按等号照常计算不返回主页。
+     */
+    fun isExactEntry(value: String): Boolean =
+        !error && entering && !justEvaluated && pending == null && entry == value
+
     fun equals() {
         if (error) return
         val acc = accumulator

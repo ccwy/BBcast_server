@@ -17,9 +17,14 @@ class App : Application() {
         // Android 10+ 后台直接 startActivity 会被 BAL 静默拦截（不抛异常），
         // 无可见窗口时必须改走全屏通知拉起桥接页，不能靠 startActivity 返回判断。
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityStarted(activity: Activity) { foregroundActivities++ }
+            override fun onActivityStarted(activity: Activity) {
+                foregroundActivities++
+                CalcRouter.onAppForegrounded()
+            }
             override fun onActivityStopped(activity: Activity) {
                 foregroundActivities = (foregroundActivities - 1).coerceAtLeast(0)
+                // 全部 stopped=切后台：计算器前台解锁会话失效
+                if (foregroundActivities == 0) CalcRouter.onAppBackgrounded()
             }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
             // 计算器开关实时切换：登记当前 resumed 页，系统页在前时

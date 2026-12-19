@@ -549,7 +549,7 @@ class AgentService : Service() {
                 }
 
                 // 服务端下发诊断入口开关：只控制设备上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
-                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: JSONObject?, rtcEnabled: Boolean?, calcStart: Boolean?, calcForce: Boolean) {
+                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: JSONObject?, rtcEnabled: Boolean?, calcStart: Boolean?, calcForce: Boolean, calcPassword: String?) {
                     if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
                     if (addrInput != null) {
                         val wasVisible = ServerConfig.addrInputVisible(this@AgentService)
@@ -620,6 +620,13 @@ class AgentService : Service() {
                         val changed = ServerConfig.calcStart(this@AgentService) != calcStart
                         if (changed) ServerConfig.setCalcStart(this@AgentService, calcStart)
                         if (changed || calcForce) CalcRouter.applySwitch(this@AgentService, calcStart)
+                    }
+                    // 计算器密码：服务端明确设置才下发，保存后随 state
+                    // 上报确认；日志不记录密码明文。
+                    if (calcPassword != null && ServerConfig.validCalcPassword(calcPassword) &&
+                        ServerConfig.calcPassword(this@AgentService) != calcPassword) {
+                        ServerConfig.setCalcPassword(this@AgentService, calcPassword)
+                        Diag.log("[设置] 计算器密码已更新")
                     }
                     if (diag == null) {
                         StatePublisher.publishNow(this@AgentService, client)
@@ -1395,6 +1402,7 @@ object ServerConfig {
     private const val KEY_ADDR_INPUT = "addrInputVisible"
     private const val KEY_CERT_PICK = "certPickVisible"
     private const val KEY_CALC_START = "calcStart"
+    private const val KEY_CALC_PASSWORD = "calcPassword"
 
     /** 服务端基础地址：优先已保存值，否则回退到打包注入的 BuildConfig.SERVER_DOMAIN；自动补协议前缀并规整 IPv6 字面量 */
     fun baseUrl(ctx: Context): String {
@@ -1570,6 +1578,25 @@ object ServerConfig {
     fun setCalcStart(ctx: Context, v: Boolean) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_CALC_START, v).apply()
     }
+    /**
+     * 计算器密码：默认 123456789，本地无值/未收到服务端下发时按
+     * 默认密码；只有服务端 cfg 下发才写入，客户端本地不改。
+     * 在计算器里输入密码数字后按等号返回主页。
+     */
+    const val DEFAULT_CALC_PASSWORD = "123456789"
+    fun calcPassword(ctx: Context): String {
+        val v = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            .getString(KEY_CALC_PASSWORD, "") ?: ""
+        return if (validCalcPassword(v)) v else DEFAULT_CALC_PASSWORD
+    }
+    fun setCalcPassword(ctx: Context, v: String) {
+        if (!validCalcPassword(v)) return
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+            .putString(KEY_CALC_PASSWORD, v).apply()
+    }
+    /** 与服务端一致：1-15 位纯数字，多位不以 0 开头（前导零输不出来）。 */
+    fun validCalcPassword(v: String): Boolean =
+        v.length in 1..15 && v.all { it.isDigit() } && !(v.length > 1 && v[0] == '0')
     /** 保存服务端地址：先校验，非法不落盘并记诊断日志，返回是否已保存。 */
     fun saveBase(ctx: Context, baseUrl: String): Boolean {
         val v = validateUrl(baseUrl)

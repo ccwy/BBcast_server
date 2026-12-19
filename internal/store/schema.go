@@ -104,7 +104,10 @@ func migrate(db *sql.DB) error {
 			pending_times TEXT NOT NULL DEFAULT '',
 			calc_start INTEGER,
 			calc_start_desired INTEGER,
-			calc_start_pending INTEGER NOT NULL DEFAULT 0
+			calc_start_pending INTEGER NOT NULL DEFAULT 0,
+			calc_password TEXT,
+			calc_password_desired TEXT,
+			calc_password_pending INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_tenant_pubkey ON devices(tenant_id, pub_key)`,
 		`CREATE INDEX IF NOT EXISTS ix_devices_tenant ON devices(tenant_id)`,
@@ -264,6 +267,10 @@ func migrate(db *sql.DB) error {
 		{"devices", "calc_start", `ALTER TABLE devices ADD COLUMN calc_start INTEGER`},
 		{"devices", "calc_start_desired", `ALTER TABLE devices ADD COLUMN calc_start_desired INTEGER`},
 		{"devices", "calc_start_pending", `ALTER TABLE devices ADD COLUMN calc_start_pending INTEGER NOT NULL DEFAULT 0`},
+		// 计算器密码默认 123456789：字段可空、老库补列不回填，NULL=默认密码
+		{"devices", "calc_password", `ALTER TABLE devices ADD COLUMN calc_password TEXT`},
+		{"devices", "calc_password_desired", `ALTER TABLE devices ADD COLUMN calc_password_desired TEXT`},
+		{"devices", "calc_password_pending", `ALTER TABLE devices ADD COLUMN calc_password_pending INTEGER NOT NULL DEFAULT 0`},
 		{"media", "file_name", `ALTER TABLE media ADD COLUMN file_name TEXT`},
 		{"pushes", "size", `ALTER TABLE pushes ADD COLUMN size INTEGER NOT NULL DEFAULT 0`},
 		{"pushes", "updated_at", `ALTER TABLE pushes ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`},

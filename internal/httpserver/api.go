@@ -302,6 +302,11 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		// 有待下发期望时显示期望值，离线设置后开关立即反映目标状态。
 		CalcStart        bool `json:"calcStart"`
 		CalcStartPending bool `json:"calcStartPending"`
+		// CalcPassword 计算器密码回显：待下发期望优先，其次上报实际值，
+		// 都为空（NULL）显示默认密码 123456789。控制台管理员可见明文，
+		// 便于查看/修改；审计与日志不记录明文。
+		CalcPassword        string `json:"calcPassword"`
+		CalcPasswordPending bool   `json:"calcPasswordPending"`
 		// Watchdogs 客户端看门狗开关期望值（稀疏子集，缺键=未设置，前端按默认开显示）；Pending=已改待设备确认
 		Watchdogs        map[string]bool `json:"watchdogs"`
 		WatchdogsPending bool            `json:"watchdogsPending"`
@@ -315,7 +320,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if d.Revoked {
 			continue
 		}
-		it := item{CalcStart: d.CalcStart != 0, CalcStartPending: d.CalcStartPending, Watchdogs: store.ParseWatchdogs(d.Watchdogs), WatchdogsPending: d.WatchdogsPending, ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, AppVer: d.AppVer, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff, NamePending: d.NamePending}
+		it := item{CalcStart: d.CalcStart != 0, CalcStartPending: d.CalcStartPending, CalcPassword: d.EffectiveCalcPassword(), CalcPasswordPending: d.CalcPasswordPending, Watchdogs: store.ParseWatchdogs(d.Watchdogs), WatchdogsPending: d.WatchdogsPending, ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, AppVer: d.AppVer, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff, NamePending: d.NamePending}
 		if d.NamePending && d.NameDesired != "" {
 			it.Name = d.NameDesired
 		}
@@ -980,7 +985,7 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "diag": req.On, "sent": sent})
 }
 
-// handleDeviceGlobal 控制诊断入口显隐 / 开机自启 / 计算器启动：不带 id 为全局全部设备，带 id 只控制该台。
+// handleDeviceGlobal 控制诊断入口显隐 / 开机自启 / 计算器启动 / 计算器密码：不带 id 为全局全部设备，带 id 只控制该台。
 // 逐台落库+审计，在线立即推 cfg，离线握手 cfg 同步（autostart 期望值上报匹配后清除）。
 func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
@@ -988,12 +993,15 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	var req struct {
-		Kind string `json:"kind"`
-		On   *bool  `json:"on"`
-		ID   string `json:"id"`
+		Kind     string `json:"kind"`
+		On       *bool  `json:"on"`
+		ID       string `json:"id"`
+		Password string `json:"password"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req) != nil || req.On == nil ||
-		(req.Kind != "diag" && req.Kind != "autostart" && req.Kind != "calc") {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req) != nil ||
+		(req.Kind != "diag" && req.Kind != "autostart" && req.Kind != "calc" && req.Kind != "calcPassword") ||
+		(req.Kind == "calcPassword" && !store.ValidCalcPassword(req.Password)) ||
+		(req.Kind != "calcPassword" && req.On == nil) {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
@@ -1034,6 +1042,10 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 					dv.CalcStartDesired = 1
 				}
 				dv.CalcStartPending = true
+			case "calcPassword":
+				// 计算器密码：明确设置才落期望值（默认空=默认密码）
+				dv.CalcPasswordDesired = req.Password
+				dv.CalcPasswordPending = true
 			default:
 				dv.AutoStartDesired = *req.On
 				dv.AutoStartPending = true
@@ -1050,7 +1062,12 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 			log.Printf("[设备] deviceId=%s %s开关落库失败，未审计未下发: err=%v applied=%v", d.ID, req.Kind, err, applied)
 			continue
 		}
-		s.St.Audit("device."+req.Kind, map[string]any{"deviceId": d.ID, "on": *req.On, "all": req.ID == ""})
+		if req.Kind == "calcPassword" {
+			// 审计不记录密码明文
+			s.St.Audit("device.calcPassword", map[string]any{"deviceId": d.ID, "all": req.ID == ""})
+		} else {
+			s.St.Audit("device."+req.Kind, map[string]any{"deviceId": d.ID, "on": *req.On, "all": req.ID == ""})
+		}
 		// 计算器开关实时生效：显式点击带 calcForce，客户端即使本地值
 		// 未变（如数据库空默认开→明确开）也立即切页；离线时 force
 		// 由 cfg 待确认机制保留，重连握手合并下发即切换。握手重放
@@ -1065,14 +1082,18 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 			offline++
 		}
 	}
+	action := map[bool]string{true: "开启", false: "关闭"}[req.On != nil && *req.On]
+	if req.Kind == "calcPassword" {
+		action = "修改"
+	}
 	log.Printf("[设备] %s%s%s：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台，失败 %d 台",
 		map[bool]string{true: "全局", false: "单台"}[req.ID == ""],
-		map[string]string{"diag": "诊断入口", "autostart": "开机自启", "calc": "计算器启动"}[req.Kind],
-		map[bool]string{true: "开启", false: "关闭"}[*req.On], total, sent, offline, failed)
+		map[string]string{"diag": "诊断入口", "autostart": "开机自启", "calc": "计算器启动", "calcPassword": "计算器密码"}[req.Kind],
+		action, total, sent, offline, failed)
 	if failed > 0 {
 		// 单台显式目标并发吊销（无落库错误）按设备不存在报 404；
 		// 其余落库失败报 500。计数一并返回，部分成功不假装全成功。
-		status, reason := http.StatusInternalServerError, map[string]string{"diag": "诊断入口开关保存失败", "autostart": "开机自启开关保存失败", "calc": "计算器开关保存失败"}[req.Kind]
+		status, reason := http.StatusInternalServerError, map[string]string{"diag": "诊断入口开关保存失败", "autostart": "开机自启开关保存失败", "calc": "计算器开关保存失败", "calcPassword": "计算器密码保存失败"}[req.Kind]
 		if singleGone {
 			status, reason = http.StatusNotFound, "unknown device"
 		}

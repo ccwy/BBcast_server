@@ -637,7 +637,14 @@ class MainActivity : Activity() {
     private fun routeByCalcSwitch(): Boolean {
         CalcRouter.clearPending()
         if (!ServerConfig.calcStart(this)) {
+            // 开关关落点主页：本次前台视为已解锁，手动进计算器返回免密
+            CalcRouter.markUnlocked()
             CalcRouter.closeCalculator()
+            return false
+        }
+        if (CalcRouter.isUnlocked()) {
+            // 已用密码返回主页且仍在前台：入口再拉起不顶回计算器，
+            // 切后台解锁失效后下次打开才按开关落点
             return false
         }
         routedToCalc = true

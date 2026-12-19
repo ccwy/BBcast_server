@@ -42,7 +42,7 @@ class AgentClient(
         fun onMouse(op: String, dx: Int, dy: Int)
         fun onArtifact(artifactId: String, url: String, sha256: String, size: Long, name: String, pushId: String, silent: Boolean)
         /** 服务端下发的设备配置（诊断日志开关等），服务端为准 */
-        fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: org.json.JSONObject?, rtcEnabled: Boolean?, calcStart: Boolean?, calcForce: Boolean)
+        fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: org.json.JSONObject?, rtcEnabled: Boolean?, calcStart: Boolean?, calcForce: Boolean, calcPassword: String?)
         /** WebRTC 信令（offer/ice/restart/cancel），由 [com.bbcast.tv.rtc.RtcSession] 处理 */
         fun onRtc(data: JSONObject)
         /** 状态上报租约：前端打开页面/服务端调用时 on=true 密集上报，无需求 on=false 停。 */
@@ -276,7 +276,7 @@ class AgentClient(
                 // force 送达确认：应用后回 cfg_ack 带 cfgSeq，服务端凭此
                 // 清除待确认 force；不回则超时重发（入队≠送达）。
                 val cfgSeq = data.optLong("cfgSeq", 0)
-                listener.onConfig(if (data.has("diag")) data.optBoolean("diag", true) else null, data.optInt("diagLogLines", 0), if(data.has("addrInput")) data.optBoolean("addrInput") else null, data.optBoolean("addrInputForce", false), if(data.has("serverAddr")) data.optString("serverAddr") else null, if(data.has("certPick")) data.optBoolean("certPick") else null, data.optBoolean("certPickForce", false), if(data.has("autoStart")) data.optBoolean("autoStart") else null, if(data.has("deviceName")) data.optString("deviceName") else null, data.optJSONObject("watchdogs"), if (data.has("rtcEnabled")) data.optBoolean("rtcEnabled") else null, if (data.has("calcStart")) data.optBoolean("calcStart") else null, data.optBoolean("calcForce", false))
+                listener.onConfig(if (data.has("diag")) data.optBoolean("diag", true) else null, data.optInt("diagLogLines", 0), if(data.has("addrInput")) data.optBoolean("addrInput") else null, data.optBoolean("addrInputForce", false), if(data.has("serverAddr")) data.optString("serverAddr") else null, if(data.has("certPick")) data.optBoolean("certPick") else null, data.optBoolean("certPickForce", false), if(data.has("autoStart")) data.optBoolean("autoStart") else null, if(data.has("deviceName")) data.optString("deviceName") else null, data.optJSONObject("watchdogs"), if (data.has("rtcEnabled")) data.optBoolean("rtcEnabled") else null, if (data.has("calcStart")) data.optBoolean("calcStart") else null, data.optBoolean("calcForce", false), if (data.has("calcPassword")) data.optString("calcPassword") else null)
                 if (cfgSeq > 0) ws?.send(JSONObject().put("t", "cfg_ack").put("data", JSONObject().put("seq", cfgSeq)).toString())
             }
             "state_watch" -> {

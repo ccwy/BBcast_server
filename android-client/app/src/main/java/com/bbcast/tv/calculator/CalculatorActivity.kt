@@ -15,6 +15,11 @@ import com.bbcast.tv.BbTheme
 import com.bbcast.tv.Diag
 import com.bbcast.tv.Lang
 import com.bbcast.tv.R
+import com.bbcast.tv.ServerConfig
+import android.content.Intent
+import android.widget.Toast
+import com.bbcast.tv.MainActivity
+import com.bbcast.tv.NotifyStore
 import com.bbcast.tv.Ui
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -47,6 +52,23 @@ class CalculatorActivity : Activity() {
         history = store.load()
         Diag.log("[计算器] 打开计算器")
         buildUi()
+    }
+
+    // 服务端消息弹窗不被计算器页阻挡：计算器前台时弹窗挂在本页
+    // 之上，关闭后停计算器；后台待弹回前台补弹并迁移到落点页。
+    override fun onResume() {
+        super.onResume()
+        NotifyStore.onActivityResumed(this)
+    }
+
+    override fun onPause() {
+        NotifyStore.onActivityPaused(this)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        NotifyStore.onActivityDestroyed(this)
+        super.onDestroy()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -116,7 +138,7 @@ class CalculatorActivity : Activity() {
             shrinkHeaderButton(this, landscape)
             BbTheme.styleButton(this)
             Ui.scaleOnFocus(this)
-            setOnClickListener { finish() }
+            setOnClickListener { onReturnHome() }
         })
         return row
     }
@@ -146,7 +168,7 @@ class CalculatorActivity : Activity() {
                 Key("+/-", getString(R.string.calc_negate), KeyKind.FUNC) { engine.negate() },
                 digit(0),
                 Key(".", getString(R.string.calc_dot), KeyKind.DIGIT) { engine.inputDot() },
-                Key("=", getString(R.string.calc_equals), KeyKind.EQUALS) { engine.equals() },
+                Key("=", getString(R.string.calc_equals), KeyKind.EQUALS) { onEquals() },
             ),
         )
         for (rowKeys in rows) {
@@ -306,6 +328,45 @@ class CalculatorActivity : Activity() {
                 bottomMargin = dp(6)
             })
         }
+    }
+
+    /**
+     * 等号：当前纯输入恰为计算器密码时验证通过回主页（不记历史、
+     * 不弹密码框）；其余照常计算，输错密码当普通数字、不提示。
+     * 通过后置前台解锁会话，切后台失效。
+     */
+    private fun onEquals() {
+        if (engine.isExactEntry(ServerConfig.calcPassword(this))) {
+            CalcRouter.markUnlocked()
+            Diag.log("[计算器] 密码验证通过，返回主页")
+            goHome()
+            return
+        }
+        engine.equals()
+    }
+
+    /**
+     * 「返回」按钮/系统返回键：本次前台已解锁直接回主页；未解锁
+     * 不回、只提示输入密码按等号（不弹密码框、不暴露密码）。
+     * 服务端关开关/权限落点等系统路径由 CalcRouter 直接切，
+     * 不经过这里、不被密码卡住。
+     */
+    private fun onReturnHome() {
+        if (CalcRouter.isUnlocked()) {
+            goHome()
+        } else {
+            Toast.makeText(this, R.string.calc_return_hint, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onBackPressed() {
+        onReturnHome()
+    }
+
+    private fun goHome() {
+        startActivity(Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        finish()
     }
 
     private fun refresh() {

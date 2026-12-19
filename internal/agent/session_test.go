@@ -269,6 +269,27 @@ func TestHandshakeCfgFreshDesired(t *testing.T) {
 	if d, _ := st.DeviceByID("dev-hs"); d.CalcStartPending || d.CalcStart != 0 {
 		t.Fatalf("计算器上报确认未清 Pending: %+v", d)
 	}
+	// 计算器密码默认 123456789：期望为空不下发，明确设置才下发
+	if _, has := data["calcPassword"]; has {
+		t.Fatalf("计算器密码期望为空不应下发，实际 %v", data["calcPassword"])
+	}
+	st.UpdateDevice("dev-hs", func(dv *store.Device) {
+		dv.CalcPasswordDesired = "246810"
+		dv.CalcPasswordPending = true
+	})
+	data, _ = s.handshakeCfg("dev-hs")
+	if v, has := data["calcPassword"]; !has || v != "246810" {
+		t.Fatalf("计算器密码应下发期望值，实际 %v", data["calcPassword"])
+	}
+	// 上报实际密码确认：清 Pending、实际值落库；非法上报忽略
+	s.persistDeviceState("dev-hs", []byte(`{"dev":{"calcPassword":"246810"}}`))
+	if d, _ := st.DeviceByID("dev-hs"); d.CalcPasswordPending || d.CalcPassword != "246810" {
+		t.Fatalf("计算器密码上报确认未清 Pending: %+v", d)
+	}
+	s.persistDeviceState("dev-hs", []byte(`{"dev":{"calcPassword":"abc"}}`))
+	if d, _ := st.DeviceByID("dev-hs"); d.CalcPassword != "246810" {
+		t.Fatalf("非法密码上报不应落库: %+v", d)
+	}
 	if _, ok := s.handshakeCfg("nope"); ok {
 		t.Fatal("不存在设备不应返回 cfg")
 	}

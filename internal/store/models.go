@@ -52,12 +52,21 @@ type Device struct {
 	// 即开启，内存里用 -1 表示空；只有明确关闭（0）才进主页。
 	// CalcStart=设备上报实际值（-1 未上报），CalcStartDesired=网页期望值
 	// （-1 未设置=默认开，握手不下发、客户端本地默认开），Pending=已改待确认。
-	CalcStart        int    `json:"calcStart"`
-	CalcStartDesired int    `json:"calcStartDesired"`
-	CalcStartPending bool   `json:"calcStartPending"`
-	ServerAddr       string `json:"serverAddr"`
-	AddrInputShow    bool   `json:"addrInputShow"`
-	AddrInputSet     bool   `json:"addrInputSet"`
+	CalcStart        int  `json:"calcStart"`
+	CalcStartDesired int  `json:"calcStartDesired"`
+	CalcStartPending bool `json:"calcStartPending"`
+	// CalcPassword 计算器返回主页密码：默认 123456789，数据库
+	// calc_password/calc_password_desired 为 NULL（空，不回填存量）
+	// 即默认密码，内存里用空串表示空。CalcPassword=设备上报实际值，
+	// CalcPasswordDesired=网页期望值（空=未设置、握手不下发、客户端
+	// 本地默认密码），Pending=已改待确认。密码只允许数字（计算器
+	// 输入密码后按等号验证），见 ValidCalcPassword。
+	CalcPassword        string `json:"calcPassword"`
+	CalcPasswordDesired string `json:"calcPasswordDesired"`
+	CalcPasswordPending bool   `json:"calcPasswordPending"`
+	ServerAddr          string `json:"serverAddr"`
+	AddrInputShow       bool   `json:"addrInputShow"`
+	AddrInputSet        bool   `json:"addrInputSet"`
 	// CertPickShow/Set 客户端「证书选择框」显隐（服务端控制，同 AddrInput 两层逻辑）
 	CertPickShow bool `json:"certPickShow"`
 	CertPickSet  bool `json:"certPickSet"`
@@ -81,6 +90,40 @@ type Device struct {
 	// 调用方不要手工维护；老库/存量 pending 无时刻时为空，弹窗显示 —。
 	PendingTimes string `json:"pendingTimes"`
 }
+
+// DefaultCalcPassword 计算器默认密码：字段为空时按此密码。
+const DefaultCalcPassword = "123456789"
+
+// ValidCalcPassword 密码只能是计算器能输入的数字：1-15 位纯数字，
+// 多位不以 0 开头（计算器输入 0 后再输数字会替换掉 0，前导零
+// 无法原样输入，设了就永远输不对）。
+func ValidCalcPassword(s string) bool {
+	if len(s) == 0 || len(s) > 15 {
+		return false
+	}
+	if len(s) > 1 && s[0] == '0' {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// EffectiveCalcPassword 前端回显口径：有待下发期望显示期望值，
+// 否则上报实际值，实际为空（未上报）显示默认密码。
+func (d Device) EffectiveCalcPassword() string {
+	if d.CalcPasswordPending && d.CalcPasswordDesired != "" {
+		return d.CalcPasswordDesired
+	}
+	if d.CalcPassword != "" {
+		return d.CalcPassword
+	}
+	return DefaultCalcPassword
+}
+
 type ServerAddrChange struct {
 	ID        int64     `json:"id"`
 	TenantID  string    `json:"tenantId"`

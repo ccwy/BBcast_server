@@ -22,6 +22,7 @@ let devGlobalBusy = false, diagOpt = null, autoOpt = null, calcOpt = null;
 // 单台开机自启乐观更新：id -> {on, at}，实际状态追上或 30 秒后清除。
 const autoOptById = new Map(), autoBusyById = new Set();
 const calcOptById = new Map(), calcBusyById = new Set();
+const calcPwdBusyById = new Set();
 const renameBusyById = new Set();
 const devRows = () => {
   let rows = getDevices();
@@ -58,17 +59,22 @@ function renderTable() {
   if (diagOpt && Date.now() - diagOpt.at > 30000) diagOpt = null;
   if (autoOpt && Date.now() - autoOpt.at > 30000) autoOpt = null;
   if (calcOpt && Date.now() - calcOpt.at > 30000) calcOpt = null;
-  for (const id of ['devGlobalUpgrade', 'devGlobalWatchdogs']) {
+  for (const id of ['devGlobalUpgrade', 'devGlobalWatchdogs', 'devGlobalCalcPassword']) {
     const el = $('#' + id); if (el) el.disabled = devGlobalBusy || !getDevices().length;
   }
   syncGlobalPair('devAutoOn', 'devAutoOff', getDevices().map(autoOnOf));
   syncGlobalPair('devDiagOn', 'devDiagOff', getDevices().map(diagOnOf));
   syncGlobalPair('devCalcOn', 'devCalcOff', getDevices().map(calcOnOf));
   const devices = devRows();
+  // 正在编辑计算器密码时定时刷新不能覆盖输入：保存焦点输入值/光标，渲染后恢复
+  const editingPwd = document.activeElement && document.activeElement.dataset
+    ? document.activeElement.dataset.calcPwd : null;
+  const editingVal = editingPwd ? document.activeElement.value : null;
+  const editingSel = editingPwd ? document.activeElement.selectionStart : null;
   tb.textContent = '';
   if (!devices.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="11" class="text-secondary">' + t('no_devices') + '</td>';
+    tr.innerHTML = '<td colspan="12" class="text-secondary">' + t('no_devices') + '</td>';
     tb.appendChild(tr);
     syncDevBatch();
     return;
@@ -100,6 +106,13 @@ function renderTable() {
       '<input class="form-check-input" type="checkbox" role="switch" data-act="calc" data-id="' + esc(d.id) + '"' +
       (calcOn ? ' checked' : '') + (devGlobalBusy || calcBusyById.has(d.id) ? ' disabled' : '') +
       ' title="' + esc(calcTitle) + '"></div>';
+    // 计算器密码列：明文显示当前密码（待下发期望优先、为空显示默认
+    // 123456789，服务端已按此回显），输入框改后点保存下发。
+    const calcPwdTitle = t('calc_password_hint') + (d.calcPasswordPending && !d.online ? '；' + t('calc_password_pending') : '');
+    const calcPwd = '<div class="d-flex align-items-center gap-1">' +
+      '<input class="form-control form-control-sm" type="text" inputmode="numeric" autocomplete="off" maxlength="15" style="width:118px" data-calc-pwd="' + esc(d.id) + '" value="' + esc(d.calcPassword || '123456789') + '" title="' + esc(calcPwdTitle) + '" aria-label="' + esc(t('col_calc_password')) + '">' +
+      '<button class="btn btn-sm btn-outline-primary text-nowrap" data-act="calc-password" data-id="' + esc(d.id) + '"' +
+      (devGlobalBusy || calcPwdBusyById.has(d.id) ? ' disabled' : '') + ' title="' + esc(calcPwdTitle) + '">' + t('calc_password_save') + '</button></div>';
     // 名称列双层：名称 / 品牌+型号（型号已含品牌时不重复拼）
     const brandModel = [d.brand, d.model].filter(Boolean).join(' ').trim();
     const bm = (d.brand && d.model && d.model.toLowerCase().startsWith(d.brand.toLowerCase())) ? d.model : brandModel;
@@ -127,6 +140,7 @@ function renderTable() {
       '<td>' + auto + '</td>' +
       '<td>' + diag + '</td>' +
       '<td>' + calc + '</td>' +
+      '<td>' + calcPwd + '</td>' +
       '<td class="text-nowrap">' + cur +
         ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + esc(d.id) + '"' + (d.online ? '' : ' disabled title="' + esc(t('err_device_offline')) + '"') + '>' + t('act_upgrade') + '</button>' +
         ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + esc(d.id) + '"' + (!d.online ? ' disabled title="' + esc(t('err_device_offline')) + '"' : renameBusyById.has(d.id) ? ' disabled' : '') + '>' + t('act_rename') + '</button>' +
@@ -137,6 +151,14 @@ function renderTable() {
     tb.appendChild(tr);
   });
   syncDevBatch();
+  if (editingPwd) {
+    const input = [...tb.querySelectorAll('[data-calc-pwd]')].find(x => x.dataset.calcPwd === editingPwd);
+    if (input) {
+      input.value = editingVal;
+      input.focus();
+      try { input.setSelectionRange(editingSel, editingSel); } catch (_) {}
+    }
+  }
   tb.querySelectorAll('[data-act]').forEach(b => {
     b.onclick = () => {
       const id = b.dataset.id;
@@ -147,6 +169,7 @@ function renderTable() {
       else if (b.dataset.act === 'diag') setDiag(b);
       else if (b.dataset.act === 'autostart') setAutoStart(b);
       else if (b.dataset.act === 'calc') setCalcStart(b);
+      else if (b.dataset.act === 'calc-password') setCalcPassword(b);
       else if (b.dataset.act === 'watchdogs') openWatchdogDialog(id);
       else if (b.dataset.act === 'device-id') openDeviceIdDialog(id, b);
     };
@@ -213,6 +236,88 @@ async function setCalcStart(input) {
     $('#devMsg').textContent = friendlyError(e);
   } finally {
     calcBusyById.delete(id);
+    renderTable();
+  }
+}
+
+// 计算器密码校验与服务端一致：1-15 位纯数字，多位不以 0 开头
+// （计算器输入前导零会被替换掉，设了永远输不对）。
+const validCalcPassword = v => /^[0-9]{1,15}$/.test(v) && !(v.length > 1 && v[0] === '0');
+
+// 单台计算器密码：在线立即下发 cfg，离线服务端保存期望值、下次连接握手生效。
+async function setCalcPassword(btn) {
+  const id = btn.dataset.id;
+  const input = btn.parentElement ? btn.parentElement.querySelector('[data-calc-pwd]') : null;
+  const password = input ? input.value.trim() : '';
+  if (!validCalcPassword(password)) { $('#devMsg').textContent = t('calc_password_invalid'); if (input) input.focus(); return; }
+  calcPwdBusyById.add(id);
+  renderTable();
+  try {
+    const r = await api('/api/device/global', { method: 'POST', body: JSON.stringify({ kind: 'calcPassword', password, id }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    $('#devMsg').textContent = j.offline ? t('calc_password_pending') : '';
+    fetchDevices();
+  } catch (e) {
+    $('#devMsg').textContent = friendlyError(e);
+    fetchDevices(); // 失败以服务端真值回显
+  } finally {
+    calcPwdBusyById.delete(id);
+    renderTable();
+  }
+}
+
+// 全局计算器密码弹窗：输入新密码后逐台落库下发全部设备。
+function openCalcPasswordDialog() {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;inset:0;background:rgba(0,0,0,.55);z-index:2000;display:flex;align-items:center;justify-content:center';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:var(--bb-surface);border:1px solid var(--bb-border);border-radius:12px;max-width:460px;width:92%;padding:18px 20px;color:var(--bb-text);box-shadow:0 12px 40px var(--bb-shadow)';
+    box.innerHTML =
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px"><span style="font-size:15px;font-weight:600">' + esc(t('calc_password_global_title')) + '</span><span data-modal-close></span></div>' +
+      '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:8px">' + esc(t('calc_password_global_hint')) + '</div>' +
+      '<label class="form-label small mb-1" for="calcPasswordInput">' + esc(t('calc_password_new')) + '</label>' +
+      '<input id="calcPasswordInput" class="form-control" type="text" inputmode="numeric" autocomplete="off" maxlength="15">' +
+      '<div id="calcPasswordErr" class="small text-danger" style="min-height:18px;margin-top:4px"></div>' +
+      '<div class="bb-inline-actions" style="margin-top:8px">' +
+        '<button id="calcPasswordCancelBtn" class="btn btn-sm btn-outline-secondary" type="button">' + esc(t('cancel')) + '</button>' +
+        '<button id="calcPasswordOkBtn" class="btn btn-sm btn-primary" type="button">' + esc(t('confirm')) + '</button>' +
+      '</div>';
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+    const input = box.querySelector('#calcPasswordInput');
+    const close = v => { overlay.remove(); resolve(v); };
+    box.querySelector('[data-modal-close]').appendChild(modalCloseButton(() => close(null), 'cancel'));
+    box.querySelector('#calcPasswordCancelBtn').onclick = () => close(null);
+    box.querySelector('#calcPasswordOkBtn').onclick = () => {
+      const v = input.value.trim();
+      if (!validCalcPassword(v)) { box.querySelector('#calcPasswordErr').textContent = t('calc_password_invalid'); input.focus(); return; }
+      close(v);
+    };
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') box.querySelector('#calcPasswordOkBtn').click(); });
+    overlay.addEventListener('click', e => { if (e.target === overlay) close(null); });
+    input.focus();
+  });
+}
+
+async function globalCalcPassword() {
+  if (devGlobalBusy || !getDevices().length) return;
+  const password = await openCalcPasswordDialog();
+  if (!password) return;
+  devGlobalBusy = true;
+  renderTable();
+  try {
+    const r = await api('/api/device/global', { method: 'POST', body: JSON.stringify({ kind: 'calcPassword', password }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    $('#devMsg').textContent = t('global_result', j.total, j.sent, j.offline);
+    fetchDevices();
+  } catch (e) {
+    $('#devMsg').textContent = friendlyError(e);
+    fetchDevices();
+  } finally {
+    devGlobalBusy = false;
     renderTable();
   }
 }
@@ -902,6 +1007,7 @@ $('#devDiagOff').onclick = () => globalSwitch('diag', false);
 $('#devCalcOn').onclick = () => globalSwitch('calc', true);
 $('#devCalcOff').onclick = () => globalSwitch('calc', false);
 $('#devGlobalUpgrade').onclick = globalUpgrade;
+$('#devGlobalCalcPassword').onclick = globalCalcPassword;
 $('#devGlobalWatchdogs').onclick = () => openWatchdogDialog(null);
 
 onDevicesChange(renderTable);
