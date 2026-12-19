@@ -120,8 +120,11 @@ function showContactModal(existing) {
     inp.placeholder = t('contacts_number');
     inp.value = val || '';
     const rm = document.createElement('button');
-    rm.className = 'btn btn-sm btn-outline-danger';
-    rm.textContent = '✕';
+    rm.className = 'btn btn-sm btn-outline-danger bb-btn-icon-only';
+    rm.title = t('contacts_delete');
+    rm.setAttribute('aria-label', t('contacts_delete'));
+    // 内联 SVG：✕ 在 iOS 14 缺字形会变横条
+    rm.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg>';
     rm.onclick = () => row.remove();
     row.append(inp, rm);
     numBox.appendChild(row);

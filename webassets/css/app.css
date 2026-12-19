@@ -217,6 +217,15 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 }
 .live-fs-keys .btn.active { background: rgba(255,255,255,.9); color: #000; }
 .live-fs-exit { min-height: 34px; }
+/* 图标+文字按钮：图标内联 SVG 不依赖系统字体（iOS 14 缺 ⛶/✕ 字形变横条）；
+   间距用 margin 不用 flex gap，iOS 14 无 flex-gap 时也不贴字 */
+.bb-btn-icon { display: inline-flex; align-items: center; justify-content: center; }
+.bb-btn-icon > svg { width: 14px; height: 14px; flex: none; margin-right: 5px; }
+.bb-btn-icon-only { display: inline-flex; align-items: center; justify-content: center; }
+.bb-btn-icon-only > svg { width: 12px; height: 12px; flex: none; }
+#liveFullscreen .bb-fs-icon-exit { display: none; }
+#liveFullscreen[aria-pressed="true"] .bb-fs-icon-enter { display: none; }
+#liveFullscreen[aria-pressed="true"] .bb-fs-icon-exit { display: inline; }
 @media (max-width: 480px) {
   .live-fs-dock { gap: 8px; padding-left: calc(8px + env(safe-area-inset-left, 0px)); padding-right: calc(8px + env(safe-area-inset-right, 0px)); }
   .live-fs-keys { gap: 6px; }
@@ -564,9 +573,14 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 .bb-diag-head:active{cursor:grabbing}
 .bb-diag-title{font-size:15px;font-weight:700;color:var(--bb-text-strong)}
 /* iOS 14：按钮默认 appearance/padding 加 flex 项 min-width:auto 按内容撑宽，
-   ⧉/⛶ 缺字回退字形更宽，28px 圆钮被拉成椭圆；定死 flex 基准并清默认样式 */
+   28px 圆钮会被拉成椭圆；定死 flex 基准并清默认样式。
+   图标内联 SVG（⧉/⛶/⤡ 在 iOS 14 缺字形变横条），展开/还原两态切路径显隐 */
 .bb-diag-actions{display:flex;gap:6px;flex:none}
 .bb-diag-btn{flex:0 0 28px;width:28px;height:28px;min-width:0;padding:0;margin:0;-webkit-appearance:none;appearance:none;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;border-radius:50%;border:1px solid var(--bb-border);background:var(--bb-surface-3);color:var(--bb-text);cursor:pointer;font-size:13px;line-height:1}
+.bb-diag-btn > svg{width:14px;height:14px;flex:none;display:block}
+.bb-diag-btn .bb-diag-icon-restore{display:none}
+.bb-diag-btn.is-expanded .bb-diag-icon-expand{display:none}
+.bb-diag-btn.is-expanded .bb-diag-icon-restore{display:inline}
 .bb-diag-body{height:46vh;overflow:auto;padding:8px 10px;background:var(--bb-diag-bg);border-top:1px solid var(--bb-border);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;font-weight:600;line-height:1.65;color:var(--bb-diag-text);white-space:pre-wrap;word-break:break-all}
 
 @media (max-width: 640px){
@@ -577,6 +591,7 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
   .bb-diag-panel.bb-diag-expanded{width:100vw;width:100dvw;height:100vh;height:100dvh;border-radius:0}
   .bb-diag-body{height:40vh;font-size:11.5px}
   .bb-diag-btn{flex-basis:24px;width:24px;height:24px}
+  .bb-diag-btn > svg{width:12px;height:12px}
 }
 .bb-map-scale-label{position:absolute;left:10px;bottom:26px;z-index:800;background:rgba(10,10,12,.72);color:#f5f5f7;font-size:11px;line-height:1;padding:4px 6px;border-radius:4px;pointer-events:none;display:flex;align-items:center;gap:6px}
 .bb-map-scale-bar{display:inline-block;height:5px;border:1.5px solid #f5f5f7;border-top:none}

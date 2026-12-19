@@ -28,9 +28,9 @@ export function mountDiagFloat() {
       <div class="bb-diag-head">
         <span class="bb-diag-title">${t('diag_log')}</span>
         <span class="bb-diag-actions">
-          <button type="button" class="bb-diag-btn" data-act="copy">⧉</button>
-          <button type="button" class="bb-diag-btn" data-act="expand">⛶</button>
-          <button type="button" class="bb-diag-btn" data-act="collapse">—</button>
+          <button type="button" class="bb-diag-btn" data-act="copy" title="${t('diag_copy')}" aria-label="${t('diag_copy')}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
+          <button type="button" class="bb-diag-btn" data-act="expand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="bb-diag-icon-expand" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><path class="bb-diag-icon-restore" d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg></button>
+          <button type="button" class="bb-diag-btn" data-act="collapse" title="${t('diag_collapse')}" aria-label="${t('diag_collapse')}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg></button>
         </span>
       </div>
       <div class="bb-diag-body"></div>
@@ -42,6 +42,8 @@ export function mountDiagFloat() {
   const head = root.querySelector('.bb-diag-head');
   const body = root.querySelector('.bb-diag-body');
   const expandBtn = root.querySelector('[data-act="expand"]');
+  const copyBtn = root.querySelector('[data-act="copy"]');
+  const collapseBtn = root.querySelector('[data-act="collapse"]');
 
   const readPos = key => {
     try {
@@ -118,7 +120,8 @@ export function mountDiagFloat() {
   }
   const applyExpanded = () => {
     panel.classList.toggle('bb-diag-expanded', expanded);
-    expandBtn.textContent = expanded ? '⤡' : '⛶';
+    // 图标是内联 SVG 两态路径（iOS 14 缺 ⛶/⤡ 字形会变横条），只切显隐不写文本。
+    expandBtn.classList.toggle('is-expanded', expanded);
     const label = t(expanded ? 'diag_restore' : 'diag_expand');
     expandBtn.title = label;
     expandBtn.setAttribute('aria-label', label);
@@ -358,6 +361,10 @@ export function mountDiagFloat() {
     root.querySelector('.bb-diag-title').textContent = t('diag_log');
     fab.title = t('diag_log');
     fab.setAttribute('aria-label', t('diag_log'));
+    copyBtn.title = t('diag_copy');
+    copyBtn.setAttribute('aria-label', t('diag_copy'));
+    collapseBtn.title = t('diag_collapse');
+    collapseBtn.setAttribute('aria-label', t('diag_collapse'));
     applyExpanded();
   });
 

@@ -866,13 +866,17 @@ function syncFsUi() {
   if (native) fsStage.classList.remove('is-pseudo-fs');
   fsStage.classList.toggle('is-fs', active);
   document.body.classList.toggle('live-fs-lock', active && !native);
+  // 图标是内联 SVG（iOS 14 缺 ⛶/✕ 字形会变横条），只改文字节点，
+  // 进入/退出图标由 aria-pressed 切换显隐，i18n 覆盖不到图标结构。
   if (fsBtn) {
-    fsBtn.textContent = active ? '✕ ' + t('live_fs_exit') : '⛶ ' + t('live_fullscreen');
+    const label = fsBtn.querySelector('span');
+    if (label) label.textContent = active ? t('live_fs_exit') : t('live_fullscreen');
     fsBtn.title = active ? t('live_fs_exit') : t('live_fullscreen');
     fsBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
   }
   if (fsExitBtn) {
-    fsExitBtn.textContent = '✕ ' + t('live_fs_exit');
+    const label = fsExitBtn.querySelector('span');
+    if (label) label.textContent = t('live_fs_exit');
   }
   // 进入/退出后可用空间变化，让 stage 重新按新视口计算一次
   setTimeout(() => { try { window.dispatchEvent(new Event('resize')); } catch (_) {} }, 120);
