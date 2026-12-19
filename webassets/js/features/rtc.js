@@ -22,6 +22,12 @@ const FALLBACK_ICE = [
 const VIDEO_TYPE = 0x03;
 const MAX_FRAME_PARTS = 64;
 const MAX_ATTEMPTS = 3;
+// TURN 临时凭据 TTL 1 小时：连接存续到临期前 10 分钟主动
+// 刷新配置（setConfiguration 只影响后续 ICE 收集/restart，
+// 不打断已选中候选对）；ICE restart 前也现取新凭据再 restart，
+// 防旧凭据过期导致 restart 收集不到 relay 候选。
+const CRED_REFRESH_MS = 50 * 60 * 1000;
+const CRED_REFRESH_RETRY_MS = 5 * 60 * 1000;
 
 function randomToken() {
   const b = new Uint8Array(16);
@@ -124,6 +130,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
   let retryTimer = 0;
   let restartTimer = 0;
   let restartInFlight = false;
+  let credRefreshTimer = 0;
   let lastFrameId = -1;
   let frames = new Map();
   let iceSeen = new Set();
@@ -178,25 +185,77 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     }, 1200);
   }
 
-  function iceRestart() {
+  async function iceRestart() {
     if (closed || !pc || !remoteSet || restartInFlight) return;
     restartInFlight = true;
-    pc.createOffer({ iceRestart: true })
-      .then(offer => pc.setLocalDescription(offer))
+    const myPc = pc;
+    const myEpoch = epoch;
+    // restart 前现取新 TURN 凭据并 setConfiguration，旧凭据
+    // 可能已过期；取配置失败明确日志，按原配置继续 restart
+    // （失败再由 restart 超时/失败走整条重试回退 WS）。
+    let freshIce = null;
+    try {
+      freshIce = await loadIceFresh();
+      if (closed || pc !== myPc || epoch !== myEpoch) { restartInFlight = false; return; }
+      if (freshIce) {
+        myPc.setConfiguration({ iceServers: freshIce });
+        log('ICE restart 前已刷新 TURN 凭据');
+        scheduleCredRefresh(myEpoch);
+      } else {
+        log('ICE restart 前刷新 TURN 凭据：服务端 RTC 已关闭，按原配置 restart');
+      }
+    } catch (e) {
+      log('ICE restart 前刷新 TURN 凭据失败（' + String((e && e.message) || e) + '），按原配置 restart');
+      if (closed || pc !== myPc || epoch !== myEpoch) { restartInFlight = false; return; }
+    }
+    myPc.createOffer({ iceRestart: true })
+      .then(offer => myPc.setLocalDescription(offer))
       .then(() => {
-        if (closed || !pc) return;
-        send({ type: 'rtc_restart', rtcId: id, sdp: pc.localDescription.sdp });
+        if (closed || pc !== myPc) return;
+        const msg = { type: 'rtc_restart', rtcId: id, sdp: myPc.localDescription.sdp };
+        if (freshIce) msg.iceServers = freshIce;
+        send(msg);
       })
       .catch(() => {
         restartInFlight = false;
         fail('ICE restart failed');
       });
     setTimeout(() => {
-      if (!closed && restartInFlight) {
+      if (!closed && restartInFlight && pc === myPc) {
         restartInFlight = false;
         fail('ICE restart timeout');
       }
     }, 6000);
+  }
+
+  // 临期主动续凭据：刷新配置供后续 restart/重收集使用；
+  // 失败明确日志并 5 分钟后重试，不打断现有连接。
+  function scheduleCredRefresh(ep, delay = CRED_REFRESH_MS) {
+    clearTimeout(credRefreshTimer);
+    credRefreshTimer = setTimeout(async () => {
+      credRefreshTimer = 0;
+      if (closed || !pc || ep !== epoch) return;
+      const myPc = pc;
+      try {
+        const freshIce = await loadIceFresh();
+        if (closed || pc !== myPc || ep !== epoch) return;
+        if (!freshIce) {
+          log('TURN 凭据续期：服务端 RTC 已关闭，不再续期');
+          return;
+        }
+        myPc.setConfiguration({ iceServers: freshIce });
+        log('TURN 凭据已续期（临期主动刷新）');
+        scheduleCredRefresh(ep);
+      } catch (e) {
+        if (e && (e.rtcDisabled === true || e.status === 503)) {
+          log('TURN 凭据续期：服务端 RTC 已关闭，不再续期');
+          return;
+        }
+        log('TURN 凭据续期失败（' + String((e && e.message) || e) + '），5 分钟后重试');
+        if (!closed && pc === myPc && ep === epoch)
+          scheduleCredRefresh(ep, CRED_REFRESH_RETRY_MS);
+      }
+    }, delay);
   }
 
   // 整条连接失败：销毁后按 1s/2s/3s 退避重建（重新 offer），最多 3 次。
@@ -227,27 +286,36 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     }, attempt * 1000);
   }
 
+  // 现取 ICE 配置：返回服务器列表；null = 服务端明确关闭 RTC
+  // （disabled，调用方不得建 PC/重试）；普通失败抛错由调用方处置。
+  async function loadIceFresh() {
+    const cfg = typeof getIceServers === 'function' ? await getIceServers() : null;
+    if (cfg && (cfg.rtcEnabled === false || cfg.disabled === true)) return null;
+    const list = cfg && Array.isArray(cfg.iceServers) ? cfg.iceServers : [];
+    if (list.length) return list;
+    throw new Error('ICE 配置为空');
+  }
+
   // 返回 null = 服务端明确关闭 RTC（disabled），调用方不得建 PC/重试。
+  // fresh=false 表示回退硬编码 STUN（无 TURN 凭据，不排续期）。
   async function loadIce() {
     try {
-      const cfg = typeof getIceServers === 'function' ? await getIceServers() : null;
-      if (cfg && (cfg.rtcEnabled === false || cfg.disabled === true)) return null;
-      const list = cfg && Array.isArray(cfg.iceServers) ? cfg.iceServers : [];
-      if (list.length) return list;
+      const list = await loadIceFresh();
+      return list ? { servers: list, fresh: true } : null;
     } catch (e) {
       // 503 是服务端 /api/rtc/config 对 RTC 关闭的明确信号（见 rtc_config.go）；
       // getIceServers 也可显式标 rtcDisabled（如 caps=ws 时本地拦截）。
       if (e && (e.rtcDisabled === true || e.status === 503 || /HTTP 503\b/.test(String(e.message || e)))) return null;
     }
-    return FALLBACK_ICE;
+    return { servers: FALLBACK_ICE, fresh: false };
   }
 
   async function boot(ep) {
     teardown(false);
     if (!active || ep !== epoch) return;
-    const iceServers = await loadIce();
+    const loaded = await loadIce();
     if (!active || ep !== epoch) return;
-    if (!iceServers) {
+    if (!loaded) {
       // RTC 已关闭：不建 PC、不发信令、不重试，直接回 WS。
       active = false;
       log('服务端 RTC 已关闭，走 WS 中继');
@@ -278,8 +346,10 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     frames = new Map();
     iceSeen = new Set();
     lastPathKey = '';
+    const iceServers = loaded.servers;
     pc = new RTCPeerConnection({ iceServers });
     log('创建 PeerConnection，ICE 服务器 ' + iceServers.length + ' 个');
+    if (loaded.fresh) scheduleCredRefresh(ep);
     ctl = pc.createDataChannel('ctl');
     video = pc.createDataChannel('video', { ordered: false, maxPacketLifeTime: 220 });
     const audio = pc.createDataChannel('audio', { ordered: false, maxPacketLifeTime: 80 });
@@ -506,10 +576,12 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     clearTimeout(connectTimer);
     clearTimeout(answerTimer);
     clearTimeout(restartTimer);
+    clearTimeout(credRefreshTimer);
     disconnectTimer = 0;
     connectTimer = 0;
     answerTimer = 0;
     restartTimer = 0;
+    credRefreshTimer = 0;
     restartInFlight = false;
     try { ctl && ctl.close(); } catch (_) {}
     try { video && video.close(); } catch (_) {}
