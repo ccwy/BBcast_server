@@ -1,0 +1,698 @@
+package com.bbcast.tv
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.widget.Toast
+import com.bbcast.tv.calculator.CalcRouter
+import java.util.WeakHashMap
+import kotlin.concurrent.thread
+
+/**
+ * 统一权限宿主：服务端申请权限时不论当前在本应用哪个普通页
+ * （主页/计算器/诊断/设置/引导），都在当前页弹窗处理，不拉主页、
+ * 不切页。运行时权限、屏幕采集授权、跳设置页、说明框、无障碍/
+ * 无线配对/ADB/root 全类共用这一套（原 MainActivity 实现抽出），
+ * 各页只经 [PermHostActivity] 基类接结果回调，不复制第二套。
+ *
+ * 后台无前台页时仍走原拉起通路（Perms 拉起主页/全屏通知桥接），
+ * 那条路径 stayInPlace=false，流程结束按计算器开关落点（MainActivity
+ * permLanding）；前台当前页处理 stayInPlace=true，流程期间计算器
+ * 锁定/切出拉回/回前台落点全部抑制，结束留在原页。
+ * 服务端流程代次（断开作废）规则不变，回调按代次核对。
+ */
+abstract class PermHostActivity : Activity() {
+    /** 权限状态变化后刷新本页（主页重绘权限区；其余页靠自身定时刷新） */
+    open fun permOnChanged() {}
+
+    /** 切到其他应用/桌面：窗口仍可见时先检测，按开关立即切回 */
+    override fun onUserLeaveHint() {
+        CalcRouter.onUserLeaveHint(this)
+        super.onUserLeaveHint()
+    }
+
+    /** 跳外部系统页（设置/文件选择等）先登记，计算器切出拉回不打断系统流程 */
+    override fun startActivity(intent: Intent) {
+        if (intent.component?.packageName != packageName) CalcRouter.expectSystemPage()
+        super.startActivity(intent)
+    }
+
+    override fun startActivity(intent: Intent, options: Bundle?) {
+        if (intent.component?.packageName != packageName) CalcRouter.expectSystemPage()
+        super.startActivity(intent, options)
+    }
+
+    override fun startActivityForResult(intent: Intent, requestCode: Int) {
+        if (intent.component?.packageName != packageName) CalcRouter.expectSystemPage()
+        super.startActivityForResult(intent, requestCode)
+    }
+
+    override fun onPause() {
+        PermHost.notePaused(this)
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        PermHost.noteResumed(this)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        PermHost.handleActivityResult(this, requestCode, resultCode, data)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        PermHost.handlePermissionsResult(this, requestCode, permissions, grantResults)
+    }
+}
+
+object PermHost {
+    const val MP_REQ = 1001
+    const val CAM_REQ = 1004
+    const val PERM_REQ = 1005
+
+    private val main = Handler(Looper.getMainLooper())
+
+    /** 每页一份流程状态：服务端代次/屏幕采集自动标记/流程抑制登记 */
+    private class State {
+        var dispatchFlowGen = 0
+        var pendingAskGen = 0
+        var screenFlowGen = 0
+        var screenConsentAutoConfirm = false
+        /** 当前页处理中（stayInPlace）：已向 CalcRouter 登记抑制 */
+        var flowActive = false
+        /** 本轮是否允许抑制：后台拉起主页的流程不抑制（落点逻辑接管），
+         *  手动点击/前台当前页处理抑制；dispatch 同步段结束后恢复默认 */
+        var allowSuppress = true
+        /** 流程中已暂停（系统弹窗/设置页在前）：回 resumed 即流程结束 */
+        var pausedDuringFlow = false
+    }
+
+    private val states = WeakHashMap<Activity, State>()
+
+    private fun state(act: Activity): State =
+        synchronized(states) { states.getOrPut(act) { State() } }
+
+    private fun changed(act: Activity) {
+        (act as? PermHostActivity)?.permOnChanged()
+    }
+
+    /** 当前页处理开始：登记抑制，计算器锁定/切出拉回不打断权限流程 */
+    private fun beginFlow(act: Activity) {
+        val st = state(act)
+        if (st.flowActive || !st.allowSuppress) return
+        st.flowActive = true
+        st.pausedDuringFlow = false
+        CalcRouter.beginPermFlow()
+    }
+
+    /** 流程结束留在原页：解除抑制并清切出期间攒下的回前台落点标记 */
+    private fun endFlow(act: Activity) {
+        val st = state(act)
+        if (!st.flowActive) return
+        st.flowActive = false
+        st.pausedDuringFlow = false
+        CalcRouter.endPermFlow()
+    }
+
+    /** 延迟结束：等本轮 resumed 的 CalcRouter 落点判定先走完（仍被抑制），
+     *  再解除，流程结束不被同一轮 resumed 顶走 */
+    private fun endFlowDeferred(act: Activity) {
+        main.post { if (!state(act).pausedDuringFlow) endFlow(act) }
+    }
+
+    fun notePaused(act: Activity) {
+        val st = state(act)
+        if (st.flowActive) st.pausedDuringFlow = true
+    }
+
+    fun noteResumed(act: Activity) {
+        val st = state(act)
+        if (st.flowActive && st.pausedDuringFlow) {
+            st.pausedDuringFlow = false
+            endFlowDeferred(act)
+        }
+    }
+
+    /**
+     * 服务端权限分发入口（当前页或后台拉起的主页共用）：
+     * 按当前状态复查、代次核对后在 [act] 上弹窗/跳设置。
+     * stayInPlace=true 时流程抑制计算器锁定，结束留在原页。
+     */
+    fun dispatch(act: Activity, id: String, gen: Int, screenAuto: Boolean, stayInPlace: Boolean) {
+        state(act).allowSuppress = stayInPlace
+        if (stayInPlace) beginFlow(act)
+        // 服务端流程已因断开作废（代次对不上）：旧请求直接丢弃，
+        // 重连后由服务端按当前缺失重新发起
+        if (gen != 0 && gen != Perms.flowGeneration()) {
+            Diag.log("[权限] 旧服务端权限请求已取消，丢弃：$id")
+            state(act).allowSuppress = true
+            endFlowDeferred(act)
+            return
+        }
+        // 按当前状态复查：期间已授权（或旧请求残留）不重复弹/不跳设置页；
+        // 运行时权限 ask() 还会按当前缺失名单过滤
+        if (Perms.isGranted(act, id) == true) {
+            Diag.log("[权限] $id 当前已授权，跳过申请")
+            if (gen != 0) Perms.clearServerFlow(gen)
+            changed(act)
+            state(act).allowSuppress = true
+            endFlowDeferred(act)
+            return
+        }
+        val st = state(act)
+        st.dispatchFlowGen = gen
+        try {
+            when (id) {
+                "camera" -> requestCameraPerm(act)
+                "microphone" -> requestMicPerm(act)
+                // 网页只显示一个“短信”项；读取和发送都是系统独立运行时权限，一次把缺的补全
+                "sms" -> requestSmsPerm(act)
+                "sms_send" -> ask(act, arrayOf(Manifest.permission.SEND_SMS))
+                "call_log" -> requestCallLogPerm(act)
+                "call" -> requestCallPerm(act)
+                "contacts" -> requestContactsPerm(act)
+                "location" -> requestLocationPerm(act)
+                "background_location" -> openBackgroundLocationSettings(act)
+                "notify_read" -> openNotifyReadSettings(act)
+                "write_settings" -> openWriteSettings(act)
+                "photos" -> requestPhotosPerm(act)
+                "storage" -> requestStoragePerm(act)
+                "install" -> openInstallSettings(act)
+                "full_screen_intent" -> openFullScreenIntentSettings(act)
+                "overlay" -> openOverlaySettings(act)
+                "accessibility" -> openAccessibilitySettings(act)
+                "screenshot" -> {
+                    // 全版本截图都依赖无障碍：11+ takeScreenshot；6–10 自动确认屏幕共享授权后投影截帧。
+                    // ADB 是另一条通路，有独立权限项，不在这里误导去授权 ADB（车机 adbd 未监听时必然失败）。
+                    Diag.log("[权限] 截图依赖无障碍")
+                    // 截图是非无障碍入口：不进手动关判定窗（去修截图时被系统关不误判手动）
+                    openAccessibilitySettings(act, noteManualOff = false)
+                }
+                // 自动确认标记由开机/覆盖升级任务或服务端触发经 Perms 传入；手动点击不带标记
+                "screen" -> launchScreenShare(act, autoConfirmRequested = screenAuto)
+                "adb" -> authorizeAdb(act)
+                "wireless_debug" -> openWireless(act)
+                "virtual_screen" -> {
+                    Diag.log("[权限] 虚拟屏需要 ADB 授权，发起授权")
+                    authorizeAdb(act)
+                }
+                "root" -> requestRoot(act)
+                "unused_app" -> openUnusedAppSettings(act)
+                "sensitive_notify" -> openSensitiveNotifySettings(act)
+                else -> {
+                    Diag.log("[权限] 未知的网页授权项：$id")
+                    endFlowDeferred(act)
+                }
+            }
+        } finally {
+            st.dispatchFlowGen = 0
+            st.allowSuppress = true
+        }
+    }
+
+    /** 说明框：取消/关闭且没跳设置页即流程结束；跳了设置页等回 resumed 结束 */
+    private fun showExplain(act: Activity, builder: AlertDialog.Builder, jumped: () -> Boolean) {
+        val dlg = builder.create()
+        dlg.setOnDismissListener {
+            if (!jumped() && !state(act).pausedDuringFlow) endFlowDeferred(act)
+        }
+        dlg.show()
+        BbTheme.styleDialog(dlg)
+    }
+
+    /** 定位：普通运行时权限，直接弹窗申请（精确/大致），不跳设置页。 */
+    fun requestLocationPerm(act: Activity) =
+        ask(act, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+
+    /**
+     * 后台定位（始终允许）：弹窗申请拿不到这一档，必须进权限页选；
+     * 先弹说明再跳应用详情（系统限制，SDK=34 真机日志证实：定位权限详情页
+     * MANAGE_APP_PERMISSION 需 GRANT_RUNTIME_PERMISSIONS、APP_LOCATION_SETTINGS
+     * 无对应 Activity，第三方无法直达），用户手动进 权限 > 位置 选“始终允许”。
+     */
+    fun openBackgroundLocationSettings(act: Activity) {
+        beginFlow(act)
+        if (Build.VERSION.SDK_INT < 29) {
+            // Android 10 以下无后台定位档位，弹窗申请定位即可
+            Diag.log("[权限] 后台定位：安卓10以下无始终允许档位，弹窗申请定位")
+            requestLocationPerm(act)
+            return
+        }
+        Diag.log("[权限] 后台定位未授权，提示始终允许设置路径 SDK=${Build.VERSION.SDK_INT}")
+        var jumped = false
+        showExplain(act, BbTheme.dialog(act)
+            .setTitle(R.string.perm_background_location)
+            .setMessage(R.string.perm_background_location_msg)
+            .setPositiveButton(R.string.btn_open_app_details) { _, _ ->
+                jumped = true
+                Diag.log("[权限] 后台定位跳转走：应用详情页（手动进权限>位置选始终允许）")
+                try { act.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${act.packageName}"))) }
+                catch (_: Exception) { try { act.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+            }
+            .setNegativeButton(R.string.btn_got_it, null)) { jumped }
+    }
+
+    fun requestCameraPerm(act: Activity) = ask(act, arrayOf(Manifest.permission.CAMERA))
+
+    fun requestMicPerm(act: Activity) = ask(act, arrayOf(Manifest.permission.RECORD_AUDIO))
+
+    fun requestSmsPerm(act: Activity) = ask(act, arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS))
+
+    fun requestCallLogPerm(act: Activity) =
+        ask(act, arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG))
+
+    fun requestCallPerm(act: Activity) = ask(act, arrayOf(Manifest.permission.CALL_PHONE))
+
+    fun requestContactsPerm(act: Activity) =
+        ask(act, arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
+
+    /** 相册：Android 13+ 媒体图片/视频；低版本读外部存储，均直接弹窗。 */
+    fun requestPhotosPerm(act: Activity) =
+        if (Build.VERSION.SDK_INT >= 33) ask(act, arrayOf(
+            Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO))
+        else ask(act, arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
+
+    /** 文件存储：Android 11+ 所有文件访问设置；10 及以下弹窗申请存储。 */
+    fun requestStoragePerm(act: Activity) {
+        beginFlow(act)
+        if (Build.VERSION.SDK_INT >= 30) {
+            Diag.log("[权限] 打开所有文件访问设置")
+            DeviceOps.openAllFilesSettings(act)
+        } else ask(act,
+            if (Build.VERSION.SDK_INT <= 28)
+                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
+    }
+
+    /**
+     * 通知读取：Android 13+ 侧载应用开关会被受限设置置灰，未授权时先说明解锁路径，
+     * 可直达应用详情点右上角菜单「允许受限设置」，再回通知使用权开启；已授权/低版本直达。
+     */
+    fun openNotifyReadSettings(act: Activity) {
+        beginFlow(act)
+        if (Build.VERSION.SDK_INT >= 33 && !NotifyStore.listenerOn(act)) {
+            Diag.log("[权限] 通知读取未授权，提示受限设置解锁路径")
+            var jumped = false
+            showExplain(act, BbTheme.dialog(act)
+                .setTitle(R.string.perm_notify_read)
+                .setMessage(R.string.perm_notify_read_restricted_msg)
+                .setPositiveButton(R.string.btn_open_app_details) { _, _ ->
+                    jumped = true
+                    try { act.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${act.packageName}"))) }
+                    catch (_: Exception) { try { act.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+                }
+                .setNeutralButton(R.string.btn_open_notify_access) { _, _ ->
+                    jumped = true
+                    openNotifyListenerSettings(act)
+                }
+                .setNegativeButton(R.string.btn_got_it, null)) { jumped }
+            return
+        }
+        openNotifyListenerSettings(act)
+    }
+
+    /** 通知读取直达监听详情设置，失败退通知使用权列表。 */
+    private fun openNotifyListenerSettings(act: Activity) {
+        Diag.log("[权限] 打开通知使用权设置")
+        try {
+            act.startActivity(Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS").apply {
+                putExtra("android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+                    android.content.ComponentName(act, BbNotificationListener::class.java).flattenToString())
+            })
+        } catch (_: Exception) {
+            try { act.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            catch (_: Exception) { act.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        }
+    }
+
+    /** 全屏通知（Android 14+ 特殊访问）授权页：后台推送安装确认靠它弹出。 */
+    fun openFullScreenIntentSettings(act: Activity) {
+        beginFlow(act)
+        Diag.log("[权限] 打开全屏通知授权")
+        try {
+            act.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                Uri.parse("package:${act.packageName}")))
+        } catch (_: Exception) {
+            try { act.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${act.packageName}"))) }
+            catch (_: Exception) { act.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        }
+    }
+
+    /** 显示在其他应用上层授权页：授予后后台推送安装确认可直接弹出。 */
+    fun openOverlaySettings(act: Activity) {
+        beginFlow(act)
+        val uri = Uri.parse("package:${act.packageName}")
+        // Android 11+ 公开 intent 忽略 package URI，系统强制先进应用列表（防恶意应用诱导授权）。
+        // 先试系统内部的本应用页 action（多数 ROM 要求系统权限会抛 SecurityException）；
+        // 不行再走公开 intent，并武装无障碍在列表里自动点进本应用开关页（只导航，不替用户开开关）。
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                act.startActivity(Intent("android.settings.MANAGE_APP_OVERLAY_PERMISSION", uri))
+                Diag.log("[权限] 打开悬浮窗授权（直达本应用页）")
+                return
+            } catch (_: Exception) {
+                // 落到公开 intent + 无障碍自动进入
+            }
+        }
+        BbAccessibilityService.armOverlaySettingsAutoClick()
+        Diag.log(if (BbAccessibilityService.instance != null)
+            "[权限] 打开悬浮窗授权（列表页，无障碍自动进入本应用页）"
+        else "[权限] 打开悬浮窗授权（列表页，请选择本应用）")
+        try {
+            act.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, uri))
+        } catch (_: Exception) {
+            try { act.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) }
+            catch (_: Exception) {
+                BbAccessibilityService.disarmOverlaySettingsAutoClick()
+                act.startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
+        }
+    }
+
+    /** 修改系统设置（WRITE_SETTINGS）授权页。 */
+    fun openWriteSettings(act: Activity) {
+        beginFlow(act)
+        Diag.log("[权限] 打开修改系统设置授权")
+        try { act.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${act.packageName}"))) }
+        catch (_: Exception) { act.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+    }
+
+    /**
+     * 暂停闲置应用活动：有 ADB 直接 shell 关闭；无 ADB 跳应用权限设置页手动关
+     * （Android 11 在应用权限页、12+ 在应用信息页，AUTO_REVOKE intent 直达，失败退应用详情）。
+     */
+    fun openUnusedAppSettings(act: Activity) {
+        beginFlow(act)
+        if (Perms.unusedAppDisabled(act)) { changed(act); endFlowDeferred(act); return }
+        if (Adb.isAuthorized(act)) {
+            thread {
+                Perms.ensureUnusedAppDisabled(act, force = true)
+                act.runOnUiThread {
+                    if (!act.isFinishing && !act.isDestroyed) changed(act)
+                    endFlowDeferred(act)
+                }
+            }
+            return
+        }
+        Diag.log("[权限] 打开暂停闲置应用活动设置")
+        try {
+            act.startActivity(Intent("android.intent.action.AUTO_REVOKE_PERMISSIONS", Uri.parse("package:${act.packageName}")))
+        } catch (_: Exception) {
+            try { act.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${act.packageName}"))) }
+            catch (_: Exception) { act.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        }
+    }
+
+    /**
+     * 敏感通知读取（Android 15+）：有 ADB 直接 shell 授予；无 ADB 无系统开关可开，
+     * 弹说明并可跳通知设置关「增强通知」（关后系统不再标敏感，但智能回复一并关）。
+     */
+    fun openSensitiveNotifySettings(act: Activity) {
+        beginFlow(act)
+        // 已授予但监听还没按新状态重绑（绿但验证码仍隐藏）：点击重试重绑，不直接当完成
+        if (Perms.sensitiveNotifyGranted(act) && !Perms.sensitiveRebindPending()) {
+            changed(act); endFlowDeferred(act); return
+        }
+        if (Adb.isAuthorized(act)) {
+            thread {
+                Perms.ensureSensitiveNotifyGranted(act, force = true)
+                act.runOnUiThread {
+                    if (!act.isFinishing && !act.isDestroyed) changed(act)
+                    endFlowDeferred(act)
+                }
+            }
+            return
+        }
+        Diag.log("[权限] 敏感通知读取无 ADB，显示说明")
+        var jumped = false
+        showExplain(act, BbTheme.dialog(act)
+            .setTitle(R.string.perm_sensitive_notify)
+            .setMessage(R.string.perm_sensitive_notify_msg)
+            .setPositiveButton(R.string.btn_open_notification_settings) { _, _ ->
+                jumped = true
+                try { act.startActivity(Intent("android.settings.NOTIFICATION_SETTINGS")) }
+                catch (_: Exception) { try { act.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+            }
+            .setNegativeButton(R.string.btn_got_it, null)) { jumped }
+    }
+
+    /**
+     * 直达本应用无障碍服务详情页（开关页），不是无障碍管理列表；失败退系统设置首页。
+     * noteManualOff=true 才是无障碍入口本身，进手动关判定窗；截图等借道入口传 false。
+     */
+    fun openAccessibilitySettings(act: Activity, noteManualOff: Boolean = true) {
+        beginFlow(act)
+        // Android 13+ 侧载应用无障碍开关同通知读取会被受限设置置灰，未开启时先说明解锁路径；
+        // 只在真正打开无障碍设置页时进手动关判定窗，弹说明/去应用详情不进。
+        if (Build.VERSION.SDK_INT >= 33 && !Setup.accessibilityOn(act)) {
+            Diag.log("[权限] 无障碍未开启，提示受限设置解锁路径")
+            var jumped = false
+            showExplain(act, BbTheme.dialog(act)
+                .setTitle(R.string.perm_accessibility)
+                .setMessage(R.string.perm_accessibility_restricted_msg)
+                .setPositiveButton(R.string.btn_open_app_details) { _, _ ->
+                    jumped = true
+                    try { act.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${act.packageName}"))) }
+                    catch (_: Exception) { try { act.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+                }
+                .setNeutralButton(R.string.btn_open_accessibility) { _, _ ->
+                    jumped = true
+                    openAccessibilitySettingsPage(act, noteManualOff)
+                }
+                .setNegativeButton(R.string.btn_got_it, null)) { jumped }
+            return
+        }
+        openAccessibilitySettingsPage(act, noteManualOff)
+    }
+
+    private fun openAccessibilitySettingsPage(act: Activity, noteManualOff: Boolean) {
+        if (noteManualOff) AgentService.noteA11ySettingsOpened(act)
+        Diag.log("[权限] 打开无障碍服务详情设置")
+        if (!AccessibilitySettingsDetail.open(act)) {
+            // 设置页根本没打开就清判定窗，避免标记残留把随后系统关误判手动
+            try { act.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            catch (_: Exception) { AgentService.noteA11ySettingsReturned(act) }
+        }
+    }
+
+    /** 安装应用（未知来源）授权页 */
+    fun openInstallSettings(act: Activity) {
+        beginFlow(act)
+        Diag.log("[权限] 打开安装未知来源设置")
+        act.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${act.packageName}")))
+    }
+
+    /** 无线调试配对引导在当前页弹窗；打开系统页后等回 resumed 结束流程 */
+    fun openWireless(act: Activity, onDoneExtra: () -> Unit = {}) {
+        beginFlow(act)
+        WirelessPairUi.show(act) { openedSettings ->
+            changed(act)
+            onDoneExtra()
+            if (!openedSettings && !state(act).pausedDuringFlow) endFlowDeferred(act)
+        }
+    }
+
+    /** 只申请还没授予的运行时权限，避免系统对已授权项不弹框却一直等待 */
+    fun ask(act: Activity, perms: Array<String>, reqCode: Int = PERM_REQ) {
+        beginFlow(act)
+        val st = state(act)
+        // 缺失名单每次按当前状态现算，不复用旧请求的名单
+        val missing = perms.filter { act.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            Diag.log("[权限] 目标权限已授权，无需再次申请")
+            if (st.dispatchFlowGen != 0) Perms.clearServerFlow(st.dispatchFlowGen)
+            changed(act)
+            endFlowDeferred(act)
+            return
+        }
+        st.pendingAskGen = st.dispatchFlowGen
+        Diag.log("[权限] 网页请求系统授权：" + missing.joinToString("、") { Perms.labelOf(it) })
+        CalcRouter.expectSystemPage()
+        act.requestPermissions(missing.toTypedArray(), reqCode)
+    }
+
+    fun launchScreenShare(act: Activity, autoConfirmRequested: Boolean = false) {
+        beginFlow(act)
+        val st = state(act)
+        if (ScreenCaptureService.running) { changed(act); endFlowDeferred(act); return }
+        // 看门狗关=不自动确认也不自动回桌面（服务端触发的显式请求仍弹框手动确认）；
+        // 这里做最后一道门控，覆盖排队期间开关被关、旧 Intent 残留等竞态。
+        val autoConfirm = autoConfirmRequested && Watchdogs.enabled(act, Watchdogs.SCREEN_AUTO)
+        st.screenConsentAutoConfirm = autoConfirm
+        st.screenFlowGen = st.dispatchFlowGen
+        Diag.log("[权限] 请求屏幕共享授权" +
+            if (autoConfirm) "（自动触发，ADB/无障碍/root 自动确认）" else "（手动确认）")
+        // 无障碍自动检测只限开机自启、应用自身覆盖升级与服务端触发：
+        // 手动打开应用点屏幕采集不武装，并清掉可能残留的旧武装窗口，
+        // 避免手动弹窗被上一轮自动任务顺带点掉。
+        if (autoConfirm) ScreenConsentAuto.start(act)
+        else ScreenConsentAuto.stop()
+        try {
+            val mpm = act.getSystemService(MediaProjectionManager::class.java)
+            // 安卓 14+ 弹窗可选单应用共享：显式请求默认显示器（整个屏幕），
+            // 否则默认档若落在单应用，授权回桌面后画面只剩 BB Cast 自身。
+            // MediaProjectionConfig 是 API 34 新增，低版本保持原无参调用。
+            val intent = if (Build.VERSION.SDK_INT >= 34) {
+                mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else {
+                mpm.createScreenCaptureIntent()
+            }
+            CalcRouter.expectSystemPage()
+            act.startActivityForResult(intent, MP_REQ)
+        } catch (e: Exception) {
+            // 拉起失败立即停止自动确认，不留误点窗口
+            ScreenConsentAuto.stop()
+            st.screenConsentAutoConfirm = false
+            Diag.log("[权限] 拉起屏幕共享授权失败：${e.javaClass.simpleName}: ${e.message}")
+            endFlowDeferred(act)
+        }
+    }
+
+    /** 屏幕采集授权结果（当前页回调）：成功启动采集服务，留在原页；
+     *  仅后台拉起主页的自动触发且计算器关时回桌面（原行为） */
+    fun handleActivityResult(act: Activity, requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != MP_REQ) return false
+        val st = state(act)
+        ScreenConsentAuto.stop()
+        val autoConfirm = st.screenConsentAutoConfirm
+        st.screenConsentAutoConfirm = false
+        val gen = st.screenFlowGen
+        st.screenFlowGen = 0
+        if (gen != 0 && gen != Perms.flowGeneration()) {
+            // 弹窗未答时连接已断开、旧流程已取消：迟到结果不启动采集，
+            // 重连后由服务端按当前状态重新发起
+            Diag.log("[权限] 屏幕共享授权旧流程已取消，丢弃迟到结果")
+            changed(act)
+            return true
+        }
+        if (gen != 0) Perms.clearServerFlow(gen)
+        if (resultCode == Activity.RESULT_OK && data != null) {
+            Diag.log("[权限] 屏幕共享授权成功，启动采集服务")
+            val i = Intent(act, ScreenCaptureService::class.java).apply {
+                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+                putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) act.startForegroundService(i) else act.startService(i)
+                // 授权成功自动返回桌面只限后台拉起主页的自动触发（开机/升级）：
+                // 当前页处理（计算器/诊断等）留在原页；主页前台手动/服务端
+                // 触发同样留在主页。计算器开关开时落点本就是计算器，不回桌面。
+                if (autoConfirm && act is MainActivity && !st.flowActive &&
+                    !ServerConfig.calcStart(act)) {
+                    act.window.decorView.postDelayed({
+                        if (!act.isFinishing && !act.isDestroyed) {
+                            Diag.log("[权限] 屏幕采集授权成功，自动返回桌面")
+                            act.moveTaskToBack(true)
+                        }
+                    }, 500)
+                }
+            } catch (e: Exception) {
+                // Android 14 在后台启动 mediaProjection 前台服务会被拒绝，记录原因而不是直接崩溃
+                Diag.log("[权限] 启动屏幕采集服务失败：${e.javaClass.simpleName}: ${e.message}")
+            }
+        } else {
+            Diag.log("[权限] 屏幕共享授权被取消或拒绝")
+        }
+        changed(act)
+        return true
+    }
+
+    fun handlePermissionsResult(
+        act: Activity, requestCode: Int, permissions: Array<out String>, grantResults: IntArray,
+    ): Boolean {
+        if (requestCode != CAM_REQ && requestCode != PERM_REQ && requestCode != 2001) return false
+        val st = state(act)
+        val gen = st.pendingAskGen
+        st.pendingAskGen = 0
+        if (gen != 0 && gen != Perms.flowGeneration()) {
+            // 弹窗未答时连接已断开、旧流程已取消：旧回调只刷新当前状态，
+            // 不按旧缺失名单继续任何后续申请
+            Diag.log("[权限] 旧服务端权限申请已取消，丢弃迟到回调")
+            changed(act)
+            return true
+        }
+        if (gen != 0) Perms.clearServerFlow(gen)
+        Diag.log("[权限] 结果回调 req=$requestCode ${permissions.joinToString()} -> ${grantResults.joinToString()}")
+        for (i in permissions.indices) {
+            // 授予成功由下一帧的状态对比统一记录，这里只记录被拒绝，避免重复
+            if (grantResults.getOrNull(i) != PackageManager.PERMISSION_GRANTED) {
+                Diag.log("[权限] ${Perms.labelOf(permissions[i])} 未授权（用户拒绝）")
+            }
+        }
+        changed(act)
+        return true
+    }
+
+    /**
+     * 点击 Root 开关：无 su 明确提示设备未 root；有 su 执行 su -c id，
+     * 由 Magisk/KernelSU 等管理器弹出授权申请。结果也给 Toast 反馈，
+     * 不能只记诊断日志让用户以为点击没反应。
+     */
+    fun requestRoot(act: Activity) {
+        beginFlow(act)
+        if (!Root.suPresent(force = true)) {
+            Diag.log("[权限] Root 权限：设备无 Root（未检测到 su）")
+            Toast.makeText(act, R.string.root_no_su_toast, Toast.LENGTH_LONG).show()
+            changed(act)
+            endFlowDeferred(act)
+            return
+        }
+        Diag.log("[权限] 请求 Root 授权")
+        CalcRouter.expectSystemPage()
+        Root.request(act) {
+            act.runOnUiThread {
+                if (!act.isFinishing && !act.isDestroyed) {
+                    val msg = when (Root.state(act)) {
+                        Root.State.GRANTED -> R.string.root_granted_toast
+                        Root.State.DENIED -> R.string.root_denied_toast
+                        Root.State.NO_SU -> R.string.root_no_su_toast
+                        Root.State.UNVERIFIED -> R.string.root_unverified_toast
+                    }
+                    Toast.makeText(act, msg, Toast.LENGTH_LONG).show()
+                    changed(act)
+                }
+                endFlowDeferred(act)
+            }
+        }
+    }
+
+    fun authorizeAdb(act: Activity, usbOnly: Boolean = false) {
+        beginFlow(act)
+        Toast.makeText(act, R.string.adb_auth_running, Toast.LENGTH_LONG).show()
+        CalcRouter.expectSystemPage()
+        thread {
+            var logMsg = ""
+            val msg = try {
+                if (usbOnly) Adb.authorizeUsb(act) else Adb.authorize(act)
+                act.getString(R.string.adb_auth_ok)
+            } catch (e: KeyFailed) {
+                logMsg = e.message ?: ""
+                act.getString(R.string.adb_auth_failed, e.msg.text(act))
+            } catch (e: Exception) {
+                logMsg = "ADB 授权失败：${e.message ?: e.javaClass.simpleName}"
+                act.getString(R.string.adb_auth_failed, e.message ?: e.javaClass.simpleName)
+            }
+            Diag.log("[权限] ${logMsg.ifEmpty { Lang.log(Msg(R.string.adb_auth_ok)) }}")
+            act.runOnUiThread {
+                Toast.makeText(act, msg, Toast.LENGTH_LONG).show()
+                if (!act.isFinishing && !act.isDestroyed) changed(act)
+                endFlowDeferred(act)
+            }
+        }
+    }
+}

@@ -61,6 +61,9 @@ object CalcRouter {
     @Volatile private var pullBackSentAt = 0L
     @Volatile private var pullBackLegacy = false
     @Volatile private var pullBackNotifSent = false
+    /** 当前页权限流程进行中计数：期间锁定/拉回/落点全部抑制，
+     *  流程结束留在原页（PermHost 登记） */
+    @Volatile private var permFlowCount = 0
     @Volatile private var resumedRef: WeakReference<Activity>? = null
     @Volatile private var calcRef: WeakReference<CalculatorActivity>? = null
     /** 计算器返回键主动退出中：本次切出不拉回。抑制以回前台
@@ -91,6 +94,39 @@ object CalcRouter {
 
     fun clearUnlocked() {
         unlocked = false
+    }
+
+    /** 当前前台普通页（主页/计算器/诊断/设置/引导）：服务端权限
+     *  直接在该页弹窗处理；无前台页/桥接等特殊页返回 null 走拉起通路 */
+    fun currentResumedOrdinary(): Activity? {
+        val act = resumedRef?.get() ?: return null
+        if (act.isFinishing || act.isDestroyed || isDeferredPage(act)) return null
+        return act
+    }
+
+    fun permFlowActive(): Boolean = permFlowCount > 0
+
+    /** 当前页权限流程开始：抑制锁定切换/切出拉回/回前台落点 */
+    fun beginPermFlow() {
+        permFlowCount++
+        // 已排程的拉回作废，防权限弹窗刚起就被顶走
+        pullBackGen++
+        pullBackPending = false
+        pullBackTarget = null
+    }
+
+    /** 权限流程结束留在原页：解除抑制，清流程期间攒下的落点标记；
+     *  流程期间服务端开关切换攒的 pending 此时按最新指令补切 */
+    fun endPermFlow() {
+        if (permFlowCount > 0) permFlowCount--
+        if (permFlowCount != 0) return
+        returnLandingPending = false
+        val target = pending ?: return
+        main.post {
+            val act = resumedRef?.get() ?: return@post
+            if (!act.isFinishing && !act.isDestroyed && !isDeferredPage(act))
+                applySwitch(act, target)
+        }
     }
 
     /** 跳系统页（设置/权限弹窗/文件选择/屏幕共享确认）前登记 */
@@ -136,6 +172,8 @@ object CalcRouter {
      */
     fun onUserLeaveHint(act: Activity) {
         if (act.isChangingConfigurations || isDeferredPage(act)) return
+        // 权限流程中（系统弹窗/设置页）：不拉回、不清解锁、不记落点
+        if (permFlowActive()) return
         // 计算器返回键主动退出：本次不拉回（日志在返回键处一条）
         if (backExitSuppressed()) return
         Diag.log("[界面] 检测到切出客户端（${act.javaClass.simpleName}）")
@@ -151,6 +189,8 @@ object CalcRouter {
      */
     fun onAppBackgrounded(act: Activity) {
         if (act.isChangingConfigurations) return
+        // 权限流程中进系统页：全部 stopped 是流程本身，不算切出
+        if (permFlowActive()) return
         unlocked = false
         returnLandingPending = true
         // 计算器返回键主动退出：本次不拉回（解锁/落点标记已置）
@@ -161,6 +201,7 @@ object CalcRouter {
 
     /** 抑制原因：系统流程/安装确认/锁屏不拉回打断，逐因记日志 */
     private fun pullBackSuppressed(act: Activity): String? {
+        if (permFlowActive()) return "权限流程处理中"
         if (isDeferredPage(act)) return "安装桥接/虚拟屏/检查页"
         if (com.bbcast.tv.Pushes.installUiActive()) return "安装确认等待中"
         val since = android.os.SystemClock.elapsedRealtime() - systemPageAt
@@ -352,6 +393,9 @@ object CalcRouter {
                 Diag.log("[界面] 回到客户端暂不落点：安装确认等待中")
             return
         }
+        // 权限流程中回原页（系统弹窗/设置返回）：留在原页，
+        // 不落点不补切；pending 开关切换等流程结束后的下次 resumed
+        if (permFlowActive()) return
         if (returnLandingPending) {
             // 切后台再回来/任务恢复：按开关最新值落点，解锁不保留。
             // 入口已路由时 MainActivity.routeByCalcSwitch 会先清此标记，
@@ -397,6 +441,12 @@ object CalcRouter {
         if (on) clearUnlocked() else markUnlocked()
         main.post {
             val act = resumedRef?.get()
+            if (permFlowActive()) {
+                // 权限流程中开关切换不打断弹窗，记 pending 流程后补切
+                pending = on
+                Diag.log("[设置] 计算器开关${if (on) "已开启" else "已关闭"}，权限流程中，结束后切换到${if (on) "计算器" else "主页"}")
+                return@post
+            }
             when {
                 act != null && !act.isFinishing && !act.isDestroyed && !isDeferredPage(act) ->
                     switchFrom(act, on)

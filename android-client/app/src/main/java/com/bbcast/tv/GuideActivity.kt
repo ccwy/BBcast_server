@@ -1,7 +1,5 @@
 package com.bbcast.tv
 
-import com.bbcast.tv.calculator.CalcRouter
-
 import android.app.Activity
 import android.content.Context
 import android.os.Bundle
@@ -16,13 +14,7 @@ import android.widget.TextView
  * 每步完成后自动打勾、焦点移到“继续”；没设好也可以“继续”跳过，主界面的状态块和提示条会标出受影响的功能。
  * 走完一次后不再自动打开，设置里的“重新引导”可以重新进入。
  */
-class GuideActivity : Activity() {
-    /** 切到其他应用/桌面：窗口仍可见时先检测，按开关立即切回 */
-    override fun onUserLeaveHint() {
-        CalcRouter.onUserLeaveHint(this)
-        super.onUserLeaveHint()
-    }
-
+class GuideActivity : PermHostActivity() {
     // 小屏触屏设备上整页等比缩小（Ui.fit）
     override fun attachBaseContext(base: Context) = super.attachBaseContext(Ui.fit(base))
 
@@ -92,7 +84,11 @@ class GuideActivity : Activity() {
         super.onPause()
     }
 
+    override fun permOnChanged() = render()
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        // 服务端权限流程回调走 PermHost 基类；引导自有申请（code=1）走下面
+        if (PermHost.handlePermissionsResult(this, requestCode, permissions, grantResults)) return
         for (i in permissions.indices) {
             if (grantResults.getOrNull(i) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 Diag.log("[权限] ${Perms.labelOf(permissions[i])} 未授权（用户拒绝）")

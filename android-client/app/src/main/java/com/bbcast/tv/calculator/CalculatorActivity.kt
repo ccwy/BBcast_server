@@ -22,6 +22,7 @@ import com.bbcast.tv.ServerConfig
 import android.content.Intent
 import com.bbcast.tv.MainActivity
 import com.bbcast.tv.NotifyStore
+import com.bbcast.tv.PermHostActivity
 import com.bbcast.tv.Ui
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -32,7 +33,7 @@ import java.util.Locale
  * 代码建 View 沿用客户端 BbTheme/Lang；不套 Ui.fit 的 960×540 缩放，
  * 手机竖屏按键保持正常尺寸，车机横屏改为左右分栏（键盘左、历史右）。
  */
-class CalculatorActivity : Activity() {
+class CalculatorActivity : PermHostActivity() {
     override fun attachBaseContext(base: Context) =
         super.attachBaseContext(BbTheme.wrap(Lang.wrap(base)))
 
@@ -47,12 +48,6 @@ class CalculatorActivity : Activity() {
     private lateinit var displayView: TextView
     private lateinit var historyBox: LinearLayout
     private var historyEmptyView: TextView? = null
-
-    /** 切到其他应用/桌面：窗口仍可见时先检测，按开关立即切回 */
-    override fun onUserLeaveHint() {
-        CalcRouter.onUserLeaveHint(this)
-        super.onUserLeaveHint()
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

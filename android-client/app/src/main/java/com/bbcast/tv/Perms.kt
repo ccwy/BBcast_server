@@ -12,6 +12,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
+import android.os.Handler
+import android.os.Looper
+import com.bbcast.tv.calculator.CalcRouter
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -507,6 +510,24 @@ object Perms {
             return true
         }
         lastScreenConsentAt = now
+        // 前台在本应用普通页（主页/计算器/诊断/设置/引导）：当前页直接
+        // 弹屏幕共享授权，不拉主页不切页；执行时页已不在前台再走拉起通路
+        CalcRouter.currentResumedOrdinary()?.let { act ->
+            Handler(Looper.getMainLooper()).post {
+                if (CalcRouter.currentResumedOrdinary() === act) {
+                    Diag.log("[权限] $source 触发屏幕采集：当前页 ${act.javaClass.simpleName} 直接请求授权")
+                    PermHost.dispatch(act, "screen", flowGen, autoConfirm, stayInPlace = true)
+                } else {
+                    requestScreenConsentLaunched(ctx, source, autoConfirm, flowGen)
+                }
+            }
+            return true
+        }
+        return requestScreenConsentLaunched(ctx, source, autoConfirm, flowGen)
+    }
+
+    /** 后台无前台普通页：拉起主页/全屏通知桥接请求屏幕采集授权（原通路） */
+    private fun requestScreenConsentLaunched(ctx: Context, source: String, autoConfirm: Boolean, flowGen: Int): Boolean {
         val intent = Intent(ctx, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra("req_perm", "screen")
@@ -581,6 +602,41 @@ object Perms {
         // 屏幕采集：后台直拉会被 BAL 静默拦截，走专用通路
         if (id == "screen") return requestScreenConsent(ctx, "服务端",
             autoConfirm = Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO), flowGen = gen)
+        // 前台在本应用普通页：当前页直接弹窗处理，不拉主页不切页；
+        // 执行时页已不在前台再走拉起主页通路
+        CalcRouter.currentResumedOrdinary()?.let { act ->
+            Handler(Looper.getMainLooper()).post {
+                if (CalcRouter.currentResumedOrdinary() === act) {
+                    Diag.log("[权限] 网页请求授权：$id（当前页 ${act.javaClass.simpleName} 直接弹窗）")
+                    PermHost.dispatch(act, id, gen, screenAuto = false, stayInPlace = true)
+                } else {
+                    launchMainForPerm(ctx, id, gen)
+                }
+            }
+            return true
+        }
+        return launchMainForPerm(ctx, id, gen)
+    }
+
+    /** 本机触发（相机预览缺权限等）：前台普通页当前页弹窗，后台拉起主页；
+     *  不登记服务端流程代次，断开不取消 */
+    fun requestLocal(ctx: Context, id: String): Boolean {
+        CalcRouter.currentResumedOrdinary()?.let { act ->
+            Handler(Looper.getMainLooper()).post {
+                if (CalcRouter.currentResumedOrdinary() === act) {
+                    Diag.log("[权限] 本机请求授权：$id（当前页 ${act.javaClass.simpleName} 直接弹窗）")
+                    PermHost.dispatch(act, id, gen = 0, screenAuto = false, stayInPlace = true)
+                } else {
+                    launchMainForPerm(ctx, id, gen = 0)
+                }
+            }
+            return true
+        }
+        return launchMainForPerm(ctx, id, gen = 0)
+    }
+
+    /** 后台无前台普通页：拉起主页处理权限（原通路，流程结束按开关落点） */
+    private fun launchMainForPerm(ctx: Context, id: String, gen: Int): Boolean {
         return try {
             ctx.startActivity(
                 Intent(ctx, MainActivity::class.java)

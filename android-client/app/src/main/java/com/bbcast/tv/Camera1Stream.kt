@@ -249,13 +249,11 @@ object Camera1Stream {
             val now = SystemClock.elapsedRealtime()
             if (now - lastPermAskAt > 15000) {
                 lastPermAskAt = now
-                try {
-                    ctx.startActivity(Intent(ctx, MainActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        .putExtra("req_perm", "camera"))
-                    Diag.log("[相机] 未授权，已拉起客户端请求相机权限")
-                } catch (e: Exception) {
-                    Diag.log("[相机] 拉起授权界面失败：${e.message}")
+                // 前台普通页当前页直接弹相机权限，后台才拉起主页
+                if (Perms.requestLocal(ctx, "camera")) {
+                    Diag.log("[相机] 未授权，已请求相机权限")
+                } else {
+                    Diag.log("[相机] 拉起授权界面失败")
                 }
             }
             val deadline = SystemClock.elapsedRealtime() + 20000

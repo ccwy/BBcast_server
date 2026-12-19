@@ -21,14 +21,17 @@ import android.widget.Toast
  */
 object WirelessPairUi {
 
-    fun show(act: Activity, onDone: () -> Unit = {}) {
+    fun show(act: Activity, onDone: (Boolean) -> Unit = {}) {
+        // onDone(true)=已跳系统设置页（等回前台收尾）；false=弹窗关闭未跳
         if (!WirelessAdb.supported()) {
             Toast.makeText(act, act.getString(R.string.adb_wireless_android12), Toast.LENGTH_LONG).show()
+            onDone(false)
             return
         }
         if (!WirelessAdb.hasWifi(act)) {
             Toast.makeText(act, act.getString(R.string.adb_wireless_need_wifi), Toast.LENGTH_LONG).show()
             openWifiSettings(act)
+            onDone(true)
             return
         }
         val enabled = WirelessAdb.isWirelessDebuggingEnabled(act)
@@ -51,10 +54,13 @@ object WirelessPairUi {
             .setNegativeButton(android.R.string.cancel, null)
             .setNeutralButton(R.string.adb_wireless_open_settings, null)
             .create()
+        var openedSettings = false
+        dialog.setOnDismissListener { onDone(openedSettings) }
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
                 // 直接打开系统无线调试页，不在设备端输入配对码；用户去手机/电脑网页输入。
                 if (openSettings(act)) {
+                    openedSettings = true
                     dialog.dismiss()
                 } else {
                     Toast.makeText(act, act.getString(R.string.adb_wireless_open_settings_failed), Toast.LENGTH_LONG).show()

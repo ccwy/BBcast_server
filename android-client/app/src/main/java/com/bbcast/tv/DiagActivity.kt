@@ -1,7 +1,5 @@
 package com.bbcast.tv
 
-import com.bbcast.tv.calculator.CalcRouter
-
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -26,13 +24,7 @@ import android.widget.Toast
  * 显示开关由服务端「设备状态」页控制（只隐藏这个按钮和窗口，日志始终记录并上报），首次安装默认显示。
  * 设置页导航和主界面都能进入。
  */
-class DiagActivity : Activity() {
-    /** 切到其他应用/桌面：窗口仍可见时先检测，按开关立即切回 */
-    override fun onUserLeaveHint() {
-        CalcRouter.onUserLeaveHint(this)
-        super.onUserLeaveHint()
-    }
-
+class DiagActivity : PermHostActivity() {
     // 小屏触屏设备上整页等比缩小（Ui.fit）
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
