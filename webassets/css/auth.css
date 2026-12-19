@@ -89,7 +89,7 @@ body.setup button {
   font-size: 16px;
   transition: opacity .15s;
 }
-body.setup button:hover { opacity: .9; }
+@media (hover:hover) and (pointer:fine){body.setup button:hover { opacity: .9; }}
 button:disabled { opacity: .72; cursor: var(--bb-cursor-disabled); }
 body.setup button:disabled { opacity: .72; cursor: var(--bb-cursor-disabled); }
 input:disabled, select:disabled, textarea:disabled { cursor: var(--bb-cursor-disabled); }
@@ -104,7 +104,7 @@ input:disabled, select:disabled, textarea:disabled { cursor: var(--bb-cursor-dis
 }
 .card .lang-btn { right: 66px; }
 body.setup .card .lang-btn { background: var(--bb-btn-soft); color: var(--bb-text-strong); border: 1px solid var(--bb-border-setup); }
-.card .lang-btn:hover,.card .theme-btn:hover { opacity: .9; }
+@media (hover:hover) and (pointer:fine){.card .lang-btn:hover,.card .theme-btn:hover { opacity: .9; }}
 
 .err { margin-top: 14px; color: var(--bb-err); font-size: 13px; min-height: 18px; }
 .msg { margin-top: 14px; font-size: 13px; min-height: 18px; line-height: 1.5; }

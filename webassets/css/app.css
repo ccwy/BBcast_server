@@ -43,12 +43,12 @@ body { background: var(--bb-bg); overflow-x: hidden; overflow-x: clip; }
 .bb-nav-device select { width: auto; max-width: 280px; min-width: 0; text-overflow: ellipsis; }
 .bb-nav-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 /* 桌面右上角五按钮与设备下拉框同高：下拉框为 .875rem×1.5 行高
-   + .5rem 上下内边距 + 2px 边框（默认根字号下 31px）；宽度统一 52px。 */
+   + .5rem 上下内边距 + 2px 边框（默认根字号下 31px）；宽度统一 48px。 */
 .bb-nav-actions .btn {
-  width: 3.25rem; height: calc(1.3125rem + .5rem + 2px);
-  min-width: 3.25rem; max-width: 3.25rem; flex: 0 0 3.25rem;
+  width: 3rem; height: calc(1.3125rem + .5rem + 2px);
+  min-width: 3rem; max-width: 3rem; flex: 0 0 3rem;
   display: inline-flex; align-items: center; justify-content: center;
-  padding: 0; font-size: 12px; line-height: 1; border-radius: 8px;
+  padding: 0; font-size: 11px; line-height: 1; border-radius: 8px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .bb-nav-more { display: none; flex: 0 0 auto; }
@@ -56,7 +56,7 @@ body { background: var(--bb-bg); overflow-x: hidden; overflow-x: clip; }
 /* 导航面包屑：桌面和移动端都固定显示，移动端不换行、可横向滚动 */
 .bb-crumb { display: flex; align-items: center; gap: 5px; min-width: 0; line-height: 1.5; }
 .bb-crumb a { text-decoration: none; white-space: nowrap; }
-.bb-crumb a:hover { text-decoration: underline; }
+@media (hover:hover) and (pointer:fine){.bb-crumb a:hover { text-decoration: underline; }}
 .bb-crumb-sep { opacity: .55; flex: 0 0 auto; }
 .bb-crumb-current { color: var(--bb-text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bb-version { margin-left: 6px; color: var(--bb-muted); font-size: 11px; font-weight: 500; letter-spacing: 0; }
@@ -304,7 +304,7 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 .live-panel-title, .bb-card-title, .card-title { font-size: 15px; font-weight: 700; color: var(--bb-text-strong); letter-spacing: .3px; }
 .live-panel-title { margin: 8px 2px 6px; }
 .live-collapse { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 0; background: transparent; border: 0; text-align: left; cursor: pointer; }
-.live-collapse:hover { color: var(--bb-text); }
+@media (hover:hover) and (pointer:fine){.live-collapse:hover { color: var(--bb-text); }}
 .live-chevron { font-size: 12px; line-height: 1; transition: transform .15s ease; }
 .live-collapse.collapsed .live-chevron { transform: rotate(-90deg); }
 .live-statusbar { display: flex; flex-direction: column; gap: 6px; padding: 4px 2px 8px; border-bottom: 1px solid var(--bb-border); }
@@ -518,18 +518,18 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 /* ===== 定位管理：地图定位按钮 + 右侧轨迹记录 ===== */
 .map-wrap{position:relative}
 .map-locate-btn{position:absolute;right:12px;bottom:12px;z-index:900;width:38px;height:38px;border-radius:50%;border:0;background:#1677d2;color:#fff;font-size:22px;line-height:1;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
-.map-locate-btn:hover:not(:disabled){background:#0f5fa8}
+@media (hover:hover) and (pointer:fine){.map-locate-btn:hover:not(:disabled){background:#0f5fa8}}
 .map-locate-btn:active:not(:disabled){transform:scale(.96)}
 .map-locate-btn:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
 .map-zoom-ctrl{position:absolute;right:12px;top:50%;transform:translateY(-50%);z-index:900;display:flex;flex-direction:column;gap:8px}
 .map-ctrl-btn{width:38px;height:38px;border:0;border-radius:8px;background:var(--bb-surface);color:var(--bb-text-strong);font-size:20px;font-weight:600;line-height:1;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
-.map-ctrl-btn:hover{background:#1677d2;color:#fff}
+@media (hover:hover) and (pointer:fine){[data-bs-theme] .map-ctrl-btn:hover{background:#1677d2;color:#fff}}
 .map-ctrl-btn:active{transform:scale(.96)}
 .bb-track-card{height:calc(100vh - 230px);min-height:520px;display:flex;flex-direction:column;background:var(--bb-surface-2);border:1px solid var(--bb-border);color:var(--bb-text)}
 .bb-track-card .card-header{background:var(--bb-surface);border-bottom:1px solid var(--bb-border);color:var(--bb-text-strong)}
 .bb-track-list{flex:1;overflow:auto;min-height:0}
 .bb-track-item{padding:10px 12px;border-bottom:1px solid var(--bb-border);cursor:pointer;transition:background .15s}
-.bb-track-item:hover{background:var(--bb-surface-3)}
+@media (hover:hover) and (pointer:fine){.bb-track-item:hover{background:var(--bb-surface-3)}}
 .bb-track-item.active{background:var(--bb-track-active);box-shadow:inset 3px 0 0 #1677d2}
 .bb-track-item-top{display:flex;align-items:center;justify-content:flex-start;gap:6px}
 .bb-track-item-top .bb-track-name{flex:1;min-width:0}
@@ -602,7 +602,7 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 
 /* Leaflet 自带控件默认白底：深色下压暗，浅色保持默认 */
 [data-bs-theme="dark"] .leaflet-bar a,[data-bs-theme="dark"] .leaflet-control-attribution{background:#1c1c1e;color:#d6d6db;border-color:#3a3a3c}
-[data-bs-theme="dark"] .leaflet-bar a:hover{background:#2c2c2e}
+@media (hover:hover) and (pointer:fine){[data-bs-theme="dark"] .leaflet-bar a:hover{background:#2c2c2e}}
 [data-bs-theme="dark"] .leaflet-control-attribution a{color:#64b5ff}
 
 /* Bootstrap 描边黄/青在浅底对比度仅 1.6/2.0，浅色压暗（深色保持原色） */
@@ -651,7 +651,8 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 [data-bs-theme="light"] .form-check-input:disabled{opacity:.8}
 [data-bs-theme="light"] .nav-tabs{--bs-nav-tabs-border-color:#636366;--bs-nav-tabs-link-hover-border-color:#8e8e93;--bs-nav-tabs-link-active-color:#000;--bs-nav-tabs-link-active-bg:#fff;--bs-nav-tabs-link-active-border-color:#636366 #636366 #fff}
 [data-bs-theme="light"] .nav-link{color:#2c2c2e;font-weight:600}
-[data-bs-theme="light"] .nav-link:hover,[data-bs-theme="light"] .nav-link:focus{color:#000}
+[data-bs-theme="light"] .nav-link:focus{color:#000}
+@media (hover:hover) and (pointer:fine){[data-bs-theme="light"] .nav-link:hover{color:#000}}
 [data-bs-theme="light"] .table{--bs-table-color:#111113;--bs-table-border-color:#8e8e93;--bs-table-striped-color:#111113;--bs-table-hover-color:#000}
 [data-bs-theme="light"] .card{--bs-card-border-color:#8e8e93;--bs-card-cap-bg:#e9ecef;--bs-card-cap-color:#212529}
 [data-bs-theme="light"] .list-group{--bs-list-group-border-color:#8e8e93;--bs-list-group-color:#111113}
@@ -693,7 +694,7 @@ html.bb-theme-switching *,html.bb-theme-switching *::before,html.bb-theme-switch
 .bb-device-pick-tools{display:flex;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--bb-border)}
 .bb-device-pick-list{max-height:240px;overflow-y:auto;padding-top:4px}
 .bb-device-pick-item{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:6px;cursor:pointer;color:var(--bb-text)}
-.bb-device-pick-item:hover{background:var(--bb-surface-3)}
+@media (hover:hover) and (pointer:fine){.bb-device-pick-item:hover{background:var(--bb-surface-3)}}
 .bb-device-pick-item .form-check-input{flex:0 0 auto;margin:0}
 .bb-device-pick-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bb-device-pick-off{flex:0 0 auto;color:var(--bb-muted);font-size:12px}
@@ -774,3 +775,42 @@ html.no-flex-gap .bb-inline-actions > * + * { margin-left: 8px; }
    容器负 margin-top 抵消首行子元素 margin-top。 */
 html.no-flex-gap .live-ctrl-row.d-flex { margin-top: 4px; }
 html.no-flex-gap .live-ctrl-row.d-flex > * { margin-top: .5rem; }
+
+/* 触屏点按后 WebKit 会把 :hover 留在最后点过的元素上，描边按钮看起来像
+   仍选中、开关/列表像状态没同步。触屏（无 hover 或粗指针）把 Bootstrap
+   的 hover 变量回退到常态值：只动 hover 档，active/.active/checked/
+   focus/disabled 变量与禁用光标都不碰，鼠标设备（hover+fine）保持原样。
+   选择器带 [data-bs-theme] 提权，压过上方浅/深色主题的 hover 变量；
+   全屏浮层按钮选择器更深，单独同权覆盖。 */
+@media (hover:none),(pointer:coarse){
+  [data-bs-theme] .btn,.btn,[data-bs-theme] .live-fs-dock .btn{
+    --bs-btn-hover-color:var(--bs-btn-color);
+    --bs-btn-hover-bg:var(--bs-btn-bg);
+    --bs-btn-hover-border-color:var(--bs-btn-border-color)}
+  :root,[data-bs-theme]{
+    --bs-link-hover-color:var(--bs-link-color);
+    --bs-link-hover-color-rgb:var(--bs-link-color-rgb)}
+  [data-bs-theme] .nav,.nav{--bs-nav-link-hover-color:var(--bs-nav-link-color)}
+  [data-bs-theme] .nav-tabs,.nav-tabs{--bs-nav-tabs-link-hover-border-color:transparent}
+  [data-bs-theme] .navbar,.navbar{
+    --bs-navbar-hover-color:var(--bs-navbar-color);
+    --bs-navbar-brand-hover-color:var(--bs-navbar-brand-color)}
+  [data-bs-theme] .dropdown-menu,.dropdown-menu{
+    --bs-dropdown-link-hover-color:var(--bs-dropdown-link-color);
+    --bs-dropdown-link-hover-bg:transparent}
+  [data-bs-theme] .table,.table{
+    --bs-table-hover-color:var(--bs-table-color);
+    --bs-table-hover-bg:transparent}
+  [data-bs-theme] .list-group,.list-group{
+    --bs-list-group-action-hover-color:var(--bs-list-group-action-color);
+    --bs-list-group-action-hover-bg:var(--bs-list-group-bg)}
+  [data-bs-theme] .pagination,.pagination{
+    --bs-pagination-hover-color:var(--bs-pagination-color);
+    --bs-pagination-hover-bg:var(--bs-pagination-bg);
+    --bs-pagination-hover-border-color:var(--bs-pagination-border-color)}
+  .btn-close{--bs-btn-close-hover-opacity:var(--bs-btn-close-opacity)}
+  /* Leaflet 自带控件 hover 白底：触屏回常态底（深色同理） */
+  .leaflet-bar a:hover{background:#fff}
+  [data-bs-theme="dark"] .leaflet-bar a:hover{background:#1c1c1e}
+  .leaflet-control-attribution a:hover,.leaflet-container a.leaflet-popup-close-button:hover{text-decoration:none}
+}
