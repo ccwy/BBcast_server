@@ -19,18 +19,6 @@
       <input id="devSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
       <label class="small text-secondary" data-i18n="limit_label">数量</label><select id="devLimit" class="form-select form-select-sm w-auto"><option value="20">20</option><option value="50" selected>50</option><option value="100">100</option><option value="200">200</option></select>
       <button id="devBatchDel" class="btn btn-sm btn-outline-danger" disabled data-i18n="batch_delete">批量删除</button>
-      <span class="small text-nowrap" data-i18n="dv_autostart">开机自启</span>
-      <button id="devAutoOn" class="btn btn-sm btn-success" data-i18n="global_on_all" disabled>全部开启</button>
-      <button id="devAutoOff" class="btn btn-sm btn-danger" data-i18n="global_off_all" disabled>全部关闭</button>
-      <span class="small text-nowrap" data-i18n="col_diag">诊断入口</span>
-      <button id="devDiagOn" class="btn btn-sm btn-success" data-i18n="global_on_all" disabled>全部开启</button>
-      <button id="devDiagOff" class="btn btn-sm btn-danger" data-i18n="global_off_all" disabled>全部关闭</button>
-      <span class="small text-nowrap" data-i18n="col_calc">计算器</span>
-      <button id="devCalcOn" class="btn btn-sm btn-success" data-i18n="global_on_all" disabled>全部开启</button>
-      <button id="devCalcOff" class="btn btn-sm btn-danger" data-i18n="global_off_all" disabled>全部关闭</button>
-      <button id="devGlobalWatchdogs" class="btn btn-sm btn-outline-primary" data-i18n="act_watchdogs">看门狗</button>
-      <button id="devGlobalUpgrade" class="btn btn-sm btn-primary" data-i18n="act_upgrade">升级客户端</button>
-      <button id="devGlobalCalcPassword" class="btn btn-sm btn-outline-primary" data-i18n="calc_password_global">计算器密码</button>
       <span id="devMsg" class="small text-danger"></span>
     </div>
     <div class="table-responsive">
@@ -51,29 +39,87 @@
         <tbody id="devTbody"></tbody>
       </table>
     </div>
-    <div class="card mt-3">
-      <div class="card-body">
-        <h6 class="card-title" data-i18n="upgrade_title">客户端下载</h6>
-        <p class="card-text small text-secondary" data-i18n="upgrade_hint">从其他地方（GitHub Release、APK 直链或加速镜像直链）下载客户端 APK 到服务端，保存到 data/client-apk。下载完成后可在设备行点「升级客户端」推送安装。GitHub 加速地址（拼在 GitHub 链接前）：1 https://github.tbap.top/　2 https://cdn.gh-proxy.com/（默认）　3 https://gh-proxy.com/，用哪个自行替换前缀即可。</p>
-        <label class="form-label small mb-1" for="clientApkUrl" data-i18n="upgrade_url_label">客户端 APK 下载地址</label>
-        <div class="input-group">
-          <input id="clientApkUrl" class="form-control" type="url" autocomplete="off"
-                 data-i18n-ph="upgrade_url_placeholder"
-                 placeholder="https://github.com/owner/repo/releases/latest 或 APK 直链">
-          <button id="clientApkDownload" class="btn btn-primary" type="button" data-i18n="upgrade_download">下载</button>
-          <button id="clientApkCancel" class="btn btn-outline-danger d-none" type="button" data-i18n="upgrade_cancel">取消</button>
+    <div class="row g-3 mt-1">
+      <div class="col-12 col-lg-4">
+        <div class="card h-100">
+          <div class="card-body">
+            <h6 class="card-title" data-i18n="global_settings_title">全局设置</h6>
+            <div class="bb-global-row">
+              <span class="bb-global-label" data-i18n="dv_autostart">开机自启</span>
+              <span class="bb-global-btns">
+                <button id="devAutoOn" class="btn btn-sm btn-success" data-i18n="global_on_all" disabled>全部开启</button>
+                <button id="devAutoOff" class="btn btn-sm btn-danger" data-i18n="global_off_all" disabled>全部关闭</button>
+              </span>
+            </div>
+            <div class="bb-global-row">
+              <span class="bb-global-label" data-i18n="col_diag">诊断入口</span>
+              <span class="bb-global-btns">
+                <button id="devDiagOn" class="btn btn-sm btn-success" data-i18n="global_on_all" disabled>全部开启</button>
+                <button id="devDiagOff" class="btn btn-sm btn-danger" data-i18n="global_off_all" disabled>全部关闭</button>
+              </span>
+            </div>
+            <div class="bb-global-row">
+              <span class="bb-global-label" data-i18n="col_calc">计算器</span>
+              <span class="bb-global-btns">
+                <button id="devCalcOn" class="btn btn-sm btn-success" data-i18n="global_on_all" disabled>全部开启</button>
+                <button id="devCalcOff" class="btn btn-sm btn-danger" data-i18n="global_off_all" disabled>全部关闭</button>
+              </span>
+            </div>
+            <div class="bb-global-row">
+              <span class="bb-global-label" data-i18n="act_watchdogs">看门狗</span>
+              <span class="bb-global-btns">
+                <button id="devGlobalWatchdogs" class="btn btn-sm btn-outline-primary" data-i18n="global_watchdogs_btn">全局看门狗</button>
+              </span>
+            </div>
+            <div class="bb-global-row">
+              <span class="bb-global-label" data-i18n="act_upgrade">升级客户端</span>
+              <span class="bb-global-btns">
+                <button id="devGlobalUpgrade" class="btn btn-sm btn-primary" data-i18n="upgrade_global">全局升级客户端</button>
+              </span>
+            </div>
+            <div class="bb-global-row">
+              <span class="bb-global-label" data-i18n="col_calc_password">计算器密码</span>
+              <span class="bb-global-btns">
+                <button id="devGlobalCalcPassword" class="btn btn-sm btn-outline-primary" data-i18n="calc_password_global">全局计算器密码</button>
+              </span>
+            </div>
+          </div>
         </div>
-        <div id="clientApkProgressWrap" class="progress mt-2 d-none" style="height:6px" role="progressbar" aria-valuemin="0" aria-valuemax="100">
-          <div id="clientApkBar" class="progress-bar progress-bar-striped progress-bar-animated" style="width:0%"></div>
+      </div>
+      <div class="col-12 col-lg-8">
+        <div class="card h-100">
+          <div class="card-body">
+            <h6 class="card-title" data-i18n="upgrade_title">客户端下载</h6>
+            <div class="card-text small text-secondary mb-2">
+              <div data-i18n="upgrade_hint_1">从其他地方（GitHub Release、APK 直链或加速镜像直链）下载客户端 APK 到服务端，保存到 data/client-apk。</div>
+              <div data-i18n="upgrade_hint_2">下载完成后可在设备行点「升级客户端」推送安装。</div>
+              <div class="mt-2" data-i18n="upgrade_hint_mirrors">GitHub 加速地址（拼在 GitHub 链接前）：</div>
+              <div>1&#12288;https://github.tbap.top/</div>
+              <div>2&#12288;https://cdn.gh-proxy.com/<span data-i18n="upgrade_hint_mirror_default">（默认）</span></div>
+              <div>3&#12288;https://gh-proxy.com/</div>
+              <div data-i18n="upgrade_hint_mirror_swap">用哪个自行替换前缀即可。</div>
+            </div>
+            <label class="form-label small mb-1" for="clientApkUrl" data-i18n="upgrade_url_label">客户端 APK 下载地址</label>
+            <div class="input-group">
+              <input id="clientApkUrl" class="form-control" type="url" autocomplete="off"
+                     data-i18n-ph="upgrade_url_placeholder"
+                     placeholder="https://github.com/owner/repo/releases/latest 或 APK 直链">
+              <button id="clientApkDownload" class="btn btn-primary" type="button" data-i18n="upgrade_download">下载</button>
+              <button id="clientApkCancel" class="btn btn-outline-danger d-none" type="button" data-i18n="upgrade_cancel">取消</button>
+            </div>
+            <div id="clientApkProgressWrap" class="progress mt-2 d-none" style="height:6px" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+              <div id="clientApkBar" class="progress-bar progress-bar-striped progress-bar-animated" style="width:0%"></div>
+            </div>
+            <div id="clientApkMeta" class="client-apk-meta d-none">
+              <span id="clientApkName" class="client-apk-name"></span>
+              <span id="clientApkSize" class="text-secondary"></span>
+              <span id="clientApkSpeed" class="text-secondary"></span>
+              <span id="clientApkPct" class="badge text-bg-secondary"></span>
+            </div>
+            <div id="clientApkFiles" class="client-apk-files d-none"></div>
+            <div id="clientApkMsg" class="form-text"></div>
+          </div>
         </div>
-        <div id="clientApkMeta" class="client-apk-meta d-none">
-          <span id="clientApkName" class="client-apk-name"></span>
-          <span id="clientApkSize" class="text-secondary"></span>
-          <span id="clientApkSpeed" class="text-secondary"></span>
-          <span id="clientApkPct" class="badge text-bg-secondary"></span>
-        </div>
-        <div id="clientApkFiles" class="client-apk-files d-none"></div>
-        <div id="clientApkMsg" class="form-text"></div>
       </div>
     </div>
     <div class="card mt-3">

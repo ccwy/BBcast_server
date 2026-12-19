@@ -509,6 +509,18 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
   .bb-modal { max-width: 100%; }
 }
 
+/* 设备管理全局设置卡片：每类一行，标签左、按钮右 */
+.bb-global-row { display: flex; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--bb-border); }
+.bb-global-row:first-of-type { padding-top: 2px; }
+.bb-global-row:last-child { border-bottom: 0; padding-bottom: 2px; }
+.bb-global-label { flex: 1 1 auto; min-width: 0; margin-right: 8px; font-size: 14px; white-space: nowrap; }
+.bb-global-btns { flex: 0 0 auto; display: flex; }
+.bb-global-btns .btn { min-width: 76px; }
+.bb-global-btns .btn + .btn { margin-left: 6px; }
+@media (max-width: 575.98px) {
+  .bb-global-btns .btn { min-width: 68px; padding-left: 6px; padding-right: 6px; }
+}
+
 /* 客户端升级下载：文件名、大小、速度、百分比同排展示，窄屏自动换行 */
 .client-apk-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 6px; font-size: 12px; }
 .client-apk-name { max-width: min(52vw, 460px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--bb-text-strong); }
