@@ -8,6 +8,60 @@ export function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+// 弹窗右上角关闭按钮：与账号弹窗同款描边小按钮；× 用内联 SVG，
+// 不依赖 iOS 14 系统字体字形。labelKey 按关闭语义传（关闭/取消）。
+export function modalCloseButton(onClose, labelKey) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn btn-sm btn-outline-secondary py-0 bb-btn-icon-only bb-modal-close';
+  const label = t(labelKey || 'close');
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+  btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  btn.onclick = onClose;
+  return btn;
+}
+
+// 弹窗标题栏：标题文字独立节点 + 右上角关闭按钮，长标题断行不挤掉按钮。
+export function modalHead(titleText, onClose, labelKey) {
+  const head = document.createElement('div');
+  head.className = 'bb-modal-head';
+  const title = document.createElement('span');
+  title.className = 'bb-modal-title';
+  title.textContent = titleText;
+  head.append(title, modalCloseButton(onClose, labelKey));
+  return head;
+}
+
+// 复制文本：优先 Clipboard API，旧 Safari/非安全上下文回退 execCommand。
+export async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      // 个别浏览器剪贴板权限弹窗/失焦时 Promise 长时间不 settle，
+      // 超时落回退路径给明确反馈，不让复制按钮无反应。
+      const done = await Promise.race([
+        navigator.clipboard.writeText(text).then(() => true),
+        new Promise(resolve => setTimeout(() => resolve(false), 800)),
+      ]);
+      if (done) return true;
+    }
+  } catch (_) { /* 落到回退路径 */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    const ok = document.execCommand && document.execCommand('copy');
+    ta.remove();
+    return !!ok;
+  } catch (_) {
+    return false;
+  }
+}
+
 export function fmtTime(ts) {
   if (!ts) return '-';
   const d = new Date(ts), now = new Date();

@@ -1,5 +1,5 @@
 // 应用列表页：查看设备已安装应用并远程启动
-import { $, esc } from '../core/dom.js';
+import { $, esc, modalHead } from '../core/dom.js';
 import { getData, postData, friendlyError } from '../core/remote.js';
 import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
@@ -193,9 +193,8 @@ async function showPermissions(it) {
   mask.className = 'bb-modal-mask';
   const box = document.createElement('div');
   box.className = 'bb-modal bb-modal-wide';
-  const head = document.createElement('div');
-  head.className = 'bb-modal-head';
-  head.textContent = (it.label || it.package) + ' · ' + t('apps_permissions') + ' (' + items.length + ')';
+  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
+  const head = modalHead((it.label || it.package) + ' · ' + t('apps_permissions') + ' (' + items.length + ')', close);
   const body = document.createElement('div');
   body.className = 'bb-modal-body';
   body.style.maxHeight = '60vh';
@@ -217,7 +216,6 @@ async function showPermissions(it) {
   const ok = document.createElement('button');
   ok.className = 'btn btn-sm btn-primary';
   ok.textContent = t('close');
-  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
   ok.onclick = close;
   foot.append(ok);
   box.append(head, body, foot);

@@ -3,6 +3,7 @@
 import { api } from '../core/auth.js';
 import { t } from '../core/i18n.js';
 import { friendlyError } from '../core/remote.js';
+import { modalCloseButton } from '../core/dom.js';
 
 let mask = null;
 let tasksTimer = null;
@@ -101,11 +102,7 @@ export async function openTasksModal() {
   cancelAll.className = 'btn btn-sm btn-outline-danger py-0';
   cancelAll.textContent = t('tasks_cancel_all');
   cancelAll.hidden = true;
-  const x = document.createElement('button');
-  x.type = 'button';
-  x.className = 'btn btn-sm btn-outline-secondary py-0 ms-auto';
-  x.textContent = '×';
-  x.onclick = closeTasksModal;
+  const x = modalCloseButton(closeTasksModal);
   head.append(title, cancelAll, x);
 
   const body = document.createElement('div');

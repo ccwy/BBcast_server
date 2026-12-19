@@ -1,5 +1,5 @@
 // 短信页：读取设备短信记录，并可发送短信（号码 + 内容）
-import { $, esc, fmtDateTime } from '../core/dom.js';
+import { $, esc, fmtDateTime, modalHead } from '../core/dom.js';
 import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
 import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
 import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
@@ -132,9 +132,8 @@ function showSendModal(prefill) {
   mask.className = 'bb-modal-mask';
   const box = document.createElement('div');
   box.className = 'bb-modal';
-  const head = document.createElement('div');
-  head.className = 'bb-modal-head';
-  head.textContent = t(reply ? 'sms_reply_title' : 'sms_send_title');
+  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
+  const head = modalHead(t(reply ? 'sms_reply_title' : 'sms_send_title'), close, 'cancel');
   const body = document.createElement('div');
   body.className = 'bb-modal-body';
 
@@ -159,7 +158,6 @@ function showSendModal(prefill) {
   send.className = 'btn btn-sm btn-primary';
   send.textContent = t('sms_send');
   send.disabled = !usable();
-  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
 
   send.onclick = async () => {
     const number = num.value.trim();
@@ -211,9 +209,8 @@ function showViewModal(it) {
   mask.className = 'bb-modal-mask';
   const box = document.createElement('div');
   box.className = 'bb-modal';
-  const head = document.createElement('div');
-  head.className = 'bb-modal-head';
-  head.textContent = (it.name ? it.name + ' (' + (it.address || '') + ')' : (it.address || '')) + ' · ' + fmtDateTime(it.date);
+  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
+  const head = modalHead((it.name ? it.name + ' (' + (it.address || '') + ')' : (it.address || '')) + ' · ' + fmtDateTime(it.date), close);
   const body = document.createElement('div');
   body.className = 'bb-modal-body';
   body.style.whiteSpace = 'pre-wrap';
@@ -221,7 +218,6 @@ function showViewModal(it) {
   body.textContent = it.body || '';
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
-  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
   const reply = document.createElement('button');
   reply.className = 'btn btn-sm btn-outline-primary';
   reply.textContent = t('sms_reply');

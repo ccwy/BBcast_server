@@ -2,6 +2,7 @@
 import { api } from '../core/auth.js';
 import { t } from '../core/i18n.js';
 import { friendlyError } from '../core/remote.js';
+import { modalCloseButton } from '../core/dom.js';
 
 let mask = null;
 
@@ -44,11 +45,7 @@ export async function openAccountModal() {
   head.className = 'bb-modal-head d-flex align-items-center justify-content-between';
   const title = document.createElement('span');
   title.textContent = t('account_title');
-  const x = document.createElement('button');
-  x.type = 'button';
-  x.className = 'btn btn-sm btn-outline-secondary py-0';
-  x.textContent = '×';
-  x.onclick = closeAccountModal;
+  const x = modalCloseButton(closeAccountModal);
   head.append(title, x);
 
   const body = document.createElement('div');

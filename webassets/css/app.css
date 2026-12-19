@@ -362,7 +362,10 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 .live-devlist { display: grid; grid-template-columns: 1fr; gap: 2px; margin-bottom: 8px; }
 .dev-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 4px 2px; border-bottom: 1px solid var(--bb-border); }
 .dev-k { color: var(--bb-muted); flex: 0 0 auto; }
-.dev-v { color: var(--bb-text); text-align: right; word-break: break-all; font-variant-numeric: tabular-nums; }
+.dev-v { color: var(--bb-text); text-align: right; word-break: break-all; font-variant-numeric: tabular-nums; min-width: 0; }
+.dev-id-v { display: inline-flex; align-items: flex-start; gap: 6px; justify-content: flex-end; }
+.dev-id-text { font-family: ui-monospace, Menlo, Consolas, monospace; word-break: break-all; -webkit-user-select: text; user-select: text; }
+.dev-id-copy { flex: none; }
 /* 设备状态里的开关行（开机自启）：与其它行同高、同分隔线 */
 .dev-switch .dev-k { display: flex; align-items: center; }
 .dev-switch-ctl { margin: 0; min-height: 0; display: flex; align-items: center; padding-left: 2.5em; }
@@ -411,7 +414,14 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 /* ===== 通用表单模态框（文件上传 / 发送短信） ===== */
 .bb-modal-mask{position:fixed;top:0;right:0;bottom:0;left:0;inset:0;background:rgba(0,0,0,.65);z-index:2100;display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 16px}
 .bb-modal{width:100%;max-width:460px;background:var(--bb-surface);border:1px solid var(--bb-border);color:var(--bb-text);border-radius:12px;overflow:hidden}
-.bb-modal-head{padding:12px 16px;border-bottom:1px solid var(--bb-border);color:var(--bb-text-strong);font-weight:600}
+.bb-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid var(--bb-border);color:var(--bb-text-strong);font-weight:600}
+.bb-modal-title{min-width:0;overflow-wrap:anywhere}
+.bb-modal-close{flex:none;margin-left:auto;min-width:30px;height:23px}
+.bb-modal-close > svg{width:12px;height:12px}
+.bb-device-name-btn{appearance:none;-webkit-appearance:none;background:none;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+@media (hover:hover) and (pointer:fine){.bb-device-name-btn:hover{color:var(--bs-link-color);text-decoration:underline}}
+.bb-device-name-btn:focus-visible{outline:2px solid #1677d2;outline-offset:2px;border-radius:2px}
+.bb-device-id-value{font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all;-webkit-user-select:text;user-select:text}
 .bb-modal-body{padding:16px;display:flex;flex-direction:column;gap:12px}
 .bb-modal-foot{padding:12px 16px;border-top:1px solid var(--bb-border);display:flex;justify-content:flex-end;gap:8px}
 /* 应用权限弹窗：中大屏幕拉宽，长权限名不横向滚动；行内长名断行兜底 */
@@ -464,14 +474,6 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
   justify-content: space-between;
   padding: 16px 18px 10px;
   font-size: 16px;
-}
-.bb-pair-x {
-  border: 0;
-  background: transparent;
-  color: var(--bb-muted);
-  font-size: 22px;
-  line-height: 1;
-  cursor: pointer;
 }
 .bb-pair-body { padding: 0 18px 4px; font-size: 13px; line-height: 1.65; color: var(--bb-text); }
 .bb-pair-body p { margin: 0 0 8px; }

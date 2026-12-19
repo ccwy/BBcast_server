@@ -1,5 +1,6 @@
 // 通用媒体查看器：图片 <img> / 视频 <video controls>，相册、相机、文件管理共用。
 // 不依赖 Bootstrap JS，自带遮罩层与键盘关闭。
+import { modalCloseButton } from '../core/dom.js';
 
 let overlay = null;
 let keyHandler = null;
@@ -25,11 +26,7 @@ export function openMedia(src, kind, name, onClose, onNoPicture) {
   const title = document.createElement('span');
   title.className = 'text-truncate';
   title.textContent = name || '';
-  const close = document.createElement('button');
-  close.type = 'button';
-  close.className = 'btn btn-sm btn-outline-secondary';
-  close.textContent = '×';
-  close.onclick = e => { e.stopPropagation(); closeMedia(); };
+  const close = modalCloseButton(e => { e.stopPropagation(); closeMedia(); });
   head.append(title, close);
 
   const body = document.createElement('div');

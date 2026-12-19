@@ -1,5 +1,5 @@
 // 通讯录页：读取设备联系人，支持过滤、添加联系人与删除联系人
-import { $, esc } from '../core/dom.js';
+import { $, esc, modalHead } from '../core/dom.js';
 import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
 import { deviceOnline, onDevicesChange, currentDeviceId } from '../core/devices.js';
 import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
@@ -99,9 +99,8 @@ function showContactModal(existing) {
   mask.className = 'bb-modal-mask';
   const box = document.createElement('div');
   box.className = 'bb-modal';
-  const head = document.createElement('div');
-  head.className = 'bb-modal-head';
-  head.textContent = existing ? t('contacts_edit') : t('contacts_add');
+  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
+  const head = modalHead(existing ? t('contacts_edit') : t('contacts_add'), close, 'cancel');
   const body = document.createElement('div');
   body.className = 'bb-modal-body';
 
@@ -147,7 +146,6 @@ function showContactModal(existing) {
   ok.className = 'btn btn-sm btn-primary';
   ok.textContent = t('contacts_save');
   ok.disabled = !usable();
-  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
 
   ok.onclick = async () => {
     const name = nameInput.value.trim();

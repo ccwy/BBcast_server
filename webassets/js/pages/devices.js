@@ -1,5 +1,5 @@
 // 设备管理页：设备表格、重命名/删除/切换控制、添加设备信息
-import { $, esc, fmtDateTime, fmtSpeed } from '../core/dom.js';
+import { $, esc, fmtDateTime, fmtSpeed, modalCloseButton, modalHead, copyText } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { t, initI18n, onLangChange, i18nReady } from '../core/i18n.js';
 import { getDevices, devState, fetchDevices, selectDevice, onDevicesChange } from '../core/devices.js';
@@ -86,7 +86,7 @@ function renderTable() {
     // 名称列双层：名称 / 品牌+型号（型号已含品牌时不重复拼）
     const brandModel = [d.brand, d.model].filter(Boolean).join(' ').trim();
     const bm = (d.brand && d.model && d.model.toLowerCase().startsWith(d.brand.toLowerCase())) ? d.model : brandModel;
-    const nameCell = '<td><div>' + esc(d.name || d.id.slice(0, 8)) + '</div>' +
+    const nameCell = '<td><div><button type="button" class="bb-device-name-btn" data-act="device-id" data-id="' + esc(d.id) + '" title="' + esc(t('device_id_view_hint')) + '" aria-label="' + esc(t('device_id_view_hint') + '：' + (d.name || d.id.slice(0, 8))) + '">' + esc(d.name || d.id.slice(0, 8)) + '</button></div>' +
       (bm ? '<div class="small text-secondary">' + esc(bm) + '</div>' : '') +
       (d.namePending ? '<div class="small text-warning">' + esc(t('rename_pending_short')) + '</div>' : '') + '</td>';
     // 系统列双层：系统版本 / 系统架构（旧设备未回填时用 SDK 兜底）
@@ -129,6 +129,7 @@ function renderTable() {
       else if (b.dataset.act === 'diag') setDiag(b);
       else if (b.dataset.act === 'autostart') setAutoStart(b);
       else if (b.dataset.act === 'watchdogs') openWatchdogDialog(id);
+      else if (b.dataset.act === 'device-id') openDeviceIdDialog(id, b);
     };
   });
 }
@@ -191,7 +192,7 @@ function openUpgradeDialog(deviceName, apks, cur, appVer) {
       opts += '<option value="' + esc(a.name) + '"' + sel + '>' + esc(a.name + sizeTxt + tag) + '</option>';
     });
     box.innerHTML =
-      '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + esc(t('upgrade_dialog_title')) + '</div>' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px"><span style="font-size:15px;font-weight:600">' + esc(t('upgrade_dialog_title')) + '</span><span data-modal-close></span></div>' +
       '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:4px">' + esc(deviceName) + ' · ' + esc(t('upgrade_client_version', appVer || '-')) + '</div>' +
       '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:8px">' + esc(t('upgrade_dialog_choose')) + '</div>' +
       '<select id="upgradeApkSelect" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--bb-border-strong);background:var(--bb-input-bg);color:var(--bb-text)">' + opts + '</select>' +
@@ -202,6 +203,7 @@ function openUpgradeDialog(deviceName, apks, cur, appVer) {
     overlay.appendChild(box);
     document.body.appendChild(overlay);
     const close = v => { overlay.remove(); resolve(v); };
+    box.querySelector('[data-modal-close]').appendChild(modalCloseButton(() => close(null), 'cancel'));
     box.querySelector('#upgradeCancelBtn').onclick = () => close(null);
     box.querySelector('#upgradeOkBtn').onclick = () => close(box.querySelector('#upgradeApkSelect').value);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(null); });
@@ -272,7 +274,7 @@ async function globalUpgrade() {
     '<td class="small text-nowrap" data-up-status="' + esc(d.id) + '">' +
     esc(d.online ? t('status_online') : t('status_offline')) + '</td></tr>').join('');
   box.innerHTML =
-    '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + esc(t('upgrade_global')) + '</div>' +
+    '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px"><span style="font-size:15px;font-weight:600">' + esc(t('upgrade_global')) + '</span><span data-modal-close></span></div>' +
     '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:8px">' + esc(t('upgrade_global_choose')) + '</div>' +
     '<select id="globalUpgradeApk" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--bb-border-strong);background:var(--bb-input-bg);color:var(--bb-text)">' + opts + '</select>' +
     '<div class="table-responsive mt-2"><table class="table table-sm align-middle mb-0"><tbody>' + rows + '</tbody></table></div>' +
@@ -284,6 +286,7 @@ async function globalUpgrade() {
   document.body.appendChild(overlay);
   let timer = null, closed = false;
   const close = () => { closed = true; if (timer) clearInterval(timer); overlay.remove(); };
+  box.querySelector('[data-modal-close]').appendChild(modalCloseButton(close, 'cancel'));
   box.querySelector('#globalUpgradeCancel').onclick = close;
   overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
   box.querySelector('#globalUpgradeOk').onclick = async () => {
@@ -383,7 +386,7 @@ function openWatchdogDialog(id) {
     '<span class="small" data-wd-state="' + k + '"></span>' +
     '<div class="form-check form-switch m-0"><input class="form-check-input" type="checkbox" role="switch" data-wd="' + k + '"></div></div>').join('');
   box.innerHTML =
-    '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + esc(t(single ? 'wd_title' : 'wd_global_title')) + '</div>' +
+    '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px"><span style="font-size:15px;font-weight:600">' + esc(t(single ? 'wd_title' : 'wd_global_title')) + '</span><span data-modal-close></span></div>' +
     (single ? '<div style="font-size:12px;color:var(--bb-muted)">' + esc(single.name || single.id.slice(0, 8)) + '</div>' : '') +
     '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:4px">' + esc(t('wd_hint')) + '</div>' + rows +
     '<div class="bb-inline-actions" style="margin-top:16px">' +
@@ -409,6 +412,7 @@ function openWatchdogDialog(id) {
     input.onchange = () => { current[input.dataset.wd] = input.checked; paint(); };
   });
   const close = () => overlay.remove();
+  box.querySelector('[data-modal-close]').appendChild(modalCloseButton(close, 'cancel'));
   box.querySelector('#wdCancel').onclick = close;
   overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
   box.querySelector('#wdSave').onclick = async () => {
@@ -439,6 +443,75 @@ function openWatchdogDialog(id) {
       alert(friendlyError(e));
     }
   };
+}
+
+// 点击设备名称弹设备 ID：名称 + 完整 ID + 复制；复用 bb-modal 结构，
+// 右上角 ×/底部关闭/Esc/点遮罩同走 close，关后焦点回名称按钮。
+function openDeviceIdDialog(id, opener) {
+  const d = getDevices().find(x => x.id === id);
+  if (!d) return;
+  const mask = document.createElement('div');
+  mask.className = 'bb-modal-mask';
+  const box = document.createElement('div');
+  box.className = 'bb-modal';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  const close = () => {
+    document.removeEventListener('keydown', onKey);
+    mask.remove();
+    // 设备表 5 秒轮询重渲染会换掉名称按钮节点，旧 opener 可能已脱离文档，
+    // 按 data-id 找当前同名按钮回焦点。
+    let target = opener && opener.isConnected ? opener : null;
+    if (!target) {
+      document.querySelectorAll('[data-act="device-id"]').forEach(b => { if (b.dataset.id === id) target = b; });
+    }
+    if (target) target.focus();
+  };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  const head = modalHead(t('dv_device_id'), close);
+  const body = document.createElement('div');
+  body.className = 'bb-modal-body';
+  const nameRow = document.createElement('div');
+  const nameLabel = document.createElement('div');
+  nameLabel.className = 'small text-secondary';
+  nameLabel.textContent = t('col_name');
+  const nameVal = document.createElement('div');
+  nameVal.textContent = d.name || d.id.slice(0, 8);
+  nameRow.append(nameLabel, nameVal);
+  const idRow = document.createElement('div');
+  const idLabel = document.createElement('div');
+  idLabel.className = 'small text-secondary';
+  idLabel.textContent = t('dv_device_id');
+  const idVal = document.createElement('div');
+  idVal.className = 'bb-device-id-value';
+  idVal.textContent = d.id;
+  idRow.append(idLabel, idVal);
+  const msg = document.createElement('div');
+  msg.className = 'small';
+  body.append(nameRow, idRow, msg);
+  const foot = document.createElement('div');
+  foot.className = 'bb-modal-foot';
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'btn btn-sm btn-outline-secondary';
+  copyBtn.textContent = t('copy_text');
+  copyBtn.onclick = async () => {
+    const ok = await copyText(d.id);
+    msg.className = 'small ' + (ok ? 'text-success' : 'text-danger');
+    msg.textContent = t(ok ? 'copied_text' : 'copy_failed_text');
+  };
+  const okBtn = document.createElement('button');
+  okBtn.type = 'button';
+  okBtn.className = 'btn btn-sm btn-primary';
+  okBtn.textContent = t('close');
+  okBtn.onclick = close;
+  foot.append(copyBtn, okBtn);
+  box.append(head, body, foot);
+  mask.appendChild(box);
+  mask.addEventListener('click', e => { if (e.target === mask) close(); });
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(mask);
+  copyBtn.focus();
 }
 
 async function renameDevice(id) {

@@ -1,5 +1,5 @@
 // 文件管理页：浏览设备目录、下载/预览文件、上传浏览器文件到当前目录（多文件、分片上传、进度条）
-import { $, esc, fmtSize, fmtDateTime, fmtSpeed, fmtDuration, createSpeedTracker } from '../core/dom.js';
+import { $, esc, fmtSize, fmtDateTime, fmtSpeed, fmtDuration, createSpeedTracker, modalHead } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { onDeviceChange, onDevicesChange, deviceOnline, deviceNoticeKey, devState, currentDeviceId } from '../core/devices.js';
 import { getData, postData, friendlyError, permGranted } from '../core/remote.js';
@@ -794,9 +794,15 @@ function showUploadModal() {
   mask.className = 'bb-modal-mask';
   const box = document.createElement('div');
   box.className = 'bb-modal';
-  const head = document.createElement('div');
-  head.className = 'bb-modal-head';
-  head.textContent = t('files_upload_title');
+  let uploading = false;
+  let uploadCtl = null;
+  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
+  // 右上角 × 与底部「取消」同语义：上传中先中止上传（弹窗留显已取消），空闲才关弹窗。
+  const cancelOrClose = () => {
+    if (uploading && uploadCtl) { cancel.disabled = true; uploadCtl.abort(); }
+    else if (!uploading) close();
+  };
+  const head = modalHead(t('files_upload_title'), cancelOrClose, 'cancel');
   const body = document.createElement('div');
   body.className = 'bb-modal-body';
 
@@ -858,10 +864,6 @@ function showUploadModal() {
   const ok = document.createElement('button');
   ok.className = 'btn btn-sm btn-primary';
   ok.textContent = t('files_upload');
-  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
-
-  let uploading = false;
-  let uploadCtl = null;
   const doUpload = async () => {
     if (uploading) return;
     const files = input.files ? [...input.files].filter(f => f.size > 0) : [];
@@ -978,7 +980,7 @@ function showUploadModal() {
     pollShareTransfers();
   };
 
-  cancel.onclick = () => { if (uploading && uploadCtl) { cancel.disabled = true; uploadCtl.abort(); } else if (!uploading) close(); };
+  cancel.onclick = cancelOrClose;
   ok.onclick = doUpload;
   mask.onclick = e => { if (e.target === mask && !uploading) close(); };
   foot.append(cancel, ok);

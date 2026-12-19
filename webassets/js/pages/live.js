@@ -1315,6 +1315,7 @@ function bindSideHeights() {
 
   await initI18n();
 syncFsUi();
+resetDiag(); // 语言包就绪后先渲染设备 ID 行（无状态帧/离线也有占位）
 mountNav('live');
 // 退出登录不是主动点停止：不发 stop 真停其他浏览器的采集，靠租约过期兜底。
 {

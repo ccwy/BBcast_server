@@ -1,5 +1,5 @@
 // 定位管理：地图（OSM/高德/百度）+ 服务端轨迹记录 + 地图源设置模态框
-import { $, esc, fmtDateTime } from '../core/dom.js';
+import { $, esc, fmtDateTime, modalCloseButton } from '../core/dom.js';
 import { api } from '../core/auth.js';
 import { currentDeviceId, onDevicesChange, devState, deviceOnline } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
@@ -262,10 +262,8 @@ async function openSettings() {
   head.className = 'bb-modal-head d-flex align-items-center justify-content-between';
   const title = document.createElement('span');
   title.textContent = t('loc_settings_title');
-  const x = document.createElement('button');
-  x.type = 'button'; x.className = 'btn btn-sm btn-outline-secondary py-0'; x.textContent = '×'; x.title = t('loc_close'); x.setAttribute('aria-label', t('loc_close'));
   const close = () => mask.remove();
-  x.onclick = close;
+  const x = modalCloseButton(close);
   head.append(title, x);
 
   const body = document.createElement('div');
