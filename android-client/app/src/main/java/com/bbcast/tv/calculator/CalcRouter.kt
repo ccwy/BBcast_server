@@ -4,12 +4,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Handler
+import android.os.Bundle
 import android.os.Looper
 import com.bbcast.tv.App
 import com.bbcast.tv.CheckActivity
 import com.bbcast.tv.Diag
 import com.bbcast.tv.InstallBridgeActivity
 import com.bbcast.tv.MainActivity
+import com.bbcast.tv.ServerConfig
 import com.bbcast.tv.VirtualHomeActivity
 import java.lang.ref.WeakReference
 
@@ -24,55 +26,63 @@ import java.lang.ref.WeakReference
  * 前台在本应用页（主页/计算器/诊断/设置等）直接切；系统页在前
  * （权限弹窗/屏幕共享确认/安装确认/设置页，本应用无 resumed 页）
  * 不打断，记 pending，回到本应用 resumed 时按最新值切换。
+ *
+ * 切到其他应用/桌面（全部 Activity stopped，非旋转重建）即记
+ * 回前台落点并清除密码解锁：再回来（任务恢复同 Activity、
+ * 通知/拉活、进程被杀后任务恢复）一律按开关最新值落点，
+ * 解锁不跨这次切换保留；前台内页间切换不触发、不反复顶回。
  */
 object CalcRouter {
     private val main = Handler(Looper.getMainLooper())
 
     /** 未落地的切换目标：系统页在前/后台保存时保留，回前台补切 */
     @Volatile private var pending: Boolean? = null
+    /** 已切后台（或进程恢复任务）：回前台首个普通页 resumed 时按开关落点 */
+    @Volatile private var returnLandingPending = false
+    /** 本进程是否已创建过 Activity：首个带 savedInstanceState 的是任务恢复 */
+    private var processActivitySeen = false
     @Volatile private var resumedRef: WeakReference<Activity>? = null
     @Volatile private var calcRef: WeakReference<CalculatorActivity>? = null
 
     /**
      * 前台解锁会话：计算器里输入密码按等号返回主页后置位，仅本次
-     * 前台有效——前台内主页与计算器手动互跳不再要密码；切后台
-     * （全部 Activity stopped）清除，下次打开继续按开关最新值
-     * 落点。清除延迟 700ms 执行，旋转重建/页间切换的瞬时
-     * stopped 不误清；进程被杀标记自然消失。
+     * 前台有效——前台内主页与计算器手动互跳不再要密码；切到其他
+     * 应用/桌面（全部 Activity stopped）立即清除并记回前台落点，
+     * 回来按开关最新值落点，解锁不跨这次切换保留。旋转等配置
+     * 变化重建的 stopped 不算切后台（isChangingConfigurations）；
+     * 进程被杀标记自然消失，任务恢复走 onActivityCreated 落点。
      */
     @Volatile private var unlocked = false
-    private var clearUnlockRunnable: Runnable? = null
 
     fun isUnlocked(): Boolean = unlocked
 
     fun markUnlocked() {
-        clearUnlockRunnable?.let { main.removeCallbacks(it) }
-        clearUnlockRunnable = null
         unlocked = true
     }
 
     fun clearUnlocked() {
-        clearUnlockRunnable?.let { main.removeCallbacks(it) }
-        clearUnlockRunnable = null
         unlocked = false
     }
 
-    /** App 有 Activity started：取消待清除的解锁（旋转/切页瞬时后台） */
-    fun onAppForegrounded() {
-        clearUnlockRunnable?.let { main.removeCallbacks(it) }
-        clearUnlockRunnable = null
+    /**
+     * App 全部 Activity stopped（切其他应用/桌面/锁屏/进系统页）：
+     * 立即清除解锁并记回前台落点。配置变化重建不算切后台。
+     */
+    fun onAppBackgrounded(changingConfigurations: Boolean) {
+        if (changingConfigurations) return
+        unlocked = false
+        returnLandingPending = true
     }
 
-    /** App 全部 Activity stopped（切后台/锁屏/进系统设置）：延迟清除解锁 */
-    fun onAppBackgrounded() {
-        if (!unlocked) return
-        clearUnlockRunnable?.let { main.removeCallbacks(it) }
-        val r = Runnable {
-            clearUnlockRunnable = null
-            if (!App.hasForegroundActivity()) unlocked = false
-        }
-        clearUnlockRunnable = r
-        main.postDelayed(r, 700)
+    /**
+     * 本进程首个 Activity 带 savedInstanceState 创建 = 进程被杀后
+     * 任务恢复（同 Activity 恢复不走入口路由）：记回前台落点，
+     * resumed 时按开关最新值落点。后续页重建不重复触发。
+     */
+    fun onActivityCreated(savedInstanceState: Bundle?) {
+        if (processActivitySeen) return
+        processActivitySeen = true
+        if (savedInstanceState != null) returnLandingPending = true
     }
 
     fun isResumed(act: Activity): Boolean = resumedRef?.get() === act
@@ -81,8 +91,22 @@ object CalcRouter {
     fun onActivityResumed(act: Activity) {
         resumedRef = WeakReference(act)
         if (act is CalculatorActivity) calcRef = WeakReference(act)
-        val target = pending ?: return
         if (isDeferredPage(act)) return
+        if (returnLandingPending) {
+            // 切后台再回来/任务恢复：按开关最新值落点，解锁不保留。
+            // 入口已路由时 MainActivity.routeByCalcSwitch 会先清此标记，
+            // 这里只补任务恢复同 Activity 等没走入口的场景，不重复跳。
+            returnLandingPending = false
+            pending = null
+            val on = ServerConfig.calcStart(act)
+            if (on) clearUnlocked() else markUnlocked()
+            if (on && act is CalculatorActivity) return
+            if (!on && act is MainActivity) { closeCalculator(); return }
+            Diag.log("[界面] 回到客户端，按计算器开关落点：${if (on) "计算器" else "主页"}")
+            main.post { if (!act.isFinishing && !act.isDestroyed) switchFrom(act, on, logSwitch = false) }
+            return
+        }
+        val target = pending ?: return
         // 已在目标页：清 pending 不重复跳
         if (target && act is CalculatorActivity) { pending = null; return }
         if (!target && act is MainActivity) { closeCalculator(); return }
@@ -133,19 +157,19 @@ object CalcRouter {
     }
 
     /** 前台切页：开进计算器（单例不叠栈），关回主页并关闭计算器 */
-    private fun switchFrom(act: Activity, on: Boolean) {
+    private fun switchFrom(act: Activity, on: Boolean, logSwitch: Boolean = true) {
         pending = null
         if (on) {
             if (act is CalculatorActivity) {
                 Diag.log("[设置] 计算器开关已开启，已在计算器页")
                 return
             }
-            Diag.log("[设置] 计算器开关已开启，立即切换到计算器")
+            if (logSwitch) Diag.log("[设置] 计算器开关已开启，立即切换到计算器")
             act.startActivity(Intent(act, CalculatorActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         } else {
             val calc = calcRef?.get()
-            Diag.log("[设置] 计算器开关已关闭，立即切换回主页")
+            if (logSwitch) Diag.log("[设置] 计算器开关已关闭，立即切换回主页")
             if (act !is MainActivity) {
                 act.startActivity(Intent(act, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
@@ -162,8 +186,9 @@ object CalcRouter {
         if (!calc.isFinishing && !calc.isDestroyed) calc.finish()
     }
 
-    /** 入口已按最新值落点，清除待补切 */
+    /** 入口已按最新值落点，清除待补切与回前台落点标记（防重复跳） */
     fun clearPending() {
         pending = null
+        returnLandingPending = false
     }
 }

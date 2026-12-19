@@ -395,7 +395,7 @@
     <string name="perm_status">权限状态</string>
     <string name="diag_short">诊断</string>
     <string name="calc_title">BB Cast 计算器</string>
-    <string name="calc_short">计算</string>
+    <string name="calc_short">退出</string>
     <string name="calc_history">历史记录</string>
     <string name="calc_history_empty">暂无历史记录</string>
     <string name="calc_history_clear">清空历史</string>

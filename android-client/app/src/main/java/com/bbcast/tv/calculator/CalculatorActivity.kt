@@ -1,12 +1,15 @@
 package com.bbcast.tv.calculator
 
 import android.app.Activity
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.view.Gravity
+import android.view.MotionEvent
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -87,7 +90,7 @@ class CalculatorActivity : Activity() {
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
         val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        left.addView(titleRow(landscape))
+        left.addView(titleRow())
         exprView = TextView(this).apply {
             textSize = 16f
             gravity = Gravity.END
@@ -123,7 +126,7 @@ class CalculatorActivity : Activity() {
         renderHistory()
     }
 
-    private fun titleRow(landscape: Boolean): LinearLayout {
+    private fun titleRow(): LinearLayout {
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         row.addView(TextView(this).apply {
             text = getString(R.string.calc_title)
@@ -132,14 +135,6 @@ class CalculatorActivity : Activity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(BbTheme.text(this@CalculatorActivity))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(Button(this).apply {
-            text = getString(R.string.btn_back)
-            textSize = 13f
-            shrinkHeaderButton(this, landscape)
-            BbTheme.styleButton(this)
-            Ui.scaleOnFocus(this)
-            setOnClickListener { onReturnHome() }
-        })
         return row
     }
 
@@ -207,14 +202,13 @@ class CalculatorActivity : Activity() {
             KeyKind.DIGIT -> BbTheme.styleButton(this)
             KeyKind.FUNC -> BbTheme.styleButton(this, BbTheme.muted(this@CalculatorActivity))
             KeyKind.OP -> BbTheme.styleButton(this, BbTheme.accentText(this@CalculatorActivity))
-            KeyKind.EQUALS -> {
-                BbTheme.styleButton(this, 0xFFFFFFFF.toInt())
-                background = GradientDrawable().apply {
-                    cornerRadius = 999f * resources.displayMetrics.density
-                    setColor(if (BbTheme.isLight(this@CalculatorActivity)) 0xFF14532D.toInt() else 0xFF1F9E48.toInt())
-                }
-            }
+            KeyKind.EQUALS -> BbTheme.styleButton(this, 0xFFFFFFFF.toInt())
         }
+        // 按键点击视觉反馈：按下背景明显加深（等号绿底按下更深一档），
+        // 触摸时再轻微缩放；只改背景与 transform，不动布局尺寸，
+        // 连按每次都即时反馈。遥控器/键盘按下走 state_pressed 同样变色。
+        background = keyBackground(key.kind)
+        addPressFeedback()
         Ui.scaleOnFocus(this)
         setOnClickListener {
             key.action()
@@ -222,7 +216,54 @@ class CalculatorActivity : Activity() {
         }
     }
 
-    /** 返回/清空历史：竖屏缩小（字号/内边距/最小高度），横屏保持原尺寸。 */
+    /** 按键背景：常态/聚焦/按下三档，颜色沿用 BbTheme 深浅色。 */
+    private fun keyBackground(kind: KeyKind): StateListDrawable {
+        val light = BbTheme.isLight(this)
+        fun pill(fill: Int, stroke: Int) = GradientDrawable().apply {
+            cornerRadius = 999f * resources.displayMetrics.density
+            setColor(fill)
+            setStroke((1.5f * resources.displayMetrics.density).toInt().coerceAtLeast(1), stroke)
+        }
+        val normal: GradientDrawable
+        val pressed: GradientDrawable
+        if (kind == KeyKind.EQUALS) {
+            normal = pill(if (light) 0xFF14532D.toInt() else 0xFF1F9E48.toInt(),
+                if (light) 0xFF0A2E19.toInt() else 0xFF14532D.toInt())
+            pressed = pill(if (light) 0xFF0A2E19.toInt() else 0xFF14532D.toInt(),
+                if (light) 0xFF052E12.toInt() else 0xFF0A2E19.toInt())
+        } else {
+            normal = pill(if (light) 0xFFC3CAD4.toInt() else 0xFF2C2C2E.toInt(),
+                0xFF48484A.toInt())
+            pressed = pill(if (light) 0xFF8E9BAE.toInt() else 0xFF636366.toInt(),
+                if (light) 0xFF111113.toInt() else 0xFFC7C7CC.toInt())
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pressed)
+            addState(intArrayOf(android.R.attr.state_focused), pressed)
+            addState(intArrayOf(), normal)
+        }
+    }
+
+    /** 触摸按下轻微缩放+变淡，松开/取消恢复；不消费事件，点击照常触发。 */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun Button.addPressFeedback() {
+        setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> v.animate().cancel().also {
+                    v.animate().scaleX(0.93f).scaleY(0.93f).alpha(0.85f).setDuration(60).start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val s = if (v.isFocused) 1.04f else 1f
+                    v.animate().cancel().also {
+                        v.animate().scaleX(s).scaleY(s).alpha(1f).setDuration(90).start()
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    /** 清空历史：竖屏缩小（字号/内边距/最小高度），横屏保持原尺寸。 */
     private fun shrinkHeaderButton(btn: Button, landscape: Boolean) {
         if (landscape) return
         btn.textSize = 11f
@@ -346,7 +387,7 @@ class CalculatorActivity : Activity() {
     }
 
     /**
-     * 「返回」按钮/系统返回键：本次前台已解锁直接回主页；未解锁
+     * 系统返回键（页面无返回按钮）：本次前台已解锁直接回主页；未解锁
      * 不回、只提示输入密码按等号（不弹密码框、不暴露密码）。
      * 服务端关开关/权限落点等系统路径由 CalcRouter 直接切，
      * 不经过这里、不被密码卡住。

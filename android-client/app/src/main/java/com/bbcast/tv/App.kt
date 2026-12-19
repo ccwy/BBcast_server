@@ -19,14 +19,18 @@ class App : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
                 foregroundActivities++
-                CalcRouter.onAppForegrounded()
             }
             override fun onActivityStopped(activity: Activity) {
                 foregroundActivities = (foregroundActivities - 1).coerceAtLeast(0)
-                // 全部 stopped=切后台：计算器前台解锁会话失效
-                if (foregroundActivities == 0) CalcRouter.onAppBackgrounded()
+                // 全部 stopped=切到其他应用/桌面：解锁失效，
+                // 回来按计算器开关最新值落点（旋转重建不算）
+                if (foregroundActivities == 0)
+                    CalcRouter.onAppBackgrounded(activity.isChangingConfigurations)
             }
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                // 进程被杀后任务恢复同 Activity：resumed 时按开关落点
+                CalcRouter.onActivityCreated(savedInstanceState)
+            }
             // 计算器开关实时切换：登记当前 resumed 页，系统页在前时
             // 延后的切换在回到本应用页时补上（见 CalcRouter）
             override fun onActivityResumed(activity: Activity) { CalcRouter.onActivityResumed(activity) }

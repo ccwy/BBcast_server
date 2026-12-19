@@ -395,7 +395,7 @@
     <string name="perm_status">Permissions</string>
     <string name="diag_short">Diag</string>
     <string name="calc_title">BB Cast Calculator</string>
-    <string name="calc_short">Calc</string>
+    <string name="calc_short">Exit</string>
     <string name="calc_history">History</string>
     <string name="calc_history_empty">No history yet</string>
     <string name="calc_history_clear">Clear history</string>

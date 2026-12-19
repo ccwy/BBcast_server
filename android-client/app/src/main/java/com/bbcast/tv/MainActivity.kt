@@ -265,8 +265,8 @@ class MainActivity : Activity() {
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
         })
-        // 右上角纵列：语言/主题圆钮在上，诊断、计算入口依次在下（与主题图标同宽右对齐）；
-        // 诊断被服务端隐藏时计算入口自动上移，不留空位、不遮挡权限区
+        // 右上角纵列：语言/主题圆钮在上，诊断、退出（进计算器）入口依次在下（与主题图标同宽右对齐）；
+        // 诊断被服务端隐藏时退出入口自动上移，不留空位、不遮挡权限区
         val rightColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
