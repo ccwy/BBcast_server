@@ -53,6 +53,49 @@ object BbTheme {
 
     fun icon(ctx: Context): String = if (isLight(ctx)) "🌞" else "🌛"
 
+    /**
+     * 主题图标代码绘制（浅色太阳/深色月亮）：🌞/🌛 emoji 在车机等旧 ROM
+     * 字体缺失时只剩空圆看不见，改 Canvas 画不依赖字形。
+     */
+    fun iconView(ctx: Context): View {
+        val light = isLight(ctx)
+        val color = text(ctx)
+        return object : View(ctx) {
+            private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                strokeCap = android.graphics.Paint.Cap.ROUND
+            }
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                val cx = width / 2f
+                val cy = height / 2f
+                val d = resources.displayMetrics.density
+                if (light) {
+                    paint.style = android.graphics.Paint.Style.FILL
+                    canvas.drawCircle(cx, cy, 5f * d, paint)
+                    paint.style = android.graphics.Paint.Style.STROKE
+                    paint.strokeWidth = 2f * d
+                    for (i in 0 until 8) {
+                        val a = Math.PI * i / 4
+                        canvas.drawLine(
+                            cx + (8f * d * kotlin.math.cos(a)).toFloat(),
+                            cy + (8f * d * kotlin.math.sin(a)).toFloat(),
+                            cx + (11f * d * kotlin.math.cos(a)).toFloat(),
+                            cy + (11f * d * kotlin.math.sin(a)).toFloat(), paint)
+                    }
+                } else {
+                    // 双圆奇偶填充挖出月牙
+                    val path = android.graphics.Path().apply {
+                        fillType = android.graphics.Path.FillType.EVEN_ODD
+                        addCircle(cx, cy, 10f * d, android.graphics.Path.Direction.CW)
+                        addCircle(cx + 4.5f * d, cy - 3.5f * d, 8.5f * d, android.graphics.Path.Direction.CW)
+                    }
+                    paint.style = android.graphics.Paint.Style.FILL
+                    canvas.drawPath(path, paint)
+                }
+            }
+        }
+    }
+
     fun label(ctx: Context, m: String = mode(ctx)): String = ctx.getString(when (m) {
         "light" -> R.string.theme_light
         "dark" -> R.string.theme_dark

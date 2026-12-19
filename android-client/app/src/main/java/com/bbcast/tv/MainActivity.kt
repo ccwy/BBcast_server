@@ -218,7 +218,7 @@ class MainActivity : Activity() {
         // 右上角：语言切换 + 主题切换两个圆钮（语言在左、主题在右，与服务端前端顺序一致）。
         // 均三态循环：语言 跟随系统 → 中文 → English；主题 跟随设备 → 浅色 → 深色。
         // 跟随系统/设备（auto）时右上角加小 A 角标（参考前端 .bb-theme-btn[data-mode=auto]::after）。
-        fun circleBtn(label: String, size: Float, desc: String, auto: Boolean, onClick: () -> Unit): FrameLayout {
+        fun circleBtn(content: View, desc: String, auto: Boolean, onClick: () -> Unit): FrameLayout {
             val wrap = FrameLayout(this).apply {
                 isClickable = true
                 isFocusable = true
@@ -231,15 +231,10 @@ class MainActivity : Activity() {
                 setOnClickListener { onClick() }
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
             }
-            wrap.addView(TextView(this).apply {
-                text = label
-                textSize = size
-                gravity = Gravity.CENTER
-                setTextColor(BbTheme.text(this@MainActivity))
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-            })
+            Ui.scaleOnFocus(wrap)
+            content.layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            wrap.addView(content)
             if (auto) wrap.addView(TextView(this).apply {
                 text = "A"
                 textSize = 9f
@@ -254,12 +249,23 @@ class MainActivity : Activity() {
         }
         val topBtns = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            // 显式给足尺寸 96×44dp（语言44+间距8+主题44）：计算器改造把 topBtns
+            // 塞进纵列时移除了原 FrameLayout 定位参数、不写时纵列默认 MATCH_PARENT，
+            // 测量宽度被父容器牵制，右侧主题钮被挤出/裁切（回归：语言在、主题不见）
+            layoutParams = LinearLayout.LayoutParams(dp(96), dp(44))
         }
-        topBtns.addView(circleBtn(Lang.buttonText(this), 15f,
-            getString(R.string.lang_desc, Lang.label(this)), Lang.mode(this) == "auto") {
+        // 语言钮文字「中/EN」普通字形不依赖 emoji；主题钮图标代码绘制太阳/月亮，
+        // 🌞/🌛 在车机等旧 ROM 字体缺失时只剩空圆（用户报主题按钮不见）
+        topBtns.addView(circleBtn(TextView(this).apply {
+            text = Lang.buttonText(this@MainActivity)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(BbTheme.text(this@MainActivity))
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+        }, getString(R.string.lang_desc, Lang.label(this)), Lang.mode(this) == "auto") {
             Lang.cycle(this@MainActivity); BbTheme.refresh(this@MainActivity) { buildUi(); render() }
         })
-        topBtns.addView(circleBtn(BbTheme.icon(this), 22f,
+        topBtns.addView(circleBtn(BbTheme.iconView(this),
             getString(R.string.theme_desc, BbTheme.label(this)), BbTheme.mode(this) == "auto") {
             BbTheme.cycle(this@MainActivity); BbTheme.refresh(this@MainActivity) { buildUi(); render() }
         }.apply {
@@ -270,8 +276,10 @@ class MainActivity : Activity() {
         val rightColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
+            // 纵列宽度显式 96dp 与 topBtns 等宽，右边缘 marginEnd 12dp，
+            // 主题钮右边缘距屏边恒 12dp，横竖屏都不被裁
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                dp(96), FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.END).apply { topMargin = dp(12); marginEnd = dp(12) }
         }
         rightColumn.addView(topBtns)
@@ -297,7 +305,10 @@ class MainActivity : Activity() {
         rightColumn.addView(sideBtn(getString(R.string.calc_short), getString(R.string.calc_title)) {
             startActivity(Intent(this@MainActivity, CalculatorActivity::class.java))
         })
+        // 抬升层级：竖屏内容区标题/状态文字与右上角同高时不被 ScrollView 内容盖住
+        rightColumn.elevation = dp(8).toFloat()
         root.addView(rightColumn)
+        rightColumn.bringToFront()
         setContentView(root)
     }
 
