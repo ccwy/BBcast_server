@@ -78,6 +78,9 @@ object Setup {
     /**
      * 系统设置显示已开启，但服务连续 5 秒仍未处于正常激活态（进程异常退出后被系统记入 Crashed services）。
      * 5 秒宽限期兼顾开机启动、刚打开开关与 uiautomator dump 临时解绑，避免界面闪烁。
+     * 进程启动后另给 60 秒宽限：覆盖安装会杀进程并解绑无障碍，车机 ROM 重新
+     * 绑定慢于 5 秒时旧判定直接报未授权/异常断开，看门狗还会抢先移除写回
+     * 打断系统重绑；宽限内只等系统绑，超时仍未绑才判 Crashed 走自恢复。
      */
     fun accessibilityCrashed(ctx: Context): Boolean {
         if (!accessibilitySettingOn(ctx) || AgentService.restoringAccessibility) return false
@@ -86,6 +89,8 @@ object Setup {
             return false
         }
         val now = SystemClock.elapsedRealtime()
+        val startedAt = App.processStartedAtElapsed
+        if (startedAt != 0L && now - startedAt < 60_000L) return false
         val since = settingUnboundSince
         if (since == 0L) {
             settingUnboundSince = now

@@ -32,6 +32,12 @@ class BootReceiver : BroadcastReceiver() {
             val um = ctx.getSystemService(Context.USER_SERVICE) as android.os.UserManager
             if (!um.isUserUnlocked) return
         }
+        // 覆盖安装会解绑/移除无障碍：清手动关判定窗防误判永久停用自恢复，
+        // 并记状态快照（设置/绑定/写权限通道）供诊断。保活关也照记，
+        // 这只是清标记+日志，不拉起任何服务。
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            AgentService.notePackageReplaced(ctx)
+        }
         // 保活看门狗关=真关：开机/解锁/覆盖安装/看门狗闹钟一律不自动拉回，
         // 含覆盖安装自恢复（用户手动打开 App 仍正常启动，不走这里）
         if (!Watchdogs.enabled(ctx, Watchdogs.KEEP_ALIVE)) {

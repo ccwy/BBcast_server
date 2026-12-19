@@ -11,6 +11,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         ctx = this
+        processStartedAtElapsed = android.os.SystemClock.elapsedRealtime()
         // 已 started 的 Activity 数：推送安装时判断本应用是否有可见窗口。
         // Android 10+ 后台直接 startActivity 会被 BAL 静默拦截（不抛异常），
         // 无可见窗口时必须改走全屏通知拉起桥接页，不能靠 startActivity 返回判断。
@@ -70,6 +71,11 @@ class App : Application() {
             private set
 
         @Volatile var foregroundActivities = 0
+            private set
+
+        /** 本进程启动时刻（elapsedRealtime）：覆盖升级后系统重新绑定无障碍
+         *  在慢速车机上可能超过 5 秒，启动宽限期内不判 Crashed/未授权。 */
+        @Volatile var processStartedAtElapsed = 0L
             private set
 
         fun hasForegroundActivity(): Boolean = foregroundActivities > 0

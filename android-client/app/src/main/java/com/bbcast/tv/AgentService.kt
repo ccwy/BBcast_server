@@ -917,6 +917,34 @@ class AgentService : Service() {
         }
     }
 
+    @Volatile private var rootWriteSecureGrantAttempted = false
+
+    /** root 已授权时补授 WRITE_SECURE_SETTINGS：覆盖安装后 ROM 把无障碍
+     *  解绑/移除时，看门狗靠它直接写回，不依赖 ADB 端口。只认已持久化的
+     *  root 已授权状态，不主动执行 su 弹授权框。 */
+    private fun grantWriteSecureViaRoot(): Boolean {
+        for (cmd in Root.suCommands()) {
+            val proc = try {
+                ProcessBuilder(cmd, "-c",
+                    "pm grant $packageName android.permission.WRITE_SECURE_SETTINGS")
+                    .redirectErrorStream(true).start()
+            } catch (_: Exception) { continue }
+            val reader = Thread {
+                try { proc.inputStream.readBytes() } catch (_: Exception) {}
+            }.apply { start() }
+            val finished = ProcWait.await(proc, 15_000)
+            if (!finished) ProcWait.destroyForcibly(proc)
+            reader.join(2000)
+            if (finished && proc.exitValue() == 0 &&
+                checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                Diag.log("[无障碍] 已通过 root 授予 WRITE_SECURE_SETTINGS")
+                return true
+            }
+        }
+        return false
+    }
+
     private fun a11yWatchdogTick() {
         if (!Watchdogs.enabled(this, Watchdogs.ACCESSIBILITY)) return
         val now = android.os.SystemClock.elapsedRealtime()
@@ -924,6 +952,15 @@ class AgentService : Service() {
             // 恢复成功清退避：马上又被关时从快档重试，不等满上一轮退避
             a11yAttempts = 0
             a11yNextAttemptAt = 0L
+            // 无障碍正常时先把自恢复的写权限备好：等覆盖安装把它关掉再补
+            // 就晚了（车机无 ADB 通道时无从授予）。每进程只试一次。
+            if (!rootWriteSecureGrantAttempted &&
+                checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                Root.isGranted(this)) {
+                rootWriteSecureGrantAttempted = true
+                Thread { runCatching { grantWriteSecureViaRoot() } }.start()
+            }
             return
         }
         // 恢复进行中（含 Crashed 先移除自身 sleep 的窗口）设置里必然是关闭态，
@@ -950,10 +987,11 @@ class AgentService : Service() {
         if (restoringAccessibility || now < a11yNextAttemptAt) return
         val granted = checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!granted && !Adb.isAuthorized(this)) {
+        val rootGranted = Root.isGranted(this)
+        if (!granted && !rootGranted && !Adb.isAuthorized(this)) {
             if (now - a11yNoPermLoggedAt >= 3_600_000) {
                 a11yNoPermLoggedAt = now
-                Diag.log("[无障碍] 已被关闭且无 WRITE_SECURE_SETTINGS、ADB 未授权，无法自恢复，需先通一次 ADB 授予")
+                Diag.log("[无障碍] 已被关闭且无 WRITE_SECURE_SETTINGS、ADB 未授权、root 未授权，无法自恢复，需先通一次 ADB 授予或手动重新开启")
             }
             a11yNextAttemptAt = now + 300_000
             return
@@ -975,8 +1013,13 @@ class AgentService : Service() {
                     Diag.log("[无障碍] 自恢复已取消（开关关闭或手动关闭）")
                     return@Thread
                 }
-                if (granted) writeAccessibilitySetting()
-                else Diag.result("自动恢复无障碍", Adb.enableAccessibility(this))
+                when {
+                    granted -> writeAccessibilitySetting()
+                    Adb.isAuthorized(this) ->
+                        Diag.result("自动恢复无障碍", Adb.enableAccessibility(this))
+                    rootGranted && grantWriteSecureViaRoot() -> writeAccessibilitySetting()
+                    else -> Diag.log("[无障碍] 自恢复无可用通道（WRITE_SECURE_SETTINGS/ADB/root 均不可用）")
+                }
                 if (Setup.accessibilitySettingOn(this)) Diag.log("[无障碍] 已自动恢复开启")
                 else Diag.log("[无障碍] 自恢复写入后仍未开启，稍后重试")
             } catch (e: Exception) {
@@ -1130,6 +1173,9 @@ class AgentService : Service() {
             return android.app.Service.START_NOT_STICKY
         }
         intent?.getStringExtra(EXTRA_SCREEN_CONSENT_SOURCE)?.let { source ->
+            // root 自升级助手路径广播可能被拦，只剩这里带覆盖升级标记：
+            // 同样清无障碍手动关判定窗（与 BootReceiver 去重）
+            if (source == "覆盖升级") notePackageReplaced(this)
             scheduleScreenConsentAfterBoot(source, "广播触发")
         }
         if (intent?.action == ACTION_ADDR_CHANGED) {
@@ -1275,6 +1321,39 @@ class AgentService : Service() {
             if (prefs.getLong(A11Y_OPENED_WHILE_ON_AT, 0L) != 0L) {
                 prefs.edit().remove(A11Y_OPENED_WHILE_ON_AT).commit()
             }
+        }
+
+        /**
+         * 覆盖安装完成（MY_PACKAGE_REPLACED/root 自升级助手）：安装会杀进程
+         * 并解绑无障碍，车机 ROM 还可能把服务从已启用列表移除。升级前若
+         * 刚从客户端入口打开过无障碍设置，判定窗标记还在，升级造成的关闭
+         * 会被看门狗误判手动关、永久停用自恢复——覆盖安装不是手动关，
+         * 清判定窗（不动 accessibilityUserOff：升级前真手动关的仍不恢复）。
+         * 顺手记一行状态快照，下次再变未授权能从日志分清是设置被移除、
+         * 设置开但未绑定，还是无写权限通道无法自恢复。
+         */
+        @Volatile private var packageReplacedNotedAt = 0L
+
+        fun notePackageReplaced(ctx: Context) {
+            // 广播与带覆盖升级标记的服务启动会先后各调一次，60 秒内只记一行
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - packageReplacedNotedAt < 60_000L) return
+            packageReplacedNotedAt = now
+            val prefs = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
+            if (prefs.getLong(A11Y_OPENED_WHILE_ON_AT, 0L) != 0L) {
+                prefs.edit().remove(A11Y_OPENED_WHILE_ON_AT).commit()
+            }
+            val writeSecure = ctx.checkSelfPermission(
+                android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            Diag.log("[无障碍] 覆盖安装后状态：设置=" +
+                (if (Setup.accessibilitySettingOn(ctx)) "开" else "关") +
+                "，服务=" + (if (Setup.accessibilityServiceActive(ctx)) "已绑定" else "未绑定") +
+                "，曾开启=" + prefs.getBoolean("accessibilityEver", false) +
+                "，手动关标记=" + prefs.getBoolean("accessibilityUserOff", false) +
+                "，WRITE_SECURE_SETTINGS=" + (if (writeSecure) "已授予" else "未授予") +
+                "，ADB已授权=" + Adb.isAuthorized(ctx) +
+                "，root已授权=" + Root.isGranted(ctx))
         }
 
         /** 明确想开启/恢复时清手动关标记（关闭态点入口、ADB 一键开启、网页拨开自恢复开关） */
