@@ -394,6 +394,10 @@ function buildMap() {
   const token = ++buildToken;
   clearTrackLine();
   try { if (lmap) lmap.remove(); } catch (_) {}
+  // 高德/百度旧实例必须 destroy：只清 innerHTML 会留孤儿实例占着已摘除的
+  // DOM 与事件，新图/标识概率被旧实例干扰（空白、标识丢失）。
+  try { if (amap) amap.destroy(); } catch (_) {}
+  try { if (bmap && bmap.destroy) bmap.destroy(); } catch (_) {}
   lmap = null; lmarker = null; lacc = null;
   amap = null; amapMarker = null; amapAcc = null;
   bmap = null; bmapMarker = null; bmapAcc = null;
@@ -410,27 +414,48 @@ function buildMap() {
     setTimeout(() => { try { lmap.invalidateSize(); } catch (_) {} }, 120);
   } else if (provider === 'amap') {
     if (!keyOf('amap')) { mapPlaceholder(t('loc_amap_key_required')); return; }
-    loadScript('https://webapi.amap.com/maps?v=2.0&key=' + encodeURIComponent(keyOf('amap')), () => {
+    mapPlaceholder(t('loc_map_loading'));
+    // 高德官方要求：appendChild 异步加载必须用 &callback=，等 AMap 对象
+    // 完整生成后再建图；只等 script onload 时子模块可能未就绪，建图抛错
+    // 或出空白图（iOS 14 慢速下概率高）。脚本同 Key 只加载一次，
+    // 重复执行会重置 AMap 命名空间、孤儿化已有地图与标识。
+    loadAmap(keyOf('amap')).then(() => {
       if (token !== buildToken) return;
-      if (!window.AMap) { el.textContent = t('loc_amap_fail'); return; }
-      amap = new AMap.Map(el, { zoom: 4, center: [108.9, 34.5], resizeEnable: true });
+      if (!window.AMap) { mapPlaceholder(t('loc_amap_fail')); return; }
+      el.innerHTML = '';
+      try {
+        amap = new AMap.Map(el, { zoom: 4, center: [108.9, 34.5], resizeEnable: true });
+      } catch (_) { amap = null; mapPlaceholder(t('loc_amap_fail')); return; }
       // 左下角比例尺
       try {
         AMap.plugin(['AMap.Scale'], () => { try { amap.addControl(new AMap.Scale({ position: 'LB' })); } catch (_) {} });
       } catch (_) {}
       amap.on('dragstart', () => { follow = false; });
       amap.on('zoomchange', updateScaleLabel); amap.on('mapmove', updateScaleLabel); amap.on('moveend', updateScaleLabel);
+      // 瓦片/覆盖物层就绪后再补放一次标识与轨迹：建图瞬间放的标识
+      // 在慢设备上可能被首帧渲染吞掉。
+      amap.on('complete', () => {
+        if (token !== buildToken || !amap) return;
+        try { amap.resize(); } catch (_) {}
+        if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
+        if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
+        updateScaleLabel();
+      });
       setTimeout(updateScaleLabel, 150);
       if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
-    });
+    }).catch(() => { if (token === buildToken) mapPlaceholder(t('loc_amap_fail')); });
   } else if (provider === 'baidu') {
     if (!keyOf('baidu')) { mapPlaceholder(t('loc_baidu_key_required')); return; }
-    window.__bmapInit = () => {
+    mapPlaceholder(t('loc_map_loading'));
+    loadBaidu(keyOf('baidu')).then(() => {
       if (token !== buildToken) return;
-      if (!window.BMapGL) { el.textContent = t('loc_baidu_fail'); return; }
-      bmap = new BMapGL.Map(el);
-      bmap.centerAndZoom(new BMapGL.Point(108.9, 34.5), 4);
+      if (!window.BMapGL) { mapPlaceholder(t('loc_baidu_fail')); return; }
+      el.innerHTML = '';
+      try {
+        bmap = new BMapGL.Map(el);
+        bmap.centerAndZoom(new BMapGL.Point(108.9, 34.5), 4);
+      } catch (_) { bmap = null; mapPlaceholder(t('loc_baidu_fail')); return; }
       bmap.enableScrollWheelZoom(true);
       // 左下角比例尺
       try { bmap.addControl(new BMapGL.ScaleControl({ anchor: window.BMAP_ANCHOR_BOTTOM_LEFT })); } catch (_) {}
@@ -441,8 +466,7 @@ function buildMap() {
       setTimeout(updateScaleLabel, 150);
       if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
-    };
-    loadScript('https://api.map.baidu.com/api?v=3.0&type=webgl&ak=' + encodeURIComponent(keyOf('baidu')) + '&callback=__bmapInit');
+    }).catch(() => { if (token === buildToken) mapPlaceholder(t('loc_baidu_fail')); });
   }
 }
 
@@ -452,13 +476,42 @@ function mapPlaceholder(text) {
   el.innerHTML = '<div class="p-3 text-secondary small">' + esc(text) + '</div>';
 }
 
-function loadScript(src, cb) {
-  const s = document.createElement('script');
-  s.src = src;
-  s.onload = () => { try { cb && cb(); } catch (_) {} };
-  s.onerror = () => { try { cb && cb(); } catch (_) {} };
-  document.head.appendChild(s);
+// 地图 SDK 单飞加载：同 Key 只注入一次脚本，后续 buildMap（进页初始化、
+// 拉设置、切设备、保存设置都会重建）直接复用已就绪的全局对象。
+// 失败清缓存允许下次重试；换 Key 才重新注入。
+const sdkLoads = {};
+function loadSdk(name, key, makeSrc, ready) {
+  const cur = sdkLoads[name];
+  if (cur && cur.key === key) return cur.promise;
+  const promise = new Promise((resolve, reject) => {
+    const cbName = '__bbMapInit_' + name;
+    let done = false;
+    const finish = ok => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (ok && ready()) resolve();
+      else { if (sdkLoads[name] && sdkLoads[name].promise === promise) delete sdkLoads[name]; reject(new Error(name + ' load fail')); }
+    };
+    // SDK 内部子模块就绪后才回调（高德/百度均支持 &callback=）；
+    // 超时明确报错，不留空白容器假装加载中。
+    const timer = setTimeout(() => finish(false), 20000);
+    window[cbName] = () => finish(true);
+    const s = document.createElement('script');
+    s.charset = 'utf-8';
+    s.src = makeSrc(cbName);
+    s.onerror = () => finish(false);
+    document.head.appendChild(s);
+  });
+  sdkLoads[name] = { key, promise };
+  return promise;
 }
+const loadAmap = key => loadSdk('amap', key,
+  cb => 'https://webapi.amap.com/maps?v=2.0&key=' + encodeURIComponent(key) + '&callback=' + cb,
+  () => !!window.AMap);
+const loadBaidu = key => loadSdk('baidu', key,
+  cb => 'https://api.map.baidu.com/api?v=3.0&type=webgl&ak=' + encodeURIComponent(key) + '&callback=' + cb,
+  () => !!window.BMapGL);
 
 async function loadLocations() {
   const reqId = currentDeviceId();
@@ -627,9 +680,22 @@ function placeMarker(d, focusZoom = false) {
       else lmap.panTo([p.lat, p.lng], { animate: true });
     }
   } else if (provider === 'amap' && amap && window.AMap) {
-    if (amapMarker) { amapMarker.setPosition([p.lng, p.lat]); amapMarker.setMap(amap); }
-    else amapMarker = new AMap.Marker({ position: [p.lng, p.lat], map: amap, zIndex: 1000 });
-    if (amapAcc) { amapAcc.setCenter([p.lng, p.lat]); amapAcc.setRadius(radius); }
+    if (amapMarker) {
+      amapMarker.setPosition([p.lng, p.lat]);
+      // 本函数被 500ms 定时器反复调用：已在图上就不要重复 setMap 重挂，
+      // 重挂会让标识在渲染帧间概率闪失；只在被摘除时补挂。
+      if (amapMarker.getMap() !== amap) amapMarker.setMap(amap);
+    } else {
+      // 与 OSM 一致的自绘蓝点，不依赖高德默认图标外链图片（加载失败即无标识）。
+      amapMarker = new AMap.Marker({
+        position: [p.lng, p.lat], map: amap, zIndex: 1000, anchor: 'center',
+        content: '<div class="bb-loc-pin"><span class="bb-loc-pin-dot"></span></div>',
+      });
+    }
+    if (amapAcc) {
+      amapAcc.setCenter([p.lng, p.lat]); amapAcc.setRadius(radius);
+      if (amapAcc.getMap() !== amap) amapAcc.setMap(amap);
+    }
     else amapAcc = new AMap.Circle({ center: [p.lng, p.lat], radius, strokeColor: '#1677d2', strokeWeight: 1, fillColor: '#1677d2', fillOpacity: .08, map: amap });
     if (follow) {
       if (focusZoom && amap.getZoom() < zoom) amap.setZoomAndCenter(zoom, [p.lng, p.lat]);
@@ -646,7 +712,10 @@ function placeMarker(d, focusZoom = false) {
       bmap.addOverlay(bmapMarker);
       try { bmapMarker.setZIndex(1000); } catch (_) {}
     }
-    if (bmapAcc) { bmapAcc.setCenter(pt); bmapAcc.setRadius(radius); }
+    if (bmapAcc) {
+      bmapAcc.setCenter(pt); bmapAcc.setRadius(radius);
+      if (!bmap.getOverlays().includes(bmapAcc)) bmap.addOverlay(bmapAcc);
+    }
     else { bmapAcc = new BMapGL.Circle(pt, radius, { strokeColor: '#1677d2', strokeWeight: 1, fillColor: '#1677d2', fillOpacity: .08 }); bmap.addOverlay(bmapAcc); }
     if (follow) {
       if (focusZoom && bmap.getZoom() < zoom) bmap.centerAndZoom(pt, zoom);

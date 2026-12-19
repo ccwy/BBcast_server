@@ -254,7 +254,7 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 /* 定位地图 */
 .map-box { height: calc(100vh - 230px); min-height: 520px; width: 100%; border-radius: 10px; overflow: hidden; background: var(--bb-map-bg); }
 /* 定位点图标：蓝色圆点 + 白色描边 + 光晕，清晰可见（不依赖外部图片，避免图标丢失） */
-.bb-loc-pin { background: transparent; border: none; }
+.bb-loc-pin { background: transparent; border: none; width: 28px; height: 28px; }
 .bb-loc-pin-dot { display: block; width: 18px; height: 18px; margin: 5px auto 0; border-radius: 50%; background: #1677d2; border: 3px solid #fff; box-shadow: 0 0 0 4px rgba(41,151,255,.35), 0 2px 7px rgba(0,0,0,.5); }
 .leaflet-container { background: var(--bb-map-bg); }
 #navBtns .btn { min-width: 40px; }
