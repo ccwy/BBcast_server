@@ -17,11 +17,18 @@ type locationShare struct {
 	// TrackID 正在记录的轨迹 ID，空=未记录；变化时前端重拉轨迹列表，
 	// 不等 5 秒轮询才同步轨迹按钮/列表。
 	TrackID string `json:"trackId"`
+	// MsgSeq/MsgKind/MsgReason 定位页共享消息：任一浏览器开/关定位、
+	// 开/停轨迹（含失败）的消息统一推送全部定位页，前端按序号递增
+	// 显示与发起端同一条；首次同步只建基线不误报历史消息。
+	MsgSeq    uint64 `json:"msgSeq"`
+	MsgKind   string `json:"msgKind"`
+	MsgReason string `json:"msgReason"`
 }
 
 // locationShareSnapshot 组装当前权威状态（locating 内存态 + 轨迹落库态）。
-func (s *Server) locationShareSnapshot(deviceID string) locationShare {
+func (s *Server) locationShareSnapshot(tenant, deviceID string) locationShare {
 	sh := locationShare{Type: "location_share", DeviceID: deviceID, Locating: s.St.Locating(deviceID)}
+	sh.MsgSeq, sh.MsgKind, sh.MsgReason = s.locationMsgSnapshot(tenant, deviceID)
 	if t, ok := s.St.ActiveLocationTrackByDevice(deviceID); ok {
 		sh.TrackID = t.ID
 	}
@@ -41,7 +48,7 @@ func (s *Server) broadcastLocationShare(tenant, deviceID string) {
 		}
 		tenant = d.TenantID
 	}
-	if b, err := json.Marshal(s.locationShareSnapshot(deviceID)); err == nil {
+	if b, err := json.Marshal(s.locationShareSnapshot(tenant, deviceID)); err == nil {
 		s.H.FanoutLocation(tenant, deviceID, b)
 	}
 }

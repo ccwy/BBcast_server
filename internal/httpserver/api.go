@@ -2111,6 +2111,11 @@ func (s *Server) handleLocations(w http.ResponseWriter, r *http.Request, sess *a
 		UpdatedAt time.Time `json:"updatedAt"`
 		HasLoc    bool      `json:"hasLoc"`
 		Locating  bool      `json:"locating"`
+		// MsgSeq/MsgKind/MsgReason 定位页共享消息轮询兜底（广播丢失时
+		// 前端按序号补显示；首次只建基线）。
+		MsgSeq    uint64 `json:"msgSeq"`
+		MsgKind   string `json:"msgKind"`
+		MsgReason string `json:"msgReason"`
 	}
 	list := make([]item, 0)
 	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
@@ -2118,6 +2123,7 @@ func (s *Server) handleLocations(w http.ResponseWriter, r *http.Request, sess *a
 			continue
 		}
 		it := item{DeviceID: d.ID, Name: d.Name, Model: d.Model, Online: s.H.IsOnline(d.ID), Locating: s.St.Locating(d.ID)}
+		it.MsgSeq, it.MsgKind, it.MsgReason = s.locationMsgSnapshot(sess.TenantID, d.ID)
 		if loc, ok := s.St.LocationByDevice(d.ID); ok {
 			it.Lat = loc.Lat
 			it.Lng = loc.Lng
@@ -2148,6 +2154,14 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 			s.broadcastLocationShare(sess.TenantID, id)
 		}
 	}
+	// 开定位先记“正在请求”共享消息并广播：另一浏览器立即看到与
+	// 发起端同一条提示，不等设备往返（最长 8 秒）才同步。
+	if op == "start" {
+		if id, ok := s.currentDeviceID(sess); ok {
+			s.noteLocationMsg(sess.TenantID, id, "starting", "")
+			s.broadcastLocationShare(sess.TenantID, id)
+		}
+	}
 	res, code, reason := s.doRelay(r, sess, "location_"+op, map[string]any{}, 8000)
 	if code != http.StatusOK {
 		// 轨迹已经在上面结束；设备离线时停止指令下发失败不应让网页显示“停止失败”。
@@ -2155,10 +2169,19 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 			// 设备离线采集必然已停（或上线后由轨迹/指令决定），落权威关闭状态。
 			if id, ok := s.currentDeviceID(sess); ok {
 				s.St.SetLocating(id, false)
+				s.noteLocationMsg(sess.TenantID, id, "stopped", "")
 				s.broadcastLocationShare(sess.TenantID, id)
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "warning": reason})
 			return
+		}
+		if id, ok := s.currentDeviceID(sess); ok {
+			kind := "start_fail"
+			if op == "stop" {
+				kind = "stop_fail"
+			}
+			s.noteLocationMsg(sess.TenantID, id, kind, reason)
+			s.broadcastLocationShare(sess.TenantID, id)
 		}
 		writeErr(w, code, reason)
 		return
@@ -2166,6 +2189,18 @@ func (s *Server) handleLocationControl(w http.ResponseWriter, r *http.Request, s
 	if id, ok := s.currentDeviceID(sess); ok {
 		// 开始按设备返回结果、停止成功即关闭；刷新页面按此回显，不靠坐标新鲜度推断。
 		s.St.SetLocating(id, op == "start" && res.OK)
+		// 消息与按钮一并统一推送：另一浏览器显示与发起端同一条
+		// （已开始/已停止/设备侧失败原因），不只同步开关状态。
+		switch {
+		case op == "start" && res.OK:
+			s.noteLocationMsg(sess.TenantID, id, "started", "")
+		case op == "start":
+			s.noteLocationMsg(sess.TenantID, id, "start_fail_device", res.Reason)
+		case res.OK:
+			s.noteLocationMsg(sess.TenantID, id, "stopped", "")
+		default:
+			s.noteLocationMsg(sess.TenantID, id, "stop_fail", res.Reason)
+		}
 		// 最新指令为准广播全部定位页：B 关定位后无定位帧，A 按钮靠此跟随关闭；
 		// B 开定位但设备暂无定位帧时，A 也靠此跟随开启。
 		s.broadcastLocationShare(sess.TenantID, id)

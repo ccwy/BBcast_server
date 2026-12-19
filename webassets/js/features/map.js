@@ -35,6 +35,7 @@ let pendingLocate = false;
 let initialFocusPending = true;
 let userAdjustedMap = false;
 let locating = false;
+let locMsgSeq = null; // 定位页共享消息序号基线：首次同步只建基线不误报历史
 let buildToken = 0;
 let pollTimer = null;
 let locateTimer = null;
@@ -101,6 +102,7 @@ export function resetLocationForDevice() {
   initialFocusPending = true;
   userAdjustedMap = false;
   locating = false;
+  locMsgSeq = null;
   tracks = [];
   activeTrackId = '';
   viewedTrackId = '';
@@ -425,7 +427,7 @@ function buildMap() {
       el.innerHTML = '';
       try {
         amap = new AMap.Map(el, { zoom: 4, center: [108.9, 34.5], resizeEnable: true });
-      } catch (_) { amap = null; mapPlaceholder(t('loc_amap_fail')); return; }
+      } catch (_) { amap = null; mapPlaceholder(t('loc_amap_fail'), true); return; }
       // 左下角比例尺
       try {
         AMap.plugin(['AMap.Scale'], () => { try { amap.addControl(new AMap.Scale({ position: 'LB' })); } catch (_) {} });
@@ -444,7 +446,7 @@ function buildMap() {
       setTimeout(updateScaleLabel, 150);
       if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
-    }).catch(() => { if (token === buildToken) mapPlaceholder(t('loc_amap_fail')); });
+    }).catch(() => { if (token === buildToken) mapPlaceholder(t('loc_amap_fail'), true); });
   } else if (provider === 'baidu') {
     if (!keyOf('baidu')) { mapPlaceholder(t('loc_baidu_key_required')); return; }
     mapPlaceholder(t('loc_map_loading'));
@@ -455,7 +457,7 @@ function buildMap() {
       try {
         bmap = new BMapGL.Map(el);
         bmap.centerAndZoom(new BMapGL.Point(108.9, 34.5), 4);
-      } catch (_) { bmap = null; mapPlaceholder(t('loc_baidu_fail')); return; }
+      } catch (_) { bmap = null; mapPlaceholder(t('loc_baidu_fail'), true); return; }
       bmap.enableScrollWheelZoom(true);
       // 左下角比例尺
       try { bmap.addControl(new BMapGL.ScaleControl({ anchor: window.BMAP_ANCHOR_BOTTOM_LEFT })); } catch (_) {}
@@ -466,14 +468,31 @@ function buildMap() {
       setTimeout(updateScaleLabel, 150);
       if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
-    }).catch(() => { if (token === buildToken) mapPlaceholder(t('loc_baidu_fail')); });
+    }).catch(() => { if (token === buildToken) mapPlaceholder(t('loc_baidu_fail'), true); });
   }
 }
 
-function mapPlaceholder(text) {
+function mapPlaceholder(text, retry) {
   const el = $('#map');
   if (!el) return;
-  el.innerHTML = '<div class="p-3 text-secondary small">' + esc(text) + '</div>';
+  el.innerHTML = '';
+  const box = document.createElement('div');
+  box.className = 'p-3 text-secondary small';
+  box.textContent = text;
+  if (retry) {
+    // 加载失败明确给重试入口：弱网/慢设备超时后不必刷新整页。
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm btn-outline-primary ms-2';
+    btn.textContent = t('loc_map_retry');
+    btn.onclick = () => {
+      buildMap();
+      if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
+      if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
+    };
+    box.appendChild(btn);
+  }
+  el.appendChild(box);
 }
 
 // 地图 SDK 单飞加载：同 Key 只注入一次脚本，后续 buildMap（进页初始化、
@@ -486,20 +505,32 @@ function loadSdk(name, key, makeSrc, ready) {
   const promise = new Promise((resolve, reject) => {
     const cbName = '__bbMapInit_' + name;
     let done = false;
+    let poll = null;
     const finish = ok => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      if (ok && ready()) resolve();
+      if (poll) clearInterval(poll);
+      if (ok) resolve();
       else { if (sdkLoads[name] && sdkLoads[name].promise === promise) delete sdkLoads[name]; reject(new Error(name + ' load fail')); }
     };
-    // SDK 内部子模块就绪后才回调（高德/百度均支持 &callback=）；
-    // 超时明确报错，不留空白容器假装加载中。
-    const timer = setTimeout(() => finish(false), 20000);
-    window[cbName] = () => finish(true);
+    // 就绪判定轮询：callback 不一定可靠——Key 无效时高德只回一段
+    // console.log 的小脚本、永不回调；慢设备/iOS 14 上 callback 也
+    // 可能迟到或子模块（AMap.Map）晚于 callback 就绪。任一路先到
+    // 都以 ready() 实测为准，不单等 callback 干等到超时报错。
+    const check = () => { if (ready()) finish(true); };
+    poll = setInterval(check, 250);
+    // 脚本已加载完仍不就绪（如 Error key 小脚本）8 秒判定失败，
+    // 明确报错给重试入口；脚本本身慢（弱网）给满 30 秒。
+    const timer = setTimeout(() => finish(false), 30000);
+    window[cbName] = check;
     const s = document.createElement('script');
     s.charset = 'utf-8';
     s.src = makeSrc(cbName);
+    s.onload = () => {
+      check();
+      setTimeout(() => { if (!ready()) finish(false); }, 8000);
+    };
     s.onerror = () => finish(false);
     document.head.appendChild(s);
   });
@@ -508,10 +539,10 @@ function loadSdk(name, key, makeSrc, ready) {
 }
 const loadAmap = key => loadSdk('amap', key,
   cb => 'https://webapi.amap.com/maps?v=2.0&key=' + encodeURIComponent(key) + '&callback=' + cb,
-  () => !!window.AMap);
+  () => !!(window.AMap && window.AMap.Map));
 const loadBaidu = key => loadSdk('baidu', key,
   cb => 'https://api.map.baidu.com/api?v=3.0&type=webgl&ak=' + encodeURIComponent(key) + '&callback=' + cb,
-  () => !!window.BMapGL);
+  () => !!(window.BMapGL && window.BMapGL.Map));
 
 async function loadLocations() {
   const reqId = currentDeviceId();
@@ -523,7 +554,7 @@ async function loadLocations() {
     const id = reqId;
     const entry = (d.locations || []).find(x => x.deviceId === id);
     // 开关状态以服务端权威 locating 为准（停止后坐标仍新鲜，不能靠更新时间推断，否则刷新误显未关闭）
-    if (entry) { locating = !!entry.locating; syncLocButton(); }
+    if (entry) { locating = !!entry.locating; syncLocButton(); applyLocationMsg(entry.msgSeq, entry.msgKind, entry.msgReason); }
     const found = entry && entry.hasLoc ? entry : null;
     if (found) {
       currentLoc = found;
@@ -552,9 +583,33 @@ function applyLocating(on) {
 
 // 多浏览器共享广播：另一浏览器开/关定位、开/停轨迹后服务端下发权威状态，
 // 最新指令为准，本页按钮立即跟随（关定位后无定位帧，只能靠此同步）。
+// 定位页共享消息统一推送：任一浏览器开/关定位、开/停轨迹（含失败）
+// 的消息由服务端记序号随 location_share 广播，全部定位页按序号递增
+// 显示与发起端同一条；/api/locations 轮询带同序号兜底补显示。
+// 首次同步只建基线，不把历史消息误报成刚发生的。
+function applyLocationMsg(seq, kind, reason) {
+  if (typeof seq !== 'number') return;
+  if (locMsgSeq === null) { locMsgSeq = seq; return; }
+  if (seq <= locMsgSeq) return;
+  locMsgSeq = seq;
+  const f = reason ? friendlyError(reason) : '';
+  switch (kind) {
+    case 'starting': setHint(t('loc_starting')); break;
+    case 'started': setHint(t('loc_started')); break;
+    case 'stopped': setHint(t('loc_stopped')); break;
+    case 'start_fail_device': setHint(f || t('loc_start_fail_plain')); if (f === t('loc_perm_tip')) { locPermState = false; syncLocButtons(); } break;
+    case 'start_fail': setHint(t('loc_start_fail', f)); break;
+    case 'stop_fail': setHint(t('loc_stop_fail', f || t('loc_start_fail_plain'))); break;
+    case 'track_started': setHint(t('loc_track_started')); break;
+    case 'track_stopped': setHint(t('loc_track_stopped')); break;
+    case 'track_error': setHint(/device offline|设备离线/i.test(reason || '') ? t('err_device_offline') : t('loc_track_error', f)); break;
+  }
+}
+
 export function onLocationShare(data) {
   if (!data || !data.deviceId || data.deviceId !== currentDeviceId()) return;
   if (typeof data.locating === 'boolean') applyLocating(data.locating);
+  applyLocationMsg(data.msgSeq, data.msgKind, data.msgReason);
   // 轨迹变化重拉列表同步轨迹按钮/记录中标记，不等 5 秒轮询。
   if (typeof data.trackId === 'string' && data.trackId !== activeTrackId) loadTracks();
 }
@@ -569,7 +624,7 @@ async function syncLocating() {
     const d = await r.json();
     if (id !== currentDeviceId()) return;
     const entry = (d.locations || []).find(x => x.deviceId === id);
-    if (entry) applyLocating(!!entry.locating);
+    if (entry) { applyLocating(!!entry.locating); applyLocationMsg(entry.msgSeq, entry.msgKind, entry.msgReason); }
   } catch (_) { /* 轮询失败静默，下轮再校准 */ }
 }
 

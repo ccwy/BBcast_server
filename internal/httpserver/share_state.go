@@ -115,7 +115,11 @@ type shareStateStore struct {
 	talkGenSeq uint64
 	deviceRecs map[string]*deviceRecordingState
 	recResults map[string]*recordingResult
-	now        func() time.Time
+	// locMsgs 定位页共享消息（与录音页 recResults 同款序号机制）：
+	// 任一浏览器开/关定位、开/停轨迹的消息统一记序号，随
+	// location_share 广播推送全部定位页，不只同步按钮。
+	locMsgs map[string]*recordingResult
+	now     func() time.Time
 	// sendCameraStop 相机观看者全过期时下发 camera_preview_stop；
 	// 默认走 hub.Request 等设备确认（同 capture guard sendStop），测试可替换。
 	sendCameraStop func(deviceID, facing string) error
@@ -142,6 +146,7 @@ func (s *Server) share() *shareStateStore {
 			talks:        make(map[string]*talkLease),
 			deviceRecs:   make(map[string]*deviceRecordingState),
 			recResults:   make(map[string]*recordingResult),
+			locMsgs:      make(map[string]*recordingResult),
 			now:          time.Now,
 			cameraTimers: make(map[string]*time.Timer),
 			talkTimers:   make(map[string]*time.Timer),
@@ -1064,6 +1069,38 @@ func (s *Server) recordingResultSnapshot(tenant, deviceID string) (uint64, strin
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if r := st.recResults[deviceID]; r != nil && r.tenant == tenant {
+		return r.seq, r.state, r.reason
+	}
+	return 0, "", ""
+}
+
+// noteLocationMsg 记一条定位页共享消息（只记序号不广播，调用方随后
+// broadcastLocationShare 一并推送；kind 见前端 map.js 映射）。
+func (s *Server) noteLocationMsg(tenant, deviceID, kind, reason string) {
+	if deviceID == "" {
+		return
+	}
+	st := s.share()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.locMsgs == nil {
+		st.locMsgs = make(map[string]*recordingResult)
+	}
+	r := st.locMsgs[deviceID]
+	if r == nil || r.tenant != tenant {
+		r = &recordingResult{tenant: tenant}
+		st.locMsgs[deviceID] = r
+	}
+	r.seq++
+	r.state = kind
+	r.reason = reason
+}
+
+func (s *Server) locationMsgSnapshot(tenant, deviceID string) (uint64, string, string) {
+	st := s.share()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if r := st.locMsgs[deviceID]; r != nil && r.tenant == tenant {
 		return r.seq, r.state, r.reason
 	}
 	return 0, "", ""

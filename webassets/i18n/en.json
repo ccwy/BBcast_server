@@ -801,6 +801,7 @@
   "loc_osm": "OpenStreetMap (no key)",
   "loc_amap_key_ph": "Amap web key",
   "loc_baidu_key_ph": "Baidu web AK",
+  "loc_map_retry": "Reload map",
   "loc_map_loading": "Loading map…",
   "loc_current_pos": "Current location",
   "loc_start_fail_plain": "Device could not start location",

@@ -801,6 +801,7 @@
   "loc_osm": "OpenStreetMap（免 Key）",
   "loc_amap_key_ph": "高德 Web端 Key",
   "loc_baidu_key_ph": "百度 Web端 AK",
+  "loc_map_retry": "重新加载地图",
   "loc_map_loading": "地图加载中…",
   "loc_current_pos": "当前位置",
   "loc_start_fail_plain": "设备侧未能开始定位",

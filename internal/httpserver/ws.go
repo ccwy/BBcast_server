@@ -325,6 +325,11 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 			}
 			if err := s.H.SendFrame(deviceID, map[string]any{"t": "cmd", "op": "location_" + op, "args": map[string]any{}}); err == nil || op == "stop" {
 				s.St.SetLocating(deviceID, op == "start")
+				if op == "start" {
+					s.noteLocationMsg(sess.TenantID, deviceID, "started", "")
+				} else {
+					s.noteLocationMsg(sess.TenantID, deviceID, "stopped", "")
+				}
 				s.broadcastLocationShare(sess.TenantID, deviceID)
 			}
 		case "talk_join":

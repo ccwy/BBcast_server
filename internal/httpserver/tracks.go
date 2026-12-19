@@ -494,15 +494,20 @@ func (s *Server) handleLocationTrackStart(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !s.H.IsOnline(id) {
+		s.noteLocationMsg(sess.TenantID, id, "track_error", "device offline")
+		s.broadcastLocationShare(sess.TenantID, id)
 		writeErr(w, http.StatusConflict, "device offline")
 		return
 	}
 	t, err := s.tracks().Start(sess.TenantID, id)
 	if err != nil {
+		s.noteLocationMsg(sess.TenantID, id, "track_error", err.Error())
+		s.broadcastLocationShare(sess.TenantID, id)
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	log.Printf("[轨迹] 开始 %s（设备 %s）", t.ID, id)
+	s.noteLocationMsg(sess.TenantID, id, "track_started", "")
 	s.broadcastLocationShare(sess.TenantID, id)
 	writeJSON(w, http.StatusOK, map[string]any{"track": t})
 }
@@ -524,10 +529,13 @@ func (s *Server) handleLocationTrackStop(w http.ResponseWriter, r *http.Request,
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	t, err := s.tracks().Stop(sess.TenantID, id, strings.TrimSpace(req.ID))
 	if err != nil {
+		s.noteLocationMsg(sess.TenantID, id, "track_error", err.Error())
+		s.broadcastLocationShare(sess.TenantID, id)
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	// 停轨迹不等于停定位：广播里 locating 保持权威值，其他端只同步轨迹按钮。
+	// 停轨迹不等于停定位：广播里 locating 保持权威值，其他端同步轨迹按钮与消息。
+	s.noteLocationMsg(sess.TenantID, id, "track_stopped", "")
 	s.broadcastLocationShare(sess.TenantID, id)
 	writeJSON(w, http.StatusOK, map[string]any{"track": t})
 }
