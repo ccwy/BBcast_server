@@ -788,6 +788,7 @@ html.no-flex-gap .act-btns > * + *, html.no-flex-gap .cam-media-tile .cam-acts >
 html.no-flex-gap .files-crumb > * + * { margin-left: 2px; }
 html.no-flex-gap #inputPanel > * + *,
 html.no-flex-gap .bb-tasks-list > * + *,
+html.no-flex-gap .live-stage-placeholder > * + *,
 html.no-flex-gap .map-zoom-ctrl > * + * { margin-top: 8px; }
 html.no-flex-gap .bb-modal-body > * + * { margin-top: 12px; }
 html.no-flex-gap .live-statusbar > * + * { margin-top: 6px; }
@@ -817,6 +818,7 @@ html.no-flex-gap .bb-inline-actions > * + * { margin-left: 8px; }
 @media (max-width: 480px) {
   html.no-flex-gap .live-fs-dock > * + * { margin-left: 8px; }
   html.no-flex-gap .live-fs-keys > * + * { margin-left: 6px; }
+  html.no-flex-gap .live-stage-placeholder > * + * { margin-top: 6px; }
 }
 @media (max-width: 575.98px) {
   html.no-flex-gap .map-zoom-ctrl > * + * { margin-top: 6px; }
