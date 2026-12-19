@@ -573,6 +573,12 @@ function openWatchdogDialog(id) {
     const patch = {};
     for (const [k] of WD_KEYS) if (current[k] !== null && current[k] !== initial[k]) patch[k] = current[k];
     if (!Object.keys(patch).length) { setDevMsg(t('dev_msg_source_prefix', single ? t('dev_src_single_watchdogs', devNameOf(single.id)) : t('global_watchdogs_btn'), t('wd_no_change'))); close(); return; }
+    // 消息通知列明改的是哪几项及开关方向，多项全列，不只写「看门狗」
+    const changeText = WD_KEYS.filter(([k]) => k in patch)
+      .map(([k, label]) => t(patch[k] ? 'wd_change_on' : 'wd_change_off', t(label)))
+      .join(t('wd_list_sep'));
+    const wdSource = t('dev_msg_source_prefix',
+      single ? t('dev_src_single_watchdogs', devNameOf(single.id)) : t('global_watchdogs_btn'), changeText);
     const saveBtn = box.querySelector('#wdSave');
     saveBtn.disabled = true;
     // 乐观更新：本地先反映新开关，失败回滚到旧值
@@ -587,14 +593,14 @@ function openWatchdogDialog(id) {
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
       setDevMsg(single
-        ? singleMsg(t('dev_src_single_watchdogs', devNameOf(single.id)), j.offline)
-        : globalMsg(t('global_watchdogs_btn'), j));
+        ? singleMsg(wdSource, j.offline)
+        : globalMsg(wdSource, j));
       close();
       fetchDevices();
     } catch (e) {
       backup.forEach(({ d, wd }) => { d.watchdogs = wd; });
       saveBtn.disabled = false;
-      setDevMsg(failMsg(single ? t('dev_src_single_watchdogs', devNameOf(single.id)) : t('global_watchdogs_btn'), e));
+      setDevMsg(failMsg(wdSource, e));
     }
   };
 }
