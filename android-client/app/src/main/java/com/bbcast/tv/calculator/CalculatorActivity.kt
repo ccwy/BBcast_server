@@ -204,10 +204,12 @@ class CalculatorActivity : Activity() {
             KeyKind.OP -> BbTheme.styleButton(this, BbTheme.accentText(this@CalculatorActivity))
             KeyKind.EQUALS -> BbTheme.styleButton(this, 0xFFFFFFFF.toInt())
         }
-        // 按键点击视觉反馈：按下背景明显加深（等号绿底按下更深一档），
-        // 触摸时再轻微缩放；只改背景与 transform，不动布局尺寸，
-        // 连按每次都即时反馈。遥控器/键盘按下走 state_pressed 同样变色。
+        // 按键点击视觉反馈：聚焦中档、按下大幅变色+文字反色（深色按下
+        // 亮灰底黑字、浅色按下深板岩底白字，等号绿底按下深绿），触摸
+        // 再缩放；只改背景/文字色与 transform，不动布局尺寸，连按每次
+        // 都即时反馈。遥控器/键盘按下走 state_pressed 同样变色。
         background = keyBackground(key.kind)
+        setTextColor(keyTextColors(key.kind))
         addPressFeedback()
         Ui.scaleOnFocus(this)
         setOnClickListener {
@@ -216,41 +218,72 @@ class CalculatorActivity : Activity() {
         }
     }
 
-    /** 按键背景：常态/聚焦/按下三档，颜色沿用 BbTheme 深浅色。 */
+    /**
+     * 按键背景：常态/聚焦/按下三档拉开差距。深色按下亮灰 #AEAEB2
+     * （常态 #2C2C2E、聚焦 #48484A）+白粗描边，浅色按下深板岩
+     * #43536B（常态 #C3CAD4、聚焦 #A3B0C2）；等号绿按下深绿
+     * （深色 #0B5D2A+亮绿描边、浅色 #052E12）。按下描边加粗到
+     * 2.5dp，聚焦与按下不再同色，遥控聚焦后再按也看得出变化。
+     */
     private fun keyBackground(kind: KeyKind): StateListDrawable {
         val light = BbTheme.isLight(this)
-        fun pill(fill: Int, stroke: Int) = GradientDrawable().apply {
+        fun pill(fill: Int, stroke: Int, strokeDp: Float = 1.5f) = GradientDrawable().apply {
             cornerRadius = 999f * resources.displayMetrics.density
             setColor(fill)
-            setStroke((1.5f * resources.displayMetrics.density).toInt().coerceAtLeast(1), stroke)
+            setStroke((strokeDp * resources.displayMetrics.density).toInt().coerceAtLeast(1), stroke)
         }
         val normal: GradientDrawable
+        val focused: GradientDrawable
         val pressed: GradientDrawable
         if (kind == KeyKind.EQUALS) {
             normal = pill(if (light) 0xFF14532D.toInt() else 0xFF1F9E48.toInt(),
                 if (light) 0xFF0A2E19.toInt() else 0xFF14532D.toInt())
-            pressed = pill(if (light) 0xFF0A2E19.toInt() else 0xFF14532D.toInt(),
+            focused = pill(if (light) 0xFF0F4023.toInt() else 0xFF177A38.toInt(),
                 if (light) 0xFF052E12.toInt() else 0xFF0A2E19.toInt())
+            pressed = pill(if (light) 0xFF052E12.toInt() else 0xFF0B5D2A.toInt(),
+                if (light) 0xFF052E12.toInt() else 0xFF32D74B.toInt(), 2.5f)
         } else {
             normal = pill(if (light) 0xFFC3CAD4.toInt() else 0xFF2C2C2E.toInt(),
                 0xFF48484A.toInt())
-            pressed = pill(if (light) 0xFF8E9BAE.toInt() else 0xFF636366.toInt(),
-                if (light) 0xFF111113.toInt() else 0xFFC7C7CC.toInt())
+            focused = pill(if (light) 0xFFA3B0C2.toInt() else 0xFF48484A.toInt(),
+                if (light) 0xFF111113.toInt() else 0xFF8E8E93.toInt())
+            pressed = pill(if (light) 0xFF43536B.toInt() else 0xFFAEAEB2.toInt(),
+                if (light) 0xFF0B1220.toInt() else 0xFFFFFFFF.toInt(), 2.5f)
         }
         return StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), pressed)
-            addState(intArrayOf(android.R.attr.state_focused), pressed)
+            addState(intArrayOf(android.R.attr.state_focused), focused)
             addState(intArrayOf(), normal)
         }
     }
 
-    /** 触摸按下轻微缩放+变淡，松开/取消恢复；不消费事件，点击照常触发。 */
+    /** 按键文字色：按下随底色反色保证对比（深色黑字、浅色白字），常态/聚焦原色。 */
+    private fun keyTextColors(kind: KeyKind): android.content.res.ColorStateList {
+        val light = BbTheme.isLight(this)
+        val normal = when (kind) {
+            KeyKind.DIGIT -> BbTheme.text(this)
+            KeyKind.FUNC -> BbTheme.muted(this)
+            KeyKind.OP -> BbTheme.accentText(this)
+            KeyKind.EQUALS -> 0xFFFFFFFF.toInt()
+        }
+        val pressed = if (kind == KeyKind.EQUALS || light) 0xFFFFFFFF.toInt() else 0xFF111113.toInt()
+        return android.content.res.ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_pressed),
+                intArrayOf(android.R.attr.state_focused),
+                intArrayOf(),
+            ),
+            intArrayOf(pressed, normal, normal),
+        )
+    }
+
+    /** 触摸按下缩放 0.90（不降低 alpha，深色下变淡会抵消变亮），松开/取消恢复；不消费事件。 */
     @SuppressLint("ClickableViewAccessibility")
     private fun Button.addPressFeedback() {
         setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> v.animate().cancel().also {
-                    v.animate().scaleX(0.93f).scaleY(0.93f).alpha(0.85f).setDuration(60).start()
+                    v.animate().scaleX(0.90f).scaleY(0.90f).alpha(1f).setDuration(50).start()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val s = if (v.isFocused) 1.04f else 1f
