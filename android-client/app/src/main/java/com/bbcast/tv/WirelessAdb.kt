@@ -57,8 +57,15 @@ internal interface AdbTransport : Closeable {
     fun shellBytes(command: String): ByteArray
     fun openShell(command: String): AdbShellSink
     /** 流式喂 stdin 执行命令（pm install -S 静默安装）：边喂边收输出，
-     *  cancelled 为真时中止并抛 IOException。退出码非 0 不抛，调用方看输出判定。 */
-    fun shellStdin(command: String, input: java.io.InputStream, cancelled: () -> Boolean): AdbShellResult
+     *  cancelled 为真时中止并抛 IOException。退出码非 0 不抛，调用方看输出判定。
+     *  onProgress(已喂字节, 已收输出字节) 供调用方无进展看门狗判定停滞。 */
+    fun shellStdin(command: String, input: java.io.InputStream, cancelled: () -> Boolean,
+                   onProgress: (Long, Long) -> Unit = { _, _ -> }): AdbShellResult
+    /** 可靠安装：先把 APK 落到 shell 可读的临时文件，再 pm install 临时文件。
+     *  不用 pm install -S stdin 直喂——实测自身升级时 shell stdin 流停滞、
+     *  adbd 无响应直到读超时。onProgress(已落字节, 输出字节)。 */
+    fun installFile(file: java.io.File, cancelled: () -> Boolean,
+                    onProgress: (Long, Long) -> Unit = { _, _ -> }): AdbShellResult
     fun supportsFeature(feature: String): Boolean
 }
 
@@ -390,6 +397,7 @@ internal class WirelessAdbConnection(
         command: String,
         input: java.io.InputStream,
         cancelled: () -> Boolean,
+        onProgress: (Long, Long) -> Unit,
     ): AdbShellResult = synchronized(writeLock) {
         connect()
         socket.soTimeout = INSTALL_TIMEOUT_MS
@@ -398,6 +406,8 @@ internal class WirelessAdbConnection(
             val localId = nextLocalId.getAndIncrement()
             writeMessage(A_OPEN, localId, 0, "shell,v2:$command".toByteArray() + byteArrayOf(0))
             var remoteId = 0
+            var fedBytes = 0L
+            var outBytes = 0L
             val raw = ByteArrayOutputStream()
             // 等对端接受（OKAY）；拒绝（CLSE）直接失败
             while (true) {
@@ -418,6 +428,8 @@ internal class WirelessAdbConnection(
                         A_OKAY -> return true
                         A_WRTE -> {
                             raw.write(m.payload)
+                            outBytes += m.payload.size
+                            onProgress(fedBytes, outBytes)
                             writeMessage(A_OKAY, localId, remoteId, null)
                         }
                         A_CLSE -> return false
@@ -434,6 +446,8 @@ internal class WirelessAdbConnection(
                 val n = input.read(buf)
                 if (n < 0) break
                 if (n == 0) continue
+                fedBytes += n
+                onProgress(fedBytes, outBytes)
                 peerClosed = !sendFrame(0, buf, 0, n)
             }
             if (!peerClosed) {
@@ -445,6 +459,8 @@ internal class WirelessAdbConnection(
                     when (m.command) {
                         A_WRTE -> {
                             raw.write(m.payload)
+                            outBytes += m.payload.size
+                            onProgress(fedBytes, outBytes)
                             writeMessage(A_OKAY, localId, remoteId, null)
                         }
                         A_CLSE -> peerClosed = true
@@ -460,6 +476,22 @@ internal class WirelessAdbConnection(
         } finally {
             runCatching { socket.soTimeout = READ_TIMEOUT_MS }
             runCatching { tlsSocket?.soTimeout = READ_TIMEOUT_MS }
+        }
+    }
+
+    /** 无线通道：cat 落临时文件（stdin 由 cat 消费，不直喂 pm），再 pm install。 */
+    override fun installFile(file: java.io.File, cancelled: () -> Boolean,
+                             onProgress: (Long, Long) -> Unit): AdbShellResult {
+        val tmp = "/data/local/tmp/bbcast-install-${System.nanoTime()}.apk"
+        try {
+            val cat = file.inputStream().use { shellStdin("cat > $tmp", it, cancelled, onProgress) }
+            if (cat.exitCode != 0) throw IOException("ADB 落临时安装包失败：${cat.output.trim().take(200)}")
+            if (cancelled()) throw IOException("已取消")
+            onProgress(file.length(), 0)
+            Diag.log("[推送] ADB 安装包已落临时文件，执行 pm install")
+            return shell("pm install -r $tmp")
+        } finally {
+            runCatching { shell("rm -f $tmp") }
         }
     }
 
@@ -644,8 +676,11 @@ internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
         command: String,
         input: java.io.InputStream,
         cancelled: () -> Boolean,
+        onProgress: (Long, Long) -> Unit,
     ): AdbShellResult {
         val sh = dadb.openShell(command)
+        val fedBytes = java.util.concurrent.atomic.AtomicLong(0)
+        val outBytes = java.util.concurrent.atomic.AtomicLong(0)
         val writeError = java.util.concurrent.atomic.AtomicReference<Exception?>()
         val writer = kotlin.concurrent.thread {
             try {
@@ -656,6 +691,7 @@ internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
                     if (n < 0) break
                     if (n == 0) continue
                     sh.write(0, buf.copyOf(n))
+                    onProgress(fedBytes.addAndGet(n.toLong()), outBytes.get())
                 }
                 sh.write(4, ByteArray(0))
             } catch (e: Exception) {
@@ -669,8 +705,8 @@ internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
             var exit = 0
             while (true) {
                 when (val p = sh.read()) {
-                    is AdbShellPacket.StdOut -> out.write(p.payload)
-                    is AdbShellPacket.StdError -> err.write(p.payload)
+                    is AdbShellPacket.StdOut -> { out.write(p.payload); onProgress(fedBytes.get(), outBytes.addAndGet(p.payload.size.toLong())) }
+                    is AdbShellPacket.StdError -> { err.write(p.payload); onProgress(fedBytes.get(), outBytes.addAndGet(p.payload.size.toLong())) }
                     is AdbShellPacket.Exit -> {
                         exit = if (p.payload.isNotEmpty()) p.payload[0].toInt() and 0xff else 0
                         break
@@ -686,6 +722,36 @@ internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
         } finally {
             runCatching { sh.close() }
             writer.join(2_000)
+        }
+    }
+
+    /**
+     * 经典通道：dadb sync 协议 push 落临时文件（不走 shell stdin 帧），
+     * 再 shell pm install 临时文件；push 失败回退 dadb 官方 install
+     * （abb_exec cmd package install 流式，adb install 同款路径）。
+     */
+    override fun installFile(file: java.io.File, cancelled: () -> Boolean,
+                             onProgress: (Long, Long) -> Unit): AdbShellResult {
+        val tmp = "/data/local/tmp/bbcast-install-${System.nanoTime()}.apk"
+        try {
+            when (val r = dadb.push(file, tmp)) {
+                is dadb.SyncResult.Success -> {
+                    onProgress(file.length(), 0)
+                    Diag.log("[推送] ADB 安装包已 push 到临时文件，执行 pm install")
+                }
+                is dadb.SyncResult.Failure -> {
+                    Diag.log("[推送] ADB push 临时安装包失败（${r.reason}），回退 dadb 官方 install")
+                    return when (val ir = dadb.install(file, "-r")) {
+                        is dadb.InstallResult.Success -> AdbShellResult(0, "Success")
+                        is dadb.InstallResult.Failure -> AdbShellResult(1, "Failure [${ir.reason}]")
+                    }
+                }
+            }
+            if (cancelled()) throw IOException("已取消")
+            val r = dadb.shell("pm install -r $tmp")
+            return AdbShellResult(r.exitCode, r.allOutput)
+        } finally {
+            runCatching { dadb.shell("rm -f $tmp") }
         }
     }
 

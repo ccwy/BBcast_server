@@ -42,6 +42,7 @@ object Pushes {
     private const val INSTALL_CHANNEL = "bbcast_install_confirm"
     private const val INSTALL_NOTIF_BASE = 0xC000
     private const val INSTALL_UI_REPOP_MS = 10_000L
+    private const val INSTALL_UI_WATCHDOG_MS = 8_000L
 
     /** WAITING：已收完排队等安装；INSTALLING：已拉起系统安装确认页，等待结果 */
     enum class Status { CONFIRMING, QUEUED, UPLOADING, WAITING, INSTALLING, INSTALLED, FAILED }
@@ -66,6 +67,10 @@ object Pushes {
         var installUiShownAt: Long = 0,
         /** 最近一次安装确认是否经通知拉起（后台 BAL 拦截时直拉静默失败） */
         var installUiViaNotification: Boolean = false,
+        /** 安装界面拉起尝试代次/次数与桥接页真正 resumed 时刻：
+         *  拉起后限时未见桥接页（BAL 静默拦截/通知横幅未点）自动重弹 */
+        var installUiAttempt: Int = 0,
+        var installUiSeenAt: Long = 0,
         /** 静默安装：网页勾选，或设备有 root 时自动；失败回退弹窗并展示原因 */
         var silent: Boolean = false,
         /** 服务端已取消/删除：安装线程/会话回调见此标记不得再装、不得把状态翻回成功 */
@@ -313,7 +318,7 @@ object Pushes {
      * 自动确认（拉起前武装，弹窗一出现即可识别点击）；无障碍未开启/
      * 未识别时弹窗不消失，悬浮窗直拉的确认页留给用户手动交互确认。
      */
-    private fun requestInstallUi(p: Push, session: Int, force: Boolean, direct: () -> Unit) {
+    private fun requestInstallUi(p: Push, session: Int, force: Boolean, forceDirect: Boolean = false, direct: () -> Unit) {
         val armed = armInstallAutoClick(p)
         val now = SystemClock.elapsedRealtime()
         if (!force && p.installUiShownAt != 0L && now - p.installUiShownAt < INSTALL_UI_REPOP_MS) return
@@ -323,13 +328,16 @@ object Pushes {
         val legacy = Build.VERSION.SDK_INT < 29
         val foreground = App.hasForegroundActivity()
         val overlay = !legacy && !foreground && Perms.overlayGranted(app)
-        val directLaunch = legacy || foreground || overlay
+        val directLaunch = forceDirect || legacy || foreground || overlay
+        Diag.log("[推送] 请求拉起安装界面 ${p.name} session=$session 前台=$foreground 悬浮窗=$overlay 旧系统=$legacy 强制直拉=$forceDirect 无障碍自动确认=$autoClick")
         val posted = !directLaunch && runCatching { postInstallNotification(p, session, autoClick) }
             .onFailure { Diag.log("[推送] 安装确认通知发送失败 ${p.name}：$it") }
             .getOrDefault(false)
         if (posted) {
             p.installUiViaNotification = true
             p.installUiShownAt = now
+            p.installUiSeenAt = 0
+            scheduleInstallUiWatchdog(p, session)
             return
         }
         if (!directLaunch) {
@@ -339,9 +347,65 @@ object Pushes {
                 (if (autoClick) "无障碍自动确认" else "手动交互确认") + "）")
         }
         direct()
+        Diag.log("[推送] 已直拉安装界面 ${p.name} session=$session（等待桥接页/确认页出现）")
         p.installUiViaNotification = false
         p.installUiShownAt = now
+        p.installUiSeenAt = 0
+        // 桥接页路径（session<0）与后台直拉（BAL 可能静默拦截）都要看门狗；
+        // 会话确认页前台直拉是系统页、无法观测 resumed，不重弹防重复弹窗
+        if (session < 0 || !foreground) scheduleInstallUiWatchdog(p, session)
     }
+
+    private val installUiHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * 安装界面拉起看门狗：8 秒未见桥接页 resumed（直拉被 BAL 静默拦截、
+     * 全屏通知只出横幅未点、桥接页被计算器落点盖住等），交替直拉/全屏
+     * 通知重弹，最多 6 次；仍未见明确记日志并保持等待确认状态上报，
+     * 不静默卡 INSTALLING。取消/终态/会话变化后旧看门狗自动失效。
+     */
+    private fun scheduleInstallUiWatchdog(p: Push, session: Int) {
+        val attempt = ++p.installUiAttempt
+        installUiHandler.postDelayed({
+            synchronized(this@Pushes) {
+                if (p.cancelled || p.status != Status.INSTALLING || p.session != session ||
+                    p.installUiAttempt != attempt) return@postDelayed
+                if (p.installUiSeenAt >= p.installUiShownAt && p.installUiSeenAt != 0L) {
+                    Diag.log("[推送] 安装桥接页已出现 ${p.name}，看门狗结束")
+                    return@postDelayed
+                }
+                if (attempt >= 6) {
+                    Diag.log("[推送] 安装界面多次拉起仍未出现 ${p.name}，保持等待确认，可在安装记录点安装重弹")
+                    p.note = Msg(R.string.push_waiting_confirm)
+                    report(p, "INSTALLING")
+                    changed()
+                    return@postDelayed
+                }
+                Diag.log("[推送] 安装界面拉起后未见桥接页 ${p.name}（第 $attempt 次），自动重弹")
+                // 交替：奇数次直拉、偶数次走全屏通知（requestInstallUi 自行判定）
+                val forceDirect = attempt % 2 == 1
+                if (session < 0) {
+                    startViewInstall(p, force = true, forceDirect = forceDirect)
+                } else {
+                    val confirm = confirms[session]
+                    if (confirm != null) startConfirmActivity(p, confirm, force = true, forceDirect = forceDirect)
+                    else startViewInstall(p, force = true, forceDirect = forceDirect)
+                }
+            }
+        }, INSTALL_UI_WATCHDOG_MS)
+    }
+
+    /** 桥接页真正 resumed：安装界面已出现，看门狗不再重弹 */
+    @Synchronized
+    internal fun onBridgeResumed(id: String, session: Int) {
+        val p = list.firstOrNull { it.id == id } ?: return
+        p.installUiSeenAt = SystemClock.elapsedRealtime()
+        Diag.log("[推送] 安装桥接页已显示 ${p.name} session=$session")
+    }
+
+    /** 是否有安装界面等待确认（计算器落点让行，不盖住安装流程） */
+    @Synchronized
+    internal fun installUiActive(): Boolean = list.any { it.status == Status.INSTALLING }
 
     @Synchronized
     internal fun displayName(fileName: String): String =
@@ -842,6 +906,12 @@ object Pushes {
             }
             val adbReason = tryAdbInstall(p, f)
             if (p.cancelled) { commitNext(); return }
+            // ADB 超时/断开可能已装上（自身升级进程被杀、连接先断）：
+            // 先核对已装版本，装上直接成功，不再回退弹窗重复安装
+            if (adbReason != null && installedVersion(p.pkg) == p.version) {
+                Diag.log("[推送] ADB 安装结果不明但已装目标版本，按成功处理 ${p.name}")
+                succeed(p); commitNext(); return
+            }
             // 无障碍已绑定时优先弹窗自动确认，不再走 root；未绑定才 root 静默
             val rootReason = when {
                 adbReason == null -> null
@@ -873,6 +943,10 @@ object Pushes {
             throw IOException(listOfNotNull(adbReason, rootReason).joinToString("；"))
         } catch (e: Exception) {
             if (p.cancelled) { commitNext(); return }
+            if (installedVersion(p.pkg) == p.version) {
+                Diag.log("[推送] 静默安装异常但已装目标版本，按成功处理 ${p.name}")
+                succeed(p); commitNext(); return
+            }
             val reason = e.message ?: "未知错误"
             Diag.log("[推送] 静默安装失败 ${p.name}：$reason，回退弹窗安装（无障碍自动确认，再不行悬浮窗交互手动确认）")
             // 静默不可用时不能直接失败结束，回退到系统安装确认页，并把原因展示给用户
@@ -1124,7 +1198,7 @@ object Pushes {
     }
 
     @Synchronized
-    private fun startViewInstall(p: Push, force: Boolean = false): Boolean {
+    private fun startViewInstall(p: Push, force: Boolean = false, forceDirect: Boolean = false): Boolean {
         if (p.cancelled) return false
         val f = apkFile(p.id)
         if (!f.exists()) {
@@ -1137,7 +1211,7 @@ object Pushes {
         if (p.viewShownAt == 0L) p.beforeUpdate = installedUpdateTime(p.pkg) ?: -1L
         p.viewShownAt = SystemClock.elapsedRealtime()
         return try {
-            requestInstallUi(p, -1, force) {
+            requestInstallUi(p, -1, force, forceDirect) {
                 app.startActivity(installBridgeIntent(p, -1))
             }
             true
@@ -1148,7 +1222,7 @@ object Pushes {
         }
     }
 
-    private fun startConfirmActivity(p: Push, intent: Intent, force: Boolean = false): Boolean {
+    private fun startConfirmActivity(p: Push, intent: Intent, force: Boolean = false, forceDirect: Boolean = false): Boolean {
         if (p.cancelled) {
             confirms.remove(p.session)
             if (p.session >= 0) runCatching { app.packageManager.packageInstaller.abandonSession(p.session) }
@@ -1160,7 +1234,7 @@ object Pushes {
         // APK 也保留到终态，确认页启动失败时还能回退 ACTION_VIEW。
         confirms[p.session] = intent
         return try {
-            requestInstallUi(p, p.session, force) { app.startActivity(intent) }
+            requestInstallUi(p, p.session, force, forceDirect) { app.startActivity(intent) }
             true
         } catch (e: Exception) {
             handleConfirmLaunchFailure(p, e)
@@ -1410,6 +1484,7 @@ object Pushes {
             (p.installUiShownAt > 0 || p.viewShownAt > 0 || confirms.containsKey(p.session))
         val label = if (uiShown) installLabel(p) else ""
         p.cancelled = true
+        p.installUiAttempt++
         BbAccessibilityService.disarmInstallAutoClick(p.pkg)
         if (p.status == Status.INSTALLING) Adb.cancelInstall()
         cancelInstallNotification(p)
@@ -1710,6 +1785,7 @@ class InstallBridgeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        Pushes.onBridgeResumed(pushId, session)
         if (!launched) {
             launched = true
             if (session >= 0) {
@@ -1730,8 +1806,10 @@ class InstallBridgeActivity : Activity() {
                 .setDataAndType(uri, "application/vnd.android.package-archive")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             try {
+                Diag.log("[推送] 桥接页拉起 ACTION_VIEW 系统安装器 id=$pushId")
                 startActivity(view)
             } catch (e: Exception) {
+                Diag.log("[推送] 桥接页拉起系统安装器失败 id=$pushId：$e")
                 Pushes.onViewFinished(pushId, e)
                 finish()
             }

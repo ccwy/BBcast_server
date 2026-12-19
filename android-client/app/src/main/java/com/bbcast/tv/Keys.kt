@@ -899,36 +899,74 @@ object Adb {
     /**
      * ADB 静默安装：shell 流式喂包 `pm install -r -S <size>`，不弹确认框、
      * 不用 root（shell 本身有静默安装能力）。APK 在应用私有缓存 shell 读
-     * 不到路径，必须 stdin 流式。换一条读超时 180 秒的新连接：大包安装
-     * 阶段可能数十秒无输出，旧连接 30 秒读超时会误判失败。调用前须已确认
-     * isAuthorized，未授权直接连接会弹授权框堵住安装队列。
+     * 不到路径，必须 stdin 流式。调用前须已确认 isAuthorized，未授权直接
+     * 连接会弹授权框堵住安装队列。
+     *
+     * 无进展看门狗：喂包字节/输出字节任一有进展即刷新，连续 45 秒无进展
+     * 判定 adbd/pm 停滞（实测自身升级 pm 流无响应、旧实现靠 180 秒读
+     * 超时干等 3 分钟才回退弹窗），关传输快速失败回退。喂包持续有进展
+     * 的大包不受影响；喂完后 pm 安装阶段无输出最多容忍 45 秒。连接读
+     * 超时 90 秒只作兜底。
      */
     @Synchronized
     internal fun installApk(ctx: Context, file: java.io.File, cancelled: () -> Boolean): AdbShellResult {
         transport?.close()
         transport = null
         installing = true
+        val total = file.length()
+        val fed = java.util.concurrent.atomic.AtomicLong(0)
+        val out = java.util.concurrent.atomic.AtomicLong(0)
+        val lastProgressAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+        val stalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
         try {
             val t = try {
-                connect(ctx, 180_000)
+                connect(ctx, 90_000)
             } catch (e: Exception) {
                 noteFailure(ctx, e)
                 throw e
             }
+            Diag.log("[推送] ADB 静默安装开始（落临时文件再 pm install，$total 字节）")
+            val watchdog = kotlin.concurrent.thread(isDaemon = true, name = "bbcast-adb-install-watchdog") {
+                while (!done.get()) {
+                    Thread.sleep(2_000)
+                    if (done.get() || cancelled()) break
+                    if (System.currentTimeMillis() - lastProgressAt.get() > ADB_INSTALL_STALL_MS) {
+                        stalled.set(true)
+                        Diag.log("[推送] ADB 静默安装无进展超时（已喂 ${fed.get()}/$total 字节、输出 ${out.get()} 字节，${ADB_INSTALL_STALL_MS / 1000} 秒无进展），断开回退")
+                        runCatching { t.close() }
+                        break
+                    }
+                }
+            }
             return try {
-                val r = file.inputStream().use { t.shellStdin("pm install -r -S ${file.length()}", it, cancelled) }
+                val r = t.installFile(file, cancelled) { f, o ->
+                    if (f != fed.get() || o != out.get()) {
+                        fed.set(f); out.set(o)
+                        lastProgressAt.set(System.currentTimeMillis())
+                    }
+                }
                 if (cancelled()) throw IOException("已取消")
                 noteSuccess(ctx)
                 r
             } catch (e: Exception) {
+                if (stalled.get() && !cancelled()) {
+                    transport = null
+                    throw IOException("ADB 静默安装无进展超时（已喂 ${fed.get()}/$total 字节，${ADB_INSTALL_STALL_MS / 1000} 秒无进展）")
+                }
                 // 取消关传输的异常不记授权失败
                 if (!cancelled()) noteFailure(ctx, e) else { transport = null }
                 throw e
+            } finally {
+                done.set(true)
+                watchdog.interrupt()
             }
         } finally {
             installing = false
         }
     }
+
+    private const val ADB_INSTALL_STALL_MS = 45_000L
 
     /** 执行失败时断开，下次重新连接；连接异常原样抛出，由调用方换成原因 */
     @Synchronized

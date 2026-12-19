@@ -92,6 +92,9 @@ object CalcRouter {
         resumedRef = WeakReference(act)
         if (act is CalculatorActivity) calcRef = WeakReference(act)
         if (isDeferredPage(act)) return
+        // 安装界面等待确认期间不落点切页，避免计算器/主页盖住安装流程；
+        // 落点标记保留，安装终态后下次 resumed 再补切
+        if (com.bbcast.tv.Pushes.installUiActive()) return
         if (returnLandingPending) {
             // 切后台再回来/任务恢复：按开关最新值落点，解锁不保留。
             // 入口已路由时 MainActivity.routeByCalcSwitch 会先清此标记，
