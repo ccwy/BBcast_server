@@ -8,7 +8,7 @@ import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket, onWake } from '../features/ws.js';
 import { createAacDecoder } from '../features/aac.js';
-import { resumeAudioContext, bindAudioUnlock, connectPlaybackSource, boostMediaElement } from '../features/audiounlock.js';
+import { resumeAudioContext, bindAudioUnlock, connectPlaybackSource, boostMediaElement, setCaptureAudioSession } from '../features/audiounlock.js';
 import { friendlyError, permGranted } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
@@ -839,6 +839,9 @@ async function startTalk(joinGen = 0) {
   if (!needDevice()) return;
   if (!state.wsReady) { setMsg(t('rec_ws_not_ready')); return; }
   if (state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy')); return; }
+  // 对讲要采集浏览器麦克风：先声明采集态，iOS 音频会话切回 auto，
+  // 否则此前监听切的 playback 纯输出类别会让 getUserMedia 被拒。
+  setCaptureAudioSession(true);
   if (!joinGen) ensureAudio(true); // 手动点对讲在手势内同步解锁；自动加入无手势靠提示点击恢复
   talkJoining = true;
   beginOp();
@@ -890,6 +893,7 @@ async function startTalk(joinGen = 0) {
     }
     if (!talkJoined) throw new Error(t('rec_busy')); // 授权期间对讲已结束，不复活
     if (micError && !joinedExisting) throw micError;
+    if (!stream) setCaptureAudioSession(false); // 只听不说：无采集，切回媒体通道保响度
     if (stream) {
       state.micStream = stream;
       const c = ensureAudio();
@@ -927,7 +931,10 @@ async function startTalk(joinGen = 0) {
     else if (joinGen && !notActive) talkJoinFailedGen = joinGen;
     if (notActive && talkJoinFailedGen === joinGen) talkJoinFailedGen = 0; // A 音频未落地，下一轮重试加入
     if (!recStale(gen) && !ended && !notActive) showRecError(e);
-  } finally { talkJoining = false; endOp(); }
+  } finally {
+    talkJoining = false; endOp();
+    if (!state.talkOn && !talkJoined) setCaptureAudioSession(false); // 加入失败/切设备收尾不留采集态
+  }
 }
 
 async function stopTalk(silent = false, localOnly = false) {
@@ -953,6 +960,7 @@ async function stopTalk(silent = false, localOnly = false) {
       try { state.micStream.getTracks().forEach(x => x.stop()); } catch (_) {}
       state.micStream = null;
     }
+    setCaptureAudioSession(false); // 采集已停，切回 playback 媒体通道（后续监听响度正常）
     if (!localOnly) {
       // 任一参与者点结束=全场结束：停设备扬声器、真停设备麦克风、
       // 清整场参与者租约（带 gen，迟到结束不误停新一场）；其他

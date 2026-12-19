@@ -47,7 +47,7 @@
       <!-- 中：画面 + 底部控制（输入框/操作按钮/说明，均与画面同宽对齐） -->
       <div class="live-center">
         <div class="live-stage" id="liveStage">
-        <img id="liveImg" hidden alt="实时画面" data-i18n-alt="alt_live_screen">
+        <img id="liveImg" hidden draggable="false" alt="实时画面" data-i18n-alt="alt_live_screen">
         <canvas id="liveCanvas" hidden></canvas>
         <!-- 全屏时浮在画面底部的安卓三键：不烧进视频帧，避免遮挡设备内容与打乱触控坐标 -->
         <div class="live-fs-dock" id="liveFsDock" data-touch-ignore>

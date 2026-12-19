@@ -134,9 +134,18 @@ body { background: var(--bb-bg); overflow-x: hidden; overflow-x: clip; }
   display: flex;
   align-items: center;
   justify-content: center;
+  /* 长按画面是远程触控，不是选文本/图片：禁选中与 iOS 长按拷贝菜单，
+     否则移动端长按自动按钮会弹出拷贝/搜索菜单并出现选中手柄 */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 .live-stage img,
 .live-stage canvas {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
   /* 关键：按自身宽高比完整缩放进舞台，居中、不裁剪、不拉伸（竖屏缩小居中、横屏铺满） */
   max-width: 100%;
   max-height: 100%;

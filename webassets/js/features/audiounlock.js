@@ -5,7 +5,29 @@
 // 同步 resume 并播一帧静音缓冲解锁 iOS Safari（只 resume 在 iOS 14
 // 的 pointerdown 里不一定生效，touchend/click + 静音缓冲才可靠）。
 
+// iOS 音频会话类别：WebAudio 默认 ambient（铃声通道），音量跟铃声
+// 走且受静音开关管，与其它软件的媒体通道音量不一致，表现为网页
+// 播放明显偏小（增益链再抬也只是在铃声通道内放大）。Safari 16.4+
+// 的 navigator.audioSession 可切到 playback 媒体通道。playback 是
+// 纯输出类别，持有期间 getUserMedia 会被拒/已采集轨道会被结束，
+// 故对讲采集期间必须先切回 auto 交 WebKit 自管，采集结束再切回。
+let captureAudioActive = false;
+function setAudioSessionType(type) {
+  try {
+    const s = navigator.audioSession;
+    if (s && s.type !== type) s.type = type;
+  } catch (_) {}
+}
+export function claimPlaybackAudioSession() {
+  if (!captureAudioActive && isTouchPlayback()) setAudioSessionType('playback');
+}
+export function setCaptureAudioSession(active) {
+  captureAudioActive = !!active;
+  if (isTouchPlayback()) setAudioSessionType(active ? 'auto' : 'playback');
+}
+
 export function resumeAudioContext(ctx, fromGesture) {
+  if (fromGesture) claimPlaybackAudioSession();
   if (!ctx || ctx.state === 'running' || ctx.state === 'closed') return;
   if (fromGesture) {
     try {
@@ -49,6 +71,7 @@ function isTouchPlayback() {
   return (navigator.maxTouchPoints || 0) > 0 || 'ontouchstart' in window;
 }
 export function connectPlaybackSource(ctx, src) {
+  claimPlaybackAudioSession(); // 自动接管后首次出声也切媒体通道（采集期间自动跳过）
   if (!isTouchPlayback() || !ctx.createGain || !ctx.createDynamicsCompressor) {
     src.connect(ctx.destination);
     return;

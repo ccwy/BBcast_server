@@ -86,6 +86,11 @@ export function setupTouch(ctx) {
   // 播放区禁止鼠标右键菜单（全屏三键浮层除外）；右键按下也不当触控点按
   stage.addEventListener('contextmenu', e => { if (!onStageUi(e)) e.preventDefault(); });
   stage.addEventListener('dragstart', e => e.preventDefault());
+  // 长按选中兜底：CSS user-select/touch-callout 之外再拦 selectstart，
+  // 并清掉按下前已存在的选区，防 iOS 弹出拷贝/搜索菜单盖住画面。
+  stage.addEventListener('selectstart', e => { if (!onStageUi(e)) e.preventDefault(); });
+  const stageImg = stage.querySelector('img');
+  if (stageImg) stageImg.draggable = false;
   const startStream = (cur) => {
     // 只认本次按下的会话：旧定时器不得把新一次点击提前拖进流式
     if (!cur || ptr !== cur || cur.streamed) return;
@@ -102,6 +107,7 @@ export function setupTouch(ctx) {
     const p = norm(e.clientX, e.clientY, snap);
     if (p.outside) return; // 黑边点击不发触控
     e.preventDefault(); ripple(e.clientX, e.clientY);
+    try { const sel = window.getSelection && window.getSelection(); if (sel) sel.removeAllRanges(); } catch (_) {}
     // t0 用事件发生时刻而非处理时刻：解码占主线程时 pointerup 处理会迟到，
     // 按处理时刻算时长会把短单击误算成长按
     const cur = {
