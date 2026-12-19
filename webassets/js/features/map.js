@@ -845,14 +845,17 @@ function placeMarker(d, focusZoom = false) {
       try { if (overlay.getMap && overlay.getMap() === null) amap.add(overlay); } catch (_) {}
     };
     if (amapMarker) {
-      amapMarker.setPosition([p.lng, p.lat]);
+      amapMarker.setCenter([p.lng, p.lat]);
       ensureOnMap(amapMarker);
     } else {
-      // 与 OSM 一致的自绘蓝点，不依赖高德默认图标外链图片（加载失败即无标识）。
-      // anchor 自 JSAPI 1.4.13 起两版都有，1.4.15/2.0 通用。
-      amapMarker = new AMap.Marker({
-        position: [p.lng, p.lat], zIndex: 1000, anchor: 'center',
-        content: '<div class="bb-loc-pin"><span class="bb-loc-pin-dot"></span></div>',
+      // 定位点与精度圈同为 Canvas 矢量覆盖物（CircleMarker + Circle），
+      // 圆心同坐标同层绘制。原 DOM Marker（content + anchor:'center'）
+      // 在 iOS 14 的 JSAPI 1.4.15 上锚点/层投影与 Canvas 圈不一致，
+      // 实测蓝点偏到精度圈边缘；CircleMarker 不依赖外链图标也不会丢。
+      amapMarker = new AMap.CircleMarker({
+        center: [p.lng, p.lat], radius: 9, zIndex: 1000,
+        strokeColor: '#fff', strokeWeight: 3,
+        fillColor: '#1677d2', fillOpacity: 1,
       });
       amap.add(amapMarker);
     }
