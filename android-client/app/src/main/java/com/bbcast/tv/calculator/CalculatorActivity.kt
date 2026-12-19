@@ -123,8 +123,8 @@ class CalculatorActivity : Activity() {
         val pad = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val rows: List<List<Key>> = listOf(
             listOf(
-                Key("AC", getString(R.string.calc_clear), KeyKind.FUNC) { engine.clear() },
-                Key("+/-", getString(R.string.calc_negate), KeyKind.FUNC) { engine.negate() },
+                Key(getString(R.string.calc_clear_label), getString(R.string.calc_clear), KeyKind.FUNC) { engine.clear() },
+                Key(getString(R.string.calc_backspace_label), getString(R.string.calc_backspace), KeyKind.FUNC) { engine.backspace() },
                 Key("%", getString(R.string.calc_percent), KeyKind.FUNC) { engine.percent() },
                 Key("÷", "÷", KeyKind.OP) { engine.inputOp(CalcEngine.Op.DIV) },
             ),
@@ -141,7 +141,7 @@ class CalculatorActivity : Activity() {
                 Key("+", "+", KeyKind.OP) { engine.inputOp(CalcEngine.Op.ADD) },
             ),
             listOf(
-                Key("DEL", getString(R.string.calc_backspace), KeyKind.FUNC) { engine.backspace() },
+                Key("+/-", getString(R.string.calc_negate), KeyKind.FUNC) { engine.negate() },
                 digit(0),
                 Key(".", getString(R.string.calc_dot), KeyKind.DIGIT) { engine.inputDot() },
                 Key("=", getString(R.string.calc_equals), KeyKind.EQUALS) { engine.equals() },
@@ -253,11 +253,28 @@ class CalculatorActivity : Activity() {
                     refresh()
                 }
             }
-            item.addView(TextView(this).apply {
-                text = "${record.expression}  ${fmt.format(Date(record.timeMillis))}"
+            // 算式左、日期时间右对齐：长算式单行省略，不挤压日期
+            val headRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            headRow.addView(TextView(this).apply {
+                text = record.expression
                 textSize = 13f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 setTextColor(BbTheme.muted(this@CalculatorActivity))
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            headRow.addView(TextView(this).apply {
+                text = fmt.format(Date(record.timeMillis))
+                textSize = 13f
+                gravity = Gravity.END
+                setTextColor(BbTheme.muted(this@CalculatorActivity))
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(8)
             })
+            item.addView(headRow)
             item.addView(TextView(this).apply {
                 text = "= ${record.result}"
                 textSize = 18f
