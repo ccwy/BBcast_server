@@ -18,13 +18,17 @@ class App : Application() {
         // 无可见窗口时必须改走全屏通知拉起桥接页，不能靠 startActivity 返回判断。
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
-                foregroundActivities++
+                synchronized(startedActivities) { startedActivities.add(activity) }
             }
             override fun onActivityStopped(activity: Activity) {
-                foregroundActivities = (foregroundActivities - 1).coerceAtLeast(0)
+                val empty = synchronized(startedActivities) {
+                    startedActivities.remove(activity)
+                    startedActivities.isEmpty()
+                }
                 // 全部 stopped=切到其他应用/桌面/最近任务：解锁失效，
-                // 开关开立即拉回计算器（旋转重建/系统页不算）
-                if (foregroundActivities == 0)
+                // 按开关立即拉回（旋转重建/系统页不算）。集合计数防
+                // started/stopped 不配对时计数漂移永不归零、切出漏检
+                if (empty)
                     CalcRouter.onAppBackgrounded(activity)
             }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
@@ -36,7 +40,10 @@ class App : Application() {
             override fun onActivityResumed(activity: Activity) { CalcRouter.onActivityResumed(activity) }
             override fun onActivityPaused(activity: Activity) { CalcRouter.onActivityPaused(activity) }
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
-            override fun onActivityDestroyed(activity: Activity) { CalcRouter.onActivityDestroyed(activity) }
+            override fun onActivityDestroyed(activity: Activity) {
+                synchronized(startedActivities) { startedActivities.remove(activity) }
+                CalcRouter.onActivityDestroyed(activity)
+            }
         })
         Diag.init(this)
         // 桌面图标自恢复：MainActivity 组件若被禁用（状态跨覆盖升级保留），
@@ -82,8 +89,12 @@ class App : Application() {
         lateinit var ctx: Context
             private set
 
-        @Volatile var foregroundActivities = 0
-            private set
+        /** 已 started 的 Activity 集合（同一实例只记一次，防计数漂移） */
+        private val startedActivities =
+            java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Activity, Boolean>())
+
+        val foregroundActivities: Int
+            get() = synchronized(startedActivities) { startedActivities.size }
 
         /** 本进程启动时刻（elapsedRealtime）：覆盖升级后系统重新绑定无障碍
          *  在慢速车机上可能超过 5 秒，启动宽限期内不判 Crashed/未授权。 */
@@ -91,5 +102,9 @@ class App : Application() {
             private set
 
         fun hasForegroundActivity(): Boolean = foregroundActivities > 0
+
+        /** 该 Activity 是否仍 started（窗口仍可见/转场中，BAL 可直拉） */
+        fun isStarted(activity: Activity): Boolean =
+            synchronized(startedActivities) { activity in startedActivities }
     }
 }

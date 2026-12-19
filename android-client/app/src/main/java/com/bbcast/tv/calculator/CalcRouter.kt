@@ -11,6 +11,9 @@ import com.bbcast.tv.CheckActivity
 import com.bbcast.tv.Diag
 import com.bbcast.tv.InstallBridgeActivity
 import com.bbcast.tv.MainActivity
+import com.bbcast.tv.Notify
+import com.bbcast.tv.Perms
+import com.bbcast.tv.R
 import com.bbcast.tv.ServerConfig
 import com.bbcast.tv.VirtualHomeActivity
 import java.lang.ref.WeakReference
@@ -27,12 +30,13 @@ import java.lang.ref.WeakReference
  * （权限弹窗/屏幕共享确认/安装确认/设置页，本应用无 resumed 页）
  * 不打断，记 pending，回到本应用 resumed 时按最新值切换。
  *
- * 切到其他应用/桌面/最近任务（全部 Activity stopped，非旋转
- * 重建）即清除密码解锁并按开关最新值立即落点：开拉回
- * 计算器、关拉回主页，不等下次打开。系统页（权限弹窗/设置/安装确认/
- * 屏幕共享确认）不打断，流程结束回本应用再按开关落点；
- * 后台拉起被系统拦截时明确记日志并保留下次打开落点。
- * 前台内页间切换不触发、不反复顶回。
+ * 切到其他软件/桌面（返回桌面、滑动手势、最近任务）即清除
+ * 密码解锁并按开关最新值立即拉回：开计算器、关主页，不等
+ * 下次打开。检测提前到 onUserLeaveHint（窗口仍可见），全部
+ * stopped 兜底；直拉被 BAL 拦截再走全屏通知。系统页（权限
+ * 弹窗/设置/安装确认/屏幕共享确认）不打断，流程结束回本
+ * 应用再按开关落点。软件内部页间切换不额外顶回，解锁前台
+ * 正常使用。
  */
 object CalcRouter {
     private val main = Handler(Looper.getMainLooper())
@@ -47,6 +51,8 @@ object CalcRouter {
     @Volatile private var systemPageAt = 0L
     /** 拉回尝试代次：新切出/回前台使旧校验失效 */
     @Volatile private var pullBackGen = 0
+    /** 已排程拉回（切出提示与全部 stopped 两路检测去重） */
+    @Volatile private var pullBackPending = false
     @Volatile private var resumedRef: WeakReference<Activity>? = null
     @Volatile private var calcRef: WeakReference<CalculatorActivity>? = null
 
@@ -76,47 +82,158 @@ object CalcRouter {
     }
 
     /**
+     * 用户主动切出（Home/最近任务/切其他应用）：onUserLeaveHint 在
+     * 窗口仍可见时先到，比全部 stopped 早一拍——旧逻辑等全部
+     * stopped 后 400ms 再用 applicationContext 拉回，Android 10+
+     * 无可见窗口被 BAL 静默拦截（无悬浮窗必拦），切回必失败。
+     * 提前检测后短延迟拉回，窗口转场中/悬浮窗豁免直拉，
+     * 被拦再走全屏通知。
+     */
+    fun onUserLeaveHint(act: Activity) {
+        if (act.isChangingConfigurations || isDeferredPage(act)) return
+        Diag.log("[界面] 检测到切出客户端（${act.javaClass.simpleName}）")
+        unlocked = false
+        returnLandingPending = true
+        schedulePullBack(act, "切出提示")
+    }
+
+    /**
      * App 全部 Activity stopped（切其他应用/桌面/最近任务/锁屏/
-     * 进系统页）：立即清除解锁。非系统流程/安装流程/锁屏时
-     * 按开关最新值立即落点（开计算器、关主页）；拉起被拦截
-     * 保留回前台落点。
-     * 配置变化重建不算切后台。
+     * 进系统页）：切出提示没覆盖的路径（通知点进其他应用等）
+     * 在此兜底检测。配置变化重建不算切后台。
      */
     fun onAppBackgrounded(act: Activity) {
         if (act.isChangingConfigurations) return
         unlocked = false
         returnLandingPending = true
-        if (isDeferredPage(act) || com.bbcast.tv.Pushes.installUiActive()) return
-        if (android.os.SystemClock.elapsedRealtime() - systemPageAt < 3000L) return
+        Diag.log("[界面] 检测到切出客户端（全部页面已停止）")
+        schedulePullBack(act, "全部停止")
+    }
+
+    /** 抑制原因：系统流程/安装确认/锁屏不拉回打断，逐因记日志 */
+    private fun pullBackSuppressed(act: Activity): String? {
+        if (isDeferredPage(act)) return "安装桥接/虚拟屏/检查页"
+        if (com.bbcast.tv.Pushes.installUiActive()) return "安装确认等待中"
+        val since = android.os.SystemClock.elapsedRealtime() - systemPageAt
+        if (systemPageAt > 0 && since < 3000L) return "系统页流程（${since}ms 前登记）"
         val km = act.getSystemService(android.app.KeyguardManager::class.java)
-        if (km?.isKeyguardLocked == true) return
+        if (km?.isKeyguardLocked == true) return "锁屏"
+        return null
+    }
+
+    private fun schedulePullBack(act: Activity, source: String) {
+        pullBackSuppressed(act)?.let {
+            Diag.log("[界面] 切出不拉回：$it，下次打开按开关落点")
+            return
+        }
+        if (pullBackPending) return
+        pullBackPending = true
         val gen = ++pullBackGen
+        val actRef = WeakReference(act)
         val appCtx = act.applicationContext
-        // 切出瞬间窗口还在转场：短延迟后拉回，期间回前台则取消
         main.postDelayed({
-            if (gen != pullBackGen || App.hasForegroundActivity()) return@postDelayed
+            pullBackPending = false
+            if (gen != pullBackGen) return@postDelayed
             val on = ServerConfig.calcStart(appCtx)
-            Diag.log("[界面] 切出客户端，按计算器开关立即切回${if (on) "计算器" else "主页"}")
-            runCatching {
-                appCtx.startActivity(Intent(appCtx,
-                    if (on) CalculatorActivity::class.java else MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-            }.onFailure {
-                Diag.log("[界面] 切回${if (on) "计算器" else "主页"}拉起失败（${it.javaClass.simpleName}），下次打开按开关落点")
+            val target = if (on) "计算器" else "主页"
+            val resumed = resumedRef?.get()
+            if (if (on) resumed is CalculatorActivity else resumed is MainActivity) {
+                returnLandingPending = false
+                return@postDelayed
             }
-            // 校验真拉回：BAL 静默拦截不抛异常，靠 resumed 复核
+            if (resumed != null && App.hasForegroundActivity()) {
+                // 已快速回到本应用普通页：回前台落点逻辑接管，不重复拉
+                Diag.log("[界面] 切出后已回客户端，按开关落点$target")
+                return@postDelayed
+            }
+            val from = actRef.get()
+            val legacy = android.os.Build.VERSION.SDK_INT < 29
+            val overlay = !legacy && Perms.overlayGranted(appCtx)
+            val visible = from != null && App.isStarted(from)
+            Diag.log("[界面] 切出拉回$target（$source，窗口可见=$visible 悬浮窗=$overlay 旧系统=$legacy）")
+            val intent = Intent(appCtx,
+                if (on) CalculatorActivity::class.java else MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            runCatching {
+                // 窗口仍可见时从原 Activity 拉（BAL 豁免）；已停止靠
+                // 悬浮窗/旧系统豁免用 applicationContext 拉
+                if (visible && !from!!.isFinishing && !from.isDestroyed)
+                    from.startActivity(intent)
+                else appCtx.startActivity(intent)
+            }.onFailure {
+                Diag.log("[界面] 切回${target}直拉失败（${it.javaClass.simpleName}）")
+            }
+            // 校验真拉回：BAL 静默拦截不抛异常，靠 resumed 复核；
+            // 未拉回再发全屏通知（锁屏/已授权直接拉起，未授权出横幅）
             main.postDelayed({
                 if (gen != pullBackGen) return@postDelayed
-                val resumed = resumedRef?.get()
-                if (if (on) resumed is CalculatorActivity else resumed is MainActivity) {
+                val r = resumedRef?.get()
+                if (if (on) r is CalculatorActivity else r is MainActivity) {
                     returnLandingPending = false
+                    cancelLandingNotification(appCtx)
                     if (!on) closeCalculator()
+                    Diag.log("[界面] 切出已切回$target")
                 } else if (!App.hasForegroundActivity()) {
-                    Diag.log("[界面] 切回${if (on) "计算器" else "主页"}被系统拦截，下次打开按开关落点")
+                    Diag.log("[界面] 切回${target}直拉被系统拦截，改发全屏通知")
+                    postLandingNotification(appCtx, on)
+                    main.postDelayed({
+                        if (gen != pullBackGen) return@postDelayed
+                        val r2 = resumedRef?.get()
+                        if (if (on) r2 is CalculatorActivity else r2 is MainActivity) {
+                            returnLandingPending = false
+                            cancelLandingNotification(appCtx)
+                            if (!on) closeCalculator()
+                            Diag.log("[界面] 切出已切回$target（全屏通知）")
+                        } else if (!App.hasForegroundActivity()) {
+                            Diag.log("[界面] 切回${target}被系统拦截（全屏权限=" +
+                                (if (Perms.fullScreenIntentGranted(appCtx)) "已授予" else "未授予") +
+                                " 悬浮窗=" + Perms.overlayGranted(appCtx) +
+                                "），下次打开按开关落点")
+                        }
+                    }, 1500L)
                 }
-            }, 1500L)
-        }, 400L)
+            }, 1200L)
+        }, 350L)
+    }
+
+    private const val LANDING_CHANNEL = "bbcast_calc_landing"
+    private const val LANDING_NOTIF_ID = 0xCA1C
+
+    private fun postLandingNotification(ctx: Context, on: Boolean) {
+        val nm = ctx.getSystemService(android.app.NotificationManager::class.java) ?: return
+        Notify.ensureChannel(ctx, LANDING_CHANNEL, ctx.getString(R.string.calc_landing_notif_title),
+            android.app.NotificationManager.IMPORTANCE_HIGH)
+        if (android.os.Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) {
+            Diag.log("[界面] 切回全屏通知不可用：通知权限未授予")
+            return
+        }
+        val intent = Intent(ctx,
+            if (on) CalculatorActivity::class.java else MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val pending = android.app.PendingIntent.getActivity(ctx, LANDING_NOTIF_ID, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                android.app.PendingIntent.FLAG_IMMUTABLE)
+        val n = Notify.builder(ctx, LANDING_CHANNEL)
+            .setContentTitle(ctx.getString(R.string.calc_landing_notif_title))
+            .setContentText(ctx.getString(R.string.calc_landing_notif_body))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setCategory(android.app.Notification.CATEGORY_CALL)
+            .setVisibility(android.app.Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(pending)
+            .setFullScreenIntent(pending, true)
+            .setAutoCancel(true)
+            .build()
+        runCatching { nm.notify(LANDING_NOTIF_ID, n) }
+            .onFailure { Diag.log("[界面] 切回全屏通知发送失败：$it") }
+    }
+
+    private fun cancelLandingNotification(ctx: Context) {
+        runCatching {
+            ctx.getSystemService(android.app.NotificationManager::class.java)
+                ?.cancel(LANDING_NOTIF_ID)
+        }
     }
 
     /**
@@ -135,12 +252,21 @@ object CalcRouter {
     /** App 生命周期回调统一登记（覆盖全部本应用页） */
     fun onActivityResumed(act: Activity) {
         pullBackGen++
+        pullBackPending = false
+        // 已回本应用：系统页登记失效，用户紧接着切出不再被 3 秒窗误抑制
+        systemPageAt = 0L
         resumedRef = WeakReference(act)
         if (act is CalculatorActivity) calcRef = WeakReference(act)
+        if (act is CalculatorActivity || act is MainActivity)
+            cancelLandingNotification(act.applicationContext)
         if (isDeferredPage(act)) return
         // 安装界面等待确认期间不落点切页，避免计算器/主页盖住安装流程；
         // 落点标记保留，安装终态后下次 resumed 再补切
-        if (com.bbcast.tv.Pushes.installUiActive()) return
+        if (com.bbcast.tv.Pushes.installUiActive()) {
+            if (returnLandingPending)
+                Diag.log("[界面] 回到客户端暂不落点：安装确认等待中")
+            return
+        }
         if (returnLandingPending) {
             // 切后台再回来/任务恢复：按开关最新值落点，解锁不保留。
             // 入口已路由时 MainActivity.routeByCalcSwitch 会先清此标记，

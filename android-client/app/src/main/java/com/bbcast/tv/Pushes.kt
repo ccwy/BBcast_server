@@ -403,9 +403,23 @@ object Pushes {
         Diag.log("[推送] 安装桥接页已显示 ${p.name} session=$session")
     }
 
-    /** 是否有安装界面等待确认（计算器落点让行，不盖住安装流程） */
+    /**
+     * 是否真有安装界面等待确认（计算器落点让行，不盖住安装流程）：
+     * 只认桥接页活着、会话确认 Intent 在手、或刚请求拉起界面
+     * （看门狗重弹窗内）。静默安装中/卡死的旧 INSTALLING 记录
+     * 不算——否则一条卡安装中记录会长期抑制计算器切出拉回。
+     */
     @Synchronized
-    internal fun installUiActive(): Boolean = list.any { it.status == Status.INSTALLING }
+    internal fun installUiActive(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        return list.any { p ->
+            p.status == Status.INSTALLING && !p.cancelled && (
+                bridge?.pushId == p.id ||
+                    confirms.containsKey(p.session) ||
+                    (p.installUiShownAt > 0 && now - p.installUiShownAt < 60_000L)
+                )
+        }
+    }
 
     @Synchronized
     internal fun displayName(fileName: String): String =

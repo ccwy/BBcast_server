@@ -1,5 +1,7 @@
 package com.bbcast.tv
 
+import com.bbcast.tv.calculator.CalcRouter
+
 import android.app.Activity
 import android.content.Context
 import android.content.DialogInterface
@@ -25,6 +27,12 @@ import java.util.Locale
  * 遥控方式、已授权设备、IP 控制（仅索尼：开启步骤 + 密钥），以及自检、重新引导两个入口。
  */
 class SettingsActivity : Activity() {
+    /** 切到其他应用/桌面：窗口仍可见时先检测，按开关立即切回 */
+    override fun onUserLeaveHint() {
+        CalcRouter.onUserLeaveHint(this)
+        super.onUserLeaveHint()
+    }
+
     // 小屏触屏设备上整页等比缩小（Ui.fit）
     override fun attachBaseContext(base: Context) = super.attachBaseContext(Ui.fit(base))
 

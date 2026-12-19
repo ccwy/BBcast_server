@@ -40,6 +40,12 @@ class MainActivity : Activity() {
     }
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
+    /** 切到其他应用/桌面：窗口仍可见时先检测，按开关立即切回 */
+    override fun onUserLeaveHint() {
+        CalcRouter.onUserLeaveHint(this)
+        super.onUserLeaveHint()
+    }
+
     /** 跳外部系统页（设置/文件选择等）先登记，计算器切出拉回不打断系统流程 */
     override fun startActivity(intent: Intent) {
         if (intent.component?.packageName != packageName) CalcRouter.expectSystemPage()

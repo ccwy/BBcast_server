@@ -48,6 +48,12 @@ class CalculatorActivity : Activity() {
     private lateinit var displayView: TextView
     private lateinit var historyBox: LinearLayout
 
+    /** 切到其他应用/桌面：窗口仍可见时先检测，按开关立即切回 */
+    override fun onUserLeaveHint() {
+        CalcRouter.onUserLeaveHint(this)
+        super.onUserLeaveHint()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         BbTheme.applyWindow(this)

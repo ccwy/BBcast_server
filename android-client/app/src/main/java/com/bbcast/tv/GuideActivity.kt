@@ -1,5 +1,7 @@
 package com.bbcast.tv
 
+import com.bbcast.tv.calculator.CalcRouter
+
 import android.app.Activity
 import android.content.Context
 import android.os.Bundle
@@ -15,6 +17,12 @@ import android.widget.TextView
  * 走完一次后不再自动打开，设置里的“重新引导”可以重新进入。
  */
 class GuideActivity : Activity() {
+    /** 切到其他应用/桌面：窗口仍可见时先检测，按开关立即切回 */
+    override fun onUserLeaveHint() {
+        CalcRouter.onUserLeaveHint(this)
+        super.onUserLeaveHint()
+    }
+
     // 小屏触屏设备上整页等比缩小（Ui.fit）
     override fun attachBaseContext(base: Context) = super.attachBaseContext(Ui.fit(base))
 
