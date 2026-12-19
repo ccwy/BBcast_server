@@ -1440,6 +1440,8 @@ func (s *Server) artifactAvailable(artifactID string) bool {
 
 // handlePushList 返回当前设备的推送记录。网页轮询它作为 WS 状态之外的兜底，
 // 避免设备不再上报 state 时安装记录永远停在旧状态（如“排队中”）。
+// ?all=1 返回本租户全部设备（全局升级弹窗逐台跟随状态用；只查当前设备时
+// 非当前设备装完也永远停在“已上传”）。
 func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -1447,7 +1449,7 @@ func (s *Server) handlePushList(w http.ResponseWriter, r *http.Request, sess *au
 	}
 	id, _ := s.currentDeviceID(sess)
 	list := s.St.PushesByTenant(sess.TenantID)
-	if id != "" {
+	if id != "" && r.URL.Query().Get("all") != "1" {
 		list = s.St.PushesByDevice(id) // 安装记录按设备存，天然只带这台设备的
 	}
 	items := make([]map[string]any, 0)

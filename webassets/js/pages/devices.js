@@ -304,21 +304,30 @@ async function globalUpgrade() {
       const pushByDevice = {};
       (j.results || []).forEach(x => {
         if (x.error) setStatus(x.deviceId, friendlyError(x.error));
-        else if (!x.online) setStatus(x.deviceId, t('upgrade_global_offline'));
-        else { pushByDevice[x.pushId] = x.deviceId; setStatus(x.deviceId, t('st_uploaded')); }
+        else {
+          // 离线排队的也纳入轮询：弹窗开着时上线补发安装，状态同样跟随。
+          if (x.pushId) pushByDevice[x.pushId] = x.deviceId;
+          setStatus(x.deviceId, x.online ? t('st_uploaded') : t('upgrade_global_offline'));
+        }
       });
       $('#devMsg').textContent = t('global_result', j.total, j.sent, j.offline);
       // 轮询安装记录逐台更新状态，全部终态或关弹窗停。
       const poll = async () => {
         if (closed || !Object.keys(pushByDevice).length) { if (timer) clearInterval(timer); return; }
         try {
-          const rr = await api('/api/pushes');
+          const rr = await api('/api/pushes?all=1'); // 全局弹窗逐台跟随，不能只查当前设备
           const jj = await rr.json().catch(() => ({}));
           (jj.items || []).forEach(it => {
             const devId = pushByDevice[it.id];
             if (!devId) return;
             const key = PUSH_STATUS_KEY[it.status];
             let text = (key ? t(key) : it.status);
+            // 离线排队记录服务端状态也是 UPLOADED，设备没上线前保留离线提示，
+            // 上线补发后状态推进（下载中/已安装等）再跟随显示。
+            const dev = getDevices().find(d => d.id === devId);
+            if (dev && !dev.online && (it.status === 'UPLOADED' || it.status === 'QUEUED')) {
+              text = t('upgrade_global_offline');
+            }
             if (it.status === 'DOWNLOADING' && it.size > 0) {
               text += ' ' + Math.min(100, Math.floor((it.loaded || 0) / it.size * 100)) + '%' +
                 (it.speed > 0 ? ' · ' + fmtSpeed(it.speed) : '');
