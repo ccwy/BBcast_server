@@ -465,9 +465,13 @@ class CalculatorActivity : Activity() {
      * 落点计算器、返回主页仍需输密码按等号。
      */
     override fun onBackPressed() {
-        CalcRouter.onCalculatorBackExit()
-        Diag.log("[计算器] 返回键退出到桌面/上一应用")
-        if (!moveTaskToBack(true)) CalcRouter.cancelCalculatorBackExit()
+        CalcRouter.onCalculatorBackExit(this)
+        if (moveTaskToBack(true)) {
+            Diag.log("[计算器] 返回键退出到桌面/上一应用")
+        } else {
+            CalcRouter.cancelCalculatorBackExit()
+            Diag.log("[计算器] 返回键退出失败，留在计算器")
+        }
     }
 
     private fun goHome() {

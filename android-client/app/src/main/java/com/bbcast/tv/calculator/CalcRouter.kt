@@ -63,9 +63,15 @@ object CalcRouter {
     @Volatile private var pullBackNotifSent = false
     @Volatile private var resumedRef: WeakReference<Activity>? = null
     @Volatile private var calcRef: WeakReference<CalculatorActivity>? = null
-    /** 计算器返回键主动退出抑制截止：本次切出不拉回（切出提示与
-     *  全部停止两路检测都在窗内抑制），回前台 resumed 即清除 */
-    @Volatile private var backExitSuppressUntil = 0L
+    /** 计算器返回键主动退出中：本次切出不拉回。抑制以回前台
+     *  resumed 清除为准，不靠固定时间窗——慢机全部 stopped
+     *  迟到超过时间窗也不能把主动退出误判成切出拉回。 */
+    @Volatile private var backExitActive = false
+    /** 返回键登记前的原状态：moveTaskToBack 失败时一并恢复，
+     *  否则已清的解锁/已置的落点标记残留，输密码回主页会被
+     *  落点分支顶回计算器、密码白输一次 */
+    @Volatile private var backExitPrevUnlocked = false
+    @Volatile private var backExitPrevReturnLanding = false
 
     /**
      * 前台解锁会话：计算器里输入密码按等号返回主页后置位，仅本次
@@ -97,22 +103,28 @@ object CalcRouter {
      * 本次切出不拉回，解锁失效，下次打开仍按开关落点、密码照常。
      * 已排程/已发出的拉回一并作废，防退出后又被顶回。
      */
-    fun onCalculatorBackExit() {
+    fun onCalculatorBackExit(ctx: Context) {
+        backExitPrevUnlocked = unlocked
+        backExitPrevReturnLanding = returnLandingPending
         unlocked = false
         returnLandingPending = true
-        backExitSuppressUntil = android.os.SystemClock.elapsedRealtime() + 3000L
+        backExitActive = true
         pullBackGen++
         pullBackPending = false
         pullBackTarget = null
+        // 已发出的全屏拉回通知一并作废，防退出后通知又把任务顶回
+        cancelLandingNotification(ctx)
     }
 
-    /** moveTaskToBack 失败没退成：撤销抑制，留在计算器照常 */
+    /** moveTaskToBack 失败没退成：撤销抑制并恢复登记前状态，
+     *  留在计算器照常（解锁/落点标记不残留） */
     fun cancelCalculatorBackExit() {
-        backExitSuppressUntil = 0L
+        backExitActive = false
+        unlocked = backExitPrevUnlocked
+        returnLandingPending = backExitPrevReturnLanding
     }
 
-    private fun backExitSuppressed(): Boolean =
-        android.os.SystemClock.elapsedRealtime() <= backExitSuppressUntil
+    private fun backExitSuppressed(): Boolean = backExitActive
 
     /**
      * 用户主动切出（Home/最近任务/切其他应用）：onUserLeaveHint 在
@@ -321,7 +333,7 @@ object CalcRouter {
         // 已回本应用：系统页登记失效，用户紧接着切出不再被 3 秒窗误抑制；
         // 返回键退出抑制同理清除，下次切出照常拉回
         systemPageAt = 0L
-        backExitSuppressUntil = 0L
+        backExitActive = false
         resumedRef = WeakReference(act)
         if (act is CalculatorActivity) calcRef = WeakReference(act)
         // 拉回目标页落地（慢落地也算，不等复核窗）：记已落地清状态；
