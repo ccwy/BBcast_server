@@ -536,6 +536,29 @@ function tile(it, idx) {
   box.appendChild(no);
   box.onclick = () => openMedia('/api/media/file/' + encodeURIComponent(it.id), it.kind === 'video' ? 'video' : 'image', it.name);
   col.appendChild(box);
+  col._refs = { box, time, dl, del, chk, no };
+  return col;
+}
+
+// 瓦片按 id 复用：renderMedia（搜索/全选/语言/条数/拍照录像完成/5 秒
+// 签名变化）不再全量重建 img/video 元素，避免全部缩略图重新解码、
+// 视频重新拉元数据首帧。复用时只更新文案/勾选/序号/事件绑定的新项。
+const camTileCache = new Map();
+function updateTile(col, it, idx) {
+  const r = col._refs;
+  r.box.title = it.name || '';
+  const devLabel = it.deviceName || (it.deviceId && it.deviceId !== 'unknown' ? it.deviceId.slice(0, 8) : t('media_device_unknown'));
+  r.time.textContent = devLabel + ' · ' + fmtTime(it.createdAt ? new Date(it.createdAt).getTime() : 0) + ' · ' + fmtSize(it.size);
+  r.dl.textContent = t('download');
+  r.dl.onclick = e => { e.stopPropagation(); downloadMedia(it); };
+  r.del.title = t('camera_delete');
+  r.del.onclick = e => { e.stopPropagation(); removeMedia(it); };
+  r.chk.checked = camSelected.has(it.id);
+  r.chk.onchange = () => { r.chk.checked ? camSelected.add(it.id) : camSelected.delete(it.id); syncCamBatch(); };
+  r.no.textContent = String(idx + 1);
+  const badge = r.box.querySelector('.cam-badge');
+  if (badge) badge.textContent = t('gallery_video');
+  r.box.onclick = () => openMedia('/api/media/file/' + encodeURIComponent(it.id), it.kind === 'video' ? 'video' : 'image', it.name);
   return col;
 }
 
@@ -566,10 +589,21 @@ async function removeMedia(it) {
 function renderMedia() {
   const grid = $('#camMediaGrid');
   if (!grid) return;
-  grid.textContent = '';
   const rows = camRows();
   $('#camMediaEmpty').classList.toggle('d-none', rows.length > 0);
-  rows.forEach((it, idx) => grid.appendChild(tile(it, idx)));
+  // 清掉已删除项的瓦片缓存（搜索过滤掉的仍在 items 里，保留复用）
+  const alive = new Set(state.items.map(x => x.id));
+  for (const id of [...camTileCache.keys()]) if (!alive.has(id)) camTileCache.delete(id);
+  const keep = new Set();
+  rows.forEach((it, idx) => {
+    let col = camTileCache.get(it.id);
+    if (col) updateTile(col, it, idx);
+    else { col = tile(it, idx); camTileCache.set(it.id, col); }
+    keep.add(col);
+    // 已在正确位置不动（移动 video 节点可能重拉元数据），位置不对才插入
+    if (grid.children[idx] !== col) grid.insertBefore(col, grid.children[idx] || null);
+  });
+  for (const col of [...grid.children]) if (!keep.has(col)) col.remove();
   $('#camCount').textContent = String(rows.length);
   syncCamBatch();
 }

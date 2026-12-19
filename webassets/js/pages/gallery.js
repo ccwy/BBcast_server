@@ -18,6 +18,8 @@ import { onWake } from '../features/ws.js';
 mountNav('gallery');
 
 let items = [];
+let thumbDeviceId = ''; // items 缩略图所属设备：切设备后同 id 是另一张图，不复用
+const thumbKey = x => x.type + ':' + x.id + ':' + (x.volume || '');
 let galQuery = '';
 const galSelected = new Set();
 const galKey = x => x.type + ':' + x.id;
@@ -128,7 +130,10 @@ async function pollShareTransfers() {
     try { data = await getData('/api/share/state'); } catch (_) { return; }
     const all = data && Array.isArray(data.transfers) ? data.transfers : [];
     for (const tr of all) {
-      if (!tr || !tr.id || !tr.kind === 'gallery' && ownTransferKeys.has(shareKey(tr))) continue;
+      // 只认相册抓取终态；本页发起的排除（预览/下载完成不刷新相册，
+      // 否则每次预览都全量重载缩略图）。注意 !tr.kind === 'gallery'
+      // 是运算符优先级陷阱（恒 false），必须写 tr.kind !== 'gallery'。
+      if (!tr || !tr.id || tr.kind !== 'gallery' || ownTransferKeys.has(shareKey(tr))) continue;
       if (!['done','error','canceled','cancelled','failed'].includes(tr.state)) continue;
       const tk = shareKey(tr)+':'+tr.state+':'+(tr.updatedAt||0);
       if (seenTerminal.has(tk)) continue;
@@ -251,14 +256,22 @@ async function loadThumbs(list) {
   const worker = async () => {
     while (i < list.length) {
       const it = list[i++];
+      if (it.thumbUrl || it._thumbLoading) continue;
+      it._thumbLoading = true;
       try {
         const d = await getData('/api/gallery/thumb', { id: it.id, video: it.type === 'video' ? 1 : '', volume: it.volume || '' });
         if (d.id) {
-          it.thumbId = d.id;
-          it.thumbUrl = '/api/media/file/' + encodeURIComponent(d.id);
-          setThumb(it);
+          // 刷新后 items 已换新对象：缩略图转交同键新项，项已消失则删临时文件，
+          // 不挂在脱离列表的旧对象上（否则新项又重新请求一遍）。
+          const cur = items.find(x => thumbKey(x) === thumbKey(it));
+          if (cur) {
+            cur.thumbId = d.id;
+            cur.thumbUrl = '/api/media/file/' + encodeURIComponent(d.id);
+            setThumb(cur);
+          } else deleteTemp(d.id);
         }
       } catch (_) { /* 单张失败不影响其它媒体 */ }
+      finally { it._thumbLoading = false; }
     }
   };
   await Promise.all([worker(), worker(), worker()]);
@@ -355,6 +368,7 @@ async function deleteItem(it) {
   $('#galMsg').textContent = t('loading');
   try {
     await postData('/api/gallery/delete', { id: it.id, video: it.type === 'video', volume: it.volume || '' });
+    if (it.thumbId) deleteTemp(it.thumbId);
     items = items.filter(x => x !== it);
     render();
     const photos = items.filter(x => x.type !== 'video').length;
@@ -369,7 +383,14 @@ async function load(opts) {
   // preserve：共享抓取完成后的后台刷新，保留当前消息与勾选。
   // 注意刷新按钮/条数下拉直接把 load 当事件处理器，opts 可能是 Event，只认 preserve 标记。
   const preserve = !!(opts && opts.preserve);
-  cleanupThumbs();
+  // 同设备刷新复用已有缩略图（服务端缩略图无缓存，删了要设备重新出图）：
+  // 先快照，拿到新列表后按 type:id:volume 转交，只删已消失项的临时文件。
+  // 切设备（thumbDeviceId 不符）不复用，全删。
+  const devId = currentDeviceId();
+  const oldThumbs = new Map();
+  if (thumbDeviceId && thumbDeviceId === devId) {
+    for (const it of items) if (it.thumbId) oldThumbs.set(thumbKey(it), it);
+  } else cleanupThumbs();
   const my = ++seq;
   if (!preserve) $('#galMsg').textContent = '';
   galLoads++;
@@ -377,6 +398,12 @@ async function load(opts) {
     const d = await getData('/api/gallery', { limit: $('#galLimit').value });
     if (my !== seq) return;
     items = d.items || [];
+    thumbDeviceId = devId;
+    for (const it of items) {
+      const old = oldThumbs.get(thumbKey(it));
+      if (old) { it.thumbId = old.thumbId; it.thumbUrl = old.thumbUrl; oldThumbs.delete(thumbKey(it)); }
+    }
+    for (const old of oldThumbs.values()) deleteTemp(old.thumbId);
     if (preserve) {
       const keys = new Set(items.map(galKey));
       for (const k of [...galSelected]) if (!keys.has(k)) galSelected.delete(k);
@@ -386,6 +413,7 @@ async function load(opts) {
     $('#galCount').textContent = t('gallery_count', items.length) + (items.length ? ' · ' + photos + ' / ' + (items.length - photos) : '');
   } catch (e) {
     if (my !== seq) return;
+    for (const old of oldThumbs.values()) deleteTemp(old.thumbId);
     items = [];
     render();
     $('#galCount').textContent = '';
