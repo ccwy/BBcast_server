@@ -21,7 +21,7 @@
   "loc_provider": "Map provider",
   "loc_key": "Map key",
   "loc_key_tip": "Enter the web key/AK from the map provider. It is used for map tiles and track place names.",
-  "loc_osm_tip": "OpenStreetMap does not require a key.",
+  "loc_osm_tip": "OpenStreetMap does not require a key; falls back to AMap tiles if OSM tiles fail to load.",
   "loc_no_key": "No key required",
   "loc_amap": "Amap",
   "loc_baidu": "Baidu Map",

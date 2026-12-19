@@ -21,7 +21,7 @@
   "loc_provider": "地图源",
   "loc_key": "地图 Key",
   "loc_key_tip": "填写对应地图开放平台的 Web 端 Key/AK；保存后地图加载与轨迹命名都会使用。",
-  "loc_osm_tip": "OpenStreetMap 无需 Key。",
+  "loc_osm_tip": "OpenStreetMap 无需 Key；瓦片加载失败时自动切高德免 Key 瓦片。",
   "loc_no_key": "无需 Key",
   "loc_amap": "高德地图",
   "loc_baidu": "百度地图",

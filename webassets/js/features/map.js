@@ -49,6 +49,12 @@ let pollTimer = null;
 let locateTimer = null;
 
 let lmap = null, lmarker = null, lacc = null, ltrack = null, ltrackStart = null, ltrackEnd = null;
+let ltile = null;
+// 免 Key 地图瓦片回退：OSM 官方瓦片（tile.openstreetmap.org）在国内
+// 网络常被墙/超时，iOS 14 上表现为整图灰底无瓦片。瓦片连续失败时
+// 自动切高德免 Key 瓦片（autonavi，GCJ-02 坐标，标记/轨迹同步转换），
+// 并记住选择，下次直接用回退源不再干等超时。
+let osmGcj = storeGet('bbcast-osm-tile-fallback') === '1';
 let amap = null, amapMarker = null, amapAcc = null, amapLine = null, amapStart = null, amapEnd = null;
 let bmap = null, bmapMarker = null, bmapAcc = null, bmapLine = null, bmapStart = null, bmapEnd = null;
 
@@ -429,14 +435,41 @@ function buildMap() {
   // DOM 与事件，新图/标识概率被旧实例干扰（空白、标识丢失）。
   try { if (amap) amap.destroy(); } catch (_) {}
   try { if (bmap && bmap.destroy) bmap.destroy(); } catch (_) {}
-  lmap = null; lmarker = null; lacc = null;
+  lmap = null; lmarker = null; lacc = null; ltile = null;
   amap = null; amapMarker = null; amapAcc = null;
   bmap = null; bmapMarker = null; bmapAcc = null;
   el.innerHTML = '';
   if (provider === 'osm') {
     if (!window.L) { el.textContent = t('loc_leaflet_fail'); return; }
     lmap = L.map(el, { zoomControl: false }).setView([34.5, 108.9], 4);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(lmap);
+    const addTiles = gcj => {
+      ltile = L.tileLayer(gcj
+        ? 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}'
+        : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+        { maxZoom: 19, subdomains: gcj ? '1234' : 'abc', attribution: gcj ? '© 高德地图' : '© OpenStreetMap' }).addTo(lmap);
+      return ltile;
+    };
+    if (osmGcj) addTiles(true);
+    else {
+      const layer = addTiles(false);
+      let loaded = 0, failed = 0, switched = false;
+      const switchTiles = () => {
+        if (switched || token !== buildToken || !lmap) return;
+        switched = true;
+        osmGcj = true;
+        storeSet('bbcast-osm-tile-fallback', '1');
+        try { lmap.removeLayer(layer); } catch (_) {}
+        addTiles(true);
+        // 瓦片坐标系变了（WGS-84→GCJ-02），标记/轨迹按新坐标系重放。
+        if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
+        if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
+      };
+      layer.on('tileload', () => { loaded++; });
+      layer.on('tileerror', () => { failed++; if (!loaded && failed >= 4) switchTiles(); });
+      // 瓦片请求被墙时可能既不成功也不报错（长超时），8 秒无一瓦片
+      // 加载成功就切回退源，不让用户对着灰底干等。
+      setTimeout(() => { if (!loaded) switchTiles(); }, 8000);
+    }
     // 左下角比例尺（公制）
     L.control.scale({ position: 'bottomleft', imperial: false, maxWidth: 120 }).addTo(lmap);
     lmap.on('dragstart', () => { follow = false; });
@@ -466,7 +499,18 @@ function buildMap() {
       amap.on('zoomchange', updateScaleLabel); amap.on('mapmove', updateScaleLabel); amap.on('moveend', updateScaleLabel);
       // 瓦片/覆盖物层就绪后再补放一次标识与轨迹：建图瞬间放的标识
       // 在慢设备上可能被首帧渲染吞掉。
+      // iOS 14 上 JSAPI 建图后瓦片层不就绪时 complete 永不触发、
+      // 整图空白且无任何报错：10 秒未 complete 明确报加载失败给重试，
+      // 不静默空白（Key 类型不对/安全密钥不匹配也走这条）。
+      let amapCompleted = false;
+      setTimeout(() => {
+        if (token !== buildToken || !amap || amapCompleted) return;
+        try { amap.destroy(); } catch (_) {}
+        amap = null; amapMarker = null; amapAcc = null;
+        mapPlaceholder(t('loc_amap_fail'), true);
+      }, 10000);
       amap.on('complete', () => {
+        amapCompleted = true;
         if (token !== buildToken || !amap) return;
         try { if (amap.resize) amap.resize(); } catch (_) {}
         if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
@@ -765,6 +809,9 @@ function gcj02ToBd09(lat, lng) {
 
 function displayCoord(lat, lng) {
   if (provider === 'amap') return wgs84ToGcj02(lat, lng);
+  // 免 Key 地图已回退高德瓦片时同样是 GCJ-02，标记/轨迹须转换，
+  // 否则位置偏移几百米。
+  if (provider === 'osm' && osmGcj) return wgs84ToGcj02(lat, lng);
   if (provider === 'baidu') {
     const g = wgs84ToGcj02(lat, lng);
     return gcj02ToBd09(g.lat, g.lng);
