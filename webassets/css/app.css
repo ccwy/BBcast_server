@@ -311,9 +311,20 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 /* 权限状态行：名称：已授权/未授权（绿色=已授权，红色=未授权） */
 .perm-line { font-size: 12px; padding: 4px 2px; border-bottom: 1px solid var(--bb-border); font-weight: 500; }
 
-/* 设备音量滑块 */
-.bb-vol { width: 120px; accent-color: #1677d2; vertical-align: middle; }
+/* 设备音量滑块：accent-color iOS 14 不支持（15.4+），启用仍是原生灰色，
+   故自绘轨道/滑块（填充比例 --bb-vol-pct 由 volume.js 同步），各浏览器一致蓝色 */
+.bb-vol { width: 120px; accent-color: #1677d2; vertical-align: middle; -webkit-appearance: none; appearance: none; height: 20px; margin: 0; background: transparent; cursor: pointer; }
+.bb-vol::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, #1677d2 0, #1677d2 var(--bb-vol-pct, 50%), var(--bb-track) var(--bb-vol-pct, 50%), var(--bb-track) 100%); }
+.bb-vol::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: #1677d2; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
+.bb-vol::-moz-range-track { height: 4px; border-radius: 2px; background: var(--bb-track); }
+.bb-vol::-moz-range-progress { height: 4px; border-radius: 2px; background: #1677d2; }
+.bb-vol::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #1677d2; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
+.bb-vol:focus-visible { outline: 2px solid #1677d2; outline-offset: 2px; }
 .bb-vol:disabled { opacity: .45; }
+.bb-vol:disabled::-webkit-slider-runnable-track { background: var(--bb-track); }
+.bb-vol:disabled::-webkit-slider-thumb { background: var(--bb-faint); }
+.bb-vol:disabled::-moz-range-progress { background: var(--bb-faint); }
+.bb-vol:disabled::-moz-range-thumb { background: var(--bb-faint); }
 
 /* 文件路径面包屑：每级可点击跳转 */
 .files-crumb { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 100%; }
