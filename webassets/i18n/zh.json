@@ -123,6 +123,7 @@
   "volume": "音量",
   "audio_on": "声音：开",
   "audio_off": "声音：关",
+  "audio_click_hint": "浏览器拦截了自动播放，点击页面任意处恢复声音。",
   "audio_src_title": "采集声音来源",
   "audio_src_internal": "系统内录（屏幕共享）",
   "audio_src_mic": "麦克风",

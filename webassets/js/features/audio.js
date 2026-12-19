@@ -4,6 +4,7 @@ import { api } from '../core/auth.js';
 import { deviceNoticeKey } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { createAacDecoder } from './aac.js';
+import { resumeAudioContext, bindAudioUnlock } from './audiounlock.js';
 
 let ctx = null;
 let audioOn = false, audioCtx = null, audioNext = 0, audioOnAt = 0;
@@ -27,9 +28,37 @@ export const audioOnSince = () => audioOnAt;
 export const audioLeftShare = (gen) => gen ? gen === stoppedAudioGen : (audioLeftAt > 0 && Date.now() - audioLeftAt < 3000);
 export const noteSharedAudioGen = (gen) => { if (gen) currentAudioGen = gen; };
 
-function ensureAudio() {
-  if (!audioCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) audioCtx = new AC(); }
-  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+// B 接管 A 已开启的音频时本页无用户手势，AudioContext 被自动播放
+// 策略挂起、帧被丢弃，表现为 B 无声而 A 正常。挂起时明确提示点击
+// 恢复，不假装声音已开；首次手势同步解锁后恢复原提示。
+let audioClickHintShown = false;
+let hintBeforeClick = '';
+function syncAudioPlaybackHint() {
+  if (audioOn && audioCtx && audioCtx.state !== 'running') {
+    if (!audioClickHintShown) {
+      const h = $('#audioHint');
+      hintBeforeClick = h ? h.textContent : '';
+      setAudioHint(t('audio_click_hint'));
+      audioClickHintShown = true;
+    }
+    return;
+  }
+  if (audioClickHintShown) {
+    audioClickHintShown = false;
+    if (audioOn) setAudioHint(hintBeforeClick);
+    hintBeforeClick = '';
+  }
+}
+
+function ensureAudio(fromGesture) {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      audioCtx = new AC();
+      audioCtx.onstatechange = () => syncAudioPlaybackHint();
+    }
+  }
+  resumeAudioContext(audioCtx, fromGesture);
   return audioCtx;
 }
 
@@ -105,6 +134,7 @@ async function audioStart() {
       // 本页主动开启不改下拉（auto 保持 auto，不被实际来源覆盖偏好）。
       if (j.actualSource === 'shell-output' || j.actualSource === 'shell-playback-mute') setAudioHint(t('audio_muted_hint'));
       else setAudioHint('');
+      syncAudioPlaybackHint(); // 仍被挂起则改提示点击恢复，不假装声音已开
     }
     else { audioOn = false; setAudioHint(audioReasonText(source, j.reason || '')); }
     setAudioUI();
@@ -146,6 +176,7 @@ export async function adoptSharedAudio(source, isCurrent, gen = 0) {
     audioSharedAdopted = true;
     applySharedAudioSource(j.actualSource || source);
     setAudioUI();
+    syncAudioPlaybackHint(); // B 接管无手势被挂起：提示点击恢复，不假装在播
     return true;
   } catch (_) {
     if (epoch === audioEpoch) sharedJoinRetryAt = Date.now() + 10000;
@@ -196,6 +227,7 @@ export function resetAudioLocal() {
   audioSharedAdopted = false;
   aacDecoder.reset();
   audioOn = false; audioOnAt = 0;
+  syncAudioPlaybackHint(); // 已停清点击恢复提示标记，不残留
   setAudioUI();
   setAudioHint('');
 }
@@ -206,6 +238,7 @@ export async function audioStop() {
   audioSharedAdopted = false;
   aacDecoder.reset();
   audioOn = false; audioOnAt = 0;
+  syncAudioPlaybackHint(); // 已停清点击恢复提示标记，不残留
   setAudioUI();
   setAudioHint('');
   try { await api('/api/audio/stop', { method: 'POST', body: JSON.stringify({ viewerId: window.__bbcastViewerId || '' }), headers: { 'Content-Type': 'application/json' } }); } catch (_) {}
@@ -222,12 +255,12 @@ export function setupAudio(c) {
   if (b) b.onclick = () => {
     const notice = deviceNoticeKey();
     if (notice && !audioOn) { setAudioHint(t(notice)); return; }
-    if (!audioOn) { ensureAudio(); audioStart(); } else { audioStop(); }
+    if (!audioOn) { ensureAudio(true); audioStart(); } else { audioStop(); }
   };
   if (s) s.onchange = () => { if (audioOn) { audioStop(); setTimeout(audioStart, 300); } };
-  // 自动接管无用户手势时 AudioContext 可能挂起：首次点击/按键恢复播放。
-  document.addEventListener('pointerdown', () => { if (audioOn) ensureAudio(); });
-  document.addEventListener('keydown', () => { if (audioOn) ensureAudio(); });
+  // 自动接管无用户手势时 AudioContext 可能挂起：首次手势恢复播放
+  // （含 iOS 认的 touchend/click + 静音缓冲解锁，见 audiounlock.js）。
+  bindAudioUnlock(() => audioOn, ensureAudio);
   setAudioUI();
   onLangChange(setAudioUI);
 }
@@ -236,8 +269,9 @@ function playBuffer(buf) {
   const c = ensureAudio();
   if (!c) return;
   // 自动接管被自动播放策略挂起时丢弃帧等首次手势恢复，避免挂起期间
-  // 按冻结的 currentTime 堆积排程、恢复瞬间爆音。
-  if (c.state !== 'running') return;
+  // 按冻结的 currentTime 堆积排程、恢复瞬间爆音；同时明确提示点击
+  // 恢复，不让 B 以为声音已开却无声。
+  if (c.state !== 'running') { syncAudioPlaybackHint(); return; }
   const src = c.createBufferSource();
   src.buffer = buf;
   src.connect(c.destination);

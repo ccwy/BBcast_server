@@ -123,6 +123,7 @@
   "volume": "Volume",
   "audio_on": "Sound: on",
   "audio_off": "Sound: off",
+  "audio_click_hint": "Autoplay is blocked by the browser. Click anywhere on the page to enable sound.",
   "audio_src_title": "Audio source",
   "audio_src_internal": "System audio (screen share)",
   "audio_src_mic": "Microphone",

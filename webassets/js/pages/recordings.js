@@ -8,6 +8,7 @@ import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket, onWake } from '../features/ws.js';
 import { createAacDecoder } from '../features/aac.js';
+import { resumeAudioContext, bindAudioUnlock } from '../features/audiounlock.js';
 import { friendlyError, permGranted } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
@@ -513,12 +514,39 @@ async function deleteItem(it) {
 }
 
 // ---------- 音频播放（实时对话） ----------
-function ensureAudio() {
+// B 接管 A 已开启的监听/对讲时本页无用户手势，AudioContext 被自动
+// 播放策略挂起、帧被丢弃，表现为 B 无声而 A 正常（A 是点击开启的）。
+// 挂起时明确提示点击恢复，不假装正在监听；首次手势同步解锁后
+// onstatechange 恢复监听/对讲提示。
+let audioClickHintShown = false;
+function syncAudioPlaybackHint() {
+  const active = state.listenOn || state.talkOn;
+  const ctx = state.audioCtx;
+  if (active && ctx && ctx.state !== 'running') {
+    const hint = t('audio_click_hint');
+    const el = $('#recMsg');
+    if (!audioClickHintShown || !el || el.textContent !== hint) setMsg(hint);
+    audioClickHintShown = true;
+    return;
+  }
+  if (audioClickHintShown) {
+    audioClickHintShown = false;
+    const el = $('#recMsg');
+    if (active && el && el.textContent === t('audio_click_hint')) {
+      setMsg(t(state.talkOn ? 'rec_talk_hint' : 'rec_listen_hint'));
+    }
+  }
+}
+
+function ensureAudio(fromGesture) {
   if (!state.audioCtx) {
     const AC = window.AudioContext || window.webkitAudioContext;
-    if (AC) state.audioCtx = new AC();
+    if (AC) {
+      state.audioCtx = new AC();
+      state.audioCtx.onstatechange = () => syncAudioPlaybackHint();
+    }
   }
-  if (state.audioCtx && state.audioCtx.state === 'suspended') state.audioCtx.resume();
+  resumeAudioContext(state.audioCtx, fromGesture);
   return state.audioCtx;
 }
 
@@ -529,8 +557,9 @@ function playBuffer(buf, lane = 0) {
   const c = ensureAudio();
   if (!c) return;
   // 接管自动播放可能被浏览器自动播放策略挂起（无用户手势）：丢弃帧等
-  // 用户首次点击/按键恢复，避免挂起期间帧堆积、恢复时爆音。
-  if (c.state !== 'running') return;
+  // 用户首次手势恢复，避免挂起期间帧堆积、恢复时爆音；同时明确提示
+  // 点击恢复，不让 B 以为监听已在播放却无声。
+  if (c.state !== 'running') { syncAudioPlaybackHint(); return; }
   const src = c.createBufferSource();
   src.buffer = buf;
   src.connect(c.destination);
@@ -621,6 +650,7 @@ async function startListen() {
   // 服务端录音中可新点监听加入同一路麦克风（manual join，不打断录音）；
   // 对讲/设备录音独占麦克风时才冲突。
   if (state.talkOn || state.deviceRecOn || talkRemoteActive) { setMsg(t('rec_busy')); return; }
+  ensureAudio(true); // 点击手势内同步解锁，await 后再建上下文会被自动播放策略挂起
   beginOp();
   const gen = recDeviceGen;
   const devId = currentDeviceId();
@@ -636,6 +666,7 @@ async function startListen() {
     setButton($('#recListen'), true, t('rec_listen_stop'));
     setStatus('rec_status_listen');
     setMsg(t('rec_listen_hint'));
+    syncAudioPlaybackHint(); // 仍被挂起则改提示点击恢复，不假装在听
   } catch (e) {
     if (!recStale(gen, devId)) {
       state.listenOn = false;
@@ -674,6 +705,7 @@ async function stopListen(silent = false, localOnly = false) {
     if (!silent) { setMsg(''); renderNotice(); }
   } finally {
     if (!recStale(gen, targetDeviceId)) listenStopping = false;
+    syncAudioPlaybackHint(); // 已停清点击恢复提示标记，不残留
     endOp();
   }
 }
@@ -804,6 +836,7 @@ async function startTalk(joinGen = 0) {
   if (!needDevice()) return;
   if (!state.wsReady) { setMsg(t('rec_ws_not_ready')); return; }
   if (state.deviceRecOn || state.serverRecOn) { setMsg(t('rec_busy')); return; }
+  if (!joinGen) ensureAudio(true); // 手动点对讲在手势内同步解锁；自动加入无手势靠提示点击恢复
   talkJoining = true;
   beginOp();
   const gen = recDeviceGen;
@@ -881,6 +914,7 @@ async function startTalk(joinGen = 0) {
     setButton($('#recTalk'), true, t('rec_talk_stop'));
     setStatus('rec_status_talk');
     setMsg(micError ? t('rec_perm_tip') : t('rec_talk_hint'));
+    if (!micError) syncAudioPlaybackHint(); // B 自动加入被挂起则提示点击恢复声音
   } catch (e) {
     const ended = e && e.status === 409;
     if (startedAudioAlone) { try { await post('/api/audio/stop', { viewerId, deviceId: devId }); } catch (_) {} }
@@ -936,6 +970,7 @@ async function stopTalk(silent = false, localOnly = false) {
     if (!silent) { setMsg(''); renderNotice(); }
   } finally {
     if (!recStale(gen)) listenStopping = false;
+    syncAudioPlaybackHint(); // 已停清点击恢复提示标记，不残留
     endOp();
   }
 }
@@ -1212,6 +1247,7 @@ function applyShareState(d, deviceChanged = false) {
     setButton($('#recListen'), true, t('rec_listen_stop'));
     setStatus('rec_status_listen');
     setMsg(t('rec_listen_hint'));
+    syncAudioPlaybackHint(); // B 接管无手势被挂起：提示点击恢复，不假装在听
     joinListen();
   } else if (!audio.active && (state.listenOn || listenJoined) && !state.talkOn) {
     const wasListen = state.listenOn;
@@ -1390,11 +1426,11 @@ async function main() {
     void pollShareState();
     renewListen();
     if (talkRenewNow) void talkRenewNow();
-    if (state.listenOn || state.talkOn) ensureAudio();
+    if (state.listenOn || state.talkOn) { ensureAudio(); syncAudioPlaybackHint(); }
   });
   // 接管自动播放被自动播放策略挂起时，首次手势恢复 AudioContext
-  document.addEventListener('pointerdown', () => { if (state.listenOn || state.talkOn) ensureAudio(); });
-  document.addEventListener('keydown', () => { if (state.listenOn || state.talkOn) ensureAudio(); });
+  // （含 iOS 认的 touchend/click + 静音缓冲解锁，见 audiounlock.js）。
+  bindAudioUnlock(() => state.listenOn || state.talkOn, ensureAudio);
   await loadList();
   // 录音文件实时自动刷新：文件夹有变动时列表自动更新（5 秒轮询，签名不变不重绘，避免打断播放）
   setInterval(async () => {
