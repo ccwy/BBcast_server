@@ -17,12 +17,19 @@ function hideSurfaces(placeholderKey) {
   ctx.canvas.hidden = true; ctx.img.hidden = true;
   ctx.showStagePlaceholder(placeholderKey === 'live_unsupported' ? 'unsupported' : 'idle');
 }
+function disposeDecoder() {
+  // VideoDecoder 报错后进入 closed，reset/configure 都会抛错；
+  // 必须丢弃对象，下次 config 时 initDecoder 重建，否则结束重开
+  // 也永远 configure 不上、只能刷新页面。
+  try { if (vdec && vdec.state !== 'closed') vdec.close(); } catch (_) {}
+  vdec = null;
+}
 function failDecode() {
   if (decodeFailed) return;
   decodeFailed = true;
   channelFailures = 0;
   vConfigured = false; vCodec = null; vNeedKey = true;
-  try { vdec && vdec.reset(); } catch (_) {}
+  disposeDecoder();
   stopBurst();
   hideSurfaces('live_unsupported');
   setLiveInfo('live_unsupported');
@@ -32,6 +39,9 @@ function noteChannelFailure() {
   if (++channelFailures >= 3) failDecode();
 }
 export function liveDecodeSupported() { return hasWebCodecs && !decodeFailed; }
+// 浏览器本身有无 WebCodecs（与连错终态区分：终态可重开恢复，
+// 无 WebCodecs 才是真不支持）。
+export function hasLiveDecoder() { return hasWebCodecs; }
 let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0, vDecoded = 0, vErrors = 0, vCodec = null, vNeedKey = true;
 let lastConfigCodec = null; // 最近 config 的 codec，isConfigSupported 迟到结果据此判是否仍当前
 let burstTimer = null;
@@ -139,7 +149,23 @@ export function resetScreen() {
   channelFailures = 0;
   lastConfigCodec = null;
   vConfigured = false; vDecoded = 0; vErrors = 0; vCodec = null; vNeedKey = true;
-  try { vdec && vdec.reset(); } catch (_) {}
+  lastKFReq = 0;
+  disposeDecoder();
+}
+
+// 网页冻结恢复：冻结期间服务端丢帧、参考链断裂，解码器可能已
+// closed/连错进终态。清终态与失败计数、丢弃旧解码器、强制等
+// 关键帧重同步；下个 config 重建解码器。无 WebCodecs 不恢复。
+export function recoverAfterWake() {
+  if (!ctx || !ctx.state || !ctx.state.livePlaying || !hasWebCodecs) return;
+  decodeFailed = false;
+  channelFailures = 0;
+  lastConfigCodec = null;
+  vConfigured = false; vCodec = null; vNeedKey = true;
+  lastKFReq = 0;
+  disposeDecoder();
+  setLiveInfo('live_resync');
+  requestKeyframe();
 }
 
 function initDecoder() {
@@ -165,7 +191,7 @@ function initDecoder() {
         showSurface();
       } finally { frame.close(); }
     },
-    error: () => { vErrors++; vConfigured = false; vNeedKey = true; requestKeyframe(); try { vdec.reset(); } catch (_) {} noteChannelFailure(); },
+    error: () => { vErrors++; vConfigured = false; vCodec = null; lastConfigCodec = null; vNeedKey = true; disposeDecoder(); requestKeyframe(); noteChannelFailure(); },
   });
 }
 
@@ -177,9 +203,10 @@ export function requestKeyframe() {
 }
 
 // 重开/切 WS 时立即连发关键帧请求，覆盖 durationMs（默认 2s≈2 个 GOP），
-// 催促设备尽快出 IDR。此后若仍一帧未到（首个 IDR 被 RTC 路由吞掉、
-// 编码器合并催帧、静止画面不产帧），降为每秒一次持续催帧直到有帧
-// 到达：此前连发结束就停，无帧时 decodeH264 的 vNeedKey 催帧也无从
+// 催促设备尽快出 IDR。此后若仍未成功出帧（首个 IDR 被 RTC 路由吞掉、
+// 编码器合并催帧、静止画面不产帧、delta 参考链断裂被丢弃），
+// 降为每秒一次持续催帧直到成功出帧：此前连发结束就停，
+// 无帧时 decodeH264 的 vNeedKey 催帧也无从
 // 触发，页面永久 0fps 卡“连接中（正在请求关键帧）”，只能靠切换
 // 设备画面产帧恢复。最长持续 2 分钟，设备真死时不无限发。
 export function burstKeyframes(durationMs) {
@@ -187,7 +214,7 @@ export function burstKeyframes(durationMs) {
   if (!liveDecodeSupported()) return; // 无解码能力/终态不催帧
   const start = Date.now();
   const end = start + (durationMs || 2000);
-  const framesAtStart = ctx.state.liveFrames;
+  const decodedAtStart = vDecoded; // 以成功出帧为准：delta 到达但被丢弃不算恢复
   let tick = 0;
   try { ctx.sendRaw('keyframe'); } catch (_) {}
   burstTimer = setInterval(() => {
@@ -197,7 +224,7 @@ export function burstKeyframes(durationMs) {
       try { ctx.sendRaw('keyframe'); } catch (_) {}
       return;
     }
-    if (ctx.state.liveFrames !== framesAtStart) { stopBurst(); return; }
+    if (vDecoded !== decodedAtStart) { stopBurst(); return; }
     if (tick % 3 === 0) { try { ctx.sendRaw('keyframe'); } catch (_) {} }
   }, 300);
 }
@@ -266,12 +293,12 @@ function decodeH264(bytes, key) {
   if (!key && queued > 10) { vNeedKey = true; requestKeyframe(); return; }
   if (key && queued > 30 && vCodec) {
     try { vdec.reset(); vdec.configure({ codec: vCodec, optimizeForLatency: true }); } catch (_) {
-      try { vdec.configure({ codec: vCodec }); } catch (_) { vConfigured = false; }
+      try { vdec.configure({ codec: vCodec }); } catch (_) { vConfigured = false; vCodec = null; lastConfigCodec = null; disposeDecoder(); }
     }
   }
   if (key) vNeedKey = false;
   try { vdec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: (vTs += 1000), data: bytes })); }
-  catch (_) { vNeedKey = true; requestKeyframe(); }
+  catch (_) { vNeedKey = true; vConfigured = false; vCodec = null; lastConfigCodec = null; disposeDecoder(); requestKeyframe(); }
   if (ctx.state.liveFrames % 20 === 0) $('#liveInfo').textContent = t('live_frames_dec', ctx.state.liveFrames, vDecoded, vErrors);
 }
 

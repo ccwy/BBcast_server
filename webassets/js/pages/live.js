@@ -6,7 +6,7 @@ import { api, logout } from '../core/auth.js';
 import { friendlyError } from '../core/remote.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket, onWake } from '../features/ws.js';
-import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo, liveDecodeSupported } from '../features/screen.js';
+import { initScreen, resetScreen, recoverAfterWake, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo, liveDecodeSupported, hasLiveDecoder } from '../features/screen.js';
 import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
@@ -113,8 +113,10 @@ const ctx = {
   send: m => { if (ws) ws.send(typeof m === 'string' ? m : JSON.stringify(m)); },
   sendScreen: op => ctx.send(JSON.stringify({ type: 'screen', op, fps: state.liveFps, viewerId })),
   sendRaw: op => {
-    // RTC 已接管时，关键帧请求走 ctl，避免它落到已经停发的 WS 视频通道。
-    if (op === 'keyframe' && rtc && rtc.isReady()) { rtc.sendControl({ type: 'keyframe' }); return; }
+    // RTC 已接管时关键帧请求走 ctl；通道已死（冻结恢复后 ready
+    // 残留/ctl 已关）sendControl 返回 false，回退 WS 发出，
+    // 否则关键帧永远到不了设备、画面卡在丢帧处。
+    if (op === 'keyframe' && rtc && rtc.isReady() && rtc.sendControl({ type: 'keyframe' })) return;
     ctx.send(JSON.stringify({ type: 'screen', op, viewerId }));
   },
   setTransport,
@@ -123,6 +125,14 @@ const ctx = {
     if (state.transport === 'rtc') setTransport('rtc', D('xport_path_' + (state.transportPath || 'direct')));
   },
 };
+
+// 关 RTC 并清旧通道状态：rtcWasReady/路径残留会让重开误判
+// 已就绪、不重同步。结束/切 WS/重开前统一走这里。
+function closeRtc() {
+  try { rtc?.close(); } catch (_) {}
+  rtcWasReady = false;
+  state.transportPath = '';
+}
 
 // 首帧超时提示：普通/虚拟/接管统一 8 秒。
 // 仍在等首帧且一帧未到才提示，已出帧不覆盖画面信息。
@@ -220,8 +230,7 @@ function sharedWs() { return sharedLiveBrowsers > 1; }
 function switchToWs(detail) {
   const wasRtc = !!((rtc && rtc.isReady()) || state.transport === 'rtc');
   if (rtc && rtc.isReady()) { try { rtc.sendControl({ type: 'video_route', route: 'ws' }); } catch (_) {} }
-  try { rtc?.close(); } catch (_) {}
-  rtcWasReady = false;
+  closeRtc();
   setTransport('ws', detail || D('xport_detail_manual_ws'));
   // RTC→WS 参考链断裂：noteResync 跳 delta 等关键帧。
   // 本就 WS 时重复调用不 resync，免无谓重建闪烁。
@@ -624,7 +633,7 @@ async function stopShotMode() {
   teardownSurface();
   // 先关浏览器 RTC 再发停止指令：顺序反了设备先关 DataChannel，会误报“控制通道关闭”失败。
   // 自动回退截屏时 RTC 可能仍在（看屏固定 WS 但协商已启动），此前这里根本没关 RTC。
-  try { rtc?.close(); } catch (_) {}
+  closeRtc();
   if (isAudioOn()) { resetAudioLocal(); await postStopOp('audio_stop', targetDeviceId); }
   if (seq !== captureSeq) { await postStopOp('screen_shot_stop', targetDeviceId); return; } // 在途切设备/重开：只停旧设备，不覆盖新状态
   renderCapture();
@@ -641,6 +650,7 @@ async function stopShotMode() {
 
 async function startVirtual() {
   userLeftShare = false; captureStartingAt = Date.now();
+  resetScreen(); // 重开清解码连错终态/旧解码器，重新判定
   if (!liveDecodeSupported()) { $('#liveInfo').textContent = t('live_unsupported'); return; }
   if (state.virtualStopping) return;
   const notice = deviceNoticeKey();
@@ -685,6 +695,7 @@ async function startVirtual() {
     if (seq !== captureSeq || devId !== currentDeviceId()) { if (seq === captureSeq) state.virtualStarting = false; return; } // 切设备/已停后旧虚拟屏靠租约过期
     if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
     else if (sharedWs()) switchToWs();
+    else closeRtc(); // WS 策略重开：关旧 RTC，WS 帧不被旧通道状态丢弃
     state.virtualStarting = false;
     startFpsTimer();
     setVolumeEnabled(true);
@@ -709,7 +720,7 @@ async function startVirtual() {
     teardownSurface();
     if (isAudioOn()) { resetAudioLocal(); void postStopOp('audio_stop', devId); }
     state.capture = 'none';
-    try { rtc?.close(); } catch (_) {}
+    closeRtc();
     setTransport('idle', '');
     renderCapture();
     renderVirtualToggle();
@@ -733,7 +744,7 @@ async function stopVirtual() {
   if (isAudioOn()) { resetAudioLocal(); await postStopOp('audio_stop', targetDeviceId); }
   if (seq !== captureSeq) { await postStopOp('screen_virtual_stop', targetDeviceId); return; } // 在途切设备/重开：只停旧设备
   state.virtualStopping = true;
-  try { rtc?.close(); } catch (_) {} // 先关 RTC 再停虚拟屏，避免设备关通道误报失败
+  closeRtc(); // 先关 RTC 再停虚拟屏，避免设备关通道误报失败
   renderCapture();
   renderVirtualToggle();
   try {
@@ -763,6 +774,7 @@ async function stopVirtual() {
 
 async function startLive() {
   userLeftShare = false; captureStartingAt = Date.now();
+  resetScreen(); // 重开清解码连错终态/旧解码器，重新判定
   if (!liveDecodeSupported()) { $('#liveInfo').textContent = t('live_unsupported'); return; }
   const notice = deviceNoticeKey();
   if (notice) { $('#liveInfo').textContent = t(notice); return; }
@@ -812,6 +824,7 @@ async function startLive() {
   // 多人共享不协商 RTC，立即 WS 分发（强制 RTC/P2P 策略也不丢 WS 帧）。
   if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
   else if (sharedWs()) switchToWs();
+  else closeRtc(); // WS 策略重开：关旧 RTC，WS 帧不被旧通道状态丢弃
   burstKeyframes(2000);
   scheduleNoFramesTimer();
   updateLiveToggle(true);
@@ -827,7 +840,7 @@ async function stopLive() {
   userLeftShare = true;
   state.livePlaying = false; state.capture = 'none';
   teardownSurface();
-  try { rtc?.close(); } catch (_) {} // 先关 RTC 再发 screen_stop，避免设备关通道误报失败
+  closeRtc(); // 先关 RTC 再发 screen_stop，避免设备关通道误报失败
   renderCapture();
   // 关闭实时画面时，麦克风/内置声音一并停止（音频仅在实时画面期间采集）
   if (isAudioOn()) resetAudioLocal(); // screen_stop 设备端连带停音频
@@ -1056,8 +1069,10 @@ setInterval(renewShareLeases, 15000);
 onWake(() => {
   renewShareLeases();
   if (state.livePlaying && !state.shotMode) {
+    // 冻结期间丢帧参考链已断、解码器可能 closed/进终态：
+    // 重置解码器+清终态+强制等关键帧，再持续催帧到成功出帧。
+    recoverAfterWake();
     burstKeyframes(2000);
-    try { ctx.sendRaw('keyframe'); } catch (_) {}
   }
   followSharedAudio();
 });
@@ -1079,11 +1094,11 @@ function followSharedAudio() {
     .then(ok => { if (ok && seq === captureSeq) syncLiveControls(); });
 }
 function adoptSharedCapture(mode) {
-  if (mode !== 'shot' && !liveDecodeSupported()) { $('#liveInfo').textContent = t('live_unsupported'); return; }
+  if (mode !== 'shot' && !hasLiveDecoder()) { $('#liveInfo').textContent = t('live_unsupported'); return; }
   // mode: screen / shot / virtual
   const same = (mode === 'screen' && state.livePlaying && !state.shotMode && !state.virtualMode) ||
     (mode === 'shot' && state.shotMode) || (mode === 'virtual' && state.virtualMode);
-  if (same) return;
+  if (same) { if (mode !== 'shot' && !liveDecodeSupported()) { recoverAfterWake(); burstKeyframes(2000); } return; }
   if (userLeftShare || state.virtualStarting || state.virtualStopping) return;
   if (Date.now() - captureStartingAt < 3000 && state.livePlaying) return; // 本页刚启动，等自己结果
   captureSeq++; // 接管新一路采集：此前停止/启动的旧收尾作废
@@ -1093,7 +1108,7 @@ function adoptSharedCapture(mode) {
   state.liveFrames = 0; state.liveShown = 0;
   playingDeviceId = currentDeviceId();
   state.capture = mode === 'shot' ? (state.capture !== 'none' && state.capture !== 'screen' && state.capture !== 'virtual' ? state.capture : 'a11y') : mode;
-  resetScreen();
+  resetScreen(); // 接管重开清解码终态/旧解码器后重新判定
   window.__waitingFirstFrame = true;
   els.img.hidden = true; els.canvas.hidden = true;
   showStagePlaceholder(mode);
@@ -1140,7 +1155,7 @@ function syncSharedStopped(force = false) {
   captureSeq++; // 同步全停是终态：在途启停的旧收尾不得再覆盖
   state.livePlaying = false; state.shotMode = false; state.virtualMode = false;
   state.capture = 'none'; playingDeviceId = '';
-  try { rtc?.close(); } catch (_) {}
+  closeRtc();
   if (isAudioOn()) resetAudioLocal();
   teardownSurface();
   $('#liveInfo').textContent = '';
@@ -1291,7 +1306,7 @@ onDeviceChange(() => {
   renderTransportGate();
   renderCapture();
   renderVirtualToggle();
-  rtc?.close();
+  closeRtc();
   if (ws) ws.close();
   renderShotToggle();
   syncLiveControls();
@@ -1434,7 +1449,7 @@ rtc = createRtc({
       // 避免页面显示“P2P 成功”但实际仍走服务器中转。
       diagEvent('[WebRTC] 仅 P2P 模式出现 relay 候选，判定失败');
       setTransport('failed', D('xport_detail_p2p_relay_fail'));
-      try { rtc?.close(); } catch (_) {}
+      closeRtc();
       return;
     }
     if (state.transport === 'rtc') setTransport('rtc', D('xport_path_' + path));
@@ -1516,7 +1531,7 @@ ws = createSocket({
   onClose() {
     state.online = false;
     renderStatus();
-    rtc?.close();
+    closeRtc();
     setTransport('idle', D('xport_detail_ws_disconnected'));
   },
   onMessage,

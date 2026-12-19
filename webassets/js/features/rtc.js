@@ -136,7 +136,14 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
   let iceSeen = new Set();
   let lastPathKey = '';
 
-  function isReady() { return ready && !closed; }
+  function isReady() {
+    // 冻结恢复后 ready 标记可能残留而 PC/通道已死：以 PC 与
+    // ctl/video 通道真实状态为准，死了上层关键帧请求回退 WS。
+    return ready && !closed && !!pc &&
+      ['connected', 'completed'].includes(pc.iceConnectionState) &&
+      !!ctl && ctl.readyState === 'open' &&
+      !!video && video.readyState === 'open';
+  }
 
   function log(msg) { try { onLog && onLog(msg); } catch (_) {} }
 
