@@ -394,7 +394,7 @@
     <string name="file_pick_failed">Couldn\'t open the file picker</string>
     <string name="perm_status">Permissions</string>
     <string name="diag_short">Diag</string>
-    <string name="calc_title">Calculator</string>
+    <string name="calc_title">BB Cast Calculator</string>
     <string name="calc_short">Calc</string>
     <string name="calc_history">History</string>
     <string name="calc_history_empty">No history yet</string>

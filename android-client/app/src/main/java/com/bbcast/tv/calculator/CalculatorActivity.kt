@@ -65,7 +65,7 @@ class CalculatorActivity : Activity() {
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
         val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        left.addView(titleRow())
+        left.addView(titleRow(landscape))
         exprView = TextView(this).apply {
             textSize = 16f
             gravity = Gravity.END
@@ -86,7 +86,7 @@ class CalculatorActivity : Activity() {
         left.addView(keypad(landscape),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        val historyPanel = historyPanel()
+        val historyPanel = historyPanel(landscape)
         if (landscape) {
             root.addView(left, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 3f))
             root.addView(historyPanel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 2f).apply {
@@ -101,17 +101,19 @@ class CalculatorActivity : Activity() {
         renderHistory()
     }
 
-    private fun titleRow(): LinearLayout {
+    private fun titleRow(landscape: Boolean): LinearLayout {
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         row.addView(TextView(this).apply {
             text = getString(R.string.calc_title)
-            textSize = 20f
+            textSize = 26f
+            maxLines = 1
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(BbTheme.text(this@CalculatorActivity))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(Button(this).apply {
             text = getString(R.string.btn_back)
             textSize = 13f
+            shrinkHeaderButton(this, landscape)
             BbTheme.styleButton(this)
             Ui.scaleOnFocus(this)
             setOnClickListener { finish() }
@@ -150,7 +152,7 @@ class CalculatorActivity : Activity() {
         for (rowKeys in rows) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (key in rowKeys) {
-                row.addView(keyButton(key), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                row.addView(keyButton(key, landscape), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
                     setMargins(dp(3), dp(3), dp(3), dp(3))
                 })
             }
@@ -166,10 +168,14 @@ class CalculatorActivity : Activity() {
 
     private fun digit(d: Int) = Key(d.toString(), d.toString(), KeyKind.DIGIT) { engine.inputDigit(d) }
 
-    private fun keyButton(key: Key): Button = Button(this).apply {
+    private fun keyButton(key: Key, landscape: Boolean): Button = Button(this).apply {
         text = key.label
         contentDescription = key.desc
-        textSize = if (key.label.length > 2) 16f else 22f
+        // 横屏键盘宽高都够，文字放大一档；清零/删除两字 26sp 仍远小于键宽
+        textSize = when {
+            key.label.length > 2 -> if (landscape) 20f else 16f
+            else -> if (landscape) 26f else 22f
+        }
         minWidth = 0
         minHeight = 0
         minimumWidth = 0
@@ -194,7 +200,18 @@ class CalculatorActivity : Activity() {
         }
     }
 
-    private fun historyPanel(): LinearLayout {
+    /** 返回/清空历史：竖屏缩小（字号/内边距/最小高度），横屏保持原尺寸。 */
+    private fun shrinkHeaderButton(btn: Button, landscape: Boolean) {
+        if (landscape) return
+        btn.textSize = 11f
+        btn.minWidth = 0
+        btn.minimumWidth = 0
+        btn.minHeight = dp(32)
+        btn.minimumHeight = dp(32)
+        btn.setPadding(dp(12), dp(2), dp(12), dp(2))
+    }
+
+    private fun historyPanel(landscape: Boolean): LinearLayout {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val head = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -209,6 +226,7 @@ class CalculatorActivity : Activity() {
         head.addView(Button(this).apply {
             text = getString(R.string.calc_history_clear)
             textSize = 12f
+            shrinkHeaderButton(this, landscape)
             BbTheme.styleButton(this)
             Ui.scaleOnFocus(this)
             setOnClickListener {
