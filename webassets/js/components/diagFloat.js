@@ -20,6 +20,12 @@ export function mountDiagFloat() {
 
   const root = document.createElement('div');
   root.className = 'bb-diag-float';
+  // 默认锚点内联写死：服务端重启后页面重载、CSS 尚未生效的时序下
+  // 也固定在右下角，不以静态块流落到左上角；拖动后 applyPos 覆盖。
+  root.style.position = 'fixed';
+  root.style.right = '16px';
+  root.style.bottom = '16px';
+  root.style.zIndex = '1200';
   root.innerHTML = `
     <button type="button" class="bb-diag-fab" title="${t('diag_log')}" aria-label="${t('diag_log')}">
       <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1.3" fill="#fff" stroke="none"/><circle cx="4" cy="12" r="1.3" fill="#fff" stroke="none"/><circle cx="4" cy="18" r="1.3" fill="#fff" stroke="none"/></svg>
@@ -53,6 +59,8 @@ export function mountDiagFloat() {
     return null;
   };
   const writePos = (key, pos) => {
+    // 视口退化（页面恢复/最小化时宽高为 0）时任何坐标都不可信，不写回覆盖保存位置。
+    if (!pos || !(window.innerWidth > 0) || !(window.innerHeight > 0)) return;
     try {
       localStorage.setItem(key, JSON.stringify(pos));
       // 旧版只有一个位置键，无法区分按钮/面板；迁移为按钮位置后删除，避免以后再误读。
@@ -72,6 +80,12 @@ export function mountDiagFloat() {
   };
   const clampPos = pos => {
     if (!pos) return null;
+    // 视口退化时钳制只会把保存位置压成 0,0（左上角）并被写回覆盖：
+    // 原样显示、不钳制，视口恢复后 resize 再钳。
+    if (!(window.innerWidth > 0) || !(window.innerHeight > 0)) {
+      applyPos(pos);
+      return { x: pos.x, y: pos.y };
+    }
     const r = root.getBoundingClientRect();
     const next = {
       x: Math.min(Math.max(0, pos.x), Math.max(0, window.innerWidth - r.width)),
@@ -81,6 +95,14 @@ export function mountDiagFloat() {
     return next;
   };
   const clamp = () => clampPos(currentPos);
+  // 回到未拖过的默认状态：清坐标、恢复 right/bottom 锚点（右下角）。
+  const clearPos = () => {
+    currentPos = null;
+    root.style.left = 'auto';
+    root.style.top = 'auto';
+    root.style.right = '16px';
+    root.style.bottom = '16px';
+  };
   // 首次打开无保存位置时按钮由 CSS right/bottom:16px 锚定右下角；
   // 需要展开/拖动换算坐标时按同一锚点算，不读视觉视口下的矩形位置。
   const defaultFabPos = () => {
@@ -88,9 +110,14 @@ export function mountDiagFloat() {
     const cs = window.getComputedStyle ? window.getComputedStyle(root) : null;
     const right = cs ? parseFloat(cs.right) : NaN;
     const bottom = cs ? parseFloat(cs.bottom) : NaN;
+    // CSS 未生效时 root 是整宽静态块，矩形宽=视口宽，照算 x 会变 0（左下角）：
+    // 尺寸不可信时按按钮规格（桌面 52 / 小屏 40）回退。
+    const fabSize = window.innerWidth <= 640 ? 40 : 52;
+    const w = r.width > 0 && r.width < window.innerWidth ? r.width : fabSize;
+    const h = r.height > 0 && r.height < window.innerHeight ? r.height : fabSize;
     return {
-      x: Math.max(0, window.innerWidth - r.width - (isFinite(right) ? right : 16)),
-      y: Math.max(0, window.innerHeight - r.height - (isFinite(bottom) ? bottom : 16)),
+      x: Math.max(0, window.innerWidth - w - (isFinite(right) ? right : 16)),
+      y: Math.max(0, window.innerHeight - h - (isFinite(bottom) ? bottom : 16)),
     };
   };
 
@@ -114,8 +141,7 @@ export function mountDiagFloat() {
   try { expanded = localStorage.getItem(EXPANDED_KEY) === '1'; } catch (_) {}
   if (expanded && window.innerWidth <= 640 && fabPos && fabPos.x === 0 && fabPos.y === 0) {
     fabPos = null;
-    currentPos = null;
-    root.style.left = root.style.top = root.style.right = root.style.bottom = '';
+    clearPos();
     try { localStorage.removeItem(FAB_POS_KEY); } catch (_) {}
   }
   const applyExpanded = () => {
@@ -149,14 +175,15 @@ export function mountDiagFloat() {
   };
   applyExpanded();
 
+  // 开/关只切换显示与钳制，不写位置：位置只在用户拖动时保存。
+  // 初始化（服务端重启后重载）若把 clamp 结果写回，视口/布局未就绪时
+  // 会把保存的右下角坐标覆盖成 0,0，之后每次打开都在左上角；
+  // 未拖过的默认锚点也不写死成坐标，关闭时恢复 CSS 右下角锚定。
   const setOpen = open => {
     if (open) {
       if (panel.hidden) {
-        const fabRect = root.getBoundingClientRect();
-        if (!fabPos) {
-          fabPos = defaultFabPos();
-          writePos(FAB_POS_KEY, fabPos);
-        }
+        const anchor = fabPos || defaultFabPos();
+        const fabSize = window.innerWidth <= 640 ? 40 : 52;
         panel.hidden = false;
         fab.hidden = true;
         if (expanded && expandedPos) {
@@ -167,26 +194,17 @@ export function mountDiagFloat() {
           // 首次展开：面板右下角对齐按钮右下角，再钳制进视口。
           const pr = root.getBoundingClientRect();
           applyPos({
-            x: fabPos.x + fabRect.width - pr.width,
-            y: fabPos.y + fabRect.height - pr.height,
+            x: anchor.x + fabSize - pr.width,
+            y: anchor.y + fabSize - pr.height,
           });
         }
       }
-      if (expanded) {
-        saveExpandedPos(clamp());
-      } else {
-        panelPos = clampPos(currentPos || panelPos);
-        if (panelPos) writePos(PANEL_POS_KEY, panelPos);
-      }
+      clampPos(currentPos || panelPos);
     } else {
       panel.hidden = true;
       fab.hidden = false;
-      if (fabPos) {
-        fabPos = clampPos(fabPos);
-        writePos(FAB_POS_KEY, fabPos);
-      } else {
-        currentPos = null;
-      }
+      if (fabPos) clampPos(fabPos);
+      else clearPos();
     }
     try { localStorage.setItem(OPEN_KEY, open ? '1' : '0'); } catch (_) {}
     if (open) {
@@ -345,17 +363,9 @@ export function mountDiagFloat() {
       ? fabPos
       : (expanded ? (expandedPos || currentPos) : (currentPos || panelPos));
     if (!panel.hidden && expanded && window.innerWidth <= 640) base = { x: 0, y: 0 };
-    const pos = clampPos(base);
-    if (!pos) return;
-    if (panel.hidden) {
-      fabPos = pos;
-      writePos(FAB_POS_KEY, fabPos);
-    } else if (expanded) {
-      saveExpandedPos(pos);
-    } else {
-      panelPos = pos;
-      writePos(PANEL_POS_KEY, panelPos);
-    }
+    // 只钳制显示、不写回：窗口临时变小/恢复时保存位置保持原值，
+    // 视口恢复后仍回拖动位置；新位置只在拖动结束时保存。
+    clampPos(base);
   });
   onLangChange(() => {
     root.querySelector('.bb-diag-title').textContent = t('diag_log');
