@@ -917,7 +917,6 @@
   "alt_camera_preview": "Camera preview",
   "alt_live_screen": "Live screen",
   "act_watchdogs": "Watchdogs",
-  "global_watchdogs": "Global watchdogs",
   "wd_title": "Watchdog switches",
   "wd_global_title": "Global watchdog switches (all devices)",
   "wd_hint": "Changes are saved to the database and sent to the client; offline devices apply them on next connect.",
