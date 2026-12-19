@@ -299,8 +299,18 @@ async function loadList() {
 async function getBlob(it, onProgress) {
   if (blobCache.has(it.id)) return blobCache.get(it.id);
   const r = await api(it.url);
-  if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
   const total = Number(r.headers.get('Content-Length')) || it.size || 0;
+  // iOS 14 无 fetch 流式 body（r.body/getReader 不可用）：整包 blob 回退，
+  // 进度只能完成时报一次，不假装流式速度。
+  if (!r.body || !r.body.getReader) {
+    if (onProgress) onProgress(0, total, 0);
+    const blob = await r.blob();
+    if (!blob.size) throw new Error('empty recording');
+    if (onProgress) onProgress(blob.size, total || blob.size, 0);
+    blobCache.set(it.id, blob);
+    return blob;
+  }
   const reader = r.body.getReader();
   const tracker = createSpeedTracker();
   const parts = [];
@@ -380,14 +390,15 @@ async function decodePeaks(blob) {
 
 // 原生 <audio> 兜底播放器：接口与 WaveSurfer 对齐（isPlaying/pause/play/destroy），
 // togglePlay/destroyPlayers 无需分叉。
-function nativePlayer(blob, wave, btn) {
+function nativePlayer(blobOrUrl, wave, btn) {
   wave.textContent = '';
   const audio = document.createElement('audio');
   audio.controls = true;
   audio.preload = 'auto';
   audio.style.width = '100%';
   audio.style.height = '38px';
-  const url = URL.createObjectURL(blob);
+  // 字符串=服务端直链（会话 Cookie 鉴权、Range 播放）；Blob=本地缓存。
+  const url = typeof blobOrUrl === 'string' ? blobOrUrl : URL.createObjectURL(blobOrUrl);
   audio.src = url;
   audio.onplay = () => { btn.textContent = t('rec_pause'); };
   audio.onpause = () => { btn.textContent = t('rec_play'); };
@@ -397,7 +408,7 @@ function nativePlayer(blob, wave, btn) {
     isPlaying: () => !audio.paused && !audio.ended,
     pause: () => audio.pause(),
     play: () => audio.play(),
-    destroy: () => { try { audio.pause(); } catch (_) {} URL.revokeObjectURL(url); audio.remove(); },
+    destroy: () => { try { audio.pause(); } catch (_) {} if (typeof blobOrUrl !== 'string') URL.revokeObjectURL(url); audio.remove(); },
   };
 }
 
@@ -406,6 +417,15 @@ async function togglePlay(it, wave, btn) {
   if (ws && ws.isPlaying()) {
     ws.pause();
     btn.textContent = t('rec_play');
+    return;
+  }
+  // iOS 14 等无 AudioDecoder 的浏览器：WaveSurfer 路径要先 fetch+解码，
+  // play() 脱离点击手势被自动播放策略拒绝（录音点播放无声/失败）。
+  // 同步建原生播放器直链服务端文件并在手势内 play，Range 流式播放。
+  if (!ws && typeof AudioDecoder === 'undefined') {
+    ws = nativePlayer(it.url, wave, btn);
+    players.set(it.id, ws);
+    try { await ws.play(); } catch (e) { setMsg(t('rec_play_fail', friendlyError(e))); }
     return;
   }
   btn.disabled = true;

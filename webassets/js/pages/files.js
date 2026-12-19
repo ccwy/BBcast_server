@@ -6,7 +6,7 @@ import { getData, postData, friendlyError, permGranted } from '../core/remote.js
 import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { openMedia, mediaKind } from '../components/media.js';
-import { createDownloadSink } from '../core/download.js';
+import { createDownloadSink, blobBytes, hasStreamBody } from '../core/download.js';
 import { onWake } from '../features/ws.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
@@ -530,11 +530,18 @@ async function downloadRelay(it, signal) {
   const sink = await createDownloadSink(Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
   try {
     const r = await api('/api/media/file/' + encodeURIComponent(d.id) + '?download=1', { signal });
-    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
     const legTotal = Number(r.headers.get('Content-Length')) || d.size || total;
-    const reader = r.body.getReader();
     let received = 0;
     let lastUi = 0;
+    if (!hasStreamBody(r)) {
+      // iOS 14 无 fetch 流式 body：整包 blob 回退，进度完成时报一次。
+      const bytes = await blobBytes(await r.blob());
+      await sink.write(bytes);
+      received = bytes.byteLength;
+      show(received, legTotal);
+    } else {
+    const reader = r.body.getReader();
     // 停滞衰减：无新分片时定时以同一累计值采样，速度不冻结。
     const stallTimer = setInterval(() => show(received, legTotal), 500);
     try {
@@ -548,6 +555,7 @@ async function downloadRelay(it, signal) {
       else tracker.sample(received);
     }
     } finally { clearInterval(stallTimer); }
+    }
     const name = d.name || it.name || 'file';
     await sink.save(name);
     const size = legTotal || received;

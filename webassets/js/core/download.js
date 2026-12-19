@@ -105,6 +105,18 @@ export async function createDownloadSink(id) {
   };
 }
 
+// iOS 14 无 fetch 流式 body、Blob.arrayBuffer 亦 14.5+：整包 blob +
+// FileReader 回退读字节（进度只能完成时报，不假装流式）。
+export function blobBytes(blob) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(new Uint8Array(fr.result));
+    fr.onerror = () => reject(fr.error || new Error('FileReader failed'));
+    fr.readAsArrayBuffer(blob);
+  });
+}
+export const hasStreamBody = r => !!(r.body && r.body.getReader);
+
 // 流式下载并保存：onProgress(loaded, total, speed) 约每 200ms 回调，
 // 返回 { size, avg }（平均速度字节/秒）。失败抛错且清理 sink，不留半成品。
 export async function streamDownload(url, name, onProgress, totalHint) {
@@ -112,8 +124,17 @@ export async function streamDownload(url, name, onProgress, totalHint) {
   const sink = await createDownloadSink(Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
   try {
     const r = await api(url);
-    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
     const total = Number(r.headers.get('Content-Length')) || totalHint || 0;
+    if (!hasStreamBody(r)) {
+      if (onProgress) onProgress(0, total, 0);
+      const bytes = await blobBytes(await r.blob());
+      await sink.write(bytes);
+      if (onProgress) onProgress(bytes.byteLength, total || bytes.byteLength, 0);
+      await sink.save(name || 'media');
+      const avg = bytes.byteLength / Math.max(0.001, (performance.now() - started) / 1000);
+      return { size: total || bytes.byteLength, avg };
+    }
     const reader = r.body.getReader();
     const tracker = createSpeedTracker();
     let received = 0;

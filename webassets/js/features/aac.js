@@ -40,6 +40,13 @@ export function createAacDecoder(getCtx, playBuffer) {
   let chain = Promise.resolve(); // decodeAudioData 兜底路径串行化
   let chainLen = 0;
   let generation = 0;
+  // 兜底攒批：单帧 ADTS 逐帧 decodeAudioData，Safari 每帧带解码器
+  // priming/填充样本，buffer 时长远超帧时长（23ms），排程推进过快
+  // 后被 playBuffer 拉回重叠播放，听感变音/回声。攒 8 帧拼一段
+  // ADTS 一次解码，再裁到期望样本数，时长与真实帧数对齐。
+  let batch = [];
+  let batchSr = 0;
+  let batchTimer = null;
 
   // 真正失效在途帧：停/重启、采样率切换、解码器报错切兜底时才调用。
   // 无 AudioDecoder 的浏览器（iOS 14）每帧 ensureDecoder 若都 reset，
@@ -48,7 +55,54 @@ export function createAacDecoder(getCtx, playBuffer) {
     if (decoder) { try { decoder.close(); } catch (_) {} decoder = null; }
     decoderSr = 0;
     timestamp = 0;
+    batch = [];
+    batchSr = 0;
+    if (batchTimer) { clearTimeout(batchTimer); batchTimer = null; }
     generation++; // 兜底链里旧帧失效，停/重启后不串音
+  }
+
+  function flushBatch() {
+    if (batchTimer) { clearTimeout(batchTimer); batchTimer = null; }
+    if (!batch.length) return;
+    const frames = batch;
+    const rate = batchSr;
+    batch = [];
+    batchSr = 0;
+    if (chainLen > 12) return; // 解码慢于实时丢批，宁丢勿迟
+    let total = 0;
+    const parts = frames.map(f => { const a = adtsFrame(f, rate); total += a.byteLength; return a; });
+    const adts = new Uint8Array(total);
+    let off = 0;
+    for (const p of parts) { adts.set(p, off); off += p.byteLength; }
+    const gen = generation;
+    chainLen++;
+    chain = chain.then(async () => {
+      chainLen--;
+      if (gen !== generation) return;
+      const c = getCtx();
+      if (!c) return;
+      try {
+        const raw = adts.buffer.slice(adts.byteOffset, adts.byteOffset + adts.byteLength);
+        // Promise 形式 decodeAudioData iOS 14.5+/mac Safari 14.1+ 才有，
+        // 更早只支持回调且返回 undefined：统一回调包装兼容两代。
+        const buf = await new Promise((res, rej) => {
+          const p = c.decodeAudioData(raw, res, rej);
+          if (p && p.catch) p.catch(rej);
+        });
+        if (gen !== generation || !buf) return;
+        // 裁 priming/填充：期望样本=帧数*1024（按解码后采样率换算），
+        // 多出部分优先从头部 priming 扣（至多一帧），余量从尾部裁。
+        const expected = Math.round(frames.length * 1024 * buf.sampleRate / rate);
+        if (buf.length <= expected) { playBuffer(buf); return; }
+        const excess = buf.length - expected;
+        const headSkip = Math.min(excess, Math.round(1024 * buf.sampleRate / rate));
+        const trimmed = c.createBuffer(buf.numberOfChannels, expected, buf.sampleRate);
+        for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+          trimmed.getChannelData(ch).set(buf.getChannelData(ch).subarray(headSkip, headSkip + expected));
+        }
+        playBuffer(trimmed);
+      } catch (_) {}
+    });
   }
 
   function reset() {
@@ -132,28 +186,13 @@ export function createAacDecoder(getCtx, playBuffer) {
         fallbackSr = rate;
       }
     }
-    // 兜底：ADTS + decodeAudioData，串行解码保序。链长封顶防
-    // 解码慢于实时时无限积压延迟/内存，超限丢帧（音频宁丢勿迟）。
-    if (chainLen > 50) return;
-    const adts = adtsFrame(frame, rate);
-    const gen = generation;
-    chainLen++;
-    chain = chain.then(async () => {
-      chainLen--;
-      if (gen !== generation) return;
-      const c = getCtx();
-      if (!c) return;
-      try {
-        const raw = adts.buffer.slice(adts.byteOffset, adts.byteOffset + adts.byteLength);
-        // Promise 形式 decodeAudioData iOS 14.5+/mac Safari 14.1+ 才有，
-        // 更早只支持回调且返回 undefined：统一回调包装兼容两代。
-        const buf = await new Promise((res, rej) => {
-          const p = c.decodeAudioData(raw, res, rej);
-          if (p && p.catch) p.catch(rej);
-        });
-        if (gen === generation && buf) playBuffer(buf);
-      } catch (_) {}
-    });
+    // 兜底：攒批 ADTS + decodeAudioData（见 flushBatch）。采样率
+    // 变化先刷旧批；满 8 帧立即刷，稀疏帧 200ms 定时刷不滞留。
+    if (batchSr && batchSr !== rate) flushBatch();
+    batchSr = rate;
+    batch.push(frame);
+    if (batch.length >= 8) flushBatch();
+    else if (!batchTimer) batchTimer = setTimeout(flushBatch, 200);
   }
 
   return { push, reset };
