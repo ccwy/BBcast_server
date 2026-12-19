@@ -40,6 +40,23 @@ class MainActivity : Activity() {
     }
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
+    /** 跳外部系统页（设置/文件选择等）先登记，计算器切出拉回不打断系统流程 */
+    override fun startActivity(intent: Intent) {
+        if (intent.component?.packageName != packageName) CalcRouter.expectSystemPage()
+        super.startActivity(intent)
+    }
+
+    override fun startActivity(intent: Intent, options: Bundle?) {
+        if (intent.component?.packageName != packageName) CalcRouter.expectSystemPage()
+        super.startActivity(intent, options)
+    }
+
+    override fun startActivityForResult(intent: Intent, requestCode: Int) {
+        if (intent.component?.packageName != packageName) CalcRouter.expectSystemPage()
+        super.startActivityForResult(intent, requestCode)
+    }
+
+
     private val MP_REQ = 1001
     /** 本次屏幕采集授权是否自动触发（开机自启/覆盖升级/服务端触发：
      *  无障碍自动确认+成功回桌面）；手动点击为 false，只弹框手动确认、
@@ -630,6 +647,7 @@ class MainActivity : Activity() {
         }
         pendingAskGen = dispatchFlowGen
         Diag.log("[权限] 网页请求系统授权：" + missing.joinToString("、") { permLabel(it) })
+        CalcRouter.expectSystemPage()
         requestPermissions(missing.toTypedArray(), reqCode)
     }
 
@@ -696,6 +714,7 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             Diag.log("[权限] 申请通知栏权限")
+            CalcRouter.expectSystemPage()
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
         }
     }
@@ -1134,6 +1153,7 @@ class MainActivity : Activity() {
                 } else if (sp.special != null) {
                     sp.special.invoke()
                 } else if (sp.perms.isNotEmpty()) {
+                    CalcRouter.expectSystemPage()
                     requestPermissions(sp.perms, PERM_REQ)
                 }
                 render()

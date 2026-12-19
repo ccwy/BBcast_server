@@ -235,7 +235,7 @@ class SettingsActivity : Activity() {
         irccStatus = RemotePane.statusView(this).also { pane.addView(it, Ui.wrap(this, top = 17f)) }
         pane.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(Ui.button(this@SettingsActivity, getString(R.string.btn_tv_settings)) { startActivity(Intent(Settings.ACTION_SETTINGS)) })
+            addView(Ui.button(this@SettingsActivity, getString(R.string.btn_tv_settings)) { com.bbcast.tv.calculator.CalcRouter.expectSystemPage(); startActivity(Intent(Settings.ACTION_SETTINGS)) })
             addView(Ui.button(this@SettingsActivity, getString(R.string.btn_save_connect)) { save() }, Ui.wrap(this@SettingsActivity, start = 10f))
         }, Ui.wrap(this, top = 13f))
     }

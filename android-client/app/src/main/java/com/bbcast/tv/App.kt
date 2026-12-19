@@ -22,10 +22,10 @@ class App : Application() {
             }
             override fun onActivityStopped(activity: Activity) {
                 foregroundActivities = (foregroundActivities - 1).coerceAtLeast(0)
-                // 全部 stopped=切到其他应用/桌面：解锁失效，
-                // 回来按计算器开关最新值落点（旋转重建不算）
+                // 全部 stopped=切到其他应用/桌面/最近任务：解锁失效，
+                // 开关开立即拉回计算器（旋转重建/系统页不算）
                 if (foregroundActivities == 0)
-                    CalcRouter.onAppBackgrounded(activity.isChangingConfigurations)
+                    CalcRouter.onAppBackgrounded(activity)
             }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                 // 进程被杀后任务恢复同 Activity：resumed 时按开关落点

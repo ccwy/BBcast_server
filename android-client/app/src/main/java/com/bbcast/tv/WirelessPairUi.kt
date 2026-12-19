@@ -70,6 +70,7 @@ object WirelessPairUi {
      * Activity 启动限制；未授权时退回普通 startActivity，由用户在设备上点一下确认。
      */
     fun openSettings(ctx: Context): Boolean {
+        com.bbcast.tv.calculator.CalcRouter.expectSystemPage()
         val intent = DevSettings.intent(DevSettings.KEY_WIRELESS_DEBUGGING)
         if (Adb.isAuthorized(ctx)) {
             val cmd = "am start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS " +
@@ -82,6 +83,7 @@ object WirelessPairUi {
 
 
     private fun openWifiSettings(ctx: Context) {
+        com.bbcast.tv.calculator.CalcRouter.expectSystemPage()
         runCatching { ctx.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             .onFailure {
                 Toast.makeText(ctx, ctx.getString(R.string.adb_wireless_open_settings_failed), Toast.LENGTH_LONG).show()

@@ -27,10 +27,12 @@ import java.lang.ref.WeakReference
  * （权限弹窗/屏幕共享确认/安装确认/设置页，本应用无 resumed 页）
  * 不打断，记 pending，回到本应用 resumed 时按最新值切换。
  *
- * 切到其他应用/桌面（全部 Activity stopped，非旋转重建）即记
- * 回前台落点并清除密码解锁：再回来（任务恢复同 Activity、
- * 通知/拉活、进程被杀后任务恢复）一律按开关最新值落点，
- * 解锁不跨这次切换保留；前台内页间切换不触发、不反复顶回。
+ * 切到其他应用/桌面/最近任务（全部 Activity stopped，非旋转
+ * 重建）即清除密码解锁并按开关最新值立即落点：开拉回
+ * 计算器、关拉回主页，不等下次打开。系统页（权限弹窗/设置/安装确认/
+ * 屏幕共享确认）不打断，流程结束回本应用再按开关落点；
+ * 后台拉起被系统拦截时明确记日志并保留下次打开落点。
+ * 前台内页间切换不触发、不反复顶回。
  */
 object CalcRouter {
     private val main = Handler(Looper.getMainLooper())
@@ -41,6 +43,10 @@ object CalcRouter {
     @Volatile private var returnLandingPending = false
     /** 本进程是否已创建过 Activity：首个带 savedInstanceState 的是任务恢复 */
     private var processActivitySeen = false
+    /** 主动跳系统页时刻：紧随其后的切后台是系统流程，不拉回打断 */
+    @Volatile private var systemPageAt = 0L
+    /** 拉回尝试代次：新切出/回前台使旧校验失效 */
+    @Volatile private var pullBackGen = 0
     @Volatile private var resumedRef: WeakReference<Activity>? = null
     @Volatile private var calcRef: WeakReference<CalculatorActivity>? = null
 
@@ -64,14 +70,53 @@ object CalcRouter {
         unlocked = false
     }
 
+    /** 跳系统页（设置/权限弹窗/文件选择/屏幕共享确认）前登记 */
+    fun expectSystemPage() {
+        systemPageAt = android.os.SystemClock.elapsedRealtime()
+    }
+
     /**
-     * App 全部 Activity stopped（切其他应用/桌面/锁屏/进系统页）：
-     * 立即清除解锁并记回前台落点。配置变化重建不算切后台。
+     * App 全部 Activity stopped（切其他应用/桌面/最近任务/锁屏/
+     * 进系统页）：立即清除解锁。非系统流程/安装流程/锁屏时
+     * 按开关最新值立即落点（开计算器、关主页）；拉起被拦截
+     * 保留回前台落点。
+     * 配置变化重建不算切后台。
      */
-    fun onAppBackgrounded(changingConfigurations: Boolean) {
-        if (changingConfigurations) return
+    fun onAppBackgrounded(act: Activity) {
+        if (act.isChangingConfigurations) return
         unlocked = false
         returnLandingPending = true
+        if (isDeferredPage(act) || com.bbcast.tv.Pushes.installUiActive()) return
+        if (android.os.SystemClock.elapsedRealtime() - systemPageAt < 3000L) return
+        val km = act.getSystemService(android.app.KeyguardManager::class.java)
+        if (km?.isKeyguardLocked == true) return
+        val gen = ++pullBackGen
+        val appCtx = act.applicationContext
+        // 切出瞬间窗口还在转场：短延迟后拉回，期间回前台则取消
+        main.postDelayed({
+            if (gen != pullBackGen || App.hasForegroundActivity()) return@postDelayed
+            val on = ServerConfig.calcStart(appCtx)
+            Diag.log("[界面] 切出客户端，按计算器开关立即切回${if (on) "计算器" else "主页"}")
+            runCatching {
+                appCtx.startActivity(Intent(appCtx,
+                    if (on) CalculatorActivity::class.java else MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            }.onFailure {
+                Diag.log("[界面] 切回${if (on) "计算器" else "主页"}拉起失败（${it.javaClass.simpleName}），下次打开按开关落点")
+            }
+            // 校验真拉回：BAL 静默拦截不抛异常，靠 resumed 复核
+            main.postDelayed({
+                if (gen != pullBackGen) return@postDelayed
+                val resumed = resumedRef?.get()
+                if (if (on) resumed is CalculatorActivity else resumed is MainActivity) {
+                    returnLandingPending = false
+                    if (!on) closeCalculator()
+                } else if (!App.hasForegroundActivity()) {
+                    Diag.log("[界面] 切回${if (on) "计算器" else "主页"}被系统拦截，下次打开按开关落点")
+                }
+            }, 1500L)
+        }, 400L)
     }
 
     /**
@@ -89,6 +134,7 @@ object CalcRouter {
 
     /** App 生命周期回调统一登记（覆盖全部本应用页） */
     fun onActivityResumed(act: Activity) {
+        pullBackGen++
         resumedRef = WeakReference(act)
         if (act is CalculatorActivity) calcRef = WeakReference(act)
         if (isDeferredPage(act)) return

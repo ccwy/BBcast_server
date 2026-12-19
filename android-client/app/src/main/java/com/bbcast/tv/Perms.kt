@@ -619,6 +619,7 @@ object Perms {
         val missing = runtimePermissions().filter { !granted(activity, it) }
         if (missing.isNotEmpty()) {
             Diag.log("[权限] 申请运行时权限：" + missing.joinToString("、") { labelOf(it) })
+            com.bbcast.tv.calculator.CalcRouter.expectSystemPage()
             activity.requestPermissions(missing.toTypedArray(), reqCode)
         }
     }

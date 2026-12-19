@@ -31,6 +31,7 @@ object DevSettings {
 
     /** 打开开发者选项并高亮指定项；带定位参数失败时回退到普通打开。 */
     fun open(ctx: Context, key: String): Boolean {
+        com.bbcast.tv.calculator.CalcRouter.expectSystemPage()
         if (runCatching { ctx.startActivity(intent(key)); true }.getOrDefault(false)) return true
         return runCatching {
             val i = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
