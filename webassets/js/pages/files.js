@@ -862,7 +862,7 @@ function showUploadModal() {
   cancel.className = 'btn btn-sm btn-outline-secondary';
   cancel.textContent = t('cancel');
   const ok = document.createElement('button');
-  ok.className = 'btn btn-sm btn-primary';
+  ok.className = 'btn btn-sm btn-outline-primary';
   ok.textContent = t('files_upload');
   const doUpload = async () => {
     if (uploading) return;

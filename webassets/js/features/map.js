@@ -334,7 +334,7 @@ async function openSettings() {
   cancel.type = 'button'; cancel.id = 'mapSettingCancel'; cancel.className = 'btn btn-sm btn-outline-secondary'; cancel.textContent = t('loc_cancel');
   cancel.onclick = close;
   const save = document.createElement('button');
-  save.type = 'button'; save.id = 'mapSettingSave'; save.className = 'btn btn-sm btn-primary'; save.textContent = t('loc_save');
+  save.type = 'button'; save.id = 'mapSettingSave'; save.className = 'btn btn-sm btn-outline-primary'; save.textContent = t('loc_save');
   foot.append(cancel, save);
   box.append(head, body, foot);
   mask.appendChild(box);
@@ -942,10 +942,10 @@ function syncLocButton() {
   if (!btn) return;
   if (locating) {
     btn.textContent = t('loc_close_btn');
-    btn.className = 'btn btn-sm btn-danger';
+    btn.className = 'btn btn-sm btn-outline-danger';
   } else {
     btn.textContent = t('loc_start_btn');
-    btn.className = 'btn btn-sm btn-success';
+    btn.className = 'btn btn-sm btn-outline-success';
   }
   syncLocButtons();
 }
@@ -1042,7 +1042,7 @@ function syncTrackButton() {
   if (!btn) return;
   const active = !!activeTrackId;
   btn.textContent = active ? t('loc_track_stop') : t('loc_track_start');
-  btn.className = active ? 'btn btn-sm btn-outline-danger' : 'btn btn-sm btn-primary';
+  btn.className = active ? 'btn btn-sm btn-outline-danger' : 'btn btn-sm btn-outline-primary';
   syncLocButtons();
 }
 

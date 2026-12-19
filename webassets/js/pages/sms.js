@@ -155,7 +155,7 @@ function showSendModal(prefill) {
   cancel.className = 'btn btn-sm btn-outline-secondary';
   cancel.textContent = t('cancel');
   const send = document.createElement('button');
-  send.className = 'btn btn-sm btn-primary';
+  send.className = 'btn btn-sm btn-outline-primary';
   send.textContent = t('sms_send');
   send.disabled = !usable();
 
@@ -229,7 +229,7 @@ function showViewModal(it) {
   del.disabled = !usable();
   del.onclick = () => { close(); deleteItem(it); };
   const ok = document.createElement('button');
-  ok.className = 'btn btn-sm btn-primary';
+  ok.className = 'btn btn-sm btn-outline-primary';
   ok.textContent = t('close');
   ok.onclick = close;
   foot.append(reply, del, ok);

@@ -73,10 +73,10 @@ button {
   width: 100%;
   margin-top: 22px;
   padding: 12px;
-  border: 0;
+  border: 1px solid #818cf8;
   border-radius: 10px;
-  background: #4f46e5;
-  color: #fff;
+  background: transparent;
+  color: #a5b4fc;
   font-size: 15px;
   font-weight: 600;
   cursor: pointer;
@@ -85,11 +85,12 @@ body.setup button {
   margin-top: 24px;
   padding: 13px;
   border-radius: 11px;
-  background: #0071e3;
+  border-color: #2997ff;
+  color: #2997ff;
   font-size: 16px;
   transition: opacity .15s;
 }
-@media (hover:hover) and (pointer:fine){body.setup button:hover { opacity: .9; }}
+@media (hover:hover) and (pointer:fine){button:hover:not(:disabled) { background: #4f46e5; color: #fff; } body.setup button:hover:not(:disabled) { background: #0071e3; color: #fff; }}
 button:disabled { opacity: .72; cursor: var(--bb-cursor-disabled); }
 body.setup button:disabled { opacity: .72; cursor: var(--bb-cursor-disabled); }
 input:disabled, select:disabled, textarea:disabled { cursor: var(--bb-cursor-disabled); }
@@ -100,10 +101,10 @@ input:disabled, select:disabled, textarea:disabled { cursor: var(--bb-cursor-dis
   position:absolute;top:14px;width:46px;height:28px;margin:0;padding:0;
   display:inline-flex;align-items:center;justify-content:center;
   font-size:12px;line-height:1;font-weight:600;border-radius:8px;
-  background:var(--bb-btn-soft);color:var(--bb-text);
+  background:transparent;border:1px solid var(--bb-border);color:var(--bb-text);
 }
 .card .lang-btn { right: 66px; }
-body.setup .card .lang-btn { background: var(--bb-btn-soft); color: var(--bb-text-strong); border: 1px solid var(--bb-border-setup); }
+body.setup .card .lang-btn { background: transparent; color: var(--bb-text-strong); border: 1px solid var(--bb-border-setup); }
 @media (hover:hover) and (pointer:fine){.card .lang-btn:hover,.card .theme-btn:hover { opacity: .9; }}
 
 .err { margin-top: 14px; color: var(--bb-err); font-size: 13px; min-height: 18px; }
@@ -134,8 +135,8 @@ body.setup .info { color: var(--bb-muted); }
 .card .theme-btn[data-mode="auto"]::after{content:"A";position:absolute;right:2px;top:1px;font-size:8px;font-weight:700;opacity:.75}
 
 /* 浅色主按钮压深；灰色软按钮用浅灰底配深灰字，底色过深小字发糊 */
-[data-bs-theme="light"] button{background:#3730a3}
-[data-bs-theme="light"] body.setup button,body.setup[data-bs-theme="light"] button{background:#00458f}
+[data-bs-theme="light"] button{border-color:#3730a3;color:#3730a3;background:transparent}
+[data-bs-theme="light"] body.setup button,body.setup[data-bs-theme="light"] button{border-color:#00458f;color:#00458f;background:transparent}
 [data-bs-theme="light"] .card .lang-btn,[data-bs-theme="light"] .card .theme-btn{color:#212529;border:1px solid #495057;font-weight:700}
 [data-bs-theme="light"] input::placeholder{color:#3a3a3c;opacity:1}
 [data-bs-theme="light"] .err,[data-bs-theme="light"] .msg{font-weight:600}

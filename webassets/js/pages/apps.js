@@ -214,7 +214,7 @@ async function showPermissions(it) {
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
   const ok = document.createElement('button');
-  ok.className = 'btn btn-sm btn-primary';
+  ok.className = 'btn btn-sm btn-outline-primary';
   ok.textContent = t('close');
   ok.onclick = close;
   foot.append(ok);

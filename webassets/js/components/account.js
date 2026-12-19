@@ -68,7 +68,7 @@ export async function openAccountModal() {
   cancel.onclick = closeAccountModal;
   const save = document.createElement('button');
   save.type = 'button';
-  save.className = 'btn btn-sm btn-primary';
+  save.className = 'btn btn-sm btn-outline-primary';
   save.textContent = t('account_save');
   foot.append(cancel, save);
   box.append(head, body, foot);

@@ -186,8 +186,6 @@ function updateButtons() {
   $('#camPreviewBtn').classList.toggle('btn-outline-primary', !state.preview);
   $('#camPreviewBtn').classList.toggle('btn-outline-secondary', state.preview);
   $('#camRec').textContent = t(state.recording ? 'camera_record_stop' : 'camera_record_start');
-  $('#camRec').classList.toggle('btn-danger', !state.recording);
-  $('#camRec').classList.toggle('btn-outline-danger', state.recording);
   renderNotice();
 }
 
@@ -512,7 +510,7 @@ function tile(it, idx) {
   const acts = document.createElement('div');
   acts.className = 'cam-acts';
   const dl = document.createElement('button');
-  dl.className = 'btn btn-sm btn-dark';
+  dl.className = 'btn btn-sm btn-outline-dark';
   dl.type = 'button';
   dl.textContent = t('download');
   dl.onclick = e => { e.stopPropagation(); downloadMedia(it); };

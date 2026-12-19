@@ -286,7 +286,7 @@ function renderCapture() {
 function updateLiveToggle(on) {
   const b = $('#liveToggle');
   b.textContent = on ? t('live_stop') : t('live_start');
-  b.classList.toggle('btn-danger', on);
+  b.classList.toggle('btn-outline-danger', on);
   b.classList.toggle('btn-outline-primary', !on);
   syncLiveControls();
 }
@@ -481,7 +481,7 @@ function renderVirtualToggle() {
   const el = $('#liveVirtualToggle');
   if (!el) return;
   el.textContent = state.virtualMode ? t('live_virtual_stop') : t('live_virtual_start');
-  el.classList.toggle('btn-danger', state.virtualMode);
+  el.classList.toggle('btn-outline-danger', state.virtualMode);
   el.classList.toggle('btn-outline-info', !state.virtualMode);
   syncVirtualToggle();
 }
@@ -519,7 +519,7 @@ function renderShotToggle() {
   if (!el) return;
   syncShotToggle();
   el.textContent = state.shotMode ? t('live_shot_stop') : t('live_shot_start');
-  el.classList.toggle('btn-danger', state.shotMode);
+  el.classList.toggle('btn-outline-danger', state.shotMode);
   el.classList.toggle('btn-outline-success', !state.shotMode);
 }
 /** 手动停止走普通请求并带目标设备；HTTP 失败/非 2xx 时退回 WS 通道（WS 绑定连接时的设备）。 */

@@ -197,14 +197,14 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
    若不覆盖会变成白底白字一片灰白（截图四块白块），故底色也必须显式给 */
 .live-fs-dock .btn {
   pointer-events: auto;
-  --bs-btn-color: #fff; --bs-btn-bg: rgba(20,20,22,.88);
+  --bs-btn-color: #fff; --bs-btn-bg: transparent;
   --bs-btn-border-color: rgba(255,255,255,.55);
-  --bs-btn-hover-color: #fff; --bs-btn-hover-bg: rgba(52,58,64,.95);
+  --bs-btn-hover-color: #fff; --bs-btn-hover-bg: rgba(255,255,255,.18);
   --bs-btn-hover-border-color: rgba(255,255,255,.8);
-  --bs-btn-active-color: #000; --bs-btn-active-bg: rgba(255,255,255,.92);
+  --bs-btn-active-color: #fff; --bs-btn-active-bg: rgba(255,255,255,.28);
   --bs-btn-active-border-color: #fff;
   --bs-btn-disabled-color: rgba(255,255,255,.45);
-  --bs-btn-disabled-bg: rgba(20,20,22,.55);
+  --bs-btn-disabled-bg: transparent;
   --bs-btn-disabled-border-color: rgba(255,255,255,.25);
   --bs-btn-disabled-opacity: 1;
 }
@@ -215,7 +215,7 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
   min-width: 64px; min-height: 44px; padding: 0 16px;
   font-size: 20px; line-height: 1; border-color: rgba(255,255,255,.45);
 }
-.live-fs-keys .btn.active { background: rgba(255,255,255,.9); color: #000; }
+.live-fs-keys .btn.active { background: rgba(255,255,255,.28); color: #fff; border-color: #fff; box-shadow: inset 0 0 0 1px #fff; }
 .live-fs-exit { min-height: 34px; }
 /* 图标+文字按钮：图标内联 SVG 不依赖系统字体（iOS 14 缺 ⛶/✕ 字形变横条）；
    间距用 margin 不用 flex gap，iOS 14 无 flex-gap 时也不贴字 */
@@ -540,12 +540,12 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 
 /* ===== 定位管理：地图定位按钮 + 右侧轨迹记录 ===== */
 .map-wrap{position:relative}
-.map-locate-btn{position:absolute;right:12px;bottom:12px;z-index:900;width:38px;height:38px;border-radius:50%;border:0;background:#1677d2;color:#fff;font-size:22px;line-height:1;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
-@media (hover:hover) and (pointer:fine){.map-locate-btn:hover:not(:disabled){background:#0f5fa8}}
+.map-locate-btn{position:absolute;right:12px;bottom:12px;z-index:900;width:38px;height:38px;border-radius:50%;border:2px solid #1677d2;background:transparent;color:#1677d2;font-size:22px;line-height:1;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
+@media (hover:hover) and (pointer:fine){.map-locate-btn:hover:not(:disabled){background:#1677d2;color:#fff}}
 .map-locate-btn:active:not(:disabled){transform:scale(.96)}
 .map-locate-btn:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
 .map-zoom-ctrl{position:absolute;right:12px;top:50%;transform:translateY(-50%);z-index:900;display:flex;flex-direction:column;gap:8px}
-.map-ctrl-btn{width:38px;height:38px;border:0;border-radius:8px;background:var(--bb-surface);color:var(--bb-text-strong);font-size:20px;font-weight:600;line-height:1;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
+.map-ctrl-btn{width:38px;height:38px;border:1px solid var(--bb-border-strong,var(--bb-border));border-radius:8px;background:transparent;color:var(--bb-text-strong);font-size:20px;font-weight:600;line-height:1;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
 @media (hover:hover) and (pointer:fine){[data-bs-theme] .map-ctrl-btn:hover{background:#1677d2;color:#fff}}
 .map-ctrl-btn:active{transform:scale(.96)}
 .bb-track-card{height:calc(100vh - 230px);min-height:520px;display:flex;flex-direction:column;background:var(--bb-surface-2);border:1px solid var(--bb-border);color:var(--bb-text)}
@@ -575,7 +575,7 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 
 /* 全局悬浮诊断日志：圆形折叠按钮 + 可拖动悬浮窗 */
 .bb-diag-float{position:fixed;right:16px;bottom:16px;z-index:1200;max-width:100vw;max-height:100vh;max-height:100dvh}
-.bb-diag-fab{width:52px;height:52px;border-radius:50%;border:2px solid #fff;background:linear-gradient(145deg,#ff9500,#ff3b30);color:#fff;display:flex;align-items:center;justify-content:center;cursor:grab;box-shadow:0 6px 22px rgba(255,59,48,.55),0 0 0 4px rgba(255,149,0,.35);touch-action:none;animation:bb-diag-pulse 2.4s ease-in-out infinite}
+.bb-diag-fab{width:52px;height:52px;border-radius:50%;border:2px solid #ff9500;background:transparent;color:#ff9500;display:flex;align-items:center;justify-content:center;cursor:grab;box-shadow:0 6px 22px rgba(255,59,48,.55),0 0 0 4px rgba(255,149,0,.35);touch-action:none;animation:bb-diag-pulse 2.4s ease-in-out infinite}
 @keyframes bb-diag-pulse{0%,100%{box-shadow:0 6px 22px rgba(255,59,48,.55),0 0 0 4px rgba(255,149,0,.35)}50%{box-shadow:0 6px 26px rgba(255,59,48,.75),0 0 0 9px rgba(255,149,0,.12)}}
 .bb-diag-fab:active{cursor:grabbing}
 .bb-diag-panel{display:flex;flex-direction:column;width:min(520px,92vw);max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);background:var(--bb-surface-2);border:1px solid var(--bb-border);border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.55);overflow:hidden}
@@ -590,7 +590,7 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
    28px 圆钮会被拉成椭圆；定死 flex 基准并清默认样式。
    图标内联 SVG（⧉/⛶/⤡ 在 iOS 14 缺字形变横条），展开/还原两态切路径显隐 */
 .bb-diag-actions{display:flex;gap:6px;flex:none}
-.bb-diag-btn{flex:0 0 28px;width:28px;height:28px;min-width:0;padding:0;margin:0;-webkit-appearance:none;appearance:none;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;border-radius:50%;border:1px solid var(--bb-border);background:var(--bb-surface-3);color:var(--bb-text);cursor:pointer;font-size:13px;line-height:1}
+.bb-diag-btn{flex:0 0 28px;width:28px;height:28px;min-width:0;padding:0;margin:0;-webkit-appearance:none;appearance:none;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;border-radius:50%;border:1px solid var(--bb-border);background:transparent;color:var(--bb-text);cursor:pointer;font-size:13px;line-height:1}
 .bb-diag-btn > svg{width:14px;height:14px;flex:none;display:block}
 .bb-diag-btn .bb-diag-icon-restore{display:none}
 .bb-diag-btn.is-expanded .bb-diag-icon-expand{display:none}
@@ -630,8 +630,8 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 .table-responsive .table.bb-addr-changes { width: 100%; min-width: 900px; }
 
 /* Leaflet 自带控件默认白底：深色下压暗，浅色保持默认 */
-[data-bs-theme="dark"] .leaflet-bar a,[data-bs-theme="dark"] .leaflet-control-attribution{background:#1c1c1e;color:#d6d6db;border-color:#3a3a3c}
-@media (hover:hover) and (pointer:fine){[data-bs-theme="dark"] .leaflet-bar a:hover{background:#2c2c2e}}
+[data-bs-theme="dark"] .leaflet-bar a{background:transparent;color:#d6d6db;border-color:#868e96}[data-bs-theme="dark"] .leaflet-control-attribution{background:#1c1c1e;color:#d6d6db;border-color:#3a3a3c}
+@media (hover:hover) and (pointer:fine){[data-bs-theme="dark"] .leaflet-bar a:hover{background:rgba(255,255,255,.18)}}
 [data-bs-theme="dark"] .leaflet-control-attribution a{color:#64b5ff}
 
 /* Bootstrap 描边黄/青在浅底对比度仅 1.6/2.0，浅色压暗（深色保持原色） */
@@ -642,21 +642,13 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
    上一轮把灰底压到近黑（#2c2c2e），小号白字在深底上发糊（设备管理页截图），
    故灰底回退中灰 #5c636a 配白字（6.1:1），描边灰按钮用浅灰填充配深灰字 */
 [data-bs-theme="light"] .btn{--bs-btn-disabled-opacity:.82;font-weight:600}
-[data-bs-theme="light"] .btn-primary{--bs-btn-bg:#00458f;--bs-btn-border-color:#003a78;--bs-btn-hover-bg:#003a78;--bs-btn-hover-border-color:#002e5e;--bs-btn-active-bg:#002e5e;--bs-btn-active-border-color:#002e5e;--bs-btn-disabled-bg:#00458f;--bs-btn-disabled-border-color:#003a78}
-[data-bs-theme="light"] .btn-secondary{--bs-btn-color:#fff;--bs-btn-bg:#5c636a;--bs-btn-border-color:#343a40;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#565e64;--bs-btn-hover-border-color:#212529;--bs-btn-active-color:#fff;--bs-btn-active-bg:#4f555b;--bs-btn-active-border-color:#1a1e21;--bs-btn-disabled-color:#fff;--bs-btn-disabled-bg:#5c636a;--bs-btn-disabled-border-color:#343a40}
-[data-bs-theme="light"] .btn-success{--bs-btn-bg:#14532d;--bs-btn-border-color:#0f4023;--bs-btn-hover-bg:#0f4023;--bs-btn-hover-border-color:#0a2e19;--bs-btn-active-bg:#0a2e19;--bs-btn-active-border-color:#0a2e19;--bs-btn-disabled-bg:#14532d;--bs-btn-disabled-border-color:#0f4023}
-[data-bs-theme="light"] .btn-danger{--bs-btn-bg:#991b1b;--bs-btn-border-color:#7f1d1d;--bs-btn-hover-bg:#7f1d1d;--bs-btn-hover-border-color:#5f1414;--bs-btn-active-bg:#5f1414;--bs-btn-active-border-color:#5f1414;--bs-btn-disabled-bg:#991b1b;--bs-btn-disabled-border-color:#7f1d1d}
-[data-bs-theme="light"] .btn-warning{--bs-btn-color:#fff;--bs-btn-bg:#92400e;--bs-btn-border-color:#78350f;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#78350f;--bs-btn-hover-border-color:#5c270a;--bs-btn-active-color:#fff;--bs-btn-active-bg:#5c270a;--bs-btn-active-border-color:#5c270a;--bs-btn-disabled-color:#fff;--bs-btn-disabled-bg:#92400e;--bs-btn-disabled-border-color:#78350f}
-[data-bs-theme="light"] .btn-info{--bs-btn-color:#fff;--bs-btn-bg:#155e75;--bs-btn-border-color:#164e63;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#164e63;--bs-btn-hover-border-color:#0c3a4a;--bs-btn-active-color:#fff;--bs-btn-active-bg:#0c3a4a;--bs-btn-active-border-color:#0c3a4a;--bs-btn-disabled-color:#fff;--bs-btn-disabled-bg:#155e75;--bs-btn-disabled-border-color:#164e63}
-[data-bs-theme="light"] .btn-light{--bs-btn-color:#212529;--bs-btn-bg:#e9ecef;--bs-btn-border-color:#6c757d;--bs-btn-hover-color:#212529;--bs-btn-hover-bg:#dde3e8;--bs-btn-hover-border-color:#868e96;--bs-btn-active-color:#212529;--bs-btn-active-bg:#ced4da;--bs-btn-active-border-color:#868e96;--bs-btn-disabled-color:#343a40;--bs-btn-disabled-bg:#e9ecef;--bs-btn-disabled-border-color:#6c757d}
-[data-bs-theme="light"] .btn-dark{--bs-btn-color:#fff;--bs-btn-bg:#343a40;--bs-btn-border-color:#000;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#212529;--bs-btn-hover-border-color:#1a1e21;--bs-btn-active-color:#fff;--bs-btn-active-bg:#1a1e21;--bs-btn-active-border-color:#1a1e21;--bs-btn-disabled-color:#fff;--bs-btn-disabled-bg:#343a40;--bs-btn-disabled-border-color:#000}
 [data-bs-theme="light"] .btn-outline-primary{--bs-btn-color:#00458f;--bs-btn-border-color:#00458f;--bs-btn-hover-bg:#00458f;--bs-btn-hover-border-color:#00458f;--bs-btn-active-bg:#003a78;--bs-btn-active-border-color:#003a78;--bs-btn-disabled-color:#00458f;--bs-btn-disabled-border-color:#00458f}
-[data-bs-theme="light"] .btn-outline-secondary{--bs-btn-color:#212529;--bs-btn-bg:#eef1f4;--bs-btn-border-color:#495057;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#5c636a;--bs-btn-hover-border-color:#565e64;--bs-btn-active-color:#fff;--bs-btn-active-bg:#4f555b;--bs-btn-active-border-color:#454b50;--bs-btn-disabled-color:#343a40;--bs-btn-disabled-bg:#e9ecef;--bs-btn-disabled-border-color:#6c757d}
+[data-bs-theme="light"] .btn-outline-secondary{--bs-btn-color:#212529;--bs-btn-bg:transparent;--bs-btn-border-color:#495057;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#5c636a;--bs-btn-hover-border-color:#565e64;--bs-btn-active-color:#fff;--bs-btn-active-bg:#4f555b;--bs-btn-active-border-color:#454b50;--bs-btn-disabled-color:#343a40;--bs-btn-disabled-bg:transparent;--bs-btn-disabled-border-color:#6c757d}
 [data-bs-theme="light"] .btn-outline-success{--bs-btn-color:#14532d;--bs-btn-border-color:#14532d;--bs-btn-hover-bg:#14532d;--bs-btn-hover-border-color:#14532d;--bs-btn-active-bg:#0f4023;--bs-btn-active-border-color:#0f4023;--bs-btn-disabled-color:#14532d;--bs-btn-disabled-border-color:#14532d}
 [data-bs-theme="light"] .btn-outline-danger{--bs-btn-color:#991b1b;--bs-btn-border-color:#991b1b;--bs-btn-hover-bg:#991b1b;--bs-btn-hover-border-color:#991b1b;--bs-btn-active-bg:#7f1d1d;--bs-btn-active-border-color:#7f1d1d;--bs-btn-disabled-color:#991b1b;--bs-btn-disabled-border-color:#991b1b}
-[data-bs-theme="light"] .btn-outline-dark{--bs-btn-color:#212529;--bs-btn-bg:#eef1f4;--bs-btn-border-color:#212529;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#343a40;--bs-btn-hover-border-color:#212529;--bs-btn-active-color:#fff;--bs-btn-active-bg:#212529;--bs-btn-active-border-color:#1a1e21;--bs-btn-disabled-color:#343a40;--bs-btn-disabled-bg:#e9ecef;--bs-btn-disabled-border-color:#495057}
+[data-bs-theme="light"] .btn-outline-dark{--bs-btn-color:#212529;--bs-btn-bg:transparent;--bs-btn-border-color:#212529;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#343a40;--bs-btn-hover-border-color:#212529;--bs-btn-active-color:#fff;--bs-btn-active-bg:#212529;--bs-btn-active-border-color:#1a1e21;--bs-btn-disabled-color:#343a40;--bs-btn-disabled-bg:#e9ecef;--bs-btn-disabled-border-color:#495057}
 /* 描边浅色按钮只出现在全屏浮层（压深色画面），保持浅色描边不压深 */
-[data-bs-theme="light"] .btn-outline-light{--bs-btn-color:#212529;--bs-btn-bg:#eef1f4;--bs-btn-border-color:#495057;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#5c636a;--bs-btn-hover-border-color:#565e64;--bs-btn-active-color:#fff;--bs-btn-active-bg:#4f555b;--bs-btn-active-border-color:#454b50;--bs-btn-disabled-color:#343a40;--bs-btn-disabled-bg:#e9ecef;--bs-btn-disabled-border-color:#6c757d}
+[data-bs-theme="light"] .btn-outline-light{--bs-btn-color:#212529;--bs-btn-bg:transparent;--bs-btn-border-color:#495057;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#5c636a;--bs-btn-hover-border-color:#565e64;--bs-btn-active-color:#fff;--bs-btn-active-bg:#4f555b;--bs-btn-active-border-color:#454b50;--bs-btn-disabled-color:#343a40;--bs-btn-disabled-bg:transparent;--bs-btn-disabled-border-color:#6c757d}
 /* 全屏浮层在亮色下同样深底白字（含底色/禁用态，漏底色即白底白字） */
 [data-bs-theme="light"] .live-fs-dock .btn-outline-light{--bs-btn-color:#fff;--bs-btn-bg:rgba(20,20,22,.88);--bs-btn-border-color:rgba(255,255,255,.55);--bs-btn-hover-color:#fff;--bs-btn-hover-bg:rgba(52,58,64,.95);--bs-btn-hover-border-color:rgba(255,255,255,.8);--bs-btn-active-color:#000;--bs-btn-active-bg:rgba(255,255,255,.92);--bs-btn-active-border-color:#fff;--bs-btn-disabled-color:rgba(255,255,255,.45);--bs-btn-disabled-bg:rgba(20,20,22,.55);--bs-btn-disabled-border-color:rgba(255,255,255,.25);--bs-btn-disabled-opacity:1}
 [data-bs-theme="light"] .btn-link{--bs-btn-color:#00458f;--bs-btn-hover-color:#003a78;--bs-btn-active-color:#002e5e;--bs-btn-disabled-color:#6c757d}
@@ -690,8 +682,8 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 [data-bs-theme="light"] .alert-success{--bs-alert-color:#0f4023;--bs-alert-bg:#86efac;--bs-alert-border-color:#14532d}
 [data-bs-theme="light"] .alert-info{--bs-alert-color:#0c3a4a;--bs-alert-bg:#67e8f9;--bs-alert-border-color:#155e75}
 [data-bs-theme="light"] .progress{--bs-progress-bg:#ced4da;box-shadow:inset 0 0 0 1px #868e96}
-[data-bs-theme="light"] .bb-diag-btn{border-color:#495057;background:#e9ecef;color:#212529;font-weight:700}
-[data-bs-theme="light"] .map-ctrl-btn{background:#fff;color:#000000;border:1px solid #343a40}
+[data-bs-theme="light"] .bb-diag-btn{border-color:#495057;background:transparent;color:#212529;font-weight:700}
+[data-bs-theme="light"] .map-ctrl-btn{background:transparent;color:#000000;border:1px solid #343a40}
 /* 主题切换瞬间禁用过渡，避免各元素变色速度不一的闪烁残影 */
 html.bb-theme-switching *,html.bb-theme-switching *::before,html.bb-theme-switching *::after{transition:none!important}
 
@@ -708,11 +700,8 @@ html.bb-theme-switching *,html.bb-theme-switching *::before,html.bb-theme-switch
 [data-bs-theme="dark"] .form-check-input{border-color:#adb5bd}
 [data-bs-theme="dark"] .form-check-input:disabled{opacity:.8}
 [data-bs-theme="dark"] .dev-switch-ctl .form-check-input:disabled{opacity:.8}
-[data-bs-theme="dark"] .btn-secondary{--bs-btn-border-color:#adb5bd;--bs-btn-hover-border-color:#dee2e6;--bs-btn-active-border-color:#dee2e6;--bs-btn-disabled-border-color:#adb5bd}
 [data-bs-theme="dark"] .btn-outline-secondary{--bs-btn-color:#ced4da;--bs-btn-border-color:#adb5bd;--bs-btn-hover-color:#fff;--bs-btn-hover-bg:#5c636a;--bs-btn-hover-border-color:#dee2e6;--bs-btn-active-color:#fff;--bs-btn-active-bg:#4f555b;--bs-btn-active-border-color:#dee2e6;--bs-btn-disabled-color:#adb5bd;--bs-btn-disabled-border-color:#868e96}
 [data-bs-theme="dark"] .btn-outline-dark{--bs-btn-color:#dee2e6;--bs-btn-border-color:#adb5bd;--bs-btn-hover-color:#000;--bs-btn-hover-bg:#dee2e6;--bs-btn-hover-border-color:#dee2e6;--bs-btn-active-color:#000;--bs-btn-active-bg:#ced4da;--bs-btn-active-border-color:#ced4da;--bs-btn-disabled-color:#adb5bd;--bs-btn-disabled-border-color:#868e96}
-[data-bs-theme="dark"] .btn-dark{--bs-btn-bg:#343a40;--bs-btn-border-color:#adb5bd;--bs-btn-hover-bg:#495057;--bs-btn-hover-border-color:#dee2e6;--bs-btn-active-bg:#495057;--bs-btn-active-border-color:#dee2e6;--bs-btn-disabled-bg:#343a40;--bs-btn-disabled-border-color:#adb5bd}
-[data-bs-theme="dark"] .btn-light{--bs-btn-border-color:#fff;--bs-btn-disabled-border-color:#fff}
 [data-bs-theme="dark"] .text-bg-secondary,[data-bs-theme="dark"] .bg-secondary{box-shadow:inset 0 0 0 1px #adb5bd}
 [data-bs-theme="dark"] .text-bg-dark,[data-bs-theme="dark"] .bg-dark{background-color:#343a40!important;color:#fff!important;box-shadow:inset 0 0 0 1px #adb5bd}
 [data-bs-theme="dark"] .bb-diag-btn{border-color:#868e96}

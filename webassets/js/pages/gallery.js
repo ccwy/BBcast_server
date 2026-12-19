@@ -222,12 +222,12 @@ function render() {
     const acts = document.createElement('div');
     acts.className = 'cam-acts';
     const dl = document.createElement('button');
-    dl.className = 'btn btn-sm btn-dark';
+    dl.className = 'btn btn-sm btn-outline-dark';
     dl.textContent = t('download');
     dl.disabled = !usable();
     dl.onclick = e => { e.stopPropagation(); downloadItem(it); };
     const del = document.createElement('button');
-    del.className = 'btn btn-sm btn-danger';
+    del.className = 'btn btn-sm btn-outline-danger';
     del.textContent = t('act_delete');
     del.disabled = !usable();
     del.onclick = e => { e.stopPropagation(); deleteItem(it); };

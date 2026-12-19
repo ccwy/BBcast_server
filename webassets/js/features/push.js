@@ -360,8 +360,8 @@ function renderPushes() {
     if (p.status === 'QUEUED' || p.status === 'UPLOADING' || p.held) {
       actions.push('<button class="btn btn-sm btn-outline-secondary" data-a="cancel" data-id="' + esc(p.id) + '">' + t('act_cancel') + '</button>');
     }
-    if (p.action === 'OPEN') actions.push('<button class="btn btn-sm btn-primary" data-a="open" data-id="' + esc(p.id) + '"' + (deviceOnline() ? '' : ' disabled') + '>' + t('act_open') + '</button>');
-    if (p.action === 'INSTALL') actions.push('<button class="btn btn-sm btn-primary" data-a="install" data-id="' + esc(p.id) + '"' + (isInstallUsable() ? '' : ' disabled') + '>' + t('act_install') + '</button>');
+    if (p.action === 'OPEN') actions.push('<button class="btn btn-sm btn-outline-primary" data-a="open" data-id="' + esc(p.id) + '"' + (deviceOnline() ? '' : ' disabled') + '>' + t('act_open') + '</button>');
+    if (p.action === 'INSTALL') actions.push('<button class="btn btn-sm btn-outline-primary" data-a="install" data-id="' + esc(p.id) + '"' + (isInstallUsable() ? '' : ' disabled') + '>' + t('act_install') + '</button>');
     if (p.artifactId && p.artifactAvailable && !ACTIVE.has(p.status)) {
       actions.push('<button class="btn btn-sm btn-outline-primary" data-a="retry" data-id="' + esc(p.id) + '"' + (isInstallUsable() ? '' : ' disabled') + '>' + t('act_retry') + '</button>');
     }

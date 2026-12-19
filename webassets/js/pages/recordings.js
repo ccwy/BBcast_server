@@ -1411,8 +1411,6 @@ function setButton(el, on, label) {
   if (!el) return;
   el.textContent = label;
   el.dataset.on = on ? '1' : '';
-  el.classList.toggle('btn-danger', on && el.id === 'recTalk');
-  el.classList.toggle('btn-outline-danger', !on && el.id === 'recTalk');
   syncMicButtons();
 }
 

@@ -165,7 +165,7 @@ function renderRecords() {
     // 使用中的证书不显示更换/删除，只保留下载。
     if (rec.status !== 'in_use') {
       const sw = document.createElement('button');
-      sw.className = 'btn btn-sm btn-warning me-1';
+      sw.className = 'btn btn-sm btn-outline-warning me-1';
       sw.textContent = t('cert_switch_record');
       sw.disabled = busy;
       sw.onclick = () => {

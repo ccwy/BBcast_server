@@ -284,7 +284,7 @@ async function askPairCode() {
       </div>
       <div class="bb-pair-actions">
         <button type="button" class="btn btn-sm btn-outline-secondary" data-close>${t('adb_pair_cancel')}</button>
-        <button type="button" class="btn btn-sm btn-primary" data-ok>${t('adb_pair_start')}</button>
+        <button type="button" class="btn btn-sm btn-outline-primary" data-ok>${t('adb_pair_start')}</button>
       </div>`;
     document.body.appendChild(dlg);
     const input = dlg.querySelector('.bb-pair-input');

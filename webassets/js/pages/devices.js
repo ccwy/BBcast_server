@@ -80,7 +80,7 @@ function renderTable() {
       ? '<span class="badge text-bg-success">' + t('status_online') + '</span>'
       : '<span class="badge text-bg-secondary">' + t('status_offline') + '</span>';
     const cur = d.id === devState.currentId
-      ? ('<button class="btn btn-sm btn-primary" disabled>' + t('act_current') + '</button>')
+      ? ('<button class="btn btn-sm btn-outline-primary" disabled>' + t('act_current') + '</button>')
       : ('<button class="btn btn-sm btn-outline-primary" data-act="use" data-id="' + esc(d.id) + '">' + t('act_control') + '</button>');
     // 诊断日志开关：默认开启，关闭后设备端不再记录运行日志（服务端为准，离线也会记住，上线自动同步）
     const diagOn = diagOnOf(d);
@@ -273,7 +273,7 @@ function openCalcPasswordDialog(device) {
       '<div id="calcPasswordErr" class="small text-danger" style="min-height:18px;margin-top:4px"></div>' +
       '<div class="bb-inline-actions" style="margin-top:8px">' +
         '<button id="calcPasswordCancelBtn" class="btn btn-sm btn-outline-secondary" type="button">' + esc(t('cancel')) + '</button>' +
-        '<button id="calcPasswordOkBtn" class="btn btn-sm btn-primary" type="button">' + esc(device ? t('calc_password_save') : t('confirm')) + '</button>' +
+        '<button id="calcPasswordOkBtn" class="btn btn-sm btn-outline-primary" type="button">' + esc(device ? t('calc_password_save') : t('confirm')) + '</button>' +
       '</div>';
     overlay.appendChild(box);
     document.body.appendChild(overlay);
@@ -336,7 +336,7 @@ function openUpgradeDialog(deviceName, apks, cur, appVer) {
       '<select id="upgradeApkSelect" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--bb-border-strong);background:var(--bb-input-bg);color:var(--bb-text)">' + opts + '</select>' +
       '<div class="bb-inline-actions" style="margin-top:16px">' +
         '<button id="upgradeCancelBtn" class="btn btn-sm btn-outline-secondary" type="button">' + esc(t('upgrade_cancel')) + '</button>' +
-        '<button id="upgradeOkBtn" class="btn btn-sm btn-primary" type="button">' + esc(t('upgrade_push_btn')) + '</button>' +
+        '<button id="upgradeOkBtn" class="btn btn-sm btn-outline-primary" type="button">' + esc(t('upgrade_push_btn')) + '</button>' +
       '</div>';
     overlay.appendChild(box);
     document.body.appendChild(overlay);
@@ -418,7 +418,7 @@ async function globalUpgrade() {
     '<div class="table-responsive mt-2"><table class="table table-sm align-middle mb-0"><tbody>' + rows + '</tbody></table></div>' +
     '<div class="bb-inline-actions" style="margin-top:16px">' +
       '<button id="globalUpgradeCancel" class="btn btn-sm btn-outline-secondary" type="button">' + esc(t('upgrade_cancel')) + '</button>' +
-      '<button id="globalUpgradeOk" class="btn btn-sm btn-primary" type="button">' + esc(t('upgrade_push_btn')) + '</button>' +
+      '<button id="globalUpgradeOk" class="btn btn-sm btn-outline-primary" type="button">' + esc(t('upgrade_push_btn')) + '</button>' +
     '</div>';
   overlay.appendChild(box);
   document.body.appendChild(overlay);
@@ -529,7 +529,7 @@ function openWatchdogDialog(id) {
     '<div style="font-size:12px;color:var(--bb-muted);margin-bottom:4px">' + esc(t('wd_hint')) + '</div>' + rows +
     '<div class="bb-inline-actions" style="margin-top:16px">' +
       '<button id="wdCancel" class="btn btn-sm btn-outline-secondary" type="button">' + esc(t('upgrade_cancel')) + '</button>' +
-      '<button id="wdSave" class="btn btn-sm btn-primary" type="button">' + esc(t('wd_save')) + '</button>' +
+      '<button id="wdSave" class="btn btn-sm btn-outline-primary" type="button">' + esc(t('wd_save')) + '</button>' +
     '</div>';
   overlay.appendChild(box);
   document.body.appendChild(overlay);
@@ -640,7 +640,7 @@ function openDeviceIdDialog(id, opener) {
   };
   const okBtn = document.createElement('button');
   okBtn.type = 'button';
-  okBtn.className = 'btn btn-sm btn-primary';
+  okBtn.className = 'btn btn-sm btn-outline-primary';
   okBtn.textContent = t('close');
   okBtn.onclick = close;
   foot.append(copyBtn, okBtn);

@@ -31,7 +31,7 @@
           <input type="file" id="fileInput" accept=".apk,application/vnd.android.package-archive" multiple hidden>
           <div class="text-center">
             <div class="fs-5" data-i18n="install_drop">把安装包拖到这里，或点击选择（可多选）</div>
-            <button class="btn btn-primary mt-2" id="chooseBtn" disabled data-i18n="choose_file">选择文件</button>
+            <button class="btn btn-outline-primary mt-2" id="chooseBtn" disabled data-i18n="choose_file">选择文件</button>
           </div>
         </div>
         </div></div>
@@ -42,7 +42,7 @@
           <p class="text-secondary small mt-1 mb-2" data-i18n="software_hint">服务端下载 APK 保存到 data/software，可添加多个任务；下载完成后多选下发当前设备安装。</p>
           <div class="d-flex flex-wrap gap-2">
             <input id="softwareUrl" class="form-control flex-grow-1" style="min-width:0" data-i18n-ph="software_url_ph" placeholder="APK 直链 / GitHub Release / 加速镜像直链">
-            <button class="btn btn-primary" id="softwareDownloadBtn" disabled style="flex-shrink:0;white-space:nowrap" data-i18n="upgrade_download">下载</button>
+            <button class="btn btn-outline-primary" id="softwareDownloadBtn" disabled style="flex-shrink:0;white-space:nowrap" data-i18n="upgrade_download">下载</button>
             <button class="btn btn-outline-danger" id="softwareCancelAllBtn" disabled style="flex-shrink:0;white-space:nowrap" data-i18n="software_cancel_all">取消全部</button>
           </div>
           <div id="softwareTasks" class="mt-2"></div>
@@ -58,7 +58,7 @@
             </div>
           </div>
           <div class="d-flex flex-wrap gap-2 mt-2">
-            <button class="btn btn-success" id="softwareInstallBtn" disabled data-i18n="software_install">下发安装</button>
+            <button class="btn btn-outline-success" id="softwareInstallBtn" disabled data-i18n="software_install">下发安装</button>
             <button class="btn btn-outline-danger" id="softwareDeleteBtn" disabled data-i18n="software_delete">删除所选</button>
           </div>
         </div></div>

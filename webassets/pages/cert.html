@@ -23,8 +23,8 @@
         <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
           <label class="d-flex align-items-center gap-1 small"><span data-i18n="cert_name">证书名称</span><input id="certName" type="text" class="form-control form-control-sm" style="width:160px" maxlength="64" data-i18n-ph="cert_name_ph" placeholder="如 家里服务器"></label>
           <label class="d-flex align-items-center gap-1 small"><span data-i18n="cert_years">年限</span><input id="certYears" type="number" class="form-control form-control-sm" style="width:80px" value="10" min="1" max="50" step="1"></label>
-          <button id="certGenerate" class="btn btn-sm btn-primary" data-i18n="cert_generate">生成自签证书</button>
-          <button id="certRotate" class="btn btn-sm btn-warning" data-i18n="cert_rotate" disabled>更换证书并下发</button>
+          <button id="certGenerate" class="btn btn-sm btn-outline-primary" data-i18n="cert_generate">生成自签证书</button>
+          <button id="certRotate" class="btn btn-sm btn-outline-warning" data-i18n="cert_rotate" disabled>更换证书并下发</button>
           <button id="certDownloadCurrent" class="btn btn-sm btn-outline-secondary" data-i18n="cert_download_current">下载当前证书</button>
           <button id="certDownloadPending" class="btn btn-sm btn-outline-secondary" data-i18n="cert_download_pending" disabled>下载待更换证书</button>
           <button id="certPush" class="btn btn-sm btn-outline-secondary" data-i18n="cert_push" disabled>补发给在线设备</button>
@@ -46,7 +46,7 @@
               <input id="certUploadKey" type="file" hidden>
             </div>
           </div>
-          <button id="certUpload" class="btn btn-sm btn-primary" data-i18n="cert_upload">上传证书私钥</button>
+          <button id="certUpload" class="btn btn-sm btn-outline-primary" data-i18n="cert_upload">上传证书私钥</button>
         </div>
         <p class="small text-secondary mt-2" data-i18n="cert_hint">生成后不生效，点击更换才替换服务端证书并经 WSS 下发在线设备；离线已入网设备上线自动换证，未入网旧客户端需用新证书重新打包。</p>
       </div>

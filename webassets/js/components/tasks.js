@@ -126,7 +126,7 @@ export async function openTasksModal() {
   refresh.textContent = t('tasks_refresh');
   const close = document.createElement('button');
   close.type = 'button';
-  close.className = 'btn btn-sm btn-primary';
+  close.className = 'btn btn-sm btn-outline-primary';
   close.textContent = t('tasks_close');
   close.onclick = closeTasksModal;
   foot.append(refresh, close);

@@ -69,7 +69,7 @@ function setAudioUI() {
   const b = $('#audioToggle');
   if (!b) return;
   b.textContent = audioOn ? t('audio_on') : t('audio_off');
-  b.classList.toggle('btn-success', audioOn);
+  b.classList.toggle('btn-outline-success', audioOn);
   b.classList.toggle('btn-outline-secondary', !audioOn);
   window.__audioOn = audioOn;
 }
