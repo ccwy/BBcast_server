@@ -1,12 +1,10 @@
 // 诊断日志、客户端权限、设备状态面板、设备操作
 import { api } from '../core/auth.js';
-import { currentDeviceId, deviceNoticeKey, onDevicesChange } from '../core/devices.js';
-import { copyText } from '../core/dom.js';
+import { currentDeviceId, deviceNoticeKey } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { friendlyError } from '../core/remote.js';
 
 let tv = null;
-let tvDeviceId = '';
 const localLines = [];
 // 权限名按客户端上报的 id/nameCode 用网页语言包显示，不再用设备上报的中文 name
 // （英文界面曾整列显示中文）；未知 id 回退设备上报名称。
@@ -32,13 +30,7 @@ const permDetail = p => {
 };
 
 export const getTv = () => tv;
-export function resetDiag() {
-  tv = null;
-  tvDeviceId = '';
-  // 切设备立即刷新状态区：设备 ID 跟随新选择，旧设备状态行不残留。
-  renderDevStatus(null);
-  renderPerms(null);
-}
+export function resetDiag() { tv = null; }
 
 /**
  * 设备权限闸门：读设备 state 里上报的 perms（id 见客户端 Perms.list）。
@@ -63,7 +55,6 @@ export function accessibilityReady() {
 
 export function applyState(m) {
   tv = m;
-  tvDeviceId = currentDeviceId();
   renderPerms(m);
   renderDevStatus(m);
   renderDiag(m);
@@ -178,53 +169,15 @@ function fmtUptime(sec) {
   return t('dv_uptime_m', m);
 }
 
-// 设备 ID 行：读当前选择（core/devices 的 currentId），不依赖设备状态帧，
-// 离线/状态未上报也能看；无设备占位 —。长 ID 断行，复制按钮不撑破布局。
-function deviceIdRow() {
-  const id = currentDeviceId();
-  const line = document.createElement('div');
-  line.className = 'dev-line';
-  const k = document.createElement('span');
-  k.className = 'dev-k';
-  k.textContent = t('dv_device_id');
-  const v = document.createElement('span');
-  v.className = 'dev-v dev-id-v';
-  const text = document.createElement('span');
-  text.className = 'dev-id-text';
-  text.textContent = id || '—';
-  if (id) text.title = id;
-  v.appendChild(text);
-  if (id) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn btn-sm btn-outline-secondary py-0 dev-id-copy';
-    btn.textContent = t('copy_text');
-    btn.title = t('copy_text');
-    btn.setAttribute('aria-label', t('copy_text'));
-    btn.onclick = async () => {
-      const ok = await copyText(id);
-      btn.textContent = t(ok ? 'copied_text' : 'copy_failed_text');
-      setTimeout(() => { btn.textContent = t('copy_text'); }, 1200);
-    };
-    v.appendChild(btn);
-  }
-  line.append(k, v);
-  return line;
-}
-
 function renderDevStatus(m) {
   const box = document.getElementById('liveDevStatus');
   if (!box) return;
-  // 状态帧属于旧设备（切设备/删除后列表先到）时不显示旧状态行，只留新 ID。
-  const stale = !!m && tvDeviceId !== currentDeviceId();
-  const d = (!stale && m && m.dev) || null;
+  const d = (m && m.dev) || null;
   box.textContent = '';
-  box.appendChild(deviceIdRow());
   if (!d) {
     const e = document.createElement('div');
     e.className = 'text-secondary small';
-    const notice = deviceNoticeKey();
-    e.textContent = notice ? t(notice) : t('dev_wait');
+    e.textContent = t('dev_wait');
     box.appendChild(e);
     return;
   }
@@ -234,6 +187,7 @@ function renderDevStatus(m) {
   const add = (label, val, level) => { if (val === undefined || val === null || val === '') return; rows.push({ label, val: String(val), level }); };
   const pct = v => (typeof v === 'number' && v >= 0 && v <= 100) ? v : null;
   add(t('dv_name'), d.name);
+  add(t('dv_device_id'), d.deviceId);
   // 型号显示品牌+型号（型号已含品牌时不重复拼），不是入网型号
   const brandModel = [d.brand, d.model].filter(Boolean).join(' ').trim();
   add(t('dv_model'), (d.brand && d.model && String(d.model).toLowerCase().startsWith(String(d.brand).toLowerCase())) ? d.model : brandModel);
@@ -543,20 +497,9 @@ function renderDiag(m) {
 
 // 语言切换后重新渲染动态面板（设备状态 / 权限 / 诊断日志）
 onLangChange(() => {
-  renderDevStatus(tv);
   if (!tv) return;
+  renderDevStatus(tv);
   renderPerms(tv);
   diagSig = '';
   renderDiag(tv);
-});
-
-// 设备列表变化（首次加载选定、另一端切换、设备删除）同步设备 ID 行；
-// 当前设备已变而状态帧还是旧设备的，清掉旧帧不误显。
-onDevicesChange(() => {
-  if (tv && tvDeviceId !== currentDeviceId()) {
-    tv = null;
-    tvDeviceId = '';
-    renderPerms(null);
-  }
-  renderDevStatus(tv);
 });

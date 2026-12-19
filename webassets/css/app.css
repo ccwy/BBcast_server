@@ -363,9 +363,6 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 .dev-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 4px 2px; border-bottom: 1px solid var(--bb-border); }
 .dev-k { color: var(--bb-muted); flex: 0 0 auto; }
 .dev-v { color: var(--bb-text); text-align: right; word-break: break-all; font-variant-numeric: tabular-nums; min-width: 0; }
-.dev-id-v { display: inline-flex; align-items: flex-start; gap: 6px; justify-content: flex-end; }
-.dev-id-text { font-family: ui-monospace, Menlo, Consolas, monospace; word-break: break-all; -webkit-user-select: text; user-select: text; }
-.dev-id-copy { flex: none; }
 /* 设备状态里的开关行（开机自启）：与其它行同高、同分隔线 */
 .dev-switch .dev-k { display: flex; align-items: center; }
 .dev-switch-ctl { margin: 0; min-height: 0; display: flex; align-items: center; padding-left: 2.5em; }

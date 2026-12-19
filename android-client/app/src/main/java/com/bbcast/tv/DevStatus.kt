@@ -49,6 +49,7 @@ object DevStatus {
     fun snapshot(ctx: Context): JSONObject {
         val o = JSONObject()
         put(o, "name", TvState.tvName(ctx))
+        put(o, "deviceId", ServerConfig.deviceId(ctx))
         put(o, "brand", brandName())
         put(o, "model", Build.MODEL ?: "")
         put(o, "os", "Android ${Build.VERSION.RELEASE} · SDK ${Build.VERSION.SDK_INT}")
