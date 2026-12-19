@@ -43,6 +43,16 @@ export function permOk(id) {
   return p ? !!p.granted : null;
 }
 
+/**
+ * 无障碍是否已绑定可实际执行：权限项 accessibility 含进程启动宽限/自恢复中
+ * 的“按已开启算”，那时服务实例可能还没绑上，三键/触控点了必失败。
+ * 状态帧带 accessibilityReady 时以它为准；未带（旧帧）回退权限项。
+ */
+export function accessibilityReady() {
+  if (tv && typeof tv.accessibilityReady === 'boolean') return tv.accessibilityReady;
+  return permOk('accessibility');
+}
+
 export function applyState(m) {
   tv = m;
   renderPerms(m);

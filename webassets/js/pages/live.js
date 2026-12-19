@@ -13,7 +13,7 @@ import { setupInput } from '../features/input.js';
 import { setupKeys } from '../features/keys.js';
 import { setupAudio, resetAudioLocal, isAudioOn, audioOnSince, audioLeftShare, noteSharedAudioGen, adoptSharedAudio, renewSharedAudio, applySharedAudioSource, onAudioBinary, onAudioRtc } from '../features/audio.js';
 import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/volume.js';
-import { applyState, resetDiag, permOk, diagEvent } from '../features/diag.js';
+import { applyState, resetDiag, permOk, accessibilityReady, diagEvent } from '../features/diag.js';
 
 // iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
 // 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
@@ -292,10 +292,23 @@ function updateLiveToggle(on) {
 }
 
 /** 按设备上报的权限统一设置实时画面页控件；缺失时直接禁用，而不是点击后才报错。 */
-function canInput() {
-  // 无障碍与 ADB 都没确认可用（含权限尚未上报）时三键/输入直接禁用，
-  // 不放行点击后再报错；授权后状态帧到达 syncLiveControls 自动恢复。
-  return permOk('accessibility') === true || permOk('adb') === true;
+// 触控/三键/输入权限三态：true=无障碍已绑定或 ADB 已授权；
+// false=两者都已确认不可用；null=尚未上报/只知其一不可用（禁用但不误报无权限）。
+// 无障碍用 accessibilityReady（实例已绑定），不用含宽限/恢复中的权限项口径。
+function inputPermState() {
+  const a11y = accessibilityReady();
+  const adb = permOk('adb');
+  if (a11y === true || adb === true) return true;
+  if (a11y === false && adb === false) return false;
+  return null;
+}
+// 虚拟屏三键注入走 ADB -d（HOME 拉虚拟桌面除外）：无障碍可用也不能替代。
+function navPermState(key) {
+  if (state.virtualMode && key !== 'HOME') {
+    const adb = permOk('adb');
+    return adb === true ? true : (adb === false ? false : null);
+  }
+  return inputPermState();
 }
 
 function syncLiveControls() {
@@ -311,48 +324,76 @@ function syncLiveControls() {
   }
   const screen = permOk('screen');
   const mic = permOk('microphone');
+  const adb = permOk('adb');
+  const notice = deviceNoticeKey();
+  // 输入/经典三键/音频选择：三个播放按钮（屏幕/看屏/虚拟屏）任一开启时才可用
+  const anyPlaying = state.livePlaying || state.shotMode || state.virtualMode;
   const live = $('#liveToggle');
   if (live) {
     // 无 WebCodecs（如 iOS 14）只用看屏：隐藏采集按钮；已在采集
     // 播放时保持可见便于停止（接管路径已挡无解码浏览器）。
-    live.classList.toggle('d-none', !liveDecodeSupported() && !(state.livePlaying && !state.shotMode && !state.virtualMode));
-    live.disabled = (!hasDevice && !state.livePlaying) || state.shotMode || state.virtualMode ||
-      (screen === false && !state.livePlaying);
-    live.title = state.shotMode || state.virtualMode ? t('live_shot_only_one') :
-      ((screen === false && !state.livePlaying) ? t('live_need_screen') : '');
+    const liveRunning = state.livePlaying && !state.shotMode && !state.virtualMode;
+    live.classList.toggle('d-none', !liveDecodeSupported() && !liveRunning);
+    // 正在采集时按钮是停止：离线/权限变化都不能挡住停止。
+    live.disabled = !liveRunning && (!hasDevice || state.shotMode || state.virtualMode || screen === false);
+    live.title = liveRunning ? '' :
+      (state.shotMode || state.virtualMode ? t('live_shot_only_one') :
+        (notice ? t(notice) : (screen === false ? t('live_need_screen') : '')));
   }
   syncShotToggle();
   syncVirtualToggle();
+  // 关机/重启只走 ADB shell：ADB 未确认授权（含未上报）保持禁用，
+  // 无障碍可用也不能替代；授权后状态帧到达自动恢复。
   for (const id of ['liveReboot','liveShutdown']) {
     const b = $('#' + id);
-    if (b) b.disabled = !hasDevice;
+    if (!b) continue;
+    b.disabled = !hasDevice || adb !== true;
+    b.title = notice ? t(notice) : (adb === false ? t('live_need_adb') : (adb !== true ? t('dev_wait') : ''));
   }
-  // 截屏按钮：无采集权限（无障碍未开、投影未授权且 ADB 未授权）时隐藏，避免点了必然失败；
-  // 正在看屏(state.shotMode)时保持可见。
+  // 截屏按钮：已知无采集通道时隐藏；权限未上报时不隐藏但禁用等状态帧，
+  // 正在看屏时保持可见（通道已失效则禁用，不冒充可截）。
   const shotCaptureBtn = $('#liveShotCapture');
   if (shotCaptureBtn) {
-    shotCaptureBtn.disabled = !hasDevice;
+    shotCaptureBtn.disabled = !hasDevice || !shotSupported();
     shotCaptureBtn.classList.toggle('d-none', capturePermMissing() && !state.shotMode);
+    shotCaptureBtn.title = notice ? t(notice) :
+      (capturePermMissing() ? t('live_shot_unsupported') :
+        (!shotSupported() ? t('dev_wait') : t('live_screenshot_title')));
   }
-  // 输入/经典三键/音频选择：三个播放按钮（屏幕/看屏/虚拟屏）任一开启时才可用
-  const anyPlaying = state.livePlaying || state.shotMode || state.virtualMode;
   // 全屏按钮：只有画面开启（屏幕/看屏/虚拟屏任一运行）后才可用，未开启时保持禁用
   const fsBtn = $('#liveFullscreen');
-  if (fsBtn) fsBtn.disabled = !hasDevice || !anyPlaying;
+  if (fsBtn) {
+    fsBtn.disabled = !hasDevice || !anyPlaying;
+    fsBtn.title = notice ? t(notice) : (!anyPlaying ? t('live_need_playing') : t('live_fullscreen'));
+  }
+  const inputState = inputPermState();
   const input = $('#remoteInputToggle');
   if (input) {
-    input.disabled = !hasDevice || !canInput() || !anyPlaying;
-    input.title = !canInput() ? t('live_need_a11y') : (!anyPlaying ? t('live_need_playing') : '');
+    input.disabled = !hasDevice || inputState !== true || !anyPlaying;
+    input.title = notice ? t(notice) :
+      (inputState === false ? t('live_need_a11y') :
+        (inputState !== true ? t('dev_wait') : (!anyPlaying ? t('live_need_playing') : '')));
     if (input.disabled && !$('#inputPanel').hidden) $('#inputPanel').hidden = true;
   }
-  // 安卓三键（含全屏浮层同款）：无权限/离线/未播放禁用并明示原因，
-  // 授权后恢复且 title 还原为按键名（此前只写不还原，授权后仍挂无权限提示）。
+  // 安卓三键（普通行 + 全屏浮层两组同 class 一并处理）：无障碍与 ADB
+  // 都不可用/未确认、离线、未播放时禁用并明示原因；任一可用且播放中恢复，
+  // title 还原为按键名（此前只写不还原，授权后仍挂无权限提示）。
   const navTitle = { BACK: 'nav_back', HOME: 'nav_home', RECENTS: 'nav_recents' };
   document.querySelectorAll('.bb-nav-key').forEach(b => {
-    b.disabled = !hasDevice || !canInput() || !anyPlaying;
-    b.title = !canInput() ? t('live_need_a11y')
-      : (!anyPlaying ? t('live_need_playing') : t(navTitle[b.dataset.key] || 'nav_back'));
+    const navState = navPermState(b.dataset.key);
+    b.disabled = !hasDevice || navState !== true || !anyPlaying;
+    b.title = notice ? t(notice) :
+      (navState === false ? (state.virtualMode && b.dataset.key !== 'HOME' ? t('live_need_adb') : t('live_need_a11y')) :
+        (navState !== true ? t('dev_wait') :
+          (!anyPlaying ? t('live_need_playing') : t(navTitle[b.dataset.key] || 'nav_back'))));
   });
+  // 音量无独立权限（AudioManager/ADB 均可）：只按在线+播放中门控，
+  // 离线/未播放禁用，状态帧/启停同步时自动恢复。
+  const volume = $('#volumeSlider');
+  if (volume) {
+    volume.disabled = !hasDevice || !anyPlaying;
+    volume.title = notice ? t(notice) : (!anyPlaying ? t('live_need_playing') : t('volume_title'));
+  }
   // 声音来源按系统版本禁用不支持的内录：shell 内录需 Android 11+ 且 ADB 授权；
   // 屏幕共享内录需 Android 10+ 且可屏幕采集；auto 只做内录（不退麦克风），
   // Android 9 及以下没有任何内录路径，auto/shell/internal 全部禁用，只剩麦克风。
@@ -372,15 +413,23 @@ function syncLiveControls() {
     setOpt('auto', autoOk);
     const okOf = v => (v === 'shell' || v === 'shell-mute') ? shellOk
       : v === 'internal' ? internalOk : v === 'mic' ? micOk : autoOk;
-    if (!okOf(src.value)) src.value = autoOk ? 'auto' : (micOk ? 'mic' : 'auto');
-    src.disabled = !hasDevice || (!autoOk && !micOk) || !(state.livePlaying || state.shotMode || state.virtualMode);
-    src.title = (sdkKnown && state.sdk < 29) ? t('audio_src_no_internal_title') : t('audio_src_title');
+    // 音频已开启时不因权限变化自动改下拉值：续租/共享来源以当前值为准，
+    // 改值会让下一次续租误切来源；用户手动选可用来源才重启切换。
+    if (!isAudioOn() && !okOf(src.value)) src.value = autoOk ? 'auto' : (micOk ? 'mic' : 'auto');
+    src.disabled = !hasDevice || (!autoOk && !micOk) || !anyPlaying;
+    src.title = notice ? t(notice) :
+      ((!autoOk && !micOk) ? t('live_need_audio_perm') :
+        (!anyPlaying ? t('live_need_playing') :
+          ((sdkKnown && state.sdk < 29) ? t('audio_src_no_internal_title') : t('audio_src_title'))));
   }
   const audio = $('#audioToggle');
   if (audio) {
-    audio.disabled = !hasDevice || (!autoOk && !micOk) || !(state.livePlaying || state.shotMode || state.virtualMode);
-    audio.title = (!autoOk && !micOk) ? t('live_need_screen') :
-      (!(state.livePlaying || state.shotMode || state.virtualMode) ? t('live_need_playing') : '');
+    // 已开启时按钮是停止：离线/权限被撤/未播放都不能挡住停止（含共享接管）。
+    audio.disabled = !isAudioOn() && (!hasDevice || (!autoOk && !micOk) || !anyPlaying);
+    audio.title = isAudioOn() ? '' :
+      (notice ? t(notice) :
+        ((!autoOk && !micOk) ? t('live_need_audio_perm') :
+          (!anyPlaying ? t('live_need_playing') : '')));
   }
 }
 
@@ -388,12 +437,16 @@ function syncShotToggle() {
   const el = $('#liveShotToggle');
   if (!el) return;
   const ok = shotSupported();
-  // 无采集权限（无障碍未开、投影未授权且 ADB 未授权）时隐藏“看屏模式”按钮；
-  // 正在看屏(state.shotMode)时保持可见，便于停止；sdk=0（状态未上报）时不隐藏，避免误藏。
+  const notice = deviceNoticeKey();
+  // 已知无采集通道时隐藏“看屏模式”按钮；权限未上报时不隐藏但禁用等状态帧；
+  // 正在看屏(state.shotMode)时保持可见且可停止，权限变化不挡停止。
   el.classList.toggle('d-none', capturePermMissing() && !state.shotMode);
-  el.disabled = (!ok && !state.shotMode) || (state.livePlaying && !state.shotMode) || (deviceNoticeKey() !== '' && !state.shotMode);
-  el.title = (state.livePlaying && !state.shotMode) ? t('live_shot_only_one') :
-    (ok ? t('live_shot_title') : t('live_shot_unsupported'));
+  el.disabled = !state.shotMode && (!ok || state.livePlaying || notice !== '');
+  el.title = state.shotMode ? t('live_shot_title') :
+    ((state.livePlaying) ? t('live_shot_only_one') :
+      (notice ? t(notice) :
+        (capturePermMissing() ? t('live_shot_unsupported') :
+          (ok ? t('live_shot_title') : t('dev_wait')))));
 }
 
 function virtualSupported() {
@@ -416,9 +469,12 @@ function syncVirtualToggle() {
     (!liveDecodeSupported() && !state.virtualMode));
   el.disabled = !currentDeviceId() || (deviceNoticeKey() !== '' && !state.virtualMode) || state.virtualStarting || state.virtualStopping ||
     (!state.virtualMode && (state.livePlaying || state.shotMode || !virtualSupported()));
+  const notice = deviceNoticeKey();
   el.title = state.virtualMode ? t('live_virtual_hint') :
-    (!sdkOk ? t('live_virtual_need_android10') :
-      (!permOk('adb') ? t('live_virtual_need_adb') : t('live_virtual_hint')));
+    (notice ? t(notice) :
+      ((state.sdk > 0 && !sdkOk) ? t('live_virtual_need_android10') :
+        (permMissing ? t('live_virtual_need_adb') :
+          (virtualSupported() ? t('live_virtual_hint') : t('dev_wait')))));
 }
 
 function renderVirtualToggle() {
@@ -434,22 +490,28 @@ function renderVirtualToggle() {
 // ADB screencap 命令本身从 Android 4.0（API 14）就有；本项目走的是本机 127.0.0.1:5555，
 // 这个固定端口在 Android 6–10 最可靠。Android 11+ 默认使用无线调试的随机端口，
 // 只有在 ADB 已经授权/5555 已打开时才保留 ADB 看屏作为无障碍不可用时的兜底。
+// 看屏/截屏通道三态：无障碍已绑定（Android 11+ takeScreenshot；6–10
+// 自动确认屏幕共享后投影截帧）、投影已授权、ADB 已授权任一为 true；
+// 三者都已确认 false 才算已知无通道；未上报为 null（禁用等状态帧、不隐藏）。
+function shotPermState() {
+  const a11y = accessibilityReady();
+  const screen = permOk('screen');
+  const adb = permOk('adb');
+  if (a11y === true || screen === true || adb === true) return true;
+  if (a11y === false && screen === false && adb === false) return false;
+  return null;
+}
 function shotSupported() {
-  if (!state.sdk) return false;
-  // 无障碍已开即可看屏：Android 11+ 用 takeScreenshot；Android 6–10 无该 API，
-  // 客户端触发屏幕共享授权、无障碍自动确认后投影截帧。投影已授权/ADB 已授权亦可。
-  if (state.accessibilityOn) return true;
-  if (permOk('screen') === true) return true;
-  return permOk('adb') === true;
+  return shotPermState() === true;
 }
 
 /**
- * 是否已知“无采集权限”：无障碍未开、投影未授权且 ADB 未授权。
- * sdk=0 表示设备状态帧尚未上报，此时返回 false（不隐藏），避免加载/切换设备瞬间误隐藏。
+ * 是否已知“无采集权限”：无障碍未绑定、投影未授权且 ADB 未授权都已确认。
+ * 权限未上报返回 false（不隐藏），避免加载/切换设备瞬间误隐藏。
  * 用于在没有权限时隐藏“看屏模式”和“截屏”按钮。
  */
 function capturePermMissing() {
-  return state.sdk > 0 && !shotSupported();
+  return shotPermState() === false;
 }
 
 function renderShotToggle() {

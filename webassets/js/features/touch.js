@@ -7,11 +7,11 @@
 //   2) 归一化坐标按「当前可见媒体元素」的原始尺寸 + object-fit:contain 的实际内容区换算（消除黑边导致的偏移）。
 import { $ } from '../core/dom.js';
 import { t } from '../core/i18n.js';
-import { permOk } from './diag.js';
+import { permOk, accessibilityReady } from './diag.js';
 
-function denyTouchHint() {
+function denyTouchHint(virtual) {
   const el = $('#liveInfo');
-  if (el) el.textContent = t('live_need_a11y_hint');
+  if (el) el.textContent = t(virtual ? 'live_need_adb' : 'live_need_a11y_hint');
 }
 
 export function setupTouch(ctx) {
@@ -21,10 +21,13 @@ export function setupTouch(ctx) {
   try { stage.style.touchAction = 'none'; } catch (_) {}
 
   function sendTouch(obj) {
-    // ADB 触控不依赖无障碍；无障碍被阻止时只要 ADB 已授权仍然可以点按/滑动
-    const a11y = permOk('accessibility');
+    // 与三键同一口径：无障碍已绑定或 ADB 已授权才发触控，未上报也不放行
+    // 点击后报错；虚拟屏坐标注入只走 ADB，无障碍可用也不能替代。
+    const virtual = !!(ctx.state && ctx.state.virtualMode);
     const adb = permOk('adb');
-    if (a11y === false && adb !== true) { denyTouchHint(); return; }
+    if (virtual ? adb !== true : (accessibilityReady() !== true && adb !== true)) {
+      denyTouchHint(virtual); return;
+    }
     ctx.send(JSON.stringify(Object.assign({ type: 'touch' }, obj)));
   }
 

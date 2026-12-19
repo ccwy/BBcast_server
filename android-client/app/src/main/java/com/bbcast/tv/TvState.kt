@@ -14,6 +14,8 @@ data class TvState(
     /** BB Cast 版本号（网页底部） */
     val version: String,
     val accessibilityOn: Boolean,
+    /** 无障碍服务实例是否已绑定可实际执行触控/三键；宽限/恢复中 accessibilityOn 可为 true 但这里为 false */
+    val accessibilityReady: Boolean,
     /** 当前画面采集方式：screen / virtual / adb / wireless_adb / a11y / none（网页实时画面状态栏显示） */
     val capture: String,
     /** 媒体音量 0–100 和是否静音（网页遥控面板的音量条） */
@@ -43,6 +45,7 @@ data class TvState(
         // 安卓 API 级别：网页据此区分“不支持截屏”（安卓 11 以下）和“暂不能截屏”（无障碍没开）
         .put("sdk", android.os.Build.VERSION.SDK_INT)
         .put("accessibilityOn", accessibilityOn)
+        .put("accessibilityReady", accessibilityReady)
         .put("capture", capture)
         .put("transport", when {
             RtcSession.videoActive() -> "rtc"
@@ -111,7 +114,8 @@ data class TvState(
                 else -> "none"
             }
             return TvState(
-                tvName(ctx), ctx.packageManager.getPackageInfo(pkg, 0).versionName!!, accessibilityOn, capture,
+                tvName(ctx), ctx.packageManager.getPackageInfo(pkg, 0).versionName!!, accessibilityOn,
+                BbAccessibilityService.instance != null, capture,
                 volume, audio.isStreamMute(AudioManager.STREAM_MUSIC), features, Clients.names(), Pushes.views(ctx),
                 RemoteStatus(Remote.mode(), ctx.getString(Remote.mode().label), Remote.connecting, Remote.error?.text(ctx)),
                 emptyList(),
