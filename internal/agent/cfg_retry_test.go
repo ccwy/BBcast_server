@@ -283,3 +283,22 @@ func TestCfgForceAckTimeoutResend(t *testing.T) {
 		t.Fatal("ack 最新序号后待确认应清除")
 	}
 }
+
+// 计算器开关显式点击：cfg 带最新 calcStart + calcForce，客户端据此
+// 立即切页（值未变也切）；离线点击 force 保留、重连握手合并下发。
+func TestSendDeviceCfgCalcForce(t *testing.T) {
+	f := newCfgRetryFixture(t, nil)
+	if err := f.st.UpdateDevice("dev-cfg", func(dv *store.Device) {
+		dv.CalcStartDesired = 0
+		dv.CalcStartPending = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !f.srv.SendDeviceCfg("dev-cfg", map[string]any{"calcForce": true}) {
+		t.Fatal("在线应入队成功")
+	}
+	cfgs := f.readCfgFrames(t, 1)
+	if cfgs[0]["calcStart"] != false || cfgs[0]["calcForce"] != true {
+		t.Fatalf("cfg 应带 calcStart=false + calcForce=true: %v", cfgs[0])
+	}
+}

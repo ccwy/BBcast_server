@@ -22,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import com.bbcast.tv.calculator.CalcRouter
 import com.bbcast.tv.rtc.RtcSession
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -548,7 +549,7 @@ class AgentService : Service() {
                 }
 
                 // 服务端下发诊断入口开关：只控制设备上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
-                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: JSONObject?, rtcEnabled: Boolean?, calcStart: Boolean?) {
+                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: JSONObject?, rtcEnabled: Boolean?, calcStart: Boolean?, calcForce: Boolean) {
                     if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
                     if (addrInput != null) {
                         val wasVisible = ServerConfig.addrInputVisible(this@AgentService)
@@ -610,10 +611,14 @@ class AgentService : Service() {
                         AutoStart.set(this@AgentService, autoStart)
                         Diag.log("[设置] 开机自启 " + if (autoStart) "已开启" else "已关闭")
                     }
-                    // 计算器启动开关：只保存期望值，不强制跳页，下次启动生效
-                    if (calcStart != null && ServerConfig.calcStart(this@AgentService) != calcStart) {
-                        ServerConfig.setCalcStart(this@AgentService, calcStart)
-                        Diag.log("[设置] 计算器启动 " + if (calcStart) "已开启" else "已关闭")
+                    // 计算器开关实时生效：值变化或网页显式点击（calcForce，
+                    // 含离线点击重连握手合并）立即切页；握手重放同值不跳页，
+                    // 用户手动返回主页后重连不会被顶回计算器。切换结果
+                    // 由 CalcRouter 记一条日志。
+                    if (calcStart != null) {
+                        val changed = ServerConfig.calcStart(this@AgentService) != calcStart
+                        if (changed) ServerConfig.setCalcStart(this@AgentService, calcStart)
+                        if (changed || calcForce) CalcRouter.applySwitch(this@AgentService, calcStart)
                     }
                     if (diag == null) {
                         StatePublisher.publishNow(this@AgentService, client)

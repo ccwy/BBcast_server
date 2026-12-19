@@ -254,7 +254,8 @@ class CalculatorActivity : Activity() {
             })
             return
         }
-        val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.US)
+        // 日期时间精确到秒、右对齐；算式权重占满单行省略，长算式不挤压日期
+        val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
         for (record in history) {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL

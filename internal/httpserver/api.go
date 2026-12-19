@@ -1051,7 +1051,15 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 			continue
 		}
 		s.St.Audit("device."+req.Kind, map[string]any{"deviceId": d.ID, "on": *req.On, "all": req.ID == ""})
-		if s.sendDeviceCfg(d.ID, nil) {
+		// 计算器开关实时生效：显式点击带 calcForce，客户端即使本地值
+		// 未变（如数据库空默认开→明确开）也立即切页；离线时 force
+		// 由 cfg 待确认机制保留，重连握手合并下发即切换。握手重放
+		// 同值不带 force，客户端不跳页。
+		var extra map[string]any
+		if req.Kind == "calc" {
+			extra = map[string]any{"calcForce": true}
+		}
+		if s.sendDeviceCfg(d.ID, extra) {
 			sent++
 		} else {
 			offline++

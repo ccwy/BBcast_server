@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import com.bbcast.tv.calculator.CalcRouter
 
 class App : Application() {
     override fun onCreate() {
@@ -21,10 +22,12 @@ class App : Application() {
                 foregroundActivities = (foregroundActivities - 1).coerceAtLeast(0)
             }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
-            override fun onActivityResumed(activity: Activity) {}
-            override fun onActivityPaused(activity: Activity) {}
+            // 计算器开关实时切换：登记当前 resumed 页，系统页在前时
+            // 延后的切换在回到本应用页时补上（见 CalcRouter）
+            override fun onActivityResumed(activity: Activity) { CalcRouter.onActivityResumed(activity) }
+            override fun onActivityPaused(activity: Activity) { CalcRouter.onActivityPaused(activity) }
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
-            override fun onActivityDestroyed(activity: Activity) {}
+            override fun onActivityDestroyed(activity: Activity) { CalcRouter.onActivityDestroyed(activity) }
         })
         Diag.init(this)
         // 桌面图标自恢复：MainActivity 组件若被禁用（状态跨覆盖升级保留），

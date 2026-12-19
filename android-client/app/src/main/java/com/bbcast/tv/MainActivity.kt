@@ -24,6 +24,7 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import com.bbcast.tv.calculator.CalcRouter
 import com.bbcast.tv.calculator.CalculatorActivity
 import kotlin.concurrent.thread
 
@@ -64,6 +65,10 @@ class MainActivity : Activity() {
     /** 本次启动已按计算器开关路由到计算器页（主页在栈下，返回回主页） */
     private var routedToCalc = false
     private var calcRoutePaused = false
+    /** 权限拉活落点待定：权限弹窗/设置跳转照常先行，流程回到本页后
+     *  按最新计算器开关落点（开停计算器、关停主页），不吞不延迟弹窗 */
+    private var permLanding = false
+    private var permFlowPaused = false
     private val tick = object : Runnable {
         override fun run() {
             render()
@@ -87,13 +92,23 @@ class MainActivity : Activity() {
         Diag.logServerOnce(BuildConfig.SERVER_DOMAIN.trim())
         Diag.log("客户端界面启动")
         buildUi()
-        // 计算器启动开关（默认开）：桌面图标冷启动直接进计算器页，主页留在栈下，
-        // 计算器「返回」回主页；带目的的启动（权限/通知/服务端拉起）不劫持。
-        if (savedInstanceState == null && maybeRouteToCalculator(intent)) return
+        // 计算器开关（默认开）决定落点：桌面图标/通知点击/各种拉活
+        // 全部按最新值——开进计算器（主页留在栈下，返回回主页）、
+        // 关停主页并关闭栈上计算器。权限拉活例外顺序：权限弹窗/
+        // 设置跳转照常先行不吞不延迟，流程完成后按最新值落点。
+        // 只处理全新创建的入口：界面重建（旋转/进程恢复）不重复路由/
+        // 不复活旧权限流程（开关实时切换的 pending 由 CalcRouter 补）。
+        if (savedInstanceState == null) {
+            if (intent?.hasExtra("req_perm") == true) {
+                permLanding = true
+                permFlowPaused = false
+                requestNotifPermission()
+                main.post { permissionFromIntent(intent) }
+                return
+            }
+            if (routeByCalcSwitch()) return
+        }
         requestNotifPermission()
-        // 只处理全新创建时带入的权限请求：界面重建（旋转/进程恢复）时
-        // 系统仍保留原 Intent，照单执行会让已结束/已取消的旧流程复活重弹。
-        if (savedInstanceState == null) main.post { permissionFromIntent(intent) }
     }
 
     /** 搭主界面：onCreate 与切换语言/主题原地重建共用（不 recreate，防安卓 9 闪黑屏）。 */
@@ -441,6 +456,9 @@ class MainActivity : Activity() {
         intent.removeExtra("req_perm")
         intent.removeExtra("perm_flow_gen")
         intent.removeExtra("screen_consent_auto")
+        // 权限动作照常先行（弹窗不吞不延迟），落点在流程完成后按
+        // 最新计算器开关：系统页流程回 onResume 落点，同步完成走延迟确认
+        if (permLanding) schedulePermLandingCheck(id)
         // 服务端流程已因断开作废（代次对不上）：旧请求直接丢弃，
         // 重连后由服务端按当前缺失重新发起
         if (gen != 0 && gen != Perms.flowGeneration()) {
@@ -601,28 +619,52 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // 已在前台时再点桌面图标：同样按计算器开关路由；带目的的拉起不劫持
-        if (maybeRouteToCalculator(intent)) return
-        permissionFromIntent(intent)
+        // 桌面图标/通知点击/各种拉活回到已有主页：全部按最新计算器
+        // 开关落点；权限拉活先照常弹窗/跳设置，完成后落点
+        if (intent.hasExtra("req_perm")) {
+            permLanding = true
+            permFlowPaused = false
+            permissionFromIntent(intent)
+            return
+        }
+        routeByCalcSwitch()
     }
 
-    /** 纯桌面图标启动（MAIN+LAUNCHER/LEANBACK、无附加参数）才算默认启动 */
-    private fun isPlainLauncher(intent: Intent?): Boolean {
-        if (intent == null || intent.action != Intent.ACTION_MAIN) return false
-        val cats = intent.categories ?: return false
-        if (Intent.CATEGORY_LAUNCHER !in cats && Intent.CATEGORY_LEANBACK_LAUNCHER !in cats) return false
-        val extras = intent.extras
-        return extras == null || extras.isEmpty
-    }
-
-    /** 计算器开关开且为桌面图标启动时进计算器页；开关运行中被改不跳页，下次启动生效 */
-    private fun maybeRouteToCalculator(intent: Intent?): Boolean {
-        if (!isPlainLauncher(intent) || !ServerConfig.calcStart(this)) return false
+    /**
+     * 按最新计算器开关落点：开进计算器（主页在栈下，返回回主页），
+     * 关停主页并关闭栈上计算器。返回是否已路由到计算器。
+     */
+    private fun routeByCalcSwitch(): Boolean {
+        CalcRouter.clearPending()
+        if (!ServerConfig.calcStart(this)) {
+            CalcRouter.closeCalculator()
+            return false
+        }
         routedToCalc = true
         calcRoutePaused = false
-        Diag.log("[界面] 计算器启动已开启，进入计算器")
-        startActivity(Intent(this, CalculatorActivity::class.java))
+        Diag.log("[界面] 计算器开关已开启，进入计算器")
+        startActivity(Intent(this, CalculatorActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         return true
+    }
+
+    /**
+     * 权限流程同步完成（已授权跳过/ADB 异步/未知项）时没有系统页
+     * 暂停事件，延迟确认本页仍 resumed 后按最新开关落点；先弹
+     * 应用内说明框的权限项不走这里（弹窗不能被计算器埋掉），
+     * 等用户跳设置回来 onResume 落点，取消说明框则停主页、
+     * 下次入口再按开关落点。
+     */
+    private fun schedulePermLandingCheck(id: String) {
+        if (id in setOf("background_location", "notify_read", "accessibility",
+                "screenshot", "wireless_debug", "sensitive_notify")) return
+        main.postDelayed({
+            if (permLanding && !permFlowPaused && CalcRouter.isResumed(this) &&
+                !isFinishing && !isDestroyed) {
+                permLanding = false
+                routeByCalcSwitch()
+            }
+        }, 900)
     }
 
     private fun requestNotifPermission() {
@@ -676,6 +718,12 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // 权限拉活流程从系统弹窗/设置页回来：按最新计算器开关落点
+        if (permLanding && permFlowPaused) {
+            permLanding = false
+            permFlowPaused = false
+            if (routeByCalcSwitch()) return
+        }
         // 从计算器返回主页：补上路由时跳过的通知权限申请
         if (routedToCalc && calcRoutePaused) {
             routedToCalc = false
@@ -709,6 +757,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         if (routedToCalc) calcRoutePaused = true
+        if (permLanding) permFlowPaused = true
         NotifyStore.onActivityPaused(this)
         main.removeCallbacks(tick)
         super.onPause()
@@ -809,10 +858,12 @@ class MainActivity : Activity() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
                     // 授权成功自动返回桌面只限自动触发（开机/升级/服务端）：
                     // 不留在客户端页面。手动触发成功后留在页面看已授权状态。
+                    // 计算器开关开时落点是计算器页（权限拉活完成后 onResume
+                    // 路由），不回桌面；关时照常回桌面、任务内停主页。
                     // 延时等采集服务 onStartCommand 在前台执行完（Android 14 mediaProjection
                     // 前台服务要求），再把任务退到后台；moveTaskToBack 不销毁页面，
                     // 回桌面后采集授权保留在 ScreenCaptureService。
-                    if (autoConfirm) window.decorView.postDelayed({
+                    if (autoConfirm && !ServerConfig.calcStart(this)) window.decorView.postDelayed({
                         if (!isFinishing && !isDestroyed) {
                             Diag.log("[权限] 屏幕采集授权成功，自动返回桌面")
                             moveTaskToBack(true)
