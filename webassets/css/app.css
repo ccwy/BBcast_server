@@ -380,7 +380,9 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 /* 应用权限弹窗：中大屏幕拉宽，长权限名不横向滚动；行内长名断行兜底 */
 @media (min-width:768px){.bb-modal-wide{max-width:760px}}
 .bb-modal-wide .bb-modal-body{overflow-x:hidden}
-.bb-modal-wide .bb-modal-body span{min-width:0;overflow-wrap:anywhere}
+.bb-modal-wide .bb-modal-body span,.bb-modal-head{min-width:0;overflow-wrap:anywhere}
+/* overflow-wrap:anywhere 需 Safari/iOS 15.4+，iOS 14 忽略后长权限名（点/下划线无断点）溢出弹窗压住徽标；老内核用 break-all 兜底 */
+@supports not (overflow-wrap:anywhere){.bb-modal-wide .bb-modal-body span,.bb-modal-head,.bb-tasks-row span{word-break:break-all}}
 /* 已授权/未授权标志固定按钮高度，不随行高拉伸（flex 默认 stretch） */
 .bb-modal-wide .bb-modal-body .badge{align-self:flex-start;flex:none;display:inline-flex;align-items:center;height:31px;padding:0 10px}
 /* 待完成任务弹窗：列表限高滚动，行内徽标不拉伸、长文本断行 */
