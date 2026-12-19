@@ -254,8 +254,8 @@ class MainActivity : Activity() {
             // 测量宽度被父容器牵制，右侧主题钮被挤出/裁切（回归：语言在、主题不见）
             layoutParams = LinearLayout.LayoutParams(dp(96), dp(44))
         }
-        // 语言钮文字「中/EN」普通字形不依赖 emoji；主题钮图标代码绘制太阳/月亮，
-        // 🌞/🌛 在车机等旧 ROM 字体缺失时只剩空圆（用户报主题按钮不见）
+        // 主题钮恢复原 emoji 🌞/🌛（彩色）：按钮不见的根因是布局裁切，
+        // emoji 在用户设备一直正常，不改代码绘制黑白图标
         topBtns.addView(circleBtn(TextView(this).apply {
             text = Lang.buttonText(this@MainActivity)
             textSize = 15f
@@ -265,7 +265,13 @@ class MainActivity : Activity() {
         }, getString(R.string.lang_desc, Lang.label(this)), Lang.mode(this) == "auto") {
             Lang.cycle(this@MainActivity); BbTheme.refresh(this@MainActivity) { buildUi(); render() }
         })
-        topBtns.addView(circleBtn(BbTheme.iconView(this),
+        topBtns.addView(circleBtn(TextView(this).apply {
+            text = BbTheme.icon(this@MainActivity)
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setTextColor(BbTheme.text(this@MainActivity))
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+        },
             getString(R.string.theme_desc, BbTheme.label(this)), BbTheme.mode(this) == "auto") {
             BbTheme.cycle(this@MainActivity); BbTheme.refresh(this@MainActivity) { buildUi(); render() }
         }.apply {
