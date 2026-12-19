@@ -24,7 +24,7 @@
   </form>
 <script>
 // JS 兜底：模块脚本未接管（禁用 JS 时 noscript 已提示；过旧浏览器模块解析失败）
-// 时拦截原生 POST——服务端不验原生表单提交，假装能登录只会误导。
+// 时拦截原生 POST 并提示需 JS，避免无脚本时误以为已登录。
 document.getElementById('form').addEventListener('submit', function (e) {
   if (window.__bbcastAuthReady) return;
   e.preventDefault();

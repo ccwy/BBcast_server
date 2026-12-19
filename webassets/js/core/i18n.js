@@ -53,7 +53,9 @@ function forceSessionCookies() {
       const i = part.indexOf('=');
       if (i <= 0) continue;
       const name = part.slice(0, i).trim();
-      if (!name) continue;
+      // 自有 Cookie 只保留 host-only 一份，不克隆到父域：同名多份发送顺序
+      // 不定，旧值排前会让服务端误判未登录（iOS 14 登录回跳）。
+      if (!name || name === 'bbcast_sess' || name === 'bbcast-lang') continue;
       for (const d of domains) {
         document.cookie = name + '=' + part.slice(i + 1) + '; path=/; SameSite=Lax' + secure + (d ? '; domain=' + d : '');
       }

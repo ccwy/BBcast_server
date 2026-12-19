@@ -200,16 +200,34 @@ var pageRoutes = map[string]string{
 	"/serveraddr": "serveraddr.html",
 }
 
-// sessionToken 统一读取会话令牌：接口用请求头，页面与 WebSocket 同源于 Cookie。
+// sessionTokens 统一读取会话令牌：接口用请求头，页面与 WebSocket 同源于 Cookie。
 // 不再接受 URL 查询参数（?t=）里的 token，避免令牌泄漏进访问日志 / 浏览器历史 / Referer。
-func sessionToken(r *http.Request) string {
+// 同名 Cookie 可能同时存在 host-only 新值与父域/旧路径残留旧值，浏览器发送顺序
+// 不保证新值在前（iOS 14 实测旧值排前会让刚登录就被弹回登录页），故全部收集、
+// 逐个校验，任一有效即认，不只取 r.Cookie 的第一个。
+func sessionTokens(r *http.Request) []string {
 	if t := r.Header.Get("X-BB-Token"); t != "" {
-		return t
+		return []string{t}
 	}
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		return c.Value
+	var out []string
+	seen := map[string]bool{}
+	for _, c := range r.Cookies() {
+		if c.Name == sessionCookie && c.Value != "" && !seen[c.Value] {
+			seen[c.Value] = true
+			out = append(out, c.Value)
+		}
 	}
-	return ""
+	return out
+}
+
+// requestSession 在全部同名会话 Cookie 里找第一个有效会话；无有效返回 nil。
+func (s *Server) requestSession(r *http.Request) *auth.Session {
+	for _, t := range sessionTokens(r) {
+		if sess := s.Auth.Get(t); sess != nil {
+			return sess
+		}
+	}
+	return nil
 }
 
 // setSessionCookie 下发 HttpOnly 会话级 Cookie（无 Max-Age/Expires，关浏览器即失效、
@@ -240,11 +258,7 @@ func validRedirectHost(host string) bool {
 
 // pageSession 校验页面访问会话；未登录返回 nil。
 func (s *Server) pageSession(r *http.Request) *auth.Session {
-	t := sessionToken(r)
-	if t == "" {
-		return nil
-	}
-	return s.Auth.Get(t)
+	return s.requestSession(r)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -292,6 +306,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "page not found")
 		}
 	case path == "/login":
+		if r.Method == http.MethodPost {
+			// 原生表单登录：fetch 下发 Cookie 在个别旧 Safari 上未被保存时，
+			// 前端验活失败会改走这里，服务端验密后 303 跳首页（见 login.js）。
+			s.handleNativeLogin(w, r)
+			return
+		}
 		if s.St.UserCount() == 0 {
 			noStore(w)
 			http.Redirect(w, r, "/setup", http.StatusFound)
@@ -385,7 +405,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/me":
 		// 登录页探活：未登录也返回 200 {loggedIn:false}，避免控制台出现 401 红字；
 		// 前端按 loggedIn 判断是否跳首页。已登录走 handleMe 返回原数据 + loggedIn:true。
-		if sess := s.Auth.Get(sessionToken(r)); sess != nil {
+		if sess := s.requestSession(r); sess != nil {
 			s.handleMe(w, r, sess)
 		} else {
 			writeJSON(w, http.StatusOK, map[string]any{"loggedIn": false})
@@ -399,7 +419,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) withAuth(h func(http.ResponseWriter, *http.Request, *auth.Session)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		sess := s.Auth.Get(sessionToken(r))
+		sess := s.requestSession(r)
 		if sess == nil {
 			writeErr(w, http.StatusUnauthorized, "unauthorized")
 			return

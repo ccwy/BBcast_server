@@ -37,5 +37,6 @@
   "auth_err_initialized": "Already initialized, please sign in",
   "auth_err_user_pass_len": "Username 3-64 chars, password 1-256 chars",
   "auth_err_create_failed": "Creation failed",
-  "auth_err_generic": "Operation failed, please retry"
+  "auth_err_generic": "Operation failed, please retry",
+  "login_cookie_fail": "Signed in but the browser did not keep the session cookie. Turn off private browsing and allow cookies, then retry."
 }

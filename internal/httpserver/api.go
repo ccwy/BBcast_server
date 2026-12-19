@@ -27,6 +27,47 @@ import (
 	"bbcast/server/internal/version"
 )
 
+// authenticateLogin 校验账号密码并建会话，JSON 登录与原生表单登录共用
+// （限流双维度、恒定时校验、审计口径一致）。失败返回 HTTP 状态与中文原因。
+func (s *Server) authenticateLogin(r *http.Request, username, password string) (*auth.Session, int, string, int) {
+	if len(username) > 128 || len(password) > 256 {
+		return nil, http.StatusUnprocessableEntity, "用户名或密码过长", 0
+	}
+	// 登录限流双维度原子预占再校验：用户名维度防多 IP 爆破同一账号，
+	// IP 维度防单 IP 扫号；并发无法靠“失败尚未记录”绕过，成功双清零。
+	// 用户名不存在也计数，锁定不泄漏账号是否存在。
+	ipKey := "ip:" + s.remoteIP(r)
+	userKey := "user:" + strings.ToLower(strings.TrimSpace(username))
+	release, retryAfter, blocked := s.loginLimiter().ReserveMulti(userKey, ipKey)
+	if blocked {
+		return nil, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试", int(retryAfter.Seconds()) + 1
+	}
+	loginOK := false
+	defer func() { release(loginOK) }()
+
+	u, ok := s.St.UserByUsername(username)
+	valid := false
+	if ok {
+		valid = auth.VerifyPassword(password, u.Salt, u.PwdHash)
+	} else {
+		// 恒定时：用户不存在时也走一次等价的 PBKDF2 校验，避免通过响应时间枚举账号。
+		auth.VerifyPassword(password, dummySaltB64, dummyHashB64)
+	}
+	if !ok || !valid {
+		log.Printf("登录失败：用户 %q 不存在或密码错误", username)
+		s.St.Audit("auth.login_failed", map[string]any{"username": username, "ip": s.remoteIP(r)})
+		return nil, http.StatusUnauthorized, "用户名或密码错误", 0
+	}
+	sess, err := s.Auth.Create(u.ID, u.TenantID, u.Role)
+	if err != nil {
+		log.Printf("登录失败：生成会话令牌失败: %v", err)
+		return nil, http.StatusInternalServerError, "登录失败，请重试", 0
+	}
+	loginOK = true
+	s.St.Audit("auth.login", map[string]any{"username": u.Username, "tenantId": u.TenantID})
+	return sess, http.StatusOK, "", 0
+}
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -40,50 +81,49 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
-	// 限制口令长度：PBKDF2 的输入再大也不会更安全，反而会被超长口令拖慢 CPU。
-	if len(req.Username) > 128 || len(req.Password) > 256 {
-		writeErr(w, http.StatusUnprocessableEntity, "用户名或密码过长")
+	sess, code, reason, retryAfter := s.authenticateLogin(r, req.Username, req.Password)
+	if sess == nil {
+		if code == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		}
+		writeErr(w, code, reason)
 		return
 	}
-	// 登录限流双维度原子预占再校验：用户名维度防多 IP 爆破同一账号，
-	// IP 维度防单 IP 扫号；并发无法靠“失败尚未记录”绕过，成功双清零。
-	// 用户名不存在也计数，锁定不泄漏账号是否存在。
-	ipKey := "ip:" + s.remoteIP(r)
-	userKey := "user:" + strings.ToLower(strings.TrimSpace(req.Username))
-	release, retryAfter, blocked := s.loginLimiter().ReserveMulti(userKey, ipKey)
-	if blocked {
-		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())+1))
-		writeErr(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
-		return
-	}
-	loginOK := false
-	defer func() { release(loginOK) }()
-
-	u, ok := s.St.UserByUsername(req.Username)
-	valid := false
-	if ok {
-		valid = auth.VerifyPassword(req.Password, u.Salt, u.PwdHash)
-	} else {
-		// 恒定时：用户不存在时也走一次等价的 PBKDF2 校验，避免通过响应时间枚举账号。
-		auth.VerifyPassword(req.Password, dummySaltB64, dummyHashB64)
-	}
-	if !ok || !valid {
-		log.Printf("登录失败：用户 %q 不存在或密码错误", req.Username)
-		s.St.Audit("auth.login_failed", map[string]any{"username": req.Username, "ip": s.remoteIP(r)})
-		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
-		return
-	}
-	sess, err := s.Auth.Create(u.ID, u.TenantID, u.Role)
-	if err != nil {
-		log.Printf("登录失败：生成会话令牌失败: %v", err)
-		writeErr(w, http.StatusInternalServerError, "登录失败，请重试")
-		return
-	}
-	loginOK = true
 	setSessionCookie(w, s.isHTTPS(r), sess.Token)
-	s.St.Audit("auth.login", map[string]any{"username": u.Username, "tenantId": u.TenantID})
 	// 会话令牌只经 HttpOnly Cookie 下发，响应体不再回 token，避免 JS 可读泄漏。
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tenantId": sess.TenantID, "role": sess.Role})
+}
+
+// handleNativeLogin 原生表单登录（POST /login）：服务端验密、下发会话 Cookie、
+// 303 跳首页。fetch 登录在个别旧 Safari（iOS 14）上 Cookie 未被保存/携带时，
+// 前端验活失败后改走这条经典通道；失败 303 回登录页带 err 码（不带密码）。
+func (s *Server) handleNativeLogin(w http.ResponseWriter, r *http.Request) {
+	if s.St.UserCount() == 0 {
+		noStore(w)
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		noStore(w)
+		http.Redirect(w, r, "/login?err=fail", http.StatusSeeOther)
+		return
+	}
+	sess, code, _, _ := s.authenticateLogin(r, strings.TrimSpace(r.PostFormValue("username")), r.PostFormValue("password"))
+	if sess == nil {
+		errCode := "bad"
+		if code == http.StatusTooManyRequests {
+			errCode = "frequent"
+		} else if code != http.StatusUnauthorized {
+			errCode = "fail"
+		}
+		noStore(w)
+		http.Redirect(w, r, "/login?err="+errCode, http.StatusSeeOther)
+		return
+	}
+	setSessionCookie(w, s.isHTTPS(r), sess.Token)
+	noStore(w)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 // handleSetup：首次使用向导。仅当库中没有任何用户时可调用，用于创建 owner 管理员账号。

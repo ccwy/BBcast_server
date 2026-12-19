@@ -130,11 +130,56 @@ type sessionCookieWriter struct {
 	wrote      bool
 }
 
+// expireOwnDomainCookies 删除本服务 Cookie 的 Domain 变体残留。
+// 本服务只下发 host-only 会话/语言 Cookie；父域或 Domain=本机 的同名副本
+// （旧版、反代或前端克隆留下）会与新值同时发送且顺序不定，旧值排前时
+// 服务端曾误判未登录（iOS 14 登录后弹回登录页）。请求带了自有 Cookie 名
+// 时，在响应里把 Domain 变体逐个过期，只保留 host-only 一份。
+func expireOwnDomainCookies(h http.Header, reqCookies []*http.Cookie, https bool, host string) {
+	present := map[string]bool{}
+	for _, c := range reqCookies {
+		if c != nil && ownCookies[c.Name] {
+			present[c.Name] = true
+		}
+	}
+	if len(present) == 0 {
+		return
+	}
+	domains := parentDomains(host)
+	if hname := cookieHostName(host); hname != "" {
+		domains = append([]string{hname}, domains...)
+	}
+	for name := range present {
+		for _, d := range domains {
+			v := (&http.Cookie{
+				Name: name, Value: "", Path: "/", Domain: d, MaxAge: -1,
+				HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: https,
+			}).String()
+			if v != "" {
+				h.Add("Set-Cookie", v)
+			}
+		}
+	}
+}
+
+// cookieHostName 返回可作 Domain 属性的主机名（去端口）；IP/localhost 返回空。
+func cookieHostName(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if host == "" || host == "localhost" || net.ParseIP(host) != nil || !strings.Contains(host, ".") {
+		return ""
+	}
+	return host
+}
+
 func (w *sessionCookieWriter) strip() {
 	if !w.wrote {
 		w.wrote = true
 		forceSessionCookies(w.Header())
 		rewriteUnknownCookies(w.Header(), w.reqCookies, w.https, w.host)
+		expireOwnDomainCookies(w.Header(), w.reqCookies, w.https, w.host)
 	}
 }
 

@@ -37,5 +37,6 @@
   "auth_err_initialized": "系统已初始化，请直接登录",
   "auth_err_user_pass_len": "用户名 3-64 位、密码 1-256 位",
   "auth_err_create_failed": "创建失败",
-  "auth_err_generic": "操作失败，请重试"
+  "auth_err_generic": "操作失败，请重试",
+  "login_cookie_fail": "登录成功但浏览器未保存会话 Cookie，请关闭无痕模式并允许 Cookie 后重试"
 }
