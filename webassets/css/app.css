@@ -575,7 +575,7 @@ span.cell-ellipsis{display:inline-block;max-width:260px;overflow:hidden;text-ove
 
 /* 全局悬浮诊断日志：圆形折叠按钮 + 可拖动悬浮窗 */
 .bb-diag-float{position:fixed;right:16px;bottom:16px;z-index:1200;max-width:100vw;max-height:100vh;max-height:100dvh}
-.bb-diag-fab{width:52px;height:52px;border-radius:50%;border:2px solid #ff9500;background:transparent;color:#ff9500;display:flex;align-items:center;justify-content:center;cursor:grab;box-shadow:0 6px 22px rgba(255,59,48,.55),0 0 0 4px rgba(255,149,0,.35);touch-action:none;animation:bb-diag-pulse 2.4s ease-in-out infinite}
+.bb-diag-fab{width:52px;height:52px;border-radius:50%;border:2px solid #fff;background:linear-gradient(145deg,#ff9500,#ff3b30);color:#fff;display:flex;align-items:center;justify-content:center;cursor:grab;box-shadow:0 6px 22px rgba(255,59,48,.55),0 0 0 4px rgba(255,149,0,.35);touch-action:none;animation:bb-diag-pulse 2.4s ease-in-out infinite}
 @keyframes bb-diag-pulse{0%,100%{box-shadow:0 6px 22px rgba(255,59,48,.55),0 0 0 4px rgba(255,149,0,.35)}50%{box-shadow:0 6px 26px rgba(255,59,48,.75),0 0 0 9px rgba(255,149,0,.12)}}
 .bb-diag-fab:active{cursor:grabbing}
 .bb-diag-panel{display:flex;flex-direction:column;width:min(520px,92vw);max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);background:var(--bb-surface-2);border:1px solid var(--bb-border);border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.55);overflow:hidden}
