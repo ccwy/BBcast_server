@@ -287,7 +287,7 @@ function updateLiveToggle(on) {
   const b = $('#liveToggle');
   b.textContent = on ? t('live_stop') : t('live_start');
   b.classList.toggle('btn-danger', on);
-  b.classList.toggle('btn-primary', !on);
+  b.classList.toggle('btn-outline-primary', !on);
   syncLiveControls();
 }
 
