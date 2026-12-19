@@ -828,6 +828,46 @@ function stopTalkRenew() {
   talkRenewNow = null;
 }
 
+// 浏览器麦克风轨复用：Safari 每次新开 getUserMedia 都重建语音
+// 处理器（回声消除等），重建窗口约 4 秒内扬声器声音被消到近乎
+// 静音，表现为对讲开头空白/碎片。停对讲只禁用轨并缓存，下次
+// 对讲直接复用同一轨不再重开；闲置 5 分钟或关页才真正停轨，
+// 免得麦克风指示长期挂着。iOS 切 playback 纯输出类别可能结束
+// 缓存轨，ended 时清缓存，下次照常重新申请。
+let micIdleTimer = null;
+function releaseMicStream(force) {
+  if (micIdleTimer) { clearTimeout(micIdleTimer); micIdleTimer = null; }
+  if ((!force && state.talkOn) || !state.micStream) return;
+  try { state.micStream.getTracks().forEach(x => x.stop()); } catch (_) {}
+  state.micStream = null;
+}
+function parkMicStream() {
+  if (!state.micStream) return;
+  try { state.micStream.getTracks().forEach(x => { x.enabled = false; }); } catch (_) {}
+  if (micIdleTimer) clearTimeout(micIdleTimer);
+  micIdleTimer = setTimeout(releaseMicStream, 5 * 60 * 1000);
+}
+function cachedMicStream() {
+  const s = state.micStream;
+  if (!s) return null;
+  const tracks = s.getAudioTracks ? s.getAudioTracks() : s.getTracks();
+  if (tracks.length && tracks.every(x => x.readyState === 'live')) {
+    if (micIdleTimer) { clearTimeout(micIdleTimer); micIdleTimer = null; }
+    try { tracks.forEach(x => { x.enabled = true; }); } catch (_) {}
+    return s;
+  }
+  state.micStream = null; // 轨已被系统结束，下次重新申请
+  return null;
+}
+function cacheMicStream(stream) {
+  state.micStream = stream;
+  try {
+    stream.getTracks().forEach(x => x.addEventListener('ended', () => {
+      if (state.micStream === stream && !state.talkOn) state.micStream = null;
+    }));
+  } catch (_) {}
+}
+
 // 开启或加入对讲：joinGen>0 是轮询发现对讲进行中自动加入（B 打开
 // 页面直接加入，joinOnly 不拉起已结束的对讲）；手动点对讲时已有
 // 对讲也加入同一场。加入后 A/B/设备互通：听设备麦克风（音频帧
@@ -875,19 +915,20 @@ async function startTalk(joinGen = 0) {
       listenJoined = false; listenEpoch++;
       setButton($('#recListen'), false, t('rec_listen'));
     }
-    let stream = null;
+    let stream = cachedMicStream(); // 复用已打开的轨，不重开（见上）
     let micError = null;
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    if (!stream && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       try {
         stream = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
+        if (stream) cacheMicStream(stream);
       } catch (e) { micError = e; }
-    } else {
+    } else if (!stream) {
       micError = new Error(t('rec_mic_unsupported'));
     }
-    if (recStale(gen)) { // 授权在途切设备：关浏览器麦克风并只退本人
-      try { stream && stream.getTracks().forEach(x => x.stop()); } catch (_) {}
+    if (recStale(gen)) { // 授权在途切设备：麦克风轨禁用缓存待复用，只退本人
+      parkMicStream();
       await stopTalk(true, true);
       return;
     }
@@ -956,10 +997,7 @@ async function stopTalk(silent = false, localOnly = false) {
       try { state.micNode.node.disconnect(); state.micNode.src.disconnect(); state.micNode.mute.disconnect(); } catch (_) {}
       state.micNode = null;
     }
-    if (state.micStream) {
-      try { state.micStream.getTracks().forEach(x => x.stop()); } catch (_) {}
-      state.micStream = null;
-    }
+    parkMicStream(); // 不停轨：禁用缓存，下次对讲复用免 Safari 重建语音处理器
     setCaptureAudioSession(false); // 采集已停，切回 playback 媒体通道（后续监听响度正常）
     if (!localOnly) {
       // 任一参与者点结束=全场结束：停设备扬声器、真停设备麦克风、
@@ -1472,6 +1510,7 @@ async function main() {
     },
   });
   window.addEventListener('beforeunload', () => {
+    releaseMicStream(true); // 缓存复用的麦克风轨关页真停，不留指示
     // 关页只退出本人：不发 audio/stop/talk_stop，主动点结束才全结束，
     // 不误停其他浏览器正在听的监听/正在进行的对讲。
     if (talkJoined) beaconJSON('/api/share/talk', { viewerId, on: false, leaveOnly: true, gen: talkGen, deviceId: shareDeviceId || currentDeviceId() });
