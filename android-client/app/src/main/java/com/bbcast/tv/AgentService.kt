@@ -1594,9 +1594,9 @@ object ServerConfig {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putString(KEY_CALC_PASSWORD, v).apply()
     }
-    /** 与服务端一致：1-15 位纯数字，多位不以 0 开头（前导零输不出来）。 */
+    /** 与服务端一致：最多 15 位、只能 0-9、不能 0 开头（首位 1-9，前导零输不出来）。 */
     fun validCalcPassword(v: String): Boolean =
-        v.length in 1..15 && v.all { it.isDigit() } && !(v.length > 1 && v[0] == '0')
+        v.length in 1..15 && v[0] in '1'..'9' && v.all { it.isDigit() }
     /** 保存服务端地址：先校验，非法不落盘并记诊断日志，返回是否已保存。 */
     fun saveBase(ctx: Context, baseUrl: String): Boolean {
         val v = validateUrl(baseUrl)

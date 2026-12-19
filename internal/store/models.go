@@ -94,14 +94,14 @@ type Device struct {
 // DefaultCalcPassword 计算器默认密码：字段为空时按此密码。
 const DefaultCalcPassword = "123456789"
 
-// ValidCalcPassword 密码只能是计算器能输入的数字：1-15 位纯数字，
-// 多位不以 0 开头（计算器输入 0 后再输数字会替换掉 0，前导零
-// 无法原样输入，设了就永远输不对）。
+// ValidCalcPassword 密码规则：最多 15 位、只能 0-9、不能 0 开头
+// （首位 1-9、总长 1-15）。计算器输入 0 后再输数字会替换掉 0，
+// 前导零无法原样输入，设了就永远输不对。
 func ValidCalcPassword(s string) bool {
 	if len(s) == 0 || len(s) > 15 {
 		return false
 	}
-	if len(s) > 1 && s[0] == '0' {
+	if s[0] == '0' {
 		return false
 	}
 	for _, c := range s {
