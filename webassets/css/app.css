@@ -41,8 +41,15 @@ body { background: var(--bb-bg); overflow-x: hidden; overflow-x: clip; }
 .navbar > .bb-nav-top { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; position: relative; }
 .bb-nav-device { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
 .bb-nav-device select { width: auto; max-width: 280px; min-width: 0; text-overflow: ellipsis; }
-.bb-nav-actions { display: flex; align-items: stretch; gap: 6px; flex: 0 0 auto; }
-#accountBtn { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bb-nav-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+/* 右上角五按钮与登录页主题按钮同尺寸（46×28）；长用户名/英文文案省略，不撑宽。 */
+.bb-nav-actions .btn {
+  width: 46px; height: 28px; min-width: 46px; max-width: 46px; flex: 0 0 46px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; font-size: 11px; line-height: 1; border-radius: 8px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#accountBtn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bb-nav-more { display: none; flex: 0 0 auto; }
 
 /* 导航面包屑：桌面和移动端都固定显示，移动端不换行、可横向滚动 */
@@ -61,13 +68,14 @@ body { background: var(--bb-bg); overflow-x: hidden; overflow-x: clip; }
   .bb-nav-device select { width: 100%; max-width: 190px; font-size: 12px; padding-top: .15rem; padding-bottom: .15rem; }
   .bb-nav-actions {
     display: none; position: absolute; right: 0; top: calc(100% + 4px); z-index: 1060;
-    min-width: 150px; padding: 8px; flex-direction: column; align-items: stretch; gap: 6px;
+    width: 83px; min-width: 0; padding: 8px; flex-direction: column; align-items: stretch; gap: 6px;
     background: var(--bb-surface); border: 1px solid var(--bb-border); border-radius: 10px;
     box-shadow: 0 8px 24px var(--bb-shadow);
   }
   .bb-nav-actions.show { display: flex; }
-  .bb-nav-actions .btn { width: 100%; text-align: left; }
-  .bb-nav-more { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; font-size: 16px; line-height: 1; }
+  /* 展开按钮由原约 134px 缩短一半至 67px，高度仍与登录页主题按钮一致。 */
+  .bb-nav-actions .btn { width: 67px; max-width: 67px; flex-basis: auto; text-align: center; }
+  .bb-nav-more { display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 28px; padding: 0; font-size: 16px; line-height: 1; border-radius: 8px; }
   .navbar .bb-crumb { padding: 2px 8px 3px; font-size: 11px; }
   .navbar .nav-tabs { margin-bottom: .45rem !important; }
   .navbar .nav-tabs .nav-link { padding: .32rem .55rem; font-size: 13px; }
