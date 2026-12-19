@@ -407,7 +407,6 @@
     <string name="calc_clear_label">清零</string>
     <string name="calc_backspace_label">删除</string>
     <string name="calc_dot">小数点</string>
-    <string name="calc_return_hint">输入密码后按等号返回</string>
     <string name="calc_landing_notif_title">BB Cast</string>
     <string name="calc_landing_notif_body">点击返回</string>
     <string name="cert_import_failed">证书导入失败，请选择正确的证书文件</string>

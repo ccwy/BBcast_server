@@ -20,7 +20,6 @@ import com.bbcast.tv.Lang
 import com.bbcast.tv.R
 import com.bbcast.tv.ServerConfig
 import android.content.Intent
-import android.widget.Toast
 import com.bbcast.tv.MainActivity
 import com.bbcast.tv.NotifyStore
 import com.bbcast.tv.Ui
@@ -426,21 +425,15 @@ class CalculatorActivity : Activity() {
     }
 
     /**
-     * 系统返回键（页面无返回按钮）：本次前台已解锁直接回主页；未解锁
-     * 不回、只提示输入密码按等号（不弹密码框、不暴露密码）。
-     * 服务端关开关/权限落点等系统路径由 CalcRouter 直接切，
-     * 不经过这里、不被密码卡住。
+     * 系统返回键（页面无返回按钮）：整个任务退到后台，回桌面或
+     * 上一个切换来的应用，不在客户端内返回主页、不提示输密码。
+     * 本次主动退出不触发切出拉回；解锁失效，下次打开仍按开关
+     * 落点计算器、返回主页仍需输密码按等号。
      */
-    private fun onReturnHome() {
-        if (CalcRouter.isUnlocked()) {
-            goHome()
-        } else {
-            Toast.makeText(this, R.string.calc_return_hint, Toast.LENGTH_SHORT).show()
-        }
-    }
-
     override fun onBackPressed() {
-        onReturnHome()
+        CalcRouter.onCalculatorBackExit()
+        Diag.log("[计算器] 返回键退出到桌面/上一应用")
+        if (!moveTaskToBack(true)) CalcRouter.cancelCalculatorBackExit()
     }
 
     private fun goHome() {

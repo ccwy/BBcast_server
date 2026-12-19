@@ -36,7 +36,8 @@ import java.lang.ref.WeakReference
  * stopped 兜底；直拉被 BAL 拦截再走全屏通知。系统页（权限
  * 弹窗/设置/安装确认/屏幕共享确认）不打断，流程结束回本
  * 应用再按开关落点。软件内部页间切换不额外顶回，解锁前台
- * 正常使用。
+ * 正常使用。例外：计算器页按返回键主动退出到桌面/上一应用，
+ * 本次不拉回，下次打开仍按开关落点。
  */
 object CalcRouter {
     private val main = Handler(Looper.getMainLooper())
@@ -62,6 +63,9 @@ object CalcRouter {
     @Volatile private var pullBackNotifSent = false
     @Volatile private var resumedRef: WeakReference<Activity>? = null
     @Volatile private var calcRef: WeakReference<CalculatorActivity>? = null
+    /** 计算器返回键主动退出抑制截止：本次切出不拉回（切出提示与
+     *  全部停止两路检测都在窗内抑制），回前台 resumed 即清除 */
+    @Volatile private var backExitSuppressUntil = 0L
 
     /**
      * 前台解锁会话：计算器里输入密码按等号返回主页后置位，仅本次
@@ -89,6 +93,28 @@ object CalcRouter {
     }
 
     /**
+     * 计算器返回键主动退出（moveTaskToBack 回桌面/上一应用）前登记：
+     * 本次切出不拉回，解锁失效，下次打开仍按开关落点、密码照常。
+     * 已排程/已发出的拉回一并作废，防退出后又被顶回。
+     */
+    fun onCalculatorBackExit() {
+        unlocked = false
+        returnLandingPending = true
+        backExitSuppressUntil = android.os.SystemClock.elapsedRealtime() + 3000L
+        pullBackGen++
+        pullBackPending = false
+        pullBackTarget = null
+    }
+
+    /** moveTaskToBack 失败没退成：撤销抑制，留在计算器照常 */
+    fun cancelCalculatorBackExit() {
+        backExitSuppressUntil = 0L
+    }
+
+    private fun backExitSuppressed(): Boolean =
+        android.os.SystemClock.elapsedRealtime() <= backExitSuppressUntil
+
+    /**
      * 用户主动切出（Home/最近任务/切其他应用）：onUserLeaveHint 在
      * 窗口仍可见时先到，比全部 stopped 早一拍——旧逻辑等全部
      * stopped 后 400ms 再用 applicationContext 拉回，Android 10+
@@ -98,6 +124,8 @@ object CalcRouter {
      */
     fun onUserLeaveHint(act: Activity) {
         if (act.isChangingConfigurations || isDeferredPage(act)) return
+        // 计算器返回键主动退出：本次不拉回（日志在返回键处一条）
+        if (backExitSuppressed()) return
         Diag.log("[界面] 检测到切出客户端（${act.javaClass.simpleName}）")
         unlocked = false
         returnLandingPending = true
@@ -113,6 +141,8 @@ object CalcRouter {
         if (act.isChangingConfigurations) return
         unlocked = false
         returnLandingPending = true
+        // 计算器返回键主动退出：本次不拉回（解锁/落点标记已置）
+        if (backExitSuppressed()) return
         Diag.log("[界面] 检测到切出客户端（全部页面已停止）")
         schedulePullBack(act, "全部停止")
     }
@@ -288,8 +318,10 @@ object CalcRouter {
     /** App 生命周期回调统一登记（覆盖全部本应用页） */
     fun onActivityResumed(act: Activity) {
         pullBackPending = false
-        // 已回本应用：系统页登记失效，用户紧接着切出不再被 3 秒窗误抑制
+        // 已回本应用：系统页登记失效，用户紧接着切出不再被 3 秒窗误抑制；
+        // 返回键退出抑制同理清除，下次切出照常拉回
         systemPageAt = 0L
+        backExitSuppressUntil = 0L
         resumedRef = WeakReference(act)
         if (act is CalculatorActivity) calcRef = WeakReference(act)
         // 拉回目标页落地（慢落地也算，不等复核窗）：记已落地清状态；
