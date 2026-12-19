@@ -272,6 +272,7 @@ function renderCapture() {
     adb: ['text-bg-warning', 'capture_adb'],
     wireless_adb: ['text-bg-info', 'capture_wireless_adb'],
     a11y: ['text-bg-success', 'capture_a11y'],
+    projection: ['text-bg-success', 'capture_projection'],
   };
   const m = map[state.capture] || map.none;
   el.className = 'badge rounded-pill ' + m[0];
@@ -326,7 +327,7 @@ function syncLiveControls() {
     const b = $('#' + id);
     if (b) b.disabled = !hasDevice;
   }
-  // 截屏按钮：无采集权限（无 a11y 截屏且 ADB 未授权）时隐藏，避免点了必然失败；
+  // 截屏按钮：无采集权限（无障碍未开、投影未授权且 ADB 未授权）时隐藏，避免点了必然失败；
   // 正在看屏(state.shotMode)时保持可见。
   const shotCaptureBtn = $('#liveShotCapture');
   if (shotCaptureBtn) {
@@ -387,7 +388,7 @@ function syncShotToggle() {
   const el = $('#liveShotToggle');
   if (!el) return;
   const ok = shotSupported();
-  // 无采集权限（既无 Android11+ 无障碍截图，也未授权 ADB）时隐藏“看屏模式”按钮；
+  // 无采集权限（无障碍未开、投影未授权且 ADB 未授权）时隐藏“看屏模式”按钮；
   // 正在看屏(state.shotMode)时保持可见，便于停止；sdk=0（状态未上报）时不隐藏，避免误藏。
   el.classList.toggle('d-none', capturePermMissing() && !state.shotMode);
   el.disabled = (!ok && !state.shotMode) || (state.livePlaying && !state.shotMode) || (deviceNoticeKey() !== '' && !state.shotMode);
@@ -435,13 +436,15 @@ function renderVirtualToggle() {
 // 只有在 ADB 已经授权/5555 已打开时才保留 ADB 看屏作为无障碍不可用时的兜底。
 function shotSupported() {
   if (!state.sdk) return false;
-  // Android 11+ 可用无障碍 takeScreenshot；所有版本都可走已授权的 ADB screencap。
-  if (state.sdk >= 30 && state.accessibilityOn) return true;
+  // 无障碍已开即可看屏：Android 11+ 用 takeScreenshot；Android 6–10 无该 API，
+  // 客户端触发屏幕共享授权、无障碍自动确认后投影截帧。投影已授权/ADB 已授权亦可。
+  if (state.accessibilityOn) return true;
+  if (permOk('screen') === true) return true;
   return permOk('adb') === true;
 }
 
 /**
- * 是否已知“无采集权限”：既无 Android 11+ 无障碍截图，也未授权 ADB。
+ * 是否已知“无采集权限”：无障碍未开、投影未授权且 ADB 未授权。
  * sdk=0 表示设备状态帧尚未上报，此时返回 false（不隐藏），避免加载/切换设备瞬间误隐藏。
  * 用于在没有权限时隐藏“看屏模式”和“截屏”按钮。
  */
@@ -1139,10 +1142,10 @@ function onMessage(m) {
     if (typeof m.caps === 'string') applyTransportCaps(m.caps);
     state.capture = m.capture || 'none';
     // 多浏览器共享同步：另一端开启/切换/停止采集，本页跟随接管或回退。
-    // shot 后端上报为 adb/wireless_adb/a11y。启动宽限内不拿旧帧误判。
+    // shot 后端上报为 adb/wireless_adb/a11y/projection。启动宽限内不拿旧帧误判。
     const shareMode = state.capture === 'virtual' ? 'virtual'
       : state.capture === 'screen' ? 'screen'
-      : (state.capture === 'adb' || state.capture === 'wireless_adb' || state.capture === 'a11y') ? 'shot' : '';
+      : (state.capture === 'adb' || state.capture === 'wireless_adb' || state.capture === 'a11y' || state.capture === 'projection') ? 'shot' : '';
     if (shareMode) { adoptSharedCapture(shareMode); followSharedAudio(); }
     else if (!state.virtualStarting) syncSharedStopped();
     renderCapture();

@@ -246,33 +246,14 @@ object AudioCapture {
     // ---------------- 麦克风 ----------------
     @SuppressLint("MissingPermission")
     private fun startMic(ctx: Context, client: AgentClient): String {
-        val minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val buf = if (minBuf > 0) minBuf * 2 else 16384
-        val fmt = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(SR)
-            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-            .build()
-        val record: AudioRecord = try {
-            AudioRecord.Builder()
-                .setAudioSource(
-                    if (android.os.Build.VERSION.SDK_INT >= 24 &&
-                        (ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager)
-                            ?.getProperty(android.media.AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-                    ) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.MIC
-                )
-                .setAudioFormat(fmt)
-                .setBufferSizeInBytes(buf)
-                .build()
-        } catch (e: Exception) {
-            Diag.log("[音频采集] AudioCapture[mic] 初始化失败: ${e.javaClass.simpleName}: ${e.message}")
-            return if (!hasRecordPerm(ctx)) "no_record_audio" else "record_init_failed"
-        }
-        return runRecord(ctx, client, record, SR, "mic")
+        // 实测选源：车机等设备某音源能进 RECORDING 却恒静音，逐源探测非零才采用。
+        val (opened, reason) = MicCapture.open(ctx, "音频采集", preferUnprocessed = true)
+        if (opened == null) return reason
+        return runRecord(ctx, client, opened.record, opened.sampleRate, "mic", alreadyStarted = true)
     }
 
     /** 通用 AudioRecord 读循环（internal / mic 共用）。 */
-    private fun runRecord(ctx: Context, client: AgentClient, record: AudioRecord, sr: Int, label: String): String {
+    private fun runRecord(ctx: Context, client: AgentClient, record: AudioRecord, sr: Int, label: String, alreadyStarted: Boolean = false): String {
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             try { record.release() } catch (_: Exception) {}
             return "record_not_initialized"
@@ -292,7 +273,7 @@ object AudioCapture {
         isRunning = true
         frames = 0
         try {
-            record.startRecording()
+            if (!alreadyStarted) record.startRecording()
         } catch (e: Exception) {
             running = false; isRunning = false
             try { record.release() } catch (_: Exception) {}
@@ -323,6 +304,7 @@ object AudioCapture {
             var samplesSent = 0L
             var lastLog = System.currentTimeMillis()
             var accSq = 0L; var accN = 0L; var accFrames = 0L
+            var silentSecs = 0; var silenceLogged = false
             while (running) {
                 val n = try { record.read(chunk, 0, chunk.size) } catch (_: Exception) { -1 }
                 if (n > 0) {
@@ -341,9 +323,22 @@ object AudioCapture {
                     val now = System.currentTimeMillis()
                     if (now - lastLog >= 1000) {
                         lastRms = if (accN > 0) Math.sqrt(accSq.toDouble() / accN) / 32768.0 else 0.0
+                        // 连续全零 5 秒记一次：麦克风被占用/静音/拔出时不再无声无息。
+                        if (accSq == 0L) {
+                            silentSecs++
+                            if (silentSecs >= 5 && !silenceLogged) {
+                                silenceLogged = true
+                                Diag.log("[音频采集] AudioCapture[$label] 连续静音 ${silentSecs} 秒（麦克风可能被占用或静音）")
+                            }
+                        } else {
+                            silentSecs = 0; silenceLogged = false
+                        }
                         lastLog = now; accSq = 0L; accN = 0L; accFrames = 0
                     }
-                } else if (n < 0) break
+                } else if (n < 0) {
+                    if (running) Diag.log("[音频采集] AudioCapture[$label] 读取失败 code=$n，采集结束")
+                    break
+                }
             }
             try { if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop() } catch (_: Exception) {}
             try { record.release() } catch (_: Exception) {}

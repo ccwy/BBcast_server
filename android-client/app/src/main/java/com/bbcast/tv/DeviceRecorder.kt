@@ -1,11 +1,7 @@
 package com.bbcast.tv
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
-import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.MediaRecorder
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -21,7 +17,7 @@ import kotlin.concurrent.thread
  * 与 AudioCapture 的区别：AudioCapture 是实时推流，这里是本地落文件、录完再上传。
  */
 object DeviceRecorder {
-    private const val SR = 44100
+    private var sampleRate = 44100
     private var rec: AudioRecord? = null
     private var worker: Thread? = null
     private var file: File? = null
@@ -32,60 +28,32 @@ object DeviceRecorder {
     @Synchronized
     fun start(ctx: Context, name: String): String {
         stopLocal()
-        if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            return "no_record_audio"
-        }
         // 实时推流和本地录音不能同时占用麦克风；开始本地录音前先停掉推流。
         try { AudioCapture.stop() } catch (_: Exception) {}
+        // 实测选源：车机等设备 MIC 能进 RECORDING 却恒静音，逐源探测非零才采用；
+        // 全源静音明确报 mic_silent，不生成一份无声 WAV 假装录上。
+        val (opened, reason) = MicCapture.open(ctx, "录音", preferUnprocessed = false)
+        if (opened == null) return reason
+        val r = opened.record
+        sampleRate = opened.sampleRate
         val dir = File(ctx.filesDir, "recordings").apply { mkdirs() }
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val f = File(dir, "rec-$ts.wav")
         val out = try { FileOutputStream(f) } catch (e: Exception) {
+            try { r.stop() } catch (_: Exception) {}
+            try { r.release() } catch (_: Exception) {}
             Diag.log("[录音] 创建文件失败：${e.message}")
             return "file_create_failed"
         }
         try {
-            out.write(wavHeader(0))
+            out.write(wavHeader(0, sampleRate))
             out.flush()
         } catch (e: Exception) {
             try { out.close() } catch (_: Exception) {}
+            try { r.stop() } catch (_: Exception) {}
+            try { r.release() } catch (_: Exception) {}
             f.delete()
             return "file_create_failed"
-        }
-        val minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val buf = if (minBuf > 0) minBuf * 2 else 16384
-        val r = try {
-            AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.MIC)
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(SR)
-                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(buf)
-                .build()
-        } catch (e: Exception) {
-            try { out.close() } catch (_: Exception) {}
-            f.delete()
-            Diag.log("[录音] 初始化失败：${e.message}")
-            return "record_init_failed"
-        }
-        if (r.state != AudioRecord.STATE_INITIALIZED) {
-            try { r.release() } catch (_: Exception) {}
-            try { out.close() } catch (_: Exception) {}
-            f.delete()
-            return "record_not_initialized"
-        }
-        try {
-            r.startRecording()
-        } catch (e: Exception) {
-            try { r.release() } catch (_: Exception) {}
-            try { out.close() } catch (_: Exception) {}
-            f.delete()
-            Diag.log("[录音] 启动失败：${e.message}")
-            return "record_start_failed"
         }
         rec = r
         file = f
@@ -93,18 +61,21 @@ object DeviceRecorder {
         // 待传标记：进程被杀/上传失败后凭 sidecar 找回显示名重试，
         // 服务端确认落盘后与 WAV 一起删除。
         try {
-            File(dir, f.name + ".json").writeText(JSONObject().put("name", displayName).toString())
+            File(dir, f.name + ".json").writeText(JSONObject().put("name", displayName).put("sampleRate", sampleRate).toString())
         } catch (_: Exception) {}
         running = true
         isRecording = true
         worker = thread(name = "bbcast-recorder") {
-            val chunk = ByteArray(minOf(buf, 4096))
+            val chunk = ByteArray(4096)
             try {
                 out.use { fo ->
                     while (running) {
                         val n = try { r.read(chunk, 0, chunk.size) } catch (_: Exception) { -1 }
                         if (n > 0) fo.write(chunk, 0, n)
-                        else if (n < 0) break
+                        else if (n < 0) {
+                            if (running) Diag.log("[录音] 读取失败 code=$n，录音结束")
+                            break
+                        }
                     }
                     fo.flush()
                 }
@@ -117,7 +88,7 @@ object DeviceRecorder {
                 isRecording = false
             }
         }
-        Diag.log("[录音] 开始 name=$displayName file=${f.name}")
+        Diag.log("[录音] 开始 name=$displayName file=${f.name} 采样率=$sampleRate")
         return "ok"
     }
 
@@ -144,6 +115,7 @@ object DeviceRecorder {
         try { r?.release() } catch (_: Exception) {}
         isRecording = false
         val current = file
+        val currentSr = sampleRate
         file = null
         val currentName = displayName
         displayName = ""
@@ -155,6 +127,7 @@ object DeviceRecorder {
             val pending = pendingFiles(ctx).firstOrNull()
             f = pending
             name = pending?.let { pendingName(it) } ?: ""
+            if (pending != null) sampleRate = pendingSampleRate(pending)
         }
         if (f == null || !f.exists() || f.length() <= 44) {
             f?.let { deletePending(it) }
@@ -166,7 +139,7 @@ object DeviceRecorder {
         try {
             RandomAccessFile(f, "rw").use { raf ->
                 raf.seek(0)
-                raf.write(wavHeader(bytes.toInt()))
+                raf.write(wavHeader(bytes.toInt(), if (f == current) currentSr else sampleRate))
             }
         } catch (e: Exception) {
             Diag.log("[录音] 补 WAV 头失败：${e.message}")
@@ -244,6 +217,13 @@ object DeviceRecorder {
         } catch (_: Exception) { "" }
     }
 
+    private fun pendingSampleRate(f: File): Int {
+        val sidecar = File(f.parentFile, f.name + ".json")
+        return try {
+            JSONObject(sidecar.readText()).optInt("sampleRate", 44100).takeIf { it > 0 } ?: 44100
+        } catch (_: Exception) { 44100 }
+    }
+
     private fun deletePending(f: File) {
         try { f.delete() } catch (_: Exception) {}
         try { File(f.parentFile, f.name + ".json").delete() } catch (_: Exception) {}
@@ -278,7 +258,7 @@ object DeviceRecorder {
         isRecording = false
     }
 
-    private fun wavHeader(dataLen: Int): ByteArray {
+    private fun wavHeader(dataLen: Int, sr: Int): ByteArray {
         val b = ByteArray(44)
         fun putStr(off: Int, s: String) { for (i in s.indices) b[off + i] = s[i].code.toByte() }
         fun putI32(off: Int, v: Int) {
@@ -293,7 +273,7 @@ object DeviceRecorder {
         }
         putStr(0, "RIFF"); putI32(4, 36 + dataLen); putStr(8, "WAVE")
         putStr(12, "fmt "); putI32(16, 16); putI16(20, 1); putI16(22, 1)
-        putI32(24, SR); putI32(28, SR * 2); putI16(32, 2); putI16(34, 16)
+        putI32(24, sr); putI32(28, sr * 2); putI16(32, 2); putI16(34, 16)
         putStr(36, "data"); putI32(40, dataLen)
         return b
     }

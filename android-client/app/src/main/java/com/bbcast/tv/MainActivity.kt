@@ -438,13 +438,11 @@ class MainActivity : Activity() {
             "overlay" -> openOverlaySettings()
             "accessibility" -> openAccessibilitySettings()
             "screenshot" -> {
-                if (Build.VERSION.SDK_INT >= 30) {
-                    Diag.log("[权限] 截图依赖无障碍")
-                    // 截图是非无障碍入口：不进手动关判定窗（去修截图时被系统关不误判手动）
-                    openAccessibilitySettings(noteManualOff = false)
-                } else {
-                    authorizeAdb()
-                }
+                // 全版本截图都依赖无障碍：11+ takeScreenshot；6–10 自动确认屏幕共享授权后投影截帧。
+                // ADB 是另一条通路，有独立权限项，不在这里误导去授权 ADB（车机 adbd 未监听时必然失败）。
+                Diag.log("[权限] 截图依赖无障碍")
+                // 截图是非无障碍入口：不进手动关判定窗（去修截图时被系统关不误判手动）
+                openAccessibilitySettings(noteManualOff = false)
             }
             // 自动确认标记由开机/覆盖升级任务或服务端触发经 Perms 传入；手动点击不带标记
             "screen" -> launchScreenShare(autoConfirmRequested = intent.getBooleanExtra("screen_consent_auto", false))

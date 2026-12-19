@@ -170,6 +170,7 @@ const REASON_MAP = [
 export function friendlyError(e) {
   const s = String((e && e.message) || e || '');
   if (s === 'no_record_audio' || s === 'no_permission') return t(s === 'no_record_audio' ? 'rec_perm_tip' : 'err_permission');
+  if (s === 'mic_silent') return t('audio_err_mic_silent');
   const label = (s.match(/设备未授予「([^」]+)」/) || [])[1];
   if (label && PERM_TIP_BY_LABEL[label]) return t(PERM_TIP_BY_LABEL[label]);
   if (/设备未授予相机权限|未允许使用摄像头/.test(s)) return t('camera_perm_tip');

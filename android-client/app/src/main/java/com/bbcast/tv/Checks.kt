@@ -83,8 +83,8 @@ object Checks {
         )
         val adbShot = Adb.available(ctx)
         val shot = when {
-            // Android 10 及以下没有无障碍截屏 API，但 ADB 可用时仍能看屏
-            Build.VERSION.SDK_INT < 30 && adbShot -> emptyList()
+            // Android 10 及以下没有无障碍截屏 API：无障碍已开走授权+投影截帧，ADB 可用亦能看屏
+            Build.VERSION.SDK_INT < 30 && (f.accessibilityOn || ScreenCaptureService.running || adbShot) -> emptyList()
             Build.VERSION.SDK_INT < 30 -> listOf(s(R.string.need_android11) to f.remoteFix)
             f.accessibilityOn -> emptyList()
             adbShot -> emptyList()
@@ -162,8 +162,10 @@ object Checks {
         val crashRecent = crash.isNotEmpty() && System.currentTimeMillis() - Diag.lastCrashTime() < 3 * 86_400_000L
         val others = listOfNotNull(
             when {
+                Build.VERSION.SDK_INT < 30 && (accessibilityOn || ScreenCaptureService.running) ->
+                    Item(s(R.string.chk_shot), State.OK)
                 Build.VERSION.SDK_INT < 30 && adbShot -> Item(s(R.string.chk_shot), State.OK, s(R.string.chk_shot_adb))
-                Build.VERSION.SDK_INT < 30 -> Item(s(R.string.chk_shot), State.BAD, s(R.string.chk_needs_a11))
+                Build.VERSION.SDK_INT < 30 -> Item(s(R.string.chk_shot), State.BAD, s(R.string.chk_needs_a11), accessibilityFix)
                 accessibilityOn -> Item(s(R.string.chk_shot), State.OK)
                 adbShot -> Item(s(R.string.chk_shot), State.OK, s(R.string.chk_shot_adb))
                 else -> Item(s(R.string.chk_shot), State.BAD, s(R.string.chk_needs_a11y), accessibilityFix)

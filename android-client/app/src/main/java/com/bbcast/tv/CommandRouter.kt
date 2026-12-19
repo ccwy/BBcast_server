@@ -95,7 +95,7 @@ object CommandRouter {
                     true to JSONObject()
                 }
                 "screen_shot_start" -> {
-                    // 看屏模式（Android 11+ 无障碍截屏；低版本/无障碍不可用走 ADB 截屏，免屏幕共享授权）
+                    // 看屏模式（Android 11+ 无障碍截屏；6–10 无障碍自动确认授权后投影截帧，或 ADB 截屏）
                     ScreenStreamer.stop()
                     val st = ScreenShotMode.start(ctx, client)
                     true to JSONObject().put("mode", "shot").put("status", st)

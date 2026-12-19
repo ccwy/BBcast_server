@@ -77,10 +77,13 @@ object Perms {
     fun overlayGranted(ctx: Context): Boolean =
         Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx)
 
-    /** 截图能力：Android 11+ 依赖无障碍 takeScreenshot；低版本/无障碍不可用时看 ADB 是否已授权。 */
+    /**
+     * 截图能力：Android 11+ 无障碍 takeScreenshot；Android 6–10 无障碍已开可自动确认
+     * 屏幕共享授权后投影截帧（投影已授权亦可）；其余看 ADB 是否已授权。
+     */
     fun screenshotGranted(ctx: Context): Boolean =
-        ((Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility) && Build.VERSION.SDK_INT >= 30) ||
-            Adb.isAuthorized(ctx)
+        (Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility) ||
+            ScreenCaptureService.running || Adb.isAuthorized(ctx)
 
     /**
      * 暂停闲置应用活动（自动回收权限/休眠）是否已关闭：Android 11+ 系统默认开启，

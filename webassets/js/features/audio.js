@@ -83,6 +83,7 @@ function audioReasonText(src, reason) {
   if (reason === 'shell_engine_not_started' || reason === 'shell_handshake_failed' || reason === 'shell_exec_failed' || reason === 'shell_start_failed') return t('audio_err_shell_start', reason);
   if (reason && reason.startsWith('shell_')) return t('audio_err_shell_start', reason);
   if (reason === 'no_record_audio') return t('rec_perm_tip');
+  if (reason === 'mic_silent') return t('audio_err_mic_silent');
   if (reason === 'sdk_too_low') return t('audio_err_sdk_low');
   if (reason === 'record_init_failed') return t('audio_err_init');
   if (reason === 'record_not_initialized') return t('audio_err_not_ready');
