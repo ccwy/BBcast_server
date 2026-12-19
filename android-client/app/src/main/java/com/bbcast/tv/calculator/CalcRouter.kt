@@ -201,7 +201,16 @@ object CalcRouter {
         if (permFlowActive()) return
         unlocked = false
         returnLandingPending = true
+        // 切后台保留落点计算器页时引擎旧待算状态一并清掉：
+        // 下次桌面/通知/最近任务打开是全新计算，纯输密码按
+        // 等号必回主页，不被残留算式吞成第二操作数出结果
+        resetCalculatorEngine()
         backgroundSwitchPage(act)
+    }
+
+    /** 重置栈上计算器引擎（无计算器页时无操作）：各落点入口共用 */
+    fun resetCalculatorEngine() {
+        calcRef?.get()?.resetEngine()
     }
 
     private fun backgroundSwitchPage(act: Activity) {
@@ -300,7 +309,9 @@ object CalcRouter {
             pending = null
             val on = ServerConfig.calcStart(act)
             if (on) clearUnlocked() else markUnlocked()
-            if (on && act is CalculatorActivity) return
+            // 切回落点计算器是新会话：清旧待算状态（切后台时已清，
+            // 这里兜任务恢复/抑制切页等没清到的路径）
+            if (on && act is CalculatorActivity) { act.resetEngine(); return }
             if (!on && act is MainActivity) { closeCalculator(); return }
             Diag.log("[界面] 回到客户端，按计算器开关落点：${if (on) "计算器" else "主页"}")
             main.post { if (!act.isFinishing && !act.isDestroyed) switchFrom(act, on, logSwitch = false) }
@@ -374,6 +385,9 @@ object CalcRouter {
     private fun switchFrom(act: Activity, on: Boolean, logSwitch: Boolean = true) {
         pending = null
         if (on) {
+            // 服务端显式开启=重新锁定新会话：栈上旧计算器引擎
+            // 待算状态清掉，输密码按等号照常回主页
+            resetCalculatorEngine()
             if (act is CalculatorActivity) {
                 Diag.log("[设置] 计算器开关已开启，已在计算器页")
                 return

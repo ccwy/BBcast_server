@@ -373,6 +373,9 @@ class MainActivity : PermHostActivity() {
         }
         routedToCalc = true
         calcRoutePaused = false
+        // 桌面图标/通知点击落点计算器是新会话：栈上旧计算器
+        // 引擎待算状态清掉，纯输密码按等号必回主页
+        CalcRouter.resetCalculatorEngine()
         Diag.log("[界面] 计算器开关已开启，进入计算器")
         startActivity(Intent(this, CalculatorActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))

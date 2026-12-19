@@ -68,9 +68,23 @@ class CalculatorActivity : PermHostActivity() {
         handlePermIntent(intent)
     }
 
+    /**
+     * 重置计算引擎到初始 0：切后台保留本页时旧待算状态（累加值/
+     * 待算运算符/半截输入）不能残留到下次打开——否则桌面点开后
+     * 纯输密码会被当成残留算式的第二操作数（如密码-密码=0），
+     * 等号不回主页还记一条历史。落点/切回入口统一先重置，
+     * 本次前台内正常计算不受影响。
+     */
+    fun resetEngine() {
+        engine.clear()
+        if (::exprView.isInitialized && ::displayView.isInitialized) refresh()
+    }
+
     /** 落点纠正：拉起后开关已关转交主页弹窗；开则本页内弹窗处理 */
     private fun handlePermIntent(intent: Intent?) {
         if (intent?.hasExtra("req_perm") != true) return
+        // 权限落点拉起本页是新入口：清旧待算状态，流程后输密码照常回主页
+        resetEngine()
         if (!ServerConfig.calcStart(this)) {
             startActivity(Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
