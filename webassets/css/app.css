@@ -236,9 +236,12 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
   .live-fs-dock { padding-top: 5px; padding-bottom: calc(5px + env(safe-area-inset-bottom, 0px)); }
   .live-fs-keys .btn { min-width: 54px; min-height: 38px; font-size: 18px; }
 }
-/* 未播放空状态：友好浅色渐变底（两主题一致），播放首帧后切回黑底 */
+/* 未播放空状态：按主题适配渐变底，播放首帧后切回黑底 */
 .live-stage.is-idle {
   background: radial-gradient(120% 120% at 50% 0%, #f7fbff 0%, #e6eff9 55%, #d3e2f2 100%);
+}
+[data-bs-theme="dark"] .live-stage.is-idle {
+  background: radial-gradient(120% 120% at 50% 0%, #2b3542 0%, #1d242e 55%, #141a21 100%);
 }
 .live-stage-placeholder {
   position: absolute; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
@@ -256,6 +259,12 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 .live-stage-placeholder-icon svg { width: 34px; height: 34px; }
 .live-stage-placeholder-title { font-size: 17px; font-weight: 600; line-height: 1.35; }
 .live-stage-placeholder-hint { font-size: 13px; line-height: 1.5; color: #5b748e; max-width: 420px; }
+[data-bs-theme="dark"] .live-stage-placeholder { color: #d7e3f0; }
+[data-bs-theme="dark"] .live-stage-placeholder-icon {
+  background: rgba(255,255,255,.08); color: #7db8f0;
+  box-shadow: 0 6px 20px rgba(0,0,0,.35), inset 0 0 0 1px rgba(125,184,240,.28);
+}
+[data-bs-theme="dark"] .live-stage-placeholder-hint { color: #9db2c6; }
 @media (max-width: 480px) {
   .live-stage-placeholder { gap: 6px; padding: 16px; }
   .live-stage-placeholder-icon { width: 52px; height: 52px; }
