@@ -131,7 +131,7 @@ function renderTable() {
       '<td>' + diag + '</td>' +
       '<td>' + calc + '</td>' +
       '<td class="text-nowrap">' + cur +
-        ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + esc(d.id) + '"' + (d.online ? '' : ' disabled title="' + esc(t('err_device_offline')) + '"') + '>' + t('act_upgrade') + '</button>' +
+        ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + esc(d.id) + '"' + (d.online ? '' : ' title="' + esc(t('upgrade_global_offline')) + '"') + '>' + t('act_upgrade') + '</button>' +
         ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + esc(d.id) + '"' + (!d.online ? ' disabled title="' + esc(t('err_device_offline')) + '"' : renameBusyById.has(d.id) ? ' disabled' : '') + '>' + t('act_rename') + '</button>' +
         ' <button class="btn btn-sm btn-outline-primary" data-act="watchdogs" data-id="' + esc(d.id) + '">' + t('act_watchdogs') + '</button>' +
         ' <button class="btn btn-sm btn-outline-primary" data-act="calc-password" data-id="' + esc(d.id) + '"' + (devGlobalBusy || calcPwdBusyById.has(d.id) ? ' disabled' : '') + ' title="' + esc(calcPwdTitle) + '">' + t('col_calc_password') + '</button>' +
