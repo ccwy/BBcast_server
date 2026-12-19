@@ -1076,6 +1076,38 @@ onWake(() => {
   }
   followSharedAudio();
 });
+
+// 无出帧看门狗：播放中持续无成功出帧（冻结恢复丢帧/解码终态/
+// 死 RTC/设备不出 IDR），自动重建播放会话等效手动刷新但不刷页。
+// 一级（6 秒）：重置解码器+等关键帧+持续催帧；二级（再 6 秒）：
+// 关旧 RTC 全重建通道（WS 策略切 WS）、续租、重置解码器催帧；
+// 之后每 12 秒重复二级，直到出帧。看屏 JPEG 不走解码不触发；
+// 页面隐藏不计时（冻结本身不出帧，回前台 onWake 已恢复）。
+let noFrameSince = 0, noFrameShown = -1, noFrameStage = 0;
+setInterval(() => {
+  if (!state.livePlaying || state.shotMode || document.hidden) { noFrameSince = 0; noFrameStage = 0; return; }
+  if (state.liveShown !== noFrameShown) { noFrameShown = state.liveShown; noFrameSince = Date.now(); noFrameStage = 0; return; }
+  if (!noFrameSince) { noFrameSince = Date.now(); return; }
+  const idle = Date.now() - noFrameSince;
+  if (noFrameStage === 0 && idle >= 6000) {
+    noFrameStage = 1;
+    recoverAfterWake();
+    burstKeyframes(2000);
+  } else if (noFrameStage === 1 && idle >= 12000) {
+    noFrameStage = 2;
+    noFrameSince = Date.now();
+    closeRtc();
+    recoverAfterWake();
+    renewShareLeases();
+    if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
+    else switchToWs();
+    burstKeyframes(2000);
+  } else if (noFrameStage === 2 && idle >= 12000) {
+    noFrameStage = 1;
+    noFrameSince = Date.now() - 6000;
+  }
+}, 1000);
+
 // 音频自动接管：另一端开音频（或 B 打开时 A 已开）本页跟随开并同步来源；
 // 另一端停音频在 onCaptureShare 同步关。接管请求在途切设备/共享已停时
 // isCurrent 校验作废旧收尾。失败靠后续 capture_share 广播重试（audio.js

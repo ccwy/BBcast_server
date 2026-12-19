@@ -85,6 +85,13 @@ public final class VirtualEngine {
     private String pendingConfig;
     private volatile int displayId = -1;
     private volatile H264Encoder encoder;
+    // 催帧无 IDR 升级：编码器忽略 requestSyncFrame 时重绑 surface 强制重绘 IDR
+    private volatile long keyRequestAtMs = 0;
+    private volatile long lastKeyFrameAtMs = 0;
+    private volatile long lastSurfaceRebindAtMs = 0;
+    private volatile int encWidth = 0;
+    private volatile int encHeight = 0;
+    private volatile int encDensity = 0;
     private Object wakeLock;
     private volatile long lastInteractiveAt;
 
@@ -202,6 +209,7 @@ public final class VirtualEngine {
 
             @Override
             public void onPacket(long ptsUs, int flags, byte[] annexB) {
+                if ((flags & H264Encoder.FLAG_KEY_FRAME) != 0) lastKeyFrameAtMs = System.currentTimeMillis();
                 if (!helloSent) return;
                 send(TYPE_FRAME, (flags & H264Encoder.FLAG_KEY_FRAME) != 0 ? 1 : 0, annexB);
             }
@@ -236,6 +244,9 @@ public final class VirtualEngine {
         if (created == null || created.getDisplay() == null) {
             throw new IllegalStateException("createVirtualDisplay returned null");
         }
+        this.encWidth = encW;
+        this.encHeight = encH;
+        this.encDensity = displayDensity;
         this.display = created;
         this.displayId = created.getDisplay().getDisplayId();
         keepInteractive();
@@ -302,6 +313,25 @@ public final class VirtualEngine {
                 } else if (line.equals("KEYFRAME")) {
                     H264Encoder h = encoder;
                     if (h != null) h.requestSyncFrame();
+                    long now = System.currentTimeMillis();
+                    if (keyRequestAtMs == 0 || lastKeyFrameAtMs >= keyRequestAtMs) keyRequestAtMs = now;
+                    if (now - keyRequestAtMs >= 2000 && lastKeyFrameAtMs < keyRequestAtMs
+                            && now - lastSurfaceRebindAtMs >= 4000 && display != null && h != null) {
+                        lastSurfaceRebindAtMs = now;
+                        keyRequestAtMs = 0;
+                        try {
+                            // resize 抖动+Surface 重挂强制重绘静止画面逼输入帧，
+                            // 仅重挂 Surface 不触发重绘（真机日志证实）
+                            if (encWidth > 4) display.resize(encWidth - 2, encHeight, encDensity);
+                            display.setSurface(null);
+                            display.setSurface(h.getInputSurface());
+                            display.resize(encWidth, encHeight, encDensity);
+                            h.requestSyncFrame();
+                            log("keyframe no IDR, resize jitter + surface rebound");
+                        } catch (Throwable t) {
+                            log("surface rebind failed: " + t);
+                        }
+                    }
                 } else if (line.startsWith("LAUNCH ")) {
                     String component = line.substring(7).trim();
                     if (component.matches("[A-Za-z0-9_.$/]+")) {

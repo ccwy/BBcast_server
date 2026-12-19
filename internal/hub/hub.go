@@ -34,8 +34,10 @@ const (
 	// 继续堆积只会把延迟越拖越长，而丢掉其中一帧 delta 又会让后续 delta 全部引用断裂造成整屏花屏。
 	// 因此这里对齐 DD-Remote 的做法：进入重同步，只放行关键帧。
 	maxQueuedVideo = 6
-	// 重同步最长等待关键帧的时间。超时视为状态卡死，恢复放行 delta，避免永久黑屏。
-	videoResyncMaxWait = 3 * time.Second
+	// 等关键帧期间服务端周期催设备出 IDR 的间隔。断链 delta 永不
+	// 放行：此前 3 秒安全阀恢复放行，浏览器解码器收到引用断裂的
+	// delta 连错进终态，冻结恢复后卡在丢帧处只能手动刷新。
+	keyframeUrgeInterval = time.Second
 	// 最近关键帧缓存供新浏览器立即补发首帧：GOP 最长约 2 秒，5 秒外
 	// 的帧多半已停采/换源，宁可等新 IDR 也不补发过期画面。单帧上限
 	// 与图片帧一致，异常超大关键帧不缓存、仍走请求关键帧路径。
@@ -411,9 +413,13 @@ type Browser struct {
 	vmu           sync.Mutex
 	awaitingKey   bool
 	awaitingSince time.Time
-	queuedVideo   int
-	epoch         uint64
-	resyncPending atomic.Bool
+	// awaitingUrgent：重同步/补发后等关键帧（采集在跑），服务端
+	// 周期催设备 screen_keyframe；新连接初始等待不催（可能未开采集）。
+	awaitingUrgent bool
+	urgerStarted   atomic.Bool
+	queuedVideo    int
+	epoch          uint64
+	resyncPending  atomic.Bool
 
 	closed chan struct{}
 	once   sync.Once
@@ -496,20 +502,18 @@ func (b *Browser) OfferVideo(packet []byte, key bool) VideoOffer {
 	now := time.Now()
 	wasAwaiting := b.awaitingKey
 	if b.awaitingKey {
-		switch {
-		case key:
-			b.awaitingKey = false
-			b.awaitingSince = time.Time{}
-		case now.Sub(b.awaitingSince) < videoResyncMaxWait:
+		if !key {
+			// 断链 delta 永不放行：放行只会让解码器连错进终态。
+			// 等不到 IDR 由服务端周期催设备+设备重建编码器兜底。
 			return VideoDropped
-		default:
-			// 安全阀：久等不到关键帧，恢复放行，避免永久黑屏（浏览器侧另有自己的兜底）
-			b.awaitingKey = false
-			b.awaitingSince = time.Time{}
 		}
+		b.awaitingKey = false
+		b.awaitingSince = time.Time{}
+		b.awaitingUrgent = false
 	}
 	if !key && b.queuedVideo >= maxQueuedVideo {
 		b.awaitingKey = true
+		b.awaitingUrgent = true
 		b.awaitingSince = now
 		b.resyncPending.Store(true)
 		return VideoResync
@@ -526,6 +530,7 @@ func (b *Browser) OfferVideo(packet []byte, key bool) VideoOffer {
 		return VideoDropped
 	default:
 		b.awaitingKey = true
+		b.awaitingUrgent = true
 		b.awaitingSince = now
 		b.resyncPending.Store(true)
 		return VideoResync
@@ -542,6 +547,7 @@ func (b *Browser) OfferReplayKeyFrame(packet []byte) VideoOffer {
 	defer b.vmu.Unlock()
 	b.epoch++
 	b.awaitingKey = true
+	b.awaitingUrgent = true
 	b.awaitingSince = time.Now()
 	select {
 	case b.send <- outMsg{bin: true, data: packet, video: true, key: true, epoch: b.epoch}:
@@ -683,6 +689,36 @@ func (h *Hub) AddBrowser(b *Browser) {
 	h.mu.Lock()
 	h.browsers[b] = struct{}{}
 	h.mu.Unlock()
+	h.startKeyframeUrger(b)
+}
+
+// startKeyframeUrger 等关键帧期间周期催设备出 IDR：冻结恢复后
+// 前端催帧可能发往死通道/被节流吞掉，服务端按重同步状态催，
+// 不依赖浏览器。仅 live 页、仅重同步/补发后等待（采集在跑），
+// 新连接初始等待与未开采集不催。浏览器关闭即退出。
+func (h *Hub) startKeyframeUrger(b *Browser) {
+	if b.Page != "live" || !b.urgerStarted.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		t := time.NewTicker(keyframeUrgeInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-b.closed:
+				return
+			case <-t.C:
+				b.vmu.Lock()
+				urge := b.awaitingKey && b.awaitingUrgent
+				b.vmu.Unlock()
+				if urge {
+					_ = h.SendFrame(b.DeviceID, map[string]any{
+						"t": "cmd", "op": "screen_keyframe", "args": map[string]any{},
+					})
+				}
+			}
+		}
+	}()
 }
 
 // AddBrowserWithScreenReplay 注册新 live 浏览器并立即补发首帧：

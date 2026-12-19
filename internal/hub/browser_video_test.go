@@ -1,6 +1,9 @@
 package hub
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func newTestBrowser() *Browser {
 	// OfferVideo / claimVideo 不触碰连接，可脱离真实 WebSocket 测试状态机
@@ -77,5 +80,32 @@ func TestClaimVideoDropsStaleDeltas(t *testing.T) {
 		if b.claimVideo(msg) {
 			t.Fatal("重同步前的旧 delta 应全部被判为过期并丢弃")
 		}
+	}
+}
+
+// 久等不到关键帧也不放行断链 delta（此前 3 秒安全阀放行，
+// 解码器连错进终态，冻结恢复卡丢帧只能手动刷新）；
+// 重同步等待置 urgent，服务端据此周期催设备出 IDR。
+func TestOfferVideoNeverReleasesBrokenDelta(t *testing.T) {
+	b := newTestBrowser()
+	b.OfferVideo(testKey, true)
+	for i := 0; i < maxQueuedVideo-1; i++ {
+		b.OfferVideo(testDelta, false)
+	}
+	if got := b.OfferVideo(testDelta, false); got != VideoResync {
+		t.Fatalf("积压应触发重同步，实际 %v", got)
+	}
+	if !b.awaitingUrgent {
+		t.Fatal("重同步等待应置 awaitingUrgent 供服务端周期催帧")
+	}
+	b.awaitingSince = b.awaitingSince.Add(-time.Hour)
+	if got := b.OfferVideo(testDelta, false); got != VideoDropped {
+		t.Fatalf("久等后断链 delta 仍应丢弃，实际 %v", got)
+	}
+	if got := b.OfferVideo(testKey, true); got != VideoQueued {
+		t.Fatalf("关键帧应恢复，实际 %v", got)
+	}
+	if b.awaitingUrgent {
+		t.Fatal("关键帧到达后应清 awaitingUrgent")
 	}
 }

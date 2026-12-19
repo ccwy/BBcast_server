@@ -133,6 +133,19 @@ class ScreenCaptureService : Service() {
     // 重绘当前帧，首帧即 IDR 经当前路由（WS）发出。
     @Volatile private var lastFrameAtMs = 0L
     @Volatile private var lastStaticRebuildAtMs = 0L
+    // 催帧无 IDR 升级：部分编码器输出 delta 却忽略
+    // REQUEST_SYNC_FRAME，静止重建判定（无输出）永不触发，
+    // 浏览器等关键帧卡死。记录催帧时刻与最近 IDR 时刻，
+    // 催后 2 秒仍无 IDR 则重建编码器强制 IDR。
+    @Volatile private var keyRequestAtMs = 0L
+    @Volatile private var lastKeyFrameAtMs = 0L
+    // 真机日志证实：重建编码器新 Surface 不触发 VirtualDisplay
+    // 重绘静止画面，无输入帧就无 IDR，约 14 秒一轮无限重建刷日志。
+    // 逼帧靠 resize 抖动+Surface 重挂强制合成器重绘；重建连续
+    // 无输出封顶退避，不无限重建。
+    @Volatile private var lastForceRedrawAtMs = 0L
+    @Volatile private var consecutiveRebuilds = 0
+    @Volatile private var rebuildBackoffUntilMs = 0L
 
     fun onRequestKeyFrame() {
         try {
@@ -142,19 +155,60 @@ class ScreenCaptureService : Service() {
         } catch (_: Exception) {}
         val now = System.currentTimeMillis()
         if (!capturing || !pipelineReady || stopped) return
-        if (now - lastFrameAtMs < 1500 || now - lastStaticRebuildAtMs < 4000) return
-        lastStaticRebuildAtMs = now
+        if (keyRequestAtMs == 0L || lastKeyFrameAtMs >= keyRequestAtMs) keyRequestAtMs = now
+        val noOutput = now - lastFrameAtMs >= 1500
+        val noIdr = now - keyRequestAtMs >= 2000 && lastKeyFrameAtMs < keyRequestAtMs
+        if (!noOutput && !noIdr) return
         val h = vdHandler ?: return
+        // 一级逼帧：resize 抖动+Surface 重挂强制合成器重绘静止画面，
+        // 不重建编码器。KEY_REPEAT_PREVIOUS_FRAME_AFTER 需先有首帧
+        // 才重复，静止+新 Surface 无首帧时它救不了。
+        if (now - lastForceRedrawAtMs >= 2000) {
+            lastForceRedrawAtMs = now
+            h.post { synchronized(this) { forceRedrawLocked() } }
+            return
+        }
+        // 二级：逼帧后仍无 IDR 才重建编码器，重建后立即再逼帧；
+        // 连续重建无输出封顶 3 次退避 60 秒，只记一条日志不刷屏。
+        if (now - keyRequestAtMs < 4000 || now - lastStaticRebuildAtMs < 4000) return
+        if (now < rebuildBackoffUntilMs) return
+        lastStaticRebuildAtMs = now
         h.post {
             synchronized(this) {
-                // 执行时再核对：期间已产帧/已停采集就不重建，避免误伤动态画面。
                 if (!capturing || !pipelineReady || stopped) return@post
-                if (System.currentTimeMillis() - lastFrameAtMs < 1500) return@post
-                Diag.log("[采集] 静止画面催帧无输出，重建编码器强制 IDR")
+                if (lastKeyFrameAtMs >= keyRequestAtMs && keyRequestAtMs != 0L) return@post
+                consecutiveRebuilds++
+                if (consecutiveRebuilds >= 3) {
+                    rebuildBackoffUntilMs = System.currentTimeMillis() + 60_000
+                    Diag.log("[采集] 重建编码器仍无 IDR，退避 60 秒不再重建（画面变化后自动恢复）")
+                } else {
+                    Diag.log("[采集] 逼帧无 IDR，重建编码器并强制重绘")
+                }
+                keyRequestAtMs = 0L
                 stopEncoderLocked()
                 startEncoderLocked(ScreenStreamer.fps.coerceIn(5, 60), suspendAfter = false)
+                forceRedrawLocked()
             }
         }
+    }
+
+    /** 强制合成器重绘静止画面逼出输入帧：resize 抖动（宽-2 再恢复）
+     *  + Surface 摘挂。仅换新 Surface 不触发重绘（真机日志证实）。 */
+    private fun forceRedrawLocked() {
+        if (!capturing || !pipelineReady || stopped) return
+        val vd = virtualDisplay ?: return
+        val surf = inputSurface ?: return
+        try {
+            if (curW > 4) vd.resize(curW - 2, curH, curDpi)
+            vd.setSurface(null)
+            vd.setSurface(surf)
+            vd.resize(curW, curH, curDpi)
+        } catch (_: Exception) {}
+        try {
+            val p = android.os.Bundle()
+            p.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            encoder?.setParameters(p)
+        } catch (_: Exception) {}
     }
 
     /** 任意线程调用：把换档请求投递到采集线程串行执行 */
@@ -576,6 +630,8 @@ class ScreenCaptureService : Service() {
                         val key = (bi.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                         produced++
                         lastFrameAtMs = System.currentTimeMillis()
+                        if (key) lastKeyFrameAtMs = lastFrameAtMs
+                        consecutiveRebuilds = 0
                         if (ScreenStreamer.streaming) {
                             // 编码器输出多少就发多少，绝不在发送端丢帧：
                             // 帧率控制已由 KEY_MAX_FPS_TO_ENCODER + REPEAT_PREVIOUS_FRAME_AFTER 在编码输入端完成，
