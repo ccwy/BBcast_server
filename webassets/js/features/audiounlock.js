@@ -33,32 +33,70 @@ export function bindAudioUnlock(isActive, ensure) {
   document.addEventListener('keydown', unlock);
 }
 
-// 移动端实时播放增益：AAC 兜底攒批修复前，逐帧 decodeAudioData 的
+// 移动端播放增益：AAC 兜底攒批修复前，逐帧 decodeAudioData 的
 // priming 填充让多份缓冲重叠排程、幅度叠加，听感变音但响度被抬高；
-// 攒批去重叠后只剩单路原始电平，手机扬声器上明显变小。播放链此前
-// BufferSource 直连 destination、无增益级。触屏设备经增益+限幅压缩
-// 恢复响度（大信号被压住不爆音），桌面保持直连不变。每上下文一条链。
+// 攒批去重叠后只剩单路原始电平（设备麦克风无 AGC，语音峰值常在
+// -20dBFS 上下），手机扬声器上明显变小。触屏设备经增益+限幅恢复
+// 响度，桌面保持直连不变。每上下文一条链。
+// 限幅阈值必须贴近满刻度：上一版 gain 2.0（+6dB）配 threshold
+// -18dB/ratio 8，语音电平增益后正落在压缩区被吃掉，净增益
+// ≤2.5dB、峰值 -12dBFS 反被压到 -16.5dBFS，iOS 14 实测仍小。
+// 现 gain 3.2（+10dB）+ threshold -4dB/ratio 16 真限幅：
+// -20→-10、-12→约-3.9、-6→约-3.5、0→约-3.1dBFS，
+// 小信号全额抬升、大信号只封顶不爆音。
 const playbackChains = new WeakMap();
+function isTouchPlayback() {
+  return (navigator.maxTouchPoints || 0) > 0 || 'ontouchstart' in window;
+}
 export function connectPlaybackSource(ctx, src) {
-  const touch = (navigator.maxTouchPoints || 0) > 0 || 'ontouchstart' in window;
-  if (!touch || !ctx.createGain || !ctx.createDynamicsCompressor) {
+  if (!isTouchPlayback() || !ctx.createGain || !ctx.createDynamicsCompressor) {
     src.connect(ctx.destination);
     return;
   }
   let input = playbackChains.get(ctx);
   if (!input) {
     const gain = ctx.createGain();
-    gain.gain.value = 2.0;
+    gain.gain.value = 3.2;
     const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -18;
-    limiter.knee.value = 18;
-    limiter.ratio.value = 8;
-    limiter.attack.value = 0.003;
-    limiter.release.value = 0.25;
+    limiter.threshold.value = -4;
+    limiter.knee.value = 6;
+    limiter.ratio.value = 16;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.18;
     gain.connect(limiter);
     limiter.connect(ctx.destination);
     input = gain;
     playbackChains.set(ctx, input);
   }
   src.connect(input);
+}
+
+// 原生 <audio> 录音播放（iOS 14 无 AudioDecoder 直链路径）同路增益：
+// 元素音量上限 1 且 iOS 不许脚本改 volume，不经 WebAudio 无法抬升。
+// 必须在点击手势内同步调用（建上下文+resume+路由），否则上下文挂起
+// 反而无声；同源直链无 CORS 静音问题。返回清理函数（断开+关上下文，
+// 防 iOS 上下文数量上限），不适用/失败返回 null 且元素保持原生播放
+// （createMediaElementSource 抛错发生在路由前，元素不受影响）。
+export function boostMediaElement(el) {
+  if (!isTouchPlayback()) return null;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  let ctx = null;
+  try {
+    ctx = new AC();
+    if (!ctx.createMediaElementSource) { try { ctx.close(); } catch (_) {} return null; }
+    resumeAudioContext(ctx, true);
+    const src = ctx.createMediaElementSource(el);
+    connectPlaybackSource(ctx, src);
+    // 暂停/中断后上下文可能再挂起：每次播放尝试恢复（首次已在手势
+    // 内解锁，后续 resume 不再需要手势；点原生控件播放本身也是手势）。
+    el.addEventListener('play', () => resumeAudioContext(ctx, false));
+    return () => {
+      try { src.disconnect(); } catch (_) {}
+      try { const p = ctx.close(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+    };
+  } catch (_) {
+    if (ctx) { try { ctx.close(); } catch (_) {} }
+    return null;
+  }
 }

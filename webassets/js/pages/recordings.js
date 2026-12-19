@@ -8,7 +8,7 @@ import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket, onWake } from '../features/ws.js';
 import { createAacDecoder } from '../features/aac.js';
-import { resumeAudioContext, bindAudioUnlock, connectPlaybackSource } from '../features/audiounlock.js';
+import { resumeAudioContext, bindAudioUnlock, connectPlaybackSource, boostMediaElement } from '../features/audiounlock.js';
 import { friendlyError, permGranted } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
@@ -390,8 +390,10 @@ async function decodePeaks(blob) {
 }
 
 // 原生 <audio> 兜底播放器：接口与 WaveSurfer 对齐（isPlaying/pause/play/destroy），
-// togglePlay/destroyPlayers 无需分叉。
-function nativePlayer(blobOrUrl, wave, btn) {
+// togglePlay/destroyPlayers 无需分叉。boost=true 时经 WebAudio 增益链
+// 抬升响度（移动端录音电平小、元素音量上限 1），仅限点击手势内同步
+// 创建的路径；await 后兜底创建无手势，上下文会挂起致无声，保持原生。
+function nativePlayer(blobOrUrl, wave, btn, boost) {
   wave.textContent = '';
   const audio = document.createElement('audio');
   audio.controls = true;
@@ -401,6 +403,7 @@ function nativePlayer(blobOrUrl, wave, btn) {
   // 字符串=服务端直链（会话 Cookie 鉴权、Range 播放）；Blob=本地缓存。
   const url = typeof blobOrUrl === 'string' ? blobOrUrl : URL.createObjectURL(blobOrUrl);
   audio.src = url;
+  const unboost = boost ? boostMediaElement(audio) : null;
   audio.onplay = () => { btn.textContent = t('rec_pause'); };
   audio.onpause = () => { btn.textContent = t('rec_play'); };
   audio.onended = () => { btn.textContent = t('rec_play'); };
@@ -409,7 +412,7 @@ function nativePlayer(blobOrUrl, wave, btn) {
     isPlaying: () => !audio.paused && !audio.ended,
     pause: () => audio.pause(),
     play: () => audio.play(),
-    destroy: () => { try { audio.pause(); } catch (_) {} if (typeof blobOrUrl !== 'string') URL.revokeObjectURL(url); audio.remove(); },
+    destroy: () => { try { audio.pause(); } catch (_) {} if (unboost) unboost(); if (typeof blobOrUrl !== 'string') URL.revokeObjectURL(url); audio.remove(); },
   };
 }
 
@@ -424,7 +427,7 @@ async function togglePlay(it, wave, btn) {
   // play() 脱离点击手势被自动播放策略拒绝（录音点播放无声/失败）。
   // 同步建原生播放器直链服务端文件并在手势内 play，Range 流式播放。
   if (!ws && typeof AudioDecoder === 'undefined') {
-    ws = nativePlayer(it.url, wave, btn);
+    ws = nativePlayer(it.url, wave, btn, true); // 手势内同步建增益链抬升响度
     players.set(it.id, ws);
     try { await ws.play(); } catch (e) { setMsg(t('rec_play_fail', friendlyError(e))); }
     return;
