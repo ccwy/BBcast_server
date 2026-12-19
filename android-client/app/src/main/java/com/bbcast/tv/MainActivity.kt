@@ -294,8 +294,8 @@ class MainActivity : Activity() {
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
         })
-        // 右上角纵列：语言/主题圆钮在上，诊断、退出（进计算器）入口依次在下（与主题图标同宽右对齐）；
-        // 诊断被服务端隐藏时退出入口自动上移，不留空位、不遮挡权限区
+        // 右上角纵列：语言/主题圆钮在上，诊断入口在下（与主题图标同宽右对齐）；
+        // 计算器无手动入口，进入靠开关落点；诊断被服务端隐藏时不留空位、不遮挡权限区
         val rightColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
@@ -325,9 +325,6 @@ class MainActivity : Activity() {
             startActivity(Intent(this@MainActivity, DiagActivity::class.java))
         }
         rightColumn.addView(diagButton)
-        rightColumn.addView(sideBtn(getString(R.string.calc_short), getString(R.string.calc_title)) {
-            startActivity(Intent(this@MainActivity, CalculatorActivity::class.java))
-        })
         // 抬升层级：竖屏内容区标题/状态文字与右上角同高时不被 ScrollView 内容盖住
         rightColumn.elevation = dp(8).toFloat()
         root.addView(rightColumn)
