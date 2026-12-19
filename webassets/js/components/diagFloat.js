@@ -57,20 +57,39 @@ export function mountDiagFloat() {
       if (key === FAB_POS_KEY) localStorage.removeItem(LEGACY_POS_KEY);
     } catch (_) {}
   };
+  // currentPos 是布局视口坐标的唯一基准。移动端键盘会平移/缩小视觉视口，
+  // getBoundingClientRect().left/top 此时相对视觉视口偏移，不能拿来钳制或写回，
+  // 否则账号弹窗聚焦弹键盘后会把按钮误写成 0,0。矩形只取宽高。
+  let currentPos = null;
   const applyPos = pos => {
+    currentPos = { x: pos.x, y: pos.y };
     root.style.left = pos.x + 'px';
     root.style.top = pos.y + 'px';
     root.style.right = 'auto';
     root.style.bottom = 'auto';
   };
-  const clamp = () => {
+  const clampPos = pos => {
+    if (!pos) return null;
     const r = root.getBoundingClientRect();
-    const pos = {
-      x: Math.min(Math.max(0, r.left), Math.max(0, window.innerWidth - r.width)),
-      y: Math.min(Math.max(0, r.top), Math.max(0, window.innerHeight - r.height)),
+    const next = {
+      x: Math.min(Math.max(0, pos.x), Math.max(0, window.innerWidth - r.width)),
+      y: Math.min(Math.max(0, pos.y), Math.max(0, window.innerHeight - r.height)),
     };
-    applyPos(pos);
-    return pos;
+    applyPos(next);
+    return next;
+  };
+  const clamp = () => clampPos(currentPos);
+  // 首次打开无保存位置时按钮由 CSS right/bottom:16px 锚定右下角；
+  // 需要展开/拖动换算坐标时按同一锚点算，不读视觉视口下的矩形位置。
+  const defaultFabPos = () => {
+    const r = root.getBoundingClientRect();
+    const cs = window.getComputedStyle ? window.getComputedStyle(root) : null;
+    const right = cs ? parseFloat(cs.right) : NaN;
+    const bottom = cs ? parseFloat(cs.bottom) : NaN;
+    return {
+      x: Math.max(0, window.innerWidth - r.width - (isFinite(right) ? right : 16)),
+      y: Math.max(0, window.innerHeight - r.height - (isFinite(bottom) ? bottom : 16)),
+    };
   };
 
   // 按钮位置单独记忆：展开面板被钳制移位后，关闭时按钮精确回到原位，不自动位移。
@@ -93,6 +112,7 @@ export function mountDiagFloat() {
   try { expanded = localStorage.getItem(EXPANDED_KEY) === '1'; } catch (_) {}
   if (expanded && window.innerWidth <= 640 && fabPos && fabPos.x === 0 && fabPos.y === 0) {
     fabPos = null;
+    currentPos = null;
     root.style.left = root.style.top = root.style.right = root.style.bottom = '';
     try { localStorage.removeItem(FAB_POS_KEY); } catch (_) {}
   }
@@ -108,9 +128,8 @@ export function mountDiagFloat() {
     if (next === expanded) return;
     if (next) {
       // 放大前记下普通尺寸位置；放大态只钳制进视口，不覆盖它。
-      const r = root.getBoundingClientRect();
-      panelPos = { x: r.left, y: r.top };
-      writePos(PANEL_POS_KEY, panelPos);
+      panelPos = currentPos || panelPos;
+      if (panelPos) writePos(PANEL_POS_KEY, panelPos);
       expanded = true;
       applyExpanded();
       if (expandedPos) applyPos(expandedPos);
@@ -120,8 +139,8 @@ export function mountDiagFloat() {
       expanded = false;
       applyExpanded();
       if (panelPos) applyPos(panelPos);
-      panelPos = clamp();
-      writePos(PANEL_POS_KEY, panelPos);
+      panelPos = clampPos(panelPos || currentPos);
+      if (panelPos) writePos(PANEL_POS_KEY, panelPos);
     }
     try { localStorage.setItem(EXPANDED_KEY, expanded ? '1' : '0'); } catch (_) {}
   };
@@ -130,9 +149,11 @@ export function mountDiagFloat() {
   const setOpen = open => {
     if (open) {
       if (panel.hidden) {
-        const r = root.getBoundingClientRect();
-        fabPos = { x: r.left, y: r.top };
-        writePos(FAB_POS_KEY, fabPos);
+        const fabRect = root.getBoundingClientRect();
+        if (!fabPos) {
+          fabPos = defaultFabPos();
+          writePos(FAB_POS_KEY, fabPos);
+        }
         panel.hidden = false;
         fab.hidden = true;
         if (expanded && expandedPos) {
@@ -142,22 +163,26 @@ export function mountDiagFloat() {
         } else {
           // 首次展开：面板右下角对齐按钮右下角，再钳制进视口。
           const pr = root.getBoundingClientRect();
-          applyPos({ x: r.right - pr.width, y: r.bottom - pr.height });
+          applyPos({
+            x: fabPos.x + fabRect.width - pr.width,
+            y: fabPos.y + fabRect.height - pr.height,
+          });
         }
       }
       if (expanded) {
         saveExpandedPos(clamp());
       } else {
-        panelPos = clamp();
-        writePos(PANEL_POS_KEY, panelPos);
+        panelPos = clampPos(currentPos || panelPos);
+        if (panelPos) writePos(PANEL_POS_KEY, panelPos);
       }
     } else {
       panel.hidden = true;
       fab.hidden = false;
       if (fabPos) {
-        applyPos(fabPos);
-        fabPos = clamp();
+        fabPos = clampPos(fabPos);
         writePos(FAB_POS_KEY, fabPos);
+      } else {
+        currentPos = null;
       }
     }
     try { localStorage.setItem(OPEN_KEY, open ? '1' : '0'); } catch (_) {}
@@ -194,15 +219,17 @@ export function mountDiagFloat() {
     handle.addEventListener('pointerdown', e => {
       if (e.target.closest('.bb-diag-btn')) return;
       const startX = e.clientX, startY = e.clientY;
-      const rect = root.getBoundingClientRect();
       const draggingPanel = !panel.hidden;
+      const startPos = currentPos
+        ? { x: currentPos.x, y: currentPos.y }
+        : ((draggingPanel ? (expanded ? expandedPos : panelPos) : fabPos) || defaultFabPos());
       let moved = false;
       try { handle.setPointerCapture(e.pointerId); } catch (_) {}
       const move = ev => {
         const dx = ev.clientX - startX, dy = ev.clientY - startY;
         if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
         if (!moved) return;
-        applyPos({ x: rect.left + dx, y: rect.top + dy });
+        applyPos({ x: startPos.x + dx, y: startPos.y + dy });
         clamp();
       };
       const up = () => {
@@ -227,15 +254,15 @@ export function mountDiagFloat() {
             // 同时面板自身保存的位置不会在切页时被重新解释。
             if (panelPos) {
               panelPos = {
-                x: panelPos.x + pos.x - rect.left,
-                y: panelPos.y + pos.y - rect.top,
+                x: panelPos.x + pos.x - startPos.x,
+                y: panelPos.y + pos.y - startPos.y,
               };
               writePos(PANEL_POS_KEY, panelPos);
             }
             if (expandedPos) {
               saveExpandedPos({
-                x: expandedPos.x + pos.x - rect.left,
-                y: expandedPos.y + pos.y - rect.top,
+                x: expandedPos.x + pos.x - startPos.x,
+                y: expandedPos.y + pos.y - startPos.y,
               });
             }
           }
@@ -263,11 +290,60 @@ export function mountDiagFloat() {
       }
     } catch (_) {}
   };
+  // resize 分两类：旋转/桌面缩放/分屏是真实布局变化，按已保存坐标钳进新视口；
+  // 移动端键盘与浏览器栏显隐只改变视觉视口或高度，宽度不变，不能据此改写位置。
+  // iOS 键盘表现为 visualViewport 变矮/偏移，Android 键盘表现为 innerHeight
+  // 大幅变矮且输入框聚焦；键盘收起的高度恢复同样跳过。宽度变化一律按真实变化处理。
+  const viewportState = () => {
+    const vv = window.visualViewport;
+    return {
+      w: window.innerWidth,
+      h: window.innerHeight,
+      vw: vv ? vv.width : window.innerWidth,
+      vh: vv ? vv.height : window.innerHeight,
+      ox: vv ? vv.offsetLeft : 0,
+      oy: vv ? vv.offsetTop : 0,
+    };
+  };
+  let lastViewport = viewportState();
+  let transientViewport = false;
+  const editableFocused = () => {
+    const a = document.activeElement;
+    if (!a) return false;
+    if (a.isContentEditable) return true;
+    if (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT') return true;
+    return a.tagName === 'INPUT' &&
+      !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/.test(a.type || '');
+  };
   window.addEventListener('resize', () => {
-    // 未拖过的按钮仍由 CSS right/bottom 锚定，不把默认位置写死成坐标。
+    const now = viewportState();
+    const widthChanged = Math.abs(now.w - lastViewport.w) > 1;
+    const heightDelta = now.h - lastViewport.h;
+    const visualShift = Math.abs(now.ox) > 1 || Math.abs(now.oy) > 1 ||
+      now.vh < now.h - 80 || now.vw < now.w - 80;
+    const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    const keyboardResize = !widthChanged && (
+      visualShift ||
+      (editableFocused() && heightDelta < -80) ||
+      (transientViewport && heightDelta > 80) ||
+      (coarse && heightDelta !== 0 && Math.abs(heightDelta) <= 120)
+    );
+    lastViewport = now;
+    if (keyboardResize) {
+      transientViewport = visualShift || heightDelta < -80
+        ? true
+        : (heightDelta > 80 ? false : transientViewport);
+      return;
+    }
+    transientViewport = false;
+    // 未拖过的按钮仍由 CSS right/bottom 锚定右下角，不把默认位置写死成坐标。
     if (panel.hidden && !fabPos) return;
-    if (!panel.hidden && expanded && window.innerWidth <= 640) applyPos({ x: 0, y: 0 });
-    const pos = clamp();
+    let base = panel.hidden
+      ? fabPos
+      : (expanded ? (expandedPos || currentPos) : (currentPos || panelPos));
+    if (!panel.hidden && expanded && window.innerWidth <= 640) base = { x: 0, y: 0 };
+    const pos = clampPos(base);
+    if (!pos) return;
     if (panel.hidden) {
       fabPos = pos;
       writePos(FAB_POS_KEY, fabPos);
