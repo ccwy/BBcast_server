@@ -32,3 +32,33 @@ export function bindAudioUnlock(isActive, ensure) {
   document.addEventListener('click', unlock);
   document.addEventListener('keydown', unlock);
 }
+
+// 移动端实时播放增益：AAC 兜底攒批修复前，逐帧 decodeAudioData 的
+// priming 填充让多份缓冲重叠排程、幅度叠加，听感变音但响度被抬高；
+// 攒批去重叠后只剩单路原始电平，手机扬声器上明显变小。播放链此前
+// BufferSource 直连 destination、无增益级。触屏设备经增益+限幅压缩
+// 恢复响度（大信号被压住不爆音），桌面保持直连不变。每上下文一条链。
+const playbackChains = new WeakMap();
+export function connectPlaybackSource(ctx, src) {
+  const touch = (navigator.maxTouchPoints || 0) > 0 || 'ontouchstart' in window;
+  if (!touch || !ctx.createGain || !ctx.createDynamicsCompressor) {
+    src.connect(ctx.destination);
+    return;
+  }
+  let input = playbackChains.get(ctx);
+  if (!input) {
+    const gain = ctx.createGain();
+    gain.gain.value = 2.0;
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -18;
+    limiter.knee.value = 18;
+    limiter.ratio.value = 8;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.25;
+    gain.connect(limiter);
+    limiter.connect(ctx.destination);
+    input = gain;
+    playbackChains.set(ctx, input);
+  }
+  src.connect(input);
+}

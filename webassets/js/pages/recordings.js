@@ -8,7 +8,7 @@ import { initI18n, t, onLangChange, i18nReady } from '../core/i18n.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket, onWake } from '../features/ws.js';
 import { createAacDecoder } from '../features/aac.js';
-import { resumeAudioContext, bindAudioUnlock } from '../features/audiounlock.js';
+import { resumeAudioContext, bindAudioUnlock, connectPlaybackSource } from '../features/audiounlock.js';
 import { friendlyError, permGranted } from '../core/remote.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
 
@@ -562,7 +562,7 @@ function playBuffer(buf, lane = 0) {
   if (c.state !== 'running') { syncAudioPlaybackHint(); return; }
   const src = c.createBufferSource();
   src.buffer = buf;
-  src.connect(c.destination);
+  connectPlaybackSource(c, src); // 移动端增益+限幅，桌面直连（见 audiounlock.js）
   const now = c.currentTime;
   let playNext = playNextByLane.get(lane) || 0;
   if (playNext < now + 0.15 || playNext > now + 0.6) playNext = now + 0.15;

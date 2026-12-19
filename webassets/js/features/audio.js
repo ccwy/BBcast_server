@@ -4,7 +4,7 @@ import { api } from '../core/auth.js';
 import { deviceNoticeKey } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { createAacDecoder } from './aac.js';
-import { resumeAudioContext, bindAudioUnlock } from './audiounlock.js';
+import { resumeAudioContext, bindAudioUnlock, connectPlaybackSource } from './audiounlock.js';
 
 let ctx = null;
 let audioOn = false, audioCtx = null, audioNext = 0, audioOnAt = 0;
@@ -274,7 +274,7 @@ function playBuffer(buf) {
   if (c.state !== 'running') { syncAudioPlaybackHint(); return; }
   const src = c.createBufferSource();
   src.buffer = buf;
-  src.connect(c.destination);
+  connectPlaybackSource(c, src); // 移动端增益+限幅，桌面直连（见 audiounlock.js）
   const now = c.currentTime;
   if (audioNext < now + 0.15 || audioNext > now + 0.6) audioNext = now + 0.15;
   try { src.start(audioNext); } catch (_) {}
