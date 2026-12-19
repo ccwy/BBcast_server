@@ -26,9 +26,19 @@ export function setCaptureAudioSession(active) {
   if (isTouchPlayback()) setAudioSessionType(active ? 'auto' : 'playback');
 }
 
+// 非手势恢复尝试节流：打断（来电/Siri/其它应用抢扬声器）把上下文
+// 打到 suspended/interrupted 后，帧到达与状态变化都会反复触发恢复，
+// 每上下文 2 秒最多试一次，通话结束即可自动复用同一上下文 resume，
+// 不新建、不静默；手势恢复不节流，立即生效。
+const lastResumeAttempt = new WeakMap();
 export function resumeAudioContext(ctx, fromGesture) {
-  if (fromGesture) claimPlaybackAudioSession();
+  claimPlaybackAudioSession(); // 打断后会话类别可能被重置，恢复时重申（采集期间自动跳过）
   if (!ctx || ctx.state === 'running' || ctx.state === 'closed') return;
+  if (!fromGesture) {
+    const now = Date.now();
+    if (now - (lastResumeAttempt.get(ctx) || 0) < 2000) return;
+    lastResumeAttempt.set(ctx, now);
+  }
   if (fromGesture) {
     try {
       const src = ctx.createBufferSource();
@@ -53,6 +63,13 @@ export function bindAudioUnlock(isActive, ensure) {
   document.addEventListener('touchend', unlock);
   document.addEventListener('click', unlock);
   document.addEventListener('keydown', unlock);
+  // 打断恢复：来电/Siri 结束后回页面（可见/聚焦/bfcache 恢复）时，
+  // 仍开启的监听/对讲/实时音频先自动复用同一上下文 resume，恢复
+  // 不了才由调用方提示点击，不静默装作正常。
+  const recover = () => { if (isActive()) ensure(false); };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) recover(); });
+  window.addEventListener('pageshow', recover);
+  window.addEventListener('focus', recover);
 }
 
 // 移动端播放增益：AAC 兜底攒批修复前，逐帧 decodeAudioData 的
@@ -114,7 +131,13 @@ export function boostMediaElement(el) {
     // 暂停/中断后上下文可能再挂起：每次播放尝试恢复（首次已在手势
     // 内解锁，后续 resume 不再需要手势；点原生控件播放本身也是手势）。
     el.addEventListener('play', () => resumeAudioContext(ctx, false));
+    // 打断（来电/Siri）把上下文打到 suspended/interrupted 时元素可能
+    // 还在“播放”却无声：状态变化与回页面时自动复用同一上下文恢复。
+    ctx.onstatechange = () => { if (!el.paused) resumeAudioContext(ctx, false); };
+    const recover = () => { if (!document.hidden && !el.paused) resumeAudioContext(ctx, false); };
+    document.addEventListener('visibilitychange', recover);
     return () => {
+      document.removeEventListener('visibilitychange', recover);
       try { src.disconnect(); } catch (_) {}
       try { const p = ctx.close(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
     };

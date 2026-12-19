@@ -526,6 +526,9 @@ function syncAudioPlaybackHint() {
   const active = state.listenOn || state.talkOn;
   const ctx = state.audioCtx;
   if (active && ctx && ctx.state !== 'running') {
+    // 被打断（suspended/interrupted）先自动复用同一上下文 resume
+    // （节流见 audiounlock.js），恢复不了才提示点击，不静默。
+    resumeAudioContext(ctx, false);
     const hint = t('audio_click_hint');
     const el = $('#recMsg');
     if (!audioClickHintShown || !el || el.textContent !== hint) setMsg(hint);

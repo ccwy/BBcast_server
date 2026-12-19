@@ -35,6 +35,9 @@ let audioClickHintShown = false;
 let hintBeforeClick = '';
 function syncAudioPlaybackHint() {
   if (audioOn && audioCtx && audioCtx.state !== 'running') {
+    // 被打断（suspended/interrupted）先自动复用同一上下文 resume
+    // （节流见 audiounlock.js），恢复不了才提示点击，不静默。
+    resumeAudioContext(audioCtx, false);
     if (!audioClickHintShown) {
       const h = $('#audioHint');
       hintBeforeClick = h ? h.textContent : '';
