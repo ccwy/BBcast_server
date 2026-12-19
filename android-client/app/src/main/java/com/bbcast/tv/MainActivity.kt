@@ -597,6 +597,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // 点通知栏进入客户端：补弹后台到达时待弹的消息弹窗
+        NotifyStore.onActivityResumed(this)
         // 从无障碍设置回来仍开启=没关就离开，清手动关判定窗
         AgentService.noteA11ySettingsReturned(this)
         // 界面可见是补 FGS 类型/恢复相机 while-in-use 资格的合法时机：
@@ -621,6 +623,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        NotifyStore.onActivityPaused(this)
         main.removeCallbacks(tick)
         super.onPause()
     }
