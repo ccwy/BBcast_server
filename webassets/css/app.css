@@ -438,8 +438,11 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 .bb-modal-title{min-width:0;overflow-wrap:anywhere}
 .bb-modal-close{flex:none;margin-left:auto;min-width:30px;height:23px}
 .bb-modal-close > svg{width:12px;height:12px}
-.bb-device-name-btn{appearance:none;-webkit-appearance:none;background:none;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
-@media (hover:hover) and (pointer:fine){.bb-device-name-btn:hover{color:var(--bs-link-color);text-decoration:underline}}
+/* 设备名称是可点击按钮（点开设备 ID 弹窗）：链接色+下划线与下方型号灰字区分，
+   两主题用 --bb-accent-text（深 #2997ff / 浅 #00458f）；悬停下划线变实线。 */
+.bb-device-name-btn{appearance:none;-webkit-appearance:none;background:none;border:0;padding:0;margin:0;color:var(--bb-accent-text);font:inherit;font-weight:600;text-align:left;cursor:pointer;overflow-wrap:anywhere;text-decoration:underline dotted;text-underline-offset:3px}
+@media (hover:hover) and (pointer:fine){.bb-device-name-btn:hover{text-decoration:underline solid;filter:brightness(1.25)}}
+.bb-device-name-btn:active{filter:brightness(.85)}
 .bb-device-name-btn:focus-visible{outline:2px solid #1677d2;outline-offset:2px;border-radius:2px}
 .bb-device-id-value{font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all;-webkit-user-select:text;user-select:text}
 .bb-modal-body{padding:16px;display:flex;flex-direction:column;gap:12px}
