@@ -656,6 +656,9 @@ async function loadLocations() {
     if (reqId !== currentDeviceId()) return; // 切设备后旧响应不覆盖新设备状态
     const id = reqId;
     const entry = (d.locations || []).find(x => x.deviceId === id);
+    // 序号守卫：广播已告知更高序号时，迟到慢响应的旧快照整份丢弃，
+    // 开关/标记不从新状态倒回旧状态（与录音页同一口径）。
+    if (entry && typeof entry.msgSeq === 'number' && locMsgSeq !== null && entry.msgSeq < locMsgSeq) return;
     // 开关状态以服务端权威 locating 为准（停止后坐标仍新鲜，不能靠更新时间推断，否则刷新误显未关闭）
     if (entry) { locating = !!entry.locating; syncLocButton(); applyLocationMsg(entry.msgSeq, entry.msgKind, entry.msgReason); }
     const found = entry && entry.hasLoc ? entry : null;
@@ -727,6 +730,7 @@ async function syncLocating() {
     const d = await r.json();
     if (id !== currentDeviceId()) return;
     const entry = (d.locations || []).find(x => x.deviceId === id);
+    if (entry && typeof entry.msgSeq === 'number' && locMsgSeq !== null && entry.msgSeq < locMsgSeq) return; // 慢响应旧快照不倒带
     if (entry) { applyLocating(!!entry.locating); applyLocationMsg(entry.msgSeq, entry.msgKind, entry.msgReason); }
   } catch (_) { /* 轮询失败静默，下轮再校准 */ }
 }

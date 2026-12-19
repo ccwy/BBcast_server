@@ -82,15 +82,17 @@ func (s *Server) wavDuration(it media.Item) float64 {
 // 录音启停指令并落地后，立即通知同设备全部录音页按后端状态同步
 // 按钮（A 开 B 同步录音中、任一停全部同步停），不等 2 秒轮询；
 // 轮询 share/state 仍是兜底与最终一致来源。帧只作唤醒信号，
-// 前端收到后重新拉 share/state，不拿帧内字段当状态真相。
+// 前端收到后重新拉 share/state，不拿帧内字段当状态真相；resultSeq
+// 只作序号守卫：慢响应快照序号比广播已知序号旧时整份丢弃不倒带。
 func (s *Server) broadcastRecordingShare(tenant, deviceID string) {
 	if s.H == nil || deviceID == "" {
 		return
 	}
 	serverActive := s.Rec != nil && s.Rec.Active(deviceID)
 	deviceActive, deviceName := s.deviceRecordingSnapshot(tenant, deviceID)
+	resultSeq, _, _ := s.recordingResultSnapshot(tenant, deviceID)
 	b, err := json.Marshal(map[string]any{
-		"type": "recording_share", "deviceId": deviceID,
+		"type": "recording_share", "deviceId": deviceID, "resultSeq": resultSeq,
 		"serverActive": serverActive, "deviceActive": deviceActive, "deviceName": deviceName,
 	})
 	if err == nil {

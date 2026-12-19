@@ -47,6 +47,8 @@ let listenEpoch = 0;
 let suppressedAudioGen = 0; // 本页主动停/录音保留的音频代次不自动接管，新代次（最新指令）跟随
 let currentAudioGen = 0;
 let lastRecResultSeq = null;
+let knownRecResultSeq = 0; // 已知最高共享序号（广播唤醒帧/已应用快照）：慢响应快照序号更旧整份丢弃，不倒带按钮/消息
+let knownRecSeqDevice = '';
 let shareDeviceId = '';
 let recDeviceGen = 0; // 设备代次：切设备递增，停止/启动在途的旧收尾凭此作废，不覆盖新设备
 // 只比代次不比 deviceId：切设备处理本身会以新代次调用 stopTalk/stopListen
@@ -1207,6 +1209,14 @@ function applyShareState(d, deviceChanged = false) {
   const audio = (d && d.audio) || {};
   const talk = (d && d.talk) || {};
   const rec = (d && d.recording) || {};
+  // 序号守卫（轮询/重连拉取/广播唤醒共用）：广播已告知更高序号时，
+  // 迟到的慢响应快照整份丢弃，按钮/消息不从新状态倒回旧状态；
+  // 唤醒已排队补拉（sharePollPending），下一份快照即最新。
+  if (rec.resultSeq) {
+    if (knownRecSeqDevice === shareDeviceId && rec.resultSeq < knownRecResultSeq) return;
+    if (knownRecSeqDevice !== shareDeviceId) { knownRecSeqDevice = shareDeviceId; knownRecResultSeq = 0; }
+    if (rec.resultSeq > knownRecResultSeq) knownRecResultSeq = rec.resultSeq;
+  }
   // 设备录音收尾中（任一端已发停止、上传中）：按钮保持录音中但禁用，
   // 不重复发 rec_stop；后端 deviceActive 清掉后同步回未开启。
   state.deviceRecStopping = ((d && d.transfers) || []).some(tr =>
@@ -1343,8 +1353,10 @@ function applyShareState(d, deviceChanged = false) {
 }
 
 let sharePollBusy = false;
+let sharePollPending = false; // 在途/操作中收到的唤醒不丢：本轮结束后立即补拉最新快照
 async function pollShareState() {
-  if (sharePollBusy || recBusyCount > 0) return;
+  if (sharePollBusy || recBusyCount > 0) { sharePollPending = true; return; }
+  sharePollPending = false;
   sharePollBusy = true;
   const seq = recOpSeq;
   const devId = currentDeviceId();
@@ -1355,6 +1367,7 @@ async function pollShareState() {
     if (deviceChanged) {
       shareDeviceId = devId;
       suppressedAudioGen = 0; currentAudioGen = 0; lastRecResultSeq = null;
+      if (knownRecSeqDevice !== devId) { knownRecSeqDevice = devId; knownRecResultSeq = 0; }
       listenJoined = false; listenEpoch++;
       talkRemoteActive = false;
       talkGen = 0;
@@ -1363,7 +1376,10 @@ async function pollShareState() {
     applyShareState(j.data || j, deviceChanged); // 兼容 {ok,data:{...}} 与扁平结构
   } catch (_) {
     // 服务端未就绪/离线：静默保留本页状态，下轮再试，不刷错误消息
-  } finally { sharePollBusy = false; }
+  } finally {
+    sharePollBusy = false;
+    if (sharePollPending && !recBusyCount) void pollShareState();
+  }
 }
 
 // ---------- 按钮状态 ----------
@@ -1509,7 +1525,14 @@ async function main() {
       // 录音状态以服务端后端为准：任一端录音启停落地后广播唤醒，
       // 立即重拉 share/state 同步按钮（A 开 B 同步录音中、任一停
       // 全部同步停），2 秒轮询只作兜底。
-      if (m && m.type === 'recording_share') void pollShareState();
+      if (m && m.type === 'recording_share') {
+        // 先记广播序号再拉取：在途慢响应的旧快照靠此守卫整份丢弃。
+        if (m.deviceId && m.deviceId === currentDeviceId() && m.resultSeq) {
+          if (knownRecSeqDevice !== m.deviceId) { knownRecSeqDevice = m.deviceId; knownRecResultSeq = 0; }
+          if (m.resultSeq > knownRecResultSeq) knownRecResultSeq = m.resultSeq;
+        }
+        void pollShareState();
+      }
     },
   });
   window.addEventListener('beforeunload', () => {
