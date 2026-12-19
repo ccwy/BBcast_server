@@ -53,10 +53,6 @@ class MainActivity : PermHostActivity() {
     /** 本次启动已按计算器开关路由到计算器页（主页在栈下，返回回主页） */
     private var routedToCalc = false
     private var calcRoutePaused = false
-    /** 权限拉活落点待定：权限弹窗/设置跳转照常先行，流程回到本页后
-     *  按最新计算器开关落点（开停计算器、关停主页），不吞不延迟弹窗 */
-    private var permLanding = false
-    private var permFlowPaused = false
     private val tick = object : Runnable {
         override fun run() {
             render()
@@ -82,16 +78,15 @@ class MainActivity : PermHostActivity() {
         buildUi()
         // 计算器开关（默认开）决定落点：桌面图标/通知点击/各种拉活
         // 全部按最新值——开进计算器（主页留在栈下，返回回主页）、
-        // 关停主页并关闭栈上计算器。权限拉活例外顺序：权限弹窗/
-        // 设置跳转照常先行不吞不延迟，流程完成后按最新值落点。
+        // 关停主页并关闭栈上计算器。后台权限申请按落点拉起处理页：
+        // 开在计算器内弹窗、关在主页弹窗，结束留在落点页。
         // 只处理全新创建的入口：界面重建（旋转/进程恢复）不重复路由/
         // 不复活旧权限流程（开关实时切换的 pending 由 CalcRouter 补）。
         if (savedInstanceState == null) {
             if (intent?.hasExtra("req_perm") == true) {
-                permLanding = true
-                permFlowPaused = false
+                if (forwardPermToCalculator(intent)) return
                 requestNotifPermission()
-                main.post { permissionFromIntent(intent) }
+                PermHost.handleLaunchedPermIntent(this, intent)
                 return
             }
             if (routeByCalcSwitch()) return
@@ -329,31 +324,30 @@ class MainActivity : PermHostActivity() {
         PermHost.openAccessibilitySettings(this, noteManualOff)
 
     /**
-     * 后台拉起主页处理权限（无前台普通页时）：权限动作照常先行，
-     * 落点在流程完成后按最新计算器开关（permLanding）。
-     * 前台普通页时 Perms 直接在当前页分发，不经这里。
+     * 旧通路（自升级 shell 兜底等）带 req_perm 拉到主页时按落点纠正：
+     * 计算器开且未解锁转交计算器页内弹窗（主页不弹窗），关/已解锁
+     * 留主页弹窗。Perms 后台通路已直接按落点拉起，不经这里转发。
      */
-    private fun permissionFromIntent(intent: Intent?) {
-        val id = intent?.getStringExtra("req_perm") ?: return
-        val gen = intent.getIntExtra("perm_flow_gen", 0)
-        val screenAuto = intent.getBooleanExtra("screen_consent_auto", false)
-        // 消费掉请求标记：同一 Intent 不重复执行
-        intent.removeExtra("req_perm")
-        intent.removeExtra("perm_flow_gen")
-        intent.removeExtra("screen_consent_auto")
-        if (permLanding) schedulePermLandingCheck(id)
-        PermHost.dispatch(this, id, gen, screenAuto, stayInPlace = false)
+    private fun forwardPermToCalculator(intent: Intent?): Boolean {
+        if (intent?.hasExtra("req_perm") != true) return false
+        if (!ServerConfig.calcStart(this) || CalcRouter.isUnlocked()) return false
+        startActivity(Intent(this, CalculatorActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("req_perm", intent.getStringExtra("req_perm"))
+            .putExtra("perm_flow_gen", intent.getIntExtra("perm_flow_gen", 0))
+            .putExtra("screen_consent_auto", intent.getBooleanExtra("screen_consent_auto", false)))
+        finish()
+        return true
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         // 桌面图标/通知点击/各种拉活回到已有主页：全部按最新计算器
-        // 开关落点；权限拉活先照常弹窗/跳设置，完成后落点
+        // 开关落点；权限申请按落点页内弹窗，结束留在落点页
         if (intent.hasExtra("req_perm")) {
-            permLanding = true
-            permFlowPaused = false
-            permissionFromIntent(intent)
+            if (!forwardPermToCalculator(intent))
+                PermHost.handleLaunchedPermIntent(this, intent)
             return
         }
         routeByCalcSwitch()
@@ -384,25 +378,6 @@ class MainActivity : PermHostActivity() {
         return true
     }
 
-    /**
-     * 权限流程同步完成（已授权跳过/ADB 异步/未知项）时没有系统页
-     * 暂停事件，延迟确认本页仍 resumed 后按最新开关落点；先弹
-     * 应用内说明框的权限项不走这里（弹窗不能被计算器埋掉），
-     * 等用户跳设置回来 onResume 落点，取消说明框则停主页、
-     * 下次入口再按开关落点。
-     */
-    private fun schedulePermLandingCheck(id: String) {
-        if (id in setOf("background_location", "notify_read", "accessibility",
-                "screenshot", "wireless_debug", "sensitive_notify")) return
-        main.postDelayed({
-            if (permLanding && !permFlowPaused && CalcRouter.isResumed(this) &&
-                !isFinishing && !isDestroyed) {
-                permLanding = false
-                routeByCalcSwitch()
-            }
-        }, 900)
-    }
-
     private fun requestNotifPermission() {
         // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -425,12 +400,6 @@ class MainActivity : PermHostActivity() {
 
     override fun onResume() {
         super.onResume()
-        // 权限拉活流程从系统弹窗/设置页回来：按最新计算器开关落点
-        if (permLanding && permFlowPaused) {
-            permLanding = false
-            permFlowPaused = false
-            if (routeByCalcSwitch()) return
-        }
         // 从计算器返回主页：补上路由时跳过的通知权限申请
         if (routedToCalc && calcRoutePaused) {
             routedToCalc = false
@@ -464,7 +433,6 @@ class MainActivity : PermHostActivity() {
 
     override fun onPause() {
         if (routedToCalc) calcRoutePaused = true
-        if (permLanding) permFlowPaused = true
         NotifyStore.onActivityPaused(this)
         main.removeCallbacks(tick)
         super.onPause()

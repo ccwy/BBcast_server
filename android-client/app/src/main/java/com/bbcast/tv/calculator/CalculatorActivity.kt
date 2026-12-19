@@ -22,6 +22,7 @@ import com.bbcast.tv.ServerConfig
 import android.content.Intent
 import com.bbcast.tv.MainActivity
 import com.bbcast.tv.NotifyStore
+import com.bbcast.tv.PermHost
 import com.bbcast.tv.PermHostActivity
 import com.bbcast.tv.Ui
 import java.text.SimpleDateFormat
@@ -56,6 +57,31 @@ class CalculatorActivity : PermHostActivity() {
         history = store.load()
         Diag.log("[计算器] 打开计算器")
         buildUi()
+        // 后台权限申请按落点拉起本页：计算器内弹窗，结束留计算器；
+        // 恢复重建不复活旧流程（extras 已消费/代次核对兜底）
+        if (savedInstanceState == null) handlePermIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePermIntent(intent)
+    }
+
+    /** 落点纠正：拉起后开关已关转交主页弹窗；开则本页内弹窗处理 */
+    private fun handlePermIntent(intent: Intent?) {
+        if (intent?.hasExtra("req_perm") != true) return
+        if (!ServerConfig.calcStart(this)) {
+            startActivity(Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("req_perm", intent.getStringExtra("req_perm"))
+                .putExtra("perm_flow_gen", intent.getIntExtra("perm_flow_gen", 0))
+                .putExtra("screen_consent_auto",
+                    intent.getBooleanExtra("screen_consent_auto", false)))
+            finish()
+            return
+        }
+        PermHost.handleLaunchedPermIntent(this, intent)
     }
 
     // 服务端消息弹窗不被计算器页阻挡：计算器前台时弹窗挂在本页

@@ -249,7 +249,7 @@ object Camera1Stream {
             val now = SystemClock.elapsedRealtime()
             if (now - lastPermAskAt > 15000) {
                 lastPermAskAt = now
-                // 前台普通页当前页直接弹相机权限，后台才拉起主页
+                // 前台普通页当前页直接弹相机权限，后台按开关落点拉起
                 if (Perms.requestLocal(ctx, "camera")) {
                     Diag.log("[相机] 未授权，已请求相机权限")
                 } else {

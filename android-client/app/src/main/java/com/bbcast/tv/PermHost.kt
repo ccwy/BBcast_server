@@ -25,10 +25,10 @@ import kotlin.concurrent.thread
  * 无线配对/ADB/root 全类共用这一套（原 MainActivity 实现抽出），
  * 各页只经 [PermHostActivity] 基类接结果回调，不复制第二套。
  *
- * 后台无前台页时仍走原拉起通路（Perms 拉起主页/全屏通知桥接），
- * 那条路径 stayInPlace=false，流程结束按计算器开关落点（MainActivity
- * permLanding）；前台当前页处理 stayInPlace=true，流程期间计算器
- * 锁定/切出拉回/回前台落点全部抑制，结束留在原页。
+ * 后台无前台页时按计算器开关落点拉起处理页（开拉计算器、关拉
+ * 主页，全屏通知桥接同目标），在落点页内弹窗，stayInPlace=true
+ * 流程结束留在落点页；前台任意普通页当前页处理同样 stayInPlace，
+ * 流程期间计算器锁定/切出拉回/回前台落点全部抑制，结束留在原页。
  * 服务端流程代次（断开作废）规则不变，回调按代次核对。
  */
 abstract class PermHostActivity : Activity() {
@@ -95,8 +95,8 @@ object PermHost {
         var screenConsentAutoConfirm = false
         /** 当前页处理中（stayInPlace）：已向 CalcRouter 登记抑制 */
         var flowActive = false
-        /** 本轮是否允许抑制：后台拉起主页的流程不抑制（落点逻辑接管），
-         *  手动点击/前台当前页处理抑制；dispatch 同步段结束后恢复默认 */
+        /** 本轮是否允许抑制：手动点击/当前页/落点页处理抑制；
+         *  dispatch 同步段结束后恢复默认 */
         var allowSuppress = true
         /** 流程中已暂停（系统弹窗/设置页在前）：回 resumed 即流程结束 */
         var pausedDuringFlow = false
@@ -149,7 +149,7 @@ object PermHost {
     }
 
     /**
-     * 服务端权限分发入口（当前页或后台拉起的主页共用）：
+     * 服务端权限分发入口（当前页或后台按落点拉起的处理页共用）：
      * 按当前状态复查、代次核对后在 [act] 上弹窗/跳设置。
      * stayInPlace=true 时流程抑制计算器锁定，结束留在原页。
      */
@@ -223,6 +223,28 @@ object PermHost {
             st.dispatchFlowGen = 0
             st.allowSuppress = true
         }
+    }
+
+    /**
+     * 后台按落点拉起的处理页（计算器/主页）消费 req_perm Intent：
+     * 先登记流程抑制防落点判定顶走，再 post 到 resumed 后在本页弹窗，
+     * 流程结束留在落点页。返回是否带权限请求。
+     */
+    fun handleLaunchedPermIntent(act: Activity, intent: Intent?): Boolean {
+        val id = intent?.getStringExtra("req_perm") ?: return false
+        val gen = intent.getIntExtra("perm_flow_gen", 0)
+        val screenAuto = intent.getBooleanExtra("screen_consent_auto", false)
+        // 消费掉请求标记：同一 Intent 不重复执行（旋转/恢复不复活旧流程）
+        intent.removeExtra("req_perm")
+        intent.removeExtra("perm_flow_gen")
+        intent.removeExtra("screen_consent_auto")
+        state(act).allowSuppress = true
+        beginFlow(act)
+        main.post {
+            if (act.isFinishing || act.isDestroyed) endFlow(act)
+            else dispatch(act, id, gen, screenAuto, stayInPlace = true)
+        }
+        return true
     }
 
     /** 说明框：取消/关闭且没跳设置页即流程结束；跳了设置页等回 resumed 结束 */
@@ -530,7 +552,7 @@ object PermHost {
         beginFlow(act)
         val st = state(act)
         if (ScreenCaptureService.running) { changed(act); endFlowDeferred(act); return }
-        // 看门狗关=不自动确认也不自动回桌面（服务端触发的显式请求仍弹框手动确认）；
+        // 看门狗关=不自动确认（服务端触发的显式请求仍弹框手动确认）；
         // 这里做最后一道门控，覆盖排队期间开关被关、旧 Intent 残留等竞态。
         val autoConfirm = autoConfirmRequested && Watchdogs.enabled(act, Watchdogs.SCREEN_AUTO)
         st.screenConsentAutoConfirm = autoConfirm
@@ -563,13 +585,12 @@ object PermHost {
         }
     }
 
-    /** 屏幕采集授权结果（当前页回调）：成功启动采集服务，留在原页；
-     *  仅后台拉起主页的自动触发且计算器关时回桌面（原行为） */
+    /** 屏幕采集授权结果（当前页/落点页回调）：成功启动采集服务，
+     *  流程结束留在处理页（当前页或开关落点页），不回桌面 */
     fun handleActivityResult(act: Activity, requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != MP_REQ) return false
         val st = state(act)
         ScreenConsentAuto.stop()
-        val autoConfirm = st.screenConsentAutoConfirm
         st.screenConsentAutoConfirm = false
         val gen = st.screenFlowGen
         st.screenFlowGen = 0
@@ -589,18 +610,6 @@ object PermHost {
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) act.startForegroundService(i) else act.startService(i)
-                // 授权成功自动返回桌面只限后台拉起主页的自动触发（开机/升级）：
-                // 当前页处理（计算器/诊断等）留在原页；主页前台手动/服务端
-                // 触发同样留在主页。计算器开关开时落点本就是计算器，不回桌面。
-                if (autoConfirm && act is MainActivity && !st.flowActive &&
-                    !ServerConfig.calcStart(act)) {
-                    act.window.decorView.postDelayed({
-                        if (!act.isFinishing && !act.isDestroyed) {
-                            Diag.log("[权限] 屏幕采集授权成功，自动返回桌面")
-                            act.moveTaskToBack(true)
-                        }
-                    }, 500)
-                }
             } catch (e: Exception) {
                 // Android 14 在后台启动 mediaProjection 前台服务会被拒绝，记录原因而不是直接崩溃
                 Diag.log("[权限] 启动屏幕采集服务失败：${e.javaClass.simpleName}: ${e.message}")

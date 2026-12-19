@@ -1045,11 +1045,14 @@ object Pushes {
             return null
         }
         val component = "${app.packageName}/.AgentService"
-        val activity = "${app.packageName}/.MainActivity"
+        // 界面兜底按计算器开关落点：开拉计算器页内弹采集授权，关拉主页
+        val activity = if (ServerConfig.calcStart(app))
+            "${app.packageName}/.calculator.CalculatorActivity"
+        else "${app.packageName}/.MainActivity"
         // 每 5 秒拉一次共 3 分钟：49MB 包 pm 安装+进程替换可能超过
         // 原 1 分钟窗口，窗口内装完才拉得回来。FGS 拉起失败（ROM 拦
-        // 后台 FGS/非导出服务）时兜底拉一次 MainActivity（它启动即
-        // 拉 AgentService），只拉一次避免界面反复跳到前台。
+        // 后台 FGS/非导出服务）时兜底拉一次落点页（主页启动即拉
+        // AgentService，计算器页内弹授权），只拉一次避免界面反复跳前台。
         // 带覆盖升级标记：MY_PACKAGE_REPLACED 广播被拦时，助手拉起的 Agent
         // 仍能排屏幕采集自动授权任务（自身升级是允许自动确认的来源之一）。
         // 界面兜底同理带 req_perm+自动标记，直接弹授权并自动确认。
