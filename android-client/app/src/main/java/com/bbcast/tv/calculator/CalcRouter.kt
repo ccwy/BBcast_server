@@ -9,6 +9,7 @@ import android.os.Looper
 import com.bbcast.tv.App
 import com.bbcast.tv.CheckActivity
 import com.bbcast.tv.Diag
+import com.bbcast.tv.DiagActivity
 import com.bbcast.tv.InstallBridgeActivity
 import com.bbcast.tv.MainActivity
 import com.bbcast.tv.Notify
@@ -36,8 +37,12 @@ import java.lang.ref.WeakReference
  * stopped 兜底；直拉被 BAL 拦截再走全屏通知。系统页（权限
  * 弹窗/设置/安装确认/屏幕共享确认）不打断，流程结束回本
  * 应用再按开关落点。软件内部页间切换不额外顶回，解锁前台
- * 正常使用。例外：计算器页按返回键主动退出到桌面/上一应用，
- * 本次不拉回，下次打开仍按开关落点。
+ * 正常使用。诊断页仅内部互跳忽略落点（同权限弹窗）：主页↔
+ * 诊断页互跳不顶回，返回主页停留正常使用；诊断页切到其他
+ * 软件/回桌面算切出，立即按开关最新值拉回。服务端开关显式
+ * 切换在诊断页攒 pending、离开后补切。例外：计算器页按
+ * 返回键主动退出到桌面/上一应用，本次不拉回，下次打开仍
+ * 按开关落点。
  */
 object CalcRouter {
     private val main = Handler(Looper.getMainLooper())
@@ -120,6 +125,12 @@ object CalcRouter {
     fun endPermFlow() {
         if (permFlowCount > 0) permFlowCount--
         if (permFlowCount != 0) return
+        // 诊断页忽略落点：流程结束仍停诊断页，清回前台落点
+        // 标记（返回主页不触发），只保留服务端显式切换 pending
+        if (resumedRef?.get() is DiagActivity) {
+            returnLandingPending = false
+            return
+        }
         returnLandingPending = false
         val target = pending ?: return
         main.post {
@@ -241,7 +252,7 @@ object CalcRouter {
                 returnLandingPending = false
                 return@postDelayed
             }
-            if (resumed != null && App.hasForegroundActivity()) {
+            if (resumed != null && resumed !is DiagActivity && App.hasForegroundActivity()) {
                 // 已快速回到本应用普通页：回前台落点逻辑接管，不重复拉
                 Diag.log("[界面] 切出后已回客户端，按开关落点$target")
                 return@postDelayed
@@ -391,9 +402,18 @@ object CalcRouter {
             if (if (on) act is CalculatorActivity else act is MainActivity)
                 completePullBack(act.applicationContext, on)
         }
-        if (act is CalculatorActivity || act is MainActivity)
+        if (act is CalculatorActivity || act is MainActivity || act is DiagActivity)
             cancelLandingNotification(act.applicationContext)
         if (isDeferredPage(act)) return
+        // 诊断页仅内部互跳忽略落点（同权限弹窗）：主页↔诊断
+        // 进入/返回都不顶回，清回前台落点标记，返回主页停留
+        // 正常使用；只保留服务端显式切换 pending，离开后补切。
+        // 诊断页切外部已排程/已发出拉回时不清除，等拉回落地
+        if (act is DiagActivity) {
+            if (!pullBackPending && pullBackTarget == null)
+                returnLandingPending = false
+            return
+        }
         // 安装界面等待确认期间不落点切页，避免计算器/主页盖住安装流程；
         // 落点标记保留，安装终态后下次 resumed 再补切
         if (com.bbcast.tv.Pushes.installUiActive()) {
@@ -453,6 +473,13 @@ object CalcRouter {
                 // 权限流程中开关切换不打断弹窗，记 pending 流程后补切
                 pending = on
                 Diag.log("[设置] 计算器开关${if (on) "已开启" else "已关闭"}，权限流程中，结束后切换到${if (on) "计算器" else "主页"}")
+                return@post
+            }
+            if (act is DiagActivity) {
+                // 服务端显式切换是落点触发源之一：诊断页停留
+                // 期间不顶回，记 pending，离开后按最新值补切
+                pending = on
+                Diag.log("[设置] 计算器开关${if (on) "已开启" else "已关闭"}，诊断页停留中，离开后切换到${if (on) "计算器" else "主页"}")
                 return@post
             }
             when {
