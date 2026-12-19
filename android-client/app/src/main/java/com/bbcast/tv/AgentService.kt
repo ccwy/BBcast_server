@@ -156,6 +156,19 @@ class AgentService : Service() {
         else BootJobService.cancel(this)
     }
 
+    /** Agent 常驻通知：Android 14+ 可被划掉，删除意图在服务仍运行时同 ID 重发。 */
+    private fun agentNotification(): Notification {
+        Notify.ensureChannel(this, CHANNEL, "BB Cast Agent")
+        return Notify.builder(this, CHANNEL)
+            .setContentTitle(getString(R.string.notif_running))
+            .setContentIntent(Notify.openAppIntent(this, 1))
+            .setDeleteIntent(Notify.deleteIntent(this, Notify.KIND_AGENT, 1))
+            .setOngoing(true)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFFE0031.toInt())
+            .build()
+    }
+
     /**
      * 按当前已授予权限刷新前台服务类型。
      * Android 11+ 后台使用相机/麦克风必须带对应 FGS 类型；服务启动后才授予的权限
@@ -190,13 +203,7 @@ class AgentService : Service() {
         fromVisible: Boolean = false,
         forceRetry: Boolean = false,
     ): Boolean {
-        Notify.ensureChannel(this, CHANNEL, "BB Cast Agent")
-        val n = Notify.builder(this, CHANNEL)
-            .setContentTitle(getString(R.string.notif_running))
-            .setContentIntent(Notify.openAppIntent(this, 1))
-            .setSmallIcon(R.drawable.ic_notification)
-            .setColor(0xFFFE0031.toInt())
-            .build()
+        val n = agentNotification()
         if (Build.VERSION.SDK_INT < 29) {
             return try {
                 startForeground(1, n)
@@ -1306,6 +1313,19 @@ class AgentService : Service() {
                 ctx.startService(Intent(ctx, AgentService::class.java).setAction(ACTION_REFRESH_FGS))
             } catch (e: Exception) {
                 Diag.log("[相机] 刷新前台服务类型失败：${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+
+        /** 常驻通知被划掉：服务仍在前台运行时同 ID 重发；已停不复活。 */
+        fun repostNotificationIfRunning() {
+            val svc = instance ?: return
+            if (!running || !svc.foregroundActive) return
+            runCatching {
+                svc.getSystemService(NotificationManager::class.java)
+                    ?.notify(1, svc.agentNotification())
+                Diag.log("[通知] Agent 常驻通知被划掉，已重发")
+            }.onFailure {
+                Diag.log("[通知] Agent 常驻通知重发失败：${it.javaClass.simpleName}")
             }
         }
 

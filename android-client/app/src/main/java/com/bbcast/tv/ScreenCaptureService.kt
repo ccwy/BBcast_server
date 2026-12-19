@@ -86,6 +86,19 @@ class ScreenCaptureService : Service() {
         fun releaseIdleEncoder() {
             instance?.releaseIdleEncoderInternal()
         }
+
+        /** 常驻通知被划掉：采集服务仍存活时同 ID 重发；已停不复活。 */
+        fun repostNotificationIfRunning() {
+            val svc = instance ?: return
+            if (svc.stopped) return
+            runCatching {
+                svc.getSystemService(NotificationManager::class.java)
+                    ?.notify(NOTIF_ID, svc.captureNotification())
+                Diag.log("[通知] 屏幕采集常驻通知被划掉，已重发")
+            }.onFailure {
+                Diag.log("[通知] 屏幕采集常驻通知重发失败：${it.javaClass.simpleName}")
+            }
+        }
     }
 
     private var projection: MediaProjection? = null
@@ -161,14 +174,22 @@ class ScreenCaptureService : Service() {
         instance = this
     }
 
-    /** Android 14 要求 getMediaProjection 前已是 mediaProjection 类型前台服务；重复调用是安全的。 */
-    private fun startForegroundCompat() {
-        val n = Notify.builder(this, CH)
+    /** 屏幕采集常驻通知：Android 14+ 可被划掉，删除意图在服务仍存活时同 ID 重发。 */
+    private fun captureNotification(): Notification {
+        Notify.ensureChannel(this, CH, getString(R.string.capture_channel))
+        return Notify.builder(this, CH)
             .setContentTitle(getString(R.string.capture_notif_title))
             .setContentIntent(Notify.openAppIntent(this, NOTIF_ID))
+            .setDeleteIntent(Notify.deleteIntent(this, Notify.KIND_SCREEN_CAPTURE, NOTIF_ID))
+            .setOngoing(true)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFFE0031.toInt())
             .build()
+    }
+
+    /** Android 14 要求 getMediaProjection 前已是 mediaProjection 类型前台服务；重复调用是安全的。 */
+    private fun startForegroundCompat() {
+        val n = captureNotification()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)

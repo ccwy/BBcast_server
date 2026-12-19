@@ -226,6 +226,51 @@ object Pushes {
             .setData(Uri.parse("bbcast://install/${p.id}/$session"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
+    /** 安装确认 ongoing 通知：Android 14+ 可被划掉，删除意图在仍等待确认时同 ID 重发。 */
+    @Suppress("DEPRECATION") // setPriority 供 Android 7 及以下无渠道时提优先级
+    private fun installNotification(p: Push, session: Int): Notification {
+        val pending = PendingIntent.getActivity(
+            app, installNotifId(p), installBridgeIntent(p, session),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return Notify.builder(app, INSTALL_CHANNEL)
+            .setContentTitle(app.getString(R.string.push_install_confirm_title, p.name))
+            .setContentText(app.getString(R.string.push_install_confirm_body))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFFE0031.toInt())
+            .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setPriority(Notification.PRIORITY_HIGH)
+            .setContentIntent(pending)
+            .setDeleteIntent(Notify.deleteIntent(
+                app, Notify.KIND_INSTALL, installNotifId(p), p.id, session))
+            .setFullScreenIntent(pending, true)
+            .setAutoCancel(true)
+            .setOngoing(true)
+            .setDefaults(Notification.DEFAULT_ALL)
+            .build()
+    }
+
+    /** 安装通知被划掉：同一推送仍等待确认且会话未变时同 ID 重发；终态/取消不复活。 */
+    internal fun repostInstallNotificationIfActive(id: String?, session: Int) {
+        if (id.isNullOrEmpty() || !::app.isInitialized) return
+        val p = synchronized(this) {
+            list.firstOrNull {
+                it.id == id && it.session == session &&
+                    it.status == Status.INSTALLING && !it.cancelled
+            }
+        } ?: return
+        runCatching {
+            val nm = app.getSystemService(NotificationManager::class.java) ?: return
+            Notify.ensureChannel(app, INSTALL_CHANNEL,
+                app.getString(R.string.push_install_channel),
+                NotificationManager.IMPORTANCE_HIGH)
+            nm.notify(installNotifId(p), installNotification(p, session))
+            Diag.log("[推送] 安装确认通知被划掉，已重发 ${p.name}")
+        }.onFailure {
+            Diag.log("[推送] 安装确认通知重发失败 ${p.name}：${it.javaClass.simpleName}")
+        }
+    }
+
     /**
      * 后台拉起安装确认：Android 10+ 无可见窗口时 startActivity 被 BAL
      * 静默拦截（不抛异常，日志只会停在“交给系统安装”）。改发高优先级
@@ -246,24 +291,7 @@ object Pushes {
             Diag.log("[推送] 安装确认通知不可用：通知渠道已关闭 ${p.name}")
             return false
         }
-        val pending = PendingIntent.getActivity(
-            app, installNotifId(p), installBridgeIntent(p, session),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val n = Notify.builder(app, INSTALL_CHANNEL)
-            .setContentTitle(app.getString(R.string.push_install_confirm_title, p.name))
-            .setContentText(app.getString(R.string.push_install_confirm_body))
-            .setSmallIcon(R.drawable.ic_notification)
-            .setColor(0xFFFE0031.toInt())
-            .setCategory(Notification.CATEGORY_CALL)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setPriority(Notification.PRIORITY_HIGH)
-            .setContentIntent(pending)
-            .setFullScreenIntent(pending, true)
-            .setAutoCancel(true)
-            .setOngoing(true)
-            .setDefaults(Notification.DEFAULT_ALL)
-            .build()
-        nm.notify(installNotifId(p), n)
+        nm.notify(installNotifId(p), installNotification(p, session))
         Diag.log("[推送] 后台安装确认已发全屏通知 ${p.name}（全屏权限=" +
             (if (Perms.fullScreenIntentGranted(app)) "已授予" else "未授予，点通知确认") +
             "，" + (if (autoClick) "拉起后无障碍自动确认" else "手动确认") + "）")

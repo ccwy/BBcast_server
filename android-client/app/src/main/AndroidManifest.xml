@@ -203,6 +203,11 @@
             android:name=".InstallReceiver"
             android:exported="false" />
 
+        <!-- 常驻通知划掉重发：Android 14+ ongoing/FGS 通知可划掉，服务仍活跃时恢复入口 -->
+        <receiver
+            android:name=".OngoingNotificationReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".BootReceiver"
             android:directBootAware="false"
