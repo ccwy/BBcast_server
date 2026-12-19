@@ -37,6 +37,8 @@ class MainActivity : PermHostActivity() {
     companion object {
         /** 前台界面引用：服务端通知弹窗挂在这里；界面销毁时清空 */
         @Volatile var instance: MainActivity? = null
+        /** 计算器密码验证通过直达主页标记：入口认标记停主页 */
+        const val EXTRA_FROM_CALC_UNLOCK = "from_calc_unlock"
     }
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Ui.fit(base))
 
@@ -89,7 +91,8 @@ class MainActivity : PermHostActivity() {
                 PermHost.handleLaunchedPermIntent(this, intent)
                 return
             }
-            if (routeByCalcSwitch()) return
+            if (routeByCalcSwitch(
+                    intent?.getBooleanExtra(EXTRA_FROM_CALC_UNLOCK, false) == true)) return
         }
         requestNotifPermission()
     }
@@ -351,15 +354,22 @@ class MainActivity : PermHostActivity() {
                 PermHost.handleLaunchedPermIntent(this, intent)
             return
         }
-        routeByCalcSwitch()
+        routeByCalcSwitch(intent.getBooleanExtra(EXTRA_FROM_CALC_UNLOCK, false))
     }
 
     /**
      * 按最新计算器开关落点：开进计算器（主页在栈下，返回回主页），
      * 关停主页并关闭栈上计算器。返回是否已路由到计算器。
+     * [fromCalcUnlock] 密码验证通过直达：认标记停主页并置解锁，
+     * 不靠解锁会话在跳页转场中是否被清的时序（真机日志：验证
+     * 通过跳主页后入口仍按开关顶回计算器显示 0）。
      */
-    private fun routeByCalcSwitch(): Boolean {
+    private fun routeByCalcSwitch(fromCalcUnlock: Boolean = false): Boolean {
         CalcRouter.clearPending()
+        if (fromCalcUnlock) {
+            CalcRouter.markUnlocked()
+            return false
+        }
         if (!ServerConfig.calcStart(this)) {
             // 开关关落点主页：本次前台视为已解锁，手动进计算器返回免密
             CalcRouter.markUnlocked()

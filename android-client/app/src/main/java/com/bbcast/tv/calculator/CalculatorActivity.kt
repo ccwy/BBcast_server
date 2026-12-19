@@ -84,7 +84,9 @@ class CalculatorActivity : PermHostActivity() {
         if (intent?.hasExtra("req_perm") != true) return
         // 权限落点拉起本页是新入口：清旧待算状态，流程后输密码照常回主页
         resetEngine()
-        if (!ServerConfig.calcStart(this)) {
+        // 开关关或已解锁：转交主页弹窗（与主页入口解锁判定一致，
+        // 已解锁不停计算器）；开且未解锁本页内弹窗
+        if (!ServerConfig.calcStart(this) || CalcRouter.isUnlocked()) {
             startActivity(Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra("req_perm", intent.getStringExtra("req_perm"))
@@ -512,8 +514,11 @@ class CalculatorActivity : PermHostActivity() {
     }
 
     private fun goHome() {
+        // 带解锁直达标记：主页入口认标记停主页，不靠解锁会话
+        // 在跳页转场中是否被清的时序
         startActivity(Intent(this, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(MainActivity.EXTRA_FROM_CALC_UNLOCK, true))
         finish()
     }
 

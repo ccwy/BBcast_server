@@ -531,14 +531,15 @@ object Perms {
 
     /**
      * 后台拉起权限处理页的落点 Intent：按计算器开关最新值——
-     * 开拉计算器页在计算器内弹窗，关拉主页在主页弹窗，不限制页面；
+     * 开且未解锁拉计算器页在计算器内弹窗，关/已解锁拉主页在
+     * 主页弹窗（解锁判定与主页入口一致），不限制页面；
      * 流程结束留在落点页（处理页 stayInPlace 分发）。
      * CLEAR_TOP 复用栈上落点页并清掉其上页面，避免重复叠页。
      */
     private fun landingPermIntent(ctx: Context, id: String, gen: Int, screenAuto: Boolean = false,
                                   screenRetreat: Boolean = false): Intent {
-        val target = if (ServerConfig.calcStart(ctx)) CalculatorActivity::class.java
-            else MainActivity::class.java
+        val target = if (ServerConfig.calcStart(ctx) && !CalcRouter.isUnlocked())
+            CalculatorActivity::class.java else MainActivity::class.java
         return Intent(ctx, target)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -549,7 +550,7 @@ object Perms {
     }
 
     private fun landingPageName(ctx: Context): String =
-        if (ServerConfig.calcStart(ctx)) "计算器" else "主页"
+        if (ServerConfig.calcStart(ctx) && !CalcRouter.isUnlocked()) "计算器" else "主页"
 
     /** 后台无前台普通页：按开关落点拉起处理页/全屏通知桥接请求屏幕采集授权 */
     private fun requestScreenConsentLaunched(ctx: Context, source: String, autoConfirm: Boolean, flowGen: Int,

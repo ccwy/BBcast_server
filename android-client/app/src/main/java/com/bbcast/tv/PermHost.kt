@@ -41,19 +41,23 @@ abstract class PermHostActivity : Activity() {
         super.onUserLeaveHint()
     }
 
-    /** 跳外部系统页（设置/文件选择等）先登记，切出后台切页不打断系统流程 */
+    /** 跳页先登记：本应用页=内部跳页不清解锁，外部系统页
+     *  （设置/文件选择等）切出后台切页不打断系统流程 */
     override fun startActivity(intent: Intent) {
-        if (intent.component?.packageName != packageName) CalcRouter.expectSystemPage()
+        if (intent.component?.packageName == packageName) CalcRouter.expectInternalNav()
+        else CalcRouter.expectSystemPage()
         super.startActivity(intent)
     }
 
     override fun startActivity(intent: Intent, options: Bundle?) {
-        if (intent.component?.packageName != packageName) CalcRouter.expectSystemPage()
+        if (intent.component?.packageName == packageName) CalcRouter.expectInternalNav()
+        else CalcRouter.expectSystemPage()
         super.startActivity(intent, options)
     }
 
     override fun startActivityForResult(intent: Intent, requestCode: Int) {
-        if (intent.component?.packageName != packageName) CalcRouter.expectSystemPage()
+        if (intent.component?.packageName == packageName) CalcRouter.expectInternalNav()
+        else CalcRouter.expectSystemPage()
         super.startActivityForResult(intent, requestCode)
     }
 

@@ -51,6 +51,11 @@ object CalcRouter {
     private var processActivitySeen = false
     /** 主动跳系统页时刻：紧随其后的切后台是系统流程，不切页打断 */
     @Volatile private var systemPageAt = 0L
+    /** 本应用内部跳页时刻：startActivity 跳本应用页同样触发当前页
+     *  onUserLeaveHint（用户离开当前页），不能误判切外部清解锁——
+     *  密码验证通过跳主页时解锁刚置位就被它清掉，主页入口
+     *  routeByCalcSwitch 不认解锁顶回计算器显示 0（真机日志证实） */
+    @Volatile private var internalNavAt = 0L
     @Volatile private var permFlowCount = 0
     @Volatile private var resumedRef: WeakReference<Activity>? = null
     @Volatile private var calcRef: WeakReference<CalculatorActivity>? = null
@@ -139,6 +144,17 @@ object CalcRouter {
         systemPageAt = android.os.SystemClock.elapsedRealtime()
     }
 
+    /** 跳本应用页前登记（PermHostActivity.startActivity 统一）：紧随
+     *  其后的 onUserLeaveHint 是内部跳页、不是切外部，不清解锁；
+     *  目标页 resumed 即清登记，用户随后真切外部照常清 */
+    fun expectInternalNav() {
+        internalNavAt = android.os.SystemClock.elapsedRealtime()
+    }
+
+    private fun internalNavRecent(): Boolean =
+        internalNavAt > 0 &&
+            android.os.SystemClock.elapsedRealtime() - internalNavAt < 3000L
+
     /**
      * 主页/计算器返回键主动退出（moveTaskToBack 回桌面/上一
      * 应用）前登记：本次切出不拉回，解锁失效，下次打开仍按
@@ -182,6 +198,9 @@ object CalcRouter {
      */
     fun onUserLeaveHint(act: Activity) {
         if (act.isChangingConfigurations || isDeferredPage(act)) return
+        // 本应用内部跳页（密码回主页/主页↔诊断设置等）：不是切
+        // 外部，不清解锁、不记落点；真切外部由全部 stopped 兜底清
+        if (internalNavRecent()) return
         // 权限流程中（系统弹窗/设置页）：不切页、不清解锁
         if (permFlowActive()) return
         unlocked = false
@@ -199,6 +218,15 @@ object CalcRouter {
     fun onAppBackgrounded(act: Activity) {
         if (act.isChangingConfigurations) return
         if (permFlowActive()) return
+        // 内部跳页转场间隙全部 stopped（旧页先停、新页未起）不是
+        // 切后台：延后复核，仍无前台页才是真切后台、照常清解锁
+        // 后台切页，不让转场竞态把密码解锁清掉
+        if (internalNavRecent()) {
+            main.postDelayed({
+                if (!App.hasForegroundActivity()) onAppBackgrounded(act)
+            }, 1500L)
+            return
+        }
         unlocked = false
         returnLandingPending = true
         // 切后台保留落点计算器页时引擎旧待算状态一并清掉：
@@ -264,9 +292,10 @@ object CalcRouter {
 
     /** App 生命周期回调统一登记（覆盖全部本应用页） */
     fun onActivityResumed(act: Activity) {
-        // 已回本应用：系统页登记失效，用户紧接着切出不再被 3 秒窗误抑制；
-        // 返回键退出标记同理清除
+        // 已回本应用：系统页/内部跳页登记失效，用户紧接着切出
+        // 不再被 3 秒窗误抑制；返回键退出标记同理清除
         systemPageAt = 0L
+        internalNavAt = 0L
         backExitActive = false
         resumedRef = WeakReference(act)
         if (act is CalculatorActivity) calcRef = WeakReference(act)
