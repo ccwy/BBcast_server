@@ -122,6 +122,8 @@ class AgentService : Service() {
             return
         }
         running = true
+        // 已成功拉起：撤销待触发快速拉回闹钟（周期看门狗在下方重新布防）
+        KeepAlive.clearRevive(this)
         val pi = packageManager.getPackageInfo(packageName, 0)
         val vc = if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
         Diag.logVersionOnce("${pi.versionName ?: "?"} ($vc)")
@@ -1169,8 +1171,9 @@ class AgentService : Service() {
         activeFgsType = 0
         running = false
         Diag.log("Agent 服务停止")
-        // 服务被销毁时排 30 秒快速拉回（独立闹钟，不覆盖划任务的 3 秒拉回），
-        // 并重新布防 15 分钟周期看门狗；保活关时两者都撤销不拉回
+        // 服务被销毁时排 30 秒快速拉回（已有更早拉回时保留更早的，
+        // 不覆盖划任务的 3 秒拉回），并重新布防 60 秒周期看门狗；
+        // 保活关时两者都撤销不拉回
         KeepAlive.scheduleRevive(applicationContext, 30_000L)
         KeepAlive.scheduleWatchdog(applicationContext)
         StatePublisher.stop()

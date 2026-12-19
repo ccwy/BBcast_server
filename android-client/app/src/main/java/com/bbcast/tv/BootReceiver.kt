@@ -35,8 +35,21 @@ class BootReceiver : BroadcastReceiver() {
         // 保活看门狗关=真关：开机/解锁/覆盖安装/看门狗闹钟一律不自动拉回，
         // 含覆盖安装自恢复（用户手动打开 App 仍正常启动，不走这里）
         if (!Watchdogs.enabled(ctx, Watchdogs.KEEP_ALIVE)) {
+            KeepAlive.cancelWatchdog(ctx)
             Diag.log("收到 ${intent.action}，但保活看门狗已关闭，不自动拉起 Agent")
             return
+        }
+        if (intent.action == KeepAlive.ACTION_WATCHDOG) {
+            if (intent.getStringExtra(KeepAlive.EXTRA_ALARM_KIND) == KeepAlive.KIND_REVIVE) {
+                KeepAlive.noteReviveFired(ctx)
+            }
+            // 60 秒周期看门狗：Agent 还活着只续排下一轮，不重拉服务、
+            // 不刷诊断日志；进程已被清理全部杀掉时 running 随进程归零，
+            // 走下面正常拉起。快速拉回触发时同理，服务已自恢复就不重复拉。
+            if (AgentService.running) {
+                KeepAlive.scheduleWatchdog(ctx)
+                return
+            }
         }
         // 开机自启受开关控制；覆盖安装自恢复与保活看门狗闹钟不受影响——
         // 看门狗归保活开关管，开机自启关时被杀仍要能拉回，避免设备掉线
@@ -49,7 +62,7 @@ class BootReceiver : BroadcastReceiver() {
         // 开机/覆盖升级后屏幕采集授权随进程消失。任务必须交给 Agent 常驻服务：
         // BroadcastReceiver 的生命周期在 onReceive 返回后即结束，Handler 延时任务
         // 可能随进程回收丢失；且开机瞬间无障碍常尚未绑定，按当时状态判断会静默跳过。
-        // 看门狗闹钟也走本接收器（每 15 分钟），不得误当开机反复弹授权
+        // 看门狗闹钟也走本接收器（每 60 秒），不得误当开机反复弹授权
         val source = when (intent.action) {
             Intent.ACTION_MY_PACKAGE_REPLACED -> "覆盖升级"
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_LOCKED_BOOT_COMPLETED,

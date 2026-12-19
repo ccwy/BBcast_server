@@ -903,7 +903,7 @@
   "wd_global_title": "Global watchdog switches (all devices)",
   "wd_hint": "Changes are saved to the database and sent to the client; offline devices apply them on next connect.",
   "wd_keepalive": "Keep-alive watchdog",
-  "wd_keepalive_hint": "Revives the process every 15 min if killed; off means no auto-recovery after a kill",
+  "wd_keepalive_hint": "Checks every 60 s and revives the process if killed, with fast revival after task removal; off means no auto-recovery after a kill",
   "wd_frame": "Frame watchdog",
   "wd_frame_hint": "Reconnects after 45s without server frames; off may leave a half-open connection stuck",
   "wd_handshake": "Handshake watchdog",

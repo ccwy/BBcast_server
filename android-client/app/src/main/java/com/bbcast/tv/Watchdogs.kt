@@ -9,7 +9,7 @@ import org.json.JSONObject
  * 服务端下载停滞看门狗不在内：它在服务端进程、与设备无关，不随设备下发。
  */
 object Watchdogs {
-    const val KEEP_ALIVE = "keepAlive"      // 保活：15 分钟 Alarm 拉回被杀进程
+    const val KEEP_ALIVE = "keepAlive"      // 保活：60 秒 Alarm 看门狗+快速拉回被杀进程
     const val FRAME = "frame"               // 收帧：45 秒无服务端帧主动断开重连
     const val HANDSHAKE = "handshake"       // 握手：15 秒未验签判失败重连
     const val AUDIO = "audio"               // 音频输出：2 秒无音频释放扬声器
