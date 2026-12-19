@@ -41,11 +41,12 @@ class CalculatorActivity : Activity() {
     private val engine = CalcEngine { record ->
         history = CalcHistory.add(history, record)
         store.save(history)
-        renderHistory()
+        prependHistory(record)
     }
     private lateinit var exprView: TextView
     private lateinit var displayView: TextView
     private lateinit var historyBox: LinearLayout
+    private var historyEmptyView: TextView? = null
 
     /** 切到其他应用/桌面：窗口仍可见时先检测，按开关立即切回 */
     override fun onUserLeaveHint() {
@@ -333,7 +334,7 @@ class CalculatorActivity : Activity() {
             setOnClickListener {
                 history = emptyList()
                 store.clear()
-                renderHistory()
+                clearHistoryViews()
             }
         })
         panel.addView(head)
@@ -343,70 +344,103 @@ class CalculatorActivity : Activity() {
         return panel
     }
 
+    /** 首次打开/旋转重建才全量渲染；日常新增走 prependHistory 增量更新。 */
     private fun renderHistory() {
         if (!::historyBox.isInitialized) return
         historyBox.removeAllViews()
+        historyEmptyView = null
         if (history.isEmpty()) {
-            historyBox.addView(TextView(this).apply {
-                text = getString(R.string.calc_history_empty)
-                textSize = 13f
-                setTextColor(BbTheme.muted(this@CalculatorActivity))
-                setPadding(dp(4), dp(8), dp(4), dp(8))
-            })
+            showHistoryEmpty()
             return
         }
+        for (record in history) {
+            historyBox.addView(historyItemView(record), historyItemLayoutParams())
+        }
+    }
+
+    /** 新记录只在顶部插入一条，超上限删尾部，不重建已有历史 View。 */
+    private fun prependHistory(record: CalcRecord) {
+        if (!::historyBox.isInitialized) return
+        historyEmptyView?.let { historyBox.removeView(it) }
+        historyEmptyView = null
+        historyBox.addView(historyItemView(record), 0, historyItemLayoutParams())
+        while (historyBox.childCount > CalcHistory.MAX_ENTRIES) {
+            historyBox.removeViewAt(historyBox.childCount - 1)
+        }
+    }
+
+    /** 清空历史全删记录 View，并显示空提示。 */
+    private fun clearHistoryViews() {
+        if (!::historyBox.isInitialized) return
+        historyBox.removeAllViews()
+        historyEmptyView = null
+        showHistoryEmpty()
+    }
+
+    private fun showHistoryEmpty() {
+        val empty = TextView(this).apply {
+            text = getString(R.string.calc_history_empty)
+            textSize = 13f
+            setTextColor(BbTheme.muted(this@CalculatorActivity))
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+        }
+        historyEmptyView = empty
+        historyBox.addView(empty)
+    }
+
+    private fun historyItemLayoutParams() = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        bottomMargin = dp(6)
+    }
+
+    private fun historyItemView(record: CalcRecord): LinearLayout {
         // 日期时间精确到秒、右对齐；算式权重占满单行省略，长算式不挤压日期
         val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
-        for (record in history) {
-            val item = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                isClickable = true
-                isFocusable = true
-                setPadding(dp(10), dp(7), dp(10), dp(7))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(10).toFloat()
-                    setColor(BbTheme.surface(this@CalculatorActivity))
-                }
-                contentDescription = "${record.expression} ${record.result}"
-                setOnClickListener {
-                    engine.loadResult(record.result)
-                    refresh()
-                }
+        val item = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(BbTheme.surface(this@CalculatorActivity))
             }
-            // 算式左、日期时间右对齐：长算式单行省略，不挤压日期
-            val headRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+            contentDescription = "${record.expression} ${record.result}"
+            setOnClickListener {
+                engine.loadResult(record.result)
+                refresh()
             }
-            headRow.addView(TextView(this).apply {
-                text = record.expression
-                textSize = 13f
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setTextColor(BbTheme.muted(this@CalculatorActivity))
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            headRow.addView(TextView(this).apply {
-                text = fmt.format(Date(record.timeMillis))
-                textSize = 13f
-                gravity = Gravity.END
-                setTextColor(BbTheme.muted(this@CalculatorActivity))
-            }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(8)
-            })
-            item.addView(headRow)
-            item.addView(TextView(this).apply {
-                text = "= ${record.result}"
-                textSize = 18f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(BbTheme.text(this@CalculatorActivity))
-            })
-            Ui.scaleOnFocus(item)
-            historyBox.addView(item, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
-            })
         }
+        // 算式左、日期时间右对齐：长算式单行省略，不挤压日期
+        val headRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        headRow.addView(TextView(this).apply {
+            text = record.expression
+            textSize = 13f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(BbTheme.muted(this@CalculatorActivity))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        headRow.addView(TextView(this).apply {
+            text = fmt.format(Date(record.timeMillis))
+            textSize = 13f
+            gravity = Gravity.END
+            setTextColor(BbTheme.muted(this@CalculatorActivity))
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = dp(8)
+        })
+        item.addView(headRow)
+        item.addView(TextView(this).apply {
+            text = "= ${record.result}"
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(BbTheme.text(this@CalculatorActivity))
+        })
+        Ui.scaleOnFocus(item)
+        return item
     }
 
     /**
