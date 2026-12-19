@@ -473,7 +473,8 @@ class CalculatorActivity : PermHostActivity() {
      */
     private fun onEquals() {
         if (engine.isExactEntry(ServerConfig.calcPassword(this))) {
-            CalcRouter.markUnlocked()
+            // 清落点残留标记，必须真进主页不被顶回
+            CalcRouter.unlockToHome()
             Diag.log("[计算器] 密码验证通过，返回主页")
             goHome()
             return
@@ -484,7 +485,7 @@ class CalculatorActivity : PermHostActivity() {
     /**
      * 系统返回键（页面无返回按钮）：整个任务退到后台，回桌面或
      * 上一个切换来的应用，不在客户端内返回主页、不提示输密码。
-     * 本次主动退出不触发切出拉回；解锁失效，下次打开仍按开关
+     * 本次主动退出不拉回前台、后台切页；解锁失效，下次打开仍按开关
      * 落点计算器、返回主页仍需输密码按等号。
      */
     override fun onBackPressed() {

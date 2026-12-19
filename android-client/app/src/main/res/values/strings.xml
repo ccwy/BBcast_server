@@ -407,8 +407,6 @@
     <string name="calc_clear_label">AC</string>
     <string name="calc_backspace_label">DEL</string>
     <string name="calc_dot">Decimal point</string>
-    <string name="calc_landing_notif_title">BB Cast</string>
-    <string name="calc_landing_notif_body">Tap to return</string>
     <string name="cert_import_failed">Certificate import failed. Choose a valid certificate file.</string>
     <string name="cert_new_fp">New certificate fingerprint (SHA-256):\n%1$s</string>
     <string name="cert_cur_fp">\n\nCurrently trusted fingerprint:\n%1$s\n\nThe old certificate stops being trusted immediately after import. Make sure the new fingerprint matches the server.</string>

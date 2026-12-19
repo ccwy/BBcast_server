@@ -26,14 +26,14 @@ class App : Application() {
                     startedActivities.isEmpty()
                 }
                 // 全部 stopped=切到其他应用/桌面/最近任务：解锁失效，
-                // 按开关立即拉回（旋转重建/系统页不算）。集合计数防
+                // 后台切顶页为开关落点不拉回前台（旋转/系统页不算）。集合计数防
                 // started/stopped 不配对时计数漂移永不归零、切出漏检
                 if (empty)
                     CalcRouter.onAppBackgrounded(activity)
             }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                 // 进程被杀后任务恢复同 Activity：resumed 时按开关落点
-                CalcRouter.onActivityCreated(savedInstanceState)
+                CalcRouter.onActivityCreated(activity, savedInstanceState)
             }
             // 计算器开关实时切换：登记当前 resumed 页，系统页在前时
             // 延后的切换在回到本应用页时补上（见 CalcRouter）

@@ -28,20 +28,20 @@ import kotlin.concurrent.thread
  * 后台无前台页时按计算器开关落点拉起处理页（开拉计算器、关拉
  * 主页，全屏通知桥接同目标），在落点页内弹窗，stayInPlace=true
  * 流程结束留在落点页；前台任意普通页当前页处理同样 stayInPlace，
- * 流程期间计算器锁定/切出拉回/回前台落点全部抑制，结束留在原页。
+ * 流程期间计算器锁定/切出后台切页/回前台落点全部抑制，结束留在原页。
  * 服务端流程代次（断开作废）规则不变，回调按代次核对。
  */
 abstract class PermHostActivity : Activity() {
     /** 权限状态变化后刷新本页（主页重绘权限区；其余页靠自身定时刷新） */
     open fun permOnChanged() {}
 
-    /** 切到其他应用/桌面：窗口仍可见时先检测，按开关立即切回 */
+    /** 切到其他应用/桌面：登记切出，后台切顶页为开关落点不拉回 */
     override fun onUserLeaveHint() {
         CalcRouter.onUserLeaveHint(this)
         super.onUserLeaveHint()
     }
 
-    /** 跳外部系统页（设置/文件选择等）先登记，计算器切出拉回不打断系统流程 */
+    /** 跳外部系统页（设置/文件选择等）先登记，切出后台切页不打断系统流程 */
     override fun startActivity(intent: Intent) {
         if (intent.component?.packageName != packageName) CalcRouter.expectSystemPage()
         super.startActivity(intent)
@@ -114,7 +114,7 @@ object PermHost {
         (act as? PermHostActivity)?.permOnChanged()
     }
 
-    /** 当前页处理开始：登记抑制，计算器锁定/切出拉回不打断权限流程 */
+    /** 当前页处理开始：登记抑制，计算器锁定/切出后台切页不打断权限流程 */
     private fun beginFlow(act: Activity) {
         val st = state(act)
         if (st.flowActive || !st.allowSuppress) return
@@ -635,7 +635,7 @@ object PermHost {
             if (started && retreat) {
                 // 延时等采集服务 onStartCommand 在前台执行完（Android 14
                 // mediaProjection 前台服务要求），再整任务退回；登记抑制
-                // 防切出拉回把计算器/主页顶回，解锁失效、下次打开按开关落点
+                // 防切出后台切页误关处理页，解锁失效、下次打开按开关落点
                 main.postDelayed({
                     if (act.isFinishing || act.isDestroyed) return@postDelayed
                     CalcRouter.onAutoTaskRetreat(act)

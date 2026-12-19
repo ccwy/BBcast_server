@@ -407,8 +407,6 @@
     <string name="calc_clear_label">清零</string>
     <string name="calc_backspace_label">删除</string>
     <string name="calc_dot">小数点</string>
-    <string name="calc_landing_notif_title">BB Cast</string>
-    <string name="calc_landing_notif_body">点击返回</string>
     <string name="cert_import_failed">证书导入失败，请选择正确的证书文件</string>
     <string name="cert_new_fp">新证书指纹（SHA-256）：\n%1$s</string>
     <string name="cert_cur_fp">\n\n当前信任指纹：\n%1$s\n\n导入后旧证书立即失效，请核对新指纹与服务端一致。</string>

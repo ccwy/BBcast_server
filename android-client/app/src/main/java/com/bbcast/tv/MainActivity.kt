@@ -392,6 +392,21 @@ class MainActivity : PermHostActivity() {
     private fun launchScreenShare(autoConfirmRequested: Boolean = false) =
         PermHost.launchScreenShare(this, autoConfirmRequested)
 
+    /**
+     * 主页返回键主动退出到桌面/上一应用：与计算器返回键同一
+     * 登记，本次不拉回前台，后台切顶页为开关落点；解锁
+     * 失效，下次打开直接落点页。
+     */
+    override fun onBackPressed() {
+        CalcRouter.onBackExit(this)
+        if (moveTaskToBack(true)) {
+            Diag.log("[界面] 主页返回键退出到桌面/上一应用")
+        } else {
+            CalcRouter.cancelBackExit()
+            Diag.log("[界面] 主页返回键退出失败，留在主页")
+        }
+    }
+
     override fun onDestroy() {
         if (instance === this) instance = null
         NotifyStore.onActivityDestroyed(this)
