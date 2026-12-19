@@ -611,10 +611,11 @@ class AgentService : Service() {
                         AutoStart.set(this@AgentService, autoStart)
                         Diag.log("[设置] 开机自启 " + if (autoStart) "已开启" else "已关闭")
                     }
-                    // 计算器开关实时生效：值变化或网页显式点击（calcForce，
-                    // 含离线点击重连握手合并）立即切页；握手重放同值不跳页，
-                    // 用户手动返回主页后重连不会被顶回计算器。切换结果
-                    // 由 CalcRouter 记一条日志。
+                    // 计算器开关只控制打开的页面：值变化或网页显式点击
+                    // （calcForce，含离线点击重连握手合并）保存最新值，
+                    // 前台立即切页、后台下次打开落点；握手重放同值不
+                    // 跳页，用户手动返回主页后重连不会被顶回计算器。
+                    // 切换结果由 CalcRouter 记一条日志。
                     if (calcStart != null) {
                         val changed = ServerConfig.calcStart(this@AgentService) != calcStart
                         if (changed) ServerConfig.setCalcStart(this@AgentService, calcStart)

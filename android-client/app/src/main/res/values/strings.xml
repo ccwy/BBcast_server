@@ -407,7 +407,6 @@
     <string name="calc_equals">Equals</string>
     <string name="calc_clear_label">AC</string>
     <string name="calc_backspace_label">DEL</string>
-    <string name="calc_switch_notif_body">Calculator page switched. Tap to open.</string>
     <string name="calc_dot">Decimal point</string>
     <string name="cert_import_failed">Certificate import failed. Choose a valid certificate file.</string>
     <string name="cert_new_fp">New certificate fingerprint (SHA-256):\n%1$s</string>

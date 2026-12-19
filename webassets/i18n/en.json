@@ -381,7 +381,7 @@
   "autostart_hint": "Start the client automatically after the device boots; when offline the setting is saved and applied on next connect",
   "autostart_pending": "Device offline; auto start saved and will apply on next connect",
   "col_calc": "Calculator",
-  "calc_hint": "Whether the client shows the calculator page or the home page; switching applies immediately on online devices; on by default (calculator), only an explicit off returns home; when offline the setting is saved and applied on reconnect",
+  "calc_hint": "Whether the client opens the calculator page or the home page: switching changes the page immediately while the app is in the foreground, and is only saved while in the background, applied on next open; on by default (calculator), only an explicit off returns home; when offline the setting is saved and sent on reconnect",
   "calc_pending": "Device offline; calculator setting saved and will apply on next connect",
   "act_upgrade": "Update client",
   "upgrade_title": "Client download",
