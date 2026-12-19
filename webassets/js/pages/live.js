@@ -6,7 +6,7 @@ import { api, logout } from '../core/auth.js';
 import { friendlyError } from '../core/remote.js';
 import { mountNav } from '../components/nav.js';
 import { createSocket, onWake } from '../features/ws.js';
-import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo, liveDecodeSupported, usingMseDecode, usingHlsDecode } from '../features/screen.js';
+import { initScreen, resetScreen, burstKeyframes, stopBurst, onBinary, onConfig, onResync, onRtcVideo, liveDecodeSupported } from '../features/screen.js';
 import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
@@ -29,7 +29,6 @@ const els = {
   stage: $('#liveStage'),
   canvas: $('#liveCanvas'),
   img: $('#liveImg'),
-  video: $('#liveVideo'),
   placeholder: $('#livePlaceholder'),
 };
 let ws = null;
@@ -73,7 +72,6 @@ const ctx = {
   canvas: els.canvas,
   stage: els.stage,
   img: els.img,
-  video: els.video,
   placeholder: els.placeholder,
   send: m => { if (ws) ws.send(typeof m === 'string' ? m : JSON.stringify(m)); },
   sendScreen: op => ctx.send(JSON.stringify({ type: 'screen', op, fps: state.liveFps, viewerId })),
@@ -82,34 +80,20 @@ const ctx = {
     if (op === 'keyframe' && rtc && rtc.isReady()) { rtc.sendControl({ type: 'keyframe' }); return; }
     ctx.send(JSON.stringify({ type: 'screen', op, viewerId }));
   },
-  // HLS 通道（Safari/iOS <16.4）：播放器轮询观看状态与目标设备
-  hlsActive: () => state.livePlaying && !state.shotMode,
-  hlsDeviceId: () => playingDeviceId || currentDeviceId(),
-  hlsViewerId: () => viewerId,
   setTransport,
-  // 解码通道降级涉及 HLS 时重连 WS 更新 hls=1 声明（降到 HLS 省
-  // 带宽、离开 HLS 恢复 WS 视频帧分发）。
-  onChannelChange: (prev, next, reason) => {
-    renderTransportGate();
-    if ((prev === 'hls') !== (next === 'hls')) { if (ws) ws.close(); }
-    if (next === 'none') { setTransport('idle', ''); return; } // 终态不催帧，停/重开重置通道
-    // reset（停/重开回初始通道）只同步声明，催帧由启停路径自己做
-    if (reason !== 'reset' && state.livePlaying && !state.shotMode) burstKeyframes(2000);
-  },
   setTransportPath: detail => {
     state.transportPath = detail || '';
     if (state.transport === 'rtc') setTransport('rtc', D('xport_path_' + (state.transportPath || 'direct')));
   },
 };
 
-// 首帧超时提示：HLS 固有延迟 3~5 秒给 15 秒，其余通道 8 秒；
-// 普通/虚拟/接管统一口径（此前普通固定 8 秒、虚拟才分 HLS）。
+// 首帧超时提示：普通/虚拟/接管统一 8 秒。
 // 仍在等首帧且一帧未到才提示，已出帧不覆盖画面信息。
 function scheduleNoFramesTimer() {
   clearTimeout(window.__nh);
   window.__nh = setTimeout(() => {
     if (state.livePlaying && window.__waitingFirstFrame && state.liveFrames === 0) $('#liveInfo').textContent = t('live_noframes');
-  }, usingHlsDecode() ? 15000 : 8000);
+  }, 8000);
 }
 
 // 统一表面清理：停/切设备/同步全停立即隐藏三表面并释放解码器，
@@ -121,7 +105,7 @@ function teardownSurface() {
   clearTimeout(window.__nh);
   window.__hadFrame = false;
   window.__waitingFirstFrame = false;
-  els.canvas.hidden = true; els.img.hidden = true; els.video.hidden = true;
+  els.canvas.hidden = true; els.img.hidden = true;
   els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
 }
@@ -162,11 +146,6 @@ const detailText = d => {
   return t(d.k, ...d.a.map(x => (x && typeof x === 'object' && x.k) ? t(x.k, ...(x.a || [])) : (x && typeof x === 'object' && x.reason) ? friendlyError(x.reason) : x));
 };
 function setTransport(kind, detail) {
-  // HLS 通道实际走服务端分片：徽标如实标 HLS，不冒充 WS 中继。
-  if (usingHlsDecode() && kind === 'ws' && !state.shotMode) {
-    kind = 'hls';
-    detail = D('xport_detail_hls');
-  }
   const beforeKind = state.transport;
   const beforeDetail = state.transportDetail;
   state.transport = kind;
@@ -180,7 +159,6 @@ function setTransport(kind, detail) {
     const map = {
       idle: ['text-bg-secondary', t('xport_idle')],
       ws: ['text-bg-primary', t('xport_ws')],
-      hls: ['text-bg-info', t('xport_hls')],
       rtc: ['text-bg-success', t('xport_rtc')],
       failed: ['text-bg-danger', t('xport_failed')],
     };
@@ -197,9 +175,7 @@ function setTransport(kind, detail) {
 }
 
 // 设备 RTC 单会话：多浏览器共享时强制 WS 分发，否则视频只进一个浏览器的 DataChannel。
-// HLS 通道不协商 RTC：设备路由必须留在 WS，帧才进服务端封装；
-// 单人协商 RTC 会把路由切走、HLS 断粮。
-function rtcWanted() { return !usingHlsDecode() && transportMode !== 'ws' && sharedLiveBrowsers <= 1; }
+function rtcWanted() { return transportMode !== 'ws' && sharedLiveBrowsers <= 1; }
 function sharedWs() { return sharedLiveBrowsers > 1; }
 
 // 立即切 WS 分发：先经 RTC ctl 告诉设备 video_route=ws 再关 PC（顺序反了
@@ -211,8 +187,8 @@ function switchToWs(detail) {
   try { rtc?.close(); } catch (_) {}
   rtcWasReady = false;
   setTransport('ws', detail || D('xport_detail_manual_ws'));
-  // RTC→WS 参考链断裂：noteResync 跳 delta 等关键帧（MSE 重建
-  // 对齐时间轴）。本就 WS 时重复调用不 resync，免无谓重建闪烁。
+  // RTC→WS 参考链断裂：noteResync 跳 delta 等关键帧。
+  // 本就 WS 时重复调用不 resync，免无谓重建闪烁。
   if (wasRtc && state.livePlaying && !state.shotMode) onResync();
   // 此前这里误写未定义的 sendRaw（ReferenceError 被 catch 吞掉），
   // 切 WS 后催帧根本没发出去；且单发一次被吞就永久黑屏。改走
@@ -248,9 +224,6 @@ function renderTransportGate() {
   const known = transportGateKnown();
   if (sel) {
     for (const opt of sel.options) opt.disabled = opt.value !== 'ws' && (wsOnly || !known);
-    // HLS 通道传输策略无意义（固定服务端分片）：整下拉禁用并说明。
-    sel.disabled = usingHlsDecode();
-    sel.title = usingHlsDecode() ? t('xport_detail_hls') : '';
   }
   const effective = wsOnly ? 'ws' : userTransportMode;
   const changed = effective !== transportMode;
@@ -278,7 +251,6 @@ function applyTransportMode() {
     setTransport('ws', D('xport_detail_shot_ws'));
     return;
   }
-  if (usingHlsDecode()) { switchToWs(); return; } // HLS 固定服务端分片，不协商 RTC
   if (transportMode === 'ws' || sharedWs()) {
     switchToWs();
     return;
@@ -340,6 +312,9 @@ function syncLiveControls() {
   const mic = permOk('microphone');
   const live = $('#liveToggle');
   if (live) {
+    // 无 WebCodecs（如 iOS 14）只用看屏：隐藏采集按钮；已在采集
+    // 播放时保持可见便于停止（接管路径已挡无解码浏览器）。
+    live.classList.toggle('d-none', !liveDecodeSupported() && !(state.livePlaying && !state.shotMode && !state.virtualMode));
     live.disabled = (!hasDevice && !state.livePlaying) || state.shotMode || state.virtualMode ||
       (screen === false && !state.livePlaying);
     live.title = state.shotMode || state.virtualMode ? t('live_shot_only_one') :
@@ -435,7 +410,9 @@ function syncVirtualToggle() {
   // 便于停止。权限尚未上报（permOk=null）时不隐藏，避免加载/切设备误藏，
   // 状态帧到达后本函数会按上报结果收紧。
   const permMissing = permOk('virtual_screen') === false;
-  el.classList.toggle('d-none', !currentDeviceId() || !sdkOk || (permMissing && !state.virtualMode));
+  // 无 WebCodecs（如 iOS 14）只用看屏：隐藏虚拟屏按钮，正在虚拟屏时保持可见便于停止。
+  el.classList.toggle('d-none', !currentDeviceId() || !sdkOk || (permMissing && !state.virtualMode) ||
+    (!liveDecodeSupported() && !state.virtualMode));
   el.disabled = !currentDeviceId() || (deviceNoticeKey() !== '' && !state.virtualMode) || state.virtualStarting || state.virtualStopping ||
     (!state.virtualMode && (state.livePlaying || state.shotMode || !virtualSupported()));
   el.title = state.virtualMode ? t('live_virtual_hint') :
@@ -527,7 +504,7 @@ async function startShotMode() {
   state.capture = backend;
   renderCapture();
   setTransport('ws', D('xport_detail_shot_ws'));
-  els.canvas.hidden = true; els.img.hidden = true; els.video.hidden = true; els.placeholder.hidden = false;
+  els.canvas.hidden = true; els.img.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_shot_connecting');
   $('#liveInfo').textContent = t('live_shot_hint');
   updateLiveToggle(false);
@@ -553,7 +530,7 @@ async function stopShotMode() {
   await postStopOp('screen_shot_stop', targetDeviceId);
   if (seq !== captureSeq) return;
   playingDeviceId = '';
-  els.img.hidden = true; els.canvas.hidden = true; els.video.hidden = true; els.placeholder.hidden = false;
+  els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
   $('#liveInfo').textContent = '';
   setVolumeEnabled(false);
@@ -585,13 +562,12 @@ async function startVirtual() {
   resetScreen();
   rtcWasReady = false;
   window.__waitingFirstFrame = true;
-  setTransport((transportMode === 'ws' || sharedWs() || usingHlsDecode()) ? 'ws' : 'idle',
+  setTransport((transportMode === 'ws' || sharedWs()) ? 'ws' : 'idle',
     D((transportMode === 'ws' || sharedWs()) ? 'xport_detail_manual_ws'
       : transportMode === 'p2p' ? 'xport_detail_p2p_wait_answer'
       : transportMode === 'rtc' ? 'xport_detail_rtc_wait_answer' : 'xport_detail_negotiating'));
   els.img.hidden = true;
   els.canvas.hidden = true;
-  els.video.hidden = true;
   els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_virtual_connecting');
   $('#liveInfo').textContent = liveDecodeSupported() ? t('live_virtual_connecting') : t('live_unsupported');
@@ -677,7 +653,6 @@ async function stopVirtual() {
   stopBurst();
   els.canvas.hidden = true;
   els.img.hidden = true;
-  els.video.hidden = true;
   els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
   $('#liveInfo').textContent = '';
@@ -709,15 +684,14 @@ async function startLive() {
   resetScreen();
   rtcWasReady = false;
   window.__waitingFirstFrame = true;
-  setTransport((transportMode === 'ws' || sharedWs() || usingHlsDecode()) ? 'ws' : 'idle',
+  setTransport((transportMode === 'ws' || sharedWs()) ? 'ws' : 'idle',
     D((transportMode === 'ws' || sharedWs()) ? 'xport_detail_manual_ws'
       : transportMode === 'p2p' ? 'xport_detail_p2p_wait_answer'
       : transportMode === 'rtc' ? 'xport_detail_rtc_wait_answer' : 'xport_detail_negotiating'));
   startFpsTimer();
   els.img.hidden = true;
-  els.video.hidden = true;
   // 体验：重开时若之前有画面，先显示上一帧并标“连接中”；否则显示占位“连接中”
-  if (window.__hadFrame && !usingMseDecode() && !usingHlsDecode()) { els.canvas.hidden = false; els.placeholder.hidden = true; }
+  if (window.__hadFrame) { els.canvas.hidden = false; els.placeholder.hidden = true; }
   else { els.canvas.hidden = true; els.placeholder.hidden = false; els.placeholder.textContent = t('live_connecting'); }
   $('#liveInfo').textContent = liveDecodeSupported() ? t('live_connecting') : t('live_unsupported');
   // 先启动采集，拿到设备成功回执后再发 offer；顺序反了会触发设备端 close/start 并发。
@@ -768,7 +742,6 @@ async function stopLive() {
   stopBurst();
   els.canvas.hidden = true;
   els.img.hidden = true;
-  els.video.hidden = true;
   els.placeholder.hidden = false;
   els.placeholder.textContent = t('live_placeholder');
   updateLiveToggle(false);
@@ -1023,7 +996,7 @@ function adoptSharedCapture(mode) {
   state.capture = mode === 'shot' ? (state.capture !== 'none' && state.capture !== 'screen' && state.capture !== 'virtual' ? state.capture : 'a11y') : mode;
   resetScreen();
   window.__waitingFirstFrame = true;
-  els.img.hidden = true; els.canvas.hidden = true; els.video.hidden = true; els.placeholder.hidden = false;
+  els.img.hidden = true; els.canvas.hidden = true; els.placeholder.hidden = false;
   els.placeholder.textContent = t(mode === 'shot' ? 'live_shot_connecting' : mode === 'virtual' ? 'live_virtual_connecting' : 'live_connecting');
   $('#liveInfo').textContent = t(mode === 'shot' ? 'live_shot_hint' : mode === 'virtual' ? 'live_virtual_hint' : 'live_connecting');
   if (mode === 'shot') {
@@ -1055,7 +1028,7 @@ function syncSharedStopped(force = false) {
     sharedAudioOn = false; sharedAudioSource = ''; suppressedAudioGen = 0;
     sharedServerRecording = false; sharedAudioViewers = 0;
     if (isAudioOn()) resetAudioLocal();
-    if (!els.video.hidden || !els.canvas.hidden || !els.img.hidden) teardownSurface(); // 未播放也清残留旧画面
+    if (!els.canvas.hidden || !els.img.hidden) teardownSurface(); // 未播放也清残留旧画面
     return;
   }
   // 本页启动请求在途时 mode 空可能是启动前旧快照，且启动落地会再广播新模式；
@@ -1319,11 +1292,6 @@ rtc = createRtc({
   getIceServers: async () => {
     // caps=ws 或服务端 RTC 关闭：本地直接判 disabled，
     // 不请求 ICE 配置、更不让 rtc.js 回退第三方 STUN 建 PC。
-    if (usingHlsDecode()) {
-      const e = new Error('HLS 通道走服务端分片');
-      e.rtcDisabled = true;
-      throw e;
-    }
     if (sharedWs()) {
       // 多人共享强制 WS：协商在途时第二个浏览器进来也不再建 PC。
       const e = new Error('多人共享走 WS 分发');
@@ -1386,8 +1354,7 @@ rtc = createRtc({
       setTransport('rtc', D('xport_detail_rtc_connecting'));
       diagEvent('[WebRTC] DataChannel 已接管视频');
       // WS→RTC 切换参考链可能有缺口：已有画面时 noteResync 跳
-      // delta 等 RTC 关键帧（MSE 重建对齐）；首开无帧不 resync，
-      // 免刚建的 MSE 播放器无谓重建。催帧走 RTC ctl（sendRaw 路由）。
+      // delta 等 RTC 关键帧；首开无帧不 resync。催帧走 RTC ctl。
       if (!wasReady && state.livePlaying && !state.shotMode && state.liveFrames > 0) {
         onResync();
         burstKeyframes(2000);
@@ -1427,8 +1394,6 @@ window.addEventListener('pagehide', () => beaconCaptureLeave());
 
 ws = createSocket({
   page: 'live',
-  // HLS 通道声明 hls=1：服务端不再向本连接分发 WS 视频帧省带宽。
-  query: () => usingHlsDecode() ? 'hls=1' : '',
   onOpen(c) {
     state.online = true;
     renderStatus();

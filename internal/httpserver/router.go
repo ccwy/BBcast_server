@@ -60,10 +60,6 @@ type Server struct {
 	shareState *shareStateStore
 	shareOnce  sync.Once
 
-	// hlsStore 低版本浏览器 HLS 封装流；按需初始化，见 hls_live.go。
-	hlsStore *hlsStore
-	hlsOnce  sync.Once
-
 	// limiterMu 保护 Login/enrollLim 的懒初始化。
 	limiterMu sync.Mutex
 	enrollLim *LoginLimiter
@@ -475,8 +471,6 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleRTCConfig(w, r, sess)
 	case path == "/api/rtc/health":
 		s.handleRTCHealth(w, r, sess)
-	case strings.HasPrefix(path, "/api/live/hls/"):
-		s.handleLiveHLS(w, r, sess)
 	case path == "/api/server-info":
 		s.handleServerInfo(w, r, sess)
 	case path == "/api/settings":

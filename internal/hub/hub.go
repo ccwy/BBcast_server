@@ -347,10 +347,6 @@ type Browser struct {
 	// 分发按页面过滤：定位页不收状态/视频帧、相机页只收相机帧等，
 	// 避免无关页面解析大帧占前端内存与带宽。空值保持全收（兼容旧连接）。
 	Page string
-	// NoVideo 低版本浏览器走服务端 HLS 封装播放（见 httpserver
-	// hls_live.go），WS 视频帧对它无用：不分发、不补发缓存关键帧，
-	// 免得老设备同时收 WS+HLS 双份视频带宽。看屏 JPEG/音频照常。
-	NoVideo bool
 
 	conn *websocket.Conn
 	send chan outMsg
@@ -557,29 +553,6 @@ type Hub struct {
 	mu       sync.RWMutex
 	devices  map[string]*DeviceConn
 	browsers map[*Browser]struct{}
-
-	// videoTap 视频帧旁路观察者（服务端 HLS 封装用，见 httpserver
-	// hls_live.go）：FanoutBinaryFrame 分发前同步调用，payload 指向
-	// 设备读缓冲、回调返回后即失效，观察者须自行拷贝。回调在设备
-	// screenMu 内执行，只许做拷贝/入队级快活，不得阻塞或回调 hub。
-	tapMu    sync.RWMutex
-	videoTap func(tenant, deviceID string, payload []byte, key bool)
-}
-
-// SetVideoTap 注册视频帧旁路观察者（进程内只注册一次，nil 摘除）。
-func (h *Hub) SetVideoTap(fn func(tenant, deviceID string, payload []byte, key bool)) {
-	h.tapMu.Lock()
-	h.videoTap = fn
-	h.tapMu.Unlock()
-}
-
-func (h *Hub) tapVideo(tenant, deviceID string, payload []byte, key bool) {
-	h.tapMu.RLock()
-	fn := h.videoTap
-	h.tapMu.RUnlock()
-	if fn != nil {
-		fn(tenant, deviceID, payload, key)
-	}
 }
 
 func New() *Hub {
@@ -675,7 +648,7 @@ func (h *Hub) AddBrowserWithScreenReplay(b *Browser, snapshot func() ([]byte, bo
 	if msg != nil {
 		b.SendRaw(msg)
 	}
-	if replay && !b.NoVideo {
+	if replay {
 		if cfg, key, ok := d.screenReplayLocked(time.Now()); ok {
 			b.SendRaw(cfg)
 			b.OfferReplayKeyFrame(key)
@@ -819,8 +792,6 @@ func (h *Hub) FanoutBinaryFrame(tenant, deviceID string, raw []byte) {
 			if key {
 				d.cacheScreenKeyFrameLocked(raw, time.Now())
 			}
-			// HLS 旁路：与分发同锁保序，观察者只拷贝入段、不阻塞。
-			h.tapVideo(tenant, deviceID, f.Payload, key)
 		}
 	}
 
@@ -842,9 +813,6 @@ func (h *Hub) FanoutBinaryFrame(tenant, deviceID string, raw []byte) {
 			// 音频/相机/截屏都是独立小帧，不进入视频重同步状态机。
 			b.TrySendBinary(raw)
 			continue
-		}
-		if b.NoVideo {
-			continue // HLS 浏览器不收 WS 视频帧（见 Browser.NoVideo）
 		}
 		// 重同步通知由 OfferVideo 内部置位、写协程优先发出，这里无需再判断返回值
 		b.OfferVideo(raw, key)

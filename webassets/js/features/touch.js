@@ -1,7 +1,6 @@
 // 画布坐标穿透：短点按走离散 tap、滑动/长按后拖动走 down/move/up 流式触控 / 滚轮 + 点击涟漪
-// 兼容三种渲染：
+// 兼容两种渲染：
 //   - 实时画面：canvas(H.264 WebCodecs) 渲染；
-//   - MSE/HLS 回退：<video> 渲染（canvas 隐藏，坐标必须按 video 换算）；
 //   - 看屏模式：<img> 渲染 JPEG 截屏。
 // 关键修复：
 //   1) 事件统一绑定到 stage 容器（看屏模式下 canvas 是 hidden 的，绑在 canvas 上根本收不到事件 → 穿透失效）；
@@ -34,10 +33,6 @@ export function setupTouch(ctx) {
     const els = ctx.els || {};
     const img = ctx.img || els.img;
     if (img && !img.hidden && img.naturalWidth > 0) return { el: img, iw: img.naturalWidth, ih: img.naturalHeight };
-    const video = ctx.video || els.video;
-    if (video && !video.hidden && video.videoWidth > 0 && video.videoHeight > 0) {
-      return { el: video, iw: video.videoWidth, ih: video.videoHeight };
-    }
     const c = ctx.canvas || els.canvas;
     if (c && !c.hidden) return { el: c, iw: c.width || 1, ih: c.height || 1 };
     // 媒体都隐藏/首帧未到：按 stage 本身换算（舞台比例已按画面比例

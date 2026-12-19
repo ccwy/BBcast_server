@@ -16,18 +16,18 @@
 | 14 | 全屏通知权限、采集强制整个屏幕 |
 | 15 | 敏感通知读取（验证码原文需 ADB 授权） |
 
-浏览器控制台（登录与各功能页）最低 iOS / iPadOS 14、macOS Safari 14（iOS 14.0–14.4 为 Safari 14.0，flex gap 间距、AAC 解码、录音波形解码均已做回退：录音播放自解码 peaks，不依赖 14.5+ 的 `blob.arrayBuffer()`/无前缀 AudioContext，解码失败走原生 `<audio>` 播放）。实时画面按浏览器能力分流解码，顺序为 WebCodecs → MSE → 原生 HLS：有 WebCodecs（需 HTTPS 安全上下文）走原通道；无 WebCodecs 时先 MSE fMP4 回退（浏览器内封装、延迟高于 WebCodecs），MSE 不可用再走服务端 HLS 封装（fMP4 分片内存中转、不转码，延迟约 3~5 秒，画面与 WS 音频不同步，音频仍走 WS）。Safari/iOS 低于 16.4 例外：即使有 MSE（iPad/macOS）也统一走 HLS。非安全上下文无 WebCodecs，按 MSE → HLS 顺序回退（如 iPad/macOS Safari 16.4+ 非安全上下文先 MSE，iPhone 无经典 MSE 则 HLS）：
+浏览器控制台（登录与各功能页）最低 iOS / iPadOS 14、macOS Safari 14（iOS 14.0–14.4 为 Safari 14.0，flex gap 间距、AAC 解码、录音波形解码均已做回退：录音播放自解码 peaks，不依赖 14.5+ 的 `blob.arrayBuffer()`/无前缀 AudioContext，解码失败走原生 `<audio>` 播放）。实时画面采集/虚拟屏用 WebCodecs 解码（需 HTTPS 安全上下文）；无 WebCodecs 的浏览器（如 iOS 14）隐藏采集与虚拟屏按钮，只保留看屏模式（截屏 JPEG，触控/三键/音频照常）：
 
 | 浏览器 | 实时画面最低版本 |
 |---|---|
-| iPhone Safari | 14（14–16.3 走 HLS，16.4+ 安全上下文走 WebCodecs、非安全上下文走 HLS；iPhone 无经典 MSE，ManagedMediaSource 17.1+ 更高，MSE 降不了 iPhone） |
-| iPadOS Safari | 14（14–16.3 走 HLS，16.4+ 安全上下文走 WebCodecs、非安全上下文先 MSE） |
-| macOS Safari | 14（14–16.3 走 HLS，16.4+ 安全上下文走 WebCodecs、非安全上下文先 MSE） |
-| Chrome / Edge | 80 MSE 回退（控制台 JS 语法下限，MSE 本身更早；需 H.264 MSE 支持），94+ 安全上下文走 WebCodecs |
-| Firefox（桌面） | 74 MSE 回退（控制台 JS 语法下限；需 H.264 MSE 支持），130+ 安全上下文走 WebCodecs |
-| Firefox Android | MSE 回退（无 WebCodecs，H.264 MSE 取决于设备 codec） |
+| iPhone Safari | 控制台 14（只看屏）；16.4+ 安全上下文采集/虚拟屏 |
+| iPadOS Safari | 控制台 14（只看屏）；16.4+ 安全上下文采集/虚拟屏 |
+| macOS Safari | 控制台 14（只看屏）；16.4+ 安全上下文采集/虚拟屏 |
+| Chrome / Edge | 控制台 80（只看屏）；94+ 安全上下文采集/虚拟屏 |
+| Firefox（桌面） | 控制台 74（只看屏）；130+ 安全上下文采集/虚拟屏 |
+| Firefox Android | 只看屏（无 WebCodecs） |
 
-iOS 上的其他浏览器均为 WebKit 内核，同样按 iOS 版本分流（低于 16.4 走 HLS）。HLS/MSE 延迟均高于 WebCodecs，仅在低版本/无 WebCodecs 时启用；高于门槛的浏览器全部功能可用，16.4 以下控制台各功能页照常可用，实时画面只能用 HLS（触控/三键/音频照常，音画延迟差约 3~5 秒）；低于 14 页面 JS 可能无法启动。
+iOS 上的其他浏览器均为 WebKit 内核，同样按 iOS 版本分流（低于 16.4 只看屏）；非安全上下文无 WebCodecs，同样只看屏。低于 14 页面 JS 可能无法启动。
 
 ## 功能简介
 

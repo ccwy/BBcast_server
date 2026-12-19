@@ -49,8 +49,6 @@
         <div class="live-stage" id="liveStage">
         <img id="liveImg" hidden alt="实时画面" data-i18n-alt="alt_live_screen">
         <canvas id="liveCanvas" hidden></canvas>
-        <!-- MSE 回退表面：无 WebCodecs 时 fMP4 喂 MediaSource 硬解；muted+playsinline 保自动播放 -->
-        <video id="liveVideo" hidden muted playsinline disableRemotePlayback></video>
         <!-- 全屏时浮在画面底部的安卓三键：不烧进视频帧，避免遮挡设备内容与打乱触控坐标 -->
         <div class="live-fs-dock" id="liveFsDock" data-touch-ignore>
           <div class="live-fs-keys" id="liveFsKeys" role="group" aria-label="android nav" data-i18n-aria="aria_android_nav">
@@ -72,7 +70,7 @@
       </div>
     </div>
     <div class="d-flex align-items-center gap-2 flex-wrap justify-content-center live-ctrl-row">
-      <button id="liveToggle" class="btn btn-sm btn-primary" data-i18n="live_start">开启实时画面</button>
+      <button id="liveToggle" class="btn btn-sm btn-primary d-none" data-i18n="live_start">开启实时画面</button>
       <button id="liveShotToggle" class="btn btn-sm btn-outline-success d-none" data-i18n="live_shot_start" title="无障碍/ADB 截屏看屏（低版本需开启 USB 调试）" data-i18n-title="live_shot_btn_title">看屏模式</button>
       <button id="liveVirtualToggle" class="btn btn-sm btn-outline-info d-none" data-i18n="live_virtual_start" title="创建独立虚拟屏，需 Android 10+ 与 ADB 调试授权" data-i18n-title="live_virtual_btn_title">开启虚拟屏</button>
       <button id="liveFullscreen" class="btn btn-sm btn-outline-secondary" title="全屏" data-i18n-title="live_fullscreen" data-i18n="live_fullscreen_btn">⛶ 全屏</button>

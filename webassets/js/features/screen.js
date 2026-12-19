@@ -1,30 +1,13 @@
-// 截屏帧解析、H.264 解码（按浏览器版本分流：Safari/iOS >=16.4 WebCodecs、
-// <16.4 服务端 HLS、非 Safari 无 WebCodecs 时 MSE 回退，见 hls.js）、关键帧请求、画面表面切换
+// 截屏帧解析、H.264 WebCodecs 解码（无 WebCodecs 的浏览器如 iOS 14
+// 不解码采集/虚拟屏，实时画面页只保留看屏模式）、关键帧请求、画面表面切换
 import { $ } from '../core/dom.js';
 import { t } from '../core/i18n.js';
-import { createMsePlayer, mseSupported } from './mse.js';
-import { createHlsPlayer, detectLiveChannel, nativeHlsSupported } from './hls.js';
 
 let ctx = null;
 let paint = null;
 const hasWebCodecs = ('VideoDecoder' in window);
-let mse = null;
-let hls = null;
-// 解码通道按浏览器版本分流（hls.js detectLiveChannel）：
-// Safari/iOS >=16.4 WebCodecs 原通道，<16.4 只能 HLS，
-// 非 Safari 无 WebCodecs 时 MSE 回退。
-const initialChannel = detectLiveChannel(hasWebCodecs, mseSupported());
-let liveChannel = initialChannel;
+let decodeFailed = false; // codec 不支持/解码连败终态：明确报不支持，不静默兜底
 let channelFailures = 0;
-// 本轮采集已试通道集合：降级只去没试过的通道，mse↔hls 不无限
-// 乒乓；任一通道成功出帧后重置已试集（只留当前），此后才允许
-// 再次降级。全部试完落 none 终态，停止/重开经 resetScreen 回
-// 初始通道重新判定，不永久挡住重开。
-let triedChannels = new Set(initialChannel === 'none' ? [] : [initialChannel]);
-let mseDowngradeTimer = null;
-function clearMseDowngradeTimer() {
-  if (mseDowngradeTimer) { clearTimeout(mseDowngradeTimer); mseDowngradeTimer = null; }
-}
 function setLiveInfo(key) {
   const el = $('#liveInfo');
   if (el) el.textContent = t(key);
@@ -32,62 +15,24 @@ function setLiveInfo(key) {
 function hideSurfaces(placeholderKey) {
   if (!ctx) return;
   ctx.canvas.hidden = true; ctx.img.hidden = true;
-  if (ctx.video) ctx.video.hidden = true;
   ctx.placeholder.hidden = false;
   if (placeholderKey) ctx.placeholder.textContent = t(placeholderKey);
 }
-function noteChannelSuccess() {
-  channelFailures = 0;
-  if (triedChannels.size > 1) triedChannels = new Set([liveChannel]);
-}
-// 通道降级：当前通道连续失败（codec 不支持/解码连败/HLS 反复错误）
-// 按 webcodecs→mse→hls、mse→hls、hls→mse 降到未试通道重建；
-// 无未试可用通道落 none：teardown 全部解码器并隐藏表面，明确
-// 报不支持，不留旧画面/连接中假象。
-function downgradeChannel() {
-  if (liveChannel === 'none') return false;
-  clearMseDowngradeTimer();
-  const order = liveChannel === 'webcodecs' ? ['mse', 'hls']
-    : liveChannel === 'mse' ? ['hls']
-    : liveChannel === 'hls' ? ['mse'] : [];
-  for (const next of order) {
-    if (triedChannels.has(next)) continue;
-    if (next === 'mse' && !mseSupported()) continue;
-    if (next === 'hls' && !nativeHlsSupported()) continue;
-    const prev = liveChannel;
-    liveChannel = next;
-    triedChannels.add(next);
-    channelFailures = 0;
-    vConfigured = false; vCodec = null; vNeedKey = true;
-    try { vdec && vdec.reset(); } catch (_) {}
-    if (mse) mse.reset();
-    if (hls) hls.reset();
-    hideSurfaces();
-    if (ctx && ctx.onChannelChange) ctx.onChannelChange(prev, next);
-    setLiveInfo('live_resync');
-    requestKeyframe();
-    return true;
-  }
-  const prev = liveChannel;
-  liveChannel = 'none';
+function failDecode() {
+  if (decodeFailed) return;
+  decodeFailed = true;
   channelFailures = 0;
   vConfigured = false; vCodec = null; vNeedKey = true;
   try { vdec && vdec.reset(); } catch (_) {}
-  if (mse) mse.reset();
-  if (hls) hls.reset();
   stopBurst();
   hideSurfaces('live_unsupported');
-  if (ctx && ctx.onChannelChange) ctx.onChannelChange(prev, 'none');
   setLiveInfo('live_unsupported');
-  return false;
 }
 function noteChannelFailure() {
-  if (liveChannel === 'none') return;
-  if (++channelFailures >= 3) downgradeChannel();
+  if (decodeFailed) return;
+  if (++channelFailures >= 3) failDecode();
 }
-export function liveDecodeSupported() { return liveChannel !== 'none'; }
-export function usingMseDecode() { return liveChannel === 'mse'; }
-export function usingHlsDecode() { return liveChannel === 'hls'; }
+export function liveDecodeSupported() { return hasWebCodecs && !decodeFailed; }
 let vdec = null, vConfigured = false, vTs = 0, lastKFReq = 0, vDecoded = 0, vErrors = 0, vCodec = null, vNeedKey = true;
 let lastConfigCodec = null; // 最近 config 的 codec，isConfigSupported 迟到结果据此判是否仍当前
 let burstTimer = null;
@@ -184,88 +129,18 @@ function bindStageFit() {
 export function initScreen(c) {
   ctx = c;
   paint = ctx.canvas.getContext('2d');
-  if (ctx.video && !mse) {
-    mse = createMsePlayer({
-      video: ctx.video,
-      getFps: () => ctx.state.liveFps,
-      requestKeyframe: () => requestKeyframe(),
-      onFirstFrame: (w, h) => {
-        if (liveChannel !== 'mse') return;
-        noteChannelSuccess(); // 成功出帧清失败计数并重置已试集
-        clearMseDowngradeTimer();
-        if (w && h) setStageRatio(w, h);
-        ctx.state.liveShown++;
-        window.__hadFrame = true;
-        if (window.__waitingFirstFrame) {
-          window.__waitingFirstFrame = false;
-          const li = document.getElementById('liveInfo');
-          if (li) li.textContent = '';
-        }
-        showMseSurface();
-      },
-      onFrame: (decoded, errors) => {
-        // mse.js 只在首帧已出且真播放时回调，计已显示不假报
-        ctx.state.liveShown++; // fps 按已显示帧差分，MSE 不增会恒显 0
-        channelFailures = 0;
-        if (ctx.state.liveFrames % 20 === 0) $('#liveInfo').textContent = t('live_frames_dec', ctx.state.liveFrames, decoded, errors);
-      },
-      onError: () => { if (liveChannel === 'mse') setLiveInfo('live_resync'); },
-      onRepeatedError: () => { if (liveChannel === 'mse') downgradeChannel(); },
-      onUnsupported: () => { if (liveChannel === 'mse') downgradeChannel(); },
-    });
-  }
-  if (ctx.video && !hls) {
-    // HLS 播放器轮询观看状态启停（ctx.hlsActive/hlsDeviceId 由
-    // live.js 提供）；帧不经 WS 解码，首帧/帧数由 <video> 回报。
-    hls = createHlsPlayer({
-      video: ctx.video,
-      isActive: () => liveChannel === 'hls' && !!(ctx.hlsActive && ctx.hlsActive()),
-      getDeviceId: () => (ctx.hlsDeviceId ? ctx.hlsDeviceId() : ''),
-      getViewerId: () => (ctx.hlsViewerId ? ctx.hlsViewerId() : ''),
-      onFirstFrame: (w, h) => {
-        if (liveChannel !== 'hls') return;
-        noteChannelSuccess(); // 成功出帧清失败计数并重置已试集
-        if (w && h) setStageRatio(w, h);
-        ctx.state.liveShown++;
-        window.__hadFrame = true;
-        if (window.__waitingFirstFrame) {
-          window.__waitingFirstFrame = false;
-          const li = document.getElementById('liveInfo');
-          if (li) li.textContent = '';
-        }
-        showMseSurface();
-      },
-      onFrames: delta => {
-        channelFailures = 0; // 真解出帧清连续失败（瞬断恢复不背账）
-        ctx.state.liveFrames += delta;
-        ctx.state.liveShown += delta;
-        if (ctx.state.liveFrames % 20 < delta) $('#liveInfo').textContent = t('live_frames', ctx.state.liveFrames);
-      },
-      onError: () => { if (liveChannel === 'hls') { setLiveInfo('live_resync'); noteChannelFailure(); } },
-      onPlayRejected: () => { $('#liveInfo').textContent = t('live_unsupported'); },
-    });
-  }
   bindStageFit();
   scheduleStageFit();
 }
 
 export function resetScreen() {
-  // 会话边界（停/重开/接管/切设备，live.js 各路径均经此）：
-  // 通道判定回初始通道、已试集与失败计数清零，落 none 后停止
-  // 再重开不被永久挡；MSE 降级定时器清掉，停止后不迟到触发。
-  clearMseDowngradeTimer();
-  const prev = liveChannel;
-  liveChannel = initialChannel;
-  triedChannels = new Set(initialChannel === 'none' ? [] : [initialChannel]);
+  // 会话边界（停/重开/接管/切设备）：解码终态与失败计数清零，
+  // codec 不支持后停止再重开重新判定，不永久挡住。
+  decodeFailed = false;
   channelFailures = 0;
   lastConfigCodec = null;
   vConfigured = false; vDecoded = 0; vErrors = 0; vCodec = null; vNeedKey = true;
   try { vdec && vdec.reset(); } catch (_) {}
-  if (mse) mse.reset();
-  if (hls) hls.reset();
-  // 通道变了要同步 WS hls=1 声明（live.js onChannelChange 重连），
-  // 否则降到 HLS 后重开回 WebCodecs/MSE，旧连接仍声明 hls 不发帧。
-  if (prev !== liveChannel && ctx && ctx.onChannelChange) ctx.onChannelChange(prev, liveChannel, 'reset');
 }
 
 function initDecoder() {
@@ -279,7 +154,7 @@ function initDecoder() {
           ctx.canvas.height = frame.displayHeight;
         }
         paint.drawImage(frame, 0, 0);
-        if (liveChannel === 'webcodecs') noteChannelSuccess(); // 成功出帧清失败/重置已试集
+        channelFailures = 0; // 成功出帧清失败计数
         vDecoded++;
         ctx.state.liveShown++;
         window.__hadFrame = true;
@@ -291,7 +166,7 @@ function initDecoder() {
         showSurface();
       } finally { frame.close(); }
     },
-    error: () => { vErrors++; vConfigured = false; vNeedKey = true; requestKeyframe(); try { vdec.reset(); } catch (_) {} if (liveChannel === 'webcodecs') noteChannelFailure(); },
+    error: () => { vErrors++; vConfigured = false; vNeedKey = true; requestKeyframe(); try { vdec.reset(); } catch (_) {} noteChannelFailure(); },
   });
 }
 
@@ -310,7 +185,7 @@ export function requestKeyframe() {
 // 设备画面产帧恢复。最长持续 2 分钟，设备真死时不无限发。
 export function burstKeyframes(durationMs) {
   stopBurst();
-  if (liveChannel === 'none') return; // 终态不催帧，停/重开重置通道后再催
+  if (!liveDecodeSupported()) return; // 无解码能力/终态不催帧
   const start = Date.now();
   const end = start + (durationMs || 2000);
   const framesAtStart = ctx.state.liveFrames;
@@ -323,9 +198,6 @@ export function burstKeyframes(durationMs) {
       try { ctx.sendRaw('keyframe'); } catch (_) {}
       return;
     }
-    // HLS 首帧延迟 3~5 秒是固有延迟：首轮后不再持续催 IDR，
-    // 免设备频繁关键帧损码率/分片质量（服务端 playlist 轮询会催）。
-    if (liveChannel === 'hls') { stopBurst(); return; }
     if (ctx.state.liveFrames !== framesAtStart) { stopBurst(); return; }
     if (tick % 3 === 0) { try { ctx.sendRaw('keyframe'); } catch (_) {} }
   }, 300);
@@ -338,14 +210,6 @@ export function stopBurst() {
 export function showSurface() {
   ctx.canvas.hidden = false;
   ctx.img.hidden = true;
-  if (ctx.video) ctx.video.hidden = true;
-  ctx.placeholder.hidden = true;
-}
-
-function showMseSurface() {
-  if (ctx.video) ctx.video.hidden = false;
-  ctx.canvas.hidden = true;
-  ctx.img.hidden = true;
   ctx.placeholder.hidden = true;
 }
 
@@ -355,26 +219,7 @@ export function onConfig(cfg) {
   // 编码配置里带真实输出宽高：虚拟屏/不同分辨率设备在首帧解码前就能把舞台比例摆正，
   // 避免先按上一块屏幕的比例显示、首帧到达后再跳一下。
   if (cfg.width && cfg.height) setStageRatio(cfg.width, cfg.height);
-  if (liveChannel === 'hls') return; // HLS 由服务端封装，config 不参与解码
-  if (liveChannel === 'none') { setLiveInfo('live_unsupported'); return; }
-  if (liveChannel === 'mse') {
-    // MSE 回退：用 config 的 SPS/PPS 建 fMP4 init；codec 真不支持
-    // 立即降级，退避/SPS 缺失等下一关键帧，5 秒仍建不起来降级，
-    // 不假装连接中。定时器单例防每帧 config 重复排；停止/重开/
-    // 降级/首帧成功均清（resetScreen/downgrade/onFirstFrame），
-    // 触发时再查 livePlaying 与通道，停止后迟到不触发。
-    if (!mseSupported(cfg.codec)) { downgradeChannel(); return; }
-    const r = mse ? mse.setConfig(cfg) : false;
-    if (r === 'unsupported') { downgradeChannel(); return; }
-    if (r === true) { clearMseDowngradeTimer(); return; }
-    if (!mseDowngradeTimer) {
-      mseDowngradeTimer = setTimeout(() => {
-        mseDowngradeTimer = null;
-        if (liveChannel === 'mse' && ctx && ctx.state.livePlaying && mse && !mse.active) downgradeChannel();
-      }, 5000);
-    }
-    return;
-  }
+  if (!liveDecodeSupported()) { setLiveInfo('live_unsupported'); return; }
   lastConfigCodec = cfg.codec;
   // 已用同一编码配置过就跳过（设备每个关键帧都会带 config，避免重复 configure 反复重置解码器）
   if (vConfigured && cfg.codec === vCodec) return;
@@ -391,10 +236,9 @@ export function onConfig(cfg) {
   if (window.VideoDecoder && VideoDecoder.isConfigSupported) {
     const codecAtCheck = cfg.codec;
     VideoDecoder.isConfigSupported({ codec: codecAtCheck, optimizeForLatency: true }).then(r => {
-      // 迟到结果只认仍当前 codec 且仍在播放：已停/已切 codec/
-      // 已降级时旧结果不误降级新会话。
-      if (!r.supported && liveChannel === 'webcodecs' &&
-          ctx && ctx.state.livePlaying && lastConfigCodec === codecAtCheck) downgradeChannel();
+      // 迟到结果只认仍当前 codec 且仍在播放：已停/已切 codec 时
+      // 旧结果不误判新会话；codec 真不支持明确报不支持。
+      if (!r.supported && ctx && ctx.state.livePlaying && lastConfigCodec === codecAtCheck) failDecode();
     }).catch(() => {});
   }
 }
@@ -411,8 +255,7 @@ function noteFrame(source, bytes) {
 
 // 直接把 H.264 Annex-B 字节送进 WebCodecs 解码（二进制路径省去 base64 解码）
 function decodeH264(bytes, key) {
-  if (liveChannel === 'hls' || liveChannel === 'none') return; // HLS 走服务端分片；none 终态不喂解码器/不催帧
-  if (liveChannel === 'mse') { if (mse) mse.feed(bytes, key); return; }
+  if (!liveDecodeSupported()) return; // 无解码能力/终态不喂解码器/不催帧
   if (!vConfigured || !vdec) { requestKeyframe(); return; }
   // 重同步中：上游丢过帧，delta 引用已断裂 → 跳过，等关键帧再恢复
   if (!key && vNeedKey) { requestKeyframe(); return; }
@@ -434,13 +277,11 @@ function decodeH264(bytes, key) {
 }
 
 // 参考链断裂 → 重同步：服务端缓冲满丢帧、RTC↔WS 传输切换
-// （live.js 切换处调用）共用。跳过 delta 等关键帧；MSE 整路
-// 重建对齐时间轴（见 mse.js noteResync），不留 decodeTime 空洞。
+// （live.js 切换处调用）共用。跳过 delta 等关键帧。
 export function onResync() {
   if (ctx && ctx.state && !ctx.state.livePlaying) return;
-  if (liveChannel === 'hls' || liveChannel === 'none') return; // HLS 参考链在服务端分片内；none 终态
+  if (!liveDecodeSupported()) return;
   vNeedKey = true;
-  if (liveChannel === 'mse' && mse) mse.noteResync();
   requestKeyframe();
   setLiveInfo('live_resync');
 }
@@ -469,7 +310,6 @@ function showJpegBytes(bytes) {
     ctx.img.src = url;
     ctx.img.hidden = false;
     ctx.canvas.hidden = true;
-    if (ctx.video) ctx.video.hidden = true;
     ctx.placeholder.hidden = true;
   } else if (paint) {
     const im = new Image();

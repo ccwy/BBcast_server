@@ -1352,7 +1352,6 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 	dropCertAck(req.ID)
 	s.captureDropDevice(req.ID)
 	s.shareDropDevice(req.ID)
-	s.hlsDropDevice(req.ID)
 	s.dropStateWatch(req.ID)
 	leaseTasks := mediaLeases.DropDevice(req.ID)
 	chunks := dropMediaChunksForDevice(req.ID)
