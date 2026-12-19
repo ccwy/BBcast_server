@@ -56,6 +56,9 @@ function taskText(task) {
     case 'autostart_pending':
       body = t('tasks_autostart_pending', t(task.desired ? 'tasks_on' : 'tasks_off'));
       break;
+    case 'calc_start_pending':
+      body = t('tasks_calc_start_pending', t(task.desired ? 'tasks_on' : 'tasks_off'));
+      break;
     case 'watchdogs_pending':
       body = t('tasks_watchdogs_pending');
       break;

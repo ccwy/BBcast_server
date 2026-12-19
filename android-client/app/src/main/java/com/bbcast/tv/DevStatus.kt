@@ -63,6 +63,7 @@ object DevStatus {
         put(o, "serverAddr", ServerConfig.baseUrl(ctx))
         put(o, "addrInput", ServerConfig.addrInputVisible(ctx))
         put(o, "certPick", ServerConfig.certPickVisible(ctx))
+        put(o, "calcStart", ServerConfig.calcStart(ctx))
         collect("电池") { battery(ctx, o) }
         put(o, "uptime", uptime()); put(o, "uptimeSec", SystemClock.elapsedRealtime() / 1000)
         collect("网络") { net(ctx, o) }

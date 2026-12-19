@@ -45,8 +45,16 @@ type Device struct {
 	// AutoStartDesired/Pending 开机自启期望值（数据库为真值）：网页设置落库，
 	// 在线立即推、离线握手 cfg 下发；设备上报匹配后清 Pending 并同步 Desired，
 	// 设备本地改动经 state 上报回写数据库，不会被旧期望顶掉。
-	AutoStartDesired bool   `json:"autoStartDesired"`
-	AutoStartPending bool   `json:"autoStartPending"`
+	AutoStartDesired bool `json:"autoStartDesired"`
+	AutoStartPending bool `json:"autoStartPending"`
+	// CalcStart 计算器启动开关：客户端启动默认进计算器页（开）还是主页（关）。
+	// 默认开启：数据库 calc_start/calc_start_desired 为 NULL（空，不回填存量）
+	// 即开启，内存里用 -1 表示空；只有明确关闭（0）才进主页。
+	// CalcStart=设备上报实际值（-1 未上报），CalcStartDesired=网页期望值
+	// （-1 未设置=默认开，握手不下发、客户端本地默认开），Pending=已改待确认。
+	CalcStart        int    `json:"calcStart"`
+	CalcStartDesired int    `json:"calcStartDesired"`
+	CalcStartPending bool   `json:"calcStartPending"`
 	ServerAddr       string `json:"serverAddr"`
 	AddrInputShow    bool   `json:"addrInputShow"`
 	AddrInputSet     bool   `json:"addrInputSet"`

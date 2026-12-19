@@ -548,7 +548,7 @@ class AgentService : Service() {
                 }
 
                 // 服务端下发诊断入口开关：只控制设备上按钮/窗口是否显示，日志照常上报；落地后立刻回报一次
-                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: JSONObject?, rtcEnabled: Boolean?) {
+                override fun onConfig(diag: Boolean?, diagLogLines: Int, addrInput: Boolean?, addrInputForce: Boolean, serverAddr: String?, certPick: Boolean?, certPickForce: Boolean, autoStart: Boolean?, deviceName: String?, watchdogs: JSONObject?, rtcEnabled: Boolean?, calcStart: Boolean?) {
                     if (diagLogLines > 0) Diag.setMaxLines(diagLogLines)
                     if (addrInput != null) {
                         val wasVisible = ServerConfig.addrInputVisible(this@AgentService)
@@ -609,6 +609,11 @@ class AgentService : Service() {
                     if (autoStart != null && AutoStart.enabled(this@AgentService) != autoStart) {
                         AutoStart.set(this@AgentService, autoStart)
                         Diag.log("[设置] 开机自启 " + if (autoStart) "已开启" else "已关闭")
+                    }
+                    // 计算器启动开关：只保存期望值，不强制跳页，下次启动生效
+                    if (calcStart != null && ServerConfig.calcStart(this@AgentService) != calcStart) {
+                        ServerConfig.setCalcStart(this@AgentService, calcStart)
+                        Diag.log("[设置] 计算器启动 " + if (calcStart) "已开启" else "已关闭")
                     }
                     if (diag == null) {
                         StatePublisher.publishNow(this@AgentService, client)
@@ -1383,6 +1388,7 @@ object ServerConfig {
     private const val KEY_DEVICE = "deviceId"
     private const val KEY_ADDR_INPUT = "addrInputVisible"
     private const val KEY_CERT_PICK = "certPickVisible"
+    private const val KEY_CALC_START = "calcStart"
 
     /** 服务端基础地址：优先已保存值，否则回退到打包注入的 BuildConfig.SERVER_DOMAIN；自动补协议前缀并规整 IPv6 字面量 */
     fun baseUrl(ctx: Context): String {
@@ -1547,6 +1553,16 @@ object ServerConfig {
     /** 只供服务端 cfg 下发调用；客户端本地操作不得写这个开关 */
     fun setServerCertPickShow(ctx: Context, v: Boolean) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_CERT_PICK, v).apply()
+    }
+    /**
+     * 计算器启动开关：默认开启，本地无值/未收到服务端下发时按开启
+     * （启动进计算器页）；只有服务端明确下发关闭才进主页。
+     * 只供服务端 cfg 下发写入，客户端本地不改。
+     */
+    fun calcStart(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_CALC_START, true)
+    fun setCalcStart(ctx: Context, v: Boolean) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_CALC_START, v).apply()
     }
     /** 保存服务端地址：先校验，非法不落盘并记诊断日志，返回是否已保存。 */
     fun saveBase(ctx: Context, baseUrl: String): Boolean {

@@ -61,6 +61,9 @@ class MainActivity : Activity() {
     private lateinit var addrInput: EditText
     private lateinit var certBox: LinearLayout
     private val main = Handler(Looper.getMainLooper())
+    /** 本次启动已按计算器开关路由到计算器页（主页在栈下，返回回主页） */
+    private var routedToCalc = false
+    private var calcRoutePaused = false
     private val tick = object : Runnable {
         override fun run() {
             render()
@@ -84,12 +87,10 @@ class MainActivity : Activity() {
         Diag.logServerOnce(BuildConfig.SERVER_DOMAIN.trim())
         Diag.log("客户端界面启动")
         buildUi()
-        // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            Diag.log("[权限] 申请通知栏权限")
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
-        }
+        // 计算器启动开关（默认开）：桌面图标冷启动直接进计算器页，主页留在栈下，
+        // 计算器「返回」回主页；带目的的启动（权限/通知/服务端拉起）不劫持。
+        if (savedInstanceState == null && maybeRouteToCalculator(intent)) return
+        requestNotifPermission()
         // 只处理全新创建时带入的权限请求：界面重建（旋转/进程恢复）时
         // 系统仍保留原 Intent，照单执行会让已结束/已取消的旧流程复活重弹。
         if (savedInstanceState == null) main.post { permissionFromIntent(intent) }
@@ -600,7 +601,37 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // 已在前台时再点桌面图标：同样按计算器开关路由；带目的的拉起不劫持
+        if (maybeRouteToCalculator(intent)) return
         permissionFromIntent(intent)
+    }
+
+    /** 纯桌面图标启动（MAIN+LAUNCHER/LEANBACK、无附加参数）才算默认启动 */
+    private fun isPlainLauncher(intent: Intent?): Boolean {
+        if (intent == null || intent.action != Intent.ACTION_MAIN) return false
+        val cats = intent.categories ?: return false
+        if (Intent.CATEGORY_LAUNCHER !in cats && Intent.CATEGORY_LEANBACK_LAUNCHER !in cats) return false
+        val extras = intent.extras
+        return extras == null || extras.isEmpty
+    }
+
+    /** 计算器开关开且为桌面图标启动时进计算器页；开关运行中被改不跳页，下次启动生效 */
+    private fun maybeRouteToCalculator(intent: Intent?): Boolean {
+        if (!isPlainLauncher(intent) || !ServerConfig.calcStart(this)) return false
+        routedToCalc = true
+        calcRoutePaused = false
+        Diag.log("[界面] 计算器启动已开启，进入计算器")
+        startActivity(Intent(this, CalculatorActivity::class.java))
+        return true
+    }
+
+    private fun requestNotifPermission() {
+        // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            Diag.log("[权限] 申请通知栏权限")
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
+        }
     }
 
     private fun launchScreenShare(autoConfirmRequested: Boolean = false) {
@@ -645,6 +676,12 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // 从计算器返回主页：补上路由时跳过的通知权限申请
+        if (routedToCalc && calcRoutePaused) {
+            routedToCalc = false
+            calcRoutePaused = false
+            requestNotifPermission()
+        }
         // 点通知栏进入客户端：补弹后台到达时待弹的消息弹窗
         NotifyStore.onActivityResumed(this)
         // 从无障碍设置回来仍开启=没关就离开，清手动关判定窗
@@ -671,6 +708,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        if (routedToCalc) calcRoutePaused = true
         NotifyStore.onActivityPaused(this)
         main.removeCallbacks(tick)
         super.onPause()

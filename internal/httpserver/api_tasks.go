@@ -46,7 +46,7 @@ func taskSource(kind string) string {
 		return "notify"
 	case "push":
 		return "install"
-	case "name_pending", "autostart_pending", "watchdogs_pending", "diag_entry":
+	case "name_pending", "autostart_pending", "watchdogs_pending", "diag_entry", "calc_start_pending":
 		return "devices"
 	case "addr_input", "server_addr":
 		return "serveraddr"
@@ -166,6 +166,9 @@ func (s *Server) collectTasks(sess *auth.Session) []pendingTask {
 		}
 		if d.WatchdogsPending {
 			add(pendingTask{Kind: "watchdogs_pending", DeviceID: d.ID, Time: d.PendingTime("watchdogs_pending")})
+		}
+		if d.CalcStartPending {
+			add(pendingTask{Kind: "calc_start_pending", DeviceID: d.ID, Desired: boolPtr(d.CalcStartDesired == 1), Time: d.PendingTime("calc_start_pending")})
 		}
 
 		// 显隐/地址期望未生效：只认管理员写入的 Pending（上报确认后清）。
@@ -333,7 +336,7 @@ func (s *Server) cancelTask(sess *auth.Session, t pendingTask) (bool, error) {
 	case "cert_stale":
 		return false, nil // 已更换生效不可撤回
 	case "name_pending", "autostart_pending", "watchdogs_pending",
-		"diag_entry", "addr_input", "cert_pick", "server_addr":
+		"diag_entry", "addr_input", "cert_pick", "server_addr", "calc_start_pending":
 		d, ok := s.St.DeviceByID(t.DeviceID)
 		if !ok || d.TenantID != sess.TenantID || d.Revoked {
 			return false, nil
@@ -349,6 +352,13 @@ func (s *Server) cancelTask(sess *auth.Session, t pendingTask) (bool, error) {
 			case "autostart_pending":
 				if d.AutoStartPending {
 					d.AutoStartPending = false
+					applied = true
+				}
+			case "calc_start_pending":
+				if d.CalcStartPending {
+					// 取消待下发期望：期望恢复空=默认开启，握手不再下发，
+					// 客户端保持当前状态，前端按上报实际值回显
+					d.CalcStartDesired, d.CalcStartPending = -1, false
 					applied = true
 				}
 			case "watchdogs_pending":

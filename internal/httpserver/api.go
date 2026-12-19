@@ -298,6 +298,10 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		// 这样离线单台/全局设置后开关立即反映目标状态。
 		AutoStart        *bool `json:"autoStart"`
 		AutoStartPending bool  `json:"autoStartPending"`
+		// CalcStart 计算器启动开关：默认开启，期望/上报为空（NULL）显示开启；
+		// 有待下发期望时显示期望值，离线设置后开关立即反映目标状态。
+		CalcStart        bool `json:"calcStart"`
+		CalcStartPending bool `json:"calcStartPending"`
 		// Watchdogs 客户端看门狗开关期望值（稀疏子集，缺键=未设置，前端按默认开显示）；Pending=已改待设备确认
 		Watchdogs        map[string]bool `json:"watchdogs"`
 		WatchdogsPending bool            `json:"watchdogsPending"`
@@ -311,9 +315,12 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request, sess *aut
 		if d.Revoked {
 			continue
 		}
-		it := item{Watchdogs: store.ParseWatchdogs(d.Watchdogs), WatchdogsPending: d.WatchdogsPending, ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, AppVer: d.AppVer, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff, NamePending: d.NamePending}
+		it := item{CalcStart: d.CalcStart != 0, CalcStartPending: d.CalcStartPending, Watchdogs: store.ParseWatchdogs(d.Watchdogs), WatchdogsPending: d.WatchdogsPending, ID: d.ID, Name: d.Name, Brand: d.Brand, Model: d.Model, System: d.System, Arch: d.Arch, SDK: d.SDK, AppVer: d.AppVer, LastSeen: d.LastSeen, Diag: d.DiagSet && !d.DiagOff, NamePending: d.NamePending}
 		if d.NamePending && d.NameDesired != "" {
 			it.Name = d.NameDesired
+		}
+		if d.CalcStartPending && d.CalcStartDesired >= 0 {
+			it.CalcStart = d.CalcStartDesired == 1
 		}
 		if d.AutoStartPending {
 			on := d.AutoStartDesired
@@ -973,7 +980,7 @@ func (s *Server) handleDeviceDiag(w http.ResponseWriter, r *http.Request, sess *
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "diag": req.On, "sent": sent})
 }
 
-// handleDeviceGlobal 控制诊断入口显隐 / 开机自启：不带 id 为全局全部设备，带 id 只控制该台。
+// handleDeviceGlobal 控制诊断入口显隐 / 开机自启 / 计算器启动：不带 id 为全局全部设备，带 id 只控制该台。
 // 逐台落库+审计，在线立即推 cfg，离线握手 cfg 同步（autostart 期望值上报匹配后清除）。
 func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
@@ -986,7 +993,7 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 		ID   string `json:"id"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req) != nil || req.On == nil ||
-		(req.Kind != "diag" && req.Kind != "autostart") {
+		(req.Kind != "diag" && req.Kind != "autostart" && req.Kind != "calc") {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
@@ -1015,11 +1022,19 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 			if dv.Revoked {
 				return
 			}
-			if req.Kind == "diag" {
+			switch req.Kind {
+			case "diag":
 				dv.DiagSet = true
 				dv.DiagOff = !*req.On
 				dv.DiagPending = true
-			} else {
+			case "calc":
+				// 计算器启动：明确设置才落期望值（默认空=开启）
+				dv.CalcStartDesired = 0
+				if *req.On {
+					dv.CalcStartDesired = 1
+				}
+				dv.CalcStartPending = true
+			default:
 				dv.AutoStartDesired = *req.On
 				dv.AutoStartPending = true
 			}
@@ -1044,12 +1059,12 @@ func (s *Server) handleDeviceGlobal(w http.ResponseWriter, r *http.Request, sess
 	}
 	log.Printf("[设备] %s%s%s：共 %d 台，在线已下发 %d 台，离线下次连接生效 %d 台，失败 %d 台",
 		map[bool]string{true: "全局", false: "单台"}[req.ID == ""],
-		map[string]string{"diag": "诊断入口", "autostart": "开机自启"}[req.Kind],
+		map[string]string{"diag": "诊断入口", "autostart": "开机自启", "calc": "计算器启动"}[req.Kind],
 		map[bool]string{true: "开启", false: "关闭"}[*req.On], total, sent, offline, failed)
 	if failed > 0 {
 		// 单台显式目标并发吊销（无落库错误）按设备不存在报 404；
 		// 其余落库失败报 500。计数一并返回，部分成功不假装全成功。
-		status, reason := http.StatusInternalServerError, map[string]string{"diag": "诊断入口开关保存失败", "autostart": "开机自启开关保存失败"}[req.Kind]
+		status, reason := http.StatusInternalServerError, map[string]string{"diag": "诊断入口开关保存失败", "autostart": "开机自启开关保存失败", "calc": "计算器开关保存失败"}[req.Kind]
 		if singleGone {
 			status, reason = http.StatusNotFound, "unknown device"
 		}
@@ -1962,7 +1977,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		PubKeyB64: req.PubKey, CreatedAt: now, LastSeen: now,
 		// 新设备默认隐藏设备上的诊断入口（客户端首次安装也是隐藏）；诊断/开机自启以数据库为真值，握手下发。
 		// 开机自启必须 -1（未知）：零值 0 是「已确认关闭」，握手会下发 false 把客户端默认开关掉。
-		DiagOff: true, AutoStart: -1, AutoStartDesired: true,
+		DiagOff: true, AutoStart: -1, AutoStartDesired: true, CalcStart: -1, CalcStartDesired: -1,
 	}
 	if len(req.Watchdogs) > 0 {
 		dev.Watchdogs = store.EncodeWatchdogs(req.Watchdogs)

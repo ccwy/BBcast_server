@@ -85,6 +85,25 @@ func TestGlobalControls_TenantIsolation(t *testing.T) {
 			t.Fatalf("单台 %s 应 404，实际 %d", id, w.Code)
 		}
 	}
+	// 计算器启动全局关闭 + 单台开启：期望值落库、离线待确认，跨租户/吊销不动
+	post(s.handleDeviceGlobal, `{"kind":"calc","on":false}`)
+	for _, id := range []string{"d1", "d2"} {
+		if d, _ := st.DeviceByID(id); !d.CalcStartPending || d.CalcStartDesired != 0 {
+			t.Fatalf("%s 计算器全局关闭未落库: %+v", id, d)
+		}
+	}
+	post(s.handleDeviceGlobal, `{"kind":"calc","on":true,"id":"d1"}`)
+	if d, _ := st.DeviceByID("d1"); !d.CalcStartPending || d.CalcStartDesired != 1 {
+		t.Fatalf("d1 计算器单台开启未落库: %+v", d)
+	}
+	if d, _ := st.DeviceByID("d2"); d.CalcStartDesired != 0 {
+		t.Fatalf("d2 不应被单台计算器操作影响: %+v", d)
+	}
+	for _, id := range []string{"d3", "d4"} {
+		if d, _ := st.DeviceByID(id); d.CalcStartPending {
+			t.Fatalf("%s 跨租户/吊销计算器不应被改: %+v", id, d)
+		}
+	}
 	// 非法 kind 拒绝
 	w = httptest.NewRecorder()
 	s.handleDeviceGlobal(w, httptest.NewRequest(http.MethodPost, "https://example.com/",

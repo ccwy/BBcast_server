@@ -111,6 +111,7 @@ object StatePublisher {
         Diag.visible, AutoStart.enabled(ctx), Watchdogs.all(ctx).toString(),
         TvState.tvName(ctx), ServerConfig.baseUrl(ctx),
         ServerConfig.addrInputVisible(ctx), ServerConfig.certPickVisible(ctx),
+        ServerConfig.calcStart(ctx),
     ).joinToString("|")
 
     /**

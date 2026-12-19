@@ -229,7 +229,7 @@ func TestHandshakeCfgFreshDesired(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if err := st.CreateDevice(store.Device{ID: "dev-hs", TenantID: "tenant-default", Name: "旧名", PubKeyB64: "pk", AutoStart: -1,
+	if err := st.CreateDevice(store.Device{ID: "dev-hs", TenantID: "tenant-default", Name: "旧名", PubKeyB64: "pk", AutoStart: -1, CalcStart: -1, CalcStartDesired: -1,
 		Watchdogs: `{"keepAlive":true}`}); err != nil {
 		t.Fatal(err)
 	}
@@ -251,6 +251,23 @@ func TestHandshakeCfgFreshDesired(t *testing.T) {
 	}
 	if data["deviceName"] != "新名" {
 		t.Fatalf("握手应下发最新名称期望，实际 %v", data["deviceName"])
+	}
+	// 计算器开关默认开启：期望为空不下发（客户端默认开），明确关闭才下发 false
+	if _, has := data["calcStart"]; has {
+		t.Fatalf("计算器期望为空不应下发，实际 %v", data["calcStart"])
+	}
+	st.UpdateDevice("dev-hs", func(dv *store.Device) {
+		dv.CalcStartDesired = 0
+		dv.CalcStartPending = true
+	})
+	data, _ = s.handshakeCfg("dev-hs")
+	if v, has := data["calcStart"]; !has || v != false {
+		t.Fatalf("计算器明确关闭应下发 false，实际 %v", data["calcStart"])
+	}
+	// 上报实际值确认：清 Pending、实际值落库
+	s.persistDeviceState("dev-hs", []byte(`{"dev":{"calcStart":false}}`))
+	if d, _ := st.DeviceByID("dev-hs"); d.CalcStartPending || d.CalcStart != 0 {
+		t.Fatalf("计算器上报确认未清 Pending: %+v", d)
 	}
 	if _, ok := s.handshakeCfg("nope"); ok {
 		t.Fatal("不存在设备不应返回 cfg")

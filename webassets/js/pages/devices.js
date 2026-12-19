@@ -18,9 +18,10 @@ mountNav('devices');
 let devQuery = '';
 const devSelected = new Set();
 // 全局开关乐观更新：点击立即反映到各行，失败回滚，30 秒未追上以实际上报为准。
-let devGlobalBusy = false, diagOpt = null, autoOpt = null;
+let devGlobalBusy = false, diagOpt = null, autoOpt = null, calcOpt = null;
 // 单台开机自启乐观更新：id -> {on, at}，实际状态追上或 30 秒后清除。
 const autoOptById = new Map(), autoBusyById = new Set();
+const calcOptById = new Map(), calcBusyById = new Set();
 const renameBusyById = new Set();
 const devRows = () => {
   let rows = getDevices();
@@ -30,6 +31,13 @@ const devRows = () => {
 function syncDevBatch() { const rows = devRows(); syncSelectAll($('#devSelectAll'), rows.length, rows.filter(d=>devSelected.has(d.id)).length); syncBatchBtn($('#devBatchDel'), devSelected.size); }
 // 行显示状态（含乐观更新），全局按钮禁用判定与行开关共用同一口径。
 const diagOnOf = d => diagOpt ? diagOpt.on : d.diag !== false;
+// 计算器启动开关默认开启：服务端期望/上报为空时回显开启（d.calcStart 已按此计算）。
+const calcOnOf = d => {
+  const singleOpt = calcOptById.get(d.id);
+  if (singleOpt && Date.now() - singleOpt.at > 30000) calcOptById.delete(d.id);
+  const opt = calcOptById.get(d.id);
+  return opt ? opt.on : (calcOpt ? calcOpt.on : d.calcStart !== false);
+};
 const autoOnOf = d => {
   const singleOpt = autoOptById.get(d.id);
   if (singleOpt && Date.now() - singleOpt.at > 30000) autoOptById.delete(d.id);
@@ -49,16 +57,18 @@ function renderTable() {
   if (!tb) return;
   if (diagOpt && Date.now() - diagOpt.at > 30000) diagOpt = null;
   if (autoOpt && Date.now() - autoOpt.at > 30000) autoOpt = null;
+  if (calcOpt && Date.now() - calcOpt.at > 30000) calcOpt = null;
   for (const id of ['devGlobalUpgrade', 'devGlobalWatchdogs']) {
     const el = $('#' + id); if (el) el.disabled = devGlobalBusy || !getDevices().length;
   }
   syncGlobalPair('devAutoOn', 'devAutoOff', getDevices().map(autoOnOf));
   syncGlobalPair('devDiagOn', 'devDiagOff', getDevices().map(diagOnOf));
+  syncGlobalPair('devCalcOn', 'devCalcOff', getDevices().map(calcOnOf));
   const devices = devRows();
   tb.textContent = '';
   if (!devices.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="10" class="text-secondary">' + t('no_devices') + '</td>';
+    tr.innerHTML = '<td colspan="11" class="text-secondary">' + t('no_devices') + '</td>';
     tb.appendChild(tr);
     syncDevBatch();
     return;
@@ -83,6 +93,13 @@ function renderTable() {
       '<input class="form-check-input" type="checkbox" role="switch" data-act="autostart" data-id="' + esc(d.id) + '"' +
       (autoOn ? ' checked' : '') + (devGlobalBusy || autoBusyById.has(d.id) ? ' disabled' : '') +
       ' title="' + esc(autoTitle) + '"></div>';
+    // 计算器启动开关（与开机自启同款）：默认开启，离线改期望值、下次连接生效。
+    const calcOn = calcOnOf(d);
+    const calcTitle = t('calc_hint') + (d.calcStartPending && !d.online ? '；' + t('calc_pending') : '');
+    const calc = '<div class="form-check form-switch m-0">' +
+      '<input class="form-check-input" type="checkbox" role="switch" data-act="calc" data-id="' + esc(d.id) + '"' +
+      (calcOn ? ' checked' : '') + (devGlobalBusy || calcBusyById.has(d.id) ? ' disabled' : '') +
+      ' title="' + esc(calcTitle) + '"></div>';
     // 名称列双层：名称 / 品牌+型号（型号已含品牌时不重复拼）
     const brandModel = [d.brand, d.model].filter(Boolean).join(' ').trim();
     const bm = (d.brand && d.model && d.model.toLowerCase().startsWith(d.brand.toLowerCase())) ? d.model : brandModel;
@@ -109,6 +126,7 @@ function renderTable() {
       '<td class="small text-secondary text-nowrap">' + fmtDateTime(d.lastSeen) + '</td>' +
       '<td>' + auto + '</td>' +
       '<td>' + diag + '</td>' +
+      '<td>' + calc + '</td>' +
       '<td class="text-nowrap">' + cur +
         ' <button class="btn btn-sm btn-outline-primary" data-act="upgrade" data-id="' + esc(d.id) + '"' + (d.online ? '' : ' disabled title="' + esc(t('err_device_offline')) + '"') + '>' + t('act_upgrade') + '</button>' +
         ' <button class="btn btn-sm btn-outline-secondary" data-act="rename" data-id="' + esc(d.id) + '"' + (!d.online ? ' disabled title="' + esc(t('err_device_offline')) + '"' : renameBusyById.has(d.id) ? ' disabled' : '') + '>' + t('act_rename') + '</button>' +
@@ -128,6 +146,7 @@ function renderTable() {
       else if (b.dataset.act === 'delete') deleteDevice(id);
       else if (b.dataset.act === 'diag') setDiag(b);
       else if (b.dataset.act === 'autostart') setAutoStart(b);
+      else if (b.dataset.act === 'calc') setCalcStart(b);
       else if (b.dataset.act === 'watchdogs') openWatchdogDialog(id);
       else if (b.dataset.act === 'device-id') openDeviceIdDialog(id, b);
     };
@@ -172,6 +191,28 @@ async function setAutoStart(input) {
     $('#devMsg').textContent = friendlyError(e);
   } finally {
     autoBusyById.delete(id);
+    renderTable();
+  }
+}
+
+// 单台计算器启动：在线立即下发 cfg，离线服务端保存期望值、下次连接握手生效。
+async function setCalcStart(input) {
+  const id = input.dataset.id;
+  const want = input.checked;
+  calcOptById.set(id, { on: want, at: Date.now() });
+  calcBusyById.add(id);
+  renderTable();
+  try {
+    const r = await api('/api/device/global', { method: 'POST', body: JSON.stringify({ kind: 'calc', on: want, id }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    $('#devMsg').textContent = j.offline ? t('calc_pending') : '';
+    fetchDevices();
+  } catch (e) {
+    calcOptById.delete(id); // 失败回滚到实际上报/期望值
+    $('#devMsg').textContent = friendlyError(e);
+  } finally {
+    calcBusyById.delete(id);
     renderTable();
   }
 }
@@ -834,7 +875,9 @@ $('#clientApkCancel')?.addEventListener('click', cancelClientDownload);
 async function globalSwitch(kind, on) {
   if (devGlobalBusy) return;
   devGlobalBusy = true;
-  if (kind === 'diag') diagOpt = { on, at: Date.now() }; else autoOpt = { on, at: Date.now() };
+  if (kind === 'diag') diagOpt = { on, at: Date.now() };
+  else if (kind === 'calc') calcOpt = { on, at: Date.now() };
+  else autoOpt = { on, at: Date.now() };
   renderTable();
   try {
     const r = await api('/api/device/global', { method: 'POST', body: JSON.stringify({ kind, on }), headers: { 'Content-Type': 'application/json' } });
@@ -843,7 +886,9 @@ async function globalSwitch(kind, on) {
     $('#devMsg').textContent = t('global_result', j.total, j.sent, j.offline);
     fetchDevices();
   } catch (e) {
-    if (kind === 'diag') diagOpt = null; else autoOpt = null;
+    if (kind === 'diag') diagOpt = null;
+    else if (kind === 'calc') calcOpt = null;
+    else autoOpt = null;
     $('#devMsg').textContent = friendlyError(e);
   } finally {
     devGlobalBusy = false;
@@ -854,6 +899,8 @@ $('#devAutoOn').onclick = () => globalSwitch('autostart', true);
 $('#devAutoOff').onclick = () => globalSwitch('autostart', false);
 $('#devDiagOn').onclick = () => globalSwitch('diag', true);
 $('#devDiagOff').onclick = () => globalSwitch('diag', false);
+$('#devCalcOn').onclick = () => globalSwitch('calc', true);
+$('#devCalcOff').onclick = () => globalSwitch('calc', false);
 $('#devGlobalUpgrade').onclick = globalUpgrade;
 $('#devGlobalWatchdogs').onclick = () => openWatchdogDialog(null);
 

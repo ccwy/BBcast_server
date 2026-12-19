@@ -1043,6 +1043,11 @@ func (s *Server) handshakeCfg(deviceID string) (map[string]any, bool) {
 	if dev.ServerAddr != "" {
 		data["serverAddr"] = dev.ServerAddr
 	}
+	// 计算器启动开关默认开启：期望为空（NULL）不下发，客户端本地默认开；
+	// 只有网页明确设置过（开/关）才下发期望值，明确关闭才进主页。
+	if dev.CalcStartDesired >= 0 {
+		data["calcStart"] = dev.CalcStartDesired == 1
+	}
 	return data, true
 }
 
@@ -1335,6 +1340,7 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 			ServerAddr string          `json:"serverAddr"`
 			AddrInput  *bool           `json:"addrInput"`
 			CertPick   *bool           `json:"certPick"`
+			CalcStart  *bool           `json:"calcStart"`
 			Brand      string          `json:"brand"`
 			Model      string          `json:"model"`
 			OS         string          `json:"os"`
@@ -1529,6 +1535,29 @@ func (s *Server) persistDeviceState(deviceID string, data json.RawMessage) {
 			}
 			if applied != "" {
 				logx.Debugf("[设备] %s 看门狗开关已入库：%s", deviceID, applied)
+			}
+		}
+	}
+	// 计算器启动开关上报确认：实际值落库（供前端回显），上报与期望一致清
+	// Pending；期望为空（默认开）不因上报物化，保持 NULL。
+	if payload.Dev.CalcStart != nil {
+		reported := *payload.Dev.CalcStart
+		want := 0
+		if reported {
+			want = 1
+		}
+		if nd, ok := s.St.DeviceByID(deviceID); ok && !nd.Revoked &&
+			(nd.CalcStart != want || (nd.CalcStartPending && nd.CalcStartDesired == want)) {
+			if err := s.St.UpdateDevice(deviceID, func(dv *store.Device) {
+				if dv.Revoked {
+					return
+				}
+				dv.CalcStart = want
+				if dv.CalcStartPending && dv.CalcStartDesired == want {
+					dv.CalcStartPending = false
+				}
+			}); err != nil {
+				logx.Debugf("[设备] %s 计算器开关入库失败，下一帧重试: %v", deviceID, err)
 			}
 		}
 	}
