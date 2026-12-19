@@ -750,6 +750,11 @@ function syncStopTalk() {
   if (!state.talkOn && !talkJoined) return;
   talkRemoteActive = false;
   void stopTalk(true, true);
+  // 另一端结束对讲：同步清对讲提示消息（stopTalk silent 不清），
+  // 录音仍在进行时回到录音提示，不留已结束对讲的提示。
+  if (state.serverRecOn) setMsg(t('rec_server_hint'));
+  else if (state.deviceRecOn) setMsg(t('rec_device_hint'));
+  else { setMsg(''); renderNotice(); }
 }
 let talkRenewNow = null; // 当前对讲续租函数，冻结回前台立即调用不等 3 秒周期
 function startTalkRenew(devId) {
@@ -1102,6 +1107,8 @@ function renewListen() {
         aacDecoder.reset();
         setButton($('#recListen'), false, t('rec_listen'));
         syncStatus(); syncMicButtons();
+        if (state.serverRecOn) setMsg(t('rec_server_hint'));
+        else if (!state.deviceRecOn) { setMsg(''); renderNotice(); }
       }
     })
     .catch(() => {})
@@ -1193,6 +1200,7 @@ function applyShareState(d, deviceChanged = false) {
     aacDecoder.reset();
     setButton($('#recListen'), false, t('rec_listen'));
     syncStatus();
+    setMsg(t('rec_server_hint')); // 监听已停、录音继续：消息回到录音提示
   }
   // 监听同步接收：对讲/录音进行中的 audio.active 是同一路麦克风，
   // 不叠加自动监听（对讲走上面加入对讲，录音只同步录音态）。
@@ -1217,14 +1225,29 @@ function applyShareState(d, deviceChanged = false) {
     }
   }
   if (audio.active && state.listenOn && !state.talkOn && !talkRemoteActive) joinListen();
-  // 录音终态两端同步：序号递增为准，不靠状态消失推断成功。
+  // 录音页共享消息两端同步：后端序号递增为准，启动中/进行中提示/
+  // 停止中/上传中/已保存/失败/停止清消息与发起端显示同一条，不靠
+  // 状态消失推断。首次同步只建基线，不误报历史消息；本页操作中
+  // 轮询被挡，操作后补拉序号仍能对齐同一条消息。
   if (rec.resultSeq) {
     if (lastRecResultSeq === null) lastRecResultSeq = rec.resultSeq;
     else if (rec.resultSeq > lastRecResultSeq) {
       lastRecResultSeq = rec.resultSeq;
       if (!deviceChanged) {
+        const kindMsg = {
+          device_starting: 'rec_device_starting', device_hint: 'rec_device_hint',
+          server_starting: 'rec_server_starting', server_hint: 'rec_server_hint',
+          server_stopping: 'rec_server_stopping', uploading: 'rec_uploading',
+          listen_starting: 'rec_listen_starting', listen_hint: 'rec_listen_hint',
+          talk_starting: 'rec_talk_starting', talk_hint: 'rec_talk_hint',
+        };
         if (rec.resultState === 'done') { setMsg(t('rec_saved')); loadList(); }
         else if (rec.resultState === 'error') { showRecError(new Error(rec.resultReason || 'error')); loadList(); }
+        else if (rec.resultState === 'stopped') {
+          if (state.serverRecOn) setMsg(t('rec_server_hint'));
+          else if (state.deviceRecOn) setMsg(t('rec_device_hint'));
+          else { setMsg(''); renderNotice(); }
+        } else if (kindMsg[rec.resultState]) setMsg(t(kindMsg[rec.resultState]));
       }
     }
   }

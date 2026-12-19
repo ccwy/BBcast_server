@@ -2258,6 +2258,9 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 			}
 		}
 		if joined {
+			if !req.JoinOnly && (req.Purpose == "listen" || req.Purpose == "talk") {
+				s.noteRecordingMsg(sess.TenantID, deviceID, req.Purpose+"_hint", "")
+			}
 			out := map[string]any{"ok": true, "started": true, "shared": true, "audioGen": s.captureAudioGen(sess.TenantID, deviceID)}
 			if src := s.captureAudioSource(sess.TenantID, deviceID); src != "" {
 				out["actualSource"] = src
@@ -2278,6 +2281,9 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 				writeErr(w, http.StatusConflict, "服务端录音进行中，不能切换音频来源")
 				return
 			}
+			if req.Purpose == "listen" || req.Purpose == "talk" {
+				s.noteRecordingMsg(sess.TenantID, deviceID, req.Purpose+"_hint", "")
+			}
 			out := map[string]any{"ok": true, "started": true, "shared": true, "serverRecording": true, "audioGen": s.captureAudioGen(sess.TenantID, deviceID)}
 			if src := s.captureAudioSource(sess.TenantID, deviceID); src != "" {
 				out["actualSource"] = src
@@ -2291,17 +2297,24 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 		// audio_stop（会停麦克风打断录音），也不 note audio_stop 清
 		// audio 状态；录音继续，全部浏览器同步监听已停。
 		if s.noteAudioListenerStop(sess.TenantID, deviceID, viewer) {
+			s.noteRecordingMsg(sess.TenantID, deviceID, "stopped", "")
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "serverRecording": true})
 			return
 		}
 		// 任一浏览器停音频都真停：清全部音频观看者后恒转发。
 		s.captureLeave(sess.TenantID, deviceID, "audio_stop", viewer)
 	}
+	if op == "start" && (req.Purpose == "listen" || req.Purpose == "talk") {
+		s.noteRecordingMsg(sess.TenantID, deviceID, req.Purpose+"_starting", "")
+	}
 	res, code, reason := s.relayTo(r, deviceID, "audio_"+op, args, relayTimeout)
 	// 记录采集状态供无观看者兜底停止（见 capture_guard.go）；音频来源
 	// 以响应 actualSource 优先、请求 source 兜底记录进共享广播。
 	s.noteCaptureOpViewerSource(sess.TenantID, deviceID, "audio_"+op, code == http.StatusOK, res.OK, res.Data, viewer, req.Source, req.Aac)
 	if code != http.StatusOK {
+		if op == "start" && (req.Purpose == "listen" || req.Purpose == "talk") {
+			s.noteRecordingMsg(sess.TenantID, deviceID, "error", reason)
+		}
 		writeErr(w, code, reason)
 		return
 	}
@@ -2322,6 +2335,17 @@ func (s *Server) handleAudioControl(w http.ResponseWriter, r *http.Request, sess
 	if !res.OK {
 		if _, ok := out["reason"]; !ok {
 			out["reason"] = resultText(res)
+		}
+	}
+	if op == "stop" && res.OK {
+		// 任一端真停音频：全部录音页同步清监听/对讲提示消息。
+		s.noteRecordingMsg(sess.TenantID, deviceID, "stopped", "")
+	} else if op == "start" && (req.Purpose == "listen" || req.Purpose == "talk") {
+		if res.OK && out["started"] != false {
+			s.noteRecordingMsg(sess.TenantID, deviceID, req.Purpose+"_hint", "")
+		} else {
+			r, _ := out["reason"].(string)
+			s.noteRecordingMsg(sess.TenantID, deviceID, "error", r)
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

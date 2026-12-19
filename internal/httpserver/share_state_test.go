@@ -81,6 +81,9 @@ type shareStateResponse struct {
 		ServerReceived int64  `json:"serverReceived"`
 		DeviceActive   bool   `json:"deviceActive"`
 		DeviceName     string `json:"deviceName"`
+		ResultSeq      uint64 `json:"resultSeq"`
+		ResultState    string `json:"resultState"`
+		ResultReason   string `json:"resultReason"`
 	} `json:"recording"`
 	ClientDownloads []shareClientDownloadView `json:"clientDownloads"`
 	Transfers       []shareTransferView       `json:"transfers"`

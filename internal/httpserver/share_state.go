@@ -787,6 +787,12 @@ func (s *Server) endTalkGhost(tenant, deviceID string, gen uint64, viewers []str
 	if active, curGen, _ := s.talkSnapshot(tenant, deviceID); active && curGen != gen {
 		return // 已开新一场，迟到收尾不误停
 	}
+	// 对讲整场结束（任一结束/最后退出/租约全过期）：全部录音页同步
+	// 清对讲提示消息，不留已结束对讲的提示冒充进行中。启动失败的
+	// error 消息保留不被收尾清掉，两端都看到失败原因。
+	if _, kind, _ := s.recordingResultSnapshot(tenant, deviceID); kind != "error" {
+		s.noteRecordingMsg(tenant, deviceID, "stopped", "")
+	}
 	deviceRecOn, _ := s.deviceRecordingSnapshot(tenant, deviceID)
 	g := s.capture()
 	g.mu.Lock()

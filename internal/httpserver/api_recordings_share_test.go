@@ -444,3 +444,70 @@ func TestMicArbitrationConflicts(t *testing.T) {
 		t.Fatalf("停服务端录音 code=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+// 录音页消息通知两端同步：监听/对讲/设备录音/服务端录音启停的
+// 消息都记序号进 share/state，另一浏览器按序号递增显示同一条，
+// 不只同步按钮状态；停止清消息、已保存同样走序号。
+func TestRecordingPageMessageSyncSeq(t *testing.T) {
+	s, st, sess := shareTestServer(t)
+	_ = startFakeShareDevice(t, s)
+	dir := t.TempDir()
+	mediaStore, err := media.New(filepath.Join(dir, "media"), filepath.Join(dir, "tmp"), st.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recMgr, err := recording.New(filepath.Join(dir, "rec"), mediaStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Media = mediaStore
+	s.Rec = recMgr
+	msg := func() (uint64, string) {
+		st := getShareState(t, s, sess)
+		return st.Recording.ResultSeq, st.Recording.ResultState
+	}
+	var last uint64
+	want := func(kind string) {
+		t.Helper()
+		seq, got := msg()
+		if got != kind || seq <= last {
+			t.Fatalf("共享消息应为 %s 且序号递增，实际 seq=%d kind=%s last=%d", kind, seq, got, last)
+		}
+		last = seq
+	}
+	audio := func(op, body string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.handleAudioControl(rec, httptest.NewRequest(http.MethodPost, "/api/audio/"+op, strings.NewReader(body)), sess, op)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("audio %s code=%d body=%s", op, rec.Code, rec.Body.String())
+		}
+	}
+	recOp := func(action, body string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		if action == "start" {
+			s.handleRecordingStart(rec, httptest.NewRequest(http.MethodPost, "/api/recordings/start", strings.NewReader(body)), sess)
+		} else {
+			s.handleRecordingStop(rec, httptest.NewRequest(http.MethodPost, "/api/recordings/stop", strings.NewReader(body)), sess)
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("recording %s code=%d body=%s", action, rec.Code, rec.Body.String())
+		}
+	}
+
+	audio("start", `{"source":"mic","aac":true,"purpose":"listen","viewerId":"viewer-a"}`)
+	want("listen_hint")
+	audio("stop", `{"viewerId":"viewer-a"}`)
+	want("stopped")
+
+	recOp("start", `{"mode":"server","name":"消息同步"}`)
+	want("server_hint")
+	recOp("stop", `{"mode":"server"}`)
+	want("done")
+
+	recOp("start", `{"mode":"device"}`)
+	want("device_hint")
+	recOp("stop", `{"mode":"device"}`)
+	want("done")
+}
