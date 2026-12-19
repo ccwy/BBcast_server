@@ -547,6 +547,32 @@ class BbAccessibilityService : AccessibilityService() {
         return "已执行"
     }
 
+    /** 安装被取消时关掉已打开的系统安装确认页：只认已知安装器包，
+     *  且窗口文案须命中目标应用名/包名，避免误关无关安装确认。
+     *  会话放弃/删包由 Pushes 先行，本方法只负责让确认页消失，
+     *  迟到的确认点击无处可点。 */
+    fun dismissInstallConfirm(label: String, pkg: String): Boolean {
+        if (!isInstallerPackage(foregroundPackage)) return false
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return false
+        if (!isInstallerPackage(root.packageName?.toString() ?: "")) return false
+        val targets = listOf(label, pkg).map { compactText(it) }.filter { it.isNotEmpty() }
+        if (targets.isEmpty()) return false
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var seen = 0
+        var hit = false
+        while (queue.isNotEmpty() && seen < 400 && !hit) {
+            val n = queue.removeFirst()
+            seen++
+            val text = compactText(n.text?.toString() ?: "")
+            val desc = compactText(n.contentDescription?.toString() ?: "")
+            hit = targets.any { text.contains(it) || desc.contains(it) }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        }
+        if (!hit) return false
+        return runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }.getOrDefault(false)
+    }
+
     /** 通道 A2：用无障碍焦点导航模拟方向键，确定键用点击。到了边上没有下一个控件不算失败，与实体遥控器一样 */
     fun focusNavigate(key: Key): String {
         if (key == Key.BACK || key == Key.HOME) return globalAction(key)
@@ -2215,6 +2241,11 @@ class BbAccessibilityService : AccessibilityService() {
                 }
             }
         }
+
+        /** 安装取消时关确认页（见实例方法）；无障碍未绑定返回 false，
+         *  调用方靠放弃会话/删包/撤销授权保证迟到确认装不上。 */
+        fun dismissInstallConfirm(label: String, pkg: String): Boolean =
+            instance?.dismissInstallConfirm(label, pkg) == true
 
         private fun installArmed(): Boolean {
             val now = android.os.SystemClock.elapsedRealtime()

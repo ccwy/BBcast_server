@@ -272,27 +272,31 @@ object Pushes {
             Diag.log("[推送] 静默安装看门狗关闭，无障碍不自动确认 ${p.name}")
             return false
         }
-        val label = runCatching {
-            val pm = app.packageManager
-            // 新版改名时弹窗显示归档 label，优先归档；解析不到/只回包名时
-            // 用已安装 label，再不行用推送名兜底，避免 labelHit 永久漏。
-            val archive = pm.getPackageArchiveInfo(apkFile(p.id).path, 0)?.applicationInfo?.apply {
-                // 归档 ApplicationInfo 未带资源路径时 getApplicationLabel 解析不到
-                // label 资源、回包名/文件名，弹窗显示的真实应用名永远命中不了
-                sourceDir = apkFile(p.id).path
-                publicSourceDir = apkFile(p.id).path
-            }
-            val installed = runCatching { pm.getApplicationInfo(p.pkg, 0) }.getOrNull()
-            listOf(archive, installed).firstNotNullOfOrNull { info ->
-                info?.let { pm.getApplicationLabel(it).toString().trim() }
-                    ?.takeIf { it.isNotEmpty() && it != p.pkg }
-            } ?: p.name.removeSuffix(".apk").trim()
-        }.getOrDefault(p.name.removeSuffix(".apk").trim())
+        val label = installLabel(p)
         BbAccessibilityService.armInstallAutoClick(p.pkg, label)
         Diag.log("[推送] 无障碍安装自动确认已武装 ${p.name}（目标=$label，无障碍=" +
             (if (BbAccessibilityService.instance != null) "已绑定" else "未绑定") + "）")
         return true
     }
+
+    /** 安装确认页显示的目标应用名：归档 label 优先，已安装 label 次之，推送名兜底。
+     *  自动确认武装与取消关确认页共用同一口径。 */
+    private fun installLabel(p: Push): String = runCatching {
+        val pm = app.packageManager
+        // 新版改名时弹窗显示归档 label，优先归档；解析不到/只回包名时
+        // 用已安装 label，再不行用推送名兜底，避免 labelHit 永久漏。
+        val archive = pm.getPackageArchiveInfo(apkFile(p.id).path, 0)?.applicationInfo?.apply {
+            // 归档 ApplicationInfo 未带资源路径时 getApplicationLabel 解析不到
+            // label 资源、回包名/文件名，弹窗显示的真实应用名永远命中不了
+            sourceDir = apkFile(p.id).path
+            publicSourceDir = apkFile(p.id).path
+        }
+        val installed = runCatching { pm.getApplicationInfo(p.pkg, 0) }.getOrNull()
+        listOf(archive, installed).firstNotNullOfOrNull { info ->
+            info?.let { pm.getApplicationLabel(it).toString().trim() }
+                ?.takeIf { it.isNotEmpty() && it != p.pkg }
+        } ?: p.name.removeSuffix(".apk").trim()
+    }.getOrDefault(p.name.removeSuffix(".apk").trim())
 
     internal fun armInstallAutoClickById(id: String) {
         val p = synchronized(this) { list.firstOrNull { it.id == id } } ?: return
@@ -1100,6 +1104,22 @@ object Pushes {
         }
         val pending = PendingIntent.getBroadcast(app, sid, Intent(app, InstallReceiver::class.java), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         installer.openSession(sid).use { it.commit(pending.intentSender) }
+        // 提交与取消并发：取消可能在 commit 前已放弃会话（commit 抛错由
+        // 调用方按已取消收尾），也可能在 commit 后才到（stopInstalling
+        // 放弃）；两种顺序之外再复核一次，防取消恰落在放弃与 commit 之间
+        // 时已提交会话无人放弃、确认页迟到点击仍能装。
+        val cancelledAfterCommit = synchronized(this) {
+            if (!p.cancelled) false else {
+                if (p.session == sid) p.session = -1
+                true
+            }
+        }
+        if (cancelledAfterCommit) {
+            runCatching { installer.abandonSession(sid) }
+            Diag.log("[推送] 静默安装提交后已被取消，已放弃会话 ${p.name} session=$sid")
+            commitNext()
+            return
+        }
         Diag.log(if (canSelfUpdateWithoutUserAction(p)) "[推送] 已提交自身免确认升级 ${p.name}（USER_ACTION_NOT_REQUIRED）" else "[推送] 已提交系统静默安装 ${p.name}")
     }
 
@@ -1347,15 +1367,19 @@ object Pushes {
         commitNext()
     }
 
-    /** 网页取消：排队中的直接取消；正在传的由网页断开连接，receive 里会保留“已取消” */
+    /** 网页取消：排队/传输/等待/安装中都停掉（安装中放弃会话、关确认页，
+     *  与服务端取消同口径）；正在传的由网页断开连接，receive 里会保留“已取消” */
     @Synchronized
     fun cancel(id: String, token: String) {
         val p = list.firstOrNull { it.id == id && it.token == token } ?: return
-        if (p.status == Status.QUEUED || p.status == Status.UPLOADING || p.note == Msg(R.string.push_interrupted)) {
-            p.cancelled = true
+        if (p.status == Status.QUEUED || p.status == Status.UPLOADING ||
+            p.status == Status.WAITING || p.status == Status.INSTALLING ||
+            p.note == Msg(R.string.push_interrupted)) {
             noteCancelled(id)
+            stopInstalling(p)
             fail(p, Msg(R.string.push_cancelled))
             changed()
+            commitNext()
         }
     }
 
@@ -1375,9 +1399,16 @@ object Pushes {
         commitNext()
     }
 
-    /** 尽力停掉已进安装阶段的推送：标记取消、放弃会话、关确认桥接页、销毁 root 进程。
-     *  已打开的系统确认页/pm install 可能已无法撤销，靠 cancelled 标记保证状态不翻转。 */
+    /** 停掉已进安装阶段的推送：标记取消、放弃已提交会话、撤销 ACTION_VIEW
+     *  的 URI 读授权并删缓存包、关已打开的系统确认页与确认桥接页、销毁
+     *  root 进程。放弃会话使迟到的确认点击装不上（会话已失效）；ACTION_VIEW
+     *  无会话可放弃，靠撤销授权+删包让安装器确认时读不到包，再由无障碍
+     *  关掉确认页。pm install 已在执行的可能无法撤销，靠 cancelled 标记
+     *  保证状态不翻转。 */
     private fun stopInstalling(p: Push) {
+        val uiShown = p.status == Status.INSTALLING &&
+            (p.installUiShownAt > 0 || p.viewShownAt > 0 || confirms.containsKey(p.session))
+        val label = if (uiShown) installLabel(p) else ""
         p.cancelled = true
         BbAccessibilityService.disarmInstallAutoClick(p.pkg)
         if (p.status == Status.INSTALLING) Adb.cancelInstall()
@@ -1385,8 +1416,20 @@ object Pushes {
         if (p.session >= 0) {
             confirms.remove(p.session)
             runCatching { app.packageManager.packageInstaller.abandonSession(p.session) }
+                .onFailure { Diag.log("[推送] 取消时放弃安装会话失败 ${p.name} session=${p.session}：$it") }
+            p.session = -1
         }
+        runCatching {
+            app.revokeUriPermission(
+                Uri.Builder().scheme("content").authority("${app.packageName}.apk")
+                    .appendPath("${p.id}.apk").build(),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        apkFile(p.id).delete()
         runCatching { p.rootProc?.destroy() }
+        if (uiShown && BbAccessibilityService.dismissInstallConfirm(label, p.pkg)) {
+            Diag.log("[推送] 已取消并关闭安装确认页 ${p.name}")
+        }
         val b = bridge
         if (b != null && b.pushId == p.id) {
             Handler(Looper.getMainLooper()).post { if (bridge === b) { b.finish(); bridge = null } }
