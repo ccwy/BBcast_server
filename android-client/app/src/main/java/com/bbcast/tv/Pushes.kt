@@ -467,6 +467,7 @@ object Pushes {
                 cancelled = o.optBoolean("cancelled", false) || o.getString("id") in cancelledIds,
                 heldSince = o.optLong("heldSince", 0),
                 beforeVersion = o.optLong("beforeVersion", -1),
+                beforeUpdate = o.optLong("beforeUpdate", -1),
                 beforeVersionName = o.optString("beforeVersionName", ""),
                 targetVersionName = o.optString("targetVersionName", ""),
                 terminalReplayed = o.optBoolean("terminalReplayed", false))
@@ -485,9 +486,9 @@ object Pushes {
                     val sessionAlive = p.session >= 0 && installer.getSessionInfo(p.session) != null
                     when {
                         !sessionAlive && p.status == Status.INSTALLING ->
-                            if (installedSince(p)) succeed(p) else fail(p, Msg(R.string.push_install_unfinished))
+                            if (installedSince(p)) succeed(p, "进程重启后核对更新时间") else fail(p, Msg(R.string.push_install_unfinished))
                         !sessionAlive && !apkFile(p.id).exists() ->
-                            if (installedSince(p)) succeed(p) else fail(p, Msg(R.string.push_install_unfinished))
+                            if (installedSince(p)) succeed(p, "进程重启后核对更新时间") else fail(p, Msg(R.string.push_install_unfinished))
                         // 已提交、用户还没在系统安装确认页上选择：确认页的 Intent 随进程丢了，没法再弹出，放弃这次安装，否则后面的都排不上
                         p.status == Status.INSTALLING -> {
                             installer.abandonSession(p.session)
@@ -529,7 +530,9 @@ object Pushes {
             }
         }
         val keep = list.filter { it.status == Status.WAITING }.mapTo(HashSet()) { "${it.id}.apk" }
-        dir.listFiles()?.filter { it.name !in keep }?.forEach { it.delete() }
+        val orphans = dir.listFiles()?.filter { it.name !in keep }.orEmpty()
+        orphans.forEach { it.delete() }
+        if (orphans.isNotEmpty()) Diag.log("[推送] 启动清理 ${orphans.size} 个无待装记录的缓存安装包")
         // 恢复的 WAITING 先扣住：离线期间服务端取消/删除的补偿要等上线重发，
         // 收到 push_sync_done 才放行，防 root 静默在补偿到达前装完。
         // 判定看 baseUrl 是否配置，不看 deviceId：连续连接失败会清
@@ -749,6 +752,7 @@ object Pushes {
             p.pkg = info.packageName
             p.version = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
             p.beforeVersion = installedVersion(p.pkg) ?: -1
+            p.beforeUpdate = installedUpdateTime(p.pkg) ?: -1L
             p.beforeVersionName = installedVersionName(p.pkg) ?: ""
             p.targetVersionName = info.versionName ?: ""
             p.status = Status.WAITING
@@ -758,9 +762,18 @@ object Pushes {
             if (p.status == Status.FAILED) return p.note
         }
         val cur = installedVersion(p.pkg)
-        Diag.log("[推送] 已接收 ${p.name}（${p.pkg} ${info.versionName}，已装版本码 ${cur ?: "无"} -> ${if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()}），交给系统安装")
+        val target = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        if (cur != null && cur == target) {
+            // 同版本码不等于本次已安装：必须真走安装通道重装，以真实结果为准，
+            // 不能拿已装同版本冒充本次成功（ADB 未授权时曾误报 ADB 成功）
+            Diag.log("[推送] 已接收 ${p.name}（${p.pkg} ${info.versionName}，已是目标版本码 $target，本次同版本重装，以真实安装结果为准）")
+        } else {
+            Diag.log("[推送] 已接收 ${p.name}（${p.pkg} ${info.versionName}，已装版本码 ${cur ?: "无"} -> $target），交给系统安装")
+        }
         if (p.pkg == app.packageName) {
-            Diag.log("[推送] 这是客户端自身升级，安装完成后进程会被系统重启，新版本启动后继续上报")
+            Diag.log(if (cur != null && cur == target)
+                "[推送] 这是客户端自身同版本重装，真安装完成后进程会被系统重启，新版本启动后继续上报"
+            else "[推送] 这是客户端自身升级，安装完成后进程会被系统重启，新版本启动后继续上报")
         }
         return null
     }
@@ -906,35 +919,57 @@ object Pushes {
         changed()
     }
 
-    /** 静默安装：ADB（shell 流式喂包 pm install，不用 root）→ root（su 同法）→
-     *  系统 INSTALL_PACKAGES 权限；都不可用回退弹窗，无障碍武装自动确认兜底。 */
+    /** 单通道尝试结果：reason=null 成功；attempted=false 表示通道未真正执行
+     *  （未授权/看门狗关/无 su），此时绝不能用已装版本判定本次成功。 */
+    private class ChannelResult(val reason: String?, val attempted: Boolean)
+
+    /** 本次尝试期间目标版本真装上：版本对上且 lastUpdateTime 比尝试前推进。
+     *  同版本重装靠更新时间区分；尝试前就已装同版本不算本次成功。 */
+    private fun installedDuring(p: Push, sinceUpdate: Long): Boolean =
+        installedVersion(p.pkg) == p.version && (installedUpdateTime(p.pkg) ?: 0L) > sinceUpdate
+
+    /** 静默安装：自身免确认（12+）→ ADB → 无障碍自动确认弹窗 → root →
+     *  系统 INSTALL_PACKAGES 权限 → 手动弹窗。未授权通道明确跳过记真实
+     *  原因；成功只认通道真实结果（pm Success/会话回调/本次更新时间推进），
+     *  已装同版本码不冒充本次安装成功。 */
     private fun runSilentInstall(p: Push) {
         val f = apkFile(p.id)
         if (p.cancelled) { commitNext(); return }
+        val startUpdate = installedUpdateTime(p.pkg) ?: -1L
         try {
             if (!f.exists()) throw IOException("安装包不存在")
-            // 顺序：自身免确认升级（12+）→ ADB → 无障碍自动确认弹窗 → root → 手动弹窗
             if (canSelfUpdateWithoutUserAction(p) && !p.selfNoActionTried) {
                 p.selfNoActionTried = true
                 startSilentSession(p); return
             }
-            val adbReason = tryAdbInstall(p, f)
+            val adb = tryAdbInstall(p, f)
             if (p.cancelled) { commitNext(); return }
-            // ADB 超时/断开可能已装上（自身升级进程被杀、连接先断）：
-            // 先核对已装版本，装上直接成功，不再回退弹窗重复安装
-            if (adbReason != null && installedVersion(p.pkg) == p.version) {
-                Diag.log("[推送] ADB 安装结果不明但已装目标版本，按成功处理 ${p.name}")
-                succeed(p); commitNext(); return
+            if (adb.reason != null && !adb.attempted) {
+                Diag.log("[推送] ${adb.reason}，跳过 ADB 静默安装，改走无障碍/root/系统安装 ${p.name}")
+            }
+            // ADB 真尝试后超时/断开可能已装上（自身升级进程被杀、连接先断）：
+            // 只认本次尝试期间更新时间推进，同版本预装不算
+            if (adb.reason != null && adb.attempted && installedDuring(p, startUpdate)) {
+                Diag.log("[推送] ADB 静默安装结果不明，但目标版本已在本次尝试期间装上（更新时间已变化） ${p.name}")
+                succeed(p, "ADB"); commitNext(); return
             }
             // 无障碍已绑定时优先弹窗自动确认，不再走 root；未绑定才 root 静默
-            val rootReason = when {
-                adbReason == null -> null
+            val root = when {
+                adb.reason == null -> ChannelResult(null, attempted = true)
                 BbAccessibilityService.instance != null && Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL) ->
-                    "无障碍自动确认优先于 root"
+                    ChannelResult("无障碍自动确认优先于 root", attempted = false)
                 else -> tryRootInstall(p, f)
             }
             if (p.cancelled) { commitNext(); return }
-            if (adbReason == null || rootReason == null) {
+            if (root.reason != null && !root.attempted && root.reason != "无障碍自动确认优先于 root") {
+                Diag.log("[推送] ${root.reason}，跳过 root 静默安装，改走系统安装 ${p.name}")
+            }
+            if (root.reason != null && root.attempted && installedDuring(p, startUpdate)) {
+                Diag.log("[推送] root 静默安装结果不明，但目标版本已在本次尝试期间装上（更新时间已变化） ${p.name}")
+                succeed(p, "root"); commitNext(); return
+            }
+            if (adb.reason == null || root.reason == null) {
+                val via = if (adb.reason == null) "ADB" else "root"
                 // pm install 期间被取消：系统可能已装完（无法撤销），但状态不翻回成功、不回退弹窗
                 if (p.cancelled) {
                     Diag.log("[推送] 静默安装期间已被取消，状态保持已取消 ${p.name}（系统可能已装完，无法撤销）")
@@ -942,27 +977,26 @@ object Pushes {
                     return
                 }
                 if (installedVersion(p.pkg) == p.version) {
-                    Diag.log("[推送] 静默安装成功 ${p.name}")
-                    succeed(p)
+                    succeed(p, via)
                     commitNext()
                     return
                 }
-                throw IOException("pm install 未安装目标版本（期望 ${p.version}，实际 ${installedVersion(p.pkg)}）")
+                throw IOException("$via pm install 未安装目标版本（期望 ${p.version}，实际 ${installedVersion(p.pkg)}）")
             }
             if (app.checkSelfPermission(android.Manifest.permission.INSTALL_PACKAGES) == PackageManager.PERMISSION_GRANTED) {
                 startSilentSession(p)
                 return
             }
-            // 已尝试的通道报真实原因，不能把 pm 失败误导成「未授权/未 root」
-            throw IOException(listOfNotNull(adbReason, rootReason).joinToString("；"))
+            // 各通道报真实原因，不能把未授权/未 root 误导成已尝试失败
+            throw IOException(listOfNotNull(adb.reason, root.reason).joinToString("；"))
         } catch (e: Exception) {
             if (p.cancelled) { commitNext(); return }
-            if (installedVersion(p.pkg) == p.version) {
-                Diag.log("[推送] 静默安装异常但已装目标版本，按成功处理 ${p.name}")
-                succeed(p); commitNext(); return
+            if (installedDuring(p, startUpdate)) {
+                Diag.log("[推送] 静默安装异常，但目标版本已在本次尝试期间装上（更新时间已变化） ${p.name}")
+                succeed(p, "静默通道"); commitNext(); return
             }
             val reason = e.message ?: "未知错误"
-            Diag.log("[推送] 静默安装失败 ${p.name}：$reason，回退弹窗安装（无障碍自动确认，再不行悬浮窗交互手动确认）")
+            Diag.log("[推送] 静默安装未成功 ${p.name}：$reason，回退系统安装（无障碍自动确认，再不行悬浮窗交互手动确认）")
             // 静默不可用时不能直接失败结束，回退到系统安装确认页，并把原因展示给用户
             if (startViewInstall(p, force = true)) {
                 p.note = Msg(R.string.push_silent_fallback, reason)
@@ -1046,37 +1080,37 @@ object Pushes {
      * 交 root/弹窗。自升级先经 shell 脱离进程组起拉起助手（pm install
      * 杀本进程后助手仍在），再流式喂包。
      */
-    private fun tryAdbInstall(p: Push, f: File): String? {
+    private fun tryAdbInstall(p: Push, f: File): ChannelResult {
         // pm install -S 流式喂包 Android 7+ 才有；低版本跳过走 root/弹窗无障碍兜底
-        if (Build.VERSION.SDK_INT < 24) return "Android 7 以下不支持 ADB 流式静默安装"
-        if (!Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL)) return "ADB/无障碍静默安装看门狗已关闭"
-        if (!Adb.isAuthorized(app)) return "ADB 未授权"
+        if (Build.VERSION.SDK_INT < 24) return ChannelResult("Android 7 以下不支持 ADB 流式静默安装", attempted = false)
+        if (!Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL)) return ChannelResult("ADB/无障碍静默安装看门狗已关闭", attempted = false)
+        if (!Adb.isAuthorized(app)) return ChannelResult("ADB 未授权", attempted = false)
         return try {
             // 授权证据可能已过期（系统侧撤销）：先短超时验活，失败快速回退，
             // 不让授权弹窗堵安装队列 30/180 秒；验活成功后握手必快。
             Adb.verifyForInstall(app)
-            if (p.cancelled) return "已取消"
+            if (p.cancelled) return ChannelResult("已取消", attempted = false)
             selfRestartHelper(p, "ADB")?.let { helper ->
                 Adb.exec(app, "(setsid sh -c '$helper' >/dev/null 2>&1 </dev/null || " +
                     "nohup sh -c '$helper' >/dev/null 2>&1 </dev/null) & echo ok")
             }
             val r = Adb.installApk(app, f) { p.cancelled }
             Diag.log("[推送] ADB 静默安装输出：${r.output.trim().take(500)}")
-            if (r.exitCode == 0 && r.output.contains("Success", ignoreCase = true)) null
-            else r.output.lineSequence().map { it.trim() }
+            if (r.exitCode == 0 && r.output.contains("Success", ignoreCase = true)) ChannelResult(null, attempted = true)
+            else ChannelResult(r.output.lineSequence().map { it.trim() }
                 .firstOrNull { it.contains("Failure", ignoreCase = true) }
                 ?.let { "ADB 静默安装失败：$it" }
-                ?: "ADB 静默安装失败：${r.output.trim().take(200).ifEmpty { "无输出" }}"
+                ?: "ADB 静默安装失败：${r.output.trim().take(200).ifEmpty { "无输出" }}", attempted = true)
         } catch (e: Exception) {
             Diag.log("[推送] ADB 静默安装不可用：${e.message}")
-            "ADB 静默安装不可用：${e.message ?: "连接失败"}"
+            ChannelResult("ADB 静默安装不可用：${e.message ?: "连接失败"}", attempted = true)
         }
     }
 
-    private fun tryRootInstall(p: Push, f: File): String? {
-        if (!Root.suPresent()) return "设备未 root（未检测到 su）且无系统安装权限"
+    private fun tryRootInstall(p: Push, f: File): ChannelResult {
+        if (!Root.suPresent()) return ChannelResult("设备未 root（未检测到 su）且无系统安装权限", attempted = false)
         var result = runRootInstallScript(p, f, withSelfRestart(p, "pm install -r -S ${f.length()}"))
-        if (result.ok) return null
+        if (result.ok) return ChannelResult(null, attempted = true)
         val out = result.out
         val stdinUnsupported = result.finished && !p.cancelled && listOf(
             "restorecon", "MEDIA_UNAVAILABLE", "unknown option", "must specify",
@@ -1090,9 +1124,9 @@ object Pushes {
                 "restorecon $tmp 2>/dev/null; chcon u:object_r:shell_data_file:s0 $tmp 2>/dev/null; " +
                 "pm install -r $tmp; rc=\$?; rm -f $tmp; exit \$rc"
             result = runRootInstallScript(p, f, withSelfRestart(p, script))
-            if (result.ok) return null
+            if (result.ok) return ChannelResult(null, attempted = true)
         }
-        return result.reason
+        return ChannelResult(result.reason, attempted = true)
     }
 
     private class RootInstallResult(val ok: Boolean, val finished: Boolean, val out: String, val reason: String)
@@ -1375,8 +1409,9 @@ object Pushes {
     private fun onPackageAdded(pkg: String) {
         val p = list.firstOrNull { it.status == Status.INSTALLING && it.session < 0 && it.pkg == pkg } ?: return
         if (installedVersion(pkg) != p.version) return
-        succeed(p)
-        Diag.log("安装结果 ${p.name}：已安装（兼容模式）")
+        // 包广播是本次安装的真实事件；同版本重装再核对更新时间已推进，防旧广播误报
+        if (p.beforeUpdate >= 0L && (installedUpdateTime(pkg) ?: 0L) <= p.beforeUpdate) return
+        succeed(p, "系统安装器（无障碍自动确认/手动确认）")
         if (bridge?.pushId == p.id) {
             bridge?.finish()
             bridge = null
@@ -1394,9 +1429,8 @@ object Pushes {
         } else {
             val ver = installedVersion(p.pkg)
             val upd = installedUpdateTime(p.pkg) ?: 0L
-            if (ver == p.version && (p.beforeUpdate < 0L || upd > p.beforeUpdate)) {
-                succeed(p)
-                Diag.log("安装结果 ${p.name}：已安装（兼容模式）")
+            if (ver == p.version && upd > p.beforeUpdate) {
+                succeed(p, "系统安装器（无障碍自动确认/手动确认）")
             } else {
                 fail(p, Msg(R.string.push_install_unfinished))
                 Diag.log("安装结果 ${p.name}：安装未完成（兼容模式）")
@@ -1436,7 +1470,9 @@ object Pushes {
             return
         }
         // 先按原始信息判断：版本更旧时 Android 13 返回的是 STATUS_FAILURE_INVALID（模拟器实测）
-        if (status == PackageInstaller.STATUS_SUCCESS) succeed(p) else fail(p, when {
+        if (status == PackageInstaller.STATUS_SUCCESS)
+            succeed(p, if (p.selfNoActionTried && p.pkg == app.packageName) "自身免确认" else "系统会话")
+        else fail(p, when {
             "DOWNGRADE" in m -> Msg(R.string.push_downgrade)
             // BB Cast 重启后放弃了没确认的安装（见 init），不是用户取消的
             "abandoned" in m -> Msg(R.string.push_install_unfinished)
@@ -1605,8 +1641,15 @@ object Pushes {
         null
     }
 
-    private fun installedSince(p: Push): Boolean =
-        installedVersion(p.pkg) == p.version && (installedUpdateTime(p.pkg) ?: 0L) >= p.time - 2000
+    /** 进程重启恢复核对：目标版本且更新时间比安装前推进才算本次装上。
+     *  同版本预装（更新时间未变）不冒充成功；旧记录无 beforeUpdate 时
+     *  同版本一律不认（宁报未完成不假成功），异版本靠推送后更新时间。 */
+    private fun installedSince(p: Push): Boolean {
+        if (installedVersion(p.pkg) != p.version) return false
+        val upd = installedUpdateTime(p.pkg) ?: 0L
+        return if (p.beforeUpdate >= 0L) upd > p.beforeUpdate
+        else p.beforeVersion != p.version && upd >= p.time - 2000
+    }
 
     /** 安装结果回报给服务端（push_status），由 AgentService 注入；id 就是服务端推送记录 id。 */
     @Volatile internal var reporter: ((id: String, status: String, reason: String?) -> Boolean)? = null
@@ -1639,14 +1682,15 @@ object Pushes {
     }
 
     @Synchronized
-    private fun succeed(p: Push) {
+    private fun succeed(p: Push, via: String) {
         // 已取消/已失败不被迟到的成功回调翻转
         if (p.cancelled || p.status == Status.FAILED) return
         p.status = Status.INSTALLED
         p.note = NO_NOTE
         // 不解除武装：低版本/OEM 安装成功页还要无障碍点完成，到期自动解除
         cancelInstallNotification(p)
-        apkFile(p.id).delete()
+        if (apkFile(p.id).delete()) Diag.log("[推送] 真安装成功，已清理缓存安装包 ${p.name}")
+        Diag.log("[推送] 安装成功（$via）${p.name}")
         if (p.pkg == app.packageName) {
             val before = p.beforeVersionName.ifEmpty {
                 if (p.beforeVersion >= 0) p.beforeVersion.toString() else "未知"
@@ -1654,7 +1698,11 @@ object Pushes {
             val after = p.targetVersionName.ifEmpty {
                 installedVersionName(p.pkg) ?: p.version.toString()
             }
-            Diag.log("[推送] 客户端升级完成，升级前版本 $before，升级后版本 $after")
+            if (p.beforeVersion >= 0 && p.beforeVersion == p.version) {
+                Diag.log("[推送] 客户端同版本重装完成，版本 $after（$via）")
+            } else {
+                Diag.log("[推送] 客户端升级完成，升级前版本 $before，升级后版本 $after（$via）")
+            }
         }
         report(p, "INSTALLED")
     }
@@ -1667,7 +1715,7 @@ object Pushes {
         p.status = Status.FAILED
         p.note = reason
         cancelInstallNotification(p)
-        apkFile(p.id).delete()
+        if (apkFile(p.id).delete()) Diag.log("[推送] 安装终态失败，已清理缓存安装包 ${p.name}（${Lang.log(reason)}）")
         report(p, "FAILED", Lang.log(reason))
     }
 
@@ -1699,7 +1747,7 @@ object Pushes {
                 JSONObject().put("id", it.id).put("name", it.name).put("size", it.size).put("from", it.from).put("time", it.time)
                     .put("status", it.status.name).put("noteKey", app.resources.getResourceEntryName(it.note.id))
                     .put("silent", it.silent).put("cancelled", it.cancelled).put("heldSince", it.heldSince)
-                    .put("beforeVersion", it.beforeVersion).put("beforeVersionName", it.beforeVersionName)
+                    .put("beforeVersion", it.beforeVersion).put("beforeUpdate", it.beforeUpdate).put("beforeVersionName", it.beforeVersionName)
                     .put("targetVersionName", it.targetVersionName)
                     .put("terminalReplayed", it.terminalReplayed)
                     .put("noteArgs", JSONArray(it.note.args.map { a -> a.toString() })).put("pkg", it.pkg).put("version", it.version).put("session", it.session)
