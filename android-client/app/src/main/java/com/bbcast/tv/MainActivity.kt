@@ -24,6 +24,7 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import com.bbcast.tv.calculator.CalculatorActivity
 import kotlin.concurrent.thread
 
 /**
@@ -237,9 +238,6 @@ class MainActivity : Activity() {
         }
         val topBtns = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END).apply { topMargin = dp(12); marginEnd = dp(12) }
         }
         topBtns.addView(circleBtn(Lang.buttonText(this), 15f,
             getString(R.string.lang_desc, Lang.label(this)), Lang.mode(this) == "auto") {
@@ -251,25 +249,39 @@ class MainActivity : Activity() {
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
         })
-        root.addView(topBtns)
-        // 诊断入口：右侧主题图标正下方的小按钮（与图标同宽对齐），只写「诊断」；
-        // 查看运行日志、支持一键复制，显示与否由服务端开关控制（见 render）
-        diagButton = Button(this).apply {
-            text = getString(R.string.diag_short)
+        // 右上角纵列：语言/主题圆钮在上，诊断、计算入口依次在下（与主题图标同宽右对齐）；
+        // 诊断被服务端隐藏时计算入口自动上移，不留空位、不遮挡权限区
+        val rightColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END).apply { topMargin = dp(12); marginEnd = dp(12) }
+        }
+        rightColumn.addView(topBtns)
+        fun sideBtn(label: String, desc: String, onClick: () -> Unit) = Button(this).apply {
+            text = label
             textSize = 11f
-            contentDescription = getString(R.string.diag_logs)
+            contentDescription = desc
             minWidth = 0
             minHeight = 0
             minimumWidth = 0
             minimumHeight = 0
             setPadding(dp(4), dp(2), dp(4), dp(2))
             BbTheme.styleButton(this)
-            setOnClickListener { startActivity(Intent(this@MainActivity, DiagActivity::class.java)) }
-            layoutParams = FrameLayout.LayoutParams(dp(44), dp(32), Gravity.TOP or Gravity.END).apply {
-                topMargin = dp(64); marginEnd = dp(12)
-            }
+            Ui.scaleOnFocus(this)
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(32)).apply { topMargin = dp(8) }
         }
-        root.addView(diagButton)
+        // 诊断入口：只写「诊断」，查看运行日志、支持一键复制，显示与否由服务端开关控制（见 render）
+        diagButton = sideBtn(getString(R.string.diag_short), getString(R.string.diag_logs)) {
+            startActivity(Intent(this@MainActivity, DiagActivity::class.java))
+        }
+        rightColumn.addView(diagButton)
+        rightColumn.addView(sideBtn(getString(R.string.calc_short), getString(R.string.calc_title)) {
+            startActivity(Intent(this@MainActivity, CalculatorActivity::class.java))
+        })
+        root.addView(rightColumn)
         setContentView(root)
     }
 

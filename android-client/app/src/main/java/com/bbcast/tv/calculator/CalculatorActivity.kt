@@ -1,0 +1,291 @@
+package com.bbcast.tv.calculator
+
+import android.app.Activity
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import com.bbcast.tv.BbTheme
+import com.bbcast.tv.Diag
+import com.bbcast.tv.Lang
+import com.bbcast.tv.R
+import com.bbcast.tv.Ui
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 简单计算器：十进制四则运算 + 历史记录，无科学计算。
+ * 代码建 View 沿用客户端 BbTheme/Lang；不套 Ui.fit 的 960×540 缩放，
+ * 手机竖屏按键保持正常尺寸，车机横屏改为左右分栏（键盘左、历史右）。
+ */
+class CalculatorActivity : Activity() {
+    override fun attachBaseContext(base: Context) =
+        super.attachBaseContext(BbTheme.wrap(Lang.wrap(base)))
+
+    private lateinit var store: CalcHistoryStore
+    private var history: List<CalcRecord> = emptyList()
+    private val engine = CalcEngine { record ->
+        history = CalcHistory.add(history, record)
+        store.save(history)
+        renderHistory()
+    }
+    private lateinit var exprView: TextView
+    private lateinit var displayView: TextView
+    private lateinit var historyBox: LinearLayout
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        BbTheme.applyWindow(this)
+        store = CalcHistoryStore(this)
+        history = store.load()
+        Diag.log("[计算器] 打开计算器")
+        buildUi()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        BbTheme.applyWindow(this)
+        buildUi() // 引擎与历史在字段里，旋转重建布局不丢当前计算
+    }
+
+    private fun dp(v: Int) = Ui.dp(this, v.toFloat())
+
+    private fun buildUi() {
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val root = LinearLayout(this).apply {
+            orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            setBackgroundColor(BbTheme.bg(this@CalculatorActivity))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        left.addView(titleRow())
+        exprView = TextView(this).apply {
+            textSize = 16f
+            gravity = Gravity.END
+            setTextColor(BbTheme.muted(this@CalculatorActivity))
+            setPadding(dp(8), dp(10), dp(8), 0)
+            minHeight = dp(30)
+        }
+        left.addView(exprView)
+        displayView = TextView(this).apply {
+            textSize = 44f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setTextColor(BbTheme.text(this@CalculatorActivity))
+            setPadding(dp(8), 0, dp(8), dp(10))
+            maxLines = 1
+        }
+        left.addView(displayView)
+        left.addView(keypad(landscape),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val historyPanel = historyPanel()
+        if (landscape) {
+            root.addView(left, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 3f))
+            root.addView(historyPanel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 2f).apply {
+                marginStart = dp(16)
+            })
+        } else {
+            root.addView(left, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 3f))
+            root.addView(historyPanel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 2f))
+        }
+        setContentView(root)
+        refresh()
+        renderHistory()
+    }
+
+    private fun titleRow(): LinearLayout {
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        row.addView(TextView(this).apply {
+            text = getString(R.string.calc_title)
+            textSize = 20f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(BbTheme.text(this@CalculatorActivity))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(Button(this).apply {
+            text = getString(R.string.btn_back)
+            textSize = 13f
+            BbTheme.styleButton(this)
+            Ui.scaleOnFocus(this)
+            setOnClickListener { finish() }
+        })
+        return row
+    }
+
+    private fun keypad(landscape: Boolean): LinearLayout {
+        val pad = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val rows: List<List<Key>> = listOf(
+            listOf(
+                Key("AC", getString(R.string.calc_clear), KeyKind.FUNC) { engine.clear() },
+                Key("+/-", getString(R.string.calc_negate), KeyKind.FUNC) { engine.negate() },
+                Key("%", getString(R.string.calc_percent), KeyKind.FUNC) { engine.percent() },
+                Key("÷", "÷", KeyKind.OP) { engine.inputOp(CalcEngine.Op.DIV) },
+            ),
+            listOf(
+                digit(7), digit(8), digit(9),
+                Key("×", "×", KeyKind.OP) { engine.inputOp(CalcEngine.Op.MUL) },
+            ),
+            listOf(
+                digit(4), digit(5), digit(6),
+                Key("-", "-", KeyKind.OP) { engine.inputOp(CalcEngine.Op.SUB) },
+            ),
+            listOf(
+                digit(1), digit(2), digit(3),
+                Key("+", "+", KeyKind.OP) { engine.inputOp(CalcEngine.Op.ADD) },
+            ),
+            listOf(
+                Key("DEL", getString(R.string.calc_backspace), KeyKind.FUNC) { engine.backspace() },
+                digit(0),
+                Key(".", getString(R.string.calc_dot), KeyKind.DIGIT) { engine.inputDot() },
+                Key("=", getString(R.string.calc_equals), KeyKind.EQUALS) { engine.equals() },
+            ),
+        )
+        for (rowKeys in rows) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (key in rowKeys) {
+                row.addView(keyButton(key), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                    setMargins(dp(3), dp(3), dp(3), dp(3))
+                })
+            }
+            pad.addView(row, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        pad.minimumHeight = dp(if (landscape) 220 else 240)
+        return pad
+    }
+
+    private enum class KeyKind { DIGIT, FUNC, OP, EQUALS }
+    private data class Key(val label: String, val desc: String, val kind: KeyKind, val action: () -> Unit)
+
+    private fun digit(d: Int) = Key(d.toString(), d.toString(), KeyKind.DIGIT) { engine.inputDigit(d) }
+
+    private fun keyButton(key: Key): Button = Button(this).apply {
+        text = key.label
+        contentDescription = key.desc
+        textSize = if (key.label.length > 2) 16f else 22f
+        minWidth = 0
+        minHeight = 0
+        minimumWidth = 0
+        minimumHeight = 0
+        setPadding(0, 0, 0, 0)
+        when (key.kind) {
+            KeyKind.DIGIT -> BbTheme.styleButton(this)
+            KeyKind.FUNC -> BbTheme.styleButton(this, BbTheme.muted(this@CalculatorActivity))
+            KeyKind.OP -> BbTheme.styleButton(this, BbTheme.accentText(this@CalculatorActivity))
+            KeyKind.EQUALS -> {
+                BbTheme.styleButton(this, 0xFFFFFFFF.toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 999f * resources.displayMetrics.density
+                    setColor(if (BbTheme.isLight(this@CalculatorActivity)) 0xFF14532D.toInt() else 0xFF1F9E48.toInt())
+                }
+            }
+        }
+        Ui.scaleOnFocus(this)
+        setOnClickListener {
+            key.action()
+            refresh()
+        }
+    }
+
+    private fun historyPanel(): LinearLayout {
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val head = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        head.addView(TextView(this).apply {
+            text = getString(R.string.calc_history)
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(BbTheme.text(this@CalculatorActivity))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(Button(this).apply {
+            text = getString(R.string.calc_history_clear)
+            textSize = 12f
+            BbTheme.styleButton(this)
+            Ui.scaleOnFocus(this)
+            setOnClickListener {
+                history = emptyList()
+                store.clear()
+                renderHistory()
+            }
+        })
+        panel.addView(head)
+        historyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        panel.addView(ScrollView(this).apply { addView(historyBox) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        return panel
+    }
+
+    private fun renderHistory() {
+        if (!::historyBox.isInitialized) return
+        historyBox.removeAllViews()
+        if (history.isEmpty()) {
+            historyBox.addView(TextView(this).apply {
+                text = getString(R.string.calc_history_empty)
+                textSize = 13f
+                setTextColor(BbTheme.muted(this@CalculatorActivity))
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+            })
+            return
+        }
+        val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.US)
+        for (record in history) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                isClickable = true
+                isFocusable = true
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(BbTheme.surface(this@CalculatorActivity))
+                }
+                contentDescription = "${record.expression} ${record.result}"
+                setOnClickListener {
+                    engine.loadResult(record.result)
+                    refresh()
+                }
+            }
+            item.addView(TextView(this).apply {
+                text = "${record.expression}  ${fmt.format(Date(record.timeMillis))}"
+                textSize = 13f
+                setTextColor(BbTheme.muted(this@CalculatorActivity))
+            })
+            item.addView(TextView(this).apply {
+                text = "= ${record.result}"
+                textSize = 18f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(BbTheme.text(this@CalculatorActivity))
+            })
+            Ui.scaleOnFocus(item)
+            historyBox.addView(item, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            })
+        }
+    }
+
+    private fun refresh() {
+        exprView.text = engine.expression
+        if (engine.error) {
+            displayView.text = getString(R.string.calc_error_div_zero)
+            displayView.textSize = 28f
+            displayView.setTextColor(BbTheme.bad(this))
+        } else {
+            displayView.text = engine.display
+            displayView.textSize = when {
+                engine.display.length > 14 -> 28f
+                engine.display.length > 10 -> 36f
+                else -> 44f
+            }
+            displayView.setTextColor(BbTheme.text(this))
+        }
+    }
+}

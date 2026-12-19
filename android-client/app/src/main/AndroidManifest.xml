@@ -127,6 +127,14 @@
             android:exported="false"
             android:screenOrientation="fullSensor" />
 
+        <!-- 简单计算器：十进制四则运算 + 历史记录，主界面右上角入口进入 -->
+        <activity
+            android:name=".calculator.CalculatorActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
+            android:exported="false"
+            android:label="@string/calc_title"
+            android:screenOrientation="fullSensor" />
+
         <activity
             android:name=".SettingsActivity"
             android:exported="false"
