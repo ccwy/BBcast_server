@@ -1170,7 +1170,8 @@ class AgentService : Service() {
                     Diag.log("[权限] $source $channel，触发屏幕采集授权")
                     withContext(Dispatchers.Main) {
                         // 本任务只由开机自启/覆盖升级排队，允许自动确认（服务端触发同样允许）
-                        Perms.requestScreenConsent(applicationContext, source, autoConfirm = true)
+                        Perms.requestScreenConsent(applicationContext, source, autoConfirm = true,
+                            retreatAfterGrant = true)
                     }
                     return@launch
                 }

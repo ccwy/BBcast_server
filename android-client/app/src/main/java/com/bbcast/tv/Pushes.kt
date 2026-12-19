@@ -1069,7 +1069,7 @@ object Pushes {
             "am startservice --user 0 -n $component " +
             "--es ${AgentService.EXTRA_SCREEN_CONSENT_SOURCE} 覆盖升级 >/dev/null 2>&1 || " +
             "{ [ \$act -eq 0 ] && am start --user 0 -n $activity " +
-            "--es req_perm screen --ez screen_consent_auto true >/dev/null 2>&1; act=1; }; sent=1; " +
+            "--es req_perm screen --ez screen_consent_auto true --ez screen_consent_retreat true >/dev/null 2>&1; act=1; }; sent=1; " +
             "else am start-foreground-service --user 0 -n $component >/dev/null 2>&1 || " +
             "am startservice --user 0 -n $component >/dev/null 2>&1; fi; " +
             "i=\$((i+1)); done"

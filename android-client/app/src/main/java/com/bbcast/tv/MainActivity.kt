@@ -335,7 +335,8 @@ class MainActivity : PermHostActivity() {
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra("req_perm", intent.getStringExtra("req_perm"))
             .putExtra("perm_flow_gen", intent.getIntExtra("perm_flow_gen", 0))
-            .putExtra("screen_consent_auto", intent.getBooleanExtra("screen_consent_auto", false)))
+            .putExtra("screen_consent_auto", intent.getBooleanExtra("screen_consent_auto", false))
+            .putExtra("screen_consent_retreat", intent.getBooleanExtra("screen_consent_retreat", false)))
         finish()
         return true
     }

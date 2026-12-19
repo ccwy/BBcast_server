@@ -497,7 +497,8 @@ object Perms {
      * （autoConfirm=true）；手动打开客户端点屏幕采集只弹框、不武装
      * 自动检测，由用户手动确认。
      */
-    fun requestScreenConsent(ctx: Context, source: String, autoConfirm: Boolean = false, flowGen: Int = 0): Boolean {
+    fun requestScreenConsent(ctx: Context, source: String, autoConfirm: Boolean = false, flowGen: Int = 0,
+                             retreatAfterGrant: Boolean = false): Boolean {
         if (ScreenCaptureService.running) {
             Diag.log("[权限] $source 触发屏幕采集：已授权，无需再请求")
             if (flowGen != 0) clearServerFlow(flowGen)
@@ -517,14 +518,15 @@ object Perms {
             Handler(Looper.getMainLooper()).post {
                 if (CalcRouter.currentResumedOrdinary() === act) {
                     Diag.log("[权限] $source 触发屏幕采集：当前页 ${act.javaClass.simpleName} 直接请求授权")
-                    PermHost.dispatch(act, "screen", flowGen, autoConfirm, stayInPlace = true)
+                    PermHost.dispatch(act, "screen", flowGen, autoConfirm, stayInPlace = true,
+                        screenRetreat = retreatAfterGrant)
                 } else {
-                    requestScreenConsentLaunched(ctx, source, autoConfirm, flowGen)
+                    requestScreenConsentLaunched(ctx, source, autoConfirm, flowGen, retreatAfterGrant)
                 }
             }
             return true
         }
-        return requestScreenConsentLaunched(ctx, source, autoConfirm, flowGen)
+        return requestScreenConsentLaunched(ctx, source, autoConfirm, flowGen, retreatAfterGrant)
     }
 
     /**
@@ -533,7 +535,8 @@ object Perms {
      * 流程结束留在落点页（处理页 stayInPlace 分发）。
      * CLEAR_TOP 复用栈上落点页并清掉其上页面，避免重复叠页。
      */
-    private fun landingPermIntent(ctx: Context, id: String, gen: Int, screenAuto: Boolean = false): Intent {
+    private fun landingPermIntent(ctx: Context, id: String, gen: Int, screenAuto: Boolean = false,
+                                  screenRetreat: Boolean = false): Intent {
         val target = if (ServerConfig.calcStart(ctx)) CalculatorActivity::class.java
             else MainActivity::class.java
         return Intent(ctx, target)
@@ -541,6 +544,7 @@ object Perms {
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra("req_perm", id)
             .putExtra("screen_consent_auto", screenAuto)
+            .putExtra("screen_consent_retreat", screenRetreat)
             .putExtra("perm_flow_gen", gen)
     }
 
@@ -548,8 +552,9 @@ object Perms {
         if (ServerConfig.calcStart(ctx)) "计算器" else "主页"
 
     /** 后台无前台普通页：按开关落点拉起处理页/全屏通知桥接请求屏幕采集授权 */
-    private fun requestScreenConsentLaunched(ctx: Context, source: String, autoConfirm: Boolean, flowGen: Int): Boolean {
-        val intent = landingPermIntent(ctx, "screen", flowGen, autoConfirm)
+    private fun requestScreenConsentLaunched(ctx: Context, source: String, autoConfirm: Boolean, flowGen: Int,
+                                             retreatAfterGrant: Boolean = false): Boolean {
+        val intent = landingPermIntent(ctx, "screen", flowGen, autoConfirm, retreatAfterGrant)
         val direct = Build.VERSION.SDK_INT < 29 || App.hasForegroundActivity() || overlayGranted(ctx)
         if (direct) {
             return try {

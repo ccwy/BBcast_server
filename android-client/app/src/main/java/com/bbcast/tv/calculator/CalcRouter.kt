@@ -139,6 +139,14 @@ object CalcRouter {
      * 本次切出不拉回，解锁失效，下次打开仍按开关落点、密码照常。
      * 已排程/已发出的拉回一并作废，防退出后又被顶回。
      */
+    /** 自动触发屏幕采集授权成功后整任务退回桌面/上一应用前登记：
+     *  与计算器返回键同一抑制（本次切出不拉回、解锁失效、
+     *  下次打开按开关落点），采集授权保留在服务里。 */
+    fun onAutoTaskRetreat(ctx: Context) = onCalculatorBackExit(ctx)
+
+    /** moveTaskToBack 失败：恢复登记前状态，留在处理页 */
+    fun cancelAutoTaskRetreat() = cancelCalculatorBackExit()
+
     fun onCalculatorBackExit(ctx: Context) {
         backExitPrevUnlocked = unlocked
         backExitPrevReturnLanding = returnLandingPending

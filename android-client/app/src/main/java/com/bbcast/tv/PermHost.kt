@@ -93,6 +93,9 @@ object PermHost {
         var pendingAskGen = 0
         var screenFlowGen = 0
         var screenConsentAutoConfirm = false
+        /** 开机/覆盖升级/无障碍绑定自动触发：授权成功整任务退回桌面/上一应用；
+         *  手动/服务端显式申请为 false，成功留在处理页 */
+        var screenConsentRetreatAfterGrant = false
         /** 当前页处理中（stayInPlace）：已向 CalcRouter 登记抑制 */
         var flowActive = false
         /** 本轮是否允许抑制：手动点击/当前页/落点页处理抑制；
@@ -153,7 +156,8 @@ object PermHost {
      * 按当前状态复查、代次核对后在 [act] 上弹窗/跳设置。
      * stayInPlace=true 时流程抑制计算器锁定，结束留在原页。
      */
-    fun dispatch(act: Activity, id: String, gen: Int, screenAuto: Boolean, stayInPlace: Boolean) {
+    fun dispatch(act: Activity, id: String, gen: Int, screenAuto: Boolean, stayInPlace: Boolean,
+                 screenRetreat: Boolean = false) {
         state(act).allowSuppress = stayInPlace
         if (stayInPlace) beginFlow(act)
         // 服务端流程已因断开作废（代次对不上）：旧请求直接丢弃，
@@ -204,7 +208,8 @@ object PermHost {
                     openAccessibilitySettings(act, noteManualOff = false)
                 }
                 // 自动确认标记由开机/覆盖升级任务或服务端触发经 Perms 传入；手动点击不带标记
-                "screen" -> launchScreenShare(act, autoConfirmRequested = screenAuto)
+                "screen" -> launchScreenShare(act, autoConfirmRequested = screenAuto,
+                    retreatAfterGrant = screenRetreat)
                 "adb" -> authorizeAdb(act)
                 "wireless_debug" -> openWireless(act)
                 "virtual_screen" -> {
@@ -234,15 +239,17 @@ object PermHost {
         val id = intent?.getStringExtra("req_perm") ?: return false
         val gen = intent.getIntExtra("perm_flow_gen", 0)
         val screenAuto = intent.getBooleanExtra("screen_consent_auto", false)
+        val screenRetreat = intent.getBooleanExtra("screen_consent_retreat", false)
         // 消费掉请求标记：同一 Intent 不重复执行（旋转/恢复不复活旧流程）
         intent.removeExtra("req_perm")
         intent.removeExtra("perm_flow_gen")
         intent.removeExtra("screen_consent_auto")
+        intent.removeExtra("screen_consent_retreat")
         state(act).allowSuppress = true
         beginFlow(act)
         main.post {
             if (act.isFinishing || act.isDestroyed) endFlow(act)
-            else dispatch(act, id, gen, screenAuto, stayInPlace = true)
+            else dispatch(act, id, gen, screenAuto, stayInPlace = true, screenRetreat = screenRetreat)
         }
         return true
     }
@@ -548,7 +555,8 @@ object PermHost {
         act.requestPermissions(missing.toTypedArray(), reqCode)
     }
 
-    fun launchScreenShare(act: Activity, autoConfirmRequested: Boolean = false) {
+    fun launchScreenShare(act: Activity, autoConfirmRequested: Boolean = false,
+                          retreatAfterGrant: Boolean = false) {
         beginFlow(act)
         val st = state(act)
         if (ScreenCaptureService.running) { changed(act); endFlowDeferred(act); return }
@@ -556,6 +564,7 @@ object PermHost {
         // 这里做最后一道门控，覆盖排队期间开关被关、旧 Intent 残留等竞态。
         val autoConfirm = autoConfirmRequested && Watchdogs.enabled(act, Watchdogs.SCREEN_AUTO)
         st.screenConsentAutoConfirm = autoConfirm
+        st.screenConsentRetreatAfterGrant = retreatAfterGrant
         st.screenFlowGen = st.dispatchFlowGen
         Diag.log("[权限] 请求屏幕共享授权" +
             if (autoConfirm) "（自动触发，ADB/无障碍/root 自动确认）" else "（手动确认）")
@@ -580,18 +589,25 @@ object PermHost {
             // 拉起失败立即停止自动确认，不留误点窗口
             ScreenConsentAuto.stop()
             st.screenConsentAutoConfirm = false
+            st.screenConsentRetreatAfterGrant = false
             Diag.log("[权限] 拉起屏幕共享授权失败：${e.javaClass.simpleName}: ${e.message}")
             endFlowDeferred(act)
         }
     }
 
-    /** 屏幕采集授权结果（当前页/落点页回调）：成功启动采集服务，
-     *  流程结束留在处理页（当前页或开关落点页），不回桌面 */
+    /** 屏幕采集授权结果（当前页/落点页回调）：成功启动采集服务。
+     *  开机/覆盖升级/无障碍绑定自动触发成功后整任务退回桌面/上一
+     *  应用，不把计算器/主页留在前台打扰，授权保留、下次打开按
+     *  开关落点；手动/服务端显式申请成功留在处理页。自动确认失败
+     *  （取消/拒绝）留在处理页等待手动确认并明确日志。 */
     fun handleActivityResult(act: Activity, requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != MP_REQ) return false
         val st = state(act)
         ScreenConsentAuto.stop()
+        val autoConfirm = st.screenConsentAutoConfirm
+        val retreat = st.screenConsentRetreatAfterGrant
         st.screenConsentAutoConfirm = false
+        st.screenConsentRetreatAfterGrant = false
         val gen = st.screenFlowGen
         st.screenFlowGen = 0
         if (gen != 0 && gen != Perms.flowGeneration()) {
@@ -608,14 +624,33 @@ object PermHost {
                 putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
                 putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
             }
+            var started = false
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) act.startForegroundService(i) else act.startService(i)
+                started = true
             } catch (e: Exception) {
                 // Android 14 在后台启动 mediaProjection 前台服务会被拒绝，记录原因而不是直接崩溃
-                Diag.log("[权限] 启动屏幕采集服务失败：${e.javaClass.simpleName}: ${e.message}")
+                Diag.log("[权限] 启动屏幕采集服务失败：${e.javaClass.simpleName}: ${e.message}，留在处理页")
+            }
+            if (started && retreat) {
+                // 延时等采集服务 onStartCommand 在前台执行完（Android 14
+                // mediaProjection 前台服务要求），再整任务退回；登记抑制
+                // 防切出拉回把计算器/主页顶回，解锁失效、下次打开按开关落点
+                main.postDelayed({
+                    if (act.isFinishing || act.isDestroyed) return@postDelayed
+                    CalcRouter.onAutoTaskRetreat(act)
+                    if (act.moveTaskToBack(true)) {
+                        Diag.log("[权限] 自动触发屏幕采集授权成功，退回桌面/上一应用（授权保留，下次打开按开关落点）")
+                    } else {
+                        CalcRouter.cancelAutoTaskRetreat()
+                        Diag.log("[权限] 自动触发屏幕采集授权成功但退回失败，留在处理页")
+                    }
+                }, 500)
             }
         } else {
-            Diag.log("[权限] 屏幕共享授权被取消或拒绝")
+            Diag.log(if (autoConfirm)
+                "[权限] 屏幕共享授权自动确认未成功（取消/拒绝），留在处理页等待手动确认"
+                else "[权限] 屏幕共享授权被取消或拒绝，留在处理页")
         }
         changed(act)
         return true
