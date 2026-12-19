@@ -1,25 +1,9 @@
-// 登录账号密码修改弹窗：由导航栏右上角用户名按钮打开，所有控制台页面共用。
+// 登录账号密码修改弹窗：由导航栏“账号”按钮打开，所有控制台页面共用。
 import { api } from '../core/auth.js';
 import { t } from '../core/i18n.js';
 import { friendlyError } from '../core/remote.js';
 
 let mask = null;
-
-// 右上角按钮显示当前登录用户名；去掉 data-i18n，避免切换语言时被“账号/Account”覆盖。
-export function setAccountButtonUsername(username) {
-  const btn = document.getElementById('accountBtn');
-  if (!btn || !username) return;
-  btn.removeAttribute('data-i18n');
-  btn.textContent = username;
-}
-
-export async function loadAccountButtonUsername() {
-  try {
-    const r = await api('/api/me');
-    const j = await r.json().catch(() => ({}));
-    if (j.loggedIn && j.username) setAccountButtonUsername(j.username);
-  } catch (_) { /* 拉取失败保留“账号”兜底文案 */ }
-}
 
 function closeAccountModal() {
   if (!mask) return;
@@ -100,10 +84,7 @@ export async function openAccountModal() {
   try {
     const r = await api('/api/me');
     const j = await r.json().catch(() => ({}));
-    if (j.loggedIn && j.username) {
-      setAccountButtonUsername(j.username);
-      if (!username.input.value) username.input.value = j.username;
-    }
+    if (j.loggedIn && j.username && !username.input.value) username.input.value = j.username;
   } catch (_) { /* 只影响预填，提交时服务端仍会校验 */ }
 
   save.onclick = async () => {
@@ -127,7 +108,6 @@ export async function openAccountModal() {
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || j.ok === false) throw new Error(j.reason || ('HTTP ' + r.status));
-      setAccountButtonUsername(j.username || name);
       msg.className = 'small text-success';
       msg.textContent = t('account_saved');
       window.setTimeout(closeAccountModal, 900);

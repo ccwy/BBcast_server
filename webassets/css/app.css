@@ -42,14 +42,15 @@ body { background: var(--bb-bg); overflow-x: hidden; overflow-x: clip; }
 .bb-nav-device { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
 .bb-nav-device select { width: auto; max-width: 280px; min-width: 0; text-overflow: ellipsis; }
 .bb-nav-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
-/* 右上角五按钮与登录页主题按钮同尺寸（46×28）；长用户名/英文文案省略，不撑宽。 */
+/* 桌面右上角五按钮与设备下拉框同高：下拉框为 .875rem×1.5 行高
+   + .5rem 上下内边距 + 2px 边框（默认根字号下 31px）；宽度统一 52px。 */
 .bb-nav-actions .btn {
-  width: 46px; height: 28px; min-width: 46px; max-width: 46px; flex: 0 0 46px;
+  width: 3.25rem; height: calc(1.3125rem + .5rem + 2px);
+  min-width: 3.25rem; max-width: 3.25rem; flex: 0 0 3.25rem;
   display: inline-flex; align-items: center; justify-content: center;
-  padding: 0; font-size: 11px; line-height: 1; border-radius: 8px;
+  padding: 0; font-size: 12px; line-height: 1; border-radius: 8px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-#accountBtn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bb-nav-more { display: none; flex: 0 0 auto; }
 
 /* 导航面包屑：桌面和移动端都固定显示，移动端不换行、可横向滚动 */
@@ -73,8 +74,8 @@ body { background: var(--bb-bg); overflow-x: hidden; overflow-x: clip; }
     box-shadow: 0 8px 24px var(--bb-shadow);
   }
   .bb-nav-actions.show { display: flex; }
-  /* 展开按钮由原约 134px 缩短一半至 67px，高度仍与登录页主题按钮一致。 */
-  .bb-nav-actions .btn { width: 67px; max-width: 67px; flex-basis: auto; text-align: center; }
+  /* 展开按钮由原约 134px 缩短一半至 67px；移动端保持原 67×28px、11px。 */
+  .bb-nav-actions .btn { width: 67px; height: 28px; max-width: 67px; flex-basis: auto; font-size: 11px; text-align: center; }
   .bb-nav-more { display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 28px; padding: 0; font-size: 16px; line-height: 1; border-radius: 8px; }
   .navbar .bb-crumb { padding: 2px 8px 3px; font-size: 11px; }
   .navbar .nav-tabs { margin-bottom: .45rem !important; }
