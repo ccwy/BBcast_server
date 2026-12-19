@@ -1179,12 +1179,13 @@ func (s *Store) LocationsByTenant(tenantID string) []Location {
 
 // ---------- 控制台配置（settings 表）----------
 
-// settingKeys 允许写入的配置键白名单：全站只有定位地图三项在用。
+// settingKeys 允许写入的配置键白名单：全站只有定位地图四项在用。
 // 无白名单时任意键都能写进 DB+内存缓存且永不清理，只增不减。
 var settingKeys = map[string]bool{
-	"map.provider":  true,
-	"map.key.amap":  true,
-	"map.key.baidu": true,
+	"map.provider":      true,
+	"map.key.amap":      true,
+	"map.security.amap": true,
+	"map.key.baidu":     true,
 }
 
 // ValidSettingKey 报告 key 是否在配置键白名单内。

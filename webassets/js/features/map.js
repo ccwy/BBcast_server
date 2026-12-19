@@ -17,6 +17,14 @@ let keyByProvider = {
   amap: storeGet('bbcast-map-key-amap'),
   baidu: storeGet('bbcast-map-key-baidu'),
 };
+// 高德安全密钥（securityJsCode）：2021-12-02 后申请的 Web 端 Key 必须
+// 与安全密钥一起用，否则 JSAPI 鉴权失败、地图空白。只存服务端设置，
+// 不进 localStorage；加载 SDK 前写入 window._AMapSecurityConfig。
+let amapSecurityCode = '';
+// 地图设置未拉完前不加载高德/百度 SDK：先用 localStorage 旧 Key 抢先
+// 加载、设置回来再换 Key/安全密钥重注入，两份脚本执行顺序不定，
+// 后执行的旧脚本会重置 AMap 命名空间、孤儿化刚建好的地图。
+let mapSettingsReady = false;
 let currentLoc = null;
 let tracks = [];
 let trackQuery = '';
@@ -209,6 +217,8 @@ async function loadMapSettings() {
   if (loaded) provider = ['osm', 'amap', 'baidu'].includes(st['map.provider']) ? st['map.provider'] : 'osm';
   keyByProvider.amap = st['map.key.amap'] || '';
   keyByProvider.baidu = st['map.key.baidu'] || '';
+  amapSecurityCode = st['map.security.amap'] || '';
+  mapSettingsReady = true;
   // 服务端为准：数据库清空后同步清浏览器缓存，避免旧 Key 复活
   if (!keyByProvider.amap) storeDel('bbcast-map-key-amap');
   if (!keyByProvider.baidu) storeDel('bbcast-map-key-baidu');
@@ -232,6 +242,7 @@ async function openSettings() {
   await loadMapSettings(); // 打开前重拉，另一端刚改的不被 stale 快照顶回
   const snapProvider = provider;
   const snapKeys = { ...keyByProvider };
+  const snapSecurity = amapSecurityCode;
   if ($('#mapSettingsModal')) return;
   const mask = document.createElement('div');
   mask.className = 'bb-modal-mask';
@@ -277,6 +288,17 @@ async function openSettings() {
   const keyTip = document.createElement('div');
   keyTip.className = 'small text-secondary';
   keyTip.textContent = t('loc_key_tip');
+  // 高德安全密钥单独一项：与 Key 同在高德控制台该 Key 下查看，
+  // 2021-12-02 后申请的 Key 不填安全密钥地图加载不出来。
+  const securityLabel = document.createElement('label');
+  securityLabel.className = 'form-label small mb-0';
+  securityLabel.textContent = t('loc_amap_security');
+  const securityInput = document.createElement('input');
+  securityInput.id = 'mapAmapSecurity';
+  securityInput.className = 'form-control form-control-sm';
+  securityInput.type = 'text';
+  securityInput.autocomplete = 'off';
+  securityInput.placeholder = t('loc_amap_security_ph');
   const msg = document.createElement('div');
   msg.className = 'small text-danger';
 
@@ -284,6 +306,9 @@ async function openSettings() {
     const p = select.value;
     keyInput.disabled = p === 'osm';
     keyInput.value = p === 'osm' ? '' : keyOf(p);
+    securityLabel.style.display = p === 'amap' ? '' : 'none';
+    securityInput.style.display = p === 'amap' ? '' : 'none';
+    securityInput.value = p === 'amap' ? amapSecurityCode : '';
     keyInput.placeholder = p === 'osm' ? t('loc_no_key') : t(p === 'amap' ? 'loc_amap_key_ph' : 'loc_baidu_key_ph');
     keyTip.textContent = p === 'osm' ? t('loc_osm_tip') : t(p === 'amap' ? 'loc_amap_key_guide' : 'loc_baidu_key_guide');
     const url = p === 'amap' ? 'https://console.amap.com/dev/key/app' : 'https://lbsyun.baidu.com/apiconsole/key';
@@ -297,7 +322,7 @@ async function openSettings() {
   };
   select.onchange = syncKey;
   syncKey();
-  body.append(providerLabel, select, keyLabel, keyInput, keyTip, msg);
+  body.append(providerLabel, select, keyLabel, keyInput, securityLabel, securityInput, keyTip, msg);
 
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
@@ -322,6 +347,8 @@ async function openSettings() {
       return;
     }
     if (p === 'amap' || p === 'baidu') keyByProvider[p] = k;
+    const security = p === 'amap' ? securityInput.value.trim() : snapSecurity;
+    if (p === 'amap') amapSecurityCode = security;
     provider = p;
     storeSet('bbcast-map-provider', provider);
     if (k) storeSet('bbcast-map-key-' + p, k);
@@ -332,6 +359,8 @@ async function openSettings() {
       const items = {};
       if (p !== snapProvider) items['map.provider'] = p;
       if ((p === 'amap' || p === 'baidu') && k && k !== (snapKeys[p] || '')) items['map.key.' + p] = k;
+      // 安全密钥允许清空（空串删服务端项）：旧 Key 不需要时可去掉。
+      if (p === 'amap' && security !== snapSecurity) items['map.security.amap'] = security;
       await saveMapSettings(items);
       close();
       buildMap();
@@ -349,7 +378,7 @@ async function openSettings() {
 
 function resizeMap() {
   try { if (lmap) lmap.invalidateSize(); } catch (_) {}
-  try { if (amap) amap.resize(); } catch (_) {}
+  try { if (amap && amap.resize) amap.resize(); } catch (_) {}
 }
 
 // 左下角比例尺标签：明确标出当前缩放对应的实际距离（原生控件在部分地图源不显示数字）
@@ -415,6 +444,7 @@ function buildMap() {
     setTimeout(updateScaleLabel, 150);
     setTimeout(() => { try { lmap.invalidateSize(); } catch (_) {} }, 120);
   } else if (provider === 'amap') {
+    if (!mapSettingsReady) { mapPlaceholder(t('loc_map_loading')); return; }
     if (!keyOf('amap')) { mapPlaceholder(t('loc_amap_key_required')); return; }
     mapPlaceholder(t('loc_map_loading'));
     // 高德官方要求：appendChild 异步加载必须用 &callback=，等 AMap 对象
@@ -438,7 +468,7 @@ function buildMap() {
       // 在慢设备上可能被首帧渲染吞掉。
       amap.on('complete', () => {
         if (token !== buildToken || !amap) return;
-        try { amap.resize(); } catch (_) {}
+        try { if (amap.resize) amap.resize(); } catch (_) {}
         if (currentLoc && !tryInitialFocus()) placeMarker(currentLoc);
         if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
         updateScaleLabel();
@@ -448,6 +478,7 @@ function buildMap() {
       if (viewedTrackId && trackPoints.has(viewedTrackId)) drawTrack(trackPoints.get(viewedTrackId), false);
     }).catch(() => { if (token === buildToken) mapPlaceholder(t('loc_amap_fail'), true); });
   } else if (provider === 'baidu') {
+    if (!mapSettingsReady) { mapPlaceholder(t('loc_map_loading')); return; }
     if (!keyOf('baidu')) { mapPlaceholder(t('loc_baidu_key_required')); return; }
     mapPlaceholder(t('loc_map_loading'));
     loadBaidu(keyOf('baidu')).then(() => {
@@ -495,17 +526,21 @@ function mapPlaceholder(text, retry) {
   el.appendChild(box);
 }
 
-// 地图 SDK 单飞加载：同 Key 只注入一次脚本，后续 buildMap（进页初始化、
-// 拉设置、切设备、保存设置都会重建）直接复用已就绪的全局对象。
-// 失败清缓存允许下次重试；换 Key 才重新注入。
+// 地图 SDK 单飞加载：同标识（Key+安全密钥+版本）只注入一次脚本，后续
+// buildMap（切设备、保存设置都会重建）直接复用已就绪的全局对象。
+// 失败清缓存允许下次重试；换 Key/安全密钥才重新注入。
 const sdkLoads = {};
-function loadSdk(name, key, makeSrc, ready) {
+function loadSdk(name, identity, makeSrc, ready, beforeLoad) {
   const cur = sdkLoads[name];
-  if (cur && cur.key === key) return cur.promise;
+  if (cur && cur.identity === identity) return cur.promise;
   const promise = new Promise((resolve, reject) => {
     const cbName = '__bbMapInit_' + name;
     let done = false;
     let poll = null;
+    // 本份脚本是否已执行（callback 或 onload）：换 Key 重注入时旧 SDK 的
+    // 全局对象还在，ready() 立即为真会误判新 Key 已就绪、拿旧 SDK 建图，
+    // 随后新脚本执行重置命名空间把地图孤儿化（空白/标识丢失）。
+    let scriptRan = false;
     const finish = ok => {
       if (done) return;
       done = true;
@@ -516,30 +551,54 @@ function loadSdk(name, key, makeSrc, ready) {
     };
     // 就绪判定轮询：callback 不一定可靠——Key 无效时高德只回一段
     // console.log 的小脚本、永不回调；慢设备/iOS 14 上 callback 也
-    // 可能迟到或子模块（AMap.Map）晚于 callback 就绪。任一路先到
-    // 都以 ready() 实测为准，不单等 callback 干等到超时报错。
-    const check = () => { if (ready()) finish(true); };
+    // 可能迟到或子模块（AMap.Map）晚于 callback 就绪。脚本执行后
+    // 任一路先到都以 ready() 实测为准，不单等 callback 干等超时。
+    const check = () => { if (scriptRan && ready()) finish(true); };
     poll = setInterval(check, 250);
     // 脚本已加载完仍不就绪（如 Error key 小脚本）8 秒判定失败，
     // 明确报错给重试入口；脚本本身慢（弱网）给满 30 秒。
     const timer = setTimeout(() => finish(false), 30000);
-    window[cbName] = check;
+    window[cbName] = () => { scriptRan = true; check(); };
+    if (beforeLoad) beforeLoad();
     const s = document.createElement('script');
     s.charset = 'utf-8';
     s.src = makeSrc(cbName);
     s.onload = () => {
+      scriptRan = true;
       check();
       setTimeout(() => { if (!ready()) finish(false); }, 8000);
     };
     s.onerror = () => finish(false);
     document.head.appendChild(s);
   });
-  sdkLoads[name] = { key, promise };
+  sdkLoads[name] = { identity, promise };
   return promise;
 }
-const loadAmap = key => loadSdk('amap', key,
-  cb => 'https://webapi.amap.com/maps?v=2.0&key=' + encodeURIComponent(key) + '&callback=' + cb,
-  () => !!(window.AMap && window.AMap.Map));
+// 高德 JSAPI 版本按浏览器分流：2.0 以 WebGL 为主渲染，iOS/Safari 14
+// 上加载不出来（脚本执行后 AMap.Map 不就绪/建图空白）；14 及以下走
+// 1.4.15（Canvas 渲染，官方仍提供在线加载，本页用到的 Map/Marker/
+// Circle/Polyline/CircleMarker/Scale 接口 1.4 都有）。现代浏览器 2.0。
+function amapSdkVersion() {
+  const ua = navigator.userAgent || '';
+  const ios = ua.match(/(?:iPhone|iPad|iPod)[^)]*OS (\d+)[_.]/);
+  if (ios) return parseInt(ios[1], 10) < 15 ? '1.4.15' : '2.0';
+  const safari = ua.match(/Version\/(\d+)[.\d]* Safari\//);
+  if (safari && !/Chrome|Chromium|Edg|OPR/.test(ua)) return parseInt(safari[1], 10) < 15 ? '1.4.15' : '2.0';
+  return '2.0';
+}
+const loadAmap = key => {
+  const version = amapSdkVersion();
+  const security = amapSecurityCode;
+  return loadSdk('amap', version + '|' + key + '|' + security,
+    cb => 'https://webapi.amap.com/maps?v=' + version + '&key=' + encodeURIComponent(key) + '&callback=' + cb,
+    () => !!(window.AMap && window.AMap.Map),
+    () => {
+      // 安全密钥必须在 JSAPI 脚本加载前设置，之后设置无效；
+      // 没填时清掉旧配置，避免换成旧 Key 后还带上一个 Key 的密钥。
+      if (security) window._AMapSecurityConfig = { securityJsCode: security };
+      else delete window._AMapSecurityConfig;
+    });
+};
 const loadBaidu = key => loadSdk('baidu', key,
   cb => 'https://api.map.baidu.com/api?v=3.0&type=webgl&ak=' + encodeURIComponent(key) + '&callback=' + cb,
   () => !!(window.BMapGL && window.BMapGL.Map));
@@ -735,23 +794,28 @@ function placeMarker(d, focusZoom = false) {
       else lmap.panTo([p.lat, p.lng], { animate: true });
     }
   } else if (provider === 'amap' && amap && window.AMap) {
+    const ensureOnMap = overlay => {
+      try { if (overlay.getMap && overlay.getMap() === null) amap.add(overlay); } catch (_) {}
+    };
     if (amapMarker) {
       amapMarker.setPosition([p.lng, p.lat]);
-      // 本函数被 500ms 定时器反复调用：已在图上就不要重复 setMap 重挂，
-      // 重挂会让标识在渲染帧间概率闪失；只在被摘除时补挂。
-      if (amapMarker.getMap() !== amap) amapMarker.setMap(amap);
+      ensureOnMap(amapMarker);
     } else {
       // 与 OSM 一致的自绘蓝点，不依赖高德默认图标外链图片（加载失败即无标识）。
+      // anchor 自 JSAPI 1.4.13 起两版都有，1.4.15/2.0 通用。
       amapMarker = new AMap.Marker({
-        position: [p.lng, p.lat], map: amap, zIndex: 1000, anchor: 'center',
+        position: [p.lng, p.lat], zIndex: 1000, anchor: 'center',
         content: '<div class="bb-loc-pin"><span class="bb-loc-pin-dot"></span></div>',
       });
+      amap.add(amapMarker);
     }
     if (amapAcc) {
       amapAcc.setCenter([p.lng, p.lat]); amapAcc.setRadius(radius);
-      if (amapAcc.getMap() !== amap) amapAcc.setMap(amap);
+      ensureOnMap(amapAcc);
+    } else {
+      amapAcc = new AMap.Circle({ center: [p.lng, p.lat], radius, strokeColor: '#1677d2', strokeWeight: 1, fillColor: '#1677d2', fillOpacity: .08 });
+      amap.add(amapAcc);
     }
-    else amapAcc = new AMap.Circle({ center: [p.lng, p.lat], radius, strokeColor: '#1677d2', strokeWeight: 1, fillColor: '#1677d2', fillOpacity: .08, map: amap });
     if (follow) {
       if (focusZoom && amap.getZoom() < zoom) amap.setZoomAndCenter(zoom, [p.lng, p.lat]);
       else amap.setCenter([p.lng, p.lat]);
@@ -1081,8 +1145,9 @@ function drawTrack(points, fit) {
     const path = coords.map(p => [p.lng, p.lat]);
     amapLine = new AMap.Polyline({ path, strokeColor: '#d97706', strokeWeight: 5, strokeOpacity: .9, lineJoin: 'round' });
     amap.add(amapLine);
-    amapStart = new AMap.CircleMarker({ center: path[0], radius: 7, strokeColor: '#16a34a', fillColor: '#16a34a', fillOpacity: 1, map: amap });
-    amapEnd = new AMap.CircleMarker({ center: path[path.length - 1], radius: 7, strokeColor: '#dc2626', fillColor: '#dc2626', fillOpacity: 1, map: amap });
+    amapStart = new AMap.CircleMarker({ center: path[0], radius: 7, strokeColor: '#16a34a', fillColor: '#16a34a', fillOpacity: 1 });
+    amapEnd = new AMap.CircleMarker({ center: path[path.length - 1], radius: 7, strokeColor: '#dc2626', fillColor: '#dc2626', fillOpacity: 1 });
+    amap.add([amapStart, amapEnd]);
     if (fit) amap.setFitView([amapLine], false, [30, 30, 30, 30], 17);
   } else if (provider === 'baidu' && bmap && window.BMapGL) {
     const pts = coords.map(p => new BMapGL.Point(p.lng, p.lat));

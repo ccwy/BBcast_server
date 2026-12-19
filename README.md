@@ -141,7 +141,7 @@ Release 里的客户端 APK 内置的是发布者的服务器地址与入网公�
 
 定位管理默认用 OpenStreetMap（免 Key）。切换高德/百度需自备 Key，在定位页「设置」里填：
 
-- **高德**：[高德开放平台控制台](https://console.amap.com/dev/key/app) → 应用管理 → 创建应用 → 添加 Key，服务平台选「Web端(JS API)」，域名白名单填你的控制台域名，把 Key 填入。
+- **高德**：[高德开放平台控制台](https://console.amap.com/dev/key/app) → 应用管理 → 创建应用 → 添加 Key，服务平台选「Web端(JS API)」，域名白名单填你的控制台域名，把 Key 填入；2021-12-02 后申请的 Key 还必须把同一 Key 的「安全密钥」填入设置，否则地图加载不出来（旧 Key 可不填）。iOS/Safari 14 及以下自动使用 JSAPI 1.4.15，现代浏览器使用 2.0。
 - **百度**：[百度地图开放平台控制台](https://lbsyun.baidu.com/apiconsole/key) → 应用管理 → 创建应用，应用类型选「浏览器端」，Referer 白名单填你的控制台域名，把 AK 填入。
 
 ## 项目来源与参考

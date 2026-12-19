@@ -18,6 +18,16 @@ func TestSettingsWhitelistAndEmptyDelete(t *testing.T) {
 	if v, ok := st.GetSetting("t1", "map.key.amap"); !ok || v != "ak" {
 		t.Fatalf("写入后应可读 v=%q ok=%v", v, ok)
 	}
+	// 高德安全密钥同为白名单项（2021-12-02 后申请的 Key 必须配）。
+	if err := st.SetSetting("t1", "map.security.amap", "jscode"); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := st.GetSetting("t1", "map.security.amap"); !ok || v != "jscode" {
+		t.Fatalf("安全密钥写入后应可读 v=%q ok=%v", v, ok)
+	}
+	if err := st.SetSetting("t1", "map.security.amap", ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.SetSetting("t1", "map.key.amap", ""); err != nil {
 		t.Fatal(err)
 	}

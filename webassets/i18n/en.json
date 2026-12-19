@@ -27,7 +27,7 @@
   "loc_baidu": "Baidu Map",
   "loc_amap_key_required": "Amap: set a web key in Settings first.",
   "loc_baidu_key_required": "Baidu Map: set a web AK in Settings first.",
-  "loc_amap_fail": "Amap failed to load (invalid key or network error)",
+  "loc_amap_fail": "Amap failed to load (invalid key/security code or network error)",
   "loc_baidu_fail": "Baidu Map failed to load (invalid key or network error)",
   "loc_key_required": "Enter a map key",
   "loc_cancel": "Cancel",
@@ -559,7 +559,7 @@
   "live_exit_fs": "✕ Exit fullscreen",
   "live_screenshot": "Screenshot",
   "loc_leaflet_fail": "Leaflet failed to load",
-  "loc_amap_key_guide": "Get an Amap key: Amap Open Platform → Console → Apps → Create app → Add key (platform: Web JS API), paste it here; whitelist your console domain.",
+  "loc_amap_key_guide": "Get an Amap key: Amap Open Platform → Console → Apps → Create app → Add key (platform: Web JS API), paste the key and security code here; whitelist your console domain. Keys created after 2021-12-02 require the security code, otherwise the map will not load.",
   "loc_baidu_key_guide": "Get a Baidu AK: Baidu Map Open Platform → Console → Apps → Create app (type: Browser), paste the AK here; whitelist your console domain as Referer.",
   "loc_key_get": "Apply",
   "tab_notify": "Notify",
@@ -987,5 +987,7 @@
   "tasks_cancel_err": "Cancel failed: {0}",
   "tasks_cancel_cert_stale_note": "Certificate already rotated, cannot undo",
   "tasks_kind_diag_entry": "Diag",
-  "tasks_diag_entry": "Diagnostic entry to sync: {0}"
+  "tasks_diag_entry": "Diagnostic entry to sync: {0}",
+  "loc_amap_security": "Amap security code",
+  "loc_amap_security_ph": "Required for keys created after 2021-12-02"
 }
