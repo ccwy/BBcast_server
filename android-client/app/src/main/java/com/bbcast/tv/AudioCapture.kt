@@ -216,6 +216,13 @@ object AudioCapture {
     @android.annotation.TargetApi(29)
     private fun startProjection(ctx: Context, client: AgentClient): String {
         val mp: MediaProjection = ScreenCaptureService.currentProjection() ?: return "no_projection"
+        // PlaybackCapture 官方要求 RECORD_AUDIO + mediaProjection 类型
+        // FGS 已生效：缺任一系统喂静音或拒绝，不能报 ok 后全程无声。
+        if (!MicCapture.ensureMicAllowed(ctx, "内录")) return "no_record_audio"
+        if (!ScreenCaptureService.projectionFgsReady()) {
+            Diag.log("[音频采集] AudioCapture[internal] mediaProjection 前台类型未生效，内录不可用")
+            return "projection_fgs_unavailable"
+        }
         val minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val buf = if (minBuf > 0) minBuf * 2 else 16384
         val fmt = AudioFormat.Builder()
@@ -320,7 +327,9 @@ object AudioCapture {
                             silentSecs++
                             if (silentSecs >= 5 && !silenceLogged) {
                                 silenceLogged = true
-                                Diag.log("[音频采集] AudioCapture[$label] 连续静音 ${silentSecs} 秒（麦克风可能被占用或静音）")
+                                Diag.log("[音频采集] AudioCapture[$label] 连续静音 ${silentSecs} 秒" +
+                                if (label == "internal") "（源应用无媒体声/opt-out 禁止捕获/usage 不匹配）"
+                                else "（麦克风可能被占用或静音）")
                             }
                         } else {
                             silentSecs = 0; silenceLogged = false
@@ -486,6 +495,7 @@ object AudioCapture {
     private fun shellReadLoop(input: DataInputStream, client: AgentClient, sr: Int, mode: String) {
         var lastLog = System.currentTimeMillis()
         var accSq = 0L; var accN = 0L; var accFrames = 0L
+        var silentSecs = 0; var silenceLogged = false
         try {
             while (running) {
                 val p = readPacket(input) ?: break
@@ -501,6 +511,15 @@ object AudioCapture {
                         val now = System.currentTimeMillis()
                         if (now - lastLog >= 1000) {
                             lastRms = if (accN > 0) Math.sqrt(accSq.toDouble() / accN) / 32768.0 else 0.0
+                            // shell 内录连续全零 5 秒记一次：源应用 opt-out/
+                            // 无媒体声时不再无声无息（不自动切会静音设备的模式）
+                            if (accSq == 0L) {
+                                silentSecs++
+                                if (silentSecs >= 5 && !silenceLogged) {
+                                    silenceLogged = true
+                                    Diag.log("[音频采集][shell/$mode] 连续静音 ${silentSecs} 秒（源应用无媒体声或 opt-out 禁止捕获）")
+                                }
+                            } else { silentSecs = 0; silenceLogged = false }
                             lastLog = now; accSq = 0L; accN = 0L; accFrames = 0
                         }
                     }

@@ -59,6 +59,9 @@ class ScreenCaptureService : Service() {
         /** 内置声音采集需要 MediaProjection（AudioPlaybackCapture）*/
         fun currentProjection(): MediaProjection? = instance?.projection
 
+        /** mediaProjection FGS 类型是否真生效（降级无类型时内录会被系统静音/拒绝） */
+        fun projectionFgsReady(): Boolean = instance?.fgsTypeReady == true
+
         /** 最近一次屏幕共享授权 */
         @Volatile var lastRc: Int = 0
         @Volatile var lastData: Intent? = null
@@ -102,6 +105,7 @@ class ScreenCaptureService : Service() {
     }
 
     private var projection: MediaProjection? = null
+    @Volatile private var fgsTypeReady = false
     private var encoder: MediaCodec? = null
     private var inputSurface: Surface? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -264,12 +268,16 @@ class ScreenCaptureService : Service() {
             } else {
                 startForeground(NOTIF_ID, n)
             }
+            fgsTypeReady = true
             return true
         } catch (e: Exception) {
             Diag.log("屏幕采集 mediaProjection 前台类型不可用（${e.javaClass.simpleName}），降级无类型")
         }
         return try {
             startForeground(NOTIF_ID, n)
+            // 降级无类型只满足 FGS 义务，mediaProjection 类型未生效：
+            // 内录据此明确失败，不假装采集后全程静音
+            fgsTypeReady = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
             true
         } catch (e: Exception) {
             Diag.log("屏幕采集前台服务降级启动仍失败：${e.javaClass.simpleName}: ${e.message}")
@@ -322,7 +330,9 @@ class ScreenCaptureService : Service() {
             proj.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
                     Diag.log("MediaProjection 被系统停止")
+                    projection = null
                     running = false
+                    capturing = false
                     try { AudioCapture.stop() } catch (_: Exception) {}
                     stopSelf()
                 }

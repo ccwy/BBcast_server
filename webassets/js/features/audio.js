@@ -77,7 +77,7 @@ function setAudioUI() {
 function setAudioHint(msg) { const h = $('#audioHint'); if (h) h.textContent = msg || ''; }
 
 function audioReasonText(src, reason) {
-  if (reason === 'no_projection') return t('audio_err_no_projection');
+  if (reason === 'no_projection' || reason === 'projection_fgs_unavailable') return t('audio_err_no_projection');
   if (reason === 'no_shell') return t('audio_err_no_shell');
   if (reason === 'internal_unavailable_sdk' || reason === 'shell_unsupported_sdk') return t('audio_err_sdk');
   if (reason === 'internal_unavailable') return t('audio_err_unavailable');
@@ -302,7 +302,9 @@ export function onAudioRtc(bytes, sampleRate, flags = 0) {
   // AAC 裸帧只有麦克风路径产生（内录恒 PCM）：共享接管且广播未带来源时，
   // 据此把下拉同步到 mic；PCM 不反推（auto/internal/shell 无法区分）。
   if (flags & 1) { if (audioSharedAdopted) applySharedAudioSource('mic'); aacDecoder.push(bytes, sampleRate); return; }
-  const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+  // RTC 头 9 字节，载荷 byteOffset 为奇数：直接 Int16Array 视图必抛
+  // RangeError 被通道 catch 吞掉，内录 PCM 经 RTC 全无声。复制对齐。
+  const pcm = new Int16Array(bytes.slice().buffer, 0, Math.floor(bytes.byteLength / 2));
   playPcm(pcm, sampleRate);
 }
 
