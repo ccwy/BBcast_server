@@ -202,6 +202,7 @@ class AgentService : Service() {
     private fun startForegroundWithTypes(
         fromVisible: Boolean = false,
         forceRetry: Boolean = false,
+        mustCallStartForeground: Boolean = false,
     ): Boolean {
         val n = agentNotification()
         if (Build.VERSION.SDK_INT < 29) {
@@ -233,6 +234,46 @@ class AgentService : Service() {
         }
         if (foregroundActive) {
             val typesComplete = fgsType and activeFgsType == fgsType
+            if (mustCallStartForeground) {
+                // 本次由 startForegroundService 拉起：已在前台也必须真调
+                // startForeground，只 notify 刷通知不算，超时系统以
+                // ForegroundServiceDidNotStartInTimeException 杀进程
+                // （安卓14真机：持久化任务周期拉已运行 Agent 后崩）。
+                // 优先带当前实际生效类型重调，不剥 camera/mic；
+                // 界面可见/显式重试/有新类型未被拒时带期望类型补齐。
+                val target = if (fromVisible || forceRetry ||
+                    (!typesComplete && fgsTypeUpgradeBlockedFor != fgsType)) fgsType
+                    else activeFgsType
+                val withoutCameraMic = target and
+                    (ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE).inv()
+                val attempts: List<Int?> = (if (Build.VERSION.SDK_INT >= 34) {
+                    listOf(target, activeFgsType, withoutCameraMic,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, null)
+                } else {
+                    listOf(target, activeFgsType, withoutCameraMic, null)
+                }).filter { it == null || it != 0 }.distinct()
+                var lastErr: Exception? = null
+                for (type in attempts) {
+                    try {
+                        if (type != null) startForeground(1, n, type) else startForeground(1, n)
+                        activeFgsType = type ?: manifestFgsType()
+                        if (fgsType and activeFgsType == fgsType) {
+                            fgsTypeUpgradeBlockedFor = 0
+                        } else {
+                            fgsTypeUpgradeBlockedFor = fgsType
+                            // 带实际类型重调成功只是维持现状不算新降级，不刷日志
+                            if (lastErr != null) Diag.log("startForeground 重调完整类型不可用（${lastErr.javaClass.simpleName}），" +
+                                "已降级实际生效 $activeFgsType（期望 $fgsType），打开界面时补齐")
+                        }
+                        return true
+                    } catch (e: Exception) {
+                        lastErr = e
+                    }
+                }
+                Diag.log("startForeground 重调全部降级仍失败：${lastErr?.javaClass?.simpleName}")
+                return false
+            }
             if (!fromVisible && (typesComplete ||
                     (!forceRetry && fgsTypeUpgradeBlockedFor == fgsType))) {
                 // 类型齐全：只刷通知，不重调 startForeground 重置 while-in-use 资格。
@@ -1194,11 +1235,16 @@ class AgentService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // 每次 startForegroundService 都要求约 5 秒内 startForeground，
-        // 服务已在运行时也一样，统一在这里补上（同时刷新权限类型）。
-        if (!startForegroundWithTypes()) {
+        // 每次 startForegroundService 都要求及时真调 startForeground，
+        // 服务已在运行时也一样，只刷通知不算（安卓14真机崩溃根因）。
+        // 内部 startService 投递带标记 false 不强制重调，避免后台重调
+        // 剥掉 camera/mic 类型；无标记的外部拉起（root 助手 am
+        // start-foreground-service 等）一律按有义务处理。
+        val mustCall = intent?.getBooleanExtra(EXTRA_FGS_OBLIGATION, true) ?: true
+        if (!startForegroundWithTypes(mustCallStartForeground = mustCall)) {
             KeepAlive.scheduleWatchdog(this)
             stopSelf(startId)
+            return android.app.Service.START_NOT_STICKY
         }
         val keepAlive = Watchdogs.enabled(this, Watchdogs.KEEP_ALIVE)
         if (intent == null && !keepAlive) {
@@ -1238,8 +1284,7 @@ class AgentService : Service() {
             Diag.log("任务被移除，3 秒后快速拉回 Agent" +
                 if (exact) "（精确闹钟）" else "（精确闹钟未授予，非精确闹钟可能延迟）")
             try {
-                val svc = Intent(applicationContext, AgentService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
+                ensureStarted(applicationContext, Intent(applicationContext, AgentService::class.java))
             } catch (e: Exception) {
                 Diag.log("划任务后立即拉起 Agent 失败：${e.javaClass.simpleName}，等快速拉回闹钟")
             }
@@ -1280,7 +1325,34 @@ class AgentService : Service() {
         private const val ACTION_REFRESH_FGS = "com.bbcast.tv.REFRESH_FGS"
         const val ACTION_ADDR_CHANGED = "com.bbcast.tv.ADDR_CHANGED"
         const val EXTRA_SCREEN_CONSENT_SOURCE = "screen_consent_source"
-        fun addrChanged(ctx:Context){try{ctx.startService(Intent(ctx,AgentService::class.java).setAction(ACTION_ADDR_CHANGED))}catch(_:Exception){}}
+        /** 本次投递是否由 startForegroundService 发起、负有及时 startForeground 义务 */
+        const val EXTRA_FGS_OBLIGATION = "fgs_obligation"
+
+        /**
+         * 拉起 Agent 的统一入口：未运行时 startForegroundService（新实例
+         * onCreate/onStartCommand 真调 startForeground）；已在前台运行时
+         * 只 startService 投递 intent，不再新造 startForeground 义务——
+         * 周期任务/广播反复 startForegroundService 拉已运行服务、而
+         * onStartCommand 只刷通知，安卓14超时直接杀进程崩溃。
+         * 已运行但 startService 被后台限制拦时回退 startForegroundService，
+         * onStartCommand 强制真调兜底。失败抛给调用方记日志/排拉回。
+         */
+        fun ensureStarted(ctx: Context, svc: Intent) {
+            if (running && instance != null) {
+                svc.putExtra(EXTRA_FGS_OBLIGATION, false)
+                try {
+                    ctx.startService(svc)
+                    return
+                } catch (_: Exception) {
+                    // 落到下面 startForegroundService
+                }
+            }
+            svc.putExtra(EXTRA_FGS_OBLIGATION, true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(svc)
+            else ctx.startService(svc)
+        }
+
+        fun addrChanged(ctx:Context){try{ctx.startService(Intent(ctx,AgentService::class.java).setAction(ACTION_ADDR_CHANGED).putExtra(EXTRA_FGS_OBLIGATION,false))}catch(_:Exception){}}
 
         /** 实际生效的 FGS 类型位掩码（降级后可能不含 camera），相机黑屏定层用。 */
         @Volatile var activeFgsType: Int = 0
@@ -1315,7 +1387,7 @@ class AgentService : Service() {
                 return
             }
             try {
-                ctx.startService(Intent(ctx, AgentService::class.java).setAction(ACTION_REFRESH_FGS))
+                ctx.startService(Intent(ctx, AgentService::class.java).setAction(ACTION_REFRESH_FGS).putExtra(EXTRA_FGS_OBLIGATION, false))
             } catch (e: Exception) {
                 Diag.log("[相机] 刷新前台服务类型失败：${e.javaClass.simpleName}: ${e.message}")
             }

@@ -411,8 +411,7 @@ class BbAccessibilityService : AccessibilityService() {
                     Diag.log("无障碍心跳发现 Agent 未运行，拉起")
                     val svc = android.content.Intent(
                         this@BbAccessibilityService, AgentService::class.java)
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O)
-                        startForegroundService(svc) else startService(svc)
+                    AgentService.ensureStarted(this@BbAccessibilityService, svc)
                 }
             } catch (e: Exception) {
                 Diag.log("无障碍心跳拉起 Agent 失败：${e.javaClass.simpleName}，排快速拉回闹钟重试")
@@ -460,8 +459,7 @@ class BbAccessibilityService : AccessibilityService() {
                     if (android.os.SystemClock.elapsedRealtime() <= 20 * 60_000L && AutoStart.enabled(this)) {
                         svc.putExtra(AgentService.EXTRA_SCREEN_CONSENT_SOURCE, "开机")
                     }
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O)
-                        startForegroundService(svc) else startService(svc)
+                    AgentService.ensureStarted(this@BbAccessibilityService, svc)
                 } catch (e: Exception) {
                     Diag.log("无障碍拉起 Agent 失败：${e.javaClass.simpleName}，排快速拉回闹钟重试")
                     KeepAlive.scheduleRevive(this, 3_000L)

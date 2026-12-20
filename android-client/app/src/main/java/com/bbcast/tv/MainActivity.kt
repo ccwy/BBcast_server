@@ -66,7 +66,7 @@ class MainActivity : PermHostActivity() {
         // 后台拉起界面时 Android 12+ 可能禁止启动前台服务，兜底不让界面闪退
         try {
             val svc = Intent(this, AgentService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
+            AgentService.ensureStarted(this, svc)
         } catch (e: Exception) {
             Diag.log("启动 Agent 服务失败：${e.javaClass.simpleName}: ${e.message}")
         }

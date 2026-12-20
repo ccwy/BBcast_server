@@ -257,6 +257,16 @@ class ScreenCaptureService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 每次 startForegroundService 都必须及时真调 startForeground，
+        // 已持有授权/参数无效的早退路径也一样，只靠 onCreate 那次不够：
+        // 服务已运行时重复拉起不真调，超时同样被系统杀进程。
+        try {
+            startForegroundCompat()
+        } catch (e: Exception) {
+            running = false
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         val rc = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
         @Suppress("DEPRECATION")
         val data: Intent? = if (Build.VERSION.SDK_INT >= 33)

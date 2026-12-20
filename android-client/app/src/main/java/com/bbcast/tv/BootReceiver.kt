@@ -86,7 +86,7 @@ class BootReceiver : BroadcastReceiver() {
         if (consentSource != null) svc.putExtra(AgentService.EXTRA_SCREEN_CONSENT_SOURCE, consentSource)
         var started = false
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(svc) else ctx.startService(svc)
+            AgentService.ensureStarted(ctx, svc)
             started = true
         } catch (e: Exception) {
             Diag.log("拉起 Agent 服务失败：${e.javaClass.simpleName} ${e.message}")
