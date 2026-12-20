@@ -166,6 +166,11 @@ object Adb {
     @Volatile private var lastUsbPortOk = false
     @Volatile private var activePort = 5555
     @Volatile private var activeHost = "127.0.0.1"
+    /** 无线静默安装重连失败冷却：批量多包排队时，第一包重新发现+重连仍失败，
+     *  后续包在冷却内直接回退，不逐包 mDNS 发现+连接形成重连风暴；
+     *  冷却只挡安装路径，手动授权/配对不受影响，任一无线连接成功即清。 */
+    @Volatile private var wirelessInstallBlockedUntil = 0L
+    @Volatile private var lastWirelessInstallError: String? = null
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
@@ -685,9 +690,22 @@ object Adb {
         }
     }
 
+    /** 连接层瞬时断开（reset/EOF/超时/拒绝）：可重新发现端口重连重试；
+     *  认证被拒、命令非 0 退出、取消、无进展停滞都不算，重连无意义。 */
+    private fun isTransientConnectionFailure(e: Exception): Boolean {
+        if (e is WirelessAuthException || e is AdbAuthException || e is AdbCommandException) return false
+        if (e !is IOException) return false
+        val m = e.message ?: return true
+        return !m.contains("已取消") && !m.contains("无进展超时")
+    }
+
     /** 一次真实连接/命令成功，说明当前通道端口和密钥都有效；只写该通道证据。 */
     private fun noteSuccess(ctx: Context) {
         val channel = if (activePort == 5555) Channel.USB else Channel.WIRELESS
+        if (channel == Channel.WIRELESS) {
+            wirelessInstallBlockedUntil = 0L
+            lastWirelessInstallError = null
+        }
         if (!readAuthorized(ctx, channel) || lastAuthError != null) {
             writeAuthorized(ctx, channel, true)
             lastAuthError = null
@@ -872,11 +890,25 @@ object Adb {
         }
     }
 
-    /** 安装前短超时验活：授权证据过期时快速失败回退，不堵队列等授权弹窗。 */
+    /** 安装前短超时验活：授权证据过期时快速失败回退，不堵队列等授权弹窗。
+     *  存量长连接已断（无线端口轮换/adbd 重启后 shell 直接 Connection reset）
+     *  不是授权失效：关掉旧连接，重新发现端口重连重试一次，再失败才回退。 */
     @Synchronized
     internal fun verifyForInstall(ctx: Context) {
-        val t = transport ?: try {
-            connect(ctx, 8_000)
+        val existing = transport
+        if (existing != null) {
+            try {
+                existing.shell("echo ok")
+                noteSuccess(ctx)
+                return
+            } catch (e: Exception) {
+                noteFailure(ctx, e)
+                if (!isTransientConnectionFailure(e)) throw e
+                Diag.log("[ADB] 安装前验活连接已断（${e.message ?: e.javaClass.simpleName}），重新发现端口重连重试一次")
+            }
+        }
+        val t = try {
+            connect(ctx, 8_000, forInstall = true)
         } catch (e: Exception) {
             noteFailure(ctx, e)
             throw e
@@ -907,11 +939,51 @@ object Adb {
      * 超时干等 3 分钟才回退弹窗），关传输快速失败回退。喂包持续有进展
      * 的大包不受影响；喂完后 pm 安装阶段无输出最多容忍 45 秒。连接读
      * 超时 90 秒只作兜底。
+     *
+     * 连接层瞬时断开（无线 Connection reset 等，实测间歇出现、有的包能
+     * 装成功）不直接回退：重新发现端口重连后整包重试一次，再失败才回退
+     * 无障碍/root/弹窗。断开前 pm 可能已装完只是 Success 输出没回来：
+     * 重试前先问 alreadyInstalled（上层按本次尝试期间更新时间推进判定，
+     * 同版本预装不算），已装上直接按成功返回不重复装。批量多包复用
+     * 同一条无线长连接（见 installApkOnce），中途断连重连后继续装后续
+     * 包；重连仍失败后有冷却，后续包不逐包发现，任一包成功清冷却。
      */
     @Synchronized
-    internal fun installApk(ctx: Context, file: java.io.File, cancelled: () -> Boolean): AdbShellResult {
-        transport?.close()
-        transport = null
+    internal fun installApk(
+        ctx: Context,
+        file: java.io.File,
+        cancelled: () -> Boolean,
+        alreadyInstalled: () -> Boolean = { false },
+    ): AdbShellResult {
+        return try {
+            installApkOnce(ctx, file, cancelled, reconnectRetry = false)
+        } catch (e: Exception) {
+            if (cancelled() || !isTransientConnectionFailure(e)) throw e
+            if (alreadyInstalled()) {
+                Diag.log("[推送] ADB 静默安装连接断开，但目标版本已在本次尝试期间装上，不重复安装")
+                return AdbShellResult(0, "Success")
+            }
+            Diag.log("[推送] ADB 静默安装连接断开（${e.message ?: e.javaClass.simpleName}），重新发现端口重连重试一次")
+            try {
+                installApkOnce(ctx, file, cancelled, reconnectRetry = true)
+            } catch (e2: Exception) {
+                // 重试途中又断且已装上：同样不回退弹窗冒充未装
+                if (!cancelled() && isTransientConnectionFailure(e2) && alreadyInstalled()) {
+                    Diag.log("[推送] ADB 静默安装重连重试连接断开，但目标版本已装上，不重复安装")
+                    return AdbShellResult(0, "Success")
+                }
+                throw e2
+            }
+        }
+    }
+
+    @Synchronized
+    private fun installApkOnce(
+        ctx: Context,
+        file: java.io.File,
+        cancelled: () -> Boolean,
+        reconnectRetry: Boolean,
+    ): AdbShellResult {
         installing = true
         val total = file.length()
         val fed = java.util.concurrent.atomic.AtomicLong(0)
@@ -920,13 +992,26 @@ object Adb {
         val stalled = java.util.concurrent.atomic.AtomicBoolean(false)
         val done = java.util.concurrent.atomic.AtomicBoolean(false)
         try {
-            val t = try {
-                connect(ctx, 90_000)
-            } catch (e: Exception) {
-                noteFailure(ctx, e)
-                throw e
+            // 批量多包共用连接：无线长连接 shellStdin 自行放宽/恢复读超时，
+            // 装完连接仍可用，下一包直接复用不逐包重连；经典 Dadb 连接的
+            // 读超时在创建时定死（验活 8 秒/普通 30 秒），装大包可能先超时，
+            // 仍关掉以 90 秒读超时新建。复用的无线连接若已断，喂包抛
+            // Connection reset 后由 installApk 重连重试一次。
+            val existing = transport
+            val reused = existing != null && activePort != 5555 && !reconnectRetry
+            val t = if (reused) {
+                existing!!
+            } else {
+                existing?.close()
+                transport = null
+                try {
+                    connect(ctx, 90_000, forInstall = true, bypassInstallCooldown = reconnectRetry)
+                } catch (e: Exception) {
+                    noteFailure(ctx, e)
+                    throw e
+                }
             }
-            Diag.log("[推送] ADB 静默安装开始（stdin 流式 pm install -S，$total 字节）")
+            Diag.log("[推送] ADB 静默安装开始（stdin 流式 pm install -S，$total 字节${if (reused) "，复用无线连接" else ""}）")
             val watchdog = kotlin.concurrent.thread(isDaemon = true, name = "bbcast-adb-install-watchdog") {
                 while (!done.get()) {
                     // finally 里 interrupt 唤醒退出是正常收尾：不捕获会以
@@ -983,6 +1068,7 @@ object Adb {
     }
 
     private const val ADB_INSTALL_STALL_MS = 45_000L
+    private const val WIRELESS_INSTALL_RECONNECT_COOLDOWN_MS = 30_000L
 
     /** 执行失败时断开，下次重新连接；连接异常原样抛出，由调用方换成原因 */
     @Synchronized
@@ -1187,12 +1273,17 @@ object Adb {
      * （USB 关不打 5555、无线关不打保存端点/不做 mDNS），有授权证据的通道
      * 优先（USB 未授权的弹窗等待不堵已授权无线），某通道认证被拒只清该
      * 通道证据后继续试下一条。only 非空时只试该通道（配对后验无线用）。
+     * forInstall 为静默安装路径：无线重连刚失败在冷却内时跳过无线通道
+     * 直接回退（批量多包不逐包发现）；bypassInstallCooldown 是本包的
+     * 指定重试，不受冷却挡。
      */
     @Synchronized
     private fun connect(
         ctx: Context,
         readTimeoutMs: Int = 30_000,
         only: Channel? = null,
+        forInstall: Boolean = false,
+        bypassInstallCooldown: Boolean = false,
     ): AdbTransport {
         fun tryWireless(host: String, port: Int): AdbTransport {
             var last: Exception? = null
@@ -1202,6 +1293,8 @@ object Adb {
                         activeHost = h
                         activePort = port
                         transport = it
+                        wirelessInstallBlockedUntil = 0L
+                        lastWirelessInstallError = null
                     }
                 } catch (e: Exception) {
                     last = e
@@ -1221,8 +1314,11 @@ object Adb {
             }
             var last: Exception? = null
             // 最多两轮：第一轮已知/现发现地址，失败后清坏端点（含内存 active）
-            // 重新发现一轮——认证失败也重新发现，坏端点可能只是打错了端口/服务，
-            // 发现到不同端点就重试；发现回同一端点说明真是被拒，不再重复打。
+            // 重新发现一轮再试——认证失败发现到不同端点才重试（坏端点可能只是
+            // 打错了端口/服务），发现回同一端点说明真是被拒，不再重复打；
+            // Connection reset 等瞬时断开则不同：adbd TLS 监听可能刚重启、
+            // 端口没变只是连接被重置，发现回同一端点也要重连重试一次，
+            // 发现不到也拿原端点重试一次，不能清完地址就直接判不可用。
             for (round in 0..1) {
                 val ep = endpoint ?: break
                 try {
@@ -1237,12 +1333,35 @@ object Adb {
                     else clearWirelessEndpoint(ctx)
                     if (round == 1) break
                     val found = WirelessAdb.discoverConnect(ctx, 5_000)
-                    if (found == null || (found.host == ep.first && found.port == ep.second)) break
-                    Diag.log("[ADB] 无线端点已变化，重新发现 ${found.host}:${found.port} 后重试")
-                    endpoint = found.host to found.port
+                    val same = found != null && found.host == ep.first && found.port == ep.second
+                    when {
+                        found != null && !same -> {
+                            Diag.log("[ADB] 无线端点已变化，重新发现 ${found.host}:${found.port} 后重试")
+                            endpoint = found.host to found.port
+                        }
+                        isTransientConnectionFailure(e) -> {
+                            Diag.log(
+                                "[ADB] 无线连接瞬时断开，重新发现" +
+                                    (if (same) "同一端点 ${ep.first}:${ep.second}" else "未发现新端点，拿原端点 ${ep.first}:${ep.second}") +
+                                    "后重连重试一次"
+                            )
+                            endpoint = ep
+                        }
+                        else -> break
+                    }
                 }
             }
-            throw last ?: IOException("未发现无线调试连接端口")
+            val failure = last ?: IOException("未发现无线调试连接端口")
+            // 安装路径整段重连仍失败：记冷却，批量后续包直接回退不逐包
+            // 发现+连接；认证被拒已清配对（wirelessReady 变 false）不记，
+            // 手动重新配对/授权走非安装路径不受冷却影响。
+            if (forInstall && wirelessReady(ctx) && isTransientConnectionFailure(failure)) {
+                wirelessInstallBlockedUntil =
+                    System.currentTimeMillis() + WIRELESS_INSTALL_RECONNECT_COOLDOWN_MS
+                lastWirelessInstallError = failure.message ?: failure.javaClass.simpleName
+                Diag.log("[ADB] 无线重连重试仍失败，批量安装 ${WIRELESS_INSTALL_RECONNECT_COOLDOWN_MS / 1000} 秒内不再逐包重新发现")
+            }
+            throw failure
         }
 
         fun connectUsb(): AdbTransport {
@@ -1269,6 +1388,17 @@ object Adb {
         val errors = mutableListOf<Exception>()
         for ((index, channel) in order.withIndex()) {
             try {
+                // 批量安装冷却门：无线刚重新发现+重连仍失败，后续包跳过
+                // 无线通道直接回退（USB 通道照常试），不逐包发现风暴；
+                // 本包指定重试 bypass，不被自己刚记的冷却挡住。
+                if (channel == Channel.WIRELESS && forInstall && !bypassInstallCooldown &&
+                    System.currentTimeMillis() < wirelessInstallBlockedUntil
+                ) {
+                    throw IOException(
+                        "无线 ADB 重连刚失败（${lastWirelessInstallError ?: "连接失败"}），" +
+                            "批量安装冷却中暂不重新发现"
+                    )
+                }
                 return when (channel) {
                     Channel.USB -> connectUsb()
                     Channel.WIRELESS -> connectWireless()

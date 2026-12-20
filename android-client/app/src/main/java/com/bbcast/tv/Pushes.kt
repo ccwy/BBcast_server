@@ -970,7 +970,7 @@ object Pushes {
                 p.selfNoActionTried = true
                 startSilentSession(p); return
             }
-            val adb = tryAdbInstall(p, f)
+            val adb = tryAdbInstall(p, f, startUpdate)
             if (p.cancelled) { commitNext(); return }
             if (adb.reason != null && !adb.attempted) {
                 Diag.log("[推送] ${adb.reason}，跳过 ADB 静默安装，改走无障碍/root/系统安装 ${p.name}")
@@ -1111,7 +1111,7 @@ object Pushes {
      * 交 root/弹窗。自升级先经 shell 脱离进程组起拉起助手（pm install
      * 杀本进程后助手仍在），再流式喂包。
      */
-    private fun tryAdbInstall(p: Push, f: File): ChannelResult {
+    private fun tryAdbInstall(p: Push, f: File, startUpdate: Long): ChannelResult {
         // pm install -S 流式喂包 Android 7+ 才有；低版本跳过走 root/弹窗无障碍兜底
         if (Build.VERSION.SDK_INT < 24) return ChannelResult("Android 7 以下不支持 ADB 流式静默安装", attempted = false)
         if (!Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL)) return ChannelResult("ADB/无障碍静默安装看门狗已关闭", attempted = false)
@@ -1125,7 +1125,8 @@ object Pushes {
                 Adb.exec(app, "(setsid sh -c '$helper' >/dev/null 2>&1 </dev/null || " +
                     "nohup sh -c '$helper' >/dev/null 2>&1 </dev/null) & echo ok")
             }
-            val r = Adb.installApk(app, f) { p.cancelled }
+            // 断连重试前先判本次是否已装上（更新时间推进），已装不重复装
+            val r = Adb.installApk(app, f, { p.cancelled }) { installedDuring(p, startUpdate) }
             Diag.log("[推送] ADB 静默安装输出：${r.output.trim().take(500)}")
             if (r.exitCode == 0 && r.output.contains("Success", ignoreCase = true)) ChannelResult(null, attempted = true)
             else ChannelResult(r.output.lineSequence().map { it.trim() }
