@@ -749,9 +749,10 @@ object Perms {
 
     // ---------- 一键授权 ----------
     // root 静默直授全部可授权限优先，之后 ADB 静默直授 -> 无障碍
-    // 点击 -> 弹窗，逐级回退。看门狗 adbGrant（默认关）只控制
-    // 客户端打开时是否自动执行；实时画面按钮为手动触发，不受
-    // 开关控制，root 已授权时同样走 root 静默。
+    // 点击 -> 弹窗，逐级回退。看门狗 adbGrant（默认关）控制整条
+    // 自动链：开启后每次重新上线入网（首个 cfg 应用完）自动检查
+    // 一遍未授权项并逐项打开，每连接只跑一轮、失败项跳过不整链
+    // 重试；实时画面按钮为手动触发，不受开关控制。
     // ADB 首次授权/root 本身不能自授，不在名单内。屏幕采集令牌不能
     // 预授，在 USB 调试开关打开前模拟一次采集触发：root/ADB/无障碍
     // 几何定位点「立即开始」，都无效留弹窗手动确认，授权后保留令牌
@@ -766,7 +767,18 @@ object Perms {
     private val grantCancelRequested = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var grantThread: Thread? = null
     @Volatile private var grantCurrentId = ""
-    @Volatile private var grantAttempted = false
+    /** 当前连接代号与本连接自动一键授权已尝试代号：每次重新上线
+     *  入网只自动跑一轮，连接内的重试链/重复 cfg 不重跑；断线重连
+     *  代号变化才再检查一遍。手动一键也记本连接已尝试，避免手动
+     *  刚跑完、首个 cfg 的自动检查紧接着重复弹一遍；看门狗拨开
+     *  的 force 自动触发不受此限。 */
+    @Volatile private var grantConnectionEpoch = -1
+    @Volatile private var grantAutoAttemptedEpoch = -1
+    private val grantStartLock = Any()
+
+    fun noteGrantConnectionEpoch(epoch: Int) { grantConnectionEpoch = epoch }
+    fun autoGrantAttempted(epoch: Int): Boolean =
+        epoch >= 0 && grantAutoAttemptedEpoch == epoch
     private val grantSeq = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile private var grantLastOk = true
     @Volatile private var grantLastRemaining = 0
@@ -1044,7 +1056,7 @@ object Perms {
         checkGrantCancelled()
         if (ScreenCaptureService.running) return
         grantCurrentId = "screen"
-        // 手动一键授权不受看门狗开关控制：屏幕采集同样 root 优先
+        // 一键授权整链（手动不受开关、自动由开关控制）：屏幕采集 root 优先
         val rootMode = ScreenConsentAuto.ROOT_FIRST
         Diag.log("[权限] 一键授权屏幕采集：模拟采集触发" +
             "，root/ADB/无障碍几何定位点立即开始，都无效弹窗手动确认")
@@ -1130,24 +1142,32 @@ object Perms {
 
     /**
      * 一键授权链（后台线程同步执行）：root -> ADB -> 无障碍点击
-     * -> 弹窗，逐级回退。
-     * auto=true 为自动触发（客户端打开/看门狗拨开），看门狗
-     * adbGrant 关时不执行；auto=false 为手动触发（实时画面按钮），
-     * 不受开关控制，root 已授权时走 root 静默。
-     * force=false 时本进程只自动跑一轮（连接重试链用），
-     * 手动按钮/看门狗拨开传 force=true。
+     * -> 弹窗，逐级回退，逐项失败/超时跳过、不整链重试。
+     * auto=true 为自动触发（每次重新上线入网/看门狗拨开），看门狗
+     * adbGrant 关时整链不执行；auto=false 为手动触发（实时画面
+     * 按钮），不受开关控制，每次点击跑一轮全链、失败跳过，
+     * 任务结束后再点可再跑一轮。
+     * auto 非 force 时按连接代号去重：每连接只自动跑一轮；
+     * 手动按钮/看门狗拨开传 force=true。自动链不以 root/ADB
+     * 任一就绪为前提：两者都未授权时继续无障碍点击/弹窗阶段。
      */
-    fun grantAllAsync(ctx: Context, source: String, force: Boolean = false, auto: Boolean = false): Boolean {
+    fun grantAllAsync(ctx: Context, source: String, force: Boolean = false,
+                      auto: Boolean = false, autoEpoch: Int = -1): Boolean {
         if (auto && !Watchdogs.enabled(ctx, Watchdogs.ADB_GRANT)) {
             Diag.log("[权限] 一键授权自动触发未执行：看门狗自动一键授权关闭（$source）")
             return false
         }
-        if (!force && grantAttempted) return false
-        if (!grantRunning.compareAndSet(false, true)) return false
+        val epoch = if (autoEpoch >= 0) autoEpoch else grantConnectionEpoch
+        synchronized(grantStartLock) {
+            if (auto && !force && autoGrantAttempted(epoch)) return false
+            if (!grantRunning.compareAndSet(false, true)) return false
+            // 真正启动才记本连接已尝试：上一轮（手动/旧连接自动）
+            // 还在跑时本次上线自动检查不被吞，调用方稍后重试派发
+            if (epoch >= 0) grantAutoAttemptedEpoch = epoch
+        }
         grantCancelRequested.set(false)
         grantLastCancelled = false
         grantCurrentId = ""
-        grantAttempted = true
         val seq = grantSeq.incrementAndGet()
         val appCtx = ctx.applicationContext
         StatePublisher.publishGrantStateAsync(appCtx)
@@ -1160,14 +1180,14 @@ object Perms {
                 var missing = grantableMissing(appCtx)
                 finalMissing = missing
                 Diag.log("[权限] 一键授权开始（$source）：待授权 ${missing.size} 项 ${missing.joinToString(",")}，ADB已授权=${Adb.isAuthorized(appCtx)}")
-                // 本轮真授过项才在完成时退回桌面；打开客户端自动触发
-                // 时本来就全授权，不把用户踢出客户端。待授权为空但 ADB
+                // 本轮真授过项才在完成时退回桌面；上线自动检查时
+                // 本来就全授权，不把用户踢出客户端。待授权为空但 ADB
                 // 未授权且 root 可用时仍进 root 阶段补 ADB 授权。
                 hadMissingOuter = missing.isNotEmpty()
                 checkGrantCancelled()
                 if (missing.isEmpty() && Adb.isAuthorized(appCtx)) return@Thread
                 // 1) root 静默直授全部：手动触发不受看门狗开关控制，
-                // 自动触发已在入口按开关拦截；只用已授权 su，未授权
+                // 自动触发已在入口按开关拦截整链；只用已授权 su，未授权
                 // 直接回退，不执行 su 弹 root 授权框；命令表与 ADB 共用
                 val sensitiveWasMissing = "sensitive_notify" in missing
                 if (Root.isGranted(appCtx)) {

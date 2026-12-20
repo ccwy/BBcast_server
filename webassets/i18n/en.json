@@ -1009,7 +1009,7 @@
   "wd_silentinstall": "ADB/accessibility silent install watchdog",
   "wd_silentinstall_hint": "Silent install via authorized ADB without confirmation dialog, accessibility auto-confirms install dialogs. Off: no ADB silent install or accessibility auto-confirm, confirm manually (root silent install unaffected)",
   "wd_adbgrant": "Automatic one-click grant watchdog",
-  "wd_adbgrant_hint": "Off by default. Only controls whether one-click grant runs automatically when the client opens. The Grant all button on the live page is manual, is not controlled by this switch, and uses silent root when root is granted",
+  "wd_adbgrant_hint": "Off by default. Controls the whole automatic grant chain (root/ADB/accessibility/dialogs): when on, each reconnect/enrollment checks closed permissions once and opens them, one round only with failures skipped. The Grant all button on the live page is manual, is not controlled by this switch, and each click runs one full round with failures skipped",
   "software_title": "Server software download",
   "software_hint": "Server downloads APKs to data/software; multiple tasks supported. Select downloaded files to install on the current device.",
   "software_url_ph": "APK direct link / GitHub Release / mirror link",

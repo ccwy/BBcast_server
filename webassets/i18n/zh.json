@@ -1009,7 +1009,7 @@
   "wd_silentinstall": "ADB/无障碍静默安装看门狗",
   "wd_silentinstall_hint": "ADB 已授权时静默安装不弹确认框，无障碍自动点安装确认；关闭后 ADB 不静默、无障碍不自动确认，弹窗手动点（root 静默不受影响）",
   "wd_adbgrant": "自动一键授权看门狗",
-  "wd_adbgrant_hint": "默认关闭；只控制客户端打开时是否自动一键授权；实时画面一键授权按钮为手动触发，不受此开关控制，root 已授权时走 root 静默",
+  "wd_adbgrant_hint": "默认关闭；控制 root/ADB/无障碍/弹窗整条自动授权链，开启后每次重新上线入网自动检查一遍未授权项并打开，每次只跑一轮、失败跳过；实时画面一键授权按钮为手动触发，不受此开关控制，每次点击跑一轮全链、失败跳过",
   "software_title": "服务端下载软件",
   "software_hint": "服务端下载 APK 保存到 data/software，可添加多个任务；下载完成后多选下发当前设备安装。",
   "software_url_ph": "APK 直链 / GitHub Release / 加速镜像直链",

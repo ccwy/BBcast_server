@@ -8,7 +8,7 @@ import kotlin.concurrent.thread
 /**
  * 屏幕采集授权弹窗自动确认编排：默认 ADB 优先，其次无障碍，最后 root；
  * 一键授权 root 优先（ROOT_FIRST），其次 ADB，再无障碍；
- * 手动一键授权不受自动一键授权看门狗开关控制。
+ * 一键授权整链：手动不受看门狗开关控制，自动由开关控制。
  * 与静默安装同口径顺序执行防三路抢点：上一路确认成功（弹窗消失/采集
  * 已授权）即停，失败/不可用才退下一路，全失败留弹窗手动确认。
  * 只由 MainActivity 在自动触发（开机/自身升级/服务端）且 screenAuto
@@ -31,7 +31,7 @@ object ScreenConsentAuto {
     // 捕获输出核对 ERROR 文本，命中或本轮无文件一律打失败标记不 cat，
     // 由上层连续两次失败退无障碍路
     const val ROOT_DEFAULT = 0  // ADB -> 无障碍 -> root（开机/升级/服务端触发）
-    const val ROOT_FIRST = 1    // 一键授权（手动不受看门狗开关控制）：root -> ADB -> 无障碍
+    const val ROOT_FIRST = 1    // 一键授权（手动不受开关、自动由开关控制）：root -> ADB -> 无障碍
 
     private const val DUMP_FAIL = "__BBCAST_DUMP_FAIL__"
     private const val DUMP_CMD =

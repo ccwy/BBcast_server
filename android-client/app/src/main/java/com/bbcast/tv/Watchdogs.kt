@@ -17,7 +17,7 @@ object Watchdogs {
     const val USB_DEBUG = "usbDebug"        // USB 调试自恢复：被关写回 ADB_ENABLED，未授权周期补授权
     const val SCREEN_AUTO = "screenAuto"    // 屏幕采集自动化：开机/覆盖升级/服务端自动拉起授权，ADB/无障碍/root 自动确认并回桌面
     const val SILENT_INSTALL = "silentInstall" // ADB/无障碍静默安装：ADB 静默装包，无障碍自动点安装确认
-    const val ADB_GRANT = "adbGrant"        // 自动一键授权：默认关；只控制客户端打开时是否自动一键授权；手动一键授权不受控制，root 已授权时走 root 静默
+    const val ADB_GRANT = "adbGrant"        // 自动一键授权：默认关；控制 root/ADB/无障碍/弹窗整条自动链，每次重新上线入网自动检查一遍、每连接一轮失败跳过；手动一键授权不受控制
 
     val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY, USB_DEBUG, SCREEN_AUTO, SILENT_INSTALL, ADB_GRANT)
 
@@ -54,7 +54,7 @@ object Watchdogs {
      * 应用服务端下发的开关（可只带部分键）：持久化并即时启停各看门狗。
      * 返回是否有变化；无变化不记日志（握手每次都下发）。
      */
-    fun apply(ctx: Context, data: JSONObject): Boolean {
+    fun apply(ctx: Context, data: JSONObject, connEpoch: Int = -1): Boolean {
         val p = prefs(ctx)
         val changed = mutableListOf<String>()
         val ed = p.edit()
@@ -92,10 +92,12 @@ object Watchdogs {
             BbAccessibilityService.disarmUninstallAutoClick()
         }
         Diag.log("[设置] 看门狗开关已更新：${changed.joinToString("、")}")
-        // 自动一键授权刚拨开：立即跑一轮授权链，不等下次打开客户端；
-        // force=true 避免本进程手动/自动已跑过一轮时拨开无反应
+        // 自动一键授权刚拨开：立即跑一轮授权链，不等下次上线；
+        // force=true 避免本连接手动/自动已跑过一轮时拨开无反应，
+        // 并记本连接已尝试，首个 cfg 的上线自动检查不重复跑
         if (changed.contains("${nameOf(ADB_GRANT)}=开")) {
-            Perms.grantAllAsync(ctx, "看门狗开启", force = true, auto = true)
+            Perms.grantAllAsync(ctx, "看门狗开启", force = true, auto = true,
+                autoEpoch = connEpoch)
         }
         return true
     }

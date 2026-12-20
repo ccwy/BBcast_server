@@ -97,6 +97,24 @@ class AgentService : Service() {
     @Volatile private var autoAdbAttempts = 0
     @Volatile private var autoAdbRunning = false
     private val autoAdbRetry = Runnable { runAutoAdbActions() }
+    /** 上线自动一键授权派发重试：上一轮一键授权（手动/旧连接）还
+     *  在跑时本连接自动检查先等它结束再派发，不被运行中守卫吞掉；
+     *  代号变化/开关关闭即停。派发成功后由 Perms 按代号去重，
+     *  本连接只跑一轮、失败项在链内跳过不整链重试。 */
+    @Volatile private var autoGrantEpoch = -1
+    private val autoGrantRetry = Runnable { dispatchAutoGrant(autoGrantEpoch) }
+
+    private fun dispatchAutoGrant(epoch: Int) {
+        if (epoch < 0 || epoch != connEpoch || !connected) return
+        if (!Watchdogs.enabled(this, Watchdogs.ADB_GRANT)) return
+        if (Perms.autoGrantAttempted(epoch)) return
+        // 整链触发不以 root/ADB 任一就绪为前提：都未授权时链内
+        // 逐级回退无障碍点击/弹窗，逐项失败跳过
+        if (Perms.grantAllAsync(this, "上线自动", auto = true, autoEpoch = epoch)) return
+        autoGrantEpoch = epoch
+        usbRetryHandler.removeCallbacks(autoGrantRetry)
+        usbRetryHandler.postDelayed(autoGrantRetry, 5_000)
+    }
 
     private fun scheduleAutoAdbActions() {
         if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG) &&
@@ -122,17 +140,19 @@ class AgentService : Service() {
                 // 授权框；实际握手按通道每进程一次，拒绝后重试
                 // 链只等手动授权，不反复弹。权限流程处理中不叠弹窗，
                 // 答完回前台由任意普通页 onResume 触发。
+                // 自动一键授权开关开着且本连接自动检查还没跑完时，
+                // 单独的自动 ADB 握手/暂停闲置/敏感通知动作先让路：
+                // 授权链本身含 ADB 开通握手与这两项，叠加会抢弹窗；
+                // 链结束（成功/失败/取消）后重试链再补单独动作。
+                if (Watchdogs.enabled(this@AgentService, Watchdogs.ADB_GRANT) &&
+                    (Perms.grantAllRunning() || !Perms.autoGrantAttempted(connEpoch))) {
+                    usbRetryHandler.removeCallbacks(autoAdbRetry)
+                    usbRetryHandler.postDelayed(autoAdbRetry, 30_000)
+                    return@Thread
+                }
                 if (!CalcRouter.permFlowActive()) Adb.autoAuthorize(this@AgentService)
                 val unusedDone = Perms.ensureUnusedAppDisabled(this@AgentService)
                 val sensitiveDone = Perms.ensureSensitiveNotifyGranted(this@AgentService)
-                // 看门狗 adbGrant 开着（客户端打开自动一键授权）且 root
-                // 或 ADB 任一静默通道已就绪：本进程自动跑一轮授权链
-                // （root 优先，内部去重；都未就绪时等重试链下一轮）；
-                // 手动按钮不受开关控制，root 已授权时走 root 静默。
-                if (Watchdogs.enabled(this@AgentService, Watchdogs.ADB_GRANT) &&
-                    (Root.isGranted(this@AgentService) || Adb.isAuthorized(this@AgentService))) {
-                    Perms.grantAllAsync(this@AgentService, "连接自动", auto = true)
-                }
                 if (unusedDone && sensitiveDone) {
                     autoAdbAttempts = 0
                     return@Thread
@@ -563,6 +583,7 @@ class AgentService : Service() {
                     closeCount = 0
                     startError = null
                     connected = true
+                    Perms.noteGrantConnectionEpoch(epoch)
                     Diag.onConnectSuccess()
                     Diag.result("后台服务", "已连接中心服务端（WSS/TLS）")
                     Diag.log("[连接] 链路已建立：设备 -> 服务端 WebSocket（WSS/TLS）")
@@ -708,16 +729,21 @@ class AgentService : Service() {
                             .onSuccess { Diag.log("[设置] 设备名称已同步：$it") }
                             .onFailure { Diag.log("[设置] 设备名称同步失败：${it.message ?: it.javaClass.simpleName}") }
                     }
-                    if (watchdogs != null && Watchdogs.apply(this@AgentService, watchdogs)) {
+                    if (watchdogs != null && Watchdogs.apply(this@AgentService, watchdogs, epoch)) {
                         client?.refreshFrameWatchdog()
                         // usbDebug 刚拨开时立即检查一次，不等下次连接；关时门控直接返回
                         ensureUsbDebuggingDirect()
                     }
                     // 首个 cfg 已应用（看门狗开关以服务端下发为准）：此时才跑
-                    // onOpen 挂起的自动 ADB 动作，且每连接只跑一次。
+                    // onOpen 挂起的上线自动动作，且每连接只跑一次。
                     if (autoAdbPendingEpoch == epoch) {
                         autoAdbPendingEpoch = -1
                         ensureUsbDebuggingDirect()
+                        // 自动一键授权：开关开则本连接自动检查一遍未授权
+                        // 项，root/ADB/无障碍/弹窗整链逐级回退、失败跳过；
+                        // 开关刚在本次 cfg 拨开时已由 Watchdogs.apply
+                        // 触发并记代号，这里按代号去重不重复跑
+                        dispatchAutoGrant(epoch)
                         // 不一次性执行：开机 ADB 可能还没就绪，未完成走重试链
                         // 等授权恢复（见 scheduleAutoAdbActions）
                         scheduleAutoAdbActions()
