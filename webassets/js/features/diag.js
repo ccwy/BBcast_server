@@ -233,31 +233,6 @@ function renderDevStatus(m) {
   }
 }
 
-async function authorizeAdb(row) {
-  const info = document.getElementById('liveInfo');
-  const notice = deviceNoticeKey();
-  if (notice) { if (info) info.textContent = t(notice); return; }
-  if (row.dataset.busy === '1') return;
-  row.dataset.busy = '1';
-  row.style.opacity = '0.55';
-  if (info) info.textContent = t('adb_auth_wait');
-  try {
-    const r = await api('/api/device/op', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ op: 'adb_auth' }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
-    if (info) info.textContent = t('adb_auth_ok');
-  } catch (e) {
-    if (info) info.textContent = t('adb_auth_fail') + ': ' + friendlyError(e);
-  } finally {
-    delete row.dataset.busy;
-    row.style.opacity = '';
-  }
-}
-
 async function askPairCode() {
   // 浏览器不能打开设备的系统设置，也不能替系统弹出配对码。把顺序写清楚，避免用户只看到一个“要 6 位码”的输入框。
   const fallback = () => (window.prompt(t('adb_pair_prompt')) || '').trim();
@@ -419,17 +394,18 @@ function renderPerms(m) {
     const label = document.createElement('span');
     label.textContent = name + ': ' + state;
     row.appendChild(label);
-    // 未授权项整行可点：由客户端拉起系统授权框/对应设置页。
-    // ADB/无线调试不单独放按钮，整行点击分别主动握手授权/走配对流程
-    // （设备开系统配对码页、本页输码），两者都不走 perm_request。
+    // 未授权项整行可点：由客户端当前页拉起系统授权框/对应设置页。
+    // ADB/虚拟屏同走 perm_request 在客户端当前页弹窗处理（与客户
+    // 端内点击一致）：此前直发 adb_auth 后台握手，开发者模式未开/
+    // 端口未监听时设备上无任何弹窗。无线调试走配对流程（设备开
+    // 系统配对码页、本页输码），不走 perm_request。
     // 无线调试已配对也保持可点重新配对：系统侧取消配对无接口可感知，
     // 本地标记会一直显示已配对，不给重配入口就永远配不了。
     if (!p.granted || p.id === 'wireless_debug') {
       row.style.cursor = 'pointer';
       row.title = (p.granted && p.id === 'wireless_debug') ? t('perm_repair_hint') : t('perm_click_hint');
       row.addEventListener('click', () => {
-        if (p.id === 'adb' || p.id === 'virtual_screen') authorizeAdb(row);
-        else if (p.id === 'wireless_debug') pairAdb(row);
+        if (p.id === 'wireless_debug') pairAdb(row);
         else requestPermission(p, row);
       });
     }

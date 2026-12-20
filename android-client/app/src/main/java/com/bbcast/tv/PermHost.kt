@@ -248,12 +248,13 @@ object PermHost {
                 // 自动确认标记由开机/覆盖升级任务或服务端触发经 Perms 传入；手动点击不带标记
                 "screen" -> launchScreenShare(act, autoConfirmRequested = screenAuto,
                     retreatAfterGrant = screenRetreat)
-                "adb" -> authorizeAdb(act)
+                // ADB/虚拟屏与客户端内点击同路径：按状态弹窗/跳开发者
+                // 选项/说明框，不能只后台握手——开发者模式未开或端口
+                // 未监听时握手必然失败且设备上无任何弹窗（网页点击
+                // 无反应真机问题）
+                "adb" -> openAdbDebug(act)
                 "wireless_debug" -> openWireless(act)
-                "virtual_screen" -> {
-                    Diag.log("[权限] 虚拟屏需要 ADB 授权，发起授权")
-                    authorizeAdb(act)
-                }
+                "virtual_screen" -> openVirtualScreen(act)
                 "root" -> requestRoot(act)
                 "unused_app" -> openUnusedAppSettings(act)
                 "sensitive_notify" -> openSensitiveNotifySettings(act)
@@ -754,6 +755,64 @@ object PermHost {
                 endFlowDeferred(act)
             }
         }
+    }
+
+    /**
+     * ADB 调试申请（服务端与客户端内点击共用）：按当前状态分流，
+     * 与主页 USB 调试小开关一致——未开启跳开发者选项高亮 USB
+     * 调试（开发者模式未开时系统只弹提示，流程抑制登记后结束
+     * 留原页不跳计算器）、端口未监听弹说明框、未授权发起握手
+     * 触发系统“允许 USB 调试”弹窗。usbOnly=true 只看 USB 通道
+     * （主页小开关），服务端 ADB 项看双通道总状态。
+     */
+    fun openAdbDebug(act: Activity, usbOnly: Boolean = false) {
+        beginFlow(act)
+        val auth = if (usbOnly) Adb.usbAuth(act) else Adb.status(act).auth
+        when (auth) {
+            Adb.Auth.AUTHORIZED, Adb.Auth.DISABLED -> {
+                Diag.log("[权限] 打开开发者选项并定位 USB 调试（状态=$auth）")
+                if (!DevSettings.openUsbDebugging(act)) {
+                    Toast.makeText(act, R.string.dev_options_failed, Toast.LENGTH_LONG).show()
+                    endFlowDeferred(act)
+                }
+                // 跳系统页：回 resumed 由 noteResumed 结束流程留原页
+            }
+            Adb.Auth.PORT_CLOSED -> showAdbPortHelp(act)
+            Adb.Auth.UNAUTHORIZED -> authorizeAdb(act, usbOnly)
+        }
+    }
+
+    /** 5555 端口未监听说明框（原主页 showAdbPortHelp 抽出共用） */
+    private fun showAdbPortHelp(act: Activity) {
+        var jumped = false
+        showExplain(act, BbTheme.dialog(act)
+            .setTitle(R.string.adb_port_title)
+            .setMessage(R.string.adb_port_msg)
+            .setPositiveButton(R.string.btn_open_dev_options) { _, _ ->
+                jumped = true
+                if (!DevSettings.openUsbDebugging(act)) {
+                    Toast.makeText(act, R.string.dev_options_failed, Toast.LENGTH_LONG).show()
+                    endFlowDeferred(act)
+                }
+            }
+            .setNegativeButton(R.string.btn_got_it, null)) { jumped }
+    }
+
+    /**
+     * 虚拟屏申请（服务端与客户端内点击共用）：当前页弹说明框，
+     * 框内授权/跳开发者选项；流程抑制登记，结束留原页。
+     */
+    fun openVirtualScreen(act: Activity) {
+        beginFlow(act)
+        Diag.log("[权限] 虚拟屏说明弹窗（当前页）")
+        VirtualScreenUi.show(act,
+            onDone = { changed(act) },
+            onDismiss = { jumped, authorizing ->
+                // 跳了系统页等回 resumed 结束；授权线程在跑等其完成
+                // 回调结束；纯关闭说明框立即结束留原页
+                if (!jumped && !authorizing && !state(act).pausedDuringFlow) endFlowDeferred(act)
+            },
+            onAuthorizeDone = { endFlowDeferred(act) })
     }
 
     fun authorizeAdb(act: Activity, usbOnly: Boolean = false) {

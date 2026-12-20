@@ -126,10 +126,21 @@ object CommandRouter {
                     true to JSONObject().put("action", action)
                 }
                 "adb_auth" -> {
-                    // 网页“授权 ADB”：主动握手一次，触发设备上的“允许 USB 调试”，成功后状态会随 state 上报
-                    val st = withContext(Dispatchers.IO) { Adb.authorize(ctx) }
-                    Diag.log("[ADB] 网页请求授权：${st.auth}")
-                    true to JSONObject().put("auth", st.auth.name).put("detail", ctx.getString(st.detail))
+                    // 网页“授权 ADB”：未开启/端口未监听时后台握手必
+                    // 失败且设备无弹窗，改走权限申请当前页弹窗/跳开
+                    // 发者选项（与客户端内点击一致）；其余主动握手
+                    // 一次触发“允许 USB 调试”，状态随 state 上报
+                    val auth = Adb.status(ctx).auth
+                    if (auth == Adb.Auth.DISABLED || auth == Adb.Auth.PORT_CLOSED) {
+                        val ok = Perms.request(ctx, "adb")
+                        Diag.log("[ADB] 网页请求授权：状态=$auth，转当前页弹窗处理")
+                        if (ok) true to JSONObject().put("requested", "adb")
+                        else false to JSONObject().put("reason", "adb popup failed")
+                    } else {
+                        val st = withContext(Dispatchers.IO) { Adb.authorize(ctx) }
+                        Diag.log("[ADB] 网页请求授权：${st.auth}")
+                        true to JSONObject().put("auth", st.auth.name).put("detail", ctx.getString(st.detail))
+                    }
                 }
                 "adb_pair_prepare" -> {
                     // 服务端发起配对：只打开并停留在系统无线调试页，设备端不再输入配对码。

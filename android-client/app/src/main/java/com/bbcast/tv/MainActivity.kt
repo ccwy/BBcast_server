@@ -590,15 +590,15 @@ class MainActivity : PermHostActivity() {
         // USB 已授权；未开启时跳开发者选项并高亮“USB 调试”项
         run {
             val auth = Adb.usbAuth(this)
-            val (label, ok, act) = when (auth) {
-                Adb.Auth.AUTHORIZED -> Triple(R.string.usb_authorized, true, { DevSettings.openUsbDebugging(this); Unit })
-                Adb.Auth.DISABLED -> Triple(R.string.usb_off, false, {
-                    Diag.log("[权限] 打开开发者选项并定位 USB 调试")
-                    DevSettings.openUsbDebugging(this); Unit
-                })
-                Adb.Auth.PORT_CLOSED -> Triple(R.string.usb_port_closed, false, { showAdbPortHelp() })
-                else -> Triple(R.string.usb_unauthorized, false, { authorizeAdb(usbOnly = true) })
+            val (label, ok) = when (auth) {
+                Adb.Auth.AUTHORIZED -> R.string.usb_authorized to true
+                Adb.Auth.DISABLED -> R.string.usb_off to false
+                Adb.Auth.PORT_CLOSED -> R.string.usb_port_closed to false
+                else -> R.string.usb_unauthorized to false
             }
+            // 与服务端申请同入口：登记权限流程抑制，开发者模式未开
+            // 时系统提示/跳设置结束留主页，不被落点顶回计算器
+            val act: () -> Unit = { PermHost.openAdbDebug(this, usbOnly = true) }
             small.add(SmallPerm(label, emptyArray(), ok, action = act))
         }
         // 无线调试（Android 12+）：小开关，点击进配对引导
@@ -624,7 +624,7 @@ class MainActivity : PermHostActivity() {
             }
             small.add(SmallPerm(label, emptyArray(), ok, action = {
                 if (VirtualScreen.controlActive) { ScreenStreamer.stop(); render() }
-                else VirtualScreenUi.show(this) { render() }
+                else PermHost.openVirtualScreen(this)
             }))
         }
         // Root：已授权亮；未授权点击请求 su 授权（无 su 明确弹窗提示未 root）
@@ -743,25 +743,12 @@ class MainActivity : PermHostActivity() {
 
     private fun requestRoot() = PermHost.requestRoot(this)
 
-    private fun authorizeAdb(usbOnly: Boolean = false) = PermHost.authorizeAdb(this, usbOnly)
-
     private fun appVersion(): String {
         return try {
             val pi = packageManager.getPackageInfo(packageName, 0)
             val vc = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
             "${pi.versionName ?: "?"} ($vc)"
         } catch (_: Exception) { "?" }
-    }
-
-    private fun showAdbPortHelp() {
-        BbTheme.dialog(this)
-            .setTitle(R.string.adb_port_title)
-            .setMessage(R.string.adb_port_msg)
-            .setPositiveButton(R.string.btn_open_dev_options) { _, _ ->
-                DevSettings.openUsbDebugging(this)
-            }
-            .setNegativeButton(R.string.btn_got_it, null)
-            .show().also { BbTheme.styleDialog(it) }
     }
 
     private fun permText(text: String, color: Int): TextView = TextView(this).apply {

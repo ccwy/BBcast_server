@@ -5,7 +5,16 @@ import android.widget.Toast
 
 /** 客户端“虚拟屏”权限说明：虚拟屏由 shell 引擎创建，前提是 ADB 调试已授权。 */
 object VirtualScreenUi {
-    fun show(act: Activity, onDone: () -> Unit = {}) {
+    /**
+     * [onDismiss] 报告说明框关闭时是否已跳系统页/授权线程在跑，
+     * 供权限流程抑制决定何时结束（结束留原页不跳计算器）；
+     * [onAuthorizeDone] 授权线程完成时回调。
+     */
+    fun show(act: Activity, onDone: () -> Unit = {},
+             onDismiss: (jumped: Boolean, authorizing: Boolean) -> Unit = { _, _ -> },
+             onAuthorizeDone: () -> Unit = {}) {
+        var jumped = false
+        var authorizing = false
         val status = VirtualScreen.status(act)
         val message = buildString {
             append(act.getString(R.string.vs_intro, status))
@@ -20,14 +29,22 @@ object VirtualScreenUi {
             .setMessage(message)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(if (Adb.isAuthorized(act)) R.string.btn_got_it else R.string.btn_authorize_adb) { _, _ ->
-                if (!Adb.isAuthorized(act)) authorize(act, onDone)
+                if (!Adb.isAuthorized(act)) {
+                    authorizing = true
+                    authorize(act) { onDone(); onAuthorizeDone() }
+                }
             }
             .setNeutralButton(R.string.btn_dev_options) { _, _ ->
+                jumped = true
                 if (!DevSettings.openUsbDebugging(act)) {
+                    jumped = false
                     Toast.makeText(act, R.string.dev_options_failed, Toast.LENGTH_SHORT).show()
                 }
             }
-        BbTheme.styleDialog(builder.show())
+        val dlg = builder.create()
+        dlg.setOnDismissListener { onDismiss(jumped, authorizing) }
+        dlg.show()
+        BbTheme.styleDialog(dlg)
     }
 
     private fun authorize(act: Activity, onDone: () -> Unit) {

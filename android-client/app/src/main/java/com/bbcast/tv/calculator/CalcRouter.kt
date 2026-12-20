@@ -156,6 +156,10 @@ object CalcRouter {
         internalNavAt > 0 &&
             android.os.SystemClock.elapsedRealtime() - internalNavAt < 3000L
 
+    private fun systemPageRecent(): Boolean =
+        systemPageAt > 0 &&
+            android.os.SystemClock.elapsedRealtime() - systemPageAt < 3000L
+
     /**
      * 主页/计算器返回键主动退出（moveTaskToBack 回桌面/上一
      * 应用）前登记：本次切出不拉回，解锁失效，下次打开仍按
@@ -204,6 +208,11 @@ object CalcRouter {
         if (internalNavRecent()) return
         // 权限流程中（系统弹窗/设置页）：不切页、不清解锁
         if (permFlowActive()) return
+        // 主动跳系统页（开发者选项/系统设置等）紧随的离开提示：
+        // 系统页流程不是切外部。开发者模式未开时系统只弹提示就
+        // 立即返回，此前被误判切出记落点，提示一出就跳回计算器；
+        // 真切外部由全部 stopped 延后复核兜底
+        if (systemPageRecent()) return
         unlocked = false
         returnLandingPending = true
     }
@@ -223,6 +232,16 @@ object CalcRouter {
         // 切后台：延后复核，仍无前台页才是真切后台、照常清解锁
         // 后台切页，不让转场竞态把密码解锁清掉
         if (internalNavRecent()) {
+            main.postDelayed({
+                if (!App.hasForegroundActivity()) onAppBackgrounded(act)
+            }, 1500L)
+            return
+        }
+        // 主动跳系统页后全部 stopped：系统提示立即返回（开发者
+        // 模式未开）不是切后台，延后复核、回前台即作罢不记落点；
+        // 系统页停留超过登记窗仍无前台页才按真切后台处理。权限
+        // 流程已登记抑制的在上面 permFlowActive 直接返回，不经此
+        if (systemPageRecent()) {
             main.postDelayed({
                 if (!App.hasForegroundActivity()) onAppBackgrounded(act)
             }, 1500L)
