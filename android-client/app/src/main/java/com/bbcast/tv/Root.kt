@@ -9,8 +9,9 @@ import kotlin.concurrent.thread
  * Root 权限：su 二进制探测（只查文件不执行，不触发授权弹窗）与授权请求。
  * 已授权只认真实证据：su -c id 成功且 uid=0（请求授权或 root 静默安装成功时记），
  * 结果持久化，进程重启后仍显示已授权（与 ADB 授权口径一致；系统侧撤销要等
- * 下次 su 被拒才感知）。只查到 su 文件不算已授权；自动路径不执行 su，
- * 避免无故弹 root 授权框。
+ * 下次 su 被拒才感知）。只查到 su 文件不算已授权；除客户端启动每进程
+ * 尝试一次外，自动路径不执行 su，避免无故弹 root 授权框——启动不尝试，
+ * 一键授权的 root 静默阶段永远因未授权被跳过。
  */
 object Root {
     enum class State { GRANTED, DENIED, NO_SU, UNVERIFIED }
@@ -22,6 +23,8 @@ object Root {
     @Volatile private var suCheckedAt = 0L
     @Volatile private var suPresent = false
     private val requesting = AtomicBoolean(false)
+    /** 启动尝试每进程一次：超时未确认也不在本进程反复弹授权框 */
+    private val startupAttempted = AtomicBoolean(false)
 
     private fun prefs(ctx: Context) =
         ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -90,6 +93,23 @@ object Root {
 
     fun noteDenied(ctx: Context) {
         prefs(ctx).edit().putString(KEY_STATE, State.DENIED.name).apply()
+    }
+
+    /**
+     * 客户端启动尝试获取 root：每进程只执行一次 su 触发管理器授权框，
+     * 已授权/已拒绝（持久化状态）不重试、无 su 直接跳过不记日志刷屏；
+     * 超时未确认不记拒绝，下次进程启动再尝试。授权成功回调 onGranted
+     * （一键授权看门狗开着时补跑自动授权，root 静默阶段即可用）。
+     */
+    fun requestOnceOnStartup(ctx: Context, onGranted: () -> Unit = {}) {
+        if (!startupAttempted.compareAndSet(false, true)) return
+        when (persisted(ctx)) {
+            State.GRANTED, State.DENIED -> return
+            else -> {}
+        }
+        if (!suPresent(force = true)) return
+        Diag.log("[权限] 客户端启动尝试获取 Root 授权（本进程一次）")
+        request(ctx) { if (isGranted(ctx)) onGranted() }
     }
 
     /** 请求 root 授权：后台执行 su -c id 触发管理器弹窗，结果记状态并回调刷新界面 */
