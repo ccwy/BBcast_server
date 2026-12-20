@@ -161,6 +161,33 @@ object PermHost {
     private fun state(act: Activity): State =
         synchronized(states) { states.getOrPut(act) { State() } }
 
+    /** 流程结束计数：一键授权链逐项等本项流程结束（用户在系统
+     *  弹窗/设置页操作完返回本应用）再发下一项，靠计数变化判定，
+     *  不靠固定睡眠——固定 3 秒发下一项时用户还停在设置页，后续
+     *  拉起在后台被系统拦截/排队，链走完用户回来无后续（真机：
+     *  卡在所有文件访问页，overlay/accessibility/unused_app 已
+     *  在后台发完）。 */
+    @Volatile private var flowEndSeq = 0
+
+    fun flowEndSeq(): Int = flowEndSeq
+
+    fun anyFlowActive(): Boolean =
+        synchronized(states) { states.values.any { it.flowActive } }
+
+    /** 流程中已暂停（系统弹窗/设置页在前）：一键授权链据此区分
+     *  说明框停留（未暂停）与已跳设置页，返回判定见 Perms 等待 */
+    fun anyFlowPaused(): Boolean =
+        synchronized(states) { states.values.any { it.flowActive && it.pausedDuringFlow } }
+
+    /** 一键授权单项超时放弃：强制结束残留流程抑制，后续项拉起
+     *  未生效时能快速跳过，不被旧流程一直占着等满每项超时。 */
+    fun forceEndAllFlows() {
+        val acts = synchronized(states) {
+            states.entries.filter { it.value.flowActive }.map { it.key }
+        }
+        acts.forEach { endFlow(it) }
+    }
+
     private fun changed(act: Activity) {
         (act as? PermHostActivity)?.permOnChanged()
     }
@@ -180,6 +207,7 @@ object PermHost {
         if (!st.flowActive) return
         st.flowActive = false
         st.pausedDuringFlow = false
+        flowEndSeq++
         CalcRouter.endPermFlow()
     }
 
@@ -307,14 +335,33 @@ object PermHost {
         return true
     }
 
-    /** 说明框：取消/关闭且没跳设置页即流程结束；跳了设置页等回 resumed 结束 */
-    private fun showExplain(act: Activity, builder: AlertDialog.Builder, jumped: () -> Boolean) {
+    /** 说明框：取消/关闭且没跳设置页即流程结束；跳了设置页等回 resumed 结束。
+     *  grantedCheck 非空时每秒复核：授权在弹窗后才生效（如一键授权
+     *  ADB allow_listener 后监听延迟绑定、无障碍阶段已完成）自动关框，
+     *  不残留说明弹窗让用户以为还没授权完。 */
+    private fun showExplain(act: Activity, builder: AlertDialog.Builder, jumped: () -> Boolean,
+                            grantedCheck: (() -> Boolean)? = null, label: String = "") {
         val dlg = builder.create()
         dlg.setOnDismissListener {
             if (!jumped() && !state(act).pausedDuringFlow) endFlowDeferred(act)
         }
         dlg.show()
         BbTheme.styleDialog(dlg)
+        if (grantedCheck == null) return
+        val deadline = android.os.SystemClock.elapsedRealtime() + 180_000
+        lateinit var poll: Runnable
+        poll = Runnable {
+            if (!dlg.isShowing || act.isFinishing || act.isDestroyed) return@Runnable
+            if (runCatching { grantedCheck() }.getOrDefault(false)) {
+                Diag.log("[权限] $label 已授权，自动关闭说明弹窗")
+                dlg.dismiss()
+                return@Runnable
+            }
+            if (android.os.SystemClock.elapsedRealtime() < deadline) {
+                main.postDelayed(poll, 1_000)
+            }
+        }
+        main.postDelayed(poll, 500)
     }
 
     /** 定位：普通运行时权限，直接弹窗申请（精确/大致），不跳设置页。 */
@@ -346,7 +393,10 @@ object PermHost {
                 try { act.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${act.packageName}"))) }
                 catch (_: Exception) { try { act.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
             }
-            .setNegativeButton(R.string.btn_got_it, null)) { jumped }
+            .setNegativeButton(R.string.btn_got_it, null),
+            jumped = { jumped },
+            grantedCheck = { Perms.isGranted(act, "background_location") == true },
+            label = "后台定位")
     }
 
     fun requestCameraPerm(act: Activity) = ask(act, arrayOf(Manifest.permission.CAMERA))
@@ -402,7 +452,10 @@ object PermHost {
                     jumped = true
                     openNotifyListenerSettings(act)
                 }
-                .setNegativeButton(R.string.btn_got_it, null)) { jumped }
+                .setNegativeButton(R.string.btn_got_it, null),
+                jumped = { jumped },
+                grantedCheck = { Perms.isGranted(act, "notify_read") == true },
+                label = "通知读取")
             return
         }
         openNotifyListenerSettings(act)
@@ -530,7 +583,10 @@ object PermHost {
                 try { act.startActivity(Intent("android.settings.NOTIFICATION_SETTINGS")) }
                 catch (_: Exception) { try { act.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
             }
-            .setNegativeButton(R.string.btn_got_it, null)) { jumped }
+            .setNegativeButton(R.string.btn_got_it, null),
+            jumped = { jumped },
+            grantedCheck = { Perms.isGranted(act, "sensitive_notify") == true },
+            label = "敏感通知读取")
     }
 
     /**
@@ -556,7 +612,10 @@ object PermHost {
                     jumped = true
                     openAccessibilitySettingsPage(act, noteManualOff)
                 }
-                .setNegativeButton(R.string.btn_got_it, null)) { jumped }
+                .setNegativeButton(R.string.btn_got_it, null),
+                jumped = { jumped },
+                grantedCheck = { Setup.accessibilityOn(act) },
+                label = "无障碍")
             return
         }
         openAccessibilitySettingsPage(act, noteManualOff)
@@ -877,7 +936,10 @@ object PermHost {
                     endFlowDeferred(act)
                 }
             }
-            .setNegativeButton(R.string.btn_got_it, null)) { jumped }
+            .setNegativeButton(R.string.btn_got_it, null),
+            jumped = { jumped },
+            grantedCheck = { Adb.isAuthorized(act) },
+            label = "ADB调试")
     }
 
     /**

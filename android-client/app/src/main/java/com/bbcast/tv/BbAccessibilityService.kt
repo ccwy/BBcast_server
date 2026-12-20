@@ -2368,6 +2368,12 @@ class BbAccessibilityService : AccessibilityService() {
         /** 一键授权自动点击武装截止（elapsedRealtime）；0=未武装 */
         @Volatile private var grantArmedUntil = 0L
 
+        /** 当前活动窗口包名（无障碍未绑定为 null）：一键授权完成
+         *  判定用户停在设置页还是已回桌面/来源应用 */
+        fun activePackage(): String? = instance?.let {
+            runCatching { it.rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        }
+
         fun armGrantAutoClick() {
             grantArmedUntil = android.os.SystemClock.elapsedRealtime() + 120_000
             instance?.scheduleGrantAttempts()
