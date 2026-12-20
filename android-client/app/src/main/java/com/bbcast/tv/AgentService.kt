@@ -128,7 +128,7 @@ class AgentService : Service() {
                 // 看门狗 adbGrant 开着（客户端打开自动一键授权）且 root
                 // 或 ADB 任一静默通道已就绪：本进程自动跑一轮授权链
                 // （root 优先，内部去重；都未就绪时等重试链下一轮）；
-                // 手动按钮开关关也能跑，只是不走 root 静默阶段。
+                // 手动按钮不受开关控制，root 已授权时走 root 静默。
                 if (Watchdogs.enabled(this@AgentService, Watchdogs.ADB_GRANT) &&
                     (Root.isGranted(this@AgentService) || Adb.isAuthorized(this@AgentService))) {
                     Perms.grantAllAsync(this@AgentService, "连接自动", auto = true)

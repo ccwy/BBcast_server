@@ -748,10 +748,10 @@ object Perms {
 
 
     // ---------- 一键授权 ----------
-    // 看门狗 adbGrant（默认关）开：root 静默直授全部可授权限优先；
-    // 关：跳过 root 静默阶段。之后 ADB 静默直授 -> 无障碍点击 -> 弹窗，
-    // 逐级回退。开关另控制客户端打开时是否自动执行；实时画面按钮为
-    // 手动触发，开关关也能点，只是不走 root 静默。
+    // root 静默直授全部可授权限优先，之后 ADB 静默直授 -> 无障碍
+    // 点击 -> 弹窗，逐级回退。看门狗 adbGrant（默认关）只控制
+    // 客户端打开时是否自动执行；实时画面按钮为手动触发，不受
+    // 开关控制，root 已授权时同样走 root 静默。
     // ADB 首次授权/root 本身不能自授，不在名单内。屏幕采集令牌不能
     // 预授，在 USB 调试开关打开前模拟一次采集触发：root/ADB/无障碍
     // 几何定位点「立即开始」，都无效留弹窗手动确认，授权后保留令牌
@@ -1032,8 +1032,8 @@ object Perms {
 
     /**
      * 一键授权屏幕采集项：模拟一次采集触发拉起系统授权弹窗，
-     * ScreenConsentAuto 按看门狗 adbGrant 开关自动点开始：开 root ->
-     * ADB -> 无障碍，关 ADB -> 无障碍不用 root。一键授权是用户明确
+     * ScreenConsentAuto 自动点开始：root -> ADB -> 无障碍。
+     * 一键授权是用户明确
      * 触发的整链授权，不受 screenAuto 看门狗关影响，弹窗「立即开始」
      * 必须几何定位点击（真机实测看门狗关时弹窗无人点、整项漏授）；
      * 其他触发（开机/服务端/手动）仍受 screenAuto 门控。等流程
@@ -1044,13 +1044,10 @@ object Perms {
         checkGrantCancelled()
         if (ScreenCaptureService.running) return
         grantCurrentId = "screen"
-        // root 静默受看门狗 adbGrant 控制：关时屏幕采集也不走 root 路
-        val rootMode = if (Watchdogs.enabled(ctx, Watchdogs.ADB_GRANT))
-            ScreenConsentAuto.ROOT_FIRST else ScreenConsentAuto.NO_ROOT
+        // 手动一键授权不受看门狗开关控制：屏幕采集同样 root 优先
+        val rootMode = ScreenConsentAuto.ROOT_FIRST
         Diag.log("[权限] 一键授权屏幕采集：模拟采集触发" +
-            if (rootMode == ScreenConsentAuto.ROOT_FIRST)
-                "，root/ADB/无障碍几何定位点立即开始，都无效弹窗手动确认"
-            else "，看门狗自动一键授权关闭不用 root，ADB/无障碍几何定位点立即开始，都无效弹窗手动确认")
+            "，root/ADB/无障碍几何定位点立即开始，都无效弹窗手动确认")
         // 独立等待采集结果，不靠通用流程结束计数：上一项设置页
         // 流程在触发后结束会误判 screen 已处理完同秒切下一项，
         // 弹窗被冲掉（真机）。只认采集服务已授权或弹窗结果回调；
@@ -1132,10 +1129,11 @@ object Perms {
     }
 
     /**
-     * 一键授权链（后台线程同步执行）：看门狗 adbGrant 开 root ->
-     * ADB -> 无障碍点击 -> 弹窗；关跳过 root 静默阶段，ADB 起逐级回退。
-     * auto=true 为自动触发（客户端打开/看门狗拨开），开关关时不执行；
-     * auto=false 为手动触发（实时画面按钮），开关关也能跑，只是不走 root。
+     * 一键授权链（后台线程同步执行）：root -> ADB -> 无障碍点击
+     * -> 弹窗，逐级回退。
+     * auto=true 为自动触发（客户端打开/看门狗拨开），看门狗
+     * adbGrant 关时不执行；auto=false 为手动触发（实时画面按钮），
+     * 不受开关控制，root 已授权时走 root 静默。
      * force=false 时本进程只自动跑一轮（连接重试链用），
      * 手动按钮/看门狗拨开传 force=true。
      */
@@ -1168,13 +1166,11 @@ object Perms {
                 hadMissingOuter = missing.isNotEmpty()
                 checkGrantCancelled()
                 if (missing.isEmpty() && Adb.isAuthorized(appCtx)) return@Thread
-                // 1) root 静默直授全部：受看门狗 adbGrant 控制，开关关
-                // 整段跳过（自动/手动都不走）；开才只用已授权 su，未授权
+                // 1) root 静默直授全部：手动触发不受看门狗开关控制，
+                // 自动触发已在入口按开关拦截；只用已授权 su，未授权
                 // 直接回退，不执行 su 弹 root 授权框；命令表与 ADB 共用
                 val sensitiveWasMissing = "sensitive_notify" in missing
-                if (!Watchdogs.enabled(appCtx, Watchdogs.ADB_GRANT)) {
-                    Diag.log("[权限] 一键授权看门狗自动一键授权关闭，跳过 root 静默阶段回退 ADB")
-                } else if (Root.isGranted(appCtx)) {
+                if (Root.isGranted(appCtx)) {
                     val ok = if (missing.isEmpty()) 0 else runGrantShell(appCtx, viaRoot = true)
                     // root 刚授敏感通知时监听信任名单仍是旧状态：同 ADB
                     // 通道登记重绑确认，不能只看 AppOp 已放行就报完成

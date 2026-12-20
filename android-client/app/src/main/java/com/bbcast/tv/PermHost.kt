@@ -830,7 +830,6 @@ object PermHost {
         st.screenFlowGen = st.dispatchFlowGen
         Diag.log("[权限] 请求屏幕共享授权" +
             if (autoConfirm && rootMode == ScreenConsentAuto.ROOT_FIRST) "（自动触发，root/ADB/无障碍自动确认）"
-            else if (autoConfirm && rootMode == ScreenConsentAuto.NO_ROOT) "（自动触发，ADB/无障碍自动确认，不用 root）"
             else if (autoConfirm) "（自动触发，ADB/无障碍/root 自动确认）" else "（手动确认）")
         // 无障碍自动检测只限开机自启、应用自身覆盖升级与服务端触发：
         // 手动打开应用点屏幕采集不武装，并清掉可能残留的旧武装窗口，

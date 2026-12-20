@@ -17,7 +17,7 @@ object Watchdogs {
     const val USB_DEBUG = "usbDebug"        // USB 调试自恢复：被关写回 ADB_ENABLED，未授权周期补授权
     const val SCREEN_AUTO = "screenAuto"    // 屏幕采集自动化：开机/覆盖升级/服务端自动拉起授权，ADB/无障碍/root 自动确认并回桌面
     const val SILENT_INSTALL = "silentInstall" // ADB/无障碍静默安装：ADB 静默装包，无障碍自动点安装确认
-    const val ADB_GRANT = "adbGrant"        // 自动一键授权：默认关；控制客户端打开时是否自动一键授权，及 root 静默阶段是否启用（关时手动按钮仍可点，只是不走 root）
+    const val ADB_GRANT = "adbGrant"        // 自动一键授权：默认关；只控制客户端打开时是否自动一键授权；手动一键授权不受控制，root 已授权时走 root 静默
 
     val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY, USB_DEBUG, SCREEN_AUTO, SILENT_INSTALL, ADB_GRANT)
 

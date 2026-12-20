@@ -7,9 +7,9 @@ import "encoding/json"
 // 不随设备开关下发，关掉只会让停滞下载挂死，无控制价值。
 var WatchdogKeys = []string{"keepAlive", "frame", "handshake", "audio", "accessibility", "usbDebug", "screenAuto", "silentInstall", "adbGrant"}
 
-// WatchdogDefault 各键默认值：只有 adbGrant（客户端打开自动一键授权
-// + root 静默阶段）默认关，涉及批量授权须管理员显式开启；实时画面
-// 手动一键授权按钮开关关也能点，只是不走 root。其余默认开。
+// WatchdogDefault 各键默认值：只有 adbGrant（客户端打开自动一键授权）
+// 默认关，涉及批量授权须管理员显式开启；实时画面手动一键授权不受
+// 开关控制，root 已授权时走 root 静默。其余默认开。
 func WatchdogDefault(key string) bool { return key != "adbGrant" }
 
 // 稀疏语义：库中 JSON 只存「已知」键子集——设备上报过或管理员改过的键。

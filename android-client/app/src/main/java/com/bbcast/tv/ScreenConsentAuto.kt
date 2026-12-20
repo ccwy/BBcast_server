@@ -7,8 +7,8 @@ import kotlin.concurrent.thread
 
 /**
  * 屏幕采集授权弹窗自动确认编排：默认 ADB 优先，其次无障碍，最后 root；
- * 自动一键授权看门狗开时 root 优先（ROOT_FIRST），关时不用 root（NO_ROOT），
- * 其次 ADB，再无障碍。
+ * 一键授权 root 优先（ROOT_FIRST），其次 ADB，再无障碍；
+ * 手动一键授权不受自动一键授权看门狗开关控制。
  * 与静默安装同口径顺序执行防三路抢点：上一路确认成功（弹窗消失/采集
  * 已授权）即停，失败/不可用才退下一路，全失败留弹窗手动确认。
  * 只由 MainActivity 在自动触发（开机/自身升级/服务端）且 screenAuto
@@ -31,8 +31,7 @@ object ScreenConsentAuto {
     // 捕获输出核对 ERROR 文本，命中或本轮无文件一律打失败标记不 cat，
     // 由上层连续两次失败退无障碍路
     const val ROOT_DEFAULT = 0  // ADB -> 无障碍 -> root（开机/升级/服务端触发）
-    const val ROOT_FIRST = 1    // 一键授权且看门狗 adbGrant 开：root -> ADB -> 无障碍
-    const val NO_ROOT = 2       // 一键授权且看门狗 adbGrant 关：ADB -> 无障碍，不用 root
+    const val ROOT_FIRST = 1    // 一键授权（手动不受看门狗开关控制）：root -> ADB -> 无障碍
 
     private const val DUMP_FAIL = "__BBCAST_DUMP_FAIL__"
     private const val DUMP_CMD =
@@ -57,7 +56,7 @@ object ScreenConsentAuto {
     }
 
     /** 看门狗 screenAuto 关/服务端断开只停看门狗控制的默认触发；
-     *  一键授权独立点击（ROOT_FIRST/NO_ROOT）不受其开关控制，
+     *  一键授权独立点击（ROOT_FIRST）不受其开关控制，
      *  开关下发/断开不能误停正在点「立即开始」的一键任务。 */
     fun stopIfWatchdogControlled() {
         if (currentRootMode == ROOT_DEFAULT) stop()
@@ -66,7 +65,7 @@ object ScreenConsentAuto {
     /** 中断即放弃本轮自动确认，不让 InterruptedException 未捕获杀进程 */
     private fun sleepMs(ms: Long): Boolean = try { Thread.sleep(ms); true } catch (_: InterruptedException) { Thread.currentThread().interrupt(); false }
 
-    // 一键授权模式（ROOT_FIRST/NO_ROOT）是用户明确触发的整链授权，
+    // 一键授权模式（ROOT_FIRST）是用户明确触发的整链授权，
     // 不受 screenAuto 看门狗关影响，必须点「立即开始」；默认触发
     // （开机/升级/服务端）仍受 screenAuto 门控
     private fun active(ctx: Context, gen: Int, rootMode: Int): Boolean =
@@ -131,12 +130,10 @@ object ScreenConsentAuto {
             BbAccessibilityService.disarmScreenConsentAutoClick()
             return done(ctx)
         }
-        // 自动一键授权看门狗开：root -> ADB -> 无障碍 -> 弹窗手动确认；
-        // 看门狗关：ADB -> 无障碍 -> 弹窗，不用 root；
+        // 一键授权：root -> ADB -> 无障碍 -> 弹窗手动确认；
         // 其他自动触发保持既定 ADB -> 无障碍 -> root -> 弹窗。
         val phases: List<() -> Boolean> = when (rootMode) {
             ROOT_FIRST -> listOf({ rootPhase() }, { adbPhase() }, { accessibilityPhase() })
-            NO_ROOT -> listOf({ adbPhase() }, { accessibilityPhase() })
             else -> listOf({ adbPhase() }, { accessibilityPhase() }, { rootPhase() })
         }
         for (phase in phases) {
@@ -145,7 +142,7 @@ object ScreenConsentAuto {
         }
         if (active(ctx, gen, rootMode) && !done(ctx)) {
             Diag.log("[权限] 屏幕采集自动确认：" +
-                (when (rootMode) { ROOT_FIRST -> "root/ADB/无障碍"; NO_ROOT -> "ADB/无障碍"; else -> "ADB/无障碍/root" }) +
+                (when (rootMode) { ROOT_FIRST -> "root/ADB/无障碍"; else -> "ADB/无障碍/root" }) +
                 " 均未确认，需手动确认")
         }
     }
