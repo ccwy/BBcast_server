@@ -117,7 +117,15 @@ object PermHost {
             if (!CalcRouter.isResumed(act) || CalcRouter.permFlowActive()) return@post
             if (act.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED) return@post
+            // 永久拒绝后系统不再弹窗：自动申请直接跳过不反复无弹窗
+            // 申请，恢复入口在权限列表/主页点击跳通知设置（ask 分流）
+            if (permanentlyDenied(act, Manifest.permission.POST_NOTIFICATIONS)) {
+                notifAskedThisForeground = true
+                Diag.log("[权限] 发送通知已永久拒绝，自动申请跳过（权限列表点击跳通知设置恢复）")
+                return@post
+            }
             notifAskedThisForeground = true
+            markAsked(act, listOf(Manifest.permission.POST_NOTIFICATIONS))
             Diag.log("[权限] 申请通知栏权限")
             // 登记权限流程抑制：系统弹窗触发 onUserLeaveHint/暂停
             // 不算切外部，申请结束留在原页，不被回前台落点顶回
@@ -144,6 +152,8 @@ object PermHost {
         var allowSuppress = true
         /** 流程中已暂停（系统弹窗/设置页在前）：回 resumed 即流程结束 */
         var pausedDuringFlow = false
+        /** 本轮 ask 中已永久拒绝、等可弹窗项答完再跳设置恢复的名单 */
+        var pendingPermanent: List<String> = emptyList()
     }
 
     private val states = WeakHashMap<Activity, State>()
@@ -579,6 +589,49 @@ object PermHost {
         }
     }
 
+    /**
+     * 永久拒绝判定：申请过（本地标记）+ 未授予 + 不再显示说明。
+     * shouldShowRequestPermissionRationale 为 false 单独看分不清
+     * 从未申请与永久拒绝，必须配申请标记；标记在每次弹窗申请前写。
+     * 旧版本已永久拒绝、无标记的：下一次申请系统无弹窗直接回调，
+     * 回调时标记已写，之后即按永久拒绝走设置恢复/自动申请跳过。
+     */
+    private fun markAsked(act: Activity, perms: List<String>) {
+        val e = act.getSharedPreferences("bbcast", Activity.MODE_PRIVATE).edit()
+        perms.forEach { e.putBoolean("perm_asked_$it", true) }
+        e.apply()
+    }
+
+    private fun permanentlyDenied(act: Activity, perm: String): Boolean =
+        act.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED &&
+            act.getSharedPreferences("bbcast", Activity.MODE_PRIVATE)
+                .getBoolean("perm_asked_$perm", false) &&
+            !act.shouldShowRequestPermissionRationale(perm)
+
+    /**
+     * 永久拒绝恢复：发送通知跳系统通知设置页，其余运行时权限跳
+     * 应用详情（手动进权限页开启，系统限制无法直达权限详情）。
+     * 流程抑制已登记，设置页返回 resumed 结束流程留在原页。
+     */
+    private fun openPermanentSettings(act: Activity, perms: List<String>) {
+        beginFlow(act)
+        val notifOnly = perms.all { it == Manifest.permission.POST_NOTIFICATIONS }
+        Diag.log("[权限] " + perms.joinToString("、") { Perms.labelOf(it) } +
+            " 已永久拒绝，跳" + if (notifOnly) "通知设置恢复" else "应用详情权限页恢复")
+        try {
+            if (notifOnly) {
+                act.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, act.packageName))
+            } else {
+                act.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${act.packageName}")))
+            }
+        } catch (_: Exception) {
+            try { act.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            catch (_: Exception) { endFlowDeferred(act) }
+        }
+    }
+
     /** 只申请还没授予的运行时权限，避免系统对已授权项不弹框却一直等待 */
     fun ask(act: Activity, perms: Array<String>, reqCode: Int = PERM_REQ) {
         beginFlow(act)
@@ -592,10 +645,21 @@ object PermHost {
             endFlowDeferred(act)
             return
         }
+        // 永久拒绝项系统不再弹窗：全是永久拒绝直接跳设置恢复；
+        // 混合时先弹可申请项，答完回调再跳设置（pendingPermanent）
+        val permanent = missing.filter { permanentlyDenied(act, it) }
+        val askable = missing - permanent.toSet()
+        if (askable.isEmpty()) {
+            if (st.dispatchFlowGen != 0) Perms.clearServerFlow(st.dispatchFlowGen)
+            openPermanentSettings(act, permanent)
+            return
+        }
         st.pendingAskGen = st.dispatchFlowGen
-        Diag.log("[权限] 网页请求系统授权：" + missing.joinToString("、") { Perms.labelOf(it) })
+        st.pendingPermanent = permanent
+        markAsked(act, askable)
+        Diag.log("[权限] 网页请求系统授权：" + askable.joinToString("、") { Perms.labelOf(it) })
         CalcRouter.expectSystemPage()
-        act.requestPermissions(missing.toTypedArray(), reqCode)
+        act.requestPermissions(askable.toTypedArray(), reqCode)
     }
 
     fun launchScreenShare(act: Activity, autoConfirmRequested: Boolean = false,
@@ -726,9 +790,19 @@ object PermHost {
         if (grantResults.any { it == PackageManager.PERMISSION_GRANTED }) {
             AgentService.refreshForegroundTypes(act, fromVisible = true)
         }
-        // 通知权限自动申请无暂停直接回调（永久拒绝）时在此结束
-        // 流程抑制；正常弹窗暂停过则由回 resumed 结束，二者幂等
-        if (permissions.contains(Manifest.permission.POST_NOTIFICATIONS)) endFlowDeferred(act)
+        // 混合申请中永久拒绝项：可弹窗项答完跳设置恢复，流程
+        // 抑制延续到设置页返回 resumed 结束，留在原页
+        val permanent = st.pendingPermanent.filter {
+            act.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+        st.pendingPermanent = emptyList()
+        if (permanent.isNotEmpty()) {
+            openPermanentSettings(act, permanent)
+            return true
+        }
+        // 无暂停直接回调（永久拒绝系统不弹窗）时在此结束流程
+        // 抑制；正常弹窗暂停过则由回 resumed 结束，二者幂等
+        if (!st.pausedDuringFlow) endFlowDeferred(act)
         return true
     }
 

@@ -727,8 +727,8 @@ class MainActivity : PermHostActivity() {
                 } else if (sp.special != null) {
                     sp.special.invoke()
                 } else if (sp.perms.isNotEmpty()) {
-                    CalcRouter.expectSystemPage()
-                    requestPermissions(sp.perms, PermHost.PERM_REQ)
+                    // 走 PermHost 统一分流：永久拒绝跳设置恢复、流程抑制留原页
+                    PermHost.ask(this, sp.perms)
                 }
                 render()
             }

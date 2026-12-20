@@ -697,14 +697,10 @@ object Perms {
         "location", "background_location", "post_notifications", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "full_screen_intent", "overlay", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "root", "virtual_screen", "unused_app",
     )
 
-    /** 申请尚未授予的敏感权限（需在 Activity 中调用） */
+    /** 申请尚未授予的敏感权限（需在 Activity 中调用）：走 PermHost
+     *  统一分流，永久拒绝项跳应用详情恢复，不直调无弹窗申请 */
     fun requestAll(activity: Activity, reqCode: Int = 2001) {
-        val missing = runtimePermissions().filter { !granted(activity, it) }
-        if (missing.isNotEmpty()) {
-            Diag.log("[权限] 申请运行时权限：" + missing.joinToString("、") { labelOf(it) })
-            com.bbcast.tv.calculator.CalcRouter.expectSystemPage()
-            activity.requestPermissions(missing.toTypedArray(), reqCode)
-        }
+        PermHost.ask(activity, runtimePermissions(), reqCode)
     }
 
     /** 权限的简短中文名，供诊断日志使用 */
