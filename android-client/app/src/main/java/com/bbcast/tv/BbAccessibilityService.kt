@@ -503,7 +503,11 @@ class BbAccessibilityService : AccessibilityService() {
                     foregroundPackage = event.packageName?.toString() ?: ""
                     // 刚拉起屏幕采集授权时，系统弹窗出现即自动确认（见 tryAutoConfirmScreenConsent）
                     if (screenConsentArmed()) scheduleScreenConsentAttempts()
-                    if (installArmed()) scheduleInstallAttempts()
+                    if (installArmed()) {
+                        scheduleInstallAttempts()
+                        // 完成页出现即扫：只排延迟尝试会错过/拖慢点完成
+                        runCatching { tryAutoConfirmInstallAll() }
+                    }
                     if (overlaySettingsArmed()) scheduleOverlaySettingsAttempts()
                 }
                 AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
@@ -1473,7 +1477,20 @@ class BbAccessibilityService : AccessibilityService() {
                     mainHandler.postDelayed(expiry, 5_000)
                     return@Runnable
                 }
-                if (!t.confirmed) {
+                if (t.confirmed) {
+                    // 已确认、安装进行中：大包安装可超 60 秒，arm 不提前
+                    // 解除，续窗等成功页点完成（确认后至多等 10 分钟）；
+                    // 提前解除正是完成页停留没人点的原因
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    if (t.confirmedAt == 0L) t.confirmedAt = nowMs
+                    if (nowMs - t.confirmedAt < 600_000) {
+                        t.armedUntil = nowMs + 60_000
+                        scheduleInstallAttempts()
+                        runCatching { tryAutoConfirmInstallAll() }
+                        return@Runnable
+                    }
+                    Diag.log("[推送] 无障碍自动确认安装：已确认但 10 分钟未见完成页/未点中完成，解除武装 ${t.label.ifEmpty { t.pkg }}")
+                } else {
                     Diag.log("[推送] 无障碍自动确认安装：60 秒内" +
                         (if (t.matched) "已识别弹窗但未确认点中" else "未识别到目标应用安装弹窗") +
                         "，需手动确认 ${t.label.ifEmpty { t.pkg }}" +
@@ -1684,6 +1701,8 @@ class BbAccessibilityService : AccessibilityService() {
                     ) cancel = n
                     if (compact.contains("安装成功") || compact.contains("安裝成功") ||
                         compact.contains("应用安装完成") || compact.contains("應用安裝完成") ||
+                        compact.contains("已安装应用") || compact.contains("已安裝應用") ||
+                        compact.contains("安装完成") || compact.contains("安裝完成") ||
                         compact.equals("Appinstalled", true) || compact.equals("Installed", true)) successHit = true
                     if ((compact in listOf("完成", "完成安裝", "Done") || compact.equals("Done", true)) && (n.isClickable || n.className?.toString()?.endsWith("Button") == true)) doneBtn = n
                     if ((compact in listOf("打开", "開啟", "开启") || compact.equals("Open", true)) && (n.isClickable || n.className?.toString()?.endsWith("Button") == true)) openBtn = n
@@ -1799,6 +1818,8 @@ class BbAccessibilityService : AccessibilityService() {
                     if (!installTargetAlive(gen)) return@deleteClicked
                     if (ok) {
                         // 已点删除；续武装窗继续等完成页点完成
+                        t.confirmed = true
+                        if (t.confirmedAt == 0L) t.confirmedAt = android.os.SystemClock.elapsedRealtime()
                         t.armedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
                         installExpiryRunnables.remove(gen)?.let { mainHandler.removeCallbacks(it) }
                         Diag.log("[推送] 无障碍自动确认安装：删除安装包弹窗已点删除，继续等完成页 ${targetLabel.ifEmpty { targetPkg }}")
@@ -1821,7 +1842,12 @@ class BbAccessibilityService : AccessibilityService() {
             if (successHit && labelHit && (doneBtn != null || doneGesturePoint != null)) {
                 t.inProgress = true
                 val onDoneClicked: (Boolean) -> Unit = doneClicked@{ ok ->
-                    if (!ok) { t.inProgress = false; return@doneClicked }
+                    if (!ok) {
+                        t.inProgress = false
+                        Diag.log("[推送] 无障碍自动确认安装：点击完成失败，继续重试 ${targetLabel.ifEmpty { targetPkg }}")
+                        scheduleInstallAttempts()
+                        return@doneClicked
+                    }
                     // 点击返回 true 不等于点中：1 秒后复查成功页消失才算完成，
                     // 还停留则继续重试点完成
                     mainHandler.postDelayed({
@@ -1845,6 +1871,7 @@ class BbAccessibilityService : AccessibilityService() {
                 }
                 return true
             }
+            if (t.confirmed) continue
             if (!phraseHit || !labelHit) continue
             if (!confirmUsable && gesturePoint == null) continue
             t.matched = true
@@ -1861,6 +1888,7 @@ class BbAccessibilityService : AccessibilityService() {
                         t.inProgress = false
                         if (!installDialogPresent(targetPkg, targetLabel)) {
                             t.confirmed = true
+                            t.confirmedAt = android.os.SystemClock.elapsedRealtime()
                             // 确认后保留武装等安装成功页点完成（低版本/OEM 弹完成页）
                             t.armedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
                             // 到期计时按新武装窗重排（只本目标）
@@ -1917,6 +1945,8 @@ class BbAccessibilityService : AccessibilityService() {
                     profile.phrasesEn.any { text.contains(it, ignoreCase = true) } ||
                     text.contains("安装成功") || text.contains("安裝成功") ||
                     text.contains("应用安装完成") || text.contains("應用安裝完成") ||
+                    text.contains("已安装应用") || text.contains("已安裝應用") ||
+                    text.contains("安装完成") || text.contains("安裝完成") ||
                     text.contains("App installed", true)) phrase = true
                 if ((targetLabel.isNotEmpty() && text.contains(targetLabel, ignoreCase = true)) ||
                     (targetPkg.isNotEmpty() && text.contains(targetPkg))) label = true
@@ -2193,6 +2223,7 @@ class BbAccessibilityService : AccessibilityService() {
             @Volatile var inProgress = false
             @Volatile var matched = false
             @Volatile var confirmed = false
+            @Volatile var confirmedAt = 0L
             @Volatile var failLogged = false
             @Volatile var missSummary = ""
         }
@@ -2215,6 +2246,34 @@ class BbAccessibilityService : AccessibilityService() {
             val arm = synchronized(installLock) {
                 installTargets.removeAll { it.pkg == pkg }
                 InstallArm(pkg, label, ++installGeneration).also { installTargets.add(it) }
+            }
+            instance?.let { svc ->
+                svc.mainHandler.post {
+                    if (!installTargetAlive(arm.gen)) return@post
+                    svc.scheduleInstallAttempts()
+                    runCatching { svc.tryAutoConfirmInstallAll() }
+                }
+            }
+        }
+
+        /**
+         * 安装已成功（Pushes INSTALLED）后补/续武装等完成页点完成：
+         * arm 可能已在长安装中到期解除，完成页却刚出现。已有目标只续窗，
+         * 无目标新建已确认武装（只点完成/删除，不再点确认）。
+         */
+        fun renewInstallArmForDone(pkg: String, label: String) {
+            if (instance?.let { !Watchdogs.enabled(it, Watchdogs.SILENT_INSTALL) } == true) return
+            val now = android.os.SystemClock.elapsedRealtime()
+            val arm = synchronized(installLock) {
+                installTargets.firstOrNull { it.pkg == pkg }?.also {
+                    it.confirmed = true
+                    if (it.confirmedAt == 0L) it.confirmedAt = now
+                    it.armedUntil = now + 60_000
+                } ?: InstallArm(pkg, label, ++installGeneration).also {
+                    it.confirmed = true
+                    it.confirmedAt = now
+                    installTargets.add(it)
+                }
             }
             instance?.let { svc ->
                 svc.mainHandler.post {

@@ -1718,7 +1718,12 @@ object Pushes {
         if (p.cancelled || p.status == Status.FAILED) return
         p.status = Status.INSTALLED
         p.note = NO_NOTE
-        // 不解除武装：低版本/OEM 安装成功页还要无障碍点完成，到期自动解除
+        // 不解除武装：低版本/OEM 安装成功页还要无障碍点完成。长安装中
+        // arm 可能已到期，成功即补/续武装等完成页（只点完成不点确认），
+        // 否则已 INSTALLED 而完成/打开页停留没人点
+        if (via.contains("系统安装器") || via.contains("进程重启")) {
+            BbAccessibilityService.renewInstallArmForDone(p.pkg, installLabel(p))
+        }
         cancelInstallNotification(p)
         if (apkFile(p.id).delete()) Diag.log("[推送] 真安装成功，已清理缓存安装包 ${p.name}")
         Diag.log("[推送] 安装成功（$via）${p.name}")
