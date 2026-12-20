@@ -390,12 +390,16 @@ let grantAllSeenRunning = false;
 let grantAllPendingTimer = null;
 let grantAllStaleTimer = null;
 let grantAllMaxTimer = null;
+let grantAllCancelSending = false;
+let grantAllCancelling = false;
+let grantAllCancelTimer = null;
 
 function clearGrantAllTimers() {
   if (grantAllPendingTimer) clearTimeout(grantAllPendingTimer);
   if (grantAllStaleTimer) clearTimeout(grantAllStaleTimer);
   if (grantAllMaxTimer) clearTimeout(grantAllMaxTimer);
-  grantAllPendingTimer = grantAllStaleTimer = grantAllMaxTimer = null;
+  if (grantAllCancelTimer) clearTimeout(grantAllCancelTimer);
+  grantAllPendingTimer = grantAllStaleTimer = grantAllMaxTimer = grantAllCancelTimer = null;
 }
 function unlockGrantAll() {
   grantAllSending = false;
@@ -403,6 +407,8 @@ function unlockGrantAll() {
   grantAllRemoteRunning = false;
   grantAllSeenRunning = false;
   grantAllPendingSeq = 0;
+  grantAllCancelSending = false;
+  grantAllCancelling = false;
   clearGrantAllTimers();
   syncGrantAllBtn();
 }
@@ -445,13 +451,15 @@ function syncGrantAllState(m) {
   if (grantAllStaleTimer) { clearTimeout(grantAllStaleTimer); grantAllStaleTimer = null; }
   const finished = seq > 0 && (seq > grantAllPendingBaseSeq ||
     (grantAllPendingSeq > 0 && seq >= grantAllPendingSeq));
-  if (grantAllPending && (finished || grantAllSeenRunning)) {
+  if ((grantAllPending && (finished || grantAllSeenRunning)) || grantAllCancelling) {
     grantAllCompletedSeq = Math.max(grantAllCompletedSeq, seq);
     const info = document.getElementById('liveInfo');
     if (info) {
-      info.textContent = m.permGrantAllOk === true
-        ? t('perm_grant_all_done')
-        : t('perm_grant_all_done_remaining', m.permGrantAllRemaining || 0);
+      info.textContent = m.permGrantAllCancelled === true
+        ? t('perm_grant_all_cancelled', m.permGrantAllRemaining || 0)
+        : m.permGrantAllOk === true
+          ? t('perm_grant_all_done')
+          : t('perm_grant_all_done_remaining', m.permGrantAllRemaining || 0);
     }
     unlockGrantAll();
     return;
@@ -466,6 +474,7 @@ async function grantAllPerms() {
   if (grantAllSending || grantAllPending || grantAllRemoteRunning) return;
   grantAllSending = true;
   grantAllPending = true;
+  grantAllCancelling = false;
   grantAllSeenRunning = false;
   grantAllPendingBaseSeq = grantAllSeenSeq;
   grantAllPendingSeq = 0;
@@ -500,13 +509,55 @@ async function grantAllPerms() {
     if (info) info.textContent = t('perm_grant_all_fail') + ': ' + friendlyError(e);
   }
 }
+async function cancelGrantAllPerms() {
+  const info = document.getElementById('liveInfo');
+  if (grantAllSending || grantAllCancelSending || grantAllCancelling) return;
+  if (!(grantAllPending || grantAllRemoteRunning)) return;
+  grantAllCancelSending = true;
+  grantAllCancelling = true;
+  syncGrantAllBtn();
+  if (info) info.textContent = t('perm_grant_all_cancelling');
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'perm_grant_all_cancel' }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
+    grantAllCancelSending = false;
+    if (j.data && j.data.cancelled === false && j.data.running === false) {
+      unlockGrantAll();
+      return;
+    }
+    // 等客户端停止任务后上报结束帧再解锁；30 秒无结束帧兜底解锁。
+    if (grantAllCancelTimer) clearTimeout(grantAllCancelTimer);
+    grantAllCancelTimer = setTimeout(unlockGrantAll, 30 * 1000);
+    syncGrantAllBtn();
+  } catch (e) {
+    grantAllCancelSending = false;
+    grantAllCancelling = false;
+    syncGrantAllBtn();
+    if (info) info.textContent = t('perm_grant_all_cancel_fail') + ': ' + friendlyError(e);
+  }
+}
 function syncGrantAllBtn() {
   const btn = document.getElementById('permGrantAll');
+  const cancelBtn = document.getElementById('permGrantAllCancel');
   if (!btn) return;
   if (!btn.dataset.bound) { btn.dataset.bound = '1'; btn.addEventListener('click', grantAllPerms); }
+  if (cancelBtn && !cancelBtn.dataset.bound) {
+    cancelBtn.dataset.bound = '1';
+    cancelBtn.addEventListener('click', cancelGrantAllPerms);
+  }
   const busy = grantAllSending || grantAllPending || grantAllRemoteRunning;
   btn.disabled = busy || !!deviceNoticeKey();
   btn.title = busy ? t('perm_grant_all_running') : t('perm_grant_all_hint');
+  if (cancelBtn) {
+    cancelBtn.disabled = !(grantAllPending || grantAllRemoteRunning) || grantAllSending ||
+      grantAllCancelSending || grantAllCancelling || !!deviceNoticeKey();
+    cancelBtn.title = t('perm_grant_all_cancel_hint');
+  }
 }
 
 function renderPerms(m) {

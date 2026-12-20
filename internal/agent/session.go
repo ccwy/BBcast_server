@@ -1178,6 +1178,9 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 	if v, ok := m["permGrantAllRunning"].(bool); !ok || !v {
 		m["permGrantAllRunning"] = false
 	}
+	if v, ok := m["permGrantAllCancelled"].(bool); !ok || !v {
+		m["permGrantAllCancelled"] = false
+	}
 	// 传输能力透传给前端：前端据此决定“传输策略”下拉是否允许选 WebRTC/P2P。
 	// 空值（老客户端未上报）按 full 处理，保持现网全通道客户端行为不变。
 	if caps == "" {

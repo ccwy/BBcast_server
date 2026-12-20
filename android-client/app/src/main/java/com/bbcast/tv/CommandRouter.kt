@@ -178,6 +178,13 @@ object CommandRouter {
                         false to JSONObject().put("reason", "perm_grant_all_running")
                     }
                 }
+                "perm_grant_all_cancel" -> {
+                    // 网页取消一键授权：客户端停任务并上报结束帧解锁。
+                    val cancelled = Perms.cancelGrantAll(ctx)
+                    true to JSONObject().put("cancelled", cancelled)
+                        .put("running", Perms.grantAllRunning())
+                        .put("seq", Perms.grantAllSeq())
+                }
                 "touch" -> {
                     // 画面穿透：ADB 控制可用时优先走 ADB 坐标注入，不依赖无障碍；
                     // 只有无障碍可用且 ADB 不在控制模式时才走 GestureDescription。

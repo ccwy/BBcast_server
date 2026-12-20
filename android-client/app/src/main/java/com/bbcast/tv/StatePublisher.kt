@@ -198,6 +198,7 @@ object StatePublisher {
                 j.put("permGrantAllSeq", Perms.grantAllSeq())
                 j.put("permGrantAllOk", Perms.grantAllLastOk())
                 j.put("permGrantAllRemaining", Perms.grantAllLastRemaining())
+                j.put("permGrantAllCancelled", Perms.grantAllLastCancelled())
             }
             if (full) {
                 // 弹窗设置/诊断入口显隐随全量帧同步服务端内存
