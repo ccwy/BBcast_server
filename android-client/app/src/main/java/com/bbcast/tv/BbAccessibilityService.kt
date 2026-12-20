@@ -2760,6 +2760,7 @@ class BbAccessibilityService : AccessibilityService() {
     private var usbLastClickAt = 0L
     private var usbMissLoggedAt = 0L
     private var usbPageOpenedAt = 0L
+    private var usbHighlightRetries = 0
     private var usbExpiry: Runnable? = null
 
     private fun devModeOn(): Boolean = runCatching {
@@ -2788,9 +2789,11 @@ class BbAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun cancelUsbDebugAttempts() {
-        usbExpiry?.let { mainHandler.removeCallbacks(it) }
-        usbExpiry = null
+    private fun cancelUsbDebugAttempts(keepExpiry: Boolean = false) {
+        if (!keepExpiry) {
+            usbExpiry?.let { mainHandler.removeCallbacks(it) }
+            usbExpiry = null
+        }
         usbRunnables.forEach { mainHandler.removeCallbacks(it) }
         usbRunnables.clear()
         usbAttemptsPending = 0
@@ -2803,6 +2806,62 @@ class BbAccessibilityService : AccessibilityService() {
             "版本号点击=$usbBuildClicks 次，开关点击=$usbSwitchClicks 次）")
         disarmUsbDebugAutoEnable()
         if (ok) Adb.authorizeAfterUsbEnabled(this)
+    }
+
+    /** 开发者模式已开：与主页 USB 调试按钮同一高亮 intent 直达
+     *  enable_adb 行（系统自动滚动+高亮），不再滑动找行。取消
+     *  旧排程立即重排，避免等远期 attempt 才转阶段。 */
+    private fun openDevHighlight(reason: String) {
+        usbStage = "dev"
+        usbOpenedPage = true
+        usbScrolls = 0
+        usbPageOpenedAt = android.os.SystemClock.elapsedRealtime()
+        val ok = DevSettings.openUsbDebugging(this)
+        Diag.log("[ADB] 无障碍开启 USB 调试：$reason，高亮定位 USB 调试项" +
+            "（key=${DevSettings.KEY_USB_DEBUGGING}，已发起=$ok）")
+        if (!ok) { usbFinish(false, "开发者选项打开失败"); return }
+        cancelUsbDebugAttempts(keepExpiry = true)
+        scheduleUsbDebugAttempts()
+    }
+
+    /** Build 号连续快点：间隔约 300ms，不走通用 700ms 复核+
+     *  900ms 节流（间隔太长系统连点计数会断）。节点点击被接受
+     *  即计数，拒绝才几何中心手势；每点后复核开发者模式，
+     *  开了立即高亮定位 USB 项。 */
+    private fun clickBuildFast(target: AccessibilityNodeInfo) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - usbLastClickAt < 200) {
+            mainHandler.postDelayed({ if (usbDebugArmed()) tryUsbDebugStep() }, 220)
+            return
+        }
+        usbLastClickAt = now
+        usbInProgress = true
+        usbBuildClicks++
+        val n = usbBuildClicks
+        val rect = Rect(); target.getBoundsInScreen(rect)
+        val nodeOk = runCatching {
+            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }.getOrDefault(false)
+        fun next(how: String) {
+            usbInProgress = false
+            Diag.log("[ADB] 无障碍开启 USB 调试连点 Build 号第 $n 次" +
+                "（$how，bounds=$rect，开发者模式=${devModeOn()}）")
+            if (!usbDebugArmed()) return
+            if (devModeOn()) { openDevHighlight("开发者模式已开启"); return }
+            if (n >= 10) {
+                usbFinish(false, "版本号已点 $n 次开发者模式仍未开启"); return
+            }
+            mainHandler.postDelayed({ if (usbDebugArmed()) tryUsbDebugStep() }, 150)
+        }
+        if (nodeOk) {
+            mainHandler.postDelayed({ next("节点点击") }, 150)
+        } else if (rect.width() > 0 && rect.height() > 0) {
+            clickPointAsync(rect.centerX(), rect.centerY()) { g ->
+                mainHandler.postDelayed({ next("几何手势=${if (g) "完成" else "失败"}") }, 200)
+            }
+        } else {
+            mainHandler.postDelayed({ next("节点点击被拒且 bounds 无效") }, 150)
+        }
     }
 
     /** 节点点击，700ms 后 verify 复核，无效改 bounds 几何中心手势再复核 */
@@ -2850,6 +2909,7 @@ class BbAccessibilityService : AccessibilityService() {
             usbStage = wantStage
             usbOpenedPage = false
             usbScrolls = 0
+            usbHighlightRetries = 0
             Diag.log("[ADB] 无障碍开启 USB 调试：开发者模式=${devModeOn()}，" +
                 if (wantStage == "about") "跳关于页面点版本号开启开发者选项"
                 else "直达开发者选项开 USB 调试")
@@ -2951,11 +3011,8 @@ class BbAccessibilityService : AccessibilityService() {
                         texts(n).any { compactText(it) == compactText(Build.DISPLAY) }
                 }
                 if (buildNode != null) {
-                    val before = usbBuildClicks
-                    if (clickFound(buildNode, "版本号第${before + 1}次",
-                            verify = { devModeOn() },
-                            after = { usbBuildClicks = before + 1 },
-                            nodeOkCounts = true)) return
+                    clickBuildFast(clickableAncestor(buildNode) ?: buildNode)
+                    return
                 }
                 // 关于页子页导航（三星软件信息/小米版本信息等），每标签只点一次
                 val navLabels = listOf("软件信息", "软件版本信息", "版本信息", "系统信息",
@@ -2994,7 +3051,15 @@ class BbAccessibilityService : AccessibilityService() {
                     // 高亮行已在屏幕内但开关节点关联不上（行子树文案
                     // 超限/开关类变体）：点精确标题行本身，bounds 几何
                     // 中心手势兜底，位置日志由 clickUsb 输出
-                    val title = findText(listOf("USB 调试", "USB 調試", "USB debugging"), exact = false)
+                    val title = nodes.firstOrNull { n ->
+                        n.isVisibleToUser && n.isEnabled && texts(n).any { t ->
+                            (t.contains("USB 调试") || t.contains("USB 調試") ||
+                                t.contains("USB debugging", true)) &&
+                                !t.contains("无线") && !t.contains("無線") &&
+                                !t.contains("安全设置") && !t.contains("Wireless", true) &&
+                                !t.contains("Security settings", true)
+                        }
+                    }
                     if (title != null) {
                         if (usbSwitchClicks >= 3) {
                             usbFinish(false, "USB 调试行已点 $usbSwitchClicks 次仍未开启"); return
@@ -3015,19 +3080,30 @@ class BbAccessibilityService : AccessibilityService() {
                                 .getOrDefault(false) },
                             after = { usbSwitchClicks = before + 1 })) return
                 }
-                // 落在设置首页/系统页：点开发者选项行进入
+                // 落在设置首页/系统页：不点开发者选项行进顶部再滑动找，
+                // 直接高亮 intent 定位 USB 项（限次防循环重开）
                 val devRow = findText(listOf("开发者选项", "開發者選項", "Developer options"))
-                if (devRow != null && "开发者选项" !in usbNavClicked) {
-                    usbNavClicked.add("开发者选项")
-                    if (clickFound(devRow, "开发者选项", verify = { true }, after = {})) return
+                if (devRow != null && usbHighlightRetries < 2 &&
+                    android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt > 1_500) {
+                    usbHighlightRetries++
+                    openDevHighlight("落在设置页未定位 USB 项，第 $usbHighlightRetries 次")
+                    return
                 }
             }
-            // 高亮定位滚动未落定前不抢滚，否则把目标行滚出屏幕
-            if (wantStage == "dev" && usbPageOpenedAt > 0 &&
-                android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt < 2_500) {
-                scheduleUsbDebugAttempts(); return
+            // 开发者选项阶段不滑动找行：高亮 intent 已定位 USB 项，
+            // 扫描不到只等高亮落定/重扫，5 秒仍不到重发高亮 intent
+            // 重新定位（限 2 次），滑动只会把高亮行滚出屏幕。
+            if (wantStage == "dev") {
+                if (usbHighlightRetries < 2 && usbPageOpenedAt > 0 &&
+                    android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt > 5_000) {
+                    usbHighlightRetries++
+                    openDevHighlight("高亮后未扫描到 USB 项，第 $usbHighlightRetries 次")
+                } else {
+                    scheduleUsbDebugAttempts()
+                }
+                return
             }
-            // 目标不在可见区：向下滚，限次
+            // 关于页目标不在可见区：向下滚找 Build 号行，限次
             val scrollable = nodes.firstOrNull { it.isScrollable && it.isVisibleToUser }
             if (scrollable != null && usbScrolls < 8) {
                 usbScrolls++
@@ -3373,6 +3449,7 @@ class BbAccessibilityService : AccessibilityService() {
                 svc.usbBuildClicks = 0
                 svc.usbScrolls = 0
                 svc.usbSwitchClicks = 0
+                svc.usbHighlightRetries = 0
                 svc.usbNavClicked.clear()
                 lateinit var expiry: Runnable
                 expiry = Runnable {
