@@ -117,10 +117,6 @@ body.setup .info { color: var(--bb-muted); }
 .brand b { color: var(--bb-text-strong); }
 .brand i { color: #2997ff; font-style: normal; }
 
-.steps { display: flex; gap: 8px; margin: 18px 0 4px; }
-.steps span { flex: 1; height: 4px; border-radius: 2px; background: var(--bb-step); }
-.steps span.on { background: #2997ff; }
-
 .tips {
   margin-top: 18px;
   font-size: 12px;
@@ -141,5 +137,3 @@ body.setup .info { color: var(--bb-muted); }
 [data-bs-theme="light"] input::placeholder{color:#3a3a3c;opacity:1}
 [data-bs-theme="light"] .err,[data-bs-theme="light"] .msg{font-weight:600}
 [data-bs-theme="dark"] .card .lang-btn,[data-bs-theme="dark"] .card .theme-btn{border:1px solid #94a3b8}
-
-html.no-flex-gap .steps > * + * { margin-left: 8px; }

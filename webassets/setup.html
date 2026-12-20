@@ -14,8 +14,7 @@
     <button id="themeBtn" type="button" class="theme-btn" data-theme-toggle title="跟随设备">🌞</button>
     <div class="brand"><i>●</i> BB <b>Cast</b> · <span data-i18n="setup_brand">中心服务端</span></div>
     <h1 data-i18n="setup_title">首次使用 · 创建管理员</h1>
-    <p class="sub" data-i18n="setup_sub">系统还没有任何账号。请设置管理员的用户名和密码，创建后用它登录控制台。此页面仅在初始化前可用，初始化后自动跳转登录。</p>
-    <div class="steps"><span class="on"></span><span></span><span></span></div>
+    <p class="sub" data-i18n="setup_sub">系统还没有任何账号。请设置管理员的用户名和密码，创建成功后自动登录进入控制台。此页面仅在初始化前可用。</p>
 
     <label for="u" data-i18n="setup_user">管理员用户名</label>
     <input id="u" autocomplete="username" placeholder="至少 3 位，如 admin" data-i18n-ph="setup_user_ph" />
@@ -24,7 +23,7 @@
     <label for="p2" data-i18n="setup_pass2">确认密码</label>
     <input id="p2" type="password" autocomplete="new-password" placeholder="再输入一次密码" data-i18n-ph="setup_pass2_ph" />
 
-    <button id="go" data-i18n="setup_submit">创建管理员并进入登录</button>
+    <button id="go" data-i18n="setup_submit">创建管理员并自动登录</button>
     <div class="msg" id="msg"></div>
     <noscript><div class="msg err">初始化需要启用 JavaScript，请开启后刷新。JavaScript is required for setup.</div></noscript>
 

@@ -1,4 +1,4 @@
-// 首次使用页：创建管理员（403/409 跳 /login，成功跳 /login）
+// 首次使用页：创建管理员（403/409 跳 /login，成功自动登录进首页）
 import { initI18n, t, toggleLang, authErrorText } from '../core/i18n.js';
 import { mountTheme } from '../core/theme.js';
 
