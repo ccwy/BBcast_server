@@ -6,7 +6,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
- * 屏幕采集授权弹窗自动确认编排：ADB 优先，其次无障碍，最后 root。
+ * 屏幕采集授权弹窗自动确认编排：默认 ADB 优先，其次无障碍，最后 root；
+ * 一键授权阶段 rootFirst=true 时 root 优先，其次 ADB，再无障碍。
  * 与静默安装同口径顺序执行防三路抢点：上一路确认成功（弹窗消失/采集
  * 已授权）即停，失败/不可用才退下一路，全失败留弹窗手动确认。
  * 只由 MainActivity 在自动触发（开机/自身升级/服务端）且 screenAuto
@@ -36,10 +37,10 @@ object ScreenConsentAuto {
             "then cat /data/local/tmp/bbcast_dump.xml; else echo $DUMP_FAIL; fi;; esac; " +
             "rm -f /data/local/tmp/bbcast_dump.xml"
 
-    fun start(ctx: Context) {
+    fun start(ctx: Context, rootFirst: Boolean = false) {
         val gen = generation.incrementAndGet()
         val appCtx = ctx.applicationContext
-        thread(name = "screen-consent-auto") { run(appCtx, gen) }
+        thread(name = "screen-consent-auto") { run(appCtx, gen, rootFirst) }
     }
 
     fun stop() {
@@ -55,61 +56,77 @@ object ScreenConsentAuto {
 
     private fun done(ctx: Context): Boolean = ScreenCaptureService.running
 
-    private fun run(ctx: Context, gen: Int) {
-        // 1) ADB 优先：真授权才走，未授权连接会弹授权框堵弹窗；
-        // 先短超时验活（同静默安装），授权证据过期快速失败退无障碍，
-        // 不堵在最长 30 秒读超时/授权弹窗上占 ADB 全局锁
-        var adbTried = false
-        if (active(ctx, gen) && Adb.isAuthorized(ctx)) {
+    private fun run(ctx: Context, gen: Int, rootFirst: Boolean) {
+        // shell 路径的 uiautomator dump 会临时解绑无障碍：任一 shell
+        // 路径试过后，退无障碍前等重绑（见 accessibilityPhase）。
+        var shellTried = false
+        fun adbPhase(): Boolean {
+            // ADB 只走真实授权证据：未授权直接回退，不发起握手弹授权框；
+            // 先短超时验活，授权证据过期快速失败退下一路，不堵在最长
+            // 30 秒读超时/授权弹窗上占 ADB 全局锁
+            if (!active(ctx, gen) || !Adb.isAuthorized(ctx)) return false
             val alive = try {
                 Adb.verifyForInstall(ctx); true
             } catch (e: Exception) {
                 Diag.log("[权限] 屏幕采集自动确认：ADB 验活失败（${e.message?.take(120)}），退下一路")
                 false
             }
-            if (alive) {
-                adbTried = true
-                if (shellPhase(ctx, gen, "ADB") { cmd -> Adb.exec(ctx, cmd) }) return
-            }
+            if (!alive) return false
+            shellTried = true
+            return shellPhase(ctx, gen, "ADB") { cmd -> Adb.exec(ctx, cmd) }
         }
-        if (!active(ctx, gen) || done(ctx)) return
-        // 2) 无障碍：已绑定才武装，等其确认或武装窗走完。ADB 路径的
-        // uiautomator dump 会临时解绑无障碍，退到这里时 instance 可能
-        // 还没重绑：设置里开着就等重绑（最多 6 秒）再判不可用，
-        // 否则会误跳过无障碍路只剩 root
-        if (adbTried && BbAccessibilityService.instance == null &&
-            Setup.accessibilitySettingOn(ctx)) {
-            val rebindDeadline = SystemClock.elapsedRealtime() + 6_000
-            while (active(ctx, gen) && !done(ctx) &&
-                BbAccessibilityService.instance == null &&
-                SystemClock.elapsedRealtime() < rebindDeadline) {
-                if (!sleepMs(300)) return
-            }
-            if (BbAccessibilityService.instance == null && active(ctx, gen) && !done(ctx)) {
-                Diag.log("[权限] 屏幕采集自动确认：无障碍未重绑，跳过无障碍路")
-            }
+        fun rootPhase(): Boolean {
+            // root 只用已授权 su 静默点击，未授权直接回退不弹授权框
+            if (!active(ctx, gen) || !Root.isGranted(ctx)) return false
+            shellTried = true
+            return shellPhase(ctx, gen, "root") { cmd -> rootExec(ctx, cmd) }
         }
-        if (!active(ctx, gen) || done(ctx)) return
-        if (BbAccessibilityService.instance != null) {
+        fun accessibilityPhase(): Boolean {
+            if (!active(ctx, gen) || done(ctx)) return true
+            // shell dump 后 instance 可能还没重绑：设置里开着就等重绑
+            // （最多 6 秒）再判不可用，否则会误跳过无障碍路
+            if (shellTried && BbAccessibilityService.instance == null &&
+                Setup.accessibilitySettingOn(ctx)) {
+                val rebindDeadline = SystemClock.elapsedRealtime() + 6_000
+                while (active(ctx, gen) && !done(ctx) &&
+                    BbAccessibilityService.instance == null &&
+                    SystemClock.elapsedRealtime() < rebindDeadline) {
+                    if (!sleepMs(300)) return true
+                }
+                if (BbAccessibilityService.instance == null && active(ctx, gen) && !done(ctx)) {
+                    Diag.log("[权限] 屏幕采集自动确认：无障碍未重绑，跳过无障碍路")
+                }
+            }
+            if (!active(ctx, gen) || done(ctx)) return true
+            if (BbAccessibilityService.instance == null) return false
             Diag.log("[权限] 屏幕采集自动确认：退无障碍自动点击")
             BbAccessibilityService.armScreenConsentAutoClick()
             val deadline = SystemClock.elapsedRealtime() + 20_000
             while (active(ctx, gen) && SystemClock.elapsedRealtime() < deadline) {
                 if (done(ctx) || BbAccessibilityService.screenConsentConfirmedFlag) {
                     BbAccessibilityService.disarmScreenConsentAutoClick()
-                    return
+                    return true
                 }
-                if (!sleepMs(500)) { BbAccessibilityService.disarmScreenConsentAutoClick(); return }
+                if (!sleepMs(500)) { BbAccessibilityService.disarmScreenConsentAutoClick(); return true }
             }
             BbAccessibilityService.disarmScreenConsentAutoClick()
+            return done(ctx)
         }
-        if (!active(ctx, gen) || done(ctx)) return
-        // 3) root 最后：只用已授权 su，su input tap
-        if (Root.isGranted(ctx)) {
-            if (shellPhase(ctx, gen, "root") { cmd -> rootExec(cmd) }) return
+        // 一键授权：root -> ADB -> 无障碍 -> 弹窗手动确认；
+        // 其他自动触发保持既定 ADB -> 无障碍 -> root -> 弹窗。
+        val phases: List<() -> Boolean> = if (rootFirst) {
+            listOf({ rootPhase() }, { adbPhase() }, { accessibilityPhase() })
+        } else {
+            listOf({ adbPhase() }, { accessibilityPhase() }, { rootPhase() })
+        }
+        for (phase in phases) {
+            if (!active(ctx, gen) || done(ctx)) return
+            if (phase()) return
         }
         if (active(ctx, gen) && !done(ctx)) {
-            Diag.log("[权限] 屏幕采集自动确认：ADB/无障碍/root 均未确认，需手动确认")
+            Diag.log("[权限] 屏幕采集自动确认：" +
+                (if (rootFirst) "root/ADB/无障碍" else "ADB/无障碍/root") +
+                " 均未确认，需手动确认")
         }
     }
 
@@ -302,8 +319,9 @@ object ScreenConsentAuto {
         return done(ctx)
     }
 
-    /** su 执行一条命令取 stdout；10 秒超时强杀，失败抛异常 */
-    private fun rootExec(cmd: String): String {
+    /** su 执行一条命令取 stdout；10 秒超时强杀，失败抛异常。
+     *  只由已授权证据门控调用；明确被拒记 denied，后续不再执行 su 弹框。 */
+    private fun rootExec(ctx: Context, cmd: String): String {
         var lastErr = ""
         for (su in Root.suCommands()) {
             val proc = try {
@@ -324,7 +342,10 @@ object ScreenConsentAuto {
             reader.join(1000)
             if (proc.exitValue() == 0) return out.toString()
             lastErr = out.toString().trim()
-            if (lastErr.contains("denied", true) || lastErr.contains("not allowed", true)) break
+            if (lastErr.contains("denied", true) || lastErr.contains("not allowed", true)) {
+                Root.noteDenied(ctx)
+                break
+            }
         }
         throw IllegalStateException(lastErr.take(200).ifEmpty { "su 不可用" })
     }
