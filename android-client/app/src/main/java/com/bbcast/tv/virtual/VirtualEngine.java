@@ -135,6 +135,10 @@ public final class VirtualEngine {
             Looper.loop();
         } catch (Throwable t) {
             Log.e(TAG, "engine stopped", t);
+            // 诊断日志文件只收 stdout/stderr，异常只进 logcat 会让客户端
+            // 读到空日志无从定位（小米安卓14启动失败实测）
+            System.err.println("virtual engine stopped: " + t);
+            t.printStackTrace();
             System.exit(1);
         }
     }

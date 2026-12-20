@@ -102,6 +102,17 @@ object VirtualScreen {
         // 放宽到最多 ~40 次 × 300ms（约 12s+），给引擎绑定端口留足时间。
         for (i in 0 until 40) {
             if (gen != generation) return false
+            // 引擎进程已死就别等满 12 秒：提前进下一轮读日志重拉
+            if (i > 0 && i % 10 == 0) {
+                val alive = runCatching {
+                    Adb.exec(ctx, "pidof bbcast_virtual >/dev/null 2>&1 && echo ALIVE || echo DEAD")
+                        .contains("ALIVE")
+                }.getOrDefault(true)
+                if (!alive) {
+                    Diag.log("[虚拟屏] 引擎进程已退出，提前重拉")
+                    break
+                }
+            }
             var probe: Socket? = null
             try {
                 val s = Socket()
@@ -330,7 +341,7 @@ object VirtualScreen {
             "for p in \$(pidof bbcast_virtual 2>/dev/null); do kill \$p 2>/dev/null; done; " +
             "i=0; while pidof bbcast_virtual >/dev/null 2>&1 && [ \$i -lt 3 ]; do sleep 1; i=\$((i+1)); done; " +
             "for p in \$(pidof bbcast_virtual 2>/dev/null); do kill -9 \$p 2>/dev/null; done; " +
-            "(setsid sh -c \"$inner\" </dev/null >'$logPath' 2>&1 &); " +
-            "sleep 0.6"
+            "(setsid sh -c \"echo virtual-engine-start; $inner\" </dev/null >'$logPath' 2>&1 &); " +
+            "sleep 0.6; pidof bbcast_virtual || true"
     }
 }
