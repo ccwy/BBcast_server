@@ -522,7 +522,12 @@ class BbAccessibilityService : AccessibilityService() {
                     }
                     if (overlaySettingsArmed()) scheduleOverlaySettingsAttempts()
                     if (grantArmed()) scheduleGrantAttempts(immediate = true)
-                    if (usbDebugArmed()) scheduleUsbDebugAttempts()
+                    if (usbDebugArmed()) {
+                        scheduleUsbDebugAttempts()
+                        // 高亮滚动中 USB 行滑动经过即扫：只排延迟
+                        // 尝试会在行滑过/落定间错过识别窗口
+                        runCatching { tryUsbDebugStep() }
+                    }
                 }
                 AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                     // 记下用户（穿透点按）刚点中/聚焦的输入框，填字时优先用它
@@ -2953,16 +2958,41 @@ class BbAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** 节点点击，700ms 后 verify 复核，无效改 bounds 几何中心手势再复核 */
+    /** USB 调试确认弹窗是否已出现（点开关后 adb_enabled 尚未开，
+     *  不能把弹窗出现误判点击无效再几何补点，补点可能落弹窗按钮） */
+    private fun usbConfirmPresent(): Boolean {
+        for (r in candidateRoots()) {
+            val pkg = r.node.packageName?.toString() ?: continue
+            if (pkg == packageName || !pkg.contains("settings")) continue
+            val q = ArrayDeque<AccessibilityNodeInfo>(); q.add(r.node)
+            var seen = 0
+            while (q.isNotEmpty() && seen < 1500) {
+                seen++; val n = q.removeFirst()
+                val t = listOfNotNull(n.text, n.contentDescription)
+                    .joinToString(" ") { it.toString() }
+                if (t.contains("允许 USB 调试") || t.contains("允許 USB 調試") ||
+                    t.contains("Allow USB debugging", true)) return true
+                for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+            }
+        }
+        return false
+    }
+
+    /** 节点点击，700ms 后 verify 复核，无效改几何手势再复核。
+     *  point 指定手势落点（USB 行开关位置），缺省 target 中心；
+     *  节流未真点返回 false，调用方不计点击次数。 */
     private fun clickUsb(target: AccessibilityNodeInfo, label: String,
                          verify: () -> Boolean, after: (Boolean) -> Unit,
-                         nodeOkCounts: Boolean = false) {
+                         nodeOkCounts: Boolean = false,
+                         point: Pair<Int, Int>? = null): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - usbLastClickAt < 900) { after(false); return }
+        if (now - usbLastClickAt < 900) return false
         usbLastClickAt = now
         usbInProgress = true
         val rect = Rect(); target.getBoundsInScreen(rect)
-        val info = "节点=${target.className} bounds=$rect"
+        val px = point?.first ?: rect.centerX()
+        val py = point?.second ?: rect.centerY()
+        val info = "节点=${target.className} bounds=$rect 几何点=($px,$py)"
         fun done(ok: Boolean, how: String) {
             usbInProgress = false
             Diag.log("[ADB] 无障碍开启 USB 调试点击「$label」" +
@@ -2974,19 +3004,22 @@ class BbAccessibilityService : AccessibilityService() {
             target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         }.getOrDefault(false)
         mainHandler.postDelayed({
-            if (verify() || (nodeOk && nodeOkCounts)) { done(true, "节点点击 nodeOk=$nodeOk"); return@postDelayed }
+            if (verify() || usbConfirmPresent() || (nodeOk && nodeOkCounts)) {
+                done(true, "节点点击 nodeOk=$nodeOk"); return@postDelayed
+            }
             if (rect.width() <= 0 || rect.height() <= 0) {
                 done(false, "节点点击无效且 bounds 无效"); return@postDelayed
             }
             Diag.log("[ADB] 无障碍开启 USB 调试「$label」节点点击无效" +
-                "（nodeOk=$nodeOk，bounds=$rect），改几何中心手势点击" +
-                " (${rect.centerX()},${rect.centerY()})")
-            clickPointAsync(rect.centerX(), rect.centerY()) { g ->
+                "（nodeOk=$nodeOk，bounds=$rect），改几何手势点击 ($px,$py)")
+            clickPointAsync(px, py) { g ->
                 mainHandler.postDelayed({
-                    done(g && verify(), "手势点击=${if (g) "完成" else "失败"}")
+                    done(g && (verify() || usbConfirmPresent()),
+                        "手势点击=${if (g) "完成" else "失败"}")
                 }, 700)
             }
         }, 700)
+        return true
     }
 
     private fun tryUsbDebugStep() {
@@ -3052,14 +3085,14 @@ class BbAccessibilityService : AccessibilityService() {
         // 可能为 false，同权限弹窗实测）
         val usbRoots = candidateRoots().sortedByDescending { it.active }
             .distinctBy { "${it.node.packageName}/${it.node.windowId}" }
-        var sawActiveSettings = false
         var sawSettings = false
+        var sawDevRow = false
         for (r in usbRoots) {
             val pkg = r.node.packageName?.toString() ?: continue
             if (pkg == packageName || !pkg.contains("settings")) continue
+            // 全部设置窗都扫：活动窗可能是设置首页/背景页，USB 行
+            // 或确认弹窗在另一设置窗时旧逻辑扫完一窗就返回漏掉
             sawSettings = true
-            if (r.active) sawActiveSettings = true
-            else if (sawActiveSettings) continue
             val nodes = ArrayList<AccessibilityNodeInfo>(); val q = ArrayDeque<AccessibilityNodeInfo>()
             q.add(r.node)
             while (q.isNotEmpty() && nodes.size < 3000) {
@@ -3080,11 +3113,12 @@ class BbAccessibilityService : AccessibilityService() {
                 } else null
             fun clickFound(n: AccessibilityNodeInfo?, label: String,
                            verify: () -> Boolean, after: (Boolean) -> Unit,
-                           nodeOkCounts: Boolean = false): Boolean {
-                // 不可点文案节点也用其 bounds 几何中心手势点击
+                           nodeOkCounts: Boolean = false,
+                           point: Pair<Int, Int>? = null): Boolean {
+                // 不可点文案节点也用其 bounds 几何手势点击；节流
+                // 未真点返回 false，调用方不计次数、等下次扫描
                 val t = n?.let { clickableAncestor(it) ?: it } ?: return false
-                clickUsb(t, label, verify, after, nodeOkCounts)
-                return true
+                return clickUsb(t, label, verify, after, nodeOkCounts, point)
             }
             if (wantStage == "about") {
                 // 版本号行（AOSP 7 次、部分 ROM 5 次）：逐次点并复核
@@ -3128,79 +3162,99 @@ class BbAccessibilityService : AccessibilityService() {
                     if (btn != null && clickFound(btn, "USB调试确认",
                             verify = { usbDebugOn() }, after = {})) return
                 }
-                // USB 调试开关行：排除无线调试与小米安全设置项
-                val sw = nodes.firstOrNull { n ->
-                    n.isCheckable && n.isVisibleToUser && n.isEnabled && !n.isChecked &&
-                        rowTexts(n).any { t ->
-                            (t.contains("USB 调试") || t.contains("USB 調試") ||
-                                t.contains("USB debugging", true)) &&
-                                !t.contains("无线") && !t.contains("無線") &&
-                                !t.contains("安全设置") && !t.contains("Wireless", true) &&
-                                !t.contains("Security settings", true)
-                        }
+                // USB 调试行几何识别：标题紧凑匹配（USB调试/USB 调试
+                // 都认，排除无线/安全设置与长摘要），再按同行 Y 几何
+                // 关联右侧开关节点。旧逻辑靠开关祖先行子树文案 2..6
+                // 条关联，行文案超限/标题无空格就识别不到，行滑动
+                // 经过也点不中。bounds 在屏内即认，不要求 isVisible
+                // （高亮滚动中半行可见时该标记可能为 false）。
+                val (screenW, screenH) = realScreenSize()
+                fun boundsOf(n: AccessibilityNodeInfo): Rect {
+                    val r = Rect(); n.getBoundsInScreen(r); return r
                 }
-                if (sw == null) {
-                    // 高亮行已在屏幕内但开关节点关联不上（行子树文案
-                    // 超限/开关类变体）：点精确标题行本身，bounds 几何
-                    // 中心手势兜底，位置日志由 clickUsb 输出
-                    val title = nodes.firstOrNull { n ->
-                        n.isVisibleToUser && n.isEnabled && texts(n).any { t ->
-                            (t.contains("USB 调试") || t.contains("USB 調試") ||
-                                t.contains("USB debugging", true)) &&
-                                !t.contains("无线") && !t.contains("無線") &&
-                                !t.contains("安全设置") && !t.contains("Wireless", true) &&
-                                !t.contains("Security settings", true)
-                        }
-                    }
-                    if (title != null) {
-                        if (usbSwitchClicks >= 3) {
-                            usbFinish(false, "USB 调试行已点 $usbSwitchClicks 次仍未开启"); return
-                        }
-                        val before = usbSwitchClicks
-                        if (clickFound(title, "USB调试行（高亮定位）",
-                                verify = { usbDebugOn() },
-                                after = { usbSwitchClicks = before + 1 })) return
-                    }
+                fun onScreen(r: Rect): Boolean =
+                    r.width() > 0 && r.height() > 0 &&
+                        r.bottom > 0 && r.top < screenH && r.right > 0 && r.left < screenW
+                fun isUsbTitle(t: String): Boolean {
+                    val c = compactText(t)
+                    if (listOf("无线", "無線", "安全设置", "安全設置")
+                            .any { c.contains(it) }) return false
+                    if (c.contains("wireless", true) ||
+                        c.contains("securitysettings", true)) return false
+                    return c == "USB调试" || c == "USB調試" ||
+                        c.equals("USBdebugging", true) ||
+                        (c.startsWith("USB调试") && c.length <= 10) ||
+                        (c.startsWith("USB調試") && c.length <= 10) ||
+                        (c.startsWith("USBdebugging", true) && c.length <= 16)
                 }
-                if (sw != null) {
+                val titles = nodes.filter { n ->
+                    texts(n).any { isUsbTitle(it) } && onScreen(boundsOf(n))
+                }.sortedBy { boundsOf(it).height() }
+                for (title in titles) {
+                    val tr = boundsOf(title)
+                    // 标题祖先行：向上取高度合理的最宽行 bounds，
+                    // 开关在行右端；祖先扩到整列表（过高）即停
+                    var rowRect = tr
+                    var cur: AccessibilityNodeInfo? = title.parent
+                    var depth = 0
+                    while (cur != null && depth < 5) {
+                        val r = boundsOf(cur)
+                        if (r.height() > screenH * 0.3) break
+                        if (r.width() >= rowRect.width() && r.height() >= tr.height()) rowRect = r
+                        cur = cur.parent; depth++
+                    }
+                    val sw = nodes.filter { n ->
+                        n.isCheckable && !n.isChecked && n.isEnabled &&
+                            onScreen(boundsOf(n))
+                    }.map { it to boundsOf(it) }
+                        .filter { (_, r) ->
+                            // 同行：开关中心 Y 落标题行范围内、X 在标题右侧
+                            r.centerY() in (rowRect.top - tr.height() / 2)..
+                                (rowRect.bottom + tr.height() / 2) &&
+                                r.centerX() > tr.centerX()
+                        }
+                        .minByOrNull { (_, r) ->
+                            kotlin.math.abs(r.centerY() - rowRect.centerY())
+                        }?.first
                     if (usbSwitchClicks >= 3) {
-                        usbFinish(false, "USB 调试开关已点 $usbSwitchClicks 次仍未开启"); return
+                        usbFinish(false, "USB 调试行已点 $usbSwitchClicks 次仍未开启"); return
                     }
                     val before = usbSwitchClicks
-                    if (clickFound(sw, "USB调试开关",
-                            verify = { usbDebugOn() || runCatching { sw.refresh(); sw.isChecked }
-                                .getOrDefault(false) },
-                            after = { usbSwitchClicks = before + 1 })) return
+                    if (sw != null) {
+                        val sr = boundsOf(sw)
+                        Diag.log("[ADB] 无障碍开启 USB 调试识别 USB 行：标题 bounds=$tr " +
+                            "行 bounds=$rowRect 开关 bounds=$sr 几何点=(${sr.centerX()},${sr.centerY()})")
+                        if (clickFound(sw, "USB调试开关",
+                                verify = { usbDebugOn() ||
+                                    runCatching { sw.refresh(); sw.isChecked }
+                                        .getOrDefault(false) },
+                                after = { usbSwitchClicks = before + 1 },
+                                point = sr.centerX() to sr.centerY())) return
+                    } else {
+                        // 开关节点不可见/非 checkable 变体：点行右端
+                        // 开关几何位置，不点行中心（中心可能落摘要区）
+                        val px = rowRect.right - maxOf(48, rowRect.height() / 2)
+                        val py = rowRect.centerY()
+                        Diag.log("[ADB] 无障碍开启 USB 调试识别 USB 行（无开关节点）：" +
+                            "标题 bounds=$tr 行 bounds=$rowRect 几何点=($px,$py)")
+                        if (clickFound(title, "USB调试行开关位置",
+                                verify = { usbDebugOn() },
+                                after = { usbSwitchClicks = before + 1 },
+                                point = px to py)) return
+                    }
+                    // 节流未真点：不再扫其他标题，等下次扫描
+                    scheduleUsbDebugAttempts(); return
                 }
-                // 落在设置首页/系统页：不点开发者选项行进顶部再滑动找，
-                // 直接高亮 intent 定位 USB 项（限次防循环重开）
-                val devRow = findText(listOf("开发者选项", "開發者選項", "Developer options"))
-                if (devRow != null && usbHighlightRetries < 2 &&
-                    android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt > 1_500) {
-                    usbHighlightRetries++
-                    openDevHighlight("落在设置页未定位 USB 项，第 $usbHighlightRetries 次")
-                    return
+                // 落在设置首页/系统页只记录，扫完其他设置窗再重发
+                // 高亮（另一窗可能已是开发者选项 USB 行）
+                if (findText(listOf("开发者选项", "開發者選項", "Developer options")) != null) {
+                    sawDevRow = true
                 }
             }
-            // 开发者选项阶段不滑动找行：高亮 intent 已定位 USB 项，
-            // 扫描不到只等高亮落定/重扫，5 秒仍不到重发高亮 intent
-            // 重新定位（限 2 次），滑动只会把高亮行滚出屏幕。
-            if (wantStage == "dev") {
-                if (usbHighlightRetries < 2 && usbPageOpenedAt > 0 &&
-                    android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt > 5_000) {
-                    usbHighlightRetries++
-                    openDevHighlight("高亮后未扫描到 USB 项，第 $usbHighlightRetries 次")
-                } else if (usbHighlightRetries >= 2 && !usbForceAboutUsed &&
-                    usbPageOpenedAt > 0 &&
-                    android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt > 5_000) {
-                    // 高亮重发两次仍无 USB 项（落在设置首页等）：
-                    // 开发者模式实际未开启，转关于页连点 Build 号
-                    forceAboutFallback("高亮后始终未扫描到 USB 项")
-                } else {
-                    scheduleUsbDebugAttempts()
-                }
-                return
-            }
+            // 开发者选项阶段本窗未识别 USB 行：继续扫其他设置窗，
+            // 全部扫完仍无才在循环后重发高亮，不滑动找行把高亮
+            // 行滚出屏幕
+            if (wantStage == "dev") continue
             // 关于页目标不在可见区：向下滚找 Build 号行，限次
             val scrollable = nodes.firstOrNull { it.isScrollable && it.isVisibleToUser }
             if (scrollable != null && usbScrolls < 8) {
@@ -3238,6 +3292,21 @@ class BbAccessibilityService : AccessibilityService() {
                 Diag.log("[ADB] 无障碍开启 USB 调试未定位目标（阶段=$wantStage，包=$pkg，" +
                     "候选位置=$cand）")
             }
+        }
+        // 全部设置窗扫完仍未识别 USB 行：等高亮落定重扫，落在
+        // 设置首页 1.5 秒/高亮后 5 秒仍无行则同主页按钮触发
+        // 重发高亮跳转（限 2 次）；仍无判定开发者模式实际未开
+        if (sawSettings && wantStage == "dev" && usbPageOpenedAt > 0) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt
+            if (usbHighlightRetries < 2 && ((sawDevRow && elapsed > 1_500) || elapsed > 5_000)) {
+                usbHighlightRetries++
+                openDevHighlight("全部设置窗未识别 USB 行，第 $usbHighlightRetries 次")
+            } else if (usbHighlightRetries >= 2 && !usbForceAboutUsed && elapsed > 5_000) {
+                forceAboutFallback("高亮后始终未扫描到 USB 项")
+            } else {
+                scheduleUsbDebugAttempts()
+            }
+            return
         }
         // 系统设置窗始终没出现：旧逻辑静默重扫到一键授权 45 秒
         // 超时判失败（实测开发者模式未开却直接高亮开发者选项，

@@ -29,16 +29,32 @@ object DevSettings {
         }
     }
 
-    /** 打开开发者选项并高亮指定项；带定位参数失败时回退到普通打开。 */
+    /**
+     * 打开开发者选项并高亮指定项，与主页 USB 调试按钮同一触发。
+     * 主页按钮是 Activity 上下文；一键授权在无障碍服务上下文里
+     * 重发高亮跳转，服务 startActivity 必须带 NEW_TASK，否则抛
+     * AndroidRuntimeException。旧代码只在回退的普通打开里加
+     * NEW_TASK 且丢掉高亮 extras，服务触发必然落开发者选项
+     * 顶部、高亮失效（实测滑动过去识别不到 USB 行）。两种
+     * 上下文都带同一高亮 extras，回退也不剥离定位参数。
+     */
     fun open(ctx: Context, key: String): Boolean {
         com.bbcast.tv.calculator.CalcRouter.expectSystemPage()
-        if (runCatching { ctx.startActivity(intent(key)); true }.getOrDefault(false)) return true
-        return runCatching {
-            val i = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        fun launch(i: Intent): Boolean = runCatching {
             if (ctx !is android.app.Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(i)
             true
+        }.onFailure {
+            Diag.log("[ADB] 打开开发者选项高亮定位失败 key=$key " +
+                "ctx=${ctx.javaClass.simpleName} ${it.javaClass.simpleName}: ${it.message}")
         }.getOrDefault(false)
+        if (launch(intent(key))) return true
+        // 高亮 intent 被拒时仍带定位参数普通打开，不退无高亮首页
+        return launch(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+            putExtra(EXTRA_FRAGMENT_ARG_KEY, key)
+            putExtra(EXTRA_SHOW_FRAGMENT_ARGS,
+                Bundle().apply { putString(EXTRA_FRAGMENT_ARG_KEY, key) })
+        })
     }
 
     fun developmentEnabled(ctx: Context): Boolean = runCatching {
