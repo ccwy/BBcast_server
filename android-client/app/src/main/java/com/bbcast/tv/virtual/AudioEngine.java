@@ -260,6 +260,14 @@ public final class AudioEngine {
             } catch (NoSuchMethodException ignored) {
                 log("voiceCommunicationCaptureAllowed not available on this version");
             }
+            // shell 有 CAPTURE_AUDIO_OUTPUT：特权捕获绕过源 App opt-out，
+            // 否则 opt-out 应用在 playback/playback-mute 下恒全零。
+            try {
+                amrBCls.getMethod("allowPrivilegedPlaybackCapture", boolean.class).invoke(amrB, true);
+                log("allowPrivilegedPlaybackCapture=true");
+            } catch (Throwable e) {
+                log("allowPrivilegedPlaybackCapture unavailable: " + describe(e));
+            }
             Object mixingRule = amrBCls.getMethod("build").invoke(amrB);
 
             Class<?> mixCls = Class.forName("android.media.audiopolicy.AudioMix");
@@ -508,6 +516,10 @@ public final class AudioEngine {
     private void readLoop() {
         byte[] stereo = new byte[4096]; // 1024 帧 ≈ 21ms @48kHz
         byte[] mono = new byte[stereo.length / 2];
+        long peakWindowStart = System.currentTimeMillis();
+        int peak = 0;
+        boolean nonzeroLogged = false;
+        int silentSecs = 0;
         while (!closed) {
             int n;
             try {
@@ -522,12 +534,31 @@ public final class AudioEngine {
                     int l = (stereo[i * 4] & 0xFF) | (stereo[i * 4 + 1] << 8);
                     int r = (stereo[i * 4 + 2] & 0xFF) | (stereo[i * 4 + 3] << 8);
                     int m = (l + r) / 2;
+                    int a = Math.abs(m);
+                    if (a > peak) peak = a;
                     mono[i * 2] = (byte) (m & 0xFF);
                     mono[i * 2 + 1] = (byte) ((m >> 8) & 0xFF);
                 }
                 byte[] frame = new byte[frames * 2];
                 System.arraycopy(mono, 0, frame, 0, frame.length);
                 send(TYPE_FRAME, 0, frame);
+                long now = System.currentTimeMillis();
+                if (now - peakWindowStart >= 1000) {
+                    // 峰值诊断：引擎就绪/started 只证明在读，peak 才证明
+                    // 路由真把声音送进回环（虚拟屏全零排障靠它分层）
+                    if (peak > 0 && !nonzeroLogged) {
+                        nonzeroLogged = true;
+                        log("capture peak=" + peak + " mode=" + mode);
+                    }
+                    if (peak == 0) {
+                        silentSecs++;
+                        if (silentSecs == 5) log("capture silent 5s peak=0 mode=" + mode);
+                    } else {
+                        silentSecs = 0;
+                    }
+                    peak = 0;
+                    peakWindowStart = now;
+                }
             } else if (n < 0) {
                 log("read returned error code=" + n);
                 break;

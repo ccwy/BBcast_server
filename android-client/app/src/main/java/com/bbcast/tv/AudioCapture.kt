@@ -63,6 +63,7 @@ object AudioCapture {
     private var appCtx: Context? = null
     private var logPath: String = ""
     private var shellOut: DataOutputStream? = null
+    @Volatile private var shellGen = 0
 
     /**
      * 返回 "ok" 或失败原因：
@@ -449,7 +450,7 @@ object AudioCapture {
                             }
                             s.soTimeout = 0
                             shellSocket = s; shellOut = o
-                            running = true; isRunning = true; frames = 0
+                            running = true; isRunning = true; frames = 0; shellGen++
                             source = "shell-$mode"
                             worker = thread(name = "bbcast-audio-shell") { shellReadLoop(input, client, sr, mode) }
                             Diag.log("[音频采集][shell/$mode] 引擎就绪 sr=$sr port=$port" +
@@ -496,6 +497,8 @@ object AudioCapture {
         var lastLog = System.currentTimeMillis()
         var accSq = 0L; var accN = 0L; var accFrames = 0L
         var silentSecs = 0; var silenceLogged = false
+        var peak = 0; var nonzeroLogged = false; var fallbackDone = false
+        val myGen = shellGen
         try {
             while (running) {
                 val p = readPacket(input) ?: break
@@ -506,21 +509,44 @@ object AudioCapture {
                         var i = 0
                         while (i + 1 < p.data.size) {
                             val v = (p.data[i].toInt() and 0xFF) or ((p.data[i + 1].toInt() and 0xFF) shl 8)
-                            val s = v.toShort().toLong(); accSq += s * s; accN++; i += 8
+                            val s = v.toShort().toLong(); accSq += s * s; accN++
+                            val a = kotlin.math.abs(s.toInt()); if (a > peak) peak = a
+                            i += 8
                         }
                         val now = System.currentTimeMillis()
                         if (now - lastLog >= 1000) {
                             lastRms = if (accN > 0) Math.sqrt(accSq.toDouble() / accN) / 32768.0 else 0.0
                             // shell 内录连续全零 5 秒记一次：源应用 opt-out/
                             // 无媒体声时不再无声无息（不自动切会静音设备的模式）
+                            if (peak > 0 && !nonzeroLogged) {
+                                nonzeroLogged = true
+                                Diag.log("[音频采集][shell/$mode] 采集峰值 peak=$peak")
+                            }
                             if (accSq == 0L) {
                                 silentSecs++
                                 if (silentSecs >= 5 && !silenceLogged) {
                                     silenceLogged = true
-                                    Diag.log("[音频采集][shell/$mode] 连续静音 ${silentSecs} 秒（源应用无媒体声或 opt-out 禁止捕获）")
+                                    Diag.log("[音频采集][shell/$mode] 连续静音 ${silentSecs} 秒 peak=0（源应用无媒体声或 opt-out 禁止捕获）")
+                                }
+                                // playback-mute 全零：策略注册前已创建的播放轨
+                                // 不重路由进只回环 mix（虚拟屏先播后开音频即中），
+                                // 切 output(REMOTE_SUBMIX 整机输出) 同样屏蔽外放
+                                if (mode == "playback-mute" && silentSecs >= 6 && !fallbackDone) {
+                                    fallbackDone = true
+                                    val ctx = appCtx
+                                    if (ctx != null) {
+                                        Diag.log("[音频采集][shell/playback-mute] 全零 6 秒，切 output 整机输出捕获")
+                                        thread(name = "bbcast-audio-fallback") {
+                                            if (shellGen == myGen && running) {
+                                                stop()
+                                                val r = startShell(ctx, client, "output")
+                                                if (r != "ok") Diag.log("[音频采集] output 回退失败($r)")
+                                            }
+                                        }
+                                    }
                                 }
                             } else { silentSecs = 0; silenceLogged = false }
-                            lastLog = now; accSq = 0L; accN = 0L; accFrames = 0
+                            lastLog = now; accSq = 0L; accN = 0L; accFrames = 0; peak = 0
                         }
                     }
                     8 -> Diag.log("[音频引擎] " + String(p.data, Charsets.UTF_8))
