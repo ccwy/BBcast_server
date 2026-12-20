@@ -927,13 +927,27 @@ object PermHost {
         beginFlow(act)
         val auth = if (usbOnly) Adb.usbAuth(act) else Adb.status(act).auth
         when (auth) {
-            Adb.Auth.AUTHORIZED, Adb.Auth.DISABLED -> {
+            Adb.Auth.DISABLED -> {
+                // 无障碍已绑定：多步自动开启（开发者模式未开先关于页
+                // 点版本号，再开发者选项开 USB 调试+确认弹窗，几何
+                // 中心手势复核）；未绑定回退手动打开开发者选项。
+                if (BbAccessibilityService.armUsbDebugAutoEnable()) {
+                    Diag.log("[权限] ADB 未开启，无障碍自动开启 USB 调试流程已武装")
+                } else {
+                    Diag.log("[权限] 打开开发者选项并定位 USB 调试（状态=$auth，无障碍未绑定手动开启）")
+                    if (!DevSettings.openUsbDebugging(act)) {
+                        Toast.makeText(act, R.string.dev_options_failed, Toast.LENGTH_LONG).show()
+                        endFlowDeferred(act)
+                    }
+                }
+                // 跳系统页：回 resumed 由 noteResumed 结束流程留原页
+            }
+            Adb.Auth.AUTHORIZED -> {
                 Diag.log("[权限] 打开开发者选项并定位 USB 调试（状态=$auth）")
                 if (!DevSettings.openUsbDebugging(act)) {
                     Toast.makeText(act, R.string.dev_options_failed, Toast.LENGTH_LONG).show()
                     endFlowDeferred(act)
                 }
-                // 跳系统页：回 resumed 由 noteResumed 结束流程留原页
             }
             Adb.Auth.PORT_CLOSED -> showAdbPortHelp(act)
             Adb.Auth.UNAUTHORIZED -> authorizeAdb(act, usbOnly)
