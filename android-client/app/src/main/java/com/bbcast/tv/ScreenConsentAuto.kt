@@ -56,8 +56,12 @@ object ScreenConsentAuto {
     /** 中断即放弃本轮自动确认，不让 InterruptedException 未捕获杀进程 */
     private fun sleepMs(ms: Long): Boolean = try { Thread.sleep(ms); true } catch (_: InterruptedException) { Thread.currentThread().interrupt(); false }
 
-    private fun active(ctx: Context, gen: Int): Boolean =
-        generation.get() == gen && Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO)
+    // 一键授权模式（ROOT_FIRST/NO_ROOT）是用户明确触发的整链授权，
+    // 不受 screenAuto 看门狗关影响，必须点「立即开始」；默认触发
+    // （开机/升级/服务端）仍受 screenAuto 门控
+    private fun active(ctx: Context, gen: Int, rootMode: Int): Boolean =
+        generation.get() == gen &&
+            (rootMode != ROOT_DEFAULT || Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO))
 
     private fun done(ctx: Context): Boolean = ScreenCaptureService.running
 
@@ -69,7 +73,7 @@ object ScreenConsentAuto {
             // ADB 只走真实授权证据：未授权直接回退，不发起握手弹授权框；
             // 先短超时验活，授权证据过期快速失败退下一路，不堵在最长
             // 30 秒读超时/授权弹窗上占 ADB 全局锁
-            if (!active(ctx, gen) || !Adb.isAuthorized(ctx)) return false
+            if (!active(ctx, gen, rootMode) || !Adb.isAuthorized(ctx)) return false
             val alive = try {
                 Adb.verifyForInstall(ctx); true
             } catch (e: Exception) {
@@ -78,36 +82,36 @@ object ScreenConsentAuto {
             }
             if (!alive) return false
             shellTried = true
-            return shellPhase(ctx, gen, "ADB") { cmd -> Adb.exec(ctx, cmd) }
+            return shellPhase(ctx, gen, rootMode, "ADB") { cmd -> Adb.exec(ctx, cmd) }
         }
         fun rootPhase(): Boolean {
             // root 只用已授权 su 静默点击，未授权直接回退不弹授权框
-            if (!active(ctx, gen) || !Root.isGranted(ctx)) return false
+            if (!active(ctx, gen, rootMode) || !Root.isGranted(ctx)) return false
             shellTried = true
-            return shellPhase(ctx, gen, "root") { cmd -> rootExec(ctx, cmd) }
+            return shellPhase(ctx, gen, rootMode, "root") { cmd -> rootExec(ctx, cmd) }
         }
         fun accessibilityPhase(): Boolean {
-            if (!active(ctx, gen) || done(ctx)) return true
+            if (!active(ctx, gen, rootMode) || done(ctx)) return true
             // shell dump 后 instance 可能还没重绑：设置里开着就等重绑
             // （最多 6 秒）再判不可用，否则会误跳过无障碍路
             if (shellTried && BbAccessibilityService.instance == null &&
                 Setup.accessibilitySettingOn(ctx)) {
                 val rebindDeadline = SystemClock.elapsedRealtime() + 6_000
-                while (active(ctx, gen) && !done(ctx) &&
+                while (active(ctx, gen, rootMode) && !done(ctx) &&
                     BbAccessibilityService.instance == null &&
                     SystemClock.elapsedRealtime() < rebindDeadline) {
                     if (!sleepMs(300)) return true
                 }
-                if (BbAccessibilityService.instance == null && active(ctx, gen) && !done(ctx)) {
+                if (BbAccessibilityService.instance == null && active(ctx, gen, rootMode) && !done(ctx)) {
                     Diag.log("[权限] 屏幕采集自动确认：无障碍未重绑，跳过无障碍路")
                 }
             }
-            if (!active(ctx, gen) || done(ctx)) return true
+            if (!active(ctx, gen, rootMode) || done(ctx)) return true
             if (BbAccessibilityService.instance == null) return false
             Diag.log("[权限] 屏幕采集自动确认：退无障碍自动点击")
             BbAccessibilityService.armScreenConsentAutoClick()
             val deadline = SystemClock.elapsedRealtime() + 20_000
-            while (active(ctx, gen) && SystemClock.elapsedRealtime() < deadline) {
+            while (active(ctx, gen, rootMode) && SystemClock.elapsedRealtime() < deadline) {
                 if (done(ctx) || BbAccessibilityService.screenConsentConfirmedFlag) {
                     BbAccessibilityService.disarmScreenConsentAutoClick()
                     return true
@@ -126,10 +130,10 @@ object ScreenConsentAuto {
             else -> listOf({ adbPhase() }, { accessibilityPhase() }, { rootPhase() })
         }
         for (phase in phases) {
-            if (!active(ctx, gen) || done(ctx)) return
+            if (!active(ctx, gen, rootMode) || done(ctx)) return
             if (phase()) return
         }
-        if (active(ctx, gen) && !done(ctx)) {
+        if (active(ctx, gen, rootMode) && !done(ctx)) {
             Diag.log("[权限] 屏幕采集自动确认：" +
                 (when (rootMode) { ROOT_FIRST -> "root/ADB/无障碍"; NO_ROOT -> "ADB/无障碍"; else -> "ADB/无障碍/root" }) +
                 " 均未确认，需手动确认")
@@ -251,7 +255,7 @@ object ScreenConsentAuto {
      * 出现但连续 3 次没点中就退下一路，不无限重试。
      */
     private fun shellPhase(
-        ctx: Context, gen: Int, via: String, exec: (String) -> String,
+        ctx: Context, gen: Int, rootMode: Int, via: String, exec: (String) -> String,
     ): Boolean {
         val appLabel = runCatching {
             ctx.packageManager.getApplicationLabel(ctx.applicationInfo).toString().trim()
@@ -260,7 +264,7 @@ object ScreenConsentAuto {
         var failAttempts = 0
         var dumpFails = 0
         var checkboxDone = false
-        while (active(ctx, gen)) {
+        while (active(ctx, gen, rootMode)) {
             if (done(ctx)) return true
             val xml = try {
                 exec(DUMP_CMD)

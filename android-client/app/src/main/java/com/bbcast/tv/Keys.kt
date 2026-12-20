@@ -597,6 +597,34 @@ object Adb {
         }
     }
 
+    private val usbEnabledAuthorizeRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * USB 调试开关刚打开（无障碍自动开启完成）后自动发起 ADB 授权
+     * 握手：走与手动网页点击完全相同的 authorize() 路径（probePort
+     * 发现 + probe 握手，系统决定静默或弹授权框），不受 autoAuthorize
+     * 的看门狗/每进程一次/冷却门控静默跳过——真机实测开关已开却
+     * adb_unauthorized 等待超时、无握手日志，手动网页点击却直接成功。
+     * 后台线程执行不堵无障碍主线程；并发去重，已授权直接返回。
+     */
+    fun authorizeAfterUsbEnabled(ctx: Context) {
+        if (isAuthorized(ctx)) return
+        if (!usbEnabledAuthorizeRunning.compareAndSet(false, true)) return
+        val appCtx = ctx.applicationContext
+        Thread {
+            try {
+                Diag.log("[ADB] USB 调试已开启，自动发起 ADB 授权握手（同手动网页点击路径）")
+                authorize(appCtx)
+                autoUsbHandshakeAttempted = true
+                Diag.log("[ADB] USB 调试开启后自动授权握手成功")
+            } catch (e: Exception) {
+                Diag.log("[ADB] USB 调试开启后自动授权握手未成功：${e.message ?: e.javaClass.simpleName}，保持未授权可手动点 ADB 权限项")
+            } finally {
+                usbEnabledAuthorizeRunning.set(false)
+            }
+        }.start()
+    }
+
     /** 用户主动点“授权 ADB”：经典 5555 走 Dadb；Android 12+ 未配对时提示走无线配对。 */
     fun authorize(ctx: Context): Status {
         val wirelessOn = WirelessAdb.supported() && WirelessAdb.isWirelessDebuggingEnabled(ctx)

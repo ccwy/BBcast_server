@@ -2769,7 +2769,7 @@ class BbAccessibilityService : AccessibilityService() {
             "：$why（开发者模式=${devModeOn()}，USB调试=${usbDebugOn()}，" +
             "版本号点击=$usbBuildClicks 次，开关点击=$usbSwitchClicks 次）")
         disarmUsbDebugAutoEnable()
-        if (ok) Adb.autoAuthorize(this)
+        if (ok) Adb.authorizeAfterUsbEnabled(this)
     }
 
     /** 节点点击，700ms 后 verify 复核，无效改 bounds 几何中心手势再复核 */

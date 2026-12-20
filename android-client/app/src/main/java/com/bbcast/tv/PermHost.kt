@@ -768,7 +768,11 @@ object PermHost {
         if (ScreenCaptureService.running) { changed(act); endFlowDeferred(act); return }
         // 看门狗关=不自动确认（服务端触发的显式请求仍弹框手动确认）；
         // 这里做最后一道门控，覆盖排队期间开关被关、旧 Intent 残留等竞态。
-        val autoConfirm = autoConfirmRequested && Watchdogs.enabled(act, Watchdogs.SCREEN_AUTO)
+        // 一键授权模式（rootMode 非默认）是用户明确触发的整链授权，
+        // 不受 screenAuto 关影响，弹窗「立即开始」几何定位点击。
+        val autoConfirm = autoConfirmRequested &&
+            (rootMode != ScreenConsentAuto.ROOT_DEFAULT ||
+                Watchdogs.enabled(act, Watchdogs.SCREEN_AUTO))
         st.screenConsentAutoConfirm = autoConfirm
         st.screenConsentRetreatAfterGrant = retreatAfterGrant
         st.screenFlowGen = st.dispatchFlowGen

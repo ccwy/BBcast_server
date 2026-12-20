@@ -753,8 +753,9 @@ object Perms {
     // 逐级回退。开关另控制客户端打开时是否自动执行；实时画面按钮为
     // 手动触发，开关关也能点，只是不走 root 静默。
     // ADB 首次授权/root 本身不能自授，不在名单内。屏幕采集令牌不能
-    // 预授，链尾模拟一次采集触发：root/ADB/无障碍自动点开始，
-    // 都无效留弹窗手动确认，授权后保留令牌不采集（见 grantScreenConsent）。
+    // 预授，在 USB 调试开关打开前模拟一次采集触发：root/ADB/无障碍
+    // 几何定位点「立即开始」，都无效留弹窗手动确认，授权后保留令牌
+    // 不采集（见 grantScreenConsent）。
     private val GRANTABLE = setOf(
         "camera", "microphone", "sms", "call_log", "call", "contacts", "location",
         "background_location", "post_notifications", "notify_read", "sensitive_notify",
@@ -775,15 +776,19 @@ object Perms {
     fun grantableMissing(ctx: Context): List<String> =
         list(ctx).filter { !it.granted && it.id in GRANTABLE }.map { it.id }
 
-    /** 前台逐项顺序：电池优化必须在 USB 调试之前完成。电池系统
-     *  弹窗是异步新任务，若先开 USB 调试/切到后续项，无障碍目标
-     *  已切换，电池「允许」无人点击会残留卡住整链（真机实测）；
-     *  电池排最前、USB 调试排最后，屏幕采集仍在链尾单独处理。 */
+    /** 前台逐项顺序：电池优化、屏幕录制都必须在 USB 调试之前完成。
+     *  电池系统弹窗是异步新任务，若先开 USB 调试/切到后续项，无障碍
+     *  目标已切换，电池「允许」无人点击会残留卡住整链（真机实测）；
+     *  屏幕采集排链尾时 USB 项先等授权超时、采集弹窗又无人点
+     *  「立即开始」漏授（真机实测）。电池排最前、屏幕采集在处理
+     *  adb 项前单独触发、暂停闲置排 ADB 授权之后（ADB 开通后 shell
+     *  直接关闭，不先去设置页点开关），USB 调试在暂停闲置之前。 */
     private fun grantOrder(ids: List<String>): List<String> =
         ids.sortedBy {
             when (it) {
                 "battery_opt" -> 0
                 "adb" -> 2
+                "unused_app" -> 3
                 else -> 1
             }
         }
@@ -991,23 +996,23 @@ object Perms {
     /**
      * 一键授权屏幕采集项：模拟一次采集触发拉起系统授权弹窗，
      * ScreenConsentAuto 按看门狗 adbGrant 开关自动点开始：开 root ->
-     * ADB -> 无障碍，关 ADB -> 无障碍不用 root（screenAuto 看门狗
-     * 关时不自动点，留弹窗手动确认）；等流程
+     * ADB -> 无障碍，关 ADB -> 无障碍不用 root。一键授权是用户明确
+     * 触发的整链授权，不受 screenAuto 看门狗关影响，弹窗「立即开始」
+     * 必须几何定位点击（真机实测看门狗关时弹窗无人点、整项漏授）；
+     * 其他触发（开机/服务端/手动）仍受 screenAuto 门控。等流程
      * 结束/超时，授权成功保留令牌并停采集（授权本身不建采集
      * 管线，stopPipeline 兜底挂起，采集中不打断）。
      */
     private fun grantScreenConsent(ctx: Context) {
         if (ScreenCaptureService.running) return
-        val auto = Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO)
         // root 静默受看门狗 adbGrant 控制：关时屏幕采集也不走 root 路
         val rootMode = if (Watchdogs.enabled(ctx, Watchdogs.ADB_GRANT))
             ScreenConsentAuto.ROOT_FIRST else ScreenConsentAuto.NO_ROOT
         Diag.log("[权限] 一键授权屏幕采集：模拟采集触发" +
-            if (!auto) "，屏幕采集自动化看门狗关闭，弹窗手动确认"
-            else if (rootMode == ScreenConsentAuto.ROOT_FIRST)
-                "，root/ADB/无障碍自动点开始，都无效弹窗手动确认"
-            else "，看门狗自动一键授权关闭不用 root，ADB/无障碍自动点开始，都无效弹窗手动确认")
-        requestScreenConsent(ctx, "一键授权", autoConfirm = auto, force = true, rootMode = rootMode)
+            if (rootMode == ScreenConsentAuto.ROOT_FIRST)
+                "，root/ADB/无障碍几何定位点立即开始，都无效弹窗手动确认"
+            else "，看门狗自动一键授权关闭不用 root，ADB/无障碍几何定位点立即开始，都无效弹窗手动确认")
+        requestScreenConsent(ctx, "一键授权", autoConfirm = true, force = true, rootMode = rootMode)
         // 自动确认三路最长约 60 秒，再留手动确认时间，单项封顶 90 秒
         // 后台无悬浮窗走全屏通知拉起，用户点通知才登记流程，拉起宽限放宽
         waitGrantItem(ctx, "screen", "屏幕采集", 90_000, startGraceMs = 30_000)
@@ -1031,10 +1036,10 @@ object Perms {
         fun retreat(act: Activity) {
             CalcRouter.onAutoTaskRetreat(act)
             if (act.moveTaskToBack(true)) {
-                Diag.log("[权限] 一键授权全部完成，退回来源上一页/桌面")
+                Diag.log("[权限] 一键授权任务完成，退回来源上一页/桌面")
             } else {
                 CalcRouter.cancelAutoTaskRetreat()
-                Diag.log("[权限] 一键授权全部完成但退回失败，留在当前页")
+                Diag.log("[权限] 一键授权任务完成但退回失败，留在当前页")
             }
         }
         main.postDelayed({
@@ -1045,7 +1050,7 @@ object Perms {
             }
             val pkg = BbAccessibilityService.activePackage().orEmpty()
             if (!pkg.contains("settings") && !pkg.contains("permissioncontroller")) {
-                Diag.log("[权限] 一键授权全部完成，已在桌面/来源应用，不拉回客户端")
+                Diag.log("[权限] 一键授权任务完成，已在桌面/来源应用，不拉回客户端")
                 return@postDelayed
             }
             // 停在设置页：拉回落点页盖过设置页，再整任务退回
@@ -1056,13 +1061,13 @@ object Perms {
                     Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP))
             } catch (e: Exception) {
-                Diag.log("[权限] 一键授权全部完成，拉回客户端退回失败：${e.javaClass.simpleName}，留在设置页")
+                Diag.log("[权限] 一键授权任务完成，拉回客户端退回失败：${e.javaClass.simpleName}，留在设置页")
                 return@postDelayed
             }
             main.postDelayed({
                 val act2 = CalcRouter.currentResumedOrdinary()
                 if (act2 != null) retreat(act2)
-                else Diag.log("[权限] 一键授权全部完成，拉回未生效（后台拉起被拦截），留在设置页")
+                else Diag.log("[权限] 一键授权任务完成，拉回未生效（后台拉起被拦截），留在设置页")
             }, 800)
         }, 500)
     }
@@ -1089,6 +1094,7 @@ object Perms {
         Thread {
             var finalMissing: List<String>? = null
             var failed = false
+            var hadMissingOuter = false
             try {
                 var missing = grantableMissing(appCtx)
                 finalMissing = missing
@@ -1096,7 +1102,7 @@ object Perms {
                 // 本轮真授过项才在完成时退回桌面；打开客户端自动触发
                 // 时本来就全授权，不把用户踢出客户端。待授权为空但 ADB
                 // 未授权且 root 可用时仍进 root 阶段补 ADB 授权。
-                val hadMissing = missing.isNotEmpty()
+                hadMissingOuter = missing.isNotEmpty()
                 if (missing.isEmpty() && Adb.isAuthorized(appCtx)) return@Thread
                 // 1) root 静默直授全部：受看门狗 adbGrant 控制，开关关
                 // 整段跳过（自动/手动都不走）；开才只用已授权 su，未授权
@@ -1122,10 +1128,10 @@ object Perms {
                 } else {
                     Diag.log("[权限] 一键授权 root 未授权，跳过静默直授回退 ADB")
                 }
-                if (missing.isEmpty()) { if (hadMissing) retreatAfterGrantAll(appCtx); return@Thread }
+                if (missing.isEmpty()) return@Thread
                 // 2) ADB 静默直授：只认真实授权证据，未授权直接回退，
                 // 不发起握手弹 ADB 授权框；证据失效验活快速失败整段跳过
-                if (missing.isEmpty()) { if (hadMissing) retreatAfterGrantAll(appCtx); return@Thread }
+                if (missing.isEmpty()) return@Thread
                 if (Adb.isAuthorized(appCtx)) {
                     val alive = runCatching { Adb.verifyForInstall(appCtx) }.isSuccess
                     if (alive) {
@@ -1140,10 +1146,11 @@ object Perms {
                 } else {
                     Diag.log("[权限] 一键授权 ADB 未授权，跳过静默直授回退无障碍")
                 }
-                if (missing.isEmpty()) { if (hadMissing) retreatAfterGrantAll(appCtx); return@Thread }
+                if (missing.isEmpty()) return@Thread
                 // 3) 无障碍点击：武装自动点允许/开关，逐项拉起申请页，
                 // 等本项流程结束（自动点完返回）再发下一项，超时跳过
                 var foregroundAttempted = false
+                var screenAttempted = false
                 if (BbAccessibilityService.instance != null) {
                     foregroundAttempted = true
                     // 前台点击只走一轮：逐项处理一次，不整链循环重试；
@@ -1155,6 +1162,16 @@ object Perms {
                     val round = grantOrder(missing.filter { it != "screen" })
                     Diag.log("[权限] 一键授权前台点击一轮：${round.joinToString(",")}")
                     for (id in round) {
+                        // 屏幕录制在 USB 调试开关打开前完成：处理 adb
+                        // 项前先模拟采集触发点「立即开始」，不排链尾
+                        if (id == "adb" && !screenAttempted &&
+                            isGranted(appCtx, "screen") != true) {
+                            screenAttempted = true
+                            BbAccessibilityService.disarmGrantAutoClick()
+                            grantScreenConsent(appCtx)
+                            missing = grantableMissing(appCtx); finalMissing = missing
+                            Diag.log("[权限] 一键授权屏幕采集（USB 调试前）完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
+                        }
                         waitBindingLag(appCtx, id)
                         if (isGranted(appCtx, id) == true) continue
                         BbAccessibilityService.armGrantAutoClick(id)
@@ -1188,6 +1205,10 @@ object Perms {
                         }
                         if (id == "adb" && Adb.isAuthorized(appCtx)) {
                             val ok = runGrantShell(appCtx, viaRoot = false)
+                            // 暂停闲置在 ADB 授权后服务端下发 shell 关闭，
+                            // 不再去设置页点击；敏感通知同口径补授
+                            ensureUnusedAppDisabled(appCtx, force = true)
+                            ensureSensitiveNotifyGranted(appCtx, force = true)
                             Diag.log("[权限] 一键授权 ADB 开通后静默直授剩余项（命令成功 $ok 条）")
                         }
                     }
@@ -1197,7 +1218,7 @@ object Perms {
                 } else {
                     Diag.log("[权限] 一键授权无障碍未绑定，跳过点击")
                 }
-                if (missing.isEmpty()) { if (hadMissing) retreatAfterGrantAll(appCtx); return@Thread }
+                if (missing.isEmpty()) return@Thread
                 // 4) 弹窗手动确认：逐项拉起申请页，等用户操作完返回
                 // 本应用再发下一项（设置页开开关不返回不抢发后续项），
                 // 单项超时跳下一项不无限等
@@ -1206,6 +1227,15 @@ object Perms {
                 } else Diag.log("[权限] 一键授权剩余 ${missing.size} 项转弹窗手动确认：${missing.joinToString(",")}")
                 for (id in if (foregroundAttempted) emptyList() else grantOrder(missing)) {
                     if (id == "screen") continue
+                    // 无障碍未绑定走弹窗手动时同口径：屏幕录制在
+                    // USB 调试开关打开前完成
+                    if (id == "adb" && !screenAttempted &&
+                        isGranted(appCtx, "screen") != true) {
+                        screenAttempted = true
+                        grantScreenConsent(appCtx)
+                        missing = grantableMissing(appCtx); finalMissing = missing
+                        Diag.log("[权限] 一键授权屏幕采集（USB 调试前）完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
+                    }
                     waitBindingLag(appCtx, id)
                     if (isGranted(appCtx, id) == true) {
                         Diag.log("[权限] 一键授权弹窗手动 $id 已授权，跳过")
@@ -1218,14 +1248,13 @@ object Perms {
                 }
                 missing = grantableMissing(appCtx); finalMissing = missing
                 Diag.log("[权限] 一键授权弹窗手动完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
-                // 5) 屏幕采集：其余项先授完（无障碍可能刚被授好，
-                // 自动点开始多一路），最后模拟采集触发
-                if ("screen" in missing) {
+                // 5) 屏幕采集兜底：adb 项不在本轮（USB 已开通）时
+                // 才在这里触发；已在 USB 调试前处理过的不重试整链
+                if ("screen" in missing && !screenAttempted) {
                     grantScreenConsent(appCtx)
                     missing = grantableMissing(appCtx); finalMissing = missing
                     Diag.log("[权限] 一键授权完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
                 }
-                if (missing.isEmpty() && hadMissing) retreatAfterGrantAll(appCtx)
             } catch (e: Exception) {
                 failed = true
                 Diag.log("[权限] 一键授权异常：${e.javaClass.simpleName}: ${e.message}")
@@ -1239,6 +1268,10 @@ object Perms {
                 grantRunning.set(false)
                 Diag.log("[权限] 一键授权任务结束（seq=$seq，成功=$grantLastOk，剩余=${remaining.size} 项），上报服务端解锁按钮")
                 StatePublisher.publishGrantStateAsync(appCtx)
+                // 所有任务完成后退回上一页/桌面，不停留在设置/弹窗页，
+                // 不论全部授权还是有剩余项；本轮本来全授权（打开自动
+                // 触发）不踢用户。链内各完成路径统一走此处退回。
+                if (hadMissingOuter) retreatAfterGrantAll(appCtx)
             }
         }.start()
         return true
