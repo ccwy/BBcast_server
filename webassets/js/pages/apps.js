@@ -25,7 +25,17 @@ onDevicesChange(() => {
 
 const msg = s => { const el = $('#appsMsg'); if (el) el.textContent = s; };
 
+function fmtTime(ms) {
+  if (!ms) return '-';
+  const d = new Date(ms);
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+    ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
 function render() {
+  const batch = $('#appsBatchUninstall');
+  if (batch) batch.disabled = !deviceOnline() || !items.some(x => !x.system && !x.self);
   const tb = $('#appsTbody');
   if (!tb) return;
   const q = ($('#appsSearch').value || '').trim().toLowerCase();
@@ -35,7 +45,7 @@ function render() {
   tb.textContent = '';
   if (!rows.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="5" class="text-secondary">' + esc(t('apps_empty')) + '</td>';
+    tr.innerHTML = '<td colspan="7" class="text-secondary">' + esc(t('apps_empty')) + '</td>';
     tb.appendChild(tr);
     return;
   }
@@ -47,6 +57,8 @@ function render() {
       '<td class="small text-secondary text-nowrap">' + esc(it.version || '-') + '</td>' +
       '<td class="text-nowrap"><span class="badge ' + (it.system ? 'text-bg-secondary' : 'text-bg-info') + '">' +
         esc(it.system ? t('apps_system') : t('apps_user')) + '</span></td>' +
+      '<td class="small text-secondary text-nowrap">' + esc(fmtTime(it.firstInstallTime)) + '</td>' +
+      '<td class="small text-secondary text-nowrap">' + esc(fmtTime(it.lastUpdateTime)) + '</td>' +
       '<td class="text-end text-nowrap"></td>';
     const acts = document.createElement('span');
     acts.className = 'act-btns';
@@ -73,7 +85,7 @@ function render() {
       close.onclick = () => closeApp(it, close);
       acts.appendChild(close);
     }
-    if (!it.system) {
+    if (!it.system && !it.self) {
       const del = document.createElement('button');
       del.className = 'btn btn-sm btn-outline-danger';
       del.textContent = t('apps_uninstall');
@@ -174,11 +186,151 @@ async function load() {
 
 $('#appsSearch').oninput = render;
 $('#appsRefresh').onclick = load;
+$('#appsBatchUninstall').onclick = showBatchUninstall;
 ['input','change'].forEach(ev => $('#appsLimit').addEventListener(ev, load));
 onLangChange(() => render());
 
   await initI18n();
   await load();
+
+/** 批量卸载弹窗：勾选面板同安装页已下载软件多选，系统/自身不可选。 */
+function showBatchUninstall() {
+  const selected = new Set();
+  const mask = document.createElement('div');
+  mask.className = 'bb-modal-mask';
+  const box = document.createElement('div');
+  box.className = 'bb-modal bb-modal-wide';
+  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
+  const head = modalHead(t('apps_batch_title'), close);
+  const body = document.createElement('div');
+  body.className = 'bb-modal-body';
+  const pick = document.createElement('div');
+  pick.className = 'bb-device-pick d-block';
+  const pickBtn = document.createElement('button');
+  pickBtn.type = 'button';
+  pickBtn.className = 'btn btn-outline-secondary w-100 text-start';
+  pickBtn.setAttribute('aria-haspopup', 'true');
+  const panel = document.createElement('div');
+  panel.className = 'bb-device-pick-panel';
+  panel.style.cssText = 'position:static;width:100%;box-shadow:none;margin-top:4px';
+  const tools = document.createElement('div');
+  tools.className = 'bb-device-pick-tools';
+  const allBtn = document.createElement('button');
+  allBtn.type = 'button';
+  allBtn.className = 'btn btn-sm btn-outline-secondary';
+  allBtn.textContent = t('select_all');
+  const clearBtn = document.createElement('button');
+  clearBtn.type = 'button';
+  clearBtn.className = 'btn btn-sm btn-outline-secondary';
+  clearBtn.textContent = t('notify_pick_clear');
+  tools.append(allBtn, clearBtn);
+  const list = document.createElement('div');
+  list.className = 'bb-device-pick-list';
+  list.style.maxHeight = '45vh';
+  panel.append(tools, list);
+  pick.append(pickBtn, panel);
+  const result = document.createElement('div');
+  result.className = 'small mt-2';
+  body.append(pick, result);
+  const foot = document.createElement('div');
+  foot.className = 'bb-modal-foot';
+  const cancel = document.createElement('button');
+  cancel.className = 'btn btn-sm btn-outline-secondary';
+  cancel.textContent = t('close');
+  cancel.onclick = close;
+  const doBtn = document.createElement('button');
+  doBtn.className = 'btn btn-sm btn-outline-danger';
+  doBtn.textContent = t('apps_batch_do');
+  foot.append(cancel, doBtn);
+  box.append(head, body, foot);
+  mask.appendChild(box);
+  mask.onclick = e => { if (e.target === mask) close(); };
+
+  const selectable = items.filter(x => !x.system && !x.self);
+  function sync() {
+    pickBtn.textContent = (selected.size
+      ? t('apps_batch_pick_selected', selected.size)
+      : t('apps_batch_pick_none')) + ' \u25be';
+    pickBtn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
+    allBtn.disabled = !selectable.length || selected.size === selectable.length;
+    clearBtn.disabled = !selected.size;
+    doBtn.disabled = !selected.size || !deviceOnline();
+  }
+  function renderList() {
+    list.textContent = '';
+    for (const it of items) {
+      const ok = !it.system && !it.self;
+      const label = document.createElement('label');
+      label.className = 'bb-device-pick-item';
+      if (!ok) label.style.opacity = '.55';
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.className = 'form-check-input';
+      check.checked = selected.has(it.package);
+      check.disabled = !ok;
+      check.onchange = () => {
+        check.checked ? selected.add(it.package) : selected.delete(it.package);
+        sync();
+      };
+      const name = document.createElement('span');
+      name.className = 'bb-device-pick-name';
+      name.textContent = (it.label || it.package) + '（' + it.package + '）';
+      name.title = it.package;
+      label.append(check, name);
+      if (!ok) {
+        const tag = document.createElement('span');
+        tag.className = 'bb-device-pick-off';
+        tag.textContent = it.self ? t('apps_self') : t('apps_system');
+        label.appendChild(tag);
+      }
+      list.appendChild(label);
+    }
+    sync();
+  }
+  pickBtn.onclick = () => { panel.hidden = !panel.hidden; sync(); };
+  allBtn.onclick = () => { selectable.forEach(x => selected.add(x.package)); renderList(); };
+  clearBtn.onclick = () => { selected.clear(); renderList(); };
+  doBtn.onclick = async () => {
+    const pkgs = [...selected];
+    if (!pkgs.length || !confirm(t('apps_batch_confirm', pkgs.length))) return;
+    doBtn.disabled = true;
+    doBtn.textContent = t('apps_batch_running');
+    result.textContent = t('apps_batch_running');
+    msg(t('apps_batch_running'));
+    try {
+      const d = await postData('/api/apps/uninstall', { packages: pkgs });
+      const results = (d && d.results) || [];
+      const okCount = results.filter(x => x.uninstalled).length;
+      result.textContent = '';
+      for (const r of results) {
+        const row = document.createElement('div');
+        row.className = 'd-flex justify-content-between gap-2 py-1 border-bottom';
+        const left = document.createElement('span');
+        left.textContent = r.label || r.package;
+        const badge = document.createElement('span');
+        badge.className = 'badge ' + (r.uninstalled ? 'text-bg-success'
+          : r.pending ? 'text-bg-warning' : 'text-bg-danger');
+        badge.textContent = r.uninstalled ? t('apps_uninstalled')
+          : r.pending ? t('apps_batch_pending')
+          : (r.message || t('apps_batch_failed'));
+        row.append(left, badge);
+        result.appendChild(row);
+      }
+      msg(t('apps_batch_done', okCount, results.length || pkgs.length));
+      selected.clear();
+      await load();
+      renderList();
+    } catch (e) {
+      result.textContent = friendlyError(e);
+      msg(friendlyError(e));
+    } finally {
+      doBtn.textContent = t('apps_batch_do');
+      sync();
+    }
+  };
+  renderList();
+  document.body.appendChild(mask);
+}
 
 /** 应用权限弹窗：声明权限 + 是否已授权 */
 async function showPermissions(it) {

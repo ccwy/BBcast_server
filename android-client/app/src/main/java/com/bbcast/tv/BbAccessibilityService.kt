@@ -447,6 +447,7 @@ class BbAccessibilityService : AccessibilityService() {
             // 武装时服务未绑定则当时没排尝试；绑定后补排，否则弹窗出现也无人扫描
             if (screenConsentArmed()) scheduleScreenConsentAttempts()
             if (installArmed()) scheduleInstallAttempts()
+            if (uninstallArmed()) scheduleUninstallAttempts()
             // 开机广播未送达时（如安卓9模拟器快照恢复），无障碍绑定即拉起 Agent。
             // 无障碍服务本身是功能权限、由系统绑定，不属保活，保活关也照常绑定可用；
             // 但借绑定拉 Agent 是保活拉回，保活看门狗关时不拉（手动打开 App 照常启动）。
@@ -477,6 +478,7 @@ class BbAccessibilityService : AccessibilityService() {
         agentHeartbeatHandler.removeCallbacks(agentHeartbeat)
         cancelScreenConsentAttempts()
         cancelInstallAttempts()
+        cancelUninstallAttempts()
         cancelOverlaySettingsAttempts()
         activePromptDismiss?.invoke()
         activePromptDismiss = null
@@ -507,6 +509,10 @@ class BbAccessibilityService : AccessibilityService() {
                         scheduleInstallAttempts()
                         // 完成页出现即扫：只排延迟尝试会错过/拖慢点完成
                         runCatching { tryAutoConfirmInstallAll() }
+                    }
+                    if (uninstallArmed()) {
+                        scheduleUninstallAttempts()
+                        runCatching { tryAutoConfirmUninstall() }
                     }
                     if (overlaySettingsArmed()) scheduleOverlaySettingsAttempts()
                 }
@@ -1453,6 +1459,87 @@ class BbAccessibilityService : AccessibilityService() {
         return false
     }
 
+    // ---------- 卸载确认弹窗无障碍自动确认（批量卸载静默链一环） ----------
+    // 只在自身发起卸载、拉起确认界面后的武装窗口内扫描：安装器包 +
+    // 目标应用名 + 卸载短语三重命中才点卸载按钮，防误确认其他应用。
+    private val uninstallRunnables = ArrayList<Runnable>()
+    private var uninstallInProgress = false
+
+    private fun scheduleUninstallAttempts() {
+        if (uninstallRunnables.isNotEmpty()) return
+        for (delayMs in longArrayOf(300, 800, 1500, 3000, 5000, 8000, 12000)) {
+            lateinit var r: Runnable
+            r = Runnable {
+                uninstallRunnables.remove(r)
+                if (!uninstallArmed()) return@Runnable
+                runCatching { tryAutoConfirmUninstall() }
+                    .onFailure { Diag.log("[应用] 无障碍自动确认卸载异常：${it.javaClass.simpleName}") }
+            }
+            uninstallRunnables.add(r)
+            mainHandler.postDelayed(r, delayMs)
+        }
+    }
+
+    private fun cancelUninstallAttempts() {
+        uninstallRunnables.forEach { mainHandler.removeCallbacks(it) }
+        uninstallRunnables.clear()
+        uninstallInProgress = false
+    }
+
+    private fun tryAutoConfirmUninstall() {
+        if (uninstallInProgress || uninstallClicked) return
+        val targetPkg = uninstallPkg
+        val targetLabel = uninstallLabel
+        if (targetPkg.isEmpty()) return
+        val phrases = listOf("卸载", "卸載", "删除此应用", "刪除此應用", "要卸载", "uninstall", "delete this app")
+        val buttons = listOf("卸载", "卸載", "删除", "刪除", "确定", "確定")
+        for (r in screenConsentRoots().sortedByDescending { it.active }) {
+            val pkg = r.node.packageName?.toString() ?: continue
+            if (!isInstallerPackage(pkg)) continue
+            var phraseHit = false
+            var labelHit = false
+            var confirm: AccessibilityNodeInfo? = null
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 2000) {
+                visited++
+                val n = queue.removeFirst()
+                val texts = listOfNotNull(
+                    n.text, n.contentDescription,
+                    if (Build.VERSION.SDK_INT >= 26) n.hintText else null,
+                ).map { it.toString().trim() }.filter { it.isNotEmpty() }
+                for (text in texts) {
+                    if (phrases.any { text.contains(it, ignoreCase = true) }) phraseHit = true
+                    if ((targetLabel.isNotEmpty() && text.contains(targetLabel, ignoreCase = true)) ||
+                        text.contains(targetPkg)) labelHit = true
+                    val compact = compactText(text)
+                    val buttonLike = n.isClickable ||
+                        n.className?.toString()?.endsWith("Button") == true
+                    if (buttonLike && confirm == null &&
+                        (compact in buttons || compact.equals("Uninstall", true) ||
+                            compact.equals("Delete", true) || compact.equals("OK", true))) {
+                        confirm = n
+                    }
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+            if (!phraseHit || !labelHit || confirm == null) continue
+            uninstallInProgress = true
+            clickNodeAsync(clickableAncestor(confirm) ?: confirm) { ok ->
+                uninstallInProgress = false
+                if (ok) {
+                    uninstallClicked = true
+                    Diag.log("[应用] 无障碍自动确认卸载：已点击卸载 ${targetLabel.ifEmpty { targetPkg }}")
+                } else {
+                    Diag.log("[应用] 无障碍自动确认卸载：点击失败，继续重试/需手动确认 ${targetLabel.ifEmpty { targetPkg }}")
+                    scheduleUninstallAttempts()
+                }
+            }
+            return
+        }
+    }
+
     // ---------- 安装确认弹窗无障碍自动确认（静默不可用时兜底） ----------
     // 只在自身发起安装、拉起确认界面后的武装窗口内扫描：安装器包 +
     // 目标应用名 + 安装/更新短语三重命中才点确认按钮，防误确认其他应用
@@ -2303,6 +2390,40 @@ class BbAccessibilityService : AccessibilityService() {
          *  调用方靠放弃会话/删包/撤销授权保证迟到确认装不上。 */
         fun dismissInstallConfirm(label: String, pkg: String): Boolean =
             instance?.dismissInstallConfirm(label, pkg) == true
+
+        // 卸载自动确认武装（单目标，批量卸载逐个武装）：静默安装看门狗关时不武装。
+        @Volatile private var uninstallPkg = ""
+        @Volatile private var uninstallLabel = ""
+        @Volatile private var uninstallArmedUntil = 0L
+        @Volatile private var uninstallClicked = false
+
+        fun armUninstallAutoClick(pkg: String, label: String): Boolean {
+            if (instance?.let { !Watchdogs.enabled(it, Watchdogs.SILENT_INSTALL) } == true) return false
+            uninstallPkg = pkg
+            uninstallLabel = label
+            uninstallClicked = false
+            uninstallArmedUntil = android.os.SystemClock.elapsedRealtime() + 30_000
+            instance?.let { svc ->
+                svc.mainHandler.post {
+                    svc.scheduleUninstallAttempts()
+                    runCatching { svc.tryAutoConfirmUninstall() }
+                }
+            }
+            return instance != null
+        }
+
+        fun disarmUninstallAutoClick(pkg: String? = null) {
+            if (pkg != null && pkg != uninstallPkg) return
+            uninstallPkg = ""
+            uninstallLabel = ""
+            uninstallArmedUntil = 0L
+            uninstallClicked = false
+            instance?.let { svc -> svc.mainHandler.post { svc.cancelUninstallAttempts() } }
+        }
+
+        private fun uninstallArmed(): Boolean =
+            uninstallPkg.isNotEmpty() &&
+                uninstallArmedUntil > android.os.SystemClock.elapsedRealtime()
 
         private fun installArmed(): Boolean {
             val now = android.os.SystemClock.elapsedRealtime()

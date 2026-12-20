@@ -905,11 +905,8 @@ object DeviceOps {
         var n = 0
         for (app in apps) {
             if (n >= limit) break
-            val version = try {
-                pm.getPackageInfo(app.packageName, 0).versionName ?: ""
-            } catch (_: Exception) {
-                ""
-            }
+            val pkgInfo = try { pm.getPackageInfo(app.packageName, 0) } catch (_: Exception) { null }
+            val version = pkgInfo?.versionName ?: ""
             arr.put(
                 JSONObject()
                     .put("package", app.packageName)
@@ -919,6 +916,9 @@ object DeviceOps {
                     .put("launchable", pm.getLaunchIntentForPackage(app.packageName) != null)
                     // 进程存在（前台/后台/虚拟屏）即显示“关闭”，由 am force-stop 真正结束
                     .put("running", running.contains(app.packageName))
+                    .put("self", app.packageName == ctx.packageName)
+                    .put("firstInstallTime", pkgInfo?.firstInstallTime ?: 0L)
+                    .put("lastUpdateTime", pkgInfo?.lastUpdateTime ?: 0L)
             )
             n++
         }
@@ -1341,52 +1341,141 @@ object DeviceOps {
     }
 
     /**
-     * 尝试卸载应用：
-     *  1) 有 root 时 `su -c pm uninstall --user 0 <pkg>` 静默卸载；
-     *  2) 无 root 时尝试直接 `pm uninstall --user 0`（系统签名/设备所有者环境可能成功）；
-     *  3) 都失败则回退到系统卸载确认框（ACTION_DELETE），由用户在设备上确认，
-     *     并轮询一段时间的包状态，尽量把真实卸载结果带回网页。
-     * 返回 {uninstalled, pending, silent, message}。
+     * 卸载应用（单/批量共用）：静默链 ADB → 无障碍自动确认 → root →
+     * 系统卸载确认框手动确认。系统应用/自身不可卸载。
+     * 返回 {package,label,uninstalled,pending,silent,channel,message}。
      */
     fun appUninstall(ctx: Context, pkg: String?): JSONObject {
-        if (pkg.isNullOrBlank()) throw IllegalStateException("缺少包名")
-        val pm = ctx.packageManager
-        try {
-            val info = pm.getPackageInfo(pkg, 0).applicationInfo
-            if (info != null && (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
-                (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
-            ) {
-                throw IllegalStateException("系统应用无法卸载")
+        val r = uninstallOne(ctx, (pkg ?: "").trim())
+        // 单卸载旧口径：不可卸载直接报错给网页
+        if (r.optString("channel") == "rejected") {
+            throw IllegalStateException(r.optString("message"))
+        }
+        return r
+    }
+
+    /** 批量卸载：逐个走静默链，逐个结果回报，单个失败不中断其余。 */
+    fun appUninstallBatch(ctx: Context, packages: JSONArray?): JSONObject {
+        val results = JSONArray()
+        var ok = 0
+        val n = packages?.length() ?: 0
+        for (i in 0 until n) {
+            val pkg = packages?.optString(i)?.trim().orEmpty()
+            val r = try {
+                uninstallOne(ctx, pkg)
+            } catch (e: Exception) {
+                Diag.log("[应用] 批量卸载异常 $pkg：${e.message}")
+                JSONObject().put("package", pkg).put("label", pkg)
+                    .put("uninstalled", false).put("pending", false).put("silent", false)
+                    .put("channel", "error").put("message", e.message ?: "卸载失败")
             }
+            if (r.optBoolean("uninstalled")) ok++
+            results.put(r)
+        }
+        Diag.log("[应用] 批量卸载完成：成功 $ok/$n")
+        return JSONObject().put("results", results).put("uninstalledCount", ok)
+    }
+
+    private fun uninstallResult(
+        pkg: String, label: String, uninstalled: Boolean, pending: Boolean,
+        silent: Boolean, channel: String, message: String,
+    ): JSONObject = JSONObject()
+        .put("package", pkg).put("label", label)
+        .put("uninstalled", uninstalled).put("pending", pending)
+        .put("silent", silent).put("channel", channel).put("message", message)
+
+    private fun uninstallOne(ctx: Context, pkg: String): JSONObject {
+        val pm = ctx.packageManager
+        if (pkg.isEmpty() || !Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$").matches(pkg)) {
+            return uninstallResult(pkg, pkg, false, false, false, "rejected", "包名无效")
+        }
+        if (pkg == ctx.packageName) {
+            return uninstallResult(pkg, pkg, false, false, false, "rejected", "自身应用无法卸载")
+        }
+        val info = try {
+            pm.getPackageInfo(pkg, 0).applicationInfo
         } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
-            throw IllegalStateException("应用未安装")
+            return uninstallResult(pkg, pkg, false, false, false, "rejected", "应用未安装")
+        }
+        val label = info?.let { pm.getApplicationLabel(it).toString() } ?: pkg
+        if (info != null && (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+            (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+        ) {
+            return uninstallResult(pkg, label, false, false, false, "rejected", "系统应用无法卸载")
+        }
+        val silentAllowed = Watchdogs.enabled(ctx, Watchdogs.SILENT_INSTALL)
+
+        // 1) ADB 静默：shell pm uninstall（已授权才走，未授权不弹授权框堵队列）
+        if (silentAllowed && Adb.isAuthorized(ctx)) {
+            val out = runCatching { Adb.exec(ctx, "pm uninstall --user 0 $pkg") }
+                .onFailure { Diag.log("[应用] ADB 卸载失败 $pkg：${it.message}") }
+                .getOrDefault("")
+            if (!installed(pm, pkg)) {
+                Diag.log("[应用] ADB 静默卸载成功 $label（$pkg）")
+                return uninstallResult(pkg, label, true, false, true, "adb", "已静默卸载")
+            }
+            if (out.isNotBlank()) Diag.log("[应用] ADB 卸载未成功 $pkg：${out.trim().take(120)}")
         }
 
-        // 静默尝试：su 优先，其次直连 pm
-        val silent = runShell("su", "-c", "pm uninstall --user 0 $pkg") || runShell("pm", "uninstall", "--user", "0", pkg)
-        if (silent && !installed(pm, pkg)) {
-            Diag.log("[应用] 静默卸载成功 $pkg")
-            return JSONObject().put("uninstalled", true).put("pending", false)
-                .put("silent", true).put("message", "已静默卸载")
+        // 2) 无障碍自动确认：武装后拉系统卸载确认框，自动点卸载
+        var confirmLaunched = false
+        if (silentAllowed && BbAccessibilityService.instance != null) {
+            BbAccessibilityService.armUninstallAutoClick(pkg, label)
+            confirmLaunched = launchUninstallConfirm(ctx, pkg)
+            if (confirmLaunched) {
+                Diag.log("[应用] 无障碍卸载自动确认已武装 $label（$pkg）")
+                if (waitUninstalled(pm, pkg, 12_000)) {
+                    BbAccessibilityService.disarmUninstallAutoClick(pkg)
+                    Diag.log("[应用] 无障碍卸载成功 $label（$pkg）")
+                    return uninstallResult(pkg, label, true, false, true, "accessibility", "已静默卸载")
+                }
+                BbAccessibilityService.disarmUninstallAutoClick(pkg)
+                Diag.log("[应用] 无障碍卸载未确认 $pkg，继续 root/手动确认")
+            }
         }
 
-        // 回退：打开系统卸载确认框，并在有限时间内轮询包是否真的消失
+        // 3) root 静默（不受 silentInstall 看门狗影响），其次直连 pm（系统签名环境）
+        val rootOk = runShell("su", "-c", "pm uninstall --user 0 $pkg") ||
+            runShell("pm", "uninstall", "--user", "0", pkg)
+        if (rootOk && !installed(pm, pkg)) {
+            Diag.log("[应用] root 静默卸载成功 $label（$pkg）")
+            return uninstallResult(pkg, label, true, false, true, "root", "已静默卸载")
+        }
+
+        // 4) 系统确认框手动确认（无障碍步已拉起则不重复拉）
+        if (!confirmLaunched) {
+            if (!launchUninstallConfirm(ctx, pkg)) {
+                return uninstallResult(pkg, label, false, false, false, "error", "卸载确认框打开失败")
+            }
+            Diag.log("[应用] 已打开卸载确认框 $label（$pkg），等待结果…")
+        }
+        if (waitUninstalled(pm, pkg, 6_000)) {
+            Diag.log("[应用] 卸载完成 $label（$pkg）")
+            return uninstallResult(pkg, label, true, false, false, "system", "已卸载")
+        }
+        Diag.log("[应用] 等待用户确认卸载 $label（$pkg）")
+        return uninstallResult(pkg, label, false, true, false, "system", "等待设备确认卸载")
+    }
+
+    private fun launchUninstallConfirm(ctx: Context, pkg: String): Boolean = try {
         val intent = Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:$pkg"))
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(intent)
-        Diag.log("[应用] 已打开卸载确认框 $pkg，等待结果…")
-        val deadline = System.currentTimeMillis() + 6000
+        true
+    } catch (e: Exception) {
+        Diag.log("[应用] 打开卸载确认框失败 $pkg：${e.message}")
+        false
+    }
+
+    private fun waitUninstalled(
+        pm: android.content.pm.PackageManager, pkg: String, timeoutMs: Long,
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             android.os.SystemClock.sleep(300)
-            if (!installed(pm, pkg)) {
-                Diag.log("[应用] 卸载完成 $pkg")
-                return JSONObject().put("uninstalled", true).put("pending", false)
-                    .put("silent", false).put("message", "已卸载")
-            }
+            if (!installed(pm, pkg)) return true
         }
-        Diag.log("[应用] 等待用户确认卸载 $pkg")
-        return JSONObject().put("uninstalled", false).put("pending", true)
-            .put("silent", false).put("message", "等待设备确认卸载")
+        return !installed(pm, pkg)
     }
 
     private fun installed(pm: android.content.pm.PackageManager, pkg: String): Boolean = try {

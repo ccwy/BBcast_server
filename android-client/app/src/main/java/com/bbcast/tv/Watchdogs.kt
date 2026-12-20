@@ -81,7 +81,10 @@ object Watchdogs {
         // 屏幕采集自动化刚关：立即解除已武装的自动点击，不等当前弹窗走完
         if (!enabled(ctx, SCREEN_AUTO)) ScreenConsentAuto.stop()
         // 静默安装刚关：立即解除已武装的安装自动点击，当前弹窗改手动确认
-        if (!enabled(ctx, SILENT_INSTALL)) BbAccessibilityService.disarmInstallAutoClick()
+        if (!enabled(ctx, SILENT_INSTALL)) {
+            BbAccessibilityService.disarmInstallAutoClick()
+            BbAccessibilityService.disarmUninstallAutoClick()
+        }
         Diag.log("[设置] 看门狗开关已更新：${changed.joinToString("、")}")
         return true
     }

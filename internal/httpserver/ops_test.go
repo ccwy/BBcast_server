@@ -91,6 +91,13 @@ func TestNewHandlersValidateEarly(t *testing.T) {
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Errorf("空包名应为 422，实际 %d", rec.Code)
 	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/apps/uninstall", strings.NewReader(`{"packages":[]}`))
+	s.handleAppUninstall(rec, req, nil)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("空批量卸载应为 422，实际 %d", rec.Code)
+	}
 }
 
 // 登录 Cookie 必须是会话级：无 Max-Age/Expires，关浏览器即退出登录。

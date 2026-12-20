@@ -566,7 +566,11 @@ object CommandRouter {
                     true to obj
                 }
                 "app_uninstall" -> {
-                    val obj = withContext(Dispatchers.IO) { DeviceOps.appUninstall(ctx, args.optString("package")) }
+                    val pkgs = args.optJSONArray("packages")
+                    val obj = withContext(Dispatchers.IO) {
+                        if (pkgs != null && pkgs.length() > 0) DeviceOps.appUninstallBatch(ctx, pkgs)
+                        else DeviceOps.appUninstall(ctx, args.optString("package"))
+                    }
                     true to obj
                 }
                 "app_permissions" -> {
@@ -652,7 +656,9 @@ object CommandRouter {
         "contacts_add", "contacts_edit", "contacts_delete" -> " " + args.optString("name") + " " + args.optString("number")
         "sms_send" -> " " + args.optString("number") + " len=" + args.optString("body").length
         "sms_delete", "calls_delete" -> " id=" + args.optLong("id")
-        "app_open", "app_uninstall", "app_close" -> " " + args.optString("package")
+        "app_uninstall" -> " " + (args.optJSONArray("packages")?.let { it.length().toString() + " 项" }
+            ?: args.optString("package"))
+        "app_open", "app_close" -> " " + args.optString("package")
         "push_install", "push_open" -> " " + args.optString("artifactId")
         "camera_preview_start" -> " fps=" + args.optInt("fps")
         else -> ""

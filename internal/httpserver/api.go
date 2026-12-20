@@ -3119,25 +3119,49 @@ func (s *Server) handleAppPermissions(w http.ResponseWriter, r *http.Request, se
 	s.relayData(w, r, sess, "app_permissions", map[string]any{"package": strings.TrimSpace(req.Package)}, 20000)
 }
 
-// handleAppUninstall 尝试卸载设备应用：设备端先试静默（su/pm），失败回退系统卸载确认框。
+// handleAppUninstall 卸载设备应用：单包 package 或批量 packages，
+// 设备端逐个走静默链（ADB/无障碍/root），失败回退系统卸载确认框，逐个结果回报。
 func (s *Server) handleAppUninstall(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
-		Package string `json:"package"`
+		Package  string   `json:"package"`
+		Packages []string `json:"packages"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
-	req.Package = strings.TrimSpace(req.Package)
-	if req.Package == "" || len(req.Package) > 255 {
+	seen := map[string]bool{}
+	pkgs := make([]string, 0, len(req.Packages)+1)
+	for _, pkg := range append([]string{req.Package}, req.Packages...) {
+		pkg = strings.TrimSpace(pkg)
+		if pkg == "" || seen[pkg] {
+			continue
+		}
+		if len(pkg) > 255 {
+			writeErr(w, http.StatusUnprocessableEntity, "invalid package")
+			return
+		}
+		seen[pkg] = true
+		pkgs = append(pkgs, pkg)
+	}
+	if len(pkgs) == 0 || len(pkgs) > 100 {
 		writeErr(w, http.StatusUnprocessableEntity, "invalid package")
 		return
 	}
-	s.relayData(w, r, sess, "app_uninstall", map[string]any{"package": req.Package}, 30000)
+	if len(pkgs) == 1 {
+		s.relayData(w, r, sess, "app_uninstall", map[string]any{"package": pkgs[0]}, 45000)
+		return
+	}
+	// 批量逐个卸载，无障碍/手动确认每项最长约 20 秒，超时按数量放宽（上限 15 分钟）
+	timeout := 30000 + len(pkgs)*25000
+	if timeout > 900000 {
+		timeout = 900000
+	}
+	s.relayData(w, r, sess, "app_uninstall", map[string]any{"packages": pkgs}, timeout)
 }
 
 func (s *Server) handleAppClose(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
