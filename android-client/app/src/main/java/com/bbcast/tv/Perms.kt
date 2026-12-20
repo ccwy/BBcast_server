@@ -726,8 +726,10 @@ object Perms {
     )
 
 
-    // ---------- ADB 一键授权（看门狗 adbGrant，默认关） ----------
-    // 开启时：ADB 直授全部可授权限 -> 无障碍点击 -> root -> 弹窗，逐级回退。
+    // ---------- 一键授权 ----------
+    // ADB 直授全部可授权限 -> 无障碍点击 -> root -> 弹窗，逐级回退。
+    // 看门狗 adbGrant（默认关）只控制客户端打开时是否自动执行；
+    // 实时画面一键授权按钮为手动触发，不受开关限制。
     // 屏幕录制令牌不能预授、ADB 首次授权/root 本身不能自授，不在名单内。
     private val GRANTABLE = setOf(
         "camera", "microphone", "sms", "call_log", "call", "contacts", "location",
@@ -830,12 +832,14 @@ object Perms {
 
     /**
      * 一键授权链（后台线程同步执行）：ADB -> 无障碍点击 -> root -> 弹窗。
-     * 开关关直接返回 false 不执行。force=false 时本进程只自动跑一轮
-     * （连接重试链用），按钮/开关拨开传 force=true。
+     * auto=true 为自动触发（客户端打开/看门狗拨开），看门狗 adbGrant
+     * 关时不执行；auto=false 为手动触发（实时画面按钮），不受开关限制。
+     * force=false 时本进程只自动跑一轮（连接重试链用），
+     * 手动按钮/看门狗拨开传 force=true。
      */
-    fun grantAllAsync(ctx: Context, source: String, force: Boolean = false): Boolean {
-        if (!Watchdogs.enabled(ctx, Watchdogs.ADB_GRANT)) {
-            Diag.log("[权限] 一键授权未执行：看门狗 ADB一键授权关闭（$source）")
+    fun grantAllAsync(ctx: Context, source: String, force: Boolean = false, auto: Boolean = false): Boolean {
+        if (auto && !Watchdogs.enabled(ctx, Watchdogs.ADB_GRANT)) {
+            Diag.log("[权限] 一键授权自动触发未执行：看门狗 ADB一键授权关闭（$source）")
             return false
         }
         if (!force && grantAttempted) return false

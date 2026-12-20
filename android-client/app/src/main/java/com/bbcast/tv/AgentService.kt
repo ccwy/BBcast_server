@@ -117,11 +117,12 @@ class AgentService : Service() {
             try {
                 val unusedDone = Perms.ensureUnusedAppDisabled(this@AgentService)
                 val sensitiveDone = Perms.ensureSensitiveNotifyGranted(this@AgentService)
-                // ADB 一键授权开着且 ADB 已就绪：本进程自动跑一轮授权链
-                // （grantAllAsync 内部去重，ADB 未就绪时等重试链下一轮）
+                // 看门狗 adbGrant 开着（客户端打开自动一键授权）且 ADB
+                // 已就绪：本进程自动跑一轮授权链（内部去重，ADB 未
+                // 就绪时等重试链下一轮）；手动按钮不受此开关限制。
                 if (Watchdogs.enabled(this@AgentService, Watchdogs.ADB_GRANT) &&
                     Adb.isAuthorized(this@AgentService)) {
-                    Perms.grantAllAsync(this@AgentService, "连接自动")
+                    Perms.grantAllAsync(this@AgentService, "连接自动", auto = true)
                 }
                 if (unusedDone && sensitiveDone) {
                     autoAdbAttempts = 0

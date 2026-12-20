@@ -17,7 +17,7 @@ object Watchdogs {
     const val USB_DEBUG = "usbDebug"        // USB 调试自恢复：被关写回 ADB_ENABLED，未授权周期补授权
     const val SCREEN_AUTO = "screenAuto"    // 屏幕采集自动化：开机/覆盖升级/服务端自动拉起授权，ADB/无障碍/root 自动确认并回桌面
     const val SILENT_INSTALL = "silentInstall" // ADB/无障碍静默安装：ADB 静默装包，无障碍自动点安装确认
-    const val ADB_GRANT = "adbGrant"        // ADB 一键授权：默认关；开时 ADB 直授全部可授权限，无效逐级无障碍/root/弹窗
+    const val ADB_GRANT = "adbGrant"        // ADB 一键授权自动触发：默认关；只控制客户端打开时是否自动一键授权，手动按钮不受限制
 
     val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY, USB_DEBUG, SCREEN_AUTO, SILENT_INSTALL, ADB_GRANT)
 
@@ -91,8 +91,11 @@ object Watchdogs {
             BbAccessibilityService.disarmUninstallAutoClick()
         }
         Diag.log("[设置] 看门狗开关已更新：${changed.joinToString("、")}")
-        // ADB 一键授权刚拨开：立即跑一轮授权链，不等下次连接/手动点按钮
-        if (changed.contains("${nameOf(ADB_GRANT)}=开")) Perms.grantAllAsync(ctx, "看门狗开启")
+        // ADB 一键授权刚拨开：立即跑一轮授权链，不等下次打开客户端；
+        // force=true 避免本进程手动/自动已跑过一轮时拨开无反应
+        if (changed.contains("${nameOf(ADB_GRANT)}=开")) {
+            Perms.grantAllAsync(ctx, "看门狗开启", force = true, auto = true)
+        }
         return true
     }
 }

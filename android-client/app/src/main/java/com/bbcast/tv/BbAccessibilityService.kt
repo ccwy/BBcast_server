@@ -2048,7 +2048,7 @@ class BbAccessibilityService : AccessibilityService() {
     }
 
 
-    // ---------- 一键授权自动点击（看门狗 adbGrant 武装窗内） ----------
+    // ---------- 一键授权自动点击（授权链无障碍阶段武装窗内） ----------
     // 只在 Perms.grantAllAsync 无障碍阶段武装：系统权限弹窗点允许类按钮，
     // 设置页点未开启的开关。非本应用窗口才点，拒绝类文案永不点。
 

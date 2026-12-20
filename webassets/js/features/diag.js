@@ -373,8 +373,9 @@ async function requestPermission(p, row) {
 }
 
 
-// 一键授权按钮：看门狗 adbGrant 开才可用，关时禁用并提示先开启；
-// 点击下发 perm_grant_all，客户端走 ADB->无障碍->root->弹窗授权链。
+// 一键授权按钮：手动触发，不受看门狗 adbGrant 开关限制（开关只控制
+// 客户端打开时自动授权）；点击下发 perm_grant_all，客户端走
+// ADB->无障碍->root->弹窗授权链。仅无设备/离线/下发中禁用。
 let grantAllBusy = false;
 async function grantAllPerms() {
   const info = document.getElementById('liveInfo');
@@ -400,17 +401,16 @@ async function grantAllPerms() {
     if (tv) renderPerms(tv);
   }
 }
-function syncGrantAllBtn(m) {
+function syncGrantAllBtn() {
   const btn = document.getElementById('permGrantAll');
   if (!btn) return;
   if (!btn.dataset.bound) { btn.dataset.bound = '1'; btn.addEventListener('click', grantAllPerms); }
-  const on = !!(m && m.watchdogs && m.watchdogs.adbGrant === true);
-  btn.disabled = !on || grantAllBusy || !!deviceNoticeKey();
-  btn.title = on ? t('perm_grant_all_hint') : t('perm_grant_all_off');
+  btn.disabled = grantAllBusy || !!deviceNoticeKey();
+  btn.title = t('perm_grant_all_hint');
 }
 
 function renderPerms(m) {
-  syncGrantAllBtn(m);
+  syncGrantAllBtn();
   const box = document.getElementById('livePermList');
   if (!box) return;
   const perms = (m && m.perms) || [];
