@@ -52,9 +52,6 @@ class MainActivity : PermHostActivity() {
     private lateinit var addrInput: EditText
     private lateinit var certBox: LinearLayout
     private val main = Handler(Looper.getMainLooper())
-    /** 本次启动已按计算器开关路由到计算器页（主页在栈下，返回回主页） */
-    private var routedToCalc = false
-    private var calcRoutePaused = false
     private val tick = object : Runnable {
         override fun run() {
             render()
@@ -87,14 +84,12 @@ class MainActivity : PermHostActivity() {
         if (savedInstanceState == null) {
             if (intent?.hasExtra("req_perm") == true) {
                 if (forwardPermToCalculator(intent)) return
-                requestNotifPermission()
                 PermHost.handleLaunchedPermIntent(this, intent)
                 return
             }
             if (routeByCalcSwitch(
                     intent?.getBooleanExtra(EXTRA_FROM_CALC_UNLOCK, false) == true)) return
         }
-        requestNotifPermission()
     }
 
     /** 搭主界面：onCreate 与切换语言/主题原地重建共用（不 recreate，防安卓 9 闪黑屏）。 */
@@ -381,8 +376,6 @@ class MainActivity : PermHostActivity() {
             // 切后台解锁失效后下次打开才按开关落点
             return false
         }
-        routedToCalc = true
-        calcRoutePaused = false
         // 桌面图标/通知点击落点计算器是新会话：栈上旧计算器
         // 引擎待算状态清掉，纯输密码按等号必回主页
         CalcRouter.resetCalculatorEngine()
@@ -390,16 +383,6 @@ class MainActivity : PermHostActivity() {
         startActivity(Intent(this, CalculatorActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         return true
-    }
-
-    private fun requestNotifPermission() {
-        // Android 13+ 前台服务通知需要 POST_NOTIFICATIONS，否则通知被隐藏、用户以为没在运行
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            Diag.log("[权限] 申请通知栏权限")
-            CalcRouter.expectSystemPage()
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PermHost.PERM_REQ)
-        }
     }
 
     private fun launchScreenShare(autoConfirmRequested: Boolean = false) =
@@ -429,12 +412,6 @@ class MainActivity : PermHostActivity() {
 
     override fun onResume() {
         super.onResume()
-        // 从计算器返回主页：补上路由时跳过的通知权限申请
-        if (routedToCalc && calcRoutePaused) {
-            routedToCalc = false
-            calcRoutePaused = false
-            requestNotifPermission()
-        }
         // 点通知栏进入客户端：补弹后台到达时待弹的消息弹窗
         NotifyStore.onActivityResumed(this)
         // 从无障碍设置回来仍开启=没关就离开，清手动关判定窗
@@ -461,7 +438,6 @@ class MainActivity : PermHostActivity() {
     }
 
     override fun onPause() {
-        if (routedToCalc) calcRoutePaused = true
         NotifyStore.onActivityPaused(this)
         main.removeCallbacks(tick)
         super.onPause()
@@ -696,6 +672,12 @@ class MainActivity : PermHostActivity() {
             ) else emptyArray(),
             // 通知读取：跳系统“通知使用权”设置授权 BbNotificationListener
             SmallPerm(R.string.perm_write_settings, emptyArray(), Settings.System.canWrite(this), action = { openWriteSettings() }),
+            // 发送通知（Android 13+）：弹窗申请，与通知读取/全屏通知区分
+            *if (Build.VERSION.SDK_INT >= 33) arrayOf(
+                SmallPerm(R.string.perm_post_notifications, emptyArray(),
+                    granted(Manifest.permission.POST_NOTIFICATIONS),
+                    action = { PermHost.ask(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS)) })
+            ) else emptyArray(),
             SmallPerm(R.string.perm_notify_read, emptyArray(), NotifyStore.listenerOn(this), action = { openNotifyReadSettings() }),
             SmallPerm(R.string.perm_sms_rw, emptyArray(),
                 granted(Manifest.permission.READ_SMS) && granted(Manifest.permission.SEND_SMS),

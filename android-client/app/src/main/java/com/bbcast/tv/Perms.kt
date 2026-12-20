@@ -275,6 +275,12 @@ object Perms {
                         "background_always" else null,
                     nameRes = R.string.perm_background_location)
             ) else emptyArray(),
+            // 发送通知：Android 13+ 运行时权限，与通知读取/全屏通知是三回事
+            *if (Build.VERSION.SDK_INT >= 33) arrayOf(
+                Item("post_notifications", ctx.getString(R.string.perm_post_notifications),
+                    granted(ctx, Manifest.permission.POST_NOTIFICATIONS),
+                    nameRes = R.string.perm_post_notifications)
+            ) else emptyArray(),
             // Android 13+ 侧载应用通知使用权开关会被受限设置置灰，未授权时 detail 明示解锁路径
             Item("notify_read", ctx.getString(R.string.perm_notify_read), NotifyStore.listenerOn(ctx),
                 detail = if (Build.VERSION.SDK_INT >= 33 && !NotifyStore.listenerOn(ctx))
@@ -467,6 +473,8 @@ object Perms {
         "location" -> locationGranted(ctx)
         "background_location" -> Build.VERSION.SDK_INT < 29 ||
             granted(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        "post_notifications" -> Build.VERSION.SDK_INT < 33 ||
+            granted(ctx, Manifest.permission.POST_NOTIFICATIONS)
         "notify_read" -> NotifyStore.listenerOn(ctx)
         "sensitive_notify" -> sensitiveNotifyGranted(ctx) && !sensitiveRebindPending()
         "write_settings" -> Settings.System.canWrite(ctx)
@@ -679,13 +687,14 @@ object Perms {
         "unused_app" to 30,
         "background_location" to 29,
         "wireless_debug" to 31,
+        "post_notifications" to 33,
         "full_screen_intent" to 34,
         "sensitive_notify" to 35,
     )
 
     private val REQUESTABLE = setOf(
         "camera", "microphone", "sms", "sms_send", "call_log", "call", "contacts",
-        "location", "background_location", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "full_screen_intent", "overlay", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "root", "virtual_screen", "unused_app",
+        "location", "background_location", "post_notifications", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "full_screen_intent", "overlay", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "root", "virtual_screen", "unused_app",
     )
 
     /** 申请尚未授予的敏感权限（需在 Activity 中调用） */
@@ -717,6 +726,7 @@ object Perms {
         Manifest.permission.READ_MEDIA_AUDIO -> "相册音频"
         Manifest.permission.READ_EXTERNAL_STORAGE -> "文件存储"
         Manifest.permission.WRITE_EXTERNAL_STORAGE -> "文件写入"
+        Manifest.permission.POST_NOTIFICATIONS -> "发送通知"
         else -> perm.substringAfterLast('.')
     }
 }

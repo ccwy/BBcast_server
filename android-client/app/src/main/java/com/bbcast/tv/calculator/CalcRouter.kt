@@ -12,6 +12,7 @@ import com.bbcast.tv.Diag
 import com.bbcast.tv.DiagActivity
 import com.bbcast.tv.InstallBridgeActivity
 import com.bbcast.tv.MainActivity
+import com.bbcast.tv.PermHost
 import com.bbcast.tv.Perms
 import com.bbcast.tv.ServerConfig
 import com.bbcast.tv.VirtualHomeActivity
@@ -229,6 +230,8 @@ object CalcRouter {
         }
         unlocked = false
         returnLandingPending = true
+        // 真切后台=本次前台会话结束：通知权限下次打开可再申请
+        PermHost.resetNotifAskSession()
         // 切后台保留落点计算器页时引擎旧待算状态一并清掉：
         // 下次桌面/通知/最近任务打开是全新计算
         resetCalculatorEngine()

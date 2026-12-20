@@ -69,6 +69,10 @@ abstract class PermHostActivity : Activity() {
     override fun onResume() {
         super.onResume()
         PermHost.noteResumed(this)
+        // 打开客户端就申请通知权限，不论落点哪页（主页/计算器/
+        // 诊断/设置/引导）：延后一帧确认本页仍是前台页再弹，
+        // 主页路由转计算器的转场中不在主页抢先弹窗
+        PermHost.maybeRequestNotifPermission(this)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -90,6 +94,35 @@ object PermHost {
     const val PERM_REQ = 1005
 
     private val main = Handler(Looper.getMainLooper())
+
+    /** 本次前台会话已申请过通知权限：拒绝后本次前台不反复弹，
+     *  切后台（CalcRouter 真切后台判定）清掉，下次打开再申请 */
+    @Volatile private var notifAskedThisForeground = false
+
+    fun resetNotifAskSession() { notifAskedThisForeground = false }
+
+    /**
+     * 打开客户端就申请通知权限（Android 13+），当前普通页弹窗，
+     * 不等进主页。每次冷启动/新前台会话只申请一次；已有权限
+     * 流程在处理时不叠弹窗、也不记已申请，流程结束回前台再补。
+     */
+    fun maybeRequestNotifPermission(act: Activity) {
+        if (Build.VERSION.SDK_INT < 33 || notifAskedThisForeground) return
+        main.post {
+            if (notifAskedThisForeground || act.isFinishing || act.isDestroyed) return@post
+            if (!CalcRouter.isResumed(act) || CalcRouter.permFlowActive()) return@post
+            if (act.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED) return@post
+            notifAskedThisForeground = true
+            Diag.log("[权限] 申请通知栏权限")
+            // 登记权限流程抑制：系统弹窗触发 onUserLeaveHint/暂停
+            // 不算切外部，申请结束留在原页，不被回前台落点顶回
+            // 计算器（真机：通知弹窗点击后立即跳计算器）
+            beginFlow(act)
+            CalcRouter.expectSystemPage()
+            act.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
+        }
+    }
 
     /** 每页一份流程状态：服务端代次/屏幕采集自动标记/流程抑制登记 */
     private class State {
@@ -196,6 +229,7 @@ object PermHost {
                 "contacts" -> requestContactsPerm(act)
                 "location" -> requestLocationPerm(act)
                 "background_location" -> openBackgroundLocationSettings(act)
+                "post_notifications" -> ask(act, arrayOf(Manifest.permission.POST_NOTIFICATIONS))
                 "notify_read" -> openNotifyReadSettings(act)
                 "write_settings" -> openWriteSettings(act)
                 "photos" -> requestPhotosPerm(act)
@@ -683,6 +717,9 @@ object PermHost {
             }
         }
         changed(act)
+        // 通知权限自动申请无暂停直接回调（永久拒绝）时在此结束
+        // 流程抑制；正常弹窗暂停过则由回 resumed 结束，二者幂等
+        if (permissions.contains(Manifest.permission.POST_NOTIFICATIONS)) endFlowDeferred(act)
         return true
     }
 

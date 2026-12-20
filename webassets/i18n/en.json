@@ -765,6 +765,7 @@
   "perm_name_contacts": "Contacts",
   "perm_name_location": "Location",
   "perm_name_background_location": "Background location",
+  "perm_name_post_notifications": "Send notifications",
   "perm_name_notify_read": "Notification access",
   "perm_name_write_settings": "Modify system settings",
   "perm_name_photos": "Photos",

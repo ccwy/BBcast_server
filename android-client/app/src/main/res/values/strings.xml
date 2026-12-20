@@ -445,6 +445,7 @@
     <string name="perm_location">Location</string>
     <string name="perm_location_approx">Approximate only</string>
     <string name="perm_write_settings">Modify system settings</string>
+    <string name="perm_post_notifications">Send notifications</string>
     <string name="perm_notify_read">Notification access</string>
     <string name="perm_sms_rw">SMS (read/send)</string>
     <string name="perm_call_log">Call log</string>

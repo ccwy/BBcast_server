@@ -765,6 +765,7 @@
   "perm_name_contacts": "通讯录",
   "perm_name_location": "定位",
   "perm_name_background_location": "后台定位",
+  "perm_name_post_notifications": "发送通知",
   "perm_name_notify_read": "通知读取",
   "perm_name_write_settings": "修改系统设置",
   "perm_name_photos": "相册",

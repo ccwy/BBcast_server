@@ -243,9 +243,8 @@ object StatePublisher {
             now[p.id] = Triple(if (p.nameRes != 0) Lang.log(Msg(p.nameRes)) else p.name,
                 p.granted, p.detailCode ?: "")
         }
-        // 权限清单外、同样是系统开关的四项：变化一样要留痕
-        if (Build.VERSION.SDK_INT >= 33) now["post_notifications"] = Triple("通知栏权限",
-            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED, "")
+        // 权限清单外、同样是系统开关的三项：变化一样要留痕
+        // （发送通知已进权限清单，上面循环已记，不重复）
         if (Build.VERSION.SDK_INT >= 23) now["battery_opt"] = Triple("电池优化白名单",
             KeepAlive.isIgnoringBatteryOptimizations(ctx), "")
         now["write_secure_settings"] = Triple("安全设置写入（WRITE_SECURE_SETTINGS）",
