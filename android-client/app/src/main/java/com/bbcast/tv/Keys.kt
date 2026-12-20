@@ -926,7 +926,7 @@ object Adb {
                 noteFailure(ctx, e)
                 throw e
             }
-            Diag.log("[推送] ADB 静默安装开始（落临时文件再 session 安装，$total 字节）")
+            Diag.log("[推送] ADB 静默安装开始（stdin 流式 pm install -S，$total 字节）")
             val watchdog = kotlin.concurrent.thread(isDaemon = true, name = "bbcast-adb-install-watchdog") {
                 while (!done.get()) {
                     // finally 里 interrupt 唤醒退出是正常收尾：不捕获会以
@@ -943,11 +943,24 @@ object Adb {
                 }
             }
             return try {
-                val r = t.installFile(file, cancelled) { f, o ->
+                val progress: (Long, Long) -> Unit = { f, o ->
                     if (f != fed.get() || o != out.get()) {
                         fed.set(f); out.set(o)
                         lastProgressAt.set(System.currentTimeMillis())
                     }
+                }
+                // 首选历史正常路径 be9ad2d：stdin 流式 pm install -r -S，
+                // 系统 staging 建文件无 restorecon 问题。9e6b611 因自升级
+                // 一次停滞改临时文件直装，后者在安卓14模拟器 restorecon
+                // 失败；停滞现由上方 45 秒无进展看门狗快速回退，不必弃
+                // stdin。stdin 明确 Failure 时再走临时文件 session 兜底。
+                var r = file.inputStream().use {
+                    t.shellStdin("pm install -r -S $total", it, cancelled, progress)
+                }
+                if (!cancelled() && r.output.contains("Failure", ignoreCase = true)) {
+                    Diag.log("[推送] ADB stdin 安装失败（${r.output.trim().take(160)}），回退临时文件 session 安装")
+                    lastProgressAt.set(System.currentTimeMillis())
+                    r = t.installFile(file, cancelled, progress)
                 }
                 if (cancelled()) throw IOException("已取消")
                 noteSuccess(ctx)
