@@ -168,6 +168,17 @@ object CommandRouter {
                     if (!ok) false to JSONObject().put("reason", "unsupported permission: $id")
                     else true to JSONObject().put("requested", id)
                 }
+                "perm_grant_all" -> {
+                    // 实时画面权限卡一键授权：看门狗 adbGrant 开才执行授权链，
+                    // 关时明确拒绝（前端按钮同步禁用），不静默弹窗。
+                    if (!Watchdogs.enabled(ctx, Watchdogs.ADB_GRANT)) {
+                        false to JSONObject().put("reason", "adb_grant_watchdog_off")
+                    } else if (Perms.grantAllAsync(ctx, "网页一键授权", force = true)) {
+                        true to JSONObject().put("requested", "perm_grant_all")
+                    } else {
+                        false to JSONObject().put("reason", "perm_grant_all_running")
+                    }
+                }
                 "touch" -> {
                     // 画面穿透：ADB 控制可用时优先走 ADB 坐标注入，不依赖无障碍；
                     // 只有无障碍可用且 ADB 不在控制模式时才走 GestureDescription。

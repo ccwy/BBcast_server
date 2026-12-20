@@ -725,6 +725,178 @@ object Perms {
         "location", "background_location", "post_notifications", "notify_read", "sensitive_notify", "write_settings", "photos", "storage", "install", "full_screen_intent", "overlay", "screen", "screenshot", "accessibility", "adb", "wireless_debug", "root", "virtual_screen", "unused_app",
     )
 
+
+    // ---------- ADB 一键授权（看门狗 adbGrant，默认关） ----------
+    // 开启时：ADB 直授全部可授权限 -> 无障碍点击 -> root -> 弹窗，逐级回退。
+    // 屏幕录制令牌不能预授、ADB 首次授权/root 本身不能自授，不在名单内。
+    private val GRANTABLE = setOf(
+        "camera", "microphone", "sms", "call_log", "call", "contacts", "location",
+        "background_location", "post_notifications", "notify_read", "sensitive_notify",
+        "write_settings", "photos", "storage", "install", "full_screen_intent",
+        "overlay", "accessibility", "unused_app",
+    )
+    private val grantRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var grantAttempted = false
+
+    fun grantableMissing(ctx: Context): List<String> =
+        list(ctx).filter { !it.granted && it.id in GRANTABLE }.map { it.id }
+
+    /** shell 直授命令表（ADB/root 共用）：运行时 pm grant、特殊 appops、
+     *  通知读取、无障碍、电池白名单、暂停闲置。逐条失败不中断，复核为准。 */
+    private fun grantShellCommands(ctx: Context): List<String> {
+        val pkg = ctx.packageName
+        val userId = Process.myUid() / 100000
+        val cmds = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= 33) cmds += "cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow"
+        val runtime = mutableListOf(
+            Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS,
+            Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG,
+            Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS,
+            Manifest.permission.WRITE_CONTACTS, Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION,
+        )
+        if (Build.VERSION.SDK_INT >= 29) runtime += Manifest.permission.ACCESS_BACKGROUND_LOCATION
+        if (Build.VERSION.SDK_INT >= 33) {
+            runtime += Manifest.permission.POST_NOTIFICATIONS
+            runtime += Manifest.permission.READ_MEDIA_IMAGES
+            runtime += Manifest.permission.READ_MEDIA_VIDEO
+            runtime += Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            runtime += Manifest.permission.READ_EXTERNAL_STORAGE
+            if (Build.VERSION.SDK_INT <= 28) runtime += Manifest.permission.WRITE_EXTERNAL_STORAGE
+        }
+        runtime.forEach { cmds += "pm grant --user $userId $pkg $it" }
+        cmds += "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS"
+        if (Build.VERSION.SDK_INT >= 26) cmds += "cmd appops set $pkg REQUEST_INSTALL_PACKAGES allow"
+        cmds += "cmd appops set $pkg SYSTEM_ALERT_WINDOW allow"
+        cmds += "cmd appops set $pkg WRITE_SETTINGS allow"
+        if (Build.VERSION.SDK_INT >= 30) cmds += "cmd appops set --uid $pkg MANAGE_EXTERNAL_STORAGE allow"
+        if (Build.VERSION.SDK_INT >= 34) cmds += "cmd appops set $pkg USE_FULL_SCREEN_INTENT allow"
+        if (Build.VERSION.SDK_INT >= 31) cmds += "cmd appops set $pkg SCHEDULE_EXACT_ALARM allow"
+        if (Build.VERSION.SDK_INT >= 35) cmds += "cmd appops set --user $userId $pkg RECEIVE_SENSITIVE_NOTIFICATIONS allow"
+        if (Build.VERSION.SDK_INT >= 30) {
+            cmds += "cmd appops set $pkg AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore"
+            cmds += "cmd appops set --uid $pkg AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore"
+        }
+        if (Build.VERSION.SDK_INT >= 31) cmds += "cmd app_hibernation set-hibernating $pkg false"
+        cmds += "dumpsys deviceidle whitelist +$pkg"
+        if (Build.VERSION.SDK_INT >= 26) cmds += "cmd notification allow_listener $pkg/.BbNotificationListener"
+        return cmds
+    }
+
+    private fun runGrantShell(ctx: Context, viaRoot: Boolean): Int {
+        var ok = 0
+        for (cmd in grantShellCommands(ctx)) {
+            val done = if (viaRoot) {
+                Root.suCommands().any { su ->
+                    runCatching {
+                        val proc = ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start()
+                        val finished = ProcWait.await(proc, 15_000)
+                        if (!finished) ProcWait.destroyForcibly(proc)
+                        finished && proc.exitValue() == 0
+                    }.getOrDefault(false)
+                }
+            } else {
+                runCatching { Adb.exec(ctx, cmd) }.isSuccess
+            }
+            if (done) ok++
+        }
+        // 无障碍单独走现成通道（保留其他已开启服务、写回重绑）
+        if (!Setup.accessibilityOn(ctx)) {
+            val done = if (viaRoot) {
+                val me = "${ctx.packageName}/.BbAccessibilityService"
+                val others = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                    ?.takeUnless { it == "null" }?.split(':')
+                    ?.filter { it.isNotBlank() && !it.startsWith(ctx.packageName) } ?: emptyList()
+                val withMe = (others + me).joinToString(":")
+                Root.suCommands().any { su ->
+                    runCatching {
+                        val proc = ProcessBuilder(su, "-c",
+                            "settings put secure enabled_accessibility_services '$withMe' && settings put secure accessibility_enabled 1")
+                            .redirectErrorStream(true).start()
+                        val finished = ProcWait.await(proc, 15_000)
+                        if (!finished) ProcWait.destroyForcibly(proc)
+                        finished && proc.exitValue() == 0
+                    }.getOrDefault(false)
+                }
+            } else {
+                runCatching { Adb.enableAccessibility(ctx) }.isSuccess
+            }
+            if (done) ok++
+        }
+        return ok
+    }
+
+    /**
+     * 一键授权链（后台线程同步执行）：ADB -> 无障碍点击 -> root -> 弹窗。
+     * 开关关直接返回 false 不执行。force=false 时本进程只自动跑一轮
+     * （连接重试链用），按钮/开关拨开传 force=true。
+     */
+    fun grantAllAsync(ctx: Context, source: String, force: Boolean = false): Boolean {
+        if (!Watchdogs.enabled(ctx, Watchdogs.ADB_GRANT)) {
+            Diag.log("[权限] 一键授权未执行：看门狗 ADB一键授权关闭（$source）")
+            return false
+        }
+        if (!force && grantAttempted) return false
+        if (!grantRunning.compareAndSet(false, true)) return false
+        grantAttempted = true
+        val appCtx = ctx.applicationContext
+        Thread {
+            try {
+                var missing = grantableMissing(appCtx)
+                Diag.log("[权限] 一键授权开始（$source）：待授权 ${missing.size} 项 ${missing.joinToString(",")}")
+                if (missing.isEmpty()) return@Thread
+                // 1) ADB 直授
+                if (Adb.isAuthorized(appCtx)) {
+                    val ok = runGrantShell(appCtx, viaRoot = false)
+                    ensureUnusedAppDisabled(appCtx, force = true)
+                    ensureSensitiveNotifyGranted(appCtx, force = true)
+                    missing = grantableMissing(appCtx)
+                    Diag.log("[权限] 一键授权 ADB 直授完成（命令成功 $ok 条），剩余 ${missing.size} 项 ${missing.joinToString(",")}")
+                } else {
+                    Diag.log("[权限] 一键授权 ADB 未授权，跳过直授")
+                }
+                if (missing.isEmpty()) return@Thread
+                // 2) 无障碍点击：武装自动点允许/开关，逐项拉起申请页
+                if (BbAccessibilityService.instance != null) {
+                    BbAccessibilityService.armGrantAutoClick()
+                    for (id in missing) {
+                        requestLocal(appCtx, id)
+                        Thread.sleep(4_000)
+                        if (isGranted(appCtx, id) == true) Diag.log("[权限] 一键授权无障碍已授权 $id")
+                    }
+                    BbAccessibilityService.disarmGrantAutoClick()
+                    missing = grantableMissing(appCtx)
+                    Diag.log("[权限] 一键授权无障碍点击完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
+                } else {
+                    Diag.log("[权限] 一键授权无障碍未绑定，跳过点击")
+                }
+                if (missing.isEmpty()) return@Thread
+                // 3) root 直授（只用已授权 su，不弹 root 授权框）
+                if (Root.isGranted(appCtx)) {
+                    val ok = runGrantShell(appCtx, viaRoot = true)
+                    missing = grantableMissing(appCtx)
+                    Diag.log("[权限] 一键授权 root 直授完成（命令成功 $ok 条），剩余 ${missing.size} 项 ${missing.joinToString(",")}")
+                } else {
+                    Diag.log("[权限] 一键授权 root 未授权，跳过直授")
+                }
+                if (missing.isEmpty()) return@Thread
+                // 4) 弹窗手动确认：逐项拉起申请页
+                Diag.log("[权限] 一键授权剩余 ${missing.size} 项转弹窗手动确认：${missing.joinToString(",")}")
+                for (id in missing) {
+                    requestLocal(appCtx, id)
+                    Thread.sleep(3_000)
+                }
+            } catch (e: Exception) {
+                Diag.log("[权限] 一键授权异常：${e.javaClass.simpleName}: ${e.message}")
+            } finally {
+                grantRunning.set(false)
+            }
+        }.start()
+        return true
+    }
+
     /** 申请尚未授予的敏感权限（需在 Activity 中调用）：走 PermHost
      *  统一分流，永久拒绝项跳应用详情恢复，不直调无弹窗申请 */
     fun requestAll(activity: Activity, reqCode: Int = 2001) {

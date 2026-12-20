@@ -515,6 +515,7 @@ const WD_KEYS = [
   ['usbDebug', 'wd_usbdebug', 'wd_usbdebug_hint'],
   ['screenAuto', 'wd_screenauto', 'wd_screenauto_hint'],
   ['silentInstall', 'wd_silentinstall', 'wd_silentinstall_hint'],
+  ['adbGrant', 'wd_adbgrant', 'wd_adbgrant_hint'],
 ];
 function openWatchdogDialog(id) {
   const devices = getDevices();
@@ -525,7 +526,10 @@ function openWatchdogDialog(id) {
   // 初始值：单台取该台；全局全一致取该值，不一致为 null（中间态）
   const initial = {}, current = {};
   for (const [k] of WD_KEYS) {
-    const vals = targets.map(d => !d.watchdogs || d.watchdogs[k] !== false);
+    // adbGrant 默认关：缺键按关显示；其余看门狗缺键按开显示
+    const vals = targets.map(d => k === 'adbGrant'
+      ? !!(d.watchdogs && d.watchdogs[k] === true)
+      : (!d.watchdogs || d.watchdogs[k] !== false));
     initial[k] = vals.every(v => v === vals[0]) ? vals[0] : null;
     current[k] = initial[k];
   }

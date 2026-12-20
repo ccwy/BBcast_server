@@ -99,8 +99,9 @@ class AgentService : Service() {
     private val autoAdbRetry = Runnable { runAutoAdbActions() }
 
     private fun scheduleAutoAdbActions() {
-        if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG)) return
-        if (Perms.unusedAppDisabled(this) &&
+        if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG) &&
+            !Watchdogs.enabled(this, Watchdogs.ADB_GRANT)) return
+        if (!Watchdogs.enabled(this, Watchdogs.ADB_GRANT) && Perms.unusedAppDisabled(this) &&
             (android.os.Build.VERSION.SDK_INT < 35 || Perms.sensitiveNotifyGranted(this)) &&
             !Perms.sensitiveRebindPending()) return
         usbRetryHandler.removeCallbacks(autoAdbRetry)
@@ -109,12 +110,19 @@ class AgentService : Service() {
 
     private fun runAutoAdbActions() {
         if (autoAdbRunning) return
-        if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG)) return
+        if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG) &&
+            !Watchdogs.enabled(this, Watchdogs.ADB_GRANT)) return
         autoAdbRunning = true
         Thread {
             try {
                 val unusedDone = Perms.ensureUnusedAppDisabled(this@AgentService)
                 val sensitiveDone = Perms.ensureSensitiveNotifyGranted(this@AgentService)
+                // ADB 一键授权开着且 ADB 已就绪：本进程自动跑一轮授权链
+                // （grantAllAsync 内部去重，ADB 未就绪时等重试链下一轮）
+                if (Watchdogs.enabled(this@AgentService, Watchdogs.ADB_GRANT) &&
+                    Adb.isAuthorized(this@AgentService)) {
+                    Perms.grantAllAsync(this@AgentService, "连接自动")
+                }
                 if (unusedDone && sensitiveDone) {
                     autoAdbAttempts = 0
                     return@Thread
@@ -127,7 +135,8 @@ class AgentService : Service() {
                         "），等 ADB 就绪后重试")
                 }
                 if (autoAdbAttempts < 20 &&
-                    Watchdogs.enabled(this@AgentService, Watchdogs.USB_DEBUG)) {
+                    (Watchdogs.enabled(this@AgentService, Watchdogs.USB_DEBUG) ||
+                        Watchdogs.enabled(this@AgentService, Watchdogs.ADB_GRANT))) {
                     usbRetryHandler.removeCallbacks(autoAdbRetry)
                     usbRetryHandler.postDelayed(autoAdbRetry, 30_000)
                 } else if (autoAdbAttempts >= 20) {

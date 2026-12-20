@@ -35,7 +35,8 @@ function fmtTime(ms) {
 }
 
 /** 可卸载口径：普通应用可卸载；系统应用仅 root 已授权；自身不可卸载。 */
-function canUninstall(it) { return !it.self && (!it.system || rootAvailable); }
+// 已更新的系统应用可按普通应用卸载（客户端链同口径），无 root 也展示；纯系统应用仅 root 展示
+function canUninstall(it) { return !it.self && (!it.system || it.updatedSystem || rootAvailable); }
 
 function render() {
   const batch = $('#appsBatchUninstall');

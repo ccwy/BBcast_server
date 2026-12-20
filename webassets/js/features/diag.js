@@ -372,7 +372,45 @@ async function requestPermission(p, row) {
   }
 }
 
+
+// 一键授权按钮：看门狗 adbGrant 开才可用，关时禁用并提示先开启；
+// 点击下发 perm_grant_all，客户端走 ADB->无障碍->root->弹窗授权链。
+let grantAllBusy = false;
+async function grantAllPerms() {
+  const info = document.getElementById('liveInfo');
+  const notice = deviceNoticeKey();
+  if (notice) { if (info) info.textContent = t(notice); return; }
+  if (grantAllBusy) return;
+  grantAllBusy = true;
+  const btn = document.getElementById('permGrantAll');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/device/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'perm_grant_all' }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
+    if (info) info.textContent = t('perm_grant_all_sent');
+  } catch (e) {
+    if (info) info.textContent = t('perm_grant_all_fail') + ': ' + friendlyError(e);
+  } finally {
+    grantAllBusy = false;
+    if (tv) renderPerms(tv);
+  }
+}
+function syncGrantAllBtn(m) {
+  const btn = document.getElementById('permGrantAll');
+  if (!btn) return;
+  if (!btn.dataset.bound) { btn.dataset.bound = '1'; btn.addEventListener('click', grantAllPerms); }
+  const on = !!(m && m.watchdogs && m.watchdogs.adbGrant === true);
+  btn.disabled = !on || grantAllBusy || !!deviceNoticeKey();
+  btn.title = on ? t('perm_grant_all_hint') : t('perm_grant_all_off');
+}
+
 function renderPerms(m) {
+  syncGrantAllBtn(m);
   const box = document.getElementById('livePermList');
   if (!box) return;
   const perms = (m && m.perms) || [];

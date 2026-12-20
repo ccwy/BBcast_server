@@ -115,9 +115,12 @@
           <span data-i18n="dev_status">设备状态</span><span class="live-chevron">▾</span>
         </button>
         <div class="live-devlist" id="liveDevStatus"></div>
-        <button type="button" class="live-panel-title live-collapse" data-collapse="livePermList" aria-expanded="true">
-          <span data-i18n="client_perms">客户端权限（状态展示）</span><span class="live-chevron">▾</span>
-        </button>
+        <div class="d-flex align-items-center gap-2">
+          <button type="button" class="live-panel-title live-collapse flex-grow-1" data-collapse="livePermList" aria-expanded="true">
+            <span data-i18n="client_perms">客户端权限（状态展示）</span><span class="live-chevron">▾</span>
+          </button>
+          <button type="button" id="permGrantAll" class="btn btn-sm btn-outline-success" disabled data-i18n="perm_grant_all" data-i18n-title="perm_grant_all_off" title="先在设备管理看门狗开启 ADB 一键授权">一键授权</button>
+        </div>
         <div class="live-permlist" id="livePermList"></div>
       </aside>
     </div>

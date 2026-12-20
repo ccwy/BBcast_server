@@ -444,6 +444,7 @@ class BbAccessibilityService : AccessibilityService() {
             ed.commit()
             Diag.log("无障碍服务已连接")
             if (overlaySettingsArmed()) scheduleOverlaySettingsAttempts()
+            if (grantArmed()) scheduleGrantAttempts()
             // 武装时服务未绑定则当时没排尝试；绑定后补排，否则弹窗出现也无人扫描
             if (screenConsentArmed()) scheduleScreenConsentAttempts()
             if (installArmed()) scheduleInstallAttempts()
@@ -480,6 +481,7 @@ class BbAccessibilityService : AccessibilityService() {
         cancelInstallAttempts()
         cancelUninstallAttempts()
         cancelOverlaySettingsAttempts()
+        cancelGrantAttempts()
         activePromptDismiss?.invoke()
         activePromptDismiss = null
         cursor?.let { try { getSystemService(WindowManager::class.java).removeView(it) } catch (_: Exception) {} }
@@ -515,6 +517,7 @@ class BbAccessibilityService : AccessibilityService() {
                         runCatching { tryAutoConfirmUninstall() }
                     }
                     if (overlaySettingsArmed()) scheduleOverlaySettingsAttempts()
+                    if (grantArmed()) scheduleGrantAttempts()
                 }
                 AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                     // 记下用户（穿透点按）刚点中/聚焦的输入框，填字时优先用它
@@ -2044,6 +2047,86 @@ class BbAccessibilityService : AccessibilityService() {
         return false
     }
 
+
+    // ---------- 一键授权自动点击（看门狗 adbGrant 武装窗内） ----------
+    // 只在 Perms.grantAllAsync 无障碍阶段武装：系统权限弹窗点允许类按钮，
+    // 设置页点未开启的开关。非本应用窗口才点，拒绝类文案永不点。
+
+    private val grantRunnables = ArrayList<Runnable>()
+    private var grantAttemptsPending = 0
+    private var grantInProgress = false
+
+    private fun scheduleGrantAttempts() {
+        if (grantAttemptsPending > 0 || grantInProgress) return
+        for (delayMs in longArrayOf(300, 800, 1500, 2500, 4000)) {
+            lateinit var r: Runnable
+            grantAttemptsPending++
+            r = Runnable {
+                grantRunnables.remove(r)
+                grantAttemptsPending--
+                if (!grantArmed()) return@Runnable
+                runCatching { tryGrantClick() }
+                    .onFailure { Diag.log("[权限] 无障碍一键授权点击异常：${it.javaClass.simpleName}") }
+            }
+            grantRunnables.add(r)
+            mainHandler.postDelayed(r, delayMs)
+        }
+    }
+
+    private fun cancelGrantAttempts() {
+        grantRunnables.forEach { mainHandler.removeCallbacks(it) }
+        grantRunnables.clear()
+        grantAttemptsPending = 0
+        grantInProgress = false
+    }
+
+    private fun tryGrantClick() {
+        if (grantInProgress) return
+        val allowTexts = listOf("允许", "始终允许", "仅在使用该应用时允许", "开启", "打开", "确定",
+            "Allow", "Allow all the time", "Only this time", "Turn on", "Enable", "OK")
+        val denyTexts = listOf("拒绝", "不允许", "取消", "Deny", "Don't allow", "Cancel")
+        for (r in candidateRoots()) {
+            val pkg = r.node.packageName?.toString() ?: continue
+            if (pkg == packageName) continue
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(r.node)
+            var visited = 0
+            var switchNode: AccessibilityNodeInfo? = null
+            while (queue.isNotEmpty() && visited < 2000) {
+                visited++
+                val n = queue.removeFirst()
+                val text = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                if (text.isNotEmpty() && n.isVisibleToUser &&
+                    denyTexts.none { text.equals(it, ignoreCase = true) } &&
+                    allowTexts.any { text.equals(it, ignoreCase = true) }) {
+                    val target = clickableAncestor(n) ?: n
+                    grantInProgress = true
+                    clickNodeAsync(target) { ok ->
+                        grantInProgress = false
+                        if (ok) Diag.log("[权限] 无障碍一键授权已点击「$text」")
+                        if (grantArmed()) scheduleGrantAttempts()
+                    }
+                    return
+                }
+                if (switchNode == null && n.isCheckable && !n.isChecked && n.isVisibleToUser &&
+                    (pkg.contains("settings") || pkg.contains("permissioncontroller"))) {
+                    switchNode = n
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+            val sw = switchNode
+            if (sw != null) {
+                grantInProgress = true
+                clickNodeAsync(sw) { ok ->
+                    grantInProgress = false
+                    if (ok) Diag.log("[权限] 无障碍一键授权已打开设置开关")
+                    if (grantArmed()) scheduleGrantAttempts()
+                }
+                return
+            }
+        }
+    }
+
     // ---------- 悬浮窗授权列表自动进入本应用页 ----------
     // Android 11+ 公开 intent 忽略 package URI 强制进列表；武装后在列表里点本应用行，
     // 直达开关页（截图页）。只导航不点开关，授予与否仍由用户决定。
@@ -2280,6 +2363,23 @@ class BbAccessibilityService : AccessibilityService() {
 
         private fun screenConsentArmed(): Boolean =
             screenConsentArmedUntil > android.os.SystemClock.elapsedRealtime()
+
+
+        /** 一键授权自动点击武装截止（elapsedRealtime）；0=未武装 */
+        @Volatile private var grantArmedUntil = 0L
+
+        fun armGrantAutoClick() {
+            grantArmedUntil = android.os.SystemClock.elapsedRealtime() + 120_000
+            instance?.scheduleGrantAttempts()
+        }
+
+        fun disarmGrantAutoClick() {
+            grantArmedUntil = 0L
+            instance?.cancelGrantAttempts()
+        }
+
+        private fun grantArmed(): Boolean =
+            grantArmedUntil > android.os.SystemClock.elapsedRealtime()
 
         /** 悬浮窗列表自动进入武装截止（elapsedRealtime）；0=未武装 */
         @Volatile private var overlayArmedUntil = 0L

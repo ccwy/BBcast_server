@@ -2445,6 +2445,7 @@ var deviceOpWhitelist = map[string]bool{
 	"capture_join":         true,
 	"capture_leave":        true,
 	"perm_request":         true,
+	"perm_grant_all":       true,
 	"screen_shot_start":    true,
 	"screen_shot_stop":     true,
 	"screen_start":         true,

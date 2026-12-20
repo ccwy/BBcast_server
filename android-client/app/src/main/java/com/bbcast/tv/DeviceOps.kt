@@ -914,6 +914,7 @@ object DeviceOps {
                     .put("label", pm.getApplicationLabel(app).toString())
                     .put("version", version)
                     .put("system", (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0)
+                    .put("updatedSystem", (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0)
                     .put("launchable", pm.getLaunchIntentForPackage(app.packageName) != null)
                     // 进程存在（前台/后台/虚拟屏）即显示“关闭”，由 am force-stop 真正结束
                     .put("running", running.contains(app.packageName))

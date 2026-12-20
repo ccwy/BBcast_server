@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 
 /**
- * 客户端看门狗开关：8 个看门狗逐个可开关，默认全部开启，本地持久化（重启保持），
+ * 客户端看门狗开关：逐个可开关，默认开启（ADB 一键授权默认关闭），本地持久化（重启保持），
  * 入网/state 上报服务端落库，网页修改经 cfg 下发即时生效（数据库为真值）。
  * 服务端下载停滞看门狗不在内：它在服务端进程、与设备无关，不随设备下发。
  */
@@ -17,8 +17,12 @@ object Watchdogs {
     const val USB_DEBUG = "usbDebug"        // USB 调试自恢复：被关写回 ADB_ENABLED，未授权周期补授权
     const val SCREEN_AUTO = "screenAuto"    // 屏幕采集自动化：开机/覆盖升级/服务端自动拉起授权，ADB/无障碍/root 自动确认并回桌面
     const val SILENT_INSTALL = "silentInstall" // ADB/无障碍静默安装：ADB 静默装包，无障碍自动点安装确认
+    const val ADB_GRANT = "adbGrant"        // ADB 一键授权：默认关；开时 ADB 直授全部可授权限，无效逐级无障碍/root/弹窗
 
-    val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY, USB_DEBUG, SCREEN_AUTO, SILENT_INSTALL)
+    val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY, USB_DEBUG, SCREEN_AUTO, SILENT_INSTALL, ADB_GRANT)
+
+    /** 各键默认值：只有 ADB 一键授权默认关（涉及批量授权，须管理员显式开启），其余默认开。 */
+    fun defaultOf(key: String): Boolean = key != ADB_GRANT
 
     /** 诊断日志中文名（英文键分不清哪个是哪个）；未知键原样。 */
     private fun nameOf(key: String): String = when (key) {
@@ -30,13 +34,14 @@ object Watchdogs {
         USB_DEBUG -> "USB调试"
         SCREEN_AUTO -> "屏幕采集自动化"
         SILENT_INSTALL -> "ADB/无障碍静默安装"
+        ADB_GRANT -> "ADB一键授权"
         else -> key
     }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
 
     fun enabled(ctx: Context, key: String): Boolean =
-        prefs(ctx).getBoolean("wd_$key", true)
+        prefs(ctx).getBoolean("wd_$key", defaultOf(key))
 
     /** 当前全部开关（入网/state 上报用）。 */
     fun all(ctx: Context): JSONObject {
@@ -55,8 +60,8 @@ object Watchdogs {
         val ed = p.edit()
         for (k in KEYS) {
             if (!data.has(k)) continue
-            val want = data.optBoolean(k, true)
-            if (p.getBoolean("wd_$k", true) != want) {
+            val want = data.optBoolean(k, defaultOf(k))
+            if (p.getBoolean("wd_$k", defaultOf(k)) != want) {
                 ed.putBoolean("wd_$k", want)
                 changed.add("${nameOf(k)}=${if (want) "开" else "关"}")
             }
@@ -86,6 +91,8 @@ object Watchdogs {
             BbAccessibilityService.disarmUninstallAutoClick()
         }
         Diag.log("[设置] 看门狗开关已更新：${changed.joinToString("、")}")
+        // ADB 一键授权刚拨开：立即跑一轮授权链，不等下次连接/手动点按钮
+        if (changed.contains("${nameOf(ADB_GRANT)}=开")) Perms.grantAllAsync(ctx, "看门狗开启")
         return true
     }
 }
