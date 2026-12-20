@@ -1131,17 +1131,23 @@ object Perms {
                         requestLocal(appCtx, id)
                         val flowEnded = waitGrantItem(appCtx, id, "无障碍点击",
                             if (id == "adb" || id == "battery_opt") 45_000 else 30_000)
-                        // 同项续步：通知读取/无障碍受限解锁后进开关页；
-                        // 运行时权限被拒成永久拒绝后再次申请会跳应用
-                        // 详情，无障碍走权限>对应项>允许恢复。只续本项
-                        // 一步，整链仍只走一轮不循环。
-                        if (flowEnded && id in listOf("notify_read", "accessibility",
+                        // 同项续步：通知读取先点说明弹窗左下角打开
+                        // 通知读取直达开关页点开关->允许；开关置灰
+                        // （受限设置）时续步进应用详情解锁，再续步
+                        // 直达开关页，共三步。无障碍受限解锁后进开
+                        // 关页；运行时权限被拒成永久拒绝后再次申请
+                        // 会跳应用详情，无障碍走权限>对应项>允许恢
+                        // 复。只续本项，整链仍只走一轮不循环。
+                        val extraSteps = if (id == "notify_read") 2 else 1
+                        var step = 0
+                        while (flowEnded && step < extraSteps && id in listOf("notify_read", "accessibility",
                                 "camera", "microphone", "sms", "call_log", "call",
                                 "contacts", "location", "post_notifications", "photos") &&
                             isGranted(appCtx, id) != true) {
-                            Diag.log("[权限] 一键授权无障碍点击 $id 同项续步（开关页/永久拒绝恢复）")
+                            step++
+                            Diag.log("[权限] 一键授权无障碍点击 $id 同项续步第 $step 步（开关页/受限解锁/永久拒绝恢复）")
                             requestLocal(appCtx, id)
-                            waitGrantItem(appCtx, id, "无障碍点击", 30_000)
+                            if (!waitGrantItem(appCtx, id, "无障碍点击", 30_000)) break
                         }
                         if (isGranted(appCtx, id) == true &&
                             BbAccessibilityService.activePackage()?.contains("settings") == true) {
