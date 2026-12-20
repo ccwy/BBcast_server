@@ -505,6 +505,7 @@ object Perms {
         "screenshot" -> screenshotGranted(ctx)
         "accessibility" -> Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility
         "unused_app" -> unusedAppDisabled(ctx)
+        "adb" -> Adb.isAuthorized(ctx)
         else -> null
     }
 
@@ -751,7 +752,7 @@ object Perms {
         "camera", "microphone", "sms", "call_log", "call", "contacts", "location",
         "background_location", "post_notifications", "notify_read", "sensitive_notify",
         "write_settings", "photos", "storage", "install", "full_screen_intent",
-        "overlay", "accessibility", "unused_app", "screen",
+        "overlay", "accessibility", "unused_app", "screen", "adb",
     )
     private val grantRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var grantAttempted = false
@@ -890,8 +891,9 @@ object Perms {
      * 此前固定睡眠 3/4 秒就发下一项：用户还停在所有文件访问
      * 设置页时后续项已在后台发完被拦截，回来无后续、看似卡住。
      */
+    /** 返回 true=已授权或本项流程已结束返回；false=超时/拉起未生效 */
     private fun waitGrantItem(ctx: Context, id: String, channel: String, timeoutMs: Long,
-                              startGraceMs: Long = 4_000) {
+                              startGraceMs: Long = 4_000): Boolean {
         val seq0 = PermHost.flowEndSeq()
         val start = android.os.SystemClock.elapsedRealtime()
         var sawFlow = false
@@ -900,7 +902,7 @@ object Perms {
             val elapsed = android.os.SystemClock.elapsedRealtime() - start
             if (id != "screen" && isGranted(ctx, id) == true) {
                 Diag.log("[权限] 一键授权$channel $id 已授权，继续下一项")
-                return
+                return true
             }
             if (PermHost.anyFlowPaused()) sawPaused = true
             // 已跳设置页后用户从其他普通页回到本应用（流程登记页
@@ -915,16 +917,16 @@ object Perms {
             } else if (sawFlow || PermHost.flowEndSeq() != seq0) {
                 Diag.log("[权限] 一键授权$channel $id 处理完已返回（已授权=" +
                     (isGranted(ctx, id) == true) + "），继续下一项")
-                return
+                return true
             } else if (elapsed > startGraceMs) {
                 Diag.log("[权限] 一键授权$channel $id 拉起未生效（无流程登记，后台拉起可能被拦截），跳下一项")
-                return
+                return false
             }
             if (elapsed >= timeoutMs) {
                 Diag.log("[权限] 一键授权$channel $id 等待超时 ${timeoutMs / 1000} 秒" +
                     "（已授权=" + (isGranted(ctx, id) == true) + "），跳下一项")
                 PermHost.forceEndAllFlows()
-                return
+                return false
             }
             Thread.sleep(250)
         }
@@ -1090,28 +1092,49 @@ object Perms {
                 if (missing.isEmpty()) { if (hadMissing) retreatAfterGrantAll(appCtx); return@Thread }
                 // 3) 无障碍点击：武装自动点允许/开关，逐项拉起申请页，
                 // 等本项流程结束（自动点完返回）再发下一项，超时跳过
+                var foregroundAttempted = false
                 if (BbAccessibilityService.instance != null) {
-                    for (pass in 1..2) {
-                        for (id in missing) {
-                            if (id == "screen") continue
-                            waitBindingLag(appCtx, id)
-                            if (isGranted(appCtx, id) == true) continue
-                            BbAccessibilityService.armGrantAutoClick(id)
-                            Diag.log("[权限] 一键授权无障碍点击处理 $id（第${pass}轮）")
+                    foregroundAttempted = true
+                    // 前台点击只走一轮：逐项处理一次，不整链循环重试；
+                    // ADB 先行，开通后本轮内直接 ADB 静默直授剩余项。
+                    // 通知读取/无障碍受限解锁是同项两步（应用详情解锁
+                    // 后再进开关页），在本项内续步，不算第二轮。
+                    val round = missing.filter { it != "screen" }
+                        .sortedBy { if (it == "adb") 0 else 1 }
+                    Diag.log("[权限] 一键授权前台点击一轮：${round.joinToString(",")}")
+                    for (id in round) {
+                        waitBindingLag(appCtx, id)
+                        if (isGranted(appCtx, id) == true) continue
+                        BbAccessibilityService.armGrantAutoClick(id)
+                        Diag.log("[权限] 一键授权无障碍点击处理 $id")
+                        requestLocal(appCtx, id)
+                        val flowEnded = waitGrantItem(appCtx, id, "无障碍点击",
+                            if (id == "adb") 95_000 else 30_000)
+                        // 同项续步：通知读取/无障碍受限解锁后进开关页；
+                        // 运行时权限被拒成永久拒绝后再次申请会跳应用
+                        // 详情，无障碍走权限>对应项>允许恢复。只续本项
+                        // 一步，整链仍只走一轮不循环。
+                        if (flowEnded && id in listOf("notify_read", "accessibility",
+                                "camera", "microphone", "sms", "call_log", "call",
+                                "contacts", "location", "post_notifications", "photos") &&
+                            isGranted(appCtx, id) != true) {
+                            Diag.log("[权限] 一键授权无障碍点击 $id 同项续步（开关页/永久拒绝恢复）")
                             requestLocal(appCtx, id)
                             waitGrantItem(appCtx, id, "无障碍点击", 30_000)
-                            if (isGranted(appCtx, id) == true &&
-                                BbAccessibilityService.activePackage()?.contains("settings") == true) {
-                                BbAccessibilityService.grantBack()
-                                Thread.sleep(600)
-                            }
                         }
-                        missing = grantableMissing(appCtx)
-                        if (missing.all { it == "screen" }) break
+                        if (isGranted(appCtx, id) == true &&
+                            BbAccessibilityService.activePackage()?.contains("settings") == true) {
+                            BbAccessibilityService.grantBack()
+                            Thread.sleep(600)
+                        }
+                        if (id == "adb" && Adb.isAuthorized(appCtx)) {
+                            val ok = runGrantShell(appCtx, viaRoot = false)
+                            Diag.log("[权限] 一键授权 ADB 开通后静默直授剩余项（命令成功 $ok 条）")
+                        }
                     }
                     BbAccessibilityService.disarmGrantAutoClick()
                     missing = grantableMissing(appCtx)
-                    Diag.log("[权限] 一键授权无障碍点击完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
+                    Diag.log("[权限] 一键授权无障碍点击一轮完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
                 } else {
                     Diag.log("[权限] 一键授权无障碍未绑定，跳过点击")
                 }
@@ -1119,8 +1142,10 @@ object Perms {
                 // 4) 弹窗手动确认：逐项拉起申请页，等用户操作完返回
                 // 本应用再发下一项（设置页开开关不返回不抢发后续项），
                 // 单项超时跳下一项不无限等
-                Diag.log("[权限] 一键授权剩余 ${missing.size} 项转弹窗手动确认：${missing.joinToString(",")}")
-                for (id in missing) {
+                if (foregroundAttempted) {
+                    Diag.log("[权限] 一键授权前台点击已走一轮，剩余 ${missing.size} 项不循环重试：${missing.joinToString(",")}")
+                } else Diag.log("[权限] 一键授权剩余 ${missing.size} 项转弹窗手动确认：${missing.joinToString(",")}")
+                for (id in if (foregroundAttempted) emptyList() else missing) {
                     if (id == "screen") continue
                     waitBindingLag(appCtx, id)
                     if (isGranted(appCtx, id) == true) {
@@ -1129,7 +1154,7 @@ object Perms {
                     }
                     Diag.log("[权限] 一键授权弹窗手动处理 $id")
                     requestLocal(appCtx, id)
-                    waitGrantItem(appCtx, id, "弹窗手动", 60_000)
+                    waitGrantItem(appCtx, id, "弹窗手动", if (id == "adb") 95_000 else 60_000)
                 }
                 missing = grantableMissing(appCtx)
                 Diag.log("[权限] 一键授权弹窗手动完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")

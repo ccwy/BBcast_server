@@ -1246,7 +1246,8 @@ class BbAccessibilityService : AccessibilityService() {
                     val vid = runCatching { n.viewIdResourceName }.getOrNull()
                         ?.substringAfterLast('/') ?: "-"
                     val label = texts.joinToString("/").take(28)
-                    nodeSummary.add("$cls|$vid|${if (n.isClickable) "可点" else "-"}|$label")
+                    val nb = Rect(); n.getBoundsInScreen(nb)
+                    nodeSummary.add("$cls|$vid|${if (n.isClickable) "可点" else "-"}|$label|bounds=$nb")
                 }
                 if (n.isClickable && !n.isCheckable) clickableCandidates.add(n)
                 for (text in texts) {
@@ -1353,17 +1354,51 @@ class BbAccessibilityService : AccessibilityService() {
             val clickStart = {
                 if (startNode != null) {
                     clickNodeAsync(startNode) { ok ->
-                        screenConsentInProgress = false
                         if (ok) {
-                            screenConsentConfirmed = true
-                            screenConsentConfirmedFlag = true
-                            disarmScreenConsentAutoClick()
-                            cancelScreenConsentAttempts()
-                            Diag.log("[权限] 无障碍自动确认屏幕采集：已点击开始")
-                        } else if (!screenConsentFailLogged) {
+                            // 节点点击返回成功不等于点中：1 秒后复查
+                            // 弹窗，还在则按开始节点 bounds 几何中心
+                            // 手势补点，再复查消失才记确认
+                            mainHandler.postDelayed({
+                                if (!screenConsentDialogPresent(appLabel)) {
+                                    screenConsentInProgress = false
+                                    screenConsentConfirmed = true
+                                    screenConsentConfirmedFlag = true
+                                    disarmScreenConsentAutoClick()
+                                    cancelScreenConsentAttempts()
+                                    Diag.log("[权限] 无障碍自动确认屏幕采集：已点击开始，弹窗已关闭")
+                                } else if (startBounds.width() > 0 && startBounds.height() > 0) {
+                                    Diag.log("[权限] 无障碍自动确认屏幕采集：节点点击后弹窗仍在，" +
+                                        "改几何中心手势点击 (${startBounds.centerX()},${startBounds.centerY()}) bounds=$startBounds")
+                                    clickPointAsync(startBounds.centerX(), startBounds.centerY()) { g ->
+                                        mainHandler.postDelayed({
+                                            screenConsentInProgress = false
+                                            if (g && !screenConsentDialogPresent(appLabel)) {
+                                                screenConsentConfirmed = true
+                                                screenConsentConfirmedFlag = true
+                                                disarmScreenConsentAutoClick()
+                                                cancelScreenConsentAttempts()
+                                                Diag.log("[权限] 无障碍自动确认屏幕采集：已手势点击开始，弹窗已关闭")
+                                            } else if (!screenConsentFailLogged) {
+                                                screenConsentFailLogged = true
+                                                Diag.log("[权限] 无障碍自动确认屏幕采集：手势点击后弹窗仍在，继续重试/需手动确认")
+                                            }
+                                        }, 1000)
+                                    }
+                                } else {
+                                    screenConsentInProgress = false
+                                    if (!screenConsentFailLogged) {
+                                        screenConsentFailLogged = true
+                                        Diag.log("[权限] 无障碍自动确认屏幕采集：点击开始后弹窗仍在且 bounds 无效，继续重试/需手动确认")
+                                    }
+                                }
+                            }, 1000)
+                        } else {
+                            screenConsentInProgress = false
+                            if (!screenConsentFailLogged) {
                             // 不解除武装：剩余尝试继续重试；只记一次失败防刷屏
-                            screenConsentFailLogged = true
-                            Diag.log("[权限] 无障碍自动确认屏幕采集：点击开始失败，继续重试/需手动确认")
+                                screenConsentFailLogged = true
+                                Diag.log("[权限] 无障碍自动确认屏幕采集：点击开始失败，继续重试/需手动确认")
+                            }
                         }
                     }
                 } else {
@@ -2061,10 +2096,13 @@ class BbAccessibilityService : AccessibilityService() {
     private var grantAttemptsPending = 0
     private var grantInProgress = false
     private var grantSwitchMissLoggedAt = 0L
+    private var grantMissLoggedAt = 0L
+    private var grantMissSig = ""
+    private var grantScrolls = 0
 
     private fun scheduleGrantAttempts() {
         if (grantAttemptsPending > 0 || grantInProgress) return
-        for (delayMs in longArrayOf(200, 500, 1000, 1800, 3000, 5000, 8000, 12000)) {
+        for (delayMs in longArrayOf(200, 500, 1000, 1800, 3000, 5000, 8000, 12000, 17000, 23000, 28000)) {
             lateinit var r: Runnable
             grantAttemptsPending++
             r = Runnable {
@@ -2109,15 +2147,26 @@ class BbAccessibilityService : AccessibilityService() {
             return out
         }
         fun rowTexts(n: AccessibilityNodeInfo): List<String> {
+            // 只认小行子树：祖先扩到整列表时所有单选/开关都含目标
+            // 关键词（如始终允许），首个候选会点错档位
             var cur: AccessibilityNodeInfo? = n; var depth = 0
             while (cur != null && depth < 6) {
                 val t = subtreeTexts(cur)
-                if (t.size > 1) return t
+                if (t.size in 2..6) return t
+                if (t.size > 6) break
                 cur = cur.parent; depth++
             }
             return texts(n)
         }
+        fun eqText(t: String, label: String): Boolean =
+            compactText(t).equals(compactText(label), ignoreCase = true)
         fun click(target: AccessibilityNodeInfo, label: String, pkg: String, kind: String): Boolean {
+            // 拒绝按钮永不点：点错拒绝会变永久拒绝，入口处硬拦
+            if (listOf("不允许", "不允許", "拒绝", "拒絕", "取消", "Don't allow", "Don’t allow", "Deny", "Cancel")
+                    .any { compactText(label).contains(compactText(it), true) }) {
+                Diag.log("[权限] 无障碍一键授权拒绝点击「$label」（拒绝类文案永不点）")
+                return false
+            }
             val sig = "$targetId|$pkg|$kind|$label"
             val now = android.os.SystemClock.elapsedRealtime()
             if (now - (grantLastClick[sig] ?: 0L) < 2500) return false
@@ -2134,6 +2183,7 @@ class BbAccessibilityService : AccessibilityService() {
                 grantInProgress = false
                 Diag.log("[权限] 无障碍一键授权" + (if (ok) "已点击" else "点击失败") +
                     " $targetId/$kind「$label」（包=$pkg，$nodeInfo，复核=$verify）")
+                if (ok) grantScrolls = 0
                 if (ok && grantRestrictedPending && (label == "允许" || label == "Allow")) {
                     grantRestrictedPending = false
                     mainHandler.postDelayed({
@@ -2172,10 +2222,15 @@ class BbAccessibilityService : AccessibilityService() {
             }, 800)
             return true
         }
+        // 文案节点本身不可点且无可点祖先时也返回它：click() 节点
+        // 点击无效会改 bounds 几何中心手势，不因不可点丢位置
         fun clickable(n: AccessibilityNodeInfo): AccessibilityNodeInfo? =
-            clickableAncestor(n) ?: n.takeIf { it.isClickable || it.isCheckable }
+            clickableAncestor(n) ?: n
         val deny = listOf("拒绝", "不允许", "取消", "拒絕", "不允許", "Deny", "Don't allow", "Don’t allow", "Cancel")
-        val allow = listOf("允许访问所有照片", "允许访问所有相片", "Allow access to all photos",
+        // 安卓14相册弹窗档位是「全部允许」（非允许访问所有照片），
+        // 须排最前；短信/麦克风「允许」、定位「仅在使用该应用时允许」
+        val allow = listOf("全部允许", "全部允許", "Allow all",
+            "允许访问所有照片", "允许访问所有相片", "Allow access to all photos",
             "始终允许", "Allow all the time", "仅在使用该应用时允许", "仅在使用中允许",
             "使用应用时允许", "While using the app", "Allow only while using the app",
             "允许", "允許", "Allow", "开启", "開啟", "Turn on", "Enable", "确定", "確定", "OK")
@@ -2189,17 +2244,44 @@ class BbAccessibilityService : AccessibilityService() {
             "accessibility" -> listOf("使用 $appLabel", "Use $appLabel", appLabel)
             "unused_app" -> listOf("暂停闲置应用活动", "移除权限并释放空间", "Pause app activity if unused", "Remove permissions and free up space")
             "background_location" -> listOf("始终允许", "Allow all the time")
-            "photos" -> listOf("允许访问所有照片", "允许", "Allow access to all photos", "Allow")
+            "photos" -> listOf("全部允许", "允许访问所有照片", "允许", "Allow all", "Allow access to all photos", "Allow")
+            // 永久拒绝恢复：应用详情>权限>对应项详情页允许单选
+            "camera", "microphone", "sms", "call_log", "call", "contacts",
+            "location", "post_notifications" -> listOf("全部允许", "始终允许",
+                "仅在使用该应用时允许", "仅在使用中允许", "允许", "允許",
+                "Allow all", "Allow all the time", "While using the app", "Allow",
+                "允许通知", "显示通知", "Allow notifications", "Show notifications")
             else -> emptyList()
         }
         val navTexts = when (targetId) {
-            "background_location" -> listOf("始终允许", "位置", "权限", "Allow all the time", "Location", "Permissions")
-            "photos" -> listOf("允许访问所有照片", "照片和视频", "权限", "Allow access to all photos", "Photos and videos", "Permissions")
+            "background_location" -> listOf("始终允许", "位置信息", "位置权限", "位置", "权限", "Allow all the time", "Location info", "Location", "Permissions")
+            "photos" -> listOf("全部允许", "允许访问所有照片", "照片和视频", "权限", "Allow all", "Allow access to all photos", "Photos and videos", "Permissions")
             "notify_read", "accessibility" -> listOf("允许受限设置", "Allow restricted settings")
+            // 永久拒绝恢复导航：应用详情点权限，权限列表点对应项
+            "camera" -> listOf("相机", "权限", "Camera", "Permissions")
+            "microphone" -> listOf("麦克风", "权限", "Microphone", "Permissions")
+            "sms" -> listOf("短信", "权限", "SMS", "Permissions")
+            "call_log" -> listOf("通话记录", "权限", "Call logs", "Permissions")
+            "call" -> listOf("电话", "权限", "Phone", "Permissions")
+            "contacts" -> listOf("通讯录", "权限", "Contacts", "Permissions")
+            "location" -> listOf("位置信息", "位置权限", "位置", "权限", "Location info", "Location", "Permissions")
+            "post_notifications" -> listOf("通知", "权限", "Notifications", "Permissions")
             else -> emptyList()
         }
-        for (r in candidateRoots().filter { it.active }) {
+        // 活动窗优先；权限弹窗 active 标记可能为 false（屏幕采集
+        // 弹窗实测同型），无活动系统窗时也扫非活动系统窗
+        val roots = candidateRoots().sortedByDescending { it.active }
+            .distinctBy { "${it.node.packageName}/${it.node.windowId}" }
+        var sawActiveSystem = false
+        var scrollableNode: AccessibilityNodeInfo? = null
+        val missCandidates = ArrayList<String>()
+        for (r in roots) {
             val pkg = r.node.packageName?.toString() ?: continue
+            val systemPkg = pkg == packageName || pkg.contains("settings") ||
+                pkg.contains("permissioncontroller")
+            if (!systemPkg) continue
+            if (r.active) sawActiveSystem = true
+            else if (sawActiveSystem) continue
             val nodes = ArrayList<AccessibilityNodeInfo>(); val q = ArrayDeque<AccessibilityNodeInfo>()
             q.add(r.node)
             while (q.isNotEmpty() && nodes.size < 3000) {
@@ -2207,6 +2289,23 @@ class BbAccessibilityService : AccessibilityService() {
                 for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
             }
             val windowTexts = nodes.flatMap { texts(it) }
+            if (scrollableNode == null) scrollableNode =
+                nodes.firstOrNull { it.isScrollable && it.isVisibleToUser }
+            // 未命中候选位置：可见文案/可点/可勾节点带 bounds 中心
+            if (missCandidates.size < 24) {
+                for (n in nodes) {
+                    if (missCandidates.size >= 24 || !n.isVisibleToUser) continue
+                    val t = texts(n)
+                    if (t.isEmpty() && !n.isCheckable) continue
+                    val rect = Rect(); n.getBoundsInScreen(rect)
+                    if (rect.width() <= 0 || rect.height() <= 0) continue
+                    missCandidates.add("${t.joinToString("/").take(24)}@" +
+                        "${n.className?.toString()?.substringAfterLast('.')}" +
+                        " bounds=$rect center=(${rect.centerX()},${rect.centerY()})" +
+                        (if (n.isClickable) " 可点" else "") +
+                        (if (n.isCheckable) " 可勾 checked=${n.isChecked}" else ""))
+                }
+            }
             val windowHasLabel = appLabel.isNotEmpty() && windowTexts.any { it.contains(appLabel, true) }
             // 自家说明弹窗：此前 pkg==packageName 整窗跳过，后台定位/
             // 通知读取永远卡在说明框。按目标点穿：受限项首轮进应用
@@ -2214,14 +2313,14 @@ class BbAccessibilityService : AccessibilityService() {
             if (pkg == packageName) {
                 val stage = grantExplainStage[targetId] ?: 0
                 val buttons = when (targetId) {
-                    "background_location" -> listOf("打开应用详情")
+                    "background_location" -> listOf("打开应用详情", "打开应用详情页", "去设置", "打开设置")
                     "notify_read" -> if (stage == 0) listOf("打开应用详情") else listOf("打开通知读取")
                     "accessibility" -> if (stage == 0) listOf("打开应用详情") else listOf("打开无障碍")
                     "sensitive_notify" -> listOf("打开通知设置")
                     else -> listOf("打开应用详情", "打开通知读取", "打开无障碍", "打开通知设置")
                 }
                 for (label in buttons) {
-                    val n = nodes.firstOrNull { it.isVisibleToUser && it.isEnabled && texts(it).any { t -> t == label } }
+                    val n = nodes.firstOrNull { it.isVisibleToUser && it.isEnabled && texts(it).any { t -> eqText(t, label) } }
                         ?: continue
                     val t = clickable(n) ?: continue
                     grantExplainStage[targetId] = stage + 1
@@ -2237,9 +2336,14 @@ class BbAccessibilityService : AccessibilityService() {
                 val wantChecked = targetId == "unused_app"
                 val candidates = nodes.filter { n ->
                     n.isCheckable && n.isVisibleToUser && n.isEnabled && n.isChecked == wantChecked &&
+                        // 不允许单选含允许子串：拒绝档位永不作候选
+                        texts(n).none { t -> deny.any { d ->
+                            compactText(t).contains(compactText(d), true) } } &&
                         rowTexts(n).any { t -> switchKeywords.any { k -> t.contains(k, true) } }
                 }
-                val sw = candidates.firstOrNull()
+                val sw = candidates.sortedByDescending { n ->
+                    texts(n).any { t -> switchKeywords.any { k -> t.contains(k, true) } }
+                }.firstOrNull()
                 if (sw != null) {
                     val label = rowTexts(sw).firstOrNull { t -> switchKeywords.any { t.contains(it, true) } }
                         ?: switchKeywords.first()
@@ -2250,7 +2354,12 @@ class BbAccessibilityService : AccessibilityService() {
             for (label in allow) {
                 val n = nodes.firstOrNull { node ->
                     node.isVisibleToUser && node.isEnabled && texts(node).any { t ->
-                        t.equals(label, true) && deny.none { t.equals(it, true) }
+                        // 拒绝文案含允许子串（不允许）：先排除再匹配；
+                        // 权限弹窗内允许包含匹配（全部允许/允许访问…），
+                        // 设置页只认等值防点错含允许的行
+                        deny.none { d -> compactText(t).contains(compactText(d), true) } &&
+                            (eqText(t, label) || (pkg.contains("permissioncontroller") &&
+                                compactText(t).contains(compactText(label), true)))
                     }
                 } ?: continue
                 val t = clickable(n) ?: continue
@@ -2260,7 +2369,7 @@ class BbAccessibilityService : AccessibilityService() {
             // 应用详情菜单允许受限设置
             for (label in navTexts) {
                 val n = nodes.firstOrNull { node ->
-                    node.isVisibleToUser && node.isEnabled && texts(node).any { it.equals(label, true) }
+                    node.isVisibleToUser && node.isEnabled && texts(node).any { eqText(it, label) }
                 } ?: continue
                 val t = clickable(n) ?: continue
                 if (label.contains("受限") || label.contains("restricted", true)) grantRestrictedPending = true
@@ -2303,6 +2412,40 @@ class BbAccessibilityService : AccessibilityService() {
                 Diag.log("[权限] 无障碍一键授权未点开关 $targetId：候选 ${switches.size} 个" +
                     "（包=$pkg，窗含应用名=$windowHasLabel，节点=$sample）")
             }
+        }
+        // 目标行在折叠下方（应用详情权限行/权限列表对应项常见）：
+        // 先滚动查找，滚动动作无效改可滚区域 bounds 几何上滑
+        val sc = scrollableNode
+        if (sc != null && grantScrolls < 6) {
+            grantScrolls++
+            var ok = runCatching {
+                sc.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            }.getOrDefault(false)
+            if (!ok && Build.VERSION.SDK_INT >= 24) {
+                val rect = Rect(); sc.getBoundsInScreen(rect)
+                if (rect.width() > 0 && rect.height() > 0) {
+                    val path = Path().apply {
+                        moveTo(rect.centerX().toFloat(), rect.top + rect.height() * 0.75f)
+                        lineTo(rect.centerX().toFloat(), rect.top + rect.height() * 0.25f)
+                    }
+                    ok = dispatchGesture(GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(path, 0, 300)).build(),
+                        null, null)
+                }
+            }
+            Diag.log("[权限] 无障碍一键授权 $targetId 目标未可见，向下滚动第 $grantScrolls 次（ok=$ok）")
+            if (grantArmed()) scheduleGrantAttempts()
+            return
+        }
+        // 本次扫描没点中任何目标：输出窗口节点候选位置（同签名
+        // 4 秒节流），下次按文案/bounds 对位，不再只有找不到
+        val sig = "$targetId|${missCandidates.hashCode()}"
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (sig != grantMissSig || nowMs - grantMissLoggedAt > 4000) {
+            grantMissSig = sig; grantMissLoggedAt = nowMs
+            Diag.log("[权限] 无障碍一键授权未定位 $targetId：候选位置=" +
+                if (missCandidates.isEmpty()) "无系统窗节点（窗=${roots.map { "${it.node.packageName} active=${it.active}" }}）"
+                else missCandidates.joinToString("; "))
         }
     }
 
@@ -2458,14 +2601,22 @@ class BbAccessibilityService : AccessibilityService() {
             var cur: AccessibilityNodeInfo? = n; var depth = 0
             while (cur != null && depth < 6) {
                 val t = subtreeTexts(cur)
-                if (t.size > 1) return t
+                if (t.size in 2..6) return t
+                if (t.size > 6) break
                 cur = cur.parent; depth++
             }
             return texts(n)
         }
-        for (r in candidateRoots().filter { it.active }) {
+        // 活动窗优先，无活动设置窗时扫非活动设置窗（active 标记
+        // 可能为 false，同权限弹窗实测）
+        val usbRoots = candidateRoots().sortedByDescending { it.active }
+            .distinctBy { "${it.node.packageName}/${it.node.windowId}" }
+        var sawActiveSettings = false
+        for (r in usbRoots) {
             val pkg = r.node.packageName?.toString() ?: continue
             if (pkg == packageName || !pkg.contains("settings")) continue
+            if (r.active) sawActiveSettings = true
+            else if (sawActiveSettings) continue
             val nodes = ArrayList<AccessibilityNodeInfo>(); val q = ArrayDeque<AccessibilityNodeInfo>()
             q.add(r.node)
             while (q.isNotEmpty() && nodes.size < 3000) {
@@ -2476,14 +2627,19 @@ class BbAccessibilityService : AccessibilityService() {
             fun findText(labels: List<String>, exact: Boolean = true): AccessibilityNodeInfo? =
                 nodes.firstOrNull { n ->
                     n.isVisibleToUser && n.isEnabled && texts(n).any { t ->
-                        labels.any { if (exact) t.equals(it, true) else t.contains(it, true) }
+                        labels.any { compactText(t).equals(compactText(it), true) }
                     }
-                }
+                } ?: if (exact) nodes.firstOrNull { n ->
+                    // 版本号行文案可能带值（版本号 14）：等值未中再包含
+                    n.isVisibleToUser && n.isEnabled && texts(n).any { t ->
+                        labels.any { compactText(t).contains(compactText(it), true) }
+                    }
+                } else null
             fun clickFound(n: AccessibilityNodeInfo?, label: String,
                            verify: () -> Boolean, after: (Boolean) -> Unit,
                            nodeOkCounts: Boolean = false): Boolean {
-                val t = n?.let { clickableAncestor(it) ?: it.takeIf { x -> x.isClickable || x.isCheckable } }
-                    ?: return false
+                // 不可点文案节点也用其 bounds 几何中心手势点击
+                val t = n?.let { clickableAncestor(it) ?: it } ?: return false
                 clickUsb(t, label, verify, after, nodeOkCounts)
                 return true
             }
@@ -2558,17 +2714,38 @@ class BbAccessibilityService : AccessibilityService() {
             val scrollable = nodes.firstOrNull { it.isScrollable && it.isVisibleToUser }
             if (scrollable != null && usbScrolls < 8) {
                 usbScrolls++
-                val ok = runCatching {
+                var ok = runCatching {
                     scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
                 }.getOrDefault(false)
+                if (!ok && Build.VERSION.SDK_INT >= 24) {
+                    // 滚动动作无效：按可滚区域 bounds 几何上滑手势
+                    val rect = Rect(); scrollable.getBoundsInScreen(rect)
+                    if (rect.width() > 0 && rect.height() > 0) {
+                        val path = Path().apply {
+                            moveTo(rect.centerX().toFloat(), (rect.top + rect.height() * 0.75f))
+                            lineTo(rect.centerX().toFloat(), (rect.top + rect.height() * 0.25f))
+                        }
+                        ok = dispatchGesture(GestureDescription.Builder()
+                            .addStroke(GestureDescription.StrokeDescription(path, 0, 300)).build(),
+                            null, null)
+                    }
+                }
                 Diag.log("[ADB] 无障碍开启 USB 调试：目标未可见，向下滚动第 $usbScrolls 次（ok=$ok，阶段=$wantStage）")
                 scheduleUsbDebugAttempts()
                 return
             }
             if (android.os.SystemClock.elapsedRealtime() - usbMissLoggedAt > 10_000) {
                 usbMissLoggedAt = android.os.SystemClock.elapsedRealtime()
-                Diag.log("[ADB] 无障碍开启 USB 调试未找到目标（阶段=$wantStage，包=$pkg，" +
-                    "窗文案样本=${windowTexts.take(8)}）")
+                val cand = nodes.filter { it.isVisibleToUser && (texts(it).isNotEmpty() || it.isCheckable) }
+                    .take(20).joinToString("; ") { n ->
+                        val rect = Rect(); n.getBoundsInScreen(rect)
+                        "${texts(n).joinToString("/").take(24)}@" +
+                            "${n.className?.toString()?.substringAfterLast('.')} bounds=$rect" +
+                            " center=(${rect.centerX()},${rect.centerY()})" +
+                            (if (n.isCheckable) " 可勾 checked=${n.isChecked}" else "")
+                    }
+                Diag.log("[ADB] 无障碍开启 USB 调试未定位目标（阶段=$wantStage，包=$pkg，" +
+                    "候选位置=$cand）")
             }
         }
     }
@@ -2825,7 +3002,17 @@ class BbAccessibilityService : AccessibilityService() {
         @Volatile private var grantTargetId = ""
 
         fun armGrantAutoClick(id: String = "") {
-            if (id.isNotEmpty()) grantTargetId = id
+            if (id.isNotEmpty() && id != grantTargetId) {
+                grantTargetId = id
+                // 新项重置说明弹窗阶段/点击去重/未定位节流，上一项
+                // 或上一轮的 stage 不带入本项
+                instance?.let {
+                    it.grantExplainStage.remove(id)
+                    it.grantLastClick.keys.removeAll { k -> k.startsWith("$id|") }
+                    it.grantMissSig = ""
+                    it.grantScrolls = 0
+                }
+            }
             grantArmedUntil = android.os.SystemClock.elapsedRealtime() + 120_000
             instance?.scheduleGrantAttempts()
         }

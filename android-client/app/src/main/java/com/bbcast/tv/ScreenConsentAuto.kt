@@ -192,7 +192,9 @@ object ScreenConsentAuto {
         var cancel: Node? = null
         var panel: Node? = null
         var checkbox: Node? = null
+        var widest: Node? = null
         for (n in nodes) {
+            if (widest == null || n.bounds[2] - n.bounds[0] > widest.bounds[2] - widest.bounds[0]) widest = n
             for (t in listOf(n.text, n.desc)) {
                 if (t.isEmpty()) continue
                 if (CAPTURE_PHRASES.any { t.contains(it) } ||
@@ -220,7 +222,8 @@ object ScreenConsentAuto {
         val point = start?.let { center(it) } ?: run {
             // 开始节点被敏感过滤时按取消与面板几何推算对侧（同无障碍口径）
             val cb = cancel ?: return@run null
-            val pb = (panel ?: return@run null).bounds
+            // buttonPanel 被过滤时用最宽节点（弹窗面板）bounds 推算
+            val pb = (panel ?: widest ?: return@run null).bounds
             val b = cb.bounds
             val cw = b[2] - b[0]
             if (cw <= 0 || pb[2] - pb[0] <= 0 || cw >= (pb[2] - pb[0]) * 0.45) return@run null
@@ -285,7 +288,11 @@ object ScreenConsentAuto {
             val point = dialog.start
             if (point == null) {
                 if (++failAttempts >= 3) {
-                    Diag.log("[权限] 屏幕采集自动确认：$via 已见弹窗但未定位开始按钮，退下一路")
+                    val cand = parseNodes(xml).filter { it.text.isNotEmpty() || it.desc.isNotEmpty() }
+                        .take(16).joinToString("; ") {
+                            "${it.text.ifEmpty { it.desc }} bounds=${it.bounds.contentToString()}"
+                        }
+                    Diag.log("[权限] 屏幕采集自动确认：$via 已见弹窗但未定位开始按钮，候选位置=$cand，退下一路")
                     return false
                 }
                 if (!sleepMs(700)) return false
