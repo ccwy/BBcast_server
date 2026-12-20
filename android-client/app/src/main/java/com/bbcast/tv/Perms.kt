@@ -385,6 +385,11 @@ object Perms {
                 detail = ctx.getString(vsDetail), detailCode = vsCode, nameRes = R.string.perm_virtual_screen))
         }
         items.add(Item("boot", ctx.getString(R.string.perm_boot), true, nameRes = R.string.perm_boot))
+        // 电池优化白名单：Android 6+ 忽略电池优化才算已授权
+        if (Build.VERSION.SDK_INT >= 23) {
+            items.add(Item("battery_opt", ctx.getString(R.string.perm_battery),
+                KeepAlive.isIgnoringBatteryOptimizations(ctx), nameRes = R.string.perm_battery))
+        }
         // 暂停闲置应用活动：Android 11+ 才有此系统开关；granted=已关闭（不会被回收权限）
         if (Build.VERSION.SDK_INT >= 30) {
             val off = unusedAppDisabled(ctx)
@@ -505,6 +510,7 @@ object Perms {
         "screenshot" -> screenshotGranted(ctx)
         "accessibility" -> Setup.accessibilityOn(ctx) || AgentService.restoringAccessibility
         "unused_app" -> unusedAppDisabled(ctx)
+        "battery_opt" -> KeepAlive.isIgnoringBatteryOptimizations(ctx)
         "adb" -> Adb.isAuthorized(ctx)
         else -> null
     }
@@ -727,6 +733,7 @@ object Perms {
         "overlay" to 29,
         "virtual_screen" to 29,
         "unused_app" to 30,
+        "battery_opt" to 23,
         "background_location" to 29,
         "wireless_debug" to 31,
         "post_notifications" to 33,
@@ -752,7 +759,7 @@ object Perms {
         "camera", "microphone", "sms", "call_log", "call", "contacts", "location",
         "background_location", "post_notifications", "notify_read", "sensitive_notify",
         "write_settings", "photos", "storage", "install", "full_screen_intent",
-        "overlay", "accessibility", "unused_app", "screen", "adb",
+        "overlay", "accessibility", "unused_app", "battery_opt", "screen", "adb",
     )
     private val grantRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var grantAttempted = false

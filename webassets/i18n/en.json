@@ -799,6 +799,7 @@
   "perm_name_adb": "ADB debugging",
   "perm_name_boot": "Auto start on boot",
   "perm_name_unused_app": "Pause unused app activity",
+  "perm_name_battery_opt": "Battery optimization whitelist",
   "perm_name_sensitive_notify": "Sensitive notifications",
   "perm_name_wireless_debug": "Wireless debugging",
   "perm_detail_wireless_paired": "Paired",

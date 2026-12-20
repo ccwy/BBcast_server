@@ -799,6 +799,7 @@
   "perm_name_adb": "ADB 调试",
   "perm_name_boot": "开机自启",
   "perm_name_unused_app": "暂停闲置应用活动",
+  "perm_name_battery_opt": "电池优化白名单",
   "perm_name_sensitive_notify": "敏感通知读取",
   "perm_name_wireless_debug": "无线调试",
   "perm_detail_wireless_paired": "已配对",

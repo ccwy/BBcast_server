@@ -311,6 +311,10 @@ object PermHost {
                 "virtual_screen" -> openVirtualScreen(act)
                 "root" -> requestRoot(act)
                 "unused_app" -> openUnusedAppSettings(act)
+                "battery_opt" -> {
+                    CalcRouter.expectSystemPage()
+                    KeepAlive.requestIgnoreBatteryOptimizations(act, force = true)
+                }
                 "sensitive_notify" -> openSensitiveNotifySettings(act)
                 else -> {
                     Diag.log("[权限] 未知的网页授权项：$id")
@@ -428,11 +432,32 @@ object PermHost {
     fun requestContactsPerm(act: Activity) =
         ask(act, arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
 
-    /** 相册：Android 13+ 媒体图片/视频；低版本读外部存储，均直接弹窗。 */
-    fun requestPhotosPerm(act: Activity) =
+    /** 相册：Android 13+ 媒体图片/视频；低版本读外部存储，均直接弹窗。
+     *  已选有限访问（Android 14+ 所选照片）时再弹窗只会让选更多照片，
+     *  改跳应用详情，无障碍走权限>照片和视频>全部允许恢复全量。 */
+    fun requestPhotosPerm(act: Activity) {
+        val limited = Build.VERSION.SDK_INT >= 34 &&
+            act.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+                PackageManager.PERMISSION_GRANTED &&
+            act.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) !=
+                PackageManager.PERMISSION_GRANTED
+        if (limited) {
+            beginFlow(act)
+            Diag.log("[权限] 相册已选有限访问，跳应用详情权限页改全部允许")
+            CalcRouter.expectSystemPage()
+            try {
+                act.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${act.packageName}")))
+            } catch (_: Exception) {
+                try { act.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                catch (_: Exception) { endFlowDeferred(act) }
+            }
+            return
+        }
         if (Build.VERSION.SDK_INT >= 33) ask(act, arrayOf(
             Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO))
         else ask(act, arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
+    }
 
     /** 文件存储：Android 11+ 所有文件访问设置；10 及以下弹窗申请存储。 */
     fun requestStoragePerm(act: Activity) {
