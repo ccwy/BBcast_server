@@ -1100,49 +1100,34 @@ object Perms {
     }
 
     /**
-     * 全部权限授权完成：整任务退回来源上一页/桌面，不留设置/
-     * 计算器页。当前普通页在前台直接 moveTaskToBack；停在系统
-     * 设置页（最后一项开完开关未返回就超时完成）先拉回落点页
-     * 再退；已在桌面/来源应用（屏幕采集后台授权已退回）不拉回。
+     * 一键授权任务完成：直接返回桌面，不返回上一页/来源应用，
+     * 不留设置/计算器页。无障碍 HOME 动作优先（停设置页也能
+     * 直达桌面），未绑定改桌面 intent；都失败才整任务退后台。
      */
     private fun retreatAfterGrantAll(ctx: Context) {
-        val main = Handler(Looper.getMainLooper())
-        fun retreat(act: Activity) {
-            CalcRouter.onAutoTaskRetreat(act)
-            if (act.moveTaskToBack(true)) {
-                Diag.log("[权限] 一键授权任务完成，退回来源上一页/桌面")
+        Handler(Looper.getMainLooper()).postDelayed({
+            CalcRouter.onAutoTaskRetreat(ctx)
+            if (BbAccessibilityService.goHome()) {
+                Diag.log("[权限] 一键授权任务完成，直接返回桌面")
+                return@postDelayed
+            }
+            val homeOk = runCatching {
+                ctx.startActivity(Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_HOME)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            }.getOrDefault(false)
+            if (homeOk) {
+                Diag.log("[权限] 一键授权任务完成，直接返回桌面（桌面 intent）")
+                return@postDelayed
+            }
+            val act = CalcRouter.currentResumedOrdinary()
+            if (act != null && act.moveTaskToBack(true)) {
+                Diag.log("[权限] 一键授权任务完成，回桌面失败，整任务退后台")
             } else {
                 CalcRouter.cancelAutoTaskRetreat()
-                Diag.log("[权限] 一键授权任务完成但退回失败，留在当前页")
+                Diag.log("[权限] 一键授权任务完成但回桌面失败，留在当前页")
             }
-        }
-        main.postDelayed({
-            val act = CalcRouter.currentResumedOrdinary()
-            if (act != null) {
-                retreat(act)
-                return@postDelayed
-            }
-            val pkg = BbAccessibilityService.activePackage().orEmpty()
-            if (!pkg.contains("settings") && !pkg.contains("permissioncontroller")) {
-                Diag.log("[权限] 一键授权任务完成，已在桌面/来源应用，不拉回客户端")
-                return@postDelayed
-            }
-            // 停在设置页：拉回落点页盖过设置页，再整任务退回
-            try {
-                val target = if (ServerConfig.calcStart(ctx) && !CalcRouter.isUnlocked())
-                    CalculatorActivity::class.java else MainActivity::class.java
-                ctx.startActivity(Intent(ctx, target).addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP))
-            } catch (e: Exception) {
-                Diag.log("[权限] 一键授权任务完成，拉回客户端退回失败：${e.javaClass.simpleName}，留在设置页")
-                return@postDelayed
-            }
-            main.postDelayed({
-                val act2 = CalcRouter.currentResumedOrdinary()
-                if (act2 != null) retreat(act2)
-                else Diag.log("[权限] 一键授权任务完成，拉回未生效（后台拉起被拦截），留在设置页")
-            }, 800)
         }, 500)
     }
 
@@ -1385,7 +1370,7 @@ object Perms {
                 Diag.log("[权限] 一键授权任务" + (if (cancelled) "已取消" else "结束") +
                     "（seq=$seq，成功=$grantLastOk，剩余=${remaining.size} 项），上报服务端解锁按钮")
                 StatePublisher.publishGrantStateAsync(appCtx)
-                // 所有任务完成后退回上一页/桌面，不停留在设置/弹窗页，
+                // 所有任务完成后直接返回桌面，不返回上一页，
                 // 不论全部授权、取消还是有剩余项；本轮本来全授权（打开
                 // 自动触发）不踢用户。链内各完成路径统一走此处退回。
                 if (hadMissingOuter) retreatAfterGrantAll(appCtx)

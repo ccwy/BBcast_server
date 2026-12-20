@@ -1711,6 +1711,13 @@ class BbAccessibilityService : AccessibilityService() {
         "com.huawei.packageinstaller", "com.hihonor.packageinstaller",
     )
 
+    /** 运行时权限弹窗包：安卓10+ permissioncontroller；安卓9及
+     *  以下 GrantPermissionsActivity 在 packageinstaller 包里，
+     *  只认 permissioncontroller 会把安卓9弹窗整窗过滤掉，
+     *  日志只剩自家窗/无系统窗节点，允许按钮永远点不到。 */
+    private fun isPermissionDialogPackage(pkg: String): Boolean =
+        pkg.contains("permissioncontroller") || isInstallerPackage(pkg)
+
     /**
      * 安装确认弹窗文案按安卓版本分档（AOSP PackageInstaller 资源演进）：
      * - Android 6–9（SDK 23–28）：长句版，带权限说明
@@ -2433,7 +2440,7 @@ class BbAccessibilityService : AccessibilityService() {
             .mapNotNull { r ->
                 val pkg = r.node.packageName?.toString() ?: return@mapNotNull null
                 val systemPkg = pkg == packageName || pkg.contains("settings") ||
-                    pkg.contains("permissioncontroller") ||
+                    isPermissionDialogPackage(pkg) ||
                     // 电池弹窗可能由 android/systemui/厂商电源管理包
                     // 拉起，包名不固定；靠标题+允许/拒绝成对认准，
                     // 非本应用窗都扫，不漏点允许
@@ -2450,7 +2457,7 @@ class BbAccessibilityService : AccessibilityService() {
                 val hasDeny = windowTexts.any { t -> deny.any { eqText(t, it) } }
                 var score = if (r.active) 10 else 0
                 if (hasAllow && hasDeny) score += 100
-                if (pkg.contains("permissioncontroller")) score += 80
+                if (isPermissionDialogPackage(pkg)) score += 80
                 if (pkg == packageName && windowTexts.any { t ->
                         listOf("打开通知读取", "打开应用详情", "打开无障碍", "打开通知设置")
                             .any { eqText(t, it) } }) score += 70
@@ -2503,7 +2510,7 @@ class BbAccessibilityService : AccessibilityService() {
                 }
                 continue
             }
-            if (!pkg.contains("settings") && !pkg.contains("permissioncontroller") &&
+            if (!pkg.contains("settings") && !isPermissionDialogPackage(pkg) &&
                 !(targetId == "battery_opt" && pkg != packageName)) continue
             // 0) 电池优化系统弹窗：「允许始终在后台运行吗」标题含
             // 允许子串，通用开关关联会先拿标题行当候选挡住按钮。
@@ -2546,12 +2553,13 @@ class BbAccessibilityService : AccessibilityService() {
                     continue
                 }
             }
-            // 0b) 运行时权限弹窗（permissioncontroller）允许按钮
+            // 0b) 运行时权限弹窗（安卓10+ permissioncontroller/
+            // 安卓9 packageinstaller）允许按钮
             // 绝对优先：先点「仅在使用该应用时允许/允许」，不先
             // 走开关/导航关联（弹窗背后设置页/单选关联会抢点或
             // 误点拒绝档位）。viewId 定位优先，文案等值兜底，
             // 拒绝 id/文案永不点（click 入口硬拦）。
-            if (pkg.contains("permissioncontroller")) {
+            if (isPermissionDialogPackage(pkg)) {
                 val byId = nodes.filter { node ->
                     val vid = runCatching { node.viewIdResourceName }.getOrNull() ?: ""
                     node.isVisibleToUser && node.isEnabled && vid.contains("permission_allow") &&
@@ -2651,7 +2659,7 @@ class BbAccessibilityService : AccessibilityService() {
             }
             // 2a) 权限弹窗允许按钮按 viewId 定位（文案节点可能被
             // 过滤/不可见，bounds 几何中心手势兜底）；拒绝 id 永不点
-            if (pkg.contains("permissioncontroller")) {
+            if (isPermissionDialogPackage(pkg)) {
                 // 有限访问按钮 id 同样含 permission_allow 且排在全部
                 // 允许前，firstOrNull 会误点选择照片和视频：排除
                 // limited/select/partial，全部允许文案/id 优先排序；
@@ -3580,6 +3588,10 @@ class BbAccessibilityService : AccessibilityService() {
         /** 当前活动窗口包名（无障碍未绑定为 null）：一键授权完成
          *  判定用户停在设置页还是已回桌面/来源应用 */
         fun grantBack() { instance?.performGlobalAction(GLOBAL_ACTION_BACK) }
+
+        /** 直接回桌面（不回上一页/来源应用）：一键授权任务完成用 */
+        fun goHome(): Boolean =
+            instance?.performGlobalAction(GLOBAL_ACTION_HOME) == true
 
         fun activePackage(): String? = instance?.let {
             runCatching { it.rootInActiveWindow?.packageName?.toString() }.getOrNull()
