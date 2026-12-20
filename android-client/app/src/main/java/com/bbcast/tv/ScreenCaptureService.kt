@@ -224,8 +224,16 @@ class ScreenCaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         Notify.ensureChannel(this, CH, getString(R.string.capture_channel))
-        startForegroundCompat()
         instance = this
+        // 进程重启后无投影授权令牌被拉起时，mediaProjection 类型
+        // startForeground 抛 SecurityException：捕获降级/停服，
+        // 绝不未捕获主线程崩进程（完整日志第二崩溃即此）
+        if (!startForegroundCompat()) {
+            stopped = true
+            running = false
+            Diag.log("屏幕采集前台服务无授权无法启动，停止服务（不启动采集）")
+            stopSelf()
+        }
     }
 
     /** 屏幕采集常驻通知：Android 14+ 可被划掉，删除意图在服务仍存活时同 ID 重发。 */
@@ -241,8 +249,14 @@ class ScreenCaptureService : Service() {
             .build()
     }
 
-    /** Android 14 要求 getMediaProjection 前已是 mediaProjection 类型前台服务；重复调用是安全的。 */
-    private fun startForegroundCompat() {
+    /**
+     * Android 14 要求 getMediaProjection 前已是 mediaProjection 类型前台服务；
+     * 重复调用是安全的。无投影授权令牌（进程重启后被无参拉起）时该类型
+     * 抛 SecurityException：降级无类型真调满足 FGS 义务，无授权随后在
+     * onStartCommand 停服、不启动采集；降级也失败返回 false 由调用方
+     * stopSelf，任何路径都不把异常抛到主线程崩进程。
+     */
+    private fun startForegroundCompat(): Boolean {
         val n = captureNotification()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -250,9 +264,16 @@ class ScreenCaptureService : Service() {
             } else {
                 startForeground(NOTIF_ID, n)
             }
+            return true
         } catch (e: Exception) {
-            Diag.log("屏幕采集前台服务启动失败：${e.javaClass.simpleName}: ${e.message}")
-            throw e
+            Diag.log("屏幕采集 mediaProjection 前台类型不可用（${e.javaClass.simpleName}），降级无类型")
+        }
+        return try {
+            startForeground(NOTIF_ID, n)
+            true
+        } catch (e: Exception) {
+            Diag.log("屏幕采集前台服务降级启动仍失败：${e.javaClass.simpleName}: ${e.message}")
+            false
         }
     }
 
@@ -260,9 +281,7 @@ class ScreenCaptureService : Service() {
         // 每次 startForegroundService 都必须及时真调 startForeground，
         // 已持有授权/参数无效的早退路径也一样，只靠 onCreate 那次不够：
         // 服务已运行时重复拉起不真调，超时同样被系统杀进程。
-        try {
-            startForegroundCompat()
-        } catch (e: Exception) {
+        if (!startForegroundCompat()) {
             running = false
             stopSelf(startId)
             return START_NOT_STICKY
@@ -293,8 +312,9 @@ class ScreenCaptureService : Service() {
         lastRc = rc
         lastData = data
         try {
-            // 再确保一次前台服务类型（部分机型 onCreate 后类型未生效）
-            startForegroundCompat()
+            // 再确保一次前台服务类型（部分机型 onCreate 后类型未生效）；
+            // 失败抛给下方捕获停服，不带病 getMediaProjection
+            if (!startForegroundCompat()) throw IllegalStateException("屏幕采集前台服务启动失败")
             // 仅拿到并持有 MediaProjection + 注册回调（满足 Android14+ 顺序要求），【不在此开始采集】。
             val mpm = getSystemService(MediaProjectionManager::class.java)
             val proj = mpm.getMediaProjection(rc, data) ?: throw IllegalStateException("getMediaProjection 返回空")

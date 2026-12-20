@@ -406,7 +406,7 @@ object AudioCapture {
                 // 引擎还没 bind 时连接被拒属正常，继续等；这不是最终失败原因。
                 lastConnectError = e
                 try { s.close() } catch (_: Exception) {}
-                Thread.sleep(250)
+                try { Thread.sleep(250) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
                 continue
             }
             // 已连上：引擎是单客户端，这次连接即被消费。握手成败都是最终结果，

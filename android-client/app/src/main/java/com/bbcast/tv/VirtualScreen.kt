@@ -140,7 +140,7 @@ object VirtualScreen {
                 try { socket?.close() } catch (_: Exception) {}
                 socket = null
                 out = null
-                Thread.sleep(300)
+                try { Thread.sleep(300) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
             }
         }
         }

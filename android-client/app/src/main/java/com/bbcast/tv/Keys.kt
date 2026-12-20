@@ -766,7 +766,7 @@ object Adb {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("BBcast", text))
         // 给系统一点时间把 ClipData 同步到输入法/焦点窗口，再发粘贴键。
-        Thread.sleep(120)
+        try { Thread.sleep(120) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
         keyevent(ctx, KeyEvent.KEYCODE_PASTE)
         return true
     }
@@ -929,7 +929,10 @@ object Adb {
             Diag.log("[推送] ADB 静默安装开始（落临时文件再 pm install，$total 字节）")
             val watchdog = kotlin.concurrent.thread(isDaemon = true, name = "bbcast-adb-install-watchdog") {
                 while (!done.get()) {
-                    Thread.sleep(2_000)
+                    // finally 里 interrupt 唤醒退出是正常收尾：不捕获会以
+                    // InterruptedException 未捕获异常杀进程，安装失败还没
+                    // 回退无障碍/root/弹窗就崩（MEDIA_UNAVAILABLE 实测）
+                    try { Thread.sleep(2_000) } catch (_: InterruptedException) { break }
                     if (done.get() || cancelled()) break
                     if (System.currentTimeMillis() - lastProgressAt.get() > ADB_INSTALL_STALL_MS) {
                         stalled.set(true)

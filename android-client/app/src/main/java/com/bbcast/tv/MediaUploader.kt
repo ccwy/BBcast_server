@@ -166,7 +166,7 @@ object MediaUploader {
                 if (++attempt > 2) throw UploadTaskExpiredException("上传租约续期失败，请重新发起")
             } catch (e: IOException) {
                 if (++attempt > 3) throw e
-                Thread.sleep(1000L * attempt)
+                try { Thread.sleep(1000L * attempt) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); throw e }
             }
         }
     }

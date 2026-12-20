@@ -73,7 +73,7 @@ object Remote {
                 Diag.result("增强模式", "${Lang.log(mode.label)}：${result?.let { Lang.log(it) } ?: "已连接 · $connectMs ms"}")
                 // 只有端口还没开（服务没起来）才重试；授权框没人点、密钥不对之类重试也没用，ADB 还会一遍遍弹授权框（模拟器实测）
                 if (!notUp || i == attempts) break
-                Thread.sleep(15_000)
+                try { Thread.sleep(15_000) } catch (_: InterruptedException) { break }
                 if (run != generation) return@thread
             }
             connecting = false

@@ -101,27 +101,45 @@ object Perms {
 
     /**
      * 有 ADB 时自动 shell 关闭暂停闲置应用活动；无 ADB 不动（点击走设置页手动关）。
-     * 同步执行 shell，调用方放后台线程；1 小时冷却防重连反复执行，已关闭直接返回。
+     * 同步执行 shell，调用方放后台线程。返回是否已关闭（不适用/已关闭也算完成），
+     * 调用方据此决定要不要等 ADB 就绪后重试：开机时首个 cfg 常早于 adbd/5555
+     * 就绪、或 USB 调试刚被写回开启，一次性执行撞上未授权就永久错过（重启后
+     * 没自动关闭即此因），故未授权不记冷却、失败只冷却 60 秒，不锁 1 小时。
      */
-    fun ensureUnusedAppDisabled(ctx: Context, force: Boolean = false) {
-        if (Build.VERSION.SDK_INT < 30 || unusedAppDisabled(ctx)) return
+    fun ensureUnusedAppDisabled(ctx: Context, force: Boolean = false): Boolean {
+        if (Build.VERSION.SDK_INT < 30 || unusedAppDisabled(ctx)) return true
         // 连接建立时的自动授予受 USB 调试看门狗门控：关则不自动走 ADB；
         // 手动点击权限项传 force=true，不受影响。
-        if (!force && !Watchdogs.enabled(ctx, Watchdogs.USB_DEBUG)) return
+        if (!force && !Watchdogs.enabled(ctx, Watchdogs.USB_DEBUG)) return false
         val now = System.currentTimeMillis()
-        if (!force && now - unusedAutoTriedAt < 3600_000L) return
-        if (!Adb.isAuthorized(ctx)) return
+        if (!force && now - unusedAutoTriedAt < 60_000L) return false
+        if (!Adb.isAuthorized(ctx)) return false
         unusedAutoTriedAt = now
         val pkg = ctx.packageName
-        // appops 两条：包级与 uid 级都设 ignore，覆盖不同 ROM 的判定口径；
+        // appops 两条：包级与 uid 级都设 ignore，覆盖不同 ROM 的判定口径
+        // （社区通用命令，isAutoRevokeWhitelisted 以该 AppOp 非 allow 为豁免）；
         // Android 12+ 再清一次休眠状态。单条失败不中断，最后以白名单状态复核为准。
         val cmds = mutableListOf(
             "cmd appops set $pkg AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore",
             "cmd appops set --uid $pkg AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore",
         )
         if (Build.VERSION.SDK_INT >= 31) cmds += "cmd app_hibernation set-hibernating $pkg false"
+        var lastErr: String? = null
         for (c in cmds) runCatching { Adb.exec(ctx, c) }
-        Diag.log("[权限] 暂停闲置应用活动自动关闭" + if (unusedAppDisabled(ctx)) "成功" else "失败，待手动关闭")
+            .onFailure { lastErr = it.message ?: it.javaClass.simpleName }
+        val ok = unusedAppDisabled(ctx)
+        if (ok) {
+            Diag.log("[权限] 暂停闲置应用活动自动关闭成功（已复核豁免）")
+        } else {
+            // 复核未过：读回 AppOp 实际模式进日志，区分命令没生效与判定口径差异
+            val mode = runCatching {
+                Adb.exec(ctx, "cmd appops get $pkg AUTO_REVOKE_PERMISSIONS_IF_UNUSED")
+                    .trim().replace(Regex("\\s+"), " ").take(120)
+            }.getOrDefault("读回失败")
+            Diag.log("[权限] 暂停闲置应用活动自动关闭失败，稍后重试（AppOp=$mode" +
+                (lastErr?.let { "，命令错误=$it" } ?: "") + "）")
+        }
+        return ok
     }
 
     /**
@@ -174,36 +192,37 @@ object Perms {
 
     /**
      * 有 ADB 时自动 shell 授予敏感通知读取；无 ADB 不动（点击走说明弹窗）。
-     * 同步执行 shell，调用方放后台线程；自动路径 1 小时冷却防重连反复执行，
-     * 点击路径 force 跳过冷却。授予后以状态复核为准（部分 ROM 需关权限监控/重启才生效）。
+     * 同步执行 shell，调用方放后台线程；失败冷却 60 秒（开机 ADB 未就绪时
+     * 调用方重试链等授权恢复再试，不锁 1 小时），点击路径 force 跳过冷却。
+     * 授予后以状态复核为准（部分 ROM 需关权限监控/重启才生效）。
      * 已授予但监听未按新状态重绑确认时重试 unbind（60 秒节流，点击 force 不节流），
-     * 重绑完成（onListenerConnected）前不记成功。
+     * 重绑完成（onListenerConnected）前不记成功。返回是否已完成。
      */
-    fun ensureSensitiveNotifyGranted(ctx: Context, force: Boolean = false) {
-        if (Build.VERSION.SDK_INT < 35) return
+    fun ensureSensitiveNotifyGranted(ctx: Context, force: Boolean = false): Boolean {
+        if (Build.VERSION.SDK_INT < 35) return true
         val now = System.currentTimeMillis()
         if (sensitiveNotifyGranted(ctx)) {
-            if (!sensitiveRebindPending()) return
+            if (!sensitiveRebindPending()) return true
             // 监听未绑定时 unbind 无意义，等它绑定时自然按新状态判定并确认
-            if (!NotifyStore.listenerBound()) return
-            if (!force && now - sensitiveRebindTriedAt < 60_000L) return
+            if (!NotifyStore.listenerBound()) return false
+            if (!force && now - sensitiveRebindTriedAt < 60_000L) return false
             Diag.log("[权限] 敏感通知已授予但监听未按新状态重绑，重试重绑")
             requestSensitiveUnbind(ctx)
-            return
+            return false
         }
-        if (!force && now - sensitiveAutoTriedAt < 3600_000L) return
+        if (!force && now - sensitiveAutoTriedAt < 60_000L) return false
         // 同上：自动授予受 USB 调试看门狗门控，手动点击 force 不受影响；
         // 上面已授予后的监听重绑不走 ADB，不在此门控。
-        if (!force && !Watchdogs.enabled(ctx, Watchdogs.USB_DEBUG)) return
-        if (!Adb.isAuthorized(ctx)) return
+        if (!force && !Watchdogs.enabled(ctx, Watchdogs.USB_DEBUG)) return false
+        if (!Adb.isAuthorized(ctx)) return false
         sensitiveAutoTriedAt = now
         // --user 取本进程所属用户（次用户/工作资料下写死 0 会授错用户）
         val userId = Process.myUid() / 100000
         runCatching { Adb.exec(ctx, "cmd appops set --user $userId ${ctx.packageName} RECEIVE_SENSITIVE_NOTIFICATIONS allow") }
         val ok = sensitiveNotifyGranted(ctx)
         if (!ok) {
-            Diag.log("[权限] 敏感通知读取自动授予失败，待手动处理")
-            return
+            Diag.log("[权限] 敏感通知读取自动授予失败，稍后重试")
+            return false
         }
         // 系统信任名单只在监听连接/启用时刷新，授予后须真正重绑才生效；
         // 已绑定时单独 requestRebind 是空操作（官方定义为 requestUnbind 之后才用），
@@ -213,6 +232,7 @@ object Perms {
         sensitiveRebindPendingAt = now
         if (NotifyStore.listenerBound()) requestSensitiveUnbind(ctx)
         Diag.log("[权限] 敏感通知读取已授予，等待通知监听按新状态重绑后生效")
+        return false
     }
 
     /**

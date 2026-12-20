@@ -31,7 +31,7 @@ object AudioPlayer {
     private fun startWatchdogLocked() {
         watchdog = thread(name = "bbcast-audio-out-watchdog") {
             while (true) {
-                Thread.sleep(500)
+                try { Thread.sleep(500) } catch (_: InterruptedException) { synchronized(this@AudioPlayer) { watchdog = null }; return@thread }
                 synchronized(this@AudioPlayer) {
                     if (!watchdogEnabled || lanes.values.none { it.track != null }) {
                         watchdog = null

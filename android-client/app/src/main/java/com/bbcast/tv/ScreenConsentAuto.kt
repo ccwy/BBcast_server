@@ -47,6 +47,9 @@ object ScreenConsentAuto {
         BbAccessibilityService.disarmScreenConsentAutoClick()
     }
 
+    /** 中断即放弃本轮自动确认，不让 InterruptedException 未捕获杀进程 */
+    private fun sleepMs(ms: Long): Boolean = try { Thread.sleep(ms); true } catch (_: InterruptedException) { Thread.currentThread().interrupt(); false }
+
     private fun active(ctx: Context, gen: Int): Boolean =
         generation.get() == gen && Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO)
 
@@ -80,7 +83,7 @@ object ScreenConsentAuto {
             while (active(ctx, gen) && !done(ctx) &&
                 BbAccessibilityService.instance == null &&
                 SystemClock.elapsedRealtime() < rebindDeadline) {
-                Thread.sleep(300)
+                if (!sleepMs(300)) return
             }
             if (BbAccessibilityService.instance == null && active(ctx, gen) && !done(ctx)) {
                 Diag.log("[权限] 屏幕采集自动确认：无障碍未重绑，跳过无障碍路")
@@ -96,7 +99,7 @@ object ScreenConsentAuto {
                     BbAccessibilityService.disarmScreenConsentAutoClick()
                     return
                 }
-                Thread.sleep(500)
+                if (!sleepMs(500)) { BbAccessibilityService.disarmScreenConsentAutoClick(); return }
             }
             BbAccessibilityService.disarmScreenConsentAutoClick()
         }
@@ -243,7 +246,7 @@ object ScreenConsentAuto {
                     Diag.log("[权限] 屏幕采集自动确认：$via uiautomator dump 失败，退下一路")
                     return false
                 }
-                Thread.sleep(700)
+                if (!sleepMs(700)) return false
                 continue
             }
             dumpFails = 0
@@ -253,7 +256,7 @@ object ScreenConsentAuto {
                     Diag.log("[权限] 屏幕采集自动确认：$via 20 秒未见本应用弹窗，退下一路")
                     return false
                 }
-                Thread.sleep(700)
+                if (!sleepMs(700)) return false
                 continue
             }
             val point = dialog.start
@@ -262,7 +265,7 @@ object ScreenConsentAuto {
                     Diag.log("[权限] 屏幕采集自动确认：$via 已见弹窗但未定位开始按钮，退下一路")
                     return false
                 }
-                Thread.sleep(700)
+                if (!sleepMs(700)) return false
                 continue
             }
             try {
@@ -271,14 +274,14 @@ object ScreenConsentAuto {
                     val (cx, cy) = center(cb)
                     exec("input tap $cx $cy")
                     checkboxDone = true
-                    Thread.sleep(400)
+                    sleepMs(400)
                 }
                 exec("input tap ${point.first} ${point.second}")
             } catch (e: Exception) {
                 Diag.log("[权限] 屏幕采集自动确认：$via 点击失败（${e.message?.take(120)}），退下一路")
                 return false
             }
-            Thread.sleep(900)
+            if (!sleepMs(900)) return false
             if (done(ctx)) {
                 Diag.log("[权限] 屏幕采集自动确认：$via 已点击开始")
                 return true

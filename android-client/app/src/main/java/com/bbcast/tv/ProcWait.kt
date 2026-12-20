@@ -17,7 +17,7 @@ object ProcWait {
                 return true
             } catch (_: IllegalThreadStateException) {
                 if (System.currentTimeMillis() >= deadline) return false
-                Thread.sleep(50)
+                try { Thread.sleep(50) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); return false }
             }
         }
     }

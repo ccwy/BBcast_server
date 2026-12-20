@@ -87,6 +87,59 @@ class AgentService : Service() {
     private val usbRetryHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val usbRetry = Runnable { ensureUsbDebuggingDirect() }
 
+    /**
+     * 自动 ADB 动作重试链（暂停闲置关闭/敏感通知授予）：开机首个 cfg 常早于
+     * adbd/5555 就绪、USB 调试刚被写回开启时授权还没恢复，一次性执行撞上
+     * 未授权就永久错过（安卓14重启后暂停闲置没自动关闭即此因）。未完成时
+     * 30 秒一轮重试，至多 20 轮（约 10 分钟）等授权恢复；同一 Runnable
+     * 去重，等待日志只记首轮，不刷屏。看门狗关/全部完成即停链。
+     */
+    @Volatile private var autoAdbAttempts = 0
+    @Volatile private var autoAdbRunning = false
+    private val autoAdbRetry = Runnable { runAutoAdbActions() }
+
+    private fun scheduleAutoAdbActions() {
+        if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG)) return
+        if (Perms.unusedAppDisabled(this) &&
+            (android.os.Build.VERSION.SDK_INT < 35 || Perms.sensitiveNotifyGranted(this)) &&
+            !Perms.sensitiveRebindPending()) return
+        usbRetryHandler.removeCallbacks(autoAdbRetry)
+        usbRetryHandler.post(autoAdbRetry)
+    }
+
+    private fun runAutoAdbActions() {
+        if (autoAdbRunning) return
+        if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG)) return
+        autoAdbRunning = true
+        Thread {
+            try {
+                val unusedDone = Perms.ensureUnusedAppDisabled(this@AgentService)
+                val sensitiveDone = Perms.ensureSensitiveNotifyGranted(this@AgentService)
+                if (unusedDone && sensitiveDone) {
+                    autoAdbAttempts = 0
+                    return@Thread
+                }
+                autoAdbAttempts++
+                if (autoAdbAttempts == 1) {
+                    Diag.log("[权限] 自动 ADB 动作未完成（暂停闲置" +
+                        (if (unusedDone) "已关闭" else "待关闭") +
+                        "，ADB已授权=" + Adb.isAuthorized(this@AgentService) +
+                        "），等 ADB 就绪后重试")
+                }
+                if (autoAdbAttempts < 20 &&
+                    Watchdogs.enabled(this@AgentService, Watchdogs.USB_DEBUG)) {
+                    usbRetryHandler.removeCallbacks(autoAdbRetry)
+                    usbRetryHandler.postDelayed(autoAdbRetry, 30_000)
+                } else if (autoAdbAttempts >= 20) {
+                    Diag.log("[权限] 自动 ADB 动作重试 20 轮仍未完成，待下次连接/手动处理")
+                    autoAdbAttempts = 0
+                }
+            } finally {
+                autoAdbRunning = false
+            }
+        }.start()
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     private var lastLocaleTag: String? = null
@@ -646,10 +699,9 @@ class AgentService : Service() {
                     if (autoAdbPendingEpoch == epoch) {
                         autoAdbPendingEpoch = -1
                         ensureUsbDebuggingDirect()
-                        Thread {
-                            Perms.ensureUnusedAppDisabled(this@AgentService)
-                            Perms.ensureSensitiveNotifyGranted(this@AgentService)
-                        }.start()
+                        // 不一次性执行：开机 ADB 可能还没就绪，未完成走重试链
+                        // 等授权恢复（见 scheduleAutoAdbActions）
+                        scheduleAutoAdbActions()
                     }
                     if (rtcEnabled != null && RtcGate.apply(this@AgentService, rtcEnabled)) {
                         // 开→挂上信令入口；关→detach 关闭进行中的 RTC 会话，画面回 WS 中继。
@@ -910,6 +962,7 @@ class AgentService : Service() {
                 android.content.pm.PackageManager.PERMISSION_GRANTED)
         if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG)) {
             usbRetryHandler.removeCallbacks(usbRetry)
+            usbRetryHandler.removeCallbacks(autoAdbRetry)
             return
         }
         try {
@@ -932,6 +985,8 @@ class AgentService : Service() {
                             checkSelfPermission(
                                 android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
                                 android.content.pm.PackageManager.PERMISSION_GRANTED)
+                        // shell 已证通：暂停闲置/敏感通知自动动作立即触发
+                        scheduleAutoAdbActions()
                     } catch (e: Exception) {
                         Diag.log("shell 授予 WRITE_SECURE_SETTINGS 失败：${e.message}")
                     }
@@ -951,6 +1006,10 @@ class AgentService : Service() {
                     contentResolver, android.provider.Settings.Global.ADB_ENABLED, 1)
                 Diag.log("直接写 USB 调试开关：" + if (ok) "成功" else "失败")
             }
+            // USB 调试已开/刚写回开启：adbd 与授权恢复需要时间，自动 ADB
+            // 动作走重试链等就绪，不在这一刻一次性判定（重启后没自动关
+            // 暂停闲置即漏在此）。未授权且 USB 关着时不排，靠 usbRetry 补授权。
+            if (on || granted) scheduleAutoAdbActions()
         } catch (e: Exception) {
             Diag.log("直接写 USB 调试失败：${e.javaClass.simpleName} ${e.message}")
         }
@@ -1145,7 +1204,8 @@ class AgentService : Service() {
             // 移除后睡 1 秒期间其他服务可能启停，写回前重新读现值合并，不用旧快照覆盖。
             android.provider.Settings.Secure.putString(contentResolver,
                 android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, othersNow().joinToString(":"))
-            Thread.sleep(1000)
+            // 中断也不能跳过下面写回（已移除自身，跳过等于把无障碍关掉）
+            try { Thread.sleep(1000) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
             // 已移除自身，setting 必为关闭：复核只看开关/userOff，不查判定窗，防自误判手动关
             if (!a11yRestoreStillWanted(checkManualWindow = false)) return
         }
@@ -1310,6 +1370,7 @@ class AgentService : Service() {
         reconnect?.cancel()
         enrollJob?.cancel()
         usbRetryHandler.removeCallbacks(usbRetry)
+        usbRetryHandler.removeCallbacks(autoAdbRetry)
         networkCallback?.let {
             try { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) } catch (_: Exception) {}
         }
