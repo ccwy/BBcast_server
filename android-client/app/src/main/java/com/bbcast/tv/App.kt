@@ -82,13 +82,9 @@ class App : Application() {
         } catch (e: Exception) {
             Diag.log("[启动] 资源清理器启动失败（已隔离）：${e.javaClass.simpleName}: ${e.message}")
         }
-        // 启动尝试一次获取 root（每进程一次，已授权/已拒绝不重试）：
-        // 不先拿到授权，一键授权的 root 静默阶段永远被跳过。授权成功
-        // 后看门狗 adbGrant 开着则补跑自动一键授权（auto 内部查开关
-        // 与本进程去重，连接自动已跑过不重复）。
-        Root.requestOnceOnStartup(this) {
-            Perms.grantAllAsync(this, "启动 Root 授权后", auto = true)
-        }
+        // root 自动授权零弹窗：启动不执行 su 尝试获取授权，未授权
+        // 直接跳过 root 静默阶段；只有手动点击 Root 权限项才弹
+        // 管理器授权框（PermHost.requestRoot）。
     }
 
     companion object {

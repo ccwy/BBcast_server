@@ -863,8 +863,8 @@ object Pushes {
             // held 是重启恢复、等服务端同步补偿的 WAITING，不启动；新到的非 held 不受其阻塞
             val next = list.lastOrNull { it.status == Status.WAITING && !it.held } ?: break
             if (next.cancelled) { fail(next, Msg(R.string.push_cancelled)); continue }
-            if (next.silent || rootMayBeAvailable() || canSelfUpdateWithoutUserAction(next) || (Build.VERSION.SDK_INT >= 24 && Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL) && Adb.isAuthorized(app))) {
-                // 静默安装：网页勾选，或设备有 root/ADB 已授权时自动静默（有静默能力还弹窗不合理）；
+            if (next.silent || Root.isGranted(app) || canSelfUpdateWithoutUserAction(next) || (Build.VERSION.SDK_INT >= 24 && Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL) && Adb.isAuthorized(app))) {
+                // 静默安装：网页勾选，或 root/ADB 已授权时自动静默（有静默能力还弹窗不合理）；
                 // 后台执行，不再走系统安装确认页。静默实际不可用时 runSilentInstall 回退弹窗
                 // 并武装无障碍自动确认兜底。
                 next.status = Status.INSTALLING
@@ -1034,7 +1034,8 @@ object Pushes {
         }
     }
 
-    internal fun rootMayBeAvailable(ctx: Context = app): Boolean = Root.mayBeAvailable(ctx)
+    /** root 静默只认已授权：未授权不执行 su 弹授权框（手动 Root 项才弹） */
+    internal fun rootGranted(ctx: Context = app): Boolean = Root.isGranted(ctx)
 
     /**
      * root 静默安装，成功返回 null，失败返回真实原因（供回退文案展示，
@@ -1140,7 +1141,9 @@ object Pushes {
     }
 
     private fun tryRootInstall(p: Push, f: File): ChannelResult {
-        if (!Root.suPresent()) return ChannelResult("设备未 root（未检测到 su）且无系统安装权限", attempted = false)
+        if (!Root.isGranted(app)) return ChannelResult(
+            if (Root.suPresent()) "Root 未授权，跳过静默安装（不弹授权框）"
+            else "设备未 root（未检测到 su）且无系统安装权限", attempted = false)
         var result = runRootInstallScript(p, f, withSelfRestart(p, "pm install -r -S ${f.length()}"))
         if (result.ok) return ChannelResult(null, attempted = true)
         val out = result.out

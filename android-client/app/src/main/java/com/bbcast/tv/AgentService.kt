@@ -982,8 +982,10 @@ class AgentService : Service() {
                 android.content.pm.PackageManager.PERMISSION_GRANTED
             val on = android.provider.Settings.Global.getInt(
                 contentResolver, android.provider.Settings.Global.ADB_ENABLED, 0) == 1
-            if (!granted && (on || Adb.wirelessReady(this))) { // 无线 shell 同样可补授予
-                // 授权只在恢复无障碍路径做过，无障碍已开时从未执行——shell 可用就补授权
+            if (!granted && Adb.isAuthorized(this)) { // 已授权 shell 才补授予
+                // ADB 自动授权零弹窗：未授权不握手（开关开/无线已配对
+                // 都不算已授权），直接跳过等手动点击 ADB 权限项授权后
+                // 下轮周期检查再补。已授权才 exec 静默补授予。
                 Thread {
                     try {
                         // 线程排队期间看门狗可能刚被前端下发关闭，执行前复核
@@ -1069,6 +1071,7 @@ class AgentService : Service() {
      *  解绑/移除时，看门狗靠它直接写回，不依赖 ADB 端口。只认已持久化的
      *  root 已授权状态，不主动执行 su 弹授权框。 */
     private fun grantWriteSecureViaRoot(): Boolean {
+        if (!Root.isGranted(this)) return false // 自动路径零弹窗：未授权不执行 su
         for (cmd in Root.suCommands()) {
             val proc = try {
                 ProcessBuilder(cmd, "-c",

@@ -77,17 +77,8 @@ abstract class PermHostActivity : Activity() {
         // 诊断/设置/引导）：延后一帧确认本页仍是前台页再弹，
         // 主页路由转计算器的转场中不在主页抢先弹窗
         PermHost.maybeRequestNotifPermission(this)
-        // ADB 自动授权任意普通页触发：此前只挂 MainActivity，计算器
-        // 落点默认开时打开客户端停计算器页、自动握手永不发起，网页
-        // 手动点授权才成功。延后一帧确认本页仍前台且无权限流程在
-        // 处理（通知权限/一键授权弹窗不叠），后台线程握手不堵界面。
-        Handler(Looper.getMainLooper()).post {
-            if (isFinishing || isDestroyed) return@post
-            if (!CalcRouter.isResumed(this) || CalcRouter.permFlowActive()) return@post
-            thread(name = "adb-auto-authorize") {
-                runCatching { Adb.autoAuthorize(this@PermHostActivity) }
-            }
-        }
+        // ADB 自动授权零弹窗：打开客户端不发起握手，未授权直接跳过；
+        // 只有手动点击 ADB 权限项才 authorize() 弹系统授权框。
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

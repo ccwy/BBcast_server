@@ -227,11 +227,6 @@ object Adb {
         ed.apply()
     }
 
-    /** 当前开关开着的通道里是否有真实授权证据（关着的通道证据不算数）。 */
-    private fun readAnyAuthorized(ctx: Context): Boolean =
-        (debugEnabled(ctx) && readAuthorized(ctx, Channel.USB)) ||
-            (wirelessReady(ctx) && readAuthorized(ctx, Channel.WIRELESS))
-
     /** 只读系统开关，不在这里清除授权；USB 调试关掉再打开时，原来的密钥通常仍然有效。 */
     private fun debugEnabled(ctx: Context): Boolean =
         Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
@@ -505,55 +500,6 @@ object Adb {
     fun isAuthorized(ctx: Context): Boolean = status(ctx).auth == Auth.AUTHORIZED
 
     fun statusText(ctx: Context): String = ctx.getString(status(ctx).detail)
-
-    @Volatile private var lastAutoAttemptAt = 0L
-    private val autoAuthorizeRunning = java.util.concurrent.atomic.AtomicBoolean(false)
-
-    /**
-     * 前台自动授权：USB 调试已开启且 127.0.0.1:5555 可连时，直接发起一次 ADB 握手，
-     * 由系统弹出“允许 USB 调试吗”。不再要求用户先点客户端的“授权 ADB”按钮。
-     *
-     * Android 的安全模型无法绕过这一步：首次连接必须由用户在设备上点一次“允许”，
-     * 之后同一台设备会记住密钥，后续开机不再弹。这里只负责把“点按钮”省掉。
-     * 60 秒冷却 + 任意普通页 onResume 触发，避免用户拒绝后每秒重弹。
-     * 与手动 authorize() 同走 probe()；此前差异三处致自动卡住而手动
-     * 成功：①只挂 MainActivity，计算器落点打开客户端不触发；②旧
-     * transport 非空直接返回，手动 probe 会先关旧连接；③cooldown 在
-     * 探端口前就记，端口未开也吃掉 60 秒。现触发移 PermHostActivity
-     * 基类（任意普通页），不查旧 transport，cooldown 只在真发起
-     * 握手时记。本函数不持 Adb 锁：probe 工作线程要拿同一把锁，
-     * 持锁 join 会自堵到看门狗超时。
-     */
-    fun autoAuthorize(ctx: Context) {
-        // USB 调试看门狗关=不自动尝试 ADB 授权（前台 onResume 也不弹授权框）；
-        // 手动点「授权 ADB」走 authorize()，不受此门控。
-        if (!Watchdogs.enabled(ctx, Watchdogs.USB_DEBUG)) return
-        if (!anyChannelOn(ctx)) return
-        if (readAnyAuthorized(ctx) && lastPortOk) return
-        if (System.currentTimeMillis() - lastAutoAttemptAt < 60_000L) return
-        if (!autoAuthorizeRunning.compareAndSet(false, true)) return
-        try {
-            portChecked = false
-            lastUsbPortChecked = false
-            lastPortAt = 0L
-            // 有线场景只探 5555 和已保存端口；不在这里触发无线 mDNS，避免和配对流程抢状态。
-            if (!probePort(ctx, discoverWireless = wirelessReady(ctx))) {
-                Diag.log("[ADB] 自动授权：未发现可连 ADB 端口，跳过握手（不记冷却）")
-                return
-            }
-            if (status(ctx).auth == Auth.AUTHORIZED) return
-            lastAutoAttemptAt = System.currentTimeMillis()
-            Diag.log("[ADB] 自动授权握手发起（与手动授权同路径）")
-            probe(ctx, 20_000)
-            Diag.log("[ADB] 自动授权成功")
-        } catch (e: Exception) {
-            // 用户拒绝/超时是正常分支：保持 UNAUTHORIZED，界面仍有手动“授权”入口；
-            // 记一条日志，不再静默无后续（实测卡 adb_unauthorized 3 分钟无日志）
-            Diag.log("[ADB] 自动授权握手未成功：${e.message ?: e.javaClass.simpleName}，保持未授权，60 秒冷却后可重试")
-        } finally {
-            autoAuthorizeRunning.set(false)
-        }
-    }
 
     /** 用户主动点“授权 ADB”：经典 5555 走 Dadb；Android 12+ 未配对时提示走无线配对。 */
     fun authorize(ctx: Context): Status {
@@ -903,9 +849,11 @@ object Adb {
     /**
      * root 补 ADB 授权：一键授权 root 阶段调用。写 adb_enabled=1、把
      * 本机 adbkey.pub 公钥去重写入 /data/misc/adb/adb_keys（属主
-     * system:shell、0640、restorecon 修 SELinux），shell 复核成功才
-     * 算已授权；复核失败重启 adbd（带 service.adb.tcp.port=5555）
-     * 等端口再复核一次。rootExec 只走已授权 su（调用方门控）。
+     * system:shell、0640、restorecon 修 SELinux），重启 adbd
+     * （带 service.adb.tcp.port=5555）加载新公钥。ADB 自动授权
+     * 零弹窗：写完不发起握手复核（公钥若未被 adbd 接受，握手会
+     * 弹系统授权框），保持未授权证据，手动点击 ADB 权限项时
+     * 握手静默成功再记已授权。rootExec 只走已授权 su（调用方门控）。
      * 此前 root 直授 30 条剩余 0，但 ADB 调试仍未授权、直写 USB
      * 成功后报 adb_unauthorized——公钥没进 adb_keys，adbd 不认。
      */
@@ -938,25 +886,9 @@ object Adb {
             Diag.log("[ADB] root 补授权失败：写 adb_enabled/adb_keys 未成功")
             return false
         }
-        Diag.log("[ADB] root 已写 adb_enabled 与 adb_keys 公钥（去重），复核 shell")
-        fun verifyShell(): Boolean = try {
-            portChecked = false
-            lastUsbPortChecked = false
-            lastPortAt = 0L
-            probe(ctx, 8_000, only = Channel.USB)
-            exec(ctx, "echo bbcast-ok").contains("bbcast-ok")
-        } catch (e: Exception) {
-            Diag.log("[ADB] root 补授权 shell 复核未成功：${e.message ?: e.javaClass.simpleName}")
-            false
-        }
-        if (verifyShell()) {
-            Diag.log("[ADB] root 补 ADB 授权成功，shell 复核通过，已授权")
-            return true
-        }
-        // adbd 可能缓存旧授权名单或未监听 5555：带 tcp 端口重启再复核
-        Diag.log("[ADB] root 重启 adbd（service.adb.tcp.port=5555）后再次复核")
+        Diag.log("[ADB] root 已写 adb_enabled 与 adb_keys 公钥（去重），重启 adbd 加载")
         if (!rootExec("setprop service.adb.tcp.port 5555; setprop ctl.restart adbd")) {
-            Diag.log("[ADB] root 重启 adbd 命令未成功")
+            Diag.log("[ADB] root 重启 adbd 命令未成功，公钥已写入，手动点击 ADB 授权时生效")
             return false
         }
         val deadline = System.currentTimeMillis() + 10_000
@@ -969,12 +901,11 @@ object Adb {
             if (portUp) break
             Thread.sleep(500)
         }
-        Diag.log("[ADB] adbd 重启后 5555 端口" + if (portUp) "已监听" else "10 秒未监听")
-        if (portUp && verifyShell()) {
-            Diag.log("[ADB] root 补 ADB 授权成功（重启 adbd 后），shell 复核通过，已授权")
-            return true
-        }
-        Diag.log("[ADB] root 补 ADB 授权未成功：公钥已写入但 shell 复核未通过，保持未授权")
+        // 不握手复核：未授权自动握手可能弹系统授权框。公钥已进
+        // adb_keys，手动点击 ADB 权限项握手将静默成功并记已授权。
+        Diag.log("[ADB] root 补 ADB 授权公钥已写入，adbd 重启后 5555 端口" +
+            (if (portUp) "已监听" else "10 秒未监听") +
+            "，自动授权不握手，手动点击 ADB 权限项生效")
         return false
     }
 

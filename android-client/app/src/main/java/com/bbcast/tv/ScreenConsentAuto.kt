@@ -328,6 +328,7 @@ object ScreenConsentAuto {
     /** su 执行一条命令取 stdout；10 秒超时强杀，失败抛异常。
      *  只由已授权证据门控调用；明确被拒记 denied，后续不再执行 su 弹框。 */
     private fun rootExec(ctx: Context, cmd: String): String {
+        if (!Root.isGranted(ctx)) throw IllegalStateException("Root 未授权，跳过不弹授权框")
         var lastErr = ""
         for (su in Root.suCommands()) {
             val proc = try {

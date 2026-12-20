@@ -55,8 +55,8 @@ object ArtifactPuller {
                 return@thread
             }
             // 前置检查：安装权限（静默安装走 root/系统权限，不依赖「安装未知来源应用」开关；
-            // 设备有 root 时自动静默，同样不要求该开关）
-            if (!silent && !Pushes.rootMayBeAvailable(ctx) && !Perms.installGranted(ctx)) {
+            // root 已授权时自动静默，同样不要求该开关）
+            if (!silent && !Pushes.rootGranted(ctx) && !Perms.installGranted(ctx)) {
                 val reason = "缺少安装权限，请在设置中开启「安装未知来源应用」"
                 Diag.log("制品推送失败：$reason ($artifactId)")
                 if (pushId.isNotEmpty()) {

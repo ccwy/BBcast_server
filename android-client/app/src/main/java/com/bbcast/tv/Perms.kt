@@ -808,6 +808,7 @@ object Perms {
     /** 已授权 su 静默执行一条命令：超时/明确被拒整段中止（ABORT），
      *  不逐条重试反复弹 root 授权框；调用方须先门控 Root.isGranted。 */
     private fun execRoot(ctx: Context, cmd: String): RootResult {
+        if (!Root.isGranted(ctx)) return RootResult.ABORT // 未授权不执行 su 弹框
         for (su in Root.suCommands()) {
             val proc = try {
                 ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start()

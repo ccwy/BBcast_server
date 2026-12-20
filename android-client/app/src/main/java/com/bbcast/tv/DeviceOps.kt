@@ -418,6 +418,8 @@ object DeviceOps {
         ctx: Context, script: String, timeoutSec: Long, label: String,
         input: File? = null, output: File? = null, idempotent: Boolean = false,
     ): String {
+        // 自动/远程路径零弹窗：root 未授权不执行 su（手动 Root 项才弹框）
+        if (!Root.isGranted(ctx)) throw IllegalStateException("Root 未授权")
         var lastErr = ""
         for (cmd in Root.suCommands()) {
             for (global in listOf(true, false)) {
@@ -1471,6 +1473,7 @@ object DeviceOps {
 
     /** root 卸载：逐个 su 候选执行 pm uninstall，输出 Success 才算成功（pm 失败退出码常为 0）。 */
     private fun rootUninstall(ctx: Context, pkg: String): Boolean {
+        if (!Root.isGranted(ctx)) return false // 未授权跳过，不弹 root 授权框
         for (cmd in Root.suCommands()) {
             val out = try {
                 val p = ProcessBuilder(cmd, "-c", "pm uninstall --user 0 $pkg")
