@@ -354,7 +354,7 @@
     <string name="chk_title">自检</string>
     <string name="chk_recheck">重新检测</string>
     <string name="chk_details">详情</string>
-    <string name="label_a11y">BB Cast 遥控</string>
+    <string name="label_a11y">BB Cast</string>
     <string name="btn_regen_qr">重新生成二维码</string>
     <string name="set_about">关于</string>
     <string name="about_version">版本 %1$s</string>
