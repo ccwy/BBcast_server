@@ -329,6 +329,7 @@ class ScreenCaptureService : Service() {
         if (projection != null) {
             lastRc = rc
             lastData = data
+            Perms.cancelScreenConsentNotification(this)
             Diag.log("屏幕共享授权已持有，忽略重复启动")
             return START_NOT_STICKY
         }
@@ -355,6 +356,8 @@ class ScreenCaptureService : Service() {
                 }
             }, Handler(mainLooper))
             running = true
+            // 授权成功撤旧全屏通知/横幅（开机先发横幅、一键授权后授权的残留）
+            Perms.cancelScreenConsentNotification(this)
             Diag.log("屏幕共享已授权（待前端开启“实时画面”后再开始采集）")
         } catch (e: Exception) {
             Diag.log("屏幕采集授权失败：${e.javaClass.simpleName}: ${e.message}")

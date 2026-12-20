@@ -470,9 +470,7 @@ object Perms {
         if (id == "screen") {
             ScreenConsentAuto.stop()
             lastScreenConsentAt = -15_000L
-            runCatching {
-                ctx.getSystemService(NotificationManager::class.java)?.cancel(SCREEN_CONSENT_NOTIF_ID)
-            }
+            cancelScreenConsentNotification(ctx)
         }
         if (id == "overlay") BbAccessibilityService.disarmOverlaySettingsAutoClick()
     }
@@ -512,6 +510,17 @@ object Perms {
 
     private const val SCREEN_CONSENT_CHANNEL = "bbcast-screen-consent"
     private const val SCREEN_CONSENT_NOTIF_ID = 4201
+
+    /**
+     * 撤掉屏幕采集授权全屏通知/横幅：autoCancel 只在用户点按时生效，
+     * 开机先发横幅、随后一键授权/服务端/手动任一通路授权成功时旧横幅
+     * 还挂着误导。授权成功（采集服务拿到 projection）与已授权复查时清。
+     */
+    fun cancelScreenConsentNotification(ctx: Context) {
+        runCatching {
+            ctx.getSystemService(NotificationManager::class.java)?.cancel(SCREEN_CONSENT_NOTIF_ID)
+        }
+    }
     // 初值负 15 秒：开机后 elapsedRealtime 还小，首次请求不被冷却误挡
     @Volatile private var lastScreenConsentAt = -15_000L
 
@@ -532,6 +541,7 @@ object Perms {
     fun requestScreenConsent(ctx: Context, source: String, autoConfirm: Boolean = false, flowGen: Int = 0,
                              retreatAfterGrant: Boolean = false, force: Boolean = false): Boolean {
         if (ScreenCaptureService.running) {
+            cancelScreenConsentNotification(ctx)
             Diag.log("[权限] $source 触发屏幕采集：已授权，无需再请求")
             if (flowGen != 0) clearServerFlow(flowGen)
             return true
