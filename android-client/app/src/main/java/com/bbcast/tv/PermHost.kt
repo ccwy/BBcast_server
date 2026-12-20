@@ -131,13 +131,13 @@ object PermHost {
                 PackageManager.PERMISSION_GRANTED) return@post
             // 永久拒绝后系统不再弹窗：自动申请直接跳过不反复无弹窗
             // 申请，恢复入口在权限列表/主页点击跳通知设置（ask 分流）
-            if (permanentlyDenied(act, Manifest.permission.POST_NOTIFICATIONS)) {
+            if (provenPermanentlyDenied(act, Manifest.permission.POST_NOTIFICATIONS)) {
                 notifAskedThisForeground = true
                 Diag.log("[权限] 发送通知已永久拒绝，自动申请跳过（权限列表点击跳通知设置恢复）")
                 return@post
             }
             notifAskedThisForeground = true
-            markAsked(act, listOf(Manifest.permission.POST_NOTIFICATIONS))
+            // 申请标记改结果回调写（申请前写会误判永久拒绝）
             Diag.log("[权限] 申请通知栏权限")
             // 登记权限流程抑制：系统弹窗触发 onUserLeaveHint/暂停
             // 不算切外部，申请结束留在原页，不被回前台落点顶回
@@ -164,7 +164,9 @@ object PermHost {
         var allowSuppress = true
         /** 流程中已暂停（系统弹窗/设置页在前）：回 resumed 即流程结束 */
         var pausedDuringFlow = false
-        /** 本轮 ask 中已永久拒绝、等可弹窗项答完再跳设置恢复的名单 */
+        /** 本轮 ask 前疑似永久拒绝（申请标记+rationale=false）、
+         *  待系统回调证实的名单：回调仍拒绝且 rationale=false
+         *  才算真永久拒绝跳设置；弹窗能弹说明标记是误判 */
         var pendingPermanent: List<String> = emptyList()
     }
 
@@ -719,11 +721,36 @@ object PermHost {
         e.apply()
     }
 
+    /** 疑似永久拒绝：申请标记只是申请前写的，申请被取消/未弹窗
+     *  （后台拉起被拦截、被其他申请打断，回调空结果）时标记已在
+     *  而 rationale 仍为 false，与真永久拒绝不可区分。疑似不能
+     *  直接跳应用详情——相机弹窗本可弹「仅在使用该应用时允许」
+     *  却被误判跳详情。必须先真申请一次由系统证实：能弹窗=
+     *  误判自愈；无弹窗直接回调拒绝+rationale=false=真永久拒绝。 */
     private fun permanentlyDenied(act: Activity, perm: String): Boolean =
         act.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED &&
             act.getSharedPreferences("bbcast", Activity.MODE_PRIVATE)
                 .getBoolean("perm_asked_$perm", false) &&
             !act.shouldShowRequestPermissionRationale(perm)
+
+    /** 已证实永久拒绝：疑似名单经真申请回调拒绝证实后才写，
+     *  之后可直接跳设置/自动申请跳过，不再反复无弹窗申请 */
+    private fun provenPermanentlyDenied(act: Activity, perm: String): Boolean =
+        permanentlyDenied(act, perm) &&
+            act.getSharedPreferences("bbcast", Activity.MODE_PRIVATE)
+                .getBoolean("perm_permanent_$perm", false)
+
+    private fun markProvenPermanent(act: Activity, perms: List<String>) {
+        val e = act.getSharedPreferences("bbcast", Activity.MODE_PRIVATE).edit()
+        perms.forEach { e.putBoolean("perm_permanent_$it", true) }
+        e.apply()
+    }
+
+    private fun clearProvenPermanent(act: Activity, perms: List<String>) {
+        val e = act.getSharedPreferences("bbcast", Activity.MODE_PRIVATE).edit()
+        perms.forEach { e.remove("perm_permanent_$it") }
+        e.apply()
+    }
 
     /**
      * 永久拒绝恢复：发送通知跳系统通知设置页，其余运行时权限跳
@@ -762,19 +789,26 @@ object PermHost {
             endFlowDeferred(act)
             return
         }
-        // 永久拒绝项系统不再弹窗：全是永久拒绝直接跳设置恢复；
-        // 混合时先弹可申请项，答完回调再跳设置（pendingPermanent）
-        val permanent = missing.filter { permanentlyDenied(act, it) }
-        val askable = missing - permanent.toSet()
+        // 已证实永久拒绝直接跳设置恢复；疑似永久拒绝不跳详情，
+        // 与可申请项一起真申请一次：系统能弹窗就点允许（无障碍
+        // 武装时点「仅在使用该应用时允许」），无弹窗回调拒绝
+        // 才证实永久拒绝再跳详情（handlePermissionsResult）
+        val proven = missing.filter { provenPermanentlyDenied(act, it) }
+        val suspected = missing.filter { it !in proven && permanentlyDenied(act, it) }
+        val askable = missing - proven.toSet()
         if (askable.isEmpty()) {
             if (st.dispatchFlowGen != 0) Perms.clearServerFlow(st.dispatchFlowGen)
-            openPermanentSettings(act, permanent)
+            openPermanentSettings(act, proven)
             return
         }
         st.pendingAskGen = st.dispatchFlowGen
-        st.pendingPermanent = permanent
-        markAsked(act, askable)
-        Diag.log("[权限] 网页请求系统授权：" + askable.joinToString("、") { Perms.labelOf(it) })
+        st.pendingPermanent = suspected + proven
+        // 申请标记不在申请前写：申请被取消/未弹窗时标记会造成
+        // 永久拒绝误判，改到结果回调非空（系统真作答）时写
+        Diag.log("[权限] 网页请求系统授权：" + askable.joinToString("、") { Perms.labelOf(it) } +
+            if (suspected.isEmpty()) "" else
+                "（疑似永久拒绝先弹窗核实：" +
+                    suspected.joinToString("、") { Perms.labelOf(it) } + "）")
         CalcRouter.expectSystemPage()
         act.requestPermissions(askable.toTypedArray(), reqCode)
     }
@@ -904,6 +938,19 @@ object PermHost {
         }
         if (gen != 0) Perms.clearServerFlow(gen)
         Diag.log("[权限] 结果回调 req=$requestCode ${permissions.joinToString()} -> ${grantResults.joinToString()}")
+        if (grantResults.isEmpty()) {
+            // 申请被取消（未弹窗/被打断）：不写申请标记、不判
+            // 永久拒绝、不跳应用详情，下次申请照常弹窗
+            st.pendingPermanent = emptyList()
+            Diag.log("[权限] 系统授权申请被取消（未弹窗），不记永久拒绝")
+            changed(act)
+            if (!st.pausedDuringFlow) endFlowDeferred(act)
+            return true
+        }
+        markAsked(act, permissions.toList())
+        clearProvenPermanent(act, permissions.filterIndexed { i, _ ->
+            grantResults.getOrNull(i) == PackageManager.PERMISSION_GRANTED
+        })
         for (i in permissions.indices) {
             // 授予成功由下一帧的状态对比统一记录，这里只记录被拒绝，避免重复
             if (grantResults.getOrNull(i) != PackageManager.PERMISSION_GRANTED) {
@@ -915,13 +962,17 @@ object PermHost {
         if (grantResults.any { it == PackageManager.PERMISSION_GRANTED }) {
             AgentService.refreshForegroundTypes(act, fromVisible = true)
         }
-        // 混合申请中永久拒绝项：可弹窗项答完跳设置恢复，流程
-        // 抑制延续到设置页返回 resumed 结束，留在原页
-        val permanent = st.pendingPermanent.filter {
-            act.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        // 疑似永久拒绝经真申请证实：回调拒绝且 rationale=false
+        // （系统没弹窗或拒绝后成永久拒绝）才跳应用详情恢复；
+        // 弹窗答了允许/普通拒绝（rationale=true）不跳。已证实
+        // 项混在申请里同口径。流程抑制延续到设置页返回结束。
+        val permanent = st.pendingPermanent.filter { perm ->
+            act.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED &&
+                !act.shouldShowRequestPermissionRationale(perm)
         }
         st.pendingPermanent = emptyList()
         if (permanent.isNotEmpty()) {
+            markProvenPermanent(act, permanent)
             openPermanentSettings(act, permanent)
             return true
         }

@@ -2369,7 +2369,8 @@ class BbAccessibilityService : AccessibilityService() {
         val allow = listOf("全部允许", "全部允許", "Allow all",
             "允许访问所有照片", "允许访问所有相片", "Allow access to all photos",
             "始终允许", "Allow all the time", "仅在使用该应用时允许", "仅在使用中允许",
-            "使用应用时允许", "While using the app", "Allow only while using the app",
+            "仅在使用时允许", "仅在使用期间允许", "使用应用时允许", "使用时允许",
+            "While using the app", "Allow only while using the app", "While in use",
             "允许", "允許", "Allow", "仅本次允许", "只允许一次", "允许一次",
             "Only this time", "Allow only this time",
             "开启", "開啟", "Turn on", "Enable", "确定", "確定", "OK")
@@ -2391,7 +2392,8 @@ class BbAccessibilityService : AccessibilityService() {
             // 永久拒绝恢复：应用详情>权限>对应项详情页允许单选
             "camera", "microphone", "sms", "call_log", "call", "contacts",
             "location", "post_notifications" -> listOf("全部允许", "始终允许",
-                "仅在使用该应用时允许", "仅在使用中允许", "允许", "允許",
+                "仅在使用该应用时允许", "仅在使用中允许", "仅在使用时允许",
+                "仅在使用期间允许", "使用时允许", "允许", "允許",
                 "Allow all", "Allow all the time", "While using the app", "Allow",
                 "允许通知", "显示通知", "Allow notifications", "Show notifications")
             else -> emptyList()
@@ -2537,6 +2539,57 @@ class BbAccessibilityService : AccessibilityService() {
                         performGlobalAction(GLOBAL_ACTION_BACK)
                     }
                     continue
+                }
+            }
+            // 0b) 运行时权限弹窗（permissioncontroller）允许按钮
+            // 绝对优先：先点「仅在使用该应用时允许/允许」，不先
+            // 走开关/导航关联（弹窗背后设置页/单选关联会抢点或
+            // 误点拒绝档位）。viewId 定位优先，文案等值兜底，
+            // 拒绝 id/文案永不点（click 入口硬拦）。
+            if (pkg.contains("permissioncontroller")) {
+                val byId = nodes.filter { node ->
+                    val vid = runCatching { node.viewIdResourceName }.getOrNull() ?: ""
+                    node.isVisibleToUser && node.isEnabled && vid.contains("permission_allow") &&
+                        !vid.contains("deny") && !vid.contains("dont") &&
+                        !vid.contains("limited") && !vid.contains("select") &&
+                        !vid.contains("partial") &&
+                        texts(node).none { t -> (deny + limited).any { d ->
+                            compactText(t).contains(compactText(d), true) } }
+                }.filter { node ->
+                    targetId != "photos" ||
+                        (runCatching { node.viewIdResourceName }.getOrNull() ?: "")
+                            .contains("allow_all") ||
+                        texts(node).any { t ->
+                            listOf("全部允许", "全部允許", "允许访问所有照片",
+                                "允许访问所有相片", "Allow all",
+                                "Allow access to all photos")
+                                .any { eqText(t, it) } }
+                }.sortedByDescending { node ->
+                    val vid = runCatching { node.viewIdResourceName }.getOrNull() ?: ""
+                    when {
+                        texts(node).any { eqText(it, "全部允许") || eqText(it, "Allow all") } -> 3
+                        vid.contains("allow_all") -> 2
+                        texts(node).any { t -> allow.any { eqText(t, it) } } -> 1
+                        else -> 0
+                    }
+                }.firstOrNull()
+                if (byId != null) {
+                    val label = texts(byId).firstOrNull() ?: "允许"
+                    if (click(byId, label, pkg, "权限弹窗允许(viewId)")) return
+                }
+                for (label in allow) {
+                    if (targetId == "background_location" &&
+                        (label.contains("仅在使用") || label.contains("使用应用时") ||
+                            label.contains("使用时允许") ||
+                            label.contains("while using", true))) continue
+                    val n = nodes.firstOrNull { node ->
+                        node.isVisibleToUser && node.isEnabled && texts(node).any { t ->
+                            (deny + limited).none { d ->
+                                compactText(t).contains(compactText(d), true) } &&
+                                eqText(t, label)
+                        }
+                    } ?: continue
+                    if (click(n, label, pkg, "权限弹窗允许")) return
                 }
             }
             // 1) 目标开关/单选：关键词关联行内 checkable。暂停闲置
