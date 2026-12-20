@@ -373,9 +373,9 @@ async function requestPermission(p, row) {
 }
 
 
-// 一键授权按钮：手动触发，不受看门狗 adbGrant 开关限制（开关只控制
-// 客户端打开时自动授权）；点击下发 perm_grant_all，客户端走
-// ADB->无障碍->root->弹窗授权链。仅无设备/离线/下发中禁用。
+// 一键授权按钮：手动触发，开关关也能点；root 静默阶段受看门狗
+// adbGrant 控制（开 root 优先，关跳过 root 走 ADB->无障碍->弹窗）。
+// 点击下发 perm_grant_all。仅无设备/离线/下发中禁用。
 let grantAllBusy = false;
 async function grantAllPerms() {
   const info = document.getElementById('liveInfo');

@@ -814,6 +814,13 @@ internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
 
     override fun supportsFeature(feature: String): Boolean = dadb.supportsFeature(feature)
     override fun close() = dadb.close()
+
+    /** 握手卡住时强关底层 socket 终止等待（Dadb 接口无此方法，
+     *  实现类 closeConnection 公开，反射调用；失败退普通 close）。 */
+    fun forceClose() {
+        runCatching { dadb.javaClass.getMethod("closeConnection").invoke(dadb) }
+        runCatching { dadb.close() }
+    }
 }
 
 @android.annotation.TargetApi(Build.VERSION_CODES.S)

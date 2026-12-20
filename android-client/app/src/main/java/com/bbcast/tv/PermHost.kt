@@ -77,6 +77,17 @@ abstract class PermHostActivity : Activity() {
         // 诊断/设置/引导）：延后一帧确认本页仍是前台页再弹，
         // 主页路由转计算器的转场中不在主页抢先弹窗
         PermHost.maybeRequestNotifPermission(this)
+        // ADB 自动授权任意普通页触发：此前只挂 MainActivity，计算器
+        // 落点默认开时打开客户端停计算器页、自动握手永不发起，网页
+        // 手动点授权才成功。延后一帧确认本页仍前台且无权限流程在
+        // 处理（通知权限/一键授权弹窗不叠），后台线程握手不堵界面。
+        Handler(Looper.getMainLooper()).post {
+            if (isFinishing || isDestroyed) return@post
+            if (!CalcRouter.isResumed(this) || CalcRouter.permFlowActive()) return@post
+            thread(name = "adb-auto-authorize") {
+                runCatching { Adb.autoAuthorize(this@PermHostActivity) }
+            }
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -236,7 +247,7 @@ object PermHost {
      * stayInPlace=true 时流程抑制计算器锁定，结束留在原页。
      */
     fun dispatch(act: Activity, id: String, gen: Int, screenAuto: Boolean, stayInPlace: Boolean,
-                 screenRetreat: Boolean = false, screenRootFirst: Boolean = false) {
+                 screenRetreat: Boolean = false, screenRootMode: Int = ScreenConsentAuto.ROOT_DEFAULT) {
         state(act).allowSuppress = stayInPlace
         if (stayInPlace) beginFlow(act)
         // 服务端流程已因断开作废（代次对不上）：旧请求直接丢弃，
@@ -289,7 +300,7 @@ object PermHost {
                 }
                 // 自动确认标记由开机/覆盖升级任务或服务端触发经 Perms 传入；手动点击不带标记
                 "screen" -> launchScreenShare(act, autoConfirmRequested = screenAuto,
-                    retreatAfterGrant = screenRetreat, rootFirst = screenRootFirst)
+                    retreatAfterGrant = screenRetreat, rootMode = screenRootMode)
                 // ADB/虚拟屏与客户端内点击同路径：按状态弹窗/跳开发者
                 // 选项/说明框，不能只后台握手——开发者模式未开或端口
                 // 未监听时握手必然失败且设备上无任何弹窗（网页点击
@@ -321,19 +332,19 @@ object PermHost {
         val gen = intent.getIntExtra("perm_flow_gen", 0)
         val screenAuto = intent.getBooleanExtra("screen_consent_auto", false)
         val screenRetreat = intent.getBooleanExtra("screen_consent_retreat", false)
-        val screenRootFirst = intent.getBooleanExtra("screen_consent_root_first", false)
+        val screenRootMode = intent.getIntExtra("screen_consent_root_mode", ScreenConsentAuto.ROOT_DEFAULT)
         // 消费掉请求标记：同一 Intent 不重复执行（旋转/恢复不复活旧流程）
         intent.removeExtra("req_perm")
         intent.removeExtra("perm_flow_gen")
         intent.removeExtra("screen_consent_auto")
         intent.removeExtra("screen_consent_retreat")
-        intent.removeExtra("screen_consent_root_first")
+        intent.removeExtra("screen_consent_root_mode")
         state(act).allowSuppress = true
         beginFlow(act)
         main.post {
             if (act.isFinishing || act.isDestroyed) endFlow(act)
             else dispatch(act, id, gen, screenAuto, stayInPlace = true, screenRetreat = screenRetreat,
-                screenRootFirst = screenRootFirst)
+                screenRootMode = screenRootMode)
         }
         return true
     }
@@ -725,7 +736,7 @@ object PermHost {
     }
 
     fun launchScreenShare(act: Activity, autoConfirmRequested: Boolean = false,
-                          retreatAfterGrant: Boolean = false, rootFirst: Boolean = false) {
+                          retreatAfterGrant: Boolean = false, rootMode: Int = ScreenConsentAuto.ROOT_DEFAULT) {
         beginFlow(act)
         val st = state(act)
         if (ScreenCaptureService.running) { changed(act); endFlowDeferred(act); return }
@@ -736,12 +747,13 @@ object PermHost {
         st.screenConsentRetreatAfterGrant = retreatAfterGrant
         st.screenFlowGen = st.dispatchFlowGen
         Diag.log("[权限] 请求屏幕共享授权" +
-            if (autoConfirm && rootFirst) "（自动触发，root/ADB/无障碍自动确认）"
+            if (autoConfirm && rootMode == ScreenConsentAuto.ROOT_FIRST) "（自动触发，root/ADB/无障碍自动确认）"
+            else if (autoConfirm && rootMode == ScreenConsentAuto.NO_ROOT) "（自动触发，ADB/无障碍自动确认，不用 root）"
             else if (autoConfirm) "（自动触发，ADB/无障碍/root 自动确认）" else "（手动确认）")
         // 无障碍自动检测只限开机自启、应用自身覆盖升级与服务端触发：
         // 手动打开应用点屏幕采集不武装，并清掉可能残留的旧武装窗口，
         // 避免手动弹窗被上一轮自动任务顺带点掉。
-        if (autoConfirm) ScreenConsentAuto.start(act, rootFirst = rootFirst)
+        if (autoConfirm) ScreenConsentAuto.start(act, rootMode = rootMode)
         else ScreenConsentAuto.stop()
         try {
             val mpm = act.getSystemService(MediaProjectionManager::class.java)

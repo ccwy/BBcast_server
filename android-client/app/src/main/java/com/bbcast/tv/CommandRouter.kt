@@ -169,8 +169,8 @@ object CommandRouter {
                     else true to JSONObject().put("requested", id)
                 }
                 "perm_grant_all" -> {
-                    // 实时画面权限卡一键授权：手动触发，不受看门狗
-                    // adbGrant 开关限制（开关只控制客户端打开时自动授权）。
+                    // 实时画面权限卡一键授权：手动触发，开关关也能跑；
+                    // root 静默阶段受看门狗 adbGrant 控制（关时跳过 root）。
                     if (Perms.grantAllAsync(ctx, "网页一键授权", force = true)) {
                         true to JSONObject().put("requested", "perm_grant_all")
                     } else {

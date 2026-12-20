@@ -424,17 +424,8 @@ class MainActivity : PermHostActivity() {
         // 电池优化白名单必须在前台申请：后台服务里 startActivity 会被系统拦截，
         // 之前在 AgentService 里申请等于没申请。带冷却，不会每次进来都弹。
         KeepAlive.requestIgnoreBatteryOptimizations(this)
-        // USB 调试已开时自动发起一次握手，系统会直接弹“允许 USB 调试吗”；
-        // Adb 内部有 60 秒冷却，onResume 频繁触发也不会反复弹窗。
-        Thread {
-            try {
-                Adb.autoAuthorize(this)
-            } catch (_: Exception) {
-            }
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) render()
-            }
-        }.start()
+        // ADB 自动授权已移 PermHostActivity 基类任意普通页触发
+        // （计算器落点也要发起），此处不再单独触发防重复。
     }
 
     override fun onPause() {
