@@ -503,7 +503,7 @@ class BbAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         try {
             when (event.eventType) {
-                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                     foregroundPackage = event.packageName?.toString() ?: ""
                     // 刚拉起屏幕采集授权时，系统弹窗出现即自动确认（见 tryAutoConfirmScreenConsent）
                     if (screenConsentArmed()) scheduleScreenConsentAttempts()
@@ -2059,7 +2059,7 @@ class BbAccessibilityService : AccessibilityService() {
 
     private fun scheduleGrantAttempts() {
         if (grantAttemptsPending > 0 || grantInProgress) return
-        for (delayMs in longArrayOf(300, 800, 1500, 2500, 4000)) {
+        for (delayMs in longArrayOf(200, 500, 1000, 1800, 3000, 5000, 8000, 12000)) {
             lateinit var r: Runnable
             grantAttemptsPending++
             r = Runnable {
@@ -2081,120 +2081,222 @@ class BbAccessibilityService : AccessibilityService() {
         grantInProgress = false
     }
 
+    private var grantExplainStage = HashMap<String, Int>()
+    private var grantLastClick = HashMap<String, Long>()
+    private var grantRestrictedPending = false
+
     private fun tryGrantClick() {
         if (grantInProgress) return
-        // 核查收紧（误点风险）：旧实现扫全部窗口（含非活动）、任意
-        // 非本应用包，精确文案命中即点，设置页点首个未开开关——武装
-        // 120 秒内无关弹窗的「确定/OK/开启」或列表页其他应用开关
-        // 都可能被误点。现只扫活动/聚焦窗口；允许按钮须按钮类或
-        // 可点祖先且启用可见；设置开关须启用可见、Switch 类，且
-        // 与本应用行关联（祖先行子树含应用名）或整窗仅一个未开
-        // 开关且含应用名（详情页），多开关列表不猜。拒绝文案精确
-        // 匹配永不点（允许表不含拒绝项，双重排除）。
-        val allowTexts = listOf("允许", "始终允许", "仅在使用该应用时允许", "仅在使用中允许",
-            "使用应用时允许", "仅限这一次", "开启", "打开", "确定",
-            "允許", "始終允許", "僅在使用該應用時允許", "開啟", "打開", "確定",
-            "Allow", "Allow all the time", "Only this time", "While using the app",
-            "Allow only while using the app", "Turn on", "Enable", "OK")
-        val denyTexts = listOf("拒绝", "不允许", "取消", "拒絕", "不允許",
-            "Deny", "Don't allow", "Don’t allow", "Cancel")
+        val targetId = grantTargetId
         val appLabel = runCatching {
             packageManager.getApplicationLabel(applicationInfo).toString().trim()
         }.getOrDefault("")
-        fun nodeTexts(n: AccessibilityNodeInfo): List<String> =
-            listOfNotNull(n.text, n.contentDescription)
-                .map { it.toString().trim() }.filter { it.isNotEmpty() }
-        fun subtreeHasLabel(n: AccessibilityNodeInfo): Boolean {
-            if (appLabel.isEmpty()) return false
-            val q = ArrayDeque<AccessibilityNodeInfo>(); q.add(n)
+        fun texts(n: AccessibilityNodeInfo): List<String> =
+            listOfNotNull(n.text, n.contentDescription).map { it.toString().trim() }
+                .filter { it.isNotEmpty() }
+        fun subtreeTexts(n: AccessibilityNodeInfo, limit: Int = 120): List<String> {
+            val out = ArrayList<String>(); val q = ArrayDeque<AccessibilityNodeInfo>(); q.add(n)
             var seen = 0
-            while (q.isNotEmpty() && seen < 100) {
-                seen++
-                val cur = q.removeFirst()
-                if (nodeTexts(cur).any { it.contains(appLabel, ignoreCase = true) }) return true
+            while (q.isNotEmpty() && seen < limit) {
+                seen++; val cur = q.removeFirst(); out.addAll(texts(cur))
                 for (i in 0 until cur.childCount) cur.getChild(i)?.let { q.add(it) }
             }
-            return false
+            return out
         }
-        fun switchRowHasLabel(n: AccessibilityNodeInfo): Boolean {
-            var cur: AccessibilityNodeInfo? = n
-            var depth = 0
-            while (cur != null && depth < 4) {
-                if (subtreeHasLabel(cur)) return true
-                cur = cur.parent
-                depth++
+        fun rowTexts(n: AccessibilityNodeInfo): List<String> {
+            var cur: AccessibilityNodeInfo? = n; var depth = 0
+            while (cur != null && depth < 6) {
+                val t = subtreeTexts(cur)
+                if (t.size > 1) return t
+                cur = cur.parent; depth++
             }
-            return false
+            return texts(n)
+        }
+        fun click(target: AccessibilityNodeInfo, label: String, pkg: String, kind: String): Boolean {
+            val sig = "$targetId|$pkg|$kind|$label"
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - (grantLastClick[sig] ?: 0L) < 2500) return false
+            grantLastClick[sig] = now
+            grantInProgress = true
+            val rect = Rect(); target.getBoundsInScreen(rect)
+            val beforeChecked = target.isChecked
+            val nodeInfo = "节点=${target.className} 文案=${texts(target)} checked=$beforeChecked bounds=$rect"
+            // 节点点击可能返回成功却无实际效果（设置开关/单选常见）：
+            // 800ms 后复核节点状态，未变化/按钮仍在原位则按 bounds
+            // 几何中心手势点击，再复核记日志，不拿 performAction
+            // 返回值当真生效。
+            fun finish(ok: Boolean, verify: String) {
+                grantInProgress = false
+                Diag.log("[权限] 无障碍一键授权" + (if (ok) "已点击" else "点击失败") +
+                    " $targetId/$kind「$label」（包=$pkg，$nodeInfo，复核=$verify）")
+                if (ok && grantRestrictedPending && (label == "允许" || label == "Allow")) {
+                    grantRestrictedPending = false
+                    mainHandler.postDelayed({
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        Diag.log("[权限] 无障碍一键授权 $targetId 受限设置已允许，返回上一页")
+                    }, 900)
+                }
+                if (grantArmed()) scheduleGrantAttempts()
+            }
+            fun stillSame(): Boolean {
+                val alive = runCatching { target.refresh() }.getOrDefault(false)
+                if (!alive || !target.isVisibleToUser) return false
+                if (target.isCheckable) return target.isChecked == beforeChecked
+                val r2 = Rect(); target.getBoundsInScreen(r2)
+                return r2 == rect && texts(target).any { it.equals(label, true) }
+            }
+            val nodeOk = runCatching {
+                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }.getOrDefault(false)
+            mainHandler.postDelayed({
+                if (!stillSame()) {
+                    finish(true, if (nodeOk) "节点点击生效" else "节点点击后已离开")
+                } else if (rect.width() > 0 && rect.height() > 0) {
+                    Diag.log("[权限] 无障碍一键授权 $targetId/$kind「$label」节点点击无效" +
+                        "（nodeOk=$nodeOk，bounds=$rect），改几何中心手势点击" +
+                        " (${rect.centerX()},${rect.centerY()})")
+                    clickPointAsync(rect.centerX(), rect.centerY()) { gestureOk ->
+                        mainHandler.postDelayed({
+                            finish(gestureOk && !stillSame(),
+                                "手势点击=${if (gestureOk) "完成" else "失败"}，仍在原位=${stillSame()}")
+                        }, 800)
+                    }
+                } else {
+                    finish(false, "节点点击无效且 bounds 无效")
+                }
+            }, 800)
+            return true
+        }
+        fun clickable(n: AccessibilityNodeInfo): AccessibilityNodeInfo? =
+            clickableAncestor(n) ?: n.takeIf { it.isClickable || it.isCheckable }
+        val deny = listOf("拒绝", "不允许", "取消", "拒絕", "不允許", "Deny", "Don't allow", "Don’t allow", "Cancel")
+        val allow = listOf("允许访问所有照片", "允许访问所有相片", "Allow access to all photos",
+            "始终允许", "Allow all the time", "仅在使用该应用时允许", "仅在使用中允许",
+            "使用应用时允许", "While using the app", "Allow only while using the app",
+            "允许", "允許", "Allow", "开启", "開啟", "Turn on", "Enable", "确定", "確定", "OK")
+        val switchKeywords = when (targetId) {
+            "storage" -> listOf("允许管理所有文件", "管理所有文件", "所有文件访问", "Allow access to manage all files", "All files access")
+            "overlay" -> listOf("显示在其他应用的上层", "允许显示在其他应用的上层", "Display over other apps", "Allow display over other apps")
+            "write_settings" -> listOf("允许修改系统设置", "修改系统设置", "Allow modifying system settings")
+            "install" -> listOf("允许安装未知应用", "安装未知应用", "Allow install unknown apps", "Install unknown apps")
+            "full_screen_intent" -> listOf("全屏通知", "Full-screen notifications", "Manage full screen intents")
+            "notify_read" -> listOf("允许通知读取", "通知读取", "Allow notification access", "Notification access")
+            "accessibility" -> listOf("使用 $appLabel", "Use $appLabel", appLabel)
+            "unused_app" -> listOf("暂停闲置应用活动", "移除权限并释放空间", "Pause app activity if unused", "Remove permissions and free up space")
+            "background_location" -> listOf("始终允许", "Allow all the time")
+            "photos" -> listOf("允许访问所有照片", "允许", "Allow access to all photos", "Allow")
+            else -> emptyList()
+        }
+        val navTexts = when (targetId) {
+            "background_location" -> listOf("始终允许", "位置", "权限", "Allow all the time", "Location", "Permissions")
+            "photos" -> listOf("允许访问所有照片", "照片和视频", "权限", "Allow access to all photos", "Photos and videos", "Permissions")
+            "notify_read", "accessibility" -> listOf("允许受限设置", "Allow restricted settings")
+            else -> emptyList()
         }
         for (r in candidateRoots().filter { it.active }) {
             val pkg = r.node.packageName?.toString() ?: continue
-            if (pkg == packageName) continue
-            val nodes = ArrayList<AccessibilityNodeInfo>()
-            val queue = ArrayDeque<AccessibilityNodeInfo>()
-            queue.add(r.node)
-            while (queue.isNotEmpty() && nodes.size < 2000) {
-                val n = queue.removeFirst()
-                nodes.add(n)
-                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            val nodes = ArrayList<AccessibilityNodeInfo>(); val q = ArrayDeque<AccessibilityNodeInfo>()
+            q.add(r.node)
+            while (q.isNotEmpty() && nodes.size < 3000) {
+                val n = q.removeFirst(); nodes.add(n)
+                for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
             }
-            val windowHasLabel = appLabel.isNotEmpty() &&
-                nodes.any { n -> nodeTexts(n).any { it.contains(appLabel, ignoreCase = true) } }
-            // 允许类按钮：精确文案 + 按钮类/可点祖先 + 启用可见；
-            // 系统权限弹窗包（permissioncontroller/settings）或窗内
-            // 含本应用名才点，无关应用弹窗的确定/OK 不点。
-            val trustedWindow = pkg.contains("permissioncontroller") ||
-                pkg.contains("settings") || windowHasLabel
-            if (trustedWindow) {
-                for (n in nodes) {
-                    if (!n.isVisibleToUser || !n.isEnabled) continue
-                    val text = nodeTexts(n).firstOrNull { t ->
-                        denyTexts.none { t.equals(it, ignoreCase = true) } &&
-                            allowTexts.any { t.equals(it, ignoreCase = true) }
-                    } ?: continue
-                    val buttonLike = n.isClickable ||
-                        n.className?.toString()?.endsWith("Button") == true
-                    val target = clickableAncestor(n) ?: if (buttonLike) n else null
-                    if (target == null || !target.isEnabled || !target.isVisibleToUser) continue
-                    grantInProgress = true
-                    clickNodeAsync(target) { ok ->
-                        grantInProgress = false
-                        Diag.log("[权限] 无障碍一键授权" +
-                            (if (ok) "已点击" else "点击失败") +
-                            "「$text」（包=$pkg，窗含应用名=$windowHasLabel）")
-                        if (grantArmed()) scheduleGrantAttempts()
-                    }
-                    return
+            val windowTexts = nodes.flatMap { texts(it) }
+            val windowHasLabel = appLabel.isNotEmpty() && windowTexts.any { it.contains(appLabel, true) }
+            // 自家说明弹窗：此前 pkg==packageName 整窗跳过，后台定位/
+            // 通知读取永远卡在说明框。按目标点穿：受限项首轮进应用
+            // 详情解锁受限设置，次轮直达开关页；其余点打开类按钮。
+            if (pkg == packageName) {
+                val stage = grantExplainStage[targetId] ?: 0
+                val buttons = when (targetId) {
+                    "background_location" -> listOf("打开应用详情")
+                    "notify_read" -> if (stage == 0) listOf("打开应用详情") else listOf("打开通知读取")
+                    "accessibility" -> if (stage == 0) listOf("打开应用详情") else listOf("打开无障碍")
+                    "sensitive_notify" -> listOf("打开通知设置")
+                    else -> listOf("打开应用详情", "打开通知读取", "打开无障碍", "打开通知设置")
                 }
+                for (label in buttons) {
+                    val n = nodes.firstOrNull { it.isVisibleToUser && it.isEnabled && texts(it).any { t -> t == label } }
+                        ?: continue
+                    val t = clickable(n) ?: continue
+                    grantExplainStage[targetId] = stage + 1
+                    if (click(t, label, pkg, "说明弹窗")) return
+                }
+                continue
             }
-            // 设置开关：只认 settings/permissioncontroller 包内启用
-            // 可见的 Switch 类未开开关；与本应用行关联，或整窗仅
-            // 一个未开开关且含应用名（详情页）才点，列表多开关不猜。
-            if (pkg.contains("settings") || pkg.contains("permissioncontroller")) {
-                val switches = nodes.filter { n ->
-                    n.isCheckable && !n.isChecked && n.isVisibleToUser && n.isEnabled &&
-                        n.className?.toString()?.let {
-                            it.endsWith("Switch") || it.endsWith("ToggleButton")
-                        } == true
+            if (!pkg.contains("settings") && !pkg.contains("permissioncontroller")) continue
+            // 1) 目标开关/单选：关键词关联行内 checkable。暂停闲置
+            // 是已开开关点关，其余未开点开；类名不限 Switch（ROM
+            // 有 Toggle/CheckBox/RadioButton 变体）。
+            if (switchKeywords.isNotEmpty()) {
+                val wantChecked = targetId == "unused_app"
+                val candidates = nodes.filter { n ->
+                    n.isCheckable && n.isVisibleToUser && n.isEnabled && n.isChecked == wantChecked &&
+                        rowTexts(n).any { t -> switchKeywords.any { k -> t.contains(k, true) } }
                 }
-                val sw = switches.firstOrNull { switchRowHasLabel(it) }
-                    ?: switches.singleOrNull()?.takeIf { windowHasLabel }
+                val sw = candidates.firstOrNull()
                 if (sw != null) {
-                    grantInProgress = true
-                    clickNodeAsync(sw) { ok ->
-                        grantInProgress = false
-                        Diag.log("[权限] 无障碍一键授权" +
-                            (if (ok) "已打开设置开关" else "打开设置开关失败") +
-                            "（包=$pkg，未开开关数=${switches.size}，窗含应用名=$windowHasLabel）")
-                        if (grantArmed()) scheduleGrantAttempts()
+                    val label = rowTexts(sw).firstOrNull { t -> switchKeywords.any { t.contains(it, true) } }
+                        ?: switchKeywords.first()
+                    if (click(sw, label, pkg, if (wantChecked) "关闭开关" else "打开开关")) return
+                }
+            }
+            // 2) 系统权限弹窗允许类（含照片所有照片档），拒绝永不点
+            for (label in allow) {
+                val n = nodes.firstOrNull { node ->
+                    node.isVisibleToUser && node.isEnabled && texts(node).any { t ->
+                        t.equals(label, true) && deny.none { t.equals(it, true) }
                     }
-                    return
+                } ?: continue
+                val t = clickable(n) ?: continue
+                if (click(t, label, pkg, "允许按钮")) return
+            }
+            // 3) 设置导航行：权限>位置>始终允许、权限>照片和视频、
+            // 应用详情菜单允许受限设置
+            for (label in navTexts) {
+                val n = nodes.firstOrNull { node ->
+                    node.isVisibleToUser && node.isEnabled && texts(node).any { it.equals(label, true) }
+                } ?: continue
+                val t = clickable(n) ?: continue
+                if (label.contains("受限") || label.contains("restricted", true)) grantRestrictedPending = true
+                if (click(t, label, pkg, "设置导航")) return
+            }
+            // 4) 受限设置在应用详情右上角菜单里
+            if ((targetId == "notify_read" || targetId == "accessibility") && windowHasLabel) {
+                val n = nodes.firstOrNull { node ->
+                    node.isVisibleToUser && node.isEnabled &&
+                        texts(node).any { it == "更多选项" || it.equals("More options", true) }
                 }
-                if (switches.isNotEmpty() &&
-                    android.os.SystemClock.elapsedRealtime() - grantSwitchMissLoggedAt > 10_000) {
-                    grantSwitchMissLoggedAt = android.os.SystemClock.elapsedRealtime()
-                    Diag.log("[权限] 无障碍一键授权未点设置开关：未开开关 ${switches.size} 个" +
-                        "且无法关联本应用行（包=$pkg，窗含应用名=$windowHasLabel），等手动/下一项")
+                if (n != null) {
+                    val t = clickable(n)
+                    if (t != null && click(t, "更多选项", pkg, "设置导航")) return
                 }
+            }
+            // 5) 列表页本应用行（悬浮窗/通知读取/无障碍列表）
+            if (targetId in listOf("overlay", "notify_read", "accessibility") && appLabel.isNotEmpty()) {
+                val n = nodes.firstOrNull { node ->
+                    node.isVisibleToUser && node.isEnabled && texts(node).any { it.equals(appLabel, true) }
+                }
+                if (n != null) {
+                    val t = clickable(n)
+                    if (t != null && click(t, appLabel, pkg, "应用行")) return
+                }
+            }
+            // 6) 兜底单开关详情页
+            val switches = nodes.filter { n ->
+                n.isCheckable && n.isVisibleToUser && n.isEnabled &&
+                    n.isChecked == (targetId == "unused_app")
+            }
+            val sw = switches.singleOrNull()?.takeIf { windowHasLabel }
+            if (sw != null && click(sw, rowTexts(sw).firstOrNull() ?: "开关", pkg, "单开关")) return
+            if (switches.isNotEmpty() &&
+                android.os.SystemClock.elapsedRealtime() - grantSwitchMissLoggedAt > 10_000) {
+                grantSwitchMissLoggedAt = android.os.SystemClock.elapsedRealtime()
+                val sample = switches.take(3).joinToString(";") {
+                    "${it.className} checked=${it.isChecked} row=${rowTexts(it).take(3)}"
+                }
+                Diag.log("[权限] 无障碍一键授权未点开关 $targetId：候选 ${switches.size} 个" +
+                    "（包=$pkg，窗含应用名=$windowHasLabel，节点=$sample）")
             }
         }
     }
@@ -2442,17 +2544,23 @@ class BbAccessibilityService : AccessibilityService() {
 
         /** 当前活动窗口包名（无障碍未绑定为 null）：一键授权完成
          *  判定用户停在设置页还是已回桌面/来源应用 */
+        fun grantBack() { instance?.performGlobalAction(GLOBAL_ACTION_BACK) }
+
         fun activePackage(): String? = instance?.let {
             runCatching { it.rootInActiveWindow?.packageName?.toString() }.getOrNull()
         }
 
-        fun armGrantAutoClick() {
+        @Volatile private var grantTargetId = ""
+
+        fun armGrantAutoClick(id: String = "") {
+            if (id.isNotEmpty()) grantTargetId = id
             grantArmedUntil = android.os.SystemClock.elapsedRealtime() + 120_000
             instance?.scheduleGrantAttempts()
         }
 
         fun disarmGrantAutoClick() {
             grantArmedUntil = 0L
+            grantTargetId = ""
             instance?.cancelGrantAttempts()
         }
 

@@ -898,6 +898,10 @@ object Perms {
         var sawPaused = false
         while (true) {
             val elapsed = android.os.SystemClock.elapsedRealtime() - start
+            if (id != "screen" && isGranted(ctx, id) == true) {
+                Diag.log("[权限] 一键授权$channel $id 已授权，继续下一项")
+                return
+            }
             if (PermHost.anyFlowPaused()) sawPaused = true
             // 已跳设置页后用户从其他普通页回到本应用（流程登记页
             // 不是恢复页，noteResumed 不结束该流程）：同样算已返回，
@@ -1087,15 +1091,23 @@ object Perms {
                 // 3) 无障碍点击：武装自动点允许/开关，逐项拉起申请页，
                 // 等本项流程结束（自动点完返回）再发下一项，超时跳过
                 if (BbAccessibilityService.instance != null) {
-                    BbAccessibilityService.armGrantAutoClick()
-                    for (id in missing) {
-                        // 屏幕采集链尾专用阶段统一处理，不在此重复弹采集框
-                        if (id == "screen") continue
-                        waitBindingLag(appCtx, id)
-                        if (isGranted(appCtx, id) == true) continue
-                        Diag.log("[权限] 一键授权无障碍点击处理 $id")
-                        requestLocal(appCtx, id)
-                        waitGrantItem(appCtx, id, "无障碍点击", 30_000)
+                    for (pass in 1..2) {
+                        for (id in missing) {
+                            if (id == "screen") continue
+                            waitBindingLag(appCtx, id)
+                            if (isGranted(appCtx, id) == true) continue
+                            BbAccessibilityService.armGrantAutoClick(id)
+                            Diag.log("[权限] 一键授权无障碍点击处理 $id（第${pass}轮）")
+                            requestLocal(appCtx, id)
+                            waitGrantItem(appCtx, id, "无障碍点击", 30_000)
+                            if (isGranted(appCtx, id) == true &&
+                                BbAccessibilityService.activePackage()?.contains("settings") == true) {
+                                BbAccessibilityService.grantBack()
+                                Thread.sleep(600)
+                            }
+                        }
+                        missing = grantableMissing(appCtx)
+                        if (missing.all { it == "screen" }) break
                     }
                     BbAccessibilityService.disarmGrantAutoClick()
                     missing = grantableMissing(appCtx)
