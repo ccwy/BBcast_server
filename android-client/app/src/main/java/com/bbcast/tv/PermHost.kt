@@ -183,6 +183,15 @@ object PermHost {
 
     fun flowEndSeq(): Int = flowEndSeq
 
+    /** 屏幕采集结果计数：授权弹窗真正答完/拉起失败才递增。
+     *  一键授权等 screen 项不能靠通用 flowEndSeq——上一项（悬浮窗
+     *  设置页）流程在采集触发后才结束时，通用计数变化会误判采集
+     *  已处理完、立即切 ADB 项，采集弹窗被后续拉起冲掉无人点
+     *  「立即开始」（真机同秒返回未授权）。 */
+    @Volatile private var screenResultSeq = 0
+
+    fun screenResultSeq(): Int = screenResultSeq
+
     fun anyFlowActive(): Boolean =
         synchronized(states) { states.values.any { it.flowActive } }
 
@@ -207,7 +216,16 @@ object PermHost {
     /** 当前页处理开始：登记抑制，计算器锁定/切出后台切页不打断权限流程 */
     private fun beginFlow(act: Activity) {
         val st = state(act)
-        if (st.flowActive || !st.allowSuppress) return
+        if (!st.allowSuppress) return
+        if (st.flowActive) {
+            // 新一项接续上一项未结束的流程（上一项已授权、链已切
+            // 下一项但页面还停在设置页）：pausedDuringFlow 是上一项
+            // 跳设置页留下的，拉回落点页 resumed 会误判新流程结束，
+            // 屏幕采集刚触发就被判处理完。清掉旧暂停标记，新流程
+            // 自己的系统弹窗暂停再重新登记。
+            st.pausedDuringFlow = false
+            return
+        }
         st.flowActive = true
         st.pausedDuringFlow = false
         CalcRouter.beginPermFlow()
@@ -803,6 +821,7 @@ object PermHost {
             st.screenConsentAutoConfirm = false
             st.screenConsentRetreatAfterGrant = false
             Diag.log("[权限] 拉起屏幕共享授权失败：${e.javaClass.simpleName}: ${e.message}")
+            screenResultSeq++
             endFlowDeferred(act)
         }
     }
@@ -815,6 +834,7 @@ object PermHost {
     fun handleActivityResult(act: Activity, requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != MP_REQ) return false
         val st = state(act)
+        screenResultSeq++
         ScreenConsentAuto.stop()
         val autoConfirm = st.screenConsentAutoConfirm
         val retreat = st.screenConsentRetreatAfterGrant

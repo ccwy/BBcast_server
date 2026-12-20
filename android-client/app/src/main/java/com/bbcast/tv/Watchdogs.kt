@@ -83,8 +83,9 @@ object Watchdogs {
         // 网页把无障碍自恢复由关拨开=明确想恢复，清掉手动关闭标记（握手重放同值不触发）
         if (changed.contains("${nameOf(ACCESSIBILITY)}=开")) AgentService.clearA11yUserOff(ctx)
         AudioPlayer.setWatchdogEnabled(enabled(ctx, AUDIO))
-        // 屏幕采集自动化刚关：立即解除已武装的自动点击，不等当前弹窗走完
-        if (!enabled(ctx, SCREEN_AUTO)) ScreenConsentAuto.stop()
+        // 屏幕采集自动化刚关：立即解除看门狗控制的自动点击；
+        // 一键授权独立点击不受 screenAuto 开关控制，不误停
+        if (!enabled(ctx, SCREEN_AUTO)) ScreenConsentAuto.stopIfWatchdogControlled()
         // 静默安装刚关：立即解除已武装的安装自动点击，当前弹窗改手动确认
         if (!enabled(ctx, SILENT_INSTALL)) {
             BbAccessibilityService.disarmInstallAutoClick()

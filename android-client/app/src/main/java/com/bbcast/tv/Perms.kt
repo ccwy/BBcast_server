@@ -473,7 +473,7 @@ object Perms {
         if (android.os.SystemClock.elapsedRealtime() - serverFlowAt > 600_000L) return
         Diag.log("[权限] 连接断开，取消未完成的服务端权限申请：$id")
         if (id == "screen") {
-            ScreenConsentAuto.stop()
+            ScreenConsentAuto.stopIfWatchdogControlled()
             lastScreenConsentAt = -15_000L
             cancelScreenConsentNotification(ctx)
         }
@@ -1012,10 +1012,40 @@ object Perms {
             if (rootMode == ScreenConsentAuto.ROOT_FIRST)
                 "，root/ADB/无障碍几何定位点立即开始，都无效弹窗手动确认"
             else "，看门狗自动一键授权关闭不用 root，ADB/无障碍几何定位点立即开始，都无效弹窗手动确认")
-        requestScreenConsent(ctx, "一键授权", autoConfirm = true, force = true, rootMode = rootMode)
-        // 自动确认三路最长约 60 秒，再留手动确认时间，单项封顶 90 秒
-        // 后台无悬浮窗走全屏通知拉起，用户点通知才登记流程，拉起宽限放宽
-        waitGrantItem(ctx, "screen", "屏幕采集", 90_000, startGraceMs = 30_000)
+        // 独立等待采集结果，不靠通用流程结束计数：上一项设置页
+        // 流程在触发后结束会误判 screen 已处理完同秒切下一项，
+        // 弹窗被冲掉（真机）。只认采集服务已授权或弹窗结果回调；
+        // 弹窗未被无障碍识别就极早取消（拉起被冲掉）重试一次。
+        var attempt = 0
+        while (attempt < 2 && !ScreenCaptureService.running) {
+            attempt++
+            val seq0 = PermHost.screenResultSeq()
+            val startedAt = android.os.SystemClock.elapsedRealtime()
+            requestScreenConsent(ctx, "一键授权", autoConfirm = true, force = true, rootMode = rootMode)
+            val deadline = startedAt + 90_000
+            while (!ScreenCaptureService.running &&
+                PermHost.screenResultSeq() == seq0 &&
+                android.os.SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(250)
+            }
+            if (ScreenCaptureService.running) break
+            if (PermHost.screenResultSeq() == seq0) {
+                Diag.log("[权限] 一键授权屏幕采集等待超时 90 秒，跳下一项")
+                ScreenConsentAuto.stop()
+                PermHost.forceEndAllFlows()
+                break
+            }
+            // 结果已回但未授权：等采集服务起来复核
+            repeat(4) { if (!ScreenCaptureService.running) Thread.sleep(250) }
+            val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+            if (!ScreenCaptureService.running && attempt == 1 && elapsed < 5_000 &&
+                !BbAccessibilityService.screenConsentMatchedFlag) {
+                Diag.log("[权限] 一键授权屏幕采集弹窗未识别就已取消（${elapsed}ms），重新触发一次")
+                Thread.sleep(600)
+                continue
+            }
+            break
+        }
         if (ScreenCaptureService.running) {
             if (!ScreenCaptureService.capturing) ScreenCaptureService.stopPipeline()
             Diag.log("[权限] 一键授权屏幕采集完成：已授权保留令牌，" +

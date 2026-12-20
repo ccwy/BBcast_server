@@ -1120,8 +1120,8 @@ class BbAccessibilityService : AccessibilityService() {
 
     private fun scheduleScreenConsentAttempts() {
         if (screenConsentAttemptsPending > 0 || screenConsentInProgress) return
-        // 覆盖整个 20 秒武装期：慢设备弹窗晚出现也能命中；窗口事件也会再触发排程
-        for (delayMs in longArrayOf(300, 800, 1500, 3000, 5000, 8000, 12000, 17000)) {
+        // 覆盖整个 30 秒武装期：慢设备弹窗晚出现也能命中；窗口事件也会再触发排程
+        for (delayMs in longArrayOf(200, 500, 1000, 1800, 3000, 5000, 8000, 12000, 18000, 25000)) {
             lateinit var r: Runnable
             screenConsentAttemptsPending++
             r = Runnable {
@@ -1142,7 +1142,7 @@ class BbAccessibilityService : AccessibilityService() {
             // 以「已确认点中」为准：认出弹窗但点击一直失败/手势一直落空也要留日志，
             // 旧实现 matched 后到期静默，事后分不清没触发还是点了没生效
             if (!screenConsentConfirmed && !screenConsentInProgress) {
-                Diag.log("[权限] 无障碍自动确认屏幕采集：20 秒内" +
+                Diag.log("[权限] 无障碍自动确认屏幕采集：30 秒内" +
                     (if (screenConsentMatched) "已识别弹窗但未确认点中开始" else "未识别到本应用授权弹窗") +
                     "，需手动确认" +
                     if (screenConsentMissSummary.isNotEmpty()) "（最近扫描：$screenConsentMissSummary）" else "（未扫到任何窗口）")
@@ -1157,7 +1157,7 @@ class BbAccessibilityService : AccessibilityService() {
             screenConsentMissLogged = false
         }
         screenConsentExpiry = expiry
-        mainHandler.postDelayed(expiry, 20_500)
+        mainHandler.postDelayed(expiry, 30_500)
     }
 
     private fun cancelScreenConsentAttempts() {
@@ -1225,6 +1225,11 @@ class BbAccessibilityService : AccessibilityService() {
             var cancel: AccessibilityNodeInfo? = null
             var buttonPanel: AccessibilityNodeInfo? = null
             var entireScreen: AccessibilityNodeInfo? = null
+            // 弹窗内容 bounds 并集（标题/正文/取消等有文案节点）：
+            // buttonPanel 被敏感过滤时不能拿整窗根节点当面板推算，
+            // 根节点是全屏，推算点会落到屏幕边缘错过「立即开始」
+            val dialogContentBounds = Rect()
+            val rootBounds = Rect().also { r.node.getBoundsInScreen(it) }
             val nodeSummary = ArrayList<String>()
             val clickableCandidates = ArrayList<AccessibilityNodeInfo>()
             val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -1251,6 +1256,15 @@ class BbAccessibilityService : AccessibilityService() {
                     nodeSummary.add("$cls|$vid|${if (n.isClickable) "可点" else "-"}|$label|bounds=$nb")
                 }
                 if (n.isClickable && !n.isCheckable) clickableCandidates.add(n)
+                if (texts.isNotEmpty() && n !== r.node) {
+                    val nb2 = Rect(); n.getBoundsInScreen(nb2)
+                    if (nb2.width() > 0 && nb2.height() > 0 &&
+                        (nb2.width() < rootBounds.width() * 0.98 ||
+                            nb2.height() < rootBounds.height() * 0.98)) {
+                        if (dialogContentBounds.isEmpty) dialogContentBounds.set(nb2)
+                        else dialogContentBounds.union(nb2)
+                    }
+                }
                 for (text in texts) {
                     val capturePhrase = listOf(
                         // 13 及以下截取类；14+ 录制或投放类（繁体一并兼容）
@@ -1324,7 +1338,9 @@ class BbAccessibilityService : AccessibilityService() {
             // 取消按钮与面板同行且取消不占满整行（非竖排堆叠）时才推算，防误点。
             val gesturePoint: Pair<Int, Int>? = if (start == null && capturePhraseHit && appLabelHit) {
                 val cancelBounds = Rect().also { cancel?.getBoundsInScreen(it) }
-                val panelBounds = Rect().also { (buttonPanel ?: r.node).getBoundsInScreen(it) }
+                val panelBounds = if (buttonPanel != null) Rect().also { buttonPanel.getBoundsInScreen(it) }
+                    else if (!dialogContentBounds.isEmpty) Rect(dialogContentBounds)
+                    else Rect().also { r.node.getBoundsInScreen(it) }
                 if (cancel != null && cancelBounds.width() > 0 && cancelBounds.height() > 0 &&
                     panelBounds.width() > 0 && cancelBounds.width() < panelBounds.width() * 0.45 &&
                     cancelBounds.centerY() in panelBounds.top..panelBounds.bottom
@@ -1358,6 +1374,7 @@ class BbAccessibilityService : AccessibilityService() {
             if (!capturePhraseHit || !appLabelHit) continue
             if (!startUsable && gesturePoint == null) continue
             screenConsentMatched = true
+            screenConsentMatchedFlag = true
             screenConsentInProgress = true
             val startNode = start?.let { clickableAncestor(it) ?: it }
             val cbNode = checkbox
@@ -1807,6 +1824,11 @@ class BbAccessibilityService : AccessibilityService() {
             val clickables = ArrayList<AccessibilityNodeInfo>()
             var buttonPanel: AccessibilityNodeInfo? = null
             var entireScreen: AccessibilityNodeInfo? = null
+            // 弹窗内容 bounds 并集（标题/正文/取消等有文案节点）：
+            // buttonPanel 被敏感过滤时不能拿整窗根节点当面板推算，
+            // 根节点是全屏，推算点会落到屏幕边缘错过「立即开始」
+            val dialogContentBounds = Rect()
+            val rootBounds = Rect().also { r.node.getBoundsInScreen(it) }
             val nodeSummary = ArrayList<String>()
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(r.node)
@@ -1859,6 +1881,15 @@ class BbAccessibilityService : AccessibilityService() {
                     if (confirmExact && buttonLike && confirm == null) confirm = n
                 }
                 if (n.isClickable) clickables.add(n)
+                if (texts.isNotEmpty() && n !== r.node) {
+                    val nb2 = Rect(); n.getBoundsInScreen(nb2)
+                    if (nb2.width() > 0 && nb2.height() > 0 &&
+                        (nb2.width() < rootBounds.width() * 0.98 ||
+                            nb2.height() < rootBounds.height() * 0.98)) {
+                        if (dialogContentBounds.isEmpty) dialogContentBounds.set(nb2)
+                        else dialogContentBounds.union(nb2)
+                    }
+                }
                 val vid = runCatching { n.viewIdResourceName }.getOrNull() ?: ""
                 // AOSP 确认问句 viewId 各版本一致，文案语言未知时作结构兜底
                 if (vid.endsWith(":id/install_confirm_question") ||
@@ -1887,7 +1918,9 @@ class BbAccessibilityService : AccessibilityService() {
             val gesturePoint: Pair<Int, Int>? =
                 if (!confirmUsable && phraseHit && labelHit) {
                     val cancelBounds = Rect().also { cancel?.getBoundsInScreen(it) }
-                    val panelBounds = Rect().also { (buttonPanel ?: r.node).getBoundsInScreen(it) }
+                    val panelBounds = if (buttonPanel != null) Rect().also { buttonPanel.getBoundsInScreen(it) }
+                    else if (!dialogContentBounds.isEmpty) Rect(dialogContentBounds)
+                    else Rect().also { r.node.getBoundsInScreen(it) }
                     if (cancel != null && cancelBounds.width() > 0 && cancelBounds.height() > 0 &&
                         panelBounds.width() > 0 && cancelBounds.width() < panelBounds.width() * 0.45 &&
                         cancelBounds.centerY() in panelBounds.top..panelBounds.bottom
@@ -3240,9 +3273,14 @@ class BbAccessibilityService : AccessibilityService() {
         @Volatile var screenConsentConfirmedFlag = false
             private set
 
+        /** 本轮已识别到本应用采集弹窗（区分弹窗未出现就被取消与点中失败） */
+        @Volatile var screenConsentMatchedFlag = false
+            private set
+
         fun armScreenConsentAutoClick() {
             screenConsentConfirmedFlag = false
-            screenConsentArmedUntil = android.os.SystemClock.elapsedRealtime() + 20_000
+            screenConsentMatchedFlag = false
+            screenConsentArmedUntil = android.os.SystemClock.elapsedRealtime() + 30_000
             // 弹窗可能已在前台（如重复拉起）：已连接时立即排一次尝试；
             // 先清旧排程/状态，避免上一轮到期日志误报本轮
             instance?.let {

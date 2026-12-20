@@ -21,6 +21,7 @@ import kotlin.concurrent.thread
  */
 object ScreenConsentAuto {
     private val generation = AtomicInteger(0)
+    @Volatile private var currentRootMode = ROOT_DEFAULT
 
     // dump 失败打标记：复合命令退出码以 rm 为准会掩盖 uiautomator
     // 失败（xml 为空误判未见弹窗白等 20 秒），必须显式区分。
@@ -43,14 +44,23 @@ object ScreenConsentAuto {
             "rm -f /data/local/tmp/bbcast_dump.xml"
 
     fun start(ctx: Context, rootMode: Int = ROOT_DEFAULT) {
+        currentRootMode = rootMode
         val gen = generation.incrementAndGet()
         val appCtx = ctx.applicationContext
         thread(name = "screen-consent-auto") { run(appCtx, gen, rootMode) }
     }
 
     fun stop() {
+        currentRootMode = ROOT_DEFAULT
         generation.incrementAndGet()
         BbAccessibilityService.disarmScreenConsentAutoClick()
+    }
+
+    /** 看门狗 screenAuto 关/服务端断开只停看门狗控制的默认触发；
+     *  一键授权独立点击（ROOT_FIRST/NO_ROOT）不受其开关控制，
+     *  开关下发/断开不能误停正在点「立即开始」的一键任务。 */
+    fun stopIfWatchdogControlled() {
+        if (currentRootMode == ROOT_DEFAULT) stop()
     }
 
     /** 中断即放弃本轮自动确认，不让 InterruptedException 未捕获杀进程 */
@@ -110,7 +120,7 @@ object ScreenConsentAuto {
             if (BbAccessibilityService.instance == null) return false
             Diag.log("[权限] 屏幕采集自动确认：退无障碍自动点击")
             BbAccessibilityService.armScreenConsentAutoClick()
-            val deadline = SystemClock.elapsedRealtime() + 20_000
+            val deadline = SystemClock.elapsedRealtime() + 35_000
             while (active(ctx, gen, rootMode) && SystemClock.elapsedRealtime() < deadline) {
                 if (done(ctx) || BbAccessibilityService.screenConsentConfirmedFlag) {
                     BbAccessibilityService.disarmScreenConsentAutoClick()
@@ -196,9 +206,20 @@ object ScreenConsentAuto {
         var cancel: Node? = null
         var panel: Node? = null
         var checkbox: Node? = null
-        var widest: Node? = null
+        // 弹窗内容 bounds 并集：buttonPanel 被过滤时不能拿最宽
+        // 节点（整窗根节点全屏）当面板，推算点落屏幕边缘
+        var content: IntArray? = null
+        val rootW = nodes.maxOfOrNull { it.bounds[2] - it.bounds[0] } ?: 0
+        val rootH = nodes.maxOfOrNull { it.bounds[3] - it.bounds[1] } ?: 0
         for (n in nodes) {
-            if (widest == null || n.bounds[2] - n.bounds[0] > widest.bounds[2] - widest.bounds[0]) widest = n
+            if ((n.text.isNotEmpty() || n.desc.isNotEmpty()) &&
+                n.bounds[2] > n.bounds[0] && n.bounds[3] > n.bounds[1] &&
+                (n.bounds[2] - n.bounds[0] < rootW * 0.98 ||
+                    n.bounds[3] - n.bounds[1] < rootH * 0.98)) {
+                content = if (content == null) n.bounds.copyOf() else intArrayOf(
+                    minOf(content[0], n.bounds[0]), minOf(content[1], n.bounds[1]),
+                    maxOf(content[2], n.bounds[2]), maxOf(content[3], n.bounds[3]))
+            }
             for (t in listOf(n.text, n.desc)) {
                 if (t.isEmpty()) continue
                 if (CAPTURE_PHRASES.any { t.contains(it) } ||
@@ -226,8 +247,8 @@ object ScreenConsentAuto {
         val point = start?.let { center(it) } ?: run {
             // 开始节点被敏感过滤时按取消与面板几何推算对侧（同无障碍口径）
             val cb = cancel ?: return@run null
-            // buttonPanel 被过滤时用最宽节点（弹窗面板）bounds 推算
-            val pb = (panel ?: widest ?: return@run null).bounds
+            // buttonPanel 被过滤时用弹窗内容 bounds 并集推算
+            val pb = panel?.bounds ?: content ?: return@run null
             val b = cb.bounds
             val cw = b[2] - b[0]
             if (cw <= 0 || pb[2] - pb[0] <= 0) return@run null
