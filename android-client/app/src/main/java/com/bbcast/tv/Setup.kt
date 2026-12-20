@@ -145,7 +145,9 @@ object Setup {
             ::locationGranted,
             { ctx -> ctx.getString(if (locationGranted(ctx)) R.string.g_allowed else R.string.g_not_allowed) },
             null,
-            listOf(Triple(R.string.g_allow, { act -> act.requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 1) }, { true })),
+            // 走 PermHost 流程抑制：直调 requestPermissions 时系统弹窗触发
+            // onUserLeaveHint 被误判切外部，点完回引导页被顶回计算器
+            listOf(Triple(R.string.g_allow, { act -> PermHost.requestLocationPerm(act) }, { true })),
             "adb shell pm grant com.bbcast.tv android.permission.ACCESS_FINE_LOCATION",
         ),
     )
