@@ -342,10 +342,12 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 /* 卡片/区块标题统一加大加粗强色，与正文小字拉开辨识度（设备状态/客户端权限/诊断日志及各页同类标题） */
 .live-panel-title, .bb-card-title, .card-title { font-size: 15px; font-weight: 700; color: var(--bb-text-strong); letter-spacing: .3px; }
 .live-panel-title { margin: 8px 2px 6px; }
-.live-collapse { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 0; background: transparent; border: 0; text-align: left; cursor: pointer; }
+.live-collapse { display: flex; align-items: center; justify-content: space-between; width: 100%; min-width: 0; padding: 0; background: transparent; border: 0; text-align: left; cursor: pointer; }
 @media (hover:hover) and (pointer:fine){.live-collapse:hover { color: var(--bb-text); }}
 .live-chevron { font-size: 12px; line-height: 1; transition: transform .15s ease; }
 .live-collapse.collapsed .live-chevron { transform: rotate(-90deg); }
+/* 权限卡标题行：一键授权小按钮不被标题挤压换行，中英文文案完整一行 */
+.perm-grant-all-btn { flex: 0 0 auto; white-space: nowrap; font-size: 12px; line-height: 1.35; padding: 2px 8px; }
 .live-statusbar { display: flex; flex-direction: column; gap: 6px; padding: 4px 2px 8px; border-bottom: 1px solid var(--bb-border); }
 .lsb-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--bb-text); flex-wrap: wrap; }
 .lsb-k { color: var(--bb-muted); min-width: 64px; }
