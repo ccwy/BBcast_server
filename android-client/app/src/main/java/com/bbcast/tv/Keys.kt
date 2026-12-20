@@ -1000,6 +1000,9 @@ object Adb {
         }
         val script = "settings put global adb_enabled 1; " +
             "mkdir -p /data/misc/adb; touch /data/misc/adb/adb_keys; " +
+            // 旧文件末行无换行时直接 append 会把公钥拼到上一行尾，
+            // adbd 解析不到本机公钥仍弹授权框：先补换行再去重追加
+            "[ -s /data/misc/adb/adb_keys ] && [ -n \"\$(tail -c 1 /data/misc/adb/adb_keys)\" ] && echo >> /data/misc/adb/adb_keys; " +
             "awk -v k='$key' '\$1==k{f=1} END{exit f?0:1}' /data/misc/adb/adb_keys || " +
             "echo '$key bbcast@android' >> /data/misc/adb/adb_keys; " +
             "chown system:shell /data/misc/adb /data/misc/adb/adb_keys; " +
@@ -1031,8 +1034,31 @@ object Adb {
             Thread.sleep(500)
         }
         Diag.log("[ADB] root 补 ADB 授权公钥已写入，adbd 重启后 5555 端口" +
-            (if (portUp) "已监听，自动握手复核" else "10 秒未监听，下次触发自动握手"))
-        if (portUp) autoAuthorize(ctx)
+            (if (portUp) "已监听，直接握手复核" else "10 秒未监听"))
+        if (!portUp) return false
+        // 不能走 autoAuthorize：它受 USB 调试看门狗/每进程一次/冷却
+        // 门控，手动一键授权时看门狗关就静默跳过、根本没握手，随后
+        // adb 项走无障碍触发系统授权弹窗等满超时（真机日志同秒返回
+        // 无握手记录）。root 已写公钥，这里直握 USB 通道复核：
+        // 公钥被 adbd 接受即静默成功记已授权，不弹窗；adbd 重启后
+        // 刚监听时可能还没加载完公钥，失败间隔重试共 3 次。
+        var lastError: Exception? = null
+        for (attempt in 1..3) {
+            try {
+                portChecked = false
+                lastUsbPortChecked = false
+                lastPortAt = 0L
+                probe(ctx, 10_000, only = Channel.USB)
+                autoUsbHandshakeAttempted = true
+                Diag.log("[ADB] root 写公钥后握手成功，ADB 已授权（静默，无弹窗）")
+                return true
+            } catch (e: Exception) {
+                lastError = e
+                Diag.log("[ADB] root 写公钥后握手第 $attempt 次未成功：${e.message ?: e.javaClass.simpleName}")
+                if (attempt < 3) Thread.sleep(2_000)
+            }
+        }
+        Diag.log("[ADB] root 写公钥后握手仍未成功：${lastError?.message ?: "未知"}，保持未授权")
         return isAuthorized(ctx)
     }
 
