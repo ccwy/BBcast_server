@@ -889,8 +889,9 @@ object DeviceOps {
         return packages
     }
 
-    /** 应用列表：读取已安装应用（含系统应用），返回 {adb,items:[{package,label,version,system,launchable,running}]}。
-     *  adb=ADB shell 可用，网页据此决定系统应用是否显示“关闭”（系统应用只能走 shell 强停）。 */
+    /** 应用列表：读取已安装应用（含系统应用），返回 {adb,root,items:[...]}。
+     *  adb=ADB shell 可用，网页据此决定系统应用是否显示“关闭”；
+     *  root=root 已授权（真实证据），网页据此决定系统应用是否展示卸载。 */
     fun appsList(ctx: Context, limit: Int = 200): JSONObject {
         val pm = ctx.packageManager
         val arr = JSONArray()
@@ -922,7 +923,7 @@ object DeviceOps {
             )
             n++
         }
-        return JSONObject().put("adb", Adb.isAuthorized(ctx)).put("items", arr)
+        return JSONObject().put("adb", Adb.isAuthorized(ctx)).put("root", Root.isGranted(ctx)).put("items", arr)
     }
 
     /** 应用权限：声明权限 + 运行时授权状态。 */
@@ -1342,7 +1343,7 @@ object DeviceOps {
 
     /**
      * 卸载应用（单/批量共用）：静默链 ADB → 无障碍自动确认 → root →
-     * 系统卸载确认框手动确认。系统应用/自身不可卸载。
+     * 系统卸载确认框手动确认。系统应用仅 root 已授权可卸载（走 su），自身不可卸载。
      * 返回 {package,label,uninstalled,pending,silent,channel,message}。
      */
     fun appUninstall(ctx: Context, pkg: String?): JSONObject {
@@ -1398,10 +1399,20 @@ object DeviceOps {
             return uninstallResult(pkg, pkg, false, false, false, "rejected", "应用未安装")
         }
         val label = info?.let { pm.getApplicationLabel(it).toString() } ?: pkg
-        if (info != null && (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+        val systemApp = info != null && (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
             (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
-        ) {
-            return uninstallResult(pkg, label, false, false, false, "rejected", "系统应用无法卸载")
+        if (systemApp) {
+            // 系统应用只有 root 已授权能卸载（pm uninstall --user 0 为当前用户移除）；
+            // 未授权不弹 root 授权框、不走 ADB/无障碍/系统确认框，直接拒绝与前端过滤口径一致。
+            if (!Root.isGranted(ctx)) {
+                return uninstallResult(pkg, label, false, false, false, "rejected", "系统应用无法卸载")
+            }
+            if (rootUninstall(ctx, pkg) && !installed(pm, pkg)) {
+                Diag.log("[应用] root 静默卸载系统应用成功 $label（$pkg）")
+                return uninstallResult(pkg, label, true, false, true, "root", "已静默卸载")
+            }
+            Diag.log("[应用] root 卸载系统应用未成功 $label（$pkg）")
+            return uninstallResult(pkg, label, false, false, false, "error", "系统应用卸载失败")
         }
         val silentAllowed = Watchdogs.enabled(ctx, Watchdogs.SILENT_INSTALL)
 
@@ -1435,7 +1446,7 @@ object DeviceOps {
         }
 
         // 3) root 静默（不受 silentInstall 看门狗影响），其次直连 pm（系统签名环境）
-        val rootOk = runShell("su", "-c", "pm uninstall --user 0 $pkg") ||
+        val rootOk = rootUninstall(ctx, pkg) ||
             runShell("pm", "uninstall", "--user", "0", pkg)
         if (rootOk && !installed(pm, pkg)) {
             Diag.log("[应用] root 静默卸载成功 $label（$pkg）")
@@ -1455,6 +1466,28 @@ object DeviceOps {
         }
         Diag.log("[应用] 等待用户确认卸载 $label（$pkg）")
         return uninstallResult(pkg, label, false, true, false, "system", "等待设备确认卸载")
+    }
+
+    /** root 卸载：逐个 su 候选执行 pm uninstall，输出 Success 才算成功（pm 失败退出码常为 0）。 */
+    private fun rootUninstall(ctx: Context, pkg: String): Boolean {
+        for (cmd in Root.suCommands()) {
+            val out = try {
+                val p = ProcessBuilder(cmd, "-c", "pm uninstall --user 0 $pkg")
+                    .redirectErrorStream(true).start()
+                val text = p.inputStream.bufferedReader().readText()
+                p.waitFor()
+                text
+            } catch (e: Exception) {
+                Diag.log("[应用] root 卸载执行失败 $pkg：${e.message}")
+                ""
+            }
+            if (out.contains("Success")) {
+                Root.noteGranted(ctx)
+                return true
+            }
+            if (out.isNotBlank()) Diag.log("[应用] root 卸载未成功 $pkg：${out.trim().take(120)}")
+        }
+        return false
     }
 
     private fun launchUninstallConfirm(ctx: Context, pkg: String): Boolean = try {

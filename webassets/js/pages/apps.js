@@ -15,6 +15,7 @@ mountNav('apps');
 
 let items = [];
 let adbAvailable = false; // 设备上报 ADB shell 可用时，系统应用也显示“关闭”（走 shell 强停）
+let rootAvailable = false; // root 已授权时系统应用才可卸载，批量弹窗才展示
 let lastDeviceId = currentDeviceId(), lastOnline = null;
 onDevicesChange(() => {
   const id = currentDeviceId(), online = deviceOnline();
@@ -33,9 +34,12 @@ function fmtTime(ms) {
     ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
 }
 
+/** 可卸载口径：普通应用可卸载；系统应用仅 root 已授权；自身不可卸载。 */
+function canUninstall(it) { return !it.self && (!it.system || rootAvailable); }
+
 function render() {
   const batch = $('#appsBatchUninstall');
-  if (batch) batch.disabled = !deviceOnline() || !items.some(x => !x.system && !x.self);
+  if (batch) batch.disabled = !deviceOnline() || !items.some(x => canUninstall(x));
   const tb = $('#appsTbody');
   if (!tb) return;
   const q = ($('#appsSearch').value || '').trim().toLowerCase();
@@ -85,7 +89,7 @@ function render() {
       close.onclick = () => closeApp(it, close);
       acts.appendChild(close);
     }
-    if (!it.system && !it.self) {
+    if (canUninstall(it)) {
       const del = document.createElement('button');
       del.className = 'btn btn-sm btn-outline-danger';
       del.textContent = t('apps_uninstall');
@@ -161,6 +165,7 @@ async function pollUninstalled(pkg) {
       const d = await getData('/api/apps', { limit: $('#appsLimit').value });
       items = d.items || [];
       adbAvailable = d.adb === true;
+      rootAvailable = d.root === true;
       render();
       if (!items.some(x => x.package === pkg)) { msg(t('apps_uninstalled')); return; }
     } catch (_) {}
@@ -174,11 +179,13 @@ async function load() {
     const d = await getData('/api/apps', { limit: $('#appsLimit').value });
     items = d.items || [];
     adbAvailable = d.adb === true;
+    rootAvailable = d.root === true;
     render();
     msg('');
   } catch (e) {
     items = [];
     adbAvailable = false;
+    rootAvailable = false;
     render();
     msg(friendlyError(e));
   }
@@ -193,7 +200,7 @@ onLangChange(() => render());
   await initI18n();
   await load();
 
-/** 批量卸载弹窗：勾选面板同安装页已下载软件多选，系统/自身不可选。 */
+/** 批量卸载弹窗：只展示可卸载软件（普通应用；系统应用仅 root 已授权；自身不展示）。 */
 function showBatchUninstall() {
   const selected = new Set();
   const mask = document.createElement('div');
@@ -246,28 +253,27 @@ function showBatchUninstall() {
   mask.appendChild(box);
   mask.onclick = e => { if (e.target === mask) close(); };
 
-  const selectable = items.filter(x => !x.system && !x.self);
+  const selectable = () => items.filter(canUninstall);
   function sync() {
     pickBtn.textContent = (selected.size
       ? t('apps_batch_pick_selected', selected.size)
       : t('apps_batch_pick_none')) + ' \u25be';
     pickBtn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
-    allBtn.disabled = !selectable.length || selected.size === selectable.length;
+    const sel = selectable();
+    allBtn.disabled = !sel.length || selected.size === sel.length;
     clearBtn.disabled = !selected.size;
     doBtn.disabled = !selected.size || !deviceOnline();
   }
   function renderList() {
     list.textContent = '';
-    for (const it of items) {
-      const ok = !it.system && !it.self;
+    // 只展示可卸载的：系统应用无 root、自身直接过滤掉，不占位禁用
+    for (const it of selectable()) {
       const label = document.createElement('label');
       label.className = 'bb-device-pick-item';
-      if (!ok) label.style.opacity = '.55';
       const check = document.createElement('input');
       check.type = 'checkbox';
       check.className = 'form-check-input';
       check.checked = selected.has(it.package);
-      check.disabled = !ok;
       check.onchange = () => {
         check.checked ? selected.add(it.package) : selected.delete(it.package);
         sync();
@@ -277,10 +283,10 @@ function showBatchUninstall() {
       name.textContent = (it.label || it.package) + '（' + it.package + '）';
       name.title = it.package;
       label.append(check, name);
-      if (!ok) {
+      if (it.system) {
         const tag = document.createElement('span');
         tag.className = 'bb-device-pick-off';
-        tag.textContent = it.self ? t('apps_self') : t('apps_system');
+        tag.textContent = t('apps_system');
         label.appendChild(tag);
       }
       list.appendChild(label);
@@ -288,7 +294,7 @@ function showBatchUninstall() {
     sync();
   }
   pickBtn.onclick = () => { panel.hidden = !panel.hidden; sync(); };
-  allBtn.onclick = () => { selectable.forEach(x => selected.add(x.package)); renderList(); };
+  allBtn.onclick = () => { selectable().forEach(x => selected.add(x.package)); renderList(); };
   clearBtn.onclick = () => { selected.clear(); renderList(); };
   doBtn.onclick = async () => {
     const pkgs = [...selected];
