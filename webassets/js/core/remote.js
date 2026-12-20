@@ -41,7 +41,7 @@ const REASON_MAP = [
   [/设备已被吊销/, 'err_srv_device_revoked'],
   [/设备数量已达上限/, 'err_srv_device_limit'],
   [/服务端证书已更换/, 'err_srv_cert_changed'],
-  [/生成入网码失败|缺少公钥|公钥无效|创建设备失败/, 'err_srv_enroll_failed'],
+  [/缺少公钥|公钥无效|创建设备失败/, 'err_srv_enroll_failed'],
   [/证书年限/, 'err_srv_cert_years'],
   [/生成自签证书失败/, 'err_srv_cert_gen_failed'],
   [/上传解析失败|上传文件过多|上传文件为空|上传文件过大/, 'err_srv_cert_upload_failed'],

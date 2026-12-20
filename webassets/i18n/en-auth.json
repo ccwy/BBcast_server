@@ -25,7 +25,7 @@
   "setup_ok": "Created, redirecting to login…",
   "setup_fail": "Failed: HTTP {0}",
   "setup_network": "Network error: {0}",
-  "setup_tip1": "· This admin has owner rights: console login, enroll codes, remote control and push installs.",
+  "setup_tip1": "· This admin has owner rights: console login, remote control and push installs.",
   "setup_tip2": "· Passwords are salted with PBKDF2 and stored only in the server data directory.",
   "setup_tip3": "· Forgot password? Delete bbcast.db in the data directory and restart to re-initialize (this clears all accounts).",
   "theme_auto": "Theme: follow device (click for light)",
