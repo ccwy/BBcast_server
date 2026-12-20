@@ -61,9 +61,12 @@ internal interface AdbTransport : Closeable {
      *  onProgress(已喂字节, 已收输出字节) 供调用方无进展看门狗判定停滞。 */
     fun shellStdin(command: String, input: java.io.InputStream, cancelled: () -> Boolean,
                    onProgress: (Long, Long) -> Unit = { _, _ -> }): AdbShellResult
-    /** 可靠安装：先把 APK 落到 shell 可读的临时文件，再 pm install 临时文件。
-     *  不用 pm install -S stdin 直喂——实测自身升级时 shell stdin 流停滞、
-     *  adbd 无响应直到读超时。onProgress(已落字节, 输出字节)。 */
+    /** 可靠安装：先把 APK 落到 shell 可读的临时文件，再经 PackageInstaller
+     *  session（install-create/write/commit）从临时文件写入系统 staging。
+     *  不用 pm install -S stdin 直喂——实测自身升级时 shell stdin 流停滞；
+     *  也不直装临时文件路径——安卓14模拟器实测 pm install /data/local/tmp
+     *  报 INSTALL_FAILED_MEDIA_UNAVAILABLE: Failed to restorecon，session
+     *  staging 由安装服务建文件、上下文正确。onProgress(已落字节, 输出字节)。 */
     fun installFile(file: java.io.File, cancelled: () -> Boolean,
                     onProgress: (Long, Long) -> Unit = { _, _ -> }): AdbShellResult
     fun supportsFeature(feature: String): Boolean
@@ -479,7 +482,7 @@ internal class WirelessAdbConnection(
         }
     }
 
-    /** 无线通道：cat 落临时文件（stdin 由 cat 消费，不直喂 pm），再 pm install。 */
+    /** 无线通道：cat 落临时文件（stdin 由 cat 消费，不直喂 pm），再 session 安装。 */
     override fun installFile(file: java.io.File, cancelled: () -> Boolean,
                              onProgress: (Long, Long) -> Unit): AdbShellResult {
         val tmp = "/data/local/tmp/bbcast-install-${System.nanoTime()}.apk"
@@ -488,7 +491,12 @@ internal class WirelessAdbConnection(
             if (cat.exitCode != 0) throw IOException("ADB 落临时安装包失败：${cat.output.trim().take(200)}")
             if (cancelled()) throw IOException("已取消")
             onProgress(file.length(), 0)
-            Diag.log("[推送] ADB 安装包已落临时文件，执行 pm install")
+            Diag.log("[推送] ADB 安装包已落临时文件，执行 session 安装")
+            val r = adbSessionInstall({ shell(it) }, tmp, file.length(), cancelled, onProgress)
+            if (!r.isRestoreconFailure() || cancelled()) return r
+            // session 仍 restorecon 失败：换 pm 直装临时路径再试一次，
+            // 再失败由上层回退无障碍自动确认/弹窗（已实测可用）
+            Diag.log("[推送] ADB session 安装 restorecon 失败，回退 pm 直装临时文件")
             return shell("pm install -r $tmp")
         } finally {
             runCatching { shell("rm -f $tmp") }
@@ -633,6 +641,49 @@ internal class WirelessAdbConnection(
     }
 }
 
+/**
+ * 经 PackageInstaller session 安装已落盘的临时 APK：install-write 从路径
+ * 读入系统 staging（不经 shell stdin、不直装临时路径），commit 执行安装。
+ * 临时文件先 chmod/restorecon/chcon 成 shell_data_file 并记 ls -Z 诊断，
+ * 与 adb push 文件同口径。任一步失败 abandon session 清 staging，
+ * 返回该步结果供调用方判定/回退；取消抛 IOException。
+ */
+internal fun adbSessionInstall(
+    shell: (String) -> AdbShellResult,
+    tmp: String,
+    size: Long,
+    cancelled: () -> Boolean,
+    onProgress: (Long, Long) -> Unit,
+): AdbShellResult {
+    val prep = runCatching {
+        shell("chmod 644 $tmp; restorecon $tmp 2>/dev/null; " +
+            "chcon u:object_r:shell_data_file:s0 $tmp 2>/dev/null; ls -Z $tmp")
+    }.getOrNull()
+    Diag.log("[推送] ADB 临时安装包上下文：${prep?.output?.trim()?.take(200) ?: "未知"}")
+    if (cancelled()) throw IOException("已取消")
+    val create = shell("cmd package install-create -r -S $size")
+    val sessionId = Regex("""\[(\d+)]""").find(create.output)?.groupValues?.get(1)
+        ?: return create
+    try {
+        if (cancelled()) throw IOException("已取消")
+        onProgress(size, create.output.length.toLong())
+        val write = shell("cmd package install-write -S $size $sessionId base.apk $tmp")
+        if (write.exitCode != 0 || write.output.contains("Failure", ignoreCase = true)) return write
+        if (cancelled()) throw IOException("已取消")
+        onProgress(size, (create.output.length + write.output.length).toLong())
+        Diag.log("[推送] ADB session 已写入 staging，执行 install-commit")
+        return shell("cmd package install-commit $sessionId")
+    } finally {
+        // commit 成功/失败 session 都已终结，abandon 无害；write 失败/取消靠它清 staging
+        runCatching { shell("cmd package install-abandon $sessionId") }
+    }
+}
+
+/** session 结果是否为 restorecon 类失败（可换官方流式路径重试）。 */
+internal fun AdbShellResult.isRestoreconFailure(): Boolean =
+    output.contains("restorecon", ignoreCase = true) ||
+        output.contains("MEDIA_UNAVAILABLE", ignoreCase = true)
+
 /** 把 Dadb 包装成统一 transport，经典 5555/USB tcpip 继续走这里。 */
 internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
     override fun shell(command: String): AdbShellResult {
@@ -727,8 +778,9 @@ internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
 
     /**
      * 经典通道：dadb sync 协议 push 落临时文件（不走 shell stdin 帧），
-     * 再 shell pm install 临时文件；push 失败回退 dadb 官方 install
-     * （abb_exec cmd package install 流式，adb install 同款路径）。
+     * 再 session 安装；push 失败或 session restorecon 失败回退 dadb 官方
+     * install（abb_exec cmd package install 流式，adb install 同款路径，
+     * 不是 shell stdin 直喂 pm，不回归自身升级停滞）。
      */
     override fun installFile(file: java.io.File, cancelled: () -> Boolean,
                              onProgress: (Long, Long) -> Unit): AdbShellResult {
@@ -737,23 +789,28 @@ internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
             when (val r = dadb.push(file, tmp)) {
                 is dadb.SyncResult.Success -> {
                     onProgress(file.length(), 0)
-                    Diag.log("[推送] ADB 安装包已 push 到临时文件，执行 pm install")
+                    Diag.log("[推送] ADB 安装包已 push 到临时文件，执行 session 安装")
                 }
                 is dadb.SyncResult.Failure -> {
                     Diag.log("[推送] ADB push 临时安装包失败（${r.reason}），回退 dadb 官方 install")
-                    return when (val ir = dadb.install(file, "-r")) {
-                        is dadb.InstallResult.Success -> AdbShellResult(0, "Success")
-                        is dadb.InstallResult.Failure -> AdbShellResult(1, "Failure [${ir.reason}]")
-                    }
+                    return dadbOfficialInstall(file)
                 }
             }
             if (cancelled()) throw IOException("已取消")
-            val r = dadb.shell("pm install -r $tmp")
-            return AdbShellResult(r.exitCode, r.allOutput)
+            val r = adbSessionInstall({ shell(it) }, tmp, file.length(), cancelled, onProgress)
+            if (!r.isRestoreconFailure() || cancelled()) return r
+            Diag.log("[推送] ADB session 安装 restorecon 失败，回退 dadb 官方 install")
+            return dadbOfficialInstall(file)
         } finally {
             runCatching { dadb.shell("rm -f $tmp") }
         }
     }
+
+    private fun dadbOfficialInstall(file: java.io.File): AdbShellResult =
+        when (val ir = dadb.install(file, "-r")) {
+            is dadb.InstallResult.Success -> AdbShellResult(0, "Success")
+            is dadb.InstallResult.Failure -> AdbShellResult(1, "Failure [${ir.reason}]")
+        }
 
     override fun supportsFeature(feature: String): Boolean = dadb.supportsFeature(feature)
     override fun close() = dadb.close()

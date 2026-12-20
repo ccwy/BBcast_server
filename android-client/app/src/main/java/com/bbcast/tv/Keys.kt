@@ -926,7 +926,7 @@ object Adb {
                 noteFailure(ctx, e)
                 throw e
             }
-            Diag.log("[推送] ADB 静默安装开始（落临时文件再 pm install，$total 字节）")
+            Diag.log("[推送] ADB 静默安装开始（落临时文件再 session 安装，$total 字节）")
             val watchdog = kotlin.concurrent.thread(isDaemon = true, name = "bbcast-adb-install-watchdog") {
                 while (!done.get()) {
                     // finally 里 interrupt 唤醒退出是正常收尾：不捕获会以
