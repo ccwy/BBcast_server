@@ -931,14 +931,24 @@ object PermHost {
                 // 无障碍已绑定：多步自动开启（开发者模式未开先关于页
                 // 点版本号，再开发者选项开 USB 调试+确认弹窗，几何
                 // 中心手势复核）；未绑定回退手动打开开发者选项。
-                if (BbAccessibilityService.armUsbDebugAutoEnable()) {
-                    Diag.log("[权限] ADB 未开启，无障碍自动开启 USB 调试流程已武装")
-                } else {
+                val devOn = DevSettings.developmentEnabled(act)
+                // 与客户端 USB 调试按钮同一高亮 intent 先打开：系统
+                // 滚动并高亮 enable_adb 行；再武装无障碍只点该行，
+                // 不再由服务延迟重开页面/滚动找行冲掉高亮位置
+                val opened = if (devOn) DevSettings.openUsbDebugging(act) else false
+                if (BbAccessibilityService.armUsbDebugAutoEnable(pageOpened = opened)) {
+                    Diag.log("[权限] ADB 未开启，" +
+                        if (devOn) "复用高亮定位打开开发者选项（key=" +
+                            "${DevSettings.KEY_USB_DEBUGGING}，已发起=$opened），无障碍几何点击 USB 调试开关"
+                        else "开发者模式未开，无障碍自动开启 USB 调试流程已武装")
+                } else if (!devOn || !opened) {
                     Diag.log("[权限] 打开开发者选项并定位 USB 调试（状态=$auth，无障碍未绑定手动开启）")
-                    if (!DevSettings.openUsbDebugging(act)) {
+                    if (!opened && !DevSettings.openUsbDebugging(act)) {
                         Toast.makeText(act, R.string.dev_options_failed, Toast.LENGTH_LONG).show()
                         endFlowDeferred(act)
                     }
+                } else {
+                    Diag.log("[权限] 打开开发者选项并定位 USB 调试（状态=$auth，无障碍未绑定手动开启）")
                 }
                 // 跳系统页：回 resumed 由 noteResumed 结束流程留原页
             }

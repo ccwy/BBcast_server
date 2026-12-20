@@ -1224,6 +1224,7 @@ class BbAccessibilityService : AccessibilityService() {
             var start: AccessibilityNodeInfo? = null
             var cancel: AccessibilityNodeInfo? = null
             var buttonPanel: AccessibilityNodeInfo? = null
+            var entireScreen: AccessibilityNodeInfo? = null
             val nodeSummary = ArrayList<String>()
             val clickableCandidates = ArrayList<AccessibilityNodeInfo>()
             val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -1256,6 +1257,7 @@ class BbAccessibilityService : AccessibilityService() {
                         "将开始截取", "截取您的屏幕", "開始截取", "擷取您的螢幕",
                         "录制或投放", "投放内容", "錄製或投放", "投放內容",
                         "开始录制", "录制您的屏幕", "投射", "共享您的屏幕", "共享屏幕",
+                        "录制屏幕", "共享整个屏幕", "整个屏幕", "屏幕录制",
                     ).any { text.contains(it) } || listOf(
                         "will start capturing", "recording or casting", "record or cast",
                         "start recording", "record your screen",
@@ -1272,6 +1274,8 @@ class BbAccessibilityService : AccessibilityService() {
                     if (compact in listOf("不再显示", "不再提醒", "不再顯示") ||
                         compact.equals("Don'tshowagain", ignoreCase = true)
                     ) checkbox = n
+                    if (compact in listOf("整个屏幕", "整個螢幕", "Entirescreen") ||
+                        compact.equals("Entirescreen", ignoreCase = true)) entireScreen = n
                     if (compact in listOf("取消", "取消录制") ||
                         compact.equals("Cancel", ignoreCase = true)
                     ) cancel = n
@@ -1335,6 +1339,12 @@ class BbAccessibilityService : AccessibilityService() {
                         panelBounds.left + (panelBounds.right - cancelBounds.right) + cancelBounds.width() / 2
                     }
                     if (tapX in panelBounds.left..panelBounds.right) tapX to tapY else null
+                } else if (cancel != null && cancelBounds.width() > 0 && cancelBounds.height() > 0) {
+                    // 竖排按钮（开始在取消上方同宽）：按取消 bounds
+                    // 几何推算上一行中心，不因取消占满整行放弃
+                    val tapX = cancelBounds.centerX()
+                    val tapY = cancelBounds.top - cancelBounds.height() / 2 - 12
+                    if (tapY > panelBounds.top) tapX to tapY else null
                 } else null
             } else null
             val score = (if (capturePhraseHit) 1 else 0) + (if (appLabelHit) 1 else 0) +
@@ -1437,7 +1447,12 @@ class BbAccessibilityService : AccessibilityService() {
                     }
                 }
             }
-            if (cbNode == null || screenConsentCheckboxDone) {
+            val entireNode = entireScreen?.let { clickableAncestor(it) ?: it }
+            if (entireNode != null && !startUsable && !entireNode.isChecked && !entireNode.isSelected) {
+                val eb = Rect(); entireNode.getBoundsInScreen(eb)
+                Diag.log("[权限] 无障碍自动确认屏幕采集：先选整个屏幕 bounds=$eb center=(${eb.centerX()},${eb.centerY()})")
+                clickNodeAsync(entireNode) { clickStart() }
+            } else if (cbNode == null || screenConsentCheckboxDone) {
                 clickStart()
             } else {
                 val cb = clickableAncestor(cbNode)
@@ -1791,6 +1806,7 @@ class BbAccessibilityService : AccessibilityService() {
             var openBtn: AccessibilityNodeInfo? = null
             val clickables = ArrayList<AccessibilityNodeInfo>()
             var buttonPanel: AccessibilityNodeInfo? = null
+            var entireScreen: AccessibilityNodeInfo? = null
             val nodeSummary = ArrayList<String>()
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(r.node)
@@ -2131,6 +2147,9 @@ class BbAccessibilityService : AccessibilityService() {
     private fun tryGrantClick() {
         if (grantInProgress) return
         val targetId = grantTargetId
+        // ADB 项由 USB 调试状态机独占：通用扫描无目标关键词只会
+        // 点允许/向下滚动，把高亮定位好的 USB 调试行滚出屏幕
+        if (targetId == "adb") return
         val appLabel = runCatching {
             packageManager.getApplicationLabel(applicationInfo).toString().trim()
         }.getOrDefault("")
@@ -2186,9 +2205,15 @@ class BbAccessibilityService : AccessibilityService() {
                 if (ok) grantScrolls = 0
                 if (ok && grantRestrictedPending && (label == "允许" || label == "Allow")) {
                     grantRestrictedPending = false
+                    // 确认框返回应用详情，再返回来源页结束本项流程，
+                    // 一键授权同项续步才会直达通知读取/无障碍开关页
                     mainHandler.postDelayed({
                         performGlobalAction(GLOBAL_ACTION_BACK)
-                        Diag.log("[权限] 无障碍一键授权 $targetId 受限设置已允许，返回上一页")
+                        Diag.log("[权限] 无障碍一键授权 $targetId 受限设置已允许，返回应用详情")
+                        mainHandler.postDelayed({
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                            Diag.log("[权限] 无障碍一键授权 $targetId 返回来源页续步开关页")
+                        }, 900)
                     }, 900)
                 }
                 if (grantArmed()) scheduleGrantAttempts()
@@ -2236,13 +2261,13 @@ class BbAccessibilityService : AccessibilityService() {
             "允许", "允許", "Allow", "开启", "開啟", "Turn on", "Enable", "确定", "確定", "OK")
         val switchKeywords = when (targetId) {
             "storage" -> listOf("允许管理所有文件", "管理所有文件", "所有文件访问", "Allow access to manage all files", "All files access")
-            "overlay" -> listOf("显示在其他应用的上层", "允许显示在其他应用的上层", "Display over other apps", "Allow display over other apps")
+            "overlay" -> listOf("显示在其他应用的上层", "显示在其他应用上层", "在其他应用上层显示", "允许显示在其他应用的上层", "允许在其他应用上层显示", "Display over other apps", "Draw over other apps", "Appear on top", "Allow display over other apps")
             "write_settings" -> listOf("允许修改系统设置", "修改系统设置", "Allow modifying system settings")
             "install" -> listOf("允许安装未知应用", "安装未知应用", "Allow install unknown apps", "Install unknown apps")
             "full_screen_intent" -> listOf("全屏通知", "Full-screen notifications", "Manage full screen intents")
-            "notify_read" -> listOf("允许通知读取", "通知读取", "Allow notification access", "Notification access")
+            "notify_read" -> listOf("允许通知读取", "通知读取", "允许通知访问", "通知访问", "通知使用权", "Allow notification access", "Notification access")
             "accessibility" -> listOf("使用 $appLabel", "Use $appLabel", appLabel)
-            "unused_app" -> listOf("暂停闲置应用活动", "移除权限并释放空间", "Pause app activity if unused", "Remove permissions and free up space")
+            "unused_app" -> listOf("暂停闲置应用活动", "暂停未使用的应用活动", "暂停闲置应用", "移除权限并释放空间", "自动移除权限", "Pause app activity if unused", "Remove permissions and free up space")
             "background_location" -> listOf("始终允许", "Allow all the time")
             "photos" -> listOf("全部允许", "允许访问所有照片", "允许", "Allow all", "Allow access to all photos", "Allow")
             // 永久拒绝恢复：应用详情>权限>对应项详情页允许单选
@@ -2256,7 +2281,8 @@ class BbAccessibilityService : AccessibilityService() {
         val navTexts = when (targetId) {
             "background_location" -> listOf("始终允许", "位置信息", "位置权限", "位置", "权限", "Allow all the time", "Location info", "Location", "Permissions")
             "photos" -> listOf("全部允许", "允许访问所有照片", "照片和视频", "权限", "Allow all", "Allow access to all photos", "Photos and videos", "Permissions")
-            "notify_read", "accessibility" -> listOf("允许受限设置", "Allow restricted settings")
+            "notify_read" -> listOf("允许受限设置", "通知读取", "通知使用权", "通知访问", appLabel, "Allow restricted settings", "Notification access")
+            "accessibility" -> listOf("允许受限设置", "Allow restricted settings")
             // 永久拒绝恢复导航：应用详情点权限，权限列表点对应项
             "camera" -> listOf("相机", "权限", "Camera", "Permissions")
             "microphone" -> listOf("麦克风", "权限", "Microphone", "Permissions")
@@ -2272,7 +2298,6 @@ class BbAccessibilityService : AccessibilityService() {
         // 弹窗实测同型），无活动系统窗时也扫非活动系统窗
         val roots = candidateRoots().sortedByDescending { it.active }
             .distinctBy { "${it.node.packageName}/${it.node.windowId}" }
-        var sawActiveSystem = false
         var scrollableNode: AccessibilityNodeInfo? = null
         val missCandidates = ArrayList<String>()
         for (r in roots) {
@@ -2280,8 +2305,9 @@ class BbAccessibilityService : AccessibilityService() {
             val systemPkg = pkg == packageName || pkg.contains("settings") ||
                 pkg.contains("permissioncontroller")
             if (!systemPkg) continue
-            if (r.active) sawActiveSystem = true
-            else if (sawActiveSystem) continue
+            // 不因自家页 active 就跳过非活动系统窗：权限弹窗/设置页
+            // active 标记常为 false，旧逻辑整窗漏扫（短信允许/通知
+            // 读取/悬浮窗均因此未识别）。活动窗已排前优先处理。
             val nodes = ArrayList<AccessibilityNodeInfo>(); val q = ArrayDeque<AccessibilityNodeInfo>()
             q.add(r.node)
             while (q.isNotEmpty() && nodes.size < 3000) {
@@ -2350,6 +2376,20 @@ class BbAccessibilityService : AccessibilityService() {
                     if (click(sw, label, pkg, if (wantChecked) "关闭开关" else "打开开关")) return
                 }
             }
+            // 2a) 权限弹窗允许按钮按 viewId 定位（文案节点可能被
+            // 过滤/不可见，bounds 几何中心手势兜底）；拒绝 id 永不点
+            if (pkg.contains("permissioncontroller")) {
+                val allowNode = nodes.firstOrNull { node ->
+                    val vid = runCatching { node.viewIdResourceName }.getOrNull() ?: ""
+                    node.isVisibleToUser && vid.contains("permission_allow") &&
+                        !vid.contains("deny") && !vid.contains("dont")
+                }
+                if (allowNode != null) {
+                    val label = texts(allowNode).firstOrNull() ?: "允许"
+                    val t = clickable(allowNode) ?: allowNode
+                    if (click(t, label, pkg, "允许按钮(viewId)")) return
+                }
+            }
             // 2) 系统权限弹窗允许类（含照片所有照片档），拒绝永不点
             for (label in allow) {
                 val n = nodes.firstOrNull { node ->
@@ -2385,6 +2425,17 @@ class BbAccessibilityService : AccessibilityService() {
                     val t = clickable(n)
                     if (t != null && click(t, "更多选项", pkg, "设置导航")) return
                 }
+                // 更多选项只有图标无文案：应用详情右上角可点节点几何定位
+                val rootRect = Rect(); r.node.getBoundsInScreen(rootRect)
+                val overflow = nodes.filter { node ->
+                    if (!node.isVisibleToUser || !node.isEnabled || !node.isClickable) return@filter false
+                    val b = Rect(); node.getBoundsInScreen(b)
+                    b.width() in 1..240 && b.height() in 1..240 &&
+                        b.top < rootRect.top + 260 && b.right > rootRect.right - 240
+                }.minByOrNull { node ->
+                    val b = Rect(); node.getBoundsInScreen(b); b.width() * b.height()
+                }
+                if (overflow != null && click(overflow, "更多选项", pkg, "设置导航(右上角几何)")) return
             }
             // 5) 列表页本应用行（悬浮窗/通知读取/无障碍列表）
             if (targetId in listOf("overlay", "notify_read", "accessibility") && appLabel.isNotEmpty()) {
@@ -2401,7 +2452,8 @@ class BbAccessibilityService : AccessibilityService() {
                 n.isCheckable && n.isVisibleToUser && n.isEnabled &&
                     n.isChecked == (targetId == "unused_app")
             }
-            val sw = switches.singleOrNull()?.takeIf { windowHasLabel }
+            val titleHit = switchKeywords.any { k -> windowTexts.any { it.contains(k, true) } }
+            val sw = switches.singleOrNull()?.takeIf { windowHasLabel || titleHit }
             if (sw != null && click(sw, rowTexts(sw).firstOrNull() ?: "开关", pkg, "单开关")) return
             if (switches.isNotEmpty() &&
                 android.os.SystemClock.elapsedRealtime() - grantSwitchMissLoggedAt > 10_000) {
@@ -2468,6 +2520,7 @@ class BbAccessibilityService : AccessibilityService() {
     private var usbNavClicked = HashSet<String>()
     private var usbLastClickAt = 0L
     private var usbMissLoggedAt = 0L
+    private var usbPageOpenedAt = 0L
     private var usbExpiry: Runnable? = null
 
     private fun devModeOn(): Boolean = runCatching {
@@ -2481,7 +2534,7 @@ class BbAccessibilityService : AccessibilityService() {
 
     private fun scheduleUsbDebugAttempts() {
         if (usbAttemptsPending > 0 || usbInProgress) return
-        for (delayMs in longArrayOf(300, 800, 1500, 2500, 4000, 6000, 9000, 13000)) {
+        for (delayMs in longArrayOf(200, 500, 900, 1400, 2200, 3500, 5500, 8000, 12000, 18000, 26000, 34000)) {
             lateinit var r: Runnable
             usbAttemptsPending++
             r = Runnable {
@@ -2573,14 +2626,13 @@ class BbAccessibilityService : AccessibilityService() {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
                 }.getOrDefault(false)
             } else {
-                runCatching {
-                    startActivity(DevSettings.intent(DevSettings.KEY_USB_DEBUGGING)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
-                }.getOrDefault(false)
+                DevSettings.openUsbDebugging(this)
             }
             Diag.log("[ADB] 无障碍开启 USB 调试打开" +
-                (if (wantStage == "about") "关于页面" else "开发者选项") +
+                (if (wantStage == "about") "关于页面" else
+                    "开发者选项高亮定位（key=${DevSettings.KEY_USB_DEBUGGING}）") +
                 if (ok) "已发起" else "失败，请手动打开")
+            usbPageOpenedAt = android.os.SystemClock.elapsedRealtime()
             if (!ok) { usbFinish(false, "系统页面打开失败"); return }
             scheduleUsbDebugAttempts()
             return
@@ -2693,6 +2745,21 @@ class BbAccessibilityService : AccessibilityService() {
                                 !t.contains("Security settings", true)
                         }
                 }
+                if (sw == null) {
+                    // 高亮行已在屏幕内但开关节点关联不上（行子树文案
+                    // 超限/开关类变体）：点精确标题行本身，bounds 几何
+                    // 中心手势兜底，位置日志由 clickUsb 输出
+                    val title = findText(listOf("USB 调试", "USB 調試", "USB debugging"), exact = false)
+                    if (title != null) {
+                        if (usbSwitchClicks >= 3) {
+                            usbFinish(false, "USB 调试行已点 $usbSwitchClicks 次仍未开启"); return
+                        }
+                        val before = usbSwitchClicks
+                        if (clickFound(title, "USB调试行（高亮定位）",
+                                verify = { usbDebugOn() },
+                                after = { usbSwitchClicks = before + 1 })) return
+                    }
+                }
                 if (sw != null) {
                     if (usbSwitchClicks >= 3) {
                         usbFinish(false, "USB 调试开关已点 $usbSwitchClicks 次仍未开启"); return
@@ -2709,6 +2776,11 @@ class BbAccessibilityService : AccessibilityService() {
                     usbNavClicked.add("开发者选项")
                     if (clickFound(devRow, "开发者选项", verify = { true }, after = {})) return
                 }
+            }
+            // 高亮定位滚动未落定前不抢滚，否则把目标行滚出屏幕
+            if (wantStage == "dev" && usbPageOpenedAt > 0 &&
+                android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt < 2_500) {
+                scheduleUsbDebugAttempts(); return
             }
             // 目标不在可见区：向下滚，限次
             val scrollable = nodes.firstOrNull { it.isScrollable && it.isVisibleToUser }
@@ -2734,7 +2806,7 @@ class BbAccessibilityService : AccessibilityService() {
                 scheduleUsbDebugAttempts()
                 return
             }
-            if (android.os.SystemClock.elapsedRealtime() - usbMissLoggedAt > 10_000) {
+            if (android.os.SystemClock.elapsedRealtime() - usbMissLoggedAt > 4_000) {
                 usbMissLoggedAt = android.os.SystemClock.elapsedRealtime()
                 val cand = nodes.filter { it.isVisibleToUser && (texts(it).isNotEmpty() || it.isCheckable) }
                     .take(20).joinToString("; ") { n ->
@@ -2805,10 +2877,9 @@ class BbAccessibilityService : AccessibilityService() {
             packageManager.getApplicationLabel(applicationInfo).toString().trim()
         }.getOrDefault("")
         if (appLabel.isEmpty()) return
-        for (r in candidateRoots()) {
-            if (!r.active) continue
+        for (r in candidateRoots().sortedByDescending { it.active }) {
             val pkg = r.node.packageName?.toString() ?: continue
-            if (pkg == packageName) continue
+            if (pkg == packageName || !pkg.contains("settings")) continue
             var titleHit = false
             var detailHit = false
             var appNode: AccessibilityNodeInfo? = null
@@ -2855,6 +2926,8 @@ class BbAccessibilityService : AccessibilityService() {
             overlayMatched = true
             overlayInProgress = true
             val target = clickableAncestor(target0) ?: target0
+            val tb = Rect(); target.getBoundsInScreen(tb)
+            Diag.log("[权限] 无障碍悬浮窗列表定位本应用行 bounds=$tb center=(${tb.centerX()},${tb.centerY()})")
             clickNodeAsync(target) { ok ->
                 overlayInProgress = false
                 if (ok) {
@@ -3030,16 +3103,19 @@ class BbAccessibilityService : AccessibilityService() {
         /** 无障碍开启 USB 调试武装截止（elapsedRealtime）；0=未武装 */
         @Volatile private var usbDebugArmedUntil = 0L
 
-        /** ADB 未开启且无障碍已绑定时调用：90 秒内走完开发者模式
+        /** ADB 未开启且无障碍已绑定时调用：40 秒内走完开发者模式
          *  检测/关于页点版本号/开发者选项开 USB 调试/确认弹窗。
-         *  未绑定返回 false，调用方回退手动打开开发者选项。 */
-        fun armUsbDebugAutoEnable(): Boolean {
+         *  pageOpened=true 表示调用方已用高亮 intent 打开开发者
+         *  选项，状态机不再重开。未绑定返回 false。 */
+        fun armUsbDebugAutoEnable(pageOpened: Boolean = false): Boolean {
             val svc = instance ?: return false
-            usbDebugArmedUntil = android.os.SystemClock.elapsedRealtime() + 90_000
+            usbDebugArmedUntil = android.os.SystemClock.elapsedRealtime() + 40_000
             svc.mainHandler.post {
                 svc.cancelUsbDebugAttempts()
-                svc.usbStage = ""
-                svc.usbOpenedPage = false
+                svc.usbStage = if (pageOpened) "dev" else ""
+                svc.usbOpenedPage = pageOpened
+                svc.usbPageOpenedAt = if (pageOpened)
+                    android.os.SystemClock.elapsedRealtime() else 0L
                 svc.usbBuildClicks = 0
                 svc.usbScrolls = 0
                 svc.usbSwitchClicks = 0
@@ -3048,11 +3124,11 @@ class BbAccessibilityService : AccessibilityService() {
                 expiry = Runnable {
                     svc.usbExpiry = null
                     if (usbDebugArmed() && !svc.usbDebugOn()) {
-                        svc.usbFinish(false, "90 秒超时")
+                        svc.usbFinish(false, "40 秒超时")
                     }
                 }
                 svc.usbExpiry = expiry
-                svc.mainHandler.postDelayed(expiry, 92_000)
+                svc.mainHandler.postDelayed(expiry, 42_000)
                 svc.scheduleUsbDebugAttempts()
             }
             return true

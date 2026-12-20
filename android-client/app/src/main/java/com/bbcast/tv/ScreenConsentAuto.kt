@@ -174,7 +174,7 @@ object ScreenConsentAuto {
     private val CAPTURE_PHRASES = listOf(
         "将开始截取", "截取您的屏幕", "開始截取", "擷取您的螢幕",
         "录制或投放", "投放内容", "錄製或投放", "投放內容",
-        "开始录制", "录制您的屏幕", "投射", "共享您的屏幕", "共享屏幕",
+        "开始录制", "录制您的屏幕", "投射", "共享您的屏幕", "共享屏幕", "录制屏幕", "共享整个屏幕", "整个屏幕", "屏幕录制",
     )
     private val START_TEXTS = listOf(
         "立即开始", "立即開始", "立即开启", "开始录制", "開始錄製",
@@ -226,7 +226,12 @@ object ScreenConsentAuto {
             val pb = (panel ?: widest ?: return@run null).bounds
             val b = cb.bounds
             val cw = b[2] - b[0]
-            if (cw <= 0 || pb[2] - pb[0] <= 0 || cw >= (pb[2] - pb[0]) * 0.45) return@run null
+            if (cw <= 0 || pb[2] - pb[0] <= 0) return@run null
+            if (cw >= (pb[2] - pb[0]) * 0.45) {
+                // 竖排按钮：开始在取消上方同宽，按取消 bounds 推算上一行
+                val tapY = b[1] - (b[3] - b[1]) / 2 - 12
+                return@run if (tapY > pb[1]) (b[0] + b[2]) / 2 to tapY else null
+            }
             val cy = (b[1] + b[3]) / 2
             if (cy !in pb[1]..pb[3]) return@run null
             val cx = if ((b[0] + b[2]) / 2 < (pb[0] + pb[2]) / 2)

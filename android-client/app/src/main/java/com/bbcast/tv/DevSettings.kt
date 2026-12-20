@@ -41,6 +41,11 @@ object DevSettings {
         }.getOrDefault(false)
     }
 
+    fun developmentEnabled(ctx: Context): Boolean = runCatching {
+        Settings.Global.getInt(ctx.contentResolver,
+            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1
+    }.getOrDefault(false)
+
     fun openUsbDebugging(ctx: Context): Boolean = open(ctx, KEY_USB_DEBUGGING)
 
     fun openWirelessDebugging(ctx: Context): Boolean = open(ctx, KEY_WIRELESS_DEBUGGING)

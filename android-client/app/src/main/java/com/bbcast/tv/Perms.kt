@@ -1109,7 +1109,7 @@ object Perms {
                         Diag.log("[权限] 一键授权无障碍点击处理 $id")
                         requestLocal(appCtx, id)
                         val flowEnded = waitGrantItem(appCtx, id, "无障碍点击",
-                            if (id == "adb") 95_000 else 30_000)
+                            if (id == "adb") 45_000 else 30_000)
                         // 同项续步：通知读取/无障碍受限解锁后进开关页；
                         // 运行时权限被拒成永久拒绝后再次申请会跳应用
                         // 详情，无障碍走权限>对应项>允许恢复。只续本项
@@ -1154,7 +1154,7 @@ object Perms {
                     }
                     Diag.log("[权限] 一键授权弹窗手动处理 $id")
                     requestLocal(appCtx, id)
-                    waitGrantItem(appCtx, id, "弹窗手动", if (id == "adb") 95_000 else 60_000)
+                    waitGrantItem(appCtx, id, "弹窗手动", if (id == "adb") 45_000 else 60_000)
                 }
                 missing = grantableMissing(appCtx)
                 Diag.log("[权限] 一键授权弹窗手动完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
