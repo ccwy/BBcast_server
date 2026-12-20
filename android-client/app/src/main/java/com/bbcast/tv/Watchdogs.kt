@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 
 /**
- * 客户端看门狗开关：逐个可开关，默认开启（ADB 一键授权默认关闭），本地持久化（重启保持），
+ * 客户端看门狗开关：逐个可开关，默认开启（自动一键授权默认关闭），本地持久化（重启保持），
  * 入网/state 上报服务端落库，网页修改经 cfg 下发即时生效（数据库为真值）。
  * 服务端下载停滞看门狗不在内：它在服务端进程、与设备无关，不随设备下发。
  */
@@ -17,11 +17,11 @@ object Watchdogs {
     const val USB_DEBUG = "usbDebug"        // USB 调试自恢复：被关写回 ADB_ENABLED，未授权周期补授权
     const val SCREEN_AUTO = "screenAuto"    // 屏幕采集自动化：开机/覆盖升级/服务端自动拉起授权，ADB/无障碍/root 自动确认并回桌面
     const val SILENT_INSTALL = "silentInstall" // ADB/无障碍静默安装：ADB 静默装包，无障碍自动点安装确认
-    const val ADB_GRANT = "adbGrant"        // 一键授权：默认关；控制客户端打开时是否自动一键授权，及 root 静默阶段是否启用（关时手动按钮仍可点，只是不走 root）
+    const val ADB_GRANT = "adbGrant"        // 自动一键授权：默认关；控制客户端打开时是否自动一键授权，及 root 静默阶段是否启用（关时手动按钮仍可点，只是不走 root）
 
     val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY, USB_DEBUG, SCREEN_AUTO, SILENT_INSTALL, ADB_GRANT)
 
-    /** 各键默认值：只有 ADB 一键授权默认关（涉及批量授权，须管理员显式开启），其余默认开。 */
+    /** 各键默认值：只有自动一键授权默认关（涉及批量授权，须管理员显式开启），其余默认开。 */
     fun defaultOf(key: String): Boolean = key != ADB_GRANT
 
     /** 诊断日志中文名（英文键分不清哪个是哪个）；未知键原样。 */
@@ -34,7 +34,7 @@ object Watchdogs {
         USB_DEBUG -> "USB调试"
         SCREEN_AUTO -> "屏幕采集自动化"
         SILENT_INSTALL -> "ADB/无障碍静默安装"
-        ADB_GRANT -> "ADB一键授权"
+        ADB_GRANT -> "自动一键授权"
         else -> key
     }
 
@@ -91,7 +91,7 @@ object Watchdogs {
             BbAccessibilityService.disarmUninstallAutoClick()
         }
         Diag.log("[设置] 看门狗开关已更新：${changed.joinToString("、")}")
-        // ADB 一键授权刚拨开：立即跑一轮授权链，不等下次打开客户端；
+        // 自动一键授权刚拨开：立即跑一轮授权链，不等下次打开客户端；
         // force=true 避免本进程手动/自动已跑过一轮时拨开无反应
         if (changed.contains("${nameOf(ADB_GRANT)}=开")) {
             Perms.grantAllAsync(ctx, "看门狗开启", force = true, auto = true)

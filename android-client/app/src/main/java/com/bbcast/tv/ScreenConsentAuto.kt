@@ -7,7 +7,7 @@ import kotlin.concurrent.thread
 
 /**
  * 屏幕采集授权弹窗自动确认编排：默认 ADB 优先，其次无障碍，最后 root；
- * 一键授权看门狗开时 root 优先（ROOT_FIRST），关时不用 root（NO_ROOT），
+ * 自动一键授权看门狗开时 root 优先（ROOT_FIRST），关时不用 root（NO_ROOT），
  * 其次 ADB，再无障碍。
  * 与静默安装同口径顺序执行防三路抢点：上一路确认成功（弹窗消失/采集
  * 已授权）即停，失败/不可用才退下一路，全失败留弹窗手动确认。
@@ -117,7 +117,7 @@ object ScreenConsentAuto {
             BbAccessibilityService.disarmScreenConsentAutoClick()
             return done(ctx)
         }
-        // 一键授权看门狗开：root -> ADB -> 无障碍 -> 弹窗手动确认；
+        // 自动一键授权看门狗开：root -> ADB -> 无障碍 -> 弹窗手动确认；
         // 看门狗关：ADB -> 无障碍 -> 弹窗，不用 root；
         // 其他自动触发保持既定 ADB -> 无障碍 -> root -> 弹窗。
         val phases: List<() -> Boolean> = when (rootMode) {

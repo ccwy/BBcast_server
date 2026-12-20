@@ -101,9 +101,12 @@ class AgentService : Service() {
     private fun scheduleAutoAdbActions() {
         if (!Watchdogs.enabled(this, Watchdogs.USB_DEBUG) &&
             !Watchdogs.enabled(this, Watchdogs.ADB_GRANT)) return
+        // 暂停闲置/敏感通知都完成也不能早退：USB 调试开启或无线已配对但 ADB
+        // 未授权时，连接后仍要发起一次自动握手（首次弹系统框）。
         if (!Watchdogs.enabled(this, Watchdogs.ADB_GRANT) && Perms.unusedAppDisabled(this) &&
             (android.os.Build.VERSION.SDK_INT < 35 || Perms.sensitiveNotifyGranted(this)) &&
-            !Perms.sensitiveRebindPending()) return
+            !Perms.sensitiveRebindPending() &&
+            !(Adb.anyChannelOn(this) && !Adb.isAuthorized(this))) return
         usbRetryHandler.removeCallbacks(autoAdbRetry)
         usbRetryHandler.post(autoAdbRetry)
     }
@@ -115,6 +118,11 @@ class AgentService : Service() {
         autoAdbRunning = true
         Thread {
             try {
+                // 连接后自动 ADB 握手：USB 调试开启或无线已配对就发起，已信任静默、未信任弹系统
+                // 授权框；实际握手按通道每进程一次，拒绝后重试
+                // 链只等手动授权，不反复弹。权限流程处理中不叠弹窗，
+                // 答完回前台由任意普通页 onResume 触发。
+                if (!CalcRouter.permFlowActive()) Adb.autoAuthorize(this@AgentService)
                 val unusedDone = Perms.ensureUnusedAppDisabled(this@AgentService)
                 val sensitiveDone = Perms.ensureSensitiveNotifyGranted(this@AgentService)
                 // 看门狗 adbGrant 开着（客户端打开自动一键授权）且 root
@@ -983,9 +991,8 @@ class AgentService : Service() {
             val on = android.provider.Settings.Global.getInt(
                 contentResolver, android.provider.Settings.Global.ADB_ENABLED, 0) == 1
             if (!granted && Adb.isAuthorized(this)) { // 已授权 shell 才补授予
-                // ADB 自动授权零弹窗：未授权不握手（开关开/无线已配对
-                // 都不算已授权），直接跳过等手动点击 ADB 权限项授权后
-                // 下轮周期检查再补。已授权才 exec 静默补授予。
+                // 未授权时先由自动握手发起授权（任意普通页/连接后，
+                // 首次弹系统框）；shell 真通后下轮周期检查再补授予。
                 Thread {
                     try {
                         // 线程排队期间看门狗可能刚被前端下发关闭，执行前复核

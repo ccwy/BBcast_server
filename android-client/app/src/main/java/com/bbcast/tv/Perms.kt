@@ -954,7 +954,7 @@ object Perms {
             if (!auto) "，屏幕采集自动化看门狗关闭，弹窗手动确认"
             else if (rootMode == ScreenConsentAuto.ROOT_FIRST)
                 "，root/ADB/无障碍自动点开始，都无效弹窗手动确认"
-            else "，看门狗 ADB一键授权关闭不用 root，ADB/无障碍自动点开始，都无效弹窗手动确认")
+            else "，看门狗自动一键授权关闭不用 root，ADB/无障碍自动点开始，都无效弹窗手动确认")
         requestScreenConsent(ctx, "一键授权", autoConfirm = auto, force = true, rootMode = rootMode)
         // 自动确认三路最长约 60 秒，再留手动确认时间，单项封顶 90 秒
         // 后台无悬浮窗走全屏通知拉起，用户点通知才登记流程，拉起宽限放宽
@@ -1025,7 +1025,7 @@ object Perms {
      */
     fun grantAllAsync(ctx: Context, source: String, force: Boolean = false, auto: Boolean = false): Boolean {
         if (auto && !Watchdogs.enabled(ctx, Watchdogs.ADB_GRANT)) {
-            Diag.log("[权限] 一键授权自动触发未执行：看门狗 ADB一键授权关闭（$source）")
+            Diag.log("[权限] 一键授权自动触发未执行：看门狗自动一键授权关闭（$source）")
             return false
         }
         if (!force && grantAttempted) return false
@@ -1046,7 +1046,7 @@ object Perms {
                 // 直接回退，不执行 su 弹 root 授权框；命令表与 ADB 共用
                 val sensitiveWasMissing = "sensitive_notify" in missing
                 if (!Watchdogs.enabled(appCtx, Watchdogs.ADB_GRANT)) {
-                    Diag.log("[权限] 一键授权看门狗 ADB一键授权关闭，跳过 root 静默阶段回退 ADB")
+                    Diag.log("[权限] 一键授权看门狗自动一键授权关闭，跳过 root 静默阶段回退 ADB")
                 } else if (Root.isGranted(appCtx)) {
                     val ok = if (missing.isEmpty()) 0 else runGrantShell(appCtx, viaRoot = true)
                     // root 刚授敏感通知时监听信任名单仍是旧状态：同 ADB
