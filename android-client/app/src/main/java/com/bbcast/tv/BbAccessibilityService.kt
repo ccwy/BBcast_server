@@ -2942,8 +2942,14 @@ class BbAccessibilityService : AccessibilityService() {
                     usbFinish(false, "版本号已点 $usbBuildClicks 次开发者模式仍未开启"); return
                 }
                 val buildLabels = listOf("版本号", "内部版本号", "编译编号", "版本號", "內部版本號",
+                    "Build 号", "构建号", "构建编号", "構建號", "構建編號",
                     "Build number", "Build Number")
-                val buildNode = findText(buildLabels)
+                // 标题变体未收录时按本机 Build.DISPLAY 值定位同一行
+                // （关于页 Build 号下方的 UQ1A... release-keys 即此值）。
+                val buildNode = findText(buildLabels) ?: nodes.firstOrNull { n ->
+                    n.isVisibleToUser && n.isEnabled && Build.DISPLAY.isNotBlank() &&
+                        texts(n).any { compactText(it) == compactText(Build.DISPLAY) }
+                }
                 if (buildNode != null) {
                     val before = usbBuildClicks
                     if (clickFound(buildNode, "版本号第${before + 1}次",
