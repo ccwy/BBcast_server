@@ -2814,6 +2814,14 @@ class BbAccessibilityService : AccessibilityService() {
     private var usbMissLoggedAt = 0L
     private var usbPageOpenedAt = 0L
     private var usbHighlightRetries = 0
+    // 检测值说开发者模式已开、但开发者选项页始终不出现（实测：
+    // 高亮 intent 已发起却进不去，静默等到一键授权 45 秒超时）：
+    // 判定实际未开启，强制转关于页连点 Build 号后再高亮 USB 项，
+    // 只兜底一次防 about/dev 循环。usbPageRetries 是系统页未出现
+    // 时的重开次数。
+    private var usbForceAbout = false
+    private var usbForceAboutUsed = false
+    private var usbPageRetries = 0
     private var usbExpiry: Runnable? = null
 
     private fun devModeOn(): Boolean = runCatching {
@@ -2865,6 +2873,8 @@ class BbAccessibilityService : AccessibilityService() {
      *  enable_adb 行（系统自动滚动+高亮），不再滑动找行。取消
      *  旧排程立即重排，避免等远期 attempt 才转阶段。 */
     private fun openDevHighlight(reason: String) {
+        usbForceAbout = false
+        usbPageRetries = 0
         usbStage = "dev"
         usbOpenedPage = true
         usbScrolls = 0
@@ -2873,6 +2883,24 @@ class BbAccessibilityService : AccessibilityService() {
         Diag.log("[ADB] 无障碍开启 USB 调试：$reason，高亮定位 USB 调试项" +
             "（key=${DevSettings.KEY_USB_DEBUGGING}，已发起=$ok）")
         if (!ok) { usbFinish(false, "开发者选项打开失败"); return }
+        cancelUsbDebugAttempts(keepExpiry = true)
+        scheduleUsbDebugAttempts()
+    }
+
+    /** 开发者选项进不去（页未出现/高亮后始终无 USB 项）：判定
+     *  开发者模式实际未开启，转关于页连点 Build 号后再高亮。 */
+    private fun forceAboutFallback(reason: String) {
+        usbForceAboutUsed = true
+        usbForceAbout = true
+        usbStage = "about"
+        usbOpenedPage = false
+        usbBuildClicks = 0
+        usbScrolls = 0
+        usbPageRetries = 0
+        usbNavClicked.clear()
+        Diag.log("[ADB] 无障碍开启 USB 调试：$reason" +
+            "（开发者模式检测=${devModeOn()}），判定实际未开启，" +
+            "转关于页连点 Build 号开启后再高亮 USB 调试项")
         cancelUsbDebugAttempts(keepExpiry = true)
         scheduleUsbDebugAttempts()
     }
@@ -2900,7 +2928,15 @@ class BbAccessibilityService : AccessibilityService() {
             Diag.log("[ADB] 无障碍开启 USB 调试连点 Build 号第 $n 次" +
                 "（$how，bounds=$rect，开发者模式=${devModeOn()}）")
             if (!usbDebugArmed()) return
-            if (devModeOn()) { openDevHighlight("开发者模式已开启"); return }
+            // 强制关于页兜底：检测值本就为开，不能点一次就误判
+            // 已开启跳回高亮；连点满 7 次（AOSP 口径）再高亮 USB
+            if (usbForceAbout && n < 7) {
+                mainHandler.postDelayed({ if (usbDebugArmed()) tryUsbDebugStep() }, 150)
+                return
+            }
+            if (devModeOn() || usbForceAbout) {
+                openDevHighlight("开发者模式已开启"); return
+            }
             if (n >= 10) {
                 usbFinish(false, "版本号已点 $n 次开发者模式仍未开启"); return
             }
@@ -2956,8 +2992,9 @@ class BbAccessibilityService : AccessibilityService() {
     private fun tryUsbDebugStep() {
         if (usbInProgress) return
         if (usbDebugOn()) { usbFinish(true, "adb_enabled 已开启"); return }
-        // 阶段判定：开发者模式未开先关于页面点版本号，开了直达开发者选项
-        val wantStage = if (devModeOn()) "dev" else "about"
+        // 阶段判定：先检测开发者模式，未开先关于页面连点 Build
+        // 号，开了才高亮定位 USB 项；强制兜底时不看检测值
+        val wantStage = if (devModeOn() && !usbForceAbout) "dev" else "about"
         if (usbStage != wantStage) {
             usbStage = wantStage
             usbOpenedPage = false
@@ -3016,9 +3053,11 @@ class BbAccessibilityService : AccessibilityService() {
         val usbRoots = candidateRoots().sortedByDescending { it.active }
             .distinctBy { "${it.node.packageName}/${it.node.windowId}" }
         var sawActiveSettings = false
+        var sawSettings = false
         for (r in usbRoots) {
             val pkg = r.node.packageName?.toString() ?: continue
             if (pkg == packageName || !pkg.contains("settings")) continue
+            sawSettings = true
             if (r.active) sawActiveSettings = true
             else if (sawActiveSettings) continue
             val nodes = ArrayList<AccessibilityNodeInfo>(); val q = ArrayDeque<AccessibilityNodeInfo>()
@@ -3151,6 +3190,12 @@ class BbAccessibilityService : AccessibilityService() {
                     android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt > 5_000) {
                     usbHighlightRetries++
                     openDevHighlight("高亮后未扫描到 USB 项，第 $usbHighlightRetries 次")
+                } else if (usbHighlightRetries >= 2 && !usbForceAboutUsed &&
+                    usbPageOpenedAt > 0 &&
+                    android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt > 5_000) {
+                    // 高亮重发两次仍无 USB 项（落在设置首页等）：
+                    // 开发者模式实际未开启，转关于页连点 Build 号
+                    forceAboutFallback("高亮后始终未扫描到 USB 项")
                 } else {
                     scheduleUsbDebugAttempts()
                 }
@@ -3192,6 +3237,26 @@ class BbAccessibilityService : AccessibilityService() {
                     }
                 Diag.log("[ADB] 无障碍开启 USB 调试未定位目标（阶段=$wantStage，包=$pkg，" +
                     "候选位置=$cand）")
+            }
+        }
+        // 系统设置窗始终没出现：旧逻辑静默重扫到一键授权 45 秒
+        // 超时判失败（实测开发者模式未开却直接高亮开发者选项，
+        // 进不去）。开发者选项阶段判定实际未开启，转关于页连点
+        // Build 号开启后再高亮 USB 项；关于页未出现限次重开，
+        // 仍不出现明确判失败，不再静默等超时。
+        if (!sawSettings && usbPageOpenedAt > 0 &&
+            android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt > 4_000) {
+            if (wantStage == "dev" && !usbForceAboutUsed) {
+                forceAboutFallback("开发者选项页未出现")
+            } else if (usbPageRetries < 2) {
+                usbPageRetries++
+                usbOpenedPage = false
+                Diag.log("[ADB] 无障碍开启 USB 调试：系统页面未出现" +
+                    "（阶段=$wantStage），第 $usbPageRetries 次重开")
+                cancelUsbDebugAttempts(keepExpiry = true)
+                scheduleUsbDebugAttempts()
+            } else {
+                usbFinish(false, "系统页面未出现（阶段=$wantStage）")
             }
         }
     }
@@ -3486,13 +3551,16 @@ class BbAccessibilityService : AccessibilityService() {
         /** 无障碍开启 USB 调试武装截止（elapsedRealtime）；0=未武装 */
         @Volatile private var usbDebugArmedUntil = 0L
 
-        /** ADB 未开启且无障碍已绑定时调用：40 秒内走完开发者模式
+        /** ADB 未开启且无障碍已绑定时调用：55 秒内走完开发者模式
          *  检测/关于页点版本号/开发者选项开 USB 调试/确认弹窗。
          *  pageOpened=true 表示调用方已用高亮 intent 打开开发者
          *  选项，状态机不再重开。未绑定返回 false。 */
         fun armUsbDebugAutoEnable(pageOpened: Boolean = false): Boolean {
             val svc = instance ?: return false
-            usbDebugArmedUntil = android.os.SystemClock.elapsedRealtime() + 40_000
+            // 武装窗须长于 expiry：旧值武装 40 秒、expiry 42 秒才
+            // 检查 usbDebugArmed()，恒为 false，超时永不判失败、
+            // 无日志（实测静默等满一键授权 45 秒）
+            usbDebugArmedUntil = android.os.SystemClock.elapsedRealtime() + 60_000
             svc.mainHandler.post {
                 svc.cancelUsbDebugAttempts()
                 svc.usbStage = if (pageOpened) "dev" else ""
@@ -3503,16 +3571,19 @@ class BbAccessibilityService : AccessibilityService() {
                 svc.usbScrolls = 0
                 svc.usbSwitchClicks = 0
                 svc.usbHighlightRetries = 0
+                svc.usbForceAbout = false
+                svc.usbForceAboutUsed = false
+                svc.usbPageRetries = 0
                 svc.usbNavClicked.clear()
                 lateinit var expiry: Runnable
                 expiry = Runnable {
                     svc.usbExpiry = null
                     if (usbDebugArmed() && !svc.usbDebugOn()) {
-                        svc.usbFinish(false, "40 秒超时")
+                        svc.usbFinish(false, "55 秒超时")
                     }
                 }
                 svc.usbExpiry = expiry
-                svc.mainHandler.postDelayed(expiry, 42_000)
+                svc.mainHandler.postDelayed(expiry, 55_000)
                 svc.scheduleUsbDebugAttempts()
             }
             return true

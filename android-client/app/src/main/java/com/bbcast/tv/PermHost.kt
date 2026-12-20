@@ -1032,6 +1032,9 @@ object PermHost {
                 // 点版本号，再开发者选项开 USB 调试+确认弹窗，几何
                 // 中心手势复核）；未绑定回退手动打开开发者选项。
                 val devOn = DevSettings.developmentEnabled(act)
+                Diag.log("[权限] ADB 未开启，先检测开发者模式=$devOn" +
+                    if (devOn) "，高亮定位 USB 调试项"
+                    else "，先关于页连点 Build 号开启开发者选项再高亮 USB 调试项")
                 // 与客户端 USB 调试按钮同一高亮 intent 先打开：系统
                 // 滚动并高亮 enable_adb 行；再武装无障碍只点该行，
                 // 不再由服务延迟重开页面/滚动找行冲掉高亮位置
