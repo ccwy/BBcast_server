@@ -763,6 +763,14 @@ object Perms {
     )
     private val grantRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var grantAttempted = false
+    private val grantSeq = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile private var grantLastOk = true
+    @Volatile private var grantLastRemaining = 0
+
+    fun grantAllRunning(): Boolean = grantRunning.get()
+    fun grantAllSeq(): Long = grantSeq.get()
+    fun grantAllLastOk(): Boolean = grantLastOk
+    fun grantAllLastRemaining(): Int = grantLastRemaining
 
     fun grantableMissing(ctx: Context): List<String> =
         list(ctx).filter { !it.granted && it.id in GRANTABLE }.map { it.id }
@@ -1044,10 +1052,15 @@ object Perms {
         if (!force && grantAttempted) return false
         if (!grantRunning.compareAndSet(false, true)) return false
         grantAttempted = true
+        val seq = grantSeq.incrementAndGet()
         val appCtx = ctx.applicationContext
+        StatePublisher.publishGrantStateAsync(appCtx)
         Thread {
+            var finalMissing: List<String>? = null
+            var failed = false
             try {
                 var missing = grantableMissing(appCtx)
+                finalMissing = missing
                 Diag.log("[权限] 一键授权开始（$source）：待授权 ${missing.size} 项 ${missing.joinToString(",")}，ADB已授权=${Adb.isAuthorized(appCtx)}")
                 // 本轮真授过项才在完成时退回桌面；打开客户端自动触发
                 // 时本来就全授权，不把用户踢出客户端。待授权为空但 ADB
@@ -1073,7 +1086,7 @@ object Perms {
                     // root 阶段补 ADB 授权：写 adb_keys 公钥+adb_enabled，
                     // shell 复核成功才算已授权（剩余 0 但 ADB 未授权实测）
                     Adb.ensureAuthorizedByRoot(appCtx) { cmd -> execRoot(appCtx, cmd) == RootResult.OK }
-                    missing = grantableMissing(appCtx)
+                    missing = grantableMissing(appCtx); finalMissing = missing
                     Diag.log("[权限] 一键授权 root 静默直授完成（命令成功 $ok 条），剩余 ${missing.size} 项 ${missing.joinToString(",")}，ADB已授权=${Adb.isAuthorized(appCtx)}")
                 } else {
                     Diag.log("[权限] 一键授权 root 未授权，跳过静默直授回退 ADB")
@@ -1088,7 +1101,7 @@ object Perms {
                         val ok = runGrantShell(appCtx, viaRoot = false)
                         ensureUnusedAppDisabled(appCtx, force = true)
                         ensureSensitiveNotifyGranted(appCtx, force = true)
-                        missing = grantableMissing(appCtx)
+                        missing = grantableMissing(appCtx); finalMissing = missing
                         Diag.log("[权限] 一键授权 ADB 静默直授完成（命令成功 $ok 条），剩余 ${missing.size} 项 ${missing.joinToString(",")}")
                     } else {
                         Diag.log("[权限] 一键授权 ADB 授权证据失效，跳过静默直授回退无障碍")
@@ -1103,11 +1116,12 @@ object Perms {
                 if (BbAccessibilityService.instance != null) {
                     foregroundAttempted = true
                     // 前台点击只走一轮：逐项处理一次，不整链循环重试；
-                    // ADB 先行，开通后本轮内直接 ADB 静默直授剩余项。
+                    // USB 调试放最后打开，避免开发者选项/确认弹窗卡住
+                    // 整链前面的权限；开通后仍可静默直授剩余失败项。
                     // 通知读取/无障碍受限解锁是同项两步（应用详情解锁
                     // 后再进开关页），在本项内续步，不算第二轮。
                     val round = missing.filter { it != "screen" }
-                        .sortedBy { if (it == "adb") 0 else 1 }
+                        .sortedBy { if (it == "adb") 1 else 0 }
                     Diag.log("[权限] 一键授权前台点击一轮：${round.joinToString(",")}")
                     for (id in round) {
                         waitBindingLag(appCtx, id)
@@ -1116,7 +1130,7 @@ object Perms {
                         Diag.log("[权限] 一键授权无障碍点击处理 $id")
                         requestLocal(appCtx, id)
                         val flowEnded = waitGrantItem(appCtx, id, "无障碍点击",
-                            if (id == "adb") 45_000 else 30_000)
+                            if (id == "adb" || id == "battery_opt") 45_000 else 30_000)
                         // 同项续步：通知读取/无障碍受限解锁后进开关页；
                         // 运行时权限被拒成永久拒绝后再次申请会跳应用
                         // 详情，无障碍走权限>对应项>允许恢复。只续本项
@@ -1140,7 +1154,7 @@ object Perms {
                         }
                     }
                     BbAccessibilityService.disarmGrantAutoClick()
-                    missing = grantableMissing(appCtx)
+                    missing = grantableMissing(appCtx); finalMissing = missing
                     Diag.log("[权限] 一键授权无障碍点击一轮完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
                 } else {
                     Diag.log("[权限] 一键授权无障碍未绑定，跳过点击")
@@ -1152,7 +1166,7 @@ object Perms {
                 if (foregroundAttempted) {
                     Diag.log("[权限] 一键授权前台点击已走一轮，剩余 ${missing.size} 项不循环重试：${missing.joinToString(",")}")
                 } else Diag.log("[权限] 一键授权剩余 ${missing.size} 项转弹窗手动确认：${missing.joinToString(",")}")
-                for (id in if (foregroundAttempted) emptyList() else missing) {
+                for (id in if (foregroundAttempted) emptyList() else missing.sortedBy { if (it == "adb") 1 else 0 }) {
                     if (id == "screen") continue
                     waitBindingLag(appCtx, id)
                     if (isGranted(appCtx, id) == true) {
@@ -1163,20 +1177,29 @@ object Perms {
                     requestLocal(appCtx, id)
                     waitGrantItem(appCtx, id, "弹窗手动", if (id == "adb") 45_000 else 60_000)
                 }
-                missing = grantableMissing(appCtx)
+                missing = grantableMissing(appCtx); finalMissing = missing
                 Diag.log("[权限] 一键授权弹窗手动完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
                 // 5) 屏幕采集：其余项先授完（无障碍可能刚被授好，
                 // 自动点开始多一路），最后模拟采集触发
                 if ("screen" in missing) {
                     grantScreenConsent(appCtx)
-                    missing = grantableMissing(appCtx)
+                    missing = grantableMissing(appCtx); finalMissing = missing
                     Diag.log("[权限] 一键授权完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
                 }
                 if (missing.isEmpty() && hadMissing) retreatAfterGrantAll(appCtx)
             } catch (e: Exception) {
+                failed = true
                 Diag.log("[权限] 一键授权异常：${e.javaClass.simpleName}: ${e.message}")
             } finally {
+                // 不论全部授权、剩余未授权还是异常，都先落结果再清运行态并
+                // 立即上报；服务端转发 state，前端据此解锁一键授权按钮。
+                val remaining = runCatching { grantableMissing(appCtx) }
+                    .getOrElse { finalMissing ?: emptyList() }
+                grantLastRemaining = remaining.size
+                grantLastOk = !failed && remaining.isEmpty()
                 grantRunning.set(false)
+                Diag.log("[权限] 一键授权任务结束（seq=$seq，成功=$grantLastOk，剩余=${remaining.size} 项），上报服务端解锁按钮")
+                StatePublisher.publishGrantStateAsync(appCtx)
             }
         }.start()
         return true

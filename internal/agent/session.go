@@ -731,6 +731,20 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		// 仅当当前注册的仍是本连接才注销并标离线：设备已重连时新连接已替换
 		// 本连接，旧连接的延迟清理不得把新连接踢下线或误标离线。
 		if s.H.UnregisterIfSame(dev.ID, d) {
+			// 断线即解除一键授权运行态并转发浏览器，避免任务中途断线后
+			// 按钮靠缓存的 running=true 永久禁用；重连首帧再报真实状态。
+			if st := d.State(); st != nil {
+				var m map[string]any
+				if json.Unmarshal(st, &m) == nil {
+					m["permGrantAllRunning"] = false
+					m["offline"] = true
+					if b, err := json.Marshal(m); err == nil {
+						if msg := BuildBrowserState(s.St, d.TenantID, d.ID, d.Caps(), d.RemoteIP, b, s.ArtifactAvailable); msg != nil {
+							s.H.FanoutState(d.TenantID, d.ID, msg)
+						}
+					}
+				}
+			}
 			if err := s.St.SetDeviceOnline(dev.ID, false, time.Now()); err != nil {
 				log.Printf("[设备] deviceId=%s 离线状态落库失败: %v", dev.ID, err)
 			}
@@ -801,6 +815,21 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 						old[k] = v
 					}
 					if b, err := json.Marshal(old); err == nil {
+						merged = b
+					}
+				}
+			}
+			// 一键授权运行态只认布尔真值；全量帧未带该字段（旧客户端/
+			// 任务已结束未上报）不得保留缓存里的旧 running=true。
+			if cur != nil {
+				var mm map[string]any
+				if json.Unmarshal(merged, &mm) == nil {
+					if v, ok := cur["permGrantAllRunning"].(bool); ok {
+						mm["permGrantAllRunning"] = v
+					} else if full {
+						mm["permGrantAllRunning"] = false
+					}
+					if b, err := json.Marshal(mm); err == nil {
 						merged = b
 					}
 				}
@@ -1145,6 +1174,10 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 		m = make(map[string]any)
 	}
 	m["type"] = "state"
+	// 一键授权按钮运行态：只透传布尔 true，其余一律 false 解锁。
+	if v, ok := m["permGrantAllRunning"].(bool); !ok || !v {
+		m["permGrantAllRunning"] = false
+	}
 	// 传输能力透传给前端：前端据此决定“传输策略”下拉是否允许选 WebRTC/P2P。
 	// 空值（老客户端未上报）按 full 处理，保持现网全通道客户端行为不变。
 	if caps == "" {

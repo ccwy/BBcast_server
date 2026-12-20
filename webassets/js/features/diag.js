@@ -30,7 +30,7 @@ const permDetail = p => {
 };
 
 export const getTv = () => tv;
-export function resetDiag() { tv = null; }
+export function resetDiag() { tv = null; resetGrantAllState(); }
 
 /**
  * 设备权限闸门：读设备 state 里上报的 perms（id 见客户端 Perms.list）。
@@ -55,6 +55,7 @@ export function accessibilityReady() {
 
 export function applyState(m) {
   tv = m;
+  syncGrantAllState(m);
   renderPerms(m);
   renderDevStatus(m);
   renderDiag(m);
@@ -375,16 +376,101 @@ async function requestPermission(p, row) {
 
 // 一键授权按钮：手动触发，开关关也能点；root 静默阶段受看门狗
 // adbGrant 控制（开 root 优先，关跳过 root 走 ADB->无障碍->弹窗）。
-// 点击下发 perm_grant_all。仅无设备/离线/下发中禁用。
-let grantAllBusy = false;
+// 点击后保持禁用，直到客户端任务结束上报 state（成功/失败都报）
+// 经服务端转发到本页才解锁；自动一键授权运行中同样禁用防连点。
+// 断线帧、状态停更 20 秒、无状态回执 60 秒、任务超 45 分钟均解锁兜底。
+let grantAllSending = false;
+let grantAllPending = false;
+let grantAllRemoteRunning = false;
+let grantAllSeenSeq = 0;
+let grantAllPendingBaseSeq = 0;
+let grantAllPendingSeq = 0;
+let grantAllCompletedSeq = 0;
+let grantAllSeenRunning = false;
+let grantAllPendingTimer = null;
+let grantAllStaleTimer = null;
+let grantAllMaxTimer = null;
+
+function clearGrantAllTimers() {
+  if (grantAllPendingTimer) clearTimeout(grantAllPendingTimer);
+  if (grantAllStaleTimer) clearTimeout(grantAllStaleTimer);
+  if (grantAllMaxTimer) clearTimeout(grantAllMaxTimer);
+  grantAllPendingTimer = grantAllStaleTimer = grantAllMaxTimer = null;
+}
+function unlockGrantAll() {
+  grantAllSending = false;
+  grantAllPending = false;
+  grantAllRemoteRunning = false;
+  grantAllSeenRunning = false;
+  grantAllPendingSeq = 0;
+  clearGrantAllTimers();
+  syncGrantAllBtn();
+}
+function resetGrantAllState() {
+  grantAllSeenSeq = 0;
+  grantAllPendingBaseSeq = 0;
+  grantAllCompletedSeq = 0;
+  unlockGrantAll();
+}
+function armGrantAllMaxTimer() {
+  if (grantAllMaxTimer) return;
+  grantAllMaxTimer = setTimeout(unlockGrantAll, 45 * 60 * 1000);
+}
+function armGrantAllStaleTimer() {
+  if (grantAllStaleTimer) clearTimeout(grantAllStaleTimer);
+  grantAllStaleTimer = setTimeout(unlockGrantAll, 20 * 1000);
+}
+function syncGrantAllState(m) {
+  if (!m || typeof m !== 'object') return;
+  if (m.offline) { unlockGrantAll(); return; }
+  const seq = typeof m.permGrantAllSeq === 'number' ? m.permGrantAllSeq : 0;
+  if (seq > 0 && seq < grantAllSeenSeq) {
+    // 客户端进程重启后 seq 从头计数：按新纪元处理，不拿旧 seq 卡解锁。
+    grantAllSeenSeq = seq;
+    grantAllCompletedSeq = 0;
+    if (grantAllPending) grantAllPendingBaseSeq = 0;
+  } else if (seq > grantAllSeenSeq) grantAllSeenSeq = seq;
+  if (m.permGrantAllRunning === true) {
+    grantAllRemoteRunning = true;
+    if (grantAllPending) grantAllSeenRunning = true;
+    if (grantAllPendingTimer) { clearTimeout(grantAllPendingTimer); grantAllPendingTimer = null; }
+    armGrantAllStaleTimer();
+    armGrantAllMaxTimer();
+    syncGrantAllBtn();
+    return;
+  }
+  if (m.permGrantAllRunning !== false) return;
+  const wasRunning = grantAllRemoteRunning;
+  grantAllRemoteRunning = false;
+  if (grantAllStaleTimer) { clearTimeout(grantAllStaleTimer); grantAllStaleTimer = null; }
+  const finished = seq > 0 && (seq > grantAllPendingBaseSeq ||
+    (grantAllPendingSeq > 0 && seq >= grantAllPendingSeq));
+  if (grantAllPending && (finished || grantAllSeenRunning)) {
+    grantAllCompletedSeq = Math.max(grantAllCompletedSeq, seq);
+    const info = document.getElementById('liveInfo');
+    if (info) {
+      info.textContent = m.permGrantAllOk === true
+        ? t('perm_grant_all_done')
+        : t('perm_grant_all_done_remaining', m.permGrantAllRemaining || 0);
+    }
+    unlockGrantAll();
+    return;
+  }
+  if (wasRunning && !grantAllPending) unlockGrantAll();
+  else syncGrantAllBtn();
+}
 async function grantAllPerms() {
   const info = document.getElementById('liveInfo');
   const notice = deviceNoticeKey();
   if (notice) { if (info) info.textContent = t(notice); return; }
-  if (grantAllBusy) return;
-  grantAllBusy = true;
-  const btn = document.getElementById('permGrantAll');
-  if (btn) btn.disabled = true;
+  if (grantAllSending || grantAllPending || grantAllRemoteRunning) return;
+  grantAllSending = true;
+  grantAllPending = true;
+  grantAllSeenRunning = false;
+  grantAllPendingBaseSeq = grantAllSeenSeq;
+  grantAllPendingSeq = 0;
+  syncGrantAllBtn();
+  armGrantAllMaxTimer();
   try {
     const r = await api('/api/device/op', {
       method: 'POST',
@@ -393,20 +479,34 @@ async function grantAllPerms() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) throw new Error(j.reason || (j.data && j.data.reason) || ('HTTP ' + r.status));
+    grantAllSending = false;
+    const seq = j.data && typeof j.data.seq === 'number' ? j.data.seq : 0;
+    if (seq > 0) grantAllPendingSeq = seq;
+    // 任务极快结束时结束帧可能先于下发响应到达，已解锁则不重新锁。
+    if (seq > 0 && grantAllCompletedSeq >= seq) {
+      unlockGrantAll();
+      return;
+    }
     if (info) info.textContent = t('perm_grant_all_sent');
+    if (!grantAllRemoteRunning) {
+      if (grantAllPendingTimer) clearTimeout(grantAllPendingTimer);
+      grantAllPendingTimer = setTimeout(() => {
+        if (!grantAllRemoteRunning) unlockGrantAll();
+      }, 60 * 1000);
+    }
+    syncGrantAllBtn();
   } catch (e) {
+    unlockGrantAll();
     if (info) info.textContent = t('perm_grant_all_fail') + ': ' + friendlyError(e);
-  } finally {
-    grantAllBusy = false;
-    if (tv) renderPerms(tv);
   }
 }
 function syncGrantAllBtn() {
   const btn = document.getElementById('permGrantAll');
   if (!btn) return;
   if (!btn.dataset.bound) { btn.dataset.bound = '1'; btn.addEventListener('click', grantAllPerms); }
-  btn.disabled = grantAllBusy || !!deviceNoticeKey();
-  btn.title = t('perm_grant_all_hint');
+  const busy = grantAllSending || grantAllPending || grantAllRemoteRunning;
+  btn.disabled = busy || !!deviceNoticeKey();
+  btn.title = busy ? t('perm_grant_all_running') : t('perm_grant_all_hint');
 }
 
 function renderPerms(m) {

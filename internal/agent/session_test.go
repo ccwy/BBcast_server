@@ -53,6 +53,31 @@ func TestBuildBrowserStateInjectsConnectionIP(t *testing.T) {
 	}
 }
 
+func TestBuildBrowserStateGrantAllRunning(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for raw, want := range map[string]bool{
+		`{"permGrantAllRunning":true,"permGrantAllSeq":3}`:  true,
+		`{"permGrantAllRunning":false,"permGrantAllSeq":3}`: false,
+		`{"permGrantAllRunning":"true"}`:                    false,
+		`{}`:                                                false,
+	} {
+		msg := BuildBrowserState(st, "tenant", "device", "full", "", []byte(raw), nil)
+		var got struct {
+			Running bool `json:"permGrantAllRunning"`
+		}
+		if err := json.Unmarshal(msg, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Running != want {
+			t.Fatalf("raw=%s running=%v, want %v", raw, got.Running, want)
+		}
+	}
+}
+
 // 已入网旧设备不重新入网：state 帧上报的品牌/型号/系统/架构应回填落库。
 func TestPersistDeviceStateBrandModelSystemArch(t *testing.T) {
 	st, err := store.Load(t.TempDir())

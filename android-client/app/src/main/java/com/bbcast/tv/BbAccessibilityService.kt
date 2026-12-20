@@ -521,7 +521,7 @@ class BbAccessibilityService : AccessibilityService() {
                         runCatching { tryAutoConfirmUninstall() }
                     }
                     if (overlaySettingsArmed()) scheduleOverlaySettingsAttempts()
-                    if (grantArmed()) scheduleGrantAttempts()
+                    if (grantArmed()) scheduleGrantAttempts(immediate = true)
                     if (usbDebugArmed()) scheduleUsbDebugAttempts()
                 }
                 AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
@@ -2110,14 +2110,27 @@ class BbAccessibilityService : AccessibilityService() {
 
     private val grantRunnables = ArrayList<Runnable>()
     private var grantAttemptsPending = 0
+    private var grantImmediatePending = false
     private var grantInProgress = false
     private var grantSwitchMissLoggedAt = 0L
     private var grantMissLoggedAt = 0L
     private var grantMissSig = ""
     private var grantScrolls = 0
 
-    private fun scheduleGrantAttempts() {
-        if (grantAttemptsPending > 0 || grantInProgress) return
+    private fun scheduleGrantAttempts(immediate: Boolean = false) {
+        if (grantInProgress) return
+        if (immediate && !grantImmediatePending) {
+            // 电池等系统弹窗可能在已排尝试之间出现：窗口变化立即补扫，
+            // 不等下一档延迟（旧逻辑 pending>0 直接返回，弹窗出现无人点）
+            grantImmediatePending = true
+            mainHandler.postDelayed({
+                grantImmediatePending = false
+                if (!grantArmed() || grantInProgress) return@postDelayed
+                runCatching { tryGrantClick() }
+                    .onFailure { Diag.log("[权限] 无障碍一键授权点击异常：${it.javaClass.simpleName}") }
+            }, 200)
+        }
+        if (grantAttemptsPending > 0) return
         for (delayMs in longArrayOf(200, 500, 1000, 1800, 3000, 5000, 8000, 12000, 17000, 23000, 28000)) {
             lateinit var r: Runnable
             grantAttemptsPending++
@@ -2137,6 +2150,7 @@ class BbAccessibilityService : AccessibilityService() {
         grantRunnables.forEach { mainHandler.removeCallbacks(it) }
         grantRunnables.clear()
         grantAttemptsPending = 0
+        grantImmediatePending = false
         grantInProgress = false
     }
 
@@ -2276,7 +2290,10 @@ class BbAccessibilityService : AccessibilityService() {
             "accessibility" -> listOf("使用 $appLabel", "Use $appLabel", appLabel)
             "unused_app" -> listOf("暂停闲置应用活动", "暂停未使用的应用活动", "暂停闲置应用", "移除权限并释放空间", "自动移除权限", "Pause app activity if unused", "Remove permissions and free up space")
             "background_location" -> listOf("始终允许", "Allow all the time")
-            "battery_opt" -> listOf("不优化", "不要优化", "不进行优化", "允许", "Don't optimize", "Do not optimize", "Allow")
+            "battery_opt" -> listOf("始终在后台运行", "始终后台运行", "允许始终在后台运行",
+                "不优化", "不要优化", "不进行优化", "允许",
+                "Always run in background", "Let app always run in background",
+                "Don't optimize", "Do not optimize", "Allow")
             "photos" -> listOf("全部允许", "允许访问所有照片", "允许", "Allow all", "Allow access to all photos", "Allow")
             // 永久拒绝恢复：应用详情>权限>对应项详情页允许单选
             "camera", "microphone", "sms", "call_log", "call", "contacts",
@@ -2290,7 +2307,8 @@ class BbAccessibilityService : AccessibilityService() {
             "background_location" -> listOf("始终允许", "位置信息", "位置权限", "位置", "权限", "Allow all the time", "Location info", "Location", "Permissions")
             "photos" -> listOf("全部允许", "允许访问所有照片", "照片和视频", "权限", "Allow all", "Allow access to all photos", "Photos and videos", "Permissions")
             "notify_read" -> listOf("允许受限设置", "授予通知使用权", "通知读取", "通知使用权", "通知访问", appLabel, "Allow restricted settings", "Notification access")
-            "battery_opt" -> listOf("不优化", "不要优化", appLabel, "允许", "Don't optimize", "Allow")
+            "battery_opt" -> listOf("始终在后台运行", "始终后台运行", "不优化", "不要优化",
+                appLabel, "允许", "Always run in background", "Don't optimize", "Allow")
             "accessibility" -> listOf("允许受限设置", "Allow restricted settings")
             // 永久拒绝恢复导航：应用详情点权限，权限列表点对应项
             "camera" -> listOf("相机", "权限", "Camera", "Permissions")
@@ -2312,7 +2330,8 @@ class BbAccessibilityService : AccessibilityService() {
         for (r in roots) {
             val pkg = r.node.packageName?.toString() ?: continue
             val systemPkg = pkg == packageName || pkg.contains("settings") ||
-                pkg.contains("permissioncontroller")
+                pkg.contains("permissioncontroller") ||
+                (targetId == "battery_opt" && (pkg == "android" || pkg.contains("systemui")))
             if (!systemPkg) continue
             // 不因自家页 active 就跳过非活动系统窗：权限弹窗/设置页
             // active 标记常为 false，旧逻辑整窗漏扫（短信允许/通知
@@ -2363,7 +2382,30 @@ class BbAccessibilityService : AccessibilityService() {
                 }
                 continue
             }
-            if (!pkg.contains("settings") && !pkg.contains("permissioncontroller")) continue
+            if (!pkg.contains("settings") && !pkg.contains("permissioncontroller") &&
+                !(targetId == "battery_opt" && (pkg == "android" || pkg.contains("systemui")))) continue
+            // 0) 电池优化系统弹窗：「允许始终在后台运行吗」标题含
+            // 允许子串，通用开关关联会先拿标题行当候选挡住按钮。
+            // 认准标题后只点精确「允许/Allow/不优化」按钮几何中心。
+            if (targetId == "battery_opt" && windowTexts.any { t ->
+                    listOf("始终在后台运行", "始终后台运行", "忽略电池优化", "电池优化",
+                        "always run in background", "ignore battery optimization",
+                        "battery optimization").any { t.contains(it, true) } }) {
+                val btn = nodes.filter { node ->
+                    node.isVisibleToUser && node.isEnabled &&
+                        texts(node).any { t -> listOf("允许", "允許", "Allow", "不优化",
+                            "不要优化", "Don't optimize", "Do not optimize")
+                            .any { eqText(t, it) } }
+                }.sortedByDescending { node ->
+                    (if (node.isClickable) 2 else 0) +
+                        (if (node.className?.toString()?.contains("Button") == true) 1 else 0)
+                }.firstOrNull()
+                if (btn != null) {
+                    val label = texts(btn).firstOrNull() ?: "允许"
+                    val t = clickable(btn) ?: btn
+                    if (click(t, label, pkg, "电池始终后台运行允许")) return
+                }
+            }
             // 1) 目标开关/单选：关键词关联行内 checkable。暂停闲置
             // 是已开开关点关，其余未开点开；类名不限 Switch（ROM
             // 有 Toggle/CheckBox/RadioButton 变体）。

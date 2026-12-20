@@ -49,6 +49,7 @@ object StatePublisher {
     private fun watchActive() = android.os.SystemClock.elapsedRealtime() < watchUntilMs
 
     private var job: Job? = null
+    @Volatile private var clientProviderRef: (() -> AgentClient?)? = null
     private var lastLogSeq = -1L
     /** 已成功上报的落库关键配置签名；null=尚未上报过（连上后先报一帧） */
     private var lastPersistedSig: String? = null
@@ -76,6 +77,7 @@ object StatePublisher {
 
     fun start(ctx: Context, clientProvider: () -> AgentClient?, scope: CoroutineScope) {
         stop()
+        clientProviderRef = clientProvider
         // 服务重启（自升级拉起等）后首帧必须带完整日志：清掉上一轮的已报标记，
         // 否则 seq 没变就省略 logs，网页只能看到旧连接留下的日志。
         lastLogSeq = -1L
@@ -89,6 +91,13 @@ object StatePublisher {
                 delay(CHECK_MS)
             }
         }
+    }
+
+    /** 一键授权开始/结束立即上报全量状态，不等 2 秒租约帧；断线时
+     *  服务端断线帧与前端超时负责解锁，重连首帧也会带最新运行态。 */
+    fun publishGrantStateAsync(ctx: Context) {
+        val provider = clientProviderRef ?: return
+        Thread { publishNow(ctx, provider()) }.start()
     }
 
     /** 立即上报一帧（上线/cfg/命令回显/租约开启首帧，不受租约门控） */
@@ -185,6 +194,10 @@ object StatePublisher {
                 val perms = Perms.list(ctx)
                 logPermChanges(ctx, perms)
                 j.put("perms", Perms.statusJson(perms))
+                j.put("permGrantAllRunning", Perms.grantAllRunning())
+                j.put("permGrantAllSeq", Perms.grantAllSeq())
+                j.put("permGrantAllOk", Perms.grantAllLastOk())
+                j.put("permGrantAllRemaining", Perms.grantAllLastRemaining())
             }
             if (full) {
                 // 弹窗设置/诊断入口显隐随全量帧同步服务端内存

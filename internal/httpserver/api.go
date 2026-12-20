@@ -428,6 +428,10 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess *auth.
 			}
 			if !online || state == nil {
 				m["offline"] = true
+				m["permGrantAllRunning"] = false
+			} else if time.Since(dc.StateAt()) > 20*time.Second {
+				// 状态帧停更（断线未察觉/客户端卡死）不保留旧运行态锁按钮。
+				m["permGrantAllRunning"] = false
 			}
 			msg, _ = json.Marshal(m)
 		}

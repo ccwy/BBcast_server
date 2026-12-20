@@ -173,6 +173,7 @@ object CommandRouter {
                     // root 静默阶段受看门狗 adbGrant 控制（关时跳过 root）。
                     if (Perms.grantAllAsync(ctx, "网页一键授权", force = true)) {
                         true to JSONObject().put("requested", "perm_grant_all")
+                            .put("running", true).put("seq", Perms.grantAllSeq())
                     } else {
                         false to JSONObject().put("reason", "perm_grant_all_running")
                     }
