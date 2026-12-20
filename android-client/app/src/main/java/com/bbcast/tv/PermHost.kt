@@ -142,8 +142,8 @@ object PermHost {
         var pendingAskGen = 0
         var screenFlowGen = 0
         var screenConsentAutoConfirm = false
-        /** 开机/覆盖升级/无障碍绑定自动触发：授权成功整任务退回桌面/上一应用；
-         *  手动/服务端显式申请为 false，成功留在处理页 */
+        /** 后台拉起落点页触发（服务端/开机/覆盖升级）：授权成功整任务
+         *  退回桌面/来源应用；前台当前页触发为 false，成功留在原页 */
         var screenConsentRetreatAfterGrant = false
         /** 当前页处理中（stayInPlace）：已向 CalcRouter 登记抑制 */
         var flowActive = false
@@ -703,9 +703,9 @@ object PermHost {
     }
 
     /** 屏幕采集授权结果（当前页/落点页回调）：成功启动采集服务。
-     *  开机/覆盖升级/无障碍绑定自动触发成功后整任务退回桌面/上一
+     *  后台拉起落点页触发成功后整任务退回桌面/上一
      *  应用，不把计算器/主页留在前台打扰，授权保留、下次打开按
-     *  开关落点；手动/服务端显式申请成功留在处理页。自动确认失败
+     *  开关落点；前台当前页触发成功留在原页。自动确认失败
      *  （取消/拒绝）留在处理页等待手动确认并明确日志。 */
     fun handleActivityResult(act: Activity, requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != MP_REQ) return false
@@ -747,10 +747,10 @@ object PermHost {
                     if (act.isFinishing || act.isDestroyed) return@postDelayed
                     CalcRouter.onAutoTaskRetreat(act)
                     if (act.moveTaskToBack(true)) {
-                        Diag.log("[权限] 自动触发屏幕采集授权成功，退回桌面/上一应用（授权保留，下次打开按开关落点）")
+                        Diag.log("[权限] 后台触发屏幕采集授权成功，退回桌面/来源应用（授权保留，下次打开按开关落点）")
                     } else {
                         CalcRouter.cancelAutoTaskRetreat()
-                        Diag.log("[权限] 自动触发屏幕采集授权成功但退回失败，留在处理页")
+                        Diag.log("[权限] 后台触发屏幕采集授权成功但退回失败，留在处理页")
                     }
                 }, 500)
             }

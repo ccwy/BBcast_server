@@ -524,6 +524,10 @@ object Perms {
      * 无障碍自动确认限开机自启、应用自身覆盖升级与服务端触发
      * （autoConfirm=true）；手动打开客户端点屏幕采集只弹框、不武装
      * 自动检测，由用户手动确认。
+     * 退回规则：前台普通页当前页触发成功留原页（开机自动任务
+     * retreatAfterGrant=true 除外）；后台拉起落点页（计算器/主页）
+     * 授权成功整任务退回桌面/来源应用，不停留在落点页——服务端
+     * 触发此前未带 retreat 标记，ADB 自动点击开始后停计算器页。
      */
     fun requestScreenConsent(ctx: Context, source: String, autoConfirm: Boolean = false, flowGen: Int = 0,
                              retreatAfterGrant: Boolean = false): Boolean {
@@ -549,12 +553,16 @@ object Perms {
                     PermHost.dispatch(act, "screen", flowGen, autoConfirm, stayInPlace = true,
                         screenRetreat = retreatAfterGrant)
                 } else {
-                    requestScreenConsentLaunched(ctx, source, autoConfirm, flowGen, retreatAfterGrant)
+                    // 执行时已切后台：按后台拉起处理，成功退回来源
+                    requestScreenConsentLaunched(ctx, source, autoConfirm, flowGen,
+                        retreatAfterGrant = true)
                 }
             }
             return true
         }
-        return requestScreenConsentLaunched(ctx, source, autoConfirm, flowGen, retreatAfterGrant)
+        // 后台触发：拉起落点页仅承载授权弹窗，成功退回桌面/来源
+        return requestScreenConsentLaunched(ctx, source, autoConfirm, flowGen,
+            retreatAfterGrant = true)
     }
 
     /**
