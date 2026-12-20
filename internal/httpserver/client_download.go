@@ -40,6 +40,8 @@ const (
 	maxClientDownloadJobs = 2
 	// maxClientAssets 单次解析出的 APK 资产上限（Release 通常 full+wsonly 两个）。
 	maxClientAssets = 8
+	// clientDownloadWorkers 客户端 APK 单资产 Range 分段线程数。
+	clientDownloadWorkers = 2
 )
 
 var errClientDownloadBusy = errors.New("已有客户端下载任务进行中，请稍后再试")
@@ -704,10 +706,10 @@ func (m *memDownloadSink) Truncate(size int64) error {
 	return nil
 }
 
-// downloadOneAsset 下载单个 APK 直链：流式写临时文件（多线程分段 WriteAt），
+// downloadOneAsset 下载单个 APK 直链：流式写临时文件（2 线程分段 WriteAt），
 // 总大小不设上限、内存有界；校验通过后改名为最终文件。
 func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, progress func(read, total int64, stage string), onName func(string)) (string, int64, error) {
-	return s.downloadOneAssetTo(ctx, asset, s.Cfg.ClientAPKDir, 4, progress, onName)
+	return s.downloadOneAssetTo(ctx, asset, s.Cfg.ClientAPKDir, clientDownloadWorkers, progress, onName)
 }
 
 // downloadOneAssetTo 下载单个资产到指定目录，workers 为 Range 分段线程数。
@@ -835,7 +837,7 @@ func (s *Server) downloadOneAssetSink(ctx context.Context, asset clientAssetRef,
 		return "", 0, err
 	}
 	var size int64
-	// 多线程分段：文件够大且服务端支持 Range 时 8 线程并行流式写临时文件。
+	// 多线程分段：文件够大且服务端支持 Range 时按 workers 线程并行流式写临时文件。
 	// 分段失败不整单失败：镜像/CDN 宣称支持 Range 却实际拒绝、或重定向后的
 	// 签名直链绕过镜像不可达都很常见，此时退回单流从原始地址重下。
 	if acceptRanges && total >= 4<<20 {
@@ -988,7 +990,7 @@ func downloadSingleStream(ctx context.Context, c *http.Client, target string, tm
 	return n, nil
 }
 
-// downloadRangedToFile 8 线程 Range 分段下载，流式 WriteAt 到预分配临时文件。
+// downloadRangedToFile 按 workers 线程 Range 分段下载，流式 WriteAt 到预分配临时文件。
 // parseContentRange 解析 "bytes start-end/total"，total 可为 *（返回 -1）。
 func parseContentRange(v string) (start, end, total int64, ok bool) {
 	m := regexp.MustCompile(`^bytes (\d+)-(\d+)/(\d+|\*)$`).FindStringSubmatch(strings.TrimSpace(v))
