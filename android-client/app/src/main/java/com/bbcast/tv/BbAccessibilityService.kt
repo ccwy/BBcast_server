@@ -2158,6 +2158,46 @@ class BbAccessibilityService : AccessibilityService() {
     private var grantLastClick = HashMap<String, Long>()
     private var grantRestrictedPending = false
 
+    /** 电池优化系统弹窗是否仍在：标题含始终后台运行/忽略电池
+     *  优化且允许/拒绝按钮成对出现。一键授权链据此等待点允许，
+     *  不在弹窗残留时切到 USB 调试等后续项。 */
+    private fun batteryDialogPresentInternal(): Boolean {
+        for (r in candidateRoots()
+            .distinctBy { "${it.node.packageName}/${it.node.windowId}" }) {
+            val pkg = r.node.packageName?.toString() ?: continue
+            if (pkg == packageName) continue
+            val texts = ArrayList<String>()
+            val q = ArrayDeque<AccessibilityNodeInfo>(); q.add(r.node)
+            var seen = 0
+            while (q.isNotEmpty() && seen < 3000) {
+                seen++
+                val n = q.removeFirst()
+                if (n.isVisibleToUser) {
+                    n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { texts.add(it) }
+                    n.contentDescription?.toString()?.trim()
+                        ?.takeIf { it.isNotEmpty() }?.let { texts.add(it) }
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+            }
+            val title = texts.any { t ->
+                listOf("始终在后台运行", "始终后台运行", "忽略电池优化",
+                    "always run in background", "ignore battery optimization")
+                    .any { t.contains(it, true) }
+            }
+            if (!title) continue
+            val hasAllow = texts.any {
+                it == "允许" || it == "允許" || it.equals("Allow", true) ||
+                    it == "不优化" || it.equals("Don't optimize", true)
+            }
+            val hasDeny = texts.any {
+                it == "拒绝" || it == "拒絕" || it.equals("Deny", true) ||
+                    it == "取消" || it.equals("Cancel", true)
+            }
+            if (hasAllow && hasDeny) return true
+        }
+        return false
+    }
+
     private fun tryGrantClick() {
         if (grantInProgress) return
         val targetId = grantTargetId
@@ -2354,7 +2394,10 @@ class BbAccessibilityService : AccessibilityService() {
                 val pkg = r.node.packageName?.toString() ?: return@mapNotNull null
                 val systemPkg = pkg == packageName || pkg.contains("settings") ||
                     pkg.contains("permissioncontroller") ||
-                    (targetId == "battery_opt" && (pkg == "android" || pkg.contains("systemui")))
+                    // 电池弹窗可能由 android/systemui/厂商电源管理包
+                    // 拉起，包名不固定；靠标题+允许/拒绝成对认准，
+                    // 非本应用窗都扫，不漏点允许
+                    (targetId == "battery_opt" && pkg != packageName)
                 if (!systemPkg) return@mapNotNull null
                 val nodes = ArrayList<AccessibilityNodeInfo>()
                 val q = ArrayDeque<AccessibilityNodeInfo>(); q.add(r.node)
@@ -2421,7 +2464,7 @@ class BbAccessibilityService : AccessibilityService() {
                 continue
             }
             if (!pkg.contains("settings") && !pkg.contains("permissioncontroller") &&
-                !(targetId == "battery_opt" && (pkg == "android" || pkg.contains("systemui")))) continue
+                !(targetId == "battery_opt" && pkg != packageName)) continue
             // 0) 电池优化系统弹窗：「允许始终在后台运行吗」标题含
             // 允许子串，通用开关关联会先拿标题行当候选挡住按钮。
             // 认准标题后只点精确「允许/Allow/不优化」按钮几何中心。
@@ -3258,6 +3301,10 @@ class BbAccessibilityService : AccessibilityService() {
             grantTargetId = ""
             instance?.cancelGrantAttempts()
         }
+
+        /** 电池优化弹窗仍在（无障碍未绑定为 false） */
+        fun batteryDialogPresent(): Boolean =
+            runCatching { instance?.batteryDialogPresentInternal() }.getOrNull() ?: false
 
         private fun grantArmed(): Boolean =
             grantArmedUntil > android.os.SystemClock.elapsedRealtime()

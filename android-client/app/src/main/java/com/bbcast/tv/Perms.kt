@@ -775,6 +775,19 @@ object Perms {
     fun grantableMissing(ctx: Context): List<String> =
         list(ctx).filter { !it.granted && it.id in GRANTABLE }.map { it.id }
 
+    /** 前台逐项顺序：电池优化必须在 USB 调试之前完成。电池系统
+     *  弹窗是异步新任务，若先开 USB 调试/切到后续项，无障碍目标
+     *  已切换，电池「允许」无人点击会残留卡住整链（真机实测）；
+     *  电池排最前、USB 调试排最后，屏幕采集仍在链尾单独处理。 */
+    private fun grantOrder(ids: List<String>): List<String> =
+        ids.sortedBy {
+            when (it) {
+                "battery_opt" -> 0
+                "adb" -> 2
+                else -> 1
+            }
+        }
+
     /** shell 直授命令表（ADB/root 共用）：运行时 pm grant、特殊 appops、
      *  通知读取、无障碍、电池白名单、暂停闲置。逐条失败不中断，复核为准。 */
     private fun grantShellCommands(ctx: Context): List<String> {
@@ -913,26 +926,44 @@ object Perms {
         val start = android.os.SystemClock.elapsedRealtime()
         var sawFlow = false
         var sawPaused = false
+        var sawBatteryDialog = false
+        var batteryHoldLogged = false
         while (true) {
             val elapsed = android.os.SystemClock.elapsedRealtime() - start
             if (id != "screen" && isGranted(ctx, id) == true) {
                 Diag.log("[权限] 一键授权$channel $id 已授权，继续下一项")
                 return true
             }
+            // 电池优化弹窗由系统异步拉起（新任务）：流程可能先结束、
+            // 弹窗后出现。弹窗仍在、或启动后 5 秒内尚未出现时都不
+            // 切下一项，保持无障碍目标为 battery_opt 点「允许」；
+            // 否则目标切到 USB 调试后电池弹窗残留卡住（真机实测）。
+            val batteryDialog = id == "battery_opt" &&
+                BbAccessibilityService.batteryDialogPresent()
+            if (batteryDialog) sawBatteryDialog = true
+            val batteryPending = id == "battery_opt" &&
+                (batteryDialog || (!sawBatteryDialog && elapsed < 5_000))
+            if (batteryPending && batteryDialog && !batteryHoldLogged) {
+                batteryHoldLogged = true
+                Diag.log("[权限] 一键授权$channel battery_opt 电池弹窗仍在，等待点击允许后再继续")
+            }
             if (PermHost.anyFlowPaused()) sawPaused = true
             // 已跳设置页后用户从其他普通页回到本应用（流程登记页
             // 不是恢复页，noteResumed 不结束该流程）：同样算已返回，
             // 强制收尾残留流程继续下一项，不等满超时
-            if (sawPaused && CalcRouter.currentResumedOrdinary() != null &&
+            if (!batteryPending && sawPaused &&
+                CalcRouter.currentResumedOrdinary() != null &&
                 PermHost.anyFlowActive()) {
                 PermHost.forceEndAllFlows()
             }
             if (PermHost.anyFlowActive()) {
                 sawFlow = true
             } else if (sawFlow || PermHost.flowEndSeq() != seq0) {
-                Diag.log("[权限] 一键授权$channel $id 处理完已返回（已授权=" +
-                    (isGranted(ctx, id) == true) + "），继续下一项")
-                return true
+                if (!batteryPending) {
+                    Diag.log("[权限] 一键授权$channel $id 处理完已返回（已授权=" +
+                        (isGranted(ctx, id) == true) + "），继续下一项")
+                    return true
+                }
             } else if (elapsed > startGraceMs) {
                 Diag.log("[权限] 一键授权$channel $id 拉起未生效（无流程登记，后台拉起可能被拦截），跳下一项")
                 return false
@@ -1116,12 +1147,12 @@ object Perms {
                 if (BbAccessibilityService.instance != null) {
                     foregroundAttempted = true
                     // 前台点击只走一轮：逐项处理一次，不整链循环重试；
-                    // USB 调试放最后打开，避免开发者选项/确认弹窗卡住
-                    // 整链前面的权限；开通后仍可静默直授剩余失败项。
+                    // 电池优化最先、USB 调试最后打开（grantOrder），
+                    // 电池弹窗点完允许才继续，避免残留弹窗卡链；
+                    // USB 开通后仍可静默直授剩余失败项。
                     // 通知读取/无障碍受限解锁是同项两步（应用详情解锁
                     // 后再进开关页），在本项内续步，不算第二轮。
-                    val round = missing.filter { it != "screen" }
-                        .sortedBy { if (it == "adb") 1 else 0 }
+                    val round = grantOrder(missing.filter { it != "screen" })
                     Diag.log("[权限] 一键授权前台点击一轮：${round.joinToString(",")}")
                     for (id in round) {
                         waitBindingLag(appCtx, id)
@@ -1130,7 +1161,8 @@ object Perms {
                         Diag.log("[权限] 一键授权无障碍点击处理 $id")
                         requestLocal(appCtx, id)
                         val flowEnded = waitGrantItem(appCtx, id, "无障碍点击",
-                            if (id == "adb" || id == "battery_opt") 45_000 else 30_000)
+                            if (id == "adb" || id == "battery_opt") 45_000 else 30_000,
+                            startGraceMs = if (id == "battery_opt") 8_000 else 4_000)
                         // 同项续步：通知读取先点说明弹窗左下角打开
                         // 通知读取直达开关页点开关->允许；开关置灰
                         // （受限设置）时续步进应用详情解锁，再续步
@@ -1172,7 +1204,7 @@ object Perms {
                 if (foregroundAttempted) {
                     Diag.log("[权限] 一键授权前台点击已走一轮，剩余 ${missing.size} 项不循环重试：${missing.joinToString(",")}")
                 } else Diag.log("[权限] 一键授权剩余 ${missing.size} 项转弹窗手动确认：${missing.joinToString(",")}")
-                for (id in if (foregroundAttempted) emptyList() else missing.sortedBy { if (it == "adb") 1 else 0 }) {
+                for (id in if (foregroundAttempted) emptyList() else grantOrder(missing)) {
                     if (id == "screen") continue
                     waitBindingLag(appCtx, id)
                     if (isGranted(appCtx, id) == true) {
@@ -1181,7 +1213,8 @@ object Perms {
                     }
                     Diag.log("[权限] 一键授权弹窗手动处理 $id")
                     requestLocal(appCtx, id)
-                    waitGrantItem(appCtx, id, "弹窗手动", if (id == "adb") 45_000 else 60_000)
+                    waitGrantItem(appCtx, id, "弹窗手动", if (id == "adb") 45_000 else 60_000,
+                        startGraceMs = if (id == "battery_opt") 8_000 else 4_000)
                 }
                 missing = grantableMissing(appCtx); finalMissing = missing
                 Diag.log("[权限] 一键授权弹窗手动完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
