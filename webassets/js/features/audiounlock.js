@@ -24,6 +24,22 @@ export function claimPlaybackAudioSession() {
 export function setCaptureAudioSession(active) {
   captureAudioActive = !!active;
   if (isTouchPlayback()) setAudioSessionType(active ? 'auto' : 'playback');
+  applyTalkPlaybackGain();
+}
+
+// 对讲采集期间播放增益：iOS 14 无 navigator.audioSession，
+// getUserMedia 一开系统切语音会话（playAndRecord/语音处理），
+// 扬声器播放被压低到听筒档，监听正常、对讲听对方明显变小。
+// 采集期间把播放增益 3.2 抬到 6.4（限幅封顶不变，大信号不爆），
+// 采集结束恢复。只对无 audioSession 的触屏设备（iOS 14 等），
+// Safari 16.4+ 切 auto 后系统自管不额外抬。
+const talkGainNodes = [];
+function applyTalkPlaybackGain() {
+  const boost = captureAudioActive && isTouchPlayback() &&
+    !(navigator.audioSession);
+  for (const g of talkGainNodes) {
+    try { g.gain.value = boost ? 6.4 : 3.2; } catch (_) {}
+  }
 }
 
 // 非手势恢复尝试节流：打断（来电/Siri/其它应用抢扬声器）把上下文
@@ -97,6 +113,9 @@ export function connectPlaybackSource(ctx, src) {
   if (!input) {
     const gain = ctx.createGain();
     gain.gain.value = 3.2;
+    talkGainNodes.push(gain);
+    if (talkGainNodes.length > 4) talkGainNodes.shift();
+    applyTalkPlaybackGain(); // 对讲中途建链也按采集态定增益
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -4;
     limiter.knee.value = 6;

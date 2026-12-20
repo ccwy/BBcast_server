@@ -9,6 +9,8 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Looper
+import android.os.SystemClock
 
 /**
  * 麦克风打开与实测选源（实时监听/对讲与设备录音共用）。
@@ -36,12 +38,51 @@ object MicCapture {
      * 消除/增益），不禁用 NoiseSuppressor/AEC/AGC；该源静音/初始化失败时
      * 依次回退 MIC → UNPROCESSED → VOICE_RECOGNITION，实测非零才采用。
      */
+    @Volatile private var lastPermAskAt = 0L
+
+    /**
+     * 麦克风权限未授予时拉起客户端当前页/落点页弹窗并等待用户允许
+     * （与相机 ensureCameraAllowed 同口径）。此前直接报 no_record_audio
+     * 不弹窗：首次安装从网页开监听/录音必然失败、设备上无任何提示，
+     * 表现为偶发不采集。等待上限 8 秒（设备录音中继超时 10 秒内）；
+     * 主线程调用不阻塞等待，只弹窗后返回未授予。
+     */
+    fun ensureMicAllowed(ctx: Context, logTag: String): Boolean {
+        if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED) return true
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPermAskAt > 15000) {
+            lastPermAskAt = now
+            if (Perms.requestLocal(ctx, "microphone")) {
+                Diag.log("[$logTag] 麦克风未授权，已请求麦克风权限")
+            } else {
+                Diag.log("[$logTag] 拉起麦克风授权界面失败")
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) return false
+        val deadline = SystemClock.elapsedRealtime() + 8000
+        while (SystemClock.elapsedRealtime() < deadline &&
+            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            SystemClock.sleep(200)
+        }
+        val ok = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        Diag.log(if (ok) "[$logTag] 用户已授权麦克风，继续采集"
+            else "[$logTag] 麦克风权限未授予")
+        return ok
+    }
+
     @SuppressLint("MissingPermission")
     fun open(ctx: Context, logTag: String): Pair<Opened?, String> {
-        if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            Diag.log("[$logTag] 麦克风权限未授予")
-            return null to "no_record_audio"
-        }
+        if (!ensureMicAllowed(ctx, logTag)) return null to "no_record_audio"
+        // 开麦前强制补 FGS microphone 类型（与相机打开前同口径）：
+        // 首次安装在计算器页授予、开机/覆盖升级后台降级丢类型后，
+        // 后台 AudioRecord 被系统喂全零静音，逐源探测全静音误报
+        // mic_silent。此前只有主页 onResume 补类型，计算器落点默认
+        // 开时主页不恢复，类型一直缺失。
+        AgentService.refreshForegroundTypes(ctx, forceRetry = true)
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val unprocessedOk = Build.VERSION.SDK_INT >= 24 &&
             am?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
@@ -53,6 +94,16 @@ object MicCapture {
 
         var lastReason = "record_init_failed"
         var sawSilent = false
+        // 全源静音重试一轮：首次安装 HAL 冷启动/刚补 FGS 类型时首轮
+        // 探测可能全零，隔 500ms 补类型后再测，避免偶发不采集。
+        for (attempt in 0..1) {
+        if (attempt == 1) {
+            if (!sawSilent) break
+            Diag.log("[$logTag] 麦克风全源静音，补前台类型后重试一轮")
+            AgentService.refreshForegroundTypes(ctx, forceRetry = true)
+            SystemClock.sleep(500)
+            sawSilent = false
+        }
         for ((source, name) in sources) {
             for (sr in intArrayOf(44100, 48000, 16000)) {
                 val minBuf = AudioRecord.getMinBufferSize(
@@ -111,8 +162,10 @@ object MicCapture {
                 break
             }
         }
+        }
         if (sawSilent) {
-            Diag.log("[$logTag] 麦克风全部音源静音：系统麦克风静音=${am?.isMicrophoneMute} 输入设备=${inputDevices(am)}")
+            Diag.log("[$logTag] 麦克风全部音源静音：系统麦克风静音=${am?.isMicrophoneMute} " +
+                "FGS麦克风类型=${AgentService.hasMicFgsType()} AppOps=${micAppOps(ctx)} 输入设备=${inputDevices(am)}")
             return null to "mic_silent"
         }
         return null to lastReason
@@ -136,6 +189,23 @@ object MicCapture {
             if (maxAbs > 0) return maxAbs
         }
         return 0
+    }
+
+    /** AppOps 实际模式：权限显示已授予但系统隐私开关/AppOps 拦截时采集恒静音 */
+    private fun micAppOps(ctx: Context): String = try {
+        val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as? android.app.AppOpsManager
+            ?: return "未知"
+        val mode = if (Build.VERSION.SDK_INT >= 29) {
+            ops.unsafeCheckOpNoThrow(android.app.AppOpsManager.OPSTR_RECORD_AUDIO,
+                android.os.Process.myUid(), ctx.packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            ops.checkOpNoThrow(android.app.AppOpsManager.OPSTR_RECORD_AUDIO,
+                android.os.Process.myUid(), ctx.packageName)
+        }
+        mode.toString()
+    } catch (_: Exception) {
+        "读取失败"
     }
 
     private fun inputDevices(am: AudioManager?): String {

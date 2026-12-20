@@ -375,7 +375,7 @@ object Camera2Stream {
         if (recorder != null) return true
         if (!streaming || device == null || reader == null) throw IllegalStateException("请先开启预览，再开始录像")
         appCtx = ctx.applicationContext
-        val hasMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val hasMic = MicCapture.ensureMicAllowed(ctx, "相机录像")
         val file = File(ctx.cacheDir, "bbcast-" + System.currentTimeMillis() + ".mp4")
         // 预览帧编码录像：不走 MediaRecorder 双流（模拟器/HAL 会给录像面喂绿幕空帧）
         val rec = FrameRecorder(ctx.applicationContext, file, previewW, previewH, hasMic)

@@ -723,8 +723,14 @@ function pcm16Bytes(float32, inRate, outRate = 44100) {
   const ratio = inRate / outRate;
   const n = Math.floor(float32.length / ratio);
   const out = new Int16Array(n);
+  // 触屏 PCM 上行增益：iOS 14 无 AudioEncoder 走 PCM，且
+  // autoGainControl 约束在 iOS Safari 不生效、语音处理压低电平，
+  // 原样上行到设备扬声器明显偏小。2.5 倍 + tanh 软限幅抬升
+  // 小信号、峰值封顶不爆；桌面 PCM 路径 AGC 有效，保持原样。
+  const touch = (navigator.maxTouchPoints || 0) > 0 || 'ontouchstart' in window;
   for (let i = 0; i < n; i++) {
     let s = float32[Math.floor(i * ratio)] || 0;
+    if (touch) s = Math.tanh(s * 2.5);
     s = Math.max(-1, Math.min(1, s));
     out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }

@@ -327,7 +327,7 @@ object Camera1Stream {
         }
         var lastError: Exception? = null
         var lastStage = "读取录像配置"
-        val hasMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val hasMic = MicCapture.ensureMicAllowed(ctx, "相机录像")
         for (profile in profileList) {
             // 麦克风直接由系统处理：VOICE_COMMUNICATION 首选（系统降噪/回声
             // 消除/增益），配置/启动失败依次回退 MIC → UNPROCESSED →

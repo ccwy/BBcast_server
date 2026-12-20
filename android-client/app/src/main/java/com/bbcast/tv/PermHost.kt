@@ -69,6 +69,10 @@ abstract class PermHostActivity : Activity() {
     override fun onResume() {
         super.onResume()
         PermHost.noteResumed(this)
+        // 任意普通页可见都是补 FGS 类型时机（此前只有主页）：
+        // 计算器落点默认开时在计算器页授予相机/麦克风权限后主页
+        // 不恢复，类型缺失会让后台采集被系统喂黑帧/静音。
+        AgentService.refreshForegroundTypes(this, fromVisible = true)
         // 打开客户端就申请通知权限，不论落点哪页（主页/计算器/
         // 诊断/设置/引导）：延后一帧确认本页仍是前台页再弹，
         // 主页路由转计算器的转场中不在主页抢先弹窗
@@ -718,6 +722,10 @@ object PermHost {
             }
         }
         changed(act)
+        // 刚授予相机/麦克风/定位：立即补 FGS 类型，不等下次进主页
+        if (grantResults.any { it == PackageManager.PERMISSION_GRANTED }) {
+            AgentService.refreshForegroundTypes(act, fromVisible = true)
+        }
         // 通知权限自动申请无暂停直接回调（永久拒绝）时在此结束
         // 流程抑制；正常弹窗暂停过则由回 resumed 结束，二者幂等
         if (permissions.contains(Manifest.permission.POST_NOTIFICATIONS)) endFlowDeferred(act)

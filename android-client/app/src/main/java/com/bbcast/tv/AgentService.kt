@@ -1288,6 +1288,11 @@ class AgentService : Service() {
         /** 运行中的实例：刷新类型走同步直调，不经 startService 异步排队 */
         @Volatile private var instance: AgentService? = null
 
+        fun hasMicFgsType(): Boolean =
+            // Android 10 及以下无 microphone FGS 类型（30 才引入），后台麦克风靠 FGS 本身放行
+            if (Build.VERSION.SDK_INT < 30) running
+            else activeFgsType and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE != 0
+
         fun hasCameraFgsType(): Boolean =
             // Android 10 及以下无 camera FGS 类型（30 才引入），后台相机靠 FGS 本身放行
             if (Build.VERSION.SDK_INT < 30) running
