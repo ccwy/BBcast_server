@@ -29,7 +29,7 @@ import kotlin.concurrent.thread
  * 采集设备声音并推给服务端。采集来源（source）：
  *  - "auto"     ：自动分层内录（默认），见 start() 内顺序。内录不可用时直接失败，
  *                 不自动退回麦克风（麦克风不是内录，静默回退只会误导排障）。
- *                 虚拟屏开启时优先屏蔽物理外放（playback-mute / output）。
+ *                 屏幕采集进行中默认屏幕共享内录；虚拟屏开启时优先屏蔽物理外放。
  *  - "shell"    ：shell(uid 2000) 身份内录（AudioEngine），需 ADB 授权、Android 11+：
  *                   Android 13+ playback（AudioPolicy 回环复制，设备照常外放；App 可 opt-out 静音）
  *                   → output（REMOTE_SUBMIX 整机输出，设备本机静音）
@@ -136,18 +136,32 @@ object AudioCapture {
             return last
         }
 
-        // 普通屏幕：优先保留设备外放的复制型内录，最后才用会让设备静音的整机输出。
-        if (sdk >= 33 && adbOk) {
+        // 屏幕采集进行中：默认屏幕共享内录（AudioPlaybackCapture），不先走
+        // shell/麦克风；失败再按下面顺序回退 shell 内录。
+        if (hasProj && ScreenCaptureService.capturing) {
+            val r = startProjection(ctx, client)
+            if (r == "ok") return "ok"
+            Diag.log("[音频采集] AudioCapture auto：屏幕共享内录失败($r)，尝试 shell 内录")
+            last = r
+            stop()
+        } else if (sdk >= 33 && adbOk) {
+            // 未采集（看屏等）：优先保留设备外放的复制型 shell 内录。
             val r = tryShellModes(ctx, client, listOf("playback"), "auto")
             if (r == "ok") return "ok"
             last = r
         }
-        if (hasProj) {
+        if (hasProj && !ScreenCaptureService.capturing) {
             val r = startProjection(ctx, client)
             if (r == "ok") return "ok"
             Diag.log("[音频采集] AudioCapture auto：MediaProjection 内录失败($r)")
             last = r
             stop()
+        }
+        if (sdk >= 33 && adbOk && ScreenCaptureService.capturing) {
+            // 采集时屏幕共享内录已失败：先试不屏蔽外放的 shell playback，再整机输出。
+            val r = tryShellModes(ctx, client, listOf("playback"), "auto")
+            if (r == "ok") return "ok"
+            last = r
         }
         if (sdk >= 30 && adbOk) {
             val r = tryShellModes(ctx, client, listOf("output"), "auto")

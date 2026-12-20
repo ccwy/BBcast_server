@@ -20,6 +20,8 @@ let stoppedAudioGen = 0;
 let sharedJoinInFlight = false;
 let sharedJoinRetryAt = 0;
 let audioSharedAdopted = false; // 本页音频是共享接管的：来源跟随另一端（含 AAC 推断 mic）
+let audioSourceManual = false; // 用户在本页手动选过来源：默认来源逻辑不再覆盖
+export const isAudioSourceManual = () => audioSourceManual;
 
 export const isAudioOn = () => audioOn;
 // 本页音频开启时刻：live 页据此区分 capture_share 旧广播与另一端真停音频。
@@ -261,7 +263,7 @@ export function setupAudio(c) {
     if (notice && !audioOn) { setAudioHint(t(notice)); return; }
     if (!audioOn) { ensureAudio(true); audioStart(); } else { audioStop(); }
   };
-  if (s) s.onchange = () => { if (audioOn) { audioStop(); setTimeout(audioStart, 300); } };
+  if (s) s.onchange = () => { audioSourceManual = true; if (audioOn) { audioStop(); setTimeout(audioStart, 300); } };
   // 自动接管无用户手势时 AudioContext 可能挂起：首次手势恢复播放
   // （含 iOS 认的 touchend/click + 静音缓冲解锁，见 audiounlock.js）。
   bindAudioUnlock(() => audioOn, ensureAudio);

@@ -11,7 +11,7 @@ import { createRtc } from '../features/rtc.js';
 import { setupTouch } from '../features/touch.js';
 import { setupInput } from '../features/input.js';
 import { setupKeys } from '../features/keys.js';
-import { setupAudio, resetAudioLocal, isAudioOn, audioOnSince, audioLeftShare, noteSharedAudioGen, adoptSharedAudio, renewSharedAudio, applySharedAudioSource, onAudioBinary, onAudioRtc } from '../features/audio.js';
+import { setupAudio, resetAudioLocal, isAudioOn, isAudioSourceManual, audioOnSince, audioLeftShare, noteSharedAudioGen, adoptSharedAudio, renewSharedAudio, applySharedAudioSource, onAudioBinary, onAudioRtc } from '../features/audio.js';
 import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/volume.js';
 import { applyState, resetDiag, permOk, accessibilityReady, diagEvent } from '../features/diag.js';
 
@@ -461,7 +461,16 @@ function syncLiveControls() {
       : v === 'internal' ? internalOk : v === 'mic' ? micOk : autoOk;
     // 音频已开启时不因权限变化自动改下拉值：续租/共享来源以当前值为准，
     // 改值会让下一次续租误切来源；用户手动选可用来源才重启切换。
-    if (!isAudioOn() && !okOf(src.value)) src.value = autoOk ? 'auto' : (micOk ? 'mic' : 'auto');
+    // 未手动选过时按模式给默认，切换模式随之更新：看屏 auto、
+    // 屏幕采集（实时画面）屏幕共享内录、虚拟屏 shell 屏蔽外放内录；
+    // 默认来源不可用时回退 auto/麦克风；手动切换后保留不覆盖。
+    const liveRunning = state.livePlaying && !state.shotMode && !state.virtualMode;
+    if (!isAudioOn() && !(isAudioSourceManual() && okOf(src.value)) && anyPlaying) {
+      const want = state.virtualMode ? 'shell-mute' : liveRunning ? 'internal' : 'auto';
+      src.value = okOf(want) ? want : (autoOk ? 'auto' : (micOk ? 'mic' : 'auto'));
+    } else if (!isAudioOn() && !okOf(src.value)) {
+      src.value = autoOk ? 'auto' : (micOk ? 'mic' : 'auto');
+    }
     src.disabled = !hasDevice || (!autoOk && !micOk) || !anyPlaying;
     src.title = notice ? t(notice) :
       ((!autoOk && !micOk) ? t('live_need_audio_perm') :
