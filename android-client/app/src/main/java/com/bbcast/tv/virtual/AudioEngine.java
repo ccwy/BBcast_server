@@ -260,14 +260,6 @@ public final class AudioEngine {
             } catch (NoSuchMethodException ignored) {
                 log("voiceCommunicationCaptureAllowed not available on this version");
             }
-            // shell 有 CAPTURE_AUDIO_OUTPUT：特权捕获绕过源 App opt-out，
-            // 否则 opt-out 应用在 playback/playback-mute 下恒全零。
-            try {
-                amrBCls.getMethod("allowPrivilegedPlaybackCapture", boolean.class).invoke(amrB, true);
-                log("allowPrivilegedPlaybackCapture=true");
-            } catch (Throwable e) {
-                log("allowPrivilegedPlaybackCapture unavailable: " + describe(e));
-            }
             Object mixingRule = amrBCls.getMethod("build").invoke(amrB);
 
             Class<?> mixCls = Class.forName("android.media.audiopolicy.AudioMix");

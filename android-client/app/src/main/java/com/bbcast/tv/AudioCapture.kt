@@ -217,13 +217,10 @@ object AudioCapture {
     @android.annotation.TargetApi(29)
     private fun startProjection(ctx: Context, client: AgentClient): String {
         val mp: MediaProjection = ScreenCaptureService.currentProjection() ?: return "no_projection"
-        // PlaybackCapture 官方要求 RECORD_AUDIO + mediaProjection 类型
-        // FGS 已生效：缺任一系统喂静音或拒绝，不能报 ok 后全程无声。
-        if (!MicCapture.ensureMicAllowed(ctx, "内录")) return "no_record_audio"
-        if (!ScreenCaptureService.projectionFgsReady()) {
-            Diag.log("[音频采集] AudioCapture[internal] mediaProjection 前台类型未生效，内录不可用")
-            return "projection_fgs_unavailable"
-        }
+        // 回归撤回：此前加的 RECORD_AUDIO 弹窗等待+FGS 类型门控会把
+        // 原本可用的内录挡在门外（fgsTypeReady 降级误判/弹窗等待超时），
+        // 恢复直接采集；静音由连续静音日志暴露，不预先拒绝。
+        Diag.log("[音频采集] AudioCapture[internal] 开始内录 FGS类型就绪=${ScreenCaptureService.projectionFgsReady()}")
         val minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val buf = if (minBuf > 0) minBuf * 2 else 16384
         val fmt = AudioFormat.Builder()
@@ -497,7 +494,7 @@ object AudioCapture {
         var lastLog = System.currentTimeMillis()
         var accSq = 0L; var accN = 0L; var accFrames = 0L
         var silentSecs = 0; var silenceLogged = false
-        var peak = 0; var nonzeroLogged = false; var fallbackDone = false
+        var peak = 0; var nonzeroLogged = false
         val myGen = shellGen
         try {
             while (running) {
@@ -527,23 +524,6 @@ object AudioCapture {
                                 if (silentSecs >= 5 && !silenceLogged) {
                                     silenceLogged = true
                                     Diag.log("[音频采集][shell/$mode] 连续静音 ${silentSecs} 秒 peak=0（源应用无媒体声或 opt-out 禁止捕获）")
-                                }
-                                // playback-mute 全零：策略注册前已创建的播放轨
-                                // 不重路由进只回环 mix（虚拟屏先播后开音频即中），
-                                // 切 output(REMOTE_SUBMIX 整机输出) 同样屏蔽外放
-                                if (mode == "playback-mute" && silentSecs >= 6 && !fallbackDone) {
-                                    fallbackDone = true
-                                    val ctx = appCtx
-                                    if (ctx != null) {
-                                        Diag.log("[音频采集][shell/playback-mute] 全零 6 秒，切 output 整机输出捕获")
-                                        thread(name = "bbcast-audio-fallback") {
-                                            if (shellGen == myGen && running) {
-                                                stop()
-                                                val r = startShell(ctx, client, "output")
-                                                if (r != "ok") Diag.log("[音频采集] output 回退失败($r)")
-                                            }
-                                        }
-                                    }
                                 }
                             } else { silentSecs = 0; silenceLogged = false }
                             lastLog = now; accSq = 0L; accN = 0L; accFrames = 0; peak = 0

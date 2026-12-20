@@ -137,12 +137,7 @@ export function createAacDecoder(getCtx, playBuffer) {
               data.copyTo(buf.getChannelData(ch), { planeIndex: ch, format: 'f32-planar' });
             }
             playBuffer(buf);
-          } catch (_) {
-            // Safari AudioDecoder 能 configure 却在 copyTo/建缓冲时逐帧
-            // 抛错且不触发 error 回调：不切兜底就全程无声。失效一次切
-            // decodeAudioData 兜底，后续帧照常出声。
-            if (decoder === dec) { invalidate(); failedSr = sr; fallbackSr = sr; }
-          } finally { try { data.close(); } catch (_) {} }
+          } catch (_) {} finally { try { data.close(); } catch (_) {} }
         },
         error: () => {
           if (decoder !== dec) return; // 旧解码器迟到 error 不误杀新路径
