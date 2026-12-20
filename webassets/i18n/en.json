@@ -81,7 +81,7 @@
   "live_virtual_connecting": "Virtual display: creating a separate display…",
   "live_virtual_hint": "The virtual display is separate; the TV screen is unaffected. Tap an app icon in the stream to open it there.",
   "live_virtual_fail": "Virtual display failed: check ADB authorization and Android 10+.",
-  "live_shot_unsupported": "No view channel is available: enable accessibility, or enable and authorize ADB debugging. Use Start live instead.",
+  "live_shot_unsupported": "No view channel is available: enable accessibility, enable and authorize ADB debugging, or confirm the screen-share consent.",
   "live_stop": "Stop Screen",
   "live_placeholder": "Use the buttons below to start view, live screen, or virtual display",
   "live_placeholder_title": "Live screen is off",

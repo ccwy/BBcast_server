@@ -62,6 +62,20 @@ class ScreenCaptureService : Service() {
         /** mediaProjection FGS 类型是否真生效（降级无类型时内录会被系统静音/拒绝） */
         fun projectionFgsReady(): Boolean = instance?.fgsTypeReady == true
 
+        /**
+         * 看屏投影截帧挂载 ImageReader Surface。Android 14+ 一份投影只能
+         * createVirtualDisplay 一次，看屏与实时画面必须共用本服务这一个
+         * VirtualDisplay（resize+setSurface 切换输出），不能各自再创建。
+         * 实时采集进行中返回 false，不抢占编码器输出。
+         */
+        fun attachShotSurface(surface: Surface, w: Int, h: Int, dpi: Int): Boolean =
+            instance?.attachShotSurfaceInternal(surface, w, h, dpi) ?: false
+
+        /** 看屏停止/一次性截屏结束：摘掉截帧 Surface，保留 VirtualDisplay 供实时画面复用。 */
+        fun detachShotSurface() {
+            instance?.detachShotSurfaceInternal()
+        }
+
         /** 最近一次屏幕共享授权 */
         @Volatile var lastRc: Int = 0
         @Volatile var lastData: Intent? = null
@@ -114,6 +128,8 @@ class ScreenCaptureService : Service() {
 
     /** 编码器+VirtualDisplay 是否已创建（一次授权会话内只创建一次 VirtualDisplay；编码器可按帧率档位热重建） */
     @Volatile private var pipelineReady = false
+    /** VirtualDisplay 当前输出是否挂着看屏 ImageReader（与编码器互斥） */
+    @Volatile private var shotAttached = false
     @Volatile private var stopped = false
     private var spsPps: ByteArray? = null
     private var codecStr: String = "avc1.42E01E"
@@ -333,6 +349,7 @@ class ScreenCaptureService : Service() {
                     projection = null
                     running = false
                     capturing = false
+                    shotAttached = false
                     try { AudioCapture.stop() } catch (_: Exception) {}
                     stopSelf()
                 }
@@ -368,6 +385,9 @@ class ScreenCaptureService : Service() {
             // 关闭实时画面时编码器被挂起、Surface 被摘掉；Android 14 复用旧 Surface 可能不再出帧（画面定格），
             // 重新开启时直接重建编码器和输入 Surface，保证立刻恢复出帧。
             synchronized(this) {
+                // 看屏期间 VirtualDisplay 被 resize 到截帧尺寸，先恢复编码尺寸再挂编码器
+                shotAttached = false
+                try { virtualDisplay?.resize(curW, curH, curDpi) } catch (_: Exception) {}
                 stopEncoderLocked()
                 startEncoderLocked(ScreenStreamer.fps.coerceIn(5, 60), suspendAfter = false)
             }
@@ -395,6 +415,48 @@ class ScreenCaptureService : Service() {
         } catch (_: Exception) {}
         try { virtualDisplay?.setSurface(null) } catch (_: Exception) {}
         if (wasCapturing) Diag.log("已停止采集（保留授权，等待下次开启）")
+    }
+
+    /**
+     * 看屏截帧挂载：已有 VirtualDisplay（实时画面建过）只 resize+换 Surface；
+     * 尚无（只授权未开过实时画面）在此创建唯一一个，之后实时画面复用它，
+     * 避免 Android 14+ 第二次 createVirtualDisplay 抛 SecurityException。
+     */
+    @Synchronized
+    private fun attachShotSurfaceInternal(surface: Surface, w: Int, h: Int, dpi: Int): Boolean {
+        val proj = projection ?: return false
+        if (stopped || capturing) return false
+        return try {
+            if (vdThread == null) {
+                vdThread = HandlerThread("bbcast-vd").also { it.start() }
+                vdHandler = Handler(vdThread!!.looper)
+            }
+            val vd = virtualDisplay
+            if (vd == null) {
+                virtualDisplay = proj.createVirtualDisplay(
+                    "bbcast", w, h, dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    surface, null, vdHandler
+                )
+            } else {
+                // resize 抖动逼合成器重绘静止画面，否则换 Surface 可能长时间无首帧
+                if (w > 4) vd.resize(w - 2, h, dpi)
+                vd.resize(w, h, dpi)
+                vd.setSurface(surface)
+            }
+            shotAttached = true
+            true
+        } catch (e: Exception) {
+            Diag.log("[看屏] 投影截帧挂载失败：${e.javaClass.simpleName}: ${e.message}")
+            false
+        }
+    }
+
+    @Synchronized
+    private fun detachShotSurfaceInternal() {
+        if (!shotAttached) return
+        shotAttached = false
+        if (!capturing) try { virtualDisplay?.setSurface(null) } catch (_: Exception) {}
     }
 
     @Synchronized
@@ -427,6 +489,12 @@ class ScreenCaptureService : Service() {
                 w = ((w * r).toInt() / 2) * 2; h = ((h * r).toInt() / 2) * 2
             }
             if (w == curW && h == curH) return
+            if (shotAttached) {
+                // 看屏占用 VirtualDisplay：只更新编码尺寸记录，不抢 Surface；
+                // 看屏下一帧按新方向重挂截帧，实时画面开启时 resize 回编码尺寸。
+                curW = w; curH = h; curDpi = dm.densityDpi
+                return
+            }
             Diag.log("屏幕方向/尺寸变化 ${curW}x$curH -> ${w}x$h，重建采集管线")
             curW = w; curH = h; curDpi = dm.densityDpi
             val wasCapturing = capturing
@@ -454,16 +522,23 @@ class ScreenCaptureService : Service() {
             curH = ((curH * r).toInt() / 2) * 2
         }
 
-        vdThread = HandlerThread("bbcast-vd").also { it.start() }
-        vdHandler = Handler(vdThread!!.looper)
+        if (vdThread == null) {
+            vdThread = HandlerThread("bbcast-vd").also { it.start() }
+            vdHandler = Handler(vdThread!!.looper)
+        }
         builtFps = 0
+        // 看屏可能已先创建唯一 VirtualDisplay：恢复编码尺寸后复用，
+        // Android 14+ 同一投影第二次 createVirtualDisplay 必抛异常。
+        shotAttached = false
+        try { virtualDisplay?.resize(curW, curH, curDpi) } catch (_: Exception) {}
         startEncoderLocked(ScreenStreamer.fps.coerceIn(5, 60), suspendAfter = false)
-        // VirtualDisplay 一次授权会话只创建一次（系统限制），帧率档位切换时仅重建编码器并 attach/detach 输出 Surface
-        virtualDisplay = proj.createVirtualDisplay(
-            "bbcast", curW, curH, curDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            inputSurface, null, vdHandler
-        )
+        if (virtualDisplay == null) {
+            virtualDisplay = proj.createVirtualDisplay(
+                "bbcast", curW, curH, curDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                inputSurface, null, vdHandler
+            )
+        }
     }
 
     /** 换档位时热重建编码器：VirtualDisplay 复用，仅更换输出 Surface；同档位只更新码率提示 */
@@ -596,6 +671,7 @@ class ScreenCaptureService : Service() {
 
     private fun teardownPipeline() {
         pipelineReady = false
+        shotAttached = false
         drainStop.set(true)
         try { virtualDisplay?.release() } catch (_: Exception) {}
         try { encoder?.stop() } catch (_: Exception) {}

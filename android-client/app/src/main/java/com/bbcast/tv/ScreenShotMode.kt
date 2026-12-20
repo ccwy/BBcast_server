@@ -4,12 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
-import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.os.Build
-import android.os.Handler
 import android.os.HandlerThread
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -24,13 +21,14 @@ import java.io.ByteArrayOutputStream
 /**
  * 「看屏模式」：低频 JPEG 截屏轮询，和 H.264 实时画面互斥。
  *
- * 采集源按现场能力自动选择：
+ * 采集源按现场能力自动选择（无障碍 → ADB → 屏幕共享投影）：
  *  - Android 11（API 30）及以上且无障碍已开：用无障碍 takeScreenshot（约 1 帧/秒，免屏幕共享授权）；
- *    该 API 是 Android 11 才有的，Android 8–10 开无障碍也调不了；
- *  - Android 6–10 已有屏幕共享授权（投影在跑）：用投影 VirtualDisplay + ImageReader 截帧；
- *  - Android 6–10 无障碍已开但尚无投影：服务端触发屏幕共享授权、无障碍自动确认
- *    （screenAuto 看门狗开时；关时手动确认），拿到投影后同上截帧；
- *  - Android 6–10，或 Android 11+ 无障碍不可用但 ADB 已授权：用本机 ADB `screencap` 截图。
+ *    该 API 是 Android 11 才有的，Android 6–10 开无障碍也调不了；
+ *  - ADB 已授权：用本机 ADB `screencap` 截图（免弹窗）；
+ *  - 已有屏幕共享授权（投影保留中，含 Android 11+）：用投影截帧，与实时画面
+ *    共用 ScreenCaptureService 唯一 VirtualDisplay（Android 14+ 一份投影只能建一次）；
+ *  - 以上皆无：服务端触发屏幕共享授权，ADB/无障碍/root 自动确认
+ *    （screenAuto 看门狗开时；关时手动确认），拿到投影后同上截帧。
  *    `screencap` 命令本身从 Android 4.0（API 14）起可用；本项目 minSdk 23，因此命令层不设上限。
  *    但本项目走固定 127.0.0.1:5555，该端口在 Android 6–10 最可靠；Android 11+ 默认改用无线调试
  *    的随机端口，只有已经通过 USB/无线调试授权且 5555 可连接时才把 ADB 作为兜底。
@@ -50,11 +48,12 @@ object ScreenShotMode {
     @Volatile private var source = Source.A11Y
     @Volatile private var wireless = false
 
-    // 投影截帧（Android 6–10）：自有 VirtualDisplay + ImageReader，与采集编码管线互斥使用，
-    // 停止看屏即释放；lastProjJpeg 供静态画面无新帧时重发上一帧。
+    // 投影截帧：ImageReader 挂到 ScreenCaptureService 共用 VirtualDisplay，
+    // 与采集编码管线互斥使用，停止看屏只摘 Surface 不释放 VirtualDisplay
+    // （Android 14+ 一份投影只能 createVirtualDisplay 一次）；
+    // lastProjJpeg 供静态画面无新帧时重发上一帧。
     private val projLock = Any()
     private var projReader: ImageReader? = null
-    private var projDisplay: VirtualDisplay? = null
     private var projThread: HandlerThread? = null
     private var projInstance: MediaProjection? = null
     private var projW = 0
@@ -79,30 +78,17 @@ object ScreenShotMode {
 
     /**
      * 返回实际采集源（"a11y" / "adb" / "wireless_adb" / "projection"），或抛出可读异常。
-     * Android 6–10 无投影但无障碍已开时，服务端触发屏幕共享授权并等无障碍自动确认
-     * （screenAuto 关时等手动确认），超时明确报错，不假装已开启。
+     * 优先无障碍（Android 11+）、其次 ADB 已授权；皆无时用已授权保留的
+     * 屏幕共享投影截帧，未授权则服务端触发授权并等自动/手动确认，
+     * 超时明确报错，不假装已开启。
      */
     suspend fun start(ctx: Context, client: AgentClient): String {
-        val sdk = Build.VERSION.SDK_INT
-        val canA11y = sdk >= 30 && BbAccessibilityService.instance != null
-        // Android 6–10：投影已授权直接截帧；ADB 已授权次之（免弹窗）；
-        // 两者皆无但无障碍已开，走授权+自动确认拿投影。
-        val projRunning = !canA11y && sdk < 30 && ScreenCaptureService.currentProjection() != null
-        val canAdb = !canA11y && !projRunning && Adb.available(ctx)
-        val adbAuthorized = canAdb && Adb.status(ctx).auth == Adb.Auth.AUTHORIZED
-        val canProjectionConsent = !canA11y && !projRunning && !adbAuthorized &&
-            sdk < 30 && BbAccessibilityService.instance != null
-        if (canAdb && !adbAuthorized && !canProjectionConsent) {
-            throw IllegalStateException(ctx.getString(R.string.adb_need_authorize))
-        }
-        if (!canA11y && !projRunning && !adbAuthorized && !canProjectionConsent) {
-            throw IllegalStateException(
-                if (sdk < 30)
-                    "看屏模式需要开启无障碍服务（自动确认屏幕共享授权），或开启并授权 ADB 调试（127.0.0.1:5555）"
-                else
-                    "看屏模式需要先开启无障碍服务，或开启 ADB 调试（127.0.0.1:5555）"
-            )
-        }
+        val canA11y = Build.VERSION.SDK_INT >= 30 && BbAccessibilityService.instance != null
+        val adbAuthorized = !canA11y && Adb.available(ctx) &&
+            Adb.status(ctx).auth == Adb.Auth.AUTHORIZED
+        val projRunning = !canA11y && !adbAuthorized &&
+            ScreenCaptureService.currentProjection() != null
+        val canProjectionConsent = !canA11y && !adbAuthorized && !projRunning
         if (canProjectionConsent) ensureProjection(ctx)
         stop()
         source = when {
@@ -161,14 +147,17 @@ object ScreenShotMode {
     private suspend fun capture(ctx: Context): ByteArray {
         if (source == Source.PROJECTION) {
             if (ScreenCaptureService.currentProjection() != null) return captureProjection(ctx)
-            // 投影在运行中被系统收回时，如果 ADB 还可用就无缝换过去，不让看屏直接断掉。
+            // 投影在运行中被系统收回时，无障碍/ADB 还可用就无缝换过去，不让看屏直接断掉。
             releaseProjectionDisplay()
-            if (Adb.isAuthorized(ctx) && Adb.available(ctx)) {
+            if (Build.VERSION.SDK_INT >= 30 && BbAccessibilityService.instance != null) {
+                source = Source.A11Y
+                Diag.log("[看屏] 屏幕共享授权已失效，切换到无障碍截屏")
+            } else if (Adb.isAuthorized(ctx) && Adb.available(ctx)) {
                 source = Source.ADB
                 wireless = Adb.isWireless(ctx)
                 Diag.log("[看屏] 屏幕共享授权已失效，切换到 ADB 截屏")
             } else {
-                throw IllegalStateException("屏幕共享授权已失效，且 ADB 不可用")
+                throw IllegalStateException("屏幕共享授权已失效，且无障碍/ADB 不可用")
             }
         }
         if (source == Source.A11Y) {
@@ -198,30 +187,22 @@ object ScreenShotMode {
                 }
             }
         }
-        // Android 6–10：投影已授权直接截帧；ADB 已授权次之；无障碍已开则触发授权自动确认后截帧。
-        if (Build.VERSION.SDK_INT < 30 && ScreenCaptureService.currentProjection() != null) {
-            return downscale(captureProjectionOnce(ctx), maxSide)
-        }
+        // ADB 已授权次之；已授权投影直接截帧；未授权触发屏幕共享授权后截帧。
         if (Adb.available(ctx) && Adb.isAuthorized(ctx)) {
             return withContext(Dispatchers.IO) { downscale(Adb.screenshot(ctx), maxSide) }
         }
-        if (Build.VERSION.SDK_INT < 30 && BbAccessibilityService.instance != null) {
-            ensureProjection(ctx)
-            return downscale(captureProjectionOnce(ctx), maxSide)
-        }
-        throw IllegalStateException(
-            if (Build.VERSION.SDK_INT < 30) "截屏需要开启无障碍服务（自动确认屏幕共享授权），或开启并授权 ADB 调试"
-            else "截屏需要先开启无障碍服务，或开启 ADB 调试"
-        )
+        if (ScreenCaptureService.currentProjection() == null) ensureProjection(ctx)
+        return downscale(captureProjectionOnce(ctx), maxSide)
     }
 
     /**
-     * Android 6–10 无投影时服务端触发屏幕共享授权：screenAuto 看门狗开则无障碍自动确认，
-     * 关则等手动确认；25 秒未拿到投影明确报错（与采集自动确认同一入口与冷却）。
+     * 无无障碍/ADB 通道且无投影时服务端触发屏幕共享授权：screenAuto 看门狗开则
+     * ADB/无障碍/root 自动确认，关则等手动确认；25 秒未拿到投影明确报错
+     * （与采集自动确认同一入口与冷却）。
      */
     private suspend fun ensureProjection(ctx: Context) {
         if (ScreenCaptureService.currentProjection() != null) return
-        Diag.log("[看屏] Android ${Build.VERSION.RELEASE} 无无障碍截屏 API，触发屏幕共享授权截帧")
+        Diag.log("[看屏] 无无障碍/ADB 截屏通道，触发屏幕共享授权截帧")
         Perms.requestScreenConsent(ctx, "服务端看屏",
             autoConfirm = Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO))
         val deadline = System.currentTimeMillis() + 25_000
@@ -232,7 +213,7 @@ object ScreenShotMode {
         throw IllegalStateException("屏幕共享授权未完成：请在设备上确认授权弹窗，或开启看门狗屏幕采集自动化后重试")
     }
 
-    /** 一次性投影截帧：看屏未运行时用完即释放自有 VirtualDisplay，不留悬挂镜像。 */
+    /** 一次性投影截帧：看屏未运行时用完即摘截帧 Surface，不留悬挂镜像。 */
     private suspend fun captureProjectionOnce(ctx: Context): ByteArray {
         try {
             return captureProjection(ctx)
@@ -242,7 +223,7 @@ object ScreenShotMode {
     }
 
     /**
-     * 投影截帧：自有 VirtualDisplay（长边 ≤1280）镜像到 ImageReader，取最新帧转 JPEG。
+     * 投影截帧：共用 VirtualDisplay（长边 ≤1280）镜像到 ImageReader，取最新帧转 JPEG。
      * 静态画面无新帧时重发上一帧；首帧 2.5 秒未到明确报错由上层计数重试。
      */
     private suspend fun captureProjection(ctx: Context): ByteArray {
@@ -257,16 +238,10 @@ object ScreenShotMode {
                 releaseProjectionDisplayLocked()
                 val thread = HandlerThread("bbcast-shot").also { it.start() }
                 val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-                try {
-                    projDisplay = proj.createVirtualDisplay(
-                        "bbcast-shot", w, h, dm.densityDpi,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                        reader.surface, null, Handler(thread.looper)
-                    )
-                } catch (e: Exception) {
+                if (!ScreenCaptureService.attachShotSurface(reader.surface, w, h, dm.densityDpi)) {
                     try { reader.close() } catch (_: Exception) {}
                     thread.quitSafely()
-                    throw e
+                    throw IllegalStateException("屏幕共享截帧挂载失败（投影已失效或实时画面采集中）")
                 }
                 projThread = thread
                 projReader = reader
@@ -321,12 +296,12 @@ object ScreenShotMode {
         synchronized(projLock) { releaseProjectionDisplayLocked() }
     }
 
-    /** 调用方须持有 projLock。 */
+    /** 调用方须持有 projLock。只摘截帧 Surface，共用 VirtualDisplay 留给实时画面。 */
     private fun releaseProjectionDisplayLocked() {
-        try { projDisplay?.release() } catch (_: Exception) {}
+        ScreenCaptureService.detachShotSurface()
         try { projReader?.close() } catch (_: Exception) {}
         try { projThread?.quitSafely() } catch (_: Exception) {}
-        projDisplay = null; projReader = null; projThread = null
+        projReader = null; projThread = null
         projInstance = null; projW = 0; projH = 0; lastProjJpeg = null
     }
 

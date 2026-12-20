@@ -396,8 +396,8 @@ function syncLiveControls() {
     b.disabled = !hasDevice || adb !== true;
     b.title = notice ? t(notice) : (adb === false ? t('live_need_adb') : (adb !== true ? t('dev_wait') : ''));
   }
-  // 截屏按钮：已知无采集通道时隐藏；权限未上报时不隐藏但禁用等状态帧，
-  // 正在看屏时保持可见（通道已失效则禁用，不冒充可截）。
+  // 截屏按钮：无障碍/ADB/已授权投影任一可用直接截，皆无点击触发
+  // 屏幕共享授权后截帧（与客户端 captureOnce 口径一致），不隐藏。
   const shotCaptureBtn = $('#liveShotCapture');
   if (shotCaptureBtn) {
     shotCaptureBtn.disabled = !hasDevice || !shotSupported();
@@ -493,7 +493,7 @@ function syncShotToggle() {
   if (!el) return;
   const ok = shotSupported();
   const notice = deviceNoticeKey();
-  // 已知无采集通道时隐藏“看屏模式”按钮；权限未上报时不隐藏但禁用等状态帧；
+  // 无无障碍/ADB/已授权投影时点击触发屏幕共享授权后看屏，不隐藏；
   // 正在看屏(state.shotMode)时保持可见且可停止，权限变化不挡停止。
   el.classList.toggle('d-none', capturePermMissing() && !state.shotMode);
   el.disabled = !state.shotMode && (!ok || state.livePlaying || notice !== '');
@@ -545,25 +545,19 @@ function renderVirtualToggle() {
 // ADB screencap 命令本身从 Android 4.0（API 14）就有；本项目走的是本机 127.0.0.1:5555，
 // 这个固定端口在 Android 6–10 最可靠。Android 11+ 默认使用无线调试的随机端口，
 // 只有在 ADB 已经授权/5555 已打开时才保留 ADB 看屏作为无障碍不可用时的兜底。
-// 看屏/截屏通道三态：无障碍已绑定（Android 11+ takeScreenshot；6–10
-// 自动确认屏幕共享后投影截帧）、投影已授权、ADB 已授权任一为 true；
-// 三者都已确认 false 才算已知无通道；未上报为 null（禁用等状态帧、不隐藏）。
+// 看屏/截屏通道：无障碍已绑定（Android 11+ takeScreenshot）、ADB 已授权、
+// 已授权投影任一可用直接截帧；皆无时客户端触发屏幕共享授权
+// （自动/手动确认）后投影截帧，按钮始终可用，不按权限隐藏/禁用。
 function shotPermState() {
-  const a11y = accessibilityReady();
-  const screen = permOk('screen');
-  const adb = permOk('adb');
-  if (a11y === true || screen === true || adb === true) return true;
-  if (a11y === false && screen === false && adb === false) return false;
-  return null;
+  return true;
 }
 function shotSupported() {
   return shotPermState() === true;
 }
 
 /**
- * 是否已知“无采集权限”：无障碍未绑定、投影未授权且 ADB 未授权都已确认。
- * 权限未上报返回 false（不隐藏），避免加载/切换设备瞬间误隐藏。
- * 用于在没有权限时隐藏“看屏模式”和“截屏”按钮。
+ * 看屏/截屏无通道时可触发屏幕共享授权，不存在“无采集权限”隐藏档，
+ * 恒返回 false（保留调用点语义，按钮不隐藏）。
  */
 function capturePermMissing() {
   return shotPermState() === false;

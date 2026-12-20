@@ -81,7 +81,7 @@
   "live_virtual_connecting": "虚拟屏：正在创建独立显示…",
   "live_virtual_hint": "虚拟屏是独立显示，设备当前画面不受影响；点画面里的应用图标即可在虚拟屏内打开。",
   "live_virtual_fail": "虚拟屏启动失败：请确认 ADB 调试已授权，且系统为 Android 10 及以上。",
-  "live_shot_unsupported": "当前设备没有可用的看屏通道：请开启无障碍，或开启并授权 ADB 调试。可改用「开启实时画面」",
+  "live_shot_unsupported": "当前设备没有可用的看屏通道：请开启无障碍、开启并授权 ADB 调试，或确认屏幕共享授权",
   "live_stop": "关闭屏幕",
   "live_placeholder": "点击下方按钮开启看屏、实时画面或虚拟屏",
   "live_placeholder_title": "未开启实时画面",

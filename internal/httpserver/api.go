@@ -2564,6 +2564,11 @@ func (s *Server) handleDeviceOp(w http.ResponseWriter, r *http.Request, sess *au
 	if req.Op == "adb_auth" || req.Op == "adb_pair" {
 		timeout = 45000
 	}
+	// 看屏无无障碍/ADB 通道时客户端触发屏幕共享授权等待确认（25 秒），
+	// 中继超时须盖过授权等待，否则前端先报失败、设备随后才出画面。
+	if req.Op == "screen_shot_start" {
+		timeout = 35000
+	}
 	var res hub.Result
 	var code int
 	var reason string
