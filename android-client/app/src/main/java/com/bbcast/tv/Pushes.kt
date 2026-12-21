@@ -985,16 +985,24 @@ object Pushes {
     /** 静默安装：自身免确认（12+）→ ADB → 无障碍自动确认弹窗 → root →
      *  系统 INSTALL_PACKAGES 权限 → 手动弹窗。未授权通道明确跳过记真实
      *  原因；成功只认通道真实结果（pm Success/会话回调/本次更新时间推进），
-     *  已装同版本码不冒充本次安装成功。 */
+     *  已装同版本码不冒充本次安装成功。各通道等待期间打阶段心跳，
+     *  卡住能从诊断日志看出卡在哪个通道、哪个阶段。 */
     private fun runSilentInstall(p: Push) {
         val f = apkFile(p.id)
         if (p.cancelled) { commitNext(); return }
         val startUpdate = installedUpdateTime(p.pkg) ?: -1L
         try {
             if (!f.exists()) throw IOException("安装包不存在")
+            Diag.log("[推送] 静默安装链开始 ${p.name}（包=${p.pkg}，目标版本=${p.version}，" +
+                "大小=${f.length()} 字节，顺序=自身免确认→ADB→无障碍→root→弹窗，" +
+                "看门狗=${if (Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL)) "开" else "关"}，" +
+                "ADB=${if (Adb.isAuthorized(app)) "已授权" else "未授权"}，" +
+                "无障碍=${if (BbAccessibilityService.instance != null) "已绑定" else "未绑定"}，" +
+                "root=${if (Root.isGranted(app)) "已授权" else "未授权"}）")
             if (canSelfUpdateWithoutUserAction(p) && !p.selfNoActionTried) {
                 p.selfNoActionTried = true
                 setInstallMethod(p, "self_no_action")
+                Diag.log("[推送] 静默安装阶段：提交自身免确认会话 ${p.name}，等待系统会话回调")
                 startSilentSession(p); return
             }
             if (Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL) && Adb.isAuthorized(app)) {
@@ -1005,47 +1013,53 @@ object Pushes {
             if (adb.reason != null && !adb.attempted) {
                 Diag.log("[推送] ${adb.reason}，跳过 ADB 静默安装，改走无障碍/root/系统安装 ${p.name}")
             }
-            // ADB 真尝试后超时/断开可能已装上（自身升级进程被杀、连接先断）：
+            // ADB 真尝试后断开可能已装上（自身升级进程被杀、连接先断）：
             // 只认本次尝试期间更新时间推进，同版本预装不算
             if (adb.reason != null && adb.attempted && installedDuring(p, startUpdate)) {
                 Diag.log("[推送] ADB 静默安装结果不明，但目标版本已在本次尝试期间装上（更新时间已变化） ${p.name}")
                 succeed(p, "ADB", "adb"); commitNext(); return
             }
-            // 无障碍已绑定时优先弹窗自动确认，不再走 root；未绑定才 root 静默
-            val root = when {
-                adb.reason == null -> ChannelResult(null, attempted = true)
-                BbAccessibilityService.instance != null && Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL) ->
-                    ChannelResult("无障碍自动确认优先于 root", attempted = false)
-                else -> {
-                    if (Root.isGranted(app)) setInstallMethod(p, "root")
-                    tryRootInstall(p, f)
+            if (adb.reason == null) {
+                if (installedVersion(p.pkg) == p.version) {
+                    succeed(p, "ADB", "adb"); commitNext(); return
                 }
+                throw IOException("ADB pm install 未安装目标版本（期望 ${p.version}，实际 ${installedVersion(p.pkg)}）")
+            }
+            // 无障碍阶段：已绑定且看门狗开时先拉弹窗自动确认。root 已授权
+            // 时同步等待无障碍结果（武装到期未确认才退 root，不能无障碍
+            // 点不到就永远跳过 root）；root 未授权时保持原异步弹窗兜底，
+            // 不占静默队列等手动确认。
+            if (BbAccessibilityService.instance != null &&
+                Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL) && Root.isGranted(app)) {
+                Diag.log("[推送] 静默安装阶段：ADB 未成功，进入无障碍自动确认 ${p.name}（未确认到期后退 root）")
+                if (waitAccessibilityInstall(p, startUpdate)) { commitNext(); return }
+                if (p.cancelled) { commitNext(); return }
+                Diag.log("[推送] 静默安装阶段：无障碍未确认安装，退 root 静默 ${p.name}")
+            }
+            val root = if (BbAccessibilityService.instance != null &&
+                Watchdogs.enabled(app, Watchdogs.SILENT_INSTALL) && !Root.isGranted(app)) {
+                ChannelResult("无障碍自动确认优先于 root（root 未授权）", attempted = false)
+            } else {
+                if (Root.isGranted(app)) setInstallMethod(p, "root")
+                tryRootInstall(p, f, startUpdate)
             }
             if (p.cancelled) { commitNext(); return }
-            if (root.reason != null && !root.attempted && root.reason != "无障碍自动确认优先于 root") {
+            if (root.reason != null && !root.attempted) {
                 Diag.log("[推送] ${root.reason}，跳过 root 静默安装，改走系统安装 ${p.name}")
             }
             if (root.reason != null && root.attempted && installedDuring(p, startUpdate)) {
                 Diag.log("[推送] root 静默安装结果不明，但目标版本已在本次尝试期间装上（更新时间已变化） ${p.name}")
                 succeed(p, "root", "root"); commitNext(); return
             }
-            if (adb.reason == null || root.reason == null) {
-                val via = if (adb.reason == null) "ADB" else "root"
-                // pm install 期间被取消：系统可能已装完（无法撤销），但状态不翻回成功、不回退弹窗
-                if (p.cancelled) {
-                    Diag.log("[推送] 静默安装期间已被取消，状态保持已取消 ${p.name}（系统可能已装完，无法撤销）")
-                    commitNext()
-                    return
-                }
+            if (root.reason == null) {
                 if (installedVersion(p.pkg) == p.version) {
-                    succeed(p, via, if (via == "ADB") "adb" else "root")
-                    commitNext()
-                    return
+                    succeed(p, "root", "root"); commitNext(); return
                 }
-                throw IOException("$via pm install 未安装目标版本（期望 ${p.version}，实际 ${installedVersion(p.pkg)}）")
+                throw IOException("root pm install 未安装目标版本（期望 ${p.version}，实际 ${installedVersion(p.pkg)}）")
             }
             if (app.checkSelfPermission(android.Manifest.permission.INSTALL_PACKAGES) == PackageManager.PERMISSION_GRANTED) {
                 setInstallMethod(p, "system_silent")
+                Diag.log("[推送] 静默安装阶段：提交系统静默会话 ${p.name}，等待系统会话回调")
                 startSilentSession(p)
                 return
             }
@@ -1067,6 +1081,70 @@ object Pushes {
             }
             commitNext()
         }
+    }
+
+    /**
+     * 无障碍自动确认阶段（root 已授权时同步等待）：拉起安装弹窗并武装，
+     * 每 2 秒检测实际装上/终态，每 15 秒打阶段心跳（是否识别弹窗、
+     * 是否已确认、前台包、最近未命中摘要）。返回 true=已装上或已终态
+     * （不再走 root）；false=武装到期仍未确认，调用方关弹窗退 root。
+     * 已确认后只等实际装上/终态，不退 root 与系统安装并发抢 pm。
+     */
+    private fun waitAccessibilityInstall(p: Push, startUpdate: Long): Boolean {
+        if (!startViewInstall(p, force = true)) return true
+        val startedAt = System.currentTimeMillis()
+        var lastHeartbeatAt = startedAt
+        var confirmedSeen = false
+        while (!p.cancelled) {
+            if (installedDuring(p, startUpdate)) {
+                val via = if (p.installMethod == "accessibility") "无障碍自动确认" else "弹窗手动确认"
+                Diag.log("[推送] 无障碍阶段已检测到目标版本装上 ${p.name}（方式=$via）")
+                succeed(p, via)
+                return true
+            }
+            synchronized(this) {
+                if (p.status == Status.INSTALLED || p.status == Status.FAILED) return true
+            }
+            val state = BbAccessibilityService.installArmState(p.pkg)
+            if (state?.confirmed == true) confirmedSeen = true
+            if (state == null || !state.armed) {
+                if (confirmedSeen) {
+                    // 已确认但武装已解除（完成页监听到期）：继续等实际
+                    // 装上/终态，心跳会说明，不与系统安装并发退 root。
+                } else {
+                    Diag.log("[推送] 无障碍阶段结束：武装到期未确认 ${p.name}" +
+                        "（已识别弹窗=${state?.matched == true}，前台=" +
+                        (BbAccessibilityService.instance?.foregroundPackage?.ifEmpty { "未知" } ?: "无障碍未绑定") +
+                        (state?.missSummary?.takeIf { it.isNotEmpty() }?.let { "，最近扫描=$it" } ?: "") + "）")
+                    BbAccessibilityService.disarmInstallAutoClick(p.pkg)
+                    val label = installLabel(p)
+                    if (BbAccessibilityService.dismissInstallConfirm(label, p.pkg)) {
+                        Diag.log("[推送] 无障碍阶段已关闭未确认的安装弹窗，准备退 root ${p.name}")
+                    } else {
+                        Diag.log("[推送] 无障碍阶段未关掉安装弹窗（可能未出现/不在前台），仍退 root ${p.name}")
+                    }
+                    return false
+                }
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastHeartbeatAt >= 15_000L) {
+                lastHeartbeatAt = now
+                Diag.log("[推送] 无障碍自动确认进行中 ${p.name}：阶段=" +
+                    when {
+                        confirmedSeen -> "已点确认，等待系统安装结果"
+                        state?.matched == true -> "已识别安装弹窗，等待点中确认"
+                        else -> "等待安装弹窗出现/识别"
+                    } +
+                    "，前台=" + (BbAccessibilityService.instance?.foregroundPackage?.ifEmpty { "未知" } ?: "无障碍未绑定") +
+                    "，已等待 ${(now - startedAt) / 1000} 秒" +
+                    (state?.missSummary?.takeIf { it.isNotEmpty() }?.let { "，最近扫描=$it" } ?: ""))
+            }
+            try { Thread.sleep(2_000) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return true
+            }
+        }
+        return true
     }
 
     /** root 静默只认已授权：未授权不执行 su 弹授权框（手动 Root 项才弹） */
@@ -1175,11 +1253,12 @@ object Pushes {
         }
     }
 
-    private fun tryRootInstall(p: Push, f: File): ChannelResult {
+    private fun tryRootInstall(p: Push, f: File, startUpdate: Long): ChannelResult {
         if (!Root.isGranted(app)) return ChannelResult(
             if (Root.suPresent()) "Root 未授权，跳过静默安装（不弹授权框）"
             else "设备未 root（未检测到 su）且无系统安装权限", attempted = false)
-        var result = runRootInstallScript(p, f, withSelfRestart(p, "pm install -r -S ${f.length()}"))
+        Diag.log("[推送] root 静默安装开始 ${p.name}（stdin 流式 pm install -S，${f.length()} 字节）")
+        var result = runRootInstallScript(p, f, withSelfRestart(p, "pm install -r -S ${f.length()}"), startUpdate, "stdin")
         if (result.ok) return ChannelResult(null, attempted = true)
         val out = result.out
         val stdinUnsupported = result.finished && !p.cancelled && listOf(
@@ -1187,13 +1266,13 @@ object Pushes {
             "usage:", "invalid option", "stdin",
         ).any { out.contains(it, ignoreCase = true) }
         if (stdinUnsupported) {
-            Diag.log("[推送] root stdin 安装不被接受，回退临时文件方式")
+            Diag.log("[推送] root stdin 安装不被接受，回退临时文件方式 ${p.name}")
             val safe = f.nameWithoutExtension.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val tmp = "/data/local/tmp/bbcast-push-$safe.apk"
             val script = "cat > $tmp && chmod 644 $tmp && chown 2000:2000 $tmp; " +
                 "restorecon $tmp 2>/dev/null; chcon u:object_r:shell_data_file:s0 $tmp 2>/dev/null; " +
                 "pm install -r $tmp; rc=\$?; rm -f $tmp; exit \$rc"
-            result = runRootInstallScript(p, f, withSelfRestart(p, script))
+            result = runRootInstallScript(p, f, withSelfRestart(p, script), startUpdate, "临时文件")
             if (result.ok) return ChannelResult(null, attempted = true)
         }
         return ChannelResult(result.reason, attempted = true)
@@ -1201,8 +1280,20 @@ object Pushes {
 
     private class RootInstallResult(val ok: Boolean, val finished: Boolean, val out: String, val reason: String)
 
-    /** 跑一条 su 安装脚本：APK 经 stdin 喂入（pm -S 直读，或 cat 落临时文件）。 */
-    private fun runRootInstallScript(p: Push, f: File, script: String): RootInstallResult = try {
+    /**
+     * 跑一条 su 安装脚本：APK 经 stdin 喂入（pm -S 直读，或 cat 落临时文件）。
+     * 不按时间判定：等待期间每 500ms 检测实际装上（版本+更新时间推进）
+     * 即成功收尾，每 15 秒打阶段心跳（已喂/总字节、输出字节、已等待与
+     * 无进展秒数），卡在 su 未消费、pm 慢安装还是无输出能直接看出；
+     * 原 180 秒强杀会在大包慢装时误杀回退弹窗。取消靠销毁进程打断。
+     */
+    private fun runRootInstallScript(
+        p: Push,
+        f: File,
+        script: String,
+        startUpdate: Long,
+        mode: String,
+    ): RootInstallResult = try {
         // su 候选逐个启动：残桩/不可执行的 su 起不来时回退下一候选（含 PATH su），
         // 不能让一个坏路径挡住可用 su。进程一旦起来就不再换候选，避免重复喂包/弹窗。
         var started: Process? = null
@@ -1210,6 +1301,7 @@ object Pushes {
         for (cmd in Root.suCommands()) {
             try {
                 started = ProcessBuilder(cmd, "-c", script).redirectErrorStream(true).start()
+                Diag.log("[推送] root 静默安装阶段：su 已启动（$cmd，方式=$mode）${p.name}")
                 break
             } catch (e: Exception) {
                 startError = e
@@ -1219,39 +1311,101 @@ object Pushes {
         val proc = started ?: throw (startError ?: IOException("su 不可用"))
         p.rootProc = proc
         if (p.cancelled) proc.destroy()
+        val total = f.length()
+        val fed = java.util.concurrent.atomic.AtomicLong(0)
+        val outBytes = java.util.concurrent.atomic.AtomicLong(0)
+        val startedAt = System.currentTimeMillis()
+        val lastProgressAt = java.util.concurrent.atomic.AtomicLong(startedAt)
+        val writerDone = java.util.concurrent.atomic.AtomicBoolean(false)
         val writer = thread {
             try {
-                proc.outputStream.use { out -> f.inputStream().use { it.copyTo(out) } }
+                proc.outputStream.use { out ->
+                    f.inputStream().use { input ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            out.write(buf, 0, n)
+                            out.flush()
+                            fed.addAndGet(n.toLong())
+                            lastProgressAt.set(System.currentTimeMillis())
+                        }
+                    }
+                }
             } catch (_: Exception) {
-                // su 被拒时 stdin 已关闭，失败原因看输出
+                // su 被拒/进程被销毁时 stdin 已关闭，失败原因看输出
+            } finally {
+                writerDone.set(true)
             }
         }
         val outBuf = StringBuilder()
         val reader = thread {
-            try { proc.inputStream.bufferedReader().forEachLine { outBuf.appendLine(it) } } catch (_: Exception) {}
+            try {
+                proc.inputStream.bufferedReader().forEachLine { line ->
+                    synchronized(outBuf) { outBuf.appendLine(line) }
+                    outBytes.addAndGet(line.length.toLong() + 1)
+                    lastProgressAt.set(System.currentTimeMillis())
+                }
+            } catch (_: Exception) {}
         }
-        // su 挂起等授权不能堵死安装队列：180 秒超时强杀（授权弹窗本身通常更早超时）
-        val finished = ProcWait.await(proc, 180_000)
-        if (!finished) ProcWait.destroyForcibly(proc)
+        var finished = false
+        var detected = false
+        var lastHeartbeatAt = startedAt
+        while (!finished) {
+            finished = ProcWait.await(proc, 500)
+            if (finished) break
+            if (p.cancelled) {
+                Diag.log("[推送] root 静默安装已取消（方式=$mode，已喂 ${fed.get()}/$total 字节、" +
+                    "输出 ${outBytes.get()} 字节），销毁 su 进程 ${p.name}")
+                ProcWait.destroyForcibly(proc)
+                finished = ProcWait.await(proc, 2_000)
+                break
+            }
+            if (installedDuring(p, startUpdate)) {
+                detected = true
+                Diag.log("[推送] root 静默安装已检测到目标版本装上（更新时间已变化，方式=$mode，" +
+                    "已喂 ${fed.get()}/$total 字节、输出 ${outBytes.get()} 字节），按成功收尾 ${p.name}")
+                ProcWait.destroyForcibly(proc)
+                finished = ProcWait.await(proc, 2_000)
+                break
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastHeartbeatAt >= 15_000L) {
+                lastHeartbeatAt = now
+                val phase = when {
+                    fed.get() >= total && outBytes.get() == 0L -> "已喂完，等待 su/pm 安装结果（无输出）"
+                    fed.get() >= total -> "已喂完，已收到输出，等待 su/pm 退出"
+                    fed.get() == 0L -> "等待 su 开始消费 stdin（可能卡授权/启动）"
+                    else -> "喂包中，等待 su/pm 消费 stdin"
+                }
+                Diag.log("[推送] root 静默安装进行中 ${p.name}：方式=$mode，阶段=$phase，" +
+                    "已喂 ${fed.get()}/$total 字节、输出 ${outBytes.get()} 字节，" +
+                    "已等待 ${(now - startedAt) / 1000} 秒、无进展 ${(now - lastProgressAt.get()) / 1000} 秒")
+            }
+        }
         reader.join(2000)
         writer.join(2000)
-        val out = outBuf.toString()
-        val ok = finished && proc.exitValue() == 0 && out.contains("Success", ignoreCase = true)
+        val out = synchronized(outBuf) { outBuf.toString() }
+        val exitOk = finished && runCatching { proc.exitValue() == 0 }.getOrDefault(false)
+        val ok = detected || (exitOk && out.contains("Success", ignoreCase = true))
         p.rootProc = null
         // pm Failure 说明 su 已通；但输出同时含 denied/not allowed 时是 pm 层拒绝，
         // 不能先记 granted 再被下面 denied 覆盖成拒绝、关掉自动 root 安装。
         val deniedEvidence = listOf("denied", "not allowed").any { out.contains(it, ignoreCase = true) }
         if (ok || (out.contains("Failure", ignoreCase = true) && !deniedEvidence)) Root.noteGranted(app)
-        Diag.log("[推送] root 静默安装输出：${if (finished) out.trim().take(500) else "超时（su 未响应/授权未确认）"}")
-        // denied 只认明确拒绝证据（输出含 denied/not allowed）。超时（大包喂包/pm 慢装）、
-        // 磁盘满、脚本错误、静默无输出都不是拒绝，记 denied 会永久关掉自动 root 安装，
-        // 只能手动点 Root 行恢复，代价不对等。取消不记。
+        Diag.log("[推送] root 静默安装输出：${out.trim().take(500).ifEmpty { "无输出" }}" +
+            "（方式=$mode，已喂 ${fed.get()}/$total 字节、喂包完成=${writerDone.get()}，" +
+            "进程结束=$finished，检测装上=$detected，耗时 ${(System.currentTimeMillis() - startedAt) / 1000} 秒）")
+        // denied 只认明确拒绝证据（输出含 denied/not allowed）。慢装、
+        // 磁盘满、脚本错误、静默无输出都不是拒绝，记 denied 会永久关掉
+        // 自动 root 安装，只能手动点 Root 行恢复，代价不对等。取消不记。
         if (!ok && !p.cancelled && deniedEvidence) {
             Root.noteDenied(app)
         }
         val reason = when {
             ok -> ""
-            !finished -> "root 静默安装超时（su 未响应/授权未确认）"
+            p.cancelled -> "已取消"
             deniedEvidence -> "root 授权被拒绝"
             else -> out.lineSequence().map { it.trim() }
                 .firstOrNull { it.contains("Failure", ignoreCase = true) }
@@ -1477,14 +1631,20 @@ object Pushes {
         return !p.cancelled && p.status == Status.INSTALLING && p.session < 0 && apkFile(p.id).exists()
     }
 
-    /** ACTION_VIEW 兼容模式下，收到系统包安装广播时立即更新成功状态（无需等用户退出“已完成/打开”页） */
+    /** ACTION_VIEW 弹窗模式下，收到系统包安装广播时立即更新成功状态
+     *  （无需等用户退出“已完成/打开”页）。ADB/root 静默同为 session<0，
+     *  不能让包广播抢先误报系统安装器、删缓存并与 pm 返回重复记成功；
+     *  静默通道靠 pm Success/检测装上收尾，只认弹窗通道的广播。 */
     @Synchronized
     private fun onPackageAdded(pkg: String) {
-        val p = list.firstOrNull { it.status == Status.INSTALLING && it.session < 0 && it.pkg == pkg } ?: return
+        val p = list.firstOrNull {
+            it.status == Status.INSTALLING && it.session < 0 && it.pkg == pkg &&
+                it.installMethod in setOf("manual", "accessibility")
+        } ?: return
         if (installedVersion(pkg) != p.version) return
         // 包广播是本次安装的真实事件；同版本重装再核对更新时间已推进，防旧广播误报
         if (p.beforeUpdate >= 0L && (installedUpdateTime(pkg) ?: 0L) <= p.beforeUpdate) return
-        succeed(p, "系统安装器（无障碍自动确认/手动确认）")
+        succeed(p, if (p.installMethod == "accessibility") "无障碍自动确认" else "弹窗手动确认")
         if (bridge?.pushId == p.id) {
             bridge?.finish()
             bridge = null
@@ -1503,7 +1663,7 @@ object Pushes {
             val ver = installedVersion(p.pkg)
             val upd = installedUpdateTime(p.pkg) ?: 0L
             if (ver == p.version && upd > p.beforeUpdate) {
-                succeed(p, "系统安装器（无障碍自动确认/手动确认）")
+                succeed(p, if (p.installMethod == "accessibility") "无障碍自动确认" else "弹窗手动确认")
             } else {
                 fail(p, Msg(R.string.push_install_unfinished))
                 Diag.log("安装结果 ${p.name}：安装未完成（兼容模式）")
@@ -1547,7 +1707,12 @@ object Pushes {
         if (status == PackageInstaller.STATUS_SUCCESS) {
             // 无确认回调直接成功=系统静默会话；已记手动/无障碍/自身免确认不覆盖。
             if (p.installMethod.isEmpty()) setInstallMethod(p, "system_silent")
-            succeed(p, if (p.selfNoActionTried && p.pkg == app.packageName) "自身免确认" else "系统会话")
+            succeed(p, when (p.installMethod) {
+                "self_no_action" -> "自身免确认"
+                "accessibility" -> "无障碍自动确认"
+                "manual" -> "弹窗手动确认"
+                else -> "系统静默"
+            })
         }
         else fail(p, when {
             "DOWNGRADE" in m -> Msg(R.string.push_downgrade)
@@ -1760,15 +1925,16 @@ object Pushes {
 
     @Synchronized
     private fun succeed(p: Push, via: String, method: String = "") {
-        // 已取消/已失败不被迟到的成功回调翻转
-        if (p.cancelled || p.status == Status.FAILED) return
+        // 已取消/已失败不被迟到的成功回调翻转；已成功不重复记日志/回报
+        // （包广播与 pm 返回、检测装上与通道返回可能先后到达）
+        if (p.cancelled || p.status == Status.FAILED || p.status == Status.INSTALLED) return
         if (method.isNotEmpty()) setInstallMethod(p, method)
         p.status = Status.INSTALLED
         p.note = NO_NOTE
         // 不解除武装：低版本/OEM 安装成功页还要无障碍点完成。长安装中
         // arm 可能已到期，成功即补/续武装等完成页（只点完成不点确认），
         // 否则已 INSTALLED 而完成/打开页停留没人点
-        if (via.contains("系统安装器") || via.contains("进程重启")) {
+        if (p.installMethod in setOf("manual", "accessibility") || via.contains("进程重启")) {
             BbAccessibilityService.renewInstallArmForDone(p.pkg, installLabel(p))
         }
         cancelInstallNotification(p)

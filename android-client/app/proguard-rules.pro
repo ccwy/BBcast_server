@@ -12,6 +12,10 @@
 -dontwarn org.bouncycastle.jsse.**
 -dontwarn org.bouncycastle.jsse.provider.**
 
+# ADB 安装连接反射建 DadbImpl（设无写超时）并反射 closeConnection 强关，
+# R8 不能改名或裁掉构造器/方法
+-keep class dadb.DadbImpl { *; }
+
 # 虚拟屏引擎由 app_process 以类名启动，R8 不能改名或裁掉
 -keep class com.bbcast.tv.virtual.** { *; }
 -keepclassmembers class com.bbcast.tv.virtual.** { *; }

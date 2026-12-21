@@ -138,10 +138,13 @@ object Adb {
     data class Status(val auth: Auth, val detail: Int, val code: String = "unknown")
 
     @Volatile private var transport: AdbTransport? = null
-    /** 当前经典 Dadb 连接创建时的读超时：0=无读超时安装连接，可批量
+    /** 当前经典 Dadb 连接创建时的读/写超时：0=无超时安装连接，可批量
      *  复用（无线连接也记 0，靠 activePort 区分通道）；验活 8 秒/普通
-     *  30 秒连接装大包会被读超时杀流，安装时仍重建一次。 */
+     *  30 秒连接装大包会被读超时杀流，安装时仍重建一次。Dadb 公开
+     *  create 不暴露写超时、默认 10 秒，安装连接须直建 DadbImpl 并把
+     *  writeTimeoutMillis 设 0，否则 pm 慢消费 stdin 时写端先被杀。 */
     @Volatile private var transportReadTimeoutMs = 0
+    @Volatile private var transportWriteTimeoutMs = 0L
     @Volatile private var installing = false
     private const val PORT_CACHE_MS = 5_000L
     private const val PREF = "adb_permission"
@@ -184,7 +187,8 @@ object Adb {
      *  读超时，可直接复用。 */
     private fun existingNormalTransport(): AdbTransport? {
         val existing = transport ?: return null
-        if (!installing && activePort == 5555 && transportReadTimeoutMs == 0) {
+        if (!installing && activePort == 5555 &&
+            (transportReadTimeoutMs == 0 || transportWriteTimeoutMs == 0L)) {
             runCatching { existing.close() }
             transport = null
             return null
@@ -794,12 +798,12 @@ object Adb {
     }
 
     /** 连接层瞬时断开（reset/EOF/超时/拒绝）：可重新发现端口重连重试；
-     *  认证被拒、命令非 0 退出、取消、无进展停滞都不算，重连无意义。 */
+     *  认证被拒、命令非 0 退出、取消都不算，重连无意义。 */
     private fun isTransientConnectionFailure(e: Exception): Boolean {
         if (e is WirelessAuthException || e is AdbAuthException || e is AdbCommandException) return false
         if (e !is IOException) return false
         val m = e.message ?: return true
-        return !m.contains("已取消") && !m.contains("无进展超时")
+        return !m.contains("已取消")
     }
 
     /** 一次真实连接/命令成功，说明当前通道端口和密钥都有效；只写该通道证据。 */
@@ -1157,10 +1161,21 @@ object Adb {
     @Synchronized
     internal fun verifyForInstall(ctx: Context) {
         val existing = transport
+        if (existing != null && activePort == 5555 &&
+            transportReadTimeoutMs == 0 && transportWriteTimeoutMs == 0L) {
+            // 批量复用的无超时安装连接不能再 echo 验活：adbd 若已挂，
+            // 无读超时会无限卡在验活且日志停在上一包。直接进安装阶段，
+            // 阶段心跳能看出卡点，连接真断由 installApk 重连重试一次。
+            Diag.log("[推送] ADB 静默安装阶段：复用已授权经典安装连接，跳过验活直接喂包")
+            return
+        }
         if (existing != null) {
+            Diag.log("[推送] ADB 静默安装阶段：验活存量连接（通道=" +
+                (if (activePort == 5555) "经典5555" else "无线$activePort") + "）")
             try {
                 existing.shell("echo ok")
                 noteSuccess(ctx)
+                Diag.log("[推送] ADB 静默安装阶段：验活成功")
                 return
             } catch (e: Exception) {
                 noteFailure(ctx, e)
@@ -1168,6 +1183,7 @@ object Adb {
                 Diag.log("[ADB] 安装前验活连接已断（${e.message ?: e.javaClass.simpleName}），重新发现端口重连重试一次")
             }
         }
+        Diag.log("[推送] ADB 静默安装阶段：建立短超时连接验活（防授权失效卡授权弹窗）")
         val t = try {
             connect(ctx, 8_000, forInstall = true)
         } catch (e: Exception) {
@@ -1177,6 +1193,7 @@ object Adb {
         try {
             t.shell("echo ok")
             noteSuccess(ctx)
+            Diag.log("[推送] ADB 静默安装阶段：验活成功")
         } catch (e: Exception) {
             noteFailure(ctx, e)
             throw e
@@ -1196,16 +1213,16 @@ object Adb {
      * 不到路径，必须 stdin 流式。调用前须已确认 isAuthorized，未授权直接
      * 连接会弹授权框堵住安装队列。
      *
-     * 无进展看门狗只管喂包阶段：喂包字节/输出字节任一有进展即刷新，
-     * 连续 45 秒无进展判定 adbd/pm 停滞（实测自身升级 pm 流无响应、
-     * 旧实现靠 180 秒读超时干等 3 分钟才回退弹窗），关传输快速失败
-     * 回退。喂完后 pm 安装阶段本就无输出，不按时间判定：看门狗每
-     * 2 秒检测目标版本是否已在本次尝试期间真装上（alreadyInstalled，
-     * 版本对上且 lastUpdateTime 推进），检测到即按成功收尾，不等 pm
-     * 输出、更不等满某个秒数（安卓 9 批量装大包实测喂满 20MB 后
-     * 45 秒无输出被误杀回退弹窗）。经典/无线安装连接均无读超时
-     * （soTimeout=0，原经典 90 秒/无线 180 秒会在 pm 无输出阶段先
-     * 杀流），pm 等多久都不被时间判定；取消靠关传输打断阻塞读。
+     * 不按时间判定成功/失败：看门狗每 2 秒检测目标版本是否已在本次
+     * 尝试期间真装上（alreadyInstalled，版本对上且 lastUpdateTime
+     * 推进），检测到即按成功收尾，不等 pm 输出。经典/无线安装连接
+     * 均无读/写超时（原经典读 90 秒/无线读 180 秒、Dadb 默认写
+     * 10 秒、喂包无进展 45 秒都会在 pm 慢消费/慢安装时先杀流；
+     * 安卓 9 批量 20MB 包实测开始后 2 分钟无输出，旧日志只有
+     * 「开始」看不出卡点）。看门狗每 15 秒打一条阶段心跳：通道、
+     * 阶段（打开 shell/喂包/已喂完等 pm/session 兜底）、已喂/总
+     * 字节、输出字节、已等待与无进展秒数，卡住能直接看出卡在哪；
+     * 心跳只是诊断，不触发回退。取消靠关传输打断阻塞读。
      *
      * 连接层瞬时断开（无线 Connection reset 等，实测间歇出现、有的包能
      * 装成功）不直接回退：重新发现端口重连后整包重试一次，再失败才回退
@@ -1214,9 +1231,9 @@ object Adb {
      * 同版本预装不算），已装上直接按成功返回不重复装。批量多包复用
      * 同一条无线长连接（见 installApkOnce），中途断连重连后继续装后续
      * 包；重连仍失败后有冷却，后续包不逐包发现，任一包成功清冷却。
-     * 经典 5555 同理：首包以无读超时建的安装连接批量复用，不再
+     * 经典 5555 同理：首包以无读/写超时建的安装连接批量复用，不再
      * 每包关连接重连（安卓 9 实测首包成功、后续包关旧连新后喂满
-     * 无输出超时）；只有验活/普通有限读超时连接才在首包重建一次。
+     * 无输出超时）；只有验活/普通有限超时连接才在首包重建一次。
      */
     @Synchronized
     internal fun installApk(
@@ -1259,26 +1276,29 @@ object Adb {
         val total = file.length()
         val fed = java.util.concurrent.atomic.AtomicLong(0)
         val out = java.util.concurrent.atomic.AtomicLong(0)
-        val lastProgressAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
-        val stalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val startedAt = System.currentTimeMillis()
+        val lastProgressAt = java.util.concurrent.atomic.AtomicLong(startedAt)
+        val stage = java.util.concurrent.atomic.AtomicReference("建立/复用连接")
         val installedDetected = java.util.concurrent.atomic.AtomicBoolean(false)
         val done = java.util.concurrent.atomic.AtomicBoolean(false)
         try {
             // 批量多包共用连接：无线长连接 shellStdin 自行关/恢复读超时，
             // 装完连接仍可用，下一包直接复用不逐包重连；经典 Dadb 连接的
-            // 读超时在创建时定死，验活 8 秒/普通 30 秒连接装大包会被读
-            // 超时杀流，首包关掉以无读超时（0）新建，之后批量复用这条
-            // 无读超时安装连接，不再每包关旧连新（安卓 9 实测首包成功、
-            // 后续包关连接重连后喂满无输出超时）。复用的连接若已断，
-            // 喂包抛 Connection reset 后由 installApk 重连重试一次。
+            // 读/写超时在创建时定死，验活 8 秒/普通 30 秒连接装大包会被
+            // 超时杀流，首包关掉以无读/写超时（0）新建，之后批量复用
+            // 这条安装连接，不再每包关旧连新。复用的连接若已断，喂包抛
+            // Connection reset 后由 installApk 重连重试一次。
             val existing = transport
             val reused = existing != null && !reconnectRetry &&
-                (activePort != 5555 || transportReadTimeoutMs == 0)
+                (activePort != 5555 ||
+                    (transportReadTimeoutMs == 0 && transportWriteTimeoutMs == 0L))
             val t = if (reused) {
                 existing!!
             } else {
                 existing?.close()
                 transport = null
+                Diag.log("[推送] ADB 静默安装阶段：新建无读/写超时安装连接" +
+                    if (reconnectRetry) "（断连重连重试）" else "（首包/存量连接超时口径不符）")
                 try {
                     connect(ctx, 0, forInstall = true, bypassInstallCooldown = reconnectRetry)
                 } catch (e: Exception) {
@@ -1286,8 +1306,12 @@ object Adb {
                     throw e
                 }
             }
-            Diag.log("[推送] ADB 静默安装开始（stdin 流式 pm install -S，$total 字节${if (reused) "，复用连接" else ""}）")
+            val channel = if (activePort == 5555) "经典5555" else "无线$activePort"
+            stage.set("打开 shell 并喂包")
+            Diag.log("[推送] ADB 静默安装开始（通道=$channel，stdin 流式 pm install -S，" +
+                "$total 字节${if (reused) "，复用连接" else "，新建连接"}）")
             val watchdog = kotlin.concurrent.thread(isDaemon = true, name = "bbcast-adb-install-watchdog") {
+                var lastHeartbeatAt = startedAt
                 while (!done.get()) {
                     // finally 里 interrupt 唤醒退出是正常收尾：不捕获会以
                     // InterruptedException 未捕获异常杀进程，安装失败还没
@@ -1295,30 +1319,36 @@ object Adb {
                     try { Thread.sleep(2_000) } catch (_: InterruptedException) { break }
                     if (done.get()) break
                     if (cancelled()) {
-                        // 安装连接无读超时，喂完后阻塞读只能靠关传输
+                        // 安装连接无读/写超时，阻塞读/写只能靠关传输
                         // 打断（Pushes 取消也会关，这里兜住只置标记的
                         // 取消路径），否则取消后一直等 pm 输出。
-                        Diag.log("[推送] ADB 静默安装已取消，关传输打断阻塞读")
+                        Diag.log("[推送] ADB 静默安装已取消（阶段=${stage.get()}，" +
+                            "已喂 ${fed.get()}/$total 字节、输出 ${out.get()} 字节），关传输打断")
                         runCatching { t.close() }
                         break
                     }
-                    if (fed.get() >= total) {
-                        // 喂完后是 pm 安装阶段、无输出是常态，不按时间
-                        // 判定：检测目标版本真装上（版本+更新时间推进）
-                        // 即成功，关传输打断阻塞读收尾；未装上继续等
-                        // pm 输出/下轮检测，不设容忍秒数。
-                        if (runCatching { alreadyInstalled() }.getOrDefault(false)) {
-                            installedDetected.set(true)
-                            Diag.log("[推送] ADB 静默安装已检测到目标版本装上（更新时间已变化），按成功收尾")
-                            runCatching { t.close() }
-                            break
-                        }
-                    } else if (System.currentTimeMillis() - lastProgressAt.get() > ADB_INSTALL_STALL_MS) {
-                        // 喂包阶段无进展才是 adbd/pm 真停滞，45 秒快速回退
-                        stalled.set(true)
-                        Diag.log("[推送] ADB 静默安装无进展超时（已喂 ${fed.get()}/$total 字节、输出 ${out.get()} 字节，${ADB_INSTALL_STALL_MS / 1000} 秒无进展），断开回退")
+                    // 全程检测实际装上：喂包中 pm 已装完但输出/流控未回来、
+                    // 已喂完等 pm、session 兜底都认，不靠时间判定。
+                    if (runCatching { alreadyInstalled() }.getOrDefault(false)) {
+                        installedDetected.set(true)
+                        Diag.log("[推送] ADB 静默安装已检测到目标版本装上（更新时间已变化，" +
+                            "阶段=${stage.get()}，已喂 ${fed.get()}/$total 字节、输出 ${out.get()} 字节），按成功收尾")
                         runCatching { t.close() }
                         break
+                    }
+                    val now = System.currentTimeMillis()
+                    if (now - lastHeartbeatAt >= ADB_INSTALL_HEARTBEAT_MS) {
+                        lastHeartbeatAt = now
+                        val phase = when {
+                            stage.get().contains("session") -> stage.get()
+                            fed.get() >= total && out.get() == 0L -> "已喂完，等待 pm 安装结果（无输出）"
+                            fed.get() >= total -> "已喂完，已收到输出，等待 pm 退出"
+                            fed.get() == 0L -> "等待 shell/pm 开始消费 stdin"
+                            else -> "喂包中，等待 pm 消费 stdin"
+                        }
+                        Diag.log("[推送] ADB 静默安装进行中：通道=$channel，阶段=$phase，" +
+                            "已喂 ${fed.get()}/$total 字节、输出 ${out.get()} 字节，" +
+                            "已等待 ${(now - startedAt) / 1000} 秒、无进展 ${(now - lastProgressAt.get()) / 1000} 秒")
                     }
                 }
             }
@@ -1330,10 +1360,9 @@ object Adb {
                     }
                 }
                 // 首选历史正常路径 be9ad2d：stdin 流式 pm install -r -S，
-                // 系统 staging 建文件无 restorecon 问题。9e6b611 因自升级
-                // 一次停滞改临时文件直装，后者在安卓14模拟器 restorecon
-                // 失败；停滞现由上方无进展看门狗快速回退，不必弃
-                // stdin。stdin 明确 Failure 时再走临时文件 session 兜底。
+                // 系统 staging 建文件无 restorecon 问题。stdin 明确
+                // Failure 时再走临时文件 session 兜底；慢消费/慢安装
+                // 不按时间杀流，阶段心跳报卡点、检测装上收尾。
                 var r = file.inputStream().use {
                     t.shellStdin("pm install -r -S $total", it, cancelled, progress)
                 }
@@ -1342,25 +1371,32 @@ object Adb {
                     noteSuccess(ctx)
                     return AdbShellResult(0, "Success")
                 }
+                Diag.log("[推送] ADB 静默安装阶段：pm 已退出 exit=${r.exitCode}，" +
+                    "已喂 ${fed.get()}/$total 字节、输出 ${out.get()} 字节，" +
+                    "耗时 ${(System.currentTimeMillis() - startedAt) / 1000} 秒")
                 if (!cancelled() && r.output.contains("Failure", ignoreCase = true)) {
                     Diag.log("[推送] ADB stdin 安装失败（${r.output.trim().take(160)}），回退临时文件 session 安装")
+                    stage.set("session 兜底（落临时文件/install-write/commit）")
+                    fed.set(0); out.set(0)
                     lastProgressAt.set(System.currentTimeMillis())
                     r = t.installFile(file, cancelled, progress)
+                    Diag.log("[推送] ADB 静默安装阶段：session 兜底已退出 exit=${r.exitCode}，" +
+                        "已落 ${fed.get()}/$total 字节、输出 ${out.get()} 字节")
                 }
                 if (cancelled()) throw IOException("已取消")
                 noteSuccess(ctx)
                 r
             } catch (e: Exception) {
                 if (installedDetected.get() && !cancelled()) {
-                    // 检测到真装上后关传输打断的阻塞读异常不是失败
+                    // 检测到真装上后关传输打断的阻塞读/写异常不是失败
                     transport = null
                     noteSuccess(ctx)
                     return AdbShellResult(0, "Success")
                 }
-                if (stalled.get() && !cancelled()) {
-                    transport = null
-                    throw IOException("ADB 静默安装无进展超时（已喂 ${fed.get()}/$total 字节，${ADB_INSTALL_STALL_MS / 1000} 秒无进展）")
-                }
+                Diag.log("[推送] ADB 静默安装中断：通道=$channel，阶段=${stage.get()}，" +
+                    "已喂 ${fed.get()}/$total 字节、输出 ${out.get()} 字节，" +
+                    "已等待 ${(System.currentTimeMillis() - startedAt) / 1000} 秒，" +
+                    "原因=${e.message ?: e.javaClass.simpleName}")
                 // 取消关传输的异常不记授权失败
                 if (!cancelled()) noteFailure(ctx, e) else { transport = null }
                 throw e
@@ -1373,8 +1409,8 @@ object Adb {
         }
     }
 
-    /** 喂包阶段无进展停滞判定；喂完后靠安装成功检测，不用时间容忍。 */
-    private const val ADB_INSTALL_STALL_MS = 45_000L
+    /** ADB 安装阶段心跳间隔：只打诊断日志，不作成功/失败判定。 */
+    private const val ADB_INSTALL_HEARTBEAT_MS = 15_000L
     private const val WIRELESS_INSTALL_RECONNECT_COOLDOWN_MS = 30_000L
 
     /** 执行失败时断开，下次重新连接；连接异常原样抛出，由调用方换成原因 */
@@ -1601,6 +1637,7 @@ object Adb {
                         activePort = port
                         transport = it
                         transportReadTimeoutMs = 0
+                        transportWriteTimeoutMs = 0L
                         wirelessInstallBlockedUntil = 0L
                         lastWirelessInstallError = null
                     }
@@ -1677,15 +1714,32 @@ object Adb {
             val pub = File(ctx.filesDir, "adbkey.pub")
             if (!priv.exists()) AdbKeyPair.generate(priv, pub)
             // 普通连接有限读超时：首次连接要等用户在设备上点“允许”，拒绝或
-            // 没人点时报错不无限等待；安装连接传 0 无读超时，靠喂完检测
-            // 装上/取消关传输收尾，不被 pm 无输出时长杀流。
+            // 没人点时报错不无限等待；安装连接传 0 无读超时，且反射建
+            // DadbImpl 把默认 10 秒写超时也设 0，靠检测装上/取消关传输
+            // 收尾，不被 pm 慢消费 stdin 或无输出时长杀流。Dadb.create
+            // 公开入口不暴露 writeTimeoutMillis、DadbImpl 又是 internal，
+            // 不能用公开入口建安装连接；反射失败明确报错不静默退回
+            // 带写超时的连接冒充无超时。
             return try {
-                val d = Dadb.create("127.0.0.1", 5555, AdbKeyPair.read(priv, pub), 3000, readTimeoutMs)
+                val keyPair = AdbKeyPair.read(priv, pub)
+                val d: Dadb = if (readTimeoutMs == 0) {
+                    val cls = Class.forName("dadb.DadbImpl")
+                    val ctor = cls.getConstructor(
+                        String::class.java, Int::class.javaPrimitiveType,
+                        AdbKeyPair::class.java, Int::class.javaPrimitiveType,
+                        Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+                        Long::class.javaPrimitiveType,
+                    )
+                    ctor.newInstance("127.0.0.1", 5555, keyPair, 3000, 0, false, 0L) as Dadb
+                } else {
+                    Dadb.create("127.0.0.1", 5555, keyPair, 3000, readTimeoutMs)
+                }
                 DadbTransport(d).also {
                     activeHost = "127.0.0.1"
                     activePort = 5555
                     transport = it
                     transportReadTimeoutMs = readTimeoutMs
+                    transportWriteTimeoutMs = if (readTimeoutMs == 0) 0L else 10_000L
                 }
             } catch (e: Exception) {
                 transport = null

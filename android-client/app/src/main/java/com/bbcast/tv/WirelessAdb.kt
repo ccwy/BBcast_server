@@ -456,9 +456,13 @@ internal class WirelessAdbConnection(
                 val n = input.read(buf)
                 if (n < 0) break
                 if (n == 0) continue
-                fedBytes += n
-                onProgress(fedBytes, outBytes)
+                // 进度只记对端已 OKAY 的字节：卡在流控确认时心跳已喂数
+                // 不虚涨，能看出 pm 未消费 stdin，而不是误报已喂完。
                 peerClosed = !sendFrame(0, buf, 0, n)
+                if (!peerClosed) {
+                    fedBytes += n
+                    onProgress(fedBytes, outBytes)
+                }
             }
             if (!peerClosed) {
                 // 关闭 stdin 帧，之后只收输出直到对端 CLSE

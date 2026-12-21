@@ -3769,6 +3769,28 @@ class BbAccessibilityService : AccessibilityService() {
             }
         }
 
+        /** 安装自动确认武装状态快照（静默链等待/诊断心跳用）：
+         *  armed=武装窗内，matched=已识别目标弹窗，confirmed=已点中
+         *  确认且复核弹窗消失，missSummary=最近一次未命中扫描摘要。 */
+        data class InstallArmState(
+            val armed: Boolean,
+            val matched: Boolean,
+            val confirmed: Boolean,
+            val missSummary: String,
+        )
+
+        fun installArmState(pkg: String): InstallArmState? =
+            synchronized(installLock) {
+                installTargets.firstOrNull { it.pkg == pkg }?.let {
+                    InstallArmState(
+                        armed = it.armedUntil > android.os.SystemClock.elapsedRealtime(),
+                        matched = it.matched,
+                        confirmed = it.confirmed,
+                        missSummary = it.missSummary,
+                    )
+                }
+            }
+
         /** 解除武装；pkg 非空只移除该目标（gen 非空再限代次），
          *  pkg 空全清（看门狗关）。其余目标监听不受影响。 */
         fun disarmInstallAutoClick(pkg: String? = null, gen: Int? = null) {
