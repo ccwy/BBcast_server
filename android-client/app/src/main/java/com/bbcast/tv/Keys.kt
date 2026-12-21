@@ -1215,7 +1215,7 @@ object Adb {
      *
      * 不按时间判定成功/失败：看门狗每 2 秒检测目标版本是否已在本次
      * 尝试期间真装上（alreadyInstalled，版本对上且 lastUpdateTime
-     * 推进），检测到即按成功收尾，不等 pm 输出。经典/无线安装连接
+     * 推进），检测到记成功证据但等 pm 自然退出释放安装锁，不关传输杀 pm（杀 pm 后下一包排安装锁喂完无输出）。经典/无线安装连接
      * 均无读/写超时（原经典读 90 秒/无线读 180 秒、Dadb 默认写
      * 10 秒、喂包无进展 45 秒都会在 pm 慢消费/慢安装时先杀流；
      * 安卓 9 批量 20MB 包实测开始后 2 分钟无输出，旧日志只有
@@ -1329,17 +1329,24 @@ object Adb {
                     }
                     // 全程检测实际装上：喂包中 pm 已装完但输出/流控未回来、
                     // 已喂完等 pm、session 兜底都认，不靠时间判定。
-                    if (runCatching { alreadyInstalled() }.getOrDefault(false)) {
+                    // 检测到装上只记成功证据，绝不关传输杀 pm：安卓 9
+                    // 包可见/lastUpdateTime 推进时 dexopt 与 PMS 安装锁
+                    // 可能还没释放，关传输杀掉 pm 客户端后立刻装下一包，
+                    // 下一包 commit 排在安装锁后喂完几十秒无输出（批量
+                    // 首包成功、第二包必卡实测）。等 pm 自然退出释放
+                    // 安装锁再收尾，下一包才开始；心跳继续报等待阶段。
+                    if (!installedDetected.get() &&
+                        runCatching { alreadyInstalled() }.getOrDefault(false)) {
                         installedDetected.set(true)
                         Diag.log("[推送] ADB 静默安装已检测到目标版本装上（更新时间已变化，" +
-                            "阶段=${stage.get()}，已喂 ${fed.get()}/$total 字节、输出 ${out.get()} 字节），按成功收尾")
-                        runCatching { t.close() }
-                        break
+                            "阶段=${stage.get()}，已喂 ${fed.get()}/$total 字节、输出 ${out.get()} 字节），" +
+                            "等待 pm 自然退出释放安装锁，不关传输")
                     }
                     val now = System.currentTimeMillis()
                     if (now - lastHeartbeatAt >= ADB_INSTALL_HEARTBEAT_MS) {
                         lastHeartbeatAt = now
                         val phase = when {
+                            installedDetected.get() -> "目标版本已装上，等待 pm 退出释放安装锁"
                             stage.get().contains("session") -> stage.get()
                             fed.get() >= total && out.get() == 0L -> "已喂完，等待 pm 安装结果（无输出）"
                             fed.get() >= total -> "已喂完，已收到输出，等待 pm 退出"
@@ -1362,12 +1369,14 @@ object Adb {
                 // 首选历史正常路径 be9ad2d：stdin 流式 pm install -r -S，
                 // 系统 staging 建文件无 restorecon 问题。stdin 明确
                 // Failure 时再走临时文件 session 兜底；慢消费/慢安装
-                // 不按时间杀流，阶段心跳报卡点、检测装上收尾。
+                // 不按时间杀流，阶段心跳报卡点、检测装上等 pm 退出收尾。
                 var r = file.inputStream().use {
                     t.shellStdin("pm install -r -S $total", it, cancelled, progress)
                 }
                 if (installedDetected.get() && !cancelled()) {
-                    transport = null
+                    // pm 已自然退出、安装锁已释放；连接未被关，批量
+                    // 下一包可复用。pm 输出即使迟到/为 Failure，检测
+                    // 到本次更新时间推进已是装上证据。
                     noteSuccess(ctx)
                     return AdbShellResult(0, "Success")
                 }
@@ -1388,7 +1397,7 @@ object Adb {
                 r
             } catch (e: Exception) {
                 if (installedDetected.get() && !cancelled()) {
-                    // 检测到真装上后关传输打断的阻塞读/写异常不是失败
+                    // 已检测到真装上，pm 退出前连接异常不是安装失败
                     transport = null
                     noteSuccess(ctx)
                     return AdbShellResult(0, "Success")

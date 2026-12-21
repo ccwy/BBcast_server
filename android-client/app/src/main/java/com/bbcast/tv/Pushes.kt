@@ -1283,7 +1283,7 @@ object Pushes {
     /**
      * 跑一条 su 安装脚本：APK 经 stdin 喂入（pm -S 直读，或 cat 落临时文件）。
      * 不按时间判定：等待期间每 500ms 检测实际装上（版本+更新时间推进）
-     * 即成功收尾，每 15 秒打阶段心跳（已喂/总字节、输出字节、已等待与
+     * 记成功证据并等 pm 自然退出释放安装锁（不强杀），每 15 秒打阶段心跳（已喂/总字节、输出字节、已等待与
      * 无进展秒数），卡在 su 未消费、pm 慢安装还是无输出能直接看出；
      * 原 180 秒强杀会在大包慢装时误杀回退弹窗。取消靠销毁进程打断。
      */
@@ -1362,18 +1362,20 @@ object Pushes {
                 finished = ProcWait.await(proc, 2_000)
                 break
             }
-            if (installedDuring(p, startUpdate)) {
+            // 检测到装上只记成功证据，不强杀 su/pm：安卓 9 包可见时
+            // dexopt/PMS 安装锁可能未释放，杀 pm 后立刻装下一包会让
+            // 下一包排安装锁喂完无输出。等 pm 自然退出再收尾。
+            if (!detected && installedDuring(p, startUpdate)) {
                 detected = true
                 Diag.log("[推送] root 静默安装已检测到目标版本装上（更新时间已变化，方式=$mode，" +
-                    "已喂 ${fed.get()}/$total 字节、输出 ${outBytes.get()} 字节），按成功收尾 ${p.name}")
-                ProcWait.destroyForcibly(proc)
-                finished = ProcWait.await(proc, 2_000)
-                break
+                    "已喂 ${fed.get()}/$total 字节、输出 ${outBytes.get()} 字节），" +
+                    "等待 su/pm 自然退出释放安装锁，不强杀 ${p.name}")
             }
             val now = System.currentTimeMillis()
             if (now - lastHeartbeatAt >= 15_000L) {
                 lastHeartbeatAt = now
                 val phase = when {
+                    detected -> "目标版本已装上，等待 su/pm 退出释放安装锁"
                     fed.get() >= total && outBytes.get() == 0L -> "已喂完，等待 su/pm 安装结果（无输出）"
                     fed.get() >= total -> "已喂完，已收到输出，等待 su/pm 退出"
                     fed.get() == 0L -> "等待 su 开始消费 stdin（可能卡授权/启动）"
