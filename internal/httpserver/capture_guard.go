@@ -47,7 +47,7 @@ type captureState struct {
 	// 只是麦克风已断），录音真正停止/上限自动停后由 finish/租约定时器清。
 	serverRec bool
 	// audioSource 当前音频来源（设备 actualSource 优先，如 mic/internal/
-	// shell-output；WS 火发无响应时记请求 source，服务端录音记录音
+	// shell-output-mute；WS 火发无响应时记请求 source，服务端录音记录音
 	// source）：capture_share 广播 audioSource 供后打开浏览器同步
 	// 来源下拉。音频停/离线清残留时清空，未知来源不覆盖已有记录。
 	audioSource string

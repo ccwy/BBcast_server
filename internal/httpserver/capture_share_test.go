@@ -338,23 +338,23 @@ func TestCaptureShare_AudioSourceBroadcast(t *testing.T) {
 	s, _ := newCaptureTestServer(time.Second)
 
 	s.noteCaptureOpViewerSource("t1", "dev-a", "audio_start", true, true,
-		[]byte(`{"started":true,"actualSource":"shell-output"}`), "viewer-a", "shell-mute")
-	if raw := string(s.captureShareSnapshot("t1", "dev-a")); !strings.Contains(raw, `"audioSource":"shell-output"`) {
+		[]byte(`{"started":true,"actualSource":"shell-output-mute"}`), "viewer-a", "shell-mute")
+	if raw := string(s.captureShareSnapshot("t1", "dev-a")); !strings.Contains(raw, `"audioSource":"shell-output-mute"`) {
 		t.Fatalf("广播应带 actualSource，实际 %s", raw)
 	}
-	if got := s.captureAudioSource("t1", "dev-a"); got != "shell-output" {
-		t.Fatalf("captureAudioSource 应为 shell-output，实际 %q", got)
+	if got := s.captureAudioSource("t1", "dev-a"); got != "shell-output-mute" {
+		t.Fatalf("captureAudioSource 应为 shell-output-mute，实际 %q", got)
 	}
 	// 录音复用监听音频：请求 source=mic 不覆盖已有 actualSource；
 	// 停监听保留来源，录音收尾无监听清 audio 与来源。
 	s.noteServerRecordingStart("t1", "dev-a", "mic")
-	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.AudioSource != "shell-output" || !sh.ServerRecording {
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.AudioSource != "shell-output-mute" || !sh.ServerRecording {
 		t.Fatalf("录音复用不应覆盖来源，实际 %+v", sh)
 	}
 	if !s.noteAudioListenerStop("t1", "dev-a", "viewer-a") {
 		t.Fatal("录音中停监听应拦截转发")
 	}
-	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.AudioSource != "shell-output" || !sh.Audio {
+	if sh := captureSnapshot(t, s, "t1", "dev-a"); sh.AudioSource != "shell-output-mute" || !sh.Audio {
 		t.Fatalf("停监听应保留音频与来源，实际 %+v", sh)
 	}
 	if keep, _ := s.finishServerRecording("t1", "dev-a"); keep {

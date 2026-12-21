@@ -440,9 +440,9 @@ function syncLiveControls() {
     volume.disabled = !hasDevice || !anyPlaying;
     volume.title = notice ? t(notice) : (!anyPlaying ? t('live_need_playing') : t('volume_title'));
   }
-  // 声音来源按系统版本禁用不支持的内录：shell 内录需 Android 11+ 且 ADB 授权；
+  // 声音来源按系统版本禁用不支持的内录：整机输出需 Android 11+ 且 ADB 授权；
   // 屏幕共享内录需 Android 10+ 且可屏幕采集；auto 只做内录（不退麦克风），
-  // Android 9 及以下没有任何内录路径，auto/shell/internal 全部禁用，只剩麦克风。
+  // Android 9 及以下没有任何内录路径，auto/整机输出/internal 全部禁用，只剩麦克风。
   // 麦克风未授权不禁用：点开启时客户端会弹窗请求授权并等待（ensureMicAllowed），
   // 前端禁用会让安卓 9 这类只剩麦克风的设备无路可走、还误提示去开已开的
   // 屏幕采集/ADB。sdk=0 表示设备状态还没上报，先不禁用，等状态帧到达后再收紧。
@@ -456,11 +456,10 @@ function syncLiveControls() {
     const setOpt = (v, on) => { const o = src.querySelector('option[value="' + v + '"]'); if (o) o.disabled = !on; };
     setOpt('shell', shellOk);
     setOpt('shell-mute', shellOk);
-    setOpt('output', shellOk);
     setOpt('internal', internalOk);
     setOpt('mic', micOk);
     setOpt('auto', autoOk);
-    const okOf = v => (v === 'shell' || v === 'shell-mute' || v === 'output') ? shellOk
+    const okOf = v => (v === 'shell' || v === 'shell-mute') ? shellOk
       : v === 'internal' ? internalOk : v === 'mic' ? micOk : autoOk;
     // 音频已开启时不因权限变化自动改下拉值：续租/共享来源以当前值为准，
     // 改值会让下一次续租误切来源；用户手动选可用来源才重启切换。

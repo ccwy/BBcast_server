@@ -30,21 +30,15 @@ import kotlin.concurrent.thread
  *  - "auto"     ：自动分层内录（默认），见 start() 内顺序。内录不可用时直接失败，
  *                 不自动退回麦克风（麦克风不是内录，静默回退只会误导排障）。
  *                 屏幕采集进行中默认屏幕共享内录；虚拟屏开启时优先屏蔽物理外放。
- *  - "shell"    ：shell(uid 2000) 身份内录（AudioEngine），需 ADB 授权、Android 11+：
- *                   Android 13+ playback（AudioPolicy 回环复制，设备照常外放；App 可 opt-out 静音）
- *                   → output（REMOTE_SUBMIX 整机输出，设备本机静音）
- *                   Android 11–12 output → legacy（OEM 给 shell 额外权限时才可能成的回环复制）
- *  - "shell-mute"：同 shell，但屏蔽物理外放：Android 13+ playback-mute（只回环不渲染），
- *                 Android 11–12 output 本身即静音。
- *  - "output"   ：显式整机输出内录（REMOTE_SUBMIX，Android 11+、需 ADB 授权），
- *                 只走 output 不回退其它模式；设备本机静音。源应用 opt-out
- *                 禁止 playback capture 时靠它抓整机输出。
+ *  - "shell"    ：整机输出内录（REMOTE_SUBMIX，Android 11+、需 ADB 授权），
+ *                 引擎把捕获声音回放扬声器，不屏蔽外放；源应用 opt-out 也能抓。
+ *  - "shell-mute"：同整机输出，但不回放，屏蔽物理外放（虚拟屏默认）。
  *  - "internal" ：MediaProjection 内录（AudioPlaybackCapture，API 29+，需先开屏幕共享；
  *                 只能抓 usage=media/game/unknown 且未 opt-out 的 App）
  *  - "mic"      ：麦克风（AudioRecord）
  * 内录统一发送 PCM16 单声道（shell 引擎内下混）；麦克风监听/对讲（aac=true）发送
  * AAC-LC 裸帧（flags bit0=1，64kbps），带宽约为 PCM 的 1/10，抗抖动。采样率随帧上报。
- * 实际生效来源见 [source]（如 "shell-playback" / "shell-output" / "internal" / "mic"）。
+ * 实际生效来源见 [source]（如 "shell-output-speaker" / "shell-output-mute" / "internal" / "mic"）。
  *
  * 低延迟：每帧读约 21–23ms 小块；热路径只做最轻量的 RMS 统计。
  */
@@ -72,9 +66,9 @@ object AudioCapture {
      * 返回 "ok" 或失败原因：
      *  sdk_too_low / no_projection / record_init_failed / record_not_initialized / record_start_failed /
      *  no_record_audio / no_shell / shell_exec_failed / shell_engine_not_started / shell_handshake_failed /
-     *  shell_no_permission / shell_legacy_no_permission / shell_policy_register_failed /
-     *  shell_record_not_initialized / shell_record_start_failed / shell_playback_failed /
-     *  shell_output_failed / shell_legacy_failed
+     *  shell_no_permission /
+     *  shell_record_not_initialized / shell_record_start_failed /
+     *  shell_output_speaker_failed / shell_output_mute_failed
      */
     @SuppressLint("MissingPermission")
     @Synchronized
@@ -88,21 +82,11 @@ object AudioCapture {
 
         when (src) {
             "mic" -> return startMic(ctx, client)
-            "shell", "shell-mute", "output" -> {
-                // Android 10 及以下 shell 没有 MODIFY_AUDIO_ROUTING（13 才给）、
-                // 直接 REMOTE_SUBMIX 也要 11+，没有通用 shell 内录，直接报不支持。
+            "shell", "shell-mute" -> {
+                // REMOTE_SUBMIX 要 Android 11+，低版本没有整机输出内录，直接报不支持。
                 if (sdk < 30) return "shell_unsupported_sdk"
                 if (!adbOk) return "no_shell"
-                val modes = when {
-                    // 显式 output：只走 REMOTE_SUBMIX，失败明确报错，
-                    // 不静默回退 playback/internal 让用户误以为已绕过 opt-out。
-                    src == "output" -> listOf("output")
-                    src == "shell-mute" && sdk >= 33 -> listOf("playback-mute", "output")
-                    sdk >= 33 -> listOf("playback", "output")
-                    src == "shell-mute" -> listOf("output")
-                    else -> listOf("output", "legacy")
-                }
-                return tryShellModes(ctx, client, modes, src)
+                return startShell(ctx, client, if (src == "shell") "output-speaker" else "output-mute")
             }
             "internal", "projection" -> {
                 if (sdk < 29) return "sdk_too_low"
@@ -112,18 +96,14 @@ object AudioCapture {
         }
 
         // auto：只做内录，失败就报错，不退麦克风。Android 9 及以下没有任何通用内录路径
-        //（MediaProjection 内录要 10+，shell 路径要 11+/13+），直接报不支持。
+        //（MediaProjection 内录要 10+，整机输出要 11+），直接报不支持。
         if (sdk < 29) return "internal_unavailable_sdk"
         var last = if (!adbOk && !hasProj) "no_shell" else "internal_unavailable"
 
         if (VirtualScreen.active) {
-            // 虚拟屏是远程独占显示，物理扬声器再出声就是泄漏：优先屏蔽外放的模式。
-            if (adbOk && sdk >= 33) {
-                val r = tryShellModes(ctx, client, listOf("playback-mute", "output"), "auto")
-                if (r == "ok") return "ok"
-                last = r
-            } else if (adbOk && sdk >= 30) {
-                val r = tryShellModes(ctx, client, listOf("output"), "auto")
+            // 虚拟屏是远程独占显示，物理扬声器再出声就是泄漏：整机输出屏蔽外放。
+            if (adbOk && sdk >= 30) {
+                val r = startShell(ctx, client, "output-mute")
                 if (r == "ok") return "ok"
                 last = r
             } else if (hasProj) {
@@ -133,26 +113,22 @@ object AudioCapture {
                 if (r == "ok") return "ok"
                 last = r
                 stop()
-            } else if (adbOk) {
-                val r = tryShellModes(ctx, client, listOf("legacy"), "auto")
-                if (r == "ok") return "ok"
-                last = r
             }
             Diag.log("[音频采集] AudioCapture auto：内录不可用($last)，不回退麦克风")
             return last
         }
 
-        // 屏幕采集进行中：默认屏幕共享内录（AudioPlaybackCapture），不先走
-        // shell/麦克风；失败再按下面顺序回退 shell 内录。
+        // 屏幕采集进行中：默认屏幕共享内录（AudioPlaybackCapture）；失败再整机输出
+        // 不屏蔽外放。未采集（看屏等）：优先整机输出不屏蔽外放，无 ADB 再屏幕共享。
         if (hasProj && ScreenCaptureService.capturing) {
             val r = startProjection(ctx, client)
             if (r == "ok") return "ok"
-            Diag.log("[音频采集] AudioCapture auto：屏幕共享内录失败($r)，尝试 shell 内录")
+            Diag.log("[音频采集] AudioCapture auto：屏幕共享内录失败($r)，尝试整机输出内录")
             last = r
             stop()
-        } else if (sdk >= 33 && adbOk) {
-            // 未采集（看屏等）：优先保留设备外放的复制型 shell 内录。
-            val r = tryShellModes(ctx, client, listOf("playback"), "auto")
+        }
+        if (sdk >= 30 && adbOk) {
+            val r = startShell(ctx, client, "output-speaker")
             if (r == "ok") return "ok"
             last = r
         }
@@ -163,38 +139,7 @@ object AudioCapture {
             last = r
             stop()
         }
-        if (sdk >= 33 && adbOk && ScreenCaptureService.capturing) {
-            // 采集时屏幕共享内录已失败：先试不屏蔽外放的 shell playback，再整机输出。
-            val r = tryShellModes(ctx, client, listOf("playback"), "auto")
-            if (r == "ok") return "ok"
-            last = r
-        }
-        if (sdk >= 30 && adbOk) {
-            val r = tryShellModes(ctx, client, listOf("output"), "auto")
-            if (r == "ok") return "ok"
-            last = r
-        }
-        if (sdk == 29 && adbOk) {
-            // Android 10 无投屏时最后试 OEM legacy 回环（多数机型 shell 无权限会快速失败）。
-            val r = tryShellModes(ctx, client, listOf("legacy"), "auto")
-            if (r == "ok") return "ok"
-            last = r
-        }
         Diag.log("[音频采集] AudioCapture auto：内录不可用($last)，不回退麦克风")
-        return last
-    }
-
-    /** 依次尝试 shell 引擎模式，成功返回 "ok"，全失败返回最后一个失败原因。 */
-    private fun tryShellModes(ctx: Context, client: AgentClient, modes: List<String>, label: String): String {
-        var last = "shell_start_failed"
-        for (mode in modes) {
-            val r = startShell(ctx, client, mode)
-            if (r == "ok") return "ok"
-            last = r
-            Diag.log("[音频采集] AudioCapture $label：shell $mode 内录失败($r)" +
-                if (mode != modes.last()) "，尝试下一模式" else "")
-            stop()
-        }
         return last
     }
 
@@ -404,7 +349,7 @@ object AudioCapture {
         }
     }
 
-    // ---------------- shell 身份内录（AudioEngine: playback / output / legacy） ----------------
+    // ---------------- shell 身份整机输出内录（AudioEngine: output-speaker / output-mute） ----------------
     private fun startShell(ctx: Context, client: AgentClient, mode: String): String {
         appCtx = ctx.applicationContext
         logPath = EngineLog.path(ctx, "bbcast_audio.log")
@@ -471,7 +416,7 @@ object AudioCapture {
                             source = "shell-$mode"
                             worker = thread(name = "bbcast-audio-shell") { shellReadLoop(input, client, sr, mode) }
                             Diag.log("[音频采集][shell/$mode] 引擎就绪 sr=$sr port=$port" +
-                                if (mode == "output" || mode == "playback-mute") "（已屏蔽物理外放）" else "")
+                                if (mode == "output-mute") "（已屏蔽物理外放）" else "（回放扬声器，不屏蔽外放）")
                             return "ok"
                         }
                         else -> throw IllegalStateException("音频握手类型错误 type=${p.type}")
@@ -492,8 +437,7 @@ object AudioCapture {
 
     /** 引擎 hello 的失败码映射为对外稳定的 reason。 */
     private fun shellReason(mode: String, reason: String): String = when (reason) {
-        "no_permission" -> if (mode == "legacy") "shell_legacy_no_permission" else "shell_no_permission"
-        "policy_register_failed" -> "shell_policy_register_failed"
+        "no_permission" -> "shell_no_permission"
         "record_not_initialized" -> "shell_record_not_initialized"
         "record_start_failed" -> "shell_record_start_failed"
         else -> "shell_${mode}_failed"
@@ -533,7 +477,7 @@ object AudioCapture {
                         val now = System.currentTimeMillis()
                         if (now - lastLog >= 1000) {
                             lastRms = if (accN > 0) Math.sqrt(accSq.toDouble() / accN) / 32768.0 else 0.0
-                            // shell 内录连续全零 5 秒记一次：源应用 opt-out/
+                            // 整机输出连续全零 5 秒记一次：源应用无声/
                             // 无媒体声时不再无声无息（不自动切会静音设备的模式）
                             if (peak > 0 && !nonzeroLogged) {
                                 nonzeroLogged = true

@@ -83,8 +83,7 @@ function audioReasonText(src, reason) {
   if (reason === 'no_shell') return t('audio_err_no_shell');
   if (reason === 'internal_unavailable_sdk' || reason === 'shell_unsupported_sdk') return t('audio_err_sdk');
   if (reason === 'internal_unavailable') return t('audio_err_unavailable');
-  if (reason === 'shell_legacy_no_permission') return t('audio_err_legacy_perm');
-  if (reason === 'shell_no_permission' || reason === 'shell_policy_register_failed') return t('audio_err_shell_perm');
+  if (reason === 'shell_no_permission') return t('audio_err_shell_perm');
   if (reason === 'shell_engine_not_started' || reason === 'shell_handshake_failed' || reason === 'shell_exec_failed' || reason === 'shell_start_failed') return t('audio_err_shell_start', reason);
   if (reason && reason.startsWith('shell_')) return t('audio_err_shell_start', reason);
   if (reason === 'no_record_audio') return t('rec_perm_tip');
@@ -97,15 +96,13 @@ function audioReasonText(src, reason) {
   return reason ? t('audio_err_start_fail', reason) : t('audio_err_start_fail_plain');
 }
 
-// 设备实际来源 -> 下拉值：shell-output 是整机输出内录，对应显式 output；
-// shell-playback-mute 是屏蔽外放的 shell 内录，对应 shell-mute；其余
-// shell-* 对应 shell。已是下拉值原样返回，认不出返回 ''（不覆盖用户选择）。
+// 设备实际来源 -> 下拉值：shell-output-speaker/mute 是整机输出两档。
+// 已是下拉值原样返回，认不出返回 ''（不覆盖用户选择）。
 export function audioSourceSelectValue(source) {
   const v = String(source || '').trim();
-  if (['auto', 'shell', 'shell-mute', 'output', 'internal', 'mic'].includes(v)) return v;
-  if (v === 'shell-output') return 'output';
-  if (v === 'shell-playback-mute') return 'shell-mute';
-  if (v.startsWith('shell')) return 'shell';
+  if (['auto', 'shell', 'shell-mute', 'internal', 'mic'].includes(v)) return v;
+  if (v === 'shell-output-speaker') return 'shell';
+  if (v === 'shell-output-mute') return 'shell-mute';
   return '';
 }
 
@@ -117,7 +114,7 @@ export function applySharedAudioSource(source) {
     if (sel && sel.value !== v) sel.value = v;
   }
   if (audioOn && source) {
-    setAudioHint(source === 'shell-output' || source === 'shell-playback-mute' ? t('audio_muted_hint') : '');
+    setAudioHint(source === 'shell-output-mute' ? t('audio_muted_hint') : '');
   }
   return v;
 }
@@ -139,7 +136,7 @@ async function audioStart() {
       audioOn = true; audioOnAt = Date.now();
       // 按实际生效来源提示：屏蔽外放模式下设备本机不出声。
       // 本页主动开启不改下拉（auto 保持 auto，不被实际来源覆盖偏好）。
-      if (j.actualSource === 'shell-output' || j.actualSource === 'shell-playback-mute') setAudioHint(t('audio_muted_hint'));
+      if (j.actualSource === 'shell-output-mute') setAudioHint(t('audio_muted_hint'));
       else setAudioHint('');
       syncAudioPlaybackHint(); // 仍被挂起则改提示点击恢复，不假装声音已开
     }
@@ -303,7 +300,7 @@ const aacDecoder = createAacDecoder(ensureAudio, playBuffer);
 export function onAudioRtc(bytes, sampleRate, flags = 0) {
   if (!audioOn || !bytes || bytes.byteLength < 2) return;
   // AAC 裸帧只有麦克风路径产生（内录恒 PCM）：共享接管且广播未带来源时，
-  // 据此把下拉同步到 mic；PCM 不反推（auto/internal/shell 无法区分）。
+  // 据此把下拉同步到 mic；PCM 不反推（auto/internal/整机输出无法区分）。
   if (flags & 1) { if (audioSharedAdopted) applySharedAudioSource('mic'); aacDecoder.push(bytes, sampleRate); return; }
   // RTC 头 9 字节，载荷 byteOffset 为奇数：直接 Int16Array 视图必抛
   // RangeError 被通道 catch 吞掉，内录 PCM 经 RTC 全无声。复制对齐。

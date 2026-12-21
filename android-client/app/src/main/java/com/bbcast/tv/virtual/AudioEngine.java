@@ -1,28 +1,21 @@
 // SPDX-FileCopyrightText: 2026 BB Cast contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Shell 身份音频引擎。以 app_process + Android shell(uid 2000) 运行，按模式分层采集系统内录：
+// Shell 身份音频引擎。以 app_process + Android shell(uid 2000) 运行，只做整机输出内录：
 //
-//   playback（Android 13+，首选）：AudioPolicy/AudioMix 回环复制
-//     （ROUTE_FLAG_LOOP_BACK|ROUTE_FLAG_RENDER），设备扬声器照常外放。
-//   playback-mute（Android 13+）：只回环不渲染（ROUTE_FLAG_LOOP_BACK），
-//     匹配到的播放只进引擎、不出物理扬声器；虚拟屏远程观看时用它屏蔽本机外放。
-//     注意作用域是全系统匹配 usage 的播放，不是只限虚拟屏上的 App。
-//     shell 在 Android 13 才拿到 MODIFY_AUDIO_ROUTING，所以这条路不能往低版本套。
-//     App 可通过 capture policy opt-out，这类 App 会静音（平台限制，无法绕过）。
-//   output（Android 11+）：AudioRecord(REMOTE_SUBMIX) 抓整机输出，覆盖面最全，
-//     但声音被重定向、设备本机静音。Android 11 需前台 workaround，12+ 给 Builder 设置 shell context。
-//   legacy（Android 6–10 best-effort）：与 playback 相同的 AudioPolicy 回环，
-//     仅当该机型 OEM 给 shell 授予了 MODIFY_AUDIO_ROUTING + CAPTURE_AUDIO_OUTPUT 时才可能成功；
-//     先探测权限、缺了立刻失败回退，不假装支持。
-//
-// 相关隐藏 API 全部走反射。AudioRecord 一律由 AudioPolicy.createAudioRecordSink(mix) 创建，
-// 不手拼 addr= tag（policy registration 与 mix registration 不是同一个字符串，手拼必然绑错 mix）。
+//   output-mute（Android 11+）：AudioRecord(REMOTE_SUBMIX) 抓整机输出，覆盖面最全，
+//     声音被重定向、设备本机静音（屏蔽外放）。Android 11 需前台 workaround，
+//     12+ 给 Builder 设置 shell context。
+//   output-speaker（Android 11+）：同整机输出，引擎把捕获的立体声 PCM 回放扬声器，
+//     不屏蔽外放。回放走 USAGE_ALARM + 指定扬声器设备，避免回放流再被重定向进
+//     REMOTE_SUBMIX 形成回声环；回放建不起来/被路由进 submix 时明确失败，不假装不屏蔽。
+//   普通 AudioPolicy 回环复制（playback/playback-mute）已去除：源应用 opt-out 时
+//     启动成功却全零，只剩整机输出两档。
 //
 // 协议（本机 TCP，单客户端，与 VirtualEngine 一致）：
 //   app -> engine: byte 0 + UTF token，随后可发一个字节 'Q' 表示退出
 //   engine -> app: [type:byte][flags:byte][len:int][payload]
-//     type 9 = hello JSON {"ok":bool,"mode":"playback|playback-mute|output|legacy","reason":"...",
+//     type 9 = hello JSON {"ok":bool,"mode":"output-speaker|output-mute","reason":"...",
 //                          "sampleRate":48000,"channels":1,"encoding":"pcm16"}
 //              hello 必须是客户端收到的第一个包；hello 前的日志先缓存、hello 后再发。
 //              ok=false 时 reason 给出稳定失败码，引擎发完 hello 即退出，客户端据此回退下一层。
@@ -37,7 +30,9 @@ import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioDeviceInfo;
 import android.media.AudioRecord;
+import android.media.AudioTrack;
 import android.os.Build;
 import android.os.Looper;
 import android.os.Process;
@@ -48,7 +43,6 @@ import org.json.JSONObject;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -66,7 +60,6 @@ public final class AudioEngine {
     private static final int SR = 48000;
     private static final int REMOTE_SUBMIX = 8; // MediaRecorder.AudioSource.REMOTE_SUBMIX
     private static final String PERM_CAPTURE_AUDIO_OUTPUT = "android.permission.CAPTURE_AUDIO_OUTPUT";
-    private static final String PERM_MODIFY_AUDIO_ROUTING = "android.permission.MODIFY_AUDIO_ROUTING";
 
     private final Context context;
     private final Socket socket;
@@ -77,7 +70,8 @@ public final class AudioEngine {
     private boolean helloSent = false;
     private final List<String> pendingLogs = new ArrayList<>();
     private AudioRecord rec;
-    private Object audioPolicy; // android.media.audiopolicy.AudioPolicy
+    private AudioTrack speakerTrack; // output-speaker 回放扬声器，output-mute 为 null
+    private boolean speakerWriteFailedLogged = false;
     private AudioManager audioManager;
 
     private static final class SetupResult {
@@ -108,7 +102,7 @@ public final class AudioEngine {
             int port = Integer.parseInt(args[0]);
             String token = args[1];
             String mode = args.length >= 4 ? args[3] : defaultMode();
-            if (!"playback".equals(mode) && !"playback-mute".equals(mode) && !"output".equals(mode) && !"legacy".equals(mode)) {
+            if (!"output-speaker".equals(mode) && !"output-mute".equals(mode)) {
                 throw new IllegalArgumentException("unknown mode: " + mode);
             }
             if (port < 1024 || port > 65535) throw new IllegalArgumentException("invalid port");
@@ -148,10 +142,7 @@ public final class AudioEngine {
     }
 
     private static String defaultMode() {
-        int sdk = Build.VERSION.SDK_INT;
-        if (sdk >= 33) return "playback";
-        if (sdk >= 30) return "output";
-        return "legacy";
+        return "output-speaker";
     }
 
     private AudioEngine(Context context, Socket socket, DataInputStream in, DataOutputStream out, String mode) {
@@ -199,122 +190,15 @@ public final class AudioEngine {
             audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
             if (audioManager == null) return SetupResult.fail("no_audio_manager", "");
             int sdk = Build.VERSION.SDK_INT;
-            switch (mode) {
-                case "playback":
-                case "playback-mute":
-                    if (sdk < 33) return SetupResult.fail("playback_requires_android13", "sdk=" + sdk);
-                    return setupPolicyCapture(true, "playback".equals(mode));
-                case "output":
-                    if (sdk < 30) return SetupResult.fail("output_requires_android11", "sdk=" + sdk);
-                    return setupOutputCapture();
-                default: // legacy
-                    return setupPolicyCapture(false, true);
-            }
+            if (sdk < 30) return SetupResult.fail("output_requires_android11", "sdk=" + sdk);
+            return setupOutputCapture();
         } catch (Throwable t) {
             Log.e(TAG, "setupAudio failed", t);
             return SetupResult.fail("setup_failed", describe(t));
         }
     }
 
-    /**
-     * AudioPolicy 回环复制（playback / legacy 共用）。
-     * expanded=true 时匹配更广的 usage（含通知/闹钟/assistant/语音通信），仅 Android 13+ 使用；
-     * legacy 只用低版本就存在的 usage，避免未知 usage 让整条规则被拒。
-     * renderToDevice=false 时只回环不渲染，匹配播放不出物理扬声器（屏蔽外放）。
-     */
-    private SetupResult setupPolicyCapture(boolean expanded, boolean renderToDevice) {
-        String missing = missingPermission(PERM_MODIFY_AUDIO_ROUTING, PERM_CAPTURE_AUDIO_OUTPUT);
-        if (missing != null) {
-            log("shell missing permission: " + missing);
-            return SetupResult.fail("no_permission", missing);
-        }
-        try {
-            Class<?> amrCls = Class.forName("android.media.audiopolicy.AudioMixingRule");
-            Class<?> amrBCls = Class.forName("android.media.audiopolicy.AudioMixingRule$Builder");
-            Object amrB = amrBCls.getConstructor().newInstance();
-
-            // 目标 mix 角色：只抓“播放者”，不抓录音者（部分版本才有此方法）。
-            try {
-                int players = staticIntField(amrCls, "MIX_ROLE_PLAYERS", 1);
-                amrBCls.getMethod("setTargetMixRole", int.class).invoke(amrB, players);
-            } catch (NoSuchMethodException ignored) {
-                log("setTargetMixRole not available on this version");
-            }
-
-            int ruleMatchUsage = staticIntField(amrCls, "RULE_MATCH_ATTRIBUTE_USAGE", 0x0001);
-            Method addMixRule = findMethod(amrBCls, "addMixRule", int.class, Object.class);
-            Method addRule = addMixRule == null
-                    ? amrBCls.getMethod("addRule", AudioAttributes.class, int.class) : null;
-            for (int usage : usages(expanded)) {
-                AudioAttributes aa = new AudioAttributes.Builder().setUsage(usage).build();
-                if (addMixRule != null) {
-                    addMixRule.invoke(amrB, ruleMatchUsage, aa);
-                } else {
-                    addRule.invoke(amrB, aa, ruleMatchUsage);
-                }
-            }
-
-            // 必须在 build() 前调用，build 后调用无效。
-            try {
-                amrBCls.getMethod("voiceCommunicationCaptureAllowed", boolean.class).invoke(amrB, true);
-            } catch (NoSuchMethodException ignored) {
-                log("voiceCommunicationCaptureAllowed not available on this version");
-            }
-            Object mixingRule = amrBCls.getMethod("build").invoke(amrB);
-
-            Class<?> mixCls = Class.forName("android.media.audiopolicy.AudioMix");
-            Class<?> mixBCls = Class.forName("android.media.audiopolicy.AudioMix$Builder");
-            Object mixB = mixBCls.getConstructor(amrCls).newInstance(mixingRule);
-            AudioFormat mixFmt = new AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(SR)
-                    .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
-                    .build();
-            mixBCls.getMethod("setFormat", AudioFormat.class).invoke(mixB, mixFmt);
-            int routeFlags = staticIntField(mixCls, "ROUTE_FLAG_LOOP_BACK", 0x2);
-            if (renderToDevice) {
-                routeFlags |= staticIntField(mixCls, "ROUTE_FLAG_RENDER", 0x1);
-            }
-            mixBCls.getMethod("setRouteFlags", int.class).invoke(mixB, routeFlags);
-            Object audioMix = mixBCls.getMethod("build").invoke(mixB);
-
-            Class<?> policyCls = Class.forName("android.media.audiopolicy.AudioPolicy");
-            Class<?> policyBCls = Class.forName("android.media.audiopolicy.AudioPolicy$Builder");
-            Object policyB = policyBCls.getConstructor(Context.class).newInstance(context);
-            policyBCls.getMethod("addMix", mixCls).invoke(policyB, audioMix);
-            Object policy = policyBCls.getMethod("build").invoke(policyB);
-            audioPolicy = policy;
-
-            Object res = registerAudioPolicy(policyCls, policy);
-            if (res instanceof Integer && (Integer) res != 0) {
-                log("registerAudioPolicy failed code=" + res);
-                unregisterAudioPolicy();
-                return SetupResult.fail("policy_register_failed", "code=" + res);
-            }
-            log("registerAudioPolicy ok mode=" + mode);
-
-            // 由系统按 mix 的 registration 建 AudioRecord，不手拼 addr= tag。
-            Method createSink = findMethod(policyCls, "createAudioRecordSink", mixCls);
-            if (createSink == null) {
-                unregisterAudioPolicy();
-                return SetupResult.fail("create_sink_unavailable", "");
-            }
-            Object sink = createSink.invoke(policy, audioMix);
-            if (!(sink instanceof AudioRecord)) {
-                unregisterAudioPolicy();
-                return SetupResult.fail("create_sink_null", String.valueOf(sink));
-            }
-            SetupResult started = verifyAndStart((AudioRecord) sink, false);
-            if (!started.ok) unregisterAudioPolicy();
-            return started;
-        } catch (Throwable t) {
-            Log.e(TAG, "setupPolicyCapture failed", t);
-            unregisterAudioPolicy();
-            return SetupResult.fail("policy_setup_failed", describe(t));
-        }
-    }
-
-    /** 整机输出捕获（REMOTE_SUBMIX）：覆盖最全，但设备本机静音。 */
+    /** 整机输出捕获（REMOTE_SUBMIX）：覆盖最全；output-mute 本机静音，output-speaker 回放扬声器。 */
     private SetupResult setupOutputCapture() {
         String missing = missingPermission(PERM_CAPTURE_AUDIO_OUTPUT);
         if (missing != null) {
@@ -343,10 +227,87 @@ public final class AudioEngine {
                 }
             }
             AudioRecord record = arb.build();
-            return verifyAndStart(record, Build.VERSION.SDK_INT == 30);
+            SetupResult started = verifyAndStart(record, Build.VERSION.SDK_INT == 30);
+            if (!started.ok) return started;
+            if ("output-speaker".equals(mode)) {
+                SetupResult speaker = setupSpeakerPlayback();
+                if (!speaker.ok) {
+                    // 不屏蔽档回放不起来就明确失败，不静默变成屏蔽外放。
+                    try { rec.stop(); } catch (Throwable ignored) {}
+                    try { rec.release(); } catch (Throwable ignored) {}
+                    rec = null;
+                    return speaker;
+                }
+            }
+            return started;
         } catch (Throwable t) {
             Log.e(TAG, "setupOutputCapture failed", t);
             return SetupResult.fail("output_setup_failed", describe(t));
+        }
+    }
+
+
+    /**
+     * 不屏蔽外放回放：整机输出重定向后扬声器无声，把捕获 PCM 回放扬声器。
+     * 回放流用 USAGE_ALARM 并指定内置扬声器，避免再被重定向进 REMOTE_SUBMIX
+     * 形成回声环；路由真进了 submix 就失败，不假装不屏蔽。
+     */
+    private SetupResult setupSpeakerPlayback() {
+        try {
+            int minBuf = AudioTrack.getMinBufferSize(SR, AudioFormat.CHANNEL_OUT_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT);
+            int buf = minBuf > 0 ? minBuf * 4 : 65536;
+            AudioTrack track = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SR)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .build())
+                    .setBufferSizeInBytes(buf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build();
+            if (track.getState() != AudioTrack.STATE_INITIALIZED) {
+                try { track.release(); } catch (Throwable ignored) {}
+                return SetupResult.fail("speaker_playback_failed", "state=" + track.getState());
+            }
+            if (audioManager != null) {
+                for (AudioDeviceInfo d : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                    if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                        track.setPreferredDevice(d);
+                        break;
+                    }
+                }
+            }
+            track.setVolume(1.0f);
+            track.play();
+            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                try { track.release(); } catch (Throwable ignored) {}
+                return SetupResult.fail("speaker_playback_failed", "playState=" + track.getPlayState());
+            }
+            // 先喂一帧静音触发路由，再核对没被重定向进 REMOTE_SUBMIX。
+            track.write(new byte[4096], 0, 4096, AudioTrack.WRITE_NON_BLOCKING);
+            AudioDeviceInfo routed = track.getRoutedDevice();
+            int routedType = routed != null ? routed.getType() : -1;
+            int alarmVol = audioManager != null
+                    ? audioManager.getStreamVolume(AudioManager.STREAM_ALARM) : -1;
+            int alarmMax = audioManager != null
+                    ? audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM) : -1;
+            log("speaker playback ready routedType=" + routedType
+                    + " alarmVolume=" + alarmVol + "/" + alarmMax);
+            if (routedType == AudioDeviceInfo.TYPE_REMOTE_SUBMIX) {
+                try { track.stop(); } catch (Throwable ignored) {}
+                try { track.release(); } catch (Throwable ignored) {}
+                return SetupResult.fail("speaker_playback_failed", "routed to remote submix");
+            }
+            speakerTrack = track;
+            return SetupResult.ok();
+        } catch (Throwable t) {
+            Log.e(TAG, "setupSpeakerPlayback failed", t);
+            return SetupResult.fail("speaker_playback_failed", describe(t));
         }
     }
 
@@ -425,84 +386,12 @@ public final class AudioEngine {
         return started;
     }
 
-    private int[] usages(boolean expanded) {
-        if (expanded) {
-            return new int[]{
-                    AudioAttributes.USAGE_MEDIA,
-                    AudioAttributes.USAGE_GAME,
-                    AudioAttributes.USAGE_UNKNOWN,
-                    AudioAttributes.USAGE_ALARM,
-                    AudioAttributes.USAGE_NOTIFICATION,
-                    AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
-                    AudioAttributes.USAGE_NOTIFICATION_EVENT,
-                    AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
-                    AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
-                    AudioAttributes.USAGE_ASSISTANCE_SONIFICATION,
-                    AudioAttributes.USAGE_ASSISTANT,
-                    AudioAttributes.USAGE_VOICE_COMMUNICATION,
-                    AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING,
-            };
-        }
-        // legacy：只用 Android 6 时就存在的 usage；ASSISTANT 是 API 26 才加的，按版本决定。
-        if (Build.VERSION.SDK_INT >= 26) {
-            return new int[]{
-                    AudioAttributes.USAGE_MEDIA,
-                    AudioAttributes.USAGE_GAME,
-                    AudioAttributes.USAGE_UNKNOWN,
-                    AudioAttributes.USAGE_ALARM,
-                    AudioAttributes.USAGE_NOTIFICATION,
-                    AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
-                    AudioAttributes.USAGE_NOTIFICATION_EVENT,
-                    AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
-                    AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
-                    AudioAttributes.USAGE_ASSISTANCE_SONIFICATION,
-                    AudioAttributes.USAGE_ASSISTANT,
-            };
-        }
-        return new int[]{
-                AudioAttributes.USAGE_MEDIA,
-                AudioAttributes.USAGE_GAME,
-                AudioAttributes.USAGE_UNKNOWN,
-                AudioAttributes.USAGE_ALARM,
-                AudioAttributes.USAGE_NOTIFICATION,
-                AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
-                AudioAttributes.USAGE_NOTIFICATION_EVENT,
-                AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
-                AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
-                AudioAttributes.USAGE_ASSISTANCE_SONIFICATION,
-        };
-    }
-
     private String missingPermission(String... permissions) {
         for (String permission : permissions) {
             int result = context.checkPermission(permission, Process.myPid(), Process.myUid());
             if (result != PackageManager.PERMISSION_GRANTED) return permission;
         }
         return null;
-    }
-
-    private Object registerAudioPolicy(Class<?> policyCls, Object policy) throws Exception {
-        Method staticRegister = findMethod(AudioManager.class, "registerAudioPolicyStatic", policyCls);
-        if (staticRegister != null) {
-            return staticRegister.invoke(null, policy);
-        }
-        return AudioManager.class.getMethod("registerAudioPolicy", policyCls).invoke(audioManager, policy);
-    }
-
-    private void unregisterAudioPolicy() {
-        if (audioPolicy == null) return;
-        Object policy = audioPolicy;
-        audioPolicy = null;
-        try {
-            Class<?> policyCls = Class.forName("android.media.audiopolicy.AudioPolicy");
-            Method staticUnregister = findMethod(AudioManager.class, "unregisterAudioPolicyStatic", policyCls);
-            if (staticUnregister != null) {
-                staticUnregister.invoke(null, policy);
-            } else if (audioManager != null) {
-                AudioManager.class.getMethod("unregisterAudioPolicy", policyCls).invoke(audioManager, policy);
-            }
-        } catch (Throwable ignored) {
-        }
     }
 
     private void readLoop() {
@@ -534,6 +423,14 @@ public final class AudioEngine {
                 byte[] frame = new byte[frames * 2];
                 System.arraycopy(mono, 0, frame, 0, frame.length);
                 send(TYPE_FRAME, 0, frame);
+                if (speakerTrack != null) {
+                    // 非阻塞回放：扬声器缓冲满就丢这一帧，绝不拖住采集/发送。
+                    int w = speakerTrack.write(stereo, 0, frames * 4, AudioTrack.WRITE_NON_BLOCKING);
+                    if (w < 0 && !speakerWriteFailedLogged) {
+                        speakerWriteFailedLogged = true;
+                        log("speaker playback write failed code=" + w);
+                    }
+                }
                 long now = System.currentTimeMillis();
                 if (now - peakWindowStart >= 1000) {
                     // 峰值诊断：引擎就绪/started 只证明在读，peak 才证明
@@ -609,7 +506,7 @@ public final class AudioEngine {
 
     private void shutdown() {
         synchronized (this) {
-            if (closed && rec == null && audioPolicy == null) return;
+            if (closed && rec == null && speakerTrack == null) return;
             closed = true;
         }
         try {
@@ -617,30 +514,10 @@ public final class AudioEngine {
         } catch (Throwable ignored) {}
         try { if (rec != null) rec.release(); } catch (Throwable ignored) {}
         rec = null;
-        unregisterAudioPolicy();
+        try { if (speakerTrack != null) speakerTrack.stop(); } catch (Throwable ignored) {}
+        try { if (speakerTrack != null) speakerTrack.release(); } catch (Throwable ignored) {}
+        speakerTrack = null;
         try { socket.close(); } catch (Throwable ignored) {}
-    }
-
-    private static Method findMethod(Class<?> cls, String name, Class<?>... params) {
-        try {
-            return cls.getMethod(name, params);
-        } catch (NoSuchMethodException e) {
-            try {
-                Method m = cls.getDeclaredMethod(name, params);
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-    }
-
-    private static int staticIntField(Class<?> cls, String name, int fallback) {
-        try {
-            return cls.getField(name).getInt(null);
-        } catch (Throwable ignored) {
-            return fallback;
-        }
     }
 
     private static String describe(Throwable t) {
