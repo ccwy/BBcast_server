@@ -454,10 +454,11 @@ function syncLiveControls() {
     const setOpt = (v, on) => { const o = src.querySelector('option[value="' + v + '"]'); if (o) o.disabled = !on; };
     setOpt('shell', shellOk);
     setOpt('shell-mute', shellOk);
+    setOpt('output', shellOk);
     setOpt('internal', internalOk);
     setOpt('mic', micOk);
     setOpt('auto', autoOk);
-    const okOf = v => (v === 'shell' || v === 'shell-mute') ? shellOk
+    const okOf = v => (v === 'shell' || v === 'shell-mute' || v === 'output') ? shellOk
       : v === 'internal' ? internalOk : v === 'mic' ? micOk : autoOk;
     // 音频已开启时不因权限变化自动改下拉值：续租/共享来源以当前值为准，
     // 改值会让下一次续租误切来源；用户手动选可用来源才重启切换。

@@ -97,13 +97,14 @@ function audioReasonText(src, reason) {
   return reason ? t('audio_err_start_fail', reason) : t('audio_err_start_fail_plain');
 }
 
-// 设备实际来源 -> 下拉值：shell-output/shell-playback-mute 是屏蔽外放的
-// shell 内录，对应 shell-mute；其余 shell-* 对应 shell。已是下拉值原样返回，
-// 认不出返回 ''（不覆盖用户当前选择）。
+// 设备实际来源 -> 下拉值：shell-output 是整机输出内录，对应显式 output；
+// shell-playback-mute 是屏蔽外放的 shell 内录，对应 shell-mute；其余
+// shell-* 对应 shell。已是下拉值原样返回，认不出返回 ''（不覆盖用户选择）。
 export function audioSourceSelectValue(source) {
   const v = String(source || '').trim();
-  if (['auto', 'shell', 'shell-mute', 'internal', 'mic'].includes(v)) return v;
-  if (v === 'shell-output' || v === 'shell-playback-mute') return 'shell-mute';
+  if (['auto', 'shell', 'shell-mute', 'output', 'internal', 'mic'].includes(v)) return v;
+  if (v === 'shell-output') return 'output';
+  if (v === 'shell-playback-mute') return 'shell-mute';
   if (v.startsWith('shell')) return 'shell';
   return '';
 }

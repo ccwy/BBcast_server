@@ -151,6 +151,7 @@
   "audio_src_auto": "Auto (prefer system audio)",
   "audio_src_shell_mute": "System audio (Shell, mute device)",
   "audio_src_shell": "System audio (Shell privilege)",
+  "audio_src_output": "System audio (device output, mute device)",
   "dev_status": "Device status",
   "dev_wait": "No device status yet (waiting for client)",
   "dv_cores": " cores",

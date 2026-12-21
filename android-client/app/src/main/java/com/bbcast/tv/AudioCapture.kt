@@ -36,6 +36,9 @@ import kotlin.concurrent.thread
  *                   Android 11–12 output → legacy（OEM 给 shell 额外权限时才可能成的回环复制）
  *  - "shell-mute"：同 shell，但屏蔽物理外放：Android 13+ playback-mute（只回环不渲染），
  *                 Android 11–12 output 本身即静音。
+ *  - "output"   ：显式整机输出内录（REMOTE_SUBMIX，Android 11+、需 ADB 授权），
+ *                 只走 output 不回退其它模式；设备本机静音。源应用 opt-out
+ *                 禁止 playback capture 时靠它抓整机输出。
  *  - "internal" ：MediaProjection 内录（AudioPlaybackCapture，API 29+，需先开屏幕共享；
  *                 只能抓 usage=media/game/unknown 且未 opt-out 的 App）
  *  - "mic"      ：麦克风（AudioRecord）
@@ -85,12 +88,15 @@ object AudioCapture {
 
         when (src) {
             "mic" -> return startMic(ctx, client)
-            "shell", "shell-mute" -> {
+            "shell", "shell-mute", "output" -> {
                 // Android 10 及以下 shell 没有 MODIFY_AUDIO_ROUTING（13 才给）、
                 // 直接 REMOTE_SUBMIX 也要 11+，没有通用 shell 内录，直接报不支持。
                 if (sdk < 30) return "shell_unsupported_sdk"
                 if (!adbOk) return "no_shell"
                 val modes = when {
+                    // 显式 output：只走 REMOTE_SUBMIX，失败明确报错，
+                    // 不静默回退 playback/internal 让用户误以为已绕过 opt-out。
+                    src == "output" -> listOf("output")
                     src == "shell-mute" && sdk >= 33 -> listOf("playback-mute", "output")
                     sdk >= 33 -> listOf("playback", "output")
                     src == "shell-mute" -> listOf("output")
