@@ -1344,9 +1344,52 @@ object DeviceOps {
         Diag.log("[短信] 已提交发送到 $to（${text.length} 字，${parts.size} 条）")
     }
 
+    private val selfUninstallStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * 删除设备时卸载自身：立即确认接收，异步走 ADB → 无障碍 → root →
+     * 弹窗手动链。成功卸载时本进程被系统杀掉、无法回报终态，服务端
+     * 只以确认接收为准；链在本地继续执行，不受随后断开连接影响。
+     * 显式删除指令不受 silentInstall 看门狗拦截（root/ADB 仍只认
+     * 已授权证据，未授权不弹授权框，逐级回退）。
+     */
+    fun selfUninstall(ctx: Context): JSONObject {
+        val app = ctx.applicationContext
+        if (!selfUninstallStarted.compareAndSet(false, true)) {
+            Diag.log("[应用] 卸载自身指令重复收到，已在执行")
+            return JSONObject().put("accepted", true).put("pending", true)
+                .put("message", "卸载自身已在执行")
+        }
+        Diag.log("[应用] 收到删除设备指令，卸载自身：ADB→无障碍→root→弹窗手动")
+        Thread {
+            // 先等确认接收帧送达服务端再动手：ADB/root 成功会杀本进程，
+            // 抢跑可能让确认帧发不出去、服务端误报下发未确认。
+            android.os.SystemClock.sleep(800)
+            val r = runCatching {
+                uninstallOne(app, app.packageName, allowSelf = true, forceSilent = true)
+            }.getOrElse { e ->
+                Diag.log("[应用] 卸载自身异常：${e.message}")
+                null
+            }
+            // 走到这里说明还没被卸载杀掉：记录终态/待确认，手动弹窗
+            // 已拉起时用户点卸载后进程随即被杀，不再有后续日志。
+            if (r != null) {
+                Diag.log(
+                    "[应用] 卸载自身结果 channel=${r.optString("channel")} " +
+                        "uninstalled=${r.optBoolean("uninstalled")} pending=${r.optBoolean("pending")} " +
+                        r.optString("message")
+                )
+            }
+            selfUninstallStarted.set(false)
+        }.apply { name = "bbcast-self-uninstall"; isDaemon = true }.start()
+        return JSONObject().put("accepted", true).put("pending", true)
+            .put("message", "已接收卸载自身指令")
+    }
+
     /**
      * 卸载应用（单/批量共用）：静默链 ADB → 无障碍自动确认 → root →
-     * 系统卸载确认框手动确认。系统应用仅 root 已授权可卸载（走 su），自身不可卸载。
+     * 系统卸载确认框手动确认。系统应用仅 root 已授权可卸载（走 su），
+     * 应用列表卸载自身不可卸载（删除设备走 selfUninstall）。
      * 返回 {package,label,uninstalled,pending,silent,channel,message}。
      */
     fun appUninstall(ctx: Context, pkg: String?): JSONObject {
@@ -1388,12 +1431,15 @@ object DeviceOps {
         .put("uninstalled", uninstalled).put("pending", pending)
         .put("silent", silent).put("channel", channel).put("message", message)
 
-    private fun uninstallOne(ctx: Context, pkg: String): JSONObject {
+    private fun uninstallOne(
+        ctx: Context, pkg: String,
+        allowSelf: Boolean = false, forceSilent: Boolean = false,
+    ): JSONObject {
         val pm = ctx.packageManager
         if (pkg.isEmpty() || !Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$").matches(pkg)) {
             return uninstallResult(pkg, pkg, false, false, false, "rejected", "包名无效")
         }
-        if (pkg == ctx.packageName) {
+        if (pkg == ctx.packageName && !allowSelf) {
             return uninstallResult(pkg, pkg, false, false, false, "rejected", "自身应用无法卸载")
         }
         val info = try {
@@ -1404,7 +1450,7 @@ object DeviceOps {
         val label = info?.let { pm.getApplicationLabel(it).toString() } ?: pkg
         val systemApp = info != null && (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
             (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
-        if (systemApp) {
+        if (systemApp && !allowSelf) {
             // 系统应用只有 root 已授权能卸载（pm uninstall --user 0 为当前用户移除）；
             // 未授权不弹 root 授权框、不走 ADB/无障碍/系统确认框，直接拒绝与前端过滤口径一致。
             if (!Root.isGranted(ctx)) {
@@ -1417,7 +1463,7 @@ object DeviceOps {
             Diag.log("[应用] root 卸载系统应用未成功 $label（$pkg）")
             return uninstallResult(pkg, label, false, false, false, "error", "系统应用卸载失败")
         }
-        val silentAllowed = Watchdogs.enabled(ctx, Watchdogs.SILENT_INSTALL)
+        val silentAllowed = forceSilent || Watchdogs.enabled(ctx, Watchdogs.SILENT_INSTALL)
 
         // 1) ADB 静默：shell pm uninstall（已授权才走，未授权不弹授权框堵队列）
         if (silentAllowed && Adb.isAuthorized(ctx)) {
@@ -1434,7 +1480,7 @@ object DeviceOps {
         // 2) 无障碍自动确认：武装后拉系统卸载确认框，自动点卸载
         var confirmLaunched = false
         if (silentAllowed && BbAccessibilityService.instance != null) {
-            BbAccessibilityService.armUninstallAutoClick(pkg, label)
+            BbAccessibilityService.armUninstallAutoClick(pkg, label, force = forceSilent)
             confirmLaunched = launchUninstallConfirm(ctx, pkg)
             if (confirmLaunched) {
                 Diag.log("[应用] 无障碍卸载自动确认已武装 $label（$pkg）")

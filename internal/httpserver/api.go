@@ -2,9 +2,11 @@ package httpserver
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -1357,8 +1359,32 @@ func pushArtifactIDs(pushes []store.PushRecord) []string {
 	return ids
 }
 
-// handleDeviceDelete 删除设备：先落库吊销该设备公钥，成功后在线则断开
-// （顺序理由见下方 DeleteDevice 处注释）。
+// dispatchSelfUninstall 删除设备时下发卸载自身指令并等客户端确认接收。
+// 客户端确认后异步走 ADB→无障碍→root→弹窗手动链：成功卸载时进程被
+// 系统杀掉、无法回报终态，故这里只确认「已接收」，不冒充卸载成功。
+// 返回 dispatched/offline/failed/timeout，删除记录不因下发结果回滚。
+func (s *Server) dispatchSelfUninstall(ctx context.Context, deviceID string) string {
+	if s.H == nil || !s.H.IsOnline(deviceID) {
+		return "offline"
+	}
+	res, err := s.H.Request(ctx, deviceID, "self_uninstall", map[string]any{}, 8*time.Second)
+	if err != nil {
+		if errors.Is(err, hub.ErrTimeout) {
+			log.Printf("[设备] 删除设备 %s 卸载自身指令确认超时", deviceID)
+			return "timeout"
+		}
+		log.Printf("[设备] 删除设备 %s 卸载自身指令下发失败：%v", deviceID, err)
+		return "failed"
+	}
+	if !res.OK {
+		log.Printf("[设备] 删除设备 %s 卸载自身指令被拒：%s", deviceID, res.Reason)
+		return "failed"
+	}
+	return "dispatched"
+}
+
+// handleDeviceDelete 删除设备：先落库吊销该设备公钥，成功后在线则下发
+// 卸载自身指令、确认接收后再断开（顺序理由见下方 DeleteDevice 处注释）。
 // 设备行保留为墓碑，前端列表通过 revoked 过滤，不再出现。
 // 待发指令随删除一并清理：落库部分（推送排队/期望值/地址）在 DeleteDevice
 // 事务内（含通知已发送/待发记录级联删除），内存部分（弹窗设置/换证确认/采集守卫/上传租约与
@@ -1395,6 +1421,11 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusInternalServerError, "删除设备失败")
 		return
 	}
+	// 吊销已落库、连接尚未断开：借现有连接下发卸载自身指令并等确认
+	// 接收。落库失败时不下发，设备保持原状可重试（见上）。确认后
+	// 客户端本地异步执行卸载链，服务端随即断开不影响其继续执行；
+	// 离线/失败/超时不回滚删除，状态回报前端明示客户端可能仍在。
+	uninstallStatus := s.dispatchSelfUninstall(r.Context(), req.ID)
 	s.H.Unregister(req.ID) // 在线则断开（吊销已落库，重连握手必被拒）
 	s.prunePushArtifacts(artIDs)
 	s.dropDeletedPushes(req.ID)
@@ -1410,8 +1441,12 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request, sess
 		log.Printf("[设备] 删除设备 %s，清理上传任务 %d 个、分片缓冲 %d 个",
 			req.ID, leaseTasks, chunks)
 	}
-	s.St.Audit("device.revoke", map[string]any{"deviceId": req.ID})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revoked": true})
+	s.St.Audit("device.revoke", map[string]any{"deviceId": req.ID, "uninstall": uninstallStatus})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "revoked": true,
+		"uninstallDispatched": uninstallStatus == "dispatched",
+		"uninstallStatus":     uninstallStatus,
+	})
 }
 
 func (s *Server) handlePushCreate(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

@@ -101,6 +101,9 @@ func TestDeviceDeleteClearsPendingCommands(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("删除应 200，实际 %d %s", w.Code, w.Body.String())
 	}
+	if !strings.Contains(w.Body.String(), `"uninstallStatus":"offline"`) {
+		t.Fatalf("离线删除应回报卸载未下发，实际 %s", w.Body.String())
+	}
 
 	// 待删设备：待发全清
 	if _, ok := s.oldestPendingNotify("d-del"); ok {
@@ -203,9 +206,10 @@ func registerFakeDevice(t *testing.T, s *Server, id string) (*hub.DeviceConn, *w
 	return dc, client
 }
 
-// 删除在线设备：先落库吊销再断开——删除成功后设备已吊销且连接被关、
-// 注册表无此设备（重连握手必被吊销拒绝，不存在先断开窗口内重连
-// 注册成功后继续被服务的竞态）。
+// 删除在线设备：先落库吊销、借现有连接下发卸载自身并等确认接收、
+// 再断开——删除成功后设备已吊销且连接被关、注册表无此设备
+// （重连握手必被吊销拒绝，不存在先断开窗口内重连注册成功后
+// 继续被服务的竞态）。
 func TestDeviceDeleteOnlineRevokesAndDisconnects(t *testing.T) {
 	st, err := store.Load(t.TempDir())
 	if err != nil {
@@ -216,13 +220,29 @@ func TestDeviceDeleteOnlineRevokesAndDisconnects(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{St: st, H: hub.New()}
-	dc, _ := registerFakeDevice(t, s, "d-on")
+	dc, client := registerFakeDevice(t, s, "d-on")
+	// 模拟客户端确认接收卸载自身指令（终态进程被杀无法回报，只确认接收）
+	go func() {
+		var frame struct {
+			Op    string `json:"op"`
+			ReqID string `json:"reqId"`
+		}
+		if err := client.ReadJSON(&frame); err != nil {
+			return
+		}
+		if frame.Op == "self_uninstall" {
+			dc.Resolve(frame.ReqID, hub.Result{OK: true})
+		}
+	}()
 
 	w := httptest.NewRecorder()
 	s.handleDeviceDelete(w, httptest.NewRequest(http.MethodPost, "https://example.com/api/device/delete",
 		strings.NewReader(`{"id":"d-on"}`)), &auth.Session{TenantID: "t1", Role: "owner"})
 	if w.Code != http.StatusOK {
 		t.Fatalf("删除在线设备应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"uninstallStatus":"dispatched"`) {
+		t.Fatalf("在线删除应回报卸载已下发，实际 %s", w.Body.String())
 	}
 	if d, _ := st.DeviceByID("d-on"); !d.Revoked {
 		t.Fatal("删除后设备应已吊销落库")
@@ -237,7 +257,8 @@ func TestDeviceDeleteOnlineRevokesAndDisconnects(t *testing.T) {
 	}
 }
 
-// DeleteDevice 落库失败：报 500、不关连接、不吊销，设备保持原状可重试。
+// DeleteDevice 落库失败：报 500、不关连接、不吊销、不下发卸载，
+// 设备保持原状可重试。
 func TestDeviceDeletePersistFailureKeepsConnection(t *testing.T) {
 	st, err := store.Load(t.TempDir())
 	if err != nil {
@@ -248,7 +269,7 @@ func TestDeviceDeletePersistFailureKeepsConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{St: st, H: hub.New()}
-	dc, _ := registerFakeDevice(t, s, "d-fail")
+	dc, client := registerFakeDevice(t, s, "d-fail")
 	// 破坏 DeleteDevice 事务首步（DELETE FROM pushes）
 	if _, err := st.DB().Exec(`DROP TABLE pushes`); err != nil {
 		t.Fatal(err)
@@ -269,5 +290,11 @@ func TestDeviceDeletePersistFailureKeepsConnection(t *testing.T) {
 	case <-dc.Closed():
 		t.Fatal("落库失败连接不应被关闭")
 	default:
+	}
+	// 落库失败不得下发卸载自身指令
+	_ = client.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	var frame map[string]any
+	if err := client.ReadJSON(&frame); err == nil {
+		t.Fatalf("落库失败不应下发指令，实际收到 %v", frame)
 	}
 }

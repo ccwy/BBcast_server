@@ -3789,14 +3789,15 @@ class BbAccessibilityService : AccessibilityService() {
         fun dismissInstallConfirm(label: String, pkg: String): Boolean =
             instance?.dismissInstallConfirm(label, pkg) == true
 
-        // 卸载自动确认武装（单目标，批量卸载逐个武装）：静默安装看门狗关时不武装。
+        // 卸载自动确认武装（单目标，批量卸载逐个武装）：静默安装看门狗
+        // 关时不武装；删除设备卸载自身为显式指令，force 时不受看门狗拦截。
         @Volatile private var uninstallPkg = ""
         @Volatile private var uninstallLabel = ""
         @Volatile private var uninstallArmedUntil = 0L
         @Volatile private var uninstallClicked = false
 
-        fun armUninstallAutoClick(pkg: String, label: String): Boolean {
-            if (instance?.let { !Watchdogs.enabled(it, Watchdogs.SILENT_INSTALL) } == true) return false
+        fun armUninstallAutoClick(pkg: String, label: String, force: Boolean = false): Boolean {
+            if (!force && instance?.let { !Watchdogs.enabled(it, Watchdogs.SILENT_INSTALL) } == true) return false
             uninstallPkg = pkg
             uninstallLabel = label
             uninstallClicked = false

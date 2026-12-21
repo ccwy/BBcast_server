@@ -590,6 +590,11 @@ object CommandRouter {
                     }
                     true to obj
                 }
+                "self_uninstall" -> {
+                    // 删除设备下发：立即确认接收，本地异步走卸载链
+                    //（成功时进程被杀，无法回报终态）。
+                    true to DeviceOps.selfUninstall(ctx)
+                }
                 "app_permissions" -> {
                     val obj = withContext(Dispatchers.IO) { DeviceOps.appPermissions(ctx, args.optString("package")) }
                     true to obj

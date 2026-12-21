@@ -721,15 +721,23 @@ async function renameDevice(id) {
   }
 }
 
+function deleteUninstallMsg(name, status) {
+  if (status === 'dispatched') return t('dev_msg_deleted_uninstall_dispatched', name);
+  if (status === 'offline') return t('dev_msg_deleted_uninstall_offline', name);
+  return t('dev_msg_deleted_uninstall_failed', name);
+}
+
 async function deleteDevice(id) {
   const d = getDevices().find(x => x.id === id);
-  if (!confirm(t('confirm_delete', d ? (d.name || d.id.slice(0, 8)) : id))) return;
+  const name = d ? (d.name || d.id.slice(0, 8)) : id;
+  if (!confirm(t('confirm_delete', name))) return;
   const r = await api('/api/device/delete', { method: 'POST', body: JSON.stringify({ id }), headers: { 'Content-Type': 'application/json' } });
+  const j = await r.json().catch(() => ({}));
   if (r.ok) {
     if (id === devState.currentId) devState.currentId = '';
-    setDevMsg(t('dev_msg_single_deleted', d ? (d.name || d.id.slice(0, 8)) : id));
+    setDevMsg(deleteUninstallMsg(name, j.uninstallStatus));
     fetchDevices();
-  } else setDevMsg(failMsg(t('dev_src_single_delete', d ? (d.name || d.id.slice(0, 8)) : id), (await r.json()).reason || 'failed'));
+  } else setDevMsg(failMsg(t('dev_src_single_delete', name), j.reason || 'failed'));
 }
 
 
@@ -1045,15 +1053,19 @@ bindEnterSearch($('#devSearch'), v => { devQuery = v.toLowerCase(); renderTable(
 $('#devSelectAll').onchange = e => { devRows().forEach(d => e.target.checked ? devSelected.add(d.id) : devSelected.delete(d.id)); renderTable(); };
 $('#devBatchDel').onclick = async () => {
   const sel = getDevices().filter(d => devSelected.has(d.id));
+  let dispatched = 0, notDispatched = 0;
   const r = await batchDelete(sel, async d => {
     const rr = await api('/api/device/delete', { method: 'POST', body: JSON.stringify({ id: d.id }), headers: { 'Content-Type': 'application/json' } });
     if (!rr.ok) throw new Error('HTTP ' + rr.status);
+    const j = await rr.json().catch(() => ({}));
+    if (j.uninstallStatus === 'dispatched') dispatched++; else notDispatched++;
     if (d.id === devState.currentId) devState.currentId = '';
   });
   if (!r) return;
   devSelected.clear();
   fetchDevices();
-  setDevMsg(t('dev_msg_source_prefix', t('batch_delete'), batchResultText(r)));
+  setDevMsg(t('dev_msg_source_prefix', t('batch_delete'),
+    batchResultText(r) + t('dev_msg_batch_delete_uninstall', dispatched, notDispatched)));
 };
 onLangChange(renderTable);
 renderTable();
