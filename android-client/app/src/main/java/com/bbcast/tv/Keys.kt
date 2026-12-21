@@ -1208,9 +1208,18 @@ object Adb {
     }
 
     /**
-     * ADB 静默安装：shell 流式喂包 `pm install -r -S <size>`，不弹确认框、
-     * 不用 root（shell 本身有静默安装能力）。APK 在应用私有缓存 shell 读
-     * 不到路径，必须 stdin 流式。调用前须已确认 isAuthorized，未授权直接
+     * ADB 静默安装：不弹确认框、不用 root（shell 本身有静默安装能力）。
+     * 经典 5555 走 sync push 落临时文件 + PackageInstaller session
+     * （install-create/write/commit），stdin `pm install -r -S` 只作
+     * session 明确 Failure 时的兜底；无线走 shell v2 stdin 流式、
+     * session 兜底。经典改序原因：Dadb 的 AdbStream sink 写 WRTE
+     * 不等对端 OKAY 流控确认（jar 字节码证实，sink flush 直接
+     * writeWrite），整包灌进 adbd 队列；无线实现每帧等 OKAY。
+     * 安卓 9 批量实测首包 Success、同秒第二包复用连接喂完 48 秒
+     * 无输出，换新连接/等 pm 自然退出都复现，重连重试同秒
+     * Success——pm 本身不慢，卡在 stdin 灌包流状态。sync 服务端
+     * 直接落文件、session write 从文件读入 staging，不经 shell
+     * stdin 管道喂 pm。调用前须已确认 isAuthorized，未授权直接
      * 连接会弹授权框堵住安装队列。
      *
      * 不按时间判定成功/失败：看门狗每 2 秒检测目标版本是否已在本次
@@ -1307,9 +1316,15 @@ object Adb {
                 }
             }
             val channel = if (activePort == 5555) "经典5555" else "无线$activePort"
-            stage.set("打开 shell 并喂包")
-            Diag.log("[推送] ADB 静默安装开始（通道=$channel，stdin 流式 pm install -S，" +
-                "$total 字节${if (reused) "，复用连接" else "，新建连接"}）")
+            // 经典 Dadb stdin 灌包不等 OKAY 流控，批量第二包喂完无
+            // 输出实测复现；经典主走 sync push+session，无线每帧等
+            // OKAY 保持 stdin 主路径。阶段文案按实际路径，心跳能
+            // 分清卡 push、session commit 还是 stdin 喂包。
+            val classic = t is DadbTransport
+            stage.set(if (classic) "sync push 落临时文件" else "打开 shell 并喂包")
+            Diag.log("[推送] ADB 静默安装开始（通道=$channel，" +
+                (if (classic) "sync push+session 安装" else "stdin 流式 pm install -S") +
+                "，$total 字节${if (reused) "，复用连接" else "，新建连接"}）")
             val watchdog = kotlin.concurrent.thread(isDaemon = true, name = "bbcast-adb-install-watchdog") {
                 var lastHeartbeatAt = startedAt
                 while (!done.get()) {
@@ -1347,7 +1362,10 @@ object Adb {
                         lastHeartbeatAt = now
                         val phase = when {
                             installedDetected.get() -> "目标版本已装上，等待 pm 退出释放安装锁"
-                            stage.get().contains("session") -> stage.get()
+                            stage.get().contains("sync push") && fed.get() >= total ->
+                                "session 安装（install-write/commit）"
+                            stage.get().contains("session") ||
+                                stage.get().contains("sync push") -> stage.get()
                             fed.get() >= total && out.get() == 0L -> "已喂完，等待 pm 安装结果（无输出）"
                             fed.get() >= total -> "已喂完，已收到输出，等待 pm 退出"
                             fed.get() == 0L -> "等待 shell/pm 开始消费 stdin"
@@ -1366,12 +1384,17 @@ object Adb {
                         lastProgressAt.set(System.currentTimeMillis())
                     }
                 }
-                // 首选历史正常路径 be9ad2d：stdin 流式 pm install -r -S，
-                // 系统 staging 建文件无 restorecon 问题。stdin 明确
-                // Failure 时再走临时文件 session 兜底；慢消费/慢安装
-                // 不按时间杀流，阶段心跳报卡点、检测装上等 pm 退出收尾。
-                var r = file.inputStream().use {
-                    t.shellStdin("pm install -r -S $total", it, cancelled, progress)
+                // 经典主走 sync push+session（避 Dadb stdin 灌包不等
+                // OKAY，安卓 9 批量第二包喂完无输出）；无线 stdin
+                // 每帧等 OKAY 保持主路径。主路径明确 Failure 时换
+                // 另一条兜底；慢安装不按时间杀流，阶段心跳报卡点、
+                // 检测装上等 pm/commit 自然退出收尾。
+                var r = if (classic) {
+                    t.installFile(file, cancelled, progress)
+                } else {
+                    file.inputStream().use {
+                        t.shellStdin("pm install -r -S $total", it, cancelled, progress)
+                    }
                 }
                 if (installedDetected.get() && !cancelled()) {
                     // pm 已自然退出、安装锁已释放；连接未被关，批量
@@ -1380,17 +1403,29 @@ object Adb {
                     noteSuccess(ctx)
                     return AdbShellResult(0, "Success")
                 }
-                Diag.log("[推送] ADB 静默安装阶段：pm 已退出 exit=${r.exitCode}，" +
+                Diag.log("[推送] ADB 静默安装阶段：${if (classic) "session" else "pm"} 已退出 exit=${r.exitCode}，" +
                     "已喂 ${fed.get()}/$total 字节、输出 ${out.get()} 字节，" +
                     "耗时 ${(System.currentTimeMillis() - startedAt) / 1000} 秒")
                 if (!cancelled() && r.output.contains("Failure", ignoreCase = true)) {
-                    Diag.log("[推送] ADB stdin 安装失败（${r.output.trim().take(160)}），回退临时文件 session 安装")
-                    stage.set("session 兜底（落临时文件/install-write/commit）")
-                    fed.set(0); out.set(0)
-                    lastProgressAt.set(System.currentTimeMillis())
-                    r = t.installFile(file, cancelled, progress)
-                    Diag.log("[推送] ADB 静默安装阶段：session 兜底已退出 exit=${r.exitCode}，" +
-                        "已落 ${fed.get()}/$total 字节、输出 ${out.get()} 字节")
+                    if (classic) {
+                        Diag.log("[推送] ADB session 安装失败（${r.output.trim().take(160)}），回退 stdin 流式安装")
+                        stage.set("stdin 兜底（pm install -S）")
+                        fed.set(0); out.set(0)
+                        lastProgressAt.set(System.currentTimeMillis())
+                        r = file.inputStream().use {
+                            t.shellStdin("pm install -r -S $total", it, cancelled, progress)
+                        }
+                        Diag.log("[推送] ADB 静默安装阶段：stdin 兜底已退出 exit=${r.exitCode}，" +
+                            "已喂 ${fed.get()}/$total 字节、输出 ${out.get()} 字节")
+                    } else {
+                        Diag.log("[推送] ADB stdin 安装失败（${r.output.trim().take(160)}），回退临时文件 session 安装")
+                        stage.set("session 兜底（落临时文件/install-write/commit）")
+                        fed.set(0); out.set(0)
+                        lastProgressAt.set(System.currentTimeMillis())
+                        r = t.installFile(file, cancelled, progress)
+                        Diag.log("[推送] ADB 静默安装阶段：session 兜底已退出 exit=${r.exitCode}，" +
+                            "已落 ${fed.get()}/$total 字节、输出 ${out.get()} 字节")
+                    }
                 }
                 if (cancelled()) throw IOException("已取消")
                 noteSuccess(ctx)
