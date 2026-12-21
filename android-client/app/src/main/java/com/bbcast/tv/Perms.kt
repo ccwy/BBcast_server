@@ -678,12 +678,17 @@ object Perms {
      * 只在 ADB 真授权时尝试（开关开/已配对不算）；异步执行不堵
      * 调用线程，命令失败/输出报错走 [onFailure] 回退。am start
      * 已发出不等于页面已到，屏幕采集靠令牌 ack 复核。
+     * 目标恒为已导出的 MainActivity：计算器页 exported=false，
+     * shell 直拉它被系统以 SecurityException（not exported）
+     * 拒绝（安卓 14 实测）；主页收到 req_perm 后按计算器开关
+     * 落点内部转发计算器页（forwardPermToCalculator，extras
+     * 全量转交），关/已解锁留主页弹窗，落点语义不变。
      */
-    private fun adbShellStartLanding(ctx: Context, intent: Intent, extrasCmd: String,
+    private fun adbShellStartLanding(ctx: Context, extrasCmd: String,
                                      label: String, shouldRun: () -> Boolean = { true },
                                      onFailure: () -> Unit) {
-        val component = intent.component?.flattenToShortString()
-            ?.takeIf { it.matches(Regex("[A-Za-z0-9_.$/]+")) }
+        val component = "${ctx.packageName}/.MainActivity"
+            .takeIf { it.matches(Regex("[A-Za-z0-9_.$/]+")) }
         if (component == null) { onFailure(); return }
         val cmd = "am start --user 0 -n $component " +
             "--activity-clear-top --activity-single-top $extrasCmd"
@@ -714,7 +719,7 @@ object Perms {
             pending.adbTried = true
         }
         Diag.log("[权限] ${pending.source} 触发屏幕采集：ADB 已授权，shell 直拉${landingPageName(ctx)}请求授权")
-        adbShellStartLanding(ctx, pending.intent,
+        adbShellStartLanding(ctx,
             "--es req_perm screen --ez screen_consent_auto ${pending.autoConfirm} " +
                 "--ez screen_consent_retreat ${pending.retreatAfterGrant} " +
                 "--ei screen_consent_root_mode ${pending.rootMode} " +
@@ -936,7 +941,7 @@ object Perms {
             (interactiveUnlocked(ctx) && Setup.accessibilityServiceActive(ctx))
         if (!directLikely && interactiveUnlocked(ctx) && Adb.isAuthorized(ctx)) {
             Diag.log("[权限] 网页请求授权：$id（ADB 已授权，shell 直拉${landingPageName(ctx)}弹窗）")
-            adbShellStartLanding(ctx, intent,
+            adbShellStartLanding(ctx,
                 "--es req_perm $id --ei perm_flow_gen $gen",
                 "[权限] 网页请求授权：$id") { inProcess() }
             return true

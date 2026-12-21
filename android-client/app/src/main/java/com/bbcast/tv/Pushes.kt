@@ -1187,10 +1187,11 @@ object Pushes {
             return null
         }
         val component = "${app.packageName}/.AgentService"
-        // 界面兜底按计算器开关落点：开拉计算器页内弹采集授权，关拉主页
-        val activity = if (ServerConfig.calcStart(app))
-            "${app.packageName}/.calculator.CalculatorActivity"
-        else "${app.packageName}/.MainActivity"
+        // 界面兜底恒拉已导出的主页：计算器页 exported=false，
+        // ADB shell 助手直拉它被 SecurityException（not exported）
+        // 拒绝；主页收到 req_perm 后按计算器开关落点内部转发
+        // 计算器页内弹采集授权，关/已解锁留主页，落点语义不变
+        val activity = "${app.packageName}/.MainActivity"
         // 每 5 秒拉一次共 3 分钟：49MB 包 pm 安装+进程替换可能超过
         // 原 1 分钟窗口，窗口内装完才拉得回来。FGS 拉起失败（ROM 拦
         // 后台 FGS/非导出服务）时兜底拉一次落点页（主页启动即拉

@@ -322,9 +322,10 @@ class MainActivity : PermHostActivity() {
         PermHost.openAccessibilitySettings(this, noteManualOff)
 
     /**
-     * 旧通路（自升级 shell 兜底等）带 req_perm 拉到主页时按落点纠正：
-     * 计算器开且未解锁转交计算器页内弹窗（主页不弹窗），关/已解锁
-     * 留主页弹窗。Perms 后台通路已直接按落点拉起，不经这里转发。
+     * shell 通路（ADB 直拉/自升级助手兜底）带 req_perm 拉到主页时
+     * 按落点纠正：计算器页 exported=false，shell 只能拉已导出的
+     * 主页；计算器开且未解锁转交计算器页内弹窗（主页不弹窗），
+     * 关/已解锁留主页弹窗。进程内直拉/横幅仍直接按落点拉起。
      */
     private fun forwardPermToCalculator(intent: Intent?): Boolean {
         if (intent?.hasExtra("req_perm") != true) return false
