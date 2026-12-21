@@ -391,10 +391,18 @@ internal class WirelessAdbConnection(
 
     override fun supportsFeature(feature: String): Boolean = true
 
+    /** 安装期读超时开关：0=无读超时（pm 无输出多久都不杀流，靠上层
+     *  喂完检测装上/取消关传输收尾），装完恢复普通有限读超时。 */
+    private fun setReadTimeoutMs(ms: Int) {
+        runCatching { socket.soTimeout = ms }
+        runCatching { tlsSocket?.soTimeout = ms }
+    }
+
     /**
      * 无线通道流式 stdin：shell v2 帧（id 0=stdin 数据，4=关闭 stdin），
      * ADB 流控要求每个 WRTE 等对端 OKAY 才能发下一个，等待期间顺带收
-     * 输出帧。pm install 阶段可能数十秒无输出，读超时临时放宽到 180 秒。
+     * 输出帧。pm install 阶段无输出是常态，安装期关读超时（原 180 秒
+     * 会在 pm 慢时先杀流），不按时间判定。
      */
     override fun shellStdin(
         command: String,
@@ -403,8 +411,7 @@ internal class WirelessAdbConnection(
         onProgress: (Long, Long) -> Unit,
     ): AdbShellResult = synchronized(writeLock) {
         connect()
-        socket.soTimeout = INSTALL_TIMEOUT_MS
-        tlsSocket?.soTimeout = INSTALL_TIMEOUT_MS
+        setReadTimeoutMs(0)
         try {
             val localId = nextLocalId.getAndIncrement()
             writeMessage(A_OPEN, localId, 0, "shell,v2:$command".toByteArray() + byteArrayOf(0))
@@ -477,8 +484,7 @@ internal class WirelessAdbConnection(
                 String(frames.stdout, Charsets.UTF_8) + String(frames.stderr, Charsets.UTF_8),
             )
         } finally {
-            runCatching { socket.soTimeout = READ_TIMEOUT_MS }
-            runCatching { tlsSocket?.soTimeout = READ_TIMEOUT_MS }
+            setReadTimeoutMs(READ_TIMEOUT_MS)
         }
     }
 
@@ -492,6 +498,9 @@ internal class WirelessAdbConnection(
             if (cancelled()) throw IOException("已取消")
             onProgress(file.length(), 0)
             Diag.log("[推送] ADB 安装包已落临时文件，执行 session 安装")
+            // session commit/pm 直装同样是安装阶段无输出常态：关读超时，
+            // 不让普通 10 秒读超时杀流；取消靠上层关传输打断。
+            setReadTimeoutMs(0)
             val r = adbSessionInstall({ shell(it) }, tmp, file.length(), cancelled, onProgress)
             if (!r.isRestoreconFailure() || cancelled()) return r
             // session 仍 restorecon 失败：换 pm 直装临时路径再试一次，
@@ -499,7 +508,9 @@ internal class WirelessAdbConnection(
             Diag.log("[推送] ADB session 安装 restorecon 失败，回退 pm 直装临时文件")
             return shell("pm install -r $tmp")
         } finally {
-            runCatching { shell("rm -f $tmp") }
+            // 取消已关传输时不再 shell 清理，避免在已关 socket 上重连尝试
+            if (!closed) runCatching { shell("rm -f $tmp") }
+            setReadTimeoutMs(READ_TIMEOUT_MS)
         }
     }
 
@@ -631,7 +642,6 @@ internal class WirelessAdbConnection(
         const val A_MAXDATA = 1024 * 1024
         const val CONNECT_TIMEOUT_MS = 5_000
         const val READ_TIMEOUT_MS = 10_000
-        const val INSTALL_TIMEOUT_MS = 180_000
 
         fun ByteArray.checksum(): Int {
             var sum = 0
@@ -686,6 +696,7 @@ internal fun AdbShellResult.isRestoreconFailure(): Boolean =
 
 /** 把 Dadb 包装成统一 transport，经典 5555/USB tcpip 继续走这里。 */
 internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
+    @Volatile private var closed = false
     override fun shell(command: String): AdbShellResult {
         val r = dadb.shell(command)
         return AdbShellResult(r.exitCode, r.allOutput)
@@ -802,7 +813,9 @@ internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
             Diag.log("[推送] ADB session 安装 restorecon 失败，回退 dadb 官方 install")
             return dadbOfficialInstall(file)
         } finally {
-            runCatching { dadb.shell("rm -f $tmp") }
+            // 取消已关传输时不再 shell 清理：Dadb 会在已关 socket 后
+            // 自动新建连接，无读超时下可能把取消又拖进握手等待。
+            if (!closed) runCatching { dadb.shell("rm -f $tmp") }
         }
     }
 
@@ -813,11 +826,15 @@ internal class DadbTransport(private val dadb: Dadb) : AdbTransport {
         }
 
     override fun supportsFeature(feature: String): Boolean = dadb.supportsFeature(feature)
-    override fun close() = dadb.close()
+    override fun close() {
+        closed = true
+        dadb.close()
+    }
 
     /** 握手卡住时强关底层 socket 终止等待（Dadb 接口无此方法，
      *  实现类 closeConnection 公开，反射调用；失败退普通 close）。 */
     fun forceClose() {
+        closed = true
         runCatching { dadb.javaClass.getMethod("closeConnection").invoke(dadb) }
         runCatching { dadb.close() }
     }
