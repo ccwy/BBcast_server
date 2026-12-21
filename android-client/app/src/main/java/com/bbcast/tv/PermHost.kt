@@ -358,12 +358,19 @@ object PermHost {
         val screenAuto = intent.getBooleanExtra("screen_consent_auto", false)
         val screenRetreat = intent.getBooleanExtra("screen_consent_retreat", false)
         val screenRootMode = intent.getIntExtra("screen_consent_root_mode", ScreenConsentAuto.ROOT_DEFAULT)
+        val screenLaunchToken = intent.getLongExtra("screen_consent_launch_token", 0L)
         // 消费掉请求标记：同一 Intent 不重复执行（旋转/恢复不复活旧流程）
         intent.removeExtra("req_perm")
         intent.removeExtra("perm_flow_gen")
         intent.removeExtra("screen_consent_auto")
         intent.removeExtra("screen_consent_retreat")
         intent.removeExtra("screen_consent_root_mode")
+        intent.removeExtra("screen_consent_launch_token")
+        // 直拉/横幅同一令牌复核：先到者分发，迟到/重复/已作废不重复弹窗
+        if (id == "screen" && !Perms.noteScreenConsentLaunchHandled(act, screenLaunchToken)) {
+            Diag.log("[权限] 屏幕采集拉起请求已处理或已作废，跳过重复分发")
+            return true
+        }
         state(act).allowSuppress = true
         beginFlow(act)
         main.post {

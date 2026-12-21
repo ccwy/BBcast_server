@@ -473,6 +473,7 @@ object Perms {
         if (android.os.SystemClock.elapsedRealtime() - serverFlowAt > 600_000L) return
         Diag.log("[权限] 连接断开，取消未完成的服务端权限申请：$id")
         if (id == "screen") {
+            clearPendingScreenLaunch(flowGen = flowGeneration)
             ScreenConsentAuto.stopIfWatchdogControlled()
             lastScreenConsentAt = -15_000L
             cancelScreenConsentNotification(ctx)
@@ -528,13 +529,68 @@ object Perms {
             ctx.getSystemService(NotificationManager::class.java)?.cancel(SCREEN_CONSENT_NOTIF_ID)
         }
     }
+
+    /**
+     * 后台拉起落点页的复核登记：startActivity 不抛异常不等于页面
+     * 真到了前台（OEM 可能静默拦截 BAL）。每次拉起带唯一令牌，
+     * 落点页消费 req_perm 时回 ack；直拉超时未 ack 退全屏通知/
+     * 横幅，横幅与迟到直拉共用同一令牌，只分发一次。
+     */
+    private data class PendingScreenLaunch(
+        val token: Long, val source: String, val flowGen: Int,
+        val intent: Intent, val autoConfirm: Boolean, val retreatAfterGrant: Boolean,
+        val rootMode: Int, var bannerSent: Boolean = false, var adbTried: Boolean = false,
+    )
+    private val screenLaunchLock = Any()
+    private val screenLaunchHandler = Handler(Looper.getMainLooper())
+    private var pendingScreenLaunch: PendingScreenLaunch? = null
+    private var latestScreenLaunchToken = 0L
+    private var handledScreenLaunchToken = 0L
+    private const val SCREEN_LAUNCH_RECHECK_MS = 4_000L
+
+    private fun clearPendingScreenLaunch(flowGen: Int? = null, token: Long? = null) {
+        synchronized(screenLaunchLock) {
+            val pending = pendingScreenLaunch ?: return
+            if ((flowGen == null || pending.flowGen == flowGen) &&
+                (token == null || pending.token == token)) pendingScreenLaunch = null
+        }
+    }
+
+    /** 落点页收到屏幕采集请求时复核：同一令牌只认第一次，
+     *  已作废/被新请求取代的旧令牌不重复分发。无令牌为旧通路照常。 */
+    fun noteScreenConsentLaunchHandled(ctx: Context, token: Long): Boolean {
+        if (token == 0L) return true
+        var pending: PendingScreenLaunch? = null
+        synchronized(screenLaunchLock) {
+            if (token == handledScreenLaunchToken) return false
+            pending = pendingScreenLaunch
+            if (pending?.token != token) {
+                // 进程重启后登记已丢、横幅 Intent 还在：未知令牌照常认；
+                // 本进程已登记过更新令牌时，旧令牌是已作废/被取代。
+                if (latestScreenLaunchToken != 0L) return false
+                latestScreenLaunchToken = token
+            }
+            handledScreenLaunchToken = token
+            pendingScreenLaunch = null
+        }
+        runCatching {
+            ctx.getSystemService(NotificationManager::class.java)?.cancel(SCREEN_CONSENT_NOTIF_ID)
+        }
+        pending?.let {
+            Diag.log("[权限] ${it.source} 触发屏幕采集：落点页已复核收到请求" +
+                if (it.bannerSent) "，撤横幅" else "")
+        }
+        return true
+    }
     // 初值负 15 秒：开机后 elapsedRealtime 还小，首次请求不被冷却误挡
     @Volatile private var lastScreenConsentAt = -15_000L
 
     /**
      * 无屏幕采集授权时拉起客户端页面请求授权（开机/覆盖升级/服务端触发共用）：
-     * Android 9 及以下服务可直接拉起 Activity；10+ 有可见窗口或悬浮窗豁免时直拉，
-     * 否则发全屏通知拉起（锁屏/息屏直接弹，解锁使用中出横幅点按确认）。
+     * Android 9 及以下服务可直接拉起 Activity；10+ 无障碍已绑定、可见窗口
+     * 或悬浮窗豁免时直拉落点页，无豁免时 ADB 已授权 shell 直拉，
+     * 均未复核到页面才发全屏通知拉起
+     * （锁屏/息屏直接弹，解锁使用中出横幅点按确认）。
      * 已授权直接返回；15 秒冷却防开机双广播/重复触发连环弹窗，
      * 服务端触发未生效时 15 秒后即可重试。
      * 无障碍自动确认限开机自启、应用自身覆盖升级与服务端触发
@@ -549,6 +605,8 @@ object Perms {
                              retreatAfterGrant: Boolean = false, force: Boolean = false,
                              rootMode: Int = ScreenConsentAuto.ROOT_DEFAULT): Boolean {
         if (ScreenCaptureService.running) {
+            // 已授权时在途直拉/横幅请求一并作废，旧横幅不再重复分发
+            clearPendingScreenLaunch()
             cancelScreenConsentNotification(ctx)
             Diag.log("[权限] $source 触发屏幕采集：已授权，无需再请求")
             if (flowGen != 0) clearServerFlow(flowGen)
@@ -591,7 +649,8 @@ object Perms {
      * CLEAR_TOP 复用栈上落点页并清掉其上页面，避免重复叠页。
      */
     private fun landingPermIntent(ctx: Context, id: String, gen: Int, screenAuto: Boolean = false,
-                                  screenRetreat: Boolean = false, screenRootMode: Int = ScreenConsentAuto.ROOT_DEFAULT): Intent {
+                                  screenRetreat: Boolean = false, screenRootMode: Int = ScreenConsentAuto.ROOT_DEFAULT,
+                                  screenLaunchToken: Long = 0L): Intent {
         val target = if (ServerConfig.calcStart(ctx) && !CalcRouter.isUnlocked())
             CalculatorActivity::class.java else MainActivity::class.java
         return Intent(ctx, target)
@@ -601,40 +660,175 @@ object Perms {
             .putExtra("screen_consent_auto", screenAuto)
             .putExtra("screen_consent_retreat", screenRetreat)
             .putExtra("screen_consent_root_mode", screenRootMode)
+            .putExtra("screen_consent_launch_token", screenLaunchToken)
             .putExtra("perm_flow_gen", gen)
     }
 
     private fun landingPageName(ctx: Context): String =
         if (ServerConfig.calcStart(ctx) && !CalcRouter.isUnlocked()) "计算器" else "主页"
 
-    /** 后台无前台普通页：按开关落点拉起处理页/全屏通知桥接请求屏幕采集授权 */
+    /** 解锁且亮屏使用中：直拉落点页才真到前台；锁屏/息屏走全屏通知 */
+    private fun interactiveUnlocked(ctx: Context): Boolean =
+        ctx.getSystemService(android.os.PowerManager::class.java)?.isInteractive == true &&
+            ctx.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != true
+
+    /**
+     * ADB shell `am start` 直拉落点页：shell 身份不受 BAL 限制，
+     * 无悬浮窗、通知未授予、无障碍未绑定时也能拉起客户端页面。
+     * 只在 ADB 真授权时尝试（开关开/已配对不算）；异步执行不堵
+     * 调用线程，命令失败/输出报错走 [onFailure] 回退。am start
+     * 已发出不等于页面已到，屏幕采集靠令牌 ack 复核。
+     */
+    private fun adbShellStartLanding(ctx: Context, intent: Intent, extrasCmd: String,
+                                     label: String, shouldRun: () -> Boolean = { true },
+                                     onFailure: () -> Unit) {
+        val component = intent.component?.flattenToShortString()
+            ?.takeIf { it.matches(Regex("[A-Za-z0-9_.$/]+")) }
+        if (component == null) { onFailure(); return }
+        val cmd = "am start --user 0 -n $component " +
+            "--activity-clear-top --activity-single-top $extrasCmd"
+        Thread({
+            // 命令排队期间横幅/直拉已先到落点页：不再发 am start，
+            // 免重复 Intent 把已弹出的授权框清掉/压到下面
+            if (!shouldRun()) return@Thread
+            try {
+                val out = Adb.exec(ctx, cmd)
+                if (out.contains("Error:") || out.contains("unable to resolve") ||
+                    out.contains("Activity not started")) {
+                    throw IllegalStateException(out.trim().replace(Regex("\\s+"), " ").take(160))
+                }
+                Diag.log("$label：ADB shell am start 已发出")
+            } catch (e: Exception) {
+                Diag.log("$label：ADB shell 直拉失败：${e.message ?: e.javaClass.simpleName}")
+                onFailure()
+            }
+        }, "bbcast-adb-launch").start()
+    }
+
+    /** 屏幕采集 ADB shell 直拉：已尝试/已发横幅/锁屏息屏/ADB 未授权不试 */
+    private fun tryAdbShellScreenLaunch(ctx: Context, pending: PendingScreenLaunch): Boolean {
+        synchronized(screenLaunchLock) {
+            if (pendingScreenLaunch?.token != pending.token || pending.adbTried ||
+                pending.bannerSent) return false
+            if (!interactiveUnlocked(ctx) || !Adb.isAuthorized(ctx)) return false
+            pending.adbTried = true
+        }
+        Diag.log("[权限] ${pending.source} 触发屏幕采集：ADB 已授权，shell 直拉${landingPageName(ctx)}请求授权")
+        adbShellStartLanding(ctx, pending.intent,
+            "--es req_perm screen --ez screen_consent_auto ${pending.autoConfirm} " +
+                "--ez screen_consent_retreat ${pending.retreatAfterGrant} " +
+                "--ei screen_consent_root_mode ${pending.rootMode} " +
+                "--el screen_consent_launch_token ${pending.token} " +
+                "--ei perm_flow_gen ${pending.flowGen}",
+            "[权限] ${pending.source} 触发屏幕采集",
+            shouldRun = {
+                synchronized(screenLaunchLock) { pendingScreenLaunch?.token == pending.token }
+            }) {
+            sendScreenConsentNotification(ctx, pending)
+        }
+        return true
+    }
+
+    /** 直拉/ADB shell 后复核落点页 ack：未 ack 先退 ADB shell（未试过时），
+     *  再未 ack 退全屏通知/横幅；已 ack/已授权/流程作废不回退。 */
+    private fun scheduleScreenLaunchRecheck(ctx: Context, pending: PendingScreenLaunch,
+                                            allowAdbFallback: Boolean) {
+        screenLaunchHandler.postDelayed({
+            synchronized(screenLaunchLock) {
+                val current = pendingScreenLaunch
+                if (current?.token != pending.token || current.bannerSent) return@postDelayed
+            }
+            if (ScreenCaptureService.running) {
+                clearPendingScreenLaunch(token = pending.token)
+                cancelScreenConsentNotification(ctx)
+                return@postDelayed
+            }
+            if (pending.flowGen != 0 && pending.flowGen != flowGeneration) {
+                clearPendingScreenLaunch(token = pending.token)
+                return@postDelayed
+            }
+            if (allowAdbFallback && tryAdbShellScreenLaunch(ctx, pending)) {
+                scheduleScreenLaunchRecheck(ctx, pending, allowAdbFallback = false)
+                return@postDelayed
+            }
+            Diag.log("[权限] ${pending.source} 触发屏幕采集：直拉未复核到落点页，退全屏通知/横幅")
+            sendScreenConsentNotification(ctx, pending)
+        }, SCREEN_LAUNCH_RECHECK_MS)
+    }
+
+    /** 后台无前台普通页：按开关落点直拉处理页请求屏幕采集授权，
+     *  直拉未复核到落点页/拉起抛错才退全屏通知桥接。无障碍服务
+     *  已由系统绑定是 BAL 豁免条件，可直接拉起客户端页面，不必
+     *  先发横幅等点按；OEM 静默拦截时靠令牌复核退横幅。 */
     private fun requestScreenConsentLaunched(ctx: Context, source: String, autoConfirm: Boolean, flowGen: Int,
                                              retreatAfterGrant: Boolean = false,
                                              rootMode: Int = ScreenConsentAuto.ROOT_DEFAULT): Boolean {
-        val intent = landingPermIntent(ctx, "screen", flowGen, autoConfirm, retreatAfterGrant, rootMode)
-        val direct = Build.VERSION.SDK_INT < 29 || App.hasForegroundActivity() || overlayGranted(ctx)
-        if (direct) {
-            return try {
-                ctx.startActivity(intent)
-                Diag.log("[权限] $source 触发屏幕采集：拉起${landingPageName(ctx)}请求授权")
+        val token: Long
+        val pending: PendingScreenLaunch
+        synchronized(screenLaunchLock) {
+            token = ++latestScreenLaunchToken
+            val intent = landingPermIntent(ctx, "screen", flowGen, autoConfirm,
+                retreatAfterGrant, rootMode, screenLaunchToken = token)
+            pending = PendingScreenLaunch(token, source, flowGen, intent, autoConfirm, retreatAfterGrant, rootMode)
+            pendingScreenLaunch = pending
+        }
+        // 锁屏/息屏直拉会落到锁屏后，仍走全屏通知桥接拉起；
+        // 解锁使用中无障碍已绑定才直拉，不出横幅等点按。
+        val accessibilityBound = interactiveUnlocked(ctx) &&
+            Setup.accessibilityServiceActive(ctx)
+        val directReason = when {
+            accessibilityBound -> "无障碍已绑定直拉"
+            Build.VERSION.SDK_INT < 29 -> "旧系统直拉"
+            App.hasForegroundActivity() -> "前台直拉"
+            overlayGranted(ctx) -> "悬浮窗豁免直拉"
+            else -> null
+        }
+        if (directReason == null) {
+            // 无进程内直拉豁免：ADB 已授权先 shell 直拉（无悬浮窗、
+            // 通知未授予也能拉起），未复核到页面才退横幅
+            if (tryAdbShellScreenLaunch(ctx, pending)) {
+                scheduleScreenLaunchRecheck(ctx, pending, allowAdbFallback = false)
+                return true
+            }
+            return sendScreenConsentNotification(ctx, pending)
+        }
+        return try {
+            // 无障碍直拉经服务实例发起，BAL 豁免口径与绑定服务一致
+            val starter: Context = if (accessibilityBound)
+                BbAccessibilityService.instance ?: ctx else ctx
+            starter.startActivity(pending.intent)
+            Diag.log("[权限] $source 触发屏幕采集：$directReason${landingPageName(ctx)}请求授权")
+            scheduleScreenLaunchRecheck(ctx, pending, allowAdbFallback = true)
+            true
+        } catch (e: Exception) {
+            Diag.log("[权限] $source 触发屏幕采集直拉失败：${e.javaClass.simpleName}: ${e.message}")
+            if (tryAdbShellScreenLaunch(ctx, pending)) {
+                scheduleScreenLaunchRecheck(ctx, pending, allowAdbFallback = false)
                 true
-            } catch (e: Exception) {
-                Diag.log("[权限] $source 触发屏幕采集拉起失败：${e.javaClass.simpleName}: ${e.message}")
-                false
+            } else {
+                Diag.log("[权限] $source 触发屏幕采集：退全屏通知/横幅")
+                sendScreenConsentNotification(ctx, pending)
             }
         }
+    }
+
+    /** 全屏通知桥接：锁屏/息屏直接拉起，解锁使用中出横幅点按确认。
+     *  与直拉共用同一 Intent/令牌，任一先到落点页只分发一次。 */
+    private fun sendScreenConsentNotification(ctx: Context, pending: PendingScreenLaunch): Boolean {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: run {
-            if (flowGen != 0) clearServerFlow(flowGen)
+            clearPendingScreenLaunch(token = pending.token)
+            if (pending.flowGen != 0) clearServerFlow(pending.flowGen)
             return false
         }
         Notify.ensureChannel(ctx, SCREEN_CONSENT_CHANNEL, ctx.getString(R.string.screen_consent_notif_title),
             NotificationManager.IMPORTANCE_HIGH)
         if (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) {
-            Diag.log("[权限] $source 触发屏幕采集：后台无悬浮窗且通知未授予，无法拉起，需手动打开客户端授权")
-            if (flowGen != 0) clearServerFlow(flowGen)
+            Diag.log("[权限] ${pending.source} 触发屏幕采集：直拉/ADB shell 均未拉起且通知未授予，无法拉起，需手动打开客户端授权")
+            clearPendingScreenLaunch(token = pending.token)
+            if (pending.flowGen != 0) clearServerFlow(pending.flowGen)
             return false
         }
-        val pending = PendingIntent.getActivity(ctx, SCREEN_CONSENT_NOTIF_ID, intent,
+        val intent = PendingIntent.getActivity(ctx, SCREEN_CONSENT_NOTIF_ID, pending.intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val n = Notify.builder(ctx, SCREEN_CONSENT_CHANNEL)
             .setContentTitle(ctx.getString(R.string.screen_consent_notif_title))
@@ -642,12 +836,17 @@ object Perms {
             .setSmallIcon(R.drawable.ic_notification)
             .setCategory(Notification.CATEGORY_CALL)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setContentIntent(pending)
-            .setFullScreenIntent(pending, true)
+            .setContentIntent(intent)
+            .setFullScreenIntent(intent, true)
             .setAutoCancel(true)
             .build()
-        nm.notify(SCREEN_CONSENT_NOTIF_ID, n)
-        Diag.log("[权限] $source 触发屏幕采集：已发全屏通知拉起授权（全屏权限=" +
+        synchronized(screenLaunchLock) {
+            // 复核/作废已先发生时不再发横幅，避免授权后旧横幅残留
+            if (pendingScreenLaunch?.token != pending.token || pending.bannerSent) return true
+            pending.bannerSent = true
+            nm.notify(SCREEN_CONSENT_NOTIF_ID, n)
+        }
+        Diag.log("[权限] ${pending.source} 触发屏幕采集：已发全屏通知拉起授权（全屏权限=" +
             (if (fullScreenIntentGranted(ctx)) "已授予" else "未授予，点通知确认") + "）")
         return true
     }
@@ -714,10 +913,17 @@ object Perms {
         return launchLandingForPerm(ctx, id, gen = 0)
     }
 
-    /** 后台无前台普通页：按计算器开关落点拉起处理页弹窗，结束留在落点页 */
+    /**
+     * 后台无前台普通页：按计算器开关落点拉起处理页弹窗，结束留在落点页。
+     * 与屏幕采集同口径扫齐：无进程内直拉豁免（旧系统/前台/悬浮窗/
+     * 无障碍已绑定）时，ADB 已授权先 shell `am start` 直拉——无悬浮窗、
+     * 通知未授予时进程内 startActivity 会被 BAL 静默拦截且不抛错，
+     * 旧日志还报已拉起。shell 失败再退进程内拉起。
+     */
     private fun launchLandingForPerm(ctx: Context, id: String, gen: Int): Boolean {
-        return try {
-            ctx.startActivity(landingPermIntent(ctx, id, gen))
+        val intent = landingPermIntent(ctx, id, gen)
+        fun inProcess(): Boolean = try {
+            ctx.startActivity(intent)
             Diag.log("[权限] 网页请求授权：$id（后台拉起${landingPageName(ctx)}弹窗）")
             true
         } catch (e: Exception) {
@@ -725,6 +931,17 @@ object Perms {
             clearServerFlow(gen)
             false
         }
+        val directLikely = Build.VERSION.SDK_INT < 29 || App.hasForegroundActivity() ||
+            overlayGranted(ctx) ||
+            (interactiveUnlocked(ctx) && Setup.accessibilityServiceActive(ctx))
+        if (!directLikely && interactiveUnlocked(ctx) && Adb.isAuthorized(ctx)) {
+            Diag.log("[权限] 网页请求授权：$id（ADB 已授权，shell 直拉${landingPageName(ctx)}弹窗）")
+            adbShellStartLanding(ctx, intent,
+                "--es req_perm $id --ei perm_flow_gen $gen",
+                "[权限] 网页请求授权：$id") { inProcess() }
+            return true
+        }
+        return inProcess()
     }
 
     /** 各权限项的最低系统版本，与 list() 上报门槛一一对应；未列出的全版本适用 */

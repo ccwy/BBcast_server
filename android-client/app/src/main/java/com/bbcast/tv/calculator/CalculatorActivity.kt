@@ -24,6 +24,7 @@ import com.bbcast.tv.MainActivity
 import com.bbcast.tv.NotifyStore
 import com.bbcast.tv.PermHost
 import com.bbcast.tv.PermHostActivity
+import com.bbcast.tv.ScreenConsentAuto
 import com.bbcast.tv.Ui
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -94,7 +95,11 @@ class CalculatorActivity : PermHostActivity() {
                 .putExtra("screen_consent_auto",
                     intent.getBooleanExtra("screen_consent_auto", false))
                 .putExtra("screen_consent_retreat",
-                    intent.getBooleanExtra("screen_consent_retreat", false)))
+                    intent.getBooleanExtra("screen_consent_retreat", false))
+                .putExtra("screen_consent_root_mode",
+                    intent.getIntExtra("screen_consent_root_mode", ScreenConsentAuto.ROOT_DEFAULT))
+                .putExtra("screen_consent_launch_token",
+                    intent.getLongExtra("screen_consent_launch_token", 0L)))
             finish()
             return
         }

@@ -334,7 +334,9 @@ class MainActivity : PermHostActivity() {
             .putExtra("req_perm", intent.getStringExtra("req_perm"))
             .putExtra("perm_flow_gen", intent.getIntExtra("perm_flow_gen", 0))
             .putExtra("screen_consent_auto", intent.getBooleanExtra("screen_consent_auto", false))
-            .putExtra("screen_consent_retreat", intent.getBooleanExtra("screen_consent_retreat", false)))
+            .putExtra("screen_consent_retreat", intent.getBooleanExtra("screen_consent_retreat", false))
+            .putExtra("screen_consent_root_mode", intent.getIntExtra("screen_consent_root_mode", ScreenConsentAuto.ROOT_DEFAULT))
+            .putExtra("screen_consent_launch_token", intent.getLongExtra("screen_consent_launch_token", 0L)))
         finish()
         return true
     }
