@@ -102,7 +102,7 @@
   "live_need_a11y": "设备未开启无障碍，也未授权 ADB，无法远程操作。\n请在设备客户端开启「无障碍」，或在右侧「客户端权限」点“授权 ADB”。",
   "live_need_a11y_hint": "无障碍未开启且 ADB 未授权：远程触控与导航键不可用",
   "live_need_adb": "需要先授权 ADB 调试",
-  "live_need_audio_perm": "没有可用的声音来源：请授权麦克风、屏幕采集或 ADB 调试",
+  "live_need_mic_perm": "麦克风未授权，点击开启声音将请求授权",
   "xport": "传输通道",
   "xport_idle": "未连接",
   "xport_ws": "WS 中继",

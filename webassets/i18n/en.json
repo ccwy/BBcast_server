@@ -102,7 +102,7 @@
   "live_need_a11y": "Accessibility is off and ADB is not authorized, remote control is unavailable.\nEnable “Accessibility” in the device app, or tap “Authorize ADB” under Client permissions.",
   "live_need_a11y_hint": "Accessibility off and ADB unauthorized: remote touch and navigation keys are unavailable",
   "live_need_adb": "Authorize ADB debugging first",
-  "live_need_audio_perm": "No audio source is available: authorize microphone, screen capture, or ADB debugging",
+  "live_need_mic_perm": "Microphone not authorized; turning sound on will request authorization",
   "xport": "Transport",
   "xport_idle": "Idle",
   "xport_ws": "WS relay",

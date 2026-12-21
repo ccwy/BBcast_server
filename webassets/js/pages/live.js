@@ -443,11 +443,13 @@ function syncLiveControls() {
   // 声音来源按系统版本禁用不支持的内录：shell 内录需 Android 11+ 且 ADB 授权；
   // 屏幕共享内录需 Android 10+ 且可屏幕采集；auto 只做内录（不退麦克风），
   // Android 9 及以下没有任何内录路径，auto/shell/internal 全部禁用，只剩麦克风。
-  // sdk=0 表示设备状态还没上报，先不禁用，等状态帧到达后再收紧。
+  // 麦克风未授权不禁用：点开启时客户端会弹窗请求授权并等待（ensureMicAllowed），
+  // 前端禁用会让安卓 9 这类只剩麦克风的设备无路可走、还误提示去开已开的
+  // 屏幕采集/ADB。sdk=0 表示设备状态还没上报，先不禁用，等状态帧到达后再收紧。
   const src = $('#audioSource');
   const sdkKnown = state.sdk > 0;
   const internalOk = screen !== false && (!sdkKnown || state.sdk >= 29);
-  const micOk = mic !== false;
+  const micOk = true;
   const shellOk = ((typeof permOk === 'function') ? permOk('adb') : false) && (!sdkKnown || state.sdk >= 30);
   const autoOk = (!sdkKnown || state.sdk >= 29) && (shellOk || internalOk);
   if (src) {
@@ -472,20 +474,21 @@ function syncLiveControls() {
     } else if (!isAudioOn() && !okOf(src.value)) {
       src.value = autoOk ? 'auto' : (micOk ? 'mic' : 'auto');
     }
-    src.disabled = !hasDevice || (!autoOk && !micOk) || !anyPlaying;
+    src.disabled = !hasDevice || !anyPlaying;
     src.title = notice ? t(notice) :
-      ((!autoOk && !micOk) ? t('live_need_audio_perm') :
-        (!anyPlaying ? t('live_need_playing') :
-          ((sdkKnown && state.sdk < 29) ? t('audio_src_no_internal_title') : t('audio_src_title'))));
+      (!anyPlaying ? t('live_need_playing') :
+        ((sdkKnown && state.sdk < 29) ? t('audio_src_no_internal_title') :
+          (mic === false ? t('live_need_mic_perm') : t('audio_src_title'))));
   }
   const audio = $('#audioToggle');
   if (audio) {
     // 已开启时按钮是停止：离线/权限被撤/未播放都不能挡住停止（含共享接管）。
-    audio.disabled = !isAudioOn() && (!hasDevice || (!autoOk && !micOk) || !anyPlaying);
+    audio.disabled = !isAudioOn() && (!hasDevice || !anyPlaying);
     audio.title = isAudioOn() ? '' :
       (notice ? t(notice) :
-        ((!autoOk && !micOk) ? t('live_need_audio_perm') :
-          (!anyPlaying ? t('live_need_playing') : '')));
+        (!anyPlaying ? t('live_need_playing') :
+          ((sdkKnown && state.sdk < 29) ? t('audio_src_no_internal_title') :
+            (mic === false && src && src.value === 'mic' ? t('live_need_mic_perm') : ''))));
   }
 }
 
