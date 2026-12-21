@@ -994,7 +994,7 @@ object Adb {
         // 一次自动授权（开跑一次、关忽略）。自动/手动/无线配对/root
         // 写公钥各授权路径都汇到 probe 成功这一处，不逐路径漏触发；
         // 已授权的普通 shell 命令不走 probe，不会反复触发。
-        AgentService.notifyAdbAuthorized(ctx)
+        AgentService.notifyScreenAutoChannelReady(ctx, "ADB授权")
     }
 
     /**

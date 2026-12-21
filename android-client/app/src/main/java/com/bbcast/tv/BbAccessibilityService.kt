@@ -458,17 +458,26 @@ class BbAccessibilityService : AccessibilityService() {
             if (Watchdogs.enabled(this, Watchdogs.KEEP_ALIVE)) {
                 try {
                     val svc = android.content.Intent(this, AgentService::class.java)
-                    // 无障碍绑定拉 Agent 是开机广播未送达时的开机自启兜底：只在
-                    // 开机窗口内且开机自启开启时带屏幕采集自动授权标记；日常
-                    // 手动开关无障碍重新绑定不自动弹采集授权。
-                    if (android.os.SystemClock.elapsedRealtime() <= 20 * 60_000L && AutoStart.enabled(this)) {
-                        svc.putExtra(AgentService.EXTRA_SCREEN_CONSENT_SOURCE, "开机")
-                    }
+                    // 无障碍绑定拉 Agent 是开机广播未送达时的开机自启兜底：开机
+                    // 窗口内且开机自启开启带开机标记；其余绑定（手动开启/自恢复
+                    // 写回/一键授权写入）带无障碍开启标记，Agent 按屏幕采集自动
+                    // 化看门狗开关跑一次自动授权（开跑一次、关忽略），与 ADB
+                    // 授权成功同口径。此前日常重新绑定不排任务，开关开着也
+                    // 不触发，须关再开才行。
+                    val bootWindow = android.os.SystemClock.elapsedRealtime() <= 20 * 60_000L &&
+                        AutoStart.enabled(this)
+                    svc.putExtra(AgentService.EXTRA_SCREEN_CONSENT_SOURCE,
+                        if (bootWindow) "开机" else "无障碍开启")
                     AgentService.ensureStarted(this@BbAccessibilityService, svc)
                 } catch (e: Exception) {
                     Diag.log("无障碍拉起 Agent 失败：${e.javaClass.simpleName}，排快速拉回闹钟重试")
                     KeepAlive.scheduleRevive(this, 3_000L)
                 }
+            } else {
+                // 保活关不借绑定拉 Agent 做保活；但无障碍刚开启是屏幕采集
+                // 自动确认通道就绪，screenAuto 开着仍须跑一次（关着在
+                // notify 内直接忽略、不拉起）。
+                AgentService.notifyScreenAutoChannelReady(this, "无障碍开启")
             }
             startAgentHeartbeat()
         } catch (e: Exception) {

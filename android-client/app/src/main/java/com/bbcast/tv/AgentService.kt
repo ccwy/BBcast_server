@@ -1272,14 +1272,15 @@ class AgentService : Service() {
         scheduleScreenConsentAfterBoot("看门狗开启", "服务端拨开开关", explicit = true)
     }
 
-    /** ADB 授权握手刚成功：屏幕采集自动化看门狗开着就立即跑一次
-     *  自动授权，关着由 schedule 内直接跳过忽略。此前只有开机/覆盖
-     *  升级/拨开关三处排任务，进程非开机启动（手动打开/被杀拉回）
-     *  时 ADB 授权成功后无人排队，开关开着也不触发，须关再开才行
-     *  （安卓 14 实测）。一键授权链内握手成功也走这里，任务在下方
-     *  等整链结束再判，不与链内屏幕采集项叠弹窗。 */
-    internal fun onAdbAuthorized() {
-        scheduleScreenConsentAfterBoot("ADB授权", "ADB 授权成功后按看门狗开关跑一次", explicit = true)
+    /** 自动确认通道刚就绪（ADB 授权成功/无障碍绑定/root 首次授权）：
+     *  屏幕采集自动化看门狗开着就立即跑一次自动授权，关着由
+     *  schedule 内直接跳过忽略。此前只有开机/覆盖升级/拨开关三处
+     *  排任务，进程非开机启动（手动打开/被杀拉回）时通道就绪后
+     *  无人排队，开关开着也不触发，须关再开才行（安卓 14 实测
+     *  ADB、无障碍均如此）。一键授权链内通道就绪也走这里，任务
+     *  在下方等整链结束再判，不与链内屏幕采集项叠弹窗。 */
+    internal fun onScreenAutoChannelReady(source: String) {
+        scheduleScreenConsentAfterBoot(source, "$source 后按看门狗开关跑一次", explicit = true)
     }
 
     /**
@@ -1288,7 +1289,7 @@ class AgentService : Service() {
      * 旧实现开机瞬间查 accessibilityOn（未绑定超 5 秒即判
      * Crashed）静默跳过，且延时任务挂在 BroadcastReceiver 上可能随进程回收丢失，
      * 表现为进程在线但日志里没有采集任务。等待全程记日志，超时明说原因。
-     * [explicit]=服务端拨开看门狗开关/ADB 授权成功的显式触发：不受
+     * [explicit]=服务端拨开看门狗开关/自动确认通道刚就绪的显式触发：不受
      * 开机窗口与 5 分钟去重限制（开机任务刚超时/刚排过，仍须能立即
      * 恢复），前台当前页授权成功留原页，后台拉起仍按落点通路退回桌面。
      */
@@ -1405,9 +1406,10 @@ class AgentService : Service() {
             // root 自升级助手路径广播可能被拦，只剩这里带覆盖升级标记：
             // 同样清无障碍手动关判定窗（与 BootReceiver 去重）
             if (source == "覆盖升级") notePackageReplaced(this)
-            // ADB 授权时 Agent 未运行、经 notifyAdbAuthorized 拉起投递：
-            // 与实例直调同口径显式触发，不受开机窗口限制
-            scheduleScreenConsentAfterBoot(source, "广播触发", explicit = source == "ADB授权")
+            // 通道就绪时 Agent 未运行、经 notifyScreenAutoChannelReady
+            // 拉起投递：与实例直调同口径显式触发，不受开机窗口限制
+            scheduleScreenConsentAfterBoot(source, "广播触发",
+                explicit = source in SCREEN_AUTO_CHANNEL_SOURCES)
         }
         if (intent?.action == ACTION_ADDR_CHANGED) {
             Diag.log("[地址] 服务器地址已变更，重新连接 ${ServerConfig.baseUrl(this)}")
@@ -1504,20 +1506,27 @@ class AgentService : Service() {
 
         fun addrChanged(ctx:Context){try{ctx.startService(Intent(ctx,AgentService::class.java).setAction(ACTION_ADDR_CHANGED).putExtra(EXTRA_FGS_OBLIGATION,false))}catch(_:Exception){}}
 
-        /** ADB 授权握手成功通知：实例在运行直调排屏幕采集自动授权
-         *  任务（看门狗关时任务内跳过）；未运行则拉起 Agent 带标记
-         *  投递，拉起失败记日志不冒充已触发。 */
-        fun notifyAdbAuthorized(ctx: Context) {
+        /** 自动确认通道刚就绪的来源标记：投递到未运行的 Agent 时
+         *  按显式触发处理（不受开机窗口限制）。 */
+        private val SCREEN_AUTO_CHANNEL_SOURCES = setOf("ADB授权", "无障碍开启", "Root授权")
+
+        /** 自动确认通道刚就绪通知（ADB 授权成功/无障碍绑定/root
+         *  首次授权）：实例在运行直调排屏幕采集自动授权任务（看门狗
+         *  关时任务内跳过忽略）；未运行则拉起 Agent 带标记投递，
+         *  拉起失败记日志不冒充已触发。 */
+        fun notifyScreenAutoChannelReady(ctx: Context, source: String) {
             val svc = instance
             if (svc != null) {
-                svc.onAdbAuthorized()
+                svc.onScreenAutoChannelReady(source)
                 return
             }
+            // 看门狗关着直接忽略，不为排一个必跳过的任务拉起 Agent
+            if (!Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO)) return
             try {
                 ensureStarted(ctx, Intent(ctx, AgentService::class.java)
-                    .putExtra(EXTRA_SCREEN_CONSENT_SOURCE, "ADB授权"))
+                    .putExtra(EXTRA_SCREEN_CONSENT_SOURCE, source))
             } catch (e: Exception) {
-                Diag.log("[权限] ADB 已授权但拉起 Agent 排屏幕采集自动授权失败：${e.javaClass.simpleName}，未触发")
+                Diag.log("[权限] $source 后拉起 Agent 排屏幕采集自动授权失败：${e.javaClass.simpleName}，未触发")
             }
         }
 

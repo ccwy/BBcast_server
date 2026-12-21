@@ -99,6 +99,7 @@ object Root {
             return
         }
         val appCtx = ctx.applicationContext
+        val wasGranted = isGranted(appCtx)
         thread {
             try {
                 // 逐候选尝试：进程起不来（残桩/不可执行）或非明确拒绝的失败
@@ -145,6 +146,14 @@ object Root {
                     granted -> {
                         noteGranted(appCtx)
                         Diag.log("[权限] Root 已授权")
+                        // root 通道刚就绪（此前未授权）：与 ADB 授权成功/
+                        // 无障碍开启同口径，按屏幕采集自动化看门狗开关
+                        // 跑一次自动授权（开跑一次、关忽略）。已授权的
+                        // 重复请求不重复触发；其余 noteGranted 调用点都
+                        // 先门控 isGranted，不构成首次授权跃迁。
+                        if (!wasGranted) {
+                            AgentService.notifyScreenAutoChannelReady(appCtx, "Root授权")
+                        }
                     }
                     timedOut -> Diag.log("[权限] Root 授权超时未确认，未记拒绝")
                     denied -> {
