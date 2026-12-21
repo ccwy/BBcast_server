@@ -99,6 +99,13 @@ object Watchdogs {
             Perms.grantAllAsync(ctx, "看门狗开启", force = true, auto = true,
                 autoEpoch = connEpoch)
         }
+        // 屏幕采集自动化刚拨开：立即排自动授权任务，不等下次开机/升级；
+        // 与自动一键授权同次拨开时整链含屏幕采集项，任务在 Agent 侧
+        // 等整链结束再判是否仍需触发，不叠弹窗。握手重放同值不触发。
+        if (changed.contains("${nameOf(SCREEN_AUTO)}=开")) {
+            (ctx as? AgentService)?.onScreenAutoWatchdogEnabled()
+                ?: Diag.log("[权限] 屏幕采集自动化已开启，但 Agent 未运行，未立即触发自动授权")
+        }
         return true
     }
 }

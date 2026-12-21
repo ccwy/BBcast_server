@@ -1264,23 +1264,35 @@ class AgentService : Service() {
         if (!ok || !ok2) Diag.log("[无障碍] 写系统设置失败（putString=$ok putInt=$ok2）")
     }
 
+    /** 网页把屏幕采集自动化看门狗由关拨开：服务端显式触发，立即排
+     *  自动授权任务（与自动一键授权拨开即跑一轮、USB 调试拨开即检查
+     *  同口径）。此前拨开只改开关值、不触发任何动作，ADB 已开、开关
+     *  已开也要等下次开机/覆盖升级/服务端点权限项，表现为功能失效。 */
+    internal fun onScreenAutoWatchdogEnabled() {
+        scheduleScreenConsentAfterBoot("看门狗开启", "服务端拨开开关", explicit = true)
+    }
+
     /**
      * 开机/覆盖升级后恢复屏幕采集授权：等任一自动确认通道就绪（ADB 已授权/
      * 无障碍已绑定/root 已授权）再拉起授权页，确认顺序 ADB>无障碍>root。
      * 旧实现开机瞬间查 accessibilityOn（未绑定超 5 秒即判
      * Crashed）静默跳过，且延时任务挂在 BroadcastReceiver 上可能随进程回收丢失，
      * 表现为进程在线但日志里没有采集任务。等待全程记日志，超时明说原因。
+     * [explicit]=服务端拨开看门狗开关的显式触发：不受开机窗口与
+     * 5 分钟去重限制（开机任务刚超时/刚排过，拨开仍须能立即恢复），
+     * 前台当前页授权成功留原页，后台拉起仍按落点通路退回桌面。
      */
-    private fun scheduleScreenConsentAfterBoot(source: String, reason: String) {
+    private fun scheduleScreenConsentAfterBoot(source: String, reason: String, explicit: Boolean = false) {
         if (!Watchdogs.enabled(this, Watchdogs.SCREEN_AUTO)) {
             Diag.log("[权限] $source 屏幕采集自动化看门狗已关闭，跳过自动触发（$reason）")
             return
         }
+        if (explicit) screenConsentDupLogged = false
         val now = android.os.SystemClock.elapsedRealtime()
         // 开机类来源只在开机窗口内成立：解锁广播（USER_PRESENT）每次解锁都来、
         // 持久化任务周期触发，若不设窗口，日常解锁/周期任务都会自动弹采集授权。
-        // 覆盖升级来源是显式事件（MY_PACKAGE_REPLACED/root 自升级助手），不受窗口限。
-        if (source != "覆盖升级" && now > 20 * 60_000L) {
+        // 覆盖升级/服务端拨开开关是显式事件，不受窗口限。
+        if (!explicit && source != "覆盖升级" && now > 20 * 60_000L) {
             Diag.log("[权限] $source 屏幕采集授权任务距开机已 ${now / 60_000} 分钟，非开机自启，跳过自动触发（$reason）")
             return
         }
@@ -1291,7 +1303,7 @@ class AgentService : Service() {
             }
             return
         }
-        if (now - screenConsentScheduledAt < 5 * 60_000L) {
+        if (!explicit && now - screenConsentScheduledAt < 5 * 60_000L) {
             if (!screenConsentDupLogged) {
                 screenConsentDupLogged = true
                 Diag.log("[权限] $source 屏幕采集授权任务 5 分钟内已排过，跳过重复触发（$reason）")
@@ -1304,9 +1316,25 @@ class AgentService : Service() {
             (if (Setup.accessibilitySettingOn(this)) "开" else "关") + "，服务=" +
             (if (Setup.accessibilityServiceActive(this)) "已绑定" else "未绑定") + "）")
         screenConsentJob = scope.launch {
-            delay(5000)
-            val deadline = android.os.SystemClock.elapsedRealtime() + 120_000L
+            delay(if (explicit) 500L else 5000L)
+            // 通道等待与自动 ADB 恢复链同口径 10 分钟（20 轮×30 秒）：
+            // 开机 USB 调试被系统关、写回开启后 adbd/授权恢复常超过
+            // 原 2 分钟，任务先超时放弃、随后 ADB 就绪也无人再触发，
+            // 表现为 ADB 打开、开关打开但屏幕采集不自动开启。
+            var deadline = android.os.SystemClock.elapsedRealtime() + 600_000L
+            var grantWaitLogged = false
             while (isActive) {
+                // 一键授权整链含屏幕采集项：链运行中先让路不叠弹窗，
+                // 等待不消耗通道期限；链结束仍未授权再由本任务触发
+                if (Perms.grantAllRunning()) {
+                    if (!grantWaitLogged) {
+                        grantWaitLogged = true
+                        Diag.log("[权限] $source 一键授权运行中，屏幕采集自动触发等其结束")
+                    }
+                    deadline = android.os.SystemClock.elapsedRealtime() + 600_000L
+                    delay(2000)
+                    continue
+                }
                 if (!Watchdogs.enabled(this@AgentService, Watchdogs.SCREEN_AUTO)) {
                     Diag.log("[权限] $source 屏幕采集自动化看门狗已关闭，取消等待中的自动触发")
                     return@launch
@@ -1324,14 +1352,16 @@ class AgentService : Service() {
                 if (channel != null) {
                     Diag.log("[权限] $source $channel，触发屏幕采集授权")
                     withContext(Dispatchers.Main) {
-                        // 本任务只由开机自启/覆盖升级排队，允许自动确认（服务端触发同样允许）
+                        // 本任务只由开机自启/覆盖升级/服务端拨开开关排队，
+                        // 允许自动确认；拨开开关前台触发成功留原页，
+                        // 开机/覆盖升级成功退回桌面/来源应用
                         Perms.requestScreenConsent(applicationContext, source, autoConfirm = true,
-                            retreatAfterGrant = true)
+                            retreatAfterGrant = !explicit)
                     }
                     return@launch
                 }
                 if (android.os.SystemClock.elapsedRealtime() >= deadline) {
-                    Diag.log("[权限] $source 屏幕采集授权未触发：等待 2 分钟 ADB/无障碍/root 均未就绪" +
+                    Diag.log("[权限] $source 屏幕采集授权未触发：等待 10 分钟 ADB/无障碍/root 均未就绪" +
                         "（无障碍设置=" + (if (Setup.accessibilitySettingOn(this@AgentService)) "开" else "关") +
                         "），需手动授权或服务端触发")
                     return@launch
