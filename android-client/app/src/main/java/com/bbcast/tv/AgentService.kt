@@ -86,6 +86,52 @@ class AgentService : Service() {
     /** USB 调试 30 秒重试：同一 Runnable 去重排队，防每次重连多一条永久重试链 */
     private val usbRetryHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val usbRetry = Runnable { ensureUsbDebuggingDirect() }
+    /**
+     * USB 调试开关监听：手动在系统设置里打开 USB 调试时立即自动
+     * 发起 ADB 授权握手。此前无人监听 ADB_ENABLED，手动开启只在
+     * 状态轮询里记一条 adb_unauthorized，要等回客户端页面/下次
+     * 连接才握手（安卓 9 实测）。只认关→开跃迁，注册时以当前值
+     * 建基线（已开着不触发，连接/onResume 路径照常补握手）；
+     * 看门狗写回/无障碍开启/root 写入同样跃迁，由 Adb 侧统一
+     * 运行门与 root 让路去重，不双握手。拒绝不反复由 autoAuthorize
+     * 每进程每通道一次门控保证。
+     */
+    private var usbDebugObserver: android.database.ContentObserver? = null
+    @Volatile private var lastUsbDebugOn = false
+
+    private fun usbDebugOnNow(): Boolean = runCatching {
+        android.provider.Settings.Global.getInt(
+            contentResolver, android.provider.Settings.Global.ADB_ENABLED, 0) == 1
+    }.getOrDefault(false)
+
+    private fun registerUsbDebugObserver() {
+        if (usbDebugObserver != null) return
+        lastUsbDebugOn = usbDebugOnNow()
+        val observer = object : android.database.ContentObserver(usbRetryHandler) {
+            override fun onChange(selfChange: Boolean) {
+                val on = usbDebugOnNow()
+                if (on == lastUsbDebugOn) return
+                lastUsbDebugOn = on
+                if (on) Adb.onUsbDebuggingTurnedOn(this@AgentService)
+            }
+        }
+        try {
+            contentResolver.registerContentObserver(
+                android.provider.Settings.Global.getUriFor(
+                    android.provider.Settings.Global.ADB_ENABLED),
+                false, observer)
+            usbDebugObserver = observer
+        } catch (e: Exception) {
+            Diag.log("[ADB] 注册 USB 调试开关监听失败：${e.javaClass.simpleName}，手动开启后需回客户端页面触发授权")
+        }
+    }
+
+    private fun unregisterUsbDebugObserver() {
+        usbDebugObserver?.let {
+            runCatching { contentResolver.unregisterContentObserver(it) }
+        }
+        usbDebugObserver = null
+    }
 
     /**
      * 自动 ADB 动作重试链（暂停闲置关闭/敏感通知授予）：开机首个 cfg 常早于
@@ -229,6 +275,7 @@ class AgentService : Service() {
             }
         }
         StatePublisher.start(this, { client }, scope)
+        registerUsbDebugObserver()
         // 安装真实结果（成功/失败）回写服务端，避免网页安装记录一直停在“排队中”
         Pushes.reporter = { id, status, reason, method -> client?.sendPushStatus(id, status, reason, method) ?: false }
         NotifyStore.onClosed = { id -> client?.sendNotifyClosed(id) }
@@ -1456,6 +1503,7 @@ class AgentService : Service() {
         KeepAlive.scheduleRevive(applicationContext, 30_000L)
         KeepAlive.scheduleWatchdog(applicationContext)
         StatePublisher.stop()
+        unregisterUsbDebugObserver()
         heartbeat?.cancel()
         handshakeWatchdog?.cancel()
         reconnect?.cancel()

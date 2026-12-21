@@ -530,15 +530,26 @@ object Adb {
 
     @Volatile private var lastAutoPortAttemptAt = 0L
     @Volatile private var autoUsbHandshakeAttempted = false
+    /** 上次自动 USB 握手发起时刻：无障碍开启 USB 的专属路径与开关
+     *  监听路径由同一次开启触发时，只握手一次，拒绝不紧接着再弹。 */
+    @Volatile private var lastAutoUsbHandshakeAt = 0L
     @Volatile private var autoWirelessHandshakeAttempted = false
+    /** 自动握手统一运行门：autoAuthorize 与 authorizeAfterUsbEnabled
+     *  共用，先到者握手，后到者等待/跳过，不双握手双弹窗。 */
     private val autoAuthorizeRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** root 补 ADB 授权进行中计数：它写 adb_enabled=1 会触发开关
+     *  监听，但 root 路径自己写公钥重启 adbd 后直握复核，监听
+     *  路径此时抢先握手会打中未加载公钥的旧 adbd 弹框，须让路。 */
+    private val rootAdbProvisioning = java.util.concurrent.atomic.AtomicInteger(0)
 
     /**
      * 自动授权：USB 调试开启、或无线调试开启且已配对，任一通道
      * 端口可连就发起 ADB 握手。已信任（密钥被 adbd 接受）无弹窗
      * 静默授权；未信任时 USB 通道弹系统“允许 USB 调试吗”授权框，
      * 无线通道认证失败则需重新配对（无系统允许框）。
-     * 触发点：任意普通页 onResume、连接后自动 ADB 动作重试链。
+     * 触发点：任意普通页 onResume、连接后自动 ADB 动作重试链、
+     * USB 调试开关由关变开（Agent 监听 ADB_ENABLED，手动开启
+     * 不必等回客户端页面才发起）。
      *
      * 实际握手按通道每进程只发起一次：某通道拒绝/忽略超时后不
      * 反复弹框，但不挡另一通道后来开启时自动握手。手动点 ADB
@@ -549,7 +560,9 @@ object Adb {
      * 本函数不持 Adb 锁：probe 工作线程要拿同一把锁，持锁 join
      * 会自堵到看门狗超时。
      */
-    fun autoAuthorize(ctx: Context) {
+    fun autoAuthorize(ctx: Context) = autoAuthorize(ctx, logPortClosed = true)
+
+    private fun autoAuthorize(ctx: Context, logPortClosed: Boolean) {
         // USB 调试看门狗关=不自动尝试 ADB 授权（前台 onResume 也不弹
         // 授权框）；手动点「授权 ADB」走 authorize()，不受此门控。
         if (!Watchdogs.enabled(ctx, Watchdogs.USB_DEBUG)) return
@@ -595,11 +608,18 @@ object Adb {
                 }
                 if (!channelOpen) {
                     lastAutoPortAttemptAt = System.currentTimeMillis()
-                    Diag.log("[ADB] 自动授权：$name 通道端口未监听，跳过握手（5 秒后可重试）")
+                    // 开关开启后的等待重试只记首轮，末轮由调用方汇总，
+                    // 不每 6 秒刷一条端口未监听
+                    if (logPortClosed) {
+                        Diag.log("[ADB] 自动授权：$name 通道端口未监听，跳过握手（5 秒后可重试）")
+                    }
                     continue
                 }
                 when (channel) {
-                    Channel.USB -> autoUsbHandshakeAttempted = true
+                    Channel.USB -> {
+                        autoUsbHandshakeAttempted = true
+                        lastAutoUsbHandshakeAt = System.currentTimeMillis()
+                    }
                     Channel.WIRELESS -> autoWirelessHandshakeAttempted = true
                 }
                 Diag.log("[ADB] 自动授权握手发起（$name 通道，已信任静默，未信任弹系统授权框）")
@@ -619,7 +639,67 @@ object Adb {
         }
     }
 
-    private val usbEnabledAuthorizeRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val usbTurnedOnWatchRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * USB 调试开关由关变开（Agent 监听 ADB_ENABLED）：手动在系统
+     * 设置里打开也立即自动发起 ADB 授权握手，不等回客户端页面
+     * onResume/下次连接。此前手动开启只在状态轮询里记一条
+     * adb_unauthorized，无人发起握手（安卓 9 实测）。
+     * 走 autoAuthorize 既有门控：USB 调试看门狗关不自动尝试、
+     * 实际握手每进程每通道一次、拒绝/超时不反复弹框（手动点
+     * ADB 权限项不受限）。开关刚开 adbd/5555 可能还没就绪，
+     * 端口未监听不消耗握手机会，30 秒内每 6 秒重试等端口起来；
+     * 仍未监听只汇总记一条（安卓 9 打开 USB 调试不等于 adbd
+     * 监听 TCP 5555）。root 补授权写开关时让路 root 自身握手；
+     * 无障碍自动开启与本路径同次触发靠统一运行门只握手一次。
+     */
+    fun onUsbDebuggingTurnedOn(ctx: Context) {
+        if (!usbTurnedOnWatchRunning.compareAndSet(false, true)) return
+        val appCtx = ctx.applicationContext
+        Thread {
+            try {
+                if (rootAdbProvisioning.get() > 0) {
+                    Diag.log("[ADB] USB 调试开启（root 补授权写入），由 root 路径握手复核，监听路径不抢先发起")
+                    return@Thread
+                }
+                if (!Watchdogs.enabled(appCtx, Watchdogs.USB_DEBUG)) {
+                    Diag.log("[ADB] 检测到 USB 调试开启，但 USB 调试看门狗关闭，不自动发起 ADB 授权（可手动点 ADB 权限项）")
+                    return@Thread
+                }
+                if (isAuthorized(appCtx)) return@Thread
+                if (autoUsbHandshakeAttempted) {
+                    Diag.log("[ADB] 检测到 USB 调试开启，本进程已自动发起过 USB 授权握手且未成功，拒绝不反复弹框（可手动点 ADB 权限项）")
+                    return@Thread
+                }
+                Diag.log("[ADB] 检测到 USB 调试开启，自动发起 ADB 授权握手")
+                val deadline = System.currentTimeMillis() + 30_000L
+                var first = true
+                while (true) {
+                    if (!debugEnabled(appCtx)) {
+                        Diag.log("[ADB] USB 调试已关闭，停止等待 ADB 授权握手")
+                        return@Thread
+                    }
+                    autoAuthorize(appCtx, logPortClosed = first)
+                    first = false
+                    if (isAuthorized(appCtx) || autoUsbHandshakeAttempted) return@Thread
+                    val remain = deadline - System.currentTimeMillis()
+                    if (remain <= 0) break
+                    try {
+                        Thread.sleep(minOf(6_000L, remain))
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return@Thread
+                    }
+                }
+                if (debugEnabled(appCtx) && !isAuthorized(appCtx)) {
+                    Diag.log("[ADB] USB 调试已开启但 ADB 端口 30 秒内未监听，未发起握手，保持未授权（安卓 9 需电脑执行 adb tcpip 5555 或 ROM 开启 TCP 监听，可手动点 ADB 权限项）")
+                }
+            } finally {
+                usbTurnedOnWatchRunning.set(false)
+            }
+        }.start()
+    }
 
     /**
      * USB 调试开关刚打开（无障碍自动开启完成）后自动发起 ADB 授权
@@ -627,22 +707,40 @@ object Adb {
      * 发现 + probe 握手，系统决定静默或弹授权框），不受 autoAuthorize
      * 的看门狗/每进程一次/冷却门控静默跳过——真机实测开关已开却
      * adb_unauthorized 等待超时、无握手日志，手动网页点击却直接成功。
-     * 后台线程执行不堵无障碍主线程；并发去重，已授权直接返回。
+     * 后台线程执行不堵无障碍主线程；与开关监听路径共用统一运行门，
+     * 同一次开启只握手一次：监听路径刚握手被拒时这里不紧接着再弹，
+     * 明确再次点击 ADB 项（距上次自动握手已久）仍可重新发起。
+     * 端口未监听的失败不记已尝试，监听路径 30 秒重试仍可接手。
      */
     fun authorizeAfterUsbEnabled(ctx: Context) {
         if (isAuthorized(ctx)) return
-        if (!usbEnabledAuthorizeRunning.compareAndSet(false, true)) return
+        if (autoUsbHandshakeAttempted &&
+            System.currentTimeMillis() - lastAutoUsbHandshakeAt < 60_000L) {
+            Diag.log("[ADB] USB 调试开启后自动授权：本次开启已自动握手未成功，拒绝不反复弹框（可手动点 ADB 权限项）")
+            return
+        }
+        if (!autoAuthorizeRunning.compareAndSet(false, true)) {
+            Diag.log("[ADB] USB 调试开启后自动授权：已有自动握手进行中，不重复发起")
+            return
+        }
         val appCtx = ctx.applicationContext
         Thread {
             try {
                 Diag.log("[ADB] USB 调试已开启，自动发起 ADB 授权握手（同手动网页点击路径）")
                 authorize(appCtx)
                 autoUsbHandshakeAttempted = true
+                lastAutoUsbHandshakeAt = System.currentTimeMillis()
                 Diag.log("[ADB] USB 调试开启后自动授权握手成功")
             } catch (e: Exception) {
+                // 端口未监听（KeyFailed）不算握手尝试，不挡监听路径
+                // 等 adbd 就绪后重试；真握手拒绝/超时记已尝试不反复
+                if (e !is KeyFailed) {
+                    autoUsbHandshakeAttempted = true
+                    lastAutoUsbHandshakeAt = System.currentTimeMillis()
+                }
                 Diag.log("[ADB] USB 调试开启后自动授权握手未成功：${e.message ?: e.javaClass.simpleName}，保持未授权可手动点 ADB 权限项")
             } finally {
-                usbEnabledAuthorizeRunning.set(false)
+                autoAuthorizeRunning.set(false)
             }
         }.start()
     }
@@ -1009,6 +1107,17 @@ object Adb {
      * 成功后报 adb_unauthorized——公钥没进 adb_keys，adbd 不认。
      */
     fun ensureAuthorizedByRoot(ctx: Context, rootExec: (String) -> Boolean): Boolean {
+        // 进行中标记：脚本写 adb_enabled=1 触发开关监听时，监听
+        // 路径据此让路，不抢在公钥写入/adbd 重启前握手弹框
+        rootAdbProvisioning.incrementAndGet()
+        try {
+            return ensureAuthorizedByRootInternal(ctx, rootExec)
+        } finally {
+            rootAdbProvisioning.decrementAndGet()
+        }
+    }
+
+    private fun ensureAuthorizedByRootInternal(ctx: Context, rootExec: (String) -> Boolean): Boolean {
         if (isAuthorized(ctx)) {
             Diag.log("[ADB] root 补授权：ADB 已授权，跳过")
             return true
