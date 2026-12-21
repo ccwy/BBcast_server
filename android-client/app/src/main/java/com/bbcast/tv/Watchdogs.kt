@@ -15,7 +15,7 @@ object Watchdogs {
     const val AUDIO = "audio"               // 音频输出：2 秒无音频释放扬声器
     const val ACCESSIBILITY = "accessibility" // 无障碍自恢复：30 秒检查被关写回
     const val USB_DEBUG = "usbDebug"        // USB 调试自恢复：被关写回 ADB_ENABLED，未授权周期补授权
-    const val SCREEN_AUTO = "screenAuto"    // 屏幕采集自动化：开机/覆盖升级/服务端自动拉起授权，ADB/无障碍/root 自动确认并回桌面
+    const val SCREEN_AUTO = "screenAuto"    // 屏幕采集自动化：开机/覆盖升级/服务端拨开/ADB授权成功自动拉起授权，ADB/无障碍/root 自动确认并回桌面
     const val SILENT_INSTALL = "silentInstall" // ADB/无障碍静默安装：ADB 静默装包，无障碍自动点安装确认
     const val ADB_GRANT = "adbGrant"        // 自动一键授权：默认关；控制 root/ADB/无障碍/弹窗整条自动链，每次重新上线入网自动检查一遍、每连接一轮失败跳过；手动一键授权不受控制
 

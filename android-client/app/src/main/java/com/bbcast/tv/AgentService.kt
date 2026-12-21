@@ -1272,15 +1272,25 @@ class AgentService : Service() {
         scheduleScreenConsentAfterBoot("看门狗开启", "服务端拨开开关", explicit = true)
     }
 
+    /** ADB 授权握手刚成功：屏幕采集自动化看门狗开着就立即跑一次
+     *  自动授权，关着由 schedule 内直接跳过忽略。此前只有开机/覆盖
+     *  升级/拨开关三处排任务，进程非开机启动（手动打开/被杀拉回）
+     *  时 ADB 授权成功后无人排队，开关开着也不触发，须关再开才行
+     *  （安卓 14 实测）。一键授权链内握手成功也走这里，任务在下方
+     *  等整链结束再判，不与链内屏幕采集项叠弹窗。 */
+    internal fun onAdbAuthorized() {
+        scheduleScreenConsentAfterBoot("ADB授权", "ADB 授权成功后按看门狗开关跑一次", explicit = true)
+    }
+
     /**
      * 开机/覆盖升级后恢复屏幕采集授权：等任一自动确认通道就绪（ADB 已授权/
      * 无障碍已绑定/root 已授权）再拉起授权页，确认顺序 ADB>无障碍>root。
      * 旧实现开机瞬间查 accessibilityOn（未绑定超 5 秒即判
      * Crashed）静默跳过，且延时任务挂在 BroadcastReceiver 上可能随进程回收丢失，
      * 表现为进程在线但日志里没有采集任务。等待全程记日志，超时明说原因。
-     * [explicit]=服务端拨开看门狗开关的显式触发：不受开机窗口与
-     * 5 分钟去重限制（开机任务刚超时/刚排过，拨开仍须能立即恢复），
-     * 前台当前页授权成功留原页，后台拉起仍按落点通路退回桌面。
+     * [explicit]=服务端拨开看门狗开关/ADB 授权成功的显式触发：不受
+     * 开机窗口与 5 分钟去重限制（开机任务刚超时/刚排过，仍须能立即
+     * 恢复），前台当前页授权成功留原页，后台拉起仍按落点通路退回桌面。
      */
     private fun scheduleScreenConsentAfterBoot(source: String, reason: String, explicit: Boolean = false) {
         if (!Watchdogs.enabled(this, Watchdogs.SCREEN_AUTO)) {
@@ -1395,7 +1405,9 @@ class AgentService : Service() {
             // root 自升级助手路径广播可能被拦，只剩这里带覆盖升级标记：
             // 同样清无障碍手动关判定窗（与 BootReceiver 去重）
             if (source == "覆盖升级") notePackageReplaced(this)
-            scheduleScreenConsentAfterBoot(source, "广播触发")
+            // ADB 授权时 Agent 未运行、经 notifyAdbAuthorized 拉起投递：
+            // 与实例直调同口径显式触发，不受开机窗口限制
+            scheduleScreenConsentAfterBoot(source, "广播触发", explicit = source == "ADB授权")
         }
         if (intent?.action == ACTION_ADDR_CHANGED) {
             Diag.log("[地址] 服务器地址已变更，重新连接 ${ServerConfig.baseUrl(this)}")
@@ -1491,6 +1503,23 @@ class AgentService : Service() {
         }
 
         fun addrChanged(ctx:Context){try{ctx.startService(Intent(ctx,AgentService::class.java).setAction(ACTION_ADDR_CHANGED).putExtra(EXTRA_FGS_OBLIGATION,false))}catch(_:Exception){}}
+
+        /** ADB 授权握手成功通知：实例在运行直调排屏幕采集自动授权
+         *  任务（看门狗关时任务内跳过）；未运行则拉起 Agent 带标记
+         *  投递，拉起失败记日志不冒充已触发。 */
+        fun notifyAdbAuthorized(ctx: Context) {
+            val svc = instance
+            if (svc != null) {
+                svc.onAdbAuthorized()
+                return
+            }
+            try {
+                ensureStarted(ctx, Intent(ctx, AgentService::class.java)
+                    .putExtra(EXTRA_SCREEN_CONSENT_SOURCE, "ADB授权"))
+            } catch (e: Exception) {
+                Diag.log("[权限] ADB 已授权但拉起 Agent 排屏幕采集自动授权失败：${e.javaClass.simpleName}，未触发")
+            }
+        }
 
         /** 实际生效的 FGS 类型位掩码（降级后可能不含 camera），相机黑屏定层用。 */
         @Volatile var activeFgsType: Int = 0
