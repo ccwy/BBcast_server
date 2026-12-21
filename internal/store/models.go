@@ -168,16 +168,19 @@ type Artifact struct {
 }
 
 type PushRecord struct {
-	ID         string    `json:"id"`
-	TenantID   string    `json:"tenantId"`
-	DeviceID   string    `json:"deviceId"`
-	ArtifactID string    `json:"artifactId"`
-	Name       string    `json:"name"`
-	Size       int64     `json:"size"`
-	Status     string    `json:"status"`
-	Note       string    `json:"note"`
-	Silent     bool      `json:"silent"`
-	CreatedAt  time.Time `json:"createdAt"`
+	ID         string `json:"id"`
+	TenantID   string `json:"tenantId"`
+	DeviceID   string `json:"deviceId"`
+	ArtifactID string `json:"artifactId"`
+	Name       string `json:"name"`
+	Size       int64  `json:"size"`
+	Status     string `json:"status"`
+	Note       string `json:"note"`
+	// Method 实际安装通道（设备回报）：adb/root/accessibility/manual/
+	// self_no_action/system_silent/silent，空=尚未进入安装或旧记录未知。
+	Method    string    `json:"method,omitempty"`
+	Silent    bool      `json:"silent"`
+	CreatedAt time.Time `json:"createdAt"`
 	// UpdatedAt 最近一次状态变更时刻（落库）：取消重发窗口按取消时刻
 	// （即状态变 CANCELED 的 UpdatedAt）算，不按创建时间——创建超
 	// 24h 才取消的记录，取消帧丢失时上线仍须重发。老行无此列补 0，
@@ -215,6 +218,26 @@ const (
 	PushFailed      = "FAILED"
 	PushCanceled    = "CANCELED"
 )
+
+// 安装方式（实际通道）白名单：设备回报与状态帧补充共用，防任意字符串落库/下发。
+const (
+	PushMethodADB           = "adb"
+	PushMethodRoot          = "root"
+	PushMethodAccessibility = "accessibility"
+	PushMethodManual        = "manual"
+	PushMethodSelfNoAction  = "self_no_action"
+	PushMethodSystemSilent  = "system_silent"
+	PushMethodSilent        = "silent"
+)
+
+func ValidPushMethod(method string) bool {
+	switch method {
+	case PushMethodADB, PushMethodRoot, PushMethodAccessibility, PushMethodManual,
+		PushMethodSelfNoAction, PushMethodSystemSilent, PushMethodSilent:
+		return true
+	}
+	return false
+}
 
 // LocationTrack 服务端轨迹记录。轨迹在服务端持续采样/落库，浏览器关闭也不会中断。
 type LocationTrack struct {

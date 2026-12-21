@@ -131,6 +131,7 @@ func migrate(db *sql.DB) error {
 			size        INTEGER NOT NULL DEFAULT 0,
 			status      TEXT NOT NULL,
 			note        TEXT,
+			method      TEXT NOT NULL DEFAULT '',
 			silent      INTEGER NOT NULL DEFAULT 0,
 			created_at  INTEGER NOT NULL DEFAULT 0,
 			updated_at  INTEGER NOT NULL DEFAULT 0
@@ -274,6 +275,7 @@ func migrate(db *sql.DB) error {
 		{"media", "file_name", `ALTER TABLE media ADD COLUMN file_name TEXT`},
 		{"pushes", "size", `ALTER TABLE pushes ADD COLUMN size INTEGER NOT NULL DEFAULT 0`},
 		{"pushes", "updated_at", `ALTER TABLE pushes ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`},
+		{"pushes", "method", `ALTER TABLE pushes ADD COLUMN method TEXT NOT NULL DEFAULT ''`},
 	}
 	for _, a := range adds {
 		has, err := hasColumn(db, a.table, a.column)

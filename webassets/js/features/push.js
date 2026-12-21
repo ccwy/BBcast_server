@@ -58,6 +58,11 @@ const STATUS_KEY = {
   FAILED: 'st_failed', CANCELED: 'st_canceled',
 };
 const ACTIVE = new Set(['PENDING', 'CONFIRMING', 'QUEUED', 'UPLOADING', 'UPLOADED', 'DOWNLOADING', 'DOWNLOADED', 'WAITING', 'INSTALLING']);
+const METHOD_KEY = {
+  adb: 'method_adb', root: 'method_root', accessibility: 'method_accessibility',
+  manual: 'method_manual', self_no_action: 'method_self_no_action',
+  system_silent: 'method_system_silent', silent: 'method_silent',
+};
 
 // 无设备 / 设备离线：与通讯录页同款，操作行红色小字一条，上线自动清除。
 let deviceNoticeShown = '';
@@ -330,6 +335,7 @@ function renderPushes() {
         '<td class="cell-ellipsis" title="' + esc(st.name || id) + '">' + esc(st.name || id) + '</td>' +
         '<td class="small text-secondary text-nowrap">' + (st.size > 0 ? fmtSize(st.size) : '-') + '</td>' +
         '<td class="small text-secondary text-nowrap">-</td>' +
+        '<td class="small text-secondary text-nowrap">-</td>' +
         '<td><div class="d-flex align-items-center gap-2 push-progress">' +
           '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar"></div></div>' +
           '<span class="small text-secondary text-nowrap push-progress-text"></span>' +
@@ -374,7 +380,8 @@ function renderPushes() {
         '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar"></div></div>' +
         '<span class="small text-secondary text-nowrap push-progress-text"></span></div>';
     }
-    const sig = JSON.stringify([rowNo, p.name, p.size, p.time, p.status, statusTxt, badgeClass, actions.join(''), pushSelected.has(p.id)]);
+    const methodTxt = METHOD_KEY[p.method] ? t(METHOD_KEY[p.method]) : '-';
+    const sig = JSON.stringify([rowNo, p.name, p.size, p.time, p.method, methodTxt, p.status, statusTxt, badgeClass, actions.join(''), pushSelected.has(p.id)]);
     let el = pushRowEls.get(p.id);
     if (!el) {
       el = { tr: document.createElement('tr'), bar: null, text: null, sig: null };
@@ -387,6 +394,7 @@ function renderPushes() {
         '<td class="cell-ellipsis" title="' + esc(p.name || p.id) + '">' + esc(p.name || p.id) + '</td>' +
         '<td class="small text-secondary text-nowrap">' + (p.size > 0 ? fmtSize(p.size) : '-') + '</td>' +
         '<td class="small text-secondary text-nowrap">' + fmtDateTime(p.time) + '</td>' +
+        '<td class="small text-secondary text-nowrap">' + esc(methodTxt) + '</td>' +
         '<td class="text-nowrap">' + statusCell + '</td>' +
         '<td class="text-end text-nowrap"><span class="act-btns">' + actions.join('') + '</span></td>';
       el.tr.querySelector('[data-chk]').appendChild(makeCheck(pushSelected.has(p.id), on => { on ? pushSelected.add(p.id) : pushSelected.delete(p.id); syncPushBatch(); }));

@@ -24,11 +24,11 @@ func TestPushPersistsAcrossReload(t *testing.T) {
 	if err := st.CreateDevice(Device{ID: "dev-1", TenantID: "t1", Name: "客厅", PubKeyB64: "pk"}); err != nil {
 		t.Fatalf("建设备失败: %v", err)
 	}
-	rec := PushRecord{ID: "push-1", TenantID: "t1", DeviceID: "dev-1", Name: "a.apk", Size: 123456, Status: PushQueued, CreatedAt: time.Now()}
+	rec := PushRecord{ID: "push-1", TenantID: "t1", DeviceID: "dev-1", Name: "a.apk", Size: 123456, Status: PushQueued, Method: PushMethodADB, CreatedAt: time.Now()}
 	if err := st.CreatePush(rec); err != nil {
 		t.Fatalf("写安装记录失败: %v", err)
 	}
-	if err := st.UpdatePush("push-1", func(p *PushRecord) { p.Status = PushInstalled }); err != nil {
+	if err := st.UpdatePush("push-1", func(p *PushRecord) { p.Status = PushInstalled; p.Method = PushMethodRoot }); err != nil {
 		t.Fatalf("更新安装记录失败: %v", err)
 	}
 
@@ -41,7 +41,7 @@ func TestPushPersistsAcrossReload(t *testing.T) {
 	if len(list) != 1 {
 		t.Fatalf("重启后应还有 1 条安装记录，实际 %d 条", len(list))
 	}
-	if list[0].Status != PushInstalled || list[0].Name != "a.apk" || list[0].Size != 123456 {
+	if list[0].Status != PushInstalled || list[0].Name != "a.apk" || list[0].Size != 123456 || list[0].Method != PushMethodRoot {
 		t.Fatalf("安装记录内容不对: %+v", list[0])
 	}
 }

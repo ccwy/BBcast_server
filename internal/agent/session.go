@@ -946,6 +946,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				PushID string `json:"pushId"`
 				Status string `json:"status"`
 				Reason string `json:"reason"`
+				Method string `json:"method"` // 实际安装通道（白名单校验后落库）
 				Loaded int64  `json:"loaded"` // DOWNLOADING 进度：已下载字节
 				Speed  int64  `json:"speed"`  // DOWNLOADING 进度：实时速度 B/s
 			}
@@ -989,6 +990,9 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 					p.Status = ps.Status
+					if store.ValidPushMethod(ps.Method) {
+						p.Method = ps.Method
+					}
 					if ps.Reason != "" {
 						p.Note = ps.Reason
 					}
@@ -1249,6 +1253,7 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 			"artifactAvailable": sp.ArtifactID != "" && artifactAvailable != nil && artifactAvailable(sp.ArtifactID),
 			"loaded":            sp.Loaded,
 			"speed":             sp.Speed,
+			"method":            sp.Method,
 		}
 		// Device may have richer data (action, actual size)
 		if dp, ok := devicePushMap[sp.ID]; ok {
@@ -1257,6 +1262,12 @@ func BuildBrowserState(st *store.Store, tenantID, excludeDeviceID, caps, connect
 			}
 			if v, ok := dp["size"]; ok && positiveSize(v) {
 				entry["size"] = v
+			}
+			// push_status 漏达时设备状态帧补充实际通道；服务端已落库值优先。
+			if sp.Method == "" {
+				if v, ok := dp["method"].(string); ok && store.ValidPushMethod(v) {
+					entry["method"] = v
+				}
 			}
 		}
 		mergedPushes = append(mergedPushes, entry)

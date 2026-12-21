@@ -2085,6 +2085,7 @@ class BbAccessibilityService : AccessibilityService() {
                             // 到期计时按新武装窗重排（只本目标）
                             installExpiryRunnables.remove(gen)?.let { mainHandler.removeCallbacks(it) }
                             scheduleInstallAttempts()
+                            Pushes.onAccessibilityInstallConfirmed(targetPkg)
                             Diag.log("[推送] 无障碍自动确认安装：已点击确认 ${targetLabel.ifEmpty { targetPkg }}")
                         } else {
                             if (!t.failLogged) {

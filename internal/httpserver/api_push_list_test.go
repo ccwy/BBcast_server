@@ -31,7 +31,7 @@ func TestPushListAllDevices(t *testing.T) {
 		}
 	}
 	for _, p := range []store.PushRecord{
-		{ID: "p1", TenantID: "t1", DeviceID: "d1", Name: "a.apk", Status: store.PushInstalled, CreatedAt: time.Now()},
+		{ID: "p1", TenantID: "t1", DeviceID: "d1", Name: "a.apk", Status: store.PushInstalled, Method: store.PushMethodAccessibility, CreatedAt: time.Now()},
 		{ID: "p2", TenantID: "t1", DeviceID: "d2", Name: "a.apk", Status: store.PushInstalled, CreatedAt: time.Now()},
 		{ID: "p3", TenantID: "t2", DeviceID: "d3", Name: "a.apk", Status: store.PushInstalled, CreatedAt: time.Now()},
 	} {
@@ -52,6 +52,7 @@ func TestPushListAllDevices(t *testing.T) {
 				ID       string `json:"id"`
 				DeviceID string `json:"deviceId"`
 				Status   string `json:"status"`
+				Method   string `json:"method"`
 			} `json:"items"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
@@ -59,17 +60,17 @@ func TestPushListAllDevices(t *testing.T) {
 		}
 		out := map[string]string{}
 		for _, it := range body.Items {
-			out[it.ID] = it.DeviceID + ":" + it.Status
+			out[it.ID] = it.DeviceID + ":" + it.Status + ":" + it.Method
 		}
 		return out
 	}
 	// 默认：当前设备（租户首台 d1）一条
-	if got := get("https://example.com/api/pushes"); len(got) != 1 || got["p1"] != "d1:INSTALLED" {
+	if got := get("https://example.com/api/pushes"); len(got) != 1 || got["p1"] != "d1:INSTALLED:accessibility" {
 		t.Fatalf("默认应只带当前设备: %v", got)
 	}
 	// all=1：本租户两台都带、状态为已安装，不带跨租户 p3
 	got := get("https://example.com/api/pushes?all=1")
-	if len(got) != 2 || got["p1"] != "d1:INSTALLED" || got["p2"] != "d2:INSTALLED" {
+	if len(got) != 2 || got["p1"] != "d1:INSTALLED:accessibility" || got["p2"] != "d2:INSTALLED:" {
 		t.Fatalf("all=1 应带本租户全部设备: %v", got)
 	}
 }

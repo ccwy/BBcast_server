@@ -864,21 +864,22 @@ func (s *Store) PushesByArtifactSHA(sha string) []PushRecord {
 }
 
 // ================= Pushes（SQLite：安装记录按设备落库，删设备级联删除）=================
-const pushCols = `id,tenant_id,device_id,artifact_id,name,size,status,note,silent,created_at,updated_at`
+const pushCols = `id,tenant_id,device_id,artifact_id,name,size,status,note,method,silent,created_at,updated_at`
 
 // scanPush 把一行记录读成 PushRecord（artifact_id/name/note 允许为空）。
 func scanPush(sc interface{ Scan(...any) error }) (PushRecord, error) {
 	var p PushRecord
-	var artifact, name, status, note sql.NullString
+	var artifact, name, status, note, method sql.NullString
 	var silent int
 	var created, updated int64
-	if err := sc.Scan(&p.ID, &p.TenantID, &p.DeviceID, &artifact, &name, &p.Size, &status, &note, &silent, &created, &updated); err != nil {
+	if err := sc.Scan(&p.ID, &p.TenantID, &p.DeviceID, &artifact, &name, &p.Size, &status, &note, &method, &silent, &created, &updated); err != nil {
 		return PushRecord{}, err
 	}
 	p.ArtifactID = artifact.String
 	p.Name = name.String
 	p.Status = status.String
 	p.Note = note.String
+	p.Method = method.String
 	p.Silent = silent != 0
 	p.CreatedAt = msToTime(created)
 	p.UpdatedAt = msToTime(updated)
@@ -930,8 +931,8 @@ func (s *Store) CreatePush(p PushRecord) error {
 		p.UpdatedAt = p.CreatedAt
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO pushes(id,tenant_id,device_id,artifact_id,name,size,status,note,silent,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt), timeToMs(p.UpdatedAt))
+		`INSERT INTO pushes(id,tenant_id,device_id,artifact_id,name,size,status,note,method,silent,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, p.Method, b2i(p.Silent), timeToMs(p.CreatedAt), timeToMs(p.UpdatedAt))
 	if err == nil {
 		s.pushMu.Lock()
 		s.pushes[p.ID] = p
@@ -1130,8 +1131,8 @@ func (s *Store) UpdatePush(id string, fn func(*PushRecord)) error {
 		p.ProgressAt = time.Time{}
 	}
 	res, err := s.db.Exec(
-		`UPDATE pushes SET tenant_id=?,device_id=?,artifact_id=?,name=?,size=?,status=?,note=?,silent=?,created_at=?,updated_at=? WHERE id=?`,
-		p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, b2i(p.Silent), timeToMs(p.CreatedAt), timeToMs(p.UpdatedAt), id)
+		`UPDATE pushes SET tenant_id=?,device_id=?,artifact_id=?,name=?,size=?,status=?,note=?,method=?,silent=?,created_at=?,updated_at=? WHERE id=?`,
+		p.TenantID, p.DeviceID, p.ArtifactID, p.Name, p.Size, p.Status, p.Note, p.Method, b2i(p.Silent), timeToMs(p.CreatedAt), timeToMs(p.UpdatedAt), id)
 	if err != nil {
 		return err
 	}

@@ -352,10 +352,11 @@ class AgentClient(
     }
 
     /** 返回是否真正入队发送：离线/队列满时 false，调用方不得记为已上报。 */
-    fun sendPushStatus(pushId: String, status: String, reason: String? = null): Boolean {
+    fun sendPushStatus(pushId: String, status: String, reason: String? = null, method: String = ""): Boolean {
         if (!connected) return false
         val data = JSONObject().put("pushId", pushId).put("status", status)
         if (reason != null) data.put("reason", reason)
+        if (method.isNotEmpty()) data.put("method", method)
         return ws?.send(JSONObject().put("t", "push_status").put("data", data).toString()) ?: false
     }
 
