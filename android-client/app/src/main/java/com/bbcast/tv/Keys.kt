@@ -998,17 +998,32 @@ object Adb {
             Diag.log("[ADB] root 补授权失败：本机 adbkey.pub 公钥不可用")
             return false
         }
-        val script = "settings put global adb_enabled 1; " +
-            "mkdir -p /data/misc/adb; touch /data/misc/adb/adb_keys; " +
+        // 每步独立退出码、任一步失败整脚本非零：此前全程 `;` 串联
+        // 只认末条退出码，中间写失败也报已写入（安卓 9 实测仍弹窗，
+        // 无从判读哪步坏）。末尾复核公钥确在文件内、adb_enabled
+        // 确为 1，复核不过同样非零，不假报已写入。
+        // SELinux 类型必须是 adb_keys_file（file_contexts
+        // /data/misc/adb(/.*)? 即此型，adbd.te 只许 adbd 读此型）：
+        // 此前兜底 chcon 写 adb_data_file，那是 /data/adb 的类型，
+        // user 版 adbd 无权读，restorecon 一旦失败兜底反而把文件
+        // 改成 adbd 读不了的类型仍弹窗；安卓 14 restorecon 成功
+        // 没走兜底，所以 14 能成、9 不行。
+        val script = "settings put global adb_enabled 1 || exit 11; " +
+            "mkdir -p /data/misc/adb || exit 12; " +
+            "touch /data/misc/adb/adb_keys || exit 13; " +
             // 旧文件末行无换行时直接 append 会把公钥拼到上一行尾，
             // adbd 解析不到本机公钥仍弹授权框：先补换行再去重追加
-            "[ -s /data/misc/adb/adb_keys ] && [ -n \"\$(tail -c 1 /data/misc/adb/adb_keys)\" ] && echo >> /data/misc/adb/adb_keys; " +
-            "awk -v k='$key' '\$1==k{f=1} END{exit f?0:1}' /data/misc/adb/adb_keys || " +
-            "echo '$key bbcast@android' >> /data/misc/adb/adb_keys; " +
-            "chown system:shell /data/misc/adb /data/misc/adb/adb_keys; " +
-            "chmod 750 /data/misc/adb; chmod 640 /data/misc/adb/adb_keys; " +
+            "if [ -s /data/misc/adb/adb_keys ] && [ -n \"\$(tail -c 1 /data/misc/adb/adb_keys)\" ]; " +
+            "then echo >> /data/misc/adb/adb_keys || exit 14; fi; " +
+            "grep -Fq '$key' /data/misc/adb/adb_keys || " +
+            "echo '$key bbcast@android' >> /data/misc/adb/adb_keys || exit 15; " +
+            "chown system:shell /data/misc/adb /data/misc/adb/adb_keys || exit 16; " +
+            "chmod 750 /data/misc/adb || exit 17; " +
+            "chmod 640 /data/misc/adb/adb_keys || exit 18; " +
             "restorecon /data/misc/adb /data/misc/adb/adb_keys 2>/dev/null || " +
-            "chcon u:object_r:adb_data_file:s0 /data/misc/adb /data/misc/adb/adb_keys"
+            "chcon u:object_r:adb_keys_file:s0 /data/misc/adb /data/misc/adb/adb_keys || exit 19; " +
+            "grep -Fq '$key' /data/misc/adb/adb_keys || exit 20; " +
+            "[ \"\$(settings get global adb_enabled)\" = \"1\" ] || exit 21"
         if (!rootExec(script)) {
             Diag.log("[ADB] root 补授权失败：写 adb_enabled/adb_keys 未成功")
             return false
@@ -1019,23 +1034,47 @@ object Adb {
         autoWirelessHandshakeAttempted = false
         lastAutoPortAttemptAt = 0L
         Diag.log("[ADB] root 已写 adb_enabled 与 adb_keys 公钥（去重），重启 adbd 加载")
-        if (!rootExec("setprop service.adb.tcp.port 5555; setprop ctl.restart adbd")) {
+        fun tcpUp(): Boolean = try {
+            Socket().use { it.connect(InetSocketAddress("127.0.0.1", 5555), 800) }
+            true
+        } catch (_: Exception) { false }
+        fun waitPort(wantUp: Boolean, timeoutMs: Long): Boolean {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                if (tcpUp() == wantUp) return true
+                Thread.sleep(300)
+            }
+            return tcpUp() == wantUp
+        }
+        // 重启前先记端口通否：重启后必须等旧 adbd 先断、再等新
+        // adbd 通。此前只等通，旧 adbd 还没停时端口本来就通，
+        // 第一握打中未加载新公钥的旧 adbd 弹授权框挂满超时，
+        // 弹窗点了允许也不能证明写公钥生效（安卓 9 重启慢更明显）。
+        val wasUp = tcpUp()
+        if (!rootExec("setprop service.adb.tcp.port 5555 || exit 22; " +
+                "setprop ctl.restart adbd || exit 23")) {
             Diag.log("[ADB] root 重启 adbd 命令未成功，公钥已写入，下次自动/手动 ADB 握手生效")
             return false
         }
-        val deadline = System.currentTimeMillis() + 10_000
-        var portUp = false
-        while (System.currentTimeMillis() < deadline) {
-            portUp = try {
-                Socket().use { it.connect(InetSocketAddress("127.0.0.1", 5555), 800) }
-                true
-            } catch (_: Exception) { false }
-            if (portUp) break
-            Thread.sleep(500)
+        if (wasUp && !waitPort(wantUp = false, timeoutMs = 5_000)) {
+            // 5 秒端口没断：ctl.restart 没真重启（旧 adbd 还在），
+            // 改 stop/start 再试一轮，仍不断也继续等通后握手，
+            // 握手结果说了算，不在这里假判失败。
+            Diag.log("[ADB] root 重启 adbd 后 5555 端口 5 秒未断，旧 adbd 可能未重启，改 stop/start 再试")
+            rootExec("setprop ctl.stop adbd")
+            if (waitPort(wantUp = false, timeoutMs = 5_000)) {
+                rootExec("setprop service.adb.tcp.port 5555; setprop ctl.start adbd")
+            } else {
+                Diag.log("[ADB] stop adbd 后端口仍未断，继续等监听后握手复核")
+            }
         }
+        val portUp = waitPort(wantUp = true, timeoutMs = 10_000)
         Diag.log("[ADB] root 补 ADB 授权公钥已写入，adbd 重启后 5555 端口" +
             (if (portUp) "已监听，直接握手复核" else "10 秒未监听"))
         if (!portUp) return false
+        // 新 adbd 刚监听时公钥表可能还没加载完，稍等再握，
+        // 免第一握又打中未就绪状态弹框。
+        Thread.sleep(500)
         // 不能走 autoAuthorize：它受 USB 调试看门狗/每进程一次/冷却
         // 门控，手动一键授权时看门狗关就静默跳过、根本没握手，随后
         // adb 项走无障碍触发系统授权弹窗等满超时（真机日志同秒返回
