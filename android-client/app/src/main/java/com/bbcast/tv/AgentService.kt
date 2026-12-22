@@ -107,19 +107,28 @@ class AgentService : Service() {
     private fun registerUsbDebugObserver() {
         if (usbDebugObserver != null) return
         lastUsbDebugOn = usbDebugOnNow()
+        // 基线同步：注册时开关关着则清除上次开启认领，下次关→开
+        // 重新认领重试；已开着不冒充本次开启，连接/onResume 补握手。
+        if (!lastUsbDebugOn) Adb.onUsbDebuggingTurnedOff()
         val observer = object : android.database.ContentObserver(usbRetryHandler) {
             override fun onChange(selfChange: Boolean) {
                 val on = usbDebugOnNow()
                 if (on == lastUsbDebugOn) return
                 lastUsbDebugOn = on
                 if (on) Adb.onUsbDebuggingTurnedOn(this@AgentService)
+                else Adb.onUsbDebuggingTurnedOff()
             }
         }
         try {
+            // 条目 URI 与父 URI 都注册：不同系统版本/ROM 对 Global
+            // 设置变更的通知粒度不同，有的只通知父 URI；重复回调由
+            // 上面的开关跃迁判定去重，不双触发。
             contentResolver.registerContentObserver(
                 android.provider.Settings.Global.getUriFor(
                     android.provider.Settings.Global.ADB_ENABLED),
                 false, observer)
+            contentResolver.registerContentObserver(
+                android.provider.Settings.Global.CONTENT_URI, true, observer)
             usbDebugObserver = observer
         } catch (e: Exception) {
             Diag.log("[ADB] 注册 USB 调试开关监听失败：${e.javaClass.simpleName}，手动开启后需回客户端页面触发授权")
