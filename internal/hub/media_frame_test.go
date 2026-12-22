@@ -58,6 +58,51 @@ func TestParseMediaFrameRejectsInvalid(t *testing.T) {
 	}
 }
 
+// 服务端录屏 kind=5 协议：24 字节头字段小端往返，非法帧拒绝，
+// 且不进浏览器媒体解析（ParseMediaFrame 拒绝）。
+func TestParseScreenRecordFrame(t *testing.T) {
+	raw := BuildScreenRecordFrame(ScreenRecordFrame{
+		Track: ScreenRecordTrackH264, Flags: ScreenRecordFlagKey,
+		Channels: 2, PtsUs: 1234567, Width: 1080, Height: 2400,
+		SampleRate: 44100, DurationUs: 33333, Payload: []byte{0, 0, 0, 1, 0x65},
+	})
+	if len(raw) != ScreenRecordHeaderBytes+5 || raw[0] != 5 || raw[1] != 1 ||
+		raw[2] != 1 || raw[3] != 2 {
+		t.Fatalf("header bytes wrong: %v", raw[:ScreenRecordHeaderBytes])
+	}
+	if binary.LittleEndian.Uint64(raw[4:12]) != 1234567 ||
+		binary.LittleEndian.Uint16(raw[12:14]) != 1080 ||
+		binary.LittleEndian.Uint16(raw[14:16]) != 2400 ||
+		binary.LittleEndian.Uint32(raw[16:20]) != 44100 ||
+		binary.LittleEndian.Uint32(raw[20:24]) != 33333 {
+		t.Fatalf("header fields not little endian: %v", raw[:ScreenRecordHeaderBytes])
+	}
+	f, ok := ParseScreenRecordFrame(raw)
+	if !ok || f.Track != ScreenRecordTrackH264 || !f.Key() || f.Config() ||
+		f.Channels != 2 || f.PtsUs != 1234567 || f.Width != 1080 || f.Height != 2400 ||
+		f.SampleRate != 44100 || f.DurationUs != 33333 || len(f.Payload) != 5 {
+		t.Fatalf("unexpected frame: %+v ok=%v", f, ok)
+	}
+	if _, ok := ParseMediaFrame(raw); ok {
+		t.Fatal("kind=5 不应进浏览器媒体分发解析")
+	}
+	bad := [][]byte{
+		raw[:ScreenRecordHeaderBytes], // 无 payload
+		BuildScreenRecordFrame(ScreenRecordFrame{Track: 9, Payload: []byte{1}}),
+		BuildScreenRecordFrame(ScreenRecordFrame{Track: ScreenRecordTrackAAC, Flags: 4, Payload: []byte{1}}),
+		BuildScreenRecordFrame(ScreenRecordFrame{Track: ScreenRecordTrackJPEG, Flags: ScreenRecordFlagConfig, Payload: []byte{1}}),
+		BuildScreenRecordFrame(ScreenRecordFrame{Track: ScreenRecordTrackH264, PtsUs: -1, Payload: []byte{1}}),
+	}
+	wrongKind := append([]byte(nil), raw...)
+	wrongKind[0] = MediaKindVideo
+	bad = append(bad, wrongKind)
+	for _, c := range bad {
+		if _, ok := ParseScreenRecordFrame(c); ok {
+			t.Fatalf("expected reject: %v", c)
+		}
+	}
+}
+
 func TestDeviceTrySendBinaryDoesNotBlock(t *testing.T) {
 	d := &DeviceConn{send: make(chan outMsg, 1), closed: make(chan struct{})}
 	if !d.TrySendBinary([]byte{1, 2}) {

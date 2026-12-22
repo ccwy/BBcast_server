@@ -488,6 +488,11 @@ func injectMediaLease(deviceID, op string, args any) any {
 			_ = json.Unmarshal(b, &base)
 		}
 	}
+	// 服务端录制停止不上传成品（样本已实时上报、服务端封装落盘），不发租约；
+	// client 模式与模式未知的无状态停止仍发租约供上传。
+	if op == "screen_record_stop" && base["mode"] == "server" {
+		return args
+	}
 	taskID, token, expires := mediaLeases.CreateTask(deviceID, op)
 	mediaLeases.RefineExpectation(taskID, op, base)
 	base["_taskId"] = taskID

@@ -30,6 +30,13 @@ type AudioSink interface {
 	WriteAudio(deviceID, tenantID string, pcm []byte, sampleRate int)
 }
 
+// ScreenRecordSink 接收设备服务端录屏实时帧（kind=5，24 字节头，
+// 见 hub.ScreenRecordFrame）。帧只进服务端录制会话缓冲，不转发浏览器；
+// 实现方须快速返回且自行复制 payload（raw 缓冲可能复用）。
+type ScreenRecordSink interface {
+	WriteScreenRecordFrame(deviceID, tenantID string, raw []byte)
+}
+
 // CertStep 过渡链一环：CertPEM 由上一环证书私钥签名。
 type CertStep struct {
 	CertPEM string
@@ -43,6 +50,12 @@ type Server struct {
 	Sign func([]byte) ([]byte, error)
 	// AudioSink 可选：设备音频除转发给浏览器外，再交给服务端录音器落盘。
 	AudioSink AudioSink
+	// ScreenRecordSink 可选：服务端录屏 kind=5 帧交给录制会话缓冲。
+	ScreenRecordSink ScreenRecordSink
+	// OnDeviceOffline 设备连接真正断开（未被新连接替换）时回调
+	// （deviceID, tenantID），供清理服务端录屏会话等内存状态。
+	// 同步调用，回调须快、不得等设备响应。
+	OnDeviceOffline func(deviceID, tenantID string)
 	// DiagLogLines 诊断日志条数，随握手 cfg 下发给客户端（<=0 用默认 200）
 	DiagLogLines int
 	// OnNotifyClosed 客户端弹窗被用户关闭时回调（deviceID, 通知 id），供服务端标记已发送记录。
@@ -749,6 +762,9 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 				log.Printf("[设备] deviceId=%s 离线状态落库失败: %v", dev.ID, err)
 			}
 			s.St.Audit("device.offline", map[string]any{"deviceId": dev.ID})
+			if s.OnDeviceOffline != nil {
+				s.OnDeviceOffline(dev.ID, d.TenantID)
+			}
 		}
 	}()
 
@@ -767,6 +783,14 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request) {
 		}
 		// 设备实时媒体帧：二进制直接分发，不再走 base64 + JSON。
 		if mt == websocket.BinaryMessage {
+			// 服务端录屏帧 kind=5 只进录制会话缓冲，不转发浏览器；
+			// 与 stop 响应同连接有序，stop 返回时样本已全部到达。
+			if len(raw) > 0 && raw[0] == hub.MediaKindScreenRecord {
+				if s.ScreenRecordSink != nil {
+					s.ScreenRecordSink.WriteScreenRecordFrame(d.ID, d.TenantID, raw)
+				}
+				continue
+			}
 			f, ok := hub.ParseMediaFrame(raw)
 			if !ok {
 				continue

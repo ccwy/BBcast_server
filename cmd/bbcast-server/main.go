@@ -225,6 +225,9 @@ func main() {
 	agentSrv.OnNotifyClosed = srv.MarkNotifyClosed
 	rec.OnAutoStop = srv.OnServerRecordingAutoStop
 	agentSrv.OnDeviceOnline = srv.DeliverPendingNotify
+	// 服务端录屏 kind=5 帧进录制会话缓冲；断线清 server 会话。
+	agentSrv.ScreenRecordSink = srv
+	agentSrv.OnDeviceOffline = srv.OnScreenRecordDeviceOffline
 	// 握手同步序列内重发推送删除墓碑（push_cancel 之后、push_sync_done
 	// 标记帧之前同步入队，见 agent.Server.OnReplayPushes）。
 	agentSrv.OnReplayPushes = srv.ReplayDeletedPushes

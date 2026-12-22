@@ -21,6 +21,20 @@ const (
 	MediaKindScreenJPEG byte = 2 // 看屏模式 JPEG
 	MediaKindAudio      byte = 3 // 音频，带采样率；flags 区分 PCM/AAC
 	MediaKindCamera     byte = 4 // 相机预览 JPEG
+	// MediaKindScreenRecord 服务端录屏实时帧（设备→服务端，不转发浏览器），
+	// 24 字节头见 ScreenRecordFrame；解析走 ParseScreenRecordFrame，
+	// ParseMediaFrame 明确拒绝，避免误入浏览器媒体分发。
+	MediaKindScreenRecord byte = 5
+)
+
+// 服务端录屏帧 track 与 flags。
+const (
+	ScreenRecordTrackH264 byte = 1 // 视频 config AnnexB SPS/PPS、样本 AnnexB
+	ScreenRecordTrackAAC  byte = 2 // 音频 config AudioSpecificConfig、样本 raw AAC
+	ScreenRecordTrackJPEG byte = 3 // GIF 帧 JPEG（durationUs 为帧时长）
+
+	ScreenRecordFlagKey    byte = 1 << 0 // 关键帧
+	ScreenRecordFlagConfig byte = 1 << 1 // 编码配置（非样本）
 )
 
 // AudioFlagAAC 是音频帧 flags bit0：载荷为 AAC-LC 裸帧（单声道）。
@@ -84,6 +98,84 @@ func ParseMediaFrame(raw []byte) (MediaFrame, bool) {
 		return MediaFrame{}, false
 	}
 	return f, true
+}
+
+// ScreenRecordHeaderBytes 服务端录屏帧头长度（固定 24 字节）。
+const ScreenRecordHeaderBytes = 24
+
+// ScreenRecordFrame 服务端录屏实时帧（kind=5，24 字节头 + payload）：
+//
+//	[0]=5 [1]=track(1 H264,2 AAC,3 JPEG) [2]=flags(bit0 key,bit1 config)
+//	[3]=channels [4:12]=ptsUs int64 LE [12:14]=width u16 LE [14:16]=height u16 LE
+//	[16:20]=sampleRate u32 LE [20:24]=durationUs u32 LE [24:]=payload
+//
+// 视频 config 为 AnnexB SPS/PPS、样本 AnnexB；音频 config 为
+// AudioSpecificConfig、样本 raw AAC；GIF 为 JPEG + durationUs。
+// Payload 直接指向原始缓冲区，不做拷贝（缓冲方须自行复制）。
+type ScreenRecordFrame struct {
+	Track      byte
+	Flags      byte
+	Channels   byte
+	PtsUs      int64
+	Width      uint16
+	Height     uint16
+	SampleRate uint32
+	DurationUs uint32
+	Payload    []byte
+}
+
+func (f ScreenRecordFrame) Key() bool    { return f.Flags&ScreenRecordFlagKey != 0 }
+func (f ScreenRecordFrame) Config() bool { return f.Flags&ScreenRecordFlagConfig != 0 }
+
+// ParseScreenRecordFrame 解析并校验服务端录屏帧。只做协议层校验
+// （头长/track/flags/非空 payload/pts 非负）；格式与会话的匹配
+// （mp4 只收 H264/AAC、gif 只收 JPEG 等）由接收会话判定。
+func ParseScreenRecordFrame(raw []byte) (ScreenRecordFrame, bool) {
+	if len(raw) <= ScreenRecordHeaderBytes || raw[0] != MediaKindScreenRecord {
+		return ScreenRecordFrame{}, false
+	}
+	f := ScreenRecordFrame{
+		Track:      raw[1],
+		Flags:      raw[2],
+		Channels:   raw[3],
+		PtsUs:      int64(binary.LittleEndian.Uint64(raw[4:12])),
+		Width:      binary.LittleEndian.Uint16(raw[12:14]),
+		Height:     binary.LittleEndian.Uint16(raw[14:16]),
+		SampleRate: binary.LittleEndian.Uint32(raw[16:20]),
+		DurationUs: binary.LittleEndian.Uint32(raw[20:24]),
+		Payload:    raw[ScreenRecordHeaderBytes:],
+	}
+	if f.Track != ScreenRecordTrackH264 && f.Track != ScreenRecordTrackAAC &&
+		f.Track != ScreenRecordTrackJPEG {
+		return ScreenRecordFrame{}, false
+	}
+	if f.Flags&^(ScreenRecordFlagKey|ScreenRecordFlagConfig) != 0 {
+		return ScreenRecordFrame{}, false
+	}
+	// JPEG 无编码配置概念；config 只属于 H264/AAC。
+	if f.Config() && f.Track == ScreenRecordTrackJPEG {
+		return ScreenRecordFrame{}, false
+	}
+	if f.PtsUs < 0 {
+		return ScreenRecordFrame{}, false
+	}
+	return f, true
+}
+
+// BuildScreenRecordFrame 按 24 字节头构造服务端录屏帧（测试与工具用）。
+func BuildScreenRecordFrame(f ScreenRecordFrame) []byte {
+	out := make([]byte, ScreenRecordHeaderBytes+len(f.Payload))
+	out[0] = MediaKindScreenRecord
+	out[1] = f.Track
+	out[2] = f.Flags
+	out[3] = f.Channels
+	binary.LittleEndian.PutUint64(out[4:12], uint64(f.PtsUs))
+	binary.LittleEndian.PutUint16(out[12:14], f.Width)
+	binary.LittleEndian.PutUint16(out[14:16], f.Height)
+	binary.LittleEndian.PutUint32(out[16:20], f.SampleRate)
+	binary.LittleEndian.PutUint32(out[20:24], f.DurationUs)
+	copy(out[ScreenRecordHeaderBytes:], f.Payload)
+	return out
 }
 
 // BuildAudioFrame 构造设备→浏览器或浏览器→设备的 PCM16 音频帧。

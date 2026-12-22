@@ -15,14 +15,6 @@ import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
 import com.bbcast.tv.rtc.RtcSession
-import org.json.JSONObject
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.ServerSocket
-import java.net.Socket
-import java.security.SecureRandom
 import kotlin.concurrent.thread
 
 /**
@@ -55,11 +47,10 @@ object AudioCapture {
     @Volatile private var forceWs: Boolean = false
     @Volatile private var encodeAac: Boolean = false
 
-    // shell 引擎连接
-    private var shellSocket: Socket? = null
+    // shell 引擎连接（机制见 ShellAudioEngine，录屏 shell 声音档共用）
+    private var shellEngine: ShellAudioEngine? = null
     private var appCtx: Context? = null
     private var logPath: String = ""
-    private var shellOut: DataOutputStream? = null
     @Volatile private var shellGen = 0
 
     /**
@@ -349,112 +340,25 @@ object AudioCapture {
         }
     }
 
-    // ---------------- shell 身份整机输出内录（AudioEngine: output-speaker / output-mute） ----------------
+    // ---------------- shell 身份整机输出内录（ShellAudioEngine: output-speaker / output-mute） ----------------
     private fun startShell(ctx: Context, client: AgentClient, mode: String): String {
         appCtx = ctx.applicationContext
         logPath = EngineLog.path(ctx, "bbcast_audio.log")
-        EngineLog.cleanupLegacy(ctx, "bbcast_audio.log")
-        val port = freePort()
-        val token = randomToken()
-        val apk = ctx.applicationInfo.sourceDir.replace("'", "'\\''")
-        val uid = ctx.applicationInfo.uid
-        val inner = "CLASSPATH='$apk' app_process /system/bin --nice-name=bbcast_audio com.bbcast.tv.virtual.AudioEngine $port '$token' $uid $mode"
-        Diag.log("[音频采集][shell/$mode] 启动音频引擎 port=$port")
-        try {
-            // 先清理旧引擎，再后台拉起（与虚拟屏引擎同套路）
-            Adb.exec(ctx, "for p in \$(pidof bbcast_audio 2>/dev/null); do kill \$p 2>/dev/null; done; " +
-                "(setsid sh -c \"$inner\" </dev/null >'$logPath' 2>&1 &); sleep 0.4")
-        } catch (e: Exception) {
-            Diag.log("[音频采集][shell/$mode] 引擎启动命令失败：${e.message}")
-            return "shell_exec_failed"
+        val engine = try {
+            ShellAudioEngine.open(ctx, mode, "bbcast_audio.log", "[音频采集][shell/$mode]")
+        } catch (e: ShellAudioEngine.OpenException) {
+            return e.reason
         }
-
-        var lastConnectError: Exception? = null
-        for (attempt in 0 until 20) {
-            val s = Socket()
-            try {
-                s.connect(InetSocketAddress("127.0.0.1", port), 700)
-            } catch (e: Exception) {
-                // 引擎还没 bind 时连接被拒属正常，继续等；这不是最终失败原因。
-                lastConnectError = e
-                try { s.close() } catch (_: Exception) {}
-                try { Thread.sleep(250) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
-                continue
-            }
-            // 已连上：引擎是单客户端，这次连接即被消费。握手成败都是最终结果，
-            // 不能再重试——重试只会得到 ECONNREFUSED 并掩盖真正的握手错误。
-            try {
-                s.tcpNoDelay = true
-                s.soTimeout = 6000
-                val o = DataOutputStream(s.getOutputStream())
-                o.writeByte(0); o.writeUTF(token); o.flush()
-                val input = DataInputStream(s.getInputStream())
-                while (true) {
-                    val p = readPacket(input)
-                        ?: throw IllegalStateException("音频引擎握手中断（EOF）")
-                    when (p.type) {
-                        8 -> Diag.log("[音频引擎] " + String(p.data, Charsets.UTF_8))
-                        9 -> {
-                            val hello = JSONObject(String(p.data, Charsets.UTF_8))
-                            if (!hello.optBoolean("ok", false)) {
-                                val reason = hello.optString("reason", "unknown")
-                                val detail = hello.optString("detail", "")
-                                Diag.log("[音频采集][shell/$mode] 引擎采集失败 reason=$reason detail=$detail")
-                                try { s.close() } catch (_: Exception) {}
-                                fetchEngineLog(ctx)
-                                return shellReason(mode, reason)
-                            }
-                            val sr = hello.optInt("sampleRate", 48000)
-                                .let { if (it in 8000..48000) it else 48000 }
-                            val channels = hello.optInt("channels", 1)
-                            if (channels != 1) {
-                                Diag.log("[音频采集][shell/$mode] 引擎声道数异常 channels=$channels，按单声道处理")
-                            }
-                            s.soTimeout = 0
-                            shellSocket = s; shellOut = o
-                            running = true; isRunning = true; frames = 0; shellGen++
-                            source = "shell-$mode"
-                            worker = thread(name = "bbcast-audio-shell") { shellReadLoop(input, client, sr, mode) }
-                            Diag.log("[音频采集][shell/$mode] 引擎就绪 sr=$sr port=$port" +
-                                if (mode == "output-mute") "（已屏蔽物理外放）" else "（回放扬声器，不屏蔽外放）")
-                            return "ok"
-                        }
-                        else -> throw IllegalStateException("音频握手类型错误 type=${p.type}")
-                    }
-                }
-            } catch (e: Exception) {
-                Diag.log("[音频采集][shell/$mode] 握手失败：${e.javaClass.simpleName}: ${e.message}")
-                try { s.close() } catch (_: Exception) {}
-                shellSocket = null; shellOut = null
-                fetchEngineLog(ctx)
-                return "shell_handshake_failed"
-            }
+        shellEngine = engine
+        running = true; isRunning = true; frames = 0; shellGen++
+        source = "shell-$mode"
+        worker = thread(name = "bbcast-audio-shell") {
+            shellReadLoop(engine, client, engine.sampleRate, mode)
         }
-        Diag.log("[音频采集][shell/$mode] 引擎未监听端口：${lastConnectError?.message}")
-        fetchEngineLog(ctx)
-        return "shell_engine_not_started"
+        return "ok"
     }
 
-    /** 引擎 hello 的失败码映射为对外稳定的 reason。 */
-    private fun shellReason(mode: String, reason: String): String = when (reason) {
-        "no_permission" -> "shell_no_permission"
-        "record_not_initialized" -> "shell_record_not_initialized"
-        "record_start_failed" -> "shell_record_start_failed"
-        else -> "shell_${mode}_failed"
-    }
-
-    /** 失败时把引擎日志尾部读回来，否则引擎日志写了也没人看。 */
-    private fun fetchEngineLog(ctx: Context) {
-        try {
-            val tail = Adb.exec(ctx, "tail -n 40 '$logPath' 2>/dev/null || true").trim()
-            if (tail.isNotEmpty()) {
-                Diag.log("[音频引擎日志] " + tail.takeLast(4000).replace("\n", "\n[音频引擎日志] "))
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun shellReadLoop(input: DataInputStream, client: AgentClient, sr: Int, mode: String) {
+    private fun shellReadLoop(engine: ShellAudioEngine, client: AgentClient, sr: Int, mode: String) {
         var lastLog = System.currentTimeMillis()
         var accSq = 0L; var accN = 0L; var accFrames = 0L
         var silentSecs = 0; var silenceLogged = false
@@ -462,39 +366,33 @@ object AudioCapture {
         val myGen = shellGen
         try {
             while (running) {
-                val p = readPacket(input) ?: break
-                when (p.type) {
-                    1 -> {
-                        safePcm(client, p.data, p.data.size, sr)
-                        accFrames++
-                        var i = 0
-                        while (i + 1 < p.data.size) {
-                            val v = (p.data[i].toInt() and 0xFF) or ((p.data[i + 1].toInt() and 0xFF) shl 8)
-                            val s = v.toShort().toLong(); accSq += s * s; accN++
-                            val a = kotlin.math.abs(s.toInt()); if (a > peak) peak = a
-                            i += 8
-                        }
-                        val now = System.currentTimeMillis()
-                        if (now - lastLog >= 1000) {
-                            lastRms = if (accN > 0) Math.sqrt(accSq.toDouble() / accN) / 32768.0 else 0.0
-                            // 整机输出连续全零 5 秒记一次：源应用无声/
-                            // 无媒体声时不再无声无息（不自动切会静音设备的模式）
-                            if (peak > 0 && !nonzeroLogged) {
-                                nonzeroLogged = true
-                                Diag.log("[音频采集][shell/$mode] 采集峰值 peak=$peak")
-                            }
-                            if (accSq == 0L) {
-                                silentSecs++
-                                if (silentSecs >= 5 && !silenceLogged) {
-                                    silenceLogged = true
-                                    Diag.log("[音频采集][shell/$mode] 连续静音 ${silentSecs} 秒 peak=0（源应用无媒体声或 opt-out 禁止捕获）")
-                                }
-                            } else { silentSecs = 0; silenceLogged = false }
-                            lastLog = now; accSq = 0L; accN = 0L; accFrames = 0; peak = 0
-                        }
+                val data = engine.readPcm() ?: break
+                safePcm(client, data, data.size, sr)
+                accFrames++
+                var i = 0
+                while (i + 1 < data.size) {
+                    val v = (data[i].toInt() and 0xFF) or ((data[i + 1].toInt() and 0xFF) shl 8)
+                    val s = v.toShort().toLong(); accSq += s * s; accN++
+                    val a = kotlin.math.abs(s.toInt()); if (a > peak) peak = a
+                    i += 8
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastLog >= 1000) {
+                    lastRms = if (accN > 0) Math.sqrt(accSq.toDouble() / accN) / 32768.0 else 0.0
+                    // 整机输出连续全零 5 秒记一次：源应用无声/
+                    // 无媒体声时不再无声无息（不自动切会静音设备的模式）
+                    if (peak > 0 && !nonzeroLogged) {
+                        nonzeroLogged = true
+                        Diag.log("[音频采集][shell/$mode] 采集峰值 peak=$peak")
                     }
-                    8 -> Diag.log("[音频引擎] " + String(p.data, Charsets.UTF_8))
-                    else -> {}
+                    if (accSq == 0L) {
+                        silentSecs++
+                        if (silentSecs >= 5 && !silenceLogged) {
+                            silenceLogged = true
+                            Diag.log("[音频采集][shell/$mode] 连续静音 ${silentSecs} 秒 peak=0（源应用无媒体声或 opt-out 禁止捕获）")
+                        }
+                    } else { silentSecs = 0; silenceLogged = false }
+                    lastLog = now; accSq = 0L; accN = 0L; accFrames = 0; peak = 0
                 }
             }
         } catch (e: Exception) {
@@ -504,28 +402,8 @@ object AudioCapture {
         }
     }
 
-    private data class Packet(val type: Int, val flags: Int, val data: ByteArray)
-
-    private fun readPacket(input: DataInputStream): Packet? {
-        val type = try { input.readUnsignedByte() } catch (_: Exception) { return null }
-        val flags = input.readUnsignedByte()
-        val len = input.readInt()
-        if (len < 0 || len > 4 * 1024 * 1024) throw IllegalStateException("音频帧长度异常：$len")
-        val data = ByteArray(len)
-        input.readFully(data)
-        return Packet(type, flags, data)
-    }
-
     private fun hasRecordPerm(ctx: Context): Boolean =
         ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-
-    private fun freePort(): Int =
-        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-
-    private fun randomToken(): String {
-        val b = ByteArray(16); SecureRandom().nextBytes(b)
-        return b.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    }
 
     @Synchronized
     fun stop() {
@@ -537,9 +415,8 @@ object AudioCapture {
         try { if (r != null && r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop() } catch (_: Exception) {}
         try { r?.release() } catch (_: Exception) {}
         // 停 shell 引擎：发 QUIT + 关 socket
-        try { shellOut?.write('Q'.code); shellOut?.flush() } catch (_: Exception) {}
-        try { shellSocket?.close() } catch (_: Exception) {}
-        shellSocket = null; shellOut = null
+        try { shellEngine?.close() } catch (_: Exception) {}
+        shellEngine = null
         val w = worker
         worker = null
         if (w != null && Thread.currentThread() != w) { try { w.join(300) } catch (_: Exception) {} }

@@ -1,14 +1,10 @@
 package com.bbcast.tv.screenrecord
 
-import android.content.ContentValues
 import android.content.Context
-import android.content.pm.PackageManager
-import android.media.MediaScannerConnection
-import android.net.Uri
 import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
+import com.bbcast.tv.Adb
 import com.bbcast.tv.AgentClient
+import com.bbcast.tv.AudioCapture
 import com.bbcast.tv.Diag
 import com.bbcast.tv.MediaUploader
 import kotlinx.coroutines.Dispatchers
@@ -23,11 +19,14 @@ import java.io.File
  * CommandRouter 只做薄路由调用。按系统版本/通道/格式分类见
  * [ScreenRecordPolicy]；三通道实现分文件，互不混写。
  *
- * 成品去向：
- * - 设备端录屏：保存到设备相册（Movies/BBCast 或 Pictures/BBCast）。
- * - 客户端录屏：进行中只在设备本地，停止后凭租约分片上传服务端，
- *   服务端内存中转、完成后落媒体库 screen-recordings 目录持久化；
+ * 模式只有两种：
+ * - 客户端录屏（client）：进行中只在设备本地，停止后凭租约分片
+ *   上传服务端，服务端内存中转、完成后落媒体库持久化；
  *   上传成功才删本地文件，失败保留、再次停止重试上传。
+ * - 服务端录屏（server）：设备实时采集编码逐帧上传
+ *   （kind=5，见 [ScreenRecordFrame]），服务端内存封装；
+ *   设备端不落文件、不存相册，停止时停采集并 flush 编码器后返回，
+ *   不上传成品文件。
  */
 object ScreenRecordModule {
 
@@ -36,10 +35,11 @@ object ScreenRecordModule {
     private var settings: ScreenRecordPolicy.Settings? = null
     private var plan: ScreenRecordPolicy.Plan? = null
     private var sidecar: AudioSidecar? = null
+    private var realtimeAudio: RealtimeAacEncoder? = null
+    private var streamSink: CountingSink? = null
     private var startedAtMs: Long = 0
-    /** 已停录但发布/上传失败的成品：再次 stop 重试，不重复停通道。 */
+    /** 客户端模式已停录但上传失败的成品：再次 stop 重试，不重复停通道。 */
     private var pendingFile: File? = null
-    private var pendingDirectPath: Boolean = false
 
     val isRecording: Boolean get() = channel != null || pendingFile != null
 
@@ -48,88 +48,219 @@ object ScreenRecordModule {
         .put("mode", settings?.mode?.name?.lowercase() ?: "")
         .put("format", settings?.format?.name?.lowercase() ?: "")
         .put("channel", settings?.channel?.name?.lowercase() ?: "")
+        .put("soundSource", settings?.soundSource?.name?.lowercase() ?: "")
         .put("startedAt", startedAtMs)
 
-    suspend fun start(ctx: Context, args: JSONObject): JSONObject = mutex.withLock {
-        if (isRecording) throw IllegalStateException("already_recording")
-        val parsed = ScreenRecordPolicy.parse(
-            args.optString("mode"), args.optString("format"),
-            args.optString("channel"), args.optBoolean("sound"),
-            sanitizeName(args.optString("name")),
-        ) ?: throw IllegalArgumentException("录屏参数无效")
-        val decision = ScreenRecordPolicy.decide(Build.VERSION.SDK_INT, parsed)
-        val p = when (decision) {
-            is ScreenRecordPolicy.Decision.Ok -> decision.plan
-            is ScreenRecordPolicy.Decision.Reject -> throw IllegalStateException(decision.reason)
-        }
-        val ext = if (parsed.format == ScreenRecordPolicy.Format.GIF) "gif" else "mp4"
-        val fileName = "${parsed.name}.$ext"
-        // ADB MP4 由 shell 直接写目标路径：设备端写相册目录，
-        // 客户端写应用外部目录（shell 可写、应用可读，停止后上传）。
-        val directAdb = parsed.channel == ScreenRecordPolicy.Channel.ADB &&
-            parsed.format == ScreenRecordPolicy.Format.MP4
-        val output = when {
-            directAdb && parsed.mode == ScreenRecordPolicy.Mode.DEVICE ->
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
-                    "BBCast/$fileName")
-            directAdb -> File(ctx.getExternalFilesDir(null), "screenrecord/$fileName")
-            else -> File(ctx.cacheDir, "screenrecord/$fileName")
-        }
-        output.parentFile?.mkdirs()
-        if (output.exists()) output.delete()
+    /** 服务端模式帧出口：经 AgentClient 通用二进制发送，统计字节与失败。 */
+    private class CountingSink(private val client: AgentClient) : ScreenRecordFrameSink {
+        @Volatile var bytesSent: Long = 0
+            private set
+        @Volatile var failed: Boolean = false
+            private set
 
-        val ch: ScreenRecordChannel = when (parsed.channel) {
-            ScreenRecordPolicy.Channel.PROJECTION -> ProjectionChannel()
-            ScreenRecordPolicy.Channel.ADB -> AdbChannel()
-            ScreenRecordPolicy.Channel.ACCESSIBILITY -> AccessibilityChannel()
+        override fun send(frame: ByteArray): Boolean {
+            val ok = client.sendBinary(frame)
+            if (ok) bytesSent += frame.size else failed = true
+            return ok
         }
-        // 声音侧车：投影/ADB 的 MP4 含声音时录 PCM 停后混音；
-        // 无障碍 MP4 麦克风在 MediaRecorder 内直录，不用侧车。
-        val needSidecar = p.audioSource != ScreenRecordPolicy.AudioSource.NONE &&
-            parsed.channel != ScreenRecordPolicy.Channel.ACCESSIBILITY
-        var sc: AudioSidecar? = null
-        try {
-            ch.start(ctx, parsed, p, output)
-            if (needSidecar) {
-                val pcm = File(ctx.cacheDir, "screenrecord/${parsed.name}.pcm")
-                pcm.parentFile?.mkdirs()
-                sc = AudioSidecar.open(ctx, p.audioSource, pcm)
-                sc.start()
-            }
-        } catch (e: Exception) {
-            try { sc?.stop() } catch (_: Exception) {}
-            try { ch.stop() } catch (_: Exception) {}
-            if (!directAdb || parsed.mode == ScreenRecordPolicy.Mode.CLIENT) output.delete()
-            Diag.log("[录屏] 启动失败：${e.message}")
-            throw e
-        }
-        channel = ch
-        settings = parsed
-        plan = p
-        sidecar = sc
-        pendingFile = null
-        pendingDirectPath = directAdb && parsed.mode == ScreenRecordPolicy.Mode.DEVICE
-        startedAtMs = System.currentTimeMillis()
-        Diag.log("[录屏] 已开始（${parsed.mode} ${parsed.format} ${parsed.channel} " +
-            "sound=${parsed.sound} SDK=${Build.VERSION.SDK_INT}）")
-        JSONObject()
-            .put("started", true)
-            .put("startedAt", startedAtMs)
-            .put("name", fileName)
     }
+
+    suspend fun start(ctx: Context, client: AgentClient, args: JSONObject): JSONObject =
+        mutex.withLock {
+            if (isRecording) throw IllegalStateException("already_recording")
+            val parsed = ScreenRecordPolicy.parse(
+                args.optString("mode"), args.optString("format"),
+                args.optString("channel"),
+                args.optString("soundSource"), args.optBoolean("sound"),
+                sanitizeName(args.optString("name")),
+            ) ?: throw IllegalArgumentException("录屏参数无效")
+            val decision = ScreenRecordPolicy.decide(Build.VERSION.SDK_INT, parsed)
+            val p = when (decision) {
+                is ScreenRecordPolicy.Decision.Ok -> decision.plan
+                is ScreenRecordPolicy.Decision.Reject -> throw IllegalStateException(decision.reason)
+            }
+            // 声音档前置检查（两模式三通道同口径）：shell 须 ADB 已授权，
+            // screen 须屏幕采集授权（无授权先触发确认等待）。
+            // 在通道启动前完成，失败明确报错、不切换声音档，
+            // 授权等待也不造成音画错位。
+            when (p.audioSource) {
+                ScreenRecordPolicy.AudioSource.SHELL -> {
+                    if (!Adb.isAuthorized(ctx)) {
+                        throw IllegalStateException(
+                            "shell 整机输出录屏声音需要 ADB 已授权，请先完成 ADB 授权或改选屏幕录制声音")
+                    }
+                    // 引擎单客户端：实时画面 shell 声音在用时不抢占。
+                    if (AudioCapture.isRunning && AudioCapture.source.startsWith("shell-")) {
+                        throw IllegalStateException(
+                            "实时画面 shell 声音正在使用整机输出，录屏 shell 声音不可用，请先停止实时画面声音")
+                    }
+                }
+                ScreenRecordPolicy.AudioSource.SCREEN ->
+                    PcmCaptureFactory.ensureProjection(ctx)
+                ScreenRecordPolicy.AudioSource.NONE -> {}
+            }
+            // 投影通道画面授权同样前置：授权等待不计入录制时长/pts。
+            if (parsed.channel == ScreenRecordPolicy.Channel.PROJECTION) {
+                PcmCaptureFactory.ensureProjection(ctx)
+            }
+            val server = parsed.mode == ScreenRecordPolicy.Mode.SERVER
+            val ext = if (parsed.format == ScreenRecordPolicy.Format.GIF) "gif" else "mp4"
+            val fileName = "${parsed.name}.$ext"
+            // 客户端 ADB MP4 由 shell 直接写目标路径，须用应用外部目录
+            // （shell 可写、应用可读，停止后上传）；其余客户端成品写缓存目录。
+            // 服务端模式不落文件，无输出路径。
+            val directAdb = !server &&
+                parsed.channel == ScreenRecordPolicy.Channel.ADB &&
+                parsed.format == ScreenRecordPolicy.Format.MP4
+            val output = when {
+                server -> null
+                directAdb -> File(ctx.getExternalFilesDir(null), "screenrecord/$fileName")
+                else -> File(ctx.cacheDir, "screenrecord/$fileName")
+            }
+            output?.parentFile?.mkdirs()
+            if (output?.exists() == true) output.delete()
+
+            val ch: ScreenRecordChannel = when (parsed.channel) {
+                ScreenRecordPolicy.Channel.PROJECTION -> ProjectionChannel()
+                ScreenRecordPolicy.Channel.ADB -> AdbChannel()
+                ScreenRecordPolicy.Channel.ACCESSIBILITY -> AccessibilityChannel()
+            }
+            val sink = if (server) CountingSink(client) else null
+            val startNanoUs = System.nanoTime() / 1000
+            // 声音：服务端 MP4 含声音实时 AAC、客户端 MP4 含声音录
+            // PCM 停后混音，三通道同路（shell/screen 两档见策略）。
+            val needRealtimeAudio = server &&
+                p.audioSource != ScreenRecordPolicy.AudioSource.NONE
+            val needSidecar = !server &&
+                p.audioSource != ScreenRecordPolicy.AudioSource.NONE
+            var sc: AudioSidecar? = null
+            var ra: RealtimeAacEncoder? = null
+            try {
+                ch.start(ctx, parsed, p, output, sink, startNanoUs)
+                // shell 引擎握手是阻塞 IO，放 IO 线程不堵命令处理。
+                if (needRealtimeAudio) {
+                    ra = withContext(Dispatchers.IO) {
+                        RealtimeAacEncoder(ctx, p.audioSource, startNanoUs, sink!!)
+                            .also { it.start() }
+                    }
+                }
+                if (needSidecar) {
+                    val pcm = File(ctx.cacheDir, "screenrecord/${parsed.name}.pcm")
+                    pcm.parentFile?.mkdirs()
+                    sc = withContext(Dispatchers.IO) {
+                        AudioSidecar.open(ctx, p.audioSource, pcm)
+                            .also { it.start(elapsedUs(startNanoUs)) }
+                    }
+                }
+            } catch (e: Exception) {
+                try { ra?.stopAndFlush() } catch (_: Exception) {}
+                try { sc?.stop() } catch (_: Exception) {}
+                try { ch.stop() } catch (_: Exception) {}
+                output?.delete()
+                Diag.log("[录屏] 启动失败：${e.message}")
+                throw e
+            }
+            channel = ch
+            settings = parsed
+            plan = p
+            sidecar = sc
+            realtimeAudio = ra
+            streamSink = sink
+            pendingFile = null
+            startedAtMs = System.currentTimeMillis()
+            Diag.log("[录屏] 已开始（${parsed.mode} ${parsed.format} ${parsed.channel} " +
+                "soundSource=${parsed.soundSource} SDK=${Build.VERSION.SDK_INT}）")
+            JSONObject()
+                .put("started", true)
+                .put("startedAt", startedAtMs)
+                .put("soundSource", parsed.soundSource.name.lowercase())
+                .put("name", fileName)
+        }
 
     suspend fun stop(ctx: Context, client: AgentClient,
                      lease: MediaUploader.UploadLease?): JSONObject = mutex.withLock {
         val s = settings ?: throw IllegalStateException("not_recording")
         val durationMs = System.currentTimeMillis() - startedAtMs
+        if (s.mode == ScreenRecordPolicy.Mode.SERVER) {
+            stopServer(s, durationMs)
+        } else {
+            stopClient(ctx, client, lease, s, durationMs)
+        }
+    }
+
+    /**
+     * 服务端模式停止：停采集并 flush 视频/JPEG 与 AAC 编码器后返回，
+     * 不上传文件、不存相册。任一环节失败在全部 flush 后明确报错，
+     * 状态一律清理（编码器已释放，不可重试停止）。
+     */
+    private suspend fun stopServer(
+        s: ScreenRecordPolicy.Settings, durationMs: Long,
+    ): JSONObject {
+        val ch = channel
+        val ra = realtimeAudio
+        val sink = streamSink
+        channel = null
+        realtimeAudio = null
+        streamSink = null
+        settings = null
+        plan = null
+        startedAtMs = 0
+        var error: String? = null
+        try {
+            ch?.stop()
+        } catch (e: Exception) {
+            error = e.message ?: "录屏停止失败"
+        }
+        try {
+            ra?.stopAndFlush()
+        } catch (e: Exception) {
+            if (error == null) error = e.message ?: "录屏声音停止失败"
+        }
+        if (error == null) error = ch?.streamError ?: ra?.error
+        if (error == null && sink?.failed == true) {
+            error = "录屏帧发送失败（服务端连接中断）"
+        }
+        val ext = if (s.format == ScreenRecordPolicy.Format.GIF) "gif" else "mp4"
+        val fileName = "${s.name}.$ext"
+        if (error != null) {
+            Diag.log("[录屏] 服务端录屏停止失败：$error")
+            throw IllegalStateException(error)
+        }
+        Diag.log("[录屏] 服务端录屏已停止（$fileName，${durationMs / 1000} 秒，" +
+            "上传 ${sink?.bytesSent ?: 0} 字节）")
+        return JSONObject()
+            .put("name", fileName)
+            .put("mode", "server")
+            .put("format", s.format.name.lowercase())
+            .put("channel", s.channel.name.lowercase())
+            .put("durationMs", durationMs)
+            .put("streamedBytes", sink?.bytesSent ?: 0)
+    }
+
+    /** 客户端模式停止：本地成品混音后凭租约上传，成功删本地、失败保留重试。 */
+    private suspend fun stopClient(
+        ctx: Context, client: AgentClient, lease: MediaUploader.UploadLease?,
+        s: ScreenRecordPolicy.Settings, durationMs: Long,
+    ): JSONObject {
         var file = pendingFile
         if (file == null) {
             val ch = channel ?: throw IllegalStateException("not_recording")
             val sc = sidecar
             sidecar = null
             val pcm = try { sc?.stop() } catch (_: Exception) { null }
+            val audioError = sc?.error
             var recorded = ch.stop()
+                ?: throw IllegalStateException("录屏文件为空（通道未产生成品）")
             channel = null
+            if (audioError != null) {
+                recorded.delete()
+                pcm?.delete()
+                settings = null
+                plan = null
+                startedAtMs = 0
+                Diag.log("[录屏] 声音采集中断，录屏失败：$audioError")
+                throw IllegalStateException(audioError)
+            }
             if (sc != null && pcm != null && pcm.length() > 0) {
                 val mixed = File(ctx.cacheDir, "screenrecord/${s.name}-mixed.mp4")
                 mixed.parentFile?.mkdirs()
@@ -139,7 +270,6 @@ object ScreenRecordModule {
                 if (recorded != mixed) recorded.delete()
                 pcm.delete()
                 recorded = mixed
-                pendingDirectPath = false
             } else {
                 pcm?.delete()
             }
@@ -149,98 +279,28 @@ object ScreenRecordModule {
         val ext = if (s.format == ScreenRecordPolicy.Format.GIF) "gif" else "mp4"
         val fileName = "${s.name}.$ext"
         val result = try {
-            when (s.mode) {
-                ScreenRecordPolicy.Mode.DEVICE -> {
-                    val path = if (pendingDirectPath) {
-                        scanFile(ctx, file)
-                        "Movies/BBCast/$fileName"
-                    } else {
-                        publishToGallery(ctx, file, fileName, s.format)
-                    }
-                    val size = file.length()
-                    if (!pendingDirectPath) file.delete()
-                    JSONObject()
-                        .put("name", fileName)
-                        .put("path", path)
-                        .put("size", size)
-                        .put("durationMs", durationMs)
-                }
-                ScreenRecordPolicy.Mode.CLIENT -> {
-                    val meta = withContext(Dispatchers.IO) {
-                        MediaUploader.uploadFile(
-                            client, file, fileName,
-                            if (s.format == ScreenRecordPolicy.Format.GIF) "photo" else "video",
-                            "screen-recording", ext, lease)
-                    }
-                    val size = file.length()
-                    file.delete()
-                    meta.put("name", fileName)
-                        .put("size", meta.optLong("size", size))
-                        .put("durationMs", durationMs)
-                }
+            val meta = withContext(Dispatchers.IO) {
+                MediaUploader.uploadFile(
+                    client, file, fileName,
+                    if (s.format == ScreenRecordPolicy.Format.GIF) "photo" else "video",
+                    "screen-recording", ext, lease)
             }
+            val size = file.length()
+            file.delete()
+            meta.put("name", fileName)
+                .put("size", meta.optLong("size", size))
+                .put("durationMs", durationMs)
         } catch (e: Exception) {
-            // 发布/上传失败保留成品与状态，再次停止重试；不假装成功。
-            Diag.log("[录屏] 成品保存失败（保留待重试）：${e.message}")
+            // 上传失败保留成品与状态，再次停止重试；不假装成功。
+            Diag.log("[录屏] 成品上传失败（保留待重试）：${e.message}")
             throw e
         }
         pendingFile = null
-        pendingDirectPath = false
         settings = null
         plan = null
         startedAtMs = 0
-        Diag.log("[录屏] 已停止并保存（$fileName，${durationMs / 1000} 秒）")
-        result
-    }
-
-    /** 设备端成品发布到相册：API 29+ MediaStore，低版本公开目录+媒体扫描。 */
-    private fun publishToGallery(ctx: Context, file: File, fileName: String,
-                                 format: ScreenRecordPolicy.Format): String {
-        val isGif = format == ScreenRecordPolicy.Format.GIF
-        val dirName = if (isGif) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_MOVIES
-        val mime = if (isGif) "image/gif" else "video/mp4"
-        if (Build.VERSION.SDK_INT >= 29) {
-            val collection = if (isGif) {
-                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else {
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            }
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "$dirName/BBCast")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val uri: Uri = ctx.contentResolver.insert(collection, values)
-                ?: throw IllegalStateException("相册条目创建失败")
-            try {
-                ctx.contentResolver.openOutputStream(uri)?.use { out ->
-                    file.inputStream().use { it.copyTo(out) }
-                } ?: throw IllegalStateException("相册条目打开失败")
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                ctx.contentResolver.update(uri, values, null, null)
-            } catch (e: Exception) {
-                try { ctx.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
-                throw e
-            }
-            return "$dirName/BBCast/$fileName"
-        }
-        if (ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-            PackageManager.PERMISSION_GRANTED) {
-            throw IllegalStateException("保存到相册需要存储权限（Android 9 及以下），请先在权限页授予文件访问")
-        }
-        val dest = File(Environment.getExternalStoragePublicDirectory(dirName), "BBCast/$fileName")
-        dest.parentFile?.mkdirs()
-        file.inputStream().use { input -> dest.outputStream().use { input.copyTo(it) } }
-        scanFile(ctx, dest)
-        return "$dirName/BBCast/$fileName"
-    }
-
-    private fun scanFile(ctx: Context, file: File) {
-        try {
-            MediaScannerConnection.scanFile(ctx, arrayOf(file.absolutePath), null, null)
-        } catch (_: Exception) {}
+        Diag.log("[录屏] 已停止并上传（$fileName，${durationMs / 1000} 秒）")
+        return result
     }
 
     private fun sanitizeName(raw: String): String {

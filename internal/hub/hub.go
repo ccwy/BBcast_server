@@ -966,9 +966,16 @@ func (h *Hub) SendFrame(deviceID string, v any) error {
 // RequestAsync 同步入队指令并返回结果通道：调用方可在锁内完成入队、
 // 锁外等响应（如改名与握手 cfg 串行时不持锁等设备确认）。
 func (h *Hub) RequestAsync(deviceID, op string, args any) (chan Result, string, error) {
+	ch, reqID, _, err := h.requestAsyncConn(deviceID, op, args)
+	return ch, reqID, err
+}
+
+// requestAsyncConn 同 RequestAsync，另返回实际承载请求的连接，
+// 供 Request 在连接断开时快速失败（pending 永不 resolve，不等满超时）。
+func (h *Hub) requestAsyncConn(deviceID, op string, args any) (chan Result, string, *DeviceConn, error) {
 	d, ok := h.Get(deviceID)
 	if !ok {
-		return nil, "", ErrOffline
+		return nil, "", nil, ErrOffline
 	}
 	var rb [12]byte
 	rand.Read(rb[:])
@@ -979,9 +986,9 @@ func (h *Hub) RequestAsync(deviceID, op string, args any) (chan Result, string, 
 	// 不能无限持锁拖住全局改名与该设备 cfg 下发。
 	if err := d.SendTimeout(frame, 3*time.Second); err != nil {
 		d.Forget(reqID)
-		return nil, "", ErrOffline
+		return nil, "", nil, ErrOffline
 	}
-	return ch, reqID, nil
+	return ch, reqID, d, nil
 }
 
 // ForgetRequest 放弃等待 RequestAsync 的结果（超时/取消后清理 pending）。
@@ -992,7 +999,7 @@ func (h *Hub) ForgetRequest(deviceID, reqID string) {
 }
 
 func (h *Hub) Request(ctx context.Context, deviceID, op string, args any, timeout time.Duration) (Result, error) {
-	ch, reqID, err := h.RequestAsync(deviceID, op, args)
+	ch, reqID, d, err := h.requestAsyncConn(deviceID, op, args)
 	if err != nil {
 		return Result{}, err
 	}
@@ -1002,6 +1009,10 @@ func (h *Hub) Request(ctx context.Context, deviceID, op string, args any, timeou
 	select {
 	case r := <-ch:
 		return r, nil
+	case <-d.Closed():
+		// 连接断开/被新连接替换/设备删除：响应永不到达，快速失败
+		// （如录屏 stop 中途断线不挂满超时才清会话）。
+		return Result{}, ErrOffline
 	case <-timer.C:
 		return Result{}, ErrTimeout
 	case <-ctx.Done():

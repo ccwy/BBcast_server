@@ -68,9 +68,11 @@ type Server struct {
 	renameMu sync.Mutex
 
 	// screenRec 录屏进行中任务（内存，多浏览器共享）；见 api_screen_recordings.go。
-	screenRecMu      sync.Mutex
-	screenRec        map[string]screenRecordingActive
-	screenRecResults map[string]screenRecordingResult
+	// screenRecSessions 仅 mode=server 的样本缓冲会话，与 active 同键同生命周期。
+	screenRecMu       sync.Mutex
+	screenRec         map[string]screenRecordingActive
+	screenRecSessions map[string]*screenRecSession
+	screenRecResults  map[string]screenRecordingResult
 
 	// deletedPushes 推送删除墓碑（内存，24h）：删除帧当时丢失（断线）时
 	// 设备上线重发 push_delete，客户端停掉下载/待安装。记录已删库，

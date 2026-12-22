@@ -1,5 +1,6 @@
-// 录屏页：设备端录屏（成品存设备相册）/ 客户端录屏（停止后上传服务端
-// 媒体库 screen-recordings 目录持久化，下方相册式网格预览播放/下载/删除）。
+// 录屏页：服务端录制（实时帧上报服务端内存缓冲，停止后服务端封装）/
+// 客户端录制（进行中只在设备本地，停止后上传）。成品都落服务端媒体库
+// screen-recordings 目录持久化，下方相册式网格预览播放/下载/删除。
 // 进行中状态以服务端内存为准，多浏览器共享、任一端可停（最新指令为准）。
 import { $, fmtTime, fmtSize, fmtSpeed, fmtDuration, modalHead } from '../core/dom.js';
 import { streamDownload, downloadProgressText } from '../core/download.js';
@@ -22,18 +23,22 @@ const SETTINGS_KEY = 'bbcast-screenrecord-settings';
 const loadSettings = () => {
   try {
     const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+    // 旧设置 sound 布尔迁移：true -> screen（屏幕录制内录），false -> none。
+    let soundSource = ['none', 'shell', 'screen'].includes(s.soundSource)
+      ? s.soundSource : (s.sound === true ? 'screen' : 'none');
+    if (s.format === 'gif') soundSource = 'none';
     return {
       format: s.format === 'gif' ? 'gif' : 'mp4',
-      sound: s.format === 'gif' ? false : s.sound === true,
+      soundSource,
       channel: ['projection', 'adb', 'accessibility'].includes(s.channel) ? s.channel : 'projection',
     };
   } catch (_) {
-    return { format: 'mp4', sound: false, channel: 'projection' };
+    return { format: 'mp4', soundSource: 'none', channel: 'projection' };
   }
 };
 let settings = loadSettings();
 
-let active = null;        // 服务端进行中任务 {mode,format,channel,sound,name,startedAt}
+let active = null;        // 服务端进行中任务 {mode,format,channel,sound,soundSource,name,startedAt}
 let items = [];
 let busy = false;         // 本页启停请求在途
 let lastResultSeq = 0;
@@ -43,23 +48,24 @@ const msg = s => { const el = $('#scrMsg'); if (el) el.textContent = s || ''; };
 
 const channelLabel = c => t('scr_channel_' + c);
 const formatLabel = f => t('scr_format_' + f);
+const soundLabel = s => t('scr_sound_' + (s || 'none'));
 function renderSummary() {
   const el = $('#scrSummary');
   if (el) {
     el.textContent = t('scr_summary', formatLabel(settings.format),
-      settings.sound ? t('scr_sound_on') : t('scr_sound_off'), channelLabel(settings.channel));
+      soundLabel(settings.soundSource), channelLabel(settings.channel));
   }
 }
 
 function renderButtons() {
   const online = deviceOnline();
-  const dev = $('#scrDevice'), cli = $('#scrClient'), set = $('#scrSettings');
+  const srv = $('#scrServer'), cli = $('#scrClient'), set = $('#scrSettings');
   const status = $('#scrStatus');
-  if (dev) {
-    dev.textContent = active && active.mode === 'device' ? t('scr_device_stop') : t('scr_device');
-    dev.disabled = busy || !online || (active && active.mode !== 'device');
-    dev.classList.toggle('btn-outline-danger', !!(active && active.mode === 'device'));
-    dev.classList.toggle('btn-outline-primary', !(active && active.mode === 'device'));
+  if (srv) {
+    srv.textContent = active && active.mode === 'server' ? t('scr_server_stop') : t('scr_server');
+    srv.disabled = busy || !online || (active && active.mode !== 'server');
+    srv.classList.toggle('btn-outline-danger', !!(active && active.mode === 'server'));
+    srv.classList.toggle('btn-outline-primary', !(active && active.mode === 'server'));
   }
   if (cli) {
     cli.textContent = active && active.mode === 'client' ? t('scr_client_stop') : t('scr_client');
@@ -72,7 +78,7 @@ function renderButtons() {
     if (active) {
       const sec = Math.max(0, (Date.now() - (active.startedAt || Date.now())) / 1000);
       status.textContent = t('scr_recording',
-        active.mode === 'device' ? t('scr_device') : t('scr_client'),
+        active.mode === 'server' ? t('scr_server') : t('scr_client'),
         channelLabel(active.channel) + ' · ' + formatLabel(active.format),
         fmtDuration(sec));
     } else if (!devState.list.length || !currentDeviceId()) {
@@ -219,7 +225,7 @@ async function refresh() {
       lastResultSeq = result.seq;
       if (!first && !busy) {
         if (result.state === 'done') {
-          msg(result.mode === 'device' ? t('scr_done_device', result.name || '') : t('scr_done_client', result.name || ''));
+          msg(result.mode === 'server' ? t('scr_done_server', result.name || '') : t('scr_done_client', result.name || ''));
         } else if (result.state === 'error') {
           msg(t('scr_fail', result.reason || ''));
         }
@@ -245,12 +251,13 @@ async function toggle(mode) {
     if (active) {
       const d = await postData('/api/screen-recordings/stop', { deviceId: devId });
       const data = (d && d.data) || {};
-      msg(mode === 'device'
-        ? t('scr_done_device', data.path || data.name || active.name || '')
+      msg(mode === 'server'
+        ? t('scr_done_server', data.name || active.name || '')
         : t('scr_done_client', data.name || active.name || ''));
     } else {
       await postData('/api/screen-recordings/start', {
-        mode, format: settings.format, sound: settings.sound,
+        mode, format: settings.format, soundSource: settings.soundSource,
+        sound: settings.soundSource !== 'none',
         channel: settings.channel, deviceId: devId,
       });
       msg('');
@@ -264,7 +271,7 @@ async function toggle(mode) {
   }
 }
 
-// 设置自定义弹窗：录制方式 mp4/gif、是否包含声音、录制通道三选一。
+// 设置自定义弹窗：录制方式 mp4/gif、声音来源 none/shell/screen、录制通道三选一。
 function openSettings() {
   const draft = { ...settings };
   const mask = document.createElement('div');
@@ -307,36 +314,30 @@ function openSettings() {
     return wrap;
   };
 
-  const soundWrap = document.createElement('div');
-  soundWrap.className = 'mb-3';
-  const soundLab = document.createElement('label');
-  soundLab.className = 'form-check form-switch';
-  const soundInput = document.createElement('input');
-  soundInput.type = 'checkbox';
-  soundInput.className = 'form-check-input';
-  soundInput.setAttribute('role', 'switch');
-  soundInput.checked = draft.sound;
-  soundInput.onchange = () => { draft.sound = soundInput.checked; };
-  const soundSpan = document.createElement('span');
-  soundSpan.className = 'form-check-label fw-semibold';
-  soundSpan.textContent = t('scr_sound');
-  soundLab.append(soundInput, soundSpan);
+  // 声音来源三选一：none 无声 / shell 整机输出内录 / screen 屏幕录制内录。
+  const soundGroup = radioGroup('scr_sound', 'scrSoundSource',
+    [['none', 'scr_sound_none'], ['shell', 'scr_sound_shell'], ['screen', 'scr_sound_screen']],
+    draft.soundSource, v => { draft.soundSource = v; });
   const soundHint = document.createElement('div');
   soundHint.className = 'small text-secondary mt-1';
   soundHint.textContent = t('scr_sound_hint');
-  soundWrap.append(soundLab, soundHint);
+  soundGroup.appendChild(soundHint);
 
   const syncSound = () => {
-    // GIF 无音频轨道：选 GIF 时声音开关禁用并关掉，不静默录无声 GIF 冒充含声音。
+    // GIF 无音频轨道：选 GIF 时强制无声并禁用 shell/screen，
+    // 不静默录无声 GIF 冒充含声音。
     const gif = draft.format === 'gif';
-    soundInput.disabled = gif;
-    if (gif) { draft.sound = false; soundInput.checked = false; }
+    if (gif) draft.soundSource = 'none';
+    soundGroup.querySelectorAll('input').forEach(input => {
+      input.disabled = gif && input.value !== 'none';
+      input.checked = input.value === draft.soundSource;
+    });
   };
 
   body.appendChild(radioGroup('scr_format', 'scrFormat',
     [['mp4', 'scr_format_mp4'], ['gif', 'scr_format_gif']], draft.format,
     v => { draft.format = v; syncSound(); }));
-  body.appendChild(soundWrap);
+  body.appendChild(soundGroup);
   body.appendChild(radioGroup('scr_channel', 'scrChannel',
     [['projection', 'scr_channel_projection'], ['adb', 'scr_channel_adb'], ['accessibility', 'scr_channel_accessibility']],
     draft.channel, v => { draft.channel = v; }));
@@ -369,7 +370,7 @@ function openSettings() {
   document.body.appendChild(mask);
 }
 
-$('#scrDevice').onclick = () => toggle('device');
+$('#scrServer').onclick = () => toggle('server');
 $('#scrClient').onclick = () => toggle('client');
 $('#scrSettings').onclick = openSettings;
 bindEnterSearch($('#scrSearch'), v => { query = v.toLowerCase(); renderMedia(); });

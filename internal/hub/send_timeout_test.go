@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -22,5 +23,33 @@ func TestSendTimeoutQueueFull(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("超时入队阻塞过久: %v", elapsed)
+	}
+}
+
+// Request 等待响应期间连接断开：快速 ErrOffline，不挂满超时
+// （录屏 stop 中途断线靠此及时清会话）。
+func TestRequestFailsFastOnDisconnect(t *testing.T) {
+	h := New()
+	d := NewDeviceConn("dev-1", "t1", "127.0.0.1", nil)
+	h.Register(d)
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.Request(context.Background(), "dev-1", "screen_record_stop",
+			map[string]any{}, time.Minute)
+		done <- err
+	}()
+	// 等请求入队后再断开，确保走等待响应路径。
+	deadline := time.Now().Add(2 * time.Second)
+	for len(d.send) == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	d.Close()
+	select {
+	case err := <-done:
+		if err != ErrOffline {
+			t.Fatalf("断线应 ErrOffline，实际 %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("断线后 Request 未快速失败")
 	}
 }

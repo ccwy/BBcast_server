@@ -449,7 +449,7 @@ object CommandRouter {
                 }
                 // 录屏独立模块（screenrecord 包）：此处只薄路由，不混实现。
                 "screen_record_start" -> {
-                    true to ScreenRecordModule.start(ctx, args)
+                    true to ScreenRecordModule.start(ctx, client, args)
                 }
                 "screen_record_stop" -> {
                     true to ScreenRecordModule.stop(ctx, client, uploadLease)

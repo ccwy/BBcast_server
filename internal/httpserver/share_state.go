@@ -261,16 +261,14 @@ func (s *Server) cameraTimerFire(deviceID string) {
 func (s *Server) shareDropDevice(deviceID string) {
 	st := s.share()
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	st.cancelCameraTimerLocked(deviceID)
 	st.cancelTalkTimerLocked(deviceID)
 	delete(st.cameras, deviceID)
 	delete(st.talks, deviceID)
 	delete(st.deviceRecs, deviceID)
-	s.screenRecMu.Lock()
-	delete(s.screenRec, deviceID)
-	delete(s.screenRecResults, deviceID)
-	s.screenRecMu.Unlock()
+	st.mu.Unlock()
+	// 录屏任务键为 tenant\x00deviceId，按后缀清任务/会话/结果并同步前端。
+	s.screenRecDropDevice(deviceID)
 }
 
 // ---- 相机预览观看者租约 ----

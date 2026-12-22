@@ -329,6 +329,20 @@ class AgentClient(
         listener.onAudioBinary(payload, sr, flags)
     }
 
+    /**
+     * 通用二进制帧发送（帧头由调用方按协议自组，如录屏 kind=5）。
+     * 返回是否真正入队：未连接/队列满/异常为 false，调用方不得记为已发送。
+     */
+    fun sendBinary(data: ByteArray): Boolean {
+        if (!connected || data.isEmpty()) return false
+        return try {
+            ws?.send(data.toByteString()) == true
+        } catch (e: Exception) {
+            Diag.log("[连接] 二进制帧发送异常：${e.message}")
+            false
+        }
+    }
+
     fun sendCertRotated(fingerprint: String) {
         ws?.send(JSONObject().put("t", "cert_rotated")
             .put("data", JSONObject().put("fingerprint", fingerprint)).toString())
