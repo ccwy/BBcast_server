@@ -56,6 +56,25 @@ class ScreenCaptureService : Service() {
         @Volatile var instance: ScreenCaptureService? = null
             private set
 
+        /**
+         * 主页手动停止屏幕采集后的监测抑制：screenAuto 持续监测
+         * 不抢回手动停止，直到拨开看门狗、ADB/无障碍/root 通道
+         * 就绪等显式事件或重新授权成功才解除。系统停止投影不置
+         * 此标记，停止事件与持续监测都会自动重新授权。
+         */
+        @Volatile private var intentionalStopSuppressed = false
+
+        fun noteIntentionalStop() {
+            intentionalStopSuppressed = true
+            instance?.intentionalStop = true
+        }
+
+        fun clearIntentionalStopSuppression() {
+            intentionalStopSuppressed = false
+        }
+
+        fun isIntentionalStopSuppressed(): Boolean = intentionalStopSuppressed
+
         /** 内置声音采集需要 MediaProjection（AudioPlaybackCapture）*/
         fun currentProjection(): MediaProjection? = instance?.projection
 
@@ -131,8 +150,8 @@ class ScreenCaptureService : Service() {
     /** VirtualDisplay 当前输出是否挂着看屏 ImageReader（与编码器互斥） */
     @Volatile private var shotAttached = false
     @Volatile private var stopped = false
-    /** 本服务被主动停止（主页手动停/服务销毁）：投影随之停止不算
-     *  运行中失效，screenAuto 不抢回重新授权。 */
+    /** 本服务被主页手动停止：投影随之停止不算运行中失效，
+     *  screenAuto 持续监测不抢回重新授权。 */
     @Volatile private var intentionalStop = false
     private var spsPps: ByteArray? = null
     private var codecStr: String = "avc1.42E01E"
@@ -343,6 +362,9 @@ class ScreenCaptureService : Service() {
             // 再确保一次前台服务类型（部分机型 onCreate 后类型未生效）；
             // 失败抛给下方捕获停服，不带病 getMediaProjection
             if (!startForegroundCompat()) throw IllegalStateException("屏幕采集前台服务启动失败")
+            // 拿到投影前记录悬浮窗永久基线：Android 11+ 投影期间
+            // 系统临时打开悬浮窗，之后变真不能冒充永久授权
+            Perms.noteOverlayStateBeforeCapture(this)
             // 仅拿到并持有 MediaProjection + 注册回调（满足 Android14+ 顺序要求），【不在此开始采集】。
             val mpm = getSystemService(MediaProjectionManager::class.java)
             val proj = mpm.getMediaProjection(rc, data) ?: throw IllegalStateException("getMediaProjection 返回空")
@@ -371,6 +393,14 @@ class ScreenCaptureService : Service() {
                 }
             }, Handler(mainLooper))
             running = true
+            intentionalStop = false
+            clearIntentionalStopSuppression()
+            // 授权成功结束上一未授权周期：清请求冷却，投影随后被
+            // 系统停止时看门狗可立即重新拉起，不被本次请求挡住
+            Perms.noteScreenConsentGranted()
+            // 悬浮窗若只是采集临时打开，立即经已授权 ADB/root
+            // 落永久；无 shell 通道由 Agent 持续监测在通道就绪后补
+            Thread { runCatching { Perms.ensureOverlayPermanent(this) } }.start()
             // 授权成功撤旧全屏通知/横幅（开机先发横幅、一键授权后授权的残留）
             Perms.cancelScreenConsentNotification(this)
             Diag.log("屏幕共享已授权（待前端开启“实时画面”后再开始采集）")
@@ -837,9 +867,8 @@ class ScreenCaptureService : Service() {
 
     override fun onDestroy() {
         stopped = true
-        // 主动停止服务（含主页手动停）：随后 projection.stop()
-        // 触发的 onStop 不算运行中失效，不自动抢回授权
-        intentionalStop = true
+        // 只认主页手动停预先登记的 intentionalStop：系统停服务/
+        // 投影被系统停止后销毁不冒充手动停，持续监测仍恢复授权
         // 旧实例迟到销毁不 clobber 已生效的新授权状态
         if (instance === this) {
             running = false

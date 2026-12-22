@@ -547,11 +547,11 @@ class MainActivity : PermHostActivity() {
         when {
             ScreenCaptureService.running && ScreenCaptureService.capturing ->
                 permContainer.addView(permButton(getString(R.string.screen_sharing), BbTheme.parse(this@MainActivity, "#32D74B")) {
-                    stopService(Intent(this, ScreenCaptureService::class.java)); render()
+                    ScreenCaptureService.noteIntentionalStop(); stopService(Intent(this, ScreenCaptureService::class.java)); render()
                 })
             ScreenCaptureService.running ->
                 permContainer.addView(permButton(getString(R.string.screen_authorized_wait), BbTheme.parse(this@MainActivity, "#FF9F0A")) {
-                    stopService(Intent(this, ScreenCaptureService::class.java)); render()
+                    ScreenCaptureService.noteIntentionalStop(); stopService(Intent(this, ScreenCaptureService::class.java)); render()
                 })
             else ->
                 permContainer.addView(permButton(getString(R.string.screen_off), BbTheme.parse(this@MainActivity, "#FF9F0A")) {

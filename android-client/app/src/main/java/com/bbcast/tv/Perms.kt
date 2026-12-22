@@ -74,12 +74,125 @@ object Perms {
     }
 
     /**
-     * 显示在其他应用上层（悬浮窗）：授予后后台 startActivity 获 BAL 豁免，
-     * 推送安装确认可直接弹出。全屏通知在设备解锁使用中只出横幅（系统设计，
-     * Android 13+ 必然如此），真正弹出靠此权限；锁屏/息屏全屏通知本就能拉起。
+     * 已确认的悬浮窗永久授权状态：采集开始前记录或 shell 落
+     * 永久成功后置 true；null=本进程尚未确认。Android 11+
+     * 采集期间 canDrawOverlays 为真可能只是系统临时打开，
+     * 不能据此报永久授权（判定口径见 [OverlayPermanentGrant]）。
+     */
+    @Volatile private var overlayKnownPermanent: Boolean? = null
+    private val overlayPermanentRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var overlayPermanentAttemptAt =
+        -OverlayPermanentGrant.RETRY_INTERVAL_MS
+    @Volatile private var overlayTemporaryNoChannelLogged = false
+
+    /** 当前悬浮窗状态：永久 / 采集临时打开 / 未打开。 */
+    fun overlayState(ctx: Context): OverlayPermanentGrant.State {
+        val canDraw = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx)
+        val state = OverlayPermanentGrant.state(
+            Build.VERSION.SDK_INT, canDraw, ScreenCaptureService.running,
+            overlayKnownPermanent)
+        // 采集外打开或明确关闭都是确定状态，顺手更新已知永久状态；
+        // 采集期间临时打开不更新，等 shell 落永久或采集关闭后复核
+        when (state) {
+            OverlayPermanentGrant.State.PERMANENT -> overlayKnownPermanent = true
+            OverlayPermanentGrant.State.OFF -> overlayKnownPermanent = false
+            OverlayPermanentGrant.State.TEMPORARY -> Unit
+        }
+        if (state != OverlayPermanentGrant.State.TEMPORARY) {
+            overlayTemporaryNoChannelLogged = false
+        }
+        return state
+    }
+
+    /**
+     * 显示在其他应用上层（悬浮窗）：只认永久授权，授予后后台
+     * startActivity 获 BAL 豁免，推送安装确认可直接弹出。
+     * Android 11+ 屏幕采集期间系统临时打开不算已授权，采集
+     * 关闭即失效；打开即须落永久（见 [ensureOverlayPermanent]）。
+     * 全屏通知在设备解锁使用中只出横幅（系统设计，Android 13+
+     * 必然如此），真正弹出靠此权限；锁屏/息屏全屏通知本就能拉起。
      */
     fun overlayGranted(ctx: Context): Boolean =
-        Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx)
+        overlayState(ctx) == OverlayPermanentGrant.State.PERMANENT
+
+    /**
+     * 屏幕采集拿到投影前记录悬浮窗基线：此时 canDrawOverlays
+     * 为真必然是永久授权；为假则采集期间变真只能是系统临时
+     * 打开。重复启动已持有投影时调用方不走这里，不覆盖基线。
+     */
+    fun noteOverlayStateBeforeCapture(ctx: Context) {
+        overlayKnownPermanent =
+            Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx)
+        overlayTemporaryNoChannelLogged = false
+    }
+
+    /**
+     * 悬浮窗已打开但只是采集临时授权时，立即落永久授权：
+     * 已授权 root/ADB 执行 appops allow（包级+uid 级，设置页
+     * 开关认 uid 模式），成功后采集关闭不失效。未打开不自动
+     * 打开（打开动作归一键授权/手动设置页）；无 shell 通道时
+     * 明确记日志不冒充永久，也不靠无障碍点已打开的开关。
+     * 同步执行 shell，调用方放后台线程；监测每轮可调用，
+     * 真执行失败后按间隔重试，通道刚就绪不被间隔挡。
+     */
+    fun ensureOverlayPermanent(ctx: Context): Boolean {
+        when (overlayState(ctx)) {
+            OverlayPermanentGrant.State.PERMANENT -> return true
+            OverlayPermanentGrant.State.OFF -> return false
+            OverlayPermanentGrant.State.TEMPORARY -> Unit
+        }
+        if (grantAllRunning()) return false // 一键授权链内 shell 阶段同命令落永久
+        val viaRoot = Root.isGranted(ctx)
+        if (!viaRoot && !Adb.isAuthorized(ctx)) {
+            if (!overlayTemporaryNoChannelLogged) {
+                overlayTemporaryNoChannelLogged = true
+                Diag.log("[权限] 悬浮窗为屏幕采集临时打开，ADB/root 未授权，" +
+                    "暂不能落永久授权；采集关闭后失效，一键授权或手动设置可落永久")
+            }
+            return false
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - overlayPermanentAttemptAt < OverlayPermanentGrant.RETRY_INTERVAL_MS) {
+            return false
+        }
+        if (!overlayPermanentRunning.compareAndSet(false, true)) return false
+        overlayPermanentAttemptAt = now
+        try {
+            val pkg = ctx.packageName
+            val cmds = listOf(
+                "cmd appops set $pkg SYSTEM_ALERT_WINDOW allow",
+                "cmd appops set --uid $pkg SYSTEM_ALERT_WINDOW allow",
+            )
+            var uidOk = false
+            var lastErr: String? = null
+            cmds.forEachIndexed { index, cmd ->
+                val ok = if (viaRoot) {
+                    execRoot(ctx, cmd) == RootResult.OK
+                } else {
+                    runCatching { Adb.exec(ctx, cmd) }
+                        .onFailure { lastErr = it.message ?: it.javaClass.simpleName }
+                        .isSuccess
+                }
+                if (index == 1) uidOk = ok
+            }
+            val done = uidOk && Settings.canDrawOverlays(ctx)
+            if (done) {
+                overlayKnownPermanent = true
+                overlayTemporaryNoChannelLogged = false
+                Diag.log("[权限] 悬浮窗已落永久授权（" +
+                    (if (viaRoot) "root" else "ADB") +
+                    " appops allow），屏幕采集关闭后不失效")
+            } else {
+                Diag.log("[权限] 悬浮窗落永久授权失败（" +
+                    (if (viaRoot) "root" else "ADB") +
+                    " appops allow 未复核成功${lastErr?.let { "：$it" } ?: ""}），" +
+                    "${OverlayPermanentGrant.RETRY_INTERVAL_MS / 1000} 秒后监测重试")
+            }
+            return done
+        } finally {
+            overlayPermanentRunning.set(false)
+        }
+    }
 
     /**
      * 截图能力：Android 11+ 无障碍 takeScreenshot；Android 6–10 无障碍已开可自动确认
@@ -475,7 +588,7 @@ object Perms {
         if (id == "screen") {
             clearPendingScreenLaunch(flowGen = flowGeneration)
             ScreenConsentAuto.stopIfWatchdogControlled()
-            lastScreenConsentAt = -15_000L
+            lastScreenConsentAt = -ScreenAutoRecovery.REQUEST_COOLDOWN_MS
             cancelScreenConsentNotification(ctx)
         }
         if (id == "overlay") BbAccessibilityService.disarmOverlaySettingsAutoClick()
@@ -582,8 +695,27 @@ object Perms {
         }
         return true
     }
-    // 初值负 15 秒：开机后 elapsedRealtime 还小，首次请求不被冷却误挡
-    @Volatile private var lastScreenConsentAt = -15_000L
+    // 初值负冷却时长：开机后 elapsedRealtime 还小，首次请求不被冷却误挡
+    @Volatile private var lastScreenConsentAt = -ScreenAutoRecovery.REQUEST_COOLDOWN_MS
+
+    /** 屏幕采集授权请求结果：冷却与真正拉起必须分开，调用方
+     *  若把冷却当已触发结束，授权被停止等事件会被吞掉。 */
+    enum class ScreenConsentRequestState { LAUNCHED, ALREADY_GRANTED, COOLDOWN, FAILED }
+
+    data class ScreenConsentRequestOutcome(
+        val state: ScreenConsentRequestState,
+        val retryAfterMs: Long = 0L,
+    )
+
+    /**
+     * 屏幕采集授权成功：结束上一未授权周期并清请求冷却。
+     * 冷却只防同一未授权周期重复弹窗；授权后投影再被系统停止
+     * 是新的显式事件，须与 ADB/无障碍刚就绪一样立即重新拉起，
+     * 不能被授权前那次请求的时间戳挡住。
+     */
+    fun noteScreenConsentGranted() {
+        lastScreenConsentAt = -ScreenAutoRecovery.REQUEST_COOLDOWN_MS
+    }
 
     /**
      * 无屏幕采集授权时拉起客户端页面请求授权（开机/覆盖升级/服务端触发共用）：
@@ -591,8 +723,9 @@ object Perms {
      * 或悬浮窗豁免时直拉落点页，无豁免时 ADB 已授权 shell 直拉，
      * 均未复核到页面才发全屏通知拉起
      * （锁屏/息屏直接弹，解锁使用中出横幅点按确认）。
-     * 已授权直接返回；15 秒冷却防开机双广播/重复触发连环弹窗，
-     * 服务端触发未生效时 15 秒后即可重试。
+     * 已授权直接返回；15 秒冷却防开机双广播/重复触发连环弹窗。
+     * 冷却只推迟拉起：详细结果带剩余时间，看门狗任务等满重试，
+     * 不把授权被停止/通道就绪事件当已触发吞掉。
      * 无障碍自动确认限开机自启、应用自身覆盖升级与服务端触发
      * （autoConfirm=true）；手动打开客户端点屏幕采集只弹框、不武装
      * 自动检测，由用户手动确认。
@@ -603,21 +736,37 @@ object Perms {
      */
     fun requestScreenConsent(ctx: Context, source: String, autoConfirm: Boolean = false, flowGen: Int = 0,
                              retreatAfterGrant: Boolean = false, force: Boolean = false,
-                             rootMode: Int = ScreenConsentAuto.ROOT_DEFAULT): Boolean {
+                             rootMode: Int = ScreenConsentAuto.ROOT_DEFAULT): Boolean =
+        requestScreenConsentDetailed(ctx, source, autoConfirm, flowGen,
+            retreatAfterGrant, force, rootMode).state != ScreenConsentRequestState.FAILED
+
+    /** 同 [requestScreenConsent]，但区分已拉起/已授权/冷却/失败，
+     *  供看门狗任务在冷却后重试而不是误判事件已处理。 */
+    fun requestScreenConsentDetailed(ctx: Context, source: String, autoConfirm: Boolean = false,
+                                     flowGen: Int = 0, retreatAfterGrant: Boolean = false,
+                                     force: Boolean = false,
+                                     rootMode: Int = ScreenConsentAuto.ROOT_DEFAULT):
+        ScreenConsentRequestOutcome {
         if (ScreenCaptureService.running) {
-            // 已授权时在途直拉/横幅请求一并作废，旧横幅不再重复分发
+            // 已授权时在途直拉/横幅请求一并作废，旧横幅不再重复分发；
+            // 同时清上一未授权周期冷却，授权随后被停止可立即恢复
+            noteScreenConsentGranted()
             clearPendingScreenLaunch()
             cancelScreenConsentNotification(ctx)
             Diag.log("[权限] $source 触发屏幕采集：已授权，无需再请求")
             if (flowGen != 0) clearServerFlow(flowGen)
-            return true
+            return ScreenConsentRequestOutcome(ScreenConsentRequestState.ALREADY_GRANTED)
         }
         val now = android.os.SystemClock.elapsedRealtime()
-        if (!force && now - lastScreenConsentAt < 15_000) {
-            Diag.log("[权限] $source 触发屏幕采集：15 秒内已请求过，跳过")
+        val retryAfterMs = if (force) 0L else
+            ScreenAutoRecovery.cooldownRetryAfterMs(lastScreenConsentAt, now)
+        if (retryAfterMs > 0L) {
+            Diag.log("[权限] $source 触发屏幕采集：请求冷却中，" +
+                "${(retryAfterMs + 999L) / 1000L} 秒后可重试")
             // 本轮没真正发起（在途的是先前流程）：清登记，断开不误停先前流程
             if (flowGen != 0) clearServerFlow(flowGen)
-            return true
+            return ScreenConsentRequestOutcome(
+                ScreenConsentRequestState.COOLDOWN, retryAfterMs)
         }
         lastScreenConsentAt = now
         // 前台在本应用普通页（主页/计算器/诊断/设置/引导）：当前页直接
@@ -634,11 +783,14 @@ object Perms {
                         retreatAfterGrant = true, rootMode = rootMode)
                 }
             }
-            return true
+            return ScreenConsentRequestOutcome(ScreenConsentRequestState.LAUNCHED)
         }
         // 后台触发：拉起落点页仅承载授权弹窗，成功退回桌面/来源
-        return requestScreenConsentLaunched(ctx, source, autoConfirm, flowGen,
+        val launched = requestScreenConsentLaunched(ctx, source, autoConfirm, flowGen,
             retreatAfterGrant = true, rootMode = rootMode)
+        return ScreenConsentRequestOutcome(
+            if (launched) ScreenConsentRequestState.LAUNCHED
+            else ScreenConsentRequestState.FAILED)
     }
 
     /**
@@ -1082,7 +1234,10 @@ object Perms {
         runtime.forEach { cmds += "pm grant --user $userId $pkg $it" }
         cmds += "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS"
         if (Build.VERSION.SDK_INT >= 26) cmds += "cmd appops set $pkg REQUEST_INSTALL_PACKAGES allow"
+        // 悬浮窗包级+uid 级都落 allow：设置页开关认 uid 模式，
+        // 只设包级在部分 ROM 采集关闭后仍失效，不算永久授权
         cmds += "cmd appops set $pkg SYSTEM_ALERT_WINDOW allow"
+        cmds += "cmd appops set --uid $pkg SYSTEM_ALERT_WINDOW allow"
         cmds += "cmd appops set $pkg WRITE_SETTINGS allow"
         if (Build.VERSION.SDK_INT >= 30) cmds += "cmd appops set --uid $pkg MANAGE_EXTERNAL_STORAGE allow"
         if (Build.VERSION.SDK_INT >= 34) cmds += "cmd appops set $pkg USE_FULL_SCREEN_INTENT allow"
@@ -1147,6 +1302,7 @@ object Perms {
         // root/ADB 都只走已授权静默通道：授权证据失效时首条失败即整段
         // 中止回退下一级，不逐条重试反复弹 root/ADB 授权框堵住授权链。
         var channelAborted = false
+        var overlayUidAllowOk = false
         fun runRoot(cmd: String): Boolean {
             val r = execRoot(ctx, cmd)
             if (r == RootResult.ABORT) channelAborted = true
@@ -1166,6 +1322,16 @@ object Perms {
                 success
             }
             if (done) ok++
+            if (done && cmd.contains("SYSTEM_ALERT_WINDOW") && cmd.contains("--uid")) {
+                overlayUidAllowOk = true
+            }
+        }
+        // shell 已把悬浮窗 uid 模式落 allow：采集期间 canDrawOverlays
+        // 本就为真，靠状态判定分不出临时/永久，须按命令成功登记
+        // 永久，否则一键授权后续阶段误报悬浮窗仍剩余
+        if (overlayUidAllowOk && Settings.canDrawOverlays(ctx)) {
+            overlayKnownPermanent = true
+            overlayTemporaryNoChannelLogged = false
         }
         checkGrantCancelled()
         // 无障碍单独走现成通道（保留其他已开启服务、写回重绑）
@@ -1485,6 +1651,16 @@ object Perms {
                         waitBindingLag(appCtx, id)
                         checkGrantCancelled()
                         if (isGranted(appCtx, id) == true) { grantCurrentId = ""; continue }
+                        // 悬浮窗采集临时打开时设置开关已是开态，无障碍
+                        // 点开关只会点关；落永久靠 shell 阶段/监测，
+                        // 无 shell 通道明确留剩余，不等满超时
+                        if (id == "overlay" &&
+                            overlayState(appCtx) == OverlayPermanentGrant.State.TEMPORARY) {
+                            Diag.log("[权限] 一键授权悬浮窗为屏幕采集临时打开，" +
+                                "无障碍不点已打开开关，待 ADB/root 落永久或采集关闭后设置页打开")
+                            grantCurrentId = ""
+                            continue
+                        }
                         BbAccessibilityService.armGrantAutoClick(id)
                         Diag.log("[权限] 一键授权无障碍点击处理 $id")
                         requestLocal(appCtx, id)
@@ -1559,6 +1735,13 @@ object Perms {
                     checkGrantCancelled()
                     if (isGranted(appCtx, id) == true) {
                         Diag.log("[权限] 一键授权弹窗手动 $id 已授权，跳过")
+                        grantCurrentId = ""
+                        continue
+                    }
+                    if (id == "overlay" &&
+                        overlayState(appCtx) == OverlayPermanentGrant.State.TEMPORARY) {
+                        Diag.log("[权限] 一键授权悬浮窗为屏幕采集临时打开，" +
+                            "弹窗不点已打开开关，待 ADB/root 落永久或采集关闭后设置页打开")
                         grantCurrentId = ""
                         continue
                     }
