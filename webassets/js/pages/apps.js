@@ -281,8 +281,8 @@ function showBatchUninstall() {
       };
       const name = document.createElement('span');
       name.className = 'bb-device-pick-name';
-      name.textContent = (it.label || it.package) + '（' + it.package + '）';
-      name.title = it.package;
+      name.textContent = (it.label || it.package) + (it.version ? ' ' + it.version : '') + '（' + it.package + '）';
+      name.title = name.textContent;
       label.append(check, name);
       if (it.system) {
         const tag = document.createElement('span');
