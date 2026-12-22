@@ -2,7 +2,7 @@
 // 客户端录制（进行中只在设备本地，停止后上传）。成品都落服务端媒体库
 // screen-recordings 目录持久化，下方相册式网格预览播放/下载/删除。
 // 进行中状态以服务端内存为准，多浏览器共享、任一端可停（最新指令为准）。
-import { $, fmtTime, fmtSize, fmtSpeed, fmtDuration, modalHead } from '../core/dom.js';
+import { $, fmtTime, fmtSize, fmtSpeed, fmtDuration, modalHead, createSpeedTracker } from '../core/dom.js';
 import { streamDownload, downloadProgressText } from '../core/download.js';
 import { postData, friendlyError } from '../core/remote.js';
 import { api } from '../core/auth.js';
@@ -38,7 +38,11 @@ const loadSettings = () => {
 };
 let settings = loadSettings();
 
-let active = null;        // 服务端进行中任务 {mode,format,channel,sound,soundSource,name,startedAt}
+let active = null;        // 服务端进行中任务 {mode,format,channel,sound,soundSource,name,startedAt,received}
+// 服务端录制实时流量（同录音页）：轮询 active.received 累计字节，
+// createSpeedTracker 滑窗算速度；新一轮录制/切设备重置，不串上一轮。
+const streamTracker = createSpeedTracker();
+let streamKey = '';
 let items = [];
 let busy = false;         // 本页启停请求在途
 let lastResultSeq = 0;
@@ -81,6 +85,13 @@ function renderButtons() {
         active.mode === 'server' ? t('scr_server') : t('scr_client'),
         channelLabel(active.channel) + ' · ' + formatLabel(active.format),
         fmtDuration(sec));
+      // 服务端录制实时流量：累计已接收 + 实时速度（同录音页口径）；
+      // 客户端录制进行中不上传，无实时流量不显示。
+      if (active.mode === 'server') {
+        const received = active.received || 0;
+        status.textContent += ' · ' + fmtSize(received) +
+          ' · ' + fmtSpeed(streamTracker.sample(received));
+      }
     } else if (!devState.list.length || !currentDeviceId()) {
       status.textContent = t('err_no_device');
     } else if (!online) {
@@ -129,6 +140,11 @@ async function removeMedia(it) {
 }
 
 // 相册式瓦片：MP4 首帧预览+▶、GIF 动图预览，点击 openMedia 播放/预览。
+// 瓦片按 id 复用（同相机页口径）：2 秒轮询刷新不再全量重建
+// img/video 元素，否则每个周期 GIF 重新请求/解码、MP4 重新拉
+// 元数据首帧，服务端与浏览器都白耗资源。GIF 动起来本身只是
+// 浏览器本地解码循环，首次加载后走缓存（max-age=300），不持续
+// 占服务端；MP4 只 preload=metadata 拉首帧附近 Range 数据。
 function tile(it, idx) {
   const col = document.createElement('div');
   col.className = 'col-6 col-md-4 col-lg-3 col-xl-2';
@@ -191,6 +207,26 @@ function tile(it, idx) {
     isVideo ? 'video' : 'image', it.name, null,
     () => msg(t('gallery_play_fail', 'H.264')));
   col.appendChild(box);
+  col._refs = { box, time, dl, del, chk, no, isVideo };
+  return col;
+}
+
+const tileCache = new Map();
+function updateTile(col, it, idx) {
+  const r = col._refs;
+  r.box.title = it.name || '';
+  const devLabel = it.deviceName || (it.deviceId && it.deviceId !== 'unknown' ? it.deviceId.slice(0, 8) : t('media_device_unknown'));
+  r.time.textContent = devLabel + ' · ' + fmtTime(it.createdAt ? new Date(it.createdAt).getTime() : 0) + ' · ' + fmtSize(it.size);
+  r.dl.textContent = t('download');
+  r.dl.onclick = e => { e.stopPropagation(); downloadMedia(it); };
+  r.del.title = t('scr_delete_confirm');
+  r.del.onclick = e => { e.stopPropagation(); removeMedia(it); };
+  r.chk.checked = selected.has(it.id);
+  r.chk.onchange = () => { r.chk.checked ? selected.add(it.id) : selected.delete(it.id); syncBatch(); };
+  r.no.textContent = String(idx + 1);
+  r.box.onclick = () => openMedia('/api/media/file/' + encodeURIComponent(it.id),
+    r.isVideo ? 'video' : 'image', it.name, null,
+    () => msg(t('gallery_play_fail', 'H.264')));
   return col;
 }
 
@@ -198,8 +234,19 @@ function renderMedia() {
   const grid = $('#scrMediaGrid');
   if (!grid) return;
   const r = rows();
-  grid.textContent = '';
-  r.forEach((it, i) => grid.appendChild(tile(it, i)));
+  // 清掉已删除项的瓦片缓存（搜索过滤掉的仍在 items 里，保留复用）
+  const alive = new Set(items.map(x => x.id));
+  for (const id of [...tileCache.keys()]) if (!alive.has(id)) tileCache.delete(id);
+  const keep = new Set();
+  r.forEach((it, i) => {
+    let col = tileCache.get(it.id);
+    if (col) updateTile(col, it, i);
+    else { col = tile(it, i); tileCache.set(it.id, col); }
+    keep.add(col);
+    // 已在正确位置不动（移动 video 节点可能重拉元数据），位置不对才插入
+    if (grid.children[i] !== col) grid.insertBefore(col, grid.children[i] || null);
+  });
+  for (const col of [...grid.children]) if (!keep.has(col)) col.remove();
   const empty = $('#scrMediaEmpty');
   if (empty) empty.classList.toggle('d-none', r.length > 0);
   const count = $('#scrCount');
@@ -218,6 +265,8 @@ async function refresh() {
     const d = await r.json().catch(() => ({}));
     if (devId !== currentDeviceId()) return; // 切设备后旧响应不覆盖
     active = d.active || null;
+    const key = active ? active.mode + ':' + active.startedAt + ':' + active.name : '';
+    if (key !== streamKey) { streamKey = key; streamTracker.reset(); }
     items = d.items || [];
     const result = d.result;
     if (result && result.seq > lastResultSeq) {
@@ -392,7 +441,7 @@ $('#scrBatchDel').onclick = async () => {
 };
 
 onDevicesChange(() => { renderButtons(); refresh(); });
-onDeviceChange(() => { active = null; lastResultSeq = 0; selected.clear(); renderButtons(); refresh(); });
+onDeviceChange(() => { active = null; streamKey = ''; streamTracker.reset(); lastResultSeq = 0; selected.clear(); renderButtons(); refresh(); });
 onLangChange(() => { renderButtons(); renderMedia(); });
 
 // 多浏览器同步：WS 唤醒帧即重拉服务端状态，2 秒轮询兜底；

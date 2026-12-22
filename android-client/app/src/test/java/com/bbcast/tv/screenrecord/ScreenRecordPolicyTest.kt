@@ -127,6 +127,34 @@ class ScreenRecordPolicyTest {
     }
 
     @Test
+    fun adbClientMp4FileAccessBySdk() {
+        fun access(sdk: Int, s: ScreenRecordPolicy.Settings) =
+            (ScreenRecordPolicy.decide(sdk, s) as ScreenRecordPolicy.Decision.Ok)
+                .plan.adbMp4FileAccess
+        val adbClientMp4 = settings(channel = ScreenRecordPolicy.Channel.ADB)
+        // Android 11+ 分区存储：shell 新建文件归 shell 所有，应用
+        // 打开读可能被拒（安卓 14 extractor 失败），须预创建归属。
+        for (sdk in listOf(30, 31, 34)) {
+            assertEquals(ScreenRecordPolicy.AdbMp4FileAccess.APP_OWNED,
+                access(sdk, adbClientMp4))
+        }
+        // Android 10 及以下直读，不走预创建/复制。
+        for (sdk in listOf(23, 28, 29)) {
+            assertEquals(ScreenRecordPolicy.AdbMp4FileAccess.DIRECT,
+                access(sdk, adbClientMp4))
+        }
+        // 服务端模式/GIF/其他通道不写 shell 文件，恒 DIRECT。
+        assertEquals(ScreenRecordPolicy.AdbMp4FileAccess.DIRECT,
+            access(34, settings(ScreenRecordPolicy.Mode.SERVER,
+                channel = ScreenRecordPolicy.Channel.ADB)))
+        assertEquals(ScreenRecordPolicy.AdbMp4FileAccess.DIRECT,
+            access(34, settings(format = ScreenRecordPolicy.Format.GIF,
+                channel = ScreenRecordPolicy.Channel.ADB)))
+        assertEquals(ScreenRecordPolicy.AdbMp4FileAccess.DIRECT,
+            access(34, settings()))
+    }
+
+    @Test
     fun serverFrameHeaderLayout() {
         val payload = byteArrayOf(0x11, 0x22, 0x33)
         val frame = ScreenRecordFrame.build(

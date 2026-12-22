@@ -1,6 +1,9 @@
 package com.bbcast.tv.screenrecord
 
 import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.os.Build
 import com.bbcast.tv.Adb
 import com.bbcast.tv.Diag
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +34,8 @@ class AdbChannel : ScreenRecordChannel {
     private var h264: H264SurfaceEncoder? = null
     private var jpegSender: JpegFrameSender? = null
     private var outputFile: File? = null
+    private var plan: ScreenRecordPolicy.Plan? = null
+    private var clientMp4 = false
     @Volatile private var running = false
     @Volatile private var captureError: String? = null
     private var frameCount = 0
@@ -51,6 +56,8 @@ class AdbChannel : ScreenRecordChannel {
         }
         this.ctx = ctx.applicationContext
         this.outputFile = outputFile
+        this.plan = plan
+        clientMp4 = settings.format == ScreenRecordPolicy.Format.MP4 && sink == null
         running = true
         frameCount = 0
         captureError = null
@@ -66,6 +73,17 @@ class AdbChannel : ScreenRecordChannel {
         val (w, h) = ScreenRecordSize.capped(ctx, plan.maxSide)
         val path = outputFile.absolutePath
         val dir = outputFile.parent ?: throw IllegalStateException("录屏输出路径无效")
+        if (plan.adbMp4FileAccess == ScreenRecordPolicy.AdbMp4FileAccess.APP_OWNED) {
+            // Android 11+：应用先预创建空文件归应用所有，shell
+            // screenrecord 只截断写入；shell 新建则归 shell 所有，
+            // 停止后应用打开读被 FUSE 拒、混音 extractor 失败。
+            outputFile.parentFile?.mkdirs()
+            if (outputFile.exists()) outputFile.delete()
+            if (!outputFile.createNewFile()) {
+                throw IllegalStateException("录屏输出文件预创建失败：$path")
+            }
+            Diag.log("[录屏] ADB MP4 预创建应用归属文件（SDK=${Build.VERSION.SDK_INT}）")
+        }
         withContext(Dispatchers.IO) {
             Adb.exec(ctx, "mkdir -p '$dir'")
             val setsid = try {
@@ -222,6 +240,85 @@ class AdbChannel : ScreenRecordChannel {
         if (!out.exists() || out.length() == 0L) {
             throw IllegalStateException("录屏文件为空（ADB 未产生数据）：${out.absolutePath}")
         }
-        return out
+        return if (clientMp4) finalizeClientMp4(context, out) else out
+    }
+
+    /**
+     * ADB 客户端 MP4 收尾（与启停分开的独立步骤）：
+     * 等文件大小稳定（screenrecord 写完 moov 后才退出，大小不再
+     * 变即收尾完成，不靠固定等待判成功），Android 11+ 再 chmod
+     * 并复制到应用缓存目录（归应用所有，混音/上传读内部文件），
+     * 最后 MediaExtractor 探针确认有视频轨才交模块混音/上传；
+     * 探针失败明确报错并带 shell ls 诊断，不把坏文件交下去
+     * 在混音层报无上下文的 extractor 错误。
+     */
+    private suspend fun finalizeClientMp4(ctx: Context, out: File): File {
+        withContext(Dispatchers.IO) {
+            var last = -1L
+            var stable = 0
+            val deadline = System.currentTimeMillis() + 5_000
+            while (System.currentTimeMillis() < deadline) {
+                val len = out.length()
+                if (len > 0 && len == last) {
+                    if (++stable >= 2) break
+                } else {
+                    stable = 0
+                    last = len
+                }
+                delay(300)
+            }
+        }
+        var result = out
+        if (plan?.adbMp4FileAccess == ScreenRecordPolicy.AdbMp4FileAccess.APP_OWNED) {
+            try {
+                Adb.exec(ctx, "chmod 644 '${out.absolutePath}'; echo ok")
+            } catch (e: Exception) {
+                Diag.log("[录屏] ADB MP4 chmod 失败（继续复制校验）：${e.message}")
+            }
+            val copy = File(ctx.cacheDir, "screenrecord/${out.name}")
+            copy.parentFile?.mkdirs()
+            withContext(Dispatchers.IO) {
+                out.inputStream().use { inp ->
+                    copy.outputStream().use { o -> inp.copyTo(o) }
+                }
+            }
+            if (copy.length() != out.length()) {
+                throw IllegalStateException(
+                    "ADB 录屏文件复制不完整（${copy.length()}/${out.length()} 字节）")
+            }
+            out.delete()
+            result = copy
+        }
+        val tracks = probeVideoTracks(result)
+        if (tracks <= 0) {
+            val ls = try {
+                Adb.exec(ctx, "ls -l '${result.absolutePath}' 2>&1; echo ---").trim()
+            } catch (e: Exception) { e.message ?: "" }
+            throw IllegalStateException(
+                "ADB 录屏 MP4 无可读视频轨（SDK=${Build.VERSION.SDK_INT}，" +
+                    "${result.length()} 字节，文件未收尾或无权读取）：$ls")
+        }
+        Diag.log("[录屏] ADB MP4 收尾校验通过（${result.length()} 字节，视频轨 $tracks）")
+        return result
+    }
+
+    /** MediaExtractor 探针：返回视频轨数，打不开/无视频轨返回 0。 */
+    private fun probeVideoTracks(file: File): Int {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            var n = 0
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i)
+                    .getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) n++
+            }
+            n
+        } catch (e: Exception) {
+            Diag.log("[录屏] ADB MP4 探针失败：${e.javaClass.simpleName}: ${e.message}")
+            0
+        } finally {
+            extractor.release()
+        }
     }
 }

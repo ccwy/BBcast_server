@@ -21,7 +21,13 @@ object Mp4AudioMuxer {
         var muxer: MediaMuxer? = null
         var encoder: MediaCodec? = null
         try {
-            extractor.setDataSource(videoFile.absolutePath)
+            try {
+                extractor.setDataSource(videoFile.absolutePath)
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "录屏 MP4 无法打开混音（${videoFile.length()} 字节，" +
+                        "文件未收尾或无权读取）：${e.message}")
+            }
             var videoTrack = -1
             var videoFormat: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {

@@ -29,6 +29,9 @@ type screenRecordingActive struct {
 	SoundSource string `json:"soundSource"` // none | shell | screen
 	Name        string `json:"name"`
 	StartedAt   int64  `json:"startedAt"` // Unix 毫秒，前端据此算已录时长
+	// Received server 模式累计已接收帧字节（快照时从会话填，
+	// 前端实时流量/速度显示同录音页）；client 模式恒 0。
+	Received int64 `json:"received"`
 	// stopping 停止在途标记（不下发前端）：双浏览器同时停时后到者明确冲突，
 	// 不重复下发 stop 把先到者的封装/上传打断。
 	stopping bool
@@ -50,6 +53,9 @@ func (s *Server) screenRecSnapshot(tenant, deviceID string) (*screenRecordingAct
 	var active *screenRecordingActive
 	if a, ok := s.screenRec[screenRecKey(tenant, deviceID)]; ok {
 		cp := a
+		if sess := s.screenRecSessions[screenRecKey(tenant, deviceID)]; sess != nil {
+			cp.Received = sess.received
+		}
 		active = &cp
 	}
 	var result *screenRecordingResult

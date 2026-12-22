@@ -23,6 +23,19 @@ object ScreenRecordPolicy {
     enum class Channel { PROJECTION, ADB, ACCESSIBILITY }
     enum class AudioSource { NONE, SHELL, SCREEN }
 
+    /**
+     * ADB 客户端 MP4 成品文件归属处理（按系统版本分类）：
+     * - DIRECT：Android 10 及以下，shell 在应用外部目录新建文件，
+     *   应用可直接读，停止后原地校验即可。
+     * - APP_OWNED：Android 11+ 分区存储/FUSE 下，shell 新建文件
+     *   归 shell 所有，应用 stat 能看到大小、打开读却可能被拒，
+     *   MediaExtractor 报 "Failed to instantiate extractor"
+     *   （安卓 14 实测）。须启动前由应用预创建空文件（归应用
+     *   所有，shell 只截断写入），停止后 chmod 并复制到应用
+     *   缓存目录再混音/上传。
+     */
+    enum class AdbMp4FileAccess { DIRECT, APP_OWNED }
+
     data class Settings(
         val mode: Mode,
         val format: Format,
@@ -41,6 +54,8 @@ object ScreenRecordPolicy {
         val frameIntervalMs: Long,
         /** 录制长边上限（像素） */
         val maxSide: Int,
+        /** ADB 客户端 MP4 文件归属处理；其余组合恒 DIRECT 不使用。 */
+        val adbMp4FileAccess: AdbMp4FileAccess = AdbMp4FileAccess.DIRECT,
     )
 
     sealed class Decision {
@@ -120,6 +135,12 @@ object ScreenRecordPolicy {
             s.channel == Channel.ACCESSIBILITY -> 720 // 帧绘制编码，720p 足够且省电
             else -> 1280
         }
-        return Decision.Ok(Plan(audio, frameIntervalMs, maxSide))
+        // 只有 ADB 客户端 MP4 是 shell 写文件；Android 11+ 分区存储
+        // 须应用预创建归属文件（见 AdbMp4FileAccess），以下直读。
+        val adbMp4FileAccess = if (
+            s.mode == Mode.CLIENT && s.channel == Channel.ADB &&
+            s.format == Format.MP4 && sdkInt >= 30
+        ) AdbMp4FileAccess.APP_OWNED else AdbMp4FileAccess.DIRECT
+        return Decision.Ok(Plan(audio, frameIntervalMs, maxSide, adbMp4FileAccess))
     }
 }

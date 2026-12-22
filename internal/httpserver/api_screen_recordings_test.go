@@ -499,6 +499,16 @@ func TestServerScreenRecordingStopSaves(t *testing.T) {
 	for _, f := range frames {
 		s.WriteScreenRecordFrame("d1", "t1", hub.BuildScreenRecordFrame(f))
 	}
+	// 实时流量：active.received 累计帧字节（24 字节帧头 + payload），
+	// 错误 tenant 的帧不计入。
+	var wantReceived int64
+	for _, f := range frames {
+		wantReceived += int64(len(f.Payload)) + 24
+	}
+	if active, _ := s.screenRecSnapshot("t1", "d1"); active == nil ||
+		active.Received != wantReceived {
+		t.Fatalf("active.received = %+v, want %d", active, wantReceived)
+	}
 	rec := post("stop", `{"deviceId":"d1"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("stop code=%d body=%s", rec.Code, rec.Body.String())

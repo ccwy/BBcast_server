@@ -42,6 +42,11 @@ type screenRecSession struct {
 	audio []srSample
 	jpeg  []srSample
 
+	// received 累计已接收帧字节（24 字节帧头 + payload），
+	// 前端录屏页实时流量/速度显示（同录音页 serverReceived 口径）；
+	// fail 释放样本后仍保留累计，不回退。
+	received int64
+
 	// err 首个接收错误（粘性）：置位后立即释放已缓冲样本，后续帧只丢弃，
 	// stop 时以此明确报错清会话。
 	err error
@@ -80,6 +85,7 @@ func (s *screenRecSession) addFrame(f hub.ScreenRecordFrame) error {
 		return s.fail(fmt.Errorf("服务端录屏格式无效: %s", s.format))
 	}
 	data := f.Payload
+	s.received += int64(len(data)) + 24 // kind=5 帧头 24 字节
 	switch f.Track {
 	case hub.ScreenRecordTrackH264:
 		if f.Width > 0 && f.Height > 0 {
