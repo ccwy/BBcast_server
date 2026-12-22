@@ -2291,7 +2291,8 @@ class BbAccessibilityService : AccessibilityService() {
         // source 是文案/开关源节点：节点点击走可点祖先，几何手势与
         // 复核都认源节点 bounds。旧逻辑拿祖先容器复核，容器无文案
         // 时 stillSame 恒 false，点标题/容器也误报生效、不走手势。
-        fun click(source: AccessibilityNodeInfo, label: String, pkg: String, kind: String): Boolean {
+        fun click(source: AccessibilityNodeInfo, label: String, pkg: String, kind: String,
+                  verifyGranted: (() -> Boolean)? = null): Boolean {
             // 拒绝按钮永不点：点错拒绝会变永久拒绝，入口处硬拦
             if (listOf("不允许", "不允許", "拒绝", "拒絕", "取消", "Don't allow", "Don’t allow", "Deny", "Cancel",
                     // 相册有限访问档位永不点：点中只给所选照片，
@@ -2347,6 +2348,9 @@ class BbAccessibilityService : AccessibilityService() {
                 return now != windowsBefore
             }
             fun stillSame(): Boolean {
+                // 旧版开关行几何点击：文案节点切换后不变，只认实际
+                // 授权状态复核，否则误判未生效补手势把开关点回去
+                if (verifyGranted?.invoke() == true) return false
                 // 新窗口出现（开关点出允许弹窗/导航进新页）即点击
                 // 生效，不再对源位置补手势（会点到弹窗/外面误触）
                 if (windowChanged()) return false
@@ -2561,6 +2565,31 @@ class BbAccessibilityService : AccessibilityService() {
                         performGlobalAction(GLOBAL_ACTION_BACK)
                     }
                     continue
+                }
+            }
+            // 0a) 旧版（SDK 26–27）开关页：开关节点横屏可能不在
+            // 可见区、行文案与新版不同，通用关联认不到。按策略
+            // 模块给的开关行/应用行文案几何点击整行，复核认实际
+            // 授权；确认弹窗已出现时不点行，交通用允许按钮处理。
+            // SDK 28+ 策略返回空，通用路径不变。
+            val legacyLabels = LegacyGrantSwitch.rowLabels(
+                Build.VERSION.SDK_INT, targetId, appLabel)
+            if (legacyLabels.isNotEmpty() && pkg.contains("settings") &&
+                Perms.isGranted(this, targetId) != true &&
+                !(windowTexts.any { t -> allow.any { eqText(t, it) } } &&
+                    windowTexts.any { t -> deny.any { eqText(t, it) } })) {
+                for (label in legacyLabels) {
+                    val n = nodes.firstOrNull { node ->
+                        if (!node.isVisibleToUser || !node.isEnabled) return@firstOrNull false
+                        val b = Rect(); node.getBoundsInScreen(b)
+                        b.width() > 0 && b.height() > 0 &&
+                            texts(node).any { eqText(it, label) }
+                    } ?: continue
+                    // 只点首个命中的行：节流期内也不退去点次选文案
+                    // （通知详情页应用名是页眉）或通用导航的页标题
+                    click(n, label, pkg, "旧版开关行几何",
+                        verifyGranted = { Perms.isGranted(this, targetId) == true })
+                    return
                 }
             }
             // 0b) 运行时权限弹窗（安卓10+ permissioncontroller/
