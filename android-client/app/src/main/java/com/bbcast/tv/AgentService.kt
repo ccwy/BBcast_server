@@ -1325,7 +1325,18 @@ class AgentService : Service() {
      *  同口径）。此前拨开只改开关值、不触发任何动作，ADB 已开、开关
      *  已开也要等下次开机/覆盖升级/服务端点权限项，表现为功能失效。 */
     internal fun onScreenAutoWatchdogEnabled() {
+        // 显式拨开是人工/服务端干预：清运行中失效自动恢复的
+        // 防反复计数，封顶后关再开可立即再恢复
+        clearScreenAutoRecoveryAttempts()
         scheduleScreenConsentAfterBoot("看门狗开启", "服务端拨开开关", explicit = true)
+    }
+
+    /** 屏幕采集运行中失效（投影被系统停止/令牌失效）：看门狗
+     *  开着就排既有自动授权任务重新授权（等通道、自动确认），
+     *  关着与防反复封顶已在 notify 入口判定忽略，不到这里。 */
+    internal fun onScreenAutoProjectionLost() {
+        scheduleScreenConsentAfterBoot("运行中失效",
+            "屏幕采集运行中失效后按看门狗开关自动重新授权", explicit = true)
     }
 
     /** 自动确认通道刚就绪（ADB 授权成功/无障碍绑定/root 首次授权）：
@@ -1465,7 +1476,7 @@ class AgentService : Service() {
             // 通道就绪时 Agent 未运行、经 notifyScreenAutoChannelReady
             // 拉起投递：与实例直调同口径显式触发，不受开机窗口限制
             scheduleScreenConsentAfterBoot(source, "广播触发",
-                explicit = source in SCREEN_AUTO_CHANNEL_SOURCES)
+                explicit = source in SCREEN_AUTO_EXPLICIT_SOURCES)
         }
         if (intent?.action == ACTION_ADDR_CHANGED) {
             Diag.log("[地址] 服务器地址已变更，重新连接 ${ServerConfig.baseUrl(this)}")
@@ -1563,9 +1574,68 @@ class AgentService : Service() {
 
         fun addrChanged(ctx:Context){try{ctx.startService(Intent(ctx,AgentService::class.java).setAction(ACTION_ADDR_CHANGED).putExtra(EXTRA_FGS_OBLIGATION,false))}catch(_:Exception){}}
 
-        /** 自动确认通道刚就绪的来源标记：投递到未运行的 Agent 时
-         *  按显式触发处理（不受开机窗口限制）。 */
-        private val SCREEN_AUTO_CHANNEL_SOURCES = setOf("ADB授权", "无障碍开启", "Root授权")
+        /** 显式触发的来源标记（通道刚就绪/运行中失效）：投递到
+         *  未运行的 Agent 时按显式触发处理（不受开机窗口限制）。 */
+        private val SCREEN_AUTO_EXPLICIT_SOURCES =
+            setOf("ADB授权", "无障碍开启", "Root授权", "运行中失效")
+
+        /** 运行中失效自动恢复的已发起时刻（elapsedRealtime）：
+         *  进程内滚动窗口防反复弹窗，Agent 重启不丢（同进程）；
+         *  进程被杀后由开机/通道就绪触发接管，不靠本计数。 */
+        private val screenAutoRecoveryAttempts = mutableListOf<Long>()
+
+        private fun clearScreenAutoRecoveryAttempts() {
+            synchronized(screenAutoRecoveryAttempts) { screenAutoRecoveryAttempts.clear() }
+        }
+
+        /**
+         * 屏幕采集运行中失效通知（投影被系统停止/令牌失效）：
+         * screenAuto 开着排自动重新授权，关着忽略；窗口内已恢复
+         * 满上限则抑制，不连环弹窗。判定口径见 [ScreenAutoRecovery]，
+         * 手动停止服务不走这里（采集服务侧已区分）。
+         */
+        fun notifyScreenAutoProjectionLost(ctx: Context, loss: ScreenAutoRecovery.Loss) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val decision = synchronized(screenAutoRecoveryAttempts) {
+                screenAutoRecoveryAttempts.removeAll {
+                    now - it !in 0 until ScreenAutoRecovery.WINDOW_MS
+                }
+                val d = ScreenAutoRecovery.decide(
+                    screenAutoEnabled = Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO),
+                    intentionalStop = false,
+                    nowMs = now,
+                    recentAttemptsMs = screenAutoRecoveryAttempts.toList(),
+                )
+                if (d == ScreenAutoRecovery.Decision.RECOVER) {
+                    screenAutoRecoveryAttempts.add(now)
+                }
+                d
+            }
+            when (decision) {
+                ScreenAutoRecovery.Decision.IGNORE_SWITCH_OFF ->
+                    Diag.log("[权限] 屏幕采集运行中失效（$loss），屏幕采集自动化看门狗已关闭，忽略自动重新授权")
+                ScreenAutoRecovery.Decision.SUPPRESS_REPEAT ->
+                    Diag.log("[权限] 屏幕采集运行中失效（$loss），" +
+                        "${ScreenAutoRecovery.WINDOW_MS / 60_000} 分钟内已自动重新授权 " +
+                        "${ScreenAutoRecovery.MAX_ATTEMPTS_IN_WINDOW} 次仍失效，抑制反复弹窗，" +
+                        "等窗口过期或关再开看门狗")
+                ScreenAutoRecovery.Decision.RECOVER -> {
+                    val svc = instance
+                    if (svc != null) {
+                        svc.onScreenAutoProjectionLost()
+                        return
+                    }
+                    try {
+                        ensureStarted(ctx, Intent(ctx, AgentService::class.java)
+                            .putExtra(EXTRA_SCREEN_CONSENT_SOURCE, "运行中失效"))
+                    } catch (e: Exception) {
+                        Diag.log("[权限] 屏幕采集运行中失效后拉起 Agent 排自动重新授权失败：" +
+                            "${e.javaClass.simpleName}，未触发")
+                    }
+                }
+                ScreenAutoRecovery.Decision.IGNORE_INTENTIONAL_STOP -> Unit
+            }
+        }
 
         /** 自动确认通道刚就绪通知（ADB 授权成功/无障碍绑定/root
          *  首次授权）：实例在运行直调排屏幕采集自动授权任务（看门狗

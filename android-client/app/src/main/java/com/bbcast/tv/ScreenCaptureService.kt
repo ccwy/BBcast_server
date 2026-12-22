@@ -131,6 +131,9 @@ class ScreenCaptureService : Service() {
     /** VirtualDisplay 当前输出是否挂着看屏 ImageReader（与编码器互斥） */
     @Volatile private var shotAttached = false
     @Volatile private var stopped = false
+    /** 本服务被主动停止（主页手动停/服务销毁）：投影随之停止不算
+     *  运行中失效，screenAuto 不抢回重新授权。 */
+    @Volatile private var intentionalStop = false
     private var spsPps: ByteArray? = null
     private var codecStr: String = "avc1.42E01E"
 
@@ -347,12 +350,24 @@ class ScreenCaptureService : Service() {
             proj.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
                     Diag.log("MediaProjection 被系统停止")
+                    // 旧服务实例的回调迟到时新授权可能已生效：只认
+                    // 当前实例的失效，不清新状态、不误触发重新授权
+                    val wasRunning = running && instance === this@ScreenCaptureService
                     projection = null
-                    running = false
-                    capturing = false
+                    if (instance === this@ScreenCaptureService) {
+                        running = false
+                        capturing = false
+                    }
                     shotAttached = false
                     try { AudioCapture.stop() } catch (_: Exception) {}
                     stopSelf()
+                    // 运行中失效：screenAuto 开着自动重新授权，
+                    // 关着忽略、反复失效封顶（判定在 Agent 侧）
+                    if (wasRunning && !intentionalStop) {
+                        AgentService.notifyScreenAutoProjectionLost(
+                            this@ScreenCaptureService,
+                            ScreenAutoRecovery.Loss.PROJECTION_STOPPED)
+                    }
                 }
             }, Handler(mainLooper))
             running = true
@@ -370,6 +385,29 @@ class ScreenCaptureService : Service() {
         return START_NOT_STICKY
     }
 
+    /**
+     * 令牌失效作废投影并通知自动恢复：createVirtualDisplay 因
+     * resultData 复用/超时抛错时投影对象还在、running 仍为真，
+     * 不作废则权限区假报已授权、后续开启永远失败。作废后
+     * screenAuto 开着自动重新授权，关着忽略（判定在 Agent 侧）。
+     * 调用方须已 teardownPipeline。
+     */
+    private fun invalidateProjectionAfterTokenFailure() {
+        val wasRunning = running && instance === this
+        projection = null
+        if (instance === this) {
+            running = false
+            capturing = false
+        }
+        shotAttached = false
+        try { AudioCapture.stop() } catch (_: Exception) {}
+        stopSelf()
+        if (wasRunning && !intentionalStop) {
+            AgentService.notifyScreenAutoProjectionLost(
+                this, ScreenAutoRecovery.Loss.TOKEN_INVALID)
+        }
+    }
+
     /** 前端开启实时画面：首次按需创建编码管线，之后 attach 输出 surface + 恢复编码 */
     @Synchronized
     private fun startPipelineInternal(): Boolean {
@@ -382,6 +420,12 @@ class ScreenCaptureService : Service() {
             } catch (e: Exception) {
                 Diag.log("创建采集管线失败：${e.message}")
                 teardownPipeline()
+                // 令牌失效不是编码器问题：作废投影走自动重新授权，
+                // 其余失败保留授权明确报错，不误触发弹窗
+                if (ScreenAutoRecovery.isTokenInvalidFailure(
+                        e.javaClass.name, e.message)) {
+                    invalidateProjectionAfterTokenFailure()
+                }
                 return false
             }
         } else if (!capturing) {
@@ -451,6 +495,13 @@ class ScreenCaptureService : Service() {
             true
         } catch (e: Exception) {
             Diag.log("[看屏] 投影截帧挂载失败：${e.javaClass.simpleName}: ${e.message}")
+            // 与实时画面管线同口径：令牌失效作废投影自动重新授权，
+            // 本次截帧仍明确失败，不拿失效投影假装成功
+            if (ScreenAutoRecovery.isTokenInvalidFailure(
+                    e.javaClass.name, e.message)) {
+                teardownPipeline()
+                invalidateProjectionAfterTokenFailure()
+            }
             false
         }
     }
@@ -786,9 +837,15 @@ class ScreenCaptureService : Service() {
 
     override fun onDestroy() {
         stopped = true
-        running = false
-        capturing = false
-        instance = null
+        // 主动停止服务（含主页手动停）：随后 projection.stop()
+        // 触发的 onStop 不算运行中失效，不自动抢回授权
+        intentionalStop = true
+        // 旧实例迟到销毁不 clobber 已生效的新授权状态
+        if (instance === this) {
+            running = false
+            capturing = false
+            instance = null
+        }
         teardownPipeline()
         try { projection?.stop() } catch (_: Exception) {}
         // 屏幕采集停止 => 实时画面结束，麦克风/内置声音也一并停止
