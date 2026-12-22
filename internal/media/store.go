@@ -186,7 +186,7 @@ func New(dir, tmpDir string, db *sql.DB) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("media: 缺少 SQLite 连接")
 	}
-	for _, sub := range []string{"", "recordings", "camera", "screenshots"} {
+	for _, sub := range []string{"", "recordings", "camera", "screenshots", "screen-recordings"} {
 		p := filepath.Join(dir, sub)
 		if fi, err := os.Lstat(p); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
 			_ = os.Chmod(p, 0o700)
@@ -198,7 +198,7 @@ func New(dir, tmpDir string, db *sql.DB) (*Store, error) {
 			if !e.IsDir() || isReservedSeg(e.Name()) {
 				continue
 			}
-			for _, sub := range []string{"", "recordings", "camera", "screenshots"} {
+			for _, sub := range []string{"", "recordings", "camera", "screenshots", "screen-recordings"} {
 				p := filepath.Join(dir, e.Name(), sub)
 				if fi, err := os.Lstat(p); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
 					_ = os.Chmod(p, 0o700)
@@ -281,7 +281,7 @@ func (s *Store) saveSized(deviceID, name, kind, source, ext string, r io.Reader,
 	}
 	source = strings.ToLower(strings.TrimSpace(source))
 	switch source {
-	case "camera", "gallery", "gallery-thumb", "files", "screenshot", "recording-device", "recording-server":
+	case "camera", "gallery", "gallery-thumb", "files", "screenshot", "recording-device", "recording-server", "screen-recording":
 	default:
 		return Item{}, errors.New("source 无效")
 	}
@@ -374,18 +374,20 @@ func (s *Store) saveSized(deviceID, name, kind, source, ext string, r io.Reader,
 	var full string
 	// 成品按设备分目录：media/<deviceId>/{recordings,camera,screenshots}/，
 	// 多台设备不再混放、无法区分归属。
-	if kind == "audio" || source == "screenshot" || source == "camera" {
+	if kind == "audio" || source == "screenshot" || source == "camera" || source == "screen-recording" {
 		sub := "camera"
 		if kind == "audio" {
 			sub = "recordings"
 		} else if source == "screenshot" {
 			sub = "screenshots"
+		} else if source == "screen-recording" {
+			sub = "screen-recordings"
 		}
 		dir := filepath.Join(s.dir, devSeg, sub)
 		if err := s.ensureDeviceDir(devSeg, sub); err != nil {
 			return Item{}, err
 		}
-		if sub == "camera" {
+		if sub == "camera" || sub == "screen-recordings" {
 			fileName = filepath.ToSlash(filepath.Join(devSeg, sub, fileName))
 			full = filepath.Join(dir, id+"."+ext)
 		} else {
@@ -478,12 +480,12 @@ func directID(rel string) string {
 // unknownDeviceSeg 旧混放文件（无法区分设备）迁移后的归属目录。
 const unknownDeviceSeg = "unknown"
 
-var mediaSubs = []string{"recordings", "camera", "screenshots"}
+var mediaSubs = []string{"recordings", "camera", "screenshots", "screen-recordings"}
 
 // isReservedSeg 媒体根目录下的保留名：旧混放子目录与临时目录名不能当设备目录。
 func isReservedSeg(seg string) bool {
 	switch seg {
-	case "recordings", "camera", "screenshots", "tmp":
+	case "recordings", "camera", "screenshots", "screen-recordings", "tmp":
 		return true
 	}
 	return false

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<script>(()=>{try{const m=localStorage.getItem('bbcast-theme')||'auto';const mode=['auto','light','dark'].includes(m)?m:'auto';const dark=mode==='dark'||(mode==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.bsTheme=dark?'dark':'light';document.documentElement.dataset.bbThemeMode=mode}catch(_){}})()</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<!-- @include partials/nav.html -->
+
+<div class="container-fluid py-3">
+  <section id="tab-screenrecord">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+      <button id="scrDevice" disabled class="btn btn-sm btn-outline-primary" data-i18n="scr_device">设备端录屏（保存到设备相册）</button>
+      <button id="scrClient" disabled class="btn btn-sm btn-outline-success" data-i18n="scr_client">客户端录屏（上传服务端保存）</button>
+      <button id="scrSettings" class="btn btn-sm btn-outline-secondary" data-i18n="scr_settings">设置</button>
+      <span id="scrStatus" class="small text-secondary" data-i18n="scr_idle">空闲</span>
+      <span id="scrMsg" class="small text-danger"></span>
+    </div>
+    <p class="text-secondary small mb-1" id="scrSummary"></p>
+    <p class="text-secondary small mb-3" data-i18n="scr_note">设备端录屏成品保存在设备相册 Movies/BBCast；客户端录屏进行中只在设备本地，停止后上传服务端媒体库 screen-recordings 目录保存，可在下方预览播放、下载、删除。</p>
+
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+      <span class="bb-card-title fw-semibold" data-i18n="scr_media">已保存的录屏</span>
+      <span id="scrCount" class="small text-secondary"></span>
+      <input id="scrSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
+      <label class="small text-secondary" data-i18n="limit_label">数量</label><select id="scrLimit" class="form-select form-select-sm w-auto"><option value="20">20</option><option value="50" selected>50</option><option value="100">100</option><option value="200">200</option></select>
+      <label class="small text-secondary"><input type="checkbox" class="form-check-input" id="scrSelectAll"> <span data-i18n="select_all">全选</span></label>
+      <button id="scrBatchDel" class="btn btn-sm btn-outline-danger" disabled data-i18n="batch_delete">批量删除</button>
+    </div>
+    <div id="scrMediaGrid" class="row g-2"></div>
+    <div id="scrMediaEmpty" class="alert alert-secondary d-none" data-i18n="scr_media_empty">暂无服务端保存的录屏（客户端录屏停止后显示在这里）</div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/screenrecord.js"></script>
+</body>
+</html>

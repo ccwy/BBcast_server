@@ -388,3 +388,34 @@ func TestMemPreviewSweepAndCap(t *testing.T) {
 		t.Fatalf("额度占满应落 tmp 预览，full=%s ok=%v", full, ok)
 	}
 }
+
+// 录屏成品落新建的 screen-recordings 持久化子目录，MP4/GIF 均可列表/读取/删除。
+func TestScreenRecordingStoredInOwnSubdir(t *testing.T) {
+	s := newTestStore(t)
+	mp4, err := s.Save("dev-1", "录屏-a.mp4", "video", "screen-recording", "mp4", strings.NewReader("mp4data"), 1<<20)
+	if err != nil {
+		t.Fatalf("save mp4: %v", err)
+	}
+	gif, err := s.Save("dev-1", "录屏-b.gif", "photo", "screen-recording", "gif", strings.NewReader("gifdata"), 1<<20)
+	if err != nil {
+		t.Fatalf("save gif: %v", err)
+	}
+	for _, it := range []Item{mp4, gif} {
+		_, full, ok := s.Get(it.ID)
+		if !ok {
+			t.Fatalf("get %s failed", it.ID)
+		}
+		if !strings.Contains(full, string(filepath.Separator)+"screen-recordings"+string(filepath.Separator)) {
+			t.Fatalf("path = %s, want screen-recordings subdir", full)
+		}
+		if it.DeviceID != "dev-1" {
+			t.Fatalf("device = %q", it.DeviceID)
+		}
+	}
+	if list := s.List("screen-recording"); len(list) != 2 {
+		t.Fatalf("list = %+v", list)
+	}
+	if !s.Delete(mp4.ID) || len(s.List("screen-recording")) != 1 {
+		t.Fatal("delete failed")
+	}
+}

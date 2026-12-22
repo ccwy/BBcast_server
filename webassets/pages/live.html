@@ -115,14 +115,16 @@
           <span data-i18n="dev_status">设备状态</span><span class="live-chevron">▾</span>
         </button>
         <div class="live-devlist" id="liveDevStatus"></div>
-        <div class="d-flex align-items-center gap-2">
-          <button type="button" class="live-panel-title live-collapse flex-grow-1" data-collapse="livePermList" aria-expanded="true">
-            <span data-i18n="client_perms">客户端权限（状态展示）</span><span class="live-chevron">▾</span>
-          </button>
-          <button type="button" id="permGrantAll" class="btn btn-sm btn-outline-success perm-grant-all-btn" disabled data-i18n="perm_grant_all" data-i18n-title="perm_grant_all_hint" title="手动一键授权：不受看门狗开关控制，root 已授权时静默优先；其后 ADB 直授，无效逐级无障碍/弹窗">一键授权</button>
-          <button type="button" id="permGrantAllCancel" class="btn btn-sm btn-outline-danger perm-grant-all-btn" disabled data-i18n="cancel" data-i18n-title="perm_grant_all_cancel_hint" title="取消正在进行的一键授权">取消</button>
+        <button type="button" class="live-panel-title live-collapse" data-collapse="livePermCard" aria-expanded="true">
+          <span data-i18n="client_perms">客户端权限（状态展示）</span><span class="live-chevron">▾</span>
+        </button>
+        <div id="livePermCard">
+          <div id="permGrantAllRow" class="perm-grant-all-row d-none">
+            <button type="button" id="permGrantAll" class="btn btn-sm btn-outline-success perm-grant-all-btn" disabled data-i18n="perm_grant_all" data-i18n-title="perm_grant_all_hint" title="手动一键授权：不受看门狗开关控制，root 已授权时静默优先；其后 ADB 直授，无效逐级无障碍/弹窗">一键授权</button>
+            <button type="button" id="permGrantAllCancel" class="btn btn-sm btn-outline-danger perm-grant-all-btn" disabled data-i18n="cancel" data-i18n-title="perm_grant_all_cancel_hint" title="取消正在进行的一键授权">取消</button>
+          </div>
+          <div class="live-permlist" id="livePermList"></div>
         </div>
-        <div class="live-permlist" id="livePermList"></div>
       </aside>
     </div>
   </section>

@@ -267,6 +267,10 @@ func (s *Server) shareDropDevice(deviceID string) {
 	delete(st.cameras, deviceID)
 	delete(st.talks, deviceID)
 	delete(st.deviceRecs, deviceID)
+	s.screenRecMu.Lock()
+	delete(s.screenRec, deviceID)
+	delete(s.screenRecResults, deviceID)
+	s.screenRecMu.Unlock()
 }
 
 // ---- 相机预览观看者租约 ----

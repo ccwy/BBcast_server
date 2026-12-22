@@ -2,6 +2,7 @@ package com.bbcast.tv
 
 import android.content.Context
 import com.bbcast.tv.rtc.RtcSession
+import com.bbcast.tv.screenrecord.ScreenRecordModule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -445,6 +446,16 @@ object CommandRouter {
                 "camera_record_stop" -> {
                     val meta = withContext(Dispatchers.IO) { CameraStream.stopRecording(ctx, client, uploadLease) }
                     true to meta
+                }
+                // 录屏独立模块（screenrecord 包）：此处只薄路由，不混实现。
+                "screen_record_start" -> {
+                    true to ScreenRecordModule.start(ctx, args)
+                }
+                "screen_record_stop" -> {
+                    true to ScreenRecordModule.stop(ctx, client, uploadLease)
+                }
+                "screen_record_status" -> {
+                    true to ScreenRecordModule.statusJson()
                 }
                 "notify_list" -> {
                     true to JSONObject()

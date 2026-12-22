@@ -21,7 +21,7 @@ import (
 
 // 每个页面路由都必须有对应的模板文件，避免新模块漏放模板后在线上 404。
 func TestPageRoutesHaveTemplates(t *testing.T) {
-	want := []string{"/", "/devices", "/install", "/location", "/live", "/camera", "/gallery", "/sms", "/calls", "/contacts", "/files", "/apps"}
+	want := []string{"/", "/devices", "/install", "/location", "/live", "/camera", "/gallery", "/sms", "/calls", "/contacts", "/files", "/apps", "/screenrecord"}
 	if pageRoutes["/"] != "devices.html" || pageRoutes["/live"] != "live.html" {
 		t.Errorf("首页应为设备管理、实时画面应为 /live，实际 /=%s /live=%s", pageRoutes["/"], pageRoutes["/live"])
 	}

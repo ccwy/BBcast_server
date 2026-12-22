@@ -1,6 +1,6 @@
 // 诊断日志、客户端权限、设备状态面板、设备操作
 import { api } from '../core/auth.js';
-import { currentDeviceId, deviceNoticeKey } from '../core/devices.js';
+import { currentDeviceId, deviceNoticeKey, deviceOnline, onDevicesChange } from '../core/devices.js';
 import { t, onLangChange } from '../core/i18n.js';
 import { friendlyError } from '../core/remote.js';
 
@@ -30,7 +30,14 @@ const permDetail = p => {
 };
 
 export const getTv = () => tv;
-export function resetDiag() { tv = null; resetGrantAllState(); }
+export function resetDiag() {
+  tv = null;
+  resetGrantAllState();
+  // 切设备清旧权限列表，不等新设备首帧 state 才替换，避免误看旧设备权限。
+  const list = document.getElementById('livePermList');
+  if (list) list.textContent = '';
+  syncGrantAllBtn();
+}
 
 /**
  * 设备权限闸门：读设备 state 里上报的 perms（id 见客户端 Perms.list）。
@@ -544,6 +551,9 @@ async function cancelGrantAllPerms() {
 function syncGrantAllBtn() {
   const btn = document.getElementById('permGrantAll');
   const cancelBtn = document.getElementById('permGrantAllCancel');
+  const row = document.getElementById('permGrantAllRow');
+  // 离线/无设备（含列表未加载）整行隐藏，不占卡内顶部位置。
+  if (row) row.classList.toggle('d-none', !deviceOnline());
   if (!btn) return;
   if (!btn.dataset.bound) { btn.dataset.bound = '1'; btn.addEventListener('click', grantAllPerms); }
   if (cancelBtn && !cancelBtn.dataset.bound) {
@@ -659,6 +669,9 @@ function renderDiag(m) {
     box.scrollTop = Math.max(0, oldTop + (box.scrollHeight - oldHeight));
   }
 }
+
+// 设备在线状态变化即同步一键授权行显隐（不等下一帧 state）。
+onDevicesChange(() => syncGrantAllBtn());
 
 // 语言切换后重新渲染动态面板（设备状态 / 权限 / 诊断日志）
 onLangChange(() => {

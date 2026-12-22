@@ -467,6 +467,7 @@ var mediaUploadOps = map[string]bool{
 	"gallery_fetch":      true,
 	"files_fetch":        true,
 	"rec_stop":           true,
+	"screen_record_stop": true,
 }
 
 // injectMediaLease 把 taskId 和初始租约塞进命令参数。客户端收到命令后才拿得到上传资格。
@@ -539,6 +540,17 @@ func mediaExpectation(op string, args map[string]any) (kinds []string, source st
 		return []string{"photo", "video", "file"}, "files", nil
 	case "rec_stop":
 		return []string{"audio"}, "recording-device", []string{"wav"}
+	case "screen_record_stop":
+		// 客户端录屏成品：mp4 是 video、gif 是 photo，args.format 收紧预期。
+		if f, ok := args["format"].(string); ok {
+			if f == "gif" {
+				return []string{"photo"}, "screen-recording", []string{"gif"}
+			}
+			if f == "mp4" {
+				return []string{"video"}, "screen-recording", []string{"mp4"}
+			}
+		}
+		return []string{"video", "photo"}, "screen-recording", []string{"mp4", "gif"}
 	}
 	return nil, "", nil
 }

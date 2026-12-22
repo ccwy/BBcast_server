@@ -33,7 +33,7 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, sess *a
 	b := hub.NewBrowser(sess.TenantID, deviceID, conn)
 	// 页面标识决定状态需求与分发范围：只有 live/install 消费 state 帧。
 	switch r.URL.Query().Get("page") {
-	case "live", "install", "location", "camera", "recordings":
+	case "live", "install", "location", "camera", "recordings", "screenrecord":
 		b.Page = r.URL.Query().Get("page")
 	}
 	// 无设备时不订阅推送（hub 亦拒绝空设备订阅），避免收到全部设备消息。

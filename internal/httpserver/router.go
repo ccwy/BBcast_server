@@ -67,6 +67,11 @@ type Server struct {
 	// renameMu 串行化设备改名，避免并发改名互相覆盖期望值/确认结果。
 	renameMu sync.Mutex
 
+	// screenRec 录屏进行中任务（内存，多浏览器共享）；见 api_screen_recordings.go。
+	screenRecMu      sync.Mutex
+	screenRec        map[string]screenRecordingActive
+	screenRecResults map[string]screenRecordingResult
+
 	// deletedPushes 推送删除墓碑（内存，24h）：删除帧当时丢失（断线）时
 	// 设备上线重发 push_delete，客户端停掉下载/待安装。记录已删库，
 	// 无墓碑则上线无从补偿。重启丢失可接受（帧丢失窗口本就短）。
@@ -178,22 +183,23 @@ const sessionCookie = "bbcast_sess"
 // pageRoutes 控制台页面路径 → webassets/pages 下的模板文件。
 // 首页 / 是设备管理（/devices 保留为同一页的旧路径），实时画面为 /live。
 var pageRoutes = map[string]string{
-	"/":           "devices.html",
-	"/devices":    "devices.html",
-	"/install":    "install.html",
-	"/location":   "location.html",
-	"/live":       "live.html",
-	"/camera":     "camera.html",
-	"/gallery":    "gallery.html",
-	"/sms":        "sms.html",
-	"/calls":      "calls.html",
-	"/contacts":   "contacts.html",
-	"/files":      "files.html",
-	"/apps":       "apps.html",
-	"/recordings": "recordings.html",
-	"/notify":     "notify.html",
-	"/cert":       "cert.html",
-	"/serveraddr": "serveraddr.html",
+	"/":             "devices.html",
+	"/devices":      "devices.html",
+	"/install":      "install.html",
+	"/location":     "location.html",
+	"/live":         "live.html",
+	"/camera":       "camera.html",
+	"/gallery":      "gallery.html",
+	"/sms":          "sms.html",
+	"/calls":        "calls.html",
+	"/contacts":     "contacts.html",
+	"/files":        "files.html",
+	"/apps":         "apps.html",
+	"/recordings":   "recordings.html",
+	"/notify":       "notify.html",
+	"/screenrecord": "screenrecord.html",
+	"/cert":         "cert.html",
+	"/serveraddr":   "serveraddr.html",
 }
 
 // sessionTokens 统一读取会话令牌：接口用请求头，页面与 WebSocket 同源于 Cookie。
@@ -595,6 +601,12 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleRecordings(w, r, sess, "rename")
 	case path == "/api/recordings/delete":
 		s.handleRecordings(w, r, sess, "delete")
+	case path == "/api/screen-recordings":
+		s.handleScreenRecordings(w, r, sess, "list")
+	case path == "/api/screen-recordings/start":
+		s.handleScreenRecordings(w, r, sess, "start")
+	case path == "/api/screen-recordings/stop":
+		s.handleScreenRecordings(w, r, sess, "stop")
 	case path == "/api/media":
 		s.handleMediaList(w, r, sess)
 	case path == "/api/screenshot":

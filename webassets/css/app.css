@@ -346,7 +346,8 @@ body.live-fs-lock { overflow: hidden !important; overscroll-behavior: none; }
 @media (hover:hover) and (pointer:fine){.live-collapse:hover { color: var(--bb-text); }}
 .live-chevron { font-size: 12px; line-height: 1; transition: transform .15s ease; }
 .live-collapse.collapsed .live-chevron { transform: rotate(-90deg); }
-/* 权限卡标题行：一键授权小按钮不被标题挤压换行，中英文文案完整一行 */
+/* 权限卡内顶部：一键授权/取消同行，中英文文案完整一行；离线/无设备整行隐藏 */
+.perm-grant-all-row { display: flex; align-items: center; gap: 8px; margin: 2px 2px 6px; }
 .perm-grant-all-btn { flex: 0 0 auto; white-space: nowrap; font-size: 12px; line-height: 1.35; padding: 2px 8px; }
 .live-statusbar { display: flex; flex-direction: column; gap: 6px; padding: 4px 2px 8px; border-bottom: 1px solid var(--bb-border); }
 .lsb-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--bb-text); flex-wrap: wrap; }
