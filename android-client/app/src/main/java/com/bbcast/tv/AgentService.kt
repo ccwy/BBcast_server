@@ -62,9 +62,6 @@ class AgentService : Service() {
     /** screenAuto 持续监测任务：开关开时每 2 秒跟踪授权状态，
      *  同时把采集临时打开的悬浮窗落永久。 */
     private var screenAutoMonitorJob: Job? = null
-    /** 自动拉起失败/取消/超时后的监测退避截止（elapsedRealtime）。 */
-    @Volatile private var screenAutoNextRetryAt = 0L
-    private var screenAutoMonitorCapLogged = false
     private var screenAutoMonitorErrLoggedAt = -600_000L
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
@@ -1334,8 +1331,8 @@ class AgentService : Service() {
     /**
      * screenAuto 持续跟踪监测：Agent 运行期间每 2 秒检查一次。
      * 开关开且屏幕采集未授权时排自动重新授权任务（任务内等
-     * ADB/无障碍/root 通道、请求冷却与授权结果）；主页手动停
-     * 抑制、任务在途、失败退避、窗口封顶时不重复弹窗。事件
+     * ADB/无障碍/root 通道与授权结果）；主页手动停与系统停止
+     * 同口径，无封顶无退避，有通道就无条件拉起。事件
      * 触发（投影停止/通道就绪/拨开关）仍即时排任务，监测只
      * 兜底漏检，不等下一轮。同一轮把采集临时打开的悬浮窗经
      * 已授权 ADB/root 落永久，采集关闭后不失效；悬浮窗维护
@@ -1362,61 +1359,18 @@ class AgentService : Service() {
         // 悬浮窗打开即永久：临时打开时 shell 落 AppOps，通道
         // 未就绪时每轮复查，刚就绪即落，不等采集关闭失效
         Perms.ensureOverlayPermanent(this)
-        val now = android.os.SystemClock.elapsedRealtime()
         val jobActive = synchronized(screenConsentLock) {
             screenConsentJob?.isActive == true
         }
         val decision = ScreenAutoRecovery.decideMonitor(
             screenAutoEnabled = Watchdogs.enabled(this, Watchdogs.SCREEN_AUTO),
             authorized = ScreenCaptureService.running,
-            intentionalStop = ScreenCaptureService.isIntentionalStopSuppressed(),
             jobActive = jobActive,
-            nowMs = now,
-            nextRetryAtMs = screenAutoNextRetryAt,
-            recentAttemptsMs = screenAutoRecoveryAttemptsSnapshot(now),
         )
-        when (decision) {
-            ScreenAutoRecovery.MonitorDecision.RECOVER -> {
-                screenAutoMonitorCapLogged = false
-                scheduleScreenConsentAfterBoot("持续监测",
-                    "屏幕采集自动化看门狗持续监测到未授权，自动重新授权",
-                    explicit = true, recoveryAttempt = true)
-            }
-            ScreenAutoRecovery.MonitorDecision.SUPPRESS_REPEAT -> {
-                if (!screenAutoMonitorCapLogged) {
-                    screenAutoMonitorCapLogged = true
-                    Diag.log("[权限] 屏幕采集持续监测：${ScreenAutoRecovery.WINDOW_MS / 60_000} " +
-                        "分钟内已自动重新授权 ${ScreenAutoRecovery.MAX_ATTEMPTS_IN_WINDOW} 次仍未授权，" +
-                        "抑制反复弹窗，窗口过期或关再开看门狗后继续监测恢复")
-                }
-            }
-            ScreenAutoRecovery.MonitorDecision.IGNORE_AUTHORIZED -> {
-                screenAutoMonitorCapLogged = false
-                screenAutoNextRetryAt = 0L
-            }
-            else -> screenAutoMonitorCapLogged = false
-        }
-    }
-
-    private fun screenAutoRecoveryAttemptsSnapshot(nowMs: Long): List<Long> =
-        synchronized(screenAutoRecoveryAttempts) {
-            screenAutoRecoveryAttempts.removeAll {
-                nowMs - it !in 0 until ScreenAutoRecovery.WINDOW_MS
-            }
-            screenAutoRecoveryAttempts.toList()
-        }
-
-    private fun screenAutoRecoveryCapReached(nowMs: Long): Boolean =
-        ScreenAutoRecovery.attemptsInWindow(
-            nowMs, screenAutoRecoveryAttemptsSnapshot(nowMs)) >=
-            ScreenAutoRecovery.MAX_ATTEMPTS_IN_WINDOW
-
-    private fun recordScreenAutoRecoveryAttempt(nowMs: Long) {
-        synchronized(screenAutoRecoveryAttempts) {
-            screenAutoRecoveryAttempts.removeAll {
-                nowMs - it !in 0 until ScreenAutoRecovery.WINDOW_MS
-            }
-            screenAutoRecoveryAttempts.add(nowMs)
+        if (decision == ScreenAutoRecovery.MonitorDecision.RECOVER) {
+            scheduleScreenConsentAfterBoot("持续监测",
+                "屏幕采集自动化看门狗持续监测到未授权，自动重新授权",
+                explicit = true)
         }
     }
 
@@ -1425,22 +1379,16 @@ class AgentService : Service() {
      *  同口径）。此前拨开只改开关值、不触发任何动作，ADB 已开、开关
      *  已开也要等下次开机/覆盖升级/服务端点权限项，表现为功能失效。 */
     internal fun onScreenAutoWatchdogEnabled() {
-        // 显式拨开是人工/服务端干预：清运行中失效自动恢复的
-        // 防反复计数与手动停止抑制，封顶后关再开可立即再恢复
-        clearScreenAutoRecoveryAttempts()
-        screenAutoNextRetryAt = 0L
-        ScreenCaptureService.clearIntentionalStopSuppression()
         scheduleScreenConsentAfterBoot("看门狗开启", "服务端拨开开关", explicit = true)
     }
 
     /** 屏幕采集运行中失效（投影被系统停止/令牌失效）：看门狗
      *  开着就排既有自动授权任务重新授权（等通道、自动确认），
-     *  关着与防反复封顶已在 notify 入口判定忽略，不到这里。 */
+     *  关着已在 notify 入口判定忽略，不到这里。无次数封顶。 */
     internal fun onScreenAutoProjectionLost() {
-        ScreenCaptureService.clearIntentionalStopSuppression()
         scheduleScreenConsentAfterBoot("运行中失效",
             "屏幕采集授权被停止后按看门狗开关自动重新授权",
-            explicit = true, recoveryAttempt = true)
+            explicit = true)
     }
 
     /** 自动确认通道刚就绪（ADB 授权成功/无障碍绑定/root 首次授权）：
@@ -1451,10 +1399,6 @@ class AgentService : Service() {
      *  ADB、无障碍均如此）。一键授权链内通道就绪也走这里，任务
      *  在下方等整链结束再判，不与链内屏幕采集项叠弹窗。 */
     internal fun onScreenAutoChannelReady(source: String) {
-        // 通道就绪是显式事件：解除手动停止抑制与失败退避，
-        // 与投影被停止事件同口径立即排自动重新授权
-        ScreenCaptureService.clearIntentionalStopSuppression()
-        screenAutoNextRetryAt = 0L
         scheduleScreenConsentAfterBoot(source, "$source 后按看门狗开关跑一次", explicit = true)
     }
 
@@ -1470,14 +1414,13 @@ class AgentService : Service() {
      * 但日志里没有采集任务。
      * [explicit]=显式事件/持续监测触发：不受开机窗口与 5 分钟
      * 去重限制，前台当前页授权成功留原页，后台拉起仍按落点
-     * 通路退回桌面。[recoveryAttempt]=投影停止/持续监测恢复：
-     * 真正拉起时计入 10 分钟封顶，等待通道/冷却不计数。
+     * 通路退回桌面。拉起只按 screenAuto 开关与 ADB/无障碍/root
+     * 通道区分：无封顶、无退避、绕过请求冷却，有通道就拉起。
      */
     private fun scheduleScreenConsentAfterBoot(
         source: String,
         reason: String,
         explicit: Boolean = false,
-        recoveryAttempt: Boolean = false,
     ) {
         if (!Watchdogs.enabled(this, Watchdogs.SCREEN_AUTO)) {
             Diag.log("[权限] $source 屏幕采集自动化看门狗已关闭，跳过自动触发（$reason）")
@@ -1538,14 +1481,7 @@ class AgentService : Service() {
                         return@launch
                     }
                     if (ScreenCaptureService.running) {
-                        screenAutoNextRetryAt = 0L
                         Diag.log("[权限] $source 屏幕采集已授权，无需再请求")
-                        return@launch
-                    }
-                    // 主页手动停后显式事件已解除抑制才排到这里；等待
-                    // 通道期间又手动停已授权投影时，不抢回重新授权
-                    if (ScreenCaptureService.isIntentionalStopSuppressed()) {
-                        Diag.log("[权限] $source 屏幕采集已被主页手动停止，取消自动重新授权")
                         return@launch
                     }
                     val channel = when {
@@ -1555,20 +1491,15 @@ class AgentService : Service() {
                         else -> null
                     }
                     if (channel != null) {
-                        val launchNow = android.os.SystemClock.elapsedRealtime()
-                        if (recoveryAttempt && screenAutoRecoveryCapReached(launchNow)) {
-                            Diag.log("[权限] $source 屏幕采集自动重新授权已达 " +
-                                "${ScreenAutoRecovery.WINDOW_MS / 60_000} 分钟 " +
-                                "${ScreenAutoRecovery.MAX_ATTEMPTS_IN_WINDOW} 次上限，抑制反复弹窗")
-                            return@launch
-                        }
                         val resultSeq0 = PermHost.screenResultSeq()
                         val outcome = withContext(Dispatchers.Main) {
                             // 允许自动确认；显式触发前台成功留原页，
-                            // 开机/覆盖升级成功退回桌面/来源应用
+                            // 开机/覆盖升级成功退回桌面/来源应用。
+                            // force 绕过通用请求冷却：看门狗拉起只按
+                            // 开关与通道区分，有通道无条件拉起
                             Perms.requestScreenConsentDetailed(
                                 applicationContext, source, autoConfirm = true,
-                                retreatAfterGrant = !explicit)
+                                retreatAfterGrant = !explicit, force = true)
                         }
                         when (outcome.state) {
                             Perms.ScreenConsentRequestState.COOLDOWN -> {
@@ -1586,29 +1517,17 @@ class AgentService : Service() {
                                 continue
                             }
                             Perms.ScreenConsentRequestState.ALREADY_GRANTED -> {
-                                screenAutoNextRetryAt = 0L
                                 return@launch
                             }
                             Perms.ScreenConsentRequestState.FAILED -> {
-                                if (recoveryAttempt) {
-                                    recordScreenAutoRecoveryAttempt(
-                                        android.os.SystemClock.elapsedRealtime())
-                                }
-                                screenAutoNextRetryAt =
-                                    android.os.SystemClock.elapsedRealtime() +
-                                        ScreenAutoRecovery.RETRY_BACKOFF_MS
                                 Diag.log("[权限] $source $channel，屏幕采集授权拉起失败，" +
-                                    "持续监测 ${ScreenAutoRecovery.RETRY_BACKOFF_MS / 1000} 秒后重试")
+                                    "持续监测下一轮立即重试")
                                 return@launch
                             }
                             Perms.ScreenConsentRequestState.LAUNCHED -> {
-                                if (recoveryAttempt) {
-                                    recordScreenAutoRecoveryAttempt(
-                                        android.os.SystemClock.elapsedRealtime())
-                                }
                                 Diag.log("[权限] $source $channel，触发屏幕采集授权")
                                 // 等授权结果期间任务保持在途，持续监测
-                                // 不重复拉起；取消/超时后退避再监测恢复
+                                // 不重复拉起；取消/超时后下一轮立即再拉
                                 val waitDeadline = android.os.SystemClock.elapsedRealtime() +
                                     ScreenAutoRecovery.RESULT_WAIT_MS
                                 while (isActive && !ScreenCaptureService.running &&
@@ -1629,14 +1548,10 @@ class AgentService : Service() {
                                     }
                                 }
                                 if (ScreenCaptureService.running) {
-                                    screenAutoNextRetryAt = 0L
                                     Diag.log("[权限] $source 屏幕采集自动重新授权完成")
                                 } else {
-                                    screenAutoNextRetryAt =
-                                        android.os.SystemClock.elapsedRealtime() +
-                                            ScreenAutoRecovery.RETRY_BACKOFF_MS
                                     Diag.log("[权限] $source 屏幕采集授权未完成（取消/拒绝/超时），" +
-                                        "持续监测 ${ScreenAutoRecovery.RETRY_BACKOFF_MS / 1000} 秒后重试")
+                                        "持续监测下一轮立即重试")
                                 }
                                 return@launch
                             }
@@ -1679,15 +1594,9 @@ class AgentService : Service() {
             // 同样清无障碍手动关判定窗（与 BootReceiver 去重）
             if (source == "覆盖升级") notePackageReplaced(this)
             // 通道就绪/投影停止时 Agent 未运行、经 notify 拉起投递：
-            // 与实例直调同口径显式触发，不受开机窗口限制；显式事件
-            // 解除主页手动停止抑制与失败退避
-            if (source in SCREEN_AUTO_EXPLICIT_SOURCES) {
-                ScreenCaptureService.clearIntentionalStopSuppression()
-                screenAutoNextRetryAt = 0L
-            }
+            // 与实例直调同口径显式触发，不受开机窗口限制
             scheduleScreenConsentAfterBoot(source, "广播触发",
-                explicit = source in SCREEN_AUTO_EXPLICIT_SOURCES,
-                recoveryAttempt = source == "运行中失效")
+                explicit = source in SCREEN_AUTO_EXPLICIT_SOURCES)
         }
         if (intent?.action == ACTION_ADDR_CHANGED) {
             Diag.log("[地址] 服务器地址已变更，重新连接 ${ServerConfig.baseUrl(this)}")
@@ -1790,45 +1699,20 @@ class AgentService : Service() {
         private val SCREEN_AUTO_EXPLICIT_SOURCES =
             setOf("ADB授权", "无障碍开启", "Root授权", "运行中失效")
 
-        /** 自动恢复真正拉起授权页的时刻（elapsedRealtime）：
-         *  进程内滚动窗口防反复弹窗，Agent 重启不丢（同进程）；
-         *  等待通道/冷却不计数，进程被杀后由持续监测接管。 */
-        private val screenAutoRecoveryAttempts = mutableListOf<Long>()
-
-        private fun clearScreenAutoRecoveryAttempts() {
-            synchronized(screenAutoRecoveryAttempts) { screenAutoRecoveryAttempts.clear() }
-        }
-
         /**
          * 屏幕采集授权被停止通知（投影被系统停止/令牌失效）：
          * 与 ADB/无障碍刚就绪同为显式事件，screenAuto 开着立即
-         * 排自动重新授权，关着忽略；窗口内已拉起满上限则抑制，
-         * 不连环弹窗，持续监测在窗口过期后继续恢复。判定口径
-         * 见 [ScreenAutoRecovery]，主页手动停止不走这里。
-         * 本次不预记恢复次数，任务真正拉起时才计数，等待通道/
-         * 请求冷却不耗封顶次数。
+         * 排自动重新授权，关着忽略；无次数封顶，有 ADB/无障碍/
+         * root 通道就无条件拉起。判定口径见 [ScreenAutoRecovery]；
+         * 主页手动停止由持续监测同口径恢复。
          */
         fun notifyScreenAutoProjectionLost(ctx: Context, loss: ScreenAutoRecovery.Loss) {
-            val now = android.os.SystemClock.elapsedRealtime()
-            val decision = synchronized(screenAutoRecoveryAttempts) {
-                screenAutoRecoveryAttempts.removeAll {
-                    now - it !in 0 until ScreenAutoRecovery.WINDOW_MS
-                }
-                ScreenAutoRecovery.decide(
-                    screenAutoEnabled = Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO),
-                    intentionalStop = false,
-                    nowMs = now,
-                    recentAttemptsMs = screenAutoRecoveryAttempts.toList(),
-                )
-            }
+            val decision = ScreenAutoRecovery.decide(
+                screenAutoEnabled = Watchdogs.enabled(ctx, Watchdogs.SCREEN_AUTO),
+            )
             when (decision) {
                 ScreenAutoRecovery.Decision.IGNORE_SWITCH_OFF ->
                     Diag.log("[权限] 屏幕采集运行中失效（$loss），屏幕采集自动化看门狗已关闭，忽略自动重新授权")
-                ScreenAutoRecovery.Decision.SUPPRESS_REPEAT ->
-                    Diag.log("[权限] 屏幕采集运行中失效（$loss），" +
-                        "${ScreenAutoRecovery.WINDOW_MS / 60_000} 分钟内已自动重新授权 " +
-                        "${ScreenAutoRecovery.MAX_ATTEMPTS_IN_WINDOW} 次仍失效，抑制反复弹窗，" +
-                        "等窗口过期或关再开看门狗")
                 ScreenAutoRecovery.Decision.RECOVER -> {
                     val svc = instance
                     if (svc != null) {
@@ -1843,7 +1727,6 @@ class AgentService : Service() {
                             "${e.javaClass.simpleName}，未触发")
                     }
                 }
-                ScreenAutoRecovery.Decision.IGNORE_INTENTIONAL_STOP -> Unit
             }
         }
 

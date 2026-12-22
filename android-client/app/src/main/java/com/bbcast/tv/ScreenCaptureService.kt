@@ -56,25 +56,6 @@ class ScreenCaptureService : Service() {
         @Volatile var instance: ScreenCaptureService? = null
             private set
 
-        /**
-         * 主页手动停止屏幕采集后的监测抑制：screenAuto 持续监测
-         * 不抢回手动停止，直到拨开看门狗、ADB/无障碍/root 通道
-         * 就绪等显式事件或重新授权成功才解除。系统停止投影不置
-         * 此标记，停止事件与持续监测都会自动重新授权。
-         */
-        @Volatile private var intentionalStopSuppressed = false
-
-        fun noteIntentionalStop() {
-            intentionalStopSuppressed = true
-            instance?.intentionalStop = true
-        }
-
-        fun clearIntentionalStopSuppression() {
-            intentionalStopSuppressed = false
-        }
-
-        fun isIntentionalStopSuppressed(): Boolean = intentionalStopSuppressed
-
         /** 内置声音采集需要 MediaProjection（AudioPlaybackCapture）*/
         fun currentProjection(): MediaProjection? = instance?.projection
 
@@ -150,9 +131,6 @@ class ScreenCaptureService : Service() {
     /** VirtualDisplay 当前输出是否挂着看屏 ImageReader（与编码器互斥） */
     @Volatile private var shotAttached = false
     @Volatile private var stopped = false
-    /** 本服务被主页手动停止：投影随之停止不算运行中失效，
-     *  screenAuto 持续监测不抢回重新授权。 */
-    @Volatile private var intentionalStop = false
     private var spsPps: ByteArray? = null
     private var codecStr: String = "avc1.42E01E"
 
@@ -384,8 +362,8 @@ class ScreenCaptureService : Service() {
                     try { AudioCapture.stop() } catch (_: Exception) {}
                     stopSelf()
                     // 运行中失效：screenAuto 开着自动重新授权，
-                    // 关着忽略、反复失效封顶（判定在 Agent 侧）
-                    if (wasRunning && !intentionalStop) {
+                    // 关着忽略；开着无封顶，有通道无条件拉起（判定在 Agent 侧）
+                    if (wasRunning) {
                         AgentService.notifyScreenAutoProjectionLost(
                             this@ScreenCaptureService,
                             ScreenAutoRecovery.Loss.PROJECTION_STOPPED)
@@ -393,8 +371,6 @@ class ScreenCaptureService : Service() {
                 }
             }, Handler(mainLooper))
             running = true
-            intentionalStop = false
-            clearIntentionalStopSuppression()
             // 授权成功结束上一未授权周期：清请求冷却，投影随后被
             // 系统停止时看门狗可立即重新拉起，不被本次请求挡住
             Perms.noteScreenConsentGranted()
@@ -432,7 +408,7 @@ class ScreenCaptureService : Service() {
         shotAttached = false
         try { AudioCapture.stop() } catch (_: Exception) {}
         stopSelf()
-        if (wasRunning && !intentionalStop) {
+        if (wasRunning) {
             AgentService.notifyScreenAutoProjectionLost(
                 this, ScreenAutoRecovery.Loss.TOKEN_INVALID)
         }
@@ -867,8 +843,9 @@ class ScreenCaptureService : Service() {
 
     override fun onDestroy() {
         stopped = true
-        // 只认主页手动停预先登记的 intentionalStop：系统停服务/
-        // 投影被系统停止后销毁不冒充手动停，持续监测仍恢复授权
+        // 主页手动停、系统停服务、投影被停止后销毁同口径：
+        // running 变未授权后由持续监测按 screenAuto 开关与
+        // ADB/无障碍/root 通道决定是否自动重新拉起。
         // 旧实例迟到销毁不 clobber 已生效的新授权状态
         if (instance === this) {
             running = false

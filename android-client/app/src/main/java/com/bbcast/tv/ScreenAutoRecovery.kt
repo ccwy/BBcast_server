@@ -1,16 +1,16 @@
 package com.bbcast.tv
 
 /**
- * 屏幕采集运行中失效自动恢复策略模块：只做分类与防反复判定，
+ * 屏幕采集运行中失效自动恢复策略模块：只做分类与拉起判定，
  * 不碰 Android Context、不做 I/O，实际重新授权仍由 AgentService
  * 既有自动授权任务（等 ADB/无障碍/root 通道、自动确认）执行。
  *
  * screenAuto 开启时持续跟踪屏幕采集授权：事件触发（开机/覆盖
  * 升级/拨开关/ADB·无障碍·root 通道就绪/投影被停止）立即排任务，
  * Agent 每 2 秒监测一轮兜底事件被任务收尾竞态、令牌僵尸等
- * 漏检面。监测只认未授权状态，不把主页手动停止、编码器等
- * 无关失败算进来；手动停止后抑制监测，直到拨开看门狗、通道
- * 就绪等显式事件或重新授权成功才解除。
+ * 漏检面。监测只认未授权状态：主页手动停止与系统停止同口径，
+ * 是否自动重新拉起只取决于 screenAuto 开关与 ADB/无障碍/root
+ * 通道是否就绪；编码器等无关失败不误触发。
  *
  * - [Loss.PROJECTION_STOPPED]：MediaProjection.Callback.onStop，
  *   系统停止投影（用户在系统界面停止、系统回收等）。
@@ -18,14 +18,10 @@ package com.bbcast.tv
  *   （resultData 复用/超时、多次 createVirtualDisplay），投影
  *   对象还在但已不可用，须作废后重新授权。
  *
- * 防反复弹窗：自动恢复在滚动窗口内封顶，系统反复停投影时
- * 不连环弹授权框；封顶后等窗口过期、或服务端把开关关再开
- * （显式动作清计数）才再自动恢复。开关关一律忽略。
- *
- * 授权请求另有 15 秒防重复冷却：它只能推迟本次拉起，不能把
- * 「授权被停止」事件吞掉。看门狗任务拿到冷却剩余时间后等满
- * 再重试；授权成功即结束上一未授权周期并清冷却，随后投影被
- * 停止与 ADB/无障碍刚就绪同为显式事件，可立即重新拉起。
+ * 无次数封顶、无失败退避：只要 screenAuto 开着且 ADB/无障碍/
+ * root 任一通道就绪，未授权就无条件拉起，反复停止反复拉起。
+ * 开关关一律忽略。任务在途只防同一轮重复叠弹窗，不算额外
+ * 拉起条件；看门狗请求绕过通用 15 秒请求冷却。
  */
 object ScreenAutoRecovery {
 
@@ -34,26 +30,16 @@ object ScreenAutoRecovery {
     enum class Decision {
         RECOVER,
         IGNORE_SWITCH_OFF,
-        IGNORE_INTENTIONAL_STOP,
-        SUPPRESS_REPEAT,
     }
 
-    /** 持续监测一轮的判定：与失效事件共用封顶/手动停止口径，
-     *  另加任务在途与失败退避，避免弹窗未答时重复拉起。 */
+    /** 持续监测一轮的判定：只看开关与是否已授权；任务在途
+     *  表示本轮已在拉起/等通道，不重复排任务叠弹窗。 */
     enum class MonitorDecision {
         RECOVER,
         IGNORE_SWITCH_OFF,
         IGNORE_AUTHORIZED,
-        IGNORE_INTENTIONAL_STOP,
         IGNORE_JOB_ACTIVE,
-        WAIT_BACKOFF,
-        SUPPRESS_REPEAT,
     }
-
-    /** 滚动窗口内自动恢复次数上限：正常失效一次即恢复，
-     *  反复失效说明系统在持续回收，继续弹框只会骚扰。 */
-    const val WINDOW_MS = 10 * 60_000L
-    const val MAX_ATTEMPTS_IN_WINDOW = 3
 
     /** 持续监测间隔：搭 Agent 前台服务既有节奏，只读布尔/开关，
      *  不新增唤醒锁；事件触发仍即时，不等监测轮次。 */
@@ -61,9 +47,6 @@ object ScreenAutoRecovery {
 
     /** 自动拉起后等授权结果上限：弹窗在途期间监测不重复拉起。 */
     const val RESULT_WAIT_MS = 90_000L
-
-    /** 拉起失败/取消/超时后的监测退避，之后仍受窗口封顶约束。 */
-    const val RETRY_BACKOFF_MS = 60_000L
 
     /** 同一未授权周期内重复拉起授权页的防抖冷却。 */
     const val REQUEST_COOLDOWN_MS = 15_000L
@@ -78,51 +61,25 @@ object ScreenAutoRecovery {
         else REQUEST_COOLDOWN_MS - elapsedMs
     }
 
-    /** 窗口内已真正拉起的自动恢复次数。等待通道/冷却不计数，
-     *  否则事件还没弹窗就把封顶次数耗掉。 */
-    fun attemptsInWindow(nowMs: Long, recentAttemptsMs: List<Long>): Int =
-        recentAttemptsMs.count { nowMs - it in 0 until WINDOW_MS }
+    /** 本次失效是否自动重新授权：只看 screenAuto 开关，
+     *  通道是否就绪由 Agent 任务等待判定，无次数上限。 */
+    fun decide(screenAutoEnabled: Boolean): Decision =
+        if (screenAutoEnabled) Decision.RECOVER
+        else Decision.IGNORE_SWITCH_OFF
 
     /**
-     * 本次失效是否自动重新授权。[recentAttemptsMs] 为窗口内已
-     * 真正拉起的自动恢复时刻（elapsedRealtime 口径，调用方维护，
-     * 任务真正拉起授权页时才记入本次）。
-     */
-    fun decide(
-        screenAutoEnabled: Boolean,
-        intentionalStop: Boolean,
-        nowMs: Long,
-        recentAttemptsMs: List<Long>,
-    ): Decision {
-        if (!screenAutoEnabled) return Decision.IGNORE_SWITCH_OFF
-        if (intentionalStop) return Decision.IGNORE_INTENTIONAL_STOP
-        if (attemptsInWindow(nowMs, recentAttemptsMs) >= MAX_ATTEMPTS_IN_WINDOW) {
-            return Decision.SUPPRESS_REPEAT
-        }
-        return Decision.RECOVER
-    }
-
-    /**
-     * 持续监测一轮是否排自动重新授权任务。已授权、手动停止、
-     * 任务在途、失败退避、窗口封顶都不排；其余未授权状态排，
-     * 任务内再等 ADB/无障碍/root 通道与请求冷却。
+     * 持续监测一轮是否排自动重新授权任务。开关开且未授权就排
+     * （包括主页手动停止后），无封顶无退避；任务内只等
+     * ADB/无障碍/root 任一通道就绪后无条件拉起。
      */
     fun decideMonitor(
         screenAutoEnabled: Boolean,
         authorized: Boolean,
-        intentionalStop: Boolean,
         jobActive: Boolean,
-        nowMs: Long,
-        nextRetryAtMs: Long,
-        recentAttemptsMs: List<Long>,
     ): MonitorDecision = when {
         !screenAutoEnabled -> MonitorDecision.IGNORE_SWITCH_OFF
         authorized -> MonitorDecision.IGNORE_AUTHORIZED
-        intentionalStop -> MonitorDecision.IGNORE_INTENTIONAL_STOP
         jobActive -> MonitorDecision.IGNORE_JOB_ACTIVE
-        nowMs < nextRetryAtMs -> MonitorDecision.WAIT_BACKOFF
-        attemptsInWindow(nowMs, recentAttemptsMs) >= MAX_ATTEMPTS_IN_WINDOW ->
-            MonitorDecision.SUPPRESS_REPEAT
         else -> MonitorDecision.RECOVER
     }
 

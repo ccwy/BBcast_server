@@ -1042,7 +1042,7 @@
   "wd_usbdebug": "USB debugging recovery watchdog",
   "wd_usbdebug_hint": "Re-enables USB debugging if the system turns it off; off stops auto-recovery (does not turn off current USB debugging)",
   "wd_screenauto": "Screen capture automation watchdog",
-  "wd_screenauto_hint": "When on, checks screen capture authorization every 2s: auto-requests and confirms on boot/upgrade, switch-on, ADB/accessibility/root becoming available, authorization being stopped, or monitoring finding it unauthorized, then returns home; manual stop on the home page is not overridden. Off: no continuous monitoring or auto-request/recovery, server triggers need manual confirmation",
+  "wd_screenauto_hint": "When on, checks screen capture authorization every 2s: auto-requests and confirms on boot/upgrade, switch-on, ADB/accessibility/root becoming available, authorization being stopped (including manual stop on the home page), or monitoring finding it unauthorized, then returns home; whether it relaunches depends only on this switch and an ADB/accessibility/root channel. Off: no continuous monitoring or auto-request/recovery, server triggers need manual confirmation",
   "wd_mixed": "Varies by device",
   "wd_save": "Save",
   "wd_pending": "Device offline; watchdog switches saved and will apply on next connect",
