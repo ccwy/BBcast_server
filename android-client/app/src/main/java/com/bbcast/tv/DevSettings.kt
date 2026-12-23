@@ -24,7 +24,13 @@ object DevSettings {
     fun intent(key: String): Intent {
         val args = Bundle().apply { putString(EXTRA_FRAGMENT_ARG_KEY, key) }
         return Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
-            putExtra(EXTRA_FRAGMENT_ARG_KEY, key)
+            // AOSP SettingsPreferenceFragment 只读 fragment 参数包
+            // 内的 fragment_args_key 单项高亮。旧版（SDK≤28）实测
+            // 主页点击高亮五项，只留包内单份参数恢复单项定位；
+            // SDK≥29 双份参数已实测正常，零改动
+            if (!UsbDebugEnablePolicy.legacy(Build.VERSION.SDK_INT)) {
+                putExtra(EXTRA_FRAGMENT_ARG_KEY, key)
+            }
             putExtra(EXTRA_SHOW_FRAGMENT_ARGS, args)
         }
     }
@@ -50,11 +56,7 @@ object DevSettings {
         }.getOrDefault(false)
         if (launch(intent(key))) return true
         // 高亮 intent 被拒时仍带定位参数普通打开，不退无高亮首页
-        return launch(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
-            putExtra(EXTRA_FRAGMENT_ARG_KEY, key)
-            putExtra(EXTRA_SHOW_FRAGMENT_ARGS,
-                Bundle().apply { putString(EXTRA_FRAGMENT_ARG_KEY, key) })
-        })
+        return launch(intent(key))
     }
 
     fun developmentEnabled(ctx: Context): Boolean = runCatching {
@@ -63,6 +65,26 @@ object DevSettings {
     }.getOrDefault(false)
 
     fun openUsbDebugging(ctx: Context): Boolean = open(ctx, KEY_USB_DEBUGGING)
+
+    /**
+     * 普通打开开发者选项，不带高亮定位 extras，落页面顶部。
+     * 只供旧版（SDK≤28）无障碍开启 USB 调试先行几何识别：
+     * 关于页刚开开发者模式时高亮快照位置滚动实测滑到最
+     * 底部（见 UsbDebugEnablePolicy）。新版/主页按钮仍走
+     * 高亮定位，不改。
+     */
+    fun openUsbDebuggingPlain(ctx: Context): Boolean {
+        com.bbcast.tv.calculator.CalcRouter.expectSystemPage()
+        return runCatching {
+            val i = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            if (ctx !is android.app.Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(i)
+            true
+        }.onFailure {
+            Diag.log("[ADB] 普通打开开发者选项失败 " +
+                "ctx=${ctx.javaClass.simpleName} ${it.javaClass.simpleName}: ${it.message}")
+        }.getOrDefault(false)
+    }
 
     fun openWirelessDebugging(ctx: Context): Boolean = open(ctx, KEY_WIRELESS_DEBUGGING)
 }

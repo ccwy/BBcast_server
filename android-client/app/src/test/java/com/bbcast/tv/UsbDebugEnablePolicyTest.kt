@@ -5,9 +5,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * USB 调试开启策略按版本分类：安卓 9（SDK 28）竖屏高亮定位
- * 后快速滑动未识别就划过行，滑动查找把行划走、开关点击 0 次；
- * 旧版撤滑动查找，只高亮一次等落定几何识别确认再点。SDK ≥29
+ * USB 调试开启策略按版本分类：安卓 9（SDK 28）关于页刚开开发者
+ * 模式就高亮跳转，系统快照位置滚动滑到最底部找不到 USB 行；
+ * 旧版普通打开落顶部几何识别，未识别才高亮兜底一次，不滑动查找。SDK ≥29
  * 已实测路径不变，安卓 14 零改动。
  */
 class UsbDebugEnablePolicyTest {
@@ -76,5 +76,28 @@ class UsbDebugEnablePolicyTest {
             34, devModeOn = true, rowRecognized = false))
         assertTrue(UsbDebugEnablePolicy.forceAboutAllowed(
             34, devModeOn = false, rowRecognized = false))
+    }
+
+    @Test
+    fun plainOpenFirstOnlyOnLegacy() {
+        for (sdk in listOf(23, 26, 27, 28)) {
+            assertTrue("$sdk", UsbDebugEnablePolicy.plainOpenFirst(sdk))
+        }
+        // 安卓 14 高亮直达正常，普通打开优先恒关，路径零改动
+        for (sdk in listOf(29, 30, 31, 34)) {
+            assertFalse("$sdk", UsbDebugEnablePolicy.plainOpenFirst(sdk))
+        }
+    }
+
+    @Test
+    fun highlightFallbackOnceAfterPlainWaitOnLegacy() {
+        assertFalse(UsbDebugEnablePolicy.highlightFallbackDue(28, 3_499, false))
+        assertTrue(UsbDebugEnablePolicy.highlightFallbackDue(28, 3_500, false))
+        assertTrue(UsbDebugEnablePolicy.highlightFallbackDue(27, 60_000, false))
+        // 已兜底过不再重发高亮多次滑动
+        assertFalse(UsbDebugEnablePolicy.highlightFallbackDue(28, 60_000, true))
+        // 安卓 14 不走普通打开兜底，原高亮重试路径零改动
+        assertFalse(UsbDebugEnablePolicy.highlightFallbackDue(34, 60_000, false))
+        assertFalse(UsbDebugEnablePolicy.highlightFallbackDue(29, 60_000, false))
     }
 }

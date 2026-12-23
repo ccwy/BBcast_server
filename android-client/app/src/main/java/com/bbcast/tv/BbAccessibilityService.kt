@@ -2880,9 +2880,11 @@ class BbAccessibilityService : AccessibilityService() {
     private var usbRowRecognized = false
     private var usbRowBounds: Rect? = null
     private var usbRowStableSince = 0L
-    // 高亮定位等待计时：开发者选项页首次出现时刻。只高亮
-    // 一次不滑动查找，等行落定几何识别再点
+    // 高亮定位等待计时：开发者选项页首次出现时刻。旧版先
+    // 普通打开落顶部几何识别，不先触发高亮快照滚动滑到底；
+    // 普通打开未识别才高亮兜底一次（usbLegacyHighlightSent）
     private var usbDevPageSeenAt = 0L
+    private var usbLegacyHighlightSent = false
 
     private fun devModeOn(): Boolean = runCatching {
         Settings.Global.getInt(contentResolver,
@@ -2929,9 +2931,12 @@ class BbAccessibilityService : AccessibilityService() {
         if (ok) Adb.authorizeAfterUsbEnabled(this)
     }
 
-    /** 开发者模式已开：与主页 USB 调试按钮同一高亮 intent 直达
-     *  enable_adb 行（系统自动滚动+高亮），不再滑动找行。取消
-     *  旧排程立即重排，避免等远期 attempt 才转阶段。 */
+    /** 开发者模式已开：新版与主页 USB 调试按钮同一高亮 intent
+     *  直达 enable_adb 行（系统自动滚动+高亮），不滑动找行。
+     *  旧版（SDK≤28）普通打开落顶部先几何识别：关于页刚开
+     *  开发者模式时高亮快照位置滚动实测滑到最底部（AOSP
+     *  高亮置位后数据集变化不重定位，见 UsbDebugEnablePolicy）。
+     *  取消旧排程立即重排，避免等远期 attempt 才转阶段。 */
     private fun openDevHighlight(reason: String) {
         usbForceAbout = false
         usbPageRetries = 0
@@ -2941,13 +2946,44 @@ class BbAccessibilityService : AccessibilityService() {
         usbRowBounds = null
         usbRowStableSince = 0L
         usbDevPageSeenAt = 0L
+        usbLegacyHighlightSent = false
         usbPageOpenedAt = android.os.SystemClock.elapsedRealtime()
-        val ok = DevSettings.openUsbDebugging(this)
-        Diag.log("[ADB] 无障碍开启 USB 调试：$reason，高亮定位 USB 调试项" +
-            "（key=${DevSettings.KEY_USB_DEBUGGING}，已发起=$ok）")
-        if (!ok) { usbFinish(false, "开发者选项打开失败"); return }
+        if (UsbDebugEnablePolicy.plainOpenFirst(Build.VERSION.SDK_INT)) {
+            val ok = DevSettings.openUsbDebuggingPlain(this)
+            Diag.log("[ADB] 无障碍开启 USB 调试：$reason，普通打开开发者选项" +
+                "落顶部几何识别 USB 调试行（旧版不高亮滚动，已发起=$ok）")
+            if (!ok) { usbFinish(false, "开发者选项打开失败"); return }
+        } else {
+            val ok = DevSettings.openUsbDebugging(this)
+            Diag.log("[ADB] 无障碍开启 USB 调试：$reason，高亮定位 USB 调试项" +
+                "（key=${DevSettings.KEY_USB_DEBUGGING}，已发起=$ok）")
+            if (!ok) { usbFinish(false, "开发者选项打开失败"); return }
+        }
         cancelUsbDebugAttempts(keepExpiry = true)
         scheduleUsbDebugAttempts()
+    }
+
+    /** 旧版普通打开等满仍未几何识别 USB 行：高亮兜底一次
+     *  （ROM 行序不同 USB 不在首屏时靠系统定位），之后等
+     *  落定几何识别；已兜底过返回 false 走等待超时判失败。
+     *  不滑动查找、不重发高亮多次滑动。 */
+    private fun sendLegacyHighlightFallback(): Boolean {
+        val waitStart = if (usbDevPageSeenAt > 0) usbDevPageSeenAt else usbPageOpenedAt
+        if (waitStart <= 0 || !UsbDebugEnablePolicy.highlightFallbackDue(
+                Build.VERSION.SDK_INT,
+                android.os.SystemClock.elapsedRealtime() - waitStart,
+                usbLegacyHighlightSent)) return false
+        usbLegacyHighlightSent = true
+        usbRowBounds = null
+        usbRowStableSince = 0L
+        usbDevPageSeenAt = 0L
+        usbPageOpenedAt = android.os.SystemClock.elapsedRealtime()
+        val ok = DevSettings.openUsbDebugging(this)
+        Diag.log("[ADB] 无障碍开启 USB 调试：普通打开未几何识别 USB 行，" +
+            "高亮定位兜底一次（key=${DevSettings.KEY_USB_DEBUGGING}，已发起=$ok）")
+        if (!ok) usbFinish(false, "开发者选项打开失败")
+        else scheduleUsbDebugAttempts()
+        return true
     }
 
     /** 开发者选项进不去（页未出现/高亮后始终无 USB 项）：判定
@@ -3149,6 +3185,10 @@ class BbAccessibilityService : AccessibilityService() {
             usbOpenedPage = false
             usbScrolls = 0
             usbHighlightRetries = 0
+            if (UsbDebugEnablePolicy.legacy(Build.VERSION.SDK_INT)) {
+                usbLegacyHighlightSent = false
+                usbDevPageSeenAt = 0L
+            }
             Diag.log("[ADB] 无障碍开启 USB 调试：开发者模式=${devModeOn()}，" +
                 if (wantStage == "about") "跳关于页面点版本号开启开发者选项"
                 else "直达开发者选项开 USB 调试")
@@ -3163,12 +3203,17 @@ class BbAccessibilityService : AccessibilityService() {
                     startActivity(Intent(Settings.ACTION_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
                 }.getOrDefault(false)
+            } else if (UsbDebugEnablePolicy.plainOpenFirst(Build.VERSION.SDK_INT)) {
+                // 旧版普通打开落顶部几何识别，不先高亮滚动滑到底
+                DevSettings.openUsbDebuggingPlain(this)
             } else {
                 DevSettings.openUsbDebugging(this)
             }
             Diag.log("[ADB] 无障碍开启 USB 调试打开" +
                 (if (wantStage == "about") "关于页面" else
-                    "开发者选项高亮定位（key=${DevSettings.KEY_USB_DEBUGGING}）") +
+                    if (UsbDebugEnablePolicy.plainOpenFirst(Build.VERSION.SDK_INT))
+                        "开发者选项（旧版普通打开落顶部几何识别）"
+                    else "开发者选项高亮定位（key=${DevSettings.KEY_USB_DEBUGGING}）") +
                 if (ok) "已发起" else "失败，请手动打开")
             usbPageOpenedAt = android.os.SystemClock.elapsedRealtime()
             if (!ok) { usbFinish(false, "系统页面打开失败"); return }
@@ -3355,12 +3400,13 @@ class BbAccessibilityService : AccessibilityService() {
                                 rowRect.top, rowRect.bottom, screenH) ||
                             !UsbDebugEnablePolicy.rowFullyVisible(
                                 sr.top, sr.bottom, screenH)) {
+                            if (sendLegacyHighlightFallback()) return
                             val waitStart = if (usbDevPageSeenAt > 0)
                                 usbDevPageSeenAt else usbPageOpenedAt
                             if (UsbDebugEnablePolicy.highlightWaitExpired(
                                     Build.VERSION.SDK_INT,
                                     android.os.SystemClock.elapsedRealtime() - waitStart)) {
-                                usbFinish(false, "高亮定位后未几何识别 USB 调试行")
+                                usbFinish(false, "未几何识别 USB 调试行")
                             } else {
                                 mainHandler.postDelayed(
                                     { if (usbDebugArmed()) tryUsbDebugStep() }, 200)
@@ -3471,19 +3517,20 @@ class BbAccessibilityService : AccessibilityService() {
         // 全部设置窗扫完仍未识别 USB 行：等高亮落定重扫，落在
         // 设置首页 1.5 秒/高亮后 5 秒仍无行则同主页按钮触发
         // 重发高亮跳转（限 2 次）；仍无判定开发者模式实际未开。
-        // 旧版（SDK≤28）例外：只高亮定位一次，不滑动查找、不
-        // 重发高亮多次滑动（快速滑动未识别就划过行，v1.2.7
-        // 回顶+整页下滑把定位好的行划走、开关点击 0 次）。
-        // 等行落定几何识别确认再点，超时明确判失败
+        // 旧版（SDK≤28）例外：普通打开落顶部几何识别，不先
+        // 高亮滚动（关于页刚开开发者模式实测滑到最底部）、
+        // 不滑动查找；普通打开未识别才高亮兜底一次，等落定
+        // 几何识别确认再点，超时明确判失败
         if (sawSettings && wantStage == "dev" && usbPageOpenedAt > 0) {
             val elapsed = android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt
             val sdk = Build.VERSION.SDK_INT
             if (UsbDebugEnablePolicy.legacy(sdk) && devModeOn()) {
+                if (sendLegacyHighlightFallback()) return
                 val nowMs = android.os.SystemClock.elapsedRealtime()
                 val waitStart = if (usbDevPageSeenAt > 0)
                     usbDevPageSeenAt else usbPageOpenedAt
                 if (UsbDebugEnablePolicy.highlightWaitExpired(sdk, nowMs - waitStart)) {
-                    usbFinish(false, "高亮定位后未几何识别 USB 调试行")
+                    usbFinish(false, "未几何识别 USB 调试行")
                 } else {
                     mainHandler.postDelayed(
                         { if (usbDebugArmed()) tryUsbDebugStep() }, 500)
@@ -3849,6 +3896,9 @@ class BbAccessibilityService : AccessibilityService() {
                 svc.usbRowBounds = null
                 svc.usbRowStableSince = 0L
                 svc.usbDevPageSeenAt = 0L
+                // 调用方已高亮打开（主页路径）时本轮不再兜底
+                // 重发高亮，避免重复高亮滚动/多项高亮残留
+                svc.usbLegacyHighlightSent = pageOpened
                 svc.usbNavClicked.clear()
                 lateinit var expiry: Runnable
                 expiry = Runnable {
