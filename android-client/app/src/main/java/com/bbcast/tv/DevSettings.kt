@@ -67,11 +67,10 @@ object DevSettings {
     fun openUsbDebugging(ctx: Context): Boolean = open(ctx, KEY_USB_DEBUGGING)
 
     /**
-     * 普通打开开发者选项，不带高亮定位 extras，落页面顶部。
-     * 只供旧版（SDK≤28）无障碍开启 USB 调试先行几何识别：
-     * 关于页刚开开发者模式时高亮快照位置滚动实测滑到最
-     * 底部（见 UsbDebugEnablePolicy）。新版/主页按钮仍走
-     * 高亮定位，不改。
+     * 普通打开开发者选项，不带高亮定位 extras。
+     * 只供旧版（SDK≤28）无障碍开启 USB 调试逐页慢速滑动
+     * 识别：高亮定位实测错位并快速滑过 USB 行（见
+     * UsbDebugEnablePolicy）。新版/主页按钮仍走高亮定位，不改。
      */
     fun openUsbDebuggingPlain(ctx: Context): Boolean {
         com.bbcast.tv.calculator.CalcRouter.expectSystemPage()
