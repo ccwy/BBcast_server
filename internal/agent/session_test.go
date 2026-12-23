@@ -156,7 +156,7 @@ func TestPersistDeviceStateWatchdogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{St: st}
-	allOn := `{"dev":{"watchdogs":{"keepAlive":true,"frame":true,"handshake":true,"audio":true,"accessibility":true,"usbDebug":true,"screenAuto":true,"silentInstall":true,"adbGrant":false}}}`
+	allOn := `{"dev":{"watchdogs":{"keepAlive":true,"accessibility":true,"usbDebug":true,"screenAuto":true,"silentInstall":true,"adbGrant":false}}}`
 	s.persistDeviceState("dev-wd", []byte(allOn))
 	d, _ := st.DeviceByID("dev-wd")
 	if d.Watchdogs == "" || d.WatchdogsPending || !store.WatchdogsEqual(store.ParseWatchdogs(d.Watchdogs), store.DefaultWatchdogs()) {
@@ -174,7 +174,7 @@ func TestPersistDeviceStateWatchdogs(t *testing.T) {
 	if !d.WatchdogsPending || store.ParseWatchdogs(d.Watchdogs)["keepAlive"] {
 		t.Fatalf("上报旧值不应清 Pending/覆盖期望: %+v", d)
 	}
-	s.persistDeviceState("dev-wd", []byte(`{"dev":{"watchdogs":{"keepAlive":false,"frame":true,"handshake":true,"audio":true,"accessibility":true,"usbDebug":true,"screenAuto":true,"silentInstall":true,"adbGrant":false}}}`))
+	s.persistDeviceState("dev-wd", []byte(`{"dev":{"watchdogs":{"keepAlive":false,"accessibility":true,"usbDebug":true,"screenAuto":true,"silentInstall":true,"adbGrant":false}}}`))
 	d, _ = st.DeviceByID("dev-wd")
 	if d.WatchdogsPending || store.ParseWatchdogs(d.Watchdogs)["keepAlive"] {
 		t.Fatalf("上报新值应清 Pending: %+v", d)
@@ -192,15 +192,15 @@ func TestPersistDeviceStateWatchdogsPartialNoMaterialize(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{St: st}
-	s.persistDeviceState("dev-wdp", []byte(`{"dev":{"watchdogs":{"audio":false}}}`))
+	s.persistDeviceState("dev-wdp", []byte(`{"dev":{"watchdogs":{"accessibility":false}}}`))
 	d, _ := st.DeviceByID("dev-wdp")
-	if wd := store.ParseWatchdogs(d.Watchdogs); len(wd) != 1 || wd["audio"] || d.WatchdogsPending {
+	if wd := store.ParseWatchdogs(d.Watchdogs); len(wd) != 1 || wd["accessibility"] || d.WatchdogsPending {
 		t.Fatalf("部分键上报物化了未上报键: %s pending=%v", d.Watchdogs, d.WatchdogsPending)
 	}
 	// 再报另一键：合并已知子集，仍不补其余键
-	s.persistDeviceState("dev-wdp", []byte(`{"dev":{"watchdogs":{"frame":true}}}`))
+	s.persistDeviceState("dev-wdp", []byte(`{"dev":{"watchdogs":{"usbDebug":true}}}`))
 	d, _ = st.DeviceByID("dev-wdp")
-	if wd := store.ParseWatchdogs(d.Watchdogs); len(wd) != 2 || wd["audio"] || !wd["frame"] {
+	if wd := store.ParseWatchdogs(d.Watchdogs); len(wd) != 2 || wd["accessibility"] || !wd["usbDebug"] {
 		t.Fatalf("部分键合并结果不对: %s", d.Watchdogs)
 	}
 	// 未知键上报不落库
@@ -225,7 +225,7 @@ func TestPersistDeviceStateWatchdogsPendingConditions(t *testing.T) {
 	}
 	s := &Server{St: st}
 	// 期望键未上报（只报其它键）：不清 Pending、不覆盖期望
-	s.persistDeviceState("dev-wdc", []byte(`{"dev":{"watchdogs":{"frame":false}}}`))
+	s.persistDeviceState("dev-wdc", []byte(`{"dev":{"watchdogs":{"usbDebug":false}}}`))
 	d, _ := st.DeviceByID("dev-wdc")
 	if !d.WatchdogsPending || d.Watchdogs != `{"keepAlive":false}` {
 		t.Fatalf("缺报期望键不应清 Pending/覆盖期望: %+v", d)
@@ -236,12 +236,12 @@ func TestPersistDeviceStateWatchdogsPendingConditions(t *testing.T) {
 		dv.Watchdogs = `{"keepAlive":true}`
 		dv.WatchdogsPending = true
 	})
-	s.persistDeviceState("dev-wdc", []byte(`{"dev":{"watchdogs":{"keepAlive":true,"frame":false,"audio":true}}}`))
+	s.persistDeviceState("dev-wdc", []byte(`{"dev":{"watchdogs":{"keepAlive":true,"usbDebug":false,"accessibility":true}}}`))
 	d, _ = st.DeviceByID("dev-wdc")
 	if d.WatchdogsPending {
 		t.Fatalf("上报确认最新期望应清 Pending: %+v", d)
 	}
-	if wd := store.ParseWatchdogs(d.Watchdogs); !wd["keepAlive"] || wd["frame"] || !wd["audio"] || len(wd) != 3 {
+	if wd := store.ParseWatchdogs(d.Watchdogs); !wd["keepAlive"] || wd["usbDebug"] || !wd["accessibility"] || len(wd) != 3 {
 		t.Fatalf("确认后应合并上报已知键: %s", d.Watchdogs)
 	}
 }

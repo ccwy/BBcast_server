@@ -5,7 +5,9 @@ import "encoding/json"
 // WatchdogKeys 客户端看门狗开关键（与客户端 Watchdogs.KEYS 一致）。
 // 服务端下载停滞看门狗不在内：它在服务端进程里、与具体设备无关，
 // 不随设备开关下发，关掉只会让停滞下载挂死，无控制价值。
-var WatchdogKeys = []string{"keepAlive", "frame", "handshake", "audio", "accessibility", "usbDebug", "screenAuto", "silentInstall", "adbGrant"}
+// 收帧/握手/音频输出为常开功能、无开关：存量库中 frame/handshake/audio
+// 关值不在已知键内，解析/下发时忽略，客户端强制开启。
+var WatchdogKeys = []string{"keepAlive", "accessibility", "usbDebug", "screenAuto", "silentInstall", "adbGrant"}
 
 // WatchdogDefault 各键默认值：只有 adbGrant（上线自动一键授权整链）
 // 默认关，涉及批量授权须管理员显式开启；实时画面手动一键授权不受

@@ -230,13 +230,13 @@ func TestDeviceWatchdogs_GlobalAndSingle(t *testing.T) {
 	if d, _ := st.DeviceByID("w3"); d.Watchdogs != "" || d.WatchdogsPending {
 		t.Fatalf("跨租户不应被改: %+v", d)
 	}
-	// 单台再关收帧：只改 w1，保活保持关（合并而非覆盖）
-	w = post(`{"id":"w1","watchdogs":{"frame":false}}`)
+	// 单台再关无障碍自恢复：只改 w1，保活保持关（合并而非覆盖）
+	w = post(`{"id":"w1","watchdogs":{"accessibility":false}}`)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"total":1`) {
 		t.Fatalf("单台看门狗计数不对: %d %s", w.Code, w.Body.String())
 	}
 	d1, _ := st.DeviceByID("w1")
-	if wd := store.ParseWatchdogs(d1.Watchdogs); len(wd) != 2 || wd["keepAlive"] || wd["frame"] {
+	if wd := store.ParseWatchdogs(d1.Watchdogs); len(wd) != 2 || wd["keepAlive"] || wd["accessibility"] {
 		t.Fatalf("w1 合并结果不对: %s", d1.Watchdogs)
 	}
 	d2, _ := st.DeviceByID("w2")
@@ -247,7 +247,7 @@ func TestDeviceWatchdogs_GlobalAndSingle(t *testing.T) {
 	if w := post(`{"watchdogs":{"nope":true}}`); w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("未知键应 422，实际 %d", w.Code)
 	}
-	if w := post(`{"id":"w3","watchdogs":{"frame":false}}`); w.Code != http.StatusNotFound {
+	if w := post(`{"id":"w3","watchdogs":{"accessibility":false}}`); w.Code != http.StatusNotFound {
 		t.Fatalf("跨租户单台应 404，实际 %d", w.Code)
 	}
 }

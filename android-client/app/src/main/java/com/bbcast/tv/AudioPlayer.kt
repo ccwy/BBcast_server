@@ -19,21 +19,12 @@ object AudioPlayer {
 
     private val lanes = HashMap<Int, Lane>()
     private var watchdog: Thread? = null
-    /** 看门狗开关（Watchdogs.apply / Agent 启动时同步）：关则 2 秒无音频不自动释放扬声器 */
-    @Volatile private var watchdogEnabled = true
-
-    @Synchronized
-    fun setWatchdogEnabled(on: Boolean) {
-        watchdogEnabled = on
-        if (on && lanes.values.any { it.track != null } && watchdog == null) startWatchdogLocked()
-    }
-
     private fun startWatchdogLocked() {
         watchdog = thread(name = "bbcast-audio-out-watchdog") {
             while (true) {
                 try { Thread.sleep(500) } catch (_: InterruptedException) { synchronized(this@AudioPlayer) { watchdog = null }; return@thread }
                 synchronized(this@AudioPlayer) {
-                    if (!watchdogEnabled || lanes.values.none { it.track != null }) {
+                    if (lanes.values.none { it.track != null }) {
                         watchdog = null
                         return@thread
                     }
@@ -108,7 +99,7 @@ object AudioPlayer {
         lane.track = t
         Diag.log("[通话] 开始播放设备扬声器 slot=$slot 采样率=${lane.sampleRate}")
         lane.lastWrite = System.currentTimeMillis()
-        if (watchdogEnabled && watchdog == null) startWatchdogLocked()
+        if (watchdog == null) startWatchdogLocked()
         return t
     }
 

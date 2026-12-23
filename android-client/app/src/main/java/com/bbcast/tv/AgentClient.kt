@@ -83,15 +83,7 @@ class AgentClient(
     private val watchdogLock = Any()
     private var watchdogExec: java.util.concurrent.ScheduledExecutorService? = null
 
-    /** 看门狗开关变更后刷新收帧看门狗：关则停、开则（连接中）重新布防 */
-    fun refreshFrameWatchdog() {
-        if (Watchdogs.enabled(ctx, Watchdogs.FRAME)) {
-            if (ws != null) startWatchdog()
-        } else stopWatchdog()
-    }
-
     private fun startWatchdog() {
-        if (!Watchdogs.enabled(ctx, Watchdogs.FRAME)) return
         lastFrameAt.set(System.currentTimeMillis())
         synchronized(watchdogLock) {
             watchdog?.cancel(false)
@@ -116,7 +108,7 @@ class AgentClient(
         synchronized(watchdogLock) {
             watchdog?.cancel(false)
             watchdog = null
-            // 关池回收线程；之后再 startWatchdog（如开关重新拨开）会懒重建
+            // 关池回收线程；之后再 startWatchdog（重连）会懒重建
             watchdogExec?.shutdown()
             watchdogExec = null
         }

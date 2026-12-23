@@ -296,7 +296,6 @@ class AgentService : Service() {
         Pushes.reporter = { id, status, reason, method -> client?.sendPushStatus(id, status, reason, method) ?: false }
         NotifyStore.onClosed = { id -> client?.sendNotifyClosed(id) }
         registerNetwork()
-        AudioPlayer.setWatchdogEnabled(Watchdogs.enabled(this, Watchdogs.AUDIO))
         restoreAccessibility()
         // screenAuto 开时持续跟踪屏幕采集授权：事件触发即时排任务，
         // 监测每 2 秒兜底未授权状态；开关关监测只维护悬浮窗永久
@@ -794,7 +793,6 @@ class AgentService : Service() {
                             .onFailure { Diag.log("[设置] 设备名称同步失败：${it.message ?: it.javaClass.simpleName}") }
                     }
                     if (watchdogs != null && Watchdogs.apply(this@AgentService, watchdogs, epoch)) {
-                        client?.refreshFrameWatchdog()
                         // usbDebug 刚拨开时立即检查一次，不等下次连接；关时门控直接返回
                         ensureUsbDebuggingDirect()
                     }
@@ -863,7 +861,7 @@ class AgentService : Service() {
             return
         }
         handshakeWatchdog?.cancel()
-        handshakeWatchdog = if (!Watchdogs.enabled(this, Watchdogs.HANDSHAKE)) null else scope.launch {
+        handshakeWatchdog = scope.launch {
             delay(15_000)
             // 服务端接受 WS 却不发 challenge/welcome、或握手帧损坏时，没有任何回调会重置守卫
             if (epoch == connEpoch && !connected) {

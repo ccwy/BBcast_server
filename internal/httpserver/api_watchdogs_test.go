@@ -25,12 +25,12 @@ func TestDeviceWatchdogsSingleKeyUnreported(t *testing.T) {
 	owner := &auth.Session{TenantID: "t1", Role: "owner"}
 	w := httptest.NewRecorder()
 	s.handleDeviceWatchdogs(w, httptest.NewRequest(http.MethodPost, "https://example.com/",
-		strings.NewReader(`{"id":"w1","watchdogs":{"audio":false}}`)), owner)
+		strings.NewReader(`{"id":"w1","watchdogs":{"accessibility":false}}`)), owner)
 	if w.Code != http.StatusOK {
 		t.Fatalf("应 200，实际 %d %s", w.Code, w.Body.String())
 	}
 	d, _ := st.DeviceByID("w1")
-	if wd := store.ParseWatchdogs(d.Watchdogs); len(wd) != 1 || wd["audio"] || !d.WatchdogsPending {
+	if wd := store.ParseWatchdogs(d.Watchdogs); len(wd) != 1 || wd["accessibility"] || !d.WatchdogsPending {
 		t.Fatalf("未触碰键被物化: %s pending=%v", d.Watchdogs, d.WatchdogsPending)
 	}
 }
@@ -53,7 +53,7 @@ func TestDeviceWatchdogsPersistFailure(t *testing.T) {
 	// 单台失败 -> 500，sent/offline 均为 0，failed=1
 	w := httptest.NewRecorder()
 	s.handleDeviceWatchdogs(w, httptest.NewRequest(http.MethodPost, "https://example.com/",
-		strings.NewReader(`{"id":"w1","watchdogs":{"audio":false}}`)), owner)
+		strings.NewReader(`{"id":"w1","watchdogs":{"accessibility":false}}`)), owner)
 	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), `"ok":false`) ||
 		!strings.Contains(w.Body.String(), `"failed":1`) || !strings.Contains(w.Body.String(), `"sent":0`) ||
 		!strings.Contains(w.Body.String(), `"offline":0`) {
@@ -62,7 +62,7 @@ func TestDeviceWatchdogsPersistFailure(t *testing.T) {
 	// 全局全部失败 -> 500，failed=2，不假装成功
 	w = httptest.NewRecorder()
 	s.handleDeviceWatchdogs(w, httptest.NewRequest(http.MethodPost, "https://example.com/",
-		strings.NewReader(`{"watchdogs":{"audio":false}}`)), owner)
+		strings.NewReader(`{"watchdogs":{"accessibility":false}}`)), owner)
 	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), `"failed":2`) ||
 		!strings.Contains(w.Body.String(), `"total":2`) {
 		t.Fatalf("全局落库失败应 500+failed=2，实际 %d %s", w.Code, w.Body.String())

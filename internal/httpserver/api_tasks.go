@@ -164,7 +164,7 @@ func (s *Server) collectTasks(sess *auth.Session) []pendingTask {
 		if d.AutoStartPending {
 			add(pendingTask{Kind: "autostart_pending", DeviceID: d.ID, Desired: boolPtr(d.AutoStartDesired), Time: d.PendingTime("autostart_pending")})
 		}
-		if d.WatchdogsPending {
+		if d.WatchdogsPending && len(store.ParseWatchdogs(d.Watchdogs)) > 0 {
 			add(pendingTask{Kind: "watchdogs_pending", DeviceID: d.ID, Time: d.PendingTime("watchdogs_pending")})
 		}
 		if d.CalcStartPending {

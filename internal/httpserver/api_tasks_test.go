@@ -40,7 +40,7 @@ func TestHandleTasksAggregates(t *testing.T) {
 		d.NameDesired = "新名"
 		d.AutoStartPending = true
 		d.AutoStartDesired = true
-		d.WatchdogsPending = true
+		d.WatchdogsPending, d.Watchdogs = true, `{"keepAlive":false}`
 		d.DiagSet, d.DiagOff, d.DiagPending = true, false, true
 		d.AddrInputSet, d.AddrInputPending = true, true
 		d.AddrInputShow = true

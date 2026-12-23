@@ -10,16 +10,13 @@ import org.json.JSONObject
  */
 object Watchdogs {
     const val KEEP_ALIVE = "keepAlive"      // 保活：60 秒 Alarm 看门狗+快速拉回被杀进程
-    const val FRAME = "frame"               // 收帧：45 秒无服务端帧主动断开重连
-    const val HANDSHAKE = "handshake"       // 握手：15 秒未验签判失败重连
-    const val AUDIO = "audio"               // 音频输出：2 秒无音频释放扬声器
     const val ACCESSIBILITY = "accessibility" // 无障碍自恢复：30 秒检查被关写回
     const val USB_DEBUG = "usbDebug"        // USB 调试自恢复：被关写回 ADB_ENABLED，未授权周期补授权
     const val SCREEN_AUTO = "screenAuto"    // 屏幕采集自动化：开启后每2秒持续监测授权，开机/覆盖升级/拨开/ADB授权/无障碍开启/Root授权/授权被停止（含主页手动停）自动拉起并自动确认，只取决于开关与 ADB/无障碍/root 通道
     const val SILENT_INSTALL = "silentInstall" // ADB/无障碍静默安装：ADB 静默装包，无障碍自动点安装确认
     const val ADB_GRANT = "adbGrant"        // 自动一键授权：默认关；控制 root/ADB/无障碍/弹窗整条自动链，每次重新上线入网自动检查一遍、每连接一轮失败跳过；手动一键授权不受控制
 
-    val KEYS = listOf(KEEP_ALIVE, FRAME, HANDSHAKE, AUDIO, ACCESSIBILITY, USB_DEBUG, SCREEN_AUTO, SILENT_INSTALL, ADB_GRANT)
+    val KEYS = listOf(KEEP_ALIVE, ACCESSIBILITY, USB_DEBUG, SCREEN_AUTO, SILENT_INSTALL, ADB_GRANT)
 
     /** 各键默认值：只有自动一键授权默认关（涉及批量授权，须管理员显式开启），其余默认开。 */
     fun defaultOf(key: String): Boolean = key != ADB_GRANT
@@ -27,9 +24,6 @@ object Watchdogs {
     /** 诊断日志中文名（英文键分不清哪个是哪个）；未知键原样。 */
     private fun nameOf(key: String): String = when (key) {
         KEEP_ALIVE -> "保活"
-        FRAME -> "收帧"
-        HANDSHAKE -> "握手"
-        AUDIO -> "音频输出"
         ACCESSIBILITY -> "无障碍自恢复"
         USB_DEBUG -> "USB调试"
         SCREEN_AUTO -> "屏幕采集自动化"
@@ -69,9 +63,9 @@ object Watchdogs {
         if (changed.isEmpty()) return false
         // commit 同步落盘：开关刚下发进程就被杀/断电也不能回退旧值（apply 异步写会丢）
         ed.commit()
-        // 即时生效：保活闹钟+持久化 Job 同步布防/撤销、音频输出看门狗启停；
-        // 收帧由 AgentService 通知当前连接刷新，无障碍下一轮检查（≤30 秒）按新开关走，
-        // 握手看门狗下次连接按新开关走。保活关=真关：闹钟与 Job 都撤销，
+        // 即时生效：保活闹钟+持久化 Job 同步布防/撤销，无障碍下一轮检查
+        // （≤30 秒）按新开关走。收帧/握手/音频输出常开、无开关，存量
+        // 本地关值与服务端旧下发一律忽略。保活关=真关：闹钟与 Job 都撤销，
         // BootReceiver/划任务/无障碍绑定也不再拉回（各入口按开关拦截），手动打开 App 不受影响。
         if (enabled(ctx, KEEP_ALIVE)) {
             KeepAlive.scheduleWatchdog(ctx)
@@ -82,7 +76,6 @@ object Watchdogs {
         }
         // 网页把无障碍自恢复由关拨开=明确想恢复，清掉手动关闭标记（握手重放同值不触发）
         if (changed.contains("${nameOf(ACCESSIBILITY)}=开")) AgentService.clearA11yUserOff(ctx)
-        AudioPlayer.setWatchdogEnabled(enabled(ctx, AUDIO))
         // 屏幕采集自动化刚关：立即解除看门狗控制的自动点击；
         // 一键授权独立点击不受 screenAuto 开关控制，不误停
         if (!enabled(ctx, SCREEN_AUTO)) ScreenConsentAuto.stopIfWatchdogControlled()

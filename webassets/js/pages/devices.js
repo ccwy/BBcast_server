@@ -508,9 +508,6 @@ async function globalUpgrade() {
 // 保存即乐观更新本地状态，服务端写库+在线推 cfg，离线握手生效，失败回滚。
 const WD_KEYS = [
   ['keepAlive', 'wd_keepalive', 'wd_keepalive_hint'],
-  ['frame', 'wd_frame', 'wd_frame_hint'],
-  ['handshake', 'wd_handshake', 'wd_handshake_hint'],
-  ['audio', 'wd_audio', 'wd_audio_hint'],
   ['accessibility', 'wd_accessibility', 'wd_accessibility_hint'],
   ['usbDebug', 'wd_usbdebug', 'wd_usbdebug_hint'],
   ['screenAuto', 'wd_screenauto', 'wd_screenauto_hint'],
