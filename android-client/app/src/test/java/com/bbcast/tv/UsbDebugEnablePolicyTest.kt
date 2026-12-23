@@ -5,10 +5,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * USB 调试开启策略按版本分类：安卓 9（SDK 28）竖屏高亮滚动
- * 未落定点开关失效、行丢失后重发高亮不再定位、误转关于页；
- * 旧版走稳定等待+整行点击+页内滚动查找。SDK ≥29 已实测路径
- * 不变（含已识别行时仍走原兜底），安卓 14 零改动。
+ * USB 调试开启策略按版本分类：安卓 9（SDK 28）竖屏高亮定位
+ * 后快速滑动未识别就划过行，滑动查找把行划走、开关点击 0 次；
+ * 旧版撤滑动查找，只高亮一次等落定几何识别确认再点。SDK ≥29
+ * 已实测路径不变，安卓 14 零改动。
  */
 class UsbDebugEnablePolicyTest {
     @Test
@@ -17,14 +17,33 @@ class UsbDebugEnablePolicyTest {
             assertTrue("$sdk", UsbDebugEnablePolicy.legacy(sdk))
             assertTrue("$sdk", UsbDebugEnablePolicy.requireStableRow(sdk))
             assertTrue("$sdk", UsbDebugEnablePolicy.clickRowNode(sdk))
-            assertTrue("$sdk", UsbDebugEnablePolicy.scrollSearch(sdk))
         }
         for (sdk in listOf(29, 30, 31, 34)) {
             assertFalse("$sdk", UsbDebugEnablePolicy.legacy(sdk))
             assertFalse("$sdk", UsbDebugEnablePolicy.requireStableRow(sdk))
             assertFalse("$sdk", UsbDebugEnablePolicy.clickRowNode(sdk))
-            assertFalse("$sdk", UsbDebugEnablePolicy.scrollSearch(sdk))
         }
+    }
+
+    @Test
+    fun highlightWaitExpiresOnlyOnLegacy() {
+        assertFalse(UsbDebugEnablePolicy.highlightWaitExpired(28, 11_999))
+        assertTrue(UsbDebugEnablePolicy.highlightWaitExpired(28, 12_000))
+        assertTrue(UsbDebugEnablePolicy.highlightWaitExpired(27, 60_000))
+        // 安卓 14 不走高亮等待判失败，原高亮重试路径零改动
+        assertFalse(UsbDebugEnablePolicy.highlightWaitExpired(34, 60_000))
+        assertFalse(UsbDebugEnablePolicy.highlightWaitExpired(29, 60_000))
+    }
+
+    @Test
+    fun rowFullyVisibleGate() {
+        val h = 1600
+        assertTrue(UsbDebugEnablePolicy.rowFullyVisible(581, 726, h))
+        assertTrue(UsbDebugEnablePolicy.rowFullyVisible(0, h, h))
+        // 半行可见（高亮滑动中）不算几何识别确认，不点
+        assertFalse(UsbDebugEnablePolicy.rowFullyVisible(-50, 95, h))
+        assertFalse(UsbDebugEnablePolicy.rowFullyVisible(1550, 1695, h))
+        assertFalse(UsbDebugEnablePolicy.rowFullyVisible(726, 581, h))
     }
 
     @Test

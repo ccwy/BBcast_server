@@ -2876,13 +2876,13 @@ class BbAccessibilityService : AccessibilityService() {
     private var usbPageRetries = 0
     private var usbExpiry: Runnable? = null
     // 旧版（SDK≤28）竖屏定位状态，策略见 UsbDebugEnablePolicy：
-    // 本轮已识别过 USB 行、行 bounds 稳定计时、页内滚动查找进度
+    // 本轮已识别过 USB 行、行 bounds 稳定计时、高亮等待计时
     private var usbRowRecognized = false
     private var usbRowBounds: Rect? = null
     private var usbRowStableSince = 0L
-    private var usbDevScrollUp = 0
-    private var usbDevScrollDown = 0
-    private var usbDevScrollAt = 0L
+    // 高亮定位等待计时：开发者选项页首次出现时刻。只高亮
+    // 一次不滑动查找，等行落定几何识别再点
+    private var usbDevPageSeenAt = 0L
 
     private fun devModeOn(): Boolean = runCatching {
         Settings.Global.getInt(contentResolver,
@@ -2940,9 +2940,7 @@ class BbAccessibilityService : AccessibilityService() {
         usbScrolls = 0
         usbRowBounds = null
         usbRowStableSince = 0L
-        usbDevScrollUp = 0
-        usbDevScrollDown = 0
-        usbDevScrollAt = 0L
+        usbDevPageSeenAt = 0L
         usbPageOpenedAt = android.os.SystemClock.elapsedRealtime()
         val ok = DevSettings.openUsbDebugging(this)
         Diag.log("[ADB] 无障碍开启 USB 调试：$reason，高亮定位 USB 调试项" +
@@ -3082,6 +3080,64 @@ class BbAccessibilityService : AccessibilityService() {
         return true
     }
 
+    /** 旧版（SDK≤28）几何识别确认后点 USB 行：先整行节点点击，
+     *  700ms 复核开关/确认弹窗；未生效且行位置未变才几何补点
+     *  开关中心，位置已变不补点（防乱点其他开关），回扫描重新
+     *  几何识别。节流未真点返回 false 等近重试。 */
+    private fun clickUsbLegacyRow(title: AccessibilityNodeInfo,
+                                  sw: AccessibilityNodeInfo,
+                                  rowRect: Rect, switchRect: Rect): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - usbLastClickAt < 900) return false
+        usbLastClickAt = now
+        usbInProgress = true
+        usbSwitchClicks++
+        val n = usbSwitchClicks
+        fun verified(): Boolean = usbDebugOn() || usbConfirmPresent() ||
+            runCatching { sw.refresh(); sw.isChecked }.getOrDefault(false)
+        fun done(ok: Boolean, how: String) {
+            usbInProgress = false
+            Diag.log("[ADB] 无障碍开启 USB 调试点击「USB调试开关」" +
+                (if (ok) "生效" else "未生效") +
+                "（$how，第 $n 次，行 bounds=$rowRect 开关 bounds=$switchRect）")
+            if (usbDebugArmed()) scheduleUsbDebugAttempts()
+        }
+        val target = clickableAncestor(title) ?: title
+        val nodeOk = runCatching {
+            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }.getOrDefault(false)
+        mainHandler.postDelayed({
+            if (verified()) { done(true, "整行节点点击 nodeOk=$nodeOk"); return@postDelayed }
+            // 几何补点前复核：标题/开关仍在原位且开关未开，
+            // 位置已变说明页面滑动，旧坐标可能落其他开关，不点
+            val tr2 = Rect(); val sr2 = Rect()
+            val samePlace = runCatching {
+                title.refresh(); sw.refresh()
+                title.getBoundsInScreen(tr2); sw.getBoundsInScreen(sr2)
+                sr2 == switchRect && !sw.isChecked &&
+                    tr2.top in (rowRect.top - 4)..(rowRect.bottom + 4)
+            }.getOrDefault(false)
+            if (!samePlace) {
+                usbInProgress = false
+                Diag.log("[ADB] 无障碍开启 USB 调试整行节点点击未生效" +
+                    "（nodeOk=$nodeOk），行位置已变不几何补点，重新几何识别")
+                mainHandler.postDelayed(
+                    { if (usbDebugArmed()) tryUsbDebugStep() }, 300)
+                return@postDelayed
+            }
+            Diag.log("[ADB] 无障碍开启 USB 调试整行节点点击未生效" +
+                "（nodeOk=$nodeOk），行位置未变，几何补点开关中心" +
+                " (${switchRect.centerX()},${switchRect.centerY()})")
+            clickPointAsync(switchRect.centerX(), switchRect.centerY()) { g ->
+                mainHandler.postDelayed({
+                    done(g && verified(),
+                        "几何补点=${if (g) "完成" else "失败"}")
+                }, 700)
+            }
+        }, 700)
+        return true
+    }
+
     private fun tryUsbDebugStep() {
         if (usbInProgress) return
         if (usbDebugOn()) { usbFinish(true, "adb_enabled 已开启"); return }
@@ -3147,8 +3203,6 @@ class BbAccessibilityService : AccessibilityService() {
             .distinctBy { "${it.node.packageName}/${it.node.windowId}" }
         var sawSettings = false
         var sawDevRow = false
-        var sawCheckable = false
-        var devScrollable: AccessibilityNodeInfo? = null
         for (r in usbRoots) {
             val pkg = r.node.packageName?.toString() ?: continue
             if (pkg == packageName || !pkg.contains("settings")) continue
@@ -3162,12 +3216,12 @@ class BbAccessibilityService : AccessibilityService() {
                 for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
             }
             val windowTexts = nodes.flatMap { texts(it) }
-            if (wantStage == "dev" &&
-                UsbDebugEnablePolicy.legacy(Build.VERSION.SDK_INT)) {
-                if (nodes.any { it.isCheckable }) sawCheckable = true
-                if (devScrollable == null) {
-                    devScrollable = nodes.firstOrNull { it.isScrollable && it.isVisibleToUser }
-                }
+            // 旧版高亮等待从开发者选项页首次出现计时（有开关的
+            // 设置窗），不从 intent 计时
+            if (wantStage == "dev" && usbDevPageSeenAt == 0L &&
+                UsbDebugEnablePolicy.legacy(Build.VERSION.SDK_INT) &&
+                nodes.any { it.isCheckable }) {
+                usbDevPageSeenAt = android.os.SystemClock.elapsedRealtime()
             }
             fun findText(labels: List<String>, exact: Boolean = true): AccessibilityNodeInfo? =
                 nodes.firstOrNull { n ->
@@ -3275,23 +3329,6 @@ class BbAccessibilityService : AccessibilityService() {
                     if (UsbDebugEnablePolicy.legacy(Build.VERSION.SDK_INT)) {
                         usbRowRecognized = true
                     }
-                    // 旧版竖屏：高亮滚动未落定时行 bounds 还在变，
-                    // 此时点开关坐标失效且行随即丢失。等 bounds
-                    // 稳定 ROW_STABLE_MS 再点（策略见
-                    // UsbDebugEnablePolicy，SDK≥29 不等）
-                    if (UsbDebugEnablePolicy.requireStableRow(Build.VERSION.SDK_INT)) {
-                        val nowMs = android.os.SystemClock.elapsedRealtime()
-                        if (usbRowBounds != rowRect) {
-                            usbRowBounds = Rect(rowRect)
-                            usbRowStableSince = nowMs
-                        }
-                        if (nowMs - usbRowStableSince <
-                            UsbDebugEnablePolicy.ROW_STABLE_MS) {
-                            mainHandler.postDelayed(
-                                { if (usbDebugArmed()) tryUsbDebugStep() }, 350)
-                            return
-                        }
-                    }
                     val sw = nodes.filter { n ->
                         n.isCheckable && !n.isChecked && n.isEnabled &&
                             onScreen(boundsOf(n))
@@ -3307,6 +3344,49 @@ class BbAccessibilityService : AccessibilityService() {
                         }?.first
                     if (usbSwitchClicks >= 3) {
                         usbFinish(false, "USB 调试行已点 $usbSwitchClicks 次仍未开启"); return
+                    }
+                    if (UsbDebugEnablePolicy.legacy(Build.VERSION.SDK_INT)) {
+                        // 几何识别确认：标题精确匹配（isUsbTitle）+
+                        // 同行右侧未开开关+整行/开关完全可见，缺一
+                        // 不点、不猜行右端位置，等落定重扫识别
+                        val sr = sw?.let { boundsOf(it) }
+                        if (sw == null || sr == null ||
+                            !UsbDebugEnablePolicy.rowFullyVisible(
+                                rowRect.top, rowRect.bottom, screenH) ||
+                            !UsbDebugEnablePolicy.rowFullyVisible(
+                                sr.top, sr.bottom, screenH)) {
+                            val waitStart = if (usbDevPageSeenAt > 0)
+                                usbDevPageSeenAt else usbPageOpenedAt
+                            if (UsbDebugEnablePolicy.highlightWaitExpired(
+                                    Build.VERSION.SDK_INT,
+                                    android.os.SystemClock.elapsedRealtime() - waitStart)) {
+                                usbFinish(false, "高亮定位后未几何识别 USB 调试行")
+                            } else {
+                                mainHandler.postDelayed(
+                                    { if (usbDebugArmed()) tryUsbDebugStep() }, 200)
+                            }
+                            return
+                        }
+                        // 高亮滚动未落定时 bounds 还在变：短暂稳定
+                        // 后立即点，不久等被划过
+                        val nowMs = android.os.SystemClock.elapsedRealtime()
+                        if (usbRowBounds != rowRect) {
+                            usbRowBounds = Rect(rowRect)
+                            usbRowStableSince = nowMs
+                        }
+                        if (nowMs - usbRowStableSince <
+                            UsbDebugEnablePolicy.ROW_STABLE_MS) {
+                            mainHandler.postDelayed(
+                                { if (usbDebugArmed()) tryUsbDebugStep() }, 150)
+                            return
+                        }
+                        Diag.log("[ADB] 无障碍开启 USB 调试几何识别 USB 行：" +
+                            "标题 bounds=$tr 行 bounds=$rowRect 开关 bounds=$sr")
+                        if (!clickUsbLegacyRow(title, sw, rowRect, sr)) {
+                            mainHandler.postDelayed(
+                                { if (usbDebugArmed()) tryUsbDebugStep() }, 400)
+                        }
+                        return
                     }
                     val before = usbSwitchClicks
                     if (sw != null) {
@@ -3391,55 +3471,22 @@ class BbAccessibilityService : AccessibilityService() {
         // 全部设置窗扫完仍未识别 USB 行：等高亮落定重扫，落在
         // 设置首页 1.5 秒/高亮后 5 秒仍无行则同主页按钮触发
         // 重发高亮跳转（限 2 次）；仍无判定开发者模式实际未开。
-        // 旧版（SDK≤28）竖屏例外：重发高亮对已打开的开发者
-        // 选项页不再滚动定位，改在页内滚动查找（先回顶再向下），
-        // 且开发者模式已开/已识别过行时永不误转关于页
+        // 旧版（SDK≤28）例外：只高亮定位一次，不滑动查找、不
+        // 重发高亮多次滑动（快速滑动未识别就划过行，v1.2.7
+        // 回顶+整页下滑把定位好的行划走、开关点击 0 次）。
+        // 等行落定几何识别确认再点，超时明确判失败
         if (sawSettings && wantStage == "dev" && usbPageOpenedAt > 0) {
             val elapsed = android.os.SystemClock.elapsedRealtime() - usbPageOpenedAt
             val sdk = Build.VERSION.SDK_INT
-            if (UsbDebugEnablePolicy.scrollSearch(sdk) && devModeOn() &&
-                sawCheckable && devScrollable != null &&
-                elapsed > UsbDebugEnablePolicy.HIGHLIGHT_SETTLE_MS) {
+            if (UsbDebugEnablePolicy.legacy(sdk) && devModeOn()) {
                 val nowMs = android.os.SystemClock.elapsedRealtime()
-                if (nowMs - usbDevScrollAt < 600) {
-                    mainHandler.postDelayed(
-                        { if (usbDebugArmed()) tryUsbDebugStep() }, 650)
-                    return
-                }
-                usbDevScrollAt = nowMs
-                val sc = devScrollable!!
-                val up = usbDevScrollUp < UsbDebugEnablePolicy.SCROLL_UP_MAX
-                if (up || usbDevScrollDown < UsbDebugEnablePolicy.SCROLL_DOWN_MAX) {
-                    if (up) usbDevScrollUp++ else usbDevScrollDown++
-                    var ok = runCatching {
-                        sc.performAction(
-                            if (up) AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                            else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                    }.getOrDefault(false)
-                    if (!ok && Build.VERSION.SDK_INT >= 24) {
-                        val rect = Rect(); sc.getBoundsInScreen(rect)
-                        if (rect.width() > 0 && rect.height() > 0) {
-                            val y1 = rect.top + rect.height() * (if (up) 0.25f else 0.75f)
-                            val y2 = rect.top + rect.height() * (if (up) 0.75f else 0.25f)
-                            val path = Path().apply {
-                                moveTo(rect.centerX().toFloat(), y1)
-                                lineTo(rect.centerX().toFloat(), y2)
-                            }
-                            ok = dispatchGesture(GestureDescription.Builder()
-                                .addStroke(GestureDescription.StrokeDescription(
-                                    path, 0, 300)).build(), null, null)
-                        }
-                    }
-                    Diag.log("[ADB] 无障碍开启 USB 调试：USB 行未定位，开发者选项页内" +
-                        (if (up) "向上回顶第 $usbDevScrollUp 次"
-                         else "向下查找第 $usbDevScrollDown 次") + "（ok=$ok）")
-                    // 滚动后行 bounds 重新计稳定
-                    usbRowBounds = null
-                    usbRowStableSince = 0L
-                    mainHandler.postDelayed(
-                        { if (usbDebugArmed()) tryUsbDebugStep() }, 600)
+                val waitStart = if (usbDevPageSeenAt > 0)
+                    usbDevPageSeenAt else usbPageOpenedAt
+                if (UsbDebugEnablePolicy.highlightWaitExpired(sdk, nowMs - waitStart)) {
+                    usbFinish(false, "高亮定位后未几何识别 USB 调试行")
                 } else {
-                    usbFinish(false, "开发者选项页内滚动查找 USB 调试行未定位")
+                    mainHandler.postDelayed(
+                        { if (usbDebugArmed()) tryUsbDebugStep() }, 500)
                 }
                 return
             }
@@ -3801,9 +3848,7 @@ class BbAccessibilityService : AccessibilityService() {
                 svc.usbRowRecognized = false
                 svc.usbRowBounds = null
                 svc.usbRowStableSince = 0L
-                svc.usbDevScrollUp = 0
-                svc.usbDevScrollDown = 0
-                svc.usbDevScrollAt = 0L
+                svc.usbDevPageSeenAt = 0L
                 svc.usbNavClicked.clear()
                 lateinit var expiry: Runnable
                 expiry = Runnable {
