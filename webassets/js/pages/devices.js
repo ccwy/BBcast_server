@@ -1044,6 +1044,87 @@ $('#devGlobalUpgrade').onclick = globalUpgrade;
 $('#devGlobalCalcPassword').onclick = globalCalcPassword;
 $('#devGlobalWatchdogs').onclick = () => openWatchdogDialog(null);
 
+// 入网审核：开关在全局设置卡，待审区有申请时显示；5 秒轮询刷新，
+// 批准后设备下一次入网重试即上线，拒绝后客户端重试可重新申请。
+let enrollPendingItems = [], enrollCanApprove = false, enrollApprovalBusy = false;
+const enrollDecideBusy = new Set();
+function renderEnrollPending() {
+  const card = $('#enrollPendingCard'), tb = $('#enrollPendingTbody');
+  if (!card || !tb) return;
+  card.classList.toggle('d-none', !enrollPendingItems.length);
+  $('#enrollPendingCount').textContent = String(enrollPendingItems.length);
+  tb.textContent = '';
+  enrollPendingItems.forEach(p => {
+    const tr = document.createElement('tr');
+    const bm = [p.brand, p.model].filter(Boolean).join(' ').trim();
+    const sys = p.system || (p.sdk ? 'Android · SDK ' + p.sdk : '-');
+    const busy = enrollDecideBusy.has(p.id) || !enrollCanApprove;
+    tr.innerHTML =
+      '<td><div>' + esc(p.name || '-') + '</div>' + (bm ? '<div class="small text-secondary">' + esc(bm) + '</div>' : '') + '</td>' +
+      '<td><div>' + esc(sys) + '</div>' + (p.arch ? '<div class="small text-secondary">' + esc(p.arch) + '</div>' : '') + '</td>' +
+      '<td>' + esc(p.appVer || '-') + '</td>' +
+      '<td>' + esc(p.ip || '-') + '</td>' +
+      '<td>' + esc(fmtDateTime(p.firstAt)) + '</td>' +
+      '<td><span class="d-inline-flex gap-1">' +
+      '<button class="btn btn-sm btn-outline-success" data-enroll-act="approve" data-id="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>' + t('enroll_approve') + '</button>' +
+      '<button class="btn btn-sm btn-outline-danger" data-enroll-act="reject" data-id="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>' + t('enroll_reject') + '</button>' +
+      '</span></td>';
+    tb.appendChild(tr);
+  });
+}
+async function loadEnrollPending() {
+  try {
+    const r = await api('/api/enroll-pending');
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) return;
+    enrollPendingItems = Array.isArray(j.pending) ? j.pending : [];
+    enrollCanApprove = !!j.canApprove;
+    const sw = $('#devEnrollApproval');
+    if (sw && !enrollApprovalBusy) { sw.checked = !!j.approval; sw.disabled = !enrollCanApprove; }
+    renderEnrollPending();
+  } catch (_) { /* 查询失败不影响设备表 */ }
+}
+$('#devEnrollApproval')?.addEventListener('change', async e => {
+  const on = e.target.checked;
+  enrollApprovalBusy = true;
+  e.target.disabled = true;
+  try {
+    const r = await api('/api/enroll-approval', { method: 'POST', body: JSON.stringify({ on }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    setDevMsg(t(on ? 'enroll_approval_on_msg' : 'enroll_approval_off_msg'));
+  } catch (err) {
+    e.target.checked = !on;
+    setDevMsg(failMsg(t('enroll_approval'), err));
+  } finally {
+    enrollApprovalBusy = false;
+    e.target.disabled = !enrollCanApprove;
+    loadEnrollPending();
+  }
+});
+$('#enrollPendingTbody')?.addEventListener('click', async e => {
+  const btn = e.target.closest('[data-enroll-act]');
+  if (!btn || btn.disabled) return;
+  const id = btn.dataset.id, act = btn.dataset.enrollAct;
+  const item = enrollPendingItems.find(p => p.id === id);
+  enrollDecideBusy.add(id);
+  renderEnrollPending();
+  try {
+    const r = await api('/api/enroll-pending/' + act, { method: 'POST', body: JSON.stringify({ id }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    setDevMsg(t(act === 'approve' ? 'enroll_approved_msg' : 'enroll_rejected_msg', item ? (item.name || id) : id));
+    if (act === 'approve') fetchDevices();
+  } catch (err) {
+    setDevMsg(failMsg(t(act === 'approve' ? 'enroll_approve' : 'enroll_reject'), err));
+  } finally {
+    enrollDecideBusy.delete(id);
+    loadEnrollPending();
+  }
+});
+loadEnrollPending();
+setInterval(() => { if (!document.hidden) loadEnrollPending(); }, 5000);
+
 onDevicesChange(renderTable);
 bindEnterSearch($('#devSearch'), v => { devQuery = v.toLowerCase(); renderTable(); });
 ['input','change'].forEach(ev => $('#devLimit').addEventListener(ev, renderTable));
@@ -1064,7 +1145,7 @@ $('#devBatchDel').onclick = async () => {
   setDevMsg(t('dev_msg_source_prefix', t('batch_delete'),
     batchResultText(r) + t('dev_msg_batch_delete_uninstall', dispatched, notDispatched)));
 };
-onLangChange(renderTable);
+onLangChange(() => { renderTable(); renderEnrollPending(); });
 renderTable();
 
   await initI18n();

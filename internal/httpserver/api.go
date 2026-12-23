@@ -2052,6 +2052,24 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	if len(req.Watchdogs) > 0 {
 		dev.Watchdogs = store.EncodeWatchdogs(req.Watchdogs)
 	}
+	// 入网审核开启：新公钥不落库，申请存内存待审表，返回 403 让客户端
+	// 现有重试循环持续重试；管理员批准落库后，下一次重试命中上方复用
+	// 路径拿到 deviceId。审核前无 deviceId、不握手、无法上报。
+	// 已入网/已吊销公钥在上方已处理，不受审核影响。
+	if s.enrollApprovalOn(tenant) {
+		created, full := s.noteEnrollPending(dev, s.remoteIP(r), now)
+		if full {
+			writeErr(w, http.StatusTooManyRequests, "待审申请过多，请稍后再试")
+			return
+		}
+		if !created {
+			counted = false // 同公钥待审重试不占限流名额
+		}
+		writeErr(w, http.StatusForbidden, "等待管理员审核入网")
+		return
+	}
+	// 审核关闭时直接入网，并清掉开关开启期间留下的同公钥待审条目。
+	s.dropEnrollPending(req.PubKey)
 	// 原子入网：锁内复查同公钥与设备上限，并发请求无法绕过 500 台上限，
 	// 同一公钥并发入网也只建一台（后到者复用）。
 	out, created, err := s.St.EnrollDevice(dev, maxDevicesPerTenant)

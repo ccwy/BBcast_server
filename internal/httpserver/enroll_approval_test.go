@@ -1,0 +1,137 @@
+package httpserver
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"bbcast/server/internal/auth"
+	"bbcast/server/internal/hub"
+	"bbcast/server/internal/store"
+)
+
+// 入网审核：开关开新设备不落库进待审，批准后重试入网；拒绝后重试
+// 重新进待审；开关关直接入网。客户端零改动口径：待审 403 触发重试。
+func TestEnrollApprovalFlow(t *testing.T) {
+	st, err := store.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{St: st, H: hub.New(), Pki: testCertPKI(t)}
+	owner := &auth.Session{TenantID: "tenant-default", Role: "owner", UserID: "u1"}
+	member := &auth.Session{TenantID: "tenant-default", Role: "member", UserID: "u2"}
+
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	enroll := func() (int, map[string]any) {
+		body, _ := json.Marshal(map[string]any{
+			"pubKey": pubB64, "name": "新设备", "brand": "B", "model": "M",
+			"system": "Android 14", "sdk": 34, "appVer": "1.2.9",
+			"certFingerprint": s.Pki.Fingerprint(),
+		})
+		w := httptest.NewRecorder()
+		s.handleEnroll(w, httptest.NewRequest(http.MethodPost, "https://example.com/api/enroll", strings.NewReader(string(body))))
+		var j map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &j)
+		return w.Code, j
+	}
+	pending := func(sess *auth.Session) (int, map[string]any) {
+		w := httptest.NewRecorder()
+		s.handleEnrollPendingList(w, httptest.NewRequest(http.MethodGet, "https://example.com/api/enroll-pending", nil), sess)
+		var j map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &j)
+		return w.Code, j
+	}
+	decide := func(sess *auth.Session, approve bool, id string) int {
+		w := httptest.NewRecorder()
+		s.handleEnrollPendingDecide(w, httptest.NewRequest(http.MethodPost, "https://example.com/api/enroll-pending/x",
+			strings.NewReader(`{"id":"`+id+`"}`)), sess, approve)
+		return w.Code
+	}
+
+	// 默认关：直接入网（先用另一把公钥验证不回归）。
+	pub2, _, _ := ed25519.GenerateKey(rand.Reader)
+	body2, _ := json.Marshal(map[string]any{"pubKey": base64.StdEncoding.EncodeToString(pub2),
+		"name": "老路径", "certFingerprint": s.Pki.Fingerprint()})
+	w := httptest.NewRecorder()
+	s.handleEnroll(w, httptest.NewRequest(http.MethodPost, "https://example.com/api/enroll", strings.NewReader(string(body2))))
+	if w.Code != http.StatusOK {
+		t.Fatalf("开关默认关应直接入网，实际 %d %s", w.Code, w.Body.String())
+	}
+
+	// 开审核（member 不可开）。
+	w = httptest.NewRecorder()
+	s.handleEnrollApprovalToggle(w, httptest.NewRequest(http.MethodPost, "https://example.com/api/enroll-approval", strings.NewReader(`{"on":true}`)), member)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("member 开审核应 403，实际 %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	s.handleEnrollApprovalToggle(w, httptest.NewRequest(http.MethodPost, "https://example.com/api/enroll-approval", strings.NewReader(`{"on":true}`)), owner)
+	if w.Code != http.StatusOK {
+		t.Fatalf("owner 开审核应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+
+	// 新设备入网：403 待审、不落库；重试仍 403 且待审只一条。
+	if code, _ := enroll(); code != http.StatusForbidden {
+		t.Fatalf("待审入网应 403，实际 %d", code)
+	}
+	if _, ok := st.DeviceByPubKey("tenant-default", pubB64); ok {
+		t.Fatal("审核前不应落库")
+	}
+	if code, _ := enroll(); code != http.StatusForbidden {
+		t.Fatalf("待审重试应 403，实际 %d", code)
+	}
+	code, j := pending(owner)
+	items, _ := j["pending"].([]any)
+	if code != http.StatusOK || j["approval"] != true || len(items) != 1 {
+		t.Fatalf("待审列表应 1 条且 approval=true，实际 %d %v", code, j)
+	}
+	id, _ := items[0].(map[string]any)["id"].(string)
+	if id == "" {
+		t.Fatal("待审条目缺 id")
+	}
+
+	// member 不可批准；owner 拒绝后重试重新进待审。
+	if c := decide(member, true, id); c != http.StatusForbidden {
+		t.Fatalf("member 批准应 403，实际 %d", c)
+	}
+	if c := decide(owner, false, id); c != http.StatusOK {
+		t.Fatalf("owner 拒绝应 200，实际 %d", c)
+	}
+	if _, j := pending(owner); len(j["pending"].([]any)) != 0 {
+		t.Fatal("拒绝后待审应清空")
+	}
+	if code, _ := enroll(); code != http.StatusForbidden {
+		t.Fatalf("拒绝后重试应重新待审 403，实际 %d", code)
+	}
+	_, j = pending(owner)
+	items, _ = j["pending"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("拒绝后重试应重新进待审，实际 %v", j)
+	}
+	id, _ = items[0].(map[string]any)["id"].(string)
+
+	// 批准落库；客户端下一次重试命中复用拿到 deviceId；待审清空。
+	if c := decide(owner, true, id); c != http.StatusOK {
+		t.Fatalf("owner 批准应 200，实际 %d", c)
+	}
+	dev, ok := st.DeviceByPubKey("tenant-default", pubB64)
+	if !ok || dev.Revoked {
+		t.Fatalf("批准后应落库，实际 ok=%v dev=%+v", ok, dev)
+	}
+	code, j = enroll()
+	if code != http.StatusOK || j["deviceId"] != dev.ID {
+		t.Fatalf("批准后重试应复用入网，实际 %d %v", code, j)
+	}
+	if _, j := pending(owner); len(j["pending"].([]any)) != 0 {
+		t.Fatal("批准后待审应清空")
+	}
+}

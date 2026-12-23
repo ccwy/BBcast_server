@@ -64,6 +64,10 @@ type Server struct {
 	limiterMu sync.Mutex
 	enrollLim *LoginLimiter
 
+	// enrollPending 入网审核待审表（内存，不落库）；见 enroll_approval.go。
+	enrollPendingMu sync.Mutex
+	enrollPending   map[string]*enrollPending
+
 	// renameMu 串行化设备改名，避免并发改名互相覆盖期望值/确认结果。
 	renameMu sync.Mutex
 
@@ -523,6 +527,14 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handlePushSub(w, r, sess)
 	case path == "/api/enroll-codes":
 		s.handleEnrollCodes(w, r, sess)
+	case path == "/api/enroll-pending":
+		s.handleEnrollPendingList(w, r, sess)
+	case path == "/api/enroll-pending/approve":
+		s.handleEnrollPendingDecide(w, r, sess, true)
+	case path == "/api/enroll-pending/reject":
+		s.handleEnrollPendingDecide(w, r, sess, false)
+	case path == "/api/enroll-approval":
+		s.handleEnrollApprovalToggle(w, r, sess)
 	case path == "/api/device/op":
 		s.handleDeviceOp(w, r, sess)
 	case path == "/api/camera/photo":
