@@ -1097,6 +1097,12 @@ function renderEnrollBlacklist() {
     batchBtn.textContent = enrollBlacklistSelected.size
       ? t('enroll_unblock_batch_n', enrollBlacklistSelected.size) : t('enroll_unblock_batch');
   }
+  const batchDelBtn = $('#enrollBlacklistBatchDelete');
+  if (batchDelBtn) {
+    batchDelBtn.disabled = !enrollCanApprove || enrollBlacklistBatchBusy || !enrollBlacklistSelected.size;
+    batchDelBtn.textContent = enrollBlacklistSelected.size
+      ? t('enroll_blacklist_delete_batch_n', enrollBlacklistSelected.size) : t('enroll_blacklist_delete_batch');
+  }
   tb.textContent = '';
   enrollBlacklistItems.forEach(p => {
     const tr = document.createElement('tr');
@@ -1111,7 +1117,10 @@ function renderEnrollBlacklist() {
       '<td><div>' + esc(sys) + '</div>' + (p.arch ? '<div class="small text-secondary">' + esc(p.arch) + '</div>' : '') + '</td>' +
       '<td>' + esc(p.appVer || '-') + '</td>' +
       '<td>' + esc(fmtDateTime(p.createdAt)) + '</td>' +
-      '<td><button class="btn btn-sm btn-outline-success" data-enroll-unblock="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>' + t('enroll_unblock') + '</button></td>';
+      '<td><span class="d-inline-flex gap-1">' +
+      '<button class="btn btn-sm btn-outline-success" data-enroll-unblock="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>' + t('enroll_unblock') + '</button>' +
+      '<button class="btn btn-sm btn-outline-danger" data-enroll-blacklist-delete="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>' + t('enroll_blacklist_delete') + '</button>' +
+      '</span></td>';
     tb.appendChild(tr);
   });
 }
@@ -1169,19 +1178,21 @@ $('#enrollPendingTbody')?.addEventListener('click', async e => {
   }
 });
 $('#enrollBlacklistTbody')?.addEventListener('click', async e => {
-  const btn = e.target.closest('[data-enroll-unblock]');
+  const btn = e.target.closest('[data-enroll-unblock],[data-enroll-blacklist-delete]');
   if (!btn || btn.disabled) return;
-  const id = btn.dataset.enrollUnblock;
+  const isDelete = btn.hasAttribute('data-enroll-blacklist-delete');
+  const id = isDelete ? btn.dataset.enrollBlacklistDelete : btn.dataset.enrollUnblock;
   const item = enrollBlacklistItems.find(p => p.id === id);
+  if (isDelete && !confirm(t('enroll_blacklist_delete_confirm', item ? (item.name || id) : id))) return;
   enrollUnblockBusy.add(id);
   renderEnrollBlacklist();
   try {
     const r = await api('/api/enroll-blacklist/unblock', { method: 'POST', body: JSON.stringify({ id }), headers: { 'Content-Type': 'application/json' } });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
-    setDevMsg(t('enroll_unblocked_msg', item ? (item.name || id) : id));
+    setDevMsg(t(isDelete ? 'enroll_blacklist_deleted_msg' : 'enroll_unblocked_msg', item ? (item.name || id) : id));
   } catch (err) {
-    setDevMsg(failMsg(t('enroll_unblock'), err));
+    setDevMsg(failMsg(t(isDelete ? 'enroll_blacklist_delete' : 'enroll_unblock'), err));
   } finally {
     enrollUnblockBusy.delete(id);
     loadEnrollPending();
@@ -1199,10 +1210,11 @@ $('#enrollBlacklistSelectAll')?.addEventListener('change', e => {
     ? enrollBlacklistSelected.add(p.id) : enrollBlacklistSelected.delete(p.id));
   renderEnrollBlacklist();
 });
-$('#enrollBlacklistBatchUnblock')?.addEventListener('click', async () => {
+async function enrollBlacklistBatch(act) {
   const ids = enrollBlacklistItems.filter(p => enrollBlacklistSelected.has(p.id)).map(p => p.id);
   if (!ids.length || enrollBlacklistBatchBusy) return;
-  if (!confirm(t('enroll_unblock_batch_confirm', ids.length))) return;
+  const isDelete = act === 'delete';
+  if (!confirm(t(isDelete ? 'enroll_blacklist_delete_batch_confirm' : 'enroll_unblock_batch_confirm', ids.length))) return;
   enrollBlacklistBatchBusy = true;
   renderEnrollBlacklist();
   try {
@@ -1210,16 +1222,19 @@ $('#enrollBlacklistBatchUnblock')?.addEventListener('click', async () => {
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
     const failed = Array.isArray(j.failed) ? j.failed.length : 0;
-    setDevMsg(failed ? t('enroll_unblocked_batch_partial', j.unblocked || 0, failed)
-      : t('enroll_unblocked_batch_msg', j.unblocked || ids.length));
+    setDevMsg(failed
+      ? t(isDelete ? 'enroll_blacklist_deleted_batch_partial' : 'enroll_unblocked_batch_partial', j.unblocked || 0, failed)
+      : t(isDelete ? 'enroll_blacklist_deleted_batch_msg' : 'enroll_unblocked_batch_msg', j.unblocked || ids.length));
     enrollBlacklistSelected.clear();
   } catch (err) {
-    setDevMsg(failMsg(t('enroll_unblock_batch'), err));
+    setDevMsg(failMsg(t(isDelete ? 'enroll_blacklist_delete_batch' : 'enroll_unblock_batch'), err));
   } finally {
     enrollBlacklistBatchBusy = false;
     loadEnrollPending();
   }
-});
+}
+$('#enrollBlacklistBatchUnblock')?.addEventListener('click', () => enrollBlacklistBatch('unblock'));
+$('#enrollBlacklistBatchDelete')?.addEventListener('click', () => enrollBlacklistBatch('delete'));
 loadEnrollPending();
 setInterval(() => { if (!document.hidden) loadEnrollPending(); }, 5000);
 
