@@ -20,7 +20,7 @@
   "loc_settings_title": "Map settings",
   "loc_provider": "Map provider",
   "loc_key": "Map key",
-  "loc_key_tip": "Enter the web key/AK from the map provider. It is used for map tiles and track place names.",
+  "loc_key_tip": "Map key is the Web JS API key/AK for map display only; track place names need a separate Web Service key/AK. The two are not interchangeable.",
   "loc_osm_tip": "OpenStreetMap does not require a key; falls back to AMap tiles if OSM tiles fail to load.",
   "loc_no_key": "No key required",
   "loc_amap": "Amap",
@@ -621,8 +621,8 @@
   "audio_muted_hint": "Internal audio on, device speaker muted",
   "net_error": "Network error",
   "loc_leaflet_fail": "Leaflet failed to load",
-  "loc_amap_key_guide": "Get an Amap key: Amap Open Platform → Console → Apps → Create app → Add key (platform: Web JS API), paste the key and security code here; whitelist your console domain. Keys created after 2021-12-02 require the security code, otherwise the map will not load.",
-  "loc_baidu_key_guide": "Get a Baidu AK: Baidu Map Open Platform → Console → Apps → Create app (type: Browser), paste the AK here; whitelist your console domain as Referer.",
+  "loc_amap_key_guide": "Get Amap keys: Amap Open Platform → Console → Apps → Create app → Add two keys — Web JS API key + security code for the map (whitelist your console domain), and a Web Service key for track place names. JS API keys created after 2021-12-02 require the security code.",
+  "loc_baidu_key_guide": "Get Baidu AKs: Baidu Map Open Platform → Console → Apps → Create app — Browser AK for the map (whitelist your console domain as Referer), and a Server AK as the Web Service key for track place names.",
   "loc_key_get": "Apply",
   "tab_notify": "Notify",
   "tab_screenrecord": "Screen record",
@@ -1166,5 +1166,8 @@
   "live_shot_saved": "Screenshot saved to media library ✓",
   "live_screenshot": "Screenshot",
   "live_screenshot_title": "Screenshot, saved to the Screenshots folder in the media library, shown on the screen-recording page",
-  "screenshot_capture_busy": "Screen capture is in use and projection is the only screenshot channel; stop capture or enable accessibility/ADB to take a screenshot"
+  "screenshot_capture_busy": "Screen capture is in use and projection is the only screenshot channel; stop capture or enable accessibility/ADB to take a screenshot",
+  "loc_webservice_key": "Web Service key (track names)",
+  "loc_amap_webservice_ph": "Amap Web Service key, optional",
+  "loc_baidu_webservice_ph": "Baidu server AK, optional"
 }

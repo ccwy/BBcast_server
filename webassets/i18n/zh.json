@@ -20,7 +20,7 @@
   "loc_settings_title": "地图设置",
   "loc_provider": "地图源",
   "loc_key": "地图 Key",
-  "loc_key_tip": "填写对应地图开放平台的 Web 端 Key/AK；保存后地图加载与轨迹命名都会使用。",
+  "loc_key_tip": "地图 Key 填 Web端(JS API) Key/AK，只管地图显示；轨迹起终点地名另填 Web 服务 Key/AK，两把 Key 不通用。",
   "loc_osm_tip": "OpenStreetMap 无需 Key；瓦片加载失败时自动切高德免 Key 瓦片。",
   "loc_no_key": "无需 Key",
   "loc_amap": "高德地图",
@@ -621,8 +621,8 @@
   "audio_muted_hint": "内录中，已屏蔽设备外放",
   "net_error": "网络错误",
   "loc_leaflet_fail": "Leaflet 未加载",
-  "loc_amap_key_guide": "获取高德 Key：高德开放平台 → 控制台 → 应用管理 → 创建应用 → 添加 Key（服务平台选「Web端(JS API)」），把 Key 与安全密钥填到这里；域名白名单填你的控制台域名。2021-12-02 后申请的 Key 必须填安全密钥，否则地图加载不出来。",
-  "loc_baidu_key_guide": "获取百度 AK：百度地图开放平台 → 控制台 → 应用管理 → 创建应用（应用类型选「浏览器端」），把 AK 填到这里；Referer 白名单填你的控制台域名。",
+  "loc_amap_key_guide": "获取高德 Key：高德开放平台 → 控制台 → 应用管理 → 创建应用 → 添加两个 Key——「Web端(JS API)」填地图 Key 与安全密钥（域名白名单填你的控制台域名），「Web服务」填 Web 服务 Key（轨迹地名）。2021-12-02 后申请的 JS API Key 必须填安全密钥，否则地图加载不出来。",
+  "loc_baidu_key_guide": "获取百度 AK：百度地图开放平台 → 控制台 → 应用管理 → 创建应用——「浏览器端」AK 填地图 Key（Referer 白名单填你的控制台域名），「服务端」AK 填 Web 服务 Key（轨迹地名）。",
   "loc_key_get": "去申请",
   "tab_notify": "通知",
   "tab_screenrecord": "录屏",
@@ -1166,5 +1166,8 @@
   "live_shot_saved": "已保存截屏到媒体库 ✓",
   "live_screenshot": "截屏",
   "live_screenshot_title": "截屏并保存到媒体库“截屏”文件夹，下方录屏页显示",
-  "screenshot_capture_busy": "屏幕采集使用中且仅投影截屏通道，无法截屏；停止采集或开启无障碍/ADB 后可用"
+  "screenshot_capture_busy": "屏幕采集使用中且仅投影截屏通道，无法截屏；停止采集或开启无障碍/ADB 后可用",
+  "loc_webservice_key": "Web 服务 Key（轨迹地名）",
+  "loc_amap_webservice_ph": "高德 Web服务 Key，可选",
+  "loc_baidu_webservice_ph": "百度服务端 AK，可选"
 }

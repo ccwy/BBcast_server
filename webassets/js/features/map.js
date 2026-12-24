@@ -21,6 +21,9 @@ let keyByProvider = {
 // 与安全密钥一起用，否则 JSAPI 鉴权失败、地图空白。只存服务端设置，
 // 不进 localStorage；加载 SDK 前写入 window._AMapSecurityConfig。
 let amapSecurityCode = '';
+// Web 服务 Key（轨迹逆地理）：与上面 Web端(JS API) Key 是两把不同的 Key，
+// 服务端拿它查起终点地名；只存服务端设置，不进 localStorage。
+let webKeyByProvider = { amap: '', baidu: '' };
 // 地图设置未拉完前不加载高德/百度 SDK：先用 localStorage 旧 Key 抢先
 // 加载、设置回来再换 Key/安全密钥重注入，两份脚本执行顺序不定，
 // 后执行的旧脚本会重置 AMap 命名空间、孤儿化刚建好的地图。
@@ -224,6 +227,8 @@ async function loadMapSettings() {
   keyByProvider.amap = st['map.key.amap'] || '';
   keyByProvider.baidu = st['map.key.baidu'] || '';
   amapSecurityCode = st['map.security.amap'] || '';
+  webKeyByProvider.amap = st['map.key.amap.webservice'] || '';
+  webKeyByProvider.baidu = st['map.key.baidu.webservice'] || '';
   mapSettingsReady = true;
   // 服务端为准：数据库清空后同步清浏览器缓存，避免旧 Key 复活
   if (!keyByProvider.amap) storeDel('bbcast-map-key-amap');
@@ -249,6 +254,7 @@ async function openSettings() {
   const snapProvider = provider;
   const snapKeys = { ...keyByProvider };
   const snapSecurity = amapSecurityCode;
+  const snapWebKeys = { ...webKeyByProvider };
   if ($('#mapSettingsModal')) return;
   const mask = document.createElement('div');
   mask.className = 'bb-modal-mask';
@@ -303,6 +309,15 @@ async function openSettings() {
   securityInput.type = 'text';
   securityInput.autocomplete = 'off';
   securityInput.placeholder = t('loc_amap_security_ph');
+  // Web 服务 Key 单独一项：JS API Key 查不了地名，轨迹名会变坐标。
+  const webKeyLabel = document.createElement('label');
+  webKeyLabel.className = 'form-label small mb-0';
+  webKeyLabel.textContent = t('loc_webservice_key');
+  const webKeyInput = document.createElement('input');
+  webKeyInput.id = 'mapWebServiceKey';
+  webKeyInput.className = 'form-control form-control-sm';
+  webKeyInput.type = 'text';
+  webKeyInput.autocomplete = 'off';
   const msg = document.createElement('div');
   msg.className = 'small text-danger';
 
@@ -313,6 +328,10 @@ async function openSettings() {
     securityLabel.style.display = p === 'amap' ? '' : 'none';
     securityInput.style.display = p === 'amap' ? '' : 'none';
     securityInput.value = p === 'amap' ? amapSecurityCode : '';
+    webKeyLabel.style.display = p === 'osm' ? 'none' : '';
+    webKeyInput.style.display = p === 'osm' ? 'none' : '';
+    webKeyInput.value = p === 'osm' ? '' : (webKeyByProvider[p] || '');
+    webKeyInput.placeholder = p === 'osm' ? '' : t(p === 'amap' ? 'loc_amap_webservice_ph' : 'loc_baidu_webservice_ph');
     keyInput.placeholder = p === 'osm' ? t('loc_no_key') : t(p === 'amap' ? 'loc_amap_key_ph' : 'loc_baidu_key_ph');
     keyTip.textContent = p === 'osm' ? t('loc_osm_tip') : t(p === 'amap' ? 'loc_amap_key_guide' : 'loc_baidu_key_guide');
     const url = p === 'amap' ? 'https://console.amap.com/dev/key/app' : 'https://lbsyun.baidu.com/apiconsole/key';
@@ -326,7 +345,7 @@ async function openSettings() {
   };
   select.onchange = syncKey;
   syncKey();
-  body.append(providerLabel, select, keyLabel, keyInput, securityLabel, securityInput, keyTip, msg);
+  body.append(providerLabel, select, keyLabel, keyInput, securityLabel, securityInput, webKeyLabel, webKeyInput, keyTip, msg);
 
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
@@ -353,6 +372,8 @@ async function openSettings() {
     if (p === 'amap' || p === 'baidu') keyByProvider[p] = k;
     const security = p === 'amap' ? securityInput.value.trim() : snapSecurity;
     if (p === 'amap') amapSecurityCode = security;
+    const webKey = (p === 'amap' || p === 'baidu') ? webKeyInput.value.trim() : '';
+    if (p === 'amap' || p === 'baidu') webKeyByProvider[p] = webKey;
     provider = p;
     storeSet('bbcast-map-provider', provider);
     if (k) storeSet('bbcast-map-key-' + p, k);
@@ -365,6 +386,8 @@ async function openSettings() {
       if ((p === 'amap' || p === 'baidu') && k && k !== (snapKeys[p] || '')) items['map.key.' + p] = k;
       // 安全密钥允许清空（空串删服务端项）：旧 Key 不需要时可去掉。
       if (p === 'amap' && security !== snapSecurity) items['map.security.amap'] = security;
+      // Web 服务 Key 允许清空（空串删服务端项），未填时服务端回退旧 Key。
+      if ((p === 'amap' || p === 'baidu') && webKey !== (snapWebKeys[p] || '')) items['map.key.' + p + '.webservice'] = webKey;
       await saveMapSettings(items);
       close();
       buildMap();

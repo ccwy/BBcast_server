@@ -1,12 +1,15 @@
 package httpserver
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +24,9 @@ type TrackManager struct {
 	s      *Server
 	mu     sync.Mutex
 	active map[string]*trackSession // deviceID -> session
+	// 坐标名回填节流：列表 5 秒轮询，逆地理持续失败时不能每轮都打外部接口。
+	nameMu    sync.Mutex
+	nameRetry map[string]time.Time
 }
 
 type trackSession struct {
@@ -37,7 +43,7 @@ type trackSession struct {
 }
 
 func NewTrackManager(s *Server) *TrackManager {
-	return &TrackManager{s: s, active: make(map[string]*trackSession)}
+	return &TrackManager{s: s, active: make(map[string]*trackSession), nameRetry: make(map[string]time.Time)}
 }
 
 // Resume 服务启动时恢复所有 RECORDING 轨迹的后台采样。
@@ -270,10 +276,10 @@ func (s *trackSession) finish() {
 	s.track.Status = store.TrackFinished
 	s.track.EndedAt = time.Now()
 	m := s.mgr
-	if s.track.StartName == "" && (s.track.StartLat != 0 || s.track.StartLng != 0) {
+	if (s.track.StartName == "" || isCoordinateName(s.track.StartName)) && (s.track.StartLat != 0 || s.track.StartLng != 0) {
 		s.track.StartName = m.reverseName(s.track.TenantID, s.track.StartLat, s.track.StartLng)
 	}
-	if s.track.EndName == "" && (s.track.EndLat != 0 || s.track.EndLng != 0) {
+	if (s.track.EndName == "" || isCoordinateName(s.track.EndName)) && (s.track.EndLat != 0 || s.track.EndLng != 0) {
 		s.track.EndName = m.reverseName(s.track.TenantID, s.track.EndLat, s.track.EndLng)
 	}
 	s.track.Name = trackName(s.track)
@@ -332,49 +338,82 @@ var trackHTTP = &http.Client{
 	Transport: &http.Transport{Proxy: nil},
 }
 
-// reverseName 用当前地图源做反向地理编码；失败时退回坐标，不阻塞轨迹结束。
-func (m *TrackManager) reverseName(tenantID string, lat, lng float64) string {
-	if lat == 0 && lng == 0 {
-		return ""
-	}
-	provider, _ := m.s.St.GetSetting(tenantID, "map.provider")
+var coordinateNameRe = regexp.MustCompile(`^-?\d+\.\d{4}, -?\d+\.\d{4}$`)
+
+// isCoordinateName 报告轨迹名是否为逆地理失败时回退的坐标串。
+func isCoordinateName(s string) bool { return coordinateNameRe.MatchString(strings.TrimSpace(s)) }
+
+// mapReverseConfig 返回逆地理用的地图源与 Web 服务 Key。
+// 地图显示用 Web端(JS API) Key、服务端逆地理用 Web 服务 Key，两者不通用：
+// 此前共用一把 Key，用户按引导换成 JS API Key 后逆地理必然失败、轨迹名变坐标。
+// Web 服务 Key 未填时回退旧 Key，兼容此前一直填 Web 服务 Key 的存量设置。
+func (m *TrackManager) mapReverseConfig(tenantID string) (provider, key string) {
+	provider, _ = m.s.St.GetSetting(tenantID, "map.provider")
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider == "" {
 		// 网页端默认 OpenStreetMap；服务端未配置时保持一致，避免“网页能看、轨迹名却要 Key”。
 		provider = "osm"
 	}
-	var name string
+	if provider == "amap" || provider == "baidu" {
+		key, _ = m.s.St.GetSetting(tenantID, "map.key."+provider+".webservice")
+		if strings.TrimSpace(key) == "" {
+			key, _ = m.s.St.GetSetting(tenantID, "map.key."+provider)
+		}
+	}
+	return provider, strings.TrimSpace(key)
+}
+
+// reverseName 用当前地图源做反向地理编码；失败时退回坐标并记原因，不阻塞轨迹结束。
+func (m *TrackManager) reverseName(tenantID string, lat, lng float64) string {
+	if lat == 0 && lng == 0 {
+		return ""
+	}
+	provider, key := m.mapReverseConfig(tenantID)
+	var name, fail string
 	switch provider {
 	case "amap":
-		key, _ := m.s.St.GetSetting(tenantID, "map.key.amap")
-		if key != "" {
-			g := wgs84ToGcj02(lat, lng)
-			u := "https://restapi.amap.com/v3/geocode/regeo?output=JSON&radius=500&extensions=base" +
-				"&key=" + url.QueryEscape(key) + fmt.Sprintf("&location=%.6f,%.6f", g.lng, g.lat)
-			var r struct {
-				Status    string `json:"status"`
-				Regeocode struct {
-					Formatted string `json:"formatted_address"`
-				} `json:"regeocode"`
-			}
-			if err := getTrackJSON(u, &r); err == nil {
-				name = r.Regeocode.Formatted
-			}
+		if key == "" {
+			fail = "未填高德 Web 服务 Key"
+			break
+		}
+		g := wgs84ToGcj02(lat, lng)
+		u := "https://restapi.amap.com/v3/geocode/regeo?output=JSON&radius=500&extensions=base" +
+			"&key=" + url.QueryEscape(key) + fmt.Sprintf("&location=%.6f,%.6f", g.lng, g.lat)
+		var r struct {
+			Status    string `json:"status"`
+			Info      string `json:"info"`
+			Infocode  string `json:"infocode"`
+			Regeocode struct {
+				Formatted string `json:"formatted_address"`
+			} `json:"regeocode"`
+		}
+		if err := getTrackJSON(u, &r); err != nil {
+			fail = err.Error()
+		} else if r.Status != "1" {
+			fail = fmt.Sprintf("status=%s info=%s infocode=%s", r.Status, r.Info, r.Infocode)
+		} else {
+			name = r.Regeocode.Formatted
 		}
 	case "baidu":
-		key, _ := m.s.St.GetSetting(tenantID, "map.key.baidu")
-		if key != "" {
-			u := "https://api.map.baidu.com/reverse_geocoding/v3/?output=json&coordtype=wgs84ll" +
-				"&ak=" + url.QueryEscape(key) + fmt.Sprintf("&location=%.6f,%.6f", lat, lng)
-			var r struct {
-				Status int `json:"status"`
-				Result struct {
-					Formatted string `json:"formatted_address"`
-				} `json:"result"`
-			}
-			if err := getTrackJSON(u, &r); err == nil {
-				name = r.Result.Formatted
-			}
+		if key == "" {
+			fail = "未填百度 Web 服务 AK"
+			break
+		}
+		u := "https://api.map.baidu.com/reverse_geocoding/v3/?output=json&coordtype=wgs84ll" +
+			"&ak=" + url.QueryEscape(key) + fmt.Sprintf("&location=%.6f,%.6f", lat, lng)
+		var r struct {
+			Status  int    `json:"status"`
+			Message string `json:"message"`
+			Result  struct {
+				Formatted string `json:"formatted_address"`
+			} `json:"result"`
+		}
+		if err := getTrackJSON(u, &r); err != nil {
+			fail = err.Error()
+		} else if r.Status != 0 {
+			fail = fmt.Sprintf("status=%d message=%s", r.Status, r.Message)
+		} else {
+			name = r.Result.Formatted
 		}
 	case "osm":
 		u := "https://nominatim.openstreetmap.org/reverse?format=jsonv2&accept-language=zh-CN" +
@@ -382,15 +421,94 @@ func (m *TrackManager) reverseName(tenantID string, lat, lng float64) string {
 		var r struct {
 			Display string `json:"display_name"`
 		}
-		if err := getTrackJSON(u, &r); err == nil {
+		if err := getTrackJSON(u, &r); err != nil {
+			fail = err.Error()
+		} else {
 			name = r.Display
 		}
+	default:
+		fail = "未知地图源 " + provider
 	}
 	name = strings.Join(strings.Fields(strings.TrimSpace(name)), " ")
 	if name == "" {
+		if fail == "" {
+			fail = "返回空地址"
+		}
+		// 只记地图源与失败原因，不记 Key；JS API Key 填进 Web 服务栏时
+		// 高德会回 INVALID_USER_KEY 之类 infocode，靠这行定位。
+		log.Printf("[轨迹] 逆地理失败（%s）：%s，轨迹名回退坐标", provider, fail)
 		name = fmt.Sprintf("%.4f, %.4f", lat, lng)
 	}
 	return trimRunes(name, 60)
+}
+
+// applyBackfilledNames 把回填的起终点地名写进轨迹；用户重命名过的 Name 不覆盖。
+func applyBackfilledNames(t *store.LocationTrack, start, end string) bool {
+	changed := false
+	if start != "" && !isCoordinateName(start) && isCoordinateName(t.StartName) {
+		t.StartName = start
+		changed = true
+	}
+	if end != "" && !isCoordinateName(end) && isCoordinateName(t.EndName) {
+		t.EndName = end
+		changed = true
+	}
+	return changed
+}
+
+// backfillCoordinateNames 列表打开时把存量坐标名轨迹重新逆地理（填好
+// Web 服务 Key 后旧轨迹自动变地名）。每轮最多 2 条、失败 10 分钟内不重试；
+// 换 Key 后指纹变化立即重试。记录中的轨迹不回填，结束时 finish 会重试。
+func (m *TrackManager) backfillCoordinateNames(tenantID string, list []store.LocationTrack) []store.LocationTrack {
+	provider, key := m.mapReverseConfig(tenantID)
+	if provider != "osm" && key == "" {
+		return list
+	}
+	sum := sha256.Sum256([]byte(provider + "|" + key))
+	fp := hex.EncodeToString(sum[:4])
+	done := 0
+	for i := range list {
+		if done >= 2 {
+			break
+		}
+		t := &list[i]
+		if t.Status == store.TrackRecording || (!isCoordinateName(t.StartName) && !isCoordinateName(t.EndName)) {
+			continue
+		}
+		attemptKey := t.ID + "|" + fp
+		m.nameMu.Lock()
+		if last, ok := m.nameRetry[attemptKey]; ok && time.Since(last) < 10*time.Minute {
+			m.nameMu.Unlock()
+			continue
+		}
+		if len(m.nameRetry) > 500 {
+			for k, v := range m.nameRetry {
+				if time.Since(v) >= 10*time.Minute {
+					delete(m.nameRetry, k)
+				}
+			}
+		}
+		m.nameRetry[attemptKey] = time.Now()
+		m.nameMu.Unlock()
+		done++
+		oldDerived := trackName(*t)
+		start, end := "", ""
+		if isCoordinateName(t.StartName) && (t.StartLat != 0 || t.StartLng != 0) {
+			start = m.reverseName(tenantID, t.StartLat, t.StartLng)
+		}
+		if isCoordinateName(t.EndName) && (t.EndLat != 0 || t.EndLng != 0) {
+			end = m.reverseName(tenantID, t.EndLat, t.EndLng)
+		}
+		if applyBackfilledNames(t, start, end) {
+			if t.Name == oldDerived {
+				t.Name = trackName(*t)
+			}
+			if err := m.s.St.UpdateLocationTrack(*t); err != nil {
+				log.Printf("[轨迹] 回填地名保存失败 %s: %v", t.ID, err)
+			}
+		}
+	}
+	return list
 }
 
 func getTrackJSON(u string, out any) error {
@@ -469,7 +587,7 @@ func (s *Server) handleLocationTracks(w http.ResponseWriter, r *http.Request, se
 		writeErr(w, http.StatusNotFound, "no device")
 		return
 	}
-	list := s.St.LocationTracksByDevice(id, queryLimit(r, 50, 200))
+	list := s.tracks().backfillCoordinateNames(sess.TenantID, s.St.LocationTracksByDevice(id, queryLimit(r, 50, 200)))
 	items := make([]map[string]any, 0, len(list))
 	for _, t := range list {
 		items = append(items, map[string]any{

@@ -147,8 +147,10 @@ Release 里的客户端 APK 内置的是发布者的服务器地址与入网公�
 
 定位管理默认用 OpenStreetMap（免 Key）。切换高德/百度需自备 Key，在定位页「设置」里填：
 
-- **高德**：[高德开放平台控制台](https://console.amap.com/dev/key/app) → 应用管理 → 创建应用 → 添加 Key，服务平台选「Web端(JS API)」，域名白名单填你的控制台域名，把 Key 填入；2021-12-02 后申请的 Key 还必须把同一 Key 的「安全密钥」填入设置，否则地图加载不出来（旧 Key 可不填）。iOS/Safari 14 及以下自动使用 JSAPI 1.4.15，现代浏览器使用 2.0。
-- **百度**：[百度地图开放平台控制台](https://lbsyun.baidu.com/apiconsole/key) → 应用管理 → 创建应用，应用类型选「浏览器端」，Referer 白名单填你的控制台域名，把 AK 填入。
+- **高德**：[高德开放平台控制台](https://console.amap.com/dev/key/app) → 应用管理 → 创建应用 → 添加两个 Key：服务平台「Web端(JS API)」填地图 Key（域名白名单填你的控制台域名；2021-12-02 后申请的还必须填同一 Key 的「安全密钥」，否则地图加载不出来，旧 Key 可不填），服务平台「Web服务」填 Web 服务 Key。iOS/Safari 14 及以下自动使用 JSAPI 1.4.15，现代浏览器使用 2.0。
+- **百度**：[百度地图开放平台控制台](https://lbsyun.baidu.com/apiconsole/key) → 应用管理 → 创建应用：应用类型「浏览器端」AK 填地图 Key（Referer 白名单填你的控制台域名），应用类型「服务端」AK 填 Web 服务 Key。
+
+地图显示与轨迹地名是两把不同的 Key、不通用：JS API Key 只加载地图，服务端轨迹逆地理（起终点地名）只认 Web 服务 Key。Web 服务 Key 未填时回退地图 Key（兼容此前一直填 Web 服务 Key 的存量设置）；逆地理失败轨迹名回退坐标并在服务端日志记原因，填好后打开轨迹列表会自动把存量坐标名回填为地名。
 
 ## 项目来源与参考
 
