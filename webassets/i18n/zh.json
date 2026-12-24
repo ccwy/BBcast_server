@@ -1158,5 +1158,6 @@
   "live_shot_doing": "正在截屏（设备端）…",
   "live_shot_saved": "已保存截屏到媒体库 ✓",
   "live_screenshot": "截屏",
-  "live_screenshot_title": "截屏并保存到媒体库“截屏”文件夹，下方录屏页显示"
+  "live_screenshot_title": "截屏并保存到媒体库“截屏”文件夹，下方录屏页显示",
+  "screenshot_capture_busy": "屏幕采集使用中且仅投影截屏通道，无法截屏；停止采集或开启无障碍/ADB 后可用"
 }

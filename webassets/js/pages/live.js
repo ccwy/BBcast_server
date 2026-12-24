@@ -14,6 +14,7 @@ import { setupKeys } from '../features/keys.js';
 import { setupAudio, resetAudioLocal, isAudioOn, isAudioSourceManual, audioOnSince, audioLeftShare, noteSharedAudioGen, adoptSharedAudio, renewSharedAudio, applySharedAudioSource, onAudioBinary, onAudioRtc } from '../features/audio.js';
 import { initVolumeUI, setVolumeFromState, setVolumeEnabled } from '../features/volume.js';
 import { applyState, resetDiag, permOk, accessibilityReady, diagEvent } from '../features/diag.js';
+import { screenshotBlockedByCapture } from '../core/shotgate.js';
 
 // iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行，
 // 先等语言包就绪再执行，保持原顶层 await 的初始化顺序。
@@ -398,13 +399,17 @@ function syncLiveControls() {
   }
   // 截屏按钮：无障碍/ADB/已授权投影任一可用直接截，皆无点击触发
   // 屏幕共享授权后截帧（与客户端 captureOnce 口径一致），不隐藏。
+  // 例外：仅剩投影截屏通道且屏幕采集正在使用时禁用——投影截帧与实时
+  // 采集共用同一 VirtualDisplay 输出面，采集中挂载必失败（见 shotgate）。
   const shotCaptureBtn = $('#liveShotCapture');
   if (shotCaptureBtn) {
-    shotCaptureBtn.disabled = !hasDevice || !shotSupported();
+    const shotBlocked = liveShotBlockedByCapture();
+    shotCaptureBtn.disabled = !hasDevice || !shotSupported() || shotBlocked;
     shotCaptureBtn.classList.toggle('d-none', capturePermMissing() && !state.shotMode);
     shotCaptureBtn.title = notice ? t(notice) :
-      (capturePermMissing() ? t('live_shot_unsupported') :
-        (!shotSupported() ? t('dev_wait') : t('live_screenshot_title')));
+      (shotBlocked ? t('screenshot_capture_busy') :
+        (capturePermMissing() ? t('live_shot_unsupported') :
+          (!shotSupported() ? t('dev_wait') : t('live_screenshot_title'))));
   }
   // 全屏按钮：只有画面开启（屏幕/看屏/虚拟屏任一运行）后才可用，未开启时保持禁用
   const fsBtn = $('#liveFullscreen');
@@ -564,6 +569,21 @@ function shotSupported() {
  */
 function capturePermMissing() {
   return shotPermState() === false;
+}
+
+/**
+ * 仅投影截屏通道且屏幕采集正在使用（实时画面采集中）：截屏禁用。
+ * 看屏投影截帧与截屏共用同一挂载、虚拟屏必走 ADB，均不在此列；
+ * 无障碍/ADB 任一通道可用时截屏不经投影，照常可用。
+ */
+function liveShotBlockedByCapture() {
+  return screenshotBlockedByCapture({
+    captureInUse: state.livePlaying && !state.shotMode && !state.virtualMode && state.capture === 'screen',
+    screen: permOk('screen'),
+    adb: permOk('adb'),
+    sdk: state.sdk,
+    accessibility: accessibilityReady(),
+  });
 }
 
 function renderShotToggle() {
@@ -982,6 +1002,8 @@ syncFsUi();
 
 // ===== 截屏：由设备端真截屏（无障碍/ADB），服务端保存到媒体库“截屏”文件夹 =====
 async function captureLiveShot() {
+  // 状态在渲染与点击之间变化时同样守卫，不发必失败的截屏指令。
+  if (liveShotBlockedByCapture()) { syncLiveControls(); return; }
   const li = document.getElementById('liveInfo');
   if (li) li.textContent = t('live_shot_doing');
   try {

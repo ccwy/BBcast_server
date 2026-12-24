@@ -1158,5 +1158,6 @@
   "live_shot_doing": "Taking screenshot on device…",
   "live_shot_saved": "Screenshot saved to media library ✓",
   "live_screenshot": "Screenshot",
-  "live_screenshot_title": "Screenshot, saved to the Screenshots folder in the media library, shown on the screen-recording page"
+  "live_screenshot_title": "Screenshot, saved to the Screenshots folder in the media library, shown on the screen-recording page",
+  "screenshot_capture_busy": "Screen capture is in use and projection is the only screenshot channel; stop capture or enable accessibility/ADB to take a screenshot"
 }

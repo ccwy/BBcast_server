@@ -13,6 +13,7 @@ import { createSocket } from '../features/ws.js';
 import { openMedia } from '../components/media.js';
 import { devState, onDevicesChange, onDeviceChange, currentDeviceId, deviceOnline } from '../core/devices.js';
 import { makeCheck, syncSelectAll, syncBatchBtn, bindEnterSearch, batchDelete, batchResultText } from '../core/batch.js';
+import { screenshotBlockedByCapture } from '../core/shotgate.js';
 
 // iOS 14 / Safari 14 不支持顶层 await：页面主体放进 async 函数执行。
 (async () => {
@@ -47,6 +48,7 @@ let streamKey = '';
 let items = [];
 let busy = false;         // 本页启停请求在途
 let shotBusy = false;     // 截屏请求在途，防重复点击连截
+let shotPerms = null;     // 截屏通道权限三态 {screen,adb,accessibility}，/api/state?scope=perms 拉取，未拉到为 null
 let lastResultSeq = 0;
 let query = '';
 const selected = new Set();
@@ -60,6 +62,52 @@ function renderSummary() {
   if (el) {
     el.textContent = t('scr_summary', formatLabel(settings.format),
       soundLabel(settings.soundSource), channelLabel(settings.channel));
+  }
+}
+
+// 仅投影截屏通道且屏幕采集录屏中：截屏禁用（同实时画面页口径，见
+// shotgate）。投影录制占用 VirtualDisplay 输出面，此时投影截帧挂载
+// 会抢占录制面；无障碍/ADB 任一通道可用时截屏不经投影，照常可用。
+function scrShotBlockedByCapture() {
+  const dev = devState.list.find(x => x.id === currentDeviceId());
+  return screenshotBlockedByCapture({
+    captureInUse: !!(active && active.channel === 'projection'),
+    screen: shotPerms ? shotPerms.screen : null,
+    adb: shotPerms ? shotPerms.adb : null,
+    sdk: dev ? dev.sdk : 0,
+    accessibility: shotPerms ? shotPerms.accessibility : null,
+  });
+}
+
+// 截屏通道权限：录屏页不消费 state 全帧，按需拉 perms 分片（服务端据此
+// 登记需求让客户端上报权限分片）；随 refresh 轮询，不阻塞录屏状态刷新。
+let shotPermsBusy = false;
+async function fetchShotPerms() {
+  const devId = currentDeviceId();
+  if (shotPermsBusy || !devId || !deviceOnline()) return;
+  shotPermsBusy = true;
+  try {
+    const r = await api('/api/state?scope=perms');
+    if (!r.ok) return;
+    const d = await r.json().catch(() => ({}));
+    if (devId !== currentDeviceId()) return; // 切设备后旧响应不覆盖
+    const perms = Array.isArray(d.perms) ? d.perms : null;
+    if (!perms) return;
+    const granted = id => {
+      const p = perms.find(x => x.id === id);
+      return p ? !!p.granted : null;
+    };
+    shotPerms = {
+      screen: granted('screen'),
+      adb: granted('adb'),
+      // 状态帧带 accessibilityReady（实例已绑定）时以它为准，否则用权限项。
+      accessibility: typeof d.accessibilityReady === 'boolean' ? d.accessibilityReady : granted('accessibility'),
+    };
+    renderButtons();
+  } catch (_) {
+    // 拉取失败保留旧值，下轮 refresh 再试；未知不禁用。
+  } finally {
+    shotPermsBusy = false;
   }
 }
 
@@ -82,8 +130,12 @@ function renderButtons() {
   if (set) set.disabled = busy || !!active;
   // 截屏：无障碍/ADB/已授权投影任一可用直接截，皆无由客户端触发
   // 屏幕共享授权后截帧（同实时画面页口径），不按权限隐藏；离线/无设备
-  // 禁用，原因走状态栏提示。录制中不禁用，通道冲突由设备明确报错。
-  if (shot) shot.disabled = shotBusy || !online;
+  // 禁用，原因走状态栏提示。仅投影通道且屏幕采集录屏中禁用（见上）。
+  if (shot) {
+    const shotBlocked = scrShotBlockedByCapture();
+    shot.disabled = shotBusy || !online || shotBlocked;
+    shot.title = shotBlocked ? t('screenshot_capture_busy') : t('scr_screenshot_title');
+  }
   if (status) {
     if (active) {
       const sec = Math.max(0, (Date.now() - (active.startedAt || Date.now())) / 1000);
@@ -263,6 +315,7 @@ function renderMedia() {
 
 let refreshBusy = false;
 async function refresh() {
+  fetchShotPerms();
   if (refreshBusy) return;
   refreshBusy = true;
   try {
@@ -429,7 +482,7 @@ function openSettings() {
 // 截屏：设备端真截屏（无障碍/ADB/投影），服务端存媒体库 screenshots
 // 文件夹，成功后刷新下方网格直接可见（不再去相机页找）。
 async function captureShot() {
-  if (shotBusy || !deviceOnline()) { renderButtons(); return; }
+  if (shotBusy || !deviceOnline() || scrShotBlockedByCapture()) { renderButtons(); return; }
   shotBusy = true;
   msg(t('scr_shot_doing'));
   renderButtons();
@@ -470,7 +523,7 @@ $('#scrBatchDel').onclick = async () => {
 };
 
 onDevicesChange(() => { renderButtons(); refresh(); });
-onDeviceChange(() => { active = null; streamKey = ''; streamTracker.reset(); lastResultSeq = 0; selected.clear(); renderButtons(); refresh(); });
+onDeviceChange(() => { active = null; shotPerms = null; streamKey = ''; streamTracker.reset(); lastResultSeq = 0; selected.clear(); renderButtons(); refresh(); });
 onLangChange(() => { renderButtons(); renderMedia(); });
 
 // 多浏览器同步：WS 唤醒帧即重拉服务端状态，2 秒轮询兜底；
