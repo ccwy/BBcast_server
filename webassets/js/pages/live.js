@@ -1092,16 +1092,11 @@ onWake(() => {
 // 收/出帧计数，定层不靠猜。看屏 JPEG 不走解码不触发；页面隐藏
 // 不计时（冻结本身不出帧，回前台 onWake 已恢复）。
 let noFrameSince = 0, noFrameShown = -1, noFrameStage = 0;
-let noFrameRecv = -1, recvGrowingAt = 0, lastStatsLogAt = 0;
+let noFrameRecv = -1, recvGrowingAt = 0;
 setInterval(() => {
   if (!state.livePlaying || state.shotMode || document.hidden) { noFrameSince = 0; noFrameStage = 0; return; }
   const now = Date.now();
   if (state.liveFrames !== noFrameRecv) { noFrameRecv = state.liveFrames; recvGrowingAt = now; }
-  // 计数日志：播放中每 10 秒一行收/出帧，配合设备 produced/sent/IDR 定层
-  if (now - lastStatsLogAt >= 10000) {
-    lastStatsLogAt = now;
-    diagEvent('[画面] 收帧=' + state.liveFrames + ' 出帧=' + state.liveShown + ' 通道=' + (state.transport || '-'));
-  }
   if (state.liveShown !== noFrameShown) { noFrameShown = state.liveShown; noFrameSince = now; noFrameStage = 0; return; }
   if (!noFrameSince) { noFrameSince = now; return; }
   const idle = now - noFrameSince;

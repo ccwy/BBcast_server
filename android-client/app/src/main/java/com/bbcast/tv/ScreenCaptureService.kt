@@ -746,11 +746,7 @@ class ScreenCaptureService : Service() {
         val bi = MediaCodec.BufferInfo()
         var formatReady = false
         var wasStreaming = false
-        var produced = 0L
-        var sent = 0L
-        var idrCount = 0L
         var lastAutoKeyMs = 0L
-        var lastStatsLogMs = 0L
         var kfBurstUntil = 0L
         var lastKfMs = 0L
         while (!stopped && !drainStop.get()) {
@@ -786,11 +782,6 @@ class ScreenCaptureService : Service() {
                     lastAutoKeyMs = nowMs
                     onRequestKeyFrame()
                 }
-                // 计数日志：推流中每 10 秒一行 produced/sent/IDR 定层
-                if (ScreenStreamer.streaming && nowMs - lastStatsLogMs >= 10_000) {
-                    lastStatsLogMs = nowMs
-                    Diag.log("[采集] produced=$produced sent=$sent idr=$idrCount")
-                }
                 if (!formatReady) {
                     val idx = enc.dequeueOutputBuffer(bi, 10_000)
                     if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -822,8 +813,6 @@ class ScreenCaptureService : Service() {
                         val bytes = ByteArray(bi.size)
                         buf.get(bytes)
                         val key = (bi.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-                        produced++
-                        if (key) idrCount++
                         lastFrameAtMs = System.currentTimeMillis()
                         if (key) {
                             lastKeyFrameAtMs = lastFrameAtMs
@@ -840,7 +829,6 @@ class ScreenCaptureService : Service() {
                             if (!waitForKey) {
                                 val payload = if (key && spsPps != null) spsPps!! + bytes else bytes
                                 ScreenStreamer.emit(payload, key)
-                                sent++
                             }
                         }
                     }
