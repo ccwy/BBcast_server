@@ -608,9 +608,15 @@ function openWatchdogDialog(id) {
 
 // 点击设备名称弹设备 ID：名称 + 完整 ID + 入网时间 + 复制；复用 bb-modal 结构，
 // 右上角 ×/底部关闭/Esc/点遮罩同走 close，关后焦点回名称按钮。
-function openDeviceIdDialog(id, opener) {
-  const d = getDevices().find(x => x.id === id);
+// 黑名单名称点击同走本弹窗（item 为黑名单条目，不在设备列表里）：删除设备
+// 来源的 createdAt 是真入网时间照常显示；入网拒绝/未知来源从未入网、
+// createdAt 不是入网时间，第三行改显示拉黑时间，不拿拒绝时刻冒充入网。
+function openDeviceIdDialog(id, opener, item) {
+  const d = item || getDevices().find(x => x.id === id);
   if (!d) return;
+  const showEnrolled = !item || item.source === 'device_deleted';
+  const timeLabelKey = showEnrolled ? 'dv_enrolled_at' : 'enroll_blacklist_time';
+  const timeVal = showEnrolled ? d.createdAt : d.revokedAt;
   const mask = document.createElement('div');
   mask.className = 'bb-modal-mask bb-modal-mask-center';
   const box = document.createElement('div');
@@ -624,7 +630,9 @@ function openDeviceIdDialog(id, opener) {
     // 按 data-id 找当前同名按钮回焦点。
     let target = opener && opener.isConnected ? opener : null;
     if (!target) {
-      document.querySelectorAll('[data-act="device-id"]').forEach(b => { if (b.dataset.id === id) target = b; });
+      document.querySelectorAll('[data-act="device-id"],[data-enroll-blacklist-name]').forEach(b => {
+        if (b.dataset.id === id || b.dataset.enrollBlacklistName === id) target = b;
+      });
     }
     if (target) target.focus();
   };
@@ -650,12 +658,12 @@ function openDeviceIdDialog(id, opener) {
   const enrolledRow = document.createElement('div');
   const enrolledLabel = document.createElement('div');
   enrolledLabel.className = 'small text-secondary';
-  enrolledLabel.textContent = t('dv_enrolled_at');
+  enrolledLabel.textContent = t(timeLabelKey);
   const enrolledVal = document.createElement('div');
-  // 入网时间本地时区完整日期时间；老数据零值显示 -，不显示公元 1 年。
-  const enrolledAt = d.createdAt ? new Date(d.createdAt) : null;
+  // 时间本地时区完整日期时间；老数据零值显示 -，不显示公元 1 年。
+  const enrolledAt = timeVal ? new Date(timeVal) : null;
   enrolledVal.textContent = enrolledAt && !isNaN(enrolledAt.getTime()) && enrolledAt.getFullYear() >= 2000
-    ? fmtDateTime(d.createdAt) : '-';
+    ? fmtDateTime(timeVal) : '-';
   enrolledRow.append(enrolledLabel, enrolledVal);
   const msg = document.createElement('div');
   msg.className = 'small';
@@ -1127,7 +1135,8 @@ function renderEnrollBlacklist() {
     tr.innerHTML =
       '<td><input type="checkbox" class="form-check-input" data-enroll-blacklist-check="' + esc(p.id) + '"' +
       (enrollBlacklistSelected.has(p.id) ? ' checked' : '') + (busy ? ' disabled' : '') + '></td>' +
-      '<td><div>' + esc(p.name || '-') + '</div>' + (bm ? '<div class="small text-secondary">' + esc(bm) + '</div>' : '') + '</td>' +
+      '<td><div><button type="button" class="bb-device-name-btn" data-enroll-blacklist-name="' + esc(p.id) + '" title="' + esc(t('device_id_view_hint')) + '" aria-label="' + esc(t('device_id_view_hint') + '：' + (p.name || p.id.slice(0, 8))) + '">' + esc(p.name || p.id.slice(0, 8)) + '</button></div>' +
+      (bm ? '<div class="small text-secondary">' + esc(bm) + '</div>' : '') + '</td>' +
       '<td>' + esc(enrollBlacklistSourceText(p.source)) + '</td>' +
       '<td><div>' + esc(sys) + '</div>' + (p.arch ? '<div class="small text-secondary">' + esc(p.arch) + '</div>' : '') + '</td>' +
       '<td>' + esc(p.appVer || '-') + '</td>' +
@@ -1228,6 +1237,13 @@ async function enrollPendingBatch(act) {
 $('#enrollPendingBatchApprove')?.addEventListener('click', () => enrollPendingBatch('approve'));
 $('#enrollPendingBatchReject')?.addEventListener('click', () => enrollPendingBatch('reject'));
 $('#enrollBlacklistTbody')?.addEventListener('click', async e => {
+  // 名称点击同设备列表弹设备信息（名称/完整 ID/时间/复制），member 也可看。
+  const nameBtn = e.target.closest('[data-enroll-blacklist-name]');
+  if (nameBtn) {
+    const id = nameBtn.dataset.enrollBlacklistName;
+    openDeviceIdDialog(id, nameBtn, enrollBlacklistItems.find(p => p.id === id));
+    return;
+  }
   const btn = e.target.closest('[data-enroll-unblock],[data-enroll-blacklist-delete]');
   if (!btn || btn.disabled) return;
   const isDelete = btn.hasAttribute('data-enroll-blacklist-delete');
