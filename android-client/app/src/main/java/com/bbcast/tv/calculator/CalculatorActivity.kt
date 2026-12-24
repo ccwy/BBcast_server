@@ -10,6 +10,7 @@ import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -161,8 +162,13 @@ class CalculatorActivity : PermHostActivity() {
             minHeight = kotlin.math.ceil(fm.descent - fm.ascent).toInt() + dp(10)
         }
         left.addView(displayView)
-        left.addView(keypad(landscape),
+        // 键盘高度在建布局时一次定死并锚定左栏底部：显示区字号/高度变化只由
+        // 上方弹性空白吸收，键盘高度与位置都不随输入位数变化。
+        left.addView(View(this),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        left.addView(keypad(landscape),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(keypadHeightDp(landscape))))
 
         val historyPanel = historyPanel(landscape)
         if (landscape) {
@@ -189,6 +195,21 @@ class CalculatorActivity : PermHostActivity() {
             setTextColor(BbTheme.text(this@CalculatorActivity))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         return row
+    }
+
+    /**
+     * 键盘固定高度（dp）：按屏幕高度一次算定，输入过程中永不重算。
+     * 竖屏左栏占根布局 3/5，横屏占满高；扣除根 padding 与标题/表达式/
+     * 显示区预留（随系统字体缩放）后取剩余，上下限保证小屏不溢出、
+     * 大屏按键不过高。
+     */
+    private fun keypadHeightDp(landscape: Boolean): Int {
+        val cfg = resources.configuration
+        val leftHeightDp = if (landscape) cfg.screenHeightDp - 24
+            else (cfg.screenHeightDp - 24) * 3 / 5
+        val headerReserveDp = 82 + (62 * cfg.fontScale).toInt()
+        return if (landscape) (leftHeightDp - headerReserveDp).coerceIn(180, 340)
+            else (leftHeightDp - headerReserveDp).coerceIn(220, 380)
     }
 
     private fun keypad(landscape: Boolean): LinearLayout {
@@ -229,7 +250,6 @@ class CalculatorActivity : PermHostActivity() {
             pad.addView(row, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         }
-        pad.minimumHeight = dp(if (landscape) 220 else 240)
         return pad
     }
 
