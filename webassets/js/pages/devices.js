@@ -1048,20 +1048,35 @@ $('#devGlobalWatchdogs').onclick = () => openWatchdogDialog(null);
 // 显示；5 秒轮询刷新。批准后设备下一次入网重试即上线；拒绝永久拉黑，
 // 黑名单区解除后客户端重试重新申请。
 let enrollPendingItems = [], enrollBlacklistItems = [], enrollCanApprove = false, enrollApprovalBusy = false;
-const enrollDecideBusy = new Set(), enrollUnblockBusy = new Set(), enrollBlacklistSelected = new Set();
-let enrollBlacklistBatchBusy = false;
+const enrollDecideBusy = new Set(), enrollUnblockBusy = new Set(), enrollBlacklistSelected = new Set(), enrollPendingSelected = new Set();
+let enrollBlacklistBatchBusy = false, enrollPendingBatchBusy = false;
 function renderEnrollPending() {
   const card = $('#enrollPendingCard'), tb = $('#enrollPendingTbody');
   if (!card || !tb) return;
+  // 轮询刷新后清掉已不存在的勾选，保留仍在列表的勾选。
+  const ids = new Set(enrollPendingItems.map(p => p.id));
+  enrollPendingSelected.forEach(id => { if (!ids.has(id)) enrollPendingSelected.delete(id); });
   card.classList.toggle('d-none', !enrollPendingItems.length);
   $('#enrollPendingCount').textContent = String(enrollPendingItems.length);
+  syncSelectAll($('#enrollPendingSelectAll'), enrollPendingItems.length,
+    enrollPendingItems.filter(p => enrollPendingSelected.has(p.id)).length);
+  const selectAll = $('#enrollPendingSelectAll');
+  if (selectAll && (!enrollCanApprove || enrollPendingBatchBusy)) selectAll.disabled = true;
+  [['#enrollPendingBatchApprove', 'enroll_approve_batch'], ['#enrollPendingBatchReject', 'enroll_reject_batch']].forEach(([sel, key]) => {
+    const btn = $(sel);
+    if (!btn) return;
+    btn.disabled = !enrollCanApprove || enrollPendingBatchBusy || !enrollPendingSelected.size;
+    btn.textContent = enrollPendingSelected.size ? t(key + '_n', enrollPendingSelected.size) : t(key);
+  });
   tb.textContent = '';
   enrollPendingItems.forEach(p => {
     const tr = document.createElement('tr');
     const bm = [p.brand, p.model].filter(Boolean).join(' ').trim();
     const sys = p.system || (p.sdk ? 'Android · SDK ' + p.sdk : '-');
-    const busy = enrollDecideBusy.has(p.id) || !enrollCanApprove;
+    const busy = enrollDecideBusy.has(p.id) || enrollPendingBatchBusy || !enrollCanApprove;
     tr.innerHTML =
+      '<td><input type="checkbox" class="form-check-input" data-enroll-pending-check="' + esc(p.id) + '"' +
+      (enrollPendingSelected.has(p.id) ? ' checked' : '') + (busy ? ' disabled' : '') + '></td>' +
       '<td><div>' + esc(p.name || '-') + '</div>' + (bm ? '<div class="small text-secondary">' + esc(bm) + '</div>' : '') + '</td>' +
       '<td><div>' + esc(sys) + '</div>' + (p.arch ? '<div class="small text-secondary">' + esc(p.arch) + '</div>' : '') + '</td>' +
       '<td>' + esc(p.appVer || '-') + '</td>' +
@@ -1161,7 +1176,6 @@ $('#enrollPendingTbody')?.addEventListener('click', async e => {
   if (!btn || btn.disabled) return;
   const id = btn.dataset.id, act = btn.dataset.enrollAct;
   const item = enrollPendingItems.find(p => p.id === id);
-  if (act === 'reject' && !confirm(t('enroll_reject_confirm', item ? (item.name || id) : id))) return;
   enrollDecideBusy.add(id);
   renderEnrollPending();
   try {
@@ -1177,6 +1191,42 @@ $('#enrollPendingTbody')?.addEventListener('click', async e => {
     loadEnrollPending();
   }
 });
+$('#enrollPendingTbody')?.addEventListener('change', e => {
+  const box = e.target.closest('[data-enroll-pending-check]');
+  if (!box) return;
+  if (box.checked) enrollPendingSelected.add(box.dataset.enrollPendingCheck);
+  else enrollPendingSelected.delete(box.dataset.enrollPendingCheck);
+  renderEnrollPending();
+});
+$('#enrollPendingSelectAll')?.addEventListener('change', e => {
+  enrollPendingItems.forEach(p => e.target.checked
+    ? enrollPendingSelected.add(p.id) : enrollPendingSelected.delete(p.id));
+  renderEnrollPending();
+});
+async function enrollPendingBatch(act) {
+  const ids = enrollPendingItems.filter(p => enrollPendingSelected.has(p.id)).map(p => p.id);
+  if (!ids.length || enrollPendingBatchBusy) return;
+  enrollPendingBatchBusy = true;
+  renderEnrollPending();
+  try {
+    const r = await api('/api/enroll-pending/' + act, { method: 'POST', body: JSON.stringify({ ids }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    const failed = Array.isArray(j.failed) ? j.failed.length : 0;
+    setDevMsg(failed
+      ? t(act === 'approve' ? 'enroll_approved_batch_partial' : 'enroll_rejected_batch_partial', j.decided || 0, failed)
+      : t(act === 'approve' ? 'enroll_approved_batch_msg' : 'enroll_rejected_batch_msg', j.decided || ids.length));
+    enrollPendingSelected.clear();
+    if (act === 'approve') fetchDevices();
+  } catch (err) {
+    setDevMsg(failMsg(t(act === 'approve' ? 'enroll_approve_batch' : 'enroll_reject_batch'), err));
+  } finally {
+    enrollPendingBatchBusy = false;
+    loadEnrollPending();
+  }
+}
+$('#enrollPendingBatchApprove')?.addEventListener('click', () => enrollPendingBatch('approve'));
+$('#enrollPendingBatchReject')?.addEventListener('click', () => enrollPendingBatch('reject'));
 $('#enrollBlacklistTbody')?.addEventListener('click', async e => {
   const btn = e.target.closest('[data-enroll-unblock],[data-enroll-blacklist-delete]');
   if (!btn || btn.disabled) return;

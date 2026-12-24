@@ -102,7 +102,18 @@ func (s *Server) handleEnrollPendingList(w http.ResponseWriter, r *http.Request,
 		})
 	}
 	s.enrollPendingMu.Unlock()
-	sort.Slice(items, func(i, j int) bool { return items[i]["firstAt"].(int64) < items[j]["firstAt"].(int64) })
+	// 待审按申请时间（firstAt，页面展示的申请时间）倒序，最新申请在最前；
+	// 同刻按最近重试时间/id 稳定排序。
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a["firstAt"].(int64) != b["firstAt"].(int64) {
+			return a["firstAt"].(int64) > b["firstAt"].(int64)
+		}
+		if a["lastAt"].(int64) != b["lastAt"].(int64) {
+			return a["lastAt"].(int64) > b["lastAt"].(int64)
+		}
+		return a["id"].(string) < b["id"].(string)
+	})
 	blacklist := make([]map[string]any, 0)
 	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
 		if !d.Revoked {
@@ -168,9 +179,9 @@ func (s *Server) handleEnrollApprovalToggle(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "approval": req.On})
 }
 
-// handleEnrollPendingDecide 批准/拒绝一条待审申请（owner）。
+// handleEnrollPendingDecide 批准/拒绝待审申请（owner，单条 id 或批量 ids）。
 // 批准才落库入网；拒绝写 revoked 墓碑永久拉黑，黑名单区解除后
-// 客户端重试才可重新申请。
+// 客户端重试才可重新申请。批量逐条处理，部分失败不整批失败。
 func (s *Server) handleEnrollPendingDecide(w http.ResponseWriter, r *http.Request, sess *auth.Session, approve bool) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -181,71 +192,111 @@ func (s *Server) handleEnrollPendingDecide(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req struct {
-		ID string `json:"id"`
+		ID  string   `json:"id"`
+		IDs []string `json:"ids"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.ID == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
+	batch := len(req.IDs) > 0
+	ids := req.IDs
+	if req.ID != "" {
+		ids = append([]string{req.ID}, ids...)
+	}
+	// 去重保序，空 id 忽略；待审表上限 100，批量同限。
+	seen := map[string]bool{}
+	uniq := ids[:0]
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		uniq = append(uniq, id)
+	}
+	ids = uniq
+	if len(ids) == 0 || len(ids) > enrollPendingMax {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	decided, failed := 0, []string{}
+	var deviceID string
+	for _, id := range ids {
+		outID, status, reason := s.decideEnrollPending(sess, id, approve)
+		if status != http.StatusOK {
+			if !batch {
+				writeErr(w, status, reason)
+				return
+			}
+			failed = append(failed, id)
+			continue
+		}
+		decided++
+		deviceID = outID
+	}
+	if !batch {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deviceId": deviceID})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "decided": decided, "failed": failed})
+}
+
+// decideEnrollPending 处理一条待审申请，返回 (deviceId, HTTP 状态, 失败原因)。
+func (s *Server) decideEnrollPending(sess *auth.Session, id string, approve bool) (string, int, string) {
 	now := time.Now()
 	s.enrollPendingMu.Lock()
 	s.pruneEnrollPendingLocked(now)
 	var found *enrollPending
 	for _, p := range s.enrollPending {
-		if enrollPendingID(p.dev.PubKeyB64) == req.ID {
+		if enrollPendingID(p.dev.PubKeyB64) == id {
 			found = p
 			break
 		}
 	}
 	if found == nil {
 		s.enrollPendingMu.Unlock()
-		writeErr(w, http.StatusNotFound, "待审申请不存在或已过期")
-		return
+		return "", http.StatusNotFound, "待审申请不存在或已过期"
 	}
 	dev := found.dev
 	ip := found.ip
+	name := found.dev.Name
 	s.enrollPendingMu.Unlock()
+	dev.TenantID = sess.TenantID
+	dev.CreatedAt, dev.LastSeen = now, now
 	if !approve {
-		dev.TenantID = sess.TenantID
-		dev.CreatedAt, dev.LastSeen = now, now // 墓碑时刻 = 拉黑时刻，黑名单区展示
+		// 墓碑时刻 = 拉黑时刻，黑名单区展示。
 		out, err := s.St.BlacklistDevice(dev)
 		if err != nil {
 			if err == store.ErrDeviceExists {
 				// 并发批准已入网：待审条目已失效，清掉不误拉黑正常设备。
 				s.dropEnrollPending(dev.PubKeyB64)
-				writeErr(w, http.StatusConflict, "设备已入网，不能拉黑")
-				return
+				return "", http.StatusConflict, "设备已入网，不能拉黑"
 			}
 			log.Printf("[入网审核] 拉黑落库失败: %v", err)
-			writeErr(w, http.StatusInternalServerError, "拉黑失败，待审申请保留可重试")
-			return
+			return "", http.StatusInternalServerError, "拉黑失败，待审申请保留可重试"
 		}
 		s.dropEnrollPending(dev.PubKeyB64)
-		s.St.Audit("enroll.reject", map[string]any{"tenantId": sess.TenantID, "deviceId": out.ID, "name": found.dev.Name, "ip": ip, "blacklisted": true})
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deviceId": out.ID})
-		return
+		s.St.Audit("enroll.reject", map[string]any{"tenantId": sess.TenantID, "deviceId": out.ID, "name": name, "ip": ip, "blacklisted": true})
+		return out.ID, http.StatusOK, ""
 	}
-	dev.TenantID = sess.TenantID
-	dev.CreatedAt, dev.LastSeen = now, now
 	out, created, err := s.St.EnrollDevice(dev, maxDevicesPerTenant)
 	if err != nil {
 		switch err {
 		case store.ErrDeviceLimit:
 			// 保留待审条目，删掉不用的设备后可再批准。
-			writeErr(w, http.StatusForbidden, "设备数量已达上限（500 台），请先删除不用的设备")
+			return "", http.StatusForbidden, "设备数量已达上限（500 台），请先删除不用的设备"
 		case store.ErrDeviceRevoked:
 			s.dropEnrollPending(dev.PubKeyB64)
-			writeErr(w, http.StatusForbidden, "设备已被吊销，请联系管理员")
+			return "", http.StatusForbidden, "设备已被吊销，请联系管理员"
 		default:
-			writeErr(w, http.StatusInternalServerError, "创建设备失败")
+			return "", http.StatusInternalServerError, "创建设备失败"
 		}
-		return
 	}
 	s.dropEnrollPending(dev.PubKeyB64)
 	if created {
 		s.St.Audit("device.enroll", map[string]any{"tenantId": sess.TenantID, "deviceId": out.ID, "approved": true})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deviceId": out.ID})
+	return out.ID, http.StatusOK, ""
 }
 
 // handleEnrollBlacklistUnblock 解除黑名单（owner，单条 id 或批量 ids）：删除 revoked 墓碑行，

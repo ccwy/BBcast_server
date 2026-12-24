@@ -132,10 +132,15 @@
     </div>
     <div id="enrollPendingCard" class="card mt-3 d-none">
       <div class="card-body">
-        <h6 class="card-title"><span data-i18n="enroll_pending_title">待审核入网</span> <span id="enrollPendingCount" class="badge text-bg-warning"></span></h6>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+          <h6 class="card-title mb-0"><span data-i18n="enroll_pending_title">待审核入网</span> <span id="enrollPendingCount" class="badge text-bg-warning"></span></h6>
+          <button id="enrollPendingBatchApprove" class="btn btn-sm btn-outline-success ms-auto" disabled data-i18n="enroll_approve_batch">批量批准</button>
+          <button id="enrollPendingBatchReject" class="btn btn-sm btn-outline-danger" disabled data-i18n="enroll_reject_batch">批量拒绝</button>
+        </div>
         <div class="table-responsive">
           <table class="table table-hover align-middle mb-0">
             <thead><tr>
+              <th style="width:36px"><input type="checkbox" class="form-check-input" id="enrollPendingSelectAll"></th>
               <th data-i18n="col_name">名称</th>
               <th data-i18n="col_system">系统</th>
               <th data-i18n="col_appver">客户端版本</th>

@@ -245,4 +245,78 @@ func TestEnrollApprovalFlow(t *testing.T) {
 	if _, ok := st.DeviceByID(other.ID); ok {
 		t.Fatal("批量解除后入网拒绝墓碑应删除")
 	}
+
+	// 待审按申请时间倒序；批量批准/拒绝逐条处理，混入重复/不存在 id
+	// 只记 failed 不整批失败；member 批量不可操作。
+	now := time.Now()
+	s.enrollPending = map[string]*enrollPending{}
+	for _, e := range []struct {
+		pub string
+		at  time.Time
+	}{
+		{"pk-pending-old", now.Add(-3 * time.Hour)},
+		{"pk-pending-new", now.Add(-time.Hour)},
+		{"pk-pending-mid", now.Add(-2 * time.Hour)},
+		{"pk-pending-reject1", now.Add(-30 * time.Minute)},
+		{"pk-pending-reject2", now.Add(-10 * time.Minute)},
+	} {
+		s.enrollPending[e.pub] = &enrollPending{
+			dev: store.Device{Name: e.pub, PubKeyB64: e.pub}, ip: "10.0.0.1",
+			firstAt: e.at, lastAt: e.at,
+		}
+	}
+	_, j = pending(owner)
+	items, _ = j["pending"].([]any)
+	if len(items) != 5 ||
+		items[0].(map[string]any)["name"] != "pk-pending-reject2" ||
+		items[4].(map[string]any)["name"] != "pk-pending-old" {
+		t.Fatalf("待审应按申请时间倒序（新在前旧在后），实际 %v", j["pending"])
+	}
+	for i := 1; i < len(items); i++ {
+		prev := items[i-1].(map[string]any)["firstAt"].(float64)
+		cur := items[i].(map[string]any)["firstAt"].(float64)
+		if prev < cur {
+			t.Fatalf("待审 firstAt 应倒序，实际 %v", j["pending"])
+		}
+	}
+	batchDecide := func(sess *auth.Session, approve bool, ids []string) (int, map[string]any) {
+		body, _ := json.Marshal(map[string]any{"ids": ids})
+		w := httptest.NewRecorder()
+		s.handleEnrollPendingDecide(w, httptest.NewRequest(http.MethodPost,
+			"https://example.com/api/enroll-pending/x", strings.NewReader(string(body))), sess, approve)
+		var bj map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &bj)
+		return w.Code, bj
+	}
+	approveIDs := []string{enrollPendingID("pk-pending-old"), enrollPendingID("pk-pending-mid"),
+		enrollPendingID("pk-pending-old"), "missing"}
+	if c, _ := batchDecide(member, true, approveIDs); c != http.StatusForbidden {
+		t.Fatalf("member 批量批准应 403，实际 %d", c)
+	}
+	if c, bj := batchDecide(owner, true, approveIDs); c != http.StatusOK ||
+		bj["decided"] != float64(2) || len(bj["failed"].([]any)) != 1 {
+		t.Fatalf("批量批准应成功 2 条失败 1 条，实际 %d %v", c, bj)
+	}
+	for _, pub := range []string{"pk-pending-old", "pk-pending-mid"} {
+		if got, ok := st.DeviceByPubKey("tenant-default", pub); !ok || got.Revoked {
+			t.Fatalf("批量批准后 %s 应落库，实际 ok=%v dev=%+v", pub, ok, got)
+		}
+	}
+	rejectIDs := []string{enrollPendingID("pk-pending-reject1"), enrollPendingID("pk-pending-reject2"), "missing"}
+	if c, _ := batchDecide(member, false, rejectIDs); c != http.StatusForbidden {
+		t.Fatalf("member 批量拒绝应 403，实际 %d", c)
+	}
+	if c, bj := batchDecide(owner, false, rejectIDs); c != http.StatusOK ||
+		bj["decided"] != float64(2) || len(bj["failed"].([]any)) != 1 {
+		t.Fatalf("批量拒绝应成功 2 条失败 1 条，实际 %d %v", c, bj)
+	}
+	for _, pub := range []string{"pk-pending-reject1", "pk-pending-reject2"} {
+		got, ok := st.DeviceByPubKey("tenant-default", pub)
+		if !ok || !got.Revoked || got.RevokedSource != store.RevokedSourceEnrollRejected {
+			t.Fatalf("批量拒绝后 %s 应落拉黑墓碑，实际 ok=%v dev=%+v", pub, ok, got)
+		}
+	}
+	if _, j := pending(owner); len(j["pending"].([]any)) != 1 {
+		t.Fatalf("批量处理后待审应只剩未选中的 1 条，实际 %v", j["pending"])
+	}
 }
