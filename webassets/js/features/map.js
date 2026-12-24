@@ -17,11 +17,8 @@ let keyByProvider = {
   amap: storeGet('bbcast-map-key-amap'),
   baidu: storeGet('bbcast-map-key-baidu'),
 };
-// 高德安全密钥（securityJsCode）：可选，有则与 Key 一起用。只存服务端设置，
-// 不进 localStorage；加载 SDK 前写入 window._AMapSecurityConfig。
-let amapSecurityCode = '';
 // 地图设置未拉完前不加载高德/百度 SDK：先用 localStorage 旧 Key 抢先
-// 加载、设置回来再换 Key/安全密钥重注入，两份脚本执行顺序不定，
+// 加载、设置回来再换 Key 重注入，两份脚本执行顺序不定，
 // 后执行的旧脚本会重置 AMap 命名空间、孤儿化刚建好的地图。
 let mapSettingsReady = false;
 let currentLoc = null;
@@ -222,7 +219,6 @@ async function loadMapSettings() {
   if (loaded) provider = ['osm', 'amap', 'baidu'].includes(st['map.provider']) ? st['map.provider'] : 'osm';
   keyByProvider.amap = st['map.key.amap'] || '';
   keyByProvider.baidu = st['map.key.baidu'] || '';
-  amapSecurityCode = st['map.security.amap'] || '';
   mapSettingsReady = true;
   // 服务端为准：数据库清空后同步清浏览器缓存，避免旧 Key 复活
   if (!keyByProvider.amap) storeDel('bbcast-map-key-amap');
@@ -247,7 +243,6 @@ async function openSettings() {
   await loadMapSettings(); // 打开前重拉，另一端刚改的不被 stale 快照顶回
   const snapProvider = provider;
   const snapKeys = { ...keyByProvider };
-  const snapSecurity = amapSecurityCode;
   if ($('#mapSettingsModal')) return;
   const mask = document.createElement('div');
   mask.className = 'bb-modal-mask';
@@ -291,16 +286,6 @@ async function openSettings() {
   const keyTip = document.createElement('div');
   keyTip.className = 'small text-secondary';
   keyTip.textContent = t('loc_key_tip');
-  // 高德安全密钥单独一项：可选，与 Key 同在高德控制台该 Key 下查看。
-  const securityLabel = document.createElement('label');
-  securityLabel.className = 'form-label small mb-0';
-  securityLabel.textContent = t('loc_amap_security');
-  const securityInput = document.createElement('input');
-  securityInput.id = 'mapAmapSecurity';
-  securityInput.className = 'form-control form-control-sm';
-  securityInput.type = 'text';
-  securityInput.autocomplete = 'off';
-  securityInput.placeholder = t('loc_amap_security_ph');
   const msg = document.createElement('div');
   msg.className = 'small text-danger';
 
@@ -308,9 +293,6 @@ async function openSettings() {
     const p = select.value;
     keyInput.disabled = p === 'osm';
     keyInput.value = p === 'osm' ? '' : keyOf(p);
-    securityLabel.style.display = p === 'amap' ? '' : 'none';
-    securityInput.style.display = p === 'amap' ? '' : 'none';
-    securityInput.value = p === 'amap' ? amapSecurityCode : '';
     keyInput.placeholder = p === 'osm' ? t('loc_no_key') : t(p === 'amap' ? 'loc_amap_key_ph' : 'loc_baidu_key_ph');
     keyTip.textContent = p === 'osm' ? t('loc_osm_tip') : t(p === 'amap' ? 'loc_amap_key_guide' : 'loc_baidu_key_guide');
     const url = p === 'amap' ? 'https://console.amap.com/dev/key/app' : 'https://lbsyun.baidu.com/apiconsole/key';
@@ -324,7 +306,7 @@ async function openSettings() {
   };
   select.onchange = syncKey;
   syncKey();
-  body.append(providerLabel, select, keyLabel, keyInput, securityLabel, securityInput, keyTip, msg);
+  body.append(providerLabel, select, keyLabel, keyInput, keyTip, msg);
 
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
@@ -349,8 +331,6 @@ async function openSettings() {
       return;
     }
     if (p === 'amap' || p === 'baidu') keyByProvider[p] = k;
-    const security = p === 'amap' ? securityInput.value.trim() : snapSecurity;
-    if (p === 'amap') amapSecurityCode = security;
     provider = p;
     storeSet('bbcast-map-provider', provider);
     if (k) storeSet('bbcast-map-key-' + p, k);
@@ -361,8 +341,6 @@ async function openSettings() {
       const items = {};
       if (p !== snapProvider) items['map.provider'] = p;
       if ((p === 'amap' || p === 'baidu') && k && k !== (snapKeys[p] || '')) items['map.key.' + p] = k;
-      // 安全密钥允许清空（空串删服务端项）：旧 Key 不需要时可去掉。
-      if (p === 'amap' && security !== snapSecurity) items['map.security.amap'] = security;
       await saveMapSettings(items);
       close();
       buildMap();
@@ -497,7 +475,7 @@ function buildMap() {
       // 在慢设备上可能被首帧渲染吞掉。
       // iOS 14 上 JSAPI 建图后瓦片层不就绪时 complete 永不触发、
       // 整图空白且无任何报错：10 秒未 complete 明确报加载失败给重试，
-      // 不静默空白（Key 类型不对/安全密钥不匹配也走这条）。
+      // 不静默空白（Key 类型不对也走这条）。
       let amapCompleted = false;
       setTimeout(() => {
         if (token !== buildToken || !amap || amapCompleted) return;
@@ -566,11 +544,11 @@ function mapPlaceholder(text, retry) {
   el.appendChild(box);
 }
 
-// 地图 SDK 单飞加载：同标识（Key+安全密钥+版本）只注入一次脚本，后续
+// 地图 SDK 单飞加载：同标识（Key+版本）只注入一次脚本，后续
 // buildMap（切设备、保存设置都会重建）直接复用已就绪的全局对象。
-// 失败清缓存允许下次重试；换 Key/安全密钥才重新注入。
+// 失败清缓存允许下次重试；换 Key 才重新注入。
 const sdkLoads = {};
-function loadSdk(name, identity, makeSrc, ready, beforeLoad) {
+function loadSdk(name, identity, makeSrc, ready) {
   const cur = sdkLoads[name];
   if (cur && cur.identity === identity) return cur.promise;
   const promise = new Promise((resolve, reject) => {
@@ -599,7 +577,6 @@ function loadSdk(name, identity, makeSrc, ready, beforeLoad) {
     // 明确报错给重试入口；脚本本身慢（弱网）给满 30 秒。
     const timer = setTimeout(() => finish(false), 30000);
     window[cbName] = () => { scriptRan = true; check(); };
-    if (beforeLoad) beforeLoad();
     const s = document.createElement('script');
     s.charset = 'utf-8';
     s.src = makeSrc(cbName);
@@ -628,16 +605,9 @@ function amapSdkVersion() {
 }
 const loadAmap = key => {
   const version = amapSdkVersion();
-  const security = amapSecurityCode;
-  return loadSdk('amap', version + '|' + key + '|' + security,
+  return loadSdk('amap', version + '|' + key,
     cb => 'https://webapi.amap.com/maps?v=' + version + '&key=' + encodeURIComponent(key) + '&callback=' + cb,
-    () => !!(window.AMap && window.AMap.Map),
-    () => {
-      // 安全密钥必须在 JSAPI 脚本加载前设置，之后设置无效；
-      // 没填时清掉旧配置，避免换成旧 Key 后还带上一个 Key 的密钥。
-      if (security) window._AMapSecurityConfig = { securityJsCode: security };
-      else delete window._AMapSecurityConfig;
-    });
+    () => !!(window.AMap && window.AMap.Map));
 };
 const loadBaidu = key => loadSdk('baidu', key,
   cb => 'https://api.map.baidu.com/api?v=3.0&type=webgl&ak=' + encodeURIComponent(key) + '&callback=' + cb,

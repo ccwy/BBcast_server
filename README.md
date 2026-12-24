@@ -147,7 +147,7 @@ Release 里的客户端 APK 内置的是发布者的服务器地址与入网公�
 
 定位管理默认用 OpenStreetMap（免 Key）。切换高德/百度需自备 Key，在定位页「设置」里填：
 
-- **高德**：[高德开放平台控制台](https://console.amap.com/dev/key/app) → 应用管理 → 创建应用 → 添加 Key，服务平台选「Web服务」，把 Key 填入；同一把 Key 兼用地图显示与轨迹地名（安全密钥有则填、没有可不填）。iOS/Safari 14 及以下自动使用 JSAPI 1.4.15，现代浏览器使用 2.0。
+- **高德**：[高德开放平台控制台](https://console.amap.com/dev/key/app) → 应用管理 → 创建应用 → 添加 Key，服务平台选「Web服务」，把 Key 填入；同一把 Key 兼用地图显示与轨迹地名。iOS/Safari 14 及以下自动使用 JSAPI 1.4.15，现代浏览器使用 2.0。
 - **百度**：[百度地图开放平台控制台](https://lbsyun.baidu.com/apiconsole/key) → 应用管理 → 创建应用，应用类型选「服务端」，把 AK 填入；同一把 AK 兼用地图显示与轨迹地名。
 
 逆地理失败轨迹名回退坐标并在服务端日志记原因；换回 Web服务 Key 后打开轨迹列表会自动把存量坐标名回填为地名。
