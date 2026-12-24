@@ -1116,7 +1116,7 @@ function renderEnrollBlacklist() {
       '<td>' + esc(enrollBlacklistSourceText(p.source)) + '</td>' +
       '<td><div>' + esc(sys) + '</div>' + (p.arch ? '<div class="small text-secondary">' + esc(p.arch) + '</div>' : '') + '</td>' +
       '<td>' + esc(p.appVer || '-') + '</td>' +
-      '<td>' + esc(fmtDateTime(p.createdAt)) + '</td>' +
+      '<td>' + esc(p.revokedAt ? fmtDateTime(p.revokedAt) : '-') + '</td>' +
       '<td><span class="d-inline-flex gap-1">' +
       '<button class="btn btn-sm btn-outline-success" data-enroll-unblock="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>' + t('enroll_unblock') + '</button>' +
       '<button class="btn btn-sm btn-outline-danger" data-enroll-blacklist-delete="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>' + t('enroll_blacklist_delete') + '</button>' +

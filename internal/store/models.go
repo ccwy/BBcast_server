@@ -36,6 +36,10 @@ type Device struct {
 	// RevokedSource 墓碑来源：enroll_rejected=入网审核拒绝拉黑，
 	// device_deleted=删除已入网设备吊销，空=旧记录来源未知（不推测）。
 	RevokedSource string `json:"revokedSource"`
+	// RevokedAt 真拉黑时刻（审核拒绝/删除设备吊销时打点，黑名单按此倒序）。
+	// 不能用 CreatedAt 代替：入网拒绝墓碑的 CreatedAt 恰是拉黑时刻，但
+	// 删除设备墓碑的 CreatedAt 是原入网时间。旧记录无此值（零值）不推测。
+	RevokedAt time.Time `json:"revokedAt"`
 	// DiagOff 设备端「诊断日志」入口是否被隐藏（日志本身始终记录并上报），数据库真值。
 	// 客户端首次安装默认隐藏、入网失败时本地显示；连上后每次握手按此值同步。
 	DiagOff bool `json:"diagOff"`

@@ -108,12 +108,29 @@ func (s *Server) handleEnrollPendingList(w http.ResponseWriter, r *http.Request,
 		if !d.Revoked {
 			continue
 		}
+		var revokedAt int64
+		if !d.RevokedAt.IsZero() {
+			revokedAt = d.RevokedAt.UnixMilli()
+		}
 		blacklist = append(blacklist, map[string]any{
 			"id": d.ID, "name": d.Name, "brand": d.Brand, "model": d.Model,
 			"system": d.System, "arch": d.Arch, "sdk": d.SDK, "appVer": d.AppVer,
-			"createdAt": d.CreatedAt.UnixMilli(), "source": d.RevokedSource,
+			"createdAt": d.CreatedAt.UnixMilli(), "revokedAt": revokedAt,
+			"source": d.RevokedSource,
 		})
 	}
+	// 黑名单按真拉黑时间（revokedAt）倒序，最新拉黑在最前；旧记录无
+	// 拉黑时间（0）排最后，不拿入网时间冒充。同刻按入网时间/id 稳定排序。
+	sort.Slice(blacklist, func(i, j int) bool {
+		a, b := blacklist[i], blacklist[j]
+		if a["revokedAt"].(int64) != b["revokedAt"].(int64) {
+			return a["revokedAt"].(int64) > b["revokedAt"].(int64)
+		}
+		if a["createdAt"].(int64) != b["createdAt"].(int64) {
+			return a["createdAt"].(int64) > b["createdAt"].(int64)
+		}
+		return a["id"].(string) < b["id"].(string)
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "approval": s.enrollApprovalOn(sess.TenantID),
 		"canApprove": sess.Role == "owner", "pending": items, "blacklist": blacklist,

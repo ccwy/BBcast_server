@@ -86,6 +86,7 @@ func migrate(db *sql.DB) error {
 			created_at INTEGER NOT NULL DEFAULT 0,
 			revoked    INTEGER NOT NULL DEFAULT 0,
 			revoked_source TEXT NOT NULL DEFAULT '',
+			revoked_at INTEGER NOT NULL DEFAULT 0,
 			diag_off   INTEGER NOT NULL DEFAULT 1,
 			diag_set   INTEGER NOT NULL DEFAULT 0,
 			auto_start INTEGER NOT NULL DEFAULT -1,
@@ -265,6 +266,7 @@ func migrate(db *sql.DB) error {
 		{"devices", "cert_pick_pending", `ALTER TABLE devices ADD COLUMN cert_pick_pending INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "server_addr_pending", `ALTER TABLE devices ADD COLUMN server_addr_pending INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "revoked_source", `ALTER TABLE devices ADD COLUMN revoked_source TEXT NOT NULL DEFAULT ''`},
+		{"devices", "revoked_at", `ALTER TABLE devices ADD COLUMN revoked_at INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "pending_times", `ALTER TABLE devices ADD COLUMN pending_times TEXT NOT NULL DEFAULT ''`},
 		// 计算器启动开关默认开启：字段可空、老库补列不回填，NULL=开启
 		{"devices", "calc_start", `ALTER TABLE devices ADD COLUMN calc_start INTEGER`},
@@ -290,6 +292,10 @@ func migrate(db *sql.DB) error {
 			}
 		}
 	}
+	// 回填真拉黑时刻：入网拒绝墓碑的 created_at 本就是拉黑时刻，可回填；
+	// 删除设备/未知来源旧墓碑的 created_at 是入网时间，拉黑时刻未知不推测。
+	_, _ = db.Exec(`UPDATE devices SET revoked_at=created_at
+		WHERE revoked=1 AND revoked_at=0 AND revoked_source='enroll_rejected'`)
 	return nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"bbcast/server/internal/auth"
 	"bbcast/server/internal/hub"
@@ -193,7 +194,37 @@ func TestEnrollApprovalFlow(t *testing.T) {
 	if other.RevokedSource != store.RevokedSourceEnrollRejected {
 		t.Fatalf("拉黑来源应为 enroll_rejected，实际 %+v", other)
 	}
-	batchBody, _ := json.Marshal(map[string]any{"ids": []string{dev.ID, other.ID, dev.ID, "missing"}})
+	// 黑名单按真拉黑时间倒序：删除设备墓碑的 revokedAt 是删除时刻
+	// （不是原入网 createdAt）；显式旧/新拉黑时刻的墓碑应分别排尾/排首。
+	if got, _ := st.DeviceByID(dev.ID); got.RevokedAt.IsZero() ||
+		got.RevokedAt.Before(got.CreatedAt) {
+		t.Fatalf("删除设备拉黑时间应为删除时刻，实际 created=%v revoked=%v", got.CreatedAt, got.RevokedAt)
+	}
+	oldTomb, err := st.BlacklistDevice(store.Device{ID: "dev-blacklisted-old", TenantID: "tenant-default",
+		Name: "旧拉黑", PubKeyB64: "pk-blacklisted-old", CreatedAt: time.Now().Add(-2 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newTomb, err := st.BlacklistDevice(store.Device{ID: "dev-blacklisted-new", TenantID: "tenant-default",
+		Name: "新拉黑", PubKeyB64: "pk-blacklisted-new", CreatedAt: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, j = pending(owner)
+	blacklist, _ = j["blacklist"].([]any)
+	if len(blacklist) != 4 ||
+		blacklist[0].(map[string]any)["id"] != newTomb.ID ||
+		blacklist[3].(map[string]any)["id"] != oldTomb.ID {
+		t.Fatalf("黑名单应按拉黑时间倒序（新在前旧在后），实际 %v", j["blacklist"])
+	}
+	for i := 1; i < len(blacklist); i++ {
+		prev := blacklist[i-1].(map[string]any)["revokedAt"].(float64)
+		cur := blacklist[i].(map[string]any)["revokedAt"].(float64)
+		if prev < cur {
+			t.Fatalf("黑名单 revokedAt 应倒序，实际 %v", j["blacklist"])
+		}
+	}
+	batchBody, _ := json.Marshal(map[string]any{"ids": []string{dev.ID, other.ID, oldTomb.ID, newTomb.ID, dev.ID, "missing"}})
 	w = httptest.NewRecorder()
 	s.handleEnrollBlacklistUnblock(w, httptest.NewRequest(http.MethodPost,
 		"https://example.com/api/enroll-blacklist/unblock", strings.NewReader(string(batchBody))), member)
@@ -205,8 +236,8 @@ func TestEnrollApprovalFlow(t *testing.T) {
 		"https://example.com/api/enroll-blacklist/unblock", strings.NewReader(string(batchBody))), owner)
 	var bj map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &bj)
-	if w.Code != http.StatusOK || bj["unblocked"] != float64(2) || len(bj["failed"].([]any)) != 1 {
-		t.Fatalf("批量解除应成功 2 条失败 1 条，实际 %d %v", w.Code, bj)
+	if w.Code != http.StatusOK || bj["unblocked"] != float64(4) || len(bj["failed"].([]any)) != 1 {
+		t.Fatalf("批量解除应成功 4 条失败 1 条，实际 %d %v", w.Code, bj)
 	}
 	if _, ok := st.DeviceByID(dev.ID); ok {
 		t.Fatal("批量解除后删除设备墓碑应删除")
