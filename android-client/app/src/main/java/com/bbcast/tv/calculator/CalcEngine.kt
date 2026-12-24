@@ -79,12 +79,14 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
     }
 
     /**
-     * 当前显示值是否等于密码 [value]。用户规则：任何时候只要密码
-     * 正确按等号就能回主页——不受旧待算状态、表达式残留、刚算完、
-     * 历史回填、入口路径限制，正常计算结果恰等于密码也按密码处理。
-     * 数值比较，尾零/小数点写法不影响判定。
+     * 当前显示值是否等于密码 [value]。仅无待运算运算符时才核对：
+     * 输密码后按了运算符，显示值仍是密码也只作待算操作数，按等号
+     * 照常运算、不解锁。其余状态（刚算完、历史回填）不限制，正常
+     * 计算结果恰等于密码也按密码处理。数值比较，尾零/小数点写法
+     * 不影响判定。
      */
     fun matchesPassword(value: String): Boolean {
+        if (pending != null) return false
         val pwd = value.toBigDecimalOrNull() ?: return false
         val cur = entry.toBigDecimalOrNull() ?: return false
         return cur.compareTo(pwd) == 0
