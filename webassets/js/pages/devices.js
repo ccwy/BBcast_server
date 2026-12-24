@@ -611,6 +611,8 @@ function openWatchdogDialog(id) {
 // 黑名单名称点击同走本弹窗（item 为黑名单条目，不在设备列表里）：删除设备
 // 来源的 createdAt 是真入网时间照常显示；入网拒绝/未知来源从未入网、
 // createdAt 不是入网时间，第三行改显示拉黑时间，不拿拒绝时刻冒充入网。
+// 黑名单弹窗在该时间后另加最后在线时间（删除设备为真值，入网拒绝从未
+// 在线显示 -）；设备列表弹窗不加（列表本身已有最后在线列）。
 function openDeviceIdDialog(id, opener, item) {
   const d = item || getDevices().find(x => x.id === id);
   if (!d) return;
@@ -655,19 +657,32 @@ function openDeviceIdDialog(id, opener, item) {
   idVal.className = 'bb-device-id-value';
   idVal.textContent = d.id;
   idRow.append(idLabel, idVal);
+  // 时间本地时区完整日期时间；老数据零值显示 -，不显示公元 1 年。
+  const fmtDialogTime = v => {
+    const at = v ? new Date(v) : null;
+    return at && !isNaN(at.getTime()) && at.getFullYear() >= 2000 ? fmtDateTime(v) : '-';
+  };
   const enrolledRow = document.createElement('div');
   const enrolledLabel = document.createElement('div');
   enrolledLabel.className = 'small text-secondary';
   enrolledLabel.textContent = t(timeLabelKey);
   const enrolledVal = document.createElement('div');
-  // 时间本地时区完整日期时间；老数据零值显示 -，不显示公元 1 年。
-  const enrolledAt = timeVal ? new Date(timeVal) : null;
-  enrolledVal.textContent = enrolledAt && !isNaN(enrolledAt.getTime()) && enrolledAt.getFullYear() >= 2000
-    ? fmtDateTime(timeVal) : '-';
+  enrolledVal.textContent = fmtDialogTime(timeVal);
   enrolledRow.append(enrolledLabel, enrolledVal);
   const msg = document.createElement('div');
   msg.className = 'small';
-  body.append(nameRow, idRow, enrolledRow, msg);
+  body.append(nameRow, idRow, enrolledRow);
+  if (item) {
+    const lastSeenRow = document.createElement('div');
+    const lastSeenLabel = document.createElement('div');
+    lastSeenLabel.className = 'small text-secondary';
+    lastSeenLabel.textContent = t('dv_last_seen_at');
+    const lastSeenVal = document.createElement('div');
+    lastSeenVal.textContent = fmtDialogTime(d.lastSeen);
+    lastSeenRow.append(lastSeenLabel, lastSeenVal);
+    body.append(lastSeenRow);
+  }
+  body.append(msg);
   const foot = document.createElement('div');
   foot.className = 'bb-modal-foot';
   const copyBtn = document.createElement('button');

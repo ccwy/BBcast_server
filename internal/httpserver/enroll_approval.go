@@ -119,15 +119,20 @@ func (s *Server) handleEnrollPendingList(w http.ResponseWriter, r *http.Request,
 		if !d.Revoked {
 			continue
 		}
-		var revokedAt int64
+		var revokedAt, lastSeen int64
 		if !d.RevokedAt.IsZero() {
 			revokedAt = d.RevokedAt.UnixMilli()
+		}
+		// 最后在线：删除设备墓碑保留真值；入网拒绝从未入网在线，为 0，
+		// 前端显示 -，不拿拉黑/申请时间冒充。
+		if !d.LastSeen.IsZero() {
+			lastSeen = d.LastSeen.UnixMilli()
 		}
 		blacklist = append(blacklist, map[string]any{
 			"id": d.ID, "name": d.Name, "brand": d.Brand, "model": d.Model,
 			"system": d.System, "arch": d.Arch, "sdk": d.SDK, "appVer": d.AppVer,
 			"createdAt": d.CreatedAt.UnixMilli(), "revokedAt": revokedAt,
-			"source": d.RevokedSource,
+			"lastSeen": lastSeen, "source": d.RevokedSource,
 		})
 	}
 	// 黑名单按真拉黑时间（revokedAt）倒序，最新拉黑在最前；旧记录无

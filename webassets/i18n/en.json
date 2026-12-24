@@ -157,6 +157,7 @@
   "dv_name": "Name",
   "dv_device_id": "Device ID",
   "dv_enrolled_at": "Enrolled at",
+  "dv_last_seen_at": "Last seen at",
   "device_id_view_hint": "View device ID",
   "copy_text": "Copy",
   "copied_text": "Copied",

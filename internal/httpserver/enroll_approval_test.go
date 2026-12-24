@@ -119,8 +119,9 @@ func TestEnrollApprovalFlow(t *testing.T) {
 	_, j = pending(owner)
 	blacklist, _ := j["blacklist"].([]any)
 	if len(blacklist) != 1 || blacklist[0].(map[string]any)["id"] != tomb.ID ||
-		blacklist[0].(map[string]any)["source"] != store.RevokedSourceEnrollRejected {
-		t.Fatalf("黑名单应含入网拒绝墓碑一条，实际 %v", j["blacklist"])
+		blacklist[0].(map[string]any)["source"] != store.RevokedSourceEnrollRejected ||
+		blacklist[0].(map[string]any)["lastSeen"] != float64(0) {
+		t.Fatalf("黑名单应含入网拒绝墓碑一条且从未在线 lastSeen=0，实际 %v", j["blacklist"])
 	}
 	if code, _ := enroll(); code != http.StatusForbidden {
 		t.Fatalf("拉黑后重试应 403，实际 %d", code)
@@ -179,6 +180,11 @@ func TestEnrollApprovalFlow(t *testing.T) {
 
 	// 删除已入网设备：墓碑来源=device_deleted，与入网拒绝可区分；
 	// 批量解除一次删多条，混入不存在 id 只记 failed 不整批失败。
+	// 删除前记一次最后在线，黑名单弹窗应显示该真值。
+	lastSeen := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+	if err := st.SetDeviceOnline(dev.ID, true, lastSeen); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.DeleteDevice(dev.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +228,15 @@ func TestEnrollApprovalFlow(t *testing.T) {
 		cur := blacklist[i].(map[string]any)["revokedAt"].(float64)
 		if prev < cur {
 			t.Fatalf("黑名单 revokedAt 应倒序，实际 %v", j["blacklist"])
+		}
+	}
+	for _, e := range blacklist {
+		m := e.(map[string]any)
+		if m["id"] == dev.ID && m["lastSeen"] != float64(lastSeen.UnixMilli()) {
+			t.Fatalf("删除设备黑名单 lastSeen 应为删除前最后在线，实际 %v", m)
+		}
+		if m["id"] == other.ID && m["lastSeen"] != float64(0) {
+			t.Fatalf("入网拒绝黑名单 lastSeen 应为 0，实际 %v", m)
 		}
 	}
 	batchBody, _ := json.Marshal(map[string]any{"ids": []string{dev.ID, other.ID, oldTomb.ID, newTomb.ID, dev.ID, "missing"}})
