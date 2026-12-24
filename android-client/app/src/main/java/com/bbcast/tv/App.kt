@@ -46,6 +46,10 @@ class App : Application() {
             }
         })
         Diag.init(this)
+        logLastExitReason()
+        // 一键授权被 permission-change kill 中断时跨进程续跑；
+        // 无障碍重绑时也会再调（本进程只查一次）
+        Perms.maybeResumeGrantAll(this)
         // 桌面图标自恢复：MainActivity 组件若被禁用（状态跨覆盖升级保留），
         // 服务照常跑但桌面图标消失；启动时发现就重新启用（不杀进程）。
         try {
@@ -85,6 +89,38 @@ class App : Application() {
         // root 自动授权零弹窗：启动不执行 su 尝试获取授权，未授权
         // 直接跳过 root 静默阶段；只有手动点击 Root 权限项才弹
         // 管理器授权框（PermHost.requestRoot）。
+    }
+
+    /**
+     * 上一进程退出原因（API 30+）：区分 permission-change kill
+     * （点后台定位「始终允许」等权限变更被系统杀）与崩溃/低内存，
+     * 否则日志只见「进程启动」无从定因。每次进程启动记一条。
+     */
+    private fun logLastExitReason() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return
+        try {
+            val am = getSystemService(android.app.ActivityManager::class.java) ?: return
+            val info = am.getHistoricalProcessExitReasons(packageName, 0, 1)
+                .firstOrNull() ?: return
+            val reason = when (info.reason) {
+                android.app.ApplicationExitInfo.REASON_PERMISSION_CHANGE ->
+                    "权限变更被系统杀(permission-change)"
+                android.app.ApplicationExitInfo.REASON_CRASH -> "崩溃"
+                android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "原生崩溃"
+                android.app.ApplicationExitInfo.REASON_ANR -> "ANR"
+                android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "低内存"
+                android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "用户请求停止"
+                android.app.ApplicationExitInfo.REASON_USER_STOPPED -> "用户强行停止"
+                android.app.ApplicationExitInfo.REASON_SIGNALED -> "信号终止"
+                android.app.ApplicationExitInfo.REASON_EXIT_SELF -> "自行退出"
+                android.app.ApplicationExitInfo.REASON_OTHER -> "其他"
+                else -> "未知(${info.reason})"
+            }
+            Diag.log("[启动] 上一进程退出原因：$reason" +
+                (info.description?.takeIf { it.isNotBlank() }?.let { "，$it" } ?: ""))
+        } catch (e: Exception) {
+            Diag.log("[启动] 读取上一进程退出原因失败：${e.javaClass.simpleName}")
+        }
     }
 
     companion object {

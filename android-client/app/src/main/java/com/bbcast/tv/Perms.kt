@@ -1195,16 +1195,116 @@ object Perms {
      *  屏幕采集排链尾时 USB 项先等授权超时、采集弹窗又无人点
      *  「立即开始」漏授（真机实测）。电池排最前、屏幕采集在处理
      *  adb 项前单独触发、暂停闲置排 ADB 授权之后（ADB 开通后 shell
-     *  直接关闭，不先去设置页点开关），USB 调试在暂停闲置之前。 */
+     *  直接关闭，不先去设置页点开关），USB 调试在暂停闲置之前。
+     *  后台定位排 ADB 之后、暂停闲置之前：ADB 开通后 shell 直授表
+     *  已含 ACCESS_BACKGROUND_LOCATION，轮到本项时复核已授权直接
+     *  跳过，不进设置页点「始终允许」——部分 ROM 点该档位触发
+     *  permission-change kill 杀进程（真机实测，链断在 ADB 项之前
+     *  整链丢失）；ADB 失败才走无障碍点击，且已近链尾，被杀也
+     *  只剩暂停闲置一项，靠跨进程续跑补完。 */
     private fun grantOrder(ids: List<String>): List<String> =
         ids.sortedBy {
             when (it) {
                 "battery_opt" -> 0
                 "adb" -> 2
-                "unused_app" -> 3
+                "background_location" -> 3
+                "unused_app" -> 4
                 else -> 1
             }
         }
+
+    // ---------- 一键授权跨进程续跑 ----------
+    // permission-change kill（点后台定位「始终允许」等）会杀进程，
+    // 链状态全在内存则整链丢失、剩余项不续跑。任务启动时把记录
+    // commit 落盘（apply 异步写盘，刚启动就被杀会丢），正常结束/
+    // 取消/异常在 finally 清除；进程被杀 finally 不跑，记录留存，
+    // 新进程启动/无障碍重绑时续跑一轮（已授权项靠 missing 复核
+    // 天然跳过，等于从断点继续）。TTL+续跑次数封顶防僵尸任务与
+    // 「某项必杀且不生效」的死循环。
+    private const val GRANT_RESUME_TTL_MS = 30 * 60_000L
+    private const val GRANT_RESUME_MAX = 3
+    @Volatile private var grantResumeChecked = false
+
+    private fun grantPrefs(ctx: Context) =
+        ctx.getSharedPreferences("bbcast", Context.MODE_PRIVATE)
+
+    private fun persistGrantTask(ctx: Context, source: String, auto: Boolean, resumeCount: Int) {
+        runCatching {
+            grantPrefs(ctx).edit()
+                .putString("grantTaskSource", source)
+                .putBoolean("grantTaskAuto", auto)
+                .putInt("grantTaskResumeCount", resumeCount)
+                .putInt("grantTaskPid", Process.myPid())
+                .putLong("grantTaskAt", System.currentTimeMillis())
+                .putString("grantTaskCurrent", "")
+                .commit()
+        }
+    }
+
+    private fun persistGrantCurrent(ctx: Context, id: String) {
+        runCatching {
+            grantPrefs(ctx).edit().putString("grantTaskCurrent", id).commit()
+        }
+    }
+
+    private fun clearGrantTask(ctx: Context) {
+        runCatching {
+            grantPrefs(ctx).edit()
+                .remove("grantTaskSource").remove("grantTaskAuto")
+                .remove("grantTaskResumeCount").remove("grantTaskPid")
+                .remove("grantTaskAt").remove("grantTaskCurrent")
+                .commit()
+        }
+    }
+
+    /**
+     * 新进程续跑被杀中断的一键授权：App 启动与无障碍重绑都调，
+     * 本进程只查一次。无障碍已开启但尚未重绑时等它绑定（至多
+     * 60 秒）再续跑，否则链会跳过无障碍点击阶段误走弹窗手动；
+     * 无障碍未开启不空等。自动链续跑仍受看门狗开关控制（关了
+     * 就清记录不续），手动链照常续。
+     */
+    fun maybeResumeGrantAll(ctx: Context) {
+        if (grantResumeChecked || grantRunning.get()) return
+        val appCtx = ctx.applicationContext
+        val prefs = grantPrefs(appCtx)
+        val source = prefs.getString("grantTaskSource", null) ?: return
+        if (prefs.getInt("grantTaskPid", -1) == Process.myPid()) return
+        grantResumeChecked = true
+        val auto = prefs.getBoolean("grantTaskAuto", false)
+        val resumeCount = prefs.getInt("grantTaskResumeCount", 0)
+        val at = prefs.getLong("grantTaskAt", 0L)
+        val current = prefs.getString("grantTaskCurrent", "") ?: ""
+        if (System.currentTimeMillis() - at > GRANT_RESUME_TTL_MS ||
+            resumeCount >= GRANT_RESUME_MAX) {
+            Diag.log("[权限] 一键授权中断记录已过期/续跑达上限，清除不续跑" +
+                "（来源=$source，中断项=$current，续跑次数=$resumeCount）")
+            clearGrantTask(appCtx)
+            return
+        }
+        if (auto && !Watchdogs.enabled(appCtx, Watchdogs.ADB_GRANT)) {
+            Diag.log("[权限] 一键授权自动链中断后看门狗已关闭，清除记录不续跑（来源=$source）")
+            clearGrantTask(appCtx)
+            return
+        }
+        Thread {
+            // 等无障碍重绑：已开启未绑定才等，未开启直接续跑
+            val deadline = System.currentTimeMillis() + 60_000
+            while (BbAccessibilityService.instance == null &&
+                Setup.accessibilityOn(appCtx) &&
+                System.currentTimeMillis() < deadline) {
+                Thread.sleep(500)
+            }
+            if (grantRunning.get()) return@Thread
+            Diag.log("[权限] 一键授权跨进程续跑（来源=$source，中断项=$current，" +
+                "第 ${resumeCount + 1} 次续跑，无障碍已绑定=${BbAccessibilityService.instance != null}）")
+            if (!grantAllAsync(appCtx, "$source·续跑", force = true, auto = auto,
+                    resumeCount = resumeCount + 1)) {
+                Diag.log("[权限] 一键授权续跑未启动（已有任务在跑或自动开关关闭），记录保留待下次进程")
+                grantResumeChecked = false
+            }
+        }.apply { isDaemon = true; start() }
+    }
 
     /** shell 直授命令表（ADB/root 共用）：运行时 pm grant、特殊 appops、
      *  通知读取、无障碍、电池白名单、暂停闲置。逐条失败不中断，复核为准。 */
@@ -1540,7 +1640,8 @@ object Perms {
      * 任一就绪为前提：两者都未授权时继续无障碍点击/弹窗阶段。
      */
     fun grantAllAsync(ctx: Context, source: String, force: Boolean = false,
-                      auto: Boolean = false, autoEpoch: Int = -1): Boolean {
+                      auto: Boolean = false, autoEpoch: Int = -1,
+                      resumeCount: Int = 0): Boolean {
         if (auto && !Watchdogs.enabled(ctx, Watchdogs.ADB_GRANT)) {
             Diag.log("[权限] 一键授权自动触发未执行：看门狗自动一键授权关闭（$source）")
             return false
@@ -1558,6 +1659,9 @@ object Perms {
         grantCurrentId = ""
         val seq = grantSeq.incrementAndGet()
         val appCtx = ctx.applicationContext
+        // 任务记录 commit 落盘：进程被 permission-change kill 时
+        // finally 不跑，靠它在新进程续跑（见 maybeResumeGrantAll）
+        persistGrantTask(appCtx, source, auto, resumeCount)
         StatePublisher.publishGrantStateAsync(appCtx)
         val thread = Thread {
             var finalMissing: List<String>? = null
@@ -1636,7 +1740,7 @@ object Perms {
                     Diag.log("[权限] 一键授权前台点击一轮：${round.joinToString(",")}")
                     for (id in round) {
                         checkGrantCancelled()
-                        grantCurrentId = id
+                        grantCurrentId = id; persistGrantCurrent(appCtx, id)
                         // 屏幕录制在 USB 调试开关打开前完成：处理 adb
                         // 项前先模拟采集触发点「立即开始」，不排链尾
                         if (id == "adb" && !screenAttempted &&
@@ -1646,7 +1750,7 @@ object Perms {
                             grantScreenConsent(appCtx)
                             missing = grantableMissing(appCtx); finalMissing = missing
                             Diag.log("[权限] 一键授权屏幕采集（USB 调试前）完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
-                            grantCurrentId = id
+                            grantCurrentId = id; persistGrantCurrent(appCtx, id)
                         }
                         waitBindingLag(appCtx, id)
                         checkGrantCancelled()
@@ -1720,7 +1824,7 @@ object Perms {
                 for (id in if (foregroundAttempted) emptyList() else grantOrder(missing)) {
                     checkGrantCancelled()
                     if (id == "screen") continue
-                    grantCurrentId = id
+                    grantCurrentId = id; persistGrantCurrent(appCtx, id)
                     // 无障碍未绑定走弹窗手动时同口径：屏幕录制在
                     // USB 调试开关打开前完成
                     if (id == "adb" && !screenAttempted &&
@@ -1729,7 +1833,7 @@ object Perms {
                         grantScreenConsent(appCtx)
                         missing = grantableMissing(appCtx); finalMissing = missing
                         Diag.log("[权限] 一键授权屏幕采集（USB 调试前）完成，剩余 ${missing.size} 项 ${missing.joinToString(",")}")
-                        grantCurrentId = id
+                        grantCurrentId = id; persistGrantCurrent(appCtx, id)
                     }
                     waitBindingLag(appCtx, id)
                     checkGrantCancelled()
@@ -1781,6 +1885,9 @@ object Perms {
                 if (grantCurrentId == "screen") ScreenConsentAuto.stop()
                 grantCurrentId = ""
                 grantThread = null
+                // 正常结束/取消/异常都清续跑记录；只有进程被杀
+                // （finally 不跑）才留存触发跨进程续跑
+                clearGrantTask(appCtx)
                 val remaining = runCatching { grantableMissing(appCtx) }
                     .getOrElse { finalMissing ?: emptyList() }
                 cancelled = cancelled || grantCancelRequested.get()

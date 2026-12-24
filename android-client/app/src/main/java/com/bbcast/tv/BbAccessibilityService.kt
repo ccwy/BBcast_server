@@ -445,6 +445,8 @@ class BbAccessibilityService : AccessibilityService() {
             }
             ed.commit()
             Diag.log("无障碍服务已连接")
+            // 一键授权被杀中断后无障碍重绑：续跑剩余项（本进程只查一次）
+            Perms.maybeResumeGrantAll(this)
             if (overlaySettingsArmed()) scheduleOverlaySettingsAttempts()
             if (grantArmed()) scheduleGrantAttempts()
             if (usbDebugArmed()) scheduleUsbDebugAttempts()
