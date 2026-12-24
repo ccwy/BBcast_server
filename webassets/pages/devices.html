@@ -150,12 +150,17 @@
     </div>
     <div id="enrollBlacklistCard" class="card mt-3 d-none">
       <div class="card-body">
-        <h6 class="card-title"><span data-i18n="enroll_blacklist_title">入网黑名单</span> <span id="enrollBlacklistCount" class="badge text-bg-danger"></span></h6>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+          <h6 class="card-title mb-0"><span data-i18n="enroll_blacklist_title">入网黑名单</span> <span id="enrollBlacklistCount" class="badge text-bg-danger"></span></h6>
+          <button id="enrollBlacklistBatchUnblock" class="btn btn-sm btn-outline-success ms-auto" disabled data-i18n="enroll_unblock_batch">批量解除</button>
+        </div>
         <p class="card-text small text-secondary" data-i18n="enroll_blacklist_hint">审核拒绝与删除设备吊销的公钥在此拉黑，无法入网；解除后设备下一次重试重新申请审核。</p>
         <div class="table-responsive">
           <table class="table table-hover align-middle mb-0">
             <thead><tr>
+              <th style="width:36px"><input type="checkbox" class="form-check-input" id="enrollBlacklistSelectAll"></th>
               <th data-i18n="col_name">名称</th>
+              <th data-i18n="enroll_blacklist_source">来源</th>
               <th data-i18n="col_system">系统</th>
               <th data-i18n="col_appver">客户端版本</th>
               <th data-i18n="enroll_blacklist_time">拉黑时间</th>

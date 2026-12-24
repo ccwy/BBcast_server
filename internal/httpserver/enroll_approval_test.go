@@ -117,8 +117,9 @@ func TestEnrollApprovalFlow(t *testing.T) {
 	}
 	_, j = pending(owner)
 	blacklist, _ := j["blacklist"].([]any)
-	if len(blacklist) != 1 || blacklist[0].(map[string]any)["id"] != tomb.ID {
-		t.Fatalf("黑名单应含墓碑一条，实际 %v", j["blacklist"])
+	if len(blacklist) != 1 || blacklist[0].(map[string]any)["id"] != tomb.ID ||
+		blacklist[0].(map[string]any)["source"] != store.RevokedSourceEnrollRejected {
+		t.Fatalf("黑名单应含入网拒绝墓碑一条，实际 %v", j["blacklist"])
 	}
 	if code, _ := enroll(); code != http.StatusForbidden {
 		t.Fatalf("拉黑后重试应 403，实际 %d", code)
@@ -173,5 +174,44 @@ func TestEnrollApprovalFlow(t *testing.T) {
 	}
 	if _, j := pending(owner); len(j["pending"].([]any)) != 0 {
 		t.Fatal("批准后待审应清空")
+	}
+
+	// 删除已入网设备：墓碑来源=device_deleted，与入网拒绝可区分；
+	// 批量解除一次删多条，混入不存在 id 只记 failed 不整批失败。
+	if err := st.DeleteDevice(dev.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := st.DeviceByID(dev.ID); !ok || !got.Revoked ||
+		got.RevokedSource != store.RevokedSourceDeviceDeleted {
+		t.Fatalf("删除设备墓碑来源应为 device_deleted，实际 %+v", got)
+	}
+	other, err := st.BlacklistDevice(store.Device{ID: "dev-blacklisted-2", TenantID: "tenant-default",
+		Name: "被拒设备2", PubKeyB64: "pk-blacklisted-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.RevokedSource != store.RevokedSourceEnrollRejected {
+		t.Fatalf("拉黑来源应为 enroll_rejected，实际 %+v", other)
+	}
+	batchBody, _ := json.Marshal(map[string]any{"ids": []string{dev.ID, other.ID, dev.ID, "missing"}})
+	w = httptest.NewRecorder()
+	s.handleEnrollBlacklistUnblock(w, httptest.NewRequest(http.MethodPost,
+		"https://example.com/api/enroll-blacklist/unblock", strings.NewReader(string(batchBody))), member)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("member 批量解除应 403，实际 %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	s.handleEnrollBlacklistUnblock(w, httptest.NewRequest(http.MethodPost,
+		"https://example.com/api/enroll-blacklist/unblock", strings.NewReader(string(batchBody))), owner)
+	var bj map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &bj)
+	if w.Code != http.StatusOK || bj["unblocked"] != float64(2) || len(bj["failed"].([]any)) != 1 {
+		t.Fatalf("批量解除应成功 2 条失败 1 条，实际 %d %v", w.Code, bj)
+	}
+	if _, ok := st.DeviceByID(dev.ID); ok {
+		t.Fatal("批量解除后删除设备墓碑应删除")
+	}
+	if _, ok := st.DeviceByID(other.ID); ok {
+		t.Fatal("批量解除后入网拒绝墓碑应删除")
 	}
 }

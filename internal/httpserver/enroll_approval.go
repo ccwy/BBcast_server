@@ -111,7 +111,7 @@ func (s *Server) handleEnrollPendingList(w http.ResponseWriter, r *http.Request,
 		blacklist = append(blacklist, map[string]any{
 			"id": d.ID, "name": d.Name, "brand": d.Brand, "model": d.Model,
 			"system": d.System, "arch": d.Arch, "sdk": d.SDK, "appVer": d.AppVer,
-			"createdAt": d.CreatedAt.UnixMilli(),
+			"createdAt": d.CreatedAt.UnixMilli(), "source": d.RevokedSource,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -231,7 +231,7 @@ func (s *Server) handleEnrollPendingDecide(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deviceId": out.ID})
 }
 
-// handleEnrollBlacklistUnblock 解除黑名单（owner）：删除 revoked 墓碑行，
+// handleEnrollBlacklistUnblock 解除黑名单（owner，单条 id 或批量 ids）：删除 revoked 墓碑行，
 // 同一把公钥下一次入网重试按新设备重新申请（审核开进待审、关直接入网）。
 func (s *Server) handleEnrollBlacklistUnblock(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodPost {
@@ -243,22 +243,50 @@ func (s *Server) handleEnrollBlacklistUnblock(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var req struct {
-		ID string `json:"id"`
+		ID  string   `json:"id"`
+		IDs []string `json:"ids"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.ID == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
-	out, ok, err := s.St.RemoveRevokedDevice(sess.TenantID, req.ID)
-	if err != nil {
-		log.Printf("[入网审核] 解除黑名单失败: %v", err)
-		writeErr(w, http.StatusInternalServerError, "解除失败")
+	ids := req.IDs
+	if req.ID != "" {
+		ids = append([]string{req.ID}, ids...)
+	}
+	// 去重保序，空 id 忽略；批量上限防滥用（黑名单量级远小于此）。
+	seen := map[string]bool{}
+	uniq := ids[:0]
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		uniq = append(uniq, id)
+	}
+	ids = uniq
+	if len(ids) == 0 || len(ids) > 500 {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
 		return
 	}
-	if !ok {
+	unblocked, failed := 0, []string{}
+	for _, id := range ids {
+		out, ok, err := s.St.RemoveRevokedDevice(sess.TenantID, id)
+		if err != nil {
+			log.Printf("[入网审核] 解除黑名单失败: %v", err)
+			failed = append(failed, id)
+			continue
+		}
+		if !ok {
+			failed = append(failed, id)
+			continue
+		}
+		unblocked++
+		s.St.Audit("enroll.unblock", map[string]any{"tenantId": sess.TenantID, "deviceId": out.ID, "name": out.Name, "source": out.RevokedSource})
+	}
+	if unblocked == 0 {
 		writeErr(w, http.StatusNotFound, "黑名单条目不存在")
 		return
 	}
-	s.St.Audit("enroll.unblock", map[string]any{"tenantId": sess.TenantID, "deviceId": out.ID, "name": out.Name})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "unblocked": unblocked, "failed": failed})
 }

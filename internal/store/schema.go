@@ -85,6 +85,7 @@ func migrate(db *sql.DB) error {
 			last_seen  INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL DEFAULT 0,
 			revoked    INTEGER NOT NULL DEFAULT 0,
+			revoked_source TEXT NOT NULL DEFAULT '',
 			diag_off   INTEGER NOT NULL DEFAULT 1,
 			diag_set   INTEGER NOT NULL DEFAULT 0,
 			auto_start INTEGER NOT NULL DEFAULT -1,
@@ -263,6 +264,7 @@ func migrate(db *sql.DB) error {
 		{"devices", "addr_input_pending", `ALTER TABLE devices ADD COLUMN addr_input_pending INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "cert_pick_pending", `ALTER TABLE devices ADD COLUMN cert_pick_pending INTEGER NOT NULL DEFAULT 0`},
 		{"devices", "server_addr_pending", `ALTER TABLE devices ADD COLUMN server_addr_pending INTEGER NOT NULL DEFAULT 0`},
+		{"devices", "revoked_source", `ALTER TABLE devices ADD COLUMN revoked_source TEXT NOT NULL DEFAULT ''`},
 		{"devices", "pending_times", `ALTER TABLE devices ADD COLUMN pending_times TEXT NOT NULL DEFAULT ''`},
 		// 计算器启动开关默认开启：字段可空、老库补列不回填，NULL=开启
 		{"devices", "calc_start", `ALTER TABLE devices ADD COLUMN calc_start INTEGER`},

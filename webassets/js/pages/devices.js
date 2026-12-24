@@ -1048,7 +1048,8 @@ $('#devGlobalWatchdogs').onclick = () => openWatchdogDialog(null);
 // 显示；5 秒轮询刷新。批准后设备下一次入网重试即上线；拒绝永久拉黑，
 // 黑名单区解除后客户端重试重新申请。
 let enrollPendingItems = [], enrollBlacklistItems = [], enrollCanApprove = false, enrollApprovalBusy = false;
-const enrollDecideBusy = new Set(), enrollUnblockBusy = new Set();
+const enrollDecideBusy = new Set(), enrollUnblockBusy = new Set(), enrollBlacklistSelected = new Set();
+let enrollBlacklistBatchBusy = false;
 function renderEnrollPending() {
   const card = $('#enrollPendingCard'), tb = $('#enrollPendingTbody');
   if (!card || !tb) return;
@@ -1073,19 +1074,40 @@ function renderEnrollPending() {
     tb.appendChild(tr);
   });
 }
+function enrollBlacklistSourceText(source) {
+  if (source === 'enroll_rejected') return t('enroll_blacklist_source_rejected');
+  if (source === 'device_deleted') return t('enroll_blacklist_source_deleted');
+  return t('enroll_blacklist_source_unknown');
+}
 function renderEnrollBlacklist() {
   const card = $('#enrollBlacklistCard'), tb = $('#enrollBlacklistTbody');
   if (!card || !tb) return;
+  // 轮询刷新后清掉已不存在的勾选，保留仍在列表的勾选。
+  const ids = new Set(enrollBlacklistItems.map(p => p.id));
+  enrollBlacklistSelected.forEach(id => { if (!ids.has(id)) enrollBlacklistSelected.delete(id); });
   card.classList.toggle('d-none', !enrollBlacklistItems.length);
   $('#enrollBlacklistCount').textContent = String(enrollBlacklistItems.length);
+  syncSelectAll($('#enrollBlacklistSelectAll'), enrollBlacklistItems.length,
+    enrollBlacklistItems.filter(p => enrollBlacklistSelected.has(p.id)).length);
+  const selectAll = $('#enrollBlacklistSelectAll');
+  if (selectAll && (!enrollCanApprove || enrollBlacklistBatchBusy)) selectAll.disabled = true;
+  const batchBtn = $('#enrollBlacklistBatchUnblock');
+  if (batchBtn) {
+    batchBtn.disabled = !enrollCanApprove || enrollBlacklistBatchBusy || !enrollBlacklistSelected.size;
+    batchBtn.textContent = enrollBlacklistSelected.size
+      ? t('enroll_unblock_batch_n', enrollBlacklistSelected.size) : t('enroll_unblock_batch');
+  }
   tb.textContent = '';
   enrollBlacklistItems.forEach(p => {
     const tr = document.createElement('tr');
     const bm = [p.brand, p.model].filter(Boolean).join(' ').trim();
     const sys = p.system || (p.sdk ? 'Android · SDK ' + p.sdk : '-');
-    const busy = enrollUnblockBusy.has(p.id) || !enrollCanApprove;
+    const busy = enrollUnblockBusy.has(p.id) || enrollBlacklistBatchBusy || !enrollCanApprove;
     tr.innerHTML =
+      '<td><input type="checkbox" class="form-check-input" data-enroll-blacklist-check="' + esc(p.id) + '"' +
+      (enrollBlacklistSelected.has(p.id) ? ' checked' : '') + (busy ? ' disabled' : '') + '></td>' +
       '<td><div>' + esc(p.name || '-') + '</div>' + (bm ? '<div class="small text-secondary">' + esc(bm) + '</div>' : '') + '</td>' +
+      '<td>' + esc(enrollBlacklistSourceText(p.source)) + '</td>' +
       '<td><div>' + esc(sys) + '</div>' + (p.arch ? '<div class="small text-secondary">' + esc(p.arch) + '</div>' : '') + '</td>' +
       '<td>' + esc(p.appVer || '-') + '</td>' +
       '<td>' + esc(fmtDateTime(p.createdAt)) + '</td>' +
@@ -1162,6 +1184,39 @@ $('#enrollBlacklistTbody')?.addEventListener('click', async e => {
     setDevMsg(failMsg(t('enroll_unblock'), err));
   } finally {
     enrollUnblockBusy.delete(id);
+    loadEnrollPending();
+  }
+});
+$('#enrollBlacklistTbody')?.addEventListener('change', e => {
+  const box = e.target.closest('[data-enroll-blacklist-check]');
+  if (!box) return;
+  if (box.checked) enrollBlacklistSelected.add(box.dataset.enrollBlacklistCheck);
+  else enrollBlacklistSelected.delete(box.dataset.enrollBlacklistCheck);
+  renderEnrollBlacklist();
+});
+$('#enrollBlacklistSelectAll')?.addEventListener('change', e => {
+  enrollBlacklistItems.forEach(p => e.target.checked
+    ? enrollBlacklistSelected.add(p.id) : enrollBlacklistSelected.delete(p.id));
+  renderEnrollBlacklist();
+});
+$('#enrollBlacklistBatchUnblock')?.addEventListener('click', async () => {
+  const ids = enrollBlacklistItems.filter(p => enrollBlacklistSelected.has(p.id)).map(p => p.id);
+  if (!ids.length || enrollBlacklistBatchBusy) return;
+  if (!confirm(t('enroll_unblock_batch_confirm', ids.length))) return;
+  enrollBlacklistBatchBusy = true;
+  renderEnrollBlacklist();
+  try {
+    const r = await api('/api/enroll-blacklist/unblock', { method: 'POST', body: JSON.stringify({ ids }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    const failed = Array.isArray(j.failed) ? j.failed.length : 0;
+    setDevMsg(failed ? t('enroll_unblocked_batch_partial', j.unblocked || 0, failed)
+      : t('enroll_unblocked_batch_msg', j.unblocked || ids.length));
+    enrollBlacklistSelected.clear();
+  } catch (err) {
+    setDevMsg(failMsg(t('enroll_unblock_batch'), err));
+  } finally {
+    enrollBlacklistBatchBusy = false;
     loadEnrollPending();
   }
 });

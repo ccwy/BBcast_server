@@ -33,6 +33,9 @@ type Device struct {
 	LastSeen  time.Time `json:"lastSeen"`
 	CreatedAt time.Time `json:"createdAt"`
 	Revoked   bool      `json:"revoked"`
+	// RevokedSource 墓碑来源：enroll_rejected=入网审核拒绝拉黑，
+	// device_deleted=删除已入网设备吊销，空=旧记录来源未知（不推测）。
+	RevokedSource string `json:"revokedSource"`
 	// DiagOff 设备端「诊断日志」入口是否被隐藏（日志本身始终记录并上报），数据库真值。
 	// 客户端首次安装默认隐藏、入网失败时本地显示；连上后每次握手按此值同步。
 	DiagOff bool `json:"diagOff"`
@@ -90,6 +93,12 @@ type Device struct {
 	// 调用方不要手工维护；老库/存量 pending 无时刻时为空，弹窗显示 —。
 	PendingTimes string `json:"pendingTimes"`
 }
+
+// 墓碑来源（黑名单区区分入网拒绝与删除设备）。
+const (
+	RevokedSourceEnrollRejected = "enroll_rejected"
+	RevokedSourceDeviceDeleted  = "device_deleted"
+)
 
 // DefaultCalcPassword 计算器默认密码：字段为空时按此密码。
 const DefaultCalcPassword = "123456789"
