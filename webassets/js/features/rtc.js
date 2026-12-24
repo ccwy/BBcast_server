@@ -132,6 +132,7 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
   let restartInFlight = false;
   let credRefreshTimer = 0;
   let lastFrameId = -1;
+  let lastGapKfAt = 0; // gap 催帧节流约 2 秒，与其它催帧同口径
   let frames = new Map();
   let iceSeen = new Set();
   let lastPathKey = '';
@@ -516,7 +517,10 @@ export function createRtc({ sendSignal, onControl, onVideo, onAudio, onState, on
     const gap = lastFrameId >= 0 && frameId !== lastFrameId + 1;
     lastFrameId = frameId;
     if (gap && !key) {
-      sendControl({ type: 'keyframe' });
+      if (Date.now() - lastGapKfAt >= 2000) {
+        lastGapKfAt = Date.now();
+        sendControl({ type: 'keyframe' });
+      }
       return;
     }
     const data = new Uint8Array(f.parts.reduce((n, p) => n + p.length, 0));

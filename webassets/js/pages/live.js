@@ -1083,34 +1083,55 @@ onWake(() => {
   followSharedAudio();
 });
 
-// 无出帧看门狗：播放中持续无成功出帧（冻结恢复丢帧/解码终态/
-// 死 RTC/设备不出 IDR），自动重建播放会话等效手动刷新但不刷页。
-// 一级（6 秒）：重置解码器+等关键帧+持续催帧；二级（再 6 秒）：
-// 关旧 RTC 全重建通道（WS 策略切 WS）、续租、重置解码器催帧；
-// 之后每 12 秒重复二级，直到出帧。看屏 JPEG 不走解码不触发；
-// 页面隐藏不计时（冻结本身不出帧，回前台 onWake 已恢复）。
+// 无出帧看门狗分层判定：先分清「没收到帧」与「收到帧但没解出」。
+// 静止画面软编不出 IDR 时帧仍在到（delta 被重同步丢弃），此时拆
+// 解码器只会强制等 IDR、再拆 RTC 形成自激重连回路（真机约 17~47
+// 秒一轮，WS 中继同样丢帧证明不在传输）——收帧在增长只催关键帧，
+// 不拆解码器/RTC。只有收帧也停滞（死 RTC/冻结恢复/设备停产）才
+// 一级重置解码器、二级全重建通道。触发时打诊断日志写明原因与
+// 收/出帧计数，定层不靠猜。看屏 JPEG 不走解码不触发；页面隐藏
+// 不计时（冻结本身不出帧，回前台 onWake 已恢复）。
 let noFrameSince = 0, noFrameShown = -1, noFrameStage = 0;
+let noFrameRecv = -1, recvGrowingAt = 0, lastStatsLogAt = 0;
 setInterval(() => {
   if (!state.livePlaying || state.shotMode || document.hidden) { noFrameSince = 0; noFrameStage = 0; return; }
-  if (state.liveShown !== noFrameShown) { noFrameShown = state.liveShown; noFrameSince = Date.now(); noFrameStage = 0; return; }
-  if (!noFrameSince) { noFrameSince = Date.now(); return; }
-  const idle = Date.now() - noFrameSince;
-  if (noFrameStage === 0 && idle >= 6000) {
-    noFrameStage = 1;
+  const now = Date.now();
+  if (state.liveFrames !== noFrameRecv) { noFrameRecv = state.liveFrames; recvGrowingAt = now; }
+  // 计数日志：播放中每 10 秒一行收/出帧，配合设备 produced/sent/IDR 定层
+  if (now - lastStatsLogAt >= 10000) {
+    lastStatsLogAt = now;
+    diagEvent('[画面] 收帧=' + state.liveFrames + ' 出帧=' + state.liveShown + ' 通道=' + (state.transport || '-'));
+  }
+  if (state.liveShown !== noFrameShown) { noFrameShown = state.liveShown; noFrameSince = now; noFrameStage = 0; return; }
+  if (!noFrameSince) { noFrameSince = now; return; }
+  const idle = now - noFrameSince;
+  if (idle < 6000) return;
+  // 近 6 秒仍有帧到达：传输活着，是编码器不出 IDR/参考链断裂，
+  // 只节流催关键帧等设备逼帧，绝不拆解码器/RTC。
+  if (now - recvGrowingAt < 6000) {
+    if (noFrameStage === 0) {
+      noFrameStage = 1;
+      diagEvent('[画面] 收帧增长但无出帧（收=' + state.liveFrames + ' 出=' + state.liveShown + '），只催关键帧不重建');
+    }
+    burstKeyframes(2000);
+    return;
+  }
+  if (noFrameStage < 2) {
+    noFrameStage = 2;
+    diagEvent('[画面] 收帧停滞且无出帧（收=' + state.liveFrames + ' 出=' + state.liveShown + '），重置解码器催帧');
     recoverAfterWake();
     burstKeyframes(2000);
-  } else if (noFrameStage === 1 && idle >= 12000) {
-    noFrameStage = 2;
-    noFrameSince = Date.now();
+    noFrameSince = now;
+  } else if (idle >= 12000) {
+    noFrameStage = 3;
+    noFrameSince = now;
+    diagEvent('[画面] 收帧停滞持续无出帧，重建传输通道');
     closeRtc();
     recoverAfterWake();
     renewShareLeases();
     if (rtcWanted()) { try { rtc?.start(); } catch (_) {} }
     else switchToWs();
     burstKeyframes(2000);
-  } else if (noFrameStage === 2 && idle >= 12000) {
-    noFrameStage = 1;
-    noFrameSince = Date.now() - 6000;
   }
 }, 1000);
 

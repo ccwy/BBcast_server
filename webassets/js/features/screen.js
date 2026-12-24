@@ -196,37 +196,33 @@ function initDecoder() {
 }
 
 export function requestKeyframe() {
+  // 催帧单-owner 节流：浏览器/服务端/设备三处催帧合并到约 2 秒
+  // 一次，300~500ms 连发只加重软编负担、不加速 IDR。
   const now = performance.now();
-  if (now - lastKFReq < 500) return;
+  if (now - lastKFReq < 2000) return;
   lastKFReq = now;
   ctx.sendRaw('keyframe');
 }
 
-// 重开/切 WS 时立即连发关键帧请求，覆盖 durationMs（默认 2s≈2 个 GOP），
-// 催促设备尽快出 IDR。此后若仍未成功出帧（首个 IDR 被 RTC 路由吞掉、
-// 编码器合并催帧、静止画面不产帧、delta 参考链断裂被丢弃），
-// 降为每秒一次持续催帧直到成功出帧：此前连发结束就停，
-// 无帧时 decodeH264 的 vNeedKey 催帧也无从
+// 重开/切 WS/看门狗催帧：立即请求一次关键帧，此后若仍未成功出帧
+// （首个 IDR 被 RTC 路由吞掉、编码器合并催帧、静止画面不产帧、
+// delta 参考链断裂被丢弃），约 2 秒一次持续催帧直到成功出帧：
+// 此前连发结束就停，无帧时 decodeH264 的 vNeedKey 催帧也无从
 // 触发，页面永久 0fps 卡“连接中（正在请求关键帧）”，只能靠切换
 // 设备画面产帧恢复。最长持续 2 分钟，设备真死时不无限发。
 export function burstKeyframes(durationMs) {
-  stopBurst();
+  if (burstTimer) return; // 已在催帧：看门狗每秒调用不重启连发
   if (!liveDecodeSupported()) return; // 无解码能力/终态不催帧
   const start = Date.now();
-  const end = start + (durationMs || 2000);
   const decodedAtStart = vDecoded; // 以成功出帧为准：delta 到达但被丢弃不算恢复
-  let tick = 0;
-  try { ctx.sendRaw('keyframe'); } catch (_) {}
+  requestKeyframe();
+  // 约 2 秒一次持续催帧直到成功出帧（与 requestKeyframe 节流同口径），
+  // 不再 300ms 连发；最长 2 分钟，设备真死时不无限发。
   burstTimer = setInterval(() => {
-    tick++;
     if (!ctx.state.livePlaying || Date.now() - start > 120000) { stopBurst(); return; }
-    if (Date.now() <= end) {
-      try { ctx.sendRaw('keyframe'); } catch (_) {}
-      return;
-    }
     if (vDecoded !== decodedAtStart) { stopBurst(); return; }
-    if (tick % 3 === 0) { try { ctx.sendRaw('keyframe'); } catch (_) {} }
-  }, 300);
+    requestKeyframe();
+  }, 2000);
 }
 
 export function stopBurst() {
@@ -290,8 +286,10 @@ function decodeH264(bytes, key) {
   // 丢 delta 并要关键帧，队列排空后从 IDR 恢复；关键帧到时队列仍
   // 严重积压则 reset+重 configure 清掉过期帧再解这一帧。
   const queued = typeof vdec.decodeQueueSize === 'number' ? vdec.decodeQueueSize : 0;
-  if (!key && queued > 10) { vNeedKey = true; requestKeyframe(); return; }
-  if (key && queued > 30 && vCodec) {
+  // 阈值按约 1 秒帧量放宽（24fps）：催帧/重建爆发时 IDR 大帧集中
+  // 到达，10 帧阈值太紧、频繁进等关键帧又卡在静止编码器不出 IDR。
+  if (!key && queued > 24) { vNeedKey = true; requestKeyframe(); return; }
+  if (key && queued > 60 && vCodec) {
     try { vdec.reset(); vdec.configure({ codec: vCodec, optimizeForLatency: true }); } catch (_) {
       try { vdec.configure({ codec: vCodec }); } catch (_) { vConfigured = false; vCodec = null; lastConfigCodec = null; disposeDecoder(); }
     }

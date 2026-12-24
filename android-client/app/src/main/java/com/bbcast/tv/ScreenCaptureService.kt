@@ -199,8 +199,8 @@ class ScreenCaptureService : Service() {
                 if (lastKeyFrameAtMs >= keyRequestAtMs && keyRequestAtMs != 0L) return@post
                 consecutiveRebuilds++
                 if (consecutiveRebuilds >= 3) {
-                    rebuildBackoffUntilMs = System.currentTimeMillis() + 60_000
-                    Diag.log("[采集] 重建编码器仍无 IDR，退避 60 秒不再重建（画面变化后自动恢复）")
+                    rebuildBackoffUntilMs = System.currentTimeMillis() + 30_000
+                    Diag.log("[采集] 重建编码器仍无 IDR，退避 30 秒不再重建（期间仍周期逼帧，画面变化后自动恢复）")
                 } else {
                     Diag.log("[采集] 逼帧无 IDR，重建编码器并强制重绘")
                 }
@@ -648,8 +648,9 @@ class ScreenCaptureService : Service() {
             // 让编码器输出速率 = 目标帧率，发送端逐帧发送、绝不丢帧 ——
             // H.264 P 帧引用前一帧，发送端丢 P 帧会导致参考帧断裂（花屏/马赛克），只能等 IDR 恢复。
             setInteger(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps)
-            // I 帧间隔 2s：重同步最坏等 2s 恢复；浏览器起播/重连另有主动 keyframe 请求催促立即出 IDR
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            // I 帧间隔：硬件 2s、软件 1s。软编静止画面常忽略催帧/
+            // repeat，缩短 GOP 让重同步最坏等 1s 自行恢复，不全靠逼帧。
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, if (swEncFound) 1 else 2)
             // 重复帧间隔固定 500ms（对齐 DD-Remote）：静止画面仅 2fps 保活重绘、闲置 CPU 近零；
             // 动态画面按内容变化率全速出帧，受上方 KEY_MAX_FPS_TO_ENCODER=目标fps 硬性限流。
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 500_000L)
@@ -747,6 +748,9 @@ class ScreenCaptureService : Service() {
         var wasStreaming = false
         var produced = 0L
         var sent = 0L
+        var idrCount = 0L
+        var lastAutoKeyMs = 0L
+        var lastStatsLogMs = 0L
         var kfBurstUntil = 0L
         var lastKfMs = 0L
         while (!stopped && !drainStop.get()) {
@@ -760,18 +764,32 @@ class ScreenCaptureService : Service() {
                         if (spsPps != null) {
                             try { ScreenStreamer.setConfig(codecStr, Base64.encodeToString(spsPps!!, Base64.NO_WRAP)) } catch (_: Exception) {}
                         }
-                        Diag.log("开始推流：已重发配置 + 连发关键帧请求")
+                        Diag.log("开始推流：已重发配置 + 请求关键帧")
                     }
                 }
-                // 连发关键帧请求（每 ~300ms 一次，直到 burst 结束），促使尽快出 IDR（过密会加重软编负担）
+                // 关键帧请求节流约 2 秒一次（与浏览器/服务端催帧同口径），
+                // 300ms 连发只加重软编负担、不加速 IDR。
                 val nowMs = System.currentTimeMillis()
-                if (nowMs < kfBurstUntil && nowMs - lastKfMs >= 300) {
+                if (nowMs < kfBurstUntil && nowMs - lastKfMs >= 2000) {
                     lastKfMs = nowMs
                     try {
                         val p = android.os.Bundle()
                         p.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
                         enc.setParameters(p)
                     } catch (_: Exception) {}
+                }
+                // 编码器保底 IDR：推流中超过 4 秒无 IDR 主动走催帧升级链
+                // （sync 请求→逼帧重绘→重建），不只等外部催帧；退避期间
+                // onRequestKeyFrame 仍周期逼帧，静止画面不永久卡等关键帧。
+                if (ScreenStreamer.streaming && lastKeyFrameAtMs > 0 &&
+                    nowMs - lastKeyFrameAtMs >= 4000 && nowMs - lastAutoKeyMs >= 2000) {
+                    lastAutoKeyMs = nowMs
+                    onRequestKeyFrame()
+                }
+                // 计数日志：推流中每 10 秒一行 produced/sent/IDR 定层
+                if (ScreenStreamer.streaming && nowMs - lastStatsLogMs >= 10_000) {
+                    lastStatsLogMs = nowMs
+                    Diag.log("[采集] produced=$produced sent=$sent idr=$idrCount")
                 }
                 if (!formatReady) {
                     val idx = enc.dequeueOutputBuffer(bi, 10_000)
@@ -805,9 +823,14 @@ class ScreenCaptureService : Service() {
                         buf.get(bytes)
                         val key = (bi.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                         produced++
+                        if (key) idrCount++
                         lastFrameAtMs = System.currentTimeMillis()
-                        if (key) lastKeyFrameAtMs = lastFrameAtMs
-                        consecutiveRebuilds = 0
+                        if (key) {
+                            lastKeyFrameAtMs = lastFrameAtMs
+                            // 只有真出 IDR 才清重建计数：delta 输出不算恢复，
+                            // 否则忽略催帧的软编永远攒不到退避、反复重建。
+                            consecutiveRebuilds = 0
+                        }
                         if (ScreenStreamer.streaming) {
                             // 编码器输出多少就发多少，绝不在发送端丢帧：
                             // 帧率控制已由 KEY_MAX_FPS_TO_ENCODER + REPEAT_PREVIOUS_FRAME_AFTER 在编码输入端完成，

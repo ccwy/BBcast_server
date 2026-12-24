@@ -325,7 +325,8 @@ class RtcLink(
         private const val TAG = "BBcastRtc"
         private const val MAX_PENDING_ICE = 256
         private const val MAX_CONTROL_BYTES = 512 * 1024
-        const val MAX_BUFFERED_BYTES = 512 * 1024L
+        // 1MB：512KB 在催帧/重建爆发时太易触发丢帧进等关键帧，静止软编又不出 IDR
+        const val MAX_BUFFERED_BYTES = 1024 * 1024L
         const val MAX_AUDIO_BUFFERED_BYTES = 32 * 1024L
     }
 }

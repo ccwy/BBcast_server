@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"sort"
 	"strings"
@@ -30,14 +31,15 @@ var (
 var WSWriteBufferPool = &sync.Pool{}
 
 const (
-	// 每个观察者允许积压的视频帧数（30fps 下约 200ms）。超过即判定“链路跟不上”：
-	// 继续堆积只会把延迟越拖越长，而丢掉其中一帧 delta 又会让后续 delta 全部引用断裂造成整屏花屏。
-	// 因此这里对齐 DD-Remote 的做法：进入重同步，只放行关键帧。
-	maxQueuedVideo = 6
-	// 等关键帧期间服务端周期催设备出 IDR 的间隔。断链 delta 永不
-	// 放行：此前 3 秒安全阀恢复放行，浏览器解码器收到引用断裂的
-	// delta 连错进终态，冻结恢复后卡在丢帧处只能手动刷新。
-	keyframeUrgeInterval = time.Second
+	// 每个观察者允许积压的视频帧数（24fps 下约 1 秒）。6 帧阈值
+	// 太紧：催帧/编码器重建爆发时 IDR 大帧集中到达，约 250ms 抖动
+	// 就进重同步等关键帧，而静止画面软编恰恰不出 IDR。超过才判定
+	// “链路跟不上”进入重同步，只放行关键帧（断链 delta 永不放行，
+	// 放行只会让解码器连错进终态）。
+	maxQueuedVideo = 24
+	// 等关键帧期间服务端周期催设备出 IDR 的间隔：与浏览器催帧同
+	// 口径约 2 秒一次，三处催帧不叠加连发加重软编负担。
+	keyframeUrgeInterval = 2 * time.Second
 	// 最近关键帧缓存供新浏览器立即补发首帧：GOP 最长约 2 秒，5 秒外
 	// 的帧多半已停采/换源，宁可等新 IDR 也不补发过期画面。单帧上限
 	// 与图片帧一致，异常超大关键帧不缓存、仍走请求关键帧路径。
@@ -420,6 +422,7 @@ type Browser struct {
 	queuedVideo    int
 	epoch          uint64
 	resyncPending  atomic.Bool
+	resyncs        int // 进入重同步次数（计数日志定层，vmu 保护）
 
 	closed chan struct{}
 	once   sync.Once
@@ -512,6 +515,8 @@ func (b *Browser) OfferVideo(packet []byte, key bool) VideoOffer {
 		b.awaitingUrgent = false
 	}
 	if !key && b.queuedVideo >= maxQueuedVideo {
+		b.resyncs++
+		log.Printf("[画面] 浏览器队列积压进入重同步 device=%s resyncs=%d queued=%d", b.DeviceID, b.resyncs, b.queuedVideo)
 		b.awaitingKey = true
 		b.awaitingUrgent = true
 		b.awaitingSince = now
@@ -529,6 +534,8 @@ func (b *Browser) OfferVideo(packet []byte, key bool) VideoOffer {
 	case <-b.closed:
 		return VideoDropped
 	default:
+		b.resyncs++
+		log.Printf("[画面] 浏览器队列满进入重同步 device=%s resyncs=%d", b.DeviceID, b.resyncs)
 		b.awaitingKey = true
 		b.awaitingUrgent = true
 		b.awaitingSince = now

@@ -295,6 +295,17 @@ public final class VirtualEngine {
                 display.setSurface(encoder.getInputSurface());
                 encoder.requestSyncFrame();
                 log("virtual display surface rebound");
+            } else if (encoder != null && lastKeyFrameAtMs > 0
+                    && System.currentTimeMillis() - lastKeyFrameAtMs >= 4000
+                    && System.currentTimeMillis() - lastSurfaceRebindAtMs >= 4000) {
+                // 保底 IDR：超过 4 秒无关键帧主动逼帧，不只等外部催帧
+                lastSurfaceRebindAtMs = System.currentTimeMillis();
+                if (encWidth > 4) display.resize(encWidth - 2, encHeight, encDensity);
+                display.setSurface(null);
+                display.setSurface(encoder.getInputSurface());
+                display.resize(encWidth, encHeight, encDensity);
+                encoder.requestSyncFrame();
+                log("no IDR 4s, resize jitter + surface rebound");
             }
         } catch (Throwable t) {
             Log.w(TAG, "virtual display maintain failed", t);
