@@ -126,6 +126,112 @@ class CalcEngineTest {
     }
 
     @Test
+    fun continuousChainExpressionIsComplete() {
+        val records = mutableListOf<CalcRecord>()
+        val e = CalcEngine { records.add(it) }
+        // 1 + 2 + 3 - 4 ÷ 9 + 9：从左到右结算，表达式保留全链路
+        type(e, "1")
+        e.inputOp(CalcEngine.Op.ADD)
+        assertEquals("1 +", e.expression)
+        type(e, "2")
+        assertEquals("1 + 2", e.expression)
+        e.inputOp(CalcEngine.Op.ADD)
+        assertEquals("3", e.display)
+        assertEquals("1 + 2 +", e.expression)
+        type(e, "3")
+        e.inputOp(CalcEngine.Op.SUB)
+        assertEquals("1 + 2 + 3 -", e.expression)
+        type(e, "4")
+        e.inputOp(CalcEngine.Op.DIV)
+        assertEquals("1 + 2 + 3 - 4 ÷", e.expression)
+        type(e, "9")
+        assertEquals("1 + 2 + 3 - 4 ÷ 9", e.expression)
+        e.inputOp(CalcEngine.Op.ADD)
+        assertEquals("1 + 2 + 3 - 4 ÷ 9 +", e.expression)
+        type(e, "9")
+        assertEquals("1 + 2 + 3 - 4 ÷ 9 + 9", e.expression)
+        e.equals()
+        assertEquals("1 + 2 + 3 - 4 ÷ 9 + 9 =", e.expression)
+        assertEquals("9.222222222222", e.display)
+        assertEquals(1, records.size)
+        assertEquals(e.expression, records[0].expression)
+        assertEquals(e.display, records[0].result)
+    }
+
+    @Test
+    fun chainOperatorReplacementAndContinuation() {
+        val e = CalcEngine()
+        type(e, "1")
+        e.inputOp(CalcEngine.Op.ADD)
+        e.inputOp(CalcEngine.Op.SUB) // 未输操作数：只改末尾运算符
+        assertEquals("1 -", e.expression)
+        type(e, "2")
+        e.equals()
+        assertEquals("1 - 2 =", e.expression)
+        assertEquals("-1", e.display)
+        // 等号后按运算符以结果为新链路起点；重复等号续到链路末尾
+        e.inputOp(CalcEngine.Op.ADD)
+        assertEquals("-1 +", e.expression)
+        type(e, "5")
+        e.equals()
+        assertEquals("-1 + 5 =", e.expression)
+        e.equals()
+        assertEquals("-1 + 5 + 5 =", e.expression)
+        assertEquals("9", e.display)
+    }
+
+    @Test
+    fun chainOperandEditsAreReflected() {
+        val e = CalcEngine()
+        type(e, "1")
+        e.inputOp(CalcEngine.Op.ADD)
+        type(e, "23")
+        e.backspace()
+        assertEquals("1 + 2", e.expression)
+        e.inputDot()
+        type(e, "5")
+        assertEquals("1 + 2.5", e.expression)
+        e.negate()
+        assertEquals("1 + -2.5", e.expression)
+        e.percent()
+        assertEquals("1 + -0.025", e.expression)
+        e.equals()
+        assertEquals("1 + -0.025 =", e.expression)
+        assertEquals("0.975", e.display)
+
+        // 运算符后直接正负/百分号：变换的是待算操作数，续算时结算它
+        val e2 = CalcEngine()
+        type(e2, "1")
+        e2.inputOp(CalcEngine.Op.ADD)
+        e2.negate()
+        assertEquals("1 + -1", e2.expression)
+        e2.inputOp(CalcEngine.Op.ADD)
+        assertEquals("0", e2.display)
+        assertEquals("1 + -1 +", e2.expression)
+    }
+
+    @Test
+    fun chainDivideByZeroKeepsFullExpression() {
+        val e = CalcEngine()
+        type(e, "1")
+        e.inputOp(CalcEngine.Op.ADD)
+        type(e, "2")
+        e.inputOp(CalcEngine.Op.DIV)
+        type(e, "0")
+        e.equals()
+        assertTrue(e.error)
+        assertEquals("1 + 2 ÷ 0 =", e.expression)
+
+        val e2 = CalcEngine()
+        type(e2, "1")
+        e2.inputOp(CalcEngine.Op.DIV)
+        type(e2, "0")
+        e2.inputOp(CalcEngine.Op.ADD) // 续算结算时除零
+        assertTrue(e2.error)
+        assertEquals("1 ÷ 0", e2.expression)
+    }
+
+    @Test
     fun clearAfterOperatorRestoresPasswordMatch() {
         val e = CalcEngine()
         type(e, "123456")

@@ -12,6 +12,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -48,6 +49,7 @@ class CalculatorActivity : PermHostActivity() {
         prependHistory(record)
     }
     private lateinit var exprView: TextView
+    private lateinit var exprScroll: HorizontalScrollView
     private lateinit var displayView: TextView
     private lateinit var historyBox: LinearLayout
     private var historyEmptyView: TextView? = null
@@ -143,12 +145,22 @@ class CalculatorActivity : PermHostActivity() {
         left.addView(titleRow())
         exprView = TextView(this).apply {
             textSize = 16f
-            gravity = Gravity.END
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
             setTextColor(BbTheme.muted(this@CalculatorActivity))
             setPadding(dp(8), dp(10), dp(8), 0)
             minHeight = dp(30)
+            maxLines = 1
         }
-        left.addView(exprView)
+        // 完整链路单行横向滚动：长链路不增高显示区、不挤键盘，
+        // 默认滚到末尾看最新输入，可向左滑回看全链路。
+        exprScroll = HorizontalScrollView(this).apply {
+            isFillViewport = true
+            isHorizontalScrollBarEnabled = false
+            addView(exprView, android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        left.addView(exprScroll)
         displayView = TextView(this).apply {
             textSize = 44f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -461,7 +473,7 @@ class CalculatorActivity : PermHostActivity() {
     }
 
     private fun historyItemView(record: CalcRecord): LinearLayout {
-        // 日期时间精确到秒、右对齐；算式权重占满单行省略，长算式不挤压日期
+        // 日期时间精确到秒、右对齐；完整链路在剩余宽度内换行显示
         val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
         val item = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -478,7 +490,7 @@ class CalculatorActivity : PermHostActivity() {
                 refresh()
             }
         }
-        // 算式左、日期时间右对齐：长算式单行省略，不挤压日期
+        // 算式左、日期时间右对齐：长链路换行，不挤压日期
         val headRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -486,8 +498,6 @@ class CalculatorActivity : PermHostActivity() {
         headRow.addView(TextView(this).apply {
             text = record.expression
             textSize = 13f
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(BbTheme.muted(this@CalculatorActivity))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         headRow.addView(TextView(this).apply {
@@ -556,6 +566,7 @@ class CalculatorActivity : PermHostActivity() {
 
     private fun refresh() {
         exprView.text = engine.expression
+        exprScroll.post { exprScroll.fullScroll(View.FOCUS_RIGHT) }
         if (engine.error) {
             displayView.text = getString(R.string.calc_error_div_zero)
             displayView.textSize = 28f

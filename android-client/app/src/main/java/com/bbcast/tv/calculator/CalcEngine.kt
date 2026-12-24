@@ -21,6 +21,8 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
     private var accumulator: BigDecimal? = null
     private var pending: Op? = null
     private var entering = true             // 是否正在输入新数字（false=显示的是累加值）
+    private var operandReady = false        // 待算操作数已由正负/百分号确定（未进入数字输入）
+    private var chainPrefix = ""            // 完整连续链路前缀，含末尾待算运算符
     private var justEvaluated = false
     private var lastOp: Op? = null         // 重复按等号时复用
     private var lastOperand: BigDecimal? = null
@@ -43,6 +45,8 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
         if (!entering) {
             entry = d.toString()
             entering = true
+            operandReady = false
+            updateExpression()
             return
         }
         val digits = entry.count { it.isDigit() }
@@ -52,6 +56,7 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
             entry == "-0" -> "-$d"
             else -> entry + d
         }
+        updateExpression()
     }
 
     fun inputDot() {
@@ -60,9 +65,12 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
         if (!entering) {
             entry = "0."
             entering = true
+            operandReady = false
+            updateExpression()
             return
         }
         if (!entry.contains('.')) entry += "."
+        updateExpression()
     }
 
     fun inputOp(op: Op) {
@@ -71,19 +79,31 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
         val value = entryValue()
         val acc = accumulator
         val p = pending
-        if (acc != null && p != null && entering) {
-            // 连续运算：先结算上一笔，再挂新运算符
-            val r = compute(acc, p, value) ?: return
+        if (acc != null && p != null && (entering || operandReady)) {
+            // 连续运算：按从左到右结算上一笔，链路保留全部操作数/运算符
+            val chain = "$chainPrefix ${format(value)}"
+            val r = compute(acc, p, value)
+            if (r == null) {
+                chainPrefix = chain
+                expression = chain
+                return
+            }
             accumulator = r
             entry = format(r)
-        } else if (acc == null || justEvaluated) {
+            chainPrefix = "$chain ${op.symbol}"
+        } else if (acc != null && p != null) {
+            // 未输入新操作数时按运算符 = 只改链路末尾运算符，不结算
+            chainPrefix = chainPrefix.dropLast(1) + op.symbol
+        } else {
+            // 首个运算符、等号后继续、历史回填后继续：以当前值为新链路起点
             accumulator = value
+            chainPrefix = "${format(value)} ${op.symbol}"
         }
-        // 未输入新数字时按运算符 = 改运算符，不结算
         pending = op
         entering = false
+        operandReady = false
         justEvaluated = false
-        expression = "${format(accumulator!!)} ${op.symbol}"
+        expression = chainPrefix
     }
 
     /**
@@ -106,25 +126,40 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
         val p = pending
         if (acc != null && p != null) {
             val operand = entryValue()
-            val r = compute(acc, p, operand) ?: return
-            finish(acc, p, operand, r)
+            val chain = "$chainPrefix ${format(operand)}"
+            val r = compute(acc, p, operand)
+            if (r == null) {
+                chainPrefix = chain
+                expression = "$chain ="
+                return
+            }
+            finish(chain, r)
             lastOp = p
             lastOperand = operand
         } else if (justEvaluated && lastOp != null && lastOperand != null) {
-            // 重复等号：用上次运算符与操作数再算一遍
+            // 重复等号：把复用的运算符/操作数续到完整链路末尾再算
             val base = entryValue()
-            val r = compute(base, lastOp!!, lastOperand!!) ?: return
-            finish(base, lastOp!!, lastOperand!!, r)
+            val chain = expression.removeSuffix(" =") +
+                " ${lastOp!!.symbol} ${format(lastOperand!!)}"
+            val r = compute(base, lastOp!!, lastOperand!!)
+            if (r == null) {
+                chainPrefix = chain
+                expression = "$chain ="
+                return
+            }
+            finish(chain, r)
         }
     }
 
-    private fun finish(left: BigDecimal, op: Op, right: BigDecimal, result: BigDecimal) {
-        val expr = "${format(left)} ${op.symbol} ${format(right)} ="
+    private fun finish(chain: String, result: BigDecimal) {
+        val expr = "$chain ="
         expression = expr
+        chainPrefix = chain
         entry = format(result)
         accumulator = result
         pending = null
         entering = false
+        operandReady = false
         justEvaluated = true
         onRecord(CalcRecord(expr, entry, System.currentTimeMillis()))
     }
@@ -140,6 +175,7 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
         if (!entering || justEvaluated) return
         entry = entry.dropLast(1)
         if (entry.isEmpty() || entry == "-") entry = "0"
+        updateExpression()
     }
 
     fun negate() {
@@ -153,8 +189,13 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
         if (justEvaluated) {
             accumulator = entryValue()
             expression = ""
+            chainPrefix = ""
             justEvaluated = false
             entering = false
+            operandReady = false
+        } else if (pending != null) {
+            if (!entering) operandReady = true
+            updateExpression()
         }
     }
 
@@ -166,8 +207,13 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
         if (justEvaluated) {
             accumulator = r
             expression = ""
+            chainPrefix = ""
             justEvaluated = false
             entering = false
+            operandReady = false
+        } else if (pending != null) {
+            if (!entering) operandReady = true
+            updateExpression()
         }
     }
 
@@ -179,6 +225,9 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
         entry = format(v)
         accumulator = v
         entering = false
+        operandReady = false
+        chainPrefix = ""
+        expression = ""
         justEvaluated = true
     }
 
@@ -187,12 +236,20 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
         accumulator = null
         pending = null
         entering = true
+        operandReady = false
+        chainPrefix = ""
         justEvaluated = false
         lastOp = null
         lastOperand = null
         error = false
         expression = ""
         digitRun = ""
+    }
+
+    /** 输入中的操作数实时续到完整链路末尾；未输入时只显示到待算运算符。 */
+    private fun updateExpression() {
+        if (pending == null || chainPrefix.isEmpty()) return
+        expression = if (entering || operandReady) "$chainPrefix $entry" else chainPrefix
     }
 
     private fun entryValue(): BigDecimal = entry.toBigDecimalOrNull() ?: BigDecimal.ZERO
@@ -206,7 +263,6 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
             Op.DIV -> {
                 if (right.compareTo(BigDecimal.ZERO) == 0) {
                     error = true
-                    expression = "${format(left)} ${op.symbol} ${format(right)} ="
                     return null
                 }
                 left.divide(right, DIV_SCALE, RoundingMode.HALF_UP)
