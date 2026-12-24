@@ -15,8 +15,9 @@ import (
 	"bbcast/server/internal/store"
 )
 
-// 入网审核：开关开新设备不落库进待审，批准后重试入网；拒绝后重试
-// 重新进待审；开关关直接入网。客户端零改动口径：待审 403 触发重试。
+// 入网审核：开关开新设备不落库进待审，批准后重试入网；拒绝写墓碑
+// 永久拉黑、重试不进待审，黑名单解除后重试重新申请；开关关直接入网。
+// 客户端零改动口径：待审/拉黑 403 触发重试。
 func TestEnrollApprovalFlow(t *testing.T) {
 	st, err := store.Load(t.TempDir())
 	if err != nil {
@@ -99,7 +100,8 @@ func TestEnrollApprovalFlow(t *testing.T) {
 		t.Fatal("待审条目缺 id")
 	}
 
-	// member 不可批准；owner 拒绝后重试重新进待审。
+	// member 不可批准；owner 拒绝后写墓碑永久拉黑：待审清空、黑名单
+	// 一条、重试 403 且不重新进待审。
 	if c := decide(member, true, id); c != http.StatusForbidden {
 		t.Fatalf("member 批准应 403，实际 %d", c)
 	}
@@ -109,13 +111,51 @@ func TestEnrollApprovalFlow(t *testing.T) {
 	if _, j := pending(owner); len(j["pending"].([]any)) != 0 {
 		t.Fatal("拒绝后待审应清空")
 	}
+	tomb, ok := st.DeviceByPubKey("tenant-default", pubB64)
+	if !ok || !tomb.Revoked {
+		t.Fatalf("拒绝后应落 revoked 墓碑，实际 ok=%v dev=%+v", ok, tomb)
+	}
+	_, j = pending(owner)
+	blacklist, _ := j["blacklist"].([]any)
+	if len(blacklist) != 1 || blacklist[0].(map[string]any)["id"] != tomb.ID {
+		t.Fatalf("黑名单应含墓碑一条，实际 %v", j["blacklist"])
+	}
 	if code, _ := enroll(); code != http.StatusForbidden {
-		t.Fatalf("拒绝后重试应重新待审 403，实际 %d", code)
+		t.Fatalf("拉黑后重试应 403，实际 %d", code)
+	}
+	if _, j := pending(owner); len(j["pending"].([]any)) != 0 {
+		t.Fatal("拉黑后重试不应重新进待审")
+	}
+
+	// member 不可解除；owner 解除删墓碑后重试重新进待审。
+	unblock := func(sess *auth.Session, devID string) int {
+		w := httptest.NewRecorder()
+		s.handleEnrollBlacklistUnblock(w, httptest.NewRequest(http.MethodPost, "https://example.com/api/enroll-blacklist/unblock",
+			strings.NewReader(`{"id":"`+devID+`"}`)), sess)
+		return w.Code
+	}
+	if c := unblock(member, tomb.ID); c != http.StatusForbidden {
+		t.Fatalf("member 解除黑名单应 403，实际 %d", c)
+	}
+	if c := unblock(owner, tomb.ID); c != http.StatusOK {
+		t.Fatalf("owner 解除黑名单应 200，实际 %d", c)
+	}
+	if _, ok := st.DeviceByPubKey("tenant-default", pubB64); ok {
+		t.Fatal("解除后墓碑行应删除")
+	}
+	if _, j := pending(owner); len(j["blacklist"].([]any)) != 0 {
+		t.Fatal("解除后黑名单应清空")
+	}
+	if c := unblock(owner, tomb.ID); c != http.StatusNotFound {
+		t.Fatalf("重复解除应 404，实际 %d", c)
+	}
+	if code, _ := enroll(); code != http.StatusForbidden {
+		t.Fatalf("解除后重试应重新待审 403，实际 %d", code)
 	}
 	_, j = pending(owner)
 	items, _ = j["pending"].([]any)
 	if len(items) != 1 {
-		t.Fatalf("拒绝后重试应重新进待审，实际 %v", j)
+		t.Fatalf("解除后重试应重新进待审，实际 %v", j)
 	}
 	id, _ = items[0].(map[string]any)["id"].(string)
 

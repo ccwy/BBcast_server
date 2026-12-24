@@ -64,6 +64,9 @@ var ErrDeviceLimit = errors.New("device limit reached")
 // ErrDeviceRevoked 该公钥设备已被吊销，禁止重新入网。
 var ErrDeviceRevoked = errors.New("device revoked")
 
+// ErrDeviceExists 该公钥设备已入网（未吊销），不能再写入黑名单墓碑。
+var ErrDeviceExists = errors.New("device already enrolled")
+
 // ErrPushNotFound 推送记录不存在（已删除/从未创建）：UpdatePush 不再静默成功。
 var ErrPushNotFound = errors.New("push not found")
 
@@ -621,6 +624,100 @@ func (s *Store) EnrollDevice(d Device, maxDevices int) (out Device, created bool
 		return Device{}, false, err
 	}
 	s.cacheDevice(d)
+	return d, true, nil
+}
+
+// BlacklistDevice 入网审核拒绝拉黑：把待审草稿写成 devices 墓碑行
+// （revoked=1），同一把公钥此后入网在 handleEnroll 被永久拒绝，直到
+// 管理员在黑名单区解除（RemoveRevokedDevice 删行）。墓碑只保留身份与
+// 基础资料供黑名单展示，期望值/待下发配置全部清为未设置；不占未吊销
+// 设备上限。同公钥已是墓碑则幂等返回；已入网（未吊销）返回
+// ErrDeviceExists，不把正常设备误拉黑（批准/拒绝并发竞态）。
+func (s *Store) BlacklistDevice(d Device) (out Device, err error) {
+	s.devWriteMu.Lock()
+	defer s.devWriteMu.Unlock()
+	if exist, ok := s.DeviceByPubKey(d.TenantID, d.PubKeyB64); ok {
+		if exist.Revoked {
+			return exist, nil
+		}
+		return exist, ErrDeviceExists
+	}
+	d.Revoked, d.Online = true, false
+	d.NameDesired, d.NamePending = "", false
+	d.DiagOff, d.DiagSet = true, false
+	d.AutoStart, d.AutoStartDesired, d.AutoStartPending = -1, false, false
+	d.ServerAddr = ""
+	d.AddrInputShow, d.AddrInputSet = false, false
+	d.CertPickShow, d.CertPickSet = false, false
+	d.Watchdogs, d.WatchdogsPending = "", false
+	d.DiagPending, d.AddrInputPending, d.CertPickPending, d.ServerAddrPending = false, false, false, false
+	d.PendingTimes = ""
+	d.CalcStart, d.CalcStartDesired, d.CalcStartPending = -1, -1, false
+	d.CalcPassword, d.CalcPasswordDesired, d.CalcPasswordPending = "", "", false
+	_, err = s.db.Exec(
+		`INSERT INTO devices(`+deviceCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.TenantID, d.Name, d.NameDesired, b2i(d.NamePending), d.Brand, d.Model, d.System, d.Arch, d.SDK, d.AppVer, d.PubKeyB64,
+		b2i(d.Online), timeToMs(d.LastSeen), timeToMs(d.CreatedAt), b2i(d.Revoked), b2i(d.DiagOff), b2i(d.DiagSet), d.AutoStart, b2i(d.AutoStartDesired), b2i(d.AutoStartPending), d.ServerAddr, b2i(d.AddrInputShow), b2i(d.AddrInputSet), b2i(d.CertPickShow), b2i(d.CertPickSet), d.Watchdogs, b2i(d.WatchdogsPending), b2i(d.DiagPending), b2i(d.AddrInputPending), b2i(d.CertPickPending), b2i(d.ServerAddrPending), d.PendingTimes, calcTri(d.CalcStart), calcTri(d.CalcStartDesired), b2i(d.CalcStartPending), calcPwd(d.CalcPassword), calcPwd(d.CalcPasswordDesired), b2i(d.CalcPasswordPending))
+	if err != nil {
+		return Device{}, err
+	}
+	s.cacheDevice(d)
+	return d, nil
+}
+
+// RemoveRevokedDevice 解除黑名单：整行删除墓碑（仅限本租户 revoked 行），
+// 同事务清理该设备残留的待发记录，内存缓存同步清。删行后同一把公钥
+// 下一次入网按新设备走（审核开进待审、关直接入网）。未找到/未吊销/
+// 跨租户返回 ok=false，不误删正常设备。
+func (s *Store) RemoveRevokedDevice(tenant, id string) (out Device, ok bool, err error) {
+	s.devWriteMu.Lock()
+	defer s.devWriteMu.Unlock()
+	s.pushWriteMu.Lock()
+	defer s.pushWriteMu.Unlock()
+	d, found := s.DeviceByID(id)
+	if !found || d.TenantID != tenant || !d.Revoked {
+		return Device{}, false, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Device{}, false, err
+	}
+	for _, q := range []string{
+		`DELETE FROM pushes WHERE device_id=?`,
+		`DELETE FROM sent_notifications WHERE device_id=?`,
+		`DELETE FROM server_addr_changes WHERE device_id=?`,
+		`DELETE FROM devices WHERE id=? AND tenant_id=? AND revoked=1`,
+	} {
+		args := []any{id}
+		if strings.Contains(q, "tenant_id") {
+			args = append(args, tenant)
+		}
+		if _, err := tx.Exec(q, args...); err != nil {
+			tx.Rollback()
+			return Device{}, false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Device{}, false, err
+	}
+	s.memMu.Lock()
+	if s.locations != nil {
+		delete(s.locations, id)
+	}
+	if s.locating != nil {
+		delete(s.locating, id)
+	}
+	s.memMu.Unlock()
+	s.devMu.Lock()
+	delete(s.devices, id)
+	s.devMu.Unlock()
+	s.pushMu.Lock()
+	for pid, p := range s.pushes {
+		if p.DeviceID == id {
+			delete(s.pushes, pid)
+		}
+	}
+	s.pushMu.Unlock()
 	return d, true, nil
 }
 

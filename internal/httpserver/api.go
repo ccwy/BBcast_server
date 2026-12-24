@@ -2025,7 +2025,8 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	if exist, ok := s.St.DeviceByPubKey(tenant, req.PubKey); ok {
 		counted = false // 已知公钥：合法重试不占限流名额
-		// 删除设备时会保留吊销墓碑：同一把公钥不能再靠重新入网“复活”。
+		// 删除设备/审核拒绝拉黑都保留吊销墓碑：同一把公钥不能再靠重新
+		// 入网“复活”，须管理员在黑名单区解除删墓碑后才可重新申请。
 		if exist.Revoked {
 			writeErr(w, http.StatusForbidden, "设备已被吊销，请联系管理员")
 			return

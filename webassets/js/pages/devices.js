@@ -1044,10 +1044,11 @@ $('#devGlobalUpgrade').onclick = globalUpgrade;
 $('#devGlobalCalcPassword').onclick = globalCalcPassword;
 $('#devGlobalWatchdogs').onclick = () => openWatchdogDialog(null);
 
-// 入网审核：开关在全局设置卡，待审区有申请时显示；5 秒轮询刷新，
-// 批准后设备下一次入网重试即上线，拒绝后客户端重试可重新申请。
-let enrollPendingItems = [], enrollCanApprove = false, enrollApprovalBusy = false;
-const enrollDecideBusy = new Set();
+// 入网审核：开关在全局设置卡，待审区有申请时显示、黑名单区有拉黑时
+// 显示；5 秒轮询刷新。批准后设备下一次入网重试即上线；拒绝永久拉黑，
+// 黑名单区解除后客户端重试重新申请。
+let enrollPendingItems = [], enrollBlacklistItems = [], enrollCanApprove = false, enrollApprovalBusy = false;
+const enrollDecideBusy = new Set(), enrollUnblockBusy = new Set();
 function renderEnrollPending() {
   const card = $('#enrollPendingCard'), tb = $('#enrollPendingTbody');
   if (!card || !tb) return;
@@ -1072,16 +1073,38 @@ function renderEnrollPending() {
     tb.appendChild(tr);
   });
 }
+function renderEnrollBlacklist() {
+  const card = $('#enrollBlacklistCard'), tb = $('#enrollBlacklistTbody');
+  if (!card || !tb) return;
+  card.classList.toggle('d-none', !enrollBlacklistItems.length);
+  $('#enrollBlacklistCount').textContent = String(enrollBlacklistItems.length);
+  tb.textContent = '';
+  enrollBlacklistItems.forEach(p => {
+    const tr = document.createElement('tr');
+    const bm = [p.brand, p.model].filter(Boolean).join(' ').trim();
+    const sys = p.system || (p.sdk ? 'Android · SDK ' + p.sdk : '-');
+    const busy = enrollUnblockBusy.has(p.id) || !enrollCanApprove;
+    tr.innerHTML =
+      '<td><div>' + esc(p.name || '-') + '</div>' + (bm ? '<div class="small text-secondary">' + esc(bm) + '</div>' : '') + '</td>' +
+      '<td><div>' + esc(sys) + '</div>' + (p.arch ? '<div class="small text-secondary">' + esc(p.arch) + '</div>' : '') + '</td>' +
+      '<td>' + esc(p.appVer || '-') + '</td>' +
+      '<td>' + esc(fmtDateTime(p.createdAt)) + '</td>' +
+      '<td><button class="btn btn-sm btn-outline-success" data-enroll-unblock="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>' + t('enroll_unblock') + '</button></td>';
+    tb.appendChild(tr);
+  });
+}
 async function loadEnrollPending() {
   try {
     const r = await api('/api/enroll-pending');
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) return;
     enrollPendingItems = Array.isArray(j.pending) ? j.pending : [];
+    enrollBlacklistItems = Array.isArray(j.blacklist) ? j.blacklist : [];
     enrollCanApprove = !!j.canApprove;
     const sw = $('#devEnrollApproval');
     if (sw && !enrollApprovalBusy) { sw.checked = !!j.approval; sw.disabled = !enrollCanApprove; }
     renderEnrollPending();
+    renderEnrollBlacklist();
   } catch (_) { /* 查询失败不影响设备表 */ }
 }
 $('#devEnrollApproval')?.addEventListener('change', async e => {
@@ -1107,6 +1130,7 @@ $('#enrollPendingTbody')?.addEventListener('click', async e => {
   if (!btn || btn.disabled) return;
   const id = btn.dataset.id, act = btn.dataset.enrollAct;
   const item = enrollPendingItems.find(p => p.id === id);
+  if (act === 'reject' && !confirm(t('enroll_reject_confirm', item ? (item.name || id) : id))) return;
   enrollDecideBusy.add(id);
   renderEnrollPending();
   try {
@@ -1119,6 +1143,25 @@ $('#enrollPendingTbody')?.addEventListener('click', async e => {
     setDevMsg(failMsg(t(act === 'approve' ? 'enroll_approve' : 'enroll_reject'), err));
   } finally {
     enrollDecideBusy.delete(id);
+    loadEnrollPending();
+  }
+});
+$('#enrollBlacklistTbody')?.addEventListener('click', async e => {
+  const btn = e.target.closest('[data-enroll-unblock]');
+  if (!btn || btn.disabled) return;
+  const id = btn.dataset.enrollUnblock;
+  const item = enrollBlacklistItems.find(p => p.id === id);
+  enrollUnblockBusy.add(id);
+  renderEnrollBlacklist();
+  try {
+    const r = await api('/api/enroll-blacklist/unblock', { method: 'POST', body: JSON.stringify({ id }), headers: { 'Content-Type': 'application/json' } });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    setDevMsg(t('enroll_unblocked_msg', item ? (item.name || id) : id));
+  } catch (err) {
+    setDevMsg(failMsg(t('enroll_unblock'), err));
+  } finally {
+    enrollUnblockBusy.delete(id);
     loadEnrollPending();
   }
 });

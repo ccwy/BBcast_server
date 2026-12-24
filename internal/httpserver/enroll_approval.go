@@ -15,10 +15,13 @@ import (
 
 // 入网审核（独立模块）：开关 enroll.approval 开启时，新公钥入网不落库，
 // 申请只存服务端内存待审表，管理员在设备页批准后才 EnrollDevice 落库；
-// 拒绝只删内存条目，客户端下次重试可重新申请（不落墓碑）。
-// 客户端零改动：待审返回 403，客户端现有入网重试循环会持续重试，
-// 批准后下一次重试命中已入网复用路径拿到 deviceId 正常握手上报。
-// 服务端重启待审丢失，客户端重试自动重建申请。
+// 拒绝则把申请写成 devices.revoked 墓碑永久拉黑（同一把公钥此后入网
+// 一律 403、不再进待审），管理员在设备页黑名单区解除（删墓碑行）后
+// 客户端下一次重试重新申请。删除已入网设备留下的吊销墓碑同列黑名单，
+// 解除后同样可重新申请。
+// 客户端零改动：待审/拉黑都返回 403，客户端现有入网重试循环会持续
+// 重试，批准/解除后下一次重试命中复用或重新申请路径正常握手上报。
+// 服务端重启待审丢失，客户端重试自动重建申请；黑名单落库不丢失。
 
 const (
 	enrollApprovalSettingKey = "enroll.approval"
@@ -79,7 +82,8 @@ func (s *Server) dropEnrollPending(pubKey string) {
 	s.enrollPendingMu.Unlock()
 }
 
-// handleEnrollPendingList 待审列表（登录鉴权）：开关状态 + 待审申请。
+// handleEnrollPendingList 待审列表（登录鉴权）：开关状态 + 待审申请 +
+// 黑名单（本租户 revoked 墓碑：审核拒绝拉黑与删除设备吊销同列）。
 func (s *Server) handleEnrollPendingList(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -99,9 +103,20 @@ func (s *Server) handleEnrollPendingList(w http.ResponseWriter, r *http.Request,
 	}
 	s.enrollPendingMu.Unlock()
 	sort.Slice(items, func(i, j int) bool { return items[i]["firstAt"].(int64) < items[j]["firstAt"].(int64) })
+	blacklist := make([]map[string]any, 0)
+	for _, d := range s.St.DevicesByTenant(sess.TenantID) {
+		if !d.Revoked {
+			continue
+		}
+		blacklist = append(blacklist, map[string]any{
+			"id": d.ID, "name": d.Name, "brand": d.Brand, "model": d.Model,
+			"system": d.System, "arch": d.Arch, "sdk": d.SDK, "appVer": d.AppVer,
+			"createdAt": d.CreatedAt.UnixMilli(),
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "approval": s.enrollApprovalOn(sess.TenantID),
-		"canApprove": sess.Role == "owner", "pending": items,
+		"canApprove": sess.Role == "owner", "pending": items, "blacklist": blacklist,
 	})
 }
 
@@ -137,7 +152,8 @@ func (s *Server) handleEnrollApprovalToggle(w http.ResponseWriter, r *http.Reque
 }
 
 // handleEnrollPendingDecide 批准/拒绝一条待审申请（owner）。
-// 批准才落库；拒绝删内存条目，客户端重试可重新申请。
+// 批准才落库入网；拒绝写 revoked 墓碑永久拉黑，黑名单区解除后
+// 客户端重试才可重新申请。
 func (s *Server) handleEnrollPendingDecide(w http.ResponseWriter, r *http.Request, sess *auth.Session, approve bool) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -169,15 +185,29 @@ func (s *Server) handleEnrollPendingDecide(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusNotFound, "待审申请不存在或已过期")
 		return
 	}
+	dev := found.dev
+	ip := found.ip
+	s.enrollPendingMu.Unlock()
 	if !approve {
-		delete(s.enrollPending, found.dev.PubKeyB64)
-		s.enrollPendingMu.Unlock()
-		s.St.Audit("enroll.reject", map[string]any{"tenantId": sess.TenantID, "name": found.dev.Name, "ip": found.ip})
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		dev.TenantID = sess.TenantID
+		dev.CreatedAt, dev.LastSeen = now, now // 墓碑时刻 = 拉黑时刻，黑名单区展示
+		out, err := s.St.BlacklistDevice(dev)
+		if err != nil {
+			if err == store.ErrDeviceExists {
+				// 并发批准已入网：待审条目已失效，清掉不误拉黑正常设备。
+				s.dropEnrollPending(dev.PubKeyB64)
+				writeErr(w, http.StatusConflict, "设备已入网，不能拉黑")
+				return
+			}
+			log.Printf("[入网审核] 拉黑落库失败: %v", err)
+			writeErr(w, http.StatusInternalServerError, "拉黑失败，待审申请保留可重试")
+			return
+		}
+		s.dropEnrollPending(dev.PubKeyB64)
+		s.St.Audit("enroll.reject", map[string]any{"tenantId": sess.TenantID, "deviceId": out.ID, "name": found.dev.Name, "ip": ip, "blacklisted": true})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deviceId": out.ID})
 		return
 	}
-	dev := found.dev
-	s.enrollPendingMu.Unlock()
 	dev.TenantID = sess.TenantID
 	dev.CreatedAt, dev.LastSeen = now, now
 	out, created, err := s.St.EnrollDevice(dev, maxDevicesPerTenant)
@@ -199,4 +229,36 @@ func (s *Server) handleEnrollPendingDecide(w http.ResponseWriter, r *http.Reques
 		s.St.Audit("device.enroll", map[string]any{"tenantId": sess.TenantID, "deviceId": out.ID, "approved": true})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deviceId": out.ID})
+}
+
+// handleEnrollBlacklistUnblock 解除黑名单（owner）：删除 revoked 墓碑行，
+// 同一把公钥下一次入网重试按新设备重新申请（审核开进待审、关直接入网）。
+func (s *Server) handleEnrollBlacklistUnblock(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if sess.Role != "owner" {
+		writeErr(w, http.StatusForbidden, "owner only")
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.ID == "" {
+		writeErr(w, http.StatusUnprocessableEntity, "bad json")
+		return
+	}
+	out, ok, err := s.St.RemoveRevokedDevice(sess.TenantID, req.ID)
+	if err != nil {
+		log.Printf("[入网审核] 解除黑名单失败: %v", err)
+		writeErr(w, http.StatusInternalServerError, "解除失败")
+		return
+	}
+	if !ok {
+		writeErr(w, http.StatusNotFound, "黑名单条目不存在")
+		return
+	}
+	s.St.Audit("enroll.unblock", map[string]any{"tenantId": sess.TenantID, "deviceId": out.ID, "name": out.Name})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

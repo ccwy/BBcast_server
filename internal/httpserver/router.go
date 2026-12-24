@@ -535,6 +535,8 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleEnrollPendingDecide(w, r, sess, false)
 	case path == "/api/enroll-approval":
 		s.handleEnrollApprovalToggle(w, r, sess)
+	case path == "/api/enroll-blacklist/unblock":
+		s.handleEnrollBlacklistUnblock(w, r, sess)
 	case path == "/api/device/op":
 		s.handleDeviceOp(w, r, sess)
 	case path == "/api/camera/photo":

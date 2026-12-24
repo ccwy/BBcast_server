@@ -148,6 +148,24 @@
         </div>
       </div>
     </div>
+    <div id="enrollBlacklistCard" class="card mt-3 d-none">
+      <div class="card-body">
+        <h6 class="card-title"><span data-i18n="enroll_blacklist_title">入网黑名单</span> <span id="enrollBlacklistCount" class="badge text-bg-danger"></span></h6>
+        <p class="card-text small text-secondary" data-i18n="enroll_blacklist_hint">审核拒绝与删除设备吊销的公钥在此拉黑，无法入网；解除后设备下一次重试重新申请审核。</p>
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0">
+            <thead><tr>
+              <th data-i18n="col_name">名称</th>
+              <th data-i18n="col_system">系统</th>
+              <th data-i18n="col_appver">客户端版本</th>
+              <th data-i18n="enroll_blacklist_time">拉黑时间</th>
+              <th data-i18n="col_actions">操作</th>
+            </tr></thead>
+            <tbody id="enrollBlacklistTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
     <div class="card mt-3">
       <div class="card-body">
         <h6 class="card-title" data-i18n="add_device">添加设备</h6>
