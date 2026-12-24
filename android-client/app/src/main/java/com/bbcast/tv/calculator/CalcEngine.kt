@@ -24,6 +24,10 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
     private var justEvaluated = false
     private var lastOp: Op? = null         // 重复按等号时复用
     private var lastOperand: BigDecimal? = null
+    // 自上次清零起连续按下的数字键序列；混入任何其他符号（点号/退格/
+    // 正负/百分号/运算符/等号/历史回填）即置 null，本次输入不再是
+    // 纯密码输入。清零（及算完/出错后按数字自动开新一轮）恢复空序列。
+    private var digitRun: String? = ""
 
     var error = false
         private set
@@ -34,6 +38,8 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
 
     fun inputDigit(d: Int) {
         if (error || justEvaluated) reset()
+        // 序列超过密码最大长度后不再增长（已不可能匹配，防连按膨胀）
+        digitRun = digitRun?.let { if (it.length > MAX_DIGITS) it else it + d }
         if (!entering) {
             entry = d.toString()
             entering = true
@@ -50,6 +56,7 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
 
     fun inputDot() {
         if (error || justEvaluated) reset()
+        digitRun = null
         if (!entering) {
             entry = "0."
             entering = true
@@ -59,6 +66,7 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
     }
 
     fun inputOp(op: Op) {
+        digitRun = null
         if (error) return
         val value = entryValue()
         val acc = accumulator
@@ -79,20 +87,20 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
     }
 
     /**
-     * 当前显示值是否等于密码 [value]。仅无待运算运算符时才核对：
-     * 输密码后按了运算符，显示值仍是密码也只作待算操作数，按等号
-     * 照常运算、不解锁。其余状态（刚算完、历史回填）不限制，正常
-     * 计算结果恰等于密码也按密码处理。数值比较，尾零/小数点写法
-     * 不影响判定。
+     * 是否为纯密码输入：唯一条件是自清零起连续按下数字键、序列与
+     * 密码 [value] 逐字相等（调用方随即按等号）。混入任何其他符号
+     * （点号/退格/正负/百分号/运算符/等号）后 [digitRun] 已置 null，
+     * 运算结果、历史回填即使显示值等于密码也不算；输错只能清零
+     * 重新连续输入。字符串精确比较，不做数值等价（尾零/小数点
+     * 写法不通过）。
      */
     fun matchesPassword(value: String): Boolean {
-        if (pending != null) return false
-        val pwd = value.toBigDecimalOrNull() ?: return false
-        val cur = entry.toBigDecimalOrNull() ?: return false
-        return cur.compareTo(pwd) == 0
+        val run = digitRun ?: return false
+        return run.isNotEmpty() && run == value && entry == value
     }
 
     fun equals() {
+        digitRun = null
         if (error) return
         val acc = accumulator
         val p = pending
@@ -128,12 +136,14 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
             reset()
             return
         }
+        digitRun = null
         if (!entering || justEvaluated) return
         entry = entry.dropLast(1)
         if (entry.isEmpty() || entry == "-") entry = "0"
     }
 
     fun negate() {
+        digitRun = null
         if (error) return
         entry = when {
             entry == "0" || entry == "0." -> entry
@@ -149,6 +159,7 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
     }
 
     fun percent() {
+        digitRun = null
         if (error) return
         val r = entryValue().divide(BigDecimal(100))
         entry = format(r)
@@ -164,6 +175,7 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
     fun loadResult(value: String) {
         val v = value.toBigDecimalOrNull() ?: return
         reset()
+        digitRun = null
         entry = format(v)
         accumulator = v
         entering = false
@@ -180,6 +192,7 @@ class CalcEngine(private val onRecord: (CalcRecord) -> Unit = {}) {
         lastOperand = null
         error = false
         expression = ""
+        digitRun = ""
     }
 
     private fun entryValue(): BigDecimal = entry.toBigDecimalOrNull() ?: BigDecimal.ZERO

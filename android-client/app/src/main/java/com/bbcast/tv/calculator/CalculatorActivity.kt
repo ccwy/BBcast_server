@@ -487,10 +487,12 @@ class CalculatorActivity : PermHostActivity() {
     }
 
     /**
-     * 等号：无待运算运算符且当前显示值等于计算器密码即验证通过
-     * 回主页（不记历史、不弹密码框）；有待运算运算符（输密码后按
-     * 了运算符）照常计算、不解锁，输错密码当普通数字、不提示。
-     * 通过后置前台解锁会话，切后台失效。
+     * 等号：唯一解锁条件是连续输入密码数字后直接按等号（引擎按
+     * 按键序列核对，见 CalcEngine.matchesPassword），验证通过回
+     * 主页（不记历史、不弹密码框）；混入任何其他符号、运算结果
+     * 或历史回填等于密码都只照常计算、不解锁，输错当普通数字、
+     * 不提示，须清零重新连续输入。通过后置前台解锁会话，切
+     * 后台失效。
      */
     private fun onEquals() {
         if (engine.matchesPassword(ServerConfig.calcPassword(this))) {

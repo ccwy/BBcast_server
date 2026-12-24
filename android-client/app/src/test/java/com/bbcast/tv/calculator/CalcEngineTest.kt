@@ -6,8 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 等号解锁判定：仅无待运算运算符且显示值等于密码才算密码；
- * 输密码后按运算符再按等号只作普通运算，不解锁。
+ * 等号解锁判定：唯一条件是连续输入密码数字后直接按等号；
+ * 混入任何其他符号、运算结果或历史回填等于密码都不算，
+ * 输错须清零重新连续输入。
  */
 class CalcEngineTest {
     private fun type(engine: CalcEngine, digits: String) {
@@ -52,6 +53,76 @@ class CalcEngineTest {
         assertFalse(e.matchesPassword("123456"))
         e.equals()
         assertEquals("123457", e.display)
+    }
+
+    @Test
+    fun resultEqualsPasswordDoesNotMatch() {
+        val e = CalcEngine()
+        type(e, "123455")
+        e.inputOp(CalcEngine.Op.ADD)
+        type(e, "1")
+        e.equals()
+        assertEquals("123456", e.display)
+        assertFalse(e.matchesPassword("123456"))
+        // 算完后连续输入密码数字是新一轮纯输入，恢复匹配
+        type(e, "123456")
+        assertTrue(e.matchesPassword("123456"))
+    }
+
+    @Test
+    fun historyLoadResultEqualsPasswordDoesNotMatch() {
+        val e = CalcEngine()
+        e.loadResult("123456")
+        assertEquals("123456", e.display)
+        assertFalse(e.matchesPassword("123456"))
+    }
+
+    @Test
+    fun otherSymbolsBreakPasswordMatch() {
+        // 点号：数值相等也不算
+        CalcEngine().apply {
+            type(this, "123456")
+            inputDot()
+            type(this, "0")
+            assertEquals("123456.0", display)
+            assertFalse(matchesPassword("123456"))
+        }
+        // 退格修正到密码不算，须清零重输
+        CalcEngine().apply {
+            type(this, "1234567")
+            backspace()
+            assertEquals("123456", display)
+            assertFalse(matchesPassword("123456"))
+        }
+        // 正负号按两次回到密码不算
+        CalcEngine().apply {
+            type(this, "123456")
+            negate()
+            negate()
+            assertEquals("123456", display)
+            assertFalse(matchesPassword("123456"))
+        }
+        // 百分号算到密码不算
+        CalcEngine().apply {
+            type(this, "12345600")
+            percent()
+            assertEquals("123456", display)
+            assertFalse(matchesPassword("123456"))
+        }
+        // 前导零后输密码：序列不是密码本身
+        CalcEngine().apply {
+            type(this, "0123456")
+            assertEquals("123456", display)
+            assertFalse(matchesPassword("123456"))
+        }
+        // 中途按过等号再补齐数字不算
+        CalcEngine().apply {
+            type(this, "12345")
+            equals()
+            type(this, "6")
+            assertEquals("123456", display)
+            assertFalse(matchesPassword("123456"))
+        }
     }
 
     @Test
