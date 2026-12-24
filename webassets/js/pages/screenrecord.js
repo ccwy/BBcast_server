@@ -1,6 +1,7 @@
 // 录屏页：服务端录制（实时帧上报服务端内存缓冲，停止后服务端封装）/
 // 客户端录制（进行中只在设备本地，停止后上传）。成品都落服务端媒体库
-// screen-recordings 目录持久化，下方相册式网格预览播放/下载/删除。
+// screen-recordings 目录持久化；截屏按钮（同实时画面页）落 screenshots
+// 目录。录屏与截屏同在下方相册式网格预览播放/下载/删除。
 // 进行中状态以服务端内存为准，多浏览器共享、任一端可停（最新指令为准）。
 import { $, fmtTime, fmtSize, fmtSpeed, fmtDuration, modalHead, createSpeedTracker } from '../core/dom.js';
 import { streamDownload, downloadProgressText } from '../core/download.js';
@@ -45,6 +46,7 @@ const streamTracker = createSpeedTracker();
 let streamKey = '';
 let items = [];
 let busy = false;         // 本页启停请求在途
+let shotBusy = false;     // 截屏请求在途，防重复点击连截
 let lastResultSeq = 0;
 let query = '';
 const selected = new Set();
@@ -63,7 +65,7 @@ function renderSummary() {
 
 function renderButtons() {
   const online = deviceOnline();
-  const srv = $('#scrServer'), cli = $('#scrClient'), set = $('#scrSettings');
+  const srv = $('#scrServer'), cli = $('#scrClient'), set = $('#scrSettings'), shot = $('#scrShotCapture');
   const status = $('#scrStatus');
   if (srv) {
     srv.textContent = active && active.mode === 'server' ? t('scr_server_stop') : t('scr_server');
@@ -78,6 +80,10 @@ function renderButtons() {
     cli.classList.toggle('btn-outline-success', !(active && active.mode === 'client'));
   }
   if (set) set.disabled = busy || !!active;
+  // 截屏：无障碍/ADB/已授权投影任一可用直接截，皆无由客户端触发
+  // 屏幕共享授权后截帧（同实时画面页口径），不按权限隐藏；离线/无设备
+  // 禁用，原因走状态栏提示。录制中不禁用，通道冲突由设备明确报错。
+  if (shot) shot.disabled = shotBusy || !online;
   if (status) {
     if (active) {
       const sec = Math.max(0, (Date.now() - (active.startedAt || Date.now())) / 1000);
@@ -172,7 +178,8 @@ function tile(it, idx) {
     img.alt = it.name || '';
     const badge = document.createElement('span');
     badge.className = 'badge text-bg-dark cam-badge';
-    badge.textContent = 'GIF';
+    // 截屏（jpg/png）与 GIF 录屏同网格：徽标按实际扩展名，不把截屏标成 GIF。
+    badge.textContent = (it.ext || 'gif').toUpperCase();
     box.append(img, badge);
   }
   const time = document.createElement('div');
@@ -205,7 +212,7 @@ function tile(it, idx) {
   box.appendChild(no);
   box.onclick = () => openMedia('/api/media/file/' + encodeURIComponent(it.id),
     isVideo ? 'video' : 'image', it.name, null,
-    () => msg(t('gallery_play_fail', 'H.264')));
+    isVideo ? () => msg(t('gallery_play_fail', 'H.264')) : null);
   col.appendChild(box);
   col._refs = { box, time, dl, del, chk, no, isVideo };
   return col;
@@ -226,7 +233,7 @@ function updateTile(col, it, idx) {
   r.no.textContent = String(idx + 1);
   r.box.onclick = () => openMedia('/api/media/file/' + encodeURIComponent(it.id),
     r.isVideo ? 'video' : 'image', it.name, null,
-    () => msg(t('gallery_play_fail', 'H.264')));
+    r.isVideo ? () => msg(t('gallery_play_fail', 'H.264')) : null);
   return col;
 }
 
@@ -419,9 +426,31 @@ function openSettings() {
   document.body.appendChild(mask);
 }
 
+// 截屏：设备端真截屏（无障碍/ADB/投影），服务端存媒体库 screenshots
+// 文件夹，成功后刷新下方网格直接可见（不再去相机页找）。
+async function captureShot() {
+  if (shotBusy || !deviceOnline()) { renderButtons(); return; }
+  shotBusy = true;
+  msg(t('scr_shot_doing'));
+  renderButtons();
+  try {
+    const r = await api('/api/screenshot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.reason || ('HTTP ' + r.status));
+    msg(t('scr_shot_saved'));
+    await refresh();
+  } catch (e) {
+    msg(t('scr_shot_fail', e && e.message ? e.message : e));
+  } finally {
+    shotBusy = false;
+    renderButtons();
+  }
+}
+
 $('#scrServer').onclick = () => toggle('server');
 $('#scrClient').onclick = () => toggle('client');
 $('#scrSettings').onclick = openSettings;
+$('#scrShotCapture').onclick = captureShot;
 bindEnterSearch($('#scrSearch'), v => { query = v.toLowerCase(); renderMedia(); });
 $('#scrLimit').onchange = renderMedia;
 $('#scrSelectAll').onchange = e => {

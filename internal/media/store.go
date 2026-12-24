@@ -709,15 +709,8 @@ func (s *Store) scanDirect(sub, kind, source string) []Item {
 // List 按创建时间倒序返回媒体列表；相机走文件夹直读，其余走内存缓存。
 func (s *Store) List(source string) []Item {
 	if source == "camera" {
-		// 相机页已保存媒体同时加载截屏文件夹，合并按时间倒序
-		out := append(s.scanDirect("camera", "", "camera"), s.scanDirect("screenshots", "photo", "screenshot")...)
-		sort.Slice(out, func(i, j int) bool {
-			if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
-				return out[i].CreatedAt.After(out[j].CreatedAt)
-			}
-			return out[i].ID < out[j].ID
-		})
-		return out
+		// 相机页只显示相机文件夹；截屏文件夹已改到录屏页显示。
+		return s.scanDirect("camera", "", "camera")
 	}
 	out := make([]Item, 0, 16)
 	for _, it := range s.allItems() {
@@ -725,7 +718,19 @@ func (s *Store) List(source string) []Item {
 			out = append(out, it)
 		}
 	}
-	return s.pruneMissing(out)
+	out = s.pruneMissing(out)
+	if source == "screen-recording" {
+		// 录屏页同时显示截屏文件夹（直读扫目录，同原相机页口径：
+		// 截屏虽有数据库索引，列表 ID 编码相对路径，删除/读取走直存路径）。
+		out = append(out, s.scanDirect("screenshots", "photo", "screenshot")...)
+		sort.Slice(out, func(i, j int) bool {
+			if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+				return out[i].CreatedAt.After(out[j].CreatedAt)
+			}
+			return out[i].ID < out[j].ID
+		})
+	}
+	return out
 }
 
 // pruneMissing 清理文件已被外部删除的记录：列表只返回真实存在的文件，

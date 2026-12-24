@@ -251,16 +251,13 @@ func TestMediaPerDeviceDirs(t *testing.T) {
 	if cam.DeviceID != "dev-a" || shot.DeviceID != "dev-b" {
 		t.Fatalf("cam=%+v shot=%+v", cam, shot)
 	}
+	// 相机列表只含相机文件（dev-a）；截屏（dev-b）归录屏页列表。
 	list := s.List("camera")
-	if len(list) != 2 {
+	if len(list) != 1 || list[0].DeviceID != "dev-a" || list[0].Source != "camera" {
 		t.Fatalf("camera list=%+v", list)
 	}
-	seen := map[string]bool{}
-	for _, it := range list {
-		seen[it.DeviceID] = true
-	}
-	if !seen["dev-a"] || !seen["dev-b"] {
-		t.Fatalf("camera list devices=%+v", list)
+	if got := s.List("screen-recording"); len(got) != 1 || got[0].DeviceID != "dev-b" || got[0].Source != "screenshot" {
+		t.Fatalf("screen-recording list=%+v", got)
 	}
 	if got := s.ListKind("audio"); len(got) != 2 {
 		t.Fatalf("audio list=%+v", got)
@@ -336,8 +333,12 @@ func TestLegacyMixedMediaMigration(t *testing.T) {
 	if got := s.ListKind("audio"); len(got) != 1 || got[0].DeviceID != "unknown" {
 		t.Fatalf("audio list=%+v", got)
 	}
-	if got := s.List("camera"); len(got) != 2 {
+	// 截屏文件夹归录屏页：相机列表只剩相机文件，录屏列表含旧截屏。
+	if got := s.List("camera"); len(got) != 1 || got[0].Name != "old.jpg" {
 		t.Fatalf("camera list=%+v", got)
+	}
+	if got := s.List("screen-recording"); len(got) != 1 || got[0].Source != "screenshot" || got[0].Name != "旧截屏.png" {
+		t.Fatalf("screen-recording list=%+v", got)
 	}
 	// 旧 ID 删除删的是迁移后的文件
 	if !s.Delete(oldID) {
@@ -412,10 +413,21 @@ func TestScreenRecordingStoredInOwnSubdir(t *testing.T) {
 			t.Fatalf("device = %q", it.DeviceID)
 		}
 	}
-	if list := s.List("screen-recording"); len(list) != 2 {
+	// 截屏落 screenshots 目录、归录屏页列表，相机列表不含截屏。
+	shot, err := s.Save("dev-1", "截屏-a.jpg", "photo", "screenshot", "jpg", strings.NewReader("jpgdata"), 1<<20)
+	if err != nil {
+		t.Fatalf("save screenshot: %v", err)
+	}
+	if _, full, ok := s.Get(shot.ID); !ok || !strings.Contains(full, string(filepath.Separator)+"screenshots"+string(filepath.Separator)) {
+		t.Fatalf("screenshot path = %s ok=%v", full, ok)
+	}
+	if list := s.List("screen-recording"); len(list) != 3 {
 		t.Fatalf("list = %+v", list)
 	}
-	if !s.Delete(mp4.ID) || len(s.List("screen-recording")) != 1 {
+	if list := s.List("camera"); len(list) != 0 {
+		t.Fatalf("camera list should exclude screenshot: %+v", list)
+	}
+	if !s.Delete(mp4.ID) || len(s.List("screen-recording")) != 2 {
 		t.Fatal("delete failed")
 	}
 }

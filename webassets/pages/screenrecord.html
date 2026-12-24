@@ -17,15 +17,16 @@
     <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
       <button id="scrServer" disabled class="btn btn-sm btn-outline-primary" data-i18n="scr_server">服务端录制（实时上报服务端保存）</button>
       <button id="scrClient" disabled class="btn btn-sm btn-outline-success" data-i18n="scr_client">客户端录制（停止后上传服务端保存）</button>
+      <button id="scrShotCapture" disabled class="btn btn-sm btn-outline-secondary" title="截屏并保存到媒体库“截屏”文件夹，下方显示" data-i18n-title="scr_screenshot_title" data-i18n="scr_screenshot">截屏</button>
       <button id="scrSettings" class="btn btn-sm btn-outline-secondary" data-i18n="scr_settings">设置</button>
       <span id="scrStatus" class="small text-secondary" data-i18n="scr_idle">空闲</span>
       <span id="scrMsg" class="small text-danger"></span>
     </div>
     <p class="text-secondary small mb-1" id="scrSummary"></p>
-    <p class="text-secondary small mb-3" data-i18n="scr_note">服务端录制进行中实时上报服务端、停止后由服务端封装保存；客户端录制进行中只在设备本地、停止后上传服务端。两种成品都保存在服务端媒体库 screen-recordings 目录，可在下方预览播放、下载、删除。</p>
+    <p class="text-secondary small mb-3" data-i18n="scr_note">服务端录制进行中实时上报服务端、停止后由服务端封装保存；客户端录制进行中只在设备本地、停止后上传服务端。两种成品都保存在服务端媒体库 screen-recordings 目录；截屏保存在 screenshots 目录。录屏与截屏都在下方预览播放、下载、删除。</p>
 
     <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
-      <span class="bb-card-title fw-semibold" data-i18n="scr_media">已保存的录屏</span>
+      <span class="bb-card-title fw-semibold" data-i18n="scr_media">已保存的录屏与截屏</span>
       <span id="scrCount" class="small text-secondary"></span>
       <input id="scrSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
       <label class="small text-secondary" data-i18n="limit_label">数量</label><select id="scrLimit" class="form-select form-select-sm w-auto"><option value="20">20</option><option value="50" selected>50</option><option value="100">100</option><option value="200">200</option></select>
@@ -33,7 +34,7 @@
       <button id="scrBatchDel" class="btn btn-sm btn-outline-danger" disabled data-i18n="batch_delete">批量删除</button>
     </div>
     <div id="scrMediaGrid" class="row g-2"></div>
-    <div id="scrMediaEmpty" class="alert alert-secondary d-none" data-i18n="scr_media_empty">暂无已保存的录屏（服务端/客户端录制停止后显示在这里）</div>
+    <div id="scrMediaEmpty" class="alert alert-secondary d-none" data-i18n="scr_media_empty">暂无已保存的录屏或截屏（录制停止或截屏后显示在这里）</div>
   </section>
 </div>
 
