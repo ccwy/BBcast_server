@@ -343,10 +343,8 @@ var coordinateNameRe = regexp.MustCompile(`^-?\d+\.\d{4}, -?\d+\.\d{4}$`)
 // isCoordinateName 报告轨迹名是否为逆地理失败时回退的坐标串。
 func isCoordinateName(s string) bool { return coordinateNameRe.MatchString(strings.TrimSpace(s)) }
 
-// mapReverseConfig 返回逆地理用的地图源与 Web 服务 Key。
-// 地图显示用 Web端(JS API) Key、服务端逆地理用 Web 服务 Key，两者不通用：
-// 此前共用一把 Key，用户按引导换成 JS API Key 后逆地理必然失败、轨迹名变坐标。
-// Web 服务 Key 未填时回退旧 Key，兼容此前一直填 Web 服务 Key 的存量设置。
+// mapReverseConfig 返回逆地理用的地图源与 Key。单把 Web 服务 Key 兼用：
+// 浏览器加载地图与服务端逆地理共用 map.key.<provider>，不再分两把。
 func (m *TrackManager) mapReverseConfig(tenantID string) (provider, key string) {
 	provider, _ = m.s.St.GetSetting(tenantID, "map.provider")
 	provider = strings.ToLower(strings.TrimSpace(provider))
@@ -355,10 +353,7 @@ func (m *TrackManager) mapReverseConfig(tenantID string) (provider, key string) 
 		provider = "osm"
 	}
 	if provider == "amap" || provider == "baidu" {
-		key, _ = m.s.St.GetSetting(tenantID, "map.key."+provider+".webservice")
-		if strings.TrimSpace(key) == "" {
-			key, _ = m.s.St.GetSetting(tenantID, "map.key."+provider)
-		}
+		key, _ = m.s.St.GetSetting(tenantID, "map.key."+provider)
 	}
 	return provider, strings.TrimSpace(key)
 }
@@ -373,7 +368,7 @@ func (m *TrackManager) reverseName(tenantID string, lat, lng float64) string {
 	switch provider {
 	case "amap":
 		if key == "" {
-			fail = "未填高德 Web 服务 Key"
+			fail = "未填高德 Web服务 Key"
 			break
 		}
 		g := wgs84ToGcj02(lat, lng)
@@ -396,7 +391,7 @@ func (m *TrackManager) reverseName(tenantID string, lat, lng float64) string {
 		}
 	case "baidu":
 		if key == "" {
-			fail = "未填百度 Web 服务 AK"
+			fail = "未填百度服务端 AK"
 			break
 		}
 		u := "https://api.map.baidu.com/reverse_geocoding/v3/?output=json&coordtype=wgs84ll" +
@@ -434,8 +429,8 @@ func (m *TrackManager) reverseName(tenantID string, lat, lng float64) string {
 		if fail == "" {
 			fail = "返回空地址"
 		}
-		// 只记地图源与失败原因，不记 Key；JS API Key 填进 Web 服务栏时
-		// 高德会回 INVALID_USER_KEY 之类 infocode，靠这行定位。
+		// 只记地图源与失败原因，不记 Key；Key 类型填错时高德会回
+		// INVALID_USER_KEY 之类 infocode，靠这行定位。
 		log.Printf("[轨迹] 逆地理失败（%s）：%s，轨迹名回退坐标", provider, fail)
 		name = fmt.Sprintf("%.4f, %.4f", lat, lng)
 	}
@@ -456,8 +451,8 @@ func applyBackfilledNames(t *store.LocationTrack, start, end string) bool {
 	return changed
 }
 
-// backfillCoordinateNames 列表打开时把存量坐标名轨迹重新逆地理（填好
-// Web 服务 Key 后旧轨迹自动变地名）。每轮最多 2 条、失败 10 分钟内不重试；
+// backfillCoordinateNames 列表打开时把存量坐标名轨迹重新逆地理（换回
+// Web服务 Key 后旧轨迹自动变地名）。每轮最多 2 条、失败 10 分钟内不重试；
 // 换 Key 后指纹变化立即重试。记录中的轨迹不回填，结束时 finish 会重试。
 func (m *TrackManager) backfillCoordinateNames(tenantID string, list []store.LocationTrack) []store.LocationTrack {
 	provider, key := m.mapReverseConfig(tenantID)

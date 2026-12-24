@@ -1339,17 +1339,13 @@ func (s *Store) LocationsByTenant(tenantID string) []Location {
 
 // ---------- 控制台配置（settings 表）----------
 
-// settingKeys 允许写入的配置键白名单：定位地图六项 + 入网审核开关。
+// settingKeys 允许写入的配置键白名单：定位地图四项 + 入网审核开关。
 // 无白名单时任意键都能写进 DB+内存缓存且永不清理，只增不减。
 var settingKeys = map[string]bool{
 	"map.provider":      true,
 	"map.key.amap":      true,
 	"map.security.amap": true,
 	"map.key.baidu":     true,
-	// Web 服务 Key 与 Web端(JS API) Key 是两把不同的 Key：前者供服务端
-	// 轨迹逆地理（restapi/reverse_geocoding），后者只供浏览器加载地图。
-	"map.key.amap.webservice":  true,
-	"map.key.baidu.webservice": true,
 	"enroll.approval":   true,
 }
 
