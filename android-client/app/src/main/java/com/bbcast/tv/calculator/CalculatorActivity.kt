@@ -155,6 +155,10 @@ class CalculatorActivity : PermHostActivity() {
             setTextColor(BbTheme.text(this@CalculatorActivity))
             setPadding(dp(8), 0, dp(8), dp(10))
             maxLines = 1
+            // 按 44sp 行高预留最小高度：11/15 位降字号时显示行不缩高，
+            // 下方 weight 键盘不再上移跳动。用 paint 度量跟随系统字体缩放。
+            val fm = paint.fontMetrics
+            minHeight = kotlin.math.ceil(fm.descent - fm.ascent).toInt() + dp(10)
         }
         left.addView(displayView)
         left.addView(keypad(landscape),
