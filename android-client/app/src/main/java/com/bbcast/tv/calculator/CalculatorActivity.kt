@@ -160,7 +160,10 @@ class CalculatorActivity : PermHostActivity() {
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                 android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        left.addView(exprScroll)
+        // 表达式行精确固定高度：竖屏左栏只占 3/5、弹性空白常被压到 0，
+        // 任何一行高度随内容变化都会直接顶动下方键盘，不能只靠 minHeight。
+        left.addView(exprScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, fixedLineHeightPx(exprView, dp(10))))
         displayView = TextView(this).apply {
             textSize = 44f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -168,12 +171,13 @@ class CalculatorActivity : PermHostActivity() {
             setTextColor(BbTheme.text(this@CalculatorActivity))
             setPadding(dp(8), 0, dp(8), dp(10))
             maxLines = 1
-            // 按 44sp 行高预留最小高度：11/15 位降字号时显示行不缩高，
-            // 下方 weight 键盘不再上移跳动。用 paint 度量跟随系统字体缩放。
-            val fm = paint.fontMetrics
-            minHeight = kotlin.math.ceil(fm.descent - fm.ascent).toInt() + dp(10)
         }
-        left.addView(displayView)
+        // 显示行按 44sp 精确固定高度（非 minHeight）：minHeight 用
+        // descent-ascent 小于含 font padding 的实际行高，11/15 位降
+        // 字号时显示行仍真缩高；横屏有弹性空白吸收不跳，竖屏空白为 0
+        // 键盘就上移补位。固定高度后降字号只变字、不变行高。
+        left.addView(displayView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, fixedLineHeightPx(displayView, dp(10))))
         // 键盘高度在建布局时一次定死并锚定左栏底部：显示区字号/高度变化只由
         // 上方弹性空白吸收，键盘高度与位置都不随输入位数变化。
         left.addView(View(this),
@@ -195,6 +199,17 @@ class CalculatorActivity : PermHostActivity() {
         setContentView(root)
         refresh()
         renderHistory()
+    }
+
+    /**
+     * 单行 TextView 在当前字号下的精确固定高度：fontMetricsInt 的
+     * top/bottom 含 font padding，与 TextView 实际行高一致（比
+     * descent-ascent 大），再加上下 padding 总和。调用前须已设
+     * textSize/typeface，度量跟随系统字体缩放。
+     */
+    private fun fixedLineHeightPx(view: TextView, verticalPaddingPx: Int): Int {
+        val fm = view.paint.fontMetricsInt
+        return (fm.bottom - fm.top) + verticalPaddingPx
     }
 
     private fun titleRow(): LinearLayout {
@@ -219,7 +234,9 @@ class CalculatorActivity : PermHostActivity() {
         val cfg = resources.configuration
         val leftHeightDp = if (landscape) cfg.screenHeightDp - 24
             else (cfg.screenHeightDp - 24) * 3 / 5
-        val headerReserveDp = 82 + (62 * cfg.fontScale).toInt()
+        // 竖屏多预留 12dp：显示行改精确固定高度后比原 minHeight 高，
+        // 键盘相应略收，保证左栏不溢出、弹性空白不被压死。
+        val headerReserveDp = 82 + (62 * cfg.fontScale).toInt() + if (landscape) 0 else 12
         return if (landscape) (leftHeightDp - headerReserveDp).coerceIn(180, 340)
             else (leftHeightDp - headerReserveDp).coerceIn(220, 380)
     }
