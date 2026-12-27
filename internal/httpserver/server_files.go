@@ -23,10 +23,14 @@ import (
 // 文件列表/读取/重命名/删除都直接操作该目录，不建数据库索引或缓存。
 const (
 	serverFileWorkers = 2 // 单任务 2 线程分段下载
-	maxServerFileJobs = 3 // 同时最多 3 个下载任务
+	maxServerFileJobs = 3 // 同时最多 3 个下载任务，其余排队等待
 )
 
-var serverFileJobs = &softwareJobStore{jobs: make(map[string]*softwareJob), maxRunning: maxServerFileJobs}
+var serverFileJobs = &softwareJobStore{jobs: make(map[string]*softwareJob), maxRunning: maxServerFileJobs, queue: true}
+
+// serverFileSem 与 maxServerFileJobs 同宽：前 3 个任务立即执行，
+// 第 4 个起在 goroutine 里等名额，任一任务完成/取消后自动开始。
+var serverFileSem = make(chan struct{}, maxServerFileJobs)
 
 func (s *Server) downloadsDir() string {
 	if s.Cfg != nil && s.Cfg.DownloadsDir != "" {
@@ -265,11 +269,20 @@ func (s *Server) handleServerFilesDownloadStart(w http.ResponseWriter, r *http.R
 	}
 	job, ctx, cancel := serverFileJobs.createWithPath(raw, rel)
 	if job == nil {
-		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("同时下载任务过多（上限 %d 个），请等任务完成或取消", maxServerFileJobs))
+		writeErr(w, http.StatusInternalServerError, "创建下载任务失败")
 		return
 	}
 	go func() {
 		defer cancel()
+		select {
+		case serverFileSem <- struct{}{}:
+			defer func() { <-serverFileSem }()
+		case <-ctx.Done():
+			return
+		}
+		if !serverFileJobs.markRunning(job.ID) {
+			return
+		}
 		name, err := s.downloadServerFiles(ctx, job.ID, raw, dir)
 		if err != nil {
 			serverFileJobs.finish(job.ID, "error", name, err)

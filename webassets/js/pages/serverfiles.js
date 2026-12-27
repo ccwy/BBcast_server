@@ -22,7 +22,7 @@ import { onWake } from '../features/ws.js';
   const taskStatus = new Map();
 
   const STAGE_KEY = {
-    resolving: 'upgrade_resolving_hint', downloading: 'upgrade_file_downloading',
+    queued: 'st_queued', resolving: 'upgrade_resolving_hint', downloading: 'upgrade_file_downloading',
     verifying: 'upgrade_file_verifying', done: 'upgrade_file_done',
     error: 'upgrade_file_error', canceled: 'upgrade_download_canceled',
   };
@@ -54,7 +54,7 @@ import { onWake } from '../features/ws.js';
     const dl = $('#serverFilesDownloadBtn');
     if (dl) dl.disabled = submitting || !(url && url.value.trim());
     const cancelAll = $('#serverFilesCancelAllBtn');
-    if (cancelAll) cancelAll.disabled = !tasks.some(x => x.status === 'downloading');
+    if (cancelAll) cancelAll.disabled = !tasks.some(x => x.status === 'downloading' || x.status === 'queued');
     const up = $('#serverFilesUp');
     if (up) up.disabled = !cur;
     syncBatchBtn($('#serverFilesBatchDel'), selected.size);
@@ -94,7 +94,7 @@ import { onWake } from '../features/ws.js';
   function renderTasks() {
     const box = $('#serverFilesTasks');
     if (!box) return;
-    box.innerHTML = tasks.filter(x => x.status === 'downloading').map(x => {
+    box.innerHTML = tasks.filter(x => x.status === 'downloading' || x.status === 'queued').map(x => {
       const pct = x.total > 0 ? Math.min(100, Math.floor((x.read || 0) / x.total * 100)) : 0;
       const label = x.name || x.url || x.id;
       const line = esc(label) + ' · ' + esc(t(STAGE_KEY[x.stage] || 'upgrade_file_downloading')) + ' ' + pct + '%' +
@@ -121,7 +121,7 @@ import { onWake } from '../features/ws.js';
     for (const x of list) {
       const prev = taskStatus.get(x.id);
       taskStatus.set(x.id, x.status);
-      if (!tasksLoaded || x.status === 'downloading' || prev === x.status) continue;
+      if (!tasksLoaded || x.status === 'downloading' || x.status === 'queued' || prev === x.status) continue;
       changed = true;
       const label = x.name || x.url || x.id;
       if (x.status === 'done') msg(t('serverfiles_task_done', label), true);
@@ -234,9 +234,9 @@ import { onWake } from '../features/ws.js';
 
   async function refresh() {
     if (document.hidden) return;
-    const before = tasks.some(x => x.status === 'downloading');
+    const before = tasks.some(x => x.status === 'downloading' || x.status === 'queued');
     await load(cur);
-    if (before && !tasks.some(x => x.status === 'downloading')) await load(cur);
+    if (before && !tasks.some(x => x.status === 'downloading' || x.status === 'queued')) await load(cur);
   }
 
   async function renameItem(it) {

@@ -281,7 +281,7 @@ func TestUploadServerFileToDeviceDispatch(t *testing.T) {
 }
 
 func TestServerFileJobsMaxThreeAndCancelOne(t *testing.T) {
-	store := &softwareJobStore{jobs: make(map[string]*softwareJob), maxRunning: maxServerFileJobs}
+	store := &softwareJobStore{jobs: make(map[string]*softwareJob), maxRunning: maxServerFileJobs, queue: true}
 	var ids []string
 	for i := 0; i < maxServerFileJobs; i++ {
 		job, _, cancel := store.createWithPath("https://example.com/a.bin", "folder")
@@ -291,17 +291,28 @@ func TestServerFileJobsMaxThreeAndCancelOne(t *testing.T) {
 		defer cancel()
 		ids = append(ids, job.ID)
 	}
-	if job, _, _ := store.createWithPath("https://example.com/b.bin", ""); job != nil {
-		t.Fatal("4th simultaneous server file job should be rejected")
+	fourth, _, cancelFourth := store.createWithPath("https://example.com/b.bin", "")
+	if fourth == nil || fourth.Status != "queued" || fourth.Stage != "queued" {
+		t.Fatalf("4th job should queue, got %+v", fourth)
 	}
+	defer cancelFourth()
 	if n := store.cancel(ids[0]); n != 1 {
 		t.Fatalf("cancel one n=%d", n)
 	}
+	if !store.markRunning(fourth.ID) || fourth.Status != "downloading" {
+		t.Fatalf("queued job should start after a slot frees, got %+v", fourth)
+	}
 	job, _, cancel := store.createWithPath("https://example.com/c.bin", "sub")
-	if job == nil {
-		t.Fatal("after cancel one, a new job should be accepted")
+	if job == nil || job.Status != "queued" {
+		t.Fatalf("new job while 3 running should queue, got %+v", job)
 	}
 	defer cancel()
+	if n := store.cancel(job.ID); n != 1 {
+		t.Fatalf("cancel queued n=%d", n)
+	}
+	if store.markRunning(job.ID) {
+		t.Fatal("canceled queued job must not start")
+	}
 	foundPath := false
 	for _, item := range store.list() {
 		if item["id"] == job.ID && item["path"] == "sub" {

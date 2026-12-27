@@ -32,8 +32,8 @@ type softwareJob struct {
 	URL     string
 	Name    string
 	Path    string // 目标相对路径（服务端文件下载用，安装页为空）
-	Status  string // downloading|done|error|canceled
-	Stage   string // resolving|downloading|verifying|done|error|canceled
+	Status  string // queued|downloading|done|error|canceled
+	Stage   string // queued|resolving|downloading|verifying|done|error|canceled
 	Error   string
 	Read    int64
 	Total   int64
@@ -49,7 +49,8 @@ type softwareJob struct {
 type softwareJobStore struct {
 	mu         sync.Mutex
 	jobs       map[string]*softwareJob
-	maxRunning int // 0=默认 maxSoftwareJobs
+	maxRunning int  // 0=默认 maxSoftwareJobs
+	queue      bool // true=超过 maxRunning 的任务排队等待，不拒绝
 }
 
 var softwareJobs = &softwareJobStore{jobs: make(map[string]*softwareJob)}
@@ -63,7 +64,7 @@ func (s *softwareJobStore) createWithPath(url, path string) (*softwareJob, conte
 	defer s.mu.Unlock()
 	running := 0
 	for id, j := range s.jobs {
-		if j.Status != "downloading" && time.Since(j.Updated) > softwareJobKeepDone {
+		if j.Status != "downloading" && j.Status != "queued" && time.Since(j.Updated) > softwareJobKeepDone {
 			delete(s.jobs, id)
 			continue
 		}
@@ -75,12 +76,17 @@ func (s *softwareJobStore) createWithPath(url, path string) (*softwareJob, conte
 	if limit <= 0 {
 		limit = maxSoftwareJobs
 	}
-	if running >= limit {
+	queued := running >= limit
+	if queued && !s.queue {
 		return nil, nil, nil
 	}
 	// ctx 与任务同锁创建：取消不可能落在 create 与 setCancel 之间丢取消
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-	j := &softwareJob{ID: newClientDownloadJobID(), URL: url, Path: path, Status: "downloading", Stage: "resolving", Started: time.Now(), Updated: time.Now(), Cancel: cancel}
+	status, stage := "downloading", "resolving"
+	if queued {
+		status, stage = "queued", "queued"
+	}
+	j := &softwareJob{ID: newClientDownloadJobID(), URL: url, Path: path, Status: status, Stage: stage, Started: time.Now(), Updated: time.Now(), Cancel: cancel}
 	s.jobs[j.ID] = j
 	return j, ctx, cancel
 }
@@ -121,6 +127,20 @@ func (s *softwareJobStore) setName(id, name string) {
 	}
 }
 
+// markRunning 排队任务拿到执行名额后转下载中；已取消返回 false。
+func (s *softwareJobStore) markRunning(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.jobs[id]
+	if j == nil || j.Status == "canceled" {
+		return false
+	}
+	if j.Status == "queued" {
+		j.Status, j.Stage, j.Updated = "downloading", "resolving", time.Now()
+	}
+	return j.Status == "downloading"
+}
+
 func (s *softwareJobStore) finish(id, status, name string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,7 +166,7 @@ func (s *softwareJobStore) cancel(id string) int {
 	defer s.mu.Unlock()
 	n := 0
 	for _, j := range s.jobs {
-		if j.Status != "downloading" || (id != "" && j.ID != id) {
+		if (j.Status != "downloading" && j.Status != "queued") || (id != "" && j.ID != id) {
 			continue
 		}
 		if j.Cancel != nil {
