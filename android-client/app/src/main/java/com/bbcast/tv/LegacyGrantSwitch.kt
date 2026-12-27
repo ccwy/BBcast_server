@@ -18,10 +18,16 @@ package com.bbcast.tv
  *   使用权」开关行；通用导航文案含页标题「通知使用权」且排在
  *   应用名前，先点中标题挡住本应用行，永远进不到确认弹窗。
  *
- * 修法只在 SDK 26–27 生效：按开关行/应用行文案几何点击整行
- * （Preference 行点击即切换开关），复核以实际授权状态为准，
- * 防节点点击已切换、文案节点未变化时再补手势把开关点回去。
- * SDK 28+ 已实测的通用路径不改，避免修车机坏其他系统。
+ * 修法只在 SDK 26–27 生效：按开关行/应用行文案定位，复核以
+ * 实际授权状态为准，防节点点击已切换、文案节点未变化时再补
+ * 手势把开关点回去。SDK 28+ 已实测的通用路径不改，避免修
+ * 车机坏其他系统。
+ *
+ * 2026-12-27 车机 v1.2.28 实测补充：安装未知应用页点行文案
+ * 中心仍不切换（该 ROM 整行不可点、只有右侧开关可点），故
+ * 开关类目标先点同行 checkable 开关节点本身；开关节点不在
+ * 无障碍树/不可见时，按行 bounds 右端几何点开关位置（由行
+ * 实际 bounds 推导，不是固定屏幕坐标）。
  */
 object LegacyGrantSwitch {
 
@@ -52,5 +58,27 @@ object LegacyGrantSwitch {
             ).filter { it.isNotEmpty() }
             else -> emptyList()
         }
+    }
+
+    /** 是否开关行目标（点开关本身）；通知使用权是列表/详情行，不在此列。 */
+    fun isSwitchRow(sdkInt: Int, targetId: String): Boolean =
+        applies(sdkInt, targetId) && targetId != "notify_read"
+
+    /** 开关中心是否与行文案同行（中心 Y 落在文案行高内，容半行误差）。 */
+    fun sameRow(labelTop: Int, labelBottom: Int, centerY: Int): Boolean {
+        val h = labelBottom - labelTop
+        if (h <= 0) return false
+        return centerY in (labelTop - h / 2)..(labelBottom + h / 2)
+    }
+
+    /**
+     * 开关节点不可见时行右端开关的几何 X：行右边缘内缩半行高
+     * （开关贴右端、内缩量随行高缩放），夹在 24–96px，避免
+     * 点到行外或太靠里点中文案区。行太窄返回 null 不乱点。
+     */
+    fun switchTapX(rowLeft: Int, rowRight: Int, rowHeight: Int): Int? {
+        if (rowRight - rowLeft < 200 || rowHeight <= 0) return null
+        val inset = (rowHeight / 2).coerceIn(24, 96)
+        return rowRight - inset
     }
 }

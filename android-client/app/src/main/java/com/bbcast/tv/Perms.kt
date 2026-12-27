@@ -159,10 +159,16 @@ object Perms {
         overlayPermanentAttemptAt = now
         try {
             val pkg = ctx.packageName
-            val cmds = listOf(
-                "cmd appops set $pkg SYSTEM_ALERT_WINDOW allow",
-                "cmd appops set --uid $pkg SYSTEM_ALERT_WINDOW allow",
-            )
+            // SDK 26–27 无 cmd appops/--uid，旧式 appops 包级即 uid 模式
+            val legacy = Build.VERSION.SDK_INT in 26..27
+            val cmds = if (legacy) {
+                listOf("appops set $pkg SYSTEM_ALERT_WINDOW allow")
+            } else {
+                listOf(
+                    "cmd appops set $pkg SYSTEM_ALERT_WINDOW allow",
+                    "cmd appops set --uid $pkg SYSTEM_ALERT_WINDOW allow",
+                )
+            }
             var uidOk = false
             var lastErr: String? = null
             cmds.forEachIndexed { index, cmd ->
@@ -173,7 +179,7 @@ object Perms {
                         .onFailure { lastErr = it.message ?: it.javaClass.simpleName }
                         .isSuccess
                 }
-                if (index == 1) uidOk = ok
+                if (index == cmds.lastIndex) uidOk = ok
             }
             val done = uidOk && Settings.canDrawOverlays(ctx)
             if (done) {
@@ -1333,12 +1339,19 @@ object Perms {
         }
         runtime.forEach { cmds += "pm grant --user $userId $pkg $it" }
         cmds += "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS"
-        if (Build.VERSION.SDK_INT >= 26) cmds += "cmd appops set $pkg REQUEST_INSTALL_PACKAGES allow"
+        // Android 8（SDK 26–27）没有 cmd appops 子命令，只有旧式
+        // appops 二进制；用 cmd 形式整条失败，安装未知应用/悬浮窗/
+        // 修改系统设置 ADB 直授全落空。旧式无 --uid 选项，包级
+        // set 即 uid 模式。SDK 28+ 命令不变。
+        val appops = if (Build.VERSION.SDK_INT in 26..27) "appops" else "cmd appops"
+        if (Build.VERSION.SDK_INT >= 26) cmds += "$appops set $pkg REQUEST_INSTALL_PACKAGES allow"
         // 悬浮窗包级+uid 级都落 allow：设置页开关认 uid 模式，
         // 只设包级在部分 ROM 采集关闭后仍失效，不算永久授权
-        cmds += "cmd appops set $pkg SYSTEM_ALERT_WINDOW allow"
-        cmds += "cmd appops set --uid $pkg SYSTEM_ALERT_WINDOW allow"
-        cmds += "cmd appops set $pkg WRITE_SETTINGS allow"
+        cmds += "$appops set $pkg SYSTEM_ALERT_WINDOW allow"
+        if (Build.VERSION.SDK_INT >= 28) {
+            cmds += "cmd appops set --uid $pkg SYSTEM_ALERT_WINDOW allow"
+        }
+        cmds += "$appops set $pkg WRITE_SETTINGS allow"
         if (Build.VERSION.SDK_INT >= 30) cmds += "cmd appops set --uid $pkg MANAGE_EXTERNAL_STORAGE allow"
         if (Build.VERSION.SDK_INT >= 34) cmds += "cmd appops set $pkg USE_FULL_SCREEN_INTENT allow"
         if (Build.VERSION.SDK_INT >= 31) cmds += "cmd appops set $pkg SCHEDULE_EXACT_ALARM allow"
