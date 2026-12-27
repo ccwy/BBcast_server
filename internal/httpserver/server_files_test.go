@@ -279,3 +279,36 @@ func TestUploadServerFileToDeviceDispatch(t *testing.T) {
 		t.Fatal("relay upload progress not registered")
 	}
 }
+
+func TestServerFileJobsMaxThreeAndCancelOne(t *testing.T) {
+	store := &softwareJobStore{jobs: make(map[string]*softwareJob), maxRunning: maxServerFileJobs}
+	var ids []string
+	for i := 0; i < maxServerFileJobs; i++ {
+		job, _, cancel := store.createWithPath("https://example.com/a.bin", "folder")
+		if job == nil {
+			t.Fatalf("job %d should be created", i)
+		}
+		defer cancel()
+		ids = append(ids, job.ID)
+	}
+	if job, _, _ := store.createWithPath("https://example.com/b.bin", ""); job != nil {
+		t.Fatal("4th simultaneous server file job should be rejected")
+	}
+	if n := store.cancel(ids[0]); n != 1 {
+		t.Fatalf("cancel one n=%d", n)
+	}
+	job, _, cancel := store.createWithPath("https://example.com/c.bin", "sub")
+	if job == nil {
+		t.Fatal("after cancel one, a new job should be accepted")
+	}
+	defer cancel()
+	foundPath := false
+	for _, item := range store.list() {
+		if item["id"] == job.ID && item["path"] == "sub" {
+			foundPath = true
+		}
+	}
+	if !foundPath {
+		t.Fatal("job list should carry target path")
+	}
+}

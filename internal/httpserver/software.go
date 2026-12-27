@@ -31,6 +31,7 @@ type softwareJob struct {
 	ID      string
 	URL     string
 	Name    string
+	Path    string // 目标相对路径（服务端文件下载用，安装页为空）
 	Status  string // downloading|done|error|canceled
 	Stage   string // resolving|downloading|verifying|done|error|canceled
 	Error   string
@@ -46,13 +47,18 @@ type softwareJob struct {
 }
 
 type softwareJobStore struct {
-	mu   sync.Mutex
-	jobs map[string]*softwareJob
+	mu         sync.Mutex
+	jobs       map[string]*softwareJob
+	maxRunning int // 0=默认 maxSoftwareJobs
 }
 
 var softwareJobs = &softwareJobStore{jobs: make(map[string]*softwareJob)}
 
 func (s *softwareJobStore) create(url string) (*softwareJob, context.Context, context.CancelFunc) {
+	return s.createWithPath(url, "")
+}
+
+func (s *softwareJobStore) createWithPath(url, path string) (*softwareJob, context.Context, context.CancelFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	running := 0
@@ -65,12 +71,16 @@ func (s *softwareJobStore) create(url string) (*softwareJob, context.Context, co
 			running++
 		}
 	}
-	if running >= maxSoftwareJobs {
+	limit := s.maxRunning
+	if limit <= 0 {
+		limit = maxSoftwareJobs
+	}
+	if running >= limit {
 		return nil, nil, nil
 	}
 	// ctx 与任务同锁创建：取消不可能落在 create 与 setCancel 之间丢取消
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-	j := &softwareJob{ID: newClientDownloadJobID(), URL: url, Status: "downloading", Stage: "resolving", Started: time.Now(), Updated: time.Now(), Cancel: cancel}
+	j := &softwareJob{ID: newClientDownloadJobID(), URL: url, Path: path, Status: "downloading", Stage: "resolving", Started: time.Now(), Updated: time.Now(), Cancel: cancel}
 	s.jobs[j.ID] = j
 	return j, ctx, cancel
 }
@@ -160,7 +170,7 @@ func (s *softwareJobStore) list() []map[string]any {
 			}
 		}
 		out = append(out, map[string]any{
-			"id": j.ID, "url": j.URL, "name": j.Name, "status": j.Status, "stage": j.Stage,
+			"id": j.ID, "url": j.URL, "name": j.Name, "path": j.Path, "status": j.Status, "stage": j.Stage,
 			"error": j.Error, "read": j.Read, "total": j.Total, "speed": speed,
 			"started": j.Started.UnixMilli(),
 		})

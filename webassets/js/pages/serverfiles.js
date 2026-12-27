@@ -100,10 +100,13 @@ import { onWake } from '../features/ws.js';
       const line = esc(label) + ' · ' + esc(t(STAGE_KEY[x.stage] || 'upgrade_file_downloading')) + ' ' + pct + '%' +
         (x.speed > 0 ? ' · ' + fmtSpeed(x.speed) : '') +
         (x.total > 0 ? ' · ' + fmtSize(x.read || 0) + '/' + fmtSize(x.total) : '');
-      return '<div class="d-flex align-items-center gap-2 mt-1">' +
+      const targetPath = '/' + (x.path ? x.path + '/' : '') + (x.name || '');
+      return '<div class="mt-2">' +
+        '<div class="d-flex align-items-center gap-2">' +
         '<div class="progress flex-grow-1" style="height:6px"><div class="progress-bar" style="width:' + pct + '%"></div></div>' +
         '<span class="small text-secondary text-break flex-grow-1" style="min-width:0">' + line + '</span>' +
-        '<button class="btn btn-sm btn-outline-danger flex-shrink-0 text-nowrap" data-cancel="' + esc(x.id) + '">' + t('act_cancel') + '</button></div>';
+        '<button class="btn btn-sm btn-outline-danger flex-shrink-0 text-nowrap" data-cancel="' + esc(x.id) + '">' + t('act_cancel') + '</button></div>' +
+        '<div class="small text-secondary text-end text-break mt-1" title="' + esc(targetPath) + '">' + esc(targetPath) + '</div></div>';
     }).join('');
     box.querySelectorAll('[data-cancel]').forEach(b => {
       b.onclick = async () => {
@@ -176,7 +179,7 @@ import { onWake } from '../features/ws.js';
       modTd.textContent = it.time ? fmtDateTime(it.time) : '-';
 
       const actTd = document.createElement('td');
-      actTd.className = 'text-end text-nowrap';
+      actTd.className = 'text-end';
       const acts = document.createElement('span');
       acts.className = 'act-btns';
       const dl = document.createElement('button');
@@ -201,7 +204,12 @@ import { onWake } from '../features/ws.js';
       del.textContent = t('act_delete');
       del.onclick = () => deleteItems([it]);
       acts.append(dl, rn, del);
-      actTd.appendChild(acts);
+      const pathLine = document.createElement('div');
+      pathLine.className = 'small text-secondary mt-1';
+      pathLine.style.wordBreak = 'break-all';
+      pathLine.textContent = '/' + (it.path || '');
+      pathLine.title = pathLine.textContent;
+      actTd.append(acts, pathLine);
 
       tr.append(chkTd, noTd, nameTd, sizeTd, typeTd, modTd, actTd);
       tb.appendChild(tr);

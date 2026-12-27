@@ -21,9 +21,12 @@ import (
 
 // 服务端文件页：URL 下载在内存合并后落持久化目录 <data>/downloads，
 // 文件列表/读取/重命名/删除都直接操作该目录，不建数据库索引或缓存。
-const serverFileWorkers = 2
+const (
+	serverFileWorkers = 2 // 单任务 2 线程分段下载
+	maxServerFileJobs = 3 // 同时最多 3 个下载任务
+)
 
-var serverFileJobs = &softwareJobStore{jobs: make(map[string]*softwareJob)}
+var serverFileJobs = &softwareJobStore{jobs: make(map[string]*softwareJob), maxRunning: maxServerFileJobs}
 
 func (s *Server) downloadsDir() string {
 	if s.Cfg != nil && s.Cfg.DownloadsDir != "" {
@@ -260,9 +263,9 @@ func (s *Server) handleServerFilesDownloadStart(w http.ResponseWriter, r *http.R
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	job, ctx, cancel := serverFileJobs.create(raw)
+	job, ctx, cancel := serverFileJobs.createWithPath(raw, rel)
 	if job == nil {
-		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("下载任务过多（上限 %d 个），请等任务完成或取消", maxSoftwareJobs))
+		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("同时下载任务过多（上限 %d 个），请等任务完成或取消", maxServerFileJobs))
 		return
 	}
 	go func() {
