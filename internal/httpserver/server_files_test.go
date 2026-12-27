@@ -371,3 +371,36 @@ func TestServerFileDownloadStartQueuesFourth(t *testing.T) {
 	d, q := counts()
 	t.Fatalf("tasks did not finish: downloading=%d queued=%d", d, q)
 }
+
+func TestServerFileJobsSortOrder(t *testing.T) {
+	store := &softwareJobStore{jobs: make(map[string]*softwareJob), maxRunning: maxServerFileJobs, queue: true}
+	mk := func(name string) *softwareJob {
+		job, _, cancel := store.createWithPath("https://example.com/"+name, "")
+		if job == nil {
+			t.Fatal("create " + name)
+		}
+		defer cancel()
+		store.preset(job.ID, name, 0)
+		return job
+	}
+	a := mk("a.bin") // 下载中（最早）
+	b := mk("b.bin") // 解析中
+	c := mk("c.bin") // 下载中（较晚）
+	d := mk("d.bin") // 排队
+	e := mk("e.bin") // 排队（较晚）
+	store.progress(a.ID, 1, 10, "downloading")
+	store.progress(c.ID, 1, 10, "downloading")
+	_ = b
+	want := []string{"c.bin", "a.bin", "b.bin", "e.bin", "d.bin"}
+	list := store.list()
+	if len(list) != len(want) {
+		t.Fatalf("len=%d", len(list))
+	}
+	for i, name := range want {
+		if list[i]["name"] != name {
+			t.Fatalf("order[%d]=%v want %s (full=%v)", i, list[i]["name"], name, list)
+		}
+	}
+	_ = d
+	_ = e
+}

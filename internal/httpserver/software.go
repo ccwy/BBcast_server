@@ -39,6 +39,7 @@ type softwareJob struct {
 	Total   int64
 	Speed   int64
 	Started time.Time
+	Seq     int64 // 添加顺序序号，同毫秒添加也不乱序
 	Updated time.Time
 	Cancel  context.CancelFunc
 
@@ -51,6 +52,7 @@ type softwareJobStore struct {
 	jobs       map[string]*softwareJob
 	maxRunning int  // 0=默认 maxSoftwareJobs
 	queue      bool // true=超过 maxRunning 的任务排队等待，不拒绝
+	seq        int64
 }
 
 var softwareJobs = &softwareJobStore{jobs: make(map[string]*softwareJob)}
@@ -86,7 +88,8 @@ func (s *softwareJobStore) createWithPath(url, path string) (*softwareJob, conte
 	if queued {
 		status, stage = "queued", "queued"
 	}
-	j := &softwareJob{ID: newClientDownloadJobID(), URL: url, Path: path, Status: status, Stage: stage, Started: time.Now(), Updated: time.Now(), Cancel: cancel}
+	s.seq++
+	j := &softwareJob{ID: newClientDownloadJobID(), URL: url, Path: path, Status: status, Stage: stage, Started: time.Now(), Seq: s.seq, Updated: time.Now(), Cancel: cancel}
 	s.jobs[j.ID] = j
 	return j, ctx, cancel
 }
@@ -193,11 +196,37 @@ func (s *softwareJobStore) cancel(id string) int {
 	return n
 }
 
+// jobGroup 排序分组：下载中（含校验）置顶，解析中其次，排队中最后，终态垫底。
+func jobGroup(j *softwareJob) int {
+	switch {
+	case j.Status == "downloading" && j.Stage != "resolving":
+		return 0
+	case j.Status == "downloading": // resolving
+		return 1
+	case j.Status == "queued":
+		return 2
+	default:
+		return 3
+	}
+}
+
 func (s *softwareJobStore) list() []map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]map[string]any, 0, len(s.jobs))
+	jobs := make([]*softwareJob, 0, len(s.jobs))
 	for _, j := range s.jobs {
+		jobs = append(jobs, j)
+	}
+	// 组内按添加时间倒序（Seq 递增即添加顺序），状态变化只换组不乱跳。
+	sort.Slice(jobs, func(i, k int) bool {
+		gi, gk := jobGroup(jobs[i]), jobGroup(jobs[k])
+		if gi != gk {
+			return gi < gk
+		}
+		return jobs[i].Seq > jobs[k].Seq
+	})
+	out := make([]map[string]any, 0, len(jobs))
+	for _, j := range jobs {
 		speed := j.Speed
 		if j.Status == "downloading" && j.Stage == "downloading" && !j.speedAt.IsZero() && j.Read >= j.speedRead {
 			if dt := time.Since(j.speedAt).Seconds(); dt >= 0.2 {
@@ -210,7 +239,6 @@ func (s *softwareJobStore) list() []map[string]any {
 			"started": j.Started.UnixMilli(),
 		})
 	}
-	sort.Slice(out, func(i, k int) bool { return out[i]["started"].(int64) > out[k]["started"].(int64) })
 	return out
 }
 
