@@ -26,15 +26,17 @@
       <div id="serverFilesMsg" class="small text-danger mt-2" aria-live="polite"></div>
     </div></div>
 
-    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
-      <span class="bb-card-title fw-semibold" data-i18n="serverfiles_files_title">文件</span>
-      <button id="serverFilesUp" disabled class="btn btn-sm btn-outline-secondary" data-i18n="files_up">上一级</button>
-      <nav id="serverFilesCrumb" class="files-crumb small" aria-label="path" data-i18n-aria="aria_path"></nav>
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
       <input id="serverFilesSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
       <button id="serverFilesUploadBtn" class="btn btn-sm btn-outline-primary" data-i18n="serverfiles_upload">上传文件/文件夹</button>
       <button id="serverFilesNewFolderBtn" class="btn btn-sm btn-outline-secondary" data-i18n="serverfiles_new_folder">新建文件夹</button>
       <button id="serverFilesBatchDel" class="btn btn-sm btn-outline-danger" disabled data-i18n="batch_delete">批量删除</button>
       <button id="serverFilesRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+    </div>
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <span class="bb-card-title fw-semibold" data-i18n="serverfiles_files_title">文件</span>
+      <button id="serverFilesUp" disabled class="btn btn-sm btn-outline-secondary" style="padding:.1rem .45rem;font-size:.75rem;line-height:1.2" data-i18n="files_up">上一级</button>
+      <nav id="serverFilesCrumb" class="files-crumb small" aria-label="path" data-i18n-aria="aria_path"></nav>
     </div>
     <div class="table-responsive">
       <table class="table table-sm table-hover align-middle">
