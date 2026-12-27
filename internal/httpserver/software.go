@@ -91,6 +91,21 @@ func (s *softwareJobStore) createWithPath(url, path string) (*softwareJob, conte
 	return j, ctx, cancel
 }
 
+// preset 预置资产名与声明大小，排队任务也能显示文件名与总大小。
+func (s *softwareJobStore) preset(id, name string, total int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil {
+		if name != "" {
+			j.Name = name
+		}
+		if total > 0 {
+			j.Total = total
+		}
+		j.Updated = time.Now()
+	}
+}
+
 func (s *softwareJobStore) progress(id string, read, total int64, stage string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

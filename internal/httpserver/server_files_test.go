@@ -42,7 +42,7 @@ func TestDownloadServerFileAnyTypeAndList(t *testing.T) {
 		t.Fatal("create job")
 	}
 	defer serverFileJobs.cancel(job.ID)
-	name, err := s.downloadServerFiles(context.Background(), job.ID, srv.URL+"/x.txt", dir)
+	name, err := s.downloadServerAsset(context.Background(), job.ID, clientAssetRef{URL: srv.URL + "/x.txt"}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,4 +322,52 @@ func TestServerFileJobsMaxThreeAndCancelOne(t *testing.T) {
 	if !foundPath {
 		t.Fatal("job list should carry target path")
 	}
+}
+
+func TestServerFileDownloadStartQueuesFourth(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		http.ServeContent(w, r, "a.bin", time.Now(), bytes.NewReader([]byte("data")))
+	}))
+	defer srv.Close()
+	s, _, sess := serverFilesTestServer(t)
+	defer serverFileJobs.cancel("")
+	for i := 0; i < 4; i++ {
+		body := strings.NewReader(`{"url":"` + srv.URL + `/a.bin","path":""}`)
+		rec := httptest.NewRecorder()
+		s.handleServerFilesDownloadStart(rec, httptest.NewRequest(http.MethodPost, "/api/server-files/download", body), sess)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("start %d code=%d body=%s", i, rec.Code, rec.Body.String())
+		}
+	}
+	counts := func() (int, int) {
+		downloading, queued := 0, 0
+		for _, task := range serverFileJobs.list() {
+			switch task["status"] {
+			case "downloading":
+				downloading++
+			case "queued":
+				queued++
+			}
+		}
+		return downloading, queued
+	}
+	if d, q := counts(); d != 3 || q != 1 {
+		t.Fatalf("downloading=%d queued=%d, want 3/1", d, q)
+	}
+	close(release)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if d, q := counts(); d == 0 && q == 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	d, q := counts()
+	t.Fatalf("tasks did not finish: downloading=%d queued=%d", d, q)
 }

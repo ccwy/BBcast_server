@@ -267,78 +267,62 @@ func (s *Server) handleServerFilesDownloadStart(w http.ResponseWriter, r *http.R
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	job, ctx, cancel := serverFileJobs.createWithPath(raw, rel)
-	if job == nil {
-		writeErr(w, http.StatusInternalServerError, "创建下载任务失败")
+	// 先解析资产再建任务：GitHub Release 的每个资产是独立任务，
+	// 前 3 个同时下载（单任务 2 线程），其余排队，任一完成/取消自动继续。
+	resolveCtx, resolveCancel := context.WithTimeout(r.Context(), 90*time.Second)
+	assets, err := resolveServerFileAssets(resolveCtx, raw, s.downloadAllowPrivate)
+	resolveCancel()
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	go func() {
-		defer cancel()
-		select {
-		case serverFileSem <- struct{}{}:
-			defer func() { <-serverFileSem }()
-		case <-ctx.Done():
-			return
-		}
-		if !serverFileJobs.markRunning(job.ID) {
-			return
-		}
-		name, err := s.downloadServerFiles(ctx, job.ID, raw, dir)
-		if err != nil {
-			serverFileJobs.finish(job.ID, "error", name, err)
-			return
-		}
-		serverFileJobs.finish(job.ID, "done", name, nil)
-		if s.St != nil {
-			s.St.Audit("server_files.download", map[string]any{"url": raw, "path": rel, "name": name})
-		}
-	}()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": job.ID})
-}
-
-func (s *Server) downloadServerFiles(ctx context.Context, jobID, raw, dir string) (string, error) {
-	assets, err := resolveServerFileAssets(ctx, raw, s.downloadAllowPrivate)
-	if err != nil {
-		return "", err
-	}
 	if len(assets) == 0 {
-		return "", fmt.Errorf("没有可下载文件")
+		writeErr(w, http.StatusUnprocessableEntity, "没有可下载文件")
+		return
 	}
 	cleanupStaleDownloadTmp(dir)
-	var names []string
-	var baseRead, baseTotal int64
-	for _, a := range assets {
-		baseTotal += a.Size
-	}
-	for _, a := range assets {
-		if err := ctx.Err(); err != nil {
-			return strings.Join(names, ", "), err
+	ids := make([]string, 0, len(assets))
+	for _, asset := range assets {
+		job, ctx, cancel := serverFileJobs.createWithPath(asset.URL, rel)
+		if job == nil {
+			continue
 		}
-		off := baseRead
-		progress := func(read, total int64, stage string) {
-			t := baseTotal
-			if t <= 0 {
-				t = total
+		serverFileJobs.preset(job.ID, asset.Name, asset.Size)
+		ids = append(ids, job.ID)
+		go func(jobID string, asset clientAssetRef) {
+			defer cancel()
+			select {
+			case serverFileSem <- struct{}{}:
+				defer func() { <-serverFileSem }()
+			case <-ctx.Done():
+				return
 			}
-			serverFileJobs.progress(jobID, off+read, t, stage)
-		}
-		name, size, e := s.downloadOneAssetToMemoryAny(ctx, a, dir, serverFileWorkers, progress, func(n string) {
-			serverFileJobs.setName(jobID, n)
-		})
-		if e != nil {
-			if len(names) > 0 {
-				return strings.Join(names, ", "), fmt.Errorf("%w（已保存 %s）", e, strings.Join(names, ", "))
+			if !serverFileJobs.markRunning(jobID) {
+				return
 			}
-			return "", e
-		}
-		names = append(names, name)
-		baseRead += size
-		if baseTotal < baseRead {
-			baseTotal = baseRead
-		}
-		serverFileJobs.progress(jobID, baseRead, baseTotal, "downloading")
+			name, err := s.downloadServerAsset(ctx, jobID, asset, dir)
+			if err != nil {
+				serverFileJobs.finish(jobID, "error", name, err)
+				return
+			}
+			serverFileJobs.finish(jobID, "done", name, nil)
+			if s.St != nil {
+				s.St.Audit("server_files.download", map[string]any{"url": asset.URL, "path": rel, "name": name})
+			}
+		}(job.ID, asset)
 	}
-	return strings.Join(names, ", "), nil
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ids": ids, "count": len(ids)})
+}
+
+// downloadServerAsset 下载单个资产：2 线程分段、内存合并校验后落盘。
+func (s *Server) downloadServerAsset(ctx context.Context, jobID string, asset clientAssetRef, dir string) (string, error) {
+	progress := func(read, total int64, stage string) {
+		serverFileJobs.progress(jobID, read, total, stage)
+	}
+	name, _, err := s.downloadOneAssetToMemoryAny(ctx, asset, dir, serverFileWorkers, progress, func(n string) {
+		serverFileJobs.setName(jobID, n)
+	})
+	return name, err
 }
 
 func (s *Server) handleServerFilesDownloadCancel(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
