@@ -587,7 +587,7 @@ func TestGitHubAPIHeadersDistinct(t *testing.T) {
 		_, _ = w.Write([]byte(`{"assets":[{"name":"BBcast-v1.apk","browser_download_url":"https://example.com/BBcast-v1.apk","size":1}]}`))
 	}))
 	defer srv.Close()
-	assets, err := githubReleaseAssetsFromAPI(context.Background(), srv.URL+"/repos/a/b/releases/latest", true)
+	assets, err := githubReleaseAssetsFromAPI(context.Background(), srv.URL+"/repos/a/b/releases/latest", true, true)
 	if err != nil || len(assets) != 1 {
 		t.Fatalf("assets=%v err=%v", assets, err)
 	}
@@ -620,7 +620,7 @@ func TestGitHubReleaseAssetsFromHTMLExpandedFragment(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	assets, err := githubReleaseAssetsFromHTML(context.Background(), srv.URL+"/o/r/releases/latest", "o", "r", true)
+	assets, err := githubReleaseAssetsFromHTML(context.Background(), srv.URL+"/o/r/releases/latest", "o", "r", true, true)
 	if err != nil || len(assets) != 2 {
 		t.Fatalf("assets=%v err=%v", assets, err)
 	}
@@ -630,7 +630,7 @@ func TestGitHubReleaseAssetsFromHTMLExpandedFragment(t *testing.T) {
 
 	// 镜像形态：page 里嵌 github.com 地址，片段请求应保留镜像前缀路径。
 	assets, err = githubReleaseAssetsFromHTML(context.Background(),
-		srv.URL+"/https://github.com/o/r/releases/latest", "o", "r", true)
+		srv.URL+"/https://github.com/o/r/releases/latest", "o", "r", true, true)
 	if err != nil || len(assets) != 2 {
 		t.Fatalf("mirror assets=%v err=%v", assets, err)
 	}

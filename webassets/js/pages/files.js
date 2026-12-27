@@ -67,6 +67,7 @@ const filesBlocked = () => !deviceOnline() || !permKnown || permDenied;
 function syncPermButtons() {
   const blocked = filesBlocked();
   const up = $('#filesUpload'); if (up) up.disabled = blocked;
+  const upServer = $('#filesUploadServer'); if (upServer) upServer.disabled = blocked;
   const upBtn = $('#filesUp'); if (upBtn) upBtn.disabled = blocked || !cur || cur === '/';
   const selAll = $('#filesSelectAll'); if (selAll) selAll.disabled = blocked;
   syncFilesBatch();
@@ -989,6 +990,251 @@ function showUploadModal() {
   document.body.appendChild(mask);
 }
 
+
+// 上传服务端文件：弹窗浏览 data/downloads，勾选文件/文件夹后逐文件经既有
+// files_write_url 中转上传到当前设备目录，进度/速度读 transfer progress。
+function showServerUploadModal() {
+  if (guardPerm()) return;
+  const mask = document.createElement('div');
+  mask.className = 'bb-modal-mask';
+  const box = document.createElement('div');
+  box.className = 'bb-modal bb-modal-wide';
+  let uploading = false;
+  let cancelRequested = false;
+  let currentUploadId = '';
+  const close = () => { if (mask.parentNode) mask.parentNode.removeChild(mask); };
+  const cancelOrClose = () => {
+    if (uploading) {
+      cancelRequested = true;
+      cancel.disabled = true;
+      if (currentUploadId) cancelRelay('upload', currentUploadId);
+    } else close();
+  };
+  const head = modalHead(t('files_upload_server_title'), cancelOrClose, 'cancel');
+  const body = document.createElement('div');
+  body.className = 'bb-modal-body';
+
+  const dirLabel = document.createElement('div');
+  dirLabel.className = 'small text-secondary';
+  dirLabel.textContent = t('files_upload_to') + ': ' + (cur || '/');
+  const hint = document.createElement('div');
+  hint.className = 'small text-secondary';
+  hint.textContent = t('files_upload_server_hint');
+
+  const tools = document.createElement('div');
+  tools.className = 'd-flex flex-wrap align-items-center gap-2';
+  const upBtn = document.createElement('button');
+  upBtn.type = 'button';
+  upBtn.className = 'btn btn-sm btn-outline-secondary';
+  upBtn.textContent = t('files_up');
+  const crumb = document.createElement('span');
+  crumb.className = 'small text-secondary text-truncate';
+  const selectedLabel = document.createElement('span');
+  selectedLabel.className = 'small text-secondary ms-auto';
+  tools.append(upBtn, crumb, selectedLabel);
+
+  const list = document.createElement('div');
+  list.className = 'bb-device-pick-list border rounded p-1';
+  list.style.maxHeight = '320px';
+
+  const prog = document.createElement('div');
+  prog.hidden = true;
+  const bar = document.createElement('div');
+  bar.className = 'progress';
+  bar.style.height = '8px';
+  const fill = document.createElement('div');
+  fill.className = 'progress-bar';
+  fill.style.width = '0%';
+  bar.appendChild(fill);
+  const detail = document.createElement('div');
+  detail.className = 'small text-secondary mt-1';
+  const current = document.createElement('div');
+  current.className = 'small text-truncate';
+  prog.append(bar, detail, current);
+
+  body.append(dirLabel, hint, tools, list, prog);
+  const foot = document.createElement('div');
+  foot.className = 'bb-modal-foot';
+  const cancel = document.createElement('button');
+  cancel.className = 'btn btn-sm btn-outline-secondary';
+  cancel.textContent = t('cancel');
+  const ok = document.createElement('button');
+  ok.className = 'btn btn-sm btn-outline-primary';
+  ok.textContent = t('files_upload_server');
+  cancel.onclick = cancelOrClose;
+  foot.append(cancel, ok);
+  box.append(head, body, foot);
+  mask.appendChild(box);
+  document.body.appendChild(mask);
+  mask.onclick = e => { if (e.target === mask && !uploading) close(); };
+
+  let serverCur = '';
+  let serverEntries = [];
+  const picked = new Set();
+
+  async function reqJson(url, opts) {
+    const r = await api(url, opts || {});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.reason || ('HTTP ' + r.status));
+    return j;
+  }
+  const postJson = (url, body) => reqJson(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+
+  function renderList() {
+    crumb.textContent = '/' + serverCur;
+    crumb.title = crumb.textContent;
+    upBtn.disabled = uploading || !serverCur;
+    selectedLabel.textContent = t('files_upload_server_selected', picked.size);
+    ok.disabled = uploading || picked.size === 0;
+    list.textContent = '';
+    if (!serverEntries.length) {
+      const empty = document.createElement('div');
+      empty.className = 'small text-secondary p-2';
+      empty.textContent = t('files_upload_server_empty');
+      list.appendChild(empty);
+      return;
+    }
+    for (const it of serverEntries) {
+      const row = document.createElement('div');
+      row.className = 'bb-device-pick-item';
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.className = 'form-check-input';
+      check.checked = picked.has(it.path);
+      check.disabled = uploading;
+      check.onchange = () => {
+        check.checked ? picked.add(it.path) : picked.delete(it.path);
+        renderList();
+      };
+      const name = document.createElement('span');
+      name.className = 'bb-device-pick-name flex-grow-1' + (it.dir ? ' text-primary' : '');
+      name.textContent = it.name + (it.dir ? '/' : '（' + fmtSize(it.size || 0) + '）');
+      name.title = it.path;
+      name.style.cursor = it.dir && !uploading ? 'pointer' : 'default';
+      if (it.dir) name.onclick = () => { if (!uploading) loadServer(it.path); };
+      row.append(check, name);
+      list.appendChild(row);
+    }
+  }
+
+  async function loadServer(path) {
+    try {
+      const d = await reqJson('/api/server-files?path=' + encodeURIComponent(path || ''));
+      serverCur = d.path || '';
+      serverEntries = d.entries || [];
+      renderList();
+    } catch (e) {
+      list.textContent = '';
+      const err = document.createElement('div');
+      err.className = 'small text-danger p-2';
+      err.textContent = friendlyError(e);
+      list.appendChild(err);
+    }
+  }
+  upBtn.onclick = () => {
+    const parent = serverCur.includes('/') ? serverCur.slice(0, serverCur.lastIndexOf('/')) : '';
+    loadServer(parent);
+  };
+
+  ok.onclick = async () => {
+    if (uploading || !picked.size) return;
+    uploading = true;
+    cancelRequested = false;
+    ownTransferBusy++;
+    ok.disabled = true;
+    cancel.disabled = false;
+    prog.hidden = false;
+    renderList();
+    msg(t('files_uploading'));
+    try {
+      await queueTransfer(async () => {
+        const expanded = await postJson('/api/server-files/expand', { paths: [...picked] });
+        const files = expanded.files || [];
+        if (!files.length) throw new Error(t('files_upload_server_no_files'));
+        const total = Number(expanded.total || 0);
+        let doneBytes = 0;
+        let doneFiles = 0;
+        const failures = [];
+        const tracker = createSpeedTracker();
+        const show = loaded => {
+          const speed = tracker.sample(loaded);
+          const pct = total > 0 ? Math.min(100, loaded / total * 100) : 100;
+          fill.style.width = pct.toFixed(1) + '%';
+          detail.textContent = progressText(loaded, total, speed, 'server-device',
+            total > loaded ? total - loaded : 0);
+        };
+        show(0);
+        for (const file of files) {
+          if (cancelRequested) break;
+          current.textContent = file.relative;
+          current.title = file.relative;
+          const uploadId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+          currentUploadId = uploadId;
+          ownTransferKeys.add('upload:' + uploadId);
+          try {
+            await postJson('/api/server-files/upload-to-device', {
+              path: file.path, relative: file.relative, dir: cur || '/', uploadId,
+            });
+            for (;;) {
+              if (cancelRequested) {
+                cancelRelay('upload', uploadId);
+                throw cancelledError();
+              }
+              await sleep(500);
+              let d;
+              try { d = await getData('/api/files/transfer/progress', { kind: 'upload', id: uploadId }); }
+              catch (_) { continue; }
+              if (d.active) show(doneBytes + Math.min(d.served || 0, file.size || 0));
+              if (d.state === 'done') break;
+              if (d.state === 'canceled' || d.state === 'cancelled') throw cancelledError(true);
+              if (d.state === 'error') throw new Error(d.reason || 'device error');
+            }
+            doneBytes += file.size || 0;
+            doneFiles++;
+            show(doneBytes);
+          } catch (e) {
+            if (isCancelled(e) || cancelRequested) throw cancelledError();
+            failures.push(file.relative + ': ' + friendlyError(e));
+            doneBytes += file.size || 0;
+            show(doneBytes);
+          } finally {
+            currentUploadId = '';
+          }
+        }
+        if (cancelRequested) throw cancelledError();
+        let text = failures.length
+          ? t('files_upload_server_partial', doneFiles, failures.length, failures[0])
+          : t('files_upload_server_done', doneFiles);
+        if (expanded.emptyDirs > 0) text += '；' + t('files_upload_server_empty_dirs', expanded.emptyDirs);
+        detail.textContent = text;
+        detail.className = 'small mt-1 ' + (failures.length ? 'text-danger' : 'text-success');
+        msg(text);
+      });
+      uploading = false;
+      ownTransferBusy--;
+      pollShareTransfers();
+      close();
+      await load(cur);
+    } catch (e) {
+      uploading = false;
+      ownTransferBusy--;
+      pollShareTransfers();
+      cancel.disabled = false;
+      const text = isCancelled(e) ? t('files_transfer_cancelled') : friendlyError(e);
+      detail.textContent = text;
+      detail.className = 'small text-danger mt-1';
+      msg(text);
+      renderList();
+      await load(cur);
+    }
+  };
+
+  loadServer('');
+}
+
 $('#filesUp').onclick = () => load(parentOf(cur));
 $('#filesRefresh').onclick = async () => { await refreshPermTip(); load(cur); };
 bindEnterSearch($('#filesSearch'), v => { filesQuery = v.toLowerCase(); render(); });
@@ -1004,6 +1250,7 @@ $('#filesBatchDel').onclick = async () => {
   msg(batchResultText(r));
 };
 $('#filesUpload').onclick = showUploadModal;
+$('#filesUploadServer').onclick = showServerUploadModal;
 $('#filesCopy').onclick = () => startClipboard('copy', items.filter(x => filesSelected.has(x.path)));
 $('#filesMove').onclick = () => startClipboard('move', items.filter(x => filesSelected.has(x.path)));
 $('#filesPaste').onclick = pasteClipboard;

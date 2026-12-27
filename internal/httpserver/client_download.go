@@ -714,16 +714,22 @@ func (s *Server) downloadOneAsset(ctx context.Context, asset clientAssetRef, pro
 
 // downloadOneAssetTo 下载单个资产到指定目录，workers 为 Range 分段线程数。
 func (s *Server) downloadOneAssetTo(ctx context.Context, asset clientAssetRef, dir string, workers int, progress func(read, total int64, stage string), onName func(string)) (string, int64, error) {
-	return s.downloadOneAssetSink(ctx, asset, dir, workers, progress, onName, false)
+	return s.downloadOneAssetSink(ctx, asset, dir, workers, progress, onName, false, false)
 }
 
 // downloadOneAssetToMemory 软件下载：分段下载到内存缓冲，全部完成合并
 // 校验后一次性写 dir 原始文件；取消/失败不落盘。大文件占内存，不设上限。
 func (s *Server) downloadOneAssetToMemory(ctx context.Context, asset clientAssetRef, dir string, workers int, progress func(read, total int64, stage string), onName func(string)) (string, int64, error) {
-	return s.downloadOneAssetSink(ctx, asset, dir, workers, progress, onName, true)
+	return s.downloadOneAssetSink(ctx, asset, dir, workers, progress, onName, true, false)
 }
 
-func (s *Server) downloadOneAssetSink(ctx context.Context, asset clientAssetRef, dir string, workers int, progress func(read, total int64, stage string), onName func(string), memory bool) (string, int64, error) {
+// downloadOneAssetToMemoryAny 服务端文件下载：任意文件类型，内存合并后落盘；
+// 只校验声明大小/摘要与传输完整性，不做 APK/ZIP/最小体积校验。
+func (s *Server) downloadOneAssetToMemoryAny(ctx context.Context, asset clientAssetRef, dir string, workers int, progress func(read, total int64, stage string), onName func(string)) (string, int64, error) {
+	return s.downloadOneAssetSink(ctx, asset, dir, workers, progress, onName, true, true)
+}
+
+func (s *Server) downloadOneAssetSink(ctx context.Context, asset clientAssetRef, dir string, workers int, progress func(read, total int64, stage string), onName func(string), memory, anyFile bool) (string, int64, error) {
 	downloading := func(read, total int64) {
 		if progress != nil {
 			progress(read, total, "downloading")
@@ -779,18 +785,24 @@ func (s *Server) downloadOneAssetSink(ctx context.Context, asset clientAssetRef,
 	}
 	name := suggested
 	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
-		if _, params, e := mime.ParseMediaType(cd); e == nil {
-			if v := strings.TrimSpace(params["filename"]); v != "" {
-				name = v
-			}
+		if v := contentDispositionFilename(cd); v != "" {
+			name = v
 		}
 	}
 	if name == "" {
-		if u, e := url.Parse(target); e == nil {
+		final := target
+		if resp.Request != nil && resp.Request.URL != nil {
+			final = resp.Request.URL.String()
+		}
+		if u, e := url.Parse(final); e == nil {
 			name = filepath.Base(u.Path)
 		}
 	}
-	name = safeAPKName(name)
+	if anyFile {
+		name = safeDownloadName(name)
+	} else {
+		name = safeAPKName(name)
+	}
 	if onName != nil && name != "" {
 		onName(name)
 	}
@@ -876,18 +888,23 @@ func (s *Server) downloadOneAssetSink(ctx context.Context, asset clientAssetRef,
 	if progress != nil {
 		progress(size, total, "verifying")
 	}
-	if size < 1024 {
-		return fail(fmt.Errorf("下载内容过小（%d 字节），不像是 APK", size))
-	}
-	head := make([]byte, 2)
-	if _, err := tmp.ReadAt(head, 0); err != nil || head[0] != 'P' || head[1] != 'K' {
-		return fail(fmt.Errorf("下载内容不是 APK（ZIP）文件"))
+	if !anyFile {
+		if size < 1024 {
+			return fail(fmt.Errorf("下载内容过小（%d 字节），不像是 APK", size))
+		}
+		head := make([]byte, 2)
+		if _, err := tmp.ReadAt(head, 0); err != nil || head[0] != 'P' || head[1] != 'K' {
+			return fail(fmt.Errorf("下载内容不是 APK（ZIP）文件"))
+		}
 	}
 	// 完整性：与 Release 资产声明的大小/摘要核对（有则必查），
 	// 并验证 ZIP 中央目录可读，截断/分段错位写坏的包在这里拦下，
 	// 不把坏包留到推送安装时才暴露。
-	if asset.Size > 0 && size != asset.Size {
+	if (asset.Size > 0 || (anyFile && asset.Size == 0 && asset.Digest != "")) && size != asset.Size {
 		return fail(fmt.Errorf("下载不完整：%d/%d 字节", size, asset.Size))
+	}
+	if total > 0 && size != total {
+		return fail(fmt.Errorf("下载不完整：%d/%d 字节", size, total))
 	}
 	if want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(asset.Digest)), "sha256:"); want != "" {
 		h := sha256.New()
@@ -898,31 +915,58 @@ func (s *Server) downloadOneAssetSink(ctx context.Context, asset clientAssetRef,
 			return fail(fmt.Errorf("校验安装包失败: %w", err))
 		}
 		if got := hex.EncodeToString(h.Sum(nil)); got != want {
-			return fail(fmt.Errorf("安装包校验和不匹配（期望 %s，实际 %s），已丢弃", want, got))
+			return fail(fmt.Errorf("文件校验和不匹配（期望 %s，实际 %s），已丢弃", want, got))
 		}
 	}
-	if _, err := zip.NewReader(tmp, size); err != nil {
-		return fail(fmt.Errorf("下载内容 ZIP 结构损坏（可能下载不完整）: %w", err))
+	if !anyFile {
+		if _, err := zip.NewReader(tmp, size); err != nil {
+			return fail(fmt.Errorf("下载内容 ZIP 结构损坏（可能下载不完整）: %w", err))
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
 	final := filepath.Join(dir, name)
 	if memory {
-		// 内存合并完成、校验通过后一次性落盘原始文件
+		// 内存合并完成、校验通过后一次性落盘原始文件；同目录临时文件
+		// 写完 fsync 再 rename，同名旧文件在新文件完整前不被破坏。
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return "", 0, fmt.Errorf("创建目录失败: %w", err)
 		}
 		mem := tmp.(*memDownloadSink)
 		mem.mu.Lock()
 		data := mem.buf[:size]
-		err := os.WriteFile(final, data, 0o600)
+		f, err := os.CreateTemp(dir, ".download-*")
+		if err == nil {
+			_, err = f.Write(data)
+		}
 		mem.buf = nil // 落盘后立即清理内存缓冲
 		mem.mu.Unlock()
 		go debug.FreeOSMemory()
+		if err == nil {
+			err = f.Chmod(0o600)
+		}
+		if err == nil {
+			err = f.Sync()
+		}
+		if f != nil {
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+		}
 		if err != nil {
-			os.Remove(final)
-			return "", 0, fmt.Errorf("保存安装包失败: %w", err)
+			if f != nil {
+				os.Remove(f.Name())
+			}
+			return "", 0, fmt.Errorf("保存文件失败: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			os.Remove(f.Name())
+			return "", 0, err
+		}
+		if err := os.Rename(f.Name(), final); err != nil {
+			os.Remove(f.Name())
+			return "", 0, fmt.Errorf("保存文件失败: %w", err)
 		}
 		if err := ctx.Err(); err != nil {
 			os.Remove(final)
@@ -1613,6 +1657,15 @@ type clientAssetRef struct {
 // resolveClientDownloadAssets 把 URL 解析成“全部 .apk 资产”：GitHub Release 页面/镜像 → 该 release 里所有 .apk；
 // 普通直链 → 单个资产。用于一次性把 full + wsonly 两个包都下下来。
 func resolveClientDownloadAssets(ctx context.Context, raw string, allowPrivate bool) ([]clientAssetRef, error) {
+	return resolveDownloadAssets(ctx, raw, allowPrivate, true)
+}
+
+// resolveServerFileAssets 同上但不限文件类型：GitHub Release 解析全部资产。
+func resolveServerFileAssets(ctx context.Context, raw string, allowPrivate bool) ([]clientAssetRef, error) {
+	return resolveDownloadAssets(ctx, raw, allowPrivate, false)
+}
+
+func resolveDownloadAssets(ctx context.Context, raw string, allowPrivate, apkOnly bool) ([]clientAssetRef, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, fmt.Errorf("只支持 http/https 下载地址")
@@ -1675,9 +1728,9 @@ func resolveClientDownloadAssets(ctx context.Context, raw string, allowPrivate b
 		var assets []clientAssetRef
 		var err error
 		if at.html {
-			assets, err = githubReleaseAssetsFromHTML(ctx, at.url, owner, repo, allowPrivate)
+			assets, err = githubReleaseAssetsFromHTML(ctx, at.url, owner, repo, allowPrivate, apkOnly)
 		} else {
-			assets, err = githubReleaseAssetsFromAPI(ctx, at.url, allowPrivate)
+			assets, err = githubReleaseAssetsFromAPI(ctx, at.url, allowPrivate, apkOnly)
 		}
 		if err == nil && len(assets) > 0 {
 			out := make([]clientAssetRef, 0, len(assets))
@@ -1689,22 +1742,22 @@ func resolveClientDownloadAssets(ctx context.Context, raw string, allowPrivate b
 			}
 			// 只认该通路实际解析出的资产，不跨通路拼凑；日志留痕便于
 			// 核对是解析少了还是下载少了。
-			log.Printf("[客户端下载] %s 解析出 %d 个 APK：%s", at.label, len(out), strings.Join(names, ", "))
+			log.Printf("[服务端下载] %s 解析出 %d 个资产：%s", at.label, len(out), strings.Join(names, ", "))
 			return out, nil
 		}
 		if err == nil {
-			err = fmt.Errorf("没有 .apk 资产")
+			err = fmt.Errorf("没有可下载资产")
 		}
 		errs = append(errs, at.label+"："+err.Error())
 		if ctx.Err() != nil {
 			break
 		}
 	}
-	return nil, fmt.Errorf("解析 GitHub Release APK 失败（%s）", strings.Join(errs, "；"))
+	return nil, fmt.Errorf("解析 GitHub Release 资产失败（%s）", strings.Join(errs, "；"))
 }
 
 // githubReleaseAssetsFromAPI 从 GitHub API（直连或镜像）解析 .apk 资产。
-func githubReleaseAssetsFromAPI(ctx context.Context, apiURL string, allowPrivate bool) ([]clientAssetRef, error) {
+func githubReleaseAssetsFromAPI(ctx context.Context, apiURL string, allowPrivate, apkOnly bool) ([]clientAssetRef, error) {
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if e != nil {
 		return nil, e
@@ -1740,7 +1793,7 @@ func githubReleaseAssetsFromAPI(ctx context.Context, apiURL string, allowPrivate
 	}
 	var out []clientAssetRef
 	for _, a := range rel.Assets {
-		if strings.HasSuffix(strings.ToLower(a.Name), ".apk") && a.URL != "" {
+		if a.URL != "" && (!apkOnly || strings.HasSuffix(strings.ToLower(a.Name), ".apk")) {
 			out = append(out, clientAssetRef{Name: a.Name, URL: a.URL, Size: a.Size, Digest: a.Digest})
 		}
 	}
@@ -1753,7 +1806,7 @@ func githubReleaseAssetsFromAPI(ctx context.Context, apiURL string, allowPrivate
 // GitHub 页面本身不含资产链接：资产列表是 expanded_assets 懒加载片段，
 // 浏览器打开页面时再单独请求。只读主页面会解析出 0 个或不全，必须把
 // 页面声明的片段一并抓来解析——这是同一页面的实际内容，不是跨通路拼凑。
-func githubReleaseAssetsFromHTML(ctx context.Context, page, owner, repo string, allowPrivate bool) ([]clientAssetRef, error) {
+func githubReleaseAssetsFromHTML(ctx context.Context, page, owner, repo string, allowPrivate, apkOnly bool) ([]clientAssetRef, error) {
 	c := safeDownloadClient(60*time.Second, allowPrivate)
 	defer closeDownloadClient(c)
 	fetch := func(u string) ([]byte, *url.URL, error) {
@@ -1785,7 +1838,7 @@ func githubReleaseAssetsFromHTML(ctx context.Context, page, owner, repo string, 
 		return nil, e
 	}
 	seen := map[string]bool{}
-	out := parseHTMLAPKLinks(body, owner, repo, seen, nil)
+	out := parseHTMLDownloadLinks(body, owner, repo, seen, nil, apkOnly)
 	if frag := expandedAssetsURL(body, page, final, owner, repo); frag != "" {
 		fb, _, fe := fetch(frag)
 		if fe != nil {
@@ -1793,7 +1846,7 @@ func githubReleaseAssetsFromHTML(ctx context.Context, page, owner, repo string, 
 				return nil, fmt.Errorf("expanded_assets 片段: %w", fe)
 			}
 		} else {
-			out = parseHTMLAPKLinks(fb, owner, repo, seen, out)
+			out = parseHTMLDownloadLinks(fb, owner, repo, seen, out, apkOnly)
 		}
 	}
 	return out, nil
@@ -1801,13 +1854,18 @@ func githubReleaseAssetsFromHTML(ctx context.Context, page, owner, repo string, 
 
 var (
 	apkHrefRe          = regexp.MustCompile(`href=["']([^"']*/releases/download/[^"']+?\.apk)(?:\?[^"']*)?["']`)
+	downloadHrefRe     = regexp.MustCompile(`href=["']([^"']*/releases/download/[^"'?#]+)(?:\?[^"']*)?["']`)
 	expandedAssetsRe   = regexp.MustCompile(`(?:src|href)=["']([^"']*/releases/expanded_assets/[^"']+)["']`)
 	expandedAssetsPath = regexp.MustCompile(`/releases/expanded_assets/([^/?#]+)`)
 )
 
-// parseHTMLAPKLinks 从一段 HTML 里提取 .apk 下载链接并入 out（seen 去重）。
-func parseHTMLAPKLinks(body []byte, owner, repo string, seen map[string]bool, out []clientAssetRef) []clientAssetRef {
-	for _, mm := range apkHrefRe.FindAllStringSubmatch(string(body), -1) {
+// parseHTMLDownloadLinks 从一段 HTML 里提取 Release 下载链接并入 out（seen 去重）。
+func parseHTMLDownloadLinks(body []byte, owner, repo string, seen map[string]bool, out []clientAssetRef, apkOnly bool) []clientAssetRef {
+	re := downloadHrefRe
+	if apkOnly {
+		re = apkHrefRe
+	}
+	for _, mm := range re.FindAllStringSubmatch(string(body), -1) {
 		link := html.UnescapeString(mm[1])
 		i := strings.Index(link, "/releases/download/")
 		if i < 0 {
@@ -1862,6 +1920,65 @@ func embeddedGitHubURL(raw string) string {
 		}
 	}
 	return ""
+}
+
+// contentDispositionFilename 取 Content-Disposition 文件名，优先 RFC 5987 filename*。
+func contentDispositionFilename(cd string) string {
+	if _, params, e := mime.ParseMediaType(cd); e == nil {
+		if v := strings.TrimSpace(params["filename"]); v != "" {
+			return v
+		}
+	}
+	// Go 的 ParseMediaType 对 filename* 的处理随版本而异，手工兜底解析。
+	for _, part := range strings.Split(cd, ";") {
+		part = strings.TrimSpace(part)
+		if !strings.HasPrefix(strings.ToLower(part), "filename*=") {
+			continue
+		}
+		v := strings.Trim(strings.TrimSpace(part[len("filename*="):]), "\"")
+		if i := strings.Index(v, "''"); i >= 0 {
+			v = v[i+2:]
+		}
+		if un, err := url.PathUnescape(v); err == nil {
+			return strings.TrimSpace(un)
+		}
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+// safeDownloadName 任意文件下载的文件名清洗：只取 basename、去控制字符与
+// 查询串，保留扩展名和非 ASCII 名称；无可用名时给固定兜底名。
+func safeDownloadName(name string) string {
+	name = strings.ReplaceAll(name, "\\", "/")
+	name = filepath.Base(name)
+	name = strings.TrimSpace(strings.SplitN(name, "?", 2)[0])
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." || name == "/" {
+		return fmt.Sprintf("download-%d", time.Now().Unix())
+	}
+	if strings.HasPrefix(name, ".download-") || strings.HasPrefix(name, ".upload-") {
+		name = "_" + name
+	}
+	if len([]rune(name)) > 200 {
+		ext := filepath.Ext(name)
+		base := []rune(strings.TrimSuffix(name, ext))
+		keep := 200 - len([]rune(ext))
+		if keep < 1 {
+			keep = 1
+		}
+		if len(base) > keep {
+			base = base[:keep]
+		}
+		name = string(base) + ext
+	}
+	return name
 }
 
 func safeAPKName(name string) string {

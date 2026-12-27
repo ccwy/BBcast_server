@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+<script>(()=>{try{const m=localStorage.getItem('bbcast-theme')||'auto';const mode=['auto','light','dark'].includes(m)?m:'auto';const dark=mode==='dark'||(mode==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.bsTheme=dark?'dark':'light';document.documentElement.dataset.bbThemeMode=mode}catch(_){}})()</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="console_title">BB Cast 控制台</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/web/lib/bootstrap.min.css">
+<link rel="stylesheet" href="/web/css/app.css">
+</head>
+<body>
+<!-- @include partials/nav.html -->
+
+<div class="container-fluid py-3">
+  <section id="tab-serverfiles">
+    <div class="card mb-3"><div class="card-body">
+      <div class="bb-card-title fw-semibold" data-i18n="serverfiles_download_title">服务端下载文件</div>
+      <p class="text-secondary small mt-1 mb-2" data-i18n="serverfiles_download_hint">服务端下载任意文件到 data/downloads，可添加多个任务；下载在内存合并，完成后保存到当前文件夹。</p>
+      <div class="d-flex flex-wrap gap-2">
+        <input id="serverFilesUrl" class="form-control flex-grow-1" style="min-width:0" data-i18n-ph="serverfiles_url_ph" placeholder="文件直链 / GitHub Release / 加速镜像直链">
+        <button class="btn btn-outline-primary" id="serverFilesDownloadBtn" disabled style="flex-shrink:0;white-space:nowrap" data-i18n="download">下载</button>
+        <button class="btn btn-outline-danger" id="serverFilesCancelAllBtn" disabled style="flex-shrink:0;white-space:nowrap" data-i18n="software_cancel_all">取消全部</button>
+      </div>
+      <div id="serverFilesTasks" class="mt-2"></div>
+      <div id="serverFilesMsg" class="small text-danger mt-2" aria-live="polite"></div>
+    </div></div>
+
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <span class="bb-card-title fw-semibold" data-i18n="serverfiles_files_title">文件</span>
+      <button id="serverFilesUp" disabled class="btn btn-sm btn-outline-secondary" data-i18n="files_up">上一级</button>
+      <nav id="serverFilesCrumb" class="files-crumb small" aria-label="path" data-i18n-aria="aria_path"></nav>
+      <input id="serverFilesSearch" class="form-control form-control-sm" style="max-width:220px" data-i18n-ph="search_ph" placeholder="搜索（回车确认）">
+      <button id="serverFilesUploadBtn" class="btn btn-sm btn-outline-primary" data-i18n="serverfiles_upload">上传文件/文件夹</button>
+      <button id="serverFilesNewFolderBtn" class="btn btn-sm btn-outline-secondary" data-i18n="serverfiles_new_folder">新建文件夹</button>
+      <button id="serverFilesBatchDel" class="btn btn-sm btn-outline-danger" disabled data-i18n="batch_delete">批量删除</button>
+      <button id="serverFilesRefresh" class="btn btn-sm btn-outline-secondary" data-i18n="refresh">刷新</button>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle">
+        <thead><tr>
+          <th style="width:36px"><input type="checkbox" class="form-check-input" id="serverFilesSelectAll"></th>
+          <th style="width:56px" data-i18n="col_no">序号</th>
+          <th data-i18n="files_name">名称</th>
+          <th style="width:100px" data-i18n="files_size">大小</th>
+          <th style="width:110px" data-i18n="files_type">类型</th>
+          <th style="width:170px" data-i18n="files_modified">修改日期</th>
+          <th style="width:220px" class="text-end" data-i18n="col_actions">操作</th>
+        </tr></thead>
+        <tbody id="serverFilesTbody"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="/web/js/pages/serverfiles.js"></script>
+</body>
+</html>

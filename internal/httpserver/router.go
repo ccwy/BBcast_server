@@ -206,6 +206,7 @@ var pageRoutes = map[string]string{
 	"/screenrecord": "screenrecord.html",
 	"/cert":         "cert.html",
 	"/serveraddr":   "serveraddr.html",
+	"/serverfiles":  "serverfiles.html",
 }
 
 // sessionTokens 统一读取会话令牌：接口用请求头，页面与 WebSocket 同源于 Cookie。
@@ -517,6 +518,30 @@ func (s *Server) dispatchAPI(w http.ResponseWriter, r *http.Request, sess *auth.
 		s.handleSoftwareDelete(w, r, sess)
 	case path == "/api/software/install":
 		s.handleSoftwareInstall(w, r, sess)
+	case path == "/api/server-files":
+		s.handleServerFiles(w, r, sess)
+	case path == "/api/server-files/download":
+		s.handleServerFilesDownloadStart(w, r, sess)
+	case path == "/api/server-files/download/cancel":
+		s.handleServerFilesDownloadCancel(w, r, sess)
+	case path == "/api/server-files/file":
+		s.handleServerFileContent(w, r, sess)
+	case path == "/api/server-files/rename":
+		s.handleServerFilesRename(w, r, sess)
+	case path == "/api/server-files/delete":
+		s.handleServerFilesDelete(w, r, sess)
+	case path == "/api/server-files/mkdir":
+		s.handleServerFilesMkdir(w, r, sess)
+	case path == "/api/server-files/upload":
+		s.handleServerFilesUpload(w, r, sess)
+	case path == "/api/server-files/expand":
+		s.handleServerFilesExpand(w, r, sess)
+	case path == "/api/server-files/upload-to-device":
+		if !s.pipelineEnabled("file") {
+			writeErr(w, http.StatusServiceUnavailable, "文件管道已禁用")
+			return
+		}
+		s.handleServerFilesUploadToDevice(w, r, sess)
 	case path == "/api/push":
 		s.handlePushCreate(w, r, sess)
 	case path == "/api/pushes/clear":
