@@ -2294,7 +2294,8 @@ class BbAccessibilityService : AccessibilityService() {
         // 复核都认源节点 bounds。旧逻辑拿祖先容器复核，容器无文案
         // 时 stillSame 恒 false，点标题/容器也误报生效、不走手势。
         fun click(source: AccessibilityNodeInfo, label: String, pkg: String, kind: String,
-                  verifyGranted: (() -> Boolean)? = null): Boolean {
+                  verifyGranted: (() -> Boolean)? = null,
+                  tapPoint: Pair<Int, Int>? = null): Boolean {
             // 拒绝按钮永不点：点错拒绝会变永久拒绝，入口处硬拦
             if (listOf("不允许", "不允許", "拒绝", "拒絕", "取消", "Don't allow", "Don’t allow", "Deny", "Cancel",
                     // 相册有限访问档位永不点：点中只给所选照片，
@@ -2370,13 +2371,18 @@ class BbAccessibilityService : AccessibilityService() {
             mainHandler.postDelayed({
                 if (!stillSame()) {
                     finish(true, if (nodeOk) "节点点击生效" else "节点点击后已离开")
-                } else if ((rect.width() > 0 && rect.height() > 0) ||
+                } else if (tapPoint != null ||
+                    (rect.width() > 0 && rect.height() > 0) ||
                     (actionRect.width() > 0 && actionRect.height() > 0)) {
                     val tapRect = if (rect.width() > 0 && rect.height() > 0) rect else actionRect
+                    // tapPoint 是调用方按行几何推导的开关位置（旧版
+                    // 整行不可点、只有开关可点时用），优先于文案中心
+                    val tapX = tapPoint?.first ?: tapRect.centerX()
+                    val tapY = tapPoint?.second ?: tapRect.centerY()
                     Diag.log("[权限] 无障碍一键授权 $targetId/$kind「$label」节点点击无效" +
-                        "（nodeOk=$nodeOk，bounds=$tapRect），改几何中心手势点击" +
-                        " (${tapRect.centerX()},${tapRect.centerY()})")
-                    clickPointAsync(tapRect.centerX(), tapRect.centerY()) { gestureOk ->
+                        "（nodeOk=$nodeOk，bounds=$tapRect），改几何手势点击" +
+                        " ($tapX,$tapY)")
+                    clickPointAsync(tapX, tapY) { gestureOk ->
                         mainHandler.postDelayed({
                             finish(gestureOk && !stillSame(),
                                 "手势点击=${if (gestureOk) "完成" else "失败"}，仍在原位=${stillSame()}")
@@ -2589,8 +2595,48 @@ class BbAccessibilityService : AccessibilityService() {
                     } ?: continue
                     // 只点首个命中的行：节流期内也不退去点次选文案
                     // （通知详情页应用名是页眉）或通用导航的页标题
-                    click(n, label, pkg, "旧版开关行几何",
-                        verifyGranted = { Perms.isGranted(this, targetId) == true })
+                    val verify = { Perms.isGranted(this, targetId) == true }
+                    if (!LegacyGrantSwitch.isSwitchRow(Build.VERSION.SDK_INT, targetId)) {
+                        click(n, label, pkg, "旧版开关行几何", verifyGranted = verify)
+                        return
+                    }
+                    // 车机 ROM 整行不可点、只有右侧开关可点：先找
+                    // 同行未开的 checkable 开关节点点它本身
+                    val labelRect = Rect(); n.getBoundsInScreen(labelRect)
+                    val sw = nodes.filter { node ->
+                        if (!node.isCheckable || node.isChecked || !node.isEnabled) {
+                            return@filter false
+                        }
+                        val b = Rect(); node.getBoundsInScreen(b)
+                        b.width() > 0 && b.height() > 0 &&
+                            b.centerX() > labelRect.centerX() &&
+                            LegacyGrantSwitch.sameRow(
+                                labelRect.top, labelRect.bottom, b.centerY())
+                    }.maxByOrNull { node ->
+                        Rect().also { node.getBoundsInScreen(it) }.centerX()
+                    }
+                    if (sw != null) {
+                        click(sw, label, pkg, "旧版开关节点", verifyGranted = verify)
+                        return
+                    }
+                    // 开关节点不在无障碍树：按行祖先 bounds 右端
+                    // 几何点开关位置（行 bounds 推导，非固定坐标）
+                    var rowRect = labelRect
+                    var cur = n.parent
+                    var depth = 0
+                    while (cur != null && depth < 6) {
+                        val b = Rect(); cur.getBoundsInScreen(b)
+                        if (b.width() > rowRect.width() &&
+                            b.height() in 1..(labelRect.height() * 4)) {
+                            rowRect = b
+                        }
+                        cur = cur.parent; depth++
+                    }
+                    val tapX = LegacyGrantSwitch.switchTapX(
+                        rowRect.left, rowRect.right, rowRect.height())
+                    click(n, label, pkg, "旧版开关行右端几何",
+                        verifyGranted = verify,
+                        tapPoint = tapX?.let { it to labelRect.centerY() })
                     return
                 }
             }
@@ -4074,6 +4120,15 @@ class BbAccessibilityService : AccessibilityService() {
                 }
             }
             grantArmedUntil = android.os.SystemClock.elapsedRealtime() + 120_000
+            // 旧版开关项（车机安装未知应用实测）：首轮多项在前，
+            // 尝试排期是上一项武装时排的、间隔已拉长到数秒，设置
+            // 应用冷启动页面就绪时扫描已稀疏，点击落空后等很久
+            // 才重试，整项卡到超时；任务完成后二轮设置已热、项
+            // 少，反而顺利。武装本项时取消旧排期重新排密尝试。
+            // 只限 SDK 26–27 开关项，其他版本/目标排期不变。
+            if (LegacyGrantSwitch.isSwitchRow(Build.VERSION.SDK_INT, id)) {
+                instance?.cancelGrantAttempts()
+            }
             instance?.scheduleGrantAttempts()
         }
 
